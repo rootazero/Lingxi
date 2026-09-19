@@ -3,13 +3,18 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod base;
+pub mod candidates;
 pub mod config;
 pub mod constants;
+pub mod dag;
+pub mod engine;
 pub mod error;
+pub mod preedit;
 pub mod types;
 
 pub use base::Base;
 pub use config::EngineConfig;
+pub use engine::Engine;
 pub use error::Error;
 pub use lingxi_pinyin::InputScheme;
 pub use types::{Candidate, CandidateKind, Frame, KeyEvent, PreeditKind, PreeditSegment, TextRef};

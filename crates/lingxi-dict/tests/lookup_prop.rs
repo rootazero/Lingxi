@@ -1,4 +1,5 @@
-//! 查询结果必须与暴力过滤一致：随机小词库、随机区间，覆盖线性扫描与分块收窄两条路径。
+//! 查询结果必须与暴力过滤一致：随机小词库、随机区间，覆盖线性扫描与分块收窄两条路径，
+//! 首音节集中让分块收窄在 pos ≥ 1 也能被递归到（见 `entry_strategy`）。
 //! 顺序也是契约的一部分（键序，键内按概率降序）：oracle 按 id 升序产出，与 `lookup` 直接按序比对，不排序。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use std::collections::HashMap;
@@ -7,8 +8,17 @@ use lingxi_dict::{Dictionary, Entry, WordId};
 use lingxi_pinyin::SyllableSpec;
 use proptest::prelude::*;
 
+/// 首音节压到 `0..3`，后续位置仍取 `0..30`：这样同一批条目里大量键共享第一个
+/// 音节，pos 0 的分块会攒出超过 `LINEAR_SCAN_LIMIT` 的块，`narrow` 才会真的递归
+/// 到 pos ≥ 1 走 `partition_point` 收窄，而不是永远落进线性扫描。
 fn entry_strategy() -> impl Strategy<Value = (Vec<u16>, u32)> {
-    (prop::collection::vec(0u16..30, 1..=4), 1u32..1000)
+    (0u16..3, prop::collection::vec(0u16..30, 0..=3), 1u32..1000).prop_map(
+        |(first, rest, weight)| {
+            let mut syllables = vec![first];
+            syllables.extend(rest);
+            (syllables, weight)
+        },
+    )
 }
 
 fn spec_strategy() -> impl Strategy<Value = SyllableSpec> {
@@ -27,7 +37,7 @@ proptest! {
 
     #[test]
     fn lookup_matches_brute_force(
-        raw in prop::collection::vec(entry_strategy(), 1..200),
+        raw in prop::collection::vec(entry_strategy(), 1..=2000),
         specs in prop::collection::vec(spec_strategy(), 1..=4),
     ) {
         let entries: Vec<Entry> = raw

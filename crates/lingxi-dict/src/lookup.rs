@@ -77,7 +77,10 @@ impl Dictionary {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
+    use crate::entry::Entry;
     use lingxi_pinyin::{prefix_range, syllable_id};
 
     const SAMPLE: &str = include_str!("../../../assets/sample/sample.tsv");
@@ -97,6 +100,42 @@ mod tests {
     fn range(prefix: &str) -> SyllableSpec {
         let (lo, hi) = prefix_range(prefix).unwrap();
         SyllableSpec::range(lo, hi)
+    }
+
+    /// `first` 打头、第二位取遍 `seconds` 里每个值各一条键长恰好 2 的条目；
+    /// 用来在测试里精确控制「共享第一音节的键块」大小。
+    fn two_syllable_entries(first: u16, seconds: impl IntoIterator<Item = u16>) -> Vec<Entry> {
+        seconds
+            .into_iter()
+            .enumerate()
+            .map(|(i, second)| Entry {
+                syllables: vec![first, second],
+                text: format!("w{first}-{second}-{i}"),
+                weight: 1,
+            })
+            .collect()
+    }
+
+    /// 按暴力过滤重算 `specs` 应该命中的 id（升序遍历 id 天然就是键序 + 键内权重
+    /// 降序，见 build.rs），与 `dict.lookup(specs)` 逐项比对顺序。
+    fn assert_lookup_matches_brute_force(
+        dict: &Dictionary,
+        entries: &[Entry],
+        specs: &[SyllableSpec],
+    ) {
+        let by_text: HashMap<&str, &Entry> = entries.iter().map(|e| (e.text.as_str(), e)).collect();
+        let expected: Vec<WordId> = (0..dict.len() as WordId)
+            .filter(|&id| {
+                let entry = by_text[dict.text(id).unwrap()];
+                entry.syllables.len() == specs.len()
+                    && entry
+                        .syllables
+                        .iter()
+                        .zip(specs)
+                        .all(|(s, spec)| spec.contains(*s))
+            })
+            .collect();
+        assert_eq!(dict.lookup(specs), expected);
     }
 
     #[test]
@@ -157,6 +196,66 @@ mod tests {
         assert!(
             dict.lookup(&[exact("hao"), SyllableSpec::SEPARATOR])
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn lookup_matches_brute_force_when_over_300_keys_share_first_syllable() {
+        // 350 个键第一音节都相同，第二音节 0..350 各不相同：pos=0 的候选块
+        // （350）远超 LINEAR_SCAN_LIMIT，narrow 在 pos=0 就要 partition_point
+        // 分块；分完块后剩下的还是同一个第一音节的整段（依然是 350 条），所以
+        // pos=1 也要再分块一次——这是之前的属性测试用 0..30 的首音节永远跑不到
+        // 的深度，也是 narrow 里唯一没被小样例覆盖过的分支。
+        let mut entries = two_syllable_entries(9, 0u16..350);
+        // 给两个键各加一条同键但权重更低的词，顺带验证同键内按权重降序排列。
+        entries.push(Entry {
+            syllables: vec![9, 20],
+            text: "w9-20-dup".to_string(),
+            weight: 0,
+        });
+        entries.push(Entry {
+            syllables: vec![9, 200],
+            text: "w9-200-dup".to_string(),
+            weight: 0,
+        });
+        let dict = Dictionary::from_entries(entries.clone()).unwrap();
+
+        let exact_query = [SyllableSpec::exact(9), SyllableSpec::exact(20)];
+        assert_lookup_matches_brute_force(&dict, &entries, &exact_query);
+        assert_eq!(
+            texts(&dict, &dict.lookup(&exact_query)),
+            vec!["w9-20-20", "w9-20-dup"] // 权重降序：主词在前，同键的低权重词在后
+        );
+
+        let range_query = [SyllableSpec::exact(9), SyllableSpec::range(100, 210)];
+        assert_lookup_matches_brute_force(&dict, &entries, &range_query);
+        // 第二音节 100..=210 共 111 个键，其中 200 号键有主词 + 权重更低的同键词两条。
+        assert_eq!(dict.lookup(&range_query).len(), 112);
+    }
+
+    #[test]
+    fn linear_scan_boundary_at_48_vs_49_shared_keys() {
+        // LINEAR_SCAN_LIMIT 是 48：块正好 48 条键时留在线性扫描分支（scan 一次
+        // 过、不递归）；块到 49 条时第一层就要走 partition_point 分块收窄。
+        // 两条路径对同一种「精确第二位查询」都得算对。
+        let below = two_syllable_entries(11, 0u16..48);
+        let below_dict = Dictionary::from_entries(below.clone()).unwrap();
+        assert_eq!(below_dict.key_count(), LINEAR_SCAN_LIMIT);
+        let below_query = [SyllableSpec::exact(11), SyllableSpec::exact(30)];
+        assert_lookup_matches_brute_force(&below_dict, &below, &below_query);
+        assert_eq!(
+            texts(&below_dict, &below_dict.lookup(&below_query)),
+            vec!["w11-30-30"]
+        );
+
+        let above = two_syllable_entries(12, 0u16..49);
+        let above_dict = Dictionary::from_entries(above.clone()).unwrap();
+        assert_eq!(above_dict.key_count(), LINEAR_SCAN_LIMIT + 1);
+        let above_query = [SyllableSpec::exact(12), SyllableSpec::exact(30)];
+        assert_lookup_matches_brute_force(&above_dict, &above, &above_query);
+        assert_eq!(
+            texts(&above_dict, &above_dict.lookup(&above_query)),
+            vec!["w12-30-30"]
         );
     }
 }

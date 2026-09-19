@@ -6,8 +6,7 @@ use lingxi_format::{Table, Text};
 use crate::record::{KeyIndex, Slot, WordId};
 
 pub struct Dictionary {
-    // 由 `key_syllable`（Task 9 lookup.rs 的区间收窄查询）读取；本任务内尚无调用点。
-    #[allow(dead_code)]
+    // 由 `key_syllable`（lookup.rs 的区间收窄查询）读取。
     pub(crate) keys: Table<U16>,
     pub(crate) index: Table<KeyIndex>,
     pub(crate) slots: Table<Slot>,
@@ -55,8 +54,7 @@ impl Dictionary {
     }
 
     /// 键 `entry` 第 `pos` 个音节；键更短时为 None。
-    /// Task 9（lookup.rs）的区间收窄查询会调用它；本任务尚无调用点，故显式 allow。
-    #[allow(dead_code)]
+    /// lookup.rs 的区间收窄查询调用它。
     pub(crate) fn key_syllable(&self, entry: &KeyIndex, pos: usize) -> Option<u16> {
         if pos >= usize::from(entry.key_len) {
             return None;

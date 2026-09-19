@@ -1,0 +1,10 @@
+//! 拼音层：音节表、全拼 DAG 边、双拼解码。平台无关，零依赖。
+#![forbid(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
+pub mod syllable;
+
+pub use syllable::{
+    INITIALS, SYLLABLE_COUNT, SYLLABLES, TABLE_HASH, is_initial, prefix_range, syllable,
+    syllable_id, table_hash, table_text,
+};

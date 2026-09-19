@@ -1,5 +1,5 @@
 //! 把内存里的分节打包成 `.lx` 字节：Header、分节表、8 字节对齐的正文。
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use zerocopy::{Immutable, IntoBytes};
 
@@ -55,10 +55,34 @@ impl Writer {
         out
     }
 
+    /// 写临时文件再 rename 到 `path`：mmap 只读打开时要求数据文件只整体替换、
+    /// 从不就地修改（container.rs 的 SAFETY 注释），`fs::write` 直接截断原文件
+    /// 打破了这个前提，改用这条路径。
     pub fn write_to(&self, path: &Path) -> Result<(), Error> {
-        std::fs::write(path, self.finish())?;
-        Ok(())
+        let tmp = sibling_tmp_path(path)?;
+        let result = write_then_rename(&tmp, path, self.finish());
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        result
     }
+}
+
+/// `path` 同目录下的临时文件路径；`path` 没有文件名（如以 `..`/`/` 结尾）时报错。
+fn sibling_tmp_path(path: &Path) -> Result<PathBuf, Error> {
+    if path.file_name().is_none() {
+        return Err(Error::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "write_to: path has no file name",
+        )));
+    }
+    Ok(path.with_extension("lx.tmp"))
+}
+
+fn write_then_rename(tmp: &Path, path: &Path, bytes: Vec<u8>) -> Result<(), Error> {
+    std::fs::write(tmp, bytes)?;
+    std::fs::rename(tmp, path)?;
+    Ok(())
 }
 
 fn align_up(value: usize, align: usize) -> usize {
@@ -119,5 +143,43 @@ mod tests {
         writer.write_to(&path).unwrap();
         let container = Container::open(&path).unwrap();
         assert_eq!(container.section(*b"META"), Some(&b"name = \"x\"\n"[..]));
+    }
+
+    #[test]
+    fn write_to_replaces_whole_file_no_leftover_tmp() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("w.lx");
+
+        let mut first = Writer::new(Kind::Base, 1, 1);
+        first.add_text(*b"META", "v1");
+        first.write_to(&path).unwrap();
+
+        let entry_names = || -> Vec<String> {
+            std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(entry_names(), vec!["w.lx".to_string()]);
+        let container = Container::open(&path).unwrap();
+        assert_eq!(container.section(*b"META"), Some(&b"v1"[..]));
+
+        // 第二次 write_to 覆盖同一路径：目录里依旧只有目标文件，内容是新写入的。
+        let mut second = Writer::new(Kind::Base, 2, 2);
+        second.add_text(*b"META", "v2-longer");
+        second.write_to(&path).unwrap();
+
+        assert_eq!(entry_names(), vec!["w.lx".to_string()]);
+        let container = Container::open(&path).unwrap();
+        assert_eq!(container.section(*b"META"), Some(&b"v2-longer"[..]));
+    }
+
+    #[test]
+    fn write_to_rejects_path_without_file_name() {
+        let writer = Writer::new(Kind::Base, 0, 0);
+        let result = writer.write_to(Path::new("/"));
+        assert!(
+            matches!(result, Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::InvalidInput)
+        );
     }
 }

@@ -47,7 +47,9 @@ impl Dictionary {
     }
 
     pub fn save(&self, path: &Path, build_id: u64) -> Result<(), Error> {
-        std::fs::write(path, self.to_lx_bytes(build_id)).map_err(lingxi_format::Error::from)?;
+        let mut writer = Writer::new(Kind::Base, build_id, TABLE_HASH);
+        self.write(&mut writer);
+        writer.write_to(path)?;
         Ok(())
     }
 }

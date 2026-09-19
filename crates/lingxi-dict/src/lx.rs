@@ -34,6 +34,10 @@ impl Dictionary {
                 engine: TABLE_HASH,
             });
         }
+        let kind = container.header().kind();
+        if kind != Kind::Base {
+            return Err(Error::WrongKind(kind.as_u16()));
+        }
         Ok(Dictionary {
             keys: Table::mapped(Arc::clone(&container), TAG_KEYS)?,
             index: Table::mapped(Arc::clone(&container), TAG_KIDX)?,
@@ -127,6 +131,15 @@ mod tests {
             result,
             Err(Error::SyllableTableMismatch { file: 12345, .. })
         ));
+    }
+
+    #[test]
+    fn rejects_non_base_kind() {
+        let mut writer = Writer::new(Kind::Learning, 0, TABLE_HASH);
+        sample().write(&mut writer);
+        let container = Arc::new(Container::from_vec(writer.finish()).unwrap());
+        let result = Dictionary::from_container(container);
+        assert!(matches!(result, Err(Error::WrongKind(2))));
     }
 
     #[test]

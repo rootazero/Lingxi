@@ -10,6 +10,8 @@ pub enum Error {
     Empty,
     #[error("syllable table mismatch: file has {file:#x}, engine has {engine:#x}")]
     SyllableTableMismatch { file: u64, engine: u64 },
+    #[error("expected a Kind::Base (词库) container, found kind {0}")]
+    WrongKind(u16),
     #[error(transparent)]
     Format(#[from] lingxi_format::Error),
 }

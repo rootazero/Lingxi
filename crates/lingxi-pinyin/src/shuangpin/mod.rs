@@ -7,9 +7,14 @@ pub use scheme::Scheme;
 use crate::spec::{Edge, SyllableSpec};
 
 /// 从 `at` 出发的边：`at` 与 `at + 1` 都有键则解码一对，只剩一键则是半音节。
+/// 先判断 `at` 是否在界内，再对它做加法，避免 `at == usize::MAX` 时溢出。
 pub fn edges_at(scheme: &Scheme, keys: &[u8], at: usize) -> Vec<Edge> {
-    match (keys.get(at), keys.get(at + 1)) {
-        (Some(&first), Some(&second)) => scheme
+    let Some(&first) = keys.get(at) else {
+        return Vec::new();
+    };
+    let second = at.checked_add(1).and_then(|next| keys.get(next)).copied();
+    match second {
+        Some(second) => scheme
             .decode_pair(first, second)
             .map(|id| {
                 vec![Edge {
@@ -18,11 +23,10 @@ pub fn edges_at(scheme: &Scheme, keys: &[u8], at: usize) -> Vec<Edge> {
                 }]
             })
             .unwrap_or_default(),
-        (Some(&first), None) => scheme
+        None => scheme
             .decode_single(first)
             .map(|spec| vec![Edge { len: 1, spec }])
             .unwrap_or_default(),
-        _ => Vec::new(),
     }
 }
 
@@ -62,5 +66,11 @@ mod tests {
     fn invalid_pair_has_no_edge() {
         assert!(edges_at(&XIAOHE, b"iq", 0).is_empty());
         assert!(edges_at(&XIAOHE, b"1a", 0).is_empty());
+    }
+
+    #[test]
+    fn out_of_bounds_offset_is_empty_not_a_panic() {
+        assert!(edges_at(&XIAOHE, b"hc", usize::MAX).is_empty());
+        assert!(edges_at(&XIAOHE, b"hc", 2).is_empty());
     }
 }

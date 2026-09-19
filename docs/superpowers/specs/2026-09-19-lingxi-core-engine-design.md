@@ -105,9 +105,9 @@ tools/corpus      Python：维基与 LCCC 下载、OpenCC 繁转简、清洗切�
 ## 6. 数据模型
 
 ### 6.1 `.lx` 容器（`lingxi-format`）
-- Header 32 字节：魔数 `LINGXI` 加两字节零、格式版本 u16、种类 u16（`Base`、`Learning` 预留）、分节数 u32、构建 id u64、保留字段。
-- 分节表：每节 tag `[u8; 4]`、偏移 u64、长度 u64；正文 8 字节对齐；未知 tag 忽略。
-- 第一节固定 `META`：TOML 文本，字段：名称、SPDX 许可、署名、来源清单、条数、构建参数（λ、剪枝阈值、后继上限、量化范围）、音节表哈希。
+- Header 32 字节：魔数 `LINGXI` 加两字节零、格式版本 u16、种类 u16（`Base`、`Learning` 预留）、分节数 u32、构建 id u64、音节表哈希 u64。哈希放 Header 而不放 META，是为了让引擎不用解析 TOML。
+- 分节表：每节 tag `[u8; 4]`、4 字节保留、偏移 u64、长度 u64，共 24 字节；正文 8 字节对齐；未知 tag 忽略。
+- 第一节固定 `META`：TOML 文本，字段：名称、SPDX 许可、署名、来源清单、条数、构建参数（λ、剪枝阈值、后继上限、量化范围）。引擎不解析 META，只有工具和人读。
 - 打开：mmap 只读 `MAP_PRIVATE`，校验魔数、版本、分节边界与对齐，`Text` 节做一次 UTF-8 校验；之后所有访问零拷贝、无解析。
 - 视图：`Table<T>` 解引用 `[T]`，`Text` 解引用 `str`；二者各有 `Owned` 与 `Mapped` 后端，查询代码不区分。`T` 用 `zerocopy` 的小端无对齐类型 `U16`/`U32`，结构体无填充。
 - 写入器：从内存表序列化，供 `lx-build` 与测试使用。
@@ -125,7 +125,7 @@ tools/corpus      Python：维基与 LCCC 下载、OpenCC 繁转简、清洗切�
 | `BOFF` | 二元 CSR 偏移，长度 = 词数 + 1，下标即前词 id | U32 |
 | `BSUC` | 二元后继 `{ next: U32, logp_q: U16 }`；同前词段内按 `next` 排序 | 6 字节 |
 
-音节表以文件为准：打开时从 `SYLL` 建音节到 id 的映射；`lingxi-pinyin` 的静态表用于切分与双拼解码，其哈希与 `META` 记录的比对，不一致则加载失败。
+`lingxi-pinyin` 的静态表定义音节 id；打开文件时把静态表哈希与 Header 的 `syllable_hash` 比对，不一致则加载失败。`SYLL` 节是给工具和人看的清单。
 
 ### 6.3 查询语义（`lingxi-dict`）
 - 查询输入是位置序列，每个位置一个 `SyllableSpec { lo: u16, hi: u16, full: bool }`；完整音节 `lo == hi`。

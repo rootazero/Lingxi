@@ -84,7 +84,12 @@ impl Container {
 }
 
 fn parse_sections(data: &[u8], count: usize) -> Result<Vec<SectionEntry>, Error> {
-    let table_end = HEADER_LEN + count * SECTION_ENTRY_LEN;
+    let table_len = count
+        .checked_mul(SECTION_ENTRY_LEN)
+        .ok_or(Error::TooSmall(data.len()))?;
+    let table_end = HEADER_LEN
+        .checked_add(table_len)
+        .ok_or(Error::TooSmall(data.len()))?;
     let table = data
         .get(HEADER_LEN..table_end)
         .ok_or(Error::TooSmall(data.len()))?;
@@ -166,6 +171,18 @@ mod tests {
         let mut bytes = buffer(&[(*b"TEST", 56, 5)], b"hello", 56);
         bytes[12..16].copy_from_slice(&2u32.to_le_bytes()); // section_count 在偏移 12；改成 2，但表只有一条
         bytes.truncate(61);
+        assert!(matches!(
+            Container::from_vec(bytes),
+            Err(Error::TooSmall(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_huge_section_count_without_panicking() {
+        // `section_count` 接近 u32::MAX：`count * SECTION_ENTRY_LEN` 在 32 位 usize
+        // 上会溢出，必须返回 Err 而不是 panic 或静默 wrap 出一个错误的 table_end。
+        let mut bytes = buffer(&[(*b"TEST", 56, 5)], b"hello", 56);
+        bytes[12..16].copy_from_slice(&(u32::MAX - 1).to_le_bytes()); // section_count 偏移 12
         assert!(matches!(
             Container::from_vec(bytes),
             Err(Error::TooSmall(_))

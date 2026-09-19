@@ -28,8 +28,27 @@ impl Meta {
     }
 }
 
+/// TOML basic-string quoting: escapes `\`, `"`, and the whitespace/control
+/// escapes TOML defines by name; any other control character (including
+/// DEL) is illegal raw inside a basic string, so it becomes `\uXXXX`.
 fn quote(text: &str) -> String {
-    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c == '\u{7f}' => {
+                out.push_str(&format!("\\u{:04X}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 #[cfg(test)]
@@ -58,5 +77,27 @@ mod tests {
     #[test]
     fn empty_sources_render_as_empty_array() {
         assert!(Meta::default().to_toml().contains("sources = []\n"));
+    }
+
+    #[test]
+    fn escapes_control_characters_in_strings() {
+        let meta = Meta {
+            attribution: "line1\nline2\ttab\"quote\\slash\u{1}ctrl".into(),
+            ..Meta::default()
+        };
+        let toml = meta.to_toml();
+        // A raw newline leaking through would split this into 7 lines instead of 6
+        // (one per field, `to_toml`'s fixed template), proving nothing escaped got
+        // through as a literal line break inside the quoted value.
+        assert_eq!(toml.lines().count(), 6, "{toml}");
+        let line = toml
+            .lines()
+            .find(|line| line.starts_with("attribution = "))
+            .unwrap();
+        assert!(line.contains("\\n"), "{line}");
+        assert!(line.contains("\\t"), "{line}");
+        assert!(line.contains("\\\""), "{line}");
+        assert!(line.contains("\\\\"), "{line}");
+        assert!(line.contains("\\u0001"), "{line}");
     }
 }

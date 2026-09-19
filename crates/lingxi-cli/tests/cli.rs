@@ -104,3 +104,12 @@ fn unreadable_keys_report_no_candidates() {
     let output = lingxi(&["query", "iu", "--dict", dict.to_str().unwrap()]);
     assert!(stdout(&output).contains("(no candidates)\n"));
 }
+
+#[test]
+fn help_succeeds_and_lists_subcommands() {
+    let output = lingxi(&["--help"]);
+    assert!(output.status.success());
+    let text = stdout(&output);
+    assert!(text.contains("query"), "{text}");
+    assert!(text.contains("pack"), "{text}");
+}

@@ -138,6 +138,12 @@ mod tests {
     }
 
     #[test]
+    fn config_reflects_engine_config_defaults() {
+        let engine = engine();
+        assert_eq!(engine.config().max_keys, 48);
+    }
+
+    #[test]
     fn ignores_keys_outside_the_alphabet() {
         let mut engine = engine();
         engine.handle(KeyEvent::Char(b'h'));

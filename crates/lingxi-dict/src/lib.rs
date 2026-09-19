@@ -1,0 +1,15 @@
+//! 词库：排序音节键数组上的区间收窄查询，Owned（解析）与 Mapped（mmap）同一套代码。
+#![forbid(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
+pub mod build;
+pub mod dictionary;
+pub mod entry;
+pub mod error;
+pub mod record;
+pub mod tsv;
+
+pub use dictionary::{Dictionary, WordRef};
+pub use entry::Entry;
+pub use error::Error;
+pub use record::{KeyIndex, MAX_SYLLABLES, MAX_TEXT_BYTES, Slot, WordId};

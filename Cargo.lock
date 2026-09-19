@@ -99,6 +99,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "lingxi-engine"
+version = "0.1.0"
+dependencies = [
+ "lingxi-dict",
+ "lingxi-format",
+ "lingxi-pinyin",
+ "proptest",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "lingxi-format"
 version = "0.1.0"
 dependencies = [

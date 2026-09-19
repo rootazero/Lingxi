@@ -1,0 +1,15 @@
+//! 引擎门面：按键 → Frame。平台无关；本计划只实现前缀候选，整句与上屏在后续计划。
+#![forbid(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
+pub mod base;
+pub mod config;
+pub mod constants;
+pub mod error;
+pub mod types;
+
+pub use base::Base;
+pub use config::EngineConfig;
+pub use error::Error;
+pub use lingxi_pinyin::InputScheme;
+pub use types::{Candidate, CandidateKind, Frame, KeyEvent, PreeditKind, PreeditSegment, TextRef};

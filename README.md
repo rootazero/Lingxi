@@ -11,3 +11,16 @@ cargo run -p lingxi-cli -- query hcde --scheme xiaohe --dict assets/sample/sampl
 ```
 
 许可：MIT OR Apache-2.0。
+
+## 开发门禁
+
+```bash
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+cargo test --workspace
+cargo llvm-cov --workspace --fail-under-lines 80
+cargo audit
+cargo check -p lingxi-engine --target aarch64-apple-ios
+```
+
+计划 1 交付：`.lx` 容器、全拼与小鹤双拼音节层、mmap 词库查询、前缀候选引擎、`lingxi query` / `lingxi pack`。整句转换、学习与数据生产见后续计划。

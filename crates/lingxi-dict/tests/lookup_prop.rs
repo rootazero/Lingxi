@@ -1,5 +1,8 @@
 //! 查询结果必须与暴力过滤一致：随机小词库、随机区间，覆盖线性扫描与分块收窄两条路径。
+//! 顺序也是契约的一部分（键序，键内按概率降序）：oracle 按 id 升序产出，与 `lookup` 直接按序比对，不排序。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+use std::collections::HashMap;
+
 use lingxi_dict::{Dictionary, Entry, WordId};
 use lingxi_pinyin::SyllableSpec;
 use proptest::prelude::*;
@@ -33,18 +36,23 @@ proptest! {
             .map(|(i, (syllables, weight))| Entry { syllables: syllables.clone(), text: format!("w{i}"), weight: *weight })
             .collect();
         let dict = Dictionary::from_entries(entries.clone()).unwrap();
-        let mut expected: Vec<String> = entries
-            .iter()
-            .filter(|e| e.syllables.len() == specs.len() && e.syllables.iter().zip(&specs).all(|(s, spec)| spec.contains(*s)))
-            .map(|e| e.text.clone())
+        // 词 id 就是槽下标：Task 8 的构建按键序、键内权重降序把词写进槽，所以升序遍历 id
+        // 天然就是 `lookup` 承诺的顺序。text 在这份合成词库里全局唯一（"w{i}"），所以可以
+        // 只用公开的 `dict.text(id)` 把每个 id 映回原始 Entry 来读它的音节序列。
+        let by_text: HashMap<&str, &Entry> = entries.iter().map(|e| (e.text.as_str(), e)).collect();
+        let expected: Vec<WordId> = (0..dict.len())
+            .map(|id| id as WordId)
+            .filter(|&id| {
+                let entry = by_text[dict.text(id).unwrap()];
+                entry.syllables.len() == specs.len()
+                    && entry
+                        .syllables
+                        .iter()
+                        .zip(&specs)
+                        .all(|(s, spec)| spec.contains(*s))
+            })
             .collect();
-        let mut actual: Vec<String> = dict
-            .lookup(&specs)
-            .iter()
-            .map(|&id: &WordId| dict.text(id).unwrap().to_string())
-            .collect();
-        expected.sort();
-        actual.sort();
+        let actual: Vec<WordId> = dict.lookup(&specs);
         prop_assert_eq!(actual, expected);
     }
 }

@@ -4,10 +4,13 @@
 //! 每处 `unsafe` 都必须写明不变量。
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod container;
 pub mod error;
 pub mod layout;
 pub mod le;
 
+pub use container::Container;
 pub use error::{Error, Tag};
 pub use layout::header::{FORMAT_VERSION, HEADER_LEN, Header, MAGIC};
 pub use layout::kind::Kind;
+pub use layout::section::{ALIGN, SECTION_ENTRY_LEN, SectionEntry};

@@ -1,0 +1,373 @@
+# 灵犀核心引擎 v1 设计（lingxi-core）
+
+- 日期：2026-09-19
+- 状态：设计已逐节确认，待用户终审后进入实施计划
+- 上游文档：`/Volumes/TBU/Workspace/Resonance/Resonance_Architecture_Notes.md`（整体架构笔记）
+- 本文只覆盖第一个子项目：平台无关的 Rust 中文转换引擎。iOS 键盘 UI、FFI 桥接、AI 云端、语音、macOS 输入法各自另立 spec。
+
+## 1. 背景与目标
+
+灵犀（Resonance）是面向 iOS 16+ 的中文输入法，Open Core 模式：Rust 核心开源，Swift UI 闭源上 App Store。核心引擎是最大的技术未知，因此第一个子项目先把它打穿。
+
+v1 目标：给定按键序列（全拼或小鹤双拼），在毫秒级内返回与 iOS 原生键盘同构的候选列表（整句在前、前缀词在后），支持部分上屏续打、上屏后联想、越用越准的用户学习；在命令行里可复现地评测准确率、延迟与内存。
+
+## 2. 范围
+
+**v1 包含**
+- 全拼与小鹤双拼；简拼与末尾半音节。
+- 整句转换（词级 bigram 加束搜索 Viterbi）加逐词候选。
+- 用户学习：选择计数、手动拼词建词、个人二元三元 n-gram，防抖落盘。
+- 上屏后联想（bigram 后继）。
+- `.lx` 只读 mmap 数据容器；两份基础数据 `seed.lx`（随包）与 `base.lx`（下载）。
+- 数据生产工具：Rime `dict.yaml` 导入器、TSV 导入器、语料统计、打包。
+- 命令行：查询、解释、评测、基准。
+
+**v1 不包含**（记入 v2 候选）
+- 模糊音、敲错纠错、英文模式、emoji、快捷候选（日期等）。
+- 合成中间的光标编辑与插入。
+- 按键级下一字概率（AI 动态热区的数据源）。
+- 神经重排；只留 `SentenceScorer` 接缝。
+- 词库下载、校验、更新逻辑（宿主子项目负责）。
+- 其他双拼方案（自然码、微软、搜狗）；结构上只是加表。
+
+## 3. 关键决策与理由
+
+| 决策 | 选择 | 理由 |
+|---|---|---|
+| 子项目顺序 | 引擎 → iOS UI → FFI 集成 → AI → 语音 → macOS | 引擎是最大未知，且不依赖 UI 即可测 |
+| 参考项目 qingjian（GPL-3.0-or-later） | 只学设计，不依赖不复制代码 | 依赖或复制会把闭源 UI 拖成 GPL，Open Core 失效 |
+| 参考项目 rime-ice（GPL-3.0 only） | 数据通过导入器使用，`base.lx` 以 GPL 分发且不进 App Store 包 | 数据是运行时读取的独立作品，不传染代码；不进安装包绕开 App Store 与 GPL 的灰区 |
+| 参考项目 squirrel / librime | 只学设计 | 引擎走 Rust 自研（方案 A），不封装 librime |
+| 引擎算法 | 词级 bigram 加束搜索 Viterbi，音节 DAG 处理切分歧义 | 成熟、毫秒级、mmap 友好；先测基线再决定是否上 trigram 或神经重排 |
+| 词 id | 词库槽下标即语言模型词 id，同一文件 | 省一次哈希与一份词文本；代价是词库与语言模型绑定版本 |
+| 音节 id | 按拼音字母序编号 | 声母与前缀天然对应连续 id 区间，简拼查询变成区间收窄 |
+| 插值 | Jelinek-Mercer，λ 在构建期固定 | 运行时只查一次表；调 λ 需重建，几分钟 |
+| 学习数据的键 | 文本，不用词 id | `seed.lx`、`base.lx` 词 id 空间不同，重建也不迁移 |
+| 建用户词的条件 | 只在用户手动分段拼出时 | 引擎自己的整句输出不当作用户意图学，避免自我强化 |
+| 并发 | 引擎单线程；落盘线程收不可变快照 | 宿主是单线程调用；不引入 DashMap |
+| 落盘格式 | TSV，原子写 | 肉眼可查可手改；体积小 |
+| 代码许可 | MIT OR Apache-2.0 | Rust 惯例，Apache 带专利授权 |
+
+## 4. 验收指标
+
+| 指标 | v1 目标 | 度量方法 |
+|---|---|---|
+| 整句字准确率 | ≥ 85%，top-1 | 留出维基 1% 与手写 200 句各自达标；留出 LCCC 只报数字 |
+| 整句首选率 | 报告，不设底线 | 同上三个集合 |
+| 单键查询延迟 | p99 ≤ 5ms | `lingxi-cli bench`，Apple Silicon Mac，Release；真机数字留给第三子项目 |
+| 引擎匿名内存 | ≤ 15MB | `phys_footprint` 分开匿名与映射页 |
+| `base.lx` 体积 | ≤ 40MB | 构建报告 |
+| `seed.lx` 体积 | ≤ 8MB | 构建报告 |
+| 测试覆盖率 | ≥ 80% | `cargo llvm-cov`，CI 卡线 |
+
+85% 是对 bigram 方案的经验估计，未在本项目语料上验证；评测工具是 v1 第一个必须交付的东西，基线出来后再决定是否调整目标或算法。
+
+## 5. 仓库、许可与架构约束
+
+### 5.1 仓库
+- 路径 `/Volumes/TBU/Workspace/Resonance/lingxi-core/`，独立 git 仓库，将来公开。`Resonance/` 目录本身不是仓库，只放笔记、截图与以后私有的 `lingxi-ios/`。
+- 技术名 `lingxi`，crate 前缀 `lingxi-`，数据容器后缀 `.lx`。
+- 许可 `MIT OR Apache-2.0`。
+- Rust stable，edition 2024，`rust-toolchain.toml` 钉版本。
+
+### 5.2 架构硬约束（写入仓库 CLAUDE.md，CI 检查）
+- 引擎及其依赖不调用任何系统 API、不联网；文件 I/O 只出现在明确的加载与落盘入口。判定标准：宿主从 iOS 键盘扩展换成 macOS IMK 或 CLI，引擎一行不改。
+- 热路径依赖白名单：`memmap2`、`zerocopy`、`thiserror`、`foldhash`、`log`（门面）。`serde` 只准出现在 `tools/` 与 `lingxi-cli`；`tokio` 不进任何引擎 crate。`rayon` 只准在 `tools/`。
+- `unsafe` 只允许出现在 `lingxi-format` 的视图代码，每处注明不变量；其余 crate `#![forbid(unsafe_code)]`。
+- 非测试代码禁 `unwrap`/`expect`（clippy `unwrap_used`、`expect_used` 拒绝）。
+- 每个源文件 200–400 行，上限 800；函数 50 行内；嵌套不超过 4 层。
+- 引擎对外接口按值返回新对象，不暴露内部可变引用。
+
+### 5.3 crate 结构（依赖单向无环）
+
+```
+lingxi-format     .lx 容器：header、分节表、零拷贝 Table<T>/Text、写入器。无兄弟依赖
+     ▲
+lingxi-pinyin     音节表、音节 trie、SyllableSpec、双拼 Scheme 解码（小鹤表）
+     ▲
+lingxi-dict       词库视图：u16 音节键排序数组加词槽，按位置二分收窄；多词库聚合查询
+     ▲
+lingxi-lm         词级 bigram CSR 视图；查表与回退（只依赖 format，不依赖 dict）
+     ▲
+lingxi-engine     Engine 门面：composing 状态机、音节 DAG、词图与束 Viterbi、候选组装、排序、上屏、联想、trait 接缝
+     ▲
+lingxi-learning   用户词、选择计数、个人 n-gram 的内存表与防抖落盘；实现 Learner
+     ▲
+lingxi-cli        query / explain / eval / bench
+tools/lx-build    Rust：Rime 与 TSV 导入器、语料统计、剪枝、插值量化、打包 .lx、多音字报告
+tools/corpus      Python：维基与 LCCC 下载、OpenCC 繁转简、清洗切句、留出集抽样
+```
+
+`lingxi-engine` 定义两个 trait 接缝：
+- `Learner`：用户词视图、个人权重、个人 n-gram 概率、上屏回调。v1 由 `lingxi-learning` 实现。
+- `SentenceScorer`：对前 K 条整句重打分。v1 只有空实现。
+
+## 6. 数据模型
+
+### 6.1 `.lx` 容器（`lingxi-format`）
+- Header 32 字节：魔数 `LINGXI` 加两字节零、格式版本 u16、种类 u16（`Base`、`Learning` 预留）、分节数 u32、构建 id u64、保留字段。
+- 分节表：每节 tag `[u8; 4]`、偏移 u64、长度 u64；正文 8 字节对齐；未知 tag 忽略。
+- 第一节固定 `META`：TOML 文本，字段：名称、SPDX 许可、署名、来源清单、条数、构建参数（λ、剪枝阈值、后继上限、量化范围）、音节表哈希。
+- 打开：mmap 只读 `MAP_PRIVATE`，校验魔数、版本、分节边界与对齐，`Text` 节做一次 UTF-8 校验；之后所有访问零拷贝、无解析。
+- 视图：`Table<T>` 解引用 `[T]`，`Text` 解引用 `str`；二者各有 `Owned` 与 `Mapped` 后端，查询代码不区分。`T` 用 `zerocopy` 的小端无对齐类型 `U16`/`U32`，结构体无填充。
+- 写入器：从内存表序列化，供 `lx-build` 与测试使用。
+- 不做磁盘哈希索引；将来若需文本到 id 的索引，用排序数组加二分。
+
+### 6.2 基础数据布局（一个文件，词库与语言模型同在）
+
+| 节 | 内容 | 条目大小 |
+|---|---|---|
+| `SYLL` | 音节表，按拼音字母序，行号即音节 id | 文本，每行一个音节 |
+| `KEYS` | 所有键的音节 id 序列拼接 | u16 / 音节 |
+| `KIDX` | 键索引 `{ key_off: U32, key_len: u8, first_slot: U32, slot_count: U16 }`，按键的 id 序列字典序排序 | 11 字节 |
+| `SLOT` | 词槽 `{ text_off: U32, text_len: u8, flags: u8, unigram_logp_q: U16 }`；同键内按概率降序；**槽下标即词 id** | 8 字节 |
+| `TEXT` | 词文本 UTF-8 arena | 文本 |
+| `BOFF` | 二元 CSR 偏移，长度 = 词数 + 1，下标即前词 id | U32 |
+| `BSUC` | 二元后继 `{ next: U32, logp_q: U16 }`；同前词段内按 `next` 排序 | 6 字节 |
+
+音节表以文件为准：打开时从 `SYLL` 建音节到 id 的映射；`lingxi-pinyin` 的静态表用于切分与双拼解码，其哈希与 `META` 记录的比对，不一致则加载失败。
+
+### 6.3 查询语义（`lingxi-dict`）
+- 查询输入是位置序列，每个位置一个 `SyllableSpec { lo: u16, hi: u16, full: bool }`；完整音节 `lo == hi`。
+- 在 `KIDX` 上按位置逐级二分收窄：前面位置全部完整时区间连续；某位置是区间时，在当前区间内按实际出现的音节分块跳查，每块二分出块尾。区间条数 ≤ 48 时改线性扫描。
+- 返回槽范围的迭代器；调用方按 `unigram_logp_q` 取前 N。
+- 多词库：`&[&Dictionary]` 逐个查询后合并，来源无关。
+
+### 6.4 语言模型语义（`lingxi-lm`）
+- 构建期：`P(w|v) = λ·P_ML(w|v) + (1-λ)·P(w)`，λ 记在 `META`；对数概率量化到 u16，范围 [-20, 0] 奈特。
+- 运行时：`bigram(v, w)` 在 `BOFF[v]..BOFF[v+1]` 段内二分 `next == w`；未命中返回 `None`，调用方退到 `SLOT` 的一元概率加回退惩罚。
+- `successors(v, limit)`：扫描该段取概率最高的前 `limit` 条，供联想。
+
+### 6.5 体积估算
+
+| 数据 | 估算 |
+|---|---|
+| `base.lx` 词库五节 | rime-ice 190 万行去重后约 150 万条，全量约 33MB，超预算；先按权重与一元计数把三字以上低频词裁到约 60 万条，约 16MB |
+| `base.lx` 二元两节，250 万对 | 约 15MB |
+| `base.lx` 合计 | 约 31MB，预算 40MB |
+
+`base.lx` 不进安装包，40MB 预算主要约束下载与磁盘。若裁到 60 万条让留出集字准确率下降超过 1 个点，允许把预算放宽到 60MB，以评测数字为准。
+| `seed.lx` | 约 5MB |
+
+词条裁剪阈值与二元剪枝参数都在 `lx-build` 可调，评测决定取值。
+
+### 6.6 内存模型
+- 只读映射按需换页，未访问页不进 RSS。匿名内存只有 DAG、词图、`SpanCache`、束、学习表。
+- 未验证假设：iOS jetsam 的 `phys_footprint` 不计干净的文件映射页。第三子项目用几十行 spike 实测；若不成立，退路是 `seed.lx` 级别的小词库常驻加热节映射，格式不变。
+
+## 7. 转换流水线与引擎 API
+
+### 7.1 输入前端（`lingxi-pinyin`）
+- `InputScheme::QuanPin | ShuangPin(Scheme)`。`Scheme` 表驱动：声母键表、韵母键表（一键可对应多个韵母）、零声母规则。v1 只带小鹤表（附录 A）。
+- 双拼解码：两键一音节，`(声母键, 韵母键)` 展开为候选音节，按音节表过滤，方案设计保证过滤后唯一；结尾单键是半音节（声母区间）。解码结果与全拼同为 `SyllableSpec` 序列，下游不知道双拼存在。
+- 全拼：不预先定死切分。在按键偏移上建**音节 DAG**：从每个偏移出发，trie 给出所有合法完整音节边与前缀边（声母简拼、半音节）；撇号强制边界。
+- 无法解释的按键（如全拼开头的 `i`、双拼无效键对）产生占位边，长度 1，文本为原始字母。
+
+### 7.2 词图与束搜索（`lingxi-engine::sentence`）
+- 节点是按键偏移 0..=n。格子 = (起点, 音节路径)，路径长度 ≤ 8 音节；每个起点最多枚举 64 条路径，长音节优先。
+- 每格查词库取前 6 个词，简拼格子取前 20；结果进 `SpanCache`，键是 (起点, 音节路径)，一次合成内不失效，合成结束清空。
+- 每节点保留束宽 8 条部分路径 `{ score, back: (prev_node, prev_idx), word: WordRef }`。
+- 转移分：静态 bigram，未命中用一元加回退惩罚 -4.0；再与个人 n-gram 插值 `P = (1-μ)·P_static + μ·P_personal`，`μ = c/(c+K)`，K = 8，封顶 0.5。个人三元用绝对折扣 0.75 回退到二元，二元按 0.8 与一元插值。
+- 三元上下文靠回指近似：取前驱的前驱作前二词，不扩状态。
+- 增量：节点 j 的束只依赖前 j 个键。追加键只算新节点；退格丢最后节点；部分上屏后起点变化整体重算。
+- 占位边分 -30.0，保证路径总能走通。
+- 首词上下文：本次合成已上屏段的末词，否则引擎记住的上一次上屏末词；`reset()` 清空。
+- 输出前 K = 3 条全覆盖路径，按文本去重。只有第一条进候选列表，其余只供 `SentenceScorer` 重打分。
+
+### 7.3 候选组装
+1. 覆盖全部剩余按键的最优整句；若它是单个词库词，与下面去重。
+2. 前缀候选：覆盖最长前缀的词优先；同长度按 `一元对数概率 + 上下文 bigram（有则加）+ 个人权重` 排序；逐级缩短至单字。
+3. 按文本去重。首帧最多 64 条；`candidates(offset, limit)` 分页取更多。
+- 单次合成按键上限 48，超出的字符忽略并在 `Frame` 里标记。
+
+### 7.4 上屏流程
+- `Select(i)` 选中全覆盖候选：`Frame.commit = Some(text)`，合成清空，调用 `Learner::on_commit`。
+- 选中部分候选：追加到已上屏段，剩余按键以该词为上下文重算。
+- `Space` 等于 `Select(0)`；`Enter` 把原始字母原样上屏；`Backspace` 在有按键时删一个键，按键为空且有已上屏段时恢复上一段；`Escape` 清空合成不上屏。
+- 上屏后 `predictions(limit)` 返回末词的 bigram 后继。
+- preedit 格式：按最优路径的音节边界分组，组间空格；全拼显示原始字母按音节分组，双拼显示原始键按两键分组，尾部未匹配部分原样显示。
+
+### 7.5 引擎 API
+
+```rust
+pub struct Engine { /* base, config, composition, learner */ }
+impl Engine {
+    pub fn new(base: Base, config: EngineConfig) -> Self;
+    pub fn with_learner(self, learner: Box<dyn Learner>) -> Self;
+    pub fn handle(&mut self, event: KeyEvent) -> Frame;
+    pub fn candidates(&self, offset: usize, limit: usize) -> Vec<Candidate>;
+    pub fn predictions(&self, limit: usize) -> Vec<Candidate>;
+    pub fn reset(&mut self);
+}
+pub enum KeyEvent { Char(u8), Backspace, Space, Enter, Select(u16), Escape }
+pub struct Frame {
+    pub preedit: Vec<PreeditSegment>,   // { text: String, kind: Committed | Pending | Raw }
+    pub candidates: Vec<Candidate>,
+    pub commit: Option<String>,
+    pub has_more: bool,
+    pub truncated: bool,
+}
+pub struct Candidate { pub text: TextRef, pub key_span: u16, pub kind: CandidateKind }
+pub enum TextRef { Static { word_id: u32 }, Owned(String) }
+pub enum CandidateKind { Sentence, Word, Char, Raw }
+pub struct EngineConfig { scheme: InputScheme, beam_width, span_candidates, abbrev_span_candidates, max_candidates, /* 其余见附录 B */ }
+```
+
+- `Base` 由路径打开：`Base::open(path) -> Result<Base, Error>`。引擎一次只持有一份；宿主换数据时重建引擎。
+- `TextRef::Static` 供第三子项目零拷贝：Swift 端从 mmap 基址加 `SLOT[word_id]` 的偏移读文本。合成整句必然是新字符串，走 `Owned`。
+- 所有可调常数集中在 `lingxi-engine/src/ranking/constants.rs`，`EngineConfig` 可覆盖，CLI `--tune 名=值` 透传。
+- `handle` 永不 panic、永不返回错误。
+
+## 8. 学习与落盘（`lingxi-learning`）
+
+### 8.1 Learner trait（定义在 `lingxi-engine`）
+
+```rust
+pub trait Learner {
+    fn user_words(&self) -> Option<&Dictionary>;
+    fn weight(&self, text: &str) -> f32;
+    fn personal_log_prob(&self, context: &[&str], word: &str) -> Option<(f32, f32)>; // (logp, μ)
+    fn on_commit(&mut self, segments: &[CommittedSegment], context: Option<&str>);
+}
+pub struct CommittedSegment { pub text: String, pub syllables: Vec<u16>, pub source: SegmentSource }
+pub enum SegmentSource { Static(u32), User, Sentence, Raw }
+```
+
+### 8.2 内存表
+- 字符串驻留：文本 → u32 id，一张表。
+- 选择计数：id → 次数；上限 5 万条，超限整体减半并丢弃归零项。`weight(text) = min(ln(1 + 次数), 上限)`。
+- 用户词：音节键 → 文本 id；上限 2 万条。**只在一次上屏由两段以上部分选择组成时建词**，词长 ≤ 8 字；音节键取合成时的音节路径，不推读音。变更时用 `Dictionary::Owned` 重建视图。
+- 个人 n-gram：二元与三元计数，上限 10 万转移，超限整体减半。按空格接受的整句只更新 n-gram，不建词。
+- 最坏总占用 ≤ 5MB。
+
+### 8.3 落盘
+- 三个 TSV：`words.tsv`（音节键、文本、建词时间）、`counts.tsv`（文本、次数）、`ngram.tsv`（前文、词、次数）。首行 `# lingxi-learning v1`。文本字段禁止制表符与换行，写入前校验，违规条目丢弃并计数。
+- 原子写：临时文件加 rename。触发：`on_commit` 后防抖 2 秒；`reset()` 时若有脏数据立即写。
+- 落盘线程只接收不可变快照（channel 传 `Arc<Snapshot>`），主线程不等待。
+- 加载：坏行跳过并计数；整文件解析失败改名为 `*.corrupt` 后从空表启动。加载失败永不阻止引擎启动。
+- 目录由宿主注入。
+
+## 9. 数据生产
+
+### 9.1 两份基础数据
+
+| 文件 | 内容 | 许可 | 分发 |
+|---|---|---|---|
+| `seed.lx` | 8105 字（`pinyin-data`）加 `phrase-pinyin-data` 短语，约 10 万条；LCCC 训的小语言模型 | 数据 MIT / Unicode；语料 MIT | 随 App 打包 |
+| `base.lx` | rime-ice 全量导入：`8105`、`base`、`ext`、`tencent`（按字推音）、`others` 中的非容错部分；维基加 LCCC 训的完整语言模型 | GPL-3.0-only | 宿主首启从我们的服务器下载 |
+
+引擎一次只加载一份。宿主规则：`base.lx` 存在且校验通过用它，否则用 `seed.lx`；下载完成后重建引擎。
+
+### 9.2 `lx-build`（Rust）
+- 子命令：`import-rime`、`import-tsv`、`count`（语料统计）、`pack`、`report`。
+- Rime 导入器：解析 `dict.yaml` 三列（词、注音、权重）；缺注音列按字表推读音；`columns` 声明与 `import_tables` 均支持；权重缺省 100。
+- 读音推导：字级读音来自 `pinyin-data`，短语级来自 `phrase-pinyin-data`；含多音字且未被短语表覆盖的词记入报告，语料一元计数低于阈值的不进词库。
+- 切词：用目标词表做正向最大匹配，统计一元、二元；句子边界用 `<s>`。多线程按分片统计后合并。
+- 剪枝：二元次数 < 3 丢弃；每前词最多 512 后继按次数取；词条裁剪按权重与一元计数。
+- 插值量化后打包；同时输出 `report.md`：条数、体积、多音字未覆盖数、剪枝前后对比、构建 id。
+- 原始计数保留在 `data/generated/counts/`，不入库不随包。
+
+### 9.3 `tools/corpus`（Python）
+- 下载 HF `wikimedia/wikipedia` 中文快照与 LCCC-base，钉数据集版本。
+- OpenCC `t2s`，去标记，按句号问号叹号切句，只保留 CJK 占比 ≥ 80% 的句子。
+- 留出：按句子哈希取 1% 为评测集，不进统计。产出 `heldout-wiki.tsv` 与 `heldout-lccc.tsv`，每行「句子、全拼按键、小鹤按键」，按键由 `lx-build` 用读音表生成。
+- 一个 `Makefile` 串起下载到打包的全部步骤，可重复。
+
+### 9.4 许可材料
+- `assets/` 每个来源带 LICENSE 副本与来源说明；`lx-build` 生成 `NOTICE`；`META` 记 SPDX 与来源。
+- `base.lx` 的合规包：构建配方、rime-ice 版本号与 LICENSE、`NOTICE`，随核心仓库公开。
+- 动手前逐个核对：`pinyin-data`、`phrase-pinyin-data`、jieba、THUOCL、LCCC 的 LICENSE 文件；腾讯词向量的原始许可条款。本文所列许可来自记忆与仓库文件头，未逐一核实。
+
+## 10. 错误处理
+- 每个 crate 用 `thiserror` 定义错误；引擎统一 `lingxi_engine::Error`。分类：`Format`（魔数、版本、越界、对齐）、`Io`、`Data`（音节表哈希不符、构建 id 不符）、`Learning`（落盘失败，仅记日志）。
+- 加载路径全 `Result`；按键路径无 `Result`、无 panic，非法输入退化为原始字母 preedit。
+- 日志只用 `log` 门面，引擎不带实现。
+- 属性测试保证：任意 `KeyEvent` 流不 panic；preedit 的按键总数恒等于已输入键数；候选 `key_span` 不超过剩余键数。
+
+## 11. 测试与评测
+
+### 11.1 测试（TDD，覆盖率 ≥ 80%）
+- `lingxi-format`：写读往返、坏头拒绝、越界分节拒绝、`Owned` 与 `Mapped` 行为一致。
+- `lingxi-pinyin`：音节表与字母序不变量（约 412 条，以静态表为准）、trie 匹配、切分用例（`xian` / `xi'an`、`nh` 简拼、末尾半音节、撇号）、小鹤全表含零声母与 `v` 键歧义过滤。
+- `lingxi-dict`：样例词库上精确、前缀、简拼、区间跳块、多词库合并、线性扫描阈值边界。
+- `lingxi-lm`：CSR 二分、插值算术、量化误差上界、`successors` 排序。
+- `lingxi-engine`：手搭小词图的 Viterbi、增量与整体重算结果一致、候选顺序、上屏状态机、联想、`TextRef` 解析。
+- `lingxi-learning`：计数与衰减、建词条件、n-gram 折扣、落盘往返、坏行与坏文件容错、快照不阻塞。
+- 端到端黄金用例（`assets/sample`）：小鹤 `hcde` 首选「好的」、全拼 `nihao` 首选「你好」、部分上屏续打、退格恢复段。
+- 学习回归：手写 200 句喂两遍，第二遍字准确率 ≥ 第一遍，指定用例翻转。
+- CI：fmt、clippy `-D warnings`、test、llvm-cov 阈值、`cargo audit`、`cargo check --target aarch64-apple-ios`。
+
+### 11.2 评测（`lingxi-cli`）
+- `query <按键> [--scheme xiaohe|quanpin] [--explain]`：打印 preedit 与候选；`--explain` 打印中选路径与前 5 条落选路径的分数拆解。
+- `eval --set <tsv> [--scheme] [--tune k=v ...] [--report <path>]`：每句冷启动；指标：整句首选率、字准确率、每键延迟 p50/p99、总耗时。报告写 `docs/eval/<日期>-<集合>.md`。
+- `bench`：30 键长输入逐键延迟；加载后 `phys_footprint` 的匿名与映射拆分。
+- 评测集：`heldout-wiki.tsv`、`heldout-lccc.tsv`（生成，gitignore，配方固定）；`assets/eval/hand-200.tsv`（手写日常手机输入，按键人工核对，入库）。
+
+## 12. 分期
+0. 仓库骨架、CI、`lingxi-format`、`assets/sample`
+1. `lingxi-pinyin`、`lingxi-dict`、`lingxi-cli query`，样例数据跑通
+2. `tools/corpus`、`lx-build`，产出真实 `seed.lx` 与 `base.lx` 及构建报告
+3. `lingxi-lm`、整句转换、`eval`，跑出三个集合的基线报告
+4. `lingxi-learning` 与落盘，学习回归测试
+5. 性能收口：增量路径、`SpanCache`、`bench`，验收报告
+
+## 13. 风险与未验证假设
+- iOS jetsam 是否计入干净映射页：第三子项目 spike 验证。
+- 85% 字准确率是经验估计；基线不到时先看数据（剪枝、切词、多音字），再看算法（trigram、神经重排）。
+- 腾讯词向量按字推音的多音字错误会被语言模型放大；构建报告盯数量，必要时对未覆盖多音字词提高准入阈值。
+- rime-ice 上游「华宇野风系统词库」来源不清；我们以 GPL 分发 `base.lx` 并不进安装包，把风险限制在下载服务侧。
+- Mac 延迟是真机的量级参考，不是保证。
+- 评测按键由读音表生成，与词库读音同源；手写 200 句的人工核对是唯一独立尺子。
+
+## 14. 参考项目与使用边界
+- `/Volumes/TBU/Github/qingjian`（GPL-3.0-or-later）：学 crate 分层、`.qj` 容器、词图与束搜索、个人 n-gram 插值、评测方法；不复制代码。
+- `/Volumes/TBU/Github/rime-ice`（GPL-3.0-only）：数据经导入器进入 `base.lx`，以 GPL 分发；小鹤映射表作为核对事实。
+- `/Volumes/TBU/Github/squirrel`（GPL-3.0）与 librime（BSD-3）：只学 schema 与 translator 设计。
+- `/Volumes/TBU/Github/KeyboardKit`：tag `8.9.0` 及以前为 MIT 源码；与本子项目无关，留给 UI 子项目。
+
+## 附录 A：小鹤双拼映射（公开方案事实）
+
+声母：`zh → v`，`ch → i`，`sh → u`，其余同字母。
+
+韵母键：
+
+| 键 | 韵母 | 键 | 韵母 |
+|---|---|---|---|
+| q | iu | w | ei |
+| r | uan | t | ue / üe |
+| y | un | o | uo |
+| p | ie | s | ong / iong |
+| d | ai | f | en |
+| g | eng | h | ang |
+| j | an | k | ing / uai |
+| l | iang / uang | z | ou |
+| x | ia / ua | c | ao |
+| v | ui / ü | b | in |
+| n | iao | m | ian |
+| a | a | e | e |
+| i | i | u | u |
+
+零声母：单元音双写（`aa`、`oo`、`ee`）；两字母韵母原样（`ai`、`an`、`ao`、`ei`、`en`、`er`、`ou`）；`ang → ah`，`eng → eg`。一键多韵母的歧义由音节表过滤消除。
+
+## 附录 B：常数默认值
+
+| 常数 | 值 | 位置 |
+|---|---|---|
+| 束宽 | 8 | engine |
+| 格子候选数 / 简拼格子候选数 | 6 / 20 | engine |
+| 词最大音节数 | 8 | engine |
+| 每起点最大音节路径数 | 64 | engine |
+| 合成按键上限 | 48 | engine |
+| 首帧候选上限 | 64 | engine |
+| 回退惩罚 / 占位边分 | -4.0 / -30.0 | engine |
+| 个人插值 K / μ 上限 | 8 / 0.5 | engine |
+| 三元绝对折扣 / 个人二元插值 | 0.75 / 0.8 | engine |
+| 个人权重上限 | ln(1 + 64) | engine |
+| 插值 λ | 0.8 | lx-build |
+| 二元最小次数 / 每前词最大后继 | 3 / 512 | lx-build |
+| 量化范围 | [-20, 0] 奈特，u16 | lx-build |
+| 线性扫描阈值 | 48 条 | dict |
+| 学习表上限 | 计数 5 万、用户词 2 万、n-gram 10 万 | learning |
+| 落盘防抖 | 2 秒 | learning |
+
+这些值多数与 qingjian 的取值相同，属于文献常见量级，不是从其代码复制；v1 用 `--tune` 在留出集上重新扫描。

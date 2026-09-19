@@ -8,9 +8,11 @@ pub mod container;
 pub mod error;
 pub mod layout;
 pub mod le;
+pub mod writer;
 
 pub use container::Container;
 pub use error::{Error, Tag};
 pub use layout::header::{FORMAT_VERSION, HEADER_LEN, Header, MAGIC};
 pub use layout::kind::Kind;
 pub use layout::section::{ALIGN, SECTION_ENTRY_LEN, SectionEntry};
+pub use writer::Writer;

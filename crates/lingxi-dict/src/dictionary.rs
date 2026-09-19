@@ -36,7 +36,9 @@ impl Dictionary {
     pub fn text(&self, id: WordId) -> Option<&str> {
         let slot = self.slots.get(id as usize)?;
         let start = slot.text_off.get() as usize;
-        self.text.get(start..start + usize::from(slot.text_len))
+        // 记录字段来自磁盘，不信任它们：溢出就当没有这个词，不 panic。
+        let end = start.checked_add(usize::from(slot.text_len))?;
+        self.text.get(start..end)
     }
 
     pub fn logp(&self, id: WordId) -> Option<f32> {
@@ -59,8 +61,8 @@ impl Dictionary {
         if pos >= usize::from(entry.key_len) {
             return None;
         }
-        self.keys
-            .get(entry.key_off.get() as usize + pos)
-            .map(|s| s.get())
+        // 记录字段来自磁盘，不信任它们：溢出就当越界，不 panic。
+        let index = (entry.key_off.get() as usize).checked_add(pos)?;
+        self.keys.get(index).map(|s| s.get())
     }
 }

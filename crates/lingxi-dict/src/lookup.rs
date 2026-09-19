@@ -61,7 +61,10 @@ impl Dictionary {
             }
             if (pos..specs.len()).all(|p| self.matches_at(entry, p, specs[p])) {
                 let first = entry.first_slot.get();
-                out.extend(first..first + u32::from(entry.slot_count.get()));
+                // 记录字段来自磁盘，不信任它们：溢出就当没有词，不 panic。
+                if let Some(end) = first.checked_add(u32::from(entry.slot_count.get())) {
+                    out.extend(first..end);
+                }
             }
         }
     }

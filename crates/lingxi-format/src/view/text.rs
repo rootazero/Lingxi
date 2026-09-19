@@ -5,7 +5,11 @@ use std::sync::Arc;
 use crate::container::Container;
 use crate::error::{Error, Tag};
 
-pub enum Text {
+/// 公开的门面：内部后端（`Owned`/`Mapped`）不对外暴露，安全代码无法绕过
+/// `mapped` 的 UTF-8 校验直接构造出一个未经校验的 `Mapped`。
+pub struct Text(TextInner);
+
+enum TextInner {
     Owned(String),
     Mapped {
         container: Arc<Container>,
@@ -15,7 +19,7 @@ pub enum Text {
 
 impl Text {
     pub fn owned(text: String) -> Text {
-        Text::Owned(text)
+        Text(TextInner::Owned(text))
     }
 
     pub fn mapped(container: Arc<Container>, tag: Tag) -> Result<Text, Error> {
@@ -23,16 +27,21 @@ impl Text {
             .section_range(tag)
             .ok_or(Error::MissingSection(tag))?;
         std::str::from_utf8(&container.bytes()[range.clone()]).map_err(|_| Error::BadUtf8(tag))?;
-        Ok(Text::Mapped { container, range })
+        Ok(Text(TextInner::Mapped { container, range }))
     }
 
     pub fn as_str(&self) -> &str {
-        match self {
-            Text::Owned(text) => text,
-            Text::Mapped { container, range } => {
+        match &self.0 {
+            TextInner::Owned(text) => text,
+            TextInner::Mapped { container, range } => {
                 let bytes = &container.bytes()[range.clone()];
-                // SAFETY: `mapped` 构造时已整体校验过 UTF-8；映射只读，数据文件只整体替换、
-                // 从不就地修改，所以内容与校验时一致。
+                // SAFETY: `TextInner::Mapped` 是私有变体，唯一的构造入口是
+                // `Text::mapped`，它已经对 `container.bytes()[range]` 整体做过一次
+                // UTF-8 校验才把值存进去；外部代码没有办法绕过这个校验直接拿到一个
+                // `TextInner::Mapped`。`Container` 一旦构造完成就不可变——mmap 以只读
+                // 方式打开，`.lx` 文件也只整体替换（写临时文件再 rename），从不就地
+                // 修改（container.rs 的 `Container::open`）——所以 `range` 处的字节
+                // 与校验时完全一致，`from_utf8_unchecked` 不会读到非法 UTF-8。
                 unsafe { std::str::from_utf8_unchecked(bytes) }
             }
         }

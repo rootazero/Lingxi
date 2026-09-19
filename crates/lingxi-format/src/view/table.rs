@@ -7,7 +7,11 @@ use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
 use crate::container::Container;
 use crate::error::{Error, Tag};
 
-pub enum Table<T> {
+/// 公开的门面：内部后端（`Owned`/`Mapped`）不对外暴露，安全代码无法绕过
+/// `mapped` 的长度校验直接构造出一个长度不是元素整数倍的 `Mapped`。
+pub struct Table<T>(TableInner<T>);
+
+enum TableInner<T> {
     Owned(Vec<T>),
     Mapped {
         container: Arc<Container>,
@@ -17,7 +21,7 @@ pub enum Table<T> {
 
 impl<T: FromBytes + Immutable + KnownLayout + Unaligned> Table<T> {
     pub fn owned(items: Vec<T>) -> Table<T> {
-        Table::Owned(items)
+        Table(TableInner::Owned(items))
     }
 
     /// 校验分节长度是元素大小的整数倍；之后 `as_slice` 不会失败。
@@ -33,14 +37,14 @@ impl<T: FromBytes + Immutable + KnownLayout + Unaligned> Table<T> {
                 elem,
             });
         }
-        Ok(Table::Mapped { container, range })
+        Ok(Table(TableInner::Mapped { container, range }))
     }
 
     pub fn as_slice(&self) -> &[T] {
-        match self {
-            Table::Owned(items) => items,
+        match &self.0 {
+            TableInner::Owned(items) => items,
             // 构造时已校验长度，且 T 无对齐要求，转换不可能失败；空切片只是类型上的兜底。
-            Table::Mapped { container, range } => {
+            TableInner::Mapped { container, range } => {
                 <[T]>::ref_from_bytes(&container.bytes()[range.clone()]).unwrap_or(&[])
             }
         }

@@ -1,0 +1,22 @@
+[package]
+name = "lingxi-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "灵犀核心引擎命令行：查询、打包"
+
+[[bin]]
+name = "lingxi"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+clap.workspace = true
+lingxi-dict.workspace = true
+lingxi-engine.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

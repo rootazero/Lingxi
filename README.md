@@ -16,7 +16,7 @@ cargo run -p lingxi-cli -- query hcde --scheme xiaohe --dict assets/sample/sampl
 
 ```bash
 cargo fmt --all --check
-cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets --all-features -- -D warnings
 cargo test --workspace
 cargo llvm-cov --workspace --fail-under-lines 80
 cargo audit

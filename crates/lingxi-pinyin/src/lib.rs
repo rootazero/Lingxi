@@ -2,8 +2,11 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod quanpin;
+pub mod spec;
 pub mod syllable;
 
+pub use spec::{Edge, SyllableSpec};
 pub use syllable::{
     INITIALS, SYLLABLE_COUNT, SYLLABLES, TABLE_HASH, is_initial, prefix_range, syllable,
     syllable_id, table_hash, table_text,

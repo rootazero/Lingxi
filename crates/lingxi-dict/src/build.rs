@@ -29,7 +29,7 @@ impl Dictionary {
         let mut start = 0;
         while start < entries.len() {
             let end = group_end(&entries, start);
-            tables.push_group(&entries[start..end], total);
+            tables.push_group(&entries[start..end], total)?;
             start = end;
         }
         Ok(tables.finish())
@@ -59,6 +59,19 @@ fn group_end(entries: &[Entry], start: usize) -> usize {
             .count()
 }
 
+/// 累计偏移/计数会随词库规模增长；溢出时报错而不是静默截断进磁盘布局。
+fn checked_u32(value: usize, what: &str) -> Result<U32, Error> {
+    u32::try_from(value)
+        .map(U32::new)
+        .map_err(|_| Error::InvalidEntry(format!("dictionary too large: {what} exceeds u32")))
+}
+
+fn checked_u16(value: usize, what: &str) -> Result<U16, Error> {
+    u16::try_from(value)
+        .map(U16::new)
+        .map_err(|_| Error::InvalidEntry(format!("dictionary too large: {what} exceeds u16")))
+}
+
 #[derive(Default)]
 struct Tables {
     keys: Vec<U16>,
@@ -68,28 +81,32 @@ struct Tables {
 }
 
 impl Tables {
-    fn push_group(&mut self, group: &[Entry], total: f64) {
-        let key_off = self.keys.len();
+    fn push_group(&mut self, group: &[Entry], total: f64) -> Result<(), Error> {
+        let key_off = checked_u32(self.keys.len(), "key_off")?;
         self.keys
             .extend(group[0].syllables.iter().map(|&s| U16::new(s)));
-        let first_slot = self.slots.len();
+        let first_slot_idx = self.slots.len();
+        let first_slot = checked_u32(first_slot_idx, "first_slot")?;
         let mut seen: HashSet<&str> = HashSet::new();
         for entry in group.iter().filter(|e| seen.insert(e.text.as_str())) {
             let logp = (f64::from(entry.weight.max(1)) / total).ln() as f32;
+            let text_off = checked_u32(self.text.len(), "text_off")?;
             self.slots.push(Slot {
-                text_off: U32::new(self.text.len() as u32),
+                text_off,
                 text_len: entry.text.len() as u8,
                 flags: 0,
                 logp_q: U16::new(encode_logp(logp)),
             });
             self.text.push_str(&entry.text);
         }
+        let slot_count = checked_u16(self.slots.len() - first_slot_idx, "slot_count")?;
         self.index.push(KeyIndex {
-            key_off: U32::new(key_off as u32),
+            key_off,
             key_len: group[0].syllables.len() as u8,
-            first_slot: U32::new(first_slot as u32),
-            slot_count: U16::new((self.slots.len() - first_slot) as u16),
+            first_slot,
+            slot_count,
         });
+        Ok(())
     }
 
     fn finish(self) -> Dictionary {
@@ -141,6 +158,20 @@ mod tests {
         .unwrap();
         assert!((dict.logp(0).unwrap() - 0.75_f32.ln()).abs() < 0.001);
         assert!((dict.logp(1).unwrap() - 0.25_f32.ln()).abs() < 0.001);
+    }
+
+    #[test]
+    fn checked_helpers_reject_overflow_without_allocating() {
+        assert!(matches!(checked_u16(5, "x"), Ok(v) if v.get() == 5));
+        assert!(matches!(
+            checked_u16(usize::from(u16::MAX) + 1, "slot_count"),
+            Err(Error::InvalidEntry(msg)) if msg.contains("slot_count")
+        ));
+        assert!(matches!(checked_u32(5, "x"), Ok(v) if v.get() == 5));
+        assert!(matches!(
+            checked_u32(u32::MAX as usize + 1, "text_off"),
+            Err(Error::InvalidEntry(msg)) if msg.contains("text_off")
+        ));
     }
 
     #[test]

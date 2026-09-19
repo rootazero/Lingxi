@@ -1,0 +1,5 @@
+/target
+/data/
+*.lx
+!assets/**/*.lx
+.DS_Store

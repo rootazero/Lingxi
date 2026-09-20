@@ -1,5 +1,6 @@
 //! 任意事件流不 panic，且 Frame 自洽：Pending/Raw 段的字节数 == 剩余键数，Committed 段数
-//! == 已上屏段数，键数 ≤ 48，候选 ≤ 64 且覆盖 ≤ 剩余键数，commit 文本非空。
+//! == 已上屏段数，键数 ≤ 48，候选 ≤ 64 且覆盖 ≤ 剩余键数，commit 文本非空；键非空时首位候选
+//! 存在且覆盖全部剩余键。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use lingxi_engine::testkit::{sample_base_with_lm, sample_dictionary};
 use lingxi_engine::{Base, Engine, EngineConfig, InputScheme, KeyEvent, PreeditKind};
@@ -43,6 +44,11 @@ proptest! {
             prop_assert!(engine.keys().len() <= 48);
             prop_assert!(frame.candidates.len() <= 64);
             prop_assert!(frame.candidates.iter().all(|c| usize::from(c.key_span) <= engine.keys().len()));
+            if !engine.keys().is_empty() {
+                let first = frame.candidates.first();
+                prop_assert!(first.is_some());
+                prop_assert_eq!(usize::from(first.unwrap().key_span), engine.keys().len());
+            }
             if let Some(commit) = &frame.commit {
                 prop_assert!(!commit.is_empty());
                 prop_assert!(engine.keys().is_empty() && engine.segment_count() == 0);

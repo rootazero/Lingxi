@@ -9,6 +9,7 @@ pub mod constants;
 pub mod dag;
 pub mod engine;
 pub mod error;
+pub mod lattice;
 pub mod preedit;
 pub mod scorer;
 pub mod types;

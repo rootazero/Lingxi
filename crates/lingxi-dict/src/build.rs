@@ -6,14 +6,32 @@ use lingxi_format::quant::encode_logp;
 use lingxi_format::{Table, Text};
 
 use crate::dictionary::Dictionary;
-use crate::entry::Entry;
+use crate::entry::{Entry, ScoredEntry};
 use crate::error::Error;
 use crate::record::{KeyIndex, MAX_SYLLABLES, MAX_TEXT_BYTES, Slot};
 
 impl Dictionary {
     /// 键按音节 id 序列字典序，同键内按权重降序；同键同文本只保留权重最高的一条。
     /// 一元对数概率 = ln(weight / 全部权重之和)，权重 0 按 1 计。
-    pub fn from_entries(mut entries: Vec<Entry>) -> Result<Dictionary, Error> {
+    pub fn from_entries(entries: Vec<Entry>) -> Result<Dictionary, Error> {
+        if entries.is_empty() {
+            return Err(Error::Empty);
+        }
+        let total: f64 = entries.iter().map(|e| f64::from(e.weight.max(1))).sum();
+        let scored = entries
+            .into_iter()
+            .map(|e| ScoredEntry {
+                logp: (f64::from(e.weight.max(1)) / total).ln() as f32,
+                syllables: e.syllables,
+                text: e.text,
+                flags: 0,
+            })
+            .collect();
+        Dictionary::from_scored(scored)
+    }
+
+    /// 键按音节 id 序列字典序，同键内按 logp 降序再按文本；同键同文本只留 logp 最大的一条。
+    pub fn from_scored(mut entries: Vec<ScoredEntry>) -> Result<Dictionary, Error> {
         if entries.is_empty() {
             return Err(Error::Empty);
         }
@@ -21,27 +39,27 @@ impl Dictionary {
         entries.sort_by(|a, b| {
             a.syllables
                 .cmp(&b.syllables)
-                .then(b.weight.cmp(&a.weight))
+                .then(b.logp.total_cmp(&a.logp))
                 .then(a.text.cmp(&b.text))
         });
-        let total: f64 = entries.iter().map(|e| f64::from(e.weight.max(1))).sum();
         let mut tables = Tables::default();
         let mut start = 0;
         while start < entries.len() {
             let end = group_end(&entries, start);
-            tables.push_group(&entries[start..end], total)?;
+            tables.push_group(&entries[start..end])?;
             start = end;
         }
         Ok(tables.finish())
     }
 }
 
-fn validate(entries: &[Entry]) -> Result<(), Error> {
+fn validate(entries: &[ScoredEntry]) -> Result<(), Error> {
     for entry in entries {
         let bad = entry.syllables.is_empty()
             || entry.syllables.len() > MAX_SYLLABLES
             || entry.text.is_empty()
-            || entry.text.len() > MAX_TEXT_BYTES;
+            || entry.text.len() > MAX_TEXT_BYTES
+            || entry.logp.is_nan();
         if bad {
             return Err(Error::InvalidEntry(entry.text.clone()));
         }
@@ -50,7 +68,7 @@ fn validate(entries: &[Entry]) -> Result<(), Error> {
 }
 
 /// `start` 所在键组的结束下标（不含）；`entries` 已排序。
-fn group_end(entries: &[Entry], start: usize) -> usize {
+fn group_end(entries: &[ScoredEntry], start: usize) -> usize {
     let key = &entries[start].syllables;
     start
         + entries[start..]
@@ -81,7 +99,7 @@ struct Tables {
 }
 
 impl Tables {
-    fn push_group(&mut self, group: &[Entry], total: f64) -> Result<(), Error> {
+    fn push_group(&mut self, group: &[ScoredEntry]) -> Result<(), Error> {
         let key_off = checked_u32(self.keys.len(), "key_off")?;
         self.keys
             .extend(group[0].syllables.iter().map(|&s| U16::new(s)));
@@ -89,13 +107,12 @@ impl Tables {
         let first_slot = checked_u32(first_slot_idx, "first_slot")?;
         let mut seen: HashSet<&str> = HashSet::new();
         for entry in group.iter().filter(|e| seen.insert(e.text.as_str())) {
-            let logp = (f64::from(entry.weight.max(1)) / total).ln() as f32;
             let text_off = checked_u32(self.text.len(), "text_off")?;
             self.slots.push(Slot {
                 text_off,
                 text_len: entry.text.len() as u8,
-                flags: 0,
-                logp_q: U16::new(encode_logp(logp)),
+                flags: entry.flags,
+                logp_q: U16::new(encode_logp(entry.logp)),
             });
             self.text.push_str(&entry.text);
         }
@@ -123,6 +140,7 @@ impl Tables {
 mod tests {
     use super::*;
     use crate::entry::Entry;
+    use crate::record::{FLAG_AMBIGUOUS, FLAG_INFERRED};
 
     fn entries() -> Vec<Entry> {
         vec![
@@ -205,6 +223,58 @@ mod tests {
         };
         assert!(matches!(
             Dictionary::from_entries(vec![empty_text]),
+            Err(Error::InvalidEntry(_))
+        ));
+    }
+
+    #[test]
+    fn from_scored_orders_by_logp_and_keeps_flags() {
+        let dict = Dictionary::from_scored(vec![
+            ScoredEntry {
+                syllables: vec![119],
+                text: "号".into(),
+                logp: -3.0,
+                flags: 0,
+            },
+            ScoredEntry {
+                syllables: vec![119],
+                text: "好".into(),
+                logp: -1.0,
+                flags: FLAG_INFERRED,
+            },
+            ScoredEntry {
+                syllables: vec![119],
+                text: "好".into(),
+                logp: -5.0,
+                flags: 0,
+            },
+            ScoredEntry {
+                syllables: vec![63],
+                text: "的".into(),
+                logp: -0.5,
+                flags: FLAG_AMBIGUOUS,
+            },
+        ])
+        .unwrap();
+        assert_eq!(dict.len(), 3);
+        assert_eq!(dict.text(0), Some("的"));
+        assert_eq!(dict.text(1), Some("好"));
+        assert_eq!(dict.text(2), Some("号"));
+        assert_eq!(dict.flags(0), Some(FLAG_AMBIGUOUS));
+        assert_eq!(dict.flags(1), Some(FLAG_INFERRED));
+        assert_eq!(dict.flags(9), None);
+        assert!((dict.logp(1).unwrap() + 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn from_scored_rejects_nan() {
+        assert!(matches!(
+            Dictionary::from_scored(vec![ScoredEntry {
+                syllables: vec![1],
+                text: "x".into(),
+                logp: f32::NAN,
+                flags: 0
+            }]),
             Err(Error::InvalidEntry(_))
         ));
     }

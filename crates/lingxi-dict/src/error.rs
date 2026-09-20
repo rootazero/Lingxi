@@ -4,7 +4,9 @@ pub enum Error {
     InvalidSyllable(String),
     #[error("line {line}: {msg}")]
     Parse { line: usize, msg: String },
-    #[error("entry `{0}` is invalid: empty text, text over 255 bytes, or 0 / over 8 syllables")]
+    #[error(
+        "entry `{0}` is invalid: empty text, text over 255 bytes, 0 / over 8 syllables, or logp is NaN"
+    )]
     InvalidEntry(String),
     #[error("dictionary has no entries")]
     Empty,

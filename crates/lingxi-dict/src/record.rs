@@ -7,6 +7,11 @@ pub type WordId = u32;
 pub const MAX_SYLLABLES: usize = 8;
 pub const MAX_TEXT_BYTES: usize = 255;
 
+/// `Slot.flags` bit0：读音由字表推得（如无注音的条目）。
+pub const FLAG_INFERRED: u8 = 0b01;
+/// `Slot.flags` bit1：推音时含多音字且未被短语表覆盖。
+pub const FLAG_AMBIGUOUS: u8 = 0b10;
+
 pub const TAG_SYLL: Tag = *b"SYLL";
 pub const TAG_KEYS: Tag = *b"KEYS";
 pub const TAG_KIDX: Tag = *b"KIDX";

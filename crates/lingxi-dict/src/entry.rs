@@ -20,6 +20,15 @@ impl Entry {
     }
 }
 
+/// 已经算好对数概率的条目：`lx-build pack` 的输出、`from_scored` 的输入。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScoredEntry {
+    pub syllables: Vec<u16>,
+    pub text: String,
+    pub logp: f32,
+    pub flags: u8,
+}
+
 /// 空格分隔的音节串 → id 序列；任何一个音节不认识就整体失败。
 pub fn parse_pinyin(pinyin: &str) -> Result<Vec<u16>, Error> {
     pinyin

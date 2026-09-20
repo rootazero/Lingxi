@@ -1,7 +1,7 @@
 # 灵犀核心引擎 v1 设计（lingxi-core）
 
 - 日期：2026-09-19
-- 状态：设计已逐节确认，待用户终审后进入实施计划
+- 状态：设计已逐节确认；计划 1（分期 0–1）已实施合入 main；2026-09-20 按计划 2 的 brainstorm 修订 §5.3、§6.1、§6.2、§7.2、§7.3、§9、§12、附录 B，修订处标「2026-09-20 修订」
 - 上游文档：`/Volumes/TBU/Workspace/Resonance/Resonance_Architecture_Notes.md`（整体架构笔记）
 - 本文只覆盖第一个子项目：平台无关的 Rust 中文转换引擎。iOS 键盘 UI、FFI 桥接、AI 云端、语音、macOS 输入法各自另立 spec。
 
@@ -87,7 +87,7 @@ lingxi-pinyin     音节表、音节 trie、SyllableSpec、双拼 Scheme 解码�
      ▲
 lingxi-dict       词库视图：u16 音节键排序数组加词槽，按位置二分收窄；多词库聚合查询
      ▲
-lingxi-lm         词级 bigram CSR 视图；查表与回退（只依赖 format，不依赖 dict）
+lingxi-lm         词级 bigram CSR 视图；查表与回退（只依赖 format，不依赖 dict）；读取端在分期 2 交付（2026-09-20 修订）
      ▲
 lingxi-engine     Engine 门面：composing 状态机、音节 DAG、词图与束 Viterbi、候选组装、排序、上屏、联想、trait 接缝
      ▲
@@ -110,7 +110,7 @@ tools/corpus      Python：维基与 LCCC 下载、OpenCC 繁转简、清洗切�
 - 第一节固定 `META`：TOML 文本，字段：名称、SPDX 许可、署名、来源清单、条数、构建参数（λ、剪枝阈值、后继上限、量化范围）。引擎不解析 META，只有工具和人读。
 - 打开：mmap 只读 `MAP_PRIVATE`，校验魔数、版本、分节边界与对齐，`Text` 节做一次 UTF-8 校验；之后所有访问零拷贝、无解析。
 - 视图：`Table<T>` 解引用 `[T]`，`Text` 解引用 `str`；二者各有 `Owned` 与 `Mapped` 后端，查询代码不区分。`T` 用 `zerocopy` 的小端无对齐类型 `U16`/`U32`，结构体无填充。
-- 写入器：从内存表序列化，供 `lx-build` 与测试使用。
+- 写入器：从内存表序列化，供 `lx-build` 与测试使用。`META` 由 `lx-build pack` 写入并放第一节；测试用的 `Dictionary::save` 不写 `META`，引擎不依赖它（2026-09-20 修订）。
 - 不做磁盘哈希索引；将来若需文本到 id 的索引，用排序数组加二分。
 
 ### 6.2 基础数据布局（一个文件，词库与语言模型同在）
@@ -124,8 +124,11 @@ tools/corpus      Python：维基与 LCCC 下载、OpenCC 繁转简、清洗切�
 | `TEXT` | 词文本 UTF-8 arena | 文本 |
 | `BOFF` | 二元 CSR 偏移，长度 = 词数 + 1，下标即前词 id | U32 |
 | `BSUC` | 二元后继 `{ next: U32, logp_q: U16 }`；同前词段内按 `next` 排序 | 6 字节 |
+| `SSUC` | 句首 `<s>` 的后继，记录同 `BSUC`，按 `next` 排序（2026-09-20 修订） | 6 字节 |
 
 `lingxi-pinyin` 的静态表定义音节 id；打开文件时把静态表哈希与 Header 的 `syllable_hash` 比对，不一致则加载失败。`SYLL` 节是给工具和人看的清单。
+
+`SLOT.flags` 位定义（2026-09-20 修订）：bit0 `INFERRED`，读音由字表推得（如 tencent 无注音条目）；bit1 `AMBIGUOUS`，推音时含多音字且未被短语表覆盖。引擎 v1 不读这两位，只供工具与报告。
 
 ### 6.3 查询语义（`lingxi-dict`）
 - 查询输入是位置序列，每个位置一个 `SyllableSpec { lo: u16, hi: u16, full: bool }`；完整音节 `lo == hi`。
@@ -171,12 +174,12 @@ tools/corpus      Python：维基与 LCCC 下载、OpenCC 繁转简、清洗切�
 - 三元上下文靠回指近似：取前驱的前驱作前二词，不扩状态。
 - 增量：节点 j 的束只依赖前 j 个键。追加键只算新节点；退格丢最后节点；部分上屏后起点变化整体重算。
 - 占位边分 -30.0，保证路径总能走通。
-- 首词上下文：本次合成已上屏段的末词，否则引擎记住的上一次上屏末词；`reset()` 清空。
+- 首词上下文：本次合成已上屏段的末词，否则引擎记住的上一次上屏末词；两者都没有时用 `SSUC`（`<s>` 后继）；`reset()` 清空（2026-09-20 修订：补 `<s>`）。
 - 输出前 K = 3 条全覆盖路径，按文本去重。只有第一条进候选列表，其余只供 `SentenceScorer` 重打分。
 
 ### 7.3 候选组装
 1. 覆盖全部剩余按键的最优整句；若它是单个词库词，与下面去重。
-2. 前缀候选：覆盖最长前缀的词优先；同长度按 `一元对数概率 + 上下文 bigram（有则加）+ 个人权重` 排序；逐级缩短至单字。
+2. 前缀候选：覆盖最长前缀的词优先；同长度先分两层：路径上全部音节都是完整音节的词在前，含半音节或简拼匹配的词在后（2026-09-20 修订：全拼 `xian` 时「西安」「线」排在「想」前；分期 3 实现）；层内按 `一元对数概率 + 上下文 bigram（有则加）+ 个人权重` 排序；逐级缩短至单字。
 3. 按文本去重。首帧最多 64 条；`candidates(offset, limit)` 分页取更多。
 - 单次合成按键上限 48，超出的字符忽略并在 `Frame` 里标记。
 
@@ -253,25 +256,28 @@ pub enum SegmentSource { Static(u32), User, Sentence, Raw }
 
 | 文件 | 内容 | 许可 | 分发 |
 |---|---|---|---|
-| `seed.lx` | 8105 字（`pinyin-data`）加 `phrase-pinyin-data` 短语，约 10 万条；LCCC 训的小语言模型 | 数据 MIT / Unicode；语料 MIT | 随 App 打包 |
-| `base.lx` | rime-ice 全量导入：`8105`、`base`、`ext`、`tencent`（按字推音）、`others` 中的非容错部分；维基加 LCCC 训的完整语言模型 | GPL-3.0-only | 宿主首启从我们的服务器下载 |
+| `seed.lx` | 8105 字全读音（`pinyin-data/kTGHZ2013.txt`，主读音取 `kMandarin_8105.txt`）加 `phrase-pinyin-data/pinyin.txt` 短语约 4.7 万条，合计约 5.5 万条；LCCC 训的小语言模型（2026-09-20 修订：原估 10 万条偏高；`large_pinyin.txt` 混有 CC-BY-SA 的 CEDICT，不用） | 数据 MIT / Unicode；语料 MIT | 随 App 打包 |
+| `base.lx` | rime-ice 全量导入：`8105`、`base`、`ext`、`tencent`（按字推音）、`others` 只取「叠字」段（容错词与错音提示段不取，2026-09-20 修订）；维基加 LCCC 训的完整语言模型 | GPL-3.0-only | 宿主首启从我们的服务器下载 |
 
 引擎一次只加载一份。宿主规则：`base.lx` 存在且校验通过用它，否则用 `seed.lx`；下载完成后重建引擎。
 
 ### 9.2 `lx-build`（Rust）
-- 子命令：`import-rime`、`import-tsv`、`count`（语料统计）、`pack`、`report`。
-- Rime 导入器：解析 `dict.yaml` 三列（词、注音、权重）；缺注音列按字表推读音；`columns` 声明与 `import_tables` 均支持；权重缺省 100。
-- 读音推导：字级读音来自 `pinyin-data`，短语级来自 `phrase-pinyin-data`；含多音字且未被短语表覆盖的词记入报告，语料一元计数低于阈值的不进词库。
-- 切词：用目标词表做正向最大匹配，统计一元、二元；句子边界用 `<s>`。多线程按分片统计后合并。
-- 剪枝：二元次数 < 3 丢弃；每前词最多 512 后继按次数取；词条裁剪按权重与一元计数。
-- 插值量化后打包；同时输出 `report.md`：条数、体积、多音字未覆盖数、剪枝前后对比、构建 id。
+（2026-09-20 修订：子命令、读音先验、切词、一元融合按计划 2 的 brainstorm 重写）
+- 子命令：`import-rime`、`import-seed`、`import-tsv`、`count`（语料统计）、`keys`（留出集按键）、`pack`、`report`。中间格式 `vocab.tsv` 五列：文本、音节、权重、读音先验、flags。
+- Rime 导入器：解析 `dict.yaml` 头（`name`、`version`、`sort`、`columns`、`import_tables`，自写解析，不引 YAML 库）与正文；三列直读，缺注音列按字表推读音；权重缺省 100；同 (文本, 读音) 重复时按 `import_tables` 顺序首次出现的权重生效。声调归一、`ü→v`；映射不到音节表、超 8 音节或超 255 字节的条目丢弃并计数。
+- 读音推导：先查 `phrase-pinyin-data` 短语表；未命中按字，每字取 8105 表里权重 ≥ 最高读音 5% 的读音做笛卡尔积。积大于 1 的词打 `AMBIGUOUS` 记入报告，语料一元计数低于阈值（附录 B）的不进词库。
+- 读音先验：同一文本各读音的先验 = 该读音权重 / 该文本所有读音权重之和；推音词按各字权重乘积归一化；seed 的主读音先验 0.8、其余均分。语料按文本计数，落到槽时乘先验：`c(文本, 读音) = c(文本)·先验`，二元 `c(v→w)·先验(v)·先验(w)`，`<s>` 行同理。
+- 切词：一元最大概率切词，两遍。第一遍以 rime 权重占比为一元先验切句，第二遍以第一遍的一元计数重切并输出最终一元与二元；句子边界用 `<s>`，其后继写 `SSUC`。多线程按分片统计后合并。留出集按键由同一切词器生成，多音字词取先验最高的读音。
+- 一元融合：`c_eff(w) = c(w) + κ·weight(w)/mean_weight`，`P(w) = c_eff(w)/Σc_eff` 写入 `SLOT`，也是二元插值的回退项。
+- 剪枝：二元拆分后次数 < 3 丢弃；每前词最多 512 后继按次数取；词条裁剪：1–2 字词全留，≥ 3 字按 `c_eff` 降序保留到总数上限。
+- 插值量化后打包，`META` 在第一节；同时输出 `report.md`（条数、各节体积、多音字未覆盖数、剪枝前后对比、先验拆分副本比、构建 id）与 `NOTICE`。
 - 原始计数保留在 `data/generated/counts/`，不入库不随包。
 
 ### 9.3 `tools/corpus`（Python）
-- 下载 HF `wikimedia/wikipedia` 中文快照与 LCCC-base，钉数据集版本。
-- OpenCC `t2s`，去标记，按句号问号叹号切句，只保留 CJK 占比 ≥ 80% 的句子。
-- 留出：按句子哈希取 1% 为评测集，不进统计。产出 `heldout-wiki.tsv` 与 `heldout-lccc.tsv`，每行「句子、全拼按键、小鹤按键」，按键由 `lx-build` 用读音表生成。
-- 一个 `Makefile` 串起下载到打包的全部步骤，可重复。
+- uv 管理，依赖只有 `huggingface_hub`、`pyarrow`、`opencc`；下载 HF `wikimedia/wikipedia` 中文快照与 LCCC-base，版本（数据集 revision、rime-ice 与两个读音表的 commit）钉在 `tools/corpus/sources.toml`（2026-09-20 修订）。
+- OpenCC `t2s`，去标记，按句号问号叹号分号切句，只保留 CJK 占比 ≥ 80%、4–200 字的句子，文件内精确去重。输出纯文本，Rust 侧只读纯文本。
+- 留出：按句子哈希取 1% 为评测集，不进统计，每个集合上限 2 万句。产出 `heldout-wiki.tsv` 与 `heldout-lccc.tsv`，每行「句子、全拼按键、小鹤按键」，按键由 `lx-build keys` 用切词器与读音先验生成。
+- 仓库根 `Makefile` 串起下载到打包的全部步骤，可重复；`LIMIT=N` 只取前 N 篇做开发迭代。
 
 ### 9.4 许可材料
 - `assets/` 每个来源带 LICENSE 副本与来源说明；`lx-build` 生成 `NOTICE`；`META` 记 SPDX 与来源。
@@ -306,8 +312,8 @@ pub enum SegmentSource { Static(u32), User, Sentence, Raw }
 ## 12. 分期
 0. 仓库骨架、CI、`lingxi-format`、`assets/sample`
 1. `lingxi-pinyin`、`lingxi-dict`、`lingxi-cli query`，样例数据跑通
-2. `tools/corpus`、`lx-build`，产出真实 `seed.lx` 与 `base.lx` 及构建报告
-3. `lingxi-lm`、整句转换、`eval`，跑出三个集合的基线报告
+2. `tools/corpus`、`lx-build`、`lingxi-lm` 读取端与 `Base.lm`，产出真实 `seed.lx` 与 `base.lx` 及构建报告（2026-09-20 修订：读取端从分期 3 提前，写读同期往返测试）
+3. 整句转换（接入 `lingxi-lm`）、`eval`，跑出三个集合的基线报告
 4. `lingxi-learning` 与落盘，学习回归测试
 5. 性能收口：增量路径、`SpanCache`、`bench`，验收报告
 
@@ -366,6 +372,12 @@ pub enum SegmentSource { Static(u32), User, Sentence, Raw }
 | 插值 λ | 0.8 | lx-build |
 | 二元最小次数 / 每前词最大后继 | 3 / 512 | lx-build |
 | 量化范围 | [-20, 0] 奈特，u16 | lx-build |
+| 一元伪计数 κ（2026-09-20 修订） | 1 | lx-build |
+| 多音字未覆盖词最小计数（2026-09-20 修订） | 5 | lx-build |
+| seed 主读音先验（2026-09-20 修订） | 0.8 | lx-build |
+| 词条上限（2026-09-20 修订） | 60 万 | lx-build |
+| 切词遍数（2026-09-20 修订） | 2 | lx-build |
+| 留出集每集上限（2026-09-20 修订） | 2 万句 | tools/corpus |
 | 线性扫描阈值 | 48 条 | dict |
 | 学习表上限 | 计数 5 万、用户词 2 万、n-gram 10 万 | learning |
 | 落盘防抖 | 2 秒 | learning |

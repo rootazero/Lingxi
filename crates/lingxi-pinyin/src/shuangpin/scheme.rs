@@ -1,6 +1,6 @@
 //! 表驱动的双拼方案。加一个方案只是加一张表。
 use crate::spec::SyllableSpec;
-use crate::syllable::{is_initial, prefix_range, syllable_id};
+use crate::syllable::{is_initial, prefix_range, syllable, syllable_id};
 
 #[derive(Debug)]
 pub struct Scheme {
@@ -52,6 +52,28 @@ impl Scheme {
         };
         prefix_range(prefix).map(|(lo, hi)| SyllableSpec::range(lo, hi))
     }
+
+    /// 音节 id → 两键。零声母查 `zero_initial` 反表；否则声母键（`zh/ch/sh` 查
+    /// `initial_keys`，单字母声母是它自己）加韵母键（`final_keys` 里含该韵母的键）。
+    pub fn encode(&self, id: u16) -> Option<[u8; 2]> {
+        let name = syllable(id)?;
+        if let Some((keys, _)) = self.zero_initial.iter().find(|(_, text)| *text == name) {
+            return Some(*keys);
+        }
+        let (initial, final_) = split_initial(name)?;
+        let first = self
+            .initial_keys
+            .iter()
+            .find(|(_, text)| *text == initial)
+            .map(|(key, _)| *key)
+            .or_else(|| (initial.len() == 1).then(|| initial.as_bytes()[0]))?;
+        let second = self
+            .final_keys
+            .iter()
+            .find(|(_, finals)| finals.contains(&final_))
+            .map(|(key, _)| *key)?;
+        Some([first, second])
+    }
 }
 
 fn ascii_str(key: u8) -> Option<&'static str> {
@@ -72,4 +94,65 @@ fn concat_syllable(initial: &str, final_: &str) -> Option<u16> {
     std::str::from_utf8(&buf[..total])
         .ok()
         .and_then(syllable_id)
+}
+
+/// 把音节拆成声母与韵母：`zh/ch/sh` 两字母，其余单辅音；元音开头的音节不在这里处理。
+fn split_initial(name: &str) -> Option<(&str, &str)> {
+    for two in ["zh", "ch", "sh"] {
+        if let Some(rest) = name.strip_prefix(two) {
+            return Some((two, rest));
+        }
+    }
+    let first = name.get(..1)?;
+    if !is_initial(first) {
+        return None;
+    }
+    Some((first, name.get(1..)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::shuangpin::xiaohe::XIAOHE;
+    use crate::syllable::{SYLLABLE_COUNT, syllable_id};
+
+    #[test]
+    fn encode_round_trips_every_syllable_except_lo() {
+        let lo = syllable_id("lo").unwrap();
+        for id in 0..SYLLABLE_COUNT as u16 {
+            let keys = XIAOHE
+                .encode(id)
+                .unwrap_or_else(|| panic!("no keys for id {id}"));
+            let decoded = XIAOHE.decode_pair(keys[0], keys[1]);
+            if id == lo {
+                assert_eq!(keys, *b"lo");
+                assert_eq!(decoded, syllable_id("luo"));
+            } else {
+                assert_eq!(decoded, Some(id), "id {id} keys {keys:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn encode_examples() {
+        let cases = [
+            ("hao", *b"hc"),
+            ("zhong", *b"vs"),
+            ("chi", *b"ii"),
+            ("lve", *b"lt"),
+            ("lv", *b"lv"),
+            ("ang", *b"ah"),
+            ("a", *b"aa"),
+            ("er", *b"er"),
+            ("xiong", *b"xs"),
+            ("kuai", *b"kk"),
+        ];
+        for (name, keys) in cases {
+            assert_eq!(
+                XIAOHE.encode(syllable_id(name).unwrap()),
+                Some(keys),
+                "{name}"
+            );
+        }
+        assert_eq!(XIAOHE.encode(9999), None);
+    }
 }

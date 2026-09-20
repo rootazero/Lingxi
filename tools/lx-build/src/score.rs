@@ -57,7 +57,9 @@ pub fn score(
             stats.dropped_ambiguous += 1;
             continue;
         }
-        let pseudo = f64::from(params.kappa) * f64::from(entry.weight) / mean.max(1.0);
+        // 权重 0 按 1 计（segment.rs::weight_sums、Dictionary::from_entries 同一约定），
+        // 否则零权重读音会拿到零伪计数，跟计数为 0 的情况叠在一起可能把 c_eff 压到 0。
+        let pseudo = f64::from(params.kappa) * f64::from(entry.weight.max(1)) / mean.max(1.0);
         let c_eff = count as f64 * f64::from(entry.prior) + pseudo;
         effective.push(Effective {
             entry,
@@ -88,6 +90,14 @@ fn prune(effective: Vec<Effective>, max_entries: usize, stats: &mut ScoreStats) 
 }
 
 fn finish(kept: Vec<Effective>, stats: &mut ScoreStats) -> Scored {
+    // c_eff <= 0.0 is only reachable when κ = 0 and the text's corpus count and
+    // this reading's prior are both 0: ln(0/total) is -inf, which
+    // `Dictionary::from_scored` doesn't reject (it only checks NaN), so such
+    // entries must never reach `ScoredEntry`. Count them as pruned, not as a
+    // separate stat, since they're conceptually "didn't make the cut".
+    let (kept, zero_eff): (Vec<Effective>, Vec<Effective>) =
+        kept.into_iter().partition(|e| e.c_eff > 0.0);
+    stats.pruned += zero_eff.len();
     let total: f64 = kept.iter().map(|e| e.c_eff).sum();
     stats.total_c_eff = total;
     stats.kept = kept.len();
@@ -242,5 +252,50 @@ mod tests {
             },
         );
         assert_eq!(scored.entries.len(), 2);
+    }
+
+    #[test]
+    fn zero_weight_zero_prior_gets_pseudo_count() {
+        // assign_priors 给同文本的读音按权重占比分先验：权重 10 与 0 之和为 10，
+        // 所以先验分别是 1.0 与 0.0——权重 0 的读音先验也是 0，靠伪计数撑住。
+        let vocab = vec![entry("重", "de", 10, 1.0, 0), entry("重", "di", 0, 0.0, 0)];
+        let scored = score(
+            vocab,
+            &counts(&[("重", 4)]),
+            &ScoreParams {
+                kappa: 1.0,
+                ambiguous_min_count: 5,
+                max_entries: 1000,
+            },
+        );
+        assert_eq!(scored.stats.kept, 2);
+        assert_eq!(scored.stats.pruned, 0);
+        assert!(scored.entries.iter().all(|e| e.logp.is_finite()));
+        // mean = (10 + 0) / 2 = 5；零权重读音 c_eff = 4·0.0 + 1·max(0,1)/5 = 0.2。
+        let logp = logp_of(&scored, "重", "di");
+        let c_eff = f64::from(logp).exp() * scored.stats.total_c_eff;
+        assert!((c_eff - 0.2).abs() < 1e-4, "c_eff={c_eff}");
+    }
+
+    #[test]
+    fn kappa_zero_drops_zero_c_eff_entries() {
+        let vocab = vec![
+            entry("好", "hao", 100, 1.0, 0),
+            // 计数为 0、先验为 0，且 κ=0 时伪计数也是 0：c_eff 恰好是 0，必须被丢弃。
+            entry("怪", "guai", 5, 0.0, 0),
+        ];
+        let scored = score(
+            vocab,
+            &counts(&[("好", 10)]),
+            &ScoreParams {
+                kappa: 0.0,
+                ambiguous_min_count: 5,
+                max_entries: 1000,
+            },
+        );
+        assert_eq!(scored.stats.pruned, 1);
+        assert_eq!(scored.entries.len(), 1);
+        assert!(scored.entries.iter().all(|e| e.text == "好"));
+        assert!(scored.entries.iter().all(|e| e.logp.is_finite()));
     }
 }

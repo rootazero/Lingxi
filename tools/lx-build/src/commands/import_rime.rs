@@ -10,6 +10,7 @@ use lingxi_dict::FLAG_AMBIGUOUS;
 
 use crate::error::{Result, write_bytes};
 use crate::infer::{CharTable, PhraseTable, infer};
+use crate::primary::{Primaries, TieStats, break_ties};
 use crate::reading::syllable_ids;
 use crate::report::{FileStats, render_dropped_samples, render_import_report};
 use crate::rime::{RimeDict, RimeRow, load_with_imports};
@@ -74,6 +75,12 @@ pub struct Options {
     /// `--report` 的输出里也永远不出现样例
     #[arg(long)]
     pub samples: Option<PathBuf>,
+    /// kMandarin_8105 格式的主读音表：并列最高先验的读音按每字主读音匹配位数打破平局
+    #[arg(long)]
+    pub primary: Option<PathBuf>,
+    /// 平局修正时唯一胜出的读音拿到的份额，其余并列读音均分剩下的
+    #[arg(long, default_value_t = crate::primary::DEFAULT_SHARE)]
+    pub primary_share: f32,
 }
 
 /// 无注音词推音用到的两张表；`run` 装好后按引用传给每个导入步骤。
@@ -81,6 +88,7 @@ pub struct Options {
 pub struct Tables {
     pub chars: Option<CharTable>,
     pub phrases: Option<PhraseTable>,
+    pub primaries: Option<Primaries>,
 }
 
 #[derive(Default)]
@@ -240,14 +248,16 @@ pub fn run(options: &Options) -> Result<()> {
     }
     finish(
         importer,
+        &tables,
+        options.primary_share,
         &options.out,
         options.report.as_deref(),
         options.samples.as_deref(),
     )
 }
 
-/// `--char-table`（可选叠加 `--char-fallback`）与 `--phrases` 都不给时，两张表都留空，
-/// 无注音行照旧全部丢弃计数。
+/// `--char-table`（可选叠加 `--char-fallback`）、`--phrases`、`--primary` 都不给时，
+/// 三张表都留空，无注音行照旧全部丢弃计数，先验也不做平局修正。
 fn load_tables(options: &Options) -> Result<Tables> {
     let mut tables = Tables::default();
     if let Some(path) = &options.char_table {
@@ -267,25 +277,40 @@ fn load_tables(options: &Options) -> Result<Tables> {
         println!("phrase table: {} phrases", table.len());
         tables.phrases = Some(table);
     }
+    if let Some(path) = &options.primary {
+        let (primaries, unmappable) = Primaries::load(path)?;
+        println!(
+            "primary table: {} chars ({unmappable} unmappable)",
+            primaries.len()
+        );
+        tables.primaries = Some(primaries);
+    }
     Ok(tables)
 }
 
 pub fn finish(
     mut importer: Importer,
+    tables: &Tables,
+    primary_share: f32,
     out: &Path,
     report: Option<&Path>,
     samples: Option<&Path>,
 ) -> Result<()> {
     assign_priors(&mut importer.entries);
+    let ties: Option<TieStats> = tables
+        .primaries
+        .as_ref()
+        .map(|primaries| break_ties(&mut importer.entries, primaries, primary_share));
     write_vocab(out, &importer.entries)?;
-    let md = render_import_report(&importer.files);
+    let md = render_import_report(&importer.files, ties.as_ref());
     if let Some(report) = report {
         write_bytes(report, md.as_bytes())?;
     }
     if let Some(samples_path) = samples {
+        let kept = ties.as_ref().map_or(&[][..], |t| t.kept_samples.as_slice());
         write_bytes(
             samples_path,
-            render_dropped_samples(&importer.samples).as_bytes(),
+            render_dropped_samples(&importer.samples, kept).as_bytes(),
         )?;
     }
     println!(

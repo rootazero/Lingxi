@@ -13,11 +13,8 @@ use crate::error::{Result, read_to_string};
 use crate::infer::{SkippedLines, is_blank_or_comment, parse_codepoint_line};
 use crate::vocab::{VocabEntry, syllable_names};
 
-#[allow(dead_code)]
 pub const DEFAULT_SHARE: f32 = 0.8;
-#[allow(dead_code)]
 const MAX_KEPT_SAMPLES: usize = 20;
-#[allow(dead_code)]
 const TIE_EPSILON: f32 = 1e-6;
 
 #[derive(Default)]
@@ -26,7 +23,6 @@ pub struct Primaries {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-#[allow(dead_code)]
 pub struct TieStats {
     /// 有 ≥ 2 个读音并列最高先验的文本数
     pub groups: usize,
@@ -61,6 +57,7 @@ impl Primaries {
         Ok((Primaries { map }, unmappable))
     }
 
+    /// 只有单测用它直接构造；production 只经 `load` 得到 `Primaries`。
     #[allow(dead_code)]
     pub fn from_pairs(pairs: impl IntoIterator<Item = (char, u16)>) -> Primaries {
         Primaries {
@@ -72,11 +69,11 @@ impl Primaries {
         self.map.get(&ch).copied()
     }
 
-    #[allow(dead_code)]
     pub fn len(&self) -> usize {
         self.map.len()
     }
 
+    /// production 未调用；跟 `len` 配对，满足 clippy 的 `len_without_is_empty`。
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
@@ -85,7 +82,6 @@ impl Primaries {
 
 /// 原地改先验。`entries` 应已由 `assign_priors` 赋好先验（同文本之和为 1）；本函数只在并列
 /// 最高先验的集合内部重新分配质量，所以之和不变。
-#[allow(dead_code)]
 pub fn break_ties(entries: &mut [VocabEntry], primaries: &Primaries, share: f32) -> TieStats {
     let mut stats = TieStats::default();
     for group in groups_by_text(entries) {
@@ -125,7 +121,6 @@ pub fn break_ties(entries: &mut [VocabEntry], primaries: &Primaries, share: f32)
 }
 
 /// 同文本条目的下标分组，按文本首次出现顺序，保证输出确定。
-#[allow(dead_code)]
 fn groups_by_text(entries: &[VocabEntry]) -> Vec<Vec<usize>> {
     let mut index: HashMap<&str, usize> = HashMap::default();
     let mut groups: Vec<Vec<usize>> = Vec::new();
@@ -142,7 +137,6 @@ fn groups_by_text(entries: &[VocabEntry]) -> Vec<Vec<usize>> {
 }
 
 /// 音节与该位汉字主读音相同的位数；字数与音节数不等的条目按 zip 截断。
-#[allow(dead_code)]
 fn primary_matches(entry: &VocabEntry, primaries: &Primaries) -> usize {
     entry
         .text
@@ -152,7 +146,6 @@ fn primary_matches(entry: &VocabEntry, primaries: &Primaries) -> usize {
         .count()
 }
 
-#[allow(dead_code)]
 fn sample_line(entries: &[VocabEntry], tied: &[usize]) -> String {
     let text = tied.first().map_or("", |&i| entries[i].text.as_str());
     let readings: Vec<String> = tied

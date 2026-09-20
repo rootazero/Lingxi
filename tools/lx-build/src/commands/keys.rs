@@ -39,6 +39,20 @@ pub fn best_readings(vocab: &[VocabEntry]) -> HashMap<String, Vec<u16>> {
     best.into_iter().map(|(t, (_, ids))| (t, ids)).collect()
 }
 
+/// 最高先验并列（差 < 1e-6）的文本数——`best_readings` 对这些文本取先出现的读音。
+pub fn count_ties(vocab: &[VocabEntry]) -> usize {
+    let mut top: HashMap<&str, (f32, usize)> = HashMap::default();
+    for entry in vocab {
+        let slot = top.entry(entry.text.as_str()).or_insert((f32::MIN, 0));
+        if entry.prior > slot.0 + 1e-6 {
+            *slot = (entry.prior, 1);
+        } else if (entry.prior - slot.0).abs() <= 1e-6 {
+            slot.1 += 1;
+        }
+    }
+    top.values().filter(|(_, n)| *n >= 2).count()
+}
+
 /// 句子 → (全拼按键, 小鹤按键)；切不开（含 Break）或为空返回 None。
 pub fn keys_for(
     lexicon: &Lexicon,
@@ -72,6 +86,7 @@ pub fn run(options: &Options) -> Result<()> {
         None => Lexicon::from_weights(&vocab),
     };
     let best = best_readings(&vocab);
+    let ties = count_ties(&vocab);
     let (mut kept, mut dropped) = (0usize, 0usize);
     let mut out = String::new();
     for line in read_to_string(&options.input)?.lines() {
@@ -89,7 +104,7 @@ pub fn run(options: &Options) -> Result<()> {
     }
     write_bytes(&options.out, out.as_bytes())?;
     println!(
-        "kept: {kept}, dropped: {dropped}, wrote {}",
+        "kept: {kept}, dropped: {dropped}, ties-kept: {ties}, wrote {}",
         options.out.display()
     );
     Ok(())

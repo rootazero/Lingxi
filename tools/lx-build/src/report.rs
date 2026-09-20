@@ -2,6 +2,7 @@
 use lingxi_format::{Meta, Source};
 
 use crate::lm_build::LmStats;
+use crate::primary::TieStats;
 use crate::score::ScoreStats;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -17,7 +18,7 @@ pub struct FileStats {
     pub unknown_char: usize,
 }
 
-pub fn render_import_report(files: &[(String, FileStats)]) -> String {
+pub fn render_import_report(files: &[(String, FileStats)], ties: Option<&TieStats>) -> String {
     let mut out = String::from("# lx-build import report\n\n");
     // 列名 no_code_dropped：这一列数的是因为没给字表（--char-table）而被丢弃的无注音行，
     // 不是「文本没有编码」；`FileStats::no_code` 字段名不变，只改这里展示给人看的表头。
@@ -61,15 +62,30 @@ pub fn render_import_report(files: &[(String, FileStats)]) -> String {
         total.ambiguous,
         total.unknown_char
     ));
+    if let Some(t) = ties {
+        out.push_str("\n## primary tie-break\n\n");
+        out.push_str("| tied texts | broken | kept |\n|---:|---:|---:|\n");
+        out.push_str(&format!("| {} | {} | {} |\n", t.groups, t.broken, t.kept));
+        out.push_str(
+            "\n规则：只动并列最高先验的读音集合，唯一主读音匹配最多者拿 share，其余均分；残余平局样例见 --samples。\n",
+        );
+    }
     out
 }
 
-/// `import-rime --samples` 落盘的内容：掉行样例（原文可能含 rime-ice 的词条/注释），跟
-/// `--report` 分开成独立文件，这样 `--report` 的输出永远可以直接提交，不受 GPL 规则约束。
-pub fn render_dropped_samples(samples: &[String]) -> String {
+/// `import-rime --samples` 落盘的内容：掉行样例（原文可能含 rime-ice 的词条/注释）与残余
+/// 平局样例，跟 `--report` 分开成独立文件，这样 `--report` 的输出永远可以直接提交，不受
+/// GPL 规则约束。
+pub fn render_dropped_samples(samples: &[String], kept_ties: &[String]) -> String {
     let mut out = String::from("# lx-build import-rime dropped samples\n\n");
     for sample in samples {
         out.push_str(&format!("- {sample}\n"));
+    }
+    if !kept_ties.is_empty() {
+        out.push_str("\n## kept ties (no unique primary match)\n\n");
+        for sample in kept_ties {
+            out.push_str(&format!("- {sample}\n"));
+        }
     }
     out
 }

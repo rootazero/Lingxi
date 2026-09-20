@@ -528,3 +528,98 @@ fn pack_refuses_missing_counts() {
     ]);
     assert!(!output.status.success());
 }
+
+#[test]
+fn import_rime_primary_breaks_ties() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("vocab.tsv");
+    let report = dir.path().join("import.md");
+    let samples = dir.path().join("samples.md");
+    let output = lx_build(&[
+        "import-rime",
+        "--dict",
+        &fixture("mini.dict.yaml"),
+        "--char-table",
+        &fixture("mini.dict.yaml"),
+        "--char-fallback",
+        &fixture("chars.txt"),
+        "--phrases",
+        &fixture("phrases.txt"),
+        "--primary",
+        &fixture("primary.txt"),
+        "--out",
+        out.to_str().unwrap(),
+        "--report",
+        report.to_str().unwrap(),
+        "--samples",
+        samples.to_str().unwrap(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = std::fs::read_to_string(&out).unwrap();
+    // 长 chang/zhang 权重相同 → 并列 0.5/0.5；primary.txt 说 zhǎng → 0.8/0.2
+    assert!(text.contains("长\tzhang\t500\t0.800000\t0\n"), "{text}");
+    assert!(text.contains("长\tchang\t500\t0.200000\t0\n"), "{text}");
+    // 的 de/di 权重不同 → 不是并列，不动
+    assert!(text.contains("的\tde\t9500\t0.989583\t0\n"), "{text}");
+    let report_text = std::fs::read_to_string(&report).unwrap();
+    assert!(
+        report_text.contains("## primary tie-break"),
+        "{report_text}"
+    );
+    assert!(report_text.contains("| 1 | 1 | 0 |"), "{report_text}");
+    assert!(
+        stdout(&output).contains("primary table: 5 chars"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn import_rime_without_primary_keeps_ties() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("vocab.tsv");
+    let report = dir.path().join("import.md");
+    let output = lx_build(&[
+        "import-rime",
+        "--dict",
+        &fixture("mini.dict.yaml"),
+        "--out",
+        out.to_str().unwrap(),
+        "--report",
+        report.to_str().unwrap(),
+    ]);
+    assert!(output.status.success());
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert!(text.contains("长\tchang\t500\t0.500000\t0\n"), "{text}");
+    let report_text = std::fs::read_to_string(&report).unwrap();
+    assert!(!report_text.contains("primary tie-break"), "{report_text}");
+}
+
+#[test]
+fn keys_reports_kept_ties() {
+    let dir = tempfile::tempdir().unwrap();
+    let vocab = tiny_vocab(dir.path());
+    let input = dir.path().join("heldout.txt");
+    std::fs::write(&input, "你好的\n").unwrap();
+    let out = dir.path().join("heldout.tsv");
+    let output = lx_build(&[
+        "keys",
+        "--vocab",
+        vocab.to_str().unwrap(),
+        "--input",
+        input.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert!(output.status.success());
+    // tiny_vocab 里 长 chang/zhang 各 50 → 一组残余平局
+    assert!(
+        stdout(&output).contains("kept: 1, dropped: 0, ties-kept: 1"),
+        "{}",
+        stdout(&output)
+    );
+}

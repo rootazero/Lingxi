@@ -11,12 +11,12 @@
 ## 步骤
 1. `make download` —— 版本全部来自 `tools/corpus/sources.toml`
 2. `make corpus` —— 繁转简、切句、去重、留出 1%
-3. `make vocab` —— rime-ice → `vocab-base.tsv`；pinyin-data + phrase-pinyin-data → `vocab-seed.tsv`。
-   `vocab-base.tsv` 这一步额外传 `--primary data/raw/pinyin-data/kMandarin_8105.txt`（份额默认
-   0.8）：只对同一文本内并列最高先验的读音集合生效，按「音节与该位汉字主读音相同的位数」打分，
-   唯一最高分读音拿总质量的 0.8、其余并列读音均分剩下的 0.2，非并列的读音不受影响；无唯一最高分
-   时保留原平局并计数（见 `docs/data/reports/2026-09-20-base-primary.md`）。`import-seed` 已经带
-   同一个 `--primary` 参数，不受本次改动影响。
+3. `make vocab` —— rime-ice → `vocab-base.tsv`；pinyin-data + phrase-pinyin-data → `vocab-seed.tsv`；
+   `vocab-base.tsv` 这步额外传 `--primary data/raw/pinyin-data/kMandarin_8105.txt`（份额默认
+   0.8）：只对同一文本内并列最高先验的读音生效，按「音节与该位汉字主读音相同的位数」打分，唯一
+   最高分者拿总质量的 0.8、其余并列读音均分剩下的 0.2，非并列读音不动，无唯一最高分则保留平局并
+   计数（详见 `docs/data/reports/2026-09-20-base-primary.md`；`import-seed` 已带同一参数，不受
+   本次改动影响）。
 4. `make counts` —— 两遍一元最大概率切词统计
 5. `make seed base keys` —— 打包与留出集按键
 6. `make check` —— 体积门禁与冒烟查询

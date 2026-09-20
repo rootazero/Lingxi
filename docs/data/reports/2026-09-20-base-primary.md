@@ -30,10 +30,13 @@
 | 这 | zhei 0.5 / zhe 0.5 | zhe 0.8 / zhei 0.2 |
 | 地 | de 0.5 / di 0.5 | di 0.8 / de 0.2 |
 | 得 | de 0.5 / dei 0.5 | de 0.8 / dei 0.2 |
-| 长 | chang 0.5 / zhang 0.5 | zhang 0.8 / chang 0.2 |（kMandarin 声明 `zhǎng`，行内标注
-  `-> cháng` 待验证；代码按规则只取 `#` 前的声明值、忽略 `->`/`?` 校验标注，故判 `zhang` 胜出）
-| 行 | hang 0.5 / xing 0.5（heng 0 不变） | xing 0.8 / hang 0.2 / heng 0 |（kMandarin 声明
-  `xíng`，标注 `-> háng`，同样照声明取 `xing`）
+| 长 | chang 0.5 / zhang 0.5 | zhang 0.8 / chang 0.2 |
+| 行 | hang 0.5 / xing 0.5（heng 0 不变） | xing 0.8 / hang 0.2 / heng 0 |
+
+长：kMandarin 声明 `zhǎng`，行内标注 `-> cháng` 待验证；代码按规则只取 `#` 前的声明值、忽略
+`->`/`?` 校验标注，故判 `zhang` 胜出。
+
+行：kMandarin 声明 `xíng`，标注 `-> háng`；同样照声明取 `xing` 胜出。
 
 以上五字的重建后先验取自 `data/generated/vocab-base.tsv`（`grep -P "^这\t|^地\t|^得\t|^长\t|^行\t"`），
 与预期完全一致。

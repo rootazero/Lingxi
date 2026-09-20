@@ -9,6 +9,7 @@ mod reading;
 mod report;
 mod rime;
 mod seed;
+mod segment;
 mod vocab;
 
 use std::path::PathBuf;

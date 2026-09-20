@@ -19,6 +19,15 @@ pub struct RunInfo<'a> {
 }
 
 pub fn render(info: &RunInfo<'_>, stats: &Stats) -> String {
+    let mut out = render_header(info, stats);
+    out.push_str(&render_metrics(info, stats));
+    out.push_str(&render_buckets(stats));
+    out.push_str(&render_errors(stats));
+    out
+}
+
+/// 标题、可选的无语言模型警告，以及 set/scheme/dict/tune/config/build 信息行。
+fn render_header(info: &RunInfo<'_>, stats: &Stats) -> String {
     let mut out = String::from("# lingxi eval report\n\n");
     if !info.has_lm {
         out.push_str("> ⚠ 词库没有语言模型：整句只按一元链打分，本报告不代表语言模型质量。\n\n");
@@ -62,7 +71,12 @@ pub fn render(info: &RunInfo<'_>, stats: &Stats) -> String {
         std::env::consts::OS,
         std::env::consts::ARCH
     ));
-    out.push_str("## 指标\n\n| 指标 | 值 |\n|---|---:|\n");
+    out
+}
+
+/// `## 指标`：整句首选率、字准确率、每键延迟 p50/p99、按键总数、总耗时。
+fn render_metrics(info: &RunInfo<'_>, stats: &Stats) -> String {
+    let mut out = String::from("## 指标\n\n| 指标 | 值 |\n|---|---:|\n");
     out.push_str(&format!(
         "| 整句首选率 | {} |\n",
         pct(stats.exact, stats.evaluated)
@@ -78,7 +92,12 @@ pub fn render(info: &RunInfo<'_>, stats: &Stats) -> String {
         "| 总耗时 | {:.1} s |\n",
         info.elapsed.as_secs_f64()
     ));
-    out.push_str(
+    out
+}
+
+/// `## 按参考长度分桶`：每个 BUCKETS 区间一行。
+fn render_buckets(stats: &Stats) -> String {
+    let mut out = String::from(
         "\n## 按参考长度分桶\n\n| 参考长度 | 句数 | 首选率 | 字准确率 |\n|---|---:|---:|---:|\n",
     );
     for ((name, _, _), b) in BUCKETS.iter().zip(&stats.buckets) {
@@ -89,7 +108,12 @@ pub fn render(info: &RunInfo<'_>, stats: &Stats) -> String {
             pct(b.matched, b.ref_chars)
         ));
     }
-    out.push_str("\n## 错例（前 20）\n\n| 行 | 参考 | 假设 |\n|---:|---|---|\n");
+    out
+}
+
+/// `## 错例（前 20）`：行号、参考、假设。
+fn render_errors(stats: &Stats) -> String {
+    let mut out = String::from("\n## 错例（前 20）\n\n| 行 | 参考 | 假设 |\n|---:|---|---|\n");
     for (line, reference, hypothesis) in &stats.errors {
         out.push_str(&format!("| {line} | {reference} | {hypothesis} |\n"));
     }

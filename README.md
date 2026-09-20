@@ -12,6 +12,11 @@ cargo run -p lingxi-cli -- query hcde --scheme xiaohe --dict assets/sample/sampl
 
 许可：MIT OR Apache-2.0。
 
+## 组件
+- `crates/`：`lingxi-format`、`lingxi-pinyin`、`lingxi-dict`、`lingxi-lm`（只读语言模型）、`lingxi-engine`、`lingxi-cli`（`lingxi query`）
+- `tools/lx-build`：数据生产命令行（导入、统计、打包 `.lx`）
+- `tools/corpus`：语料流水线（下载、繁转简切句、留出；Python + uv）
+
 ## 开发门禁
 
 ```bash
@@ -23,4 +28,9 @@ cargo audit
 cargo check -p lingxi-engine --target aarch64-apple-ios
 ```
 
-计划 1 交付：`.lx` 容器、全拼与小鹤双拼音节层、mmap 词库查询、前缀候选引擎、`lingxi query` / `lingxi pack`。整句转换、学习与数据生产见后续计划。
+## 数据生产
+`make all` 跑通完整流水线：下载固定版本的语料与词典 → 清洗 → 词表 → 统计 → 打包 `.lx` → 校验；开发迭代用 `make all LIMIT=3000` 只取前 N 篇/段。步骤与产物细节见 `docs/data/base-lx-recipe.md`。
+
+计划 1 交付：`.lx` 容器、全拼与小鹤双拼音节层、mmap 词库查询、前缀候选引擎、`lingxi query`。打包已迁移到计划 2 的 `tools/lx-build pack`。
+
+计划 2 交付：数据生产流水线（`tools/corpus`、`tools/lx-build`、`Makefile`）、`seed.lx` / `base.lx` 构建配方与许可材料。整句转换与学习见后续计划。

@@ -1,0 +1,87 @@
+# 数据生产流水线。全部产物在 data/（gitignore）。用法：make all；开发迭代：make all LIMIT=3000
+DATA    ?= data
+RAW     := $(DATA)/raw
+CORPUS  := $(DATA)/corpus
+GEN     := $(DATA)/generated
+OUT     := $(DATA)/out
+LIMIT   ?=
+LIMIT_FLAG := $(if $(LIMIT),--limit $(LIMIT),)
+
+PY      := uv run --directory tools/corpus python -m lingxi_corpus.cli
+LXB     := cargo run --release -q -p lx-build --
+LINGXI  := cargo run --release -q -p lingxi-cli --
+# $(PY) 的工作目录是 tools/corpus，所以这个路径相对它；其余路径相对仓库根。
+SOURCES := sources.toml
+RIME    := $(RAW)/rime-ice
+PYD     := $(RAW)/pinyin-data
+PHR     := $(RAW)/phrase-pinyin-data
+
+# 与 sources.toml 一致；写进 META 与 NOTICE。
+V_RIME  := 158d8a21
+V_PYD   := 923b108d
+V_PHR   := cee0ed6e
+V_WIKI  := 20231101.zh@b04c8d1c
+V_LCCC  := base@5bd582fa
+
+.PHONY: all download corpus vocab counts seed base keys check clean-data
+
+all: seed base keys check
+
+download:
+	$(PY) download --sources $(SOURCES) --raw ../../$(RAW)
+
+corpus: download
+	$(PY) clean-wiki --raw ../../$(RAW) --out ../../$(CORPUS)/wiki.all.txt $(LIMIT_FLAG)
+	$(PY) clean-lccc --raw ../../$(RAW) --out ../../$(CORPUS)/lccc.all.txt $(LIMIT_FLAG)
+	$(PY) heldout --input ../../$(CORPUS)/wiki.all.txt --train ../../$(CORPUS)/wiki.txt --heldout ../../$(CORPUS)/heldout-wiki.txt
+	$(PY) heldout --input ../../$(CORPUS)/lccc.all.txt --train ../../$(CORPUS)/lccc.txt --heldout ../../$(CORPUS)/heldout-lccc.txt
+
+vocab: download
+	$(LXB) import-rime \
+	  --dict $(RIME)/cn_dicts/8105.dict.yaml \
+	  --dict $(RIME)/cn_dicts/base.dict.yaml \
+	  --dict $(RIME)/cn_dicts/ext.dict.yaml \
+	  --dict $(RIME)/cn_dicts/tencent.dict.yaml \
+	  --dict "$(RIME)/cn_dicts/others.dict.yaml:叠字" \
+	  --char-table $(RIME)/cn_dicts/8105.dict.yaml \
+	  --char-fallback $(PYD)/pinyin.txt \
+	  --phrases $(PHR)/pinyin.txt \
+	  --out $(GEN)/vocab-base.tsv --report $(GEN)/import-base.md
+	$(LXB) import-seed --tghz $(PYD)/kTGHZ2013.txt --primary $(PYD)/kMandarin_8105.txt \
+	  --phrases $(PHR)/pinyin.txt --out $(GEN)/vocab-seed.tsv
+
+counts: corpus vocab
+	$(LXB) count --vocab $(GEN)/vocab-base.tsv --corpus $(CORPUS)/wiki.txt --corpus $(CORPUS)/lccc.txt --out $(GEN)/counts/base
+	$(LXB) count --vocab $(GEN)/vocab-seed.tsv --corpus $(CORPUS)/lccc.txt --out $(GEN)/counts/seed
+
+seed: counts
+	$(LXB) pack --vocab $(GEN)/vocab-seed.tsv --counts $(GEN)/counts/seed --out $(OUT)/seed.lx \
+	  --name seed --license "MIT AND Unicode-3.0" \
+	  --attribution "lingxi seed.lx: pinyin-data (Unihan kTGHZ2013 / kMandarin_8105), phrase-pinyin-data, language model from LCCC-base" \
+	  --source "pinyin-data=$(V_PYD)=MIT" --source "phrase-pinyin-data=$(V_PHR)=MIT" --source "LCCC=$(V_LCCC)=MIT" \
+	  --report $(GEN)/report-seed.md --notice $(OUT)/NOTICE-seed.txt --probe 我 --probe 你 --probe 好
+
+base: counts
+	$(LXB) pack --vocab $(GEN)/vocab-base.tsv --counts $(GEN)/counts/base --out $(OUT)/base.lx \
+	  --name base --license GPL-3.0-only \
+	  --attribution "lingxi base.lx: rime-ice dictionaries (GPL-3.0-only), readings from pinyin-data / phrase-pinyin-data, language model from Chinese Wikipedia and LCCC-base" \
+	  --source "rime-ice=$(V_RIME)=GPL-3.0-only" --source "pinyin-data=$(V_PYD)=MIT" --source "phrase-pinyin-data=$(V_PHR)=MIT" \
+	  --source "wikipedia-zh=$(V_WIKI)=CC-BY-SA-3.0" --source "LCCC=$(V_LCCC)=MIT" \
+	  --report $(GEN)/report-base.md --notice $(OUT)/NOTICE-base.txt --probe 我 --probe 你 --probe 好 --probe 的
+
+keys: counts
+	$(LXB) keys --vocab $(GEN)/vocab-base.tsv --unigram $(GEN)/counts/base/unigram.tsv --input $(CORPUS)/heldout-wiki.txt --out $(CORPUS)/heldout-wiki.tsv
+	$(LXB) keys --vocab $(GEN)/vocab-base.tsv --unigram $(GEN)/counts/base/unigram.tsv --input $(CORPUS)/heldout-lccc.txt --out $(CORPUS)/heldout-lccc.tsv
+
+check:
+	@seed=$$(wc -c < $(OUT)/seed.lx); base=$$(wc -c < $(OUT)/base.lx); \
+	echo "seed.lx $$seed bytes, base.lx $$base bytes"; \
+	test $$seed -le 8388608 || { echo "FAIL: seed.lx over 8MB"; exit 1; }; \
+	test $$base -le 41943040 || echo "WARN: base.lx over 40MB (spec allows up to 60MB pending eval)"; \
+	test $$base -le 62914560 || { echo "FAIL: base.lx over 60MB"; exit 1; }
+	$(LINGXI) query nihao --dict $(OUT)/base.lx --limit 3
+	$(LINGXI) query hcde --scheme xiaohe --dict $(OUT)/base.lx --limit 3
+	$(LXB) report $(OUT)/base.lx --word 我 --top 10
+
+clean-data:
+	rm -rf $(CORPUS) $(GEN) $(OUT)

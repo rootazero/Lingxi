@@ -11,6 +11,7 @@
 - 引擎对外接口按值返回新对象；按键处理永不 panic、永不返回错误。
 - 覆盖率 ≥ 80%。
 - 不引入 GPL 代码；GPL 数据只能经 lx-build 导入器进入可下载的 base.lx。
+- 测试固定件、样例、注释不得复制 rime-ice 内容；GPL 数据只经 `lx-build import-rime` 运行时读取。
 
 ## 常用命令
 ```bash
@@ -20,6 +21,8 @@ cargo fmt --all
 cargo llvm-cov --workspace --fail-under-lines 80
 cargo run -p lingxi-cli -- query hcde --scheme xiaohe --dict assets/sample/sample.tsv
 cargo check -p lingxi-engine --target aarch64-apple-ios
+make all LIMIT=3000
+uv run --directory tools/corpus pytest -q
 ```
 
 ## 提交

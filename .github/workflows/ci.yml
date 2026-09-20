@@ -19,3 +19,6 @@ jobs:
       - run: cargo llvm-cov --workspace --fail-under-lines 80
       - run: cargo audit
       - run: cargo check -p lingxi-engine --target aarch64-apple-ios
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked --directory tools/corpus
+      - run: uv run --directory tools/corpus pytest -q

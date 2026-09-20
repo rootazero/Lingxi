@@ -11,11 +11,14 @@ PY      := uv run --directory tools/corpus python -m lingxi_corpus.cli
 LXB     := cargo run --release -q -p lx-build --
 LINGXI  := cargo run --release -q -p lingxi-cli --
 DATE    ?= $(shell date +%F)
-# base 变体：make base BASE_NAME=base-s256 PACK_FLAGS="--max-successors 256"
+# base 变体：make base BASE_NAME=base-b4 PACK_FLAGS="--min-bigram 4"
+#           make base BASE_NAME=base-s512 BASE_SUCCESSORS=512（重建剪枝前的默认基线）
 BASE_NAME ?= base
+BASE_SUCCESSORS ?= 256
 PACK_FLAGS ?=
 EVAL_DIR  := docs/eval
 HAND      := assets/eval/hand-200.tsv
+EVAL_DICT ?= $(OUT)/$(BASE_NAME).lx
 # $(PY) 的工作目录是 tools/corpus，所以这个路径相对它；其余路径相对仓库根。
 SOURCES := sources.toml
 RIME    := $(RAW)/rime-ice
@@ -99,7 +102,7 @@ base: dirs counts
 	  --attribution "lingxi base.lx: rime-ice dictionaries (GPL-3.0-only), readings from pinyin-data / phrase-pinyin-data, language model from Chinese Wikipedia and LCCC-base" \
 	  --source "rime-ice=$(V_RIME)=GPL-3.0-only" --source "pinyin-data=$(V_PYD)=MIT" --source "phrase-pinyin-data=$(V_PHR)=MIT" \
 	  --source "wikipedia-zh=$(V_WIKI)=CC-BY-SA-3.0 AND GFDL-1.3-or-later" --source "LCCC=$(V_LCCC)=MIT" \
-	  --max-successors 256 \
+	  --max-successors $(BASE_SUCCESSORS) \
 	  --report $(GEN)/report-$(BASE_NAME).md --notice $(OUT)/NOTICE-$(BASE_NAME).txt --probe 我 --probe 你 --probe 好 --probe 的 $(PACK_FLAGS)
 	$(call append_licenses,$(OUT)/NOTICE-$(BASE_NAME).txt,$(NOTICE_SRCS_BASE))
 
@@ -111,11 +114,11 @@ keys: dirs counts
 eval:
 	mkdir -p $(EVAL_DIR)
 	for set in wiki lccc; do for scheme in quanpin xiaohe; do \
-	  $(LINGXI) eval --set $(CORPUS)/heldout-$$set.tsv --scheme $$scheme --dict $(OUT)/base.lx \
+	  $(LINGXI) eval --set $(CORPUS)/heldout-$$set.tsv --scheme $$scheme --dict $(EVAL_DICT) \
 	    --report $(EVAL_DIR)/$(DATE)-$$set-$$scheme.md || exit 1; \
 	done; done
 	for scheme in quanpin xiaohe; do \
-	  $(LINGXI) eval --set $(HAND) --scheme $$scheme --dict $(OUT)/base.lx \
+	  $(LINGXI) eval --set $(HAND) --scheme $$scheme --dict $(EVAL_DICT) \
 	    --report $(EVAL_DIR)/$(DATE)-hand-200-$$scheme.md || exit 1; \
 	done
 
@@ -126,6 +129,7 @@ hand-keys:
 	$(LXB) keys --vocab $(GEN)/vocab-base.tsv --unigram $(GEN)/counts/base/unigram.tsv --input $(HAND).src --out $(HAND).body
 	cat $(HAND).head $(HAND).body > $(HAND)
 	rm -f $(HAND).head $(HAND).src $(HAND).body
+	@test $$(grep -vc '^#' $(HAND)) -eq 200 || { echo "FAIL: hand-200 must keep 200 rows (keys dropped some)"; exit 1; }
 
 check:
 	@seed=$$(wc -c < $(OUT)/seed.lx); base=$$(wc -c < $(OUT)/base.lx); \

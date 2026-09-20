@@ -410,6 +410,49 @@ fn pack_is_deterministic_and_query_reads_it() {
     let dir2 = tempfile::tempdir().unwrap();
     let second = std::fs::read(pack_tiny(dir2.path())).unwrap();
     assert_eq!(first, second);
+
+    // 同样的 vocab/counts，只改一个参数（lambda），构建 id 必须变。
+    let lambda_out = dir.path().join("tiny-lambda.lx");
+    let output = lx_build(&[
+        "pack",
+        "--vocab",
+        dir.path().join("vocab.tsv").to_str().unwrap(),
+        "--counts",
+        dir.path().join("counts").to_str().unwrap(),
+        "--out",
+        lambda_out.to_str().unwrap(),
+        "--name",
+        "tiny",
+        "--license",
+        "MIT",
+        "--attribution",
+        "lx-build tests",
+        "--source",
+        "tiny=1=MIT",
+        "--min-bigram",
+        "1",
+        "--lambda",
+        "0.5",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let build_id_of = |bytes: &[u8]| {
+        lingxi_format::Container::from_vec(bytes.to_vec())
+            .unwrap()
+            .header()
+            .build_id
+            .get()
+    };
+    let with_different_lambda = std::fs::read(&lambda_out).unwrap();
+    assert_ne!(
+        build_id_of(&first),
+        build_id_of(&with_different_lambda),
+        "different --lambda must change the build id"
+    );
+
     let lingxi = Command::new(env!("CARGO_BIN_EXE_lx-build"))
         .arg("report")
         .arg(dir.path().join("tiny.lx"))

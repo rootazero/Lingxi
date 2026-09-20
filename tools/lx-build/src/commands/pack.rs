@@ -1,18 +1,20 @@
 //! `pack`：vocab.tsv + counts/ → .lx（META 第一节，词库五节，语言模型三节）+ report.md + NOTICE。
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use foldhash::HashMap;
 use lingxi_dict::Dictionary;
 use lingxi_format::{Container, Kind, META_TAG, Meta, Source, Writer};
-use lingxi_lm::LanguageModel;
+use lingxi_lm::{LanguageModel, LmTables};
 use lingxi_pinyin::TABLE_HASH;
 
 use crate::counts::read_unigram;
 use crate::error::{Error, Result, write_bytes};
 use crate::hash::{Fnv1a, hash_file};
-use crate::lm_build::{LmParams, build_lm, slot_map};
+use crate::lm_build::{LmParams, LmStats, build_lm, slot_map};
 use crate::report::{PackReport, render_notice, render_pack_report};
-use crate::score::{ScoreParams, score};
+use crate::score::{ScoreParams, ScoreStats, Scored, score};
 use crate::vocab::read_vocab;
 
 pub struct Options {
@@ -51,6 +53,8 @@ impl Options {
         ]
     }
 
+    /// `--source name=version=license` → `Source`；格式错就立刻报错，不等着白读
+    /// vocab/counts。
     fn sources(&self) -> Result<Vec<Source>> {
         self.sources
             .iter()
@@ -72,53 +76,25 @@ impl Options {
 }
 
 pub fn run(options: &Options) -> Result<()> {
+    // 先校验 --source，格式不对立刻失败，不去碰 vocab/counts 文件。
+    let sources = options.sources()?;
     let unigram_path = options.counts_dir.join("unigram.tsv");
     let bigram_path = options.counts_dir.join("bigram.tsv");
     let params = options.params();
     let build_id = build_id(&options.vocab, &unigram_path, &bigram_path, &params)?;
 
-    let vocab = read_vocab(&options.vocab)?;
-    let counts = read_unigram(&unigram_path)?;
-    let scored = score(
-        vocab,
-        &counts,
-        &ScoreParams {
-            kappa: options.kappa,
-            ambiguous_min_count: options.ambiguous_min_count,
-            max_entries: options.max_entries,
-        },
-    );
+    let scored = score_vocab(options, &unigram_path)?;
     let dict = Dictionary::from_scored(scored.entries)?;
-    let unigram_logp: Vec<f32> = (0..dict.len() as u32)
-        .filter_map(|id| dict.logp(id))
-        .collect();
-    let slots = slot_map(&dict, &scored.priors);
-    let (tables, lm_stats) = build_lm(
-        &bigram_path,
-        &slots,
-        &unigram_logp,
-        &LmParams {
-            lambda: options.lambda,
-            min_bigram: options.min_bigram,
-            max_successors: options.max_successors,
-        },
-    )?;
+    let (tables, lm_stats) = build_language_model(options, &dict, &scored.priors, &bigram_path)?;
 
-    let meta = Meta {
-        name: options.name.clone(),
-        license: options.license.clone(),
-        attribution: options.attribution.clone(),
-        entries: dict.len() as u64,
+    let meta = build_meta(
+        options,
+        dict.len() as u64,
         build_id,
-        params: params.clone(),
-        sources: options.sources()?,
-    };
-    let mut writer = Writer::new(Kind::Base, build_id, TABLE_HASH);
-    writer.add_text(META_TAG, &meta.to_toml());
-    dict.write(&mut writer);
-    tables.write(&mut writer);
-    let bytes = writer.finish();
-    writer.write_to(&options.out)?;
+        params.clone(),
+        sources,
+    );
+    let bytes = write_lx(&dict, &tables, &meta, build_id, &options.out)?;
 
     let report = describe(
         &options.name,
@@ -130,21 +106,15 @@ pub fn run(options: &Options) -> Result<()> {
         &meta,
         &options.probes,
     )?;
-    let md = render_pack_report(&report);
-    if let Some(path) = &options.report {
-        write_bytes(path, md.as_bytes())?;
-    }
-    if let Some(path) = &options.notice {
-        write_bytes(path, render_notice(&meta).as_bytes())?;
-    }
-    println!(
-        "wrote {} ({} bytes, {} entries, {} pairs) build id {build_id:#018x}",
-        options.out.display(),
-        report.file_size,
+    let md = write_report_files(options, &report, &meta)?;
+    print_summary(
+        options,
+        &report,
         dict.len(),
-        lm_stats.kept_pairs
+        lm_stats.kept_pairs,
+        build_id,
+        &md,
     );
-    print!("{md}");
     Ok(())
 }
 
@@ -168,14 +138,117 @@ fn build_id(
     Ok(hasher.finish())
 }
 
+/// 读 vocab.tsv 与 unigram.tsv、打分，得到词条、先验与统计。
+fn score_vocab(options: &Options, unigram_path: &Path) -> Result<Scored> {
+    let vocab = read_vocab(&options.vocab)?;
+    let counts = read_unigram(unigram_path)?;
+    Ok(score(
+        vocab,
+        &counts,
+        &ScoreParams {
+            kappa: options.kappa,
+            ambiguous_min_count: options.ambiguous_min_count,
+            max_entries: options.max_entries,
+        },
+    ))
+}
+
+/// 一元对数概率 → 槽映射 → 读 bigram.tsv 构建语言模型表。
+fn build_language_model(
+    options: &Options,
+    dict: &Dictionary,
+    priors: &HashMap<(String, Vec<u16>), f32>,
+    bigram_path: &Path,
+) -> Result<(LmTables, LmStats)> {
+    let unigram_logp: Vec<f32> = (0..dict.len() as u32)
+        .filter_map(|id| dict.logp(id))
+        .collect();
+    let slots = slot_map(dict, priors);
+    build_lm(
+        bigram_path,
+        &slots,
+        &unigram_logp,
+        &LmParams {
+            lambda: options.lambda,
+            min_bigram: options.min_bigram,
+            max_successors: options.max_successors,
+        },
+    )
+}
+
+fn build_meta(
+    options: &Options,
+    entries: u64,
+    build_id: u64,
+    params: Vec<(String, String)>,
+    sources: Vec<Source>,
+) -> Meta {
+    Meta {
+        name: options.name.clone(),
+        license: options.license.clone(),
+        attribution: options.attribution.clone(),
+        entries,
+        build_id,
+        params,
+        sources,
+    }
+}
+
+/// META 第一节，词库五节，语言模型三节；写盘后把序列化好的字节交回去，供报告读回用。
+fn write_lx(
+    dict: &Dictionary,
+    tables: &LmTables,
+    meta: &Meta,
+    build_id: u64,
+    out: &Path,
+) -> Result<Vec<u8>> {
+    let mut writer = Writer::new(Kind::Base, build_id, TABLE_HASH);
+    writer.add_text(META_TAG, &meta.to_toml());
+    dict.write(&mut writer);
+    tables.write(&mut writer);
+    let bytes = writer.finish();
+    writer.write_to(out)?;
+    Ok(bytes)
+}
+
+/// 按 `--report`/`--notice` 写文件；返回渲染好的报告文本供调用方打印到 stdout。
+fn write_report_files(options: &Options, report: &PackReport, meta: &Meta) -> Result<String> {
+    let md = render_pack_report(report);
+    if let Some(path) = &options.report {
+        write_bytes(path, md.as_bytes())?;
+    }
+    if let Some(path) = &options.notice {
+        write_bytes(path, render_notice(meta).as_bytes())?;
+    }
+    Ok(md)
+}
+
+fn print_summary(
+    options: &Options,
+    report: &PackReport,
+    entries: usize,
+    pairs: u64,
+    build_id: u64,
+    md: &str,
+) {
+    println!(
+        "wrote {} ({} bytes, {} entries, {} pairs) build id {build_id:#018x}",
+        options.out.display(),
+        report.file_size,
+        entries,
+        pairs
+    );
+    print!("{md}");
+}
+
 /// 把刚写出的字节重新打开，读回分节体积与探针后继，保证报告描述的是文件里的东西。
 #[allow(clippy::too_many_arguments)]
 fn describe(
     name: &str,
     build_id: u64,
     bytes: Vec<u8>,
-    score: &crate::score::ScoreStats,
-    lm: crate::lm_build::LmStats,
+    score: &ScoreStats,
+    lm: LmStats,
     params: Vec<(String, String)>,
     meta: &Meta,
     probes: &[String],
@@ -211,7 +284,8 @@ fn describe(
     })
 }
 
-/// 一个探针词的前十条后继（跨它所有读音合并），按概率降序、去掉重复文本。
+/// 一个探针词的前十条后继（跨它所有读音合并），按概率降序；同一后继文本只留概率最高的一条
+/// （`sort_by` 只保证顺序，去重必须按文本查重复，不能只看相邻项——不同读音的后继可能不相邻）。
 fn probe(dict: &Dictionary, model: &LanguageModel, word: &str) -> (String, Vec<(String, f32)>) {
     let ids: Vec<u32> = dict
         .entries()
@@ -224,7 +298,86 @@ fn probe(dict: &Dictionary, model: &LanguageModel, word: &str) -> (String, Vec<(
         .filter_map(|(next, logp)| Some((dict.text(next)?.to_string(), logp)))
         .collect();
     successors.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    successors.dedup_by(|a, b| a.0 == b.0);
+    let mut seen: HashSet<String> = HashSet::new();
+    successors.retain(|(text, _)| seen.insert(text.clone()));
     successors.truncate(10);
     (word.to_string(), successors)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lingxi_dict::ScoredEntry;
+
+    fn ids(pinyin: &str) -> Vec<u16> {
+        crate::reading::syllable_ids(pinyin).unwrap()
+    }
+
+    /// 「你」的两个读音都指向「好」，但概率不同：去重必须留概率更高的一条，而不是随便哪条。
+    #[test]
+    fn probe_keeps_the_higher_logp_when_two_readings_share_a_successor_text() {
+        let dict = Dictionary::from_scored(vec![
+            ScoredEntry {
+                syllables: ids("ni"),
+                text: "你".into(),
+                logp: 0.5_f32.ln(),
+                flags: 0,
+            },
+            ScoredEntry {
+                syllables: ids("hao"),
+                text: "你".into(),
+                logp: 0.3_f32.ln(),
+                flags: 0,
+            },
+            ScoredEntry {
+                syllables: ids("le"),
+                text: "好".into(),
+                logp: 0.2_f32.ln(),
+                flags: 0,
+            },
+        ])
+        .unwrap();
+        let ni_a = dict
+            .entries()
+            .find(|e| e.text == "你" && e.key[0].get() == ids("ni")[0])
+            .unwrap()
+            .id;
+        let ni_b = dict
+            .entries()
+            .find(|e| e.text == "你" && e.key[0].get() == ids("hao")[0])
+            .unwrap()
+            .id;
+        let hao = dict.entries().find(|e| e.text == "好").unwrap().id;
+        let mut rows = vec![Vec::new(); dict.len()];
+        rows[ni_a as usize] = vec![(hao, -0.2_f32)]; // 更高的概率（logp 更大）
+        rows[ni_b as usize] = vec![(hao, -1.5_f32)]; // 更低的概率
+        let tables = LmTables::from_rows(rows, Vec::new()).unwrap();
+        let model = LanguageModel::from_tables(tables);
+
+        let (word, successors) = probe(&dict, &model, "你");
+        assert_eq!(word, "你");
+        assert_eq!(successors.len(), 1);
+        assert_eq!(successors[0].0, "好");
+        // logp 经过 LmTables 的量化编码再解码，不是逐位相等，用容差比较。
+        assert!(
+            (successors[0].1 - (-0.2_f32)).abs() < 0.005,
+            "{successors:?}"
+        );
+    }
+
+    #[test]
+    fn probe_returns_empty_for_a_word_with_no_readings() {
+        let dict = Dictionary::from_scored(vec![ScoredEntry {
+            syllables: ids("hao"),
+            text: "好".into(),
+            logp: 0.0,
+            flags: 0,
+        }])
+        .unwrap();
+        let tables = LmTables::from_rows(vec![Vec::new()], Vec::new()).unwrap();
+        let model = LanguageModel::from_tables(tables);
+        let (word, successors) = probe(&dict, &model, "你");
+        assert_eq!(word, "你");
+        assert!(successors.is_empty());
+    }
 }

@@ -5,7 +5,7 @@
 //! 出现在当前末节点的输出里，不能被后续弧延伸——见 lattice/mod.rs 顶部说明。
 use lingxi_dict::{Dictionary, WordId};
 use lingxi_pinyin::quanpin::SEPARATOR_KEY;
-use lingxi_pinyin::{INITIALS, InputScheme, SyllableSpec, is_initial, prefix_range};
+use lingxi_pinyin::{InputScheme, SyllableSpec, is_initial};
 
 use crate::config::EngineConfig;
 use crate::dag::{SpanPath, paths_from};
@@ -53,7 +53,7 @@ pub fn arcs_into(dict: &Dictionary, config: &EngineConfig, keys: &[u8], end: usi
         );
         for path in paths.into_iter().filter(|p| p.key_end() == end) {
             let exact = path.specs.iter().all(SyllableSpec::is_exact);
-            let tail = is_tail_half(config.scheme, keys, &path);
+            let tail = is_tail_half(config.scheme, keys, &path, start);
             let limit = if exact {
                 config.span_candidates
             } else {
@@ -102,8 +102,9 @@ pub fn top_words(dict: &Dictionary, specs: &[SyllableSpec], limit: usize) -> Vec
 
 /// 末音节是否「只在末尾合法」：区间音节里，全拼的声母简拼可以出现在任何位置（`is_initial`），
 /// 其余区间边（如 `xia`、`ha`）只有在正好结束于 `keys.len()` 时才由 `edges_at` 产出；双拼的
-/// 区间边只有末尾单键一种。
-pub fn is_tail_half(scheme: InputScheme, keys: &[u8], path: &SpanPath) -> bool {
+/// 区间边只有末尾单键一种。`SpanPath` 不记录自己的起点，所以调用者（`arcs_into`）把它算过的
+/// `start` 传进来：`n >= 2` 时末音节起点是 `path.bounds[n - 2]`，`n == 1` 时就是 `start` 本身。
+pub fn is_tail_half(scheme: InputScheme, keys: &[u8], path: &SpanPath, start: usize) -> bool {
     let Some(last) = path.specs.last() else {
         return false;
     };
@@ -114,14 +115,7 @@ pub fn is_tail_half(scheme: InputScheme, keys: &[u8], path: &SpanPath) -> bool {
         InputScheme::ShuangPin(_) => true,
         InputScheme::QuanPin => {
             let n = path.bounds.len();
-            if n < 2 {
-                // 单音节路径的起点不在 `path` 里——它是调用者传给 `paths_from` 的
-                // `start`，这里拿不到，也没法从 `keys` 切出对应文本；改用「区间是否
-                // 恰好等于某个声母简拼的区间」判断：声母简拼在全拼里任何位置都合法，
-                // 其余区间边只在末尾出现，两者的数值区间不会重合。
-                return !is_initial_abbrev(*last);
-            }
-            let start = path.bounds[n - 2];
+            let start = if n >= 2 { path.bounds[n - 2] } else { start };
             let end = path.key_end();
             let text = keys
                 .get(start..end)
@@ -131,13 +125,6 @@ pub fn is_tail_half(scheme: InputScheme, keys: &[u8], path: &SpanPath) -> bool {
             !is_initial(text)
         }
     }
-}
-
-/// `spec` 的区间是否恰好是某个声母简拼（`INITIALS`）的区间——不依赖按键位置，只看数值。
-fn is_initial_abbrev(spec: SyllableSpec) -> bool {
-    INITIALS
-        .iter()
-        .any(|prefix| prefix_range(prefix) == Some((spec.lo, spec.hi)))
 }
 
 #[cfg(test)]

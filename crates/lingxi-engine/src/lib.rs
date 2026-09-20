@@ -10,6 +10,7 @@ pub mod dag;
 pub mod engine;
 pub mod error;
 pub mod preedit;
+pub mod scorer;
 pub mod types;
 
 #[cfg(any(test, feature = "testkit"))]

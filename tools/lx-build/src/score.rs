@@ -4,16 +4,12 @@ use lingxi_dict::{FLAG_AMBIGUOUS, ScoredEntry};
 
 use crate::vocab::VocabEntry;
 
-// Task 15 (`pack`) is the first caller; these are exercised only by this file's
-// tests until then.
-#[cfg_attr(not(test), allow(dead_code))]
 pub struct ScoreParams {
     pub kappa: f32,
     pub ambiguous_min_count: u64,
     pub max_entries: usize,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ScoreStats {
     pub input: usize,
@@ -25,7 +21,6 @@ pub struct ScoreStats {
     pub total_c_eff: f64,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub struct Scored {
     pub entries: Vec<ScoredEntry>,
     /// (文本, 音节) → 先验，打包二元时按它拆分。
@@ -39,7 +34,6 @@ struct Effective {
     zero: bool,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn score(
     vocab: Vec<VocabEntry>,
     counts: &HashMap<String, u64>,

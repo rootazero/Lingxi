@@ -5,6 +5,7 @@
 mod commands;
 mod counts;
 mod error;
+mod hash;
 mod infer;
 mod lm_build;
 mod reading;
@@ -97,6 +98,51 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
+    /// vocab.tsv + counts/ → .lx（META、词库、语言模型）与报告
+    Pack {
+        #[arg(long)]
+        vocab: PathBuf,
+        #[arg(long)]
+        counts: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        license: String,
+        #[arg(long, default_value = "")]
+        attribution: String,
+        /// name=version=license，可重复
+        #[arg(long = "source")]
+        sources: Vec<String>,
+        #[arg(long)]
+        report: Option<PathBuf>,
+        #[arg(long)]
+        notice: Option<PathBuf>,
+        /// 报告里打印这些词的后继
+        #[arg(long = "probe")]
+        probes: Vec<String>,
+        #[arg(long, default_value_t = 0.8)]
+        lambda: f32,
+        #[arg(long, default_value_t = 1.0)]
+        kappa: f32,
+        #[arg(long, default_value_t = 3)]
+        min_bigram: u32,
+        #[arg(long, default_value_t = 512)]
+        max_successors: usize,
+        #[arg(long, default_value_t = 600_000)]
+        max_entries: usize,
+        #[arg(long, default_value_t = 5)]
+        ambiguous_min_count: u64,
+    },
+    /// 读回一个 .lx 打印 META、分节与某词的后继
+    Report {
+        path: PathBuf,
+        #[arg(long)]
+        word: Option<String>,
+        #[arg(long, default_value_t = 10)]
+        top: usize,
+    },
 }
 
 fn main() -> ExitCode {
@@ -158,6 +204,42 @@ fn main() -> ExitCode {
             input,
             out,
         }),
+        Command::Pack {
+            vocab,
+            counts,
+            out,
+            name,
+            license,
+            attribution,
+            sources,
+            report,
+            notice,
+            probes,
+            lambda,
+            kappa,
+            min_bigram,
+            max_successors,
+            max_entries,
+            ambiguous_min_count,
+        } => commands::pack::run(&commands::pack::Options {
+            vocab,
+            counts_dir: counts,
+            out,
+            name,
+            license,
+            attribution,
+            sources,
+            report,
+            notice,
+            probes,
+            lambda,
+            kappa,
+            min_bigram,
+            max_successors,
+            max_entries,
+            ambiguous_min_count,
+        }),
+        Command::Report { path, word, top } => commands::report::run(&path, word.as_deref(), top),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

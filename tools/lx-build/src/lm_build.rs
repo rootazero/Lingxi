@@ -8,16 +8,12 @@ use lingxi_lm::LmTables;
 use crate::counts::{START, for_each_bigram};
 use crate::error::Result;
 
-// Task 15 (`pack`) is the first caller; these are exercised only by this
-// file's tests until then.
-#[cfg_attr(not(test), allow(dead_code))]
 pub struct LmParams {
     pub lambda: f32,
     pub min_bigram: u32,
     pub max_successors: usize,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LmStats {
     pub text_pairs: u64,
@@ -33,9 +29,6 @@ pub struct LmStats {
 pub type SlotMap = HashMap<String, Vec<(WordId, f32)>>;
 
 /// 文本 → 各槽 (id, 先验)。词库里有而 `priors` 里没有的条目先验按 1。
-// Task 15 (`pack`) is the first caller; exercised only by this file's tests
-// until then.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn slot_map(dict: &Dictionary, priors: &HashMap<(String, Vec<u16>), f32>) -> SlotMap {
     let mut map: SlotMap = HashMap::default();
     for entry in dict.entries() {
@@ -52,9 +45,6 @@ pub fn slot_map(dict: &Dictionary, priors: &HashMap<(String, Vec<u16>), f32>) ->
 }
 
 /// 流式读 bigram.tsv，累积每个前槽的 (后槽, 拆分后次数)，再剪枝、插值。
-// Task 15 (`pack`) is the first caller; exercised only by this file's tests
-// until then.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn build_lm(
     path: &Path,
     slots: &SlotMap,

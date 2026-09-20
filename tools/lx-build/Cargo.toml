@@ -25,3 +25,4 @@ lingxi-lm.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+lingxi-engine.workspace = true

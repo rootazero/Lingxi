@@ -310,3 +310,138 @@ fn keys_adds_quanpin_and_xiaohe_columns() {
         stdout(&output)
     );
 }
+
+fn pack_tiny(dir: &std::path::Path) -> PathBuf {
+    let vocab = tiny_vocab(dir);
+    let corpus = tiny_corpus(dir);
+    let counts = dir.join("counts");
+    let output = lx_build(&[
+        "count",
+        "--vocab",
+        vocab.to_str().unwrap(),
+        "--corpus",
+        corpus.to_str().unwrap(),
+        "--out",
+        counts.to_str().unwrap(),
+        "--min-bigram",
+        "1",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out = dir.join("tiny.lx");
+    let output = lx_build(&[
+        "pack",
+        "--vocab",
+        vocab.to_str().unwrap(),
+        "--counts",
+        counts.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+        "--name",
+        "tiny",
+        "--license",
+        "MIT",
+        "--attribution",
+        "lx-build tests",
+        "--source",
+        "tiny=1=MIT",
+        "--report",
+        dir.join("report.md").to_str().unwrap(),
+        "--notice",
+        dir.join("NOTICE").to_str().unwrap(),
+        "--probe",
+        "你好",
+        "--min-bigram",
+        "1",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    out
+}
+
+#[test]
+fn pack_writes_lx_with_meta_dict_and_lm() {
+    let dir = tempfile::tempdir().unwrap();
+    let lx = pack_tiny(dir.path());
+    let container = lingxi_format::Container::open(&lx).unwrap();
+    let tags: Vec<String> = container
+        .sections()
+        .iter()
+        .map(|s| String::from_utf8_lossy(&s.tag).into_owned())
+        .collect();
+    assert_eq!(
+        tags,
+        [
+            "META", "SYLL", "KEYS", "KIDX", "SLOT", "TEXT", "BOFF", "BSUC", "SSUC"
+        ]
+    );
+    let meta = std::str::from_utf8(container.section(*b"META").unwrap()).unwrap();
+    assert!(meta.contains("name = \"tiny\"\n"), "{meta}");
+    assert!(meta.contains("\"lambda\" = \"0.8\"\n"), "{meta}");
+    assert!(
+        meta.contains("[[sources]]\nname = \"tiny\"\nversion = \"1\"\nlicense = \"MIT\"\n"),
+        "{meta}"
+    );
+    let base = lingxi_engine::Base::open(&lx).unwrap();
+    assert_eq!(base.dict.len(), 9);
+    let lm = base.lm.unwrap();
+    assert_eq!(lm.word_count(), 9);
+    let nihao = base.dict.entries().find(|e| e.text == "你好").unwrap().id;
+    let de = base.dict.entries().find(|e| e.text == "的").unwrap().id;
+    assert!(lm.bigram(nihao, de).is_some());
+    assert!(lm.start_bigram(nihao).is_some());
+    let report = std::fs::read_to_string(dir.path().join("report.md")).unwrap();
+    assert!(report.contains("| META |"), "{report}");
+    assert!(report.contains("你好"), "{report}");
+    let notice = std::fs::read_to_string(dir.path().join("NOTICE")).unwrap();
+    assert!(notice.contains("tiny 1 (MIT)"), "{notice}");
+}
+
+#[test]
+fn pack_is_deterministic_and_query_reads_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = std::fs::read(pack_tiny(dir.path())).unwrap();
+    let dir2 = tempfile::tempdir().unwrap();
+    let second = std::fs::read(pack_tiny(dir2.path())).unwrap();
+    assert_eq!(first, second);
+    let lingxi = Command::new(env!("CARGO_BIN_EXE_lx-build"))
+        .arg("report")
+        .arg(dir.path().join("tiny.lx"))
+        .args(["--word", "你好", "--top", "3"])
+        .output()
+        .unwrap();
+    assert!(
+        lingxi.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lingxi.stderr)
+    );
+    let text = stdout(&lingxi);
+    assert!(text.contains("name = \"tiny\""), "{text}");
+    assert!(text.contains("的"), "{text}");
+}
+
+#[test]
+fn pack_refuses_missing_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let vocab = tiny_vocab(dir.path());
+    let output = lx_build(&[
+        "pack",
+        "--vocab",
+        vocab.to_str().unwrap(),
+        "--counts",
+        dir.path().join("nope").to_str().unwrap(),
+        "--out",
+        dir.path().join("x.lx").to_str().unwrap(),
+        "--name",
+        "x",
+        "--license",
+        "MIT",
+    ]);
+    assert!(!output.status.success());
+}

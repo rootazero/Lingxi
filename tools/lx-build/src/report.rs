@@ -1,4 +1,8 @@
-//! 报告渲染：导入报告（本任务）与打包报告（Task 15）。纯字符串拼接，不引模板库。
+//! 报告渲染：导入报告（Task 11）与打包报告、NOTICE（本任务）。纯字符串拼接，不引模板库。
+use lingxi_format::{Meta, Source};
+
+use crate::lm_build::LmStats;
+use crate::score::ScoreStats;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileStats {
@@ -58,6 +62,81 @@ pub fn render_import_report(files: &[(String, FileStats)], samples: &[String]) -
         for sample in samples {
             out.push_str(&format!("- {sample}\n"));
         }
+    }
+    out
+}
+
+pub struct PackReport {
+    pub name: String,
+    pub build_id: u64,
+    pub file_size: usize,
+    pub sections: Vec<(String, usize)>,
+    pub score: ScoreStats,
+    pub lm: LmStats,
+    pub params: Vec<(String, String)>,
+    pub sources: Vec<Source>,
+    /// 探针词 → 前几条后继 (文本, logp)。
+    pub probes: Vec<(String, Vec<(String, f32)>)>,
+}
+
+pub fn render_pack_report(r: &PackReport) -> String {
+    let mut out = format!(
+        "# {} build report\n\nbuild_id: `{:#018x}`  \nfile size: {} bytes\n\n",
+        r.name, r.build_id, r.file_size
+    );
+    out.push_str("## sections\n\n| section | bytes |\n|---|---:|\n");
+    for (tag, len) in &r.sections {
+        out.push_str(&format!("| {tag} | {len} |\n"));
+    }
+    out.push_str("\n## dictionary\n\n");
+    out.push_str(&format!(
+        "- input entries: {}\n- dropped ambiguous (count below threshold): {}\n- pruned long words: {}\n- kept entries: {}\n- kept with zero corpus count: {}\n- total c_eff: {:.1}\n",
+        r.score.input,
+        r.score.dropped_ambiguous,
+        r.score.pruned,
+        r.score.kept,
+        r.score.zero_count,
+        r.score.total_c_eff
+    ));
+    out.push_str("\n## language model\n\n");
+    out.push_str(&format!(
+        "- text pairs read: {}\n- unknown text pairs: {}\n- pairs after prior split: {}\n- pruned below min count: {}\n- pruned by per-row cap: {}\n- kept pairs: {}\n- rows with successors: {}\n- start pairs: {}\n- replica ratio (split / text): {:.3}\n",
+        r.lm.text_pairs,
+        r.lm.unknown_text,
+        r.lm.split_pairs,
+        r.lm.pruned_min,
+        r.lm.pruned_cap,
+        r.lm.kept_pairs,
+        r.lm.rows_with_successors,
+        r.lm.start_pairs,
+        r.lm.split_pairs as f64 / r.lm.text_pairs.max(1) as f64
+    ));
+    out.push_str("\n## params\n\n");
+    for (k, v) in &r.params {
+        out.push_str(&format!("- {k} = {v}\n"));
+    }
+    out.push_str("\n## sources\n\n");
+    for s in &r.sources {
+        out.push_str(&format!("- {} {} ({})\n", s.name, s.version, s.license));
+    }
+    out.push_str("\n## probes\n\n");
+    for (word, successors) in &r.probes {
+        let list: Vec<String> = successors
+            .iter()
+            .map(|(t, p)| format!("{t} ({p:.2})"))
+            .collect();
+        out.push_str(&format!("- {word} → {}\n", list.join(", ")));
+    }
+    out
+}
+
+pub fn render_notice(meta: &Meta) -> String {
+    let mut out = format!(
+        "{}\nLicense: {}\n{}\n\nThis file was built by lx-build from:\n",
+        meta.name, meta.license, meta.attribution
+    );
+    for s in &meta.sources {
+        out.push_str(&format!("- {} {} ({})\n", s.name, s.version, s.license));
     }
     out
 }

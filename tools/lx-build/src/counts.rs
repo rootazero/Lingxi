@@ -116,8 +116,6 @@ pub fn write_bigram(path: &Path, lexicon: &Lexicon, counts: &Counts, min: u32) -
     write_bytes(path, out.as_bytes())
 }
 
-// keys 命令（任务 12）接入前只被本文件的测试调用。
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn read_unigram(path: &Path) -> Result<HashMap<String, u64>> {
     let src = read_to_string(path)?;
     let mut map = HashMap::default();

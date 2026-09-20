@@ -82,6 +82,19 @@ enum Command {
         #[arg(long, default_value_t = 200_000)]
         chunk_lines: usize,
     },
+    /// 留出集加两列：全拼按键、小鹤按键
+    Keys {
+        #[arg(long)]
+        vocab: PathBuf,
+        #[arg(long)]
+        unigram: Option<PathBuf>,
+        #[arg(long, default_value_t = 1.0)]
+        kappa: f32,
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
@@ -129,6 +142,19 @@ fn main() -> ExitCode {
             kappa,
             min_bigram,
             chunk_lines,
+        }),
+        Command::Keys {
+            vocab,
+            unigram,
+            kappa,
+            input,
+            out,
+        } => commands::keys::run(&commands::keys::Options {
+            vocab,
+            unigram,
+            kappa,
+            input,
+            out,
         }),
     };
     match result {

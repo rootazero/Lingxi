@@ -280,3 +280,33 @@ fn count_output_is_byte_reproducible_across_runs() {
     let bi_b = std::fs::read(out_b.join("bigram.tsv")).unwrap();
     assert_eq!(bi_a, bi_b);
 }
+
+#[test]
+fn keys_adds_quanpin_and_xiaohe_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let vocab = tiny_vocab(dir.path());
+    let input = dir.path().join("heldout.txt");
+    std::fs::write(&input, "你好的\nX\n你好，的\n长大了\textra\n").unwrap();
+    let out = dir.path().join("heldout.tsv");
+    let output = lx_build(&[
+        "keys",
+        "--vocab",
+        vocab.to_str().unwrap(),
+        "--input",
+        input.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(text, "你好的\tnihaode\tnihcde\n长大了\tzhangdale\tvhdale\n");
+    assert!(
+        stdout(&output).contains("kept: 2, dropped: 2"),
+        "{}",
+        stdout(&output)
+    );
+}

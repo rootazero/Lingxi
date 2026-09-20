@@ -10,6 +10,12 @@ LIMIT_FLAG := $(if $(LIMIT),--limit $(LIMIT),)
 PY      := uv run --directory tools/corpus python -m lingxi_corpus.cli
 LXB     := cargo run --release -q -p lx-build --
 LINGXI  := cargo run --release -q -p lingxi-cli --
+DATE    ?= $(shell date +%F)
+# base 变体：make base BASE_NAME=base-s256 PACK_FLAGS="--max-successors 256"
+BASE_NAME ?= base
+PACK_FLAGS ?=
+EVAL_DIR  := docs/eval
+HAND      := assets/eval/hand-200.tsv
 # $(PY) 的工作目录是 tools/corpus，所以这个路径相对它；其余路径相对仓库根。
 SOURCES := sources.toml
 RIME    := $(RAW)/rime-ice
@@ -40,7 +46,7 @@ define append_licenses
 	done
 endef
 
-.PHONY: all download corpus vocab counts seed base keys check clean-data dirs
+.PHONY: all download corpus vocab counts seed base keys eval hand-keys check clean-data dirs
 
 all: seed base keys check
 
@@ -88,17 +94,37 @@ seed: dirs counts
 	$(call append_licenses,$(OUT)/NOTICE-seed.txt,$(NOTICE_SRCS_SEED))
 
 base: dirs counts
-	$(LXB) pack --vocab $(GEN)/vocab-base.tsv --counts $(GEN)/counts/base --out $(OUT)/base.lx \
+	$(LXB) pack --vocab $(GEN)/vocab-base.tsv --counts $(GEN)/counts/base --out $(OUT)/$(BASE_NAME).lx \
 	  --name base --license GPL-3.0-only \
 	  --attribution "lingxi base.lx: rime-ice dictionaries (GPL-3.0-only), readings from pinyin-data / phrase-pinyin-data, language model from Chinese Wikipedia and LCCC-base" \
 	  --source "rime-ice=$(V_RIME)=GPL-3.0-only" --source "pinyin-data=$(V_PYD)=MIT" --source "phrase-pinyin-data=$(V_PHR)=MIT" \
 	  --source "wikipedia-zh=$(V_WIKI)=CC-BY-SA-3.0 AND GFDL-1.3-or-later" --source "LCCC=$(V_LCCC)=MIT" \
-	  --report $(GEN)/report-base.md --notice $(OUT)/NOTICE-base.txt --probe 我 --probe 你 --probe 好 --probe 的
-	$(call append_licenses,$(OUT)/NOTICE-base.txt,$(NOTICE_SRCS_BASE))
+	  --report $(GEN)/report-$(BASE_NAME).md --notice $(OUT)/NOTICE-$(BASE_NAME).txt --probe 我 --probe 你 --probe 好 --probe 的 $(PACK_FLAGS)
+	$(call append_licenses,$(OUT)/NOTICE-$(BASE_NAME).txt,$(NOTICE_SRCS_BASE))
 
 keys: dirs counts
 	$(LXB) keys --vocab $(GEN)/vocab-base.tsv --unigram $(GEN)/counts/base/unigram.tsv --input $(CORPUS)/heldout-wiki.txt --out $(CORPUS)/heldout-wiki.tsv
 	$(LXB) keys --vocab $(GEN)/vocab-base.tsv --unigram $(GEN)/counts/base/unigram.tsv --input $(CORPUS)/heldout-lccc.txt --out $(CORPUS)/heldout-lccc.tsv
+
+# 六份基线报告。用 release 二进制；每集每方案 1–5 分钟。
+eval:
+	mkdir -p $(EVAL_DIR)
+	for set in wiki lccc; do for scheme in quanpin xiaohe; do \
+	  $(LINGXI) eval --set $(CORPUS)/heldout-$$set.tsv --scheme $$scheme --dict $(OUT)/base.lx \
+	    --report $(EVAL_DIR)/$(DATE)-$$set-$$scheme.md || exit 1; \
+	done; done
+	for scheme in quanpin xiaohe; do \
+	  $(LINGXI) eval --set $(HAND) --scheme $$scheme --dict $(OUT)/base.lx \
+	    --report $(EVAL_DIR)/$(DATE)-hand-200-$$scheme.md || exit 1; \
+	done
+
+# 重生成 hand-200 的按键列：句子取自现有文件第一列（跳过 # 行），头部注释原样保留。
+hand-keys:
+	grep '^#' $(HAND) > $(HAND).head
+	grep -v '^#' $(HAND) | cut -f1 > $(HAND).src
+	$(LXB) keys --vocab $(GEN)/vocab-base.tsv --unigram $(GEN)/counts/base/unigram.tsv --input $(HAND).src --out $(HAND).body
+	cat $(HAND).head $(HAND).body > $(HAND)
+	rm -f $(HAND).head $(HAND).src $(HAND).body
 
 check:
 	@seed=$$(wc -c < $(OUT)/seed.lx); base=$$(wc -c < $(OUT)/base.lx); \

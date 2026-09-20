@@ -9,6 +9,7 @@ mod infer;
 mod reading;
 mod report;
 mod rime;
+mod score;
 mod seed;
 mod segment;
 mod vocab;

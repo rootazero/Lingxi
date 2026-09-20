@@ -32,10 +32,11 @@ fn render_header(info: &RunInfo<'_>, stats: &Stats) -> String {
     if !info.has_lm {
         out.push_str("> ⚠ 词库没有语言模型：整句只按一元链打分，本报告不代表语言模型质量。\n\n");
     }
-    let subset = if info.lines == 0 {
+    let considered = stats.evaluated + stats.skipped;
+    let subset = if considered == 0 {
         0.0
     } else {
-        100.0 * stats.evaluated as f64 / info.lines as f64
+        100.0 * stats.evaluated as f64 / considered as f64
     };
     out.push_str(&format!(
         "- set: `{}`（{} 行；评测 {}，跳过 {}（按键数 > max_keys={}），评测子集占比 {subset:.1}%）\n",

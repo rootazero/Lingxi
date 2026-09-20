@@ -71,7 +71,7 @@ pub fn char_matches(reference: &str, hypothesis: &str) -> (usize, usize) {
     (matched, total)
 }
 
-/// 最近秩百分位；空样本为 0。
+/// 排序后取下标 round(p/100·(n−1))（0 起）的样本；空样本为 0。
 pub fn percentile(samples: &[u32], p: f64) -> u32 {
     if samples.is_empty() {
         return 0;

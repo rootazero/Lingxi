@@ -1,4 +1,4 @@
-//! 报告渲染：导入报告（Task 11）与打包报告、NOTICE（本任务）。纯字符串拼接，不引模板库。
+//! 报告渲染：`import-rime` 的导入报告，`pack` 的打包报告与 NOTICE。纯字符串拼接，不引模板库。
 use lingxi_format::{Meta, Source};
 
 use crate::lm_build::LmStats;
@@ -19,7 +19,11 @@ pub struct FileStats {
 
 pub fn render_import_report(files: &[(String, FileStats)]) -> String {
     let mut out = String::from("# lx-build import report\n\n");
-    out.push_str("| file | rows | kept | no_code | unmappable | too_long | duplicates | inferred | ambiguous | unknown_char |\n");
+    // 列名 no_code_dropped：这一列数的是因为没给字表（--char-table）而被丢弃的无注音行，
+    // 不是「文本没有编码」；`FileStats::no_code` 字段名不变，只改这里展示给人看的表头。
+    out.push_str(
+        "| file | rows | kept | no_code_dropped | unmappable | too_long | duplicates | inferred | ambiguous | unknown_char |\n",
+    );
     out.push_str("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
     let mut total = FileStats::default();
     for (name, s) in files {

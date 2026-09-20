@@ -96,7 +96,7 @@ fn import_rime_merges_files_first_wins_and_reports() {
     let md = std::fs::read_to_string(&report).unwrap();
     assert!(md.contains("| sub |"), "{md}");
     assert!(md.contains("| mini |"), "{md}");
-    assert!(md.contains("no_code"), "{md}");
+    assert!(md.contains("no_code_dropped"), "{md}");
 }
 
 #[test]

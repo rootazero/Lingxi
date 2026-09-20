@@ -1,0 +1,27 @@
+[package]
+name = "lx-build"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "数据生产：Rime / 读音表导入、语料统计、打包 .lx"
+
+[[bin]]
+name = "lx-build"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+clap.workspace = true
+thiserror.workspace = true
+rayon.workspace = true
+foldhash.workspace = true
+lingxi-format.workspace = true
+lingxi-pinyin.workspace = true
+lingxi-dict.workspace = true
+lingxi-lm.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,238 @@
+//! 五列 `vocab.tsv`：文本、音节名、权重、读音先验、flags。所有导入器写它，count/keys/pack 读它。
+use std::path::Path;
+
+use foldhash::HashMap;
+use lingxi_dict::{FLAG_AMBIGUOUS, FLAG_INFERRED, MAX_SYLLABLES, MAX_TEXT_BYTES};
+use lingxi_pinyin::syllable;
+
+#[cfg(test)]
+use crate::error::Error;
+use crate::error::{Result, parse_error, read_to_string, write_bytes};
+use crate::reading::syllable_ids;
+
+pub const HEADER: &str = "# lx-build vocab v1";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct VocabEntry {
+    pub text: String,
+    pub syllables: Vec<u16>,
+    pub weight: u32,
+    /// 同一文本各读音的先验，之和为 1。
+    pub prior: f32,
+    pub flags: u8,
+}
+
+// DropReason/Dropped/check_entry/read_vocab are exercised by this task's tests but
+// not yet called from `main`'s import-tsv path; the import-rime/count/pack commands
+// added in later tasks wire them up. `cfg(not(test))` keeps the non-test binary
+// build quiet about them without loosening dead-code checks for real production code.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropReason {
+    Empty,
+    TooLong,
+}
+
+/// 各导入器共用的丢弃计数。
+#[allow(dead_code)] // 构建 import-rime 等命令时才会构造
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Dropped {
+    pub unmappable: usize,
+    pub too_long: usize,
+}
+
+/// 词库能收的条目：文本非空且 ≤ 255 字节，音节 1..=8 个。
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn check_entry(text: &str, syllables: &[u16]) -> Option<DropReason> {
+    if text.is_empty() || syllables.is_empty() {
+        return Some(DropReason::Empty);
+    }
+    if text.len() > MAX_TEXT_BYTES || syllables.len() > MAX_SYLLABLES {
+        return Some(DropReason::TooLong);
+    }
+    None
+}
+
+pub fn syllable_names(ids: &[u16]) -> String {
+    ids.iter()
+        .map(|&id| syllable(id).unwrap_or("?"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 没打 `FLAG_INFERRED` 的条目按同文本的权重占比算先验（权重全 0 时均分）；
+/// 推音条目的先验由推音过程给定，这里不动。
+pub fn assign_priors(entries: &mut [VocabEntry]) {
+    let mut totals: HashMap<&str, (u64, u32)> = HashMap::default();
+    for entry in entries.iter().filter(|e| e.flags & FLAG_INFERRED == 0) {
+        let slot = totals.entry(entry.text.as_str()).or_insert((0, 0));
+        slot.0 += u64::from(entry.weight);
+        slot.1 += 1;
+    }
+    let priors: Vec<f32> = entries
+        .iter()
+        .map(|entry| match totals.get(entry.text.as_str()) {
+            _ if entry.flags & FLAG_INFERRED != 0 => entry.prior,
+            Some(&(total, _)) if total > 0 => entry.weight as f32 / total as f32,
+            Some(&(_, count)) => 1.0 / count as f32,
+            None => entry.prior,
+        })
+        .collect();
+    for (entry, prior) in entries.iter_mut().zip(priors) {
+        entry.prior = prior;
+    }
+}
+
+pub fn write_vocab(path: &Path, entries: &[VocabEntry]) -> Result<()> {
+    let mut out = String::with_capacity(entries.len() * 24 + HEADER.len() + 1);
+    out.push_str(HEADER);
+    out.push('\n');
+    for entry in entries {
+        out.push_str(&format!(
+            "{}\t{}\t{}\t{:.6}\t{}\n",
+            entry.text,
+            syllable_names(&entry.syllables),
+            entry.weight,
+            entry.prior,
+            entry.flags
+        ));
+    }
+    write_bytes(path, out.as_bytes())
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn read_vocab(path: &Path) -> Result<Vec<VocabEntry>> {
+    let src = read_to_string(path)?;
+    let mut lines = src.lines().enumerate();
+    match lines.next() {
+        Some((_, first)) if first == HEADER => {}
+        _ => return Err(parse_error(path, 1, format!("expected header `{HEADER}`"))),
+    }
+    let mut entries = Vec::new();
+    for (index, line) in lines {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        entries.push(parse_row(line).map_err(|msg| parse_error(path, index + 1, msg))?);
+    }
+    Ok(entries)
+}
+
+fn parse_row(line: &str) -> std::result::Result<VocabEntry, String> {
+    let mut cols = line.split('\t');
+    let text = cols.next().ok_or("missing text")?.to_string();
+    let syllables = syllable_ids(cols.next().ok_or("missing syllables")?)
+        .map_err(|s| format!("unknown syllable `{s}`"))?;
+    let weight = cols
+        .next()
+        .ok_or("missing weight")?
+        .parse()
+        .map_err(|_| "bad weight".to_string())?;
+    let prior = cols
+        .next()
+        .ok_or("missing prior")?
+        .parse()
+        .map_err(|_| "bad prior".to_string())?;
+    let flags: u8 = cols
+        .next()
+        .ok_or("missing flags")?
+        .parse()
+        .map_err(|_| "bad flags".to_string())?;
+    if flags & !(FLAG_INFERRED | FLAG_AMBIGUOUS) != 0 {
+        return Err(format!("unknown flag bits in {flags}"));
+    }
+    if let Some(reason) = check_entry(&text, &syllables) {
+        return Err(format!("{reason:?}"));
+    }
+    Ok(VocabEntry {
+        text,
+        syllables,
+        weight,
+        prior,
+        flags,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(text: &str, pinyin: &str, weight: u32) -> VocabEntry {
+        VocabEntry {
+            text: text.into(),
+            syllables: crate::reading::syllable_ids(pinyin).unwrap(),
+            weight,
+            prior: 0.0,
+            flags: 0,
+        }
+    }
+
+    #[test]
+    fn priors_are_weight_shares_per_text() {
+        let mut entries = vec![
+            entry("的", "de", 9900),
+            entry("的", "di", 100),
+            entry("好", "hao", 5),
+            VocabEntry {
+                prior: 0.25,
+                flags: FLAG_INFERRED,
+                ..entry("推", "tui", 100)
+            },
+        ];
+        assign_priors(&mut entries);
+        assert!((entries[0].prior - 0.99).abs() < 1e-6);
+        assert!((entries[1].prior - 0.01).abs() < 1e-6);
+        assert!((entries[2].prior - 1.0).abs() < 1e-6);
+        assert!((entries[3].prior - 0.25).abs() < 1e-6); // 推音条目保留自己的先验
+    }
+
+    #[test]
+    fn zero_weights_share_evenly() {
+        let mut entries = vec![entry("长", "chang", 0), entry("长", "zhang", 0)];
+        assign_priors(&mut entries);
+        assert!((entries[0].prior - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn tsv_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v.tsv");
+        let mut entries = vec![entry("好的", "hao de", 9000), entry("的", "di", 100)];
+        entries[1].flags = FLAG_AMBIGUOUS;
+        assign_priors(&mut entries);
+        write_vocab(&path, &entries).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# lx-build vocab v1\n"), "{text}");
+        assert!(text.contains("好的\thao de\t9000\t1.000000\t0\n"), "{text}");
+        assert!(text.contains("的\tdi\t100\t1.000000\t2\n"), "{text}");
+        assert_eq!(read_vocab(&path).unwrap(), entries);
+    }
+
+    #[test]
+    fn read_rejects_bad_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bad.tsv");
+        std::fs::write(&path, "# lx-build vocab v1\n好\thao\tx\t1\t0\n").unwrap();
+        assert!(matches!(
+            read_vocab(&path),
+            Err(Error::Parse { line: 2, .. })
+        ));
+        std::fs::write(&path, "好\thao\t1\t1\t0\n").unwrap();
+        assert!(matches!(
+            read_vocab(&path),
+            Err(Error::Parse { line: 1, .. })
+        ));
+    }
+
+    #[test]
+    fn check_entry_flags_long_and_empty() {
+        assert_eq!(check_entry("好", &[119]), None);
+        assert_eq!(check_entry("", &[119]), Some(DropReason::Empty));
+        assert_eq!(check_entry("好", &[]), Some(DropReason::Empty));
+        assert_eq!(check_entry("好", &[1; 9]), Some(DropReason::TooLong));
+        assert_eq!(
+            check_entry(&"好".repeat(90), &[1; 8]),
+            Some(DropReason::TooLong)
+        );
+    }
+}

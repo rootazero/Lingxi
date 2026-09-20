@@ -19,3 +19,26 @@ def test_clean_lccc_errors_when_raw_has_no_jsonl_gz(tmp_path, capsys):
     err = capsys.readouterr().err
     assert "*.jsonl.gz" in err
     assert str(tmp_path / "lccc") in err
+
+
+def test_heldout_errors_when_input_is_missing(tmp_path, capsys):
+    missing = tmp_path / "missing.txt"
+    train = tmp_path / "train.txt"
+    heldout = tmp_path / "heldout.txt"
+    rc = main(
+        [
+            "heldout",
+            "--input",
+            str(missing),
+            "--train",
+            str(train),
+            "--heldout",
+            str(heldout),
+        ]
+    )
+    assert rc == 1
+    assert not train.exists()
+    assert not heldout.exists()
+    err = capsys.readouterr().err
+    assert "error: input file not found" in err
+    assert str(missing) in err

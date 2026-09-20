@@ -85,6 +85,9 @@ def main(argv: list[str] | None = None) -> int:
             label="lccc",
         )
     if args.command == "heldout":
+        if not args.input.exists():
+            print(f"error: input file not found: {args.input}", file=sys.stderr)
+            return 1
         print(f"heldout: {split(args.input, args.train, args.heldout, args.cap)}")
         return 0
     return 1  # 防御性分支：argparse 的子命令是 required 的，实际不可达

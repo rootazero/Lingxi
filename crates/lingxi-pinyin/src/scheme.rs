@@ -32,15 +32,6 @@ impl InputScheme {
             InputScheme::ShuangPin(scheme) => shuangpin::edges_at(scheme, keys, at),
         }
     }
-
-    /// 无法解释的按键要占多少个键：全拼一个，双拼一对（末尾只剩一个则一个）。
-    pub fn placeholder_len(&self, keys: &[u8], at: usize) -> usize {
-        let remaining = keys.len().saturating_sub(at);
-        match self {
-            InputScheme::QuanPin => 1,
-            InputScheme::ShuangPin(_) => remaining.clamp(1, 2),
-        }
-    }
 }
 
 impl PartialEq for InputScheme {
@@ -73,14 +64,5 @@ mod tests {
         assert_eq!(xiaohe.edges_at(b"hc", 0).len(), 1);
         assert_eq!(xiaohe.edges_at(b"hc", 0)[0].len, 2);
         assert_eq!(InputScheme::QuanPin.edges_at(b"hao", 0).len(), 3);
-    }
-
-    #[test]
-    fn placeholder_lengths() {
-        let xiaohe = InputScheme::by_name("xiaohe").unwrap();
-        assert_eq!(InputScheme::QuanPin.placeholder_len(b"iu", 0), 1);
-        assert_eq!(xiaohe.placeholder_len(b"iqx", 0), 2);
-        assert_eq!(xiaohe.placeholder_len(b"iqx", 2), 1);
-        assert_eq!(xiaohe.placeholder_len(b"iqx", 3), 1);
     }
 }

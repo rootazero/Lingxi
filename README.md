@@ -8,6 +8,9 @@
 ```bash
 cargo test --workspace
 cargo run -p lingxi-cli -- query hcde --scheme xiaohe --dict assets/sample/sample.tsv
+# 以下两条需要先 make all 生成 data/out/base.lx
+cargo run --release -p lingxi-cli -- query woxian --dict data/out/base.lx --explain --tune beam_width=4
+cargo run --release -p lingxi-cli -- eval --set assets/eval/hand-200.tsv --scheme xiaohe --dict data/out/base.lx --report /tmp/hand.md
 ```
 
 许可：MIT OR Apache-2.0。
@@ -49,3 +52,8 @@ cargo check -p lingxi-engine --target aarch64-apple-ios
 （词条数不变）；`seed.lx` 不受影响。
 
 详见 `docs/data/reports/2026-09-20-{seed,base,import-base}.md`（含耗时、`count` 峰值内存、冒烟查询与验收记录）。
+
+## 评测
+字准确率 top-1（`lingxi eval`，`--max-successors 256`）：heldout-wiki 全拼 82.62% / 小鹤 87.56%；heldout-lccc 全拼 84.84% / 小鹤 89.83%；hand-200 全拼 89.35% / 小鹤 92.09%。spec §4 的 ≥85% 门槛在 hand-200（两种方案）与 wiki 小鹤上达标；wiki 全拼差 2.38pp（spec §12：非分期 3 门禁）。
+
+详见 `docs/eval/2026-09-20-baseline.md`（汇总 + 六份逐集报告 + `max_keys=96` 附录）与 `docs/eval/2026-09-20-pruning.md`（剪枝对比与 `--max-successors 256` 的决定）。

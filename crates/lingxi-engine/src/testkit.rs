@@ -18,7 +18,7 @@ pub fn sample_dictionary() -> Dictionary {
     Dictionary::parse_tsv(SAMPLE_TSV).expect("sample.tsv parses")
 }
 
-/// `prev\tnext\tlogp`；`<s>` 为句首。同文本多个槽时对每个槽都写一条。
+/// `prev\tnext\tlogp`；`<s>` 为句首。一行对应一个文本对；loader 展开到该文本的所有字典槽。
 pub fn sample_lm_tables(dict: &Dictionary) -> LmTables {
     let mut ids: HashMap<&str, Vec<u32>> = HashMap::new();
     for entry in dict.entries() {

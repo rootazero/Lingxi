@@ -258,6 +258,7 @@ name = "lingxi-engine"
 version = "0.1.0"
 dependencies = [
  "lingxi-dict",
+ "lingxi-engine",
  "lingxi-format",
  "lingxi-lm",
  "lingxi-pinyin",

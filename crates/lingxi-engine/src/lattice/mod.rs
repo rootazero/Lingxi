@@ -1,2 +1,242 @@
-//! 词图与束搜索（spec §7.2）。节点 j 只由 `keys[..j]` 与首词上下文决定。
+//! 词图与束搜索（spec §7.2）。
+//!
+//! 节点是按键偏移 0..=n，节点 j 只由 `keys[..j]` 与首词上下文决定，所以追加键只算新节点、
+//! 退格只弹末节点；上下文变化（部分上屏、`reset`）整体重放。每个节点有两束：可延伸路径
+//! `paths`（末词合并后 ≤ width）与末尾半音节路径 `tail`（只在该节点是末节点时参与输出）。
+//! 占位弧只在「落在 j 的可延伸弧为空」时加，从 j-1 的 `paths` 出发；因此每个节点的 `paths`
+//! 非空（归纳自虚根），路径总能走通。
 pub mod arcs;
+pub mod beam;
+
+use crate::base::Base;
+use crate::config::EngineConfig;
+use crate::scorer::{Context, Scorer};
+use arcs::{Arc, arcs_into, placeholder};
+use beam::{Node, PartialPath};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lattice {
+    nodes: Vec<Node>,
+    ctx: Context,
+}
+
+/// 从终点回溯出的一条全覆盖路径，弧按从前到后排列。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trace<'a> {
+    pub score: f32,
+    pub arcs: Vec<&'a Arc>,
+}
+
+impl Lattice {
+    pub fn new(ctx: Context) -> Lattice {
+        Lattice {
+            nodes: vec![Node::root(ctx)],
+            ctx,
+        }
+    }
+
+    pub fn context(&self) -> Context {
+        self.ctx
+    }
+
+    /// 已覆盖的键数（节点数 - 1）。
+    pub fn key_count(&self) -> usize {
+        self.nodes.len().saturating_sub(1)
+    }
+
+    pub fn rebuild(&mut self, base: &Base, config: &EngineConfig, keys: &[u8], ctx: Context) {
+        *self = Lattice::new(ctx);
+        for end in 1..=keys.len() {
+            self.extend(base, config, &keys[..end]);
+        }
+    }
+
+    /// `keys` 是加上新键后的全部剩余键。长度与节点数不符（调用方失配）时整体重放，不 panic。
+    pub fn push_key(&mut self, base: &Base, config: &EngineConfig, keys: &[u8]) {
+        if keys.len() != self.nodes.len() {
+            let ctx = self.ctx;
+            return self.rebuild(base, config, keys, ctx);
+        }
+        self.extend(base, config, keys);
+    }
+
+    /// 前提：`keys.len() == self.nodes.len()`。
+    fn extend(&mut self, base: &Base, config: &EngineConfig, keys: &[u8]) {
+        let end = keys.len();
+        let scorer = Scorer::new(&base.dict, base.lm.as_ref(), config.backoff_penalty);
+        let mut arcs = arcs_into(&base.dict, config, keys, end);
+        if !arcs.iter().any(|arc| !arc.tail) {
+            arcs.push(placeholder(end, config.placeholder_score));
+        }
+        let mut candidates = Vec::new();
+        for arc in arcs {
+            let Some(from) = self.nodes.get(arc.start) else {
+                continue;
+            };
+            for (index, prev) in from.paths.iter().enumerate() {
+                let (score, ctx) = match arc.word {
+                    Some(word) => (
+                        prev.score + scorer.transition(prev.ctx, word),
+                        Context::Word(word),
+                    ),
+                    None => (prev.score + config.placeholder_score, prev.ctx),
+                };
+                candidates.push(PartialPath {
+                    score,
+                    back: Some((arc.start, index)),
+                    arc: Some(arc.clone()),
+                    ctx,
+                });
+            }
+        }
+        self.nodes
+            .push(Node::from_candidates(candidates, config.beam_width));
+    }
+
+    pub fn pop_key(&mut self) {
+        if self.nodes.len() > 1 {
+            self.nodes.pop();
+        }
+    }
+
+    /// 终点前 `limit` 条路径（两束合并、分数降序）回溯成弧序列；没有键时为空。
+    pub fn best_traces(&self, limit: usize) -> Vec<Trace<'_>> {
+        let Some(last) = self.nodes.last().filter(|_| self.nodes.len() > 1) else {
+            return Vec::new();
+        };
+        last.best(limit)
+            .into_iter()
+            .map(|path| self.trace(path))
+            .collect()
+    }
+
+    fn trace<'a>(&'a self, path: &'a PartialPath) -> Trace<'a> {
+        let mut arcs = Vec::new();
+        let mut current = Some(path);
+        while let Some(p) = current {
+            if let Some(arc) = &p.arc {
+                arcs.push(arc);
+            }
+            current = p
+                .back
+                .and_then(|(node, index)| self.nodes.get(node)?.paths.get(index));
+        }
+        arcs.reverse();
+        Trace {
+            score: path.score,
+            arcs,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::{sample_base_with_lm, sample_dictionary};
+    use lingxi_pinyin::InputScheme;
+
+    fn config(scheme: &str) -> EngineConfig {
+        EngineConfig::new(InputScheme::by_name(scheme).unwrap())
+    }
+
+    fn built(base: &Base, config: &EngineConfig, keys: &[u8]) -> Lattice {
+        let mut lattice = Lattice::new(Context::Start);
+        lattice.rebuild(base, config, keys, Context::Start);
+        lattice
+    }
+
+    fn texts(base: &Base, trace: &Trace<'_>, keys: &[u8]) -> Vec<String> {
+        trace
+            .arcs
+            .iter()
+            .map(|a| match a.word {
+                Some(w) => base.dict.text(w).unwrap().to_string(),
+                None => String::from_utf8_lossy(&keys[a.start..a.end]).into_owned(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn single_word_wins_hcde() {
+        let base = Base::from_dictionary(sample_dictionary());
+        let lattice = built(&base, &config("xiaohe"), b"hcde");
+        let traces = lattice.best_traces(3);
+        assert_eq!(texts(&base, &traces[0], b"hcde"), vec!["好的"]);
+        assert_eq!(lattice.key_count(), 4);
+        assert!(traces[0].score > traces[1].score);
+    }
+
+    #[test]
+    fn language_model_flips_woxian() {
+        let with_lm = sample_base_with_lm();
+        let lattice = built(&with_lm, &config("quanpin"), b"woxian");
+        assert_eq!(
+            texts(&with_lm, &lattice.best_traces(1)[0], b"woxian"),
+            vec!["我", "线"]
+        );
+        let without = Base::from_dictionary(sample_dictionary());
+        let lattice = built(&without, &config("quanpin"), b"woxian");
+        assert_eq!(
+            texts(&without, &lattice.best_traces(1)[0], b"woxian"),
+            vec!["我", "先"]
+        );
+    }
+
+    #[test]
+    fn placeholders_keep_paths_connected() {
+        let base = Base::from_dictionary(sample_dictionary());
+        let lattice = built(&base, &config("quanpin"), b"iu");
+        let traces = lattice.best_traces(1);
+        assert_eq!(texts(&base, &traces[0], b"iu"), vec!["i", "u"]);
+        assert!((traces[0].score + 60.0).abs() < 1e-3);
+        assert!(traces[0].arcs.iter().all(|a| a.is_placeholder()));
+    }
+
+    #[test]
+    fn placeholder_in_the_middle_keeps_context() {
+        let base = sample_base_with_lm();
+        let lattice = built(&base, &config("quanpin"), b"woiai");
+        let trace = &lattice.best_traces(1)[0];
+        assert_eq!(texts(&base, trace, b"woiai"), vec!["我", "i", "爱"]);
+        // 占位弧不改前文：爱 仍以 我 为前词命中 bigram（-0.5），总分 = -1.0 - 30 - 0.5
+        assert!((trace.score + 31.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn pop_key_restores_previous_state() {
+        let base = sample_base_with_lm();
+        let cfg = config("quanpin");
+        let mut lattice = built(&base, &cfg, b"woai");
+        lattice.push_key(&base, &cfg, b"woaib");
+        lattice.pop_key();
+        assert_eq!(lattice, built(&base, &cfg, b"woai"));
+        let mut empty = Lattice::new(Context::Start);
+        empty.pop_key();
+        assert_eq!(empty.key_count(), 0);
+        assert!(empty.best_traces(3).is_empty());
+    }
+
+    #[test]
+    fn mismatched_push_falls_back_to_rebuild() {
+        let base = sample_base_with_lm();
+        let cfg = config("quanpin");
+        let mut lattice = Lattice::new(Context::Start);
+        lattice.push_key(&base, &cfg, b"woai");
+        assert_eq!(lattice, built(&base, &cfg, b"woai"));
+    }
+
+    #[test]
+    fn tail_paths_only_feed_output() {
+        let base = Base::from_dictionary(sample_dictionary());
+        let cfg = config("quanpin");
+        // xia 的末节点：想/先/线 只能来自 tail 束
+        let lattice = built(&base, &cfg, b"xia");
+        let words = texts(&base, &lattice.best_traces(1)[0], b"xia");
+        assert_eq!(words.len(), 1);
+        assert!(["想", "先", "线"].contains(&words[0].as_str()), "{words:?}");
+        // 再加 n：节点 3 的 tail 路径不能延伸，xian 由 [xian]/[xi an] 从头解释
+        let lattice = built(&base, &cfg, b"xian");
+        let words = texts(&base, &lattice.best_traces(1)[0], b"xian");
+        assert_eq!(words, vec!["先"]);
+    }
+}

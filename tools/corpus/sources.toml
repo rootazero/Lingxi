@@ -1,0 +1,43 @@
+# 所有外部数据的固定版本。改动这里等于换数据集，必须同时改 docs/data/base-lx-recipe.md。
+
+[wikipedia]
+kind = "hf"
+repo = "wikimedia/wikipedia"
+revision = "b04c8d1ceb2f5cd4588862100d08de323dccfbaa"
+files = [
+    "20231101.zh/train-00000-of-00006.parquet",
+    "20231101.zh/train-00001-of-00006.parquet",
+    "20231101.zh/train-00002-of-00006.parquet",
+    "20231101.zh/train-00003-of-00006.parquet",
+    "20231101.zh/train-00004-of-00006.parquet",
+    "20231101.zh/train-00005-of-00006.parquet",
+]
+license = "CC-BY-SA-3.0 AND GFDL-1.3-or-later"
+
+[lccc]
+kind = "hf"
+repo = "silver/lccc"
+revision = "5bd582fa28cd7143f2f9c852e08e23089d677c44"
+files = ["lccc_base_train.jsonl.gz", "lccc_base_valid.jsonl.gz", "lccc_base_test.jsonl.gz"]
+license = "MIT"
+
+[rime-ice]
+kind = "git"
+url = "https://github.com/iDvel/rime-ice.git"
+revision = "158d8a218b974383336d4e2e7c919affc570d410"
+files = []
+license = "GPL-3.0-only"
+
+[pinyin-data]
+kind = "git"
+url = "https://github.com/mozillazg/pinyin-data.git"
+revision = "923b108dc5d45dee061324c011b478fb649f8b73"
+files = []
+license = "MIT"
+
+[phrase-pinyin-data]
+kind = "git"
+url = "https://github.com/mozillazg/phrase-pinyin-data.git"
+revision = "cee0ed6e6e4898580cafd2bd5e3723e20b214aa0"
+files = []
+license = "MIT"

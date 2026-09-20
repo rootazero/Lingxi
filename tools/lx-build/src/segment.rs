@@ -57,8 +57,6 @@ impl Lexicon {
     }
 
     /// 文本的概率 = 该文本所有读音权重之和（0 按 1）/ 全表权重之和。
-    // count 命令（任务 11）接入前只被本文件的测试调用。
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn from_weights(vocab: &[VocabEntry]) -> Lexicon {
         let sums = weight_sums(vocab);
         let total: f64 = sums.values().sum();
@@ -69,8 +67,6 @@ impl Lexicon {
     }
 
     /// `c_eff(文本) = 语料计数 + κ·Σ权重/平均权重`，平均权重按 vocab 条目算。
-    // count 命令（任务 11）接入前只被本文件的测试调用。
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn from_counts(vocab: &[VocabEntry], counts: &HashMap<String, u64>, kappa: f32) -> Lexicon {
         let mean =
             vocab.iter().map(|e| f64::from(e.weight)).sum::<f64>() / vocab.len().max(1) as f64;
@@ -91,8 +87,6 @@ impl Lexicon {
         )
     }
 
-    // keys 命令（任务 12）接入前只被本文件的测试调用。
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn id_of(&self, text: &str) -> Option<u32> {
         self.words.get(text).map(|(id, _)| *id)
     }
@@ -103,27 +97,23 @@ impl Lexicon {
         self.words.get(text).map(|(_, logp)| *logp)
     }
 
-    // keys 命令（任务 12）接入前只被本文件的测试调用。
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn text_of(&self, id: u32) -> Option<&str> {
         self.texts.get(id as usize).map(|t| &**t)
     }
 
-    // count/keys 命令（任务 11/12）接入前只被本文件的测试调用。
+    // keys 命令（任务 12）接入前只被本文件的测试调用。
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn len(&self) -> usize {
         self.texts.len()
     }
 
     // 目前没有调用点：测试里 `lex.segment("").is_empty()` 调的是 Vec::is_empty，
-    // 不是这个方法；count/keys 命令（任务 11/12）接入后才会真正用到。
+    // 不是这个方法；keys 命令（任务 12）接入后才会真正用到。
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.texts.is_empty()
     }
 
-    // count 命令（任务 11）接入前只被本文件的测试调用。
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn segment<'a>(&self, sentence: &'a str) -> Vec<Token<'a>> {
         let mut out = Vec::new();
         let mut run_start: Option<usize> = None;

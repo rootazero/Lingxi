@@ -98,7 +98,6 @@ pub fn write_vocab(path: &Path, entries: &[VocabEntry]) -> Result<()> {
     write_bytes(path, out.as_bytes())
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn read_vocab(path: &Path) -> Result<Vec<VocabEntry>> {
     let src = read_to_string(path)?;
     let mut lines = src.lines().enumerate();

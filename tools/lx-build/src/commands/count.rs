@@ -1,0 +1,151 @@
+//! `count`：两遍一元最大概率切词统计。第一遍用权重先验切，第二遍用第一遍的一元计数切。
+//! 语料按行分块，块内 rayon 并行、块间顺序合并，内存峰值 = 全局表 + 一块的局部表。
+use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
+
+use foldhash::HashMap;
+use rayon::prelude::*;
+
+use crate::counts::{Counts, write_bigram, write_unigram};
+use crate::error::{Result, io_error};
+use crate::segment::Lexicon;
+use crate::vocab::read_vocab;
+
+pub struct Options {
+    pub vocab: PathBuf,
+    pub corpora: Vec<PathBuf>,
+    pub out: PathBuf,
+    pub passes: usize,
+    pub kappa: f32,
+    pub min_bigram: u32,
+    pub chunk_lines: usize,
+}
+
+pub fn run(options: &Options) -> Result<()> {
+    let vocab = read_vocab(&options.vocab)?;
+    let passes = options.passes.max(1);
+    let mut lexicon = Lexicon::from_weights(&vocab);
+    let mut counts = Counts::default();
+    for pass in 1..=passes {
+        let with_bigram = pass == passes;
+        counts = run_pass(&lexicon, &options.corpora, with_bigram, options.chunk_lines)?;
+        println!(
+            "pass {pass}: sentences: {}, tokens: {}, breaks: {}, unigram types: {}",
+            counts.sentences,
+            counts.tokens,
+            counts.breaks,
+            counts.unigram.len()
+        );
+        if pass < passes {
+            lexicon = Lexicon::from_counts(&vocab, &text_counts(&lexicon, &counts), options.kappa);
+        }
+    }
+    write_unigram(&options.out.join("unigram.tsv"), &lexicon, &counts)?;
+    write_bigram(
+        &options.out.join("bigram.tsv"),
+        &lexicon,
+        &counts,
+        options.min_bigram,
+    )?;
+    println!(
+        "wrote {} unigram rows and {} bigram pairs (>= {}) to {}",
+        counts.unigram.len(),
+        counts
+            .bigram
+            .values()
+            .filter(|&&c| c >= options.min_bigram)
+            .count(),
+        options.min_bigram,
+        options.out.display()
+    );
+    Ok(())
+}
+
+fn text_counts(lexicon: &Lexicon, counts: &Counts) -> HashMap<String, u64> {
+    counts
+        .unigram
+        .iter()
+        .filter_map(|(&id, &c)| Some((lexicon.text_of(id)?.to_string(), c)))
+        .collect()
+}
+
+fn run_pass(
+    lexicon: &Lexicon,
+    corpora: &[PathBuf],
+    with_bigram: bool,
+    chunk_lines: usize,
+) -> Result<Counts> {
+    let mut total = Counts::default();
+    for path in corpora {
+        let file = std::fs::File::open(path).map_err(|e| io_error(path, e))?;
+        let mut reader = BufReader::new(file).lines();
+        loop {
+            let mut chunk = Vec::with_capacity(chunk_lines.max(1));
+            for line in reader.by_ref().take(chunk_lines.max(1)) {
+                chunk.push(line.map_err(|e| io_error(path, e))?);
+            }
+            if chunk.is_empty() {
+                break;
+            }
+            let part = count_chunk(lexicon, &chunk, with_bigram);
+            total = total.merge(part);
+            eprintln!("{}: {} sentences so far", path.display(), total.sentences);
+        }
+    }
+    Ok(total)
+}
+
+fn count_chunk(lexicon: &Lexicon, chunk: &[String], with_bigram: bool) -> Counts {
+    chunk
+        .par_iter()
+        .fold(Counts::default, |mut counts, line| {
+            counts.add_sentence(lexicon, line, with_bigram);
+            counts
+        })
+        .reduce(Counts::default, Counts::merge)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunk_counting_matches_sequential() {
+        // 「你好」也需要「你」「好」各自是单字条目，理由同 counts.rs 里「长大」的注释。
+        let lexicon = Lexicon::new(
+            [("你", -2.0), ("好", -2.0), ("你好", -1.0), ("的", -1.0)]
+                .map(|(t, p)| (t.to_string(), p)),
+        );
+        let lines: Vec<String> = (0..1000).map(|_| "你好的".to_string()).collect();
+        let parallel = count_chunk(&lexicon, &lines, true);
+        let mut sequential = Counts::default();
+        for line in &lines {
+            sequential.add_sentence(&lexicon, line, true);
+        }
+        assert_eq!(parallel.sentences, sequential.sentences);
+        assert_eq!(parallel.unigram, sequential.unigram);
+        assert_eq!(parallel.bigram, sequential.bigram);
+        assert_eq!(parallel.start, sequential.start);
+    }
+
+    #[test]
+    fn run_pass_reads_all_files_in_chunks() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.txt");
+        let b = dir.path().join("b.txt");
+        std::fs::write(&a, "你好的\n你好的\n你好的\n").unwrap();
+        std::fs::write(&b, "你好\n").unwrap();
+        // 「你好」也需要「你」「好」各自是单字条目，理由同 counts.rs 里「长大」的注释。
+        let lexicon = Lexicon::new(
+            [("你", -2.0), ("好", -2.0), ("你好", -1.0), ("的", -1.0)]
+                .map(|(t, p)| (t.to_string(), p)),
+        );
+        let counts = run_pass(&lexicon, &[a, b], true, 2).unwrap();
+        assert_eq!(counts.sentences, 4);
+        assert_eq!(counts.unigram[&lexicon.id_of("你好").unwrap()], 4);
+        assert_eq!(
+            counts.bigram[&(lexicon.id_of("你好").unwrap(), lexicon.id_of("的").unwrap())],
+            3
+        );
+    }
+}

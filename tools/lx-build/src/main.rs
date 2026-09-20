@@ -3,6 +3,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 mod commands;
+mod counts;
 mod error;
 mod infer;
 mod reading;
@@ -25,8 +26,6 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
-// 子命令按动词命名（import-tsv/import-rime/import-seed…），故意同前缀；不是可去除的重复。
-#[allow(clippy::enum_variant_names)]
 enum Command {
     /// 计划 1 的三列 TSV（文本、注音、权重）→ vocab.tsv
     ImportTsv {
@@ -66,6 +65,23 @@ enum Command {
         #[arg(long, default_value_t = 0.8)]
         primary_prior: f32,
     },
+    /// 语料统计：两遍一元最大概率切词 → unigram.tsv / bigram.tsv
+    Count {
+        #[arg(long)]
+        vocab: PathBuf,
+        #[arg(long = "corpus", required = true)]
+        corpora: Vec<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 2)]
+        passes: usize,
+        #[arg(long, default_value_t = 1.0)]
+        kappa: f32,
+        #[arg(long, default_value_t = 3)]
+        min_bigram: u32,
+        #[arg(long, default_value_t = 200_000)]
+        chunk_lines: usize,
+    },
 }
 
 fn main() -> ExitCode {
@@ -97,6 +113,23 @@ fn main() -> ExitCode {
             out,
             primary_prior,
         } => commands::import_seed::run(&tghz, &primary, &phrases, &out, primary_prior),
+        Command::Count {
+            vocab,
+            corpora,
+            out,
+            passes,
+            kappa,
+            min_bigram,
+            chunk_lines,
+        } => commands::count::run(&commands::count::Options {
+            vocab,
+            corpora,
+            out,
+            passes,
+            kappa,
+            min_bigram,
+            chunk_lines,
+        }),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

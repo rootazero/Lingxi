@@ -179,3 +179,104 @@ fn import_seed_writes_vocab() {
     assert!(text.contains("你好\tni hao\t100\t1.000000\t0\n"), "{text}");
     assert!(stdout(&output).contains("chars: 7"), "{}", stdout(&output));
 }
+
+/// 自造的小词库（计划 1 的三列格式）→ vocab.tsv，返回 vocab 路径。
+fn tiny_vocab(dir: &std::path::Path) -> PathBuf {
+    let tsv = dir.join("tiny.tsv");
+    std::fs::write(
+        &tsv,
+        "你\tni\t100\n好\thao\t100\n你好\tni hao\t500\n的\tde\t900\n了\tle\t800\n长\tchang\t50\n长\tzhang\t50\n大\tda\t100\n长大\tzhang da\t300\n",
+    )
+    .unwrap();
+    let vocab = dir.join("vocab.tsv");
+    let output = lx_build(&[
+        "import-tsv",
+        "--input",
+        tsv.to_str().unwrap(),
+        "--out",
+        vocab.to_str().unwrap(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    vocab
+}
+
+fn tiny_corpus(dir: &std::path::Path) -> PathBuf {
+    let corpus = dir.join("corpus.txt");
+    std::fs::write(&corpus, "你好的\n你好的\n长大了，你好\n").unwrap();
+    corpus
+}
+
+#[test]
+fn count_writes_unigram_and_bigram_tsv() {
+    let dir = tempfile::tempdir().unwrap();
+    let vocab = tiny_vocab(dir.path());
+    let corpus = tiny_corpus(dir.path());
+    let out = dir.path().join("counts");
+    let output = lx_build(&[
+        "count",
+        "--vocab",
+        vocab.to_str().unwrap(),
+        "--corpus",
+        corpus.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+        "--min-bigram",
+        "1",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let uni = std::fs::read_to_string(out.join("unigram.tsv")).unwrap();
+    assert!(uni.contains("你好\t3\n"), "{uni}");
+    assert!(uni.contains("长大\t1\n"), "{uni}");
+    let bi = std::fs::read_to_string(out.join("bigram.tsv")).unwrap();
+    assert!(bi.contains("<s>\t你好\t2\n"), "{bi}");
+    assert!(bi.contains("你好\t的\t2\n"), "{bi}");
+    assert!(bi.contains("长大\t了\t1\n"), "{bi}");
+    let text = stdout(&output);
+    assert!(text.contains("pass 2"), "{text}");
+    assert!(text.contains("sentences: 3"), "{text}");
+}
+
+/// 输出顺序只看文本与次数，不看 id（id 随哈希表迭代顺序变）：两次独立运行必须
+/// 产出逐字节相同的文件，因为 `pack` 的构建 id 由这些文件的字节决定。
+#[test]
+fn count_output_is_byte_reproducible_across_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let vocab = tiny_vocab(dir.path());
+    let corpus = tiny_corpus(dir.path());
+    let run = |out: &std::path::Path| {
+        let output = lx_build(&[
+            "count",
+            "--vocab",
+            vocab.to_str().unwrap(),
+            "--corpus",
+            corpus.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+            "--min-bigram",
+            "1",
+        ]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let out_a = dir.path().join("counts-a");
+    let out_b = dir.path().join("counts-b");
+    run(&out_a);
+    run(&out_b);
+    let uni_a = std::fs::read(out_a.join("unigram.tsv")).unwrap();
+    let uni_b = std::fs::read(out_b.join("unigram.tsv")).unwrap();
+    assert_eq!(uni_a, uni_b);
+    let bi_a = std::fs::read(out_a.join("bigram.tsv")).unwrap();
+    let bi_b = std::fs::read(out_b.join("bigram.tsv")).unwrap();
+    assert_eq!(bi_a, bi_b);
+}

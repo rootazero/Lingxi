@@ -4,7 +4,6 @@ use lingxi_pinyin::quanpin::SEPARATOR_KEY;
 use crate::base::Base;
 use crate::candidates::prefix::{Ranked, rank};
 use crate::config::EngineConfig;
-use crate::preedit::build_preedit;
 use crate::types::{Candidate, CandidateKind, Frame, KeyEvent, TextRef};
 
 pub struct Engine {
@@ -65,7 +64,7 @@ impl Engine {
 
     pub fn frame(&self) -> Frame {
         let ranked = self.ranked();
-        let preedit = build_preedit(&self.keys, ranked.first());
+        let preedit = Vec::new();
         let has_more = ranked.len() > self.config.max_candidates;
         let candidates = ranked
             .iter()

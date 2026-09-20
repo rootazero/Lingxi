@@ -1,22 +1,40 @@
-//! preedit：按最优候选的音节边界把按键分组；没被覆盖的尾巴原样作为 Raw 段。
-use crate::candidates::prefix::Ranked;
+//! preedit：已上屏段各成一个 `Committed`；剩余键按最优整句路径的音节边界分 `Pending`，
+//! 占位弧 `Raw`。整句路径必然全覆盖；没有整句（剩余键为空）时只有已上屏段。
+use crate::candidates::sentence::Sentence;
+use crate::composition::Composition;
 use crate::types::{PreeditKind, PreeditSegment};
 
-pub fn build_preedit(keys: &[u8], top: Option<&Ranked>) -> Vec<PreeditSegment> {
-    let bounds: &[usize] = top.map_or(&[][..], |r| {
-        let _ = r;
-        &[][..]
-    });
-    let mut segments = Vec::new();
+pub(crate) fn build_preedit(
+    composition: &Composition,
+    sentence: Option<&Sentence>,
+) -> Vec<PreeditSegment> {
+    let mut out: Vec<PreeditSegment> = composition
+        .segments
+        .iter()
+        .map(|s| PreeditSegment {
+            text: s.text.clone(),
+            kind: PreeditKind::Committed,
+        })
+        .collect();
+    let keys = composition.keys.as_slice();
     let mut prev = 0;
-    for &end in bounds {
-        segments.push(segment(&keys[prev..end], PreeditKind::Pending));
+    for bound in sentence.map_or(&[][..], |s| s.bounds.as_slice()) {
+        let end = bound.end.min(keys.len());
+        if end <= prev {
+            continue;
+        }
+        let kind = if bound.raw {
+            PreeditKind::Raw
+        } else {
+            PreeditKind::Pending
+        };
+        out.push(segment(&keys[prev..end], kind));
         prev = end;
     }
     if prev < keys.len() {
-        segments.push(segment(&keys[prev..], PreeditKind::Raw));
+        out.push(segment(&keys[prev..], PreeditKind::Raw));
     }
-    segments
+    out
 }
 
 fn segment(keys: &[u8], kind: PreeditKind) -> PreeditSegment {
@@ -29,14 +47,31 @@ fn segment(keys: &[u8], kind: PreeditKind) -> PreeditSegment {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::candidates::sentence::Bound;
+    use crate::composition::Segment;
 
-    fn top(bounds: Vec<usize>) -> Ranked {
-        Ranked {
-            word_id: 0,
-            key_span: bounds.last().copied().unwrap_or(0),
-            syllables: bounds.len(),
-            exact: true,
+    fn sentence(bounds: Vec<Bound>) -> Sentence {
+        Sentence {
+            text: String::new(),
             score: 0.0,
+            key_span: bounds.last().map_or(0, |b| b.end),
+            single_word: None,
+            all_raw: false,
+            last_word: None,
+            word_count: 0,
+            bounds,
+        }
+    }
+
+    fn bound(end: usize, raw: bool) -> Bound {
+        Bound { end, raw }
+    }
+
+    fn typed(keys: &[u8]) -> Composition {
+        Composition {
+            segments: Vec::new(),
+            keys: keys.to_vec(),
+            truncated: false,
         }
     }
 
@@ -44,34 +79,49 @@ mod tests {
         segments.iter().map(|s| (s.text.as_str(), s.kind)).collect()
     }
 
-    // Task 10 重写 build_preedit（从 Sentence.bounds 取边界）后恢复；本任务里 Ranked 已
-    // 不带 bounds，build_preedit 暂时全 Raw。
     #[test]
-    #[ignore]
     fn groups_keys_by_syllable_bounds() {
-        let segments = build_preedit(b"hcde", Some(&top(vec![2, 4])));
+        let s = sentence(vec![bound(2, false), bound(4, false)]);
         assert_eq!(
-            texts(&segments),
+            texts(&build_preedit(&typed(b"hcde"), Some(&s))),
             vec![("hc", PreeditKind::Pending), ("de", PreeditKind::Pending)]
         );
     }
 
     #[test]
-    #[ignore]
-    fn uncovered_tail_is_raw() {
-        let segments = build_preedit(b"hcdx", Some(&top(vec![2])));
+    fn placeholder_bounds_are_raw_and_committed_segments_lead() {
+        let mut c = typed(b"iai");
+        c.segments.push(Segment {
+            text: "我".into(),
+            last_word: Some(1),
+            keys: b"wo".to_vec(),
+        });
+        let s = sentence(vec![bound(1, true), bound(3, false)]);
         assert_eq!(
-            texts(&segments),
-            vec![("hc", PreeditKind::Pending), ("dx", PreeditKind::Raw)]
+            texts(&build_preedit(&c, Some(&s))),
+            vec![
+                ("我", PreeditKind::Committed),
+                ("i", PreeditKind::Raw),
+                ("ai", PreeditKind::Pending)
+            ]
         );
     }
 
     #[test]
-    fn no_candidate_means_all_raw() {
+    fn missing_sentence_shows_keys_raw_and_empty_is_empty() {
         assert_eq!(
-            texts(&build_preedit(b"abc", None)),
+            texts(&build_preedit(&typed(b"abc"), None)),
             vec![("abc", PreeditKind::Raw)]
         );
-        assert!(build_preedit(b"", None).is_empty());
+        assert!(build_preedit(&Composition::default(), None).is_empty());
+    }
+
+    #[test]
+    fn out_of_range_bounds_are_clamped_not_panicking() {
+        let s = sentence(vec![bound(9, false)]);
+        assert_eq!(
+            texts(&build_preedit(&typed(b"ab"), Some(&s))),
+            vec![("ab", PreeditKind::Pending)]
+        );
     }
 }

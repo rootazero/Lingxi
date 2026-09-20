@@ -4,6 +4,7 @@
 
 pub mod base;
 pub mod candidates;
+pub mod composition;
 pub mod config;
 pub mod constants;
 pub mod dag;

@@ -5,6 +5,8 @@
 mod commands;
 mod error;
 mod reading;
+mod report;
+mod rime;
 mod vocab;
 
 use std::path::PathBuf;
@@ -28,12 +30,31 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Rime dict.yaml（含 import_tables）→ vocab.tsv；`--dict 路径[:段名]` 可重复，先到先得
+    ImportRime {
+        #[arg(long = "dict", required = true)]
+        dicts: Vec<String>,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        report: Option<PathBuf>,
+    },
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
         Command::ImportTsv { input, out } => commands::import_tsv::run(&input, &out),
+        Command::ImportRime { dicts, out, report } => {
+            commands::import_rime::run(&commands::import_rime::Options {
+                dicts: dicts
+                    .iter()
+                    .map(|d| commands::import_rime::DictSpec::parse(d))
+                    .collect(),
+                out,
+                report,
+            })
+        }
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

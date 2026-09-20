@@ -1,0 +1,23 @@
+# 自造的迷你 Rime 词典，只用于 lx-build 测试。
+# encoding: utf-8
+---
+name: mini
+version: "2026.01"
+sort: by_weight
+import_tables:
+  - sub    # 子表先于本表
+...
+##### 常用
+好	hao	9000
+好的	hao de	8000
+的	de	9500
+的	di	100
+长	chang	500
+长	zhang	500
+大	da	3000
+了	le	4000
+了	liao	20
+##### 无注音
+长大
+好了
+好X

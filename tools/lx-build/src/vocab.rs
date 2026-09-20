@@ -22,11 +22,6 @@ pub struct VocabEntry {
     pub flags: u8,
 }
 
-// DropReason/Dropped/check_entry/read_vocab are exercised by this task's tests but
-// not yet called from `main`'s import-tsv path; the import-rime/count/pack commands
-// added in later tasks wire them up. `cfg(not(test))` keeps the non-test binary
-// build quiet about them without loosening dead-code checks for real production code.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DropReason {
     Empty,
@@ -34,7 +29,11 @@ pub enum DropReason {
 }
 
 /// 各导入器共用的丢弃计数。
-#[allow(dead_code)] // 构建 import-rime 等命令时才会构造
+// Dropped/read_vocab are exercised by this task's tests but not yet called from
+// `main`'s import-tsv/import-rime paths; the count/pack commands added in later
+// tasks wire them up. `cfg(not(test))` keeps the non-test binary build quiet about
+// them without loosening dead-code checks for real production code.
+#[allow(dead_code)] // 构建 count/pack 等命令时才会构造
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Dropped {
     pub unmappable: usize,
@@ -42,7 +41,6 @@ pub struct Dropped {
 }
 
 /// 词库能收的条目：文本非空且 ≤ 255 字节，音节 1..=8 个。
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn check_entry(text: &str, syllables: &[u16]) -> Option<DropReason> {
     if text.is_empty() || syllables.is_empty() {
         return Some(DropReason::Empty);

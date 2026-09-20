@@ -16,7 +16,6 @@ pub enum Error {
         msg: String,
     },
     #[error("{0}")]
-    #[allow(dead_code)] // 留给后续命令做无行号上下文的校验错误
     Invalid(String),
     #[error(transparent)]
     Dict(#[from] lingxi_dict::Error),

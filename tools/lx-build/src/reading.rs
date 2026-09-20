@@ -19,9 +19,6 @@ fn plain_letter(ch: char) -> Option<char> {
 }
 
 /// 整个音节归一；空串或含无法映射的字符（数字、组合附加符号、标点）返回 None。
-// import-tsv 走 lingxi_dict::tsv::parse_tsv，暂不调用本函数；vocab::read_vocab 与
-// 后续 import-rime 等命令会用到，`cfg(not(test))` 只放行非测试构建。
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn normalize_syllable(raw: &str) -> Option<String> {
     if raw.is_empty() {
         return None;
@@ -30,7 +27,6 @@ pub fn normalize_syllable(raw: &str) -> Option<String> {
 }
 
 /// 空白分隔的注音 → 音节 id；第一个不认识的音节作为错误值返回（已归一）。
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn syllable_ids(pinyin: &str) -> std::result::Result<Vec<u16>, String> {
     pinyin
         .split_whitespace()

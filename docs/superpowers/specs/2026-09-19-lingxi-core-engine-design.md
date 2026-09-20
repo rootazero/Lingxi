@@ -1,7 +1,7 @@
 # 灵犀核心引擎 v1 设计（lingxi-core）
 
 - 日期：2026-09-19
-- 状态：设计已逐节确认；计划 1（分期 0–1）已实施合入 main；2026-09-20 按计划 2 的 brainstorm 修订 §5.3、§6.1、§6.2、§7.2、§7.3、§9、§12、附录 B，修订处标「2026-09-20 修订」
+- 状态：设计已逐节确认；计划 1（分期 0–1）已实施合入 main；2026-09-20 按计划 2 的 brainstorm 修订 §5.3、§6.1、§6.2、§7.2、§7.3、§9、§12、附录 B，修订处标「2026-09-20 修订」；同日按计划 3 的 brainstorm 修订 §7.1–7.5、§9.2、§10、§11、§12、附录 B，修订处标「2026-09-20 修订（计划 3）」
 - 上游文档：`/Volumes/TBU/Workspace/Resonance/Resonance_Architecture_Notes.md`（整体架构笔记）
 - 本文只覆盖第一个子项目：平台无关的 Rust 中文转换引擎。iOS 键盘 UI、FFI 桥接、AI 云端、语音、macOS 输入法各自另立 spec。
 
@@ -164,42 +164,43 @@ tools/corpus      Python：维基与 LCCC 下载、OpenCC 繁转简、清洗切�
 - `InputScheme::QuanPin | ShuangPin(Scheme)`。`Scheme` 表驱动：声母键表、韵母键表（一键可对应多个韵母）、零声母规则。v1 只带小鹤表（附录 A）。
 - 双拼解码：两键一音节，`(声母键, 韵母键)` 展开为候选音节，按音节表过滤，方案设计保证过滤后唯一；结尾单键是半音节（声母区间）。解码结果与全拼同为 `SyllableSpec` 序列，下游不知道双拼存在。
 - 全拼：不预先定死切分。在按键偏移上建**音节 DAG**：从每个偏移出发，trie 给出所有合法完整音节边与前缀边（声母简拼、半音节）；撇号强制边界。
-- 无法解释的按键（如全拼开头的 `i`、双拼无效键对）产生占位边，长度 1，文本为原始字母。
+- 无法解释的按键（如全拼开头的 `i`、双拼无效键对）产生占位边，两种方案统一长度 1，文本为原始字母；只在某个按键偏移没有任何真实入弧时才加（2026-09-20 修订（计划 3）：原写双拼一对；双拼的末尾半音节边随时能重新对齐，「一对」反而需要对齐状态，`placeholder_len` 随之删除）。
 
-### 7.2 词图与束搜索（`lingxi-engine::sentence`）
+### 7.2 词图与束搜索（`lingxi-engine::lattice`，2026-09-20 修订（计划 3）：原名 `sentence`）
 - 节点是按键偏移 0..=n。格子 = (起点, 音节路径)，路径长度 ≤ 8 音节；每个起点最多枚举 64 条路径，长音节优先。
 - 每格查词库取前 6 个词，简拼格子取前 20；结果进 `SpanCache`，键是 (起点, 音节路径)，一次合成内不失效，合成结束清空。
-- 每节点保留束宽 8 条部分路径 `{ score, back: (prev_node, prev_idx), word: WordRef }`。
-- 转移分：静态 bigram，未命中用一元加回退惩罚 -4.0；再与个人 n-gram 插值 `P = (1-μ)·P_static + μ·P_personal`，`μ = c/(c+K)`，K = 8，封顶 0.5。个人三元用绝对折扣 0.75 回退到二元，二元按 0.8 与一元插值。
+- 每节点保留束宽 8 条部分路径 `{ score, back: (prev_node, prev_idx), arc }`，`arc` 含词 id、起点、是否全精确音节与音节边界（供 preedit 与 explain）。同一节点按末词合并（Viterbi merge）：同一 `word_id` 只留最高分，再取前 8；排序 `(score desc, word_id asc, prev_idx asc)` 全确定（2026-09-20 修订（计划 3）：bigram 下未来只看末词，不合并会让 8 个槽被同词不同历史占满）。
+- 转移分：静态 bigram（首词查 `SSUC`），未命中用一元加回退惩罚 -4.0；无语言模型的 `Base`（如 `sample.tsv`）退化为一元对数概率，只用于测试状态机与排序规则，不测准确率（2026-09-20 修订（计划 3））；再与个人 n-gram 插值 `P = (1-μ)·P_static + μ·P_personal`，`μ = c/(c+K)`，K = 8，封顶 0.5。个人三元用绝对折扣 0.75 回退到二元，二元按 0.8 与一元插值。
 - 三元上下文靠回指近似：取前驱的前驱作前二词，不扩状态。
-- 增量：节点 j 的束只依赖前 j 个键。追加键只算新节点；退格丢最后节点；部分上屏后起点变化整体重算。
+- 增量：节点 j 的束只依赖前 j 个键与首词上下文。追加键只算新节点（对每个起点 i<j 枚举恰好落在 j 的音节路径，查词后从节点 i 的束转移）；退格丢最后节点；部分上屏、上下文变化或 `reset` 整体重放。分期 3 就按此结构实现，`SpanCache` 与 `bench` 留分期 5；性质测试保证逐键结果等于整体重算、且节点 j 在全序列上算再过滤等于在前缀上算（2026-09-20 修订（计划 3）：原计划增量在分期 5，先做全量再改增量是把核心循环写两遍）。
 - 占位边分 -30.0，保证路径总能走通。
 - 首词上下文：本次合成已上屏段的末词，否则引擎记住的上一次上屏末词；两者都没有时用 `SSUC`（`<s>` 后继）；`reset()` 清空（2026-09-20 修订：补 `<s>`）。
-- 输出前 K = 3 条全覆盖路径，按文本去重。只有第一条进候选列表，其余只供 `SentenceScorer` 重打分。
+- 输出前 K = 3 条全覆盖路径，按文本去重。只有第一条进候选列表，其余只供 `explain` 与（分期 4 的）`SentenceScorer` 重打分。
 
 ### 7.3 候选组装
-1. 覆盖全部剩余按键的最优整句；若它是单个词库词，与下面去重。
-2. 前缀候选：覆盖最长前缀的词优先；同长度先分两层：路径上全部音节都是完整音节的词在前，含半音节或简拼匹配的词在后（2026-09-20 修订：全拼 `xian` 时「西安」「线」排在「想」前；分期 3 实现）；层内按 `一元对数概率 + 上下文 bigram（有则加）+ 个人权重` 排序；逐级缩短至单字。
+1. 覆盖全部剩余按键的最优整句（`Sentence`/`Owned`）；若它是单个词库词，退化为 `Static` 并与下面去重；若全是占位弧，为 `Raw`/`Owned`（原字母），让空格也能把无法解释的输入上屏（2026-09-20 修订（计划 3））。
+2. 前缀候选：覆盖最长前缀的词优先；同长度先分两层：路径上全部音节都是完整音节的词在前，含半音节或简拼匹配的词在后（2026-09-20 修订：全拼 `xian` 时「西安」「线」排在「想」前；分期 3 实现）；层内按与 §7.2 相同的转移分排序（前词取首词上下文：命中 bigram 用 bigram，否则一元 + 回退惩罚；分期 4 再加个人权重）；逐级缩短至单字（2026-09-20 修订（计划 3）：原写「一元 + 上下文 bigram（有则加）」，命中与未命中不可比，改为同一套分数）。
 3. 按文本去重。首帧最多 64 条；`candidates(offset, limit)` 分页取更多。
-- 单次合成按键上限 48，超出的字符忽略并在 `Frame` 里标记。
+- 单次合成按键上限 48（含已上屏段的键），超出的字符忽略并在 `Frame` 里标记。
 
 ### 7.4 上屏流程
-- `Select(i)` 选中全覆盖候选：`Frame.commit = Some(text)`，合成清空，调用 `Learner::on_commit`。
-- 选中部分候选：追加到已上屏段，剩余按键以该词为上下文重算。
-- `Space` 等于 `Select(0)`；`Enter` 把原始字母原样上屏；`Backspace` 在有按键时删一个键，按键为空且有已上屏段时恢复上一段；`Escape` 清空合成不上屏。
-- 上屏后 `predictions(limit)` 返回末词的 bigram 后继。
-- preedit 格式：按最优路径的音节边界分组，组间空格；全拼显示原始字母按音节分组，双拼显示原始键按两键分组，尾部未匹配部分原样显示。
+- `Select(i)` 选中全覆盖候选：`Frame.commit = Some(已上屏段文本 + 候选文本)`，合成清空，引擎记住末词（`Static` 是词本身，整句取末弧的词，以占位弧结尾或 `Raw` 记无），调用 `Learner::on_commit`（分期 4；分期 3 只留调用点）。`i` 越界回显当前状态（2026-09-20 修订（计划 3））。
+- 选中部分候选：追加到已上屏段 `{text, last_word, keys}`，剩余按键以该词为上下文重放。
+- `Space` 等于 `Select(0)`（无候选回显）；`Enter` 上屏「已上屏段文本 + 剩余原始字母」（合成为空回显）；`Backspace` 在有剩余按键时删一个键，剩余按键为空且有已上屏段时恢复上一段（其键回到剩余按键，上下文回退）；`Escape` 清空合成不上屏、不清引擎记住的上次上屏末词，`reset()` 两者都清（2026-09-20 修订（计划 3））。
+- `predictions(limit)` 返回当前上下文词（本次合成末段末词，否则上次上屏末词）的 bigram 后继，`Static` 候选、`key_span` 为 0；无语言模型或无上下文词返回空；不依赖合成是否为空，何时展示由宿主决定（2026-09-20 修订（计划 3））。
+- preedit 格式：已上屏段各成一个 `Committed` 段；剩余按键按最优整句路径的音节边界分 `Pending` 组，组间空格（全拼即按音节分组的原始字母，双拼即两键一组的原始键）；占位弧显示为 `Raw`。整句路径必然全覆盖，不再有「未匹配尾部」（2026-09-20 修订（计划 3））。
 
 ### 7.5 引擎 API
 
 ```rust
-pub struct Engine { /* base, config, composition, learner */ }
+pub struct Engine { /* base, config, composition, lattice, last_commit_word, learner */ }
 impl Engine {
     pub fn new(base: Base, config: EngineConfig) -> Self;
     pub fn with_learner(self, learner: Box<dyn Learner>) -> Self;
     pub fn handle(&mut self, event: KeyEvent) -> Frame;
     pub fn candidates(&self, offset: usize, limit: usize) -> Vec<Candidate>;
     pub fn predictions(&self, limit: usize) -> Vec<Candidate>;
+    pub fn explain(&self) -> Explain;   // 中选路径逐弧分数拆解 + ≤5 条落选全覆盖路径（2026-09-20 修订（计划 3））
     pub fn reset(&mut self);
 }
 pub enum KeyEvent { Char(u8), Backspace, Space, Enter, Select(u16), Escape }
@@ -214,11 +215,14 @@ pub struct Candidate { pub text: TextRef, pub key_span: u16, pub kind: Candidate
 pub enum TextRef { Static { word_id: u32 }, Owned(String) }
 pub enum CandidateKind { Sentence, Word, Char, Raw }
 pub struct EngineConfig { scheme: InputScheme, beam_width, span_candidates, abbrev_span_candidates, max_candidates, /* 其余见附录 B */ }
+// 2026-09-20 修订（计划 3）
+pub struct Explain { pub chosen: Vec<ArcTrace>, pub losers: Vec<(String, f32)> }
+pub struct ArcTrace { pub text: String, pub key_range: (u16, u16), pub unigram: f32, pub transition: f32, pub total: f32 }
 ```
 
 - `Base` 由路径打开：`Base::open(path) -> Result<Base, Error>`。引擎一次只持有一份；宿主换数据时重建引擎。
 - `TextRef::Static` 供第三子项目零拷贝：Swift 端从 mmap 基址加 `SLOT[word_id]` 的偏移读文本。合成整句必然是新字符串，走 `Owned`。
-- 所有可调常数集中在 `lingxi-engine/src/ranking/constants.rs`，`EngineConfig` 可覆盖，CLI `--tune 名=值` 透传。
+- 所有可调常数集中在 `lingxi-engine/src/constants.rs`（2026-09-20 修订（计划 3）：不另建 `ranking/` 目录），`EngineConfig` 可覆盖，`EngineConfig::set(name, value) -> Result<(), Error>` 承接 CLI `--tune 名=值`，未知名字报错并列出合法名。
 - `handle` 永不 panic、永不返回错误。
 
 ## 8. 学习与落盘（`lingxi-learning`）
@@ -267,7 +271,8 @@ pub enum SegmentSource { Static(u32), User, Sentence, Raw }
 - Rime 导入器：解析 `dict.yaml` 头（`name`、`version`、`sort`、`columns`、`import_tables`，自写解析，不引 YAML 库）与正文；三列直读，缺注音列按字表推读音；权重缺省 100；同 (文本, 读音) 重复时按 `import_tables` 顺序首次出现的权重生效。声调归一、`ü→v`；映射不到音节表、超 8 音节或超 255 字节的条目丢弃并计数。
 - 读音推导：先查 `phrase-pinyin-data` 短语表；未命中按字，每字取 8105 表里权重 ≥ 最高读音 5% 的读音做笛卡尔积。积大于 1 的词打 `AMBIGUOUS` 记入报告，语料一元计数低于阈值（附录 B）的不进词库。
 - 读音先验：同一文本各读音的先验 = 该读音权重 / 该文本所有读音权重之和；推音词按各字权重乘积归一化；seed 的主读音先验 0.8、其余均分。语料按文本计数，落到槽时乘先验：`c(文本, 读音) = c(文本)·先验`，二元 `c(v→w)·先验(v)·先验(w)`，`<s>` 行同理。
-- 切词：一元最大概率切词，两遍。第一遍以 rime 权重占比为一元先验切句，第二遍以第一遍的一元计数重切并输出最终一元与二元；句子边界用 `<s>`，其后继写 `SSUC`。多线程按分片统计后合并。留出集按键由同一切词器生成，多音字词取先验最高的读音。
+- 切词：一元最大概率切词，两遍。第一遍以 rime 权重占比为一元先验切句，第二遍以第一遍的一元计数重切并输出最终一元与二元；句子边界用 `<s>`，其后继写 `SSUC`。多线程按分片统计后合并。留出集按键由同一切词器生成，多音字词取先验最高的读音；残余平局取先出现的并在 `keys` 输出里计数（`ties-kept`）。
+- 主读音平局修正（2026-09-20 修订（计划 3））：`import-rime --primary kMandarin_8105.txt`（可选）。取声明值、忽略 `->`/`?` 校验标注（与 seed 一致）。对每个文本，只动**并列最高先验**的读音集合 T（|T| ≥ 2）：T 内每个读音按「音节与该位汉字主读音相同的位数」打分，唯一最大者得 T 总质量的 0.8，其余 T 成员均分 0.2，T 以外的读音不动；无唯一最大者保持平局并计数。在 `assign_priors` 之后对全部文本（含推音条目）跑一遍，`infer` 不改。动机：rime 8105 字表给多数多音字各读音相同权重，`vocab-base.tsv` 里 11,969 个文本先验全等（这 zhe/zhei、地、得、长、行……），既让 `keys` 尺子取错读音，也让「这」在 `zhe` 槽只拿到一半质量。
 - 一元融合：`c_eff(w) = c(w) + κ·weight(w)/mean_weight`，`P(w) = c_eff(w)/Σc_eff` 写入 `SLOT`，也是二元插值的回退项。
 - 剪枝：二元拆分后次数 < 3 丢弃；每前词最多 512 后继按次数取；词条裁剪：1–2 字词全留，≥ 3 字按 `c_eff` 降序保留到总数上限。
 - 插值量化后打包，`META` 在第一节；同时输出 `report.md`（条数、各节体积、多音字未覆盖数、剪枝前后对比、先验拆分副本比、构建 id）与 `NOTICE`。
@@ -288,7 +293,8 @@ pub enum SegmentSource { Static(u32), User, Sentence, Raw }
 - 每个 crate 用 `thiserror` 定义错误；引擎统一 `lingxi_engine::Error`。分类：`Format`（魔数、版本、越界、对齐）、`Io`、`Data`（音节表哈希不符、构建 id 不符）、`Learning`（落盘失败，仅记日志）。
 - 加载路径全 `Result`；按键路径无 `Result`、无 panic，非法输入退化为原始字母 preedit。
 - 日志只用 `log` 门面，引擎不带实现。
-- 属性测试保证：任意 `KeyEvent` 流不 panic；preedit 的按键总数恒等于已输入键数；候选 `key_span` 不超过剩余键数。
+- 属性测试保证：任意 `KeyEvent` 流（含 `Select`/`Space`/`Enter`/`Backspace`/`Escape`）不 panic；preedit 的按键总数恒等于已输入键数；候选 `key_span` 不超过剩余键数。
+- `eval` 读评测集：列数不对、按键含非法字符报行号退出；词库无语言模型不报错，报告醒目告警（2026-09-20 修订（计划 3））。
 
 ## 11. 测试与评测
 
@@ -297,25 +303,25 @@ pub enum SegmentSource { Static(u32), User, Sentence, Raw }
 - `lingxi-pinyin`：音节表与字母序不变量（约 412 条，以静态表为准）、trie 匹配、切分用例（`xian` / `xi'an`、`nh` 简拼、末尾半音节、撇号）、小鹤全表含零声母与 `v` 键歧义过滤。
 - `lingxi-dict`：样例词库上精确、前缀、简拼、区间跳块、多词库合并、线性扫描阈值边界。
 - `lingxi-lm`：CSR 二分、插值算术、量化误差上界、`successors` 排序。
-- `lingxi-engine`：手搭小词图的 Viterbi、增量与整体重算结果一致、候选顺序、上屏状态机、联想、`TextRef` 解析。
+- `lingxi-engine`：`scorer` 五种转移、`arcs` 的 6/20 截断与占位插入、`beam` 末词合并与确定序、手搭小词图的 Viterbi、增量与整体重算结果一致、节点 j 只依赖前 j 键、候选顺序与分层、上屏状态机、联想、`explain`、`EngineConfig::set`、`TextRef` 解析。整句用例的语言模型固定件是 `assets/sample/sample-bigram.tsv`（`prev\tnext\tlogp`，`<s>` 为句首），引擎以 feature `testkit` 暴露构造函数给 `lingxi-cli` 的测试，不提交二进制 `.lx`（2026-09-20 修订（计划 3））。
 - `lingxi-learning`：计数与衰减、建词条件、n-gram 折扣、落盘往返、坏行与坏文件容错、快照不阻塞。
-- 端到端黄金用例（`assets/sample`）：小鹤 `hcde` 首选「好的」、全拼 `nihao` 首选「你好」、部分上屏续打、退格恢复段。
+- 端到端黄金用例（`assets/sample`）：小鹤 `hcde` 首选「好的」、全拼 `nihao` 首选「你好」、全拼 `xian` 精确层 `先 西安 线` 在 `想` 前、整句转换、部分上屏续打、退格恢复段、`Enter` 原样上屏、`Escape` 不清记忆、联想（2026-09-20 修订（计划 3）：补 `xian` 分层与整句/上屏用例）。
 - 学习回归：手写 200 句喂两遍，第二遍字准确率 ≥ 第一遍，指定用例翻转。
 - CI：fmt、clippy `-D warnings`、test、llvm-cov 阈值、`cargo audit`、`cargo check --target aarch64-apple-ios`。
 
 ### 11.2 评测（`lingxi-cli`）
-- `query <按键> [--scheme xiaohe|quanpin] [--explain]`：打印 preedit 与候选；`--explain` 打印中选路径与前 5 条落选路径的分数拆解。
-- `eval --set <tsv> [--scheme] [--tune k=v ...] [--report <path>]`：每句冷启动；指标：整句首选率、字准确率、每键延迟 p50/p99、总耗时。报告写 `docs/eval/<日期>-<集合>.md`。
+- `query <按键> [--scheme xiaohe|quanpin] [--explain]`：打印 preedit 与候选；`--explain` 打印中选路径逐弧分数拆解（词、键区间、一元、转移、累计）与 ≤5 条落选全覆盖路径的文本与总分；`--tune 名=值` 同 `eval`（2026-09-20 修订（计划 3））。
+- `eval --set <tsv> --scheme <s> --dict <lx> [--tune k=v ...] [--limit N] [--report <path>]`（2026-09-20 修订（计划 3））：三列 TSV 按方案取第 2/3 列，跳过 `#` 与空行；每句 `reset()` 后逐键 `handle` 并计时；末帧 `candidates[0]` 覆盖全部键即为假设，否则假设为空。**按键数超过 `max_keys` 的句子跳过并计数**（维基全拼 17.4%、小鹤 3.2% 超限），报告标明评测子集占比，全集用 `--tune max_keys=96` 另跑作附表。指标：整句首选率；字准确率 = 按位置匹配字数 / 参考总字数（长度不等的多出或缺少部分全算错）；按参考长度分桶（≤5 / 6–10 / 11–15 / 16+）的字准确率；每键延迟 p50/p99（µs）；总耗时；前 20 条错例。报告为 markdown，含 dict 路径与字节数、集合、方案、`--tune` 覆盖值、生效的 `EngineConfig`、是否有语言模型、OS/arch、release 标记；日期由 `Makefile` 放进文件名 `docs/eval/<日期>-<集合>-<方案>.md`，CLI 不引入日期库。`Makefile` 的 `eval` 目标一次跑 3 集 × 2 方案。
 - `bench`：30 键长输入逐键延迟；加载后 `phys_footprint` 的匿名与映射拆分。
-- 评测集：`heldout-wiki.tsv`、`heldout-lccc.tsv`（生成，gitignore，配方固定）；`assets/eval/hand-200.tsv`（手写日常手机输入，按键人工核对，入库）。
+- 评测集：`heldout-wiki.tsv`、`heldout-lccc.tsv`（生成，gitignore，配方固定）；`assets/eval/hand-200.tsv`（入库；同三列格式，`#` 行为注释含来源与许可声明；200 句原创手机日常输入，纯汉字、4–20 字，覆盖聊天/工作/购物出行/饮食家庭与刻意的多音字、口语助词；按键由修正后的 `lx-build keys` 生成，人工核对的是按键而非句子——它是唯一不与词库同源的尺子；200 句的字准确率置信区间约 ±2 个百分点，是 sanity check 不是统计结论）（2026-09-20 修订（计划 3））。
 
 ## 12. 分期
 0. 仓库骨架、CI、`lingxi-format`、`assets/sample`
 1. `lingxi-pinyin`、`lingxi-dict`、`lingxi-cli query`，样例数据跑通
 2. `tools/corpus`、`lx-build`、`lingxi-lm` 读取端与 `Base.lm`，产出真实 `seed.lx` 与 `base.lx` 及构建报告（2026-09-20 修订：读取端从分期 3 提前，写读同期往返测试）
-3. 整句转换（接入 `lingxi-lm`）、`eval`，跑出三个集合的基线报告
+3. 整句转换（接入 `lingxi-lm`，增量节点结构）、候选组装分层、上屏状态机与联想、`eval`/`query --explain`/`--tune`、`lx-build` 主读音平局修正与数据重建、`hand-200.tsv`，跑出三个集合的基线报告与 `--max-successors 256` / `--min-bigram 4` 剪枝对比并定 `Makefile` 参数；85% 不是本分期门禁，不到就在报告里写数据分析（2026-09-20 修订（计划 3））
 4. `lingxi-learning` 与落盘，学习回归测试
-5. 性能收口：增量路径、`SpanCache`、`bench`，验收报告
+5. 性能收口：`SpanCache`、`lookup_top(specs, n)`、`bench`、`--tune` 调参，验收报告（2026-09-20 修订（计划 3）：增量路径前移到分期 3）
 
 ## 13. 风险与未验证假设
 - iOS jetsam 是否计入干净映射页：第三子项目 spike 验证。
@@ -366,6 +372,8 @@ pub enum SegmentSource { Static(u32), User, Sentence, Raw }
 | 合成按键上限 | 48 | engine |
 | 首帧候选上限 | 64 | engine |
 | 回退惩罚 / 占位边分 | -4.0 / -30.0 | engine |
+| 占位边长度（2026-09-20 修订（计划 3）） | 1 键，两种方案相同 | engine |
+| 整句备选条数 K | 3 | engine |
 | 个人插值 K / μ 上限 | 8 / 0.5 | engine |
 | 三元绝对折扣 / 个人二元插值 | 0.75 / 0.8 | engine |
 | 个人权重上限 | ln(1 + 64) | engine |
@@ -375,6 +383,7 @@ pub enum SegmentSource { Static(u32), User, Sentence, Raw }
 | 一元伪计数 κ（2026-09-20 修订） | 1 | lx-build |
 | 多音字未覆盖词最小计数（2026-09-20 修订） | 5 | lx-build |
 | seed 主读音先验（2026-09-20 修订） | 0.8 | lx-build |
+| 主读音平局份额（2026-09-20 修订（计划 3）） | 0.8（只动并列最高先验的读音集合） | lx-build |
 | 词条上限（2026-09-20 修订） | 60 万 | lx-build |
 | 切词遍数（2026-09-20 修订） | 2 | lx-build |
 | 留出集每集上限（2026-09-20 修订） | 2 万句 | tools/corpus |

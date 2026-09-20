@@ -1,16 +1,26 @@
-//! 引擎门面。本计划只实现按键累积与前缀候选；上屏、整句、联想在后续计划接入同一个状态机。
-use lingxi_pinyin::quanpin::SEPARATOR_KEY;
+//! 引擎门面：事件 → 合成状态 → 词图 → 候选/preedit → `Frame`。按键路径永不 panic、永不
+//! 返回错误：非法键忽略，越界选择回显，上下文变化整体重放。
+use lingxi_dict::WordId;
 
 use crate::base::Base;
-use crate::candidates::prefix::{Ranked, rank};
+use crate::candidates::assemble::assemble;
+use crate::candidates::prefix::rank;
+use crate::candidates::sentence::{Sentence, sentences};
+use crate::composition::{Composition, Push};
 use crate::config::EngineConfig;
+use crate::constants::SENTENCE_ALTERNATIVES;
+use crate::lattice::Lattice;
+use crate::preedit::build_preedit;
+use crate::scorer::{Context, Scorer};
 use crate::types::{Candidate, CandidateKind, Frame, KeyEvent, TextRef};
 
 pub struct Engine {
     base: Base,
     config: EngineConfig,
-    keys: Vec<u8>,
-    truncated: bool,
+    composition: Composition,
+    lattice: Lattice,
+    /// 上一次上屏的末词，作为下一次合成的首词上下文；`reset()` 清空。
+    last_commit_word: Option<WordId>,
 }
 
 impl Engine {
@@ -18,8 +28,9 @@ impl Engine {
         Engine {
             base,
             config,
-            keys: Vec::new(),
-            truncated: false,
+            composition: Composition::default(),
+            lattice: Lattice::new(Context::Start),
+            last_commit_word: None,
         }
     }
 
@@ -27,66 +38,84 @@ impl Engine {
         &self.config
     }
 
+    /// 剩余（未上屏）按键。
     pub fn keys(&self) -> &[u8] {
-        &self.keys
+        &self.composition.keys
     }
 
-    /// 永不 panic、永不失败：非法键忽略，超长丢弃并标记 `truncated`。
+    /// 本次合成里已上屏的段数。
+    pub fn segment_count(&self) -> usize {
+        self.composition.segments.len()
+    }
+
     pub fn handle(&mut self, event: KeyEvent) -> Frame {
-        match event {
-            KeyEvent::Char(key) => self.push_key(key),
-            KeyEvent::Backspace => {
-                self.keys.pop();
-                self.truncated = false;
+        let commit = match event {
+            KeyEvent::Char(key) => {
+                self.push_key(key);
+                None
             }
-            KeyEvent::Escape => self.reset(),
-            // 选词与上屏在计划 3 实现；现在只回显当前状态。
-            KeyEvent::Space | KeyEvent::Enter | KeyEvent::Select(_) => {}
-        }
-        self.frame()
-    }
-
-    fn push_key(&mut self, key: u8) {
-        if !(key.is_ascii_lowercase() || key == SEPARATOR_KEY) {
-            return;
-        }
-        if self.keys.len() >= self.config.max_keys {
-            self.truncated = true;
-            return;
-        }
-        self.keys.push(key);
+            KeyEvent::Backspace => {
+                self.backspace();
+                None
+            }
+            KeyEvent::Escape => {
+                self.composition.clear();
+                self.relattice();
+                None
+            }
+            KeyEvent::Space => self.select(0),
+            KeyEvent::Select(index) => self.select(usize::from(index)),
+            KeyEvent::Enter => self.enter(),
+        };
+        let mut frame = self.frame();
+        frame.commit = commit;
+        frame
     }
 
     pub fn reset(&mut self) {
-        self.keys.clear();
-        self.truncated = false;
+        self.composition.clear();
+        self.last_commit_word = None;
+        self.relattice();
     }
 
     pub fn frame(&self) -> Frame {
-        let ranked = self.ranked();
-        let preedit = Vec::new();
-        let has_more = ranked.len() > self.config.max_candidates;
-        let candidates = ranked
-            .iter()
-            .take(self.config.max_candidates)
-            .map(to_candidate)
-            .collect();
+        let (sentence, candidates) = self.candidate_list();
+        let preedit = build_preedit(&self.composition, sentence.as_ref());
+        let has_more = candidates.len() > self.config.max_candidates;
         Frame {
             preedit,
-            candidates,
+            candidates: candidates
+                .into_iter()
+                .take(self.config.max_candidates)
+                .collect(),
             commit: None,
             has_more,
-            truncated: self.truncated,
+            truncated: self.composition.truncated,
         }
     }
 
-    /// 展开面板分页。每次重算；缓存留给计划 3 的 SpanCache。
+    /// 展开面板分页：每次重算全表再切片（缓存留给分期 5）。
     pub fn candidates(&self, offset: usize, limit: usize) -> Vec<Candidate> {
-        self.ranked()
-            .iter()
+        self.candidate_list()
+            .1
+            .into_iter()
             .skip(offset)
             .take(limit)
-            .map(to_candidate)
+            .collect()
+    }
+
+    /// 当前上下文词的 bigram 后继；无语言模型或无上下文词为空。何时展示由宿主决定。
+    pub fn predictions(&self, limit: usize) -> Vec<Candidate> {
+        let (Some(lm), Some(word)) = (self.base.lm.as_ref(), self.context_word()) else {
+            return Vec::new();
+        };
+        lm.successors(Some(word), limit)
+            .into_iter()
+            .map(|(word_id, _)| Candidate {
+                text: TextRef::Static { word_id },
+                key_span: 0,
+                kind: kind_of(&self.base, word_id),
+            })
             .collect()
     }
 
@@ -97,58 +126,134 @@ impl Engine {
         }
     }
 
-    fn ranked(&self) -> Vec<Ranked> {
-        rank(
+    /// Task 12（`explain`）用；本任务尚无调用点。
+    #[expect(dead_code, reason = "wired up by Task 12's `explain`")]
+    pub(crate) fn scorer(&self) -> Scorer<'_> {
+        Scorer::new(
+            &self.base.dict,
+            self.base.lm.as_ref(),
+            self.config.backoff_penalty,
+        )
+    }
+
+    fn sentence_list(&self) -> Vec<Sentence> {
+        sentences(
+            &self.lattice,
+            &self.base.dict,
+            &self.composition.keys,
+            SENTENCE_ALTERNATIVES,
+        )
+    }
+
+    fn candidate_list(&self) -> (Option<Sentence>, Vec<Candidate>) {
+        let mut list = self.sentence_list();
+        let sentence = (!list.is_empty()).then(|| list.swap_remove(0));
+        let ranked = rank(
             &self.base,
             &self.config,
-            &self.keys,
-            crate::scorer::Context::Start,
-        )
+            &self.composition.keys,
+            self.context(),
+        );
+        let candidates = assemble(sentence.as_ref(), &ranked, &self.base.dict);
+        (sentence, candidates)
+    }
+
+    fn context_word(&self) -> Option<WordId> {
+        self.composition.last_word().or(self.last_commit_word)
+    }
+
+    fn context(&self) -> Context {
+        self.context_word().map_or(Context::Start, Context::Word)
+    }
+
+    fn relattice(&mut self) {
+        let ctx = self.context();
+        self.lattice
+            .rebuild(&self.base, &self.config, &self.composition.keys, ctx);
+    }
+
+    fn push_key(&mut self, key: u8) {
+        if self.composition.push_key(key, self.config.max_keys) == Push::Pushed {
+            self.lattice
+                .push_key(&self.base, &self.config, &self.composition.keys);
+        }
+    }
+
+    fn backspace(&mut self) {
+        if self.composition.pop_key() {
+            self.lattice.pop_key();
+        } else if self.composition.restore_segment() {
+            self.relattice();
+        }
+    }
+
+    /// 越界回显；全覆盖候选上屏；部分候选追加成段并以其为上下文重放。
+    fn select(&mut self, index: usize) -> Option<String> {
+        let (sentence, candidates) = self.candidate_list();
+        let candidate = candidates.get(index)?;
+        let text = self.resolve(&candidate.text).to_string();
+        let span = usize::from(candidate.key_span);
+        let last_word = match &candidate.text {
+            TextRef::Static { word_id } => Some(*word_id),
+            TextRef::Owned(_) => sentence.as_ref().and_then(|s| s.last_word),
+        };
+        if span >= self.composition.keys.len() {
+            let commit = self.composition.committed_text() + &text;
+            self.last_commit_word = last_word;
+            self.composition.clear();
+            self.relattice();
+            return Some(commit);
+        }
+        self.composition.commit_partial(text, last_word, span);
+        self.relattice();
+        None
+    }
+
+    /// 已上屏段文本 + 剩余原始字母；合成为空回显。
+    fn enter(&mut self) -> Option<String> {
+        if self.composition.is_empty() {
+            return None;
+        }
+        let raw = String::from_utf8_lossy(&self.composition.keys).into_owned();
+        let commit = self.composition.committed_text() + &raw;
+        self.last_commit_word = if self.composition.keys.is_empty() {
+            self.composition.last_word()
+        } else {
+            None
+        };
+        self.composition.clear();
+        self.relattice();
+        Some(commit)
     }
 }
 
-fn to_candidate(ranked: &Ranked) -> Candidate {
-    let kind = if ranked.syllables == 1 {
+fn kind_of(base: &Base, word_id: WordId) -> CandidateKind {
+    if base.dict.text(word_id).map_or(0, |t| t.chars().count()) == 1 {
         CandidateKind::Char
     } else {
         CandidateKind::Word
-    };
-    Candidate {
-        text: TextRef::Static {
-            word_id: ranked.word_id,
-        },
-        key_span: ranked.key_span as u16,
-        kind,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testkit::sample_dictionary;
     use lingxi_pinyin::InputScheme;
-
-    const SAMPLE: &str = include_str!("../../../assets/sample/sample.tsv");
 
     fn engine() -> Engine {
         Engine::new(
-            Base::from_tsv(SAMPLE).unwrap(),
+            Base::from_dictionary(sample_dictionary()),
             EngineConfig::new(InputScheme::by_name("xiaohe").unwrap()),
         )
     }
 
     #[test]
-    fn config_reflects_engine_config_defaults() {
-        let engine = engine();
-        assert_eq!(engine.config().max_keys, 48);
-    }
-
-    #[test]
     fn ignores_keys_outside_the_alphabet() {
         let mut engine = engine();
-        engine.handle(KeyEvent::Char(b'h'));
-        engine.handle(KeyEvent::Char(b'1'));
-        engine.handle(KeyEvent::Char(b'H'));
-        engine.handle(KeyEvent::Char(b' '));
+        for key in [b'h', b'1', b'H', b' '] {
+            engine.handle(KeyEvent::Char(key));
+        }
         assert_eq!(engine.keys(), b"h");
     }
 
@@ -178,19 +283,15 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_events_echo_current_state() {
-        let mut engine = engine();
-        let before = engine.handle(KeyEvent::Char(b'h'));
-        assert_eq!(engine.handle(KeyEvent::Space), before);
-        assert_eq!(engine.handle(KeyEvent::Enter), before);
-        assert_eq!(engine.handle(KeyEvent::Select(0)), before);
-    }
-
-    #[test]
     fn resolves_owned_and_static_text() {
         let engine = engine();
         assert_eq!(engine.resolve(&TextRef::Owned("x".into())), "x");
         assert_eq!(engine.resolve(&TextRef::Static { word_id: 0 }), "啊");
         assert_eq!(engine.resolve(&TextRef::Static { word_id: 9999 }), "");
+    }
+
+    #[test]
+    fn config_is_exposed() {
+        assert_eq!(engine().config().max_keys, 48);
     }
 }

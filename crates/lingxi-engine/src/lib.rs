@@ -1,4 +1,4 @@
-//! 引擎门面：按键 → Frame。平台无关；本计划只实现前缀候选，整句与上屏在后续计划。
+//! 引擎门面：按键 → Frame。平台无关；整句转换、上屏与联想在此 crate，学习在 lingxi-learning（分期 4）。
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 

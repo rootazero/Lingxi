@@ -11,6 +11,8 @@ workspace = true
 
 [dependencies]
 lingxi-dict.workspace = true
+lingxi-format.workspace = true
+lingxi-lm.workspace = true
 lingxi-pinyin.workspace = true
 thiserror.workspace = true
 

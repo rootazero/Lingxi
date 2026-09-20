@@ -36,23 +36,14 @@ fn query_xiaohe_prints_haode_first() {
 }
 
 #[test]
-fn pack_then_query_lx() {
+fn query_reads_packed_lx() {
     let dir = tempfile::tempdir().unwrap();
     let lx = dir.path().join("sample.lx");
-    let dict = sample();
-    let packed = lingxi(&[
-        "pack",
-        "--tsv",
-        dict.to_str().unwrap(),
-        "--out",
-        lx.to_str().unwrap(),
-    ]);
-    assert!(
-        packed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&packed.stderr)
-    );
-    assert!(stdout(&packed).contains("wrote 44 entries"));
+    let src = std::fs::read_to_string(sample()).unwrap();
+    lingxi_dict::Dictionary::parse_tsv(&src)
+        .unwrap()
+        .save(&lx, 1)
+        .unwrap();
     let output = lingxi(&["query", "nihao", "--dict", lx.to_str().unwrap()]);
     assert!(output.status.success());
     assert!(stdout(&output).contains("1. 你好  [5 keys]\n"));
@@ -111,5 +102,5 @@ fn help_succeeds_and_lists_subcommands() {
     assert!(output.status.success());
     let text = stdout(&output);
     assert!(text.contains("query"), "{text}");
-    assert!(text.contains("pack"), "{text}");
+    assert!(!text.contains("pack"), "{text}");
 }

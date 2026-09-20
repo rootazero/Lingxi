@@ -15,8 +15,8 @@ workspace = true
 
 [dependencies]
 clap.workspace = true
-lingxi-dict.workspace = true
 lingxi-engine.workspace = true
 
 [dev-dependencies]
+lingxi-dict.workspace = true
 tempfile.workspace = true

@@ -1,4 +1,4 @@
-//! 灵犀核心引擎命令行：查询、打包。评测与基准在计划 3。
+//! 灵犀核心引擎命令行：查询。评测与基准在计划 3，打包见 tools/lx-build。
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
@@ -32,13 +32,6 @@ enum Command {
         #[arg(long, default_value_t = 10)]
         limit: usize,
     },
-    /// 把 TSV 词库打包成 .lx
-    Pack {
-        #[arg(long)]
-        tsv: PathBuf,
-        #[arg(long)]
-        out: PathBuf,
-    },
 }
 
 fn main() -> ExitCode {
@@ -50,7 +43,6 @@ fn main() -> ExitCode {
             scheme,
             limit,
         } => commands::query::run(&keys, &dict, &scheme, limit),
-        Command::Pack { tsv, out } => commands::pack::run(&tsv, &out),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

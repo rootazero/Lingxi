@@ -221,6 +221,8 @@ name = "lingxi-engine"
 version = "0.1.0"
 dependencies = [
  "lingxi-dict",
+ "lingxi-format",
+ "lingxi-lm",
  "lingxi-pinyin",
  "proptest",
  "tempfile",

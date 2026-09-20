@@ -243,6 +243,25 @@ mod tests {
     }
 
     #[test]
+    fn prefers_probable_split_over_longest_match() {
+        // 位置 0 的最长匹配是「我们是」（3 字，logp -12.0），但「我们」+「是」的
+        // 对数概率之和是 -1.0 + -1.0 = -2.0，明显更高；贪心最长匹配会切成
+        // ["我们是", "好"]，不满足下面的断言。
+        let lex = Lexicon::new(
+            [
+                ("我", -3.0),
+                ("们", -3.0),
+                ("我们", -1.0),
+                ("是", -1.0),
+                ("好", -1.0),
+                ("我们是", -12.0),
+            ]
+            .map(|(t, p)| (t.to_string(), p)),
+        );
+        assert_eq!(words(&lex.segment("我们是好")), vec!["我们", "是", "好"]);
+    }
+
+    #[test]
     fn unknown_chars_break_the_sentence() {
         let lex = lexicon();
         assert_eq!(

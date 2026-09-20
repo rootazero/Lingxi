@@ -17,19 +17,19 @@ pub const MAX_PRODUCT: usize = 32;
 /// 每个文件打印坏行告警的上限；超过的部分汇总成一行。
 const MAX_LINE_WARNINGS: usize = 20;
 
-/// `add_fallback`/`PhraseTable::load` 共用：跳过一行不能解析的内容时打一条 stderr 告警，
+/// `add_fallback`/`PhraseTable::load`/`seed` 共用：跳过一行不能解析的内容时打一条 stderr 告警，
 /// 超过 `MAX_LINE_WARNINGS` 条后只计数，`finish` 时补一行汇总。空行、整行注释不算坏行，不经过它。
-struct SkippedLines<'a> {
+pub(crate) struct SkippedLines<'a> {
     path: &'a Path,
     count: usize,
 }
 
 impl<'a> SkippedLines<'a> {
-    fn new(path: &'a Path) -> SkippedLines<'a> {
+    pub(crate) fn new(path: &'a Path) -> SkippedLines<'a> {
         SkippedLines { path, count: 0 }
     }
 
-    fn warn(&mut self, line: usize) {
+    pub(crate) fn warn(&mut self, line: usize) {
         self.count += 1;
         if self.count <= MAX_LINE_WARNINGS {
             eprintln!(
@@ -39,7 +39,7 @@ impl<'a> SkippedLines<'a> {
         }
     }
 
-    fn finish(self) {
+    pub(crate) fn finish(self) {
         if self.count > MAX_LINE_WARNINGS {
             eprintln!(
                 "warning: {}: {} more unparsable lines skipped",
@@ -50,8 +50,8 @@ impl<'a> SkippedLines<'a> {
     }
 }
 
-/// 空白或整行以 `#` 开头的注释：两种字表格式都拿它跳过表头/注释，不算坏行。
-fn is_blank_or_comment(line: &str) -> bool {
+/// 空白或整行以 `#` 开头的注释：字表、短语表、种子表三种格式都拿它跳过表头/注释，不算坏行。
+pub(crate) fn is_blank_or_comment(line: &str) -> bool {
     let trimmed = line.trim();
     trimmed.is_empty() || trimmed.starts_with('#')
 }

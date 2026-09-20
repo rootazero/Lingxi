@@ -6,7 +6,7 @@ use foldhash::HashMap;
 use lingxi_pinyin::syllable_id;
 
 use crate::error::{Result, read_to_string};
-use crate::infer::parse_codepoint_line;
+use crate::infer::{SkippedLines, is_blank_or_comment, parse_codepoint_line};
 use crate::reading::syllable_ids;
 use crate::vocab::{DropReason, VocabEntry, check_entry};
 
@@ -32,8 +32,13 @@ pub fn build_seed(
     let mut stats = SeedStats::default();
     let primaries = load_primaries(primary, &mut stats)?;
     let mut entries = Vec::new();
-    for line in read_to_string(tghz)?.lines() {
+    let mut skipped = SkippedLines::new(tghz);
+    for (number, line) in read_to_string(tghz)?.lines().enumerate() {
+        if is_blank_or_comment(line) {
+            continue;
+        }
         let Some((ch, names)) = parse_codepoint_line(line) else {
+            skipped.warn(number + 1);
             continue;
         };
         let mut ids = Vec::new();
@@ -61,14 +66,20 @@ pub fn build_seed(
             &mut stats,
         );
     }
+    skipped.finish();
     push_phrases(&mut entries, phrases, &mut stats)?;
     Ok((entries, stats))
 }
 
 fn load_primaries(path: &Path, stats: &mut SeedStats) -> Result<HashMap<char, u16>> {
     let mut map = HashMap::default();
-    for line in read_to_string(path)?.lines() {
+    let mut skipped = SkippedLines::new(path);
+    for (number, line) in read_to_string(path)?.lines().enumerate() {
+        if is_blank_or_comment(line) {
+            continue;
+        }
         let Some((ch, names)) = parse_codepoint_line(line) else {
+            skipped.warn(number + 1);
             continue;
         };
         match names.first().and_then(|n| syllable_id(n)) {
@@ -78,6 +89,7 @@ fn load_primaries(path: &Path, stats: &mut SeedStats) -> Result<HashMap<char, u1
             None => stats.unmappable += 1,
         }
     }
+    skipped.finish();
     Ok(map)
 }
 
@@ -114,12 +126,23 @@ fn push_char(
 fn push_phrases(entries: &mut Vec<VocabEntry>, path: &Path, stats: &mut SeedStats) -> Result<()> {
     let mut grouped: Vec<(String, Vec<Vec<u16>>)> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::default();
-    for line in read_to_string(path)?.lines() {
-        let line = line.split('#').next().unwrap_or("").trim();
+    let mut skipped = SkippedLines::new(path);
+    for (number, raw) in read_to_string(path)?.lines().enumerate() {
+        if is_blank_or_comment(raw) {
+            continue;
+        }
+        let line = raw.split('#').next().unwrap_or("").trim();
         let Some((phrase, pinyin)) = line.split_once(':') else {
+            skipped.warn(number + 1);
             continue;
         };
         let phrase = phrase.trim();
+        // 文本先于注音判空：":"、"   :   " 这类行没有词条文本，属于坏行，不该走到 mismatch 那步
+        // （0 个字对 0 个音节会被 mismatch 检查放过）。
+        if phrase.is_empty() {
+            skipped.warn(number + 1);
+            continue;
+        }
         let ids = match syllable_ids(pinyin) {
             Ok(ids) => ids,
             Err(_) => {
@@ -131,9 +154,18 @@ fn push_phrases(entries: &mut Vec<VocabEntry>, path: &Path, stats: &mut SeedStat
             stats.mismatch += 1;
             continue;
         }
-        if check_entry(phrase, &ids) == Some(DropReason::TooLong) {
-            stats.too_long += 1;
-            continue;
+        match check_entry(phrase, &ids) {
+            Some(DropReason::TooLong) => {
+                stats.too_long += 1;
+                continue;
+            }
+            // 上面已经保证 phrase 非空、ids 与字数一致，这里理论上到不了；穷尽匹配防止
+            // check_entry 的判空条件今后变化时又漏出一条空文本条目。
+            Some(DropReason::Empty) => {
+                skipped.warn(number + 1);
+                continue;
+            }
+            None => {}
         }
         let slot = *index.entry(phrase.to_string()).or_insert_with(|| {
             grouped.push((phrase.to_string(), Vec::new()));
@@ -143,6 +175,7 @@ fn push_phrases(entries: &mut Vec<VocabEntry>, path: &Path, stats: &mut SeedStat
             grouped[slot].1.push(ids);
         }
     }
+    skipped.finish();
     for (phrase, readings) in grouped {
         stats.phrases += 1;
         let share = 1.0 / readings.len() as f32;
@@ -238,5 +271,64 @@ mod tests {
         assert_eq!(entries.len(), 1); // 吗 ma
         assert_eq!(stats.unmappable, 3); // ḿ、ńg、q
         assert_eq!(stats.mismatch, 1);
+    }
+
+    #[test]
+    fn phrase_line_with_empty_text_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("t.txt"), "").unwrap();
+        std::fs::write(dir.path().join("p.txt"), "").unwrap();
+        std::fs::write(dir.path().join("ph.txt"), "   :   \n你好: ni hao\n").unwrap();
+        let (entries, _) = build_seed(
+            &dir.path().join("t.txt"),
+            &dir.path().join("p.txt"),
+            &dir.path().join("ph.txt"),
+            0.8,
+        )
+        .unwrap();
+        assert_eq!(entries.len(), 1); // 只有 你好，空文本行被丢弃
+        assert!(entries.iter().all(|e| !e.text.is_empty()));
+        assert_eq!(entries[0].text, "你好");
+    }
+
+    #[test]
+    fn codepoint_files_skip_comment_and_malformed_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let content = "# comment\nU+4E2D: zhong  # 中\nnot a valid line\n";
+        std::fs::write(dir.path().join("t.txt"), content).unwrap();
+        std::fs::write(dir.path().join("p.txt"), content).unwrap(); // 同样是主读音表，格式相同
+        std::fs::write(dir.path().join("ph.txt"), "").unwrap();
+        let (entries, stats) = build_seed(
+            &dir.path().join("t.txt"),
+            &dir.path().join("p.txt"),
+            &dir.path().join("ph.txt"),
+            0.8,
+        )
+        .unwrap();
+        assert_eq!(stats.chars, 1);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].text, "中");
+        assert!((entries[0].prior - 1.0).abs() < 1e-6); // 主读音命中、单读音
+    }
+
+    #[test]
+    fn phrase_file_skips_comment_and_malformed_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("t.txt"), "").unwrap();
+        std::fs::write(dir.path().join("p.txt"), "").unwrap();
+        std::fs::write(
+            dir.path().join("ph.txt"),
+            "# comment\n你好: ni hao\nnot a valid line\n",
+        )
+        .unwrap();
+        let (entries, _) = build_seed(
+            &dir.path().join("t.txt"),
+            &dir.path().join("p.txt"),
+            &dir.path().join("ph.txt"),
+            0.8,
+        )
+        .unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].text, "你好");
     }
 }

@@ -27,6 +27,21 @@
 - `data/generated/report-{seed,base}.md`（副本入库到 `docs/data/reports/`）
 - `data/corpus/heldout-{wiki,lccc}.tsv`（评测集，分期 3 用）
 
+### 报告入库（副本进 `docs/data/reports/`，必须先脱 rime-ice 原文）
+
+`data/generated/import-base.md` 的「## dropped samples」一节会把 `dict.yaml` 的行号与词条原文（rime-ice，GPL-3.0-only）逐条列出，这类内容**不得**进入 `docs/`（第 3 节 GPL 规则：任何测试固定件、样例、注释、文档都不得复制 rime-ice 的词条、注释或权重）。`data/` 下的生成文件本身不受影响（gitignored，不入库），但拷贝到 `docs/data/reports/` 的副本必须先去掉这一节：
+
+```bash
+mkdir -p docs/data/reports
+d=$(date +%Y-%m-%d)
+cp data/generated/report-seed.md docs/data/reports/$d-seed.md
+cp data/generated/report-base.md docs/data/reports/$d-base.md
+sed '/^## dropped samples$/,$d' data/generated/import-base.md > docs/data/reports/$d-import-base.md
+printf '\n样例段已按许可规则省略，见 data/generated/import-base.md\n' >> docs/data/reports/$d-import-base.md
+```
+
+提交前额外用 `git grep` 抽查一遍三份报告与 `README.md`，确认没有其它 rime-ice 原文词条/注释/权重混入（LM 探针的后继词与我们自己语料算出的概率值不受此限制，可以保留）。
+
 ## 分发规则
 - base.lx 与 NOTICE-base.txt 必须一起分发；下载页要链接本仓库（含配方与 rime-ice 的 GPL 全文）。
 - 改 `sources.toml`、`Makefile` 参数或 lx-build 算法都会改变 `build_id`；报告里的 `build_id` 与 `.lx` Header 一致。

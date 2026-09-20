@@ -34,3 +34,14 @@ cargo check -p lingxi-engine --target aarch64-apple-ios
 计划 1 交付：`.lx` 容器、全拼与小鹤双拼音节层、mmap 词库查询、前缀候选引擎、`lingxi query`。打包已迁移到计划 2 的 `tools/lx-build pack`。
 
 计划 2 交付：数据生产流水线（`tools/corpus`、`tools/lx-build`、`Makefile`）、`seed.lx` / `base.lx` 构建配方与许可材料。整句转换与学习见后续计划。
+
+### 真实构建数字（2026-09-20，全量语料，非 LIMIT 抽样）
+
+| | 词条数 | 二元对数 | 体积 |
+|---|---:|---:|---:|
+| `seed.lx` | 55,679 | 826,493 | 6,814,344 字节（= 6.50 MiB，≤ 8MB 门禁） |
+| `base.lx` | 600,000 | 6,377,739 | 61,013,440 字节（= 58.19 MiB = 61.01 MB） |
+
+`base.lx` 在 `Makefile` 的 60 MiB（62,914,560 字节）门禁之内，记录并接受；按十进制 60MB（60,000,000 字节）口径读则超出约 1.01MB，留给 Plan 3 评测后再定。
+
+详见 `docs/data/reports/2026-09-20-{seed,base,import-base}.md`（含耗时、`count` 峰值内存、冒烟查询与验收记录）。

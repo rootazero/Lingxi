@@ -68,6 +68,7 @@ vocab: dirs download
 	  --char-table $(RIME)/cn_dicts/8105.dict.yaml \
 	  --char-fallback $(PYD)/pinyin.txt \
 	  --phrases $(PHR)/pinyin.txt \
+	  --primary $(PYD)/kMandarin_8105.txt \
 	  --out $(GEN)/vocab-base.tsv --report $(GEN)/import-base.md \
 	  --samples $(GEN)/import-base-samples.md
 	$(LXB) import-seed --tghz $(PYD)/kTGHZ2013.txt --primary $(PYD)/kMandarin_8105.txt \

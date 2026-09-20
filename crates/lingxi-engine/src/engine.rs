@@ -126,13 +126,24 @@ impl Engine {
         }
     }
 
-    /// Task 12（`explain`）用；本任务尚无调用点。
-    #[expect(dead_code, reason = "wired up by Task 12's `explain`")]
+    /// 计分器：用于逐词拆解分数。Task 12 的 `explain` 及后续任务使用。
     pub(crate) fn scorer(&self) -> Scorer<'_> {
         Scorer::new(
             &self.base.dict,
             self.base.lm.as_ref(),
             self.config.backoff_penalty,
+        )
+    }
+
+    /// 中选路径的逐弧分数拆解与落选整句；没有键时为空。
+    pub fn explain(&self) -> crate::explain::Explain {
+        crate::explain::explain(
+            &self.lattice,
+            &self.scorer(),
+            &self.base.dict,
+            &self.composition.keys,
+            self.config.placeholder_score,
+            crate::constants::EXPLAIN_LOSERS,
         )
     }
 
@@ -200,6 +211,7 @@ impl Engine {
         if span >= self.composition.keys.len() {
             let commit = self.composition.committed_text() + &text;
             self.last_commit_word = last_word;
+            // 分期 4：此处调用 Learner::on_commit(segments, context)。
             self.composition.clear();
             self.relattice();
             return Some(commit);

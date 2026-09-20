@@ -1,0 +1,165 @@
+//! `query --explain`：中选路径逐弧分数拆解（词、键区间、一元、转移、累计）与 ≤ N 条落选整句。
+use lingxi_dict::Dictionary;
+
+use crate::lattice::{Lattice, Trace};
+use crate::scorer::{Context, Scorer};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArcTrace {
+    pub text: String,
+    /// 在剩余键上的 [起, 止)。
+    pub key_range: (u16, u16),
+    pub unigram: f32,
+    pub transition: f32,
+    pub total: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Explain {
+    pub chosen: Vec<ArcTrace>,
+    /// 落选的全覆盖整句（文本, 总分），按文本去重、分数降序。
+    pub losers: Vec<(String, f32)>,
+}
+
+pub(crate) fn explain(
+    lattice: &Lattice,
+    scorer: &Scorer<'_>,
+    dict: &Dictionary,
+    keys: &[u8],
+    placeholder_score: f32,
+    max_losers: usize,
+) -> Explain {
+    let traces = lattice.best_traces(usize::MAX);
+    let Some(first) = traces.first() else {
+        return Explain::default();
+    };
+    let chosen = trace_arcs(
+        first,
+        lattice.context(),
+        scorer,
+        dict,
+        keys,
+        placeholder_score,
+    );
+    let chosen_text: String = chosen.iter().map(|a| a.text.as_str()).collect();
+    let mut losers: Vec<(String, f32)> = Vec::new();
+    for trace in traces.iter().skip(1) {
+        let text = trace_text(trace, dict, keys);
+        if text == chosen_text || losers.iter().any(|(t, _)| *t == text) {
+            continue;
+        }
+        losers.push((text, trace.score));
+        if losers.len() >= max_losers {
+            break;
+        }
+    }
+    Explain { chosen, losers }
+}
+
+fn trace_arcs(
+    trace: &Trace<'_>,
+    initial: Context,
+    scorer: &Scorer<'_>,
+    dict: &Dictionary,
+    keys: &[u8],
+    placeholder_score: f32,
+) -> Vec<ArcTrace> {
+    let mut ctx = initial;
+    let mut total = 0.0;
+    let mut out = Vec::with_capacity(trace.arcs.len());
+    for arc in &trace.arcs {
+        let (text, unigram, transition) = match arc.word {
+            Some(word) => {
+                let t = scorer.breakdown(ctx, word);
+                ctx = Context::Word(word);
+                (
+                    dict.text(word).unwrap_or("").to_string(),
+                    t.unigram,
+                    t.score,
+                )
+            }
+            None => (raw(keys, arc.start, arc.end), 0.0, placeholder_score),
+        };
+        total += transition;
+        out.push(ArcTrace {
+            text,
+            key_range: (clamp(arc.start), clamp(arc.end)),
+            unigram,
+            transition,
+            total,
+        });
+    }
+    out
+}
+
+fn trace_text(trace: &Trace<'_>, dict: &Dictionary, keys: &[u8]) -> String {
+    trace
+        .arcs
+        .iter()
+        .map(|arc| match arc.word {
+            Some(word) => dict.text(word).unwrap_or("").to_string(),
+            None => raw(keys, arc.start, arc.end),
+        })
+        .collect()
+}
+
+fn raw(keys: &[u8], start: usize, end: usize) -> String {
+    String::from_utf8_lossy(keys.get(start..end).unwrap_or(&[])).into_owned()
+}
+
+fn clamp(n: usize) -> u16 {
+    u16::try_from(n).unwrap_or(u16::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::config::EngineConfig;
+    use crate::engine::Engine;
+    use crate::testkit::sample_base_with_lm;
+    use crate::types::KeyEvent;
+    use lingxi_pinyin::InputScheme;
+
+    fn typed(keys: &str) -> Engine {
+        let mut engine = Engine::new(sample_base_with_lm(), EngineConfig::default());
+        for &k in keys.as_bytes() {
+            engine.handle(KeyEvent::Char(k));
+        }
+        engine
+    }
+
+    #[test]
+    fn chosen_path_breakdown_and_losers() {
+        let engine = typed("woxian");
+        let explain = engine.explain();
+        let texts: Vec<&str> = explain.chosen.iter().map(|a| a.text.as_str()).collect();
+        assert_eq!(texts, ["我", "线"]);
+        assert_eq!(explain.chosen[0].key_range, (0, 2));
+        assert_eq!(explain.chosen[1].key_range, (2, 6));
+        assert!((explain.chosen[0].transition + 1.0).abs() < 0.01);
+        assert!((explain.chosen[1].total + 1.2).abs() < 0.02);
+        assert!(explain.chosen[1].unigram < 0.0);
+        assert!(
+            explain.losers.iter().any(|(t, _)| t == "我先"),
+            "{:?}",
+            explain.losers
+        );
+        assert!(explain.losers.len() <= 5);
+        assert!(explain.losers.windows(2).all(|w| w[0].1 >= w[1].1));
+    }
+
+    #[test]
+    fn placeholder_arc_shows_raw_letter() {
+        let engine = typed("woiai");
+        let explain = engine.explain();
+        assert_eq!(explain.chosen[1].text, "i");
+        assert_eq!(explain.chosen[1].transition, -30.0);
+        assert_eq!(explain.chosen[1].unigram, 0.0);
+    }
+
+    #[test]
+    fn empty_composition_explains_nothing() {
+        let engine = Engine::new(sample_base_with_lm(), EngineConfig::default());
+        assert_eq!(engine.explain(), super::Explain::default());
+        let _ = InputScheme::QuanPin;
+    }
+}

@@ -1,9 +1,12 @@
 //! `import-rime`：若干 Rime 词典（含 import_tables）→ vocab.tsv。
-//! 同 (文本, 读音) 首次出现的权重生效；无注音的行在 Task 8 接推音，本任务先丢弃计数。
+//! 同 (文本, 读音) 首次出现的权重生效；无注音的行按字表/短语表推音，都没有的丢弃计数。
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use lingxi_dict::FLAG_AMBIGUOUS;
+
 use crate::error::{Result, write_bytes};
+use crate::infer::{CharTable, PhraseTable, infer};
 use crate::reading::syllable_ids;
 use crate::report::{FileStats, render_import_report};
 use crate::rime::{RimeDict, RimeRow, load_with_imports};
@@ -41,6 +44,16 @@ pub struct Options {
     pub dicts: Vec<DictSpec>,
     pub out: PathBuf,
     pub report: Option<PathBuf>,
+    pub char_table: Option<PathBuf>,
+    pub char_fallback: Option<PathBuf>,
+    pub phrases: Option<PathBuf>,
+}
+
+/// 无注音词推音用到的两张表；`run` 装好后按引用传给每个导入步骤。
+#[derive(Default)]
+pub struct Tables {
+    pub chars: Option<CharTable>,
+    pub phrases: Option<PhraseTable>,
 }
 
 #[derive(Default)]
@@ -53,18 +66,24 @@ pub struct Importer {
 }
 
 impl Importer {
-    pub fn import_dict(&mut self, dict: &RimeDict) {
+    pub fn import_dict(&mut self, dict: &RimeDict, tables: &Tables) {
         let mut stats = FileStats::default();
         for row in &dict.rows {
             stats.rows += 1;
-            self.import_row(dict, row, &mut stats);
+            self.import_row(dict, row, tables, &mut stats);
         }
         self.files.push((dict.header.name.clone(), stats));
     }
 
-    fn import_row(&mut self, dict: &RimeDict, row: &RimeRow, stats: &mut FileStats) {
+    fn import_row(
+        &mut self,
+        dict: &RimeDict,
+        row: &RimeRow,
+        tables: &Tables,
+        stats: &mut FileStats,
+    ) {
         let Some(code) = &row.code else {
-            stats.no_code += 1;
+            self.import_without_code(dict, row, tables, stats);
             return;
         };
         let syllables = match syllable_ids(code) {
@@ -85,6 +104,48 @@ impl Importer {
             row,
             stats,
         );
+    }
+
+    /// 没有注音的行：字表都没有就丢弃计数；否则短语表优先、其次按字笛卡尔积推音。
+    fn import_without_code(
+        &mut self,
+        dict: &RimeDict,
+        row: &RimeRow,
+        tables: &Tables,
+        stats: &mut FileStats,
+    ) {
+        let Some(chars) = &tables.chars else {
+            stats.no_code += 1;
+            return;
+        };
+        if self.has_text(&row.text) {
+            stats.duplicates += 1;
+            return;
+        }
+        let Some(inferred) = infer(&row.text, chars, tables.phrases.as_ref()) else {
+            stats.unknown_char += 1;
+            self.sample(dict, row, "unknown char");
+            return;
+        };
+        let weight = row.weight.unwrap_or(DEFAULT_WEIGHT);
+        let ambiguous = inferred.flags & FLAG_AMBIGUOUS != 0;
+        let mut kept_any = false;
+        for (syllables, prior) in inferred.readings {
+            kept_any |= self.push(
+                row.text.clone(),
+                syllables,
+                weight,
+                prior,
+                inferred.flags,
+                dict,
+                row,
+                stats,
+            );
+        }
+        if kept_any {
+            stats.inferred += 1;
+            stats.ambiguous += usize::from(ambiguous);
+        }
     }
 
     /// 长度检查、同键去重后收入；返回是否收下。
@@ -125,8 +186,7 @@ impl Importer {
         true
     }
 
-    /// Task 8 的推音表用它判断某文本是否已有注音条目，本任务先不调用。
-    #[allow(dead_code)]
+    /// 推音前用它判断某文本是否已有注音条目，避免给已注音的词再补一份推音条目。
     pub fn has_text(&self, text: &str) -> bool {
         self.texts.contains(text)
     }
@@ -145,12 +205,37 @@ impl Importer {
 
 pub fn run(options: &Options) -> Result<()> {
     let mut importer = Importer::default();
+    let tables = load_tables(options)?;
     for spec in &options.dicts {
         for dict in load_with_imports(&spec.path, spec.section.as_deref())? {
-            importer.import_dict(&dict);
+            importer.import_dict(&dict, &tables);
         }
     }
     finish(importer, &options.out, options.report.as_deref())
+}
+
+/// `--char-table`（可选叠加 `--char-fallback`）与 `--phrases` 都不给时，两张表都留空，
+/// 无注音行照旧全部丢弃计数。
+fn load_tables(options: &Options) -> Result<Tables> {
+    let mut tables = Tables::default();
+    if let Some(path) = &options.char_table {
+        let dicts = load_with_imports(path, None)?;
+        let mut table = CharTable::default();
+        for dict in &dicts {
+            table = table.merge(CharTable::from_rime(dict));
+        }
+        if let Some(fallback) = &options.char_fallback {
+            let added = table.add_fallback(fallback)?;
+            println!("char table: {} chars ({added} from fallback)", table.len());
+        }
+        tables.chars = Some(table);
+    }
+    if let Some(path) = &options.phrases {
+        let table = PhraseTable::load(path)?;
+        println!("phrase table: {} phrases", table.len());
+        tables.phrases = Some(table);
+    }
+    Ok(tables)
 }
 
 pub fn finish(mut importer: Importer, out: &Path, report: Option<&Path>) -> Result<()> {

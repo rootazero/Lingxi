@@ -4,6 +4,7 @@
 
 mod commands;
 mod error;
+mod infer;
 mod reading;
 mod report;
 mod rime;
@@ -38,6 +39,15 @@ enum Command {
         out: PathBuf,
         #[arg(long)]
         report: Option<PathBuf>,
+        /// 建字表用的 Rime 字表（单字词条），给无注音词推音
+        #[arg(long)]
+        char_table: Option<PathBuf>,
+        /// 补字表用的 pinyin-data 格式文件，只补字表里没有的字
+        #[arg(long)]
+        char_fallback: Option<PathBuf>,
+        /// phrase-pinyin-data 格式的短语表，推音时优先于按字笛卡尔积
+        #[arg(long)]
+        phrases: Option<PathBuf>,
     },
 }
 
@@ -45,16 +55,24 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
         Command::ImportTsv { input, out } => commands::import_tsv::run(&input, &out),
-        Command::ImportRime { dicts, out, report } => {
-            commands::import_rime::run(&commands::import_rime::Options {
-                dicts: dicts
-                    .iter()
-                    .map(|d| commands::import_rime::DictSpec::parse(d))
-                    .collect(),
-                out,
-                report,
-            })
-        }
+        Command::ImportRime {
+            dicts,
+            out,
+            report,
+            char_table,
+            char_fallback,
+            phrases,
+        } => commands::import_rime::run(&commands::import_rime::Options {
+            dicts: dicts
+                .iter()
+                .map(|d| commands::import_rime::DictSpec::parse(d))
+                .collect(),
+            out,
+            report,
+            char_table,
+            char_fallback,
+            phrases,
+        }),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

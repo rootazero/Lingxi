@@ -120,3 +120,36 @@ fn import_rime_section_filter() {
     assert!(text.contains("好的\thao de\t8000"), "{text}");
     assert!(!text.contains("你好"), "{text}"); // 段过滤对导入的子表同样生效：sub 没有该段
 }
+
+#[test]
+fn import_rime_infers_readings_for_rows_without_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("vocab.tsv");
+    let output = lx_build(&[
+        "import-rime",
+        "--dict",
+        &fixture("mini.dict.yaml"),
+        "--char-table",
+        &fixture("mini.dict.yaml"),
+        "--char-fallback",
+        &fixture("chars.txt"),
+        "--phrases",
+        &fixture("phrases.txt"),
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert!(
+        text.contains("长大\tzhang da\t100\t1.000000\t1\n"),
+        "{text}"
+    ); // 短语表覆盖
+    assert!(text.contains("好了\thao le\t100\t1.000000\t1\n"), "{text}");
+    assert!(!text.contains("好X"), "{text}"); // 未知字
+    let report = stdout(&output);
+    assert!(report.contains("unknown_char"), "{report}");
+}

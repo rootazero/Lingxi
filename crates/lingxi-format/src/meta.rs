@@ -3,28 +3,49 @@ use crate::error::Tag;
 
 pub const META_TAG: Tag = *b"META";
 
+/// 一个数据来源：名字、钉死的版本（commit / revision）、SPDX 许可。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Source {
+    pub name: String,
+    pub version: String,
+    pub license: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Meta {
     pub name: String,
     pub license: String,
     pub attribution: String,
-    pub sources: Vec<String>,
     pub entries: u64,
     pub build_id: u64,
+    /// 构建参数，键值都按字符串写，顺序保留；键一律加引号，免去裸键合法性校验。
+    pub params: Vec<(String, String)>,
+    pub sources: Vec<Source>,
 }
 
 impl Meta {
     pub fn to_toml(&self) -> String {
-        let sources: Vec<String> = self.sources.iter().map(|s| quote(s)).collect();
-        format!(
-            "name = {}\nlicense = {}\nattribution = {}\nentries = {}\nbuild_id = {}\nsources = [{}]\n",
+        let mut out = format!(
+            "name = {}\nlicense = {}\nattribution = {}\nentries = {}\nbuild_id = {}\n",
             quote(&self.name),
             quote(&self.license),
             quote(&self.attribution),
             self.entries,
             quote(&format!("{:#018x}", self.build_id)),
-            sources.join(", "),
-        )
+        );
+        out.push_str("\n[params]\n");
+        for (key, value) in &self.params {
+            out.push_str(&format!("{} = {}\n", quote(key), quote(value)));
+        }
+        for source in &self.sources {
+            out.push_str(&format!(
+                "\n[[sources]]\nname = {}\nversion = {}\nlicense = {}\n",
+                quote(&source.name),
+                quote(&source.version),
+                quote(&source.license),
+            ));
+        }
+        out
     }
 }
 
@@ -55,28 +76,50 @@ fn quote(text: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn renders_valid_toml_with_escapes() {
-        let meta = Meta {
+    fn sample() -> Meta {
+        Meta {
             name: "sample".into(),
             license: "MIT".into(),
             attribution: "say \"hi\" \\ bye".into(),
-            sources: vec!["a".into(), "b".into()],
             entries: 3,
             build_id: 0x1f,
-        };
-        let toml = meta.to_toml();
-        assert!(toml.contains("name = \"sample\"\n"), "{toml}");
-        assert!(toml.contains("license = \"MIT\"\n"));
-        assert!(toml.contains("attribution = \"say \\\"hi\\\" \\\\ bye\"\n"));
-        assert!(toml.contains("entries = 3\n"));
-        assert!(toml.contains("build_id = \"0x000000000000001f\"\n"));
-        assert!(toml.contains("sources = [\"a\", \"b\"]\n"));
+            params: vec![
+                ("lambda".into(), "0.8".into()),
+                ("min bigram".into(), "3".into()),
+            ],
+            sources: vec![Source {
+                name: "a".into(),
+                version: "v1".into(),
+                license: "MIT".into(),
+            }],
+        }
     }
 
     #[test]
-    fn empty_sources_render_as_empty_array() {
-        assert!(Meta::default().to_toml().contains("sources = []\n"));
+    fn renders_valid_toml_with_escapes() {
+        let toml = sample().to_toml();
+        assert!(
+            toml.starts_with("name = \"sample\"\nlicense = \"MIT\"\n"),
+            "{toml}"
+        );
+        assert!(toml.contains("attribution = \"say \\\"hi\\\" \\\\ bye\"\n"));
+        assert!(toml.contains("entries = 3\n"));
+        assert!(toml.contains("build_id = \"0x000000000000001f\"\n"));
+        assert!(
+            toml.contains("\n[params]\n\"lambda\" = \"0.8\"\n\"min bigram\" = \"3\"\n"),
+            "{toml}"
+        );
+        assert!(
+            toml.contains("\n[[sources]]\nname = \"a\"\nversion = \"v1\"\nlicense = \"MIT\"\n"),
+            "{toml}"
+        );
+    }
+
+    #[test]
+    fn empty_meta_has_params_table_and_no_sources() {
+        let toml = Meta::default().to_toml();
+        assert!(toml.ends_with("\n[params]\n"), "{toml}");
+        assert!(!toml.contains("[[sources]]"));
     }
 
     #[test]
@@ -86,10 +129,8 @@ mod tests {
             ..Meta::default()
         };
         let toml = meta.to_toml();
-        // A raw newline leaking through would split this into 7 lines instead of 6
-        // (one per field, `to_toml`'s fixed template), proving nothing escaped got
-        // through as a literal line break inside the quoted value.
-        assert_eq!(toml.lines().count(), 6, "{toml}");
+        // 五个顶层字段 + 空行 + [params]：原始换行泄漏会多出一行。
+        assert_eq!(toml.lines().count(), 7, "{toml}");
         let line = toml
             .lines()
             .find(|line| line.starts_with("attribution = "))
@@ -99,5 +140,20 @@ mod tests {
         assert!(line.contains("\\\""), "{line}");
         assert!(line.contains("\\\\"), "{line}");
         assert!(line.contains("\\u0001"), "{line}");
+    }
+
+    #[test]
+    fn quotes_param_keys_and_source_fields() {
+        let meta = Meta {
+            params: vec![("k\"ey".into(), "v".into())],
+            sources: vec![Source {
+                name: "n\\m".into(),
+                ..Source::default()
+            }],
+            ..Meta::default()
+        };
+        let toml = meta.to_toml();
+        assert!(toml.contains("\"k\\\"ey\" = \"v\"\n"), "{toml}");
+        assert!(toml.contains("name = \"n\\\\m\"\n"), "{toml}");
     }
 }

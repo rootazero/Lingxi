@@ -1,7 +1,10 @@
 //! 把内存里的分节打包成 `.lx` 字节：Header、分节表、8 字节对齐的正文。
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use zerocopy::{Immutable, IntoBytes};
+
+static TMP_SERIAL: AtomicU64 = AtomicU64::new(0);
 
 use crate::error::{Error, Tag};
 use crate::layout::header::{HEADER_LEN, Header};
@@ -68,15 +71,22 @@ impl Writer {
     }
 }
 
-/// `path` 同目录下的临时文件路径；`path` 没有文件名（如以 `..`/`/` 结尾）时报错。
+/// `path` 同目录下的临时文件路径：`<文件名>.<pid>.<序号>.tmp`。
+/// pid 区分并发进程，序号区分同进程内对同一目标的并发写；
+/// `path` 没有文件名（如以 `..`/`/` 结尾）或文件名不是 UTF-8 时报错。
 fn sibling_tmp_path(path: &Path) -> Result<PathBuf, Error> {
-    if path.file_name().is_none() {
-        return Err(Error::Io(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "write_to: path has no file name",
-        )));
-    }
-    Ok(path.with_extension("lx.tmp"))
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            Error::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "write_to: path has no UTF-8 file name",
+            ))
+        })?;
+    let serial = TMP_SERIAL.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    Ok(path.with_file_name(format!("{name}.{pid}.{serial}.tmp")))
 }
 
 fn write_then_rename(tmp: &Path, path: &Path, bytes: Vec<u8>) -> Result<(), Error> {
@@ -146,6 +156,20 @@ mod tests {
     }
 
     #[test]
+    fn tmp_paths_are_unique_per_call() {
+        let a = sibling_tmp_path(Path::new("/x/y.lx")).unwrap();
+        let b = sibling_tmp_path(Path::new("/x/y.lx")).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(a.parent(), Some(Path::new("/x")));
+        assert!(
+            a.to_str().unwrap().starts_with("/x/y.lx."),
+            "{}",
+            a.display()
+        );
+        assert!(a.extension().is_some_and(|e| e == "tmp"));
+    }
+
+    #[test]
     fn write_to_replaces_whole_file_no_leftover_tmp() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("w.lx");
@@ -172,6 +196,23 @@ mod tests {
         assert_eq!(entry_names(), vec!["w.lx".to_string()]);
         let container = Container::open(&path).unwrap();
         assert_eq!(container.section(*b"META"), Some(&b"v2-longer"[..]));
+    }
+
+    #[test]
+    fn write_to_cleans_leftover_tmp() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("w.lx");
+
+        let mut writer = Writer::new(Kind::Base, 1, 1);
+        writer.add_text(*b"META", "data");
+        writer.write_to(&path).unwrap();
+
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 
     #[test]

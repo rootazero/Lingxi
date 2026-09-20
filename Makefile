@@ -23,6 +23,23 @@ V_PHR   := cee0ed6e
 V_WIKI  := 20231101.zh@b04c8d1c
 V_LCCC  := base@5bd582fa
 
+LIC := assets/licenses
+# 各 .lx 涉及的许可来源目录（assets/licenses/<x>/），顺序对应 NOTICE 里追加许可全文的顺序。
+NOTICE_SRCS_SEED := pinyin-data unicode phrase-pinyin-data lccc
+NOTICE_SRCS_BASE := rime-ice pinyin-data unicode phrase-pinyin-data lccc wikipedia
+
+# lx-build pack --notice 只写来源列表，不含许可全文；这里在其后追加每个来源目录下
+# assets/licenses/<x>/LICENSE*（可能不止一个文件，如 wikipedia 的 LICENSE-CC-BY-SA-3.0.txt）
+# 的逐字内容，让 NOTICE 单独构成完整的合规包。$(1) = NOTICE 文件路径，$(2) = 来源目录列表。
+define append_licenses
+	for src in $(2); do \
+	  printf '\n==== %s ====\n\n' "$$src" >> $(1); \
+	  for f in $(LIC)/$$src/LICENSE*; do \
+	    [ -f "$$f" ] && cat "$$f" >> $(1); \
+	  done; \
+	done
+endef
+
 .PHONY: all download corpus vocab counts seed base keys check clean-data dirs
 
 all: seed base keys check
@@ -66,14 +83,16 @@ seed: dirs counts
 	  --source "pinyin-data=$(V_PYD)=MIT" --source "phrase-pinyin-data=$(V_PHR)=MIT" --source "LCCC=$(V_LCCC)=MIT" \
 	  --max-successors 256 \
 	  --report $(GEN)/report-seed.md --notice $(OUT)/NOTICE-seed.txt --probe 我 --probe 你 --probe 好
+	$(call append_licenses,$(OUT)/NOTICE-seed.txt,$(NOTICE_SRCS_SEED))
 
 base: dirs counts
 	$(LXB) pack --vocab $(GEN)/vocab-base.tsv --counts $(GEN)/counts/base --out $(OUT)/base.lx \
 	  --name base --license GPL-3.0-only \
 	  --attribution "lingxi base.lx: rime-ice dictionaries (GPL-3.0-only), readings from pinyin-data / phrase-pinyin-data, language model from Chinese Wikipedia and LCCC-base" \
 	  --source "rime-ice=$(V_RIME)=GPL-3.0-only" --source "pinyin-data=$(V_PYD)=MIT" --source "phrase-pinyin-data=$(V_PHR)=MIT" \
-	  --source "wikipedia-zh=$(V_WIKI)=CC-BY-SA-3.0" --source "LCCC=$(V_LCCC)=MIT" \
+	  --source "wikipedia-zh=$(V_WIKI)=CC-BY-SA-3.0 AND GFDL-1.3-or-later" --source "LCCC=$(V_LCCC)=MIT" \
 	  --report $(GEN)/report-base.md --notice $(OUT)/NOTICE-base.txt --probe 我 --probe 你 --probe 好 --probe 的
+	$(call append_licenses,$(OUT)/NOTICE-base.txt,$(NOTICE_SRCS_BASE))
 
 keys: dirs counts
 	$(LXB) keys --vocab $(GEN)/vocab-base.tsv --unigram $(GEN)/counts/base/unigram.tsv --input $(CORPUS)/heldout-wiki.txt --out $(CORPUS)/heldout-wiki.tsv

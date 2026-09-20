@@ -14,6 +14,47 @@ use crate::rime::RimeDict;
 pub const MIN_READING_SHARE: f32 = 0.05;
 /// 笛卡尔积的上限；超过时只留先验最高的这么多条。
 pub const MAX_PRODUCT: usize = 32;
+/// 每个文件打印坏行告警的上限；超过的部分汇总成一行。
+const MAX_LINE_WARNINGS: usize = 20;
+
+/// `add_fallback`/`PhraseTable::load` 共用：跳过一行不能解析的内容时打一条 stderr 告警，
+/// 超过 `MAX_LINE_WARNINGS` 条后只计数，`finish` 时补一行汇总。空行、整行注释不算坏行，不经过它。
+struct SkippedLines<'a> {
+    path: &'a Path,
+    count: usize,
+}
+
+impl<'a> SkippedLines<'a> {
+    fn new(path: &'a Path) -> SkippedLines<'a> {
+        SkippedLines { path, count: 0 }
+    }
+
+    fn warn(&mut self, line: usize) {
+        self.count += 1;
+        if self.count <= MAX_LINE_WARNINGS {
+            eprintln!(
+                "warning: {}:{line}: skipped unparsable line",
+                self.path.display()
+            );
+        }
+    }
+
+    fn finish(self) {
+        if self.count > MAX_LINE_WARNINGS {
+            eprintln!(
+                "warning: {}: {} more unparsable lines skipped",
+                self.path.display(),
+                self.count - MAX_LINE_WARNINGS
+            );
+        }
+    }
+}
+
+/// 空白或整行以 `#` 开头的注释：两种字表格式都拿它跳过表头/注释，不算坏行。
+fn is_blank_or_comment(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.is_empty() || trimmed.starts_with('#')
+}
 
 #[derive(Default)]
 pub struct CharTable {
@@ -55,11 +96,17 @@ impl CharTable {
     }
 
     /// pinyin-data 格式（`U+4E00: yī,yí  # 一`）只补表里没有的字，各读音先验均分；返回补入的字数。
+    /// 非空、非注释但解析不出来的行打印告警后跳过（每个文件最多 20 条，其余汇总一行）。
     pub fn add_fallback(&mut self, path: &Path) -> Result<usize> {
         let src = read_to_string(path)?;
         let mut added = 0;
-        for line in src.lines() {
+        let mut skipped = SkippedLines::new(path);
+        for (number, line) in src.lines().enumerate() {
+            if is_blank_or_comment(line) {
+                continue;
+            }
             let Some((ch, names)) = parse_codepoint_line(line) else {
+                skipped.warn(number + 1);
                 continue;
             };
             if self.readings.contains_key(&ch) {
@@ -67,6 +114,7 @@ impl CharTable {
             }
             let ids: Vec<u16> = names.iter().filter_map(|n| syllable_id(n)).collect();
             if ids.is_empty() {
+                skipped.warn(number + 1);
                 continue;
             }
             let share = 1.0 / ids.len() as f32;
@@ -74,6 +122,7 @@ impl CharTable {
                 .insert(ch, ids.into_iter().map(|id| (id, share)).collect());
             added += 1;
         }
+        skipped.finish();
         Ok(added)
     }
 
@@ -133,20 +182,27 @@ pub struct PhraseTable {
 
 impl PhraseTable {
     /// phrase-pinyin-data 格式：`中国: zhōng guó`，`#` 后是注释，同一词多行是多个读音。
-    /// 音节数与字数不等、含未知音节的行跳过。
+    /// 音节数与字数不等、含未知音节的行打印告警后跳过（每个文件最多 20 条，其余汇总一行）。
     pub fn load(path: &Path) -> Result<PhraseTable> {
         let src = read_to_string(path)?;
         let mut map: HashMap<String, Vec<Vec<u16>>> = HashMap::default();
-        for line in src.lines() {
-            let line = line.split('#').next().unwrap_or("").trim();
+        let mut skipped = SkippedLines::new(path);
+        for (number, raw) in src.lines().enumerate() {
+            if is_blank_or_comment(raw) {
+                continue;
+            }
+            let line = raw.split('#').next().unwrap_or("").trim();
             let Some((phrase, pinyin)) = line.split_once(':') else {
+                skipped.warn(number + 1);
                 continue;
             };
             let phrase = phrase.trim();
             let Ok(ids) = syllable_ids(pinyin) else {
+                skipped.warn(number + 1);
                 continue;
             };
             if ids.len() != phrase.chars().count() {
+                skipped.warn(number + 1);
                 continue;
             }
             let list = map.entry(phrase.to_string()).or_default();
@@ -154,6 +210,7 @@ impl PhraseTable {
                 list.push(ids);
             }
         }
+        skipped.finish();
         Ok(PhraseTable { map })
     }
 
@@ -184,9 +241,10 @@ pub fn infer(text: &str, chars: &CharTable, phrases: Option<&PhraseTable>) -> Op
     }
     if let Some(list) = phrases.and_then(|p| p.get(text)) {
         let share = 1.0 / list.len() as f32;
+        let flags = FLAG_INFERRED | if list.len() > 1 { FLAG_AMBIGUOUS } else { 0 };
         return Some(Inferred {
             readings: list.iter().map(|ids| (ids.clone(), share)).collect(),
-            flags: FLAG_INFERRED,
+            flags,
         });
     }
     let mut combos: Vec<(Vec<u16>, f32)> = vec![(Vec::new(), 1.0)];
@@ -306,6 +364,42 @@ mod tests {
         assert_eq!(added, 2); // 你、高
         assert_eq!(table.get('的').unwrap().len(), 1); // 已有的不覆盖
         assert_eq!(table.get('你'), Some(&[(id("ni"), 1.0)][..]));
+    }
+
+    #[test]
+    fn phrase_table_multiple_readings_are_ambiguous() {
+        let table = chars();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("phrases.txt");
+        std::fs::write(&path, "重重: chong chong\n重重: zhong zhong\n").unwrap();
+        let phrases = PhraseTable::load(&path).unwrap();
+        let inferred = infer("重重", &table, Some(&phrases)).unwrap();
+        assert_eq!(inferred.flags, FLAG_INFERRED | FLAG_AMBIGUOUS);
+        assert_eq!(inferred.readings.len(), 2);
+        for (_, prior) in &inferred.readings {
+            assert!((prior - 0.5).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn add_fallback_skips_malformed_lines() {
+        let mut table = CharTable::default();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chars.txt");
+        std::fs::write(&path, "# comment\nU+4E2D: zhong  # 中\nnot a valid line\n").unwrap();
+        let added = table.add_fallback(&path).unwrap();
+        assert_eq!(added, 1);
+        assert_eq!(table.get('中'), Some(&[(id("zhong"), 1.0)][..]));
+    }
+
+    #[test]
+    fn phrase_table_load_skips_malformed_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("phrases.txt");
+        std::fs::write(&path, "# comment\n你好: ni hao\nnot a valid line\n").unwrap();
+        let phrases = PhraseTable::load(&path).unwrap();
+        assert_eq!(phrases.len(), 1);
+        assert_eq!(phrases.get("你好"), Some(&[vec![id("ni"), id("hao")]][..]));
     }
 
     #[test]

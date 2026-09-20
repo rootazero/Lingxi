@@ -12,6 +12,9 @@ pub mod error;
 pub mod preedit;
 pub mod types;
 
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit;
+
 pub use base::Base;
 pub use config::EngineConfig;
 pub use engine::Engine;

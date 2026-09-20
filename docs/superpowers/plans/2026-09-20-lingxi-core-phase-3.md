@@ -23,7 +23,7 @@
 - 不引入 GPL 代码；GPL 数据只经 `lx-build import-rime` 运行时读取。**测试固定件、样例、注释、`--report` 输出不得含 rime-ice 词条**；含 rime 文本的样例只进 `--samples` 文件。`assets/eval/hand-200.tsv` 的句子必须原创，不抄 LCCC / 维基 / rime。
 - 数据文件不入库：`data/` 与 `*.lx` 已 gitignore（`assets/**/*.lx` 例外，本计划不往 `assets/` 放 `.lx`）。入库的新数据只有 `assets/sample/sample-bigram.tsv`、`assets/eval/hand-200.tsv`、`crates/lingxi-cli/tests/fixtures/eval-sample.tsv`、`docs/eval/*.md`、`docs/data/reports/*.md`。
 - 提交信息 `<type>: <description>`，type ∈ feat/fix/refactor/docs/test/chore/perf/ci；**不加任何署名行**。每个任务结束前 `cargo fmt --all` 与 `cargo clippy --all-targets --all-features -- -D warnings` 必须干净。
-- 所有命令在仓库根 `/Volumes/TBU/Workspace/Resonance/lingxi-core` 执行（执行时先用 superpowers:using-git-worktrees 建 `plan-3-phase-3` 工作树；`data/` 是 gitignore 的，工作树里没有——Task 3、16、17、18 需要真实数据，用 `DATA=/Volumes/TBU/Workspace/Resonance/lingxi-core/data make …` 指向主检出的 `data/`，或在主检出上跑这几个任务）。
+- 所有命令在仓库根 `/Volumes/TBU/Workspace/Lingxi/lingxi-core` 执行（执行时先用 superpowers:using-git-worktrees 建 `plan-3-phase-3` 工作树；`data/` 是 gitignore 的，工作树里没有——Task 3、16、17、18 需要真实数据，用 `DATA=/Volumes/TBU/Workspace/Lingxi/lingxi-core/data make …` 指向主检出的 `data/`，或在主检出上跑这几个任务）。
 - 真实数据任务（Task 3 重建 ≈ 20 分钟、Task 17 六份报告、Task 18 两个变体）耗时长，用 `--release`；CI 不跑它们。
 
 ---

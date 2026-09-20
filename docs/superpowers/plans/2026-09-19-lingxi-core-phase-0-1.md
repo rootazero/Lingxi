@@ -22,7 +22,7 @@
 - 测试覆盖率 ≥ 80%（`cargo llvm-cov --fail-under-lines 80`）。
 - 不引入 GPL 代码；本计划不接触任何 rime-ice 数据文件。
 - 提交信息 `<type>: <description>`，type ∈ feat/fix/refactor/docs/test/chore/perf/ci；**不加任何署名行**（用户全局规则）。每个任务结束前 `cargo fmt --all` 与 `cargo clippy --all-targets -- -D warnings` 必须干净。
-- 所有命令在仓库根 `/Volumes/TBU/Workspace/Resonance/lingxi-core` 执行。
+- 所有命令在仓库根 `/Volumes/TBU/Workspace/Lingxi/lingxi-core` 执行。
 
 ---
 
@@ -182,7 +182,7 @@ head -3 LICENSE-APACHE   # 应显示 "Apache License / Version 2.0, January 2004
 ```markdown
 # lingxi-core
 
-灵犀（Resonance）中文输入法的核心引擎：平台无关的 Rust workspace，全拼 / 小鹤双拼到候选词。
+灵犀（Lingxi）中文输入法的核心引擎：平台无关的 Rust workspace，全拼 / 小鹤双拼到候选词。
 
 - 设计：`docs/superpowers/specs/2026-09-19-lingxi-core-engine-design.md`
 - 计划：`docs/superpowers/plans/`

@@ -2,12 +2,12 @@
 
 - 日期：2026-09-19
 - 状态：设计已逐节确认；计划 1（分期 0–1）已实施合入 main；2026-09-20 按计划 2 的 brainstorm 修订 §5.3、§6.1、§6.2、§7.2、§7.3、§9、§12、附录 B，修订处标「2026-09-20 修订」；同日按计划 3 的 brainstorm 修订 §7.1–7.5、§9.2、§10、§11、§12、附录 B，修订处标「2026-09-20 修订（计划 3）」；计划 3（分期 3）已实施合入 main（2026-09-20，fast-forward 至 eda9cfc）
-- 上游文档：`/Volumes/TBU/Workspace/Resonance/Resonance_Architecture_Notes.md`（整体架构笔记）
+- 上游文档：`/Volumes/TBU/Workspace/Lingxi/Resonance_Architecture_Notes.md`（整体架构笔记）
 - 本文只覆盖第一个子项目：平台无关的 Rust 中文转换引擎。iOS 键盘 UI、FFI 桥接、AI 云端、语音、macOS 输入法各自另立 spec。
 
 ## 1. 背景与目标
 
-灵犀（Resonance）是面向 iOS 16+ 的中文输入法，Open Core 模式：Rust 核心开源，Swift UI 闭源上 App Store。核心引擎是最大的技术未知，因此第一个子项目先把它打穿。
+灵犀（Lingxi）是面向 iOS 16+ 的中文输入法，Open Core 模式：Rust 核心开源，Swift UI 闭源上 App Store。核心引擎是最大的技术未知，因此第一个子项目先把它打穿。
 
 v1 目标：给定按键序列（全拼或小鹤双拼），在毫秒级内返回与 iOS 原生键盘同构的候选列表（整句在前、前缀词在后），支持部分上屏续打、上屏后联想、越用越准的用户学习；在命令行里可复现地评测准确率、延迟与内存。
 
@@ -65,7 +65,7 @@ v1 目标：给定按键序列（全拼或小鹤双拼），在毫秒级内返�
 ## 5. 仓库、许可与架构约束
 
 ### 5.1 仓库
-- 路径 `/Volumes/TBU/Workspace/Resonance/lingxi-core/`，独立 git 仓库，将来公开。`Resonance/` 目录本身不是仓库，只放笔记、截图与以后私有的 `lingxi-ios/`。
+- 路径 `/Volumes/TBU/Workspace/Lingxi/lingxi-core/`，独立 git 仓库，将来公开。`Lingxi/` 目录是私有仓库（架构笔记、截图与以后闭源的 Swift UI；`lingxi-core/` 在其 `.gitignore` 中，不嵌套、不做 submodule）。Open Core 的边界就是目录边界：`lingxi-core/` 内全部公开，其外全部私有；不要把私有笔记放进 `lingxi-core/docs/`。
 - 技术名 `lingxi`，crate 前缀 `lingxi-`，数据容器后缀 `.lx`。
 - 许可 `MIT OR Apache-2.0`。
 - Rust stable，edition 2024，`rust-toolchain.toml` 钉版本。

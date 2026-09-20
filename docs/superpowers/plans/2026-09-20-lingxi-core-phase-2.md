@@ -25,7 +25,7 @@
 - 版本钉死（写进 `tools/corpus/sources.toml`，不得改动）：rime-ice `158d8a218b974383336d4e2e7c919affc570d410`；pinyin-data `923b108dc5d45dee061324c011b478fb649f8b73`；phrase-pinyin-data `cee0ed6e6e4898580cafd2bd5e3723e20b214aa0`；HF 数据集 `wikimedia/wikipedia` revision `b04c8d1ceb2f5cd4588862100d08de323dccfbaa` 目录 `20231101.zh`（6 个 parquet）；HF 数据集 `silver/lccc` revision `5bd582fa28cd7143f2f9c852e08e23089d677c44`（`lccc_base_{train,valid,test}.jsonl.gz`）。
 - 网络只在 Task 17（抓许可文本）与 Task 18（真实构建）使用；CI 不下载语料、不跑真实构建，只跑固定件测试。
 - 提交信息 `<type>: <description>`，type ∈ feat/fix/refactor/docs/test/chore/perf/ci；**不加任何署名行**（用户全局规则）。每个任务结束前 `cargo fmt --all` 与 `cargo clippy --all-targets --all-features -- -D warnings` 必须干净；Python 任务结束前 `uv run --project tools/corpus pytest -q` 必须通过。
-- 所有命令在仓库根 `/Volumes/TBU/Workspace/Resonance/lingxi-core` 执行。
+- 所有命令在仓库根 `/Volumes/TBU/Workspace/Lingxi/lingxi-core` 执行。
 
 ---
 

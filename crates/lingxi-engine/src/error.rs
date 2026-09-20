@@ -8,4 +8,8 @@ pub enum Error {
     LmWordCount { lm: usize, dict: usize },
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
+    #[error("unknown tunable `{name}`; valid names: {valid}")]
+    UnknownTunable { name: String, valid: &'static str },
+    #[error("bad value `{value}` for tunable `{name}`")]
+    BadTunable { name: String, value: String },
 }

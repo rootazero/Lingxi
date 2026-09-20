@@ -39,6 +39,8 @@ enum Command {
         #[arg(long)]
         explain: bool,
     },
+    /// 在评测集上逐键跑引擎，报告整句首选率、字准确率与每键延迟
+    Eval(commands::eval::Options),
 }
 
 fn main() -> ExitCode {
@@ -52,6 +54,7 @@ fn main() -> ExitCode {
             tunes,
             explain,
         } => commands::query::run(&keys, &dict, &scheme, limit, &tunes, explain),
+        Command::Eval(options) => commands::eval::run(&options),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

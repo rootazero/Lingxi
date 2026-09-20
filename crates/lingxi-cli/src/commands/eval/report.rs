@@ -1,0 +1,150 @@
+//! markdown 报告与一行摘要。日期由 Makefile 放进文件名，这里不引日期库。
+use std::path::Path;
+use std::time::Duration;
+
+use lingxi_engine::EngineConfig;
+
+use super::metrics::{BUCKETS, Stats};
+
+pub struct RunInfo<'a> {
+    pub set: &'a Path,
+    pub lines: usize,
+    pub dict: &'a Path,
+    pub dict_bytes: u64,
+    pub scheme: &'a str,
+    pub tunes: &'a [String],
+    pub config: &'a EngineConfig,
+    pub has_lm: bool,
+    pub elapsed: Duration,
+}
+
+pub fn render(info: &RunInfo<'_>, stats: &Stats) -> String {
+    let mut out = String::from("# lingxi eval report\n\n");
+    if !info.has_lm {
+        out.push_str("> ⚠ 词库没有语言模型：整句只按一元链打分，本报告不代表语言模型质量。\n\n");
+    }
+    let subset = if info.lines == 0 {
+        0.0
+    } else {
+        100.0 * stats.evaluated as f64 / info.lines as f64
+    };
+    out.push_str(&format!(
+        "- set: `{}`（{} 行；评测 {}，跳过 {}（按键数 > max_keys={}），评测子集占比 {subset:.1}%）\n",
+        info.set.display(),
+        info.lines,
+        stats.evaluated,
+        stats.skipped,
+        info.config.max_keys
+    ));
+    out.push_str(&format!("- scheme: {}\n", info.scheme));
+    out.push_str(&format!(
+        "- dict: `{}`（{} 字节，语言模型：{}）\n",
+        info.dict.display(),
+        info.dict_bytes,
+        if info.has_lm { "有" } else { "无" }
+    ));
+    out.push_str(&format!(
+        "- tune: {}\n",
+        if info.tunes.is_empty() {
+            "无".to_string()
+        } else {
+            info.tunes.join(", ")
+        }
+    ));
+    out.push_str(&format!("- config: {}\n", config_line(info.config)));
+    out.push_str(&format!(
+        "- build: {}，{} {}\n\n",
+        if cfg!(debug_assertions) {
+            "debug（延迟数字无意义）"
+        } else {
+            "release"
+        },
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    ));
+    out.push_str("## 指标\n\n| 指标 | 值 |\n|---|---:|\n");
+    out.push_str(&format!(
+        "| 整句首选率 | {} |\n",
+        pct(stats.exact, stats.evaluated)
+    ));
+    out.push_str(&format!(
+        "| 字准确率 | {} |\n",
+        pct(stats.matched, stats.ref_chars)
+    ));
+    out.push_str(&format!("| 每键延迟 p50 | {} µs |\n", stats.p50_us()));
+    out.push_str(&format!("| 每键延迟 p99 | {} µs |\n", stats.p99_us()));
+    out.push_str(&format!("| 按键总数 | {} |\n", stats.keys));
+    out.push_str(&format!(
+        "| 总耗时 | {:.1} s |\n",
+        info.elapsed.as_secs_f64()
+    ));
+    out.push_str(
+        "\n## 按参考长度分桶\n\n| 参考长度 | 句数 | 首选率 | 字准确率 |\n|---|---:|---:|---:|\n",
+    );
+    for ((name, _, _), b) in BUCKETS.iter().zip(&stats.buckets) {
+        out.push_str(&format!(
+            "| {name} | {} | {} | {} |\n",
+            b.sentences,
+            pct(b.exact, b.sentences),
+            pct(b.matched, b.ref_chars)
+        ));
+    }
+    out.push_str("\n## 错例（前 20）\n\n| 行 | 参考 | 假设 |\n|---:|---|---|\n");
+    for (line, reference, hypothesis) in &stats.errors {
+        out.push_str(&format!("| {line} | {reference} | {hypothesis} |\n"));
+    }
+    out
+}
+
+pub fn summary(stats: &Stats, max_keys: usize, elapsed: Duration) -> String {
+    format!(
+        "eval: {} evaluated, {} skipped (> max_keys {}); top1 {}; chars {}; p50 {}µs p99 {}µs; keys {}; {:.1}s",
+        stats.evaluated,
+        stats.skipped,
+        max_keys,
+        pct(stats.exact, stats.evaluated),
+        pct(stats.matched, stats.ref_chars),
+        stats.p50_us(),
+        stats.p99_us(),
+        stats.keys,
+        elapsed.as_secs_f64()
+    )
+}
+
+fn pct(num: usize, den: usize) -> String {
+    if den == 0 {
+        return "n/a".to_string();
+    }
+    format!("{:.2}% ({num}/{den})", 100.0 * num as f64 / den as f64)
+}
+
+fn config_line(c: &EngineConfig) -> String {
+    format!(
+        "scheme {}, max_keys {}, max_candidates {}, max_paths_per_start {}, max_word_syllables {}, beam_width {}, span_candidates {}, abbrev_span_candidates {}, backoff_penalty {}, placeholder_score {}",
+        c.scheme.name(),
+        c.max_keys,
+        c.max_candidates,
+        c.max_paths_per_start,
+        c.max_word_syllables,
+        c.beam_width,
+        c.span_candidates,
+        c.abbrev_span_candidates,
+        c.backoff_penalty,
+        c.placeholder_score
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pct_and_summary_shapes() {
+        assert_eq!(pct(3, 4), "75.00% (3/4)");
+        assert_eq!(pct(0, 0), "n/a");
+        let mut stats = Stats::default();
+        stats.record(1, "你好", "你好");
+        let line = summary(&stats, 48, Duration::from_millis(1500));
+        assert!(line.starts_with("eval: 1 evaluated, 0 skipped (> max_keys 48); top1 100.00% (1/1); chars 100.00% (2/2); p50 0µs p99 0µs; keys 0; 1.5s"), "{line}");
+    }
+}

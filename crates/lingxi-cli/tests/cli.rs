@@ -170,3 +170,123 @@ fn help_succeeds_and_lists_subcommands() {
     assert!(text.contains("query"), "{text}");
     assert!(!text.contains("pack"), "{text}");
 }
+
+fn eval_set() -> String {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/eval-sample.tsv")
+        .to_str()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn eval_reports_top1_and_char_accuracy() {
+    let dir = tempfile::tempdir().unwrap();
+    let lx = sample_lm(dir.path());
+    let report = dir.path().join("eval/out.md");
+    let output = lingxi(&[
+        "eval",
+        "--set",
+        &eval_set(),
+        "--dict",
+        &lx,
+        "--report",
+        report.to_str().unwrap(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = stdout(&output);
+    assert!(text.contains("4 evaluated, 0 skipped"), "{text}");
+    assert!(text.contains("top1 75.00% (3/4)"), "{text}");
+    assert!(text.contains("chars 90.00% (9/10)"), "{text}");
+    let md = std::fs::read_to_string(&report).unwrap();
+    assert!(md.starts_with("# lingxi eval report\n"), "{md}");
+    assert!(md.contains("| 整句首选率 | 75.00% (3/4) |"), "{md}");
+    assert!(md.contains("| 字准确率 | 90.00% (9/10) |"), "{md}");
+    // 行号是物理文件行（含头部注释行），与 set.rs 的
+    // `picks_column_by_scheme_and_skips_comments` 单元测试一致：
+    // 注释占第 1 行，「你好得」是第 5 行，不是第 4 行。
+    assert!(md.contains("| 5 | 你好得 | 你好的 |"), "{md}");
+    assert!(md.contains("语言模型：有"), "{md}");
+    assert!(!md.contains("⚠"), "{md}");
+}
+
+#[test]
+fn eval_skips_long_sentences_and_honours_limit_and_scheme() {
+    let dir = tempfile::tempdir().unwrap();
+    let lx = sample_lm(dir.path());
+    let output = lingxi(&[
+        "eval",
+        "--set",
+        &eval_set(),
+        "--dict",
+        &lx,
+        "--tune",
+        "max_keys=6",
+    ]);
+    let text = stdout(&output);
+    assert!(
+        text.contains("2 evaluated, 2 skipped (> max_keys 6)"),
+        "{text}"
+    );
+    assert!(text.contains("top1 100.00% (2/2)"), "{text}");
+    let output = lingxi(&["eval", "--set", &eval_set(), "--dict", &lx, "--limit", "1"]);
+    assert!(
+        stdout(&output).contains("1 evaluated"),
+        "{}",
+        stdout(&output)
+    );
+    let output = lingxi(&[
+        "eval",
+        "--set",
+        &eval_set(),
+        "--dict",
+        &lx,
+        "--scheme",
+        "xiaohe",
+    ]);
+    assert!(
+        stdout(&output).contains("top1 75.00% (3/4)"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn eval_without_language_model_warns_in_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = dir.path().join("out.md");
+    let output = lingxi(&[
+        "eval",
+        "--set",
+        &eval_set(),
+        "--dict",
+        sample().to_str().unwrap(),
+        "--report",
+        report.to_str().unwrap(),
+    ]);
+    assert!(output.status.success());
+    let md = std::fs::read_to_string(&report).unwrap();
+    assert!(md.contains("⚠ 词库没有语言模型"), "{md}");
+}
+
+#[test]
+fn eval_rejects_bad_set_lines_with_line_numbers() {
+    let dir = tempfile::tempdir().unwrap();
+    let lx = sample_lm(dir.path());
+    let bad = dir.path().join("bad.tsv");
+    std::fs::write(&bad, "好的\thaode\thcde\n你好\tnihao\n").unwrap();
+    let bad_path = bad.to_str().unwrap();
+    let output = lingxi(&["eval", "--set", bad_path, "--dict", &lx]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("line 2"));
+    std::fs::write(&bad, "好的\thao1de\thcde\n").unwrap();
+    let output = lingxi(&["eval", "--set", bad_path, "--dict", &lx]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("line 1"));
+    let output = lingxi(&["eval", "--set", bad_path, "--dict", &lx, "--scheme", "nope"]);
+    assert!(!output.status.success());
+}

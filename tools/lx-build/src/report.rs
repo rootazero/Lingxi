@@ -63,13 +63,18 @@ pub fn render_import_report(files: &[(String, FileStats)], ties: Option<&TieStat
         total.unknown_char
     ));
     if let Some(t) = ties {
-        out.push_str("\n## primary tie-break\n\n");
-        out.push_str("| tied texts | broken | kept |\n|---:|---:|---:|\n");
-        out.push_str(&format!("| {} | {} | {} |\n", t.groups, t.broken, t.kept));
-        out.push_str(
-            "\n规则：只动并列最高先验的读音集合，唯一主读音匹配最多者拿 share，其余均分；残余平局样例见 --samples。\n",
-        );
+        out.push_str(&render_tie_break(t));
     }
+    out
+}
+
+fn render_tie_break(t: &TieStats) -> String {
+    let mut out = String::from("\n## primary tie-break\n\n");
+    out.push_str("| tied texts | broken | kept |\n|---:|---:|---:|\n");
+    out.push_str(&format!("| {} | {} | {} |\n", t.groups, t.broken, t.kept));
+    out.push_str(
+        "\n规则：只动并列最高先验的读音集合，唯一主读音匹配最多者拿 share，其余均分；残余平局样例见 --samples。\n",
+    );
     out
 }
 

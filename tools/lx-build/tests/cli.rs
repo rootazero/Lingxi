@@ -153,3 +153,29 @@ fn import_rime_infers_readings_for_rows_without_code() {
     let report = stdout(&output);
     assert!(report.contains("unknown_char"), "{report}");
 }
+
+#[test]
+fn import_seed_writes_vocab() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("seed.tsv");
+    let output = lx_build(&[
+        "import-seed",
+        "--tghz",
+        &fixture("chars.txt"),
+        "--primary",
+        &fixture("primary.txt"),
+        "--phrases",
+        &fixture("phrases.txt"),
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert!(text.contains("长\tzhang\t100\t0.800000\t0\n"), "{text}");
+    assert!(text.contains("你好\tni hao\t100\t1.000000\t0\n"), "{text}");
+    assert!(stdout(&output).contains("chars: 7"), "{}", stdout(&output));
+}

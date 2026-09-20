@@ -8,6 +8,7 @@ mod infer;
 mod reading;
 mod report;
 mod rime;
+mod seed;
 mod vocab;
 
 use std::path::PathBuf;
@@ -23,6 +24,8 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+// 子命令按动词命名（import-tsv/import-rime/import-seed…），故意同前缀；不是可去除的重复。
+#[allow(clippy::enum_variant_names)]
 enum Command {
     /// 计划 1 的三列 TSV（文本、注音、权重）→ vocab.tsv
     ImportTsv {
@@ -49,6 +52,19 @@ enum Command {
         #[arg(long)]
         phrases: Option<PathBuf>,
     },
+    /// pinyin-data 字表 + phrase-pinyin-data 短语 → vocab-seed.tsv
+    ImportSeed {
+        #[arg(long)]
+        tghz: PathBuf,
+        #[arg(long)]
+        primary: PathBuf,
+        #[arg(long)]
+        phrases: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 0.8)]
+        primary_prior: f32,
+    },
 }
 
 fn main() -> ExitCode {
@@ -73,6 +89,13 @@ fn main() -> ExitCode {
             char_fallback,
             phrases,
         }),
+        Command::ImportSeed {
+            tghz,
+            primary,
+            phrases,
+            out,
+            primary_prior,
+        } => commands::import_seed::run(&tghz, &primary, &phrases, &out, primary_prior),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

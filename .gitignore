@@ -1,0 +1,5 @@
+# macOS
+.DS_Store
+
+# lingxi-core 是独立的公开仓库（自带 .git），不在此仓库跟踪
+lingxi-core/

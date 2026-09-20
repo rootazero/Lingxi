@@ -23,20 +23,25 @@ V_PHR   := cee0ed6e
 V_WIKI  := 20231101.zh@b04c8d1c
 V_LCCC  := base@5bd582fa
 
-.PHONY: all download corpus vocab counts seed base keys check clean-data
+.PHONY: all download corpus vocab counts seed base keys check clean-data dirs
 
 all: seed base keys check
 
-download:
+# data/ 是 gitignore 的，全新 checkout 上不存在；lx-build 的 Writer::write_to 不建父目录，
+# 所以每个会往 data/ 下写文件的目标都先依赖这个，保证目录链存在。
+dirs:
+	mkdir -p $(RAW) $(CORPUS) $(GEN) $(GEN)/counts/seed $(GEN)/counts/base $(OUT)
+
+download: dirs
 	$(PY) download --sources $(SOURCES) --raw ../../$(RAW)
 
-corpus: download
+corpus: dirs download
 	$(PY) clean-wiki --raw ../../$(RAW) --out ../../$(CORPUS)/wiki.all.txt $(LIMIT_FLAG)
 	$(PY) clean-lccc --raw ../../$(RAW) --out ../../$(CORPUS)/lccc.all.txt $(LIMIT_FLAG)
 	$(PY) heldout --input ../../$(CORPUS)/wiki.all.txt --train ../../$(CORPUS)/wiki.txt --heldout ../../$(CORPUS)/heldout-wiki.txt
 	$(PY) heldout --input ../../$(CORPUS)/lccc.all.txt --train ../../$(CORPUS)/lccc.txt --heldout ../../$(CORPUS)/heldout-lccc.txt
 
-vocab: download
+vocab: dirs download
 	$(LXB) import-rime \
 	  --dict $(RIME)/cn_dicts/8105.dict.yaml \
 	  --dict $(RIME)/cn_dicts/base.dict.yaml \
@@ -50,18 +55,18 @@ vocab: download
 	$(LXB) import-seed --tghz $(PYD)/kTGHZ2013.txt --primary $(PYD)/kMandarin_8105.txt \
 	  --phrases $(PHR)/pinyin.txt --out $(GEN)/vocab-seed.tsv
 
-counts: corpus vocab
+counts: dirs corpus vocab
 	$(LXB) count --vocab $(GEN)/vocab-base.tsv --corpus $(CORPUS)/wiki.txt --corpus $(CORPUS)/lccc.txt --out $(GEN)/counts/base
 	$(LXB) count --vocab $(GEN)/vocab-seed.tsv --corpus $(CORPUS)/lccc.txt --out $(GEN)/counts/seed
 
-seed: counts
+seed: dirs counts
 	$(LXB) pack --vocab $(GEN)/vocab-seed.tsv --counts $(GEN)/counts/seed --out $(OUT)/seed.lx \
 	  --name seed --license "MIT AND Unicode-3.0" \
 	  --attribution "lingxi seed.lx: pinyin-data (Unihan kTGHZ2013 / kMandarin_8105), phrase-pinyin-data, language model from LCCC-base" \
 	  --source "pinyin-data=$(V_PYD)=MIT" --source "phrase-pinyin-data=$(V_PHR)=MIT" --source "LCCC=$(V_LCCC)=MIT" \
 	  --report $(GEN)/report-seed.md --notice $(OUT)/NOTICE-seed.txt --probe 我 --probe 你 --probe 好
 
-base: counts
+base: dirs counts
 	$(LXB) pack --vocab $(GEN)/vocab-base.tsv --counts $(GEN)/counts/base --out $(OUT)/base.lx \
 	  --name base --license GPL-3.0-only \
 	  --attribution "lingxi base.lx: rime-ice dictionaries (GPL-3.0-only), readings from pinyin-data / phrase-pinyin-data, language model from Chinese Wikipedia and LCCC-base" \
@@ -69,7 +74,7 @@ base: counts
 	  --source "wikipedia-zh=$(V_WIKI)=CC-BY-SA-3.0" --source "LCCC=$(V_LCCC)=MIT" \
 	  --report $(GEN)/report-base.md --notice $(OUT)/NOTICE-base.txt --probe 我 --probe 你 --probe 好 --probe 的
 
-keys: counts
+keys: dirs counts
 	$(LXB) keys --vocab $(GEN)/vocab-base.tsv --unigram $(GEN)/counts/base/unigram.tsv --input $(CORPUS)/heldout-wiki.txt --out $(CORPUS)/heldout-wiki.tsv
 	$(LXB) keys --vocab $(GEN)/vocab-base.tsv --unigram $(GEN)/counts/base/unigram.tsv --input $(CORPUS)/heldout-lccc.txt --out $(CORPUS)/heldout-lccc.tsv
 

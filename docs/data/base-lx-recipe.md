@@ -17,6 +17,9 @@
 6. `make check` —— 体积门禁与冒烟查询
 
 `make all` 串起 5 与 6；`make all LIMIT=3000` 只取前 3000 篇/段做流水线自检（产物不能分发）。
+`data/` 下所有目录都由 `dirs` 目标（`download`/`corpus`/`vocab`/`counts`/`seed`/`base`/`keys` 的公共前置）保证存在，全新 checkout 上任何单个目标都能独立跑。
+
+`make clean-data` 删除 `data/corpus`、`data/generated`、`data/out`（清洗结果、词表/统计中间产物与打包产物），但**保留 `data/raw`**（已下载的原始语料与词典），重新 `make all` 时不用重新下载。
 
 ## 产物
 - `data/out/seed.lx`（随 App 打包，MIT AND Unicode-3.0）与 `data/out/NOTICE-seed.txt`

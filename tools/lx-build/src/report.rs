@@ -17,7 +17,7 @@ pub struct FileStats {
     pub unknown_char: usize,
 }
 
-pub fn render_import_report(files: &[(String, FileStats)], samples: &[String]) -> String {
+pub fn render_import_report(files: &[(String, FileStats)]) -> String {
     let mut out = String::from("# lx-build import report\n\n");
     out.push_str("| file | rows | kept | no_code | unmappable | too_long | duplicates | inferred | ambiguous | unknown_char |\n");
     out.push_str("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
@@ -57,11 +57,15 @@ pub fn render_import_report(files: &[(String, FileStats)], samples: &[String]) -
         total.ambiguous,
         total.unknown_char
     ));
-    if !samples.is_empty() {
-        out.push_str("\n## dropped samples\n\n");
-        for sample in samples {
-            out.push_str(&format!("- {sample}\n"));
-        }
+    out
+}
+
+/// `import-rime --samples` 落盘的内容：掉行样例（原文可能含 rime-ice 的词条/注释），跟
+/// `--report` 分开成独立文件，这样 `--report` 的输出永远可以直接提交，不受 GPL 规则约束。
+pub fn render_dropped_samples(samples: &[String]) -> String {
+    let mut out = String::from("# lx-build import-rime dropped samples\n\n");
+    for sample in samples {
+        out.push_str(&format!("- {sample}\n"));
     }
     out
 }

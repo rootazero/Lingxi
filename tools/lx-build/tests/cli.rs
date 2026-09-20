@@ -125,6 +125,51 @@ fn import_rime_section_filter() {
 fn import_rime_infers_readings_for_rows_without_code() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("vocab.tsv");
+    let report = dir.path().join("import.md");
+    let samples = dir.path().join("import-samples.md");
+    let output = lx_build(&[
+        "import-rime",
+        "--dict",
+        &fixture("mini.dict.yaml"),
+        "--char-table",
+        &fixture("mini.dict.yaml"),
+        "--char-fallback",
+        &fixture("chars.txt"),
+        "--phrases",
+        &fixture("phrases.txt"),
+        "--out",
+        out.to_str().unwrap(),
+        "--report",
+        report.to_str().unwrap(),
+        "--samples",
+        samples.to_str().unwrap(),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert!(
+        text.contains("长大\tzhang da\t100\t1.000000\t1\n"),
+        "{text}"
+    ); // 短语表覆盖
+    assert!(text.contains("好了\thao le\t100\t1.000000\t1\n"), "{text}");
+    assert!(!text.contains("好X"), "{text}"); // 未知字
+    let report_text = std::fs::read_to_string(&report).unwrap();
+    assert!(report_text.contains("unknown_char"), "{report_text}");
+    // 样例（掉行原文）只进独立的 --samples 文件，--report 里永远不出现。
+    assert!(!report_text.contains("好X"), "{report_text}");
+    assert!(!report_text.contains("dropped samples"), "{report_text}");
+    let samples_text = std::fs::read_to_string(&samples).unwrap();
+    assert!(samples_text.contains("好X"), "{samples_text}");
+    assert!(samples_text.contains("unknown char"), "{samples_text}");
+}
+
+#[test]
+fn import_rime_without_samples_flag_writes_no_samples_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("vocab.tsv");
     let output = lx_build(&[
         "import-rime",
         "--dict",
@@ -143,15 +188,10 @@ fn import_rime_infers_readings_for_rows_without_code() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let text = std::fs::read_to_string(&out).unwrap();
-    assert!(
-        text.contains("长大\tzhang da\t100\t1.000000\t1\n"),
-        "{text}"
-    ); // 短语表覆盖
-    assert!(text.contains("好了\thao le\t100\t1.000000\t1\n"), "{text}");
-    assert!(!text.contains("好X"), "{text}"); // 未知字
     let report = stdout(&output);
     assert!(report.contains("unknown_char"), "{report}");
+    assert!(!report.contains("好X"), "{report}");
+    assert!(!dir.path().join("import-samples.md").exists());
 }
 
 #[test]

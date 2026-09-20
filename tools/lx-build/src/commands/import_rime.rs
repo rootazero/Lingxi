@@ -11,7 +11,7 @@ use lingxi_dict::FLAG_AMBIGUOUS;
 use crate::error::{Result, write_bytes};
 use crate::infer::{CharTable, PhraseTable, infer};
 use crate::reading::syllable_ids;
-use crate::report::{FileStats, render_import_report};
+use crate::report::{FileStats, render_dropped_samples, render_import_report};
 use crate::rime::{RimeDict, RimeRow, load_with_imports};
 use crate::vocab::{DropReason, VocabEntry, assign_priors, check_entry, write_vocab};
 
@@ -70,6 +70,10 @@ pub struct Options {
     /// phrase-pinyin-data 格式的短语表，推音时优先于按字笛卡尔积
     #[arg(long)]
     pub phrases: Option<PathBuf>,
+    /// 掉行样例（原文可能含 rime-ice 的词条/注释）落盘到这个路径；不给就不落盘，
+    /// `--report` 的输出里也永远不出现样例
+    #[arg(long)]
+    pub samples: Option<PathBuf>,
 }
 
 /// 无注音词推音用到的两张表；`run` 装好后按引用传给每个导入步骤。
@@ -234,7 +238,12 @@ pub fn run(options: &Options) -> Result<()> {
             importer.import_dict(&dict, &tables);
         }
     }
-    finish(importer, &options.out, options.report.as_deref())
+    finish(
+        importer,
+        &options.out,
+        options.report.as_deref(),
+        options.samples.as_deref(),
+    )
 }
 
 /// `--char-table`（可选叠加 `--char-fallback`）与 `--phrases` 都不给时，两张表都留空，
@@ -261,12 +270,23 @@ fn load_tables(options: &Options) -> Result<Tables> {
     Ok(tables)
 }
 
-pub fn finish(mut importer: Importer, out: &Path, report: Option<&Path>) -> Result<()> {
+pub fn finish(
+    mut importer: Importer,
+    out: &Path,
+    report: Option<&Path>,
+    samples: Option<&Path>,
+) -> Result<()> {
     assign_priors(&mut importer.entries);
     write_vocab(out, &importer.entries)?;
-    let md = render_import_report(&importer.files, &importer.samples);
+    let md = render_import_report(&importer.files);
     if let Some(report) = report {
         write_bytes(report, md.as_bytes())?;
+    }
+    if let Some(samples_path) = samples {
+        write_bytes(
+            samples_path,
+            render_dropped_samples(&importer.samples).as_bytes(),
+        )?;
     }
     println!(
         "wrote {} entries to {}",

@@ -238,6 +238,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lingxi-lm"
+version = "0.1.0"
+dependencies = [
+ "lingxi-format",
+ "thiserror",
+ "zerocopy",
+]
+
+[[package]]
 name = "lingxi-pinyin"
 version = "0.1.0"
 

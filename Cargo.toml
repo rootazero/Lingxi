@@ -13,6 +13,7 @@ lingxi-format = { path = "crates/lingxi-format" }
 lingxi-pinyin = { path = "crates/lingxi-pinyin" }
 lingxi-dict = { path = "crates/lingxi-dict" }
 lingxi-engine = { path = "crates/lingxi-engine" }
+lingxi-lm = { path = "crates/lingxi-lm" }
 thiserror = "2.0"
 zerocopy = { version = "0.8", features = ["derive"] }
 memmap2 = "0.9"

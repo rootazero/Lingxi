@@ -7,6 +7,7 @@ use lingxi_pinyin::syllable_id;
 
 use crate::error::{Result, read_to_string};
 use crate::infer::{SkippedLines, is_blank_or_comment, parse_codepoint_line};
+use crate::primary::Primaries;
 use crate::reading::syllable_ids;
 use crate::vocab::{DropReason, VocabEntry, check_entry};
 
@@ -30,7 +31,8 @@ pub fn build_seed(
     primary_prior: f32,
 ) -> Result<(Vec<VocabEntry>, SeedStats)> {
     let mut stats = SeedStats::default();
-    let primaries = load_primaries(primary, &mut stats)?;
+    let (primaries, unmappable) = Primaries::load(primary)?;
+    stats.unmappable += unmappable;
     let mut entries = Vec::new();
     let mut skipped = SkippedLines::new(tghz);
     for (number, line) in read_to_string(tghz)?.lines().enumerate() {
@@ -49,7 +51,7 @@ pub fn build_seed(
                 None => stats.unmappable += 1,
             }
         }
-        if let Some(&first) = primaries.get(&ch) {
+        if let Some(first) = primaries.get(ch) {
             ids.retain(|&id| id != first);
             ids.insert(0, first);
         }
@@ -61,7 +63,7 @@ pub fn build_seed(
             &mut entries,
             ch,
             &ids,
-            primaries.contains_key(&ch),
+            primaries.get(ch).is_some(),
             primary_prior,
             &mut stats,
         );
@@ -69,28 +71,6 @@ pub fn build_seed(
     skipped.finish();
     push_phrases(&mut entries, phrases, &mut stats)?;
     Ok((entries, stats))
-}
-
-fn load_primaries(path: &Path, stats: &mut SeedStats) -> Result<HashMap<char, u16>> {
-    let mut map = HashMap::default();
-    let mut skipped = SkippedLines::new(path);
-    for (number, line) in read_to_string(path)?.lines().enumerate() {
-        if is_blank_or_comment(line) {
-            continue;
-        }
-        let Some((ch, names)) = parse_codepoint_line(line) else {
-            skipped.warn(number + 1);
-            continue;
-        };
-        match names.first().and_then(|n| syllable_id(n)) {
-            Some(id) => {
-                map.insert(ch, id);
-            }
-            None => stats.unmappable += 1,
-        }
-    }
-    skipped.finish();
-    Ok(map)
 }
 
 fn push_char(

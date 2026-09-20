@@ -8,6 +8,7 @@ mod error;
 mod hash;
 mod infer;
 mod lm_build;
+mod primary;
 mod reading;
 mod report;
 mod rime;

@@ -1,54 +1,53 @@
-//! 前缀候选：从起点 0 出发的所有格子查词，按覆盖长度、概率排序，按文本去重。
+//! 前缀候选（spec §7.3 第 2 条）：从剩余键起点出发的每条音节路径查词，按
+//! (覆盖长, 全精确音节在前, 转移分, id) 排序，按文本去重。转移分与 §7.2 同一套（`Scorer`）。
 use std::collections::HashSet;
 
 use lingxi_dict::{Dictionary, WordId};
-use lingxi_pinyin::InputScheme;
+use lingxi_pinyin::SyllableSpec;
 
+use crate::base::Base;
 use crate::config::EngineConfig;
 use crate::dag::paths_from;
+use crate::scorer::{Context, Scorer};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ranked {
     pub word_id: WordId,
     pub key_span: usize,
     pub syllables: usize,
-    pub logp: f32,
-    pub bounds: Vec<usize>,
+    pub exact: bool,
+    pub score: f32,
 }
 
-pub fn rank(
-    dict: &Dictionary,
-    scheme: InputScheme,
-    keys: &[u8],
-    config: &EngineConfig,
-) -> Vec<Ranked> {
+pub fn rank(base: &Base, config: &EngineConfig, keys: &[u8], ctx: Context) -> Vec<Ranked> {
+    let scorer = Scorer::new(&base.dict, base.lm.as_ref(), config.backoff_penalty);
     let mut ranked = Vec::new();
     for path in paths_from(
-        scheme,
+        config.scheme,
         keys,
         0,
         config.max_word_syllables,
         config.max_paths_per_start,
     ) {
-        for word_id in dict.lookup(&path.specs) {
-            if let Some(logp) = dict.logp(word_id) {
-                ranked.push(Ranked {
-                    word_id,
-                    key_span: path.key_end(),
-                    syllables: path.specs.len(),
-                    logp,
-                    bounds: path.bounds.clone(),
-                });
-            }
+        let exact = path.specs.iter().all(SyllableSpec::is_exact);
+        for word_id in base.dict.lookup(&path.specs) {
+            ranked.push(Ranked {
+                word_id,
+                key_span: path.key_end(),
+                syllables: path.specs.len(),
+                exact,
+                score: scorer.transition(ctx, word_id),
+            });
         }
     }
     ranked.sort_by(|a, b| {
         b.key_span
             .cmp(&a.key_span)
-            .then(b.logp.total_cmp(&a.logp))
+            .then(b.exact.cmp(&a.exact))
+            .then(b.score.total_cmp(&a.score))
             .then(a.word_id.cmp(&b.word_id))
     });
-    dedupe_by_text(dict, ranked)
+    dedupe_by_text(&base.dict, ranked)
 }
 
 fn dedupe_by_text(dict: &Dictionary, ranked: Vec<Ranked>) -> Vec<Ranked> {
@@ -62,15 +61,12 @@ fn dedupe_by_text(dict: &Dictionary, ranked: Vec<Ranked>) -> Vec<Ranked> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::base::Base;
+    use crate::testkit::{sample_base_with_lm, sample_dictionary};
+    use lingxi_pinyin::InputScheme;
 
-    const SAMPLE: &str = include_str!("../../../../assets/sample/sample.tsv");
-
-    fn ranked(scheme: &str, keys: &[u8]) -> (Base, Vec<Ranked>) {
-        let base = Base::from_tsv(SAMPLE).unwrap();
+    fn ranked(base: &Base, scheme: &str, keys: &[u8], ctx: Context) -> Vec<Ranked> {
         let config = EngineConfig::new(InputScheme::by_name(scheme).unwrap());
-        let ranked = rank(&base.dict, config.scheme, keys, &config);
-        (base, ranked)
+        rank(base, &config, keys, ctx)
     }
 
     fn texts<'a>(base: &'a Base, ranked: &[Ranked]) -> Vec<&'a str> {
@@ -82,37 +78,38 @@ mod tests {
 
     #[test]
     fn longest_cover_first_then_probability() {
-        let (base, ranked) = ranked("xiaohe", b"hcde");
+        let base = Base::from_dictionary(sample_dictionary());
+        let r = ranked(&base, "xiaohe", b"hcde", Context::Start);
         assert_eq!(
-            texts(&base, &ranked),
+            texts(&base, &r),
             vec!["好的", "好得", "好", "号", "豪", "浩", "耗"]
         );
-        assert_eq!(ranked[0].key_span, 4);
-        assert_eq!(ranked[0].syllables, 2);
-        assert_eq!(ranked[0].bounds, vec![2, 4]);
-        assert_eq!(ranked[2].key_span, 2);
+        assert_eq!(r[0].key_span, 4);
+        assert!(r[0].exact && r[0].syllables == 2);
     }
 
     #[test]
-    fn dedupes_by_text_keeping_longest_cover() {
-        let (base, ranked) = ranked("quanpin", b"nihao");
-        assert_eq!(texts(&base, &ranked), vec!["你好", "你", "泥"]);
-        assert_eq!(ranked[1].key_span, 2);
+    fn exact_tier_precedes_abbreviated_matches() {
+        let base = Base::from_dictionary(sample_dictionary());
+        let r = ranked(&base, "quanpin", b"xian", Context::Start);
+        assert_eq!(texts(&base, &r), vec!["先", "西安", "线", "想", "西", "行"]);
+        assert!(r[0].exact && r[1].exact && r[2].exact && !r[3].exact);
+        assert_eq!(r[1].syllables, 2);
     }
 
     #[test]
-    fn ambiguous_split_is_ranked_by_probability() {
-        let (base, ranked) = ranked("quanpin", b"xian");
-        assert_eq!(
-            texts(&base, &ranked),
-            vec!["先", "想", "西安", "线", "西", "行"]
-        );
-        assert_eq!(ranked[2].syllables, 2);
+    fn context_bigram_reorders_within_a_tier() {
+        let base = sample_base_with_lm();
+        let wo = base.dict.entries().find(|e| e.text == "我").unwrap().id;
+        let r = ranked(&base, "quanpin", b"xian", Context::Word(wo));
+        // 我→线 -0.2 命中，先/西安 回退：线 升到精确层第一
+        assert_eq!(&texts(&base, &r)[..3], ["线", "先", "西安"]);
     }
 
     #[test]
-    fn no_candidates_for_unreadable_keys() {
-        let (_, ranked) = ranked("quanpin", b"iu");
-        assert!(ranked.is_empty());
+    fn no_candidates_for_unreadable_keys_or_empty() {
+        let base = Base::from_dictionary(sample_dictionary());
+        assert!(ranked(&base, "quanpin", b"iu", Context::Start).is_empty());
+        assert!(ranked(&base, "quanpin", b"", Context::Start).is_empty());
     }
 }

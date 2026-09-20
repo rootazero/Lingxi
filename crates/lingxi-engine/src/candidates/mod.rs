@@ -1,2 +1,3 @@
-//! 候选组装。本计划只有前缀候选；整句候选在计划 3 加进来。
+pub mod assemble;
 pub mod prefix;
+pub mod sentence;

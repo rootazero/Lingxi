@@ -100,10 +100,10 @@ impl Engine {
 
     fn ranked(&self) -> Vec<Ranked> {
         rank(
-            &self.base.dict,
-            self.config.scheme,
-            &self.keys,
+            &self.base,
             &self.config,
+            &self.keys,
+            crate::scorer::Context::Start,
         )
     }
 }

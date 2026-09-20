@@ -19,4 +19,5 @@ lingxi-engine.workspace = true
 
 [dev-dependencies]
 lingxi-dict.workspace = true
+lingxi-engine = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true

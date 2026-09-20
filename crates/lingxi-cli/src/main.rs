@@ -1,8 +1,9 @@
-//! 灵犀核心引擎命令行：查询。评测与基准在计划 3，打包见 tools/lx-build。
+//! 灵犀核心引擎命令行：查询与评测。基准在计划 5，打包见 tools/lx-build。
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 mod commands;
+mod tune;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -31,6 +32,12 @@ enum Command {
         /// 最多打印几条候选
         #[arg(long, default_value_t = 10)]
         limit: usize,
+        /// 覆盖引擎常数，如 --tune beam_width=4；可重复
+        #[arg(long = "tune")]
+        tunes: Vec<String>,
+        /// 打印中选路径的分数拆解与落选整句
+        #[arg(long)]
+        explain: bool,
     },
 }
 
@@ -42,7 +49,9 @@ fn main() -> ExitCode {
             dict,
             scheme,
             limit,
-        } => commands::query::run(&keys, &dict, &scheme, limit),
+            tunes,
+            explain,
+        } => commands::query::run(&keys, &dict, &scheme, limit, &tunes, explain),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

@@ -6,6 +6,13 @@ fn sample() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/sample/sample.tsv")
 }
 
+fn sample_lm(dir: &std::path::Path) -> String {
+    lingxi_engine::testkit::write_sample_lx(dir)
+        .to_str()
+        .unwrap()
+        .to_string()
+}
+
 fn lingxi(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_lingxi"))
         .args(args)
@@ -90,10 +97,69 @@ fn unknown_scheme_and_missing_dict_fail() {
 }
 
 #[test]
-fn unreadable_keys_report_no_candidates() {
+fn unreadable_keys_offer_raw_candidate() {
     let dict = sample();
     let output = lingxi(&["query", "iu", "--dict", dict.to_str().unwrap()]);
-    assert!(stdout(&output).contains("(no candidates)\n"));
+    assert!(stdout(&output).contains("1. iu  [2 keys]\n"));
+}
+
+#[test]
+fn query_explain_prints_breakdown_and_losers() {
+    let dir = tempfile::tempdir().unwrap();
+    let lx = sample_lm(dir.path());
+    let output = lingxi(&[
+        "query",
+        "woxian",
+        "--dict",
+        &lx,
+        "--explain",
+        "--limit",
+        "2",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = stdout(&output);
+    assert!(text.contains("1. 我线  [6 keys]\n"), "{text}");
+    assert!(text.contains("explain:\n"), "{text}");
+    assert!(text.contains("  我  [0..2]  unigram "), "{text}");
+    assert!(text.contains("  线  [2..6]  unigram "), "{text}");
+    assert!(text.contains("losers:\n"), "{text}");
+    assert!(text.contains("  我先  "), "{text}");
+}
+
+#[test]
+fn query_tune_changes_behaviour_and_rejects_bad_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let lx = sample_lm(dir.path());
+    // max_keys=2 让 xian 四键被丢弃：preedit 只剩 wo，证明 --tune 生效
+    let output = lingxi(&[
+        "query",
+        "woxian",
+        "--dict",
+        &lx,
+        "--tune",
+        "max_keys=2",
+        "--limit",
+        "1",
+    ]);
+    assert!(output.status.success());
+    assert!(
+        stdout(&output).starts_with("preedit: wo\n"),
+        "{}",
+        stdout(&output)
+    );
+    let bad = lingxi(&["query", "wo", "--dict", &lx, "--tune", "beam_width=0"]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("bad value"));
+    let unknown = lingxi(&["query", "wo", "--dict", &lx, "--tune", "nope=1"]);
+    assert!(!unknown.status.success());
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("valid names"));
+    let malformed = lingxi(&["query", "wo", "--dict", &lx, "--tune", "beam_width"]);
+    assert!(!malformed.status.success());
+    assert!(String::from_utf8_lossy(&malformed.stderr).contains("name=value"));
 }
 
 #[test]

@@ -1,20 +1,32 @@
-//! `lingxi query`：把按键逐个喂给引擎，打印最后一帧。
+//! `lingxi query`：把按键逐个喂给引擎，打印最后一帧；`--explain` 再打印分数拆解。
 use std::path::Path;
 
-use lingxi_engine::{Base, Engine, EngineConfig, Frame, InputScheme, KeyEvent};
+use lingxi_engine::{Base, Engine, EngineConfig, Explain, Frame, InputScheme, KeyEvent};
 
 use super::CommandResult;
+use crate::tune;
 
-pub fn run(keys: &str, dict: &Path, scheme: &str, limit: usize) -> CommandResult {
+pub fn run(
+    keys: &str,
+    dict: &Path,
+    scheme: &str,
+    limit: usize,
+    tunes: &[String],
+    explain: bool,
+) -> CommandResult {
     let scheme = InputScheme::by_name(scheme)
         .ok_or_else(|| format!("unknown scheme `{scheme}`; use quanpin or xiaohe"))?;
+    let config = tune::apply(EngineConfig::new(scheme), tunes)?;
     let base = Base::open(dict)?;
-    let mut engine = Engine::new(base, EngineConfig::new(scheme));
+    let mut engine = Engine::new(base, config);
     let mut frame = Frame::default();
     for &key in keys.as_bytes() {
         frame = engine.handle(KeyEvent::Char(key));
     }
     print!("{}", render(&engine, &frame, limit));
+    if explain {
+        print!("{}", render_explain(&engine.explain()));
+    }
     Ok(())
 }
 
@@ -34,6 +46,25 @@ pub fn render(engine: &Engine, frame: &Frame, limit: usize) -> String {
     }
     if frame.candidates.len() > limit || frame.has_more {
         out.push_str("...\n");
+    }
+    out
+}
+
+pub fn render_explain(explain: &Explain) -> String {
+    let mut out = String::from("explain:\n");
+    for arc in &explain.chosen {
+        out.push_str(&format!(
+            "  {}  [{}..{}]  unigram {:.2}  transition {:.2}  total {:.2}\n",
+            arc.text, arc.key_range.0, arc.key_range.1, arc.unigram, arc.transition, arc.total
+        ));
+    }
+    if explain.losers.is_empty() {
+        out.push_str("losers: (none)\n");
+    } else {
+        out.push_str("losers:\n");
+        for (text, score) in &explain.losers {
+            out.push_str(&format!("  {text}  {score:.2}\n"));
+        }
     }
     out
 }
@@ -67,6 +98,24 @@ mod tests {
         assert_eq!(
             render(&engine, &Frame::default(), 5),
             "preedit: \n(no candidates)\n"
+        );
+    }
+
+    #[test]
+    fn renders_explain_with_and_without_losers() {
+        let explain = Explain {
+            chosen: vec![lingxi_engine::ArcTrace {
+                text: "我".into(),
+                key_range: (0, 2),
+                unigram: -2.8,
+                transition: -1.0,
+                total: -1.0,
+            }],
+            losers: vec![],
+        };
+        assert_eq!(
+            render_explain(&explain),
+            "explain:\n  我  [0..2]  unigram -2.80  transition -1.00  total -1.00\nlosers: (none)\n"
         );
     }
 }

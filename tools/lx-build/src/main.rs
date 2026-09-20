@@ -6,6 +6,7 @@ mod commands;
 mod counts;
 mod error;
 mod infer;
+mod lm_build;
 mod reading;
 mod report;
 mod rime;

@@ -135,8 +135,6 @@ pub fn read_unigram(path: &Path) -> Result<HashMap<String, u64>> {
 }
 
 /// 流式读 bigram.tsv；文件可能上 GB，不整体读进内存。
-// pack 命令（任务 14）接入前只被本文件的测试调用。
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn for_each_bigram(
     path: &Path,
     mut f: impl FnMut(&str, &str, u32) -> Result<()>,

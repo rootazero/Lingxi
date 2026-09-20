@@ -43,7 +43,7 @@ impl EngineConfig {
     /// 计数项必须 ≥ 1（`max_word_syllables` 还 ≤ 8），分数项必须有限；名字未知报错并列出合法名。
     pub fn set(&mut self, name: &str, value: &str) -> Result<(), Error> {
         match name {
-            "max_keys" => self.max_keys = parse_count(name, value, usize::MAX)?,
+            "max_keys" => self.max_keys = parse_count(name, value, u16::MAX as usize)?,
             "max_candidates" => self.max_candidates = parse_count(name, value, usize::MAX)?,
             "max_paths_per_start" => {
                 self.max_paths_per_start = parse_count(name, value, usize::MAX)?;
@@ -123,9 +123,11 @@ mod tests {
         config.set("beam_width", "3").unwrap();
         config.set("backoff_penalty", "-2.5").unwrap();
         config.set("max_word_syllables", "4").unwrap();
+        config.set("max_keys", "65535").unwrap();
         assert_eq!(config.beam_width, 3);
         assert_eq!(config.backoff_penalty, -2.5);
         assert_eq!(config.max_word_syllables, 4);
+        assert_eq!(config.max_keys, 65535);
     }
 
     #[test]
@@ -149,6 +151,10 @@ mod tests {
         ));
         assert!(matches!(
             config.set("span_candidates", "x"),
+            Err(Error::BadTunable { .. })
+        ));
+        assert!(matches!(
+            config.set("max_keys", "70000"),
             Err(Error::BadTunable { .. })
         ));
         assert_eq!(config, EngineConfig::default());

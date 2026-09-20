@@ -111,6 +111,7 @@ impl Engine {
         };
         lm.successors(Some(word), limit)
             .into_iter()
+            .filter(|(word_id, _)| (*word_id as usize) < self.base.dict.len())
             .map(|(word_id, _)| Candidate {
                 text: TextRef::Static { word_id },
                 key_span: 0,

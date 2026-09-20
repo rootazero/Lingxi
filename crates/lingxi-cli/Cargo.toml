@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "灵犀核心引擎命令行：查询"
+description = "灵犀核心引擎命令行：查询与评测"
 
 [[bin]]
 name = "lingxi"

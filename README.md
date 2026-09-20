@@ -16,7 +16,7 @@ cargo run --release -p lingxi-cli -- eval --set assets/eval/hand-200.tsv --schem
 许可：MIT OR Apache-2.0。
 
 ## 组件
-- `crates/`：`lingxi-format`、`lingxi-pinyin`、`lingxi-dict`、`lingxi-lm`（只读语言模型）、`lingxi-engine`、`lingxi-cli`（`lingxi query`）
+- `crates/`：`lingxi-format`、`lingxi-pinyin`、`lingxi-dict`、`lingxi-lm`（只读语言模型）、`lingxi-engine`、`lingxi-cli`（`lingxi query` 与 `lingxi eval`）
 - `tools/lx-build`：数据生产命令行（导入、统计、打包 `.lx`）
 - `tools/corpus`：语料流水线（下载、繁转简切句、留出；Python + uv）
 

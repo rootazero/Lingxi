@@ -3,6 +3,7 @@
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 
+use clap::Args;
 use foldhash::HashMap;
 use rayon::prelude::*;
 
@@ -11,13 +12,21 @@ use crate::error::{Result, io_error};
 use crate::segment::Lexicon;
 use crate::vocab::read_vocab;
 
+#[derive(Args)]
 pub struct Options {
+    #[arg(long)]
     pub vocab: PathBuf,
+    #[arg(long = "corpus", required = true)]
     pub corpora: Vec<PathBuf>,
+    #[arg(long)]
     pub out: PathBuf,
+    #[arg(long, default_value_t = 2)]
     pub passes: usize,
+    #[arg(long, default_value_t = 1.0)]
     pub kappa: f32,
+    #[arg(long, default_value_t = 3)]
     pub min_bigram: u32,
+    #[arg(long, default_value_t = 200_000)]
     pub chunk_lines: usize,
 }
 

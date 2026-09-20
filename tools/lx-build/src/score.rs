@@ -43,7 +43,18 @@ pub fn score(
         input: vocab.len(),
         ..ScoreStats::default()
     };
-    let mean = vocab.iter().map(|e| f64::from(e.weight)).sum::<f64>() / vocab.len().max(1) as f64;
+    // 按 (text, syllables) 排序后求和：vocab 目前来自 `read_vocab` 的文件行序，已经确定，
+    // 但这里的写法跟 segment.rs 的同类改动保持一致——一旦上游改成从 foldhash::HashMap
+    // 构造 vocab，累加顺序也不会跟着变成随机的，保证 c_eff/build_id 的字节可复现性。
+    let mean = {
+        let mut weights: Vec<(&str, &[u16], f64)> = vocab
+            .iter()
+            .map(|e| (e.text.as_str(), e.syllables.as_slice(), f64::from(e.weight)))
+            .collect();
+        weights.sort_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(b.1)));
+        let sum: f64 = weights.iter().map(|(_, _, w)| w).sum();
+        sum / vocab.len().max(1) as f64
+    };
     let mut effective = Vec::with_capacity(vocab.len());
     for entry in vocab {
         let count = counts.get(&entry.text).copied().unwrap_or(0);

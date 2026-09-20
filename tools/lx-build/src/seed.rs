@@ -124,6 +124,16 @@ fn push_char(
 }
 
 fn push_phrases(entries: &mut Vec<VocabEntry>, path: &Path, stats: &mut SeedStats) -> Result<()> {
+    let grouped = collect_phrase_readings(path, stats)?;
+    emit_phrase_entries(entries, grouped, stats);
+    Ok(())
+}
+
+/// 读短语表文件，按短语分组去重后的读音列表；坏行、丢弃行都计入 `stats`。
+fn collect_phrase_readings(
+    path: &Path,
+    stats: &mut SeedStats,
+) -> Result<Vec<(String, Vec<Vec<u16>>)>> {
     let mut grouped: Vec<(String, Vec<Vec<u16>>)> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::default();
     let mut skipped = SkippedLines::new(path);
@@ -176,6 +186,15 @@ fn push_phrases(entries: &mut Vec<VocabEntry>, path: &Path, stats: &mut SeedStat
         }
     }
     skipped.finish();
+    Ok(grouped)
+}
+
+/// 每个短语的多个读音均分先验，写入 `entries`；统计短语数与读音数。
+fn emit_phrase_entries(
+    entries: &mut Vec<VocabEntry>,
+    grouped: Vec<(String, Vec<Vec<u16>>)>,
+    stats: &mut SeedStats,
+) {
     for (phrase, readings) in grouped {
         stats.phrases += 1;
         let share = 1.0 / readings.len() as f32;
@@ -190,7 +209,6 @@ fn push_phrases(entries: &mut Vec<VocabEntry>, path: &Path, stats: &mut SeedStat
             });
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]

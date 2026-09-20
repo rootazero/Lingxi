@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use clap::Args;
 use foldhash::HashMap;
 use lingxi_dict::Dictionary;
 use lingxi_format::{Container, Kind, META_TAG, Meta, Source, Writer};
@@ -17,22 +18,43 @@ use crate::report::{PackReport, render_notice, render_pack_report};
 use crate::score::{ScoreParams, ScoreStats, Scored, score};
 use crate::vocab::read_vocab;
 
+#[derive(Args)]
 pub struct Options {
+    #[arg(long)]
     pub vocab: PathBuf,
+    // `value_name` 保住 `--help` 里原来的 `<COUNTS>` 占位符——不加的话 clap 会从字段名
+    // `counts_dir` 派生出 `<COUNTS_DIR>`，跟改动前的 `--help` 输出不一致。
+    #[arg(long = "counts", value_name = "COUNTS")]
     pub counts_dir: PathBuf,
+    #[arg(long)]
     pub out: PathBuf,
+    #[arg(long)]
     pub name: String,
+    #[arg(long)]
     pub license: String,
+    #[arg(long, default_value = "")]
     pub attribution: String,
+    /// name=version=license，可重复
+    #[arg(long = "source")]
     pub sources: Vec<String>,
+    #[arg(long)]
     pub report: Option<PathBuf>,
+    #[arg(long)]
     pub notice: Option<PathBuf>,
+    /// 报告里打印这些词的后继
+    #[arg(long = "probe")]
     pub probes: Vec<String>,
+    #[arg(long, default_value_t = 0.8)]
     pub lambda: f32,
+    #[arg(long, default_value_t = 1.0)]
     pub kappa: f32,
+    #[arg(long, default_value_t = 3)]
     pub min_bigram: u32,
+    #[arg(long, default_value_t = 512)]
     pub max_successors: usize,
+    #[arg(long, default_value_t = 600_000)]
     pub max_entries: usize,
+    #[arg(long, default_value_t = 5)]
     pub ambiguous_min_count: u64,
 }
 
@@ -160,9 +182,12 @@ fn build_language_model(
     priors: &HashMap<(String, Vec<u16>), f32>,
     bigram_path: &Path,
 ) -> Result<(LmTables, LmStats)> {
+    // `filter_map` 会在某个 id 缺 logp 时悄悄跳过它，让后面所有 id 的下标错位一格；
+    // 收进 `Option<Vec<_>>` 能让这种情况在这里就报错，而不是在后面查表时读到错的词。
     let unigram_logp: Vec<f32> = (0..dict.len() as u32)
-        .filter_map(|id| dict.logp(id))
-        .collect();
+        .map(|id| dict.logp(id))
+        .collect::<Option<Vec<f32>>>()
+        .ok_or_else(|| Error::Invalid("dictionary slot without logp".to_string()))?;
     let slots = slot_map(dict, priors);
     build_lm(
         bigram_path,

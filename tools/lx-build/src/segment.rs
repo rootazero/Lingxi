@@ -59,7 +59,10 @@ impl Lexicon {
     /// 文本的概率 = 该文本所有读音权重之和（0 按 1）/ 全表权重之和。
     pub fn from_weights(vocab: &[VocabEntry]) -> Lexicon {
         let sums = weight_sums(vocab);
-        let total: f64 = sums.values().sum();
+        // foldhash 的迭代顺序每进程随机；按文本排序后再求和，保证同样的输入每次跑出
+        // 逐位相同的浮点结果（不排序时不同的加法顺序会在最后一位产生 ulp 误差），
+        // 因为这个 total 最终会影响 pack 的构建 id。
+        let total: f64 = sorted_sum(sums.iter().map(|(t, &s)| (t.as_str(), s)));
         Lexicon::new(
             sums.into_iter()
                 .map(|(text, sum)| (text, (sum / total).ln() as f32)),
@@ -79,7 +82,8 @@ impl Lexicon {
                 (text, count + pseudo)
             })
             .collect();
-        let total: f64 = effective.iter().map(|(_, c)| c).sum();
+        // 同上：排序后求和，避免 foldhash 的迭代顺序影响累加误差。
+        let total: f64 = sorted_sum(effective.iter().map(|(t, c)| (t.as_str(), *c)));
         Lexicon::new(
             effective
                 .into_iter()
@@ -91,8 +95,9 @@ impl Lexicon {
         self.words.get(text).map(|(id, _)| *id)
     }
 
-    // 只被本文件的测试调用，用来核对 from_weights/from_counts 算出的概率。
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// 仅供本文件的测试核对 from_weights/from_counts 算出的概率；生产代码不需要按文本查
+    /// logp（切词只用 `words` 内部索引）。
+    #[cfg(test)]
     pub fn logp(&self, text: &str) -> Option<f32> {
         self.words.get(text).map(|(_, logp)| *logp)
     }
@@ -101,17 +106,10 @@ impl Lexicon {
         self.texts.get(id as usize).map(|t| &**t)
     }
 
-    // keys 命令（任务 12）接入前只被本文件的测试调用。
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// 仅供本文件的测试核对词表大小；count/keys 命令不需要它。
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.texts.len()
-    }
-
-    // 目前没有调用点：测试里 `lex.segment("").is_empty()` 调的是 Vec::is_empty，
-    // 不是这个方法；keys 命令（任务 12）接入后才会真正用到。
-    #[allow(dead_code)]
-    pub fn is_empty(&self) -> bool {
-        self.texts.is_empty()
     }
 
     pub fn segment<'a>(&self, sentence: &'a str) -> Vec<Token<'a>> {
@@ -175,6 +173,14 @@ impl Lexicon {
         pieces.reverse();
         out.extend(pieces);
     }
+}
+
+/// 按文本排序后累加：foldhash 的迭代顺序每进程随机，排序去掉这个自由度，保证同样的输入
+/// 每次求和都逐位相同。
+fn sorted_sum<'a>(items: impl Iterator<Item = (&'a str, f64)>) -> f64 {
+    let mut pairs: Vec<(&str, f64)> = items.collect();
+    pairs.sort_by(|a, b| a.0.cmp(b.0));
+    pairs.iter().map(|(_, v)| v).sum()
 }
 
 /// 同文本各读音的权重之和（0 按 1）。

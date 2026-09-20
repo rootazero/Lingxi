@@ -142,7 +142,7 @@ impl CharTable {
         self.readings.len()
     }
 
-    /// clippy 的 `len_without_is_empty` 要求配对；本任务没有调用方。
+    /// clippy `len_without_is_empty` 的配对方法；没有调用方，只为满足该 lint 而留着。
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.readings.is_empty()
@@ -222,7 +222,7 @@ impl PhraseTable {
         self.map.len()
     }
 
-    /// clippy 的 `len_without_is_empty` 要求配对；本任务没有调用方。
+    /// clippy `len_without_is_empty` 的配对方法；没有调用方，只为满足该 lint 而留着。
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()

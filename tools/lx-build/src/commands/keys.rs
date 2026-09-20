@@ -1,6 +1,7 @@
 //! `keys`：留出集句子 → 全拼按键与小鹤按键。同一切词器、读音先验最高的读音。
 use std::path::PathBuf;
 
+use clap::Args;
 use foldhash::HashMap;
 use lingxi_pinyin::shuangpin::xiaohe::XIAOHE;
 use lingxi_pinyin::syllable;
@@ -10,11 +11,17 @@ use crate::error::{Result, read_to_string, write_bytes};
 use crate::segment::{Lexicon, Token};
 use crate::vocab::{VocabEntry, read_vocab};
 
+#[derive(Args)]
 pub struct Options {
+    #[arg(long)]
     pub vocab: PathBuf,
+    #[arg(long)]
     pub unigram: Option<PathBuf>,
+    #[arg(long, default_value_t = 1.0)]
     pub kappa: f32,
+    #[arg(long)]
     pub input: PathBuf,
+    #[arg(long)]
     pub out: PathBuf,
 }
 

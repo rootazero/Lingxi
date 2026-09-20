@@ -28,18 +28,6 @@ pub enum DropReason {
     TooLong,
 }
 
-/// 各导入器共用的丢弃计数。
-// Dropped/read_vocab are exercised by this task's tests but not yet called from
-// `main`'s import-tsv/import-rime paths; the count/pack commands added in later
-// tasks wire them up. `cfg(not(test))` keeps the non-test binary build quiet about
-// them without loosening dead-code checks for real production code.
-#[allow(dead_code)] // 构建 count/pack 等命令时才会构造
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Dropped {
-    pub unmappable: usize,
-    pub too_long: usize,
-}
-
 /// 词库能收的条目：文本非空且 ≤ 255 字节，音节 1..=8 个。
 pub fn check_entry(text: &str, syllables: &[u16]) -> Option<DropReason> {
     if text.is_empty() || syllables.is_empty() {
@@ -106,13 +94,52 @@ pub fn read_vocab(path: &Path) -> Result<Vec<VocabEntry>> {
         _ => return Err(parse_error(path, 1, format!("expected header `{HEADER}`"))),
     }
     let mut entries = Vec::new();
+    let mut entry_lines = Vec::new();
     for (index, line) in lines {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
         entries.push(parse_row(line).map_err(|msg| parse_error(path, index + 1, msg))?);
+        entry_lines.push(index + 1);
     }
+    check_priors(path, &entries, &entry_lines)?;
     Ok(entries)
+}
+
+/// 词库文件的不变量：每个文本的读音先验都落在 `[0, 1]`，且同一文本各读音的先验之和为
+/// 1（±1e-3，浮点累加误差的容差）。是导入器（`assign_priors`）写下的约定，不是运行时才
+/// 产生的条件，所以这里检查得越早越好——否则后面的分数/切词计算会悄悄拿着错的先验跑。
+fn check_priors(path: &Path, entries: &[VocabEntry], lines: &[usize]) -> Result<()> {
+    let mut order: Vec<&str> = Vec::new();
+    let mut sums: HashMap<&str, (f64, usize)> = HashMap::default();
+    for (entry, &line) in entries.iter().zip(lines) {
+        if !(0.0..=1.0).contains(&entry.prior) {
+            return Err(parse_error(
+                path,
+                line,
+                format!(
+                    "prior {} for `{}` is out of [0, 1]",
+                    entry.prior, entry.text
+                ),
+            ));
+        }
+        let slot = sums.entry(entry.text.as_str()).or_insert_with(|| {
+            order.push(entry.text.as_str());
+            (0.0, line)
+        });
+        slot.0 += f64::from(entry.prior);
+    }
+    for text in order {
+        let &(sum, line) = &sums[text];
+        if (sum - 1.0).abs() > 1e-3 {
+            return Err(parse_error(
+                path,
+                line,
+                format!("priors for `{text}` sum to {sum:.6}, expected 1"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn parse_row(line: &str) -> std::result::Result<VocabEntry, String> {
@@ -219,6 +246,31 @@ mod tests {
             read_vocab(&path),
             Err(Error::Parse { line: 1, .. })
         ));
+    }
+
+    #[test]
+    fn read_rejects_priors_that_dont_sum_to_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bad-priors.tsv");
+        // 「长」的两个读音先验 0.8 + 0.7 = 1.5，不满足 assign_priors 的不变量。
+        std::fs::write(
+            &path,
+            "# lx-build vocab v1\n长\tchang\t100\t0.800000\t0\n长\tzhang\t100\t0.700000\t0\n",
+        )
+        .unwrap();
+        let err = read_vocab(&path).unwrap_err();
+        // 报的是「长」第一次出现的行号（2），不是凑出超额和的那一行。
+        assert!(matches!(err, Error::Parse { line: 2, .. }), "{err}");
+        assert!(err.to_string().contains("sum to 1.5"), "{err}");
+    }
+
+    #[test]
+    fn read_rejects_prior_out_of_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bad-prior-range.tsv");
+        std::fs::write(&path, "# lx-build vocab v1\n好\thao\t100\t1.500000\t0\n").unwrap();
+        let err = read_vocab(&path).unwrap_err();
+        assert!(matches!(err, Error::Parse { line: 2, .. }), "{err}");
     }
 
     #[test]

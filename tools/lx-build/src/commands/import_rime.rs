@@ -1,8 +1,11 @@
 //! `import-rime`：若干 Rime 词典（含 import_tables）→ vocab.tsv。
 //! 同 (文本, 读音) 首次出现的权重生效；无注音的行按字表/短语表推音，都没有的丢弃计数。
 use std::collections::HashSet;
+use std::convert::Infallible;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
+use clap::Args;
 use lingxi_dict::FLAG_AMBIGUOUS;
 
 use crate::error::{Result, write_bytes};
@@ -40,12 +43,32 @@ impl DictSpec {
     }
 }
 
+/// `DictSpec::parse` 从不失败，所以 clap 用它做 `--dict` 的值解析时错误类型是 `Infallible`。
+impl FromStr for DictSpec {
+    type Err = Infallible;
+
+    fn from_str(arg: &str) -> std::result::Result<Self, Self::Err> {
+        Ok(DictSpec::parse(arg))
+    }
+}
+
+#[derive(Args)]
 pub struct Options {
+    /// `--dict 路径[:段名]` 可重复，先到先得
+    #[arg(long = "dict", required = true)]
     pub dicts: Vec<DictSpec>,
+    #[arg(long)]
     pub out: PathBuf,
+    #[arg(long)]
     pub report: Option<PathBuf>,
+    /// 建字表用的 Rime 字表（单字词条），给无注音词推音
+    #[arg(long)]
     pub char_table: Option<PathBuf>,
+    /// 补字表用的 pinyin-data 格式文件，只补字表里没有的字
+    #[arg(long)]
     pub char_fallback: Option<PathBuf>,
+    /// phrase-pinyin-data 格式的短语表，推音时优先于按字笛卡尔积
+    #[arg(long)]
     pub phrases: Option<PathBuf>,
 }
 

@@ -169,6 +169,7 @@ Lingxi/            私有仓库（本目录）：宪法、架构笔记、截图�
 | `Lingxi_Architecture_Notes.md` | 全项目架构笔记（商业、Swift 渲染与触控、C ABI、AI 编排与隐私、语音、UI 复刻） |
 | `docs/superpowers/specs/2026-09-23-lingxi-direction-revision-design.md` | 2026-09-23 方向修订（本文件当前版本的依据） |
 | `docs/decisions/2026-09-23-direction-revision.md` | 四项决定与理由（短版） |
+| `docs/decisions/2026-09-24-parked-for-later-specs.md` | 停放给后续 spec 的裁决项 P1–P3（iOS 动态热区与 Track A、公开术语表、Scheduler 时间来源；分期 4 落盘防抖的时间裁决是 P3 的先例） |
 | `docs/research/架构定位.md` | Rust / Swift 分工与 FFI 的外部分析 |
 | `docs/research/AI定位.md` | 三层三轨、Intent Bus、语音约束的外部分析 |
 | `lingxi-core/CLAUDE.md` | 引擎硬约束、架构概览、命令 |

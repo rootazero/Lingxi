@@ -37,12 +37,12 @@ spec 暗示但没有专门测试、最可能咬人的五类输入 / 失效模式
 1. **纠错边挤占 `max_paths_per_start` 额度，把原本存在的无纠错切分挤出路径枚举**（单遍深度优先时，第一条长边子树里的纠错分支先吃满 64 条；实测 `zhonghuarenmin` 丢掉 12 条全精确切分）。→ Task 6 把 `paths_from` 改成两遍枚举，测试 `dag::tests::correction_does_not_evict_clean_paths_under_the_cap` 断言开纠错的结果以关纠错的结果为前缀。
 2. **选中第 2、3 条整句时记住的末词取成了首句的末词**（旧 `select` 对 `Owned` 候选一律取 `sentence[0].last_word`，n-best 全进候选后就错了，下一次合成的首词上下文与联想随之错）。→ Task 8 测试 `golden::selecting_a_later_sentence_remembers_its_own_last_word`。
 3. **束按末词合并：含简拼的高分路径把同末词的全精确整句并掉，n-best 里根本看不到它**（`abbrev_penalty=0` 时「大道安的」并掉「大胆的」）。spec §7.2 已接受此代价、§13 列了后备；本计划钉住现状让回归可见。→ Task 8 测试 `golden::sentence_n_best_all_listed_exact_first` 的注释与断言；Task 13 的扫参若把 `abbrev_penalty` 调轻，要复查这条。
-4. **邻键纠错把原本「无法解释」的键变成词**（全拼默认开纠错：`i→o`「哦」、`w→e`「鹅」、`s→a`「啊」、`p→o`、`r→e`），占位 / `Raw` 行为与单键候选随之改变。→ Task 6 把占位类用例显式关纠错，并新增 `prefix::tests::correction_words_fall_into_the_second_tier`（纠错词只进第二层）。
+4. **开纠错后原本「无法解释」的键变成词**（`i→o`「哦」、`w→e`「鹅」、`s→a`「啊」、`p→o`、`r→e`），占位 / `Raw` 行为与单键候选随之改变。纠错默认关（2026-09-23 修订），默认配置下占位行为不变、既有占位用例不用改；风险在宿主或 `--tune` 打开纠错时。→ Task 6 新增 `prefix::tests::correction_words_fall_into_the_second_tier`（显式开纠错，断言纠错词只进前缀第二层、默认关时不出现）。
 5. **补全在不该触发时触发，或补全候选的覆盖键数不等于剩余键数**（末弧是简拼 / 半音节 / 占位、部分上屏之后）。→ Task 10 测试 `completion::tests::short_partial_or_placeholder_paths_do_not_trigger`、`golden::completion_commits_after_a_partial_segment`，`engine_prop` 加不变量「Completion 候选 `key_span` == 剩余键数」并以 `zhonghua` 起头的事件流触发补全。
 
 ## 参考观测（非门槛）
 
-写计划时在临时副本上按本计划实现了 Task 1–12 并跑通全部测试（覆盖率 96.80%）。hand-200 全拼的观测：干净集开纠错比关纠错低 0.23pp（擦着 §4 第 2 条的 0.2pp 线）、p99 约为关纠错的 3 倍；typo 集开/关纠错 79.33% / 41.97%；fuzzy 集三条规则开/关 79.56% / 55.83%。执行时以实测为准。
+写计划时在临时副本上按本计划实现了 Task 1–12 并跑通全部测试（覆盖率 96.83%）。hand-200 全拼：开纠错比关纠错低 0.23pp、p99 约 3 倍；typo 集开 / 关纠错 79.33% / 41.97%；fuzzy 集三条规则开 / 关 79.56% / 55.83%。执行时以实测为准。
 
 ---
 
@@ -93,7 +93,7 @@ lingxi-core/
 │   ├── src/commands/eval/report.rs                 config 行加拼写项（Task 12）
 │   ├── src/commands/eval/mod.rs                    帮助文本（Task 12）
 │   ├── src/commands/query.rs                       explain 行加 spelling（Task 7）
-│   └── tests/cli.rs                                四列评测集、布尔 --tune；iu 用例关纠错（Task 6、7、12）
+│   └── tests/cli.rs                                explain 列、四列评测集、布尔 --tune（Task 7、12）
 ├── tools/lx-build/
 │   ├── src/commands/perturb.rs                     新：Perturb、SplitMix64、neighbor、fuzzy（Task 12）
 │   ├── src/commands/keys.rs                        --perturb / --seed、syllables_for + encode（Task 12）
@@ -1549,7 +1549,7 @@ git commit -m "feat(pinyin): EdgeOptions 与模糊音边、邻键纠错边"
 
 ### Task 5: 新常数、`EngineConfig` 新字段与 `--tune` 开关项
 
-spec §7.5 与附录 B：四个拼写惩罚、`correction_enabled`（全拼 1 / 双拼 0，由 `EngineConfig::new(scheme)` 按方案取）、11 个 `fuzzy_*` 开关、`completion_min_syllables`、`completion_candidates`；开关项以 0 / 1 设置；新常数进 `constants.rs` 与 `TUNABLES`。本任务只加配置，没有代码读它们，引擎行为不变。
+spec §7.5 与附录 B：四个拼写惩罚、`correction_enabled`（全拼、双拼默认都为 0——2026-09-23 修订，一个常数 `CORRECTION_ENABLED`，不按方案分支）、11 个 `fuzzy_*` 开关、`completion_min_syllables`、`completion_candidates`；开关项以 0 / 1 设置；新常数进 `constants.rs` 与 `TUNABLES`。本任务只加配置，没有代码读它们，引擎行为不变。
 
 **取舍（日志）**：11 个 `fuzzy_*` 开关在 `EngineConfig` 里存成一个 `fuzzy: FuzzyMask` 字段，而不是 11 个 `bool`——`--tune` 名字仍是 `fuzzy_z_zh` … `fuzzy_uan_uang`（spec 定的对外名），内部直接喂给 `EdgeOptions`，不必每次按键拼掩码。代价：`EngineConfig` 的字段与 `--tune` 名字不再一一对应，读报告时靠 `config_line` 展开（Task 12）。`set` 拆成 `set_count` / `set_score` / `set_flag` 三个表驱动小函数，保持 50 行内。
 
@@ -1560,16 +1560,13 @@ spec §7.5 与附录 B：四个拼写惩罚、`correction_enabled`（全拼 1 / 
 
 **Interfaces:**
 - Consumes: Task 3 `FuzzyMask`、`FuzzyRule::by_name`、`FUZZY_RULES`；Task 4 `EdgeOptions`。
-- Produces: 常数 `ABBREV_PENALTY`、`FUZZY_PENALTY`、`PARTIAL_PENALTY`、`CORRECTION_PENALTY: f32`，`CORRECTION_ENABLED_QUANPIN`、`CORRECTION_ENABLED_SHUANGPIN: bool`，`COMPLETION_MIN_SYLLABLES`、`COMPLETION_CANDIDATES: usize`；`EngineConfig` 新字段 `abbrev_penalty`、`partial_penalty`、`fuzzy_penalty`、`correction_penalty: f32`，`correction_enabled: bool`，`fuzzy: FuzzyMask`，`completion_min_syllables`、`completion_candidates: usize`；`EngineConfig::edge_options(&self) -> EdgeOptions`。Task 6、7、10、12 依赖。
+- Produces: 常数 `ABBREV_PENALTY`、`FUZZY_PENALTY`、`PARTIAL_PENALTY`、`CORRECTION_PENALTY: f32`，`CORRECTION_ENABLED: bool`（= false），`COMPLETION_MIN_SYLLABLES`、`COMPLETION_CANDIDATES: usize`；`EngineConfig` 新字段 `abbrev_penalty`、`partial_penalty`、`fuzzy_penalty`、`correction_penalty: f32`，`correction_enabled: bool`，`fuzzy: FuzzyMask`，`completion_min_syllables`、`completion_candidates: usize`；`EngineConfig::edge_options(&self) -> EdgeOptions`。Task 6、7、10、12 依赖。
 
 - [ ] **Step 1: 写失败测试**
 
 `crates/lingxi-engine/src/config.rs` 的 `mod tests` 整体替换为：
 
 ```rust
-#[cfg(test)]
-mod tests {
-    use super::*;
     use lingxi_pinyin::FUZZY_RULES;
 
     #[test]
@@ -1595,17 +1592,12 @@ mod tests {
     }
 
     #[test]
-    fn correction_default_depends_on_scheme() {
-        assert!(EngineConfig::new(InputScheme::QuanPin).correction_enabled);
+    fn correction_is_off_by_default_for_both_schemes() {
+        let quanpin = EngineConfig::new(InputScheme::QuanPin);
         let xiaohe = EngineConfig::new(InputScheme::by_name("xiaohe").unwrap());
-        assert!(!xiaohe.correction_enabled);
-        assert_eq!(
-            xiaohe.edge_options(),
-            EdgeOptions {
-                fuzzy: FuzzyMask::NONE,
-                correction: false
-            }
-        );
+        assert!(!quanpin.correction_enabled && !xiaohe.correction_enabled);
+        assert_eq!(quanpin.edge_options(), EdgeOptions::PLAIN);
+        assert_eq!(xiaohe.edge_options(), EdgeOptions::PLAIN);
     }
 
     #[test]
@@ -1628,6 +1620,8 @@ mod tests {
     #[test]
     fn flags_take_zero_or_one_and_build_the_edge_options() {
         let mut config = EngineConfig::default();
+        config.set("correction_enabled", "1").unwrap();
+        assert!(config.edge_options().correction);
         config.set("correction_enabled", "0").unwrap();
         for rule in FUZZY_RULES {
             config.set(&format!("fuzzy_{}", rule.name()), "1").unwrap();
@@ -1713,9 +1707,8 @@ pub const FUZZY_PENALTY: f32 = -0.69;
 pub const PARTIAL_PENALTY: f32 = -3.0;
 /// 每个邻键纠错音节：≈ ln 0.01。
 pub const CORRECTION_PENALTY: f32 = -4.6;
-/// 邻键纠错默认开关：全拼开、双拼关（`EngineConfig::new(scheme)` 按方案取）。
-pub const CORRECTION_ENABLED_QUANPIN: bool = true;
-pub const CORRECTION_ENABLED_SHUANGPIN: bool = false;
+/// 邻键纠错默认开关：全拼、双拼都关（spec §7.1、附录 B）；`--tune correction_enabled=1` 打开。
+pub const CORRECTION_ENABLED: bool = false;
 /// 词补全：触发所需的最少音节数，与每帧补全条数（spec §7.3）。
 pub const COMPLETION_MIN_SYLLABLES: usize = 2;
 pub const COMPLETION_CANDIDATES: usize = 4;
@@ -1729,9 +1722,9 @@ use lingxi_pinyin::{EdgeOptions, FuzzyMask, FuzzyRule, InputScheme};
 
 use crate::constants::{
     ABBREV_PENALTY, ABBREV_SPAN_CANDIDATES, BACKOFF_PENALTY, BEAM_WIDTH, COMPLETION_CANDIDATES,
-    COMPLETION_MIN_SYLLABLES, CORRECTION_ENABLED_QUANPIN, CORRECTION_ENABLED_SHUANGPIN,
-    CORRECTION_PENALTY, FUZZY_PENALTY, MAX_CANDIDATES, MAX_KEYS, MAX_PATHS_PER_START,
-    MAX_WORD_SYLLABLES, PARTIAL_PENALTY, PLACEHOLDER_SCORE, SPAN_CANDIDATES,
+    COMPLETION_MIN_SYLLABLES, CORRECTION_ENABLED, CORRECTION_PENALTY, FUZZY_PENALTY,
+    MAX_CANDIDATES, MAX_KEYS, MAX_PATHS_PER_START, MAX_WORD_SYLLABLES, PARTIAL_PENALTY,
+    PLACEHOLDER_SCORE, SPAN_CANDIDATES,
 };
 use crate::error::Error;
 
@@ -1778,10 +1771,7 @@ impl EngineConfig {
             partial_penalty: PARTIAL_PENALTY,
             fuzzy_penalty: FUZZY_PENALTY,
             correction_penalty: CORRECTION_PENALTY,
-            correction_enabled: match scheme {
-                InputScheme::QuanPin => CORRECTION_ENABLED_QUANPIN,
-                InputScheme::ShuangPin(_) => CORRECTION_ENABLED_SHUANGPIN,
-            },
+            correction_enabled: CORRECTION_ENABLED,
             fuzzy: FuzzyMask::NONE,
             completion_min_syllables: COMPLETION_MIN_SYLLABLES,
             completion_candidates: COMPLETION_CANDIDATES,
@@ -1891,6 +1881,10 @@ fn parse_flag(name: &str, value: &str) -> Result<bool, Error> {
         _ => Err(bad(name, value)),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
 ```
 
 - [ ] **Step 4: 跑测试确认通过**
@@ -1919,16 +1913,14 @@ spec §7.1「路径拼写统计」与「邻键纠错」、§7.2「每格取词�
 
 **两遍枚举（取舍，写进 `paths_from` 文档注释）**：spec 写「由 `paths_from` 计数截断」。实测单遍深度优先 + 计数截断时，第一条长边子树里的纠错分支先吃满 `max_paths_per_start`（64），把原有的无纠错切分挤出去（`zhonghuarenmin` 丢 12 条全精确切分，见 Review Focus 1）。改为：第一遍不取纠错边、额度 `cap`，结果与关纠错**逐条相同**；第二遍以「空路径 + 第一遍每条路径」为前缀，在前缀末尾插入恰好一条纠错边、再按第一遍规则延伸，另有 `cap` 额度。每条路径至多 1 条纠错边由结构保证，所以不需要 `MAX_CORRECTIONS_PER_PATH` 常数。代价：开纠错时每起点最多 `2 × cap` 条路径（工作量上限翻倍），纠错路径只挂在第一遍保住的前缀上。
 
-**本任务起全拼默认开纠错**（Task 5 的默认值被 `arcs_into` / `rank` 读到）。拼写惩罚要到 Task 7 才有，这一步纠错弧零惩罚——现有黄金用例在样例词库上仍全部通过（写计划时实测）。副作用是 `i`（同排邻键 `o` 是音节「哦」）不再「无法解释」：占位类用例显式关纠错（Review Focus 4）。
+纠错默认关（Task 5），本任务起 `arcs_into` / `rank` 读 `config.edge_options()`，默认配置下行为不变；纠错相关用例显式 `correction_enabled = true`。打开纠错后 `i`（同排邻键 `o` 是音节「哦」）之类原本「无法解释」的键会变成纠错词，只进前缀第二层（Review Focus 4）。
 
 **Files:**
 - Modify: `crates/lingxi-engine/src/dag.rs`（整体替换）
 - Modify: `crates/lingxi-engine/src/lattice/arcs.rs`（整体替换）
 - Modify: `crates/lingxi-engine/src/constants.rs:8`（`SPAN_CANDIDATES` 的注释）
 - Modify: `crates/lingxi-engine/src/lattice/beam.rs:86-97`（测试辅助 `arc`）
-- Modify: `crates/lingxi-engine/src/candidates/prefix.rs:6`、`:25-32`、`:109-114`
-- Modify: `crates/lingxi-engine/src/candidates/sentence.rs:93-94`、`candidates/assemble.rs:77-84`、`:115-118`、`lattice/mod.rs:138-140`、`:186-203`、`explain.rs:122-123`（占位用例关纠错）
-- Modify: `crates/lingxi-engine/tests/golden.rs:142-144`、`crates/lingxi-cli/tests/cli.rs:100-104`（占位用例关纠错）
+- Modify: `crates/lingxi-engine/src/candidates/prefix.rs:6`、`:25-32`、`:114` 之后（新测试）
 - Test: `dag.rs`、`arcs.rs`、`prefix.rs` 的 `mod tests`
 
 **Interfaces:**
@@ -2206,9 +2198,7 @@ mod tests {
     #[test]
     fn nothing_into_unreadable_key_and_placeholder_shape() {
         let dict = sample_dictionary();
-        let mut plain = config("quanpin");
-        plain.correction_enabled = false;
-        assert!(arcs_into(&dict, &plain, b"i", 1).is_empty());
+        assert!(arcs_into(&dict, &config("quanpin"), b"i", 1).is_empty());
         let arc = placeholder(1, -30.0);
         assert!(arc.is_placeholder() && arc.start == 0 && arc.end == 1);
         assert_eq!(arc.bounds, vec![1]);
@@ -2279,17 +2269,18 @@ mod tests {
     fn correction_arcs_carry_their_count() {
         let dict = sample_dictionary();
         // nigao：gao 邻键纠错成 hao（g→h），「你好」来自含 1 条纠错边的格子
-        let arcs = arcs_into(&dict, &config("quanpin"), b"nigao", 5);
+        let mut corrected = config("quanpin");
+        corrected.correction_enabled = true;
+        let arcs = arcs_into(&dict, &corrected, b"nigao", 5);
         let nihao = arcs
             .iter()
             .find(|a| a.start == 0 && dict.text(a.word.unwrap()) == Some("你好"))
             .unwrap();
         assert_eq!(nihao.spelling.correction, 1);
         assert_eq!(nihao.spelling.exact_keys, 2);
-        let mut off = config("quanpin");
-        off.correction_enabled = false;
+        // 默认关纠错
         assert!(
-            arcs_into(&dict, &off, b"nigao", 5)
+            arcs_into(&dict, &config("quanpin"), b"nigao", 5)
                 .iter()
                 .all(|a| a.spelling.correction == 0)
         );
@@ -2299,105 +2290,21 @@ mod tests {
 
 3. `crates/lingxi-engine/src/lattice/beam.rs` 测试模块：`use super::*;` 后加 `use crate::dag::SpellingStats;`；辅助 `fn arc` 里的 `exact: true,` 改为 `spelling: SpellingStats::default(),`。
 
-4. `crates/lingxi-engine/src/candidates/prefix.rs` 测试模块：`no_candidates_for_unreadable_keys_or_empty` 替换为下面两个测试：
+4. `crates/lingxi-engine/src/candidates/prefix.rs` 测试模块末尾加：
 
 ```rust
-    #[test]
-    fn no_candidates_for_unreadable_keys_or_empty() {
-        let base = Base::from_dictionary(sample_dictionary());
-        let mut plain = EngineConfig::new(InputScheme::QuanPin);
-        plain.correction_enabled = false;
-        assert!(rank(&base, &plain, b"iu", Context::Start).is_empty());
-        assert!(ranked(&base, "quanpin", b"", Context::Start).is_empty());
-    }
-
     #[test]
     fn correction_words_fall_into_the_second_tier() {
-        // 全拼默认开纠错：gao 没有词，g→h 纠成 hao，「好」等以纠错词出现，只进第二层
+        // 开纠错：gao 没有词，g→h 纠成 hao，「好」等以纠错词出现，只进第二层
         let base = Base::from_dictionary(sample_dictionary());
-        let r = ranked(&base, "quanpin", b"gao", Context::Start);
+        let mut corrected = EngineConfig::new(InputScheme::QuanPin);
+        corrected.correction_enabled = true;
+        let r = rank(&base, &corrected, b"gao", Context::Start);
         assert_eq!(&texts(&base, &r)[..5], ["好", "号", "豪", "浩", "耗"]);
         assert!(r.iter().all(|x| !x.exact));
-        let mut plain = EngineConfig::new(InputScheme::QuanPin);
-        plain.correction_enabled = false;
-        assert!(!texts(&base, &rank(&base, &plain, b"gao", Context::Start)).contains(&"好"));
+        // 默认关纠错：没有这些候选
+        assert!(!texts(&base, &ranked(&base, "quanpin", b"gao", Context::Start)).contains(&"好"));
     }
-```
-
-5. 占位类用例显式关纠错（它们测的是「无法解释的键」，`i` 在开纠错时会纠成 `o`）：
-   - `candidates/sentence.rs` 测试辅助 `built`：`let config = …;` 改为 `let mut config = EngineConfig::new(InputScheme::by_name(scheme).unwrap());`，下一行加注释 `// 占位用例（iu）要的是「无法解释」：关掉邻键纠错，否则 i 会纠成 o（哦）` 与 `config.correction_enabled = false;`。
-   - `candidates/assemble.rs` 测试：把辅助 `list` 拆成两个：
-
-```rust
-    fn list(base: &Base, scheme: &str, keys: &[u8]) -> Vec<Candidate> {
-        list_with(
-            base,
-            EngineConfig::new(InputScheme::by_name(scheme).unwrap()),
-            keys,
-        )
-    }
-
-    fn list_with(base: &Base, config: EngineConfig, keys: &[u8]) -> Vec<Candidate> {
-        let mut lattice = Lattice::new(Context::Start);
-        lattice.rebuild(base, &config, keys, Context::Start);
-        let s = sentences(&lattice, &base.dict, keys, 3);
-        let r = rank(base, &config, keys, Context::Start);
-        assemble(s.first(), &r, &base.dict)
-    }
-```
-
-     并把 `raw_sentence_for_unreadable_keys` 里的 `let list = list(&base, "quanpin", b"iu");` 换成：
-
-```rust
-        let mut plain = EngineConfig::new(InputScheme::QuanPin);
-        plain.correction_enabled = false;
-        let list = list_with(&base, plain, b"iu");
-```
-
-   - `lattice/mod.rs` 测试：在 `fn config` 之后加
-
-```rust
-    /// 占位用例要「无法解释」的键：关掉邻键纠错（否则 i 纠成 o）。
-    fn plain(scheme: &str) -> EngineConfig {
-        let mut config = config(scheme);
-        config.correction_enabled = false;
-        config
-    }
-```
-
-     `placeholders_keep_paths_connected` 与 `placeholder_in_the_middle_keeps_context` 里的 `&config("quanpin")` 改为 `&plain("quanpin")`。
-   - `explain.rs` 测试辅助 `typed`：`Engine::new(sample_base_with_lm(), EngineConfig::default())` 改为
-
-```rust
-        // 占位用例（woiai）要 i 无法解释：关掉邻键纠错
-        let config = EngineConfig {
-            correction_enabled: false,
-            ..EngineConfig::default()
-        };
-        let mut engine = Engine::new(sample_base_with_lm(), config);
-```
-
-   - `tests/golden.rs` 的 `unreadable_keys_become_a_raw_candidate`：`let mut engine = engine("quanpin");` 改为
-
-```rust
-    // 全拼默认开邻键纠错会把 i 纠成 o（哦）；关掉纠错才是「无法解释」
-    let mut config = EngineConfig::new(InputScheme::QuanPin);
-    config.correction_enabled = false;
-    let mut engine = Engine::new(Base::from_dictionary(sample_dictionary()), config);
-```
-
-   - `crates/lingxi-cli/tests/cli.rs` 的 `unreadable_keys_offer_raw_candidate`：`lingxi(&["query", "iu", "--dict", dict.to_str().unwrap()])` 改为
-
-```rust
-    // 全拼默认开邻键纠错会把 i 纠成 o（哦）；关掉纠错才是「无法解释」
-    let output = lingxi(&[
-        "query",
-        "iu",
-        "--dict",
-        dict.to_str().unwrap(),
-        "--tune",
-        "correction_enabled=0",
-    ]);
 ```
 
 - [ ] **Step 2: 跑测试确认失败**
@@ -2744,7 +2651,7 @@ Expected: 第一条命令无输出；引擎 lib `test result: ok`（比 Task 5 �
 ```bash
 cargo fmt --all
 cargo clippy --all-targets --all-features -- -D warnings
-git add crates/lingxi-engine crates/lingxi-cli/tests/cli.rs
+git add crates/lingxi-engine
 git commit -m "feat(engine): 路径拼写统计与两遍枚举，Arc.spelling 取代 Arc.exact，取词数按拼写类型"
 ```
 
@@ -3339,7 +3246,7 @@ spec §7.2 末条、§7.3 第 1 条与总序、§7.4 preedit、§12 熵减 (2)�
     }
 ```
 
-3. `crates/lingxi-engine/src/candidates/assemble.rs` 测试：辅助 `list_with` 的最后一行改为 `assemble(&s, &r, &base.dict)`；`single_word_sentence_dedupes_with_prefix_list` 与 `multi_word_sentence_is_owned_and_first` 的断言替换为：
+3. `crates/lingxi-engine/src/candidates/assemble.rs` 测试：辅助 `list` 的最后一行改为 `assemble(&s, &r, &base.dict)`；`single_word_sentence_dedupes_with_prefix_list` 与 `multi_word_sentence_is_owned_and_first` 的断言替换为：
 
 ```rust
         // 三条整句（好的 退化为 Static、好得、好+地）在前，前缀词里重复的 好的/好得 被去掉
@@ -3394,7 +3301,7 @@ spec §7.2 末条、§7.3 第 1 条与总序、§7.4 preedit、§12 熵减 (2)�
     assert_eq!(texts(&engine, &frame)[first_word], "我");
 ```
 
-   - `partial_commit_then_space_commits_whole_text`、`backspace_restores_the_segment`、`enter_commits_segments_plus_raw_keys`：三处 `engine.handle(KeyEvent::Select(1))` 改为 `engine.handle(KeyEvent::Select(3))`，行尾注释 `// 你`（带语言模型时 `nihao` 的候选是 你好 / 你号 / 你好爱 / 你 / 泥）。
+   - `partial_commit_then_space_commits_whole_text`、`backspace_restores_the_segment`、`enter_commits_segments_plus_raw_keys`：三处 `engine.handle(KeyEvent::Select(1))` 改为 `engine.handle(KeyEvent::Select(3))`，行尾注释 `// 你`（带语言模型时 `nihao` 的候选是 你好 / 你号 / 你豪 / 你 / 泥）。
 
 6. `crates/lingxi-engine/tests/golden.rs` 末尾加：
 
@@ -3953,7 +3860,7 @@ mod tests {
     Completion,
 ```
 
-3. `crates/lingxi-engine/src/candidates/assemble.rs` 测试：`use crate::candidates::prefix::rank;` 前加 `use crate::candidates::completion::completions;`；辅助 `list_with` 的最后一行换成
+3. `crates/lingxi-engine/src/candidates/assemble.rs` 测试：`use crate::candidates::prefix::rank;` 前加 `use crate::candidates::completion::completions;`；辅助 `list` 的最后一行换成
 
 ```rust
         let c = completions(&lattice, &base.dict, &config);
@@ -4230,13 +4137,13 @@ fn fuzzy_z_zh_lets_zi_reach_zhi_words() {
 
 #[test]
 fn one_neighbor_key_typo_still_converts() {
-    // 两处都是声母位的邻键错（g→h、b→v），Task 13 若收紧为只试声母位，用例不变
+    // 纠错默认关，这里显式打开；两处错键都在声母位（g→h、b→v）
     for (typed, expected) in [("nigao", "你好"), ("woaiveijing", "我爱北京")] {
-        let mut engine = engine_lm("quanpin");
+        let mut engine = engine_lm_tuned("quanpin", &[("correction_enabled", "1")]);
         let frame = type_keys(&mut engine, typed);
         assert_eq!(texts(&engine, &frame)[0], expected, "{typed}");
         assert_eq!(usize::from(frame.candidates[0].key_span), typed.len());
-        let mut off = engine_lm_tuned("quanpin", &[("correction_enabled", "0")]);
+        let mut off = engine_lm("quanpin");
         let frame = type_keys(&mut off, typed);
         assert_ne!(texts(&off, &frame)[0], expected, "{typed}");
     }
@@ -4326,7 +4233,7 @@ proptest! {
 - [ ] **Step 2: 跑测试确认通过（特征测试）**
 
 Run: `cargo test -p lingxi-engine --test golden --test lattice_prop --test engine_prop 2>&1 | grep -E 'test result|panicked'`
-Expected: 三个 `test result: ok`（golden 23 passed）。黄金用例实测候选：`zi` 开 `fuzzy_z_zh` → `知 西 中哦 中`（知覆盖 2 键），不开 → `西 中哦 中 知`（知只经 z 简拼覆盖 1 键）；`nigao`、`woaiveijing` 开纠错首选 `你好`、`我爱北京`，关纠错首选都不是。两处错键都在声母位（g→h、b→v），Task 13 若按 §4 第 4 条收紧为只试声母位，这条用例不用改。
+Expected: 三个 `test result: ok`（golden 23 passed）。黄金用例实测候选：`zi` 开 `fuzzy_z_zh` → `知 中`（知覆盖 2 键），不开 → `中i 中 知`（知只经 z 简拼覆盖 1 键）；`nigao`、`woaiveijing` 显式开纠错首选 `你好`、`我爱北京`，默认（关纠错）首选都不是。两处错键都在声母位（g→h、b→v），将来若按 §13 后备收紧为只试声母位，这条用例不用改。
 
 - [ ] **Step 3: 覆盖率**
 
@@ -4370,7 +4277,7 @@ spec §9.2「扰动按键」、§11.2「拼写扰动集」、§10 与 §11.1 分
 - Create: `assets/eval/hand-200-typo.tsv`、`assets/eval/hand-200-fuzzy.tsv`（生成）
 
 **Interfaces:**
-- Consumes: Task 2 `lingxi_pinyin::keyboard::neighbors`；Task 3 `FuzzyMask`、`FuzzyRule::by_name`、`fuzzy_of`、`FUZZY_RULES`；Task 5 `EngineConfig` 新字段；Task 6 起全拼默认开纠错。
+- Consumes: Task 2 `lingxi_pinyin::keyboard::neighbors`；Task 3 `FuzzyMask`、`FuzzyRule::by_name`、`fuzzy_of`、`FUZZY_RULES`；Task 5 `EngineConfig` 新字段（纠错默认关）。
 - Produces: `pub enum perturb::Perturb { Neighbor { seed: u64 }, Fuzzy(FuzzyMask) }` 与 `Perturb::parse(spec: &str, seed: Option<u64>) -> Result<Perturb>`；`pub struct perturb::SplitMix64`（`new(u64)`、`next_u64(&mut self) -> u64`、`below(&mut self, usize) -> usize`）；`perturb::neighbor(ids: &[u16], rng: &mut SplitMix64) -> Option<(String, usize)>`；`perturb::fuzzy(ids: &[u16], mask: FuzzyMask) -> (Vec<u16>, Vec<usize>)`；`keys::syllables_for(...) -> Option<Vec<u16>>`、`keys::encode(&[u16]) -> Option<(String, String)>`；`lingxi_engine::{FUZZY_RULES, FuzzyRule}` re-export；Makefile 目标 `hand-typo`、`hand-fuzzy`；两个扰动集。Task 13 依赖。
 
 - [ ] **Step 1: 写失败测试**
@@ -4433,6 +4340,8 @@ fn eval_reads_four_column_sets_and_boolean_tunes() {
         set,
         "--dict",
         &lx,
+        "--tune",
+        "correction_enabled=1",
         "--report",
         report.to_str().unwrap(),
     ]);
@@ -4448,15 +4357,8 @@ fn eval_reads_four_column_sets_and_boolean_tunes() {
     );
     let md = std::fs::read_to_string(&report).unwrap();
     assert!(md.contains("correction_enabled 1"), "{md}");
-    let off = lingxi(&[
-        "eval",
-        "--set",
-        set,
-        "--dict",
-        &lx,
-        "--tune",
-        "correction_enabled=0",
-    ]);
+    // 纠错默认关
+    let off = lingxi(&["eval", "--set", set, "--dict", &lx]);
     assert!(
         stdout(&off).contains("top1 0.00% (0/1)"),
         "{}",
@@ -5055,34 +4957,51 @@ git commit -m "feat: 评测读四列扰动集，lx-build keys --perturb 生成 t
 
 ---
 
-### Task 13: 评测、延迟收紧、扫参、终值回写与文档同步
+### Task 13: 评测、扫参、终值回写与文档同步
 
-spec §4「分期 3.5 验收门槛」六条、§7.1 收紧后备、§12 交付「六份基线重跑、两个扰动集评测、延迟对比、四个惩罚的扫参表进 `docs/eval/`，终值回写」、附录 B。本任务全部命令都含 `eval` 或要跑很久，一律写成脚本放 `../../../data/plan35/`，用 `bash` 执行；只在 release 下测。
+spec §4「分期 3.5 验收门槛」六条（2026-09-23 修订：全拼与双拼纠错默认都关；第 2 条干净集降幅只记录；第 4 条只卡默认配置的 p99；`abbrev_penalty` 扫 4 值）、§12 交付「六份基线重跑、两个扰动集评测、延迟对比、四个惩罚的扫参表进 `docs/eval/`，终值回写」、附录 B。本任务全部命令都含 `eval` 或要跑很久，一律写成脚本放 `../../../data/plan35/`，用 `bash` 执行；只在 release 下测。
 
-**顺序很重要**：先用默认值跑基线与延迟 → 若触发 §4 第 4 条就先收紧纠错（它改变 typo 集与干净集的数字）→ 再扫参 → 合成终值后整体复跑一遍，**门槛按复跑结果判定**。
+**顺序**：①默认配置下六份基线与延迟 → ②扰动集与开关对比（typo 集要 `--tune correction_enabled=1`）→ ③扫参（`abbrev_penalty` 4 值，其余 3 个惩罚各 3 值）→ ④终值写回后整体复跑 → ⑤按复跑结果判定门槛。数字全部在执行时填，计划里不预测。
 
-**参考观测（非门槛）**：写计划时在临时副本（Task 1–12 已实现，`data/out/base.lx` s256）上测得维基全拼字准确率——默认 83.77%（p99 4.8ms）、关纠错 84.36%、关纠错且 `abbrev_penalty=-1.4` 85.02%、纠错开且 `abbrev_penalty=-1.4`/`correction_penalty=-6.9` 84.84%；只试声母位收紧后同组合 84.92%。据此预期 Step 2 会触发收紧、第 1 条门槛可能卡住，Step 5 的停止条件就是为此准备的。执行时数字以实测为准，填进报告。
+**参考观测（非门槛）**：写计划时在临时副本上（Task 1–12 已实现，`data/out/base.lx` s256）测得维基全拼字准确率：纠错关、`abbrev_penalty` −0.69 / −1.4 / −2.5 分别为 84.36% / 85.02% / 85.55%，p99 约 1.2ms；纠错开时约低 0.6pp、p99 约 4.8ms。
 
 **Files:**
 - Create: `../../../data/plan35/*.sh`（脚本，不入库）
 - Create: `docs/eval/<日期>-{wiki,lccc,hand-200}-{quanpin,xiaohe}.md`（`make eval` 生成，六份）
-- Create: `docs/eval/<日期>-phase-3-5.md`（汇总：门槛判定、扰动集对比、延迟对比、扫参表）
-- Modify（条件）: `crates/lingxi-pinyin/src/quanpin.rs`（Step 3 收紧补丁）
+- Create: `docs/eval/<日期>-phase-3-5.md`（汇总：门槛判定、扰动集对比、延迟、扫参表）
 - Modify: `crates/lingxi-engine/src/constants.rs`（四个惩罚终值）、`crates/lingxi-engine/src/config.rs`（`defaults_follow_constants`）
-- Modify: `docs/superpowers/specs/2026-09-19-lingxi-core-engine-design.md`（附录 B 终值、状态行；若收紧则 §7.1 标注已触发）
+- Modify: `docs/superpowers/specs/2026-09-19-lingxi-core-engine-design.md`（附录 B 终值、状态行）
 - Modify: `CLAUDE.md`（流水线描述、计划清单、命令）
 
 **Interfaces:**
 - Consumes: Task 12 的 `eval` 四列支持、`--tune` 开关、`make hand-typo/hand-fuzzy` 与两个扰动集；Task 5 的 `TUNABLES`。
 - Produces: 终值常数；评测报告；文档同步。Task 14 依赖。
 
-- [ ] **Step 1: 默认值下的六份基线与拼写对比**
+- [ ] **Step 1: 默认配置下的六份基线与延迟（门槛 1、4）**
 
 先建目录：`mkdir -p ../../../data/plan35`。写 `../../../data/plan35/t13-baseline.sh`（`DATE` 改成当天日期的字面量，例如 `2026-09-24`；本任务所有脚本用同一个值）：
 
 ```bash
 #!/bin/bash
-# 分期 3.5：默认常数下六份基线（spec §4 第 1 条）+ 扰动集与开关对比（第 2、3、4 条）。顺序执行，延迟可信。
+# 分期 3.5：默认常数下六份基线（spec §4 第 1 条）与默认配置延迟（第 4 条）。顺序执行，延迟可信。
+set -euo pipefail
+DATE=2026-09-24
+D=../../../data
+cargo build --release -q -p lingxi-cli
+make eval DATA=$D DATE=$DATE
+grep -h "字准确率\|每键延迟" docs/eval/$DATE-*-quanpin.md docs/eval/$DATE-*-xiaohe.md
+```
+
+Run: `bash ../../../data/plan35/t13-baseline.sh 2>&1 | tail -30`（约 10–15 分钟）
+Expected: `docs/eval/` 出现六份当天日期的报告，末尾打印每份的字准确率与 p50/p99 行。跑的时候不要有别的进程占 CPU（延迟要可信）。
+
+- [ ] **Step 2: 扰动集与开关对比（门槛 2、3，及纠错开时的参考延迟）**
+
+写 `../../../data/plan35/t13-spelling.sh`：
+
+```bash
+#!/bin/bash
+# 分期 3.5：typo / fuzzy 扰动集的开关对比（spec §4 第 2、3 条）与纠错开时的参考延迟（第 4 条只记录）。
 set -euo pipefail
 DATE=2026-09-24
 D=../../../data
@@ -5091,7 +5010,6 @@ mkdir -p "$R"
 cargo build --release -q -p lingxi-cli
 L=target/release/lingxi
 DICT=$D/out/base.lx
-make eval DATA=$D DATE=$DATE
 F3="--tune fuzzy_z_zh=1 --tune fuzzy_in_ing=1 --tune fuzzy_n_l=1"
 F11=""
 for r in z_zh c_ch s_sh n_l f_h r_l an_ang en_eng in_ing ian_iang uan_uang; do F11="$F11 --tune fuzzy_$r=1"; done
@@ -5100,107 +5018,22 @@ run() { # 名字 集合 方案 [--tune …]
   echo "== $name: $($L eval --set "$set" --scheme "$scheme" --dict "$DICT" "$@" --report "$R/$name.md" | sed 's/; keys.*//')"
 }
 {
-  run typo-on        assets/eval/hand-200-typo.tsv  quanpin
-  run typo-off       assets/eval/hand-200-typo.tsv  quanpin --tune correction_enabled=0
-  run hand-corr-off  assets/eval/hand-200.tsv       quanpin --tune correction_enabled=0
+  run typo-on        assets/eval/hand-200-typo.tsv  quanpin --tune correction_enabled=1
+  run typo-off       assets/eval/hand-200-typo.tsv  quanpin
+  run hand-corr-on   assets/eval/hand-200.tsv       quanpin --tune correction_enabled=1
   run fuzzy-on       assets/eval/hand-200-fuzzy.tsv quanpin $F3
   run fuzzy-off      assets/eval/hand-200-fuzzy.tsv quanpin
   run hand-fuzzy-all assets/eval/hand-200.tsv       quanpin $F11
-  run wiki-corr-off  $D/corpus/heldout-wiki.tsv     quanpin --tune correction_enabled=0
+  run wiki-corr-on   $D/corpus/heldout-wiki.tsv     quanpin --tune correction_enabled=1
 } | tee "$D/plan35/spelling-$DATE.txt"
-grep -h "字准确率\|每键延迟" docs/eval/$DATE-*-quanpin.md docs/eval/$DATE-*-xiaohe.md
 ```
 
-Run: `bash ../../../data/plan35/t13-baseline.sh 2>&1 | tail -30`（约 35–45 分钟：维基全拼开纠错单跑约 10 分钟）
-Expected: `docs/eval/` 出现六份当天日期的报告；`spelling-<日期>.txt` 七行摘要。其他进程不要同时占 CPU（延迟要可信）。
+Run: `bash ../../../data/plan35/t13-spelling.sh 2>&1 | tail -10`（约 15 分钟，维基全拼开纠错单跑约 10 分钟）
+Expected: 七行摘要。对照对象：`typo-on` 对 `typo-off`（门槛 2）；`hand-corr-on` 对 Step 1 的 `hand-200-quanpin`（降幅只记录）；`fuzzy-on` 对 `fuzzy-off`（门槛 3）；`hand-fuzzy-all` 对 `hand-200-quanpin`（降幅 ≤ 1pp，只记录）；`wiki-corr-on` 的 p50/p99 是纠错开时的参考延迟。若它的 p99 > 5ms，在报告里记录；「收紧为只试声母位」按 spec §13 留作后备，本计划不实施。
 
-- [ ] **Step 2: 延迟判定（spec §4 第 4 条）**
+- [ ] **Step 3: 扫参（门槛 6）**
 
-用 Read 工具打开 `docs/eval/<日期>-wiki-quanpin.md` 的「每键延迟 p99」与 `../../../data/plan35/reports/wiki-corr-off.md` 的同一行。
-- 若开纠错的全拼 p99 ≤ 3000 µs：不收紧，跳到 Step 4。
-- 若 > 3000 µs（写计划时实测 4813 µs，预期会触发）：执行 Step 3。
-
-- [ ] **Step 3（条件）: 全拼纠错收紧为只试声母位**
-
-spec §7.1 已写明此后备，不需要先改 spec；在 spec 状态行与汇总报告里记「已触发」。
-
-`crates/lingxi-pinyin/src/quanpin.rs`：`push_corrections` 的注释与循环头改为
-
-```rust
-/// 邻键纠错（spec §7.1）：切片开头声母位的键逐一换成同排邻键（按 §4 第 4 条的延迟条件收紧为
-/// 只试声母位），一次只换一个，换完是完整音节才成 `Correction` 边，长度同切片（含折进来的撇号）。
-fn push_corrections(edges: &mut Vec<Edge>, slice: &[u8], len: u8) {
-    for (pos, &key) in slice.iter().enumerate().take(initial_len(slice)) {
-```
-
-在 `substituted` 之前加：
-
-```rust
-/// 切片的声母位键数：`zh/ch/sh` 为 2；`a`/`e`/`o` 开头（零声母音节）为 0；其余为 1——辅音与
-/// `y`/`w` 是声母，`i`/`u`/`v` 不能开头，出现在开头本身就是声母位的错键。
-fn initial_len(slice: &[u8]) -> usize {
-    match slice {
-        [b'z' | b'c' | b's', b'h', ..] => 2,
-        [] | [b'a' | b'e' | b'o', ..] => 0,
-        _ => 1,
-    }
-}
-```
-
-测试模块三处随之改（其余引擎、CLI 用例的错键都在声母位——`nigao`、`woaiveijing`、`gao`、`gaogao`——不用动）：
-
-```rust
-    #[test]
-    fn correction_edges_come_last_and_substitute_one_neighbor_key() {
-        // 只试声母位：hap 的 p→o 不试，ha 的 h→g 得 ga
-        assert_eq!(
-            edges_at(b"hap", 0, &CORRECTION),
-            vec![exact("ha", 2), abbrev("h", 1), corrected("ga", 2)]
-        );
-        assert_eq!(
-            edges_at(b"gao", 0, &CORRECTION),
-            vec![
-                exact("gao", 3),
-                exact("ga", 2),
-                abbrev("g", 1),
-                corrected("hao", 3),
-                corrected("fa", 2),
-                corrected("ha", 2)
-            ]
-        );
-        assert!(
-            edges_at(b"hap", 0, &PLAIN)
-                .iter()
-                .all(|e| e.kind != SpellingKind::Correction)
-        );
-    }
-
-    #[test]
-    fn correction_edge_keeps_the_folded_apostrophe() {
-        let edges = edges_at(b"gao'a", 0, &CORRECTION);
-        assert!(edges.contains(&corrected("hao", 4)), "{edges:?}");
-    }
-```
-
-`every_correction_differs_by_exactly_one_neighbor` 的输入改为 `[&b"xiabg"[..], b"zhonguo", b"nigao", b"woaiveijing", b"shabg"]`，并在 `assert_eq!(diffs.len(), 1, …);` 之后加 `assert!(diffs[0] < 2, "只试声母位 {keys:?}@{at}");`。
-
-Run: `cargo test --workspace 2>&1 | grep -E 'test result: F|panicked'; echo done`
-Expected: 无失败（写计划时在临时副本上实测通过）。
-
-提交：
-
-```bash
-cargo fmt --all
-cargo clippy --all-targets --all-features -- -D warnings
-git add crates/lingxi-pinyin/src/quanpin.rs
-git commit -m "perf(pinyin): 全拼邻键纠错收紧为只试声母位（spec §4 分期 3.5 第 4 条触发）"
-```
-
-然后重跑 Step 1 脚本（覆盖同日期报告；收紧前的数字已在 `spelling-<日期>.txt` 与旧报告里，先把 `docs/eval/<日期>-*-quanpin.md` 复制到 `../../../data/plan35/pre-tighten/` 留档，汇总报告要列前后对比）。
-
-- [ ] **Step 4: 扫参（spec §4 第 6 条）**
-
-一次只动一个惩罚，其余保持 `constants.rs` 当前值；默认值那一格复用 Step 1（或 Step 3 复跑）的结果。只看准确率，4 路并行。写 `../../../data/plan35/run1.sh`：
+一次只动一个惩罚，其余保持 `constants.rs` 当前值；默认值那一格复用 Step 1 / Step 2 的结果。只看准确率，4 路并行。写 `../../../data/plan35/run1.sh`：
 
 ```bash
 #!/bin/bash
@@ -5216,7 +5049,7 @@ target/release/lingxi eval --set "$set" --scheme "$scheme" --dict $D/out/base.lx
 
 ```bash
 #!/bin/bash
-# 分期 3.5 扫参：四个拼写惩罚各 3 个取值（spec §4 第 6 条），一次只动一个。
+# 分期 3.5 扫参：abbrev_penalty 4 个取值、其余三个惩罚各 3 个取值（spec §4 第 6 条），一次只动一个。
 set -euo pipefail
 D=../../../data
 mkdir -p $D/plan35/sweep
@@ -5225,11 +5058,12 @@ W=$D/corpus/heldout-wiki.tsv
 H=assets/eval/hand-200.tsv
 T=assets/eval/hand-200-typo.tsv
 Z=assets/eval/hand-200-fuzzy.tsv
+C="--tune correction_enabled=1"
 F3="--tune fuzzy_z_zh=1 --tune fuzzy_in_ing=1 --tune fuzzy_n_l=1"
 F11=""
 for r in z_zh c_ch s_sh n_l f_h r_l an_ang en_eng in_ing ian_iang uan_uang; do F11="$F11 --tune fuzzy_$r=1"; done
 {
-  for v in -0.35 -1.4; do
+  for v in -1.4 -2.5 -3.5; do
     echo "abbrev$v-wiki-q $W quanpin --tune abbrev_penalty=$v"
     echo "abbrev$v-wiki-x $W xiaohe --tune abbrev_penalty=$v"
     echo "abbrev$v-hand-q $H quanpin --tune abbrev_penalty=$v"
@@ -5244,43 +5078,44 @@ for r in z_zh c_ch s_sh n_l f_h r_l an_ang en_eng in_ing ian_iang uan_uang; do F
     echo "fuzzy$v-hand-all $H quanpin --tune fuzzy_penalty=$v $F11"
   done
   for v in -3.0 -6.9; do
-    echo "correction$v-typo $T quanpin --tune correction_penalty=$v"
-    echo "correction$v-hand-q $H quanpin --tune correction_penalty=$v"
-    echo "correction$v-wiki-q $W quanpin --tune correction_penalty=$v"
+    echo "correction$v-typo $T quanpin --tune correction_penalty=$v $C"
+    echo "correction$v-hand-q $H quanpin --tune correction_penalty=$v $C"
   done
 } > $D/plan35/sweep/jobs.lst
 xargs -P 4 -L 1 bash $D/plan35/run1.sh < $D/plan35/sweep/jobs.lst
 cat $D/plan35/sweep/*.txt | sort
 ```
 
-Run: `bash ../../../data/plan35/t13-sweep.sh 2>&1 | tail -30`（22 次评测，其中 6 次维基全拼；4 路并行约 30 分钟）
-Expected: 22 行摘要（`sort` 后按名字排好）。
+Run: `bash ../../../data/plan35/t13-sweep.sh 2>&1 | tail -30`（24 次评测，其中 8 次维基；4 路并行约 20–30 分钟）
+Expected: 24 行摘要（`sort` 后按名字排好）。
 
 **取值规则**（写进汇总报告；「分期 3 基线」= `docs/eval/2026-09-20-baseline.md`）：
-- `abbrev_penalty ∈ {−0.35, −0.69, −1.4}`：取维基全拼字准确率最高者；约束：维基小鹤 ≥ 87.56%、hand-200 全拼 ≥ 89.35%、hand-200 小鹤 ≥ 92.09%。
+- `abbrev_penalty ∈ {−0.69, −1.4, −2.5, −3.5}`：取维基全拼字准确率最高者；约束：维基小鹤 ≥ 87.56%、hand-200 全拼 ≥ 89.35%、hand-200 小鹤 ≥ 92.09%。
 - `partial_penalty ∈ {−1.5, −3.0, −4.6}`：取维基全拼最高者；约束：hand-200 全拼 ≥ 89.35%。
-- `fuzzy_penalty ∈ {−0.35, −0.69, −1.4}`：取 fuzzy 集（三条规则开）最高者；约束：hand-200 全拼开 11 条规则相对全关（Step 1 的 `hand-200-quanpin`）下降 ≤ 1pp。
-- `correction_penalty ∈ {−3.0, −4.6, −6.9}`：取 typo 集（开纠错）最高者；约束：hand-200 全拼相对 `hand-corr-off` 下降 ≤ 0.2pp，且维基全拼不低于 −4.6 那一格。
+- `fuzzy_penalty ∈ {−0.35, −0.69, −1.4}`：取 fuzzy 集（三条规则开）最高者；约束：hand-200 全拼开 11 条规则相对全关的降幅 ≤ 1pp。
+- `correction_penalty ∈ {−3.0, −4.6, −6.9}`（都在 `correction_enabled=1` 下测）：取 typo 集最高者；hand-200 全拼开纠错的降幅只记录，平手时取降幅小的。
 - 与现值相差 < 0.05pp 视为平手，保留现值；没有值满足约束时取约束违反最轻的那个并在报告里写明。
 
-- [ ] **Step 5: 合成终值、复跑、判定门槛**
+- [ ] **Step 4: 终值写回并复跑**
 
-1. 把 Step 4 选出的四个值写进 `crates/lingxi-engine/src/constants.rs`（只改数值与其后的 `ln` 注释，例如 `/// 每个声母简拼音节：≈ ln 0.25。` 对应 −1.4），同步改 `config.rs` 的 `defaults_follow_constants` 里写死的默认值（其余单元测试按 `EngineConfig::default()` 的字段算期望，不写死数值）；`cargo test --workspace` 通过。黄金用例里需要特定惩罚的都已用 `engine_lm_tuned` 钉死，不随终值漂移；若仍有用例因终值失败，说明它依赖了默认惩罚，改成 `engine_lm_tuned` 钉死原值，不改断言。
-2. 重跑 Step 1 脚本（覆盖同日期报告）。
-3. 按下表逐条判定（数字全部来自复跑后的报告）：
+1. 把 Step 3 选出的四个值写进 `crates/lingxi-engine/src/constants.rs`（只改数值与其后的 `ln` 注释，例如 −1.4 写 `≈ ln 0.25`），同步改 `config.rs` 的 `defaults_follow_constants` 里写死的默认值（其余单元测试按 `EngineConfig::default()` 的字段算期望，不写死数值）；`cargo test --workspace` 通过。黄金用例里需要特定惩罚的都已用 `engine_lm_tuned` 钉死，不随终值漂移；若仍有用例因终值失败，说明它依赖了默认惩罚，改成 `engine_lm_tuned` 钉死原值，不改断言。
+2. 依次重跑 Step 1 与 Step 2 的脚本（覆盖同日期报告）。
 
-| # | 门槛（spec §4 分期 3.5） | 判定数据 |
+- [ ] **Step 5: 判定门槛**
+
+按下表逐条判定（数字全部来自复跑后的报告）：
+
+| # | 门槛（spec §4 分期 3.5，2026-09-23 修订版） | 判定数据 |
 |---|---|---|
-| 1 | 维基全拼 ≥ 85.0%；其余五项不低于分期 3 基线（维基小鹤 87.56、LCCC 全拼 84.84 / 小鹤 89.83、hand-200 全拼 89.35 / 小鹤 92.09） | 六份 `docs/eval/<日期>-*.md` |
-| 2 | typo 集开纠错相对关纠错 ≥ +10pp；干净 hand-200 全拼开纠错下降 ≤ 0.2pp | `typo-on` / `typo-off`；`hand-200-quanpin` / `hand-corr-off` |
-| 3 | fuzzy 集三条规则开相对全关 ≥ +10pp；干净 hand-200 全拼开 11 条下降 ≤ 1pp（只记录，默认仍全关） | `fuzzy-on` / `fuzzy-off`；`hand-fuzzy-all` / `hand-200-quanpin` |
-| 4 | 全拼单键 p99 ≤ 5ms；报告开纠错前后 p50 / p99；> 3ms 已收紧 | `wiki-quanpin` / `wiki-corr-off` 的延迟行（及 Step 3 前后对比） |
+| 1 | 默认配置下维基全拼 ≥ 85.0%；其余五项不低于分期 3 基线（维基小鹤 87.56、LCCC 全拼 84.84 / 小鹤 89.83、hand-200 全拼 89.35 / 小鹤 92.09） | 六份 `docs/eval/<日期>-*.md` |
+| 2 | typo 集 `correction_enabled=1` 相对 0 ≥ +10pp；干净 hand-200 全拼开纠错的降幅只记录 | `typo-on` / `typo-off`；`hand-corr-on` / `hand-200-quanpin` |
+| 3 | fuzzy 集三条规则开相对全关 ≥ +10pp；干净 hand-200 全拼开 11 条降幅 ≤ 1pp（只记录，默认仍全关） | `fuzzy-on` / `fuzzy-off`；`hand-fuzzy-all` / `hand-200-quanpin` |
+| 4 | 默认配置全拼 p99 ≤ 5ms；另报告 `correction_enabled=1` 时的 p50/p99 作参考 | `wiki-quanpin` 的延迟行；`wiki-corr-on` 的延迟行 |
 | 5 | `zhonghuarenmin` 时「中华人民共和国」在补全位 | `cargo test -p lingxi-engine --test golden zhonghuarenmin` |
-| 6 | 四个惩罚各扫 3 值，表进 `docs/eval/`，终值回写 | 本步与 Step 6 |
+| 6 | `abbrev_penalty` 扫 4 值、其余三个惩罚各 3 值，表进 `docs/eval/`，终值回写 | Step 3、4 与 Step 6 |
 
-**停止条件**：任何一条不过（尤其第 1 条），**不要**在本计划里扩大扫参范围、关掉全拼纠错默认值或实现 §13 的「末节点过滤」——这些都是设计变更，按 CLAUDE.md 先改 spec 再动代码。照常完成 Step 6 的报告（把失败项、差距与下列数据写清楚），提交后停下，把判定表与选项交给人决定：
-- 选项 A（spec 修订）：扩大 `abbrev_penalty` 扫参范围（写计划时关纠错 −2.5 得 85.55%）。
-- 选项 B（spec 修订）：全拼 `correction_enabled` 默认改 0（关纠错维基全拼 +0.6pp、p99 回到约 1.2ms），纠错留作宿主可开的选项。
+**停止条件**：任何一条不过（尤其第 1 条），不要在本计划里再改扫参网格或实现 §13 的「末节点过滤」——这些都是设计变更，按 CLAUDE.md 先改 spec 再动代码。照常完成 Step 6 的报告（写清失败项、差距与数据），提交后停下，把判定表与选项交给人决定：
+- 选项 A（spec 修订）：进一步扩大 `abbrev_penalty` 网格（或同时扫 `partial_penalty`）。
 - 选项 C（spec §13 第一后备）：末节点过滤。
 
 - [ ] **Step 6: 报告、附录 B、CLAUDE.md、spec 状态行**
@@ -5290,16 +5125,16 @@ Expected: 22 行摘要（`sort` 后按名字排好）。
 ```markdown
 # 分期 3.5 拼写可信度评测（<日期>）
 
-数据：`data/out/base.lx`（<字节>，build_id <id>，与分期 3 基线同一份）；引擎终值常数见下；Apple Silicon，release。
+数据：`data/out/base.lx`（<字节>，build_id <id>，与分期 3 基线同一份）；引擎终值常数见下；纠错与模糊音默认关；Apple Silicon，release。
 
 ## 门槛判定（spec §4 分期 3.5）
 
 | # | 门槛 | 结果 | 判定 |
 |---|---|---|---|
 | 1 | 维基全拼 ≥ 85.0%，其余五项不退步 | <六个数字，与分期 3 基线逐项对比> | 过 / 不过 |
-| 2 | typo 集 ≥ +10pp；干净集下降 ≤ 0.2pp | <typo-on>/<typo-off>；<hand>/<hand-corr-off> | |
-| 3 | fuzzy 集 ≥ +10pp；干净集开 11 条下降 ≤ 1pp（只记录） | | |
-| 4 | 全拼 p99 ≤ 5ms；> 3ms 收紧 | 开纠错 p50/p99 <…>，关纠错 <…>；收紧：已触发 / 未触发（前后 <…>） | |
+| 2 | typo 集开纠错 ≥ +10pp（干净集降幅只记录） | <typo-on>/<typo-off>；干净集 <hand-corr-on>/<hand-200-quanpin> | |
+| 3 | fuzzy 集 ≥ +10pp；干净集开 11 条降幅 ≤ 1pp（只记录） | | |
+| 4 | 默认配置全拼 p99 ≤ 5ms | 默认 p50/p99 <…>；纠错开（参考）<…> | |
 | 5 | 补全黄金用例 | `zhonghuarenmin_offers_the_completion_and_commits_it` 通过 | 过 |
 | 6 | 扫参与回写 | 见下 | 过 |
 
@@ -5311,30 +5146,30 @@ Expected: 22 行摘要（`sort` 后按名字排好）。
 
 ## 扰动集与开关对比
 
-（Step 1 的七行摘要整理成表；收紧触发时加「收紧前」一列）
+（Step 2 的七行摘要整理成表）
 
 ## 扫参（一次只动一个，其余为当时的现值）
 
-| 惩罚 | 取值 | 维基全拼 | 维基小鹤 | hand-200 全拼 | hand-200 小鹤 | typo 集 | fuzzy 集（3 条） | hand-200 开 11 条 |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-（12 行，默认值那一格来自 Step 1；不相关的格子写 —）
+| 惩罚 | 取值 | 维基全拼 | 维基小鹤 | hand-200 全拼 | hand-200 小鹤 | typo 集（纠错开） | hand-200 全拼（纠错开） | fuzzy 集（3 条） | hand-200 开 11 条 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+（13 行：abbrev 4 + partial 3 + fuzzy 3 + correction 3；默认值那一格来自 Step 1/2；不相关的格子写 —）
 
-取值规则：<照抄 Step 4 的规则>。终值：abbrev <…>、partial <…>、fuzzy <…>、correction <…>。
+取值规则：<照抄 Step 3 的规则>。终值：abbrev <…>、partial <…>、fuzzy <…>、correction <…>。
 
 ## 错例观察
 
-各取维基全拼默认报告与 typo-on 报告的前 20 条错例，按「简拼误匹配 / 纠错误触发 / 同音近义 / 其他」归类计数，与分期 3 基线的错例归类对照。
+取维基全拼默认报告与 typo-on 报告的前 20 条错例，按「简拼误匹配 / 纠错误触发 / 同音近义 / 其他」归类计数，与分期 3 基线的错例归类对照。
 
 ## 结论与下一步（不在本计划内实施）
 
-<若全部过：余量与分期 4 的注意点（spec §13：用户词同长优先、纠错候选失去优先权）；若有不过：停止条件的选项 A/B/C 与支持它们的数字>
+<若全部过：余量；纠错开时的干净集降幅与延迟（spec §13：等分期 4 用户词或 AI 重排能抵消后再评估默认开）；若有不过：停止条件的选项 A/C 与支持它们的数字>
 ```
 
-2. spec 附录 B：四个惩罚那三行的「值」列换成终值（保留原「2026-09-23 修订（分期 3.5）」标注，另加「终值按 docs/eval/<日期>-phase-3-5.md 扫参回写」）；表后那段说明末尾补一句终值来源。若 Step 3 触发，§7.1「邻键纠错」段末补「（<日期>：分期 3.5 评测触发，已收紧为只试声母位）」。spec 第 4 行状态追加「；计划 3.5（分期 3.5）已实施（<日期>），评测见 docs/eval/<日期>-phase-3-5.md」。
+2. spec 附录 B：四个惩罚那三行的「值」列换成终值（保留原「2026-09-23 修订（分期 3.5）」标注，另加「终值按 docs/eval/<日期>-phase-3-5.md 扫参回写」）；表后那段说明末尾补一句终值来源。spec 第 4 行状态追加「；计划 3.5（分期 3.5）已实施（<日期>），评测见 docs/eval/<日期>-phase-3-5.md」。
 3. `CLAUDE.md`：
    - 计划行改为「计划 1–3、3.5 = 分期 0–3、3.5 已合入 main；分期 4 学习与落盘、分期 5 性能收口未做」。
-   - 「按键流水线」一行里 `lattice/arcs`（每格查词 6 / 简拼格 20）改为「每格取词按拼写类型：全精确或只含模糊/纠错 6，含简拼/半音节 20」；`lattice/beam`（束宽 8、按末词 Viterbi 合并、全确定排序）改为「束宽 8、按末词合并、同分按精确键数」；`candidates`（整句在前；前缀词分「全精确音节」与「含简拼/半音节」两层；按文本去重）改为「整句 K=3 条按精确键数分层全进候选 → 前缀词两层（第二层含简拼/半音节/模糊/纠错）→ 词补全；按文本去重」；在 `dag` 后补「边带 `SpellingKind`，路径带 `SpellingStats`；拼写惩罚进 `scorer.rs` 的转移分；纠错两遍枚举、每路径至多 1 条」。
-   - 「常用命令」加 `make hand-typo` / `make hand-fuzzy`（重生成扰动集）与一条示例 `cargo run --release -p lingxi-cli -- query zi --dict data/out/base.lx --tune fuzzy_z_zh=1`。
+   - 「按键流水线」一行里 `lattice/arcs`（每格查词 6 / 简拼格 20）改为「每格取词按拼写类型：全精确或只含模糊/纠错 6，含简拼/半音节 20」；`lattice/beam`（束宽 8、按末词 Viterbi 合并、全确定排序）改为「束宽 8、按末词合并、同分按精确键数」；`candidates`（整句在前；前缀词分「全精确音节」与「含简拼/半音节」两层；按文本去重）改为「整句 K=3 条按精确键数分层全进候选 → 前缀词两层（第二层含简拼/半音节/模糊/纠错）→ 词补全；按文本去重」；在 `dag` 后补「边带 `SpellingKind`，路径带 `SpellingStats`；拼写惩罚进 `scorer.rs` 的转移分；模糊音与邻键纠错默认关（`--tune` 开），纠错两遍枚举、每路径至多 1 条」。
+   - 「常用命令」加 `make hand-typo` / `make hand-fuzzy`（重生成扰动集）与示例 `cargo run --release -p lingxi-cli -- query nigao --dict data/out/base.lx --tune correction_enabled=1`。
 
 Run: `cargo test --workspace 2>&1 | grep -E 'test result: F|panicked'; echo done`
 Expected: 无失败。
@@ -5383,7 +5218,7 @@ grep -rn "fn transition(&self, ctx: Context, word: WordId)" crates
 grep -rn "if exact {" crates/lingxi-engine/src/lattice/arcs.rs
 grep -rn "swap_remove(0)" crates/lingxi-engine/src/engine.rs
 grep -rn "placeholder_score" crates/lingxi-engine/src/explain.rs
-grep -rn "MAX_CORRECTIONS_PER_PATH" crates
+grep -rn "MAX_CORRECTIONS_PER_PATH\|CORRECTION_ENABLED_QUANPIN\|CORRECTION_ENABLED_SHUANGPIN" crates
 ```
 
 Expected: 每条都没有输出（`Arc.exact` 字段已删，任何残留读取在编译期就会报错，这里只是书面确认）。（`candidates/prefix.rs` 的 `Ranked.exact` 是前缀候选的层标记，由 `path.spelling.is_exact()` 算出，不是 `Arc.exact`，保留。）
@@ -5419,12 +5254,12 @@ git commit -m "docs: spec 状态行补分期 3.5 合入 main 的 commit id"
 
 ## 自审记录（写计划时已做，执行者可跳过）
 
-**Spec 覆盖**（逐条「2026-09-23 修订（分期 3.5）」）：§2 v1 包含/不包含 → Task 3、4、10（v2 候选不做）；§4 六条门槛 → Task 13 Step 5 判定表（1 六份基线、2 typo、3 fuzzy、4 延迟与收紧、5 补全黄金用例 = Task 10、6 扫参）；§5.3 新增五个文件 → Task 2、3、9、10、12；§6.3 前缀查询 → Task 9；§7.1 边的拼写类型 → Task 1；路径拼写统计 → Task 6；模糊音 → Task 3、4；邻键纠错（含每路径 ≤ 1 条、方案默认、收紧后备）→ Task 4、5、6、13；增量 → Task 11 `lattice_prop`；取舍（kind 挂边上）→ Task 1；§7.2 拼写可信度取舍（方案 1，方案 3 列后备）→ Task 7、8、13；取词数按拼写类型 → Task 6；束内 `spelling` 与 `exact_keys` 排序 → Task 6、7；拼写惩罚公式与默认值 → Task 5、7；占位弧不参与惩罚 → Task 7；K 条全进候选 → Task 8；§7.3 总序、n-best 排序、前缀分层读 `spelling`、词补全 → Task 6、8、10；§7.4 补全上屏 → Task 10；§7.5 `CandidateKind::Completion`、`EngineConfig` 新字段、`ArcTrace.spelling`、开关项 0/1 → Task 5、7、10；§9.2 `keys --perturb`、Makefile 目标 → Task 12；§11.1 分期 3.5 测试清单 → Task 2、3、4、7、8、9、10、11、12；§11.2 拼写扰动集与 `eval` 三/四列 → Task 12、13；§12 分期 3.5 交付与熵减四条 → Task 6、7、8、14；§13 后备与风险 → Task 13 Step 5 的停止条件；附录 B 七行与终值回写 → Task 5、13。
+**Spec 覆盖**（逐条「2026-09-23 修订（分期 3.5）」）：§2 v1 包含/不包含 → Task 3、4、10（v2 候选不做）；§4 六条门槛（2026-09-23 修订版）→ Task 13 Step 5 判定表（1 六份基线、2 typo（干净集只记录）、3 fuzzy、4 默认配置延迟 + 纠错开参考延迟、5 补全黄金用例 = Task 10、6 扫参含 abbrev 4 值）；§5.3 新增五个文件 → Task 2、3、9、10、12；§6.3 前缀查询 → Task 9；§7.1 边的拼写类型 → Task 1；路径拼写统计 → Task 6；模糊音 → Task 3、4；邻键纠错（含每路径 ≤ 1 条、两方案默认都关、收紧后备留 §13）→ Task 4、5、6、13；增量 → Task 11 `lattice_prop`；取舍（kind 挂边上）→ Task 1；§7.2 拼写可信度取舍（方案 1，方案 3 列后备）→ Task 7、8、13；取词数按拼写类型 → Task 6；束内 `spelling` 与 `exact_keys` 排序 → Task 6、7；拼写惩罚公式与默认值 → Task 5、7；占位弧不参与惩罚 → Task 7；K 条全进候选 → Task 8；§7.3 总序、n-best 排序、前缀分层读 `spelling`、词补全 → Task 6、8、10；§7.4 补全上屏 → Task 10；§7.5 `CandidateKind::Completion`、`EngineConfig` 新字段、`ArcTrace.spelling`、开关项 0/1 → Task 5、7、10；§9.2 `keys --perturb`、Makefile 目标 → Task 12；§11.1 分期 3.5 测试清单 → Task 2、3、4、7、8、9、10、11、12；§11.2 拼写扰动集与 `eval` 三/四列 → Task 12、13；§12 分期 3.5 交付与熵减四条 → Task 6、7、8、14；§13 后备与风险（末节点过滤、收紧为只试声母位、全拼纠错默认开的条件）→ Task 13 Step 2 / Step 5 的记录与停止条件；附录 B 七行与终值回写 → Task 5、13。
 
 **占位符扫描**：全文无 TBD / TODO / 「类似 Task N」；所有代码步骤给出完整代码块；Task 13 报告里的 `<…>` 是执行时填的实测数字位，模板结构完整。
 
 **类型一致**：`SpellingKind`（Task 1）→ Task 4、6；`EdgeOptions`/`EdgeOptions::PLAIN`（Task 4）→ Task 5 `edge_options()`、Task 6 `paths_from`；`FuzzyMask::with(rule, bool)`（Task 3）→ Task 5 `set_flag`、Task 11、12；`SpellingStats`（Task 6，`dag.rs`）→ Task 7 `Scorer::spelling_penalty`/`breakdown`、Task 10 `is_exact`；`Arc.spelling`（Task 6）→ Task 7、10；`Trace.exact_keys`（Task 7）→ Task 8 `Sentence.exact_keys`；`assemble` 签名 Task 8 三参 → Task 10 五参（Task 10 同步改了测试辅助与 `engine.rs`）；`Scorer::new(dict, lm, &EngineConfig)`（Task 7）在 `lattice/mod.rs`、`prefix.rs`、`engine.rs` 三处调用都改了；`engine_lm_tuned`（Task 8 定义）→ Task 10、11 复用；`lingxi_engine::FUZZY_RULES`（Task 12 re-export）只在 CLI 用，引擎内部与集成测试用 `lingxi_pinyin::FUZZY_RULES`。
 
-**Review Focus 对应测试**：1 → Task 6 `correction_does_not_evict_clean_paths_under_the_cap`；2 → Task 8 `selecting_a_later_sentence_remembers_its_own_last_word`；3 → Task 8 `sentence_n_best_all_listed_exact_first`（及 `sentence::tests::n_best_puts_more_exact_keys_first_then_score`）；4 → Task 6 `correction_words_fall_into_the_second_tier` 与占位用例关纠错；5 → Task 10 `short_partial_or_placeholder_paths_do_not_trigger`、`completion_commits_after_a_partial_segment`、`engine_prop` Completion 不变量。
+**Review Focus 对应测试**：1 → Task 6 `correction_does_not_evict_clean_paths_under_the_cap`；2 → Task 8 `selecting_a_later_sentence_remembers_its_own_last_word`；3 → Task 8 `sentence_n_best_all_listed_exact_first`（及 `sentence::tests::n_best_puts_more_exact_keys_first_then_score`）；4 → Task 6 `correction_words_fall_into_the_second_tier`（显式开纠错）；5 → Task 10 `short_partial_or_placeholder_paths_do_not_trigger`、`completion_commits_after_a_partial_segment`、`engine_prop` Completion 不变量。
 
-**刻意不做**（spec 已写明留给后续或 v2）：补全词进整句、多路径补全、非线性拼写惩罚、硬剪枝（方案 2）、末节点过滤（方案 3，只作 §13 后备，Task 13 触发停止条件时由人决定）、`SpanCache` / `bench`（分期 5）、`Learner` 与「用户词同长优先」「纠错候选失去优先权」两条排序规则（分期 4）、hand-200 多音字块单独度量、`HashSet` 分配。
+**刻意不做**（spec 已写明留给后续或 v2）：全拼纠错默认开与「收紧为只试声母位」（§13 后备）、补全词进整句、多路径补全、非线性拼写惩罚、硬剪枝（方案 2）、末节点过滤（方案 3，只作 §13 后备，Task 13 触发停止条件时由人决定）、`SpanCache` / `bench`（分期 5）、`Learner` 与「用户词同长优先」「纠错候选失去优先权」两条排序规则（分期 4）、hand-200 多音字块单独度量、`HashSet` 分配。

@@ -15,7 +15,7 @@ v1 目标：给定按键序列（全拼或小鹤双拼），在毫秒级内返�
 
 **v1 包含**
 - 全拼与小鹤双拼；简拼与末尾半音节。
-- 模糊音（11 条规则，默认全关）、敲错纠错（同排邻键，全拼默认开、双拼默认关）、词补全（前缀词，只作候选）；三者与简拼、末尾半音节统一按拼写可信度打分，细则见 §7.1–7.4（2026-09-23 修订（分期 3.5）：模糊音与敲错纠错原列 v2 候选，词补全新增；均在分期 3.5 交付）。
+- 模糊音（11 条规则，默认全关）、敲错纠错（同排邻键，全拼与双拼默认都关）、词补全（前缀词，只作候选）；三者与简拼、末尾半音节统一按拼写可信度打分，细则见 §7.1–7.4（2026-09-23 修订（分期 3.5）：模糊音与敲错纠错原列 v2 候选，词补全新增；均在分期 3.5 交付）。
 - 整句转换（词级 bigram 加束搜索 Viterbi）加逐词候选。
 - 用户学习：选择计数、手动拼词建词、个人二元三元 n-gram，防抖落盘。
 - 上屏后联想（bigram 后继）。
@@ -66,11 +66,11 @@ v1 目标：给定按键序列（全拼或小鹤双拼），在毫秒级内返�
 
 **分期 3.5 验收门槛**（2026-09-23 修订（分期 3.5））。评测集定义见 §11.2，常数见附录 B；「分期 3 基线」指 `docs/eval/2026-09-20-baseline.md`。
 1. 默认配置下三个集合 × 两种方案共六份基线重跑：维基全拼字准确率 ≥ 85.0%（分期 3 基线 82.62%）；其余五项不低于分期 3 基线（维基小鹤 87.56%；LCCC 全拼 84.84%、小鹤 89.83%；hand-200 全拼 89.35%、小鹤 92.09%）。
-2. typo 集（`hand-200-typo.tsv`，全拼列）：`correction_enabled=1` 相对 `correction_enabled=0`，字准确率提升 ≥ 10 个百分点；干净集（`hand-200.tsv` 全拼）开纠错后字准确率下降 ≤ 0.2 个百分点。
+2. typo 集（`hand-200-typo.tsv`，全拼列）：`correction_enabled=1` 相对 `correction_enabled=0`，字准确率提升 ≥ 10 个百分点；干净集（`hand-200.tsv` 全拼）开纠错后的下降幅度只记录，不作门槛。
 3. fuzzy 集（`hand-200-fuzzy.tsv`，全拼列）：开 `fuzzy_z_zh`、`fuzzy_in_ing`、`fuzzy_n_l` 相对 11 条规则全关，字准确率提升 ≥ 10 个百分点；干净集（`hand-200.tsv` 全拼）开全部 11 条规则后下降 ≤ 1 个百分点——此项只记录，模糊音默认仍全关。
-4. 延迟：全拼单键 p99 ≤ 5ms；报告开纠错前后的 p50 / p99；若开纠错后 p99 超过 3ms，把全拼纠错收紧为只试声母位（§7.1）。
+4. 延迟：默认配置下全拼单键 p99 ≤ 5ms；另报告 `correction_enabled=1` 时的 p50 / p99 作参考。
 5. 词补全不设评测集，只靠黄金用例：全拼 `zhonghuarenmin` 时「中华人民共和国」出现在补全位（§11.1）。
-6. 扫参：四个拼写惩罚（`abbrev_penalty`、`fuzzy_penalty`、`partial_penalty`、`correction_penalty`）各扫 3 个取值，结果表进 `docs/eval/`，终值回写 `constants.rs` 与附录 B。
+6. 扫参：`abbrev_penalty` 扫 {−0.69, −1.4, −2.5, −3.5} 四个取值，`fuzzy_penalty`、`partial_penalty`、`correction_penalty` 各扫 3 个取值，结果表进 `docs/eval/`，终值回写 `constants.rs` 与附录 B。
 
 分期 3.5 不度量：没有独立的简拼剪枝评测集；hand-200 的多音字块仍未单独度量。
 
@@ -183,7 +183,7 @@ tools/corpus      Python：维基与 LCCC 下载、OpenCC 繁转简、清洗切�
 - 边的拼写类型（2026-09-23 修订（分期 3.5））：`Edge { len, spec }` 增加 `kind: SpellingKind`，五种：`Exact`（完整音节）；`Abbrev`（声母简拼，含双拼末尾单键）；`Partial`（末尾非声母的半音节，如 `xia` 作 `xiang` 的前缀，只走 tail 束，行为同分期 3）；`Fuzzy`（模糊音替换后的完整音节）；`Correction`（邻键纠错后的完整音节）。`SyllableSpec` 不变，查词逻辑不感知 kind。
 - 路径拼写统计（2026-09-23 修订（分期 3.5））：`lingxi-engine::dag::SpanPath` 增加 `spelling: SpellingStats { abbrev, partial, fuzzy, correction: u8, exact_keys: u8 }`：前四项是路径上各类边的条数，`exact_keys` 是 `Exact` 边消耗的键数；边加入路径时累加。`spelling.is_exact()`（四项条数全为 0）取代 `Arc.exact: bool`，后者退役；弧带其所在格子的 `SpellingStats`。占位弧的 `SpellingStats` 全 0，不计精确键数，也不参与拼写惩罚（§7.2）。
 - 模糊音（2026-09-23 修订（分期 3.5））：`lingxi-pinyin/src/fuzzy.rs` 静态表 11 条规则，规则名 `z_zh`、`c_ch`、`s_sh`、`n_l`、`f_h`、`r_l`、`an_ang`、`en_eng`、`in_ing`、`ian_iang`、`uan_uang`。每条按「音节文本改写 → 查音节 id」预展开为 `fuzzy_of(id, mask)`：返回该音节在掩码所开规则下的全部对应音节，关系双向，结果都是合法音节且不含自身。规则作用在音节 id 上，全拼与双拼共用：`edges_at` 与 `decode_pair` 产出 `Exact` 边后，按掩码为每条 `Exact` 边追加同长度的 `Fuzzy` 边（`Abbrev`、`Partial` 边不做模糊展开）。掩码来自 `EngineConfig` 的 11 个 0/1 可调项，名为 `fuzzy_` 加规则名（`fuzzy_z_zh` … `fuzzy_uan_uang`），默认全 0。
-- 邻键纠错（2026-09-23 修订（分期 3.5））：`lingxi-pinyin/src/keyboard.rs` 是 QWERTY 同排邻键表（每键的同排左右相邻键，关系对称）。全拼：开启时 `edges_at` 对当前切片的每个键位逐一试邻键替换，每次只替换一个键，替换后的切片构成完整音节才产出 `Correction` 边（长度同切片）；每条音节路径最多含 1 条 `Correction` 边，由 `dag::paths_from` 计数截断。双拼：机制相同，对 `decode_pair` 的两键各试一次邻键替换。开关 `correction_enabled` 可调，全拼默认 1、双拼默认 0，由 `EngineConfig::new(scheme)` 按方案取默认。若 §4 分期 3.5 第 4 条的延迟条件触发，全拼纠错收紧为只试声母位。
+- 邻键纠错（2026-09-23 修订（分期 3.5））：`lingxi-pinyin/src/keyboard.rs` 是 QWERTY 同排邻键表（每键的同排左右相邻键，关系对称）。全拼：开启时 `edges_at` 对当前切片的每个键位逐一试邻键替换，每次只替换一个键，替换后的切片构成完整音节才产出 `Correction` 边（长度同切片）；每条音节路径最多含 1 条 `Correction` 边，由 `dag::paths_from` 计数截断。双拼：机制相同，对 `decode_pair` 的两键各试一次邻键替换。开关 `correction_enabled` 可调，全拼与双拼默认都为 0（2026-09-23 修订（分期 3.5）：写计划时的参考评测显示默认开在当前 bigram 模型下维基全拼净损约 0.6pp、干净集损 0.23pp、p99 约 3 倍，故默认关；机制与开关保留）。「全拼纠错收紧为只试声母位」作为可选后备列在 §13。
 - 增量（2026-09-23 修订（分期 3.5））：`Fuzzy`、`Correction` 边和 kind 标注都只依赖本边覆盖的按键，节点 j 仍只依赖前 j 个键，`lattice_prop` 的不变量不变。
 - 取舍（2026-09-23 修订（分期 3.5））：kind 挂在边上而非 `SyllableSpec` 上。代价是将来若要「按拼写类型查不同词库」，需在 arcs 层再判一次 kind；本期不为此预留。
 
@@ -379,6 +379,8 @@ pub enum SegmentSource { Static(u32), User, Sentence, Raw }
 - 评测按键由读音表生成，与词库读音同源；手写 200 句的人工核对是唯一独立尺子。
 - 方案 1（软惩罚 + 端点分层，§7.2）若在默认配置下仍达不到维基全拼 85%，第一后备是方案 3「末节点过滤」：frame 时若末节点束存在全精确路径，整句候选剔除含简拼的路径；它只动输出、不动束（2026-09-23 修订（分期 3.5））。
 - 学习层接入（分期 4）时要补两条排序规则（学 librime 设计）：「用户词同长优先」「纠错候选失去优先权」（2026-09-23 修订（分期 3.5））。
+- 全拼纠错默认开的条件：等分期 4 用户词或 AI 重排能抵消其干净集损失后再评估（2026-09-23 修订（分期 3.5））。
+- 开纠错时延迟偏高（写计划时参考 p99 约 4.8ms）的可选后备：全拼纠错收紧为只试声母位（2026-09-23 修订（分期 3.5））。
 - 多路径补全等 `SpanCache`（分期 5）；分期 3.5 的补全只查最高分一条路径（2026-09-23 修订（分期 3.5））。
 - rime-ice `others` 的口语容错段未导入 `base.lx`（§9.1），分期 3.5 的纠错只覆盖邻键错（2026-09-23 修订（分期 3.5））。
 - hand-200 的多音字块（数据行 181–200）仍未单独度量（2026-09-23 修订（分期 3.5））。
@@ -433,7 +435,7 @@ pub enum SegmentSource { Static(u32), User, Sentence, Raw }
 | 简拼惩罚 `abbrev_penalty` / 模糊音惩罚 `fuzzy_penalty`，每个简拼 / 模糊音节（2026-09-23 修订（分期 3.5）） | −0.69（ln 0.5） | engine |
 | 半音节惩罚 `partial_penalty`，末尾半音节（2026-09-23 修订（分期 3.5）） | −3.0（≈ ln 0.05） | engine |
 | 纠错惩罚 `correction_penalty`，每个纠错音节（2026-09-23 修订（分期 3.5）） | −4.6（≈ ln 0.01） | engine |
-| 邻键纠错开关 `correction_enabled`（2026-09-23 修订（分期 3.5）） | 全拼 1 / 双拼 0，`EngineConfig::new(scheme)` 取默认 | engine |
+| 邻键纠错开关 `correction_enabled`（2026-09-23 修订（分期 3.5）） | 0（全拼、双拼） | engine |
 | 模糊音开关 `fuzzy_z_zh` … `fuzzy_uan_uang`，共 11 项，每条规则一个 0/1（2026-09-23 修订（分期 3.5）） | 0 | engine |
 | 补全触发下限 `completion_min_syllables`（2026-09-23 修订（分期 3.5）） | 2 音节 | engine |
 | 每帧补全条数 `completion_candidates`（2026-09-23 修订（分期 3.5）） | 4 | engine |

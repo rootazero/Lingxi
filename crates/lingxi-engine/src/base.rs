@@ -70,7 +70,7 @@ mod tests {
 
     #[test]
     fn loads_tsv_from_str() {
-        assert_eq!(Base::from_tsv(SAMPLE).unwrap().dict.len(), 52);
+        assert_eq!(Base::from_tsv(SAMPLE).unwrap().dict.len(), 54);
     }
 
     #[test]
@@ -78,11 +78,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let tsv = dir.path().join("d.tsv");
         std::fs::write(&tsv, SAMPLE).unwrap();
-        assert_eq!(Base::open(&tsv).unwrap().dict.len(), 52);
+        assert_eq!(Base::open(&tsv).unwrap().dict.len(), 54);
 
         let lx = dir.path().join("d.lx");
         Base::from_tsv(SAMPLE).unwrap().dict.save(&lx, 1).unwrap();
-        assert_eq!(Base::open(&lx).unwrap().dict.len(), 52);
+        assert_eq!(Base::open(&lx).unwrap().dict.len(), 54);
     }
 
     #[test]
@@ -110,8 +110,8 @@ mod tests {
     #[test]
     fn lx_with_lm_sections_loads_model() {
         let dir = tempfile::tempdir().unwrap();
-        let base = Base::open(&lx_with_lm(dir.path(), 52)).unwrap();
-        assert_eq!(base.lm.as_ref().map(|lm| lm.word_count()), Some(52));
+        let base = Base::open(&lx_with_lm(dir.path(), 54)).unwrap();
+        assert_eq!(base.lm.as_ref().map(|lm| lm.word_count()), Some(54));
     }
 
     #[test]
@@ -119,7 +119,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(matches!(
             Base::open(&lx_with_lm(dir.path(), 3)),
-            Err(Error::LmWordCount { lm: 3, dict: 52 })
+            Err(Error::LmWordCount { lm: 3, dict: 54 })
         ));
     }
 }

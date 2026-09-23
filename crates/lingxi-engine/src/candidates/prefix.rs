@@ -115,13 +115,15 @@ mod tests {
 
     #[test]
     fn correction_words_fall_into_the_second_tier() {
-        // 开纠错：gao 没有词，g→h 纠成 hao，「好」等以纠错词出现，只进第二层
+        // 开纠错：g→h 把 gao 纠成 hao，「好」等以纠错词出现，只进第二层；
+        // 全精确的「高 gao」权重低于「好」，仍在第一层领先
         let base = Base::from_dictionary(sample_dictionary());
         let mut corrected = EngineConfig::new(InputScheme::QuanPin);
         corrected.correction_enabled = true;
         let r = rank(&base, &corrected, b"gao", Context::Start);
-        assert_eq!(&texts(&base, &r)[..5], ["好", "号", "豪", "浩", "耗"]);
-        assert!(r.iter().all(|x| !x.exact));
+        assert_eq!(&texts(&base, &r)[..6], ["高", "好", "号", "豪", "浩", "耗"]);
+        assert!(r[0].exact);
+        assert!(r[1..].iter().all(|x| !x.exact));
         // 默认关纠错：没有这些候选
         assert!(!texts(&base, &ranked(&base, "quanpin", b"gao", Context::Start)).contains(&"好"));
     }

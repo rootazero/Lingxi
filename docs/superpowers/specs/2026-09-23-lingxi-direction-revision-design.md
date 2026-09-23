@@ -1,7 +1,7 @@
 # 灵犀方向修订设计（2026-09-23）
 
 - 日期：2026-09-23
-- 状态：设计已逐节确认（brainstorm 四项决定 + A–G 七节）；待实施
+- 状态：设计已逐节确认（brainstorm 四项决定 + A–G 七节）；2026-09-23 已实施（私有仓库 e464fa0、803eb3b、b86b34a；公开仓库 15915dd、8ff9919；记忆已更新），偏差见 §11
 - 范围：私有仓库文档、公开仓库 `lingxi-core` 的 `CLAUDE.md` 与引擎 spec 的少量修订、持久记忆。**不含任何代码改动。**
 - 输入文档：`docs/research/架构定位.md`（Rust/Swift 分工与 FFI）、`docs/research/AI定位.md`（三层三轨、Intent Bus、语音约束）——实施时从仓库根目录移入
 - 上游：`CLAUDE.md`（项目宪法，本 spec 的修订对象）、`Lingxi_Architecture_Notes.md`、`lingxi-core/docs/superpowers/specs/2026-09-19-lingxi-core-engine-design.md`
@@ -220,3 +220,15 @@ D4 推翻 2026-09-21 的「AI + 语音先于任何宿主」；2026-09-21 的其�
 - 「Rust 编排、Swift 传输」意味着传输层不在开源审计范围内；Open Core 的隐私自证靠 Rust 侧的脱敏与策略代码，需在 `lingxi-ai` spec 里把「什么数据能出 FFI」写成可测试的规则。
 - 手写 C ABI 没有代码生成兜底，内存所有权约定要在 `lingxi-ffi` spec 里逐函数写明；这是 D2 的已知代价。
 - D4 把 AI 可见成果推后到第 3 步；若 macOS 薄宿主拖长，AI 层验证随之推迟。缓冲：第 2 步只接 Track A，范围硬限。
+
+## 11. 实施偏差记录（2026-09-23）
+
+实施计划（`../plans/2026-09-23-lingxi-direction-revision.md`）携带的全文在五处超出 §3 / §4 的字面授权；总验收逐条核对后裁定全部保留，理由如下。它们都是 D1–D4 的必然后果，不是新增条款。
+
+| # | 位置 | 偏差 | 裁定 |
+|---|---|---|---|
+| 1 | `CLAUDE.md` §2 三档 | 买断版「端侧语音」改为「端侧 AI」，§3.2 只写了「增一条」 | 保留：D3 之后识别归平台提供方，买断版的端侧能力是 Apple FM 等端侧 AI，「端侧语音」已不准确 |
+| 2 | `CLAUDE.md` §10 | 私有 spec 路径改为 `docs/superpowers/{specs,plans}/`、加 `docs/decisions/`、「在 worktree 里做」限定为代码改动；§3 无 §10 小节 | 保留：§3.3 新建 `docs/` 目录树的必然后果；文件头修订清单已列 §10 |
+| 3 | `CLAUDE.md` §1 | 「`SentenceScorer` 与 `Learner` 接缝是 L2 与个性化的落点」多了「与个性化」 | 保留：`Learner` 即个性化，属措辞微调 |
+| 4 | `CLAUDE.md` §9 | 代码块首行多一句「引擎分期 0–3.5 已合入 main」 | 保留：现状说明，不是条款 |
+| 5 | `Lingxi_Architecture_Notes.md` §五 | 用条目而非 §3.8 的四行表 | 保留：笔记全文为条目体，内容与 §3.8 逐行一致 |

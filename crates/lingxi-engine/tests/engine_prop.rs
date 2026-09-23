@@ -1,9 +1,11 @@
 //! 任意事件流不 panic，且 Frame 自洽：Pending/Raw 段的字节数 == 剩余键数，Committed 段数
 //! == 已上屏段数，键数 ≤ 48，候选 ≤ 64 且覆盖 ≤ 剩余键数，commit 文本非空；键非空时首位候选
-//! 存在且覆盖全部剩余键。
+//! 存在且覆盖全部剩余键。补全候选的覆盖恰为剩余键数；一半用例先打 zhonghua 以触发补全。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use lingxi_engine::testkit::{sample_base_with_lm, sample_dictionary};
-use lingxi_engine::{Base, Engine, EngineConfig, InputScheme, KeyEvent, PreeditKind};
+use lingxi_engine::{
+    Base, CandidateKind, Engine, EngineConfig, InputScheme, KeyEvent, PreeditKind,
+};
 use proptest::prelude::*;
 
 fn event() -> impl Strategy<Value = KeyEvent> {
@@ -26,11 +28,15 @@ proptest! {
         events in prop::collection::vec(event(), 0..80),
         xiaohe in any::<bool>(),
         with_lm in any::<bool>(),
+        seeded in any::<bool>(),
     ) {
         let scheme = if xiaohe { InputScheme::by_name("xiaohe").unwrap() } else { InputScheme::QuanPin };
         let base = if with_lm { sample_base_with_lm() } else { Base::from_dictionary(sample_dictionary()) };
         let mut engine = Engine::new(base, EngineConfig::new(scheme));
-        for event in events {
+        // seeded：先打 zhonghua（全拼能触发词补全），再接随机事件
+        let prefix: &[u8] = if seeded && !xiaohe { b"zhonghua" } else { b"" };
+        let seed = prefix.iter().map(|&k| KeyEvent::Char(k));
+        for event in seed.chain(events) {
             let frame = engine.handle(event);
             let pending: usize = frame
                 .preedit
@@ -44,6 +50,11 @@ proptest! {
             prop_assert!(engine.keys().len() <= 48);
             prop_assert!(frame.candidates.len() <= 64);
             prop_assert!(frame.candidates.iter().all(|c| usize::from(c.key_span) <= engine.keys().len()));
+            prop_assert!(frame
+                .candidates
+                .iter()
+                .filter(|c| c.kind == CandidateKind::Completion)
+                .all(|c| usize::from(c.key_span) == engine.keys().len()));
             if !engine.keys().is_empty() {
                 let first = frame.candidates.first();
                 prop_assert!(first.is_some());

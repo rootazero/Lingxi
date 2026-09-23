@@ -360,3 +360,48 @@ fn selecting_a_later_sentence_remembers_its_own_last_word() {
         .collect();
     assert_eq!(predicted, ["大道"]);
 }
+
+#[test]
+fn zhonghuarenmin_offers_the_completion_and_commits_it() {
+    let mut engine = engine_lm("quanpin");
+    let frame = type_keys(&mut engine, "zhonghuarenmin");
+    assert_eq!(texts(&engine, &frame)[0], "中华人民");
+    let (index, completion) = frame
+        .candidates
+        .iter()
+        .enumerate()
+        .find(|(_, c)| c.kind == CandidateKind::Completion)
+        .unwrap();
+    assert_eq!(engine.resolve(&completion.text), "中华人民共和国");
+    assert_eq!(completion.key_span, 14);
+    assert!(
+        frame.candidates[..index]
+            .iter()
+            .all(|c| c.kind != CandidateKind::Completion)
+    );
+    let frame = engine.handle(KeyEvent::Select(index as u16));
+    assert_eq!(frame.commit.as_deref(), Some("中华人民共和国"));
+    assert!(engine.keys().is_empty() && engine.segment_count() == 0);
+}
+
+#[test]
+fn completion_commits_after_a_partial_segment() {
+    let mut engine = engine_lm("quanpin");
+    type_keys(&mut engine, "wozhonghua");
+    let frame = engine.handle(KeyEvent::Select(frame_index(&engine, "我").unwrap() as u16));
+    assert_eq!(engine.keys(), b"zhonghua");
+    let index = frame
+        .candidates
+        .iter()
+        .position(|c| c.kind == CandidateKind::Completion)
+        .unwrap();
+    let frame = engine.handle(KeyEvent::Select(index as u16));
+    assert_eq!(frame.commit.as_deref(), Some("我中华人民共和国"));
+}
+
+fn frame_index(engine: &Engine, text: &str) -> Option<usize> {
+    engine
+        .candidates(0, 64)
+        .iter()
+        .position(|c| engine.resolve(&c.text) == text)
+}

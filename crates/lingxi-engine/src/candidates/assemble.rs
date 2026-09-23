@@ -1,14 +1,21 @@
-//! 候选列表（spec §7.3）：整句 K 条（单词退化为 `Static`，全占位为 `Raw`）→ 前缀词，
+//! 候选列表（spec §7.3）：整句 K 条（单词退化为 `Static`，全占位为 `Raw`）→ 前缀词 → 补全词，
 //! 全表按文本去重（先出现者保留）。分页与首帧截断由 `Engine` 做。
 use std::collections::HashSet;
 
-use lingxi_dict::Dictionary;
+use lingxi_dict::{Dictionary, WordId};
 
 use crate::candidates::prefix::Ranked;
 use crate::candidates::sentence::Sentence;
 use crate::types::{Candidate, CandidateKind, TextRef};
 
-pub fn assemble(sentences: &[Sentence], ranked: &[Ranked], dict: &Dictionary) -> Vec<Candidate> {
+/// `key_count` 是剩余键数：补全候选的 `key_span` 取它（补全覆盖全部剩余键）。
+pub fn assemble(
+    sentences: &[Sentence],
+    ranked: &[Ranked],
+    completions: &[WordId],
+    key_count: usize,
+    dict: &Dictionary,
+) -> Vec<Candidate> {
     let mut out = Vec::new();
     let mut taken: HashSet<&str> = HashSet::new();
     for sentence in sentences {
@@ -29,6 +36,15 @@ pub fn assemble(sentences: &[Sentence], ranked: &[Ranked], dict: &Dictionary) ->
                 CandidateKind::Word
             },
         });
+    }
+    for &word_id in completions {
+        if dict.text(word_id).is_some_and(|text| taken.insert(text)) {
+            out.push(Candidate {
+                text: TextRef::Static { word_id },
+                key_span: span(key_count),
+                kind: CandidateKind::Completion,
+            });
+        }
     }
     out
 }
@@ -66,6 +82,7 @@ fn span(n: usize) -> u16 {
 mod tests {
     use super::*;
     use crate::base::Base;
+    use crate::candidates::completion::completions;
     use crate::candidates::prefix::rank;
     use crate::candidates::sentence::sentences;
     use crate::config::EngineConfig;
@@ -80,7 +97,8 @@ mod tests {
         lattice.rebuild(base, &config, keys, Context::Start);
         let s = sentences(&lattice, &base.dict, keys, 3);
         let r = rank(base, &config, keys, Context::Start);
-        assemble(&s, &r, &base.dict)
+        let c = completions(&lattice, &base.dict, &config);
+        assemble(&s, &r, &c, keys.len(), &base.dict)
     }
 
     fn text<'a>(base: &'a Base, c: &'a Candidate) -> &'a str {
@@ -136,5 +154,29 @@ mod tests {
     fn empty_keys_give_empty_list() {
         let base = Base::from_dictionary(sample_dictionary());
         assert!(list(&base, "quanpin", b"").is_empty());
+    }
+
+    #[test]
+    fn completions_come_last_cover_all_keys_and_dedupe() {
+        let base = sample_base_with_lm();
+        let list = list(&base, "quanpin", b"zhonghua");
+        let last = list.last().unwrap();
+        assert_eq!(text(&base, last), "中华人民共和国");
+        assert_eq!(last.kind, CandidateKind::Completion);
+        assert_eq!(last.key_span, 8);
+        assert_eq!(
+            list.iter()
+                .filter(|c| c.kind == CandidateKind::Completion)
+                .count(),
+            1
+        );
+        // 与整句 / 前缀词同文本的补全被去掉
+        let words = [base.dict.entries().find(|e| e.text == "中华").unwrap().id];
+        let deduped = assemble(&[], &rank_of(&base, b"zhonghua"), &words, 8, &base.dict);
+        assert!(deduped.iter().all(|c| c.kind != CandidateKind::Completion));
+    }
+
+    fn rank_of(base: &Base, keys: &[u8]) -> Vec<Ranked> {
+        rank(base, &EngineConfig::default(), keys, Context::Start)
     }
 }

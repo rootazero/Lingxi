@@ -4,6 +4,7 @@ use lingxi_dict::WordId;
 
 use crate::base::Base;
 use crate::candidates::assemble::assemble;
+use crate::candidates::completion::completions;
 use crate::candidates::prefix::rank;
 use crate::candidates::sentence::{Sentence, sentences};
 use crate::composition::{Composition, Push};
@@ -162,7 +163,14 @@ impl Engine {
             &self.composition.keys,
             self.context(),
         );
-        let candidates = assemble(&sentences, &ranked, &self.base.dict);
+        let completions = completions(&self.lattice, &self.base.dict, &self.config);
+        let candidates = assemble(
+            &sentences,
+            &ranked,
+            &completions,
+            self.composition.keys.len(),
+            &self.base.dict,
+        );
         (sentences, candidates)
     }
 
@@ -209,6 +217,7 @@ impl Engine {
                 .find(|s| s.text == *owned)
                 .and_then(|s| s.last_word),
         };
+        // 补全候选按「覆盖全部剩余键」上屏（spec §7.4），末词是补全词本身
         if span >= self.composition.keys.len() {
             let commit = self.composition.committed_text() + &text;
             self.last_commit_word = last_word;

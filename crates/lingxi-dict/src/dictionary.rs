@@ -76,6 +76,24 @@ impl Dictionary {
         self.keys.get(index).map(|s| s.get())
     }
 
+    /// 词 `id` 所在的键（音节 id 序列）。`KIDX` 按键序排、`first_slot` 随之递增，二分找到包含
+    /// `id` 的那个键；记录来自磁盘不可信，越界或找不到返回 None，不 panic。
+    pub fn key_of(&self, id: WordId) -> Option<Vec<u16>> {
+        let index = self
+            .index
+            .partition_point(|e| e.first_slot.get() <= id)
+            .checked_sub(1)?;
+        let entry = self.index.get(index)?;
+        let end = entry
+            .first_slot
+            .get()
+            .checked_add(u32::from(entry.slot_count.get()))?;
+        if id >= end {
+            return None;
+        }
+        Some(self.key_slice(entry)?.iter().map(|s| s.get()).collect())
+    }
+
     pub fn flags(&self, id: WordId) -> Option<u8> {
         self.slots.get(id as usize).map(|slot| slot.flags)
     }
@@ -131,5 +149,21 @@ mod tests {
             ]
         );
         assert!(dict.entries().all(|e| e.flags == 0 && e.logp < 0.0));
+    }
+
+    #[test]
+    fn key_of_finds_the_key_of_every_slot() {
+        let dict = Dictionary::from_entries(vec![
+            Entry::new("好", "hao", 8000).unwrap(),
+            Entry::new("号", "hao", 2000).unwrap(),
+            Entry::new("好的", "hao de", 9000).unwrap(),
+        ])
+        .unwrap();
+        for entry in dict.entries() {
+            let key: Vec<u16> = entry.key.iter().map(|s| s.get()).collect();
+            assert_eq!(dict.key_of(entry.id), Some(key));
+        }
+        assert_eq!(dict.key_of(3), None);
+        assert_eq!(dict.key_of(u32::MAX), None);
     }
 }

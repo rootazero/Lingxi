@@ -12,7 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - 数据配方与构建报告：`docs/data/`；评测基线与剪枝对比：`docs/eval/`
 
 ## 硬约束（spec §5.2，CI 检查）
-- **全部** crate（引擎 lingxi-format / pinyin / dict / lm / engine / learning，以及规划中的 lingxi-ai / lingxi-ffi）不调用系统 API、不联网；文件 I/O 只在加载与落盘入口。判定：宿主从 macOS IMK 换成 iOS 扩展或 CLI，Rust 层一行不改（2026-09-23 修订：原只限引擎 crate）。
+- 库 crate（lingxi-format / pinyin / dict / lm / engine / learning，以及规划中的 lingxi-ai / lingxi-ffi）不调用系统 API、不联网；文件 I/O 只在加载与落盘入口。lingxi-cli 与 tools/ 是离线开发工具：同样不联网、不调系统 API，文件 I/O 不受此限。判定：宿主从 macOS IMK 换成 iOS 扩展或 CLI，Rust 层一行不改（2026-09-23 修订：原只限引擎 crate；细则见 spec §5.2）。
 - 热路径依赖白名单：memmap2、zerocopy、thiserror、foldhash、log。serde 只准在 tools/ 与 lingxi-cli；tokio 不进任何 crate；rayon 只准在 tools/。
 - unsafe 只允许在 lingxi-format 与（规划中的）lingxi-ffi，每处写明不变量；其余 crate `#![forbid(unsafe_code)]`。
 - 非测试代码禁 unwrap/expect（workspace clippy deny）；测试模块用 `#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]`，集成测试文件与 `testkit.rs` 顶部 `#![allow(...)]`。
@@ -33,8 +33,8 @@ lingxi-format   .lx 容器：32 字节 header、分节表、零拷贝 Table<T>/T
   ← lingxi-lm       BOFF/BSUC/SSUC bigram CSR 视图（只依赖 format，不认识词文本）
   ← lingxi-engine   Engine 门面（见下）
   ← lingxi-cli      `lingxi query` / `lingxi eval`（`bench` 在分期 5）
-  ← lingxi-ai       （规划中）编排运行时：Scheduler、Generation、Intent 与 Context 状态、Edit Transaction、脱敏策略、Provider trait；不含模型实现与网络；另立 spec
-  ← lingxi-ffi      （规划中）唯一 C ABI 边界（cbindgen）：粗粒度 process(event) → Frame，deliver(generation, bytes) 推回；另立 spec
+  ← lingxi-ai       （规划中）编排运行时：Scheduler、Generation、Intent 与 Context 状态、Edit Transaction、脱敏策略、Provider trait；不含模型实现与网络；另立 spec；依赖 engine
+  ← lingxi-ffi      （规划中）唯一 C ABI 边界（cbindgen）：粗粒度 process(event) → Frame，deliver(generation, bytes) 推回；另立 spec；依赖 engine 与 ai
 ```
 
 跨文件才看得懂的几件事：
@@ -43,7 +43,7 @@ lingxi-format   .lx 容器：32 字节 header、分节表、零拷贝 Table<T>/T
 - **增量**：节点 j 只依赖前 j 个键与首词上下文；追加键只算新节点，退格弹节点，部分上屏 / 上下文变化 / `reset` 整体重放。`tests/lattice_prop.rs` 保证逐键结果等于整体重算。
 - **首词上下文**：本次已上屏段末词 > 引擎记住的上次上屏末词 > `<s>`（SSUC）。`Escape` 不清记忆，`reset()` 清。
 - **无语言模型的 Base**（`assets/sample/sample.tsv`）退化为一元，只测状态机与排序规则，不测准确率；`eval` 对它只告警不报错。
-- **trait 接缝**（spec §5.3 / §8.1，分期 4 才定义，代码里现在没有）：`Learner`（用户词、个人 n-gram、上屏回调；`on_commit` 调用点是 `engine.rs` 全覆盖上屏处的「分期 4」注释）与 `SentenceScorer`（前 K=3 条整句重打分，AI 重排的落点）。
+- **trait 接缝**（spec §5.3 / §8.1，代码里现在没有；`Learner` 分期 4 定义，`SentenceScorer` 的签名在 lingxi-ai spec 定，不在按键同步路径上调用）：`Learner`（用户词、个人 n-gram、上屏回调；`on_commit` 调用点是 `engine.rs` 全覆盖上屏处的「分期 4」注释）与 `SentenceScorer`（前 K=3 条整句重打分，AI 重排的落点）。
 - `testkit` feature 把固定件构造暴露给 lingxi-cli 的测试，不是引擎 API。
 - **数据生产**：`tools/corpus`（Python/uv，只产纯文本，版本钉在 `sources.toml`）→ `lx-build import-rime / import-seed → count → pack → keys`，串在根 `Makefile`；中间格式 `vocab.tsv` 五列（文本、音节、权重、读音先验、flags）；`--primary` 做主读音平局修正；`--max-successors 256` 是评测定下的剪枝（`docs/eval/2026-09-20-pruning.md`）。
 

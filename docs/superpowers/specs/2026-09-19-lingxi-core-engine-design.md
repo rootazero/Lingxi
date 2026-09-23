@@ -1,9 +1,9 @@
 # 灵犀核心引擎 v1 设计（lingxi-core）
 
 - 日期：2026-09-19
-- 状态：设计已逐节确认；计划 1（分期 0–1）已实施合入 main；2026-09-20 按计划 2 的 brainstorm 修订 §5.3、§6.1、§6.2、§7.2、§7.3、§9、§12、附录 B，修订处标「2026-09-20 修订」；同日按计划 3 的 brainstorm 修订 §7.1–7.5、§9.2、§10、§11、§12、附录 B，修订处标「2026-09-20 修订（计划 3）」；计划 3（分期 3）已实施合入 main（2026-09-20，fast-forward 至 eda9cfc）；2026-09-21 修订 §1、§3「子项目顺序」与宿主称谓（定位改为 AI 输入法，AI + 语音移入 Rust 层为第一优先，macOS 成为第一个宿主），修订处标「2026-09-21 修订」；2026-09-23 按分期 3.5（拼写可信度）brainstorm 修订 §2、§4、§5.3、§6.3、§7.1–7.5、§9.2、§11、§12、§13、§14、附录 B，修订处标「2026-09-23 修订（分期 3.5）」；计划 3.5（分期 3.5）已实施合入 main（2026-09-23，fast-forward 至 3f30927），评测见 docs/eval/2026-09-23-phase-3-5.md；2026-09-23 按方向修订 spec（私有仓库 `docs/superpowers/specs/2026-09-23-lingxi-direction-revision-design.md`）修订 §1、§2、§3、§5.3、§13，修订处标「2026-09-23 修订（方向）」
+- 状态：设计已逐节确认；计划 1（分期 0–1）已实施合入 main；2026-09-20 按计划 2 的 brainstorm 修订 §5.3、§6.1、§6.2、§7.2、§7.3、§9、§12、附录 B，修订处标「2026-09-20 修订」；同日按计划 3 的 brainstorm 修订 §7.1–7.5、§9.2、§10、§11、§12、附录 B，修订处标「2026-09-20 修订（计划 3）」；计划 3（分期 3）已实施合入 main（2026-09-20，fast-forward 至 eda9cfc）；2026-09-21 修订 §1、§3「子项目顺序」与宿主称谓（定位改为 AI 输入法，AI + 语音移入 Rust 层为第一优先，macOS 成为第一个宿主），修订处标「2026-09-21 修订」；2026-09-23 按分期 3.5（拼写可信度）brainstorm 修订 §2、§4、§5.3、§6.3、§7.1–7.5、§9.2、§11、§12、§13、§14、附录 B，修订处标「2026-09-23 修订（分期 3.5）」；计划 3.5（分期 3.5）已实施合入 main（2026-09-23，fast-forward 至 3f30927），评测见 docs/eval/2026-09-23-phase-3-5.md；2026-09-23 按方向修订 spec（私有仓库 `docs/superpowers/specs/2026-09-23-lingxi-direction-revision-design.md`）修订 §1、§2、§3、§5.3、§13，修订处标「2026-09-23 修订（方向）」；同日终审修补 §1 首段第 6 行、§5.2、§5.3、§7.2
 - 上游文档：`/Volumes/TBU/Workspace/Lingxi/Lingxi_Architecture_Notes.md`（整体架构笔记）与 `/Volumes/TBU/Workspace/Lingxi/CLAUDE.md`（项目宪法）
-- 本文只覆盖第一个子项目：平台无关的 Rust 中文转换引擎。AI 与语音（Rust 层）、macOS 输入法（IMKit + FFI 桥接）、iOS 键盘扩展各自另立 spec（2026-09-21 修订：原列「iOS 键盘 UI、FFI 桥接、AI 云端、语音、macOS 输入法」）。
+- 本文只覆盖第一个子项目：平台无关的 Rust 中文转换引擎。lingxi-ai（编排运行时）、lingxi-ffi（C ABI）、macOS 宿主、语音、iOS 键盘扩展各自另立 spec（2026-09-23 修订（方向）：原写「AI 与语音（Rust 层）、macOS 输入法（IMKit + FFI 桥接）、iOS 键盘扩展」；2026-09-21 修订：原列「iOS 键盘 UI、FFI 桥接、AI 云端、语音、macOS 输入法」）。
 
 ## 1. 背景与目标
 
@@ -84,9 +84,9 @@ v1 目标：给定按键序列（全拼或小鹤双拼），在毫秒级内返�
 - Rust stable，edition 2024，`rust-toolchain.toml` 钉版本。
 
 ### 5.2 架构硬约束（写入仓库 CLAUDE.md，CI 检查）
-- 引擎及其依赖不调用任何系统 API、不联网；文件 I/O 只出现在明确的加载与落盘入口。判定标准：宿主从 iOS 键盘扩展换成 macOS IMK 或 CLI，引擎一行不改。
-- 热路径依赖白名单：`memmap2`、`zerocopy`、`thiserror`、`foldhash`、`log`（门面）。`serde` 只准出现在 `tools/` 与 `lingxi-cli`；`tokio` 不进任何引擎 crate。`rayon` 只准在 `tools/`。
-- `unsafe` 只允许出现在 `lingxi-format` 的视图代码，每处注明不变量；其余 crate `#![forbid(unsafe_code)]`。
+- 引擎及其依赖不调用任何系统 API、不联网；文件 I/O 只出现在明确的加载与落盘入口。判定标准：宿主从 iOS 键盘扩展换成 macOS IMK 或 CLI，引擎一行不改（2026-09-23 修订（方向）：范围扩到全部库 crate，含规划中的 lingxi-ai 与 lingxi-ffi；lingxi-cli 与 tools/ 是离线开发工具，文件 I/O 不受此限）。
+- 热路径依赖白名单：`memmap2`、`zerocopy`、`thiserror`、`foldhash`、`log`（门面）。`serde` 只准出现在 `tools/` 与 `lingxi-cli`；`tokio` 不进任何 crate（2026-09-23 修订（方向））。`rayon` 只准在 `tools/`。
+- `unsafe` 只允许出现在 `lingxi-format` 的视图代码与规划中的 `lingxi-ffi`（2026-09-23 修订（方向）），每处注明不变量；其余 crate `#![forbid(unsafe_code)]`。
 - 非测试代码禁 `unwrap`/`expect`（clippy `unwrap_used`、`expect_used` 拒绝）。
 - 每个源文件 200–400 行，上限 800；函数 50 行内；嵌套不超过 4 层。
 - 引擎对外接口按值返回新对象，不暴露内部可变引用。
@@ -117,7 +117,7 @@ tools/corpus      Python：维基与 LCCC 下载、OpenCC 繁转简、清洗切�
 
 `lingxi-engine` 定义两个 trait 接缝：
 - `Learner`：用户词视图、个人权重、个人 n-gram 概率、上屏回调。v1 由 `lingxi-learning` 实现。
-- `SentenceScorer`：对前 K 条整句重打分。v1 只有空实现。
+- `SentenceScorer`：对前 K 条整句重打分。v1 只有空实现；签名在 lingxi-ai spec 定，引擎不在按键同步路径上调用（2026-09-23 修订（方向））。
 
 ## 6. 数据模型
 
@@ -202,7 +202,7 @@ tools/corpus      Python：维基与 LCCC 下载、OpenCC 繁转简、清洗切�
 - 增量：节点 j 的束只依赖前 j 个键与首词上下文。追加键只算新节点（对每个起点 i<j 枚举恰好落在 j 的音节路径，查词后从节点 i 的束转移）；退格丢最后节点；部分上屏、上下文变化或 `reset` 整体重放。分期 3 就按此结构实现，`SpanCache` 与 `bench` 留分期 5；性质测试保证逐键结果等于整体重算、且节点 j 在全序列上算再过滤等于在前缀上算（2026-09-20 修订（计划 3）：原计划增量在分期 5，先做全量再改增量是把核心循环写两遍）。
 - 占位边分 -30.0，保证路径总能走通；占位弧不参与拼写惩罚（2026-09-23 修订（分期 3.5））。
 - 首词上下文：本次合成已上屏段的末词，否则引擎记住的上一次上屏末词；两者都没有时用 `SSUC`（`<s>` 后继）；`reset()` 清空（2026-09-20 修订：补 `<s>`）。
-- 输出前 K = 3 条全覆盖路径，按文本去重，全部进候选列表（§7.3 第 1 条），这 K 条也是（分期 4 的）`SentenceScorer` 的输入集合；`explain` 另列落选路径（2026-09-23 修订（分期 3.5）：原写「只有第一条进候选列表，其余只供 `explain` 与 `SentenceScorer` 重打分」）。
+- 输出前 K = 3 条全覆盖路径，按文本去重，全部进候选列表（§7.3 第 1 条），这 K 条也是（lingxi-ai 的）`SentenceScorer` 的输入集合（2026-09-23 修订（方向）：原写「分期 4 的」）；`explain` 另列落选路径（2026-09-23 修订（分期 3.5）：原写「只有第一条进候选列表，其余只供 `explain` 与 `SentenceScorer` 重打分」）。
 
 ### 7.3 候选组装
 总序（2026-09-23 修订（分期 3.5），`candidates/assemble.rs`）：整句 K 条 → 前缀词（覆盖键数降序，同覆盖内第一层先于第二层，与分期 3 相同）→ 补全词 → 按文本去重 → 截到 `MAX_CANDIDATES`。原写只取最优整句一条、无补全。

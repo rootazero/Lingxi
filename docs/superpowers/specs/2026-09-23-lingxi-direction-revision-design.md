@@ -211,7 +211,7 @@ D4 推翻 2026-09-21 的「AI + 语音先于任何宿主」；2026-09-21 的其�
 1. `CLAUDE.md` 与 `Lingxi_Architecture_Notes.md` 全文 grep：`UniFFI`、`50MB`、`whisper.cpp`、`SFSpeechRecognizer`、`Opus`、`DashMap`、`主路径是 AI` 零命中；`lingxi-core/` 内 grep `UniFFI` 零命中（`docs/eval/`、`docs/data/` 除外，若有则记录不改）。
 2. 宪法 §1、§6、§6a、§8、§9 与本 spec §3 逐条对应，无增删。
 3. 引擎 spec 状态行含「2026-09-23 修订（方向）」；`lingxi-core` 的 `cargo test --workspace` 不受影响（未动代码，只做一次确认）。
-4. 私有仓库两个提交（基线已提交 ef81e0a；修订一个提交）；公开仓库一个 `docs:` 提交，message 不含私有信息。
+4. 私有仓库：基线已提交 ef81e0a，修订按计划任务分若干 `docs:` 提交；公开仓库一个 `docs:` 提交，message 不含私有信息。
 5. 记忆文件更新，`MEMORY.md` 索引一致。
 
 ## 10. 风险

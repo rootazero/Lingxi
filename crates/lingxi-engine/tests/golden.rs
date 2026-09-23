@@ -310,7 +310,7 @@ fn engine_lm_tuned(scheme: &str, tunes: &[(&str, &str)]) -> Engine {
 
 #[test]
 fn dadande_middle_abbreviation_does_not_steal_full_pinyin() {
-    // 大道(da d) 安 的 的 bigram 链比 大胆 的 高 0.3，但中间的 d 是简拼：-0.69 后全拼整句胜出
+    // 大道(da d) 安 的 的 bigram 链比 大胆 的 高 0.3，但中间的 d 是简拼：扣默认简拼惩罚（-3.5）后全拼整句胜出
     let mut engine = engine_lm("quanpin");
     let frame = type_keys(&mut engine, "dadande");
     assert_eq!(texts(&engine, &frame)[0], "大胆的");

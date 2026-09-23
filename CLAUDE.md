@@ -8,6 +8,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 2026-09-23 按 `docs/superpowers/specs/2026-09-23-lingxi-direction-revision-design.md` 修订 §1、§2、§3、§4、§5、§6、§7、§8、§9、§10、§11，新增 §6a；依据是 `docs/research/` 下两份定位分析与 `docs/decisions/2026-09-23-direction-revision.md` 的四项决定。
 
+2026-09-24 分期 4 设计定案：§6 新增「时间由宿主注入」条款，停放项 P3 按 `docs/decisions/2026-09-24-parked-for-later-specs.md` 裁决。
+
 交流、文档、注释用中文；标识符、命令、提交类型用英文。
 
 ## 1. 定位：意图感知输入系统（2026-09-23 修订）
@@ -101,6 +103,7 @@ Lingxi/            私有仓库（本目录）：宪法、架构笔记、截图�
   - `lingxi-ffi`（规划中）：**唯一的 C ABI 边界**，cbindgen 导出；粗粒度（一次 `process(event)` 返回整帧；提供方结果 `deliver(generation, bytes)` 推回）、固定布局 struct、UTF-8 字节切片、opaque handle；词文本零拷贝从 mmap 基址直读（`TextRef::Static { word_id }`）。unsafe 只允许在 `lingxi-format` 与 `lingxi-ffi`。
 - **Swift 层**（私有，闭源）：IMKit / UIKit / AppKit、生命周期、权限、UI、音频采集、Core ML、Apple Foundation Models、网络传输、StoreKit、Keychain。Swift 实现 Provider 接口并经 FFI 回调；**Rust 不认识任何 Apple 类型**（不出现 `UITextDocumentProxy`、`IMKInputController` 之类）。
 - 引擎单线程；`lingxi-ai` 同为单线程状态机，异步只发生在 Swift 提供方内部，结果经 `deliver` 推回。宿主按值拿 `Frame`；按键处理永不 panic、永不返回错误。
+- **时间由宿主注入**（2026-09-24 修订（分期 4））：Rust 层不读时钟、不起线程、不设定时器。引擎与学习层只认逻辑 tick（每次上屏加一）；落盘由宿主在看到 `Frame.persist_hint` 后调用唯一入口 `Engine::persist()`，停用与退出时必调。`lingxi-ai` 的 Scheduler 需要毫秒级 debounce 时，由宿主把单调时间戳 `now_ms` 作为事件的一部分传入，Scheduler 是按注入时间推进的纯状态机，定时器由 Swift 持有。
 - 数据两层：只读 mmap 静态基座（`seed.lx` / `base.lx`）+ 内存动态学习层防抖落盘 TSV；用户永不手动导入词库。
 
 ## 6a. AI 铁律（2026-09-23 新增）

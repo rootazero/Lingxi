@@ -9,3 +9,5 @@
 | P3 | `lingxi-ai`（公开，§9 第 3 项） | **Scheduler 在「不调系统 API」下如何拿到时间**：宪法 §6 规定全部 Rust crate 不调系统 API、`tokio` 不进任何 crate，而 §6a 第 2 条要求 Scheduler 做 50–500ms 的 debounce 与取消。候选：(a) 宿主经 C ABI 注入单调时间戳（`process(event, now_ms)` 或独立 `tick(now_ms)`），Scheduler 纯粹按注入的时间推进，定时器由 Swift 持有；(b) Scheduler 只输出「下次唤醒需要的延迟」，宿主负责计时并回调；(c) 允许 `std::time::Instant`（不是网络也不是平台 API，但会破坏「宿主换成 CLI 一行不改」的可复现测试）。倾向 (a)+(b) 组合：时间是事件的一部分，Scheduler 是纯状态机，测试可用假时钟逐帧推进 | 与 `lingxi-ffi` 的事件结构耦合；分期 4 的落盘防抖（引擎 spec §8.3「on_commit 后防抖 2 秒」）先遇到同一个问题，**分期 4 的裁决即为先例**，lingxi-ai 沿用而不另起一套 |
 
 追加规则：裁决后在下方追加一行 `- P<n> 裁决（YYYY-MM-DD）：<结论> — <spec 路径与节号>`。
+
+- P3 裁决（2026-09-24）：Rust 层不读时钟、不起线程；时间一律由宿主注入。引擎分期 4 用逻辑 tick（每次上屏加一）做衰减与落盘节奏，宿主看到 `Frame.persist_hint` 调 `Engine::persist()`；lingxi-ai 需要毫秒时由宿主把 `now_ms` 作为事件的一部分传入，Scheduler 是纯状态机，定时器由 Swift 持有 — 宪法 §6「时间由宿主注入」；引擎 spec `lingxi-core/docs/superpowers/specs/2026-09-19-lingxi-core-engine-design.md` §5.2、§8.3（2026-09-24 修订（分期 4））

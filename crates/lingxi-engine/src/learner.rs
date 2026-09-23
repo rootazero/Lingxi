@@ -1,0 +1,179 @@
+//! 学习接缝（spec §8.1，2026-09-24 修订（分期 4））：`Learner` trait 与上屏记录。
+//! 定义在引擎里，由 `lingxi-learning` 的 `FileLearner` 实现（它依赖引擎）。引擎自身永不做文件
+//! I/O：落盘经 `Learner::persist` 委托。`NoLearner` 是什么都不学的空实现。
+use lingxi_dict::{Dictionary, WordId};
+
+/// 学习层。引擎单线程调用；是否要求 `Send` 交 lingxi-ffi spec 裁决（spec §13）。
+pub trait Learner {
+    /// 用户词典视图；没有可见用户词时 `None`。引擎经 `Lexicon` 与 base 一起查。
+    fn user_words(&self) -> Option<&Dictionary>;
+    /// 用户词典每重建一次加一；引擎据此判断用户词 id 是否失效。
+    fn user_words_epoch(&self) -> u32;
+    /// 个人权重 `min(ln(1 + heat_now), WEIGHT_CAP)`；没见过的文本为 0。
+    fn weight(&self, text: &str) -> f32;
+    /// 个人 n-gram 的 (对数概率, 插值系数 μ)；前词从未见过为 `None`。v1 引擎只传一个前词。
+    fn personal_log_prob(&self, context: &[&str], word: &str) -> Option<(f32, f32)>;
+    /// 一次正向上屏；只在学习开启时由引擎调用，逻辑 tick 在实现里加一。
+    fn on_commit(&mut self, commit: &Commit);
+    /// 自上次 `persist` 起累计上屏数达到阈值。
+    fn persist_hint(&self) -> bool;
+    /// 唯一落盘入口的委托；只标记待重建，不重建用户词典。
+    fn persist(&mut self) -> Result<(), LearnError> {
+        Ok(())
+    }
+    /// 合成为空时由引擎调用，执行 `persist` 推迟的用户词典重建。
+    fn rebuild_if_pending(&mut self) {}
+}
+
+/// 一次全覆盖上屏的记录（spec §7.4、§8.1）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Commit {
+    /// 已上屏段依次加本次候选段（整句展开成逐词段）。
+    pub segments: Vec<CommittedSegment>,
+    /// 上次上屏末词的文本：个人 n-gram 的前文。
+    pub context: Option<String>,
+    /// 拼接词：建词规则合规时引擎总是填充，不合规为 `None`。
+    pub joined: Option<JoinedWord>,
+}
+
+/// 各段文本与规范音节依次拼接；`exists` 由 `Lexicon::find` 判定（base 或用户词典已有同音同字词）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JoinedWord {
+    pub text: String,
+    pub syllables: Vec<u16>,
+    pub exists: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommittedSegment {
+    pub text: String,
+    /// 规范音节（`Lexicon::key_of`），不取输入路径；`Raw` 段为空。
+    pub syllables: Vec<u16>,
+    pub source: SegmentSource,
+    /// 显式点选（词、字、补全，含 `Space` 选中第 0 位）为真；整句顺带的词段为假。
+    pub selected: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegmentSource {
+    Static(WordId),
+    User(WordId),
+    Sentence,
+    Completion,
+    Raw,
+}
+
+/// 学习层落盘失败；`Engine::persist` 把它包成 `Error::Learning`（spec §10）。
+#[derive(Debug, thiserror::Error)]
+pub enum LearnError {
+    #[error("learning io: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("persist `{file}`: {source}")]
+    Persist {
+        file: String,
+        source: std::io::Error,
+    },
+}
+
+/// 什么都不学的学习层：挂上它时引擎行为与不挂相同。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NoLearner;
+
+impl Learner for NoLearner {
+    fn user_words(&self) -> Option<&Dictionary> {
+        None
+    }
+
+    fn user_words_epoch(&self) -> u32 {
+        0
+    }
+
+    fn weight(&self, _text: &str) -> f32 {
+        0.0
+    }
+
+    fn personal_log_prob(&self, _context: &[&str], _word: &str) -> Option<(f32, f32)> {
+        None
+    }
+
+    fn on_commit(&mut self, _commit: &Commit) {}
+
+    fn persist_hint(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::Error;
+
+    fn commit() -> Commit {
+        Commit {
+            segments: vec![CommittedSegment {
+                text: "我".into(),
+                syllables: vec![1],
+                source: SegmentSource::Static(7),
+                selected: true,
+            }],
+            context: None,
+            joined: None,
+        }
+    }
+
+    #[test]
+    fn no_learner_is_inert() {
+        let mut learner = NoLearner;
+        assert!(learner.user_words().is_none());
+        assert_eq!(learner.user_words_epoch(), 0);
+        assert_eq!(learner.weight("我"), 0.0);
+        assert_eq!(learner.personal_log_prob(&["我"], "爱"), None);
+        learner.on_commit(&commit());
+        assert!(!learner.persist_hint());
+        assert!(learner.persist().is_ok());
+        learner.rebuild_if_pending();
+    }
+
+    #[test]
+    fn learner_is_object_safe_and_boxable() {
+        let mut boxed: Box<dyn Learner> = Box::new(NoLearner);
+        boxed.on_commit(&commit());
+        assert!(boxed.user_words().is_none());
+    }
+
+    #[test]
+    fn persist_errors_name_the_file_and_wrap_into_engine_errors() {
+        let err = LearnError::Persist {
+            file: "counts.tsv".into(),
+            source: std::io::Error::other("disk full"),
+        };
+        let message = err.to_string();
+        assert!(
+            message.contains("counts.tsv") && message.contains("disk full"),
+            "{message}"
+        );
+        let engine: Error = err.into();
+        assert!(matches!(
+            engine,
+            Error::Learning(LearnError::Persist { .. })
+        ));
+        let io: LearnError = std::io::Error::other("x").into();
+        assert!(matches!(io, LearnError::Io(_)));
+    }
+
+    #[test]
+    fn records_compare_by_value() {
+        let joined = JoinedWord {
+            text: "豪的".into(),
+            syllables: vec![1, 2],
+            exists: false,
+        };
+        let with_joined = Commit {
+            joined: Some(joined.clone()),
+            ..commit()
+        };
+        assert_eq!(with_joined.clone(), with_joined);
+        assert_ne!(with_joined, commit());
+        assert_ne!(SegmentSource::Static(1), SegmentSource::User(1));
+    }
+}

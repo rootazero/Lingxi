@@ -1,4 +1,4 @@
-//! 引擎门面：按键 → Frame。平台无关；整句转换、上屏与联想在此 crate，学习在 lingxi-learning（分期 4）。
+//! 引擎门面：按键 → Frame。平台无关；整句转换、上屏与联想在此 crate，学习数据的内存表与落盘在 lingxi-learning（经 `Learner` 接缝）。
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
@@ -12,6 +12,7 @@ pub mod engine;
 pub mod error;
 pub mod explain;
 pub mod lattice;
+pub mod learner;
 pub mod preedit;
 pub mod scorer;
 pub mod types;
@@ -24,5 +25,10 @@ pub use config::EngineConfig;
 pub use engine::Engine;
 pub use error::Error;
 pub use explain::{ArcTrace, Explain};
-pub use lingxi_pinyin::{FUZZY_RULES, FuzzyRule, InputScheme};
+pub use learner::{
+    Commit, CommittedSegment, JoinedWord, LearnError, Learner, NoLearner, SegmentSource,
+};
+// 学习层（lingxi-learning）只依赖引擎：词典与音节表的类型、函数从这里再导出。
+pub use lingxi_dict::{Dictionary, Entry, MAX_SYLLABLES, MAX_TEXT_BYTES, WordId};
+pub use lingxi_pinyin::{FUZZY_RULES, FuzzyRule, InputScheme, syllable, syllable_id};
 pub use types::{Candidate, CandidateKind, Frame, KeyEvent, PreeditKind, PreeditSegment, TextRef};

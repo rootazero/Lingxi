@@ -73,7 +73,11 @@ impl<'a> Scorer<'a> {
 
     /// `abbrev × ABBREV_PENALTY + partial × PARTIAL_PENALTY + fuzzy × FUZZY_PENALTY +
     /// correction × CORRECTION_PENALTY`（spec §7.2）；按条数线性累加，不看位置。
+    /// 全精确时直接返回 +0.0：`0 × 负惩罚` 得 −0.0，explain 会打印「-0.00」。
     pub fn spelling_penalty(&self, spelling: &SpellingStats) -> f32 {
+        if spelling.is_exact() {
+            return 0.0;
+        }
         let p = self.penalties;
         f32::from(spelling.abbrev) * p.abbrev
             + f32::from(spelling.partial) * p.partial
@@ -183,6 +187,8 @@ mod tests {
         };
         assert_eq!(scorer.spelling_penalty(&stats), -1312.0);
         assert_eq!(scorer.spelling_penalty(&exact()), 0.0);
+        // 是 +0.0 而不是 0 × 负惩罚得到的 −0.0：explain 不打印「-0.00」，`total_cmp` 也不区分
+        assert!(scorer.spelling_penalty(&exact()).is_sign_positive());
         let d = EngineConfig::default();
         let defaults = Scorer::new(&dict, None, &d);
         let one_each = SpellingStats {

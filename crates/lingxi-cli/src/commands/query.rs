@@ -125,4 +125,15 @@ mod tests {
             "explain:\n  我  [0..2]  unigram -2.80  spelling 0.00  transition -1.00  total -1.00\nlosers: (none)\n"
         );
     }
+
+    #[test]
+    fn exact_arcs_render_spelling_as_zero_not_negative_zero() {
+        let mut engine = Engine::new(Base::from_tsv(SAMPLE).unwrap(), EngineConfig::default());
+        for key in b"woshi" {
+            engine.handle(KeyEvent::Char(*key));
+        }
+        let text = render_explain(&engine.explain());
+        assert_eq!(text.matches("spelling 0.00").count(), 2, "{text}");
+        assert!(!text.contains("-0.00"), "{text}");
+    }
 }

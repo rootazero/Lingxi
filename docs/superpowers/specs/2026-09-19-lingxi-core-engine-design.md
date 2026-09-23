@@ -1,15 +1,15 @@
 # 灵犀核心引擎 v1 设计（lingxi-core）
 
 - 日期：2026-09-19
-- 状态：设计已逐节确认；计划 1（分期 0–1）已实施合入 main；2026-09-20 按计划 2 的 brainstorm 修订 §5.3、§6.1、§6.2、§7.2、§7.3、§9、§12、附录 B，修订处标「2026-09-20 修订」；同日按计划 3 的 brainstorm 修订 §7.1–7.5、§9.2、§10、§11、§12、附录 B，修订处标「2026-09-20 修订（计划 3）」；计划 3（分期 3）已实施合入 main（2026-09-20，fast-forward 至 eda9cfc）
-- 上游文档：`/Volumes/TBU/Workspace/Lingxi/Resonance_Architecture_Notes.md`（整体架构笔记）
-- 本文只覆盖第一个子项目：平台无关的 Rust 中文转换引擎。iOS 键盘 UI、FFI 桥接、AI 云端、语音、macOS 输入法各自另立 spec。
+- 状态：设计已逐节确认；计划 1（分期 0–1）已实施合入 main；2026-09-20 按计划 2 的 brainstorm 修订 §5.3、§6.1、§6.2、§7.2、§7.3、§9、§12、附录 B，修订处标「2026-09-20 修订」；同日按计划 3 的 brainstorm 修订 §7.1–7.5、§9.2、§10、§11、§12、附录 B，修订处标「2026-09-20 修订（计划 3）」；计划 3（分期 3）已实施合入 main（2026-09-20，fast-forward 至 eda9cfc）；2026-09-21 修订 §1、§3「子项目顺序」与宿主称谓（定位改为 AI 输入法，AI + 语音移入 Rust 层为第一优先，macOS 成为第一个宿主），修订处标「2026-09-21 修订」
+- 上游文档：`/Volumes/TBU/Workspace/Lingxi/Lingxi_Architecture_Notes.md`（整体架构笔记）与 `/Volumes/TBU/Workspace/Lingxi/CLAUDE.md`（项目宪法）
+- 本文只覆盖第一个子项目：平台无关的 Rust 中文转换引擎。AI 与语音（Rust 层）、macOS 输入法（IMKit + FFI 桥接）、iOS 键盘扩展各自另立 spec（2026-09-21 修订：原列「iOS 键盘 UI、FFI 桥接、AI 云端、语音、macOS 输入法」）。
 
 ## 1. 背景与目标
 
-灵犀（Lingxi）是面向 iOS 16+ 的中文输入法，Open Core 模式：Rust 核心开源，Swift UI 闭源上 App Store。核心引擎是最大的技术未知，因此第一个子项目先把它打穿。
+灵犀（Lingxi）是面向现代苹果生态（macOS 与 iOS 16+）的 AI 中文输入法——键盘与语音都以 AI 为基底，本引擎是离线毫秒级的地板而非天花板（2026-09-21 修订：原写「面向 iOS 16+ 的中文输入法」）。Open Core 模式：Rust 核心开源，Swift UI 闭源上 App Store。核心引擎是最大的技术未知，因此第一个子项目先把它打穿。
 
-v1 目标：给定按键序列（全拼或小鹤双拼），在毫秒级内返回与 iOS 原生键盘同构的候选列表（整句在前、前缀词在后），支持部分上屏续打、上屏后联想、越用越准的用户学习；在命令行里可复现地评测准确率、延迟与内存。
+v1 目标：给定按键序列（全拼或小鹤双拼），在毫秒级内返回与苹果原生输入法（macOS 简体拼音 / iOS 键盘）同构的候选列表（整句在前、前缀词在后；2026-09-21 修订：原写「与 iOS 原生键盘同构」），支持部分上屏续打、上屏后联想、越用越准的用户学习；在命令行里可复现地评测准确率、延迟与内存。
 
 ## 2. 范围
 
@@ -34,7 +34,7 @@ v1 目标：给定按键序列（全拼或小鹤双拼），在毫秒级内返�
 
 | 决策 | 选择 | 理由 |
 |---|---|---|
-| 子项目顺序 | 引擎 → iOS UI → FFI 集成 → AI → 语音 → macOS | 引擎是最大未知，且不依赖 UI 即可测 |
+| 子项目顺序 | 引擎 → AI + 语音（Rust 层）→ macOS 宿主（IMKit + FFI）→ iOS 键盘扩展（2026-09-21 修订：原为「引擎 → iOS UI → FFI 集成 → AI → 语音 → macOS」） | 引擎是最大未知，且不依赖 UI 即可测；AI 与语音是产品基底且平台无关，先于任何宿主；macOS 无内存沙盒、可端侧语音，先做第一个宿主 |
 | 参考项目 qingjian（GPL-3.0-or-later） | 只学设计，不依赖不复制代码 | 依赖或复制会把闭源 UI 拖成 GPL，Open Core 失效 |
 | 参考项目 rime-ice（GPL-3.0 only） | 数据通过导入器使用，`base.lx` 以 GPL 分发且不进 App Store 包 | 数据是运行时读取的独立作品，不传染代码；不进安装包绕开 App Store 与 GPL 的灰区 |
 | 参考项目 squirrel / librime | 只学设计 | 引擎走 Rust 自研（方案 A），不封装 librime |
@@ -54,7 +54,7 @@ v1 目标：给定按键序列（全拼或小鹤双拼），在毫秒级内返�
 |---|---|---|
 | 整句字准确率 | ≥ 85%，top-1 | 留出维基 1% 与手写 200 句各自达标；留出 LCCC 只报数字 |
 | 整句首选率 | 报告，不设底线 | 同上三个集合 |
-| 单键查询延迟 | p99 ≤ 5ms | `lingxi-cli bench`，Apple Silicon Mac，Release；真机数字留给第三子项目 |
+| 单键查询延迟 | p99 ≤ 5ms | `lingxi-cli bench`，Apple Silicon Mac，Release；真机数字留给宿主子项目（2026-09-21 修订：原「第三子项目」） |
 | 引擎匿名内存 | ≤ 15MB | `phys_footprint` 分开匿名与映射页 |
 | `base.lx` 体积 | ≤ 40MB | 构建报告 |
 | `seed.lx` 体积 | ≤ 8MB | 构建报告 |
@@ -156,7 +156,7 @@ tools/corpus      Python：维基与 LCCC 下载、OpenCC 繁转简、清洗切�
 
 ### 6.6 内存模型
 - 只读映射按需换页，未访问页不进 RSS。匿名内存只有 DAG、词图、`SpanCache`、束、学习表。
-- 未验证假设：iOS jetsam 的 `phys_footprint` 不计干净的文件映射页。第三子项目用几十行 spike 实测；若不成立，退路是 `seed.lx` 级别的小词库常驻加热节映射，格式不变。
+- 未验证假设：iOS jetsam 的 `phys_footprint` 不计干净的文件映射页。iOS 宿主子项目用几十行 spike 实测（2026-09-21 修订：原「第三子项目」）；若不成立，退路是 `seed.lx` 级别的小词库常驻加热节映射，格式不变。
 
 ## 7. 转换流水线与引擎 API
 
@@ -221,7 +221,7 @@ pub struct ArcTrace { pub text: String, pub key_range: (u16, u16), pub unigram: 
 ```
 
 - `Base` 由路径打开：`Base::open(path) -> Result<Base, Error>`。引擎一次只持有一份；宿主换数据时重建引擎。
-- `TextRef::Static` 供第三子项目零拷贝：Swift 端从 mmap 基址加 `SLOT[word_id]` 的偏移读文本。合成整句必然是新字符串，走 `Owned`。
+- `TextRef::Static` 供宿主子项目（FFI）零拷贝（2026-09-21 修订：原「第三子项目」）：Swift 端从 mmap 基址加 `SLOT[word_id]` 的偏移读文本。合成整句必然是新字符串，走 `Owned`。
 - 所有可调常数集中在 `lingxi-engine/src/constants.rs`（2026-09-20 修订（计划 3）：不另建 `ranking/` 目录），`EngineConfig` 可覆盖，`EngineConfig::set(name, value) -> Result<(), Error>` 承接 CLI `--tune 名=值`，未知名字报错并列出合法名。
 - `handle` 永不 panic、永不返回错误。
 
@@ -324,7 +324,7 @@ pub enum SegmentSource { Static(u32), User, Sentence, Raw }
 5. 性能收口：`SpanCache`、`lookup_top(specs, n)`、`bench`、`--tune` 调参，验收报告（2026-09-20 修订（计划 3）：增量路径前移到分期 3）
 
 ## 13. 风险与未验证假设
-- iOS jetsam 是否计入干净映射页：第三子项目 spike 验证。
+- iOS jetsam 是否计入干净映射页：iOS 宿主子项目 spike 验证（2026-09-21 修订：原「第三子项目」）。
 - 85% 字准确率是经验估计；基线不到时先看数据（剪枝、切词、多音字），再看算法（trigram、神经重排）。
 - 腾讯词向量按字推音的多音字错误会被语言模型放大；构建报告盯数量，必要时对未覆盖多音字词提高准入阈值。
 - rime-ice 上游「华宇野风系统词库」来源不清；我们以 GPL 分发 `base.lx` 并不进安装包，把风险限制在下载服务侧。

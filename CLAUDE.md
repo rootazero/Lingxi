@@ -1,33 +1,81 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
 # lingxi-core
 
-灵犀中文输入法的核心引擎，平台无关的 Rust workspace。设计见 `docs/superpowers/specs/2026-09-19-lingxi-core-engine-design.md`，计划见 `docs/superpowers/plans/`（计划 1–3 已实施）。
+灵犀（Lingxi）中文输入法的核心引擎：平台无关的 Rust workspace，全拼 / 小鹤双拼按键 → 候选。本仓库公开（MIT OR Apache-2.0）。项目级宪法（定位、Open Core 边界、许可与隐私红线、子项目顺序）在父目录的 `../CLAUDE.md`（私有仓库，不在本仓库内）。
 
-## 硬约束
-- 引擎 crate（lingxi-format / pinyin / dict / lm / engine / learning）不调用系统 API、不联网；文件 I/O 只在加载与落盘入口。
+- 设计（唯一真相）：`docs/superpowers/specs/2026-09-19-lingxi-core-engine-design.md`，状态行记录已合入的计划，修订处逐一标日期
+- 计划：`docs/superpowers/plans/`（计划 1–3 = 分期 0–3 已合入 main；分期 4 学习与落盘、分期 5 性能收口未做）
+- 数据配方与构建报告：`docs/data/`；评测基线与剪枝对比：`docs/eval/`
+
+## 硬约束（spec §5.2，CI 检查）
+- 引擎 crate（lingxi-format / pinyin / dict / lm / engine / learning）不调用系统 API、不联网；文件 I/O 只在加载与落盘入口。判定：宿主从 macOS IMK 换成 iOS 扩展或 CLI，引擎一行不改。
 - 热路径依赖白名单：memmap2、zerocopy、thiserror、foldhash、log。serde 只准在 tools/ 与 lingxi-cli；tokio 不进引擎；rayon 只准在 tools/。
 - unsafe 只允许在 lingxi-format，每处写明不变量；其余 crate `#![forbid(unsafe_code)]`。
-- 非测试代码禁 unwrap/expect（clippy deny）。
+- 非测试代码禁 unwrap/expect（workspace clippy deny）；测试模块用 `#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]`，集成测试文件与 `testkit.rs` 顶部 `#![allow(...)]`。
 - 文件 200–400 行、上限 800；函数 50 行内；嵌套 ≤ 4 层。
-- 引擎对外接口按值返回新对象；按键处理永不 panic、永不返回错误。
-- 覆盖率 ≥ 80%。
-- 不引入 GPL 代码；GPL 数据只能经 lx-build 导入器进入可下载的 base.lx。
-- 测试固定件、样例、注释不得复制 rime-ice 内容；GPL 数据只经 `lx-build import-rime` 运行时读取。
+- 引擎对外接口按值返回新对象；按键处理永不 panic、永不返回错误（切片一律 `get(..)`，来自磁盘或计算的索引不信任）。
+- 覆盖率 ≥ 80%（计划 3 合入时 96.95%）。
+- 不引入 GPL 代码。rime-ice（GPL）数据只经 `lx-build import-rime` 运行时读取进可下载的 base.lx；测试固定件、样例、注释、`--report` 输出不得含 rime-ice 词条；`assets/eval/hand-200.tsv` 的句子必须原创。
+- `data/` 与 `*.lx` 不入库（`assets/**/*.lx` 例外，目前为空）；不提交二进制 `.lx` 固定件，整句用例用 `assets/sample/sample-bigram.tsv`。
+- 所有可调常数在 `crates/lingxi-engine/src/constants.rs`（spec 附录 B），`EngineConfig::set(名, 值)` 承接 CLI `--tune`；魔数不散落别处。
+
+## 架构概览
+crate 依赖单向无环；`tools/lx-build` 依赖 format / pinyin / dict / lm。
+
+```
+lingxi-format   .lx 容器：32 字节 header、分节表、零拷贝 Table<T>/Text（Owned 与 Mapped 共用查询代码）、写入器
+  ← lingxi-pinyin   音节表（字母序编号 = 音节 id）、全拼音节 DAG 边、SyllableSpec{lo,hi,full}、小鹤双拼解码
+  ← lingxi-dict     KIDX/SLOT/TEXT 视图，按位置二分收窄；槽下标即词 id
+  ← lingxi-lm       BOFF/BSUC/SSUC bigram CSR 视图（只依赖 format，不认识词文本）
+  ← lingxi-engine   Engine 门面（见下）
+  ← lingxi-cli      `lingxi query` / `lingxi eval`（`bench` 在分期 5）
+```
+
+跨文件才看得懂的几件事：
+- **词库与语言模型在同一个 `.lx`**，词 id 就是 SLOT 下标，二者绑定版本；`seed.lx` 与 `base.lx` 的 id 空间不同，所以学习数据一律以文本为键。打开时校验 header 的音节表哈希与 lingxi-pinyin 静态表一致。
+- **按键流水线**（lingxi-engine）：`KeyEvent` → `composition`（已上屏段 + 剩余键，纯数据）→ `dag`（音节 DAG；无法解释的键成 1 键占位边）→ `lattice/arcs`（每格查词 6 / 简拼格 20）→ `lattice/beam`（束宽 8、按末词 Viterbi 合并、全确定排序）→ `candidates`（整句在前；前缀词分「全精确音节」与「含简拼/半音节」两层；按文本去重）→ `preedit` → `Frame`。`engine.rs` 只做事件分发；转移分只在 `scorer.rs` 一处定义。
+- **增量**：节点 j 只依赖前 j 个键与首词上下文；追加键只算新节点，退格弹节点，部分上屏 / 上下文变化 / `reset` 整体重放。`tests/lattice_prop.rs` 保证逐键结果等于整体重算。
+- **首词上下文**：本次已上屏段末词 > 引擎记住的上次上屏末词 > `<s>`（SSUC）。`Escape` 不清记忆，`reset()` 清。
+- **无语言模型的 Base**（`assets/sample/sample.tsv`）退化为一元，只测状态机与排序规则，不测准确率；`eval` 对它只告警不报错。
+- **trait 接缝**（spec §5.3 / §8.1，分期 4 才定义，代码里现在没有）：`Learner`（用户词、个人 n-gram、上屏回调；`on_commit` 调用点是 `engine.rs` 全覆盖上屏处的「分期 4」注释）与 `SentenceScorer`（前 K=3 条整句重打分，AI 重排的落点）。
+- `testkit` feature 把固定件构造暴露给 lingxi-cli 的测试，不是引擎 API。
+- **数据生产**：`tools/corpus`（Python/uv，只产纯文本，版本钉在 `sources.toml`）→ `lx-build import-rime / import-seed → count → pack → keys`，串在根 `Makefile`；中间格式 `vocab.tsv` 五列（文本、音节、权重、读音先验、flags）；`--primary` 做主读音平局修正；`--max-successors 256` 是评测定下的剪枝（`docs/eval/2026-09-20-pruning.md`）。
 
 ## 常用命令
 ```bash
+# 门禁（与 CI 一致）
+cargo fmt --all --check
+cargo clippy --all-targets --all-features -- -D warnings
 cargo test --workspace
-cargo clippy --all-targets -- -D warnings
-cargo fmt --all
 cargo llvm-cov --workspace --fail-under-lines 80
+cargo audit
+cargo check -p lingxi-engine --target aarch64-apple-ios
+uv run --directory tools/corpus pytest -q
+
+# 单个测试
+cargo test -p lingxi-engine --test golden                    # 一个集成测试文件
+cargo test -p lingxi-engine --test golden -- quanpin_xian     # 按名字过滤
+cargo test -p lingxi-dict lookup::                            # 某模块的单元测试
+cargo test -p lx-build --test cli
+
+# 查询与评测（后两条需先 make all 生成 data/out/base.lx）
 cargo run -p lingxi-cli -- query hcde --scheme xiaohe --dict assets/sample/sample.tsv
 cargo run --release -p lingxi-cli -- query woxian --dict data/out/base.lx --explain --tune beam_width=4
 cargo run --release -p lingxi-cli -- eval --set assets/eval/hand-200.tsv --scheme xiaohe --dict data/out/base.lx --report /tmp/hand.md
-make eval            # 六份基线报告到 docs/eval/
-make hand-keys       # 重生成 hand-200 的按键列
-cargo check -p lingxi-engine --target aarch64-apple-ios
-make all LIMIT=3000
-uv run --directory tools/corpus pytest -q
+
+# 数据生产（产物全在 data/，gitignore；全量约 12–15 分钟，见 docs/data/reports/）
+make all LIMIT=3000                                          # 开发迭代只取前 N 篇
+make all                                                     # 全量：seed base keys check
+make base BASE_NAME=base-b4 PACK_FLAGS="--min-bigram 4"      # 剪枝变体
+make eval                                                    # 六份基线报告到 docs/eval/<日期>-<集合>-<方案>.md
+make hand-keys                                               # 重生成 hand-200 的按键列
+cargo run --release -p lx-build -- report data/out/base.lx --word 我 --top 10
 ```
 
+在 `.claude/worktrees/` 下的工作树里跑 `make` 要加 `DATA=../../../data`（相对路径；绝对路径会让 Python 步骤出错）；真实数据只在主检出。
+
 ## 提交
-`<type>: <description>`，type ∈ feat fix refactor docs test chore perf ci。不加署名行。交流用中文，标识符用英文。
+`<type>: <description>`，type ∈ feat fix refactor docs test chore perf ci。不加署名行。交流用中文，标识符用英文。设计变更先改 spec 并标「YYYY-MM-DD 修订」，再改代码。

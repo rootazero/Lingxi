@@ -47,18 +47,18 @@
 两条线：**线 1** = `lingxi-engine`、`lingxi-cli`，以及本期要动的其余既有文件（format / dict / lm 的熵减、spec、CLAUDE.md、`docs/eval/`）；**线 2** = `crates/lingxi-learning/**` 与只属于它的 `Cargo.lock` 条目。
 
 规则：
-1. 两条线不得修改同一文件。`Cargo.toml`（workspace 根）只在 Task 1 改；`Cargo.lock` 在合并前只由线 2 的 Task 11 改（线 1 合并前不加任何依赖，`lingxi-learning` 的 workspace 依赖项没有成员引用，不进锁文件），合并后只由线 1 的 Task 21 改。
-2. **分叉点**：线 2 依赖的引擎接口（`Learner` trait、`Commit` / `CommittedSegment` / `SegmentSource` / `JoinedWord`、`LearnError`、`NoLearner`，以及 `Dictionary` / `Entry` / `WordId` / `MAX_SYLLABLES` / `MAX_TEXT_BYTES` / `syllable` / `syllable_id` 的再导出）全部由 Task 1 单独交付并提交。线 2 从 Task 1 的提交建分支：在主检出执行 `git worktree add .claude/worktrees/phase-4-learning-l2 -b phase-4-learning-l2 phase-4-learning`（此时 `phase-4-learning` 恰好停在 Task 1 的提交上；若线 1 已往前走，改用 Task 1 提交的哈希）。`LearnerConfig` 按 spec §7.5 属于 `lingxi-learning`，由线 2 的 Task 11 交付，不在分叉点里。
+1. 两条线不得修改同一文件。`Cargo.toml`（workspace 根）只在合并后的 Task 21 改（加 `lingxi-learning` workspace 依赖项，供 CLI 引用；学习 crate 自身靠 `members = ["crates/*"]` 自动纳入，不需要它）；`Cargo.lock` 在合并前只由线 2 的 Task 11 改（线 1 合并前不加任何依赖），合并后只由线 1 的 Task 21 改。
+2. **分叉点**：线 2 依赖的引擎接口（`Learner` trait、`Commit` / `CommittedSegment` / `SegmentSource` / `JoinedWord`、`LearnError`、`NoLearner`，以及 `Dictionary` / `Entry` / `WordId` / `MAX_SYLLABLES` / `MAX_TEXT_BYTES` / `syllable` / `syllable_id` 的再导出）全部由 Task 1 单独交付并提交（Task 1 不动根 `Cargo.toml`）。线 2 从 Task 1 的提交建分支：在主检出执行 `git worktree add .claude/worktrees/phase-4-learning-l2 -b phase-4-learning-l2 phase-4-learning`（此时 `phase-4-learning` 恰好停在 Task 1 的提交上；若线 1 已往前走，改用 Task 1 提交的哈希）。`LearnerConfig` 按 spec §7.5 属于 `lingxi-learning`，由线 2 的 Task 11 交付，不在分叉点里。
 3. **合并点（唯一）**：线 1 的 Task 21 第一步把 `phase-4-learning-l2` 合进 `phase-4-learning`（`git merge --no-ff`）。前提是线 2 的 Task 20 已提交。线 1 各任务对线 2 的需要：Task 21 用 Task 19 的 `FileLearner`、`TableSizes`、`LoadReport`、`testkit::write_sample_tables`（feature `testkit`）；Task 22 用 Task 19 的 `FileLearner::open` / `persist` / `table_sizes`；Task 23 用 Task 16 的 `tsv::write::{word_line, count_line, ngram_line}` 与 `tsv::{header, WORDS_FILE, COUNTS_FILE, NGRAM_FILE}`；Task 24–26 需要全部。线 1 的 Task 2–10 与线 2 的 Task 11–20 完全并行。
 4. 全部完成后 `phase-4-learning` 以 `--ff-only` 合回 `main`（Task 26）。
 
 | 任务 | 线 | 依赖任务 | 拥有的文件（新建标 +） |
 |---|---|---|---|
-| 1 `Learner` 接缝与上屏记录类型 | 1 | — | `Cargo.toml`；`crates/lingxi-engine/src/{learner.rs+, lib.rs, error.rs}` |
+| 1 `Learner` 接缝与上屏记录类型 | 1 | — | `crates/lingxi-engine/src/{learner.rs+, lib.rs, error.rs}` |
 | 2 删除 `Kind::Learning` | 1 | 1 | `crates/lingxi-format/src/layout/{kind.rs, header.rs}`、`crates/lingxi-format/src/writer.rs`、`crates/lingxi-dict/src/{lx.rs, error.rs}`、`crates/lingxi-lm/src/{model.rs, error.rs}` |
 | 3 `Lexicon` 与单词典位置替换 | 1 | 1 | `crates/lingxi-engine/src/{lexicon.rs+, lib.rs, scorer.rs, lattice/mod.rs, lattice/arcs.rs, candidates/prefix.rs, candidates/completion.rs, candidates/sentence.rs, candidates/assemble.rs, explain.rs, engine.rs}`、`crates/lingxi-engine/tests/lattice_prop.rs` |
 | 4 R1 整句分层 | 1 | 3 | `crates/lingxi-engine/src/{lattice/mod.rs, candidates/sentence.rs, preedit.rs}`、`crates/lingxi-engine/tests/golden.rs`、`crates/lingxi-cli/tests/cli.rs` |
-| 5 `Scorer` 个人插值与用户词一元分 | 1 | 3 | `crates/lingxi-engine/src/{scorer.rs, constants.rs, config.rs, testkit.rs, candidates/prefix.rs}` |
+| 5 `Scorer` 个人插值与用户词一元分 | 1 | 3 | `crates/lingxi-engine/src/{scorer.rs, constants.rs, config.rs, testkit.rs, candidates/prefix.rs}`、`crates/lingxi-engine/tests/scorer_personal.rs+` |
 | 6 R2/R3 统一归并 | 1 | 4、5 | `crates/lingxi-engine/src/{candidates/prefix.rs, candidates/completion.rs, candidates/assemble.rs, engine.rs}`、`crates/lingxi-engine/tests/golden.rs` |
 | 7 上屏记录构造 | 1 | 6 | `crates/lingxi-engine/src/{commit.rs+, candidates/sentence.rs, preedit.rs, constants.rs, lib.rs}` |
 | 8 引擎学习接线 I（回调） | 1 | 7 | `crates/lingxi-engine/src/{engine.rs, engine/learning.rs+, composition.rs, preedit.rs}`、`crates/lingxi-engine/tests/learning.rs+` |
@@ -74,7 +74,7 @@
 | 18 内存表总成（`on_commit` 逻辑） | 2 | 12–17 | `crates/lingxi-learning/src/{tables/mod.rs+, tables/tests.rs+, lib.rs}` |
 | 19 `FileLearner` 与 testkit | 2 | 18 | `crates/lingxi-learning/src/{learner.rs+, testkit.rs+, lib.rs}` |
 | 20 属性测试 | 2 | 19 | `crates/lingxi-learning/tests/properties.rs+` |
-| 21 合入线 2；`eval --learner` | 1 | 9、10、**20（合并点）** | `crates/lingxi-cli/{Cargo.toml, src/commands/eval/mod.rs, src/commands/eval/learn.rs+, src/commands/eval/report.rs}`、`crates/lingxi-cli/tests/learning.rs+`、`Cargo.lock` |
+| 21 合入线 2；`eval --learner` | 1 | 9、10、**20（合并点）** | `Cargo.toml`（根）；`crates/lingxi-cli/{Cargo.toml, src/commands/eval/mod.rs, src/commands/eval/learn.rs+, src/commands/eval/report.rs}`、`crates/lingxi-cli/tests/learning.rs+`、`Cargo.lock` |
 | 22 `eval --learn` | 1 | 21 | `crates/lingxi-cli/src/commands/eval/{mod.rs, learn.rs, report.rs}`、`crates/lingxi-cli/tests/learning.rs` |
 | 23 `lingxi synth-learning` | 1 | 21 | `crates/lingxi-cli/src/{main.rs, commands/mod.rs, commands/synth.rs+}`、`crates/lingxi-cli/tests/learning.rs` |
 | 24 R1 下重扫模糊音 / 纠错惩罚 | 1 | 22 | `crates/lingxi-engine/src/{constants.rs, config.rs}`、spec 附录 B、`docs/eval/2026-09-24-phase-4.md+`、`../../../data/plan4/*.sh`（不入库） |
@@ -85,7 +85,7 @@
 
 spec 暗示但各任务的主测试没专门覆盖、最可能咬到用户的五类输入 / 失效模式（最可能的在前）。每条的测试已补进拥有该代码的任务：
 
-1. **用户词典重建时混进一条不合法条目**（拼接音节 > 8、某段音节为空、空文本）→ `Dictionary::from_entries` 对整批返回错误，全部用户词一起消失。期望：不合法条目在建词前被过滤，其余照常可查。→ Task 14 `words::tests::invalid_entries_are_filtered_before_building_the_book`；Task 7 `commit::tests::joined_respects_the_char_and_syllable_limits`（引擎侧护栏）。
+1. **用户词典重建时混进一条不合法条目**（拼接音节 > 8、某段音节为空、空文本）→ `Dictionary::from_entries` 对整批返回错误，全部用户词一起消失。期望：不合法条目在建词前被过滤，其余照常可查（引擎按 spec 总是填 `joined`，过滤只在学习层）。→ Task 14 `words::tests::invalid_entries_are_filtered_before_building_the_book`；Task 7 `commit::tests::joined_respects_the_char_limit_and_otherwise_always_fills`（钉住引擎照填）。
 2. **学习层给出零概率（`ln 0 = −∞`）、NaN 或越界的 μ** → 转移分变 NaN，束与候选排序失序。期望：插值结果有限，零概率只贡献 `ln(1 − μ)`，NaN 当作没有个人分。→ Task 5 `tests/scorer_personal.rs::mix_handles_zero_probability_nan_and_out_of_range_mu`。
 3. **学习文件存在但读不出**（非 UTF-8、首行坏、空文件、权限）→ 空表启动后下一次 `persist` 用空表覆盖用户文件。期望：原文件改名 `*.corrupt` 保留原字节，文件名进 `corrupt_files`，引擎照常启动。→ Task 17 `tsv::read::tests::unreadable_or_non_utf8_file_is_quarantined_not_overwritten`。
 4. **文本含空格、制表符或换行**（Raw 段、异常词库文本）→ n-gram 前文以空格连，读回时二元被当成三元；制表符打乱列。期望：含制表符 / 换行的文本不进任何表，含空格的文本照常计数但不进 n-gram 链；写出时仍逐条校验并计入 `dropped_entries`。→ Task 18 `tables::tests::texts_with_separators_never_enter_the_tables`；Task 16 `tsv::write::tests::invalid_fields_are_rejected`。
@@ -97,7 +97,7 @@ spec 暗示但各任务的主测试没专门覆盖、最可能咬到用户的五
 
 ```
 lingxi-core/
-├── Cargo.toml                                        workspace 依赖加 lingxi-learning（Task 1）
+├── Cargo.toml                                        workspace 依赖加 lingxi-learning（Task 21，合并后）
 ├── CLAUDE.md                                         流水线、命令、计划清单（Task 25）
 ├── crates/lingxi-format/src/…                        删 Kind::Learning（Task 2）
 ├── crates/lingxi-dict/src/{lx.rs,error.rs}           删 WrongKind（Task 2）
@@ -134,7 +134,7 @@ lingxi-core/
     └── superpowers/specs/…engine-design.md           附录 B 终值、状态行（Task 24、26）
 ```
 
-行数估算（新文件，含测试）：`learner.rs` ≈ 130、`lexicon.rs` ≈ 210、`commit.rs` ≈ 290、`engine/learning.rs` ≈ 110、`tests/learning.rs`（引擎）≈ 390；学习 crate：`constants.rs` ≈ 45、`config.rs` ≈ 75、`intern.rs` ≈ 110、`counts.rs` ≈ 190、`words.rs` ≈ 280、`ngram.rs` ≈ 230、`tsv/mod.rs` ≈ 60、`tsv/write.rs` ≈ 230、`tsv/read.rs` ≈ 250、`tables/mod.rs` ≈ 270、`tables/tests.rs` ≈ 260、`learner.rs` ≈ 230、`testkit.rs` ≈ 60、`tests/properties.rs` ≈ 190；CLI：`eval/learn.rs` ≈ 190、`synth.rs` ≈ 210、`tests/learning.rs` ≈ 230。改动后的既有文件：`engine.rs` ≈ 350、`scorer.rs` ≈ 390、`testkit.rs` ≈ 230、`eval/mod.rs` ≈ 190、`eval/report.rs` ≈ 280。`golden.rs` 已是 486 行，本期只改不增，新的学习黄金用例放 `tests/learning.rs`。学习 crate 的内存表测试单独成 `tables/tests.rs`，避免 `tables` 超 400 行。
+行数估算（新文件，含测试）：`learner.rs` ≈ 130、`lexicon.rs` ≈ 210、`commit.rs` ≈ 290、`engine/learning.rs` ≈ 110、`tests/learning.rs`（引擎）≈ 390；学习 crate：`constants.rs` ≈ 45、`config.rs` ≈ 75、`intern.rs` ≈ 110、`counts.rs` ≈ 190、`words.rs` ≈ 280、`ngram.rs` ≈ 230、`tsv/mod.rs` ≈ 60、`tsv/write.rs` ≈ 230、`tsv/read.rs` ≈ 250、`tables/mod.rs` ≈ 270、`tables/tests.rs` ≈ 260、`learner.rs` ≈ 230、`testkit.rs` ≈ 60、`tests/properties.rs` ≈ 190；CLI：`eval/learn.rs` ≈ 190、`synth.rs` ≈ 210、`tests/learning.rs` ≈ 230。改动后的既有文件：`engine.rs` ≈ 350、`scorer.rs` ≈ 390、`testkit.rs` ≈ 230、`eval/mod.rs` ≈ 190、`eval/report.rs` ≈ 280。`golden.rs` 已是 486 行，本期只在 Task 6 增约 9 行（补全位置断言），新的学习黄金用例放 `tests/learning.rs`。学习 crate 的内存表测试单独成 `tables/tests.rs`，避免 `tables` 超 400 行。
 
 **核心数据流（本期之后）**：`Engine::handle(Char)` → `Lattice::push_key(&Scorer, …)` → `arcs_into(&Lexicon, …)`（base 取前 6 / 20，user 全部追加）→ `Scorer::transition` = 静态 bigram 或一元 + 回退（用户词一元 = `user_unigram_floor + weight`）→ 前词已知时与 `Learner::personal_log_prob` 概率域插值 → + 拼写惩罚。`Engine::frame()`：`sentences` 按 R1（无简拼 / 半音节为第一层）排 → `rank`（前缀，`prefix_score` = 转移分 + base 词 weight）与 `completions` 合池 → `merge`（R2/R3 统一归并键）→ `assemble`。全覆盖上屏：`candidate_segments` → `Commit { segments, context, joined }` → `Learner::on_commit`（学习开启时）→ `settle`：`rebuild_if_pending`、epoch 变了就 `Lexicon::find` 重解析末词 → 重放空词图。宿主看 `Frame.persist_hint` 调 `Engine::persist()` → `FileLearner::persist` 原子写三个 TSV。
 
@@ -150,7 +150,6 @@ spec §8.1 的 trait 与类型定义在 `lingxi-engine`（`lingxi-learning` 依�
 - Create: `crates/lingxi-engine/src/learner.rs`
 - Modify: `crates/lingxi-engine/src/lib.rs:5-28`（模块表与再导出）
 - Modify: `crates/lingxi-engine/src/error.rs:1-15`（加 `Learning` 变体）
-- Modify: `Cargo.toml:11-16`（`[workspace.dependencies]` 加 `lingxi-learning`）
 - Test: `crates/lingxi-engine/src/learner.rs` 的 `mod tests`
 
 **Interfaces:**
@@ -165,7 +164,6 @@ spec §8.1 的 trait 与类型定义在 `lingxi-engine`（`lingxi-learning` 依�
   - `pub struct NoLearner;`（`Clone, Copy, Debug, Default, PartialEq, Eq`），`impl Learner for NoLearner`
   - `lingxi_engine::Error::Learning(LearnError)`（`#[from]`）
   - 再导出：`lingxi_engine::{Dictionary, Entry, WordId, MAX_SYLLABLES, MAX_TEXT_BYTES, syllable, syllable_id}`
-  - workspace 依赖项 `lingxi-learning = { path = "crates/lingxi-learning" }`（Task 21 的 CLI 与 Task 11 之后的任何成员用 `.workspace = true` 引用）
 
 - [ ] **Step 1: 写失败测试**
 
@@ -381,31 +379,17 @@ pub use lingxi_dict::{Dictionary, Entry, MAX_SYLLABLES, MAX_TEXT_BYTES, WordId};
 pub use lingxi_pinyin::{syllable, syllable_id};
 ```
 
-根 `Cargo.toml` 的 `[workspace.dependencies]` 在 `lingxi-lm = …` 行后加：
-
-```toml
-lingxi-learning = { path = "crates/lingxi-learning" }
-```
-
-- [ ] **Step 4: 验证 workspace 依赖项指向尚不存在的目录不报错（小实验）**
-
-线 1 上 `crates/lingxi-learning` 要到合并后才存在。Cargo 只在成员用 `.workspace = true` 引用时才解析 workspace 依赖项的路径——这是推断，先实测：
-
-Run: `cargo metadata --format-version 1 --no-deps > /dev/null && echo ok`
-Expected: `ok`。
-若报错（路径不存在），删掉刚加的那行根 `Cargo.toml`，并在本任务提交说明里写明：「workspace 依赖项改由 Task 11 在线 2 加」——此时 Task 11 负责在根 `Cargo.toml` 加这行（仍只有一条线改它），线 1 的 Task 21 在合并后引用；「并行线与依赖」表格的 `Cargo.toml` 归属同步改到 Task 11。
-
-- [ ] **Step 5: 跑测试确认通过**
+- [ ] **Step 4: 跑测试确认通过**
 
 Run: `cargo test -p lingxi-engine learner::`
 Expected: 4 passed。
 Run: `cargo clippy --all-targets --all-features -- -D warnings && cargo fmt --all --check`
 Expected: 干净。
 
-- [ ] **Step 6: 提交**
+- [ ] **Step 5: 提交**
 
 ```bash
-git add Cargo.toml crates/lingxi-engine/src/learner.rs crates/lingxi-engine/src/lib.rs crates/lingxi-engine/src/error.rs
+git add crates/lingxi-engine/src/learner.rs crates/lingxi-engine/src/lib.rs crates/lingxi-engine/src/error.rs
 git commit -m "feat: 引擎定义 Learner 接缝与上屏记录类型（分期 4 线 1 起点）"
 ```
 
@@ -1639,7 +1623,7 @@ git commit -m "refactor: Lexicon 统一 base 与用户两本词典，替换全�
 
 ### Task 4: R1——整句只按「含简拼 / 半音节」分层
 
-spec §7.3 第 1 条（裁决 R1）：整句 K 条先按 `abbrev + partial == 0` 分层（第一层在前），层内按分数降序；模糊音与纠错句与全精确句同在第一层，只靠拼写惩罚比分。实现：`lattice::Trace` 与 `Sentence` 增加 abbrev、partial 条数的累加字段，排序键换成分层字段；两条 tier 黄金用例翻转。`Trace.exact_keys` 保留（束内平局仍用它），`Sentence.exact_keys` 删除（不再有读者）。默认配置下（模糊音、纠错全关）整句只可能因简拼 / 半音节分层，结果与分期 3.5 逐字节相同。
+spec §7.3 第 1 条（裁决 R1）：整句 K 条先按 `abbrev + partial == 0` 分层（第一层在前），层内按分数降序；模糊音与纠错句与全精确句同在第一层，只靠拼写惩罚比分。实现：`lattice::Trace` 与 `Sentence` 增加 abbrev、partial 条数的累加字段，排序键换成分层字段；两条 tier 黄金用例翻转。`Trace.exact_keys` 保留（束内平局仍用它），`Sentence.exact_keys` 删除（不再有读者）。默认配置下（模糊音、纠错全关）整句只可能因简拼 / 半音节分层，结果预期不变，差异由 Task 25 Step 1 判定。
 
 **Files:**
 - Modify: `crates/lingxi-engine/src/lattice/mod.rs:23-30`（`Trace`）、`:112-129`（`trace`）、测试模块末尾
@@ -1713,7 +1697,7 @@ spec §7.3 第 1 条（裁决 R1）：整句 K 条先按 `abbrev + partial == 0`
 
 ```rust
 #[test]
-fn fuzzy_z_zh_sentence_outranks_a_lower_scoring_exact_rival() {
+fn fuzzy_z_zh_sentence_ranks_by_score_against_an_exact_rival() {
     // 固定件有「总 zong」：zongguo 既能全精确读成「总国」，也能经 z→zh 模糊读成「中国」。
     // 不开模糊音时「中国」不在整句层
     let mut plain = engine_lm("quanpin");
@@ -1732,7 +1716,7 @@ fn fuzzy_z_zh_sentence_outranks_a_lower_scoring_exact_rival() {
 
 ```rust
 #[test]
-fn one_neighbor_key_typo_sentence_outranks_a_lower_scoring_exact_rival() {
+fn one_neighbor_key_typo_sentence_ranks_by_score_against_an_exact_rival() {
     // 固定件有「高 gao」：nigao 既能全精确读成「你高」，也能经 g→h 纠错读成「你好」
     let mut off = engine_lm("quanpin");
     let frame = type_keys(&mut off, "nigao");
@@ -1749,7 +1733,7 @@ fn one_neighbor_key_typo_sentence_outranks_a_lower_scoring_exact_rival() {
 
 - [ ] **Step 2: 跑测试确认失败**
 
-Run: `cargo test -p lingxi-engine --test golden -- outranks`
+Run: `cargo test -p lingxi-engine --test golden -- ranks_by_score`
 Expected: 2 条 FAIL（现行按 `exact_keys` 分层，`总国` / `你高` 在前）。
 Run: `cargo test -p lingxi-engine lattice::tests::abbrev_and_partial`
 Expected: 编译失败（`Trace` 没有 `abbrev` 字段）。
@@ -1898,7 +1882,7 @@ spec §7.2、§8.2「打分接线」：`Scorer` 持 `Lexicon` 与 `Option<&dyn L
   - `Scorer::prefix_score(&self, ctx: Context, word: WordId, spelling: &SpellingStats) -> f32`
   - `pub fn lingxi_engine::scorer::mix(base: f32, logp: f32, mu: f32) -> f32`
   - `pub const USER_UNIGRAM_FLOOR: f32 = -8.0;`，`EngineConfig.user_unigram_floor: f32`，`--tune user_unigram_floor=<f32>`
-  - testkit：`pub fn user_dictionary(rows: &[(&str, &str)]) -> Dictionary`；`#[derive(Clone, Default)] pub struct LearnLog` 与 `commits() -> Vec<Commit>`、`persists() -> u32`、`rebuilds() -> u32`；`#[derive(Default)] pub struct FakeLearner { pub user: Option<Dictionary>, pub epoch: u32, pub weights: HashMap<String, f32>, pub bigrams: HashMap<(String, String), (f32, f32)>, pub hint: bool, pub fail_persist: bool, pub on_commit_swap: Option<Dictionary>, pub staged: Option<Dictionary>, pub log: LearnLog, /* 私有 pending */ }`，`impl Learner for FakeLearner`
+  - testkit：`pub fn user_dictionary(rows: &[(&str, &str)]) -> Dictionary`；`#[derive(Clone, Default)] pub struct LearnLog` 与 `commits() -> Vec<Commit>`、`persists() -> u32`、`rebuilds() -> u32`；`#[derive(Default)] pub struct FakeLearner { pub user: Option<Dictionary>, pub epoch: u32, pub weights: HashMap<String, f32>, pub bigrams: HashMap<(String, String), (f32, f32)>, pub hint: bool, pub fail_persist: bool, pub on_commit_swap: Option<Dictionary>, pub staged: Option<Dictionary>, pub log: LearnLog, pub pending: bool }`（字段全部公开；`pending` 由 `persist` / `rebuild_if_pending` 驱动，测试不直接设）`，`impl Learner for FakeLearner`
 
 - [ ] **Step 1: 写失败测试**
 
@@ -2353,7 +2337,9 @@ pub struct FakeLearner {
     pub on_commit_swap: Option<Dictionary>,
     pub staged: Option<Dictionary>,
     pub log: LearnLog,
-    pending: bool,
+    /// 由 `persist`（有 `staged` 时置真）与 `rebuild_if_pending`（清零）驱动；测试不直接设它。
+    /// 公开只是为了让下游测试能用 `..FakeLearner::default()` 构造（私有字段会让结构体更新语法报 E0451）。
+    pub pending: bool,
 }
 
 impl FakeLearner {
@@ -2883,7 +2869,7 @@ git commit -m "feat: R2/R3 前缀与补全统一归并，第一层用户词优�
 
 ### Task 7: 上屏记录的构造（`commit.rs`）
 
-spec §7.4「上屏回调」与 §8.1「`Commit` 的构造」「建词」：候选按来源展开成上屏段——`Word` / `Char` / `Completion` 与退化成单词的整句是一段、`selected = true`；`Sentence` 展开成逐词段、`selected = false`、`source = Sentence`；占位弧段为 `Raw`（音节为空）；每段 `syllables` 一律取 `Lexicon::key_of` 的规范键。建词规则由引擎判定：全部段 `selected`、段数 ≥ 2、无 `Raw`、总字数 ≤ `USER_WORD_MAX_CHARS`（8）时填 `JoinedWord`，`exists` 由 `Lexicon::find` 判定。本任务只写纯函数与数据，不接线（Task 8 接）。`USER_WORD_MAX_CHARS` 放引擎的 `constants.rs`：附录 B 把它列在 learning，但护栏由引擎执行、引擎不能依赖 learning（见文末「spec 待澄清」）。另加两条存储护栏：每段音节非空、拼接音节 ≤ `MAX_SYLLABLES`，否则用户词典建不出来（Review Focus 1）。`Sentence` 增加 `parts`（逐弧的词 id 或原始字母），供展开。
+spec §7.4「上屏回调」与 §8.1「`Commit` 的构造」「建词」：候选按来源展开成上屏段——`Word` / `Char` / `Completion` 与退化成单词的整句是一段、`selected = true`；`Sentence` 展开成逐词段、`selected = false`、`source = Sentence`；占位弧段为 `Raw`（音节为空）；每段 `syllables` 一律取 `Lexicon::key_of` 的规范键。建词规则由引擎判定：全部段 `selected`、段数 ≥ 2、无 `Raw`、总字数 ≤ `USER_WORD_MAX_CHARS`（8）时填 `JoinedWord`，`exists` 由 `Lexicon::find` 判定。本任务只写纯函数与数据，不接线（Task 8 接）。`USER_WORD_MAX_CHARS` 放引擎的 `constants.rs`、不可 `--tune`（spec 附录 B 已修订）。按 spec「合规时总是填充」，引擎不另加音节数护栏；拼接音节超过 `MAX_SYLLABLES` 或含空音节段的拼接词由学习层建词前的 `valid_word` 过滤（Task 14、18，Review Focus 1）。`Sentence` 增加 `parts`（逐弧的词 id 或原始字母），供展开。
 
 **Files:**
 - Create: `crates/lingxi-engine/src/commit.rs`
@@ -3098,16 +3084,17 @@ mod tests {
     }
 
     #[test]
-    fn joined_respects_the_char_and_syllable_limits() {
+    fn joined_respects_the_char_limit_and_otherwise_always_fills() {
         let base = sample_base_with_lm();
         let lexicon = Lexicon::new(&base.dict, None);
         let eight: Vec<CommittedSegment> = (0..8).map(|_| sel("好", "hao")).collect();
         assert!(joined_word(&eight, &lexicon).is_some());
         let nine: Vec<CommittedSegment> = (0..9).map(|_| sel("好", "hao")).collect();
         assert_eq!(joined_word(&nine, &lexicon), None);
-        // 8 字但 12 个音节：用户词典存不下（MAX_SYLLABLES = 8），不建（Review Focus 1）
+        // 8 字 12 个音节：引擎照填（spec「合规时总是填充」），存不存得下由学习层 valid_word 判定
         let wide: Vec<CommittedSegment> = (0..4).map(|_| sel("好的", "hao de hao")).collect();
-        assert_eq!(joined_word(&wide, &lexicon), None);
+        let joined = joined_word(&wide, &lexicon).unwrap();
+        assert_eq!((joined.syllables.len(), joined.exists), (12, false));
     }
 }
 ```
@@ -3124,8 +3111,8 @@ Expected: 编译失败（`candidate_segments`、`LastWord`、`Part`、`USER_WORD
 `crates/lingxi-engine/src/constants.rs` 末尾加：
 
 ```rust
-/// 建词护栏（spec §8.1，裁决 R6）：拼接词最多几个字。附录 B 把它列在 learning，但护栏由引擎在
-/// 上屏时判定（学习层不查词库），引擎不能依赖 learning，所以放这里；不进 `TUNABLES`。
+/// 建词护栏（spec §8.1，裁决 R6；附录 B 位置为 engine）：拼接词最多几个字。由引擎在上屏时判定，
+/// 不进 `TUNABLES`。
 pub const USER_WORD_MAX_CHARS: usize = 8;
 ```
 
@@ -3204,7 +3191,7 @@ fn from_trace(trace: &Trace<'_>, lexicon: &Lexicon<'_>, keys: &[u8]) -> Sentence
 ```rust
 //! 上屏记录的构造（spec §7.4、§8.1，2026-09-24 修订（分期 4））：候选 → 上屏段与末词；
 //! 建词规则 → 拼接词。纯函数，引擎（Task 8）与 CLI 的 `eval --learn` 共用。
-use lingxi_dict::{MAX_SYLLABLES, WordId};
+use lingxi_dict::WordId;
 
 use crate::candidates::sentence::{Part, Sentence};
 use crate::constants::USER_WORD_MAX_CHARS;
@@ -3304,24 +3291,24 @@ fn raw_segment(text: &str) -> CommittedSegment {
 }
 
 /// 建词规则（spec §8.1，裁决 R6）：全部段显式点选、段数 ≥ 2、无 `Raw` 段、总字数 ≤
-/// `USER_WORD_MAX_CHARS` 时返回拼接词，`exists` 由 `Lexicon::find` 判定；不合规为 None。另守两条
-/// 存储护栏：每段音节非空，拼接音节 ≤ `MAX_SYLLABLES`（否则用户词典建不出来）。
+/// `USER_WORD_MAX_CHARS` 时总是返回拼接词，`exists` 由 `Lexicon::find` 判定；不合规为 None。
+/// 存不进用户词典的拼接词（音节超过 `MAX_SYLLABLES`、含空音节段）由学习层的 `valid_word` 过滤。
 pub fn joined_word(segments: &[CommittedSegment], lexicon: &Lexicon<'_>) -> Option<JoinedWord> {
     let eligible = segments.len() >= 2
-        && segments.iter().all(|s| {
-            s.selected && s.source != SegmentSource::Raw && !s.syllables.is_empty()
-        });
+        && segments
+            .iter()
+            .all(|s| s.selected && s.source != SegmentSource::Raw);
     if !eligible {
         return None;
     }
     let text: String = segments.iter().map(|s| s.text.as_str()).collect();
+    if text.chars().count() > USER_WORD_MAX_CHARS {
+        return None;
+    }
     let syllables: Vec<u16> = segments
         .iter()
         .flat_map(|s| s.syllables.iter().copied())
         .collect();
-    if text.chars().count() > USER_WORD_MAX_CHARS || syllables.len() > MAX_SYLLABLES {
-        return None;
-    }
     let exists = lexicon.find(&syllables, &text).is_some();
     Some(JoinedWord {
         text,
@@ -4151,13 +4138,13 @@ git commit -m "feat: 引擎挂学习层：学习开关、全覆盖上屏回调 o
 
 ### Task 9: 引擎学习接线 II——落盘委托、落盘提示、推迟重建与末词重解析
 
-spec §7.5、§8.1「id 稳定性」、§8.3：`Engine::persist()` 是唯一落盘入口，委托 `Learner::persist`，无 learner 时 `Ok(())`，失败包成 `Error::Learning`；脏标记归引擎——`dirty`（调过 `on_commit` 且此后无成功 `persist`）与 `reset_pending`（`reset()` 时 `dirty` 为真则置真）；`persist_hint() = learner.persist_hint() || reset_pending`，`Frame.persist_hint` 取同值；任一次 `persist` 调用后 `reset_pending` 清零，成功才清 `dirty`。合成中不重建：`persist()` 返回时合成为空才立即调 `rebuild_if_pending()`，否则在下一次合成清空时调；每次可能重建之后读 `user_words_epoch()`，变了就用 `Lexicon::find(syllables, text)` 重解析末词 id（base 词 id 稳定，不必重解析），找不到退为 `None`。合成清空的时刻：`Escape`、`Enter`、`reset()`、全覆盖上屏（spec 只列了前三个；全覆盖上屏在学习关时不调 `on_commit`，也需要执行推迟的重建，所以同样调——见文末「spec 待澄清」）。
+spec §7.5、§8.1「id 稳定性」、§8.3：`Engine::persist()` 是唯一落盘入口，委托 `Learner::persist`，无 learner 时 `Ok(())`，失败包成 `Error::Learning`；脏标记归引擎——`dirty`（调过 `on_commit` 且此后无成功 `persist`）与 `reset_pending`（`reset()` 时 `dirty` 为真则置真）；`persist_hint() = learner.persist_hint() || reset_pending`，`Frame.persist_hint` 取同值；任一次 `persist` 调用后 `reset_pending` 清零，成功才清 `dirty`。合成中不重建：`persist()` 返回时合成为空才立即调 `rebuild_if_pending()`，否则在下一次合成清空时调；每次可能重建之后读 `user_words_epoch()`，变了就用 `Lexicon::find(syllables, text)` 重解析末词 id（base 词 id 稳定，不必重解析），找不到退为 `None`。合成清空的时刻：`Escape`、`Enter`、`reset()`、全覆盖上屏（spec 已修订列入全覆盖上屏：学习关时它不调 `on_commit`，也要执行推迟的重建）。
 
 **Files:**
 - Modify: `crates/lingxi-engine/src/engine.rs`（Task 8 版本：`Engine` 结构体、`new`、`reset`、`frame`）
 - Modify: `crates/lingxi-engine/src/engine/learning.rs`（整文件替换）
 - Modify: `crates/lingxi-engine/src/types.rs:53-62`（`Frame` 加字段）、`:68-74`（测试）
-- Modify: `crates/lingxi-engine/tests/learning.rs`（use 区、加 8 条用例）
+- Modify: `crates/lingxi-engine/tests/learning.rs`（use 区、加 9 条用例）
 - Modify: `crates/lingxi-engine/tests/engine_prop.rs:1-11`、`:25-50`、`:78` 附近
 - Test: 上述两个测试文件
 
@@ -4276,6 +4263,26 @@ fn persist_mid_composition_defers_the_rebuild_until_the_composition_clears() {
     let now = log.rebuilds();
     engine.persist().unwrap();
     assert_eq!(log.rebuilds(), now + 1);
+}
+
+#[test]
+fn a_full_commit_runs_the_deferred_rebuild_even_with_learning_off() {
+    let learner = FakeLearner {
+        staged: Some(user_dictionary(&[("好哒", "hao da")])),
+        ..FakeLearner::default()
+    };
+    let log = learner.log.clone();
+    let mut engine = engine_with(learner, true);
+    engine.set_learning(false);
+    type_keys(&mut engine, "hao");
+    engine.persist().unwrap();
+    let before = log.rebuilds();
+    // 学习关：不调 on_commit，但全覆盖上屏清空了合成，推迟的重建照样执行
+    engine.handle(KeyEvent::Space);
+    assert_eq!(log.rebuilds(), before + 1);
+    assert!(log.commits().is_empty());
+    let frame = type_keys(&mut engine, "haoda");
+    assert!(frame.candidates.iter().any(|c| engine.resolve(&c.text) == "好哒"));
 }
 
 #[test]
@@ -4501,7 +4508,7 @@ impl Engine {
 - [ ] **Step 4: 跑测试确认通过**
 
 Run: `cargo test -p lingxi-engine`
-Expected: 全部通过（`tests/learning.rs` 14 条、`engine_prop` 带学习层的分支、其余不变）。
+Expected: 全部通过（`tests/learning.rs` 15 条、`engine_prop` 带学习层的分支、其余不变）。
 Run: `cargo test --workspace && cargo clippy --all-targets --all-features -- -D warnings && cargo fmt --all --check && cargo check -p lingxi-engine --target aarch64-apple-ios`
 Expected: 全绿、干净；iOS 目标能编译（引擎没有新平台依赖）。
 
@@ -4670,7 +4677,7 @@ git commit -m "feat: 评测每句末 Space 单独计时，报告上屏键 p50 �
 
 ### Task 11: 学习 crate 骨架、常数与 `LearnerConfig`
 
-spec §5.3、§7.5、§12、附录 B（位置为 learning 的行）：新 crate `lingxi-learning` 依赖 `lingxi-engine`；学习常数集中在 `lingxi-learning/src/constants.rs`，经 `LearnerConfig` 在 `FileLearner::open(dir, config)` 注入，v1 不接 `--tune`。依赖只加白名单里的 `foldhash`；`LearnError` 按 spec 定义在引擎，本 crate 不需要自己的错误类型，所以不加 `thiserror`（见文末「spec 待澄清」）。`USER_WORD_MAX_CHARS` 由引擎执行（Task 7），不进 `LearnerConfig`。另有三个实现常数（批量淘汰、驻留表压缩）不在附录 B、不进 `LearnerConfig`。
+spec §5.3、§7.5、§12、附录 B（位置为 learning 的行）：新 crate `lingxi-learning` 依赖 `lingxi-engine`；学习常数集中在 `lingxi-learning/src/constants.rs`，经 `LearnerConfig` 在 `FileLearner::open(dir, config)` 注入，v1 不接 `--tune`。依赖只加白名单里的 `foldhash`；`LearnError` 按 spec 定义在引擎，本 crate 不需要自己的错误类型，所以不加 `thiserror`（见文末「spec 待澄清」）。`USER_WORD_MAX_CHARS` 由引擎执行（Task 7），不进 `LearnerConfig`。另有三个实现常数（批量淘汰、驻留表压缩），附录 B 已列，不进 `LearnerConfig`。
 
 **Files:**
 - Create: `crates/lingxi-learning/Cargo.toml`
@@ -4681,7 +4688,7 @@ spec §5.3、§7.5、§12、附录 B（位置为 learning 的行）：新 crate 
 - Test: `crates/lingxi-learning/src/config.rs` 的 `mod tests`
 
 **Interfaces:**
-- Consumes: Task 1 的 workspace 依赖项与 `lingxi-engine`。
+- Consumes: Task 1 提交里的 `lingxi-engine` 接口（学习 crate 经 `lingxi-engine.workspace = true` 依赖它；根 `Cargo.toml` 不需要改）。
 - Produces:
   - 常数：`HEAT_HALF_LIFE: f32 = 200.0`、`USER_WORD_HIDE_HEAT: f32 = 0.05`、`WEIGHT_CAP: f32 = 4.174_387`（ln 65）、`EXPLICIT_SELECTION_WEIGHT: f32 = 2.0`、`PERSIST_EVERY_COMMITS: u32 = 10`、`MAX_COUNTS: usize = 50_000`、`MAX_USER_WORDS: usize = 20_000`、`MAX_TRANSITIONS: usize = 100_000`、`PERSONAL_K: f32 = 8.0`、`PERSONAL_MU_CAP: f32 = 0.5`、`PERSONAL_LAMBDA: f32 = 0.8`、`TRIGRAM_DISCOUNT: f32 = 0.75`；实现常数 `EVICT_BATCH_DIVISOR: usize = 100`、`COMPACT_SLACK_DIVISOR: usize = 4`、`COMPACT_MIN_SLACK: usize = 1024`
   - `#[derive(Clone, Copy, Debug, PartialEq)] pub struct LearnerConfig { pub heat_half_life: f32, pub user_word_hide_heat: f32, pub weight_cap: f32, pub explicit_selection_weight: f32, pub persist_every_commits: u32, pub max_counts: usize, pub max_user_words: usize, pub max_transitions: usize, pub personal_k: f32, pub personal_mu_cap: f32, pub personal_lambda: f32, pub trigram_discount: f32 }`，`impl Default`
@@ -4789,7 +4796,7 @@ pub const PERSONAL_LAMBDA: f32 = 0.8;
 /// 个人三元的绝对折扣（v1 只记录并落盘三元，不接入打分，spec §8.2、§13）。
 pub const TRIGRAM_DISCOUNT: f32 = 0.75;
 
-// 以下是实现常数，不在附录 B、不进 LearnerConfig。
+// 以下是实现常数（附录 B 已列），不进 LearnerConfig、不接 --tune。
 
 /// 计数表与用户词表超限时一次淘汰到上限的 (1 − 1/该值)，把每次上屏的 O(n) 选择摊薄。
 pub const EVICT_BATCH_DIVISOR: usize = 100;
@@ -4862,7 +4869,7 @@ git commit -m "feat: 新建 lingxi-learning：学习常数与 LearnerConfig"
 
 ### Task 12: 字符串驻留
 
-spec §8.2：文本 → u32 id，一张 foldhash 表；学习数据一律以文本为键，内存表存 id。另提供 `compacted`：按活跃 id 重建驻留表并给出旧 → 新映射（Task 18 的压缩用，Review Focus 5）。id 用尽（超过 `u32`）时 `intern` 返回 `None`，调用方丢弃该文本，不 panic。
+spec §8.2：文本 → u32 id，一张 foldhash 表；学习数据一律以文本为键，内存表存 id。每个文本只分配一次：`HashMap<Rc<str>, u32>` 与 `Vec<Rc<str>>` 共享同一个 `Rc<str>`（`Rc` 让 `FileLearner` 不是 `Send`；`Learner` 是否要求 `Send` 交 lingxi-ffi spec 裁决，spec §13）。另提供 `compacted`：按活跃 id 重建驻留表并给出旧 → 新映射（Task 18 的压缩用，Review Focus 5）。id 用尽（超过 `u32`）时 `intern` 返回 `None`，调用方丢弃该文本，不 panic。
 
 **Files:**
 - Create: `crates/lingxi-learning/src/intern.rs`
@@ -4927,13 +4934,16 @@ Expected: 编译失败（`Interner` 未定义）。
 
 ```rust
 //! 字符串驻留（spec §8.2）：文本 → u32 id，一张 foldhash 表。学习数据一律以文本为键，内存表存 id。
-//! 驻留只增不减；被淘汰的文本由 `compacted` 在落盘后回收（`tables` 负责调用）。
+//! 每个文本只分配一次：查找表与按 id 取文本的数组共享同一个 `Rc<str>`。驻留只增不减；被淘汰的
+//! 文本由 `compacted` 在落盘后回收（`tables` 负责调用）。
+use std::rc::Rc;
+
 use foldhash::HashMap;
 
 #[derive(Debug, Default)]
 pub struct Interner {
-    ids: HashMap<Box<str>, u32>,
-    texts: Vec<Box<str>>,
+    ids: HashMap<Rc<str>, u32>,
+    texts: Vec<Rc<str>>,
 }
 
 impl Interner {
@@ -4943,8 +4953,9 @@ impl Interner {
             return Some(id);
         }
         let id = u32::try_from(self.texts.len()).ok()?;
-        self.texts.push(text.into());
-        self.ids.insert(text.into(), id);
+        let shared: Rc<str> = Rc::from(text);
+        self.texts.push(Rc::clone(&shared));
+        self.ids.insert(shared, id);
         Some(id)
     }
 
@@ -5219,7 +5230,7 @@ git commit -m "feat: 学习层计数表：热度半衰折算、累加与超限�
 
 ### Task 14: 用户词表与用户词典
 
-spec §8.2（裁决 R5）：每条存 `(音节键, 文本, 建词 tick)`，键是规范音节，不推读音、不存按键；热度不另存，隐藏与淘汰读计数表。上限 2 万，超限淘汰热度最低者。`heat_now < USER_WORD_HIDE_HEAT` 的用户词不进用户词典。用户词典只在建词、淘汰与 `persist` 时检查隐藏阈，集合变化时用 `Dictionary::from_entries` 重建 `Owned` 视图、epoch 加一；`persist` 只标记待重建（`mark_if_changed`），执行由 `rebuild_if_changed` 做。空集合时词典为 `None`。建词前逐条校验（1–8 个合法音节、非空且 ≤ 255 字节的文本），不合法的条目不进词典——否则 `from_entries` 整批失败，全部用户词一起消失（Review Focus 1）。本模块不知道 tick 与热度公式，热度由调用方以闭包给出。
+spec §8.2（裁决 R5）：每条存 `(音节键, 文本, 建词 tick)`，键是规范音节，不推读音、不存按键；热度不另存，隐藏与淘汰读计数表。上限 2 万，超限淘汰热度最低者。`heat_now < USER_WORD_HIDE_HEAT` 的用户词不进用户词典。用户词典只在建词、淘汰与 `persist` 时检查隐藏阈，集合变化时用 `Dictionary::from_entries` 重建 `Owned` 视图、epoch 加一；`persist` 只标记待重建（`mark_if_changed`），执行由 `rebuild_if_changed` 做。空集合时词典为 `None`。建词前逐条校验（`valid_word`：1–8 个合法音节、非空且 ≤ 255 字节的文本），不合法的条目不进词典——否则 `from_entries` 整批失败，全部用户词一起消失（Review Focus 1；引擎按 spec 总是填 `joined`，过滤只在这里）。为省内存不另存「当前词典对应的可见集合」：判断集合是否变化时，直接从当前用户词典的条目反查驻留 id（`book_keys`）与新的可建集合比较。本模块不知道 tick 与热度公式，热度由调用方以闭包给出。
 
 **Files:**
 - Create: `crates/lingxi-learning/src/words.rs`
@@ -5230,7 +5241,7 @@ spec §8.2（裁决 R5）：每条存 `(音节键, 文本, 建词 tick)`，键�
 - Produces:
   - `#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)] pub struct WordKey { pub text: u32, pub syllables: Vec<u16> }`
   - `pub fn valid_word(syllables: &[u16], text: &str) -> bool`
-  - `#[derive(Default)] pub struct UserWords`，方法 `len`、`is_empty`、`insert(key, tick) -> bool`（新建为真）、`iter() -> impl Iterator<Item = (&WordKey, u32)>`、`dict() -> Option<&Dictionary>`、`epoch() -> u32`、`is_pending() -> bool`、`visible_set(heat: impl Fn(u32) -> f32, hide: f32) -> Vec<WordKey>`（已排序）、`mark_if_changed(&[WordKey])`、`rebuild_if_changed(Vec<WordKey>, &Interner) -> bool`、`evict_over(cap, heat: impl Fn(u32) -> f32) -> usize`、`text_ids() -> impl Iterator<Item = u32>`、`remap(&HashMap<u32, u32>)`
+  - `#[derive(Default)] pub struct UserWords`，方法 `len`、`is_empty`、`insert(key, tick) -> bool`（新建为真）、`iter() -> impl Iterator<Item = (&WordKey, u32)>`、`dict() -> Option<&Dictionary>`、`epoch() -> u32`、`is_pending() -> bool`、`visible_set(heat: impl Fn(u32) -> f32, hide: f32) -> Vec<WordKey>`（已排序）、`book_keys(&Interner) -> Vec<WordKey>`（当前词典条目，已排序）、`mark_if_changed(Vec<WordKey>, &Interner)`、`rebuild_if_changed(Vec<WordKey>, &Interner) -> bool`、`evict_over(cap, heat: impl Fn(u32) -> f32) -> usize`、`text_ids() -> impl Iterator<Item = u32>`（词表引用的文本 id）、`remap(&HashMap<u32, u32>)`
 
 - [ ] **Step 1: 写失败测试**
 
@@ -5271,12 +5282,19 @@ mod tests {
 
     #[test]
     fn visible_words_build_the_book_and_bump_the_epoch() {
-        let (interner, mut words, _) = setup(&[("豪的", "hao de")]);
+        let (interner, mut words, ids) = setup(&[("豪的", "hao de")]);
         assert!(words.dict().is_none());
         let visible = words.visible_set(|_| 2.0, 0.05);
         assert!(words.rebuild_if_changed(visible, &interner));
         assert_eq!(words.epoch(), 1);
         assert_eq!(texts(words.dict().unwrap()), ["豪的"]);
+        assert_eq!(
+            words.book_keys(&interner),
+            [WordKey {
+                text: ids[0],
+                syllables: syl("hao de")
+            }]
+        );
         // 同一可见集合不重建
         let visible = words.visible_set(|_| 2.0, 0.05);
         assert!(!words.rebuild_if_changed(visible, &interner));
@@ -5291,6 +5309,7 @@ mod tests {
         assert!(visible.is_empty());
         assert!(words.rebuild_if_changed(visible, &interner));
         assert!(words.dict().is_none());
+        assert!(words.book_keys(&interner).is_empty());
         assert_eq!(words.epoch(), 2);
         assert_eq!(words.len(), 1, "hidden, not deleted");
     }
@@ -5299,11 +5318,11 @@ mod tests {
     fn marking_only_flags_pending_and_rebuilding_clears_it() {
         let (interner, mut words, _) = setup(&[("豪的", "hao de")]);
         let visible = words.visible_set(|_| 2.0, 0.05);
-        words.mark_if_changed(&visible);
+        words.mark_if_changed(visible.clone(), &interner);
         assert!(words.is_pending() && words.dict().is_none());
         words.rebuild_if_changed(visible.clone(), &interner);
         assert!(!words.is_pending());
-        words.mark_if_changed(&visible);
+        words.mark_if_changed(visible, &interner);
         assert!(!words.is_pending(), "unchanged set does not flag");
     }
 
@@ -5321,9 +5340,12 @@ mod tests {
         words.insert(WordKey { text: bogus, syllables: vec![9999] }, 1);
         let visible = words.visible_set(|_| 1.0, 0.05);
         assert_eq!(visible.len(), 4);
-        words.rebuild_if_changed(visible, &interner);
+        assert!(words.rebuild_if_changed(visible.clone(), &interner));
         // 一条不合法就会让 from_entries 整批失败；过滤后合法的照常可查
         assert_eq!(texts(words.dict().unwrap()), ["豪的"]);
+        // 不合法条目不算「集合变化」：同一可见集合再来一次不重建、不涨 epoch
+        assert!(!words.rebuild_if_changed(visible, &interner));
+        assert_eq!(words.epoch(), 1);
         assert!(!valid_word(&[], "空") && !valid_word(&syl("hao"), ""));
         assert!(valid_word(&syl("hao de"), "豪的"));
     }
@@ -5352,14 +5374,19 @@ mod tests {
     fn remap_keeps_the_book_and_epoch_and_renames_keys() {
         let (interner, mut words, ids) = setup(&[("豪的", "hao de"), ("好哒", "hao da")]);
         words.rebuild_if_changed(words.visible_set(|_| 1.0, 0.05), &interner);
-        let map: HashMap<u32, u32> = [(ids[0], 10), (ids[1], 11)].into_iter().collect();
+        let (fresh, map) = interner.compacted(&ids);
         words.remap(&map);
         assert_eq!(words.epoch(), 1);
         assert_eq!(texts(words.dict().unwrap()).len(), 2);
-        let mut ids_after: Vec<u32> = words.text_ids().collect();
-        ids_after.sort_unstable();
-        ids_after.dedup();
-        assert_eq!(ids_after, [10, 11]);
+        let mut after: Vec<u32> = words.text_ids().collect();
+        after.sort_unstable();
+        let mut expected: Vec<u32> = ids.iter().map(|id| map[id]).collect();
+        expected.sort_unstable();
+        assert_eq!(after, expected);
+        // 换了驻留表之后，同一可见集合仍判定为「未变化」
+        let visible = words.visible_set(|_| 1.0, 0.05);
+        assert!(!words.rebuild_if_changed(visible, &fresh));
+        assert_eq!(words.epoch(), 1);
     }
 }
 ```
@@ -5373,8 +5400,9 @@ Expected: 编译失败（`UserWords`、`WordKey`、`valid_word` 未定义）。
 
 ```rust
 //! 用户词表（spec §8.2，裁决 R5）：每条存 (规范音节键, 文本, 建词 tick)；热度读计数表，不另存。
-//! 可见集合（热度 ≥ 隐藏阈）变化时用 `Dictionary::from_entries` 重建 Owned 用户词典，epoch 加一；
-//! `persist` 只标记待重建，重建由调用方在合成为空时执行（spec §8.1「id 稳定性」）。
+//! 可建集合（热度 ≥ 隐藏阈且条目合法）变化时用 `Dictionary::from_entries` 重建 Owned 用户词典，epoch
+//! 加一；`persist` 只标记待重建，重建由调用方在合成为空时执行（spec §8.1「id 稳定性」）。当前词典对应
+//! 的集合不另存，比较时从词典条目反查（`book_keys`），省一份与词表等大的内存。
 use foldhash::HashMap;
 use lingxi_engine::{Dictionary, Entry, MAX_SYLLABLES, MAX_TEXT_BYTES, syllable};
 
@@ -5403,8 +5431,6 @@ pub struct UserWords {
     /// 键 → 建词 tick。
     words: HashMap<WordKey, u32>,
     dict: Option<Dictionary>,
-    /// 当前用户词典对应的可见集合（已排序），用来判断是否要重建。
-    visible: Vec<WordKey>,
     epoch: u32,
     pending: bool,
 }
@@ -5455,21 +5481,39 @@ impl UserWords {
         visible
     }
 
-    /// `persist` 用：集合与当前词典不同就标记待重建，不动词典（合成中用户词 id 保持有效）。
-    pub fn mark_if_changed(&mut self, visible: &[WordKey]) {
-        if visible != self.visible.as_slice() {
+    /// 当前用户词典的条目，反查成 (驻留 id, 音节) 并排序；文本已不在驻留表的条目略去。
+    pub fn book_keys(&self, interner: &Interner) -> Vec<WordKey> {
+        let Some(dict) = &self.dict else {
+            return Vec::new();
+        };
+        let mut keys: Vec<WordKey> = dict
+            .entries()
+            .filter_map(|entry| {
+                Some(WordKey {
+                    text: interner.get(entry.text)?,
+                    syllables: dict.key_of(entry.id)?,
+                })
+            })
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    /// `persist` 用：可建集合与当前词典不同就标记待重建，不动词典（合成中用户词 id 保持有效）。
+    pub fn mark_if_changed(&mut self, visible: Vec<WordKey>, interner: &Interner) {
+        if buildable(visible, interner) != self.book_keys(interner) {
             self.pending = true;
         }
     }
 
-    /// 集合变化时重建用户词典并 epoch 加一；返回是否重建。总是清掉待重建标记。
+    /// 可建集合变化时重建用户词典并 epoch 加一；返回是否重建。总是清掉待重建标记。
     pub fn rebuild_if_changed(&mut self, visible: Vec<WordKey>, interner: &Interner) -> bool {
         self.pending = false;
-        if visible == self.visible {
+        let buildable = buildable(visible, interner);
+        if buildable == self.book_keys(interner) {
             return false;
         }
-        self.dict = build(&visible, interner);
-        self.visible = visible;
+        self.dict = build(&buildable, interner);
         self.epoch = self.epoch.wrapping_add(1);
         true
     }
@@ -5494,12 +5538,9 @@ impl UserWords {
         excess
     }
 
-    /// 词表与当前可见集合引用的全部文本 id（驻留表压缩用）。
+    /// 词表引用的全部文本 id（驻留表压缩用；当前词典里的文本另由 `book_keys` 给出）。
     pub fn text_ids(&self) -> impl Iterator<Item = u32> + '_ {
-        self.words
-            .keys()
-            .chain(self.visible.iter())
-            .map(|key| key.text)
+        self.words.keys().map(|key| key.text)
     }
 
     /// 驻留表压缩后的 id 重映射；用户词典对象与 epoch 不动（它的词 id 与驻留 id 无关）。
@@ -5507,33 +5548,34 @@ impl UserWords {
         let words = std::mem::take(&mut self.words);
         self.words = words
             .into_iter()
-            .filter_map(|(key, tick)| Some((remap_key(key, map)?, tick)))
+            .filter_map(|(key, tick)| {
+                let text = *map.get(&key.text)?;
+                Some((WordKey { text, ..key }, tick))
+            })
             .collect();
-        let visible = std::mem::take(&mut self.visible);
-        self.visible = visible
-            .into_iter()
-            .filter_map(|key| remap_key(key, map))
-            .collect();
-        self.visible.sort();
     }
 }
 
-fn remap_key(key: WordKey, map: &HashMap<u32, u32>) -> Option<WordKey> {
-    Some(WordKey {
-        text: *map.get(&key.text)?,
-        syllables: key.syllables,
-    })
+/// 可见集合里能真正进词典的条目（保持排序）：不合法的条目不算，免得每次比较都被判为「变化」。
+fn buildable(visible: Vec<WordKey>, interner: &Interner) -> Vec<WordKey> {
+    visible
+        .into_iter()
+        .filter(|key| {
+            interner
+                .text(key.text)
+                .is_some_and(|text| valid_word(&key.syllables, text))
+        })
+        .collect()
 }
 
-/// 可见集合 → Owned 用户词典；不合法的条目先过滤（否则 `from_entries` 整批失败），空则 None。
-fn build(visible: &[WordKey], interner: &Interner) -> Option<Dictionary> {
-    let entries: Vec<Entry> = visible
+/// 可建集合 → Owned 用户词典；空则 None。
+fn build(buildable: &[WordKey], interner: &Interner) -> Option<Dictionary> {
+    let entries: Vec<Entry> = buildable
         .iter()
         .filter_map(|key| {
-            let text = interner.text(key.text)?;
-            valid_word(&key.syllables, text).then(|| Entry {
+            Some(Entry {
                 syllables: key.syllables.clone(),
-                text: text.to_string(),
+                text: interner.text(key.text)?.to_string(),
                 weight: 1,
             })
         })
@@ -5545,6 +5587,8 @@ fn build(visible: &[WordKey], interner: &Interner) -> Option<Dictionary> {
 }
 ```
 
+（`book_keys` 与 `buildable` 的排序一致：两者都按 `WordKey` 的 `Ord`（文本 id、音节）排；词典里同键同文本只有一条，与词表的键一一对应。比较只发生在建词、淘汰、`persist` 与推迟重建时，不在按键路径上。）
+
 - [ ] **Step 4: 跑测试确认通过**
 
 Run: `cargo test -p lingxi-learning words::`
@@ -5554,7 +5598,7 @@ Expected: 7 passed。clippy / fmt 干净。
 
 ```bash
 git add crates/lingxi-learning/src/words.rs crates/lingxi-learning/src/lib.rs
-git commit -m "feat: 学习层用户词表：可见集合、推迟重建、过滤非法条目、超限淘汰"
+git commit -m "feat: 学习层用户词表：可建集合、推迟重建、过滤非法条目、超限淘汰"
 ```
 
 ---
@@ -5843,7 +5887,7 @@ git commit -m "feat: 学习层个人 n-gram：二元插值概率、三元记录�
 
 ### Task 16: TSV 行格式与原子写出
 
-spec §8.3「原子写」「格式」：目录下三个 TSV——`words.tsv`（音节名以空格连、文本、建词 tick）、`counts.tsv`（文本、heat、last_tick）、`ngram.tsv`（前文一或两词以空格连、词、次数；三元行照常落盘）；每文件首行 `# lingxi-learning v1 tick=<n>`。文本字段禁制表符与换行，写前校验，违规条目丢弃并计数。n-gram 前文以空格连，所以前文里的词含空格同样违规（否则读回时二元会被当成三元，Review Focus 4）。原子写：同目录临时文件 → `sync_all` → rename。`heat` 用 `f32` 的 `Display`（最短可往返表示），读回逐位相同。行格式函数公开，供 Task 23 的 `synth-learning` 复用，保证格式只有一处定义。
+spec §8.3「原子写」「格式」：目录下三个 TSV——`words.tsv`（音节名以空格连、文本、建词 tick）、`counts.tsv`（文本、heat、last_tick）、`ngram.tsv`（前文一或两词以空格连、词、次数；三元行照常落盘）；每文件首行 `# lingxi-learning v1 tick=<n>`。文本字段禁制表符与换行，写前校验，违规条目丢弃并计数。n-gram 前文以空格连，所以前文里的词含空格同样违规（否则读回时二元会被当成三元，Review Focus 4）。原子写：同目录临时文件 → `sync_all` → rename，失败时删掉临时文件。`heat` 用 `f32` 的 `Display`（最短可往返表示），读回逐位相同。行格式函数公开，供 Task 23 的 `synth-learning` 复用，保证格式只有一处定义。
 
 **Files:**
 - Create: `crates/lingxi-learning/src/tsv/mod.rs`
@@ -5988,6 +6032,17 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_rename_leaves_no_temp_file_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        // 目标名被一个非空目录占着：临时文件写得出来，rename 失败
+        std::fs::create_dir_all(dir.path().join("words.tsv/inner")).unwrap();
+        let err = write_atomic(dir.path(), "words.tsv", "x").unwrap_err();
+        assert!(matches!(err, LearnError::Persist { .. }));
+        assert!(!dir.path().join("words.tsv.tmp").exists());
+        assert!(dir.path().join("words.tsv/inner").exists(), "the target is untouched");
+    }
+
+    #[test]
     fn write_failures_name_the_file() {
         let root = tempfile::tempdir().unwrap();
         let blocker = root.path().join("not-a-dir");
@@ -6004,7 +6059,7 @@ mod tests {
 - [ ] **Step 2: 跑测试确认失败**
 
 Run: `cargo test -p lingxi-learning tsv::write::`
-Expected: 编译失败（`word_line`、`render`、`write_all` 未定义）。
+Expected: 编译失败（`word_line`、`render`、`write_all`、`write_atomic` 未定义）。
 
 - [ ] **Step 3: 写实现**
 
@@ -6096,26 +6151,34 @@ pub fn write_all(dir: &Path, rendered: &Rendered) -> Result<(), LearnError> {
     write_atomic(dir, NGRAM_FILE, &rendered.ngram)
 }
 
-/// 同目录临时文件 → 写入 → `sync_all` → rename 覆盖目标。失败时目标文件不被改动。
+/// 同目录临时文件 → 写入 → `sync_all` → rename 覆盖目标。失败时目标文件不被改动，临时文件删除。
 pub fn write_atomic(dir: &Path, name: &str, content: &str) -> Result<(), LearnError> {
     let path = dir.join(name);
     let tmp = dir.join(format!("{name}.tmp"));
-    let persist = |source| LearnError::Persist {
+    let result = write_then_rename(&tmp, &path, content);
+    if result.is_err() {
+        // 清理失败不掩盖原错误：返回的是写入 / 改名的那个错误；残留的 .tmp 下次落盘会被覆盖
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result.map_err(|source| LearnError::Persist {
         file: path.display().to_string(),
         source,
-    };
-    let mut file = File::create(&tmp).map_err(persist)?;
-    file.write_all(content.as_bytes()).map_err(persist)?;
-    file.sync_all().map_err(persist)?;
+    })
+}
+
+fn write_then_rename(tmp: &Path, path: &Path, content: &str) -> std::io::Result<()> {
+    let mut file = File::create(tmp)?;
+    file.write_all(content.as_bytes())?;
+    file.sync_all()?;
     drop(file);
-    std::fs::rename(&tmp, &path).map_err(persist)
+    std::fs::rename(tmp, path)
 }
 ```
 
 - [ ] **Step 4: 跑测试确认通过**
 
 Run: `cargo test -p lingxi-learning tsv::`
-Expected: 5 passed。clippy / fmt 干净。
+Expected: 6 passed。clippy / fmt 干净。
 
 - [ ] **Step 5: 提交**
 
@@ -6128,7 +6191,7 @@ git commit -m "feat: 学习数据 TSV 行格式、写前校验与原子写"
 
 ### Task 17: TSV 加载与容错
 
-spec §8.3「加载」：逐条预校验（音节名可解析、文本非空、无制表符）后再交给内存表；坏行跳过并计入 `skipped_lines`；整文件解析失败（首行不合法）改名 `*.corrupt` 后该表空表启动，文件名记入 `corrupt_files`；加载失败永不阻止引擎启动；加载取三文件最大 tick。文件存在却读不出（非 UTF-8、权限等）同样按损坏处理改名保留，避免下一次 `persist` 用空表覆盖用户文件（Review Focus 3）；改名本身失败时文件名后注明原因。空行忽略、不计坏行。
+spec §8.3「加载」：逐条预校验（音节名可解析、文本非空、无制表符）后再交给内存表；坏行跳过并计入 `skipped_lines`；整文件解析失败（首行不合法）改名 `*.corrupt`（已有同名隔离文件时依次用 `.corrupt.1`、`.corrupt.2`……，不覆盖旧的）后该表空表启动，文件名记入 `corrupt_files`；加载失败永不阻止引擎启动；加载取三文件最大 tick。文件存在却读不出（非 UTF-8、权限等）同样按损坏处理改名保留，避免下一次 `persist` 用空表覆盖用户文件（Review Focus 3）；改名本身失败时文件名后注明原因。空行忽略、不计坏行。
 
 **Files:**
 - Create: `crates/lingxi-learning/src/tsv/read.rs`
@@ -6236,6 +6299,19 @@ mod tests {
     }
 
     #[test]
+    fn repeated_quarantines_keep_earlier_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        put(d, COUNTS_FILE, "first\n");
+        load(d);
+        put(d, COUNTS_FILE, "second\n");
+        let (_, report) = load(d);
+        assert_eq!(report.corrupt_files, ["counts.tsv"]);
+        assert_eq!(std::fs::read_to_string(d.join("counts.tsv.corrupt")).unwrap(), "first\n");
+        assert_eq!(std::fs::read_to_string(d.join("counts.tsv.corrupt.1")).unwrap(), "second\n");
+    }
+
+    #[test]
     fn headers_parse_strictly() {
         assert_eq!(parse_header("# lingxi-learning v1 tick=12\nx"), Some(12));
         assert_eq!(parse_header("# lingxi-learning v1 tick=\n"), None);
@@ -6323,13 +6399,30 @@ fn read_table(dir: &Path, name: &str, report: &mut LoadReport) -> Option<(u32, S
     Some((tick, content))
 }
 
+/// 改名到第一个不存在的 `name.corrupt`、`name.corrupt.1`、`name.corrupt.2`……，不覆盖更早的隔离文件。
 fn quarantine(dir: &Path, name: &str, report: &mut LoadReport) {
-    let target = dir.join(format!("{name}.corrupt"));
+    let free = (0..=u32::MAX)
+        .map(|n| dir.join(corrupt_name(name, n)))
+        .find(|path| !path.exists());
+    let Some(target) = free else {
+        report
+            .corrupt_files
+            .push(format!("{name} (no free .corrupt name; left in place)"));
+        return;
+    };
     match std::fs::rename(dir.join(name), &target) {
         Ok(()) => report.corrupt_files.push(name.to_string()),
         Err(err) => report
             .corrupt_files
             .push(format!("{name} (rename to .corrupt failed: {err})")),
+    }
+}
+
+fn corrupt_name(name: &str, n: u32) -> String {
+    if n == 0 {
+        format!("{name}.corrupt")
+    } else {
+        format!("{name}.corrupt.{n}")
     }
 }
 
@@ -6399,7 +6492,7 @@ fn parse_ngram(line: &str) -> Option<NgramRow> {
 - [ ] **Step 4: 跑测试确认通过**
 
 Run: `cargo test -p lingxi-learning tsv::`
-Expected: 11 passed。clippy / fmt 干净。
+Expected: 13 passed。clippy / fmt 干净。
 
 - [ ] **Step 5: 提交**
 
@@ -6879,7 +6972,7 @@ impl Tables {
     /// `persist` 用：可见集合变了只标记待重建（合成中用户词 id 保持有效）。
     pub fn mark_pending_rebuild(&mut self, config: &LearnerConfig) {
         let visible = self.visible(config);
-        self.words.mark_if_changed(&visible);
+        self.words.mark_if_changed(visible, &self.interner);
     }
 
     /// 引擎在合成为空时调用（`Learner::rebuild_if_pending`）。
@@ -7026,6 +7119,8 @@ impl Tables {
         let mut live: HashSet<u32> = HashSet::default();
         live.extend(self.counts.iter().map(|(id, _)| id));
         live.extend(self.words.text_ids());
+        // 当前用户词典里的文本（可能已被淘汰出词表、等下次重建才消失）也要保住驻留 id
+        live.extend(self.words.book_keys(&self.interner).into_iter().map(|key| key.text));
         live.extend(self.ngram.ids());
         live.into_iter().collect()
     }
@@ -7386,8 +7481,8 @@ Run: `cargo test -p lingxi-learning`
 Expected: 全部通过（`learner::tests` 5 条、`testkit::tests` 1 条，以及前面各模块）。
 Run: `cargo clippy --all-targets --all-features -- -D warnings && cargo fmt --all --check && cargo check -p lingxi-learning --target aarch64-apple-ios`
 Expected: 干净；iOS 目标能编译（学习层只用 std 与 foldhash）。
-Run: `grep -rn "std::fs\|File::" crates/lingxi-learning/src --include=*.rs | grep -v "tests\|testkit"`
-Expected: 只出现在 `tsv/read.rs`（`open` 经 `load` 调用）与 `tsv/write.rs`（`persist` 经 `write_all` 调用）——文件 I/O 只在两个入口的调用链上。
+Run: `awk 'FNR==1{skip=0} /#\[cfg\(test\)\]/{skip=1} !skip && /std::fs|File::/{print FILENAME": "FNR}' crates/lingxi-learning/src/*.rs crates/lingxi-learning/src/*/*.rs`
+Expected: 只扫每个文件 `#[cfg(test)]` 之前的非测试代码；命中只在 `tsv/read.rs`（`open` 经 `load` 调用）与 `tsv/write.rs`（`persist` 经 `write_all` 调用），外加 `testkit.rs`（测试固定件，只在 `cfg(test)` / feature `testkit` 下编译，整文件都是测试工具）——文件 I/O 只在两个入口的调用链上。测试模块里的 `std::fs` 不计。
 
 - [ ] **Step 5: 提交**
 
@@ -7592,6 +7687,7 @@ git commit -m "test: 学习层属性测试：TSV 往返、落盘再打开等价�
 spec §11.2：`eval --learner <dir>` 挂载已有学习目录——`with_learner(FileLearner::open(dir, config))`，从不 `persist`；`--learning` 默认 `off`（挂载后 `set_learning(false)`，只读），`on` 时每句末尾的 `Space` 上屏照常调 `on_commit`，但不落盘。报告头部多一行说明学习目录、开关、各表条目数与加载问题。本任务把 `eval/mod.rs` 重构成「准备 → 一遍评测 → 写报告」三段，供 Task 22 的三步学习回归复用。
 
 **Files:**
+- Modify: `Cargo.toml:11-16`（根 `[workspace.dependencies]` 加 `lingxi-learning`）
 - Modify: `crates/lingxi-cli/Cargo.toml:16-23`（依赖 `lingxi-learning`）
 - Modify: `crates/lingxi-cli/src/commands/eval/mod.rs`（整文件替换，含 Task 10 的 `convert`）
 - Create: `crates/lingxi-cli/src/commands/eval/learn.rs`
@@ -7618,6 +7714,12 @@ Run: `cargo test --workspace`
 Expected: 全绿（两条线各自的测试都在）。
 
 - [ ] **Step 2: 写失败测试**
+
+根 `Cargo.toml` 的 `[workspace.dependencies]` 在 `lingxi-lm = …` 行后加（学习 crate 已随合并进来，CLI 从本任务起引用它）：
+
+```toml
+lingxi-learning = { path = "crates/lingxi-learning" }
+```
 
 `crates/lingxi-cli/Cargo.toml` 依赖区改为：
 
@@ -8057,7 +8159,7 @@ Expected: 干净。
 
 ```bash
 git status --short
-git add Cargo.lock crates/lingxi-cli/Cargo.toml crates/lingxi-cli/src/commands crates/lingxi-cli/tests/learning.rs
+git add Cargo.toml Cargo.lock crates/lingxi-cli/Cargo.toml crates/lingxi-cli/src/commands crates/lingxi-cli/tests/learning.rs
 git commit -m "feat: 评测挂载学习目录（--learner、--learning on|off），报告写学习表概况"
 ```
 
@@ -8916,13 +9018,27 @@ done
 ```
 
 Run: `bash ../../../data/plan4/t25-latency.sh 2>&1 | tail -12`（约 12 分钟）
-Expected: `synth-learning: words 20000 counts 50000 transitions 100000`；报告的「每键延迟 p99」与「上屏键延迟 p99」都 ≤ 5000 µs；两行 `maximum resident set size`，差值即学习层（满容量）占用的上界估计。报告里另按结构大小核算一遍（计数表每条 `u32 + Heat(8 字节)` 加哈希表开销、用户词表与 Owned 用户词典、n-gram 每条 8/12 字节键 + 4 字节值、驻留表每条文本 + 两份指针），两个数字都写进报告；超 5MB 时如实记录，不在本计划里改设计。
+Expected: `synth-learning: words 20000 counts 50000 transitions 100000`；报告的「每键延迟 p99」与「上屏键延迟 p99」都 ≤ 5000 µs；两行 `maximum resident set size`，差值即学习层（满容量）占用的上界估计。
+
+报告里另按结构大小核算一遍，与实测并列。写计划时按本计划的结构（`Rc<str>` 共享驻留、`UserWords` 不存可见集合）估算的满容量预期，供对照（hashbrown 按装载因子 7/8、每条 1 字节控制位计；平均文本约 2 个汉字）：
+
+| 表 | 条目 | 每条约 | 小计 |
+|---|---:|---:|---:|
+| 驻留表（`Rc<str>` 一次分配约 32 B + 查找表键值约 24 B + 数组胖指针 16 B） | 约 5 万文本（计数文本；用户词与转移文本多在其中） | 约 80 B | 约 4.0 MB |
+| 计数表 `HashMap<u32, Heat>` | 5 万 | 约 16 B | 约 0.8 MB |
+| 用户词表 `HashMap<WordKey, u32>`（键 32 B + 值 + 音节 `Vec` 堆分配） | 2 万 | 约 60 B | 约 1.2 MB |
+| Owned 用户词典（KEYS / KIDX / SLOT / TEXT） | 2 万 | 约 35 B | 约 0.7 MB |
+| 个人二元 `HashMap<(u32,u32), u32>` | 10 万 | 约 16 B | 约 1.6 MB |
+| `context_totals` + `word_totals` | 各至多约 5 万 | 约 10 B | 约 1.0 MB |
+| 合计 | | | **约 9 MB（预期区间 8–10 MB）** |
+
+也就是说，按 spec §8.2 满容量上限，预期会超出「最坏总占用 ≤ 5MB」。实测与核算都如实写进报告（超出多少、哪张表占大头）；不在本计划里改容量或结构——那是 spec 层面的取舍，交人决定。
 
 - [ ] **Step 5: 判定门槛**
 
 | # | 门槛（spec §4 分期 4） | 判定数据 |
 |---|---|---|
-| 1 | 无 learner 时六份基线的假设与字准确率与分期 3.5 相同，或只因 R1 / R2 改变且默认配置下不降 | Step 1 的六行比对与 diff 文件 |
+| 1 | 无 learner 时六份基线的假设与字准确率与分期 3.5 相同，或只因 R1 / R2 改变且默认配置下不降（判据：报告字段——首选率、字准确率、分桶、前 20 错例——逐行相同，spec §4 已改为此代理判据） | Step 1 的六行比对与 diff 文件 |
 | 2 | `eval --learn`：hand-200 全拼第二遍 ≥ 第一遍 + 3pp | Step 3 的 `learn:` 行 |
 | 3 | hand-200 学完的表只读挂载评维基全拼，降幅 ≤ 0.2pp | `wiki-learned` 对 `2026-09-24-wiki-quanpin` |
 | 4 | 满容量合成表、`--learning on`、维基全拼：打字键 p99 ≤ 5ms 且上屏键 p99 ≤ 5ms | `wiki-synth-on` 的两行延迟 |
@@ -9099,23 +9215,23 @@ git commit -m "docs: spec 状态行记分期 4 合入 main"
 
 ## spec 待澄清与本计划的假设
 
-写计划时发现 spec 不足以唯一确定代码的地方。本计划按下列假设实施；执行中若人另有裁决，先改 spec（标「2026-09-24 修订（分期 4）」）再改对应任务。
+写计划时发现 spec 不足以唯一确定代码的地方。标「已于 spec 修订落实」的条目，spec 已按本计划的做法补正（2026-09-24 审查裁决）；其余仍是本计划的假设，执行中若人另有裁决，先改 spec（标「2026-09-24 修订（分期 4）」）再改对应任务。
 
-1. **`USER_WORD_MAX_CHARS` 的归属**（§8.1、§7.5、附录 B）：附录 B 把它列为 learning 行、经 `LearnerConfig` 注入，但 §8.1 规定建词护栏由引擎执行，而引擎不能依赖 learning。假设：放 `lingxi-engine/src/constants.rs`（不进 `TUNABLES`），`LearnerConfig` 不带它（Task 7、11）。
-2. **建词护栏缺存储上限**（§8.1）：规则只限字数 ≤ 8，没限拼接音节数与每段音节非空；超过 8 个音节或有空音节的条目会让 `Dictionary::from_entries` 整批失败。假设：引擎的 `joined_word` 另要求每段音节非空、拼接音节 ≤ `MAX_SYLLABLES`；学习层建用户词典前再逐条过滤（Task 7、14）。
+1. **已于 spec 修订落实。** `USER_WORD_MAX_CHARS` 归引擎 `constants.rs`、不可 `--tune`（附录 B 已修订）（Task 7）。
+2. **已于 spec 修订落实。** 建词规则「合规时总是填充」：引擎的 `joined_word` 不另加音节数 / 空音节护栏；存不进用户词典的拼接词由学习层建词前的 `valid_word` 过滤（Task 7、14、18）。
 3. **`Raw` 段在学习层怎么处理**（§8.1–§8.2）：spec 只说 `Raw` 段不建词。假设：不计数、不进 n-gram，并打断 n-gram 链（Task 18）。
 4. **`dropped_entries` 的口径**（§8.3）：它在 `LoadReport` 里，但定义为「写前校验丢弃」。假设：加载时超容量丢弃、落盘时写前校验丢弃都累加进同一计数（Task 18、19）。另：n-gram 前文以空格连，spec 没禁前文含空格；假设写出时把前文含空格的行也算违规丢弃，入表时含制表符 / 换行的文本不进任何表、含空格的文本不进 n-gram 链（Task 16、18）。
-5. **「超限淘汰热度最低者」的粒度**（§8.2）：逐条淘汰会让满容量下每次上屏都做 O(n) 扫描，威胁门槛 4 的上屏键 p99。假设：超限时一次淘汰到上限的 99%（`EVICT_BATCH_DIVISOR = 100`，实现常数，不在附录 B），用 O(n) 选择而非排序（Task 13、14）。
-6. **驻留表无回收**（§8.2「字符串驻留」「最坏总占用 ≤ 5MB」）：被淘汰文本的驻留 id 永不释放，长时间运行的宿主内存随上屏数增长，5MB 不可守。假设：落盘后若驻留条数超过「活跃文本数 + max(活跃/4, 1024)」就按活跃文本压缩并重映射，用户词典对象与 epoch 不变（Task 12–15、18）。
-7. **补全候选是否加个人权重**（§7.3、§8.2 用途 (b)）：spec 说补全的转移分「与前缀词同一套」，而前缀 base 词另加 `weight`，未明说补全加不加。假设：补全与前缀一样用 `Scorer::prefix_score`（base 补全词加 weight）（Task 6）。
-8. **`rebuild_if_pending` 的调用时刻**（§8.1、§7.5）：spec 列了 `persist` 返回时合成为空、`Escape`、`Enter`、`reset()`；全覆盖上屏后合成同样为空但没列，学习关闭时它也不会经 `on_commit` 重建。假设：全覆盖上屏的收尾同样调用（Task 9）。另：`Learner::personal_log_prob` 在前文为空（句首）时返回 `None`，引擎只在前词已知时调用（Task 5、18）。
+5. **已于 spec 修订落实。** 超限时一次淘汰到上限的 99%（`EVICT_BATCH_DIVISOR = 100`，实现常数，附录 B 已列），用 O(n) 选择而非排序（Task 13、14）。
+6. **已于 spec 修订落实。** 驻留表落盘后按活跃文本压缩（`COMPACT_SLACK_DIVISOR`、`COMPACT_MIN_SLACK`，附录 B 已列），用户词典对象与 epoch 不变；驻留表用 `Rc<str>` 共享一次分配，`UserWords` 不另存可见集合（Task 12、14、18）。满容量内存仍预期超 5MB，Task 25 Step 4 如实记录。
+7. **已于 spec 修订落实。** 补全排序分与前缀词完全相同：`Scorer::prefix_score`（base 补全词加 weight）（Task 6）。
+8. **已于 spec 修订落实。** `rebuild_if_pending` 的调用时刻包括全覆盖上屏（Task 9）。另（仍是假设）：`Learner::personal_log_prob` 在前文为空（句首）时返回 `None`，引擎只在前词已知时调用（Task 5、18）。
 9. **扫参网格**（§4 分期 4 第 5 条、§12）：spec 只说「新分层下重扫」。假设：`fuzzy_penalty` 沿用分期 3.5 网格 {−0.35, −0.69, −1.4}；`correction_penalty` 在分期 3.5 网格上加更轻的 −1.5；取值规则沿用分期 3.5，并把门槛 5 的两个提升值加为约束（Task 24）。
 10. **`eval --learn` 的切段细节**（§11.2）：「按 base 词库最长匹配切段」未定最长长度、多读音取哪个槽、查不到的字怎么办、教学用例的截取与上下文。假设：每步最多 8 字；同一文本取一元最高的槽（它的 `key_of` 作规范键）；查不到的字成一段 `Raw`（该句因此不建词）；教学与评测同一截取（`--limit`、跳过超 `max_keys`）；每句 `context = None`；目录已有数据时在其上继续学（Task 22）。
-11. **`synth-learning` 的构造**（§11.2）：spec 只给条数与「从 base.lx 抽样、转移随机」。假设：用户词 = 两个 ≤ 4 字 base 词拼接（≤ 8 音节）；计数 = 全部用户词文本 + 抽样 base 文本，热度 2.0、tick 1000（保证用户词全部可见，否则「满容量」名不副实）；转移只写二元（三元不参与打分，不影响延迟）（Task 23）。
-12. **门槛 1 的「逐字节」**（§4 分期 4 第 1 条）：评测报告只含准确率、分桶与前 20 错例，无法核对全部假设文本。假设：以这些字段逐行相同为判据，不为此新增假设文本转储（Task 25）。
-13. **依赖**：任务说明要求学习 crate 依赖 engine + foldhash + thiserror；按 spec，`LearnError` 定义在引擎，学习 crate 没有自己的错误类型，所以不加 `thiserror`（Task 11）。`Dictionary` / `Entry` / 音节函数由引擎再导出，学习 crate 不直接依赖 lingxi-dict / lingxi-pinyin（Task 1）。
+11. **`synth-learning` 的构造**（§11.2）：spec 只给条数与「从 base.lx 抽样、转移随机」。假设：用户词 = 两个 ≤ 4 字 base 词拼接（≤ 8 音节）；计数 = 全部用户词文本 + 抽样 base 文本，热度 2.0、tick 1000（保证用户词全部可见）；转移只写二元（三元不参与打分，不影响延迟）（Task 23）。
+12. **已于 spec 修订落实。** 门槛 1 以报告字段（首选率、字准确率、分桶、前 20 错例）逐行相同为代理判据（spec §4 已改）（Task 25）。
+13. **依赖**：任务说明要求学习 crate 依赖 engine + foldhash + thiserror；按 spec，`LearnError` 定义在引擎，学习 crate 没有自己的错误类型，所以不加 `thiserror`（Task 11）。`Dictionary` / `Entry` / 音节函数由引擎再导出，学习 crate 不直接依赖 lingxi-dict / lingxi-pinyin（Task 1）。根 `Cargo.toml` 的 `lingxi-learning` workspace 依赖项在合并后的 Task 21 才加（审查裁决）。
 14. **删 `Kind::Learning` 的连带**（§6.1、§8.3）：删除后 `lingxi-dict` 与 `lingxi-lm` 的 `WrongKind` 检查不可达。假设：一并删除这两个错误变体与检查（Task 2）。
-15. **spec 未列的小接口**：`Engine::last_commit()`（只读访问器，宿主与测试用）、`FileLearner::table_sizes()` / `tick()`（`eval --learn` 报告「各表条目数」）、`NoLearner`（任务要求）、`lingxi_learning::tsv` 的公开行格式函数（`synth-learning` 复用，保证格式单一定义）。
+15. **已于 spec 修订落实。** spec 未列的小接口：`Engine::last_commit()`、`FileLearner::table_sizes()` / `tick()`、`NoLearner`、`lingxi_learning::tsv` 的公开行格式函数；以及两条 tier 黄金用例改名为 `fuzzy_z_zh_sentence_ranks_by_score_against_an_exact_rival` 与 `one_neighbor_key_typo_sentence_ranks_by_score_against_an_exact_rival`（Task 4）。
 
 ---
 
@@ -9125,8 +9241,8 @@ git commit -m "docs: spec 状态行记分期 4 合入 main"
 
 **占位符扫描**：全文无 TBD / TODO / 「类似 Task N」；每个代码步骤给出完整代码块或逐处的精确替换；Task 24–26 报告与盖章里的 `<…>` 是执行时填入的实测数字、日期与提交哈希，模板结构完整。
 
-**类型一致**：`Learner` / `Commit` / `CommittedSegment` / `SegmentSource` / `JoinedWord` / `LearnError`（Task 1）→ Task 5、7–9、18、19、22 同名同签名；`Lexicon::{new, lookup, lookup_prefix, text, key_of, find}`（Task 3）→ Task 5–9、22；`Scorer::new` 在 Task 3 为三参、Task 5 起四参（中间没有其他调用方，测试都走 `for_base` / `for_engine`）；`completions` 与 `assemble` 在 Task 3 的中间签名到 Task 6 一次改完（引擎与测试辅助同任务更新）；`Ranked.complete` / `user_first` / `merge`（Task 6）→ Task 8 的引擎；`Sentence.abbrev/partial`（Task 4）→ `parts`（Task 7）→ `candidate_segments`；`LastWord`（Task 7）→ Task 8、9；`FakeLearner` 字段与 `LearnLog::{commits, persists, rebuilds}`（Task 5）→ Task 6、8、9；学习 crate 的 `Heat` / `lowest_first` / `WordKey` / `Ngram` / 行类型 / `Rendered` / `LoadReport` / `TableSizes` / `Tables` 在 Task 12–20 一致；`TableSizes { user_words, counts, ngrams }` → Task 21–23 的报告与断言；`tsv::write::{word_line, count_line, ngram_line}` 与 `tsv::{header, *_FILE}`（Task 16）→ Task 23。
+**类型一致**：`Learner` / `Commit` / `CommittedSegment` / `SegmentSource` / `JoinedWord` / `LearnError`（Task 1）→ Task 5、7–9、18、19、22 同名同签名；`Lexicon::{new, lookup, lookup_prefix, text, key_of, find}`（Task 3）→ Task 5–9、22；`Scorer::new` 在 Task 3 为三参、Task 5 起四参（中间没有其他调用方，测试都走 `for_base` / `for_engine`）；`completions` 与 `assemble` 在 Task 3 的中间签名到 Task 6 一次改完（引擎与测试辅助同任务更新）；`Ranked.complete` / `user_first` / `merge`（Task 6）→ Task 8 的引擎；`Sentence.abbrev/partial`（Task 4）→ `parts`（Task 7）→ `candidate_segments`；`LastWord`（Task 7）→ Task 8、9；`FakeLearner` 字段与 `LearnLog::{commits, persists, rebuilds}`（Task 5）→ Task 6、8、9；学习 crate 的 `Heat` / `lowest_first` / `WordKey` / `Ngram` / 行类型 / `Rendered` / `LoadReport` / `TableSizes` / `Tables` 在 Task 12–20 一致（`UserWords::mark_if_changed(Vec<WordKey>, &Interner)`、`book_keys(&Interner)` 在 Task 14 定义、Task 18 调用）；`FakeLearner` 字段全部公开（含 `pending`），下游 `..FakeLearner::default()` 可用；`TableSizes { user_words, counts, ngrams }` → Task 21–23 的报告与断言；`tsv::write::{word_line, count_line, ngram_line}` 与 `tsv::{header, *_FILE}`（Task 16）→ Task 23。
 
-**Review Focus 对应测试**：1 → Task 14 `invalid_entries_are_filtered_before_building_the_book`、Task 7 `joined_respects_the_char_and_syllable_limits`；2 → Task 5 `mix_handles_zero_probability_nan_and_out_of_range_mu`；3 → Task 17 `unreadable_or_non_utf8_file_is_quarantined_not_overwritten`；4 → Task 18 `texts_with_separators_never_enter_the_tables`、Task 16 `invalid_fields_are_rejected`；5 → Task 18 `compaction_keeps_tables_and_user_book_intact`。
+**Review Focus 对应测试**：1 → Task 14 `invalid_entries_are_filtered_before_building_the_book`、Task 7 `joined_respects_the_char_limit_and_otherwise_always_fills`；2 → Task 5 `mix_handles_zero_probability_nan_and_out_of_range_mu`；3 → Task 17 `unreadable_or_non_utf8_file_is_quarantined_not_overwritten`；4 → Task 18 `texts_with_separators_never_enter_the_tables`、Task 16 `invalid_fields_are_rejected`；5 → Task 18 `compaction_keeps_tables_and_user_book_intact`。
 
 **刻意不做**（spec 已写明留给后续或 v2）：学习数据多设备合并、上屏后撤销窗口、`predictions()` 混入个人 bigram、第三本词典、个人三元接入打分与前二词上下文（分期 5）、`USER_UNIGRAM_FLOOR` 与 `HEAT_HALF_LIFE` 扫参、`Learner: Send` 与用户词零拷贝取文本（lingxi-ffi spec）、全拼纠错默认开、`SpanCache` / `bench`（分期 5）。

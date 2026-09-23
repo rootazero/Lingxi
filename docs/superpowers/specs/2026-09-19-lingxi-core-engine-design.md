@@ -108,7 +108,7 @@ lingxi-learning   用户词、选择计数、个人 n-gram 的内存表与防抖
      ▲
 lingxi-cli        query / explain / eval / bench
 lingxi-ai         （规划中，2026-09-23 修订（方向））编排运行时：Scheduler、Generation、Intent 与 Context 状态、Edit Transaction、脱敏策略、Provider trait；依赖 engine；不含模型实现与网络；另立 spec
-lingxi-ffi        （规划中）唯一 C ABI 边界（cbindgen）：粗粒度 process(event) → Frame、固定布局 struct、opaque handle、deliver(generation, bytes)；依赖 engine 与 ai；另立 spec
+lingxi-ffi        （规划中，2026-09-23 修订（方向））唯一 C ABI 边界（cbindgen）：粗粒度 process(event) → Frame、固定布局 struct、opaque handle、deliver(generation, bytes)；依赖 engine 与 ai；另立 spec
 tools/lx-build    Rust：Rime 与 TSV 导入器、语料统计、剪枝、插值量化、打包 .lx、多音字报告
 tools/corpus      Python：维基与 LCCC 下载、OpenCC 繁转简、清洗切句、留出集抽样
 ```

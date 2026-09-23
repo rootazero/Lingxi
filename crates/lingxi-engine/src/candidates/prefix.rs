@@ -1,5 +1,5 @@
 //! 前缀候选（spec §7.3 第 2 条）：从剩余键起点出发的每条音节路径查词，按
-//! (覆盖长, 全精确音节在前, 转移分, id) 排序，按文本去重。转移分与 §7.2 同一套（`Scorer`）。
+//! (覆盖长, 每条边都是 Exact 的词在前, 转移分, id) 排序，按文本去重。转移分与 §7.2 同一套（`Scorer`）。
 use std::collections::HashSet;
 
 use lingxi_dict::{Dictionary, WordId};

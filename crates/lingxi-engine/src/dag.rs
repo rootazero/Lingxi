@@ -48,12 +48,17 @@ impl SpanPath {
     }
 }
 
-/// 从 `start` 出发、最多 `max_syllables` 个音节的所有路径，长音节优先。
+/// 从 `start` 出发、最多 `max_syllables` 个音节的所有路径：无纠错路径在前（长音节优先），
+/// 开纠错时纠错路径按前缀分配额度排在其后。
 ///
 /// 两遍枚举（spec §7.1「每条路径最多 1 条 Correction 边」）：第一遍不取纠错边（模糊音边照取），
-/// 最多 `cap` 条，结果与关纠错时逐条相同；开纠错时第二遍以「空路径 + 第一遍每条路径」为前缀，
-/// 在前缀末尾插入恰好一条纠错边、再按第一遍的规则延伸，另有 `cap` 条额度。纠错路径因此永远
-/// 挤不掉无纠错路径，每条路径也至多含 1 条纠错边。
+/// 最多 `cap` 条，结果与关纠错时逐条相同；开纠错时第二遍以「空路径 + 第一遍每条路径」为前缀
+/// （root），在前缀末尾插入恰好一条纠错边、再按第一遍的规则延伸。纠错路径因此永远挤不掉无纠错
+/// 路径，每条路径也至多含 1 条纠错边。
+///
+/// 第二遍额度按 root 分配：按 root 原顺序，每个 root 最多 `max(1, cap / roots.len())` 条，总数
+/// 仍不超过 `cap`（额度用完后剩下的 root 不再生成）；某个 root 没用完的额度不回填给别的 root。
+/// 否则深度优先时偏移 0 的纠错分支会吃光全部额度，后面音节的错键永远修不了。
 pub fn paths_from(
     scheme: InputScheme,
     options: &EdgeOptions,
@@ -62,37 +67,23 @@ pub fn paths_from(
     max_syllables: usize,
     cap: usize,
 ) -> Vec<SpanPath> {
-    let clean_options = EdgeOptions {
-        correction: false,
-        ..*options
-    };
-    let mut walker = Walker::new(scheme, clean_options, keys, max_syllables, cap);
+    let mut walker = Walker::new(scheme, *options, keys, max_syllables, cap);
     walker.walk(start, true);
     let mut out = std::mem::take(&mut walker.out);
-    if !options.correction {
-        return out;
+    if options.correction {
+        let mut corrected = walker.corrections(start, &out, options, cap);
+        out.append(&mut corrected);
     }
-    let roots = std::iter::once((start, Vec::new(), Vec::new(), SpellingStats::default())).chain(
-        out.iter()
-            .map(|p| (p.key_end(), p.specs.clone(), p.bounds.clone(), p.spelling)),
-    );
-    for (at, specs, bounds, spelling) in roots.collect::<Vec<_>>() {
-        if specs.len() >= max_syllables {
-            continue;
-        }
-        (walker.specs, walker.bounds, walker.spelling) = (specs, bounds, spelling);
-        walker.correct(at, options);
-    }
-    out.append(&mut walker.out);
     out
 }
 
 struct Walker<'a> {
     scheme: InputScheme,
-    /// 延伸用的取边开关：永远不含纠错。
+    /// 延伸用的取边开关：构造时强制关纠错，纠错边只经 `correct` 接入。
     options: EdgeOptions,
     keys: &'a [u8],
     max_syllables: usize,
+    /// `out` 的长度上限；第二遍按 root 逐个调高。
     cap: usize,
     specs: Vec<SyllableSpec>,
     bounds: Vec<usize>,
@@ -110,7 +101,10 @@ impl<'a> Walker<'a> {
     ) -> Walker<'a> {
         Walker {
             scheme,
-            options,
+            options: EdgeOptions {
+                correction: false,
+                ..options
+            },
             keys,
             max_syllables,
             cap,
@@ -119,6 +113,43 @@ impl<'a> Walker<'a> {
             spelling: SpellingStats::default(),
             out: Vec::new(),
         }
+    }
+
+    /// 第二遍：以空路径（起于 `start`）与 `clean` 的每条路径为 root，按 `paths_from` 文档的
+    /// 规则分配 `total` 条额度，返回全部纠错路径。
+    fn corrections(
+        &mut self,
+        start: usize,
+        clean: &[SpanPath],
+        options: &EdgeOptions,
+        total: usize,
+    ) -> Vec<SpanPath> {
+        let empty = SpanPath {
+            specs: Vec::new(),
+            bounds: Vec::new(),
+            spelling: SpellingStats::default(),
+        };
+        let quota = (total / (clean.len() + 1)).max(1);
+        for root in std::iter::once(&empty).chain(clean) {
+            let used = self.out.len();
+            if used >= total {
+                break;
+            }
+            if root.specs.len() >= self.max_syllables {
+                continue;
+            }
+            self.cap = used + quota.min(total - used);
+            let at = if root.specs.is_empty() {
+                start
+            } else {
+                root.key_end()
+            };
+            self.specs.clone_from(&root.specs);
+            self.bounds.clone_from(&root.bounds);
+            self.spelling = root.spelling;
+            self.correct(at, options);
+        }
+        std::mem::take(&mut self.out)
     }
 
     fn walk(&mut self, at: usize, record: bool) {
@@ -345,6 +376,32 @@ mod tests {
                 .iter()
                 .all(|p| p.spelling.correction == 1)
         );
+        assert!(with.len() > clean.len());
         assert!(with.len() <= 128);
+    }
+
+    #[test]
+    fn correction_budget_is_shared_across_roots() {
+        // mim 的末键 m→n 纠成 min：纠错边起于偏移 11，前缀 [zhong guo ren] 是第一遍的一条路径。
+        // 若第二遍额度被偏移 0 的纠错吃光，这条路径就不会出现。
+        let paths = paths_from(
+            InputScheme::QuanPin,
+            &CORRECTION,
+            b"zhongguorenmim",
+            0,
+            8,
+            64,
+        );
+        assert!(paths.contains(&SpanPath {
+            specs: vec![exact("zhong"), exact("guo"), exact("ren"), exact("min")],
+            bounds: vec![5, 8, 11, 14],
+            spelling: SpellingStats {
+                correction: 1,
+                exact_keys: 11,
+                ..SpellingStats::default()
+            },
+        }));
+        let corrected = paths.iter().filter(|p| p.spelling.correction == 1).count();
+        assert!(corrected <= 64);
     }
 }

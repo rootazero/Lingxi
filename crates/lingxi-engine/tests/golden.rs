@@ -362,6 +362,39 @@ fn selecting_a_later_sentence_remembers_its_own_last_word() {
 }
 
 #[test]
+fn fuzzy_z_zh_lets_zi_reach_zhi_words() {
+    let mut plain = engine_lm("quanpin");
+    let frame = type_keys(&mut plain, "zi");
+    let zhi = |engine: &Engine, frame: &Frame| {
+        frame
+            .candidates
+            .iter()
+            .find(|c| engine.resolve(&c.text) == "知")
+            .map(|c| c.key_span)
+    };
+    // 不开模糊音：「知」只能经 z 简拼覆盖 1 键
+    assert_eq!(zhi(&plain, &frame), Some(1));
+    let mut fuzzy = engine_lm_tuned("quanpin", &[("fuzzy_z_zh", "1")]);
+    let frame = type_keys(&mut fuzzy, "zi");
+    assert_eq!(texts(&fuzzy, &frame)[0], "知");
+    assert_eq!(zhi(&fuzzy, &frame), Some(2));
+}
+
+#[test]
+fn one_neighbor_key_typo_still_converts() {
+    // 纠错默认关，这里显式打开；两处错键都在声母位（g→h、b→v）
+    for (typed, expected) in [("nigao", "你好"), ("woaiveijing", "我爱北京")] {
+        let mut engine = engine_lm_tuned("quanpin", &[("correction_enabled", "1")]);
+        let frame = type_keys(&mut engine, typed);
+        assert_eq!(texts(&engine, &frame)[0], expected, "{typed}");
+        assert_eq!(usize::from(frame.candidates[0].key_span), typed.len());
+        let mut off = engine_lm("quanpin");
+        let frame = type_keys(&mut off, typed);
+        assert_ne!(texts(&off, &frame)[0], expected, "{typed}");
+    }
+}
+
+#[test]
 fn zhonghuarenmin_offers_the_completion_and_commits_it() {
     let mut engine = engine_lm("quanpin");
     let frame = type_keys(&mut engine, "zhonghuarenmin");

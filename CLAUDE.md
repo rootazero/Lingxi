@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 灵犀（Lingxi）中文输入法的核心引擎：平台无关的 Rust workspace，全拼 / 小鹤双拼按键 → 候选。本仓库公开（MIT OR Apache-2.0）。项目级宪法（定位、Open Core 边界、许可与隐私红线、子项目顺序）在父目录的 `../CLAUDE.md`（私有仓库，不在本仓库内）。
 
 - 设计（唯一真相）：`docs/superpowers/specs/2026-09-19-lingxi-core-engine-design.md`，状态行记录已合入的计划，修订处逐一标日期
-- 计划：`docs/superpowers/plans/`（计划 1–3、3.5 = 分期 0–3、3.5 已合入 main；分期 4 学习与落盘、分期 5 性能收口未做）
+- 计划：`docs/superpowers/plans/`（计划 1–3、3.5 = 分期 0–3、3.5 已合入 main；分期 4 学习与落盘已立 spec 待实施（2026-09-24 修订（分期 4）），分期 5 性能收口未做）
 - 子项目顺序（2026-09-23 修订）：分期 4 → lingxi-ffi + macOS 薄宿主 → lingxi-ai → 分期 5 → 语音 → iOS；细节在父目录 `../CLAUDE.md` §9
 - 数据配方与构建报告：`docs/data/`；评测基线与剪枝对比：`docs/eval/`
 
@@ -18,6 +18,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - 非测试代码禁 unwrap/expect（workspace clippy deny）；测试模块用 `#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]`，集成测试文件与 `testkit.rs` 顶部 `#![allow(...)]`。
 - 文件 200–400 行、上限 800；函数 50 行内；嵌套 ≤ 4 层。
 - 引擎对外接口按值返回新对象；按键处理永不 panic、永不返回错误（切片一律 `get(..)`，来自磁盘或计算的索引不信任）。
+- Rust 层不读时钟、不起线程；时间一律由宿主注入，v1 是逻辑 tick（每次正向上屏加一）；落盘由宿主看 `Frame.persist_hint` 调 `Engine::persist()` 驱动（spec §5.2、§8.3；2026-09-24 修订（分期 4））。
 - 覆盖率 ≥ 80%（计划 3 合入时 96.95%）。
 - 不引入 GPL 代码。rime-ice（GPL）数据只经 `lx-build import-rime` 运行时读取进可下载的 base.lx；测试固定件、样例、注释、`--report` 输出不得含 rime-ice 词条；`assets/eval/hand-200.tsv` 的句子必须原创。
 - `data/` 与 `*.lx` 不入库（`assets/**/*.lx` 例外，目前为空）；不提交二进制 `.lx` 固定件，整句用例用 `assets/sample/sample-bigram.tsv`。
@@ -32,6 +33,7 @@ lingxi-format   .lx 容器：32 字节 header、分节表、零拷贝 Table<T>/T
   ← lingxi-dict     KIDX/SLOT/TEXT 视图，按位置二分收窄；槽下标即词 id
   ← lingxi-lm       BOFF/BSUC/SSUC bigram CSR 视图（只依赖 format，不认识词文本）
   ← lingxi-engine   Engine 门面（见下）
+  ← lingxi-learning （分期 4，待实施）用户词、选择计数、个人 n-gram 内存表与 TSV 加载 / 落盘；`FileLearner` 实现 `Learner`；依赖 engine
   ← lingxi-cli      `lingxi query` / `lingxi eval`（`bench` 在分期 5）
   ← lingxi-ai       （规划中）编排运行时：Scheduler、Generation、Intent 与 Context 状态、Edit Transaction、脱敏策略、Provider trait；不含模型实现与网络；另立 spec；依赖 engine
   ← lingxi-ffi      （规划中）唯一 C ABI 边界（cbindgen）：粗粒度 process(event) → Frame，deliver(generation, bytes) 推回；另立 spec；依赖 engine 与 ai
@@ -39,11 +41,12 @@ lingxi-format   .lx 容器：32 字节 header、分节表、零拷贝 Table<T>/T
 
 跨文件才看得懂的几件事：
 - **词库与语言模型在同一个 `.lx`**，词 id 就是 SLOT 下标，二者绑定版本；`seed.lx` 与 `base.lx` 的 id 空间不同，所以学习数据一律以文本为键。打开时校验 header 的音节表哈希与 lingxi-pinyin 静态表一致。
+- **学习数据以文本为键**，用户词 id 高位 0x8000_0000 标记，`Lexicon` 统一查 base 与 user 两本词典（spec §7.5、§8；2026-09-24 修订（分期 4），待实施）。
 - **按键流水线**（lingxi-engine）：`KeyEvent` → `composition`（已上屏段 + 剩余键，纯数据）→ `dag`（音节 DAG；无法解释的键成 1 键占位边；边带 `SpellingKind`，路径带 `SpellingStats`；拼写惩罚进 `scorer.rs` 的转移分；模糊音与邻键纠错默认关（`--tune` 开），纠错两遍枚举、每路径至多 1 条）→ `lattice/arcs`（每格取词按拼写类型：全精确或只含模糊/纠错 6，含简拼/半音节 20）→ `lattice/beam`（束宽 8、按末词合并、同分按精确键数）→ `candidates`（整句 K=3 条按精确键数分层全进候选 → 前缀词两层（第二层含简拼/半音节/模糊/纠错）→ 词补全；按文本去重）→ `preedit` → `Frame`。`engine.rs` 只做事件分发；转移分只在 `scorer.rs` 一处定义。
 - **增量**：节点 j 只依赖前 j 个键与首词上下文；追加键只算新节点，退格弹节点，部分上屏 / 上下文变化 / `reset` 整体重放。`tests/lattice_prop.rs` 保证逐键结果等于整体重算。
 - **首词上下文**：本次已上屏段末词 > 引擎记住的上次上屏末词 > `<s>`（SSUC）。`Escape` 不清记忆，`reset()` 清。
 - **无语言模型的 Base**（`assets/sample/sample.tsv`）退化为一元，只测状态机与排序规则，不测准确率；`eval` 对它只告警不报错。
-- **trait 接缝**（spec §5.3 / §8.1，代码里现在没有；`Learner` 分期 4 定义，`SentenceScorer` 的签名在 lingxi-ai spec 定，不在按键同步路径上调用）：`Learner`（用户词、个人 n-gram、上屏回调；`on_commit` 调用点是 `engine.rs` 全覆盖上屏处的「分期 4」注释）与 `SentenceScorer`（前 K=3 条整句重打分，AI 重排的落点）。
+- **trait 接缝**（spec §5.3 / §8.1；`Learner` 已在分期 4 spec §8.1 定义（待实施），`SentenceScorer` 的签名在 lingxi-ai spec 定，不在按键同步路径上调用）：`Learner`（用户词、个人 n-gram、上屏回调；`on_commit` 调用点是 `engine.rs` 全覆盖上屏处的「分期 4」注释）与 `SentenceScorer`（前 K=3 条整句重打分，AI 重排的落点）。
 - `testkit` feature 把固定件构造暴露给 lingxi-cli 的测试，不是引擎 API。
 - **数据生产**：`tools/corpus`（Python/uv，只产纯文本，版本钉在 `sources.toml`）→ `lx-build import-rime / import-seed → count → pack → keys`，串在根 `Makefile`；中间格式 `vocab.tsv` 五列（文本、音节、权重、读音先验、flags）；`--primary` 做主读音平局修正；`--max-successors 256` 是评测定下的剪枝（`docs/eval/2026-09-20-pruning.md`）。
 

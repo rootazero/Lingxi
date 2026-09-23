@@ -24,5 +24,5 @@ pub use config::EngineConfig;
 pub use engine::Engine;
 pub use error::Error;
 pub use explain::{ArcTrace, Explain};
-pub use lingxi_pinyin::InputScheme;
+pub use lingxi_pinyin::{FUZZY_RULES, FuzzyRule, InputScheme};
 pub use types::{Candidate, CandidateKind, Frame, KeyEvent, PreeditKind, PreeditSegment, TextRef};

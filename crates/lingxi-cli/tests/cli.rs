@@ -290,3 +290,55 @@ fn eval_rejects_bad_set_lines_with_line_numbers() {
     let output = lingxi(&["eval", "--set", bad_path, "--dict", &lx, "--scheme", "nope"]);
     assert!(!output.status.success());
 }
+
+#[test]
+fn eval_reads_four_column_sets_and_boolean_tunes() {
+    let dir = tempfile::tempdir().unwrap();
+    let lx = sample_lm(dir.path());
+    let set = dir.path().join("typo.tsv");
+    // 第 4 列是扰动位置（不评分）；gao 是 hao 的邻键错（g→h）
+    std::fs::write(&set, "# typo\n你好\tnigao\tnihc\t2\n").unwrap();
+    let set = set.to_str().unwrap();
+    let report = dir.path().join("typo.md");
+    let on = lingxi(&[
+        "eval",
+        "--set",
+        set,
+        "--dict",
+        &lx,
+        "--tune",
+        "correction_enabled=1",
+        "--report",
+        report.to_str().unwrap(),
+    ]);
+    assert!(
+        on.status.success(),
+        "{}",
+        String::from_utf8_lossy(&on.stderr)
+    );
+    assert!(
+        stdout(&on).contains("top1 100.00% (1/1)"),
+        "{}",
+        stdout(&on)
+    );
+    let md = std::fs::read_to_string(&report).unwrap();
+    assert!(md.contains("correction_enabled 1"), "{md}");
+    // 纠错默认关
+    let off = lingxi(&["eval", "--set", set, "--dict", &lx]);
+    assert!(
+        stdout(&off).contains("top1 0.00% (0/1)"),
+        "{}",
+        stdout(&off)
+    );
+    let bad = lingxi(&[
+        "eval",
+        "--set",
+        set,
+        "--dict",
+        &lx,
+        "--tune",
+        "fuzzy_z_zh=2",
+    ]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("bad value"));
+}

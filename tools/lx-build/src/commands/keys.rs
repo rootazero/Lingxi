@@ -1,4 +1,5 @@
 //! `keys`：留出集句子 → 全拼按键与小鹤按键。同一切词器、读音先验最高的读音。
+//! `--perturb` 另加第 4 列扰动位置（perturb.rs，spec §9.2）。
 use std::path::PathBuf;
 
 use clap::Args;
@@ -6,8 +7,9 @@ use foldhash::HashMap;
 use lingxi_pinyin::shuangpin::xiaohe::XIAOHE;
 use lingxi_pinyin::syllable;
 
+use super::perturb::{self, Perturb, SplitMix64};
 use crate::counts::read_unigram;
-use crate::error::{Result, read_to_string, write_bytes};
+use crate::error::{Error, Result, read_to_string, write_bytes};
 use crate::segment::{Lexicon, Token};
 use crate::vocab::{VocabEntry, read_vocab};
 
@@ -23,6 +25,12 @@ pub struct Options {
     pub input: PathBuf,
     #[arg(long)]
     pub out: PathBuf,
+    /// 拼写扰动：`neighbor`（配 `--seed`）或 `fuzzy=规则名,…`；输出多一列扰动位置
+    #[arg(long)]
+    pub perturb: Option<String>,
+    /// `--perturb neighbor` 的伪随机种子
+    #[arg(long)]
+    pub seed: Option<u64>,
 }
 
 /// 每个文本先验最高的读音；并列取先出现的。
@@ -53,30 +61,78 @@ pub fn count_ties(vocab: &[VocabEntry]) -> usize {
     top.values().filter(|(_, n)| *n >= 2).count()
 }
 
-/// 句子 → (全拼按键, 小鹤按键)；切不开（含 Break）或为空返回 None。
-pub fn keys_for(
+/// 句子 → 音节 id 序列（每个词取先验最高的读音）；切不开或为空返回 None。
+pub fn syllables_for(
     lexicon: &Lexicon,
     best: &HashMap<String, Vec<u16>>,
     sentence: &str,
-) -> Option<(String, String)> {
+) -> Option<Vec<u16>> {
     let tokens = lexicon.segment(sentence);
     if tokens.is_empty() {
         return None;
     }
-    let mut quanpin = String::new();
-    let mut xiaohe = String::new();
+    let mut ids = Vec::new();
     for token in tokens {
         let Token::Word(word) = token else {
             return None;
         };
-        for &id in best.get(word)? {
-            quanpin.push_str(syllable(id)?);
-            let pair = XIAOHE.encode(id)?;
-            xiaohe.push(char::from(pair[0]));
-            xiaohe.push(char::from(pair[1]));
-        }
+        ids.extend_from_slice(best.get(word)?);
+    }
+    Some(ids)
+}
+
+/// 音节 id → (全拼按键, 小鹤按键)。
+pub fn encode(ids: &[u16]) -> Option<(String, String)> {
+    let mut quanpin = String::new();
+    let mut xiaohe = String::new();
+    for &id in ids {
+        quanpin.push_str(syllable(id)?);
+        let pair = XIAOHE.encode(id)?;
+        xiaohe.push(char::from(pair[0]));
+        xiaohe.push(char::from(pair[1]));
     }
     Some((quanpin, xiaohe))
+}
+
+/// 一行输出（不含换行）；`perturb` 为 None 时三列，否则四列。无法编码返回 None。
+/// 模糊音先改写音节再编码，每行只编码一次。
+fn render_line(
+    sentence: &str,
+    ids: &[u16],
+    perturb: Option<Perturb>,
+    rng: &mut SplitMix64,
+) -> Option<String> {
+    match perturb {
+        None => {
+            let (quanpin, xiaohe) = encode(ids)?;
+            Some(format!("{sentence}\t{quanpin}\t{xiaohe}"))
+        }
+        Some(Perturb::Neighbor { .. }) => {
+            let (_, xiaohe) = encode(ids)?;
+            let (typed, offset) = perturb::neighbor(ids, rng)?;
+            Some(format!("{sentence}\t{typed}\t{xiaohe}\t{offset}"))
+        }
+        Some(Perturb::Fuzzy(mask)) => {
+            let (rewritten, changed) = perturb::fuzzy(ids, mask);
+            let (quanpin, xiaohe) = encode(&rewritten)?;
+            let changed: Vec<String> = changed.iter().map(usize::to_string).collect();
+            Some(format!(
+                "{sentence}\t{quanpin}\t{xiaohe}\t{}",
+                changed.join(",")
+            ))
+        }
+    }
+}
+
+/// `--perturb` / `--seed` → 扰动模式；单给 `--seed` 视为参数错误（它只配 `neighbor`）。
+fn perturb_option(options: &Options) -> Result<Option<Perturb>> {
+    match (&options.perturb, options.seed) {
+        (Some(spec), seed) => Perturb::parse(spec, seed).map(Some),
+        (None, Some(_)) => Err(Error::Invalid(
+            "--seed only applies to --perturb neighbor".into(),
+        )),
+        (None, None) => Ok(None),
+    }
 }
 
 pub fn run(options: &Options) -> Result<()> {
@@ -87,6 +143,12 @@ pub fn run(options: &Options) -> Result<()> {
     };
     let best = best_readings(&vocab);
     let ties = count_ties(&vocab);
+    let perturb = perturb_option(options)?;
+    let seed = match perturb {
+        Some(Perturb::Neighbor { seed }) => seed,
+        _ => 0,
+    };
+    let mut rng = SplitMix64::new(seed);
     let (mut kept, mut dropped) = (0usize, 0usize);
     let mut out = String::new();
     for line in read_to_string(&options.input)?.lines() {
@@ -94,10 +156,13 @@ pub fn run(options: &Options) -> Result<()> {
         if sentence.is_empty() {
             continue;
         }
-        match keys_for(&lexicon, &best, sentence) {
-            Some((quanpin, xiaohe)) => {
+        let line = syllables_for(&lexicon, &best, sentence)
+            .and_then(|ids| render_line(sentence, &ids, perturb, &mut rng));
+        match line {
+            Some(line) => {
                 kept += 1;
-                out.push_str(&format!("{sentence}\t{quanpin}\t{xiaohe}\n"));
+                out.push_str(&line);
+                out.push('\n');
             }
             None => dropped += 1,
         }
@@ -114,6 +179,15 @@ pub fn run(options: &Options) -> Result<()> {
 mod tests {
     use super::*;
     use crate::vocab::VocabEntry;
+
+    /// 句子 → (全拼按键, 小鹤按键)；切不开（含 Break）或为空返回 None。
+    fn keys_for(
+        lexicon: &Lexicon,
+        best: &HashMap<String, Vec<u16>>,
+        sentence: &str,
+    ) -> Option<(String, String)> {
+        encode(&syllables_for(lexicon, best, sentence)?)
+    }
 
     fn entry(text: &str, pinyin: &str, prior: f32) -> VocabEntry {
         VocabEntry {

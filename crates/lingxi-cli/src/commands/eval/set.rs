@@ -1,4 +1,5 @@
-//! 评测集：三列 TSV（句子、全拼键、小鹤键），`#` 与空行跳过；列数、键字符不对报行号。
+//! 评测集：三列或四列 TSV（句子、全拼键、小鹤键[、扰动位置]），`#` 与空行跳过；列数、键字符不对
+//! 报行号。第 4 列是 `lx-build keys --perturb` 写的扰动位置（spec §11.2），不参与评分。
 #[derive(Debug)]
 pub struct Case {
     pub line: usize,
@@ -19,9 +20,9 @@ pub fn parse_set(src: &str, scheme: &str) -> Result<Vec<Case>, String> {
             continue;
         }
         let cols: Vec<&str> = line.split('\t').collect();
-        if cols.len() != 3 {
+        if !(3..=4).contains(&cols.len()) {
             return Err(format!(
-                "line {number}: expected 3 tab-separated columns, got {}",
+                "line {number}: expected 3 or 4 tab-separated columns, got {}",
                 cols.len()
             ));
         }
@@ -54,6 +55,23 @@ mod tests {
         assert_eq!((q[0].line, q[0].keys.as_str()), (3, "haode"));
         assert_eq!(parse_set(src, "xiaohe").unwrap()[0].keys, "hcde");
         assert!(parse_set(src, "nope").is_err());
+    }
+
+    #[test]
+    fn fourth_column_is_accepted_and_ignored() {
+        let src = "好的\thapde\thcde\t2\n你好\tnihao\tnihc\t\n";
+        let q = parse_set(src, "quanpin").unwrap();
+        assert_eq!(q.len(), 2);
+        assert_eq!(
+            (q[0].sentence.as_str(), q[0].keys.as_str()),
+            ("好的", "hapde")
+        );
+        assert_eq!(parse_set(src, "xiaohe").unwrap()[1].keys, "nihc");
+        assert!(
+            parse_set("好\thao\thc\t1\textra\n", "quanpin")
+                .unwrap_err()
+                .contains("3 or 4")
+        );
     }
 
     #[test]

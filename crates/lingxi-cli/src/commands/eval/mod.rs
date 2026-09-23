@@ -16,7 +16,7 @@ use report::RunInfo;
 
 #[derive(Args)]
 pub struct Options {
-    /// 三列 TSV：句子、全拼按键、小鹤按键；# 行跳过
+    /// 三或四列 TSV：句子、全拼按键、小鹤按键[、扰动位置（不评分）]；# 行跳过
     #[arg(long)]
     pub set: PathBuf,
     /// 词库 .lx（.tsv 也可，但没有语言模型）

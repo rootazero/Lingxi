@@ -2,7 +2,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use lingxi_engine::EngineConfig;
+use lingxi_engine::{EngineConfig, FUZZY_RULES};
 
 use super::metrics::{BUCKETS, Stats};
 
@@ -145,7 +145,7 @@ fn pct(num: usize, den: usize) -> String {
 
 fn config_line(c: &EngineConfig) -> String {
     format!(
-        "scheme {}, max_keys {}, max_candidates {}, max_paths_per_start {}, max_word_syllables {}, beam_width {}, span_candidates {}, abbrev_span_candidates {}, backoff_penalty {}, placeholder_score {}",
+        "scheme {}, max_keys {}, max_candidates {}, max_paths_per_start {}, max_word_syllables {}, beam_width {}, span_candidates {}, abbrev_span_candidates {}, backoff_penalty {}, placeholder_score {}, {}",
         c.scheme.name(),
         c.max_keys,
         c.max_candidates,
@@ -155,13 +155,51 @@ fn config_line(c: &EngineConfig) -> String {
         c.span_candidates,
         c.abbrev_span_candidates,
         c.backoff_penalty,
-        c.placeholder_score
+        c.placeholder_score,
+        spelling_line(c)
+    )
+}
+
+/// 分期 3.5 的拼写项：四个惩罚、纠错开关、开着的模糊音规则、补全参数。
+fn spelling_line(c: &EngineConfig) -> String {
+    let fuzzy: Vec<&str> = FUZZY_RULES
+        .into_iter()
+        .filter(|rule| c.fuzzy.contains(*rule))
+        .map(|rule| rule.name())
+        .collect();
+    format!(
+        "abbrev_penalty {}, partial_penalty {}, fuzzy_penalty {}, correction_penalty {}, correction_enabled {}, fuzzy [{}], completion_min_syllables {}, completion_candidates {}",
+        c.abbrev_penalty,
+        c.partial_penalty,
+        c.fuzzy_penalty,
+        c.correction_penalty,
+        u8::from(c.correction_enabled),
+        fuzzy.join(" "),
+        c.completion_min_syllables,
+        c.completion_candidates
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_line_lists_spelling_tunables() {
+        let mut config = EngineConfig::default();
+        config.set("fuzzy_z_zh", "1").unwrap();
+        config.set("fuzzy_n_l", "1").unwrap();
+        config.set("abbrev_penalty", "-1.4").unwrap();
+        config.set("correction_penalty", "-6.9").unwrap();
+        // 纠错默认关（Task 5），这里显式打开以验证开关写进报告
+        config.set("correction_enabled", "1").unwrap();
+        let line = config_line(&config);
+        assert!(line.contains("abbrev_penalty -1.4"), "{line}");
+        assert!(line.contains("correction_penalty -6.9"), "{line}");
+        assert!(line.contains("correction_enabled 1"), "{line}");
+        assert!(line.contains("fuzzy [z_zh n_l]"), "{line}");
+        assert!(line.contains("completion_candidates 4"), "{line}");
+    }
 
     #[test]
     fn pct_and_summary_shapes() {

@@ -129,11 +129,7 @@ impl Engine {
 
     /// 计分器：用于逐词拆解分数。Task 12 的 `explain` 及后续任务使用。
     pub(crate) fn scorer(&self) -> Scorer<'_> {
-        Scorer::new(
-            &self.base.dict,
-            self.base.lm.as_ref(),
-            self.config.backoff_penalty,
-        )
+        Scorer::new(&self.base.dict, self.base.lm.as_ref(), &self.config)
     }
 
     /// 中选路径的逐弧分数拆解与落选整句；没有键时为空。
@@ -143,7 +139,6 @@ impl Engine {
             &self.scorer(),
             &self.base.dict,
             &self.composition.keys,
-            self.config.placeholder_score,
             crate::constants::EXPLAIN_LOSERS,
         )
     }

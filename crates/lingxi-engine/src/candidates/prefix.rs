@@ -19,7 +19,7 @@ pub struct Ranked {
 }
 
 pub fn rank(base: &Base, config: &EngineConfig, keys: &[u8], ctx: Context) -> Vec<Ranked> {
-    let scorer = Scorer::new(&base.dict, base.lm.as_ref(), config.backoff_penalty);
+    let scorer = Scorer::new(&base.dict, base.lm.as_ref(), config);
     let mut ranked = Vec::new();
     for path in paths_from(
         config.scheme,
@@ -36,7 +36,7 @@ pub fn rank(base: &Base, config: &EngineConfig, keys: &[u8], ctx: Context) -> Ve
                 key_span: path.key_end(),
                 syllables: path.specs.len(),
                 exact,
-                score: scorer.transition(ctx, word_id),
+                score: scorer.breakdown(ctx, word_id, &path.spelling).score,
             });
         }
     }

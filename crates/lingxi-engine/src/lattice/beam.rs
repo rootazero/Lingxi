@@ -10,6 +10,8 @@ use crate::scorer::Context;
 #[derive(Clone, Debug, PartialEq)]
 pub struct PartialPath {
     pub score: f32,
+    /// 路径上 `Exact` 边覆盖的键数（librime 的 quality_len），只在分数相等时参与排序。
+    pub exact_keys: u16,
     /// 前驱 (节点, 该节点 `paths` 里的下标)；虚根为 `None`。
     pub back: Option<(usize, usize)>,
     /// 到达本节点走的弧；虚根为 `None`。
@@ -37,6 +39,7 @@ impl Node {
         Node {
             paths: vec![PartialPath {
                 score: 0.0,
+                exact_keys: 0,
                 back: None,
                 arc: None,
                 ctx,
@@ -64,14 +67,16 @@ impl Node {
     }
 }
 
+/// (分数降序, 精确键数降序, 末词 id 升序, 前驱升序)：全确定，`exact_keys` 只在同分时起作用。
 fn order(a: &PartialPath, b: &PartialPath) -> std::cmp::Ordering {
     b.score
         .total_cmp(&a.score)
+        .then(b.exact_keys.cmp(&a.exact_keys))
         .then(a.last_word().cmp(&b.last_word()))
         .then(a.back.cmp(&b.back))
 }
 
-/// 按 (分数降序, 末词 id 升序, 前驱升序) 排好，同末词只留第一条，截到 `width`。
+/// 按 `order` 排好，同末词只留第一条，截到 `width`。
 fn prune(mut paths: Vec<PartialPath>, width: usize) -> Vec<PartialPath> {
     paths.sort_by(order);
     let mut seen: HashSet<Option<WordId>> = HashSet::new();
@@ -100,6 +105,7 @@ mod tests {
     fn path(score: f32, back: (usize, usize), a: Arc) -> PartialPath {
         PartialPath {
             score,
+            exact_keys: 0,
             back: Some(back),
             arc: Some(a),
             ctx: Context::Start,
@@ -168,5 +174,22 @@ mod tests {
             .map(|p| (p.arc.as_ref().unwrap().word, p.back))
             .collect();
         assert_eq!(keys, vec![(Some(4), Some((0, 0))), (Some(5), Some((0, 0)))]);
+    }
+
+    #[test]
+    fn exact_keys_break_score_ties_before_word_id() {
+        let mut fewer = path(-1.0, (0, 0), arc(0, Some(1), false));
+        fewer.exact_keys = 1;
+        let mut more = path(-1.0, (0, 1), arc(0, Some(9), false));
+        more.exact_keys = 3;
+        let better = path(-0.5, (0, 2), arc(0, Some(5), false));
+        let node = Node::from_candidates(vec![fewer, more, better], 8);
+        let words: Vec<Option<WordId>> = node
+            .paths
+            .iter()
+            .map(|p| p.arc.as_ref().unwrap().word)
+            .collect();
+        // 分数优先；同分 -1.0 时精确键多的（9）先于词 id 小的（1）
+        assert_eq!(words, vec![Some(5), Some(9), Some(1)]);
     }
 }

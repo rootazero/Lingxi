@@ -24,6 +24,8 @@ pub struct Lattice {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trace<'a> {
     pub score: f32,
+    /// 整条路径 `Exact` 边覆盖的键数（整句候选按它分层，spec §7.3）。
+    pub exact_keys: u16,
     pub arcs: Vec<&'a Arc>,
 }
 
@@ -63,7 +65,7 @@ impl Lattice {
     /// 前提：`keys.len() == self.nodes.len()`。
     fn extend(&mut self, base: &Base, config: &EngineConfig, keys: &[u8]) {
         let end = keys.len();
-        let scorer = Scorer::new(&base.dict, base.lm.as_ref(), config.backoff_penalty);
+        let scorer = Scorer::new(&base.dict, base.lm.as_ref(), config);
         let mut arcs = arcs_into(&base.dict, config, keys, end);
         if !arcs.iter().any(|arc| !arc.tail) {
             arcs.push(placeholder(end, config.placeholder_score));
@@ -74,18 +76,15 @@ impl Lattice {
                 continue;
             };
             for (index, prev) in from.paths.iter().enumerate() {
-                let (score, ctx) = match arc.word {
-                    Some(word) => (
-                        prev.score + scorer.transition(prev.ctx, word),
-                        Context::Word(word),
-                    ),
-                    None => (prev.score + config.placeholder_score, prev.ctx),
-                };
                 candidates.push(PartialPath {
-                    score,
+                    score: prev.score + scorer.transition(prev.ctx, &arc),
+                    exact_keys: prev
+                        .exact_keys
+                        .saturating_add(u16::from(arc.spelling.exact_keys)),
                     back: Some((arc.start, index)),
                     arc: Some(arc.clone()),
-                    ctx,
+                    // 占位弧不改前文
+                    ctx: arc.word.map_or(prev.ctx, Context::Word),
                 });
             }
         }
@@ -124,6 +123,7 @@ impl Lattice {
         arcs.reverse();
         Trace {
             score: path.score,
+            exact_keys: path.exact_keys,
             arcs,
         }
     }
@@ -238,5 +238,31 @@ mod tests {
         let lattice = built(&base, &cfg, b"xian");
         let words = texts(&base, &lattice.best_traces(1)[0], b"xian");
         assert_eq!(words, vec!["先"]);
+    }
+
+    #[test]
+    fn exact_keys_accumulate_along_the_path() {
+        let base = sample_base_with_lm();
+        let lattice = built(&base, &config("quanpin"), b"woaibeijing");
+        let best = &lattice.best_traces(1)[0];
+        assert_eq!(best.exact_keys, 11);
+        // 末尾半音节 / 简拼不计精确键
+        let lattice = built(&base, &config("quanpin"), b"woaib");
+        let best = &lattice.best_traces(1)[0];
+        assert_eq!(best.exact_keys, 4);
+    }
+
+    #[test]
+    fn abbreviation_now_costs_its_penalty() {
+        let base = sample_base_with_lm();
+        let cfg = config("quanpin");
+        let exact = built(&base, &cfg, b"nihao").best_traces(1)[0].score;
+        let abbrev = built(&base, &cfg, b"nih").best_traces(1)[0].score;
+        // 你好：句首 bigram -1.2；nih 走 h 简拼，多一份简拼惩罚
+        assert!((exact + 1.2).abs() < 0.01, "{exact}");
+        assert!(
+            (abbrev - (exact + cfg.abbrev_penalty)).abs() < 0.01,
+            "{abbrev}"
+        );
     }
 }

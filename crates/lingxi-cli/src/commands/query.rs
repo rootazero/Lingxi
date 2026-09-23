@@ -54,8 +54,14 @@ pub fn render_explain(explain: &Explain) -> String {
     let mut out = String::from("explain:\n");
     for arc in &explain.chosen {
         out.push_str(&format!(
-            "  {}  [{}..{}]  unigram {:.2}  transition {:.2}  total {:.2}\n",
-            arc.text, arc.key_range.0, arc.key_range.1, arc.unigram, arc.transition, arc.total
+            "  {}  [{}..{}]  unigram {:.2}  spelling {:.2}  transition {:.2}  total {:.2}\n",
+            arc.text,
+            arc.key_range.0,
+            arc.key_range.1,
+            arc.unigram,
+            arc.spelling,
+            arc.transition,
+            arc.total
         ));
     }
     if explain.losers.is_empty() {
@@ -109,13 +115,14 @@ mod tests {
                 key_range: (0, 2),
                 unigram: -2.8,
                 transition: -1.0,
+                spelling: 0.0,
                 total: -1.0,
             }],
             losers: vec![],
         };
         assert_eq!(
             render_explain(&explain),
-            "explain:\n  我  [0..2]  unigram -2.80  transition -1.00  total -1.00\nlosers: (none)\n"
+            "explain:\n  我  [0..2]  unigram -2.80  spelling 0.00  transition -1.00  total -1.00\nlosers: (none)\n"
         );
     }
 }

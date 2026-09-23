@@ -1,4 +1,4 @@
-//! `query --explain`：中选路径逐弧分数拆解（词、键区间、一元、转移、累计）与 ≤ N 条落选整句。
+//! `query --explain`：中选路径逐弧分数拆解（词、键区间、一元、拼写惩罚、转移、累计）与 ≤ N 条落选整句。
 use lingxi_dict::Dictionary;
 
 use crate::lattice::{Lattice, Trace};
@@ -10,7 +10,10 @@ pub struct ArcTrace {
     /// 在剩余键上的 [起, 止)。
     pub key_range: (u16, u16),
     pub unigram: f32,
+    /// 含拼写惩罚的转移分。
     pub transition: f32,
+    /// 该弧的拼写惩罚（已计入 `transition`）；占位弧为 0。
+    pub spelling: f32,
     pub total: f32,
 }
 
@@ -26,21 +29,13 @@ pub(crate) fn explain(
     scorer: &Scorer<'_>,
     dict: &Dictionary,
     keys: &[u8],
-    placeholder_score: f32,
     max_losers: usize,
 ) -> Explain {
     let traces = lattice.best_traces(usize::MAX);
     let Some(first) = traces.first() else {
         return Explain::default();
     };
-    let chosen = trace_arcs(
-        first,
-        lattice.context(),
-        scorer,
-        dict,
-        keys,
-        placeholder_score,
-    );
+    let chosen = trace_arcs(first, lattice.context(), scorer, dict, keys);
     let chosen_text: String = chosen.iter().map(|a| a.text.as_str()).collect();
     let mut losers: Vec<(String, f32)> = Vec::new();
     for trace in traces.iter().skip(1) {
@@ -62,23 +57,24 @@ fn trace_arcs(
     scorer: &Scorer<'_>,
     dict: &Dictionary,
     keys: &[u8],
-    placeholder_score: f32,
 ) -> Vec<ArcTrace> {
     let mut ctx = initial;
     let mut total = 0.0;
     let mut out = Vec::with_capacity(trace.arcs.len());
     for arc in &trace.arcs {
-        let (text, unigram, transition) = match arc.word {
+        let (text, unigram, transition, spelling) = match arc.word {
             Some(word) => {
-                let t = scorer.breakdown(ctx, word);
+                let t = scorer.breakdown(ctx, word, &arc.spelling);
                 ctx = Context::Word(word);
-                (
-                    dict.text(word).unwrap_or("").to_string(),
-                    t.unigram,
-                    t.score,
-                )
+                let text = dict.text(word).unwrap_or("").to_string();
+                (text, t.unigram, t.score, t.spelling)
             }
-            None => (raw(keys, arc.start, arc.end), 0.0, placeholder_score),
+            None => (
+                raw(keys, arc.start, arc.end),
+                0.0,
+                scorer.transition(ctx, arc),
+                0.0,
+            ),
         };
         total += transition;
         out.push(ArcTrace {
@@ -86,6 +82,7 @@ fn trace_arcs(
             key_range: (clamp(arc.start), clamp(arc.end)),
             unigram,
             transition,
+            spelling,
             total,
         });
     }
@@ -154,6 +151,18 @@ mod tests {
         assert_eq!(explain.chosen[1].text, "i");
         assert_eq!(explain.chosen[1].transition, -30.0);
         assert_eq!(explain.chosen[1].unigram, 0.0);
+        assert_eq!(explain.chosen[1].spelling, 0.0);
+    }
+
+    #[test]
+    fn abbreviated_arc_reports_its_spelling_penalty() {
+        let engine = typed("nih");
+        let explain = engine.explain();
+        assert_eq!(explain.chosen.len(), 1);
+        assert_eq!(explain.chosen[0].text, "你好");
+        let penalty = EngineConfig::default().abbrev_penalty;
+        assert!((explain.chosen[0].spelling - penalty).abs() < 1e-5);
+        assert!((explain.chosen[0].transition - (-1.2 + penalty)).abs() < 0.01);
     }
 
     #[test]

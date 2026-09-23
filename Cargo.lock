@@ -278,6 +278,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "lingxi-learning"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "lingxi-engine",
+ "lingxi-learning",
+ "proptest",
+ "tempfile",
+]
+
+[[package]]
 name = "lingxi-lm"
 version = "0.1.0"
 dependencies = [

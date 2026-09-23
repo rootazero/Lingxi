@@ -41,7 +41,7 @@ lingxi-format   .lx 容器：32 字节 header、分节表、零拷贝 Table<T>/T
 
 跨文件才看得懂的几件事：
 - **词库与语言模型在同一个 `.lx`**，词 id 就是 SLOT 下标，二者绑定版本；`seed.lx` 与 `base.lx` 的 id 空间不同，所以学习数据一律以文本为键。打开时校验 header 的音节表哈希与 lingxi-pinyin 静态表一致。
-- **学习数据以文本为键**，用户词 id 高位 0x8000_0000 标记（`lexicon::USER_WORD_TAG`，`WordId` 仍是 u32 别名），只在两次 `on_commit` 之间有效，`Lexicon` 统一查 base 与 user 两本词典（spec §7.5、§8；2026-09-24 修订（分期 4），待实施）。
+- **学习数据以文本为键**，用户词 id 高位 0x8000_0000 标记（`lexicon::USER_WORD_TAG`，`WordId` 仍是 u32 别名），只在两次用户词典重建之间有效（重建只在合成为空时发生），`Lexicon` 统一查 base 与 user 两本词典（spec §7.5、§8；2026-09-24 修订（分期 4），待实施）。
 - **按键流水线**（lingxi-engine）：`KeyEvent` → `composition`（已上屏段 + 剩余键，纯数据）→ `dag`（音节 DAG；无法解释的键成 1 键占位边；边带 `SpellingKind`，路径带 `SpellingStats`；拼写惩罚进 `scorer.rs` 的转移分；模糊音与邻键纠错默认关（`--tune` 开），纠错两遍枚举、每路径至多 1 条）→ `lattice/arcs`（每格取词按拼写类型：全精确或只含模糊/纠错 6，含简拼/半音节 20）→ `lattice/beam`（束宽 8、按末词合并、同分按精确键数）→ `candidates`（整句 K=3 条按精确键数分层全进候选（分期 4 实施后改为 R1：只按简拼/半音节分层）→ 前缀词两层（第二层含简拼/半音节/模糊/纠错）→ 词补全（分期 4 实施后改为 R2：补全并入前缀归并）；按文本去重）→ `preedit` → `Frame`。`engine.rs` 只做事件分发；转移分只在 `scorer.rs` 一处定义。
 - **增量**：节点 j 只依赖前 j 个键与首词上下文；追加键只算新节点，退格弹节点，部分上屏 / 上下文变化 / `reset` 整体重放。`tests/lattice_prop.rs` 保证逐键结果等于整体重算。
 - **首词上下文**：本次已上屏段末词 > 引擎记住的上次上屏末词 > `<s>`（SSUC）。`Escape` 不清记忆，`reset()` 清。

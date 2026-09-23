@@ -384,7 +384,7 @@ pub enum SegmentSource { Static(u32), User, Sentence, Raw }
 - 多路径补全等 `SpanCache`（分期 5）；分期 3.5 的补全只查最高分一条路径（2026-09-23 修订（分期 3.5））。
 - rime-ice `others` 的口语容错段未导入 `base.lx`（§9.1），分期 3.5 的纠错只覆盖邻键错（2026-09-23 修订（分期 3.5））。
 - hand-200 的多音字块（数据行 181–200）仍未单独度量（2026-09-23 修订（分期 3.5））。
-- 整句分层对 `Fuzzy` / `Correction` 的处理待定：§7.3 第 1 条按 `exact_keys` 分层，而 `exact_keys` 只数 `Exact` 边，模糊音与纠错句因此排在同层任何全精确句之后（base.lx 实例：`zongguo` 开 z/zh 时「总国」先于「中国」，`nigao` 开纠错时「你高」先于「你好」，`nihap` 开纠错时「你哈普」先于「你好」）。评审实验：只按「无简拼/半音节」分层，默认结果逐字节不变，fuzzy 集 +6.50pp、typo 集 +2.12pp，干净集开纠错 −0.55pp、开 11 条模糊 −0.47pp（细节见 `docs/eval/2026-09-23-phase-3-5.md`「已知限制」）。本条只记录，§7.3 规则未改；修订后须在终值下重扫 `fuzzy_penalty` 与 `correction_penalty`，并翻转黄金用例 `fuzzy_z_zh_lets_zi_reach_zhi_words`、`one_neighbor_key_typo_still_converts` 里钉住的现行顺序（2026-09-23 修订（分期 3.5 最终评审））。
+- 整句分层对 `Fuzzy` / `Correction` 的处理待定：§7.3 第 1 条按 `exact_keys` 分层，而 `exact_keys` 只数 `Exact` 边，模糊音与纠错句因此排在同层任何全精确句之后（base.lx 实例：`zongguo` 开 z/zh 时「总国」先于「中国」，`nigao` 开纠错时「你高」先于「你好」，`nihap` 开纠错时「你哈普」先于「你好」）。评审实验：只按「无简拼/半音节」分层，默认结果逐字节不变，fuzzy 集 +6.50pp、typo 集 +2.12pp，干净集开纠错 −0.55pp、开 11 条模糊 −0.47pp（细节见 `docs/eval/2026-09-23-phase-3-5.md`「已知限制」）。本条只记录，§7.3 规则未改；修订后须在终值下重扫 `fuzzy_penalty` 与 `correction_penalty`，并翻转黄金用例 `fuzzy_z_zh_sentence_stays_in_tier_behind_an_exact_rival`、`one_neighbor_key_typo_sentence_stays_in_tier_behind_an_exact_rival` 里钉住的现行顺序（2026-09-23 修订（分期 3.5 最终评审））。
 
 ## 14. 参考项目与使用边界
 - `/Volumes/TBU/Github/qingjian`（GPL-3.0-or-later）：学 crate 分层、`.qj` 容器、词图与束搜索、个人 n-gram 插值、评测方法；不复制代码。

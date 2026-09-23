@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 灵犀（Lingxi）中文输入法的核心引擎：平台无关的 Rust workspace，全拼 / 小鹤双拼按键 → 候选。本仓库公开（MIT OR Apache-2.0）。项目级宪法（定位、Open Core 边界、许可与隐私红线、子项目顺序）在父目录的 `../CLAUDE.md`（私有仓库，不在本仓库内）。
 
 - 设计（唯一真相）：`docs/superpowers/specs/2026-09-19-lingxi-core-engine-design.md`，状态行记录已合入的计划，修订处逐一标日期
-- 计划：`docs/superpowers/plans/`（计划 1–3 = 分期 0–3 已合入 main；分期 4 学习与落盘、分期 5 性能收口未做）
+- 计划：`docs/superpowers/plans/`（计划 1–3、3.5 = 分期 0–3、3.5 已合入 main；分期 4 学习与落盘、分期 5 性能收口未做）
 - 数据配方与构建报告：`docs/data/`；评测基线与剪枝对比：`docs/eval/`
 
 ## 硬约束（spec §5.2，CI 检查）
@@ -36,7 +36,7 @@ lingxi-format   .lx 容器：32 字节 header、分节表、零拷贝 Table<T>/T
 
 跨文件才看得懂的几件事：
 - **词库与语言模型在同一个 `.lx`**，词 id 就是 SLOT 下标，二者绑定版本；`seed.lx` 与 `base.lx` 的 id 空间不同，所以学习数据一律以文本为键。打开时校验 header 的音节表哈希与 lingxi-pinyin 静态表一致。
-- **按键流水线**（lingxi-engine）：`KeyEvent` → `composition`（已上屏段 + 剩余键，纯数据）→ `dag`（音节 DAG；无法解释的键成 1 键占位边）→ `lattice/arcs`（每格查词 6 / 简拼格 20）→ `lattice/beam`（束宽 8、按末词 Viterbi 合并、全确定排序）→ `candidates`（整句在前；前缀词分「全精确音节」与「含简拼/半音节」两层；按文本去重）→ `preedit` → `Frame`。`engine.rs` 只做事件分发；转移分只在 `scorer.rs` 一处定义。
+- **按键流水线**（lingxi-engine）：`KeyEvent` → `composition`（已上屏段 + 剩余键，纯数据）→ `dag`（音节 DAG；无法解释的键成 1 键占位边；边带 `SpellingKind`，路径带 `SpellingStats`；拼写惩罚进 `scorer.rs` 的转移分；模糊音与邻键纠错默认关（`--tune` 开），纠错两遍枚举、每路径至多 1 条）→ `lattice/arcs`（每格取词按拼写类型：全精确或只含模糊/纠错 6，含简拼/半音节 20）→ `lattice/beam`（束宽 8、按末词合并、同分按精确键数）→ `candidates`（整句 K=3 条按精确键数分层全进候选 → 前缀词两层（第二层含简拼/半音节/模糊/纠错）→ 词补全；按文本去重）→ `preedit` → `Frame`。`engine.rs` 只做事件分发；转移分只在 `scorer.rs` 一处定义。
 - **增量**：节点 j 只依赖前 j 个键与首词上下文；追加键只算新节点，退格弹节点，部分上屏 / 上下文变化 / `reset` 整体重放。`tests/lattice_prop.rs` 保证逐键结果等于整体重算。
 - **首词上下文**：本次已上屏段末词 > 引擎记住的上次上屏末词 > `<s>`（SSUC）。`Escape` 不清记忆，`reset()` 清。
 - **无语言模型的 Base**（`assets/sample/sample.tsv`）退化为一元，只测状态机与排序规则，不测准确率；`eval` 对它只告警不报错。
@@ -64,6 +64,7 @@ cargo test -p lx-build --test cli
 # 查询与评测（后两条需先 make all 生成 data/out/base.lx）
 cargo run -p lingxi-cli -- query hcde --scheme xiaohe --dict assets/sample/sample.tsv
 cargo run --release -p lingxi-cli -- query woxian --dict data/out/base.lx --explain --tune beam_width=4
+cargo run --release -p lingxi-cli -- query nigao --dict data/out/base.lx --tune correction_enabled=1
 cargo run --release -p lingxi-cli -- eval --set assets/eval/hand-200.tsv --scheme xiaohe --dict data/out/base.lx --report /tmp/hand.md
 
 # 数据生产（产物全在 data/，gitignore；全量约 12–15 分钟，见 docs/data/reports/）
@@ -72,6 +73,8 @@ make all                                                     # 全量：seed bas
 make base BASE_NAME=base-b4 PACK_FLAGS="--min-bigram 4"      # 剪枝变体
 make eval                                                    # 六份基线报告到 docs/eval/<日期>-<集合>-<方案>.md
 make hand-keys                                               # 重生成 hand-200 的按键列
+make hand-typo                                               # 重生成邻键扰动集 hand-200-typo.tsv
+make hand-fuzzy                                              # 重生成模糊音扰动集 hand-200-fuzzy.tsv
 cargo run --release -p lx-build -- report data/out/base.lx --word 我 --top 10
 ```
 

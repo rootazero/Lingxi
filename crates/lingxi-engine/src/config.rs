@@ -181,10 +181,10 @@ mod tests {
         assert_eq!(config.abbrev_span_candidates, 20);
         assert_eq!(config.backoff_penalty, -4.0);
         assert_eq!(config.placeholder_score, -30.0);
-        assert_eq!(config.abbrev_penalty, -0.69);
+        assert_eq!(config.abbrev_penalty, -3.5);
         assert_eq!(config.fuzzy_penalty, -0.69);
         assert_eq!(config.partial_penalty, -3.0);
-        assert_eq!(config.correction_penalty, -4.6);
+        assert_eq!(config.correction_penalty, -3.0);
         assert!(config.fuzzy.is_empty());
         assert_eq!(config.completion_min_syllables, 2);
         assert_eq!(config.completion_candidates, 4);

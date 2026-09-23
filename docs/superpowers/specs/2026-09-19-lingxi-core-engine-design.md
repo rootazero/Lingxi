@@ -1,7 +1,7 @@
 # 灵犀核心引擎 v1 设计（lingxi-core）
 
 - 日期：2026-09-19
-- 状态：设计已逐节确认；计划 1（分期 0–1）已实施合入 main；2026-09-20 按计划 2 的 brainstorm 修订 §5.3、§6.1、§6.2、§7.2、§7.3、§9、§12、附录 B，修订处标「2026-09-20 修订」；同日按计划 3 的 brainstorm 修订 §7.1–7.5、§9.2、§10、§11、§12、附录 B，修订处标「2026-09-20 修订（计划 3）」；计划 3（分期 3）已实施合入 main（2026-09-20，fast-forward 至 eda9cfc）；2026-09-21 修订 §1、§3「子项目顺序」与宿主称谓（定位改为 AI 输入法，AI + 语音移入 Rust 层为第一优先，macOS 成为第一个宿主），修订处标「2026-09-21 修订」；2026-09-23 按分期 3.5（拼写可信度）brainstorm 修订 §2、§4、§5.3、§6.3、§7.1–7.5、§9.2、§11、§12、§13、§14、附录 B，修订处标「2026-09-23 修订（分期 3.5）」
+- 状态：设计已逐节确认；计划 1（分期 0–1）已实施合入 main；2026-09-20 按计划 2 的 brainstorm 修订 §5.3、§6.1、§6.2、§7.2、§7.3、§9、§12、附录 B，修订处标「2026-09-20 修订」；同日按计划 3 的 brainstorm 修订 §7.1–7.5、§9.2、§10、§11、§12、附录 B，修订处标「2026-09-20 修订（计划 3）」；计划 3（分期 3）已实施合入 main（2026-09-20，fast-forward 至 eda9cfc）；2026-09-21 修订 §1、§3「子项目顺序」与宿主称谓（定位改为 AI 输入法，AI + 语音移入 Rust 层为第一优先，macOS 成为第一个宿主），修订处标「2026-09-21 修订」；2026-09-23 按分期 3.5（拼写可信度）brainstorm 修订 §2、§4、§5.3、§6.3、§7.1–7.5、§9.2、§11、§12、§13、§14、附录 B，修订处标「2026-09-23 修订（分期 3.5）」；计划 3.5（分期 3.5）已实施（2026-09-23），评测见 docs/eval/2026-09-23-phase-3-5.md
 - 上游文档：`/Volumes/TBU/Workspace/Lingxi/Lingxi_Architecture_Notes.md`（整体架构笔记）与 `/Volumes/TBU/Workspace/Lingxi/CLAUDE.md`（项目宪法）
 - 本文只覆盖第一个子项目：平台无关的 Rust 中文转换引擎。AI 与语音（Rust 层）、macOS 输入法（IMKit + FFI 桥接）、iOS 键盘扩展各自另立 spec（2026-09-21 修订：原列「iOS 键盘 UI、FFI 桥接、AI 云端、语音、macOS 输入法」）。
 
@@ -432,9 +432,9 @@ pub enum SegmentSource { Static(u32), User, Sentence, Raw }
 | 个人插值 K / μ 上限 | 8 / 0.5 | engine |
 | 三元绝对折扣 / 个人二元插值 | 0.75 / 0.8 | engine |
 | 个人权重上限 | ln(1 + 64) | engine |
-| 简拼惩罚 `abbrev_penalty` / 模糊音惩罚 `fuzzy_penalty`，每个简拼 / 模糊音节（2026-09-23 修订（分期 3.5）） | −0.69（ln 0.5） | engine |
-| 半音节惩罚 `partial_penalty`，末尾半音节（2026-09-23 修订（分期 3.5）） | −3.0（≈ ln 0.05） | engine |
-| 纠错惩罚 `correction_penalty`，每个纠错音节（2026-09-23 修订（分期 3.5）） | −4.6（≈ ln 0.01） | engine |
+| 简拼惩罚 `abbrev_penalty` / 模糊音惩罚 `fuzzy_penalty`，每个简拼 / 模糊音节（2026-09-23 修订（分期 3.5）；终值按 docs/eval/2026-09-23-phase-3-5.md 扫参回写） | −3.5（≈ ln 0.03） / −0.69（ln 0.5） | engine |
+| 半音节惩罚 `partial_penalty`，末尾半音节（2026-09-23 修订（分期 3.5）；终值按 docs/eval/2026-09-23-phase-3-5.md 扫参回写） | −3.0（≈ ln 0.05） | engine |
+| 纠错惩罚 `correction_penalty`，每个纠错音节（2026-09-23 修订（分期 3.5）；终值按 docs/eval/2026-09-23-phase-3-5.md 扫参回写） | −3.0（≈ ln 0.05） | engine |
 | 邻键纠错开关 `correction_enabled`（2026-09-23 修订（分期 3.5）） | 0（全拼、双拼） | engine |
 | 模糊音开关 `fuzzy_z_zh` … `fuzzy_uan_uang`，共 11 项，每条规则一个 0/1（2026-09-23 修订（分期 3.5）） | 0 | engine |
 | 补全触发下限 `completion_min_syllables`（2026-09-23 修订（分期 3.5）） | 2 音节 | engine |
@@ -455,4 +455,4 @@ pub enum SegmentSource { Static(u32), User, Sentence, Raw }
 
 这些值多数与 qingjian 的取值相同，属于文献常见量级，不是从其代码复制；v1 用 `--tune` 在留出集上重新扫描。
 
-2026-09-23 修订（分期 3.5）：新增七行取 brainstorm 默认值；四个拼写惩罚的终值以分期 3.5 扫参结果（§4 分期 3.5 第 6 条）为准，回写本表与 `constants.rs`。
+2026-09-23 修订（分期 3.5）：新增七行取 brainstorm 默认值；四个拼写惩罚的终值以分期 3.5 扫参结果（§4 分期 3.5 第 6 条）为准，回写本表与 `constants.rs`。终值来源：`docs/eval/2026-09-23-phase-3-5.md` 的扫参表（`abbrev_penalty` −0.69 → −3.5、`correction_penalty` −4.6 → −3.0；`fuzzy_penalty` −0.69 与 `partial_penalty` −3.0 保留原值）。

@@ -20,14 +20,14 @@ pub const EXPLAIN_LOSERS: usize = 5;
 
 /// 拼写惩罚（奈特，spec §7.2，2026-09-23 修订（分期 3.5））：按路径上各类边的条数线性累加进转移分。
 /// 终值由分期 3.5 扫参定（spec §4 分期 3.5 第 6 条、附录 B）。
-/// 每个声母简拼音节：ln 0.5。
-pub const ABBREV_PENALTY: f32 = -0.69;
+/// 每个声母简拼音节：≈ ln 0.03。
+pub const ABBREV_PENALTY: f32 = -3.5;
 /// 每个模糊音节：ln 0.5。
 pub const FUZZY_PENALTY: f32 = -0.69;
 /// 末尾半音节：≈ ln 0.05。
 pub const PARTIAL_PENALTY: f32 = -3.0;
-/// 每个邻键纠错音节：≈ ln 0.01。
-pub const CORRECTION_PENALTY: f32 = -4.6;
+/// 每个邻键纠错音节：≈ ln 0.05。
+pub const CORRECTION_PENALTY: f32 = -3.0;
 /// 邻键纠错默认开关：全拼、双拼都关（spec §7.1、附录 B）；`--tune correction_enabled=1` 打开。
 pub const CORRECTION_ENABLED: bool = false;
 /// 词补全：触发所需的最少音节数，与每帧补全条数（spec §7.3）。

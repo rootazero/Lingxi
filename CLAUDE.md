@@ -64,7 +64,7 @@ cargo test -p lx-build --test cli
 # 查询与评测（后两条需先 make all 生成 data/out/base.lx）
 cargo run -p lingxi-cli -- query hcde --scheme xiaohe --dict assets/sample/sample.tsv
 cargo run --release -p lingxi-cli -- query woxian --dict data/out/base.lx --explain --tune beam_width=4
-cargo run --release -p lingxi-cli -- query nigao --dict data/out/base.lx --tune correction_enabled=1
+cargo run --release -p lingxi-cli -- query woaiveijing --dict data/out/base.lx --tune correction_enabled=1   # 纠错 b→v 后首位「我爱北京」；nigao 的「你好」只在第 3 位（spec §13 整句分层待定）
 cargo run --release -p lingxi-cli -- eval --set assets/eval/hand-200.tsv --scheme xiaohe --dict data/out/base.lx --report /tmp/hand.md
 
 # 数据生产（产物全在 data/，gitignore；全量约 12–15 分钟，见 docs/data/reports/）

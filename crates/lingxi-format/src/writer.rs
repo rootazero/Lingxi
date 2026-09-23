@@ -139,9 +139,9 @@ mod tests {
 
     #[test]
     fn empty_writer_is_a_valid_file() {
-        let container = Container::from_vec(Writer::new(Kind::Learning, 0, 0).finish()).unwrap();
+        let container = Container::from_vec(Writer::new(Kind::Base, 0, 0).finish()).unwrap();
         assert!(container.sections().is_empty());
-        assert_eq!(container.header().kind(), Kind::Learning);
+        assert_eq!(container.header().kind(), Kind::Base);
     }
 
     #[test]

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use lingxi_format::le::U32;
 use lingxi_format::quant::decode_logp;
-use lingxi_format::{Container, Kind, Table};
+use lingxi_format::{Container, Table};
 
 use crate::error::Error;
 use crate::record::{Successor, TAG_BOFF, TAG_BSUC, TAG_SSUC};
@@ -24,13 +24,9 @@ impl LanguageModel {
         }
     }
 
-    /// 校验种类、三节存在、`BOFF` 非空且单调不减且末值等于 `BSUC` 长度。
+    /// 校验三节存在、`BOFF` 非空且单调不减且末值等于 `BSUC` 长度。
     /// 不扫描 `BSUC` 段内是否有序：那会在打开时触碰整节；乱序只导致查不到，不会 panic。
     pub fn from_container(container: Arc<Container>) -> Result<LanguageModel, Error> {
-        let kind = container.header().kind();
-        if kind != Kind::Base {
-            return Err(Error::WrongKind(kind.as_u16()));
-        }
         let model = LanguageModel {
             offsets: Table::mapped(Arc::clone(&container), TAG_BOFF)?,
             successors: Table::mapped(Arc::clone(&container), TAG_BSUC)?,
@@ -172,11 +168,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_wrong_kind_and_bad_offsets() {
-        assert!(matches!(
-            LanguageModel::from_container(container(Kind::Learning, &tables())),
-            Err(Error::WrongKind(2))
-        ));
+    fn rejects_bad_offsets() {
         let mut writer = Writer::new(Kind::Base, 1, 0);
         writer
             .add_table(TAG_BOFF, &[U32::new(0), U32::new(5)])

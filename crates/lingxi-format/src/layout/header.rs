@@ -110,6 +110,11 @@ mod tests {
             Header::parse(header.as_bytes()),
             Err(Error::UnknownKind(9))
         ));
+        header.kind = U16::new(2);
+        assert!(matches!(
+            Header::parse(header.as_bytes()),
+            Err(Error::UnknownKind(2))
+        ));
     }
 
     #[test]

@@ -83,13 +83,14 @@ fn prune(mut paths: Vec<PartialPath>, width: usize) -> Vec<PartialPath> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dag::SpellingStats;
 
     fn arc(start: usize, word: Option<WordId>, tail: bool) -> Arc {
         Arc {
             start,
             end: start + 1,
             word,
-            exact: true,
+            spelling: SpellingStats::default(),
             tail,
             bounds: vec![start + 1],
             logp: 0.0,

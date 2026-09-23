@@ -8,7 +8,7 @@ use lingxi_pinyin::quanpin::SEPARATOR_KEY;
 use lingxi_pinyin::{InputScheme, SyllableSpec, is_initial};
 
 use crate::config::EngineConfig;
-use crate::dag::{SpanPath, paths_from};
+use crate::dag::{SpanPath, SpellingStats, paths_from};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Arc {
@@ -16,8 +16,9 @@ pub struct Arc {
     pub end: usize,
     /// `None` 是占位弧（一个无法解释的按键）。
     pub word: Option<WordId>,
-    /// 路径上全部音节精确（§7.3 的分层依据）。
-    pub exact: bool,
+    /// 所在格子（音节路径）的拼写统计：拼写惩罚、取词数、束内平局与候选分层都读它。
+    /// 占位弧全 0。
+    pub spelling: SpellingStats,
     /// 末音节只在末尾合法：不可被后续弧延伸。
     pub tail: bool,
     /// 每个音节结束后的按键偏移（含折进去的撇号）；占位弧为 `[end]`。
@@ -46,25 +47,21 @@ pub fn arcs_into(dict: &Dictionary, config: &EngineConfig, keys: &[u8], end: usi
         }
         let paths = paths_from(
             config.scheme,
+            &config.edge_options(),
             keys,
             start,
             config.max_word_syllables,
             config.max_paths_per_start,
         );
         for path in paths.into_iter().filter(|p| p.key_end() == end) {
-            let exact = path.specs.iter().all(SyllableSpec::is_exact);
             let tail = is_tail_half(config.scheme, keys, &path, start);
-            let limit = if exact {
-                config.span_candidates
-            } else {
-                config.abbrev_span_candidates
-            };
+            let limit = span_limit(&path.spelling, config);
             for (word, logp) in top_words(dict, &path.specs, limit) {
                 arcs.push(Arc {
                     start,
                     end,
                     word: Some(word),
-                    exact,
+                    spelling: path.spelling,
                     tail,
                     bounds: path.bounds.clone(),
                     logp,
@@ -81,10 +78,21 @@ pub fn placeholder(end: usize, score: f32) -> Arc {
         start: end.saturating_sub(1),
         end,
         word: None,
-        exact: false,
+        spelling: SpellingStats::default(),
         tail: false,
         bounds: vec![end],
         logp: score,
+    }
+}
+
+/// 每格取词数按拼写类型（spec §7.2）：含 `Abbrev` 或 `Partial`（区间音节，一格对应多个键块）取
+/// `abbrev_span_candidates`，不论是否同时含 `Fuzzy` / `Correction`；其余（全是完整音节）取
+/// `span_candidates`。
+pub fn span_limit(spelling: &SpellingStats, config: &EngineConfig) -> usize {
+    if spelling.abbrev > 0 || spelling.partial > 0 {
+        config.abbrev_span_candidates
+    } else {
+        config.span_candidates
     }
 }
 
@@ -156,13 +164,13 @@ mod tests {
         assert!(
             arcs.iter()
                 .filter(|a| a.start != 3)
-                .all(|a| a.exact && !a.tail)
+                .all(|a| a.spelling.is_exact() && !a.tail)
         );
         // 从 3 出发的末尾单键 e 是半音节：tail
         assert!(
             arcs.iter()
                 .filter(|a| a.start == 3)
-                .all(|a| a.tail && !a.exact)
+                .all(|a| a.tail && a.spelling.abbrev == 1)
         );
         let first = arcs.iter().find(|a| a.start == 0).unwrap();
         assert_eq!(first.bounds, vec![2, 4]);
@@ -178,15 +186,21 @@ mod tests {
             .iter()
             .find(|a| dict.text(a.word.unwrap()) == Some("西安"))
             .unwrap();
-        assert!(xian.exact && !xian.tail && xian.start == 0);
+        assert!(xian.spelling.is_exact() && !xian.tail && xian.start == 0);
+        assert_eq!(xian.spelling.exact_keys, 4);
         assert_eq!(xian.bounds, vec![2, 4]);
         let exact_first = arcs
             .iter()
             .find(|a| dict.text(a.word.unwrap()) == Some("先") && !a.tail)
             .unwrap();
-        assert!(exact_first.exact);
+        assert!(exact_first.spelling.is_exact());
         // 从 3 出发的声母简拼 `n` 可延伸，不是 tail
-        assert!(arcs.iter().any(|a| a.start == 3 && !a.exact && !a.tail));
+        assert!(
+            arcs.iter()
+                .any(|a| a.start == 3 && a.spelling.abbrev == 1 && !a.tail)
+        );
+        // 末尾半音节 xian（区间）是 Partial
+        assert!(arcs.iter().any(|a| a.tail && a.spelling.partial == 1));
     }
 
     #[test]
@@ -194,7 +208,12 @@ mod tests {
         let dict = sample_dictionary();
         let arcs = arcs_into(&dict, &config("xiaohe"), b"hcd", 3);
         let from2: Vec<&Arc> = arcs.iter().filter(|a| a.start == 2).collect();
-        assert!(!from2.is_empty() && from2.iter().all(|a| a.tail && !a.exact));
+        assert!(
+            !from2.is_empty()
+                && from2
+                    .iter()
+                    .all(|a| a.tail && a.spelling.abbrev == 1 && !a.spelling.is_exact())
+        );
     }
 
     #[test]
@@ -205,7 +224,8 @@ mod tests {
         assert!(arc.is_placeholder() && arc.start == 0 && arc.end == 1);
         assert_eq!(arc.bounds, vec![1]);
         assert_eq!(arc.logp, -30.0);
-        assert!(!arc.tail && !arc.exact);
+        assert!(!arc.tail);
+        assert_eq!(arc.spelling, SpellingStats::default());
     }
 
     #[test]
@@ -246,5 +266,44 @@ mod tests {
             .find(|a| dict.text(a.word.unwrap()) == Some("爱"))
             .unwrap();
         assert_eq!((ai.start, ai.bounds.clone()), (3, vec![5]));
+    }
+
+    #[test]
+    fn span_limit_is_driven_by_spelling_kinds() {
+        let config = config("quanpin");
+        let stats = |abbrev, partial, fuzzy, correction| SpellingStats {
+            abbrev,
+            partial,
+            fuzzy,
+            correction,
+            exact_keys: 0,
+        };
+        assert_eq!(span_limit(&stats(0, 0, 0, 0), &config), 6);
+        assert_eq!(span_limit(&stats(1, 0, 0, 0), &config), 20);
+        assert_eq!(span_limit(&stats(0, 1, 0, 0), &config), 20);
+        assert_eq!(span_limit(&stats(0, 0, 1, 0), &config), 6);
+        assert_eq!(span_limit(&stats(0, 0, 0, 1), &config), 6);
+        assert_eq!(span_limit(&stats(1, 0, 0, 1), &config), 20);
+    }
+
+    #[test]
+    fn correction_arcs_carry_their_count() {
+        let dict = sample_dictionary();
+        // nigao：gao 邻键纠错成 hao（g→h），「你好」来自含 1 条纠错边的格子
+        let mut corrected = config("quanpin");
+        corrected.correction_enabled = true;
+        let arcs = arcs_into(&dict, &corrected, b"nigao", 5);
+        let nihao = arcs
+            .iter()
+            .find(|a| a.start == 0 && dict.text(a.word.unwrap()) == Some("你好"))
+            .unwrap();
+        assert_eq!(nihao.spelling.correction, 1);
+        assert_eq!(nihao.spelling.exact_keys, 2);
+        // 默认关纠错
+        assert!(
+            arcs_into(&dict, &config("quanpin"), b"nigao", 5)
+                .iter()
+                .all(|a| a.spelling.correction == 0)
+        );
     }
 }

@@ -5,7 +5,8 @@ pub const MAX_PATHS_PER_START: usize = 64;
 pub const MAX_WORD_SYLLABLES: usize = 8;
 /// 每节点保留的可延伸路径数（末尾半音节路径另计同样数量）。
 pub const BEAM_WIDTH: usize = 8;
-/// 全精确音节格子取前几个词 / 含区间音节（简拼、半音节）的格子取前几个词。
+/// 每格取词数（`lattice::arcs::span_limit`，spec §7.2）：全精确或只含模糊音 / 纠错边的格子取前几个词 /
+/// 含简拼或半音节（区间音节）的格子取前几个词。
 pub const SPAN_CANDIDATES: usize = 6;
 pub const ABBREV_SPAN_CANDIDATES: usize = 20;
 /// bigram 未命中时：一元对数概率 + 此惩罚（奈特）。

@@ -71,7 +71,7 @@ D4 推翻 2026-09-21 的「AI + 语音先于任何宿主」；2026-09-21 的其�
 
 ### 3.2 §2 商业与平台（增一条）
 
-- 增：免费版端侧 L2/L3 首选 Apple Foundation Models（macOS 26 / iOS 26+），经 `LanguageModelProvider` 抽象接入；不支持的设备退化为 L1。最低系统仍是 iOS 16+ / 对应 macOS，AI 能力按设备可用性分层，不因 AI 提高最低系统。
+- 增：买断版端侧 L2/L3 首选 Apple Foundation Models（macOS 26 / iOS 26+），经 `LanguageModelProvider` 抽象接入；不支持的设备退化为 L1。最低系统仍是 iOS 16+ / 对应 macOS，AI 能力按设备可用性分层，不因 AI 提高最低系统。
 
 ### 3.3 §3 仓库结构（增两处）
 
@@ -107,7 +107,7 @@ D4 推翻 2026-09-21 的「AI + 语音先于任何宿主」；2026-09-21 的其�
 4. **Edit Transaction**：纠错与改写只回退本输入法产生的文本段，校验 generation 与光标后写回；禁止读整篇文档做 diff 重写。
 5. **Provider 抽象**：业务层只认 `LanguageModelProvider` 与 `SpeechProvider`；不写死 Apple FM，不依赖任何模型版本；Apple 系统模型随 OS 变化，prompt 带回归测试。
 6. **模型路由**：普通输入与续写走本地；改写、纠错、翻译、回复、语音精炼、Agent 只在用户显式触发后才可上云；快速连续输入不调云端。
-7. **退化**：iOS 关闭 Full Access 或任何平台断网时，退化为完整的 L1 输入法。
+7. **退化**：iOS 关闭 Full Access 或任何平台断网时，至少仍是完整的 L1 输入法；端侧 L2 / L3 可用则照常。
 8. **Intent Bus**：键盘、语音、剪贴板统一为 Intent 的输入源，路由到 Text Entry / Rewrite / Action；AI 功能不做成按钮集合。`/润色` 类快捷指令保留为显式意图入口之一。
 
 ### 3.7 §7 原生体验（改一处）
@@ -183,6 +183,8 @@ D4 推翻 2026-09-21 的「AI + 语音先于任何宿主」；2026-09-21 的其�
 - §3 子项目顺序行改为 D4 的顺序。
 - §5.3 crate 图末尾加 `lingxi-ai`、`lingxi-ffi` 两行（规划中，各自另立 spec）。
 - §13 加一条：「`SentenceScorer` 的调用是否放在 Track A 同步路径内——不放；L2 重排结果经 generation 异步回填，接缝签名在 lingxi-ai spec 定」。
+- §5.2 三条硬约束与 `lingxi-core/CLAUDE.md` 同步：全部库 crate 不调系统 API、不联网；unsafe 只在 `lingxi-format` 与 `lingxi-ffi`；`tokio` 不进任何 crate。
+- 首段第 6 行（子项目清单）与 §5.3 `SentenceScorer` 说明、§7.2 输出说明改为：`SentenceScorer` 接缝签名在 lingxi-ai spec 定，分期 4 只定义 `Learner`。
 
 不改代码、不改 §4 门槛、不改附录。
 
@@ -232,3 +234,7 @@ D4 推翻 2026-09-21 的「AI + 语音先于任何宿主」；2026-09-21 的其�
 | 3 | `CLAUDE.md` §1 | 「`SentenceScorer` 与 `Learner` 接缝是 L2 与个性化的落点」多了「与个性化」 | 保留：`Learner` 即个性化，属措辞微调 |
 | 4 | `CLAUDE.md` §9 | 代码块首行多一句「引擎分期 0–3.5 已合入 main」 | 保留：现状说明，不是条款 |
 | 5 | `Lingxi_Architecture_Notes.md` §五 | 用条目而非 §3.8 的四行表 | 保留：笔记全文为条目体，内容与 §3.8 逐行一致 |
+| 6 | `Lingxi_Architecture_Notes.md` §一 | 「网络通信」改「AI 编排」，买断版加「端侧 AI」；§4 写「§一：不变」 | 保留：D1 之后 Rust 核心不含网络；与宪法 §2 一致 |
+| 7 | `Lingxi_Architecture_Notes.md` §四 | 删去原引言「将输入工具升维为系统级知识接口（无缝接入 Aleph 等后端情报/知识库）」 | 保留：Aleph 名称违反宪法 §3 命名铁律；「知识代理」仍在宪法 §2 Pro 档 |
+| 8 | `CLAUDE.md` §8 作废清单 | 三项作废措辞改写以通过 grep 门禁 | 保留：语义不变 |
+| 9 | 终审修补（本轮） | I1–I8、M1–M3、M6 的文本修正，见台账 | 已修 |

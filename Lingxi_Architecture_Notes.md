@@ -1,6 +1,6 @@
 # 灵犀 (Lingxi) 中文输入法架构笔记
 
-2026-09-23 修订 §二、§三、§四、§五，依据 `docs/superpowers/specs/2026-09-23-lingxi-direction-revision-design.md`；铁律以 `CLAUDE.md` 为准，本文是展开说明。
+2026-09-23 修订 §一、§二、§三、§四、§五，依据 `docs/superpowers/specs/2026-09-23-lingxi-direction-revision-design.md`；铁律以 `CLAUDE.md` 为准，本文是展开说明。
 
 ## 一、 核心定位与商业策略
 *   **现代系统锁定**：放弃历史包袱，仅支持现代苹果系统生态（如 iOS 16+），以全面释放 Swift 6 严格并发检查（Strict Concurrency）和现代内存管理的潜力。
@@ -32,9 +32,9 @@ AI 不取代输入引擎，而是编排输入引擎；Rust 编排、Swift 传输
 *   **Intent Bus**：键盘、语音、剪贴板三个输入源统一为 Intent，路由到 Text Entry / Rewrite / Action；AI 功能不做成按钮集合。纠错与改写只经 Edit Transaction 回退本输入法产生的文本段，不 diff 整篇文档。
 *   **Provider 抽象**：业务层只认 `LanguageModelProvider` / `SpeechProvider`；Apple Foundation Models、Core ML、云端 LLM 都是 Swift 侧的实现，经 FFI 回调进 Rust；不锁定任何模型版本。
 *   **零弹窗上下文回复**：利用 `UIPasteboard.general.hasStrings` 仅嗅探剪贴板状态，不读取内容，从而避免触发系统警告。UI 呈现微小的「帮我回复」提示，诱导用户主动点击（iOS 16+ 采用 `UIPasteControl` 按钮实现无弹窗安全读取）。
-*   **快捷指令模式**：引入 CLI 哲学，使用 `/润色`、`/翻译` 等前缀直接唤起大模型进行文本重构，作为订阅制核心价值；它是显式意图入口之一，不是按钮集合。
+*   **快捷指令模式**：引入 CLI 哲学，使用 `/润色`、`/翻译` 等前缀直接唤起大模型进行文本重构，云端模型驱动的快捷指令是订阅制核心价值，端侧可用时走端侧；它是显式意图入口之一，不是按钮集合。
 *   **数据隔离与零知识计费**：
-    *   **客户端拦截**：遇密码框强制断网；本地正则脱敏 PII 敏感信息（在 `lingxi-ai` 内、出 FFI 前完成）；本地 VAD 切除静音避免无效云端请求。
+    *   **客户端拦截**：遇密码框强制断网；本地正则脱敏 PII 敏感信息（在 `lingxi-ai` 内、出 FFI 前完成）；本地 VAD（在 Swift 采音侧）切除静音避免无效云端请求。
     *   **临时鉴权**：通过极短生命周期的 Session Token 发起请求，不携带用户身份主键。
     *   **纯内存推理**：API 网关与推理容器关闭日志落地，数据随连接断开释放，仅向账本服务广播 Token 消耗量等元数据进行盲盒扣费。
 
@@ -44,7 +44,7 @@ AI 不取代输入引擎，而是编排输入引擎；Rust 编排、Swift 传输
 *   **iOS 键盘扩展**：无麦克风权限。系统听写按钮 → 文本变化检测 → AI 精炼（Track C）。不重复系统听写。
 *   **iOS 主 App**：同 macOS 完整体验。
 *   **云端语音**：只是 `SpeechProvider` 的一种实现，由 Swift 传输；扩展端不录音、不编码。
-*   作废（2026-09-23）：Rust 内集成端侧识别、iOS 免费版借用系统识别器、iOS Pro 扩展端 VAD + 音频编码上云。
+*   作废（2026-09-23）：Rust 内集成端侧识别、iOS 键盘扩展内借用系统识别器、iOS Pro 扩展端 VAD + 音频编码上云。
 
 ## 六、 开源 UI 复刻参考指南
 不引入任何第三方依赖以保障底层资源，但可通过分析开源库提取原生视觉规范。

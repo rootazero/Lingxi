@@ -40,7 +40,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 三层的直接约束：
 - AI 编排运行时与语音文本侧是 Rust 层子项目（`lingxi-ai`，公开，不联网）；模型与识别的实现是 Swift 提供方（§6）。
-- 引擎的 `SentenceScorer` 与 `Learner` 两个 trait 接缝（引擎 spec §5.3、§8.1；分期 4 落地，代码尚未定义）是 L2 与个性化的落点，任何重构不得抹掉。
+- 引擎的 `Learner` 接缝（引擎 spec §8.1，分期 4 定义）是个性化的落点；`SentenceScorer` 接缝（引擎 spec §5.3）是 L2 重排的落点，签名在 lingxi-ai spec 里定，引擎不在按键同步路径上调用它。两个接缝任何重构不得抹掉。
 - 引擎 spec §2 列为 v2 候选的「按键级下一字概率」是 AI 动态热区（架构笔记 §二）的数据源，属战略项而非可选项。
 - 设计任何新接口先问三件事：**AI 关闭时它是否仍完整可用？AI 结果是否带 generation？它属于哪一轨？**
 - `lingxi-ai` 的具体设计（Scheduler、Intent 数据结构、Provider 接口、端侧模型选型）尚无 spec。先 brainstorm 再立 spec，不在代码里先斩后奏。
@@ -50,7 +50,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - 只支持现代苹果生态：macOS 与 iOS 16+；Swift 6 严格并发；不背历史包袱。
 - Open Core：Rust 核心开源（MIT OR Apache-2.0），自证隐私安全；Swift 原生 UI 闭源上 App Store，杜绝黑产套壳。
 - 三档：买断版（本地引擎 + 原生 UI + 端侧 AI）；Pro 订阅（云端意图预测、知识代理、云端语音）；BYOK（自带 API 密钥）。
-- 免费版端侧 L2 / L3 首选 Apple Foundation Models（macOS 26 / iOS 26+），经 `LanguageModelProvider` 抽象接入；不支持的设备退化为 L1。最低系统不因 AI 提高，AI 能力按设备可用性分层（2026-09-23 修订）。
+- 买断版端侧 L2 / L3 首选 Apple Foundation Models（macOS 26 / iOS 26+），经 `LanguageModelProvider` 抽象接入；不支持的设备退化为 L1。最低系统不因 AI 提高，AI 能力按设备可用性分层（2026-09-23 修订）。
 - 详见 `Lingxi_Architecture_Notes.md`。
 
 ## 3. 仓库结构与 Open Core 边界（铁律）
@@ -85,7 +85,7 @@ Lingxi/            私有仓库（本目录）：宪法、架构笔记、截图�
 ## 5. 隐私红线（铁律，来自架构笔记 §四）
 
 - 密码框 / 安全输入场景强制断网，任何数据不出设备。
-- 上云前本地脱敏 PII；本地 VAD 切除静音，不发无效请求。
+- 上云前本地脱敏 PII；本地 VAD（在 Swift 采音侧）切除静音，不发无效请求。
 - 上下文引擎的历史、用户画像、事务日志只在设备；上下文提取只由 `lingxi-ai` 的 Scheduler 进行，出设备前经脱敏（2026-09-23 修订）。
 - 剪贴板只嗅探状态（`hasStrings`），不读内容；读取只经用户主动点击（iOS 16+ 用 `UIPasteControl`）。
 - 云端请求用极短生命周期的 session token，不携带用户身份主键。
@@ -96,7 +96,7 @@ Lingxi/            私有仓库（本目录）：宪法、架构笔记、截图�
 **Swift 掌握平台，Rust 掌握语言引擎与 AI 编排运行时。**
 
 - **Rust 层**（`lingxi-core`，全部公开）：**全部 crate 不联网、不调系统 API**；热路径依赖白名单与 unsafe 限制覆盖所有 crate；`tokio` 不进任何 crate。判定：宿主从 macOS IMK 换成 iOS 扩展或 CLI，Rust 层一行不改。
-  - 引擎 crate：现有六个（format / pinyin / dict / lm / engine / cli）加分期 4 的 `lingxi-learning`。
+  - 库 crate：现有 format / pinyin / dict / lm / engine 加分期 4 的 `lingxi-learning`，以及下面两个规划中的 crate；`lingxi-cli` 与 `tools/` 是离线开发工具，同样不联网、不调系统 API，但文件 I/O 不受「只在加载与落盘入口」限制。
   - `lingxi-ai`（规划中）：编排运行时——Scheduler（debounce、取消、优先级、路由决策）、Generation、Intent 与 Context 状态、Edit Transaction 日志、PII 脱敏与隐私策略、`LanguageModelProvider` / `SpeechProvider` trait。不含任何模型实现，不含网络。
   - `lingxi-ffi`（规划中）：**唯一的 C ABI 边界**，cbindgen 导出；粗粒度（一次 `process(event)` 返回整帧；提供方结果 `deliver(generation, bytes)` 推回）、固定布局 struct、UTF-8 字节切片、opaque handle；词文本零拷贝从 mmap 基址直读（`TextRef::Static { word_id }`）。unsafe 只允许在 `lingxi-format` 与 `lingxi-ffi`。
 - **Swift 层**（私有，闭源）：IMKit / UIKit / AppKit、生命周期、权限、UI、音频采集、Core ML、Apple Foundation Models、网络传输、StoreKit、Keychain。Swift 实现 Provider 接口并经 FFI 回调；**Rust 不认识任何 Apple 类型**（不出现 `UITextDocumentProxy`、`IMKInputController` 之类）。
@@ -111,7 +111,7 @@ Lingxi/            私有仓库（本目录）：宪法、架构笔记、截图�
 4. **Edit Transaction**：纠错与改写只回退本输入法产生的文本段，校验 generation 与光标后写回；禁止读整篇文档做 diff 重写。
 5. **Provider 抽象**：业务层只认 `LanguageModelProvider` 与 `SpeechProvider`；不写死 Apple FM，不依赖任何模型版本；Apple 系统模型随 OS 变化，prompt 带回归测试。
 6. **模型路由**：普通输入与续写走本地；改写、纠错、翻译、回复、语音精炼、Agent 只在用户显式触发后才可上云；快速连续输入不调云端。
-7. **退化**：iOS 关闭 Full Access 或任何平台断网时，退化为完整的 L1 输入法。
+7. **退化**：iOS 关闭 Full Access 或任何平台断网时，至少仍是完整的 L1 输入法；端侧 L2 / L3 可用则照常。
 8. **Intent Bus**：键盘、语音、剪贴板统一为 Intent 的输入源，路由到 Text Entry / Rewrite / Action；AI 功能不做成按钮集合。`/润色` 类快捷指令保留为显式意图入口之一。
 
 ## 7. 原生体验（铁律，来自架构笔记 §二、§六）
@@ -131,12 +131,12 @@ Lingxi/            私有仓库（本目录）：宪法、架构笔记、截图�
 | iOS 主 App | 同 macOS 完整体验 | 主 App 无扩展限制 |
 | 云端语音 | 只是 `SpeechProvider` 的一种实现，由 Swift 传输；扩展端不录音、不编码 | 与 §6 一致 |
 
-作废：Rust 内集成端侧识别、iOS 免费版借用系统识别器、iOS Pro 扩展端 VAD + 音频编码上云。
+作废：Rust 内集成端侧识别、iOS 键盘扩展内借用系统识别器、iOS Pro 扩展端 VAD + 音频编码上云。
 
 ## 9. 子项目顺序（2026-09-23 修订）
 
 ```
-Rust 层（lingxi-core，公开）：引擎分期 0–3.5 已合入 main
+现状：引擎分期 0–3.5 已合入 main
 1. 引擎分期 4：学习与落盘（lingxi-learning、Learner）
    写 spec 时先裁决停放项：§7.3 整句按 exact_keys 分层缺陷、补全进不了首页、librime 两条排序规则
 2. lingxi-ffi + macOS 薄宿主（只接 Track A）

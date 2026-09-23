@@ -1,0 +1,204 @@
+# lingxi hand-200：手写手机日常输入评测集。句子为本仓库原创（MIT OR Apache-2.0），不取自任何语料或词库。
+# 按键由 `make hand-keys`（lx-build keys：vocab-base + 语料一元切词 + kMandarin 主读音平局修正）生成，然后人工核对。
+# 列：句子 \t 全拼按键 \t 小鹤按键。
+# 扰动：make hand-fuzzy（lx-build keys --perturb fuzzy=z_zh,in_ing,n_l）；命中规则的音节全部改写为模糊对应音节（多个取 id 最小），全拼与小鹤两列都改写；第 4 列 = 被改写音节的序号（逗号分隔，不评分）。
+你现在有空吗	lixianzhaiyoukongma	lixmvdyzksma	0,2
+我马上就到	womashangjiudao	womauhjqdc	
+今天晚上一起吃饭吧	jingtianwanshangyiqichifanba	jktmwjuhyiqiiifjba	0
+好的没问题	haodemeiwenti	hcdemwwfti	
+等我五分钟	dengwowufenzong	dgwowuffzs	4
+你到哪儿了	lidaolaerne	lidclaerne	0,2,4
+我刚下班	wogangxiaban	woghxxbj	
+周末有什么安排	zoumoyoushenmeanpai	zzmoyzufmeanpd	0
+收到谢谢	shoudaoxiexie	uzdcxpxp	
+那明天见	lamintianjian	lambtmjm	0,1
+我还在路上	wohaizhainushang	wohdvdnuuh	2,3
+这个周六有空吗	zegezouniuyoukongma	zegezznqyzksma	0,2,3
+先这样吧	xianzeyangba	xmzeyhba	1
+辛苦了早点休息	xingkunezhaodianxiuxi	xkkunevcdmxqxi	0,2,3
+你觉得怎么样	lijuedezhenmeyang	lijtdevfmeyh	0,3
+我觉得可以	wojuedekeyi	wojtdekeyi	
+帮我看一下这个	bangwokanyixiazege	bhwokjyixxzege	5
+不好意思刚才没看到	buhaoyisigangcaimeikandao	buhcyisighcdmwkjdc	
+晚点再说	wandianzhaishuo	wjdmvduo	2
+我今天有点累	wojingtianyoudiannei	wojktmyzdmnw	1,5
+你吃饭了吗	lichifannema	liiifjnema	0,3
+我们在老地方见	womenzhainaodifangjian	womfvdncdifhjm	2,3
+记得带伞	jidedaisan	jideddsj	
+路上小心	nushangxiaoxing	nuuhxnxk	0,3
+生日快乐	shengrikuaine	ugrikkne	3
+新年快乐	xingliankuaine	xklmkkne	0,1,3
+恭喜恭喜	gongxigongxi	gsxigsxi	
+那太好了	lataihaone	latdhcne	0,3
+没关系的	meiguanxide	mwgrxide	
+你说得对	lishuodedui	liuodedv	0
+我也是这么想的	woyeshizemexiangde	woyeuizemexlde	3
+那就这么定了	lajiuzemedingne	lajqzemedkne	0,2,5
+一会儿给你打电话	yihuiergeilidadianhua	yihvergwlidadmhx	4
+我先去洗澡了	woxianquxizhaone	woxmquxivcne	4,5
+晚安好梦	wananhaomeng	wjanhcmg	
+早上好呀	zhaoshanghaoya	vcuhhcya	0
+下午茶喝什么	xiawuchaheshenme	xxwuiaheufme	
+你什么时候回来	lishenmeshihouhuinai	liufmeuihzhvnd	0,6
+我大概八点到家	wodagaibadiandaojia	wodagdbadmdcjx	
+别忘了明天的事	biewangnemintiandeshi	bpwhnembtmdeui	2,3
+有事随时找我	youshisuishizaowo	yzuisvuizcwo	4
+你最近忙什么呢	lizhuijingmangshenmele	livvjkmhufmele	0,1,2,6
+好久不见	haojiubujian	hcjqbujm	
+改天一起聚聚	gaitianyiqijuju	gdtmyiqijuju	
+我请你喝咖啡	woqinlihekafei	woqblihekafw	1,2
+照片发我一下	zaopianfawoyixia	zcpmfawoyixx	0
+这个视频太搞笑了	zegeshipingtaigaoxiaone	zegeuipktdgcxnne	0,3,7
+你看到我的消息了吗	likandaowodexiaoxinema	likjdcwodexnxinema	0,7
+手机快没电了	shoujikuaimeidianne	uzjikkmwdmne	5
+我在开会晚点回	wozhaikaihuiwandianhui	wovdkdhvwjdmhv	1
+一起去看电影吧	yiqiqukandianyinba	yiqiqukjdmybba	5
+票我已经买好了	piaowoyijinmaihaone	pnwoyijbmdhcne	3,6
+你坐几号线	lizhuojihaoxian	livojihcxm	0,1
+我在门口等你	wozhaimenkoudengli	wovdmfkzdgli	1,5
+快到了别急	kuaidaonebieji	kkdcnebpji	2
+天气转凉多穿点	tianqizuanniangduochuandian	tmqizrnldoirdm	2,3
+今天下雨了	jingtianxiayune	jktmxxyune	0,4
+我感冒了	woganmaone	wogjmcne	3
+多喝热水	duohereshui	dohereuv	
+祝你一切顺利	zuliyiqieshunni	zuliyiqpuyni	0,1,5
+会议改到下午三点	huiyigaidaoxiawusandian	hvyigddcxxwusjdm	
+文件我发你邮箱了	wenjianwofaliyouxiangne	wfjmwofaliyzxlne	4,7
+这个方案需要再改一下	zegefanganxuyaozhaigaiyixia	zegefhanxuycvdgdyixx	0,6
+麻烦帮我确认一下	mafanbangwoquerenyixia	mafjbhwoqtrfyixx	
+我今天在家办公	wojingtianzhaijiabangong	wojktmvdjxbjgs	1,3
+项目下周上线	xiangmuxiazoushangxian	xlmuxxzzuhxm	3
+报告写完了吗	baogaoxiewannema	bcgcxpwjnema	4
+数据还在整理	shujuhaizhaizengni	uujuhdvdzgni	3,4,5
+这个问题我来跟进	zegewentiwonaigenjing	zegewftiwondgfjk	0,5,7
+请大家准时参加	qindajiazunshicanjia	qbdajxzyuicjjx	0,3
+会议室已经订好了	huiyishiyijindinghaone	hvyiuiyijbdkhcne	4,7
+今天的任务完成了	jingtianderenwuwanchengne	jktmderfwuwjigne	0,7
+明天要交作业	mintianyaojiaozhuoye	mbtmycjnvoye	0,4
+老师布置了很多题	naoshibuzinehenduoti	ncuibuzinehfdoti	0,3,4
+考试安排在下周三	kaoshianpaizhaixiazousan	kcuianpdvdxxzzsj	4,6
+我在图书馆复习	wozhaitushuguanfuxi	wovdtuuugrfuxi	1
+这道题我不会做	zedaotiwobuhuizhuo	zedctiwobuhvvo	0,6
+你能帮我讲一下吗	lilengbangwojiangyixiama	lilgbhwojlyixxma	0,1
+请假条已经批了	qinjiatiaoyijinpine	qbjxtnyijbpine	0,4,6
+出差安排在月底	chuchaianpaizhaiyuedi	iuidanpdvdytdi	4
+合同已经签好了	hetongyijinqianhaone	hetsyijbqmhcne	3,6
+客户对结果很满意	kehuduijieguohenmanyi	kehudvjpgohfmjyi	
+预算需要重新核算	yusuanxuyaochongxinghesuan	yusrxuycisxkhesr	5
+这个需求优先级很高	zegexuqiuyouxianjihengao	zegexuqqyzxmjihfgc	0
+代码已经提交了	daimayijintijiaone	ddmayijbtijnne	3,6
+测试全部通过	ceshiquanbutongguo	ceuiqrbutsgo	
+发布计划推迟两天	fabujihuatuichiniangtian	fabujihxtviinltm	6
+需要补充一下说明	xuyaobuchongyixiashuomin	xuycbuisyixxuomb	7
+今天加班到几点	jingtianjiabandaojidian	jktmjxbjdcjidm	0
+下班前把表填好	xiabanqianbabiaotianhao	xxbjqmbabntmhc	
+面试定在周五上午	mianshidingzhaizouwushangwu	mmuidkvdzzwuuhwu	3,4
+简历更新了一版	jiannigengxingneyiban	jmniggxkneyibj	1,3,4
+培训材料在群里	peixuncainiaozhaiqunni	pwxycdnnvdqyni	3,4,6
+记得打卡	jidedaka	jidedaka	
+工资已经到账	gongzhiyijindaozang	gsviyijbdczh	1,3,5
+年底要做总结	liandiyaozhuozhongjie	lmdiycvovsjp	0,3,4
+论文初稿写好了	lunwenchugaoxiehaone	lywfiugcxphcne	6
+导师让我再查一遍资料	daoshirangwozhaichayibianzhiniao	dcuirhwovdiayibmvinn	4,8,9
+实验结果不太理想	shiyanjieguobutainixiang	uiyjjpgobutdnixl	6
+课程表出来了	kechengbiaochunaine	keigbniundne	4,5
+帮我带一杯奶茶	bangwodaiyibeilaicha	bhwoddyibwldia	5
+这件衣服有点大	zejianyifuyoudianda	zejmyifuyzdmda	0
+有没有小一号的	youmeiyouxiaoyihaode	yzmwyzxnyihcde	
+多少钱一斤	duoshaoqianyijing	doucqmyijk	4
+可以便宜一点吗	keyipianyiyidianma	keyipmyiyidmma	
+我要一份外卖	woyaoyifenwaimai	woycyiffwdmd	
+快递到了帮我拿一下	kuaididaonebangwolayixia	kkdidcnebhwolayixx	3,6
+地址是幸福路十八号	dizishixinfunushibahao	diziuixbfunuuibahc	1,3,5
+打车大概二十分钟	dachedagaiershifenzong	daiedagderuiffzs	7
+地铁人太多了	ditierentaiduone	ditprftddone	5
+我坐公交回去	wozhuogongjiaohuiqu	wovogsjnhvqu	1
+导航说前面堵车	daohangshuoqianmianduche	dchhuoqmmmduie	
+下一站换乘二号线	xiayizanhuanchengerhaoxian	xxyizjhrigerhcxm	2
+机场大巴几点发车	jichangdabajidianfache	jiihdabajidmfaie	
+酒店已经订好了	jiudianyijindinghaone	jqdmyijbdkhcne	3,6
+火车票抢到了	huochepiaoqiangdaone	hoiepnqldcne	5
+高铁比飞机方便	gaotiebifeijifangbian	gctpbifwjifhbm	
+行李箱放后备箱	xinnixiangfanghoubeixiang	xbnixlfhhzbwxl	0,1
+帮我叫个车	bangwojiaogeche	bhwojngeie	
+车停在地下二层	chetingzhaidixiaerceng	ietkvddixxercg	2
+今天油价又涨了	jingtianyoujiayouzangne	jktmyzjxyzzhne	0,5,6
+超市在打折	chaoshizhaidaze	icuivddaze	2,4
+买两斤苹果	mainiangjingpinguo	mdnljkpbgo	1,2,3
+顺便带瓶酱油	shunbiandaipinjiangyou	uybmddpbjlyz	3
+网上买的鞋子到了	wangshangmaidexiezhidaone	whuhmddexpvidcne	5,7
+这家店评价不错	zejiadianpinjiabucuo	zejxdmpbjxbuco	0,3
+排队的人太多了	paiduiderentaiduone	pddvderftddone	6
+我们换一家吧	womenhuanyijiaba	womfhryijxba	
+附近有没有药店	fujingyoumeiyouyaodian	fujkyzmwyzycdm	1
+加油站在前面路口	jiayouzanzhaiqianmiannukou	jxyzzjvdqmmmnukz	2,3,6
+请问洗手间在哪里	qinwenxishoujianzhailani	qbwfxiuzjmvdlani	0,5,6,7
+从这里往左拐	congzeniwangzhuoguai	cszeniwhvogk	1,2,4
+一直走到红绿灯	yizizhoudaohongnvdeng	yizivzdchsnvdg	1,2,5
+就在银行对面	jiuzhaiyinghangduimian	jqvdykhhdvmm	1,2
+房租下个月到期	fangzhuxiageyuedaoqi	fhvuxxgeytdcqi	1
+中介带我看了两套房	zongjiedaiwokanneniangtaofang	zsjpddwokjnenltcfh	0,5,6
+小区门口有快递柜	xiaoqumenkouyoukuaidigui	xnqumfkzyzkkdigv	
+电梯坏了走楼梯吧	diantihuainezhounoutiba	dmtihknevznztiba	3,4,5
+停车费一小时十块	tingchefeiyixiaoshishikuai	tkiefwyixnuiuikk	
+记得带身份证	jidedaishenfenzeng	jideddufffzg	5
+晚饭想吃什么	wanfanxiangchishenme	wjfjxliiufme	
+今天我来做饭	jingtianwonaizhuofan	jktmwondvofj	0,3,4
+冰箱里没菜了	binxiangnimeicaine	bbxlnimwcdne	0,2,5
+少放点辣椒	shaofangdiannajiao	ucfhdmnajn	3
+汤有点咸	tangyoudianxian	thyzdmxm	
+米饭好了	mifanhaone	mifjhcne	3
+水果洗好了	shuiguoxihaone	uvgoxihcne	4
+孩子睡着了	haizhishuizaone	hdviuvzcne	1,3,4
+妈妈打电话来了	mamadadianhuanaine	mamadadmhxndne	5,6
+爸爸今天回来晚	babajingtianhuinaiwan	babajktmhvndwj	2,5
+周末带孩子去公园	zoumodaihaizhiqugongyuan	zzmoddhdviqugsyr	0,4
+家里的灯坏了	jianidedenghuaine	jxnidedghkne	1,5
+水管漏水了	shuiguannoushuine	uvgrnzuvne	2,4
+明天早起去跑步	mintianzhaoqiqupaobu	mbtmvcqiqupcbu	0,2
+今天走了一万步	jingtianzhouneyiwanbu	jktmvzneyiwjbu	0,2,3
+体重又涨了	tizongyouzangne	tizsyzzhne	1,3,4
+早点睡别熬夜	zhaodianshuibieaoye	vcdmuvbpaoye	0
+空调开低一点	kongtiaokaidiyidian	kstnkddiyidm	
+衣服洗好了记得晾	yifuxihaonejideniang	yifuxihcnejidenl	4,7
+垃圾记得分类	najijidefennei	najijideffnw	0,5
+猫又把杯子打翻了	maoyoubabeizhidafanne	mcyzbabwvidafjne	4,7
+狗要出去遛了	gouyaochuquniune	gzyciuqunqne	4,5
+花该浇水了	huagaijiaoshuine	hxgdjnuvne	4
+周日去看爷爷奶奶	zouriqukanyeyelailai	zzriqukjyeyeldld	0,6,7
+姐姐下个月结婚	jiejiexiageyuejiehun	jpjpxxgeytjphy	
+表弟考上大学了	biaodikaoshangdaxuene	bndikcuhdaxtne	6
+医生说没什么大问题	yishengshuomeishenmedawenti	yiuguomwufmedawfti	
+药一天吃三次	yaoyitianchisanci	ycyitmiisjci	
+预约了下周体检	yuyuenexiazoutijian	yuytnexxzztijm	2,4
+牙有点疼	yayoudianteng	yayzdmtg	
+眼镜找不到了	yanjinzaobudaone	yjjbzcbudcne	1,2,5
+钥匙忘在家里了	yaoshiwangzhaijianine	ycuiwhvdjxnine	3,5,6
+门没锁好	menmeisuohao	mfmwsohc	
+热水器坏了	reshuiqihuaine	reuvqihkne	4
+电费该交了	dianfeigaijiaone	dmfwgdjnne	4
+房间收拾一下	fangjianshoushiyixia	fhjmuzuiyixx	
+今天做了红烧肉	jingtianzhuonehongshaorou	jktmvonehsucrz	0,2,3
+早餐吃包子豆浆	zhaocanchibaozhidoujiang	vccjiibcvidzjl	0,4
+火锅还是烧烤	huoguohaishishaokao	hogohduiuckc	
+我不吃香菜	wobuchixiangcai	wobuiixlcd	
+长江大桥真长	changjiangdaqiaozenzang	ihjldaqnzfzh	4,5
+校长长得很高	xiaozangzangdehengao	xnzhzhdehfgc	1,2
+银行的行长在开会	yinghangdehangzangzhaikaihui	ykhhdehhzhvdkdhv	0,4,5
+这行字看不清楚	zehangzhikanbuqinchu	zehhvikjbuqbiu	0,2,5
+我得先走了	wodeixianzhoune	wodwxmvzne	3,4
+跑得快不一定赢	paodekuaibuyidingyin	pcdekkbuyidkyb	6
+好好地睡一觉	haohaodeshuiyijiao	hchcdeuvyijn	
+重新来一遍	chongxingnaiyibian	isxkndyibm	1,2
+这个箱子很重	zegexiangzhihenzong	zegexlvihfzs	0,3,5
+头发长长了	toufachangchangne	tzfaihihne	4
+快点发消息给我	kuaidianfaxiaoxigeiwo	kkdmfaxnxigwwo	
+还没还钱呢	haimeihuanqianle	hdmwhrqmle	4
+你还好吗	lihaihaoma	lihdhcma	0
+都什么时候了	doushenmeshihoune	dzufmeuihzne	5
+首都的秋天很美	shoududeqiutianhenmei	uzdudeqqtmhfmw	
+因为下雨所以取消了	yingweixiayusuoyiquxiaone	ykwwxxyusoyiquxnne	0,8
+我认为可以试试	worenweikeyishishi	worfwwkeyiuiui	
+音乐很好听	yingyuehenhaoting	ykythfhctk	0
+他很乐观	tahenneguan	tahfnegr	2
+差不多就行了吧	chabuduojiuxinneba	iabudojqxbneba	4,5

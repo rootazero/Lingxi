@@ -18,6 +18,10 @@ BASE_SUCCESSORS ?= 256
 PACK_FLAGS ?=
 EVAL_DIR  := docs/eval
 HAND      := assets/eval/hand-200.tsv
+HAND_TYPO := assets/eval/hand-200-typo.tsv
+HAND_FUZZY := assets/eval/hand-200-fuzzy.tsv
+TYPO_SEED ?= 20260923
+FUZZY_RULES ?= z_zh,in_ing,n_l
 EVAL_DICT ?= $(OUT)/$(BASE_NAME).lx
 # $(PY) 的工作目录是 tools/corpus，所以这个路径相对它；其余路径相对仓库根。
 SOURCES := sources.toml
@@ -49,7 +53,7 @@ define append_licenses
 	done
 endef
 
-.PHONY: all download corpus vocab counts seed base keys eval hand-keys check clean-data dirs
+.PHONY: all download corpus vocab counts seed base keys eval hand-keys hand-typo hand-fuzzy check clean-data dirs
 
 all: seed base keys check
 
@@ -130,6 +134,24 @@ hand-keys:
 	cat $(HAND).head $(HAND).body > $(HAND)
 	rm -f $(HAND).head $(HAND).src $(HAND).body
 	@test $$(grep -vc '^#' $(HAND)) -eq 200 || { echo "FAIL: hand-200 must keep 200 rows (keys dropped some)"; exit 1; }
+
+# 拼写扰动集（spec §9.2 / §11.2）：句子取 hand-200 第一列，头部注释原样保留，再加一行说明第 4 列。
+# $(1) = 输出文件，$(2) = --perturb 参数，$(3) = 说明行。
+define perturbed_hand
+	grep '^#' $(HAND) > $(1).head
+	printf '%s\n' '$(3)' >> $(1).head
+	grep -v '^#' $(HAND) | cut -f1 > $(1).src
+	$(LXB) keys --vocab $(GEN)/vocab-base.tsv --unigram $(GEN)/counts/base/unigram.tsv --input $(1).src --out $(1).body $(2)
+	cat $(1).head $(1).body > $(1)
+	rm -f $(1).head $(1).src $(1).body
+	@test $$(grep -vc '^#' $(1)) -eq 200 || { echo "FAIL: $(1) must keep 200 rows"; exit 1; }
+endef
+
+hand-typo:
+	$(call perturbed_hand,$(HAND_TYPO),--perturb neighbor --seed $(TYPO_SEED),# 扰动：make hand-typo（lx-build keys --perturb neighbor --seed $(TYPO_SEED)）；每句一个完整音节内一次同排邻键替换，只动全拼列；第 4 列 = 被替换键在全拼列中的偏移（不评分）。)
+
+hand-fuzzy:
+	$(call perturbed_hand,$(HAND_FUZZY),--perturb fuzzy=$(FUZZY_RULES),# 扰动：make hand-fuzzy（lx-build keys --perturb fuzzy=$(FUZZY_RULES)）；命中规则的音节全部改写为模糊对应音节（多个取 id 最小），全拼与小鹤两列都改写；第 4 列 = 被改写音节的序号（逗号分隔，不评分）。)
 
 check:
 	@seed=$$(wc -c < $(OUT)/seed.lx); base=$$(wc -c < $(OUT)/base.lx); \

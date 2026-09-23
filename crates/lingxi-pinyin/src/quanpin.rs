@@ -1,7 +1,7 @@
 //! 全拼 DAG 边：从某个按键偏移出发，能读出哪些完整音节、简拼声母、末尾半音节。
 //! 撇号是强制分隔：紧跟在音节后面的撇号折进该音节的边长里，所以 DAG 通常看不到分隔边；
 //! 只有开头或连续的撇号才产生 `SEPARATOR` 边。
-use crate::spec::{Edge, SyllableSpec};
+use crate::spec::{Edge, SpellingKind, SyllableSpec};
 use crate::syllable::{is_initial, prefix_range, syllable_id};
 
 pub const MAX_SYLLABLE_LEN: usize = 6;
@@ -16,6 +16,7 @@ pub fn edges_at(keys: &[u8], at: usize) -> Vec<Edge> {
         return vec![Edge {
             len: 1,
             spec: SyllableSpec::SEPARATOR,
+            kind: SpellingKind::Exact,
         }];
     }
     let max_len = MAX_SYLLABLE_LEN.min(keys.len() - at);
@@ -36,23 +37,31 @@ pub fn edges_at(keys: &[u8], at: usize) -> Vec<Edge> {
     edges
 }
 
-/// 完整音节总是一条边；比完整音节更宽的前缀区间只在「末尾半音节」或「声母简拼」时成边。
+/// 完整音节总是一条 `Exact` 边；比完整音节更宽的前缀区间只在「声母简拼」（`Abbrev`，任何位置）
+/// 或「末尾半音节」（`Partial`，只在末尾）时成边。
 fn push_edges(edges: &mut Vec<Edge>, text: &str, len: u8, at_end: bool) {
     let exact = syllable_id(text);
     if let Some(id) = exact {
         edges.push(Edge {
             len,
             spec: SyllableSpec::exact(id),
+            kind: SpellingKind::Exact,
         });
     }
     let Some((lo, hi)) = prefix_range(text) else {
         return;
     };
     let wider_than_exact = exact.is_none_or(|id| lo != id || hi != id);
-    if wider_than_exact && (at_end || is_initial(text)) {
+    let kind = if is_initial(text) {
+        SpellingKind::Abbrev
+    } else {
+        SpellingKind::Partial
+    };
+    if wider_than_exact && (at_end || kind == SpellingKind::Abbrev) {
         edges.push(Edge {
             len,
             spec: SyllableSpec::range(lo, hi),
+            kind,
         });
     }
 }
@@ -66,22 +75,34 @@ mod tests {
         Edge {
             len,
             spec: SyllableSpec::exact(syllable_id(text).unwrap()),
+            kind: SpellingKind::Exact,
         }
     }
 
-    fn range(prefix: &str, len: u8) -> Edge {
+    fn ranged(prefix: &str, len: u8, kind: SpellingKind) -> Edge {
         let (lo, hi) = prefix_range(prefix).unwrap();
         Edge {
             len,
             spec: SyllableSpec::range(lo, hi),
+            kind,
         }
+    }
+
+    /// 声母简拼边（任何位置）。
+    fn abbrev(prefix: &str, len: u8) -> Edge {
+        ranged(prefix, len, SpellingKind::Abbrev)
+    }
+
+    /// 末尾非声母半音节边（只在末尾）。
+    fn partial(prefix: &str, len: u8) -> Edge {
+        ranged(prefix, len, SpellingKind::Partial)
     }
 
     #[test]
     fn full_syllables_in_the_middle_have_no_partial_edge() {
         assert_eq!(
             edges_at(b"hao", 0),
-            vec![exact("hao", 3), exact("ha", 2), range("h", 1)]
+            vec![exact("hao", 3), exact("ha", 2), abbrev("h", 1)]
         );
         assert_eq!(
             edges_at(b"zhang", 0),
@@ -89,8 +110,8 @@ mod tests {
                 exact("zhang", 5),
                 exact("zhan", 4),
                 exact("zha", 3),
-                range("zh", 2),
-                range("z", 1)
+                abbrev("zh", 2),
+                abbrev("z", 1)
             ]
         );
     }
@@ -99,39 +120,40 @@ mod tests {
     fn partial_syllable_only_at_end() {
         assert_eq!(
             edges_at(b"ha", 0),
-            vec![exact("ha", 2), range("ha", 2), range("h", 1)]
+            vec![exact("ha", 2), partial("ha", 2), abbrev("h", 1)]
         );
         assert_eq!(
             edges_at(b"xian", 0),
             vec![
                 exact("xian", 4),
-                range("xian", 4),
+                partial("xian", 4),
                 exact("xia", 3),
                 exact("xi", 2),
-                range("x", 1)
+                abbrev("x", 1)
             ]
         );
     }
 
     #[test]
     fn initial_abbreviation_anywhere() {
-        assert_eq!(edges_at(b"nh", 0), vec![range("n", 1)]);
-        assert_eq!(edges_at(b"nh", 1), vec![range("h", 1)]);
+        assert_eq!(edges_at(b"nh", 0), vec![abbrev("n", 1)]);
+        assert_eq!(edges_at(b"nh", 1), vec![abbrev("h", 1)]);
     }
 
     #[test]
     fn apostrophe_folds_into_previous_syllable() {
-        assert_eq!(edges_at(b"xi'an", 0), vec![exact("xi", 3), range("x", 1)]);
+        assert_eq!(edges_at(b"xi'an", 0), vec![exact("xi", 3), abbrev("x", 1)]);
         assert_eq!(
             edges_at(b"xi'an", 2),
             vec![Edge {
                 len: 1,
-                spec: SyllableSpec::SEPARATOR
+                spec: SyllableSpec::SEPARATOR,
+                kind: SpellingKind::Exact,
             }]
         );
         assert_eq!(
             edges_at(b"xi'an", 3),
-            vec![exact("an", 2), range("an", 2), exact("a", 1)]
+            vec![exact("an", 2), partial("an", 2), exact("a", 1)]
         );
     }
 

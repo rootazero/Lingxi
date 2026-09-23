@@ -45,11 +45,27 @@ impl SyllableSpec {
     }
 }
 
+/// 边的拼写类型（spec §7.1）：拼写可信度按它打分，查词不感知它。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SpellingKind {
+    /// 完整音节（撇号分隔边也标它，分隔边不进音节路径）。
+    Exact,
+    /// 声母简拼；双拼的末尾单键也算。
+    Abbrev,
+    /// 末尾非声母的半音节（如 `xia` 作 `xiang` 的前缀），只在末尾合法。
+    Partial,
+    /// 模糊音替换后的完整音节。
+    Fuzzy,
+    /// 邻键纠错后的完整音节。
+    Correction,
+}
+
 /// 从某个按键偏移出发、消耗 `len` 个键、读出 `spec` 的一条边。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Edge {
     pub len: u8,
     pub spec: SyllableSpec,
+    pub kind: SpellingKind,
 }
 
 #[cfg(test)]

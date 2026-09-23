@@ -1,13 +1,13 @@
 # 灵犀核心引擎 v1 设计（lingxi-core）
 
 - 日期：2026-09-19
-- 状态：设计已逐节确认；计划 1（分期 0–1）已实施合入 main；2026-09-20 按计划 2 的 brainstorm 修订 §5.3、§6.1、§6.2、§7.2、§7.3、§9、§12、附录 B，修订处标「2026-09-20 修订」；同日按计划 3 的 brainstorm 修订 §7.1–7.5、§9.2、§10、§11、§12、附录 B，修订处标「2026-09-20 修订（计划 3）」；计划 3（分期 3）已实施合入 main（2026-09-20，fast-forward 至 eda9cfc）；2026-09-21 修订 §1、§3「子项目顺序」与宿主称谓（定位改为 AI 输入法，AI + 语音移入 Rust 层为第一优先，macOS 成为第一个宿主），修订处标「2026-09-21 修订」；2026-09-23 按分期 3.5（拼写可信度）brainstorm 修订 §2、§4、§5.3、§6.3、§7.1–7.5、§9.2、§11、§12、§13、§14、附录 B，修订处标「2026-09-23 修订（分期 3.5）」；计划 3.5（分期 3.5）已实施合入 main（2026-09-23，fast-forward 至 3f30927），评测见 docs/eval/2026-09-23-phase-3-5.md
+- 状态：设计已逐节确认；计划 1（分期 0–1）已实施合入 main；2026-09-20 按计划 2 的 brainstorm 修订 §5.3、§6.1、§6.2、§7.2、§7.3、§9、§12、附录 B，修订处标「2026-09-20 修订」；同日按计划 3 的 brainstorm 修订 §7.1–7.5、§9.2、§10、§11、§12、附录 B，修订处标「2026-09-20 修订（计划 3）」；计划 3（分期 3）已实施合入 main（2026-09-20，fast-forward 至 eda9cfc）；2026-09-21 修订 §1、§3「子项目顺序」与宿主称谓（定位改为 AI 输入法，AI + 语音移入 Rust 层为第一优先，macOS 成为第一个宿主），修订处标「2026-09-21 修订」；2026-09-23 按分期 3.5（拼写可信度）brainstorm 修订 §2、§4、§5.3、§6.3、§7.1–7.5、§9.2、§11、§12、§13、§14、附录 B，修订处标「2026-09-23 修订（分期 3.5）」；计划 3.5（分期 3.5）已实施合入 main（2026-09-23，fast-forward 至 3f30927），评测见 docs/eval/2026-09-23-phase-3-5.md；2026-09-23 按方向修订 spec（私有仓库 `docs/superpowers/specs/2026-09-23-lingxi-direction-revision-design.md`）修订 §1、§2、§3、§5.3、§13，修订处标「2026-09-23 修订（方向）」
 - 上游文档：`/Volumes/TBU/Workspace/Lingxi/Lingxi_Architecture_Notes.md`（整体架构笔记）与 `/Volumes/TBU/Workspace/Lingxi/CLAUDE.md`（项目宪法）
 - 本文只覆盖第一个子项目：平台无关的 Rust 中文转换引擎。AI 与语音（Rust 层）、macOS 输入法（IMKit + FFI 桥接）、iOS 键盘扩展各自另立 spec（2026-09-21 修订：原列「iOS 键盘 UI、FFI 桥接、AI 云端、语音、macOS 输入法」）。
 
 ## 1. 背景与目标
 
-灵犀（Lingxi）是面向现代苹果生态（macOS 与 iOS 16+）的 AI 中文输入法——键盘与语音都以 AI 为基底，本引擎是离线毫秒级的地板而非天花板（2026-09-21 修订：原写「面向 iOS 16+ 的中文输入法」）。Open Core 模式：Rust 核心开源，Swift UI 闭源上 App Store。核心引擎是最大的技术未知，因此第一个子项目先把它打穿。
+灵犀（Lingxi）是面向现代苹果生态（macOS 与 iOS 16+）的意图感知输入系统——本引擎是 L1 确定性层，离线毫秒级、永不依赖 AI；AI 编排引擎而不取代引擎（2026-09-23 修订（方向）：原写「AI 中文输入法——键盘与语音都以 AI 为基底」；2026-09-21 修订：原写「面向 iOS 16+ 的中文输入法」）。Open Core 模式：Rust 核心开源，Swift UI 闭源上 App Store。核心引擎是最大的技术未知，因此第一个子项目先把它打穿。
 
 v1 目标：给定按键序列（全拼或小鹤双拼），在毫秒级内返回与苹果原生输入法（macOS 简体拼音 / iOS 键盘）同构的候选列表（整句在前、前缀词在后；2026-09-21 修订：原写「与 iOS 原生键盘同构」），支持部分上屏续打、上屏后联想、越用越准的用户学习；在命令行里可复现地评测准确率、延迟与内存。
 
@@ -29,6 +29,7 @@ v1 目标：给定按键序列（全拼或小鹤双拼），在毫秒级内返�
 - 合成中间的光标编辑与插入。
 - 按键级下一字概率（AI 动态热区的数据源）。
 - 神经重排；只留 `SentenceScorer` 接缝。
+- `Continuation`（AI 续写）对象、AI 调度与 generation 属 `lingxi-ai`，不属引擎；引擎只暴露 `SentenceScorer` 接缝（2026-09-23 修订（方向））。
 - 词库下载、校验、更新逻辑（宿主子项目负责）。
 - 其他双拼方案（自然码、微软、搜狗）；结构上只是加表。
 
@@ -36,7 +37,7 @@ v1 目标：给定按键序列（全拼或小鹤双拼），在毫秒级内返�
 
 | 决策 | 选择 | 理由 |
 |---|---|---|
-| 子项目顺序 | 引擎 → AI + 语音（Rust 层）→ macOS 宿主（IMKit + FFI）→ iOS 键盘扩展（2026-09-21 修订：原为「引擎 → iOS UI → FFI 集成 → AI → 语音 → macOS」） | 引擎是最大未知，且不依赖 UI 即可测；AI 与语音是产品基底且平台无关，先于任何宿主；macOS 无内存沙盒、可端侧语音，先做第一个宿主 |
+| 子项目顺序 | 引擎分期 4 → lingxi-ffi + macOS 薄宿主 → lingxi-ai 编排运行时 → 引擎分期 5 → macOS 语音 → iOS（2026-09-23 修订（方向）：原为「引擎 → AI + 语音（Rust 层）→ macOS 宿主 → iOS」；2026-09-21 修订：原为「引擎 → iOS UI → FFI 集成 → AI → 语音 → macOS」） | 引擎是最大未知，且不依赖 UI 即可测；模型与识别提供方在宿主侧，AI 层离不开宿主验证，且引擎需要真实宿主来定 C ABI 形状；macOS 无扩展沙盒，先做第一个宿主 |
 | 参考项目 qingjian（GPL-3.0-or-later） | 只学设计，不依赖不复制代码 | 依赖或复制会把闭源 UI 拖成 GPL，Open Core 失效 |
 | 参考项目 rime-ice（GPL-3.0 only） | 数据通过导入器使用，`base.lx` 以 GPL 分发且不进 App Store 包 | 数据是运行时读取的独立作品，不传染代码；不进安装包绕开 App Store 与 GPL 的灰区 |
 | 参考项目 squirrel / librime | 只学设计 | 引擎走 Rust 自研（方案 A），不封装 librime |
@@ -106,6 +107,8 @@ lingxi-engine     Engine 门面：composing 状态机、音节 DAG、词图与�
 lingxi-learning   用户词、选择计数、个人 n-gram 的内存表与防抖落盘；实现 Learner
      ▲
 lingxi-cli        query / explain / eval / bench
+lingxi-ai         （规划中，2026-09-23 修订（方向））编排运行时：Scheduler、Generation、Intent 与 Context 状态、Edit Transaction、脱敏策略、Provider trait；依赖 engine；不含模型实现与网络；另立 spec
+lingxi-ffi        （规划中）唯一 C ABI 边界（cbindgen）：粗粒度 process(event) → Frame、固定布局 struct、opaque handle、deliver(generation, bytes)；依赖 engine 与 ai；另立 spec
 tools/lx-build    Rust：Rime 与 TSV 导入器、语料统计、剪枝、插值量化、打包 .lx、多音字报告
 tools/corpus      Python：维基与 LCCC 下载、OpenCC 繁转简、清洗切句、留出集抽样
 ```
@@ -385,6 +388,7 @@ pub enum SegmentSource { Static(u32), User, Sentence, Raw }
 - rime-ice `others` 的口语容错段未导入 `base.lx`（§9.1），分期 3.5 的纠错只覆盖邻键错（2026-09-23 修订（分期 3.5））。
 - hand-200 的多音字块（数据行 181–200）仍未单独度量（2026-09-23 修订（分期 3.5））。
 - 整句分层对 `Fuzzy` / `Correction` 的处理待定：§7.3 第 1 条按 `exact_keys` 分层，而 `exact_keys` 只数 `Exact` 边，模糊音与纠错句因此排在同层任何全精确句之后（base.lx 实例：`zongguo` 开 z/zh 时「总国」先于「中国」，`nigao` 开纠错时「你高」先于「你好」，`nihap` 开纠错时「你哈普」先于「你好」）。评审实验：只按「无简拼/半音节」分层，默认结果逐字节不变，fuzzy 集 +6.50pp、typo 集 +2.12pp，干净集开纠错 −0.55pp、开 11 条模糊 −0.47pp（细节见 `docs/eval/2026-09-23-phase-3-5.md`「已知限制」）。本条只记录，§7.3 规则未改；修订后须在终值下重扫 `fuzzy_penalty` 与 `correction_penalty`，并翻转黄金用例 `fuzzy_z_zh_sentence_stays_in_tier_behind_an_exact_rival`、`one_neighbor_key_typo_sentence_stays_in_tier_behind_an_exact_rival` 里钉住的现行顺序（2026-09-23 修订（分期 3.5 最终评审））。
+- `SentenceScorer` 不放在 Track A 同步路径内：L2 重排结果经 generation 异步回填，接缝的最终签名在 lingxi-ai spec 定；引擎侧只保证前 K 条整句可被外部重打分（2026-09-23 修订（方向））。
 
 ## 14. 参考项目与使用边界
 - `/Volumes/TBU/Github/qingjian`（GPL-3.0-or-later）：学 crate 分层、`.qj` 容器、词图与束搜索、个人 n-gram 插值、评测方法；不复制代码。

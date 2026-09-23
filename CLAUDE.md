@@ -8,12 +8,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 - 设计（唯一真相）：`docs/superpowers/specs/2026-09-19-lingxi-core-engine-design.md`，状态行记录已合入的计划，修订处逐一标日期
 - 计划：`docs/superpowers/plans/`（计划 1–3、3.5 = 分期 0–3、3.5 已合入 main；分期 4 学习与落盘、分期 5 性能收口未做）
+- 子项目顺序（2026-09-23 修订）：分期 4 → lingxi-ffi + macOS 薄宿主 → lingxi-ai → 分期 5 → 语音 → iOS；细节在父目录 `../CLAUDE.md` §9
 - 数据配方与构建报告：`docs/data/`；评测基线与剪枝对比：`docs/eval/`
 
 ## 硬约束（spec §5.2，CI 检查）
-- 引擎 crate（lingxi-format / pinyin / dict / lm / engine / learning）不调用系统 API、不联网；文件 I/O 只在加载与落盘入口。判定：宿主从 macOS IMK 换成 iOS 扩展或 CLI，引擎一行不改。
-- 热路径依赖白名单：memmap2、zerocopy、thiserror、foldhash、log。serde 只准在 tools/ 与 lingxi-cli；tokio 不进引擎；rayon 只准在 tools/。
-- unsafe 只允许在 lingxi-format，每处写明不变量；其余 crate `#![forbid(unsafe_code)]`。
+- **全部** crate（引擎 lingxi-format / pinyin / dict / lm / engine / learning，以及规划中的 lingxi-ai / lingxi-ffi）不调用系统 API、不联网；文件 I/O 只在加载与落盘入口。判定：宿主从 macOS IMK 换成 iOS 扩展或 CLI，Rust 层一行不改（2026-09-23 修订：原只限引擎 crate）。
+- 热路径依赖白名单：memmap2、zerocopy、thiserror、foldhash、log。serde 只准在 tools/ 与 lingxi-cli；tokio 不进任何 crate；rayon 只准在 tools/。
+- unsafe 只允许在 lingxi-format 与（规划中的）lingxi-ffi，每处写明不变量；其余 crate `#![forbid(unsafe_code)]`。
 - 非测试代码禁 unwrap/expect（workspace clippy deny）；测试模块用 `#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]`，集成测试文件与 `testkit.rs` 顶部 `#![allow(...)]`。
 - 文件 200–400 行、上限 800；函数 50 行内；嵌套 ≤ 4 层。
 - 引擎对外接口按值返回新对象；按键处理永不 panic、永不返回错误（切片一律 `get(..)`，来自磁盘或计算的索引不信任）。
@@ -32,6 +33,8 @@ lingxi-format   .lx 容器：32 字节 header、分节表、零拷贝 Table<T>/T
   ← lingxi-lm       BOFF/BSUC/SSUC bigram CSR 视图（只依赖 format，不认识词文本）
   ← lingxi-engine   Engine 门面（见下）
   ← lingxi-cli      `lingxi query` / `lingxi eval`（`bench` 在分期 5）
+  ← lingxi-ai       （规划中）编排运行时：Scheduler、Generation、Intent 与 Context 状态、Edit Transaction、脱敏策略、Provider trait；不含模型实现与网络；另立 spec
+  ← lingxi-ffi      （规划中）唯一 C ABI 边界（cbindgen）：粗粒度 process(event) → Frame，deliver(generation, bytes) 推回；另立 spec
 ```
 
 跨文件才看得懂的几件事：

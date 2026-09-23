@@ -140,6 +140,7 @@ impl Engine {
             &self.scorer(),
             &self.base.dict,
             &self.composition.keys,
+            SENTENCE_ALTERNATIVES,
             crate::constants::EXPLAIN_LOSERS,
         )
     }

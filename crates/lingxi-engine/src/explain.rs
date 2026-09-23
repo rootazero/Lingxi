@@ -1,6 +1,8 @@
 //! `query --explain`：中选路径逐弧分数拆解（词、键区间、一元、拼写惩罚、转移、累计）与 ≤ N 条落选整句。
+//! 中选路径就是候选首位的整句（空格上屏的那条），由 `sentences` 的分层排序决定，不一定分数最高。
 use lingxi_dict::Dictionary;
 
+use crate::candidates::sentence::sentences;
 use crate::lattice::{Lattice, Trace};
 use crate::scorer::{Context, Scorer};
 
@@ -20,7 +22,7 @@ pub struct ArcTrace {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Explain {
     pub chosen: Vec<ArcTrace>,
-    /// 落选的全覆盖整句（文本, 总分），按文本去重、分数降序。
+    /// 落选的全覆盖整句（文本, 总分），按文本去重、分数降序；可能有分数高于中选的。
     pub losers: Vec<(String, f32)>,
 }
 
@@ -29,16 +31,28 @@ pub(crate) fn explain(
     scorer: &Scorer<'_>,
     dict: &Dictionary,
     keys: &[u8],
+    sentence_limit: usize,
     max_losers: usize,
 ) -> Explain {
-    let traces = lattice.best_traces(usize::MAX);
-    let Some(first) = traces.first() else {
+    // 与候选列表同一选法：`sentences` 按文本去重取前 K 条再分层排序，首条即中选
+    let Some(chosen_text) = sentences(lattice, dict, keys, sentence_limit)
+        .into_iter()
+        .next()
+        .map(|s| s.text)
+    else {
         return Explain::default();
     };
-    let chosen = trace_arcs(first, lattice.context(), scorer, dict, keys);
-    let chosen_text: String = chosen.iter().map(|a| a.text.as_str()).collect();
+    let traces = lattice.best_traces(usize::MAX);
+    // `sentences` 按文本去重时保留分数最高的那条 trace，这里同样取同文本的第一条
+    let Some(chosen_trace) = traces
+        .iter()
+        .find(|t| trace_text(t, dict, keys) == chosen_text)
+    else {
+        return Explain::default();
+    };
+    let chosen = trace_arcs(chosen_trace, lattice.context(), scorer, dict, keys);
     let mut losers: Vec<(String, f32)> = Vec::new();
-    for trace in traces.iter().skip(1) {
+    for trace in &traces {
         let text = trace_text(trace, dict, keys);
         if text == chosen_text || losers.iter().any(|(t, _)| *t == text) {
             continue;
@@ -169,6 +183,31 @@ mod tests {
     fn empty_composition_explains_nothing() {
         let engine = Engine::new(sample_base_with_lm(), EngineConfig::default());
         assert_eq!(engine.explain(), super::Explain::default());
-        let _ = InputScheme::QuanPin;
+    }
+
+    #[test]
+    fn chosen_is_the_first_candidate_not_the_top_score() {
+        // 简拼惩罚置 0：「大道安的」分最高但含简拼，候选首位是全精确的「大胆得」；
+        // explain 的中选必须与候选首位（空格上屏的那条）一致，最高分那条进落选
+        let config = EngineConfig {
+            abbrev_penalty: 0.0,
+            ..EngineConfig::new(InputScheme::QuanPin)
+        };
+        let mut engine = Engine::new(sample_base_with_lm(), config);
+        for &k in b"dadande" {
+            engine.handle(KeyEvent::Char(k));
+        }
+        let frame = engine.frame();
+        let first = engine.resolve(&frame.candidates[0].text);
+        let explain = engine.explain();
+        let chosen: String = explain.chosen.iter().map(|a| a.text.as_str()).collect();
+        assert_eq!(chosen, first);
+        assert_eq!(chosen, "大胆得");
+        assert!(
+            explain.losers.iter().any(|(t, _)| t == "大道安的"),
+            "{:?}",
+            explain.losers
+        );
+        assert!(explain.losers.iter().all(|(t, _)| *t != chosen));
     }
 }

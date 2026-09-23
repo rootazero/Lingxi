@@ -54,7 +54,7 @@ mod tests {
     #[test]
     fn parses_sample_dictionary() {
         let dict = Dictionary::parse_tsv(SAMPLE).unwrap();
-        assert_eq!(dict.len(), 44);
+        assert_eq!(dict.len(), 52);
         assert_eq!(dict.text(0), Some("啊")); // 键 [a] 排最前
     }
 

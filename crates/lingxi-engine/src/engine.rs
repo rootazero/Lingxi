@@ -79,8 +79,9 @@ impl Engine {
     }
 
     pub fn frame(&self) -> Frame {
-        let (sentence, candidates) = self.candidate_list();
-        let preedit = build_preedit(&self.composition, sentence.as_ref());
+        let (sentences, candidates) = self.candidate_list();
+        // preedit 跟候选首位的整句走（空格上屏的就是它）
+        let preedit = build_preedit(&self.composition, sentences.first());
         let has_more = candidates.len() > self.config.max_candidates;
         Frame {
             preedit,
@@ -152,17 +153,16 @@ impl Engine {
         )
     }
 
-    fn candidate_list(&self) -> (Option<Sentence>, Vec<Candidate>) {
-        let mut list = self.sentence_list();
-        let sentence = (!list.is_empty()).then(|| list.swap_remove(0));
+    fn candidate_list(&self) -> (Vec<Sentence>, Vec<Candidate>) {
+        let sentences = self.sentence_list();
         let ranked = rank(
             &self.base,
             &self.config,
             &self.composition.keys,
             self.context(),
         );
-        let candidates = assemble(sentence.as_ref(), &ranked, &self.base.dict);
-        (sentence, candidates)
+        let candidates = assemble(&sentences, &ranked, &self.base.dict);
+        (sentences, candidates)
     }
 
     fn context_word(&self) -> Option<WordId> {
@@ -196,13 +196,17 @@ impl Engine {
 
     /// 越界回显；全覆盖候选上屏；部分候选追加成段并以其为上下文重放。
     fn select(&mut self, index: usize) -> Option<String> {
-        let (sentence, candidates) = self.candidate_list();
+        let (sentences, candidates) = self.candidate_list();
         let candidate = candidates.get(index)?;
         let text = self.resolve(&candidate.text).to_string();
         let span = usize::from(candidate.key_span);
+        // 整句候选按文本去重，所以 Owned 候选唯一对应一条整句：取它自己的末词
         let last_word = match &candidate.text {
             TextRef::Static { word_id } => Some(*word_id),
-            TextRef::Owned(_) => sentence.as_ref().and_then(|s| s.last_word),
+            TextRef::Owned(owned) => sentences
+                .iter()
+                .find(|s| s.text == *owned)
+                .and_then(|s| s.last_word),
         };
         if span >= self.composition.keys.len() {
             let commit = self.composition.committed_text() + &text;

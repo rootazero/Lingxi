@@ -35,7 +35,7 @@ fn import_tsv_writes_vocab_with_priors() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        stdout(&output).contains("44 entries"),
+        stdout(&output).contains("52 entries"),
         "{}",
         stdout(&output)
     );

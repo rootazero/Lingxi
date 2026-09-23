@@ -48,12 +48,14 @@ fn preedit(frame: &Frame) -> Vec<(&str, PreeditKind)> {
 fn xiaohe_hcde_gives_haode() {
     let mut engine = engine("xiaohe");
     let frame = type_keys(&mut engine, "hcde");
+    // 整句 K=3 条全进候选：好的（单词退化为 Static）、好得、好+地；然后是前缀词
     assert_eq!(
         texts(&engine, &frame),
-        ["好的", "好得", "好", "号", "豪", "浩", "耗"]
+        ["好的", "好得", "好地", "好", "号", "豪", "浩", "耗"]
     );
     assert_eq!(frame.candidates[0].key_span, 4);
     assert_eq!(frame.candidates[0].kind, CandidateKind::Word);
+    assert_eq!(frame.candidates[2].kind, CandidateKind::Sentence);
     assert!(matches!(frame.candidates[0].text, TextRef::Static { .. }));
     assert_eq!(
         preedit(&frame),
@@ -66,7 +68,7 @@ fn xiaohe_hcde_gives_haode() {
 fn quanpin_nihao() {
     let mut engine = engine("quanpin");
     let frame = type_keys(&mut engine, "nihao");
-    assert_eq!(texts(&engine, &frame), ["你好", "你", "泥"]);
+    assert_eq!(texts(&engine, &frame), ["你好", "你号", "你豪", "你", "泥"]);
     assert_eq!(frame.candidates[0].key_span, 5);
     assert_eq!(
         preedit(&frame),
@@ -191,14 +193,21 @@ fn sentence_woaibeijing_and_preedit_follows_best_path() {
             ("jing", PreeditKind::Pending)
         ]
     );
-    assert_eq!(texts(&engine, &frame)[1], "我");
+    // 其后是其余整句（Sentence），再往后才是前缀词「我」
+    let first_word = frame
+        .candidates
+        .iter()
+        .position(|c| c.kind != CandidateKind::Sentence)
+        .unwrap();
+    assert!((2..=3).contains(&first_word), "{first_word}");
+    assert_eq!(texts(&engine, &frame)[first_word], "我");
 }
 
 #[test]
 fn partial_commit_then_space_commits_whole_text() {
     let mut engine = engine_lm("quanpin");
     type_keys(&mut engine, "nihao");
-    let frame = engine.handle(KeyEvent::Select(1)); // 你
+    let frame = engine.handle(KeyEvent::Select(3)); // 你（带语言模型时 `nihao` 的候选是 你好 / 你号 / 你豪 / 你 / 泥）
     assert!(frame.commit.is_none());
     assert_eq!(engine.segment_count(), 1);
     assert_eq!(engine.keys(), b"hao");
@@ -224,7 +233,7 @@ fn partial_commit_then_space_commits_whole_text() {
 fn backspace_restores_the_segment() {
     let mut engine = engine_lm("quanpin");
     type_keys(&mut engine, "nihao");
-    engine.handle(KeyEvent::Select(1));
+    engine.handle(KeyEvent::Select(3)); // 你（带语言模型时 `nihao` 的候选是 你好 / 你号 / 你豪 / 你 / 泥）
     for _ in 0..3 {
         engine.handle(KeyEvent::Backspace);
     }
@@ -244,7 +253,7 @@ fn backspace_restores_the_segment() {
 fn enter_commits_segments_plus_raw_keys() {
     let mut engine = engine_lm("quanpin");
     type_keys(&mut engine, "nihao");
-    engine.handle(KeyEvent::Select(1));
+    engine.handle(KeyEvent::Select(3)); // 你（带语言模型时 `nihao` 的候选是 你好 / 你号 / 你豪 / 你 / 泥）
     let frame = engine.handle(KeyEvent::Enter);
     assert_eq!(frame.commit.as_deref(), Some("你hao"));
     assert!(engine.keys().is_empty() && engine.segment_count() == 0);
@@ -289,4 +298,65 @@ fn no_language_model_still_converts_sentences() {
     assert_eq!(texts(&engine, &frame)[0], "我是中国");
     assert_eq!(frame.candidates[0].kind, CandidateKind::Sentence);
     assert!(engine.predictions(3).is_empty());
+}
+
+fn engine_lm_tuned(scheme: &str, tunes: &[(&str, &str)]) -> Engine {
+    let mut config = EngineConfig::new(InputScheme::by_name(scheme).unwrap());
+    for (name, value) in tunes {
+        config.set(name, value).unwrap();
+    }
+    Engine::new(sample_base_with_lm(), config)
+}
+
+#[test]
+fn dadande_middle_abbreviation_does_not_steal_full_pinyin() {
+    // 大道(da d) 安 的 的 bigram 链比 大胆 的 高 0.3，但中间的 d 是简拼：-0.69 后全拼整句胜出
+    let mut engine = engine_lm("quanpin");
+    let frame = type_keys(&mut engine, "dadande");
+    assert_eq!(texts(&engine, &frame)[0], "大胆的");
+    assert_eq!(
+        preedit(&frame),
+        [
+            ("da", PreeditKind::Pending),
+            ("dan", PreeditKind::Pending),
+            ("de", PreeditKind::Pending)
+        ]
+    );
+    assert!(!texts(&engine, &frame)[..3].contains(&"大道安的"));
+}
+
+#[test]
+fn sentence_n_best_all_listed_exact_first() {
+    // 简拼惩罚置 0：「大道安的」分数最高，但它含简拼，排在两条全精确整句之后。
+    // 「大胆的」不在其中：束按末词合并，同以「的」结尾的「大道安的」分更高，把它并掉了
+    // （spec §7.2 取舍；§13 的第一后备「末节点过滤」针对的就是这种情形）。
+    let mut engine = engine_lm_tuned("quanpin", &[("abbrev_penalty", "0")]);
+    let frame = type_keys(&mut engine, "dadande");
+    assert_eq!(
+        &texts(&engine, &frame)[..3],
+        ["大胆得", "大胆地", "大道安的"]
+    );
+    assert!(
+        frame.candidates[..3]
+            .iter()
+            .all(|c| c.kind == CandidateKind::Sentence && c.key_span == 7)
+    );
+    assert_eq!(frame.candidates[3].kind, CandidateKind::Word);
+}
+
+#[test]
+fn selecting_a_later_sentence_remembers_its_own_last_word() {
+    // 与 sentence_n_best_all_listed_exact_first 同一情形：第 3 条整句「大道安的」末词是「的」，
+    // 固定件里只有「的」有后继（的→大道），首条「大胆得」的末词「得」没有
+    let mut engine = engine_lm_tuned("quanpin", &[("abbrev_penalty", "0")]);
+    let frame = type_keys(&mut engine, "dadande");
+    assert_eq!(texts(&engine, &frame)[2], "大道安的");
+    let frame = engine.handle(KeyEvent::Select(2));
+    assert_eq!(frame.commit.as_deref(), Some("大道安的"));
+    let predictions = engine.predictions(3);
+    let predicted: Vec<&str> = predictions
+        .iter()
+        .map(|c| engine.resolve(&c.text))
+        .collect();
+    assert_eq!(predicted, ["大道"]);
 }

@@ -1,4 +1,5 @@
-//! 终点最优路径 → 整句候选：文本、覆盖、末词、音节边界（给 preedit）。
+//! 终点前 K 条路径 → 整句候选（spec §7.3 第 1 条）：文本、覆盖、末词、音节边界（给 preedit）。
+//! 这 K 条也是 `SentenceScorer`（分期 4）的输入集合：重打分的接缝就在 `sentences` 的返回处。
 use lingxi_dict::{Dictionary, WordId};
 
 use crate::lattice::{Lattice, Trace};
@@ -14,6 +15,8 @@ pub struct Bound {
 pub struct Sentence {
     pub text: String,
     pub score: f32,
+    /// 路径上 `Exact` 边覆盖的键数：整句候选按 (它降序, 分数降序) 排。
+    pub exact_keys: u16,
     pub key_span: usize,
     /// 整条路径只有一个词库词时是它的 id（候选退化为 `Static`）。
     pub single_word: Option<WordId>,
@@ -25,7 +28,8 @@ pub struct Sentence {
     pub bounds: Vec<Bound>,
 }
 
-/// 终点路径按分数降序、按文本去重，最多 `limit` 条；没有键时为空。
+/// 终点路径按分数降序、按文本去重取前 `limit` 条，再按 (精确键数降序, 分数降序) 稳定排序：
+/// 全精确整句先于含简拼、半音节、模糊音或纠错的整句。没有键时为空。
 pub fn sentences(lattice: &Lattice, dict: &Dictionary, keys: &[u8], limit: usize) -> Vec<Sentence> {
     let mut out: Vec<Sentence> = Vec::new();
     for trace in lattice.best_traces(usize::MAX) {
@@ -38,6 +42,12 @@ pub fn sentences(lattice: &Lattice, dict: &Dictionary, keys: &[u8], limit: usize
             break;
         }
     }
+    // 分期 4：SentenceScorer 在此对这 K 条重打分。
+    out.sort_by(|a, b| {
+        b.exact_keys
+            .cmp(&a.exact_keys)
+            .then(b.score.total_cmp(&a.score))
+    });
     out
 }
 
@@ -72,6 +82,7 @@ fn from_trace(trace: &Trace<'_>, dict: &Dictionary, keys: &[u8]) -> Sentence {
     Sentence {
         text,
         score: trace.score,
+        exact_keys: trace.exact_keys,
         key_span: trace.arcs.last().map_or(0, |a| a.end),
         single_word,
         all_raw: trace.arcs.iter().all(|a| a.is_placeholder()),
@@ -148,5 +159,25 @@ mod tests {
         let base = Base::from_dictionary(sample_dictionary());
         let lattice = Lattice::new(Context::Start);
         assert!(sentences(&lattice, &base.dict, b"", 3).is_empty());
+    }
+
+    #[test]
+    fn n_best_puts_more_exact_keys_first_then_score() {
+        // 简拼惩罚置 0：「大道安的」（中间 d 是简拼）分最高，但精确键 6 < 7，排到最后
+        let base = sample_base_with_lm();
+        let config = EngineConfig {
+            abbrev_penalty: 0.0,
+            ..EngineConfig::new(InputScheme::QuanPin)
+        };
+        let mut lattice = Lattice::new(Context::Start);
+        lattice.rebuild(&base, &config, b"dadande", Context::Start);
+        let s = sentences(&lattice, &base.dict, b"dadande", 3);
+        let texts: Vec<&str> = s.iter().map(|x| x.text.as_str()).collect();
+        assert_eq!(texts, ["大胆得", "大胆地", "大道安的"]);
+        assert_eq!(
+            s.iter().map(|x| x.exact_keys).collect::<Vec<_>>(),
+            [7, 7, 6]
+        );
+        assert!(s[2].score > s[0].score && s[0].score >= s[1].score);
     }
 }

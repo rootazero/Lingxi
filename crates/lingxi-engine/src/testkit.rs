@@ -102,6 +102,6 @@ mod tests {
     fn written_lx_opens_with_language_model() {
         let dir = tempfile::tempdir().unwrap();
         let base = Base::open(&write_sample_lx(dir.path())).unwrap();
-        assert_eq!(base.lm.map(|lm| lm.word_count()), Some(44));
+        assert_eq!(base.lm.map(|lm| lm.word_count()), Some(52));
     }
 }

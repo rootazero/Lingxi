@@ -1,23 +1,23 @@
-//! 候选列表（spec §7.3）：整句在前（单词退化为 `Static`，全占位为 `Raw`），前缀词随后，
-//! 按文本去重。分页与首帧截断由 `Engine` 做。
+//! 候选列表（spec §7.3）：整句 K 条（单词退化为 `Static`，全占位为 `Raw`）→ 前缀词，
+//! 全表按文本去重（先出现者保留）。分页与首帧截断由 `Engine` 做。
+use std::collections::HashSet;
+
 use lingxi_dict::Dictionary;
 
 use crate::candidates::prefix::Ranked;
 use crate::candidates::sentence::Sentence;
 use crate::types::{Candidate, CandidateKind, TextRef};
 
-pub fn assemble(
-    sentence: Option<&Sentence>,
-    ranked: &[Ranked],
-    dict: &Dictionary,
-) -> Vec<Candidate> {
+pub fn assemble(sentences: &[Sentence], ranked: &[Ranked], dict: &Dictionary) -> Vec<Candidate> {
     let mut out = Vec::new();
-    let taken: Option<&str> = sentence.map(|s| s.text.as_str());
-    if let Some(sentence) = sentence {
-        out.push(sentence_candidate(sentence, dict));
+    let mut taken: HashSet<&str> = HashSet::new();
+    for sentence in sentences {
+        if taken.insert(sentence.text.as_str()) {
+            out.push(sentence_candidate(sentence, dict));
+        }
     }
     for r in ranked {
-        if taken.is_some() && dict.text(r.word_id) == taken {
+        if !dict.text(r.word_id).is_some_and(|text| taken.insert(text)) {
             continue;
         }
         out.push(Candidate {
@@ -80,7 +80,7 @@ mod tests {
         lattice.rebuild(base, &config, keys, Context::Start);
         let s = sentences(&lattice, &base.dict, keys, 3);
         let r = rank(base, &config, keys, Context::Start);
-        assemble(s.first(), &r, &base.dict)
+        assemble(&s, &r, &base.dict)
     }
 
     fn text<'a>(base: &'a Base, c: &'a Candidate) -> &'a str {
@@ -95,10 +95,15 @@ mod tests {
         let base = Base::from_dictionary(sample_dictionary());
         let list = list(&base, "xiaohe", b"hcde");
         let texts: Vec<&str> = list.iter().map(|c| text(&base, c)).collect();
-        assert_eq!(texts, vec!["好的", "好得", "好", "号", "豪", "浩", "耗"]);
+        // 三条整句（好的 退化为 Static、好得、好+地）在前，前缀词里重复的 好的/好得 被去掉
+        assert_eq!(
+            texts,
+            vec!["好的", "好得", "好地", "好", "号", "豪", "浩", "耗"]
+        );
         assert!(matches!(list[0].text, TextRef::Static { .. }));
         assert_eq!(list[0].kind, CandidateKind::Word);
-        assert_eq!(list[2].kind, CandidateKind::Char);
+        assert_eq!(list[2].kind, CandidateKind::Sentence);
+        assert_eq!(list[3].kind, CandidateKind::Char);
     }
 
     #[test]
@@ -109,7 +114,12 @@ mod tests {
         assert_eq!(list[0].kind, CandidateKind::Sentence);
         assert_eq!(list[0].key_span, 11);
         assert!(matches!(list[0].text, TextRef::Owned(_)));
-        assert_eq!(text(&base, &list[1]), "我");
+        let first_word = list
+            .iter()
+            .position(|c| c.kind != CandidateKind::Sentence)
+            .unwrap();
+        assert!((1..=3).contains(&first_word));
+        assert_eq!(text(&base, &list[first_word]), "我");
     }
 
     #[test]

@@ -13,7 +13,7 @@ pub const ABBREV_SPAN_CANDIDATES: usize = 20;
 pub const BACKOFF_PENALTY: f32 = -4.0;
 /// 占位弧（无法解释的一个按键）的分。
 pub const PLACEHOLDER_SCORE: f32 = -30.0;
-/// 终点保留的整句备选条数 K（第 1 条进候选，其余给 explain / SentenceScorer）。
+/// 终点保留的整句备选条数 K：按文本去重后全部进候选，也是 SentenceScorer（分期 4）的输入集合。
 pub const SENTENCE_ALTERNATIVES: usize = 3;
 /// `explain` 列出的落选整句条数。
 pub const EXPLAIN_LOSERS: usize = 5;

@@ -114,7 +114,7 @@ mod tests {
         let owned = sample();
         owned.save(&path, 9).unwrap();
         let opened = Dictionary::open(&path).unwrap();
-        assert_eq!(opened.len(), 44);
+        assert_eq!(opened.len(), 52);
         assert_eq!(
             texts(&opened, &opened.lookup(&[exact("hao"), exact("de")])),
             vec!["好的", "好得"]

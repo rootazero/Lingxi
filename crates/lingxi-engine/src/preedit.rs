@@ -1,5 +1,5 @@
-//! preedit：已上屏段各成一个 `Committed`；剩余键按最优整句路径的音节边界分 `Pending`，
-//! 占位弧 `Raw`。整句路径必然全覆盖；没有整句（剩余键为空）时只有已上屏段。
+//! preedit：已上屏段各成一个 `Committed`；剩余键按候选首位整句（空格上屏的那条）的音节边界
+//! 分 `Pending`，占位弧 `Raw`。整句路径必然全覆盖；没有整句（剩余键为空）时只有已上屏段。
 use crate::candidates::sentence::Sentence;
 use crate::composition::Composition;
 use crate::types::{PreeditKind, PreeditSegment};
@@ -54,6 +54,7 @@ mod tests {
         Sentence {
             text: String::new(),
             score: 0.0,
+            exact_keys: 0,
             key_span: bounds.last().map_or(0, |b| b.end),
             single_word: None,
             all_raw: false,

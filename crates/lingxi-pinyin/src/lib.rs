@@ -13,7 +13,7 @@ pub mod syllable;
 pub use fuzzy::{FUZZY_RULES, FuzzyMask, FuzzyRule, fuzzy_of};
 pub use scheme::InputScheme;
 pub use shuangpin::Scheme;
-pub use spec::{Edge, SpellingKind, SyllableSpec};
+pub use spec::{Edge, EdgeOptions, SpellingKind, SyllableSpec};
 pub use syllable::{
     INITIALS, SYLLABLE_COUNT, SYLLABLES, TABLE_HASH, is_initial, prefix_range, syllable,
     syllable_id, table_hash, table_text,

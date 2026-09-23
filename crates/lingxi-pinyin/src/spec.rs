@@ -1,4 +1,5 @@
 //! 一个位置上允许的音节集合，以及 DAG 的边。
+use crate::fuzzy::{FuzzyMask, fuzzy_of};
 
 /// 音节 id 闭区间；完整音节 `lo == hi && full`。简拼「h」与半音节「ha」都是区间。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -66,6 +67,39 @@ pub struct Edge {
     pub len: u8,
     pub spec: SyllableSpec,
     pub kind: SpellingKind,
+}
+
+/// 取边时的拼写扩展开关（spec §7.1）：模糊音规则掩码与邻键纠错。引擎由 `EngineConfig` 生成。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EdgeOptions {
+    pub fuzzy: FuzzyMask,
+    pub correction: bool,
+}
+
+impl EdgeOptions {
+    /// 不做任何扩展：只有 `Exact` / `Abbrev` / `Partial` 边（分期 3 的行为）。
+    pub const PLAIN: EdgeOptions = EdgeOptions {
+        fuzzy: FuzzyMask::NONE,
+        correction: false,
+    };
+}
+
+/// 为每条 `Exact` 边按掩码追加同长度的 `Fuzzy` 边；`Abbrev` / `Partial` / `Correction` 边不展开。
+pub(crate) fn fuzzy_edges(edges: &[Edge], mask: FuzzyMask) -> Vec<Edge> {
+    if mask.is_empty() {
+        return Vec::new();
+    }
+    edges
+        .iter()
+        .filter(|e| e.kind == SpellingKind::Exact && e.spec.is_exact())
+        .flat_map(|e| {
+            fuzzy_of(e.spec.lo, mask).map(move |id| Edge {
+                len: e.len,
+                spec: SyllableSpec::exact(id),
+                kind: SpellingKind::Fuzzy,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

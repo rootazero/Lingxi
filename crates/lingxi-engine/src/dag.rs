@@ -1,6 +1,6 @@
 //! 从某个按键偏移出发枚举音节路径，也就是词图的格子。全拼靠 DAG 边表达切分歧义，
 //! 双拼退化成一条链。计划 3 的整句转换从所有偏移调用它。
-use lingxi_pinyin::{InputScheme, SyllableSpec};
+use lingxi_pinyin::{EdgeOptions, InputScheme, SyllableSpec};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpanPath {
@@ -60,7 +60,7 @@ impl Walker<'_> {
         if self.specs.len() >= self.max_syllables {
             return;
         }
-        for edge in self.scheme.edges_at(self.keys, at) {
+        for edge in self.scheme.edges_at(self.keys, at, &EdgeOptions::PLAIN) {
             let next = at + usize::from(edge.len);
             if edge.spec.is_separator() {
                 self.walk(next, false);

@@ -1,7 +1,7 @@
 //! 输入方案：全拼或某个双拼方案。引擎只通过这里取边。
 use crate::quanpin;
 use crate::shuangpin::{self, Scheme, xiaohe::XIAOHE};
-use crate::spec::Edge;
+use crate::spec::{Edge, EdgeOptions};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub enum InputScheme {
@@ -26,10 +26,10 @@ impl InputScheme {
         }
     }
 
-    pub fn edges_at(&self, keys: &[u8], at: usize) -> Vec<Edge> {
+    pub fn edges_at(&self, keys: &[u8], at: usize, options: &EdgeOptions) -> Vec<Edge> {
         match self {
-            InputScheme::QuanPin => quanpin::edges_at(keys, at),
-            InputScheme::ShuangPin(scheme) => shuangpin::edges_at(scheme, keys, at),
+            InputScheme::QuanPin => quanpin::edges_at(keys, at, options),
+            InputScheme::ShuangPin(scheme) => shuangpin::edges_at(scheme, keys, at, options),
         }
     }
 }
@@ -61,8 +61,14 @@ mod tests {
     #[test]
     fn delegates_edges() {
         let xiaohe = InputScheme::by_name("xiaohe").unwrap();
-        assert_eq!(xiaohe.edges_at(b"hc", 0).len(), 1);
-        assert_eq!(xiaohe.edges_at(b"hc", 0)[0].len, 2);
-        assert_eq!(InputScheme::QuanPin.edges_at(b"hao", 0).len(), 3);
+        let plain = EdgeOptions::PLAIN;
+        assert_eq!(xiaohe.edges_at(b"hc", 0, &plain).len(), 1);
+        assert_eq!(xiaohe.edges_at(b"hc", 0, &plain)[0].len, 2);
+        assert_eq!(InputScheme::QuanPin.edges_at(b"hao", 0, &plain).len(), 3);
+        let corrected = EdgeOptions {
+            correction: true,
+            ..plain
+        };
+        assert!(InputScheme::QuanPin.edges_at(b"hap", 0, &corrected).len() > 2);
     }
 }

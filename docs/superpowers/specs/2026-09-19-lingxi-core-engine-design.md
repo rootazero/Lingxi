@@ -326,7 +326,7 @@ pub enum LearnError { Io(std::io::Error), Persist { file: String, source: std::i
 - 用户词表：每条存 `(音节键, 文本, 建词 tick)`，键是各段 `key_of` 规范音节依次拼接，不推读音、不存按键；热度不另存，隐藏与淘汰读计数表里该文本的热度。上限 2 万条，超限淘汰热度最低者，同样一次淘汰到上限的 99%（`EVICT_BATCH_DIVISOR`，2026-09-24 修订（分期 4））。`heat_now < USER_WORD_HIDE_HEAT`（0.05）的用户词不参与查词。用户词典只在建词、淘汰与 `persist` 时检查隐藏阈，并在集合变化时用 `Dictionary::from_entries` 重建 `Owned` 视图、`user_words_epoch` 加一（裁决 R5）；重建只在合成为空时发生：`on_commit` 内直接重建，`persist` 只判定并标记待重建，由引擎在合成为空时调 `rebuild_if_pending()` 执行（§8.1「id 稳定性」，2026-09-24 修订（分期 4），复审）；取舍：两次重建之间热度跌破阈值的词仍可查，换来按键路径上不做阈值检查、不重建。用户词为空时 `user_words()` 返回 `None`。用户词 id = `USER_WORD_TAG | 用户词典下标`（`USER_WORD_TAG = 0x8000_0000`，§7.5）。原写「用户词：音节键 → 文本 id；变更时用 `Dictionary::Owned` 重建视图」。
 - 个人 n-gram：二元与三元计数（u32，不带 tick），上限 10 万转移，超限整体减半、归零项删除。一元不另存：`c(v) = Σ_w c(v,w)`（context_totals），`c(w) = Σ_v c(v,w)`，`N = Σ c(v,w)`，都由二元表推出。二元 `P2(w|v) = λ·c(v,w)/c(v) + (1−λ)·c(w)/N`，λ = 0.8；三元定义为 (u, v) 见过时绝对折扣 D = 0.75 回退到 `P2`，v1 只记录并落盘三元计数，不接入打分（`Scorer::breakdown` 只用个人二元，三元插值与前二词上下文停放分期 5，§13）；`μ = min(c(v) / (c(v) + K), 0.5)`，K = 8。前词从未见过时 `personal_log_prob` 返回 `None`，不插值。
 - 打分接线（§7.2）：`Scorer` 持 `Lexicon`（取代 `&Dictionary`）与 `Option<&dyn Learner>`，`Scorer::breakdown` 是唯一组合点。有个人分时 `score = ln((1−μ)·e^base + μ·e^logp) + 拼写惩罚`，即在概率域混合；`base` 是静态转移分（bigram，或一元 + 回退惩罚；用户词的一元为 `USER_UNIGRAM_FLOOR + weight(text)`）。上下文文本经 `Lexicon::text` 零拷贝取。
-- 最坏总占用 ≤ 5MB（保留原值；实施时按 struct 大小核算写进报告；估算按驻留表 `Rc<str>` 共享分配计，2026-09-24 修订（分期 4））。
+- 满容量最坏总占用 ≤ 10MB（2026-09-24 修订（分期 4）：原写「≤ 5MB」；写计划时按 `Rc<str>` 共享分配的结构估算为 8–10MB，故上限改为 10MB，§4 引擎匿名内存 ≤ 15MB 的总门槛不变；实施时按 struct 大小核算写进报告，超出则记录并回到 spec 调容量）。
 
 ### 8.3 落盘
 

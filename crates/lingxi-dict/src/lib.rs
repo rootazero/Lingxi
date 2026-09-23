@@ -7,6 +7,7 @@ pub mod dictionary;
 pub mod entry;
 pub mod error;
 pub mod lookup;
+pub mod lookup_prefix;
 pub mod lx;
 pub mod record;
 pub mod tsv;

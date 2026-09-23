@@ -66,3 +66,35 @@ proptest! {
         prop_assert_eq!(actual, expected);
     }
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// `lookup_prefix` 与暴力过滤一致：键长 > n、前 n 位落在区间内，按 (logp 降序, id 升序) 取前 limit。
+    #[test]
+    fn lookup_prefix_matches_brute_force(
+        raw in prop::collection::vec(entry_strategy(), 1..=2000),
+        specs in prop::collection::vec(spec_strategy(), 1..=3),
+        limit in 1usize..=40,
+    ) {
+        let entries: Vec<Entry> = raw
+            .iter()
+            .enumerate()
+            .map(|(i, (syllables, weight))| Entry { syllables: syllables.clone(), text: format!("w{i}"), weight: *weight })
+            .collect();
+        let dict = Dictionary::from_entries(entries.clone()).unwrap();
+        let by_text: HashMap<&str, &Entry> = entries.iter().map(|e| (e.text.as_str(), e)).collect();
+        let mut expected: Vec<(WordId, f32)> = (0..dict.len())
+            .map(|id| id as WordId)
+            .filter(|&id| {
+                let entry = by_text[dict.text(id).unwrap()];
+                entry.syllables.len() > specs.len()
+                    && entry.syllables.iter().zip(&specs).all(|(s, spec)| spec.contains(*s))
+            })
+            .map(|id| (id, dict.logp(id).unwrap()))
+            .collect();
+        expected.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        let expected: Vec<WordId> = expected.into_iter().take(limit).map(|(id, _)| id).collect();
+        prop_assert_eq!(dict.lookup_prefix(&specs, limit), expected);
+    }
+}

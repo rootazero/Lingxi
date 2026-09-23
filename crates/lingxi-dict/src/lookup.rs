@@ -9,6 +9,22 @@ use crate::record::{KeyIndex, WordId};
 
 pub const LINEAR_SCAN_LIMIT: usize = 48;
 
+/// 键长与 `specs.len()` 的关系：`lookup` 要相等，`lookup_prefix`（lookup_prefix.rs）要更长。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeyLen {
+    Equal,
+    Longer,
+}
+
+impl KeyLen {
+    fn accepts(self, key_len: usize, n: usize) -> bool {
+        match self {
+            KeyLen::Equal => key_len == n,
+            KeyLen::Longer => key_len > n,
+        }
+    }
+}
+
 impl Dictionary {
     /// 键长恰好等于 `specs.len()` 且每个位置落在对应区间内的所有词 id。
     /// 顺序：键的字典序，同键内按概率降序。
@@ -17,22 +33,24 @@ impl Dictionary {
         if specs.is_empty() || specs.iter().any(SyllableSpec::is_separator) {
             return out;
         }
-        self.narrow(0..self.index.len(), 0, specs, &mut out);
+        self.narrow(0..self.index.len(), 0, specs, KeyLen::Equal, &mut out);
         out
     }
 
-    fn narrow(
+    /// 在 `range` 里按位置 `pos` 起逐级二分收窄，命中的槽追加进 `out`（键序）。
+    pub(crate) fn narrow(
         &self,
         range: Range<usize>,
         pos: usize,
         specs: &[SyllableSpec],
+        len: KeyLen,
         out: &mut Vec<WordId>,
     ) {
         if range.is_empty() {
             return;
         }
         if pos == specs.len() || range.len() <= LINEAR_SCAN_LIMIT {
-            self.scan(range, pos, specs, out);
+            self.scan(range, pos, specs, len, out);
             return;
         }
         let spec = specs[pos];
@@ -49,14 +67,21 @@ impl Dictionary {
             let same = &self.index[cursor..range.end];
             let block_end =
                 cursor + same.partition_point(|k| self.key_syllable(k, pos) == Some(current));
-            self.narrow(cursor..block_end, pos + 1, specs, out);
+            self.narrow(cursor..block_end, pos + 1, specs, len, out);
             cursor = block_end;
         }
     }
 
-    fn scan(&self, range: Range<usize>, pos: usize, specs: &[SyllableSpec], out: &mut Vec<WordId>) {
+    fn scan(
+        &self,
+        range: Range<usize>,
+        pos: usize,
+        specs: &[SyllableSpec],
+        len: KeyLen,
+        out: &mut Vec<WordId>,
+    ) {
         for entry in &self.index[range] {
-            if usize::from(entry.key_len) != specs.len() {
+            if !len.accepts(usize::from(entry.key_len), specs.len()) {
                 continue;
             }
             if (pos..specs.len()).all(|p| self.matches_at(entry, p, specs[p])) {

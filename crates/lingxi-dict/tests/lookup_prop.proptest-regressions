@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 3c87b7b8825115b75fa147cf17e24bd78109bc7b62e9ad843c97a0ba95980626 # shrinks to raw = [([1, 0], 1)], specs = [SyllableSpec { lo: 1, hi: 1, full: false }], limit = 1

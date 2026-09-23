@@ -6,11 +6,25 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 本文件覆盖 `Lingxi/` 及其全部子目录，包括公开仓库 `lingxi-core/`（引擎专用规则、命令与架构概览见 `lingxi-core/CLAUDE.md`）。本文件定「为什么做、做什么、什么不能做」；`lingxi-core/CLAUDE.md` 定「引擎怎么做」。两者冲突以本文件为准，但本文件不放松引擎的任何技术硬约束。
 
+2026-09-23 按 `docs/superpowers/specs/2026-09-23-lingxi-direction-revision-design.md` 修订 §1、§2、§3、§4、§5、§6、§7、§8、§9、§10、§11，新增 §6a；依据是 `docs/research/` 下两份定位分析与 `docs/decisions/2026-09-23-direction-revision.md` 的四项决定。
+
 交流、文档、注释用中文；标识符、命令、提交类型用英文。
 
-## 1. 定位：一款 AI 输入法（2026-09-21 定案）
+## 1. 定位：意图感知输入系统（2026-09-23 修订）
 
-灵犀**是一款 AI 输入法，不是「集成了 AI 的输入法」**。键盘输入与语音输入都以 AI 为基底；AI 不是插件、不是 Pro 附加功能，而是所有输入通道共同的地基。
+灵犀是**意图感知输入系统**（Intent-Aware Input System），不是「加了 AI 的输入法」，也不是「AI 取代输入法」。引擎负责「我输入了什么」，AI 负责「我想表达什么」。**AI 不取代输入引擎，而是编排输入引擎。**
+
+断网、关闭 Full Access、AI 任何一层失败，灵犀都仍是一个完整可用的本地输入法，而不是失效的 AI 外壳。
+
+三层（铁律）：
+- **L1 确定性输入引擎**（Rust）：拼音 / 双拼解析、切分、词库、候选生成、编辑、上屏、学习。永不依赖 AI。即现有 `lingxi-engine` 及其依赖。
+- **L2 本地预测 AI**：对 L1 的输出做上下文重排与续写；落点是 `SentenceScorer` 接缝与 `Continuation` 对象。失败直接丢弃。
+- **L3 生成式 AI / Agent**：用户显式意图——改写、纠错、翻译、回复、语音精炼、Agent 操作。
+
+三轨延迟预算（铁律）：
+- **Track A 实时**：≤ 一个输入周期，引擎单键 p99 ≤ 5ms（引擎 spec §4），完全本地、同步。**AI 永不进入 Track A 的同步路径。**
+- **Track B 预测**：几十到几百毫秒，异步；结果过期即弃。
+- **Track C 生成**：只由用户显式触发；允许 0.5–2s 以上。
 
 为什么重做中文输入法：
 - rime：算法与架构极强且成熟，但体验割裂——各桌面各自分支（Windows 小狼毫、macOS 鼠须管），无手机端，无 AI。
@@ -19,29 +33,34 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 因此五条方向，每一条都是后续 spec 的验收视角：
 1. **算法参考 rime**：词级 bigram + 束搜索 Viterbi、音节 DAG、mmap 词库——只学设计，不封装 librime，不复制代码（许可见 §4）。
-2. **AI 为基底**：统计引擎是离线毫秒级的地板，永远可用，但不是天花板；排序、预测、纠错、语音识别的主路径是 AI。
-3. **语音是一等公民**：与键盘同级的输入通道，不是附属功能。
+2. **AI 编排引擎**：统计引擎是离线毫秒级的地板，永远可用；AI 的介入点是候选排序、续写、意图理解与表达，**不是候选生成**——`P(text | phonetic, context, user)` 中 phonetic 由引擎约束，AI 给出 `P(candidate | context)`。
+3. **语音是一等输入源**：与键盘、剪贴板同为 Intent 的三个输入源；识别本身由平台提供方完成，Rust 负责听写文本之后的意图与表达。
 4. **苹果平台先行，macOS 是第一个宿主**：像素级复刻系统自带「简体拼音」的候选窗、内联 preedit 与快捷键。
-5. **跨端统一**：同一品牌、同一视觉语言、同一配置与数据模型；禁止像 rime 那样按平台分叉成不同产品。
+5. **跨端统一的边界**：品牌、视觉语言、配置、数据模型、Rust 核心统一；macOS IMK 与 iOS 键盘扩展是两个独立的平台适配器，不共享 UI 与事件层。禁止像 rime 那样按平台分叉成不同产品。
 
-「AI 为基底」的直接约束：
-- **AI 与语音是 Rust 层的子项目**（2026-09-21 定案）：平台无关、与引擎同在 `lingxi-core/`（公开），优先级排在任何宿主之前。宿主只做音频采集、系统 API 适配与 UI。它们不受引擎 crate 的「不联网、不调系统 API」白名单约束——但必须是独立 crate，各自在 spec 里定自己的依赖与边界，不得把网络或平台依赖带进引擎 crate。
-- 引擎的 `SentenceScorer`（对前 K 条整句重打分）与 `Learner` 两个 trait 接缝（spec §5.3、§8.1；分期 4 落地，代码尚未定义）是 AI 重排与个性化的落点，任何重构不得抹掉。
-- spec §2 列为 v2 候选的「按键级下一字概率」是 AI 动态热区（架构笔记 §二）的数据源，属战略项而非可选项。
-- 具体 AI 架构（端侧模型选型、与词图的融合方式、云端协议、语音模型）**尚无 spec**。先 brainstorm 再立 spec，不在代码里先斩后奏。
-- 设计任何新接口时先问：AI 层能否作为主路径接进来，而不是作为后处理挂上去？
+三层的直接约束：
+- AI 编排运行时与语音文本侧是 Rust 层子项目（`lingxi-ai`，公开，不联网）；模型与识别的实现是 Swift 提供方（§6）。
+- 引擎的 `SentenceScorer` 与 `Learner` 两个 trait 接缝（引擎 spec §5.3、§8.1；分期 4 落地，代码尚未定义）是 L2 与个性化的落点，任何重构不得抹掉。
+- 引擎 spec §2 列为 v2 候选的「按键级下一字概率」是 AI 动态热区（架构笔记 §二）的数据源，属战略项而非可选项。
+- 设计任何新接口先问三件事：**AI 关闭时它是否仍完整可用？AI 结果是否带 generation？它属于哪一轨？**
+- `lingxi-ai` 的具体设计（Scheduler、Intent 数据结构、Provider 接口、端侧模型选型）尚无 spec。先 brainstorm 再立 spec，不在代码里先斩后奏。
 
 ## 2. 商业与平台
 
 - 只支持现代苹果生态：macOS 与 iOS 16+；Swift 6 严格并发；不背历史包袱。
 - Open Core：Rust 核心开源（MIT OR Apache-2.0），自证隐私安全；Swift 原生 UI 闭源上 App Store，杜绝黑产套壳。
-- 三档：买断版（本地引擎 + 原生 UI + 端侧语音）；Pro 订阅（云端意图预测、知识代理、云端语音）；BYOK（自带 API 密钥）。
+- 三档：买断版（本地引擎 + 原生 UI + 端侧 AI）；Pro 订阅（云端意图预测、知识代理、云端语音）；BYOK（自带 API 密钥）。
+- 免费版端侧 L2 / L3 首选 Apple Foundation Models（macOS 26 / iOS 26+），经 `LanguageModelProvider` 抽象接入；不支持的设备退化为 L1。最低系统不因 AI 提高，AI 能力按设备可用性分层（2026-09-23 修订）。
 - 详见 `Lingxi_Architecture_Notes.md`。
 
 ## 3. 仓库结构与 Open Core 边界（铁律）
 
 ```
-Lingxi/            私有仓库（本目录）：架构笔记、截图、闭源 Swift 宿主（目录未定，候选 apple/）
+Lingxi/            私有仓库（本目录）：宪法、架构笔记、截图、私有 spec 与决定、闭源 Swift 宿主（目录未定，候选 apple/）
+├── docs/
+│   ├── superpowers/{specs,plans}/   私有子项目（Swift 宿主、云端）的 spec 与计划
+│   ├── decisions/                   方向决定记录（只追加）
+│   └── research/                    外部分析文档
 └── lingxi-core/   公开仓库：独立 .git，在父 .gitignore 中；不嵌套、不 submodule、不合并成单仓库
 ```
 
@@ -54,9 +73,9 @@ Lingxi/            私有仓库（本目录）：架构笔记、截图、闭源 
 
 | 来源 | 许可 | 允许 | 禁止 |
 |---|---|---|---|
-| qingjian | GPL-3.0-or-later | 学设计（crate 分层、词图、个人 n-gram、评测方法） | 依赖、复制代码 |
+| qingjian | GPL-3.0-or-later | 学设计：crate 分层、词图、个人 n-gram、评测方法；**AI 引擎设计**（字级 LM 重打分、云联想序号与防抖、`Predictor` 接缝）（2026-09-23 修订） | 依赖、复制代码 |
 | rime-ice（雾凇拼音） | GPL-3.0-only | 数据经 `lx-build import-rime` 导入为可下载的 `base.lx`，以 GPL 分发 | 进安装包；进测试固定件、样例、注释、`--report` 输出 |
-| squirrel / librime | GPL-3.0 / BSD-3 | 学 schema 与 translator 设计 | 封装、复制 |
+| squirrel / librime | GPL-3.0 / BSD-3 | 学 schema 与 translator 设计；librime 另学拼写可信度、纠错、补全、n-best、用户词排序（2026-09-23 修订） | 封装、复制 |
 | KeyboardKit | tag ≤ 8.9.0 为 MIT | 提取布局参数与色值 | 引入依赖（v11 二进制闭源） |
 
 - 不引入任何 GPL 代码；不引入任何第三方 UI 依赖。
@@ -67,16 +86,33 @@ Lingxi/            私有仓库（本目录）：架构笔记、截图、闭源 
 
 - 密码框 / 安全输入场景强制断网，任何数据不出设备。
 - 上云前本地脱敏 PII；本地 VAD 切除静音，不发无效请求。
+- 上下文引擎的历史、用户画像、事务日志只在设备；上下文提取只由 `lingxi-ai` 的 Scheduler 进行，出设备前经脱敏（2026-09-23 修订）。
 - 剪贴板只嗅探状态（`hasStrings`），不读内容；读取只经用户主动点击（iOS 16+ 用 `UIPasteControl`）。
 - 云端请求用极短生命周期的 session token，不携带用户身份主键。
 - 推理侧不落日志，数据随连接释放；账本只记 token 消耗等元数据。
 
-## 6. 引擎边界（铁律，细则在 `lingxi-core/CLAUDE.md`）
+## 6. Rust / Swift 边界（铁律，细则在 `lingxi-core/CLAUDE.md`；2026-09-23 修订）
 
-- 引擎平台无关：宿主从 macOS IMK 换成 iOS 键盘扩展或 CLI，引擎一行不改。
-- 引擎单线程；宿主按值拿 `Frame`；按键处理永不 panic、永不返回错误。
-- FFI 走 UniFFI：控制面（配置、连接、状态机）用 UniFFI 标准接口；数据面（高频查词）零拷贝——`TextRef::Static { word_id }` 让 Swift 从 mmap 基址直读词文本。
+**Swift 掌握平台，Rust 掌握语言引擎与 AI 编排运行时。**
+
+- **Rust 层**（`lingxi-core`，全部公开）：**全部 crate 不联网、不调系统 API**；热路径依赖白名单与 unsafe 限制覆盖所有 crate；`tokio` 不进任何 crate。判定：宿主从 macOS IMK 换成 iOS 扩展或 CLI，Rust 层一行不改。
+  - 引擎 crate：现有六个（format / pinyin / dict / lm / engine / cli）加分期 4 的 `lingxi-learning`。
+  - `lingxi-ai`（规划中）：编排运行时——Scheduler（debounce、取消、优先级、路由决策）、Generation、Intent 与 Context 状态、Edit Transaction 日志、PII 脱敏与隐私策略、`LanguageModelProvider` / `SpeechProvider` trait。不含任何模型实现，不含网络。
+  - `lingxi-ffi`（规划中）：**唯一的 C ABI 边界**，cbindgen 导出；粗粒度（一次 `process(event)` 返回整帧；提供方结果 `deliver(generation, bytes)` 推回）、固定布局 struct、UTF-8 字节切片、opaque handle；词文本零拷贝从 mmap 基址直读（`TextRef::Static { word_id }`）。unsafe 只允许在 `lingxi-format` 与 `lingxi-ffi`。
+- **Swift 层**（私有，闭源）：IMKit / UIKit / AppKit、生命周期、权限、UI、音频采集、Core ML、Apple Foundation Models、网络传输、StoreKit、Keychain。Swift 实现 Provider 接口并经 FFI 回调；**Rust 不认识任何 Apple 类型**（不出现 `UITextDocumentProxy`、`IMKInputController` 之类）。
+- 引擎单线程；`lingxi-ai` 同为单线程状态机，异步只发生在 Swift 提供方内部，结果经 `deliver` 推回。宿主按值拿 `Frame`；按键处理永不 panic、永不返回错误。
 - 数据两层：只读 mmap 静态基座（`seed.lx` / `base.lx`）+ 内存动态学习层防抖落盘 TSV；用户永不手动导入词库。
+
+## 6a. AI 铁律（2026-09-23 新增）
+
+1. **Generation**：每次输入状态变化递增 generation；所有 L2 / L3 结果带 generation，不等于当前值的一律丢弃、永不渲染。
+2. **Scheduler 是唯一的 AI 调度点**：负责 debounce（Track B 约 50–150ms、Track C 约 200–500ms 或显式触发）、取消、优先级、模型路由。禁止「每次击键起一个 AI 任务」。
+3. **Candidate 与 Continuation 是两种对象**：Continuation 不进候选列表，UI 上有独立区域与明显的 AI 标识；空格永不接受 Continuation。
+4. **Edit Transaction**：纠错与改写只回退本输入法产生的文本段，校验 generation 与光标后写回；禁止读整篇文档做 diff 重写。
+5. **Provider 抽象**：业务层只认 `LanguageModelProvider` 与 `SpeechProvider`；不写死 Apple FM，不依赖任何模型版本；Apple 系统模型随 OS 变化，prompt 带回归测试。
+6. **模型路由**：普通输入与续写走本地；改写、纠错、翻译、回复、语音精炼、Agent 只在用户显式触发后才可上云；快速连续输入不调云端。
+7. **退化**：iOS 关闭 Full Access 或任何平台断网时，退化为完整的 L1 输入法。
+8. **Intent Bus**：键盘、语音、剪贴板统一为 Intent 的输入源，路由到 Text Entry / Rewrite / Action；AI 功能不做成按钮集合。`/润色` 类快捷指令保留为显式意图入口之一。
 
 ## 7. 原生体验（铁律，来自架构笔记 §二、§六）
 
@@ -84,35 +120,45 @@ Lingxi/            私有仓库（本目录）：架构笔记、截图、闭源 
 - 方法：截图叠加半透明像素比对（`screenshot/` 有 iPhone / iPad 原生键盘参考图），手工调到肉眼不可分。
 - 不用系统 UI 控件堆叠，不引第三方 UI 库；iOS 键盘是一块画布 + 轻量 `struct` 按键 + 自管触控路由 + 二级热区补偿 + `CAShapeLayer` 气泡对象池（细节见笔记 §二）。
 - AI 动态热区：底层预测放大高概率按键的感知热区，视觉保持克制。
+- iOS 扩展内存上限因设备而异，苹果无固定承诺；以真机 `phys_footprint` 控峰值，iOS 子项目的 jetsam spike 给出本项目自己的预算（2026-09-23 修订）。
 
-## 8. 语音路由（来自架构笔记 §五）
+## 8. 语音路由（2026-09-23 修订）
 
 | 端 | 方案 | 理由 |
 |---|---|---|
-| macOS | `whisper.cpp` + Core ML 端侧，走 Neural Engine | 无内存沙盒限制，零网络成本，隐私最优 |
-| iOS 免费版 | 系统 `SFSpeechRecognizer` | 推理开销转嫁系统守护进程，避开 50MB 扩展内存红线 |
-| iOS Pro | 扩展端只做 VAD + Opus 编码，WebSocket 流式到云端 GPU | 质量上限 |
+| macOS | Lingxi Voice 完整体验：Swift 采音 + `SpeechProvider`（Core ML whisper 或系统识别）→ Rust 精炼流水线（听写文本 → 意图 → 表达） | 无扩展沙盒限制，是完整 AI 语音的实验场 |
+| iOS 键盘扩展 | 无麦克风权限：系统听写按钮 → 文本变化检测 → AI 精炼（Track C） | Apple 明确限制，且 HIG 不建议重复系统听写 |
+| iOS 主 App | 同 macOS 完整体验 | 主 App 无扩展限制 |
+| 云端语音 | 只是 `SpeechProvider` 的一种实现，由 Swift 传输；扩展端不录音、不编码 | 与 §6 一致 |
 
-## 9. 子项目顺序（2026-09-21 修订）
+作废：Rust 内集成端侧识别、iOS 免费版借用系统识别器、iOS Pro 扩展端 VAD + 音频编码上云。
+
+## 9. 子项目顺序（2026-09-23 修订）
 
 ```
-Rust 层（lingxi-core，公开）
-  引擎：分期 0–3 已合入 main；分期 4 学习与落盘、分期 5 性能收口待做
-  AI + 语音：第一优先——重排 / 预测 / 纠错，VAD 与语音识别流水线，端侧与云端接口
-→ macOS 宿主（IMKit 输入法 + UniFFI 桥接）
-→ iOS 键盘扩展（含 jetsam `phys_footprint` spike）
+Rust 层（lingxi-core，公开）：引擎分期 0–3.5 已合入 main
+1. 引擎分期 4：学习与落盘（lingxi-learning、Learner）
+   写 spec 时先裁决停放项：§7.3 整句按 exact_keys 分层缺陷、补全进不了首页、librime 两条排序规则
+2. lingxi-ffi + macOS 薄宿主（只接 Track A）
+   交付：能日常使用、像素级复刻系统简体拼音候选窗 / 内联 preedit / 快捷键的离线输入法
+   spec：公开 ffi spec（lingxi-core）+ 私有宿主 spec（本仓库 docs/superpowers/specs/）
+3. lingxi-ai 编排运行时 + macOS 第一个 Provider（Apple Foundation Models）
+   交付：Track B 重排（SentenceScorer）、Continuation、Track C 改写 / 纠错（Edit Transaction）
+   spec：公开 lingxi-ai spec + 私有 provider spec
+4. 引擎分期 5 性能收口（SpanCache、bench、λ / backoff 调参）；可与 3 穿插；真机数字回填引擎 spec §4
+5. macOS 语音：SpeechProvider + 精炼流水线
+6. iOS：键盘扩展（内存 spike、听写 + 精炼）、主 App
 ```
 
-- 原顺序「引擎 → iOS UI → FFI → AI → 语音 → macOS」已于 2026-09-21 作废；spec §1 / §3 同日已修订。
-- AI + 语音与引擎分期 4–5 的穿插次序，在 AI / 语音的 spec 里定；未立 spec 前不动手。
-- 每个子项目各自另立 spec；不跨子项目偷跑。
+- 2026-09-21 的「AI + 语音先于任何宿主」作废，理由见 `docs/decisions/2026-09-23-direction-revision.md` D4。
+- 每个子项目各自 brainstorm 立 spec；不跨子项目偷跑。
 
 ## 10. 工作流（铁律）
 
 - **spec 是唯一真相**。先 brainstorm 再立 spec，spec 逐节确认后写计划，计划按任务 TDD 实施。设计变更先改 spec 并标「YYYY-MM-DD 修订」，再改代码。
-- 公开子项目的 spec / 计划在 `lingxi-core/docs/superpowers/{specs,plans}/`；私有子项目（Swift 宿主、云端）的放本目录下，不进 `lingxi-core/`（目录待建，建议同结构）。
-- 计划用 superpowers `writing-plans` 格式，实施用 `subagent-driven-development` 或 `executing-plans`，在 git worktree 里做，`--ff-only` 合回 main。
-- 代码之外的决定（取舍、停放的发现、数据状态）记入 Claude 持久记忆或 spec，不靠对话记忆。
+- 公开子项目的 spec / 计划在 `lingxi-core/docs/superpowers/{specs,plans}/`；私有子项目（Swift 宿主、云端）与方向修订的放本目录 `docs/superpowers/{specs,plans}/`，不进 `lingxi-core/`。
+- 计划用 superpowers `writing-plans` 格式，实施用 `subagent-driven-development` 或 `executing-plans`，代码改动在 git worktree 里做，`--ff-only` 合回 main。
+- 代码之外的决定（取舍、停放的发现、数据状态）记入 Claude 持久记忆、`docs/decisions/` 或 spec，不靠对话记忆。
 - 提交 `<type>: <description>`，type ∈ feat fix refactor docs test chore perf ci；不加署名行。
 - 每个子项目的验收指标写进 spec 并可复现测量（引擎的样板：spec §4 + `lingxi eval`）。
 
@@ -120,10 +166,14 @@ Rust 层（lingxi-core，公开）
 
 | 文件 | 内容 |
 |---|---|
-| `Lingxi_Architecture_Notes.md` | 全项目架构笔记（商业、Swift 渲染与触控、FFI、AI 与隐私、语音、UI 复刻） |
+| `Lingxi_Architecture_Notes.md` | 全项目架构笔记（商业、Swift 渲染与触控、C ABI、AI 编排与隐私、语音、UI 复刻） |
+| `docs/superpowers/specs/2026-09-23-lingxi-direction-revision-design.md` | 2026-09-23 方向修订（本文件当前版本的依据） |
+| `docs/decisions/2026-09-23-direction-revision.md` | 四项决定与理由（短版） |
+| `docs/research/架构定位.md` | Rust / Swift 分工与 FFI 的外部分析 |
+| `docs/research/AI定位.md` | 三层三轨、Intent Bus、语音约束的外部分析 |
 | `lingxi-core/CLAUDE.md` | 引擎硬约束、架构概览、命令 |
 | `lingxi-core/docs/superpowers/specs/2026-09-19-lingxi-core-engine-design.md` | 引擎 v1 设计（状态行记录已合入的计划与逐处修订） |
-| `lingxi-core/docs/superpowers/plans/` | 计划 1–3（已实施） |
+| `lingxi-core/docs/superpowers/plans/` | 计划 1–3、3.5（已实施） |
 | `lingxi-core/docs/eval/` | 评测基线与剪枝对比 |
 | `lingxi-core/docs/data/` | `base.lx` 构建配方与构建报告 |
 | `screenshot/` | iPhone / iPad 原生键盘参考截图 |

@@ -89,7 +89,7 @@ spec 暗示但各任务的主测试没专门覆盖、最可能咬到用户的五
 2. **学习层给出零概率（`ln 0 = −∞`）、NaN 或越界的 μ** → 转移分变 NaN，束与候选排序失序。期望：插值结果有限，零概率只贡献 `ln(1 − μ)`，NaN 当作没有个人分。→ Task 5 `tests/scorer_personal.rs::mix_handles_zero_probability_nan_and_out_of_range_mu`。
 3. **学习文件存在但读不出**（非 UTF-8、首行坏、空文件、权限）→ 空表启动后下一次 `persist` 用空表覆盖用户文件。期望：原文件改名 `*.corrupt` 保留原字节，文件名进 `corrupt_files`，引擎照常启动。→ Task 17 `tsv::read::tests::unreadable_or_non_utf8_file_is_quarantined_not_overwritten`。
 4. **文本含空格、制表符或换行**（Raw 段、异常词库文本）→ n-gram 前文以空格连，读回时二元被当成三元；制表符打乱列。期望：含制表符 / 换行的文本不进任何表，含空格的文本照常计数但不进 n-gram 链；写出时仍逐条校验并计入 `dropped_entries`。→ Task 18 `tables::tests::texts_with_separators_never_enter_the_tables`；Task 16 `tsv::write::tests::invalid_fields_are_rejected`。
-5. **宿主进程长时间不退出**：被淘汰的文本仍占着驻留 id，内存随上屏数线性增长，突破 spec §8.2 的 5MB 预算。期望：落盘后若驻留表明显大于活跃文本数就压缩，表内容、用户词典与 epoch 都不变。→ Task 18 `tables::tests::compaction_keeps_tables_and_user_book_intact`。
+5. **宿主进程长时间不退出**：被淘汰的文本仍占着驻留 id，内存随上屏数线性增长，突破 spec §8.2 的 10MB 上限。期望：落盘成功后若驻留表的空闲条目（驻留条数 − 活跃文本数）超过 max(活跃 / 4, 1024) 就压缩，表内容、用户词典与 epoch 都不变。→ Task 18 `tables::tests::compaction_keeps_tables_and_user_book_intact`。
 
 ---
 
@@ -4800,7 +4800,7 @@ pub const TRIGRAM_DISCOUNT: f32 = 0.75;
 
 /// 计数表与用户词表超限时一次淘汰到上限的 (1 − 1/该值)，把每次上屏的 O(n) 选择摊薄。
 pub const EVICT_BATCH_DIVISOR: usize = 100;
-/// 驻留表压缩：条目数超过「活跃文本数 + max(活跃文本数 / 该值, COMPACT_MIN_SLACK)」时，落盘后压缩。
+/// 驻留表压缩：空闲条目（驻留条数 − 活跃文本数）> max(活跃文本数 / 该值, COMPACT_MIN_SLACK) 时，落盘成功后压缩。
 pub const COMPACT_SLACK_DIVISOR: usize = 4;
 pub const COMPACT_MIN_SLACK: usize = 1024;
 ```
@@ -6505,7 +6505,7 @@ git commit -m "feat: 学习数据 TSV 加载：逐行预校验、坏行计数、
 
 ### Task 18: 内存表总成——`on_commit` 逻辑、行转换、推迟重建与驻留表压缩
 
-spec §8.1「份数」「建词」、§8.2、§8.3：每次 `on_commit`（引擎只在学习开启时调）逻辑 tick 加一；显式点选的段（`selected`）记 `EXPLICIT_SELECTION_WEIGHT` = 2 份、整句顺带的词段记 1 份；n-gram 链从 `commit.context` 起，沿各段文本记二元与三元（各 +1）；`joined` 合规时：`exists == false` 建词并给拼接文本记 2 份初始热度，`exists == true` 只给拼接文本记 2 份；随后执行容量上限（计数与用户词淘汰热度最低者，n-gram 整体减半），建词、淘汰或有推迟的重建时在 `on_commit` 内直接重建用户词典。`Raw` 段（占位弧、未知字）不计数、打断 n-gram 链（spec 未明说，见文末「spec 待澄清」）。含制表符或换行的文本不进任何表；含空格的文本照常计数但不进 n-gram 链（Review Focus 4）。`persist` 调 `mark_pending_rebuild`（只标记），引擎在合成为空时经 `rebuild_if_pending` 执行。`to_rows` 按文本排序（落盘内容确定）；`from_rows` 建表后执行容量上限并构建用户词典，超限丢弃的条数计入 `dropped_entries`。`compact_if_bloated` 在落盘后回收被淘汰文本占着的驻留 id（Review Focus 5）。测试单独成 `tables/tests.rs`。
+spec §8.1「份数」「建词」、§8.2、§8.3：每次 `on_commit`（引擎只在学习开启时调）逻辑 tick 加一；显式点选的段（`selected`）记 `EXPLICIT_SELECTION_WEIGHT` = 2 份、整句顺带的词段记 1 份；n-gram 链从 `commit.context` 起，沿各段文本记二元与三元（各 +1）；`joined` 合规时：`exists == false` 建词并给拼接文本记 2 份初始热度，`exists == true` 只给拼接文本记 2 份；随后执行容量上限（计数与用户词淘汰热度最低者，n-gram 整体减半），建词、淘汰或有推迟的重建时在 `on_commit` 内直接重建用户词典。`Raw` 段（占位弧、未知字）不计数、打断 n-gram 链（spec 未明说，见文末「spec 待澄清」）。含制表符或换行的文本不进任何表；含空格的文本照常计数但不进 n-gram 链（Review Focus 4）。`persist` 调 `mark_pending_rebuild`（只标记），引擎在合成为空时经 `rebuild_if_pending` 执行。`to_rows` 按文本排序（落盘内容确定）；`from_rows` 建表后执行容量上限并构建用户词典，超限丢弃的条数计入 `dropped_entries`。`compact_if_bloated` 在落盘成功后回收被淘汰文本占着的驻留 id（Review Focus 5）。测试单独成 `tables/tests.rs`。
 
 **Files:**
 - Create: `crates/lingxi-learning/src/tables/mod.rs`
@@ -7099,8 +7099,9 @@ impl Tables {
         }
     }
 
-    /// 驻留表只增不减：被淘汰的文本仍占着 id。条目数超过「活跃文本数 + max(活跃 / 4, 1024)」时按活跃
-    /// 文本重建驻留表并重映射各表；用户词典对象与 epoch 不动（它的词 id 与驻留 id 无关）。
+    /// 驻留表只增不减：被淘汰的文本仍占着 id。空闲条目（驻留条数 − 活跃文本数）>
+    /// max(活跃 / COMPACT_SLACK_DIVISOR, COMPACT_MIN_SLACK) 时按活跃文本重建驻留表并重映射各表；
+    /// 用户词典对象与 epoch 不动（它的词 id 与驻留 id 无关）。由 `FileLearner::persist` 在写成功后调用。
     pub fn compact_if_bloated(&mut self) -> bool {
         let live = self.live_ids();
         let slack = (live.len() / COMPACT_SLACK_DIVISOR).max(COMPACT_MIN_SLACK);
@@ -7145,7 +7146,7 @@ git commit -m "feat: 学习层内存表总成：上屏计数、n-gram 链、建�
 
 ### Task 19: `FileLearner` 与 CLI 测试固定件
 
-spec §8.3「入口与签名」：`FileLearner::open(dir: &Path, config: LearnerConfig) -> FileLearner` 是加载入口，永不失败，问题记在 `load_report() -> &LoadReport`；`persist(&mut self) -> Result<(), LearnError>` 是唯一落盘入口（`Engine::persist` 委托它）。`persist_hint()`：自上次 `persist` 起累计上屏数 ≥ `PERSIST_EVERY_COMMITS`；计数在每次 `persist` 调用后清零，不论成败。`persist` 先标记待重建（不重建），写三个文件，写前校验丢弃的条目累加进 `dropped_entries`，最后视情况压缩驻留表。加载时超容量丢弃的条目也计入 `dropped_entries`。文件 I/O 只在 `open` 与 `persist`。另提供 `table_sizes()`（`eval --learn` 报告「学习目录里各表的条目数」）与 feature `testkit` 下的学习目录固定件（供 lingxi-cli 测试）。
+spec §8.3「入口与签名」：`FileLearner::open(dir: &Path, config: LearnerConfig) -> FileLearner` 是加载入口，永不失败，问题记在 `load_report() -> &LoadReport`；`persist(&mut self) -> Result<(), LearnError>` 是唯一落盘入口（`Engine::persist` 委托它）。`persist_hint()`：自上次 `persist` 起累计上屏数 ≥ `PERSIST_EVERY_COMMITS`；计数在每次 `persist` 调用后清零，不论成败。`persist` 先标记待重建（不重建），写三个文件，写前校验丢弃的条目累加进 `dropped_entries`，写成功后才视情况压缩驻留表（与 spec 一致）。加载时超容量丢弃的条目也计入 `dropped_entries`。文件 I/O 只在 `open` 与 `persist`。另提供 `table_sizes()`（`eval --learn` 报告「学习目录里各表的条目数」）与 feature `testkit` 下的学习目录固定件（供 lingxi-cli 测试）。
 
 **Files:**
 - Create: `crates/lingxi-learning/src/learner.rs`
@@ -7404,7 +7405,7 @@ impl Learner for FileLearner {
         self.since_persist >= self.config.persist_every_commits
     }
 
-    /// 标记待重建（不重建）→ 渲染并原子写三个文件 → 压缩驻留表。失败只返回错误，内存表照旧；
+    /// 标记待重建（不重建）→ 渲染并原子写三个文件 → 写成功才压缩驻留表。失败只返回错误，内存表照旧；
     /// 上屏计数不论成败清零（spec §8.3）。
     fn persist(&mut self) -> Result<(), LearnError> {
         self.since_persist = 0;
@@ -7412,7 +7413,9 @@ impl Learner for FileLearner {
         let rendered = render(&self.tables.to_rows());
         self.report.dropped_entries = self.report.dropped_entries.saturating_add(rendered.dropped);
         let result = write_all(&self.dir, &rendered);
-        self.tables.compact_if_bloated();
+        if result.is_ok() {
+            self.tables.compact_if_bloated();
+        }
         result
     }
 
@@ -7481,8 +7484,8 @@ Run: `cargo test -p lingxi-learning`
 Expected: 全部通过（`learner::tests` 5 条、`testkit::tests` 1 条，以及前面各模块）。
 Run: `cargo clippy --all-targets --all-features -- -D warnings && cargo fmt --all --check && cargo check -p lingxi-learning --target aarch64-apple-ios`
 Expected: 干净；iOS 目标能编译（学习层只用 std 与 foldhash）。
-Run: `awk 'FNR==1{skip=0} /#\[cfg\(test\)\]/{skip=1} !skip && /std::fs|File::/{print FILENAME": "FNR}' crates/lingxi-learning/src/*.rs crates/lingxi-learning/src/*/*.rs`
-Expected: 只扫每个文件 `#[cfg(test)]` 之前的非测试代码；命中只在 `tsv/read.rs`（`open` 经 `load` 调用）与 `tsv/write.rs`（`persist` 经 `write_all` 调用），外加 `testkit.rs`（测试固定件，只在 `cfg(test)` / feature `testkit` 下编译，整文件都是测试工具）——文件 I/O 只在两个入口的调用链上。测试模块里的 `std::fs` 不计。
+Run: `awk 'FNR==1{skip=0; prev=""} prev ~ /#\[cfg\(test\)\]/ && /^[[:space:]]*mod tests \{/{skip=1} !skip && /std::fs|File::/{print FILENAME": "FNR} {prev=$0}' crates/lingxi-learning/src/*.rs crates/lingxi-learning/src/*/*.rs`
+Expected: 每个文件只在遇到 `#[cfg(test)]` 紧跟 `mod tests {` 的内联测试模块时停止扫描（`#[cfg(test)] mod tests;` 这种外置测试模块声明不停止，其后的非测试代码照扫）；命中只在 `tsv/read.rs`（`open` 经 `load` 调用）与 `tsv/write.rs`（`persist` 经 `write_all` 调用），外加 `testkit.rs`（测试固定件，只在 `cfg(test)` / feature `testkit` 下编译，整文件都是测试工具）——文件 I/O 只在两个入口的调用链上。测试模块里的 `std::fs` 不计。
 
 - [ ] **Step 5: 提交**
 
@@ -8997,7 +9000,7 @@ Expected: 第一行 `learn: first …; second …; delta …pp; 用户词 …`�
 ```bash
 #!/bin/bash
 # 分期 4 门槛 4：满容量合成学习表（2 万用户词、5 万计数、10 万转移）挂载且学习开启，维基全拼打字键与上屏键 p99 ≤ 5ms。
-# 另测学习层的内存：同一小截评测挂 / 不挂合成表的最大常驻集之差（spec §8.2「最坏总占用 ≤ 5MB」按实测写进报告）。
+# 另测学习层的内存：同一小截评测挂 / 不挂合成表的最大常驻集之差（spec §8.2「满容量最坏总占用 ≤ 10MB」按实测写进报告）。
 set -euo pipefail
 D=../../../data
 mkdir -p $D/plan4/final
@@ -9032,7 +9035,7 @@ Expected: `synth-learning: words 20000 counts 50000 transitions 100000`；报告
 | `context_totals` + `word_totals` | 各至多约 5 万 | 约 10 B | 约 1.0 MB |
 | 合计 | | | **约 9 MB（预期区间 8–10 MB）** |
 
-也就是说，按 spec §8.2 满容量上限，预期会超出「最坏总占用 ≤ 5MB」。实测与核算都如实写进报告（超出多少、哪张表占大头）；不在本计划里改容量或结构——那是 spec 层面的取舍，交人决定。
+判定：预期 8–10MB，应在 spec §8.2「满容量最坏总占用 ≤ 10MB」之内。实测与核算都写进报告（哪张表占大头）；若超出 10MB，如实记录超出多少，回到 spec 调容量上限（不在本计划里改结构或常数），交人决定。
 
 - [ ] **Step 5: 判定门槛**
 
@@ -9085,7 +9088,7 @@ Expected: `synth-learning: words 20000 counts 50000 transitions 100000`；报告
 
 ## 学习层内存
 
-实测：挂 / 不挂满容量合成表的最大常驻集之差 <…> MB。按结构核算：<逐表估算与合计>。spec §8.2 的 5MB：<过 / 超出多少>。
+实测：挂 / 不挂满容量合成表的最大常驻集之差 <…> MB。按结构核算：<逐表估算与合计>。spec §8.2 的 10MB：<在上限内 / 超出多少>。
 
 ## 扫参：R1 新分层下的模糊音 / 纠错惩罚
 
@@ -9222,7 +9225,7 @@ git commit -m "docs: spec 状态行记分期 4 合入 main"
 3. **`Raw` 段在学习层怎么处理**（§8.1–§8.2）：spec 只说 `Raw` 段不建词。假设：不计数、不进 n-gram，并打断 n-gram 链（Task 18）。
 4. **`dropped_entries` 的口径**（§8.3）：它在 `LoadReport` 里，但定义为「写前校验丢弃」。假设：加载时超容量丢弃、落盘时写前校验丢弃都累加进同一计数（Task 18、19）。另：n-gram 前文以空格连，spec 没禁前文含空格；假设写出时把前文含空格的行也算违规丢弃，入表时含制表符 / 换行的文本不进任何表、含空格的文本不进 n-gram 链（Task 16、18）。
 5. **已于 spec 修订落实。** 超限时一次淘汰到上限的 99%（`EVICT_BATCH_DIVISOR = 100`，实现常数，附录 B 已列），用 O(n) 选择而非排序（Task 13、14）。
-6. **已于 spec 修订落实。** 驻留表落盘后按活跃文本压缩（`COMPACT_SLACK_DIVISOR`、`COMPACT_MIN_SLACK`，附录 B 已列），用户词典对象与 epoch 不变；驻留表用 `Rc<str>` 共享一次分配，`UserWords` 不另存可见集合（Task 12、14、18）。满容量内存仍预期超 5MB，Task 25 Step 4 如实记录。
+6. **已于 spec 修订落实。** 驻留表落盘后按活跃文本压缩（`COMPACT_SLACK_DIVISOR`、`COMPACT_MIN_SLACK`，附录 B 已列），用户词典对象与 epoch 不变；驻留表用 `Rc<str>` 共享一次分配，`UserWords` 不另存可见集合（Task 12、14、18）。满容量内存预期 8–10MB，spec §8.2 已改为 ≤ 10MB；Task 25 Step 4 实测判定，超出则回到 spec 调容量。
 7. **已于 spec 修订落实。** 补全排序分与前缀词完全相同：`Scorer::prefix_score`（base 补全词加 weight）（Task 6）。
 8. **已于 spec 修订落实。** `rebuild_if_pending` 的调用时刻包括全覆盖上屏（Task 9）。另（仍是假设）：`Learner::personal_log_prob` 在前文为空（句首）时返回 `None`，引擎只在前词已知时调用（Task 5、18）。
 9. **扫参网格**（§4 分期 4 第 5 条、§12）：spec 只说「新分层下重扫」。假设：`fuzzy_penalty` 沿用分期 3.5 网格 {−0.35, −0.69, −1.4}；`correction_penalty` 在分期 3.5 网格上加更轻的 −1.5；取值规则沿用分期 3.5，并把门槛 5 的两个提升值加为约束（Task 24）。
@@ -9237,7 +9240,7 @@ git commit -m "docs: spec 状态行记分期 4 合入 main"
 
 ## 自审记录（写计划时已做，执行者可跳过）
 
-**Spec 覆盖**（逐条「2026-09-24 修订（分期 4）」）：§2 用户学习与宿主驱动落盘、v1 不包含项 → Task 9、18、19（不包含项均未实现）；§3「并发」「落盘格式」→ Task 16、19、26 Step 2；§4 分期 4 门槛 1–6 → Task 25 Step 5 判定表与 Task 26 Step 1；§5.2 不读时钟不起线程 → Task 26 Step 2；§5.3 `lingxi-learning` 与 I/O 入口 → Task 11、19；§6.1 删 `Kind::Learning` → Task 2；§6.3 多词库由 `Lexicon` 取代 → Task 3；§7.2 每格 base 截断 + user 全追加、用户词一元、个人插值、base 词不加 weight → Task 3、5；§7.3 R1 → Task 4，R2/R3 与补全转移分 → Task 6，补全只查 base → Task 3；§7.4 上屏回调、`Commit` 构造、`Enter` 不学习、`composition::Segment` 补字段 → Task 7、8；§7.5 `with_learner` / `persist` / `set_learning` / `persist_hint` / `Frame.persist_hint`、`lexicon` 模块与替换位置、`user_unigram_floor`、宿主契约 → Task 3、5、8、9；§8.1 trait 与类型、id 稳定性与 epoch 重解析、推迟重建、份数、建词护栏、隐私开关 → Task 1、7、8、9、18；§8.2 驻留、计数表、权重、用户词表、个人 n-gram、打分接线、5MB → Task 5、12–15、18、25 Step 4；§8.3 tick、入口签名、脏标记、落盘失败、原子写、格式、写前校验、加载容错 → Task 9、16、17、19；§10 `Error::Learning` → Task 1；§11.1 分期 4 测试清单 → Task 3–9、13–20；§11.2 `eval` 上屏键、`--learn`、`--learner`、`synth-learning` → Task 10、21–23；§12 交付清单与熵减 → 全部任务；§13 各停放项 → Task 25 报告的「结论」；附录 B 新增 5 行与替换 1 行 → Task 5、11、24。
+**Spec 覆盖**（逐条「2026-09-24 修订（分期 4）」）：§2 用户学习与宿主驱动落盘、v1 不包含项 → Task 9、18、19（不包含项均未实现）；§3「并发」「落盘格式」→ Task 16、19、26 Step 2；§4 分期 4 门槛 1–6 → Task 25 Step 5 判定表与 Task 26 Step 1；§5.2 不读时钟不起线程 → Task 26 Step 2；§5.3 `lingxi-learning` 与 I/O 入口 → Task 11、19；§6.1 删 `Kind::Learning` → Task 2；§6.3 多词库由 `Lexicon` 取代 → Task 3；§7.2 每格 base 截断 + user 全追加、用户词一元、个人插值、base 词不加 weight → Task 3、5；§7.3 R1 → Task 4，R2/R3 与补全转移分 → Task 6，补全只查 base → Task 3；§7.4 上屏回调、`Commit` 构造、`Enter` 不学习、`composition::Segment` 补字段 → Task 7、8；§7.5 `with_learner` / `persist` / `set_learning` / `persist_hint` / `Frame.persist_hint`、`lexicon` 模块与替换位置、`user_unigram_floor`、宿主契约 → Task 3、5、8、9；§8.1 trait 与类型、id 稳定性与 epoch 重解析、推迟重建、份数、建词护栏、隐私开关 → Task 1、7、8、9、18；§8.2 驻留、计数表、权重、用户词表、个人 n-gram、打分接线、满容量 ≤ 10MB → Task 5、12–15、18、25 Step 4；§8.3 tick、入口签名、脏标记、落盘失败、原子写、格式、写前校验、加载容错 → Task 9、16、17、19；§10 `Error::Learning` → Task 1；§11.1 分期 4 测试清单 → Task 3–9、13–20；§11.2 `eval` 上屏键、`--learn`、`--learner`、`synth-learning` → Task 10、21–23；§12 交付清单与熵减 → 全部任务；§13 各停放项 → Task 25 报告的「结论」；附录 B 新增 5 行与替换 1 行 → Task 5、11、24。
 
 **占位符扫描**：全文无 TBD / TODO / 「类似 Task N」；每个代码步骤给出完整代码块或逐处的精确替换；Task 24–26 报告与盖章里的 `<…>` 是执行时填入的实测数字、日期与提交哈希，模板结构完整。
 

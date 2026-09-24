@@ -19,7 +19,8 @@ pub const SENTENCE_ALTERNATIVES: usize = 3;
 pub const EXPLAIN_LOSERS: usize = 5;
 
 /// 拼写惩罚（奈特，spec §7.2，2026-09-23 修订（分期 3.5））：按路径上各类边的条数线性累加进转移分。
-/// 终值由分期 3.5 扫参定（spec §4 分期 3.5 第 6 条、附录 B）。
+/// 终值由分期 3.5 扫参定（spec §4 分期 3.5 第 6 条、附录 B）；模糊音惩罚于 2026-09-24 在分期 4 的 R1 新分层下
+/// 重扫改定（docs/eval/2026-09-24-phase-4.md）。
 /// 每个声母简拼音节：≈ ln 0.03。
 pub const ABBREV_PENALTY: f32 = -3.5;
 /// 每个模糊音节：≈ ln 0.25。

@@ -23,8 +23,11 @@ pub struct Lattice {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trace<'a> {
     pub score: f32,
-    /// 整条路径 `Exact` 边覆盖的键数（整句候选按它分层，spec §7.3）。
+    /// 整条路径 `Exact` 边覆盖的键数（束内同分时的次序键）。
     pub exact_keys: u16,
+    /// 整条路径上简拼格子与末尾半音节格子的条数：整句候选按「二者之和是否为 0」分层（spec §7.3 R1）。
+    pub abbrev: u16,
+    pub partial: u16,
     pub arcs: Vec<&'a Arc>,
 }
 
@@ -125,9 +128,17 @@ impl Lattice {
                 .and_then(|(node, index)| self.nodes.get(node)?.paths.get(index));
         }
         arcs.reverse();
+        let (abbrev, partial) = arcs.iter().fold((0u16, 0u16), |(a, p), arc| {
+            (
+                a.saturating_add(u16::from(arc.spelling.abbrev)),
+                p.saturating_add(u16::from(arc.spelling.partial)),
+            )
+        });
         Trace {
             score: path.score,
             exact_keys: path.exact_keys,
+            abbrev,
+            partial,
             arcs,
         }
     }
@@ -274,5 +285,23 @@ mod tests {
             (abbrev - (exact + cfg.abbrev_penalty)).abs() < 0.01,
             "{abbrev}"
         );
+    }
+
+    #[test]
+    fn abbrev_and_partial_counts_accumulate_along_the_path() {
+        let cfg = config("quanpin");
+        let with_lm = sample_base_with_lm();
+        // nih：你好 走 [ni, h]，h 是声母简拼
+        let lattice = built(&with_lm, &cfg, b"nih");
+        let best = &lattice.best_traces(1)[0];
+        assert_eq!((best.abbrev, best.partial), (1, 0));
+        // xia（无语言模型）：末尾半音节 xia → 先
+        let plain = Base::from_dictionary(sample_dictionary());
+        let lattice = built(&plain, &cfg, b"xia");
+        let best = &lattice.best_traces(1)[0];
+        assert_eq!((best.abbrev, best.partial), (0, 1));
+        let lattice = built(&with_lm, &cfg, b"woaibeijing");
+        let best = &lattice.best_traces(1)[0];
+        assert_eq!((best.abbrev, best.partial), (0, 0));
     }
 }

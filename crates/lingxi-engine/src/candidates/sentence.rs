@@ -16,8 +16,9 @@ pub struct Bound {
 pub struct Sentence {
     pub text: String,
     pub score: f32,
-    /// 路径上 `Exact` 边覆盖的键数：整句候选按 (它降序, 分数降序) 排。
-    pub exact_keys: u16,
+    /// 路径上简拼与末尾半音节格子的条数：整句候选先按「二者之和为 0」分层（R1），层内按分数降序。
+    pub abbrev: u16,
+    pub partial: u16,
     pub key_span: usize,
     /// 整条路径只有一个词库词时是它的 id（候选退化为 `Static`）。
     pub single_word: Option<WordId>,
@@ -29,8 +30,15 @@ pub struct Sentence {
     pub bounds: Vec<Bound>,
 }
 
-/// 终点路径按分数降序、按文本去重取前 `limit` 条，再按 (精确键数降序, 分数降序) 稳定排序：
-/// 全精确整句先于含简拼、半音节、模糊音或纠错的整句。没有键时为空。
+impl Sentence {
+    /// 含简拼或末尾半音节：R1 的第二层。模糊音与纠错不算（spec §7.3 第 1 条）。
+    pub fn loose(&self) -> bool {
+        self.abbrev > 0 || self.partial > 0
+    }
+}
+
+/// 终点路径按分数降序、按文本去重取前 `limit` 条，再按 (是否含简拼 / 半音节, 分数降序) 稳定排序
+/// （spec §7.3 R1）：模糊音与纠错句与全精确句同层，只靠拼写惩罚比分。没有键时为空。
 pub fn sentences(
     lattice: &Lattice,
     lexicon: &Lexicon<'_>,
@@ -48,12 +56,8 @@ pub fn sentences(
             break;
         }
     }
-    // 分期 4：SentenceScorer 在此对这 K 条重打分。
-    out.sort_by(|a, b| {
-        b.exact_keys
-            .cmp(&a.exact_keys)
-            .then(b.score.total_cmp(&a.score))
-    });
+    // 这 K 条也是（lingxi-ai 的）SentenceScorer 的输入集合：重打分的接缝在此。
+    out.sort_by(|a, b| a.loose().cmp(&b.loose()).then(b.score.total_cmp(&a.score)));
     out
 }
 
@@ -88,7 +92,8 @@ fn from_trace(trace: &Trace<'_>, lexicon: &Lexicon<'_>, keys: &[u8]) -> Sentence
     Sentence {
         text,
         score: trace.score,
-        exact_keys: trace.exact_keys,
+        abbrev: trace.abbrev,
+        partial: trace.partial,
         key_span: trace.arcs.last().map_or(0, |a| a.end),
         single_word,
         all_raw: trace.arcs.iter().all(|a| a.is_placeholder()),
@@ -177,8 +182,8 @@ mod tests {
     }
 
     #[test]
-    fn n_best_puts_more_exact_keys_first_then_score() {
-        // 简拼惩罚置 0：「大道安的」（中间 d 是简拼）分最高，但精确键 6 < 7，排到最后
+    fn n_best_puts_abbrev_free_sentences_first_then_score() {
+        // 简拼惩罚置 0：「大道安的」（中间 d 是简拼）分最高，但含简拼，排到第二层
         let base = sample_base_with_lm();
         let config = EngineConfig {
             abbrev_penalty: 0.0,
@@ -194,10 +199,29 @@ mod tests {
         let s = sentences(&lattice, &lex(&base), b"dadande", 3);
         let texts: Vec<&str> = s.iter().map(|x| x.text.as_str()).collect();
         assert_eq!(texts, ["大胆得", "大胆地", "大道安的"]);
+        assert_eq!(s.iter().map(|x| x.abbrev).collect::<Vec<_>>(), [0, 0, 1]);
         assert_eq!(
-            s.iter().map(|x| x.exact_keys).collect::<Vec<_>>(),
-            [7, 7, 6]
+            s.iter().map(|x| x.loose()).collect::<Vec<_>>(),
+            [false, false, true]
         );
         assert!(s[2].score > s[0].score && s[0].score >= s[1].score);
+    }
+
+    #[test]
+    fn fuzzy_sentences_share_the_first_tier_and_compete_on_score() {
+        // R1：模糊音句不因 exact_keys 少而掉层；「中国」（z→zh）分数高于全精确的「总国」
+        let base = sample_base_with_lm();
+        let mut config = EngineConfig::new(InputScheme::QuanPin);
+        config.set("fuzzy_z_zh", "1").unwrap();
+        let mut lattice = Lattice::new(Context::Start);
+        lattice.rebuild(
+            &Scorer::for_base(&base, &config),
+            &config,
+            b"zongguo",
+            Context::Start,
+        );
+        let s = sentences(&lattice, &lex(&base), b"zongguo", 3);
+        assert_eq!(s[0].text, "中国");
+        assert!(!s[0].loose());
     }
 }

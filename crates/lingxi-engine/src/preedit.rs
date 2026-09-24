@@ -54,7 +54,8 @@ mod tests {
         Sentence {
             text: String::new(),
             score: 0.0,
-            exact_keys: 0,
+            abbrev: 0,
+            partial: 0,
             key_span: bounds.last().map_or(0, |b| b.end),
             single_word: None,
             all_raw: false,

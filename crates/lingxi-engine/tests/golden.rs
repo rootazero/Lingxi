@@ -381,7 +381,7 @@ fn fuzzy_z_zh_lets_zi_reach_zhi_words() {
 }
 
 #[test]
-fn fuzzy_z_zh_sentence_stays_in_tier_behind_an_exact_rival() {
+fn fuzzy_z_zh_sentence_ranks_by_score_against_an_exact_rival() {
     // 固定件有「总 zong」：zongguo 既能全精确读成「总国」，也能经 z→zh 模糊读成「中国」。
     // 不开模糊音时「中国」不在整句层
     let mut plain = engine_lm("quanpin");
@@ -390,11 +390,9 @@ fn fuzzy_z_zh_sentence_stays_in_tier_behind_an_exact_rival() {
     let mut fuzzy = engine_lm_tuned("quanpin", &[("fuzzy_z_zh", "1")]);
     let frame = type_keys(&mut fuzzy, "zongguo");
     let tier = sentence_tier(&fuzzy, &frame);
-    assert!(tier.contains(&"中国"), "{tier:?}");
-    // characterization：现行 spec §7.3 第 1 条按精确键数分层，全精确的「总国」无条件在前。
-    // spec §13「整句分层对 Fuzzy / Correction 的处理待定」修订后，此处应翻转为「中国」在前
-    assert_eq!(tier[0], "总国");
-    assert!(tier.iter().position(|&t| t == "中国") > Some(0));
+    // R1（spec §7.3 第 1 条，2026-09-24 修订（分期 4））：整句只按「含简拼 / 半音节」分层，模糊音句与
+    // 全精确句同在第一层按分数比：「中国」（一个词，扣一份模糊音惩罚）高于「总国」（两次回退）
+    assert_eq!(tier[0], "中国", "{tier:?}");
 }
 
 #[test]
@@ -411,7 +409,7 @@ fn one_neighbor_key_typo_still_converts() {
 }
 
 #[test]
-fn one_neighbor_key_typo_sentence_stays_in_tier_behind_an_exact_rival() {
+fn one_neighbor_key_typo_sentence_ranks_by_score_against_an_exact_rival() {
     // 固定件有「高 gao」：nigao 既能全精确读成「你高」，也能经 g→h 纠错读成「你好」
     let mut off = engine_lm("quanpin");
     let frame = type_keys(&mut off, "nigao");
@@ -420,12 +418,9 @@ fn one_neighbor_key_typo_sentence_stays_in_tier_behind_an_exact_rival() {
     let mut engine = engine_lm_tuned("quanpin", &[("correction_enabled", "1")]);
     let frame = type_keys(&mut engine, "nigao");
     let tier = sentence_tier(&engine, &frame);
-    assert!(tier.contains(&"你好"), "{tier:?}");
-    // characterization：现行 spec §7.3 第 1 条按精确键数分层，全精确的「你高」无条件在前，
-    // 尽管「你好」分数更高。spec §13「整句分层对 Fuzzy / Correction 的处理待定」修订后，
-    // 此处应翻转为「你好」在前
-    assert_eq!(tier[0], "你高");
-    assert!(tier.iter().position(|&t| t == "你好") > Some(0));
+    // R1：纠错句与全精确句同层按分数比；「你好」（句首 bigram 加一份纠错惩罚）高于「你高」
+    assert_eq!(tier[0], "你好", "{tier:?}");
+    assert!(tier.contains(&"你高"), "{tier:?}");
 }
 
 /// 整句层：首帧开头覆盖全部剩余键的候选，至多 K=3 条（spec §7.3 第 1 条）。

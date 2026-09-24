@@ -296,8 +296,7 @@ fn eval_reads_four_column_sets_and_boolean_tunes() {
     let dir = tempfile::tempdir().unwrap();
     let lx = sample_lm(dir.path());
     let set = dir.path().join("typo.tsv");
-    // 第 4 列是扰动位置（不评分）；vei 是 bei 的邻键错（b→v）。不用 nigao：固定件有「高 gao」，
-    // 现行整句分层让全精确的「你高」先于纠错句「你好」（spec §13 整句分层待定）
+    // 第 4 列是扰动位置（不评分）；vei 是 bei 的邻键错（b→v），没有全精确的竞争句
     std::fs::write(&set, "# typo\n我爱北京\twoaiveijing\twoaibwjk\t4\n").unwrap();
     let set = set.to_str().unwrap();
     let report = dir.path().join("typo.md");

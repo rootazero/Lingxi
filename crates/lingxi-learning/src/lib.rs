@@ -9,6 +9,7 @@ pub mod constants;
 pub mod counts;
 pub mod intern;
 pub mod ngram;
+pub mod tables;
 pub mod tsv;
 pub mod words;
 

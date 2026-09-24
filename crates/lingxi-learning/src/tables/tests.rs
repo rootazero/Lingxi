@@ -1,0 +1,308 @@
+use super::*;
+use lingxi_engine::{JoinedWord, syllable_id};
+
+use crate::tsv::write::render;
+
+fn config() -> LearnerConfig {
+    LearnerConfig::default()
+}
+
+fn syl(names: &str) -> Vec<u16> {
+    names.split(' ').map(|n| syllable_id(n).unwrap()).collect()
+}
+
+fn seg(text: &str, selected: bool) -> CommittedSegment {
+    CommittedSegment {
+        text: text.into(),
+        syllables: Vec::new(),
+        source: if selected {
+            SegmentSource::Static(0)
+        } else {
+            SegmentSource::Sentence
+        },
+        selected,
+    }
+}
+
+fn raw(text: &str) -> CommittedSegment {
+    CommittedSegment {
+        text: text.into(),
+        syllables: Vec::new(),
+        source: SegmentSource::Raw,
+        selected: false,
+    }
+}
+
+fn commit(
+    segments: Vec<CommittedSegment>,
+    context: Option<&str>,
+    joined: Option<JoinedWord>,
+) -> Commit {
+    Commit {
+        segments,
+        context: context.map(str::to_string),
+        joined,
+    }
+}
+
+fn joined(text: &str, names: &str, exists: bool) -> Option<JoinedWord> {
+    Some(JoinedWord {
+        text: text.into(),
+        syllables: syl(names),
+        exists,
+    })
+}
+
+fn heat(t: &Tables, text: &str) -> f32 {
+    t.interner.get(text).map_or(0.0, |id| {
+        t.counts.heat_now(id, t.tick, config().heat_half_life)
+    })
+}
+
+fn id(t: &Tables, text: &str) -> u32 {
+    t.interner.get(text).unwrap()
+}
+
+fn user_texts(t: &Tables) -> Vec<String> {
+    t.user_words().map_or_else(Vec::new, |d| {
+        d.entries().map(|e| e.text.to_string()).collect()
+    })
+}
+
+fn haode() -> Commit {
+    commit(
+        vec![seg("豪", true), seg("的", true)],
+        None,
+        joined("豪的", "hao de", false),
+    )
+}
+
+#[test]
+fn explicit_selections_count_two_shares_and_sentence_words_one() {
+    let c = config();
+    let mut t = Tables::default();
+    t.apply(
+        &commit(vec![seg("我", true), seg("爱", false)], None, None),
+        &c,
+    );
+    assert_eq!(t.tick(), 1);
+    assert_eq!((heat(&t, "我"), heat(&t, "爱")), (2.0, 1.0));
+    assert!((t.weight("我", &c) - 3f32.ln()).abs() < 1e-6);
+    assert_eq!(t.weight("没见过", &c), 0.0);
+    let capped = LearnerConfig {
+        weight_cap: 0.5,
+        ..c
+    };
+    assert_eq!(t.weight("我", &capped), 0.5);
+}
+
+#[test]
+fn bigrams_and_trigrams_follow_the_chain_from_the_context() {
+    let c = config();
+    let mut t = Tables::default();
+    t.apply(
+        &commit(vec![seg("爱", false), seg("北京", false)], Some("我"), None),
+        &c,
+    );
+    let (wo, ai, bj) = (id(&t, "我"), id(&t, "爱"), id(&t, "北京"));
+    assert_eq!((t.ngram.bigram(wo, ai), t.ngram.bigram(ai, bj)), (1, 1));
+    assert_eq!(t.ngram.trigram(wo, ai, bj), 1);
+    assert_eq!(t.sizes().ngrams, 3);
+    assert_eq!(heat(&t, "我"), 0.0, "the context is not counted again");
+    assert!(t.personal_log_prob(&["我"], "爱", &c).is_some());
+    assert_eq!(t.personal_log_prob(&["北京"], "爱", &c), None);
+    assert_eq!(t.personal_log_prob(&[], "爱", &c), None);
+}
+
+#[test]
+fn raw_segments_break_the_chain_and_are_not_counted() {
+    let c = config();
+    let mut t = Tables::default();
+    t.apply(
+        &commit(vec![seg("我", true), raw("i"), seg("爱", true)], None, None),
+        &c,
+    );
+    assert!(t.interner.get("i").is_none());
+    assert_eq!(t.sizes().ngrams, 0);
+    assert_eq!(heat(&t, "爱"), 2.0);
+}
+
+#[test]
+fn texts_with_separators_never_enter_the_tables() {
+    let c = config();
+    let mut t = Tables::default();
+    t.apply(
+        &commit(
+            vec![seg("a\tb", true), seg("x y", true), seg("爱", true)],
+            Some("我 们"),
+            joined("好\n", "hao", false),
+        ),
+        &c,
+    );
+    for bad in ["a\tb", "好\n", "我 们"] {
+        assert!(t.interner.get(bad).is_none(), "{bad:?}");
+    }
+    assert_eq!(heat(&t, "x y"), 2.0);
+    assert_eq!(
+        t.sizes().ngrams,
+        0,
+        "a spaced text never joins the n-gram chain"
+    );
+    assert_eq!(t.sizes().user_words, 0);
+    assert_eq!(render(&t.to_rows()).dropped, 0);
+}
+
+#[test]
+fn a_new_joined_word_is_created_with_initial_heat_and_rebuilt_at_once() {
+    let c = config();
+    let mut t = Tables::default();
+    t.apply(&haode(), &c);
+    assert_eq!(user_texts(&t), ["豪的"]);
+    assert_eq!(t.epoch(), 1);
+    assert_eq!(heat(&t, "豪的"), 2.0);
+    assert_eq!(t.sizes().user_words, 1);
+    t.apply(&haode(), &c);
+    assert_eq!(t.epoch(), 1, "same word again: no rebuild");
+}
+
+#[test]
+fn an_existing_joined_word_is_only_counted() {
+    let c = config();
+    let mut t = Tables::default();
+    t.apply(
+        &commit(
+            vec![seg("好", true), seg("的", true)],
+            None,
+            joined("好的", "hao de", true),
+        ),
+        &c,
+    );
+    assert!(t.user_words().is_none());
+    assert_eq!((t.epoch(), t.sizes().user_words), (0, 0));
+    assert_eq!(heat(&t, "好的"), 2.0);
+}
+
+#[test]
+fn persist_only_marks_and_the_rebuild_waits_for_the_engine() {
+    let c = LearnerConfig {
+        heat_half_life: 1.0,
+        ..config()
+    };
+    let mut t = Tables::default();
+    t.apply(&haode(), &c);
+    for _ in 0..6 {
+        t.apply(&commit(Vec::new(), None, None), &c);
+    }
+    // 热度 2·2^−6 ≈ 0.031 < 0.05，但只在建词、淘汰与 persist 时检查隐藏阈
+    assert_eq!(user_texts(&t), ["豪的"]);
+    t.mark_pending_rebuild(&c);
+    assert_eq!(user_texts(&t), ["豪的"], "persist only marks");
+    t.rebuild_if_pending(&c);
+    assert!(t.user_words().is_none());
+    assert_eq!(t.epoch(), 2);
+}
+
+#[test]
+fn capacity_limits_evict_and_halve() {
+    let c = LearnerConfig {
+        max_counts: 2,
+        max_transitions: 1,
+        ..config()
+    };
+    let mut t = Tables::default();
+    t.apply(
+        &commit(
+            vec![seg("甲", true), seg("乙", true), seg("丙", true)],
+            None,
+            None,
+        ),
+        &c,
+    );
+    assert_eq!(t.sizes().counts, 2);
+    // 两条二元、一条三元超过 1：整体减半，全部归零删除
+    assert_eq!(t.sizes().ngrams, 0);
+    let c = LearnerConfig {
+        max_user_words: 1,
+        ..config()
+    };
+    let mut t = Tables::default();
+    t.apply(&haode(), &c);
+    t.apply(
+        &commit(
+            vec![seg("好", true), seg("哒", true)],
+            None,
+            joined("好哒", "hao da", false),
+        ),
+        &c,
+    );
+    assert_eq!(t.sizes().user_words, 1);
+    assert_eq!(
+        user_texts(&t),
+        ["好哒"],
+        "the colder word was evicted and the book rebuilt"
+    );
+}
+
+#[test]
+fn rows_round_trip_through_from_rows() {
+    let c = config();
+    let mut t = Tables::default();
+    t.apply(
+        &commit(
+            vec![seg("我", true), seg("爱", false), seg("北京", false)],
+            Some("你"),
+            None,
+        ),
+        &c,
+    );
+    t.apply(&haode(), &c);
+    let rows = t.to_rows();
+    let (again, dropped) = Tables::from_rows(rows.clone(), &c);
+    assert_eq!(dropped, 0);
+    assert_eq!(again.to_rows(), rows);
+    assert_eq!(again.tick(), t.tick());
+    assert_eq!(user_texts(&again), user_texts(&t));
+}
+
+#[test]
+fn from_rows_enforces_caps_and_reports_drops() {
+    let rows = Rows {
+        tick: 5,
+        counts: ["甲", "乙", "丙"]
+            .map(|text| CountRow {
+                text: text.into(),
+                heat: 1.0,
+                last_tick: 5,
+            })
+            .to_vec(),
+        ..Rows::default()
+    };
+    let c = LearnerConfig {
+        max_counts: 1,
+        ..config()
+    };
+    let (t, dropped) = Tables::from_rows(rows, &c);
+    assert_eq!((t.sizes().counts, dropped), (1, 2));
+}
+
+#[test]
+fn compaction_keeps_tables_and_user_book_intact() {
+    let c = LearnerConfig {
+        max_counts: 10,
+        ..config()
+    };
+    let mut t = Tables::default();
+    t.apply(&haode(), &c);
+    for i in 0..1500 {
+        t.apply(&commit(vec![seg(&format!("词{i}"), true)], None, None), &c);
+    }
+    let rows = t.to_rows();
+    let epoch = t.epoch();
+    assert!(t.interner.len() > 1500);
+    assert!(t.compact_if_bloated());
+    assert!(t.interner.len() < 1500);
+    assert_eq!(t.to_rows(), rows);
+    assert_eq!(t.epoch(), epoch);
+    assert_eq!(user_texts(&t), ["豪的"]);
+    assert!(!t.compact_if_bloated(), "nothing left to reclaim");
+}

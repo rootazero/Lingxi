@@ -242,6 +242,127 @@ fn learn_refuses_a_non_empty_directory_and_leaves_it_alone() {
 }
 
 #[test]
+fn learning_on_without_a_learner_is_a_usage_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lx = sample_lm(tmp.path());
+    let set = fixture("tests/fixtures/eval-sample.tsv");
+    let out = lingxi(&[
+        "eval",
+        "--set",
+        set.to_str().unwrap(),
+        "--dict",
+        &lx,
+        "--learning",
+        "on",
+    ]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("--learner"), "{}", stderr(&out));
+}
+
+/// `eval --learner <path>` 挂载后的报告。
+fn mount_report(tmp: &Path, learner: &Path) -> (Output, String) {
+    let lx = sample_lm(tmp);
+    let set = fixture("tests/fixtures/eval-sample.tsv");
+    let report = tmp.join("r.md");
+    let out = lingxi(&[
+        "eval",
+        "--set",
+        set.to_str().unwrap(),
+        "--dict",
+        &lx,
+        "--learner",
+        learner.to_str().unwrap(),
+        "--report",
+        report.to_str().unwrap(),
+    ]);
+    let md = std::fs::read_to_string(&report).unwrap_or_default();
+    (out, md)
+}
+
+#[test]
+fn a_missing_learner_directory_mounts_empty_and_is_not_created() {
+    let tmp = tempfile::tempdir().unwrap();
+    let missing = tmp.path().join("missing");
+    let (out, md) = mount_report(tmp.path(), &missing);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(md.contains("用户词 0、计数 0、n-gram 0"), "{md}");
+    assert!(md.contains("损坏文件 []"), "{md}");
+    assert!(!missing.exists(), "the mount never writes");
+}
+
+#[test]
+fn a_learner_path_that_is_a_file_mounts_empty_and_leaves_the_file_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = write(tmp.path(), "plain", "x");
+    let (out, md) = mount_report(tmp.path(), Path::new(&file));
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(md.contains("用户词 0、计数 0、n-gram 0"), "{md}");
+    // 三个表都读不出（不是「不存在」），按加载规则报损坏；改名也失败，文件原样
+    assert!(md.contains("words.tsv (rename to .corrupt failed"), "{md}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "x");
+}
+
+fn learn_with(dict: &str, dir: &Path, extra: &[&str]) -> (Output, String) {
+    let set = fixture("tests/fixtures/eval-sample.tsv");
+    let report = dir.with_extension("md");
+    let mut args = vec![
+        "eval",
+        "--set",
+        set.to_str().unwrap(),
+        "--dict",
+        dict,
+        "--learn",
+        dir.to_str().unwrap(),
+        "--report",
+        report.to_str().unwrap(),
+    ];
+    args.extend_from_slice(extra);
+    let out = lingxi(&args);
+    let md = std::fs::read_to_string(&report).unwrap_or_default();
+    (out, md)
+}
+
+#[test]
+fn learn_honours_the_limit_and_skips_sentences_over_max_keys() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lx = sample_lm(tmp.path());
+    let (out, md) = learn_with(&lx, &tmp.path().join("limited"), &["--limit", "3"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(md.contains("| 教学句数 | 3 |"), "{md}");
+    // 样例集的按键长 5、5、7、7：max_keys=5 时后两句评测跳过、也不教
+    let (out, md) = learn_with(&lx, &tmp.path().join("short"), &["--tune", "max_keys=5"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(md.contains("| 教学句数 | 2 |"), "{md}");
+}
+
+#[cfg(unix)]
+#[test]
+fn learn_reports_a_failed_persist() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let lx = sample_lm(tmp.path());
+    let dir = tmp.path().join("readonly");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let (out, _) = learn_with(&lx, &dir, &[]);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("persist"), "{}", stderr(&out));
+    assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+}
+
+#[test]
+fn synth_learning_rejects_an_empty_dictionary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dict = write(tmp.path(), "empty.tsv", "# 空词库\n");
+    let out_dir = tmp.path().join("out");
+    let out = lingxi(&["synth-learning", out_dir.to_str().unwrap(), "--dict", &dict]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("no entries"), "{}", stderr(&out));
+    assert!(!out_dir.exists());
+}
+
+#[test]
 fn synth_learning_is_deterministic_and_loads_cleanly() {
     let tmp = tempfile::tempdir().unwrap();
     let dict = fixture("../../assets/sample/sample.tsv");

@@ -51,6 +51,7 @@ pub fn run(options: &Options) -> CommandResult {
     let texts = count_texts(&base.dict, &words, options.counts, &mut rng);
     let pairs = transitions(texts.len(), options.transitions, &mut rng);
     write_tables(&options.dir, &words, &texts, &pairs)?;
+    // 打印的是生成的条数；文本含制表符 / 换行时行函数返回 None、该行不写，文件里的行数会少于它
     println!(
         "synth-learning: words {} counts {} transitions {} → {}",
         words.len(),
@@ -158,6 +159,7 @@ fn transitions(texts: usize, n: usize, rng: &mut SplitMix64) -> Vec<(usize, usiz
     out
 }
 
+/// 直接 `std::fs::write`，不走学习层的原子写（临时文件 + rename）：这是离线开发工具，中途失败重跑即可。
 fn write_tables(
     dir: &Path,
     words: &[Word],
@@ -182,4 +184,27 @@ fn write_tables(
     std::fs::write(dir.join(WORDS_FILE), w)?;
     std::fs::write(dir.join(COUNTS_FILE), c)?;
     std::fs::write(dir.join(NGRAM_FILE), g)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lingxi_engine::testkit::sample_dictionary;
+
+    #[test]
+    fn a_small_dictionary_stops_at_the_attempt_cap_instead_of_looping() {
+        let dict = sample_dictionary();
+        let mut rng = SplitMix64(7);
+        let wanted = 100_000;
+        let words = user_words(&dict, wanted, &mut rng);
+        // 样例词库只有几十个 ≤ 4 字的词，两两拼接的不同文本远不到 10 万条
+        assert!(!words.is_empty() && words.len() < wanted, "{}", words.len());
+        let texts = count_texts(&dict, &words, wanted + words.len(), &mut rng);
+        assert!(texts.len() < wanted + words.len());
+        assert!(
+            texts.len() >= words.len(),
+            "every user word text is counted"
+        );
+        assert!(transitions(0, 5, &mut rng).is_empty());
+    }
 }

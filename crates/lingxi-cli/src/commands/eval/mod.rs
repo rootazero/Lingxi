@@ -43,8 +43,14 @@ pub struct Options {
     /// 挂载已有学习目录（spec §11.2）：从不落盘
     #[arg(long)]
     pub learner: Option<PathBuf>,
-    /// 挂载后的学习开关：off（默认，只读）或 on（每句末 Space 照常回调 on_commit，但不落盘）
-    #[arg(long, default_value = "off", value_parser = ["on", "off"])]
+    /// 挂载后的学习开关：off（默认，只读）或 on（每句末 Space 照常回调 on_commit，但不落盘）；
+    /// on 必须配 --learner，否则是用法错误
+    #[arg(
+        long,
+        default_value = "off",
+        value_parser = ["on", "off"],
+        requires_if("on", "learner")
+    )]
     pub learning: String,
 }
 

@@ -206,6 +206,27 @@ mod tests {
     }
 
     #[test]
+    fn longest_match_never_looks_past_max_syllables_chars() {
+        use lingxi_engine::Entry;
+        // 手写的合成词库：9 字词（文本长度不受音节数约束，词库照收）只能被不截断的实现整段吃下
+        let dict = Dictionary::from_entries(vec![
+            Entry::new("甲乙丙丁戊己庚辛壬", "jia", 9).unwrap(),
+            Entry::new("甲", "jia", 1).unwrap(),
+            Entry::new("乙丙丁戊己庚辛壬", "yi", 1).unwrap(),
+        ])
+        .unwrap();
+        let index = text_index(&dict);
+        let segments = segment("甲乙丙丁戊己庚辛壬", &index, &dict);
+        let texts: Vec<&str> = segments.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, ["甲", "乙丙丁戊己庚辛壬"]);
+        assert!(
+            segments
+                .iter()
+                .all(|s| s.text.chars().count() <= MAX_SYLLABLES)
+        );
+    }
+
+    #[test]
     fn a_text_with_several_readings_takes_the_likeliest_slot() {
         let dict = sample_dictionary();
         let index = text_index(&dict);

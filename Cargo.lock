@@ -238,6 +238,7 @@ dependencies = [
  "clap",
  "lingxi-dict",
  "lingxi-engine",
+ "lingxi-learning",
  "tempfile",
 ]
 

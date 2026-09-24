@@ -16,8 +16,10 @@ workspace = true
 [dependencies]
 clap.workspace = true
 lingxi-engine.workspace = true
+lingxi-learning.workspace = true
 
 [dev-dependencies]
 lingxi-dict.workspace = true
 lingxi-engine = { workspace = true, features = ["testkit"] }
+lingxi-learning = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true

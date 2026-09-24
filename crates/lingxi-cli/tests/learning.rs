@@ -1,0 +1,150 @@
+//! 学习层的命令行接线（spec §11.2，分期 4）：`--learner` 挂载、`--learn` 三步学习回归、
+//! `synth-learning` 合成表。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const FILES: [&str; 3] = ["words.tsv", "counts.tsv", "ngram.tsv"];
+
+fn lingxi(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_lingxi"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8(output.stdout.clone()).unwrap()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn sample_lm(dir: &Path) -> String {
+    lingxi_engine::testkit::write_sample_lx(dir)
+        .to_str()
+        .unwrap()
+        .to_string()
+}
+
+fn write(dir: &Path, name: &str, body: &str) -> String {
+    let path = dir.join(name);
+    std::fs::write(&path, body).unwrap();
+    path.to_str().unwrap().to_string()
+}
+
+fn snapshot(dir: &Path) -> Vec<Vec<u8>> {
+    FILES
+        .iter()
+        .map(|name| std::fs::read(dir.join(name)).unwrap())
+        .collect()
+}
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(name)
+}
+
+#[test]
+fn a_mounted_learner_flips_a_sentence_and_never_writes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lx = sample_lm(tmp.path());
+    let learn_dir = tmp.path().join("learn");
+    lingxi_learning::testkit::write_sample_tables(&learn_dir);
+    let before = snapshot(&learn_dir);
+    let learn = learn_dir.to_str().unwrap();
+    let set = write(
+        tmp.path(),
+        "set.tsv",
+        "# 学习挂载\n你好得\tnihaode\tnihcde\n",
+    );
+    let off = lingxi(&["eval", "--set", &set, "--dict", &lx]);
+    assert!(
+        stdout(&off).contains("top1 0.00% (0/1)"),
+        "{}",
+        stdout(&off)
+    );
+    let report = tmp.path().join("r.md");
+    let on = lingxi(&[
+        "eval",
+        "--set",
+        &set,
+        "--dict",
+        &lx,
+        "--learner",
+        learn,
+        "--report",
+        report.to_str().unwrap(),
+    ]);
+    assert!(on.status.success(), "{}", stderr(&on));
+    // 固定件的个人二元「你好 → 得」把首选从「你好的」翻成「你好得」
+    assert!(
+        stdout(&on).contains("top1 100.00% (1/1)"),
+        "{}",
+        stdout(&on)
+    );
+    let md = std::fs::read_to_string(&report).unwrap();
+    assert!(md.contains("learning off"), "{md}");
+    assert!(md.contains("用户词 1、计数 3、n-gram 1"), "{md}");
+    assert!(md.contains("跳过 0 行、丢弃 0 条、损坏文件 []"), "{md}");
+    let learning_on = lingxi(&[
+        "eval",
+        "--set",
+        &set,
+        "--dict",
+        &lx,
+        "--learner",
+        learn,
+        "--learning",
+        "on",
+    ]);
+    assert!(learning_on.status.success(), "{}", stderr(&learning_on));
+    assert!(stdout(&learning_on).contains("top1 100.00% (1/1)"));
+    assert_eq!(snapshot(&learn_dir), before, "the mount never persists");
+}
+
+#[test]
+fn a_corrupt_learning_file_is_reported_and_quarantined() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lx = sample_lm(tmp.path());
+    let learn_dir = tmp.path().join("learn");
+    std::fs::create_dir_all(&learn_dir).unwrap();
+    write(&learn_dir, "words.tsv", "garbage\n");
+    let report = tmp.path().join("r.md");
+    let set = fixture("tests/fixtures/eval-sample.tsv");
+    let out = lingxi(&[
+        "eval",
+        "--set",
+        set.to_str().unwrap(),
+        "--dict",
+        &lx,
+        "--learner",
+        learn_dir.to_str().unwrap(),
+        "--report",
+        report.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let md = std::fs::read_to_string(&report).unwrap();
+    assert!(md.contains("损坏文件 [words.tsv]"), "{md}");
+    assert!(learn_dir.join("words.tsv.corrupt").exists());
+}
+
+#[test]
+fn the_learning_flag_only_takes_on_or_off() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lx = sample_lm(tmp.path());
+    let set = fixture("tests/fixtures/eval-sample.tsv");
+    let out = lingxi(&[
+        "eval",
+        "--set",
+        set.to_str().unwrap(),
+        "--dict",
+        &lx,
+        "--learner",
+        tmp.path().to_str().unwrap(),
+        "--learning",
+        "maybe",
+    ]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("maybe"), "{}", stderr(&out));
+}

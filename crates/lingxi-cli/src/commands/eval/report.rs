@@ -16,6 +16,8 @@ pub struct RunInfo<'a> {
     pub config: &'a EngineConfig,
     pub has_lm: bool,
     pub elapsed: Duration,
+    /// 头部附加说明（学习目录挂载等），每条一行，出现在 config 行之后。
+    pub notes: &'a [String],
 }
 
 pub fn render(info: &RunInfo<'_>, stats: &Stats) -> String {
@@ -62,6 +64,9 @@ fn render_header(info: &RunInfo<'_>, stats: &Stats) -> String {
         }
     ));
     out.push_str(&format!("- config: {}\n", config_line(info.config)));
+    for note in info.notes {
+        out.push_str(&format!("- {note}\n"));
+    }
     out.push_str(&format!(
         "- build: {}，{} {}\n\n",
         if cfg!(debug_assertions) {
@@ -222,5 +227,25 @@ mod tests {
         let line = summary(&stats, 48, Duration::from_millis(1500));
         assert!(line.starts_with("eval: 1 evaluated, 0 skipped (> max_keys 48); top1 100.00% (1/1); chars 100.00% (2/2); p50 0µs p99 0µs; keys 0; 1.5s"), "{line}");
         assert!(line.ends_with("; commit p50 0µs p99 0µs"), "{line}");
+    }
+
+    #[test]
+    fn notes_follow_the_config_line() {
+        let config = EngineConfig::default();
+        let notes = vec!["learner: `x`".to_string()];
+        let info = RunInfo {
+            set: Path::new("s.tsv"),
+            lines: 0,
+            dict: Path::new("d.lx"),
+            dict_bytes: 0,
+            scheme: "quanpin",
+            tunes: &[],
+            config: &config,
+            has_lm: true,
+            elapsed: Duration::ZERO,
+            notes: &notes,
+        };
+        let md = render(&info, &Stats::default());
+        assert!(md.contains("\n- learner: `x`\n- build: "), "{md}");
     }
 }

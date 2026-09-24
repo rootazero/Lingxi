@@ -1,13 +1,15 @@
-//! `lingxi eval`：每句冷启动、逐键喂引擎并计时，末帧首选与参考比对，输出 markdown 报告。
+//! `lingxi eval`：每句冷启动、逐键喂引擎并计时，末帧首选与参考比对，句末 Space 另计上屏键延迟，
+//! 输出 markdown 报告。`--learner` 挂载已有学习目录（从不落盘）；学习相关的接线在 learn.rs。
+mod learn;
 mod metrics;
 mod report;
 mod set;
 
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use clap::Args;
-use lingxi_engine::{Base, Engine, EngineConfig, Frame, InputScheme, KeyEvent};
+use lingxi_engine::{Base, Engine, EngineConfig, Frame, InputScheme, KeyEvent, Learner};
 
 use super::CommandResult;
 use crate::tune;
@@ -34,47 +36,118 @@ pub struct Options {
     /// markdown 报告路径；父目录不存在会创建
     #[arg(long)]
     pub report: Option<PathBuf>,
+    /// 挂载已有学习目录（spec §11.2）：从不落盘
+    #[arg(long)]
+    pub learner: Option<PathBuf>,
+    /// 挂载后的学习开关：off（默认，只读）或 on（每句末 Space 照常回调 on_commit，但不落盘）
+    #[arg(long, default_value = "off", value_parser = ["on", "off"])]
+    pub learning: String,
+}
+
+/// 与学习层无关、各遍评测共用的输入。
+struct Setup {
+    config: EngineConfig,
+    cases: Vec<set::Case>,
+    dict_bytes: u64,
+}
+
+/// 一遍评测的结果。
+struct Pass {
+    stats: Stats,
+    has_lm: bool,
+    elapsed: Duration,
 }
 
 pub fn run(options: &Options) -> CommandResult {
+    let setup = prepare(options)?;
+    let mount = options
+        .learner
+        .as_deref()
+        .map(|dir| learn::mount(dir, options.learning == "on"));
+    let notes: Vec<String> = mount.iter().map(learn::Mount::note).collect();
+    let pass = evaluate(options, &setup, mount.map(learn::Mount::into_learner))?;
+    finish(options, &setup, &pass, &notes, "")
+}
+
+fn prepare(options: &Options) -> Result<Setup, Box<dyn std::error::Error>> {
     let scheme = InputScheme::by_name(&options.scheme)
         .ok_or_else(|| format!("unknown scheme `{}`; use quanpin or xiaohe", options.scheme))?;
     let config = tune::apply(EngineConfig::new(scheme), &options.tunes)?;
     let src = std::fs::read_to_string(&options.set)?;
     let cases = set::parse_set(&src, &options.scheme)?;
     let dict_bytes = std::fs::metadata(&options.dict)?.len();
+    Ok(Setup {
+        config,
+        cases,
+        dict_bytes,
+    })
+}
+
+/// 按 `--limit` 截取的用例；超过 max_keys 的由调用方跳过（评测计数、教学直接略过）。
+fn limited(setup: &Setup, limit: Option<usize>) -> impl Iterator<Item = &set::Case> {
+    setup.cases.iter().take(limit.unwrap_or(usize::MAX))
+}
+
+/// 一遍评测；`learner` 为 (学习层, 学习开关)。
+fn evaluate(
+    options: &Options,
+    setup: &Setup,
+    learner: Option<(Box<dyn Learner>, bool)>,
+) -> Result<Pass, Box<dyn std::error::Error>> {
     let base = Base::open(&options.dict)?;
     let has_lm = base.lm.is_some();
-    let mut engine = Engine::new(base, config);
+    let mut engine = Engine::new(base, setup.config);
+    if let Some((learner, learning)) = learner {
+        engine = engine.with_learner(learner);
+        engine.set_learning(learning);
+    }
     let mut stats = Stats::default();
     let started = Instant::now();
-    for case in cases.iter().take(options.limit.unwrap_or(usize::MAX)) {
-        if case.keys.len() > config.max_keys {
+    for case in limited(setup, options.limit) {
+        if case.keys.len() > setup.config.max_keys {
             stats.skipped += 1;
             continue;
         }
         let hypothesis = convert(&mut engine, &case.keys, &mut stats);
         stats.record(case.line, &case.sentence, &hypothesis);
     }
-    let elapsed = started.elapsed();
+    Ok(Pass {
+        stats,
+        has_lm,
+        elapsed: started.elapsed(),
+    })
+}
+
+/// 写报告（`section` 追加在末尾）并打印摘要。
+fn finish(
+    options: &Options,
+    setup: &Setup,
+    pass: &Pass,
+    notes: &[String],
+    section: &str,
+) -> CommandResult {
     let info = RunInfo {
         set: &options.set,
-        lines: cases.len(),
+        lines: setup.cases.len(),
         dict: &options.dict,
-        dict_bytes,
+        dict_bytes: setup.dict_bytes,
         scheme: &options.scheme,
         tunes: &options.tunes,
-        config: &config,
-        has_lm,
-        elapsed,
+        config: &setup.config,
+        has_lm: pass.has_lm,
+        elapsed: pass.elapsed,
+        notes,
     };
     if let Some(path) = &options.report {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(path, report::render(&info, &stats))?;
+        std::fs::write(path, report::render(&info, &pass.stats) + section)?;
     }
-    println!("{}", report::summary(&stats, config.max_keys, elapsed));
+    println!(
+        "{}",
+        report::summary(&pass.stats, setup.config.max_keys, pass.elapsed)
+    );
     Ok(())
 }
 

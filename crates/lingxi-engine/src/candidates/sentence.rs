@@ -12,6 +12,13 @@ pub struct Bound {
     pub raw: bool,
 }
 
+/// 整句的一条弧：词库词（base 或用户词 id）或占位弧的原始字母。上屏时逐段展开（spec §8.1）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Part {
+    Word(WordId),
+    Raw(String),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sentence {
     pub text: String,
@@ -28,6 +35,8 @@ pub struct Sentence {
     pub last_word: Option<WordId>,
     pub word_count: usize,
     pub bounds: Vec<Bound>,
+    /// 逐弧的词或原始字母，按从前到后。
+    pub parts: Vec<Part>,
 }
 
 impl Sentence {
@@ -64,6 +73,7 @@ pub fn sentences(
 fn from_trace(trace: &Trace<'_>, lexicon: &Lexicon<'_>, keys: &[u8]) -> Sentence {
     let mut text = String::new();
     let mut bounds = Vec::new();
+    let mut parts = Vec::new();
     let mut word_count = 0;
     let mut last_word = None;
     for arc in &trace.arcs {
@@ -72,12 +82,14 @@ fn from_trace(trace: &Trace<'_>, lexicon: &Lexicon<'_>, keys: &[u8]) -> Sentence
                 text.push_str(lexicon.text(word).unwrap_or(""));
                 word_count += 1;
                 last_word = Some(word);
+                parts.push(Part::Word(word));
                 bounds.extend(arc.bounds.iter().map(|&end| Bound { end, raw: false }));
             }
             None => {
-                let raw = keys.get(arc.start..arc.end).unwrap_or(&[]);
-                text.push_str(&String::from_utf8_lossy(raw));
+                let raw = String::from_utf8_lossy(keys.get(arc.start..arc.end).unwrap_or(&[]));
+                text.push_str(&raw);
                 last_word = None;
+                parts.push(Part::Raw(raw.into_owned()));
                 bounds.push(Bound {
                     end: arc.end,
                     raw: true,
@@ -100,6 +112,7 @@ fn from_trace(trace: &Trace<'_>, lexicon: &Lexicon<'_>, keys: &[u8]) -> Sentence
         last_word,
         word_count,
         bounds,
+        parts,
     }
 }
 

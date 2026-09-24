@@ -36,3 +36,7 @@ pub const COMPLETION_CANDIDATES: usize = 4;
 /// 用户词的一元分下限（奈特，spec §7.2、§8.2，2026-09-24 修订（分期 4））：用户词一元 = 它 + 个人
 /// 权重 `weight(text)`。brainstorm 值，未扫参（spec §13）；可 `--tune user_unigram_floor`。
 pub const USER_UNIGRAM_FLOOR: f32 = -8.0;
+
+/// 建词护栏（spec §8.1，裁决 R6；附录 B 位置为 engine）：拼接词最多几个字。由引擎在上屏时判定，
+/// 不进 `TUNABLES`。
+pub const USER_WORD_MAX_CHARS: usize = 8;

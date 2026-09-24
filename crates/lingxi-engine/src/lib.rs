@@ -4,6 +4,7 @@
 
 pub mod base;
 pub mod candidates;
+pub mod commit;
 pub mod composition;
 pub mod config;
 pub mod constants;
@@ -22,6 +23,7 @@ pub mod types;
 pub mod testkit;
 
 pub use base::Base;
+pub use commit::{LastWord, joined_word};
 pub use config::EngineConfig;
 pub use engine::Engine;
 pub use error::Error;

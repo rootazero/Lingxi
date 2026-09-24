@@ -62,6 +62,7 @@ mod tests {
             last_word: None,
             word_count: 0,
             bounds,
+            parts: Vec::new(),
         }
     }
 

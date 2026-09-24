@@ -186,9 +186,10 @@ fn learn_runs_three_steps_and_writes_the_tables() {
         "{md}"
     );
     assert!(md.contains("| 教学句数 | 4 |"), "{md}");
-    // 好的 / 你好 各一段；你好的、你好得 各切成两段并建出两个用户词；两条二元
+    // 好的 / 你好 各一段；你好的、你好得 各切成两段并建出两个用户词；句内两条二元；每句从句首教起，
+    // 另有 `<s> → 好的`、`<s> → 你好` 两条二元与 `<s> 你好 → 的`、`<s> 你好 → 得` 两条三元（`<s>` 不计数）
     assert!(
-        md.contains("| 学习目录 | 用户词 2、计数 6、n-gram 2 |"),
+        md.contains("| 学习目录 | 用户词 2、计数 6、n-gram 6 |"),
         "{md}"
     );
     let both = lingxi(&[
@@ -216,6 +217,24 @@ fn learn_into(dict: &str, dir: &Path) -> Output {
         "--learn",
         dir.to_str().unwrap(),
     ])
+}
+
+#[test]
+fn learn_teaches_the_sentence_start_of_every_sentence() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lx = sample_lm(tmp.path());
+    let learn_dir = tmp.path().join("learn");
+    let out = learn_into(&lx, &learn_dir);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let ngram = std::fs::read_to_string(learn_dir.join("ngram.tsv")).unwrap();
+    for line in [
+        "<s>\t好的\t1",
+        "<s>\t你好\t3",
+        "<s> 你好\t的\t1",
+        "<s> 你好\t得\t1",
+    ] {
+        assert!(ngram.lines().any(|l| l == line), "{line:?} in {ngram}");
+    }
 }
 
 #[test]

@@ -141,6 +141,15 @@ mod tests {
         );
         // 词本身可以含空格（它独占一列），前文不行
         assert!(ngram_line(&["我"], "A 股", 1).is_some());
+        // 句首前文 `<s>` 字面写出
+        assert_eq!(
+            ngram_line(&["<s>"], "我", 3).as_deref(),
+            Some("<s>\t我\t3\n")
+        );
+        assert_eq!(
+            ngram_line(&["<s>", "我"], "爱", 1).as_deref(),
+            Some("<s> 我\t爱\t1\n")
+        );
     }
 
     #[test]

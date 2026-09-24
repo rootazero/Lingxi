@@ -44,7 +44,7 @@ lingxi-format   .lx 容器：32 字节 header、分节表、零拷贝 Table<T>/T
 - **学习数据以文本为键**，用户词 id 高位 0x8000_0000 标记（`lexicon::USER_WORD_TAG`，`WordId` 仍是 u32 别名），只在两次用户词典重建之间有效（重建只在合成为空时发生），`Lexicon` 统一查 base 与 user 两本词典（spec §7.5、§8；2026-09-24 修订（分期 4））。
 - **按键流水线**（lingxi-engine）：`KeyEvent` → `composition`（已上屏段 + 剩余键，纯数据）→ `dag`（音节 DAG；无法解释的键成 1 键占位边；边带 `SpellingKind`，路径带 `SpellingStats`；拼写惩罚进 `scorer.rs` 的转移分；模糊音与邻键纠错默认关（`--tune` 开），纠错两遍枚举、每路径至多 1 条）→ `lattice/arcs`（每格取词按拼写类型：全精确或只含模糊/纠错 6，含简拼/半音节 20）→ `lattice/beam`（束宽 8、按末词合并、同分按精确键数）→ `candidates`（整句 K=3 条按「含简拼/半音节」分层全进候选（R1）→ 前缀词与补全统一归并：覆盖键数、完整匹配、全 Exact、用户词（is_user && all_exact）、分数（R2/R3）；按文本去重）→ `preedit` → `Frame`；全覆盖上屏经 `commit.rs` 展开成 `Commit` 回调 `Learner::on_commit`（`engine/learning.rs`）。`engine.rs` 只做事件分发；转移分只在 `scorer.rs` 一处定义。
 - **增量**：节点 j 只依赖前 j 个键与首词上下文；追加键只算新节点，退格弹节点，部分上屏 / 上下文变化 / `reset` 整体重放。`tests/lattice_prop.rs` 保证逐键结果等于整体重算。
-- **首词上下文**：本次已上屏段末词 > 引擎记住的上次上屏末词 > `<s>`（SSUC）。`Escape` 不清记忆，`reset()` 清。
+- **首词上下文**：本次已上屏段末词 > 引擎记住的上次上屏末词 > `<s>`（静态查 SSUC，个人 n-gram 查前文 `<s>`；学习层把 `Commit.context == None` 记成 `<s>` 起链）。`Escape` 不清记忆，`reset()` 清。
 - **无语言模型的 Base**（`assets/sample/sample.tsv`）退化为一元，只测状态机与排序规则，不测准确率；`eval` 对它只告警不报错。
 - **trait 接缝**（spec §5.3 / §8.1；`Learner` 由 lingxi-learning 的 `FileLearner` 实现，`SentenceScorer` 的签名在 lingxi-ai spec 定，不在按键同步路径上调用）：`Learner`（用户词、个人 n-gram、上屏回调；`on_commit` 在 `engine/learning.rs` 的 `finish_commit`）与 `SentenceScorer`（前 K=3 条整句重打分，AI 重排的落点）。
 - `testkit` feature 把固定件构造暴露给 lingxi-cli 的测试，不是引擎 API。

@@ -97,6 +97,8 @@ fn prepare_dir(dir: &Path) -> CommandResult {
 
 /// 教学（教师强制）：每句参考文本按 base 词库最长匹配切段、全部当显式点选，`joined` 按引擎同一规则
 /// 经 `Lexicon`（base + 正在长出来的用户词典）填，逐句喂 `on_commit`；最后落盘。返回教学句数。
+/// 每句 `context = None`、句间不带前文：学习层把它当句首，每句都记 `<s> → 首段` 与
+/// `<s> 首段 → 次段`（spec §11.2，2026-09-24 修订（分期 4，句首上下文））。
 fn teach(
     options: &Options,
     setup: &Setup,

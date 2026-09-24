@@ -9,7 +9,7 @@ use lingxi_engine::scorer::{Context, MISSING_LOGP, Scorer, mix};
 use lingxi_engine::testkit::{
     FakeLearner, sample_base_with_lm, sample_dictionary, user_dictionary,
 };
-use lingxi_engine::{Base, EngineConfig, Learner, WordId};
+use lingxi_engine::{Base, EngineConfig, Learner, SENTENCE_START, WordId};
 
 fn id(base: &Base, text: &str) -> WordId {
     base.dict.entries().find(|e| e.text == text).unwrap().id
@@ -76,7 +76,7 @@ fn personal_bigram_interpolates_in_probability_space() {
     let expected = (0.6 * static_score.exp() + 0.4 * (-0.5f32).exp()).ln();
     let got = personal.breakdown(Context::Word(wo), xian, &exact()).score;
     assert!((got - expected).abs() < 1e-5, "{got} vs {expected}");
-    // 句首不插值；learner 对这一对不给分（前词没见过）也不插值
+    // FakeLearner 没有 (`<s>`, 先)：句首不插值；没有 (我, 线)：也不插值
     assert_eq!(
         personal.breakdown(Context::Start, xian, &exact()),
         plain.breakdown(Context::Start, xian, &exact())
@@ -84,6 +84,32 @@ fn personal_bigram_interpolates_in_probability_space() {
     assert_eq!(
         personal.breakdown(Context::Word(wo), xian_line, &exact()),
         plain.breakdown(Context::Word(wo), xian_line, &exact())
+    );
+}
+
+#[test]
+fn sentence_start_asks_the_learner_with_the_reserved_context() {
+    assert_eq!(SENTENCE_START, "<s>");
+    let base = sample_base_with_lm();
+    let learner = FakeLearner {
+        bigrams: HashMap::from([((SENTENCE_START.to_string(), "先".to_string()), (-0.5, 0.4))]),
+        ..FakeLearner::default()
+    };
+    let config = EngineConfig::default();
+    let personal = scorer(&base, &learner, &config);
+    let plain = Scorer::for_base(&base, &config);
+    let (xian, xian_line) = (id(&base, "先"), id(&base, "线"));
+    let static_score = plain.breakdown(Context::Start, xian, &exact()).score;
+    let expected = (0.6 * static_score.exp() + 0.4 * (-0.5f32).exp()).ln();
+    let got = personal.breakdown(Context::Start, xian, &exact()).score;
+    assert!((got - expected).abs() < 1e-5, "{got} vs {expected}");
+    // 前缀候选走同一处：base 词另加的 weight 为 0，排序分即插值后的转移分
+    let prefix = personal.prefix_score(Context::Start, xian, &exact());
+    assert!((prefix - expected).abs() < 1e-5, "{prefix} vs {expected}");
+    // learner 对句首这一对不给分：与静态分逐位相同
+    assert_eq!(
+        personal.breakdown(Context::Start, xian_line, &exact()),
+        plain.breakdown(Context::Start, xian_line, &exact())
     );
 }
 

@@ -1,6 +1,6 @@
 //! 学习层的属性测试（spec §11.1 分期 4）：TSV 往返、落盘再打开等价、容量上限、热度衰减单调。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use lingxi_engine::{Commit, CommittedSegment, JoinedWord, Learner, SegmentSource};
+use lingxi_engine::{Commit, CommittedSegment, JoinedWord, Learner, SENTENCE_START, SegmentSource};
 use lingxi_learning::counts::decay;
 use lingxi_learning::tsv::read::load;
 use lingxi_learning::tsv::write::{render, write_all};
@@ -29,13 +29,24 @@ fn rows() -> impl Strategy<Value = Rows> {
         heat,
         last_tick,
     });
-    let ngram = (prop::collection::vec(text(), 1..=2), text(), 1u32..1000).prop_map(
-        |(context, word, count)| NgramRow {
-            context,
-            word,
-            count,
-        },
-    );
+    // 前文首位以一定概率取句首记号 `<s>`：`rows()` 原本生成不了它（`text()` 出不了 `<`），
+    // `tsv_round_trips` 因此覆盖不到 `<s>` 行
+    let ngram = (
+        prop::collection::vec(text(), 1..=2),
+        text(),
+        1u32..1000,
+        any::<bool>(),
+    )
+        .prop_map(|(mut context, word, count, starts_sentence)| {
+            if starts_sentence {
+                context[0] = SENTENCE_START.to_string();
+            }
+            NgramRow {
+                context,
+                word,
+                count,
+            }
+        });
     (
         any::<u32>(),
         prop::collection::vec(word, 0..8),
@@ -117,7 +128,8 @@ proptest! {
         let reopened = FileLearner::open(dir.path(), config);
         prop_assert_eq!(reopened.table_sizes(), learner.table_sizes());
         prop_assert_eq!(reopened.tick(), learner.tick());
-        for a in VOCAB {
+        // 前文取值含句首记号 `<s>`（context 为 None 的上屏以它起链）
+        for a in VOCAB.iter().copied().chain([SENTENCE_START]) {
             prop_assert_eq!(reopened.weight(a), learner.weight(a));
             for b in VOCAB {
                 prop_assert_eq!(reopened.personal_log_prob(&[a], b), learner.personal_log_prob(&[a], b));

@@ -1,5 +1,6 @@
 //! 个人 n-gram（spec §8.2）：二元与三元计数（u32，不带 tick）。一元不另存：c(v)、c(w)、N 由二元表
 //! 推出并增量维护。超限整体减半、归零项删除。打分只用二元；三元 v1 只记录与落盘（spec §13）。
+//! 句首前文 `<s>` 与普通前词同表同公式（2026-09-24 修订（分期 4，句首上下文））。
 use foldhash::HashMap;
 
 use crate::config::LearnerConfig;

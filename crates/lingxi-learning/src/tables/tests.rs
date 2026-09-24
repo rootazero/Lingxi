@@ -1,5 +1,5 @@
 use super::*;
-use lingxi_engine::{JoinedWord, syllable_id};
+use lingxi_engine::{JoinedWord, SENTENCE_START, syllable_id};
 
 use crate::tsv::write::render;
 
@@ -123,8 +123,107 @@ fn raw_segments_break_the_chain_and_are_not_counted() {
         &c,
     );
     assert!(t.interner.get("i").is_none());
-    assert_eq!(t.sizes().ngrams, 0);
+    // 只有句首那一条 `<s> → 我`；`Raw` 之后不以 `<s>` 重起
+    let (start, wo, ai) = (id(&t, SENTENCE_START), id(&t, "我"), id(&t, "爱"));
+    assert_eq!(t.sizes().ngrams, 1);
+    assert_eq!(t.ngram.bigram(start, wo), 1);
+    assert_eq!(t.ngram.bigram(start, ai) + t.ngram.bigram(wo, ai), 0);
     assert_eq!(heat(&t, "爱"), 2.0);
+}
+
+#[test]
+fn a_sentence_start_commit_chains_from_the_reserved_context() {
+    let c = config();
+    let mut t = Tables::default();
+    t.apply(
+        &commit(
+            vec![seg("我", true), seg("爱", false), seg("北京", false)],
+            None,
+            None,
+        ),
+        &c,
+    );
+    let (start, wo, ai, bj) = (
+        id(&t, SENTENCE_START),
+        id(&t, "我"),
+        id(&t, "爱"),
+        id(&t, "北京"),
+    );
+    assert_eq!(t.ngram.bigram(start, wo), 1);
+    assert_eq!(t.ngram.trigram(start, wo, ai), 1);
+    assert_eq!(
+        (t.ngram.bigram(wo, ai), t.ngram.trigram(wo, ai, bj)),
+        (1, 1)
+    );
+    // `<s>` 只作前文：不计数、不进计数表与用户词表
+    assert_eq!(heat(&t, SENTENCE_START), 0.0);
+    assert!(
+        t.to_rows()
+            .counts
+            .iter()
+            .all(|row| row.text != SENTENCE_START)
+    );
+    assert_eq!(
+        t.sizes(),
+        TableSizes {
+            user_words: 0,
+            counts: 3,
+            ngrams: 5
+        }
+    );
+    // c(<s>) = 1，K = 8：μ = 1/9
+    let (_, mu) = t.personal_log_prob(&[SENTENCE_START], "我", &c).unwrap();
+    assert!((mu - 1.0 / 9.0).abs() < 1e-6, "{mu}");
+}
+
+#[test]
+fn an_invalid_context_is_not_a_sentence_start() {
+    let c = config();
+    let mut t = Tables::default();
+    t.apply(
+        &commit(vec![seg("爱", true), seg("你", true)], Some("我 们"), None),
+        &c,
+    );
+    assert!(t.interner.get(SENTENCE_START).is_none());
+    assert!(
+        t.to_rows()
+            .ngrams
+            .iter()
+            .all(|row| row.context[0] != SENTENCE_START)
+    );
+    assert_eq!(t.sizes().ngrams, 1, "爱 → 你");
+
+    // `Some("")` 最容易和 `None`（句首）混淆：也不当句首
+    let mut t2 = Tables::default();
+    t2.apply(&commit(vec![seg("爱", true)], Some(""), None), &c);
+    assert!(t2.interner.get(SENTENCE_START).is_none());
+}
+
+#[test]
+fn a_segment_spelled_like_the_marker_is_raw() {
+    let c = config();
+    let mut t = Tables::default();
+    t.apply(
+        &commit(
+            vec![seg(SENTENCE_START, true), seg("我", true)],
+            Some("你"),
+            joined(SENTENCE_START, "hao", false),
+        ),
+        &c,
+    );
+    // 按 `Raw` 处理：不驻留、不计数，打断链，`你 → <s>` 与 `<s> → 我` 都不记
+    assert!(t.interner.get(SENTENCE_START).is_none());
+    assert_eq!(t.sizes().ngrams, 0);
+    assert_eq!(heat(&t, "我"), 2.0);
+    // 拼接词文本恰为 `<s>` 同样不计数、不建用户词（M1）
+    assert_eq!(
+        t.sizes(),
+        TableSizes {
+            user_words: 0,
+            counts: 1,
+            ngrams: 0
+        }
+    );
 }
 
 #[test]
@@ -377,6 +476,17 @@ fn from_rows_drops_sum_counts_words_and_ngrams() {
     assert_eq!(dropped, 1 + 1 + 3);
 }
 
+/// 1500 条单词上屏，计数淘汰后留下大量死驻留 id。句首先接一个 `Raw` 段：否则每条都记
+/// `<s> → 词i`，n-gram 让这些文本保持活跃，驻留表就不再臃肿。
+fn fill_with_dead_texts(t: &mut Tables, c: &LearnerConfig) {
+    for i in 0..1500 {
+        t.apply(
+            &commit(vec![raw("x"), seg(&format!("词{i}"), true)], None, None),
+            c,
+        );
+    }
+}
+
 #[test]
 fn compaction_keeps_tables_and_user_book_intact() {
     let c = LearnerConfig {
@@ -385,9 +495,7 @@ fn compaction_keeps_tables_and_user_book_intact() {
     };
     let mut t = Tables::default();
     t.apply(&haode(), &c);
-    for i in 0..1500 {
-        t.apply(&commit(vec![seg(&format!("词{i}"), true)], None, None), &c);
-    }
+    fill_with_dead_texts(&mut t, &c);
     let rows = t.to_rows();
     let epoch = t.epoch();
     assert!(t.interner.len() > 1500);
@@ -415,9 +523,7 @@ fn compaction_keeps_trigrams_and_texts_only_the_user_book_still_holds() {
         ),
         &c,
     );
-    for i in 0..1500 {
-        t.apply(&commit(vec![seg(&format!("词{i}"), true)], None, None), &c);
-    }
+    fill_with_dead_texts(&mut t, &c);
     // 「豪的」只剩用户词典还引用：词表与计数都清掉，不重建
     t.words.evict_over(0, |_| 0.0);
     t.counts.evict_over(0, t.tick, c.heat_half_life);
@@ -427,7 +533,7 @@ fn compaction_keeps_trigrams_and_texts_only_the_user_book_still_holds() {
         .into_iter()
         .filter(|row| row.context.len() == 2)
         .collect();
-    assert_eq!(trigrams.len(), 1, "我 爱 → 你");
+    assert_eq!(trigrams.len(), 3, "<s> 豪 → 的、<s> 我 → 爱、我 爱 → 你");
     assert!(t.compact_if_bloated());
     let after: Vec<NgramRow> = t
         .to_rows()

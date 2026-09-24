@@ -164,6 +164,31 @@ mod tests {
     }
 
     #[test]
+    fn sentence_start_transitions_survive_persist_and_reopen() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("learn");
+        let config = LearnerConfig::default();
+        let mut learner = FileLearner::open(&dir, config);
+        let at_start = Commit {
+            context: None,
+            ..haode()
+        };
+        learner.on_commit(&at_start);
+        learner.on_commit(&at_start);
+        learner.persist().unwrap();
+        let ngram = std::fs::read_to_string(dir.join("ngram.tsv")).unwrap();
+        assert!(ngram.lines().any(|line| line == "<s>\t豪\t2"), "{ngram}");
+        let reopened = FileLearner::open(&dir, config);
+        assert_eq!(reopened.load_report(), &LoadReport::default());
+        let start = [lingxi_engine::SENTENCE_START];
+        assert!(learner.personal_log_prob(&start, "豪").is_some());
+        assert_eq!(
+            reopened.personal_log_prob(&start, "豪"),
+            learner.personal_log_prob(&start, "豪")
+        );
+    }
+
+    #[test]
     fn the_hint_counts_commits_and_clears_on_every_persist_even_failed_ones() {
         let root = tempfile::tempdir().unwrap();
         let blocker = root.path().join("file");
@@ -281,6 +306,13 @@ mod tests {
             max_counts: 10,
             ..LearnerConfig::default()
         };
+        // 句首先接一个 `Raw` 段打断链：否则每条都记 `<s> → 词i`，这些文本保持活跃，驻留表不臃肿
+        let raw = CommittedSegment {
+            text: "x".into(),
+            syllables: Vec::new(),
+            source: SegmentSource::Raw,
+            selected: false,
+        };
         let bloat = |learner: &mut FileLearner| {
             for i in 0..1500 {
                 let seg = CommittedSegment {
@@ -290,7 +322,7 @@ mod tests {
                     selected: true,
                 };
                 learner.on_commit(&Commit {
-                    segments: vec![seg],
+                    segments: vec![raw.clone(), seg],
                     context: None,
                     joined: None,
                 });

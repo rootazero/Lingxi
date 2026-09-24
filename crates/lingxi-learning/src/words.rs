@@ -114,6 +114,18 @@ impl UserWords {
     /// 也不再需要下次重试同一个可建集合——它会一直失败）。
     /// 真正的构建失败（`build` 返回 `Err`）保留旧词典、不涨 epoch，跟「可建集合为空」区分开。
     pub fn rebuild_if_changed(&mut self, visible: Vec<WordKey>, interner: &Interner) -> bool {
+        self.rebuild_with(visible, interner, build)
+    }
+
+    /// `rebuild_if_changed` 的可注入版本：最后一步「可建集合 → 词典」由调用方给。真实路径永远传
+    /// `build`；测试借此在不碰 `Dictionary::from_entries` 真实失败条件的前提下，端到端验证构建失败
+    /// 分支的三个外部可见保证——旧词典保留、epoch 不涨、返回 `false`（`pending` 仍照常清掉）。
+    fn rebuild_with(
+        &mut self,
+        visible: Vec<WordKey>,
+        interner: &Interner,
+        build: impl Fn(&[WordKey], &Interner) -> Result<Option<Dictionary>, BuildFailed>,
+    ) -> bool {
         self.pending = false;
         let Some(buildable) = self.changed_buildable(visible, interner) else {
             return false;
@@ -304,6 +316,49 @@ mod tests {
         // 对照：空可见集合无论传哪个 `from_entries` 都短路成 `Ok(None)`，闭包根本不会被调用。
         let empty = build_with(&[], &interner, |_: Vec<Entry>| Err::<Dictionary, ()>(()));
         assert!(matches!(empty, Ok(None)));
+    }
+
+    #[test]
+    fn rebuild_failure_keeps_the_old_book_epoch_and_pending_flag() {
+        // 跟上一条测试不同：这条要端到端走公开路径的失败分支（`rebuild_with` 注入失败，模拟
+        // `rebuild_if_changed` 内部真的调到 `Err(BuildFailed)` 那条臂），钉住三个外部可见保证：
+        // 旧词典原样保留、epoch 不涨、返回 false；顺带钉住 pending 标记仍照常清掉。
+        let (mut interner, mut words, _) = setup(&[("豪的", "hao de")]);
+        let visible = words.visible_set(|_| 1.0, 0.05);
+        assert!(words.rebuild_if_changed(visible, &interner));
+        assert_eq!(words.epoch(), 1);
+        // 存成 owned，跟 `words` 的借用脱钩，后面才能一边比较一边继续可变借用 `words`。
+        let before: Vec<String> = texts(words.dict().unwrap())
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(before, ["豪的"]);
+
+        // 加一个新词，让可见集合跟当前词典不同——否则 `rebuild_with` 判定「未变化」，根本不会调
+        // 到注入的构建函数。
+        let extra = interner.intern("好哒").unwrap();
+        words.insert(
+            WordKey {
+                text: extra,
+                syllables: syl("hao da"),
+            },
+            2,
+        );
+        let visible = words.visible_set(|_| 1.0, 0.05);
+        assert_eq!(visible.len(), 2);
+
+        let rebuilt = words.rebuild_with(visible, &interner, |_, _| Err(BuildFailed));
+        assert!(!rebuilt, "构建失败要返回 false");
+        let after: Vec<String> = texts(words.dict().unwrap())
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(after, before, "旧词典原样保留");
+        assert_eq!(words.epoch(), 1, "epoch 不涨");
+        assert!(
+            !words.is_pending(),
+            "即便构建失败也清掉待重建标记，不然每次调用都白重试一遍必然失败的构建"
+        );
     }
 
     #[test]

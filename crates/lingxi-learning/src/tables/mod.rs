@@ -186,8 +186,12 @@ impl Tables {
 
     /// `persist` 用：可见集合变了只标记待重建（合成中用户词 id 保持有效）。
     pub fn mark_pending_rebuild(&mut self, config: &LearnerConfig) {
-        let visible = self.visible(config);
-        self.words.mark_if_changed(visible, &self.interner);
+        let (counts, tick, half_life) = (&self.counts, self.tick, config.heat_half_life);
+        self.words.mark_if_changed(
+            |id| counts.heat_now(id, tick, half_life),
+            config.user_word_hide_heat,
+            &self.interner,
+        );
     }
 
     /// 引擎在合成为空时调用（`Learner::rebuild_if_pending`）。
@@ -197,17 +201,14 @@ impl Tables {
         }
     }
 
-    fn visible(&self, config: &LearnerConfig) -> Vec<WordKey> {
+    /// 可建集合（热度 ≥ 隐藏阈的合法词）变了才重建；判定是增量的（`UserWords::refresh`）。
+    fn rebuild(&mut self, config: &LearnerConfig) {
         let (counts, tick, half_life) = (&self.counts, self.tick, config.heat_half_life);
-        self.words.visible_set(
+        self.words.rebuild_if_changed(
             |id| counts.heat_now(id, tick, half_life),
             config.user_word_hide_heat,
-        )
-    }
-
-    fn rebuild(&mut self, config: &LearnerConfig) {
-        let visible = self.visible(config);
-        self.words.rebuild_if_changed(visible, &self.interner);
+            &self.interner,
+        );
     }
 
     /// 全部表按文本排序成 TSV 行（落盘内容确定，便于比对）。

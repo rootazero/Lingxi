@@ -220,6 +220,24 @@ fn learn_into(dict: &str, dir: &Path) -> Output {
 }
 
 #[test]
+fn learn_teaches_the_sentence_start_of_every_sentence() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lx = sample_lm(tmp.path());
+    let learn_dir = tmp.path().join("learn");
+    let out = learn_into(&lx, &learn_dir);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let ngram = std::fs::read_to_string(learn_dir.join("ngram.tsv")).unwrap();
+    for line in [
+        "<s>\t好的\t1",
+        "<s>\t你好\t3",
+        "<s> 你好\t的\t1",
+        "<s> 你好\t得\t1",
+    ] {
+        assert!(ngram.lines().any(|l| l == line), "{line:?} in {ngram}");
+    }
+}
+
+#[test]
 fn learn_refuses_a_non_empty_directory_and_leaves_it_alone() {
     let tmp = tempfile::tempdir().unwrap();
     let lx = sample_lm(tmp.path());

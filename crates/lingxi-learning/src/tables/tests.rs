@@ -153,6 +153,31 @@ fn texts_with_separators_never_enter_the_tables() {
 }
 
 #[test]
+fn a_spaced_text_breaks_the_chain_on_both_sides() {
+    let c = config();
+    let mut t = Tables::default();
+    t.apply(
+        &commit(
+            vec![seg("爱", true), seg("A 股", true), seg("你", true)],
+            Some("我"),
+            None,
+        ),
+        &c,
+    );
+    let (wo, ai, ni) = (id(&t, "我"), id(&t, "爱"), id(&t, "你"));
+    let spaced = id(&t, "A 股");
+    assert_eq!(heat(&t, "A 股"), 2.0, "counted");
+    assert_eq!(t.ngram.bigram(wo, ai), 1);
+    assert_eq!(t.ngram.bigram(ai, spaced) + t.ngram.bigram(spaced, ni), 0);
+    assert_eq!(
+        t.ngram.bigram(ai, ni),
+        0,
+        "the chain restarts after the spaced text"
+    );
+    assert_eq!(t.sizes().ngrams, 1);
+}
+
+#[test]
 fn a_new_joined_word_is_created_with_initial_heat_and_rebuilt_at_once() {
     let c = config();
     let mut t = Tables::default();
@@ -311,6 +336,48 @@ fn from_rows_enforces_caps_and_reports_drops() {
 }
 
 #[test]
+fn from_rows_drops_sum_counts_words_and_ngrams() {
+    let texts = ["甲乙", "丙丁", "戊己"];
+    let rows = Rows {
+        tick: 5,
+        counts: texts
+            .map(|text| CountRow {
+                text: text.into(),
+                heat: 1.0,
+                last_tick: 5,
+            })
+            .to_vec(),
+        words: [("甲乙", "jia yi"), ("丙丁", "bing ding"), ("戊己", "wu ji")]
+            .map(|(text, names)| WordRow {
+                syllables: syl(names),
+                text: text.into(),
+                tick: 5,
+            })
+            .to_vec(),
+        ngrams: [("甲乙", "丙丁"), ("丙丁", "戊己"), ("戊己", "甲乙")]
+            .map(|(v, w)| NgramRow {
+                context: vec![v.into()],
+                word: w.into(),
+                count: 1,
+            })
+            .to_vec(),
+    };
+    let c = LearnerConfig {
+        max_counts: 2,
+        max_user_words: 2,
+        max_transitions: 2,
+        ..config()
+    };
+    let (t, dropped) = Tables::from_rows(rows, &c);
+    // 计数与用户词各淘汰 1 条；n-gram 超限整体减半，计数为 1 的三条全删
+    assert_eq!(
+        (t.sizes().counts, t.sizes().user_words, t.sizes().ngrams),
+        (2, 2, 0)
+    );
+    assert_eq!(dropped, 1 + 1 + 3);
+}
+
+#[test]
 fn compaction_keeps_tables_and_user_book_intact() {
     let c = LearnerConfig {
         max_counts: 10,
@@ -330,4 +397,46 @@ fn compaction_keeps_tables_and_user_book_intact() {
     assert_eq!(t.epoch(), epoch);
     assert_eq!(user_texts(&t), ["豪的"]);
     assert!(!t.compact_if_bloated(), "nothing left to reclaim");
+}
+
+#[test]
+fn compaction_keeps_trigrams_and_texts_only_the_user_book_still_holds() {
+    let c = LearnerConfig {
+        max_counts: 10,
+        ..config()
+    };
+    let mut t = Tables::default();
+    t.apply(&haode(), &c);
+    t.apply(
+        &commit(
+            vec![seg("我", true), seg("爱", true), seg("你", true)],
+            None,
+            None,
+        ),
+        &c,
+    );
+    for i in 0..1500 {
+        t.apply(&commit(vec![seg(&format!("词{i}"), true)], None, None), &c);
+    }
+    // 「豪的」只剩用户词典还引用：词表与计数都清掉，不重建
+    t.words.evict_over(0, |_| 0.0);
+    t.counts.evict_over(0, t.tick, c.heat_half_life);
+    let trigrams: Vec<NgramRow> = t
+        .to_rows()
+        .ngrams
+        .into_iter()
+        .filter(|row| row.context.len() == 2)
+        .collect();
+    assert_eq!(trigrams.len(), 1, "我 爱 → 你");
+    assert!(t.compact_if_bloated());
+    let after: Vec<NgramRow> = t
+        .to_rows()
+        .ngrams
+        .into_iter()
+        .filter(|row| row.context.len() == 2)
+        .collect();
+    assert_eq!(after, trigrams);
+    assert!(t.interner.get("豪的").is_some(), "kept alive by book_keys");
+    assert_eq!(t.words.book_keys(&t.interner).len(), 1);
+    assert_eq!(user_texts(&t), ["豪的"]);
 }

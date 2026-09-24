@@ -5,7 +5,8 @@ use std::path::Path;
 
 use crate::tsv::{COUNTS_FILE, NGRAM_FILE, WORDS_FILE};
 
-/// 一个用户词「好哒 hao da」（热度 2，可见）。
+/// 一个用户词「好哒 hao da」，建词 tick 3（words 第三列）；它的热度 2 在 `SAMPLE_COUNTS`（counts 第二列），
+/// 高于隐藏阈，可见。
 pub const SAMPLE_WORDS: &str = "# lingxi-learning v1 tick=10\nhao da\t好哒\t3\n";
 pub const SAMPLE_COUNTS: &str =
     "# lingxi-learning v1 tick=10\n好哒\t2\t10\n你好\t4\t10\n得\t4\t10\n";

@@ -20,7 +20,12 @@ pub struct FileLearner {
 
 impl FileLearner {
     /// 加载入口：读 `dir` 下三个 TSV（不存在即空表）；坏行、坏文件、超容量都只记进 `load_report`。
+    /// `persist_every_commits` 夹到 ≥ 1：为 0 时打开即提示落盘、每次上屏都提示，没有意义。
     pub fn open(dir: &Path, config: LearnerConfig) -> FileLearner {
+        let config = LearnerConfig {
+            persist_every_commits: config.persist_every_commits.max(1),
+            ..config
+        };
         let (rows, mut report) = load(dir);
         let (tables, dropped) = Tables::from_rows(rows, &config);
         report.dropped_entries = report.dropped_entries.saturating_add(dropped);
@@ -33,7 +38,9 @@ impl FileLearner {
         }
     }
 
-    /// 加载问题；落盘时写前校验丢弃的条目也累加在 `dropped_entries`。
+    /// 加载问题。`dropped_entries` = 加载时超容量丢弃的条数 + 每次**成功**落盘时写前校验丢弃的条数；
+    /// 写前被丢的条目仍留在内存表里，所以同一条在之后每次成功落盘都会再计一次（它确实又一次没写进
+    /// 文件）。失败的落盘不累加：那次什么都没写成。
     pub fn load_report(&self) -> &LoadReport {
         &self.report
     }
@@ -74,18 +81,16 @@ impl Learner for FileLearner {
         self.since_persist >= self.config.persist_every_commits
     }
 
-    /// 标记待重建（不重建）→ 渲染并原子写三个文件 → 写成功才压缩驻留表。失败只返回错误，内存表照旧；
-    /// 上屏计数不论成败清零（spec §8.3）。
+    /// 标记待重建（不重建）→ 渲染并原子写三个文件 → 写成功才累加写前丢弃数、压缩驻留表。失败只返回
+    /// 错误，内存表照旧；上屏计数不论成败清零（spec §8.3）。
     fn persist(&mut self) -> Result<(), LearnError> {
         self.since_persist = 0;
         self.tables.mark_pending_rebuild(&self.config);
         let rendered = render(&self.tables.to_rows());
+        write_all(&self.dir, &rendered)?;
         self.report.dropped_entries = self.report.dropped_entries.saturating_add(rendered.dropped);
-        let result = write_all(&self.dir, &rendered);
-        if result.is_ok() {
-            self.tables.compact_if_bloated();
-        }
-        result
+        self.tables.compact_if_bloated();
+        Ok(())
     }
 
     fn rebuild_if_pending(&mut self) {
@@ -96,6 +101,7 @@ impl Learner for FileLearner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tsv::{CountRow, Rows};
     use lingxi_engine::{CommittedSegment, JoinedWord, SegmentSource, syllable_id};
 
     fn haode() -> Commit {
@@ -202,6 +208,103 @@ mod tests {
         learner.rebuild_if_pending();
         assert!(learner.user_words().is_none());
         assert_eq!(learner.user_words_epoch(), epoch + 1);
+    }
+
+    #[test]
+    fn a_zero_persist_interval_is_clamped_to_one() {
+        let root = tempfile::tempdir().unwrap();
+        let config = LearnerConfig {
+            persist_every_commits: 0,
+            ..LearnerConfig::default()
+        };
+        let mut learner = FileLearner::open(root.path(), config);
+        assert!(!learner.persist_hint(), "nothing to save right after open");
+        learner.on_commit(&haode());
+        assert!(learner.persist_hint());
+    }
+
+    #[test]
+    fn entries_over_capacity_at_load_are_counted_in_the_report() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("counts.tsv"),
+            "# lingxi-learning v1 tick=1\n甲\t1\t1\n乙\t1\t1\n丙\t1\t1\n",
+        )
+        .unwrap();
+        let config = LearnerConfig {
+            max_counts: 1,
+            ..LearnerConfig::default()
+        };
+        let learner = FileLearner::open(root.path(), config);
+        assert_eq!(learner.table_sizes().counts, 1);
+        assert_eq!(learner.load_report().dropped_entries, 2);
+    }
+
+    /// 一条写前校验必丢的计数（热度 NaN；加载与上屏都进不来，只能直接建表）。
+    fn with_unwritable_count(learner: &mut FileLearner) {
+        let rows = Rows {
+            tick: 1,
+            counts: vec![CountRow {
+                text: "坏".into(),
+                heat: f32::NAN,
+                last_tick: 1,
+            }],
+            ..Rows::default()
+        };
+        learner.tables = Tables::from_rows(rows, &learner.config).0;
+    }
+
+    #[test]
+    fn write_time_drops_count_only_when_the_write_succeeds() {
+        let root = tempfile::tempdir().unwrap();
+        let blocker = root.path().join("file");
+        std::fs::write(&blocker, "x").unwrap();
+        let mut failing = FileLearner::open(&blocker, LearnerConfig::default());
+        with_unwritable_count(&mut failing);
+        assert!(failing.persist().is_err());
+        assert_eq!(failing.load_report().dropped_entries, 0);
+
+        let mut learner = FileLearner::open(&root.path().join("ok"), LearnerConfig::default());
+        with_unwritable_count(&mut learner);
+        learner.persist().unwrap();
+        assert_eq!(learner.load_report().dropped_entries, 1);
+        learner.persist().unwrap();
+        assert_eq!(learner.load_report().dropped_entries, 2, "still in memory");
+    }
+
+    #[test]
+    fn a_failed_persist_does_not_compact_the_interner() {
+        let root = tempfile::tempdir().unwrap();
+        let blocker = root.path().join("file");
+        std::fs::write(&blocker, "x").unwrap();
+        let config = LearnerConfig {
+            max_counts: 10,
+            ..LearnerConfig::default()
+        };
+        let bloat = |learner: &mut FileLearner| {
+            for i in 0..1500 {
+                let seg = CommittedSegment {
+                    text: format!("词{i}"),
+                    syllables: Vec::new(),
+                    source: SegmentSource::Static(0),
+                    selected: true,
+                };
+                learner.on_commit(&Commit {
+                    segments: vec![seg],
+                    context: None,
+                    joined: None,
+                });
+            }
+        };
+        let mut failing = FileLearner::open(&blocker, config);
+        bloat(&mut failing);
+        assert!(failing.persist().is_err());
+        assert!(failing.tables.compact_if_bloated(), "still bloated");
+
+        let mut learner = FileLearner::open(&root.path().join("ok"), config);
+        bloat(&mut learner);
+        learner.persist().unwrap();
+        assert!(!learner.tables.compact_if_bloated(), "already compacted");
     }
 
     #[test]

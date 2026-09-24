@@ -63,6 +63,9 @@ fn read_table(dir: &Path, name: &str, report: &mut LoadReport) -> Option<(u32, S
 }
 
 /// 改名到第一个不存在的 `name.corrupt`、`name.corrupt.1`、`name.corrupt.2`……，不覆盖更早的隔离文件。
+///
+/// 「查空名」与 rename 之间有 TOCTOU 窗口：别的进程恰好在这之间建了同名文件，Unix 的 rename 会把它
+/// 覆盖掉。学习目录是单设备单实例独占（spec §13），不做加锁；多实例共享目录时要重新考虑这里。
 fn quarantine(dir: &Path, name: &str, report: &mut LoadReport) {
     let free = (0..=u32::MAX)
         .map(|n| dir.join(corrupt_name(name, n)))
@@ -282,6 +285,59 @@ mod tests {
             std::fs::read_to_string(d.join("counts.tsv.corrupt.1")).unwrap(),
             "second\n"
         );
+    }
+
+    #[test]
+    fn a_third_quarantine_takes_the_next_free_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        for body in ["first\n", "second\n", "third\n"] {
+            put(d, COUNTS_FILE, body);
+            load(d);
+        }
+        assert_eq!(
+            std::fs::read_to_string(d.join("counts.tsv.corrupt.2")).unwrap(),
+            "third\n"
+        );
+        assert!(!d.join("counts.tsv.corrupt.3").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_quarantine_rename_is_reported_and_the_file_left_in_place() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().join("ro");
+        std::fs::create_dir(&d).unwrap();
+        put(&d, WORDS_FILE, "garbage\n");
+        // 目录只读：文件读得出来，改名失败
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let (rows, report) = load(&d);
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(rows, Rows::default());
+        assert_eq!(report.corrupt_files.len(), 1);
+        assert!(
+            report.corrupt_files[0].starts_with("words.tsv (rename to .corrupt failed:"),
+            "{:?}",
+            report.corrupt_files
+        );
+        assert_eq!(
+            std::fs::read_to_string(d.join(WORDS_FILE)).unwrap(),
+            "garbage\n"
+        );
+    }
+
+    #[test]
+    fn a_header_only_file_is_an_empty_table_and_tick_zero_is_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        put(d, WORDS_FILE, "# lingxi-learning v1 tick=0\n");
+        put(d, COUNTS_FILE, "# lingxi-learning v1 tick=0");
+        let (rows, report) = load(d);
+        assert_eq!(report, LoadReport::default());
+        assert_eq!(rows, Rows::default());
+        assert!(d.join(WORDS_FILE).exists() && d.join(COUNTS_FILE).exists());
+        assert_eq!(parse_header("# lingxi-learning v1 tick=0\n"), Some(0));
     }
 
     #[test]

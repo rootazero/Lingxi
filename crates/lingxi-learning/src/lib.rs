@@ -8,9 +8,16 @@ pub mod config;
 pub mod constants;
 pub mod counts;
 pub mod intern;
+pub mod learner;
 pub mod ngram;
 pub mod tables;
 pub mod tsv;
 pub mod words;
 
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit;
+
 pub use config::LearnerConfig;
+pub use learner::FileLearner;
+pub use tables::TableSizes;
+pub use tsv::read::LoadReport;

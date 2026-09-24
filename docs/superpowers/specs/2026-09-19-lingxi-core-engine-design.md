@@ -515,7 +515,7 @@ pub enum LearnError { Io(std::io::Error), Persist { file: String, source: std::i
 | 个人插值 K / μ 上限 | 8 / 0.5 | learning（2026-09-24 修订（分期 4）：原写 engine；μ 由 `Learner::personal_log_prob` 返回，§8.2） |
 | 三元绝对折扣 / 个人二元插值 | 0.75 / 0.8 | learning（2026-09-24 修订（分期 4）：原写 engine） |
 | 个人权重上限 `WEIGHT_CAP`（2026-09-24 修订（分期 4）：命名） | ln(1 + 64) = ln 65 | learning（2026-09-24 修订（分期 4）：原写 engine；`weight` 由 `Learner` 提供，§8.2） |
-| 简拼惩罚 `abbrev_penalty` / 模糊音惩罚 `fuzzy_penalty`，每个简拼 / 模糊音节（2026-09-23 修订（分期 3.5）；终值按 docs/eval/2026-09-23-phase-3-5.md 扫参回写） | −3.5（≈ ln 0.03） / −0.69（ln 0.5） | engine |
+| 简拼惩罚 `abbrev_penalty` / 模糊音惩罚 `fuzzy_penalty`，每个简拼 / 模糊音节（2026-09-23 修订（分期 3.5）；终值按 docs/eval/2026-09-23-phase-3-5.md 扫参回写；`fuzzy_penalty` 2026-09-24 修订（分期 4）：R1 新分层下重扫，终值按 docs/eval/2026-09-24-phase-4.md 回写） | −3.5（≈ ln 0.03） / −1.4（≈ ln 0.25） | engine |
 | 半音节惩罚 `partial_penalty`，末尾半音节（2026-09-23 修订（分期 3.5）；终值按 docs/eval/2026-09-23-phase-3-5.md 扫参回写） | −3.0（≈ ln 0.05） | engine |
 | 纠错惩罚 `correction_penalty`，每个纠错音节（2026-09-23 修订（分期 3.5）；终值按 docs/eval/2026-09-23-phase-3-5.md 扫参回写） | −3.0（≈ ln 0.05） | engine |
 | 邻键纠错开关 `correction_enabled`（2026-09-23 修订（分期 3.5）） | 0（全拼、双拼） | engine |
@@ -548,4 +548,4 @@ pub enum LearnError { Io(std::io::Error), Persist { file: String, source: std::i
 
 2026-09-24 修订（分期 4）：新增 5 行、替换 1 行（「落盘防抖」），均取 brainstorm 默认值；每个 crate 的可调常数集中在该 crate 的 `constants.rs`，`--tune` 只覆盖位置为 engine 的行；位置为 learning 的行（`HEAT_HALF_LIFE`、`USER_WORD_HIDE_HEAT`、`WEIGHT_CAP`、`EXPLICIT_SELECTION_WEIGHT`、`PERSIST_EVERY_COMMITS`、三个容量上限、个人插值 K / μ 上限 / λ / D）经 `LearnerConfig` 在 `FileLearner::open(dir, config)` 注入，v1 不接 `--tune`；「落盘防抖 2 秒」随防抖作废改为 `PERSIST_EVERY_COMMITS`；`USER_UNIGRAM_FLOOR` 与 `HEAT_HALF_LIFE` 未扫参（§13）。`USER_WORD_MAX_CHARS` 位置为 engine 但不进 `TUNABLES`（原列在 learning 清单中）；另有三行实现常数（`EVICT_BATCH_DIVISOR`、`COMPACT_SLACK_DIVISOR`、`COMPACT_MIN_SLACK`），不可调、不进 `LearnerConfig`。
 
-2026-09-23 修订（分期 3.5）：新增七行取 brainstorm 默认值；四个拼写惩罚的终值以分期 3.5 扫参结果（§4 分期 3.5 第 6 条）为准，回写本表与 `constants.rs`。终值来源：`docs/eval/2026-09-23-phase-3-5.md` 的扫参表（`abbrev_penalty` −0.69 → −3.5、`correction_penalty` −4.6 → −3.0；`fuzzy_penalty` −0.69 与 `partial_penalty` −3.0 保留原值）。
+2026-09-23 修订（分期 3.5）：新增七行取 brainstorm 默认值；四个拼写惩罚的终值以分期 3.5 扫参结果（§4 分期 3.5 第 6 条）为准，回写本表与 `constants.rs`。终值来源：`docs/eval/2026-09-23-phase-3-5.md` 的扫参表（`abbrev_penalty` −0.69 → −3.5、`correction_penalty` −4.6 → −3.0；`fuzzy_penalty` −0.69 与 `partial_penalty` −3.0 保留原值）；2026-09-24 修订（分期 4）：R1 新分层下重扫 `fuzzy_penalty` 与 `correction_penalty`（§4 分期 4 第 5 条），终值来源 `docs/eval/2026-09-24-phase-4.md` 的扫参一节（`fuzzy_penalty` −0.69 → −1.4；`correction_penalty` −3.0 保留）。

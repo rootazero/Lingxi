@@ -22,8 +22,8 @@ pub const EXPLAIN_LOSERS: usize = 5;
 /// 终值由分期 3.5 扫参定（spec §4 分期 3.5 第 6 条、附录 B）。
 /// 每个声母简拼音节：≈ ln 0.03。
 pub const ABBREV_PENALTY: f32 = -3.5;
-/// 每个模糊音节：ln 0.5。
-pub const FUZZY_PENALTY: f32 = -0.69;
+/// 每个模糊音节：≈ ln 0.25。
+pub const FUZZY_PENALTY: f32 = -1.4;
 /// 末尾半音节：≈ ln 0.05。
 pub const PARTIAL_PENALTY: f32 = -3.0;
 /// 每个邻键纠错音节：≈ ln 0.05。

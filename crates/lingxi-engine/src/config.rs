@@ -187,7 +187,7 @@ mod tests {
         assert_eq!(config.placeholder_score, -30.0);
         assert_eq!(config.user_unigram_floor, -8.0);
         assert_eq!(config.abbrev_penalty, -3.5);
-        assert_eq!(config.fuzzy_penalty, -0.69);
+        assert_eq!(config.fuzzy_penalty, -1.4);
         assert_eq!(config.partial_penalty, -3.0);
         assert_eq!(config.correction_penalty, -3.0);
         assert!(config.fuzzy.is_empty());

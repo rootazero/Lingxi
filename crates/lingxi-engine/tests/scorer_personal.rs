@@ -76,7 +76,7 @@ fn personal_bigram_interpolates_in_probability_space() {
     let expected = (0.6 * static_score.exp() + 0.4 * (-0.5f32).exp()).ln();
     let got = personal.breakdown(Context::Word(wo), xian, &exact()).score;
     assert!((got - expected).abs() < 1e-5, "{got} vs {expected}");
-    // learner 对句首这一对不给分时不插值；对这一对不给分（前词没见过）也不插值
+    // FakeLearner 没有 (`<s>`, 先)：句首不插值；没有 (我, 线)：也不插值
     assert_eq!(
         personal.breakdown(Context::Start, xian, &exact()),
         plain.breakdown(Context::Start, xian, &exact())

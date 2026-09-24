@@ -113,7 +113,10 @@ fn columns(line: &str) -> Option<[&str; 3]> {
 fn parse_word(line: &str) -> Option<WordRow> {
     let [names, text, tick] = columns(line)?;
     let syllables: Vec<u16> = names.split(' ').map(syllable_id).collect::<Option<_>>()?;
-    let ok = syllables.len() <= MAX_SYLLABLES && !text.is_empty() && text.len() <= MAX_TEXT_BYTES;
+    let ok = syllables.len() <= MAX_SYLLABLES
+        && !text.is_empty()
+        && text.len() <= MAX_TEXT_BYTES
+        && text != SENTENCE_START;
     if !ok {
         return None;
     }
@@ -127,7 +130,7 @@ fn parse_word(line: &str) -> Option<WordRow> {
 fn parse_count(line: &str) -> Option<CountRow> {
     let [text, heat, last_tick] = columns(line)?;
     let heat: f32 = heat.parse().ok()?;
-    if text.is_empty() || !heat.is_finite() || heat < 0.0 {
+    if text.is_empty() || text == SENTENCE_START || !heat.is_finite() || heat < 0.0 {
         return None;
     }
     Some(CountRow {
@@ -258,6 +261,41 @@ mod tests {
                 &["<s>".to_string()][..],
                 &["<s>".to_string(), "我".to_string()][..]
             ]
+        );
+    }
+
+    #[test]
+    fn the_sentence_marker_is_rejected_in_words_and_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        put(
+            d,
+            WORDS_FILE,
+            "# lingxi-learning v1 tick=1\nhao\t<s>\t1\nhao de\t豪的\t1\n",
+        );
+        put(
+            d,
+            COUNTS_FILE,
+            "# lingxi-learning v1 tick=1\n<s>\t1\t1\n豪的\t2\t1\n",
+        );
+        let (rows, report) = load(d);
+        assert_eq!(report.skipped_lines, 2);
+        assert!(report.corrupt_files.is_empty());
+        assert_eq!(
+            rows.words,
+            [WordRow {
+                syllables: vec![syllable_id("hao").unwrap(), syllable_id("de").unwrap()],
+                text: "豪的".into(),
+                tick: 1,
+            }]
+        );
+        assert_eq!(
+            rows.counts,
+            [CountRow {
+                text: "豪的".into(),
+                heat: 2.0,
+                last_tick: 1,
+            }]
         );
     }
 

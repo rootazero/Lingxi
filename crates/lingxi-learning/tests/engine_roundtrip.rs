@@ -73,8 +73,8 @@ fn assert_user_word_leads(engine: &mut Engine) {
 }
 
 /// 直接选中用户词「豪的」全覆盖上屏：末词 id 带 `USER_WORD_TAG`，且能解析回原文本。先上屏「我」，
-/// 在从未作过前词的「我」之后打 `haode`：句首学过 `<s> → 豪`、`豪 → 的`，两词整句「豪」+「的」会先进
-/// 整句 K 条、按文本去重遮住同文本的用户词（spec §13），句首选不到用户词本身。
+/// 在「我」之后打 `haode`：`<s> → 豪` 不适用（前文是「我」不是句首）；重开后的那次调用里「我」已有
+/// `我 → 豪的`，只会抬高用户词本身，方向有利，测试不会假通过。
 fn assert_last_word_is_user(engine: &mut Engine) {
     type_keys(engine, "wo");
     engine.handle(KeyEvent::Space);

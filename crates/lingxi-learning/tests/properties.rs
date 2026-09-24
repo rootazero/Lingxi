@@ -29,13 +29,24 @@ fn rows() -> impl Strategy<Value = Rows> {
         heat,
         last_tick,
     });
-    let ngram = (prop::collection::vec(text(), 1..=2), text(), 1u32..1000).prop_map(
-        |(context, word, count)| NgramRow {
-            context,
-            word,
-            count,
-        },
-    );
+    // 前文首位以一定概率取句首记号 `<s>`：`rows()` 原本生成不了它（`text()` 出不了 `<`），
+    // `tsv_round_trips` 因此覆盖不到 `<s>` 行
+    let ngram = (
+        prop::collection::vec(text(), 1..=2),
+        text(),
+        1u32..1000,
+        any::<bool>(),
+    )
+        .prop_map(|(mut context, word, count, starts_sentence)| {
+            if starts_sentence {
+                context[0] = SENTENCE_START.to_string();
+            }
+            NgramRow {
+                context,
+                word,
+                count,
+            }
+        });
     (
         any::<u32>(),
         prop::collection::vec(word, 0..8),

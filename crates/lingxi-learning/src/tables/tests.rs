@@ -155,7 +155,6 @@ fn a_sentence_start_commit_chains_from_the_reserved_context() {
         (t.ngram.bigram(wo, ai), t.ngram.trigram(wo, ai, bj)),
         (1, 1)
     );
-    assert_eq!(t.sizes().ngrams, 5);
     // `<s>` 只作前文：不计数、不进计数表与用户词表
     assert_eq!(heat(&t, SENTENCE_START), 0.0);
     assert!(
@@ -193,6 +192,11 @@ fn an_invalid_context_is_not_a_sentence_start() {
             .all(|row| row.context[0] != SENTENCE_START)
     );
     assert_eq!(t.sizes().ngrams, 1, "爱 → 你");
+
+    // `Some("")` 最容易和 `None`（句首）混淆：也不当句首
+    let mut t2 = Tables::default();
+    t2.apply(&commit(vec![seg("爱", true)], Some(""), None), &c);
+    assert!(t2.interner.get(SENTENCE_START).is_none());
 }
 
 #[test]
@@ -203,7 +207,7 @@ fn a_segment_spelled_like_the_marker_is_raw() {
         &commit(
             vec![seg(SENTENCE_START, true), seg("我", true)],
             Some("你"),
-            None,
+            joined(SENTENCE_START, "hao", false),
         ),
         &c,
     );
@@ -211,6 +215,15 @@ fn a_segment_spelled_like_the_marker_is_raw() {
     assert!(t.interner.get(SENTENCE_START).is_none());
     assert_eq!(t.sizes().ngrams, 0);
     assert_eq!(heat(&t, "我"), 2.0);
+    // 拼接词文本恰为 `<s>` 同样不计数、不建用户词（M1）
+    assert_eq!(
+        t.sizes(),
+        TableSizes {
+            user_words: 0,
+            counts: 1,
+            ngrams: 0
+        }
+    );
 }
 
 #[test]

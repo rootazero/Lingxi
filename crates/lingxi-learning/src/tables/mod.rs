@@ -141,7 +141,7 @@ impl Tables {
         let Some(joined) = &commit.joined else {
             return false;
         };
-        if !text_ok(&joined.text) {
+        if !text_ok(&joined.text) || joined.text == SENTENCE_START {
             return false;
         }
         let Some(id) = self.interner.intern(&joined.text) else {

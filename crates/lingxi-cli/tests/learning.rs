@@ -4,6 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use lingxi_engine::Learner;
+use lingxi_learning::{FileLearner, LearnerConfig, LoadReport, TableSizes};
+
 const FILES: [&str; 3] = ["words.tsv", "counts.tsv", "ngram.tsv"];
 
 fn lingxi(args: &[&str]) -> Output {
@@ -200,4 +203,54 @@ fn learn_runs_three_steps_and_writes_the_tables() {
         learn_dir.to_str().unwrap(),
     ]);
     assert!(!both.status.success(), "--learn and --learner conflict");
+}
+
+#[test]
+fn synth_learning_is_deterministic_and_loads_cleanly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dict = fixture("../../assets/sample/sample.tsv");
+    let run = |name: &str, seed: &str| {
+        let dir = tmp.path().join(name);
+        let out = lingxi(&[
+            "synth-learning",
+            dir.to_str().unwrap(),
+            "--dict",
+            dict.to_str().unwrap(),
+            "--words",
+            "5",
+            "--counts",
+            "20",
+            "--transitions",
+            "30",
+            "--seed",
+            seed,
+        ]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert!(
+            stdout(&out).contains("synth-learning: words 5 counts 20 transitions 30"),
+            "{}",
+            stdout(&out)
+        );
+        dir
+    };
+    let a = run("a", "7");
+    let b = run("b", "7");
+    let c = run("c", "8");
+    assert_eq!(snapshot(&a), snapshot(&b), "same seed, same bytes");
+    assert_ne!(snapshot(&a), snapshot(&c), "another seed, other tables");
+    let learner = FileLearner::open(&a, LearnerConfig::default());
+    assert_eq!(learner.load_report(), &LoadReport::default());
+    assert_eq!(
+        learner.table_sizes(),
+        TableSizes {
+            user_words: 5,
+            counts: 20,
+            ngrams: 30
+        }
+    );
+    assert!(
+        learner.user_words().is_some(),
+        "every synthetic user word is visible"
+    );
+    assert!(stdout(&lingxi(&["--help"])).contains("synth-learning"));
 }

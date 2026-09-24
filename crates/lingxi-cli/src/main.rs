@@ -1,4 +1,4 @@
-//! 灵犀核心引擎命令行：查询与评测。基准在计划 5，打包见 tools/lx-build。
+//! 灵犀核心引擎命令行：查询、评测与合成学习表。基准在计划 5，打包见 tools/lx-build。
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
@@ -41,6 +41,8 @@ enum Command {
     },
     /// 在评测集上逐键跑引擎，报告整句首选率、字准确率与每键延迟
     Eval(commands::eval::Options),
+    /// 生成满容量合成学习表（words.tsv / counts.tsv / ngram.tsv），供学习层的延迟评测
+    SynthLearning(commands::synth::Options),
 }
 
 fn main() -> ExitCode {
@@ -55,6 +57,7 @@ fn main() -> ExitCode {
             explain,
         } => commands::query::run(&keys, &dict, &scheme, limit, &tunes, explain),
         Command::Eval(options) => commands::eval::run(&options),
+        Command::SynthLearning(options) => commands::synth::run(&options),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

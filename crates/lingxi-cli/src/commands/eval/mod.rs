@@ -78,21 +78,29 @@ pub fn run(options: &Options) -> CommandResult {
     Ok(())
 }
 
-/// 冷启动后逐键喂入并记录每键延迟；返回末帧覆盖全部键的首选文本，没有则空串。
+/// 冷启动后逐键喂入并记录每键延迟；末帧覆盖全部键的首选文本为假设，没有则空串。之后另发一个
+/// `Space` 并单独计时（上屏键，spec §11.2）：挂了学习层且学习开启时它照常回调 `on_commit`。
 fn convert(engine: &mut Engine, keys: &str, stats: &mut Stats) -> String {
     engine.reset();
     let mut frame = Frame::default();
     for &key in keys.as_bytes() {
         let t0 = Instant::now();
         frame = engine.handle(KeyEvent::Char(key));
-        let micros = t0.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
-        stats.latencies_us.push(micros);
+        stats.latencies_us.push(micros(t0));
     }
     stats.keys += keys.len();
-    frame
+    let hypothesis = frame
         .candidates
         .first()
         .filter(|c| usize::from(c.key_span) == keys.len())
         .map(|c| engine.resolve(&c.text).to_string())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let t0 = Instant::now();
+    engine.handle(KeyEvent::Space);
+    stats.commit_latencies_us.push(micros(t0));
+    hypothesis
+}
+
+fn micros(t0: Instant) -> u32 {
+    t0.elapsed().as_micros().min(u128::from(u32::MAX)) as u32
 }

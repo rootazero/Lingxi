@@ -25,6 +25,8 @@ pub struct Stats {
     pub keys: usize,
     pub buckets: [Bucket; 4],
     pub latencies_us: Vec<u32>,
+    /// 每句末 `Space`（上屏键）的延迟（spec §11.2）。
+    pub commit_latencies_us: Vec<u32>,
     /// (行号, 参考, 假设)，最多 MAX_ERRORS 条。
     pub errors: Vec<(usize, String, String)>,
 }
@@ -57,6 +59,14 @@ impl Stats {
 
     pub fn p99_us(&self) -> u32 {
         percentile(&self.latencies_us, 99.0)
+    }
+
+    pub fn commit_p50_us(&self) -> u32 {
+        percentile(&self.commit_latencies_us, 50.0)
+    }
+
+    pub fn commit_p99_us(&self) -> u32 {
+        percentile(&self.commit_latencies_us, 99.0)
     }
 }
 
@@ -125,5 +135,15 @@ mod tests {
         assert_eq!(percentile(&[5, 1, 3], 50.0), 3);
         assert_eq!(percentile(&[5, 1, 3], 99.0), 5);
         assert_eq!(percentile(&[7], 0.0), 7);
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn commit_percentiles_use_their_own_samples() {
+        let mut s = Stats::default();
+        s.latencies_us = vec![1, 1, 1];
+        s.commit_latencies_us = vec![10, 30, 20];
+        assert_eq!((s.p50_us(), s.p99_us()), (1, 1));
+        assert_eq!((s.commit_p50_us(), s.commit_p99_us()), (20, 30));
     }
 }

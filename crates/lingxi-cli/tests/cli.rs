@@ -202,10 +202,13 @@ fn eval_reports_top1_and_char_accuracy() {
     assert!(text.contains("4 evaluated, 0 skipped"), "{text}");
     assert!(text.contains("top1 75.00% (3/4)"), "{text}");
     assert!(text.contains("chars 90.00% (9/10)"), "{text}");
+    assert!(text.contains("; commit p50 "), "{text}");
     let md = std::fs::read_to_string(&report).unwrap();
     assert!(md.starts_with("# lingxi eval report\n"), "{md}");
     assert!(md.contains("| 整句首选率 | 75.00% (3/4) |"), "{md}");
     assert!(md.contains("| 字准确率 | 90.00% (9/10) |"), "{md}");
+    assert!(md.contains("| 上屏键延迟 p50 |"), "{md}");
+    assert!(md.contains("| 上屏键延迟 p99 |"), "{md}");
     // 行号是物理文件行（含头部注释行），与 set.rs 的
     // `picks_column_by_scheme_and_skips_comments` 单元测试一致：
     // 注释占第 1 行，「你好得」是第 5 行，不是第 4 行。

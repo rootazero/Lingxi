@@ -88,6 +88,14 @@ fn render_metrics(info: &RunInfo<'_>, stats: &Stats) -> String {
     ));
     out.push_str(&format!("| 每键延迟 p50 | {} µs |\n", stats.p50_us()));
     out.push_str(&format!("| 每键延迟 p99 | {} µs |\n", stats.p99_us()));
+    out.push_str(&format!(
+        "| 上屏键延迟 p50 | {} µs |\n",
+        stats.commit_p50_us()
+    ));
+    out.push_str(&format!(
+        "| 上屏键延迟 p99 | {} µs |\n",
+        stats.commit_p99_us()
+    ));
     out.push_str(&format!("| 按键总数 | {} |\n", stats.keys));
     out.push_str(&format!(
         "| 总耗时 | {:.1} s |\n",
@@ -123,7 +131,7 @@ fn render_errors(stats: &Stats) -> String {
 
 pub fn summary(stats: &Stats, max_keys: usize, elapsed: Duration) -> String {
     format!(
-        "eval: {} evaluated, {} skipped (> max_keys {}); top1 {}; chars {}; p50 {}µs p99 {}µs; keys {}; {:.1}s",
+        "eval: {} evaluated, {} skipped (> max_keys {}); top1 {}; chars {}; p50 {}µs p99 {}µs; keys {}; {:.1}s; commit p50 {}µs p99 {}µs",
         stats.evaluated,
         stats.skipped,
         max_keys,
@@ -132,7 +140,9 @@ pub fn summary(stats: &Stats, max_keys: usize, elapsed: Duration) -> String {
         stats.p50_us(),
         stats.p99_us(),
         stats.keys,
-        elapsed.as_secs_f64()
+        elapsed.as_secs_f64(),
+        stats.commit_p50_us(),
+        stats.commit_p99_us()
     )
 }
 
@@ -145,7 +155,7 @@ fn pct(num: usize, den: usize) -> String {
 
 fn config_line(c: &EngineConfig) -> String {
     format!(
-        "scheme {}, max_keys {}, max_candidates {}, max_paths_per_start {}, max_word_syllables {}, beam_width {}, span_candidates {}, abbrev_span_candidates {}, backoff_penalty {}, placeholder_score {}, {}",
+        "scheme {}, max_keys {}, max_candidates {}, max_paths_per_start {}, max_word_syllables {}, beam_width {}, span_candidates {}, abbrev_span_candidates {}, backoff_penalty {}, placeholder_score {}, user_unigram_floor {}, {}",
         c.scheme.name(),
         c.max_keys,
         c.max_candidates,
@@ -156,6 +166,7 @@ fn config_line(c: &EngineConfig) -> String {
         c.abbrev_span_candidates,
         c.backoff_penalty,
         c.placeholder_score,
+        c.user_unigram_floor,
         spelling_line(c)
     )
 }
@@ -199,6 +210,7 @@ mod tests {
         assert!(line.contains("correction_enabled 1"), "{line}");
         assert!(line.contains("fuzzy [z_zh n_l]"), "{line}");
         assert!(line.contains("completion_candidates 4"), "{line}");
+        assert!(line.contains("user_unigram_floor -8"), "{line}");
     }
 
     #[test]
@@ -209,5 +221,6 @@ mod tests {
         stats.record(1, "你好", "你好");
         let line = summary(&stats, 48, Duration::from_millis(1500));
         assert!(line.starts_with("eval: 1 evaluated, 0 skipped (> max_keys 48); top1 100.00% (1/1); chars 100.00% (2/2); p50 0µs p99 0µs; keys 0; 1.5s"), "{line}");
+        assert!(line.ends_with("; commit p50 0µs p99 0µs"), "{line}");
     }
 }

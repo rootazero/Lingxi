@@ -448,6 +448,15 @@ fn zhonghuarenmin_offers_the_completion_and_commits_it() {
         .unwrap();
     assert_eq!(engine.resolve(&completion.text), "中华人民共和国");
     assert_eq!(completion.key_span, 14);
+    // R2（spec §7.3，2026-09-24 修订（分期 4））：补全并入前缀归并，紧跟同覆盖键数的完整候选
+    // （这里是整句）之后，进首页
+    let same_span = frame
+        .candidates
+        .iter()
+        .take_while(|c| usize::from(c.key_span) == 14 && c.kind != CandidateKind::Completion)
+        .count();
+    assert_eq!(index, same_span);
+    assert!(index < 64);
     assert!(
         frame.candidates[..index]
             .iter()

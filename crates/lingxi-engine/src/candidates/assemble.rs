@@ -1,20 +1,15 @@
-//! 候选列表（spec §7.3）：整句 K 条（单词退化为 `Static`，全占位为 `Raw`）→ 前缀词 → 补全词，
-//! 全表按文本去重（先出现者保留）。分页与首帧截断由 `Engine` 做。
+//! 候选列表（spec §7.3）：整句 K 条（单词退化为 `Static`，全占位为 `Raw`）→ 前缀与补全的统一归并
+//! 结果（`merge` 已排好），全表按文本去重（先出现者保留）。分页与首帧截断由 `Engine` 做。
 use std::collections::HashSet;
-
-use lingxi_dict::WordId;
 
 use crate::candidates::prefix::Ranked;
 use crate::candidates::sentence::Sentence;
 use crate::lexicon::Lexicon;
 use crate::types::{Candidate, CandidateKind, TextRef};
 
-/// `key_count` 是剩余键数：补全候选的 `key_span` 取它（补全覆盖全部剩余键）。
 pub fn assemble(
     sentences: &[Sentence],
     ranked: &[Ranked],
-    completions: &[WordId],
-    key_count: usize,
     lexicon: &Lexicon<'_>,
 ) -> Vec<Candidate> {
     let mut out = Vec::new();
@@ -34,23 +29,21 @@ pub fn assemble(
         out.push(Candidate {
             text: TextRef::Static { word_id: r.word_id },
             key_span: span(r.key_span),
-            kind: if r.syllables == 1 {
-                CandidateKind::Char
-            } else {
-                CandidateKind::Word
-            },
+            kind: ranked_kind(r),
         });
     }
-    for &word_id in completions {
-        if lexicon.text(word_id).is_some_and(|text| taken.insert(text)) {
-            out.push(Candidate {
-                text: TextRef::Static { word_id },
-                key_span: span(key_count),
-                kind: CandidateKind::Completion,
-            });
-        }
-    }
     out
+}
+
+/// 补全（非完整匹配）→ `Completion`；单音节 → `Char`；其余 → `Word`。
+fn ranked_kind(r: &Ranked) -> CandidateKind {
+    if !r.complete {
+        CandidateKind::Completion
+    } else if r.syllables == 1 {
+        CandidateKind::Char
+    } else {
+        CandidateKind::Word
+    }
 }
 
 fn sentence_candidate(sentence: &Sentence, lexicon: &Lexicon<'_>) -> Candidate {
@@ -87,7 +80,7 @@ mod tests {
     use super::*;
     use crate::base::Base;
     use crate::candidates::completion::completions;
-    use crate::candidates::prefix::rank;
+    use crate::candidates::prefix::{merge, rank};
     use crate::candidates::sentence::sentences;
     use crate::config::EngineConfig;
     use crate::lattice::Lattice;
@@ -102,9 +95,9 @@ mod tests {
         let mut lattice = Lattice::new(Context::Start);
         lattice.rebuild(&scorer, &config, keys, Context::Start);
         let s = sentences(&lattice, &lexicon, keys, 3);
-        let r = rank(&scorer, &config, keys, Context::Start);
-        let c = completions(&lattice, &lexicon, &config);
-        assemble(&s, &r, &c, keys.len(), &lexicon)
+        let mut pool = rank(&scorer, &config, keys, Context::Start);
+        pool.extend(completions(&lattice, &scorer, &config));
+        assemble(&s, &merge(pool, &lexicon), &lexicon)
     }
 
     fn text<'a>(base: &'a Base, c: &'a Candidate) -> &'a str {
@@ -163,38 +156,27 @@ mod tests {
     }
 
     #[test]
-    fn completions_come_last_cover_all_keys_and_dedupe() {
+    fn completions_follow_same_span_words_and_precede_shorter_ones() {
         let base = sample_base_with_lm();
         let list = list(&base, "quanpin", b"zhonghua");
-        let last = list.last().unwrap();
-        assert_eq!(text(&base, last), "中华人民共和国");
-        assert_eq!(last.kind, CandidateKind::Completion);
-        assert_eq!(last.key_span, 8);
+        let index = list
+            .iter()
+            .position(|c| c.kind == CandidateKind::Completion)
+            .unwrap();
+        assert_eq!(text(&base, &list[index]), "中华人民共和国");
+        assert_eq!(list[index].key_span, 8);
+        // R2：紧跟同覆盖键数（8）的完整候选之后，先于覆盖更短的词
+        let same_span = list
+            .iter()
+            .take_while(|c| c.key_span == 8 && c.kind != CandidateKind::Completion)
+            .count();
+        assert_eq!(index, same_span);
+        assert!(list[index + 1..].iter().all(|c| c.key_span < 8));
         assert_eq!(
             list.iter()
                 .filter(|c| c.kind == CandidateKind::Completion)
                 .count(),
             1
         );
-        // 与整句 / 前缀词同文本的补全被去掉
-        let words = [base.dict.entries().find(|e| e.text == "中华").unwrap().id];
-        let deduped = assemble(
-            &[],
-            &rank_of(&base, b"zhonghua"),
-            &words,
-            8,
-            &Lexicon::new(&base.dict, None),
-        );
-        assert!(deduped.iter().all(|c| c.kind != CandidateKind::Completion));
-    }
-
-    fn rank_of(base: &Base, keys: &[u8]) -> Vec<Ranked> {
-        let config = EngineConfig::default();
-        rank(
-            &Scorer::for_base(base, &config),
-            &config,
-            keys,
-            Context::Start,
-        )
     }
 }

@@ -5,7 +5,7 @@ use lingxi_dict::WordId;
 use crate::base::Base;
 use crate::candidates::assemble::assemble;
 use crate::candidates::completion::completions;
-use crate::candidates::prefix::rank;
+use crate::candidates::prefix::{merge, rank};
 use crate::candidates::sentence::{Sentence, sentences};
 use crate::composition::{Composition, Push};
 use crate::config::EngineConfig;
@@ -157,9 +157,10 @@ impl Engine {
         let lexicon = scorer.lexicon();
         let keys = &self.composition.keys;
         let sentences = sentences(&self.lattice, &lexicon, keys, SENTENCE_ALTERNATIVES);
-        let ranked = rank(&scorer, &self.config, keys, self.context());
-        let completions = completions(&self.lattice, &lexicon, &self.config);
-        let candidates = assemble(&sentences, &ranked, &completions, keys.len(), &lexicon);
+        // R2：前缀词与补全合池，按统一归并键一次排序
+        let mut pool = rank(&scorer, &self.config, keys, self.context());
+        pool.extend(completions(&self.lattice, &scorer, &self.config));
+        let candidates = assemble(&sentences, &merge(pool, &lexicon), &lexicon);
         (sentences, candidates)
     }
 

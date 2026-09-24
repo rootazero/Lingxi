@@ -3,7 +3,7 @@
 use std::io::ErrorKind;
 use std::path::Path;
 
-use lingxi_engine::{MAX_SYLLABLES, MAX_TEXT_BYTES, syllable_id};
+use lingxi_engine::{MAX_SYLLABLES, MAX_TEXT_BYTES, SENTENCE_START, syllable_id};
 
 use super::{
     COUNTS_FILE, CountRow, HEADER_PREFIX, NGRAM_FILE, NgramRow, Rows, WORDS_FILE, WordRow,
@@ -141,9 +141,12 @@ fn parse_ngram(line: &str) -> Option<NgramRow> {
     let [context, word, count] = columns(line)?;
     let context: Vec<String> = context.split(' ').map(str::to_string).collect();
     let count: u32 = count.parse().ok()?;
+    // 句首记号 `<s>` 只能在前文首位（spec §8.3，2026-09-24 修订（分期 4，句首上下文））
     let ok = (1..=2).contains(&context.len())
         && context.iter().all(|c| !c.is_empty())
+        && context.iter().skip(1).all(|c| c != SENTENCE_START)
         && !word.is_empty()
+        && word != SENTENCE_START
         && count > 0;
     ok.then(|| NgramRow {
         context,
@@ -229,6 +232,32 @@ mod tests {
         assert_eq!(
             (rows.words.len(), rows.counts.len(), rows.ngrams.len()),
             (1, 0, 1)
+        );
+    }
+
+    #[test]
+    fn the_sentence_marker_is_only_accepted_as_the_first_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        put(
+            d,
+            NGRAM_FILE,
+            "# lingxi-learning v1 tick=1\n<s>\t我\t2\n<s> 我\t爱\t1\n我\t<s>\t1\n我 <s>\t爱\t1\n",
+        );
+        let (rows, report) = load(d);
+        assert_eq!(report.skipped_lines, 2);
+        assert!(report.corrupt_files.is_empty());
+        let contexts: Vec<&[String]> = rows
+            .ngrams
+            .iter()
+            .map(|row| row.context.as_slice())
+            .collect();
+        assert_eq!(
+            contexts,
+            [
+                &["<s>".to_string()][..],
+                &["<s>".to_string(), "我".to_string()][..]
+            ]
         );
     }
 

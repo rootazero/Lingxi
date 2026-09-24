@@ -2,7 +2,7 @@
 //! `on_commit` 的全部逻辑；`to_rows` / `from_rows` 在内存表与 TSV 行之间转换；`compact_if_bloated`
 //! 回收被淘汰文本占着的驻留 id。
 use foldhash::HashSet;
-use lingxi_engine::{Commit, CommittedSegment, Dictionary, SegmentSource};
+use lingxi_engine::{Commit, CommittedSegment, Dictionary, SENTENCE_START, SegmentSource};
 
 use crate::config::LearnerConfig;
 use crate::constants::{COMPACT_MIN_SLACK, COMPACT_SLACK_DIVISOR};
@@ -83,10 +83,12 @@ impl Tables {
     pub fn apply(&mut self, commit: &Commit, config: &LearnerConfig) {
         self.tick = self.tick.saturating_add(1);
         let mut chain: Vec<u32> = Vec::new();
-        let context = commit
-            .context
-            .as_deref()
-            .filter(|text| text_ok(text) && !text.contains(' '));
+        // `None` = 句首：链以 `<s>` 起头（spec §8.2，2026-09-24 修订（分期 4，句首上下文））。`<s>` 只驻留、
+        // 只作前文，不计数；不合规的前文仍是空链，不当句首。
+        let context = match commit.context.as_deref() {
+            None => Some(SENTENCE_START),
+            Some(text) => Some(text).filter(|t| text_ok(t) && !t.contains(' ')),
+        };
         if let Some(text) = context {
             chain.extend(self.interner.intern(text));
         }
@@ -97,7 +99,7 @@ impl Tables {
         self.enforce_caps(wants_rebuild, config);
     }
 
-    /// `Raw` 段与不可存的文本打断 n-gram 链；含空格的文本计数但不进链。
+    /// `Raw` 段、不可存的文本与恰为句首记号 `<s>` 的文本打断 n-gram 链；含空格的文本计数但不进链。
     fn learn_segment(
         &mut self,
         segment: &CommittedSegment,
@@ -105,7 +107,7 @@ impl Tables {
         config: &LearnerConfig,
     ) {
         let text = segment.text.as_str();
-        if segment.source == SegmentSource::Raw || !text_ok(text) {
+        if segment.source == SegmentSource::Raw || !text_ok(text) || text == SENTENCE_START {
             chain.clear();
             return;
         }

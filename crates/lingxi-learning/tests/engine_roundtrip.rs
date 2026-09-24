@@ -72,8 +72,12 @@ fn assert_user_word_leads(engine: &mut Engine) {
     engine.handle(KeyEvent::Escape);
 }
 
-/// 直接选中用户词「豪的」全覆盖上屏：末词 id 带 `USER_WORD_TAG`，且能解析回原文本。
+/// 直接选中用户词「豪的」全覆盖上屏：末词 id 带 `USER_WORD_TAG`，且能解析回原文本。先上屏「我」，
+/// 在从未作过前词的「我」之后打 `haode`：句首学过 `<s> → 豪`、`豪 → 的`，两词整句「豪」+「的」会先进
+/// 整句 K 条、按文本去重遮住同文本的用户词（spec §13），句首选不到用户词本身。
 fn assert_last_word_is_user(engine: &mut Engine) {
+    type_keys(engine, "wo");
+    engine.handle(KeyEvent::Space);
     type_keys(engine, "haode");
     select_text(engine, "豪的");
     let last = engine.last_commit().unwrap().clone();
@@ -122,8 +126,10 @@ fn persist_mid_composition_only_marks_and_the_rebuild_waits_for_an_empty_composi
     };
     let mut engine = engine_on(root.path(), config);
     build_haode(&mut engine);
-    for _ in 0..6 {
-        type_keys(&mut engine, "wo");
+    // 末次上屏「你」：`haode` 在从未作过前词的「你」之后打，不插值。若在学过的前词（如连上屏的
+    // 「我」）之后打，个人 n-gram 会抬高两词整句「豪」+「的」，按文本去重遮住同文本的用户词（spec §13）
+    for keys in ["wo", "wo", "wo", "wo", "wo", "ni"] {
+        type_keys(&mut engine, keys);
         engine.handle(KeyEvent::Space);
     }
     // 上屏回调不因热度衰减重建：用户词仍在

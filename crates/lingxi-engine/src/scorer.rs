@@ -171,8 +171,12 @@ impl<'a> Scorer<'a> {
         }
     }
 
+    /// 学习层给的个人权重；NaN 或无穷一律当 0（与 `mix` 同样不信任学习层的数）。
     fn weight(&self, text: &str) -> f32 {
-        self.learner.map_or(0.0, |learner| learner.weight(text))
+        self.learner
+            .map(|learner| learner.weight(text))
+            .filter(|weight| weight.is_finite())
+            .unwrap_or(0.0)
     }
 
     /// 个人 n-gram 插值：前词已知且 learner 给出 (logp, μ) 时 `ln((1−μ)·e^base + μ·e^logp)`，否则原样。

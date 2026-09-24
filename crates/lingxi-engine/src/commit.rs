@@ -69,10 +69,7 @@ fn sentence_segments(
             Part::Raw(raw) => raw_segment(raw),
         })
         .collect();
-    let last = match sentence.parts.last() {
-        Some(Part::Word(id)) => LastWord::of(*id, lexicon),
-        _ => None,
-    };
+    let last = sentence.last_word.and_then(|id| LastWord::of(id, lexicon));
     (segments, last)
 }
 
@@ -211,6 +208,24 @@ mod tests {
                 syllables: syl("xi an"),
             })
         );
+    }
+
+    #[test]
+    fn char_candidate_is_one_selected_static_segment() {
+        let base = sample_base_with_lm();
+        let lexicon = Lexicon::new(&base.dict, None);
+        let hao = id(&base, "豪");
+        let (segments, last) = candidate_segments(&word(hao, CandidateKind::Char), &[], &lexicon);
+        assert_eq!(
+            segments,
+            [CommittedSegment {
+                text: "豪".into(),
+                syllables: syl("hao"),
+                source: SegmentSource::Static(hao),
+                selected: true,
+            }]
+        );
+        assert_eq!(last.map(|w| (w.id, w.text)), Some((hao, "豪".to_string())));
     }
 
     #[test]

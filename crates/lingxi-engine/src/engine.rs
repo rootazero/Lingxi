@@ -168,7 +168,7 @@ impl Engine {
 
     /// 计分器：词图、前缀候选、补全与 explain 共用；带 learner 的用户词与个人分。
     pub(crate) fn scorer(&self) -> Scorer<'_> {
-        Scorer::for_engine(&self.base, self.learner.as_deref(), &self.config)
+        engine_scorer(&self.base, &self.learner, &self.config)
     }
 
     /// 中选路径的逐弧分数拆解与落选整句；没有键时为空。
@@ -206,14 +206,14 @@ impl Engine {
 
     fn relattice(&mut self) {
         let ctx = self.context();
-        let scorer = Scorer::for_engine(&self.base, self.learner.as_deref(), &self.config);
+        let scorer = engine_scorer(&self.base, &self.learner, &self.config);
         self.lattice
             .rebuild(&scorer, &self.config, &self.composition.keys, ctx);
     }
 
     fn push_key(&mut self, key: u8) {
         if self.composition.push_key(key, self.config.max_keys) == Push::Pushed {
-            let scorer = Scorer::for_engine(&self.base, self.learner.as_deref(), &self.config);
+            let scorer = engine_scorer(&self.base, &self.learner, &self.config);
             self.lattice
                 .push_key(&scorer, &self.config, &self.composition.keys);
         }
@@ -231,7 +231,7 @@ impl Engine {
     /// 其为上下文重放。部分候选只会是前缀词（整句总是全覆盖），展开后恰为一段。
     fn select(&mut self, index: usize) -> Option<String> {
         let (sentences, candidates) = self.candidate_list();
-        let candidate = candidates.get(index)?.clone();
+        let candidate = candidates.into_iter().nth(index)?;
         let text = self.resolve(&candidate.text).to_string();
         let (segments, last) = candidate_segments(&candidate, &sentences, &self.lexicon());
         let span = usize::from(candidate.key_span);
@@ -275,6 +275,16 @@ impl Engine {
         self.settle();
         Some(commit)
     }
+}
+
+/// 引擎的计分器（带 learner 的用户词与个人分）。只借 base、learner、config 三个字段：`scorer()`
+/// 与重建词图（同时可变借用 `lattice`）共用这一处构造。
+fn engine_scorer<'a>(
+    base: &'a Base,
+    learner: &'a Option<Box<dyn Learner>>,
+    config: &EngineConfig,
+) -> Scorer<'a> {
+    Scorer::for_engine(base, learner.as_deref(), config)
 }
 
 fn segment_last_word(segment: &Segment) -> Option<LastWord> {

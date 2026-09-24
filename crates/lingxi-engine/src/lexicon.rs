@@ -34,7 +34,8 @@ impl<'a> Lexicon<'a> {
     }
 
     /// base 部分按 (一元降序, id 升序) 取前 `base_limit`（每格取词数，spec §7.2），user 部分全部
-    /// 追加、不参与截断。前缀候选传 `usize::MAX`。
+    /// 追加、不参与截断。前缀候选传 `usize::MAX`。`base_limit == 0` 时 base 部分为空、只剩用户词；
+    /// 引擎不会传 0（`span_candidates` / `abbrev_span_candidates` 经 `EngineConfig::set` 拒绝 0）。
     pub fn lookup(&self, specs: &[SyllableSpec], base_limit: usize) -> Vec<WordId> {
         let mut base: Vec<(WordId, f32)> = self
             .base
@@ -79,6 +80,8 @@ impl<'a> Lexicon<'a> {
     }
 
     /// 按规范音节键与文本在两本词典里找同音同字词（先 base 后 user）：建词护栏与末词 id 重解析用。
+    /// 用户词典下标与 `lookup` 一样只认 `< USER_WORD_TAG` 的：带高位的下标经 `user_id` 会与别的
+    /// 下标撞 id（实际词典远到不了 2³¹ 条，这里只是与 `lookup` 保持同一条规则）。
     pub fn find(&self, syllables: &[u16], text: &str) -> Option<WordId> {
         if syllables.is_empty() || syllables.len() > MAX_SYLLABLES {
             return None;
@@ -93,7 +96,7 @@ impl<'a> Lexicon<'a> {
             let user = self.user?;
             user.lookup(&specs)
                 .into_iter()
-                .find(|&index| user.text(index) == Some(text))
+                .find(|&index| index < USER_WORD_TAG && user.text(index) == Some(text))
                 .map(user_id)
         })
     }
@@ -159,6 +162,24 @@ mod tests {
             "{names:?}"
         );
         assert_eq!(names[2], "想");
+    }
+
+    #[test]
+    fn lookup_breaks_logp_ties_by_ascending_id_before_truncating() {
+        // 权重全为 1：一元全部相同，只剩 id 决定顺序与截断
+        let base = book(&[("蒿", "hao"), ("昊", "hao"), ("豪", "hao"), ("浩", "hao")]);
+        let lexicon = Lexicon::new(&base, None);
+        let all = lexicon.lookup(&exact("hao"), usize::MAX);
+        assert_eq!(all.len(), 4);
+        assert!(all.windows(2).all(|w| w[0] < w[1]), "{all:?}");
+        let logp: Vec<f32> = all.iter().map(|&id| base.logp(id).unwrap()).collect();
+        assert!(logp.iter().all(|&l| l == logp[0]), "{logp:?}");
+        assert_eq!(lexicon.lookup(&exact("hao"), 2), all[..2]);
+        assert_eq!(
+            lexicon.lookup(&exact("hao"), 0),
+            [],
+            "base_limit 0 keeps no base word"
+        );
     }
 
     #[test]

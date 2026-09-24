@@ -101,7 +101,30 @@ fn mix_handles_zero_probability_nan_and_out_of_range_mu() {
     assert!((mix(-3.0, 2.0, 0.5) - (0.5 * (-3.0f32).exp() + 0.5).ln()).abs() < 1e-6);
     // μ = 1 且个人概率为 0：结果会是 −∞，退回静态分
     assert_eq!(mix(-3.0, f32::NEG_INFINITY, 1.0), -3.0);
-    assert!(mix(-40.0, -30.0, 0.5).is_finite());
+    // 两边都远低于 exp 下溢点（f32 约 −103）：朴素写法 ln(0.5·e⁻¹²⁰ + 0.5·e⁻¹¹⁰) 得 −∞，
+    // 提取最大项后仍准确：≈ −110 + ln 0.5
+    let expected = -110.0 + (0.5 * (-10.0f32).exp() + 0.5).ln();
+    assert!((mix(-120.0, -110.0, 0.5) - expected).abs() < 1e-4);
+    assert!((mix(-110.0, -120.0, 0.5) - expected).abs() < 1e-4);
+}
+
+#[test]
+fn a_non_finite_weight_from_the_learner_counts_as_zero() {
+    let base = Base::from_dictionary(sample_dictionary());
+    let config = EngineConfig::default();
+    let hao = id(&base, "好");
+    let plain = Scorer::for_base(&base, &config).prefix_score(Context::Start, hao, &exact());
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut learner = haoda(bad);
+        learner.weights.insert("好".to_string(), bad);
+        let s = scorer(&base, &learner, &config);
+        assert_eq!(
+            s.prefix_score(Context::Start, hao, &exact()),
+            plain,
+            "{bad}"
+        );
+        assert_eq!(s.unigram(user_id(0)), config.user_unigram_floor, "{bad}");
+    }
 }
 
 #[test]

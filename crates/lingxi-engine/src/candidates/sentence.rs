@@ -1,5 +1,6 @@
 //! 终点前 K 条路径 → 整句候选（spec §7.3 第 1 条）：文本、覆盖、末词、音节边界（给 preedit）。
-//! 这 K 条也是 `SentenceScorer`（分期 4）的输入集合：重打分的接缝就在 `sentences` 的返回处。
+//! 这 K 条也是 `SentenceScorer` 的输入集合：重打分的接缝就在 `sentences` 的返回处；接缝签名归
+//! lingxi-ai spec 定，不在按键同步路径上调用（spec §5.3）。
 use lingxi_dict::WordId;
 
 use crate::lattice::{Lattice, Trace};
@@ -23,7 +24,7 @@ pub enum Part {
 pub struct Sentence {
     pub text: String,
     pub score: f32,
-    /// 路径上简拼与末尾半音节格子的条数：整句候选先按「二者之和为 0」分层（R1），层内按分数降序。
+    /// 路径上简拼音节边与末尾半音节边的计数：整句候选先按「二者之和为 0」分层（R1），层内按分数降序。
     pub abbrev: u16,
     pub partial: u16,
     pub key_span: usize,

@@ -29,7 +29,8 @@ impl Engine {
 
     /// 唯一落盘入口（spec §8.3），不属于 Track A：宿主只在空闲或停用时调。委托 `Learner::persist`；
     /// 无 learner 时 `Ok(())`。失败只返回错误，内存表照旧、`dirty` 保持；`reset_pending` 不论成败清零。
-    /// 返回时合成为空就立即执行推迟的用户词典重建，否则等合成清空。
+    /// 返回时合成为空就立即执行推迟的用户词典重建，否则等合成清空；只有 epoch 真的变了才重放
+    /// 空词图（上下文与用户词典都没变时重放是白做）。
     pub fn persist(&mut self) -> Result<(), Error> {
         let Some(learner) = self.learner.as_mut() else {
             return Ok(());
@@ -39,8 +40,8 @@ impl Engine {
         if result.is_ok() {
             self.dirty = false;
         }
-        if self.composition.is_empty() {
-            self.settle();
+        if self.composition.is_empty() && self.sync_learner() {
+            self.relattice();
         }
         result.map_err(Error::Learning)
     }
@@ -77,21 +78,25 @@ impl Engine {
         self.relattice();
     }
 
-    fn sync_learner(&mut self) {
+    /// 执行推迟的重建；返回 epoch 是否变了（变了才重解析末词）。
+    fn sync_learner(&mut self) -> bool {
         let Some(learner) = self.learner.as_mut() else {
-            return;
+            return false;
         };
         learner.rebuild_if_pending();
         let epoch = learner.user_words_epoch();
         if epoch == self.user_epoch {
-            return;
+            return false;
         }
         self.user_epoch = epoch;
         let last = self.last_commit.take();
         self.last_commit = last.and_then(|last| self.re_resolve(last));
+        true
     }
 
     /// 用户词 id 在重建后失效：按规范音节与文本在两本词典里重新找；base 词 id 稳定，原样保留。
+    /// `find` 先查 base：用户词若已同音同字进了 base（换了更大的基座），末词改指 base id（同形
+    /// 优先 base）。两本都找不到（用户词被逐出或隐藏）时末词为 `None`，下次从句首起算。
     fn re_resolve(&self, last: LastWord) -> Option<LastWord> {
         if !is_user(last.id) {
             return Some(last);

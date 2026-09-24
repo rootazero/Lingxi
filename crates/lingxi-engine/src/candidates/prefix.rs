@@ -219,6 +219,11 @@ mod tests {
                 item("中华", 8, true, -9.0),
                 // 与前缀词同文本的补全被去掉（完整匹配先出现）
                 item("中华", 8, false, 5.0),
+                // 完整匹配但非全 Exact：仍先于全 Exact 的补全（完整匹配先于全 Exact）
+                Ranked {
+                    exact: false,
+                    ..item("人民", 8, true, 10.0)
+                },
             ],
             &lexicon,
         );
@@ -226,7 +231,8 @@ mod tests {
             .iter()
             .map(|r| lexicon.text(r.word_id).unwrap())
             .collect();
-        assert_eq!(texts, ["中华", "中华人民共和国", "中"]);
-        assert!(merged[0].complete && !merged[1].complete);
+        assert_eq!(texts, ["中华", "人民", "中华人民共和国", "中"]);
+        assert!(merged[0].complete && merged[1].complete && !merged[2].complete);
+        assert!(!merged[1].exact && merged[2].exact);
     }
 }

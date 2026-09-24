@@ -171,6 +171,45 @@ fn learning_off_skips_on_commit_and_enter_never_learns() {
 }
 
 #[test]
+fn learning_off_still_tracks_the_last_commit_and_scores_user_words() {
+    let learner = with_user(&[("豪的", "hao de")]);
+    let log = learner.log.clone();
+    let mut engine = engine_with(learner, true);
+    engine.set_learning(false);
+    type_keys(&mut engine, "wo");
+    engine.handle(KeyEvent::Space);
+    assert!(log.commits().is_empty());
+    assert_eq!(engine.last_commit().map(|w| w.text.as_str()), Some("我"));
+    // 用户词照常查、照常打分：R3 下仍领前缀第一层
+    engine.reset();
+    let frame = type_keys(&mut engine, "haodeni");
+    let first_word = frame
+        .candidates
+        .iter()
+        .find(|c| !matches!(c.kind, CandidateKind::Sentence | CandidateKind::Raw))
+        .unwrap();
+    assert_eq!(engine.resolve(&first_word.text), "豪的");
+}
+
+#[test]
+fn a_partial_commit_of_a_user_word_keeps_the_user_source() {
+    let learner = with_user(&[("豪的", "hao de")]);
+    let log = learner.log.clone();
+    let mut engine = engine_with(learner, true);
+    type_keys(&mut engine, "haodeni");
+    assert!(select_text(&mut engine, "豪的").commit.is_none(), "partial");
+    let frame = select_text(&mut engine, "你");
+    assert_eq!(frame.commit.as_deref(), Some("豪的你"));
+    let commit = &log.commits()[0];
+    assert_eq!(commit.segments[0].source, SegmentSource::User(user_id(0)));
+    assert_eq!(commit.segments[0].syllables, syl("hao de"));
+    assert!(matches!(
+        commit.segments[1].source,
+        SegmentSource::Static(_)
+    ));
+}
+
+#[test]
 fn user_words_are_candidates_and_commit_as_user_segments() {
     let learner = with_user(&[("豪的", "hao de")]);
     let log = learner.log.clone();
@@ -364,6 +403,73 @@ fn a_full_commit_runs_the_deferred_rebuild_even_with_learning_off() {
             .iter()
             .any(|c| engine.resolve(&c.text) == "好哒")
     );
+}
+
+fn staged(rows: &[(&str, &str)]) -> FakeLearner {
+    FakeLearner {
+        staged: Some(user_dictionary(rows)),
+        ..FakeLearner::default()
+    }
+}
+
+#[test]
+fn enter_and_reset_run_a_deferred_rebuild_once_the_composition_clears() {
+    for clear in ["enter", "reset"] {
+        let learner = staged(&[("好哒", "hao da")]);
+        let log = learner.log.clone();
+        let mut engine = engine_with(learner, true);
+        type_keys(&mut engine, "hao");
+        engine.persist().unwrap();
+        let before = log.rebuilds();
+        type_keys(&mut engine, "da");
+        assert_eq!(log.rebuilds(), before, "{clear}: typing does not rebuild");
+        match clear {
+            "enter" => {
+                engine.handle(KeyEvent::Enter);
+            }
+            _ => engine.reset(),
+        }
+        assert_eq!(log.rebuilds(), before + 1, "{clear}");
+        let frame = type_keys(&mut engine, "haoda");
+        assert!(
+            frame
+                .candidates
+                .iter()
+                .any(|c| engine.resolve(&c.text) == "好哒"),
+            "{clear}"
+        );
+    }
+}
+
+#[test]
+fn an_evicted_user_word_drops_the_last_commit_after_the_rebuild() {
+    let mut learner = with_user(&[("豪的", "hao de")]);
+    learner.staged = Some(user_dictionary(&[("好哒", "hao da")]));
+    let mut engine = engine_with(learner, true);
+    type_keys(&mut engine, "haode");
+    select_text(&mut engine, "豪的");
+    assert_eq!(engine.last_commit().map(|w| w.id), Some(user_id(0)));
+    // 合成为空：persist 立即执行重建，新词典里没有「豪的」
+    engine.persist().unwrap();
+    assert_eq!(engine.last_commit(), None);
+}
+
+#[test]
+fn a_base_last_word_keeps_its_id_across_an_epoch_change() {
+    let mut engine = engine_with(staged(&[("好哒", "hao da")]), true);
+    type_keys(&mut engine, "wo");
+    engine.handle(KeyEvent::Space);
+    let before = engine.last_commit().unwrap().clone();
+    engine.persist().unwrap();
+    let frame = type_keys(&mut engine, "haoda");
+    assert!(
+        frame
+            .candidates
+            .iter()
+            .any(|c| engine.resolve(&c.text) == "好哒"),
+        "the rebuild ran"
+    );
+    assert_eq!(engine.last_commit(), Some(&before));
 }
 
 #[test]

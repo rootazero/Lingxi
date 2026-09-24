@@ -25,7 +25,7 @@ pub struct Trace<'a> {
     pub score: f32,
     /// 整条路径 `Exact` 边覆盖的键数（束内同分时的次序键）。
     pub exact_keys: u16,
-    /// 整条路径上简拼格子与末尾半音节格子的条数：整句候选按「二者之和是否为 0」分层（spec §7.3 R1）。
+    /// 整条路径上简拼音节边与末尾半音节边的计数：整句候选按「二者之和是否为 0」分层（spec §7.3 R1）。
     pub abbrev: u16,
     pub partial: u16,
     pub arcs: Vec<&'a Arc>,

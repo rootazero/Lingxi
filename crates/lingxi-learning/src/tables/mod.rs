@@ -97,8 +97,8 @@ impl Tables {
         for segment in &commit.segments {
             self.learn_segment(segment, &mut chain, config);
         }
-        let created = self.learn_joined(commit, config);
-        self.enforce_caps(created, config);
+        let wants_rebuild = self.learn_joined(commit, config);
+        self.enforce_caps(wants_rebuild, config);
     }
 
     /// `Raw` 段与不可存的文本打断 n-gram 链；含空格的文本计数但不进链。
@@ -136,7 +136,9 @@ impl Tables {
         chain.push(id);
     }
 
-    /// 拼接词记 `EXPLICIT_SELECTION_WEIGHT` 份；`exists == false` 且合法时建词。返回是否新建。
+    /// 拼接词记 `EXPLICIT_SELECTION_WEIGHT` 份；`exists == false` 且合法时建词。返回是否需要重建：
+    /// 已在词表但因热度低于隐藏阈而不在词典里的词，引擎同样报 `exists == false`，这次的份数可能
+    /// 把它拉回阈上，所以不论 `insert` 是否新建都请求重建（可建集合没变时重建不涨 epoch）。
     fn learn_joined(&mut self, commit: &Commit, config: &LearnerConfig) -> bool {
         let Some(joined) = &commit.joined else {
             return false;
@@ -160,11 +162,12 @@ impl Tables {
             text: id,
             syllables: joined.syllables.clone(),
         };
-        self.words.insert(key, self.tick)
+        self.words.insert(key, self.tick);
+        true
     }
 
-    /// 容量上限；建词、淘汰或有推迟的重建时直接重建用户词典。返回丢弃的条目数。
-    fn enforce_caps(&mut self, created: bool, config: &LearnerConfig) -> u32 {
+    /// 容量上限；建词或复现隐藏词（`wants_rebuild`）、淘汰或有推迟的重建时直接重建用户词典。返回丢弃的条目数。
+    fn enforce_caps(&mut self, wants_rebuild: bool, config: &LearnerConfig) -> u32 {
         let (tick, half_life) = (self.tick, config.heat_half_life);
         let evicted_counts = self
             .counts
@@ -175,7 +178,7 @@ impl Tables {
             counts.heat_now(id, tick, half_life)
         });
         let halved = self.ngram.halve_over(config.max_transitions);
-        if created || evicted_words > 0 || self.words.is_pending() {
+        if wants_rebuild || evicted_words > 0 || self.words.is_pending() {
             self.rebuild(config);
         }
         saturate(evicted_counts + evicted_words + halved)

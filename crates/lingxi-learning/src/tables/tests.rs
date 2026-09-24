@@ -203,6 +203,31 @@ fn persist_only_marks_and_the_rebuild_waits_for_the_engine() {
 }
 
 #[test]
+fn a_rejoined_hidden_word_is_visible_right_after_the_commit() {
+    let c = LearnerConfig {
+        heat_half_life: 1.0,
+        ..config()
+    };
+    let mut t = Tables::default();
+    t.apply(&haode(), &c);
+    for _ in 0..6 {
+        t.apply(&commit(Vec::new(), None, None), &c);
+    }
+    t.mark_pending_rebuild(&c);
+    t.rebuild_if_pending(&c);
+    assert!(t.user_words().is_none(), "decayed below the hide threshold");
+    assert_eq!(
+        (t.sizes().user_words, t.epoch()),
+        (1, 2),
+        "hidden, not evicted"
+    );
+    // 引擎看不到隐藏的词，报 exists == false；份数把它拉回阈上，本次上屏后即可见
+    t.apply(&haode(), &c);
+    assert_eq!(user_texts(&t), ["豪的"]);
+    assert_eq!(t.epoch(), 3);
+}
+
+#[test]
 fn capacity_limits_evict_and_halve() {
     let c = LearnerConfig {
         max_counts: 2,

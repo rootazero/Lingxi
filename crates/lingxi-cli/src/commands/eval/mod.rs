@@ -36,6 +36,9 @@ pub struct Options {
     /// markdown 报告路径；父目录不存在会创建
     #[arg(long)]
     pub report: Option<PathBuf>,
+    /// 学习回归（spec §11.2）：冷评 → 按参考文本教学习层并落盘到此目录 → 挂载只读再评
+    #[arg(long, conflicts_with = "learner")]
+    pub learn: Option<PathBuf>,
     /// 挂载已有学习目录（spec §11.2）：从不落盘
     #[arg(long)]
     pub learner: Option<PathBuf>,
@@ -60,6 +63,9 @@ struct Pass {
 
 pub fn run(options: &Options) -> CommandResult {
     let setup = prepare(options)?;
+    if let Some(dir) = &options.learn {
+        return learn::run(options, &setup, dir);
+    }
     let mount = options
         .learner
         .as_deref()

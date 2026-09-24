@@ -148,3 +148,56 @@ fn the_learning_flag_only_takes_on_or_off() {
     assert!(!out.status.success());
     assert!(stderr(&out).contains("maybe"), "{}", stderr(&out));
 }
+
+#[test]
+fn learn_runs_three_steps_and_writes_the_tables() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lx = sample_lm(tmp.path());
+    let learn_dir = tmp.path().join("learn");
+    let report = tmp.path().join("r.md");
+    let set = fixture("tests/fixtures/eval-sample.tsv");
+    let out = lingxi(&[
+        "eval",
+        "--set",
+        set.to_str().unwrap(),
+        "--dict",
+        &lx,
+        "--learn",
+        learn_dir.to_str().unwrap(),
+        "--report",
+        report.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stdout(&out).contains("learn: first 90.00% (9/10); second "),
+        "{}",
+        stdout(&out)
+    );
+    for name in FILES {
+        assert!(learn_dir.join(name).exists(), "{name}");
+    }
+    let md = std::fs::read_to_string(&report).unwrap();
+    assert!(md.contains("## 学习回归（--learn）"), "{md}");
+    assert!(
+        md.contains("| 第一遍字准确率（冷评，无学习层） | 90.00% (9/10) |"),
+        "{md}"
+    );
+    assert!(md.contains("| 教学句数 | 4 |"), "{md}");
+    // 好的 / 你好 各一段；你好的、你好得 各切成两段并建出两个用户词；两条二元
+    assert!(
+        md.contains("| 学习目录 | 用户词 2、计数 6、n-gram 2 |"),
+        "{md}"
+    );
+    let both = lingxi(&[
+        "eval",
+        "--set",
+        set.to_str().unwrap(),
+        "--dict",
+        &lx,
+        "--learn",
+        learn_dir.to_str().unwrap(),
+        "--learner",
+        learn_dir.to_str().unwrap(),
+    ]);
+    assert!(!both.status.success(), "--learn and --learner conflict");
+}

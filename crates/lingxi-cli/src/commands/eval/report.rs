@@ -151,6 +151,37 @@ pub fn summary(stats: &Stats, max_keys: usize, elapsed: Duration) -> String {
     )
 }
 
+/// `--learn` 的报告段（spec §11.2）：两遍字准确率、差值、教学句数、学习目录各表条目数。
+pub fn learn_section(first: &Stats, second: &Stats, taught: usize, sizes: &str) -> String {
+    format!(
+        "\n## 学习回归（--learn）\n\n| 指标 | 值 |\n|---|---:|\n| 第一遍字准确率（冷评，无学习层） | {} |\n| 第二遍字准确率（挂载学习目录，只读） | {} |\n| 差值 | {:+.2} pp |\n| 教学句数 | {taught} |\n| 学习目录 | {sizes} |\n",
+        pct(first.matched, first.ref_chars),
+        pct(second.matched, second.ref_chars),
+        delta_pp(first, second)
+    )
+}
+
+pub fn learn_summary(first: &Stats, second: &Stats, sizes: &str) -> String {
+    format!(
+        "learn: first {}; second {}; delta {:+.2}pp; {sizes}",
+        pct(first.matched, first.ref_chars),
+        pct(second.matched, second.ref_chars),
+        delta_pp(first, second)
+    )
+}
+
+fn delta_pp(first: &Stats, second: &Stats) -> f64 {
+    100.0 * (ratio(second.matched, second.ref_chars) - ratio(first.matched, first.ref_chars))
+}
+
+fn ratio(num: usize, den: usize) -> f64 {
+    if den == 0 {
+        0.0
+    } else {
+        num as f64 / den as f64
+    }
+}
+
 fn pct(num: usize, den: usize) -> String {
     if den == 0 {
         return "n/a".to_string();
@@ -247,5 +278,32 @@ mod tests {
         };
         let md = render(&info, &Stats::default());
         assert!(md.contains("\n- learner: `x`\n- build: "), "{md}");
+    }
+
+    #[test]
+    fn learn_section_and_summary_report_both_passes() {
+        let mut first = Stats::default();
+        first.record(1, "你好得", "你好的");
+        let mut second = Stats::default();
+        second.record(1, "你好得", "你好得");
+        let section = learn_section(&first, &second, 1, "用户词 1、计数 2、n-gram 3");
+        assert!(
+            section.contains("| 第一遍字准确率（冷评，无学习层） | 66.67% (2/3) |"),
+            "{section}"
+        );
+        assert!(
+            section.contains("| 第二遍字准确率（挂载学习目录，只读） | 100.00% (3/3) |"),
+            "{section}"
+        );
+        assert!(section.contains("| 差值 | +33.33 pp |"), "{section}");
+        assert!(
+            section.contains("| 学习目录 | 用户词 1、计数 2、n-gram 3 |"),
+            "{section}"
+        );
+        let line = learn_summary(&first, &second, "用户词 1、计数 2、n-gram 3");
+        assert_eq!(
+            line,
+            "learn: first 66.67% (2/3); second 100.00% (3/3); delta +33.33pp; 用户词 1、计数 2、n-gram 3"
+        );
     }
 }

@@ -1,8 +1,8 @@
 //! 转移分（spec §7.2）：一处定义，束搜索、前缀候选、补全与 explain 共用。
 //! 有语言模型：命中 bigram（句首查 `SSUC`）取其值，否则一元 + 回退惩罚；无模型：一元。用户词的
 //! 一元是 `user_unigram_floor + weight(text)`（lingxi-lm 查不到用户词 id，自然走回退）。挂了 learner
-//! 且前词已知时，再与个人 n-gram 在概率域插值（spec §8.2）。最后加拼写惩罚：路径上各类非精确边的
-//! 条数 × 各自惩罚（占位弧不参与）。
+//! 时，前词已知或句首（前文 `<s>`）都再与个人 n-gram 在概率域插值（spec §8.2）。最后加拼写惩罚：
+//! 路径上各类非精确边的条数 × 各自惩罚（占位弧不参与）。
 use lingxi_dict::WordId;
 use lingxi_lm::LanguageModel;
 
@@ -10,7 +10,7 @@ use crate::base::Base;
 use crate::config::EngineConfig;
 use crate::dag::SpellingStats;
 use crate::lattice::arcs::Arc;
-use crate::learner::Learner;
+use crate::learner::{Learner, SENTENCE_START};
 use crate::lexicon::{Lexicon, is_user};
 
 /// 词 id 越界（词库损坏）时的一元下限：量化范围是 [-20, 0]，-40 比任何真实值都低。
@@ -179,14 +179,18 @@ impl<'a> Scorer<'a> {
             .unwrap_or(0.0)
     }
 
-    /// 个人 n-gram 插值：前词已知且 learner 给出 (logp, μ) 时 `ln((1−μ)·e^base + μ·e^logp)`，否则原样。
-    /// v1 只传一个前词（`Context` 只有一个前词，三元停放分期 5，spec §13）。
+    /// 个人 n-gram 插值：前词已知或句首（前文 `<s>`），且 learner 给出 (logp, μ) 时
+    /// `ln((1−μ)·e^base + μ·e^logp)`，否则原样。v1 只传一个前词（`Context` 只有一个前词，三元停放
+    /// 分期 5，spec §13）；句首传 `SENTENCE_START`（2026-09-24 修订（分期 4，句首上下文））。
     fn personal(&self, ctx: Context, word: WordId, base: f32) -> f32 {
-        let (Some(learner), Context::Word(prev)) = (self.learner, ctx) else {
+        let Some(learner) = self.learner else {
             return base;
         };
-        let (Some(prev_text), Some(text)) = (self.lexicon.text(prev), self.lexicon.text(word))
-        else {
+        let prev_text = match ctx {
+            Context::Start => Some(SENTENCE_START),
+            Context::Word(prev) => self.lexicon.text(prev),
+        };
+        let (Some(prev_text), Some(text)) = (prev_text, self.lexicon.text(word)) else {
             return base;
         };
         match learner.personal_log_prob(&[prev_text], text) {

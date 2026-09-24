@@ -9,7 +9,7 @@ use lingxi_engine::testkit::{
 };
 use lingxi_engine::{
     Base, CandidateKind, Commit, Engine, EngineConfig, Error, Frame, InputScheme, JoinedWord,
-    KeyEvent, LearnError, NoLearner, SegmentSource, TextRef, syllable_id,
+    KeyEvent, LearnError, NoLearner, SENTENCE_START, SegmentSource, TextRef, syllable_id,
 };
 
 fn quanpin() -> EngineConfig {
@@ -511,6 +511,27 @@ fn a_personal_bigram_flips_a_sentence_and_shows_in_explain() {
     assert_eq!(explain.chosen[1].text, "先");
     // 静态分是一元 + 回退（约 −7.86）；插值后约 −0.79
     assert!(explain.chosen[1].transition > -1.0, "{:?}", explain.chosen);
+}
+
+#[test]
+fn a_sentence_start_personal_bigram_flips_the_first_candidate() {
+    let mut plain = Engine::new(sample_base_with_lm(), quanpin());
+    let frame = type_keys(&mut plain, "hao");
+    assert_ne!(plain.resolve(&frame.candidates[0].text), "豪");
+    let learner = FakeLearner {
+        bigrams: HashMap::from([((SENTENCE_START.to_string(), "豪".to_string()), (-0.1, 0.5))]),
+        ..FakeLearner::default()
+    };
+    let mut engine = engine_with(learner, true);
+    type_keys(&mut engine, "wo");
+    engine.handle(KeyEvent::Space);
+    // 前文是「我」：句首那一对不适用
+    let frame = type_keys(&mut engine, "hao");
+    assert_ne!(engine.resolve(&frame.candidates[0].text), "豪");
+    engine.handle(KeyEvent::Escape);
+    engine.reset();
+    let frame = type_keys(&mut engine, "hao");
+    assert_eq!(engine.resolve(&frame.candidates[0].text), "豪");
 }
 
 #[test]

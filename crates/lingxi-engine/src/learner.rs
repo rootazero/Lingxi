@@ -3,6 +3,12 @@
 //! I/O：落盘经 `Learner::persist` 委托。`NoLearner` 是什么都不学的空实现。
 use lingxi_dict::{Dictionary, WordId};
 
+/// 个人 n-gram 的句首前文（spec §8.2，2026-09-24 修订（分期 4，句首上下文））：与静态语言模型的
+/// `SSUC`、`lx-build` 语料统计的 `<s>` 同名同义。引擎以 `Context::Start` 打分时向 learner 查
+/// `personal_log_prob(&[SENTENCE_START], 词)`；`Learner` 实现须把 `Commit.context == None` 当作这个前文
+/// 起链。它只作前文、不作词。
+pub const SENTENCE_START: &str = "<s>";
+
 /// 学习层。引擎单线程调用；是否要求 `Send` 交 lingxi-ffi spec 裁决（spec §13）。
 pub trait Learner {
     /// 用户词典视图；没有可见用户词时 `None`。引擎经 `Lexicon` 与 base 一起查。
@@ -11,7 +17,8 @@ pub trait Learner {
     fn user_words_epoch(&self) -> u32;
     /// 个人权重 `min(ln(1 + heat_now), WEIGHT_CAP)`；没见过的文本为 0。
     fn weight(&self, text: &str) -> f32;
-    /// 个人 n-gram 的 (对数概率, 插值系数 μ)；前词从未见过为 `None`。v1 引擎只传一个前词。
+    /// 个人 n-gram 的 (对数概率, 插值系数 μ)；前词从未见过为 `None`。v1 引擎只传一个前词；
+    /// 句首时 `context == [SENTENCE_START]`。
     fn personal_log_prob(&self, context: &[&str], word: &str) -> Option<(f32, f32)>;
     /// 一次正向上屏；只在学习开启时由引擎调用，逻辑 tick 在实现里加一。
     fn on_commit(&mut self, commit: &Commit);
@@ -30,7 +37,8 @@ pub trait Learner {
 pub struct Commit {
     /// 已上屏段依次加本次候选段（整句展开成逐词段）。
     pub segments: Vec<CommittedSegment>,
-    /// 上次上屏末词的文本：个人 n-gram 的前文。
+    /// 上次上屏末词的文本：个人 n-gram 的前文；`None` 表示句首，学习层记成前文 `SENTENCE_START`
+    /// （引擎不代填，这里的文本永远是真实上屏文本）。
     pub context: Option<String>,
     /// 拼接词：建词规则合规时引擎总是填充，不合规为 `None`。
     pub joined: Option<JoinedWord>,

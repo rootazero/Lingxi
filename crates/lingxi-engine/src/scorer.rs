@@ -1,6 +1,8 @@
-//! 转移分（spec §7.2）：一处定义，束搜索、前缀候选与 explain 共用。
-//! 有语言模型：命中 bigram（句首查 `SSUC`）取其值，否则一元 + 回退惩罚；无模型：一元。
-//! 再加拼写惩罚：路径上各类非精确边的条数 × 各自惩罚（占位弧不参与）。
+//! 转移分（spec §7.2）：一处定义，束搜索、前缀候选、补全与 explain 共用。
+//! 有语言模型：命中 bigram（句首查 `SSUC`）取其值，否则一元 + 回退惩罚；无模型：一元。用户词的
+//! 一元是 `user_unigram_floor + weight(text)`（lingxi-lm 查不到用户词 id，自然走回退）。挂了 learner
+//! 且前词已知时，再与个人 n-gram 在概率域插值（spec §8.2）。最后加拼写惩罚：路径上各类非精确边的
+//! 条数 × 各自惩罚（占位弧不参与）。
 use lingxi_dict::WordId;
 use lingxi_lm::LanguageModel;
 
@@ -8,7 +10,8 @@ use crate::base::Base;
 use crate::config::EngineConfig;
 use crate::dag::SpellingStats;
 use crate::lattice::arcs::Arc;
-use crate::lexicon::Lexicon;
+use crate::learner::Learner;
+use crate::lexicon::{Lexicon, is_user};
 
 /// 词 id 越界（词库损坏）时的一元下限：量化范围是 [-20, 0]，-40 比任何真实值都低。
 pub const MISSING_LOGP: f32 = -40.0;
@@ -23,7 +26,7 @@ pub enum Context {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transition {
     pub unigram: f32,
-    /// 含拼写惩罚的转移分。
+    /// 含个人插值与拼写惩罚的转移分。
     pub score: f32,
     pub bigram_hit: bool,
     /// 拼写惩罚（≤ 0，已计入 `score`）。
@@ -42,7 +45,9 @@ struct Penalties {
 pub struct Scorer<'a> {
     lexicon: Lexicon<'a>,
     lm: Option<&'a LanguageModel>,
+    learner: Option<&'a dyn Learner>,
     backoff_penalty: f32,
+    user_unigram_floor: f32,
     penalties: Penalties,
 }
 
@@ -50,12 +55,15 @@ impl<'a> Scorer<'a> {
     pub fn new(
         lexicon: Lexicon<'a>,
         lm: Option<&'a LanguageModel>,
+        learner: Option<&'a dyn Learner>,
         config: &EngineConfig,
     ) -> Scorer<'a> {
         Scorer {
             lexicon,
             lm,
+            learner,
             backoff_penalty: config.backoff_penalty,
+            user_unigram_floor: config.user_unigram_floor,
             penalties: Penalties {
                 abbrev: config.abbrev_penalty,
                 partial: config.partial_penalty,
@@ -65,9 +73,24 @@ impl<'a> Scorer<'a> {
         }
     }
 
-    /// 只有基座、没有用户词典的计分器。
+    /// 只有基座、没有学习层的计分器。
     pub fn for_base(base: &'a Base, config: &EngineConfig) -> Scorer<'a> {
-        Scorer::new(Lexicon::new(&base.dict, None), base.lm.as_ref(), config)
+        Scorer::for_engine(base, None, config)
+    }
+
+    /// 引擎用：用户词典取自 learner（没有可见用户词时 `None`）。
+    pub fn for_engine(
+        base: &'a Base,
+        learner: Option<&'a dyn Learner>,
+        config: &EngineConfig,
+    ) -> Scorer<'a> {
+        let user = learner.and_then(|l| l.user_words());
+        Scorer::new(
+            Lexicon::new(&base.dict, user),
+            base.lm.as_ref(),
+            learner,
+            config,
+        )
     }
 
     /// 打分所查的两本词典；词图取词、整句文本与前缀候选都经它。
@@ -79,8 +102,15 @@ impl<'a> Scorer<'a> {
         self.lm.is_some()
     }
 
+    /// base 词：词库一元；用户词：`user_unigram_floor + weight(text)`；查不到：`MISSING_LOGP`。
     pub fn unigram(&self, word: WordId) -> f32 {
-        self.lexicon.base.logp(word).unwrap_or(MISSING_LOGP)
+        if !is_user(word) {
+            return self.lexicon.base.logp(word).unwrap_or(MISSING_LOGP);
+        }
+        match self.lexicon.text(word) {
+            Some(text) => self.user_unigram_floor + self.weight(text),
+            None => MISSING_LOGP,
+        }
     }
 
     /// `abbrev × ABBREV_PENALTY + partial × PARTIAL_PENALTY + fuzzy × FUZZY_PENALTY +
@@ -97,8 +127,7 @@ impl<'a> Scorer<'a> {
             + f32::from(spelling.correction) * p.correction
     }
 
-    /// 一个词在前文 `ctx` 下、读自拼写统计为 `spelling` 的格子时的分数拆解。前缀候选
-    /// （没有弧）直接调它；束搜索经 `transition`。
+    /// 一个词在前文 `ctx` 下、读自拼写统计为 `spelling` 的格子时的分数拆解（spec §7.2、§8.2）。
     pub fn breakdown(&self, ctx: Context, word: WordId, spelling: &SpellingStats) -> Transition {
         let unigram = self.unigram(word);
         let penalty = self.spelling_penalty(spelling);
@@ -113,10 +142,24 @@ impl<'a> Scorer<'a> {
         };
         Transition {
             unigram,
-            score: base + penalty,
+            score: self.personal(ctx, word, base) + penalty,
             bigram_hit,
             spelling: penalty,
         }
+    }
+
+    /// 前缀候选与补全的排序分（spec §7.3、§8.2 用途 (b)）：转移分，base 词另加 `weight(text)`；
+    /// 用户词的一元已含 weight，不再加。
+    pub fn prefix_score(&self, ctx: Context, word: WordId, spelling: &SpellingStats) -> f32 {
+        let score = self.breakdown(ctx, word, spelling).score;
+        if is_user(word) {
+            return score;
+        }
+        score
+            + self
+                .lexicon
+                .text(word)
+                .map_or(0.0, |text| self.weight(text))
     }
 
     /// 走这条弧的转移分：词弧 = `breakdown(ctx, 词, &arc.spelling).score`；占位弧 = 它存的占位分，
@@ -127,6 +170,39 @@ impl<'a> Scorer<'a> {
             None => arc.logp,
         }
     }
+
+    fn weight(&self, text: &str) -> f32 {
+        self.learner.map_or(0.0, |learner| learner.weight(text))
+    }
+
+    /// 个人 n-gram 插值：前词已知且 learner 给出 (logp, μ) 时 `ln((1−μ)·e^base + μ·e^logp)`，否则原样。
+    /// v1 只传一个前词（`Context` 只有一个前词，三元停放分期 5，spec §13）。
+    fn personal(&self, ctx: Context, word: WordId, base: f32) -> f32 {
+        let (Some(learner), Context::Word(prev)) = (self.learner, ctx) else {
+            return base;
+        };
+        let (Some(prev_text), Some(text)) = (self.lexicon.text(prev), self.lexicon.text(word))
+        else {
+            return base;
+        };
+        match learner.personal_log_prob(&[prev_text], text) {
+            Some((logp, mu)) => mix(base, logp, mu),
+            None => base,
+        }
+    }
+}
+
+/// 概率域插值 `ln((1−μ)·e^base + μ·e^logp)`，数值稳定写法。学习层给出的坏数一律退回静态分：
+/// NaN 或 μ ≤ 0 不插值；μ 截到 1、个人概率截到 1；结果非有限（μ = 1 且个人概率为 0）时返回 `base`。
+pub fn mix(base: f32, logp: f32, mu: f32) -> f32 {
+    if mu.is_nan() || logp.is_nan() || mu <= 0.0 {
+        return base;
+    }
+    let mu = mu.min(1.0);
+    let logp = logp.min(0.0);
+    let top = base.max(logp);
+    let mixed = top + ((1.0 - mu) * (base - top).exp() + mu * (logp - top).exp()).ln();
+    if mixed.is_finite() { mixed } else { base }
 }
 
 #[cfg(test)]

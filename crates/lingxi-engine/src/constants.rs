@@ -33,3 +33,6 @@ pub const CORRECTION_ENABLED: bool = false;
 /// 词补全：触发所需的最少音节数，与每帧补全条数（spec §7.3）。
 pub const COMPLETION_MIN_SYLLABLES: usize = 2;
 pub const COMPLETION_CANDIDATES: usize = 4;
+/// 用户词的一元分下限（奈特，spec §7.2、§8.2，2026-09-24 修订（分期 4））：用户词一元 = 它 + 个人
+/// 权重 `weight(text)`。brainstorm 值，未扫参（spec §13）；可 `--tune user_unigram_floor`。
+pub const USER_UNIGRAM_FLOOR: f32 = -8.0;

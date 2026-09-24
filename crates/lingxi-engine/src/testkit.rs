@@ -1,15 +1,18 @@
 //! 测试固定件：样例词库 + `sample-bigram.tsv` 语言模型。只在 `cfg(test)` 或 feature
 //! `testkit` 下编译，给 lingxi-cli 的测试复用；不是引擎 API，随时可改。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
-use lingxi_dict::Dictionary;
+use lingxi_dict::{Dictionary, Entry};
 use lingxi_format::{Kind, Writer};
 use lingxi_lm::{LanguageModel, LmTables};
 use lingxi_pinyin::TABLE_HASH;
 
 use crate::base::Base;
+use crate::learner::{Commit, LearnError, Learner};
 
 pub const SAMPLE_TSV: &str = include_str!("../../../assets/sample/sample.tsv");
 pub const SAMPLE_BIGRAM_TSV: &str = include_str!("../../../assets/sample/sample-bigram.tsv");
@@ -71,6 +74,122 @@ pub fn write_sample_lx(dir: &Path) -> PathBuf {
     let path = dir.join("sample-lm.lx");
     writer.write_to(&path).expect("write sample-lm.lx");
     path
+}
+
+/// 手写用户词典：`(文本, 空格分隔的音节)`，权重一律 1。
+pub fn user_dictionary(rows: &[(&str, &str)]) -> Dictionary {
+    let entries = rows
+        .iter()
+        .map(|(text, pinyin)| Entry::new(text, pinyin, 1).expect("fixture pinyin parses"))
+        .collect();
+    Dictionary::from_entries(entries).expect("fixture user dictionary builds")
+}
+
+#[derive(Default)]
+struct Log {
+    commits: Vec<Commit>,
+    persists: u32,
+    rebuilds: u32,
+}
+
+/// `FakeLearner` 的回调记录；克隆后共享，learner 装箱进引擎后测试仍能读。
+#[derive(Clone, Default)]
+pub struct LearnLog(Rc<RefCell<Log>>);
+
+impl LearnLog {
+    pub fn commits(&self) -> Vec<Commit> {
+        self.0.borrow().commits.clone()
+    }
+
+    pub fn persists(&self) -> u32 {
+        self.0.borrow().persists
+    }
+
+    /// `rebuild_if_pending` 被调用的次数（不论是否真的重建）。
+    pub fn rebuilds(&self) -> u32 {
+        self.0.borrow().rebuilds
+    }
+}
+
+/// 内存假学习层：用户词典、权重、个人二元都由测试直接给定，并记录引擎的回调。
+/// `on_commit_swap` 模拟上屏内重建（换词典、epoch + 1）；`staged` 模拟 `persist` 推迟、
+/// `rebuild_if_pending` 执行的重建。
+#[derive(Default)]
+pub struct FakeLearner {
+    pub user: Option<Dictionary>,
+    pub epoch: u32,
+    pub weights: HashMap<String, f32>,
+    /// (前词, 词) → (logp, μ)。
+    pub bigrams: HashMap<(String, String), (f32, f32)>,
+    pub hint: bool,
+    pub fail_persist: bool,
+    pub on_commit_swap: Option<Dictionary>,
+    pub staged: Option<Dictionary>,
+    pub log: LearnLog,
+    /// 由 `persist`（有 `staged` 时置真）与 `rebuild_if_pending`（清零）驱动；测试不直接设它。
+    /// 公开只是为了让下游测试能用 `..FakeLearner::default()` 构造（私有字段会让结构体更新语法报 E0451）。
+    pub pending: bool,
+}
+
+impl FakeLearner {
+    fn swap_in(&mut self, dict: Dictionary) {
+        self.user = Some(dict);
+        self.epoch += 1;
+    }
+}
+
+impl Learner for FakeLearner {
+    fn user_words(&self) -> Option<&Dictionary> {
+        self.user.as_ref()
+    }
+
+    fn user_words_epoch(&self) -> u32 {
+        self.epoch
+    }
+
+    fn weight(&self, text: &str) -> f32 {
+        self.weights.get(text).copied().unwrap_or(0.0)
+    }
+
+    fn personal_log_prob(&self, context: &[&str], word: &str) -> Option<(f32, f32)> {
+        let prev = context.last()?;
+        self.bigrams
+            .get(&(prev.to_string(), word.to_string()))
+            .copied()
+    }
+
+    fn on_commit(&mut self, commit: &Commit) {
+        self.log.0.borrow_mut().commits.push(commit.clone());
+        if let Some(dict) = self.on_commit_swap.take() {
+            self.swap_in(dict);
+        }
+    }
+
+    fn persist_hint(&self) -> bool {
+        self.hint
+    }
+
+    fn persist(&mut self) -> Result<(), LearnError> {
+        self.log.0.borrow_mut().persists += 1;
+        self.pending = self.staged.is_some();
+        if self.fail_persist {
+            return Err(LearnError::Persist {
+                file: "fake.tsv".into(),
+                source: std::io::Error::other("disk full"),
+            });
+        }
+        Ok(())
+    }
+
+    fn rebuild_if_pending(&mut self) {
+        self.log.0.borrow_mut().rebuilds += 1;
+        if !std::mem::take(&mut self.pending) {
+            return;
+        }
+        if let Some(dict) = self.staged.take() {
+            self.swap_in(dict);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 //! 前缀候选（spec §7.3 第 2 条）：从剩余键起点出发的每条音节路径查 base 与用户两本词典，按
-//! (覆盖长, 每条边都是 Exact 的词在前, 转移分, id) 排序，按文本去重。转移分与 §7.2 同一套（`Scorer`）。
+//! (覆盖长, 每条边都是 Exact 的词在前, 转移分, id) 排序，按文本去重。分数是 `Scorer::prefix_score`：
+//! 转移分（§7.2 同一套），base 词另加个人权重。
 use std::collections::HashSet;
 
 use lingxi_dict::WordId;
@@ -36,7 +37,7 @@ pub fn rank(scorer: &Scorer<'_>, config: &EngineConfig, keys: &[u8], ctx: Contex
                 key_span: path.key_end(),
                 syllables: path.specs.len(),
                 exact,
-                score: scorer.breakdown(ctx, word_id, &path.spelling).score,
+                score: scorer.prefix_score(ctx, word_id, &path.spelling),
             });
         }
     }

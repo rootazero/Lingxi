@@ -5,12 +5,12 @@ use crate::constants::{
     ABBREV_PENALTY, ABBREV_SPAN_CANDIDATES, BACKOFF_PENALTY, BEAM_WIDTH, COMPLETION_CANDIDATES,
     COMPLETION_MIN_SYLLABLES, CORRECTION_ENABLED, CORRECTION_PENALTY, FUZZY_PENALTY,
     MAX_CANDIDATES, MAX_KEYS, MAX_PATHS_PER_START, MAX_WORD_SYLLABLES, PARTIAL_PENALTY,
-    PLACEHOLDER_SCORE, SPAN_CANDIDATES,
+    PLACEHOLDER_SCORE, SPAN_CANDIDATES, USER_UNIGRAM_FLOOR,
 };
 use crate::error::Error;
 
 /// `set` 接受的名字，报错时原样列出。开关项（`correction_enabled`、`fuzzy_*`）取 0 或 1。
-pub const TUNABLES: &str = "max_keys, max_candidates, max_paths_per_start, max_word_syllables, beam_width, span_candidates, abbrev_span_candidates, backoff_penalty, placeholder_score, abbrev_penalty, partial_penalty, fuzzy_penalty, correction_penalty, completion_min_syllables, completion_candidates, correction_enabled, fuzzy_z_zh, fuzzy_c_ch, fuzzy_s_sh, fuzzy_n_l, fuzzy_f_h, fuzzy_r_l, fuzzy_an_ang, fuzzy_en_eng, fuzzy_in_ing, fuzzy_ian_iang, fuzzy_uan_uang";
+pub const TUNABLES: &str = "max_keys, max_candidates, max_paths_per_start, max_word_syllables, beam_width, span_candidates, abbrev_span_candidates, backoff_penalty, placeholder_score, user_unigram_floor, abbrev_penalty, partial_penalty, fuzzy_penalty, correction_penalty, completion_min_syllables, completion_candidates, correction_enabled, fuzzy_z_zh, fuzzy_c_ch, fuzzy_s_sh, fuzzy_n_l, fuzzy_f_h, fuzzy_r_l, fuzzy_an_ang, fuzzy_en_eng, fuzzy_in_ing, fuzzy_ian_iang, fuzzy_uan_uang";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EngineConfig {
@@ -24,6 +24,8 @@ pub struct EngineConfig {
     pub abbrev_span_candidates: usize,
     pub backoff_penalty: f32,
     pub placeholder_score: f32,
+    /// 用户词一元分下限（spec §8.2）。
+    pub user_unigram_floor: f32,
     pub abbrev_penalty: f32,
     pub partial_penalty: f32,
     pub fuzzy_penalty: f32,
@@ -48,6 +50,7 @@ impl EngineConfig {
             abbrev_span_candidates: ABBREV_SPAN_CANDIDATES,
             backoff_penalty: BACKOFF_PENALTY,
             placeholder_score: PLACEHOLDER_SCORE,
+            user_unigram_floor: USER_UNIGRAM_FLOOR,
             abbrev_penalty: ABBREV_PENALTY,
             partial_penalty: PARTIAL_PENALTY,
             fuzzy_penalty: FUZZY_PENALTY,
@@ -103,6 +106,7 @@ impl EngineConfig {
         let slot = match name {
             "backoff_penalty" => &mut self.backoff_penalty,
             "placeholder_score" => &mut self.placeholder_score,
+            "user_unigram_floor" => &mut self.user_unigram_floor,
             "abbrev_penalty" => &mut self.abbrev_penalty,
             "partial_penalty" => &mut self.partial_penalty,
             "fuzzy_penalty" => &mut self.fuzzy_penalty,
@@ -181,6 +185,7 @@ mod tests {
         assert_eq!(config.abbrev_span_candidates, 20);
         assert_eq!(config.backoff_penalty, -4.0);
         assert_eq!(config.placeholder_score, -30.0);
+        assert_eq!(config.user_unigram_floor, -8.0);
         assert_eq!(config.abbrev_penalty, -3.5);
         assert_eq!(config.fuzzy_penalty, -0.69);
         assert_eq!(config.partial_penalty, -3.0);
@@ -208,12 +213,14 @@ mod tests {
         config.set("max_keys", "65535").unwrap();
         config.set("correction_penalty", "-6.9").unwrap();
         config.set("completion_candidates", "2").unwrap();
+        config.set("user_unigram_floor", "-6.5").unwrap();
         assert_eq!(config.beam_width, 3);
         assert_eq!(config.backoff_penalty, -2.5);
         assert_eq!(config.max_word_syllables, 4);
         assert_eq!(config.max_keys, 65535);
         assert_eq!(config.correction_penalty, -6.9);
         assert_eq!(config.completion_candidates, 2);
+        assert_eq!(config.user_unigram_floor, -6.5);
     }
 
     #[test]
@@ -282,5 +289,6 @@ mod tests {
         assert!(message.contains("beam_width"), "{message}");
         assert!(message.contains("fuzzy_uan_uang"), "{message}");
         assert!(message.contains("correction_enabled"), "{message}");
+        assert!(message.contains("user_unigram_floor"), "{message}");
     }
 }

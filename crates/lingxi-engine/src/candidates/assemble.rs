@@ -2,10 +2,11 @@
 //! 全表按文本去重（先出现者保留）。分页与首帧截断由 `Engine` 做。
 use std::collections::HashSet;
 
-use lingxi_dict::{Dictionary, WordId};
+use lingxi_dict::WordId;
 
 use crate::candidates::prefix::Ranked;
 use crate::candidates::sentence::Sentence;
+use crate::lexicon::Lexicon;
 use crate::types::{Candidate, CandidateKind, TextRef};
 
 /// `key_count` 是剩余键数：补全候选的 `key_span` 取它（补全覆盖全部剩余键）。
@@ -14,17 +15,20 @@ pub fn assemble(
     ranked: &[Ranked],
     completions: &[WordId],
     key_count: usize,
-    dict: &Dictionary,
+    lexicon: &Lexicon<'_>,
 ) -> Vec<Candidate> {
     let mut out = Vec::new();
     let mut taken: HashSet<&str> = HashSet::new();
     for sentence in sentences {
         if taken.insert(sentence.text.as_str()) {
-            out.push(sentence_candidate(sentence, dict));
+            out.push(sentence_candidate(sentence, lexicon));
         }
     }
     for r in ranked {
-        if !dict.text(r.word_id).is_some_and(|text| taken.insert(text)) {
+        if !lexicon
+            .text(r.word_id)
+            .is_some_and(|text| taken.insert(text))
+        {
             continue;
         }
         out.push(Candidate {
@@ -38,7 +42,7 @@ pub fn assemble(
         });
     }
     for &word_id in completions {
-        if dict.text(word_id).is_some_and(|text| taken.insert(text)) {
+        if lexicon.text(word_id).is_some_and(|text| taken.insert(text)) {
             out.push(Candidate {
                 text: TextRef::Static { word_id },
                 key_span: span(key_count),
@@ -49,13 +53,13 @@ pub fn assemble(
     out
 }
 
-fn sentence_candidate(sentence: &Sentence, dict: &Dictionary) -> Candidate {
+fn sentence_candidate(sentence: &Sentence, lexicon: &Lexicon<'_>) -> Candidate {
     let key_span = span(sentence.key_span);
     match sentence.single_word {
         Some(word_id) => Candidate {
             text: TextRef::Static { word_id },
             key_span,
-            kind: if dict.text(word_id).map_or(0, |t| t.chars().count()) == 1 {
+            kind: if lexicon.text(word_id).map_or(0, |t| t.chars().count()) == 1 {
                 CandidateKind::Char
             } else {
                 CandidateKind::Word
@@ -87,18 +91,20 @@ mod tests {
     use crate::candidates::sentence::sentences;
     use crate::config::EngineConfig;
     use crate::lattice::Lattice;
-    use crate::scorer::Context;
+    use crate::scorer::{Context, Scorer};
     use crate::testkit::{sample_base_with_lm, sample_dictionary};
     use lingxi_pinyin::InputScheme;
 
     fn list(base: &Base, scheme: &str, keys: &[u8]) -> Vec<Candidate> {
         let config = EngineConfig::new(InputScheme::by_name(scheme).unwrap());
+        let scorer = Scorer::for_base(base, &config);
+        let lexicon = scorer.lexicon();
         let mut lattice = Lattice::new(Context::Start);
-        lattice.rebuild(base, &config, keys, Context::Start);
-        let s = sentences(&lattice, &base.dict, keys, 3);
-        let r = rank(base, &config, keys, Context::Start);
-        let c = completions(&lattice, &base.dict, &config);
-        assemble(&s, &r, &c, keys.len(), &base.dict)
+        lattice.rebuild(&scorer, &config, keys, Context::Start);
+        let s = sentences(&lattice, &lexicon, keys, 3);
+        let r = rank(&scorer, &config, keys, Context::Start);
+        let c = completions(&lattice, &lexicon, &config);
+        assemble(&s, &r, &c, keys.len(), &lexicon)
     }
 
     fn text<'a>(base: &'a Base, c: &'a Candidate) -> &'a str {
@@ -172,11 +178,23 @@ mod tests {
         );
         // 与整句 / 前缀词同文本的补全被去掉
         let words = [base.dict.entries().find(|e| e.text == "中华").unwrap().id];
-        let deduped = assemble(&[], &rank_of(&base, b"zhonghua"), &words, 8, &base.dict);
+        let deduped = assemble(
+            &[],
+            &rank_of(&base, b"zhonghua"),
+            &words,
+            8,
+            &Lexicon::new(&base.dict, None),
+        );
         assert!(deduped.iter().all(|c| c.kind != CandidateKind::Completion));
     }
 
     fn rank_of(base: &Base, keys: &[u8]) -> Vec<Ranked> {
-        rank(base, &EngineConfig::default(), keys, Context::Start)
+        let config = EngineConfig::default();
+        rank(
+            &Scorer::for_base(base, &config),
+            &config,
+            keys,
+            Context::Start,
+        )
     }
 }

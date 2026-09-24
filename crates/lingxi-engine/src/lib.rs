@@ -13,6 +13,7 @@ pub mod error;
 pub mod explain;
 pub mod lattice;
 pub mod learner;
+pub mod lexicon;
 pub mod preedit;
 pub mod scorer;
 pub mod types;
@@ -28,6 +29,7 @@ pub use explain::{ArcTrace, Explain};
 pub use learner::{
     Commit, CommittedSegment, JoinedWord, LearnError, Learner, NoLearner, SegmentSource,
 };
+pub use lexicon::Lexicon;
 // 学习层（lingxi-learning）只依赖引擎：词典与音节表的类型、函数从这里再导出。
 pub use lingxi_dict::{Dictionary, Entry, MAX_SYLLABLES, MAX_TEXT_BYTES, WordId};
 pub use lingxi_pinyin::{FUZZY_RULES, FuzzyRule, InputScheme, syllable, syllable_id};

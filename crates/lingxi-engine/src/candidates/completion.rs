@@ -2,33 +2,34 @@
 //!
 //! 触发：末节点的束中存在一条不含占位弧、每条弧都全 `Exact`、音节总数 ≥
 //! `completion_min_syllables` 的全覆盖路径（全覆盖路径都从剩余键起点 0 出发）。只取其中分数最高
-//! 的一条，以它的音节序列（各弧词的键依次拼接；全 `Exact` 弧的键就是它读出的音节）调
-//! `Dictionary::lookup_prefix`，取 `completion_candidates` 条。多路径补全等 `SpanCache`（分期 5）。
-use lingxi_dict::{Dictionary, WordId};
+//! 的一条，以它的音节序列（各弧词的规范键依次拼接）调 `Lexicon::lookup_prefix`（只查 base），取
+//! `completion_candidates` 条。多路径补全等 `SpanCache`（分期 5）。
+use lingxi_dict::WordId;
 use lingxi_pinyin::SyllableSpec;
 
 use crate::config::EngineConfig;
 use crate::lattice::{Lattice, Trace};
+use crate::lexicon::Lexicon;
 
-pub fn completions(lattice: &Lattice, dict: &Dictionary, config: &EngineConfig) -> Vec<WordId> {
+pub fn completions(lattice: &Lattice, lexicon: &Lexicon<'_>, config: &EngineConfig) -> Vec<WordId> {
     let best = lattice
         .best_traces(usize::MAX)
         .iter()
-        .filter_map(|trace| exact_syllables(trace, dict))
+        .filter_map(|trace| exact_syllables(trace, lexicon))
         .find(|syllables| syllables.len() >= config.completion_min_syllables);
     let Some(syllables) = best else {
         return Vec::new();
     };
     let specs: Vec<SyllableSpec> = syllables.into_iter().map(SyllableSpec::exact).collect();
-    dict.lookup_prefix(&specs, config.completion_candidates)
+    lexicon.lookup_prefix(&specs, config.completion_candidates)
 }
 
 /// 路径全由全 `Exact` 的词弧组成时，返回它的音节序列；含占位弧或非精确弧返回 None。
-fn exact_syllables(trace: &Trace<'_>, dict: &Dictionary) -> Option<Vec<u16>> {
+fn exact_syllables(trace: &Trace<'_>, lexicon: &Lexicon<'_>) -> Option<Vec<u16>> {
     let mut syllables = Vec::new();
     for arc in &trace.arcs {
         let word = arc.word.filter(|_| arc.spelling.is_exact())?;
-        syllables.extend(dict.key_of(word)?);
+        syllables.extend(lexicon.key_of(word)?);
     }
     Some(syllables)
 }
@@ -37,14 +38,19 @@ fn exact_syllables(trace: &Trace<'_>, dict: &Dictionary) -> Option<Vec<u16>> {
 mod tests {
     use super::*;
     use crate::base::Base;
-    use crate::scorer::Context;
+    use crate::scorer::{Context, Scorer};
     use crate::testkit::sample_base_with_lm;
     use lingxi_pinyin::InputScheme;
 
     fn completed(base: &Base, config: &EngineConfig, keys: &[u8]) -> Vec<String> {
         let mut lattice = Lattice::new(Context::Start);
-        lattice.rebuild(base, config, keys, Context::Start);
-        completions(&lattice, &base.dict, config)
+        lattice.rebuild(
+            &Scorer::for_base(base, config),
+            config,
+            keys,
+            Context::Start,
+        );
+        completions(&lattice, &Lexicon::new(&base.dict, None), config)
             .into_iter()
             .map(|id| base.dict.text(id).unwrap().to_string())
             .collect()

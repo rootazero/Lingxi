@@ -1,12 +1,14 @@
 //! 转移分（spec §7.2）：一处定义，束搜索、前缀候选与 explain 共用。
 //! 有语言模型：命中 bigram（句首查 `SSUC`）取其值，否则一元 + 回退惩罚；无模型：一元。
 //! 再加拼写惩罚：路径上各类非精确边的条数 × 各自惩罚（占位弧不参与）。
-use lingxi_dict::{Dictionary, WordId};
+use lingxi_dict::WordId;
 use lingxi_lm::LanguageModel;
 
+use crate::base::Base;
 use crate::config::EngineConfig;
 use crate::dag::SpellingStats;
 use crate::lattice::arcs::Arc;
+use crate::lexicon::Lexicon;
 
 /// 词 id 越界（词库损坏）时的一元下限：量化范围是 [-20, 0]，-40 比任何真实值都低。
 pub const MISSING_LOGP: f32 = -40.0;
@@ -38,7 +40,7 @@ struct Penalties {
 }
 
 pub struct Scorer<'a> {
-    dict: &'a Dictionary,
+    lexicon: Lexicon<'a>,
     lm: Option<&'a LanguageModel>,
     backoff_penalty: f32,
     penalties: Penalties,
@@ -46,12 +48,12 @@ pub struct Scorer<'a> {
 
 impl<'a> Scorer<'a> {
     pub fn new(
-        dict: &'a Dictionary,
+        lexicon: Lexicon<'a>,
         lm: Option<&'a LanguageModel>,
         config: &EngineConfig,
     ) -> Scorer<'a> {
         Scorer {
-            dict,
+            lexicon,
             lm,
             backoff_penalty: config.backoff_penalty,
             penalties: Penalties {
@@ -63,12 +65,22 @@ impl<'a> Scorer<'a> {
         }
     }
 
+    /// 只有基座、没有用户词典的计分器。
+    pub fn for_base(base: &'a Base, config: &EngineConfig) -> Scorer<'a> {
+        Scorer::new(Lexicon::new(&base.dict, None), base.lm.as_ref(), config)
+    }
+
+    /// 打分所查的两本词典；词图取词、整句文本与前缀候选都经它。
+    pub fn lexicon(&self) -> Lexicon<'a> {
+        self.lexicon
+    }
+
     pub fn has_model(&self) -> bool {
         self.lm.is_some()
     }
 
     pub fn unigram(&self, word: WordId) -> f32 {
-        self.dict.logp(word).unwrap_or(MISSING_LOGP)
+        self.lexicon.base.logp(word).unwrap_or(MISSING_LOGP)
     }
 
     /// `abbrev × ABBREV_PENALTY + partial × PARTIAL_PENALTY + fuzzy × FUZZY_PENALTY +
@@ -123,8 +135,12 @@ mod tests {
     use crate::lattice::arcs::placeholder;
     use crate::testkit::{sample_base_with_lm, sample_dictionary};
 
-    fn id(dict: &Dictionary, text: &str) -> WordId {
-        dict.entries().find(|e| e.text == text).unwrap().id
+    fn id(base: &Base, text: &str) -> WordId {
+        base.dict.entries().find(|e| e.text == text).unwrap().id
+    }
+
+    fn plain() -> Base {
+        Base::from_dictionary(sample_dictionary())
     }
 
     fn word_arc(word: WordId, spelling: SpellingStats) -> Arc {
@@ -149,12 +165,8 @@ mod tests {
     #[test]
     fn bigram_hit_start_row_and_backoff() {
         let base = sample_base_with_lm();
-        let scorer = Scorer::new(&base.dict, base.lm.as_ref(), &EngineConfig::default());
-        let (wo, xian, xian2) = (
-            id(&base.dict, "我"),
-            id(&base.dict, "线"),
-            id(&base.dict, "先"),
-        );
+        let scorer = Scorer::for_base(&base, &EngineConfig::default());
+        let (wo, xian, xian2) = (id(&base, "我"), id(&base, "线"), id(&base, "先"));
         assert!(scorer.has_model());
         let start = scorer.transition(Context::Start, &word_arc(wo, exact()));
         assert!((start + 1.0).abs() < 0.01);
@@ -169,7 +181,7 @@ mod tests {
 
     #[test]
     fn spelling_penalty_is_linear_in_edge_counts() {
-        let dict = sample_dictionary();
+        let base = plain();
         let config = EngineConfig {
             abbrev_penalty: -1.0,
             partial_penalty: -10.0,
@@ -177,7 +189,7 @@ mod tests {
             correction_penalty: -1000.0,
             ..EngineConfig::default()
         };
-        let scorer = Scorer::new(&dict, None, &config);
+        let scorer = Scorer::for_base(&base, &config);
         let stats = SpellingStats {
             abbrev: 2,
             partial: 1,
@@ -190,7 +202,7 @@ mod tests {
         // 是 +0.0 而不是 0 × 负惩罚得到的 −0.0：explain 不打印「-0.00」，`total_cmp` 也不区分
         assert!(scorer.spelling_penalty(&exact()).is_sign_positive());
         let d = EngineConfig::default();
-        let defaults = Scorer::new(&dict, None, &d);
+        let defaults = Scorer::for_base(&base, &d);
         let one_each = SpellingStats {
             abbrev: 1,
             partial: 1,
@@ -206,8 +218,8 @@ mod tests {
     fn transition_adds_the_spelling_penalty_to_the_word_score() {
         let base = sample_base_with_lm();
         let config = EngineConfig::default();
-        let scorer = Scorer::new(&base.dict, base.lm.as_ref(), &config);
-        let wo = id(&base.dict, "我");
+        let scorer = Scorer::for_base(&base, &config);
+        let wo = id(&base, "我");
         let abbrev = SpellingStats {
             abbrev: 1,
             ..SpellingStats::default()
@@ -222,8 +234,8 @@ mod tests {
 
     #[test]
     fn placeholder_arc_scores_its_stored_value_without_penalty() {
-        let dict = sample_dictionary();
-        let scorer = Scorer::new(&dict, None, &EngineConfig::default());
+        let base = plain();
+        let scorer = Scorer::for_base(&base, &EngineConfig::default());
         assert_eq!(
             scorer.transition(Context::Start, &placeholder(1, -30.0)),
             -30.0
@@ -232,29 +244,37 @@ mod tests {
 
     #[test]
     fn without_model_transition_is_unigram() {
-        let dict = sample_dictionary();
-        let scorer = Scorer::new(&dict, None, &EngineConfig::default());
-        let wo = id(&dict, "我");
+        let base = plain();
+        let scorer = Scorer::for_base(&base, &EngineConfig::default());
+        let wo = id(&base, "我");
         assert!(!scorer.has_model());
         let arc = word_arc(wo, exact());
         assert_eq!(
             scorer.transition(Context::Start, &arc),
-            dict.logp(wo).unwrap()
+            base.dict.logp(wo).unwrap()
         );
         assert_eq!(
             scorer.transition(Context::Word(3), &arc),
-            dict.logp(wo).unwrap()
+            base.dict.logp(wo).unwrap()
         );
     }
 
     #[test]
     fn missing_word_gets_floor_not_panic() {
-        let dict = sample_dictionary();
-        let scorer = Scorer::new(&dict, None, &EngineConfig::default());
+        let base = plain();
+        let scorer = Scorer::for_base(&base, &EngineConfig::default());
         assert_eq!(scorer.unigram(9999), MISSING_LOGP);
         assert_eq!(
             scorer.transition(Context::Start, &word_arc(9999, exact())),
             MISSING_LOGP
         );
+    }
+
+    #[test]
+    fn exposes_the_lexicon_it_scores_with() {
+        let base = plain();
+        let scorer = Scorer::for_base(&base, &EngineConfig::default());
+        assert_eq!(scorer.lexicon().text(0), Some("啊"));
+        assert!(scorer.lexicon().user.is_none());
     }
 }

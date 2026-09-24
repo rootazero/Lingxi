@@ -1,8 +1,9 @@
 //! 终点前 K 条路径 → 整句候选（spec §7.3 第 1 条）：文本、覆盖、末词、音节边界（给 preedit）。
 //! 这 K 条也是 `SentenceScorer`（分期 4）的输入集合：重打分的接缝就在 `sentences` 的返回处。
-use lingxi_dict::{Dictionary, WordId};
+use lingxi_dict::WordId;
 
 use crate::lattice::{Lattice, Trace};
+use crate::lexicon::Lexicon;
 
 /// 一个音节（或一个占位键）的结束偏移；`raw` 表示来自占位弧。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,10 +31,15 @@ pub struct Sentence {
 
 /// 终点路径按分数降序、按文本去重取前 `limit` 条，再按 (精确键数降序, 分数降序) 稳定排序：
 /// 全精确整句先于含简拼、半音节、模糊音或纠错的整句。没有键时为空。
-pub fn sentences(lattice: &Lattice, dict: &Dictionary, keys: &[u8], limit: usize) -> Vec<Sentence> {
+pub fn sentences(
+    lattice: &Lattice,
+    lexicon: &Lexicon<'_>,
+    keys: &[u8],
+    limit: usize,
+) -> Vec<Sentence> {
     let mut out: Vec<Sentence> = Vec::new();
     for trace in lattice.best_traces(usize::MAX) {
-        let sentence = from_trace(&trace, dict, keys);
+        let sentence = from_trace(&trace, lexicon, keys);
         if out.iter().any(|s| s.text == sentence.text) {
             continue;
         }
@@ -51,7 +57,7 @@ pub fn sentences(lattice: &Lattice, dict: &Dictionary, keys: &[u8], limit: usize
     out
 }
 
-fn from_trace(trace: &Trace<'_>, dict: &Dictionary, keys: &[u8]) -> Sentence {
+fn from_trace(trace: &Trace<'_>, lexicon: &Lexicon<'_>, keys: &[u8]) -> Sentence {
     let mut text = String::new();
     let mut bounds = Vec::new();
     let mut word_count = 0;
@@ -59,7 +65,7 @@ fn from_trace(trace: &Trace<'_>, dict: &Dictionary, keys: &[u8]) -> Sentence {
     for arc in &trace.arcs {
         match arc.word {
             Some(word) => {
-                text.push_str(dict.text(word).unwrap_or(""));
+                text.push_str(lexicon.text(word).unwrap_or(""));
                 word_count += 1;
                 last_word = Some(word);
                 bounds.extend(arc.bounds.iter().map(|&end| Bound { end, raw: false }));
@@ -97,22 +103,31 @@ mod tests {
     use super::*;
     use crate::base::Base;
     use crate::config::EngineConfig;
-    use crate::scorer::Context;
+    use crate::scorer::{Context, Scorer};
     use crate::testkit::{sample_base_with_lm, sample_dictionary};
     use lingxi_pinyin::InputScheme;
 
     fn built(base: &Base, scheme: &str, keys: &[u8]) -> Lattice {
         let config = EngineConfig::new(InputScheme::by_name(scheme).unwrap());
         let mut lattice = Lattice::new(Context::Start);
-        lattice.rebuild(base, &config, keys, Context::Start);
+        lattice.rebuild(
+            &Scorer::for_base(base, &config),
+            &config,
+            keys,
+            Context::Start,
+        );
         lattice
+    }
+
+    fn lex(base: &Base) -> Lexicon<'_> {
+        Lexicon::new(&base.dict, None)
     }
 
     #[test]
     fn single_word_sentence_is_static_shaped() {
         let base = Base::from_dictionary(sample_dictionary());
         let lattice = built(&base, "xiaohe", b"hcde");
-        let s = sentences(&lattice, &base.dict, b"hcde", 3);
+        let s = sentences(&lattice, &lex(&base), b"hcde", 3);
         assert_eq!(s[0].text, "好的");
         assert!(s[0].single_word.is_some() && !s[0].all_raw);
         assert_eq!(s[0].key_span, 4);
@@ -130,7 +145,7 @@ mod tests {
     fn multi_word_sentence_and_last_word() {
         let base = sample_base_with_lm();
         let lattice = built(&base, "quanpin", b"woaibeijing");
-        let s = sentences(&lattice, &base.dict, b"woaibeijing", 3);
+        let s = sentences(&lattice, &lex(&base), b"woaibeijing", 3);
         assert_eq!(s[0].text, "我爱北京");
         assert_eq!(s[0].single_word, None);
         assert_eq!(s[0].word_count, 3);
@@ -144,7 +159,7 @@ mod tests {
     fn raw_sentence_for_unreadable_keys() {
         let base = Base::from_dictionary(sample_dictionary());
         let lattice = built(&base, "quanpin", b"iu");
-        let s = sentences(&lattice, &base.dict, b"iu", 3);
+        let s = sentences(&lattice, &lex(&base), b"iu", 3);
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].text, "iu");
         assert!(s[0].all_raw && s[0].last_word.is_none() && s[0].single_word.is_none());
@@ -158,7 +173,7 @@ mod tests {
     fn empty_keys_give_no_sentence() {
         let base = Base::from_dictionary(sample_dictionary());
         let lattice = Lattice::new(Context::Start);
-        assert!(sentences(&lattice, &base.dict, b"", 3).is_empty());
+        assert!(sentences(&lattice, &lex(&base), b"", 3).is_empty());
     }
 
     #[test]
@@ -170,8 +185,13 @@ mod tests {
             ..EngineConfig::new(InputScheme::QuanPin)
         };
         let mut lattice = Lattice::new(Context::Start);
-        lattice.rebuild(&base, &config, b"dadande", Context::Start);
-        let s = sentences(&lattice, &base.dict, b"dadande", 3);
+        lattice.rebuild(
+            &Scorer::for_base(&base, &config),
+            &config,
+            b"dadande",
+            Context::Start,
+        );
+        let s = sentences(&lattice, &lex(&base), b"dadande", 3);
         let texts: Vec<&str> = s.iter().map(|x| x.text.as_str()).collect();
         assert_eq!(texts, ["大胆得", "大胆地", "大道安的"]);
         assert_eq!(

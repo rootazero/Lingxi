@@ -1,12 +1,12 @@
-//! 前缀候选（spec §7.3 第 2 条）：从剩余键起点出发的每条音节路径查词，按
+//! 前缀候选（spec §7.3 第 2 条）：从剩余键起点出发的每条音节路径查 base 与用户两本词典，按
 //! (覆盖长, 每条边都是 Exact 的词在前, 转移分, id) 排序，按文本去重。转移分与 §7.2 同一套（`Scorer`）。
 use std::collections::HashSet;
 
-use lingxi_dict::{Dictionary, WordId};
+use lingxi_dict::WordId;
 
-use crate::base::Base;
 use crate::config::EngineConfig;
 use crate::dag::paths_from;
+use crate::lexicon::Lexicon;
 use crate::scorer::{Context, Scorer};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -18,8 +18,8 @@ pub struct Ranked {
     pub score: f32,
 }
 
-pub fn rank(base: &Base, config: &EngineConfig, keys: &[u8], ctx: Context) -> Vec<Ranked> {
-    let scorer = Scorer::new(&base.dict, base.lm.as_ref(), config);
+pub fn rank(scorer: &Scorer<'_>, config: &EngineConfig, keys: &[u8], ctx: Context) -> Vec<Ranked> {
+    let lexicon = scorer.lexicon();
     let mut ranked = Vec::new();
     for path in paths_from(
         config.scheme,
@@ -30,7 +30,7 @@ pub fn rank(base: &Base, config: &EngineConfig, keys: &[u8], ctx: Context) -> Ve
         config.max_paths_per_start,
     ) {
         let exact = path.spelling.is_exact();
-        for word_id in base.dict.lookup(&path.specs) {
+        for word_id in lexicon.lookup(&path.specs, usize::MAX) {
             ranked.push(Ranked {
                 word_id,
                 key_span: path.key_end(),
@@ -47,26 +47,31 @@ pub fn rank(base: &Base, config: &EngineConfig, keys: &[u8], ctx: Context) -> Ve
             .then(b.score.total_cmp(&a.score))
             .then(a.word_id.cmp(&b.word_id))
     });
-    dedupe_by_text(&base.dict, ranked)
+    dedupe_by_text(&lexicon, ranked)
 }
 
-fn dedupe_by_text(dict: &Dictionary, ranked: Vec<Ranked>) -> Vec<Ranked> {
+fn dedupe_by_text(lexicon: &Lexicon<'_>, ranked: Vec<Ranked>) -> Vec<Ranked> {
     let mut seen: HashSet<&str> = HashSet::new();
     ranked
         .into_iter()
-        .filter(|r| dict.text(r.word_id).is_some_and(|text| seen.insert(text)))
+        .filter(|r| {
+            lexicon
+                .text(r.word_id)
+                .is_some_and(|text| seen.insert(text))
+        })
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::base::Base;
     use crate::testkit::{sample_base_with_lm, sample_dictionary};
     use lingxi_pinyin::InputScheme;
 
     fn ranked(base: &Base, scheme: &str, keys: &[u8], ctx: Context) -> Vec<Ranked> {
         let config = EngineConfig::new(InputScheme::by_name(scheme).unwrap());
-        rank(base, &config, keys, ctx)
+        rank(&Scorer::for_base(base, &config), &config, keys, ctx)
     }
 
     fn texts<'a>(base: &'a Base, ranked: &[Ranked]) -> Vec<&'a str> {
@@ -120,7 +125,12 @@ mod tests {
         let base = Base::from_dictionary(sample_dictionary());
         let mut corrected = EngineConfig::new(InputScheme::QuanPin);
         corrected.correction_enabled = true;
-        let r = rank(&base, &corrected, b"gao", Context::Start);
+        let r = rank(
+            &Scorer::for_base(&base, &corrected),
+            &corrected,
+            b"gao",
+            Context::Start,
+        );
         assert_eq!(&texts(&base, &r)[..6], ["高", "好", "号", "豪", "浩", "耗"]);
         assert!(r[0].exact);
         assert!(r[1..].iter().all(|x| !x.exact));

@@ -2,7 +2,7 @@
 //! 纠错边与模糊边只依赖本边覆盖的按键（spec §7.1），所以开关任意组合下不变量都成立。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use lingxi_engine::lattice::Lattice;
-use lingxi_engine::scorer::Context;
+use lingxi_engine::scorer::{Context, Scorer};
 use lingxi_engine::testkit::sample_base_with_lm;
 use lingxi_engine::{EngineConfig, InputScheme};
 use lingxi_pinyin::FUZZY_RULES;
@@ -36,19 +36,20 @@ proptest! {
         let base = sample_base_with_lm();
         let scheme = if xiaohe { InputScheme::by_name("xiaohe").unwrap() } else { InputScheme::QuanPin };
         let config = config_for(scheme, correction, fuzzy);
+        let scorer = Scorer::for_base(&base, &config);
         let mut incremental = Lattice::new(Context::Start);
         let full: Vec<u8> = a.iter().chain(b.iter()).copied().collect();
         for end in 1..=full.len() {
-            incremental.push_key(&base, &config, &full[..end]);
+            incremental.push_key(&scorer, &config, &full[..end]);
         }
         let mut rebuilt = Lattice::new(Context::Start);
-        rebuilt.rebuild(&base, &config, &full, Context::Start);
+        rebuilt.rebuild(&scorer, &config, &full, Context::Start);
         prop_assert_eq!(&incremental, &rebuilt);
         for _ in 0..b.len() {
             incremental.pop_key();
         }
         let mut short = Lattice::new(Context::Start);
-        short.rebuild(&base, &config, &a, Context::Start);
+        short.rebuild(&scorer, &config, &a, Context::Start);
         prop_assert_eq!(&incremental, &short);
         prop_assert_eq!(incremental.key_count(), a.len());
         if !a.is_empty() {

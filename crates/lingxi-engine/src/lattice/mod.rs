@@ -8,7 +8,6 @@
 pub mod arcs;
 pub mod beam;
 
-use crate::base::Base;
 use crate::config::EngineConfig;
 use crate::scorer::{Context, Scorer};
 use arcs::{Arc, arcs_into, placeholder};
@@ -46,27 +45,32 @@ impl Lattice {
         self.nodes.len().saturating_sub(1)
     }
 
-    pub fn rebuild(&mut self, base: &Base, config: &EngineConfig, keys: &[u8], ctx: Context) {
+    pub fn rebuild(
+        &mut self,
+        scorer: &Scorer<'_>,
+        config: &EngineConfig,
+        keys: &[u8],
+        ctx: Context,
+    ) {
         *self = Lattice::new(ctx);
         for end in 1..=keys.len() {
-            self.extend(base, config, &keys[..end]);
+            self.extend(scorer, config, &keys[..end]);
         }
     }
 
     /// `keys` 是加上新键后的全部剩余键。长度与节点数不符（调用方失配）时整体重放，不 panic。
-    pub fn push_key(&mut self, base: &Base, config: &EngineConfig, keys: &[u8]) {
+    pub fn push_key(&mut self, scorer: &Scorer<'_>, config: &EngineConfig, keys: &[u8]) {
         if keys.len() != self.nodes.len() {
             let ctx = self.ctx;
-            return self.rebuild(base, config, keys, ctx);
+            return self.rebuild(scorer, config, keys, ctx);
         }
-        self.extend(base, config, keys);
+        self.extend(scorer, config, keys);
     }
 
-    /// 前提：`keys.len() == self.nodes.len()`。
-    fn extend(&mut self, base: &Base, config: &EngineConfig, keys: &[u8]) {
+    /// 前提：`keys.len() == self.nodes.len()`。取词经 `scorer` 的 `Lexicon`（base 与用户两本）。
+    fn extend(&mut self, scorer: &Scorer<'_>, config: &EngineConfig, keys: &[u8]) {
         let end = keys.len();
-        let scorer = Scorer::new(&base.dict, base.lm.as_ref(), config);
-        let mut arcs = arcs_into(&base.dict, config, keys, end);
+        let mut arcs = arcs_into(&scorer.lexicon(), config, keys, end);
         if !arcs.iter().any(|arc| !arc.tail) {
             arcs.push(placeholder(end, config.placeholder_score));
         }
@@ -132,6 +136,7 @@ impl Lattice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::base::Base;
     use crate::testkit::{sample_base_with_lm, sample_dictionary};
     use lingxi_pinyin::InputScheme;
 
@@ -141,7 +146,12 @@ mod tests {
 
     fn built(base: &Base, config: &EngineConfig, keys: &[u8]) -> Lattice {
         let mut lattice = Lattice::new(Context::Start);
-        lattice.rebuild(base, config, keys, Context::Start);
+        lattice.rebuild(
+            &Scorer::for_base(base, config),
+            config,
+            keys,
+            Context::Start,
+        );
         lattice
     }
 
@@ -207,7 +217,7 @@ mod tests {
         let base = sample_base_with_lm();
         let cfg = config("quanpin");
         let mut lattice = built(&base, &cfg, b"woai");
-        lattice.push_key(&base, &cfg, b"woaib");
+        lattice.push_key(&Scorer::for_base(&base, &cfg), &cfg, b"woaib");
         lattice.pop_key();
         assert_eq!(lattice, built(&base, &cfg, b"woai"));
         let mut empty = Lattice::new(Context::Start);
@@ -221,7 +231,7 @@ mod tests {
         let base = sample_base_with_lm();
         let cfg = config("quanpin");
         let mut lattice = Lattice::new(Context::Start);
-        lattice.push_key(&base, &cfg, b"woai");
+        lattice.push_key(&Scorer::for_base(&base, &cfg), &cfg, b"woai");
         assert_eq!(lattice, built(&base, &cfg, b"woai"));
     }
 

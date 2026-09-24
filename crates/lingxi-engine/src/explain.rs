@@ -1,9 +1,8 @@
 //! `query --explain`：中选路径逐弧分数拆解（词、键区间、一元、拼写惩罚、转移、累计）与 ≤ N 条落选整句。
 //! 中选路径就是候选首位的整句（空格上屏的那条），由 `sentences` 的分层排序决定，不一定分数最高。
-use lingxi_dict::Dictionary;
-
 use crate::candidates::sentence::sentences;
 use crate::lattice::{Lattice, Trace};
+use crate::lexicon::Lexicon;
 use crate::scorer::{Context, Scorer};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -29,13 +28,13 @@ pub struct Explain {
 pub(crate) fn explain(
     lattice: &Lattice,
     scorer: &Scorer<'_>,
-    dict: &Dictionary,
     keys: &[u8],
     sentence_limit: usize,
     max_losers: usize,
 ) -> Explain {
+    let lexicon = scorer.lexicon();
     // 与候选列表同一选法：`sentences` 按文本去重取前 K 条再分层排序，首条即中选
-    let Some(chosen_text) = sentences(lattice, dict, keys, sentence_limit)
+    let Some(chosen_text) = sentences(lattice, &lexicon, keys, sentence_limit)
         .into_iter()
         .next()
         .map(|s| s.text)
@@ -46,14 +45,14 @@ pub(crate) fn explain(
     // `sentences` 按文本去重时保留分数最高的那条 trace，这里同样取同文本的第一条
     let Some(chosen_trace) = traces
         .iter()
-        .find(|t| trace_text(t, dict, keys) == chosen_text)
+        .find(|t| trace_text(t, &lexicon, keys) == chosen_text)
     else {
         return Explain::default();
     };
-    let chosen = trace_arcs(chosen_trace, lattice.context(), scorer, dict, keys);
+    let chosen = trace_arcs(chosen_trace, lattice.context(), scorer, &lexicon, keys);
     let mut losers: Vec<(String, f32)> = Vec::new();
     for trace in &traces {
-        let text = trace_text(trace, dict, keys);
+        let text = trace_text(trace, &lexicon, keys);
         if text == chosen_text || losers.iter().any(|(t, _)| *t == text) {
             continue;
         }
@@ -69,7 +68,7 @@ fn trace_arcs(
     trace: &Trace<'_>,
     initial: Context,
     scorer: &Scorer<'_>,
-    dict: &Dictionary,
+    lexicon: &Lexicon<'_>,
     keys: &[u8],
 ) -> Vec<ArcTrace> {
     let mut ctx = initial;
@@ -80,7 +79,7 @@ fn trace_arcs(
             Some(word) => {
                 let t = scorer.breakdown(ctx, word, &arc.spelling);
                 ctx = Context::Word(word);
-                let text = dict.text(word).unwrap_or("").to_string();
+                let text = lexicon.text(word).unwrap_or("").to_string();
                 (text, t.unigram, t.score, t.spelling)
             }
             None => (
@@ -103,12 +102,12 @@ fn trace_arcs(
     out
 }
 
-fn trace_text(trace: &Trace<'_>, dict: &Dictionary, keys: &[u8]) -> String {
+fn trace_text(trace: &Trace<'_>, lexicon: &Lexicon<'_>, keys: &[u8]) -> String {
     trace
         .arcs
         .iter()
         .map(|arc| match arc.word {
-            Some(word) => dict.text(word).unwrap_or("").to_string(),
+            Some(word) => lexicon.text(word).unwrap_or("").to_string(),
             None => raw(keys, arc.start, arc.end),
         })
         .collect()

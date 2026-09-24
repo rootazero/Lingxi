@@ -3,12 +3,13 @@
 //!
 //! `tail`：末音节是「只在末尾合法」的半音节（全拼非声母的区间边、双拼单键边）。这类弧只能
 //! 出现在当前末节点的输出里，不能被后续弧延伸——见 lattice/mod.rs 顶部说明。
-use lingxi_dict::{Dictionary, WordId};
+use lingxi_dict::WordId;
 use lingxi_pinyin::quanpin::SEPARATOR_KEY;
-use lingxi_pinyin::{InputScheme, SyllableSpec, is_initial};
+use lingxi_pinyin::{InputScheme, is_initial};
 
 use crate::config::EngineConfig;
 use crate::dag::{SpanPath, SpellingStats, paths_from};
+use crate::lexicon::Lexicon;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Arc {
@@ -23,7 +24,7 @@ pub struct Arc {
     pub tail: bool,
     /// 每个音节结束后的按键偏移（含折进去的撇号）；占位弧为 `[end]`。
     pub bounds: Vec<usize>,
-    /// 一元对数概率；占位弧存占位分。
+    /// 词弧：base 词的一元对数概率（只供展示，打分走 `Scorer`），用户词为 0；占位弧存占位分。
     pub logp: f32,
 }
 
@@ -34,8 +35,14 @@ impl Arc {
 }
 
 /// 终点恰为 `end` 的全部真实弧。`keys` 必须正好是前缀 `keys[..end]`——节点只看前缀，这是
-/// 增量正确性的前提；长度不符时按 `keys` 的实际长度算，不 panic。
-pub fn arcs_into(dict: &Dictionary, config: &EngineConfig, keys: &[u8], end: usize) -> Vec<Arc> {
+/// 增量正确性的前提；长度不符时按 `keys` 的实际长度算，不 panic。每格 base 取前
+/// `span_limit` 个、用户词全部追加（spec §7.2）。
+pub fn arcs_into(
+    lexicon: &Lexicon<'_>,
+    config: &EngineConfig,
+    keys: &[u8],
+    end: usize,
+) -> Vec<Arc> {
     let keys = keys.get(..end.min(keys.len())).unwrap_or(&[]);
     let end = keys.len();
     let mut arcs = Vec::new();
@@ -56,7 +63,7 @@ pub fn arcs_into(dict: &Dictionary, config: &EngineConfig, keys: &[u8], end: usi
         for path in paths.into_iter().filter(|p| p.key_end() == end) {
             let tail = is_tail_half(config.scheme, keys, &path, start);
             let limit = span_limit(&path.spelling, config);
-            for (word, logp) in top_words(dict, &path.specs, limit) {
+            for word in lexicon.lookup(&path.specs, limit) {
                 arcs.push(Arc {
                     start,
                     end,
@@ -64,7 +71,7 @@ pub fn arcs_into(dict: &Dictionary, config: &EngineConfig, keys: &[u8], end: usi
                     spelling: path.spelling,
                     tail,
                     bounds: path.bounds.clone(),
-                    logp,
+                    logp: lexicon.base.logp(word).unwrap_or(0.0),
                 });
             }
         }
@@ -94,18 +101,6 @@ pub fn span_limit(spelling: &SpellingStats, config: &EngineConfig) -> usize {
     } else {
         config.span_candidates
     }
-}
-
-/// 格子查词取前 `limit` 个：区间格子的结果跨多个键块，统一按 (logp 降序, id 升序) 选。
-pub fn top_words(dict: &Dictionary, specs: &[SyllableSpec], limit: usize) -> Vec<(WordId, f32)> {
-    let mut words: Vec<(WordId, f32)> = dict
-        .lookup(specs)
-        .into_iter()
-        .filter_map(|id| dict.logp(id).map(|logp| (id, logp)))
-        .collect();
-    words.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    words.truncate(limit);
-    words
 }
 
 /// 末音节是否「只在末尾合法」：区间音节里，全拼的声母简拼可以出现在任何位置（`is_initial`），
@@ -138,7 +133,13 @@ pub fn is_tail_half(scheme: InputScheme, keys: &[u8], path: &SpanPath, start: us
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lexicon::{Lexicon, is_user};
     use crate::testkit::sample_dictionary;
+    use lingxi_dict::{Dictionary, Entry};
+
+    fn lex(dict: &Dictionary) -> Lexicon<'_> {
+        Lexicon::new(dict, None)
+    }
 
     fn config(scheme: &str) -> EngineConfig {
         EngineConfig::new(InputScheme::by_name(scheme).unwrap())
@@ -151,7 +152,7 @@ mod tests {
     #[test]
     fn xiaohe_hcde_has_word_and_char_arcs_into_four() {
         let dict = sample_dictionary();
-        let arcs = arcs_into(&dict, &config("xiaohe"), b"hcde", 4);
+        let arcs = arcs_into(&lex(&dict), &config("xiaohe"), b"hcde", 4);
         assert_eq!(
             texts(&dict, arcs.iter().filter(|a| a.start == 0)),
             vec!["好的", "好得"]
@@ -179,7 +180,7 @@ mod tests {
     #[test]
     fn quanpin_xian_marks_tail_half_and_exact_split() {
         let dict = sample_dictionary();
-        let arcs = arcs_into(&dict, &config("quanpin"), b"xian", 4);
+        let arcs = arcs_into(&lex(&dict), &config("quanpin"), b"xian", 4);
         let tails: Vec<&str> = texts(&dict, arcs.iter().filter(|a| a.tail));
         assert!(tails.contains(&"想") && tails.contains(&"先"), "{tails:?}");
         let xian = arcs
@@ -206,7 +207,7 @@ mod tests {
     #[test]
     fn shuangpin_single_trailing_key_is_tail() {
         let dict = sample_dictionary();
-        let arcs = arcs_into(&dict, &config("xiaohe"), b"hcd", 3);
+        let arcs = arcs_into(&lex(&dict), &config("xiaohe"), b"hcd", 3);
         let from2: Vec<&Arc> = arcs.iter().filter(|a| a.start == 2).collect();
         assert!(
             !from2.is_empty()
@@ -219,7 +220,7 @@ mod tests {
     #[test]
     fn nothing_into_unreadable_key_and_placeholder_shape() {
         let dict = sample_dictionary();
-        assert!(arcs_into(&dict, &config("quanpin"), b"i", 1).is_empty());
+        assert!(arcs_into(&lex(&dict), &config("quanpin"), b"i", 1).is_empty());
         let arc = placeholder(1, -30.0);
         assert!(arc.is_placeholder() && arc.start == 0 && arc.end == 1);
         assert_eq!(arc.bounds, vec![1]);
@@ -229,37 +230,21 @@ mod tests {
     }
 
     #[test]
-    fn top_words_truncates_by_logp_then_id() {
-        let dict = sample_dictionary();
-        let (lo, hi) = lingxi_pinyin::prefix_range("x").unwrap();
-        let top = top_words(&dict, &[SyllableSpec::range(lo, hi)], 3);
-        assert_eq!(top.len(), 3);
-        let names: Vec<&str> = top.iter().map(|(id, _)| dict.text(*id).unwrap()).collect();
-        // 先 4000 与 行(xing) 4000 并列最高，按 id 升序；第三是 想 3500
-        assert!(
-            names[..2].contains(&"先") && names[..2].contains(&"行"),
-            "{names:?}"
-        );
-        assert_eq!(names[2], "想");
-        assert!(top[0].1 >= top[1].1 && top[1].1 >= top[2].1);
-    }
-
-    #[test]
     fn abbrev_cells_get_the_larger_limit() {
         let dict = sample_dictionary();
         let mut config = config("quanpin");
         config.span_candidates = 1;
         config.abbrev_span_candidates = 2;
-        let arcs = arcs_into(&dict, &config, b"x", 1);
+        let arcs = arcs_into(&lex(&dict), &config, b"x", 1);
         assert_eq!(arcs.len(), 2);
-        let arcs = arcs_into(&dict, &config, b"hao", 3);
+        let arcs = arcs_into(&lex(&dict), &config, b"hao", 3);
         assert_eq!(arcs.iter().filter(|a| a.start == 0).count(), 1);
     }
 
     #[test]
     fn arcs_never_start_on_a_separator() {
         let dict = sample_dictionary();
-        let arcs = arcs_into(&dict, &config("quanpin"), b"wo'ai", 5);
+        let arcs = arcs_into(&lex(&dict), &config("quanpin"), b"wo'ai", 5);
         assert!(arcs.iter().all(|a| a.start != 2), "{arcs:?}");
         let ai = arcs
             .iter()
@@ -292,7 +277,7 @@ mod tests {
         // nigao：gao 邻键纠错成 hao（g→h），「你好」来自含 1 条纠错边的格子
         let mut corrected = config("quanpin");
         corrected.correction_enabled = true;
-        let arcs = arcs_into(&dict, &corrected, b"nigao", 5);
+        let arcs = arcs_into(&lex(&dict), &corrected, b"nigao", 5);
         let nihao = arcs
             .iter()
             .find(|a| a.start == 0 && dict.text(a.word.unwrap()) == Some("你好"))
@@ -301,9 +286,35 @@ mod tests {
         assert_eq!(nihao.spelling.exact_keys, 2);
         // 默认关纠错
         assert!(
-            arcs_into(&dict, &config("quanpin"), b"nigao", 5)
+            arcs_into(&lex(&dict), &config("quanpin"), b"nigao", 5)
                 .iter()
                 .all(|a| a.spelling.correction == 0)
+        );
+    }
+
+    #[test]
+    fn user_words_join_every_cell_beyond_the_base_limit() {
+        let dict = sample_dictionary();
+        let user = Dictionary::from_entries(vec![
+            Entry::new("昊", "hao", 1).unwrap(),
+            Entry::new("蒿", "hao", 1).unwrap(),
+        ])
+        .unwrap();
+        let mut config = config("quanpin");
+        config.span_candidates = 1;
+        let arcs = arcs_into(&Lexicon::new(&dict, Some(&user)), &config, b"hao", 3);
+        let exact: Vec<&Arc> = arcs
+            .iter()
+            .filter(|a| a.start == 0 && a.spelling.is_exact())
+            .collect();
+        // base 截到 1 个（好），两个用户词不参与截断
+        assert_eq!(exact.len(), 3);
+        assert_eq!(exact.iter().filter(|a| is_user(a.word.unwrap())).count(), 2);
+        assert!(
+            exact
+                .iter()
+                .filter(|a| is_user(a.word.unwrap()))
+                .all(|a| a.logp == 0.0)
         );
     }
 }

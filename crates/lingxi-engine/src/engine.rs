@@ -9,8 +9,9 @@ use crate::candidates::prefix::rank;
 use crate::candidates::sentence::{Sentence, sentences};
 use crate::composition::{Composition, Push};
 use crate::config::EngineConfig;
-use crate::constants::SENTENCE_ALTERNATIVES;
+use crate::constants::{EXPLAIN_LOSERS, SENTENCE_ALTERNATIVES};
 use crate::lattice::Lattice;
+use crate::lexicon::Lexicon;
 use crate::preedit::build_preedit;
 use crate::scorer::{Context, Scorer};
 use crate::types::{Candidate, CandidateKind, Frame, KeyEvent, TextRef};
@@ -111,27 +112,33 @@ impl Engine {
         let (Some(lm), Some(word)) = (self.base.lm.as_ref(), self.context_word()) else {
             return Vec::new();
         };
+        let lexicon = self.lexicon();
         lm.successors(Some(word), limit)
             .into_iter()
             .filter(|(word_id, _)| (*word_id as usize) < self.base.dict.len())
             .map(|(word_id, _)| Candidate {
                 text: TextRef::Static { word_id },
                 key_span: 0,
-                kind: kind_of(&self.base, word_id),
+                kind: kind_of(&lexicon, word_id),
             })
             .collect()
     }
 
     pub fn resolve<'a>(&'a self, text: &'a TextRef) -> &'a str {
         match text {
-            TextRef::Static { word_id } => self.base.dict.text(*word_id).unwrap_or(""),
+            TextRef::Static { word_id } => self.lexicon().text(*word_id).unwrap_or(""),
             TextRef::Owned(owned) => owned,
         }
     }
 
-    /// 计分器：用于逐词拆解分数。Task 12 的 `explain` 及后续任务使用。
+    /// base 与用户两本词典的统一视图（Task 8 起带上 learner 的用户词典）。
+    pub(crate) fn lexicon(&self) -> Lexicon<'_> {
+        Lexicon::new(&self.base.dict, None)
+    }
+
+    /// 计分器：词图、前缀候选、补全与 explain 共用。
     pub(crate) fn scorer(&self) -> Scorer<'_> {
-        Scorer::new(&self.base.dict, self.base.lm.as_ref(), &self.config)
+        Scorer::for_base(&self.base, &self.config)
     }
 
     /// 中选路径的逐弧分数拆解与落选整句；没有键时为空。
@@ -139,38 +146,20 @@ impl Engine {
         crate::explain::explain(
             &self.lattice,
             &self.scorer(),
-            &self.base.dict,
             &self.composition.keys,
             SENTENCE_ALTERNATIVES,
-            crate::constants::EXPLAIN_LOSERS,
-        )
-    }
-
-    fn sentence_list(&self) -> Vec<Sentence> {
-        sentences(
-            &self.lattice,
-            &self.base.dict,
-            &self.composition.keys,
-            SENTENCE_ALTERNATIVES,
+            EXPLAIN_LOSERS,
         )
     }
 
     fn candidate_list(&self) -> (Vec<Sentence>, Vec<Candidate>) {
-        let sentences = self.sentence_list();
-        let ranked = rank(
-            &self.base,
-            &self.config,
-            &self.composition.keys,
-            self.context(),
-        );
-        let completions = completions(&self.lattice, &self.base.dict, &self.config);
-        let candidates = assemble(
-            &sentences,
-            &ranked,
-            &completions,
-            self.composition.keys.len(),
-            &self.base.dict,
-        );
+        let scorer = self.scorer();
+        let lexicon = scorer.lexicon();
+        let keys = &self.composition.keys;
+        let sentences = sentences(&self.lattice, &lexicon, keys, SENTENCE_ALTERNATIVES);
+        let ranked = rank(&scorer, &self.config, keys, self.context());
+        let completions = completions(&self.lattice, &lexicon, &self.config);
+        let candidates = assemble(&sentences, &ranked, &completions, keys.len(), &lexicon);
         (sentences, candidates)
     }
 
@@ -184,14 +173,16 @@ impl Engine {
 
     fn relattice(&mut self) {
         let ctx = self.context();
+        let scorer = Scorer::for_base(&self.base, &self.config);
         self.lattice
-            .rebuild(&self.base, &self.config, &self.composition.keys, ctx);
+            .rebuild(&scorer, &self.config, &self.composition.keys, ctx);
     }
 
     fn push_key(&mut self, key: u8) {
         if self.composition.push_key(key, self.config.max_keys) == Push::Pushed {
+            let scorer = Scorer::for_base(&self.base, &self.config);
             self.lattice
-                .push_key(&self.base, &self.config, &self.composition.keys);
+                .push_key(&scorer, &self.config, &self.composition.keys);
         }
     }
 
@@ -249,8 +240,8 @@ impl Engine {
     }
 }
 
-fn kind_of(base: &Base, word_id: WordId) -> CandidateKind {
-    if base.dict.text(word_id).map_or(0, |t| t.chars().count()) == 1 {
+fn kind_of(lexicon: &Lexicon<'_>, word_id: WordId) -> CandidateKind {
+    if lexicon.text(word_id).map_or(0, |t| t.chars().count()) == 1 {
         CandidateKind::Char
     } else {
         CandidateKind::Word
@@ -310,6 +301,12 @@ mod tests {
         assert_eq!(engine.resolve(&TextRef::Owned("x".into())), "x");
         assert_eq!(engine.resolve(&TextRef::Static { word_id: 0 }), "啊");
         assert_eq!(engine.resolve(&TextRef::Static { word_id: 9999 }), "");
+        assert_eq!(
+            engine.resolve(&TextRef::Static {
+                word_id: 0x8000_0000
+            }),
+            ""
+        );
     }
 
     #[test]

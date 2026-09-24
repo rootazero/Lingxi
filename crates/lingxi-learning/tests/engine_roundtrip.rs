@@ -147,3 +147,83 @@ fn persist_mid_composition_only_marks_and_the_rebuild_waits_for_an_empty_composi
     let frame = type_keys(&mut engine, "haode");
     assert!(!offers_user_haode(&engine, &frame));
 }
+
+/// 句首次数：每轮 `reset()` 后上屏，个人 n-gram 的前文是 `<s>`；10 次给翻转留余量（spec §11.1）。
+const START_ROUNDS: usize = 10;
+
+/// `reset()` 后打 `keys`，返回首位候选文本并 `Escape`（不产生上屏）。
+fn lead_at_start(engine: &mut Engine, keys: &str) -> String {
+    engine.reset();
+    let frame = type_keys(engine, keys);
+    let lead = texts(engine, &frame)[0].clone();
+    engine.handle(KeyEvent::Escape);
+    lead
+}
+
+/// `reset()` 后打 `keys` 并选中文本为 `text` 的候选，全覆盖上屏。
+fn select_at_start(engine: &mut Engine, keys: &str, text: &str) {
+    engine.reset();
+    type_keys(engine, keys);
+    let frame = select_text(engine, text);
+    assert_eq!(frame.commit.as_deref(), Some(text));
+}
+
+/// 句首连选 `START_ROUNDS` 次 `text`；返回每轮之后句首打 `keys` 的首位（失败时看翻转过程）。
+fn teach_at_start(engine: &mut Engine, keys: &str, text: &str) -> Vec<String> {
+    (0..START_ROUNDS)
+        .map(|_| {
+            select_at_start(engine, keys, text);
+            lead_at_start(engine, keys)
+        })
+        .collect()
+}
+
+#[test]
+fn a_base_word_selected_at_sentence_start_takes_first_place() {
+    let root = tempfile::tempdir().unwrap();
+    let mut engine = engine_on(root.path(), LearnerConfig::default());
+    assert_ne!(lead_at_start(&mut engine, "hao"), "豪");
+    let leads = teach_at_start(&mut engine, "hao", "豪");
+    assert_eq!(lead_at_start(&mut engine, "hao"), "豪", "{leads:?}");
+
+    assert_eq!(lead_at_start(&mut engine, "haode"), "好的");
+    let leads = teach_at_start(&mut engine, "haode", "好得");
+    assert_eq!(lead_at_start(&mut engine, "haode"), "好得", "{leads:?}");
+}
+
+#[test]
+fn a_built_user_word_leads_at_sentence_start() {
+    let root = tempfile::tempdir().unwrap();
+    let mut engine = engine_on(root.path(), LearnerConfig::default());
+    assert_ne!(lead_at_start(&mut engine, "haode"), "豪的");
+    let leads: Vec<String> = (0..START_ROUNDS)
+        .map(|_| {
+            engine.reset();
+            build_haode(&mut engine);
+            lead_at_start(&mut engine, "haode")
+        })
+        .collect();
+    // 只钉首位文本：建词记的是 `<s> → 豪`、`豪 → 的`，首位可能是两词整句而非用户词本身（spec §13）
+    assert_eq!(lead_at_start(&mut engine, "haode"), "豪的", "{leads:?}");
+}
+
+#[test]
+fn sentence_start_learning_survives_persist_and_reopen() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("learn");
+    let config = LearnerConfig::default();
+    let mut engine = engine_on(&dir, config);
+    let leads = teach_at_start(&mut engine, "hao", "豪");
+    assert_eq!(lead_at_start(&mut engine, "hao"), "豪", "{leads:?}");
+
+    engine.reset();
+    engine.persist().unwrap();
+    let ngram = std::fs::read_to_string(dir.join("ngram.tsv")).unwrap();
+    assert!(
+        ngram.lines().any(|line| line.starts_with("<s>\t豪\t")),
+        "{ngram}"
+    );
+
+    let mut reopened = engine_on(&dir, config);
+    assert_eq!(lead_at_start(&mut reopened, "hao"), "豪");
+}

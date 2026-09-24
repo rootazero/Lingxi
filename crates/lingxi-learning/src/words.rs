@@ -2,6 +2,11 @@
 //! 可建集合（热度 ≥ 隐藏阈且条目合法）变化时用 `Dictionary::from_entries` 重建 Owned 用户词典，epoch
 //! 加一；`persist` 只标记待重建，重建由调用方在合成为空时执行（spec §8.1「id 稳定性」）。当前词典对应
 //! 的集合不另存，比较时从词典条目反查（`book_keys`），省一份与词表等大的内存。
+//!
+//! 「可建集合为空」与「`Dictionary::from_entries` 真的构建失败」是两回事：前者是合法结果（用户词典
+//! 变 `None`，epoch 照常加一）；后者（如同键词数超过磁盘布局的 u16 上限）必须原样保留旧词典、不涨
+//! epoch，否则一次偶发的构建失败会悄悄清空全部用户词却看起来跟「真没有可见词」一样。`build()` 因此
+//! 用 `Result` 区分这两种情况。
 use foldhash::HashMap;
 use lingxi_engine::{Dictionary, Entry, MAX_SYLLABLES, MAX_TEXT_BYTES, syllable};
 
@@ -100,21 +105,38 @@ impl UserWords {
 
     /// `persist` 用：可建集合与当前词典不同就标记待重建，不动词典（合成中用户词 id 保持有效）。
     pub fn mark_if_changed(&mut self, visible: Vec<WordKey>, interner: &Interner) {
-        if buildable(visible, interner) != self.book_keys(interner) {
+        if self.changed_buildable(visible, interner).is_some() {
             self.pending = true;
         }
     }
 
-    /// 可建集合变化时重建用户词典并 epoch 加一；返回是否重建。总是清掉待重建标记。
+    /// 可建集合变化时重建用户词典并 epoch 加一；返回是否重建。总是清掉待重建标记（即使构建失败，
+    /// 也不再需要下次重试同一个可建集合——它会一直失败）。
+    /// 真正的构建失败（`build` 返回 `Err`）保留旧词典、不涨 epoch，跟「可建集合为空」区分开。
     pub fn rebuild_if_changed(&mut self, visible: Vec<WordKey>, interner: &Interner) -> bool {
         self.pending = false;
-        let buildable = buildable(visible, interner);
-        if buildable == self.book_keys(interner) {
+        let Some(buildable) = self.changed_buildable(visible, interner) else {
             return false;
+        };
+        match build(&buildable, interner) {
+            Ok(dict) => {
+                self.dict = dict;
+                self.epoch = self.epoch.wrapping_add(1);
+                true
+            }
+            Err(BuildFailed) => false,
         }
-        self.dict = build(&buildable, interner);
-        self.epoch = self.epoch.wrapping_add(1);
-        true
+    }
+
+    /// 可建集合与当前词典（`book_keys`）不同则给出可建集合，相同则 `None`；`mark_if_changed` 与
+    /// `rebuild_if_changed` 共用同一次比较，不各自重算一遍。
+    fn changed_buildable(
+        &self,
+        visible: Vec<WordKey>,
+        interner: &Interner,
+    ) -> Option<Vec<WordKey>> {
+        let buildable = buildable(visible, interner);
+        (buildable != self.book_keys(interner)).then_some(buildable)
     }
 
     /// 超过 `cap` 时淘汰热度最低者（一次淘汰到上限的 99%，同热度按键升序）；返回淘汰条数。
@@ -167,8 +189,20 @@ fn buildable(visible: Vec<WordKey>, interner: &Interner) -> Vec<WordKey> {
         .collect()
 }
 
-/// 可建集合 → Owned 用户词典；空则 None。
-fn build(buildable: &[WordKey], interner: &Interner) -> Option<Dictionary> {
+/// 可建集合 → Owned 用户词典。空集合是合法结果（`Ok(None)`，真的没有可见用户词）；非空集合但
+/// `Dictionary::from_entries` 失败是构建失败（`Err`）——`buildable` 已经用 `valid_word` 过滤过一遍，
+/// 这里失败只会是磁盘布局层面的限制（如同键词数超过 u16 上限），调用方要把它跟「空」严格分开。
+fn build(buildable: &[WordKey], interner: &Interner) -> Result<Option<Dictionary>, BuildFailed> {
+    build_with(buildable, interner, Dictionary::from_entries)
+}
+
+/// `build()` 的可注入版本：最后一步「条目 → 词典」由调用方给，测试借此在不凑超大 fixture 的前提下
+/// 验证「非空但构建失败」分支（真实路径永远传 `Dictionary::from_entries`）。
+fn build_with<E>(
+    buildable: &[WordKey],
+    interner: &Interner,
+    from_entries: impl FnOnce(Vec<Entry>) -> Result<Dictionary, E>,
+) -> Result<Option<Dictionary>, BuildFailed> {
     let entries: Vec<Entry> = buildable
         .iter()
         .filter_map(|key| {
@@ -180,10 +214,14 @@ fn build(buildable: &[WordKey], interner: &Interner) -> Option<Dictionary> {
         })
         .collect();
     if entries.is_empty() {
-        return None;
+        return Ok(None);
     }
-    Dictionary::from_entries(entries).ok()
+    from_entries(entries).map(Some).map_err(|_| BuildFailed)
 }
+
+/// `build()` 内部的失败标记：不外泄 `lingxi-dict` 的具体错误类型——`lingxi-learning` 不直接依赖
+/// `lingxi-dict`，只经 `lingxi-engine` 再导出拿到 `Dictionary` / `Entry`。
+struct BuildFailed;
 
 #[cfg(test)]
 mod tests {
@@ -249,6 +287,23 @@ mod tests {
         assert!(words.book_keys(&interner).is_empty());
         assert_eq!(words.epoch(), 2);
         assert_eq!(words.len(), 1, "hidden, not deleted");
+    }
+
+    #[test]
+    fn a_real_build_failure_is_an_err_not_an_empty_book() {
+        // 凑一个让 `Dictionary::from_entries` 真的溢出的 fixture（同键 65536+ 条不同文本）不现实；
+        // 用 `build_with` 注入一个失败的「条目 → 词典」步骤，验证非空可建集合走到 `Err`、不会被
+        // 误判成「空可见集合」的 `Ok(None)`。
+        let (interner, words, _) = setup(&[("豪的", "hao de")]);
+        let buildable = words.visible_set(|_| 1.0, 0.05);
+        assert!(!buildable.is_empty());
+        let failing = build_with(&buildable, &interner, |_: Vec<Entry>| {
+            Err::<Dictionary, ()>(())
+        });
+        assert!(matches!(failing, Err(BuildFailed)));
+        // 对照：空可见集合无论传哪个 `from_entries` 都短路成 `Ok(None)`，闭包根本不会被调用。
+        let empty = build_with(&[], &interner, |_: Vec<Entry>| Err::<Dictionary, ()>(()));
+        assert!(matches!(empty, Ok(None)));
     }
 
     #[test]

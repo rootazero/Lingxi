@@ -9,6 +9,7 @@ use crate::constants::{COMPACT_MIN_SLACK, COMPACT_SLACK_DIVISOR};
 use crate::counts::{Counts, Heat};
 use crate::intern::Interner;
 use crate::ngram::Ngram;
+use crate::tsv::write::text_ok;
 use crate::tsv::{CountRow, NgramRow, Rows, WordRow};
 use crate::words::{UserWords, WordKey, valid_word};
 
@@ -30,11 +31,6 @@ pub struct Tables {
     counts: Counts,
     words: UserWords,
     ngram: Ngram,
-}
-
-/// 能进任何表的文本：非空、不含制表符与换行（写前校验提前到入表）。
-fn storable(text: &str) -> bool {
-    !text.is_empty() && !text.contains(['\t', '\n', '\r'])
 }
 
 fn saturate(n: usize) -> u32 {
@@ -90,7 +86,7 @@ impl Tables {
         let context = commit
             .context
             .as_deref()
-            .filter(|text| storable(text) && !text.contains(' '));
+            .filter(|text| text_ok(text) && !text.contains(' '));
         if let Some(text) = context {
             chain.extend(self.interner.intern(text));
         }
@@ -109,7 +105,7 @@ impl Tables {
         config: &LearnerConfig,
     ) {
         let text = segment.text.as_str();
-        if segment.source == SegmentSource::Raw || !storable(text) {
+        if segment.source == SegmentSource::Raw || !text_ok(text) {
             chain.clear();
             return;
         }
@@ -143,7 +139,7 @@ impl Tables {
         let Some(joined) = &commit.joined else {
             return false;
         };
-        if !storable(&joined.text) {
+        if !text_ok(&joined.text) {
             return false;
         }
         let Some(id) = self.interner.intern(&joined.text) else {

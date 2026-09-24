@@ -222,6 +222,24 @@ fn no_op_learner_changes_nothing() {
 }
 
 #[test]
+fn a_no_op_learner_still_marks_commits_dirty_so_reset_raises_the_hint() {
+    // 与 no_op_learner_changes_nothing 的唯一差异：挂 NoLearner 的上屏置脏，reset 后提示落盘；
+    // 不挂 learner 时永不提示。persist 对 NoLearner 恒成功并清掉提示。
+    let mut plain = Engine::new(sample_base_with_lm(), quanpin());
+    let mut hosted =
+        Engine::new(sample_base_with_lm(), quanpin()).with_learner(Box::new(NoLearner));
+    for engine in [&mut plain, &mut hosted] {
+        type_keys(engine, "wo");
+        engine.handle(KeyEvent::Space);
+        engine.reset();
+    }
+    assert!(!plain.persist_hint() && !plain.frame().persist_hint);
+    assert!(hosted.persist_hint() && hosted.frame().persist_hint);
+    hosted.persist().unwrap();
+    assert!(!hosted.persist_hint());
+}
+
+#[test]
 fn reset_with_unsaved_learning_raises_the_hint_until_persist() {
     let learner = FakeLearner::default();
     let log = learner.log.clone();

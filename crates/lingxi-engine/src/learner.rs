@@ -75,7 +75,9 @@ pub enum LearnError {
     },
 }
 
-/// 什么都不学的学习层：挂上它时引擎行为与不挂相同。
+/// 什么都不学的学习层：挂上它时候选、preedit、上屏文本与联想都与不挂相同，只有一处不同——
+/// 引擎对挂了 learner 的上屏一律置脏（它不知道 `on_commit` 学没学到东西），所以 `reset()` 之后
+/// `Engine::persist_hint()` 与 `Frame.persist_hint` 为真，直到调一次 `persist()`（对它恒为 `Ok`）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NoLearner;
 

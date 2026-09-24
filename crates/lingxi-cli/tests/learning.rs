@@ -205,6 +205,42 @@ fn learn_runs_three_steps_and_writes_the_tables() {
     assert!(!both.status.success(), "--learn and --learner conflict");
 }
 
+fn learn_into(dict: &str, dir: &Path) -> Output {
+    let set = fixture("tests/fixtures/eval-sample.tsv");
+    lingxi(&[
+        "eval",
+        "--set",
+        set.to_str().unwrap(),
+        "--dict",
+        dict,
+        "--learn",
+        dir.to_str().unwrap(),
+    ])
+}
+
+#[test]
+fn learn_refuses_a_non_empty_directory_and_leaves_it_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lx = sample_lm(tmp.path());
+    let learn_dir = tmp.path().join("learn");
+    lingxi_learning::testkit::write_sample_tables(&learn_dir);
+    let before = snapshot(&learn_dir);
+    let out = learn_into(&lx, &learn_dir);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("not empty"), "{}", stderr(&out));
+    assert!(stdout(&out).is_empty(), "fails before any evaluation");
+    assert_eq!(snapshot(&learn_dir), before);
+    // 普通文件也不行；已存在的空目录可以
+    let file = write(tmp.path(), "plain", "x");
+    let out = learn_into(&lx, Path::new(&file));
+    assert!(!out.status.success(), "{}", stdout(&out));
+    let empty = tmp.path().join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let out = learn_into(&lx, &empty);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(empty.join("words.tsv").exists());
+}
+
 #[test]
 fn synth_learning_is_deterministic_and_loads_cleanly() {
     let tmp = tempfile::tempdir().unwrap();

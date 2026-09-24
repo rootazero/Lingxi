@@ -10,12 +10,12 @@ use crate::candidates::assemble::assemble;
 use crate::candidates::completion::completions;
 use crate::candidates::prefix::{merge, rank};
 use crate::candidates::sentence::{Sentence, sentences};
-use crate::commit::{LastWord, candidate_segments};
+use crate::commit::{LastWord, candidate_segments, raw_segment};
 use crate::composition::{Composition, Push, Segment};
 use crate::config::EngineConfig;
 use crate::constants::{EXPLAIN_LOSERS, SENTENCE_ALTERNATIVES};
 use crate::lattice::Lattice;
-use crate::learner::{CommittedSegment, Learner, SegmentSource};
+use crate::learner::Learner;
 use crate::lexicon::Lexicon;
 use crate::preedit::build_preedit;
 use crate::scorer::{Context, Scorer};
@@ -237,10 +237,17 @@ impl Engine {
         let span = usize::from(candidate.key_span);
         if span < self.composition.keys.len() {
             let last_word = last.map(|w| w.id);
+            // 部分候选只会是前缀词（`Static`），展开恰为一段；兜底不可达，复用 commit.rs 的
+            // `raw_segment`（`Raw` 段按定义非点选），免得同一个概念两种 `selected`。
+            debug_assert_eq!(
+                segments.len(),
+                1,
+                "partial candidate expands to one segment"
+            );
             let segment = segments
                 .into_iter()
                 .next()
-                .unwrap_or_else(|| raw_segment(text));
+                .unwrap_or_else(|| raw_segment(&text));
             self.composition.commit_partial(segment, last_word, span);
             self.relattice();
             return None;
@@ -276,15 +283,6 @@ fn segment_last_word(segment: &Segment) -> Option<LastWord> {
         text: segment.text.clone(),
         syllables: segment.syllables.clone(),
     })
-}
-
-fn raw_segment(text: String) -> CommittedSegment {
-    CommittedSegment {
-        text,
-        syllables: Vec::new(),
-        source: SegmentSource::Raw,
-        selected: true,
-    }
 }
 
 fn kind_of(lexicon: &Lexicon<'_>, word_id: WordId) -> CandidateKind {

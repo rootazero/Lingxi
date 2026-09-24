@@ -36,7 +36,8 @@ pub struct Options {
     /// markdown 报告路径；父目录不存在会创建
     #[arg(long)]
     pub report: Option<PathBuf>,
-    /// 学习回归（spec §11.2）：冷评 → 按参考文本教学习层并落盘到此目录 → 挂载只读再评
+    /// 学习回归（spec §11.2）：冷评 → 按参考文本教学习层并落盘到此目录 → 挂载只读再评；
+    /// 目录须为空或不存在（不存在则创建）
     #[arg(long, conflicts_with = "learner")]
     pub learn: Option<PathBuf>,
     /// 挂载已有学习目录（spec §11.2）：从不落盘

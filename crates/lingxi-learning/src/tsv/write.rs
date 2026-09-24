@@ -33,7 +33,9 @@ pub fn ngram_line(context: &[&str], word: &str, count: u32) -> Option<String> {
     ok.then(|| format!("{}\t{word}\t{count}\n", context.join(" ")))
 }
 
-fn text_ok(text: &str) -> bool {
+/// 能进 TSV 的文本：非空、不含制表符与换行。写前校验用它；`tables` 在入表时用同一条规则
+/// （写前校验提前到入表，免得存进内存却落不了盘），两处只此一份定义。
+pub(crate) fn text_ok(text: &str) -> bool {
     !text.is_empty() && !text.contains(['\t', '\n', '\r'])
 }
 
@@ -73,14 +75,20 @@ pub fn render(rows: &Rows) -> Rendered {
 }
 
 /// 建目录后依次原子写三个文件；任一失败即返回，已写完的文件是完整的新版本，未写的保持旧版本。
+///
+/// 三个文件各自原子，整体不原子，所以写序按依赖排：counts → ngram → words。用户词的可见性取决于
+/// 它在计数表里的热度，若先写 words 而 counts 失败，重开时新词没有热度、低于隐藏阈，表现得像丢了；
+/// 反过来先写 counts 再失败，只多出几条计数，无害。n-gram 不影响可见性，夹在中间。
+/// rename 之后没有对目录 `fsync`：断电时 rename 本身的持久性依赖文件系统（APFS 通常没问题），
+/// 此处只记一笔，v1 不做。
 pub fn write_all(dir: &Path, rendered: &Rendered) -> Result<(), LearnError> {
     std::fs::create_dir_all(dir).map_err(|source| LearnError::Persist {
         file: dir.display().to_string(),
         source,
     })?;
-    write_atomic(dir, WORDS_FILE, &rendered.words)?;
     write_atomic(dir, COUNTS_FILE, &rendered.counts)?;
-    write_atomic(dir, NGRAM_FILE, &rendered.ngram)
+    write_atomic(dir, NGRAM_FILE, &rendered.ngram)?;
+    write_atomic(dir, WORDS_FILE, &rendered.words)
 }
 
 /// 同目录临时文件 → 写入 → `sync_all` → rename 覆盖目标。失败时目标文件不被改动，临时文件删除。
@@ -224,6 +232,25 @@ mod tests {
             dir.path().join("words.tsv/inner").exists(),
             "the target is untouched"
         );
+    }
+
+    #[test]
+    fn user_words_are_written_last_so_a_failed_counts_write_keeps_the_old_words() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("words.tsv"), "old").unwrap();
+        // counts.tsv 被非空目录占着：它的 rename 失败，后面的 words.tsv 不该被写
+        std::fs::create_dir_all(dir.path().join("counts.tsv/inner")).unwrap();
+        let rendered = render(&Rows {
+            tick: 1,
+            ..Rows::default()
+        });
+        let err = write_all(dir.path(), &rendered).unwrap_err();
+        assert!(err.to_string().contains("counts.tsv"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("words.tsv")).unwrap(),
+            "old"
+        );
+        assert!(!dir.path().join("ngram.tsv").exists());
     }
 
     #[test]

@@ -90,7 +90,9 @@ fn word_segment(
     }
 }
 
-fn raw_segment(text: &str) -> CommittedSegment {
+/// 占位段：原始字母，无音节；`Raw` 段不是点选（建词规则据 `source` 排除它）。引擎部分上屏的
+/// 不可达兜底也用它，全 crate 只此一份。
+pub(crate) fn raw_segment(text: &str) -> CommittedSegment {
     CommittedSegment {
         text: text.to_string(),
         syllables: Vec::new(),

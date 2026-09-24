@@ -57,6 +57,7 @@ pub(super) fn sizes_text(sizes: TableSizes) -> String {
 
 /// `--learn` 三步（spec §11.2，裁决 R8）。
 pub(super) fn run(options: &Options, setup: &Setup, dir: &Path) -> CommandResult {
+    prepare_dir(dir)?;
     let first = evaluate(options, setup, None)?;
     let taught = teach(options, setup, dir)?;
     let learner = FileLearner::open(dir, LearnerConfig::default());
@@ -74,6 +75,24 @@ pub(super) fn run(options: &Options, setup: &Setup, dir: &Path) -> CommandResult
         report::learn_summary(&first.stats, &second.stats, &sizes)
     );
     Ok(())
+}
+
+/// 学习回归要从空表教起：目录不存在就建，存在但非空（或不是目录）在评测开始前报错。否则会在旧表
+/// 上继续学，第二遍分数被抬高且不告警。
+fn prepare_dir(dir: &Path) -> CommandResult {
+    match std::fs::read_dir(dir).map(|mut entries| entries.next().is_none()) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(format!(
+            "--learn needs an empty or missing directory; `{}` is not empty",
+            dir.display()
+        )
+        .into()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(dir)?;
+            Ok(())
+        }
+        Err(err) => Err(format!("--learn `{}`: {err}", dir.display()).into()),
+    }
 }
 
 /// 教学（教师强制）：每句参考文本按 base 词库最长匹配切段、全部当显式点选，`joined` 按引擎同一规则

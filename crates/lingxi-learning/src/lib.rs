@@ -9,6 +9,7 @@ pub mod constants;
 pub mod counts;
 pub mod intern;
 pub mod ngram;
+pub mod tsv;
 pub mod words;
 
 pub use config::LearnerConfig;

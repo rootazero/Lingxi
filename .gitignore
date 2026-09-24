@@ -3,3 +3,6 @@
 
 # lingxi-core 是独立的公开仓库（自带 .git），不在此仓库跟踪
 lingxi-core/
+
+# pi agent 会话与任务追踪数据，不进仓库
+.pi/

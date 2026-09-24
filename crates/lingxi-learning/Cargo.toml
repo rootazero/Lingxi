@@ -18,6 +18,8 @@ foldhash.workspace = true
 lingxi-engine.workspace = true
 
 [dev-dependencies]
+# 端到端测试（tests/engine_roundtrip.rs）用引擎 testkit 的样例词库与语言模型。
+lingxi-engine = { workspace = true, features = ["testkit"] }
 lingxi-learning = { path = ".", features = ["testkit"] }
 proptest.workspace = true
 tempfile.workspace = true

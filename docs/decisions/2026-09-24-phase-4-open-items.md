@@ -52,3 +52,4 @@
 ## 追加规则
 
 裁决后在下方追加一行 `- 第 <n> 项裁决（YYYY-MM-DD）：<结论> — <spec 路径与节号>`。
+- 第 3 项裁决（2026-09-24）：句首以保留前文 `<s>` 进个人 n-gram（引擎 `Context::Start` 查 `["<s>"]`，学习层把 `Commit.context == None` 记成 `<s>` 起链），与其他前词共用 K=8、μ 上限 0.5；实测门槛 3 −0.34pp，扫参显示 K 无效（`c(<s>)` 已饱和）、μ 上限 ≤ 0.2 才过但句首建的用户词永远翻不到首位，裁决保留 0.5、门槛 3 放宽为 0.4 个百分点 — `lingxi-core/docs/superpowers/specs/2026-09-19-lingxi-core-engine-design.md` §4 分期 4 门槛 3、§7.2、§7.4、§8.1–8.3、§11.1、§11.2、§13（2026-09-24 修订（分期 4，句首上下文））；分支 `phase-4-sentence-start`，评测 `docs/eval/2026-09-24-phase-4-sentence-start.md`

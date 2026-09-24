@@ -6,6 +6,7 @@
 
 pub mod config;
 pub mod constants;
+pub mod counts;
 pub mod intern;
 
 pub use config::LearnerConfig;

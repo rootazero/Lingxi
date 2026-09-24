@@ -59,6 +59,9 @@ pub struct Frame {
     pub has_more: bool,
     /// 按键数已达上限，后续字符被丢弃。
     pub truncated: bool,
+    /// 宿主看到为真就在下一个空闲点调 `Engine::persist()`（spec §7.5、§8.3）；
+    /// = `Engine::persist_hint()`。
+    pub persist_hint: bool,
 }
 
 #[cfg(test)]
@@ -70,7 +73,7 @@ mod tests {
         let frame = Frame::default();
         assert!(frame.preedit.is_empty() && frame.candidates.is_empty());
         assert_eq!(frame.commit, None);
-        assert!(!frame.has_more && !frame.truncated);
+        assert!(!frame.has_more && !frame.truncated && !frame.persist_hint);
     }
 
     #[test]

@@ -31,6 +31,12 @@ pub struct Engine {
     learner: Option<Box<dyn Learner>>,
     /// 学习开关（默认开）：关时不调 `on_commit`，用户词与个人分照常参与打分。
     learning: bool,
+    /// 调过 `on_commit` 且此后没有成功的 `persist`（spec §8.3「脏标记归引擎」）。
+    dirty: bool,
+    /// `reset()` 时 `dirty` 为真：提示宿主落盘；任一次 `persist` 调用后清零。
+    reset_pending: bool,
+    /// 上次读到的 `Learner::user_words_epoch`；变了就重解析末词 id。
+    user_epoch: u32,
 }
 
 impl Engine {
@@ -43,6 +49,9 @@ impl Engine {
             last_commit: None,
             learner: None,
             learning: true,
+            dirty: false,
+            reset_pending: false,
+            user_epoch: 0,
         }
     }
 
@@ -92,6 +101,9 @@ impl Engine {
     pub fn reset(&mut self) {
         self.composition.clear();
         self.last_commit = None;
+        if self.dirty {
+            self.reset_pending = true;
+        }
         self.settle();
     }
 
@@ -109,6 +121,7 @@ impl Engine {
             commit: None,
             has_more,
             truncated: self.composition.truncated,
+            persist_hint: self.persist_hint(),
         }
     }
 

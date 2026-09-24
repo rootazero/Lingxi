@@ -1,13 +1,15 @@
 //! 学习接线的端到端用例（spec §7.4、§7.5、§8.1、§8.3，分期 4）：用 testkit 的 FakeLearner 观察
 //! 引擎给学习层的回调、落盘提示与 epoch 重解析，以及用户词与个人 bigram 的排序黄金用例。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+use std::collections::HashMap;
+
 use lingxi_engine::lexicon::user_id;
 use lingxi_engine::testkit::{
     FakeLearner, sample_base_with_lm, sample_dictionary, user_dictionary,
 };
 use lingxi_engine::{
-    Base, Commit, Engine, EngineConfig, Frame, InputScheme, JoinedWord, KeyEvent, NoLearner,
-    SegmentSource, syllable_id,
+    Base, CandidateKind, Commit, Engine, EngineConfig, Error, Frame, InputScheme, JoinedWord,
+    KeyEvent, LearnError, NoLearner, SegmentSource, TextRef, syllable_id,
 };
 
 fn quanpin() -> EngineConfig {
@@ -217,4 +219,183 @@ fn no_op_learner_changes_nothing() {
         assert_eq!(a, b, "diverged at {step:?}");
         assert_eq!(plain.predictions(5), hosted.predictions(5));
     }
+}
+
+#[test]
+fn reset_with_unsaved_learning_raises_the_hint_until_persist() {
+    let learner = FakeLearner::default();
+    let log = learner.log.clone();
+    let mut engine = engine_with(learner, true);
+    engine.reset();
+    assert!(!engine.persist_hint(), "nothing learned yet");
+    type_keys(&mut engine, "wo");
+    engine.handle(KeyEvent::Space);
+    assert!(
+        !engine.persist_hint(),
+        "dirty, but no reset and no learner hint"
+    );
+    engine.reset();
+    assert!(engine.persist_hint());
+    assert!(engine.frame().persist_hint);
+    engine.persist().unwrap();
+    assert_eq!(log.persists(), 1);
+    assert!(!engine.persist_hint());
+    engine.reset();
+    assert!(!engine.persist_hint(), "a successful persist cleared dirty");
+}
+
+#[test]
+fn failed_persist_returns_the_error_keeps_dirty_but_drops_the_reset_hint() {
+    let learner = FakeLearner {
+        fail_persist: true,
+        ..FakeLearner::default()
+    };
+    let mut engine = engine_with(learner, true);
+    type_keys(&mut engine, "wo");
+    engine.handle(KeyEvent::Space);
+    engine.reset();
+    assert!(engine.persist_hint());
+    assert!(matches!(
+        engine.persist(),
+        Err(Error::Learning(LearnError::Persist { .. }))
+    ));
+    assert!(!engine.persist_hint());
+    engine.reset();
+    assert!(engine.persist_hint(), "still dirty after a failed persist");
+}
+
+#[test]
+fn frames_carry_the_learner_hint_and_no_learner_persists_trivially() {
+    let hinting = FakeLearner {
+        hint: true,
+        ..FakeLearner::default()
+    };
+    let mut engine = engine_with(hinting, true);
+    assert!(type_keys(&mut engine, "wo").persist_hint);
+    let mut plain = Engine::new(sample_base_with_lm(), quanpin());
+    assert!(!type_keys(&mut plain, "wo").persist_hint);
+    assert!(plain.persist().is_ok());
+    plain.reset();
+    assert!(!plain.persist_hint());
+}
+
+#[test]
+fn a_rebuild_during_commit_re_resolves_the_last_word() {
+    let mut learner = with_user(&[("豪的", "hao de")]);
+    // 上屏时重建：新词典里「好哒」(hao da) 排在「豪的」(hao de) 前面，豪的 的下标从 0 变成 1
+    learner.on_commit_swap = Some(user_dictionary(&[("好哒", "hao da"), ("豪的", "hao de")]));
+    let mut engine = engine_with(learner, true);
+    type_keys(&mut engine, "haode");
+    select_text(&mut engine, "豪的");
+    let last = engine.last_commit().unwrap().clone();
+    assert_eq!((last.id, last.text.as_str()), (user_id(1), "豪的"));
+    assert_eq!(
+        engine.resolve(&TextRef::Static { word_id: last.id }),
+        "豪的"
+    );
+}
+
+#[test]
+fn persist_mid_composition_defers_the_rebuild_until_the_composition_clears() {
+    let learner = FakeLearner {
+        staged: Some(user_dictionary(&[("好哒", "hao da")])),
+        ..FakeLearner::default()
+    };
+    let log = learner.log.clone();
+    let mut engine = engine_with(learner, true);
+    let before = log.rebuilds();
+    type_keys(&mut engine, "hao");
+    engine.persist().unwrap();
+    assert_eq!(log.rebuilds(), before, "composition not empty: no rebuild");
+    engine.handle(KeyEvent::Escape);
+    assert_eq!(log.rebuilds(), before + 1);
+    let frame = type_keys(&mut engine, "haoda");
+    assert!(
+        frame
+            .candidates
+            .iter()
+            .any(|c| engine.resolve(&c.text) == "好哒")
+    );
+    // 合成为空时 persist 立即执行推迟的重建
+    engine.handle(KeyEvent::Escape);
+    let now = log.rebuilds();
+    engine.persist().unwrap();
+    assert_eq!(log.rebuilds(), now + 1);
+}
+
+#[test]
+fn a_full_commit_runs_the_deferred_rebuild_even_with_learning_off() {
+    let learner = FakeLearner {
+        staged: Some(user_dictionary(&[("好哒", "hao da")])),
+        ..FakeLearner::default()
+    };
+    let log = learner.log.clone();
+    let mut engine = engine_with(learner, true);
+    engine.set_learning(false);
+    type_keys(&mut engine, "hao");
+    engine.persist().unwrap();
+    let before = log.rebuilds();
+    // 学习关：不调 on_commit，但全覆盖上屏清空了合成，推迟的重建照样执行
+    engine.handle(KeyEvent::Space);
+    assert_eq!(log.rebuilds(), before + 1);
+    assert!(log.commits().is_empty());
+    let frame = type_keys(&mut engine, "haoda");
+    assert!(
+        frame
+            .candidates
+            .iter()
+            .any(|c| engine.resolve(&c.text) == "好哒")
+    );
+}
+
+#[test]
+fn user_word_leads_the_first_prefix_tier() {
+    let mut engine = engine_with(with_user(&[("豪的", "hao de")]), true);
+    let frame = type_keys(&mut engine, "haodeni");
+    let first_word = frame
+        .candidates
+        .iter()
+        .position(|c| !matches!(c.kind, CandidateKind::Sentence | CandidateKind::Raw))
+        .unwrap();
+    // R3：同覆盖键数（5）的第一层里用户词在首位，先于分数更高的「好的」
+    assert_eq!(engine.resolve(&frame.candidates[first_word].text), "豪的");
+    assert_eq!(frame.candidates[first_word].key_span, 5);
+    let haode = frame
+        .candidates
+        .iter()
+        .position(|c| engine.resolve(&c.text) == "好的")
+        .unwrap();
+    assert!(first_word < haode);
+}
+
+#[test]
+fn a_personal_bigram_flips_a_sentence_and_shows_in_explain() {
+    let mut plain = Engine::new(sample_base_with_lm(), quanpin());
+    let frame = type_keys(&mut plain, "woxian");
+    assert_eq!(plain.resolve(&frame.candidates[0].text), "我线");
+    let learner = FakeLearner {
+        bigrams: HashMap::from([
+            (("我".to_string(), "先".to_string()), (-0.1, 0.5)),
+            (("我".to_string(), "线".to_string()), (-5.0, 0.5)),
+        ]),
+        ..FakeLearner::default()
+    };
+    let mut engine = engine_with(learner, true);
+    let frame = type_keys(&mut engine, "woxian");
+    assert_eq!(engine.resolve(&frame.candidates[0].text), "我先");
+    let explain = engine.explain();
+    assert_eq!(explain.chosen[1].text, "先");
+    // 静态分是一元 + 回退（约 −7.86）；插值后约 −0.79
+    assert!(explain.chosen[1].transition > -1.0, "{:?}", explain.chosen);
+}
+
+#[test]
+fn predictions_after_a_user_word_are_empty_not_a_panic() {
+    let mut engine = engine_with(with_user(&[("豪的", "hao de")]), true);
+    type_keys(&mut engine, "haode");
+    select_text(&mut engine, "豪的");
+    assert!(engine.predictions(5).is_empty());
+    // 下一次合成以用户词为首词上下文（bigram 查不到，回退），照常出候选
+    let frame = type_keys(&mut engine, "ni");
+    assert_eq!(engine.resolve(&frame.candidates[0].text), "你");
 }

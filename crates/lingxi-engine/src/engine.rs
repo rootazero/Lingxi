@@ -1,5 +1,8 @@
 //! 引擎门面：事件 → 合成状态 → 词图 → 候选/preedit → `Frame`。按键路径永不 panic、永不
-//! 返回错误：非法键忽略，越界选择回显，上下文变化整体重放。
+//! 返回错误：非法键忽略，越界选择回显，上下文变化整体重放。学习接线（挂 learner、上屏回调、
+//! 落盘委托）在 `engine/learning.rs`。
+mod learning;
+
 use lingxi_dict::WordId;
 
 use crate::base::Base;
@@ -7,10 +10,12 @@ use crate::candidates::assemble::assemble;
 use crate::candidates::completion::completions;
 use crate::candidates::prefix::{merge, rank};
 use crate::candidates::sentence::{Sentence, sentences};
-use crate::composition::{Composition, Push};
+use crate::commit::{LastWord, candidate_segments};
+use crate::composition::{Composition, Push, Segment};
 use crate::config::EngineConfig;
 use crate::constants::{EXPLAIN_LOSERS, SENTENCE_ALTERNATIVES};
 use crate::lattice::Lattice;
+use crate::learner::{CommittedSegment, Learner, SegmentSource};
 use crate::lexicon::Lexicon;
 use crate::preedit::build_preedit;
 use crate::scorer::{Context, Scorer};
@@ -21,8 +26,11 @@ pub struct Engine {
     config: EngineConfig,
     composition: Composition,
     lattice: Lattice,
-    /// 上一次上屏的末词，作为下一次合成的首词上下文；`reset()` 清空。
-    last_commit_word: Option<WordId>,
+    /// 上一次上屏的末词：下一次合成的首词上下文与个人 n-gram 前文；`reset()` 清空。
+    last_commit: Option<LastWord>,
+    learner: Option<Box<dyn Learner>>,
+    /// 学习开关（默认开）：关时不调 `on_commit`，用户词与个人分照常参与打分。
+    learning: bool,
 }
 
 impl Engine {
@@ -32,7 +40,9 @@ impl Engine {
             config,
             composition: Composition::default(),
             lattice: Lattice::new(Context::Start),
-            last_commit_word: None,
+            last_commit: None,
+            learner: None,
+            learning: true,
         }
     }
 
@@ -50,6 +60,11 @@ impl Engine {
         self.composition.segments.len()
     }
 
+    /// 上次上屏的末词（id、文本、规范音节）；`reset()` 后与以占位弧结尾的上屏后为 None。
+    pub fn last_commit(&self) -> Option<&LastWord> {
+        self.last_commit.as_ref()
+    }
+
     pub fn handle(&mut self, event: KeyEvent) -> Frame {
         let commit = match event {
             KeyEvent::Char(key) => {
@@ -62,7 +77,7 @@ impl Engine {
             }
             KeyEvent::Escape => {
                 self.composition.clear();
-                self.relattice();
+                self.settle();
                 None
             }
             KeyEvent::Space => self.select(0),
@@ -76,8 +91,8 @@ impl Engine {
 
     pub fn reset(&mut self) {
         self.composition.clear();
-        self.last_commit_word = None;
-        self.relattice();
+        self.last_commit = None;
+        self.settle();
     }
 
     pub fn frame(&self) -> Frame {
@@ -107,7 +122,8 @@ impl Engine {
             .collect()
     }
 
-    /// 当前上下文词的 bigram 后继；无语言模型或无上下文词为空。何时展示由宿主决定。
+    /// 当前上下文词的 bigram 后继；无语言模型或无上下文词为空。只用静态 bigram，不混个人
+    /// bigram（spec §13）；上下文是用户词时 lingxi-lm 查不到它，为空。
     pub fn predictions(&self, limit: usize) -> Vec<Candidate> {
         let (Some(lm), Some(word)) = (self.base.lm.as_ref(), self.context_word()) else {
             return Vec::new();
@@ -131,14 +147,15 @@ impl Engine {
         }
     }
 
-    /// base 与用户两本词典的统一视图（Task 8 起带上 learner 的用户词典）。
+    /// base 与 learner 用户词典的统一视图。
     pub(crate) fn lexicon(&self) -> Lexicon<'_> {
-        Lexicon::new(&self.base.dict, None)
+        let user = self.learner.as_deref().and_then(|l| l.user_words());
+        Lexicon::new(&self.base.dict, user)
     }
 
-    /// 计分器：词图、前缀候选、补全与 explain 共用。
+    /// 计分器：词图、前缀候选、补全与 explain 共用；带 learner 的用户词与个人分。
     pub(crate) fn scorer(&self) -> Scorer<'_> {
-        Scorer::for_base(&self.base, &self.config)
+        Scorer::for_engine(&self.base, self.learner.as_deref(), &self.config)
     }
 
     /// 中选路径的逐弧分数拆解与落选整句；没有键时为空。
@@ -165,7 +182,9 @@ impl Engine {
     }
 
     fn context_word(&self) -> Option<WordId> {
-        self.composition.last_word().or(self.last_commit_word)
+        self.composition
+            .last_word()
+            .or(self.last_commit.as_ref().map(|w| w.id))
     }
 
     fn context(&self) -> Context {
@@ -174,14 +193,14 @@ impl Engine {
 
     fn relattice(&mut self) {
         let ctx = self.context();
-        let scorer = Scorer::for_base(&self.base, &self.config);
+        let scorer = Scorer::for_engine(&self.base, self.learner.as_deref(), &self.config);
         self.lattice
             .rebuild(&scorer, &self.config, &self.composition.keys, ctx);
     }
 
     fn push_key(&mut self, key: u8) {
         if self.composition.push_key(key, self.config.max_keys) == Push::Pushed {
-            let scorer = Scorer::for_base(&self.base, &self.config);
+            let scorer = Scorer::for_engine(&self.base, self.learner.as_deref(), &self.config);
             self.lattice
                 .push_key(&scorer, &self.config, &self.composition.keys);
         }
@@ -195,49 +214,63 @@ impl Engine {
         }
     }
 
-    /// 越界回显；全覆盖候选上屏；部分候选追加成段并以其为上下文重放。
+    /// 越界回显；全覆盖候选上屏（补全按「覆盖全部剩余键」处理，spec §7.4）；部分候选追加成段并以
+    /// 其为上下文重放。部分候选只会是前缀词（整句总是全覆盖），展开后恰为一段。
     fn select(&mut self, index: usize) -> Option<String> {
         let (sentences, candidates) = self.candidate_list();
-        let candidate = candidates.get(index)?;
+        let candidate = candidates.get(index)?.clone();
         let text = self.resolve(&candidate.text).to_string();
+        let (segments, last) = candidate_segments(&candidate, &sentences, &self.lexicon());
         let span = usize::from(candidate.key_span);
-        // 整句候选按文本去重，所以 Owned 候选唯一对应一条整句：取它自己的末词
-        let last_word = match &candidate.text {
-            TextRef::Static { word_id } => Some(*word_id),
-            TextRef::Owned(owned) => sentences
-                .iter()
-                .find(|s| s.text == *owned)
-                .and_then(|s| s.last_word),
-        };
-        // 补全候选按「覆盖全部剩余键」上屏（spec §7.4），末词是补全词本身
-        if span >= self.composition.keys.len() {
-            let commit = self.composition.committed_text() + &text;
-            self.last_commit_word = last_word;
-            // 分期 4：此处调用 Learner::on_commit(segments, context)。
-            self.composition.clear();
+        if span < self.composition.keys.len() {
+            let last_word = last.map(|w| w.id);
+            let segment = segments
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| raw_segment(text));
+            self.composition.commit_partial(segment, last_word, span);
             self.relattice();
-            return Some(commit);
+            return None;
         }
-        self.composition.commit_partial(text, last_word, span);
-        self.relattice();
-        None
+        let commit = self.composition.committed_text() + &text;
+        let mut all = self.composition.committed_segments();
+        all.extend(segments);
+        self.finish_commit(all, last);
+        Some(commit)
     }
 
-    /// 已上屏段文本 + 剩余原始字母；合成为空回显。
+    /// 已上屏段文本 + 剩余原始字母；合成为空回显。不调 `on_commit`（spec §7.4）。
     fn enter(&mut self) -> Option<String> {
         if self.composition.is_empty() {
             return None;
         }
         let raw = String::from_utf8_lossy(&self.composition.keys).into_owned();
         let commit = self.composition.committed_text() + &raw;
-        self.last_commit_word = if self.composition.keys.is_empty() {
-            self.composition.last_word()
+        self.last_commit = if self.composition.keys.is_empty() {
+            self.composition.last_segment().and_then(segment_last_word)
         } else {
             None
         };
         self.composition.clear();
-        self.relattice();
+        self.settle();
         Some(commit)
+    }
+}
+
+fn segment_last_word(segment: &Segment) -> Option<LastWord> {
+    Some(LastWord {
+        id: segment.last_word?,
+        text: segment.text.clone(),
+        syllables: segment.syllables.clone(),
+    })
+}
+
+fn raw_segment(text: String) -> CommittedSegment {
+    CommittedSegment {
+        text,
+        syllables: Vec::new(),
+        source: SegmentSource::Raw,
+        selected: true,
     }
 }
 

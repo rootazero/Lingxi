@@ -2,6 +2,8 @@
 use lingxi_dict::WordId;
 use lingxi_pinyin::quanpin::SEPARATOR_KEY;
 
+use crate::learner::{CommittedSegment, SegmentSource};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Segment {
     pub text: String,
@@ -9,6 +11,9 @@ pub struct Segment {
     pub last_word: Option<WordId>,
     /// 这一段消耗的键，退格恢复时放回剩余键。
     pub keys: Vec<u8>,
+    /// 规范音节（`Lexicon::key_of`），供上屏记录（spec §7.4、§8.1）。
+    pub syllables: Vec<u16>,
+    pub source: SegmentSource,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -44,6 +49,23 @@ impl Composition {
         self.segments.last().and_then(|s| s.last_word)
     }
 
+    pub fn last_segment(&self) -> Option<&Segment> {
+        self.segments.last()
+    }
+
+    /// 已上屏段按上屏记录的形状给出；部分上屏只来自显式点选（spec §8.1）。
+    pub fn committed_segments(&self) -> Vec<CommittedSegment> {
+        self.segments
+            .iter()
+            .map(|s| CommittedSegment {
+                text: s.text.clone(),
+                syllables: s.syllables.clone(),
+                source: s.source,
+                selected: true,
+            })
+            .collect()
+    }
+
     /// 非法键忽略；键总数（含段内）达到上限时丢弃并标记。
     pub fn push_key(&mut self, key: u8, max_keys: usize) -> Push {
         if !(key.is_ascii_lowercase() || key == SEPARATOR_KEY) {
@@ -63,15 +85,22 @@ impl Composition {
         self.keys.pop().is_some()
     }
 
-    /// 把剩余键的前 `span` 个连同文本存成一段；`span` 超出剩余键数按全部算。
-    pub fn commit_partial(&mut self, text: String, last_word: Option<WordId>, span: usize) {
+    /// 把剩余键的前 `span` 个连同这一段存起来；`span` 超出剩余键数按全部算。
+    pub fn commit_partial(
+        &mut self,
+        segment: CommittedSegment,
+        last_word: Option<WordId>,
+        span: usize,
+    ) {
         let span = span.min(self.keys.len());
         let rest = self.keys.split_off(span);
         let keys = std::mem::replace(&mut self.keys, rest);
         self.segments.push(Segment {
-            text,
+            text: segment.text,
             last_word,
             keys,
+            syllables: segment.syllables,
+            source: segment.source,
         });
     }
 
@@ -108,6 +137,15 @@ mod tests {
         c
     }
 
+    fn seg(text: &str, syllables: &[u16]) -> CommittedSegment {
+        CommittedSegment {
+            text: text.into(),
+            syllables: syllables.to_vec(),
+            source: SegmentSource::Static(3),
+            selected: true,
+        }
+    }
+
     #[test]
     fn push_ignores_invalid_and_truncates_at_limit() {
         let mut c = Composition::default();
@@ -123,20 +161,32 @@ mod tests {
     #[test]
     fn partial_commit_moves_keys_into_a_segment() {
         let mut c = typed(b"nihao");
-        c.commit_partial("你".into(), Some(3), 2);
+        c.commit_partial(seg("你", &[221]), Some(3), 2);
         assert_eq!(c.keys, b"hao");
         assert_eq!(c.segments[0].keys, b"ni");
+        assert_eq!(c.segments[0].syllables, [221]);
         assert_eq!(c.committed_text(), "你");
         assert_eq!(c.last_word(), Some(3));
         assert_eq!(c.total_keys(), 5);
-        c.commit_partial("好".into(), None, 99);
+        c.commit_partial(seg("好", &[119]), None, 99);
         assert!(c.keys.is_empty() && c.segments.len() == 2 && c.last_word().is_none());
+        assert_eq!(c.last_segment().map(|s| s.text.as_str()), Some("好"));
+    }
+
+    #[test]
+    fn committed_segments_are_all_explicit_selections() {
+        let mut c = typed(b"nihao");
+        c.commit_partial(seg("你", &[221]), Some(3), 2);
+        c.commit_partial(seg("好", &[119]), Some(4), 3);
+        let segments = c.committed_segments();
+        assert_eq!(segments, [seg("你", &[221]), seg("好", &[119])]);
+        assert!(segments.iter().all(|s| s.selected));
     }
 
     #[test]
     fn restore_only_when_no_keys_remain() {
         let mut c = typed(b"nihao");
-        c.commit_partial("你".into(), Some(3), 2);
+        c.commit_partial(seg("你", &[221]), Some(3), 2);
         assert!(!c.restore_segment());
         while c.pop_key() {}
         assert!(c.restore_segment());
@@ -148,7 +198,7 @@ mod tests {
     #[test]
     fn limit_counts_segment_keys_too() {
         let mut c = typed(b"ab");
-        c.commit_partial("x".into(), None, 2);
+        c.commit_partial(seg("x", &[]), None, 2);
         assert_eq!(c.push_key(b'c', 2), Push::Truncated);
         c.clear();
         assert!(c.is_empty() && !c.truncated);

@@ -49,6 +49,7 @@ mod tests {
     use super::*;
     use crate::candidates::sentence::Bound;
     use crate::composition::Segment;
+    use crate::learner::SegmentSource;
 
     fn sentence(bounds: Vec<Bound>) -> Sentence {
         Sentence {
@@ -98,6 +99,8 @@ mod tests {
             text: "我".into(),
             last_word: Some(1),
             keys: b"wo".to_vec(),
+            syllables: Vec::new(),
+            source: SegmentSource::Static(1),
         });
         let s = sentence(vec![bound(1, true), bound(3, false)]);
         assert_eq!(

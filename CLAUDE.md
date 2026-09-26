@@ -92,6 +92,6 @@ cargo run --release -p lx-build -- report data/out/base.lx --word 我 --top 10
 ## 提交
 `<type>: <description>`，type ∈ feat fix refactor docs test chore perf ci。不加署名行。交流用中文，标识符用英文。设计变更先改 spec 并标「YYYY-MM-DD 修订」，再改代码。
 
-## 学习数据安全（2026-09-26 修订，实施目标）
+## 学习数据安全（2026-09-26 修订，2026-09-27 已实施）
 
 加载受阻时仍可输入，但该 FileLearner 整个生命周期禁写；`load_report().blocked_files` 给出 Read/UnsupportedVersion/Quarantine 原因，`Engine::persist` 返回 `Error::Learning(LearnError::LoadBlocked { files })`，不触碰任何学习文件。只有成功隔离才加入 corrupt_files。权限恢复需宿主重新加载，旧实例未保存增量不自动迁移。`<s>` 唯一生产定义来自 lingxi-format，经 engine 重导出，lx-build 和学习读写入口拒绝把它当词文本。细则见 `docs/superpowers/specs/2026-09-26-learning-data-safety-design.md`。

@@ -134,3 +134,4 @@
 ## 进展追加
 
 - 2026-09-26：用户确认路线，并批准将 A 批设计写成正式 spec。已形成 `lingxi-core/docs/superpowers/specs/2026-09-26-learning-data-safety-design.md`，等待书面 spec 审阅；此次确认尚不等于批准实施计划或产品代码修改。
+- 2026-09-26：用户确认 A 批书面 spec；已形成六任务实施计划 `lingxi-core/docs/superpowers/plans/2026-09-26-learning-data-safety.md` 并完成自审，等待计划审阅及执行方式选择。计划包括权限故障注入、真实文件快照、全拼/小鹤学习往返与最终门禁，尚未修改产品代码。

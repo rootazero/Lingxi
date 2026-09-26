@@ -10,6 +10,7 @@ pub mod layout;
 pub mod le;
 pub mod meta;
 pub mod quant;
+pub mod symbols;
 pub mod view;
 pub mod writer;
 
@@ -19,6 +20,7 @@ pub use layout::header::{FORMAT_VERSION, HEADER_LEN, Header, MAGIC};
 pub use layout::kind::Kind;
 pub use layout::section::{ALIGN, SECTION_ENTRY_LEN, SectionEntry};
 pub use meta::{META_TAG, Meta, Source};
+pub use symbols::SENTENCE_START;
 pub use view::table::Table;
 pub use view::text::Text;
 pub use writer::Writer;

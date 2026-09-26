@@ -44,7 +44,7 @@ pub fn sample_lm_tables(dict: &Dictionary) -> LmTables {
         let nexts = ids
             .get(next)
             .unwrap_or_else(|| panic!("`{next}` is not in sample.tsv"));
-        if prev == "<s>" {
+        if prev == lingxi_format::SENTENCE_START {
             start.extend(nexts.iter().map(|&n| (n, logp)));
             continue;
         }

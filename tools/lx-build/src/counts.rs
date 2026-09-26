@@ -9,7 +9,7 @@ use crate::error::Error;
 use crate::error::{Result, io_error, parse_error, read_to_string, write_bytes};
 use crate::segment::{Lexicon, Token};
 
-pub const START: &str = "<s>";
+pub use lingxi_format::SENTENCE_START as START;
 
 #[derive(Default)]
 pub struct Counts {
@@ -190,6 +190,8 @@ mod tests {
 
     #[test]
     fn counts_unigram_bigram_and_start() {
+        assert_eq!(START, "<s>");
+        assert_eq!(START, lingxi_format::SENTENCE_START);
         let lex = lexicon();
         let mut counts = Counts::default();
         counts.add_sentence(&lex, "你好的", true);

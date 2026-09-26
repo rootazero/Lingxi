@@ -7,7 +7,7 @@ use lingxi_dict::{Dictionary, WordId};
 /// `SSUC`、`lx-build` 语料统计的 `<s>` 同名同义。引擎以 `Context::Start` 打分时向 learner 查
 /// `personal_log_prob(&[SENTENCE_START], 词)`；`Learner` 实现须把 `Commit.context == None` 当作这个前文
 /// 起链。它只作前文、不作词。
-pub const SENTENCE_START: &str = "<s>";
+pub use lingxi_format::SENTENCE_START;
 
 /// 学习层。引擎单线程调用；是否要求 `Send` 交 lingxi-ffi spec 裁决（spec §13）。
 pub trait Learner {
@@ -136,6 +136,8 @@ mod tests {
 
     #[test]
     fn no_learner_is_inert() {
+        assert_eq!(SENTENCE_START, "<s>");
+        assert_eq!(crate::SENTENCE_START, lingxi_format::SENTENCE_START);
         let mut learner = NoLearner;
         assert!(learner.user_words().is_none());
         assert_eq!(learner.user_words_epoch(), 0);

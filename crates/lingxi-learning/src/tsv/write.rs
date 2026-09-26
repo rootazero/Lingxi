@@ -7,11 +7,13 @@ use std::path::Path;
 
 use lingxi_engine::{LearnError, syllable};
 
+use super::validation::{context_word_ok, word_ok};
+
 use super::{COUNTS_FILE, NGRAM_FILE, Rows, WORDS_FILE, header};
 
 /// `音节名 音节名\t文本\t建词tick\n`；空音节、未知音节 id 或文本违规为 None。
 pub fn word_line(syllables: &[u16], text: &str, tick: u32) -> Option<String> {
-    if syllables.is_empty() || !text_ok(text) {
+    if syllables.is_empty() || !word_ok(text) {
         return None;
     }
     let names: Option<Vec<&str>> = syllables.iter().map(|&s| syllable(s)).collect();
@@ -20,23 +22,20 @@ pub fn word_line(syllables: &[u16], text: &str, tick: u32) -> Option<String> {
 
 /// `文本\theat\tlast_tick\n`；heat 须有限且非负。
 pub fn count_line(text: &str, heat: f32, last_tick: u32) -> Option<String> {
-    let ok = text_ok(text) && heat.is_finite() && heat >= 0.0;
+    let ok = word_ok(text) && heat.is_finite() && heat >= 0.0;
     ok.then(|| format!("{text}\t{heat}\t{last_tick}\n"))
 }
 
 /// `前文（一或两词以空格连）\t词\t次数\n`；前文词不得含空格，次数 ≥ 1。
 pub fn ngram_line(context: &[&str], word: &str, count: u32) -> Option<String> {
     let ok = (1..=2).contains(&context.len())
-        && context.iter().all(|c| text_ok(c) && !c.contains(' '))
-        && text_ok(word)
+        && context
+            .iter()
+            .enumerate()
+            .all(|(i, c)| context_word_ok(c, i))
+        && word_ok(word)
         && count > 0;
     ok.then(|| format!("{}\t{word}\t{count}\n", context.join(" ")))
-}
-
-/// 能进 TSV 的文本：非空、不含制表符与换行。写前校验用它；`tables` 在入表时用同一条规则
-/// （写前校验提前到入表，免得存进内存却落不了盘），两处只此一份定义。
-pub(crate) fn text_ok(text: &str) -> bool {
-    !text.is_empty() && !text.contains(['\t', '\n', '\r'])
 }
 
 /// 三个文件的完整内容（含首行）与被丢弃的条目数。
@@ -150,6 +149,49 @@ mod tests {
             ngram_line(&["<s>", "我"], "爱", 1).as_deref(),
             Some("<s> 我\t爱\t1\n")
         );
+    }
+
+    #[test]
+    fn reserved_marker_is_only_a_leading_context() {
+        assert!(word_line(&syl("hao"), "<s>", 1).is_none());
+        assert!(count_line("<s>", 1.0, 1).is_none());
+        assert!(ngram_line(&["我"], "<s>", 1).is_none());
+        assert!(ngram_line(&["我", "<s>"], "你", 1).is_none());
+        assert_eq!(
+            ngram_line(&["<s>", "我"], "你", 1).as_deref(),
+            Some("<s> 我\t你\t1\n")
+        );
+        assert!(count_line("x<s>", 1.0, 1).is_some());
+        let rows = Rows {
+            words: vec![WordRow {
+                syllables: syl("hao"),
+                text: "<s>".into(),
+                tick: 1,
+            }],
+            counts: vec![CountRow {
+                text: "<s>".into(),
+                heat: 1.0,
+                last_tick: 1,
+            }],
+            ngrams: vec![
+                NgramRow {
+                    context: vec!["我".into()],
+                    word: "<s>".into(),
+                    count: 1,
+                },
+                NgramRow {
+                    context: vec!["我".into(), "<s>".into()],
+                    word: "你".into(),
+                    count: 1,
+                },
+            ],
+            ..Rows::default()
+        };
+        let rendered = render(&rows);
+        assert_eq!(rendered.dropped, 4);
+        assert_eq!(rendered.words, header(0));
+        assert_eq!(rendered.counts, header(0));
+        assert_eq!(rendered.ngram, header(0));
     }
 
     #[test]

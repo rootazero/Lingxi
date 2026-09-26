@@ -5,10 +5,11 @@ use std::path::Path;
 
 pub use super::load_report::{LoadBlock, LoadBlockReason, LoadReport};
 use super::quarantine::quarantine;
+use super::validation::{context_word_ok, word_ok};
 use super::{
     COUNTS_FILE, CountRow, HEADER_PREFIX, NGRAM_FILE, NgramRow, Rows, WORDS_FILE, WordRow,
 };
-use lingxi_engine::{MAX_SYLLABLES, MAX_TEXT_BYTES, SENTENCE_START, syllable_id};
+use lingxi_engine::{MAX_SYLLABLES, MAX_TEXT_BYTES, syllable_id};
 
 pub fn load(dir: &Path) -> (Rows, LoadReport) {
     load_with(dir, &mut |p| std::fs::read(p), &mut quarantine)
@@ -118,10 +119,7 @@ fn columns(line: &str) -> Option<[&str; 3]> {
 fn parse_word(line: &str) -> Option<WordRow> {
     let [names, text, tick] = columns(line)?;
     let syllables: Vec<u16> = names.split(' ').map(syllable_id).collect::<Option<_>>()?;
-    let ok = syllables.len() <= MAX_SYLLABLES
-        && !text.is_empty()
-        && text.len() <= MAX_TEXT_BYTES
-        && text != SENTENCE_START;
+    let ok = syllables.len() <= MAX_SYLLABLES && word_ok(text) && text.len() <= MAX_TEXT_BYTES;
     if !ok {
         return None;
     }
@@ -135,7 +133,7 @@ fn parse_word(line: &str) -> Option<WordRow> {
 fn parse_count(line: &str) -> Option<CountRow> {
     let [text, heat, last_tick] = columns(line)?;
     let heat: f32 = heat.parse().ok()?;
-    if text.is_empty() || text == SENTENCE_START || !heat.is_finite() || heat < 0.0 {
+    if !word_ok(text) || !heat.is_finite() || heat < 0.0 {
         return None;
     }
     Some(CountRow {
@@ -151,10 +149,11 @@ fn parse_ngram(line: &str) -> Option<NgramRow> {
     let count: u32 = count.parse().ok()?;
     // 句首记号 `<s>` 只能在前文首位（spec §8.3，2026-09-24 修订（分期 4，句首上下文））
     let ok = (1..=2).contains(&context.len())
-        && context.iter().all(|c| !c.is_empty())
-        && context.iter().skip(1).all(|c| c != SENTENCE_START)
-        && !word.is_empty()
-        && word != SENTENCE_START
+        && context
+            .iter()
+            .enumerate()
+            .all(|(i, c)| context_word_ok(c, i))
+        && word_ok(word)
         && count > 0;
     ok.then(|| NgramRow {
         context,

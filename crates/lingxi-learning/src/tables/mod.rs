@@ -9,7 +9,7 @@ use crate::constants::{COMPACT_MIN_SLACK, COMPACT_SLACK_DIVISOR};
 use crate::counts::{Counts, Heat};
 use crate::intern::Interner;
 use crate::ngram::Ngram;
-use crate::tsv::write::text_ok;
+use crate::tsv::validation::{context_word_ok, word_ok};
 use crate::tsv::{CountRow, NgramRow, Rows, WordRow};
 use crate::words::{UserWords, WordKey, valid_word};
 
@@ -87,7 +87,7 @@ impl Tables {
         // 只作前文，不计数；不合规的前文仍是空链，不当句首。
         let context = match commit.context.as_deref() {
             None => Some(SENTENCE_START),
-            Some(text) => Some(text).filter(|t| text_ok(t) && !t.contains(' ')),
+            Some(text) => Some(text).filter(|t| context_word_ok(t, 0)),
         };
         if let Some(text) = context {
             chain.extend(self.interner.intern(text));
@@ -107,7 +107,7 @@ impl Tables {
         config: &LearnerConfig,
     ) {
         let text = segment.text.as_str();
-        if segment.source == SegmentSource::Raw || !text_ok(text) || text == SENTENCE_START {
+        if segment.source == SegmentSource::Raw || !word_ok(text) {
             chain.clear();
             return;
         }
@@ -141,7 +141,7 @@ impl Tables {
         let Some(joined) = &commit.joined else {
             return false;
         };
-        if !text_ok(&joined.text) || joined.text == SENTENCE_START {
+        if !word_ok(&joined.text) {
             return false;
         }
         let Some(id) = self.interner.intern(&joined.text) else {

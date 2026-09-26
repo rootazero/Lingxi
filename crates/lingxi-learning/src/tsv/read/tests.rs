@@ -370,3 +370,32 @@ fn multiple_blocked_tables_follow_load_order() {
         [WORDS_FILE, COUNTS_FILE, NGRAM_FILE]
     );
 }
+
+#[test]
+fn reserved_marker_read_matrix_roundtrips() {
+    let dir = tempfile::tempdir().unwrap();
+    put(
+        dir.path(),
+        WORDS_FILE,
+        "# lingxi-learning v1 tick=1\nhao\t<s>\t1\nhao\tx<s>\t1\n",
+    );
+    put(
+        dir.path(),
+        COUNTS_FILE,
+        "# lingxi-learning v1 tick=1\n<s>\t1\t1\nx<s>\t1\t1\n",
+    );
+    put(
+        dir.path(),
+        NGRAM_FILE,
+        "# lingxi-learning v1 tick=1\n我\t<s>\t1\n我 <s>\t你\t1\n<s> 我\t你\t1\n<s>\t我\t1\n",
+    );
+    let (rows, report) = load(dir.path());
+    assert_eq!(report.skipped_lines, 4);
+    assert_eq!(rows.words.len(), 1);
+    assert_eq!(rows.counts.len(), 1);
+    assert_eq!(rows.ngrams.len(), 2);
+    let rendered = crate::tsv::write::render(&rows);
+    assert_eq!(rendered.dropped, 0);
+    crate::tsv::write::write_all(dir.path(), &rendered).unwrap();
+    assert_eq!(load(dir.path()), (rows, LoadReport::default()));
+}

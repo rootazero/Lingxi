@@ -3,6 +3,7 @@
 mod load_report;
 mod quarantine;
 pub mod read;
+pub(crate) mod validation;
 pub mod write;
 
 pub const WORDS_FILE: &str = "words.tsv";

@@ -31,8 +31,21 @@ impl Mount {
     /// 报告头部的一行：目录、学习开关、各表条目数与加载问题。
     pub fn note(&self) -> String {
         let report = self.learner.load_report();
+        let blocked = if report.blocked_files.is_empty() {
+            String::new()
+        } else {
+            let files = report
+                .blocked_files
+                .iter()
+                .map(|b| format!("{}: {:?} ({})", b.file, b.reason, b.detail))
+                .collect::<Vec<_>>()
+                .join("; ");
+            format!(
+                "；学习保存受阻 [{files}]；本会话学习未保存，需重新加载，内存新增学习不自动合并"
+            )
+        };
         format!(
-            "learner: `{}`（learning {}；{}；加载：跳过 {} 行、丢弃 {} 条、损坏文件 [{}]）",
+            "learner: `{}`（learning {}；{}；加载：跳过 {} 行、丢弃 {} 条、损坏文件 [{}]{blocked}）",
             self.dir.display(),
             if self.learning { "on" } else { "off" },
             sizes_text(self.learner.table_sizes()),

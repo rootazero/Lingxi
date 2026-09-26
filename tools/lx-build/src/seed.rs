@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use foldhash::HashMap;
+use lingxi_format::SENTENCE_START;
 use lingxi_pinyin::syllable_id;
 
 use crate::error::{Result, read_to_string};
@@ -22,6 +23,7 @@ pub struct SeedStats {
     pub unmappable: usize,
     pub mismatch: usize,
     pub too_long: usize,
+    pub reserved_text: usize,
 }
 
 pub fn build_seed(
@@ -127,6 +129,10 @@ fn collect_phrase_readings(
             continue;
         };
         let phrase = phrase.trim();
+        if phrase == SENTENCE_START {
+            stats.reserved_text += 1;
+            continue;
+        }
         // 文本先于注音判空：":"、"   :   " 这类行没有词条文本，属于坏行，不该走到 mismatch 那步
         // （0 个字对 0 个音节会被 mismatch 检查放过）。
         if phrase.is_empty() {
@@ -151,7 +157,10 @@ fn collect_phrase_readings(
             }
             // 上面已经保证 phrase 非空、ids 与字数一致，这里理论上到不了；穷尽匹配防止
             // check_entry 的判空条件今后变化时又漏出一条空文本条目。
-            Some(DropReason::ReservedText) => continue,
+            Some(DropReason::ReservedText) => {
+                stats.reserved_text += 1;
+                continue;
+            }
             Some(DropReason::Empty) => {
                 skipped.warn(number + 1);
                 continue;
@@ -209,6 +218,21 @@ mod tests {
     }
 
     #[test]
+    fn reserved_phrases_count_before_parsing_readings() {
+        let dir = tempfile::tempdir().unwrap();
+        let phrases = dir.path().join("phrases.txt");
+        std::fs::write(&phrases, "<s>: hao\n<s>: invalid\n云灯: yun deng\n").unwrap();
+        let mut stats = SeedStats::default();
+        let mut entries = Vec::new();
+        push_phrases(&mut entries, &phrases, &mut stats).unwrap();
+        assert_eq!(stats.reserved_text, 2);
+        assert_eq!(stats.mismatch, 0);
+        assert_eq!(stats.unmappable, 0);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].text, "云灯");
+    }
+
+    #[test]
     fn chars_get_primary_prior_and_phrases_share() {
         let (entries, stats) = build_seed(
             &fixtures().join("chars.txt"),
@@ -218,6 +242,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(stats.chars, 7);
+        assert_eq!(stats.reserved_text, 0);
         // 10, not 11: 好 的两个注音 hǎo/hào 去声调后都是 "hao"，按去重规则只算一个读音。
         assert_eq!(stats.char_readings, 10);
         assert_eq!(stats.phrases, 3);

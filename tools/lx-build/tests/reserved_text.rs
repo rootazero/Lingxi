@@ -73,3 +73,91 @@ fn pack_cannot_bypass_reserved_vocab_check() {
         assert_eq!(std::fs::read(p).unwrap(), b"sentinel");
     }
 }
+
+#[test]
+fn rime_reserved_rows_are_counted_before_reading_inference() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("original.dict.yaml");
+    let out = dir.path().join("out.tsv");
+    let report = dir.path().join("report.md");
+    std::fs::write(
+        &input,
+        "---\nname: original\n...\n<s>\thao\t100\n<s>\n<s>\tinvalid\t100\n云灯\tyun deng\t100\n",
+    )
+    .unwrap();
+    let output = run(&[
+        "import-rime",
+        "--dict",
+        path(&input),
+        "--out",
+        path(&out),
+        "--report",
+        path(&report),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let md = std::fs::read_to_string(report).unwrap();
+    let table: Vec<Vec<_>> = md
+        .lines()
+        .filter(|l| l.starts_with('|'))
+        .map(|l| l.split('|').map(str::trim).collect())
+        .collect();
+    let headers = &table[0];
+    let reserved = headers
+        .iter()
+        .position(|&c| c == "reserved_text")
+        .expect("reserved_text column");
+    assert!(table.iter().all(|r| r.len() == headers.len()));
+    for row in &table[2..] {
+        assert_eq!(row[reserved], "3");
+        for (col, value) in [
+            ("rows", "4"),
+            ("kept", "1"),
+            ("no_code_dropped", "0"),
+            ("unmappable", "0"),
+            ("duplicates", "0"),
+        ] {
+            let i = headers.iter().position(|&c| c == col).unwrap();
+            assert_eq!(row[i], value, "{col}");
+        }
+    }
+    let vocab = std::fs::read_to_string(out).unwrap();
+    assert!(!vocab.contains("<s>"));
+    assert!(vocab.contains("云灯\tyun deng"));
+}
+
+#[test]
+fn seed_reserved_phrases_are_counted_before_length_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let chars = dir.path().join("chars.txt");
+    let primary = dir.path().join("primary.txt");
+    let phrases = dir.path().join("phrases.txt");
+    let out = dir.path().join("out.tsv");
+    std::fs::write(&chars, "U+4E91: yun\n").unwrap();
+    std::fs::write(&primary, "U+4E91: yun\n").unwrap();
+    std::fs::write(&phrases, "<s>: hao\n<s>: invalid\n云灯: yun deng\n").unwrap();
+    let output = run(&[
+        "import-seed",
+        "--tghz",
+        path(&chars),
+        "--primary",
+        path(&primary),
+        "--phrases",
+        path(&phrases),
+        "--out",
+        path(&out),
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    for expected in ["reserved_text: 2", "unmappable: 0", "mismatch: 0"] {
+        assert!(text.contains(expected), "{text}");
+    }
+    assert!(!std::fs::read_to_string(out).unwrap().contains("<s>"));
+}

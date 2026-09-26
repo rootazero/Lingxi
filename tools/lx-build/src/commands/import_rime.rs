@@ -7,6 +7,7 @@ use std::str::FromStr;
 
 use clap::Args;
 use lingxi_dict::FLAG_AMBIGUOUS;
+use lingxi_format::SENTENCE_START;
 
 use crate::error::{Result, write_bytes};
 use crate::infer::{CharTable, PhraseTable, infer};
@@ -117,6 +118,10 @@ impl Importer {
         tables: &Tables,
         stats: &mut FileStats,
     ) {
+        if row.text == SENTENCE_START {
+            stats.reserved_text += 1;
+            return;
+        }
         let Some(code) = &row.code else {
             self.import_without_code(dict, row, tables, stats);
             return;
@@ -202,7 +207,11 @@ impl Importer {
                 self.sample(dict, row, "too long");
                 return false;
             }
-            Some(DropReason::Empty | DropReason::ReservedText) => return false,
+            Some(DropReason::ReservedText) => {
+                stats.reserved_text += 1;
+                return false;
+            }
+            Some(DropReason::Empty) => return false,
             None => {}
         }
         if !self.seen.insert((text.clone(), syllables.clone())) {
@@ -320,4 +329,46 @@ pub fn finish(
     );
     print!("{md}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rime::RimeHeader;
+
+    #[test]
+    fn push_reserved_text_counts_once() {
+        let row = RimeRow {
+            line: 4,
+            text: "<s>".into(),
+            code: Some("hao".into()),
+            weight: Some(100),
+        };
+        let dict = RimeDict {
+            path: "original.dict.yaml".into(),
+            header: RimeHeader::default(),
+            rows: vec![row.clone()],
+        };
+        let mut importer = Importer::default();
+        let mut stats = FileStats::default();
+        assert!(!importer.push(
+            row.text.clone(),
+            syllable_ids("hao").unwrap(),
+            100,
+            1.0,
+            0,
+            &dict,
+            &row,
+            &mut stats
+        ));
+        assert_eq!(
+            stats,
+            FileStats {
+                reserved_text: 1,
+                ..FileStats::default()
+            }
+        );
+        assert!(importer.entries.is_empty());
+        assert!(!importer.has_text("<s>"));
+    }
 }

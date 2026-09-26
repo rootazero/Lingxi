@@ -16,6 +16,7 @@ pub struct FileStats {
     pub inferred: usize,
     pub ambiguous: usize,
     pub unknown_char: usize,
+    pub reserved_text: usize,
 }
 
 pub fn render_import_report(files: &[(String, FileStats)], ties: Option<&TieStats>) -> String {
@@ -23,13 +24,13 @@ pub fn render_import_report(files: &[(String, FileStats)], ties: Option<&TieStat
     // 列名 no_code_dropped：这一列数的是因为没给字表（--char-table）而被丢弃的无注音行，
     // 不是「文本没有编码」；`FileStats::no_code` 字段名不变，只改这里展示给人看的表头。
     out.push_str(
-        "| file | rows | kept | no_code_dropped | unmappable | too_long | duplicates | inferred | ambiguous | unknown_char |\n",
+        "| file | rows | kept | no_code_dropped | unmappable | too_long | duplicates | inferred | ambiguous | unknown_char | reserved_text |\n",
     );
-    out.push_str("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+    out.push_str("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
     let mut total = FileStats::default();
     for (name, s) in files {
         out.push_str(&format!(
-            "| {name} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {name} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             s.rows,
             s.kept,
             s.no_code,
@@ -38,7 +39,8 @@ pub fn render_import_report(files: &[(String, FileStats)], ties: Option<&TieStat
             s.duplicates,
             s.inferred,
             s.ambiguous,
-            s.unknown_char
+            s.unknown_char,
+            s.reserved_text
         ));
         total.rows += s.rows;
         total.kept += s.kept;
@@ -49,9 +51,10 @@ pub fn render_import_report(files: &[(String, FileStats)], ties: Option<&TieStat
         total.inferred += s.inferred;
         total.ambiguous += s.ambiguous;
         total.unknown_char += s.unknown_char;
+        total.reserved_text += s.reserved_text;
     }
     out.push_str(&format!(
-        "| **total** | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+        "| **total** | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
         total.rows,
         total.kept,
         total.no_code,
@@ -60,7 +63,8 @@ pub fn render_import_report(files: &[(String, FileStats)], ties: Option<&TieStat
         total.duplicates,
         total.inferred,
         total.ambiguous,
-        total.unknown_char
+        total.unknown_char,
+        total.reserved_text
     ));
     if let Some(t) = ties {
         out.push_str(&render_tie_break(t));
@@ -168,4 +172,42 @@ pub fn render_notice(meta: &Meta) -> String {
         out.push_str(&format!("- {} {} ({})\n", s.name, s.version, s.license));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reserved_counts_are_per_file_and_total() {
+        let md = render_import_report(
+            &[
+                (
+                    "a".into(),
+                    FileStats {
+                        rows: 3,
+                        reserved_text: 3,
+                        ..FileStats::default()
+                    },
+                ),
+                (
+                    "b".into(),
+                    FileStats {
+                        rows: 1,
+                        kept: 1,
+                        ..FileStats::default()
+                    },
+                ),
+            ],
+            None,
+        );
+        let rows: Vec<Vec<_>> = md
+            .lines()
+            .filter(|l| l.starts_with('|'))
+            .map(|l| l.split('|').map(str::trim).collect())
+            .collect();
+        let col = rows[0].iter().position(|&c| c == "reserved_text").unwrap();
+        assert!(rows.iter().all(|r| r.len() == rows[0].len()));
+        assert_eq!([rows[2][col], rows[3][col], rows[4][col]], ["3", "0", "3"]);
+    }
 }

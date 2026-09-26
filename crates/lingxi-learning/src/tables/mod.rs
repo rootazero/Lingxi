@@ -265,13 +265,18 @@ impl Tables {
         bigrams.chain(trigrams).collect()
     }
 
-    /// 由 TSV 行建表（加载入口用）：执行容量上限并构建用户词典；返回超限丢弃的条目数。
+    /// 由 TSV 行建表：校验文本/位置、执行容量上限并构建用户词典；返回拒绝行与超限丢弃数。
     pub fn from_rows(rows: Rows, config: &LearnerConfig) -> (Tables, u32) {
         let mut tables = Tables {
             tick: rows.tick,
             ..Tables::default()
         };
+        let mut dropped = 0u32;
         for row in rows.counts {
+            if !word_ok(&row.text) {
+                dropped = dropped.saturating_add(1);
+                continue;
+            }
             if let Some(id) = tables.interner.intern(&row.text) {
                 let heat = Heat {
                     heat: row.heat,
@@ -281,6 +286,10 @@ impl Tables {
             }
         }
         for row in rows.words {
+            if !word_ok(&row.text) {
+                dropped = dropped.saturating_add(1);
+                continue;
+            }
             let Some(id) = tables.interner.intern(&row.text) else {
                 continue;
             };
@@ -293,13 +302,25 @@ impl Tables {
             }
         }
         for row in &rows.ngrams {
-            tables.load_ngram(row);
+            if !tables.load_ngram(row) {
+                dropped = dropped.saturating_add(1);
+            }
         }
-        let dropped = tables.enforce_caps(true, config);
+        dropped = dropped.saturating_add(tables.enforce_caps(true, config));
         (tables, dropped)
     }
 
-    fn load_ngram(&mut self, row: &NgramRow) {
+    fn load_ngram(&mut self, row: &NgramRow) -> bool {
+        if !word_ok(&row.word)
+            || !(1..=2).contains(&row.context.len())
+            || !row
+                .context
+                .iter()
+                .enumerate()
+                .all(|(i, c)| context_word_ok(c, i))
+        {
+            return false;
+        }
         let ids: Option<Vec<u32>> = row
             .context
             .iter()
@@ -309,8 +330,9 @@ impl Tables {
         match ids.as_deref() {
             Some([v, w]) => self.ngram.add_bigram(*v, *w, row.count),
             Some([u, v, w]) => self.ngram.add_trigram(*u, *v, *w, row.count),
-            _ => {}
+            _ => return false,
         }
+        true
     }
 
     /// 驻留表只增不减：被淘汰的文本仍占着 id。空闲条目（驻留条数 − 活跃文本数）>

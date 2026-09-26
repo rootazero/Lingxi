@@ -3,9 +3,18 @@ use std::io::{self, ErrorKind};
 use std::path::Path;
 
 pub(crate) fn quarantine(dir: &Path, name: &str) -> io::Result<()> {
-    quarantine_with(dir, name, &mut |p| p.try_exists(), &mut |from, to| {
+    quarantine_with(dir, name, &mut entry_exists, &mut |from, to| {
         std::fs::rename(from, to)
     })
+}
+
+/// 检查目录项本身：悬空链接也占用备份名，不能覆盖其恢复关联。
+fn entry_exists(path: &Path) -> io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
 }
 
 fn quarantine_with(
@@ -35,6 +44,24 @@ fn quarantine_with(
 mod tests {
     use super::*;
     use std::io::{self, ErrorKind};
+
+    #[cfg(unix)]
+    #[test]
+    fn quarantine_preserves_dangling_backup_links() {
+        let d = tempfile::tempdir().unwrap();
+        let backup = d.path().join("words.tsv.corrupt");
+        let missing = d.path().join("temporarily-missing-backup");
+        std::os::unix::fs::symlink(&missing, &backup).unwrap();
+        std::fs::write(d.path().join("words.tsv"), b"broken content").unwrap();
+        quarantine(d.path(), "words.tsv").unwrap();
+        assert_eq!(std::fs::read_link(&backup).unwrap(), missing);
+        assert_eq!(
+            std::fs::read(d.path().join("words.tsv.corrupt.1")).unwrap(),
+            b"broken content"
+        );
+        std::fs::write(&missing, b"restored backup").unwrap();
+        assert_eq!(std::fs::read(backup).unwrap(), b"restored backup");
+    }
 
     #[test]
     fn quarantine_preserves_existing_backups() {

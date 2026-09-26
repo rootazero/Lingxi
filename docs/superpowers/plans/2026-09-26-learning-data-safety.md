@@ -125,7 +125,7 @@ Run：`cargo test -p lingxi-learning --lib`。Expected：新接口尚未定义�
 
 从 read/learner 移出测试；报告类型位于 load_report.rs，read.rs 保留重导出。load 的生产 read 使用 std::fs::read，isolate 使用 quarantine。先分类读取结果、再 UTF-8、再版本 token 和 v1 首行；严格使用 spec §3 表格。保留 parse_header(&str) -> Option<u32> 的现有公开接口，未来版本识别用 read.rs 私有函数 `unsupported_version(content: &str) -> Option<&str>`。
 
-quarantine 用 `Path::try_exists` 查名，任何错误立即返回；成功才记 corrupt_files，失败记 LoadBlock。from_loaded 保留配置夹值、超容量统计与建表规则。persist 清零次数后立刻检查 report；受阻时不进入 mark/render/write/compact。更新已有 LoadReport 字面量及 LearnError 匹配，新增错误展示测试。
+quarantine 用 `symlink_metadata` 查目录项（2026-09-27 审查修正：悬空链接也占名），仅 NotFound 视为空闲、其他错误立即返回；成功才记 corrupt_files，失败记 LoadBlock。from_loaded 保留配置夹值、超容量统计与建表规则。persist 清零次数后立刻检查 report；受阻时不进入 mark/render/write/compact。更新已有 LoadReport 字面量及 LearnError 匹配，新增错误展示测试。
 
 - [ ] **Step 5: 跑绿灯与接口兼容测试**
 

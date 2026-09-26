@@ -182,10 +182,10 @@ fn with_unwritable_count(learner: &mut FileLearner) {
 fn write_time_drops_count_only_when_the_write_succeeds() {
     let root = tempfile::tempdir().unwrap();
     let blocker = root.path().join("file");
-    std::fs::write(&blocker, "x").unwrap();
     let mut failing = FileLearner::open(&blocker, LearnerConfig::default());
+    std::fs::write(&blocker, "x").unwrap();
     with_unwritable_count(&mut failing);
-    assert!(failing.persist().is_err());
+    assert!(matches!(failing.persist(), Err(LearnError::Persist { .. })));
     assert_eq!(failing.load_report().dropped_entries, 0);
 
     let mut learner = FileLearner::open(&root.path().join("ok"), LearnerConfig::default());
@@ -200,7 +200,6 @@ fn write_time_drops_count_only_when_the_write_succeeds() {
 fn a_failed_persist_does_not_compact_the_interner() {
     let root = tempfile::tempdir().unwrap();
     let blocker = root.path().join("file");
-    std::fs::write(&blocker, "x").unwrap();
     let config = LearnerConfig {
         max_counts: 10,
         ..LearnerConfig::default()
@@ -228,8 +227,9 @@ fn a_failed_persist_does_not_compact_the_interner() {
         }
     };
     let mut failing = FileLearner::open(&blocker, config);
+    std::fs::write(&blocker, "x").unwrap();
     bloat(&mut failing);
-    assert!(failing.persist().is_err());
+    assert!(matches!(failing.persist(), Err(LearnError::Persist { .. })));
     assert!(failing.tables.compact_if_bloated(), "still bloated");
 
     let mut learner = FileLearner::open(&root.path().join("ok"), config);

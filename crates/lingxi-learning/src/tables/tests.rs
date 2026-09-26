@@ -546,3 +546,69 @@ fn compaction_keeps_trigrams_and_texts_only_the_user_book_still_holds() {
     assert_eq!(t.words.book_keys(&t.interner).len(), 1);
     assert_eq!(user_texts(&t), ["豪的"]);
 }
+
+#[test]
+fn from_rows_rejects_reserved_positions_before_interning() {
+    let rows = Rows {
+        tick: 1,
+        words: ["<s>", "bad\tword", "好"]
+            .map(|text| WordRow {
+                text: text.into(),
+                syllables: syl("hao"),
+                tick: 1,
+            })
+            .to_vec(),
+        counts: ["<s>", "bad\tword", "好"]
+            .map(|text| CountRow {
+                text: text.into(),
+                heat: 2.0,
+                last_tick: 1,
+            })
+            .to_vec(),
+        ngrams: vec![
+            NgramRow {
+                context: vec!["我".into()],
+                word: "<s>".into(),
+                count: 1,
+            },
+            NgramRow {
+                context: vec!["我".into(), "<s>".into()],
+                word: "你".into(),
+                count: 1,
+            },
+            NgramRow {
+                context: vec!["bad word".into()],
+                word: "你".into(),
+                count: 1,
+            },
+            NgramRow {
+                context: vec!["<s>".into()],
+                word: "好".into(),
+                count: 1,
+            },
+            NgramRow {
+                context: vec!["<s>".into(), "好".into()],
+                word: "你".into(),
+                count: 1,
+            },
+        ],
+    };
+    let (t, dropped) = Tables::from_rows(rows, &config());
+    assert_eq!(dropped, 7);
+    assert_eq!(
+        t.sizes(),
+        TableSizes {
+            user_words: 1,
+            counts: 1,
+            ngrams: 2
+        }
+    );
+    assert_eq!(t.weight("<s>", &config()), 0.0);
+    assert_eq!(user_texts(&t), ["好"]);
+    assert!(t.interner.get("bad\tword").is_none());
+    assert!(t.interner.get("bad word").is_none());
+    let rows = t.to_rows();
+    assert_eq!(rows.ngrams[0].context, ["<s>"]);
+    assert_eq!(rows.ngrams[1].context, ["<s>", "好"]);
+    assert_eq!(crate::tsv::write::render(&rows).dropped, 0);
+}

@@ -151,6 +151,7 @@ fn collect_phrase_readings(
             }
             // 上面已经保证 phrase 非空、ids 与字数一致，这里理论上到不了；穷尽匹配防止
             // check_entry 的判空条件今后变化时又漏出一条空文本条目。
+            Some(DropReason::ReservedText) => continue,
             Some(DropReason::Empty) => {
                 skipped.warn(number + 1);
                 continue;

@@ -202,7 +202,7 @@ impl Importer {
                 self.sample(dict, row, "too long");
                 return false;
             }
-            Some(DropReason::Empty) => return false,
+            Some(DropReason::Empty | DropReason::ReservedText) => return false,
             None => {}
         }
         if !self.seen.insert((text.clone(), syllables.clone())) {

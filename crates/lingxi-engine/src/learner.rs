@@ -74,6 +74,9 @@ pub enum SegmentSource {
 /// 学习层落盘失败；`Engine::persist` 把它包成 `Error::Learning`（spec §10）。
 #[derive(Debug, thiserror::Error)]
 pub enum LearnError {
+    /// 加载未完成或隔离失败；本实例不能覆盖磁盘数据，宿主须重新加载。
+    #[error("learning load incomplete; persist blocked for {files:?}; reload required")]
+    LoadBlocked { files: Vec<String> },
     #[error("learning io: {0}")]
     Io(#[from] std::io::Error),
     #[error("persist `{file}`: {source}")]

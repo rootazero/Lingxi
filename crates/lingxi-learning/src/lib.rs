@@ -20,4 +20,4 @@ pub mod testkit;
 pub use config::LearnerConfig;
 pub use learner::FileLearner;
 pub use tables::TableSizes;
-pub use tsv::read::LoadReport;
+pub use tsv::read::{LoadBlock, LoadBlockReason, LoadReport};

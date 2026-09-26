@@ -316,8 +316,17 @@ fn a_learner_path_that_is_a_file_mounts_empty_and_leaves_the_file_alone() {
     let (out, md) = mount_report(tmp.path(), Path::new(&file));
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(md.contains("用户词 0、计数 0、n-gram 0"), "{md}");
-    // 三个表都读不出（不是「不存在」），按加载规则报损坏；改名也失败，文件原样
-    assert!(md.contains("words.tsv (rename to .corrupt failed"), "{md}");
+    // 路径错误属于读取阻塞，不尝试隔离，原文件保持。
+    assert!(md.contains("损坏文件 []"), "{md}");
+    let learner = FileLearner::open(Path::new(&file), LearnerConfig::default());
+    assert_eq!(learner.load_report().blocked_files.len(), 3);
+    assert!(
+        learner
+            .load_report()
+            .blocked_files
+            .iter()
+            .all(|b| matches!(b.reason, lingxi_learning::LoadBlockReason::Read(_)))
+    );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "x");
 }
 

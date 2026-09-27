@@ -135,10 +135,12 @@ proptest! {
                 prop_assert_eq!(reopened.personal_log_prob(&[a], b), learner.personal_log_prob(&[a], b));
             }
         }
-        let texts = |l: &FileLearner| -> Vec<String> {
-            l.user_words().map_or_else(Vec::new, |d| d.entries().map(|e| e.text.to_string()).collect())
-        };
-        prop_assert_eq!(texts(&reopened), texts(&learner));
+        for joined in commits.iter().filter_map(|commit| commit.joined.as_ref()) {
+            let visible = |l: &FileLearner| {
+                l.user_words().and_then(|view| view.find(&joined.syllables, &joined.text)).is_some()
+            };
+            prop_assert_eq!(visible(&reopened), visible(&learner));
+        }
     }
 
     #[test]

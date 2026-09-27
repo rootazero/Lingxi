@@ -2,7 +2,7 @@
 //! `persist`（唯一落盘入口）。不读时钟、不起线程；何时落盘由宿主看 `persist_hint` 决定。
 use std::path::{Path, PathBuf};
 
-use lingxi_engine::{Commit, Dictionary, LearnError, Learner};
+use lingxi_engine::{Commit, LearnError, Learner};
 
 use crate::config::LearnerConfig;
 use crate::tables::{TableSizes, Tables};
@@ -61,7 +61,7 @@ impl FileLearner {
 }
 
 impl Learner for FileLearner {
-    fn user_words(&self) -> Option<&Dictionary> {
+    fn user_words(&self) -> Option<&dyn lingxi_engine::UserLexicon> {
         self.tables.user_words()
     }
 

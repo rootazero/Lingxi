@@ -64,7 +64,7 @@ fn id(t: &Tables, text: &str) -> u32 {
 }
 
 fn user_texts(t: &Tables) -> Vec<String> {
-    t.user_words().map_or_else(Vec::new, |d| {
+    t.words.dict().map_or_else(Vec::new, |d| {
         d.entries().map(|e| e.text.to_string()).collect()
     })
 }

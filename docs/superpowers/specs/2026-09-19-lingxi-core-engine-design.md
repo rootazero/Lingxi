@@ -33,7 +33,7 @@ v1 目标：给定按键序列（全拼或小鹤双拼），在毫秒级内返�
 - `Continuation`（AI 续写）对象、AI 调度与 generation 属 `lingxi-ai`，不属引擎；引擎只暴露 `SentenceScorer` 接缝（2026-09-23 修订（方向））。
 - 词库下载、校验、更新逻辑（宿主子项目负责）。
 - 其他双拼方案（自然码、微软、搜狗）；结构上只是加表。
-- 学习数据的多设备合并；上屏后撤销窗口（librime 3 秒退格、qingjian 最近 4 次）；`predictions()` 联想里混入个人 bigram；第三本词典（`Lexicon` 只有 base 与 user 两槽，§7.5）（2026-09-24 修订（分期 4））。
+- 学习数据的多设备合并；上屏后撤销窗口（librime 3 秒退格、qingjian 最近 4 次）；`predictions()` 联想里混入个人 bigram（2026-09-27 修订（C 批）：用户词统一视图已承载快照与增量）。
 
 ## 3. 关键决策与理由
 
@@ -55,12 +55,14 @@ v1 目标：给定按键序列（全拼或小鹤双拼），在毫秒级内返�
 
 ## 4. 验收指标
 
+2026-09-27 修订（C 批）：满容量 2 万用户词、5 万热度、10 万 n-gram 时，真实 `Engine::handle` 的新建词、首次越限、隐藏词复活上屏各在全拼和小鹤达到 p99 ≤ 5 ms；学习层相对无学习层的存活堆增量 ≤ 20 MiB、峰值 `phys_footprint` 增量 ≤ 40 MiB。旧 §4 的 15 MB 只针对无 learner 引擎；iOS 扩展总预算由宿主另测。
+
 | 指标 | v1 目标 | 度量方法 |
 |---|---|---|
 | 整句字准确率 | ≥ 85%，top-1 | 留出维基 1% 与手写 200 句各自达标；留出 LCCC 只报数字 |
 | 整句首选率 | 报告，不设底线 | 同上三个集合 |
 | 单键查询延迟 | p99 ≤ 5ms | `lingxi-cli bench`，Apple Silicon Mac，Release；真机数字留给宿主子项目（2026-09-21 修订：原「第三子项目」） |
-| 引擎匿名内存 | ≤ 15MB | `phys_footprint` 分开匿名与映射页 |
+| 无 learner 的引擎匿名内存 | ≤ 15MB | `phys_footprint` 分开匿名与映射页；2026-09-27 修订（C 批）限定适用范围 |
 | `base.lx` 体积 | ≤ 40MB | 构建报告 |
 | `seed.lx` 体积 | ≤ 8MB | 构建报告 |
 | 测试覆盖率 | ≥ 80% | `cargo llvm-cov`，CI 卡线 |
@@ -280,7 +282,7 @@ pub struct ArcTrace { pub text: String, pub key_range: (u16, u16), pub unigram: 
 - `Base` 由路径打开：`Base::open(path) -> Result<Base, Error>`。引擎一次只持有一份；宿主换数据时重建引擎。
 - 学习接线（2026-09-24 修订（分期 4））：`Engine::with_learner(Box<dyn Learner>)` 挂上学习层（§8.1）；不挂时引擎行为与分期 3.5 逐字节相同。学习数据目录由宿主在 `FileLearner::open(dir, config)` 构造时注入（加载入口），`Engine::persist()` 是唯一落盘入口；二者之外无文件 I/O。
 - 宿主契约（2026-09-24 修订（分期 4））：`persist()` 不属于 Track A，宿主只在空闲或停用时调用、不在按键处理中调用；`Frame.persist_hint` 为真时在下一个空闲点调 `persist()`；宿主在切换上下文调 `reset()` 后应检查 `Engine::persist_hint()`，为真即调 `persist()`；输入法停用与进程退出时不看 hint、必调 `persist()`；密码框与安全输入场景调 `set_learning(false)`，离开后恢复。`persist()` 失败只返回错误，内存表照旧，至少再过 `PERSIST_EVERY_COMMITS` 次上屏才再次提示（§8.3）。
-- 用户词 id 与两本词典（2026-09-24 修订（分期 4））：`WordId` 保持 `lingxi-dict` 的 `type WordId = u32` 别名，不改 newtype。`lingxi-engine::lexicon` 模块提供 `const USER_WORD_TAG: u32 = 0x8000_0000` 与自由函数 `is_user(id)`、`user_index(id)`、`user_id(index)`；用户词 id = `USER_WORD_TAG | 用户词典下标`，只在两次用户词典重建之间有效，重建只在合成为空时发生（§8.1「id 稳定性」；复审前写「只在两次 `on_commit` 之间有效」）。同模块的 `Lexicon<'a> { base: &'a Dictionary, user: Option<&'a Dictionary> }`（pub：CLI 的 `eval --learn` 也用它填充 `joined`）提供：`lookup`（查 base 与 user；base 部分按每格取词数截断，user 部分全部追加，§7.2）、`lookup_prefix`（v1 只查 base）、`text(id)` 与 `key_of(id)`（按 id 高位分派到 `Dictionary::text` / `Dictionary::key_of`）、`find(syllables, text) -> Option<WordId>`（按规范音节键与文本在两本词典里找同音同字词，用于建词护栏与末词 id 重解析）。替换位置：`lattice/arcs.rs`、`candidates/prefix.rs`、`candidates/completion.rs`、`engine.rs` 的 `resolve`、`predictions` 过滤与其余读 `base.dict` 处、`scorer.rs`（`Scorer` 持 `Lexicon` 而非 `&Dictionary`）、`candidates/assemble.rs`（去重与单字判断）、`explain.rs`。`lingxi-lm` 查不到用户 id，自然回退为一元 + 回退惩罚（§7.2）。`Lexicon` 只有 base 与 user 两槽，第三本词典不做（§13）。初稿写「`WordId` 增加 `is_user()` / `index()`」「`lookup_prefix` 查 base 与 user 两本」，替换位置只列 arcs / prefix / completion / resolve。
+- 用户词 id 与统一视图（2026-09-27 修订（C 批））：`WordId` 仍为 `u32`。`USER_WORD_TAG = 0x8000_0000` 包装用户词本地 id；`DELTA_USER_TAG = 0x4000_0000` 区分快照与增量，二者低 30 位均为索引且小于 `0x4000_0000`。`user_index` 去掉最高位并保留完整 31 位本地 id，`is_delta_user` 检查次高位。`UserLexicon` 对象安全，提供 `lookup(&[SyllableSpec]) -> Vec<u32>`、`text(u32) -> Option<&str>`、`key_of(u32) -> Option<Vec<u16>>`、`find(&[u16], &str) -> Option<u32>`；`Dictionary` 实现该接口。`Lexicon { base: &Dictionary, user: Option<&dyn UserLexicon> }` 保持 base 与 user 两类来源；base 查词、截断与补全规则不变，user 内部可含快照和增量索引。`lookup` 只返回规范、可见、去重的用户本地 id，增量版本优先；`find_user` 只查可见用户词。`lingxi-lm` 对用户 id 回退为一元 + 回退惩罚。
 - `TextRef::Static` 供宿主子项目（FFI）零拷贝（2026-09-21 修订：原「第三子项目」）：Swift 端从 mmap 基址加 `SLOT[word_id]` 的偏移读文本。合成整句必然是新字符串，走 `Owned`。
 - 每个 crate 的可调常数集中在该 crate 的 `constants.rs`，魔数不散落别处；引擎常数在 `lingxi-engine/src/constants.rs`（2026-09-20 修订（计划 3）：不另建 `ranking/` 目录），`EngineConfig` 可覆盖，`EngineConfig::set(name, value) -> Result<(), Error>` 承接 CLI `--tune 名=值`，未知名字报错并列出合法名。开关项（`correction_enabled` 与 11 个 `fuzzy_*`）以 0 / 1 设置（2026-09-23 修订（分期 3.5））。`--tune` 只覆盖引擎常数（附录 B 位置为 engine 的行），`USER_UNIGRAM_FLOOR` 属 engine、可 `--tune`；`USER_WORD_MAX_CHARS` 属 engine（建词规则由引擎判定）、不可 `--tune`（2026-09-24 修订（分期 4））；学习常数在 `lingxi-learning/src/constants.rs`，经 `LearnerConfig` 结构在 `FileLearner::open(dir, config)` 注入，v1 不接 `--tune`，`eval --learn` 用默认值（2026-09-24 修订（分期 4）：原写「所有可调常数集中在 `lingxi-engine/src/constants.rs`」）。
 - `handle` 永不 panic、永不返回错误。
@@ -294,14 +296,13 @@ pub struct ArcTrace { pub text: String, pub key_range: (u16, u16), pub unigram: 
 
 ```rust
 pub trait Learner {
-    fn user_words(&self) -> Option<&Dictionary>;   // 用户词为空时 None
+    fn user_words(&self) -> Option<&dyn UserLexicon>;   // 用户词为空时 None
     fn user_words_epoch(&self) -> u32;              // 用户词典每重建一次加一
     fn weight(&self, text: &str) -> f32;
     fn personal_log_prob(&self, context: &[&str], word: &str) -> Option<(f32, f32)>; // (logp, μ)
     fn on_commit(&mut self, commit: &Commit);
     fn persist_hint(&self) -> bool;
     fn persist(&mut self) -> Result<(), LearnError> { Ok(()) }   // 引擎本身永不做文件 I/O；不重建用户词典
-    fn rebuild_if_pending(&mut self) {}             // 合成为空时由引擎调用，执行推迟的用户词典重建（复审）
 }
 pub struct Commit {
     pub segments: Vec<CommittedSegment>,
@@ -316,7 +317,7 @@ pub enum LearnError { Io(std::io::Error), Persist { file: String, source: std::i
 
 2026-09-24 修订（分期 4）：原写 `on_commit(&mut self, segments: &[CommittedSegment], context: Option<&str>)`、`CommittedSegment` 无 `selected`、`SegmentSource { Static(u32), User, Sentence, Raw }`，且无 `persist_hint` 与 `persist`；`user_words_epoch`、`Commit.joined`、`JoinedWord` 与 `LearnError` 的形状来自同日独立审查与复审（复审前写 `Commit.new_word: Option<NewWord { text, syllables }>`，已存在时为 `None`）。`WordId` 仍是 `lingxi-dict` 的 `type WordId = u32` 别名（§7.5）。
 - `user_words`：用户词典视图（§8.2），用户词为空时返回 `None`；引擎经 `Lexicon` 与 base 一起查（§7.5）。`user_words_epoch`：用户词典每重建一次加一，引擎据此判断用户词 id 是否失效（见下「id 稳定性」）。`weight`：个人权重，只读计数表（§8.2）。`personal_log_prob`：个人 n-gram 概率与插值系数 μ；v1 引擎只传一个前词（`Context` 只有一个前词），三元不接入打分（§8.2、§13）；前词从未见过返回 `None`。句首时引擎传 `context = ["<s>"]`（常量 `lingxi_format::SENTENCE_START`，由 `lingxi_engine::learner` 与 crate 根重导出），不再跳过个人分；`NoLearner` 恒返回 `None`，所以无 learner 与挂 `NoLearner` 时的行为逐字节不变（2026-09-24 修订（分期 4，句首上下文））。`persist_hint` / `persist`：见 §8.3；`persist` 默认空实现。`LearnError` 随 trait 定义在 `lingxi-engine`（`lingxi-learning` 依赖 engine），`Engine::persist` 把它包成 `Error::Learning`（§10）。
-- 用户词 id 稳定性：用户词 id 只在两次用户词典重建之间有效。引擎把上次上屏末词记为 `last_commit: Option<LastWord { id: WordId, text: String, syllables: Vec<u16> }>`（原写 `last_commit_word: Option<WordId>`）；每次可能重建之后读 `user_words_epoch()`，与记下的值不同时用 `Lexicon::find(syllables, text) -> Option<WordId>` 重解析末词 id，找不到则退为 `None`。合成中不重建：`persist()` 照常落盘当前表，淘汰与隐藏阈照常判定，但重建与 epoch 递增推迟到合成为空时——`on_commit` 内（上屏时合成已清空）照常重建；`Learner::rebuild_if_pending()`（默认空实现）由引擎在合成为空时调用：`persist()` 返回时合成为空则立即调，否则在下一次合成清空时调——全覆盖上屏（`Select` / `Space`）之后（不论学习开关）、`Escape`、`Enter`、`reset()`（2026-09-24 修订（分期 4）：原写只列 `Escape`、`Enter`、`reset()`）。因此合成进行中词图与 `composition::Segment` 里的用户词 id 始终有效，`composition::Segment` 不做重解析。（2026-09-24 修订（分期 4），复审：原写「用户词 id 只在两次 `on_commit` 之间有效（`persist` 也可能重建，同样视为失效点）…若此时合成非空，按上下文变化整体重放」。）
+- 用户词 id 稳定性（2026-09-27 修订（C 批））：快照重建前，仍可见的快照 id 不变；增量 id 仅在不会被当前合成引用时复用。删除或隐藏用墓碑屏蔽旧 id，当前合成引用仍须可解析。`on_commit` 更新源表和增量可见性，不整本重建；`persist` 引发的可见性变更推迟到合成清空。`Engine::maintain() -> Result<MaintainOutcome, Error>` 是显式合并入口，合成非空返回 `Deferred`，无变化返回 `Unchanged`，成功重建返回 `Merged`；失败保留旧视图与 epoch 并报 `Error::Learning`。仅 id 映射变化推进 epoch；合成清空后用规范键和文本重解析 `last_commit`。`settle`、`reset`、`persist` 与 `handle` 收尾不隐式整本合并。
 - `Commit` 的构造（§7.4）：挂了 learner 且学习开启时，全覆盖上屏调用 `on_commit`；`Enter` 上屏原始字母不调用（§7.4）。`selected` 按候选来源定：`CandidateKind::Word` / `Char` / `Completion` 为 `true`（含 `Space` 选中第 0 位时）；`Sentence` 为 `false` 并展开成逐词段（`source = Sentence`）；单个词库词退化成 `Static` 的整句按 `Word` 处理；含占位弧的整句展开时，占位弧段为 `Raw`。`syllables` 一律取 `Dictionary::key_of(word)` 的规范音节 id（经 `Lexicon` 按 id 分派；简拼、半音节、模糊音、纠错路径上的词也取规范键，不取输入路径），整句展开的每个词段同样取 `key_of`，`Raw` 段为空。`composition::Segment` 补 `syllables` 与 `source`。`context` 是 `last_commit` 的文本，作 n-gram 前文；`None` 表示句首（§7.4）。引擎不代填 `<s>`：`Commit.context` 的类型与语义不变，句首记号只由学习层解释，`Commit` 里的文本永远是真实上屏文本（2026-09-24 修订（分期 4，句首上下文））。初稿写「`syllables` 取合成时的音节 id 路径」。
 - 份数：显式点选的段（`selected = true`）记 `EXPLICIT_SELECTION_WEIGHT` = 2 份，整句顺带的词段记 1 份。空格接受整句只更新 n-gram 与各词计数（1 份），不建词。
 - 建词（裁决 R6：保留原案，护栏由引擎执行）：引擎在上屏时判定——本次上屏全部段 `selected == true`、段数 ≥ 2、无 `Raw` 段、总字数 ≤ `USER_WORD_MAX_CHARS`（8）——合规时总是填充 `Commit.joined = Some(JoinedWord { text: 拼接文本, syllables: 拼接音节（各段 `syllables` 依次拼接）, exists })`，`exists` 由 `Lexicon::find(拼接音节, 拼接文本)` 判定（base 或用户词典里已有同音同字词为 `true`）；不合规为 `None`。Learner 不做任何词库查询：`exists == false` 时建词，并给新词文本在计数表记 `EXPLICIT_SELECTION_WEIGHT` 份初始热度（否则其热度为 0、立即低于隐藏阈）；`exists == true` 时已存在只计数，只给该文本记 `EXPLICIT_SELECTION_WEIGHT` 份计数。原写「只在一次上屏由两段以上部分选择组成时建词，词长 ≤ 8 字」，无「无 Raw」与「已存在只计数」两条护栏；初稿写护栏由 Learner 判定；独立审查后写 `Commit.new_word`（已存在为 `None`，拼接文本不计数），复审改为 `joined` 与 `exists`（2026-09-24 修订（分期 4））。
@@ -329,13 +330,15 @@ pub enum LearnError { Io(std::io::Error), Persist { file: String, source: std::i
 - 字符串驻留：文本 → u32 id，一张表（`foldhash`）。学习数据一律以文本为键（§3）。驻留表用 `Rc<str>`，让哈希键与按 id 取的文本共享一次分配；`persist` 成功后压缩驻留表，丢弃已无引用的文本（实现常数 `COMPACT_SLACK_DIVISOR`、`COMPACT_MIN_SLACK`，learning，不可调），压缩不改变表内容、用户词典与 `user_words_epoch`（2026-09-24 修订（分期 4）：原写只有「一张表」）。
 - 计数表（热度只存一份，裁决 R7）：按文本记 `(heat: f32, last_tick: u32)`，base 词与用户词都记。读：`heat_now = heat · 2^(−(tick − last_tick) / H)`，`H = HEAT_HALF_LIFE`，默认 200 次上屏。写：先把 `heat` 折算到当前 tick，再累加本次份数，`last_tick = tick`。上限 5 万条，超限淘汰热度最低者，一次淘汰到上限的 99%（实现常数 `EVICT_BATCH_DIVISOR` = 100，learning，不可调），避免满容量下每次上屏都做 O(n) 扫描（2026-09-24 修订（分期 4））。原写「选择计数：id → 次数；上限 5 万条，超限整体减半并丢弃归零项」；初稿写计数表与用户词表各存一份热度。
 - 个人权重：`weight(text) = min(ln(1 + heat_now), WEIGHT_CAP)`，`WEIGHT_CAP` = ln 65（即原「个人权重上限 ln(1 + 64)」），只读计数表。用途只有三处：(a) 用户词一元分 = `USER_UNIGRAM_FLOOR + weight(text)`；(b) 前缀候选排序里 base 词的转移分加 `weight(text)`（用户词的转移分已含 weight，不再加）；(c) 用户词的隐藏与淘汰。整句 Viterbi 里 base 词不用 weight，只经个人 n-gram 插值个性化；句首的首词同样经个人 n-gram（前文 `<s>`）个性化（2026-09-24 修订（分期 4，句首上下文）：原先句首不插值，句首整句只有静态分）。原写 `min(ln(1 + 次数), 上限)`；初稿写「base 词不加 weight，weight 只用于用户词一元分与排序」。
-- 用户词表：每条存 `(音节键, 文本, 建词 tick)`，键是各段 `key_of` 规范音节依次拼接，不推读音、不存按键；热度不另存，隐藏与淘汰读计数表里该文本的热度。上限 2 万条，超限淘汰热度最低者，同样一次淘汰到上限的 99%（`EVICT_BATCH_DIVISOR`，2026-09-24 修订（分期 4））。`heat_now < USER_WORD_HIDE_HEAT`（0.05）的用户词不参与查词。用户词典只在建词、淘汰与 `persist` 时检查隐藏阈，并在集合变化时用 `Dictionary::from_entries` 重建 `Owned` 视图、`user_words_epoch` 加一（裁决 R5）；重建只在合成为空时发生：`on_commit` 内直接重建，`persist` 只判定并标记待重建，由引擎在合成为空时调 `rebuild_if_pending()` 执行（§8.1「id 稳定性」，2026-09-24 修订（分期 4），复审）；取舍：两次重建之间热度跌破阈值的词仍可查，换来按键路径上不做阈值检查、不重建。用户词为空时 `user_words()` 返回 `None`。用户词 id = `USER_WORD_TAG | 用户词典下标`（`USER_WORD_TAG = 0x8000_0000`，§7.5）。原写「用户词：音节键 → 文本 id；变更时用 `Dictionary::Owned` 重建视图」。
-- 个人 n-gram：二元与三元计数（u32，不带 tick），上限 10 万转移，超限整体减半、归零项删除。一元不另存：`c(v) = Σ_w c(v,w)`（context_totals），`c(w) = Σ_v c(v,w)`，`N = Σ c(v,w)`，都由二元表推出。二元 `P2(w|v) = λ·c(v,w)/c(v) + (1−λ)·c(w)/N`，λ = 0.8；三元定义为 (u, v) 见过时绝对折扣 D = 0.75 回退到 `P2`，v1 只记录并落盘三元计数，不接入打分（`Scorer::breakdown` 只用个人二元，三元插值与前二词上下文停放分期 5，§13）；`μ = min(c(v) / (c(v) + K), 0.5)`，K = 8。前词从未见过时 `personal_log_prob` 返回 `None`，不插值。
-- 句首记号 `<s>`（2026-09-24 修订（分期 4，句首上下文））：个人 n-gram 的句首前文是保留文本 `<s>`（常量 `lingxi_format::SENTENCE_START`，由 `lingxi_engine::learner` 与 crate 根重导出，与静态语言模型的 `SSUC`、`lx-build` 语料统计的 `<s>` 同名同义）。`on_commit` 收到 `context == None` 时链以 `<s>` 起头，于是记下 `<s> → 首段` 二元与 `<s> 首段 → 次段` 三元；`context` 非空但不合规（空、含空格、制表符或换行）时仍是空链，不当句首；`Raw` 段打断链后不以 `<s>` 重起。`<s>` 只作前文、不作词：不进计数表（不计份数、没有 weight、不参与淘汰）、不进用户词表、不计入 `c(w)`；`c(<s>) = Σ_w c(<s>, w)` 取自二元表自己的合计，与其他前词同一公式，`μ = min(c(<s>) / (c(<s>) + K), 0.5)`。`<s>` 行照常计入 `N` 与 10 万转移上限，超限一样整体减半、归零删除。首段从此也计入 `c(w)` 与 `N`（原先句首上屏的首段不进任何二元，`c(w)` 漏计句首词）。每次句首上屏 `c(<s>)` 加一，句首 μ 在约 8 次句首上屏后即到 0.5 上限（§13）。文本恰为 `<s>` 的上屏段按 `Raw` 处理（打断链、不计数）。2026-09-26 修订（学习数据安全）：`<s>` 唯一生产定义位于 `lingxi-format::symbols`，工具 `counts::START` 是别名；正式 lx-build 导入与 vocab 读写入口拒绝文本恰为 `<s>` 的词条（§9.2），学习 TSV 读写与内存入口同样校验。一般尖括号文本合法；通用 lingxi-dict 构造 API 与手工构造的非法 .lx 不增加全词表检查。Raw 或保留标记学习段只清链，不把后段自动接到句首。
+- 用户词表（2026-09-27 修订（C 批））：源表至多 2 万条，按热度与稳定键确定性淘汰。只读视图由打包快照、增量索引和墓碑组成；新建、复活、淘汰及隐藏只做局部可见性维护，下次输入即可查询。空闲时显式 `maintain()` 合并。无维护时增量层至多容纳 2 万条当前有效词，墓碑不超过上一快照的 2 万条；满界不强制合并。学习关闭时仍可查询已保存可见词。
+- 个人 n-gram（2026-09-27 修订（C 批））：二元与三元合计至多 10 万，其中三元至多 4 万。新三元越过三元限额时按 `(count 升序, key 升序)` 淘汰固定小批三元；总量越限先淘汰三元，不足再淘汰二元。初值每次至多 256 条，更多超额以硬上限为先；不得全表计数减半。二元淘汰同步更新 `c(v)`、`c(w)`、`N`，存活计数不缩放。容量选择只在新键越限或批量加载时发生；加载旧 v1 按同样规则规范化。三元仍只记录和落盘，不参与 v1 打分。
+- 句首记号 `<s>`（2026-09-24 修订（分期 4，句首上下文））：个人 n-gram 的句首前文是保留文本 `<s>`（常量 `lingxi_format::SENTENCE_START`，由 `lingxi_engine::learner` 与 crate 根重导出，与静态语言模型的 `SSUC`、`lx-build` 语料统计的 `<s>` 同名同义）。`on_commit` 收到 `context == None` 时链以 `<s>` 起头，于是记下 `<s> → 首段` 二元与 `<s> 首段 → 次段` 三元；`context` 非空但不合规（空、含空格、制表符或换行）时仍是空链，不当句首；`Raw` 段打断链后不以 `<s>` 重起。`<s>` 只作前文、不作词：不进计数表（不计份数、没有 weight、不参与淘汰）、不进用户词表、不计入 `c(w)`；`c(<s>) = Σ_w c(<s>, w)` 取自二元表自己的合计，与其他前词同一公式，`μ = min(c(<s>) / (c(<s>) + K), 0.5)`。`<s>` 行照常计入 `N` 与 10 万转移上限，超限按 2026-09-27 C 批确定性小批淘汰。首段从此也计入 `c(w)` 与 `N`（原先句首上屏的首段不进任何二元，`c(w)` 漏计句首词）。每次句首上屏 `c(<s>)` 加一，句首 μ 在约 8 次句首上屏后即到 0.5 上限（§13）。文本恰为 `<s>` 的上屏段按 `Raw` 处理（打断链、不计数）。2026-09-26 修订（学习数据安全）：`<s>` 唯一生产定义位于 `lingxi-format::symbols`，工具 `counts::START` 是别名；正式 lx-build 导入与 vocab 读写入口拒绝文本恰为 `<s>` 的词条（§9.2），学习 TSV 读写与内存入口同样校验。一般尖括号文本合法；通用 lingxi-dict 构造 API 与手工构造的非法 .lx 不增加全词表检查。Raw 或保留标记学习段只清链，不把后段自动接到句首。
 - 打分接线（§7.2）：`Scorer` 持 `Lexicon`（取代 `&Dictionary`）与 `Option<&dyn Learner>`，`Scorer::breakdown` 是唯一组合点。有个人分时 `score = ln((1−μ)·e^base + μ·e^logp) + 拼写惩罚`，即在概率域混合；`base` 是静态转移分（bigram，或一元 + 回退惩罚；用户词的一元为 `USER_UNIGRAM_FLOOR + weight(text)`）。上下文文本经 `Lexicon::text` 零拷贝取；`Context::Start` 取常量 `SENTENCE_START`（2026-09-24 修订（分期 4，句首上下文））。
-- 满容量最坏总占用 ≤ 10MB（2026-09-24 修订（分期 4）：原写「≤ 5MB」；写计划时按 `Rc<str>` 共享分配的结构估算为 8–10MB，故上限改为 10MB，§4 引擎匿名内存 ≤ 15MB 的总门槛不变；实施时按 struct 大小核算写进报告，超出则记录并回到 spec 调容量）。
+- 2026-09-27 修订（C 批）：旧 10 MB 估算由满容量学习层相对无学习层的存活堆增量 ≤ 20 MiB、峰值 `phys_footprint` 增量 ≤ 40 MiB 替代；覆盖加载、首次越限、空闲合并、至少 40,000 次无维护无保存上屏。已无表或快照引用的文本须在有界步骤回收，不能只依赖成功 `persist`。旧估算与历史实测数字保留在阶段报告。
 
 ### 8.3 落盘
+
+2026-09-27 修订（C 批）：`persist()` 继续从源表直接序列化全部词，包括未合并增量与隐藏词；成功保存不触发合并，文件格式仍为 TSV v1。`maintain()` 不做文件 I/O，也不解除加载阻塞；宿主在按键路径外显式调用两者。
 
 2026-09-26 修订（学习数据安全）：完整分类、接口和恢复契约见 [学习数据安全设计](2026-09-26-learning-data-safety-design.md) §3–5；下面替代原来的非 NotFound 错误统一隔离行为。
 
@@ -402,6 +405,8 @@ pub enum LearnError { Io(std::io::Error), Persist { file: String, source: std::i
 
 ## 11. 测试与评测
 
+2026-09-27 修订（C 批）：增加快照/增量 id 分派、下一次输入可见、合成中 `persist` id 稳定、空闲合并及失败保留旧视图、三元 4 万与总 10 万确定性小批淘汰、40,000 次无维护无保存长跑的测试。端到端延迟每方案每场景 3 轮、每轮至少 30 个独立满容量起点，三轮 p99 均 ≤ 5 ms；记录 p50、p99、最大值、构建哈希与后台负载。内存同时报告绝对值、增量和峰值阶段。工程门禁含格式、clippy、workspace tests、覆盖率与 iOS target check。
+
 2026-09-26 修订（学习数据安全）：`LearnError::LoadBlocked` 标识加载状态不完整导致的保存保护，与正常写入时的 Persist/Io 故障区分；新增类型不会改变 handle 永不返回错误的约定。
 
 ### 11.1 测试（TDD，覆盖率 ≥ 80%）
@@ -415,7 +420,7 @@ pub enum LearnError { Io(std::io::Error), Persist { file: String, source: std::i
 - 端到端黄金用例（`assets/sample`）：小鹤 `hcde` 首选「好的」、全拼 `nihao` 首选「你好」、全拼 `xian` 精确层 `先 西安 线` 在 `想` 前、整句转换、部分上屏续打、退格恢复段、`Enter` 原样上屏、`Escape` 不清记忆、联想（2026-09-20 修订（计划 3）：补 `xian` 分层与整句/上屏用例）。
 - 学习回归：手写 200 句喂两遍，第二遍字准确率 ≥ 第一遍，指定用例翻转（2026-09-24 修订（分期 4）：落实为 `lingxi eval --learn`（§11.2），门槛改为第二遍 ≥ 第一遍 + 3pp，见 §4 分期 4 门槛）。
 - 分期 3.5（2026-09-23 修订（分期 3.5））：`lingxi-pinyin`：模糊音表双向（a 是 b 的对应音节则 b 也是 a 的），展开都是合法音节且不含自身；邻键表对称；`edges_at` 快照补 kind。`lingxi-dict`：`lookup_prefix` 与暴力过滤对比的性质测试（复用 `tests/lookup_prop.rs` 的生成器）。`lingxi-engine`：`scorer` 拼写惩罚单测；`lattice_prop` 在开纠错、开模糊音下逐键结果等于整体重算；黄金用例新增：全拼 `dadande` 中间简拼不抢全拼、`zi` 开 `fuzzy_z_zh` 出 zhi 类候选、邻键错一键仍出正确词、补全（`zhonghuarenmin` 时「中华人民共和国」在补全位）、整句 n-best 三句都出现且全精确在前。`lingxi-cli`：`eval` 读两个新集合（四列）与 `--tune` 开关项。`lx-build`：`keys --perturb` 同 seed 同输出。覆盖率仍 ≥ 80%；固定件只用 `assets/sample`。
-- 分期 4（2026-09-24 修订（分期 4））：`lingxi-learning` 单元与属性测试——TSV 往返（proptest）、容量淘汰（超限淘汰热度最低者；n-gram 整体减半、归零删除）、热度衰减单调、坏行与坏文件（`*.corrupt`）、建词规则（含无 `Raw` 与「已存在只计数」两条护栏：`exists == true` 只给拼接文本记份数、不建词）、份数（显式点选 2 份、整句顺带 1 份）。`lingxi-engine` 黄金用例：用户词进第一层首位；`fuzzy_z_zh_sentence_ranks_by_score_against_an_exact_rival` 与 `one_neighbor_key_typo_sentence_ranks_by_score_against_an_exact_rival` 按 R1 翻转（原名 `fuzzy_z_zh_sentence_stays_in_tier_behind_an_exact_rival`、`one_neighbor_key_typo_sentence_stays_in_tier_behind_an_exact_rival`，2026-09-24 修订（分期 4））；全拼 `zhonghuarenmin` 时补全进首页（前 `MAX_CANDIDATES` 内，且紧跟同覆盖键数的完整词之后）；个人 bigram 翻转一条整句；无 learner 时全部旧黄金用例不变。引擎单元测试：`Commit` 构造（整句展开逐词段、按候选来源定 `selected`、`key_of` 规范键、占位弧段为 `Raw`、`joined` 填充与 `exists` 判定、已存在只计数）；`set_learning(false)` 不回调；`Enter` 不回调；`reset()` 后 `persist_hint()` 为真、成功 `persist` 后清零；`Lexicon` 两本合并与 base 截断；用户词典重建（epoch 变化）后末词 id 重解析；合成非空时 `persist` 不重建、合成清空后才调 `rebuild_if_pending()`。覆盖率仍 ≥ 80%。
+- 分期 4（2026-09-24 修订（分期 4））：`lingxi-learning` 单元与属性测试——TSV 往返（proptest）、容量淘汰（超限淘汰热度最低者；n-gram 整体减半、归零删除）、热度衰减单调、坏行与坏文件（`*.corrupt`）、建词规则（含无 `Raw` 与「已存在只计数」两条护栏：`exists == true` 只给拼接文本记份数、不建词）、份数（显式点选 2 份、整句顺带 1 份）。`lingxi-engine` 黄金用例：用户词进第一层首位；`fuzzy_z_zh_sentence_ranks_by_score_against_an_exact_rival` 与 `one_neighbor_key_typo_sentence_ranks_by_score_against_an_exact_rival` 按 R1 翻转（原名 `fuzzy_z_zh_sentence_stays_in_tier_behind_an_exact_rival`、`one_neighbor_key_typo_sentence_stays_in_tier_behind_an_exact_rival`，2026-09-24 修订（分期 4））；全拼 `zhonghuarenmin` 时补全进首页（前 `MAX_CANDIDATES` 内，且紧跟同覆盖键数的完整词之后）；个人 bigram 翻转一条整句；无 learner 时全部旧黄金用例不变。引擎单元测试：`Commit` 构造（整句展开逐词段、按候选来源定 `selected`、`key_of` 规范键、占位弧段为 `Raw`、`joined` 填充与 `exists` 判定、已存在只计数）；`set_learning(false)` 不回调；`Enter` 不回调；`reset()` 后 `persist_hint()` 为真、成功 `persist` 后清零；`Lexicon` 两类来源与 base 截断；用户词典重建（epoch 变化）后末词 id 重解析；合成非空时 `persist` 不改视图。2026-09-27 C 批以显式 `maintain()` 取代收尾隐式重建。覆盖率仍 ≥ 80%。
 - 分期 4 句首上下文（2026-09-24 修订（分期 4，句首上下文））：`lingxi-engine` 计分器单测——`Context::Start` 以 `["<s>"]` 查 learner 并按同一公式插值；learner 对 `<s>` 不给分时与静态分逐位相同；无 learner 与 `NoLearner` 不变（`no_op_learner_changes_nothing` 仍逐字节相同）；引擎用例：`FakeLearner` 给 `<s> → 豪` 后 `reset()` 再打 `hao` 首选为「豪」。`lingxi-learning` 单测——`context == None` 的上屏记 `<s> → 首段` 与 `<s> 首段 → 次段`；`<s>` 不进计数表与用户词表；不合规前文不当句首；`Raw` 打断后不以 `<s>` 重起；文本为 `<s>` 的段按 `Raw` 处理；`ngram.tsv` 写出并读回 `<s>` 行，`<s>` 出现在词列或三元前文次位的行跳过；落盘再打开后 `personal_log_prob(["<s>"], w)` 相同（属性测试的前文取值纳入 `<s>`）。端到端（真实 `Engine` + 真实 `FileLearner`，`lingxi-learning/tests/engine_roundtrip.rs`）：`reset()` 后连选 N 次后首选翻转——base 词（`hao` 连选「豪」、`haode` 连选「好得」）与新建用户词（拼选「豪」「的」建出「豪的」后 `haode` 首位文本为「豪的」；直接选用户词 N 次同样只钉首位文本——n-gram 记的是 `<s> → 豪`、`豪 → 的`，用户词本身可能被同文本的两词整句遮住，见 §13）；`persist()` 后重开仍翻转、`ngram.tsv` 含 `<s>` 行。`lingxi-cli`：`eval --learn` 教学后的 `ngram.tsv` 含每句的 `<s> → 首段`。
 - CI：fmt、clippy `-D warnings`、test、llvm-cov 阈值、`cargo audit`、`cargo check --target aarch64-apple-ios`。
 
@@ -450,7 +455,7 @@ pub enum LearnError { Io(std::io::Error), Persist { file: String, source: std::i
 
 **4 学习与落盘**（2026-09-24 修订（分期 4）；交付清单）。八项裁决 R1–R8 见 §7.3、§8。交付：
 - 新 crate `lingxi-learning`：依赖 `lingxi-engine`，`FileLearner` 实现 `Learner`；`constants.rs` 与 `LearnerConfig`（学习常数，§7.5）；`FileLearner::open(dir: &Path, config) -> FileLearner`（永不失败）、`load_report() -> &LoadReport`、`table_sizes() -> TableSizes`、`tick()` 与公开的 TSV 行级函数（§8.3）；批量淘汰与驻留表压缩（§8.2）；字符串驻留、热度表、用户词、个人 n-gram（§8.2），TSV 加载与原子落盘（§8.3）；文件 I/O 只在 `FileLearner::open(dir, config)` 与 `persist()`。
-- `lingxi-engine` 接线：`Learner` trait（含 `user_words_epoch`）、`Commit`（含 `joined`）/ `JoinedWord` / `CommittedSegment` / `SegmentSource`、`LearnError`（§8.1）；`Engine::with_learner`、`persist`、`set_learning`、`persist_hint()`、`Frame.persist_hint`、`dirty` 与 `reset_pending`、`last_commit: Option<LastWord>`、`Engine::last_commit()` 与 epoch 重解析、合成为空时调 `rebuild_if_pending()`（§7.5、§8.1、§8.3）；`composition::Segment` 补 `syllables` 与 `source`，整句上屏展开成逐词段、建词护栏判定（§7.4、§8.1）；`lexicon` 模块：`USER_WORD_TAG`、`is_user` / `user_index` / `user_id`、`Lexicon`（`lookup` / `lookup_prefix` / `text` / `key_of` / `find`），替换 arcs.rs、prefix.rs、completion.rs、engine.rs（resolve、predictions 过滤等）、scorer.rs、assemble.rs、explain.rs 的单词典参数（§7.5）；`user_unigram_floor` 进 `EngineConfig` 与 `TUNABLES`；`Scorer::breakdown` 持 `Option<&dyn Learner>`，个人插值与用户词一元分（§8.2）；新常数进附录 B。
+- `lingxi-engine` 接线：`Learner` trait（含 `user_words_epoch`）、`Commit`（含 `joined`）/ `JoinedWord` / `CommittedSegment` / `SegmentSource`、`LearnError`（§8.1）；`Engine::with_learner`、`persist`、`set_learning`、`persist_hint()`、`Frame.persist_hint`、`dirty` 与 `reset_pending`、`last_commit: Option<LastWord>`、`Engine::last_commit()` 与 epoch 重解析、2026-09-27 C 批显式 `maintain()`（§7.5、§8.1、§8.3）；`composition::Segment` 补 `syllables` 与 `source`，整句上屏展开成逐词段、建词护栏判定（§7.4、§8.1）；`lexicon` 模块：`USER_WORD_TAG`、`is_user` / `user_index` / `user_id`、`Lexicon`（`lookup` / `lookup_prefix` / `text` / `key_of` / `find`），替换 arcs.rs、prefix.rs、completion.rs、engine.rs（resolve、predictions 过滤等）、scorer.rs、assemble.rs、explain.rs 的单词典参数（§7.5）；`user_unigram_floor` 进 `EngineConfig` 与 `TUNABLES`；`Scorer::breakdown` 持 `Option<&dyn Learner>`，个人插值与用户词一元分（§8.2）；新常数进附录 B。
 - 排序 R1–R3（§7.3）：整句只按「不含简拼与半音节」分层（`Trace` / `Sentence` 加 abbrev、partial 累加）并翻转两条 tier 黄金用例；前缀与补全统一归并；前缀第一层加「用户词 desc」。
 - `lingxi eval --learn`、`eval --learner [--learning on|off]`、`eval` 每句末 `Space` 上屏键计时与「上屏键 p50 / p99」报告字段、`lingxi synth-learning` 合成表子命令（§11.2），分期 4 测试项（§11.1）。
 - 扫参：新分层下重扫 `fuzzy_penalty` 与 `correction_penalty`，结果表进 `docs/eval/`，终值回写 `constants.rs` 与附录 B；验收按 §4「分期 4 验收门槛」。
@@ -460,6 +465,8 @@ pub enum LearnError { Io(std::io::Error), Persist { file: String, source: std::i
 5. 性能收口：`SpanCache`、`lookup_top(specs, n)`、`bench`、`--tune` 调参，验收报告（2026-09-20 修订（计划 3）：增量路径前移到分期 3）
 
 ## 13. 风险与未验证假设
+
+2026-09-27 修订（C 批）：无空闲回调时增量索引和墓碑须保持有界，文本回收不能依赖 `persist`；Apple Silicon 的 20/40 MiB 增量结果不能代表 iOS jetsam 通过。若真实 `Engine::handle` 建词 p99 超过 5 ms，须保留分段或火焰图证据再处理热点。
 
 - 2026-09-26 修订（学习数据安全）：加载受阻的 learner 本生命周期禁写；重新加载不迁移旧实例新增学习。内存增量导出/合并、三文件整体事务和跨进程隔离改名竞态仍未实现；本批不新增任意 .lx 全词条校验。
 - iOS jetsam 是否计入干净映射页：iOS 宿主子项目 spike 验证（2026-09-21 修订：原「第三子项目」）。
@@ -480,9 +487,9 @@ pub enum LearnError { Io(std::io::Error), Persist { file: String, source: std::i
 - 学习数据的多设备合并不做；v1 学习表只在单设备（2026-09-24 修订（分期 4））。
 - 上屏后撤销窗口（librime 3 秒退格、qingjian 最近 4 次）不做：误选同样被学习，计数与用户词只能靠热度半衰淡出（2026-09-24 修订（分期 4））。
 - `predictions()` 联想只用静态 bigram 后继，不混入个人 bigram（2026-09-24 修订（分期 4））。
-- 第三本词典不做：`Lexicon` 只有 base 与 user 两槽（2026-09-24 修订（分期 4））。
+- 2026-09-27 修订（C 批）：引擎继续只有 base 与 user 两类来源；user 是统一视图，内部含打包快照、增量索引与墓碑。
 - `USER_UNIGRAM_FLOOR`（−8.0）与 `HEAT_HALF_LIFE`（200）取 brainstorm 值，未扫参（2026-09-24 修订（分期 4））。
-- 个人 n-gram 不带 tick、无时间衰减，只有超限整体减半（2026-09-24 修订（分期 4））。
+- 个人 n-gram 不带 tick、无时间衰减；2026-09-27 C 批改为越限时确定性小批淘汰
 - 个人三元 v1 只记录并落盘、不接入打分：`Context` 只有一个前词，三元插值与前二词上下文停放到分期 5，与 `SpanCache` 一起做（2026-09-24 修订（分期 4））。
 - `Learner` 是否要求 `Send`（宿主可能在别的线程上调 `persist()`）交 lingxi-ffi spec 裁决（2026-09-24 修订（分期 4））。
 - 用户词 id（高位 `0x8000_0000` 置位）不在 mmap 基座内，§7.5「`TextRef::Static` 按 `SLOT[word_id]` 偏移零拷贝直读」对它不成立；宿主如何取用户词文本留给 lingxi-ffi spec（2026-09-24 修订（分期 4））。
@@ -557,7 +564,7 @@ pub enum LearnError { Io(std::io::Error), Persist { file: String, source: std::i
 | 切词遍数（2026-09-20 修订） | 2 | lx-build |
 | 留出集每集上限（2026-09-20 修订） | 2 万句 | tools/corpus |
 | 线性扫描阈值 | 48 条 | dict |
-| 学习表上限 | 计数 5 万、用户词 2 万、n-gram 10 万（2026-09-24 修订（分期 4）：计数与用户词超限淘汰热度最低者，用户词读计数表热度；n-gram 整体减半） | learning |
+| 学习表上限 | 计数 5 万、用户词 2 万、n-gram 合计 10 万、其中三元 4 万（2026-09-27 修订（C 批）：计数与用户词按热度及稳定键淘汰；n-gram 确定性小批淘汰） | learning |
 | 落盘提示间隔 `PERSIST_EVERY_COMMITS`（2026-09-24 修订（分期 4）：原「落盘防抖 2 秒」） | 10 次上屏 | learning |
 | 热度半衰期 `HEAT_HALF_LIFE`（2026-09-24 修订（分期 4）） | 200 次上屏 | learning |
 | 用户词隐藏阈 `USER_WORD_HIDE_HEAT`（2026-09-24 修订（分期 4）） | 0.05 | learning |

@@ -139,8 +139,10 @@ impl FakeLearner {
 }
 
 impl Learner for FakeLearner {
-    fn user_words(&self) -> Option<&Dictionary> {
-        self.user.as_ref()
+    fn user_words(&self) -> Option<&dyn crate::lexicon::UserLexicon> {
+        self.user
+            .as_ref()
+            .map(|dict| dict as &dyn crate::lexicon::UserLexicon)
     }
 
     fn user_words_epoch(&self) -> u32 {

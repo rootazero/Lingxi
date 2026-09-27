@@ -1,7 +1,8 @@
 //! 学习接缝（spec §8.1，2026-09-24 修订（分期 4））：`Learner` trait 与上屏记录。
 //! 定义在引擎里，由 `lingxi-learning` 的 `FileLearner` 实现（它依赖引擎）。引擎自身永不做文件
 //! I/O：落盘经 `Learner::persist` 委托。`NoLearner` 是什么都不学的空实现。
-use lingxi_dict::{Dictionary, WordId};
+use crate::lexicon::UserLexicon;
+use lingxi_dict::WordId;
 
 /// 个人 n-gram 的句首前文（spec §8.2，2026-09-24 修订（分期 4，句首上下文））：与静态语言模型的
 /// `SSUC`、`lx-build` 语料统计的 `<s>` 同名同义。引擎以 `Context::Start` 打分时向 learner 查
@@ -12,7 +13,7 @@ pub use lingxi_format::SENTENCE_START;
 /// 学习层。引擎单线程调用；是否要求 `Send` 交 lingxi-ffi spec 裁决（spec §13）。
 pub trait Learner {
     /// 用户词典视图；没有可见用户词时 `None`。引擎经 `Lexicon` 与 base 一起查。
-    fn user_words(&self) -> Option<&Dictionary>;
+    fn user_words(&self) -> Option<&dyn UserLexicon>;
     /// 用户词典每重建一次加一；引擎据此判断用户词 id 是否失效。
     fn user_words_epoch(&self) -> u32;
     /// 个人权重 `min(ln(1 + heat_now), WEIGHT_CAP)`；没见过的文本为 0。
@@ -93,7 +94,7 @@ pub enum LearnError {
 pub struct NoLearner;
 
 impl Learner for NoLearner {
-    fn user_words(&self) -> Option<&Dictionary> {
+    fn user_words(&self) -> Option<&dyn UserLexicon> {
         None
     }
 

@@ -32,8 +32,8 @@ pub use learner::{
     Commit, CommittedSegment, JoinedWord, LearnError, Learner, NoLearner, SENTENCE_START,
     SegmentSource,
 };
-pub use lexicon::Lexicon;
+pub use lexicon::{Lexicon, UserLexicon};
 // 学习层（lingxi-learning）只依赖引擎：词典与音节表的类型、函数从这里再导出。
 pub use lingxi_dict::{Dictionary, Entry, MAX_SYLLABLES, MAX_TEXT_BYTES, WordId};
-pub use lingxi_pinyin::{FUZZY_RULES, FuzzyRule, InputScheme, syllable, syllable_id};
+pub use lingxi_pinyin::{FUZZY_RULES, FuzzyRule, InputScheme, SyllableSpec, syllable, syllable_id};
 pub use types::{Candidate, CandidateKind, Frame, KeyEvent, PreeditKind, PreeditSegment, TextRef};

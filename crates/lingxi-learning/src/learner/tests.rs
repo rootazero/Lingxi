@@ -44,13 +44,16 @@ fn persist_then_reopen_round_trips() {
     assert_eq!(reopened.table_sizes(), learner.table_sizes());
     assert_eq!(reopened.tick(), 2);
     assert_eq!(reopened.load_report(), &LoadReport::default());
-    let texts: Vec<&str> = reopened
-        .user_words()
-        .unwrap()
-        .entries()
-        .map(|e| e.text)
-        .collect();
-    assert_eq!(texts, ["豪的"]);
+    assert_eq!(
+        reopened.user_words().unwrap().find(
+            &[
+                lingxi_engine::syllable_id("hao").unwrap(),
+                lingxi_engine::syllable_id("de").unwrap()
+            ],
+            "豪的",
+        ),
+        Some(0)
+    );
     for text in ["豪", "的", "豪的", "我"] {
         assert_eq!(reopened.weight(text), learner.weight(text), "{text}");
     }

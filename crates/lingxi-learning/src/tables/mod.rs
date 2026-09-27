@@ -2,7 +2,7 @@
 //! `on_commit` 的全部逻辑；`to_rows` / `from_rows` 在内存表与 TSV 行之间转换；`compact_if_bloated`
 //! 回收被淘汰文本占着的驻留 id。
 use foldhash::HashSet;
-use lingxi_engine::{Commit, CommittedSegment, Dictionary, SENTENCE_START, SegmentSource};
+use lingxi_engine::{Commit, CommittedSegment, SENTENCE_START, SegmentSource};
 
 use crate::config::LearnerConfig;
 use crate::constants::{COMPACT_MIN_SLACK, COMPACT_SLACK_DIVISOR};
@@ -50,8 +50,10 @@ impl Tables {
         }
     }
 
-    pub fn user_words(&self) -> Option<&Dictionary> {
-        self.words.dict()
+    pub fn user_words(&self) -> Option<&dyn lingxi_engine::UserLexicon> {
+        self.words
+            .dict()
+            .map(|dict| dict as &dyn lingxi_engine::UserLexicon)
     }
 
     pub fn epoch(&self) -> u32 {

@@ -63,6 +63,99 @@ fn with_user(rows: &[(&str, &str)]) -> FakeLearner {
     }
 }
 
+fn with_split_haode() -> FakeLearner {
+    let mut learner = with_user(&[("豪的", "hao de")]);
+    learner.bigrams = HashMap::from([
+        ((SENTENCE_START.into(), "豪".into()), (0.0, 0.5)),
+        (("豪".into(), "的".into()), (0.0, 0.5)),
+    ]);
+    learner
+}
+
+#[test]
+fn same_text_sentence_commits_as_one_selected_user_word() {
+    for (scheme, keys, preedit) in [
+        (InputScheme::QuanPin, "haode", ["hao", "de"]),
+        (
+            InputScheme::by_name("xiaohe").unwrap(),
+            "hcde",
+            ["hc", "de"],
+        ),
+    ] {
+        let learner = with_split_haode();
+        let log = learner.log.clone();
+        let mut engine = Engine::new(sample_base_with_lm(), EngineConfig::new(scheme))
+            .with_learner(Box::new(learner));
+        let frame = type_keys(&mut engine, keys);
+        let index = frame
+            .candidates
+            .iter()
+            .position(|c| engine.resolve(&c.text) == "豪的")
+            .unwrap();
+        assert!(index < 3, "same-text sentence stays in its original tier");
+        let candidate = &frame.candidates[index];
+        assert!(matches!(candidate.text, TextRef::Static { word_id } if word_id == user_id(0)));
+        assert_eq!(candidate.kind, CandidateKind::Word);
+        assert_eq!(usize::from(candidate.key_span), keys.len());
+        assert_eq!(
+            frame
+                .preedit
+                .iter()
+                .map(|p| p.text.as_str())
+                .collect::<Vec<_>>(),
+            preedit
+        );
+        assert_eq!(
+            frame
+                .candidates
+                .iter()
+                .filter(|c| engine.resolve(&c.text) == "豪的")
+                .count(),
+            1
+        );
+
+        let selected = engine.handle(KeyEvent::Select(index as u16));
+        assert_eq!(selected.commit.as_deref(), Some("豪的"));
+        let commits = log.commits();
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].context, None);
+        assert_eq!(commits[0].joined, None);
+        assert_eq!(shape(&commits[0]), [("豪的".into(), syl("hao de"), true)]);
+        assert_eq!(
+            commits[0].segments[0].source,
+            SegmentSource::User(user_id(0))
+        );
+        assert_eq!(engine.last_commit().map(|w| w.id), Some(user_id(0)));
+
+        type_keys(&mut engine, "wo");
+        engine.handle(KeyEvent::Space);
+        type_keys(&mut engine, keys);
+        select_text(&mut engine, "豪的");
+        assert_eq!(log.commits().last().unwrap().context.as_deref(), Some("我"));
+        let count = log.commits().len();
+        engine.set_learning(false);
+        type_keys(&mut engine, keys);
+        select_text(&mut engine, "豪的");
+        assert_eq!(log.commits().len(), count);
+    }
+}
+
+#[test]
+fn promoted_word_reresolves_after_epoch_change() {
+    let mut learner = with_split_haode();
+    learner.on_commit_swap = Some(user_dictionary(&[("好哒", "hao da"), ("豪的", "hao de")]));
+    let mut engine = engine_with(learner, true);
+    type_keys(&mut engine, "haode");
+    select_text(&mut engine, "豪的");
+    let last = engine.last_commit().unwrap();
+    assert_eq!((last.id, last.text.as_str()), (user_id(1), "豪的"));
+    assert_eq!(last.syllables, syl("hao de"));
+    assert_eq!(
+        engine.resolve(&TextRef::Static { word_id: last.id }),
+        "豪的"
+    );
+}
+
 #[test]
 fn partial_then_full_commit_reports_segments_context_and_joined_word() {
     let learner = FakeLearner::default();

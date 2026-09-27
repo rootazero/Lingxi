@@ -34,14 +34,20 @@ pub struct Options {
     /// 计数表条数（含全部用户词文本）
     #[arg(long, default_value_t = 50_000)]
     pub counts: usize,
-    /// 个人二元条数
+    /// 个人转移总条数（二元与三元合计）
     #[arg(long, default_value_t = 100_000)]
     pub transitions: usize,
+    /// 将前 N 条二元扩为三元（包含在 transitions 总数内）
+    #[arg(long, default_value_t = 0)]
+    pub trigrams: usize,
     #[arg(long, default_value_t = 1)]
     pub seed: u64,
 }
 
 pub fn run(options: &Options) -> CommandResult {
+    if options.trigrams > options.transitions {
+        return Err("trigrams must not exceed transitions".into());
+    }
     let base = Base::open(&options.dict)?;
     if base.dict.is_empty() {
         return Err("dictionary is empty".into());
@@ -50,7 +56,10 @@ pub fn run(options: &Options) -> CommandResult {
     let words = user_words(&base.dict, options.words, &mut rng);
     let texts = count_texts(&base.dict, &words, options.counts, &mut rng);
     let pairs = transitions(texts.len(), options.transitions, &mut rng);
-    write_tables(&options.dir, &words, &texts, &pairs)?;
+    if pairs.len() < options.trigrams {
+        return Err("not enough distinct transitions for requested trigrams".into());
+    }
+    write_tables(&options.dir, &words, &texts, &pairs, options.trigrams)?;
     // 打印的是生成的条数；文本含制表符 / 换行时行函数返回 None、该行不写，文件里的行数会少于它
     println!(
         "synth-learning: words {} counts {} transitions {} → {}",
@@ -165,6 +174,7 @@ fn write_tables(
     words: &[Word],
     texts: &[String],
     pairs: &[(usize, usize, u32)],
+    trigrams: usize,
 ) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let mut w = header(SYNTH_TICK);
@@ -176,9 +186,19 @@ fn write_tables(
         c.extend(count_line(text, SYNTH_HEAT, SYNTH_TICK));
     }
     let mut g = header(SYNTH_TICK);
-    for &(v, x, count) in pairs {
+    for (index, &(v, x, count)) in pairs.iter().enumerate() {
         if let (Some(context), Some(word)) = (texts.get(v), texts.get(x)) {
-            g.extend(ngram_line(&[context.as_str()], word, count));
+            if index < trigrams {
+                if let Some(prefix) = texts.first() {
+                    g.extend(ngram_line(
+                        &[prefix.as_str(), context.as_str()],
+                        word,
+                        count,
+                    ));
+                }
+            } else {
+                g.extend(ngram_line(&[context.as_str()], word, count));
+            }
         }
     }
     std::fs::write(dir.join(WORDS_FILE), w)?;

@@ -439,3 +439,56 @@ fn synth_learning_is_deterministic_and_loads_cleanly() {
     );
     assert!(stdout(&lingxi(&["--help"])).contains("synth-learning"));
 }
+
+#[test]
+fn synth_learning_mixed_ngrams_are_deterministic_and_load_cleanly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dict = fixture("../../assets/sample/sample.tsv");
+    let run = |name: &str, trigrams: &str| {
+        let dir = tmp.path().join(name);
+        let out = lingxi(&[
+            "synth-learning",
+            dir.to_str().unwrap(),
+            "--dict",
+            dict.to_str().unwrap(),
+            "--words",
+            "5",
+            "--counts",
+            "20",
+            "--transitions",
+            "30",
+            "--trigrams",
+            trigrams,
+            "--seed",
+            "20260928",
+        ]);
+        (dir, out)
+    };
+    let (a, out) = run("a", "12");
+    assert!(out.status.success(), "{}", stderr(&out));
+    let (b, out) = run("b", "12");
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(snapshot(&a), snapshot(&b));
+    let ngrams = std::fs::read_to_string(a.join("ngram.tsv")).unwrap();
+    assert_eq!(
+        ngrams
+            .lines()
+            .skip(1)
+            .filter(|line| line.split('\t').next().unwrap().contains(' '))
+            .count(),
+        12
+    );
+    let learner = FileLearner::open(&a, LearnerConfig::default());
+    assert_eq!(learner.load_report(), &LoadReport::default());
+    assert_eq!(
+        learner.table_sizes(),
+        TableSizes {
+            user_words: 5,
+            counts: 20,
+            ngrams: 30
+        }
+    );
+    let (invalid, out) = run("invalid", "31");
+    assert!(!out.status.success());
+    assert!(!invalid.exists());
+}

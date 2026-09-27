@@ -236,7 +236,7 @@ fn write_time_drops_count_only_when_the_write_succeeds() {
 }
 
 #[test]
-fn a_failed_persist_does_not_compact_the_interner() {
+fn dead_texts_are_reclaimed_even_when_persist_fails() {
     let root = tempfile::tempdir().unwrap();
     let blocker = root.path().join("file");
     let config = LearnerConfig {
@@ -269,12 +269,14 @@ fn a_failed_persist_does_not_compact_the_interner() {
     std::fs::write(&blocker, "x").unwrap();
     bloat(&mut failing);
     assert!(matches!(failing.persist(), Err(LearnError::Persist { .. })));
-    assert!(failing.tables.compact_if_bloated(), "still bloated");
+    assert!(failing.tables.intern_stats().1 < 32);
+    assert!(!failing.tables.compact_if_bloated());
 
     let mut learner = FileLearner::open(&root.path().join("ok"), config);
     bloat(&mut learner);
     learner.persist().unwrap();
-    assert!(!learner.tables.compact_if_bloated(), "already compacted");
+    assert!(learner.tables.intern_stats().1 < 32);
+    assert!(!learner.tables.compact_if_bloated());
 }
 
 #[test]

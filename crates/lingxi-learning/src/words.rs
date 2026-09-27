@@ -128,11 +128,11 @@ impl UserWords {
         counts: &Counts,
         tick: u32,
         config: &LearnerConfig,
-        interner: &Interner,
+        interner: &mut Interner,
     ) -> bool {
         let mut invalidated = false;
         for id in std::mem::take(&mut self.retired) {
-            self.hide(id);
+            self.hide(id, interner);
             invalidated = true;
         }
         let mut dirty: Vec<_> = self.dirty.drain().collect();
@@ -149,7 +149,7 @@ impl UserWords {
                     .is_some_and(|text| valid_word(&key.syllables, text));
             let visible = match (old, wanted) {
                 (Some(id), false) => {
-                    self.hide(id);
+                    self.hide(id, interner);
                     invalidated = true;
                     None
                 }
@@ -159,6 +159,9 @@ impl UserWords {
                         invalidated = true;
                     }
                     let id = self.delta.insert(key.clone());
+                    if id.is_some() {
+                        interner.retain(key.text);
+                    }
                     self.visible_len += usize::from(id.is_some());
                     id
                 }
@@ -175,9 +178,12 @@ impl UserWords {
         self.epoch = self.epoch.wrapping_add(1);
     }
 
-    fn hide(&mut self, id: u32) {
+    fn hide(&mut self, id: u32, interner: &mut Interner) {
         self.bump_epoch();
         if id & DELTA_USER_TAG != 0 {
+            if let Some(key) = self.delta.key(id) {
+                interner.release(key.text);
+            }
             self.delta.remove(id);
         } else {
             self.tombstones.insert(id);
@@ -201,7 +207,7 @@ impl UserWords {
     /// 不读时钟、不做 I/O。构建失败保留快照、增量、墓碑及 epoch，可再次维护。
     pub fn maintain_snapshot(
         &mut self,
-        interner: &Interner,
+        interner: &mut Interner,
         heat: impl Fn(u32) -> f32,
         hide: f32,
     ) -> Result<bool, lingxi_dict::Error> {
@@ -210,7 +216,7 @@ impl UserWords {
 
     fn maintain_with(
         &mut self,
-        interner: &Interner,
+        interner: &mut Interner,
         heat: impl Fn(u32) -> f32,
         hide: f32,
         build: impl FnOnce(Vec<Entry>) -> Result<Dictionary, lingxi_dict::Error>,
@@ -273,7 +279,7 @@ impl UserWords {
         &mut self,
         dict: Option<Dictionary>,
         visible_len: usize,
-        interner: &Interner,
+        interner: &mut Interner,
     ) {
         let mut changed = !self.retired.is_empty();
         for (key, state) in &mut self.words {
@@ -282,6 +288,9 @@ impl UserWords {
                 .and_then(|d| d.find(&key.syllables, interner.text(key.text)?));
             changed |= new != state.visible;
             state.visible = new;
+        }
+        for key in self.delta.keys() {
+            interner.release(key.text);
         }
         self.dict = dict;
         self.delta = Delta::default();
@@ -296,6 +305,15 @@ impl UserWords {
 
     /// 淘汰只排队隐藏；调用者必须在合成为空时应用，不能在合成中复用槽。
     pub fn evict_over(&mut self, cap: usize, heat: impl Fn(u32) -> f32) -> usize {
+        self.evict_over_with(cap, heat, |_| {})
+    }
+
+    pub fn evict_over_with(
+        &mut self,
+        cap: usize,
+        heat: impl Fn(u32) -> f32,
+        mut release: impl FnMut(u32),
+    ) -> usize {
         if self.words.len() <= cap {
             return 0;
         }
@@ -310,6 +328,7 @@ impl UserWords {
         for (_, key) in ranked.into_iter().take(excess) {
             if let Some(state) = self.words.remove(&key) {
                 self.retired.extend(state.visible);
+                release(key.text);
             }
             self.dirty.remove(&key);
         }

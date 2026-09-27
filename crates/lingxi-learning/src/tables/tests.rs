@@ -485,8 +485,7 @@ fn from_rows_drops_sum_counts_words_and_ngrams() {
     assert_eq!(dropped, 1 + 1 + 3);
 }
 
-/// 1500 条单词上屏，计数淘汰后留下大量死驻留 id。句首先接一个 `Raw` 段：否则每条都记
-/// `<s> → 词i`，n-gram 让这些文本保持活跃，驻留表就不再臃肿。
+/// 句首先接一个 `Raw` 段，使被淘汰文本不再由 n-gram 持有。
 fn fill_with_dead_texts(t: &mut Tables, c: &LearnerConfig) {
     for i in 0..1500 {
         t.apply(
@@ -507,9 +506,8 @@ fn compaction_keeps_tables_and_user_book_intact() {
     fill_with_dead_texts(&mut t, &c);
     let rows = t.to_rows();
     let epoch = t.epoch();
-    assert!(t.interner.len() > 1500);
-    assert!(t.compact_if_bloated());
-    assert!(t.interner.len() < 1500);
+    assert!(t.interner.len() < 32, "上屏时已经回收死文本");
+    assert!(!t.compact_if_bloated());
     assert_eq!(t.to_rows(), rows);
     assert_eq!(t.epoch(), epoch);
     assert_eq!(user_texts(&t), ["豪的"]);
@@ -543,7 +541,7 @@ fn compaction_keeps_trigrams_and_texts_only_the_user_book_still_holds() {
         .filter(|row| row.context.len() == 2)
         .collect();
     assert_eq!(trigrams.len(), 3, "<s> 豪 → 的、<s> 我 → 爱、我 爱 → 你");
-    assert!(t.compact_if_bloated());
+    assert!(!t.compact_if_bloated());
     let after: Vec<NgramRow> = t
         .to_rows()
         .ngrams
@@ -551,7 +549,10 @@ fn compaction_keeps_trigrams_and_texts_only_the_user_book_still_holds() {
         .filter(|row| row.context.len() == 2)
         .collect();
     assert_eq!(after, trigrams);
-    assert!(t.interner.get("豪的").is_some(), "kept alive by book_keys");
+    assert!(
+        t.interner.get("豪的").is_some(),
+        "测试中的源表引用仍保留文本"
+    );
     assert_eq!(t.words.book_keys(&t.interner).len(), 1);
     assert_eq!(user_texts(&t), ["豪的"]);
 }
@@ -825,4 +826,113 @@ fn apply_enforces_zero_trigram_cap_without_changing_bigrams() {
             .iter()
             .all(|row| row.context.len() == 1 && row.count == 2)
     );
+}
+
+#[test]
+fn churn_without_maintenance_reclaims_dead_texts() {
+    let c = LearnerConfig {
+        max_counts: 3,
+        max_user_words: 2,
+        max_transitions: 3,
+        max_trigrams: 1,
+        ..config()
+    };
+    let mut tables = Tables::default();
+    for i in 0..40_000 {
+        let text = format!("新词{i}");
+        tables.apply(
+            &commit(
+                vec![seg(&text, true)],
+                Some("前词"),
+                joined(&text, "xin ci", false),
+            ),
+            &c,
+        );
+        if i % 1_000 == 0 {
+            let (active, slots, free) = tables.intern_stats();
+            assert!(active <= 16, "active={active}, i={i}");
+            assert!(slots <= 32, "slots={slots}, i={i}");
+            assert_eq!(active + free, slots);
+            let rows = tables.to_rows();
+            assert!(rows.words.iter().all(|row| !row.text.is_empty()));
+            assert!(rows.ngrams.iter().all(|row| !row.word.is_empty()));
+            assert_eq!(
+                tables
+                    .user_words()
+                    .unwrap()
+                    .find(&syl("xin ci"), &text)
+                    .is_some(),
+                rows.words.iter().any(|row| row.text == text)
+            );
+        }
+    }
+    let before = tables.to_rows();
+    let (loaded, dropped) = Tables::from_rows(before.clone(), &c);
+    assert_eq!(dropped, 0);
+    assert_eq!(loaded.to_rows(), before);
+}
+
+#[test]
+fn loaded_tables_match_before_after_memory_work() {
+    let c = config();
+    let mut seed = Tables::default();
+    seed.apply(&haode(), &c);
+    seed.apply(
+        &commit(vec![seg("天", true), seg("地", true)], Some("人"), None),
+        &c,
+    );
+    let rows = seed.to_rows();
+    let bytes = render(&rows);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(crate::tsv::WORDS_FILE), &bytes.words).unwrap();
+    std::fs::write(dir.path().join(crate::tsv::COUNTS_FILE), &bytes.counts).unwrap();
+    std::fs::write(dir.path().join(crate::tsv::NGRAM_FILE), &bytes.ngram).unwrap();
+    let (parsed, report) = crate::tsv::read::load(dir.path());
+    assert_eq!(report.skipped_lines, 0);
+    let (mut loaded, dropped) = Tables::from_rows(parsed, &c);
+    assert_eq!(dropped, 0);
+    assert_eq!(loaded.to_rows(), rows);
+    let rendered = render(&loaded.to_rows());
+    assert_eq!(
+        (rendered.words, rendered.counts, rendered.ngram),
+        (bytes.words, bytes.counts, bytes.ngram)
+    );
+    assert_eq!(loaded.weight("豪", &c), seed.weight("豪", &c));
+    assert_eq!(
+        loaded.personal_log_prob(&["人"], "天", &c),
+        seed.personal_log_prob(&["人"], "天", &c)
+    );
+    loaded.maintain_snapshot(&c).unwrap();
+    assert_eq!(loaded.to_rows(), rows);
+}
+
+#[test]
+fn a_trigram_keeps_its_context_text_after_other_references_are_evicted() {
+    let c = LearnerConfig {
+        max_counts: 0,
+        max_user_words: 0,
+        max_transitions: 1,
+        max_trigrams: 1,
+        ..config()
+    };
+    let rows = Rows {
+        ngrams: vec![NgramRow {
+            context: vec!["前词".into(), "前词".into()],
+            word: "后词".into(),
+            count: 1,
+        }],
+        ..Rows::default()
+    };
+    let (mut tables, dropped) = Tables::from_rows(rows.clone(), &c);
+    assert_eq!(dropped, 0);
+    assert_eq!(tables.to_rows().ngrams, rows.ngrams);
+    let context_id = id(&tables, "前词");
+    for i in 0..1_000 {
+        tables.apply(
+            &commit(vec![raw("x"), seg(&format!("词{i}"), true)], None, None),
+            &c,
+        );
+    }
+    assert_eq!(tables.interner.get("前词"), Some(context_id));
+    assert_eq!(tables.to_rows().ngrams, rows.ngrams);
 }

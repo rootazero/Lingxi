@@ -31,6 +31,6 @@ pub const TRIGRAM_DISCOUNT: f32 = 0.75;
 pub const EVICT_BATCH_DIVISOR: usize = 100;
 /// n-gram 越限时的小批淘汰量；一次超额更多时优先满足硬上限。
 pub const NGRAM_EVICT_BATCH: usize = 256;
-/// 驻留表压缩：空闲条目（驻留条数 − 活跃文本数）> max(活跃文本数 / 该值, COMPACT_MIN_SLACK) 时，落盘成功后压缩。
+/// 可选驻留槽压缩：空闲条目 > max(活跃文本数 / 该值, COMPACT_MIN_SLACK)。
 pub const COMPACT_SLACK_DIVISOR: usize = 4;
 pub const COMPACT_MIN_SLACK: usize = 1024;

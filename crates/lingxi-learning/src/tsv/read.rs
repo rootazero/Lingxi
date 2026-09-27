@@ -9,6 +9,7 @@ use super::validation::{context_word_ok, word_ok};
 use super::{
     COUNTS_FILE, CountRow, HEADER_PREFIX, NGRAM_FILE, NgramRow, Rows, WORDS_FILE, WordRow,
 };
+use crate::constants::{MAX_COUNTS, MAX_TRANSITIONS, MAX_USER_WORDS};
 use lingxi_engine::{MAX_SYLLABLES, MAX_TEXT_BYTES, syllable_id};
 
 pub fn load(dir: &Path) -> (Rows, LoadReport) {
@@ -28,9 +29,9 @@ pub(crate) fn load_with(
         };
         rows.tick = rows.tick.max(tick);
         match name {
-            WORDS_FILE => rows.words = parse_body(&body, parse_word, &mut report),
-            COUNTS_FILE => rows.counts = parse_body(&body, parse_count, &mut report),
-            _ => rows.ngrams = parse_body(&body, parse_ngram, &mut report),
+            WORDS_FILE => rows.words = parse_body(&body, parse_word, &mut report, MAX_USER_WORDS),
+            COUNTS_FILE => rows.counts = parse_body(&body, parse_count, &mut report, MAX_COUNTS),
+            _ => rows.ngrams = parse_body(&body, parse_ngram, &mut report, MAX_TRANSITIONS),
         }
     }
     (rows, report)
@@ -98,8 +99,19 @@ fn read_table(
     None
 }
 
-fn parse_body<T>(content: &str, parse: fn(&str) -> Option<T>, report: &mut LoadReport) -> Vec<T> {
-    let mut out = Vec::new();
+fn parse_body<T>(
+    content: &str,
+    parse: fn(&str) -> Option<T>,
+    report: &mut LoadReport,
+    cap_hint: usize,
+) -> Vec<T> {
+    // 满容量文件先分配行槽，避免解析过程中反复扩容形成额外峰值。
+    let lines = content
+        .lines()
+        .skip(1)
+        .filter(|line| !line.is_empty())
+        .count();
+    let mut out = Vec::with_capacity(lines.min(cap_hint));
     for line in content.lines().skip(1).filter(|line| !line.is_empty()) {
         match parse(line) {
             Some(row) => out.push(row),

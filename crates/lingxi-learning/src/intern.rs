@@ -5,6 +5,8 @@ use std::rc::Rc;
 
 use foldhash::HashMap;
 
+use crate::constants::INTERN_PENDING_CAPACITY;
+
 #[derive(Debug, Default)]
 pub struct Interner {
     ids: HashMap<Rc<str>, u32>,
@@ -85,6 +87,9 @@ impl Interner {
                 self.free.push(id);
             }
         }
+        if self.pending.capacity() > INTERN_PENDING_CAPACITY {
+            self.pending.shrink_to(INTERN_PENDING_CAPACITY);
+        }
     }
 
     pub fn stats(&self) -> (usize, usize, usize) {
@@ -132,6 +137,29 @@ impl Interner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bulk_reclaim_releases_pending_scratch_without_changing_live_ids() {
+        let mut interner = Interner::default();
+        for i in 0..50_000 {
+            let id = interner.intern(&format!("词{i}")).unwrap();
+            assert!(interner.retain(id));
+        }
+        interner.reclaim();
+        println!(
+            "pending scratch: len={} capacity={} bytes={}",
+            interner.pending.len(),
+            interner.pending.capacity(),
+            interner.pending.capacity() * std::mem::size_of::<u32>()
+        );
+        assert!(interner.pending.capacity() <= 1_024);
+        assert_eq!(interner.stats(), (50_000, 50_000, 0));
+        assert_eq!(interner.get("词49999"), Some(49_999));
+        assert!(interner.release(49_999));
+        interner.reclaim();
+        assert_eq!(interner.intern("替换"), Some(49_999));
+        assert_eq!(interner.text(0), Some("词0"));
+    }
 
     #[test]
     fn intern_is_idempotent_and_dense() {

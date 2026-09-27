@@ -34,3 +34,6 @@ pub const NGRAM_EVICT_BATCH: usize = 256;
 /// 可选驻留槽压缩：空闲条目 > max(活跃文本数 / 该值, COMPACT_MIN_SLACK)。
 pub const COMPACT_SLACK_DIVISOR: usize = 4;
 pub const COMPACT_MIN_SLACK: usize = 1024;
+
+/// 批量驻留回收后保留的待回收 id 临时槽，避免加载队列长期占用满表级空间。
+pub const INTERN_PENDING_CAPACITY: usize = 1_024;

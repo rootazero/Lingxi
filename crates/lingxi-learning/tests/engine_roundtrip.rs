@@ -227,3 +227,95 @@ fn sentence_start_learning_survives_persist_and_reopen() {
     let mut reopened = engine_on(&dir, config);
     assert_eq!(lead_at_start(&mut reopened, "hao"), "豪");
 }
+
+fn saved_heat(dir: &Path, text: &str) -> f32 {
+    let counts = std::fs::read_to_string(dir.join("counts.tsv")).unwrap();
+    counts
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\t');
+            (fields.next() == Some(text)).then(|| fields.next().unwrap().parse().unwrap())
+        })
+        .next()
+        .unwrap_or_else(|| panic!("{text} is absent from counts.tsv: {counts}"))
+}
+
+#[test]
+fn promoted_word_survives_persist_reopen() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("learn");
+    let config = LearnerConfig::default();
+    let mut engine = engine_on(&dir, config);
+    for _ in 0..START_ROUNDS {
+        engine.reset();
+        build_haode(&mut engine);
+    }
+    engine.reset();
+    engine.persist().unwrap();
+    let before = saved_heat(&dir, "豪的");
+    let before_ngram = std::fs::read_to_string(dir.join("ngram.tsv")).unwrap();
+    assert!(
+        !before_ngram
+            .lines()
+            .any(|line| line.starts_with("<s>\t豪的\t"))
+    );
+
+    let frame = type_keys(&mut engine, "haode");
+    assert_eq!(texts(&engine, &frame)[0], "豪的");
+    assert!(matches!(frame.candidates[0].text, TextRef::Static { word_id } if is_user(word_id)));
+    assert_eq!(
+        engine.handle(KeyEvent::Space).commit.as_deref(),
+        Some("豪的")
+    );
+    let last = engine.last_commit().unwrap();
+    assert_eq!((last.text.as_str(), last.syllables.len()), ("豪的", 2));
+    engine.persist().unwrap();
+    assert!(saved_heat(&dir, "豪的") > before + 1.0);
+    let ngram = std::fs::read_to_string(dir.join("ngram.tsv")).unwrap();
+    assert!(ngram.lines().any(|line| line == "<s>\t豪的\t1"), "{ngram}");
+
+    let mut reopened = engine_on(&dir, config);
+    let frame = type_keys(&mut reopened, "haode");
+    assert_eq!(texts(&reopened, &frame)[0], "豪的");
+    assert!(matches!(frame.candidates[0].text, TextRef::Static { word_id } if is_user(word_id)));
+    reopened.handle(KeyEvent::Space);
+    let last = reopened.last_commit().unwrap();
+    assert_eq!(last.text, "豪的");
+    assert_eq!(
+        last.syllables,
+        [
+            lingxi_engine::syllable_id("hao").unwrap(),
+            lingxi_engine::syllable_id("de").unwrap()
+        ]
+    );
+}
+
+#[test]
+fn hidden_word_requires_manual_rejoin_before_promotion() {
+    let root = tempfile::tempdir().unwrap();
+    let config = LearnerConfig {
+        heat_half_life: 1.0,
+        ..LearnerConfig::default()
+    };
+    let mut engine = engine_on(root.path(), config);
+    build_haode(&mut engine);
+    for keys in ["wo", "wo", "wo", "wo", "wo", "ni"] {
+        type_keys(&mut engine, keys);
+        engine.handle(KeyEvent::Space);
+    }
+    engine.persist().unwrap();
+    let frame = type_keys(&mut engine, "haode");
+    assert!(!offers_user_haode(&engine, &frame));
+    engine.handle(KeyEvent::Escape);
+
+    build_haode(&mut engine);
+    let frame = type_keys(&mut engine, "haode");
+    assert!(offers_user_haode(&engine, &frame));
+    let index = texts(&engine, &frame)
+        .iter()
+        .position(|text| text == "豪的")
+        .unwrap();
+    assert!(
+        matches!(frame.candidates[index].text, TextRef::Static { word_id } if is_user(word_id))
+    );
+}

@@ -96,10 +96,14 @@ impl Scenario {
 struct MeasuredLearner {
     inner: FileLearner,
     sizes: Rc<Cell<TableSizes>>,
+    capture_sizes: Rc<Cell<bool>>,
 }
 
 impl Learner for MeasuredLearner {
     fn user_words(&self) -> Option<&dyn UserLexicon> {
+        if self.capture_sizes.get() {
+            self.sizes.set(self.inner.table_sizes());
+        }
         self.inner.user_words()
     }
 
@@ -117,7 +121,6 @@ impl Learner for MeasuredLearner {
 
     fn on_commit(&mut self, commit: &Commit) {
         self.inner.on_commit(commit);
-        self.sizes.set(self.inner.table_sizes());
     }
 
     fn persist_hint(&self) -> bool {
@@ -141,7 +144,17 @@ struct Trial {
     _copy: tempfile::TempDir,
     engine: Engine,
     sizes: Rc<Cell<TableSizes>>,
+    capture_sizes: Rc<Cell<bool>>,
     start: TableSizes,
+}
+
+impl Trial {
+    /// 只在计时结束后取一次表大小；`reset` 会重建空词图并查询 learner 视图。
+    fn refresh_sizes(&mut self) {
+        self.capture_sizes.set(true);
+        self.engine.reset();
+        self.capture_sizes.set(false);
+    }
 }
 
 fn copy_tables(from: &Path) -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
@@ -168,16 +181,19 @@ fn trial(
     }
     let start = learner.table_sizes();
     let sizes = Rc::new(Cell::new(start));
+    let capture_sizes = Rc::new(Cell::new(false));
     let engine = Engine::new(Base::open(&options.dict)?, EngineConfig::new(scheme)).with_learner(
         Box::new(MeasuredLearner {
             inner: learner,
             sizes: sizes.clone(),
+            capture_sizes: capture_sizes.clone(),
         }),
     );
     Ok(Trial {
         _copy: copy,
         engine,
         sizes,
+        capture_sizes,
         start,
     })
 }
@@ -538,6 +554,7 @@ pub fn run(options: &Options) -> CommandResult {
                     return Err("trial start differs from baseline".into());
                 }
                 let (duration, visible) = measure(scenario, &mut state, &a, &b, &c, &d)?;
+                state.refresh_sizes();
                 let sizes = state.sizes.get();
                 check_caps(sizes, config)?;
                 writeln!(
@@ -592,6 +609,7 @@ pub fn run(options: &Options) -> CommandResult {
             };
             completed += 1;
             if completed % CHECK_EVERY == 0 || completed == options.churn_commits {
+                state.refresh_sizes();
                 let sizes = state.sizes.get();
                 check_caps(sizes, config)?;
                 if !churn_visible(&mut state.engine, &commit.text, &commit.keys) {

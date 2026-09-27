@@ -113,6 +113,16 @@ pub struct UserWords {
 }
 
 impl UserWords {
+    /// 单测观测增量有效项、已分配槽和快照墓碑的瞬时数量。
+    #[cfg(test)]
+    pub(crate) fn index_stats(&self) -> (usize, usize, usize) {
+        (
+            self.delta.keys().count(),
+            self.delta.slots.len(),
+            self.tombstones.len(),
+        )
+    }
+
     pub fn len(&self) -> usize {
         self.words.len()
     }

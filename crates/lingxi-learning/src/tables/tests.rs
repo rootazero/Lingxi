@@ -859,7 +859,7 @@ fn apply_enforces_zero_trigram_cap_without_changing_bigrams() {
 }
 
 #[test]
-fn churn_without_maintenance_reclaims_dead_texts() {
+fn churn_without_maintenance_records_index_and_resident_high_water() {
     let c = LearnerConfig {
         max_counts: 3,
         max_user_words: 2,
@@ -867,7 +867,33 @@ fn churn_without_maintenance_reclaims_dead_texts() {
         max_trigrams: 1,
         ..config()
     };
-    let mut tables = Tables::default();
+    let seed = Rows {
+        tick: 1,
+        words: [("旧一", "hao de"), ("旧二", "hao da")]
+            .into_iter()
+            .map(|(text, names)| WordRow {
+                text: text.into(),
+                syllables: syl(names),
+                tick: 1,
+            })
+            .collect(),
+        counts: ["旧一", "旧二"]
+            .into_iter()
+            .map(|text| CountRow {
+                text: text.into(),
+                heat: 2.0,
+                last_tick: 1,
+            })
+            .collect(),
+        ..Rows::default()
+    };
+    let (mut tables, dropped) = Tables::from_rows(seed, &c);
+    assert_eq!(dropped, 0);
+    let mut peak_delta = 0;
+    let mut peak_delta_slots = 0;
+    let mut peak_tombstones = 0;
+    let mut peak_resident_slots = 0;
+    let mut peak_sizes = TableSizes::default();
     for i in 0..40_000 {
         let text = format!("新词{i}");
         tables.apply(
@@ -878,11 +904,20 @@ fn churn_without_maintenance_reclaims_dead_texts() {
             ),
             &c,
         );
+        let (delta, delta_slots, tombstones) = tables.words.index_stats();
+        let (active, slots, free) = tables.intern_stats();
+        let sizes = tables.sizes();
+        peak_delta = peak_delta.max(delta);
+        peak_delta_slots = peak_delta_slots.max(delta_slots);
+        peak_tombstones = peak_tombstones.max(tombstones);
+        peak_resident_slots = peak_resident_slots.max(slots);
+        peak_sizes.user_words = peak_sizes.user_words.max(sizes.user_words);
+        peak_sizes.counts = peak_sizes.counts.max(sizes.counts);
+        peak_sizes.ngrams = peak_sizes.ngrams.max(sizes.ngrams);
+        assert_eq!(active + free, slots);
         if i % 1_000 == 0 {
-            let (active, slots, free) = tables.intern_stats();
             assert!(active <= 16, "active={active}, i={i}");
             assert!(slots <= 32, "slots={slots}, i={i}");
-            assert_eq!(active + free, slots);
             let rows = tables.to_rows();
             assert!(rows.words.iter().all(|row| !row.text.is_empty()));
             assert!(rows.ngrams.iter().all(|row| !row.word.is_empty()));
@@ -896,6 +931,19 @@ fn churn_without_maintenance_reclaims_dead_texts() {
             );
         }
     }
+    println!(
+        "high-water: delta={peak_delta}, delta_slots={peak_delta_slots}, tombstones={peak_tombstones}, resident_slots={peak_resident_slots}, tables={peak_sizes:?}"
+    );
+    assert!((1..=c.max_user_words).contains(&peak_delta));
+    assert!(peak_delta_slots <= c.max_user_words);
+    assert!(
+        (1..=2).contains(&peak_tombstones),
+        "snapshot tombstones were exercised"
+    );
+    assert!(peak_resident_slots <= 32);
+    assert!(peak_sizes.user_words <= c.max_user_words);
+    assert!(peak_sizes.counts <= c.max_counts);
+    assert!(peak_sizes.ngrams <= c.max_transitions);
     let before = tables.to_rows();
     let (loaded, dropped) = Tables::from_rows(before.clone(), &c);
     assert_eq!(dropped, 0);

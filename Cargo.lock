@@ -283,6 +283,7 @@ name = "lingxi-learning"
 version = "0.1.0"
 dependencies = [
  "foldhash",
+ "lingxi-dict",
  "lingxi-engine",
  "lingxi-learning",
  "proptest",

@@ -2,7 +2,9 @@
 //! `on_commit` 的全部逻辑；`to_rows` / `from_rows` 在内存表与 TSV 行之间转换；`compact_if_bloated`
 //! 回收被淘汰文本占着的驻留 id。
 use foldhash::HashSet;
-use lingxi_engine::{Commit, CommittedSegment, SENTENCE_START, SegmentSource};
+use lingxi_engine::{
+    Commit, CommittedSegment, SENTENCE_START, SegmentSource, SyllableSpec, UserLexicon,
+};
 
 use crate::config::LearnerConfig;
 use crate::constants::{COMPACT_MIN_SLACK, COMPACT_SLACK_DIVISOR};
@@ -51,9 +53,7 @@ impl Tables {
     }
 
     pub fn user_words(&self) -> Option<&dyn lingxi_engine::UserLexicon> {
-        self.words
-            .dict()
-            .map(|dict| dict as &dyn lingxi_engine::UserLexicon)
+        self.words.has_visible().then_some(self as &dyn UserLexicon)
     }
 
     pub fn epoch(&self) -> u32 {
@@ -81,7 +81,7 @@ impl Tables {
             .personal_log_prob(v, self.interner.get(word), config)
     }
 
-    /// 一次正向上屏（spec §8.1–§8.3）：tick 加一、计数、n-gram、建词、容量上限、必要时重建。
+    /// 一次正向上屏（spec §8.1–§8.3）：tick 加一、计数、n-gram、建词、容量上限、应用待可见性变更。
     pub fn apply(&mut self, commit: &Commit, config: &LearnerConfig) {
         self.tick = self.tick.saturating_add(1);
         let mut chain: Vec<u32> = Vec::new();
@@ -97,8 +97,8 @@ impl Tables {
         for segment in &commit.segments {
             self.learn_segment(segment, &mut chain, config);
         }
-        let wants_rebuild = self.learn_joined(commit, config);
-        self.enforce_caps(wants_rebuild, config);
+        self.learn_joined(commit, config);
+        self.enforce_caps(config);
     }
 
     /// `Raw` 段、不可存的文本与恰为句首记号 `<s>` 的文本打断 n-gram 链；含空格的文本计数但不进链。
@@ -136,18 +136,16 @@ impl Tables {
         chain.push(id);
     }
 
-    /// 拼接词记 `EXPLICIT_SELECTION_WEIGHT` 份；`exists == false` 且合法时建词。返回是否需要重建：
-    /// 已在词表但因热度低于隐藏阈而不在词典里的词，引擎同样报 `exists == false`，这次的份数可能
-    /// 把它拉回阈上，所以不论 `insert` 是否新建都请求重建（可建集合没变时重建不涨 epoch）。
-    fn learn_joined(&mut self, commit: &Commit, config: &LearnerConfig) -> bool {
+    /// 拼接词记显式选择份数；`exists == false` 时插入或重新检查隐藏词的可见性。
+    fn learn_joined(&mut self, commit: &Commit, config: &LearnerConfig) {
         let Some(joined) = &commit.joined else {
-            return false;
+            return;
         };
         if !word_ok(&joined.text) {
-            return false;
+            return;
         }
         let Some(id) = self.interner.intern(&joined.text) else {
-            return false;
+            return;
         };
         self.counts.add(
             id,
@@ -156,18 +154,17 @@ impl Tables {
             config.heat_half_life,
         );
         if joined.exists || !valid_word(&joined.syllables, &joined.text) {
-            return false;
+            return;
         }
         let key = WordKey {
             text: id,
             syllables: joined.syllables.clone(),
         };
         self.words.insert(key, self.tick);
-        true
     }
 
-    /// 容量上限；建词或复现隐藏词（`wants_rebuild`）、淘汰或有推迟的重建时直接重建用户词典。返回丢弃的条目数。
-    fn enforce_caps(&mut self, wants_rebuild: bool, config: &LearnerConfig) -> u32 {
+    /// 容量上限与待可见性变更；不构建快照。返回丢弃的条目数。
+    fn enforce_caps(&mut self, config: &LearnerConfig) -> u32 {
         let (tick, half_life) = (self.tick, config.heat_half_life);
         let evicted_counts = self
             .counts
@@ -178,13 +175,13 @@ impl Tables {
             counts.heat_now(id, tick, half_life)
         });
         let halved = self.ngram.halve_over(config.max_transitions);
-        if wants_rebuild || evicted_words > 0 || self.words.is_pending() {
-            self.rebuild(config);
+        if self.words.is_pending() {
+            self.apply_visibility(config);
         }
         saturate(evicted_counts + evicted_words + halved)
     }
 
-    /// `persist` 用：可见集合变了只标记待重建（合成中用户词 id 保持有效）。
+    /// `persist` 用：只标记待可见性变更，合成中用户词 id 保持有效。
     pub fn mark_pending_rebuild(&mut self, config: &LearnerConfig) {
         let (counts, tick, half_life) = (&self.counts, self.tick, config.heat_half_life);
         self.words.mark_if_changed(
@@ -194,21 +191,25 @@ impl Tables {
         );
     }
 
-    /// 引擎在合成为空时调用（`Learner::rebuild_if_pending`）。
+    /// 兼容旧 trait 名称；引擎在合成为空时应用可见性，不重建快照。
     pub fn rebuild_if_pending(&mut self, config: &LearnerConfig) {
         if self.words.is_pending() {
-            self.rebuild(config);
+            self.apply_visibility(config);
         }
     }
 
-    /// 可建集合（热度 ≥ 隐藏阈的合法词）变了才重建；判定是增量的（`UserWords::refresh`）。
-    fn rebuild(&mut self, config: &LearnerConfig) {
-        let (counts, tick, half_life) = (&self.counts, self.tick, config.heat_half_life);
-        self.words.rebuild_if_changed(
-            |id| counts.heat_now(id, tick, half_life),
-            config.user_word_hide_heat,
-            &self.interner,
-        );
+    /// 应用可见性不构建词典；调用者已经清空合成。
+    fn apply_visibility(&mut self, config: &LearnerConfig) {
+        self.words
+            .apply_visibility(&self.counts, self.tick, config, &self.interner);
+    }
+
+    pub fn maintain_snapshot(
+        &mut self,
+        config: &LearnerConfig,
+    ) -> Result<bool, lingxi_dict::Error> {
+        self.rebuild_if_pending(config);
+        self.words.maintain_snapshot(&self.interner)
     }
 
     /// 全部表按文本排序成 TSV 行（落盘内容确定，便于比对）。
@@ -308,7 +309,9 @@ impl Tables {
                 dropped = dropped.saturating_add(1);
             }
         }
-        dropped = dropped.saturating_add(tables.enforce_caps(true, config));
+        dropped = dropped.saturating_add(tables.enforce_caps(config));
+        // 加载允许打包；失败时可见增量仍保留，显式维护可以重试。
+        let _ = tables.maintain_snapshot(config);
         (tables, dropped)
     }
 
@@ -358,7 +361,7 @@ impl Tables {
         let mut live: HashSet<u32> = HashSet::default();
         live.extend(self.counts.iter().map(|(id, _)| id));
         live.extend(self.words.text_ids());
-        // 当前用户词典里的文本（可能已被淘汰出词表、等下次重建才消失）也要保住驻留 id
+        // 快照与尚待隐藏的增量词也要保住驻留 id
         live.extend(
             self.words
                 .book_keys(&self.interner)
@@ -367,5 +370,42 @@ impl Tables {
         );
         live.extend(self.ngram.ids());
         live.into_iter().collect()
+    }
+}
+
+impl UserLexicon for Tables {
+    fn lookup(&self, specs: &[SyllableSpec]) -> Vec<u32> {
+        let mut ids = self.words.lookup_delta(specs, &self.interner);
+        if let Some(dict) = self.words.dict() {
+            ids.extend(
+                dict.lookup(specs)
+                    .into_iter()
+                    .filter(|&id| self.words.snapshot_visible(id)),
+            );
+        }
+        ids
+    }
+
+    fn text(&self, local_id: u32) -> Option<&str> {
+        if let Some(key) = self.words.delta_key(local_id) {
+            return self.interner.text(key.text);
+        }
+        self.words.snapshot_visible(local_id).then_some(())?;
+        self.words.dict()?.text(local_id)
+    }
+
+    fn key_of(&self, local_id: u32) -> Option<Vec<u16>> {
+        if let Some(key) = self.words.delta_key(local_id) {
+            return Some(key.syllables.clone());
+        }
+        self.words.snapshot_visible(local_id).then_some(())?;
+        self.words.dict()?.key_of(local_id)
+    }
+
+    fn find(&self, syllables: &[u16], text: &str) -> Option<u32> {
+        let specs: Vec<_> = syllables.iter().map(|&s| SyllableSpec::exact(s)).collect();
+        self.lookup(&specs)
+            .into_iter()
+            .find(|&id| self.text(id) == Some(text))
     }
 }

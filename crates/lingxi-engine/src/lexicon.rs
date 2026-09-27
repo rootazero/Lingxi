@@ -8,11 +8,19 @@ pub const USER_WORD_TAG: u32 = 0x8000_0000;
 /// 用户词本地下标中的增量层标记。
 pub const DELTA_USER_TAG: u32 = 0x4000_0000;
 
-/// 学习层提供的用户词只读视图。本地 id 可来自快照或增量层。
+/// 学习层提供的当前可见用户词视图。本地 id 不带 `USER_WORD_TAG`；快照下标小于
+/// `DELTA_USER_TAG`，增量下标加上 `DELTA_USER_TAG`。调用者统一包装 user 高位。
+///
+/// 合成非空时，可见性与已发布 id 的文本/规范键必须保持稳定；隐藏、删除、槽复用或
+/// 合并使旧 id 失效时，提供方须推进 learner epoch，让引擎在合成清空后重解析上下文。
 pub trait UserLexicon {
+    /// 返回逐位匹配的可见 id；同音同字只返回一个，增量版本优先。
     fn lookup(&self, specs: &[SyllableSpec]) -> Vec<u32>;
+    /// 仅解析当前可见的本地 id；无效或隐藏 id 返回 None。
     fn text(&self, local_id: u32) -> Option<&str>;
+    /// 返回当前可见词的完整规范音节键。
     fn key_of(&self, local_id: u32) -> Option<Vec<u16>>;
+    /// 同时匹配规范音节与文本，遵守 lookup 的可见性与去重规则。
     fn find(&self, syllables: &[u16], text: &str) -> Option<u32>;
 }
 

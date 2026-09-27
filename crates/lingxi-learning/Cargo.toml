@@ -16,6 +16,7 @@ testkit = []
 [dependencies]
 foldhash.workspace = true
 lingxi-engine.workspace = true
+lingxi-dict.workspace = true
 
 [dev-dependencies]
 # 端到端测试（tests/engine_roundtrip.rs）用引擎 testkit 的样例词库与语言模型。

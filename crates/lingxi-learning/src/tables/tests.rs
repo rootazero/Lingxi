@@ -64,9 +64,18 @@ fn id(t: &Tables, text: &str) -> u32 {
 }
 
 fn user_texts(t: &Tables) -> Vec<String> {
-    t.words.dict().map_or_else(Vec::new, |d| {
-        d.entries().map(|e| e.text.to_string()).collect()
-    })
+    let mut texts: Vec<_> = t
+        .words
+        .book_keys(&t.interner)
+        .into_iter()
+        .filter_map(|key| {
+            let text = t.interner.text(key.text)?;
+            t.user_words()?.find(&key.syllables, text)?;
+            Some(text.to_owned())
+        })
+        .collect();
+    texts.sort();
+    texts
 }
 
 fn haode() -> Commit {
@@ -277,16 +286,16 @@ fn a_spaced_text_breaks_the_chain_on_both_sides() {
 }
 
 #[test]
-fn a_new_joined_word_is_created_with_initial_heat_and_rebuilt_at_once() {
+fn a_new_joined_word_is_created_with_initial_heat_and_visible_at_once() {
     let c = config();
     let mut t = Tables::default();
     t.apply(&haode(), &c);
     assert_eq!(user_texts(&t), ["豪的"]);
-    assert_eq!(t.epoch(), 1);
+    assert_eq!(t.epoch(), 0);
     assert_eq!(heat(&t, "豪的"), 2.0);
     assert_eq!(t.sizes().user_words, 1);
     t.apply(&haode(), &c);
-    assert_eq!(t.epoch(), 1, "same word again: no rebuild");
+    assert_eq!(t.epoch(), 0, "same word again: no invalidation");
 }
 
 #[test]
@@ -323,7 +332,7 @@ fn persist_only_marks_and_the_rebuild_waits_for_the_engine() {
     assert_eq!(user_texts(&t), ["豪的"], "persist only marks");
     t.rebuild_if_pending(&c);
     assert!(t.user_words().is_none());
-    assert_eq!(t.epoch(), 2);
+    assert_eq!(t.epoch(), 1);
 }
 
 #[test]
@@ -342,13 +351,13 @@ fn a_rejoined_hidden_word_is_visible_right_after_the_commit() {
     assert!(t.user_words().is_none(), "decayed below the hide threshold");
     assert_eq!(
         (t.sizes().user_words, t.epoch()),
-        (1, 2),
+        (1, 1),
         "hidden, not evicted"
     );
     // 引擎看不到隐藏的词，报 exists == false；份数把它拉回阈上，本次上屏后即可见
     t.apply(&haode(), &c);
     assert_eq!(user_texts(&t), ["豪的"]);
-    assert_eq!(t.epoch(), 3);
+    assert_eq!(t.epoch(), 2);
 }
 
 #[test]
@@ -611,4 +620,144 @@ fn from_rows_rejects_reserved_positions_before_interning() {
     assert_eq!(rows.ngrams[0].context, ["<s>"]);
     assert_eq!(rows.ngrams[1].context, ["<s>", "好"]);
     assert_eq!(crate::tsv::write::render(&rows).dropped, 0);
+}
+
+#[test]
+fn new_word_is_visible_without_snapshot_rebuild() {
+    use lingxi_engine::lexicon::DELTA_USER_TAG;
+    let c = config();
+    let mut seed = Tables::default();
+    seed.apply(
+        &commit(Vec::new(), None, joined("甲乙", "jia yi", false)),
+        &c,
+    );
+    let (mut t, _) = Tables::from_rows(seed.to_rows(), &c);
+    let before = t.epoch();
+    let snapshot = t.words.dict().unwrap() as *const _;
+    let old_id = t
+        .user_words()
+        .unwrap()
+        .find(&syl("jia yi"), "甲乙")
+        .unwrap();
+    t.apply(&haode(), &c);
+    let view = t.user_words().unwrap();
+    let new_id = view.find(&syl("hao de"), "豪的").unwrap();
+    assert_ne!(new_id & DELTA_USER_TAG, 0, "new words must use delta IDs");
+    assert_eq!(t.words.dict().unwrap() as *const _, snapshot);
+    assert_eq!(t.words.dict().unwrap().entries().count(), 1);
+    assert_eq!(view.text(old_id), Some("甲乙"));
+    assert_eq!(
+        t.epoch(),
+        before,
+        "adding a word invalidates no existing ID"
+    );
+}
+
+#[test]
+fn delta_lookup_matches_every_spec_position() {
+    use lingxi_engine::SyllableSpec;
+    let c = config();
+    let mut t = Tables::default();
+    for (text, key) in [("豪的", "hao de"), ("好哒", "hao da"), ("海的", "hai de")] {
+        t.apply(&commit(Vec::new(), None, joined(text, key, false)), &c);
+    }
+    let view = t.user_words().unwrap();
+    let specs = [SyllableSpec::range(115, 119), SyllableSpec::range(63, 67)];
+    let mut texts: Vec<_> = view
+        .lookup(&specs)
+        .into_iter()
+        .map(|id| view.text(id).unwrap())
+        .collect();
+    texts.sort();
+    assert_eq!(texts, ["海的", "豪的"]);
+    assert!(
+        view.lookup(&[SyllableSpec::exact(119), SyllableSpec::exact(221)])
+            .is_empty()
+    );
+    assert!(
+        t.words.dict().is_none(),
+        "queries must not build a snapshot"
+    );
+}
+
+#[test]
+fn tombstone_hides_evicted_snapshot_word() {
+    let c = LearnerConfig {
+        max_user_words: 1,
+        ..config()
+    };
+    let mut seed = Tables::default();
+    seed.apply(&haode(), &c);
+    let (mut t, _) = Tables::from_rows(seed.to_rows(), &c);
+    let old = t
+        .user_words()
+        .unwrap()
+        .find(&syl("hao de"), "豪的")
+        .unwrap();
+    let before = t.epoch();
+    t.apply(
+        &commit(Vec::new(), None, joined("好哒", "hao da", false)),
+        &c,
+    );
+    assert_eq!(
+        t.words.dict().unwrap().text(old),
+        Some("豪的"),
+        "old snapshot stays packed"
+    );
+    assert_eq!(t.user_words().unwrap().find(&syl("hao de"), "豪的"), None);
+    assert_eq!(t.user_words().unwrap().text(old), None);
+    assert!(t.epoch() > before);
+    t.apply(&haode(), &c);
+    let view = t.user_words().unwrap();
+    let specs: Vec<_> = syl("hao de")
+        .into_iter()
+        .map(lingxi_engine::SyllableSpec::exact)
+        .collect();
+    assert_eq!(view.lookup(&specs).len(), 1);
+    assert_eq!(view.text(view.lookup(&specs)[0]), Some("豪的"));
+}
+
+#[test]
+fn trait_backed_delta_ids_round_trip_through_engine_lexicon() {
+    use lingxi_engine::lexicon::{Lexicon, is_delta_user, user_index};
+    let base = lingxi_engine::testkit::sample_dictionary();
+    let mut t = Tables::default();
+    t.apply(&haode(), &config());
+    let lexicon = Lexicon::new(&base, t.user_words());
+    let key = syl("hao de");
+    let id = lexicon.find_user(&key, "豪的").unwrap();
+    assert!(is_delta_user(id));
+    assert_eq!(lexicon.text(id), Some("豪的"));
+    assert_eq!(lexicon.key_of(id), Some(key.clone()));
+    let specs: Vec<_> = key.iter().copied().map(SyllableSpec::exact).collect();
+    assert_eq!(lexicon.lookup(&specs, 0), [id]);
+    assert_eq!(t.user_words().unwrap().text(user_index(id)), Some("豪的"));
+    assert_eq!(lexicon.find_user(&syl("hao di"), "豪的"), None);
+    assert_eq!(lexicon.find_user(&key, "好的"), None);
+    assert_eq!(lexicon.find_user(&[], "豪的"), None);
+    assert_eq!(lexicon.text(u32::MAX), None);
+    assert_eq!(lexicon.key_of(u32::MAX), None);
+    assert!(t.lookup(&[]).is_empty());
+    assert!(t.lookup(&[SyllableSpec::exact(119); 9]).is_empty());
+}
+
+#[test]
+fn reused_delta_slot_advances_epoch_before_publishing_a_different_word() {
+    let c = LearnerConfig {
+        max_user_words: 1,
+        ..config()
+    };
+    let mut t = Tables::default();
+    t.apply(&haode(), &c);
+    let id = t.find(&syl("hao de"), "豪的").unwrap();
+    let epoch = t.epoch();
+    t.apply(
+        &commit(Vec::new(), None, joined("好哒", "hao da", false)),
+        &c,
+    );
+    assert!(t.epoch() > epoch);
+    assert_eq!(t.find(&syl("hao de"), "豪的"), None);
+    assert_eq!(t.find(&syl("hao da"), "好哒"), Some(id));
+    assert_eq!(t.text(id), Some("好哒"));
+    assert_eq!(t.key_of(id), Some(syl("hao da")));
 }

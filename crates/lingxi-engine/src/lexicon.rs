@@ -100,6 +100,19 @@ impl<'a> Lexicon<'a> {
                 .map(user_id)
         })
     }
+
+    /// 只在当前可见用户词典中按规范音节与文本查找；不回退到 base。
+    pub fn find_user(&self, syllables: &[u16], text: &str) -> Option<WordId> {
+        if syllables.is_empty() || syllables.len() > MAX_SYLLABLES {
+            return None;
+        }
+        let user = self.user?;
+        let specs: Vec<SyllableSpec> = syllables.iter().map(|&s| SyllableSpec::exact(s)).collect();
+        user.lookup(&specs)
+            .into_iter()
+            .find(|&index| index < USER_WORD_TAG && user.text(index) == Some(text))
+            .map(user_id)
+    }
 }
 
 #[cfg(test)]
@@ -218,5 +231,21 @@ mod tests {
         assert_eq!(lexicon.find(&syl("hao de"), "号的"), None);
         assert_eq!(lexicon.find(&[], "好的"), None);
         assert_eq!(lexicon.find(&[1; 9], "好的"), None);
+    }
+
+    #[test]
+    fn find_user_only_reads_visible_user_book() {
+        let base = sample_dictionary();
+        let key = syl("hao de");
+        let plain = Lexicon::new(&base, None);
+        assert_eq!(plain.find_user(&key, "好的"), None);
+
+        let user = book(&[("好的", "hao de")]);
+        let lexicon = Lexicon::new(&base, Some(&user));
+        assert_eq!(lexicon.find_user(&key, "好的"), Some(user_id(0)));
+        assert_eq!(lexicon.find_user(&syl("hao di"), "好的"), None);
+        assert_eq!(lexicon.find_user(&key, "豪的"), None);
+        assert_eq!(lexicon.find_user(&[], "好的"), None);
+        assert_eq!(lexicon.find_user(&[1; 9], "好的"), None);
     }
 }

@@ -216,6 +216,7 @@ tools/corpus      Python：维基与 LCCC 下载、OpenCC 繁转简、清洗切�
 - 输出前 K = 3 条全覆盖路径，按文本去重，全部进候选列表（§7.3 第 1 条），这 K 条也是（lingxi-ai 的）`SentenceScorer` 的输入集合（2026-09-23 修订（方向）：原写「分期 4 的」）；`explain` 另列落选路径（2026-09-23 修订（分期 3.5）：原写「只有第一条进候选列表，其余只供 `explain` 与 `SentenceScorer` 重打分」）。
 
 ### 7.3 候选组装
+2026-09-27 修订（B 批，同文本用户词身份）：整句仍先评分、按文本取 K = 3 条并按 R1 分层；在组装时，对至少两条词弧组成、每条弧均为 `Exact`、无 `Raw` 且覆盖全部剩余键的整句，依次拼接各弧的规范音节键。若当前可见用户词典中存在同规范键、同文本的用户词，则在整句原位置输出该用户词 id 的 `Static/Word` 候选，键覆盖与预编辑边界仍取原整句。之后按文本去重，前缀层不再重复该文本。`Fuzzy`、`Correction`、`Abbrev`、`Partial` 或 `Raw` 路径不触发；同字异音不触发；单词弧仍按既有退化规则处理。本段收窄下文“每条为 `Sentence`/`Owned`”的旧描述，不改变整句评分、R1、R2/R3 或补全次序。详见 [B 批设计](2026-09-27-candidate-identity-design.md)。
 总序（2026-09-23 修订（分期 3.5），`candidates/assemble.rs`）：整句 K 条 → 前缀与补全统一归并 → 按文本去重 → 截到 `MAX_CANDIDATES`（2026-09-24 修订（分期 4）：原写「整句 K 条 → 前缀词（覆盖键数降序，同覆盖内第一层先于第二层，与分期 3 相同）→ 补全词 → 按文本去重 → 截到 `MAX_CANDIDATES`」；补全段落式拼在全部前缀词之后，进不了首页，故并入归并，裁决 R2）。分期 3.5 前只取最优整句一条、无补全。
 - 统一归并键（2026-09-24 修订（分期 4），裁决 R2、R3）：前缀候选与补全候选按 `(覆盖键数 desc, 完整匹配 desc, 全 Exact desc, 用户词 desc, 转移分 desc, 词 id asc)` 一次排序。「完整匹配」前缀词为是、补全词为否（补全词的音节键长于已输入部分）；「全 Exact」即 `spelling.is_exact()`；「用户词」项定义为 `is_user(id) && all_exact`（`lingxi-engine::lexicon::is_user`，§7.5），即用户词优先只在第一层。补全的覆盖键数是全部剩余键数，于是补全紧跟同覆盖键数的完整词之后、先于覆盖更短的词。
 1. 整句 n-best：§7.2 输出的 `SENTENCE_ALTERNATIVES` = 3 条全覆盖路径按文本去重后全部进候选，先按「不含简拼与半音节」分层（`abbrev + partial == 0` 为第一层），层内按分数降序；模糊音与纠错句与全精确句同在第一层，只靠拼写惩罚（§7.2）比分（2026-09-24 修订（分期 4），裁决 R1：原写「按 `(exact_keys desc, score desc)` 排序，于是全精确整句先于含简拼、半音节、模糊音或纠错的整句」——`exact_keys` 只数 `Exact` 边，模糊音与纠错句因此排在同层任何全精确句之后，见 §13。实现：`lattice::Trace` 与 `Sentence` 增加 abbrev、partial 条数的累加字段，排序键换成分层字段；黄金用例按新规则翻转并改名为 `fuzzy_z_zh_sentence_ranks_by_score_against_an_exact_rival`、`one_neighbor_key_typo_sentence_ranks_by_score_against_an_exact_rival`（原名 `fuzzy_z_zh_sentence_stays_in_tier_behind_an_exact_rival`、`one_neighbor_key_typo_sentence_stays_in_tier_behind_an_exact_rival`，2026-09-24 修订（分期 4））；新分层下重扫 `fuzzy_penalty` 与 `correction_penalty`，终值回写 `constants.rs` 与附录 B）（2026-09-23 修订（分期 3.5）：原只取最优一条）。整句路径里的用户词不加结构优先，只靠个人插值分（§8.2）（2026-09-24 修订（分期 4），裁决 R3）。每条为 `Sentence`/`Owned`；若是单个词库词，退化为 `Static` 并与下面去重；若全是占位弧，为 `Raw`/`Owned`（原字母），让空格也能把无法解释的输入上屏（2026-09-20 修订（计划 3））。这 K 条就是 `SentenceScorer` 的输入集合，代码在接缝位置注释标明。
@@ -226,6 +227,7 @@ tools/corpus      Python：维基与 LCCC 下载、OpenCC 繁转简、清洗切�
 - 单次合成按键上限 48（含已上屏段的键），超出的字符忽略并在 `Frame` 里标记。
 
 ### 7.4 上屏流程
+2026-09-27 修订（B 批）：§7.3 命中的同文本用户词按一个显式点选的 `SegmentSource::User(id)` 段上屏；`last_commit` 指向该用户词，`Commit.joined = None`。句首记 `<s> → 用户词`，有前词时记 `前词 → 用户词`，热度按显式点选增加 2 份。学习关闭时仍能选该候选，但不调用 `on_commit`。未命中的整句继续逐弧展开。
 - `Select(i)` 选中全覆盖候选：`Frame.commit = Some(已上屏段文本 + 候选文本)`，合成清空，引擎记住末词（`Static` 是词本身，整句取末弧的词，以占位弧结尾或 `Raw` 记无；2026-09-24 修订（分期 4）：记为 `last_commit: Option<LastWord { id, text, syllables }>`，原写 `last_commit_word`，§8.1「id 稳定性」），调用 `Learner::on_commit`（分期 4；分期 3 只留调用点）。`i` 越界回显当前状态（2026-09-20 修订（计划 3））。
 - 上屏回调（2026-09-24 修订（分期 4）：原写「调用 `Learner::on_commit`」，参数为段切片加前文）：挂了 learner 且学习开启（`set_learning(true)`，默认）时，全覆盖上屏以一个 `Commit`（§8.1）调用 `Learner::on_commit(&Commit)`：`segments` 是已上屏段依次加本次候选段；`selected` 按候选来源定（`Word` / `Char` / `Completion` 为 `true`，含 `Space` 选中第 0 位；`Sentence` 为 `false` 并展开成逐词段，单词库词退化成 `Static` 的整句按 `Word`，占位弧段为 `Raw`），各段 `syllables` 取 `key_of` 规范键；`context` 是 `last_commit` 的文本，作为个人 n-gram 的前文；`last_commit` 为空（引擎新建、`reset()` 后、上次上屏以占位弧或 `Raw` 结尾、`Enter` 上屏时留有原始字母、末词重解析失败）时 `context = None`，表示句首——与打分侧 `Context::Start` 是同一条件——学习层据此以 `<s>` 起链（§8.2）（2026-09-24 修订（分期 4，句首上下文））；`joined` 由引擎按建词规则填充（§8.1）。每次正向上屏 learner 的逻辑 tick 加一（§8.3）；`on_commit` 之后引擎检查 `user_words_epoch()`，变化则重解析末词 id（§8.1）。学习关闭时不调 `on_commit`、不推进 tick，用户词仍可查。无 learner 时行为与分期 3.5 逐字节相同。
 - 选中部分候选：追加到已上屏段 `{text, last_word, keys, syllables, source}`，剩余按键以该词为上下文重放（2026-09-24 修订（分期 4）：原写 `{text, last_word, keys}`；`composition::Segment` 补音节 id 序列与来源，供 `CommittedSegment`）。
@@ -235,6 +237,7 @@ tools/corpus      Python：维基与 LCCC 下载、OpenCC 繁转简、清洗切�
 - preedit 格式：已上屏段各成一个 `Committed` 段；剩余按键按最优整句路径的音节边界分 `Pending` 组，组间空格（全拼即按音节分组的原始字母，双拼即两键一组的原始键）；占位弧显示为 `Raw`。整句路径必然全覆盖，不再有「未匹配尾部」（2026-09-20 修订（计划 3））。
 
 ### 7.5 引擎 API
+2026-09-27 修订（B 批）：`Lexicon::find_user(syllables, text) -> Option<WordId>` 只查当前可见用户词典中的规范键和文本，返回带高位标记的 id；不能以先查 base 的 `Lexicon::find` 代替。公开 `Candidate`、`Learner` 类型与 `Engine` 方法签名保持不变。
 
 ```rust
 pub struct Engine { /* base, config, composition, lattice, last_commit, learner, learning, dirty, reset_pending, user_epoch */ }
@@ -287,6 +290,7 @@ pub struct ArcTrace { pub text: String, pub key_range: (u16, u16), pub unigram: 
 2026-09-24 修订（分期 4）：本节按分期 4 的 brainstorm 整节重写。八项裁决：R1–R3 是排序规则（§7.3），R4 时间来源与宿主驱动落盘（§5.2、§8.3），R5 用户词典接入（§7.5、§8.2），R6 建词条件（§8.1），R7 权重模型（§8.2），R8 学习回归测试（§11）。作废条款在各条以「原写」记录。同日按独立审查修补（用户词 id 稳定性、建词护栏归引擎、脏标记归引擎、热度只存一份、三元停放等），修补处并入各条，改动本节初稿处记「初稿写」。
 
 ### 8.1 Learner trait 与上屏记录（定义在 `lingxi-engine`）
+2026-09-27 修订（B 批）：同位采用用户词身份后的 `Commit` 恰含一个 `User` 点选段，该段规范键取用户词典。用户词 id 若在上屏后的词典重建中失效，仍沿本节既有 epoch 重解析契约处理；不新增学习字段或文件格式。
 
 ```rust
 pub trait Learner {
@@ -320,6 +324,7 @@ pub enum LearnError { Io(std::io::Error), Persist { file: String, source: std::i
 - 无 learner 时引擎行为与分期 3.5 逐字节相同。
 
 ### 8.2 内存表
+2026-09-27 修订（B 批）：可见用户词经同文本整句被选中时，计数表给该词增加 `EXPLICIT_SELECTION_WEIGHT` 份，个人 n-gram 把该词作为一个后继。隐藏词不在可见用户词典中，不能由候选身份匹配复活；仍须手动逐段点选，再按既有建词规则复活。
 
 - 字符串驻留：文本 → u32 id，一张表（`foldhash`）。学习数据一律以文本为键（§3）。驻留表用 `Rc<str>`，让哈希键与按 id 取的文本共享一次分配；`persist` 成功后压缩驻留表，丢弃已无引用的文本（实现常数 `COMPACT_SLACK_DIVISOR`、`COMPACT_MIN_SLACK`，learning，不可调），压缩不改变表内容、用户词典与 `user_words_epoch`（2026-09-24 修订（分期 4）：原写只有「一张表」）。
 - 计数表（热度只存一份，裁决 R7）：按文本记 `(heat: f32, last_tick: u32)`，base 词与用户词都记。读：`heat_now = heat · 2^(−(tick − last_tick) / H)`，`H = HEAT_HALF_LIFE`，默认 200 次上屏。写：先把 `heat` 折算到当前 tick，再累加本次份数，`last_tick = tick`。上限 5 万条，超限淘汰热度最低者，一次淘汰到上限的 99%（实现常数 `EVICT_BATCH_DIVISOR` = 100，learning，不可调），避免满容量下每次上屏都做 O(n) 扫描（2026-09-24 修订（分期 4））。原写「选择计数：id → 次数；上限 5 万条，超限整体减半并丢弃归零项」；初稿写计数表与用户词表各存一份热度。
@@ -400,6 +405,7 @@ pub enum LearnError { Io(std::io::Error), Persist { file: String, source: std::i
 2026-09-26 修订（学习数据安全）：`LearnError::LoadBlocked` 标识加载状态不完整导致的保存保护，与正常写入时的 Persist/Io 故障区分；新增类型不会改变 handle 永不返回错误的约定。
 
 ### 11.1 测试（TDD，覆盖率 ≥ 80%）
+- 2026-09-27 修订（B 批）：同文本整句原位采用全精确同音用户词的 `Static/Word` 身份；检查候选索引、唯一文本、键覆盖、预编辑、单段 `User` 上屏、末词重解析、热度与 `<s>`/前词转移。反例覆盖同字异音、模糊音、纠错、简拼、半音节、Raw 和隐藏词。全拼/小鹤均跑建词、重选和落盘重开；真实词库补全排名在最终代码下复测并记录哈希。
 - `lingxi-format`：写读往返、坏头拒绝、越界分节拒绝、`Owned` 与 `Mapped` 行为一致。
 - `lingxi-pinyin`：音节表与字母序不变量（约 412 条，以静态表为准）、trie 匹配、切分用例（`xian` / `xi'an`、`nh` 简拼、末尾半音节、撇号）、小鹤全表含零声母与 `v` 键歧义过滤。
 - `lingxi-dict`：样例词库上精确、前缀、简拼、区间跳块、多词库合并（2026-09-24 修订（分期 4）：`lingxi-dict` 不做多词库合并，两本词典的查询测试移到引擎 `Lexicon`）、线性扫描阈值边界。
@@ -483,6 +489,7 @@ pub enum LearnError { Io(std::io::Error), Persist { file: String, source: std::i
 - `eval --learn` 是教师强制：参考文本按 base 词库最长匹配切词、全部当显式点选喂入，与真实用户的拼选方式有偏差；第二遍提升衡量的是学习机制，不是真实使用体验（2026-09-24 修订（分期 4））。每句都从句首教起，`c(<s>)` 等于教学句数，句首 μ 立即饱和到 0.5；§4 分期 4 门槛 3 衡量的正是这份句首统计对别的集合的伤害（2026-09-24 修订（分期 4，句首上下文））。
 - 句首个性化的强度（2026-09-24 修订（分期 4，句首上下文））：`c(<s>)` 随每次句首上屏增长，比任何一个词作前文都快，句首 μ 在约 8 次句首上屏后即到 0.5 上限；从未作过首段的词在句首一律得 `ln(1 − μ)`（饱和时 −0.69），作过首段的词按个人首词分布抬升。「句首」在引擎里的操作定义是「没有 `last_commit`」：宿主 `reset()`（切换输入框、失焦）、占位弧或 `Raw` 结尾的上屏、`Enter` 留有原始字母之后；标点后是否 `reset()` 由宿主决定（lingxi-ffi / macOS 宿主 spec）。门槛 3 因此不过后按后备方案扫参（2026-09-24 修订（分期 4，句首上下文）：扫参见 `docs/eval/2026-09-24-phase-4-sentence-start.md`）：sentence-start-only 的 K（8–200）对门槛 3 无影响，因为 `c(<s>)` = 200 时任何 K 都已让 μ 饱和；只有单独给 `<s>` 一个更低的 μ 上限才能移动门槛 3——按原 0.2pp 门槛，cap 0.3 仍不过（−0.25pp），cap 0.2 勉强过（−0.19pp，余量 0.01pp），cap 0.1 与 0.05 更保守（−0.16pp、−0.14pp）。但凡能过门槛 3 的 cap（0.2、0.1、0.05）都会让句首建出的用户词无法在句首夺回首位（拼选「豪」「的」→「豪的」在共享上限 0.5 下 6 轮翻转，cap ≤ 0.2 时 30 轮内不翻转，cap ≤ 0.1 时「好得」这种非用户词的个人 bigram 组合也不再翻转），抵消了本次修订要交付的建词学习效果。裁决：保留共享的 μ 上限 0.5，不给 `<s>` 单独设 cap，门槛 3 按上条放宽到 0.4 个百分点。按上下文类别分层设 cap，或换一种形状的句首信号（例如不让 `c(<s>)` 随教学量线性堆积），留给分期 5 的 λ / backoff 调参一并处理。
 - 同文本的整句遮住用户词（2026-09-24 修订（分期 4，句首上下文）：既有行为，句首学习后更常见）：拼选「豪」「的」建出用户词「豪的」时，n-gram 记的是 `<s> → 豪`、`豪 → 的`，不是 `<s> → 豪的`；下次打 `haode` 时两词整句「豪的」可能先于单词用户词进入整句 K 条，§7.3 按文本去重保留整句、丢掉用户词，空格上屏的是两个非点选段，用户词的热度得不到补充。用户看到的首位文本正确，但用户词本身会随热度衰减被隐藏。是否在去重时让同文本的用户词顶替整句，留给后续 spec。
+- 2026-09-27 修订（B 批）：上一条描述的是修复前现象。已裁决严格等价时在原位采用可见用户词身份，详见 §7.3；同字异音、非精确路径和隐藏词仍不借文本相同获得身份。按文本去重使同字异音的另一读音无法单独选中，这一现有限制仍开放。旧报告的补全第 523 位来自 R2 前排序；当前真实 `base.lx` 上全拼和小鹤均第 4，最终代码仍需复测。
 - 句首占位弧之后的词按 `<s>` 打分，但学习层在 `Raw` 段处清链、不把它记成 `<s>` 后继（2026-09-24 修订（分期 4，句首上下文））；与前文为词时占位弧之后的处理同样是近似，不修。
 
 ## 14. 参考项目与使用边界

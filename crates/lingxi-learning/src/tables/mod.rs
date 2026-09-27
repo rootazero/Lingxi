@@ -174,11 +174,14 @@ impl Tables {
         let evicted_words = self.words.evict_over(config.max_user_words, |id| {
             counts.heat_now(id, tick, half_life)
         });
-        let halved = self.ngram.halve_over(config.max_transitions);
+        let evicted_ngrams = self
+            .ngram
+            .evict_over(config.max_transitions, config.max_trigrams)
+            .len();
         if self.words.is_pending() {
             self.apply_visibility(config);
         }
-        saturate(evicted_counts + evicted_words + halved)
+        saturate(evicted_counts + evicted_words + evicted_ngrams)
     }
 
     /// `persist` 用：只标记待可见性变更，合成中用户词 id 保持有效。

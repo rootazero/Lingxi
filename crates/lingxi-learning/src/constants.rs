@@ -15,6 +15,8 @@ pub const PERSIST_EVERY_COMMITS: u32 = 10;
 pub const MAX_COUNTS: usize = 50_000;
 pub const MAX_USER_WORDS: usize = 20_000;
 pub const MAX_TRANSITIONS: usize = 100_000;
+/// 三元转移上限，且不得超过总转移上限。
+pub const MAX_TRIGRAMS: usize = 40_000;
 /// 个人插值 `μ = min(c(v) / (c(v) + K), μ 上限)`。
 pub const PERSONAL_K: f32 = 8.0;
 pub const PERSONAL_MU_CAP: f32 = 0.5;
@@ -27,6 +29,8 @@ pub const TRIGRAM_DISCOUNT: f32 = 0.75;
 
 /// 计数表与用户词表超限时一次淘汰到上限的 (1 − 1/该值)，把每次上屏的 O(n) 选择摊薄。
 pub const EVICT_BATCH_DIVISOR: usize = 100;
+/// n-gram 越限时的小批淘汰量；一次超额更多时优先满足硬上限。
+pub const NGRAM_EVICT_BATCH: usize = 256;
 /// 驻留表压缩：空闲条目（驻留条数 − 活跃文本数）> max(活跃文本数 / 该值, COMPACT_MIN_SLACK) 时，落盘成功后压缩。
 pub const COMPACT_SLACK_DIVISOR: usize = 4;
 pub const COMPACT_MIN_SLACK: usize = 1024;

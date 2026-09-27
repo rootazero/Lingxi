@@ -361,7 +361,7 @@ fn a_rejoined_hidden_word_is_visible_right_after_the_commit() {
 }
 
 #[test]
-fn capacity_limits_evict_and_halve() {
+fn capacity_limits_evict_small_batches() {
     let c = LearnerConfig {
         max_counts: 2,
         max_transitions: 1,
@@ -377,7 +377,7 @@ fn capacity_limits_evict_and_halve() {
         &c,
     );
     assert_eq!(t.sizes().counts, 2);
-    // 两条二元、一条三元超过 1：整体减半，全部归零删除
+    // 三条二元、两条三元超过 1：不足一批，全部淘汰
     assert_eq!(t.sizes().ngrams, 0);
     let c = LearnerConfig {
         max_user_words: 1,
@@ -477,7 +477,7 @@ fn from_rows_drops_sum_counts_words_and_ngrams() {
         ..config()
     };
     let (t, dropped) = Tables::from_rows(rows, &c);
-    // 计数与用户词各淘汰 1 条；n-gram 超限整体减半，计数为 1 的三条全删
+    // 计数与用户词各淘汰 1 条；n-gram 超限，不足一批的三条全删
     assert_eq!(
         (t.sizes().counts, t.sizes().user_words, t.sizes().ngrams),
         (2, 2, 0)
@@ -760,4 +760,69 @@ fn reused_delta_slot_advances_epoch_before_publishing_a_different_word() {
     assert_eq!(t.find(&syl("hao da"), "好哒"), Some(id));
     assert_eq!(t.text(id), Some("好哒"));
     assert_eq!(t.key_of(id), Some(syl("hao da")));
+}
+
+#[test]
+fn zero_caps_and_oversized_rows_terminate() {
+    let rows = || Rows {
+        ngrams: (0..1_000)
+            .map(|key| NgramRow {
+                context: vec!["前".into(), "词".into()],
+                word: format!("词{key}"),
+                count: 1,
+            })
+            .chain((0..300).map(|key| NgramRow {
+                context: vec!["前".into()],
+                word: format!("词{key}"),
+                count: 2,
+            }))
+            .collect(),
+        ..Rows::default()
+    };
+    let config = LearnerConfig {
+        max_transitions: 500,
+        max_trigrams: 400,
+        ..config()
+    };
+    let (tables, dropped) = Tables::from_rows(rows(), &config);
+    assert_eq!(tables.sizes().ngrams, 444);
+    assert_eq!(dropped, 856);
+    assert!(
+        tables
+            .to_rows()
+            .ngrams
+            .iter()
+            .all(|r| r.count == if r.context.len() == 2 { 1 } else { 2 })
+    );
+    let config = LearnerConfig {
+        max_transitions: 0,
+        max_trigrams: 0,
+        ..config
+    };
+    let (tables, dropped) = Tables::from_rows(rows(), &config);
+    assert_eq!(tables.sizes().ngrams, 0);
+    assert_eq!(dropped, 1_300);
+}
+
+#[test]
+fn apply_enforces_zero_trigram_cap_without_changing_bigrams() {
+    let config = LearnerConfig {
+        max_trigrams: 0,
+        ..config()
+    };
+    let mut tables = Tables::default();
+    let commit = commit(
+        vec![seg("甲", true), seg("乙", true), seg("丙", true)],
+        None,
+        None,
+    );
+    tables.apply(&commit, &config);
+    tables.apply(&commit, &config);
+    let rows = tables.to_rows();
+    assert_eq!(rows.ngrams.len(), 3);
+    assert!(
+        rows.ngrams
+            .iter()
+            .all(|row| row.context.len() == 1 && row.count == 2)
+    );
 }

@@ -2,6 +2,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use lingxi_engine::{Commit, CommittedSegment, JoinedWord, Learner, SENTENCE_START, SegmentSource};
 use lingxi_learning::counts::decay;
+use lingxi_learning::ngram::Ngram;
+use lingxi_learning::tables::Tables;
 use lingxi_learning::tsv::read::load;
 use lingxi_learning::tsv::write::{render, write_all};
 use lingxi_learning::tsv::{CountRow, NgramRow, Rows, WordRow};
@@ -158,6 +160,48 @@ proptest! {
             let sizes = learner.table_sizes();
             prop_assert!(sizes.counts <= 3 && sizes.user_words <= 2 && sizes.ngrams <= 4, "{sizes:?}");
         }
+    }
+
+    #[test]
+    fn ngram_eviction_is_deterministic_and_preserves_counts(
+        counts in prop::collection::vec(1u32..100, 0..700),
+        total_cap in 0usize..800,
+        trigram_cap in 0usize..800,
+    ) {
+        let mut forward = Ngram::default();
+        let mut reverse = Ngram::default();
+        let add = |n: &mut Ngram, key: usize| {
+            n.add_bigram((key % 8) as u32, key as u32, counts[key]);
+            n.add_trigram(0, (key % 8) as u32, key as u32, counts[key]);
+        };
+        for key in 0..counts.len() { add(&mut forward, key); }
+        for key in (0..counts.len()).rev() { add(&mut reverse, key); }
+        prop_assert_eq!(forward.evict_over(total_cap, trigram_cap), reverse.evict_over(total_cap, trigram_cap));
+        prop_assert!(forward.len() <= total_cap);
+        prop_assert!(forward.trigrams().count() <= trigram_cap.min(total_cap));
+        for (key, &count) in counts.iter().enumerate() {
+            let bigram = forward.bigram((key % 8) as u32, key as u32);
+            let trigram = forward.trigram(0, (key % 8) as u32, key as u32);
+            prop_assert!(bigram == 0 || bigram == count);
+            prop_assert!(trigram == 0 || trigram == count);
+            prop_assert_eq!(bigram, reverse.bigram((key % 8) as u32, key as u32));
+            prop_assert_eq!(trigram, reverse.trigram(0, (key % 8) as u32, key as u32));
+        }
+        let config = LearnerConfig { max_transitions: total_cap, max_trigrams: trigram_cap, ..LearnerConfig::default() };
+        let rows = Rows {
+            ngrams: counts.iter().enumerate().flat_map(|(key, &count)| {
+                [vec!["前".into()], vec!["前".into(), "词".into()]].map(|context| NgramRow {
+                    context, word: format!("词{key}"), count,
+                })
+            }).collect(),
+            ..Rows::default()
+        };
+        let (first, first_dropped) = Tables::from_rows(rows.clone(), &config);
+        let (second, second_dropped) = Tables::from_rows(rows, &config);
+        prop_assert_eq!(first_dropped, second_dropped);
+        prop_assert_eq!(render(&first.to_rows()).ngram, render(&second.to_rows()).ngram);
+        prop_assert_eq!(first_dropped as usize + first.sizes().ngrams, counts.len() * 2);
+        prop_assert!(first.to_rows().ngrams.iter().filter(|row| row.context.len() == 2).count() <= trigram_cap.min(total_cap));
     }
 
     #[test]

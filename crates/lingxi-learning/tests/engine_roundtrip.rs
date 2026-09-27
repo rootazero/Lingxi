@@ -10,12 +10,12 @@ use lingxi_engine::{CandidateKind, Engine, EngineConfig, Frame, InputScheme, Key
 use lingxi_learning::{FileLearner, LearnerConfig};
 
 fn engine_on(dir: &Path, config: LearnerConfig) -> Engine {
+    engine_on_scheme(dir, config, InputScheme::QuanPin)
+}
+
+fn engine_on_scheme(dir: &Path, config: LearnerConfig, scheme: InputScheme) -> Engine {
     let learner = FileLearner::open(dir, config);
-    Engine::new(
-        sample_base_with_lm(),
-        EngineConfig::new(InputScheme::QuanPin),
-    )
-    .with_learner(Box::new(learner))
+    Engine::new(sample_base_with_lm(), EngineConfig::new(scheme)).with_learner(Box::new(learner))
 }
 
 fn type_keys(engine: &mut Engine, keys: &str) -> Frame {
@@ -53,7 +53,11 @@ fn select_text(engine: &mut Engine, text: &str) -> Frame {
 
 /// 拼选「豪」+「的」：两段显式点选，全覆盖上屏时引擎报 `joined = 豪的, exists = false`。
 fn build_haode(engine: &mut Engine) {
-    type_keys(engine, "haode");
+    build_haode_with_keys(engine, "haode");
+}
+
+fn build_haode_with_keys(engine: &mut Engine, keys: &str) {
+    type_keys(engine, keys);
     select_text(engine, "豪");
     let frame = select_text(engine, "的");
     assert_eq!(frame.commit.as_deref(), Some("豪的"));
@@ -243,51 +247,60 @@ fn saved_heat(dir: &Path, text: &str) -> f32 {
 #[test]
 fn promoted_word_survives_persist_reopen() {
     let root = tempfile::tempdir().unwrap();
-    let dir = root.path().join("learn");
     let config = LearnerConfig::default();
-    let mut engine = engine_on(&dir, config);
-    for _ in 0..START_ROUNDS {
+    for (scheme, keys) in [
+        (InputScheme::QuanPin, "haode"),
+        (InputScheme::by_name("xiaohe").unwrap(), "hcde"),
+    ] {
+        let dir = root.path().join(scheme.name());
+        let mut engine = engine_on_scheme(&dir, config, scheme);
+        for _ in 0..START_ROUNDS {
+            engine.reset();
+            build_haode_with_keys(&mut engine, keys);
+        }
         engine.reset();
-        build_haode(&mut engine);
+        engine.persist().unwrap();
+        let before = saved_heat(&dir, "豪的");
+        let before_ngram = std::fs::read_to_string(dir.join("ngram.tsv")).unwrap();
+        assert!(
+            !before_ngram
+                .lines()
+                .any(|line| line.starts_with("<s>\t豪的\t"))
+        );
+
+        let frame = type_keys(&mut engine, keys);
+        assert_eq!(texts(&engine, &frame)[0], "豪的", "{}", scheme.name());
+        assert!(
+            matches!(frame.candidates[0].text, TextRef::Static { word_id } if is_user(word_id))
+        );
+        assert_eq!(
+            engine.handle(KeyEvent::Space).commit.as_deref(),
+            Some("豪的")
+        );
+        let last = engine.last_commit().unwrap();
+        assert_eq!((last.text.as_str(), last.syllables.len()), ("豪的", 2));
+        engine.persist().unwrap();
+        assert!(saved_heat(&dir, "豪的") > before + 1.0);
+        let ngram = std::fs::read_to_string(dir.join("ngram.tsv")).unwrap();
+        assert!(ngram.lines().any(|line| line == "<s>\t豪的\t1"), "{ngram}");
+
+        let mut reopened = engine_on_scheme(&dir, config, scheme);
+        let frame = type_keys(&mut reopened, keys);
+        assert_eq!(texts(&reopened, &frame)[0], "豪的");
+        assert!(
+            matches!(frame.candidates[0].text, TextRef::Static { word_id } if is_user(word_id))
+        );
+        reopened.handle(KeyEvent::Space);
+        let last = reopened.last_commit().unwrap();
+        assert_eq!(last.text, "豪的");
+        assert_eq!(
+            last.syllables,
+            [
+                lingxi_engine::syllable_id("hao").unwrap(),
+                lingxi_engine::syllable_id("de").unwrap()
+            ]
+        );
     }
-    engine.reset();
-    engine.persist().unwrap();
-    let before = saved_heat(&dir, "豪的");
-    let before_ngram = std::fs::read_to_string(dir.join("ngram.tsv")).unwrap();
-    assert!(
-        !before_ngram
-            .lines()
-            .any(|line| line.starts_with("<s>\t豪的\t"))
-    );
-
-    let frame = type_keys(&mut engine, "haode");
-    assert_eq!(texts(&engine, &frame)[0], "豪的");
-    assert!(matches!(frame.candidates[0].text, TextRef::Static { word_id } if is_user(word_id)));
-    assert_eq!(
-        engine.handle(KeyEvent::Space).commit.as_deref(),
-        Some("豪的")
-    );
-    let last = engine.last_commit().unwrap();
-    assert_eq!((last.text.as_str(), last.syllables.len()), ("豪的", 2));
-    engine.persist().unwrap();
-    assert!(saved_heat(&dir, "豪的") > before + 1.0);
-    let ngram = std::fs::read_to_string(dir.join("ngram.tsv")).unwrap();
-    assert!(ngram.lines().any(|line| line == "<s>\t豪的\t1"), "{ngram}");
-
-    let mut reopened = engine_on(&dir, config);
-    let frame = type_keys(&mut reopened, "haode");
-    assert_eq!(texts(&reopened, &frame)[0], "豪的");
-    assert!(matches!(frame.candidates[0].text, TextRef::Static { word_id } if is_user(word_id)));
-    reopened.handle(KeyEvent::Space);
-    let last = reopened.last_commit().unwrap();
-    assert_eq!(last.text, "豪的");
-    assert_eq!(
-        last.syllables,
-        [
-            lingxi_engine::syllable_id("hao").unwrap(),
-            lingxi_engine::syllable_id("de").unwrap()
-        ]
-    );
 }
 
 #[test]

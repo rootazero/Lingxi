@@ -123,6 +123,18 @@ impl Ngram {
                 }
             }
         }
+        // 被删除键留下的墓碑可能让两个表在条目数未增加时扩容；容量检查为 O(1)，
+        // 只有超过当前条目两倍才重哈希。
+        if self.bigrams.len() >= 1_024
+            && self.bigrams.capacity() > self.bigrams.len().saturating_mul(2)
+        {
+            self.bigrams.shrink_to_fit();
+        }
+        if self.word_totals.len() >= 1_024
+            && self.word_totals.capacity() > self.word_totals.len().saturating_mul(2)
+        {
+            self.word_totals.shrink_to_fit();
+        }
         evicted
     }
 
@@ -133,6 +145,9 @@ impl Ngram {
         for (u, v, w) in lowest_keys(&self.trigrams, count) {
             self.trigrams.remove(&(u, v, w));
             evicted.push(NgramEviction::Trigram(u, v, w));
+        }
+        if self.trigrams.is_empty() {
+            self.trigrams = HashMap::default();
         }
     }
 

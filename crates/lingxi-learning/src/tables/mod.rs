@@ -11,9 +11,10 @@ use crate::constants::{COMPACT_MIN_SLACK, COMPACT_SLACK_DIVISOR};
 use crate::counts::{Counts, Heat};
 use crate::intern::Interner;
 use crate::ngram::{Ngram, NgramEviction};
+use crate::tsv::read::LoadRow;
 use crate::tsv::validation::{context_word_ok, word_ok};
 use crate::tsv::{CountRow, NgramRow, Rows, WordRow};
-use crate::words::{UserWords, WordKey, valid_word};
+use crate::words::{SyllableKey, UserWords, WordKey, valid_word};
 
 #[cfg(test)]
 mod tests;
@@ -177,9 +178,12 @@ impl Tables {
         if joined.exists || !valid_word(&joined.syllables, &joined.text) {
             return;
         }
+        let Some(syllables) = SyllableKey::try_from_slice(&joined.syllables) else {
+            return;
+        };
         let key = WordKey {
             text: id,
-            syllables: joined.syllables.clone(),
+            syllables,
         };
         if self.words.insert(key, self.tick) {
             self.interner.retain(id);
@@ -272,7 +276,7 @@ impl Tables {
             .iter()
             .filter_map(|(key, tick)| {
                 Some(WordRow {
-                    syllables: key.syllables.clone(),
+                    syllables: key.syllables.to_vec(),
                     text: text(key.text)?,
                     tick,
                 })
@@ -334,49 +338,73 @@ impl Tables {
         };
         let mut dropped = 0u32;
         for row in counts {
-            if !word_ok(&row.text) {
-                dropped = dropped.saturating_add(1);
-                continue;
-            }
-            if let Some(id) = tables.interner.intern(&row.text) {
-                let heat = Heat {
-                    heat: row.heat,
-                    last_tick: row.last_tick,
-                };
-                if tables.counts.get(id).is_none() {
-                    tables.interner.retain(id);
-                }
-                tables.counts.insert(id, heat);
-            }
+            dropped =
+                dropped.saturating_add(u32::from(!tables.accept_load_row(LoadRow::Count(row))));
         }
         for row in words {
-            if !word_ok(&row.text) {
-                dropped = dropped.saturating_add(1);
-                continue;
-            }
-            let Some(id) = tables.interner.intern(&row.text) else {
-                continue;
-            };
-            if valid_word(&row.syllables, &row.text) {
-                let key = WordKey {
-                    text: id,
-                    syllables: row.syllables,
-                };
-                if tables.words.insert(key, row.tick) {
-                    tables.interner.retain(id);
-                }
-            }
+            dropped =
+                dropped.saturating_add(u32::from(!tables.accept_load_row(LoadRow::Word(row))));
         }
         for row in ngrams {
-            if !tables.load_ngram(&row) {
-                dropped = dropped.saturating_add(1);
-            }
+            dropped =
+                dropped.saturating_add(u32::from(!tables.accept_load_row(LoadRow::Ngram(row))));
         }
-        dropped = dropped.saturating_add(tables.enforce_caps(config));
-        // 加载允许打包；失败时可见增量仍保留，显式维护可以重试。
-        let _ = tables.maintain_snapshot(config);
-        tables.interner.reclaim();
+        dropped = dropped.saturating_add(tables.finish_load(config));
         (tables, dropped)
+    }
+
+    pub(crate) fn accept_load_row(&mut self, row: LoadRow) -> bool {
+        match row {
+            LoadRow::Tick(tick) => {
+                self.tick = self.tick.max(tick);
+                true
+            }
+            LoadRow::Count(row) => {
+                if !word_ok(&row.text) {
+                    return false;
+                }
+                if let Some(id) = self.interner.intern(&row.text) {
+                    if self.counts.get(id).is_none() {
+                        self.interner.retain(id);
+                    }
+                    self.counts.insert(
+                        id,
+                        Heat {
+                            heat: row.heat,
+                            last_tick: row.last_tick,
+                        },
+                    );
+                }
+                true
+            }
+            LoadRow::Word(row) => {
+                if !word_ok(&row.text) {
+                    return false;
+                }
+                if let Some(id) = self.interner.intern(&row.text)
+                    && valid_word(&row.syllables, &row.text)
+                    && let Some(syllables) = SyllableKey::try_from_slice(&row.syllables)
+                {
+                    let key = WordKey {
+                        text: id,
+                        syllables,
+                    };
+                    if self.words.insert(key, row.tick) {
+                        self.interner.retain(id);
+                    }
+                }
+                true
+            }
+            LoadRow::Ngram(row) => self.load_ngram(&row),
+        }
+    }
+
+    pub(crate) fn finish_load(&mut self, config: &LearnerConfig) -> u32 {
+        let dropped = self.enforce_caps(config);
+        // 加载允许打包；失败时可见增量仍保留，显式维护可以重试。
+        let _ = self.maintain_snapshot(config);
+        self.interner.reclaim();
+        dropped
     }
 
     fn load_ngram(&mut self, row: &NgramRow) -> bool {
@@ -473,7 +501,7 @@ impl UserLexicon for Tables {
 
     fn key_of(&self, local_id: u32) -> Option<Vec<u16>> {
         if let Some(key) = self.words.delta_key(local_id) {
-            return Some(key.syllables.clone());
+            return Some(key.syllables.to_vec());
         }
         self.words.snapshot_visible(local_id).then_some(())?;
         self.words.dict()?.key_of(local_id)

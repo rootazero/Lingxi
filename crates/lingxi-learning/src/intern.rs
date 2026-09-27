@@ -29,6 +29,16 @@ impl Interner {
         if let Some(slot) = self.texts.get_mut(id as usize) {
             *slot = Some(Rc::clone(&shared));
         } else {
+            // 满容量长跑会继续增加活跃文本；大数组按 1K 槽增长，避免 Vec 翻倍后
+            // 为尚未出现的数万个文本预留槽与引用计数。
+            if self.texts.len() >= 65_536 && self.texts.len() == self.texts.capacity() {
+                self.texts.reserve_exact(1_024);
+            }
+            if self.references.len() >= 65_536
+                && self.references.len() == self.references.capacity()
+            {
+                self.references.reserve_exact(1_024);
+            }
             self.texts.push(Some(Rc::clone(&shared)));
             self.references.push(0);
         }

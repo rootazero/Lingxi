@@ -65,6 +65,61 @@ fn persist_then_reopen_round_trips() {
 }
 
 #[test]
+fn loaded_tables_match_before_after_memory_work() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("learn");
+    let config = LearnerConfig::default();
+    let mut learner = FileLearner::open(&dir, config);
+    learner.on_commit(&haode());
+    learner.on_commit(&haode());
+    learner.persist().unwrap();
+
+    let streamed = FileLearner::open(&dir, config);
+    let (rows, mut expected_report) = crate::tsv::read::load(&dir);
+    let (expected, dropped) = Tables::from_rows(rows, &config);
+    expected_report.dropped_entries = expected_report.dropped_entries.saturating_add(dropped);
+    assert_eq!(streamed.tables.to_rows(), expected.to_rows());
+    assert_eq!(streamed.load_report(), &expected_report);
+    for text in ["豪", "的", "豪的", "我"] {
+        assert_eq!(streamed.weight(text), expected.weight(text, &config));
+    }
+    assert_eq!(
+        streamed.personal_log_prob(&["我"], "豪"),
+        expected.personal_log_prob(&["我"], "豪", &config)
+    );
+}
+
+#[test]
+fn streamed_load_keeps_count_tie_eviction_order() {
+    let root = tempfile::tempdir().unwrap();
+    let rows = Rows {
+        tick: 3,
+        words: vec![crate::tsv::WordRow {
+            syllables: vec![syllable_id("yi").unwrap()],
+            text: "乙".into(),
+            tick: 1,
+        }],
+        counts: ["甲", "乙", "丙"]
+            .into_iter()
+            .map(|text| CountRow {
+                text: text.into(),
+                heat: 1.0,
+                last_tick: 3,
+            })
+            .collect(),
+        ngrams: Vec::new(),
+    };
+    write_all(root.path(), &render(&rows)).unwrap();
+    let config = LearnerConfig {
+        max_counts: 2,
+        ..LearnerConfig::default()
+    };
+    let streamed = FileLearner::open(root.path(), config);
+    let (expected, _) = Tables::from_rows(rows, &config);
+    assert_eq!(streamed.tables.to_rows(), expected.to_rows());
+}
+
+#[test]
 fn sentence_start_transitions_survive_persist_and_reopen() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("learn");

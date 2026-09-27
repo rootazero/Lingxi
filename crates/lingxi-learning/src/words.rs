@@ -1,4 +1,8 @@
 //! 用户词源表、只读快照与有界增量。上屏只应用受影响词的可见性；显式维护才打包快照。
+use std::cmp::Ordering;
+use std::hash::{Hash, Hasher};
+use std::ops::Deref;
+
 use foldhash::{HashMap, HashSet};
 use lingxi_engine::lexicon::DELTA_USER_TAG;
 use lingxi_engine::{
@@ -12,14 +16,74 @@ use crate::intern::Interner;
 
 mod delta;
 use delta::Delta;
+mod tombstones;
+use tombstones::Tombstones;
 #[cfg(test)]
 mod tests;
 
 /// 用户词的键：文本（驻留 id）与规范音节。同字不同音是两个词。
+#[derive(Clone, Copy, Debug)]
+pub struct SyllableKey {
+    values: [u16; MAX_SYLLABLES],
+    len: u8,
+}
+
+impl SyllableKey {
+    pub fn try_from_slice(values: &[u16]) -> Option<Self> {
+        if values.len() > MAX_SYLLABLES {
+            return None;
+        }
+        let mut stored = [0; MAX_SYLLABLES];
+        stored[..values.len()].copy_from_slice(values);
+        Some(Self {
+            values: stored,
+            len: values.len() as u8,
+        })
+    }
+
+    pub fn as_slice(&self) -> &[u16] {
+        &self.values[..usize::from(self.len)]
+    }
+}
+
+impl Deref for SyllableKey {
+    type Target = [u16];
+
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
+    }
+}
+
+impl PartialEq for SyllableKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Eq for SyllableKey {}
+
+impl Hash for SyllableKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_slice().hash(state);
+    }
+}
+
+impl PartialOrd for SyllableKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for SyllableKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.as_slice().cmp(other.as_slice())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WordKey {
     pub text: u32,
-    pub syllables: Vec<u16>,
+    pub syllables: SyllableKey,
 }
 
 pub fn valid_word(syllables: &[u16], text: &str) -> bool {
@@ -41,7 +105,7 @@ pub struct UserWords {
     words: HashMap<WordKey, WordState>,
     dict: Option<Dictionary>,
     delta: Delta,
-    tombstones: HashSet<u32>,
+    tombstones: Tombstones,
     dirty: HashSet<WordKey>,
     retired: Vec<u32>,
     visible_len: usize,
@@ -97,7 +161,7 @@ impl UserWords {
                 d.entries().filter_map(|e| {
                     Some(WordKey {
                         text: interner.get(e.text)?,
-                        syllables: d.key_of(e.id)?,
+                        syllables: SyllableKey::try_from_slice(&d.key_of(e.id)?)?,
                     })
                 })
             })
@@ -171,6 +235,7 @@ impl UserWords {
                 state.visible = visible;
             }
         }
+        self.delta.trim_full_slots(config.max_user_words);
         invalidated
     }
 
@@ -242,7 +307,7 @@ impl UserWords {
             .filter(|(key, state)| self.visible_after_pending(key, state, &heat, hide, interner))
             .filter_map(|(key, _)| {
                 Some(Entry {
-                    syllables: key.syllables.clone(),
+                    syllables: key.syllables.to_vec(),
                     text: interner.text(key.text)?.to_owned(),
                     weight: 1,
                 })
@@ -292,10 +357,11 @@ impl UserWords {
         for key in self.delta.keys() {
             interner.release(key.text);
         }
+        let snapshot_len = dict.as_ref().map_or(0, Dictionary::len);
         self.dict = dict;
         self.delta = Delta::default();
-        self.tombstones.clear();
-        self.dirty.clear();
+        self.tombstones = Tombstones::with_capacity(snapshot_len);
+        self.dirty = HashSet::default();
         self.retired.clear();
         self.visible_len = visible_len;
         if changed {
@@ -331,6 +397,11 @@ impl UserWords {
                 release(key.text);
             }
             self.dirty.remove(&key);
+        }
+        // 长时间无空闲回调时，反复插入/删除会使哈希表因墓碑扩容；批量淘汰后只在
+        // 容量超过当前词数两倍时清理，避免每次普通上屏重哈希。
+        if self.words.capacity() > self.words.len().saturating_mul(2) {
+            self.words.shrink_to_fit();
         }
         excess
     }

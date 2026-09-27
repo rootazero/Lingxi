@@ -76,6 +76,7 @@ impl Counts {
     /// 超过 `cap` 时淘汰当前热度最低者，一次淘汰到 `cap − cap / EVICT_BATCH_DIVISOR`；返回被淘汰的 id。
     pub fn evict_over(&mut self, cap: usize, tick: u32, half_life: f32) -> Vec<u32> {
         if self.map.len() <= cap {
+            self.trim_if_bloated();
             return Vec::new();
         }
         let target = cap - cap / EVICT_BATCH_DIVISOR;
@@ -90,7 +91,15 @@ impl Counts {
         for id in &evicted {
             self.map.remove(id);
         }
+        self.trim_if_bloated();
         evicted
+    }
+
+    fn trim_if_bloated(&mut self) {
+        // 墓碑也会让未越条目上限的表翻倍；只在超过两倍时重建。
+        if self.map.capacity() > self.map.len().saturating_mul(2) {
+            self.map.shrink_to_fit();
+        }
     }
 
     /// 驻留表压缩后的 id 重映射；映射里没有的条目丢弃。
@@ -148,6 +157,25 @@ mod tests {
         assert_eq!(evicted, [1, 3]);
         assert_eq!(counts.len(), 3);
         assert!(counts.evict_over(3, 10, 200.0).is_empty());
+    }
+
+    #[test]
+    fn below_cap_reclaims_a_doubled_hash_table() {
+        let mut counts = Counts::default();
+        counts.map.reserve(100_000);
+        for id in 0..50_000 {
+            counts.insert(
+                id,
+                Heat {
+                    heat: 1.0,
+                    last_tick: 0,
+                },
+            );
+        }
+        assert!(counts.map.capacity() > counts.len() * 2);
+        assert!(counts.evict_over(50_000, 0, 200.0).is_empty());
+        assert!(counts.map.capacity() <= counts.len() * 2);
+        assert_eq!(counts.len(), 50_000);
     }
 
     #[test]

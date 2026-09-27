@@ -11,7 +11,13 @@ fn setup(rows: &[(&str, &str)]) -> (Interner, UserWords, Counts) {
         words.insert(
             WordKey {
                 text: id,
-                syllables: names.split(' ').map(|n| syllable_id(n).unwrap()).collect(),
+                syllables: SyllableKey::try_from_slice(
+                    &names
+                        .split(' ')
+                        .map(|n| syllable_id(n).unwrap())
+                        .collect::<Vec<_>>(),
+                )
+                .unwrap(),
             },
             1,
         );
@@ -25,6 +31,34 @@ fn setup(rows: &[(&str, &str)]) -> (Interner, UserWords, Counts) {
     }
     words.apply_visibility(&counts, 1, &LearnerConfig::default(), &mut interner);
     (interner, words, counts)
+}
+
+#[test]
+fn fixed_syllable_key_keeps_eight_and_rejects_nine() {
+    let syllables: Vec<u16> = (1..=8).collect();
+    let key = SyllableKey::try_from_slice(&syllables).unwrap();
+    assert_eq!(key.as_slice(), syllables);
+    assert!(SyllableKey::try_from_slice(&[1; 9]).is_none());
+    assert_eq!(std::mem::size_of::<WordKey>(), 24);
+}
+
+#[test]
+fn snapshot_tombstone_bits_cover_word_boundaries_and_clear_for_reuse() {
+    let mut hidden = Tombstones::default();
+    for id in [0, 63, 64, 127, 19_999] {
+        assert!(hidden.insert(id));
+        assert!(hidden.contains(&id));
+        assert!(!hidden.insert(id));
+    }
+    assert!(!hidden.contains(&62));
+    assert!(!hidden.contains(&65));
+    assert_eq!(hidden.len(), 5);
+    assert!(hidden.storage_bytes() <= 4_096);
+    hidden.clear();
+    assert!(hidden.is_empty());
+    assert!(!hidden.contains(&64));
+    assert!(hidden.insert(64));
+    assert_eq!(hidden.len(), 1);
 }
 
 #[test]
@@ -57,7 +91,7 @@ fn failed_maintenance_preserves_snapshot_delta_tombstones_and_epoch() {
     words.insert(
         WordKey {
             text: id,
-            syllables: vec![119, 58],
+            syllables: SyllableKey::try_from_slice(&[119, 58]).unwrap(),
         },
         2,
     );
@@ -135,7 +169,9 @@ fn hiding_and_maintaining_empty_snapshot_keeps_source_word() {
 #[test]
 fn invalid_keys_never_enter_delta_or_snapshot() {
     let (mut interner, mut words, mut counts) = setup(&[("豪的", "hao de")]);
-    for (text, syllables) in [("空", vec![]), ("怪", vec![9999]), ("长", vec![119; 9])] {
+    assert!(SyllableKey::try_from_slice(&[119; 9]).is_none());
+    assert!(!valid_word(&[119; 9], "长"));
+    for (text, syllables) in [("空", vec![]), ("怪", vec![9999])] {
         let id = interner.intern(text).unwrap();
         counts.insert(
             id,
@@ -147,7 +183,7 @@ fn invalid_keys_never_enter_delta_or_snapshot() {
         words.insert(
             WordKey {
                 text: id,
-                syllables,
+                syllables: SyllableKey::try_from_slice(&syllables).unwrap(),
             },
             1,
         );
@@ -168,7 +204,7 @@ fn duplicate_insert_retains_creation_tick_and_distinguishes_pronunciation() {
     assert!(!words.insert(
         WordKey {
             text: id,
-            syllables: vec![119, 63]
+            syllables: SyllableKey::try_from_slice(&[119, 63]).unwrap()
         },
         9
     ));
@@ -176,7 +212,7 @@ fn duplicate_insert_retains_creation_tick_and_distinguishes_pronunciation() {
     assert!(words.insert(
         WordKey {
             text: id,
-            syllables: vec![119, 67]
+            syllables: SyllableKey::try_from_slice(&[119, 67]).unwrap()
         },
         9
     ));
@@ -200,7 +236,7 @@ fn long_run_without_maintenance_keeps_source_slots_and_tombstones_bounded() {
         words.insert(
             WordKey {
                 text: id,
-                syllables: vec![119, 63],
+                syllables: SyllableKey::try_from_slice(&[119, 63]).unwrap(),
             },
             tick,
         );

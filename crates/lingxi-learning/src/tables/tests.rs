@@ -558,6 +558,36 @@ fn compaction_keeps_trigrams_and_texts_only_the_user_book_still_holds() {
 }
 
 #[test]
+fn explicit_compaction_remaps_live_reference_counts() {
+    let c = LearnerConfig {
+        max_counts: 2_000,
+        ..config()
+    };
+    let rows = Rows {
+        counts: (0..1_500)
+            .map(|i| CountRow {
+                text: format!("词{i}"),
+                heat: 1.0,
+                last_tick: 0,
+            })
+            .collect(),
+        ..Rows::default()
+    };
+    let (mut tables, dropped) = Tables::from_rows(rows, &c);
+    assert_eq!(dropped, 0);
+    tables.enforce_caps(&LearnerConfig { max_counts: 1, ..c });
+    tables.interner.reclaim();
+    let before = tables.to_rows();
+    assert!(tables.compact_if_bloated());
+    assert_eq!(tables.to_rows(), before);
+    let kept = id(&tables, &before.counts[0].text);
+    assert_eq!(tables.interner.stats(), (1, 1, 0));
+    assert!(tables.interner.release(kept));
+    tables.interner.reclaim();
+    assert_eq!(tables.interner.stats(), (0, 1, 1));
+}
+
+#[test]
 fn from_rows_rejects_reserved_positions_before_interning() {
     let rows = Rows {
         tick: 1,
@@ -907,6 +937,71 @@ fn loaded_tables_match_before_after_memory_work() {
 }
 
 #[test]
+fn word_key_order_and_v1_bytes_survive_inline_syllables() {
+    use std::hash::{Hash, Hasher};
+
+    let mut keys = [
+        WordKey {
+            text: 2,
+            syllables: SyllableKey::try_from_slice(&[9, 1]).unwrap(),
+        },
+        WordKey {
+            text: 1,
+            syllables: SyllableKey::try_from_slice(&[9, 2]).unwrap(),
+        },
+        WordKey {
+            text: 1,
+            syllables: SyllableKey::try_from_slice(&[9]).unwrap(),
+        },
+        WordKey {
+            text: 1,
+            syllables: SyllableKey::try_from_slice(&[9, 1]).unwrap(),
+        },
+    ];
+    keys.sort();
+    assert_eq!(keys[1].syllables.as_slice(), &[9, 1]);
+    let mut old_hash = std::collections::hash_map::DefaultHasher::new();
+    vec![9_u16, 1].hash(&mut old_hash);
+    let mut new_hash = std::collections::hash_map::DefaultHasher::new();
+    keys[1].syllables.hash(&mut new_hash);
+    assert_eq!(new_hash.finish(), old_hash.finish());
+    assert_eq!(
+        keys.iter()
+            .map(|key| (key.text, key.syllables.as_slice()))
+            .collect::<Vec<_>>(),
+        [
+            (1, &[9][..]),
+            (1, &[9, 1][..]),
+            (1, &[9, 2][..]),
+            (2, &[9, 1][..]),
+        ]
+    );
+
+    let rows = Rows {
+        tick: 7,
+        words: vec![
+            WordRow {
+                syllables: syl("jia yi"),
+                text: "甲乙".into(),
+                tick: 2,
+            },
+            WordRow {
+                syllables: syl("jia"),
+                text: "甲".into(),
+                tick: 1,
+            },
+        ],
+        ..Rows::default()
+    };
+    let (tables, dropped) = Tables::from_rows(rows, &config());
+    assert_eq!(dropped, 0);
+    assert_eq!(
+        render(&tables.to_rows()).words,
+        "# lingxi-learning v1 tick=7\njia\t甲\t1\njia yi\t甲乙\t2\n"
+    );
+}
+
+#[test]
 fn a_trigram_keeps_its_context_text_after_other_references_are_evicted() {
     let c = LearnerConfig {
         max_counts: 0,
@@ -916,6 +1011,16 @@ fn a_trigram_keeps_its_context_text_after_other_references_are_evicted() {
         ..config()
     };
     let rows = Rows {
+        counts: vec![CountRow {
+            text: "前词".into(),
+            heat: 1.0,
+            last_tick: 0,
+        }],
+        words: vec![WordRow {
+            text: "前词".into(),
+            syllables: syl("qian ci"),
+            tick: 0,
+        }],
         ngrams: vec![NgramRow {
             context: vec!["前词".into(), "前词".into()],
             word: "后词".into(),
@@ -924,7 +1029,8 @@ fn a_trigram_keeps_its_context_text_after_other_references_are_evicted() {
         ..Rows::default()
     };
     let (mut tables, dropped) = Tables::from_rows(rows.clone(), &c);
-    assert_eq!(dropped, 0);
+    assert_eq!(dropped, 2, "热度和源词均被容量淘汰");
+    assert_eq!((tables.sizes().counts, tables.sizes().user_words), (0, 0));
     assert_eq!(tables.to_rows().ngrams, rows.ngrams);
     let context_id = id(&tables, "前词");
     for i in 0..1_000 {
@@ -935,4 +1041,5 @@ fn a_trigram_keeps_its_context_text_after_other_references_are_evicted() {
     }
     assert_eq!(tables.interner.get("前词"), Some(context_id));
     assert_eq!(tables.to_rows().ngrams, rows.ngrams);
+    assert!(tables.intern_stats().1 < 16, "淘汰文本反复复用槽");
 }

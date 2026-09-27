@@ -13,6 +13,13 @@ pub(super) struct Delta {
 }
 
 impl Delta {
+    pub(super) fn trim_full_slots(&mut self, cap: usize) {
+        if self.slots.len() >= cap
+            && self.slots.capacity() > self.slots.len() + self.slots.len() / 4
+        {
+            self.slots.shrink_to_fit();
+        }
+    }
     pub fn is_empty(&self) -> bool {
         self.slots.len() == self.free.len()
     }
@@ -79,7 +86,7 @@ impl Delta {
                     interner.text(key.text).is_some()
                         && specs
                             .iter()
-                            .zip(&key.syllables)
+                            .zip(key.syllables.iter())
                             .all(|(s, &k)| s.contains(k))
                 }) {
                     result.push(id);

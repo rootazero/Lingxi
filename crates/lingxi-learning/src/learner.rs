@@ -6,8 +6,9 @@ use lingxi_engine::{Commit, LearnError, Learner};
 
 use crate::config::LearnerConfig;
 use crate::tables::{TableSizes, Tables};
+#[cfg(test)]
 use crate::tsv::Rows;
-use crate::tsv::read::{LoadReport, load};
+use crate::tsv::read::{LoadReport, load_into};
 use crate::tsv::write::{render, write_all};
 
 pub struct FileLearner {
@@ -23,10 +24,25 @@ impl FileLearner {
     /// 加载入口：读 `dir` 下三个 TSV（不存在即空表）；坏行、坏文件、超容量都只记进 `load_report`。
     /// `persist_every_commits` 夹到 ≥ 1：为 0 时打开即提示落盘、每次上屏都提示，没有意义。
     pub fn open(dir: &Path, config: LearnerConfig) -> FileLearner {
-        let (rows, report) = load(dir);
-        Self::from_loaded(dir, config, rows, report)
+        let config = LearnerConfig {
+            persist_every_commits: config.persist_every_commits.max(1),
+            ..config
+        };
+        let mut tables = Tables::default();
+        let mut report = load_into(dir, |row| tables.accept_load_row(row));
+        report.dropped_entries = report
+            .dropped_entries
+            .saturating_add(tables.finish_load(&config));
+        FileLearner {
+            dir: dir.to_path_buf(),
+            config,
+            tables,
+            report,
+            since_persist: 0,
+        }
     }
 
+    #[cfg(test)]
     fn from_loaded(dir: &Path, config: LearnerConfig, rows: Rows, mut report: LoadReport) -> Self {
         let config = LearnerConfig {
             persist_every_commits: config.persist_every_commits.max(1),

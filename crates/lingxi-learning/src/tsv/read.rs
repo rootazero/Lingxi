@@ -16,6 +16,54 @@ pub fn load(dir: &Path) -> (Rows, LoadReport) {
     load_with(dir, &mut |p| std::fs::read(p), &mut quarantine)
 }
 
+/// 加载期逐行交给内存表，避免同时保留整份解析结果和已建好的表。
+pub(crate) enum LoadRow {
+    Tick(u32),
+    Word(WordRow),
+    Count(CountRow),
+    Ngram(NgramRow),
+}
+
+pub(crate) fn load_into(dir: &Path, mut accept: impl FnMut(LoadRow) -> bool) -> LoadReport {
+    let mut report = LoadReport::default();
+    // 旧 `from_rows` 先建计数，再建用户词；驻留 id 会参与并列热度的淘汰顺序。
+    for name in [COUNTS_FILE, WORDS_FILE, NGRAM_FILE] {
+        let Some((tick, body)) = read_table(
+            dir,
+            name,
+            &mut report,
+            &mut |p| std::fs::read(p),
+            &mut quarantine,
+        ) else {
+            continue;
+        };
+        accept(LoadRow::Tick(tick));
+        for line in body.lines().skip(1).filter(|line| !line.is_empty()) {
+            let row = match name {
+                WORDS_FILE => parse_word(line).map(LoadRow::Word),
+                COUNTS_FILE => parse_count(line).map(LoadRow::Count),
+                _ => parse_ngram(line).map(LoadRow::Ngram),
+            };
+            if let Some(row) = row {
+                if !accept(row) {
+                    report.dropped_entries = report.dropped_entries.saturating_add(1);
+                }
+            } else {
+                report.skipped_lines = report.skipped_lines.saturating_add(1);
+            }
+        }
+    }
+    // 加载诊断仍按 v1 的文件顺序展示。
+    let order = |name: &str| match name {
+        WORDS_FILE => 0,
+        COUNTS_FILE => 1,
+        _ => 2,
+    };
+    report.corrupt_files.sort_by_key(|name| order(name));
+    report.blocked_files.sort_by_key(|block| order(&block.file));
+    report
+}
+
 pub(crate) fn load_with(
     dir: &Path,
     read: &mut dyn FnMut(&Path) -> io::Result<Vec<u8>>,

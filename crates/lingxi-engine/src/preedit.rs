@@ -57,6 +57,7 @@ mod tests {
             score: 0.0,
             abbrev: 0,
             partial: 0,
+            all_exact: false,
             key_span: bounds.last().map_or(0, |b| b.end),
             single_word: None,
             all_raw: false,

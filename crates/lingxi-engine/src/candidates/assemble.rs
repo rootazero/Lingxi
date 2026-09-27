@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use crate::candidates::prefix::Ranked;
-use crate::candidates::sentence::Sentence;
+use crate::candidates::sentence::{Part, Sentence};
 use crate::lexicon::Lexicon;
 use crate::types::{Candidate, CandidateKind, TextRef};
 
@@ -58,14 +58,40 @@ fn sentence_candidate(sentence: &Sentence, lexicon: &Lexicon<'_>) -> Candidate {
                 CandidateKind::Word
             },
         },
-        None => Candidate {
-            text: TextRef::Owned(sentence.text.clone()),
-            key_span,
-            kind: if sentence.all_raw {
-                CandidateKind::Raw
+        None if sentence.word_count >= 2 && sentence.all_exact => {
+            if let Some(word_id) = matching_user_word(sentence, lexicon) {
+                Candidate {
+                    text: TextRef::Static { word_id },
+                    key_span,
+                    kind: CandidateKind::Word,
+                }
             } else {
-                CandidateKind::Sentence
-            },
+                owned_sentence_candidate(sentence, key_span)
+            }
+        }
+        None => owned_sentence_candidate(sentence, key_span),
+    }
+}
+
+fn matching_user_word(sentence: &Sentence, lexicon: &Lexicon<'_>) -> Option<u32> {
+    let mut key = Vec::new();
+    for part in &sentence.parts {
+        let Part::Word(id) = part else {
+            return None;
+        };
+        key.extend(lexicon.key_of(*id)?);
+    }
+    lexicon.find_user(&key, &sentence.text)
+}
+
+fn owned_sentence_candidate(sentence: &Sentence, key_span: u16) -> Candidate {
+    Candidate {
+        text: TextRef::Owned(sentence.text.clone()),
+        key_span,
+        kind: if sentence.all_raw {
+            CandidateKind::Raw
+        } else {
+            CandidateKind::Sentence
         },
     }
 }
@@ -84,8 +110,10 @@ mod tests {
     use crate::candidates::sentence::sentences;
     use crate::config::EngineConfig;
     use crate::lattice::Lattice;
+    use crate::learner::SENTENCE_START;
+    use crate::lexicon::is_user;
     use crate::scorer::{Context, Scorer};
-    use crate::testkit::{sample_base_with_lm, sample_dictionary};
+    use crate::testkit::{FakeLearner, sample_base_with_lm, sample_dictionary, user_dictionary};
     use lingxi_pinyin::InputScheme;
 
     fn list(base: &Base, scheme: &str, keys: &[u8]) -> Vec<Candidate> {
@@ -178,5 +206,139 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn same_text_user_word_replaces_sentence_in_place() {
+        let base = sample_base_with_lm();
+        let learner = FakeLearner {
+            user: Some(user_dictionary(&[("豪的", "hao de")])),
+            bigrams: [
+                ((SENTENCE_START.into(), "豪".into()), (0.0, 0.5)),
+                (("豪".into(), "的".into()), (0.0, 0.5)),
+            ]
+            .into(),
+            ..FakeLearner::default()
+        };
+        let config = EngineConfig::new(InputScheme::QuanPin);
+        let scorer = Scorer::for_engine(&base, Some(&learner), &config);
+        let lexicon = scorer.lexicon();
+        let keys = b"haode";
+        let mut lattice = Lattice::new(Context::Start);
+        lattice.rebuild(&scorer, &config, keys, Context::Start);
+        let sentences = sentences(&lattice, &lexicon, keys, 3);
+        let position = sentences
+            .iter()
+            .position(|s| s.text == "豪的" && s.word_count == 2)
+            .expect("two-word sentence is among the selected paths");
+        let original_bounds = sentences[position].bounds.clone();
+        let mut pool = rank(&scorer, &config, keys, Context::Start);
+        pool.extend(completions(&lattice, &scorer, &config));
+        let out = assemble(&sentences, &merge(pool, &lexicon), &lexicon);
+        let candidate = &out[position];
+        assert_eq!(
+            lexicon.text(match candidate.text {
+                TextRef::Static { word_id } => word_id,
+                TextRef::Owned(_) => panic!("same-text sentence lost the user-word identity"),
+            }),
+            Some("豪的")
+        );
+        assert!(matches!(candidate.text, TextRef::Static { word_id } if is_user(word_id)));
+        assert_eq!(
+            (candidate.kind, candidate.key_span),
+            (CandidateKind::Word, 5)
+        );
+        assert_eq!(sentences[position].bounds, original_bounds);
+        assert_eq!(
+            out.iter()
+                .filter(|c| match &c.text {
+                    TextRef::Static { word_id } => lexicon.text(*word_id) == Some("豪的"),
+                    TextRef::Owned(text) => text == "豪的",
+                })
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn same_text_different_reading_keeps_sentence_identity() {
+        let base = sample_base_with_lm();
+        let learner = FakeLearner {
+            user: Some(user_dictionary(&[("行的", "hang de")])),
+            ..FakeLearner::default()
+        };
+        let config = EngineConfig::new(InputScheme::QuanPin);
+        let scorer = Scorer::for_engine(&base, Some(&learner), &config);
+        let lexicon = scorer.lexicon();
+        let keys = b"xingde";
+        let mut lattice = Lattice::new(Context::Start);
+        lattice.rebuild(&scorer, &config, keys, Context::Start);
+        let sentences = sentences(&lattice, &lexicon, keys, 20);
+        let position = sentences
+            .iter()
+            .position(|s| s.text == "行的" && s.word_count == 2)
+            .expect("xing de path is available");
+        let out = assemble(&sentences, &[], &lexicon);
+        assert!(matches!(out[position].text, TextRef::Owned(_)));
+        assert_eq!(out[position].kind, CandidateKind::Sentence);
+    }
+
+    #[test]
+    fn corrected_two_word_sentence_does_not_adopt_user_identity() {
+        let base = sample_base_with_lm();
+        let learner = FakeLearner {
+            user: Some(user_dictionary(&[("豪的", "hao de")])),
+            bigrams: [
+                ((SENTENCE_START.into(), "豪".into()), (0.0, 0.5)),
+                (("豪".into(), "的".into()), (0.0, 0.5)),
+            ]
+            .into(),
+            ..FakeLearner::default()
+        };
+        let mut config = EngineConfig::new(InputScheme::QuanPin);
+        config.correction_enabled = true;
+        let scorer = Scorer::for_engine(&base, Some(&learner), &config);
+        let lexicon = scorer.lexicon();
+        let keys = b"gaode";
+        let mut lattice = Lattice::new(Context::Start);
+        lattice.rebuild(&scorer, &config, keys, Context::Start);
+        let sentences = sentences(&lattice, &lexicon, keys, 20);
+        let position = sentences
+            .iter()
+            .position(|s| s.text == "豪的" && s.word_count == 2)
+            .expect("corrected hao de path is available");
+        assert!(!sentences[position].all_exact);
+        let out = assemble(&sentences, &[], &lexicon);
+        assert!(matches!(out[position].text, TextRef::Owned(_)));
+    }
+
+    #[test]
+    fn raw_and_partial_paths_do_not_promote() {
+        let base = sample_base_with_lm();
+        let learner = FakeLearner {
+            user: Some(user_dictionary(&[("豪的", "hao de")])),
+            ..FakeLearner::default()
+        };
+        let config = EngineConfig::new(InputScheme::QuanPin);
+        let scorer = Scorer::for_engine(&base, Some(&learner), &config);
+        let lexicon = scorer.lexicon();
+        let keys = b"haodeni";
+        let mut lattice = Lattice::new(Context::Start);
+        lattice.rebuild(&scorer, &config, keys, Context::Start);
+        let full_sentences = sentences(&lattice, &lexicon, keys, 3);
+        let ranked = rank(&scorer, &config, keys, Context::Start);
+        let out = assemble(&full_sentences, &ranked, &lexicon);
+        let word = out
+            .iter()
+            .find(|c| matches!(c.text, TextRef::Static { word_id } if is_user(word_id)))
+            .expect("partial user prefix is still available");
+        assert_eq!((word.key_span, word.kind), (5, CandidateKind::Word));
+        assert!(full_sentences.iter().all(|s| s.text != "豪的"));
+
+        let raw_keys = b"iu";
+        lattice.rebuild(&scorer, &config, raw_keys, Context::Start);
+        let raw = sentences(&lattice, &lexicon, raw_keys, 3);
+        assert!(raw.iter().all(|s| !s.all_exact));
+        assert_eq!(assemble(&raw, &[], &lexicon)[0].kind, CandidateKind::Raw);
     }
 }

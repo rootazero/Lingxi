@@ -440,7 +440,7 @@ fn mid_composition_id_survives_persist_and_delta_reuse() {
         "",
         "hidden only after clearing composition"
     );
-    // Reuse the freed delta slot only after the old composition has ended.
+    // 仅在旧合成结束后复用释放的增量槽。
     type_keys(&mut engine, "haoda");
     select_text(&mut engine, "豪");
     select_text(&mut engine, "大");

@@ -43,6 +43,8 @@ enum Command {
     Eval(commands::eval::Options),
     /// 生成满容量合成学习表（words.tsv / counts.tsv / ngram.tsv），供学习层的延迟评测
     SynthLearning(commands::synth::Options),
+    /// 用真实引擎测学习层满容量建词和长期无维护运行
+    BenchLearning(commands::bench_learning::Options),
 }
 
 fn main() -> ExitCode {
@@ -58,6 +60,7 @@ fn main() -> ExitCode {
         } => commands::query::run(&keys, &dict, &scheme, limit, &tunes, explain),
         Command::Eval(options) => commands::eval::run(&options),
         Command::SynthLearning(options) => commands::synth::run(&options),
+        Command::BenchLearning(options) => commands::bench_learning::run(&options),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

@@ -66,6 +66,43 @@ fn build_haode_with_keys(engine: &mut Engine, keys: &str) {
     assert_eq!(frame.commit.as_deref(), Some("豪的"));
 }
 
+#[test]
+fn both_schemes_reopen_a_new_word_with_the_same_user_identity() {
+    let root = tempfile::tempdir().unwrap();
+    for (scheme, keys) in [
+        (InputScheme::QuanPin, "haode"),
+        (InputScheme::by_name("xiaohe").unwrap(), "hcde"),
+    ] {
+        let dir = root.path().join(scheme.name());
+        let mut engine = engine_on_scheme(&dir, LearnerConfig::default(), scheme);
+        build_haode_with_keys(&mut engine, keys);
+        let frame = type_keys(&mut engine, keys);
+        assert!(offers_user_haode(&engine, &frame), "{}", scheme.name());
+        let index = texts(&engine, &frame)
+            .iter()
+            .position(|text| text == "豪的")
+            .unwrap();
+        assert!(
+            matches!(frame.candidates[index].text, TextRef::Static { word_id } if is_user(word_id))
+        );
+        engine.handle(KeyEvent::Escape);
+        engine.persist().unwrap();
+        let words = std::fs::read_to_string(dir.join("words.tsv")).unwrap();
+        assert!(
+            words.lines().any(|line| line.starts_with("hao de\t豪的\t")),
+            "{words}"
+        );
+
+        let mut reopened = engine_on_scheme(&dir, LearnerConfig::default(), scheme);
+        let frame = type_keys(&mut reopened, keys);
+        assert!(offers_user_haode(&reopened, &frame), "{}", scheme.name());
+        select_text(&mut reopened, "豪的");
+        let last = reopened.last_commit().unwrap();
+        assert!(is_user(last.id));
+        assert_eq!((last.text.as_str(), last.syllables.len()), ("豪的", 2));
+    }
+}
+
 /// `haodeni` 的前缀层（跳过整句与原文）首位是用户词「豪的」，覆盖 5 键。
 fn assert_user_word_leads(engine: &mut Engine) {
     let frame = type_keys(engine, "haodeni");

@@ -1,3 +1,4 @@
+pub mod bench_learning;
 pub mod eval;
 pub mod query;
 pub mod synth;

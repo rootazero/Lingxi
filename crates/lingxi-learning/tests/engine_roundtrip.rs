@@ -6,7 +6,10 @@ use std::path::Path;
 
 use lingxi_engine::lexicon::is_user;
 use lingxi_engine::testkit::sample_base_with_lm;
-use lingxi_engine::{CandidateKind, Engine, EngineConfig, Frame, InputScheme, KeyEvent, TextRef};
+use lingxi_engine::{
+    CandidateKind, Engine, EngineConfig, Frame, InputScheme, KeyEvent, MaintainOutcome, NoLearner,
+    TextRef,
+};
 use lingxi_learning::{FileLearner, LearnerConfig};
 
 fn engine_on(dir: &Path, config: LearnerConfig) -> Engine {
@@ -331,4 +334,126 @@ fn hidden_word_requires_manual_rejoin_before_promotion() {
     assert!(
         matches!(frame.candidates[index].text, TextRef::Static { word_id } if is_user(word_id))
     );
+}
+
+#[test]
+fn maintain_preserves_promoted_identity_learning_and_last_word_in_both_schemes() {
+    let root = tempfile::tempdir().unwrap();
+    for (scheme, keys) in [
+        (InputScheme::QuanPin, "haode"),
+        (InputScheme::by_name("xiaohe").unwrap(), "hcde"),
+    ] {
+        let dir = root.path().join(scheme.name());
+        let mut engine = engine_on_scheme(&dir, LearnerConfig::default(), scheme);
+        build_haode_with_keys(&mut engine, keys);
+        let frame = type_keys(&mut engine, keys);
+        assert!(offers_user_haode(&engine, &frame), "next input sees delta");
+        let candidate = frame
+            .candidates
+            .iter()
+            .find(|c| engine.resolve(&c.text) == "豪的")
+            .unwrap()
+            .text
+            .clone();
+        assert!(
+            matches!(candidate, TextRef::Static { word_id } if word_id & lingxi_engine::lexicon::DELTA_USER_TAG != 0)
+        );
+        assert_eq!(engine.maintain().unwrap(), MaintainOutcome::Deferred);
+        assert_eq!(engine.resolve(&candidate), "豪的");
+        select_text(&mut engine, "豪的");
+        let last = engine.last_commit().unwrap().clone();
+        assert_eq!(last.text, "豪的");
+        assert_eq!(engine.maintain().unwrap(), MaintainOutcome::Merged);
+        let merged = engine.last_commit().unwrap().clone();
+        assert_eq!(
+            (&merged.text, &merged.syllables),
+            (&last.text, &last.syllables)
+        );
+        assert_ne!(merged.id, last.id);
+        assert!(is_user(merged.id));
+        assert_eq!(
+            engine.resolve(&TextRef::Static { word_id: merged.id }),
+            "豪的"
+        );
+        assert_eq!(engine.maintain().unwrap(), MaintainOutcome::Unchanged);
+        assert_eq!(engine.last_commit().unwrap(), &merged);
+        assert!(!dir.exists(), "handle and maintain must not write files");
+        engine.persist().unwrap();
+        let before = saved_heat(&dir, "豪的");
+        let frame = type_keys(&mut engine, keys);
+        assert!(offers_user_haode(&engine, &frame));
+        select_text(&mut engine, "豪的");
+        engine.persist().unwrap();
+        assert!(saved_heat(&dir, "豪的") > before + 1.0);
+        let ngram = std::fs::read_to_string(dir.join("ngram.tsv")).unwrap();
+        assert!(ngram.lines().any(|line| line == "豪的\t豪的\t1"), "{ngram}");
+    }
+}
+
+#[test]
+fn maintain_without_learning_is_unchanged_and_preserves_frames() {
+    for learner in [false, true] {
+        let mut engine = Engine::new(sample_base_with_lm(), EngineConfig::default());
+        if learner {
+            engine = engine.with_learner(Box::new(NoLearner));
+        }
+        assert_eq!(engine.maintain().unwrap(), MaintainOutcome::Unchanged);
+        let frame = type_keys(&mut engine, "haode");
+        assert_eq!(engine.maintain().unwrap(), MaintainOutcome::Deferred);
+        assert_eq!(engine.frame(), frame);
+        engine.handle(KeyEvent::Escape);
+        assert_eq!(engine.maintain().unwrap(), MaintainOutcome::Unchanged);
+    }
+}
+
+#[test]
+fn mid_composition_id_survives_persist_and_delta_reuse() {
+    let root = tempfile::tempdir().unwrap();
+    let config = LearnerConfig {
+        heat_half_life: 1.0,
+        ..LearnerConfig::default()
+    };
+    let mut engine = engine_on(root.path(), config);
+    build_haode(&mut engine);
+    for keys in ["wo", "wo", "wo", "wo", "wo", "ni"] {
+        type_keys(&mut engine, keys);
+        engine.handle(KeyEvent::Space);
+    }
+    let frame = type_keys(&mut engine, "haode");
+    let old = frame
+        .candidates
+        .iter()
+        .find(|c| engine.resolve(&c.text) == "豪的")
+        .unwrap()
+        .text
+        .clone();
+    assert!(
+        matches!(old, TextRef::Static { word_id } if word_id & lingxi_engine::lexicon::DELTA_USER_TAG != 0)
+    );
+    engine.persist().unwrap();
+    assert_eq!(engine.resolve(&old), "豪的");
+    assert_eq!(engine.maintain().unwrap(), MaintainOutcome::Deferred);
+    assert_eq!(engine.frame(), frame);
+    engine.handle(KeyEvent::Escape);
+    assert_eq!(
+        engine.resolve(&old),
+        "",
+        "hidden only after clearing composition"
+    );
+    // Reuse the freed delta slot only after the old composition has ended.
+    type_keys(&mut engine, "haoda");
+    select_text(&mut engine, "豪");
+    select_text(&mut engine, "大");
+    let frame = type_keys(&mut engine, "haoda");
+    let new = frame
+        .candidates
+        .iter()
+        .find(|c| engine.resolve(&c.text) == "豪大")
+        .unwrap()
+        .text
+        .clone();
+    assert_eq!(new, old, "fixture exercises actual slot reuse");
+    assert_eq!(engine.resolve(&new), "豪大");
+    select_text(&mut engine, "豪大");
+    assert_eq!(engine.last_commit().unwrap().text, "豪大");
 }

@@ -29,8 +29,8 @@ pub use engine::Engine;
 pub use error::Error;
 pub use explain::{ArcTrace, Explain};
 pub use learner::{
-    Commit, CommittedSegment, JoinedWord, LearnError, Learner, NoLearner, SENTENCE_START,
-    SegmentSource,
+    Commit, CommittedSegment, JoinedWord, LearnError, Learner, MaintainOutcome, NoLearner,
+    SENTENCE_START, SegmentSource,
 };
 pub use lexicon::{Lexicon, UserLexicon};
 // 学习层（lingxi-learning）只依赖引擎：词典与音节表的类型、函数从这里再导出。

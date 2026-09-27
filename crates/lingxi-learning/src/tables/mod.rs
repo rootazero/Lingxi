@@ -204,12 +204,16 @@ impl Tables {
             .apply_visibility(&self.counts, self.tick, config, &self.interner);
     }
 
+    /// 调用者必须保证合成为空；只合并内存快照，不做 I/O。
     pub fn maintain_snapshot(
         &mut self,
         config: &LearnerConfig,
     ) -> Result<bool, lingxi_dict::Error> {
-        self.rebuild_if_pending(config);
-        self.words.maintain_snapshot(&self.interner)
+        self.words.maintain_snapshot(
+            &self.interner,
+            |id| self.counts.heat_now(id, self.tick, config.heat_half_life),
+            config.user_word_hide_heat,
+        )
     }
 
     /// 全部表按文本排序成 TSV 行（落盘内容确定，便于比对）。

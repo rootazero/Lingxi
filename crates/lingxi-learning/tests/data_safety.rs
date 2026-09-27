@@ -137,3 +137,46 @@ fn healthy_learning_roundtrip_supports_both_schemes() {
         );
     }
 }
+
+#[test]
+fn blocked_persist_keeps_delta_visible_and_disk_untouched() {
+    for name in ["words.tsv", "counts.tsv", "ngram.tsv"] {
+        let dir = tempfile::tempdir().unwrap();
+        lingxi_learning::testkit::write_sample_tables(dir.path());
+        std::fs::write(
+            dir.path().join(name),
+            "# lingxi-learning v2 tick=99\nprivate\n",
+        )
+        .unwrap();
+        for file in ["words.tsv.tmp", "counts.tsv.tmp", "ngram.tsv.tmp"] {
+            std::fs::write(dir.path().join(file), "temporary").unwrap();
+        }
+        let before = snapshot(dir.path());
+        let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+        learner.on_commit(&Commit {
+            joined: Some(lingxi_engine::JoinedWord {
+                text: "豪的".into(),
+                syllables: vec![syllable_id("hao").unwrap(), syllable_id("de").unwrap()],
+                exists: false,
+            }),
+            ..commit()
+        });
+        let key = [syllable_id("hao").unwrap(), syllable_id("de").unwrap()];
+        let id = learner.user_words().unwrap().find(&key, "豪的").unwrap();
+        assert_ne!(id & lingxi_engine::lexicon::DELTA_USER_TAG, 0);
+        let epoch = learner.user_words_epoch();
+        assert!(
+            matches!(learner.persist(), Err(LearnError::LoadBlocked { files }) if files == [name])
+        );
+        assert_eq!(learner.user_words_epoch(), epoch);
+        assert_eq!(learner.user_words().unwrap().text(id), Some("豪的"));
+        assert_eq!(snapshot(dir.path()), before);
+        assert!(learner.maintain().unwrap());
+        assert_eq!(snapshot(dir.path()), before);
+        assert!(learner.user_words().unwrap().find(&key, "豪的").is_some());
+        assert!(
+            matches!(learner.persist(), Err(LearnError::LoadBlocked { files }) if files == [name])
+        );
+        assert_eq!(snapshot(dir.path()), before);
+    }
+}

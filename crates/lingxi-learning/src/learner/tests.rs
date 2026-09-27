@@ -138,6 +138,42 @@ fn persist_marks_and_the_rebuild_waits_until_asked() {
 }
 
 #[test]
+fn maintain_applies_pending_visibility_without_the_legacy_hook() {
+    let root = tempfile::tempdir().unwrap();
+    let config = LearnerConfig {
+        heat_half_life: 1.0,
+        ..LearnerConfig::default()
+    };
+    let mut learner = FileLearner::open(root.path(), config);
+    learner.on_commit(&haode());
+    for _ in 0..6 {
+        learner.on_commit(&Commit {
+            segments: Vec::new(),
+            context: None,
+            joined: None,
+        });
+    }
+    let epoch = learner.user_words_epoch();
+    learner.persist().unwrap();
+    assert!(learner.user_words().is_some());
+    assert_eq!(
+        learner.user_words_epoch(),
+        epoch,
+        "persist cannot merge or hide"
+    );
+    assert!(learner.maintain().unwrap());
+    assert!(learner.user_words().is_none());
+    assert_eq!(learner.user_words_epoch(), epoch + 1);
+    assert!(!learner.maintain().unwrap());
+    assert_eq!(learner.user_words_epoch(), epoch + 1);
+    assert_eq!(
+        learner.table_sizes().user_words,
+        1,
+        "hidden word remains in source table"
+    );
+}
+
+#[test]
 fn a_zero_persist_interval_is_clamped_to_one() {
     let root = tempfile::tempdir().unwrap();
     let config = LearnerConfig {

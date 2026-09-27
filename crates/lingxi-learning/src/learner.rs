@@ -86,7 +86,7 @@ impl Learner for FileLearner {
         self.since_persist >= self.config.persist_every_commits
     }
 
-    /// 加载保护预检 → 标记待重建（不重建）→ 渲染并原子写三个文件 → 写成功才累加写前丢弃数、压缩驻留表。失败只返回
+    /// 加载保护预检 → 标记待可见性变更（不合并快照）→ 渲染并原子写三个文件 → 写成功才累加写前丢弃数、压缩驻留表。失败只返回
     /// 错误，内存表照旧；上屏计数不论成败清零（spec §8.3）。
     fn persist(&mut self) -> Result<(), LearnError> {
         self.since_persist = 0;
@@ -106,6 +106,13 @@ impl Learner for FileLearner {
         self.report.dropped_entries = self.report.dropped_entries.saturating_add(rendered.dropped);
         self.tables.compact_if_bloated();
         Ok(())
+    }
+
+    /// 调用者须保证合成为空；维护只改变内存快照，不解除加载保护。
+    fn maintain(&mut self) -> Result<bool, LearnError> {
+        self.tables
+            .maintain_snapshot(&self.config)
+            .map_err(LearnError::Build)
     }
 
     fn rebuild_if_pending(&mut self) {

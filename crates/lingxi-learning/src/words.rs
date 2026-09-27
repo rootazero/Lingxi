@@ -197,23 +197,43 @@ impl UserWords {
         self.delta.key(id)
     }
 
+    /// 调用者必须保证合成为空，才可替换用户词 id。
     /// 不读时钟、不做 I/O。构建失败保留快照、增量、墓碑及 epoch，可再次维护。
-    pub fn maintain_snapshot(&mut self, interner: &Interner) -> Result<bool, lingxi_dict::Error> {
-        self.maintain_with(interner, Dictionary::from_entries)
+    pub fn maintain_snapshot(
+        &mut self,
+        interner: &Interner,
+        heat: impl Fn(u32) -> f32,
+        hide: f32,
+    ) -> Result<bool, lingxi_dict::Error> {
+        self.maintain_with(interner, heat, hide, Dictionary::from_entries)
     }
 
     fn maintain_with(
         &mut self,
         interner: &Interner,
+        heat: impl Fn(u32) -> f32,
+        hide: f32,
         build: impl FnOnce(Vec<Entry>) -> Result<Dictionary, lingxi_dict::Error>,
     ) -> Result<bool, lingxi_dict::Error> {
-        if self.delta.is_empty() && self.tombstones.is_empty() {
+        if self.delta.is_empty() && self.tombstones.is_empty() && !self.is_pending() {
+            return Ok(false);
+        }
+        // 只计算目标集合；待隐藏/复活和旧槽在构建成功之前都不变。
+        if self.delta.is_empty()
+            && self.tombstones.is_empty()
+            && self.retired.is_empty()
+            && self.words.iter().all(|(key, state)| {
+                self.visible_after_pending(key, state, &heat, hide, interner)
+                    == state.visible.is_some()
+            })
+        {
+            self.dirty.clear();
             return Ok(false);
         }
         let entries: Vec<_> = self
             .words
             .iter()
-            .filter(|(_, state)| state.visible.is_some())
+            .filter(|(key, state)| self.visible_after_pending(key, state, &heat, hide, interner))
             .filter_map(|(key, _)| {
                 Some(Entry {
                     syllables: key.syllables.clone(),
@@ -222,28 +242,56 @@ impl UserWords {
                 })
             })
             .collect();
+        let visible_len = entries.len();
         let dict = if entries.is_empty() {
             None
         } else {
             Some(build(entries)?)
         };
-        let mut changed = false;
+        self.publish_snapshot(dict, visible_len, interner);
+        Ok(true)
+    }
+
+    fn visible_after_pending(
+        &self,
+        key: &WordKey,
+        state: &WordState,
+        heat: &impl Fn(u32) -> f32,
+        hide: f32,
+        interner: &Interner,
+    ) -> bool {
+        if !self.dirty.contains(key) {
+            return state.visible.is_some();
+        }
+        heat(key.text) >= hide
+            && interner
+                .text(key.text)
+                .is_some_and(|text| valid_word(&key.syllables, text))
+    }
+
+    fn publish_snapshot(
+        &mut self,
+        dict: Option<Dictionary>,
+        visible_len: usize,
+        interner: &Interner,
+    ) {
+        let mut changed = !self.retired.is_empty();
         for (key, state) in &mut self.words {
-            if let Some(old) = state.visible {
-                let new = dict
-                    .as_ref()
-                    .and_then(|d| d.find(&key.syllables, interner.text(key.text)?));
-                changed |= new != Some(old);
-                state.visible = new;
-            }
+            let new = dict
+                .as_ref()
+                .and_then(|d| d.find(&key.syllables, interner.text(key.text)?));
+            changed |= new != state.visible;
+            state.visible = new;
         }
         self.dict = dict;
         self.delta = Delta::default();
         self.tombstones.clear();
+        self.dirty.clear();
+        self.retired.clear();
+        self.visible_len = visible_len;
         if changed {
             self.bump_epoch();
         }
-        Ok(true)
     }
 
     /// 淘汰只排队隐藏；调用者必须在合成为空时应用，不能在合成中复用槽。

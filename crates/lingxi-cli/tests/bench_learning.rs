@@ -89,6 +89,29 @@ fn bench_learning_runs_six_real_scenarios_from_independent_copies() {
                 "{stdout}"
             );
         }
+        for line in stdout
+            .lines()
+            .filter(|line| line.starts_with("scenario=ordinary_space ") && line.contains(" trial="))
+        {
+            let field = |name: &str| {
+                line.split_whitespace()
+                    .find_map(|part| part.strip_prefix(name))
+                    .unwrap()
+            };
+            assert_eq!(field("prepared_words="), field("words="), "{line}");
+            assert_eq!(field("prepared_counts="), field("counts="), "{line}");
+            assert_eq!(field("prepared_ngrams="), field("ngrams="), "{line}");
+            assert_eq!(
+                field("prepared_counts="),
+                "2",
+                "preparation learned the ordinary word"
+            );
+            assert_eq!(
+                field("prepared_ngrams="),
+                "2",
+                "preparation learned its sentence-start transition"
+            );
+        }
         assert!(stdout.contains("full_capacity=false"), "{stdout}");
         assert!(stdout.contains("round=1 trial=1"), "{stdout}");
         assert!(stdout.contains("round=1 trial=2"), "{stdout}");

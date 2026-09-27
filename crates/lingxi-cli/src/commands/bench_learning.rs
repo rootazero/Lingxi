@@ -146,6 +146,7 @@ struct Trial {
     sizes: Rc<Cell<TableSizes>>,
     capture_sizes: Rc<Cell<bool>>,
     start: TableSizes,
+    ordinary_prepared: Option<TableSizes>,
 }
 
 impl Trial {
@@ -195,6 +196,7 @@ fn trial(
         sizes,
         capture_sizes,
         start,
+        ordinary_prepared: None,
     })
 }
 
@@ -315,6 +317,23 @@ fn visible(engine: &mut Engine, a: &Part, b: &Part) -> bool {
     found
 }
 
+/// 先学习同一普通词及句首转移，让首次计数/转移越限留在准备阶段。
+fn prepare_ordinary_space(
+    trial: &mut Trial,
+    part: &Part,
+) -> Result<String, Box<dyn std::error::Error>> {
+    type_keys(&mut trial.engine, &part.keys);
+    let committed = trial
+        .engine
+        .handle(KeyEvent::Space)
+        .commit
+        .ok_or("ordinary preparation did not commit")?;
+    trial.refresh_sizes(); // 同时 reset，恢复相同句首上下文。
+    trial.ordinary_prepared = Some(trial.sizes.get());
+    type_keys(&mut trial.engine, &part.keys);
+    Ok(committed)
+}
+
 fn measure(
     scenario: Scenario,
     trial: &mut Trial,
@@ -323,6 +342,11 @@ fn measure(
     c: &Part,
     d: &Part,
 ) -> Result<(Duration, bool), Box<dyn std::error::Error>> {
+    let ordinary = if matches!(scenario, Scenario::OrdinarySpace) {
+        Some(prepare_ordinary_space(trial, a)?)
+    } else {
+        None
+    };
     let engine = &mut trial.engine;
     let expected = Part::joined(a, b);
     match scenario {
@@ -332,12 +356,11 @@ fn measure(
             Ok((start.elapsed(), false))
         }
         Scenario::OrdinarySpace => {
-            type_keys(engine, &a.keys);
             let start = Instant::now();
             let frame = engine.handle(KeyEvent::Space);
             let elapsed = start.elapsed();
-            if frame.commit.is_none() {
-                return Err("ordinary Space did not commit".into());
+            if frame.commit != ordinary {
+                return Err("ordinary Space changed the prepared word".into());
             }
             Ok((elapsed, false))
         }
@@ -557,9 +580,20 @@ pub fn run(options: &Options) -> CommandResult {
                 state.refresh_sizes();
                 let sizes = state.sizes.get();
                 check_caps(sizes, config)?;
+                let preparation = if let Some(prepared) = state.ordinary_prepared {
+                    if prepared != sizes {
+                        return Err("ordinary Space changed prepared table sizes".into());
+                    }
+                    format!(
+                        " prepared_words={} prepared_counts={} prepared_ngrams={}",
+                        prepared.user_words, prepared.counts, prepared.ngrams
+                    )
+                } else {
+                    String::new()
+                };
                 writeln!(
                     report,
-                    "scenario={} round={} trial={} elapsed_us={} start_words={} start_counts={} start_ngrams={} words={} counts={} ngrams={} new_word_visible={}",
+                    "scenario={} round={} trial={} elapsed_us={} start_words={} start_counts={} start_ngrams={} words={} counts={} ngrams={} new_word_visible={}{}",
                     scenario.name(),
                     round,
                     trial_number,
@@ -570,7 +604,8 @@ pub fn run(options: &Options) -> CommandResult {
                     sizes.user_words,
                     sizes.counts,
                     sizes.ngrams,
-                    visible
+                    visible,
+                    preparation
                 )?;
                 samples.push(duration);
             }

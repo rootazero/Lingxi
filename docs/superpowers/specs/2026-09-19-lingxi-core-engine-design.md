@@ -575,6 +575,7 @@ pub enum LearnError { Io(std::io::Error), Persist { file: String, source: std::i
 | 淘汰批量 `EVICT_BATCH_DIVISOR`（2026-09-24 修订（分期 4）；实现常数，不可调；超限一次淘汰到上限的 1 − 1/100） | 100 | learning |
 | 驻留表压缩松弛 `COMPACT_SLACK_DIVISOR`（2026-09-24 修订（分期 4）；实现常数，不可调；空闲槽数超过 max(活跃条数 / 4, `COMPACT_MIN_SLACK`) 时压缩） | 4 | learning |
 | 驻留表压缩最小松弛 `COMPACT_MIN_SLACK`（2026-09-24 修订（分期 4）；实现常数，不可调；空闲槽少于此数不压缩） | 1024 | learning |
+| 待回收 id 队列保留容量 `INTERN_PENDING_CAPACITY`（2026-09-28 验收修订；实现常数，不可调；批量回收清空后收缩） | 1024 | learning |
 
 这些值多数与 qingjian 的取值相同，属于文献常见量级，不是从其代码复制；v1 用 `--tune` 在留出集上重新扫描。
 

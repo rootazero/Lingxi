@@ -78,6 +78,8 @@ impl Interner {
 
     /// 临时 id 已处理完后调用；不扫描活跃表。
     pub fn reclaim(&mut self) {
+        // 各表可能以哈希遍历顺序释放，回收前排序使后续 LIFO 槽复用确定。
+        self.pending.sort_unstable();
         for id in self.pending.drain(..) {
             let slot = &mut self.texts[id as usize];
             if self.references[id as usize] == 0
@@ -209,6 +211,7 @@ mod tests {
         interner.reclaim();
         assert_eq!(interner.text(id), Some("前词"));
         assert_eq!(interner.intern("后词"), Some(id + 1));
+        assert!(interner.retain(id + 1));
         assert!(interner.release(id));
         interner.reclaim();
         assert_eq!(interner.get("前词"), None);

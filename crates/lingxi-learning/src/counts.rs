@@ -19,12 +19,17 @@ pub fn decay(heat: f32, last_tick: u32, tick: u32, half_life: f32) -> f32 {
     heat * (-age / half_life).exp2()
 }
 
-/// 把 `ranked` 里 (热度, 键) 最低的 `n` 条移到前 `n` 位（前 n 位内部顺序不定）。全序：热度升序、键升序。
+/// 把最低的 `n` 条移到前面并按热度、键升序排列，保证后续释放与槽复用顺序稳定。
 pub fn lowest_first<K: Ord>(ranked: &mut [(f32, K)], n: usize) {
-    if n == 0 || n >= ranked.len() {
+    let n = n.min(ranked.len());
+    if n == 0 {
         return;
     }
-    ranked.select_nth_unstable_by(n - 1, |a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let compare = |a: &(f32, K), b: &(f32, K)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
+    if n < ranked.len() {
+        ranked.select_nth_unstable_by(n - 1, compare);
+    }
+    ranked[..n].sort_unstable_by(compare);
 }
 
 #[derive(Debug, Default)]

@@ -193,8 +193,9 @@ impl Tables {
     /// 容量上限与待可见性变更；不构建快照。返回丢弃的条目数。
     fn enforce_caps(&mut self, config: &LearnerConfig) -> u32 {
         let (tick, half_life) = (self.tick, config.heat_half_life);
-        let evicted_count_ids = self.counts.evict_over(config.max_counts, tick, half_life);
+        let mut evicted_count_ids = self.counts.evict_over(config.max_counts, tick, half_life);
         let evicted_counts = evicted_count_ids.len();
+        self.words.mark_evicted_counts(&mut evicted_count_ids);
         for id in evicted_count_ids {
             self.interner.release(id);
         }

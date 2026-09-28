@@ -512,7 +512,8 @@ fn compaction_keeps_tables_and_user_book_intact() {
     assert!(!t.compact_if_bloated());
     assert_eq!(t.to_rows(), rows);
     assert_eq!(t.epoch(), epoch);
-    assert_eq!(user_texts(&t), ["豪的"]);
+    assert!(user_texts(&t).is_empty(), "热度已淘汰，源词保留但隐藏");
+    assert_eq!(rows.words.len(), 1);
     assert!(!t.compact_if_bloated(), "nothing left to reclaim");
 }
 
@@ -533,6 +534,8 @@ fn compaction_keeps_trigrams_and_texts_only_the_user_book_still_holds() {
         &c,
     );
     fill_with_dead_texts(&mut t, &c);
+    // 先手动复活，再模拟尚未应用的删除；旧视图仍需保留文本。
+    t.apply(&haode(), &c);
     // 「豪的」只剩用户词典还引用：词表与计数都清掉，不重建
     t.words.evict_over(0, |_| 0.0);
     t.counts.evict_over(0, t.tick, c.heat_half_life);
@@ -1092,4 +1095,120 @@ fn a_trigram_keeps_its_context_text_after_other_references_are_evicted() {
     assert_eq!(tables.interner.get("前词"), Some(context_id));
     assert_eq!(tables.to_rows().ngrams, rows.ngrams);
     assert!(tables.intern_stats().1 < 16, "淘汰文本反复复用槽");
+}
+
+// 热度淘汰必须隐藏同文本的全部读音，快照与增量都不依赖 persist。
+#[test]
+fn counts_eviction_hides_snapshot_and_delta_readings_without_persist() {
+    for snapshot in [false, true] {
+        let c = LearnerConfig {
+            max_counts: 1,
+            heat_half_life: 0.0,
+            ..config()
+        };
+        let mut t = Tables::default();
+        for reading in ["hao de", "hao di"] {
+            t.apply(&commit(vec![], None, joined("好的", reading, false)), &c);
+        }
+        if snapshot {
+            t.maintain_snapshot(&c).unwrap();
+        }
+        let old_ids: Vec<_> = ["hao de", "hao di"]
+            .iter()
+            .map(|r| t.find(&syl(r), "好的").unwrap())
+            .collect();
+        let epoch = t.epoch();
+        for _ in 0..3 {
+            t.apply(
+                &commit(vec![seg("热词", true)], None, None),
+                &LearnerConfig { max_counts: 2, ..c },
+            );
+        }
+        t.apply(&commit(vec![], None, None), &c);
+        assert_eq!(t.weight("好的", &c), 0.0);
+        assert_eq!(t.sizes().user_words, 2);
+        assert!(
+            t.user_words().is_none(),
+            "snapshot={snapshot}: heat eviction must hide all readings"
+        );
+        assert_ne!(t.epoch(), epoch);
+        for old in old_ids {
+            assert!(t.text(old).is_none());
+        }
+        t.maintain_snapshot(&c).unwrap();
+        assert!(t.user_words().is_none());
+    }
+}
+
+// 多次越限及槽复用后，同输入在独立哈希种子的实例中仍须完全一致。
+#[test]
+fn repeated_eviction_is_deterministic_across_instances() {
+    for with_words in [false, true] {
+        let c = LearnerConfig {
+            max_counts: 5_000,
+            max_user_words: 200,
+            max_transitions: 500,
+            max_trigrams: 200,
+            heat_half_life: 0.0,
+            ..config()
+        };
+        let mut expected = None;
+        for _ in 0..6 {
+            let rows = Rows {
+                counts: (0..5_000)
+                    .map(|i| CountRow {
+                        text: format!("旧词{i}"),
+                        heat: 2.0,
+                        last_tick: 0,
+                    })
+                    .collect(),
+                ..Rows::default()
+            };
+            let (mut t, _) = Tables::from_rows(rows, &c);
+            for i in 0..6_200 {
+                let text = format!("新词{i}");
+                t.apply(
+                    &commit(
+                        vec![seg(&text, true)],
+                        if with_words { None } else { Some(" ") },
+                        if with_words {
+                            joined(&text, "xin ci", false)
+                        } else {
+                            None
+                        },
+                    ),
+                    &c,
+                );
+            }
+            let rows = t.to_rows();
+            let survivors: Vec<_> = rows.counts.iter().map(|r| r.text.clone()).collect();
+            let visible: Vec<_> = rows
+                .words
+                .iter()
+                .map(|r| (r.text.clone(), t.find(&r.syllables, &r.text)))
+                .collect();
+            let probabilities: Vec<_> = rows
+                .ngrams
+                .iter()
+                .map(|r| t.personal_log_prob(&[SENTENCE_START], &r.word, &c))
+                .collect();
+            let bytes = render(&rows);
+            let result = (
+                survivors,
+                visible,
+                probabilities,
+                bytes.words,
+                bytes.counts,
+                bytes.ngram,
+            );
+            if let Some(expected) = &expected {
+                assert!(
+                    result == *expected,
+                    "with_words={with_words}: survivors, visible IDs, probabilities or TSV bytes differ"
+                );
+            } else {
+                expected = Some(result);
+            }
+        }
+    }
 }

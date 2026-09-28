@@ -297,7 +297,7 @@ pub struct ArcTrace { pub text: String, pub key_range: (u16, u16), pub unigram: 
 ```rust
 pub trait Learner {
     fn user_words(&self) -> Option<&dyn UserLexicon>;   // 用户词为空时 None
-    fn user_words_epoch(&self) -> u32;              // 用户词典每重建一次加一
+    fn user_words_epoch(&self) -> u32;              // 已发布 id 失效或映射变化时推进
     fn weight(&self, text: &str) -> f32;
     fn personal_log_prob(&self, context: &[&str], word: &str) -> Option<(f32, f32)>; // (logp, μ)
     fn on_commit(&mut self, commit: &Commit);
@@ -316,7 +316,7 @@ pub enum LearnError { Io(std::io::Error), Persist { file: String, source: std::i
 ```
 
 2026-09-24 修订（分期 4）：原写 `on_commit(&mut self, segments: &[CommittedSegment], context: Option<&str>)`、`CommittedSegment` 无 `selected`、`SegmentSource { Static(u32), User, Sentence, Raw }`，且无 `persist_hint` 与 `persist`；`user_words_epoch`、`Commit.joined`、`JoinedWord` 与 `LearnError` 的形状来自同日独立审查与复审（复审前写 `Commit.new_word: Option<NewWord { text, syllables }>`，已存在时为 `None`）。`WordId` 仍是 `lingxi-dict` 的 `type WordId = u32` 别名（§7.5）。
-- `user_words`：用户词典视图（§8.2），用户词为空时返回 `None`；引擎经 `Lexicon` 与 base 一起查（§7.5）。`user_words_epoch`：用户词典每重建一次加一，引擎据此判断用户词 id 是否失效（见下「id 稳定性」）。`weight`：个人权重，只读计数表（§8.2）。`personal_log_prob`：个人 n-gram 概率与插值系数 μ；v1 引擎只传一个前词（`Context` 只有一个前词），三元不接入打分（§8.2、§13）；前词从未见过返回 `None`。句首时引擎传 `context = ["<s>"]`（常量 `lingxi_format::SENTENCE_START`，由 `lingxi_engine::learner` 与 crate 根重导出），不再跳过个人分；`NoLearner` 恒返回 `None`，所以无 learner 与挂 `NoLearner` 时的行为逐字节不变（2026-09-24 修订（分期 4，句首上下文））。`persist_hint` / `persist`：见 §8.3；`persist` 默认空实现。`LearnError` 随 trait 定义在 `lingxi-engine`（`lingxi-learning` 依赖 engine），`Engine::persist` 把它包成 `Error::Learning`（§10）。
+- `user_words`：用户词典视图（§8.2），用户词为空时返回 `None`；引擎经 `Lexicon` 与 base 一起查（§7.5）。`user_words_epoch`（2026-09-28 C 批校正）：已发布 id 因隐藏、淘汰、槽复用或合并映射变化而失效时推进；纯追加且不改变旧 id、以及映射不变的维护不推进。引擎据此判断用户词 id 是否失效（见下「id 稳定性」）。`weight`：个人权重，只读计数表（§8.2）。`personal_log_prob`：个人 n-gram 概率与插值系数 μ；v1 引擎只传一个前词（`Context` 只有一个前词），三元不接入打分（§8.2、§13）；前词从未见过返回 `None`。句首时引擎传 `context = ["<s>"]`（常量 `lingxi_format::SENTENCE_START`，由 `lingxi_engine::learner` 与 crate 根重导出），不再跳过个人分；`NoLearner` 恒返回 `None`，所以无 learner 与挂 `NoLearner` 时的行为逐字节不变（2026-09-24 修订（分期 4，句首上下文））。`persist_hint` / `persist`：见 §8.3；`persist` 默认空实现。`LearnError` 随 trait 定义在 `lingxi-engine`（`lingxi-learning` 依赖 engine），`Engine::persist` 把它包成 `Error::Learning`（§10）。
 - 用户词 id 稳定性（2026-09-27 修订（C 批））：快照重建前，仍可见的快照 id 不变；增量 id 仅在不会被当前合成引用时复用。删除或隐藏用墓碑屏蔽旧 id，当前合成引用仍须可解析。`on_commit` 更新源表和增量可见性，不整本重建；`persist` 引发的可见性变更推迟到合成清空。`Engine::maintain() -> Result<MaintainOutcome, Error>` 是显式合并入口，合成非空返回 `Deferred`，无变化返回 `Unchanged`，成功重建返回 `Merged`；失败保留旧视图与 epoch 并报 `Error::Learning`。仅 id 映射变化推进 epoch；合成清空后用规范键和文本重解析 `last_commit`。`settle`、`reset`、`persist` 与 `handle` 收尾不隐式整本合并。
 - `Commit` 的构造（§7.4）：挂了 learner 且学习开启时，全覆盖上屏调用 `on_commit`；`Enter` 上屏原始字母不调用（§7.4）。`selected` 按候选来源定：`CandidateKind::Word` / `Char` / `Completion` 为 `true`（含 `Space` 选中第 0 位时）；`Sentence` 为 `false` 并展开成逐词段（`source = Sentence`）；单个词库词退化成 `Static` 的整句按 `Word` 处理；含占位弧的整句展开时，占位弧段为 `Raw`。`syllables` 一律取 `Dictionary::key_of(word)` 的规范音节 id（经 `Lexicon` 按 id 分派；简拼、半音节、模糊音、纠错路径上的词也取规范键，不取输入路径），整句展开的每个词段同样取 `key_of`，`Raw` 段为空。`composition::Segment` 补 `syllables` 与 `source`。`context` 是 `last_commit` 的文本，作 n-gram 前文；`None` 表示句首（§7.4）。引擎不代填 `<s>`：`Commit.context` 的类型与语义不变，句首记号只由学习层解释，`Commit` 里的文本永远是真实上屏文本（2026-09-24 修订（分期 4，句首上下文））。初稿写「`syllables` 取合成时的音节 id 路径」。
 - 份数：显式点选的段（`selected = true`）记 `EXPLICIT_SELECTION_WEIGHT` = 2 份，整句顺带的词段记 1 份。空格接受整句只更新 n-gram 与各词计数（1 份），不建词。
@@ -327,7 +327,7 @@ pub enum LearnError { Io(std::io::Error), Persist { file: String, source: std::i
 ### 8.2 内存表
 2026-09-27 修订（B 批）：可见用户词经同文本整句被选中时，计数表给该词增加 `EXPLICIT_SELECTION_WEIGHT` 份，个人 n-gram 把该词作为一个后继。隐藏词不在可见用户词典中，不能由候选身份匹配复活；仍须手动逐段点选，再按既有建词规则复活。
 
-- 字符串驻留：文本 → u32 id，一张表（`foldhash`）。学习数据一律以文本为键（§3）。驻留表用 `Rc<str>`，让哈希键与按 id 取的文本共享一次分配；`persist` 成功后压缩驻留表，丢弃已无引用的文本（实现常数 `COMPACT_SLACK_DIVISOR`、`COMPACT_MIN_SLACK`，learning，不可调），压缩不改变表内容、用户词典与 `user_words_epoch`（2026-09-24 修订（分期 4）：原写只有「一张表」）。
+- 字符串驻留：文本 → u32 id，一张表（`foldhash`）。学习数据一律以文本为键（§3）。驻留表用 `Rc<str>`，让哈希键与按 id 取的文本共享一次分配；2026-09-28 修订（C 批）：每次上屏结束及维护后按引用计数回收无引用文本，待回收 id 按稳定顺序处理，槽供后续文本复用；`persist` 不压缩、不重编号。内部显式压缩辅助保留供回归验证（实现常数 `COMPACT_SLACK_DIVISOR`、`COMPACT_MIN_SLACK`，learning，不可调），同步重映射表引用但不改变可见词 id 与 epoch（2026-09-24 修订（分期 4）：原写只有「一张表」）。
 - 计数表（热度只存一份，裁决 R7）：按文本记 `(heat: f32, last_tick: u32)`，base 词与用户词都记。读：`heat_now = heat · 2^(−(tick − last_tick) / H)`，`H = HEAT_HALF_LIFE`，默认 200 次上屏。写：先把 `heat` 折算到当前 tick，再累加本次份数，`last_tick = tick`。上限 5 万条，超限淘汰热度最低者，一次淘汰到上限的 99%（实现常数 `EVICT_BATCH_DIVISOR` = 100，learning，不可调），避免满容量下每次上屏都做 O(n) 扫描（2026-09-24 修订（分期 4））。原写「选择计数：id → 次数；上限 5 万条，超限整体减半并丢弃归零项」；初稿写计数表与用户词表各存一份热度。
 - 个人权重：`weight(text) = min(ln(1 + heat_now), WEIGHT_CAP)`，`WEIGHT_CAP` = ln 65（即原「个人权重上限 ln(1 + 64)」），只读计数表。用途只有三处：(a) 用户词一元分 = `USER_UNIGRAM_FLOOR + weight(text)`；(b) 前缀候选排序里 base 词的转移分加 `weight(text)`（用户词的转移分已含 weight，不再加）；(c) 用户词的隐藏与淘汰。整句 Viterbi 里 base 词不用 weight，只经个人 n-gram 插值个性化；句首的首词同样经个人 n-gram（前文 `<s>`）个性化（2026-09-24 修订（分期 4，句首上下文）：原先句首不插值，句首整句只有静态分）。原写 `min(ln(1 + 次数), 上限)`；初稿写「base 词不加 weight，weight 只用于用户词一元分与排序」。
 - 用户词表（2026-09-27 修订（C 批））：源表至多 2 万条，按热度与稳定键确定性淘汰。只读视图由打包快照、增量索引和墓碑组成；新建、复活、淘汰及隐藏只做局部可见性维护，下次输入即可查询。空闲时显式 `maintain()` 合并。无维护时增量层至多容纳 2 万条当前有效词，墓碑不超过上一快照的 2 万条；满界不强制合并。学习关闭时仍可查询已保存可见词。
@@ -346,7 +346,7 @@ pub enum LearnError { Io(std::io::Error), Persist { file: String, source: std::i
 - 时间仍由宿主驱动：逻辑 tick 每次正向上屏加一；Rust 不读时钟、不起线程。唯一加载入口 `FileLearner::open(dir: &Path, config: LearnerConfig) -> FileLearner` 永不失败，唯一落盘入口 `Engine::persist()` 委托 learner；文件 I/O 不进入按键路径。
 - 查询接口：`table_sizes() -> TableSizes { user_words, counts, ngrams }`，user_words 含隐藏词，ngrams 含二元和三元；`tick() -> u32`。TSV 行级格式化函数仍公开。
 - `LoadReport { skipped_lines: u32, dropped_entries: u32, corrupt_files: Vec<String>, blocked_files: Vec<LoadBlock> }`；`LoadBlock { file: String, reason: LoadBlockReason, detail: String }`；原因是 `Read(io::ErrorKind)`、`UnsupportedVersion(String)` 或 `Quarantine(io::ErrorKind)`。三种类型支持 Debug/Clone/PartialEq/Eq，LoadReport 另支持 Default，均从 learning 根导出；保留 `tsv::read::LoadReport` 路径。诊断只包含元信息，不带学习正文。
-- 三表加载顺序 words、counts、ngram；先读字节，后解码 UTF-8。NotFound 为空表且可保存；任何其他读错误（包括读 API 返回 InvalidData）均不隔离，该表空表启动并记录 Read 阻塞。其他正常表继续加载。
+- 2026-09-28 修订（C 批）：三表流式入表顺序 counts → words → ngram，保持原内存构建的驻留 id 顺序与并列淘汰结果；加载诊断仍按 words → counts → ngram 展示。每个文件先完整读字节，后解码 UTF-8，再逐行入表。NotFound 为空表且可保存；任何其他读错误（包括读 API 返回 InvalidData）均不隔离，该表空表启动并记录 Read 阻塞。其他正常表继续加载。
 - 已成功读到的非 UTF-8 内容或坏 v1 首行才尝试隔离。首行明确声明其他版本时保留原文件并阻塞：识别 `# lingxi-learning v` 后的 ASCII 数字 token（以空格/行尾结束），token 不等于 `1` 即未知版本，原样保留，不做整数解析。v1 的 tick 非法属于内容损坏。
 - 隔离使用 `.corrupt`、`.corrupt.1` 等首个不存在的名字，目标存在性检查或 rename 失败均阻塞（Quarantine）；无空闲名称用 AlreadyExists。只有成功隔离才记 corrupt_files；已有副本不被顺序覆盖。单实例独占目录，跨进程名称检查/rename 竞态仍不处理。
 - 合法 v1 表中的坏行跳过并计 skipped_lines；三表 tick 取成功解析者的最大值。用户词/计数文本、后继词不得为 `<s>`；n-gram 前文仅第一位允许它。写出校验与读入一致，非法写出行计 dropped_entries（仅成功保存后累加）。

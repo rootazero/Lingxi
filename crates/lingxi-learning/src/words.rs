@@ -182,6 +182,19 @@ impl UserWords {
         keys
     }
 
+    /// 仅热度越限时扫描一次源表，将失去热度的文本的全部读音排队隐藏。
+    pub fn mark_evicted_counts(&mut self, ids: &mut [u32]) {
+        if ids.is_empty() {
+            return;
+        }
+        ids.sort_unstable();
+        for key in self.words.keys() {
+            if ids.binary_search(&key.text).is_ok() {
+                self.dirty.insert(key.clone());
+            }
+        }
+    }
+
     /// persist 可以扫描源表，但只记录变化；当前合成持有的 id 仍可解析。
     pub fn mark_if_changed(&mut self, heat: impl Fn(u32) -> f32, hide: f32, interner: &Interner) {
         for (key, state) in &self.words {
@@ -205,6 +218,8 @@ impl UserWords {
         interner: &mut Interner,
     ) -> bool {
         let mut invalidated = false;
+        // 隐藏顺序决定 delta 空闲槽顺序，不能继承哈希表遍历顺序。
+        self.retired.sort_unstable();
         for id in std::mem::take(&mut self.retired) {
             self.hide(id, interner);
             invalidated = true;

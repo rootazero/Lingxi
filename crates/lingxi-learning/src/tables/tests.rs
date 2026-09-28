@@ -1,3 +1,5 @@
+mod full_capacity;
+
 use super::*;
 use lingxi_engine::{JoinedWord, SENTENCE_START, syllable_id};
 

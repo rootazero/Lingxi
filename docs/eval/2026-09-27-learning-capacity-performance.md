@@ -1,7 +1,7 @@
 # 满容量学习层性能验收（C 批）
 
 - 执行日期：2026-09-28；文件日期沿用批准计划。
-- 最终 CLI：`6e7f842`；最终学习库：`bc69c5e`；独立三元数据生成选项：`1a53643`；基准入口：`a99e19c`。本报告后续提交只包含验收文档。
+- 最终 CLI：`6e7f842`；最终学习库：`bc69c5e`；独立三元数据生成选项：`1a53643`；基准入口：`a99e19c`。生产实现自上述提交未改变；审查补充仅增加内部验收测试和文档。
 - 结论：下列延迟、内存、40,000 次长跑和工程门禁均通过；整分支独立审查与本地合入由控制流程继续完成。
 - 范围：学习层 C 批；D–F 批、iOS 宿主总内存/jetsam、完整语料与调参仍按各自计划执行。
 
@@ -40,7 +40,7 @@ target/release/lingxi synth-learning data/task7/synth-mixed --dict data/out/base
 
 ## Engine::handle 延迟
 
-每输入组、每方案、每场景各 3 轮，每轮 **30 个独立学习表副本与 learner 实例**。只计实际 `Engine::handle` 调用，复制、加载、选词准备和可见性验证在计时区间外；维护单独计时。普通 Space 的独立起点仍为满容量，准备阶段先学习同一词和句首转移，再 reset 到相同上下文；计时只覆盖再次上屏，并验证文本一致与计时前后三表条数不变。纯二元准备后为 20,000/49,500/99,745；混合组准备后为 20,000/49,500/99,745。初版把普通词的首次热度/转移越限计入 Space，自查后经 RED→GREEN 修正；本表全部 2,160 次采样已在最终 CLI 重新执行。p99 为 nearest-rank，30 样本时等于最大值。稳定建词先在准备阶段完成首次越限；首次越限与隐藏复活分别有独立起点。旧 `FileLearner::on_commit` 直调 6.7 ms 和旧普通 `Space` 测量均不能代替本表。
+每输入组、每方案、每场景各 3 轮，每轮 **30 个独立学习表副本与 learner 实例**。只计实际 `Engine::handle` 调用，复制、加载、选词准备和可见性验证在计时区间外；维护单独计时。普通 Space 的独立起点仍为满容量，准备阶段先学习同一词和句首转移，再 reset 到相同上下文；计时只覆盖再次上屏，并验证文本一致与计时前后三表条数不变。纯二元准备后为 20,000/49,500/99,745；混合组准备后为 20,000/49,500/99,745。普通 Space 的计时状态因此低于热度 50,000、转移 100,000 的容量上限；它验收的是满表起点完成首次淘汰后的稳定上屏，首次满表越限仍由独立场景验收。初版把普通词的首次热度/转移越限计入 Space，自查后经 RED→GREEN 修正；本表全部 2,160 次采样已在最终 CLI 重新执行。p99 为 nearest-rank，30 样本时等于最大值。稳定建词先在准备阶段完成首次越限；首次越限与隐藏复活分别有独立起点。旧 `FileLearner::on_commit` 直调 6.7 ms 和旧普通 `Space` 测量均不能代替本表。
 
 ```sh
 # fixture = synth 或 synth-mixed；scheme = quanpin 或 xiaohe。
@@ -157,7 +157,33 @@ env TASK7_SEED=<seed> TASK7_LEARNING_DIR=data/task7/synth-mixed data/task7/memor
 
 使用最终学习库 `bc69c5e` 的纯二元输入，全拼、小鹤各运行 40,000 次真实 Engine 逐段选择建词，每次为原表和 base 都不存在的四/五字文本；全程不维护、不保存。原始日志为 `data/task7/before-space-fix/bench-synth-{quanpin,xiaohe}.log`；后续 `6e7f842` 只修正 CLI 普通 Space 准备及报告，不改 Engine/learning 或长跑代码，故保留这两次长跑。每 1,000 次断言源表容量及最新用户词可见。两方案终点均为用户词 19,800、热度 49,932、n-gram 99,790；起点及采样高水位不超过 20,000/50,000/100,000。独立混合输入的 8 个内存长跑终点均为 19,800/49,920/99,808。
 
-索引、墓碑和驻留槽由 Task 6 的内部 40k 小容量回归另行观测：源表上限 2/3/3、三元上限 1，实际高水位 `delta=2, delta_slots=2, tombstones=2, resident_slots=5`，源表高水位 2/3/3。这个测试覆盖反复淘汰、复用与快照屏蔽，随后序列化重载相等；它是内部边界证据，不冒充满容量索引的直接计数。满容量实际证据来自前面的三表容量、活堆及物理峰值。
+### 满容量内部高水位（审查补充）
+
+独立审查指出小容量 2/3/3 回归不足以证明满容量内部结构的高水位。新增 `tables::tests::full_capacity::full_capacity_churn_records_index_and_resident_high_water`，读取上文 SHA-256 对应的实际 TSV，使用与 `FileLearner::open` 相同的流式加载和容量归一化入口。起点严格断言 20,000/50,000/100,000、混合表 40,000 三元、快照 20,000 词，增量和墓碑均为零。
+
+测试按内存 harness 相同词序执行 40,000 次 `Tables::apply`，全程不维护、不保存。**每次上屏**直接读取内部增量有效项、增量槽、墓碑和驻留 active/allocated/free，记录真实逐次高水位，并检查源表与索引边界；每 1,000 次打印当前值和累计峰值，额外检查最新词可见、三元配额及全部源词/热度/n-gram 引用的文本可解析。驻留槽检查上界来自三表配额：20,000 + 50,000 + 3×100,000 + 本轮最多 2 个临时文本 = 370,002；下表给出实际测到的峰值，不把该理论上界当作实测值。
+
+| 输入 / 文本 seed | 增量有效项峰值 | 增量槽峰值 | 墓碑峰值 | 驻留活跃峰值 | 驻留槽峰值 | 空闲槽峰值 |
+|---|---:|---:|---:|---:|---:|---:|
+| 60k 二元 + 40k 三元 / 0 | 20000 | 20000 | 20000 | 86390 | 86390 | 55 |
+| 60k 二元 + 40k 三元 / 1 | 20000 | 20000 | 20000 | 86390 | 86390 | 55 |
+| 60k 二元 + 40k 三元 / 2 | 20000 | 20000 | 20000 | 86390 | 86390 | 55 |
+| 60k 二元 + 40k 三元 / 3 | 20000 | 20000 | 20000 | 86390 | 86390 | 55 |
+| 60k 二元 + 40k 三元 / 4 | 20000 | 20000 | 20000 | 86390 | 86390 | 55 |
+| 60k 二元 + 40k 三元 / 5 | 20000 | 20000 | 20000 | 86390 | 86390 | 55 |
+| 60k 二元 + 40k 三元 / 6 | 20000 | 20000 | 20000 | 86390 | 86390 | 55 |
+| 60k 二元 + 40k 三元 / 7 | 20000 | 20000 | 20000 | 86390 | 86390 | 55 |
+| 100k 二元 / 0 | 20000 | 20000 | 20000 | 88594 | 88594 | 38 |
+
+九轮均实际达到完整 20,000 项增量层、20,000 个增量槽和20,000个快照墓碑，源表高水位均为 20,000/50,000/100,000。各列是独立最大值，未要求同时发生。原始逐千当前值和逐次累计最大值位于 `data/task7/review-fix/full-capacity-{mixed-0..7,pure-0}.log`；单个用例执行命令如下，输入路径使用绝对路径，因为 Cargo 测试从 crate 目录启动。
+
+```sh
+env LINGXI_CAPACITY_INPUT=<worktree>/data/task7/synth-mixed LINGXI_CAPACITY_SEED=0 LINGXI_CAPACITY_TRIGRAMS=40000 cargo test -p lingxi-learning --release full_capacity_churn_records_index_and_resident_high_water -- --ignored --nocapture
+# mixed 文本 seed=0..7；纯二元输入换为 synth，TRIGRAMS=0、seed=0。
+```
+
+该外部固定件验收用例默认忽略，九轮均已显式执行通过。没有新增生产 API 或修改生产逻辑，因此保留上述 Release 延迟和内存结果；小容量回归也继续保留。审查补充后重新运行 fmt、全 feature clippy、workspace tests、覆盖率及 diff check。
+
 
 合并错误回归 `failed_maintenance_preserves_snapshot_delta_tombstones_and_epoch` 注入构建错误，验证旧快照、增量、墓碑和 epoch 完整保留，随后维护可以成功重试。A 批数据安全测试、B 批同文本身份/热度/隐藏复活/保存重开及两方案 roundtrip 全部包含在 workspace 门禁中。真实词库补全查询 `zhonghuarenmin`（全拼）和 `vshxrfmb`（小鹤）均在首页第 4 位给出批准用例的补全。
 
@@ -167,8 +193,8 @@ env TASK7_SEED=<seed> TASK7_LEARNING_DIR=data/task7/synth-mixed data/task7/memor
 |---|---|
 | `cargo fmt --all --check` | 通过 |
 | `cargo clippy --all-targets --all-features -- -D warnings` | 通过 |
-| `cargo test --workspace` | 585 项通过，0 失败 |
-| `cargo llvm-cov --workspace --fail-under-lines 80` | 行覆盖率 97.01%（13420 行，401 行未覆盖）；区域 96.39% |
+| `cargo test --workspace` | 585 项通过，0 失败；1 项外部固定件测试默认忽略，另已显式执行 9 轮通过 |
+| `cargo llvm-cov --workspace --fail-under-lines 80` | 行覆盖率 97.02%（13420 行，400 行未覆盖）；区域 96.41% |
 | `cargo check -p lingxi-engine -p lingxi-learning --target aarch64-apple-ios` | 通过 |
 | `git diff --check` | 通过 |
 | `cargo audit` | 通过：1,271 条公告、73 个依赖，未报告漏洞 |

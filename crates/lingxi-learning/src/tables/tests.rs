@@ -1158,7 +1158,7 @@ fn repeated_eviction_is_deterministic_across_instances() {
                 counts: (0..5_000)
                     .map(|i| CountRow {
                         text: format!("旧词{i}"),
-                        heat: 2.0,
+                        heat: 1.0,
                         last_tick: 0,
                     })
                     .collect(),

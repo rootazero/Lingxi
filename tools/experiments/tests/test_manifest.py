@@ -167,6 +167,9 @@ class ManifestTests(unittest.TestCase):
                 config.write_text(json.dumps(original | patch))
                 with self.assertRaises(ValueError):
                     validate_inputs(load_manifest(path), config)
+            config.write_text(json.dumps(original|{"learning_mode":"learn","learner_config":{"personal_k":"8"}}))
+            with self.assertRaisesRegex(ValueError,"numeric"):
+                validate_inputs(load_manifest(path),config)
             path.write_text('{"schema_version":1,"schema_version":1,"datasets":[]}')
             with self.assertRaisesRegex(ValueError, "duplicate"):
                 load_manifest(path)

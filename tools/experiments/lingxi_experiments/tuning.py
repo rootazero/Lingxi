@@ -43,6 +43,8 @@ def validate_tunes(tunes):
 def validate_learner(value):
     if not isinstance(value, dict) or value.keys() - {"personal_k", "personal_mu_cap"}:
         raise ValueError("unknown learner_config field")
+    if any(type(v) not in (int,float) for v in value.values()):
+        raise ValueError("learner_config requires numeric JSON values")
     if "personal_k" in value and number(value["personal_k"]) <= 0:
         raise ValueError("personal_k must be >0")
     if "personal_mu_cap" in value and not 0 <= number(value["personal_mu_cap"]) <= 1:

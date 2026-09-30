@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "recipe_version": 1,
+  "manifest": "../../../assets/eval/manifest.json",
+  "dict": {"path": "../../../data/out/base.lx", "sha256": "REPLACE_WITH_LOCAL_DICTIONARY_SHA256"},
+  "datasets": ["local-train-development", "local-cross-development"],
+  "schemes": ["quanpin", "xiaohe"],
+  "purpose": "scan",
+  "learning_mode": "learn",
+  "engine_tunes": {},
+  "learner_config": {"personal_k": 8, "personal_mu_cap": 0.5},
+  "seed": 20260930,
+  "external_datasets": [],
+  "grid": {"kind": "learning", "training_dataset": "local-train-development", "cross_domain_datasets": ["local-cross-development"]}
+}

@@ -31,7 +31,7 @@ python3 -m unittest discover -s tools/experiments/tests -v
 
 ## 输出约束
 
-输出不得覆盖输入、标注、配置、字典或学习表，也不能使用容纳输入文件的目录。成功记录只在子运行、输入和二进制哈希复核完成后写入。矩阵执行入口在后续任务接入；本批不选择生产常数。
+输出不得覆盖输入、标注、配置、字典或学习表，也不能使用容纳输入文件的目录。成功记录只在子运行、输入和二进制哈希复核完成后写入。本批交付扫描工具，不选择生产常数。
 
 ## 构建与单次运行
 
@@ -45,3 +45,28 @@ PYTHONPATH=tools/experiments python3 -m lingxi_experiments run --config data/exp
 每次 run 使用独立目录，非空目录拒绝；失败重试请换目录。`--resume` 仅接受身份和全部产物哈希一致的成功目录。开始与结束均复核源输入和二进制，失败保存 `failure.json` 与命令日志。教学从空目录开始；只读挂载使用源学习表副本。参数数组调用不经过 shell。
 
 延迟运行须串行，运行期间排除其他构建与扫描。工具记录此约束，无法保证机器上其他应用不会造成负载；测量结果仍受环境影响。`build-success.json` 是本地完成收据，用于拒绝缺失构建链的记录；它不是对敌意篡改的数字签名。
+
+## 扫描与选择
+
+```sh
+PYTHONPATH=tools/experiments python3 -m lingxi_experiments scan --config data/experiments/spelling-local.json --build-record data/experiments/build-d/build.json --output data/experiments/spelling-scan
+PYTHONPATH=tools/experiments python3 -m lingxi_experiments summarize --config data/experiments/local.json --dataset hand-200 --run data/experiments/hand-q --output data/experiments/hand-q-summary
+```
+
+`configs/spelling-scan.json` 提供四轴组合示例；单轴用 `grid: {"kind":"spelling","axis":"abbrev_penalty","target_subset":"abbrev"}`。多轴用 `axes` 数组，目标子集名默认取参数去掉 `_penalty`。每点固定其他参数，分别评估 typed 与 canonical 输入；选择先满足干净输入匹配数不降，再比较目标匹配数、整句数、距默认配置距离、数值顺序。多轴完成后只在开发集复核组合，不合格时保留默认。
+
+六组初始网格及外扩边界见 D 批设计 §9。低惩罚边界仍单调改善时添加 -9.2、-11.5；靠近零的点最好时增加 0 诊断；K 最优仍在上边界时添加 1024、2048。μ 保持约束范围，仅报告边界。外扩不收敛就报告 `boundary_unconverged`。零有效目标样本拒绝扫描，不产生收益结论。
+
+`configs/learning-scan.json` 需要补入本地开发集合对象。`training_dataset` 唯一指定教学集合，`cross_domain_datasets` 列出其他独立开发集合，训练与跨域参考句不得重复。K×μ 各点在两方案分别冷评、教学、重开；跨域读评使用该点教学表的副本。跨域下降须 ≤0.4 个百分点；同分先比较 μ 的默认距离，再比较 K；无合格或样本无差异时保留默认。本工具称为“重建学习实验”，不声称恢复已丢失的原脚本。
+
+扫描生成 `matrix.json`、每点完整 JSON/Markdown/日志、学习表哈希、`selection.json`、`summary.json/.csv/.md`，最后才写 `success.json`。`--resume` 可复用身份与产物哈希一致的完整成功子运行；失败点在新的 retry 子目录重跑，旧记录保留。汇总核对逐句整数总计，列出多音字、长句、changed 子集。canonical 诊断不计入 changed。
+
+## 扰动生成与旧脚本替代
+
+```sh
+PYTHONPATH=tools/experiments python3 -m lingxi_experiments generate --config data/experiments/local.json --dataset hand-200 --build-record data/experiments/build-d/build.json --vocab data/generated/vocab-base.tsv --unigram data/generated/counts/base/unigram.tsv --perturb neighbor --neighbor-scheme xiaohe --seed 20260930 --output data/experiments/hand-neighbor-xiaohe
+```
+
+生成入口调用已验证构建中的 Rust lx-build，保存原始生成记录、输入/词表哈希、工具来源及继承角色的 `dataset.json`。邻键只标记实际被扰动方案，fuzzy 规则沿用 Rust 表。将该对象加入本地清单或 `external_datasets` 时，路径相对新所在文件调整，并保留 parent 及 generation_record。
+
+旧 `data/plan35/run1`、`t13a-sweep`、`t13-rerun` 临时脚本分别由版本化 `build → run → summarize`、`scan`、严格标注的 `generate → run/scan` 替代。旧结果保留历史身份，新的结果不能冒充原实验。`make hand-keys` 校验完整标注复编码；`make hand-typo NEIGHBOR_SCHEME=xiaohe` 与 `make hand-fuzzy` 需要本地 `EXPERIMENT_CONFIG` 和 `BUILD_RECORD`，新输出只在 `data/experiments/`。

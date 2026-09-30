@@ -149,6 +149,9 @@ def _config(path):
         raise ValueError("datasets must be a nonempty id list")
     if len(set(source["datasets"])) != len(source["datasets"]):
         raise ValueError("duplicate dataset request")
+    if "grid" in source:
+        from .scan_config import validate_grid
+        validate_grid(source["grid"],source)
     return source
 
 

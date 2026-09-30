@@ -62,7 +62,26 @@ def inputs(root, mode="cold"):
 
 def fake_eval(argv, **kwargs):
     output = Path(argv[argv.index("--report-json")+1])
-    output.write_text(json.dumps({"schema_version": 1, "scheme": "quanpin", "passes": []}))
+    from lingxi_experiments.rows import read_rows
+    from lingxi_experiments.summary import totals
+    from lingxi_experiments.grid import DEFAULTS
+    scheme = argv[argv.index("--scheme")+1]
+    rows = read_rows(Path(argv[argv.index("--set")+1]))
+    cases = [dict(data_row=r["data_row"],physical_line=r["physical_line"],reference=r["sentence"],
+                  hypothesis=r["sentence"],typed_keys=r[scheme],matched=len(r["sentence"]),ref_chars=len(r["sentence"]),
+                  exact=True,status="evaluated",reason=None,canonical_keys=None,teaching=None) for r in rows]
+    engine = {n:v for n,v in DEFAULTS.items() if n.endswith("_penalty")}
+    for i,arg in enumerate(argv):
+        if arg == "--tune":
+            name,value = argv[i+1].split("=")
+            engine[name] = float(value)
+    kinds = ["cold","learned"] if "--learn" in argv else ["eval"]
+    learner_config = {"personal_k":8,"personal_mu_cap":.5}
+    if "--learner-config" in argv:
+        learner_config.update(json.loads(Path(argv[argv.index("--learner-config")+1]).read_text()))
+    output.write_text(json.dumps({"schema_version": 1, "scheme": scheme,
+        "engine_config":engine, "learner_config":learner_config,
+        "passes": [dict(kind=k,totals=totals(cases),cases=cases) for k in kinds]}))
     Path(argv[argv.index("--report")+1]).write_text("# fixture result\n")
     if "--learn" in argv:
         learner = Path(argv[argv.index("--learn")+1])

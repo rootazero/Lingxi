@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "recipe_version": 1,
+  "manifest": "../../../assets/eval/manifest.json",
+  "dict": {"path": "../../../data/out/base.lx", "sha256": "REPLACE_WITH_LOCAL_DICTIONARY_SHA256"},
+  "datasets": ["spelling-dev"],
+  "schemes": ["quanpin"],
+  "purpose": "scan",
+  "learning_mode": "cold",
+  "engine_tunes": {"correction_enabled": 1, "fuzzy_z_zh": 1, "fuzzy_c_ch": 1, "fuzzy_s_sh": 1, "fuzzy_n_l": 1, "fuzzy_in_ing": 1, "fuzzy_en_eng": 1},
+  "seed": 20260930,
+  "grid": {"kind": "spelling", "axes": ["abbrev_penalty", "partial_penalty", "fuzzy_penalty", "correction_penalty"]}
+}

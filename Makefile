@@ -20,9 +20,15 @@ EVAL_DIR  := docs/eval
 HAND      := assets/eval/hand-200.tsv
 HAND_TYPO := assets/eval/hand-200-typo.tsv
 HAND_FUZZY := assets/eval/hand-200-fuzzy.tsv
-TYPO_SEED ?= 20260923
+TYPO_SEED ?= 20260930
 FUZZY_RULES ?= z_zh,in_ing,n_l
 EVAL_DICT ?= $(OUT)/$(BASE_NAME).lx
+PYTHON3 ?= python3
+EXPERIMENTS ?= $(DATA)/experiments
+EXPERIMENT_CONFIG ?= $(EXPERIMENTS)/local.json
+BUILD_RECORD ?= $(EXPERIMENTS)/build-d/build.json
+NEIGHBOR_SCHEME ?= quanpin
+EXP := env PYTHONPATH=tools/experiments $(PYTHON3) -m lingxi_experiments
 # $(PY) 的工作目录是 tools/corpus，所以这个路径相对它；其余路径相对仓库根。
 SOURCES := sources.toml
 RIME    := $(RAW)/rime-ice
@@ -126,32 +132,19 @@ eval:
 	    --report $(EVAL_DIR)/$(DATE)-hand-200-$$scheme.md || exit 1; \
 	done
 
-# 重生成 hand-200 的按键列：句子取自现有文件第一列（跳过 # 行），头部注释原样保留。
+# 规范读音生成临时键，再比较数据行；原始文件、注释和历史扰动文件只读。
 hand-keys:
-	grep '^#' $(HAND) > $(HAND).head
-	grep -v '^#' $(HAND) | cut -f1 > $(HAND).src
-	$(LXB) keys --vocab $(GEN)/vocab-base.tsv --unigram $(GEN)/counts/base/unigram.tsv --input $(HAND).src --out $(HAND).body
-	cat $(HAND).head $(HAND).body > $(HAND)
-	rm -f $(HAND).head $(HAND).src $(HAND).body
-	@test $$(grep -vc '^#' $(HAND)) -eq 200 || { echo "FAIL: hand-200 must keep 200 rows (keys dropped some)"; exit 1; }
+	mkdir -p "$(EXPERIMENTS)/hand-key-check"
+	$(LXB) keys --vocab "$(GEN)/vocab-base.tsv" --unigram "$(GEN)/counts/base/unigram.tsv" --input "$(HAND)" --readings assets/eval/hand-200.readings.json --out "$(EXPERIMENTS)/hand-key-check/encoded.tsv" --generation-record "$(EXPERIMENTS)/hand-key-check/generation.json"
+	$(PYTHON3) -c 'from pathlib import Path; import sys; lines=Path(sys.argv[1]).read_text().splitlines(); Path(sys.argv[2]).write_text("\n".join(s for s in lines if s.strip() and not s.lstrip().startswith("#"))+"\n")' "$(HAND)" "$(EXPERIMENTS)/hand-key-check/original.tsv"
+	cmp "$(EXPERIMENTS)/hand-key-check/original.tsv" "$(EXPERIMENTS)/hand-key-check/encoded.tsv"
 
-# 拼写扰动集（spec §9.2 / §11.2）：句子取 hand-200 第一列，头部注释原样保留，再加一行说明第 4 列。
-# $(1) = 输出文件，$(2) = --perturb 参数，$(3) = 说明行。
-define perturbed_hand
-	grep '^#' $(HAND) > $(1).head
-	printf '%s\n' '$(3)' >> $(1).head
-	grep -v '^#' $(HAND) | cut -f1 > $(1).src
-	$(LXB) keys --vocab $(GEN)/vocab-base.tsv --unigram $(GEN)/counts/base/unigram.tsv --input $(1).src --out $(1).body $(2)
-	cat $(1).head $(1).body > $(1)
-	rm -f $(1).head $(1).src $(1).body
-	@test $$(grep -vc '^#' $(1)) -eq 200 || { echo "FAIL: $(1) must keep 200 rows"; exit 1; }
-endef
-
+# 构建记录及本地配置先通过实验工具生成；输出目录非空时换 EXPERIMENTS 或目录名。
 hand-typo:
-	$(call perturbed_hand,$(HAND_TYPO),--perturb neighbor --seed $(TYPO_SEED),# 扰动：make hand-typo（lx-build keys --perturb neighbor --seed $(TYPO_SEED)）；每句一个完整音节内一次同排邻键替换，只动全拼列；第 4 列 = 被替换键在全拼列中的偏移（不评分）。)
+	$(EXP) generate --config "$(EXPERIMENT_CONFIG)" --build-record "$(BUILD_RECORD)" --dataset hand-200 --vocab "$(GEN)/vocab-base.tsv" --unigram "$(GEN)/counts/base/unigram.tsv" --perturb neighbor --neighbor-scheme $(NEIGHBOR_SCHEME) --seed $(TYPO_SEED) --output "$(EXPERIMENTS)/hand-neighbor-$(NEIGHBOR_SCHEME)"
 
 hand-fuzzy:
-	$(call perturbed_hand,$(HAND_FUZZY),--perturb fuzzy=$(FUZZY_RULES),# 扰动：make hand-fuzzy（lx-build keys --perturb fuzzy=$(FUZZY_RULES)）；命中规则的音节全部改写为模糊对应音节（多个取 id 最小），全拼与小鹤两列都改写；第 4 列 = 被改写音节的序号（逗号分隔，不评分）。)
+	$(EXP) generate --config "$(EXPERIMENT_CONFIG)" --build-record "$(BUILD_RECORD)" --dataset hand-200 --vocab "$(GEN)/vocab-base.tsv" --unigram "$(GEN)/counts/base/unigram.tsv" --perturb fuzzy=$(FUZZY_RULES) --seed $(TYPO_SEED) --output "$(EXPERIMENTS)/hand-fuzzy"
 
 check:
 	@seed=$$(wc -c < $(OUT)/seed.lx); base=$$(wc -c < $(OUT)/base.lx); \

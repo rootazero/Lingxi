@@ -1,0 +1,1627 @@
+{
+  "rows": [
+    {
+      "canonical_quanpin": "qingbachuangbiannapenhuabandaoyangtaishang",
+      "canonical_xiaohe": "qkbailbmnapfhxbjdcyhtduh",
+      "data_row": 1,
+      "sentence": "请把窗边那盆花搬到阳台上",
+      "source": "manual",
+      "syllables": [
+        "qing",
+        "ba",
+        "chuang",
+        "bian",
+        "na",
+        "pen",
+        "hua",
+        "ban",
+        "dao",
+        "yang",
+        "tai",
+        "shang"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "woxiangzhoumodaihaiziquhebiansanbu",
+      "canonical_xiaohe": "woxlvzmoddhdziquhebmsjbu",
+      "data_row": 2,
+      "sentence": "我想周末带孩子去河边散步",
+      "source": "manual",
+      "syllables": [
+        "wo",
+        "xiang",
+        "zhou",
+        "mo",
+        "dai",
+        "hai",
+        "zi",
+        "qu",
+        "he",
+        "bian",
+        "san",
+        "bu"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "huiyijieshuyihouzaitaolunzhegewenti",
+      "canonical_xiaohe": "hvyijpuuyihzzdtclyvegewfti",
+      "data_row": 3,
+      "sentence": "会议结束以后再讨论这个问题",
+      "source": "manual",
+      "syllables": [
+        "hui",
+        "yi",
+        "jie",
+        "shu",
+        "yi",
+        "hou",
+        "zai",
+        "tao",
+        "lun",
+        "zhe",
+        "ge",
+        "wen",
+        "ti"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "mingtianzaoshangjidedaishanglanseyusan",
+      "canonical_xiaohe": "mktmzcuhjidedduhljseyusj",
+      "data_row": 4,
+      "sentence": "明天早上记得带上蓝色雨伞",
+      "source": "manual",
+      "syllables": [
+        "ming",
+        "tian",
+        "zao",
+        "shang",
+        "ji",
+        "de",
+        "dai",
+        "shang",
+        "lan",
+        "se",
+        "yu",
+        "san"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "chufanglidereshuiyijingshaokaile",
+      "canonical_xiaohe": "iufhlidereuvyijkuckdle",
+      "data_row": 5,
+      "sentence": "厨房里的热水已经烧开了",
+      "source": "manual",
+      "syllables": [
+        "chu",
+        "fang",
+        "li",
+        "de",
+        "re",
+        "shui",
+        "yi",
+        "jing",
+        "shao",
+        "kai",
+        "le"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "zhetiaoxiaoluyizhitongxiangshandingpingtai",
+      "canonical_xiaohe": "vetnxnluyivitsxlujdkpktd",
+      "data_row": 6,
+      "sentence": "这条小路一直通向山顶平台",
+      "source": "manual",
+      "syllables": [
+        "zhe",
+        "tiao",
+        "xiao",
+        "lu",
+        "yi",
+        "zhi",
+        "tong",
+        "xiang",
+        "shan",
+        "ding",
+        "ping",
+        "tai"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "qingxianjianchabiaogezhongdelianxifangshi",
+      "canonical_xiaohe": "qkxmjmiabngevsdelmxifhui",
+      "data_row": 7,
+      "sentence": "请先检查表格中的联系方式",
+      "source": "manual",
+      "syllables": [
+        "qing",
+        "xian",
+        "jian",
+        "cha",
+        "biao",
+        "ge",
+        "zhong",
+        "de",
+        "lian",
+        "xi",
+        "fang",
+        "shi"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "xiabanyihouwomenyiqiqumaishuiguo",
+      "canonical_xiaohe": "xxbjyihzwomfyiqiqumduvgo",
+      "data_row": 8,
+      "sentence": "下班以后我们一起去买水果",
+      "source": "manual",
+      "syllables": [
+        "xia",
+        "ban",
+        "yi",
+        "hou",
+        "wo",
+        "men",
+        "yi",
+        "qi",
+        "qu",
+        "mai",
+        "shui",
+        "guo"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "xinmaideshujiafangzaiketingjiaoluoli",
+      "canonical_xiaohe": "xbmddeuujxfhzdketkjnloli",
+      "data_row": 9,
+      "sentence": "新买的书架放在客厅角落里",
+      "source": "manual",
+      "syllables": [
+        "xin",
+        "mai",
+        "de",
+        "shu",
+        "jia",
+        "fang",
+        "zai",
+        "ke",
+        "ting",
+        "jiao",
+        "luo",
+        "li"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "wobajintiandezhaopianfadaoqunlile",
+      "canonical_xiaohe": "wobajbtmdevcpmfadcqylile",
+      "data_row": 10,
+      "sentence": "我把今天的照片发到群里了",
+      "source": "manual",
+      "syllables": [
+        "wo",
+        "ba",
+        "jin",
+        "tian",
+        "de",
+        "zhao",
+        "pian",
+        "fa",
+        "dao",
+        "qun",
+        "li",
+        "le"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "dengyutinglezaiqulouxiaqukuaidi",
+      "canonical_xiaohe": "dgyutklezdqulzxxqukkdi",
+      "data_row": 11,
+      "sentence": "等雨停了再去楼下取快递",
+      "source": "manual",
+      "syllables": [
+        "deng",
+        "yu",
+        "ting",
+        "le",
+        "zai",
+        "qu",
+        "lou",
+        "xia",
+        "qu",
+        "kuai",
+        "di"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "qingjiangzhefencailiaojiaogeizhibantongshi",
+      "canonical_xiaohe": "qkjlveffcdlnjngwvibjtsui",
+      "data_row": 12,
+      "sentence": "请将这份材料交给值班同事",
+      "source": "manual",
+      "syllables": [
+        "qing",
+        "jiang",
+        "zhe",
+        "fen",
+        "cai",
+        "liao",
+        "jiao",
+        "gei",
+        "zhi",
+        "ban",
+        "tong",
+        "shi"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "wufanhouyanzhehubianmanmanzouyiquan",
+      "canonical_xiaohe": "wufjhzyjvehubmmjmjzzyiqr",
+      "data_row": 13,
+      "sentence": "午饭后沿着湖边慢慢走一圈",
+      "source": "manual",
+      "syllables": [
+        "wu",
+        "fan",
+        "hou",
+        "yan",
+        "zhe",
+        "hu",
+        "bian",
+        "man",
+        "man",
+        "zou",
+        "yi",
+        "quan"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "womenyuehaozhouwuxiawuzhenglicangku",
+      "canonical_xiaohe": "womfythcvzwuxxwuvglichku",
+      "data_row": 14,
+      "sentence": "我们约好周五下午整理仓库",
+      "source": "manual",
+      "syllables": [
+        "wo",
+        "men",
+        "yue",
+        "hao",
+        "zhou",
+        "wu",
+        "xia",
+        "wu",
+        "zheng",
+        "li",
+        "cang",
+        "ku"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "zhuoshangdeliangzhiqianbidoushixinde",
+      "canonical_xiaohe": "vouhdellviqmbidzuixbde",
+      "data_row": 15,
+      "sentence": "桌上的两支铅笔都是新的",
+      "source": "manual",
+      "syllables": [
+        "zhuo",
+        "shang",
+        "de",
+        "liang",
+        "zhi",
+        "qian",
+        "bi",
+        "dou",
+        "shi",
+        "xin",
+        "de"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "zhebenshuzuihouyizhangjiangdehenqingchu",
+      "canonical_xiaohe": "vebfuuzvhzyivhjldehfqkiu",
+      "data_row": 16,
+      "sentence": "这本书最后一章讲得很清楚",
+      "source": "manual",
+      "syllables": [
+        "zhe",
+        "ben",
+        "shu",
+        "zui",
+        "hou",
+        "yi",
+        "zhang",
+        "jiang",
+        "de",
+        "hen",
+        "qing",
+        "chu"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "qingzaichufazhiqianquerenchepiaoriqi",
+      "canonical_xiaohe": "qkzdiufaviqmqtrfiepnriqi",
+      "data_row": 17,
+      "sentence": "请在出发之前确认车票日期",
+      "source": "manual",
+      "syllables": [
+        "qing",
+        "zai",
+        "chu",
+        "fa",
+        "zhi",
+        "qian",
+        "que",
+        "ren",
+        "che",
+        "piao",
+        "ri",
+        "qi"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "waipozaiyuanziligeixiaoshujiaoshui",
+      "canonical_xiaohe": "wdpozdyrziligwxnuujnuv",
+      "data_row": 18,
+      "sentence": "外婆在院子里给小树浇水",
+      "source": "manual",
+      "syllables": [
+        "wai",
+        "po",
+        "zai",
+        "yuan",
+        "zi",
+        "li",
+        "gei",
+        "xiao",
+        "shu",
+        "jiao",
+        "shui"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "chuangwaideniaojiaoshengrangwoxiangqichuntian",
+      "canonical_xiaohe": "ilwddennjnugrhwoxlqiiytm",
+      "data_row": 19,
+      "sentence": "窗外的鸟叫声让我想起春天",
+      "source": "manual",
+      "syllables": [
+        "chuang",
+        "wai",
+        "de",
+        "niao",
+        "jiao",
+        "sheng",
+        "rang",
+        "wo",
+        "xiang",
+        "qi",
+        "chun",
+        "tian"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "xiawudekechengxuyaotiqianshifenzhongdao",
+      "canonical_xiaohe": "xxwudekeigxuyctiqmuiffvsdc",
+      "data_row": 20,
+      "sentence": "下午的课程需要提前十分钟到",
+      "source": "manual",
+      "syllables": [
+        "xia",
+        "wu",
+        "de",
+        "ke",
+        "cheng",
+        "xu",
+        "yao",
+        "ti",
+        "qian",
+        "shi",
+        "fen",
+        "zhong",
+        "dao"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "woxianggeizhegewenjianhuanyigemingzi",
+      "canonical_xiaohe": "woxlgwvegewfjmhryigemkzi",
+      "data_row": 21,
+      "sentence": "我想给这个文件换一个名字",
+      "source": "manual",
+      "syllables": [
+        "wo",
+        "xiang",
+        "gei",
+        "zhe",
+        "ge",
+        "wen",
+        "jian",
+        "huan",
+        "yi",
+        "ge",
+        "ming",
+        "zi"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "wanfanzhunbeihaolejiujiaodajiaguolai",
+      "canonical_xiaohe": "wjfjvybwhclejqjndajxgold",
+      "data_row": 22,
+      "sentence": "晚饭准备好了就叫大家过来",
+      "source": "manual",
+      "syllables": [
+        "wan",
+        "fan",
+        "zhun",
+        "bei",
+        "hao",
+        "le",
+        "jiu",
+        "jiao",
+        "da",
+        "jia",
+        "guo",
+        "lai"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "zhelianggongjiaochezaixiayizhanzhuanwan",
+      "canonical_xiaohe": "vellgsjniezdxxyivjvrwj",
+      "data_row": 23,
+      "sentence": "这辆公交车在下一站转弯",
+      "source": "manual",
+      "syllables": [
+        "zhe",
+        "liang",
+        "gong",
+        "jiao",
+        "che",
+        "zai",
+        "xia",
+        "yi",
+        "zhan",
+        "zhuan",
+        "wan"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "qingbabingxianglideniunainachulai",
+      "canonical_xiaohe": "qkbabkxllidenqndnaiuld",
+      "data_row": 24,
+      "sentence": "请把冰箱里的牛奶拿出来",
+      "source": "manual",
+      "syllables": [
+        "qing",
+        "ba",
+        "bing",
+        "xiang",
+        "li",
+        "de",
+        "niu",
+        "nai",
+        "na",
+        "chu",
+        "lai"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "xinxiudebudaopangbianzhonglehenduohua",
+      "canonical_xiaohe": "xbxqdebudcphbmvslehfdohx",
+      "data_row": 25,
+      "sentence": "新修的步道旁边种了很多花",
+      "source": "manual",
+      "syllables": [
+        "xin",
+        "xiu",
+        "de",
+        "bu",
+        "dao",
+        "pang",
+        "bian",
+        "zhong",
+        "le",
+        "hen",
+        "duo",
+        "hua"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "woyijingbamingtiandexingchengjixiale",
+      "canonical_xiaohe": "woyijkbamktmdexkigjixxle",
+      "data_row": 26,
+      "sentence": "我已经把明天的行程记下了",
+      "source": "manual",
+      "syllables": [
+        "wo",
+        "yi",
+        "jing",
+        "ba",
+        "ming",
+        "tian",
+        "de",
+        "xing",
+        "cheng",
+        "ji",
+        "xia",
+        "le"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "xiandakaichuanghurangfangjiantoutouqi",
+      "canonical_xiaohe": "xmdakdilhurhfhjmtztzqi",
+      "data_row": 27,
+      "sentence": "先打开窗户让房间透透气",
+      "source": "manual",
+      "syllables": [
+        "xian",
+        "da",
+        "kai",
+        "chuang",
+        "hu",
+        "rang",
+        "fang",
+        "jian",
+        "tou",
+        "tou",
+        "qi"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "nazhixiaomaoxihuanduozaishafahoumian",
+      "canonical_xiaohe": "navixnmcxihrdozduafahzmm",
+      "data_row": 28,
+      "sentence": "那只小猫喜欢躲在沙发后面",
+      "source": "manual",
+      "syllables": [
+        "na",
+        "zhi",
+        "xiao",
+        "mao",
+        "xi",
+        "huan",
+        "duo",
+        "zai",
+        "sha",
+        "fa",
+        "hou",
+        "mian"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "qingbajielaidegongjufanghuiyuanchu",
+      "canonical_xiaohe": "qkbajplddegsjufhhvyriu",
+      "data_row": 29,
+      "sentence": "请把借来的工具放回原处",
+      "source": "manual",
+      "syllables": [
+        "qing",
+        "ba",
+        "jie",
+        "lai",
+        "de",
+        "gong",
+        "ju",
+        "fang",
+        "hui",
+        "yuan",
+        "chu"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "jinwanzaodianxiuximingtianhaiyaoganlu",
+      "canonical_xiaohe": "jbwjzcdmxqximktmhdycgjlu",
+      "data_row": 30,
+      "sentence": "今晚早点休息明天还要赶路",
+      "source": "manual",
+      "syllables": [
+        "jin",
+        "wan",
+        "zao",
+        "dian",
+        "xiu",
+        "xi",
+        "ming",
+        "tian",
+        "hai",
+        "yao",
+        "gan",
+        "lu"
+      ],
+      "tags": [
+        "11-15"
+      ]
+    },
+    {
+      "canonical_quanpin": "ruguomingtiantianqiqinglangwomenjiudaihaiziqugongyuanhuahua",
+      "canonical_xiaohe": "rugomktmtmqiqklhwomfjqddhdziqugsyrhxhx",
+      "data_row": 31,
+      "sentence": "如果明天天气晴朗我们就带孩子去公园画画",
+      "source": "manual",
+      "syllables": [
+        "ru",
+        "guo",
+        "ming",
+        "tian",
+        "tian",
+        "qi",
+        "qing",
+        "lang",
+        "wo",
+        "men",
+        "jiu",
+        "dai",
+        "hai",
+        "zi",
+        "qu",
+        "gong",
+        "yuan",
+        "hua",
+        "hua"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "qingzaihuiyikaishizhiqianbaxiugaihoudecailiaofageidajia",
+      "canonical_xiaohe": "qkzdhvyikduiviqmbaxqgdhzdecdlnfagwdajx",
+      "data_row": 32,
+      "sentence": "请在会议开始之前把修改后的材料发给大家",
+      "source": "manual",
+      "syllables": [
+        "qing",
+        "zai",
+        "hui",
+        "yi",
+        "kai",
+        "shi",
+        "zhi",
+        "qian",
+        "ba",
+        "xiu",
+        "gai",
+        "hou",
+        "de",
+        "cai",
+        "liao",
+        "fa",
+        "gei",
+        "da",
+        "jia"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "dengzhechangdayutingxialaiyihouwomenzaiyanzheheansanbu",
+      "canonical_xiaohe": "dgveihdayutkxxldyihzwomfzdyjveheansjbu",
+      "data_row": 33,
+      "sentence": "等这场大雨停下来以后我们再沿着河岸散步",
+      "source": "manual",
+      "syllables": [
+        "deng",
+        "zhe",
+        "chang",
+        "da",
+        "yu",
+        "ting",
+        "xia",
+        "lai",
+        "yi",
+        "hou",
+        "wo",
+        "men",
+        "zai",
+        "yan",
+        "zhe",
+        "he",
+        "an",
+        "san",
+        "bu"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "wobajintianxuyaochulideshiqingxiezaizhuobiandezhishangle",
+      "canonical_xiaohe": "wobajbtmxuyciulideuiqkxpzdvobmdeviuhle",
+      "data_row": 34,
+      "sentence": "我把今天需要处理的事情写在桌边的纸上了",
+      "source": "manual",
+      "syllables": [
+        "wo",
+        "ba",
+        "jin",
+        "tian",
+        "xu",
+        "yao",
+        "chu",
+        "li",
+        "de",
+        "shi",
+        "qing",
+        "xie",
+        "zai",
+        "zhuo",
+        "bian",
+        "de",
+        "zhi",
+        "shang",
+        "le"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "zhoumowomendasuanxianzhenglishufangranhouqushichangmaicai",
+      "canonical_xiaohe": "vzmowomfdasrxmvgliuufhrjhzquuiihmdcd",
+      "data_row": 35,
+      "sentence": "周末我们打算先整理书房然后去市场买菜",
+      "source": "manual",
+      "syllables": [
+        "zhou",
+        "mo",
+        "wo",
+        "men",
+        "da",
+        "suan",
+        "xian",
+        "zheng",
+        "li",
+        "shu",
+        "fang",
+        "ran",
+        "hou",
+        "qu",
+        "shi",
+        "chang",
+        "mai",
+        "cai"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "zhefenbaogaolideshujuxuyaohezuotiandejiluhedui",
+      "canonical_xiaohe": "veffbcgclideuujuxuychezotmdejiluhedv",
+      "data_row": 36,
+      "sentence": "这份报告里的数据需要和昨天的记录核对",
+      "source": "manual",
+      "syllables": [
+        "zhe",
+        "fen",
+        "bao",
+        "gao",
+        "li",
+        "de",
+        "shu",
+        "ju",
+        "xu",
+        "yao",
+        "he",
+        "zuo",
+        "tian",
+        "de",
+        "ji",
+        "lu",
+        "he",
+        "dui"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "qingbangwoquerenyixiamingzaoqujichangdechejidianchufa",
+      "canonical_xiaohe": "qkbhwoqtrfyixxmkzcqujiihdeiejidmiufa",
+      "data_row": 37,
+      "sentence": "请帮我确认一下明早去机场的车几点出发",
+      "source": "manual",
+      "syllables": [
+        "qing",
+        "bang",
+        "wo",
+        "que",
+        "ren",
+        "yi",
+        "xia",
+        "ming",
+        "zao",
+        "qu",
+        "ji",
+        "chang",
+        "de",
+        "che",
+        "ji",
+        "dian",
+        "chu",
+        "fa"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "daolelukouyihouxiangzuozoujiunengkandaonajiaxiaoshudian",
+      "canonical_xiaohe": "dclelukzyihzxlzozzjqngkjdcnajxxnuudm",
+      "data_row": 38,
+      "sentence": "到了路口以后向左走就能看到那家小书店",
+      "source": "manual",
+      "syllables": [
+        "dao",
+        "le",
+        "lu",
+        "kou",
+        "yi",
+        "hou",
+        "xiang",
+        "zuo",
+        "zou",
+        "jiu",
+        "neng",
+        "kan",
+        "dao",
+        "na",
+        "jia",
+        "xiao",
+        "shu",
+        "dian"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "womenkeyixiantaolunfanganzaijuedingxiayibuzenmezuo",
+      "canonical_xiaohe": "womfkeyixmtclyfhanzdjtdkxxyibuzfmezo",
+      "data_row": 39,
+      "sentence": "我们可以先讨论方案再决定下一步怎么做",
+      "source": "manual",
+      "syllables": [
+        "wo",
+        "men",
+        "ke",
+        "yi",
+        "xian",
+        "tao",
+        "lun",
+        "fang",
+        "an",
+        "zai",
+        "jue",
+        "ding",
+        "xia",
+        "yi",
+        "bu",
+        "zen",
+        "me",
+        "zuo"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "haizibajianlaideshuyezixijiazaiyibenjiuhuaceli",
+      "canonical_xiaohe": "hdzibajmlddeuuyezixijxzdyibfjqhxceli",
+      "data_row": 40,
+      "sentence": "孩子把捡来的树叶仔细夹在一本旧画册里",
+      "source": "manual",
+      "syllables": [
+        "hai",
+        "zi",
+        "ba",
+        "jian",
+        "lai",
+        "de",
+        "shu",
+        "ye",
+        "zi",
+        "xi",
+        "jia",
+        "zai",
+        "yi",
+        "ben",
+        "jiu",
+        "hua",
+        "ce",
+        "li"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "qingjiangyangtaishangdeyifushoujinlaiwanshangkenenghuixiayu",
+      "canonical_xiaohe": "qkjlyhtduhdeyifuuzjbldwjuhkenghvxxyu",
+      "data_row": 41,
+      "sentence": "请将阳台上的衣服收进来晚上可能会下雨",
+      "source": "manual",
+      "syllables": [
+        "qing",
+        "jiang",
+        "yang",
+        "tai",
+        "shang",
+        "de",
+        "yi",
+        "fu",
+        "shou",
+        "jin",
+        "lai",
+        "wan",
+        "shang",
+        "ke",
+        "neng",
+        "hui",
+        "xia",
+        "yu"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "ruguonijintianmeiyoushijianwomenkeyigaidaozhousanjian",
+      "canonical_xiaohe": "rugonijbtmmwyzuijmwomfkeyigddcvzsjjm",
+      "data_row": 42,
+      "sentence": "如果你今天没有时间我们可以改到周三见",
+      "source": "manual",
+      "syllables": [
+        "ru",
+        "guo",
+        "ni",
+        "jin",
+        "tian",
+        "mei",
+        "you",
+        "shi",
+        "jian",
+        "wo",
+        "men",
+        "ke",
+        "yi",
+        "gai",
+        "dao",
+        "zhou",
+        "san",
+        "jian"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "woxiangchenzhewuxiuqufujindehuadianmaiyishuxianhua",
+      "canonical_xiaohe": "woxlifvewuxqqufujbdehxdmmdyiuuxmhx",
+      "data_row": 43,
+      "sentence": "我想趁着午休去附近的花店买一束鲜花",
+      "source": "manual",
+      "syllables": [
+        "wo",
+        "xiang",
+        "chen",
+        "zhe",
+        "wu",
+        "xiu",
+        "qu",
+        "fu",
+        "jin",
+        "de",
+        "hua",
+        "dian",
+        "mai",
+        "yi",
+        "shu",
+        "xian",
+        "hua"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "dajiawanchengjianchayihouqingzaibiaogezuihouyilanqianzi",
+      "canonical_xiaohe": "dajxwjigjmiayihzqkzdbngezvhzyiljqmzi",
+      "data_row": 44,
+      "sentence": "大家完成检查以后请在表格最后一栏签字",
+      "source": "manual",
+      "syllables": [
+        "da",
+        "jia",
+        "wan",
+        "cheng",
+        "jian",
+        "cha",
+        "yi",
+        "hou",
+        "qing",
+        "zai",
+        "biao",
+        "ge",
+        "zui",
+        "hou",
+        "yi",
+        "lan",
+        "qian",
+        "zi"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "zhetiaoshanlusuiranyouxiedoudanshiyantufengjinghenhao",
+      "canonical_xiaohe": "vetnujlusvrjyzxpdzdjuiyjtufgjkhfhc",
+      "data_row": 45,
+      "sentence": "这条山路虽然有些陡但是沿途风景很好",
+      "source": "manual",
+      "syllables": [
+        "zhe",
+        "tiao",
+        "shan",
+        "lu",
+        "sui",
+        "ran",
+        "you",
+        "xie",
+        "dou",
+        "dan",
+        "shi",
+        "yan",
+        "tu",
+        "feng",
+        "jing",
+        "hen",
+        "hao"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "qingxianbajiuwenjianbeifenhaozaianzhuangxindebangongruanjian",
+      "canonical_xiaohe": "qkxmbajqwfjmbwffhczdanvlxbdebjgsrrjm",
+      "data_row": 46,
+      "sentence": "请先把旧文件备份好再安装新的办公软件",
+      "source": "manual",
+      "syllables": [
+        "qing",
+        "xian",
+        "ba",
+        "jiu",
+        "wen",
+        "jian",
+        "bei",
+        "fen",
+        "hao",
+        "zai",
+        "an",
+        "zhuang",
+        "xin",
+        "de",
+        "ban",
+        "gong",
+        "ruan",
+        "jian"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "womenyuehaolexiageyueyiqiqukannachangyinyueyanchu",
+      "canonical_xiaohe": "womfythclexxgeytyiqiqukjnaihybytyjiu",
+      "data_row": 47,
+      "sentence": "我们约好了下个月一起去看那场音乐演出",
+      "source": "manual",
+      "syllables": [
+        "wo",
+        "men",
+        "yue",
+        "hao",
+        "le",
+        "xia",
+        "ge",
+        "yue",
+        "yi",
+        "qi",
+        "qu",
+        "kan",
+        "na",
+        "chang",
+        "yin",
+        "yue",
+        "yan",
+        "chu"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "woyijinggeihuapenhuanlexintuguojitianzaikankanqingkuang",
+      "canonical_xiaohe": "woyijkgwhxpfhrlexbtugojitmzdkjkjqkkl",
+      "data_row": 48,
+      "sentence": "我已经给花盆换了新土过几天再看看情况",
+      "source": "manual",
+      "syllables": [
+        "wo",
+        "yi",
+        "jing",
+        "gei",
+        "hua",
+        "pen",
+        "huan",
+        "le",
+        "xin",
+        "tu",
+        "guo",
+        "ji",
+        "tian",
+        "zai",
+        "kan",
+        "kan",
+        "qing",
+        "kuang"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "qingbafangzaimenkoudelianggezhixiangbandaozoulangjintou",
+      "canonical_xiaohe": "qkbafhzdmfkzdellgevixlbjdczzlhjbtz",
+      "data_row": 49,
+      "sentence": "请把放在门口的两个纸箱搬到走廊尽头",
+      "source": "manual",
+      "syllables": [
+        "qing",
+        "ba",
+        "fang",
+        "zai",
+        "men",
+        "kou",
+        "de",
+        "liang",
+        "ge",
+        "zhi",
+        "xiang",
+        "ban",
+        "dao",
+        "zou",
+        "lang",
+        "jin",
+        "tou"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "zaoshangjingguonazuoxiaoqiaoshiwokanjianshuimianqilebowu",
+      "canonical_xiaohe": "zcuhjkgonazoxnqnuiwokjjmuvmmqilebowu",
+      "data_row": 50,
+      "sentence": "早上经过那座小桥时我看见水面起了薄雾",
+      "source": "manual",
+      "syllables": [
+        "zao",
+        "shang",
+        "jing",
+        "guo",
+        "na",
+        "zuo",
+        "xiao",
+        "qiao",
+        "shi",
+        "wo",
+        "kan",
+        "jian",
+        "shui",
+        "mian",
+        "qi",
+        "le",
+        "bo",
+        "wu"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "nikeyixianshizheduyibianzaibabumingbaidedifangbiaochu",
+      "canonical_xiaohe": "nikeyixmuiveduyibmzdbabumkbddedifhbniu",
+      "data_row": 51,
+      "sentence": "你可以先试着读一遍再把不明白的地方标出",
+      "source": "manual",
+      "syllables": [
+        "ni",
+        "ke",
+        "yi",
+        "xian",
+        "shi",
+        "zhe",
+        "du",
+        "yi",
+        "bian",
+        "zai",
+        "ba",
+        "bu",
+        "ming",
+        "bai",
+        "de",
+        "di",
+        "fang",
+        "biao",
+        "chu"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "ruguozhebancheyijingmanyuanwomenjiudengxiayibanzaizou",
+      "canonical_xiaohe": "rugovebjieyijkmjyrwomfjqdgxxyibjzdzz",
+      "data_row": 52,
+      "sentence": "如果这班车已经满员我们就等下一班再走",
+      "source": "manual",
+      "syllables": [
+        "ru",
+        "guo",
+        "zhe",
+        "ban",
+        "che",
+        "yi",
+        "jing",
+        "man",
+        "yuan",
+        "wo",
+        "men",
+        "jiu",
+        "deng",
+        "xia",
+        "yi",
+        "ban",
+        "zai",
+        "zou"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "wozhunbeibazhezhangzhaopiandayinchulaisonggeiyuanfangdepengyou",
+      "canonical_xiaohe": "wovybwbavevhvcpmdaybiuldssgwyrfhdepgyz",
+      "data_row": 53,
+      "sentence": "我准备把这张照片打印出来送给远方的朋友",
+      "source": "manual",
+      "syllables": [
+        "wo",
+        "zhun",
+        "bei",
+        "ba",
+        "zhe",
+        "zhang",
+        "zhao",
+        "pian",
+        "da",
+        "yin",
+        "chu",
+        "lai",
+        "song",
+        "gei",
+        "yuan",
+        "fang",
+        "de",
+        "peng",
+        "you"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "qinggaosuwozhecihuodongxuyaozhunbeinaxiejutiwupin",
+      "canonical_xiaohe": "qkgcsuwovecihodsxuycvybwnaxpjutiwupb",
+      "data_row": 54,
+      "sentence": "请告诉我这次活动需要准备哪些具体物品",
+      "source": "manual",
+      "syllables": [
+        "qing",
+        "gao",
+        "su",
+        "wo",
+        "zhe",
+        "ci",
+        "huo",
+        "dong",
+        "xu",
+        "yao",
+        "zhun",
+        "bei",
+        "na",
+        "xie",
+        "ju",
+        "ti",
+        "wu",
+        "pin"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "womenzaihuijiadelushangshunbiangeilaorenmailexiedianxin",
+      "canonical_xiaohe": "womfzdhvjxdeluuhuybmgwlcrfmdlexpdmxb",
+      "data_row": 55,
+      "sentence": "我们在回家的路上顺便给老人买了些点心",
+      "source": "manual",
+      "syllables": [
+        "wo",
+        "men",
+        "zai",
+        "hui",
+        "jia",
+        "de",
+        "lu",
+        "shang",
+        "shun",
+        "bian",
+        "gei",
+        "lao",
+        "ren",
+        "mai",
+        "le",
+        "xie",
+        "dian",
+        "xin"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "xindekechenganpaichulaiyihouwohuimashangtongzhidajia",
+      "canonical_xiaohe": "xbdekeiganpdiuldyihzwohvmauhtsvidajx",
+      "data_row": 56,
+      "sentence": "新的课程安排出来以后我会马上通知大家",
+      "source": "manual",
+      "syllables": [
+        "xin",
+        "de",
+        "ke",
+        "cheng",
+        "an",
+        "pai",
+        "chu",
+        "lai",
+        "yi",
+        "hou",
+        "wo",
+        "hui",
+        "ma",
+        "shang",
+        "tong",
+        "zhi",
+        "da",
+        "jia"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "qingzailikaifangjiandeshihoujianchadenghechuanghushifouguanhao",
+      "canonical_xiaohe": "qkzdlikdfhjmdeuihzjmiadgheilhuuifzgrhc",
+      "data_row": 57,
+      "sentence": "请在离开房间的时候检查灯和窗户是否关好",
+      "source": "manual",
+      "syllables": [
+        "qing",
+        "zai",
+        "li",
+        "kai",
+        "fang",
+        "jian",
+        "de",
+        "shi",
+        "hou",
+        "jian",
+        "cha",
+        "deng",
+        "he",
+        "chuang",
+        "hu",
+        "shi",
+        "fou",
+        "guan",
+        "hao"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "woxiangxianliaojieshijiqingkuangzaikaolvyaobuyaogaibianjihua",
+      "canonical_xiaohe": "woxlxmlnjpuijiqkklzdkclvycbuycgdbmjihx",
+      "data_row": 58,
+      "sentence": "我想先了解实际情况再考虑要不要改变计划",
+      "source": "manual",
+      "syllables": [
+        "wo",
+        "xiang",
+        "xian",
+        "liao",
+        "jie",
+        "shi",
+        "ji",
+        "qing",
+        "kuang",
+        "zai",
+        "kao",
+        "lv",
+        "yao",
+        "bu",
+        "yao",
+        "gai",
+        "bian",
+        "ji",
+        "hua"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "jintianxiawudegongzuowanchengyihouwomenkeyizaodianhuijia",
+      "canonical_xiaohe": "jbtmxxwudegszowjigyihzwomfkeyizcdmhvjx",
+      "data_row": 59,
+      "sentence": "今天下午的工作完成以后我们可以早点回家",
+      "source": "manual",
+      "syllables": [
+        "jin",
+        "tian",
+        "xia",
+        "wu",
+        "de",
+        "gong",
+        "zuo",
+        "wan",
+        "cheng",
+        "yi",
+        "hou",
+        "wo",
+        "men",
+        "ke",
+        "yi",
+        "zao",
+        "dian",
+        "hui",
+        "jia"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    },
+    {
+      "canonical_quanpin": "qingbaxuyaoxiugaideneirongxieqingchufangbiantongshiyiqihedui",
+      "canonical_xiaohe": "qkbaxuycxqgddenwrsxpqkiufhbmtsuiyiqihedv",
+      "data_row": 60,
+      "sentence": "请把需要修改的内容写清楚方便同事一起核对",
+      "source": "manual",
+      "syllables": [
+        "qing",
+        "ba",
+        "xu",
+        "yao",
+        "xiu",
+        "gai",
+        "de",
+        "nei",
+        "rong",
+        "xie",
+        "qing",
+        "chu",
+        "fang",
+        "bian",
+        "tong",
+        "shi",
+        "yi",
+        "qi",
+        "he",
+        "dui"
+      ],
+      "tags": [
+        "16-20"
+      ]
+    }
+  ],
+  "schema_version": 1
+}

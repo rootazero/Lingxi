@@ -36,3 +36,11 @@ class RealScanConstraintsTests(unittest.TestCase):
             self.fail('independent clean and target declarations missing: '+str(error))
         with self.assertRaises(ValueError):
             validate_grid(dict(grid,target_datasets={'abbrev_penalty':['clean']}),config)
+
+    def test_flat_learning_target_keeps_only_defaults_that_meet_cross_constraint(self):
+        defaults={'personal_k':8,'personal_mu_cap':.5}
+        baseline=ScanResult(defaults,100,100,100,10,990,1000)
+        candidate=ScanResult({'personal_k':8,'personal_mu_cap':.2},100,100,100,10,998,1000)
+        cold=ScanResult({},0,0,0,0,1000,1000)
+        self.assertEqual(choose_candidate([baseline,candidate],defaults,cross_baseline=cold).values,
+                         candidate.values)

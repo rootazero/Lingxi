@@ -143,7 +143,8 @@ def choose_candidate(results, defaults, *, baseline=None, combination_valid=True
         eligible.append(result)
     if not eligible:
         return Selection(defaults,"no_eligible_configuration")
-    if len({(r.target_matched,r.target_exact) for r in eligible}) == 1:
+    default_eligible=any(r.values==defaults for r in eligible)
+    if default_eligible and len({(r.target_matched,r.target_exact) for r in eligible}) == 1:
         return Selection(defaults,"no_difference")
     best = min(eligible,key=lambda r:(-r.target_matched,-r.target_exact,*_distance(r.values,defaults)))
     return Selection(best.values,"development_candidate" if best.values != defaults else "default_best")

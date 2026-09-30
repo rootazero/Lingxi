@@ -160,3 +160,5 @@
 - 2026-09-30：C 批最终修复范围复审确认两项 Important 和一项 Minor 全部解决，未发现新重大问题。公开分支 `learning-capacity-performance` 已从 `63ef025` 快进合入本地 `main`，终点 `e9a3fd7`；主检出再次运行 `cargo test --workspace -q`，退出码 0。`data/task5/`、`data/task7/`（均排除可重建的 `target/`）、`data/final-fix/` 与 C 批执行账本已复制到主检出忽略目录，逐项用 `rsync --checksum --dry-run` 核对无差异；主检出 `base.lx` 与验收副本 SHA-256 一致。原工作树已移除，已合入的本地分支已删除。此前各段的“待合入”仅是当时状态。未 push、未创建 PR。D–F 批继续开放。
 
 - 2026-09-30：用户确认 D 批对话方案。公开书面设计已提交为 `5062e79`，路径 `lingxi-core/docs/superpowers/specs/2026-09-30-evaluation-reproducibility-design.md`，完成占位、契约一致性、范围与歧义自审，等待用户审阅书面设计。设计包含完整读音标注、20 行多音字独立报告、两桶各 30 条原创长句、双方案扰动、教学对齐与回退报告、评测专用 K/μ 注入、构建来源校验和结构化结果，以及 fuzzy 行为测试/CLI 测试拆分/非正惩罚校验。D 批最终选参与全部门槛仍交 E；产物清理交 F。此次确认只批准写设计，尚未写实施计划或修改产品代码，未 push/PR。三个用户未跟踪 Markdown 保持原样。
+
+- 2026-09-30：用户确认 D 批书面设计。十任务实施计划已完成自审并提交为公开 `d132726`，路径 `lingxi-core/docs/superpowers/plans/2026-09-30-evaluation-reproducibility.md`，等待计划审阅，继续沿用 Native。计划依次覆盖惩罚/fuzzy、测试拆分、严格读音/扰动、原创数据、教学配置、逐句 JSON、清单分区、构建运行、矩阵汇总、真实测量/门禁/审查/本地合入；最终选参与清理仍为 E/F。公开 `eda0e4c` 同步设计批准状态。尚未创建 D 批工作树或修改产品代码；未 push/PR，用户原未跟踪文件不变。

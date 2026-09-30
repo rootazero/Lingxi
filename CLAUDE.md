@@ -65,7 +65,7 @@ uv run --directory tools/corpus pytest -q
 cargo test -p lingxi-engine --test golden                    # 一个集成测试文件
 cargo test -p lingxi-engine --test golden -- quanpin_xian     # 按名字过滤
 cargo test -p lingxi-dict lookup::                            # 某模块的单元测试
-cargo test -p lx-build --test cli
+cargo test -p lx-build --test keys
 
 # 查询与评测（后两条需先 make all 生成 data/out/base.lx）
 cargo run -p lingxi-cli -- query hcde --scheme xiaohe --dict assets/sample/sample.tsv
@@ -81,9 +81,9 @@ make all LIMIT=3000                                          # 开发迭代只�
 make all                                                     # 全量：seed base keys check
 make base BASE_NAME=base-b4 PACK_FLAGS="--min-bigram 4"      # 剪枝变体
 make eval                                                    # 六份基线报告到 docs/eval/<日期>-<集合>-<方案>.md
-make hand-keys                                               # 重生成 hand-200 的按键列
-make hand-typo                                               # 重生成邻键扰动集 hand-200-typo.tsv
-make hand-fuzzy                                              # 重生成模糊音扰动集 hand-200-fuzzy.tsv
+make hand-keys                                               # 严格读音复编码后比较，原文件只读
+make hand-typo NEIGHBOR_SCHEME=xiaohe                         # 新邻键产物到 data/experiments；需本地配置和构建记录
+make hand-fuzzy                                              # 新模糊产物到 data/experiments；历史产物只读
 cargo run --release -p lx-build -- report data/out/base.lx --word 我 --top 10
 ```
 
@@ -95,3 +95,7 @@ cargo run --release -p lx-build -- report data/out/base.lx --word 我 --top 10
 ## 学习数据安全（2026-09-26 修订，2026-09-27 已实施）
 
 加载受阻时仍可输入，但该 FileLearner 整个生命周期禁写；`load_report().blocked_files` 给出 Read/UnsupportedVersion/Quarantine 原因，`Engine::persist` 返回 `Error::Learning(LearnError::LoadBlocked { files })`，不触碰任何学习文件。只有成功隔离才加入 corrupt_files。权限恢复需宿主重新加载，旧实例未保存增量不自动迁移。`<s>` 唯一生产定义来自 lingxi-format，经 engine 重导出，lx-build 和学习读写入口拒绝把它当词文本。细则见 `docs/superpowers/specs/2026-09-26-learning-data-safety-design.md`。
+
+## 实验工具（2026-09-30）
+
+`tools/experiments/README.md` 说明严格清单、固定外部分区、构建记录、隔离运行、冻结网格与失败恢复。完整构建源必须干净；每次 run 重新验证当前 HEAD，文档新提交也要求新建记录。D 批数据/控制链报告见 `docs/eval/2026-09-30-evaluation-reproducibility.md`；真实大扫描及参数选择仍归 E，历史产物清理归 F。

@@ -57,3 +57,7 @@ cargo check -p lingxi-engine --target aarch64-apple-ios
 字准确率 top-1（`lingxi eval`，`--max-successors 256`）：heldout-wiki 全拼 82.62% / 小鹤 87.56%；heldout-lccc 全拼 84.84% / 小鹤 89.83%；hand-200 全拼 89.35% / 小鹤 92.09%。spec §4 的 ≥85% 门槛在 hand-200（两种方案）与 wiki 小鹤上达标；wiki 全拼差 2.38pp（spec §12：非分期 3 门禁）。
 
 详见 `docs/eval/2026-09-20-baseline.md`（汇总 + 六份逐集报告 + `max_keys=96` 附录）与 `docs/eval/2026-09-20-pruning.md`（剪枝对比与 `--max-successors 256` 的决定）。
+
+## 评测复现（2026-09-30）
+
+版本化离线 `build/validate/run/scan/summarize` 与规范读音扰动入口见 [tools/experiments](tools/experiments/README.md)。当前构建 hand-200、20 条多音字、60 条长句与两方案严格学习测量见 [D 批报告](docs/eval/2026-09-30-evaluation-reproducibility.md)。历史基线保留来源；大扫描与生产常数选择待 E 批。

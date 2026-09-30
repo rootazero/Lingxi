@@ -31,4 +31,17 @@ python3 -m unittest discover -s tools/experiments/tests -v
 
 ## 输出约束
 
-输出不得覆盖输入、标注、配置、字典或学习表，也不能使用容纳输入文件的目录。成功记录只在子运行、输入和二进制哈希复核完成后写入。构建和矩阵执行入口在后续任务接入；本批不选择生产常数。
+输出不得覆盖输入、标注、配置、字典或学习表，也不能使用容纳输入文件的目录。成功记录只在子运行、输入和二进制哈希复核完成后写入。矩阵执行入口在后续任务接入；本批不选择生产常数。
+
+## 构建与单次运行
+
+```sh
+PYTHONPATH=tools/experiments python3 -m lingxi_experiments build --repo . --output data/experiments/build-d
+PYTHONPATH=tools/experiments python3 -m lingxi_experiments run --config data/experiments/local.json --build-record data/experiments/build-d/build.json --dataset hand-200 --scheme quanpin --output data/experiments/hand-q
+```
+
+构建目录必须为空。工具检查 tracked 文件与未跟踪文件均干净，在专用 target 执行 `cargo build --release --locked --offline -p lingxi-cli -p lx-build`，记录提交、锁文件、编译参数、环境、工具链及两个二进制哈希；缺离线依赖时失败并保留日志。新提交须重建，即使只改文档也一样。历史报告可继续引用原构建提交。
+
+每次 run 使用独立目录，非空目录拒绝；失败重试请换目录。`--resume` 仅接受身份和全部产物哈希一致的成功目录。开始与结束均复核源输入和二进制，失败保存 `failure.json` 与命令日志。教学从空目录开始；只读挂载使用源学习表副本。参数数组调用不经过 shell。
+
+延迟运行须串行，运行期间排除其他构建与扫描。工具记录此约束，无法保证机器上其他应用不会造成负载；测量结果仍受环境影响。`build-success.json` 是本地完成收据，用于拒绝缺失构建链的记录；它不是对敌意篡改的数字签名。

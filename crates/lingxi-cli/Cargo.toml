@@ -18,6 +18,9 @@ clap.workspace = true
 lingxi-engine.workspace = true
 lingxi-learning.workspace = true
 tempfile.workspace = true
+lingxi-pinyin.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [dev-dependencies]
 lingxi-dict.workspace = true

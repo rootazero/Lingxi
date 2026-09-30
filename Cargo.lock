@@ -293,6 +293,9 @@ dependencies = [
  "lingxi-dict",
  "lingxi-engine",
  "lingxi-learning",
+ "lingxi-pinyin",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 

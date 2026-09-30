@@ -1,9 +1,12 @@
 //! `lingxi eval`：每句冷启动、逐键喂引擎并计时，末帧首选与参考比对，句末 Space 另计上屏键延迟，
 //! 输出 markdown 报告。`--learner` 挂载已有学习目录（从不落盘）；学习相关的接线在 learn.rs。
 mod learn;
+mod learner_config;
 mod metrics;
+mod readings;
 mod report;
 mod set;
+mod teaching;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -52,6 +55,12 @@ pub struct Options {
         requires_if("on", "learner")
     )]
     pub learning: String,
+    /// 版本1完整逐句规范读音标注，教学以 canonical keys 对齐
+    #[arg(long)]
+    pub readings: Option<PathBuf>,
+    /// 评测专用共享 K/μ JSON，仅配 --learn 或 --learner
+    #[arg(long)]
+    pub learner_config: Option<PathBuf>,
 }
 
 /// 与学习层无关、各遍评测共用的输入。
@@ -59,6 +68,7 @@ struct Setup {
     config: EngineConfig,
     cases: Vec<set::Case>,
     dict_bytes: u64,
+    learner_config: lingxi_learning::LearnerConfig,
 }
 
 /// 一遍评测的结果。
@@ -76,7 +86,7 @@ pub fn run(options: &Options) -> CommandResult {
     let mount = options
         .learner
         .as_deref()
-        .map(|dir| learn::mount(dir, options.learning == "on"));
+        .map(|dir| learn::mount(dir, options.learning == "on", setup.learner_config));
     let notes: Vec<String> = mount.iter().map(learn::Mount::note).collect();
     let pass = evaluate(options, &setup, mount.map(learn::Mount::into_learner))?;
     finish(options, &setup, &pass, &notes, "")
@@ -87,12 +97,20 @@ fn prepare(options: &Options) -> Result<Setup, Box<dyn std::error::Error>> {
         .ok_or_else(|| format!("unknown scheme `{}`; use quanpin or xiaohe", options.scheme))?;
     let config = tune::apply(EngineConfig::new(scheme), &options.tunes)?;
     let src = std::fs::read_to_string(&options.set)?;
-    let cases = set::parse_set(&src, &options.scheme)?;
+    let mut cases = set::parse_set(&src, &options.scheme)?;
+    if options.learner_config.is_some() && options.learn.is_none() && options.learner.is_none() {
+        return Err("--learner-config requires --learn or --learner".into());
+    }
+    let learner_config = learner_config::load(options.learner_config.as_deref())?;
+    if let Some(path) = &options.readings {
+        readings::attach(path, &mut cases)?;
+    }
     let dict_bytes = std::fs::metadata(&options.dict)?.len();
     Ok(Setup {
         config,
         cases,
         dict_bytes,
+        learner_config,
     })
 }
 

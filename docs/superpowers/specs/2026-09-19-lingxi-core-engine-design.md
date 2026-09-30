@@ -386,7 +386,7 @@ pub enum LearnError { Io(std::io::Error), Persist { file: String, source: std::i
 
 2026-09-26 修订（学习数据安全）：`vocab::check_entry` 增 ReservedText，文本恰为 `<s>` 时拒绝；read_vocab 带路径/行号报错，write_vocab 整份预检后才创建目录/文件。import-tsv 严格失败，不改已有输出；import-rime 与 import-seed 在读音推导/校验前丢弃并各以 reserved_text 计数，同一原始行只计一次。count/keys/pack 共用 read_vocab，不能通过手写 vocab 绕过；合法静态句首计数以前词 `<s>` 表示的协议不变。
 
-2026-09-30 修订（D 批，实施与测量完成，待整分支审查）：`keys --readings <json>` 严格校验完整逐句规范音节、原句和两方案 canonical keys，数据行从 1 起，注释/空行不占号；校验失败不改输出。`--generation-record <json>` 记录输入哈希、recipe/schema 版本、逐行变化前后、规则/位置与 changed。`--neighbor-scheme quanpin|xiaohe` 在指定方案编码后的可替换字符抽样一次同排邻键，另一列保持规范键；新配方 seed=20260930，旧 seed=20260923 的音节加权全拼配方仅作历史对照。模糊音仍从规范音节改写，人工读音先于扰动，无适用规则明确 unchanged。历史两个扰动 TSV 保留；新产物进忽略的运行目录。hand-keys 默认校验原键，不覆盖历史尺子。完整 schema/错误契约见 [D 批设计](2026-09-30-evaluation-reproducibility-design.md) §3–5。
+2026-09-30 修订（D 批，实施与验收完成）：`keys --readings <json>` 严格校验完整逐句规范音节、原句和两方案 canonical keys，数据行从 1 起，注释/空行不占号；校验失败不改输出。`--generation-record <json>` 记录输入哈希、recipe/schema 版本、逐行变化前后、规则/位置与 changed。`--neighbor-scheme quanpin|xiaohe` 在指定方案编码后的可替换字符抽样一次同排邻键，另一列保持规范键；新配方 seed=20260930，旧 seed=20260923 的音节加权全拼配方仅作历史对照。模糊音仍从规范音节改写，人工读音先于扰动，无适用规则明确 unchanged。历史两个扰动 TSV 保留；新产物进忽略的运行目录。hand-keys 默认校验原键，不覆盖历史尺子。完整 schema/错误契约见 [D 批设计](2026-09-30-evaluation-reproducibility-design.md) §3–5。
 
 ### 9.3 `tools/corpus`（Python）
 - uv 管理，依赖只有 `huggingface_hub`、`pyarrow`、`opencc`；下载 HF `wikimedia/wikipedia` 中文快照与 LCCC-base，版本（数据集 revision、rime-ice 与两个读音表的 commit）钉在 `tools/corpus/sources.toml`（2026-09-20 修订）。
@@ -439,7 +439,7 @@ pub enum LearnError { Io(std::io::Error), Persist { file: String, source: std::i
 - `eval --learner <dir> [--learning on|off]`（2026-09-24 修订（分期 4））：挂载已有学习目录——`with_learner(FileLearner::open(dir, config))`，从不 `persist`；其余同 `eval`。`--learning` 默认 `off`：挂载后 `set_learning(false)`，只读；`on`：挂载后 `set_learning(true)`，评测中每句末尾的 `Space` 上屏照常调 `on_commit`，但不落盘（复审新增）。用途：§4 分期 4 门槛 3（学完的表评维基，`--learning off`）与门槛 4（满容量合成表，`--learning on`，打字键与上屏键 p99）。独立审查后写「只读挂载、`set_learning(false)`」，无 `--learning` 开关。
 - `synth-learning <dir> --words 20000 --counts 50000 --transitions 100000 --seed <n>`（2026-09-24 修订（分期 4），复审）：`lingxi-cli` 新子命令，离线开发工具，生成门槛 4 用的满容量合成学习表——在 `<dir>` 写 `words.tsv`、`counts.tsv`、`ngram.tsv` 三个 TSV（格式同 §8.3）；用户词、计数文本与音节从 base.lx 抽样（经 `--dict <lx>` 指定），转移随机；同 seed 同输入输出相同。
 
-2026-09-30 修订（D 批，实施与测量完成，待整分支审查）：以下条款补充并取代上述教学按一元最高读音的旧隐含行为：
+2026-09-30 修订（D 批，实施与验收完成）：以下条款补充并取代上述教学按一元最高读音的旧隐含行为：
 - `eval --readings <json>` 使用完整标注的 canonical keys；未标注完整输入按既有最长文本分段，保留全部静态读音做 Exact 键偏移 DP，只采用唯一完整读音路径，同音重复槽按一元降序/槽 ID 升序。歧义/无匹配/Raw 后备仍按最长文本和一元最高；逐句互斥类别 raw > unmatched > ambiguous，另报 aligned，逐段记录实际教入读音。格式/原句/编码错误直接失败；扰动/简拼教学以规范键对齐，字数音节数不一致回退。Raw 打断链契约不变。
 - `eval --learner-config <json>` 仅配 learn/learner，schema_version=1，只接 personal_k（有限 >0）和 personal_mu_cap（有限 0–1），未知/重复字段拒绝；冷评、教学、只读重开使用同配置，不加入 engine --tune、不新增句首专用参数。
 - `eval --report-json <path>` 保留全部逐句结果、物理行/数据行、两遍结果、实际完整配置、教学分类/段读音、跳过原因及整数分子分母；准确率仍按位置对比，零有效样本率 null，Markdown 错例上限不截断 JSON。
@@ -511,7 +511,7 @@ pub enum LearnError { Io(std::io::Error), Persist { file: String, source: std::i
 - 2026-09-27 修订（B 批）：上一条描述的是修复前现象。已裁决严格等价时在原位采用可见用户词身份，详见 §7.3；同字异音、非精确路径和隐藏词仍不借文本相同获得身份。按文本去重使同字异音的另一读音无法单独选中，这一现有限制仍开放。旧报告的补全第 523 位来自 R2 前排序；当前真实 `base.lx` 上全拼和小鹤均第 4，最终代码仍需复测。
 - 句首占位弧之后的词按 `<s>` 打分，但学习层在 `Raw` 段处清链、不把它记成 `<s>` 后继（2026-09-24 修订（分期 4，句首上下文））；与前文为词时占位弧之后的处理同样是近似，不修。
 
-2026-09-30 修订（D 批，实施与测量完成，待整分支审查）：历史 K/μ 扫参脚本已丢失，新版本化驱动标记“重建实验”，不声称恢复原代码。教学输入对齐会改变旧最高一元策略的学习表，报告需披露来源与回退。长句默认键长排除不能作为准确率通过，空桶不能报100%；历史typo小鹤未扰动列不能证明小鹤纠错收益。扫参边界仍未收敛时如实记录；最终默认参数与六份基线/错例分析留 E。`data/plan35` 先提取替代入口，产物清理留 F。
+2026-09-30 修订（D 批，实施与验收完成）：历史 K/μ 扫参脚本已丢失，新版本化驱动标记“重建实验”，不声称恢复原代码。教学输入对齐会改变旧最高一元策略的学习表，报告需披露来源与回退。长句默认键长排除不能作为准确率通过，空桶不能报100%；历史typo小鹤未扰动列不能证明小鹤纠错收益。扫参边界仍未收敛时如实记录；最终默认参数与六份基线/错例分析留 E。`data/plan35` 先提取替代入口，产物清理留 F。
 
 ## 14. 参考项目与使用边界
 - `/Volumes/TBU/Github/qingjian`（GPL-3.0-or-later）：学 crate 分层、`.qj` 容器、词图与束搜索、个人 n-gram 插值、评测方法；不复制代码。

@@ -1,17 +1,17 @@
 # D 批：评测数据与实验复现验收
 
-日期：2026-09-30。实施与测量已完成，待独立整分支审查及本地合入。生产常数未修改，未 push、未创建 PR。
+日期：2026-09-30。实施、测量与独立整分支审查修补已完成；本地合入按已批准流程执行。生产常数未修改，未 push、未创建 PR。
 
 ## 构建身份
 
-- 源提交：`eb6bae539365cdc072b66f7d05ca50b8bfb5792d`；在源码干净时由实验工具使用专用空 target 离线构建。
+- 源提交：`59dc426ef416762c156d1a5c210b1f91f8a49a6a`；在源码干净时由实验工具使用专用空 target 离线构建。
 - Rust：`rustc 1.96.0 (ac68faa20 2026-05-25)`；Cargo：`cargo 1.96.0 (30a34c682 2026-05-25)`；Python 3.14.7。
 - Cargo.lock SHA-256：`d7686cc2205b8f5b0c3a7b89744a4bb6c9ecfcc1ba860fd9ab5d15257f41776a`。
 - 构建参数：`cargo build --release --locked --offline -p lingxi-cli -p lx-build --target-dir <独立目录>`；RUSTFLAGS/CARGO_ENCODED_RUSTFLAGS 未设置。
-- CLI SHA-256：`d1bc0e264e7dfe1bb09660f2b0959fcbea5a4239c965b00b44a482bf355dfb1a`。
+- CLI SHA-256：`5ea3444c980d570c80db23e0f25a18c3e400551678ae5c499f9c020a083461ae`。
 - lx-build SHA-256：`b12388bb5562743ab146213c98ce74432f6a572454b4fba3a1150f9e6f652311`。
 - 实际词库 SHA-256：`e09a8a93d04066714457e331f4591bd9b564c885a8d60968c22f87b9192baa7b`，沿用 C/B 批验证的 base.lx。
-- 原始记录：`data/experiments/build-d-v2/`；逐句报告与成功收据：`data/experiments/*-v2/`；过程日志：`data/d-batch-evidence/task10-*`。产物忽略，不包含于公开仓库。后续文档提交不冒充二进制源。
+- 原始记录：原工作树 `data/experiments/build-d-v3/`；逐句报告与成功收据：`data/experiments/*-v3/`；过程日志：`data/d-batch-evidence/final-review-*`。原始目录分别归档至主检出忽略目录 `data/d-sdd/experiments/` 与 `data/d-sdd/evidence/`，实测二进制另存 `data/d-sdd/binaries/build-d-v3/`。产物忽略，不包含于公开仓库。后续文档提交不冒充二进制源。
 
 ## 当前词库测量
 
@@ -85,13 +85,21 @@ fuzzy 的其余 46 行明确 unchanged。全部记录保留 canonical 与 typed 
 |§11.6 干净构建、前后哈希、失败无 success、独立目录|test_provenance/test_runner/test_scan/test_generation、真实 build/run/scan|
 |§11.7–8 非正惩罚、fuzzy 全规则与测试拆分|EngineConfig 与 CLI 负例、2048 掩码独立参考、11 规则双方案、19 旧测试名保留|
 
-- Rust workspace：612 passed、1 ignored；fmt、clippy 全 target/feature 均通过。
-- llvm-cov：行覆盖率 96.94%（14,206 行，435 未覆盖），≥80% 门禁通过。
+- Rust workspace：613 passed、1 ignored；fmt、clippy 全 target/feature 均通过。
+- llvm-cov：行覆盖率 96.94%（14,213 行，435 未覆盖），≥80% 门禁通过。
 - iOS：lingxi-engine 与 lingxi-learning 在 aarch64-apple-ios check 通过。
-- corpus：13 passed；实验工具：30 unittest passed；cargo audit 退出 0，无已知漏洞；git diff --check 通过。
+- corpus：13 passed；实验工具：34 unittest passed；cargo audit 退出 0，无已知漏洞；git diff --check 通过。
 - corpus 初跑因 uv 缓存权限失败、audit 初跑因公告库锁文件只读失败；按沙箱流程授权重跑通过，原始失败日志保留。
 - 真实 fuzzy 接线发现仅适用 neighbor 的 --seed 被传入：具名测试观察失败，修复后全 Python 测试通过；新建 eb6bae5 来源记录并重跑受影响生成及全部真实控制链/数据测量。
 
 ## 留给 E/F 的事项
 
 H02/H03/H20/H30/H32/H33/H34/H37 的 D 范围有上述证据；H21/H26/H28 仅完成工具与开发数据准备。学习收益、跨域真实扫描、双方案全部门槛、真实补全复核、最终常数与错例分类留 E；历史产物整理、远端交付与 PR 留 F。没有以本批控制链固定件关闭这些后续事项。
+
+## 独立终审修补
+
+整分支 `eda0e4c..198f5e5` 的 fresh-context 审查发现五项 Important，修复提交 `59dc426`。验收数据别名、复制文件或隐去 parent 的重叠文本不能改标开发角色；汇总比较完整输入身份并核对逐句 ID/文本/按键；子进程前冻结规范键与内部学习配置，进程后复核哈希；零有效 clean 对照拒绝选参；Markdown 暂存后原子替换，硬链接原输入保持原字节。五项均具名 RED→GREEN，Rust/Python 全套及所有工程门禁重新通过。遵循 Native 流程，不进行第二次审查。
+
+随后以 `59dc426` 空 target 重新构建，串行重跑八组真实数据测量、12+150 次控制链扫描及三种各两次生成；36 行汇总的整数分子分母、排除数与先前 v2 完全一致，扰动 TSV/生成记录逐字节一致。hand-keys 与真实 CLI summarize 重新通过。旧来源记录与失败日志保留，未改写为新来源。
+
+Deferred minor：本报告尚未逐组列出测量配置相对路径/SHA与完整调用命令；这些内容完整保存在归档原始配置及 provenance/command 记录，F 批补公开定位索引。审查未裁决的敌意伪造信任边界、E 最终质量和 F 交付范围按执行账本保留。

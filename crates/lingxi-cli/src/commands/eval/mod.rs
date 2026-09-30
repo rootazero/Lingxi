@@ -189,7 +189,14 @@ fn finish(
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(path, report::render(&info, &pass.stats) + section)?;
+        use std::io::Write;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(std::path::Path::new("."));
+        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+        temporary.write_all((report::render(&info, &pass.stats) + section).as_bytes())?;
+        temporary.persist(path)?;
     }
     println!(
         "{}",

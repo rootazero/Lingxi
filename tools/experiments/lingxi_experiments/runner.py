@@ -68,6 +68,20 @@ def _arguments(config, inputs, record, output, dataset):
     return argv
 
 
+def _validate_report(output, config, expected):
+    report = load_json(output/"report.json")
+    if report.get("schema_version") != 1 or report.get("scheme") != config.scheme:
+        raise ValueError("invalid CLI report schema/scheme")
+    summarize(report, [])
+    for source in report["passes"]:
+        actual = [(r["data_row"],r["reference"],r["typed_keys"]) for r in source["cases"]]
+        if actual != expected:
+            raise ValueError("report case identity mismatch")
+    required_kinds = ["cold","learned"] if config.learning_mode=="learn" else ["eval"]
+    if [p["kind"] for p in report["passes"]] != required_kinds:
+        raise ValueError("report learning pass mismatch")
+
+
 def run(config, inputs, build_record, output, *, executor=subprocess.run, resume=False):
     validate_tunes(config.engine_tunes)
     validate_learner(config.learner_config)
@@ -91,21 +105,15 @@ def run(config, inputs, build_record, output, *, executor=subprocess.run, resume
     write_json(output/"provenance.json", identity)
     try:
         argv = _arguments(config, inputs, build_record, output, dataset)
-        execute(argv, Path(build_record.data["repo"]), output/"logs", executor)
-        _check_hashes(inputs, build_record)
-        report = load_json(output/"report.json")
-        if report.get("schema_version") != 1 or report.get("scheme") != config.scheme:
-            raise ValueError("invalid CLI report schema/scheme")
-        summarize(report, [])
+        runtime = {p:sha256(p) for p in (output/"canonical.tsv", output/"learner-config.json") if p.exists()}
         expected_rows = read_rows(Path(argv[argv.index("--set")+1]))
         expected = [(r["data_row"],r["sentence"],r[config.scheme]) for r in expected_rows]
-        for source in report["passes"]:
-            actual = [(r["data_row"],r["reference"],r["typed_keys"]) for r in source["cases"]]
-            if actual != expected:
-                raise ValueError("report case identity mismatch")
-        required_kinds = ["cold","learned"] if config.learning_mode=="learn" else ["eval"]
-        if [p["kind"] for p in report["passes"]] != required_kinds:
-            raise ValueError("report learning pass mismatch")
+        write_json(output/"runtime-inputs.json", {str(p.relative_to(output)):digest for p,digest in runtime.items()})
+        execute(argv, Path(build_record.data["repo"]), output/"logs", executor)
+        for path, digest in runtime.items():
+            verify_hash(path, digest)
+        _check_hashes(inputs, build_record)
+        _validate_report(output, config, expected)
         _check_hashes(inputs, build_record)
         artifacts = {str(path.relative_to(output)): sha256(path) for path in sorted(output.rglob("*")) if path.is_file()}
         if "report.md" not in artifacts:

@@ -7,6 +7,13 @@ from .summary import summarize
 def dataset_summary(dataset, report, *, variant="typed"):
     rows = read_rows(dataset.path)
     readings = annotations(dataset,rows)
+    scheme = report["scheme"]
+    expected = [(r["data_row"], r["sentence"], readings[r["data_row"]]["canonical_"+scheme]
+                 if variant == "canonical" else r[scheme]) for r in rows]
+    for source in report["passes"]:
+        actual = [(r["data_row"], r["reference"], r["typed_keys"]) for r in source["cases"]]
+        if actual != expected:
+            raise ValueError("summary report case identity mismatch")
     groups = subset_rows(dataset,rows,readings)
     changed = None
     if dataset.input_kind == "typed" and variant == "typed" and readings:

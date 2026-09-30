@@ -5,6 +5,7 @@ from .models import Dataset, Manifest, ValidatedInputs
 from .partition import RECIPE, partition_rows
 from .rows import read_rows, annotations, subset_rows
 from .tuning import validate_tunes, validate_learner
+from .roles import validate_role_identity
 
 SCHEMES = {"quanpin", "xiaohe"}
 ROLES = {"development", "acceptance", "historical"}
@@ -179,6 +180,7 @@ def validate_inputs(manifest, config_path):
             raise ValueError(f"unknown dataset {name}")
         dataset = datasets[name]
         _lineage(dataset, datasets, hashes)
+        validate_role_identity(dataset, datasets, hashes)
         if source["purpose"] == "scan" and dataset.role != "development":
             raise ValueError(f"scan prohibits {dataset.role} dataset {name}")
         if source["purpose"] == "acceptance" and dataset.role != "acceptance":

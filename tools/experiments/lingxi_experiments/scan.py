@@ -59,6 +59,8 @@ class Matrix:
                 counts["target_matched"] += metrics["matched"]
                 counts["target_exact"] += metrics["exact"]
                 _,clean,_ = self.evaluate(dataset,scheme,values,"canonical")
+                if not clean["totals"]["evaluated"] or not clean["totals"]["ref_chars"]:
+                    raise ValueError("clean control has zero evaluated samples")
                 counts["clean_matched"] += clean["totals"]["matched"]
                 counts["clean_ref_chars"] += clean["totals"]["ref_chars"]
                 for name,value in values.items():

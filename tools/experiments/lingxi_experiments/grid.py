@@ -97,6 +97,8 @@ def choose_candidate(results, defaults, *, baseline=None, combination_valid=True
     baseline = baseline or next((r for r in results if r.values == defaults), None)
     if baseline is None:
         raise ValueError("default baseline missing")
+    if baseline.clean_ref_chars <= 0 or any(r.clean_ref_chars <= 0 for r in results):
+        raise ValueError("clean control has zero evaluated samples")
     eligible = []
     for result in results:
         if result.clean_ref_chars != baseline.clean_ref_chars:

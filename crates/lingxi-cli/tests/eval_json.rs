@@ -161,3 +161,34 @@ fn report_paths_cannot_overwrite_inputs_or_learning_tables() {
     assert!(!output.status.success());
     assert!(!learner.exists());
 }
+
+#[test]
+fn markdown_hard_link_report_preserves_input_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("set.tsv");
+    let output = dir.path().join("report.md");
+    let dict = dir.path().join("dict.tsv");
+    let original = "好的\thaode\thcde\n";
+    std::fs::write(&input, original).unwrap();
+    std::fs::write(&dict, "好的\thao de\t100\n").unwrap();
+    std::fs::hard_link(&input, &output).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_lingxi"))
+        .args([
+            "eval",
+            "--dict",
+            dict.to_str().unwrap(),
+            "--set",
+            input.to_str().unwrap(),
+            "--report",
+            output.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(&input).unwrap(), original);
+    assert!(std::fs::read_to_string(&output).unwrap().starts_with('#'));
+}

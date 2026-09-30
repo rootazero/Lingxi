@@ -63,6 +63,26 @@ def _parser():
     return parser
 
 
+def _summarize(args, inputs):
+    from .runner import _resume
+    directory=args.run.resolve()
+    identity=load_json(directory/"provenance.json")
+    _resume(directory,identity)
+    if identity["inputs"]!={str(p):digest for p,digest in inputs.hashes.items()}:
+        raise ValueError("summary configuration identity mismatch")
+    dataset=next((d for d in inputs.datasets if d.id==args.dataset),None)
+    if dataset is None or identity["run"]["dataset"]!=dataset.id:
+        raise ValueError("summary dataset mismatch")
+    output=validate_output(inputs,args.output)
+    if output==directory or output in directory.parents or directory in output.parents:
+        raise ValueError("summary output conflicts with run")
+    if output.exists() and any(output.iterdir()):
+        raise ValueError("summary directory nonempty")
+    _,rows=dataset_summary(dataset,load_json(directory/"report.json"),variant=identity["run"]["variant"])
+    write_summary(output,rows)
+    return {"schema_version":1,"status":"summarized","output":str(output)}
+
+
 def main(argv=None):
     args = _parser().parse_args(argv)
     try:
@@ -75,23 +95,7 @@ def main(argv=None):
                 result = {"schema_version": 1, "status": "valid", "datasets": [d.id for d in inputs.datasets],
                           "input_files": len(inputs.hashes)}
             elif args.command=="summarize":
-                from .runner import _resume
-                directory=args.run.resolve()
-                identity=load_json(directory/"provenance.json")
-                _resume(directory,identity)
-                if identity["inputs"].get(str(inputs.config_path))!=inputs.hashes[inputs.config_path]:
-                    raise ValueError("summary configuration identity mismatch")
-                dataset=next((d for d in inputs.datasets if d.id==args.dataset),None)
-                if dataset is None or identity["run"]["dataset"]!=dataset.id:
-                    raise ValueError("summary dataset mismatch")
-                output=validate_output(inputs,args.output)
-                if output==directory or output in directory.parents or directory in output.parents:
-                    raise ValueError("summary output conflicts with run")
-                if output.exists() and any(output.iterdir()):
-                    raise ValueError("summary directory nonempty")
-                _,rows=dataset_summary(dataset,load_json(directory/"report.json"),variant=identity["run"]["variant"])
-                write_summary(output,rows)
-                result={"schema_version":1,"status":"summarized","output":str(output)}
+                result = _summarize(args, inputs)
             else:
                 source = load_json(args.build_record)
                 record = load_build(args.build_record, Path(source["repo"]))

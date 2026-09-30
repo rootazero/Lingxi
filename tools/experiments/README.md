@@ -8,6 +8,8 @@ PYTHONPATH=tools/experiments python3 -m lingxi_experiments.prepare_evaluation --
 
 该入口以 `lx-build syllable-table` 的 Rust 编码表恢复历史双方案键对，生成固定分区、规范读音与完整句子扰动；输出中保留原始行号和已暴露数据角色。完整开发分区保留，eligible 派生仅排除清单已登记的验收同文本，验证器重新计算排除行。简拼/半音节仅适用全拼，另一列保持canonical；half-syllable删除后可能碰撞合法整音节，不能据此假称全部命中Partial。
 
+真实拼写矩阵可用 `grid.clean_datasets`（canonical开发ID数组）及 `grid.target_datasets`（轴名到typed开发ID数组）声明独立约束。所有请求ID须恰好覆盖这些组，不重复；仅这种显式矩阵按集合的applicable_schemes过滤目标。既有普通run仍拒绝不适用方案。选择按方案分别检查干净输入不降；K/μ跨域下降与独立cold相比，聚合和逐方案都不得超过0.4pp。
+
 运行需要 Python 3.12 或更新版本，仅使用标准库。Rust CLI 承接正式拼音编码、教学与评分；Python 不复制拼音算法。
 
 ```sh

@@ -200,7 +200,10 @@ def validate_inputs(manifest, config_path):
             raise ValueError(f"scan prohibits {dataset.role} dataset {name}")
         if source["purpose"] == "acceptance" and dataset.role != "acceptance":
             raise ValueError("acceptance requires frozen acceptance role")
-        if not set(source["schemes"]).issubset(dataset.applicable_schemes):
+        explicit_scan=source['purpose']=='scan' and 'target_datasets' in source.get('grid',{})
+        applicable=(bool(set(source['schemes']) & set(dataset.applicable_schemes)) if explicit_scan
+                    else set(source["schemes"]).issubset(dataset.applicable_schemes))
+        if not applicable:
             raise ValueError("scheme not applicable to dataset")
         if source["learning_mode"] != "cold" and dataset.input_kind == "typed" and dataset.readings is None:
             raise ValueError("typed learning experiment requires canonical readings")

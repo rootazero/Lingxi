@@ -36,6 +36,8 @@ class ScanResult:
     target_exact: int
     cross_matched: int | None = None
     cross_ref_chars: int | None = None
+    clean_by_scheme: dict = field(default_factory=dict)
+    cross_by_scheme: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -91,7 +93,39 @@ def _distance(values, defaults):
     return (sum(abs(values[n]-defaults[n]) for n in names), *(values[n] for n in names))
 
 
-def choose_candidate(results, defaults, *, baseline=None, combination_valid=True):
+def _clean_ok(result, baseline):
+    if result.clean_ref_chars != baseline.clean_ref_chars:
+        raise ValueError("clean input coverage changed between configurations")
+    if set(result.clean_by_scheme) != set(baseline.clean_by_scheme):
+        raise ValueError("clean scheme coverage changed")
+    for scheme, before in baseline.clean_by_scheme.items():
+        after = result.clean_by_scheme[scheme]
+        if after['ref_chars'] != before['ref_chars']:
+            raise ValueError("clean scheme input coverage changed")
+        if after['matched'] < before['matched']:
+            return False
+    return result.clean_matched >= baseline.clean_matched
+
+
+def _cross_ok(result, baseline):
+    if not result.cross_ref_chars or not baseline.cross_ref_chars:
+        return False
+    if result.cross_ref_chars != baseline.cross_ref_chars:
+        raise ValueError('cross-domain input coverage changed')
+    if set(result.cross_by_scheme) != set(baseline.cross_by_scheme):
+        raise ValueError('cross-domain scheme coverage changed')
+    groups=[({'matched':result.cross_matched,'ref_chars':result.cross_ref_chars},
+             {'matched':baseline.cross_matched,'ref_chars':baseline.cross_ref_chars})]
+    groups += [(result.cross_by_scheme[s],before) for s,before in baseline.cross_by_scheme.items()]
+    for after,before in groups:
+        if not before['ref_chars'] or after['ref_chars'] != before['ref_chars']:
+            raise ValueError('cross-domain scheme input coverage changed')
+        if Fraction(before['matched']-after['matched'],before['ref_chars']) > Fraction(1,250):
+            return False
+    return True
+
+
+def choose_candidate(results, defaults, *, baseline=None, combination_valid=True, cross_baseline=None):
     if not combination_valid:
         return Selection(defaults,"combination_failed")
     baseline = baseline or next((r for r in results if r.values == defaults), None)
@@ -101,15 +135,10 @@ def choose_candidate(results, defaults, *, baseline=None, combination_valid=True
         raise ValueError("clean control has zero evaluated samples")
     eligible = []
     for result in results:
-        if result.clean_ref_chars != baseline.clean_ref_chars:
-            raise ValueError("clean input coverage changed between configurations")
-        if result.clean_matched < baseline.clean_matched:
+        if not _clean_ok(result,baseline):
             continue
         if "personal_k" in defaults:
-            if not result.cross_ref_chars or not baseline.cross_ref_chars:
-                continue
-            drop = Fraction(baseline.cross_matched,baseline.cross_ref_chars)-Fraction(result.cross_matched,result.cross_ref_chars)
-            if drop > Fraction(1,250):
+            if not _cross_ok(result,cross_baseline or baseline):
                 continue
         eligible.append(result)
     if not eligible:

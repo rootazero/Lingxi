@@ -7,9 +7,9 @@
 //!
 //! 伪随机数用 SplitMix64（几行、无依赖）：同 seed、同输入、同词表 → 输出逐字节相同。
 use lingxi_pinyin::keyboard::neighbors;
-use lingxi_pinyin::{FuzzyMask, FuzzyRule, fuzzy_of};
 #[cfg(test)]
 use lingxi_pinyin::syllable;
+use lingxi_pinyin::{FuzzyMask, FuzzyRule, fuzzy_of};
 
 use crate::error::{Error, Result};
 

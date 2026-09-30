@@ -39,6 +39,18 @@ class GenerationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"recipe"):
                 generate(source,record,"tiny",vocab,None,"neighbor","quanpin",20260930,root/"generated",executor=executor)
             self.assertFalse((root/"generated"/"success.json").exists())
+            def fuzzy_executor(argv,**kwargs):
+                self.assertNotIn("--seed",argv,"Rust fuzzy generation does not consume randomness")
+                result=executor(argv,**kwargs)
+                path=Path(argv[argv.index("--generation-record")+1])
+                generated=json.loads(path.read_text())
+                generated["recipe_version"]=1
+                generated["rows"][0].update(typed_quanpin="haode",changed=False)
+                path.write_text(json.dumps(generated))
+                Path(argv[argv.index("--out")+1]).write_text("好的\thaode\thcde\n")
+                return result
+            generate(source,record,"tiny",vocab,None,"fuzzy=n_l","quanpin",20260930,root/"fuzzy",executor=fuzzy_executor)
+            self.assertTrue((root/"fuzzy"/"success.json").exists())
 
 
 if __name__ == "__main__":

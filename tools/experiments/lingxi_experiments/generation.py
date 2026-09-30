@@ -31,11 +31,11 @@ def generate(inputs, record, dataset_id, vocab, unigram, perturb, scheme, seed, 
     write_json(output/"provenance.json",provenance)
     argv = [record.data["binaries"]["lx-build"]["path"],"keys","--input",str(dataset.path),"--readings",str(dataset.readings),
             "--vocab",str(vocab),"--out",str(output/"keys.tsv"),"--generation-record",str(output/"generation.json"),
-            "--perturb",perturb,"--seed",str(seed)]
+            "--perturb",perturb]
     if unigram:
         argv += ["--unigram",str(unigram)]
     if perturb=="neighbor":
-        argv += ["--neighbor-scheme",scheme]
+        argv += ["--neighbor-scheme",scheme,"--seed",str(seed)]
     try:
         execute(argv,Path(record.data["repo"]),output/"logs",executor)
         generated = load_json(output/"generation.json")

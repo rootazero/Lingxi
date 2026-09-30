@@ -29,7 +29,7 @@ pub struct Options {
     pub input: PathBuf,
     #[arg(long)]
     pub out: PathBuf,
-    /// 拼写扰动：`neighbor`（配 `--seed`）或 `fuzzy=规则名,…`；输出多一列扰动位置
+    /// 拼写扰动：neighbor（配seed）、fuzzy=规则、abbrev或partial；多一列扰动位置
     #[arg(long)]
     pub perturb: Option<String>,
     /// `--perturb neighbor` 的伪随机种子

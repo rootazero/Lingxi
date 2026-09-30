@@ -1,5 +1,13 @@
 # 离线实验工具
 
+E 批完整真实数据入口（先在干净提交构建，不复用旧提交的收据）：
+
+```sh
+PYTHONPATH=tools/experiments python3 -m lingxi_experiments.prepare_evaluation --repo . --source-root /path/to/main-checkout --build-record data/e-batch/build-inputs/build.json --output data/e-batch/inputs
+```
+
+该入口以 `lx-build syllable-table` 的 Rust 编码表恢复历史双方案键对，生成固定分区、规范读音与完整句子扰动；输出中保留原始行号和已暴露数据角色。完整开发分区保留，eligible 派生仅排除清单已登记的验收同文本，验证器重新计算排除行。简拼/半音节仅适用全拼，另一列保持canonical；half-syllable删除后可能碰撞合法整音节，不能据此假称全部命中Partial。
+
 运行需要 Python 3.12 或更新版本，仅使用标准库。Rust CLI 承接正式拼音编码、教学与评分；Python 不复制拼音算法。
 
 ```sh

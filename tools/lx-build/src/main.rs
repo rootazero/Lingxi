@@ -57,6 +57,8 @@ enum Command {
     Count(commands::count::Options),
     /// 留出集加两列：全拼按键、小鹤按键
     Keys(commands::keys::Options),
+    /// 运行时音节及小鹤编码，TSV写至stdout，供历史键对恢复使用
+    SyllableTable,
     /// vocab.tsv + counts/ → .lx（META、词库、语言模型）与报告
     Pack(commands::pack::Options),
     /// 读回一个 .lx 打印 META、分节与某词的后继
@@ -83,6 +85,7 @@ fn main() -> ExitCode {
         } => commands::import_seed::run(&tghz, &primary, &phrases, &out, primary_prior),
         Command::Count(options) => commands::count::run(&options),
         Command::Keys(options) => commands::keys::run(&options),
+        Command::SyllableTable => commands::syllable_table::run(),
         Command::Pack(options) => commands::pack::run(&options),
         Command::Report { path, word, top } => commands::report::run(&path, word.as_deref(), top),
     };

@@ -20,6 +20,7 @@ class Dataset:
     source_data_rows: tuple[int, ...] = ()
     generation_record: Path | None = None
     generation_record_sha256: str | None = None
+    exclude_acceptance_overlap: bool = False
 
 
 @dataclass(frozen=True)

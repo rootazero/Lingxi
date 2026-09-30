@@ -12,7 +12,7 @@ ROLES = {"development", "acceptance", "historical"}
 REQUIRED = ("id", "path", "sha256", "readings", "readings_sha256", "role",
             "input_kind", "applicable_schemes", "subsets")
 OPTIONAL = ("parent", "partition", "partition_recipe", "source_data_rows",
-            "generation_record", "generation_record_sha256")
+            "generation_record", "generation_record_sha256", "exclude_acceptance_overlap")
 
 
 def local_path(base, value):
@@ -44,7 +44,7 @@ def dataset_from_json(value, base):
                    value["input_kind"], scheme_list(value["applicable_schemes"]), tuple(value["subsets"]),
                    value.get("parent"), value.get("partition"), value.get("partition_recipe"),
                    tuple(value.get("source_data_rows", [])), optional_path("generation_record"),
-                   value.get("generation_record_sha256"))
+                   value.get("generation_record_sha256"), value.get("exclude_acceptance_overlap",False))
 
 
 def load_manifest(path):
@@ -88,8 +88,10 @@ def _lineage(dataset, datasets, hashes, stack=()):
     if dataset.id in stack:
         raise ValueError("cyclic dataset parent")
     rows = _dataset_checks(dataset, hashes)
+    if type(dataset.exclude_acceptance_overlap) is not bool:
+        raise ValueError("exclude_acceptance_overlap must be boolean")
     if dataset.parent is None:
-        if dataset.partition is not None or dataset.source_data_rows or dataset.partition_recipe is not None:
+        if dataset.partition is not None or dataset.source_data_rows or dataset.partition_recipe is not None or dataset.exclude_acceptance_overlap:
             raise ValueError("partition metadata requires parent")
         return rows
     if not isinstance(dataset.parent, str) or dataset.parent not in datasets:
@@ -106,6 +108,8 @@ def _lineage(dataset, datasets, hashes, stack=()):
         if dataset.role != parent.role:
             raise ValueError("derived dataset must inherit parent role; acceptance cannot be development")
         selected = parent_rows
+    if dataset.exclude_acceptance_overlap:
+        selected = _eligible_rows(dataset,selected,datasets,hashes)
     ids = dataset.source_data_rows or tuple(r["data_row"] for r in selected)
     if tuple(ids) != tuple(r["data_row"] for r in selected):
         raise ValueError("source_data_rows differ from fixed partition")
@@ -123,6 +127,17 @@ def _lineage(dataset, datasets, hashes, stack=()):
             if any(row[s] != generated_row.get("typed_"+s) for s in SCHEMES):
                 raise ValueError("generated TSV keys differ from record")
     return rows
+
+
+def _eligible_rows(dataset, rows, datasets, hashes):
+    if dataset.partition is not None or dataset.role != "development" or dataset.input_kind != "canonical":
+        raise ValueError("acceptance exclusion requires canonical development derivative")
+    excluded = set()
+    for known in datasets.values():
+        if known.role == "acceptance":
+            _track(hashes,known.path,known.sha256)
+            excluded.update(r['sentence'] for r in read_rows(known.path))
+    return [r for r in rows if r['sentence'] not in excluded]
 
 
 def _config(path):

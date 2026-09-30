@@ -17,6 +17,8 @@ use crate::error::{Error, Result};
 pub enum Perturb {
     Neighbor { seed: u64 },
     Fuzzy(FuzzyMask),
+    Abbrev,
+    Partial,
 }
 
 impl Perturb {
@@ -26,9 +28,19 @@ impl Perturb {
             let seed = seed.ok_or_else(|| invalid("--perturb neighbor requires --seed"))?;
             return Ok(Perturb::Neighbor { seed });
         }
+        if matches!(spec, "abbrev" | "partial") {
+            if seed.is_some() {
+                return Err(invalid("--seed only applies to --perturb neighbor"));
+            }
+            return Ok(if spec == "abbrev" {
+                Perturb::Abbrev
+            } else {
+                Perturb::Partial
+            });
+        }
         let Some(names) = spec.strip_prefix("fuzzy=") else {
             return Err(invalid(format!(
-                "bad --perturb `{spec}`; use neighbor or fuzzy=<rule,...>"
+                "bad --perturb `{spec}`; use neighbor, abbrev, partial or fuzzy=<rule,...>"
             )));
         };
         if seed.is_some() {

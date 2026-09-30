@@ -6,3 +6,4 @@ pub mod keys;
 pub mod pack;
 pub mod perturb;
 pub mod report;
+pub mod syllable_table;

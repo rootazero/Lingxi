@@ -29,6 +29,8 @@ pub fn render(
         None => {}
         Some(Perturb::Neighbor { .. }) => apply_neighbor(&mut row, scheme, rng),
         Some(Perturb::Fuzzy(mask)) => apply_fuzzy(&mut row, ids, mask)?,
+        Some(Perturb::Abbrev) => apply_abbrev(&mut row, ids)?,
+        Some(Perturb::Partial) => apply_partial(&mut row, ids)?,
     }
     row.changed =
         row.typed_quanpin != row.canonical_quanpin || row.typed_xiaohe != row.canonical_xiaohe;
@@ -44,6 +46,31 @@ pub fn render(
         );
     }
     Some((line, row))
+}
+
+fn apply_abbrev(row: &mut RowRecord, ids: &[u16]) -> Option<()> {
+    let names = ids
+        .iter()
+        .map(|&id| lingxi_pinyin::syllable(id))
+        .collect::<Option<Vec<_>>>()?;
+    row.typed_quanpin = names.iter().filter_map(|s| s.chars().next()).collect();
+    row.offsets = names
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| (s.len() > 1).then_some(i))
+        .collect();
+    row.offset_kind = "syllable";
+    Some(())
+}
+
+fn apply_partial(row: &mut RowRecord, ids: &[u16]) -> Option<()> {
+    let last = lingxi_pinyin::syllable(*ids.last()?)?;
+    if last.len() > 1 {
+        row.typed_quanpin.pop();
+        row.offsets.push(row.typed_quanpin.len());
+    }
+    row.offset_kind = "key";
+    Some(())
 }
 
 fn apply_neighbor(row: &mut RowRecord, scheme: &str, rng: &mut SplitMix64) {
@@ -103,5 +130,48 @@ pub fn dropped(data_row: usize) -> RowRecord {
         rule_bits: Vec::new(),
         changed: false,
         dropped: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lingxi_pinyin::syllable_id;
+
+    fn generate(names: &[&str], recipe: &str) -> RowRecord {
+        let ids: Vec<u16> = names.iter().map(|s| syllable_id(s).unwrap()).collect();
+        render(
+            1,
+            "测试",
+            &ids,
+            Some(Perturb::parse(recipe, None).unwrap()),
+            "quanpin",
+            &mut SplitMix64::new(0),
+        )
+        .unwrap()
+        .1
+    }
+
+    #[test]
+    fn abbreviation_and_partial_keep_canonical_and_other_scheme() {
+        let abbr = generate(&["ni", "hao"], "abbrev");
+        assert_eq!(abbr.typed_quanpin, "nh");
+        assert_eq!(abbr.canonical_quanpin, "nihao");
+        assert_eq!(abbr.typed_xiaohe, "nihc");
+        assert_eq!(abbr.offsets, vec![0, 1]);
+        let partial = generate(&["ni", "hao"], "partial");
+        assert_eq!(partial.typed_quanpin, "niha");
+        assert_eq!(partial.typed_xiaohe, "nihc");
+        assert_eq!(partial.offsets, vec![4]);
+        assert!(partial.changed);
+        assert!(Perturb::parse("abbrev", Some(1)).is_err());
+    }
+
+    #[test]
+    fn single_letter_partial_is_retained_as_unchanged() {
+        let row = generate(&["hao", "a"], "partial");
+        assert_eq!(row.typed_quanpin, "haoa");
+        assert!(!row.changed);
+        assert!(row.offsets.is_empty());
     }
 }

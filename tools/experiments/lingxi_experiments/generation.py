@@ -14,8 +14,10 @@ def generate(inputs, record, dataset_id, vocab, unigram, perturb, scheme, seed, 
         raise ValueError("generation requires validated dataset with readings")
     if scheme not in ("quanpin","xiaohe") or type(seed) is not int or not 0<=seed<=2**64-1:
         raise ValueError("invalid generation scheme/seed")
-    if perturb!="neighbor" and not perturb.startswith("fuzzy="):
-        raise ValueError("generation supports neighbor or fuzzy=rules")
+    if perturb not in ("neighbor","abbrev","partial") and not perturb.startswith("fuzzy="):
+        raise ValueError("generation supports neighbor, abbrev, partial or fuzzy=rules")
+    if perturb in ("abbrev","partial") and scheme != "quanpin":
+        raise ValueError("abbreviation and partial generation only apply to quanpin")
     vocab = Path(vocab).resolve()
     unigram = None if unigram is None else Path(unigram).resolve()
     extra = {p:sha256(p) for p in (vocab,unigram) if p is not None}
@@ -44,7 +46,7 @@ def generate(inputs, record, dataset_id, vocab, unigram, perturb, scheme, seed, 
         _check_hashes(source,record)
         child = dict(id=dataset.id+"-"+scheme+"-"+perturb.split("=")[0],path="keys.tsv",sha256=sha256(output/"keys.tsv"),
                      readings=str(dataset.readings),readings_sha256=dataset.readings_sha256,role=dataset.role,input_kind="typed",
-                     applicable_schemes=[scheme] if perturb=="neighbor" else list(dataset.applicable_schemes),
+                     applicable_schemes=[scheme] if perturb in ("neighbor","abbrev","partial") else list(dataset.applicable_schemes),
                      subsets=list(dataset.subsets),parent=dataset.id,generation_record="generation.json",
                      generation_record_sha256=sha256(output/"generation.json"))
         child_dataset=dataset_from_json(child,output)

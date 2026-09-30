@@ -70,7 +70,7 @@ impl EngineConfig {
         }
     }
 
-    /// 计数项必须 ≥ 1（`max_word_syllables` 还 ≤ 8），分数项必须有限，开关项取 0 或 1；
+    /// 计数项必须 ≥ 1（`max_word_syllables` 还 ≤ 8），分数项必须有限，惩罚项还须 ≤ 0；开关取 0 或 1；
     /// 名字未知报错并列出合法名。失败时配置不变。
     pub fn set(&mut self, name: &str, value: &str) -> Result<(), Error> {
         if self.set_count(name, value)?
@@ -155,7 +155,7 @@ fn parse_score(name: &str, value: &str) -> Result<f32, Error> {
     value
         .parse::<f32>()
         .ok()
-        .filter(|v| v.is_finite())
+        .filter(|v| v.is_finite() && (!name.ends_with("_penalty") || *v <= 0.0))
         .ok_or_else(|| bad(name, value))
 }
 
@@ -171,6 +171,35 @@ fn parse_flag(name: &str, value: &str) -> Result<bool, Error> {
 mod tests {
     use super::*;
     use lingxi_pinyin::FUZZY_RULES;
+
+    #[test]
+    fn penalty_tuning_rejects_positive_without_mutation() {
+        for name in [
+            "backoff_penalty",
+            "abbrev_penalty",
+            "partial_penalty",
+            "fuzzy_penalty",
+            "correction_penalty",
+        ] {
+            let mut config = EngineConfig::default();
+            for value in ["0.1", "NaN", "inf", "-inf"] {
+                let before = config;
+                assert!(config.set(name, value).is_err(), "{name}={value}");
+                assert_eq!(config, before);
+            }
+            for value in ["0", "-0", "-1"] {
+                assert!(config.set(name, value).is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn score_tuning_still_accepts_positive_finite() {
+        let mut config = EngineConfig::default();
+        for name in ["placeholder_score", "user_unigram_floor"] {
+            assert!(config.set(name, "0.1").is_ok());
+        }
+    }
 
     #[test]
     fn defaults_follow_constants() {

@@ -284,7 +284,7 @@ pub struct ArcTrace { pub text: String, pub key_range: (u16, u16), pub unigram: 
 - 宿主契约（2026-09-24 修订（分期 4））：`persist()` 不属于 Track A，宿主只在空闲或停用时调用、不在按键处理中调用；`Frame.persist_hint` 为真时在下一个空闲点调 `persist()`；宿主在切换上下文调 `reset()` 后应检查 `Engine::persist_hint()`，为真即调 `persist()`；输入法停用与进程退出时不看 hint、必调 `persist()`；密码框与安全输入场景调 `set_learning(false)`，离开后恢复。`persist()` 失败只返回错误，内存表照旧，至少再过 `PERSIST_EVERY_COMMITS` 次上屏才再次提示（§8.3）。
 - 用户词 id 与统一视图（2026-09-27 修订（C 批））：`WordId` 仍为 `u32`。`USER_WORD_TAG = 0x8000_0000` 包装用户词本地 id；`DELTA_USER_TAG = 0x4000_0000` 区分快照与增量，二者低 30 位均为索引且小于 `0x4000_0000`。`user_index` 去掉最高位并保留完整 31 位本地 id，`is_delta_user` 检查次高位。`UserLexicon` 对象安全，提供 `lookup(&[SyllableSpec]) -> Vec<u32>`、`text(u32) -> Option<&str>`、`key_of(u32) -> Option<Vec<u16>>`、`find(&[u16], &str) -> Option<u32>`；`Dictionary` 实现该接口。`Lexicon { base: &Dictionary, user: Option<&dyn UserLexicon> }` 保持 base 与 user 两类来源；base 查词、截断与补全规则不变，user 内部可含快照和增量索引。`lookup` 只返回规范、可见、去重的用户本地 id，增量版本优先；`find_user` 只查可见用户词。`lingxi-lm` 对用户 id 回退为一元 + 回退惩罚。
 - `TextRef::Static` 供宿主子项目（FFI）零拷贝（2026-09-21 修订：原「第三子项目」）：Swift 端从 mmap 基址加 `SLOT[word_id]` 的偏移读文本。合成整句必然是新字符串，走 `Owned`。
-- 每个 crate 的可调常数集中在该 crate 的 `constants.rs`，魔数不散落别处；引擎常数在 `lingxi-engine/src/constants.rs`（2026-09-20 修订（计划 3）：不另建 `ranking/` 目录），`EngineConfig` 可覆盖，`EngineConfig::set(name, value) -> Result<(), Error>` 承接 CLI `--tune 名=值`，未知名字报错并列出合法名。开关项（`correction_enabled` 与 11 个 `fuzzy_*`）以 0 / 1 设置（2026-09-23 修订（分期 3.5））。`--tune` 只覆盖引擎常数（附录 B 位置为 engine 的行），`USER_UNIGRAM_FLOOR` 属 engine、可 `--tune`；`USER_WORD_MAX_CHARS` 属 engine（建词规则由引擎判定）、不可 `--tune`（2026-09-24 修订（分期 4））；学习常数在 `lingxi-learning/src/constants.rs`，经 `LearnerConfig` 结构在 `FileLearner::open(dir, config)` 注入，v1 不接 `--tune`，`eval --learn` 用默认值（2026-09-24 修订（分期 4）：原写「所有可调常数集中在 `lingxi-engine/src/constants.rs`」）。
+- 每个 crate 的可调常数集中在该 crate 的 `constants.rs`，魔数不散落别处；引擎常数在 `lingxi-engine/src/constants.rs`（2026-09-20 修订（计划 3）：不另建 `ranking/` 目录），`EngineConfig` 可覆盖，`EngineConfig::set(name, value) -> Result<(), Error>` 承接 CLI `--tune 名=值`，未知名字报错并列出合法名。开关项（`correction_enabled` 与 11 个 `fuzzy_*`）以 0 / 1 设置（2026-09-23 修订（分期 3.5））。`--tune` 只覆盖引擎常数（附录 B 位置为 engine 的行），`USER_UNIGRAM_FLOOR` 属 engine、可 `--tune`；`USER_WORD_MAX_CHARS` 属 engine（建词规则由引擎判定）、不可 `--tune`（2026-09-24 修订（分期 4））；学习常数在 `lingxi-learning/src/constants.rs`，经 `LearnerConfig` 结构在 `FileLearner::open(dir, config)` 注入，v1 不接 `--tune`，`eval --learn` 默认使用默认值，可通过评测专用 `--learner-config` 注入共享 K/μ（2026-09-30 修订（D 批）；见 §11.2；2026-09-24 修订（分期 4）：原写「所有可调常数集中在 `lingxi-engine/src/constants.rs`」）。
 - `handle` 永不 panic、永不返回错误。
 
 ## 8. 学习与落盘（`lingxi-learning`）
@@ -386,6 +386,8 @@ pub enum LearnError { Io(std::io::Error), Persist { file: String, source: std::i
 
 2026-09-26 修订（学习数据安全）：`vocab::check_entry` 增 ReservedText，文本恰为 `<s>` 时拒绝；read_vocab 带路径/行号报错，write_vocab 整份预检后才创建目录/文件。import-tsv 严格失败，不改已有输出；import-rime 与 import-seed 在读音推导/校验前丢弃并各以 reserved_text 计数，同一原始行只计一次。count/keys/pack 共用 read_vocab，不能通过手写 vocab 绕过；合法静态句首计数以前词 `<s>` 表示的协议不变。
 
+2026-09-30 修订（D 批，实施中）：`keys --readings <json>` 严格校验完整逐句规范音节、原句和两方案 canonical keys，数据行从 1 起，注释/空行不占号；校验失败不改输出。`--generation-record <json>` 记录输入哈希、recipe/schema 版本、逐行变化前后、规则/位置与 changed。`--neighbor-scheme quanpin|xiaohe` 在指定方案编码后的可替换字符抽样一次同排邻键，另一列保持规范键；新配方 seed=20260930，旧 seed=20260923 的音节加权全拼配方仅作历史对照。模糊音仍从规范音节改写，人工读音先于扰动，无适用规则明确 unchanged。历史两个扰动 TSV 保留；新产物进忽略的运行目录。hand-keys 默认校验原键，不覆盖历史尺子。完整 schema/错误契约见 [D 批设计](2026-09-30-evaluation-reproducibility-design.md) §3–5。
+
 ### 9.3 `tools/corpus`（Python）
 - uv 管理，依赖只有 `huggingface_hub`、`pyarrow`、`opencc`；下载 HF `wikimedia/wikipedia` 中文快照与 LCCC-base，版本（数据集 revision、rime-ice 与两个读音表的 commit）钉在 `tools/corpus/sources.toml`（2026-09-20 修订）。
 - OpenCC `t2s`，去标记，按句号问号叹号分号切句，只保留 CJK 占比 ≥ 80%、4–200 字的句子，文件内精确去重。输出纯文本，Rust 侧只读纯文本。
@@ -436,6 +438,15 @@ pub enum LearnError { Io(std::io::Error), Persist { file: String, source: std::i
 - `eval --learn <dir>`（2026-09-24 修订（分期 4），裁决 R8）：`<dir>` 是学习数据目录，其余参数同 `eval`。三步：(1) 第一遍冷评，不挂 learner；(2) CLI 用独立的 `FileLearner::open(dir, config)`（默认 `LearnerConfig`），把每句参考文本按 base 词库最长匹配切段，构造 `Commit`（段 `selected = true`，`syllables` 取 `key_of`，`joined` 按 §8.1 同一规则由 CLI 经 `Lexicon` 填充；`context = None`，句间不带前文，因此每句同时教 `<s> → 首段` 与 `<s> 首段 → 次段`，2026-09-24 修订（分期 4，句首上下文）：此前句首不学，教学只含句内转移）逐句喂给 `on_commit`（教师强制），全部喂完后 `persist()`；(3) 第二遍以 `with_learner(FileLearner::open(dir, config))` 且 `set_learning(false)` 评同一集合。报告字段：两遍字准确率、差值、学习目录里各表的条目数（n-gram 条目数含 `<s>` 行）。门槛见 §4「分期 4 验收门槛」。初稿写「第一遍正常评测并喂给 Learner，第二遍同集再评」。
 - `eval --learner <dir> [--learning on|off]`（2026-09-24 修订（分期 4））：挂载已有学习目录——`with_learner(FileLearner::open(dir, config))`，从不 `persist`；其余同 `eval`。`--learning` 默认 `off`：挂载后 `set_learning(false)`，只读；`on`：挂载后 `set_learning(true)`，评测中每句末尾的 `Space` 上屏照常调 `on_commit`，但不落盘（复审新增）。用途：§4 分期 4 门槛 3（学完的表评维基，`--learning off`）与门槛 4（满容量合成表，`--learning on`，打字键与上屏键 p99）。独立审查后写「只读挂载、`set_learning(false)`」，无 `--learning` 开关。
 - `synth-learning <dir> --words 20000 --counts 50000 --transitions 100000 --seed <n>`（2026-09-24 修订（分期 4），复审）：`lingxi-cli` 新子命令，离线开发工具，生成门槛 4 用的满容量合成学习表——在 `<dir>` 写 `words.tsv`、`counts.tsv`、`ngram.tsv` 三个 TSV（格式同 §8.3）；用户词、计数文本与音节从 base.lx 抽样（经 `--dict <lx>` 指定），转移随机；同 seed 同输入输出相同。
+
+2026-09-30 修订（D 批，实施中）：以下条款补充并取代上述教学按一元最高读音的旧隐含行为：
+- `eval --readings <json>` 使用完整标注的 canonical keys；未标注完整输入按既有最长文本分段，保留全部静态读音做 Exact 键偏移 DP，只采用唯一完整读音路径，同音重复槽按一元降序/槽 ID 升序。歧义/无匹配/Raw 后备仍按最长文本和一元最高；逐句互斥类别 raw > unmatched > ambiguous，另报 aligned，逐段记录实际教入读音。格式/原句/编码错误直接失败；扰动/简拼教学以规范键对齐，字数音节数不一致回退。Raw 打断链契约不变。
+- `eval --learner-config <json>` 仅配 learn/learner，schema_version=1，只接 personal_k（有限 >0）和 personal_mu_cap（有限 0–1），未知/重复字段拒绝；冷评、教学、只读重开使用同配置，不加入 engine --tune、不新增句首专用参数。
+- `eval --report-json <path>` 保留全部逐句结果、物理行/数据行、两遍结果、实际完整配置、教学分类/段读音、跳过原因及整数分子分母；准确率仍按位置对比，零有效样本率 null，Markdown 错例上限不截断 JSON。
+- `assets/eval/manifest.json` 与完整读音标注标记角色/哈希/标签；hand200第181–200数据行单列20条多音。新增11–15和16–20字各30条原创长句，默认48键排除与96键诊断分方案列出。开发拼写数据与最终验收分开；派生子集/扰动继承角色。
+- `tools/experiments/` 离线标准库工具负责清单、干净源专用 --locked --offline 构建、Git/锁文件/工具链/二进制/输入哈希、参数矩阵与隔离目录；拒绝过期构建、未知来源二进制、验收集扫参、limit与非空学习目录，运行前后核对哈希，成功标记最后写。外部开发分区按固定20260930文本哈希mod5规则冻结，同文本不跨分区。
+- 网格、外扩两次、开发约束和默认值同分优先协议按 [D 批设计](2026-09-30-evaluation-reproducibility-design.md) §9执行；正式常数选择和全部门槛在E批。D只交付工具及当前构建的数据验收报告。
+- EngineConfig::set 的 backoff/abbrev/partial/fuzzy/correction penalty 有限且 ≤0；placeholder_score/user_unigram_floor 只要求有限，失败不改配置。fuzzy全部11规则/2048掩码用独立字符串参考验证，lx-build CLI测试按职责拆分且不得丢用例。
 
 ## 12. 分期
 0. 仓库骨架、CI、`lingxi-format`、`assets/sample`
@@ -499,6 +510,8 @@ pub enum LearnError { Io(std::io::Error), Persist { file: String, source: std::i
 - 同文本的整句遮住用户词（2026-09-24 修订（分期 4，句首上下文）：既有行为，句首学习后更常见）：拼选「豪」「的」建出用户词「豪的」时，n-gram 记的是 `<s> → 豪`、`豪 → 的`，不是 `<s> → 豪的`；下次打 `haode` 时两词整句「豪的」可能先于单词用户词进入整句 K 条，§7.3 按文本去重保留整句、丢掉用户词，空格上屏的是两个非点选段，用户词的热度得不到补充。用户看到的首位文本正确，但用户词本身会随热度衰减被隐藏。是否在去重时让同文本的用户词顶替整句，留给后续 spec。
 - 2026-09-27 修订（B 批）：上一条描述的是修复前现象。已裁决严格等价时在原位采用可见用户词身份，详见 §7.3；同字异音、非精确路径和隐藏词仍不借文本相同获得身份。按文本去重使同字异音的另一读音无法单独选中，这一现有限制仍开放。旧报告的补全第 523 位来自 R2 前排序；当前真实 `base.lx` 上全拼和小鹤均第 4，最终代码仍需复测。
 - 句首占位弧之后的词按 `<s>` 打分，但学习层在 `Raw` 段处清链、不把它记成 `<s>` 后继（2026-09-24 修订（分期 4，句首上下文））；与前文为词时占位弧之后的处理同样是近似，不修。
+
+2026-09-30 修订（D 批，实施中）：历史 K/μ 扫参脚本已丢失，新版本化驱动标记“重建实验”，不声称恢复原代码。教学输入对齐会改变旧最高一元策略的学习表，报告需披露来源与回退。长句默认键长排除不能作为准确率通过，空桶不能报100%；历史typo小鹤未扰动列不能证明小鹤纠错收益。扫参边界仍未收敛时如实记录；最终默认参数与六份基线/错例分析留 E。`data/plan35` 先提取替代入口，产物清理留 F。
 
 ## 14. 参考项目与使用边界
 - `/Volumes/TBU/Github/qingjian`（GPL-3.0-or-later）：学 crate 分层、`.qj` 容器、词图与束搜索、个人 n-gram 插值、评测方法；不复制代码。

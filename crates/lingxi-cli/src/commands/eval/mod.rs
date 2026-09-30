@@ -1,8 +1,10 @@
 //! `lingxi eval`：每句冷启动、逐键喂引擎并计时，末帧首选与参考比对，句末 Space 另计上屏键延迟，
 //! 输出 markdown 报告。`--learner` 挂载已有学习目录（从不落盘）；学习相关的接线在 learn.rs。
+mod json_report;
 mod learn;
 mod learner_config;
 mod metrics;
+mod paths;
 mod readings;
 mod report;
 mod set;
@@ -61,6 +63,9 @@ pub struct Options {
     /// 评测专用共享 K/μ JSON，仅配 --learn 或 --learner
     #[arg(long)]
     pub learner_config: Option<PathBuf>,
+    /// 版本1逐句JSON结果；包含全部错例、配置、教学和每遍指标
+    #[arg(long)]
+    pub report_json: Option<PathBuf>,
 }
 
 /// 与学习层无关、各遍评测共用的输入。
@@ -76,6 +81,7 @@ struct Pass {
     stats: Stats,
     has_lm: bool,
     elapsed: Duration,
+    cases: Vec<json_report::CaseResult>,
 }
 
 pub fn run(options: &Options) -> CommandResult {
@@ -89,10 +95,12 @@ pub fn run(options: &Options) -> CommandResult {
         .map(|dir| learn::mount(dir, options.learning == "on", setup.learner_config));
     let notes: Vec<String> = mount.iter().map(learn::Mount::note).collect();
     let pass = evaluate(options, &setup, mount.map(learn::Mount::into_learner))?;
+    json_report::write(options, &setup, &[("eval", &pass)], None, &notes)?;
     finish(options, &setup, &pass, &notes, "")
 }
 
 fn prepare(options: &Options) -> Result<Setup, Box<dyn std::error::Error>> {
+    paths::validate(options)?;
     let scheme = InputScheme::by_name(&options.scheme)
         .ok_or_else(|| format!("unknown scheme `{}`; use quanpin or xiaohe", options.scheme))?;
     let config = tune::apply(EngineConfig::new(scheme), &options.tunes)?;
@@ -133,19 +141,27 @@ fn evaluate(
         engine.set_learning(learning);
     }
     let mut stats = Stats::default();
+    let mut cases = Vec::new();
     let started = Instant::now();
     for case in limited(setup, options.limit) {
         if case.keys.len() > setup.config.max_keys {
             stats.skipped += 1;
+            if options.report_json.is_some() {
+                cases.push(json_report::CaseResult::new(case, None));
+            }
             continue;
         }
         let hypothesis = convert(&mut engine, &case.keys, &mut stats);
         stats.record(case.line, &case.sentence, &hypothesis);
+        if options.report_json.is_some() {
+            cases.push(json_report::CaseResult::new(case, Some(hypothesis)));
+        }
     }
     Ok(Pass {
         stats,
         has_lm,
         elapsed: started.elapsed(),
+        cases,
     })
 }
 

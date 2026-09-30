@@ -85,6 +85,13 @@ pub(super) fn run(options: &Options, setup: &Setup, dir: &Path) -> CommandResult
         ),
         teaching_note(&taught),
     ];
+    super::json_report::write(
+        options,
+        setup,
+        &[("cold", &first), ("learned", &second)],
+        Some(&taught),
+        &notes,
+    )?;
     finish(options, setup, &second, &notes, &section)?;
     println!(
         "{}",

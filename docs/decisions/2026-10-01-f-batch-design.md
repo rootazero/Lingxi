@@ -8,7 +8,7 @@
 
 公开书面设计已完成并自审：`lingxi-core/docs/superpowers/specs/2026-10-01-evidence-index-delivery-design.md`，公开提交 `9e7b566`。用户随后确认书面设计。
 
-九任务实施计划已完成自审：`lingxi-core/docs/superpowers/plans/2026-10-01-evidence-index-delivery.md`。当前阶段为等待计划审阅；执行沿用 Native。任务依次完成严格路径与索引契约、D 提取、核验与公开输出、D 真实索引、E 索引、欠账追溯、历史整理、门禁/审查/本地合入、具体远端交付。此次尚未修改产品或实验工具、清理数据、push 或创建 PR。
+九任务实施计划已完成自审：`lingxi-core/docs/superpowers/plans/2026-10-01-evidence-index-delivery.md`。用户随后确认计划，已按Native实施至D/E索引与欠账追溯；前述等待计划审阅状态已过期。任务依次完成严格路径与索引契约、D提取、核验与公开输出、D真实索引、E索引、欠账追溯、历史整理、门禁/审查/本地合入、具体远端交付。当前尚未清理主检出历史数据、push或创建PR，分项状态见2026-10-01-f-batch-results.md。
 
 ## 设计范围
 

@@ -27,10 +27,10 @@ def _package(index, name):
         if config and config.get("value") is not None:
             manifest = config.get("manifest")
             if manifest:
-                mp = f"manifests/{index['batch']}/{manifest['original']['sha256']}.json"
                 content = encoded(manifest["value"])
-                if mp in files and files[mp] != content:
-                    raise ValueError("shared manifest has inconsistent public representations")
+                public_hash = hashlib.sha256(content).hexdigest()
+                mp = (f"manifests/{index['batch']}/{manifest['original']['sha256']}"
+                      f"-{public_hash}.json")
                 files[mp] = content
                 manifest["public"] = _descriptor(mp, content)
                 config["value"]["manifest"] = "${INDEX}/" + mp

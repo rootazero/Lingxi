@@ -107,3 +107,28 @@ class EvidencePublishTest(unittest.TestCase):
             self.assertEqual(manifest["datasets"][0]["path"], str(root / "original.tsv"))
             self.assertEqual(manifest["datasets"][0]["role"], "development")
             self.assertEqual(original.read_bytes(), before)
+
+    def test_identical_raw_manifests_in_distinct_directories_keep_both_paths(self):
+        api = self.api()
+        with tempfile.TemporaryDirectory() as tmp:
+            directory, roots, mappings = run_fixture(Path(tmp))
+            base = extract_run(directory, roots, mappings)
+            value = make_index(base)
+            first = deepcopy(base)
+            second = deepcopy(base)
+            second["group_id"] += "-other"
+            for group, folder in ((first, "fixture"), (second, "fixture-v2")):
+                group["config"]["manifest"] = {
+                    "original": {"root": "ARCHIVE", "path": folder + "/manifest.json",
+                                 "sha256": "a" * 64, "availability": "local"},
+                    "value": {"datasets": [{"path": "${ARCHIVE}/" + folder + "/train.tsv"}]}}
+            value["groups"] = [first, second]
+            output = Path(tmp) / "published/d.json"
+            api.publish_index(value, output)
+            groups = json.loads(output.read_text())["groups"]
+            refs = [g["config"]["manifest"]["public"]["path"] for g in groups]
+            self.assertNotEqual(*refs)
+            paths = [json.loads((output.parent / ref).read_text())["datasets"][0]["path"]
+                     for ref in refs]
+            self.assertEqual(paths, ["${ARCHIVE}/fixture/train.tsv",
+                                     "${ARCHIVE}/fixture-v2/train.tsv"])

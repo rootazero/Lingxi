@@ -2,6 +2,14 @@
 from pathlib import Path
 from .evidence_extract import extract_run, reference, auxiliary_group, symbols_for, public_value
 from .json_io import load_json
+from .evidence_selection import selected_runs, apply_selection
+
+
+FAMILIES = [(f"e-batch/scans-v2/{kind}", cohort, "matrix.json") for kind, cohort in
+            (("spelling-matrix", "spelling_subruns"), ("learning-matrix", "learning_subruns"),
+             ("interaction", "interaction_subruns"))]
+FAMILIES += [("e-batch/quality", "quality_runs", "index.json"),
+             ("e-batch/update-switches", "updates_runs", "index.json")]
 
 
 def _roots(archive, repo, mappings):
@@ -123,8 +131,6 @@ def collect_e(archive: Path, repo: Path, mappings: dict[str, Path]) -> list[dict
     for directory in sorted(directories):
         group = extract_run(directory, roots, mappings)
         group["final"] = _final(group["group_id"])
-        if not group["final"] and group["status"] == "success":
-            group["status"] = "superseded"
         if directory.name == "initial-classification":
             for item in group["outputs"]:
                 path = Path(roots[item["root"]]) / item["path"]
@@ -133,6 +139,10 @@ def collect_e(archive: Path, repo: Path, mappings: dict[str, Path]) -> list[dict
                     if migrated.exists():
                         item.update(reference(migrated, roots, item["sha256"]))
         groups.append(group)
+    apply_selection(groups, selected_runs(archive, roots, mappings, FAMILIES), FAMILIES, roots)
+    for group in groups:
+        if not group["final"] and group["status"] == "success":
+            group["status"] = "superseded"
     _frozen(groups, archive)
     _registries(groups, archive, roots, mappings)
     _errors(groups, archive)
@@ -152,11 +162,9 @@ def counts_e(groups):
     final = [g for g in groups if g.get("final") and g["status"] == "success"]
     ids = {g["group_id"] for g in final}
     result = {}
-    for name, prefix in (("spelling_subruns", "scans-v2/spelling-matrix/subrun-"),
-                         ("learning_subruns", "scans-v2/learning-matrix/subrun-"),
-                         ("interaction_subruns", "scans-v2/interaction/subrun-"),
-                         ("quality_runs", "quality/"), ("updates_runs", "update-switches/")):
-        result[name] = sum(n.startswith("e-batch/" + prefix) for n in ids)
+    for name in ("spelling_subruns", "learning_subruns", "interaction_subruns",
+                 "quality_runs", "updates_runs"):
+        result[name] = sum(g.get("cohort") == name for g in final)
     result["current_errors"] = next((g["cases"] for g in final
                                      if g["group_id"] == "e-batch/errors/current-140"), 0)
     result["historical_errors"] = next((g["cases"] for g in final

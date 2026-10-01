@@ -99,3 +99,5 @@ cargo run --release -p lx-build -- report data/out/base.lx --word 我 --top 10
 ## 实验工具（2026-09-30）
 
 `tools/experiments/README.md` 说明严格清单、固定外部分区、构建记录、隔离运行、冻结网格与失败恢复。完整构建源必须干净；每次 run 重新验证当前 HEAD，文档新提交也要求新建记录。D 批数据/控制链报告见 `docs/eval/2026-09-30-evaluation-reproducibility.md`；E 真实扫描和双方案验收见 `docs/eval/2026-09-30-final-evaluation.md`。E 保留默认参数，历史字符不降和开发跨域约束仍未达标；历史产物清理归 F。
+
+F 的 D/E 逐组配置、完整命令和原/公开 SHA 索引位于 `docs/eval/indexes/`；问题→规范→修复→回归→测量追溯见 `2026-10-01-backlog-trace.md`。历史索引入口只读旧归档，public 与 full 核验分开，复跑须 materialize 到新配置/清单并创建新 build 和输出。必要输入与唯一历史证据保留；索引完成不表示两项质量失败或远端交付关闭。

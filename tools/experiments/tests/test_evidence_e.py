@@ -24,7 +24,8 @@ class EvidenceETest(unittest.TestCase):
             final.mkdir(parents=True)
             (source / "old").rename(final / "final")
             mappings["/old/source/data/experiments"] = source
-            put(final / "index.json", {"final": {"directory": "/old/final", "scheme": "quanpin"}})
+            mappings["/old/quality"] = final
+            put(final / "index.json", {"final": {"directory": "/old/quality/final", "scheme": "quanpin"}})
             run_fixture(root, "old")
             groups = api.collect_e(roots["ARCHIVE"], root, mappings)
             self.assertEqual(sum(g["final"] and g["status"] == "success" and
@@ -76,3 +77,23 @@ class EvidenceETest(unittest.TestCase):
             self.assertIsNotNone(found)
             self.assertTrue(any(r.get("artifact_kind") == "executable" and
                                 r["sha256"] == sha256(binary) for r in found["outputs"]))
+
+    def test_same_final_directory_retry_requires_index_selection(self):
+        api = self.api()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            selected, roots, mappings = run_fixture(root, "selected")
+            retry, _, _ = run_fixture(root, "retry")
+            final = roots["ARCHIVE"] / "e-batch/quality"
+            final.mkdir(parents=True)
+            selected.rename(final / "selected")
+            retry.rename(final / "unselected-retry")
+            mappings["/old/quality"] = final
+            put(final / "index.json", {"selected": {
+                "directory": "/old/quality/selected", "scheme": "quanpin",
+                "success_sha256": sha256(final / "selected/success.json")}})
+            groups = api.collect_e(roots["ARCHIVE"], root, mappings)
+            self.assertEqual(api.counts_e(groups)["quality_runs"], 1)
+            other = next(g for g in groups if g["group_id"].endswith("unselected-retry"))
+            self.assertFalse(other["final"])
+            self.assertEqual(other["status"], "superseded")

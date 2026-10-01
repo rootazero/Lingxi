@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from evidence_common import run_fixture, put
+from lingxi_experiments.json_io import sha256, load_json
 
 
 class EvidenceDTest(unittest.TestCase):
@@ -44,3 +45,19 @@ class EvidenceDTest(unittest.TestCase):
             put(summary, [row])
             with self.assertRaises(ValueError):
                 api.attach_summary(groups, roots["ARCHIVE"])
+
+    def test_matrix_selected_rows_exclude_same_directory_success_retry(self):
+        api = importlib.import_module("lingxi_experiments.evidence_d")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            first, roots, mappings = run_fixture(root, "fixture-v3/spelling-matrix/subrun-00001")
+            run_fixture(root, "fixture-v3/spelling-matrix/subrun-00002")
+            matrix = put(first.parent / "matrix.json", [{"directory": first.name,
+                "config": load_json(first / "provenance.json")["run"]}])
+            put(first.parent / "success.json", {"artifacts": {"matrix.json": sha256(matrix),
+                first.name + "/success.json": sha256(first / "success.json")}})
+            groups = api.collect_d(roots["ARCHIVE"], root, mappings)
+            self.assertEqual(api.counts_d(groups)["spelling_subruns"], 1)
+            other = next(g for g in groups if g["group_id"].endswith("subrun-00002"))
+            self.assertFalse(other["final"])
+            self.assertEqual(other["status"], "superseded")

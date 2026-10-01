@@ -36,4 +36,4 @@
 
 ## 原始证据
 
-本地原始目录data/e-batch/scans-v2：spelling-matrix、learning-matrix、interaction、candidate-config.json、frozen-config.json；隔离构建data/e-batch/build-scan-v2/build.json。构建收据SHA256 bee4e92911fc97ab52f31f22cf53156f5a5e9670c2ce44db9ef23897f0d0d014，清单SHA256 3bc949fb6c24666e44d679a078014e6154f9c4737c5956f8165e873345769609。原始执行脚本、配置、日志、教学表、收据与ledger将在E归档时保存；逐组完整命令索引仍属于F。
+本地原始目录data/e-batch/scans-v2：spelling-matrix、learning-matrix、interaction、candidate-config.json、frozen-config.json；隔离构建data/e-batch/build-scan-v2/build.json。构建收据SHA256 bee4e92911fc97ab52f31f22cf53156f5a5e9670c2ce44db9ef23897f0d0d014，清单SHA256 3bc949fb6c24666e44d679a078014e6154f9c4737c5956f8165e873345769609。原始执行脚本、配置、日志、教学表、收据与ledger已归档到data/e-sdd；[E 公开索引](indexes/2026-09-30-e-evidence.md)与[JSON 明细](indexes/2026-09-30-e-evidence.json)提供214/152/14个子运行的实际参数、完整调用及原/公开表示SHA。冻结回退与跨域失败保持原结论。

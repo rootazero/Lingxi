@@ -38,3 +38,17 @@ def manifest_config(data, config_path, inputs, roots, mappings):
                 resolved = declared_path(dataset[name], path.parent, roots, mappings)
                 dataset[name] = local_symbol(resolved, roots)
     return {"original": original, "value": value}
+
+
+def config_paths(value, original, config_path, roots, mappings):
+    for field in ("dict", "learner"):
+        if original.get(field, {}).get("path") is not None:
+            path = declared_path(original[field]["path"], config_path.parent, roots, mappings)
+            value[field]["path"] = local_symbol(path, roots)
+    for dataset, source in zip(value.get("external_datasets", []),
+                               original.get("external_datasets", [])):
+        for field in ("path", "readings", "generation_record"):
+            if source.get(field) is not None:
+                path = declared_path(source[field], config_path.parent, roots, mappings)
+                dataset[field] = local_symbol(path, roots)
+    return value

@@ -4,6 +4,7 @@ import shlex
 from .evidence_extract import extract_run, reference, auxiliary_group, public_value, symbols_for
 from .json_io import load_json
 from .summary import summarize
+from .evidence_selection import selected_runs, apply_selection
 
 
 MEASUREMENTS = {f"{name}-{scheme}-v3" for name in
@@ -11,6 +12,8 @@ MEASUREMENTS = {f"{name}-{scheme}-v3" for name in
                 for scheme in ("quanpin", "xiaohe")}
 GENERATIONS = {f"{name}-v3-{repeat}" for name in
                ("neighbor-q", "neighbor-x", "fuzzy") for repeat in (1, 2)}
+MATRICES = [(f"experiments/fixture-v3/{kind}-matrix", kind + "_subruns", "matrix.json")
+            for kind in ("spelling", "learning")]
 
 
 def counts_d(groups):
@@ -20,8 +23,10 @@ def counts_d(groups):
                     if isinstance(r, dict) and "summary_row" in r}
     return {"measurements": len(ids & {"experiments/" + n for n in MEASUREMENTS}),
             "generations": len(ids & {"experiments/" + n for n in GENERATIONS}),
-            "spelling_subruns": sum("fixture-v3/spelling-matrix/subrun-" in n for n in ids),
-            "learning_subruns": sum("fixture-v3/learning-matrix/subrun-" in n for n in ids),
+            "spelling_subruns": sum(g.get("cohort") == "spelling_subruns" and
+                                     g["status"] == "success" for g in final),
+            "learning_subruns": sum(g.get("cohort") == "learning_subruns" and
+                                     g["status"] == "success" for g in final),
             "gates": sum(n.startswith("evidence/gates/") for n in ids),
             "preparation_commands": sum("fixture-v3/prepare-" in g["group_id"] and
                 any(c["public"].get("exit_code") == 0 for c in g["commands"]) for g in final),
@@ -47,11 +52,13 @@ def collect_d(archive: Path, repo: Path, mappings: dict[str, Path]) -> list[dict
     for directory in sorted(directories):
         group = extract_run(directory, roots, mappings)
         group["final"] = final_d(directory.relative_to(archive))
-        if not group["final"] and group["status"] == "success":
-            group["status"] = "superseded"
         if group["final"]:
             group["report_refs"] = ["docs/eval/2026-09-30-evaluation-reproducibility.md"]
         groups.append(group)
+    apply_selection(groups, selected_runs(archive, roots, mappings, MATRICES), MATRICES, roots)
+    for group in groups:
+        if not group["final"] and group["status"] == "success":
+            group["status"] = "superseded"
     ids = {g["group_id"] for g in groups}
     for group in groups:
         parent = Path(group["group_id"]).parent.as_posix()

@@ -2,7 +2,7 @@
 from pathlib import Path
 from .evidence_paths import map_path, public_argument
 from .json_io import load_json, sha256
-from .evidence_manifest import manifest_config
+from .evidence_manifest import manifest_config, config_paths
 
 
 def reference(path, roots, expected=None):
@@ -87,7 +87,7 @@ def _config(inputs, run, roots, symbols, mappings):
         if path.suffix == ".json" and path.is_file():
             data = load_json(path)
             if isinstance(data, dict) and "datasets" in data and "engine_tunes" in data:
-                value = public_value(data, symbols)
+                value = config_paths(public_value(data, symbols), data, path, roots, mappings)
                 if run.get("scheme") in ("quanpin", "xiaohe") and run.get("dataset"):
                     value["datasets"] = [run["dataset"]]
                     value["schemes"] = [run["scheme"]]
@@ -99,6 +99,9 @@ def _config(inputs, run, roots, symbols, mappings):
                         value["learner"] = _source_learner(inputs)
                     else:
                         value.pop("learner", None)
+                if value.get("learning_mode") == "cold":
+                    value.pop("learner_config", None)
+                    value.pop("learner", None)
                 result = {"original": item, "effective": run, "value": value,
                           "origin": "original-config"}
                 manifest = manifest_config(data, path, inputs, roots, mappings)
@@ -166,15 +169,29 @@ def extract_run(directory: Path, roots: dict, mappings: dict[str, Path]) -> dict
     run["reported_learner_config"] = report.get("learner_config")
     group_id = directory.relative_to(Path(roots["ARCHIVE"]).resolve()).as_posix()
     return {"group_id": group_id, "kind": "generation" if "parent" in provenance else "measurement",
-            "status": "success" if receipt else "missing_evidence",
+            "status": "success" if receipt else
+                      ("failure" if (directory / "failure.json").is_file() else "missing_evidence"),
             "scheme": provenance.get("run", {}).get("scheme", "not-applicable"),
             "parent_group_id": None, "config": _config(inputs, run, roots, symbols, mappings),
             "commands": commands, "build": build, "inputs": inputs,
             "outputs": _outputs(directory, receipt, roots), "report_refs": [],
             "source_commit": provenance.get("source_commit"),
-            "reproduction": {"policy": "fresh source checkout, materialized config, new build/run"},
+            "reproduction": reproduction(run),
             "not_applicable": {"parent_group_id": "independent run; matrix grouping assigned by adapter",
                                "build": "No build receipt in this recording"}}
+
+
+def reproduction(run):
+    result = {"policy": "fresh source checkout, materialized config, new build and replay output"}
+    if run.get("dataset") and run.get("scheme") in ("quanpin", "xiaohe"):
+        variant = run.get("variant", "typed")
+        if variant not in ("typed", "canonical"):
+            raise ValueError("unknown historical variant")
+        result.update(variant=variant, argv=["python3", "-m", "lingxi_experiments.evidence_replay",
+            "--config", "<new-config>", "--build-record", "<new-build-record>",
+            "--output", "<new-run>", "--dataset", run["dataset"],
+            "--scheme", run["scheme"], "--variant", variant])
+    return result
 
 
 def auxiliary_group(group_id, commands, outputs, *, kind="check", status="success"):

@@ -65,7 +65,7 @@ class EvidenceVerifyTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             directory, roots, mappings = run_fixture(Path(tmp))
             output = Path(tmp) / "published/d.json"
-            publish_index(make_index(extract_run(directory, roots, mappings)), output)
+            publish_index(make_index(extract_run(directory, roots, mappings)), output, roots=roots)
             index = json.loads(output.read_text())
             index["groups"][0]["commands"][0]["public"]["argv"].append("--changed")
             roots["INDEX"] = output.parent

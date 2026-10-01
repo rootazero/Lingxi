@@ -52,7 +52,7 @@ class EvidenceExtractTest(unittest.TestCase):
             from lingxi_experiments.json_io import load_json
             provenance = load_json(directory / "provenance.json")
             provenance["run"].update(engine_tunes={"correction_penalty": -4.6},
-                                      learning_mode="cold", learner_config={"personal_k": 16},
+                                      learning_mode="learn", learner_config={"personal_k": 16},
                                       seed=20260930)
             put(directory / "provenance.json", provenance)
             receipt = load_json(directory / "success.json")

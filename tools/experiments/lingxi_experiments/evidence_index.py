@@ -6,6 +6,7 @@ from .evidence_d import collect_d, counts_d, attach_summary, attach_gates, attac
 from .evidence_publish import publish_index, materialize_config
 from .evidence_verify import verify_index
 from .json_io import load_json, write_json
+from .evidence_output import guard_output, protected_paths, write_report
 
 
 def roots_for(archive, repo, mappings):
@@ -43,6 +44,7 @@ def _parser():
 def _extract(args):
     mappings = {k: Path(v) for k, v in load_json(args.mapping).items()}
     roots = roots_for(args.archive, args.repo, mappings)
+    guard_output(args.output, {args.mapping.resolve()}, (args.archive,))
     if args.batch == "d":
         groups = collect_d(args.archive, args.repo, mappings)
         attach_summary(groups, args.archive)
@@ -63,7 +65,7 @@ def _extract(args):
              "generated_from": {"tool_source_commit": source},
              "roots": {name: "repository checkout" if name == "REPO" else "local evidence/input root"
                        for name in roots}, "groups": groups, "coverage": coverage}
-    publish_index(index, args.output)
+    publish_index(index, args.output, roots=roots)
     return len(groups)
 
 
@@ -75,8 +77,12 @@ def main(argv=None):
         elif args.command == "verify":
             roots = {k: Path(v) for k, v in load_json(args.roots).items()}
             roots.setdefault("INDEX", args.index.parent)
-            result = verify_index(load_json(args.index), roots, scope=args.scope)
-            write_json(args.report, result)
+            index = load_json(args.index)
+            protected = protected_paths(index, roots, (args.index, args.roots))
+            forbidden = (roots["ARCHIVE"],) if "ARCHIVE" in roots else ()
+            guard_output(args.report, protected, forbidden)
+            result = verify_index(index, roots, scope=args.scope)
+            write_report(args.report, result, protected, forbidden)
             print("verified:", result["ok"], "references:", result["checked_references"])
             return 0 if result["ok"] else 1
         else:

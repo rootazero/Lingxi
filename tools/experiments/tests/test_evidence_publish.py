@@ -26,7 +26,7 @@ class EvidencePublishTest(unittest.TestCase):
             raw = roots["ARCHIVE"] / "experiments/config.json"
             original = sha256(raw)
             output = Path(tmp) / "published/d.json"
-            api.publish_index(index, output)
+            api.publish_index(index, output, roots=roots)
             public = json.loads(output.read_text())["groups"][0]["config"]["public"]
             self.assertNotEqual(public["sha256"], original)
             self.assertEqual(sha256(raw), original)
@@ -38,7 +38,7 @@ class EvidencePublishTest(unittest.TestCase):
             output = Path(tmp) / "d.json"
             output.write_text("previous")
             with self.assertRaises(ValueError):
-                api.publish_index({}, output)
+                api.publish_index({}, output, roots={})
             self.assertEqual(output.read_text(), "previous")
 
     def test_materialize_preserves_values_and_rejects_unknown_root(self):
@@ -70,7 +70,7 @@ class EvidencePublishTest(unittest.TestCase):
             (destination / "configs").symlink_to(outside)
             with self.assertRaises(ValueError):
                 api.publish_index(make_index(extract_run(directory, roots, mappings)),
-                                  destination / "d.json")
+                                  destination / "d.json", roots=roots)
             self.assertEqual(list(outside.iterdir()), [])
 
     def test_large_index_has_bounded_navigation_pages(self):
@@ -85,7 +85,7 @@ class EvidencePublishTest(unittest.TestCase):
                 group["group_id"] = f"run-{number:03}"
                 value["groups"].append(group)
             output = Path(tmp) / "published/d.json"
-            api.publish_index(value, output)
+            api.publish_index(value, output, roots=roots)
             pages = list(output.parent.rglob('*.md'))
             self.assertGreater(len(pages), 1)
             self.assertTrue(all(len(p.read_text().splitlines()) <= 800 for p in pages))
@@ -118,13 +118,15 @@ class EvidencePublishTest(unittest.TestCase):
             second = deepcopy(base)
             second["group_id"] += "-other"
             for group, folder in ((first, "fixture"), (second, "fixture-v2")):
+                raw = put(roots["ARCHIVE"] / folder / "manifest.json",
+                          {"datasets": [{"path": "train.tsv"}]})
                 group["config"]["manifest"] = {
                     "original": {"root": "ARCHIVE", "path": folder + "/manifest.json",
-                                 "sha256": "a" * 64, "availability": "local"},
+                                 "sha256": sha256(raw), "availability": "local"},
                     "value": {"datasets": [{"path": "${ARCHIVE}/" + folder + "/train.tsv"}]}}
             value["groups"] = [first, second]
             output = Path(tmp) / "published/d.json"
-            api.publish_index(value, output)
+            api.publish_index(value, output, roots=roots)
             groups = json.loads(output.read_text())["groups"]
             refs = [g["config"]["manifest"]["public"]["path"] for g in groups]
             self.assertNotEqual(*refs)
@@ -138,13 +140,15 @@ class EvidencePublishTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             directory, roots, mappings = run_fixture(Path(tmp))
             base = extract_run(directory, roots, mappings)
+            raw = put(roots["ARCHIVE"] / "manifest.json", {"schema_version": 1})
             base["config"]["manifest"] = {
                 "original": {"root": "ARCHIVE", "path": "manifest.json",
-                             "sha256": "a" * 64, "availability": "local"},
+                             "sha256": sha256(raw), "availability": "local"},
                 "value": {"datasets": [{"id": str(i), "path": "${ARCHIVE}/train.tsv",
                                         "source_data_rows": list(range(1000))}
                                        for i in range(20)]}}
             output = Path(tmp) / "published/d.json"
-            api.publish_index(make_index(base), output)
+            api.publish_index(make_index(base), output, roots=roots)
             paths = list((output.parent / "manifests").rglob("*.json"))
             self.assertTrue(all(len(p.read_text().splitlines()) <= 800 for p in paths))
+            self.assertLess(output.stat().st_size, paths[0].stat().st_size)

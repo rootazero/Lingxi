@@ -8,6 +8,8 @@ import re
 import shlex
 import tempfile
 from .evidence_models import validate_index
+from .evidence_output import guard_output, protected_paths
+from .evidence_verify import verify_index
 
 
 def encoded(value):
@@ -41,6 +43,8 @@ def _package(index, name):
                 files[mp] = content
                 manifest["public"] = _descriptor(mp, content)
                 config["value"]["manifest"] = "${INDEX}/" + mp
+                # 元数据清单独立保存，避免每个子运行重复嵌入所有来源行号。
+                del manifest["value"]
             slug = re.sub(r"[^a-zA-Z0-9_.-]", "_", group["group_id"])
             path = f"configs/{index['batch']}/{slug}.json"
             if path in files:
@@ -130,10 +134,24 @@ def _commit_files(files, destination):
             raise
 
 
-def publish_index(index: dict, output: Path) -> None:
+def publish_index(index: dict, output: Path, *, roots: dict) -> None:
     validate_index(index)
     output = Path(output)
-    _commit_files(_package(index, output.name), output.parent)
+    files = _package(index, output.name)
+    protected = protected_paths(index, roots)
+    for relative in files:
+        guard_output(output.parent / relative, protected, (roots["ARCHIVE"],))
+    with tempfile.TemporaryDirectory() as tmp:
+        stage = Path(tmp)
+        for relative, content in files.items():
+            path = stage / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        candidate = json.loads(files[output.name])
+        result = verify_index(candidate, {**roots, "INDEX": stage}, scope="full")
+        if not result["ok"]:
+            raise ValueError("candidate evidence/coverage verification failed")
+    _commit_files(files, output.parent)
 
 
 def _materialized(value, roots):

@@ -166,4 +166,4 @@ cold不挂表；learner挂各方案独立hand教学表、关闭更新。fuzzy-su
 
 ## 证据边界
 
-质量主矩阵68项、更新补测40项均有完整逐例JSON/Markdown、输入与教学表哈希、精确命令和退出证据。原始目录data/e-batch/quality、update-switches、compatibility；失败描述符及成功恢复日志在quality/rejected。完整逐组公开命令索引仍留F。质量报告中的延迟不用于最终性能门槛，性能另行串行隔离测量。
+质量主矩阵68项、更新补测40项均有完整逐例JSON/Markdown、输入与教学表哈希、精确命令和退出证据。原始目录data/e-batch/quality、update-switches、compatibility已归档到data/e-sdd；失败描述符及成功恢复日志在quality/rejected。[E 公开索引](indexes/2026-09-30-e-evidence.md)与[JSON 明细](indexes/2026-09-30-e-evidence.json)提供逐组参数、调用及SHA，保留失败和最终状态。质量报告中的延迟不用于最终性能门槛，性能另行串行隔离测量。

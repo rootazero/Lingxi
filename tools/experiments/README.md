@@ -92,6 +92,28 @@ PYTHONPATH=tools/experiments python3 -m lingxi_experiments.evidence_index verify
 PYTHONPATH=tools/experiments python3 -m lingxi_experiments.evidence_index materialize --config docs/eval/indexes/configs/d/selected-group.json --roots data/f-sdd/reproduction-roots.json --output data/f-sdd/new-config.json
 ```
 
-roots JSON 为符号根名称到本地绝对目录的映射，只有本地保存；`INDEX` 默认是索引所在目录。public 仅检查公开配置和元数据；full 还核验全部原证据、输入、二进制与结果，缺失或失配退出非零。materialize 保留参数，仅将 `${ROOT}` 展开到登记路径，拒绝未知根和已有目标。
+roots JSON 为符号根名称到本地绝对目录的映射，只有本地保存；verify 的 `INDEX` 默认是索引所在目录，materialize 的 roots 必须显式登记 `INDEX` 为公开索引目录。public 检查公开配置和清单；full 还核验全部原证据、输入、二进制与结果，缺失或失配退出非零。materialize 保留实际子运行参数，将 `${ROOT}` 展开到登记路径，生成新的配置及同目录清单，拒绝未知根和已有目标。原始 SHA 与公开表示 SHA 分开记录，相同相对清单在不同目录的解析位置分别保留。相对dict、learner及内嵌集合路径先按原配置目录定位；cold配置省略不适用的learner设置。
 
-复跑时先检出组内构建源码提交，设置新检出的源码根与指定外部数据根，再 materialize；按上文 `build` 生成新收据，随后 `run/generate/scan` 使用新输出目录。归档 success 不能直接用于新实验；重建二进制产生的新 SHA 另存新记录。公开配置需按索引实际文件选择，未入库的外部语料和学习表须先按标注的 SHA 取得。
+extract提交公开包前核验所有原始引用、显式index/matrix选择及覆盖，然后核验暂存公开文件；失败保留已有包。verify报告拒绝索引、roots及任何原引用/别名或归档内路径，暂存后原子写入。库调用publish_index必须提供roots以完成同样验证。
+
+E 批使用同一入口，将 `--batch` 设为 `e`，对应归档为 `data/e-sdd`。D/E 索引覆盖旧尝试和最终结果；缺失原始 argv 的辅助步骤标为重建调用。归档校验不执行历史命令，也不改变质量结论。
+
+## 历史产物登记与隔离
+
+候选文件和保护路径分别为本地JSON路径数组。inventory 默认保留未知用途；可选 decisions 是相对路径前缀到purpose、rebuild和preserved_copy的映射，只有副本尺寸/SHA相同、重建入口已登记且不受保护的文件才登记quarantine。历史字节由归档副本及恢复日志保留，新的版本化实验不冒充旧配方。
+
+```sh
+PYTHONPATH=tools/experiments python3 -m lingxi_experiments.evidence_cleanup inventory --repo /path/to/checkout --candidates data/f-sdd/candidates.json --protected data/f-sdd/protected.json --decisions data/f-sdd/decisions.json --output data/f-sdd/inventory.json
+PYTHONPATH=tools/experiments python3 -m lingxi_experiments.evidence_cleanup quarantine --repo /path/to/checkout --manifest data/f-sdd/inventory.json --destination data/f-sdd/quarantine --log data/f-sdd/quarantine-log.json
+PYTHONPATH=tools/experiments python3 -m lingxi_experiments.evidence_cleanup restore --repo /path/to/checkout --log data/f-sdd/quarantine-log.json
+```
+
+全部候选先核对尺寸、SHA及路径边界；硬链接、符号链接、缺失副本或被修改的文件拒绝移动。每次移动与回滚再核对身份，使用原子不替换的文件重命名；恢复期间出现新文件也不会覆盖。macOS使用文件I/O的RENAME_EXCL，Linux使用RENAME_NOREPLACE，缺少原子支持时拒绝操作；其他平台未实测。输出清单和日志必须使用新路径。隔离只计quarantined_bytes，freed_bytes保持0；没有递归永久删除命令。整理前后均执行D/E完整核验，并核对有效base及需要保护的用户文件。
+
+复跑时先检出组内构建源码提交，设置新检出的源码根与指定外部数据根，再materialize；按上文build生成新收据。测量子运行使用独立evidence_replay入口，并按组内reproduction.variant显式传入typed或canonical，避免既有run默认typed改变canonical控制语义：
+
+```sh
+PYTHONPATH=/path/to/F-tools/experiments python3 -m lingxi_experiments.evidence_replay --config data/f-sdd/new-config.json --build-record /path/to/fresh-source/data/build/build.json --output /path/to/fresh-source/data/new-run --dataset selected-id --scheme quanpin --variant canonical
+```
+
+F驱动调用既有RunConfig.variant及runner，不修改旧CLI或评分协议；构建记录仍核验其中repo的干净源码与HEAD。输入、报告、规范键及配置按既有runner校验，生成新的provenance/success。generation和完整scan使用各自入口。归档success不能直接复用；新二进制SHA另存新记录。外部语料和学习表须先按索引SHA取得。

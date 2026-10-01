@@ -1,6 +1,6 @@
 # F 批证据、整理与交付状态
 
-日期：2026-10-01。用户已确认 F 书面设计与九任务计划，沿用 Native：根代理串行实施，任务循环后一次独立整分支终审。F1–F5与F6本地材料完成，主检出已经快进合入；尚未push、创建PR或远端合并。
+日期：2026-10-01。用户已确认 F 书面设计与九任务计划，沿用 Native：根代理串行实施，任务循环后一次独立整分支终审。F1–F6完成，主检出已经快进合入；按用户具体确认推送交付分支并创建PR，尚未远端合并。
 
 ## 已完成的索引与追溯
 
@@ -33,8 +33,8 @@ H11/H40保持质量失败；两批索引完成不扩大旧门槛容差，不调�
 
 ## 远端状态
 
-实时只读核对公开远端main为dac05ba45be08f050c74d998a061d868532b35fe，开放PR0；私有远端main为64d987ba563dd46c5da0f5fb441486f828c965be。拟公开推送delivery/engine-backlog-a-f并创建目标main的PR，范围包含此前未推送A–F。准确提交、文件、终点与PR正文位于lingxi-core/data/f-sdd/remote。私有仓库不会随公开发布自动推送。
+发布前实时只读核对公开远端main为dac05ba45be08f050c74d998a061d868532b35fe，开放PR0；私有远端main为64d987ba563dd46c5da0f5fb441486f828c965be。用户随后确认具体发布，成功推送delivery/engine-backlog-a-f并创建目标main的PR：https://github.com/rootazero/lingxi-core/pull/1，范围包含此前未推送A–F。
 
-具体push/PR等待最终可审阅包的发布授权，不把计划确认当作发布授权，F6远端状态保持待执行；本设计不授权远端合并。
+git ls-remote及gh pr view核验远端head为daa7c138866bfc518b6662b9cf386f01eac8c84f，main仍为dac05ba，PR为OPEN非draft。准确提交、文件、终点、正文及发布收据位于lingxi-core/data/f-sdd/remote。2026-10-01 06:49:42 UTC时GitGuardian通过，CI仍运行。F6远端交付完成；未合并PR，未推送私有仓库。归档后的发布收据另存ledger/task-9-publication.md，既有归档不改写。
 
 三个用户未跟踪Markdown、有效base、唯一历史对照和D/E原始归档保持原样。

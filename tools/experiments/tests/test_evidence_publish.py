@@ -132,3 +132,19 @@ class EvidencePublishTest(unittest.TestCase):
                      for ref in refs]
             self.assertEqual(paths, ["${ARCHIVE}/fixture/train.tsv",
                                      "${ARCHIVE}/fixture-v2/train.tsv"])
+
+    def test_large_manifest_uses_bounded_machine_representation(self):
+        api = self.api()
+        with tempfile.TemporaryDirectory() as tmp:
+            directory, roots, mappings = run_fixture(Path(tmp))
+            base = extract_run(directory, roots, mappings)
+            base["config"]["manifest"] = {
+                "original": {"root": "ARCHIVE", "path": "manifest.json",
+                             "sha256": "a" * 64, "availability": "local"},
+                "value": {"datasets": [{"id": str(i), "path": "${ARCHIVE}/train.tsv",
+                                        "source_data_rows": list(range(1000))}
+                                       for i in range(20)]}}
+            output = Path(tmp) / "published/d.json"
+            api.publish_index(make_index(base), output)
+            paths = list((output.parent / "manifests").rglob("*.json"))
+            self.assertTrue(all(len(p.read_text().splitlines()) <= 800 for p in paths))

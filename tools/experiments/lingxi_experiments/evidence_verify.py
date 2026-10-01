@@ -1,5 +1,7 @@
 """区分公开元数据核验与完整本地字节核验。"""
 from pathlib import Path
+import hashlib
+import json
 from .evidence_models import validate_index
 from .json_io import sha256
 from .evidence_d import counts_d
@@ -28,12 +30,28 @@ def local_reference(item, roots):
     return path
 
 
+def _verify_commands(index, result):
+    for group in index["groups"]:
+        for number, command in enumerate(group["commands"]):
+            expected = command.get("public_sha256")
+            if expected is None:
+                continue
+            content = (json.dumps(command["public"], ensure_ascii=False,
+                                  sort_keys=True, indent=2) + "\n").encode()
+            actual = hashlib.sha256(content).hexdigest()
+            if expected != actual:
+                result["mismatches"].append({
+                    "path": group["group_id"] + f"/command/{number}",
+                    "expected": expected, "actual": actual})
+
+
 def verify_index(index: dict, roots: dict, *, scope: str) -> dict:
     validate_index(index)
     if scope not in ("public", "full"):
         raise ValueError("unknown verification scope")
     result = {"ok": True, "scope": scope, "missing": [], "mismatches": [],
               "coverage": index["coverage"], "checked_references": 0}
+    _verify_commands(index, result)
     expected = index["coverage"].get("expected", {})
     observed = index["coverage"].get("observed", {})
     if index["batch"] == "d":

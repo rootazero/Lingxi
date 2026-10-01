@@ -58,3 +58,17 @@ class EvidenceVerifyTest(unittest.TestCase):
         value["coverage"] = {"expected": {"measurements": 8},
                               "observed": {"measurements": 8}}
         self.assertFalse(api.verify_index(value, {}, scope="public")["ok"])
+
+    def test_changed_public_command_fails_its_recorded_hash(self):
+        from lingxi_experiments.evidence_publish import publish_index
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            directory, roots, mappings = run_fixture(Path(tmp))
+            output = Path(tmp) / "published/d.json"
+            publish_index(make_index(extract_run(directory, roots, mappings)), output)
+            index = json.loads(output.read_text())
+            index["groups"][0]["commands"][0]["public"]["argv"].append("--changed")
+            roots["INDEX"] = output.parent
+            result = self.api().verify_index(index, roots, scope="public")
+            self.assertFalse(result["ok"])
+            self.assertTrue(any("command" in m["path"] for m in result["mismatches"]))

@@ -14,6 +14,13 @@ def encoded(value):
     return (json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode()
 
 
+def _manifest_bytes(value):
+    content = encoded(value)
+    if len(content.splitlines()) > 800:
+        return (json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n").encode()
+    return content
+
+
 def _descriptor(path, content):
     return {"root": "INDEX", "path": path, "sha256": hashlib.sha256(content).hexdigest(),
             "availability": "published"}
@@ -27,7 +34,7 @@ def _package(index, name):
         if config and config.get("value") is not None:
             manifest = config.get("manifest")
             if manifest:
-                content = encoded(manifest["value"])
+                content = _manifest_bytes(manifest["value"])
                 public_hash = hashlib.sha256(content).hexdigest()
                 mp = (f"manifests/{index['batch']}/{manifest['original']['sha256']}"
                       f"-{public_hash}.json")

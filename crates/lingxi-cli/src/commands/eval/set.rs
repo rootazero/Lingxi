@@ -3,8 +3,10 @@
 #[derive(Debug)]
 pub struct Case {
     pub line: usize,
+    pub data_row: usize,
     pub sentence: String,
     pub keys: String,
+    pub canonical: Option<super::readings::CanonicalReading>,
 }
 
 pub fn parse_set(src: &str, scheme: &str) -> Result<Vec<Case>, String> {
@@ -16,7 +18,7 @@ pub fn parse_set(src: &str, scheme: &str) -> Result<Vec<Case>, String> {
     let mut cases = Vec::new();
     for (index, line) in src.lines().enumerate() {
         let number = index + 1;
-        if line.trim().is_empty() || line.starts_with('#') {
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
             continue;
         }
         let cols: Vec<&str> = line.split('\t').collect();
@@ -37,8 +39,10 @@ pub fn parse_set(src: &str, scheme: &str) -> Result<Vec<Case>, String> {
         }
         cases.push(Case {
             line: number,
+            data_row: cases.len() + 1,
             sentence: cols[0].to_string(),
             keys: keys.to_string(),
+            canonical: None,
         });
     }
     Ok(cases)

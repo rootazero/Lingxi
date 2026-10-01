@@ -3,6 +3,7 @@ use std::path::Path;
 
 use foldhash::HashMap;
 use lingxi_dict::{FLAG_AMBIGUOUS, FLAG_INFERRED, MAX_SYLLABLES, MAX_TEXT_BYTES};
+use lingxi_format::SENTENCE_START;
 use lingxi_pinyin::syllable;
 
 #[cfg(test)]
@@ -26,10 +27,24 @@ pub struct VocabEntry {
 pub enum DropReason {
     Empty,
     TooLong,
+    ReservedText,
 }
 
-/// 词库能收的条目：文本非空且 ≤ 255 字节，音节 1..=8 个。
+impl DropReason {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Empty => "Empty",
+            Self::TooLong => "TooLong",
+            Self::ReservedText => "reserved text <s>",
+        }
+    }
+}
+
+/// 词库能收的条目：文本非空、不是句首标记且 ≤ 255 字节，音节 1..=8 个。
 pub fn check_entry(text: &str, syllables: &[u16]) -> Option<DropReason> {
+    if text == SENTENCE_START {
+        return Some(DropReason::ReservedText);
+    }
     if text.is_empty() || syllables.is_empty() {
         return Some(DropReason::Empty);
     }
@@ -70,6 +85,12 @@ pub fn assign_priors(entries: &mut [VocabEntry]) {
 }
 
 pub fn write_vocab(path: &Path, entries: &[VocabEntry]) -> Result<()> {
+    // 全部预检后才能创建目录或覆盖输出；行号对应将写出的五列词表。
+    for (index, entry) in entries.iter().enumerate() {
+        if let Some(reason) = check_entry(&entry.text, &entry.syllables) {
+            return Err(parse_error(path, index + 2, reason.message()));
+        }
+    }
     let mut out = String::with_capacity(entries.len() * 24 + HEADER.len() + 1);
     out.push_str(HEADER);
     out.push('\n');
@@ -166,7 +187,7 @@ fn parse_row(line: &str) -> std::result::Result<VocabEntry, String> {
         return Err(format!("unknown flag bits in {flags}"));
     }
     if let Some(reason) = check_entry(&text, &syllables) {
-        return Err(format!("{reason:?}"));
+        return Err(reason.message().into());
     }
     Ok(VocabEntry {
         text,
@@ -189,6 +210,36 @@ mod tests {
             prior: 0.0,
             flags: 0,
         }
+    }
+
+    #[test]
+    fn reserved_vocab_is_rejected_before_output_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.tsv");
+        std::fs::write(&out, b"sentinel").unwrap();
+        let reserved = entry("<s>", "hao", 100);
+        assert_eq!(
+            check_entry(&reserved.text, &reserved.syllables),
+            Some(DropReason::ReservedText)
+        );
+        assert_eq!(check_entry("<s>", &[]), Some(DropReason::ReservedText));
+        assert_eq!(check_entry("x<s>", &reserved.syllables), None);
+        let entries = [entry("好", "hao", 100), reserved];
+        assert!(
+            write_vocab(&out, &entries)
+                .unwrap_err()
+                .to_string()
+                .contains("reserved text <s>")
+        );
+        assert_eq!(std::fs::read(&out).unwrap(), b"sentinel");
+        let missing = dir.path().join("missing/out.tsv");
+        assert!(write_vocab(&missing, &entries).is_err());
+        assert!(!missing.parent().unwrap().exists());
+        let input = dir.path().join("input.tsv");
+        std::fs::write(&input, "# lx-build vocab v1\n<s>\thao\t100\t1.000000\t0\n").unwrap();
+        let err = read_vocab(&input).unwrap_err();
+        assert!(matches!(err, Error::Parse { line: 2, .. }));
+        assert!(err.to_string().contains("reserved text <s>"));
     }
 
     #[test]

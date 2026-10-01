@@ -297,6 +297,10 @@ const fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 #[cfg(test)]
+#[path = "fuzzy/tests.rs"]
+mod exhaustive_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::syllable::{syllable, syllable_id};

@@ -1,9 +1,14 @@
 //! `lingxi eval`：每句冷启动、逐键喂引擎并计时，末帧首选与参考比对，句末 Space 另计上屏键延迟，
 //! 输出 markdown 报告。`--learner` 挂载已有学习目录（从不落盘）；学习相关的接线在 learn.rs。
+mod json_report;
 mod learn;
+mod learner_config;
 mod metrics;
+mod paths;
+mod readings;
 mod report;
 mod set;
+mod teaching;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -52,6 +57,15 @@ pub struct Options {
         requires_if("on", "learner")
     )]
     pub learning: String,
+    /// 版本1完整逐句规范读音标注，教学以 canonical keys 对齐
+    #[arg(long)]
+    pub readings: Option<PathBuf>,
+    /// 评测专用共享 K/μ JSON，仅配 --learn 或 --learner
+    #[arg(long)]
+    pub learner_config: Option<PathBuf>,
+    /// 版本1逐句JSON结果；包含全部错例、配置、教学和每遍指标
+    #[arg(long)]
+    pub report_json: Option<PathBuf>,
 }
 
 /// 与学习层无关、各遍评测共用的输入。
@@ -59,6 +73,7 @@ struct Setup {
     config: EngineConfig,
     cases: Vec<set::Case>,
     dict_bytes: u64,
+    learner_config: lingxi_learning::LearnerConfig,
 }
 
 /// 一遍评测的结果。
@@ -66,6 +81,7 @@ struct Pass {
     stats: Stats,
     has_lm: bool,
     elapsed: Duration,
+    cases: Vec<json_report::CaseResult>,
 }
 
 pub fn run(options: &Options) -> CommandResult {
@@ -76,23 +92,33 @@ pub fn run(options: &Options) -> CommandResult {
     let mount = options
         .learner
         .as_deref()
-        .map(|dir| learn::mount(dir, options.learning == "on"));
+        .map(|dir| learn::mount(dir, options.learning == "on", setup.learner_config));
     let notes: Vec<String> = mount.iter().map(learn::Mount::note).collect();
     let pass = evaluate(options, &setup, mount.map(learn::Mount::into_learner))?;
+    json_report::write(options, &setup, &[("eval", &pass)], None, &notes)?;
     finish(options, &setup, &pass, &notes, "")
 }
 
 fn prepare(options: &Options) -> Result<Setup, Box<dyn std::error::Error>> {
+    paths::validate(options)?;
     let scheme = InputScheme::by_name(&options.scheme)
         .ok_or_else(|| format!("unknown scheme `{}`; use quanpin or xiaohe", options.scheme))?;
     let config = tune::apply(EngineConfig::new(scheme), &options.tunes)?;
     let src = std::fs::read_to_string(&options.set)?;
-    let cases = set::parse_set(&src, &options.scheme)?;
+    let mut cases = set::parse_set(&src, &options.scheme)?;
+    if options.learner_config.is_some() && options.learn.is_none() && options.learner.is_none() {
+        return Err("--learner-config requires --learn or --learner".into());
+    }
+    let learner_config = learner_config::load(options.learner_config.as_deref())?;
+    if let Some(path) = &options.readings {
+        readings::attach(path, &mut cases)?;
+    }
     let dict_bytes = std::fs::metadata(&options.dict)?.len();
     Ok(Setup {
         config,
         cases,
         dict_bytes,
+        learner_config,
     })
 }
 
@@ -115,19 +141,27 @@ fn evaluate(
         engine.set_learning(learning);
     }
     let mut stats = Stats::default();
+    let mut cases = Vec::new();
     let started = Instant::now();
     for case in limited(setup, options.limit) {
         if case.keys.len() > setup.config.max_keys {
             stats.skipped += 1;
+            if options.report_json.is_some() {
+                cases.push(json_report::CaseResult::new(case, None));
+            }
             continue;
         }
         let hypothesis = convert(&mut engine, &case.keys, &mut stats);
         stats.record(case.line, &case.sentence, &hypothesis);
+        if options.report_json.is_some() {
+            cases.push(json_report::CaseResult::new(case, Some(hypothesis)));
+        }
     }
     Ok(Pass {
         stats,
         has_lm,
         elapsed: started.elapsed(),
+        cases,
     })
 }
 
@@ -155,7 +189,14 @@ fn finish(
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(path, report::render(&info, &pass.stats) + section)?;
+        use std::io::Write;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(std::path::Path::new("."));
+        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+        temporary.write_all((report::render(&info, &pass.stats) + section).as_bytes())?;
+        temporary.persist(path)?;
     }
     println!(
         "{}",

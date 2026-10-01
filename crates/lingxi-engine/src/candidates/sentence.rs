@@ -27,6 +27,8 @@ pub struct Sentence {
     /// 路径上简拼音节边与末尾半音节边的计数：整句候选先按「二者之和为 0」分层（R1），层内按分数降序。
     pub abbrev: u16,
     pub partial: u16,
+    /// 路径完整覆盖输入，且每条弧都是词库词的全 Exact 匹配。
+    pub all_exact: bool,
     pub key_span: usize,
     /// 整条路径只有一个词库词时是它的 id（候选退化为 `Static`）。
     pub single_word: Option<WordId>,
@@ -107,6 +109,11 @@ fn from_trace(trace: &Trace<'_>, lexicon: &Lexicon<'_>, keys: &[u8]) -> Sentence
         score: trace.score,
         abbrev: trace.abbrev,
         partial: trace.partial,
+        all_exact: trace.arcs.last().is_some_and(|arc| arc.end == keys.len())
+            && trace
+                .arcs
+                .iter()
+                .all(|arc| arc.word.is_some() && arc.spelling.is_exact()),
         key_span: trace.arcs.last().map_or(0, |a| a.end),
         single_word,
         all_raw: trace.arcs.iter().all(|a| a.is_placeholder()),
@@ -237,5 +244,64 @@ mod tests {
         let s = sentences(&lattice, &lex(&base), b"zongguo", 3);
         assert_eq!(s[0].text, "中国");
         assert!(!s[0].loose());
+    }
+
+    #[test]
+    fn non_exact_sentence_never_adopts_user_identity() {
+        let base = sample_base_with_lm();
+        let plain = EngineConfig::new(InputScheme::QuanPin);
+        let cases = [
+            (plain, b"woaibeijing".as_slice(), "我爱北京", true),
+            (plain, b"woaibj".as_slice(), "我爱北京", false),
+            (plain, b"xia".as_slice(), "先", false),
+            (plain, b"iu".as_slice(), "iu", false),
+        ];
+        for (config, keys, target, expected) in cases {
+            let lattice = {
+                let mut lattice = Lattice::new(Context::Start);
+                lattice.rebuild(
+                    &Scorer::for_base(&base, &config),
+                    &config,
+                    keys,
+                    Context::Start,
+                );
+                lattice
+            };
+            let found = sentences(&lattice, &lex(&base), keys, 20)
+                .into_iter()
+                .find(|s| s.text == target)
+                .unwrap();
+            assert_eq!(found.all_exact, expected, "{target} for {keys:?}");
+        }
+
+        let mut fuzzy = plain;
+        fuzzy.set("fuzzy_z_zh", "1").unwrap();
+        let mut lattice = Lattice::new(Context::Start);
+        lattice.rebuild(
+            &Scorer::for_base(&base, &fuzzy),
+            &fuzzy,
+            b"zongguo",
+            Context::Start,
+        );
+        let chinese = sentences(&lattice, &lex(&base), b"zongguo", 20)
+            .into_iter()
+            .find(|s| s.text == "中国")
+            .unwrap();
+        assert!(!chinese.all_exact);
+
+        let mut corrected = plain;
+        corrected.correction_enabled = true;
+        let mut lattice = Lattice::new(Context::Start);
+        lattice.rebuild(
+            &Scorer::for_base(&base, &corrected),
+            &corrected,
+            b"nigao",
+            Context::Start,
+        );
+        let hello = sentences(&lattice, &lex(&base), b"nigao", 20)
+            .into_iter()
+            .find(|s| s.text == "你好")
+            .unwrap();
+        assert!(!hello.all_exact);
     }
 }

@@ -1,13 +1,15 @@
 //! `keys --perturb`（spec §9.2，2026-09-23 修订（分期 3.5））：给评测集按键加确定性的拼写扰动。
 //!
-//! - `neighbor`：每句用种子伪随机数选一个音节、音节内一个键位、一个同排邻键，替换一次；只动
-//!   全拼串（小鹤列保持原样），扰动位置 = 被替换键在全拼串里的偏移。
+//! - `neighbor` 新配方：对指定方案编码后的可替换键位抽样，替换一次同排邻键；另一列保留规范键。
+//!   历史音节加权、只改全拼的配方只留测试，已生成的旧数据不改写。
 //! - `fuzzy=规则名,…`：句中命中所列规则的音节全部改写为模糊对应音节（与引擎 `fuzzy_of` 同一张
 //!   表；多个对应取 id 最小者），全拼与小鹤都按改写后的音节生成；扰动位置 = 被改写音节的序号。
 //!
 //! 伪随机数用 SplitMix64（几行、无依赖）：同 seed、同输入、同词表 → 输出逐字节相同。
 use lingxi_pinyin::keyboard::neighbors;
-use lingxi_pinyin::{FuzzyMask, FuzzyRule, fuzzy_of, syllable};
+#[cfg(test)]
+use lingxi_pinyin::syllable;
+use lingxi_pinyin::{FuzzyMask, FuzzyRule, fuzzy_of};
 
 use crate::error::{Error, Result};
 
@@ -15,6 +17,8 @@ use crate::error::{Error, Result};
 pub enum Perturb {
     Neighbor { seed: u64 },
     Fuzzy(FuzzyMask),
+    Abbrev,
+    Partial,
 }
 
 impl Perturb {
@@ -24,9 +28,19 @@ impl Perturb {
             let seed = seed.ok_or_else(|| invalid("--perturb neighbor requires --seed"))?;
             return Ok(Perturb::Neighbor { seed });
         }
+        if matches!(spec, "abbrev" | "partial") {
+            if seed.is_some() {
+                return Err(invalid("--seed only applies to --perturb neighbor"));
+            }
+            return Ok(if spec == "abbrev" {
+                Perturb::Abbrev
+            } else {
+                Perturb::Partial
+            });
+        }
         let Some(names) = spec.strip_prefix("fuzzy=") else {
             return Err(invalid(format!(
-                "bad --perturb `{spec}`; use neighbor or fuzzy=<rule,...>"
+                "bad --perturb `{spec}`; use neighbor, abbrev, partial or fuzzy=<rule,...>"
             )));
         };
         if seed.is_some() {
@@ -72,6 +86,7 @@ impl SplitMix64 {
 }
 
 /// 邻键扰动：返回 (扰动后的全拼串, 被替换键的偏移)。空序列或音节表外的 id 返回 None。
+#[cfg(test)]
 pub fn neighbor(ids: &[u16], rng: &mut SplitMix64) -> Option<(String, usize)> {
     let names: Vec<&str> = ids.iter().map(|&id| syllable(id)).collect::<Option<_>>()?;
     let mut keys: Vec<u8> = names.concat().into_bytes();
@@ -82,6 +97,21 @@ pub fn neighbor(ids: &[u16], rng: &mut SplitMix64) -> Option<(String, usize)> {
     let choices = neighbors(*slot);
     *slot = *choices.get(rng.below(choices.len()))?;
     Some((String::from_utf8(keys).ok()?, offset))
+}
+
+/// 版本 1 新配方：在编码后的可替换位置选一次，再从同排邻键中选一次。
+pub fn neighbor_keys(keys: &str, rng: &mut SplitMix64) -> Option<(String, usize)> {
+    let offsets: Vec<usize> = keys
+        .bytes()
+        .enumerate()
+        .filter_map(|(i, key)| (!neighbors(key).is_empty()).then_some(i))
+        .collect();
+    let offset = *offsets.get(rng.below(offsets.len()))?;
+    let mut typed = keys.as_bytes().to_vec();
+    let slot = typed.get_mut(offset)?;
+    let choices = neighbors(*slot);
+    *slot = *choices.get(rng.below(choices.len()))?;
+    Some((String::from_utf8(typed).ok()?, offset))
 }
 
 /// 模糊音扰动：命中规则的音节改写为对应音节里 id 最小者；返回 (改写后的音节, 被改写的序号)。

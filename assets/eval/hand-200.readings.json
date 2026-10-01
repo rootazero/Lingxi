@@ -1,0 +1,3322 @@
+{
+  "rows": [
+    {
+      "canonical_quanpin": "nixianzaiyoukongma",
+      "canonical_xiaohe": "nixmzdyzksma",
+      "data_row": 1,
+      "sentence": "你现在有空吗",
+      "source": "legacy-keys",
+      "syllables": [
+        "ni",
+        "xian",
+        "zai",
+        "you",
+        "kong",
+        "ma"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "womashangjiudao",
+      "canonical_xiaohe": "womauhjqdc",
+      "data_row": 2,
+      "sentence": "我马上就到",
+      "source": "legacy-keys",
+      "syllables": [
+        "wo",
+        "ma",
+        "shang",
+        "jiu",
+        "dao"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "jintianwanshangyiqichifanba",
+      "canonical_xiaohe": "jbtmwjuhyiqiiifjba",
+      "data_row": 3,
+      "sentence": "今天晚上一起吃饭吧",
+      "source": "legacy-keys",
+      "syllables": [
+        "jin",
+        "tian",
+        "wan",
+        "shang",
+        "yi",
+        "qi",
+        "chi",
+        "fan",
+        "ba"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "haodemeiwenti",
+      "canonical_xiaohe": "hcdemwwfti",
+      "data_row": 4,
+      "sentence": "好的没问题",
+      "source": "legacy-keys",
+      "syllables": [
+        "hao",
+        "de",
+        "mei",
+        "wen",
+        "ti"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "dengwowufenzhong",
+      "canonical_xiaohe": "dgwowuffvs",
+      "data_row": 5,
+      "sentence": "等我五分钟",
+      "source": "legacy-keys",
+      "syllables": [
+        "deng",
+        "wo",
+        "wu",
+        "fen",
+        "zhong"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "nidaonaerle",
+      "canonical_xiaohe": "nidcnaerle",
+      "data_row": 6,
+      "sentence": "你到哪儿了",
+      "source": "legacy-keys",
+      "syllables": [
+        "ni",
+        "dao",
+        "na",
+        "er",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "wogangxiaban",
+      "canonical_xiaohe": "woghxxbj",
+      "data_row": 7,
+      "sentence": "我刚下班",
+      "source": "legacy-keys",
+      "syllables": [
+        "wo",
+        "gang",
+        "xia",
+        "ban"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "zhoumoyoushenmeanpai",
+      "canonical_xiaohe": "vzmoyzufmeanpd",
+      "data_row": 8,
+      "sentence": "周末有什么安排",
+      "source": "legacy-keys",
+      "syllables": [
+        "zhou",
+        "mo",
+        "you",
+        "shen",
+        "me",
+        "an",
+        "pai"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "shoudaoxiexie",
+      "canonical_xiaohe": "uzdcxpxp",
+      "data_row": 9,
+      "sentence": "收到谢谢",
+      "source": "legacy-keys",
+      "syllables": [
+        "shou",
+        "dao",
+        "xie",
+        "xie"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "namingtianjian",
+      "canonical_xiaohe": "namktmjm",
+      "data_row": 10,
+      "sentence": "那明天见",
+      "source": "legacy-keys",
+      "syllables": [
+        "na",
+        "ming",
+        "tian",
+        "jian"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "wohaizailushang",
+      "canonical_xiaohe": "wohdzdluuh",
+      "data_row": 11,
+      "sentence": "我还在路上",
+      "source": "legacy-keys",
+      "syllables": [
+        "wo",
+        "hai",
+        "zai",
+        "lu",
+        "shang"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "zhegezhouliuyoukongma",
+      "canonical_xiaohe": "vegevzlqyzksma",
+      "data_row": 12,
+      "sentence": "这个周六有空吗",
+      "source": "legacy-keys",
+      "syllables": [
+        "zhe",
+        "ge",
+        "zhou",
+        "liu",
+        "you",
+        "kong",
+        "ma"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "xianzheyangba",
+      "canonical_xiaohe": "xmveyhba",
+      "data_row": 13,
+      "sentence": "先这样吧",
+      "source": "legacy-keys",
+      "syllables": [
+        "xian",
+        "zhe",
+        "yang",
+        "ba"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "xinkulezaodianxiuxi",
+      "canonical_xiaohe": "xbkulezcdmxqxi",
+      "data_row": 14,
+      "sentence": "辛苦了早点休息",
+      "source": "legacy-keys",
+      "syllables": [
+        "xin",
+        "ku",
+        "le",
+        "zao",
+        "dian",
+        "xiu",
+        "xi"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "nijuedezenmeyang",
+      "canonical_xiaohe": "nijtdezfmeyh",
+      "data_row": 15,
+      "sentence": "你觉得怎么样",
+      "source": "legacy-keys",
+      "syllables": [
+        "ni",
+        "jue",
+        "de",
+        "zen",
+        "me",
+        "yang"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "wojuedekeyi",
+      "canonical_xiaohe": "wojtdekeyi",
+      "data_row": 16,
+      "sentence": "我觉得可以",
+      "source": "legacy-keys",
+      "syllables": [
+        "wo",
+        "jue",
+        "de",
+        "ke",
+        "yi"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "bangwokanyixiazhege",
+      "canonical_xiaohe": "bhwokjyixxvege",
+      "data_row": 17,
+      "sentence": "帮我看一下这个",
+      "source": "legacy-keys",
+      "syllables": [
+        "bang",
+        "wo",
+        "kan",
+        "yi",
+        "xia",
+        "zhe",
+        "ge"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "buhaoyisigangcaimeikandao",
+      "canonical_xiaohe": "buhcyisighcdmwkjdc",
+      "data_row": 18,
+      "sentence": "不好意思刚才没看到",
+      "source": "legacy-keys",
+      "syllables": [
+        "bu",
+        "hao",
+        "yi",
+        "si",
+        "gang",
+        "cai",
+        "mei",
+        "kan",
+        "dao"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "wandianzaishuo",
+      "canonical_xiaohe": "wjdmzduo",
+      "data_row": 19,
+      "sentence": "晚点再说",
+      "source": "legacy-keys",
+      "syllables": [
+        "wan",
+        "dian",
+        "zai",
+        "shuo"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "wojintianyoudianlei",
+      "canonical_xiaohe": "wojbtmyzdmlw",
+      "data_row": 20,
+      "sentence": "我今天有点累",
+      "source": "legacy-keys",
+      "syllables": [
+        "wo",
+        "jin",
+        "tian",
+        "you",
+        "dian",
+        "lei"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "nichifanlema",
+      "canonical_xiaohe": "niiifjlema",
+      "data_row": 21,
+      "sentence": "你吃饭了吗",
+      "source": "legacy-keys",
+      "syllables": [
+        "ni",
+        "chi",
+        "fan",
+        "le",
+        "ma"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "womenzailaodifangjian",
+      "canonical_xiaohe": "womfzdlcdifhjm",
+      "data_row": 22,
+      "sentence": "我们在老地方见",
+      "source": "legacy-keys",
+      "syllables": [
+        "wo",
+        "men",
+        "zai",
+        "lao",
+        "di",
+        "fang",
+        "jian"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "jidedaisan",
+      "canonical_xiaohe": "jideddsj",
+      "data_row": 23,
+      "sentence": "记得带伞",
+      "source": "legacy-keys",
+      "syllables": [
+        "ji",
+        "de",
+        "dai",
+        "san"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "lushangxiaoxin",
+      "canonical_xiaohe": "luuhxnxb",
+      "data_row": 24,
+      "sentence": "路上小心",
+      "source": "legacy-keys",
+      "syllables": [
+        "lu",
+        "shang",
+        "xiao",
+        "xin"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "shengrikuaile",
+      "canonical_xiaohe": "ugrikkle",
+      "data_row": 25,
+      "sentence": "生日快乐",
+      "source": "legacy-keys",
+      "syllables": [
+        "sheng",
+        "ri",
+        "kuai",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "xinniankuaile",
+      "canonical_xiaohe": "xbnmkkle",
+      "data_row": 26,
+      "sentence": "新年快乐",
+      "source": "legacy-keys",
+      "syllables": [
+        "xin",
+        "nian",
+        "kuai",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "gongxigongxi",
+      "canonical_xiaohe": "gsxigsxi",
+      "data_row": 27,
+      "sentence": "恭喜恭喜",
+      "source": "legacy-keys",
+      "syllables": [
+        "gong",
+        "xi",
+        "gong",
+        "xi"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "nataihaole",
+      "canonical_xiaohe": "natdhcle",
+      "data_row": 28,
+      "sentence": "那太好了",
+      "source": "legacy-keys",
+      "syllables": [
+        "na",
+        "tai",
+        "hao",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "meiguanxide",
+      "canonical_xiaohe": "mwgrxide",
+      "data_row": 29,
+      "sentence": "没关系的",
+      "source": "legacy-keys",
+      "syllables": [
+        "mei",
+        "guan",
+        "xi",
+        "de"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "nishuodedui",
+      "canonical_xiaohe": "niuodedv",
+      "data_row": 30,
+      "sentence": "你说得对",
+      "source": "legacy-keys",
+      "syllables": [
+        "ni",
+        "shuo",
+        "de",
+        "dui"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "woyeshizhemexiangde",
+      "canonical_xiaohe": "woyeuivemexlde",
+      "data_row": 31,
+      "sentence": "我也是这么想的",
+      "source": "legacy-keys",
+      "syllables": [
+        "wo",
+        "ye",
+        "shi",
+        "zhe",
+        "me",
+        "xiang",
+        "de"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "najiuzhemedingle",
+      "canonical_xiaohe": "najqvemedkle",
+      "data_row": 32,
+      "sentence": "那就这么定了",
+      "source": "legacy-keys",
+      "syllables": [
+        "na",
+        "jiu",
+        "zhe",
+        "me",
+        "ding",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "yihuiergeinidadianhua",
+      "canonical_xiaohe": "yihvergwnidadmhx",
+      "data_row": 33,
+      "sentence": "一会儿给你打电话",
+      "source": "legacy-keys",
+      "syllables": [
+        "yi",
+        "hui",
+        "er",
+        "gei",
+        "ni",
+        "da",
+        "dian",
+        "hua"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "woxianquxizaole",
+      "canonical_xiaohe": "woxmquxizcle",
+      "data_row": 34,
+      "sentence": "我先去洗澡了",
+      "source": "legacy-keys",
+      "syllables": [
+        "wo",
+        "xian",
+        "qu",
+        "xi",
+        "zao",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "wananhaomeng",
+      "canonical_xiaohe": "wjanhcmg",
+      "data_row": 35,
+      "sentence": "晚安好梦",
+      "source": "legacy-keys",
+      "syllables": [
+        "wan",
+        "an",
+        "hao",
+        "meng"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "zaoshanghaoya",
+      "canonical_xiaohe": "zcuhhcya",
+      "data_row": 36,
+      "sentence": "早上好呀",
+      "source": "legacy-keys",
+      "syllables": [
+        "zao",
+        "shang",
+        "hao",
+        "ya"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "xiawuchaheshenme",
+      "canonical_xiaohe": "xxwuiaheufme",
+      "data_row": 37,
+      "sentence": "下午茶喝什么",
+      "source": "legacy-keys",
+      "syllables": [
+        "xia",
+        "wu",
+        "cha",
+        "he",
+        "shen",
+        "me"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "nishenmeshihouhuilai",
+      "canonical_xiaohe": "niufmeuihzhvld",
+      "data_row": 38,
+      "sentence": "你什么时候回来",
+      "source": "legacy-keys",
+      "syllables": [
+        "ni",
+        "shen",
+        "me",
+        "shi",
+        "hou",
+        "hui",
+        "lai"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "wodagaibadiandaojia",
+      "canonical_xiaohe": "wodagdbadmdcjx",
+      "data_row": 39,
+      "sentence": "我大概八点到家",
+      "source": "legacy-keys",
+      "syllables": [
+        "wo",
+        "da",
+        "gai",
+        "ba",
+        "dian",
+        "dao",
+        "jia"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "biewanglemingtiandeshi",
+      "canonical_xiaohe": "bpwhlemktmdeui",
+      "data_row": 40,
+      "sentence": "别忘了明天的事",
+      "source": "legacy-keys",
+      "syllables": [
+        "bie",
+        "wang",
+        "le",
+        "ming",
+        "tian",
+        "de",
+        "shi"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "youshisuishizhaowo",
+      "canonical_xiaohe": "yzuisvuivcwo",
+      "data_row": 41,
+      "sentence": "有事随时找我",
+      "source": "legacy-keys",
+      "syllables": [
+        "you",
+        "shi",
+        "sui",
+        "shi",
+        "zhao",
+        "wo"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "nizuijinmangshenmene",
+      "canonical_xiaohe": "nizvjbmhufmene",
+      "data_row": 42,
+      "sentence": "你最近忙什么呢",
+      "source": "legacy-keys",
+      "syllables": [
+        "ni",
+        "zui",
+        "jin",
+        "mang",
+        "shen",
+        "me",
+        "ne"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "haojiubujian",
+      "canonical_xiaohe": "hcjqbujm",
+      "data_row": 43,
+      "sentence": "好久不见",
+      "source": "legacy-keys",
+      "syllables": [
+        "hao",
+        "jiu",
+        "bu",
+        "jian"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "gaitianyiqijuju",
+      "canonical_xiaohe": "gdtmyiqijuju",
+      "data_row": 44,
+      "sentence": "改天一起聚聚",
+      "source": "legacy-keys",
+      "syllables": [
+        "gai",
+        "tian",
+        "yi",
+        "qi",
+        "ju",
+        "ju"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "woqingnihekafei",
+      "canonical_xiaohe": "woqknihekafw",
+      "data_row": 45,
+      "sentence": "我请你喝咖啡",
+      "source": "legacy-keys",
+      "syllables": [
+        "wo",
+        "qing",
+        "ni",
+        "he",
+        "ka",
+        "fei"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "zhaopianfawoyixia",
+      "canonical_xiaohe": "vcpmfawoyixx",
+      "data_row": 46,
+      "sentence": "照片发我一下",
+      "source": "legacy-keys",
+      "syllables": [
+        "zhao",
+        "pian",
+        "fa",
+        "wo",
+        "yi",
+        "xia"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "zhegeshipintaigaoxiaole",
+      "canonical_xiaohe": "vegeuipbtdgcxnle",
+      "data_row": 47,
+      "sentence": "这个视频太搞笑了",
+      "source": "legacy-keys",
+      "syllables": [
+        "zhe",
+        "ge",
+        "shi",
+        "pin",
+        "tai",
+        "gao",
+        "xiao",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "nikandaowodexiaoxilema",
+      "canonical_xiaohe": "nikjdcwodexnxilema",
+      "data_row": 48,
+      "sentence": "你看到我的消息了吗",
+      "source": "legacy-keys",
+      "syllables": [
+        "ni",
+        "kan",
+        "dao",
+        "wo",
+        "de",
+        "xiao",
+        "xi",
+        "le",
+        "ma"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "shoujikuaimeidianle",
+      "canonical_xiaohe": "uzjikkmwdmle",
+      "data_row": 49,
+      "sentence": "手机快没电了",
+      "source": "legacy-keys",
+      "syllables": [
+        "shou",
+        "ji",
+        "kuai",
+        "mei",
+        "dian",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "wozaikaihuiwandianhui",
+      "canonical_xiaohe": "wozdkdhvwjdmhv",
+      "data_row": 50,
+      "sentence": "我在开会晚点回",
+      "source": "legacy-keys",
+      "syllables": [
+        "wo",
+        "zai",
+        "kai",
+        "hui",
+        "wan",
+        "dian",
+        "hui"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "yiqiqukandianyingba",
+      "canonical_xiaohe": "yiqiqukjdmykba",
+      "data_row": 51,
+      "sentence": "一起去看电影吧",
+      "source": "legacy-keys",
+      "syllables": [
+        "yi",
+        "qi",
+        "qu",
+        "kan",
+        "dian",
+        "ying",
+        "ba"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "piaowoyijingmaihaole",
+      "canonical_xiaohe": "pnwoyijkmdhcle",
+      "data_row": 52,
+      "sentence": "票我已经买好了",
+      "source": "legacy-keys",
+      "syllables": [
+        "piao",
+        "wo",
+        "yi",
+        "jing",
+        "mai",
+        "hao",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "nizuojihaoxian",
+      "canonical_xiaohe": "nizojihcxm",
+      "data_row": 53,
+      "sentence": "你坐几号线",
+      "source": "legacy-keys",
+      "syllables": [
+        "ni",
+        "zuo",
+        "ji",
+        "hao",
+        "xian"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "wozaimenkoudengni",
+      "canonical_xiaohe": "wozdmfkzdgni",
+      "data_row": 54,
+      "sentence": "我在门口等你",
+      "source": "legacy-keys",
+      "syllables": [
+        "wo",
+        "zai",
+        "men",
+        "kou",
+        "deng",
+        "ni"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "kuaidaolebieji",
+      "canonical_xiaohe": "kkdclebpji",
+      "data_row": 55,
+      "sentence": "快到了别急",
+      "source": "legacy-keys",
+      "syllables": [
+        "kuai",
+        "dao",
+        "le",
+        "bie",
+        "ji"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "tianqizhuanliangduochuandian",
+      "canonical_xiaohe": "tmqivrlldoirdm",
+      "data_row": 56,
+      "sentence": "天气转凉多穿点",
+      "source": "legacy-keys",
+      "syllables": [
+        "tian",
+        "qi",
+        "zhuan",
+        "liang",
+        "duo",
+        "chuan",
+        "dian"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "jintianxiayule",
+      "canonical_xiaohe": "jbtmxxyule",
+      "data_row": 57,
+      "sentence": "今天下雨了",
+      "source": "legacy-keys",
+      "syllables": [
+        "jin",
+        "tian",
+        "xia",
+        "yu",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "woganmaole",
+      "canonical_xiaohe": "wogjmcle",
+      "data_row": 58,
+      "sentence": "我感冒了",
+      "source": "legacy-keys",
+      "syllables": [
+        "wo",
+        "gan",
+        "mao",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "duohereshui",
+      "canonical_xiaohe": "dohereuv",
+      "data_row": 59,
+      "sentence": "多喝热水",
+      "source": "legacy-keys",
+      "syllables": [
+        "duo",
+        "he",
+        "re",
+        "shui"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "zhuniyiqieshunli",
+      "canonical_xiaohe": "vuniyiqpuyli",
+      "data_row": 60,
+      "sentence": "祝你一切顺利",
+      "source": "legacy-keys",
+      "syllables": [
+        "zhu",
+        "ni",
+        "yi",
+        "qie",
+        "shun",
+        "li"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "huiyigaidaoxiawusandian",
+      "canonical_xiaohe": "hvyigddcxxwusjdm",
+      "data_row": 61,
+      "sentence": "会议改到下午三点",
+      "source": "legacy-keys",
+      "syllables": [
+        "hui",
+        "yi",
+        "gai",
+        "dao",
+        "xia",
+        "wu",
+        "san",
+        "dian"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "wenjianwofaniyouxiangle",
+      "canonical_xiaohe": "wfjmwofaniyzxlle",
+      "data_row": 62,
+      "sentence": "文件我发你邮箱了",
+      "source": "legacy-keys",
+      "syllables": [
+        "wen",
+        "jian",
+        "wo",
+        "fa",
+        "ni",
+        "you",
+        "xiang",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "zhegefanganxuyaozaigaiyixia",
+      "canonical_xiaohe": "vegefhanxuyczdgdyixx",
+      "data_row": 63,
+      "sentence": "这个方案需要再改一下",
+      "source": "legacy-keys",
+      "syllables": [
+        "zhe",
+        "ge",
+        "fang",
+        "an",
+        "xu",
+        "yao",
+        "zai",
+        "gai",
+        "yi",
+        "xia"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "mafanbangwoquerenyixia",
+      "canonical_xiaohe": "mafjbhwoqtrfyixx",
+      "data_row": 64,
+      "sentence": "麻烦帮我确认一下",
+      "source": "legacy-keys",
+      "syllables": [
+        "ma",
+        "fan",
+        "bang",
+        "wo",
+        "que",
+        "ren",
+        "yi",
+        "xia"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "wojintianzaijiabangong",
+      "canonical_xiaohe": "wojbtmzdjxbjgs",
+      "data_row": 65,
+      "sentence": "我今天在家办公",
+      "source": "legacy-keys",
+      "syllables": [
+        "wo",
+        "jin",
+        "tian",
+        "zai",
+        "jia",
+        "ban",
+        "gong"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "xiangmuxiazhoushangxian",
+      "canonical_xiaohe": "xlmuxxvzuhxm",
+      "data_row": 66,
+      "sentence": "项目下周上线",
+      "source": "legacy-keys",
+      "syllables": [
+        "xiang",
+        "mu",
+        "xia",
+        "zhou",
+        "shang",
+        "xian"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "baogaoxiewanlema",
+      "canonical_xiaohe": "bcgcxpwjlema",
+      "data_row": 67,
+      "sentence": "报告写完了吗",
+      "source": "legacy-keys",
+      "syllables": [
+        "bao",
+        "gao",
+        "xie",
+        "wan",
+        "le",
+        "ma"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "shujuhaizaizhengli",
+      "canonical_xiaohe": "uujuhdzdvgli",
+      "data_row": 68,
+      "sentence": "数据还在整理",
+      "source": "legacy-keys",
+      "syllables": [
+        "shu",
+        "ju",
+        "hai",
+        "zai",
+        "zheng",
+        "li"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "zhegewentiwolaigenjin",
+      "canonical_xiaohe": "vegewftiwoldgfjb",
+      "data_row": 69,
+      "sentence": "这个问题我来跟进",
+      "source": "legacy-keys",
+      "syllables": [
+        "zhe",
+        "ge",
+        "wen",
+        "ti",
+        "wo",
+        "lai",
+        "gen",
+        "jin"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "qingdajiazhunshicanjia",
+      "canonical_xiaohe": "qkdajxvyuicjjx",
+      "data_row": 70,
+      "sentence": "请大家准时参加",
+      "source": "legacy-keys",
+      "syllables": [
+        "qing",
+        "da",
+        "jia",
+        "zhun",
+        "shi",
+        "can",
+        "jia"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "huiyishiyijingdinghaole",
+      "canonical_xiaohe": "hvyiuiyijkdkhcle",
+      "data_row": 71,
+      "sentence": "会议室已经订好了",
+      "source": "legacy-keys",
+      "syllables": [
+        "hui",
+        "yi",
+        "shi",
+        "yi",
+        "jing",
+        "ding",
+        "hao",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "jintianderenwuwanchengle",
+      "canonical_xiaohe": "jbtmderfwuwjigle",
+      "data_row": 72,
+      "sentence": "今天的任务完成了",
+      "source": "legacy-keys",
+      "syllables": [
+        "jin",
+        "tian",
+        "de",
+        "ren",
+        "wu",
+        "wan",
+        "cheng",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "mingtianyaojiaozuoye",
+      "canonical_xiaohe": "mktmycjnzoye",
+      "data_row": 73,
+      "sentence": "明天要交作业",
+      "source": "legacy-keys",
+      "syllables": [
+        "ming",
+        "tian",
+        "yao",
+        "jiao",
+        "zuo",
+        "ye"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "laoshibuzhilehenduoti",
+      "canonical_xiaohe": "lcuibuvilehfdoti",
+      "data_row": 74,
+      "sentence": "老师布置了很多题",
+      "source": "legacy-keys",
+      "syllables": [
+        "lao",
+        "shi",
+        "bu",
+        "zhi",
+        "le",
+        "hen",
+        "duo",
+        "ti"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "kaoshianpaizaixiazhousan",
+      "canonical_xiaohe": "kcuianpdzdxxvzsj",
+      "data_row": 75,
+      "sentence": "考试安排在下周三",
+      "source": "legacy-keys",
+      "syllables": [
+        "kao",
+        "shi",
+        "an",
+        "pai",
+        "zai",
+        "xia",
+        "zhou",
+        "san"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "wozaitushuguanfuxi",
+      "canonical_xiaohe": "wozdtuuugrfuxi",
+      "data_row": 76,
+      "sentence": "我在图书馆复习",
+      "source": "legacy-keys",
+      "syllables": [
+        "wo",
+        "zai",
+        "tu",
+        "shu",
+        "guan",
+        "fu",
+        "xi"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "zhedaotiwobuhuizuo",
+      "canonical_xiaohe": "vedctiwobuhvzo",
+      "data_row": 77,
+      "sentence": "这道题我不会做",
+      "source": "legacy-keys",
+      "syllables": [
+        "zhe",
+        "dao",
+        "ti",
+        "wo",
+        "bu",
+        "hui",
+        "zuo"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "ninengbangwojiangyixiama",
+      "canonical_xiaohe": "ningbhwojlyixxma",
+      "data_row": 78,
+      "sentence": "你能帮我讲一下吗",
+      "source": "legacy-keys",
+      "syllables": [
+        "ni",
+        "neng",
+        "bang",
+        "wo",
+        "jiang",
+        "yi",
+        "xia",
+        "ma"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "qingjiatiaoyijingpile",
+      "canonical_xiaohe": "qkjxtnyijkpile",
+      "data_row": 79,
+      "sentence": "请假条已经批了",
+      "source": "legacy-keys",
+      "syllables": [
+        "qing",
+        "jia",
+        "tiao",
+        "yi",
+        "jing",
+        "pi",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "chuchaianpaizaiyuedi",
+      "canonical_xiaohe": "iuidanpdzdytdi",
+      "data_row": 80,
+      "sentence": "出差安排在月底",
+      "source": "legacy-keys",
+      "syllables": [
+        "chu",
+        "chai",
+        "an",
+        "pai",
+        "zai",
+        "yue",
+        "di"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "hetongyijingqianhaole",
+      "canonical_xiaohe": "hetsyijkqmhcle",
+      "data_row": 81,
+      "sentence": "合同已经签好了",
+      "source": "legacy-keys",
+      "syllables": [
+        "he",
+        "tong",
+        "yi",
+        "jing",
+        "qian",
+        "hao",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "kehuduijieguohenmanyi",
+      "canonical_xiaohe": "kehudvjpgohfmjyi",
+      "data_row": 82,
+      "sentence": "客户对结果很满意",
+      "source": "legacy-keys",
+      "syllables": [
+        "ke",
+        "hu",
+        "dui",
+        "jie",
+        "guo",
+        "hen",
+        "man",
+        "yi"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "yusuanxuyaochongxinhesuan",
+      "canonical_xiaohe": "yusrxuycisxbhesr",
+      "data_row": 83,
+      "sentence": "预算需要重新核算",
+      "source": "legacy-keys",
+      "syllables": [
+        "yu",
+        "suan",
+        "xu",
+        "yao",
+        "chong",
+        "xin",
+        "he",
+        "suan"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "zhegexuqiuyouxianjihengao",
+      "canonical_xiaohe": "vegexuqqyzxmjihfgc",
+      "data_row": 84,
+      "sentence": "这个需求优先级很高",
+      "source": "legacy-keys",
+      "syllables": [
+        "zhe",
+        "ge",
+        "xu",
+        "qiu",
+        "you",
+        "xian",
+        "ji",
+        "hen",
+        "gao"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "daimayijingtijiaole",
+      "canonical_xiaohe": "ddmayijktijnle",
+      "data_row": 85,
+      "sentence": "代码已经提交了",
+      "source": "legacy-keys",
+      "syllables": [
+        "dai",
+        "ma",
+        "yi",
+        "jing",
+        "ti",
+        "jiao",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "ceshiquanbutongguo",
+      "canonical_xiaohe": "ceuiqrbutsgo",
+      "data_row": 86,
+      "sentence": "测试全部通过",
+      "source": "legacy-keys",
+      "syllables": [
+        "ce",
+        "shi",
+        "quan",
+        "bu",
+        "tong",
+        "guo"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "fabujihuatuichiliangtian",
+      "canonical_xiaohe": "fabujihxtviilltm",
+      "data_row": 87,
+      "sentence": "发布计划推迟两天",
+      "source": "legacy-keys",
+      "syllables": [
+        "fa",
+        "bu",
+        "ji",
+        "hua",
+        "tui",
+        "chi",
+        "liang",
+        "tian"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "xuyaobuchongyixiashuoming",
+      "canonical_xiaohe": "xuycbuisyixxuomk",
+      "data_row": 88,
+      "sentence": "需要补充一下说明",
+      "source": "legacy-keys",
+      "syllables": [
+        "xu",
+        "yao",
+        "bu",
+        "chong",
+        "yi",
+        "xia",
+        "shuo",
+        "ming"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "jintianjiabandaojidian",
+      "canonical_xiaohe": "jbtmjxbjdcjidm",
+      "data_row": 89,
+      "sentence": "今天加班到几点",
+      "source": "legacy-keys",
+      "syllables": [
+        "jin",
+        "tian",
+        "jia",
+        "ban",
+        "dao",
+        "ji",
+        "dian"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "xiabanqianbabiaotianhao",
+      "canonical_xiaohe": "xxbjqmbabntmhc",
+      "data_row": 90,
+      "sentence": "下班前把表填好",
+      "source": "legacy-keys",
+      "syllables": [
+        "xia",
+        "ban",
+        "qian",
+        "ba",
+        "biao",
+        "tian",
+        "hao"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "mianshidingzaizhouwushangwu",
+      "canonical_xiaohe": "mmuidkzdvzwuuhwu",
+      "data_row": 91,
+      "sentence": "面试定在周五上午",
+      "source": "legacy-keys",
+      "syllables": [
+        "mian",
+        "shi",
+        "ding",
+        "zai",
+        "zhou",
+        "wu",
+        "shang",
+        "wu"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "jianligengxinleyiban",
+      "canonical_xiaohe": "jmliggxbleyibj",
+      "data_row": 92,
+      "sentence": "简历更新了一版",
+      "source": "legacy-keys",
+      "syllables": [
+        "jian",
+        "li",
+        "geng",
+        "xin",
+        "le",
+        "yi",
+        "ban"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "peixuncailiaozaiqunli",
+      "canonical_xiaohe": "pwxycdlnzdqyli",
+      "data_row": 93,
+      "sentence": "培训材料在群里",
+      "source": "legacy-keys",
+      "syllables": [
+        "pei",
+        "xun",
+        "cai",
+        "liao",
+        "zai",
+        "qun",
+        "li"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "jidedaka",
+      "canonical_xiaohe": "jidedaka",
+      "data_row": 94,
+      "sentence": "记得打卡",
+      "source": "legacy-keys",
+      "syllables": [
+        "ji",
+        "de",
+        "da",
+        "ka"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "gongziyijingdaozhang",
+      "canonical_xiaohe": "gsziyijkdcvh",
+      "data_row": 95,
+      "sentence": "工资已经到账",
+      "source": "legacy-keys",
+      "syllables": [
+        "gong",
+        "zi",
+        "yi",
+        "jing",
+        "dao",
+        "zhang"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "niandiyaozuozongjie",
+      "canonical_xiaohe": "nmdiyczozsjp",
+      "data_row": 96,
+      "sentence": "年底要做总结",
+      "source": "legacy-keys",
+      "syllables": [
+        "nian",
+        "di",
+        "yao",
+        "zuo",
+        "zong",
+        "jie"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "lunwenchugaoxiehaole",
+      "canonical_xiaohe": "lywfiugcxphcle",
+      "data_row": 97,
+      "sentence": "论文初稿写好了",
+      "source": "legacy-keys",
+      "syllables": [
+        "lun",
+        "wen",
+        "chu",
+        "gao",
+        "xie",
+        "hao",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "daoshirangwozaichayibianziliao",
+      "canonical_xiaohe": "dcuirhwozdiayibmziln",
+      "data_row": 98,
+      "sentence": "导师让我再查一遍资料",
+      "source": "legacy-keys",
+      "syllables": [
+        "dao",
+        "shi",
+        "rang",
+        "wo",
+        "zai",
+        "cha",
+        "yi",
+        "bian",
+        "zi",
+        "liao"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "shiyanjieguobutailixiang",
+      "canonical_xiaohe": "uiyjjpgobutdlixl",
+      "data_row": 99,
+      "sentence": "实验结果不太理想",
+      "source": "legacy-keys",
+      "syllables": [
+        "shi",
+        "yan",
+        "jie",
+        "guo",
+        "bu",
+        "tai",
+        "li",
+        "xiang"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "kechengbiaochulaile",
+      "canonical_xiaohe": "keigbniuldle",
+      "data_row": 100,
+      "sentence": "课程表出来了",
+      "source": "legacy-keys",
+      "syllables": [
+        "ke",
+        "cheng",
+        "biao",
+        "chu",
+        "lai",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "bangwodaiyibeinaicha",
+      "canonical_xiaohe": "bhwoddyibwndia",
+      "data_row": 101,
+      "sentence": "帮我带一杯奶茶",
+      "source": "legacy-keys",
+      "syllables": [
+        "bang",
+        "wo",
+        "dai",
+        "yi",
+        "bei",
+        "nai",
+        "cha"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "zhejianyifuyoudianda",
+      "canonical_xiaohe": "vejmyifuyzdmda",
+      "data_row": 102,
+      "sentence": "这件衣服有点大",
+      "source": "legacy-keys",
+      "syllables": [
+        "zhe",
+        "jian",
+        "yi",
+        "fu",
+        "you",
+        "dian",
+        "da"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "youmeiyouxiaoyihaode",
+      "canonical_xiaohe": "yzmwyzxnyihcde",
+      "data_row": 103,
+      "sentence": "有没有小一号的",
+      "source": "legacy-keys",
+      "syllables": [
+        "you",
+        "mei",
+        "you",
+        "xiao",
+        "yi",
+        "hao",
+        "de"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "duoshaoqianyijin",
+      "canonical_xiaohe": "doucqmyijb",
+      "data_row": 104,
+      "sentence": "多少钱一斤",
+      "source": "legacy-keys",
+      "syllables": [
+        "duo",
+        "shao",
+        "qian",
+        "yi",
+        "jin"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "keyipianyiyidianma",
+      "canonical_xiaohe": "keyipmyiyidmma",
+      "data_row": 105,
+      "sentence": "可以便宜一点吗",
+      "source": "legacy-keys",
+      "syllables": [
+        "ke",
+        "yi",
+        "pian",
+        "yi",
+        "yi",
+        "dian",
+        "ma"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "woyaoyifenwaimai",
+      "canonical_xiaohe": "woycyiffwdmd",
+      "data_row": 106,
+      "sentence": "我要一份外卖",
+      "source": "legacy-keys",
+      "syllables": [
+        "wo",
+        "yao",
+        "yi",
+        "fen",
+        "wai",
+        "mai"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "kuaididaolebangwonayixia",
+      "canonical_xiaohe": "kkdidclebhwonayixx",
+      "data_row": 107,
+      "sentence": "快递到了帮我拿一下",
+      "source": "legacy-keys",
+      "syllables": [
+        "kuai",
+        "di",
+        "dao",
+        "le",
+        "bang",
+        "wo",
+        "na",
+        "yi",
+        "xia"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "dizhishixingfulushibahao",
+      "canonical_xiaohe": "diviuixkfuluuibahc",
+      "data_row": 108,
+      "sentence": "地址是幸福路十八号",
+      "source": "legacy-keys",
+      "syllables": [
+        "di",
+        "zhi",
+        "shi",
+        "xing",
+        "fu",
+        "lu",
+        "shi",
+        "ba",
+        "hao"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "dachedagaiershifenzhong",
+      "canonical_xiaohe": "daiedagderuiffvs",
+      "data_row": 109,
+      "sentence": "打车大概二十分钟",
+      "source": "legacy-keys",
+      "syllables": [
+        "da",
+        "che",
+        "da",
+        "gai",
+        "er",
+        "shi",
+        "fen",
+        "zhong"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "ditierentaiduole",
+      "canonical_xiaohe": "ditprftddole",
+      "data_row": 110,
+      "sentence": "地铁人太多了",
+      "source": "legacy-keys",
+      "syllables": [
+        "di",
+        "tie",
+        "ren",
+        "tai",
+        "duo",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "wozuogongjiaohuiqu",
+      "canonical_xiaohe": "wozogsjnhvqu",
+      "data_row": 111,
+      "sentence": "我坐公交回去",
+      "source": "legacy-keys",
+      "syllables": [
+        "wo",
+        "zuo",
+        "gong",
+        "jiao",
+        "hui",
+        "qu"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "daohangshuoqianmianduche",
+      "canonical_xiaohe": "dchhuoqmmmduie",
+      "data_row": 112,
+      "sentence": "导航说前面堵车",
+      "source": "legacy-keys",
+      "syllables": [
+        "dao",
+        "hang",
+        "shuo",
+        "qian",
+        "mian",
+        "du",
+        "che"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "xiayizhanhuanchengerhaoxian",
+      "canonical_xiaohe": "xxyivjhrigerhcxm",
+      "data_row": 113,
+      "sentence": "下一站换乘二号线",
+      "source": "legacy-keys",
+      "syllables": [
+        "xia",
+        "yi",
+        "zhan",
+        "huan",
+        "cheng",
+        "er",
+        "hao",
+        "xian"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "jichangdabajidianfache",
+      "canonical_xiaohe": "jiihdabajidmfaie",
+      "data_row": 114,
+      "sentence": "机场大巴几点发车",
+      "source": "legacy-keys",
+      "syllables": [
+        "ji",
+        "chang",
+        "da",
+        "ba",
+        "ji",
+        "dian",
+        "fa",
+        "che"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "jiudianyijingdinghaole",
+      "canonical_xiaohe": "jqdmyijkdkhcle",
+      "data_row": 115,
+      "sentence": "酒店已经订好了",
+      "source": "legacy-keys",
+      "syllables": [
+        "jiu",
+        "dian",
+        "yi",
+        "jing",
+        "ding",
+        "hao",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "huochepiaoqiangdaole",
+      "canonical_xiaohe": "hoiepnqldcle",
+      "data_row": 116,
+      "sentence": "火车票抢到了",
+      "source": "legacy-keys",
+      "syllables": [
+        "huo",
+        "che",
+        "piao",
+        "qiang",
+        "dao",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "gaotiebifeijifangbian",
+      "canonical_xiaohe": "gctpbifwjifhbm",
+      "data_row": 117,
+      "sentence": "高铁比飞机方便",
+      "source": "legacy-keys",
+      "syllables": [
+        "gao",
+        "tie",
+        "bi",
+        "fei",
+        "ji",
+        "fang",
+        "bian"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "xinglixiangfanghoubeixiang",
+      "canonical_xiaohe": "xklixlfhhzbwxl",
+      "data_row": 118,
+      "sentence": "行李箱放后备箱",
+      "source": "legacy-keys",
+      "syllables": [
+        "xing",
+        "li",
+        "xiang",
+        "fang",
+        "hou",
+        "bei",
+        "xiang"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "bangwojiaogeche",
+      "canonical_xiaohe": "bhwojngeie",
+      "data_row": 119,
+      "sentence": "帮我叫个车",
+      "source": "legacy-keys",
+      "syllables": [
+        "bang",
+        "wo",
+        "jiao",
+        "ge",
+        "che"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "chetingzaidixiaerceng",
+      "canonical_xiaohe": "ietkzddixxercg",
+      "data_row": 120,
+      "sentence": "车停在地下二层",
+      "source": "legacy-keys",
+      "syllables": [
+        "che",
+        "ting",
+        "zai",
+        "di",
+        "xia",
+        "er",
+        "ceng"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "jintianyoujiayouzhangle",
+      "canonical_xiaohe": "jbtmyzjxyzvhle",
+      "data_row": 121,
+      "sentence": "今天油价又涨了",
+      "source": "legacy-keys",
+      "syllables": [
+        "jin",
+        "tian",
+        "you",
+        "jia",
+        "you",
+        "zhang",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "chaoshizaidazhe",
+      "canonical_xiaohe": "icuizddave",
+      "data_row": 122,
+      "sentence": "超市在打折",
+      "source": "legacy-keys",
+      "syllables": [
+        "chao",
+        "shi",
+        "zai",
+        "da",
+        "zhe"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "mailiangjinpingguo",
+      "canonical_xiaohe": "mdlljbpkgo",
+      "data_row": 123,
+      "sentence": "买两斤苹果",
+      "source": "legacy-keys",
+      "syllables": [
+        "mai",
+        "liang",
+        "jin",
+        "ping",
+        "guo"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "shunbiandaipingjiangyou",
+      "canonical_xiaohe": "uybmddpkjlyz",
+      "data_row": 124,
+      "sentence": "顺便带瓶酱油",
+      "source": "legacy-keys",
+      "syllables": [
+        "shun",
+        "bian",
+        "dai",
+        "ping",
+        "jiang",
+        "you"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "wangshangmaidexiezidaole",
+      "canonical_xiaohe": "whuhmddexpzidcle",
+      "data_row": 125,
+      "sentence": "网上买的鞋子到了",
+      "source": "legacy-keys",
+      "syllables": [
+        "wang",
+        "shang",
+        "mai",
+        "de",
+        "xie",
+        "zi",
+        "dao",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "zhejiadianpingjiabucuo",
+      "canonical_xiaohe": "vejxdmpkjxbuco",
+      "data_row": 126,
+      "sentence": "这家店评价不错",
+      "source": "legacy-keys",
+      "syllables": [
+        "zhe",
+        "jia",
+        "dian",
+        "ping",
+        "jia",
+        "bu",
+        "cuo"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "paiduiderentaiduole",
+      "canonical_xiaohe": "pddvderftddole",
+      "data_row": 127,
+      "sentence": "排队的人太多了",
+      "source": "legacy-keys",
+      "syllables": [
+        "pai",
+        "dui",
+        "de",
+        "ren",
+        "tai",
+        "duo",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "womenhuanyijiaba",
+      "canonical_xiaohe": "womfhryijxba",
+      "data_row": 128,
+      "sentence": "我们换一家吧",
+      "source": "legacy-keys",
+      "syllables": [
+        "wo",
+        "men",
+        "huan",
+        "yi",
+        "jia",
+        "ba"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "fujinyoumeiyouyaodian",
+      "canonical_xiaohe": "fujbyzmwyzycdm",
+      "data_row": 129,
+      "sentence": "附近有没有药店",
+      "source": "legacy-keys",
+      "syllables": [
+        "fu",
+        "jin",
+        "you",
+        "mei",
+        "you",
+        "yao",
+        "dian"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "jiayouzhanzaiqianmianlukou",
+      "canonical_xiaohe": "jxyzvjzdqmmmlukz",
+      "data_row": 130,
+      "sentence": "加油站在前面路口",
+      "source": "legacy-keys",
+      "syllables": [
+        "jia",
+        "you",
+        "zhan",
+        "zai",
+        "qian",
+        "mian",
+        "lu",
+        "kou"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "qingwenxishoujianzainali",
+      "canonical_xiaohe": "qkwfxiuzjmzdnali",
+      "data_row": 131,
+      "sentence": "请问洗手间在哪里",
+      "source": "legacy-keys",
+      "syllables": [
+        "qing",
+        "wen",
+        "xi",
+        "shou",
+        "jian",
+        "zai",
+        "na",
+        "li"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "congzheliwangzuoguai",
+      "canonical_xiaohe": "csveliwhzogk",
+      "data_row": 132,
+      "sentence": "从这里往左拐",
+      "source": "legacy-keys",
+      "syllables": [
+        "cong",
+        "zhe",
+        "li",
+        "wang",
+        "zuo",
+        "guai"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "yizhizoudaohonglvdeng",
+      "canonical_xiaohe": "yivizzdchslvdg",
+      "data_row": 133,
+      "sentence": "一直走到红绿灯",
+      "source": "legacy-keys",
+      "syllables": [
+        "yi",
+        "zhi",
+        "zou",
+        "dao",
+        "hong",
+        "lv",
+        "deng"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "jiuzaiyinhangduimian",
+      "canonical_xiaohe": "jqzdybhhdvmm",
+      "data_row": 134,
+      "sentence": "就在银行对面",
+      "source": "legacy-keys",
+      "syllables": [
+        "jiu",
+        "zai",
+        "yin",
+        "hang",
+        "dui",
+        "mian"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "fangzuxiageyuedaoqi",
+      "canonical_xiaohe": "fhzuxxgeytdcqi",
+      "data_row": 135,
+      "sentence": "房租下个月到期",
+      "source": "legacy-keys",
+      "syllables": [
+        "fang",
+        "zu",
+        "xia",
+        "ge",
+        "yue",
+        "dao",
+        "qi"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "zhongjiedaiwokanleliangtaofang",
+      "canonical_xiaohe": "vsjpddwokjlelltcfh",
+      "data_row": 136,
+      "sentence": "中介带我看了两套房",
+      "source": "legacy-keys",
+      "syllables": [
+        "zhong",
+        "jie",
+        "dai",
+        "wo",
+        "kan",
+        "le",
+        "liang",
+        "tao",
+        "fang"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "xiaoqumenkouyoukuaidigui",
+      "canonical_xiaohe": "xnqumfkzyzkkdigv",
+      "data_row": 137,
+      "sentence": "小区门口有快递柜",
+      "source": "legacy-keys",
+      "syllables": [
+        "xiao",
+        "qu",
+        "men",
+        "kou",
+        "you",
+        "kuai",
+        "di",
+        "gui"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "diantihuailezouloutiba",
+      "canonical_xiaohe": "dmtihklezzlztiba",
+      "data_row": 138,
+      "sentence": "电梯坏了走楼梯吧",
+      "source": "legacy-keys",
+      "syllables": [
+        "dian",
+        "ti",
+        "huai",
+        "le",
+        "zou",
+        "lou",
+        "ti",
+        "ba"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "tingchefeiyixiaoshishikuai",
+      "canonical_xiaohe": "tkiefwyixnuiuikk",
+      "data_row": 139,
+      "sentence": "停车费一小时十块",
+      "source": "legacy-keys",
+      "syllables": [
+        "ting",
+        "che",
+        "fei",
+        "yi",
+        "xiao",
+        "shi",
+        "shi",
+        "kuai"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "jidedaishenfenzheng",
+      "canonical_xiaohe": "jideddufffvg",
+      "data_row": 140,
+      "sentence": "记得带身份证",
+      "source": "legacy-keys",
+      "syllables": [
+        "ji",
+        "de",
+        "dai",
+        "shen",
+        "fen",
+        "zheng"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "wanfanxiangchishenme",
+      "canonical_xiaohe": "wjfjxliiufme",
+      "data_row": 141,
+      "sentence": "晚饭想吃什么",
+      "source": "legacy-keys",
+      "syllables": [
+        "wan",
+        "fan",
+        "xiang",
+        "chi",
+        "shen",
+        "me"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "jintianwolaizuofan",
+      "canonical_xiaohe": "jbtmwoldzofj",
+      "data_row": 142,
+      "sentence": "今天我来做饭",
+      "source": "legacy-keys",
+      "syllables": [
+        "jin",
+        "tian",
+        "wo",
+        "lai",
+        "zuo",
+        "fan"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "bingxianglimeicaile",
+      "canonical_xiaohe": "bkxllimwcdle",
+      "data_row": 143,
+      "sentence": "冰箱里没菜了",
+      "source": "legacy-keys",
+      "syllables": [
+        "bing",
+        "xiang",
+        "li",
+        "mei",
+        "cai",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "shaofangdianlajiao",
+      "canonical_xiaohe": "ucfhdmlajn",
+      "data_row": 144,
+      "sentence": "少放点辣椒",
+      "source": "legacy-keys",
+      "syllables": [
+        "shao",
+        "fang",
+        "dian",
+        "la",
+        "jiao"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "tangyoudianxian",
+      "canonical_xiaohe": "thyzdmxm",
+      "data_row": 145,
+      "sentence": "汤有点咸",
+      "source": "legacy-keys",
+      "syllables": [
+        "tang",
+        "you",
+        "dian",
+        "xian"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "mifanhaole",
+      "canonical_xiaohe": "mifjhcle",
+      "data_row": 146,
+      "sentence": "米饭好了",
+      "source": "legacy-keys",
+      "syllables": [
+        "mi",
+        "fan",
+        "hao",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "shuiguoxihaole",
+      "canonical_xiaohe": "uvgoxihcle",
+      "data_row": 147,
+      "sentence": "水果洗好了",
+      "source": "legacy-keys",
+      "syllables": [
+        "shui",
+        "guo",
+        "xi",
+        "hao",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "haizishuizhaole",
+      "canonical_xiaohe": "hdziuvvcle",
+      "data_row": 148,
+      "sentence": "孩子睡着了",
+      "source": "legacy-keys",
+      "syllables": [
+        "hai",
+        "zi",
+        "shui",
+        "zhao",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "mamadadianhualaile",
+      "canonical_xiaohe": "mamadadmhxldle",
+      "data_row": 149,
+      "sentence": "妈妈打电话来了",
+      "source": "legacy-keys",
+      "syllables": [
+        "ma",
+        "ma",
+        "da",
+        "dian",
+        "hua",
+        "lai",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "babajintianhuilaiwan",
+      "canonical_xiaohe": "babajbtmhvldwj",
+      "data_row": 150,
+      "sentence": "爸爸今天回来晚",
+      "source": "legacy-keys",
+      "syllables": [
+        "ba",
+        "ba",
+        "jin",
+        "tian",
+        "hui",
+        "lai",
+        "wan"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "zhoumodaihaiziqugongyuan",
+      "canonical_xiaohe": "vzmoddhdziqugsyr",
+      "data_row": 151,
+      "sentence": "周末带孩子去公园",
+      "source": "legacy-keys",
+      "syllables": [
+        "zhou",
+        "mo",
+        "dai",
+        "hai",
+        "zi",
+        "qu",
+        "gong",
+        "yuan"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "jialidedenghuaile",
+      "canonical_xiaohe": "jxlidedghkle",
+      "data_row": 152,
+      "sentence": "家里的灯坏了",
+      "source": "legacy-keys",
+      "syllables": [
+        "jia",
+        "li",
+        "de",
+        "deng",
+        "huai",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "shuiguanloushuile",
+      "canonical_xiaohe": "uvgrlzuvle",
+      "data_row": 153,
+      "sentence": "水管漏水了",
+      "source": "legacy-keys",
+      "syllables": [
+        "shui",
+        "guan",
+        "lou",
+        "shui",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "mingtianzaoqiqupaobu",
+      "canonical_xiaohe": "mktmzcqiqupcbu",
+      "data_row": 154,
+      "sentence": "明天早起去跑步",
+      "source": "legacy-keys",
+      "syllables": [
+        "ming",
+        "tian",
+        "zao",
+        "qi",
+        "qu",
+        "pao",
+        "bu"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "jintianzouleyiwanbu",
+      "canonical_xiaohe": "jbtmzzleyiwjbu",
+      "data_row": 155,
+      "sentence": "今天走了一万步",
+      "source": "legacy-keys",
+      "syllables": [
+        "jin",
+        "tian",
+        "zou",
+        "le",
+        "yi",
+        "wan",
+        "bu"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "tizhongyouzhangle",
+      "canonical_xiaohe": "tivsyzvhle",
+      "data_row": 156,
+      "sentence": "体重又涨了",
+      "source": "legacy-keys",
+      "syllables": [
+        "ti",
+        "zhong",
+        "you",
+        "zhang",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "zaodianshuibieaoye",
+      "canonical_xiaohe": "zcdmuvbpaoye",
+      "data_row": 157,
+      "sentence": "早点睡别熬夜",
+      "source": "legacy-keys",
+      "syllables": [
+        "zao",
+        "dian",
+        "shui",
+        "bie",
+        "ao",
+        "ye"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "kongtiaokaidiyidian",
+      "canonical_xiaohe": "kstnkddiyidm",
+      "data_row": 158,
+      "sentence": "空调开低一点",
+      "source": "legacy-keys",
+      "syllables": [
+        "kong",
+        "tiao",
+        "kai",
+        "di",
+        "yi",
+        "dian"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "yifuxihaolejideliang",
+      "canonical_xiaohe": "yifuxihclejidell",
+      "data_row": 159,
+      "sentence": "衣服洗好了记得晾",
+      "source": "legacy-keys",
+      "syllables": [
+        "yi",
+        "fu",
+        "xi",
+        "hao",
+        "le",
+        "ji",
+        "de",
+        "liang"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "lajijidefenlei",
+      "canonical_xiaohe": "lajijidefflw",
+      "data_row": 160,
+      "sentence": "垃圾记得分类",
+      "source": "legacy-keys",
+      "syllables": [
+        "la",
+        "ji",
+        "ji",
+        "de",
+        "fen",
+        "lei"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "maoyoubabeizidafanle",
+      "canonical_xiaohe": "mcyzbabwzidafjle",
+      "data_row": 161,
+      "sentence": "猫又把杯子打翻了",
+      "source": "legacy-keys",
+      "syllables": [
+        "mao",
+        "you",
+        "ba",
+        "bei",
+        "zi",
+        "da",
+        "fan",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "gouyaochuquliule",
+      "canonical_xiaohe": "gzyciuqulqle",
+      "data_row": 162,
+      "sentence": "狗要出去遛了",
+      "source": "legacy-keys",
+      "syllables": [
+        "gou",
+        "yao",
+        "chu",
+        "qu",
+        "liu",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "huagaijiaoshuile",
+      "canonical_xiaohe": "hxgdjnuvle",
+      "data_row": 163,
+      "sentence": "花该浇水了",
+      "source": "legacy-keys",
+      "syllables": [
+        "hua",
+        "gai",
+        "jiao",
+        "shui",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "zhouriqukanyeyenainai",
+      "canonical_xiaohe": "vzriqukjyeyendnd",
+      "data_row": 164,
+      "sentence": "周日去看爷爷奶奶",
+      "source": "legacy-keys",
+      "syllables": [
+        "zhou",
+        "ri",
+        "qu",
+        "kan",
+        "ye",
+        "ye",
+        "nai",
+        "nai"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "jiejiexiageyuejiehun",
+      "canonical_xiaohe": "jpjpxxgeytjphy",
+      "data_row": 165,
+      "sentence": "姐姐下个月结婚",
+      "source": "legacy-keys",
+      "syllables": [
+        "jie",
+        "jie",
+        "xia",
+        "ge",
+        "yue",
+        "jie",
+        "hun"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "biaodikaoshangdaxuele",
+      "canonical_xiaohe": "bndikcuhdaxtle",
+      "data_row": 166,
+      "sentence": "表弟考上大学了",
+      "source": "legacy-keys",
+      "syllables": [
+        "biao",
+        "di",
+        "kao",
+        "shang",
+        "da",
+        "xue",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "yishengshuomeishenmedawenti",
+      "canonical_xiaohe": "yiuguomwufmedawfti",
+      "data_row": 167,
+      "sentence": "医生说没什么大问题",
+      "source": "legacy-keys",
+      "syllables": [
+        "yi",
+        "sheng",
+        "shuo",
+        "mei",
+        "shen",
+        "me",
+        "da",
+        "wen",
+        "ti"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "yaoyitianchisanci",
+      "canonical_xiaohe": "ycyitmiisjci",
+      "data_row": 168,
+      "sentence": "药一天吃三次",
+      "source": "legacy-keys",
+      "syllables": [
+        "yao",
+        "yi",
+        "tian",
+        "chi",
+        "san",
+        "ci"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "yuyuelexiazhoutijian",
+      "canonical_xiaohe": "yuytlexxvztijm",
+      "data_row": 169,
+      "sentence": "预约了下周体检",
+      "source": "legacy-keys",
+      "syllables": [
+        "yu",
+        "yue",
+        "le",
+        "xia",
+        "zhou",
+        "ti",
+        "jian"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "yayoudianteng",
+      "canonical_xiaohe": "yayzdmtg",
+      "data_row": 170,
+      "sentence": "牙有点疼",
+      "source": "legacy-keys",
+      "syllables": [
+        "ya",
+        "you",
+        "dian",
+        "teng"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "yanjingzhaobudaole",
+      "canonical_xiaohe": "yjjkvcbudcle",
+      "data_row": 171,
+      "sentence": "眼镜找不到了",
+      "source": "legacy-keys",
+      "syllables": [
+        "yan",
+        "jing",
+        "zhao",
+        "bu",
+        "dao",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "yaoshiwangzaijialile",
+      "canonical_xiaohe": "ycuiwhzdjxlile",
+      "data_row": 172,
+      "sentence": "钥匙忘在家里了",
+      "source": "legacy-keys",
+      "syllables": [
+        "yao",
+        "shi",
+        "wang",
+        "zai",
+        "jia",
+        "li",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "menmeisuohao",
+      "canonical_xiaohe": "mfmwsohc",
+      "data_row": 173,
+      "sentence": "门没锁好",
+      "source": "legacy-keys",
+      "syllables": [
+        "men",
+        "mei",
+        "suo",
+        "hao"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "reshuiqihuaile",
+      "canonical_xiaohe": "reuvqihkle",
+      "data_row": 174,
+      "sentence": "热水器坏了",
+      "source": "legacy-keys",
+      "syllables": [
+        "re",
+        "shui",
+        "qi",
+        "huai",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "dianfeigaijiaole",
+      "canonical_xiaohe": "dmfwgdjnle",
+      "data_row": 175,
+      "sentence": "电费该交了",
+      "source": "legacy-keys",
+      "syllables": [
+        "dian",
+        "fei",
+        "gai",
+        "jiao",
+        "le"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "fangjianshoushiyixia",
+      "canonical_xiaohe": "fhjmuzuiyixx",
+      "data_row": 176,
+      "sentence": "房间收拾一下",
+      "source": "legacy-keys",
+      "syllables": [
+        "fang",
+        "jian",
+        "shou",
+        "shi",
+        "yi",
+        "xia"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "jintianzuolehongshaorou",
+      "canonical_xiaohe": "jbtmzolehsucrz",
+      "data_row": 177,
+      "sentence": "今天做了红烧肉",
+      "source": "legacy-keys",
+      "syllables": [
+        "jin",
+        "tian",
+        "zuo",
+        "le",
+        "hong",
+        "shao",
+        "rou"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "zaocanchibaozidoujiang",
+      "canonical_xiaohe": "zccjiibczidzjl",
+      "data_row": 178,
+      "sentence": "早餐吃包子豆浆",
+      "source": "legacy-keys",
+      "syllables": [
+        "zao",
+        "can",
+        "chi",
+        "bao",
+        "zi",
+        "dou",
+        "jiang"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "huoguohaishishaokao",
+      "canonical_xiaohe": "hogohduiuckc",
+      "data_row": 179,
+      "sentence": "火锅还是烧烤",
+      "source": "legacy-keys",
+      "syllables": [
+        "huo",
+        "guo",
+        "hai",
+        "shi",
+        "shao",
+        "kao"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "wobuchixiangcai",
+      "canonical_xiaohe": "wobuiixlcd",
+      "data_row": 180,
+      "sentence": "我不吃香菜",
+      "source": "legacy-keys",
+      "syllables": [
+        "wo",
+        "bu",
+        "chi",
+        "xiang",
+        "cai"
+      ],
+      "tags": []
+    },
+    {
+      "canonical_quanpin": "changjiangdaqiaozhenchang",
+      "canonical_xiaohe": "ihjldaqnvfih",
+      "data_row": 181,
+      "sentence": "长江大桥真长",
+      "source": "manual",
+      "syllables": [
+        "chang",
+        "jiang",
+        "da",
+        "qiao",
+        "zhen",
+        "chang"
+      ],
+      "tags": [
+        "polyphone"
+      ]
+    },
+    {
+      "canonical_quanpin": "xiaozhangzhangdehengao",
+      "canonical_xiaohe": "xnvhvhdehfgc",
+      "data_row": 182,
+      "sentence": "校长长得很高",
+      "source": "legacy-keys",
+      "syllables": [
+        "xiao",
+        "zhang",
+        "zhang",
+        "de",
+        "hen",
+        "gao"
+      ],
+      "tags": [
+        "polyphone"
+      ]
+    },
+    {
+      "canonical_quanpin": "yinhangdehangzhangzaikaihui",
+      "canonical_xiaohe": "ybhhdehhvhzdkdhv",
+      "data_row": 183,
+      "sentence": "银行的行长在开会",
+      "source": "legacy-keys",
+      "syllables": [
+        "yin",
+        "hang",
+        "de",
+        "hang",
+        "zhang",
+        "zai",
+        "kai",
+        "hui"
+      ],
+      "tags": [
+        "polyphone"
+      ]
+    },
+    {
+      "canonical_quanpin": "zhehangzikanbuqingchu",
+      "canonical_xiaohe": "vehhzikjbuqkiu",
+      "data_row": 184,
+      "sentence": "这行字看不清楚",
+      "source": "legacy-keys",
+      "syllables": [
+        "zhe",
+        "hang",
+        "zi",
+        "kan",
+        "bu",
+        "qing",
+        "chu"
+      ],
+      "tags": [
+        "polyphone"
+      ]
+    },
+    {
+      "canonical_quanpin": "wodeixianzoule",
+      "canonical_xiaohe": "wodwxmzzle",
+      "data_row": 185,
+      "sentence": "我得先走了",
+      "source": "legacy-keys",
+      "syllables": [
+        "wo",
+        "dei",
+        "xian",
+        "zou",
+        "le"
+      ],
+      "tags": [
+        "polyphone"
+      ]
+    },
+    {
+      "canonical_quanpin": "paodekuaibuyidingying",
+      "canonical_xiaohe": "pcdekkbuyidkyk",
+      "data_row": 186,
+      "sentence": "跑得快不一定赢",
+      "source": "legacy-keys",
+      "syllables": [
+        "pao",
+        "de",
+        "kuai",
+        "bu",
+        "yi",
+        "ding",
+        "ying"
+      ],
+      "tags": [
+        "polyphone"
+      ]
+    },
+    {
+      "canonical_quanpin": "haohaodeshuiyijiao",
+      "canonical_xiaohe": "hchcdeuvyijn",
+      "data_row": 187,
+      "sentence": "好好地睡一觉",
+      "source": "legacy-keys",
+      "syllables": [
+        "hao",
+        "hao",
+        "de",
+        "shui",
+        "yi",
+        "jiao"
+      ],
+      "tags": [
+        "polyphone"
+      ]
+    },
+    {
+      "canonical_quanpin": "chongxinlaiyibian",
+      "canonical_xiaohe": "isxbldyibm",
+      "data_row": 188,
+      "sentence": "重新来一遍",
+      "source": "legacy-keys",
+      "syllables": [
+        "chong",
+        "xin",
+        "lai",
+        "yi",
+        "bian"
+      ],
+      "tags": [
+        "polyphone"
+      ]
+    },
+    {
+      "canonical_quanpin": "zhegexiangzihenzhong",
+      "canonical_xiaohe": "vegexlzihfvs",
+      "data_row": 189,
+      "sentence": "这个箱子很重",
+      "source": "legacy-keys",
+      "syllables": [
+        "zhe",
+        "ge",
+        "xiang",
+        "zi",
+        "hen",
+        "zhong"
+      ],
+      "tags": [
+        "polyphone"
+      ]
+    },
+    {
+      "canonical_quanpin": "toufazhangchangle",
+      "canonical_xiaohe": "tzfavhihle",
+      "data_row": 190,
+      "sentence": "头发长长了",
+      "source": "manual",
+      "syllables": [
+        "tou",
+        "fa",
+        "zhang",
+        "chang",
+        "le"
+      ],
+      "tags": [
+        "polyphone"
+      ]
+    },
+    {
+      "canonical_quanpin": "kuaidianfaxiaoxigeiwo",
+      "canonical_xiaohe": "kkdmfaxnxigwwo",
+      "data_row": 191,
+      "sentence": "快点发消息给我",
+      "source": "legacy-keys",
+      "syllables": [
+        "kuai",
+        "dian",
+        "fa",
+        "xiao",
+        "xi",
+        "gei",
+        "wo"
+      ],
+      "tags": [
+        "polyphone"
+      ]
+    },
+    {
+      "canonical_quanpin": "haimeihuanqianne",
+      "canonical_xiaohe": "hdmwhrqmne",
+      "data_row": 192,
+      "sentence": "还没还钱呢",
+      "source": "legacy-keys",
+      "syllables": [
+        "hai",
+        "mei",
+        "huan",
+        "qian",
+        "ne"
+      ],
+      "tags": [
+        "polyphone"
+      ]
+    },
+    {
+      "canonical_quanpin": "nihaihaoma",
+      "canonical_xiaohe": "nihdhcma",
+      "data_row": 193,
+      "sentence": "你还好吗",
+      "source": "legacy-keys",
+      "syllables": [
+        "ni",
+        "hai",
+        "hao",
+        "ma"
+      ],
+      "tags": [
+        "polyphone"
+      ]
+    },
+    {
+      "canonical_quanpin": "doushenmeshihoule",
+      "canonical_xiaohe": "dzufmeuihzle",
+      "data_row": 194,
+      "sentence": "都什么时候了",
+      "source": "legacy-keys",
+      "syllables": [
+        "dou",
+        "shen",
+        "me",
+        "shi",
+        "hou",
+        "le"
+      ],
+      "tags": [
+        "polyphone"
+      ]
+    },
+    {
+      "canonical_quanpin": "shoududeqiutianhenmei",
+      "canonical_xiaohe": "uzdudeqqtmhfmw",
+      "data_row": 195,
+      "sentence": "首都的秋天很美",
+      "source": "legacy-keys",
+      "syllables": [
+        "shou",
+        "du",
+        "de",
+        "qiu",
+        "tian",
+        "hen",
+        "mei"
+      ],
+      "tags": [
+        "polyphone"
+      ]
+    },
+    {
+      "canonical_quanpin": "yinweixiayusuoyiquxiaole",
+      "canonical_xiaohe": "ybwwxxyusoyiquxnle",
+      "data_row": 196,
+      "sentence": "因为下雨所以取消了",
+      "source": "legacy-keys",
+      "syllables": [
+        "yin",
+        "wei",
+        "xia",
+        "yu",
+        "suo",
+        "yi",
+        "qu",
+        "xiao",
+        "le"
+      ],
+      "tags": [
+        "polyphone"
+      ]
+    },
+    {
+      "canonical_quanpin": "worenweikeyishishi",
+      "canonical_xiaohe": "worfwwkeyiuiui",
+      "data_row": 197,
+      "sentence": "我认为可以试试",
+      "source": "legacy-keys",
+      "syllables": [
+        "wo",
+        "ren",
+        "wei",
+        "ke",
+        "yi",
+        "shi",
+        "shi"
+      ],
+      "tags": [
+        "polyphone"
+      ]
+    },
+    {
+      "canonical_quanpin": "yinyuehenhaoting",
+      "canonical_xiaohe": "ybythfhctk",
+      "data_row": 198,
+      "sentence": "音乐很好听",
+      "source": "legacy-keys",
+      "syllables": [
+        "yin",
+        "yue",
+        "hen",
+        "hao",
+        "ting"
+      ],
+      "tags": [
+        "polyphone"
+      ]
+    },
+    {
+      "canonical_quanpin": "tahenleguan",
+      "canonical_xiaohe": "tahflegr",
+      "data_row": 199,
+      "sentence": "他很乐观",
+      "source": "legacy-keys",
+      "syllables": [
+        "ta",
+        "hen",
+        "le",
+        "guan"
+      ],
+      "tags": [
+        "polyphone"
+      ]
+    },
+    {
+      "canonical_quanpin": "chabuduojiuxingleba",
+      "canonical_xiaohe": "iabudojqxkleba",
+      "data_row": 200,
+      "sentence": "差不多就行了吧",
+      "source": "legacy-keys",
+      "syllables": [
+        "cha",
+        "bu",
+        "duo",
+        "jiu",
+        "xing",
+        "le",
+        "ba"
+      ],
+      "tags": [
+        "polyphone"
+      ]
+    }
+  ],
+  "schema_version": 1
+}

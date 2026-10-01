@@ -1,14 +1,59 @@
-//! 两本词典的统一视图（spec §7.5，2026-09-24 修订（分期 4））：base（mmap 基座）与 user（学习层
-//! 的用户词典）。用户词 id = `USER_WORD_TAG | 用户词典下标`，只在两次用户词典重建之间有效；重建只在
-//! 合成为空时发生（spec §8.1）。lingxi-lm 查不到用户词 id，自然回退为一元 + 回退惩罚。
+//! base 与用户词只读视图的统一查询入口（spec §7.5）。用户词本地下标的次高位区分
+//! 打包快照与增量索引；引擎只负责包装和分派 id。
 use lingxi_dict::{Dictionary, MAX_SYLLABLES, WordId};
 use lingxi_pinyin::SyllableSpec;
 
 /// 用户词 id 的高位标记。
 pub const USER_WORD_TAG: u32 = 0x8000_0000;
+/// 用户词本地下标中的增量层标记。
+pub const DELTA_USER_TAG: u32 = 0x4000_0000;
+
+/// 学习层提供的当前可见用户词视图。本地 id 不带 `USER_WORD_TAG`；快照下标小于
+/// `DELTA_USER_TAG`，增量下标加上 `DELTA_USER_TAG`。调用者统一包装 user 高位。
+///
+/// 合成非空时，可见性与已发布 id 的文本/规范键必须保持稳定；隐藏、删除、槽复用或
+/// 合并使旧 id 失效时，提供方须推进 learner epoch，让引擎在合成清空后重解析上下文。
+pub trait UserLexicon {
+    /// 返回逐位匹配的可见 id；同音同字只返回一个，增量版本优先。
+    fn lookup(&self, specs: &[SyllableSpec]) -> Vec<u32>;
+    /// 仅解析当前可见的本地 id；无效或隐藏 id 返回 None。
+    fn text(&self, local_id: u32) -> Option<&str>;
+    /// 返回当前可见词的完整规范音节键。
+    fn key_of(&self, local_id: u32) -> Option<Vec<u16>>;
+    /// 同时匹配规范音节与文本，遵守 lookup 的可见性与去重规则。
+    fn find(&self, syllables: &[u16], text: &str) -> Option<u32>;
+}
+
+impl UserLexicon for Dictionary {
+    fn lookup(&self, specs: &[SyllableSpec]) -> Vec<u32> {
+        Dictionary::lookup(self, specs)
+    }
+
+    fn text(&self, local_id: u32) -> Option<&str> {
+        Dictionary::text(self, local_id)
+    }
+
+    fn key_of(&self, local_id: u32) -> Option<Vec<u16>> {
+        Dictionary::key_of(self, local_id)
+    }
+
+    fn find(&self, syllables: &[u16], text: &str) -> Option<u32> {
+        if syllables.is_empty() || syllables.len() > MAX_SYLLABLES {
+            return None;
+        }
+        let specs: Vec<_> = syllables.iter().map(|&s| SyllableSpec::exact(s)).collect();
+        Dictionary::lookup(self, &specs)
+            .into_iter()
+            .find(|&id| Dictionary::text(self, id) == Some(text))
+    }
+}
 
 pub fn is_user(id: WordId) -> bool {
     id & USER_WORD_TAG != 0
+}
+
+pub fn is_delta_user(id: WordId) -> bool {
+    is_user(id) && id & DELTA_USER_TAG != 0
 }
 
 /// 用户词 id 在用户词典里的下标。
@@ -21,15 +66,15 @@ pub fn user_id(index: u32) -> WordId {
     USER_WORD_TAG | index
 }
 
-/// 只有 base 与 user 两槽（第三本词典不做，spec §13）。
+/// base 与统一用户词视图。
 #[derive(Clone, Copy)]
 pub struct Lexicon<'a> {
     pub base: &'a Dictionary,
-    pub user: Option<&'a Dictionary>,
+    pub user: Option<&'a dyn UserLexicon>,
 }
 
 impl<'a> Lexicon<'a> {
-    pub fn new(base: &'a Dictionary, user: Option<&'a Dictionary>) -> Lexicon<'a> {
+    pub fn new(base: &'a Dictionary, user: Option<&'a dyn UserLexicon>) -> Lexicon<'a> {
         Lexicon { base, user }
     }
 
@@ -92,13 +137,16 @@ impl<'a> Lexicon<'a> {
             .lookup(&specs)
             .into_iter()
             .find(|&id| self.base.text(id) == Some(text));
-        in_base.or_else(|| {
-            let user = self.user?;
-            user.lookup(&specs)
-                .into_iter()
-                .find(|&index| index < USER_WORD_TAG && user.text(index) == Some(text))
-                .map(user_id)
-        })
+        in_base.or_else(|| self.find_user(syllables, text))
+    }
+
+    /// 只在当前可见用户词典中按规范音节与文本查找；不回退到 base。
+    pub fn find_user(&self, syllables: &[u16], text: &str) -> Option<WordId> {
+        if syllables.is_empty() || syllables.len() > MAX_SYLLABLES {
+            return None;
+        }
+        let index = self.user?.find(syllables, text)?;
+        (index < USER_WORD_TAG).then(|| user_id(index))
     }
 }
 
@@ -131,6 +179,35 @@ mod tests {
         assert!(is_user(user_id(3)) && !is_user(3));
         assert_eq!(user_index(user_id(3)), 3);
         assert_eq!(user_id(0), 0x8000_0000);
+    }
+
+    #[test]
+    fn user_view_preserves_base_and_snapshot_ids() {
+        let base = sample_dictionary();
+        let user = book(&[("豪的", "hao de")]);
+        let view: &dyn UserLexicon = &user;
+        let lexicon = Lexicon::new(&base, Some(view));
+        let plain = Lexicon::new(&base, None);
+        assert_eq!(
+            lexicon.lookup(&exact("hao"), 2),
+            plain.lookup(&exact("hao"), 2)
+        );
+        assert_eq!(lexicon.find_user(&syl("hao de"), "豪的"), Some(user_id(0)));
+        assert_eq!(lexicon.text(user_id(0)), Some("豪的"));
+        assert_eq!(lexicon.key_of(user_id(0)), Some(syl("hao de")));
+        assert_eq!(lexicon.find_user(&[], "豪的"), None);
+        assert_eq!(lexicon.find_user(&[0; MAX_SYLLABLES + 1], "豪的"), None);
+        assert_eq!(lexicon.find_user(&[u16::MAX], "豪的"), None);
+    }
+
+    #[test]
+    fn delta_tag_never_collides_with_snapshot() {
+        let snapshot = user_id(7);
+        let delta = user_id(DELTA_USER_TAG | 7);
+        assert_ne!(snapshot, delta);
+        assert_eq!(user_index(delta), DELTA_USER_TAG | 7);
+        assert!(!is_delta_user(snapshot));
+        assert!(is_delta_user(delta));
     }
 
     #[test]
@@ -218,5 +295,21 @@ mod tests {
         assert_eq!(lexicon.find(&syl("hao de"), "号的"), None);
         assert_eq!(lexicon.find(&[], "好的"), None);
         assert_eq!(lexicon.find(&[1; 9], "好的"), None);
+    }
+
+    #[test]
+    fn find_user_only_reads_visible_user_book() {
+        let base = sample_dictionary();
+        let key = syl("hao de");
+        let plain = Lexicon::new(&base, None);
+        assert_eq!(plain.find_user(&key, "好的"), None);
+
+        let user = book(&[("好的", "hao de")]);
+        let lexicon = Lexicon::new(&base, Some(&user));
+        assert_eq!(lexicon.find_user(&key, "好的"), Some(user_id(0)));
+        assert_eq!(lexicon.find_user(&syl("hao di"), "好的"), None);
+        assert_eq!(lexicon.find_user(&key, "豪的"), None);
+        assert_eq!(lexicon.find_user(&[], "好的"), None);
+        assert_eq!(lexicon.find_user(&[1; 9], "好的"), None);
     }
 }

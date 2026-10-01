@@ -1,6 +1,9 @@
 //! 学习数据的 TSV 形式（spec §8.3）：`words.tsv`、`counts.tsv`、`ngram.tsv` 三个文件，每文件首行
 //! `# lingxi-learning v1 tick=<n>`。行以文本为键，与内存驻留 id 无关。
+mod load_report;
+mod quarantine;
 pub mod read;
+pub(crate) mod validation;
 pub mod write;
 
 pub const WORDS_FILE: &str = "words.tsv";

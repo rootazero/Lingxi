@@ -25,6 +25,29 @@ fn stdout(output: &Output) -> String {
 }
 
 #[test]
+fn positive_penalty_tuning_fails_for_cli() {
+    let dict = sample();
+    for name in [
+        "backoff_penalty",
+        "abbrev_penalty",
+        "partial_penalty",
+        "fuzzy_penalty",
+        "correction_penalty",
+    ] {
+        let output = lingxi(&[
+            "query",
+            "nihao",
+            "--dict",
+            dict.to_str().unwrap(),
+            "--tune",
+            &format!("{name}=0.1"),
+        ]);
+        assert!(!output.status.success(), "{name}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(name));
+    }
+}
+
+#[test]
 fn query_xiaohe_prints_haode_first() {
     let dict = sample();
     let output = lingxi(&[

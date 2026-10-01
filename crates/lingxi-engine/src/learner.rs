@@ -1,19 +1,20 @@
 //! 学习接缝（spec §8.1，2026-09-24 修订（分期 4））：`Learner` trait 与上屏记录。
 //! 定义在引擎里，由 `lingxi-learning` 的 `FileLearner` 实现（它依赖引擎）。引擎自身永不做文件
 //! I/O：落盘经 `Learner::persist` 委托。`NoLearner` 是什么都不学的空实现。
-use lingxi_dict::{Dictionary, WordId};
+use crate::lexicon::UserLexicon;
+use lingxi_dict::WordId;
 
 /// 个人 n-gram 的句首前文（spec §8.2，2026-09-24 修订（分期 4，句首上下文））：与静态语言模型的
 /// `SSUC`、`lx-build` 语料统计的 `<s>` 同名同义。引擎以 `Context::Start` 打分时向 learner 查
 /// `personal_log_prob(&[SENTENCE_START], 词)`；`Learner` 实现须把 `Commit.context == None` 当作这个前文
 /// 起链。它只作前文、不作词。
-pub const SENTENCE_START: &str = "<s>";
+pub use lingxi_format::SENTENCE_START;
 
 /// 学习层。引擎单线程调用；是否要求 `Send` 交 lingxi-ffi spec 裁决（spec §13）。
 pub trait Learner {
     /// 用户词典视图；没有可见用户词时 `None`。引擎经 `Lexicon` 与 base 一起查。
-    fn user_words(&self) -> Option<&Dictionary>;
-    /// 用户词典每重建一次加一；引擎据此判断用户词 id 是否失效。
+    fn user_words(&self) -> Option<&dyn UserLexicon>;
+    /// 用户词 id 映射或可见性失效时推进；引擎据此重解析末词。
     fn user_words_epoch(&self) -> u32;
     /// 个人权重 `min(ln(1 + heat_now), WEIGHT_CAP)`；没见过的文本为 0。
     fn weight(&self, text: &str) -> f32;
@@ -24,12 +25,28 @@ pub trait Learner {
     fn on_commit(&mut self, commit: &Commit);
     /// 自上次 `persist` 起累计上屏数达到阈值。
     fn persist_hint(&self) -> bool;
-    /// 唯一落盘入口的委托；只标记待重建，不重建用户词典。
+    /// 唯一落盘入口的委托；只标记待可见性变更，不合并用户词快照。
     fn persist(&mut self) -> Result<(), LearnError> {
         Ok(())
     }
-    /// 合成为空时由引擎调用，执行 `persist` 推迟的用户词典重建。
+    /// 合成为空时由引擎调用，只应用 `persist` 推迟的轻量可见性变更，不得构建快照。
     fn rebuild_if_pending(&mut self) {}
+    /// 显式合并用户词快照，返回是否完成合并；调用者必须保证合成为空。
+    /// 不读时钟、不做 I/O；构建失败保留视图和 epoch，允许重试。
+    fn maintain(&mut self) -> Result<bool, LearnError> {
+        Ok(false)
+    }
+}
+
+/// 宿主显式维护用户词快照的结果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaintainOutcome {
+    /// 合成仍非空，等下次空闲重试。
+    Deferred,
+    /// 没有待合并的变化，或没有学习层。
+    Unchanged,
+    /// 已合并快照。
+    Merged,
 }
 
 /// 一次全覆盖上屏的记录（spec §7.4、§8.1）。
@@ -71,9 +88,15 @@ pub enum SegmentSource {
     Raw,
 }
 
-/// 学习层落盘失败；`Engine::persist` 把它包成 `Error::Learning`（spec §10）。
+/// 学习层落盘或维护失败；引擎把它包成 `Error::Learning`（spec §10）。
 #[derive(Debug, thiserror::Error)]
 pub enum LearnError {
+    /// 用户词快照构建失败，保留具体错误以供宿主诊断与重试。
+    #[error("learning dictionary build: {0}")]
+    Build(#[from] lingxi_dict::Error),
+    /// 加载未完成或隔离失败；本实例不能覆盖磁盘数据，宿主须重新加载。
+    #[error("learning load incomplete; persist blocked for {files:?}; reload required")]
+    LoadBlocked { files: Vec<String> },
     #[error("learning io: {0}")]
     Io(#[from] std::io::Error),
     #[error("persist `{file}`: {source}")]
@@ -90,7 +113,7 @@ pub enum LearnError {
 pub struct NoLearner;
 
 impl Learner for NoLearner {
-    fn user_words(&self) -> Option<&Dictionary> {
+    fn user_words(&self) -> Option<&dyn UserLexicon> {
         None
     }
 
@@ -133,6 +156,8 @@ mod tests {
 
     #[test]
     fn no_learner_is_inert() {
+        assert_eq!(SENTENCE_START, "<s>");
+        assert_eq!(crate::SENTENCE_START, lingxi_format::SENTENCE_START);
         let mut learner = NoLearner;
         assert!(learner.user_words().is_none());
         assert_eq!(learner.user_words_epoch(), 0);
@@ -142,6 +167,7 @@ mod tests {
         assert!(!learner.persist_hint());
         assert!(learner.persist().is_ok());
         learner.rebuild_if_pending();
+        assert!(!learner.maintain().unwrap());
     }
 
     #[test]
@@ -169,6 +195,13 @@ mod tests {
         ));
         let io: LearnError = std::io::Error::other("x").into();
         assert!(matches!(io, LearnError::Io(_)));
+        let build: LearnError = lingxi_dict::Error::Empty.into();
+        assert!(std::error::Error::source(&build).is_some());
+        let engine: Error = build.into();
+        assert!(matches!(
+            engine,
+            Error::Learning(LearnError::Build(lingxi_dict::Error::Empty))
+        ));
     }
 
     #[test]

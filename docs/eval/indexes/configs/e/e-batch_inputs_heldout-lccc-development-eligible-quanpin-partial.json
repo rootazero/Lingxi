@@ -1,0 +1,20 @@
+{
+  "datasets": [
+    "heldout-lccc-development-eligible"
+  ],
+  "dict": {
+    "path": "${EXTERNAL_0}/data/out/base.lx",
+    "sha256": "e09a8a93d04066714457e331f4591bd9b564c885a8d60968c22f87b9192baa7b"
+  },
+  "engine_tunes": {},
+  "learning_mode": "cold",
+  "manifest": "${INDEX}/manifests/e/fd0882c2985b8cfcfabf429b27331610b26afdf839bd23fa68e14dc2d4779b89-a37c328730eb0b88a1fde7b6f4068f1b40d6839eb6aac9b6deee491ea09d4cb2.json",
+  "purpose": "diagnostic",
+  "recipe_version": 1,
+  "schema_version": 1,
+  "schemes": [
+    "quanpin",
+    "xiaohe"
+  ],
+  "seed": 20260930
+}

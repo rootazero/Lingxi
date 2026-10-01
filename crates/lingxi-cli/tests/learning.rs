@@ -316,8 +316,17 @@ fn a_learner_path_that_is_a_file_mounts_empty_and_leaves_the_file_alone() {
     let (out, md) = mount_report(tmp.path(), Path::new(&file));
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(md.contains("用户词 0、计数 0、n-gram 0"), "{md}");
-    // 三个表都读不出（不是「不存在」），按加载规则报损坏；改名也失败，文件原样
-    assert!(md.contains("words.tsv (rename to .corrupt failed"), "{md}");
+    // 路径错误属于读取阻塞，不尝试隔离，原文件保持。
+    assert!(md.contains("损坏文件 []"), "{md}");
+    let learner = FileLearner::open(Path::new(&file), LearnerConfig::default());
+    assert_eq!(learner.load_report().blocked_files.len(), 3);
+    assert!(
+        learner
+            .load_report()
+            .blocked_files
+            .iter()
+            .all(|b| matches!(b.reason, lingxi_learning::LoadBlockReason::Read(_)))
+    );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "x");
 }
 
@@ -429,4 +438,57 @@ fn synth_learning_is_deterministic_and_loads_cleanly() {
         "every synthetic user word is visible"
     );
     assert!(stdout(&lingxi(&["--help"])).contains("synth-learning"));
+}
+
+#[test]
+fn synth_learning_mixed_ngrams_are_deterministic_and_load_cleanly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dict = fixture("../../assets/sample/sample.tsv");
+    let run = |name: &str, trigrams: &str| {
+        let dir = tmp.path().join(name);
+        let out = lingxi(&[
+            "synth-learning",
+            dir.to_str().unwrap(),
+            "--dict",
+            dict.to_str().unwrap(),
+            "--words",
+            "5",
+            "--counts",
+            "20",
+            "--transitions",
+            "30",
+            "--trigrams",
+            trigrams,
+            "--seed",
+            "20260928",
+        ]);
+        (dir, out)
+    };
+    let (a, out) = run("a", "12");
+    assert!(out.status.success(), "{}", stderr(&out));
+    let (b, out) = run("b", "12");
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(snapshot(&a), snapshot(&b));
+    let ngrams = std::fs::read_to_string(a.join("ngram.tsv")).unwrap();
+    assert_eq!(
+        ngrams
+            .lines()
+            .skip(1)
+            .filter(|line| line.split('\t').next().unwrap().contains(' '))
+            .count(),
+        12
+    );
+    let learner = FileLearner::open(&a, LearnerConfig::default());
+    assert_eq!(learner.load_report(), &LoadReport::default());
+    assert_eq!(
+        learner.table_sizes(),
+        TableSizes {
+            user_words: 5,
+            counts: 20,
+            ngrams: 30
+        }
+    );
+    let (invalid, out) = run("invalid", "31");
+    assert!(!out.status.success());
+    assert!(!invalid.exists());
 }

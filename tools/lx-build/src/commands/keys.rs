@@ -9,9 +9,13 @@ use lingxi_pinyin::syllable;
 
 use super::perturb::{self, Perturb, SplitMix64};
 use crate::counts::read_unigram;
-use crate::error::{Error, Result, read_to_string, write_bytes};
+use crate::error::{Error, Result, read_to_string};
 use crate::segment::{Lexicon, Token};
 use crate::vocab::{VocabEntry, read_vocab};
+
+mod generation;
+mod readings;
+mod records;
 
 #[derive(Args)]
 pub struct Options {
@@ -25,12 +29,21 @@ pub struct Options {
     pub input: PathBuf,
     #[arg(long)]
     pub out: PathBuf,
-    /// 拼写扰动：`neighbor`（配 `--seed`）或 `fuzzy=规则名,…`；输出多一列扰动位置
+    /// 拼写扰动：neighbor（配seed）、fuzzy=规则、abbrev或partial；多一列扰动位置
     #[arg(long)]
     pub perturb: Option<String>,
     /// `--perturb neighbor` 的伪随机种子
     #[arg(long)]
     pub seed: Option<u64>,
+    /// 完整逐句规范读音标注，schema_version=1
+    #[arg(long)]
+    pub readings: Option<PathBuf>,
+    /// 确定性的配方、输入哈希与逐行扰动记录
+    #[arg(long)]
+    pub generation_record: Option<PathBuf>,
+    /// 邻键作用的编码方案；只配 --perturb neighbor
+    #[arg(long, value_parser = ["quanpin", "xiaohe"])]
+    pub neighbor_scheme: Option<String>,
 }
 
 /// 每个文本先验最高的读音；并列取先出现的。
@@ -94,36 +107,6 @@ pub fn encode(ids: &[u16]) -> Option<(String, String)> {
     Some((quanpin, xiaohe))
 }
 
-/// 一行输出（不含换行）；`perturb` 为 None 时三列，否则四列。无法编码返回 None。
-/// 模糊音先改写音节再编码，每行只编码一次。
-fn render_line(
-    sentence: &str,
-    ids: &[u16],
-    perturb: Option<Perturb>,
-    rng: &mut SplitMix64,
-) -> Option<String> {
-    match perturb {
-        None => {
-            let (quanpin, xiaohe) = encode(ids)?;
-            Some(format!("{sentence}\t{quanpin}\t{xiaohe}"))
-        }
-        Some(Perturb::Neighbor { .. }) => {
-            let (_, xiaohe) = encode(ids)?;
-            let (typed, offset) = perturb::neighbor(ids, rng)?;
-            Some(format!("{sentence}\t{typed}\t{xiaohe}\t{offset}"))
-        }
-        Some(Perturb::Fuzzy(mask)) => {
-            let (rewritten, changed) = perturb::fuzzy(ids, mask);
-            let (quanpin, xiaohe) = encode(&rewritten)?;
-            let changed: Vec<String> = changed.iter().map(usize::to_string).collect();
-            Some(format!(
-                "{sentence}\t{quanpin}\t{xiaohe}\t{}",
-                changed.join(",")
-            ))
-        }
-    }
-}
-
 /// `--perturb` / `--seed` → 扰动模式；单给 `--seed` 视为参数错误（它只配 `neighbor`）。
 fn perturb_option(options: &Options) -> Result<Option<Perturb>> {
     match (&options.perturb, options.seed) {
@@ -136,42 +119,130 @@ fn perturb_option(options: &Options) -> Result<Option<Perturb>> {
 }
 
 pub fn run(options: &Options) -> Result<()> {
+    let mode = perturb_option(options)?;
+    if options.neighbor_scheme.is_some() && !matches!(mode, Some(Perturb::Neighbor { .. })) {
+        return Err(Error::Invalid(
+            "--neighbor-scheme only applies to neighbor".into(),
+        ));
+    }
+    if !options.kappa.is_finite() || options.kappa <= 0.0 {
+        return Err(Error::Invalid("kappa must be finite and positive".into()));
+    }
+    validate_output_paths(options)?;
     let vocab = read_vocab(&options.vocab)?;
     let lexicon = match &options.unigram {
         Some(path) => Lexicon::from_counts(&vocab, &read_unigram(path)?, options.kappa),
         None => Lexicon::from_weights(&vocab),
     };
+    let rows = readings::input_rows(&read_to_string(&options.input)?);
+    let annotated = options
+        .readings
+        .as_deref()
+        .map(readings::load)
+        .transpose()?
+        .map(|file| file.validate_rows(&rows))
+        .transpose()?;
+    let mut record = new_record(options)?;
+    let mut rng = SplitMix64::new(options.seed.unwrap_or(0));
     let best = best_readings(&vocab);
-    let ties = count_ties(&vocab);
-    let perturb = perturb_option(options)?;
-    let seed = match perturb {
-        Some(Perturb::Neighbor { seed }) => seed,
-        _ => 0,
-    };
-    let mut rng = SplitMix64::new(seed);
-    let (mut kept, mut dropped) = (0usize, 0usize);
     let mut out = String::new();
-    for line in read_to_string(&options.input)?.lines() {
-        let sentence = line.split('\t').next().unwrap_or("").trim();
-        if sentence.is_empty() {
-            continue;
-        }
-        let line = syllables_for(&lexicon, &best, sentence)
-            .and_then(|ids| render_line(sentence, &ids, perturb, &mut rng));
-        match line {
-            Some(line) => {
-                kept += 1;
-                out.push_str(&line);
-                out.push('\n');
-            }
-            None => dropped += 1,
+    let mut kept = 0;
+    for (index, input) in rows.iter().enumerate() {
+        let ids = match &annotated {
+            Some(readings) => readings.get(index).cloned(),
+            None => syllables_for(&lexicon, &best, &input.sentence),
+        };
+        let rendered = ids.and_then(|ids| {
+            generation::render(
+                input.data_row,
+                &input.sentence,
+                &ids,
+                mode,
+                options.neighbor_scheme.as_deref().unwrap_or("quanpin"),
+                &mut rng,
+            )
+        });
+        if let Some((line, row)) = rendered {
+            kept += 1;
+            out.push_str(&line);
+            out.push('\n');
+            record.rows.push(row);
+        } else {
+            record.rows.push(generation::dropped(input.data_row));
         }
     }
-    write_bytes(&options.out, out.as_bytes())?;
+    publish_outputs(options, &out, &record)?;
     println!(
-        "kept: {kept}, dropped: {dropped}, ties-kept: {ties}, wrote {}",
+        "kept: {kept}, dropped: {}, ties-kept: {}, wrote {}",
+        rows.len() - kept,
+        count_ties(&vocab),
         options.out.display()
     );
+    Ok(())
+}
+
+fn validate_output_paths(options: &Options) -> Result<()> {
+    let mut inputs = vec![options.input.as_path(), options.vocab.as_path()];
+    inputs.extend(options.readings.as_deref());
+    inputs.extend(options.unigram.as_deref());
+    let mut outputs = vec![options.out.as_path()];
+    outputs.extend(options.generation_record.as_deref());
+    records::validate_paths(&outputs, &inputs)
+}
+
+fn new_record(options: &Options) -> Result<records::GenerationRecord> {
+    Ok(records::GenerationRecord {
+        schema_version: 1,
+        recipe_version: 1,
+        input_sha256: records::sha256(&options.input)?,
+        readings_sha256: options
+            .readings
+            .as_deref()
+            .map(records::sha256)
+            .transpose()?,
+        vocab_sha256: records::sha256(&options.vocab)?,
+        unigram_sha256: options
+            .unigram
+            .as_deref()
+            .map(records::sha256)
+            .transpose()?,
+        kappa: options.kappa,
+        reading_source: if options.readings.is_some() {
+            "annotation"
+        } else {
+            "dictionary-inferred"
+        },
+        perturb: options.perturb.clone(),
+        neighbor_scheme: options
+            .perturb
+            .as_deref()
+            .filter(|s| *s == "neighbor")
+            .map(|_| {
+                options
+                    .neighbor_scheme
+                    .clone()
+                    .unwrap_or_else(|| "quanpin".into())
+            }),
+        seed: options.seed,
+        rows: Vec::new(),
+    })
+}
+
+fn publish_outputs(options: &Options, out: &str, record: &records::GenerationRecord) -> Result<()> {
+    let staged = records::stage(&options.out, out.as_bytes())?;
+    let staged_record = options
+        .generation_record
+        .as_deref()
+        .map(|path| {
+            let bytes =
+                serde_json::to_vec_pretty(record).map_err(|e| Error::Invalid(e.to_string()))?;
+            records::stage(path, &bytes)
+        })
+        .transpose()?;
+    records::publish(staged, &options.out)?;
+    if let Some((file, path)) = staged_record.zip(options.generation_record.as_deref()) {
+        records::publish(file, path)?;
+    }
     Ok(())
 }
 

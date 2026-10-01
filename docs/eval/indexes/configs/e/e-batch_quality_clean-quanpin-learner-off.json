@@ -1,0 +1,36 @@
+{
+  "datasets": [
+    "hand-200"
+  ],
+  "dict": {
+    "path": "${EXTERNAL_0}/data/out/base.lx",
+    "sha256": "e09a8a93d04066714457e331f4591bd9b564c885a8d60968c22f87b9192baa7b"
+  },
+  "engine_tunes": {
+    "abbrev_penalty": -3.5,
+    "correction_penalty": -3,
+    "fuzzy_penalty": -1.4,
+    "partial_penalty": -3
+  },
+  "learner": {
+    "hashes": {
+      "counts.tsv": "e5921d5b500003805885388657bcbf49b0df72c4a7f251a26afaf50c7ea82381",
+      "ngram.tsv": "1d140ee7e2929bffaae3b4f6c03fbf64bbbe44f7f6ff77a30ea974ec23a3ae57",
+      "words.tsv": "e53e3e7a96c54437dcf754f3eff3022f2fe2b4fd66aa496a3ba75a068a49810b"
+    },
+    "path": "${ARCHIVE}/e-batch/quality/hand-200-quanpin-learn/learner"
+  },
+  "learner_config": {
+    "personal_k": 8,
+    "personal_mu_cap": 0.5
+  },
+  "learning_mode": "learner",
+  "manifest": "${INDEX}/manifests/e/3bc949fb6c24666e44d679a078014e6154f9c4737c5956f8165e873345769609-92c10304d451bf5f23766a313e82243d3e189fc4e9f18403cb3eafa545a228a0.json",
+  "purpose": "acceptance",
+  "recipe_version": 1,
+  "schema_version": 1,
+  "schemes": [
+    "quanpin"
+  ],
+  "seed": 20260930
+}

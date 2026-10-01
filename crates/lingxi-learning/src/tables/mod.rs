@@ -1,17 +1,20 @@
 //! 学习层的全部内存状态（spec §8.2）：驻留表、逻辑 tick、计数表、用户词表、个人 n-gram。`apply` 是
-//! `on_commit` 的全部逻辑；`to_rows` / `from_rows` 在内存表与 TSV 行之间转换；`compact_if_bloated`
-//! 回收被淘汰文本占着的驻留 id。
+//! `on_commit` 的全部逻辑；`to_rows` / `from_rows` 在内存表与 TSV 行之间转换；每次上屏结束回收
+//! 不再被源表或增量索引引用的文本。
 use foldhash::HashSet;
-use lingxi_engine::{Commit, CommittedSegment, Dictionary, SENTENCE_START, SegmentSource};
+use lingxi_engine::{
+    Commit, CommittedSegment, SENTENCE_START, SegmentSource, SyllableSpec, UserLexicon,
+};
 
 use crate::config::LearnerConfig;
 use crate::constants::{COMPACT_MIN_SLACK, COMPACT_SLACK_DIVISOR};
 use crate::counts::{Counts, Heat};
 use crate::intern::Interner;
-use crate::ngram::Ngram;
-use crate::tsv::write::text_ok;
+use crate::ngram::{Ngram, NgramEviction};
+use crate::tsv::read::LoadRow;
+use crate::tsv::validation::{context_word_ok, word_ok};
 use crate::tsv::{CountRow, NgramRow, Rows, WordRow};
-use crate::words::{UserWords, WordKey, valid_word};
+use crate::words::{SyllableKey, UserWords, WordKey, valid_word};
 
 #[cfg(test)]
 mod tests;
@@ -50,8 +53,13 @@ impl Tables {
         }
     }
 
-    pub fn user_words(&self) -> Option<&Dictionary> {
-        self.words.dict()
+    /// 内部测量：活跃文本、已分配槽、空闲槽。
+    pub fn intern_stats(&self) -> (usize, usize, usize) {
+        self.interner.stats()
+    }
+
+    pub fn user_words(&self) -> Option<&dyn lingxi_engine::UserLexicon> {
+        self.words.has_visible().then_some(self as &dyn UserLexicon)
     }
 
     pub fn epoch(&self) -> u32 {
@@ -79,7 +87,7 @@ impl Tables {
             .personal_log_prob(v, self.interner.get(word), config)
     }
 
-    /// 一次正向上屏（spec §8.1–§8.3）：tick 加一、计数、n-gram、建词、容量上限、必要时重建。
+    /// 一次正向上屏（spec §8.1–§8.3）：tick 加一、计数、n-gram、建词、容量上限、应用待可见性变更。
     pub fn apply(&mut self, commit: &Commit, config: &LearnerConfig) {
         self.tick = self.tick.saturating_add(1);
         let mut chain: Vec<u32> = Vec::new();
@@ -87,7 +95,7 @@ impl Tables {
         // 只作前文，不计数；不合规的前文仍是空链，不当句首。
         let context = match commit.context.as_deref() {
             None => Some(SENTENCE_START),
-            Some(text) => Some(text).filter(|t| text_ok(t) && !t.contains(' ')),
+            Some(text) => Some(text).filter(|t| context_word_ok(t, 0)),
         };
         if let Some(text) = context {
             chain.extend(self.interner.intern(text));
@@ -95,8 +103,9 @@ impl Tables {
         for segment in &commit.segments {
             self.learn_segment(segment, &mut chain, config);
         }
-        let wants_rebuild = self.learn_joined(commit, config);
-        self.enforce_caps(wants_rebuild, config);
+        self.learn_joined(commit, config);
+        self.enforce_caps(config);
+        self.interner.reclaim();
     }
 
     /// `Raw` 段、不可存的文本与恰为句首记号 `<s>` 的文本打断 n-gram 链；含空格的文本计数但不进链。
@@ -107,7 +116,7 @@ impl Tables {
         config: &LearnerConfig,
     ) {
         let text = segment.text.as_str();
-        if segment.source == SegmentSource::Raw || !text_ok(text) || text == SENTENCE_START {
+        if segment.source == SegmentSource::Raw || !word_ok(text) {
             chain.clear();
             return;
         }
@@ -120,33 +129,46 @@ impl Tables {
         } else {
             1.0
         };
+        if self.counts.get(id).is_none() {
+            self.interner.retain(id);
+        }
         self.counts.add(id, share, self.tick, config.heat_half_life);
         if text.contains(' ') {
             chain.clear();
             return;
         }
         if let [.., v] = chain.as_slice() {
+            if self.ngram.bigram(*v, id) == 0 {
+                self.interner.retain(*v);
+                self.interner.retain(id);
+            }
             self.ngram.add_bigram(*v, id, 1);
         }
         if let [.., u, v] = chain.as_slice() {
+            if self.ngram.trigram(*u, *v, id) == 0 {
+                for key in [*u, *v, id] {
+                    self.interner.retain(key);
+                }
+            }
             self.ngram.add_trigram(*u, *v, id, 1);
         }
         chain.push(id);
     }
 
-    /// 拼接词记 `EXPLICIT_SELECTION_WEIGHT` 份；`exists == false` 且合法时建词。返回是否需要重建：
-    /// 已在词表但因热度低于隐藏阈而不在词典里的词，引擎同样报 `exists == false`，这次的份数可能
-    /// 把它拉回阈上，所以不论 `insert` 是否新建都请求重建（可建集合没变时重建不涨 epoch）。
-    fn learn_joined(&mut self, commit: &Commit, config: &LearnerConfig) -> bool {
+    /// 拼接词记显式选择份数；`exists == false` 时插入或重新检查隐藏词的可见性。
+    fn learn_joined(&mut self, commit: &Commit, config: &LearnerConfig) {
         let Some(joined) = &commit.joined else {
-            return false;
+            return;
         };
-        if !text_ok(&joined.text) || joined.text == SENTENCE_START {
-            return false;
+        if !word_ok(&joined.text) {
+            return;
         }
         let Some(id) = self.interner.intern(&joined.text) else {
-            return false;
+            return;
         };
+        if self.counts.get(id).is_none() {
+            self.interner.retain(id);
+        }
         self.counts.add(
             id,
             config.explicit_selection_weight,
@@ -154,35 +176,62 @@ impl Tables {
             config.heat_half_life,
         );
         if joined.exists || !valid_word(&joined.syllables, &joined.text) {
-            return false;
+            return;
         }
+        let Some(syllables) = SyllableKey::try_from_slice(&joined.syllables) else {
+            return;
+        };
         let key = WordKey {
             text: id,
-            syllables: joined.syllables.clone(),
+            syllables,
         };
-        self.words.insert(key, self.tick);
-        true
-    }
-
-    /// 容量上限；建词或复现隐藏词（`wants_rebuild`）、淘汰或有推迟的重建时直接重建用户词典。返回丢弃的条目数。
-    fn enforce_caps(&mut self, wants_rebuild: bool, config: &LearnerConfig) -> u32 {
-        let (tick, half_life) = (self.tick, config.heat_half_life);
-        let evicted_counts = self
-            .counts
-            .evict_over(config.max_counts, tick, half_life)
-            .len();
-        let counts = &self.counts;
-        let evicted_words = self.words.evict_over(config.max_user_words, |id| {
-            counts.heat_now(id, tick, half_life)
-        });
-        let halved = self.ngram.halve_over(config.max_transitions);
-        if wants_rebuild || evicted_words > 0 || self.words.is_pending() {
-            self.rebuild(config);
+        if self.words.insert(key, self.tick) {
+            self.interner.retain(id);
         }
-        saturate(evicted_counts + evicted_words + halved)
     }
 
-    /// `persist` 用：可见集合变了只标记待重建（合成中用户词 id 保持有效）。
+    /// 容量上限与待可见性变更；不构建快照。返回丢弃的条目数。
+    fn enforce_caps(&mut self, config: &LearnerConfig) -> u32 {
+        let (tick, half_life) = (self.tick, config.heat_half_life);
+        let mut evicted_count_ids = self.counts.evict_over(config.max_counts, tick, half_life);
+        let evicted_counts = evicted_count_ids.len();
+        self.words.mark_evicted_counts(&mut evicted_count_ids);
+        for id in evicted_count_ids {
+            self.interner.release(id);
+        }
+        let counts = &self.counts;
+        let interner = &mut self.interner;
+        let evicted_words = self.words.evict_over_with(
+            config.max_user_words,
+            |id| counts.heat_now(id, tick, half_life),
+            |id| {
+                interner.release(id);
+            },
+        );
+        let evictions = self
+            .ngram
+            .evict_over(config.max_transitions, config.max_trigrams);
+        let evicted_ngrams = evictions.len();
+        for eviction in evictions {
+            match eviction {
+                NgramEviction::Bigram(v, w) => {
+                    self.interner.release(v);
+                    self.interner.release(w);
+                }
+                NgramEviction::Trigram(u, v, w) => {
+                    for id in [u, v, w] {
+                        self.interner.release(id);
+                    }
+                }
+            }
+        }
+        if self.words.is_pending() {
+            self.apply_visibility(config);
+        }
+        saturate(evicted_counts + evicted_words + evicted_ngrams)
+    }
+
+    /// `persist` 用：只标记待可见性变更，合成中用户词 id 保持有效。
     pub fn mark_pending_rebuild(&mut self, config: &LearnerConfig) {
         let (counts, tick, half_life) = (&self.counts, self.tick, config.heat_half_life);
         self.words.mark_if_changed(
@@ -192,21 +241,32 @@ impl Tables {
         );
     }
 
-    /// 引擎在合成为空时调用（`Learner::rebuild_if_pending`）。
+    /// 兼容旧 trait 名称；引擎在合成为空时应用可见性，不重建快照。
     pub fn rebuild_if_pending(&mut self, config: &LearnerConfig) {
         if self.words.is_pending() {
-            self.rebuild(config);
+            self.apply_visibility(config);
+            self.interner.reclaim();
         }
     }
 
-    /// 可建集合（热度 ≥ 隐藏阈的合法词）变了才重建；判定是增量的（`UserWords::refresh`）。
-    fn rebuild(&mut self, config: &LearnerConfig) {
-        let (counts, tick, half_life) = (&self.counts, self.tick, config.heat_half_life);
-        self.words.rebuild_if_changed(
-            |id| counts.heat_now(id, tick, half_life),
+    /// 应用可见性不构建词典；调用者已经清空合成。
+    fn apply_visibility(&mut self, config: &LearnerConfig) {
+        self.words
+            .apply_visibility(&self.counts, self.tick, config, &mut self.interner);
+    }
+
+    /// 调用者必须保证合成为空；只合并内存快照，不做 I/O。
+    pub fn maintain_snapshot(
+        &mut self,
+        config: &LearnerConfig,
+    ) -> Result<bool, lingxi_dict::Error> {
+        let merged = self.words.maintain_snapshot(
+            &mut self.interner,
+            |id| self.counts.heat_now(id, self.tick, config.heat_half_life),
             config.user_word_hide_heat,
-            &self.interner,
-        );
+        )?;
+        self.interner.reclaim();
+        Ok(merged)
     }
 
     /// 全部表按文本排序成 TSV 行（落盘内容确定，便于比对）。
@@ -217,7 +277,7 @@ impl Tables {
             .iter()
             .filter_map(|(key, tick)| {
                 Some(WordRow {
-                    syllables: key.syllables.clone(),
+                    syllables: key.syllables.to_vec(),
                     text: text(key.text)?,
                     tick,
                 })
@@ -265,41 +325,100 @@ impl Tables {
         bigrams.chain(trigrams).collect()
     }
 
-    /// 由 TSV 行建表（加载入口用）：执行容量上限并构建用户词典；返回超限丢弃的条目数。
+    /// 由 TSV 行建表：校验文本/位置、执行容量上限并构建用户词典；返回拒绝行与超限丢弃数。
     pub fn from_rows(rows: Rows, config: &LearnerConfig) -> (Tables, u32) {
+        let Rows {
+            tick,
+            words,
+            counts,
+            ngrams,
+        } = rows;
         let mut tables = Tables {
-            tick: rows.tick,
+            tick,
             ..Tables::default()
         };
-        for row in rows.counts {
-            if let Some(id) = tables.interner.intern(&row.text) {
-                let heat = Heat {
-                    heat: row.heat,
-                    last_tick: row.last_tick,
-                };
-                tables.counts.insert(id, heat);
-            }
+        let mut dropped = 0u32;
+        for row in counts {
+            dropped =
+                dropped.saturating_add(u32::from(!tables.accept_load_row(LoadRow::Count(row))));
         }
-        for row in rows.words {
-            let Some(id) = tables.interner.intern(&row.text) else {
-                continue;
-            };
-            if valid_word(&row.syllables, &row.text) {
-                let key = WordKey {
-                    text: id,
-                    syllables: row.syllables,
-                };
-                tables.words.insert(key, row.tick);
-            }
+        for row in words {
+            dropped =
+                dropped.saturating_add(u32::from(!tables.accept_load_row(LoadRow::Word(row))));
         }
-        for row in &rows.ngrams {
-            tables.load_ngram(row);
+        for row in ngrams {
+            dropped =
+                dropped.saturating_add(u32::from(!tables.accept_load_row(LoadRow::Ngram(row))));
         }
-        let dropped = tables.enforce_caps(true, config);
+        dropped = dropped.saturating_add(tables.finish_load(config));
         (tables, dropped)
     }
 
-    fn load_ngram(&mut self, row: &NgramRow) {
+    pub(crate) fn accept_load_row(&mut self, row: LoadRow) -> bool {
+        match row {
+            LoadRow::Tick(tick) => {
+                self.tick = self.tick.max(tick);
+                true
+            }
+            LoadRow::Count(row) => {
+                if !word_ok(&row.text) {
+                    return false;
+                }
+                if let Some(id) = self.interner.intern(&row.text) {
+                    if self.counts.get(id).is_none() {
+                        self.interner.retain(id);
+                    }
+                    self.counts.insert(
+                        id,
+                        Heat {
+                            heat: row.heat,
+                            last_tick: row.last_tick,
+                        },
+                    );
+                }
+                true
+            }
+            LoadRow::Word(row) => {
+                if !word_ok(&row.text) {
+                    return false;
+                }
+                if let Some(id) = self.interner.intern(&row.text)
+                    && valid_word(&row.syllables, &row.text)
+                    && let Some(syllables) = SyllableKey::try_from_slice(&row.syllables)
+                {
+                    let key = WordKey {
+                        text: id,
+                        syllables,
+                    };
+                    if self.words.insert(key, row.tick) {
+                        self.interner.retain(id);
+                    }
+                }
+                true
+            }
+            LoadRow::Ngram(row) => self.load_ngram(&row),
+        }
+    }
+
+    pub(crate) fn finish_load(&mut self, config: &LearnerConfig) -> u32 {
+        let dropped = self.enforce_caps(config);
+        // 加载允许打包；失败时可见增量仍保留，显式维护可以重试。
+        let _ = self.maintain_snapshot(config);
+        self.interner.reclaim();
+        dropped
+    }
+
+    fn load_ngram(&mut self, row: &NgramRow) -> bool {
+        if !word_ok(&row.word)
+            || !(1..=2).contains(&row.context.len())
+            || !row
+                .context
+                .iter()
+                .enumerate()
+                .all(|(i, c)| context_word_ok(c, i))
+        {
+            return false;
+        }
         let ids: Option<Vec<u32>> = row
             .context
             .iter()
@@ -307,15 +426,29 @@ impl Tables {
             .map(|text| self.interner.intern(text))
             .collect();
         match ids.as_deref() {
-            Some([v, w]) => self.ngram.add_bigram(*v, *w, row.count),
-            Some([u, v, w]) => self.ngram.add_trigram(*u, *v, *w, row.count),
-            _ => {}
+            Some([v, w]) => {
+                if row.count > 0 && self.ngram.bigram(*v, *w) == 0 {
+                    self.interner.retain(*v);
+                    self.interner.retain(*w);
+                }
+                self.ngram.add_bigram(*v, *w, row.count);
+            }
+            Some([u, v, w]) => {
+                if row.count > 0 && self.ngram.trigram(*u, *v, *w) == 0 {
+                    for id in [*u, *v, *w] {
+                        self.interner.retain(id);
+                    }
+                }
+                self.ngram.add_trigram(*u, *v, *w, row.count);
+            }
+            _ => return false,
         }
+        true
     }
 
-    /// 驻留表只增不减：被淘汰的文本仍占着 id。空闲条目（驻留条数 − 活跃文本数）>
-    /// max(活跃 / COMPACT_SLACK_DIVISOR, COMPACT_MIN_SLACK) 时按活跃文本重建驻留表并重映射各表；
-    /// 用户词典对象与 epoch 不动（它的词 id 与驻留 id 无关）。由 `FileLearner::persist` 在写成功后调用。
+    /// 可选压缩驻留槽：空闲条目 > max(活跃 / COMPACT_SLACK_DIVISOR,
+    /// COMPACT_MIN_SLACK) 时重编号并同步映射各表；常规文本回收不依赖此方法。
+    /// 用户词典对象与 epoch 不动（它的词 id 与驻留 id 无关）。
     pub fn compact_if_bloated(&mut self) -> bool {
         let live = self.live_ids();
         let slack = (live.len() / COMPACT_SLACK_DIVISOR).max(COMPACT_MIN_SLACK);
@@ -334,7 +467,7 @@ impl Tables {
         let mut live: HashSet<u32> = HashSet::default();
         live.extend(self.counts.iter().map(|(id, _)| id));
         live.extend(self.words.text_ids());
-        // 当前用户词典里的文本（可能已被淘汰出词表、等下次重建才消失）也要保住驻留 id
+        // 快照与尚待隐藏的增量词也要保住驻留 id
         live.extend(
             self.words
                 .book_keys(&self.interner)
@@ -343,5 +476,42 @@ impl Tables {
         );
         live.extend(self.ngram.ids());
         live.into_iter().collect()
+    }
+}
+
+impl UserLexicon for Tables {
+    fn lookup(&self, specs: &[SyllableSpec]) -> Vec<u32> {
+        let mut ids = self.words.lookup_delta(specs, &self.interner);
+        if let Some(dict) = self.words.dict() {
+            ids.extend(
+                dict.lookup(specs)
+                    .into_iter()
+                    .filter(|&id| self.words.snapshot_visible(id)),
+            );
+        }
+        ids
+    }
+
+    fn text(&self, local_id: u32) -> Option<&str> {
+        if let Some(key) = self.words.delta_key(local_id) {
+            return self.interner.text(key.text);
+        }
+        self.words.snapshot_visible(local_id).then_some(())?;
+        self.words.dict()?.text(local_id)
+    }
+
+    fn key_of(&self, local_id: u32) -> Option<Vec<u16>> {
+        if let Some(key) = self.words.delta_key(local_id) {
+            return Some(key.syllables.to_vec());
+        }
+        self.words.snapshot_visible(local_id).then_some(())?;
+        self.words.dict()?.key_of(local_id)
+    }
+
+    fn find(&self, syllables: &[u16], text: &str) -> Option<u32> {
+        let specs: Vec<_> = syllables.iter().map(|&s| SyllableSpec::exact(s)).collect();
+        self.lookup(&specs)
+            .into_iter()
+            .find(|&id| self.text(id) == Some(text))
     }
 }

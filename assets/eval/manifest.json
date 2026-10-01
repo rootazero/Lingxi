@@ -1,0 +1,110 @@
+{
+  "schema_version": 1,
+  "datasets": [
+    {
+      "id": "hand-200",
+      "path": "hand-200.tsv",
+      "sha256": "eaa747de1c1aefd7b0eeab06e404f739eb21f2e14610d5d0052dad94190c3438",
+      "readings": "hand-200.readings.json",
+      "readings_sha256": "a8c61935434952e7f21846a8e02c26d96bc687b47a2899173e4295e2511ff1c2",
+      "role": "acceptance",
+      "input_kind": "canonical",
+      "applicable_schemes": [
+        "quanpin",
+        "xiaohe"
+      ],
+      "subsets": [
+        {
+          "id": "polyphone-20",
+          "data_rows": [
+            181,
+            182,
+            183,
+            184,
+            185,
+            186,
+            187,
+            188,
+            189,
+            190,
+            191,
+            192,
+            193,
+            194,
+            195,
+            196,
+            197,
+            198,
+            199,
+            200
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hand-long-60",
+      "path": "hand-long-60.tsv",
+      "sha256": "59c5bbe2a1780c4bdb450c3d032ba4c44dbcee47bbcd58a3deef76f69f967181",
+      "readings": "hand-long-60.readings.json",
+      "readings_sha256": "644d32ea5d92be4ce0a563b783f2ce23e0a3dfa14e2253c3c3bae19f24d4c03b",
+      "role": "acceptance",
+      "input_kind": "canonical",
+      "applicable_schemes": [
+        "quanpin",
+        "xiaohe"
+      ],
+      "subsets": [
+        {
+          "id": "long-11-15",
+          "tags": [
+            "11-15"
+          ]
+        },
+        {
+          "id": "long-16-20",
+          "tags": [
+            "16-20"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "spelling-dev",
+      "path": "spelling-dev.tsv",
+      "sha256": "7241b64e1af1bafa02953d980e19a2ed95ea17d82689306c53c931a17e22bdf9",
+      "readings": "spelling-dev.readings.json",
+      "readings_sha256": "018097b3569449b2151a03f77a7c51695c3c04df5db971efb1c5eb73fe026c73",
+      "role": "development",
+      "input_kind": "typed",
+      "applicable_schemes": [
+        "quanpin"
+      ],
+      "subsets": [
+        {
+          "id": "abbrev",
+          "tags": [
+            "abbrev"
+          ]
+        },
+        {
+          "id": "partial",
+          "tags": [
+            "partial"
+          ]
+        },
+        {
+          "id": "fuzzy",
+          "tags": [
+            "fuzzy"
+          ]
+        },
+        {
+          "id": "correction",
+          "tags": [
+            "correction"
+          ]
+        }
+      ]
+    }
+  ]
+}

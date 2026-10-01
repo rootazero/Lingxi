@@ -80,3 +80,18 @@ PYTHONPATH=tools/experiments python3 -m lingxi_experiments generate --config dat
 生成入口调用已验证构建中的 Rust lx-build，保存原始生成记录、输入/词表哈希、工具来源及继承角色的 `dataset.json`。邻键只标记实际被扰动方案，fuzzy 规则沿用 Rust 表。将该对象加入本地清单或 `external_datasets` 时，路径相对新所在文件调整，并保留 parent 及 generation_record。
 
 旧 `data/plan35/run1`、`t13a-sweep`、`t13-rerun` 临时脚本分别由版本化 `build → run → summarize`、`scan`、严格标注的 `generate → run/scan` 替代。旧结果保留历史身份，新的结果不能冒充原实验。`make hand-keys` 校验完整标注复编码；`make hand-typo NEIGHBOR_SCHEME=xiaohe` 与 `make hand-fuzzy` 需要本地 `EXPERIMENT_CONFIG` 和 `BUILD_RECORD`，新输出只在 `data/experiments/`。
+
+## 历史公开索引
+
+历史索引入口只读归档，不调用 `load_build` 的当前 HEAD 校验。原收据和机器路径保持原字节；公开表示另算 SHA。映射 JSON 的键是原目录前缀，值是本地目标目录；采用最长完整组件前缀，拒绝未知根和越界。
+
+```sh
+PYTHONPATH=tools/experiments python3 -m lingxi_experiments.evidence_index extract --batch d --repo . --archive /path/to/data/d-sdd --mapping data/f-sdd/d/mapping.json --output docs/eval/indexes/2026-09-30-d-evidence.json
+PYTHONPATH=tools/experiments python3 -m lingxi_experiments.evidence_index verify --index docs/eval/indexes/2026-09-30-d-evidence.json --roots data/f-sdd/d/roots.json --scope public --report data/f-sdd/d/public-verification.json
+PYTHONPATH=tools/experiments python3 -m lingxi_experiments.evidence_index verify --index docs/eval/indexes/2026-09-30-d-evidence.json --roots data/f-sdd/d/roots.json --scope full --report data/f-sdd/d/full-verification.json
+PYTHONPATH=tools/experiments python3 -m lingxi_experiments.evidence_index materialize --config docs/eval/indexes/configs/d/selected-group.json --roots data/f-sdd/reproduction-roots.json --output data/f-sdd/new-config.json
+```
+
+roots JSON 为符号根名称到本地绝对目录的映射，只有本地保存；`INDEX` 默认是索引所在目录。public 仅检查公开配置和元数据；full 还核验全部原证据、输入、二进制与结果，缺失或失配退出非零。materialize 保留参数，仅将 `${ROOT}` 展开到登记路径，拒绝未知根和已有目标。
+
+复跑时先检出组内构建源码提交，设置新检出的源码根与指定外部数据根，再 materialize；按上文 `build` 生成新收据，随后 `run/generate/scan` 使用新输出目录。归档 success 不能直接用于新实验；重建二进制产生的新 SHA 另存新记录。公开配置需按索引实际文件选择，未入库的外部语料和学习表须先按标注的 SHA 取得。

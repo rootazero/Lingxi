@@ -1,6 +1,7 @@
 """公开配置转换与失败保护；不改写原字节。"""
 import importlib
 import importlib.util
+from copy import deepcopy
 import json
 from pathlib import Path
 import tempfile
@@ -71,3 +72,20 @@ class EvidencePublishTest(unittest.TestCase):
                 api.publish_index(make_index(extract_run(directory, roots, mappings)),
                                   destination / "d.json")
             self.assertEqual(list(outside.iterdir()), [])
+
+    def test_large_index_has_bounded_navigation_pages(self):
+        api = self.api()
+        with tempfile.TemporaryDirectory() as tmp:
+            directory, roots, mappings = run_fixture(Path(tmp))
+            base = extract_run(directory, roots, mappings)
+            value = make_index(base)
+            value["groups"] = []
+            for number in range(100):
+                group = deepcopy(base)
+                group["group_id"] = f"run-{number:03}"
+                value["groups"].append(group)
+            output = Path(tmp) / "published/d.json"
+            api.publish_index(value, output)
+            pages = list(output.parent.rglob('*.md'))
+            self.assertGreater(len(pages), 1)
+            self.assertTrue(all(len(p.read_text().splitlines()) <= 800 for p in pages))

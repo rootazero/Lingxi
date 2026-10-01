@@ -34,9 +34,28 @@ def _package(index, name):
         for command in group["commands"]:
             command["public_sha256"] = hashlib.sha256(encoded(command["public"])).hexdigest()
     validate_index(index)
-    files[name] = encoded(index)
-    files[Path(name).with_suffix('.md').name] = markdown(index).encode()
+    # 明细由机器消费；紧凑 JSON 避免一个归档生成数十万格式化行。
+    files[name] = (json.dumps(index, ensure_ascii=False, sort_keys=True) + "\n").encode()
+    files.update(_markdown_package(index, name))
     return files
+
+
+def _markdown_package(index, name):
+    stem = Path(name).stem
+    result = {}
+    head = deepcopy(index)
+    head["groups"] = []
+    navigation = [markdown(head), "## 逐组配置与完整命令", ""]
+    groups = sorted(index["groups"], key=lambda g: (not g.get("final", False),
+                                                    g["status"] != "success", g["group_id"]))
+    for offset in range(0, len(groups), 20):
+        chunk = groups[offset:offset + 20]
+        path = f"{stem}-groups/{offset // 20 + 1:03}.md"
+        head["groups"] = chunk
+        result[path] = markdown(head).encode()
+        navigation.append(f"- [{chunk[0]['group_id']} → {chunk[-1]['group_id']}]({path})")
+    result[Path(name).with_suffix('.md').name] = ("\n".join(navigation) + "\n").encode()
+    return result
 
 
 def markdown(index):

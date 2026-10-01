@@ -2,7 +2,7 @@
 from pathlib import Path
 from .evidence_models import validate_index
 from .json_io import sha256
-from .evidence_d import MEASUREMENTS, GENERATIONS
+from .evidence_d import counts_d
 
 
 def references(value):
@@ -28,14 +28,6 @@ def local_reference(item, roots):
     return path
 
 
-def _actual_d(groups):
-    ids = {g["group_id"] for g in groups if g.get("final") and g["status"] == "success"}
-    return {"measurements": len(ids & {"experiments/" + n for n in MEASUREMENTS}),
-            "generations": len(ids & {"experiments/" + n for n in GENERATIONS}),
-            "spelling_subruns": sum("fixture-v3/spelling-matrix/subrun-" in n for n in ids),
-            "learning_subruns": sum("fixture-v3/learning-matrix/subrun-" in n for n in ids)}
-
-
 def verify_index(index: dict, roots: dict, *, scope: str) -> dict:
     validate_index(index)
     if scope not in ("public", "full"):
@@ -44,7 +36,7 @@ def verify_index(index: dict, roots: dict, *, scope: str) -> dict:
               "coverage": index["coverage"], "checked_references": 0}
     expected = index["coverage"].get("expected", {})
     observed = index["coverage"].get("observed", {})
-    actual = _actual_d(index["groups"]) if index["batch"] == "d" else {}
+    actual = counts_d(index["groups"]) if index["batch"] == "d" else {}
     for name, count in expected.items():
         if observed.get(name) != count or (name in actual and actual[name] != count):
             result["mismatches"].append({"path": "coverage/" + name,

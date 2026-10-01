@@ -142,3 +142,12 @@ def extract_run(directory: Path, roots: dict, mappings: dict[str, Path]) -> dict
             "reproduction": {"policy": "fresh source checkout, materialized config, new build/run"},
             "not_applicable": {"parent_group_id": "independent run; matrix grouping assigned by adapter",
                                "build": "No build receipt in this recording"}}
+
+
+def auxiliary_group(group_id, commands, outputs, *, kind="check", status="success"):
+    return {"group_id": group_id, "kind": kind, "status": status, "final": True,
+            "scheme": "not-applicable", "parent_group_id": None, "config": None,
+            "commands": commands, "build": None, "inputs": [], "outputs": outputs,
+            "report_refs": [], "reproduction": {"policy": "see retained commands and scripts"},
+            "not_applicable": {"parent_group_id": "independent recording",
+                               "config": "command/script-defined", "build": "see parent build evidence"}}

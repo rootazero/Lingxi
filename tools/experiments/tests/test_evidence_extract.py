@@ -44,3 +44,72 @@ class EvidenceExtractTest(unittest.TestCase):
             self.assertIsNone(result["config"]["original"])
             self.assertEqual(result["config"]["origin"], "command-defined")
             self.assertEqual(result["status"], "missing_evidence")
+
+    def test_public_subrun_config_applies_actual_parameters(self):
+        api = self.api()
+        with tempfile.TemporaryDirectory() as tmp:
+            directory, roots, mappings = run_fixture(Path(tmp))
+            from lingxi_experiments.json_io import load_json
+            provenance = load_json(directory / "provenance.json")
+            provenance["run"].update(engine_tunes={"correction_penalty": -4.6},
+                                      learning_mode="cold", learner_config={"personal_k": 16},
+                                      seed=20260930)
+            put(directory / "provenance.json", provenance)
+            receipt = load_json(directory / "success.json")
+            receipt["identity"] = provenance
+            receipt["artifacts"]["provenance.json"] = sha256(directory / "provenance.json")
+            put(directory / "success.json", receipt)
+            result = api.extract_run(directory, roots, mappings)
+            self.assertEqual(result["config"]["value"]["engine_tunes"],
+                             {"correction_penalty": -4.6})
+            self.assertEqual(result["config"]["value"]["schemes"], ["quanpin"])
+            self.assertEqual(result["config"]["value"]["learner_config"], {"personal_k": 16})
+
+    def test_mounted_subrun_config_preserves_source_table_hashes(self):
+        api = self.api()
+        with tempfile.TemporaryDirectory() as tmp:
+            directory, roots, mappings = run_fixture(Path(tmp))
+            from lingxi_experiments.json_io import load_json
+            provenance = load_json(directory / "provenance.json")
+            provenance["run"]["learning_mode"] = "learner"
+            expected = {}
+            for name in ("words.tsv", "counts.tsv", "ngram.tsv"):
+                source = roots["ARCHIVE"] / "experiments/source-learner" / name
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_text("# original learning fixture\n")
+                expected[name] = sha256(source)
+                provenance["inputs"]["/old/source/data/experiments/source-learner/" + name] = expected[name]
+            put(directory / "provenance.json", provenance)
+            receipt = load_json(directory / "success.json")
+            receipt["identity"] = provenance
+            receipt["artifacts"]["provenance.json"] = sha256(directory / "provenance.json")
+            put(directory / "success.json", receipt)
+            config = api.extract_run(directory, roots, mappings)["config"]["value"]
+            self.assertIn("learner", config)
+            self.assertEqual(config["learner"]["hashes"], expected)
+            self.assertEqual(config["learner"]["path"], "${ARCHIVE}/experiments/source-learner")
+
+    def test_public_manifest_resolves_source_relative_paths(self):
+        api = self.api()
+        with tempfile.TemporaryDirectory() as tmp:
+            directory, roots, mappings = run_fixture(Path(tmp))
+            from lingxi_experiments.json_io import load_json
+            manifest = put(roots["ARCHIVE"] / "experiments/manifest.json", {"schema_version": 1,
+                "datasets": [{"id": "original", "path": "keys.tsv", "sha256": "a" * 64,
+                              "readings": None, "role": "development"}]})
+            config = roots["ARCHIVE"] / "experiments/config.json"
+            data = load_json(config)
+            data["manifest"] = "/old/source/data/experiments/manifest.json"
+            put(config, data)
+            provenance = load_json(directory / "provenance.json")
+            provenance["inputs"]["/old/source/data/experiments/config.json"] = sha256(config)
+            provenance["inputs"]["/old/source/data/experiments/manifest.json"] = sha256(manifest)
+            put(directory / "provenance.json", provenance)
+            receipt = load_json(directory / "success.json")
+            receipt["identity"] = provenance
+            receipt["artifacts"]["provenance.json"] = sha256(directory / "provenance.json")
+            put(directory / "success.json", receipt)
+            result = api.extract_run(directory, roots, mappings)["config"]
+            self.assertIn("manifest", result)
+            self.assertEqual(result["manifest"]["value"]["datasets"][0]["path"],
+                             "${ARCHIVE}/experiments/keys.tsv")

@@ -25,6 +25,15 @@ def _package(index, name):
     for group in index["groups"]:
         config = group["config"]
         if config and config.get("value") is not None:
+            manifest = config.get("manifest")
+            if manifest:
+                mp = f"manifests/{index['batch']}/{manifest['original']['sha256']}.json"
+                content = encoded(manifest["value"])
+                if mp in files and files[mp] != content:
+                    raise ValueError("shared manifest has inconsistent public representations")
+                files[mp] = content
+                manifest["public"] = _descriptor(mp, content)
+                config["value"]["manifest"] = "${INDEX}/" + mp
             slug = re.sub(r"[^a-zA-Z0-9_.-]", "_", group["group_id"])
             path = f"configs/{index['batch']}/{slug}.json"
             if path in files:
@@ -140,6 +149,21 @@ def materialize_config(config: dict, roots: dict, output: Path) -> Path:
     output.parent.mkdir(parents=True, exist_ok=True)
     if output.exists() or output.is_symlink():
         raise ValueError("materialized config target already exists")
-    with output.open("xb") as stream:
-        stream.write(encoded(value))
+    manifest = None
+    if value.get("manifest"):
+        source = Path(value["manifest"])
+        manifest = output.with_suffix('.manifest.json')
+        if manifest.exists() or manifest.is_symlink():
+            raise ValueError("materialized manifest target already exists")
+        data = _materialized(json.loads(source.read_text()), roots)
+        with manifest.open("xb") as stream:
+            stream.write(encoded(data))
+        value["manifest"] = str(manifest.resolve())
+    try:
+        with output.open("xb") as stream:
+            stream.write(encoded(value))
+    except OSError:
+        if manifest:
+            manifest.unlink()
+        raise
     return output

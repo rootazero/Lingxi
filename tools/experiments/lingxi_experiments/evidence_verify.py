@@ -36,7 +36,11 @@ def verify_index(index: dict, roots: dict, *, scope: str) -> dict:
               "coverage": index["coverage"], "checked_references": 0}
     expected = index["coverage"].get("expected", {})
     observed = index["coverage"].get("observed", {})
-    actual = counts_d(index["groups"]) if index["batch"] == "d" else {}
+    if index["batch"] == "d":
+        actual = counts_d(index["groups"])
+    else:
+        from .evidence_e import counts_e
+        actual = counts_e(index["groups"])
     for name, count in expected.items():
         if observed.get(name) != count or (name in actual and actual[name] != count):
             result["mismatches"].append({"path": "coverage/" + name,

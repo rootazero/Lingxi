@@ -41,19 +41,28 @@ def _parser():
 
 
 def _extract(args):
-    if args.batch != "d":
-        raise ValueError("unsupported batch until E adapter is implemented")
     mappings = {k: Path(v) for k, v in load_json(args.mapping).items()}
     roots = roots_for(args.archive, args.repo, mappings)
-    groups = collect_d(args.archive, args.repo, mappings)
-    attach_summary(groups, args.archive)
-    attach_gates(groups, args.archive)
-    attach_checks(groups, args.archive, args.repo, mappings)
+    if args.batch == "d":
+        groups = collect_d(args.archive, args.repo, mappings)
+        attach_summary(groups, args.archive)
+        attach_gates(groups, args.archive)
+        attach_checks(groups, args.archive, args.repo, mappings)
+        coverage = coverage_d(groups)
+    else:
+        from .evidence_e import collect_e, counts_e
+        groups = collect_e(args.archive, args.repo, mappings)
+        coverage = {"expected": {"spelling_subruns": 214, "learning_subruns": 152,
+            "interaction_subruns": 14, "quality_runs": 68, "updates_runs": 40,
+            "current_errors": 140, "historical_errors": 140, "accepted_gates": 9,
+            "preserved_binaries": 12, "bench_commands": 8,
+            "memory_commands": 18, "highwater_commands": 9},
+            "observed": counts_e(groups)}
     source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=args.repo, text=True).strip()
     index = {"schema_version": 1, "batch": args.batch,
              "generated_from": {"tool_source_commit": source},
              "roots": {name: "repository checkout" if name == "REPO" else "local evidence/input root"
-                       for name in roots}, "groups": groups, "coverage": coverage_d(groups)}
+                       for name in roots}, "groups": groups, "coverage": coverage}
     publish_index(index, args.output)
     return len(groups)
 

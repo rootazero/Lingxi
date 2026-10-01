@@ -89,3 +89,21 @@ class EvidencePublishTest(unittest.TestCase):
             pages = list(output.parent.rglob('*.md'))
             self.assertGreater(len(pages), 1)
             self.assertTrue(all(len(p.read_text().splitlines()) <= 800 for p in pages))
+
+    def test_materialize_expands_manifest_into_new_local_file(self):
+        api = self.api()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            original = put(root / "public-manifest.json", {"schema_version": 1,
+                "datasets": [{"id": "original", "path": "${DATA}/original.tsv",
+                              "sha256": "a" * 64, "role": "development"}]})
+            before = original.read_bytes()
+            target = root / "new/config.json"
+            api.materialize_config({"manifest": "${INDEX}/public-manifest.json"},
+                                   {"INDEX": root, "DATA": root}, target)
+            actual = json.loads(target.read_text())
+            self.assertNotEqual(actual["manifest"], str(original))
+            manifest = json.loads(Path(actual["manifest"]).read_text())
+            self.assertEqual(manifest["datasets"][0]["path"], str(root / "original.tsv"))
+            self.assertEqual(manifest["datasets"][0]["role"], "development")
+            self.assertEqual(original.read_bytes(), before)

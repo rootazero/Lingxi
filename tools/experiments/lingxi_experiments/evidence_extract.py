@@ -2,6 +2,7 @@
 from pathlib import Path
 from .evidence_paths import map_path, public_argument
 from .json_io import load_json, sha256
+from .evidence_manifest import manifest_config
 
 
 def reference(path, roots, expected=None):
@@ -69,14 +70,41 @@ def _inputs(provenance, roots, mappings):
     return result
 
 
-def _config(inputs, run, roots, symbols):
+def _source_learner(inputs):
+    names = {"words.tsv", "counts.tsv", "ngram.tsv"}
+    tables = [item for item in inputs if Path(item["path"]).name in names]
+    parents = {(item["root"], Path(item["path"]).parent.as_posix()) for item in tables}
+    if len(parents) != 1 or {Path(item["path"]).name for item in tables} != names:
+        raise ValueError("mounted subrun lacks unique three-file source learning identity")
+    root, parent = next(iter(parents))
+    return {"path": "${" + root + "}/" + parent,
+            "hashes": {Path(item["path"]).name: item["sha256"] for item in tables}}
+
+
+def _config(inputs, run, roots, symbols, mappings):
     for item in inputs:
         path = Path(roots[item["root"]]) / item["path"]
         if path.suffix == ".json" and path.is_file():
             data = load_json(path)
             if isinstance(data, dict) and "datasets" in data and "engine_tunes" in data:
-                return {"original": item, "effective": run, "value": public_value(data, symbols),
-                        "origin": "original-config"}
+                value = public_value(data, symbols)
+                if run.get("scheme") in ("quanpin", "xiaohe") and run.get("dataset"):
+                    value["datasets"] = [run["dataset"]]
+                    value["schemes"] = [run["scheme"]]
+                    value.pop("grid", None)
+                    for field in ("engine_tunes", "learner_config", "learning_mode", "seed"):
+                        if field in run:
+                            value[field] = run[field]
+                    if run.get("learning_mode") == "learner":
+                        value["learner"] = _source_learner(inputs)
+                    else:
+                        value.pop("learner", None)
+                result = {"original": item, "effective": run, "value": value,
+                          "origin": "original-config"}
+                manifest = manifest_config(data, path, inputs, roots, mappings)
+                if manifest is not None:
+                    result["manifest"] = manifest
+                return result
     return {"original": None, "effective": run, "value": None,
             "origin": "command-defined", "not_applicable": {
                 "original": "No independent config in input receipts; see full command/script",
@@ -86,7 +114,10 @@ def _config(inputs, run, roots, symbols):
 def _build(provenance, roots, mappings, symbols, commands):
     expected = provenance.get("build_sha256")
     executable = commands[0]["public"]["argv"][0] if commands else None
-    for path in sorted(Path(roots["ARCHIVE"]).rglob("build.json")):
+    archive = Path(roots["ARCHIVE"])
+    paths = list((archive / "experiments").glob("build*/build.json"))
+    paths += list((archive / "e-batch").glob("build*/build.json"))
+    for path in sorted(paths):
         data = load_json(path)
         public = public_value(data, symbols)
         binaries = public.get("binaries", {})
@@ -108,8 +139,10 @@ def _outputs(directory, receipt, roots):
     for name in ("provenance.json", "success.json", "failure.json", "build.json",
                  "build-success.json", "logs/command.json", "command.json"):
         path = directory / name
-        if path.is_file() and not any(item["path"] == reference(path, roots)["path"] for item in result):
-            result.append(reference(path, roots))
+        if path.is_file():
+            item = reference(path, roots)
+            if not any((old["root"], old["path"]) == (item["root"], item["path"]) for old in result):
+                result.append(item)
     for name, expected in receipt.get("teaching_hashes", {}).items():
         if expected is not None:
             result.append(reference(directory / "learner" / name, roots, expected))
@@ -135,7 +168,7 @@ def extract_run(directory: Path, roots: dict, mappings: dict[str, Path]) -> dict
     return {"group_id": group_id, "kind": "generation" if "parent" in provenance else "measurement",
             "status": "success" if receipt else "missing_evidence",
             "scheme": provenance.get("run", {}).get("scheme", "not-applicable"),
-            "parent_group_id": None, "config": _config(inputs, run, roots, symbols),
+            "parent_group_id": None, "config": _config(inputs, run, roots, symbols, mappings),
             "commands": commands, "build": build, "inputs": inputs,
             "outputs": _outputs(directory, receipt, roots), "report_refs": [],
             "source_commit": provenance.get("source_commit"),

@@ -1,0 +1,22 @@
+{
+  "datasets": [
+    "hand-long-60"
+  ],
+  "dict": {
+    "path": "${EXTERNAL_0}/data/out/base.lx",
+    "sha256": "e09a8a93d04066714457e331f4591bd9b564c885a8d60968c22f87b9192baa7b"
+  },
+  "engine_tunes": {
+    "max_keys": 96
+  },
+  "learning_mode": "cold",
+  "manifest": "${REPO}/assets/eval/manifest.json",
+  "purpose": "diagnostic",
+  "recipe_version": 1,
+  "schema_version": 1,
+  "schemes": [
+    "quanpin",
+    "xiaohe"
+  ],
+  "seed": 20260930
+}

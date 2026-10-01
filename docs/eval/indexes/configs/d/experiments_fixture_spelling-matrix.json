@@ -1,0 +1,24 @@
+{
+  "datasets": [
+    "spell"
+  ],
+  "dict": {
+    "path": "tiny.lx",
+    "sha256": "eba94772a36d5a89e51a38d133bb6a3d1f42c07ddc5aeb96c09569939e8b2022"
+  },
+  "engine_tunes": {},
+  "grid": {
+    "axis": "abbrev_penalty",
+    "kind": "spelling",
+    "target_subset": "abbrev"
+  },
+  "learning_mode": "cold",
+  "manifest": "manifest.json",
+  "purpose": "scan",
+  "recipe_version": 1,
+  "schema_version": 1,
+  "schemes": [
+    "quanpin"
+  ],
+  "seed": 20260930
+}

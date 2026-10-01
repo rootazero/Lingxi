@@ -3,17 +3,14 @@
     "spell"
   ],
   "dict": {
-    "path": "tiny.lx",
+    "path": "${ARCHIVE}/experiments/fixture-v3/tiny.lx",
     "sha256": "eba94772a36d5a89e51a38d133bb6a3d1f42c07ddc5aeb96c09569939e8b2022"
   },
-  "engine_tunes": {},
-  "grid": {
-    "axis": "abbrev_penalty",
-    "kind": "spelling",
-    "target_subset": "abbrev"
+  "engine_tunes": {
+    "abbrev_penalty": -3.5
   },
   "learning_mode": "cold",
-  "manifest": "manifest.json",
+  "manifest": "${INDEX}/manifests/d/8123d2f0293942f58f51bd3686cffa0175e91e4f3234127975a3eaf1fb4b2384-066937bec37df4f161aae1b6257404c9aacf685acf938242fefe9c500d7cb29b.json",
   "purpose": "scan",
   "recipe_version": 1,
   "schema_version": 1,

@@ -10,12 +10,11 @@
     "max_keys": 96
   },
   "learning_mode": "cold",
-  "manifest": "${REPO}/assets/eval/manifest.json",
+  "manifest": "${INDEX}/manifests/d/53b11419e3cd7fd5410a6f0957763140b9f77e20a44bcb798ef531197d0b08f6-ae8ec0a701f07b3af208a34d357c23d6ad8209b19f8ab0520e8b782906c2c8fc.json",
   "purpose": "diagnostic",
   "recipe_version": 1,
   "schema_version": 1,
   "schemes": [
-    "quanpin",
     "xiaohe"
   ],
   "seed": 20260930

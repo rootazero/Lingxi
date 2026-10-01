@@ -1,0 +1,25 @@
+{
+  "datasets": [
+    "heldout-lccc-development-eligible-quanpin-fuzzy"
+  ],
+  "dict": {
+    "path": "${EXTERNAL_0}/data/out/base.lx",
+    "sha256": "e09a8a93d04066714457e331f4591bd9b564c885a8d60968c22f87b9192baa7b"
+  },
+  "engine_tunes": {
+    "correction_enabled": 1,
+    "fuzzy_in_ing": 1,
+    "fuzzy_n_l": 1,
+    "fuzzy_penalty": -0.69,
+    "fuzzy_z_zh": 1
+  },
+  "learning_mode": "cold",
+  "manifest": "${INDEX}/manifests/e/3bc949fb6c24666e44d679a078014e6154f9c4737c5956f8165e873345769609-92c10304d451bf5f23766a313e82243d3e189fc4e9f18403cb3eafa545a228a0.json",
+  "purpose": "scan",
+  "recipe_version": 1,
+  "schema_version": 1,
+  "schemes": [
+    "quanpin"
+  ],
+  "seed": 20260930
+}

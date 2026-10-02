@@ -3,6 +3,7 @@
 - 日期：2026-09-19
 - 状态：设计已逐节确认；计划 1（分期 0–1）已实施合入 main；2026-09-20 按计划 2 的 brainstorm 修订 §5.3、§6.1、§6.2、§7.2、§7.3、§9、§12、附录 B，修订处标「2026-09-20 修订」；同日按计划 3 的 brainstorm 修订 §7.1–7.5、§9.2、§10、§11、§12、附录 B，修订处标「2026-09-20 修订（计划 3）」；计划 3（分期 3）已实施合入 main（2026-09-20，fast-forward 至 eda9cfc）；2026-09-21 修订 §1、§3「子项目顺序」与宿主称谓（定位改为 AI 输入法，AI + 语音移入 Rust 层为第一优先，macOS 成为第一个宿主），修订处标「2026-09-21 修订」；2026-09-23 按分期 3.5（拼写可信度）brainstorm 修订 §2、§4、§5.3、§6.3、§7.1–7.5、§9.2、§11、§12、§13、§14、附录 B，修订处标「2026-09-23 修订（分期 3.5）」；计划 3.5（分期 3.5）已实施合入 main（2026-09-23，fast-forward 至 3f30927），评测见 docs/eval/2026-09-23-phase-3-5.md；2026-09-23 按方向修订 spec（私有仓库 `docs/superpowers/specs/2026-09-23-lingxi-direction-revision-design.md`）修订 §1、§2、§3、§5.3、§13，修订处标「2026-09-23 修订（方向）」；同日终审修补 §1 首段第 6 行、§5.2、§5.3、§7.2；2026-09-24 修订（分期 4）：学习与落盘设计定案（R1–R8），待实施；修订 §2、§3、§4、§5.2、§5.3、§6.1、§6.3、§7.2–7.5、§8、§10、§11、§12、§13、附录 B，修订处标「2026-09-24 修订（分期 4）」；同日按独立审查修补 §4、§5.3、§7.2–7.5、§8、§11–§13、附录 B；复审修补 §4、§8.1–8.2、§11、§12；计划 4（分期 4）已实施合入 main（2026-09-24，fast-forward 至 cc26811；双线：引擎接线与排序 / 学习 crate 与落盘），评测见 docs/eval/2026-09-24-phase-4.md；2026-09-24 修订（分期 4，句首上下文）：分期 4 整分支评审发现句首的个人学习永不生效（`reset()` 后连选 50 次首选不变），裁决为句首以保留前文 `<s>` 进个人 n-gram；修订 §7.2、§7.4、§8.1–8.3、§11.1、§11.2、§13，修订处标「2026-09-24 修订（分期 4，句首上下文）」；已在分支实施并重测门槛，评测见 docs/eval/2026-09-24-phase-4-sentence-start.md（已合入 main，dac05ba）
 - 2026-09-26 修订（学习数据安全）：[设计](2026-09-26-learning-data-safety-design.md) 已在 2026-09-27 实施并通过独立审查修补与最终门禁，代码 `976f127`；见 [验收报告](../../eval/2026-09-26-learning-data-safety.md)。
+- 2026-10-02 修订（多双拼方案）：[多双拼方案与自定义映射设计](2026-10-02-multiple-double-pinyin-custom-mapping-design.md) 的对话设计已批准，书面 spec 待用户审核，未实施；修订 §2、§5.3、§7.1、§7.5、附录 A 的双拼与 `InputScheme` 表述，修订处标「2026-10-02 修订（多双拼方案）」，细则以该 spec 为准。
 - 上游文档：`/Volumes/TBU/Workspace/Lingxi/Lingxi_Architecture_Notes.md`（整体架构笔记）与 `/Volumes/TBU/Workspace/Lingxi/CLAUDE.md`（项目宪法）
 - 本文只覆盖第一个子项目：平台无关的 Rust 中文转换引擎。lingxi-ai（编排运行时）、lingxi-ffi（C ABI）、macOS 宿主、语音、iOS 键盘扩展各自另立 spec（2026-09-23 修订（方向）：原写「AI 与语音（Rust 层）、macOS 输入法（IMKit + FFI 桥接）、iOS 键盘扩展」；2026-09-21 修订：原列「iOS 键盘 UI、FFI 桥接、AI 云端、语音、macOS 输入法」）。
 
@@ -32,7 +33,7 @@ v1 目标：给定按键序列（全拼或小鹤双拼），在毫秒级内返�
 - 神经重排；只留 `SentenceScorer` 接缝。
 - `Continuation`（AI 续写）对象、AI 调度与 generation 属 `lingxi-ai`，不属引擎；引擎只暴露 `SentenceScorer` 接缝（2026-09-23 修订（方向））。
 - 词库下载、校验、更新逻辑（宿主子项目负责）。
-- 其他双拼方案（自然码、微软、搜狗）；结构上只是加表。
+- 其他双拼方案（自然码、微软、搜狗）；结构上只是加表（2026-10-02 修订（多双拼方案）：此条被 [多双拼方案与自定义映射设计](2026-10-02-multiple-double-pinyin-custom-mapping-design.md) 替代——小鹤、自然码、微软、搜狗四个内置方案与自定义映射共用同一编译表与解码器，不再列为 v2 候选）。
 - 学习数据的多设备合并；上屏后撤销窗口（librime 3 秒退格、qingjian 最近 4 次）；`predictions()` 联想里混入个人 bigram（2026-09-27 修订（C 批）：用户词统一视图已承载快照与增量）。
 
 ## 3. 关键决策与理由
@@ -109,7 +110,7 @@ v1 目标：给定按键序列（全拼或小鹤双拼），在毫秒级内返�
 ```
 lingxi-format     .lx 容器：header、分节表、零拷贝 Table<T>/Text、写入器。无兄弟依赖
      ▲
-lingxi-pinyin     音节表、音节 trie、SyllableSpec、双拼 Scheme 解码（小鹤表）
+lingxi-pinyin     音节表、音节 trie、SyllableSpec、双拼 Scheme 解码（小鹤表；2026-10-02 修订（多双拼方案）：改为四个内置方案与自定义映射的编译表，见多双拼 spec）
      ▲
 lingxi-dict       词库视图：u16 音节键排序数组加词槽，按位置二分收窄（2026-09-24 修订（分期 4）：原写「；多词库聚合查询」，两本词典的聚合改由引擎侧 `Lexicon` 承担，§7.5）
      ▲
@@ -193,6 +194,7 @@ tools/corpus      Python：维基与 LCCC 下载、OpenCC 繁转简、清洗切�
 
 ### 7.1 输入前端（`lingxi-pinyin`）
 - `InputScheme::QuanPin | ShuangPin(Scheme)`。`Scheme` 表驱动：声母键表、韵母键表（一键可对应多个韵母）、零声母规则。v1 只带小鹤表（附录 A）。
+  - 2026-10-02 修订（多双拼方案）：本条与代码中的 `ShuangPin(&'static Scheme)` 被 [多双拼方案与自定义映射设计](2026-10-02-multiple-double-pinyin-custom-mapping-design.md) 替代，改为 `InputScheme::QuanPin | DoublePinyin(DoublePinyinScheme)`：`DoublePinyinScheme` 是不可变句柄（内置 `Xiaohe` / `Ziranma` / `Microsoft` / `Sogou` 或 `Custom(Arc<CompiledDoublePinyinTable>)`），无全局 registry；`InputScheme` 失去 `Copy`、保留 `Clone`。解码结果仍是 canonical 音节 id 与 `SyllableSpec`，下文「下游不知道双拼存在」、模糊音与邻键纠错规则不变；无效键对与 unsupported 音节返回空边、不回退全拼。
 - 双拼解码：两键一音节，`(声母键, 韵母键)` 展开为候选音节，按音节表过滤，方案设计保证过滤后唯一；结尾单键是半音节（声母区间）。解码结果与全拼同为 `SyllableSpec` 序列，下游不知道双拼存在。
 - 全拼：不预先定死切分。在按键偏移上建**音节 DAG**：从每个偏移出发，trie 给出所有合法完整音节边与前缀边（声母简拼、半音节）；撇号强制边界。
 - 无法解释的按键（如全拼开头的 `i`、双拼无效键对）产生占位边，两种方案统一长度 1，文本为原始字母；只在某个按键偏移没有任何真实入弧时才加（2026-09-20 修订（计划 3）：原写双拼一对；双拼的末尾半音节边随时能重新对齐，「一对」反而需要对齐状态，`placeholder_len` 随之删除）。
@@ -269,6 +271,7 @@ pub struct Frame {
 pub struct Candidate { pub text: TextRef, pub key_span: u16, pub kind: CandidateKind }
 pub enum TextRef { Static { word_id: u32 }, Owned(String) }
 pub enum CandidateKind { Sentence, Word, Char, Raw, Completion }   // Completion：2026-09-23 修订（分期 3.5）
+// 2026-10-02 修订（多双拼方案）：新增唯一方案切换入口 `Engine::set_scheme(InputScheme) -> Frame`——行为相同（`same_behavior`）为真正 no-op：保留当前句柄与全部状态、不安装调用方句柄、返回当前帧；行为不同清除整个未提交 composition 及其派生的 lattice、preedit、候选，保留 last_commit、词典、学习数据，不调用 reset()；EngineConfig 随 InputScheme 失去 Copy。见多双拼 spec §8
 pub struct EngineConfig { scheme: InputScheme, beam_width, span_candidates, abbrev_span_candidates, max_candidates, /* 其余见附录 B */ }
 // 2026-09-23 修订（分期 3.5）：EngineConfig 新增 abbrev_penalty、partial_penalty、fuzzy_penalty、correction_penalty、
 // correction_enabled、fuzzy_z_zh … fuzzy_uan_uang（11 项）、completion_min_syllables、completion_candidates
@@ -521,6 +524,8 @@ pub enum LearnError { Io(std::io::Error), Persist { file: String, source: std::i
 - `/Volumes/TBU/Github/KeyboardKit`：tag `8.9.0` 及以前为 MIT 源码；与本子项目无关，留给 UI 子项目。
 
 ## 附录 A：小鹤双拼映射（公开方案事实）
+
+2026-10-02 修订（多双拼方案）：小鹤表改为内置常量编译表之一，与自然码、微软、搜狗同列；四表的来源与许可记录在 `assets/licenses/`，规则见 [多双拼方案与自定义映射设计](2026-10-02-multiple-double-pinyin-custom-mapping-design.md) §10。下表仍是小鹤方案的行为说明。
 
 声母：`zh → v`，`ch → i`，`sh → u`，其余同字母。
 

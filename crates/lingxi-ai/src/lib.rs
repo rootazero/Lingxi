@@ -3,9 +3,11 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod error;
+pub mod session;
 pub mod types;
 
 pub use error::AiError;
+pub use session::{SessionOutput, SessionState};
 pub use types::{
     Generation, Intent, PrivacyContext, ProviderKind, ProviderRequest, ProviderResult, RequestId,
     Sequence, SessionId, Source, Track, VoiceEvent, VoicePhase,

@@ -18,6 +18,12 @@ macro_rules! id_type {
                 self.0
             }
         }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self(0)
+            }
+        }
     };
 }
 

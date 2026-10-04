@@ -1,7 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use lingxi_ai::{
-    Generation, Intent, RequestId, Scheduler, SchedulerConfig, SchedulerEffect, Source, Track,
+    Generation, Intent, ProviderRequest, Scheduler, SchedulerConfig, SchedulerEffect, Sequence,
+    SessionId, SessionOutput, SessionState, Source, Track, VoiceEvent, VoicePhase,
 };
 
 fn text_entry(source: Source, text: &str) -> Intent {
@@ -18,6 +19,35 @@ fn rewrite(source: Source, text: &str) -> Intent {
     }
 }
 
+fn voice_event(
+    session_id: SessionId,
+    sequence: u64,
+    phase: VoicePhase,
+    text: Option<&str>,
+    now_ms: u64,
+) -> VoiceEvent {
+    VoiceEvent::new(
+        session_id,
+        Sequence::new(sequence),
+        phase,
+        text.map(str::to_owned),
+        now_ms,
+    )
+    .unwrap()
+}
+
+fn apply_voice(
+    session: &mut SessionState,
+    scheduler: &mut Scheduler,
+    event: VoiceEvent,
+) -> (SessionOutput, Vec<SchedulerEffect>) {
+    let phase = event.phase().clone();
+    let now_ms = event.now_ms();
+    let output = session.apply_voice(event).unwrap();
+    let effects = scheduler.dispatch_session_at(output.clone(), phase, now_ms);
+    (output, effects)
+}
+
 fn wake(effects: &[SchedulerEffect]) -> (Generation, u64) {
     effects
         .iter()
@@ -31,7 +61,7 @@ fn wake(effects: &[SchedulerEffect]) -> (Generation, u64) {
         .expect("effects should contain a wake deadline")
 }
 
-fn request(effects: &[SchedulerEffect]) -> &lingxi_ai::ProviderRequest {
+fn request(effects: &[SchedulerEffect]) -> &ProviderRequest {
     effects
         .iter()
         .find_map(|effect| match effect {
@@ -47,6 +77,12 @@ fn has_request(effects: &[SchedulerEffect]) -> bool {
         .any(|effect| matches!(effect, SchedulerEffect::ProviderRequest(_)))
 }
 
+fn has_wake(effects: &[SchedulerEffect]) -> bool {
+    effects
+        .iter()
+        .any(|effect| matches!(effect, SchedulerEffect::WakeAt { .. }))
+}
+
 #[test]
 fn default_config_uses_the_fixed_initial_windows_and_limit() {
     let config = SchedulerConfig::default();
@@ -59,175 +95,387 @@ fn default_config_uses_the_fixed_initial_windows_and_limit() {
 }
 
 #[test]
-fn keyboard_track_a_never_creates_or_schedules_ai_work() {
-    let mut scheduler = Scheduler::new(SchedulerConfig::default());
+fn multiple_partials_use_each_real_arrival_time_without_a_timer_side_channel() {
+    let config = SchedulerConfig::default();
+    let mut session = SessionState::new();
+    let mut scheduler = Scheduler::new(config);
+    let session_id = SessionId::new(10);
 
-    let effects = scheduler.dispatch(text_entry(Source::Keyboard, "nihao"));
-
-    assert_eq!(
-        effects,
-        vec![SchedulerEffect::Noop {
-            generation: Generation::new(0),
-        }]
+    apply_voice(
+        &mut session,
+        &mut scheduler,
+        voice_event(session_id, 1, VoicePhase::Started, None, 1_000),
     );
-    assert!(!has_request(&effects));
+    let (first_output, first) = apply_voice(
+        &mut session,
+        &mut scheduler,
+        voice_event(session_id, 2, VoicePhase::Partial, Some("今"), 1_010),
+    );
+    let (first_generation, first_deadline) = wake(&first);
+    assert_eq!(first_generation, first_output.generation());
+    assert_eq!(first_deadline, 1_010 + config.voice_debounce_ms());
+
+    let (second_output, second) = apply_voice(
+        &mut session,
+        &mut scheduler,
+        voice_event(session_id, 3, VoicePhase::Partial, Some("今天"), 1_030),
+    );
+    let (second_generation, second_deadline) = wake(&second);
+    assert_eq!(second_generation, second_output.generation());
+    assert_eq!(second_deadline, 1_030 + config.voice_debounce_ms());
+
+    assert!(!has_request(
+        &scheduler.timer_fired(first_generation, first_deadline)
+    ));
+    assert!(!has_request(
+        &scheduler.timer_fired(second_generation, second_deadline - 1)
+    ));
+    let ready = scheduler.timer_fired(second_generation, second_deadline);
+    assert_eq!(request(&ready).input(), "今天");
 }
 
 #[test]
-fn voice_partials_are_debounced_and_latest_text_replaces_pending_work() {
+fn committed_voice_update_uses_the_committed_merge_window() {
     let config = SchedulerConfig::default();
-    let voice_delay = config.voice_debounce_ms();
+    let mut session = SessionState::new();
     let mut scheduler = Scheduler::new(config);
+    let session_id = SessionId::new(11);
 
-    let first = scheduler.dispatch(text_entry(Source::Voice, "今"));
-    let (first_generation, first_deadline) = wake(&first);
-    assert_eq!(first_deadline, voice_delay);
+    apply_voice(
+        &mut session,
+        &mut scheduler,
+        voice_event(session_id, 1, VoicePhase::Started, None, 2_000),
+    );
+    let (output, effects) = apply_voice(
+        &mut session,
+        &mut scheduler,
+        voice_event(session_id, 2, VoicePhase::Committed, Some("今天"), 2_040),
+    );
+    let (generation, deadline) = wake(&effects);
 
-    let early = scheduler.timer_fired(first_generation, 20);
-    assert!(!has_request(&early));
+    assert_eq!(generation, output.generation());
+    assert_eq!(deadline, 2_040 + config.committed_merge_ms());
+    assert!(!has_request(
+        &scheduler.timer_fired(generation, deadline - 1)
+    ));
+    let ready = scheduler.timer_fired(generation, deadline);
+    assert_eq!(request(&ready).track(), Track::B);
+    assert_eq!(request(&ready).input(), "今天");
+}
 
-    let second = scheduler.dispatch(text_entry(Source::Voice, "今天"));
-    let (second_generation, second_deadline) = wake(&second);
-    assert!(second_generation > first_generation);
-    assert_eq!(second_deadline, 20 + voice_delay);
+#[test]
+fn keyboard_track_a_propagates_generation_and_invalidates_pending_track_b() {
+    let mut scheduler = Scheduler::new(SchedulerConfig::default());
+    let pending = scheduler.dispatch_at(
+        text_entry(Source::Voice, "待失效"),
+        Generation::new(7),
+        3_000,
+    );
+    let (old_generation, old_deadline) = wake(&pending);
 
-    let stale = scheduler.timer_fired(first_generation, first_deadline + 1_000);
-    assert!(!has_request(&stale));
+    let track_a = scheduler.dispatch_at(
+        text_entry(Source::Keyboard, "nihao"),
+        Generation::new(8),
+        3_010,
+    );
 
-    let ready = scheduler.timer_fired(second_generation, second_deadline);
-    let ready_request = request(&ready);
-    assert_eq!(ready_request.track(), Track::B);
-    assert_eq!(ready_request.input(), "今天");
+    assert_eq!(scheduler.current_generation(), Generation::new(8));
+    assert!(!has_wake(&track_a));
+    assert!(!has_request(
+        &scheduler.timer_fired(old_generation, old_deadline + 100)
+    ));
+}
+
+#[test]
+fn session_generation_is_rebased_after_keyboard_track_a_changes_global_generation() {
+    let mut session = SessionState::new();
+    let mut scheduler = Scheduler::new(SchedulerConfig::default());
+    let session_id = SessionId::new(13);
+
+    apply_voice(
+        &mut session,
+        &mut scheduler,
+        voice_event(session_id, 1, VoicePhase::Started, None, 3_500),
+    );
+    let (partial_output, _) = apply_voice(
+        &mut session,
+        &mut scheduler,
+        voice_event(session_id, 2, VoicePhase::Partial, Some("输入中"), 3_510),
+    );
+    assert_eq!(partial_output.generation(), Generation::new(2));
+
+    scheduler.dispatch_at(
+        text_entry(Source::Keyboard, "keyboard"),
+        Generation::new(3),
+        3_520,
+    );
+    let (cancelled_output, _) = apply_voice(
+        &mut session,
+        &mut scheduler,
+        voice_event(session_id, 3, VoicePhase::Cancelled, None, 3_530),
+    );
+
+    assert_eq!(cancelled_output.generation(), Generation::new(3));
+    assert_eq!(scheduler.current_generation(), Generation::new(4));
+}
+
+#[test]
+fn voice_cancel_and_failure_propagate_generation_and_cancel_provider_work() {
+    for terminal_phase in [
+        VoicePhase::Cancelled,
+        VoicePhase::Failed {
+            code: "asr_timeout".to_owned(),
+        },
+    ] {
+        let config = SchedulerConfig::default();
+        let mut session = SessionState::new();
+        let mut scheduler = Scheduler::new(config);
+        let session_id = SessionId::new(12);
+
+        apply_voice(
+            &mut session,
+            &mut scheduler,
+            voice_event(session_id, 1, VoicePhase::Started, None, 4_000),
+        );
+        let (_, pending) = apply_voice(
+            &mut session,
+            &mut scheduler,
+            voice_event(session_id, 2, VoicePhase::Partial, Some("旧文本"), 4_010),
+        );
+        let (old_generation, deadline) = wake(&pending);
+        let issued = scheduler.timer_fired(old_generation, deadline);
+        let old_request = request(&issued).clone();
+
+        let (terminal_output, terminal_effects) = apply_voice(
+            &mut session,
+            &mut scheduler,
+            voice_event(session_id, 3, terminal_phase, None, 4_100),
+        );
+
+        assert_eq!(scheduler.current_generation(), terminal_output.generation());
+        assert!(terminal_effects.iter().any(|effect| {
+            matches!(
+                effect,
+                SchedulerEffect::Cancel {
+                    request_id,
+                    generation,
+                } if *request_id == old_request.request_id()
+                    && *generation == old_request.generation()
+            )
+        }));
+        assert!(!has_request(
+            &scheduler.timer_fired(old_generation, deadline + 1_000)
+        ));
+    }
 }
 
 #[test]
 fn early_late_and_duplicate_timers_emit_at_most_one_request() {
-    let mut scheduler = Scheduler::new(SchedulerConfig::default());
-    let scheduled = scheduler.dispatch(text_entry(Source::Voice, "天气"));
+    let config = SchedulerConfig::default();
+    let mut scheduler = Scheduler::new(config);
+    let scheduled =
+        scheduler.dispatch_at(text_entry(Source::Voice, "天气"), Generation::new(1), 5_000);
     let (generation, deadline_ms) = wake(&scheduled);
+    assert_eq!(deadline_ms, 5_000 + config.voice_debounce_ms());
 
-    let early = scheduler.timer_fired(generation, deadline_ms.saturating_sub(1));
-    assert!(!has_request(&early));
-
+    assert!(!has_request(
+        &scheduler.timer_fired(generation, deadline_ms - 1)
+    ));
     let late = scheduler.timer_fired(generation, deadline_ms + 25);
-    let late_request = request(&late);
-    assert_eq!(late_request.generation(), generation);
-
-    let duplicate = scheduler.timer_fired(generation, deadline_ms + 50);
-    assert!(!has_request(&duplicate));
+    assert_eq!(request(&late).generation(), generation);
+    assert!(!has_request(
+        &scheduler.timer_fired(generation, deadline_ms + 50)
+    ));
 }
 
 #[test]
 fn only_explicit_intents_route_to_track_c() {
-    let mut scheduler = Scheduler::new(SchedulerConfig::default());
+    let config = SchedulerConfig::default();
 
-    let voice = scheduler.dispatch(text_entry(Source::Voice, "普通听写"));
+    let mut voice_scheduler = Scheduler::new(config);
+    let voice = voice_scheduler.dispatch_at(
+        text_entry(Source::Voice, "普通听写"),
+        Generation::new(1),
+        6_000,
+    );
     let (voice_generation, voice_deadline) = wake(&voice);
     assert_eq!(
-        request(&scheduler.timer_fired(voice_generation, voice_deadline)).track(),
+        request(&voice_scheduler.timer_fired(voice_generation, voice_deadline)).track(),
         Track::B
     );
 
-    let explicit = scheduler.dispatch(rewrite(Source::Voice, "请润色"));
+    let mut rewrite_scheduler = Scheduler::new(config);
+    let explicit =
+        rewrite_scheduler.dispatch_at(rewrite(Source::Voice, "请润色"), Generation::new(1), 6_100);
     let (explicit_generation, explicit_deadline) = wake(&explicit);
     assert_eq!(
-        request(&scheduler.timer_fired(explicit_generation, explicit_deadline)).track(),
+        request(&rewrite_scheduler.timer_fired(explicit_generation, explicit_deadline)).track(),
         Track::C
     );
 
-    let action = scheduler.dispatch(Intent::Action {
-        source: Source::Clipboard,
-        command: "translate".to_owned(),
-    });
+    let mut action_scheduler = Scheduler::new(config);
+    let action = action_scheduler.dispatch_at(
+        Intent::Action {
+            source: Source::Clipboard,
+            command: "translate".to_owned(),
+        },
+        Generation::new(1),
+        6_200,
+    );
     let (action_generation, action_deadline) = wake(&action);
     assert_eq!(
-        request(&scheduler.timer_fired(action_generation, action_deadline)).track(),
+        request(&action_scheduler.timer_fired(action_generation, action_deadline)).track(),
         Track::C
     );
 }
 
 #[test]
-fn stale_track_c_timer_does_not_issue_after_a_new_generation() {
-    let mut scheduler = Scheduler::new(SchedulerConfig::default());
+fn explicit_track_c_outranks_later_replaceable_track_b() {
+    let config = SchedulerConfig::default();
+    let mut scheduler = Scheduler::new(config);
 
-    let old = scheduler.dispatch(rewrite(Source::Voice, "旧任务"));
-    let (old_generation, old_deadline) = wake(&old);
-    let current = scheduler.dispatch(rewrite(Source::Voice, "新任务"));
-    let (current_generation, current_deadline) = wake(&current);
+    let explicit =
+        scheduler.dispatch_at(rewrite(Source::Voice, "请改写"), Generation::new(20), 7_000);
+    let (track_c_generation, track_c_deadline) = wake(&explicit);
 
-    let stale = scheduler.timer_fired(old_generation, old_deadline + 1_000);
-    assert!(!has_request(&stale));
+    let later_track_b = scheduler.dispatch_at(
+        text_entry(Source::Voice, "新的 partial"),
+        Generation::new(21),
+        7_050,
+    );
+    assert!(!has_wake(&later_track_b));
 
-    let ready = scheduler.timer_fired(current_generation, current_deadline);
-    assert_eq!(request(&ready).input(), "新任务");
+    let track_c_ready = scheduler.timer_fired(track_c_generation, track_c_deadline);
+    let track_c_request = request(&track_c_ready);
+    assert_eq!(track_c_request.generation(), Generation::new(20));
+    assert_eq!(track_c_request.track(), Track::C);
+    assert_eq!(track_c_request.input(), "请改写");
 }
 
 #[test]
-fn a_new_generation_logically_cancels_and_replaces_track_b_request() {
-    let mut scheduler = Scheduler::new(SchedulerConfig::default());
+fn invalidated_track_c_is_reclaimed_before_later_explicit_work() {
+    let config = SchedulerConfig::default();
+    let mut scheduler = Scheduler::new(config);
 
-    let first = scheduler.dispatch(text_entry(Source::Voice, "第一版"));
+    let stale = scheduler.dispatch_at(
+        rewrite(Source::Keyboard, "旧任务"),
+        Generation::new(30),
+        8_000,
+    );
+    let (stale_generation, stale_deadline) = wake(&stale);
+    let stale_request = request(&scheduler.timer_fired(stale_generation, stale_deadline)).clone();
+
+    let invalidated = scheduler.dispatch_at(
+        text_entry(Source::Keyboard, "new input"),
+        Generation::new(31),
+        stale_deadline + 10,
+    );
+    assert!(invalidated.iter().any(|effect| {
+        matches!(
+            effect,
+            SchedulerEffect::Cancel {
+                request_id,
+                generation,
+            } if *request_id == stale_request.request_id()
+                && *generation == stale_request.generation()
+        )
+    }));
+
+    let first = scheduler.dispatch_at(
+        rewrite(Source::Keyboard, "新任务一"),
+        Generation::new(32),
+        stale_deadline + 20,
+    );
+    let second = scheduler.dispatch_at(
+        rewrite(Source::Keyboard, "新任务二"),
+        Generation::new(33),
+        stale_deadline + 30,
+    );
+    let (first_generation, first_deadline) = wake(&first);
+    let (second_generation, second_deadline) = wake(&second);
+
+    assert!(!has_request(
+        &scheduler.timer_fired(stale_generation, stale_deadline)
+    ));
+    assert_eq!(
+        request(&scheduler.timer_fired(first_generation, first_deadline)).input(),
+        "新任务一"
+    );
+    assert_eq!(
+        request(&scheduler.timer_fired(second_generation, second_deadline)).input(),
+        "新任务二"
+    );
+}
+
+#[test]
+fn track_c_capacity_is_bounded_until_an_invalidation_reclaims_it() {
+    let config = SchedulerConfig::default();
+    let limit = config.track_c_max_in_flight();
+    let mut scheduler = Scheduler::new(config);
+
+    for index in 0..limit {
+        let effects = scheduler.dispatch_at(
+            rewrite(Source::Keyboard, &format!("任务 {index}")),
+            Generation::new(index as u64 + 1),
+            9_000 + index as u64,
+        );
+        assert!(has_wake(&effects));
+    }
+
+    let overflow = scheduler.dispatch_at(
+        rewrite(Source::Keyboard, "超限任务"),
+        Generation::new(limit as u64 + 1),
+        9_100,
+    );
+    assert!(!has_wake(&overflow));
+
+    scheduler.dispatch_at(
+        text_entry(Source::Keyboard, "invalidate"),
+        Generation::new(limit as u64 + 2),
+        9_110,
+    );
+    let after_reclaim = scheduler.dispatch_at(
+        rewrite(Source::Keyboard, "恢复容量"),
+        Generation::new(limit as u64 + 3),
+        9_120,
+    );
+    assert!(has_wake(&after_reclaim));
+}
+
+#[test]
+fn a_new_track_b_generation_cancels_and_replaces_an_issued_request() {
+    let config = SchedulerConfig::default();
+    let mut scheduler = Scheduler::new(config);
+
+    let first = scheduler.dispatch_at(
+        text_entry(Source::Voice, "第一版"),
+        Generation::new(40),
+        10_000,
+    );
     let (first_generation, first_deadline) = wake(&first);
     let first_ready = scheduler.timer_fired(first_generation, first_deadline);
-    let first_request_id = request(&first_ready).request_id();
+    let first_request = request(&first_ready).clone();
 
-    let replacement = scheduler.dispatch(text_entry(Source::Voice, "第二版"));
+    let replacement = scheduler.dispatch_at(
+        text_entry(Source::Voice, "第二版"),
+        Generation::new(41),
+        10_050,
+    );
     assert!(replacement.iter().any(|effect| {
         matches!(
             effect,
             SchedulerEffect::Cancel {
                 request_id,
                 generation,
-            } if *request_id == first_request_id && *generation == first_generation
+            } if *request_id == first_request.request_id()
+                && *generation == first_request.generation()
         )
     }));
     let (replacement_generation, replacement_deadline) = wake(&replacement);
-
-    let duplicate_old_timer = scheduler.timer_fired(first_generation, replacement_deadline + 100);
-    assert!(!has_request(&duplicate_old_timer));
+    assert_eq!(replacement_deadline, 10_050 + config.voice_debounce_ms());
 
     let replacement_ready = scheduler.timer_fired(replacement_generation, replacement_deadline);
     let replacement_request = request(&replacement_ready);
-    assert_ne!(replacement_request.request_id(), first_request_id);
+    assert_ne!(replacement_request.request_id(), first_request.request_id());
     assert_eq!(replacement_request.input(), "第二版");
-}
-
-#[test]
-fn track_c_has_an_explicit_concurrency_limit() {
-    let config = SchedulerConfig::default();
-    let limit = config.track_c_max_in_flight();
-    let mut scheduler = Scheduler::new(config);
-
-    for index in 0..limit {
-        let effects = scheduler.dispatch(rewrite(Source::Keyboard, &format!("任务 {index}")));
-        let (generation, deadline) = wake(&effects);
-        assert_eq!(
-            request(&scheduler.timer_fired(generation, deadline)).track(),
-            Track::C
-        );
-    }
-
-    let overflow = scheduler.dispatch(rewrite(Source::Keyboard, "超限任务"));
-    assert_eq!(
-        overflow,
-        vec![SchedulerEffect::Noop {
-            generation: Generation::new(limit as u64),
-        }]
-    );
-}
-
-#[test]
-fn cancellation_effect_keeps_original_request_identity() {
-    let mut scheduler = Scheduler::new(SchedulerConfig::default());
-    let first = scheduler.dispatch(text_entry(Source::Voice, "旧内容"));
-    let (generation, deadline) = wake(&first);
-    let issued = scheduler.timer_fired(generation, deadline);
-    let id = request(&issued).request_id();
-
-    let replaced = scheduler.dispatch(text_entry(Source::Voice, "新内容"));
-
-    assert!(replaced.contains(&SchedulerEffect::Cancel {
-        request_id: RequestId::new(id.get()),
-        generation,
-    }));
 }

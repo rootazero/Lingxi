@@ -28,6 +28,20 @@ pub enum SessionOutput {
     },
 }
 
+impl SessionOutput {
+    /// 此输出对应的 session 状态 generation。
+    #[must_use]
+    pub const fn generation(&self) -> Generation {
+        match self {
+            Self::Noop { generation }
+            | Self::PreviewChanged { generation, .. }
+            | Self::FinalReady { generation, .. }
+            | Self::Cancelled { generation }
+            | Self::Failed { generation, .. } => *generation,
+        }
+    }
+}
+
 /// lingxi-ai 语音 session 状态。
 #[derive(Debug)]
 pub struct SessionState {

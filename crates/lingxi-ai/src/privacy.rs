@@ -1,0 +1,229 @@
+//! Privacy policy for Intent routing and pre-cloud PII sanitization.
+//!
+//! spec §7：密码框/安全输入禁止云端；显式云端操作必须先经本地脱敏；
+//! 断网或 Full Access 不可用时保留 L1；Provider 失败时原始 final 优先于精炼结果。
+//! Rust 不保存完整云端响应或完整宿主文档。
+
+use crate::{Intent, PrivacyContext};
+
+const REDACTED: &str = "[REDACTED]";
+
+/// Privacy 拒绝原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RejectReason {
+    /// 安全输入（密码框 / 安全文本输入）禁止云端请求。
+    SecureInputForbidsCloud,
+}
+
+impl RejectReason {
+    /// 稳定的机器可读代码。
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::SecureInputForbidsCloud => "secure_input_forbids_cloud",
+        }
+    }
+}
+
+/// 隐私路由决策；这是隐私分类，不是 Track A/B/C 路由。
+///
+/// - `LocalEntry`：纯键盘文本输入；不进入 AI；不需要脱敏。
+/// - `LocalProcessing`：本地 AI 处理；不允许上云；不需要脱敏（数据不离开设备）。
+/// - `CloudProcessing`：本地或云端处理；云端前必须经过 `sanitized_text` 脱敏。
+/// - `Rejected`：隐私策略拒绝当前 Intent（典型为安全输入 + 显式云端意图）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RouteDecision {
+    LocalEntry { sanitized_text: String },
+    LocalProcessing { sanitized_text: String },
+    CloudProcessing { sanitized_text: String },
+    Rejected { reason: RejectReason },
+}
+
+impl RouteDecision {
+    /// 此决策是否允许文本上云。
+    #[must_use]
+    pub const fn allows_cloud(&self) -> bool {
+        matches!(self, Self::CloudProcessing { .. })
+    }
+
+    /// 此决策是否允许任何 AI 处理（本地或云端）。
+    #[must_use]
+    pub const fn allows_ai(&self) -> bool {
+        !matches!(self, Self::Rejected { .. })
+    }
+}
+
+/// Intent → 隐私决策的纯函数；不读取时钟、线程或网络。
+pub struct PrivacyPolicy;
+
+impl PrivacyPolicy {
+    /// 在 `[PrivacyPolicy::route]` 内部复用的脱敏入口（用于属性测试）。
+    #[must_use]
+    pub fn sanitize_for_cloud(text: &str) -> String {
+        sanitize_for_cloud(text)
+    }
+
+    /// 依据 PrivacyContext 与 Intent 决定隐私路径与脱敏文本。
+    ///
+    /// 决策表：
+    /// | Intent       | secure | cloud-capable? | result           |
+    /// |--------------|--------|----------------|------------------|
+    /// | TextEntry    | any    | any            | LocalEntry       |
+    /// | Rewrite/Act. | yes    | yes            | Rejected         |
+    /// | Rewrite/Act. | any    | no             | LocalProcessing  |
+    /// | Rewrite/Act. | no     | yes            | CloudProcessing  |
+    #[must_use]
+    pub fn route(context: &PrivacyContext, intent: &Intent) -> RouteDecision {
+        match intent {
+            Intent::TextEntry { text, .. } => RouteDecision::LocalEntry {
+                sanitized_text: text.clone(),
+            },
+            Intent::Rewrite { text, .. } | Intent::Action { command: text, .. } => {
+                let cloud_capable = context.allow_cloud && context.full_access;
+                if context.secure_input && cloud_capable {
+                    return RouteDecision::Rejected {
+                        reason: RejectReason::SecureInputForbidsCloud,
+                    };
+                }
+                if cloud_capable {
+                    RouteDecision::CloudProcessing {
+                        sanitized_text: sanitize_for_cloud(text),
+                    }
+                } else {
+                    RouteDecision::LocalProcessing {
+                        sanitized_text: text.clone(),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 对称、确定性的本地 PII 脱敏；只命中中国手机号、中国身份证与电子邮件本地部分。
+///
+/// - 中国大陆手机号：11 位连续数字，以 `1` 开头。
+/// - 中国大陆身份证号：18 位纯数字，或 17 位数字 + `X` / `x`。
+/// - 电子邮件：`<local>@<domain>` 形式；保留 local 前 2 个字符与完整 domain，
+///   中间替换为 `[REDACTED]`。
+///
+/// 其它数字与非数字文本原样保留，避免过度脱敏（信用卡、IPv4、URL 等保留
+/// 给后续 spec 按需扩展）。
+#[must_use]
+pub fn sanitize_for_cloud(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut result = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+
+        // 电子邮件：检查 `local@domain` 形态；为避免重复 push local 字符，
+        // 先把已追加的 local 段截掉，再以脱敏后的版本替换。
+        if c == '@' && i > 0 {
+            let local_start = email_local_start(&chars, i);
+            let domain_end = email_domain_end(&chars, i + 1);
+            if local_start < i && domain_end > i + 1 {
+                let local_byte_len: usize =
+                    chars[local_start..i].iter().map(|c| c.len_utf8()).sum();
+                result.truncate(result.len() - local_byte_len);
+                let kept_local: String = chars[local_start..i].iter().take(2).collect();
+                let domain: String = chars[i + 1..domain_end].iter().collect();
+                result.push_str(&kept_local);
+                result.push_str(REDACTED);
+                result.push('@');
+                result.push_str(&domain);
+                i = domain_end;
+                continue;
+            }
+        }
+
+        if c.is_ascii_digit() {
+            let start = i;
+            while i < chars.len() && chars[i].is_ascii_digit() {
+                i += 1;
+            }
+            let digits: String = chars[start..i].iter().collect();
+
+            // 17 位数字 + 紧随的 X / x：身份证号（最后一位校验位）。
+            if digits.len() == 17 && i < chars.len() && (chars[i] == 'X' || chars[i] == 'x') {
+                result.push_str(REDACTED);
+                i += 1;
+                continue;
+            }
+
+            if is_cn_phone(&digits) || is_cn_id_card_18_digits(&digits) {
+                result.push_str(REDACTED);
+            } else {
+                result.push_str(&digits);
+            }
+            continue;
+        }
+
+        result.push(c);
+        i += 1;
+    }
+    result
+}
+
+fn is_cn_phone(digits: &str) -> bool {
+    digits.len() == 11 && digits.starts_with('1') && digits.chars().all(|c| c.is_ascii_digit())
+}
+
+fn is_cn_id_card_18_digits(digits: &str) -> bool {
+    digits.len() == 18 && digits.chars().all(|c| c.is_ascii_digit())
+}
+
+fn email_local_start(chars: &[char], at_pos: usize) -> usize {
+    let mut start = at_pos;
+    while start > 0 {
+        let prev = chars[start - 1];
+        if prev.is_ascii_alphanumeric() || prev == '.' || prev == '_' || prev == '+' || prev == '-'
+        {
+            start -= 1;
+        } else {
+            break;
+        }
+    }
+    start
+}
+
+fn email_domain_end(chars: &[char], start: usize) -> usize {
+    let mut end = start;
+    while end < chars.len() {
+        let c = chars[end];
+        if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+            end += 1;
+        } else {
+            break;
+        }
+    }
+    end
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phone_redacted_in_cloud_path() {
+        assert_eq!(sanitize_for_cloud("电话 13800138000"), "电话 [REDACTED]");
+    }
+
+    #[test]
+    fn id_card_with_x_check_digit_redacted() {
+        assert_eq!(sanitize_for_cloud("ID 11010519491231002X"), "ID [REDACTED]");
+    }
+
+    #[test]
+    fn email_local_part_truncated_to_two_chars() {
+        assert_eq!(
+            sanitize_for_cloud("写信 me@example.com"),
+            "写信 me[REDACTED]@example.com"
+        );
+    }
+
+    #[test]
+    fn non_pii_text_is_unchanged() {
+        let raw = "今天天气不错，去公园散步吧";
+        assert_eq!(sanitize_for_cloud(raw), raw);
+    }
+}

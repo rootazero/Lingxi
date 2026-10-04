@@ -38,6 +38,15 @@ pub enum AiError {
         provider: &'static str,
         code: String,
     },
+    /// Edit Transaction 的 generation 已过期或事务已不在 Pending。
+    #[error("edit transaction {transaction_id} is stale")]
+    EditTransactionStale { transaction_id: u64 },
+    /// Edit Transaction 校验失败：session / anchor / head 与记录不符。
+    #[error("edit transaction {transaction_id} rejected: {reason}")]
+    EditTransactionRejected {
+        transaction_id: u64,
+        reason: &'static str,
+    },
 }
 
 impl AiError {
@@ -53,6 +62,8 @@ impl AiError {
             Self::ProviderResultStale { .. } => "provider_result_stale",
             Self::ProviderKindMismatch { .. } => "provider_kind_mismatch",
             Self::ProviderFailed { code, .. } => code.as_str(),
+            Self::EditTransactionStale { .. } => "edit_transaction_stale",
+            Self::EditTransactionRejected { .. } => "edit_transaction_rejected",
         }
     }
 }

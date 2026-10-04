@@ -2,14 +2,18 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod continuation;
 pub mod error;
+pub mod provider;
 mod route;
 pub mod scheduler;
 pub mod session;
 pub mod types;
 
+pub use continuation::Continuation;
 pub use error::AiError;
-pub use scheduler::{Scheduler, SchedulerConfig, SchedulerEffect};
+pub use provider::{LanguageModelProvider, MockProvider, ProviderCapabilities, SpeechProvider};
+pub use scheduler::{AiRuntime, Scheduler, SchedulerConfig, SchedulerEffect};
 pub use session::{SessionOutput, SessionState};
 pub use types::{
     Generation, Intent, PrivacyContext, ProviderKind, ProviderRequest, ProviderResult, RequestId,

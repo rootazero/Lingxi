@@ -1,9 +1,11 @@
 //! 宿主时间与 generation 驱动的 AI 调度纯状态机。
 
+use std::collections::HashMap;
+
 use crate::route::{Route, route};
 use crate::{
-    Generation, Intent, ProviderKind, ProviderRequest, RequestId, SessionOutput, Source, Track,
-    VoicePhase,
+    AiError, Continuation, Generation, Intent, ProviderKind, ProviderRequest, ProviderResult,
+    RequestId, SessionOutput, Source, Track, VoicePhase,
 };
 
 const DEFAULT_VOICE_DEBOUNCE_MS: u64 = 75;
@@ -77,6 +79,7 @@ pub enum SchedulerEffect {
         generation: Generation,
         text: String,
     },
+    Continuation(Continuation),
     Cancel {
         request_id: RequestId,
         generation: Generation,
@@ -348,6 +351,181 @@ impl Scheduler {
             generation: self.generation,
         }
     }
+}
+
+/// Scheduler 与 Provider request registry 的宿主侧组合门面。
+#[derive(Debug)]
+pub struct AiRuntime {
+    scheduler: Scheduler,
+    requests: HashMap<RequestId, RequestRecord>,
+    continuation: Option<Continuation>,
+}
+
+impl Default for AiRuntime {
+    fn default() -> Self {
+        Self::new(SchedulerConfig::default())
+    }
+}
+
+impl AiRuntime {
+    #[must_use]
+    pub fn new(config: SchedulerConfig) -> Self {
+        Self {
+            scheduler: Scheduler::new(config),
+            requests: HashMap::new(),
+            continuation: None,
+        }
+    }
+
+    pub fn dispatch_at(
+        &mut self,
+        intent: Intent,
+        generation: Generation,
+        now_ms: u64,
+    ) -> Vec<SchedulerEffect> {
+        let previous_generation = self.scheduler.current_generation();
+        let effects = self.scheduler.dispatch_at(intent, generation, now_ms);
+        self.finish_scheduler_step(effects, previous_generation)
+    }
+
+    pub fn dispatch_session_at(
+        &mut self,
+        output: SessionOutput,
+        phase: VoicePhase,
+        now_ms: u64,
+    ) -> Vec<SchedulerEffect> {
+        let previous_generation = self.scheduler.current_generation();
+        let effects = self.scheduler.dispatch_session_at(output, phase, now_ms);
+        self.finish_scheduler_step(effects, previous_generation)
+    }
+
+    pub fn timer_fired(&mut self, generation: Generation, now_ms: u64) -> Vec<SchedulerEffect> {
+        let effects = self.scheduler.timer_fired(generation, now_ms);
+        self.record_effects(&effects);
+        effects
+    }
+
+    /// 验证并应用一个 Provider 结果。
+    ///
+    /// 未知 request 返回 not-found；取消、完成、旧 generation 或错误 identity
+    /// 均不能更新可见状态。Track C 失败退化为原始输入文本。
+    pub fn deliver(&mut self, result: ProviderResult) -> Result<Vec<SchedulerEffect>, AiError> {
+        let request_id = result.request_id();
+        let Some(record) = self.requests.get(&request_id) else {
+            return Err(AiError::ProviderRequestNotFound {
+                request_id: request_id.get(),
+            });
+        };
+        if record.status != RequestStatus::Active
+            || result.generation() != record.request.generation()
+            || record.request.generation() != self.scheduler.current_generation()
+        {
+            return Err(AiError::ProviderResultStale {
+                request_id: request_id.get(),
+            });
+        }
+        if result.provider_kind() != record.request.provider_kind() {
+            return Err(AiError::ProviderKindMismatch {
+                request_id: request_id.get(),
+                expected: record.request.provider_kind().name(),
+                actual: result.provider_kind().name(),
+            });
+        }
+
+        let request = record.request.clone();
+        if let Some(record) = self.requests.get_mut(&request_id) {
+            record.status = RequestStatus::Completed;
+        }
+        self.apply_provider_output(request, result.into_output())
+    }
+
+    #[must_use]
+    pub fn continuation(&self) -> Option<&Continuation> {
+        self.continuation.as_ref()
+    }
+
+    #[must_use]
+    pub const fn current_generation(&self) -> Generation {
+        self.scheduler.current_generation()
+    }
+
+    fn finish_scheduler_step(
+        &mut self,
+        mut effects: Vec<SchedulerEffect>,
+        previous_generation: Generation,
+    ) -> Vec<SchedulerEffect> {
+        self.record_effects(&effects);
+        if self.scheduler.current_generation() != previous_generation {
+            self.hide_continuation(&mut effects);
+        }
+        effects
+    }
+
+    fn record_effects(&mut self, effects: &[SchedulerEffect]) {
+        for effect in effects {
+            match effect {
+                SchedulerEffect::ProviderRequest(request) => {
+                    self.requests.insert(
+                        request.request_id(),
+                        RequestRecord {
+                            request: request.clone(),
+                            status: RequestStatus::Active,
+                        },
+                    );
+                }
+                SchedulerEffect::Cancel { request_id, .. } => {
+                    if let Some(record) = self.requests.get_mut(request_id) {
+                        record.status = RequestStatus::Cancelled;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn hide_continuation(&mut self, effects: &mut Vec<SchedulerEffect>) {
+        if let Some(continuation) = self.continuation.as_mut()
+            && continuation.hide()
+        {
+            effects.push(SchedulerEffect::Continuation(continuation.clone()));
+        }
+    }
+
+    fn apply_provider_output(
+        &mut self,
+        request: ProviderRequest,
+        output: Result<String, AiError>,
+    ) -> Result<Vec<SchedulerEffect>, AiError> {
+        match (request.track(), output) {
+            (Track::B, Ok(text)) => {
+                let continuation = Continuation::new(request.generation(), text, request.source());
+                self.continuation = Some(continuation.clone());
+                Ok(vec![SchedulerEffect::Continuation(continuation)])
+            }
+            (Track::C, Ok(text)) => Ok(vec![SchedulerEffect::FinalReady {
+                generation: request.generation(),
+                text,
+            }]),
+            (Track::C, Err(_)) => Ok(vec![SchedulerEffect::FinalReady {
+                generation: request.generation(),
+                text: request.input().to_owned(),
+            }]),
+            (Track::B, Err(error)) => Err(error),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct RequestRecord {
+    request: ProviderRequest,
+    status: RequestStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequestStatus {
+    Active,
+    Cancelled,
+    Completed,
 }
 
 #[derive(Debug)]

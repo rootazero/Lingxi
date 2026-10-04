@@ -255,6 +255,10 @@ impl ProviderResult {
     pub fn output(&self) -> Result<&str, &AiError> {
         self.output.as_deref()
     }
+
+    pub(crate) fn into_output(self) -> Result<String, AiError> {
+        self.output
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

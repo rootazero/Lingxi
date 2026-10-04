@@ -16,9 +16,53 @@ cargo run --release -p lingxi-cli -- eval --set assets/eval/hand-200.tsv --schem
 许可：MIT OR Apache-2.0。
 
 ## 组件
-- `crates/`：`lingxi-format`、`lingxi-pinyin`、`lingxi-dict`、`lingxi-lm`（只读语言模型）、`lingxi-engine`、`lingxi-cli`（`lingxi query` 与 `lingxi eval`）
+- `crates/`：`lingxi-format`、`lingxi-pinyin`、`lingxi-dict`、`lingxi-lm`（只读语言模型）、`lingxi-engine`、`lingxi-cli`（`lingxi query` 与 `lingxi eval`）、`lingxi-ai`（AI 编排运行时公共领域类型，详见下节）
 - `tools/lx-build`：数据生产命令行（导入、统计、打包 `.lx`）
 - `tools/corpus`：语料流水线（下载、繁转简切句、留出；Python + uv）
+
+## `lingxi-ai`：AI 编排运行时公共领域类型
+
+`lingxi-ai` 是宿主侧 AI 编排运行时的**纯 Rust 领域类型层**，只暴露按值消费的纯状态机与 trait 边界，不解析文本、不直接调用模型、不接触音频 / 平台 API / 网络 / 系统时钟。所有实现模块（`continuation` / `error` / `privacy` / `provider` / `route` / `scheduler` / `session` / `transaction` / `types`）为私有；宿主只通过 `lingxi_ai::...` 根路径拿到类型。
+
+设计位置见 [`docs/superpowers/specs/2026-10-04-lingxi-ai-design.md`](docs/superpowers/specs/2026-10-04-lingxi-ai-design.md)。完整 crate 契约与逐字段语义以 `crates/lingxi-ai/src/lib.rs` 的模块级文档为准。
+
+### 公共 API 速览（根 re-export）
+
+| 类型 / 实体 | 作用 |
+|---|---|
+| `Intent` (`TextEntry` / `Rewrite` / `Action`) + `Source` (`Keyboard` / `Voice` / `Clipboard`) | 三输入源统一入口 |
+| `Generation`, `SessionId`, `Sequence`, `RequestId`, `TransactionId` | 单调标识 |
+| `PrivacyContext`, `PrivacyPolicy`, `RouteDecision`, `RejectReason`, `sanitize_for_cloud` | 隐私路由与云端前 PII 脱敏 |
+| `Scheduler`, `SchedulerConfig`, `SchedulerEffect`, `AiRuntime` | 单线程、无时钟的纯状态机 |
+| `SessionState`, `SessionOutput`, `VoiceEvent`, `VoicePhase` | 语音事件序列化为 session 输出 |
+| `ProviderRequest`, `ProviderResult`, `ProviderKind`, `Track`, `ProviderCapabilities` | Provider 同步接缝 |
+| `LanguageModelProvider`, `SpeechProvider`, `MockProvider` | Provider trait 与**仅测试**的确定性实现 |
+| `Continuation` | 与普通候选生命周期隔离的 AI 续写对象 |
+| `EditTransaction`, `PendingTransaction`, `AppliedEdit`, `Cursor`, `TargetSnapshot` | 改写 / 纠错的原子事务状态机 |
+| `AiError` | 公共错误，配套 `code()` 给出稳定的机器可读字符串 |
+
+### 关键不变量（宿主必读）
+
+- **纯状态机**：`&mut self` 状态机；不创建线程、不 `tokio::spawn`、不持锁、不持有音频缓冲。
+- **时间由宿主注入**：`now_ms: u64` 是单调时间戳，本 crate 不调任何时钟 API、不起 timer；宿主拥有 timer 资源并经 `AiRuntime::timer_fired` 回调推进。
+- **Generation 单调推进**：每次输入状态变化单调递增；Provider 结果带 generation，不等于当前 generation 一律视为 stale，**丢弃且永不渲染**。
+- **Intent 三源**：`Keyboard` / `Voice`（平台识别后的字符串，非音频）/ `Clipboard` 走同一 `Intent` 通道。
+- **Track A 不在本 crate**：键盘 `TextEntry` 的即时上屏由宿主 L1 引擎负责；Scheduler 在该路径上产生 `Noop`，不调任何 Provider。
+- **隐私门禁必经**：`AiRuntime::dispatch_at` 强制先经 `PrivacyPolicy::route`；`Rejected` 不推进 scheduler generation；`CloudProcessing` 在送入 Scheduler 前用 `sanitize_for_cloud` 替换 Intent 输入文本。
+- **`MockProvider` 仅测试 seam**：宿主（Core ML / Foundation Models / 云端 API）必须自行实现 `LanguageModelProvider` / `SpeechProvider` trait 后注入 runtime；本 crate 不写死任何模型版本。
+- **`sanitize_for_cloud` 边界**：仅命中中国手机号 / 中国身份证（含 `X` 校验位）/ 电子邮件 local 段的本地脱敏；其它数字与文本原样保留，避免过度脱敏。出设备前的 PII 脱敏在 `AiRuntime` 入口强制，本函数在根路径直接暴露给宿主调试与回归测试。
+
+### 门禁命令
+
+`lingxi-ai` 与其它 crate 共用同一套工作区门禁：
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+`lingxi-ai` 自己的根路径 smoke test 见 `crates/lingxi-ai/tests/public_api.rs`，仅使用 `lingxi_ai::...` 根导出，验证宿主实际需要的根 re-export 与关键构造 / 状态机入口。
 
 ## 开发门禁
 

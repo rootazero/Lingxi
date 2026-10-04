@@ -2,10 +2,11 @@
 
 use std::collections::HashMap;
 
+use crate::privacy::{PrivacyPolicy, RouteDecision};
 use crate::route::{Route, route};
 use crate::{
-    AiError, Continuation, Generation, Intent, ProviderKind, ProviderRequest, ProviderResult,
-    RequestId, SessionOutput, Source, Track, VoicePhase,
+    AiError, Continuation, Generation, Intent, PrivacyContext, ProviderKind, ProviderRequest,
+    ProviderResult, RequestId, SessionOutput, Source, Track, VoicePhase,
 };
 
 const DEFAULT_VOICE_DEBOUNCE_MS: u64 = 75;
@@ -354,11 +355,16 @@ impl Scheduler {
 }
 
 /// Scheduler 与 Provider request registry 的宿主侧组合门面。
+///
+/// 托管 PrivacyContext；任何进入 `dispatch_at` 的 Intent 必须先经过
+/// `PrivacyPolicy::route` 才进入 Scheduler。这是 PrivacyPolicy 的执行点——
+/// 外部代码不能绕过它直接构造 ProviderRequest。
 #[derive(Debug)]
 pub struct AiRuntime {
     scheduler: Scheduler,
     requests: HashMap<RequestId, RequestRecord>,
     continuation: Option<Continuation>,
+    privacy_context: PrivacyContext,
 }
 
 impl Default for AiRuntime {
@@ -374,15 +380,48 @@ impl AiRuntime {
             scheduler: Scheduler::new(config),
             requests: HashMap::new(),
             continuation: None,
+            privacy_context: PrivacyContext::local_only(),
         }
     }
 
+    /// 设置 PrivacyContext；返回 self 以便链式构造。
+    /// 后续 `dispatch_at` 调用使用新上下文。
+    #[must_use]
+    pub fn with_privacy_context(mut self, context: PrivacyContext) -> Self {
+        self.privacy_context = context;
+        self
+    }
+
+    /// 运行时更新 PrivacyContext；适用于焦点切换、断网等场景。
+    pub fn set_privacy_context(&mut self, context: PrivacyContext) {
+        self.privacy_context = context;
+    }
+
+    /// 当前 PrivacyContext；主要用于调试与检测。
+    #[must_use]
+    pub const fn privacy_context(&self) -> PrivacyContext {
+        self.privacy_context
+    }
+
+    /// 派发 Intent；先经 `PrivacyPolicy` 路由，Rejected 直接无副作用丢弃。
     pub fn dispatch_at(
         &mut self,
         intent: Intent,
         generation: Generation,
         now_ms: u64,
     ) -> Vec<SchedulerEffect> {
+        // PrivacyPolicy 是 AI 调度必经的门：任何 Intent 都先经路由，
+        // 不允许外部代码绕过。
+        let intent = match self.apply_privacy_policy(intent) {
+            Some(intent) => intent,
+            None => {
+                // 被隐私策略拒绝：发出 Noop，不推进 scheduler generation。
+                // 下一个合法 Intent 会自然推进 generation。
+                return vec![SchedulerEffect::Noop {
+                    generation: self.scheduler.current_generation(),
+                }];
+            }
+        };
         let previous_generation = self.scheduler.current_generation();
         let effects = self.scheduler.dispatch_at(intent, generation, now_ms);
         self.finish_scheduler_step(effects, previous_generation)
@@ -447,6 +486,23 @@ impl AiRuntime {
     #[must_use]
     pub const fn current_generation(&self) -> Generation {
         self.scheduler.current_generation()
+    }
+
+    /// 应用 PrivacyPolicy；不修改 scheduler 状态。
+    ///
+    /// - `Rejected`：返回 `None`；调用方应发出 Noop，不推进 scheduler generation。
+    /// - `CloudProcessing { sanitized_text }`：返回脱敏后的 Intent。
+    /// - `LocalEntry | LocalProcessing`：原样返回 Intent。
+    fn apply_privacy_policy(&self, intent: Intent) -> Option<Intent> {
+        match PrivacyPolicy::route(&self.privacy_context, &intent) {
+            RouteDecision::Rejected { .. } => None,
+            RouteDecision::CloudProcessing { sanitized_text } => {
+                Some(rewrite_intent_text(intent, sanitized_text))
+            }
+            RouteDecision::LocalEntry { .. } | RouteDecision::LocalProcessing { .. } => {
+                Some(intent)
+            }
+        }
     }
 
     fn finish_scheduler_step(
@@ -566,5 +622,22 @@ fn intent_parts(intent: Intent) -> (Source, String) {
     match intent {
         Intent::TextEntry { source, text } | Intent::Rewrite { source, text } => (source, text),
         Intent::Action { source, command } => (source, command),
+    }
+}
+
+/// 用脱敏后的文本替换 Intent 的输入；只命中携带用户内容的 Rewrite / Action。
+/// TextEntry 不携带可脱敏的隐私相关字段（spec §7 路由为 LocalEntry）。
+fn rewrite_intent_text(intent: Intent, sanitized: String) -> Intent {
+    match intent {
+        Intent::Rewrite { source, .. } => Intent::Rewrite {
+            source,
+            text: sanitized,
+        },
+        Intent::Action { source, .. } => Intent::Action {
+            source,
+            command: sanitized,
+        },
+        // PrivacyPolicy 已保证此分支不会出现；保留兜底。
+        other => other,
     }
 }

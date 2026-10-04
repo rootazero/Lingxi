@@ -261,7 +261,7 @@ impl ProviderResult {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PrivacyContext {
     pub allow_cloud: bool,
     pub secure_input: bool,

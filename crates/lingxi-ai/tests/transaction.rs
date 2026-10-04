@@ -44,7 +44,7 @@ fn fresh_apply_transitions_to_applied_and_returns_the_recorded_text() {
 }
 
 #[test]
-fn generation_mismatch_is_atomically_rejected_with_stale_error() {
+fn generation_mismatch_transitions_to_stale_with_stale_error() {
     let anchor = cursor(1, 0);
     let head = cursor(1, 4);
     let mut tx = pending(2, 5, 1, anchor, head);
@@ -54,8 +54,10 @@ fn generation_mismatch_is_atomically_rejected_with_stale_error() {
         .apply("x", Generation::new(6), &target)
         .expect_err("current generation differs from recorded generation");
     assert_eq!(err.code(), "edit_transaction_stale");
-    assert!(matches!(tx, EditTransaction::Rejected { .. }));
+    // 状态语义：generation mismatch → Stale 终态；与 EditTransactionStale 错误码对齐。
+    assert!(tx.is_stale());
     assert!(!tx.is_pending());
+    assert!(!tx.is_rejected());
 }
 
 #[test]
@@ -69,7 +71,9 @@ fn session_mismatch_is_atomically_rejected() {
         .apply("y", Generation::new(2), &target)
         .expect_err("target session differs from recorded session");
     assert_eq!(err.code(), "edit_transaction_rejected");
-    assert!(matches!(tx, EditTransaction::Rejected { .. }));
+    assert!(tx.is_rejected());
+    assert!(!tx.is_pending());
+    assert!(!tx.is_stale());
 }
 
 #[test]
@@ -87,7 +91,7 @@ fn anchor_cursor_mismatch_is_atomically_rejected() {
         .apply("z", Generation::new(2), &target)
         .expect_err("anchor drift means the recorded range no longer applies");
     assert_eq!(err.code(), "edit_transaction_rejected");
-    assert!(matches!(tx, EditTransaction::Rejected { .. }));
+    assert!(tx.is_rejected());
 }
 
 #[test]
@@ -105,6 +109,7 @@ fn head_cursor_mismatch_is_atomically_rejected() {
         .apply("w", Generation::new(2), &target)
         .expect_err("head drift means the recorded range no longer applies");
     assert_eq!(err.code(), "edit_transaction_rejected");
+    assert!(tx.is_rejected());
 }
 
 #[test]
@@ -138,25 +143,68 @@ fn cancelling_a_pending_transaction_blocks_future_application() {
 }
 
 #[test]
-fn cancelled_or_rejected_transitions_are_terminal() {
+fn terminal_apply_never_mutates_state() {
+    // 文档化的强不变量：终态上的 apply 不改变事务状态。
     let anchor = cursor(0, 0);
     let head = cursor(0, 1);
+    let target = TargetSnapshot::new(SessionId::new(1), anchor, head);
 
+    // Cancelled 路径
     let mut cancelled = pending(8, 1, 1, anchor, head);
     cancelled.cancel();
-    assert!(!cancelled.cancel());
+    let cancelled_before = cancelled.clone();
+    let err = cancelled
+        .apply("x", Generation::new(1), &target)
+        .expect_err("cancelled cannot accept a result");
+    assert_eq!(err.code(), "edit_transaction_stale");
+    assert_eq!(
+        cancelled, cancelled_before,
+        "Cancelled state must not mutate on terminal apply"
+    );
 
+    // Rejected 路径（session mismatch）
     let mut rejected = pending(9, 1, 1, anchor, head);
     let wrong_session = TargetSnapshot::new(SessionId::new(2), anchor, head);
     rejected
         .apply("x", Generation::new(1), &wrong_session)
         .expect_err("should be rejected");
-    // Second apply on a rejected transaction is also stale.
-    let target = TargetSnapshot::new(SessionId::new(1), anchor, head);
+    let rejected_before = rejected.clone();
     let err = rejected
         .apply("y", Generation::new(1), &target)
         .expect_err("rejected must not become applied");
     assert_eq!(err.code(), "edit_transaction_stale");
+    assert_eq!(
+        rejected, rejected_before,
+        "Rejected state must not mutate on terminal apply"
+    );
+
+    // Stale 路径（generation mismatch）
+    let mut stale = pending(10, 1, 1, anchor, head);
+    stale
+        .apply("x", Generation::new(99), &target)
+        .expect_err("should go stale");
+    let stale_before = stale.clone();
+    let err = stale
+        .apply("y", Generation::new(99), &target)
+        .expect_err("stale must remain stale");
+    assert_eq!(err.code(), "edit_transaction_stale");
+    assert_eq!(
+        stale, stale_before,
+        "Stale state must not mutate on terminal apply"
+    );
+
+    // Applied 路径
+    let mut applied = pending(11, 1, 1, anchor, head);
+    applied.apply("first", Generation::new(1), &target).unwrap();
+    let applied_before = applied.clone();
+    let err = applied
+        .apply("second", Generation::new(1), &target)
+        .expect_err("applied cannot accept a second result");
+    assert_eq!(err.code(), "edit_transaction_stale");
+    assert_eq!(
+        applied, applied_before,
+        "Applied state must not mutate on terminal apply"
+    );
 }
 
 #[test]
@@ -170,5 +218,78 @@ fn ai_error_codes_are_distinct_for_stale_and_rejected() {
             reason: "session_mismatch",
         }
         .code()
+    );
+}
+
+#[test]
+fn state_terminal_accessors_partition_the_machine() {
+    // 终态分类互斥：一个事务最多落在 Applied / Cancelled / Rejected / Stale 之一。
+    let anchor = cursor(0, 0);
+    let head = cursor(0, 1);
+    let target = TargetSnapshot::new(SessionId::new(1), anchor, head);
+
+    let mut cancelled = pending(12, 1, 1, anchor, head);
+    cancelled.cancel();
+    assert!(cancelled.is_cancelled());
+    assert!(
+        !cancelled.is_pending()
+            && !cancelled.is_applied()
+            && !cancelled.is_rejected()
+            && !cancelled.is_stale()
+    );
+
+    let mut rejected = pending(13, 1, 1, anchor, head);
+    let wrong_session = TargetSnapshot::new(SessionId::new(2), anchor, head);
+    rejected
+        .apply("x", Generation::new(1), &wrong_session)
+        .unwrap_err();
+    assert!(rejected.is_rejected());
+    assert!(
+        !rejected.is_pending()
+            && !rejected.is_applied()
+            && !rejected.is_cancelled()
+            && !rejected.is_stale()
+    );
+
+    let mut stale = pending(14, 1, 1, anchor, head);
+    stale.apply("x", Generation::new(99), &target).unwrap_err();
+    assert!(stale.is_stale());
+    assert!(
+        !stale.is_pending() && !stale.is_applied() && !stale.is_cancelled() && !stale.is_rejected()
+    );
+
+    let mut applied = pending(15, 1, 1, anchor, head);
+    applied.apply("x", Generation::new(1), &target).unwrap();
+    assert!(applied.is_applied());
+    assert!(
+        !applied.is_pending()
+            && !applied.is_cancelled()
+            && !applied.is_rejected()
+            && !applied.is_stale()
+    );
+}
+
+#[test]
+#[should_panic(expected = "anchor must be <= head")]
+fn pending_transaction_rejects_inverted_range() {
+    // 逆序 range 是编程错误；PendingTransaction::begin 直接 panic。
+    let _ = PendingTransaction::begin(
+        TransactionId::new(50),
+        Generation::new(1),
+        SessionId::new(1),
+        cursor(2, 0),
+        cursor(1, 9),
+    );
+}
+
+#[test]
+#[should_panic(expected = "anchor must be <= head")]
+fn pending_transaction_rejects_same_line_inverted_column() {
+    let _ = PendingTransaction::begin(
+        TransactionId::new(51),
+        Generation::new(1),
+        SessionId::new(1),
+        cursor(0, 5),
+        cursor(0, 4),
     );
 }

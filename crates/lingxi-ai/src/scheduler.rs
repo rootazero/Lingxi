@@ -93,7 +93,6 @@ pub struct Scheduler {
     generation: Generation,
     last_session_generation: Generation,
     next_request_id: RequestId,
-    observed_now_ms: u64,
     track_b: Option<ScheduledRequest>,
     track_c: Vec<ScheduledRequest>,
 }
@@ -106,18 +105,9 @@ impl Scheduler {
             generation: Generation::new(0),
             last_session_generation: Generation::new(0),
             next_request_id: RequestId::new(1),
-            observed_now_ms: 0,
             track_b: None,
             track_c: Vec::new(),
         }
-    }
-
-    /// 兼容入口；使用最近一次宿主注入时间并生成下一个 generation。
-    ///
-    /// 有真实事件时间与 generation 的宿主应调用 [`Self::dispatch_at`]。
-    pub fn dispatch(&mut self, intent: Intent) -> Vec<SchedulerEffect> {
-        let generation = Generation::new(self.generation.get().saturating_add(1));
-        self.dispatch_at(intent, generation, self.observed_now_ms)
     }
 
     /// 使用输入到达时的宿主时间和上游 generation 路由 Intent。
@@ -127,13 +117,16 @@ impl Scheduler {
         generation: Generation,
         now_ms: u64,
     ) -> Vec<SchedulerEffect> {
-        self.observe_time(now_ms);
         if generation <= self.generation {
+            return vec![self.noop()];
+        }
+        let route = route(&intent, self.config);
+        if matches!(route, Route::TrackB { .. }) && !self.track_c.is_empty() {
             return vec![self.noop()];
         }
         self.generation = generation;
 
-        match route(&intent, self.config) {
+        match route {
             Route::TrackA => self.invalidate_all(),
             Route::TrackB { debounce_ms } => {
                 self.schedule_track_b(intent, generation, now_ms, debounce_ms)
@@ -154,28 +147,32 @@ impl Scheduler {
         phase: VoicePhase,
         now_ms: u64,
     ) -> Vec<SchedulerEffect> {
-        self.observe_time(now_ms);
         let source_generation = output.generation();
         if source_generation <= self.last_session_generation {
             return vec![self.noop()];
         }
         self.last_session_generation = source_generation;
-        let generation = Generation::new(
-            self.generation
-                .get()
-                .saturating_add(1)
-                .max(source_generation.get()),
-        );
-        self.generation = generation;
 
         match output {
-            SessionOutput::Noop { .. }
-            | SessionOutput::Cancelled { .. }
-            | SessionOutput::Failed { .. } => self.invalidate_all(),
+            SessionOutput::PreviewChanged { text, .. } if !self.track_c.is_empty() => vec![
+                SchedulerEffect::Preview {
+                    generation: self.generation,
+                    text,
+                },
+                self.noop(),
+            ],
             SessionOutput::PreviewChanged { text, .. } => {
+                let generation = self.advance_session_generation(source_generation);
                 self.schedule_voice_preview(generation, phase, text, now_ms)
             }
+            SessionOutput::Noop { .. }
+            | SessionOutput::Cancelled { .. }
+            | SessionOutput::Failed { .. } => {
+                self.advance_session_generation(source_generation);
+                self.invalidate_all()
+            }
             SessionOutput::FinalReady { text, .. } => {
+                let generation = self.advance_session_generation(source_generation);
                 let mut effects = self.cancel_all();
                 effects.push(SchedulerEffect::FinalReady { generation, text });
                 effects
@@ -185,7 +182,9 @@ impl Scheduler {
 
     /// 接收宿主 timer；早到、已失效和重复 timer 均无副作用。
     pub fn timer_fired(&mut self, generation: Generation, now_ms: u64) -> Vec<SchedulerEffect> {
-        self.observe_time(now_ms);
+        if generation != self.generation {
+            return vec![self.noop()];
+        }
 
         if let Some(scheduled) = self
             .track_c
@@ -264,7 +263,7 @@ impl Scheduler {
         now_ms: u64,
         debounce_ms: u64,
     ) -> Vec<SchedulerEffect> {
-        let mut effects = self.cancel_track_b();
+        let mut effects = self.cancel_all();
         if self.track_c.len() >= self.config.track_c_max_in_flight() {
             effects.push(self.noop());
             return effects;
@@ -334,8 +333,14 @@ impl Scheduler {
         request_id
     }
 
-    fn observe_time(&mut self, now_ms: u64) {
-        self.observed_now_ms = self.observed_now_ms.max(now_ms);
+    fn advance_session_generation(&mut self, source_generation: Generation) -> Generation {
+        self.generation = Generation::new(
+            self.generation
+                .get()
+                .saturating_add(1)
+                .max(source_generation.get()),
+        );
+        self.generation
     }
 
     const fn noop(&self) -> SchedulerEffect {

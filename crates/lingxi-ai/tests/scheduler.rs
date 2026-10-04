@@ -330,7 +330,7 @@ fn only_explicit_intents_route_to_track_c() {
 }
 
 #[test]
-fn explicit_track_c_outranks_later_replaceable_track_b() {
+fn explicit_track_c_outranks_later_replaceable_track_b_without_generation_change() {
     let config = SchedulerConfig::default();
     let mut scheduler = Scheduler::new(config);
 
@@ -343,17 +343,60 @@ fn explicit_track_c_outranks_later_replaceable_track_b() {
         Generation::new(21),
         7_050,
     );
-    assert!(!has_wake(&later_track_b));
+    assert_eq!(
+        later_track_b,
+        vec![SchedulerEffect::Noop {
+            generation: Generation::new(20),
+        }]
+    );
+    assert_eq!(scheduler.current_generation(), Generation::new(20));
 
     let track_c_ready = scheduler.timer_fired(track_c_generation, track_c_deadline);
     let track_c_request = request(&track_c_ready);
-    assert_eq!(track_c_request.generation(), Generation::new(20));
+    assert_eq!(track_c_request.generation(), scheduler.current_generation());
     assert_eq!(track_c_request.track(), Track::C);
     assert_eq!(track_c_request.input(), "请改写");
 }
 
 #[test]
-fn invalidated_track_c_is_reclaimed_before_later_explicit_work() {
+fn session_track_b_preview_does_not_advance_or_invalidate_active_track_c() {
+    let mut session = SessionState::new();
+    let mut scheduler = Scheduler::new(SchedulerConfig::default());
+    let session_id = SessionId::new(14);
+
+    apply_voice(
+        &mut session,
+        &mut scheduler,
+        voice_event(session_id, 1, VoicePhase::Started, None, 7_500),
+    );
+    apply_voice(
+        &mut session,
+        &mut scheduler,
+        voice_event(session_id, 2, VoicePhase::Partial, Some("初始文本"), 7_510),
+    );
+    let explicit = scheduler.dispatch_at(
+        rewrite(Source::Voice, "显式任务"),
+        Generation::new(20),
+        7_520,
+    );
+    let (track_c_generation, track_c_deadline) = wake(&explicit);
+
+    let (_, later_track_b) = apply_voice(
+        &mut session,
+        &mut scheduler,
+        voice_event(session_id, 3, VoicePhase::Partial, Some("后到文本"), 7_530),
+    );
+
+    assert!(!has_wake(&later_track_b));
+    assert_eq!(scheduler.current_generation(), Generation::new(20));
+    assert_eq!(
+        request(&scheduler.timer_fired(track_c_generation, track_c_deadline)).input(),
+        "显式任务"
+    );
+}
+
+#[test]
+fn superseded_track_c_is_cancelled_reclaimed_and_cannot_fire() {
     let config = SchedulerConfig::default();
     let mut scheduler = Scheduler::new(config);
 
@@ -363,83 +406,71 @@ fn invalidated_track_c_is_reclaimed_before_later_explicit_work() {
         8_000,
     );
     let (stale_generation, stale_deadline) = wake(&stale);
-    let stale_request = request(&scheduler.timer_fired(stale_generation, stale_deadline)).clone();
 
-    let invalidated = scheduler.dispatch_at(
-        text_entry(Source::Keyboard, "new input"),
+    let replacement = scheduler.dispatch_at(
+        rewrite(Source::Keyboard, "新任务一"),
         Generation::new(31),
-        stale_deadline + 10,
+        8_010,
     );
-    assert!(invalidated.iter().any(|effect| {
+    let (replacement_generation, replacement_deadline) = wake(&replacement);
+    assert!(!has_request(
+        &scheduler.timer_fired(stale_generation, stale_deadline)
+    ));
+
+    let issued = scheduler.timer_fired(replacement_generation, replacement_deadline);
+    let issued_request = request(&issued).clone();
+    let latest = scheduler.dispatch_at(
+        rewrite(Source::Keyboard, "新任务二"),
+        Generation::new(32),
+        replacement_deadline + 10,
+    );
+    assert!(latest.iter().any(|effect| {
         matches!(
             effect,
             SchedulerEffect::Cancel {
                 request_id,
                 generation,
-            } if *request_id == stale_request.request_id()
-                && *generation == stale_request.generation()
+            } if *request_id == issued_request.request_id()
+                && *generation == issued_request.generation()
         )
     }));
-
-    let first = scheduler.dispatch_at(
-        rewrite(Source::Keyboard, "新任务一"),
-        Generation::new(32),
-        stale_deadline + 20,
-    );
-    let second = scheduler.dispatch_at(
-        rewrite(Source::Keyboard, "新任务二"),
-        Generation::new(33),
-        stale_deadline + 30,
-    );
-    let (first_generation, first_deadline) = wake(&first);
-    let (second_generation, second_deadline) = wake(&second);
-
+    let (latest_generation, latest_deadline) = wake(&latest);
     assert!(!has_request(
-        &scheduler.timer_fired(stale_generation, stale_deadline)
+        &scheduler.timer_fired(replacement_generation, latest_deadline)
     ));
     assert_eq!(
-        request(&scheduler.timer_fired(first_generation, first_deadline)).input(),
-        "新任务一"
-    );
-    assert_eq!(
-        request(&scheduler.timer_fired(second_generation, second_deadline)).input(),
+        request(&scheduler.timer_fired(latest_generation, latest_deadline)).input(),
         "新任务二"
     );
 }
 
 #[test]
-fn track_c_capacity_is_bounded_until_an_invalidation_reclaims_it() {
+fn repeated_track_c_supersession_does_not_exhaust_capacity() {
     let config = SchedulerConfig::default();
-    let limit = config.track_c_max_in_flight();
+    let rounds = config.track_c_max_in_flight() + 3;
     let mut scheduler = Scheduler::new(config);
+    let mut previous = None;
 
-    for index in 0..limit {
+    for index in 0..rounds {
         let effects = scheduler.dispatch_at(
             rewrite(Source::Keyboard, &format!("任务 {index}")),
             Generation::new(index as u64 + 1),
             9_000 + index as u64,
         );
-        assert!(has_wake(&effects));
+        let current = wake(&effects);
+        if let Some((old_generation, old_deadline)) = previous {
+            assert!(!has_request(
+                &scheduler.timer_fired(old_generation, old_deadline)
+            ));
+        }
+        previous = Some(current);
     }
 
-    let overflow = scheduler.dispatch_at(
-        rewrite(Source::Keyboard, "超限任务"),
-        Generation::new(limit as u64 + 1),
-        9_100,
+    let (latest_generation, latest_deadline) = previous.expect("at least one Track C request");
+    assert_eq!(
+        request(&scheduler.timer_fired(latest_generation, latest_deadline)).input(),
+        format!("任务 {}", rounds - 1)
     );
-    assert!(!has_wake(&overflow));
-
-    scheduler.dispatch_at(
-        text_entry(Source::Keyboard, "invalidate"),
-        Generation::new(limit as u64 + 2),
-        9_110,
-    );
-    let after_reclaim = scheduler.dispatch_at(
-        rewrite(Source::Keyboard, "恢复容量"),
-        Generation::new(limit as u64 + 3),
-        9_120,
-    );
-    assert!(has_wake(&after_reclaim));
 }
 
 #[test]

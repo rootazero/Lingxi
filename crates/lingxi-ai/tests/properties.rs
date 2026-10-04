@@ -4,9 +4,12 @@
 //! 生成 random partial / committed / final / cancel / timer / dispatch / deliver /
 //! transaction 操作序列，确保公开 API 的不变式始终成立。
 //!
-//! EditTransaction 子任务（reviewer 反馈 #1）：将 Begin/Apply/Cancel 事务纳入操作
-//! 序列；不变量覆盖 at-most-once applied、cancel blocks applied、terminal apply
-//! no state mutation、mismatch never reaches applied。
+//! EditTransaction 子任务（reviewer 反馈 #1 + round 2）：
+//! - BeginTransaction 存入精确快照（generation/session/anchor/head）；
+//! - ApplyTransaction 把生成的 current/target 字段与快照对比，记录 outcome；
+//! - 不变量：all-match → Applied；gen-only mismatch → Stale；session/anchor/head
+//!   mismatch → Rejected；无 mismatch 能到达 Applied；first Applied 之后的 apply
+//!   不再产生新 AppliedEdit。
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -277,6 +280,59 @@ fn operations() -> impl Strategy<Value = Vec<Operation>> {
     prop::collection::vec(operation(), 1..=48)
 }
 
+/// Begin 时记录的快照，用于 Apply 时做字段对比。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BeginSnapshot {
+    generation: Generation,
+    session: SessionId,
+    anchor: Cursor,
+    head: Cursor,
+}
+
+/// apply 之后的可观察状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OutcomeState {
+    Pending,
+    Applied,
+    Cancelled,
+    Stale,
+    Rejected,
+}
+
+impl OutcomeState {
+    fn from_tx(tx: &EditTransaction) -> Self {
+        match tx {
+            EditTransaction::Pending(_) => Self::Pending,
+            EditTransaction::Applied(_) => Self::Applied,
+            EditTransaction::Cancelled { .. } => Self::Cancelled,
+            EditTransaction::Stale { .. } => Self::Stale,
+            EditTransaction::Rejected { .. } => Self::Rejected,
+        }
+    }
+}
+
+/// apply 之后的错误分类（None 表示 Ok）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OutcomeError {
+    Ok,
+    Stale,
+    Rejected,
+}
+
+/// 单次 ApplyTransaction 的完整 outcome 记录。
+#[derive(Debug, Clone)]
+struct ApplyOutcome {
+    id: u64,
+    before: OutcomeState,
+    after: OutcomeState,
+    error: OutcomeError,
+    gen_matched: bool,
+    session_matched: bool,
+    anchor_matched: bool,
+    head_matched: bool,
+    applied_text: Option<String>,
+}
+
 /// 测试工具：在 AiRuntime + SessionState + EditTransaction 集合上跑操作，记录不变量。
 struct Driver {
     runtime: AiRuntime,
@@ -286,8 +342,17 @@ struct Driver {
     last_cancel_generation: Option<Generation>,
     issued_requests: Vec<IssuedRequest>,
     transactions: HashMap<u64, EditTransaction>,
+    /// 每个事务 Begin 时记录的精确快照；idempotent（重复 Begin 跳过）。
+    begin_snapshots: HashMap<u64, BeginSnapshot>,
+    /// 每次 ApplyTransaction 的 outcome 记录，按时间顺序追加。
+    apply_outcomes: Vec<ApplyOutcome>,
+    /// 每个事务首次成功 Applied 的次数（Pending → Applied 的转换计数）。
     applied_transaction_count: HashMap<u64, usize>,
+    /// 每个事务首次成功 Applied 的文本。
+    first_applied_text: HashMap<u64, String>,
+    /// 被成功 cancel 的事务 id 集合。
     cancelled_transaction_ids: HashSet<u64>,
+    /// 终态上 apply 改变了事务状态的次数；不变量要求 == 0。
     terminal_apply_state_mutations: usize,
 }
 
@@ -308,7 +373,10 @@ impl Driver {
             last_cancel_generation: None,
             issued_requests: Vec::new(),
             transactions: HashMap::new(),
+            begin_snapshots: HashMap::new(),
+            apply_outcomes: Vec::new(),
             applied_transaction_count: HashMap::new(),
+            first_applied_text: HashMap::new(),
             cancelled_transaction_ids: HashSet::new(),
             terminal_apply_state_mutations: 0,
         }
@@ -394,17 +462,30 @@ impl Driver {
                 head_line,
                 head_col,
             } => {
+                // 同一 id 重复 Begin：按幂等处理，跳过第二次。
+                if self.begin_snapshots.contains_key(&id) {
+                    return;
+                }
                 if !cursor_ordered(anchor_line, anchor_col, head_line, head_col) {
                     // 与生产侧一致：begin 拒绝逆序 range。我们不调 begin，直接跳过。
                     return;
                 }
+                let anchor = Cursor::new(anchor_line, anchor_col);
+                let head = Cursor::new(head_line, head_col);
+                let snapshot = BeginSnapshot {
+                    generation: Generation::new(generation),
+                    session: SessionId::new(session),
+                    anchor,
+                    head,
+                };
                 let pending = PendingTransaction::begin(
                     TransactionId::new(id),
-                    Generation::new(generation),
-                    SessionId::new(session),
-                    Cursor::new(anchor_line, anchor_col),
-                    Cursor::new(head_line, head_col),
+                    snapshot.generation,
+                    snapshot.session,
+                    anchor,
+                    head,
                 );
+                self.begin_snapshots.insert(id, snapshot);
                 self.transactions
                     .insert(id, EditTransaction::Pending(pending));
             }
@@ -421,19 +502,63 @@ impl Driver {
                 let Some(tx) = self.transactions.get_mut(&id) else {
                     return;
                 };
+                let Some(snapshot) = self.begin_snapshots.get(&id).copied() else {
+                    return;
+                };
+
+                // 字段对比：把生成的 current/target 与 Begin 快照比较。
+                let gen_matched = current_generation == snapshot.generation.get();
+                let session_matched = target_session == snapshot.session.get();
+                let anchor_matched = target_anchor_line == snapshot.anchor.line()
+                    && target_anchor_col == snapshot.anchor.column();
+                let head_matched = target_head_line == snapshot.head.line()
+                    && target_head_col == snapshot.head.column();
+
                 let before = tx.clone();
                 let target = TargetSnapshot::new(
                     SessionId::new(target_session),
                     Cursor::new(target_anchor_line, target_anchor_col),
                     Cursor::new(target_head_line, target_head_col),
                 );
-                let _ = tx.apply(text.as_str(), Generation::new(current_generation), &target);
-                if !before.is_pending() && *tx != before {
+                let apply_result =
+                    tx.apply(text.as_str(), Generation::new(current_generation), &target);
+                let after = tx.clone();
+
+                let error = match &apply_result {
+                    Ok(_) => OutcomeError::Ok,
+                    Err(AiError::EditTransactionStale { .. }) => OutcomeError::Stale,
+                    Err(AiError::EditTransactionRejected { .. }) => OutcomeError::Rejected,
+                    Err(_) => OutcomeError::Stale, // 其它错误一律按 Stale 处理，避免误判。
+                };
+                let after_state = OutcomeState::from_tx(&after);
+                let applied_text = if after_state == OutcomeState::Applied && before.is_pending() {
+                    Some(text.clone())
+                } else {
+                    None
+                };
+                self.apply_outcomes.push(ApplyOutcome {
+                    id,
+                    before: OutcomeState::from_tx(&before),
+                    after: after_state,
+                    error,
+                    gen_matched,
+                    session_matched,
+                    anchor_matched,
+                    head_matched,
+                    applied_text,
+                });
+
+                if !before.is_pending() && before != after {
                     // 终态上的 apply 不应修改状态；若修改则记一次违规。
                     self.terminal_apply_state_mutations += 1;
                 }
-                if tx.is_applied() {
+
+                // 只在 Pending → Applied 的转换上计数；终态 apply 不再触发计数。
+                if before.is_pending() && after.is_applied() {
                     *self.applied_transaction_count.entry(id).or_insert(0) += 1;
+                    self.first_applied_text
+                        .entry(id)
+                        .or_insert_with(|| text.clone());
                 }
             }
             Operation::CancelTransaction { id } => {
@@ -584,9 +709,9 @@ proptest! {
         }
     }
 
-    // ----- EditTransaction 子任务（reviewer 反馈 #1）-------------------------
+    // ----- EditTransaction 子任务（reviewer 反馈 #1 + round 2）-------------
 
-    /// 不变量 5：每个 EditTransaction 至多成功 Applied 一次。
+    /// 不变量 5：每个 EditTransaction 至多成功 Applied 一次（Pending → Applied 转换计数）。
     #[test]
     fn edit_transaction_applied_at_most_once(final_ops in operations()) {
         let mut driver = Driver::new();
@@ -594,7 +719,7 @@ proptest! {
         for (id, count) in &driver.applied_transaction_count {
             prop_assert!(
                 *count <= 1,
-                "transaction {id} applied {count} times",
+                "transaction {id} transitioned to Applied {count} times",
             );
         }
     }
@@ -624,34 +749,166 @@ proptest! {
         );
     }
 
-    /// 不变量 8：任意到达 Applied 的 apply，其 (generation/session/anchor/head)
-    /// 必须与 Begin 时记录的字段一致；否则状态机已被错误修改。
+    /// 不变量 8：到达 Applied 的 apply 必须所有字段（gen/session/anchor/head）
+    /// 与 Begin 快照完全一致；不允许任何 mismatch 到达 Applied。
     #[test]
-    fn edit_transaction_mismatch_never_reaches_applied(final_ops in operations()) {
+    fn edit_transaction_no_mismatch_reaches_applied(final_ops in operations()) {
         let mut driver = Driver::new();
         driver.run(final_ops);
-        for (id, count) in &driver.applied_transaction_count {
-            if *count == 0 {
-                continue;
-            }
-            let tx = driver.transactions.get(id).expect("transaction tracked");
-            // 必到达 Applied 至少一次：取出 head/anchor/generation/session 验证一致性。
-            if let EditTransaction::Applied(applied) = tx {
-                // 一旦 Applied，则后续 apply 必须保持 Applied。
-                let mut tx_clone = tx.clone();
-                let target = TargetSnapshot::new(
-                    applied.session(),
-                    applied.anchor(),
-                    applied.head(),
-                );
-                let _ = tx_clone.apply(
-                    "post-apply",
-                    applied.generation(),
-                    &target,
+        for outcome in &driver.apply_outcomes {
+            if outcome.after == OutcomeState::Applied {
+                prop_assert!(
+                    outcome.gen_matched,
+                    "transaction {} reached Applied but generation mismatched \
+                     (current={} snapshot gen)",
+                    outcome.id,
+                    if outcome.gen_matched { "matched" } else { "differed" },
                 );
                 prop_assert!(
-                    matches!(tx_clone, EditTransaction::Applied(_)),
-                    "Applied transaction {id} no longer Applied after re-apply at matched fields",
+                    outcome.session_matched,
+                    "transaction {} reached Applied but session mismatched",
+                    outcome.id,
+                );
+                prop_assert!(
+                    outcome.anchor_matched,
+                    "transaction {} reached Applied but anchor mismatched",
+                    outcome.id,
+                );
+                prop_assert!(
+                    outcome.head_matched,
+                    "transaction {} reached Applied but head mismatched",
+                    outcome.id,
+                );
+                prop_assert_eq!(
+                    outcome.error,
+                    OutcomeError::Ok,
+                    "transaction {} reached Applied but error was {:?}",
+                    outcome.id,
+                    outcome.error,
+                );
+                prop_assert!(
+                    outcome.before == OutcomeState::Pending,
+                    "transaction {} reached Applied but before-state was {:?}",
+                    outcome.id,
+                    outcome.before,
+                );
+            }
+        }
+    }
+
+    /// 不变量 9：Pending 上的 apply 的 outcome 必须与字段对比预测一致。
+    /// - all-match → Applied；
+    /// - 仅 generation 不匹配（session/anchor/head 全匹配）→ Stale；
+    /// - 任一 session/anchor/head 不匹配 → Rejected；
+    /// - generation 与 session/anchor/head 同时不匹配时，generation 优先（Stale）。
+    #[test]
+    fn edit_transaction_first_apply_outcome_matches_fields(final_ops in operations()) {
+        let mut driver = Driver::new();
+        driver.run(final_ops);
+        for outcome in &driver.apply_outcomes {
+            if outcome.before != OutcomeState::Pending {
+                continue;
+            }
+            let all_session_range_match = outcome.session_matched
+                && outcome.anchor_matched
+                && outcome.head_matched;
+            if outcome.gen_matched && all_session_range_match {
+                prop_assert_eq!(
+                    outcome.after,
+                    OutcomeState::Applied,
+                    "all fields matched but outcome was {:?} (id={})",
+                    outcome.after,
+                    outcome.id,
+                );
+                prop_assert_eq!(
+                    outcome.error,
+                    OutcomeError::Ok,
+                    "all fields matched but error was {:?} (id={})",
+                    outcome.error,
+                    outcome.id,
+                );
+            } else if !outcome.gen_matched {
+                // generation 不匹配优先 → Stale（即使 session/range 也不匹配）
+                prop_assert_eq!(
+                    outcome.after,
+                    OutcomeState::Stale,
+                    "gen mismatch but outcome was {:?} (id={})",
+                    outcome.after,
+                    outcome.id,
+                );
+                prop_assert_eq!(
+                    outcome.error,
+                    OutcomeError::Stale,
+                    "gen mismatch but error was {:?} (id={})",
+                    outcome.error,
+                    outcome.id,
+                );
+            } else {
+                // generation 匹配但 session/range 任一不匹配 → Rejected
+                prop_assert_eq!(
+                    outcome.after,
+                    OutcomeState::Rejected,
+                    "session/range mismatch (gen matched) but outcome was {:?} (id={})",
+                    outcome.after,
+                    outcome.id,
+                );
+                prop_assert_eq!(
+                    outcome.error,
+                    OutcomeError::Rejected,
+                    "session/range mismatch (gen matched) but error was {:?} (id={})",
+                    outcome.error,
+                    outcome.id,
+                );
+            }
+        }
+    }
+
+    /// 不变量 10：首次成功 Applied 之后的所有 apply 都必须返回 Stale 错误、
+    /// 且不修改事务状态（after == Applied，不产生新 AppliedEdit）。
+    #[test]
+    fn edit_transaction_subsequent_apply_does_not_create_new_applied(
+        final_ops in operations(),
+    ) {
+        let mut driver = Driver::new();
+        driver.run(final_ops);
+        // 找出每个事务首次 Applied 的位置。
+        for id in driver.applied_transaction_count.keys() {
+            let mut first_applied_idx: Option<usize> = None;
+            for (idx, outcome) in driver.apply_outcomes.iter().enumerate() {
+                if outcome.id != *id {
+                    continue;
+                }
+                if first_applied_idx.is_none() && outcome.after == OutcomeState::Applied {
+                    first_applied_idx = Some(idx);
+                    break;
+                }
+            }
+            let Some(first_idx) = first_applied_idx else {
+                continue;
+            };
+            // 检查所有后续 apply：
+            for outcome in &driver.apply_outcomes[first_idx + 1..] {
+                if outcome.id != *id {
+                    continue;
+                }
+                prop_assert_eq!(
+                    outcome.error,
+                    OutcomeError::Stale,
+                    "transaction {} post-first-Applied apply returned {:?} (must be Stale)",
+                    id,
+                    outcome.error,
+                );
+                prop_assert_eq!(
+                    outcome.after,
+                    OutcomeState::Applied,
+                    "transaction {} post-first-Applied apply changed state to {:?}",
+                    id,
+                    outcome.after,
+                );
+                prop_assert!(
+                    outcome.applied_text.is_none(),
+                    "transaction {} post-first-Applied apply produced a new AppliedEdit",
+                    id,
                 );
             }
         }
@@ -659,7 +916,7 @@ proptest! {
 
     // ----- PrivacyPolicy 子任务（reviewer 反馈 #2）-------------------------
 
-    /// 不变量 9：secure_input + cloud-capable 的 Rewrite 必须被 PrivacyPolicy
+    /// 不变量 11：secure_input + cloud-capable 的 Rewrite 必须被 PrivacyPolicy
     /// 拒绝——runtime 不发出任何 ProviderRequest。
     #[test]
     fn privacy_secure_input_rewrite_does_not_issue_request(_unused in 0..1u32) {
@@ -696,7 +953,7 @@ proptest! {
         );
     }
 
-    /// 不变量 10：cloud-capable + 非 secure 的 Rewrite 经过脱敏；ProviderRequest
+    /// 不变量 12：cloud-capable + 非 secure 的 Rewrite 经过脱敏；ProviderRequest
     /// 的输入不再包含原始 PII。
     #[test]
     fn privacy_cloud_rewrite_sanitizes_input(_unused in 0..1u32) {

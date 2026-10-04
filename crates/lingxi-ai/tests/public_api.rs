@@ -278,6 +278,50 @@ fn runtime_rejects_keyboard_text_entry_without_ai_effect() {
     );
 }
 
+#[test]
+fn runtime_rejects_secure_input_cloud_rewrite_without_ai_effect() {
+    // 走 AiRuntime::dispatch_at 入口：secure_input + cloud-capable + Rewrite
+    // 必须被 PrivacyPolicy::route 拒绝，且不能推进 scheduler generation、
+    // 不能产生 ProviderRequest / WakeAt / Continuation / Preview / FinalReady。
+    // 这条用例覆盖顶部注释"PrivacyPolicy 在 AiRuntime 入口处必经"的真实执行点。
+    let mut runtime = AiRuntime::default().with_privacy_context(PrivacyContext {
+        allow_cloud: true,
+        secure_input: true,
+        full_access: true,
+    });
+    let initial_generation = runtime.current_generation();
+
+    let effects = runtime.dispatch_at(
+        Intent::Rewrite {
+            source: Source::Voice,
+            text: "secret".to_owned(),
+        },
+        Generation::new(7),
+        42,
+    );
+
+    // 唯一允许的 effect 是 Noop，且 Noop 的 generation 必须是 scheduler
+    // 当前的 generation（=拒绝前的 generation），而非调度时传入的 7。
+    // 这条断言同时区分了"被 PrivacyPolicy 拒绝"和"被 Scheduler 当作
+    // 旧 generation 静默丢弃"——后者会让 Noop 的 generation 也是 0，
+    // 但 scheduler generation 会被推到 7（见 stale_generation_drop 测试）。
+    assert_eq!(
+        effects.as_slice(),
+        [SchedulerEffect::Noop {
+            generation: initial_generation,
+        }],
+        "secure_input + cloud rewrite must emit exactly one Noop at current scheduler generation, got {effects:?}"
+    );
+
+    // 拒绝路径不推进 scheduler generation：传入 generation=7 不能落地到
+    // runtime 上，否则 PrivacyPolicy 就被绕过了。
+    assert_eq!(
+        runtime.current_generation(),
+        initial_generation,
+        "rejection must not advance scheduler generation"
+    );
+}
+
 // --- EditTransaction：原子事务状态机 -----------------------------------
 
 #[test]

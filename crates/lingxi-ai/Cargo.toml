@@ -1,0 +1,13 @@
+[package]
+name = "lingxi-ai"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "AI 编排运行时公共领域类型"
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror.workspace = true

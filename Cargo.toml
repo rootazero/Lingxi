@@ -15,6 +15,7 @@ lingxi-dict = { path = "crates/lingxi-dict" }
 lingxi-engine = { path = "crates/lingxi-engine" }
 lingxi-lm = { path = "crates/lingxi-lm" }
 lingxi-learning = { path = "crates/lingxi-learning" }
+lingxi-ai = { path = "crates/lingxi-ai" }
 thiserror = "2.0"
 zerocopy = { version = "0.8", features = ["derive"] }
 memmap2 = "0.9"

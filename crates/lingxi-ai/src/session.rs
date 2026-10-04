@@ -29,10 +29,19 @@ pub enum SessionOutput {
 }
 
 /// lingxi-ai 语音 session 状态。
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct SessionState {
     generation: Generation,
     sessions: HashMap<SessionId, VoiceSession>,
+}
+
+impl Default for SessionState {
+    fn default() -> Self {
+        Self {
+            generation: Generation::new(0),
+            sessions: HashMap::new(),
+        }
+    }
 }
 
 impl SessionState {
@@ -136,12 +145,16 @@ impl SessionState {
             });
         };
         if !text.starts_with(session.committed.as_str()) {
+            self.set_last_sequence(session_id, &event);
             return Err(AiError::VoiceCommittedPrefixRegression);
         }
         let current_preview = session.preview_text();
-        let next_preview = text.clone();
+        let state_changed = session.committed != text;
+        let next_partial = merged_partial_after_commit(current_preview.as_str(), text.as_str());
+        let state_changed = state_changed || session.partial != next_partial;
+        let next_preview = preview_text(text.as_str(), next_partial.as_str());
 
-        if current_preview == next_preview {
+        if !state_changed {
             self.set_last_sequence(session_id, &event);
             return Ok(self.noop());
         }
@@ -149,7 +162,7 @@ impl SessionState {
         self.bump_generation();
         if let Some(session) = self.sessions.get_mut(&session_id) {
             session.committed = text;
-            session.partial.clear();
+            session.partial = next_partial;
             session.last_sequence = event.sequence();
             session.generation = self.generation;
         }
@@ -254,10 +267,7 @@ impl VoiceSession {
     }
 
     fn preview_with_partial(&self, partial: &str) -> String {
-        let mut preview = String::with_capacity(self.committed.len() + partial.len());
-        preview.push_str(self.committed.as_str());
-        preview.push_str(partial);
-        preview
+        preview_text(self.committed.as_str(), partial)
     }
 }
 
@@ -267,6 +277,20 @@ enum VoiceSessionStatus {
     Final,
     Cancelled,
     Failed,
+}
+
+fn merged_partial_after_commit(current_preview: &str, committed: &str) -> String {
+    current_preview
+        .strip_prefix(committed)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn preview_text(committed: &str, partial: &str) -> String {
+    let mut preview = String::with_capacity(committed.len() + partial.len());
+    preview.push_str(committed);
+    preview.push_str(partial);
+    preview
 }
 
 fn required_text(event: &VoiceEvent) -> Result<String, AiError> {

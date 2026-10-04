@@ -87,10 +87,94 @@ fn committed_text_merges_with_partial_preview_as_stable_prefix() {
         }
     );
 
+    let advanced_commit = state
+        .apply_voice(event(session_id, 4, VoicePhase::Committed, Some("今天下")))
+        .unwrap();
+    assert_eq!(
+        advanced_commit,
+        SessionOutput::PreviewChanged {
+            generation: Generation::new(start_generation.get() + 3),
+            text: "今天下雨".to_owned(),
+        }
+    );
+
     let error = state
-        .apply_voice(event(session_id, 4, VoicePhase::Committed, Some("今")))
+        .apply_voice(event(session_id, 5, VoicePhase::Committed, Some("今")))
         .expect_err("committed text must not move the stable prefix backward");
     assert_eq!(error.code(), "voice_committed_prefix_regression");
+}
+
+#[test]
+fn committed_after_full_preview_partial_preserves_suffix() {
+    let session_id = SessionId::new(16);
+    let mut state = SessionState::new();
+    let start_generation = start(&mut state, session_id);
+
+    state
+        .apply_voice(event(session_id, 2, VoicePhase::Partial, Some("今天下雨")))
+        .unwrap();
+
+    let committed = state
+        .apply_voice(event(session_id, 3, VoicePhase::Committed, Some("今天")))
+        .unwrap();
+    assert_eq!(
+        committed,
+        SessionOutput::PreviewChanged {
+            generation: Generation::new(start_generation.get() + 2),
+            text: "今天下雨".to_owned(),
+        }
+    );
+
+    let final_output = state
+        .apply_voice(event(session_id, 4, VoicePhase::Final, Some("今天下雨")))
+        .unwrap();
+    assert_eq!(
+        final_output,
+        SessionOutput::FinalReady {
+            generation: Generation::new(start_generation.get() + 3),
+            text: "今天下雨".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn rejected_regression_sequence_blocks_older_events() {
+    let session_id = SessionId::new(17);
+    let mut state = SessionState::new();
+    let start_generation = start(&mut state, session_id);
+
+    state
+        .apply_voice(event(session_id, 2, VoicePhase::Committed, Some("今天")))
+        .unwrap();
+    state
+        .apply_voice(event(session_id, 3, VoicePhase::Partial, Some("下雨")))
+        .unwrap();
+
+    let error = state
+        .apply_voice(event(session_id, 5, VoicePhase::Committed, Some("今")))
+        .expect_err("regression should be rejected");
+    assert_eq!(error.code(), "voice_committed_prefix_regression");
+
+    let older_cancel = state
+        .apply_voice(event(session_id, 4, VoicePhase::Cancelled, None))
+        .unwrap();
+    assert_eq!(
+        older_cancel,
+        SessionOutput::Noop {
+            generation: Generation::new(start_generation.get() + 2),
+        }
+    );
+
+    let next = state
+        .apply_voice(event(session_id, 6, VoicePhase::Partial, Some("下雨了")))
+        .unwrap();
+    assert_eq!(
+        next,
+        SessionOutput::PreviewChanged {
+            generation: Generation::new(start_generation.get() + 3),
+            text: "今天下雨了".to_owned(),
+        }
+    );
 }
 
 #[test]

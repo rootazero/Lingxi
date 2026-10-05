@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "recipe_version": 1,
+  "manifest": "../../../assets/eval/manifest.json",
+  "dict": {"path": "../../../data/out/base.lx", "sha256": "REPLACE_WITH_LOCAL_DICTIONARY_SHA256"},
+  "datasets": ["hand-200", "hand-long-60"],
+  "schemes": ["quanpin", "xiaohe"],
+  "purpose": "acceptance",
+  "learning_mode": "cold",
+  "engine_tunes": {},
+  "seed": 20260930
+}

@@ -1,0 +1,31 @@
+{
+  "datasets": [
+    "cross"
+  ],
+  "dict": {
+    "path": "${ARCHIVE}/experiments/fixture-v2/tiny.lx",
+    "sha256": "eba94772a36d5a89e51a38d133bb6a3d1f42c07ddc5aeb96c09569939e8b2022"
+  },
+  "engine_tunes": {},
+  "learner": {
+    "hashes": {
+      "counts.tsv": "09723f248b78ebd1a7170ce8b16c42766223e505f9a710126030bfbedee48b75",
+      "ngram.tsv": "561983a804e8bd731c6d626c1b03d651a183229cfe219f1b6befc9830856524b",
+      "words.tsv": "37808a8e5f704845dea268dd3cf3777072d1f9a2bf907c5cc775d3370d6a3f2d"
+    },
+    "path": "${ARCHIVE}/experiments/fixture-v2/learning-matrix/subrun-00064/learner"
+  },
+  "learner_config": {
+    "personal_k": 64,
+    "personal_mu_cap": 0.1
+  },
+  "learning_mode": "learner",
+  "manifest": "${INDEX}/manifests/d/8123d2f0293942f58f51bd3686cffa0175e91e4f3234127975a3eaf1fb4b2384-d2914c20e424d56eb73ba9ad92367a2e80cc1b48ee81acde0dba45970a3a2673.json",
+  "purpose": "scan",
+  "recipe_version": 1,
+  "schema_version": 1,
+  "schemes": [
+    "xiaohe"
+  ],
+  "seed": 20260930
+}

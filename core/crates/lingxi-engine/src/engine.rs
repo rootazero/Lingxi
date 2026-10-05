@@ -1,0 +1,371 @@
+//! 引擎门面：事件 → 合成状态 → 词图 → 候选/preedit → `Frame`。按键路径永不 panic、永不
+//! 返回错误：非法键忽略，越界选择回显，上下文变化整体重放。学习接线（挂 learner、上屏回调、
+//! 落盘委托）在 `engine/learning.rs`。
+mod learning;
+
+use lingxi_dict::WordId;
+
+use crate::base::Base;
+use crate::candidates::assemble::assemble;
+use crate::candidates::completion::completions;
+use crate::candidates::prefix::{merge, rank};
+use crate::candidates::sentence::{Sentence, sentences};
+use crate::commit::{LastWord, candidate_segments, raw_segment};
+use crate::composition::{Composition, Push, Segment};
+use crate::config::EngineConfig;
+use crate::constants::{EXPLAIN_LOSERS, SENTENCE_ALTERNATIVES};
+use crate::lattice::Lattice;
+use crate::learner::Learner;
+use crate::lexicon::Lexicon;
+use crate::preedit::build_preedit;
+use crate::scorer::{Context, Scorer};
+use crate::types::{Candidate, CandidateKind, Frame, KeyEvent, TextRef};
+
+pub struct Engine {
+    base: Base,
+    config: EngineConfig,
+    composition: Composition,
+    lattice: Lattice,
+    /// 上一次上屏的末词：下一次合成的首词上下文与个人 n-gram 前文；`reset()` 清空。
+    last_commit: Option<LastWord>,
+    learner: Option<Box<dyn Learner>>,
+    /// 学习开关（默认开）：关时不调 `on_commit`，用户词与个人分照常参与打分。
+    learning: bool,
+    /// 调过 `on_commit` 且此后没有成功的 `persist`（spec §8.3「脏标记归引擎」）。
+    dirty: bool,
+    /// `reset()` 时 `dirty` 为真：提示宿主落盘；任一次 `persist` 调用后清零。
+    reset_pending: bool,
+    /// 上次读到的 `Learner::user_words_epoch`；变了就重解析末词 id。
+    user_epoch: u32,
+}
+
+impl Engine {
+    pub fn new(base: Base, config: EngineConfig) -> Engine {
+        Engine {
+            base,
+            config,
+            composition: Composition::default(),
+            lattice: Lattice::new(Context::Start),
+            last_commit: None,
+            learner: None,
+            learning: true,
+            dirty: false,
+            reset_pending: false,
+            user_epoch: 0,
+        }
+    }
+
+    pub fn config(&self) -> &EngineConfig {
+        &self.config
+    }
+
+    /// 剩余（未上屏）按键。
+    pub fn keys(&self) -> &[u8] {
+        &self.composition.keys
+    }
+
+    /// 本次合成里已上屏的段数。
+    pub fn segment_count(&self) -> usize {
+        self.composition.segments.len()
+    }
+
+    /// 上次上屏的末词（id、文本、规范音节）；`reset()` 后与以占位弧结尾的上屏后为 None。
+    pub fn last_commit(&self) -> Option<&LastWord> {
+        self.last_commit.as_ref()
+    }
+
+    pub fn handle(&mut self, event: KeyEvent) -> Frame {
+        let commit = match event {
+            KeyEvent::Char(key) => {
+                self.push_key(key);
+                None
+            }
+            KeyEvent::Backspace => {
+                self.backspace();
+                None
+            }
+            KeyEvent::Escape => {
+                self.composition.clear();
+                self.settle();
+                None
+            }
+            KeyEvent::Space => self.select(0),
+            KeyEvent::Select(index) => self.select(usize::from(index)),
+            KeyEvent::Enter => self.enter(),
+        };
+        let mut frame = self.frame();
+        frame.commit = commit;
+        frame
+    }
+
+    pub fn reset(&mut self) {
+        self.composition.clear();
+        self.last_commit = None;
+        if self.dirty {
+            self.reset_pending = true;
+        }
+        self.settle();
+    }
+
+    pub fn frame(&self) -> Frame {
+        let (sentences, candidates) = self.candidate_list();
+        // preedit 跟候选首位的整句走（空格上屏的就是它）
+        let preedit = build_preedit(&self.composition, sentences.first());
+        let has_more = candidates.len() > self.config.max_candidates;
+        Frame {
+            preedit,
+            candidates: candidates
+                .into_iter()
+                .take(self.config.max_candidates)
+                .collect(),
+            commit: None,
+            has_more,
+            truncated: self.composition.truncated,
+            persist_hint: self.persist_hint(),
+        }
+    }
+
+    /// 展开面板分页：每次重算全表再切片（缓存留给分期 5）。
+    pub fn candidates(&self, offset: usize, limit: usize) -> Vec<Candidate> {
+        self.candidate_list()
+            .1
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .collect()
+    }
+
+    /// 当前上下文词的 bigram 后继；无语言模型或无上下文词为空。只用静态 bigram，不混个人
+    /// bigram（spec §13）；上下文是用户词时 lingxi-lm 查不到它，为空。
+    pub fn predictions(&self, limit: usize) -> Vec<Candidate> {
+        let (Some(lm), Some(word)) = (self.base.lm.as_ref(), self.context_word()) else {
+            return Vec::new();
+        };
+        let lexicon = self.lexicon();
+        lm.successors(Some(word), limit)
+            .into_iter()
+            .filter(|(word_id, _)| (*word_id as usize) < self.base.dict.len())
+            .map(|(word_id, _)| Candidate {
+                text: TextRef::Static { word_id },
+                key_span: 0,
+                kind: kind_of(&lexicon, word_id),
+            })
+            .collect()
+    }
+
+    pub fn resolve<'a>(&'a self, text: &'a TextRef) -> &'a str {
+        match text {
+            TextRef::Static { word_id } => self.lexicon().text(*word_id).unwrap_or(""),
+            TextRef::Owned(owned) => owned,
+        }
+    }
+
+    /// base 与 learner 用户词典的统一视图。
+    pub(crate) fn lexicon(&self) -> Lexicon<'_> {
+        let user = self.learner.as_deref().and_then(|l| l.user_words());
+        Lexicon::new(&self.base.dict, user)
+    }
+
+    /// 计分器：词图、前缀候选、补全与 explain 共用；带 learner 的用户词与个人分。
+    pub(crate) fn scorer(&self) -> Scorer<'_> {
+        engine_scorer(&self.base, &self.learner, &self.config)
+    }
+
+    /// 中选路径的逐弧分数拆解与落选整句；没有键时为空。
+    pub fn explain(&self) -> crate::explain::Explain {
+        crate::explain::explain(
+            &self.lattice,
+            &self.scorer(),
+            &self.composition.keys,
+            SENTENCE_ALTERNATIVES,
+            EXPLAIN_LOSERS,
+        )
+    }
+
+    fn candidate_list(&self) -> (Vec<Sentence>, Vec<Candidate>) {
+        let scorer = self.scorer();
+        let lexicon = scorer.lexicon();
+        let keys = &self.composition.keys;
+        let sentences = sentences(&self.lattice, &lexicon, keys, SENTENCE_ALTERNATIVES);
+        // R2：前缀词与补全合池，按统一归并键一次排序
+        let mut pool = rank(&scorer, &self.config, keys, self.context());
+        pool.extend(completions(&self.lattice, &scorer, &self.config));
+        let candidates = assemble(&sentences, &merge(pool, &lexicon), &lexicon);
+        (sentences, candidates)
+    }
+
+    fn context_word(&self) -> Option<WordId> {
+        self.composition
+            .last_word()
+            .or(self.last_commit.as_ref().map(|w| w.id))
+    }
+
+    fn context(&self) -> Context {
+        self.context_word().map_or(Context::Start, Context::Word)
+    }
+
+    fn relattice(&mut self) {
+        let ctx = self.context();
+        let scorer = engine_scorer(&self.base, &self.learner, &self.config);
+        self.lattice
+            .rebuild(&scorer, &self.config, &self.composition.keys, ctx);
+    }
+
+    fn push_key(&mut self, key: u8) {
+        if self.composition.push_key(key, self.config.max_keys) == Push::Pushed {
+            let scorer = engine_scorer(&self.base, &self.learner, &self.config);
+            self.lattice
+                .push_key(&scorer, &self.config, &self.composition.keys);
+        }
+    }
+
+    fn backspace(&mut self) {
+        if self.composition.pop_key() {
+            self.lattice.pop_key();
+        } else if self.composition.restore_segment() {
+            self.relattice();
+        }
+    }
+
+    /// 越界回显；全覆盖候选上屏（补全按「覆盖全部剩余键」处理，spec §7.4）；部分候选追加成段并以
+    /// 其为上下文重放。部分候选只会是前缀词（整句总是全覆盖），展开后恰为一段。
+    fn select(&mut self, index: usize) -> Option<String> {
+        let (sentences, candidates) = self.candidate_list();
+        let candidate = candidates.into_iter().nth(index)?;
+        let text = self.resolve(&candidate.text).to_string();
+        let (segments, last) = candidate_segments(&candidate, &sentences, &self.lexicon());
+        let span = usize::from(candidate.key_span);
+        if span < self.composition.keys.len() {
+            let last_word = last.map(|w| w.id);
+            // 部分候选只会是前缀词（`Static`），展开恰为一段；兜底不可达，复用 commit.rs 的
+            // `raw_segment`（`Raw` 段按定义非点选），免得同一个概念两种 `selected`。
+            debug_assert_eq!(
+                segments.len(),
+                1,
+                "partial candidate expands to one segment"
+            );
+            let segment = segments
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| raw_segment(&text));
+            self.composition.commit_partial(segment, last_word, span);
+            self.relattice();
+            return None;
+        }
+        let commit = self.composition.committed_text() + &text;
+        let mut all = self.composition.committed_segments();
+        all.extend(segments);
+        self.finish_commit(all, last);
+        Some(commit)
+    }
+
+    /// 已上屏段文本 + 剩余原始字母；合成为空回显。不调 `on_commit`（spec §7.4）。
+    fn enter(&mut self) -> Option<String> {
+        if self.composition.is_empty() {
+            return None;
+        }
+        let raw = String::from_utf8_lossy(&self.composition.keys).into_owned();
+        let commit = self.composition.committed_text() + &raw;
+        self.last_commit = if self.composition.keys.is_empty() {
+            self.composition.last_segment().and_then(segment_last_word)
+        } else {
+            None
+        };
+        self.composition.clear();
+        self.settle();
+        Some(commit)
+    }
+}
+
+/// 引擎的计分器（带 learner 的用户词与个人分）。只借 base、learner、config 三个字段：`scorer()`
+/// 与重建词图（同时可变借用 `lattice`）共用这一处构造。
+fn engine_scorer<'a>(
+    base: &'a Base,
+    learner: &'a Option<Box<dyn Learner>>,
+    config: &EngineConfig,
+) -> Scorer<'a> {
+    Scorer::for_engine(base, learner.as_deref(), config)
+}
+
+fn segment_last_word(segment: &Segment) -> Option<LastWord> {
+    Some(LastWord {
+        id: segment.last_word?,
+        text: segment.text.clone(),
+        syllables: segment.syllables.clone(),
+    })
+}
+
+fn kind_of(lexicon: &Lexicon<'_>, word_id: WordId) -> CandidateKind {
+    if lexicon.text(word_id).map_or(0, |t| t.chars().count()) == 1 {
+        CandidateKind::Char
+    } else {
+        CandidateKind::Word
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::sample_dictionary;
+    use lingxi_pinyin::InputScheme;
+
+    fn engine() -> Engine {
+        Engine::new(
+            Base::from_dictionary(sample_dictionary()),
+            EngineConfig::new(InputScheme::by_name("xiaohe").unwrap()),
+        )
+    }
+
+    #[test]
+    fn ignores_keys_outside_the_alphabet() {
+        let mut engine = engine();
+        for key in [b'h', b'1', b'H', b' '] {
+            engine.handle(KeyEvent::Char(key));
+        }
+        assert_eq!(engine.keys(), b"h");
+    }
+
+    #[test]
+    fn truncates_at_max_keys_and_recovers_on_backspace() {
+        let mut engine = engine();
+        let mut frame = Frame::default();
+        for _ in 0..49 {
+            frame = engine.handle(KeyEvent::Char(b'a'));
+        }
+        assert!(frame.truncated);
+        assert_eq!(engine.keys().len(), 48);
+        let frame = engine.handle(KeyEvent::Backspace);
+        assert!(!frame.truncated);
+        assert_eq!(engine.keys().len(), 47);
+    }
+
+    #[test]
+    fn escape_and_reset_clear_everything() {
+        let mut engine = engine();
+        engine.handle(KeyEvent::Char(b'h'));
+        let frame = engine.handle(KeyEvent::Escape);
+        assert!(frame.preedit.is_empty() && frame.candidates.is_empty());
+        engine.handle(KeyEvent::Char(b'h'));
+        engine.reset();
+        assert!(engine.keys().is_empty());
+    }
+
+    #[test]
+    fn resolves_owned_and_static_text() {
+        let engine = engine();
+        assert_eq!(engine.resolve(&TextRef::Owned("x".into())), "x");
+        assert_eq!(engine.resolve(&TextRef::Static { word_id: 0 }), "啊");
+        assert_eq!(engine.resolve(&TextRef::Static { word_id: 9999 }), "");
+        assert_eq!(
+            engine.resolve(&TextRef::Static {
+                word_id: 0x8000_0000
+            }),
+            ""
+        );
+    }
+
+    #[test]
+    fn config_is_exposed() {
+        assert_eq!(engine().config().max_keys, 48);
+    }
+}

@@ -1,0 +1,87 @@
+//! 引擎对外的公共类型。后续计划只扩展，不改名。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyEvent {
+    Char(u8),
+    Backspace,
+    Space,
+    Enter,
+    Select(u16),
+    Escape,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreeditKind {
+    /// 本次合成里已经上屏的段（计划 3 起使用）。
+    Committed,
+    /// 按最优候选的音节边界分组的按键。
+    Pending,
+    /// 没有任何候选能解释的按键，原样显示。
+    Raw,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreeditSegment {
+    pub text: String,
+    pub kind: PreeditKind,
+}
+
+/// 候选文本：词库词只传 id，供 FFI 零拷贝；合成出来的整句是新字符串。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextRef {
+    Static { word_id: u32 },
+    Owned(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CandidateKind {
+    Sentence,
+    Word,
+    Char,
+    Raw,
+    /// 词补全（spec §7.3）：以当前输入为前缀的更长词，覆盖全部剩余键，只作候选。
+    Completion,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub text: TextRef,
+    /// 该候选覆盖的按键数（从当前起点算）。
+    pub key_span: u16,
+    pub kind: CandidateKind,
+}
+
+/// 每次事件后按值返回的新快照。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Frame {
+    pub preedit: Vec<PreeditSegment>,
+    pub candidates: Vec<Candidate>,
+    pub commit: Option<String>,
+    pub has_more: bool,
+    /// 按键数已达上限，后续字符被丢弃。
+    pub truncated: bool,
+    /// 宿主看到为真就在下一个空闲点调 `Engine::persist()`（spec §7.5、§8.3）；
+    /// = `Engine::persist_hint()`。
+    pub persist_hint: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_frame_is_empty() {
+        let frame = Frame::default();
+        assert!(frame.preedit.is_empty() && frame.candidates.is_empty());
+        assert_eq!(frame.commit, None);
+        assert!(!frame.has_more && !frame.truncated && !frame.persist_hint);
+    }
+
+    #[test]
+    fn text_ref_equality() {
+        assert_eq!(
+            TextRef::Static { word_id: 3 },
+            TextRef::Static { word_id: 3 }
+        );
+        assert_ne!(TextRef::Static { word_id: 3 }, TextRef::Owned("x".into()));
+    }
+}

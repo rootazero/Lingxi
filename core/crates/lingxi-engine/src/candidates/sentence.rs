@@ -1,0 +1,307 @@
+//! 终点前 K 条路径 → 整句候选（spec §7.3 第 1 条）：文本、覆盖、末词、音节边界（给 preedit）。
+//! 这 K 条也是 `SentenceScorer` 的输入集合：重打分的接缝就在 `sentences` 的返回处；接缝签名归
+//! lingxi-ai spec 定，不在按键同步路径上调用（spec §5.3）。
+use lingxi_dict::WordId;
+
+use crate::lattice::{Lattice, Trace};
+use crate::lexicon::Lexicon;
+
+/// 一个音节（或一个占位键）的结束偏移；`raw` 表示来自占位弧。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bound {
+    pub end: usize,
+    pub raw: bool,
+}
+
+/// 整句的一条弧：词库词（base 或用户词 id）或占位弧的原始字母。上屏时逐段展开（spec §8.1）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Part {
+    Word(WordId),
+    Raw(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sentence {
+    pub text: String,
+    pub score: f32,
+    /// 路径上简拼音节边与末尾半音节边的计数：整句候选先按「二者之和为 0」分层（R1），层内按分数降序。
+    pub abbrev: u16,
+    pub partial: u16,
+    /// 路径完整覆盖输入，且每条弧都是词库词的全 Exact 匹配。
+    pub all_exact: bool,
+    pub key_span: usize,
+    /// 整条路径只有一个词库词时是它的 id（候选退化为 `Static`）。
+    pub single_word: Option<WordId>,
+    /// 全是占位弧（候选是 `Raw`）。
+    pub all_raw: bool,
+    /// 末弧的词；末弧是占位弧则 `None`。
+    pub last_word: Option<WordId>,
+    pub word_count: usize,
+    pub bounds: Vec<Bound>,
+    /// 逐弧的词或原始字母，按从前到后。
+    pub parts: Vec<Part>,
+}
+
+impl Sentence {
+    /// 含简拼或末尾半音节：R1 的第二层。模糊音与纠错不算（spec §7.3 第 1 条）。
+    pub fn loose(&self) -> bool {
+        self.abbrev > 0 || self.partial > 0
+    }
+}
+
+/// 终点路径按分数降序、按文本去重取前 `limit` 条，再按 (是否含简拼 / 半音节, 分数降序) 稳定排序
+/// （spec §7.3 R1）：模糊音与纠错句与全精确句同层，只靠拼写惩罚比分。没有键时为空。
+pub fn sentences(
+    lattice: &Lattice,
+    lexicon: &Lexicon<'_>,
+    keys: &[u8],
+    limit: usize,
+) -> Vec<Sentence> {
+    let mut out: Vec<Sentence> = Vec::new();
+    for trace in lattice.best_traces(usize::MAX) {
+        let sentence = from_trace(&trace, lexicon, keys);
+        if out.iter().any(|s| s.text == sentence.text) {
+            continue;
+        }
+        out.push(sentence);
+        if out.len() >= limit {
+            break;
+        }
+    }
+    // 这 K 条也是（lingxi-ai 的）SentenceScorer 的输入集合：重打分的接缝在此。
+    out.sort_by(|a, b| a.loose().cmp(&b.loose()).then(b.score.total_cmp(&a.score)));
+    out
+}
+
+fn from_trace(trace: &Trace<'_>, lexicon: &Lexicon<'_>, keys: &[u8]) -> Sentence {
+    let mut text = String::new();
+    let mut bounds = Vec::new();
+    let mut parts = Vec::new();
+    let mut word_count = 0;
+    let mut last_word = None;
+    for arc in &trace.arcs {
+        match arc.word {
+            Some(word) => {
+                text.push_str(lexicon.text(word).unwrap_or(""));
+                word_count += 1;
+                last_word = Some(word);
+                parts.push(Part::Word(word));
+                bounds.extend(arc.bounds.iter().map(|&end| Bound { end, raw: false }));
+            }
+            None => {
+                let raw = String::from_utf8_lossy(keys.get(arc.start..arc.end).unwrap_or(&[]));
+                text.push_str(&raw);
+                last_word = None;
+                parts.push(Part::Raw(raw.into_owned()));
+                bounds.push(Bound {
+                    end: arc.end,
+                    raw: true,
+                });
+            }
+        }
+    }
+    let single_word = match trace.arcs.as_slice() {
+        [only] => only.word,
+        _ => None,
+    };
+    Sentence {
+        text,
+        score: trace.score,
+        abbrev: trace.abbrev,
+        partial: trace.partial,
+        all_exact: trace.arcs.last().is_some_and(|arc| arc.end == keys.len())
+            && trace
+                .arcs
+                .iter()
+                .all(|arc| arc.word.is_some() && arc.spelling.is_exact()),
+        key_span: trace.arcs.last().map_or(0, |a| a.end),
+        single_word,
+        all_raw: trace.arcs.iter().all(|a| a.is_placeholder()),
+        last_word,
+        word_count,
+        bounds,
+        parts,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base::Base;
+    use crate::config::EngineConfig;
+    use crate::scorer::{Context, Scorer};
+    use crate::testkit::{sample_base_with_lm, sample_dictionary};
+    use lingxi_pinyin::InputScheme;
+
+    fn built(base: &Base, scheme: &str, keys: &[u8]) -> Lattice {
+        let config = EngineConfig::new(InputScheme::by_name(scheme).unwrap());
+        let mut lattice = Lattice::new(Context::Start);
+        lattice.rebuild(
+            &Scorer::for_base(base, &config),
+            &config,
+            keys,
+            Context::Start,
+        );
+        lattice
+    }
+
+    fn lex(base: &Base) -> Lexicon<'_> {
+        Lexicon::new(&base.dict, None)
+    }
+
+    #[test]
+    fn single_word_sentence_is_static_shaped() {
+        let base = Base::from_dictionary(sample_dictionary());
+        let lattice = built(&base, "xiaohe", b"hcde");
+        let s = sentences(&lattice, &lex(&base), b"hcde", 3);
+        assert_eq!(s[0].text, "好的");
+        assert!(s[0].single_word.is_some() && !s[0].all_raw);
+        assert_eq!(s[0].key_span, 4);
+        assert_eq!(s[0].word_count, 1);
+        assert_eq!(
+            s[0].bounds,
+            vec![Bound { end: 2, raw: false }, Bound { end: 4, raw: false }]
+        );
+        // 按文本去重：好的 只出现一次，其后是 好得 / 好+的 之类
+        assert!(s.iter().skip(1).all(|x| x.text != "好的"));
+        assert!(s.len() <= 3);
+    }
+
+    #[test]
+    fn multi_word_sentence_and_last_word() {
+        let base = sample_base_with_lm();
+        let lattice = built(&base, "quanpin", b"woaibeijing");
+        let s = sentences(&lattice, &lex(&base), b"woaibeijing", 3);
+        assert_eq!(s[0].text, "我爱北京");
+        assert_eq!(s[0].single_word, None);
+        assert_eq!(s[0].word_count, 3);
+        let beijing = base.dict.entries().find(|e| e.text == "北京").unwrap().id;
+        assert_eq!(s[0].last_word, Some(beijing));
+        let ends: Vec<usize> = s[0].bounds.iter().map(|b| b.end).collect();
+        assert_eq!(ends, vec![2, 4, 7, 11]);
+    }
+
+    #[test]
+    fn raw_sentence_for_unreadable_keys() {
+        let base = Base::from_dictionary(sample_dictionary());
+        let lattice = built(&base, "quanpin", b"iu");
+        let s = sentences(&lattice, &lex(&base), b"iu", 3);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].text, "iu");
+        assert!(s[0].all_raw && s[0].last_word.is_none() && s[0].single_word.is_none());
+        assert_eq!(
+            s[0].bounds,
+            vec![Bound { end: 1, raw: true }, Bound { end: 2, raw: true }]
+        );
+    }
+
+    #[test]
+    fn empty_keys_give_no_sentence() {
+        let base = Base::from_dictionary(sample_dictionary());
+        let lattice = Lattice::new(Context::Start);
+        assert!(sentences(&lattice, &lex(&base), b"", 3).is_empty());
+    }
+
+    #[test]
+    fn n_best_puts_abbrev_free_sentences_first_then_score() {
+        // 简拼惩罚置 0：「大道安的」（中间 d 是简拼）分最高，但含简拼，排到第二层
+        let base = sample_base_with_lm();
+        let config = EngineConfig {
+            abbrev_penalty: 0.0,
+            ..EngineConfig::new(InputScheme::QuanPin)
+        };
+        let mut lattice = Lattice::new(Context::Start);
+        lattice.rebuild(
+            &Scorer::for_base(&base, &config),
+            &config,
+            b"dadande",
+            Context::Start,
+        );
+        let s = sentences(&lattice, &lex(&base), b"dadande", 3);
+        let texts: Vec<&str> = s.iter().map(|x| x.text.as_str()).collect();
+        assert_eq!(texts, ["大胆得", "大胆地", "大道安的"]);
+        assert_eq!(s.iter().map(|x| x.abbrev).collect::<Vec<_>>(), [0, 0, 1]);
+        assert_eq!(
+            s.iter().map(|x| x.loose()).collect::<Vec<_>>(),
+            [false, false, true]
+        );
+        assert!(s[2].score > s[0].score && s[0].score >= s[1].score);
+    }
+
+    #[test]
+    fn fuzzy_sentences_share_the_first_tier_and_compete_on_score() {
+        // R1：模糊音句不因 exact_keys 少而掉层；「中国」（z→zh）分数高于全精确的「总国」
+        let base = sample_base_with_lm();
+        let mut config = EngineConfig::new(InputScheme::QuanPin);
+        config.set("fuzzy_z_zh", "1").unwrap();
+        let mut lattice = Lattice::new(Context::Start);
+        lattice.rebuild(
+            &Scorer::for_base(&base, &config),
+            &config,
+            b"zongguo",
+            Context::Start,
+        );
+        let s = sentences(&lattice, &lex(&base), b"zongguo", 3);
+        assert_eq!(s[0].text, "中国");
+        assert!(!s[0].loose());
+    }
+
+    #[test]
+    fn non_exact_sentence_never_adopts_user_identity() {
+        let base = sample_base_with_lm();
+        let plain = EngineConfig::new(InputScheme::QuanPin);
+        let cases = [
+            (plain, b"woaibeijing".as_slice(), "我爱北京", true),
+            (plain, b"woaibj".as_slice(), "我爱北京", false),
+            (plain, b"xia".as_slice(), "先", false),
+            (plain, b"iu".as_slice(), "iu", false),
+        ];
+        for (config, keys, target, expected) in cases {
+            let lattice = {
+                let mut lattice = Lattice::new(Context::Start);
+                lattice.rebuild(
+                    &Scorer::for_base(&base, &config),
+                    &config,
+                    keys,
+                    Context::Start,
+                );
+                lattice
+            };
+            let found = sentences(&lattice, &lex(&base), keys, 20)
+                .into_iter()
+                .find(|s| s.text == target)
+                .unwrap();
+            assert_eq!(found.all_exact, expected, "{target} for {keys:?}");
+        }
+
+        let mut fuzzy = plain;
+        fuzzy.set("fuzzy_z_zh", "1").unwrap();
+        let mut lattice = Lattice::new(Context::Start);
+        lattice.rebuild(
+            &Scorer::for_base(&base, &fuzzy),
+            &fuzzy,
+            b"zongguo",
+            Context::Start,
+        );
+        let chinese = sentences(&lattice, &lex(&base), b"zongguo", 20)
+            .into_iter()
+            .find(|s| s.text == "中国")
+            .unwrap();
+        assert!(!chinese.all_exact);
+
+        let mut corrected = plain;
+        corrected.correction_enabled = true;
+        let mut lattice = Lattice::new(Context::Start);
+        lattice.rebuild(
+            &Scorer::for_base(&base, &corrected),
+            &corrected,
+            b"nigao",
+            Context::Start,
+        );
+        let hello = sentences(&lattice, &lex(&base), b"nigao", 20)
+            .into_iter()
+            .find(|s| s.text == "你好")
+            .unwrap();
+        assert!(!hello.all_exact);
+    }
+}

@@ -1,0 +1,23 @@
+{
+  "datasets": [
+    "train"
+  ],
+  "dict": {
+    "path": "${ARCHIVE}/experiments/fixture/tiny.lx",
+    "sha256": "eba94772a36d5a89e51a38d133bb6a3d1f42c07ddc5aeb96c09569939e8b2022"
+  },
+  "engine_tunes": {},
+  "learner_config": {
+    "personal_k": 8.0,
+    "personal_mu_cap": 0.5
+  },
+  "learning_mode": "learn",
+  "manifest": "${INDEX}/manifests/d/8123d2f0293942f58f51bd3686cffa0175e91e4f3234127975a3eaf1fb4b2384-19e2f6c6e3ec57563034acf6135b8b55c323e3b9f32f07f5f14f9b376801e30b.json",
+  "purpose": "scan",
+  "recipe_version": 1,
+  "schema_version": 1,
+  "schemes": [
+    "quanpin"
+  ],
+  "seed": 20260930
+}

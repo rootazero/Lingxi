@@ -1,0 +1,72 @@
+//! 灵犀核心引擎命令行：查询、评测与合成学习表。基准在计划 5，打包见 tools/lx-build。
+#![forbid(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
+mod commands;
+mod tune;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(name = "lingxi", about = "灵犀核心引擎命令行", version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// 查询按键序列的候选
+    Query {
+        /// 按键序列，如 hcde 或 nihao
+        keys: String,
+        /// 词库：.tsv 解析进内存，其他扩展名按 .lx 映射
+        #[arg(long, default_value = "assets/sample/sample.tsv")]
+        dict: PathBuf,
+        /// quanpin 或 xiaohe
+        #[arg(long, default_value = "quanpin")]
+        scheme: String,
+        /// 最多打印几条候选
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+        /// 覆盖引擎常数，如 --tune beam_width=4；可重复
+        #[arg(long = "tune")]
+        tunes: Vec<String>,
+        /// 打印中选路径的分数拆解与落选整句
+        #[arg(long)]
+        explain: bool,
+    },
+    /// 在评测集上逐键跑引擎，报告整句首选率、字准确率与每键延迟
+    Eval(commands::eval::Options),
+    /// 生成满容量合成学习表（words.tsv / counts.tsv / ngram.tsv），供学习层的延迟评测
+    SynthLearning(commands::synth::Options),
+    /// 用真实引擎测学习层满容量建词和长期无维护运行
+    BenchLearning(commands::bench_learning::Options),
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let result = match cli.command {
+        Command::Query {
+            keys,
+            dict,
+            scheme,
+            limit,
+            tunes,
+            explain,
+        } => commands::query::run(&keys, &dict, &scheme, limit, &tunes, explain),
+        Command::Eval(options) => commands::eval::run(&options),
+        Command::SynthLearning(options) => commands::synth::run(&options),
+        Command::BenchLearning(options) => commands::bench_learning::run(&options),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}

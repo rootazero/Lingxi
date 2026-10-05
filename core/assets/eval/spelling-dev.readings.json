@@ -1,0 +1,371 @@
+{
+  "rows": [
+    {
+      "canonical_quanpin": "qingquanruxi",
+      "canonical_xiaohe": "qkqrruxi",
+      "data_row": 1,
+      "sentence": "清泉入溪",
+      "source": "manual",
+      "syllables": [
+        "qing",
+        "quan",
+        "ru",
+        "xi"
+      ],
+      "tags": [
+        "abbrev"
+      ]
+    },
+    {
+      "canonical_quanpin": "songyingmanting",
+      "canonical_xiaohe": "ssykmjtk",
+      "data_row": 2,
+      "sentence": "松影满庭",
+      "source": "manual",
+      "syllables": [
+        "song",
+        "ying",
+        "man",
+        "ting"
+      ],
+      "tags": [
+        "abbrev"
+      ]
+    },
+    {
+      "canonical_quanpin": "wanxiayinghu",
+      "canonical_xiaohe": "wjxxykhu",
+      "data_row": 3,
+      "sentence": "晚霞映湖",
+      "source": "manual",
+      "syllables": [
+        "wan",
+        "xia",
+        "ying",
+        "hu"
+      ],
+      "tags": [
+        "abbrev"
+      ]
+    },
+    {
+      "canonical_quanpin": "nuanfengguoling",
+      "canonical_xiaohe": "nrfggolk",
+      "data_row": 4,
+      "sentence": "暖风过岭",
+      "source": "manual",
+      "syllables": [
+        "nuan",
+        "feng",
+        "guo",
+        "ling"
+      ],
+      "tags": [
+        "abbrev"
+      ]
+    },
+    {
+      "canonical_quanpin": "xingguangzhaoyuan",
+      "canonical_xiaohe": "xkglvcyr",
+      "data_row": 5,
+      "sentence": "星光照院",
+      "source": "manual",
+      "syllables": [
+        "xing",
+        "guang",
+        "zhao",
+        "yuan"
+      ],
+      "tags": [
+        "abbrev"
+      ]
+    },
+    {
+      "canonical_quanpin": "chenlurunye",
+      "canonical_xiaohe": "ifluryye",
+      "data_row": 6,
+      "sentence": "晨露润叶",
+      "source": "manual",
+      "syllables": [
+        "chen",
+        "lu",
+        "run",
+        "ye"
+      ],
+      "tags": [
+        "abbrev"
+      ]
+    },
+    {
+      "canonical_quanpin": "yuanchuhuixiang",
+      "canonical_xiaohe": "yriuhvxl",
+      "data_row": 7,
+      "sentence": "远处回响",
+      "source": "manual",
+      "syllables": [
+        "yuan",
+        "chu",
+        "hui",
+        "xiang"
+      ],
+      "tags": [
+        "partial"
+      ]
+    },
+    {
+      "canonical_quanpin": "shanbianhuaxiang",
+      "canonical_xiaohe": "ujbmhxxl",
+      "data_row": 8,
+      "sentence": "山边花香",
+      "source": "manual",
+      "syllables": [
+        "shan",
+        "bian",
+        "hua",
+        "xiang"
+      ],
+      "tags": [
+        "partial"
+      ]
+    },
+    {
+      "canonical_quanpin": "chuangwaiweiguang",
+      "canonical_xiaohe": "ilwdwwgl",
+      "data_row": 9,
+      "sentence": "窗外微光",
+      "source": "manual",
+      "syllables": [
+        "chuang",
+        "wai",
+        "wei",
+        "guang"
+      ],
+      "tags": [
+        "partial"
+      ]
+    },
+    {
+      "canonical_quanpin": "qingfengrugang",
+      "canonical_xiaohe": "qkfgrugh",
+      "data_row": 10,
+      "sentence": "清风入港",
+      "source": "manual",
+      "syllables": [
+        "qing",
+        "feng",
+        "ru",
+        "gang"
+      ],
+      "tags": [
+        "partial"
+      ]
+    },
+    {
+      "canonical_quanpin": "yuesezhaoqiang",
+      "canonical_xiaohe": "ytsevcql",
+      "data_row": 11,
+      "sentence": "月色照墙",
+      "source": "manual",
+      "syllables": [
+        "yue",
+        "se",
+        "zhao",
+        "qiang"
+      ],
+      "tags": [
+        "partial"
+      ]
+    },
+    {
+      "canonical_quanpin": "yunyingmanjiang",
+      "canonical_xiaohe": "yyykmjjl",
+      "data_row": 12,
+      "sentence": "云影漫江",
+      "source": "manual",
+      "syllables": [
+        "yun",
+        "ying",
+        "man",
+        "jiang"
+      ],
+      "tags": [
+        "partial"
+      ]
+    },
+    {
+      "canonical_quanpin": "zhujing",
+      "canonical_xiaohe": "vujk",
+      "data_row": 13,
+      "sentence": "竹径",
+      "source": "manual",
+      "syllables": [
+        "zhu",
+        "jing"
+      ],
+      "tags": [
+        "fuzzy",
+        "fuzzy_z_zh"
+      ]
+    },
+    {
+      "canonical_quanpin": "chunzhi",
+      "canonical_xiaohe": "iyvi",
+      "data_row": 14,
+      "sentence": "春枝",
+      "source": "manual",
+      "syllables": [
+        "chun",
+        "zhi"
+      ],
+      "tags": [
+        "fuzzy",
+        "fuzzy_c_ch"
+      ]
+    },
+    {
+      "canonical_quanpin": "shanye",
+      "canonical_xiaohe": "ujye",
+      "data_row": 15,
+      "sentence": "山叶",
+      "source": "manual",
+      "syllables": [
+        "shan",
+        "ye"
+      ],
+      "tags": [
+        "fuzzy",
+        "fuzzy_s_sh"
+      ]
+    },
+    {
+      "canonical_quanpin": "linya",
+      "canonical_xiaohe": "lbya",
+      "data_row": 16,
+      "sentence": "林芽",
+      "source": "manual",
+      "syllables": [
+        "lin",
+        "ya"
+      ],
+      "tags": [
+        "fuzzy",
+        "fuzzy_n_l"
+      ]
+    },
+    {
+      "canonical_quanpin": "qingyun",
+      "canonical_xiaohe": "qkyy",
+      "data_row": 17,
+      "sentence": "晴云",
+      "source": "manual",
+      "syllables": [
+        "qing",
+        "yun"
+      ],
+      "tags": [
+        "fuzzy",
+        "fuzzy_in_ing"
+      ]
+    },
+    {
+      "canonical_quanpin": "andeng",
+      "canonical_xiaohe": "andg",
+      "data_row": 18,
+      "sentence": "岸灯",
+      "source": "manual",
+      "syllables": [
+        "an",
+        "deng"
+      ],
+      "tags": [
+        "fuzzy",
+        "fuzzy_en_eng"
+      ]
+    },
+    {
+      "canonical_quanpin": "weiyu",
+      "canonical_xiaohe": "wwyu",
+      "data_row": 19,
+      "sentence": "微雨",
+      "source": "manual",
+      "syllables": [
+        "wei",
+        "yu"
+      ],
+      "tags": [
+        "correction"
+      ]
+    },
+    {
+      "canonical_quanpin": "shiqiao",
+      "canonical_xiaohe": "uiqn",
+      "data_row": 20,
+      "sentence": "石桥",
+      "source": "manual",
+      "syllables": [
+        "shi",
+        "qiao"
+      ],
+      "tags": [
+        "correction"
+      ]
+    },
+    {
+      "canonical_quanpin": "xinfan",
+      "canonical_xiaohe": "xbfj",
+      "data_row": 21,
+      "sentence": "新帆",
+      "source": "manual",
+      "syllables": [
+        "xin",
+        "fan"
+      ],
+      "tags": [
+        "correction"
+      ]
+    },
+    {
+      "canonical_quanpin": "yedeng",
+      "canonical_xiaohe": "yedg",
+      "data_row": 22,
+      "sentence": "夜灯",
+      "source": "manual",
+      "syllables": [
+        "ye",
+        "deng"
+      ],
+      "tags": [
+        "correction"
+      ]
+    },
+    {
+      "canonical_quanpin": "chunshui",
+      "canonical_xiaohe": "iyuv",
+      "data_row": 23,
+      "sentence": "春水",
+      "source": "manual",
+      "syllables": [
+        "chun",
+        "shui"
+      ],
+      "tags": [
+        "correction"
+      ]
+    },
+    {
+      "canonical_quanpin": "qingcha",
+      "canonical_xiaohe": "qkia",
+      "data_row": 24,
+      "sentence": "清茶",
+      "source": "manual",
+      "syllables": [
+        "qing",
+        "cha"
+      ],
+      "tags": [
+        "correction"
+      ]
+    }
+  ],
+  "schema_version": 1
+}

@@ -1,0 +1,56 @@
+# 灵犀样例词库：只用于测试与 CLI 演示，不是产品词库。
+# 列：文本 \t 注音（空格分隔音节，ü 写 v）\t 相对权重
+好的	hao de	9000
+好得	hao de	300
+好	hao	8000
+号	hao	2000
+豪	hao	500
+浩	hao	400
+耗	hao	300
+的	de	9000
+得	de	3000
+地	de	1500
+你好	ni hao	9500
+你	ni	9000
+泥	ni	300
+我	wo	9500
+是	shi	9500
+中国	zhong guo	8000
+中	zhong	5000
+国	guo	4000
+西安	xi an	3000
+先	xian	4000
+线	xian	1500
+西	xi	3000
+安	an	2500
+想	xiang	3500
+北京	bei jing	6000
+银行	yin hang	5000
+行	xing	4000
+行	hang	800
+银	yin	600
+谢谢	xie xie	7000
+再见	zai jian	6000
+输入法	shu ru fa	4000
+输入	shu ru	3000
+键盘	jian pan	3000
+灵犀	ling xi	1000
+啊	a	3000
+哦	o	2000
+鹅	e	500
+爱	ai	3000
+昂	ang	200
+儿	er	1000
+绿	lv	800
+略	lve	600
+好好	hao hao	1000
+大	da	5000
+胆	dan	1000
+大胆	da dan	1500
+大道	da dao	2000
+中华	zhong hua	3000
+人民	ren min	5000
+中华人民共和国	zhong hua ren min gong he guo	2000
+知	zhi	2000
+高	gao	3000
+总	zong	6000

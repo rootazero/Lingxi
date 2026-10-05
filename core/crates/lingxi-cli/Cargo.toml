@@ -1,0 +1,29 @@
+[package]
+name = "lingxi-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "灵犀核心引擎命令行：查询与评测"
+
+[[bin]]
+name = "lingxi"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+clap.workspace = true
+lingxi-engine.workspace = true
+lingxi-learning.workspace = true
+tempfile.workspace = true
+lingxi-pinyin.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+lingxi-dict.workspace = true
+lingxi-engine = { workspace = true, features = ["testkit"] }
+lingxi-learning = { workspace = true, features = ["testkit"] }
+tempfile.workspace = true

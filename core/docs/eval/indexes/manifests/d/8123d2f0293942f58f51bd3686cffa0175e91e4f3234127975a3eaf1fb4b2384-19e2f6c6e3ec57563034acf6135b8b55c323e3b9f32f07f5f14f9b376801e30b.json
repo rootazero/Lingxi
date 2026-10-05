@@ -1,0 +1,53 @@
+{
+  "datasets": [
+    {
+      "applicable_schemes": [
+        "quanpin",
+        "xiaohe"
+      ],
+      "id": "train",
+      "input_kind": "canonical",
+      "path": "${ARCHIVE}/experiments/fixture/train.tsv",
+      "readings": "${ARCHIVE}/experiments/fixture/train.readings.json",
+      "readings_sha256": "1a52007a61833419c99d94a4a1134625758d4bf98181693ea95e9c4c547028a4",
+      "role": "development",
+      "sha256": "ac2f916cc5e188af80e9d726e3b79791d57f40fdfdee2a1c3828346f6d241fac",
+      "subsets": []
+    },
+    {
+      "applicable_schemes": [
+        "quanpin",
+        "xiaohe"
+      ],
+      "id": "cross",
+      "input_kind": "canonical",
+      "path": "${ARCHIVE}/experiments/fixture/cross.tsv",
+      "readings": "${ARCHIVE}/experiments/fixture/cross.readings.json",
+      "readings_sha256": "7da671fe3633a3b9262bce0d3478b790951a88d29556a843dbec0af09f337727",
+      "role": "development",
+      "sha256": "bc3718c512e013d45ec7fe814d9261956744178f4cde0295c0e972f08116811a",
+      "subsets": []
+    },
+    {
+      "applicable_schemes": [
+        "quanpin"
+      ],
+      "id": "spell",
+      "input_kind": "typed",
+      "path": "${ARCHIVE}/experiments/fixture/spell.tsv",
+      "readings": "${ARCHIVE}/experiments/fixture/spell.readings.json",
+      "readings_sha256": "a58529e3cd568ed02cebbf11313055678c9cb9afa87b49badf06f2e7ee73f1f2",
+      "role": "development",
+      "sha256": "e506b960da9708c2fde7a85e95c017cbd1e3d719b242cf6ded3c068aa5282034",
+      "subsets": [
+        {
+          "id": "abbrev",
+          "tags": [
+            "abbrev"
+          ]
+        }
+      ]
+    }
+  ],
+  "schema_version": 1
+}

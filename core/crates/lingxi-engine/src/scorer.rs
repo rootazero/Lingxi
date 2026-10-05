@@ -1,0 +1,364 @@
+//! 转移分（spec §7.2）：一处定义，束搜索、前缀候选、补全与 explain 共用。
+//! 有语言模型：命中 bigram（句首查 `SSUC`）取其值，否则一元 + 回退惩罚；无模型：一元。用户词的
+//! 一元是 `user_unigram_floor + weight(text)`（lingxi-lm 查不到用户词 id，自然走回退）。挂了 learner
+//! 时，前词已知或句首（前文 `<s>`）都再与个人 n-gram 在概率域插值（spec §8.2）。最后加拼写惩罚：
+//! 路径上各类非精确边的条数 × 各自惩罚（占位弧不参与）。
+use lingxi_dict::WordId;
+use lingxi_lm::LanguageModel;
+
+use crate::base::Base;
+use crate::config::EngineConfig;
+use crate::dag::SpellingStats;
+use crate::lattice::arcs::Arc;
+use crate::learner::{Learner, SENTENCE_START};
+use crate::lexicon::{Lexicon, is_user};
+
+/// 词 id 越界（词库损坏）时的一元下限：量化范围是 [-20, 0]，-40 比任何真实值都低。
+pub const MISSING_LOGP: f32 = -40.0;
+
+/// 转移的前文：句首查 `SSUC`；前词已知查它的后继行。无语言模型时两者都退化为一元。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Context {
+    Start,
+    Word(WordId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transition {
+    pub unigram: f32,
+    /// 含个人插值与拼写惩罚的转移分。
+    pub score: f32,
+    pub bigram_hit: bool,
+    /// 拼写惩罚（≤ 0，已计入 `score`）。
+    pub spelling: f32,
+}
+
+/// 四个拼写惩罚（奈特），来自 `EngineConfig`。
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Penalties {
+    abbrev: f32,
+    partial: f32,
+    fuzzy: f32,
+    correction: f32,
+}
+
+pub struct Scorer<'a> {
+    lexicon: Lexicon<'a>,
+    lm: Option<&'a LanguageModel>,
+    learner: Option<&'a dyn Learner>,
+    backoff_penalty: f32,
+    user_unigram_floor: f32,
+    penalties: Penalties,
+}
+
+impl<'a> Scorer<'a> {
+    pub fn new(
+        lexicon: Lexicon<'a>,
+        lm: Option<&'a LanguageModel>,
+        learner: Option<&'a dyn Learner>,
+        config: &EngineConfig,
+    ) -> Scorer<'a> {
+        Scorer {
+            lexicon,
+            lm,
+            learner,
+            backoff_penalty: config.backoff_penalty,
+            user_unigram_floor: config.user_unigram_floor,
+            penalties: Penalties {
+                abbrev: config.abbrev_penalty,
+                partial: config.partial_penalty,
+                fuzzy: config.fuzzy_penalty,
+                correction: config.correction_penalty,
+            },
+        }
+    }
+
+    /// 只有基座、没有学习层的计分器。
+    pub fn for_base(base: &'a Base, config: &EngineConfig) -> Scorer<'a> {
+        Scorer::for_engine(base, None, config)
+    }
+
+    /// 引擎用：用户词典取自 learner（没有可见用户词时 `None`）。
+    pub fn for_engine(
+        base: &'a Base,
+        learner: Option<&'a dyn Learner>,
+        config: &EngineConfig,
+    ) -> Scorer<'a> {
+        let user = learner.and_then(|l| l.user_words());
+        Scorer::new(
+            Lexicon::new(&base.dict, user),
+            base.lm.as_ref(),
+            learner,
+            config,
+        )
+    }
+
+    /// 打分所查的两本词典；词图取词、整句文本与前缀候选都经它。
+    pub fn lexicon(&self) -> Lexicon<'a> {
+        self.lexicon
+    }
+
+    pub fn has_model(&self) -> bool {
+        self.lm.is_some()
+    }
+
+    /// base 词：词库一元；用户词：`user_unigram_floor + weight(text)`；查不到：`MISSING_LOGP`。
+    pub fn unigram(&self, word: WordId) -> f32 {
+        if !is_user(word) {
+            return self.lexicon.base.logp(word).unwrap_or(MISSING_LOGP);
+        }
+        match self.lexicon.text(word) {
+            Some(text) => self.user_unigram_floor + self.weight(text),
+            None => MISSING_LOGP,
+        }
+    }
+
+    /// `abbrev × ABBREV_PENALTY + partial × PARTIAL_PENALTY + fuzzy × FUZZY_PENALTY +
+    /// correction × CORRECTION_PENALTY`（spec §7.2）；按条数线性累加，不看位置。
+    /// 全精确时直接返回 +0.0：`0 × 负惩罚` 得 −0.0，explain 会打印「-0.00」。
+    pub fn spelling_penalty(&self, spelling: &SpellingStats) -> f32 {
+        if spelling.is_exact() {
+            return 0.0;
+        }
+        let p = self.penalties;
+        f32::from(spelling.abbrev) * p.abbrev
+            + f32::from(spelling.partial) * p.partial
+            + f32::from(spelling.fuzzy) * p.fuzzy
+            + f32::from(spelling.correction) * p.correction
+    }
+
+    /// 一个词在前文 `ctx` 下、读自拼写统计为 `spelling` 的格子时的分数拆解（spec §7.2、§8.2）。
+    pub fn breakdown(&self, ctx: Context, word: WordId, spelling: &SpellingStats) -> Transition {
+        let unigram = self.unigram(word);
+        let penalty = self.spelling_penalty(spelling);
+        let hit = self.lm.and_then(|lm| match ctx {
+            Context::Start => lm.start_bigram(word),
+            Context::Word(prev) => lm.bigram(prev, word),
+        });
+        let (base, bigram_hit) = match (self.lm, hit) {
+            (None, _) => (unigram, false),
+            (Some(_), Some(score)) => (score, true),
+            (Some(_), None) => (unigram + self.backoff_penalty, false),
+        };
+        Transition {
+            unigram,
+            score: self.personal(ctx, word, base) + penalty,
+            bigram_hit,
+            spelling: penalty,
+        }
+    }
+
+    /// 前缀候选与补全的排序分（spec §7.3、§8.2 用途 (b)）：转移分，base 词另加 `weight(text)`；
+    /// 用户词的一元已含 weight，不再加。
+    pub fn prefix_score(&self, ctx: Context, word: WordId, spelling: &SpellingStats) -> f32 {
+        let score = self.breakdown(ctx, word, spelling).score;
+        if is_user(word) {
+            return score;
+        }
+        score
+            + self
+                .lexicon
+                .text(word)
+                .map_or(0.0, |text| self.weight(text))
+    }
+
+    /// 走这条弧的转移分：词弧 = `breakdown(ctx, 词, &arc.spelling).score`；占位弧 = 它存的占位分，
+    /// 不参与拼写惩罚。
+    pub fn transition(&self, ctx: Context, arc: &Arc) -> f32 {
+        match arc.word {
+            Some(word) => self.breakdown(ctx, word, &arc.spelling).score,
+            None => arc.logp,
+        }
+    }
+
+    /// 学习层给的个人权重；NaN 或无穷一律当 0（与 `mix` 同样不信任学习层的数）。
+    fn weight(&self, text: &str) -> f32 {
+        self.learner
+            .map(|learner| learner.weight(text))
+            .filter(|weight| weight.is_finite())
+            .unwrap_or(0.0)
+    }
+
+    /// 个人 n-gram 插值：前词已知或句首（前文 `<s>`），且 learner 给出 (logp, μ) 时
+    /// `ln((1−μ)·e^base + μ·e^logp)`，否则原样。v1 只传一个前词（`Context` 只有一个前词，三元停放
+    /// 分期 5，spec §13）；句首传 `SENTENCE_START`（2026-09-24 修订（分期 4，句首上下文））。
+    fn personal(&self, ctx: Context, word: WordId, base: f32) -> f32 {
+        let Some(learner) = self.learner else {
+            return base;
+        };
+        let prev_text = match ctx {
+            Context::Start => Some(SENTENCE_START),
+            Context::Word(prev) => self.lexicon.text(prev),
+        };
+        let (Some(prev_text), Some(text)) = (prev_text, self.lexicon.text(word)) else {
+            return base;
+        };
+        match learner.personal_log_prob(&[prev_text], text) {
+            Some((logp, mu)) => mix(base, logp, mu),
+            None => base,
+        }
+    }
+}
+
+/// 概率域插值 `ln((1−μ)·e^base + μ·e^logp)`，数值稳定写法。学习层给出的坏数一律退回静态分：
+/// NaN 或 μ ≤ 0 不插值；μ 截到 1、个人概率截到 1；结果非有限（μ = 1 且个人概率为 0）时返回 `base`。
+pub fn mix(base: f32, logp: f32, mu: f32) -> f32 {
+    if mu.is_nan() || logp.is_nan() || mu <= 0.0 {
+        return base;
+    }
+    let mu = mu.min(1.0);
+    let logp = logp.min(0.0);
+    let top = base.max(logp);
+    let mixed = top + ((1.0 - mu) * (base - top).exp() + mu * (logp - top).exp()).ln();
+    if mixed.is_finite() { mixed } else { base }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lattice::arcs::placeholder;
+    use crate::testkit::{sample_base_with_lm, sample_dictionary};
+
+    fn id(base: &Base, text: &str) -> WordId {
+        base.dict.entries().find(|e| e.text == text).unwrap().id
+    }
+
+    fn plain() -> Base {
+        Base::from_dictionary(sample_dictionary())
+    }
+
+    fn word_arc(word: WordId, spelling: SpellingStats) -> Arc {
+        Arc {
+            start: 0,
+            end: 2,
+            word: Some(word),
+            spelling,
+            tail: false,
+            bounds: vec![2],
+            logp: 0.0,
+        }
+    }
+
+    fn exact() -> SpellingStats {
+        SpellingStats {
+            exact_keys: 2,
+            ..SpellingStats::default()
+        }
+    }
+
+    #[test]
+    fn bigram_hit_start_row_and_backoff() {
+        let base = sample_base_with_lm();
+        let scorer = Scorer::for_base(&base, &EngineConfig::default());
+        let (wo, xian, xian2) = (id(&base, "我"), id(&base, "线"), id(&base, "先"));
+        assert!(scorer.has_model());
+        let start = scorer.transition(Context::Start, &word_arc(wo, exact()));
+        assert!((start + 1.0).abs() < 0.01);
+        let hit = scorer.breakdown(Context::Word(wo), xian, &exact());
+        assert!(hit.bigram_hit && (hit.score + 0.2).abs() < 0.01);
+        assert_eq!(hit.spelling, 0.0);
+        let miss = scorer.breakdown(Context::Word(wo), xian2, &exact());
+        assert!(!miss.bigram_hit);
+        assert!((miss.score - (scorer.unigram(xian2) - 4.0)).abs() < 1e-6);
+        assert!((miss.unigram - base.dict.logp(xian2).unwrap()).abs() < 1e-6);
+    }
+
+    #[test]
+    fn spelling_penalty_is_linear_in_edge_counts() {
+        let base = plain();
+        let config = EngineConfig {
+            abbrev_penalty: -1.0,
+            partial_penalty: -10.0,
+            fuzzy_penalty: -100.0,
+            correction_penalty: -1000.0,
+            ..EngineConfig::default()
+        };
+        let scorer = Scorer::for_base(&base, &config);
+        let stats = SpellingStats {
+            abbrev: 2,
+            partial: 1,
+            fuzzy: 3,
+            correction: 1,
+            exact_keys: 9,
+        };
+        assert_eq!(scorer.spelling_penalty(&stats), -1312.0);
+        assert_eq!(scorer.spelling_penalty(&exact()), 0.0);
+        // 是 +0.0 而不是 0 × 负惩罚得到的 −0.0：explain 不打印「-0.00」，`total_cmp` 也不区分
+        assert!(scorer.spelling_penalty(&exact()).is_sign_positive());
+        let d = EngineConfig::default();
+        let defaults = Scorer::for_base(&base, &d);
+        let one_each = SpellingStats {
+            abbrev: 1,
+            partial: 1,
+            fuzzy: 1,
+            correction: 1,
+            exact_keys: 0,
+        };
+        let sum = d.abbrev_penalty + d.partial_penalty + d.fuzzy_penalty + d.correction_penalty;
+        assert!((defaults.spelling_penalty(&one_each) - sum).abs() < 1e-5);
+    }
+
+    #[test]
+    fn transition_adds_the_spelling_penalty_to_the_word_score() {
+        let base = sample_base_with_lm();
+        let config = EngineConfig::default();
+        let scorer = Scorer::for_base(&base, &config);
+        let wo = id(&base, "我");
+        let abbrev = SpellingStats {
+            abbrev: 1,
+            ..SpellingStats::default()
+        };
+        let plain = scorer.transition(Context::Start, &word_arc(wo, exact()));
+        let penalised = scorer.transition(Context::Start, &word_arc(wo, abbrev));
+        assert!((penalised - (plain + config.abbrev_penalty)).abs() < 1e-5);
+        let t = scorer.breakdown(Context::Start, wo, &abbrev);
+        assert!((t.spelling - config.abbrev_penalty).abs() < 1e-6);
+        assert!((t.score - penalised).abs() < 1e-6);
+    }
+
+    #[test]
+    fn placeholder_arc_scores_its_stored_value_without_penalty() {
+        let base = plain();
+        let scorer = Scorer::for_base(&base, &EngineConfig::default());
+        assert_eq!(
+            scorer.transition(Context::Start, &placeholder(1, -30.0)),
+            -30.0
+        );
+    }
+
+    #[test]
+    fn without_model_transition_is_unigram() {
+        let base = plain();
+        let scorer = Scorer::for_base(&base, &EngineConfig::default());
+        let wo = id(&base, "我");
+        assert!(!scorer.has_model());
+        let arc = word_arc(wo, exact());
+        assert_eq!(
+            scorer.transition(Context::Start, &arc),
+            base.dict.logp(wo).unwrap()
+        );
+        assert_eq!(
+            scorer.transition(Context::Word(3), &arc),
+            base.dict.logp(wo).unwrap()
+        );
+    }
+
+    #[test]
+    fn missing_word_gets_floor_not_panic() {
+        let base = plain();
+        let scorer = Scorer::for_base(&base, &EngineConfig::default());
+        assert_eq!(scorer.unigram(9999), MISSING_LOGP);
+        assert_eq!(
+            scorer.transition(Context::Start, &word_arc(9999, exact())),
+            MISSING_LOGP
+        );
+    }
+
+    #[test]
+    fn exposes_the_lexicon_it_scores_with() {
+        let base = plain();
+        let scorer = Scorer::for_base(&base, &EngineConfig::default());
+        assert_eq!(scorer.lexicon().text(0), Some("啊"));
+        assert!(scorer.lexicon().user.is_none());
+    }
+}

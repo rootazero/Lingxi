@@ -1,0 +1,566 @@
+//! 键盘/剪贴板 Scheduler 与语音会话的单线程组合运行时。
+
+pub(crate) mod deliver;
+mod stats;
+mod voice;
+
+use crate::privacy::{PrivacyPolicy, RouteDecision};
+use crate::registry::RequestRegistry;
+use crate::runtime::deliver::Delivery;
+use crate::scheduler::Scheduler;
+use crate::voice::session::SessionStore;
+use crate::{
+    AiError, Continuation, DropReason, FinalOrigin, FinalText, Generation, Intent, PrivacyContext,
+    ProviderRequest, ProviderResult, ProviderStatus, RequestPrivacy, SchedulerConfig,
+    SchedulerEffect, Source, Track, VoiceStats,
+};
+
+/// Scheduler、Provider request 记录与单活动语音会话的组合门面。
+#[derive(Debug)]
+pub struct AiRuntime {
+    pub(crate) generation: Generation,
+    last_dispatch_key: Generation,
+    last_now_ms: u64,
+    pub(crate) scheduler: Scheduler,
+    pub(crate) session_store: SessionStore,
+    registry: RequestRegistry,
+    continuation: Option<Continuation>,
+    privacy_context: PrivacyContext,
+    stats: VoiceStats,
+}
+
+impl Default for AiRuntime {
+    fn default() -> Self {
+        Self::new(SchedulerConfig::default())
+    }
+}
+
+impl AiRuntime {
+    #[must_use]
+    pub fn new(config: SchedulerConfig) -> Self {
+        Self {
+            generation: Generation::new(0),
+            last_dispatch_key: Generation::new(0),
+            last_now_ms: 0,
+            scheduler: Scheduler::new(config),
+            session_store: SessionStore::new(),
+            registry: RequestRegistry::new(),
+            continuation: None,
+            privacy_context: PrivacyContext::local_only(),
+            stats: VoiceStats::default(),
+        }
+    }
+
+    /// 设置初始 PrivacyContext；不执行运行时取消副作用。
+    #[must_use]
+    pub fn with_privacy_context(mut self, context: PrivacyContext) -> Self {
+        self.privacy_context = context;
+        self
+    }
+
+    /// 更新隐私上下文，并在隐私收紧时取消已发出的云端请求。
+    pub fn update_privacy(&mut self, context: PrivacyContext) -> Vec<SchedulerEffect> {
+        self.update_privacy_inner(context).0
+    }
+
+    fn update_privacy_inner(&mut self, context: PrivacyContext) -> (Vec<SchedulerEffect>, bool) {
+        if !is_stricter(&self.privacy_context, &context) {
+            self.privacy_context = context;
+            return (Vec::new(), false);
+        }
+
+        let voice_will_terminate = context.secure_input
+            && self
+                .session_store
+                .active()
+                .is_some_and(|session| session.state.is_active());
+        self.generation = Generation::new(self.generation.get().saturating_add(1));
+        let mut effects = if context.secure_input {
+            self.cancel_active_voice_for_privacy()
+        } else {
+            Vec::new()
+        };
+        self.scheduler.discard_cloud_allowed_slots();
+
+        let issued = self.registry.drain_where(|record| {
+            record.issued && record.request.privacy() == RequestPrivacy::CloudAllowed
+        });
+        let mut cloud_effects = Vec::with_capacity(issued.len());
+        for record in issued {
+            self.scheduler.reclaim_request(record.request.request_id());
+            stats::record_provider_cancel(&mut self.stats, record.request.source());
+            cloud_effects.push(SchedulerEffect::Cancel {
+                request_id: record.request.request_id(),
+                generation: record.request.generation(),
+            });
+        }
+        effects.extend(cloud_effects);
+
+        let unissued = self.registry.drain_where(|record| {
+            !record.issued && record.request.privacy() == RequestPrivacy::CloudAllowed
+        });
+        for record in unissued {
+            self.scheduler.reclaim_request(record.request.request_id());
+        }
+        self.privacy_context = context;
+        (effects, voice_will_terminate)
+    }
+
+    #[must_use]
+    pub const fn privacy_context(&self) -> PrivacyContext {
+        self.privacy_context
+    }
+
+    /// 返回不含用户文本的语音运行统计副本。
+    #[must_use]
+    pub const fn voice_stats(&self) -> VoiceStats {
+        self.stats
+    }
+
+    pub(crate) const fn cloud_requests_allowed(&self) -> bool {
+        self.privacy_context.allow_cloud
+            && self.privacy_context.full_access
+            && !self.privacy_context.secure_input
+    }
+
+    /// 派发非语音生命周期 Intent；隐私策略是 Scheduler 的必经入口。
+    ///
+    /// 宿主传入的 `generation` 只用于调度去重。Scheduler 接受新调度时使用
+    /// runtime 统一推进后的 generation，避免语音路径已推进后复用旧值。
+    pub fn dispatch_at(
+        &mut self,
+        intent: Intent,
+        generation: Generation,
+        now_ms: u64,
+    ) -> Vec<SchedulerEffect> {
+        self.dispatch_at_inner(intent, generation, now_ms, None)
+    }
+
+    /// 派发语音 final 的即时 Track C 精炼请求。
+    /// session identity 只保存在内存 registry，不进入 ProviderRequest。
+    pub(crate) fn dispatch_voice_final(
+        &mut self,
+        text: String,
+        session_id: crate::SessionId,
+        generation: Generation,
+    ) -> Vec<SchedulerEffect> {
+        let intent = Intent::Rewrite {
+            source: Source::Voice,
+            text,
+        };
+        let Some((intent, privacy, original_input)) = self.route_privacy(intent) else {
+            return Vec::new();
+        };
+        if privacy != RequestPrivacy::CloudAllowed {
+            return Vec::new();
+        }
+        let effects = self
+            .scheduler
+            .issue_voice_track_c(generation, intent, privacy);
+        self.record_effects(&effects, original_input, Some(session_id))
+    }
+
+    fn dispatch_at_inner(
+        &mut self,
+        intent: Intent,
+        generation: Generation,
+        now_ms: u64,
+        session_id: Option<crate::SessionId>,
+    ) -> Vec<SchedulerEffect> {
+        // 在 match 之前捕获 original_text，确保 Rejected 路径也能传给 record_effects
+        let original_text_precheck = intent_text(&intent).map(str::to_owned);
+        let previous = self.scheduler.current_generation();
+        let (intent, privacy, original_text) = match self.route_privacy(intent) {
+            Some(routed) => routed,
+            None => {
+                return self.finish_scheduler_step(
+                    vec![self.scheduler_noop()],
+                    previous,
+                    original_text_precheck,
+                    session_id,
+                );
+            }
+        };
+        if generation <= self.last_dispatch_key {
+            return vec![self.scheduler_noop()];
+        }
+
+        let previous = self.scheduler.current_generation();
+        let next_generation =
+            Generation::new(self.generation.get().saturating_add(1)).max(generation);
+        let effects = self
+            .scheduler
+            .dispatch_at(intent, next_generation, now_ms, privacy);
+        if self.scheduler.current_generation() != previous {
+            self.last_dispatch_key = generation;
+        }
+        self.finish_scheduler_step(effects, previous, original_text, session_id)
+    }
+
+    pub fn timer_fired(&mut self, generation: Generation, now_ms: u64) -> Vec<SchedulerEffect> {
+        self.timer_fired_with_context(generation, now_ms, None, None)
+    }
+
+    fn timer_fired_with_context(
+        &mut self,
+        generation: Generation,
+        now_ms: u64,
+        original_text: Option<String>,
+        session_id: Option<crate::SessionId>,
+    ) -> Vec<SchedulerEffect> {
+        let cloud_allowed = self.cloud_requests_allowed();
+        let effects = self
+            .scheduler
+            .timer_fired(generation, now_ms, cloud_allowed);
+        self.record_effects(&effects, original_text, session_id)
+    }
+
+    /// 接收宿主返回的 provider 结果。
+    pub fn deliver(&mut self, result: ProviderResult) -> Result<Delivery, AiError> {
+        let request_id = result.request_id();
+
+        // Unknown and already reclaimed identities are always NotFound.
+        let record =
+            self.registry
+                .get(request_id)
+                .cloned()
+                .ok_or(AiError::ProviderRequestNotFound {
+                    request_id: request_id.get(),
+                })?;
+
+        // Identity validation precedes every mutation.
+        if result.track() != record.request.track() {
+            return Err(AiError::ProviderResultStale {
+                request_id: request_id.get(),
+            });
+        }
+        if result.generation() != record.request.generation() {
+            stats::record_stale_drop(&mut self.stats);
+            // Any generation mismatch belongs to this existing registry record;
+            // it is stale input, not an unknown request identity. Keep both the
+            // registry record and its scheduler slot available for the matching
+            // result.
+            return Ok(Delivery::with_outcome(crate::voice::VoiceOutcome::Dropped(
+                DropReason::StaleGeneration,
+            )));
+        }
+
+        // A voice request may finish only for the session that created it. The
+        // tombstone is valid until Dispose, so a completed voice final can still
+        // receive its refinement result without exposing it to a newer session.
+        if let Some(session_id) = record.session_id
+            && !self.session_matches(session_id)
+        {
+            self.registry.remove(request_id);
+            self.scheduler.reclaim_request(request_id);
+            stats::record_stale_drop(&mut self.stats);
+            return Ok(Delivery::with_outcome(crate::voice::VoiceOutcome::Dropped(
+                DropReason::StaleSession,
+            )));
+        }
+
+        // Matching terminal results reclaim both stores atomically before output.
+        let request = record.request.clone();
+        let source = request.source();
+        let original_input = record.original_input.clone();
+        self.registry.remove(request_id);
+        self.scheduler.reclaim_request(request_id);
+
+        let status = result.into_status();
+        stats::record_provider_result(&mut self.stats, source, &status);
+        let outcome = match &status {
+            ProviderStatus::Succeeded(_) => crate::voice::VoiceOutcome::Applied,
+            ProviderStatus::Failed(_) => crate::voice::VoiceOutcome::ProviderFailed,
+            ProviderStatus::TimedOut => crate::voice::VoiceOutcome::ProviderTimedOut,
+        };
+        let effects = self.apply_provider_output(request, status, &original_input);
+        if source == Source::Voice {
+            for effect in &effects {
+                if let SchedulerEffect::FinalReady { final_text, .. } = effect {
+                    stats::record_final(&mut self.stats, final_text.origin);
+                }
+            }
+        }
+        Ok(Delivery::with(outcome, effects))
+    }
+
+    fn session_matches(&self, session_id: crate::SessionId) -> bool {
+        self.session_store
+            .active()
+            .is_some_and(|session| session.session_id == session_id)
+            || self
+                .session_store
+                .tombstone()
+                .is_some_and(|tombstone| tombstone.session_id == session_id)
+    }
+
+    #[must_use]
+    pub fn continuation(&self) -> Option<&Continuation> {
+        self.continuation.as_ref()
+    }
+
+    /// Iterates over all active provider requests (from the registry).
+    pub fn active_requests(&self) -> impl Iterator<Item = &ProviderRequest> {
+        self.registry.iter().map(|r| &r.request)
+    }
+
+    pub const fn current_generation(&self) -> Generation {
+        self.generation
+    }
+
+    /// Routes intent through privacy policy.
+    /// Returns (sanitized_intent, privacy, original_text) where original_text
+    /// is the pre-sanitization text for cloud intents (used for fallback).
+    fn route_privacy(&self, intent: Intent) -> Option<(Intent, RequestPrivacy, Option<String>)> {
+        match PrivacyPolicy::route(&self.privacy_context, &intent) {
+            RouteDecision::Rejected { .. } => None,
+            RouteDecision::CloudProcessing { sanitized_text } => {
+                let original_text = intent_text(&intent).map(|t| t.to_owned());
+                let sanitized = rewrite_intent_text(intent, sanitized_text);
+                Some((sanitized, RequestPrivacy::CloudAllowed, original_text))
+            }
+            RouteDecision::LocalEntry { .. } | RouteDecision::LocalProcessing { .. } => {
+                let orig = intent_text(&intent).map(|t| t.to_owned());
+                Some((intent, RequestPrivacy::LocalOnly, orig))
+            }
+        }
+    }
+
+    fn finish_scheduler_step(
+        &mut self,
+        effects: Vec<SchedulerEffect>,
+        previous: Generation,
+        original_text: Option<String>,
+        session_id: Option<crate::SessionId>,
+    ) -> Vec<SchedulerEffect> {
+        let mut effects = self.record_effects(&effects, original_text, session_id);
+        let current = self.scheduler.current_generation();
+        if current != previous {
+            self.generation = self.generation.max(current);
+            self.hide_continuation(&mut effects);
+        }
+        effects
+    }
+
+    fn record_effects(
+        &mut self,
+        effects: &[SchedulerEffect],
+        original_text: Option<String>,
+        session_id: Option<crate::SessionId>,
+    ) -> Vec<SchedulerEffect> {
+        let mut recorded = Vec::with_capacity(effects.len());
+        for effect in effects {
+            match effect {
+                SchedulerEffect::ProviderRequest(request) => {
+                    // A scheduler slot must never produce a request the host
+                    // cannot later deliver. If the bounded registry rejects it,
+                    // reclaim this exact scheduler identity and omit the effect.
+                    let original_input = if let Some(ref s) = original_text {
+                        s.clone()
+                    } else {
+                        request.input().to_owned()
+                    };
+                    if self
+                        .registry
+                        .insert(request.clone(), session_id, original_input, true)
+                    {
+                        self.registry.snapshot_peak();
+                        stats::record_provider_request(&mut self.stats, request.source());
+                        stats::update_peak_requests(&mut self.stats, self.registry.active_count());
+                        recorded.push(effect.clone());
+                    } else {
+                        self.scheduler.reclaim_request(request.request_id());
+                    }
+                }
+                SchedulerEffect::Cancel { request_id, .. } => {
+                    // Cancel: atomically remove from registry and reclaim scheduler slot
+                    if let Some(removed) = self.registry.remove(*request_id) {
+                        stats::record_provider_cancel(&mut self.stats, removed.request.source());
+                    }
+                    self.scheduler.reclaim_request(*request_id);
+                    recorded.push(effect.clone());
+                }
+                _ => recorded.push(effect.clone()),
+            }
+        }
+        recorded
+    }
+
+    fn hide_continuation(&mut self, effects: &mut Vec<SchedulerEffect>) {
+        if let Some(continuation) = self.continuation.as_mut()
+            && continuation.hide()
+        {
+            effects.push(SchedulerEffect::Continuation(continuation.clone()));
+        }
+    }
+
+    fn apply_provider_output(
+        &mut self,
+        request: ProviderRequest,
+        status: ProviderStatus,
+        original_input: &str,
+    ) -> Vec<SchedulerEffect> {
+        match (request.track(), status) {
+            (Track::B, ProviderStatus::Succeeded(text)) => {
+                let continuation = Continuation::new(request.generation(), text, request.source());
+                self.continuation = Some(continuation.clone());
+                vec![SchedulerEffect::Continuation(continuation)]
+            }
+            (Track::C, ProviderStatus::Succeeded(text)) => vec![SchedulerEffect::FinalReady {
+                generation: request.generation(),
+                final_text: FinalText {
+                    text,
+                    origin: FinalOrigin::Refined,
+                },
+            }],
+            (Track::C, ProviderStatus::Failed(_) | ProviderStatus::TimedOut) => {
+                if original_input.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![SchedulerEffect::FinalReady {
+                        generation: request.generation(),
+                        final_text: FinalText {
+                            text: original_input.to_owned(),
+                            origin: FinalOrigin::RefineFallback,
+                        },
+                    }]
+                }
+            }
+            (Track::B, ProviderStatus::Failed(_) | ProviderStatus::TimedOut) => Vec::new(),
+        }
+    }
+
+    const fn scheduler_noop(&self) -> SchedulerEffect {
+        SchedulerEffect::Noop {
+            generation: self.scheduler.current_generation(),
+        }
+    }
+}
+
+fn is_stricter(old: &PrivacyContext, new: &PrivacyContext) -> bool {
+    (!old.secure_input && new.secure_input)
+        || ((old.allow_cloud && old.full_access) && !(new.allow_cloud && new.full_access))
+}
+
+fn intent_text(intent: &Intent) -> Option<&str> {
+    match intent {
+        Intent::TextEntry { text, .. }
+        | Intent::Rewrite { text, .. }
+        | Intent::Action { command: text, .. } => Some(text),
+    }
+}
+
+fn rewrite_intent_text(intent: Intent, sanitized: String) -> Intent {
+    match intent {
+        Intent::Rewrite { source, .. } => Intent::Rewrite {
+            source,
+            text: sanitized,
+        },
+        Intent::Action { source, .. } => Intent::Action {
+            source,
+            command: sanitized,
+        },
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::*;
+
+    #[test]
+    fn capacity_rejection_drops_untrackable_provider_effect_and_reclaims_slot() {
+        let mut runtime = AiRuntime::default();
+        let first = runtime.dispatch_at(
+            Intent::Rewrite {
+                source: crate::Source::Keyboard,
+                text: "第一条".to_owned(),
+            },
+            Generation::new(1),
+            0,
+        );
+        let (generation, deadline_ms) = first
+            .iter()
+            .find_map(|effect| match effect {
+                SchedulerEffect::WakeAt {
+                    generation,
+                    deadline_ms,
+                } => Some((*generation, *deadline_ms)),
+                _ => None,
+            })
+            .expect("first dispatch must schedule a wake");
+        let first_request = runtime
+            .timer_fired(generation, deadline_ms)
+            .into_iter()
+            .find_map(|effect| match effect {
+                SchedulerEffect::ProviderRequest(request) => Some(request),
+                _ => None,
+            })
+            .expect("first timer must issue a request");
+
+        // Simulate a stale scheduler slot while the active registry record is
+        // still present. The next request therefore exercises the real bounded
+        // insertion rejection path.
+        runtime
+            .scheduler
+            .reclaim_request(first_request.request_id());
+        let second = runtime.dispatch_at(
+            Intent::Rewrite {
+                source: crate::Source::Keyboard,
+                text: "第二条".to_owned(),
+            },
+            Generation::new(2),
+            50,
+        );
+        let (generation, deadline_ms) = second
+            .iter()
+            .find_map(|effect| match effect {
+                SchedulerEffect::WakeAt {
+                    generation,
+                    deadline_ms,
+                } => Some((*generation, *deadline_ms)),
+                _ => None,
+            })
+            .expect("second dispatch must schedule a wake");
+        let fired = runtime.timer_fired(generation, deadline_ms);
+
+        assert!(
+            !fired
+                .iter()
+                .any(|effect| matches!(effect, SchedulerEffect::ProviderRequest(_))),
+            "capacity rejection must not expose an untracked ProviderRequest"
+        );
+        assert!(
+            runtime
+                .active_requests()
+                .any(|request| request.request_id() == first_request.request_id()),
+            "capacity rejection must preserve the existing registry record"
+        );
+
+        // The rejected identity was reclaimed, so a later Track C request can
+        // still use the scheduler slot after the registry record is completed.
+        runtime
+            .deliver(ProviderResult::new(
+                first_request.request_id(),
+                first_request.generation(),
+                Track::C,
+                ProviderStatus::Succeeded("完成".to_owned()),
+                crate::ProviderUsage::default(),
+            ))
+            .expect("existing request must remain deliverable");
+        let third = runtime.dispatch_at(
+            Intent::Rewrite {
+                source: crate::Source::Keyboard,
+                text: "第三条".to_owned(),
+            },
+            Generation::new(3),
+            100,
+        );
+        assert!(
+            third
+                .iter()
+                .any(|effect| matches!(effect, SchedulerEffect::WakeAt { .. })),
+            "reclaimed capacity must be reusable"
+        );
+    }
+}

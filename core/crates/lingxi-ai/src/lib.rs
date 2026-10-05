@@ -1,0 +1,57 @@
+//! lingxi-ai 是无时钟、单线程的纯 Rust AI 编排与语音会话内核。
+//!
+//! 宿主通过 `AiRuntime::dispatch_at` 驱动键盘、剪贴板等 Track B/C 意图，
+//! 通过唯一语音入口 `AiRuntime::apply_voice(VoiceInput) -> VoiceFrame` 驱动
+//! Start、识别中间态、Final、取消、失败与超时。`Source::Voice` 只携带宿主
+//! 已识别的文本；本 crate 不采音、不解析音频、不联网、不调用模型或系统 API。
+//!
+//! 调度器是 crate 私有实现，宿主只消费根路径导出的配置、effect、frame、
+//! provider trait 与事务类型。`WakeAt` 的 deadline 和所有 generation 由宿主
+//! 注入或解释；过期 generation、session、sequence 与 provider identity 会被
+//! 丢弃，云端请求先经过隐私路由和脱敏。Track A 键盘实时上屏仍由 L1 引擎负责。
+//!
+//! `LanguageModelProvider` 是宿主实现的模型边界；`MockProvider` 仅供测试。
+//! `VoiceFrame` 保留生命周期状态、预览、最终文本、effect、结果与统计摘要，
+//! `EditTransaction` 只允许对本输入法记录的文本范围做一次、经过校验的写回。
+#![forbid(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
+mod constants;
+mod continuation;
+mod error;
+mod privacy;
+mod provider;
+mod registry;
+mod route;
+mod runtime;
+mod scheduler;
+mod transaction;
+mod types;
+mod voice;
+
+pub use constants::{
+    MAX_FAILURE_CODE_BYTES, MAX_VOICE_EFFECTS, MAX_VOICE_TEXT_BYTES, VOICE_FINAL_TIMEOUT_MS,
+};
+pub use continuation::Continuation;
+pub use error::AiError;
+pub use privacy::{PrivacyPolicy, RejectReason, RouteDecision, sanitize_for_cloud};
+pub use provider::{LanguageModelProvider, MockProvider, ProviderCapabilities};
+
+pub use runtime::AiRuntime;
+pub use runtime::deliver::Delivery;
+pub use scheduler::{SchedulerConfig, SchedulerEffect};
+pub use transaction::{
+    AppliedEdit, Cursor, EditTransaction, PendingTransaction, TargetSnapshot, TransactionId,
+};
+pub use types::{
+    Generation, Intent, IntentKind, PrivacyContext, ProviderRequest, ProviderResult,
+    ProviderStatus, ProviderUsage, RequestId, RequestPrivacy, Sequence, SessionId, Source, Track,
+};
+
+// voice module — public types
+pub use voice::normalize_final;
+pub use voice::{
+    DropReason, FailureCode, FinalOrigin, FinalText, SessionSummary, VoiceEffect, VoiceFailure,
+    VoiceFrame, VoiceInput, VoiceOutcome, VoicePayload, VoiceRejection, VoiceResource, VoiceStage,
+    VoiceState, VoiceStats,
+};

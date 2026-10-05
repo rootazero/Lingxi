@@ -1,0 +1,9 @@
+/target
+/data/
+*.lx
+!assets/**/*.lx
+.DS_Store
+
+tools/corpus/.venv/
+__pycache__/
+.pytest_cache/

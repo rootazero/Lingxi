@@ -1,0 +1,5 @@
+# 测试用评测集：句子 \t 全拼 \t 小鹤。第 4 行故意把参考写成「你好得」，用来测非首选与字准确率。
+好的	haode	hcde
+你好	nihao	nihc
+你好的	nihaode	nihcde
+你好得	nihaode	nihcde

@@ -5,7 +5,8 @@ use crate::constants::MAX_VOICE_TEXT_BYTES;
 use crate::voice::session::SessionRoute;
 use crate::voice::normalize::normalize_final;
 use crate::{
-    FinalOrigin, Generation, Sequence, SessionSummary, VoiceEffect, VoiceFailure, VoiceFrame,
+    FinalOrigin, Generation, SchedulerEffect, Sequence, SessionSummary, VoiceEffect, VoiceFailure,
+    VoiceFrame,
     VoiceInput, VoiceOutcome, VoicePayload, VoiceRejection, VoiceStage, VoiceState,
 };
 
@@ -189,6 +190,10 @@ impl AiRuntime {
             self.session_store.seal_active(summary);
             self.terminal_frame()
         } else {
+            let session_id = self
+                .session_store
+                .active()
+                .map(|session| session.session_id);
             let (started_at_ms, first_preview_ms, finish_ms) = {
                 let Some(session) = self.session_store.active_mut() else {
                     return self.invalid_state_frame();
@@ -208,9 +213,18 @@ impl AiRuntime {
             self.session_store.seal_active(summary);
             let mut frame = self.terminal_frame();
             frame.final_text = Some(crate::FinalText {
-                text: normalized,
+                text: normalized.clone(),
                 origin: FinalOrigin::Recognized,
             });
+            if let Some(session_id) = session_id {
+                let effects = self.dispatch_voice_final(
+                    normalized,
+                    session_id,
+                    self.generation,
+                    now_ms,
+                );
+                append_scheduler_effects(&mut frame, effects);
+            }
             frame
         }
     }
@@ -444,6 +458,34 @@ impl AiRuntime {
         }
         debug_assert!(self.session_store.is_idle());
         (None, VoiceState::Idle)
+    }
+}
+
+fn append_scheduler_effects(frame: &mut VoiceFrame, effects: Vec<SchedulerEffect>) {
+    for effect in effects {
+        let voice_effect = match effect {
+            SchedulerEffect::WakeAt {
+                generation,
+                deadline_ms,
+            } => VoiceEffect::WakeAt {
+                generation,
+                deadline_ms,
+            },
+            SchedulerEffect::ProviderRequest(request) => VoiceEffect::ProviderRequest(request),
+            SchedulerEffect::Cancel {
+                request_id,
+                generation,
+            } => VoiceEffect::CancelRequest {
+                request_id,
+                generation,
+            },
+            SchedulerEffect::Noop { .. }
+            | SchedulerEffect::Continuation(_)
+            | SchedulerEffect::FinalReady { .. } => continue,
+        };
+        if frame.effects.len() < crate::constants::MAX_VOICE_EFFECTS {
+            frame.effects.push(voice_effect);
+        }
     }
 }
 

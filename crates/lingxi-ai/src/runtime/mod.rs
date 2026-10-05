@@ -1,15 +1,16 @@
 //! 键盘/剪贴板 Scheduler 与语音会话的单线程组合运行时。
 
+pub(crate) mod deliver;
 mod voice;
 
-use std::collections::HashMap;
-
 use crate::privacy::{PrivacyPolicy, RouteDecision};
+use crate::registry::RequestRegistry;
+use crate::runtime::deliver::Delivery;
 use crate::scheduler::Scheduler;
 use crate::voice::session::SessionStore;
 use crate::{
-    AiError, Continuation, Generation, Intent, PrivacyContext, ProviderRequest, ProviderResult,
-    ProviderStatus, RequestId, RequestPrivacy, SchedulerConfig, SchedulerEffect, Track,
+    AiError, Continuation, DropReason, Generation, Intent, PrivacyContext, ProviderRequest,
+    ProviderResult, ProviderStatus, RequestPrivacy, SchedulerConfig, SchedulerEffect, Track,
 };
 
 /// Scheduler、Provider request 记录与单活动语音会话的组合门面。
@@ -19,7 +20,7 @@ pub struct AiRuntime {
     last_dispatch_key: Generation,
     pub(crate) scheduler: Scheduler,
     pub(crate) session_store: SessionStore,
-    requests: HashMap<RequestId, RequestRecord>,
+    registry: RequestRegistry,
     continuation: Option<Continuation>,
     privacy_context: PrivacyContext,
 }
@@ -38,7 +39,7 @@ impl AiRuntime {
             last_dispatch_key: Generation::new(0),
             scheduler: Scheduler::new(config),
             session_store: SessionStore::new(),
-            requests: HashMap::new(),
+            registry: RequestRegistry::new(),
             continuation: None,
             privacy_context: PrivacyContext::local_only(),
         }
@@ -71,53 +72,177 @@ impl AiRuntime {
         generation: Generation,
         now_ms: u64,
     ) -> Vec<SchedulerEffect> {
-        let (intent, privacy) = match self.route_privacy(intent) {
+        self.dispatch_at_inner(intent, generation, now_ms, None)
+    }
+
+    /// 派发语音 final 的显式精炼请求。请求仍经隐私路由和 Scheduler；
+    /// session identity 只保存在内存 registry，不进入 ProviderRequest。
+    pub(crate) fn dispatch_voice_final(
+        &mut self,
+        text: String,
+        session_id: crate::SessionId,
+        generation: Generation,
+        now_ms: u64,
+    ) -> Vec<SchedulerEffect> {
+        let original_input = text.clone();
+        let mut effects = self.dispatch_at_inner(
+            Intent::Rewrite {
+                source: crate::Source::Voice,
+                text,
+            },
+            generation,
+            now_ms,
+            Some(session_id),
+        );
+        if let Some((wake_generation, deadline_ms)) = effects.iter().find_map(|effect| {
+            match effect {
+                SchedulerEffect::WakeAt {
+                    generation,
+                    deadline_ms,
+                } => Some((*generation, *deadline_ms)),
+                _ => None,
+            }
+        }) {
+            effects.extend(self.timer_fired_with_context(
+                wake_generation,
+                deadline_ms,
+                Some(original_input),
+                Some(session_id),
+            ));
+        }
+        effects
+    }
+
+    fn dispatch_at_inner(
+        &mut self,
+        intent: Intent,
+        generation: Generation,
+        now_ms: u64,
+        session_id: Option<crate::SessionId>,
+    ) -> Vec<SchedulerEffect> {
+        // 在 match 之前捕获 original_text，确保 Rejected 路径也能传给 record_effects
+        let original_text_precheck = intent_text(&intent).map(str::to_owned);
+        let previous = self.scheduler.current_generation();
+        let (intent, privacy, original_text) = match self.route_privacy(intent) {
             Some(routed) => routed,
-            None => return vec![self.scheduler_noop()],
+            None => {
+                return self.finish_scheduler_step(
+                    vec![self.scheduler_noop()],
+                    previous,
+                    original_text_precheck,
+                    session_id,
+                );
+            }
         };
         if generation <= self.last_dispatch_key {
             return vec![self.scheduler_noop()];
         }
 
         let previous = self.scheduler.current_generation();
-        let next_generation = Generation::new(self.generation.get().saturating_add(1)).max(generation);
-        let effects =
-            self.scheduler
-                .dispatch_at(intent, next_generation, now_ms, privacy);
+        let next_generation =
+            Generation::new(self.generation.get().saturating_add(1)).max(generation);
+        let effects = self
+            .scheduler
+            .dispatch_at(intent, next_generation, now_ms, privacy);
         if self.scheduler.current_generation() != previous {
             self.last_dispatch_key = generation;
         }
-        self.finish_scheduler_step(effects, previous)
+        self.finish_scheduler_step(effects, previous, original_text, session_id)
     }
 
     pub fn timer_fired(&mut self, generation: Generation, now_ms: u64) -> Vec<SchedulerEffect> {
+        self.timer_fired_with_context(generation, now_ms, None, None)
+    }
+
+    fn timer_fired_with_context(
+        &mut self,
+        generation: Generation,
+        now_ms: u64,
+        original_text: Option<String>,
+        session_id: Option<crate::SessionId>,
+    ) -> Vec<SchedulerEffect> {
         let effects = self.scheduler.timer_fired(generation, now_ms);
-        self.record_effects(&effects);
+        self.record_effects(&effects, original_text, session_id);
         effects
     }
 
-    /// 验证并应用一个 Provider 结果。
-    pub fn deliver(&mut self, result: ProviderResult) -> Result<Vec<SchedulerEffect>, AiError> {
+    /// 接收宿主返回的 provider 结果。
+    pub fn deliver(&mut self, result: ProviderResult) -> Result<Delivery, AiError> {
         let request_id = result.request_id();
-        let Some(record) = self.requests.get(&request_id) else {
-            return Err(AiError::ProviderRequestNotFound {
+
+        // Unknown and already reclaimed identities are always NotFound.
+        let record = self
+            .registry
+            .get(request_id)
+            .cloned()
+            .ok_or(AiError::ProviderRequestNotFound {
                 request_id: request_id.get(),
-            });
-        };
-        if record.status != RequestStatus::Active
-            || result.generation() != record.request.generation()
-            || result.track() != record.request.track()
-            || record.request.generation() != self.scheduler.current_generation()
-        {
+            })?;
+
+        // Identity validation precedes every mutation.
+        if result.track() != record.request.track() {
             return Err(AiError::ProviderResultStale {
                 request_id: request_id.get(),
             });
         }
-        let request = record.request.clone();
-        if let Some(record) = self.requests.get_mut(&request_id) {
-            record.status = RequestStatus::Completed;
+        if result.generation() != record.request.generation() {
+            // A result carrying an older identity cannot consume the replacement
+            // occupying this request id. A newer generation is stale but still
+            // belongs to this record and is therefore a structured drop.
+            if result.generation() < record.request.generation() {
+                return Err(AiError::ProviderRequestNotFound {
+                    request_id: request_id.get(),
+                });
+            }
+            return Ok(Delivery::with_outcome(
+                crate::voice::VoiceOutcome::Dropped(DropReason::StaleGeneration),
+            ));
         }
-        self.apply_provider_output(request, result.into_status())
+
+        // A voice request may finish only for the session that created it. The
+        // tombstone is valid until Dispose, so a completed voice final can still
+        // receive its refinement result without exposing it to a newer session.
+        if let Some(session_id) = record.session_id
+            && !self.session_matches(session_id)
+        {
+            self.registry.remove(request_id);
+            self.scheduler.reclaim_request(request_id);
+            return Ok(Delivery::with_outcome(
+                crate::voice::VoiceOutcome::Dropped(DropReason::StaleSession),
+            ));
+        }
+
+        // Matching terminal results reclaim both stores atomically before output.
+        let track = record.request.track();
+        let request = record.request.clone();
+        let original_input = record.original_input.clone();
+        self.registry.remove(request_id);
+        self.scheduler.reclaim_request(request_id);
+
+        if track == Track::B && request.generation() != self.scheduler.current_generation() {
+            return Ok(Delivery::with_outcome(
+                crate::voice::VoiceOutcome::Dropped(DropReason::StaleResult),
+            ));
+        }
+
+        let status = result.into_status();
+        let outcome = match &status {
+            ProviderStatus::Succeeded(_) => crate::voice::VoiceOutcome::Applied,
+            ProviderStatus::Failed(_) => crate::voice::VoiceOutcome::ProviderFailed,
+            ProviderStatus::TimedOut => crate::voice::VoiceOutcome::ProviderTimedOut,
+        };
+        let effects = self.apply_provider_output(request, status, &original_input);
+        Ok(Delivery::with(outcome, effects))
+    }
+
+    fn session_matches(&self, session_id: crate::SessionId) -> bool {
+        self.session_store
+            .active()
+            .is_some_and(|session| session.session_id == session_id)
+            || self
+                .session_store
+                .tombstone()
+                .is_some_and(|tombstone| tombstone.session_id == session_id)
     }
 
     #[must_use]
@@ -125,20 +250,32 @@ impl AiRuntime {
         self.continuation.as_ref()
     }
 
-    #[must_use]
+    /// Iterates over all active provider requests (from the registry).
+    pub fn active_requests(&self) -> impl Iterator<Item = &ProviderRequest> {
+        self.registry.iter().map(|r| &r.request)
+    }
+
     pub const fn current_generation(&self) -> Generation {
         self.generation
     }
 
-    fn route_privacy(&self, intent: Intent) -> Option<(Intent, RequestPrivacy)> {
+    /// Routes intent through privacy policy.
+    /// Returns (sanitized_intent, privacy, original_text) where original_text
+    /// is the pre-sanitization text for cloud intents (used for fallback).
+    fn route_privacy(
+        &self,
+        intent: Intent,
+    ) -> Option<(Intent, RequestPrivacy, Option<String>)> {
         match PrivacyPolicy::route(&self.privacy_context, &intent) {
             RouteDecision::Rejected { .. } => None,
-            RouteDecision::CloudProcessing { sanitized_text } => Some((
-                rewrite_intent_text(intent, sanitized_text),
-                RequestPrivacy::CloudAllowed,
-            )),
+            RouteDecision::CloudProcessing { sanitized_text } => {
+                let original_text = intent_text(&intent).map(|t| t.to_owned());
+                let sanitized = rewrite_intent_text(intent, sanitized_text);
+                Some((sanitized, RequestPrivacy::CloudAllowed, original_text))
+            }
             RouteDecision::LocalEntry { .. } | RouteDecision::LocalProcessing { .. } => {
-                Some((intent, RequestPrivacy::LocalOnly))
+                let orig = intent_text(&intent).map(|t| t.to_owned());
+                Some((intent, RequestPrivacy::LocalOnly, orig))
             }
         }
     }
@@ -147,8 +284,10 @@ impl AiRuntime {
         &mut self,
         mut effects: Vec<SchedulerEffect>,
         previous: Generation,
+        original_text: Option<String>,
+        session_id: Option<crate::SessionId>,
     ) -> Vec<SchedulerEffect> {
-        self.record_effects(&effects);
+        self.record_effects(&effects, original_text, session_id);
         let current = self.scheduler.current_generation();
         if current != previous {
             self.generation = self.generation.max(current);
@@ -157,22 +296,32 @@ impl AiRuntime {
         effects
     }
 
-    fn record_effects(&mut self, effects: &[SchedulerEffect]) {
+    fn record_effects(
+        &mut self,
+        effects: &[SchedulerEffect],
+        original_text: Option<String>,
+        session_id: Option<crate::SessionId>,
+    ) {
         for effect in effects {
             match effect {
                 SchedulerEffect::ProviderRequest(request) => {
-                    self.requests.insert(
-                        request.request_id(),
-                        RequestRecord {
-                            request: request.clone(),
-                            status: RequestStatus::Active,
-                        },
-                    );
+                    // original_input: for cloud intents store the pre-sanitization original text;
+                    // for local intents store the original text. Used for Track C failed/timed-out
+                    // fallback (Task 10). record_effects receives original_text from the routing
+                    // step, which is the pre-sanitization text for CloudProcessing.
+                    let original_input = if let Some(ref s) = original_text {
+                        s.clone()
+                    } else {
+                        request.input().to_owned()
+                    };
+                    self.registry
+                        .insert(request.clone(), session_id, original_input, true);
+                    self.registry.snapshot_peak();
                 }
                 SchedulerEffect::Cancel { request_id, .. } => {
-                    if let Some(record) = self.requests.get_mut(request_id) {
-                        record.status = RequestStatus::Cancelled;
-                    }
+                    // Cancel: atomically remove from registry and reclaim scheduler slot
+                    let _removed = self.registry.remove(*request_id);
+                    self.scheduler.reclaim_request(*request_id);
                 }
                 _ => {}
             }
@@ -191,24 +340,42 @@ impl AiRuntime {
         &mut self,
         request: ProviderRequest,
         status: ProviderStatus,
-    ) -> Result<Vec<SchedulerEffect>, AiError> {
+        original_input: &str,
+    ) -> Vec<SchedulerEffect> {
         match (request.track(), status) {
             (Track::B, ProviderStatus::Succeeded(text)) => {
-                let continuation = Continuation::new(request.generation(), text, request.source());
+                let continuation =
+                    Continuation::new(request.generation(), text, request.source());
                 self.continuation = Some(continuation.clone());
-                Ok(vec![SchedulerEffect::Continuation(continuation)])
+                vec![SchedulerEffect::Continuation(continuation)]
             }
-            (Track::C, ProviderStatus::Succeeded(text)) => Ok(vec![SchedulerEffect::FinalReady {
+            (Track::C, ProviderStatus::Succeeded(text)) => vec![SchedulerEffect::FinalReady {
                 generation: request.generation(),
                 text,
-            }]),
-            (Track::C, ProviderStatus::Failed(_) | ProviderStatus::TimedOut) => {
-                Ok(vec![SchedulerEffect::FinalReady {
-                    generation: request.generation(),
-                    text: request.input().to_owned(),
-                }])
+            }],
+            // Track C Failed: emit FinalReady with original_input as fallback
+            (Track::C, ProviderStatus::Failed(_)) => {
+                if !original_input.is_empty() {
+                    vec![SchedulerEffect::FinalReady {
+                        generation: request.generation(),
+                        text: original_input.to_owned(),
+                    }]
+                } else {
+                    Vec::new()
+                }
             }
-            (Track::B, ProviderStatus::Failed(_) | ProviderStatus::TimedOut) => Ok(Vec::new()),
+            // Track C TimedOut: same fallback as Failed
+            (Track::C, ProviderStatus::TimedOut) => {
+                if !original_input.is_empty() {
+                    vec![SchedulerEffect::FinalReady {
+                        generation: request.generation(),
+                        text: original_input.to_owned(),
+                    }]
+                } else {
+                    Vec::new()
+                }
+            }
+            (Track::B, ProviderStatus::Failed(_) | ProviderStatus::TimedOut) => Vec::new(),
         }
     }
 
@@ -219,17 +386,12 @@ impl AiRuntime {
     }
 }
 
-#[derive(Debug, Clone)]
-struct RequestRecord {
-    request: ProviderRequest,
-    status: RequestStatus,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RequestStatus {
-    Active,
-    Cancelled,
-    Completed,
+fn intent_text(intent: &Intent) -> Option<&str> {
+    match intent {
+        Intent::TextEntry { text, .. }
+        | Intent::Rewrite { text, .. }
+        | Intent::Action { command: text, .. } => Some(text),
+    }
 }
 
 fn rewrite_intent_text(intent: Intent, sanitized: String) -> Intent {

@@ -144,6 +144,10 @@ pub enum VoiceOutcome {
     Applied,
     Dropped(DropReason),
     Rejected(VoiceRejection),
+    /// Track B/C provider returned a Failed status.
+    ProviderFailed,
+    /// Track B/C provider returned a TimedOut status.
+    ProviderTimedOut,
 }
 
 /// 宿主传入的短字符串代码（不校验合法性）。

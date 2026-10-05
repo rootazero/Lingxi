@@ -246,6 +246,21 @@ impl Scheduler {
             .collect()
     }
 
+    /// Reclaims the scheduler slot whose issued request matches the given identity.
+    /// Idempotent: if no slot matches, this is a no-op.
+    pub(crate) fn reclaim_request(&mut self, request_id: RequestId) {
+        if let Some(ref req) = self.track_b
+            && req.request_id == request_id
+        {
+            self.track_b = None;
+        }
+        if let Some(ref req) = self.track_c
+            && req.request_id == request_id
+        {
+            self.track_c = None;
+        }
+    }
+
     fn take_request_id(&mut self) -> RequestId {
         let request_id = self.next_request_id;
         self.next_request_id = RequestId::new(request_id.get().saturating_add(1));
@@ -271,6 +286,11 @@ struct ScheduledRequest {
 }
 
 impl ScheduledRequest {
+    #[allow(dead_code)]
+    pub(crate) fn request_id(&self) -> RequestId {
+        self.request_id
+    }
+
     fn wake_effect(&self) -> SchedulerEffect {
         SchedulerEffect::WakeAt {
             generation: self.generation,

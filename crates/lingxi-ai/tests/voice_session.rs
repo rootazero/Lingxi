@@ -4,8 +4,9 @@ mod common;
 
 use common::*;
 use lingxi_ai::{
-    AiRuntime, DropReason, FailureCode, Generation, Intent, SchedulerEffect, Source, Track,
-    VoiceFailure, VoicePayload, VoiceRejection, VoiceStage, VoiceState,
+    AiRuntime, DropReason, FailureCode, Generation, Intent, PrivacyContext, ProviderResult,
+    ProviderStatus, ProviderUsage, SchedulerEffect, Source, Track, VoiceEffect, VoiceFailure,
+    VoicePayload, VoiceRejection, VoiceStage, VoiceState,
 };
 
 #[test]
@@ -368,4 +369,53 @@ fn keyboard_timer_survives_voice_generation_bump() {
         effect,
         SchedulerEffect::ProviderRequest(request) if request.track() == Track::C
     )));
+}
+
+// ─── Task 9: Stale session delivery ───────────────────────────────────────
+
+#[test]
+fn voice_rewrite_result_after_new_session_is_stale_session() {
+    use lingxi_ai::VoiceOutcome;
+    // 旧会话 Track C 精炼已发出，新会话 Start 后结果到达 → Dropped(StaleSession)
+    let ctx = PrivacyContext {
+        allow_cloud: true,
+        secure_input: false,
+        full_access: true,
+    };
+    let mut rt = AiRuntime::default().with_privacy_context(ctx);
+    rt.apply_voice(start(1));
+    let final_frame = rt.apply_voice(voice_input(1, 2, 0, VoicePayload::Final("识别文本".into())));
+    let refine_req = final_frame.effects.iter().find_map(|e| {
+        if let VoiceEffect::ProviderRequest(r) = e {
+            Some(r.clone())
+        } else {
+            None
+        }
+    }).expect("Final must trigger refinement request");
+
+    // 开启新会话
+    rt.apply_voice(dispose(1, 3));
+    rt.apply_voice(start(2));
+
+    // 旧请求结果到达
+    let result = ProviderResult::new(
+        refine_req.request_id(),
+        refine_req.generation(),
+        Track::C,
+        ProviderStatus::Succeeded("精炼后".into()),
+        ProviderUsage::default(),
+    );
+    let delivery = rt.deliver(result).expect("must return Ok(Dropped)");
+    assert!(
+        matches!(delivery.outcome, VoiceOutcome::Dropped(DropReason::StaleSession)),
+        "old session result must be StaleSession, got {:?}",
+        delivery.outcome
+    );
+    assert!(
+        !delivery.effects.iter().any(|e| matches!(
+            e,
+            SchedulerEffect::ProviderRequest(r) if r.request_id() == refine_req.request_id()
+        )),
+        "stale result must not re-emit ProviderRequest"
+    );
 }

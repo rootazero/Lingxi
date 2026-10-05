@@ -78,6 +78,7 @@ mod continuation;
 mod error;
 mod privacy;
 mod provider;
+mod registry;
 mod route;
 mod runtime;
 mod scheduler;
@@ -92,7 +93,9 @@ pub use continuation::Continuation;
 pub use error::AiError;
 pub use privacy::{PrivacyPolicy, RejectReason, RouteDecision, sanitize_for_cloud};
 pub use provider::{LanguageModelProvider, MockProvider, ProviderCapabilities};
+
 pub use runtime::AiRuntime;
+pub use runtime::deliver::Delivery;
 pub use scheduler::{SchedulerConfig, SchedulerEffect};
 pub use transaction::{
     AppliedEdit, Cursor, EditTransaction, PendingTransaction, TargetSnapshot, TransactionId,

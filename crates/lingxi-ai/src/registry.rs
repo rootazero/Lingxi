@@ -52,7 +52,11 @@ impl RequestRegistry {
         issued: bool,
     ) -> bool {
         let track = request.track();
-        let count = self.records.iter().filter(|r| r.request.track() == track).count();
+        let count = self
+            .records
+            .iter()
+            .filter(|r| r.request.track() == track)
+            .count();
         let limit = match track {
             Track::B => MAX_TRACK_B_PENDING,
             Track::C => MAX_TRACK_C_PENDING,
@@ -76,7 +80,10 @@ impl RequestRegistry {
 
     /// Removes and returns the record with the given id, if present.
     pub(crate) fn remove(&mut self, id: RequestId) -> Option<RequestRecord> {
-        let idx = self.records.iter().position(|r| r.request.request_id() == id)?;
+        let idx = self
+            .records
+            .iter()
+            .position(|r| r.request.request_id() == id)?;
         Some(self.records.remove(idx))
     }
 

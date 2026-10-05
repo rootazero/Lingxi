@@ -3,8 +3,8 @@
 mod common;
 use common::*;
 use lingxi_ai::{
-    AiRuntime, DropReason, FinalOrigin, Generation, VoicePayload, VoiceRejection, VoiceResource,
-    VoiceState, MAX_VOICE_TEXT_BYTES,
+    AiRuntime, DropReason, FinalOrigin, Generation, MAX_VOICE_TEXT_BYTES, VoicePayload,
+    VoiceRejection, VoiceResource, VoiceState,
 };
 
 fn over_limit_text() -> String {
@@ -33,12 +33,7 @@ fn text_limit_counts_utf8_bytes_not_chars() {
     assert!(over.len() > MAX_VOICE_TEXT_BYTES);
     let mut second = AiRuntime::default();
     let started = second.apply_voice(start(1));
-    let rejected = second.apply_voice(voice_input(
-        1,
-        2,
-        0,
-        VoicePayload::Hypothesis(over),
-    ));
+    let rejected = second.apply_voice(voice_input(1, 2, 0, VoicePayload::Hypothesis(over)));
     assert!(is_rejected(
         &rejected,
         VoiceRejection::Backpressure {
@@ -68,12 +63,8 @@ fn committed_and_final_also_enforce_text_limit_without_side_effects() {
 
     let mut committed_runtime = AiRuntime::default();
     let started = committed_runtime.apply_voice(start(1));
-    let committed = committed_runtime.apply_voice(voice_input(
-        1,
-        2,
-        10,
-        VoicePayload::Committed(over.clone()),
-    ));
+    let committed =
+        committed_runtime.apply_voice(voice_input(1, 2, 10, VoicePayload::Committed(over.clone())));
     assert!(is_rejected(&committed, rejection));
     assert_eq!(committed.generation, started.generation);
     assert!(matches!(frame_state(&committed), VoiceState::Preparing));
@@ -86,12 +77,7 @@ fn committed_and_final_also_enforce_text_limit_without_side_effects() {
 
     let mut final_runtime = AiRuntime::default();
     let started = final_runtime.apply_voice(start(1));
-    let final_frame = final_runtime.apply_voice(voice_input(
-        1,
-        2,
-        20,
-        VoicePayload::Final(over),
-    ));
+    let final_frame = final_runtime.apply_voice(voice_input(1, 2, 20, VoicePayload::Final(over)));
     assert!(is_rejected(&final_frame, rejection));
     assert_eq!(final_frame.generation, started.generation);
     assert!(matches!(frame_state(&final_frame), VoiceState::Preparing));
@@ -109,12 +95,7 @@ fn committed_and_final_also_enforce_text_limit_without_side_effects() {
 fn empty_final_after_normalization_yields_failed() {
     let mut runtime = AiRuntime::default();
     runtime.apply_voice(start(1));
-    let frame = runtime.apply_voice(voice_input(
-        1,
-        2,
-        25,
-        VoicePayload::Final("\r\n \t".into()),
-    ));
+    let frame = runtime.apply_voice(voice_input(1, 2, 25, VoicePayload::Final("\r\n \t".into())));
     assert!(is_applied(&frame));
     assert!(matches!(frame_state(&frame), VoiceState::Failed(_)));
     assert!(
@@ -165,18 +146,8 @@ fn valid_final_yields_completed_with_recognized_origin() {
 fn second_final_on_same_session_is_dropped_after_terminal() {
     let mut runtime = AiRuntime::default();
     runtime.apply_voice(start(1));
-    runtime.apply_voice(voice_input(
-        1,
-        2,
-        0,
-        VoicePayload::Final("完成".into()),
-    ));
-    let frame = runtime.apply_voice(voice_input(
-        1,
-        3,
-        0,
-        VoicePayload::Final("重复".into()),
-    ));
+    runtime.apply_voice(voice_input(1, 2, 0, VoicePayload::Final("完成".into())));
+    let frame = runtime.apply_voice(voice_input(1, 3, 0, VoicePayload::Final("重复".into())));
     assert!(is_dropped(&frame, DropReason::AfterTerminal));
     assert!(frame.final_text.is_none());
     assert!(frame.summary.is_none());
@@ -210,18 +181,8 @@ fn hypothesis_preview_none_when_unchanged() {
 fn committed_growth_clears_diverged_hypothesis_and_sets_preview_to_committed() {
     let mut runtime = AiRuntime::default();
     runtime.apply_voice(start(1));
-    runtime.apply_voice(voice_input(
-        1,
-        2,
-        0,
-        VoicePayload::Hypothesis("ABC".into()),
-    ));
-    let frame = runtime.apply_voice(voice_input(
-        1,
-        3,
-        0,
-        VoicePayload::Committed("ABCD".into()),
-    ));
+    runtime.apply_voice(voice_input(1, 2, 0, VoicePayload::Hypothesis("ABC".into())));
+    let frame = runtime.apply_voice(voice_input(1, 3, 0, VoicePayload::Committed("ABCD".into())));
     assert!(is_applied(&frame));
     assert_eq!(frame.preview.as_deref(), Some("ABCD"));
 }
@@ -254,12 +215,7 @@ fn final_in_capturing_may_replace_committed_without_prefix_check() {
 fn backpressure_uses_utf8_byte_length_and_fixed_generation() {
     let mut runtime = AiRuntime::default();
     let started = runtime.apply_voice(start(1));
-    let frame = runtime.apply_voice(voice_input(
-        1,
-        2,
-        0,
-        VoicePayload::Final(over_limit_text()),
-    ));
+    let frame = runtime.apply_voice(voice_input(1, 2, 0, VoicePayload::Final(over_limit_text())));
     assert_eq!(frame.generation, Generation::new(1));
     assert_eq!(frame.generation, started.generation);
 }

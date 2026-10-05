@@ -3,19 +3,28 @@
 mod common;
 use common::*;
 use lingxi_ai::{
-    AiRuntime, DropReason, FinalOrigin, Generation, Intent, Source, VoiceEffect, VoicePayload,
-    VoiceState, VOICE_FINAL_TIMEOUT_MS,
+    AiRuntime, DropReason, FinalOrigin, Generation, Intent, Source, VOICE_FINAL_TIMEOUT_MS,
+    VoiceEffect, VoicePayload, VoiceState,
 };
 
 fn finish(session_id: u64, seq: u64, now_ms: u64) -> lingxi_ai::VoiceInput {
     voice_input(session_id, seq, now_ms, VoicePayload::Finish)
 }
 fn timer_fired(session_id: u64, seq: u64, now_ms: u64, r#gen: Generation) -> lingxi_ai::VoiceInput {
-    voice_input(session_id, seq, now_ms, VoicePayload::TimerFired { generation: r#gen })
+    voice_input(
+        session_id,
+        seq,
+        now_ms,
+        VoicePayload::TimerFired { generation: r#gen },
+    )
 }
 fn wake_info(frame: &lingxi_ai::VoiceFrame) -> Option<(Generation, u64)> {
     frame.effects.iter().find_map(|e| {
-        if let VoiceEffect::WakeAt { generation, deadline_ms } = e {
+        if let VoiceEffect::WakeAt {
+            generation,
+            deadline_ms,
+        } = e
+        {
             Some((*generation, *deadline_ms))
         } else {
             None
@@ -75,7 +84,10 @@ fn finalizing_timeout_with_preview_yields_preview_fallback() {
     let frame = rt.apply_voice(timer_fired(1, 4, deadline, r#wake_gen));
     assert!(is_applied(&frame));
     assert!(matches!(frame_state(&frame), VoiceState::Completed));
-    let ft = frame.final_text.as_ref().expect("PreviewFallback must carry FinalText");
+    let ft = frame
+        .final_text
+        .as_ref()
+        .expect("PreviewFallback must carry FinalText");
     assert_eq!(ft.origin, FinalOrigin::PreviewFallback);
     assert_eq!(ft.text, "语音识别文本"); // normalize_final 后
     assert!(frame.summary.is_some(), "terminal frame must carry summary");
@@ -145,12 +157,7 @@ fn duplicate_timer_after_completion_is_dropped() {
     let f = rt.apply_voice(finish(1, 3, 0));
     let (wake_gen, deadline) = wake_info(&f).unwrap();
     // Final 先到达，会话已完成
-    rt.apply_voice(voice_input(
-        1,
-        4,
-        0,
-        VoicePayload::Final("真实结果".into()),
-    ));
+    rt.apply_voice(voice_input(1, 4, 0, VoicePayload::Final("真实结果".into())));
     // 迟到的 timer 应 Dropped(AfterTerminal) 或 Dropped(TimerEarlyOrStale)
     let frame = rt.apply_voice(timer_fired(1, 5, deadline, r#wake_gen));
     assert!(
@@ -206,7 +213,10 @@ fn keyboard_bump_does_not_block_final_timeout() {
         "voice timeout must fire despite keyboard generation bump"
     );
     assert!(matches!(frame_state(&frame), VoiceState::Completed));
-    let ft = frame.final_text.as_ref().expect("must carry PreviewFallback");
+    let ft = frame
+        .final_text
+        .as_ref()
+        .expect("must carry PreviewFallback");
     assert_eq!(ft.origin, FinalOrigin::PreviewFallback);
 
     // D2: assert final frame generation. Keyboard dispatch_at(gen=wake_gen+1) does NOT
@@ -247,7 +257,10 @@ fn seriously_late_timer_in_finalizing_fires_preview_fallback() {
         "correct-generation but seriously-late timer must fire"
     );
     assert!(matches!(frame_state(&frame), VoiceState::Completed));
-    let ft = frame.final_text.as_ref().expect("PreviewFallback must be present");
+    let ft = frame
+        .final_text
+        .as_ref()
+        .expect("PreviewFallback must be present");
     assert_eq!(ft.origin, FinalOrigin::PreviewFallback);
     assert_eq!(ft.text, "语音预览");
     assert!(frame.summary.is_some(), "terminal frame must carry summary");

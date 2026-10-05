@@ -83,7 +83,12 @@ fn voice_final_replaces_issued_track_c_and_emits_cancel() {
         })
         .expect("old Track C must issue");
 
-    let frame = runtime.apply_voice(voice_input(1, 2, deadline_ms, VoicePayload::Final("新 final".into())));
+    let frame = runtime.apply_voice(voice_input(
+        1,
+        2,
+        deadline_ms,
+        VoicePayload::Final("新 final".into()),
+    ));
     let replacement = voice_provider_request(&frame).expect("voice Final must replace Track C");
 
     assert_eq!(replacement.track(), Track::C);

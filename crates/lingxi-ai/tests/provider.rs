@@ -3,9 +3,8 @@
 use lingxi_ai::{
     AiError, AiRuntime, DropReason, FailureCode, FinalOrigin, FinalText, Generation, Intent,
     IntentKind, LanguageModelProvider, MockProvider, PrivacyContext, ProviderCapabilities,
-    ProviderRequest,
-    ProviderResult, ProviderStatus, ProviderUsage, RequestId, RequestPrivacy, SchedulerConfig,
-    SchedulerEffect, Source, Track, VoiceOutcome,
+    ProviderRequest, ProviderResult, ProviderStatus, ProviderUsage, RequestId, RequestPrivacy,
+    SchedulerConfig, SchedulerEffect, Source, Track, VoiceOutcome,
 };
 
 fn text_entry(source: Source, text: &str) -> Intent {
@@ -140,7 +139,10 @@ fn generation_must_match_before_visible_state_changes() {
         "got {:?}",
         delivery.outcome
     );
-    assert!(delivery.effects.is_empty(), "StaleGeneration must have no effects");
+    assert!(
+        delivery.effects.is_empty(),
+        "StaleGeneration must have no effects"
+    );
     assert!(runtime.continuation().is_none());
 
     // An older generation on the same registry record is also a structured
@@ -218,7 +220,11 @@ fn continuation_is_independent_output_and_space_never_accepts_it() {
 #[test]
 fn provider_failure_keeps_the_original_explicit_final() {
     // Rewrite with allow_cloud=true → Track C CloudProcessing → actual provider request issued
-    let ctx = PrivacyContext { allow_cloud: true, secure_input: false, full_access: false };
+    let ctx = PrivacyContext {
+        allow_cloud: true,
+        secure_input: false,
+        full_access: false,
+    };
     let mut runtime = AiRuntime::new(SchedulerConfig::default()).with_privacy_context(ctx);
     let request = issue(
         &mut runtime,
@@ -344,7 +350,10 @@ fn deliver_reclaims_request_record_on_completion() {
         ProviderStatus::Succeeded("二次".into()),
         ProviderUsage::default(),
     );
-    assert!(matches!(runtime.deliver(dup), Err(AiError::ProviderRequestNotFound { request_id: _ })));
+    assert!(matches!(
+        runtime.deliver(dup),
+        Err(AiError::ProviderRequestNotFound { request_id: _ })
+    ));
 }
 
 #[test]
@@ -359,9 +368,14 @@ fn deliver_stale_generation_returns_dropped_not_err() {
         ProviderStatus::Succeeded("新".into()),
         ProviderUsage::default(),
     );
-    let delivery = runtime.deliver(result).expect("stale gen must return Ok(Dropped)");
+    let delivery = runtime
+        .deliver(result)
+        .expect("stale gen must return Ok(Dropped)");
     assert!(
-        matches!(delivery.outcome, VoiceOutcome::Dropped(DropReason::StaleGeneration)),
+        matches!(
+            delivery.outcome,
+            VoiceOutcome::Dropped(DropReason::StaleGeneration)
+        ),
         "got {:?}",
         delivery.outcome
     );
@@ -376,7 +390,10 @@ fn registry_rejects_insertion_beyond_track_capacity() {
     let req1 = request(&runtime.timer_fired(g1, d1)).clone();
     // dispatch_at(第二) 触发 Cancel effect，record_effects 处理后移除 req1
     let e2 = runtime.dispatch_at(rewrite(Source::Keyboard, "第二"), Generation::new(2), 50);
-    assert!(e2.iter().any(|e| matches!(e, SchedulerEffect::Cancel { .. })));
+    assert!(
+        e2.iter()
+            .any(|e| matches!(e, SchedulerEffect::Cancel { .. }))
+    );
     // 以被取消的 req1 deliver → ProviderRequestNotFound（已由 Cancel effect 回收）
     let r1 = ProviderResult::new(
         req1.request_id(),
@@ -385,7 +402,10 @@ fn registry_rejects_insertion_beyond_track_capacity() {
         ProviderStatus::Succeeded("x".into()),
         ProviderUsage::default(),
     );
-    assert!(matches!(runtime.deliver(r1), Err(AiError::ProviderRequestNotFound { request_id: _ })));
+    assert!(matches!(
+        runtime.deliver(r1),
+        Err(AiError::ProviderRequestNotFound { request_id: _ })
+    ));
 }
 
 #[test]
@@ -398,8 +418,15 @@ fn request_identity_reclaims_registry_and_slot_on_success_failure_timeout_and_ca
     ] {
         let mut runtime = AiRuntime::default();
         let req = issue(&mut runtime, text_entry(Source::Voice, "in"), 1, 0);
-        let delivery =
-            runtime.deliver(ProviderResult::new(req.request_id(), req.generation(), Track::B, status, ProviderUsage::default())).expect("ok");
+        let delivery = runtime
+            .deliver(ProviderResult::new(
+                req.request_id(),
+                req.generation(),
+                Track::B,
+                status,
+                ProviderUsage::default(),
+            ))
+            .expect("ok");
         match label {
             "succeeded" => assert!(matches!(delivery.outcome, VoiceOutcome::Applied)),
             "failed" => assert!(matches!(delivery.outcome, VoiceOutcome::ProviderFailed)),
@@ -415,7 +442,10 @@ fn request_identity_reclaims_registry_and_slot_on_success_failure_timeout_and_ca
             ProviderUsage::default(),
         );
         assert!(
-            matches!(runtime.deliver(dup), Err(AiError::ProviderRequestNotFound { request_id: _ })),
+            matches!(
+                runtime.deliver(dup),
+                Err(AiError::ProviderRequestNotFound { request_id: _ })
+            ),
             "{label}: dup deliver must be NotFound"
         );
         // 同 track 新请求可重新进入 slot
@@ -445,7 +475,10 @@ fn request_identity_reclaims_registry_and_slot_on_success_failure_timeout_and_ca
         ProviderStatus::Succeeded("x".into()),
         ProviderUsage::default(),
     );
-    assert!(matches!(runtime.deliver(dup), Err(AiError::ProviderRequestNotFound { request_id: _ })));
+    assert!(matches!(
+        runtime.deliver(dup),
+        Err(AiError::ProviderRequestNotFound { request_id: _ })
+    ));
     let req2 = issue(&mut runtime, text_entry(Source::Voice, "new"), 3, 300);
     let dup2 = ProviderResult::new(
         req2.request_id(),
@@ -499,7 +532,9 @@ fn reclaiming_old_request_identity_preserves_replacement_slot() {
         ProviderStatus::Succeeded("新结果".into()),
         ProviderUsage::default(),
     );
-    let delivery = runtime.deliver(new_result).expect("req2 must still be deliverable");
+    let delivery = runtime
+        .deliver(new_result)
+        .expect("req2 must still be deliverable");
     assert!(matches!(delivery.outcome, VoiceOutcome::Applied));
 }
 
@@ -541,7 +576,10 @@ fn track_c_completion_allows_track_b_to_schedule() {
         ProviderUsage::default(),
     );
     assert!(matches!(
-        runtime.deliver(r1).expect("old generation must be dropped").outcome,
+        runtime
+            .deliver(r1)
+            .expect("old generation must be dropped")
+            .outcome,
         VoiceOutcome::Dropped(DropReason::StaleGeneration)
     ));
 
@@ -559,7 +597,8 @@ fn track_c_completion_allows_track_b_to_schedule() {
     // 现在 Track B 可以调度
     let e_b = runtime.dispatch_at(text_entry(Source::Voice, "B请求"), Generation::new(3), 200);
     assert!(
-        e_b.iter().any(|e| matches!(e, SchedulerEffect::WakeAt { .. })),
+        e_b.iter()
+            .any(|e| matches!(e, SchedulerEffect::WakeAt { .. })),
         "Track B must be schedulable after Track C completion"
     );
     let (g_b, d_b) = wake(&e_b);
@@ -586,7 +625,10 @@ fn track_b_failed_is_structured_delivery_outcome() {
         "got {:?}",
         delivery.outcome
     );
-    assert!(delivery.effects.is_empty(), "Failed Track B must have no effects");
+    assert!(
+        delivery.effects.is_empty(),
+        "Failed Track B must have no effects"
+    );
 }
 
 #[test]
@@ -607,5 +649,8 @@ fn track_b_timed_out_is_structured_delivery_outcome() {
         "got {:?}",
         delivery.outcome
     );
-    assert!(delivery.effects.is_empty(), "TimedOut Track B must have no effects");
+    assert!(
+        delivery.effects.is_empty(),
+        "TimedOut Track B must have no effects"
+    );
 }

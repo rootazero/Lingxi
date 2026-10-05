@@ -13,12 +13,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use lingxi_ai::{
-    AiError, AiRuntime, AppliedEdit, Continuation, Cursor, EditTransaction, Generation, Intent,
-    IntentKind, LanguageModelProvider, MockProvider, PendingTransaction, PrivacyContext,
-    PrivacyPolicy, ProviderCapabilities, ProviderRequest, ProviderResult, ProviderStatus,
-    ProviderUsage, RejectReason, RequestId, RequestPrivacy, RouteDecision, SchedulerConfig,
-    SchedulerEffect, Sequence, SessionId, Source, TargetSnapshot, Track, TransactionId,
-    sanitize_for_cloud,
+    AiError, AiRuntime, AppliedEdit, Continuation, Cursor, Delivery, EditTransaction, FailureCode,
+    FinalOrigin, FinalText, Generation, Intent, IntentKind, LanguageModelProvider,
+    MAX_FAILURE_CODE_BYTES, MAX_VOICE_EFFECTS, MAX_VOICE_TEXT_BYTES, MockProvider,
+    PendingTransaction, PrivacyContext, PrivacyPolicy, ProviderCapabilities, ProviderRequest,
+    ProviderResult, ProviderStatus, ProviderUsage, RejectReason, RequestId, RequestPrivacy,
+    RouteDecision, SchedulerConfig, SchedulerEffect, Sequence, SessionId, SessionSummary, Source,
+    TargetSnapshot, Track, TransactionId, VOICE_FINAL_TIMEOUT_MS, VoiceEffect, VoiceFailure,
+    VoiceFrame, VoiceInput, VoiceOutcome, VoicePayload, VoiceRejection, VoiceResource, VoiceStage,
+    VoiceState, VoiceStats, normalize_final, sanitize_for_cloud,
 };
 
 // --- 标识类型 -----------------------------------------------------------
@@ -405,4 +408,173 @@ fn ai_error_codes_match_documented_stable_strings() {
     for (error, expected) in cases {
         assert_eq!(error.code(), expected);
     }
+}
+
+// --- Voice Track C：失败 / 超时 → 回退原始手机号文本 --------------------
+
+#[test]
+fn cloud_track_c_failed_and_timed_out_fallback_to_original_phone_text() {
+    let original = "电话 13800138000";
+    let mut runtime = AiRuntime::default().with_privacy_context(PrivacyContext {
+        allow_cloud: true,
+        secure_input: false,
+        full_access: true,
+    });
+    runtime.apply_voice(VoiceInput::new(
+        SessionId::new(1),
+        Sequence::new(1),
+        0,
+        VoicePayload::Start,
+    ));
+    let frame = runtime.apply_voice(VoiceInput::new(
+        SessionId::new(1),
+        Sequence::new(2),
+        1,
+        VoicePayload::Final(original.to_owned()),
+    ));
+    let request = frame
+        .effects
+        .iter()
+        .find_map(|effect| match effect {
+            VoiceEffect::ProviderRequest(request) => Some(request.clone()),
+            _ => None,
+        })
+        .expect("voice final must issue Track C request");
+    assert_eq!(request.input(), "电话 [REDACTED]");
+
+    let failed = ProviderResult::new(
+        request.request_id(),
+        request.generation(),
+        Track::C,
+        ProviderStatus::Failed(FailureCode::new("network_error")),
+        ProviderUsage::default(),
+    );
+    let delivery = runtime
+        .deliver(failed)
+        .expect("failed delivery must succeed");
+    assert!(matches!(delivery.outcome, VoiceOutcome::ProviderFailed));
+    let final_text = delivery
+        .effects
+        .iter()
+        .find_map(|effect| match effect {
+            SchedulerEffect::FinalReady { final_text, .. } => Some(final_text),
+            _ => None,
+        })
+        .expect("failed Track C must emit fallback");
+    assert_eq!(final_text.text, original);
+    assert_eq!(final_text.origin, FinalOrigin::RefineFallback);
+
+    let mut runtime = AiRuntime::default().with_privacy_context(PrivacyContext {
+        allow_cloud: true,
+        secure_input: false,
+        full_access: true,
+    });
+    runtime.apply_voice(VoiceInput::new(
+        SessionId::new(2),
+        Sequence::new(1),
+        0,
+        VoicePayload::Start,
+    ));
+    let frame = runtime.apply_voice(VoiceInput::new(
+        SessionId::new(2),
+        Sequence::new(2),
+        1,
+        VoicePayload::Final(original.to_owned()),
+    ));
+    let request = frame
+        .effects
+        .iter()
+        .find_map(|effect| match effect {
+            VoiceEffect::ProviderRequest(request) => Some(request.clone()),
+            _ => None,
+        })
+        .expect("second voice final must issue Track C request");
+    let timed_out = ProviderResult::new(
+        request.request_id(),
+        request.generation(),
+        Track::C,
+        ProviderStatus::TimedOut,
+        ProviderUsage::default(),
+    );
+    let delivery = runtime
+        .deliver(timed_out)
+        .expect("timeout delivery must succeed");
+    assert!(matches!(delivery.outcome, VoiceOutcome::ProviderTimedOut));
+    let final_text = delivery
+        .effects
+        .iter()
+        .find_map(|effect| match effect {
+            SchedulerEffect::FinalReady { final_text, .. } => Some(final_text),
+            _ => None,
+        })
+        .expect("timed out Track C must emit fallback");
+    assert_eq!(final_text.text, original);
+    assert_eq!(final_text.origin, FinalOrigin::RefineFallback);
+}
+
+#[test]
+fn all_voice_frame_fields_are_accessible() {
+    let frame = VoiceFrame {
+        session_id: None,
+        generation: Generation::new(1),
+        state: VoiceState::Idle,
+        preview: None,
+        final_text: None,
+        effects: Vec::new(),
+        outcome: VoiceOutcome::Applied,
+        summary: None,
+    };
+    let _ = (
+        frame.session_id,
+        frame.generation,
+        frame.state,
+        frame.preview,
+        frame.final_text,
+        frame.effects,
+        frame.outcome,
+        frame.summary,
+    );
+}
+
+#[test]
+fn voice_stats_is_copy_and_default() {
+    let stats = VoiceStats::default();
+    let copy = stats;
+    let _again = stats;
+    assert_eq!(copy.sessions_started, 0);
+}
+
+#[test]
+fn apply_voice_signature_matches_spec() {
+    fn accepts(_: fn(&mut AiRuntime, VoiceInput) -> VoiceFrame) {}
+    accepts(AiRuntime::apply_voice);
+}
+
+#[test]
+fn public_voice_types_implement_debug_and_clone() {
+    fn assert_debug_clone<T: std::fmt::Debug + Clone>() {}
+    assert_debug_clone::<VoiceInput>();
+    assert_debug_clone::<VoicePayload>();
+    assert_debug_clone::<VoiceFrame>();
+    assert_debug_clone::<VoiceEffect>();
+    assert_debug_clone::<VoiceState>();
+    assert_debug_clone::<VoiceFailure>();
+    assert_debug_clone::<VoiceOutcome>();
+    assert_debug_clone::<FinalText>();
+    assert_debug_clone::<VoiceRejection>();
+    assert_debug_clone::<VoiceResource>();
+    assert_debug_clone::<VoiceStage>();
+    assert_debug_clone::<SessionSummary>();
+    assert_debug_clone::<ProviderRequest>();
+    assert_debug_clone::<ProviderResult>();
+    assert_debug_clone::<Delivery>();
+}
+
+#[test]
+fn exported_voice_constants_and_normalizer_are_available() {
+    assert_eq!(MAX_FAILURE_CODE_BYTES, 64);
+    assert_eq!(MAX_VOICE_EFFECTS, 4);
+    assert_eq!(MAX_VOICE_TEXT_BYTES, 8192);
+    assert_eq!(VOICE_FINAL_TIMEOUT_MS, 2000);
+    assert_eq!(normalize_final("  hello  "), "hello");
 }

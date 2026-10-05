@@ -1,13 +1,13 @@
 //! 语音会话入口与 Task 6/7 生命周期转移。
 
-use super::AiRuntime;
+use super::{AiRuntime, stats};
 use crate::constants::MAX_VOICE_TEXT_BYTES;
 use crate::voice::normalize::normalize_final;
 use crate::voice::session::SessionRoute;
 use crate::{
-    FinalOrigin, Generation, Intent, RequestPrivacy, SchedulerEffect, Sequence, SessionSummary,
-    Source, VoiceEffect, VoiceFailure, VoiceFrame, VoiceInput, VoiceOutcome, VoicePayload,
-    VoiceRejection, VoiceStage, VoiceState,
+    FinalOrigin, Generation, Intent, ProviderStatus, RequestPrivacy, SchedulerEffect, Sequence,
+    SessionSummary, Source, VoiceEffect, VoiceFailure, VoiceFrame, VoiceInput, VoiceOutcome,
+    VoicePayload, VoiceRejection, VoiceStage, VoiceState,
 };
 
 impl AiRuntime {
@@ -28,17 +28,21 @@ impl AiRuntime {
                 .unwrap_or(session.started_at_ms);
             make_summary(session, ended_at_ms, None)
         };
+        stats::record_privacy_blocked(&mut self.stats);
+        stats::record_session_terminal(&mut self.stats, &VoiceState::Cancelled);
         self.session_store.seal_active(summary);
     }
 
     /// 应用一条宿主注入的语音事件。
     pub fn apply_voice(&mut self, input: VoiceInput) -> VoiceFrame {
-        match self.session_store.route(&input) {
+        let frame = match self.session_store.route(&input) {
             SessionRoute::Drop(reason) => self.frame(VoiceOutcome::Dropped(reason), None, None),
             SessionRoute::Reject(reason) => self.frame(VoiceOutcome::Rejected(reason), None, None),
             SessionRoute::NewSession => self.start_session(input),
             SessionRoute::Active => self.apply_active(input),
-        }
+        };
+        self.record_voice_outcome(&frame.outcome);
+        frame
     }
 
     fn start_session(&mut self, input: VoiceInput) -> VoiceFrame {
@@ -49,6 +53,7 @@ impl AiRuntime {
             input.now_ms,
             self.generation,
         );
+        stats::record_session_started(&mut self.stats);
         self.frame(VoiceOutcome::Applied, None, None)
     }
 
@@ -61,7 +66,10 @@ impl AiRuntime {
         } = input;
         match payload {
             VoicePayload::Ready => self.apply_ready(sequence),
-            VoicePayload::AudioProgress { .. } => self.apply_audio_progress(sequence),
+            VoicePayload::AudioProgress {
+                frames,
+                dropped_frames,
+            } => self.apply_audio_progress(sequence, frames, dropped_frames),
             VoicePayload::Hypothesis(text) => self.apply_hypothesis(sequence, now_ms, text),
             VoicePayload::Committed(text) => self.apply_committed(sequence, now_ms, text),
             VoicePayload::Cancel => self.apply_cancel(sequence, now_ms),
@@ -175,7 +183,7 @@ impl AiRuntime {
         // Read the preview stored when entering Finalizing (hypothesis may have been cleared).
         let preview_text = session.finalizing_preview.clone().unwrap_or_default();
         let normalized = normalize_final(&preview_text);
-        let (started_at_ms, first_preview_ms, finish_ms) = {
+        let (started_at_ms, first_preview_ms, finish_ms, terminal_state) = {
             session.sequence = sequence;
             if normalized.is_empty() {
                 session.state = VoiceState::Failed(crate::VoiceFailure {
@@ -190,9 +198,12 @@ impl AiRuntime {
                 session.started_at_ms,
                 session.first_preview_ms,
                 session.finish_ms,
+                session.state.clone(),
             )
         };
         self.advance_generation();
+        stats::record_session_terminal(&mut self.stats, &terminal_state);
+        stats::record_provider_result(&mut self.stats, Source::Voice, &ProviderStatus::TimedOut);
         let summary = make_summary_from_fields(
             started_at_ms,
             first_preview_ms,
@@ -207,6 +218,7 @@ impl AiRuntime {
         self.session_store.seal_active(summary);
         let mut frame = self.terminal_frame();
         if !normalized.is_empty() {
+            stats::record_final(&mut self.stats, FinalOrigin::PreviewFallback);
             frame.final_text = Some(crate::FinalText {
                 text: normalized,
                 origin: FinalOrigin::PreviewFallback,
@@ -225,7 +237,7 @@ impl AiRuntime {
         // Step 3: branch on emptiness
         if normalized.is_empty() {
             // Extract fields while holding single borrow, then re-borrow for make_summary
-            let (session_id, started_at_ms, first_preview_ms, finish_ms) = {
+            let (session_id, started_at_ms, first_preview_ms, finish_ms, terminal_state) = {
                 let Some(session) = self.session_store.active_mut() else {
                     return self.invalid_state_frame();
                 };
@@ -240,9 +252,11 @@ impl AiRuntime {
                     session.started_at_ms,
                     session.first_preview_ms,
                     session.finish_ms,
+                    session.state.clone(),
                 )
             };
             self.advance_generation();
+            stats::record_session_terminal(&mut self.stats, &terminal_state);
             let cancel_effects = self.cancel_voice_track_b(session_id);
             let summary =
                 make_summary_from_fields(started_at_ms, first_preview_ms, finish_ms, now_ms, None);
@@ -268,6 +282,8 @@ impl AiRuntime {
                 )
             };
             self.advance_generation();
+            stats::record_session_terminal(&mut self.stats, &VoiceState::Completed);
+            stats::record_final(&mut self.stats, FinalOrigin::Recognized);
             let summary = make_summary_from_fields(
                 started_at_ms,
                 first_preview_ms,
@@ -311,7 +327,12 @@ impl AiRuntime {
         self.frame(VoiceOutcome::Applied, None, None)
     }
 
-    fn apply_audio_progress(&mut self, sequence: Sequence) -> VoiceFrame {
+    fn apply_audio_progress(
+        &mut self,
+        sequence: Sequence,
+        frames: u32,
+        dropped_frames: u32,
+    ) -> VoiceFrame {
         let Some(session) = self.session_store.active_mut() else {
             return self.invalid_state_frame();
         };
@@ -322,6 +343,7 @@ impl AiRuntime {
         if session.state == VoiceState::Preparing {
             session.state = VoiceState::Capturing;
         }
+        stats::record_audio_frames(&mut self.stats, frames, dropped_frames);
         self.frame(VoiceOutcome::Applied, None, None)
     }
 
@@ -346,8 +368,17 @@ impl AiRuntime {
             })
         };
         match result {
-            Ok(preview) => self.finish_preview_update(preview, now_ms),
-            Err(reason) => self.frame(VoiceOutcome::Dropped(reason), None, None),
+            Ok(preview) => {
+                stats::record_hypothesis(&mut self.stats, false);
+                self.finish_preview_update(preview, now_ms)
+            }
+            Err(reason) => {
+                stats::record_hypothesis(
+                    &mut self.stats,
+                    reason == crate::DropReason::HypothesisDiverged,
+                );
+                self.frame(VoiceOutcome::Dropped(reason), None, None)
+            }
         }
     }
 
@@ -431,6 +462,7 @@ impl AiRuntime {
             make_summary(session, now_ms, None)
         };
         self.advance_generation();
+        stats::record_session_terminal(&mut self.stats, &VoiceState::Cancelled);
         self.session_store.seal_active(summary);
         self.terminal_frame()
     }
@@ -448,15 +480,16 @@ impl AiRuntime {
                 None,
             );
         }
-        let summary = {
+        let (summary, terminal_state) = {
             let Some(session) = self.session_store.active_mut() else {
                 return self.invalid_state_frame();
             };
             session.sequence = sequence;
             session.state = VoiceState::Failed(failure);
-            make_summary(session, now_ms, None)
+            (make_summary(session, now_ms, None), session.state.clone())
         };
         self.advance_generation();
+        stats::record_session_terminal(&mut self.stats, &terminal_state);
         self.session_store.seal_active(summary);
         self.terminal_frame()
     }
@@ -487,6 +520,29 @@ impl AiRuntime {
 
     fn advance_generation(&mut self) {
         self.generation = Generation::new(self.generation.get().saturating_add(1));
+    }
+
+    fn record_voice_outcome(&mut self, outcome: &VoiceOutcome) {
+        match outcome {
+            VoiceOutcome::Dropped(crate::DropReason::DuplicateSequence) => {
+                stats::record_duplicate(&mut self.stats);
+            }
+            VoiceOutcome::Dropped(
+                crate::DropReason::StaleSession
+                | crate::DropReason::StaleGeneration
+                | crate::DropReason::StaleResult
+                | crate::DropReason::AfterTerminal
+                | crate::DropReason::TimerEarlyOrStale,
+            ) => stats::record_stale_drop(&mut self.stats),
+            VoiceOutcome::Rejected(VoiceRejection::Backpressure { .. }) => {
+                stats::record_backpressure(&mut self.stats);
+            }
+            VoiceOutcome::Applied
+            | VoiceOutcome::Dropped(crate::DropReason::HypothesisDiverged)
+            | VoiceOutcome::Rejected(_)
+            | VoiceOutcome::ProviderFailed
+            | VoiceOutcome::ProviderTimedOut => {}
+        }
     }
 
     fn frame(

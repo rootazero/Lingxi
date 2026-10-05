@@ -1,6 +1,7 @@
 //! 键盘/剪贴板 Scheduler 与语音会话的单线程组合运行时。
 
 pub(crate) mod deliver;
+mod stats;
 mod voice;
 
 use crate::privacy::{PrivacyPolicy, RouteDecision};
@@ -11,7 +12,7 @@ use crate::voice::session::SessionStore;
 use crate::{
     AiError, Continuation, DropReason, FinalOrigin, FinalText, Generation, Intent, PrivacyContext,
     ProviderRequest, ProviderResult, ProviderStatus, RequestPrivacy, SchedulerConfig,
-    SchedulerEffect, Source, Track,
+    SchedulerEffect, Source, Track, VoiceStats,
 };
 
 /// Scheduler、Provider request 记录与单活动语音会话的组合门面。
@@ -24,6 +25,7 @@ pub struct AiRuntime {
     registry: RequestRegistry,
     continuation: Option<Continuation>,
     privacy_context: PrivacyContext,
+    stats: VoiceStats,
 }
 
 impl Default for AiRuntime {
@@ -43,6 +45,7 @@ impl AiRuntime {
             registry: RequestRegistry::new(),
             continuation: None,
             privacy_context: PrivacyContext::local_only(),
+            stats: VoiceStats::default(),
         }
     }
 
@@ -72,6 +75,7 @@ impl AiRuntime {
         let mut effects = Vec::with_capacity(issued.len());
         for record in issued {
             self.scheduler.reclaim_request(record.request.request_id());
+            stats::record_provider_cancel(&mut self.stats, record.request.source());
             effects.push(SchedulerEffect::Cancel {
                 request_id: record.request.request_id(),
                 generation: record.request.generation(),
@@ -91,6 +95,12 @@ impl AiRuntime {
     #[must_use]
     pub const fn privacy_context(&self) -> PrivacyContext {
         self.privacy_context
+    }
+
+    /// 返回不含用户文本的语音运行统计副本。
+    #[must_use]
+    pub const fn voice_stats(&self) -> VoiceStats {
+        self.stats
     }
 
     pub(crate) const fn cloud_requests_allowed(&self) -> bool {
@@ -211,6 +221,7 @@ impl AiRuntime {
             });
         }
         if result.generation() != record.request.generation() {
+            stats::record_stale_drop(&mut self.stats);
             // Any generation mismatch belongs to this existing registry record;
             // it is stale input, not an unknown request identity. Keep both the
             // registry record and its scheduler slot available for the matching
@@ -231,6 +242,7 @@ impl AiRuntime {
             if predates_active_session || !self.session_matches(session_id) {
                 self.registry.remove(request_id);
                 self.scheduler.reclaim_request(request_id);
+                stats::record_stale_drop(&mut self.stats);
                 return Ok(Delivery::with_outcome(crate::voice::VoiceOutcome::Dropped(
                     DropReason::StaleSession,
                 )));
@@ -240,6 +252,7 @@ impl AiRuntime {
         // Matching terminal results reclaim both stores atomically before output.
         let track = record.request.track();
         let request = record.request.clone();
+        let source = request.source();
         let original_input = record.original_input.clone();
         self.registry.remove(request_id);
         self.scheduler.reclaim_request(request_id);
@@ -251,6 +264,7 @@ impl AiRuntime {
                 self.scheduler.current_generation()
             };
             if request.generation() != current_generation {
+                stats::record_stale_drop(&mut self.stats);
                 return Ok(Delivery::with_outcome(crate::voice::VoiceOutcome::Dropped(
                     DropReason::StaleResult,
                 )));
@@ -258,12 +272,20 @@ impl AiRuntime {
         }
 
         let status = result.into_status();
+        stats::record_provider_result(&mut self.stats, source, &status);
         let outcome = match &status {
             ProviderStatus::Succeeded(_) => crate::voice::VoiceOutcome::Applied,
             ProviderStatus::Failed(_) => crate::voice::VoiceOutcome::ProviderFailed,
             ProviderStatus::TimedOut => crate::voice::VoiceOutcome::ProviderTimedOut,
         };
         let effects = self.apply_provider_output(request, status, &original_input);
+        if source == Source::Voice {
+            for effect in &effects {
+                if let SchedulerEffect::FinalReady { final_text, .. } = effect {
+                    stats::record_final(&mut self.stats, final_text.origin);
+                }
+            }
+        }
         Ok(Delivery::with(outcome, effects))
     }
 
@@ -348,6 +370,8 @@ impl AiRuntime {
                         .insert(request.clone(), session_id, original_input, true)
                     {
                         self.registry.snapshot_peak();
+                        stats::record_provider_request(&mut self.stats, request.source());
+                        stats::update_peak_requests(&mut self.stats, self.registry.active_count());
                         recorded.push(effect.clone());
                     } else {
                         self.scheduler.reclaim_request(request.request_id());
@@ -355,7 +379,9 @@ impl AiRuntime {
                 }
                 SchedulerEffect::Cancel { request_id, .. } => {
                     // Cancel: atomically remove from registry and reclaim scheduler slot
-                    let _removed = self.registry.remove(*request_id);
+                    if let Some(removed) = self.registry.remove(*request_id) {
+                        stats::record_provider_cancel(&mut self.stats, removed.request.source());
+                    }
                     self.scheduler.reclaim_request(*request_id);
                     recorded.push(effect.clone());
                 }

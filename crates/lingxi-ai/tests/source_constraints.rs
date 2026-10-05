@@ -31,6 +31,28 @@ fn crate_sources() -> Vec<(PathBuf, String)> {
 }
 
 #[test]
+fn numeric_constants_live_only_in_constants_rs() {
+    for (path, text) in crate_sources() {
+        if path.ends_with("constants.rs") || path.components().any(|c| c.as_os_str() == "tests") {
+            continue;
+        }
+        for line in text.lines() {
+            let line = line.trim_start();
+            let is_const = line.starts_with("const ")
+                || (line.contains(" const ") && line.contains(':'));
+            let has_const_fn = line.contains("const ") && line.contains("fn ");
+            let numeric =
+                line.contains(": u64") || line.contains(": usize") || line.contains(": u32");
+            assert!(
+                !(is_const && !has_const_fn && numeric),
+                "{}: {line}",
+                path.display()
+            );
+        }
+    }
+}
+
+#[test]
 fn legacy_voice_and_speech_names_are_gone() {
     let banned = [
         "VoiceEvent",

@@ -172,7 +172,7 @@ fn scheduler_defaults_and_runtime_wire_privacy_context() {
     // 默认 debounce 与并发上限必须经配置可读，便于宿主调试。
     assert!(config.track_b_debounce_ms() > 0);
     assert!(config.track_c_debounce_ms() > 0);
-    assert!(config.track_c_max_in_flight() > 0);
+    // Track C is a single-slot design (MAX_TRACK_C_PENDING = 1).
 
     let runtime = AiRuntime::default().with_privacy_context(PrivacyContext::local_only());
     assert!(!runtime.privacy_context().allow_cloud);

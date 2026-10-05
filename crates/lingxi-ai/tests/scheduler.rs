@@ -1,7 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use lingxi_ai::{
-    Generation, Intent, ProviderRequest, Scheduler, SchedulerConfig, SchedulerEffect, Source, Track,
+    AiRuntime, Generation, Intent, ProviderRequest, Scheduler, SchedulerConfig, SchedulerEffect,
+    Source, Track,
 };
 
 fn text_entry(source: Source, text: &str) -> Intent {
@@ -54,14 +55,33 @@ fn has_wake(effects: &[SchedulerEffect]) -> bool {
 }
 
 #[test]
-fn default_config_uses_the_fixed_initial_windows_and_limit() {
+fn default_config_uses_the_fixed_initial_windows() {
     let config = SchedulerConfig::default();
+    assert_eq!(config.voice_debounce_ms(), 75);
+    assert_eq!(config.committed_merge_ms(), 125);
+    assert_eq!(config.track_b_debounce_ms(), 100);
+    assert_eq!(config.track_c_debounce_ms(), 300);
+    assert_eq!(lingxi_ai::VOICE_FINAL_TIMEOUT_MS, 2000);
+    assert_eq!(lingxi_ai::MAX_VOICE_TEXT_BYTES, 8192);
+    assert_eq!(lingxi_ai::MAX_FAILURE_CODE_BYTES, 64);
+    assert_eq!(lingxi_ai::MAX_VOICE_EFFECTS, 4);
+}
 
-    assert!((50..=100).contains(&config.voice_debounce_ms()));
-    assert!((100..=150).contains(&config.committed_merge_ms()));
-    assert!((50..=150).contains(&config.track_b_debounce_ms()));
-    assert!((200..=500).contains(&config.track_c_debounce_ms()));
-    assert!(config.track_c_max_in_flight() > 0);
+#[test]
+fn track_c_keeps_one_pending_request_and_latest_replaces() {
+    let mut runtime = AiRuntime::default();
+    let first = runtime.dispatch_at(rewrite(Source::Keyboard, "一"), Generation::new(1), 0);
+    let (generation, deadline) = wake(&first);
+    let issued = request(&runtime.timer_fired(generation, deadline)).clone();
+    let second = runtime.dispatch_at(rewrite(Source::Keyboard, "二"), Generation::new(2), 400);
+    assert!(second.contains(&SchedulerEffect::Cancel {
+        request_id: issued.request_id(),
+        generation: issued.generation(),
+    }));
+    let (generation, deadline) = wake(&second);
+    let replacement = request(&runtime.timer_fired(generation, deadline)).clone();
+    assert_eq!(replacement.input(), "二");
+    assert!(!has_request(&runtime.timer_fired(issued.generation(), deadline)));
 }
 
 #[test]
@@ -225,34 +245,7 @@ fn superseded_track_c_is_cancelled_reclaimed_and_cannot_fire() {
     );
 }
 
-#[test]
-fn repeated_track_c_supersession_does_not_exhaust_capacity() {
-    let config = SchedulerConfig::default();
-    let rounds = config.track_c_max_in_flight() + 3;
-    let mut scheduler = Scheduler::new(config);
-    let mut previous = None;
 
-    for index in 0..rounds {
-        let effects = scheduler.dispatch_at(
-            rewrite(Source::Keyboard, &format!("任务 {index}")),
-            Generation::new(index as u64 + 1),
-            9_000 + index as u64,
-        );
-        let current = wake(&effects);
-        if let Some((old_generation, old_deadline)) = previous {
-            assert!(!has_request(
-                &scheduler.timer_fired(old_generation, old_deadline)
-            ));
-        }
-        previous = Some(current);
-    }
-
-    let (latest_generation, latest_deadline) = previous.expect("at least one Track C request");
-    assert_eq!(
-        request(&scheduler.timer_fired(latest_generation, latest_deadline)).input(),
-        format!("任务 {}", rounds - 1)
-    );
-}
 
 #[test]
 fn a_new_track_b_generation_cancels_and_replaces_an_issued_request() {

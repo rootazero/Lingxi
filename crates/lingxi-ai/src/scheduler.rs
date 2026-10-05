@@ -2,18 +2,16 @@
 
 use std::collections::HashMap;
 
+use crate::constants::{
+    DEFAULT_COMMITTED_MERGE_MS, DEFAULT_TRACK_B_DEBOUNCE_MS, DEFAULT_TRACK_C_DEBOUNCE_MS,
+    DEFAULT_VOICE_DEBOUNCE_MS,
+};
 use crate::privacy::{PrivacyPolicy, RouteDecision};
 use crate::route::{Route, route};
 use crate::{
     AiError, Continuation, Generation, Intent, PrivacyContext, ProviderRequest, ProviderResult,
     RequestId, Source, Track,
 };
-
-const DEFAULT_VOICE_DEBOUNCE_MS: u64 = 75;
-const DEFAULT_COMMITTED_MERGE_MS: u64 = 125;
-const DEFAULT_TRACK_B_DEBOUNCE_MS: u64 = 100;
-const DEFAULT_TRACK_C_DEBOUNCE_MS: u64 = 300;
-const DEFAULT_TRACK_C_MAX_IN_FLIGHT: usize = 2;
 
 /// Scheduler 的固定初始预算。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,7 +20,6 @@ pub struct SchedulerConfig {
     committed_merge_ms: u64,
     track_b_debounce_ms: u64,
     track_c_debounce_ms: u64,
-    track_c_max_in_flight: usize,
 }
 
 impl Default for SchedulerConfig {
@@ -32,7 +29,6 @@ impl Default for SchedulerConfig {
             committed_merge_ms: DEFAULT_COMMITTED_MERGE_MS,
             track_b_debounce_ms: DEFAULT_TRACK_B_DEBOUNCE_MS,
             track_c_debounce_ms: DEFAULT_TRACK_C_DEBOUNCE_MS,
-            track_c_max_in_flight: DEFAULT_TRACK_C_MAX_IN_FLIGHT,
         }
     }
 }
@@ -56,11 +52,6 @@ impl SchedulerConfig {
     #[must_use]
     pub const fn track_c_debounce_ms(self) -> u64 {
         self.track_c_debounce_ms
-    }
-
-    #[must_use]
-    pub const fn track_c_max_in_flight(self) -> usize {
-        self.track_c_max_in_flight
     }
 }
 
@@ -93,7 +84,7 @@ pub struct Scheduler {
     generation: Generation,
     next_request_id: RequestId,
     track_b: Option<ScheduledRequest>,
-    track_c: Vec<ScheduledRequest>,
+    track_c: Option<ScheduledRequest>,
 }
 
 impl Scheduler {
@@ -104,7 +95,7 @@ impl Scheduler {
             generation: Generation::new(0),
             next_request_id: RequestId::new(1),
             track_b: None,
-            track_c: Vec::new(),
+            track_c: None,
         }
     }
 
@@ -119,7 +110,7 @@ impl Scheduler {
             return vec![self.noop()];
         }
         let route = route(&intent, self.config);
-        if matches!(route, Route::TrackB { .. }) && !self.track_c.is_empty() {
+        if matches!(route, Route::TrackB { .. }) && self.track_c.is_some() {
             return vec![self.noop()];
         }
         self.generation = generation;
@@ -141,10 +132,8 @@ impl Scheduler {
             return vec![self.noop()];
         }
 
-        if let Some(scheduled) = self
-            .track_c
-            .iter_mut()
-            .find(|scheduled| scheduled.request.generation() == generation)
+        if let Some(scheduled) = self.track_c.as_mut()
+            && scheduled.request.generation() == generation
         {
             return scheduled.fire(now_ms, self.generation);
         }
@@ -171,12 +160,13 @@ impl Scheduler {
         debounce_ms: u64,
     ) -> Vec<SchedulerEffect> {
         let mut effects = self.cancel_track_b();
-        if !self.track_c.is_empty() {
+        if self.track_c.is_some() {
             effects.push(self.noop());
             return effects;
         }
 
-        let scheduled = self.scheduled_request(intent, generation, Track::B, now_ms, debounce_ms);
+        let scheduled =
+            self.scheduled_request(intent, generation, Track::B, now_ms, debounce_ms);
         effects.push(scheduled.wake_effect());
         self.track_b = Some(scheduled);
         effects
@@ -189,15 +179,11 @@ impl Scheduler {
         now_ms: u64,
         debounce_ms: u64,
     ) -> Vec<SchedulerEffect> {
-        let mut effects = self.cancel_all();
-        if self.track_c.len() >= self.config.track_c_max_in_flight() {
-            effects.push(self.noop());
-            return effects;
-        }
-
-        let scheduled = self.scheduled_request(intent, generation, Track::C, now_ms, debounce_ms);
+        let mut effects = self.cancel_track_c();
+        let scheduled =
+            self.scheduled_request(intent, generation, Track::C, now_ms, debounce_ms);
         effects.push(scheduled.wake_effect());
-        self.track_c.push(scheduled);
+        self.track_c = Some(scheduled);
         effects
     }
 
@@ -230,16 +216,24 @@ impl Scheduler {
 
     fn cancel_all(&mut self) -> Vec<SchedulerEffect> {
         let mut effects = self.cancel_track_b();
-        effects.extend(
-            self.track_c
-                .drain(..)
-                .filter_map(ScheduledRequest::cancel_effect),
-        );
+        if let Some(scheduled) = self.track_c.take()
+            && let Some(cancel) = scheduled.cancel_effect()
+        {
+            effects.push(cancel);
+        }
         effects
     }
 
     fn cancel_track_b(&mut self) -> Vec<SchedulerEffect> {
         self.track_b
+            .take()
+            .and_then(ScheduledRequest::cancel_effect)
+            .into_iter()
+            .collect()
+    }
+
+    fn cancel_track_c(&mut self) -> Vec<SchedulerEffect> {
+        self.track_c
             .take()
             .and_then(ScheduledRequest::cancel_effect)
             .into_iter()

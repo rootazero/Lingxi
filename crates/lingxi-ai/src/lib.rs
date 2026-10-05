@@ -73,6 +73,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+mod constants;
 mod continuation;
 mod error;
 mod privacy;
@@ -82,6 +83,7 @@ mod scheduler;
 mod transaction;
 mod types;
 
+pub use constants::{MAX_FAILURE_CODE_BYTES, MAX_VOICE_EFFECTS, MAX_VOICE_TEXT_BYTES, VOICE_FINAL_TIMEOUT_MS};
 pub use continuation::Continuation;
 pub use error::AiError;
 pub use privacy::{PrivacyPolicy, RejectReason, RouteDecision, sanitize_for_cloud};

@@ -182,7 +182,6 @@ impl FailureCode {
         &self.0
     }
 
-    #[allow(dead_code)]
     pub(crate) fn empty_final() -> Self {
         Self("empty_final".to_string())
     }

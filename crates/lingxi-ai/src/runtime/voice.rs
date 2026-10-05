@@ -1,10 +1,12 @@
-//! 语音会话入口与 Task 6 生命周期转移。
+//! 语音会话入口与 Task 6/7 生命周期转移。
 
 use super::AiRuntime;
+use crate::constants::MAX_VOICE_TEXT_BYTES;
 use crate::voice::session::SessionRoute;
+use crate::voice::normalize::normalize_final;
 use crate::{
-    FinalOrigin, Generation, Sequence, SessionSummary, VoiceFrame, VoiceInput, VoiceOutcome,
-    VoicePayload, VoiceRejection, VoiceState,
+    FinalOrigin, Generation, Sequence, SessionSummary, VoiceFailure, VoiceFrame, VoiceInput,
+    VoiceOutcome, VoicePayload, VoiceRejection, VoiceStage, VoiceState,
 };
 
 impl AiRuntime {
@@ -45,9 +47,100 @@ impl AiRuntime {
                 None,
                 None,
             ),
-            VoicePayload::Finish | VoicePayload::Final(_) | VoicePayload::TimerFired { .. } => {
-                todo!("Task 7/8 implements final and timer transitions")
+            VoicePayload::Finish => self.apply_finish(sequence, now_ms),
+            VoicePayload::Final(text) => self.apply_final(sequence, now_ms, text),
+            VoicePayload::TimerFired { .. } => {
+                // Reserved for Task 8
+                self.frame(
+                    VoiceOutcome::Dropped(crate::DropReason::TimerEarlyOrStale),
+                    None,
+                    None,
+                )
             }
+        }
+    }
+
+    /// 文本容量检查：超限返回 Backpressure，不更改状态或 generation。
+    fn check_text_limit(text: &str) -> Result<(), VoiceRejection> {
+        if text.len() > MAX_VOICE_TEXT_BYTES {
+            Err(VoiceRejection::Backpressure {
+                resource: crate::VoiceResource::VoiceText,
+                limit: MAX_VOICE_TEXT_BYTES,
+            })
+        } else {
+            Ok(())
+        }
+    }
+
+    fn apply_finish(&mut self, sequence: Sequence, now_ms: u64) -> VoiceFrame {
+        let Some(session) = self.session_store.active_mut() else {
+            return self.invalid_state_frame();
+        };
+        if !session.state.is_active() {
+            return self.invalid_state_frame();
+        }
+        session.sequence = sequence;
+        session.finish_ms = Some(now_ms);
+        session.state = VoiceState::Finalizing;
+        self.frame(VoiceOutcome::Applied, None, None)
+    }
+
+    fn apply_final(&mut self, sequence: Sequence, now_ms: u64, text: String) -> VoiceFrame {
+        // Step 1: capacity check
+        if let Err(rejection) = Self::check_text_limit(&text) {
+            return self.frame(VoiceOutcome::Rejected(rejection), None, None);
+        }
+        // Step 2: normalize
+        let normalized = normalize_final(&text);
+        // Step 3: branch on emptiness
+        if normalized.is_empty() {
+            // Extract fields while holding single borrow, then re-borrow for make_summary
+            let (started_at_ms, first_preview_ms, finish_ms) = {
+                let Some(session) = self.session_store.active_mut() else {
+                    return self.invalid_state_frame();
+                };
+                session.sequence = sequence;
+                session.state = VoiceState::Failed(VoiceFailure {
+                    stage: VoiceStage::Recognition,
+                    code: crate::FailureCode::empty_final(),
+                    recoverable: true,
+                });
+                (session.started_at_ms, session.first_preview_ms, session.finish_ms)
+            };
+            self.advance_generation();
+            let summary = make_summary_from_fields(
+                started_at_ms,
+                first_preview_ms,
+                finish_ms,
+                now_ms,
+                None,
+            );
+            self.session_store.seal_active(summary);
+            self.terminal_frame()
+        } else {
+            let (started_at_ms, first_preview_ms, finish_ms) = {
+                let Some(session) = self.session_store.active_mut() else {
+                    return self.invalid_state_frame();
+                };
+                session.sequence = sequence;
+                session.state = VoiceState::Completed;
+                (session.started_at_ms, session.first_preview_ms, session.finish_ms)
+            };
+            self.advance_generation();
+            let summary = make_summary_from_fields(
+                started_at_ms,
+                first_preview_ms,
+                finish_ms,
+                now_ms,
+                Some(FinalOrigin::Recognized),
+            );
+            self.session_store.seal_active(summary);
+            let mut frame = self.terminal_frame();
+            frame.final_text = Some(crate::FinalText {
+                text: normalized,
+                origin: FinalOrigin::Recognized,
+            });
+            frame
         }
     }
 
@@ -78,6 +171,10 @@ impl AiRuntime {
     }
 
     fn apply_hypothesis(&mut self, sequence: Sequence, now_ms: u64, text: String) -> VoiceFrame {
+        // Capacity gate before any state mutation
+        if let Err(rejection) = Self::check_text_limit(&text) {
+            return self.frame(VoiceOutcome::Rejected(rejection), None, None);
+        }
         let result = {
             let Some(session) = self.session_store.active_mut() else {
                 return self.invalid_state_frame();
@@ -100,6 +197,10 @@ impl AiRuntime {
     }
 
     fn apply_committed(&mut self, sequence: Sequence, now_ms: u64, text: String) -> VoiceFrame {
+        // Capacity gate before any state mutation
+        if let Err(rejection) = Self::check_text_limit(&text) {
+            return self.frame(VoiceOutcome::Rejected(rejection), None, None);
+        }
         let result = {
             let Some(session) = self.session_store.active_mut() else {
                 return self.invalid_state_frame();
@@ -237,14 +338,26 @@ fn make_summary(
     now_ms: u64,
     final_origin: Option<FinalOrigin>,
 ) -> SessionSummary {
+    make_summary_from_fields(
+        session.started_at_ms,
+        session.first_preview_ms,
+        session.finish_ms,
+        now_ms,
+        final_origin,
+    )
+}
+
+fn make_summary_from_fields(
+    started_at_ms: u64,
+    first_preview_ms: Option<u64>,
+    finish_ms: Option<u64>,
+    now_ms: u64,
+    final_origin: Option<FinalOrigin>,
+) -> SessionSummary {
     SessionSummary {
-        first_preview_ms: session
-            .first_preview_ms
-            .map(|first| first.saturating_sub(session.started_at_ms)),
-        finish_to_final_ms: session
-            .finish_ms
-            .map(|finish| now_ms.saturating_sub(finish)),
-        duration_ms: now_ms.saturating_sub(session.started_at_ms),
+        first_preview_ms: first_preview_ms.map(|first| first.saturating_sub(started_at_ms)),
+        finish_to_final_ms: finish_ms.map(|finish| now_ms.saturating_sub(finish)),
+        duration_ms: now_ms.saturating_sub(started_at_ms),
         final_origin,
     }
 }

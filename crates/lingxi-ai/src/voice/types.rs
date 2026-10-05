@@ -62,10 +62,7 @@ impl VoiceState {
     #[inline]
     #[must_use]
     pub const fn is_active(&self) -> bool {
-        matches!(
-            self,
-            Self::Preparing | Self::Capturing | Self::Finalizing
-        )
+        matches!(self, Self::Preparing | Self::Capturing | Self::Finalizing)
     }
 
     /// 状态机是否已达到终态，不会再推进。

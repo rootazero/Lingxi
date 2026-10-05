@@ -80,7 +80,9 @@ fn track_c_keeps_one_pending_request_and_latest_replaces() {
     let (generation, deadline) = wake(&second);
     let replacement = request(&runtime.timer_fired(generation, deadline)).clone();
     assert_eq!(replacement.input(), "二");
-    assert!(!has_request(&runtime.timer_fired(issued.generation(), deadline)));
+    assert!(!has_request(
+        &runtime.timer_fired(issued.generation(), deadline)
+    ));
 }
 
 #[test]
@@ -243,8 +245,6 @@ fn superseded_track_c_is_cancelled_reclaimed_and_cannot_fire() {
         "新任务二"
     );
 }
-
-
 
 #[test]
 fn a_new_track_b_generation_cancels_and_replaces_an_issued_request() {

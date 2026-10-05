@@ -3,13 +3,16 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use lingxi_ai::{
-    normalize_final, FailureCode, FinalOrigin, SessionSummary, VoiceFailure, VoiceStage, VoiceState,
-    VoiceStats, VoiceRejection, VoiceOutcome, MAX_FAILURE_CODE_BYTES,
+    FailureCode, FinalOrigin, MAX_FAILURE_CODE_BYTES, SessionSummary, VoiceFailure, VoiceOutcome,
+    VoiceRejection, VoiceStage, VoiceState, VoiceStats, normalize_final,
 };
 
 #[test]
 fn failure_code_accepts_only_short_snake_ascii() {
-    assert_eq!(FailureCode::new("asr_unavailable").as_str(), "asr_unavailable");
+    assert_eq!(
+        FailureCode::new("asr_unavailable").as_str(),
+        "asr_unavailable"
+    );
     assert!(FailureCode::new("a1_b2").is_valid());
     for bad in ["", "Upper", "has space", "dash-code", "中文", "tab\t"] {
         assert!(!FailureCode::new(bad).is_valid(), "{bad:?}");
@@ -113,8 +116,7 @@ fn voice_outcome_variants() {
     use lingxi_ai::VoiceOutcome;
     let _applied = VoiceOutcome::Applied;
     let _dropped = VoiceOutcome::Dropped(lingxi_ai::DropReason::DuplicateSequence);
-    let _rejected =
-        VoiceOutcome::Rejected(lingxi_ai::VoiceRejection::InvalidState);
+    let _rejected = VoiceOutcome::Rejected(lingxi_ai::VoiceRejection::InvalidState);
 }
 
 // Extra: VoiceEffect variants

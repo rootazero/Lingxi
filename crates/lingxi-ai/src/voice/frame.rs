@@ -99,5 +99,3 @@ pub struct VoiceStats {
     pub audio_frames_dropped: u64,
     pub peak_active_requests: u64,
 }
-
-

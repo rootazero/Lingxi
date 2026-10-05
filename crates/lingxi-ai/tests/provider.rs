@@ -200,12 +200,7 @@ fn requests_carry_intent_kind_and_privacy() {
         full_access: true,
     };
     let mut runtime = AiRuntime::default().with_privacy_context(cloud);
-    let request = issue(
-        &mut runtime,
-        rewrite(Source::Voice, "回 13800000000"),
-        1,
-        0,
-    );
+    let request = issue(&mut runtime, rewrite(Source::Voice, "回 13800000000"), 1, 0);
     assert_eq!(request.track(), Track::C);
     assert_eq!(request.source(), Source::Voice);
     assert_eq!(request.intent(), IntentKind::Rewrite);
@@ -213,12 +208,7 @@ fn requests_carry_intent_kind_and_privacy() {
     assert!(!request.input().contains("13800000000"));
 
     let mut local = AiRuntime::default();
-    let request = issue(
-        &mut local,
-        text_entry(Source::Clipboard, "剪贴"),
-        1,
-        0,
-    );
+    let request = issue(&mut local, text_entry(Source::Clipboard, "剪贴"), 1, 0);
     assert_eq!(
         (request.track(), request.intent()),
         (Track::B, IntentKind::TextEntry)
@@ -230,12 +220,7 @@ fn requests_carry_intent_kind_and_privacy() {
 #[test]
 fn result_with_wrong_track_cannot_change_state() {
     let mut runtime = AiRuntime::default();
-    let request = issue(
-        &mut runtime,
-        rewrite(Source::Keyboard, "原文"),
-        1,
-        0,
-    );
+    let request = issue(&mut runtime, rewrite(Source::Keyboard, "原文"), 1, 0);
     let wrong = ProviderResult::new(
         request.request_id(),
         request.generation(),

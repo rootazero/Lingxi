@@ -38,8 +38,8 @@ fn numeric_constants_live_only_in_constants_rs() {
         }
         for line in text.lines() {
             let line = line.trim_start();
-            let is_const = line.starts_with("const ")
-                || (line.contains(" const ") && line.contains(':'));
+            let is_const =
+                line.starts_with("const ") || (line.contains(" const ") && line.contains(':'));
             let has_const_fn = line.contains("const ") && line.contains("fn ");
             let numeric =
                 line.contains(": u64") || line.contains(": usize") || line.contains(": u32");

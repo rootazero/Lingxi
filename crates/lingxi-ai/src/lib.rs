@@ -79,23 +79,27 @@ mod error;
 mod privacy;
 mod provider;
 mod route;
+mod runtime;
 mod scheduler;
 mod transaction;
 mod types;
 mod voice;
 
-pub use constants::{MAX_FAILURE_CODE_BYTES, MAX_VOICE_EFFECTS, MAX_VOICE_TEXT_BYTES, VOICE_FINAL_TIMEOUT_MS};
+pub use constants::{
+    MAX_FAILURE_CODE_BYTES, MAX_VOICE_EFFECTS, MAX_VOICE_TEXT_BYTES, VOICE_FINAL_TIMEOUT_MS,
+};
 pub use continuation::Continuation;
 pub use error::AiError;
 pub use privacy::{PrivacyPolicy, RejectReason, RouteDecision, sanitize_for_cloud};
 pub use provider::{LanguageModelProvider, MockProvider, ProviderCapabilities};
-pub use scheduler::{AiRuntime, SchedulerConfig, SchedulerEffect};
+pub use runtime::AiRuntime;
+pub use scheduler::{SchedulerConfig, SchedulerEffect};
 pub use transaction::{
     AppliedEdit, Cursor, EditTransaction, PendingTransaction, TargetSnapshot, TransactionId,
 };
 pub use types::{
-    Generation, Intent, IntentKind, PrivacyContext, ProviderRequest, ProviderResult, ProviderStatus,
-    ProviderUsage, RequestId, RequestPrivacy, Sequence, SessionId, Source, Track,
+    Generation, Intent, IntentKind, PrivacyContext, ProviderRequest, ProviderResult,
+    ProviderStatus, ProviderUsage, RequestId, RequestPrivacy, Sequence, SessionId, Source, Track,
 };
 
 // voice module — public types

@@ -79,11 +79,7 @@ mod tests {
 
     #[test]
     fn idempotent() {
-        for text in [
-            " \r\n a \u{1}\r\n ",
-            "\u{3000}\t\n",
-            "x",
-        ] {
+        for text in [" \r\n a \u{1}\r\n ", "\u{3000}\t\n", "x"] {
             let once = normalize_final(text);
             assert_eq!(normalize_final(&once), once, "not idempotent for {text:?}");
         }

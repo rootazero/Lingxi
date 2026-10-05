@@ -7,9 +7,6 @@ use super::types::{DropReason, VoiceRejection};
 /// 管理 committed 稳定前缀与 hypothesis 预测文本。
 ///
 /// 无 generation 感知；generation 由调用方按返回的 `changed: bool` 推进。
-// ALLOW_TRANSITIONAL: Task 6 (Session) will call every method here; remove this
-// allow attribute when `voice/session.rs` first calls any Transcript method.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Transcript {
     /// 稳定committed前缀。空串代表会话开始。
@@ -18,9 +15,6 @@ pub(crate) struct Transcript {
     hypothesis: Option<String>,
 }
 
-// ALLOW_TRANSITIONAL: impl block-level allow suppresses method dead_code;
-// remove when voice/session.rs first calls any Transcript method (Task 6).
-#[allow(dead_code)]
 impl Transcript {
     /// 创建新的空白 transcript，会话开始时 committed 为空串。
     #[inline]
@@ -43,9 +37,7 @@ impl Transcript {
     #[inline]
     #[must_use]
     pub(crate) fn preview(&self) -> &str {
-        self.hypothesis
-            .as_deref()
-            .unwrap_or(&self.committed)
+        self.hypothesis.as_deref().unwrap_or(&self.committed)
     }
 
     /// 尝试推进 committed 前缀。

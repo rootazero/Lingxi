@@ -142,7 +142,7 @@ pub enum VoiceResource {
 }
 
 /// 帧处置结果。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VoiceOutcome {
     Applied,
     Dropped(DropReason),

@@ -23,8 +23,6 @@ pub(crate) struct ActiveSession {
     pub(crate) wake_generation: Option<Generation>,
     /// Finalizing 进入时的 preview 文本，用于超时降级读取。
     pub(crate) finalizing_preview: Option<String>,
-    /// 会话打开时的 generation，用于 StaleSession 判定（D8）。
-    pub(crate) started_generation: Generation,
 }
 
 /// 终态墓碑只保留身份与无文本摘要。
@@ -81,13 +79,7 @@ impl SessionStore {
         self.active.is_none() && self.tombstone.is_none()
     }
 
-    pub(crate) fn open(
-        &mut self,
-        session_id: SessionId,
-        sequence: Sequence,
-        now_ms: u64,
-        started_generation: Generation,
-    ) {
+    pub(crate) fn open(&mut self, session_id: SessionId, sequence: Sequence, now_ms: u64) {
         self.tombstone = None;
         self.max_seen_id = Some(session_id);
         self.active = Some(ActiveSession {
@@ -101,7 +93,6 @@ impl SessionStore {
             deadline_ms: None,
             wake_generation: None,
             finalizing_preview: None,
-            started_generation,
         });
     }
 

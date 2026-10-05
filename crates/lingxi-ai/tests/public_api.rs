@@ -562,6 +562,51 @@ fn set_privacy_context_signature_matches_voice_frame_contract() {
     assert!(frame.effects.is_empty());
 }
 #[test]
+fn privacy_frame_summary_is_only_emitted_when_voice_enters_terminal_state() {
+    let mut runtime = AiRuntime::default();
+    runtime.apply_voice(VoiceInput::new(
+        SessionId::new(9),
+        Sequence::new(1),
+        0,
+        VoicePayload::Start,
+    ));
+
+    let secure = PrivacyContext {
+        allow_cloud: false,
+        secure_input: true,
+        full_access: false,
+    };
+    let terminal = runtime.set_privacy_context(secure);
+    assert!(terminal.summary.is_some());
+
+    let repeated = runtime.set_privacy_context(secure);
+    assert!(repeated.summary.is_none());
+
+    runtime.set_privacy_context(PrivacyContext {
+        allow_cloud: true,
+        secure_input: false,
+        full_access: true,
+    });
+    let request = issue(
+        &mut runtime,
+        Intent::Rewrite {
+            source: Source::Keyboard,
+            text: "键盘改写".to_owned(),
+        },
+        2,
+    );
+    assert_eq!(request.source(), Source::Keyboard);
+    let cancelled = runtime.set_privacy_context(secure);
+    assert!(
+        cancelled
+            .effects
+            .iter()
+            .any(|effect| matches!(effect, VoiceEffect::CancelRequest { .. }))
+    );
+    assert!(cancelled.summary.is_none());
+}
+
+#[test]
 fn public_voice_types_implement_debug_and_clone() {
     fn assert_debug_clone<T: std::fmt::Debug + Clone>() {}
     assert_debug_clone::<VoiceInput>();

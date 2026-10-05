@@ -178,6 +178,33 @@ fn generation_must_match_before_visible_state_changes() {
 }
 
 #[test]
+fn voice_track_b_delivery_survives_later_voice_generation_change() {
+    let mut runtime = AiRuntime::new(SchedulerConfig::default());
+    let request = issue(
+        &mut runtime,
+        text_entry(Source::Voice, "语音预览"),
+        7,
+        1_000,
+    );
+
+    runtime.apply_voice(lingxi_ai::VoiceInput::new(
+        lingxi_ai::SessionId::new(7),
+        lingxi_ai::Sequence::new(1),
+        2_000,
+        lingxi_ai::VoicePayload::Start,
+    ));
+
+    let delivery = runtime
+        .deliver(success(&request, "语音结果"))
+        .expect("matching registry record must accept result");
+    assert!(matches!(delivery.outcome, VoiceOutcome::Applied));
+    assert_eq!(
+        runtime.continuation().expect("voice Track B output").text,
+        "语音结果"
+    );
+}
+
+#[test]
 fn continuation_is_independent_output_and_space_never_accepts_it() {
     let mut runtime = AiRuntime::new(SchedulerConfig::default());
     let request = issue(&mut runtime, text_entry(Source::Voice, "今天"), 20, 4_000);

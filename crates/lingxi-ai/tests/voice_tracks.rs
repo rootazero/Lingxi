@@ -427,6 +427,93 @@ fn voice_track_b_privacy_cancellation_reclaims_issued_request_and_rejects_late_r
     );
 }
 #[test]
+fn voice_track_b_preview_replacement_cancels_old_issued_request() {
+    let mut runtime = AiRuntime::default();
+    runtime.apply_voice(start(1));
+
+    let first = runtime.apply_voice(voice_input(
+        1,
+        2,
+        0,
+        VoicePayload::Hypothesis("第一次预览".into()),
+    ));
+    let (first_generation, first_deadline) = first
+        .effects
+        .iter()
+        .find_map(|effect| match effect {
+            VoiceEffect::WakeAt {
+                generation,
+                deadline_ms,
+            } => Some((*generation, *deadline_ms)),
+            _ => None,
+        })
+        .expect("first hypothesis must schedule Track B");
+    let first_request = voice_provider_request(&runtime.apply_voice(voice_input(
+        1,
+        3,
+        first_deadline,
+        VoicePayload::TimerFired {
+            generation: first_generation,
+        },
+    )))
+    .expect("first timer must issue Track B");
+
+    let replacement = runtime.apply_voice(voice_input(
+        1,
+        4,
+        first_deadline + 1,
+        VoicePayload::Hypothesis("第二次预览".into()),
+    ));
+    assert!(replacement.effects.iter().any(|effect| {
+        matches!(effect, VoiceEffect::CancelRequest { request_id, .. }
+            if *request_id == first_request.request_id())
+    }));
+    assert_eq!(runtime.active_requests().count(), 0);
+
+    let (second_generation, second_deadline) = replacement
+        .effects
+        .iter()
+        .find_map(|effect| match effect {
+            VoiceEffect::WakeAt {
+                generation,
+                deadline_ms,
+            } => Some((*generation, *deadline_ms)),
+            _ => None,
+        })
+        .expect("replacement hypothesis must schedule new Track B");
+    let second = runtime.apply_voice(voice_input(
+        1,
+        5,
+        second_deadline,
+        VoicePayload::TimerFired {
+            generation: second_generation,
+        },
+    ));
+    let second_request = voice_provider_request(&second).expect("new timer must issue Track B");
+    assert_ne!(first_request.request_id(), second_request.request_id());
+    assert_eq!(
+        runtime
+            .active_requests()
+            .map(|request| request.request_id())
+            .collect::<Vec<_>>(),
+        vec![second_request.request_id()]
+    );
+
+    assert_eq!(
+        runtime.deliver(ProviderResult::new(
+            first_request.request_id(),
+            first_request.generation(),
+            Track::B,
+            ProviderStatus::Succeeded("迟到旧结果".into()),
+            ProviderUsage::default(),
+        )),
+        Err(lingxi_ai::AiError::ProviderRequestNotFound {
+            request_id: first_request.request_id().get(),
+        })
+    );
+}
+
+#[test]
 fn voice_track_b_timer_issues_one_text_entry_request() {
     let mut runtime = AiRuntime::default();
     runtime.apply_voice(start(1));

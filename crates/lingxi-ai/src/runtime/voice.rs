@@ -37,8 +37,14 @@ impl AiRuntime {
 
     /// 隐私上下文切换的语音公开入口，直接返回宿主可消费的完整帧。
     pub fn set_privacy_context(&mut self, context: crate::PrivacyContext) -> VoiceFrame {
-        let effects = self.update_privacy(context);
-        let mut frame = self.terminal_frame();
+        let (effects, voice_terminal) = self.update_privacy_inner(context);
+        let mut frame = self.frame(VoiceOutcome::Applied, None, None);
+        if voice_terminal {
+            frame.summary = self
+                .session_store
+                .tombstone()
+                .map(|tombstone| tombstone.summary);
+        }
         append_scheduler_effects(&mut frame, effects);
         frame
     }
@@ -58,12 +64,8 @@ impl AiRuntime {
 
     fn start_session(&mut self, input: VoiceInput) -> VoiceFrame {
         self.advance_generation();
-        self.session_store.open(
-            input.session_id,
-            input.sequence,
-            input.now_ms,
-            self.generation,
-        );
+        self.session_store
+            .open(input.session_id, input.sequence, input.now_ms);
         stats::record_session_started(&mut self.stats);
         self.frame(VoiceOutcome::Applied, None, None)
     }
@@ -449,6 +451,13 @@ impl AiRuntime {
             return self.frame(VoiceOutcome::Applied, None, None);
         };
         self.advance_generation();
+        let session_id = self
+            .session_store
+            .active()
+            .map(|session| session.session_id);
+        let cancel_effects = session_id
+            .map(|session_id| self.cancel_voice_track_b(session_id))
+            .unwrap_or_default();
         if let Some(session) = self
             .session_store
             .active_mut()
@@ -461,6 +470,7 @@ impl AiRuntime {
                 generation: self.generation,
                 deadline_ms,
             });
+            append_scheduler_effects(&mut frame, cancel_effects);
             return frame;
         }
         let wake = self.scheduler.schedule_voice_track_b(
@@ -473,6 +483,7 @@ impl AiRuntime {
             RequestPrivacy::LocalOnly,
         );
         let mut frame = self.frame(VoiceOutcome::Applied, preview, None);
+        append_scheduler_effects(&mut frame, cancel_effects);
         if let Some(effect) = wake {
             append_scheduler_effects(&mut frame, vec![effect]);
         }

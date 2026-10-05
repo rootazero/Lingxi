@@ -60,11 +60,20 @@ impl AiRuntime {
 
     /// 更新隐私上下文，并在隐私收紧时取消已发出的云端请求。
     pub fn update_privacy(&mut self, context: PrivacyContext) -> Vec<SchedulerEffect> {
+        self.update_privacy_inner(context).0
+    }
+
+    fn update_privacy_inner(&mut self, context: PrivacyContext) -> (Vec<SchedulerEffect>, bool) {
         if !is_stricter(&self.privacy_context, &context) {
             self.privacy_context = context;
-            return Vec::new();
+            return (Vec::new(), false);
         }
 
+        let voice_will_terminate = context.secure_input
+            && self
+                .session_store
+                .active()
+                .is_some_and(|session| session.state.is_active());
         self.generation = Generation::new(self.generation.get().saturating_add(1));
         let mut effects = if context.secure_input {
             self.cancel_active_voice_for_privacy()
@@ -94,7 +103,7 @@ impl AiRuntime {
             self.scheduler.reclaim_request(record.request.request_id());
         }
         self.privacy_context = context;
-        effects
+        (effects, voice_will_terminate)
     }
 
     #[must_use]
@@ -239,42 +248,23 @@ impl AiRuntime {
         // A voice request may finish only for the session that created it. The
         // tombstone is valid until Dispose, so a completed voice final can still
         // receive its refinement result without exposing it to a newer session.
-        if let Some(session_id) = record.session_id {
-            let predates_active_session = self
-                .session_store
-                .active()
-                .is_some_and(|session| record.request.generation() < session.started_generation);
-            if predates_active_session || !self.session_matches(session_id) {
-                self.registry.remove(request_id);
-                self.scheduler.reclaim_request(request_id);
-                stats::record_stale_drop(&mut self.stats);
-                return Ok(Delivery::with_outcome(crate::voice::VoiceOutcome::Dropped(
-                    DropReason::StaleSession,
-                )));
-            }
+        if let Some(session_id) = record.session_id
+            && !self.session_matches(session_id)
+        {
+            self.registry.remove(request_id);
+            self.scheduler.reclaim_request(request_id);
+            stats::record_stale_drop(&mut self.stats);
+            return Ok(Delivery::with_outcome(crate::voice::VoiceOutcome::Dropped(
+                DropReason::StaleSession,
+            )));
         }
 
         // Matching terminal results reclaim both stores atomically before output.
-        let track = record.request.track();
         let request = record.request.clone();
         let source = request.source();
         let original_input = record.original_input.clone();
         self.registry.remove(request_id);
         self.scheduler.reclaim_request(request_id);
-
-        if track == Track::B {
-            let current_generation = if request.source() == Source::Voice {
-                self.generation
-            } else {
-                self.scheduler.current_generation()
-            };
-            if request.generation() != current_generation {
-                stats::record_stale_drop(&mut self.stats);
-                return Ok(Delivery::with_outcome(crate::voice::VoiceOutcome::Dropped(
-                    DropReason::StaleResult,
-                )));
-            }
-        }
 
         let status = result.into_status();
         stats::record_provider_result(&mut self.stats, source, &status);

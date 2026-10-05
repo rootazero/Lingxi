@@ -185,12 +185,12 @@ impl FailureCode {
         &self.0
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     pub(crate) fn empty_final() -> Self {
         Self("empty_final".to_string())
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     pub(crate) fn final_timeout() -> Self {
         Self("final_timeout".to_string())
     }
@@ -199,7 +199,7 @@ impl FailureCode {
 #[cfg(test)]
 impl FailureCode {
     /// 仅测试用：直接构造内部字符串。
-    #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn from_str_unchecked(s: &str) -> Self {
         Self(s.to_string())
     }

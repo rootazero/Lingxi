@@ -1,6 +1,6 @@
 //! Provider 的同步结构化接缝与纯 Rust 测试实现。
 
-use crate::{AiError, ProviderRequest, ProviderResult, Track};
+use crate::{ProviderRequest, ProviderResult, ProviderStatus, ProviderUsage, Track};
 
 /// Provider 明确声明可处理的调度轨道。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,15 +35,15 @@ pub trait LanguageModelProvider {
 #[derive(Debug, Clone)]
 pub struct MockProvider {
     capabilities: ProviderCapabilities,
-    output: Result<String, AiError>,
+    status: ProviderStatus,
 }
 
 impl MockProvider {
     #[must_use]
-    pub const fn new(capabilities: ProviderCapabilities, output: Result<String, AiError>) -> Self {
+    pub const fn new(capabilities: ProviderCapabilities, status: ProviderStatus) -> Self {
         Self {
             capabilities,
-            output,
+            status,
         }
     }
 
@@ -51,7 +51,12 @@ impl MockProvider {
         ProviderResult::new(
             request.request_id(),
             request.generation(),
-            self.output.clone(),
+            request.track(),
+            self.status.clone(),
+            ProviderUsage {
+                input_units: u32::try_from(request.input().len()).unwrap_or(u32::MAX),
+                output_units: 0,
+            },
         )
     }
 }

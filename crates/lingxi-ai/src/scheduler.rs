@@ -9,8 +9,8 @@ use crate::constants::{
 use crate::privacy::{PrivacyPolicy, RouteDecision};
 use crate::route::{Route, route};
 use crate::{
-    AiError, Continuation, Generation, Intent, PrivacyContext, ProviderRequest, ProviderResult,
-    RequestId, Source, Track,
+    AiError, Continuation, Generation, Intent, IntentKind, PrivacyContext, ProviderRequest,
+    ProviderResult, ProviderStatus, RequestId, RequestPrivacy, Source, Track,
 };
 
 /// Scheduler 的固定初始预算。
@@ -79,7 +79,7 @@ pub enum SchedulerEffect {
 
 /// 单线程、无时钟和无异步运行时的调度状态机。
 #[derive(Debug)]
-pub struct Scheduler {
+pub(crate) struct Scheduler {
     config: SchedulerConfig,
     generation: Generation,
     next_request_id: RequestId,
@@ -89,7 +89,7 @@ pub struct Scheduler {
 
 impl Scheduler {
     #[must_use]
-    pub fn new(config: SchedulerConfig) -> Self {
+    pub(crate) fn new(config: SchedulerConfig) -> Self {
         Self {
             config,
             generation: Generation::new(0),
@@ -100,11 +100,12 @@ impl Scheduler {
     }
 
     /// 使用输入到达时的宿主时间和上游 generation 路由 Intent。
-    pub fn dispatch_at(
+    pub(crate) fn dispatch_at(
         &mut self,
         intent: Intent,
         generation: Generation,
         now_ms: u64,
+        privacy: RequestPrivacy,
     ) -> Vec<SchedulerEffect> {
         if generation <= self.generation {
             return vec![self.noop()];
@@ -118,28 +119,32 @@ impl Scheduler {
         match route {
             Route::TrackA => self.invalidate_all(),
             Route::TrackB { debounce_ms } => {
-                self.schedule_track_b(intent, generation, now_ms, debounce_ms)
+                self.schedule_track_b(intent, generation, now_ms, debounce_ms, privacy)
             }
             Route::TrackC { debounce_ms } => {
-                self.schedule_track_c(intent, generation, now_ms, debounce_ms)
+                self.schedule_track_c(intent, generation, now_ms, debounce_ms, privacy)
             }
         }
     }
 
     /// 接收宿主 timer；早到、已失效和重复 timer 均无副作用。
-    pub fn timer_fired(&mut self, generation: Generation, now_ms: u64) -> Vec<SchedulerEffect> {
+    pub(crate) fn timer_fired(
+        &mut self,
+        generation: Generation,
+        now_ms: u64,
+    ) -> Vec<SchedulerEffect> {
         if generation != self.generation {
             return vec![self.noop()];
         }
 
         if let Some(scheduled) = self.track_c.as_mut()
-            && scheduled.request.generation() == generation
+            && scheduled.generation == generation
         {
             return scheduled.fire(now_ms, self.generation);
         }
 
         if let Some(scheduled) = self.track_b.as_mut()
-            && scheduled.request.generation() == generation
+            && scheduled.generation == generation
         {
             return scheduled.fire(now_ms, self.generation);
         }
@@ -148,7 +153,7 @@ impl Scheduler {
     }
 
     #[must_use]
-    pub const fn current_generation(&self) -> Generation {
+    pub(crate) const fn current_generation(&self) -> Generation {
         self.generation
     }
 
@@ -158,6 +163,7 @@ impl Scheduler {
         generation: Generation,
         now_ms: u64,
         debounce_ms: u64,
+        privacy: RequestPrivacy,
     ) -> Vec<SchedulerEffect> {
         let mut effects = self.cancel_track_b();
         if self.track_c.is_some() {
@@ -166,7 +172,7 @@ impl Scheduler {
         }
 
         let scheduled =
-            self.scheduled_request(intent, generation, Track::B, now_ms, debounce_ms);
+            self.scheduled_request(intent, generation, Track::B, now_ms, debounce_ms, privacy);
         effects.push(scheduled.wake_effect());
         self.track_b = Some(scheduled);
         effects
@@ -178,10 +184,11 @@ impl Scheduler {
         generation: Generation,
         now_ms: u64,
         debounce_ms: u64,
+        privacy: RequestPrivacy,
     ) -> Vec<SchedulerEffect> {
         let mut effects = self.cancel_track_c();
         let scheduled =
-            self.scheduled_request(intent, generation, Track::C, now_ms, debounce_ms);
+            self.scheduled_request(intent, generation, Track::C, now_ms, debounce_ms, privacy);
         effects.push(scheduled.wake_effect());
         self.track_c = Some(scheduled);
         effects
@@ -194,12 +201,14 @@ impl Scheduler {
         track: Track,
         now_ms: u64,
         debounce_ms: u64,
+        privacy: RequestPrivacy,
     ) -> ScheduledRequest {
-        let (source, input) = intent_parts(intent);
-        let request_id = self.take_request_id();
-        let request = ProviderRequest::new(request_id, generation, track, source, input);
         ScheduledRequest {
-            request,
+            request_id: self.take_request_id(),
+            generation,
+            track,
+            intent,
+            privacy,
             deadline_ms: now_ms.saturating_add(debounce_ms),
             issued: false,
         }
@@ -311,8 +320,8 @@ impl AiRuntime {
     ) -> Vec<SchedulerEffect> {
         // PrivacyPolicy 是 AI 调度必经的门：任何 Intent 都先经路由，
         // 不允许外部代码绕过。
-        let intent = match self.apply_privacy_policy(intent) {
-            Some(intent) => intent,
+        let (intent, privacy) = match self.route_privacy(intent) {
+            Some(routed) => routed,
             None => {
                 // 被隐私策略拒绝：发出 Noop，不推进 scheduler generation。
                 // 下一个合法 Intent 会自然推进 generation。
@@ -322,7 +331,9 @@ impl AiRuntime {
             }
         };
         let previous_generation = self.scheduler.current_generation();
-        let effects = self.scheduler.dispatch_at(intent, generation, now_ms);
+        let effects = self
+            .scheduler
+            .dispatch_at(intent, generation, now_ms, privacy);
         self.finish_scheduler_step(effects, previous_generation)
     }
 
@@ -345,6 +356,7 @@ impl AiRuntime {
         };
         if record.status != RequestStatus::Active
             || result.generation() != record.request.generation()
+            || result.track() != record.request.track()
             || record.request.generation() != self.scheduler.current_generation()
         {
             return Err(AiError::ProviderResultStale {
@@ -355,7 +367,7 @@ impl AiRuntime {
         if let Some(record) = self.requests.get_mut(&request_id) {
             record.status = RequestStatus::Completed;
         }
-        self.apply_provider_output(request, result.into_output())
+        self.apply_provider_output(request, result.into_status())
     }
 
     #[must_use]
@@ -373,14 +385,15 @@ impl AiRuntime {
     /// - `Rejected`：返回 `None`；调用方应发出 Noop，不推进 scheduler generation。
     /// - `CloudProcessing { sanitized_text }`：返回脱敏后的 Intent。
     /// - `LocalEntry | LocalProcessing`：原样返回 Intent。
-    fn apply_privacy_policy(&self, intent: Intent) -> Option<Intent> {
+    fn route_privacy(&self, intent: Intent) -> Option<(Intent, RequestPrivacy)> {
         match PrivacyPolicy::route(&self.privacy_context, &intent) {
             RouteDecision::Rejected { .. } => None,
-            RouteDecision::CloudProcessing { sanitized_text } => {
-                Some(rewrite_intent_text(intent, sanitized_text))
-            }
+            RouteDecision::CloudProcessing { sanitized_text } => Some((
+                rewrite_intent_text(intent, sanitized_text),
+                RequestPrivacy::CloudAllowed,
+            )),
             RouteDecision::LocalEntry { .. } | RouteDecision::LocalProcessing { .. } => {
-                Some(intent)
+                Some((intent, RequestPrivacy::LocalOnly))
             }
         }
     }
@@ -430,23 +443,25 @@ impl AiRuntime {
     fn apply_provider_output(
         &mut self,
         request: ProviderRequest,
-        output: Result<String, AiError>,
+        status: ProviderStatus,
     ) -> Result<Vec<SchedulerEffect>, AiError> {
-        match (request.track(), output) {
-            (Track::B, Ok(text)) => {
+        match (request.track(), status) {
+            (Track::B, ProviderStatus::Succeeded(text)) => {
                 let continuation = Continuation::new(request.generation(), text, request.source());
                 self.continuation = Some(continuation.clone());
                 Ok(vec![SchedulerEffect::Continuation(continuation)])
             }
-            (Track::C, Ok(text)) => Ok(vec![SchedulerEffect::FinalReady {
+            (Track::C, ProviderStatus::Succeeded(text)) => Ok(vec![SchedulerEffect::FinalReady {
                 generation: request.generation(),
                 text,
             }]),
-            (Track::C, Err(_)) => Ok(vec![SchedulerEffect::FinalReady {
-                generation: request.generation(),
-                text: request.input().to_owned(),
-            }]),
-            (Track::B, Err(error)) => Err(error),
+            (Track::C, ProviderStatus::Failed(_) | ProviderStatus::TimedOut) => {
+                Ok(vec![SchedulerEffect::FinalReady {
+                    generation: request.generation(),
+                    text: request.input().to_owned(),
+                }])
+            }
+            (Track::B, ProviderStatus::Failed(_) | ProviderStatus::TimedOut) => Ok(Vec::new()),
         }
     }
 }
@@ -466,7 +481,11 @@ enum RequestStatus {
 
 #[derive(Debug)]
 struct ScheduledRequest {
-    request: ProviderRequest,
+    request_id: RequestId,
+    generation: Generation,
+    track: Track,
+    intent: Intent,
+    privacy: RequestPrivacy,
     deadline_ms: u64,
     issued: bool,
 }
@@ -474,15 +493,15 @@ struct ScheduledRequest {
 impl ScheduledRequest {
     fn wake_effect(&self) -> SchedulerEffect {
         SchedulerEffect::WakeAt {
-            generation: self.request.generation(),
+            generation: self.generation,
             deadline_ms: self.deadline_ms,
         }
     }
 
     fn cancel_effect(self) -> Option<SchedulerEffect> {
-        self.issued.then(|| SchedulerEffect::Cancel {
-            request_id: self.request.request_id(),
-            generation: self.request.generation(),
+        self.issued.then_some(SchedulerEffect::Cancel {
+            request_id: self.request_id,
+            generation: self.generation,
         })
     }
 
@@ -494,14 +513,32 @@ impl ScheduledRequest {
         }
 
         self.issued = true;
-        vec![SchedulerEffect::ProviderRequest(self.request.clone())]
+        let (source, input) = intent_parts(&self.intent);
+        let request = ProviderRequest::new(
+            self.request_id,
+            self.generation,
+            self.track,
+            source,
+            intent_kind(&self.intent),
+            input.to_owned(),
+            self.privacy,
+        );
+        vec![SchedulerEffect::ProviderRequest(request)]
     }
 }
 
-fn intent_parts(intent: Intent) -> (Source, String) {
+fn intent_parts(intent: &Intent) -> (Source, &str) {
     match intent {
-        Intent::TextEntry { source, text } | Intent::Rewrite { source, text } => (source, text),
-        Intent::Action { source, command } => (source, command),
+        Intent::TextEntry { source, text } | Intent::Rewrite { source, text } => (*source, text),
+        Intent::Action { source, command } => (*source, command),
+    }
+}
+
+const fn intent_kind(intent: &Intent) -> IntentKind {
+    match intent {
+        Intent::TextEntry { .. } => IntentKind::TextEntry,
+        Intent::Rewrite { .. } => IntentKind::Rewrite,
+        Intent::Action { .. } => IntentKind::Action,
     }
 }
 

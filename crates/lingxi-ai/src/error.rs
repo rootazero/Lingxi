@@ -11,12 +11,6 @@ pub enum AiError {
     /// Provider 结果已完成、已取消、generation 过期或与登记值不符。
     #[error("provider result for request {request_id} is stale")]
     ProviderResultStale { request_id: u64 },
-    /// Provider 返回失败。
-    #[error("provider {provider} failed: {code}")]
-    ProviderFailed {
-        provider: &'static str,
-        code: String,
-    },
     /// Edit Transaction 的 generation 已过期或事务已不在 Pending。
     #[error("edit transaction {transaction_id} is stale")]
     EditTransactionStale { transaction_id: u64 },
@@ -35,7 +29,6 @@ impl AiError {
         match self {
             Self::ProviderRequestNotFound { .. } => "provider_request_not_found",
             Self::ProviderResultStale { .. } => "provider_result_stale",
-            Self::ProviderFailed { code, .. } => code.as_str(),
             Self::EditTransactionStale { .. } => "edit_transaction_stale",
             Self::EditTransactionRejected { .. } => "edit_transaction_rejected",
         }

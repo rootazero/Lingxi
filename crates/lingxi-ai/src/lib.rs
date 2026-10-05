@@ -21,7 +21,7 @@
 //! - `PrivacyContext` + `PrivacyPolicy`：根据密码框 / 断网 / Full Access
 //!   决定隐私路径；`CloudProcessing` 在送入 Scheduler 之前必须经过
 //!   `sanitize_for_cloud` 替换输入文本。
-//! - `Scheduler` / `AiRuntime`：单线程、无时钟的纯状态机。输出
+//! - `AiRuntime`：封装 crate 内 Scheduler 的单线程、无时钟纯状态机。输出
 //!   `SchedulerEffect`，由宿主解释：`WakeAt` → 启动 timer，
 //!   `ProviderRequest` → 调用 Provider，`FinalReady` /
 //!   `Continuation` → 展示或上屏，`Cancel` → 取消进行中的 Provider 请求，
@@ -89,13 +89,13 @@ pub use continuation::Continuation;
 pub use error::AiError;
 pub use privacy::{PrivacyPolicy, RejectReason, RouteDecision, sanitize_for_cloud};
 pub use provider::{LanguageModelProvider, MockProvider, ProviderCapabilities};
-pub use scheduler::{AiRuntime, Scheduler, SchedulerConfig, SchedulerEffect};
+pub use scheduler::{AiRuntime, SchedulerConfig, SchedulerEffect};
 pub use transaction::{
     AppliedEdit, Cursor, EditTransaction, PendingTransaction, TargetSnapshot, TransactionId,
 };
 pub use types::{
-    Generation, Intent, PrivacyContext, ProviderRequest, ProviderResult, RequestId, Sequence,
-    SessionId, Source, Track,
+    Generation, Intent, IntentKind, PrivacyContext, ProviderRequest, ProviderResult, ProviderStatus,
+    ProviderUsage, RequestId, RequestPrivacy, Sequence, SessionId, Source, Track,
 };
 
 // voice module — public types

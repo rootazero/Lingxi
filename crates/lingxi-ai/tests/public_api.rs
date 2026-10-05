@@ -14,10 +14,11 @@
 
 use lingxi_ai::{
     AiError, AiRuntime, AppliedEdit, Continuation, Cursor, EditTransaction, Generation, Intent,
-    LanguageModelProvider, MockProvider, PendingTransaction, PrivacyContext, PrivacyPolicy,
-    ProviderCapabilities, ProviderRequest, ProviderResult, RejectReason, RequestId, RouteDecision,
-    Scheduler, SchedulerConfig, SchedulerEffect, Sequence, SessionId, Source, TargetSnapshot,
-    Track, TransactionId, sanitize_for_cloud,
+    IntentKind, LanguageModelProvider, MockProvider, PendingTransaction, PrivacyContext,
+    PrivacyPolicy, ProviderCapabilities, ProviderRequest, ProviderResult, ProviderStatus,
+    ProviderUsage, RejectReason, RequestId, RequestPrivacy, RouteDecision, SchedulerConfig,
+    SchedulerEffect, Sequence, SessionId, Source, TargetSnapshot, Track, TransactionId,
+    sanitize_for_cloud,
 };
 
 // --- 标识类型 -----------------------------------------------------------
@@ -63,23 +64,56 @@ fn intent_three_source_variants_construct_at_root() {
 
 // --- ProviderRequest / ProviderResult -----------------------------------
 
+fn issue(runtime: &mut AiRuntime, intent: Intent, generation: u64) -> ProviderRequest {
+    let scheduled = runtime.dispatch_at(intent, Generation::new(generation), 0);
+    let (request_generation, deadline_ms) = scheduled
+        .iter()
+        .find_map(|effect| match effect {
+            SchedulerEffect::WakeAt {
+                generation,
+                deadline_ms,
+            } => Some((*generation, *deadline_ms)),
+            _ => None,
+        })
+        .expect("dispatch should schedule a wake");
+    runtime
+        .timer_fired(request_generation, deadline_ms)
+        .into_iter()
+        .find_map(|effect| match effect {
+            SchedulerEffect::ProviderRequest(request) => Some(request),
+            _ => None,
+        })
+        .expect("timer should issue a provider request")
+}
+
 #[test]
-fn provider_request_and_result_carry_generation_and_track() {
-    let request = ProviderRequest::new(
-        RequestId::new(100),
-        Generation::new(2),
-        Track::B,
-        Source::Voice,
-        "input".to_owned(),
+fn provider_request_and_result_carry_structured_contract() {
+    let mut runtime = AiRuntime::default();
+    let request = issue(
+        &mut runtime,
+        Intent::TextEntry {
+            source: Source::Voice,
+            text: "input".to_owned(),
+        },
+        2,
     );
+    assert_eq!(request.intent(), IntentKind::TextEntry);
+    assert_eq!(request.privacy(), RequestPrivacy::LocalOnly);
+
     let result = ProviderResult::new(
         request.request_id(),
         request.generation(),
-        Ok("output".to_owned()),
+        request.track(),
+        ProviderStatus::Succeeded("output".to_owned()),
+        ProviderUsage::default(),
     );
     assert_eq!(result.request_id(), request.request_id());
     assert_eq!(result.generation(), request.generation());
-    assert_eq!(result.output().unwrap(), "output");
+    assert_eq!(result.track(), request.track());
+    assert_eq!(
+        result.status(),
+        &ProviderStatus::Succeeded("output".to_owned())
+    );
 }
 
 // --- MockProvider：仅测试 seam ------------------------------------------
@@ -87,20 +121,28 @@ fn provider_request_and_result_carry_generation_and_track() {
 #[test]
 fn mock_provider_satisfies_language_model_provider_trait() {
     let capabilities = ProviderCapabilities::new(true, true);
-    let mut mock = MockProvider::new(capabilities, Ok("mock-output".to_owned()));
+    let mut mock = MockProvider::new(
+        capabilities,
+        ProviderStatus::Succeeded("mock-output".to_owned()),
+    );
 
     fn accepts_lm(_: &dyn LanguageModelProvider) {}
     accepts_lm(&mock);
 
-    let request = ProviderRequest::new(
-        RequestId::new(1),
-        Generation::new(1),
-        Track::B,
-        Source::Voice,
-        "x".to_owned(),
+    let mut runtime = AiRuntime::default();
+    let request = issue(
+        &mut runtime,
+        Intent::TextEntry {
+            source: Source::Voice,
+            text: "x".to_owned(),
+        },
+        1,
     );
     let result = <MockProvider as LanguageModelProvider>::process(&mut mock, &request);
-    assert_eq!(result.output().unwrap(), "mock-output");
+    assert_eq!(
+        result.status(),
+        &ProviderStatus::Succeeded("mock-output".to_owned())
+    );
     assert!(capabilities.supports(Track::B));
     assert!(capabilities.supports(Track::C));
 }
@@ -164,11 +206,11 @@ fn sanitize_for_cloud_redacts_cn_phone_at_root() {
 // --- Scheduler / AiRuntime：纯状态机入口 -------------------------------
 
 #[test]
-fn scheduler_defaults_and_runtime_wire_privacy_context() {
+fn runtime_defaults_and_wires_privacy_context() {
     let config = SchedulerConfig::default();
-    let scheduler = Scheduler::new(config);
-    // Scheduler 初始 generation = 0；本 crate 不在构造时读时钟。
-    assert_eq!(scheduler.current_generation(), Generation::new(0));
+    let runtime = AiRuntime::new(config);
+    // Runtime 初始 generation = 0；本 crate 不在构造时读时钟。
+    assert_eq!(runtime.current_generation(), Generation::new(0));
     // 默认 debounce 与并发上限必须经配置可读，便于宿主调试。
     assert!(config.track_b_debounce_ms() > 0);
     assert!(config.track_c_debounce_ms() > 0);

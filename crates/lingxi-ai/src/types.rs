@@ -1,6 +1,6 @@
 //! lingxi-ai 的公共领域类型。
 
-use crate::AiError;
+use crate::FailureCode;
 
 macro_rules! id_type {
     ($name:ident) => {
@@ -46,30 +46,62 @@ pub enum Track {
     C,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntentKind {
+    TextEntry,
+    Rewrite,
+    Action,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestPrivacy {
+    LocalOnly,
+    CloudAllowed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderStatus {
+    Succeeded(String),
+    Failed(FailureCode),
+    TimedOut,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProviderUsage {
+    pub input_units: u32,
+    pub output_units: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderRequest {
     request_id: RequestId,
     generation: Generation,
     track: Track,
     source: Source,
+    intent: IntentKind,
     input: String,
+    privacy: RequestPrivacy,
 }
 
 impl ProviderRequest {
     #[must_use]
-    pub const fn new(
+    pub(crate) const fn new(
         request_id: RequestId,
         generation: Generation,
         track: Track,
         source: Source,
+        intent: IntentKind,
         input: String,
+        privacy: RequestPrivacy,
     ) -> Self {
         Self {
             request_id,
             generation,
             track,
             source,
+            intent,
             input,
+            privacy,
         }
     }
 
@@ -94,8 +126,18 @@ impl ProviderRequest {
     }
 
     #[must_use]
+    pub const fn intent(&self) -> IntentKind {
+        self.intent
+    }
+
+    #[must_use]
     pub fn input(&self) -> &str {
         self.input.as_str()
+    }
+
+    #[must_use]
+    pub const fn privacy(&self) -> RequestPrivacy {
+        self.privacy
     }
 }
 
@@ -103,7 +145,9 @@ impl ProviderRequest {
 pub struct ProviderResult {
     request_id: RequestId,
     generation: Generation,
-    output: Result<String, AiError>,
+    track: Track,
+    status: ProviderStatus,
+    usage: ProviderUsage,
 }
 
 impl ProviderResult {
@@ -111,12 +155,16 @@ impl ProviderResult {
     pub const fn new(
         request_id: RequestId,
         generation: Generation,
-        output: Result<String, AiError>,
+        track: Track,
+        status: ProviderStatus,
+        usage: ProviderUsage,
     ) -> Self {
         Self {
             request_id,
             generation,
-            output,
+            track,
+            status,
+            usage,
         }
     }
 
@@ -130,12 +178,23 @@ impl ProviderResult {
         self.generation
     }
 
-    pub fn output(&self) -> Result<&str, &AiError> {
-        self.output.as_deref()
+    #[must_use]
+    pub const fn track(&self) -> Track {
+        self.track
     }
 
-    pub(crate) fn into_output(self) -> Result<String, AiError> {
-        self.output
+    #[must_use]
+    pub const fn status(&self) -> &ProviderStatus {
+        &self.status
+    }
+
+    #[must_use]
+    pub const fn usage(&self) -> ProviderUsage {
+        self.usage
+    }
+
+    pub(crate) fn into_status(self) -> ProviderStatus {
+        self.status
     }
 }
 

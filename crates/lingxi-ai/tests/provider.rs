@@ -1,9 +1,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use lingxi_ai::{
-    AiError, AiRuntime, Generation, Intent, LanguageModelProvider, MockProvider,
-    ProviderCapabilities, ProviderRequest, ProviderResult, RequestId, SchedulerConfig,
-    SchedulerEffect, Source, Track,
+    AiError, AiRuntime, FailureCode, Generation, Intent, IntentKind, LanguageModelProvider,
+    MockProvider, PrivacyContext, ProviderCapabilities, ProviderRequest, ProviderResult,
+    ProviderStatus, ProviderUsage, RequestId, RequestPrivacy, SchedulerConfig, SchedulerEffect,
+    Source, Track,
 };
 
 fn text_entry(source: Source, text: &str) -> Intent {
@@ -47,7 +48,9 @@ fn success(request: &ProviderRequest, output: &str) -> ProviderResult {
     ProviderResult::new(
         request.request_id(),
         request.generation(),
-        Ok(output.to_owned()),
+        request.track(),
+        ProviderStatus::Succeeded(output.to_owned()),
+        ProviderUsage::default(),
     )
 }
 
@@ -57,7 +60,9 @@ fn unknown_duplicate_and_cancelled_requests_are_distinguished() {
     let unknown = ProviderResult::new(
         RequestId::new(999),
         Generation::new(1),
-        Ok("未知".to_owned()),
+        Track::B,
+        ProviderStatus::Succeeded("未知".to_owned()),
+        ProviderUsage::default(),
     );
     assert_eq!(
         runtime.deliver(unknown).unwrap_err(),
@@ -93,7 +98,9 @@ fn generation_must_match_before_visible_state_changes() {
     let wrong_generation = ProviderResult::new(
         request.request_id(),
         Generation::new(request.generation().get() + 1),
-        Ok("错误 generation".to_owned()),
+        request.track(),
+        ProviderStatus::Succeeded("错误 generation".to_owned()),
+        ProviderUsage::default(),
     );
     assert_eq!(
         runtime.deliver(wrong_generation).unwrap_err(),
@@ -165,16 +172,13 @@ fn provider_failure_keeps_the_original_explicit_final() {
         30,
         5_000,
     );
-    let provider_error = AiError::ProviderFailed {
-        provider: "language_model",
-        code: "model_unavailable".to_owned(),
-    };
-
     let effects = runtime
         .deliver(ProviderResult::new(
             request.request_id(),
             request.generation(),
-            Err(provider_error),
+            request.track(),
+            ProviderStatus::Failed(FailureCode::new("model_error")),
+            ProviderUsage::default(),
         ))
         .unwrap();
 
@@ -189,45 +193,80 @@ fn provider_failure_keeps_the_original_explicit_final() {
 }
 
 #[test]
-fn provider_request_and_result_keep_generation_and_request_id() {
-    let request = ProviderRequest::new(
-        RequestId::new(100),
-        Generation::new(11),
-        Track::B,
-        Source::Voice,
-        "候选重排".to_owned(),
+fn requests_carry_intent_kind_and_privacy() {
+    let cloud = PrivacyContext {
+        allow_cloud: true,
+        secure_input: false,
+        full_access: true,
+    };
+    let mut runtime = AiRuntime::default().with_privacy_context(cloud);
+    let request = issue(
+        &mut runtime,
+        rewrite(Source::Voice, "回 13800000000"),
+        1,
+        0,
     );
-
-    assert_eq!(request.request_id(), RequestId::new(100));
-    assert_eq!(request.generation(), Generation::new(11));
-    assert_eq!(request.track(), Track::B);
+    assert_eq!(request.track(), Track::C);
     assert_eq!(request.source(), Source::Voice);
-    assert_eq!(request.input(), "候选重排");
+    assert_eq!(request.intent(), IntentKind::Rewrite);
+    assert_eq!(request.privacy(), RequestPrivacy::CloudAllowed);
+    assert!(!request.input().contains("13800000000"));
 
-    let result = ProviderResult::new(
-        request.request_id(),
-        request.generation(),
-        Ok("结果".to_owned()),
+    let mut local = AiRuntime::default();
+    let request = issue(
+        &mut local,
+        text_entry(Source::Clipboard, "剪贴"),
+        1,
+        0,
     );
-
-    assert_eq!(result.request_id(), request.request_id());
-    assert_eq!(result.generation(), request.generation());
-    assert_eq!(result.output().unwrap(), "结果");
+    assert_eq!(
+        (request.track(), request.intent()),
+        (Track::B, IntentKind::TextEntry)
+    );
+    assert_eq!(request.privacy(), RequestPrivacy::LocalOnly);
+    assert_eq!(request.input(), "剪贴");
 }
 
 #[test]
-fn mock_provider_exposes_synchronous_structured_seam() {
-    let capabilities = ProviderCapabilities::new(true, true);
-    let request = ProviderRequest::new(
-        RequestId::new(7),
-        Generation::new(8),
-        Track::B,
-        Source::Clipboard,
-        "输入".to_owned(),
+fn result_with_wrong_track_cannot_change_state() {
+    let mut runtime = AiRuntime::default();
+    let request = issue(
+        &mut runtime,
+        rewrite(Source::Keyboard, "原文"),
+        1,
+        0,
     );
-    let mut provider = MockProvider::new(capabilities, Ok("输出".to_owned()));
+    let wrong = ProviderResult::new(
+        request.request_id(),
+        request.generation(),
+        Track::B,
+        ProviderStatus::Succeeded("改写".into()),
+        ProviderUsage::default(),
+    );
+    assert!(runtime.deliver(wrong).is_err());
+    let right = ProviderResult::new(
+        request.request_id(),
+        request.generation(),
+        Track::C,
+        ProviderStatus::Succeeded("改写".into()),
+        ProviderUsage::default(),
+    );
+    assert!(runtime.deliver(right).is_ok());
+}
 
-    assert!(LanguageModelProvider::capabilities(&provider).supports(Track::B));
-    let language_result = LanguageModelProvider::process(&mut provider, &request);
-    assert_eq!(language_result.output().unwrap(), "输出");
+#[test]
+fn mock_provider_echoes_identity_and_structured_status() {
+    let mut runtime = AiRuntime::default();
+    let request = issue(&mut runtime, rewrite(Source::Keyboard, "abc"), 1, 0);
+    let mut mock = MockProvider::new(
+        ProviderCapabilities::new(false, true),
+        ProviderStatus::TimedOut,
+    );
+    let result = mock.process(&request);
+    assert_eq!(
+        (result.request_id(), result.generation(), result.track()),
+        (request.request_id(), request.generation(), Track::C)
+    );
+    assert_eq!(result.status(), &ProviderStatus::TimedOut);
+    assert_eq!(result.usage().input_units, 3);
 }

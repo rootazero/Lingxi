@@ -1,8 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use lingxi_ai::{
-    AiRuntime, Generation, Intent, ProviderRequest, Scheduler, SchedulerConfig, SchedulerEffect,
-    Source, Track,
+    AiRuntime, Generation, Intent, ProviderRequest, SchedulerConfig, SchedulerEffect, Source, Track,
 };
 
 fn text_entry(source: Source, text: &str) -> Intent {
@@ -86,7 +85,7 @@ fn track_c_keeps_one_pending_request_and_latest_replaces() {
 
 #[test]
 fn keyboard_track_a_propagates_generation_and_invalidates_pending_track_b() {
-    let mut scheduler = Scheduler::new(SchedulerConfig::default());
+    let mut scheduler = AiRuntime::new(SchedulerConfig::default());
     let pending = scheduler.dispatch_at(
         text_entry(Source::Voice, "待失效"),
         Generation::new(7),
@@ -110,7 +109,7 @@ fn keyboard_track_a_propagates_generation_and_invalidates_pending_track_b() {
 #[test]
 fn early_late_and_duplicate_timers_emit_at_most_one_request() {
     let config = SchedulerConfig::default();
-    let mut scheduler = Scheduler::new(config);
+    let mut scheduler = AiRuntime::new(config);
     let scheduled =
         scheduler.dispatch_at(text_entry(Source::Voice, "天气"), Generation::new(1), 5_000);
     let (generation, deadline_ms) = wake(&scheduled);
@@ -130,7 +129,7 @@ fn early_late_and_duplicate_timers_emit_at_most_one_request() {
 fn only_explicit_intents_route_to_track_c() {
     let config = SchedulerConfig::default();
 
-    let mut voice_scheduler = Scheduler::new(config);
+    let mut voice_scheduler = AiRuntime::new(config);
     let voice = voice_scheduler.dispatch_at(
         text_entry(Source::Voice, "普通听写"),
         Generation::new(1),
@@ -142,7 +141,7 @@ fn only_explicit_intents_route_to_track_c() {
         Track::B
     );
 
-    let mut rewrite_scheduler = Scheduler::new(config);
+    let mut rewrite_scheduler = AiRuntime::new(config);
     let explicit =
         rewrite_scheduler.dispatch_at(rewrite(Source::Voice, "请润色"), Generation::new(1), 6_100);
     let (explicit_generation, explicit_deadline) = wake(&explicit);
@@ -151,7 +150,7 @@ fn only_explicit_intents_route_to_track_c() {
         Track::C
     );
 
-    let mut action_scheduler = Scheduler::new(config);
+    let mut action_scheduler = AiRuntime::new(config);
     let action = action_scheduler.dispatch_at(
         Intent::Action {
             source: Source::Clipboard,
@@ -170,7 +169,7 @@ fn only_explicit_intents_route_to_track_c() {
 #[test]
 fn explicit_track_c_outranks_later_replaceable_track_b_without_generation_change() {
     let config = SchedulerConfig::default();
-    let mut scheduler = Scheduler::new(config);
+    let mut scheduler = AiRuntime::new(config);
 
     let explicit =
         scheduler.dispatch_at(rewrite(Source::Voice, "请改写"), Generation::new(20), 7_000);
@@ -199,7 +198,7 @@ fn explicit_track_c_outranks_later_replaceable_track_b_without_generation_change
 #[test]
 fn superseded_track_c_is_cancelled_reclaimed_and_cannot_fire() {
     let config = SchedulerConfig::default();
-    let mut scheduler = Scheduler::new(config);
+    let mut scheduler = AiRuntime::new(config);
 
     let stale = scheduler.dispatch_at(
         rewrite(Source::Keyboard, "旧任务"),
@@ -250,7 +249,7 @@ fn superseded_track_c_is_cancelled_reclaimed_and_cannot_fire() {
 #[test]
 fn a_new_track_b_generation_cancels_and_replaces_an_issued_request() {
     let config = SchedulerConfig::default();
-    let mut scheduler = Scheduler::new(config);
+    let mut scheduler = AiRuntime::new(config);
 
     let first = scheduler.dispatch_at(
         text_entry(Source::Voice, "第一版"),

@@ -120,16 +120,36 @@ fn voice_outcome_variants() {
 // Extra: VoiceEffect variants
 #[test]
 fn voice_effect_provider_request() {
-    use lingxi_ai::{
-        Generation, ProviderRequest, RequestId, Source, Track, VoiceEffect,
-    };
-    let effect = VoiceEffect::ProviderRequest(ProviderRequest::new(
-        RequestId::new(1),
+    use lingxi_ai::{AiRuntime, Generation, Intent, SchedulerEffect, Source, VoiceEffect};
+
+    let mut runtime = AiRuntime::default();
+    let scheduled = runtime.dispatch_at(
+        Intent::TextEntry {
+            source: Source::Voice,
+            text: "hello".to_owned(),
+        },
         Generation::new(1),
-        Track::B,
-        Source::Voice,
-        "hello".to_string(),
-    ));
+        0,
+    );
+    let (generation, deadline_ms) = scheduled
+        .iter()
+        .find_map(|effect| match effect {
+            SchedulerEffect::WakeAt {
+                generation,
+                deadline_ms,
+            } => Some((*generation, *deadline_ms)),
+            _ => None,
+        })
+        .expect("dispatch should schedule a wake");
+    let request = runtime
+        .timer_fired(generation, deadline_ms)
+        .into_iter()
+        .find_map(|effect| match effect {
+            SchedulerEffect::ProviderRequest(request) => Some(request),
+            _ => None,
+        })
+        .expect("timer should issue a provider request");
+    let effect = VoiceEffect::ProviderRequest(request);
     assert!(matches!(effect, VoiceEffect::ProviderRequest(_)));
 }
 

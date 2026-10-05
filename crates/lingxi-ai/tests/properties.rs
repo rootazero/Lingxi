@@ -7,8 +7,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use lingxi_ai::{
-    AiError, AiRuntime, Generation, Intent, PrivacyContext, ProviderResult, RequestId,
-    SchedulerConfig, SchedulerEffect, Source, Track,
+    AiRuntime, FailureCode, Generation, Intent, PrivacyContext, ProviderResult, ProviderStatus,
+    ProviderUsage, RequestId, SchedulerConfig, SchedulerEffect, Source, Track,
 };
 use proptest::prelude::*;
 
@@ -180,14 +180,11 @@ impl Driver {
     }
 
     fn deliver(&mut self, request: DeliverResult, output: DeliverOutput) {
-        let output = match output {
-            DeliverOutput::Ok(text) => Ok(text),
-            DeliverOutput::Err(code) => Err(AiError::ProviderFailed {
-                provider: "language_model",
-                code,
-            }),
+        let status = match output {
+            DeliverOutput::Ok(text) => ProviderStatus::Succeeded(text),
+            DeliverOutput::Err(code) => ProviderStatus::Failed(FailureCode::new(code)),
         };
-        let Some(result) = self.provider_result(request, output) else {
+        let Some(result) = self.provider_result(request, status) else {
             return;
         };
         let _ = self.runtime.deliver(result);
@@ -196,23 +193,33 @@ impl Driver {
     fn provider_result(
         &self,
         request: DeliverResult,
-        output: Result<String, AiError>,
+        status: ProviderStatus,
     ) -> Option<ProviderResult> {
         match request {
-            DeliverResult::UseIssued { track } => self
-                .latest_for_track(track)
-                .map(|issued| ProviderResult::new(issued.request_id, issued.generation, output)),
+            DeliverResult::UseIssued { track } => self.latest_for_track(track).map(|issued| {
+                ProviderResult::new(
+                    issued.request_id,
+                    issued.generation,
+                    issued.track,
+                    status,
+                    ProviderUsage::default(),
+                )
+            }),
             DeliverResult::StaleGeneration => self.issued_requests.last().map(|issued| {
                 ProviderResult::new(
                     issued.request_id,
                     Generation::new(issued.generation.get().saturating_add(1_000)),
-                    output,
+                    issued.track,
+                    status,
+                    ProviderUsage::default(),
                 )
             }),
             DeliverResult::Unknown => Some(ProviderResult::new(
                 RequestId::new(0xFFFF_FFFF),
                 Generation::new(0),
-                output,
+                Track::B,
+                status,
+                ProviderUsage::default(),
             )),
         }
     }
@@ -264,7 +271,9 @@ proptest! {
         let stale = ProviderResult::new(
             request.request_id(),
             Generation::new(request.generation().get() + 1),
-            Ok("STALE_TEXT".to_owned()),
+            request.track(),
+            ProviderStatus::Succeeded("STALE_TEXT".to_owned()),
+            ProviderUsage::default(),
         );
         let _ = runtime.deliver(stale);
         prop_assert!(runtime.continuation().is_none());

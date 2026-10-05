@@ -7,6 +7,9 @@ use super::types::{DropReason, VoiceRejection};
 /// 管理 committed 稳定前缀与 hypothesis 预测文本。
 ///
 /// 无 generation 感知；generation 由调用方按返回的 `changed: bool` 推进。
+// ALLOW_TRANSITIONAL: Task 6 (Session) will call every method here; remove this
+// allow attribute when `voice/session.rs` first calls any Transcript method.
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Transcript {
     /// 稳定committed前缀。空串代表会话开始。
@@ -15,6 +18,9 @@ pub(crate) struct Transcript {
     hypothesis: Option<String>,
 }
 
+// ALLOW_TRANSITIONAL: impl block-level allow suppresses method dead_code;
+// remove when voice/session.rs first calls any Transcript method (Task 6).
+#[allow(dead_code)]
 impl Transcript {
     /// 创建新的空白 transcript，会话开始时 committed 为空串。
     #[inline]
@@ -226,6 +232,82 @@ mod tests {
         let changed = t.apply_hypothesis("hi world".to_string()).unwrap();
         assert!(changed); // preview changed from "hi" to "hi world"
         assert_eq!(t.preview(), "hi world");
+    }
+
+    /// Committed 严格增长时，合法 hypothesis（仍以此 committed 为前缀）保留，
+    /// preview 不变，返回 Ok(false)，不推进 generation。
+    /// 这是 brief 点名的独立场景，与 hypothesis_with_committed_prefix_updates_preview
+    /// 中顺带断言的行为不同：本测试显式覆盖 committed 增长 + hypothesis 已存在的状态。
+    #[test]
+    fn committed_strict_growth_updates_and_preserves_valid_hypothesis() {
+        let mut t = Transcript::new();
+        // committed = "hello", hypothesis = "hello world"
+        t.apply_committed("hello".to_string()).unwrap();
+        t.apply_hypothesis("hello world".to_string()).unwrap();
+        assert_eq!(t.preview(), "hello world");
+
+        // committed 严格增长到 "hello "（空格）—— hypothesis "hello world" 仍以此为前缀
+        let changed = t.apply_committed("hello ".to_string()).unwrap();
+        assert!(!changed, "preview unchanged, hypothesis preserved");
+        assert_eq!(t.committed(), "hello ");
+        assert_eq!(t.hypothesis.as_deref(), Some("hello world"));
+        assert_eq!(t.preview(), "hello world");
+    }
+
+    /// Committed regression 保留已有的合法 hypothesis 与 preview（零副作用）。
+    /// 即使 committed 回归失败，hypothesis 与 preview 均不受影响。
+    #[test]
+    fn committed_regression_preserves_hypothesis_and_preview() {
+        let mut t = Transcript::new();
+        t.apply_committed("hello world".to_string()).unwrap();
+        t.apply_hypothesis("hello world foo".to_string()).unwrap();
+        assert_eq!(t.preview(), "hello world foo");
+        assert!(t.hypothesis.is_some());
+
+        // Regression: "hello" does not start with "hello world"
+        let result = t.apply_committed("hello".to_string());
+        assert_eq!(result, Err(VoiceRejection::CommittedRegression));
+        // Zero副作用：hypothesis 和 preview 均不变
+        assert_eq!(t.committed(), "hello world");
+        assert_eq!(t.hypothesis.as_deref(), Some("hello world foo"));
+        assert_eq!(t.preview(), "hello world foo");
+    }
+
+    /// Hypothesis diverged 保留已有的 hypothesis 与 preview（零副作用）。
+    /// 即使 hypothesis 分叉失败，旧 hypothesis 与 preview 均不受影响。
+    #[test]
+    fn hypothesis_diverged_preserves_prior_hypothesis_and_preview() {
+        let mut t = Transcript::new();
+        t.apply_committed("hello".to_string()).unwrap();
+        t.apply_hypothesis("hello world".to_string()).unwrap();
+        assert_eq!(t.preview(), "hello world");
+        let prior_hypothesis = t.hypothesis.clone();
+
+        // Hypothesis diverged: "unrelated" does not start with "hello"
+        let result = t.apply_hypothesis("unrelated".to_string());
+        assert_eq!(result, Err(DropReason::HypothesisDiverged));
+        // Zero副作用：旧 hypothesis 与 preview 均不变
+        assert_eq!(t.hypothesis, prior_hypothesis);
+        assert_eq!(t.preview(), "hello world");
+    }
+
+    /// 首次 hypothesis 文本恰好等于当前 committed，返回 Ok(false)，preview 不变。
+    /// 调用方不应因此推进 generation。
+    #[test]
+    fn first_hypothesis_equals_committed_returns_false_preview_unchanged() {
+        let mut t = Transcript::new();
+        assert_eq!(t.preview(), "");
+
+        // First hypothesis is exactly the empty committed
+        let changed = t.apply_hypothesis(String::new()).unwrap();
+        assert!(!changed, "preview unchanged (empty == empty)");
+        assert_eq!(t.preview(), "");
+
+        // Grow committed then set hypothesis to exactly that committed
+        t.apply_committed("hello".to_string()).unwrap();
+        let changed = t.apply_hypothesis("hello".to_string()).unwrap();
+        assert!(!changed, "hypothesis == committed, preview unchanged");
+        assert_eq!(t.preview(), "hello");
     }
 
     #[test]

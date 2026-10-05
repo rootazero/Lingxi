@@ -2133,7 +2133,7 @@ pub(crate) fn record_privacy_blocked(s: &mut VoiceStats);
 pub(crate) fn update_peak_requests(s: &mut VoiceStats, current: usize);
 ```
 
-所有计数器用 `saturating_add(1)` 或 `saturating_add(n as u64)`；字段名与 `VoiceStats` 结构体对应（Task 3）。  
+所有计数器用 `saturating_add(1)` 或 `saturating_add(n as u64)`；字段名与 `VoiceStats` 结构体对应（Task 3）。
 `AiRuntime::voice_stats(&self) -> VoiceStats` — 返回副本（`Copy`）。
 
 - [ ] **Step 1: 写失败测试 `tests/voice_stats.rs`**

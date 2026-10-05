@@ -5,8 +5,8 @@ use crate::constants::MAX_VOICE_TEXT_BYTES;
 use crate::voice::session::SessionRoute;
 use crate::voice::normalize::normalize_final;
 use crate::{
-    FinalOrigin, Generation, Sequence, SessionSummary, VoiceFailure, VoiceFrame, VoiceInput,
-    VoiceOutcome, VoicePayload, VoiceRejection, VoiceStage, VoiceState,
+    FinalOrigin, Generation, Sequence, SessionSummary, VoiceEffect, VoiceFailure, VoiceFrame,
+    VoiceInput, VoiceOutcome, VoicePayload, VoiceRejection, VoiceStage, VoiceState,
 };
 
 impl AiRuntime {
@@ -49,14 +49,7 @@ impl AiRuntime {
             ),
             VoicePayload::Finish => self.apply_finish(sequence, now_ms),
             VoicePayload::Final(text) => self.apply_final(sequence, now_ms, text),
-            VoicePayload::TimerFired { .. } => {
-                // Reserved for Task 8
-                self.frame(
-                    VoiceOutcome::Dropped(crate::DropReason::TimerEarlyOrStale),
-                    None,
-                    None,
-                )
-            }
+            VoicePayload::TimerFired { generation } => self.apply_timer_fired(sequence, now_ms, generation),
         }
     }
 
@@ -79,10 +72,88 @@ impl AiRuntime {
         if !session.state.is_active() {
             return self.invalid_state_frame();
         }
+        let wake_gen = self.generation;
+        let deadline_ms = now_ms.saturating_add(crate::VOICE_FINAL_TIMEOUT_MS);
+        // Capture preview BEFORE clearing hypothesis — hypothesis text survives even when
+        // committed is empty (clear_hypothesis discards it; committed stays "").
+        let preview = session.transcript.preview().to_owned();
+        let preview_changed = session.transcript.clear_hypothesis();
+        let preview_for_frame = if preview_changed && !preview.is_empty() {
+            Some(preview.clone())
+        } else {
+            None
+        };
         session.sequence = sequence;
         session.finish_ms = Some(now_ms);
+        session.deadline_ms = Some(deadline_ms);
+        session.wake_generation = Some(wake_gen);
+        session.finalizing_preview = Some(preview);
         session.state = VoiceState::Finalizing;
-        self.frame(VoiceOutcome::Applied, None, None)
+        self.advance_generation();
+        let mut frame = self.frame(VoiceOutcome::Applied, preview_for_frame, None);
+        frame.effects.push(VoiceEffect::WakeAt {
+            generation: wake_gen,
+            deadline_ms,
+        });
+        frame
+    }
+
+    fn apply_timer_fired(&mut self, sequence: Sequence, now_ms: u64, generation: Generation) -> VoiceFrame {
+        let Some(session) = self.session_store.active_mut() else {
+            return self.dropped_frame(crate::DropReason::TimerEarlyOrStale);
+        };
+        if !matches!(session.state, VoiceState::Finalizing) {
+            return self.dropped_frame(crate::DropReason::TimerEarlyOrStale);
+        }
+        let wake_gen = match session.wake_generation {
+            Some(g) => g,
+            None => return self.dropped_frame(crate::DropReason::TimerEarlyOrStale),
+        };
+        if generation != wake_gen {
+            return self.dropped_frame(crate::DropReason::TimerEarlyOrStale);
+        }
+        let deadline_ms = session.deadline_ms.unwrap_or(0);
+        if now_ms < deadline_ms {
+            return self.dropped_frame(crate::DropReason::TimerEarlyOrStale);
+        }
+        // Timeout fired: produce terminal state
+        // Read the preview stored when entering Finalizing (hypothesis may have been cleared).
+        let preview_text = session.finalizing_preview.clone().unwrap_or_default();
+        let normalized = normalize_final(&preview_text);
+        let (started_at_ms, first_preview_ms, finish_ms) = {
+            session.sequence = sequence;
+            if normalized.is_empty() {
+                session.state = VoiceState::Failed(crate::VoiceFailure {
+                    stage: VoiceStage::Recognition,
+                    code: crate::FailureCode::final_timeout(),
+                    recoverable: true,
+                });
+            } else {
+                session.state = VoiceState::Completed;
+            }
+            (session.started_at_ms, session.first_preview_ms, session.finish_ms)
+        };
+        self.advance_generation();
+        let summary = make_summary_from_fields(
+            started_at_ms,
+            first_preview_ms,
+            finish_ms,
+            now_ms,
+            if normalized.is_empty() {
+                None
+            } else {
+                Some(FinalOrigin::PreviewFallback)
+            },
+        );
+        self.session_store.seal_active(summary);
+        let mut frame = self.terminal_frame();
+        if !normalized.is_empty() {
+            frame.final_text = Some(crate::FinalText {
+                text: normalized,
+                origin: FinalOrigin::PreviewFallback,
+            });
+        }
+        frame
     }
 
     fn apply_final(&mut self, sequence: Sequence, now_ms: u64, text: String) -> VoiceFrame {
@@ -191,7 +262,30 @@ impl AiRuntime {
             })
         };
         match result {
-            Ok(preview) => self.applied_preview(preview),
+            Ok(preview) => {
+                if preview.is_some() {
+                    self.advance_generation();
+                    // In Finalizing: update wake_generation, emit new WakeAt, deadline unchanged
+                    #[allow(clippy::collapsible_if)]
+                    if self
+                        .session_store
+                        .active()
+                        .is_some_and(|s| matches!(s.state, VoiceState::Finalizing))
+                    {
+                        if let Some(session) = self.session_store.active_mut() {
+                            session.wake_generation = Some(self.generation);
+                            let deadline_ms = session.deadline_ms.unwrap_or(0);
+                            let mut frame = self.frame(VoiceOutcome::Applied, preview, None);
+                            frame.effects.push(VoiceEffect::WakeAt {
+                                generation: self.generation,
+                                deadline_ms,
+                            });
+                            return frame;
+                        }
+                    }
+                }
+                self.frame(VoiceOutcome::Applied, preview, None)
+            }
             Err(reason) => self.frame(VoiceOutcome::Dropped(reason), None, None),
         }
     }
@@ -222,16 +316,36 @@ impl AiRuntime {
             })
         };
         match result {
-            Ok(preview) => self.applied_preview(preview),
+            Ok(preview) => {
+                if preview.is_some() {
+                    self.advance_generation();
+                    // In Finalizing: update wake_generation, emit new WakeAt, deadline unchanged
+                    #[allow(clippy::collapsible_if)]
+                    if self
+                        .session_store
+                        .active()
+                        .is_some_and(|s| matches!(s.state, VoiceState::Finalizing))
+                    {
+                        if let Some(session) = self.session_store.active_mut() {
+                            session.wake_generation = Some(self.generation);
+                            let deadline_ms = session.deadline_ms.unwrap_or(0);
+                            let mut frame = self.frame(VoiceOutcome::Applied, preview, None);
+                            frame.effects.push(VoiceEffect::WakeAt {
+                                generation: self.generation,
+                                deadline_ms,
+                            });
+                            return frame;
+                        }
+                    }
+                }
+                self.frame(VoiceOutcome::Applied, preview, None)
+            }
             Err(reason) => self.frame(VoiceOutcome::Rejected(reason), None, None),
         }
     }
 
-    fn applied_preview(&mut self, preview: Option<String>) -> VoiceFrame {
-        if preview.is_some() {
-            self.advance_generation();
-        }
-        self.frame(VoiceOutcome::Applied, preview, None)
+    fn dropped_frame(&self, reason: crate::DropReason) -> VoiceFrame {
+        self.frame(VoiceOutcome::Dropped(reason), None, None)
     }
 
     fn apply_cancel(&mut self, sequence: Sequence, now_ms: u64) -> VoiceFrame {

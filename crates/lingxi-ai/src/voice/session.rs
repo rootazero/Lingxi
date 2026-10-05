@@ -18,11 +18,11 @@ pub(crate) struct ActiveSession {
     pub(crate) first_preview_ms: Option<u64>,
     pub(crate) finish_ms: Option<u64>,
     /// Finalizing 的绝对截止时间，由 Task 8 写入。
-    #[allow(dead_code)]
     pub(crate) deadline_ms: Option<u64>,
     /// Finalizing WakeAt 对应的 generation，由 Task 8 写入。
-    #[allow(dead_code)]
     pub(crate) wake_generation: Option<Generation>,
+    /// Finalizing 进入时的 preview 文本，用于超时降级读取。
+    pub(crate) finalizing_preview: Option<String>,
 }
 
 /// 终态墓碑只保留身份与无文本摘要。
@@ -92,6 +92,7 @@ impl SessionStore {
             finish_ms: None,
             deadline_ms: None,
             wake_generation: None,
+            finalizing_preview: None,
         });
     }
 

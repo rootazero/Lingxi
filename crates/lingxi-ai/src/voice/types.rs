@@ -186,7 +186,6 @@ impl FailureCode {
         Self("empty_final".to_string())
     }
 
-    #[allow(dead_code)]
     pub(crate) fn final_timeout() -> Self {
         Self("final_timeout".to_string())
     }

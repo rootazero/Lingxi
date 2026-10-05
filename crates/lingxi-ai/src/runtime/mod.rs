@@ -9,8 +9,9 @@ use crate::runtime::deliver::Delivery;
 use crate::scheduler::Scheduler;
 use crate::voice::session::SessionStore;
 use crate::{
-    AiError, Continuation, DropReason, Generation, Intent, PrivacyContext, ProviderRequest,
-    ProviderResult, ProviderStatus, RequestPrivacy, SchedulerConfig, SchedulerEffect, Track,
+    AiError, Continuation, DropReason, FinalOrigin, FinalText, Generation, Intent, PrivacyContext,
+    ProviderRequest, ProviderResult, ProviderStatus, RequestPrivacy, SchedulerConfig,
+    SchedulerEffect, Source, Track,
 };
 
 /// Scheduler、Provider request 记录与单活动语音会话的组合门面。
@@ -75,42 +76,28 @@ impl AiRuntime {
         self.dispatch_at_inner(intent, generation, now_ms, None)
     }
 
-    /// 派发语音 final 的显式精炼请求。请求仍经隐私路由和 Scheduler；
+    /// 派发语音 final 的即时 Track C 精炼请求。
     /// session identity 只保存在内存 registry，不进入 ProviderRequest。
     pub(crate) fn dispatch_voice_final(
         &mut self,
         text: String,
         session_id: crate::SessionId,
         generation: Generation,
-        now_ms: u64,
     ) -> Vec<SchedulerEffect> {
-        let original_input = text.clone();
-        let mut effects = self.dispatch_at_inner(
-            Intent::Rewrite {
-                source: crate::Source::Voice,
-                text,
-            },
-            generation,
-            now_ms,
-            Some(session_id),
-        );
-        if let Some((wake_generation, deadline_ms)) = effects.iter().find_map(|effect| {
-            match effect {
-                SchedulerEffect::WakeAt {
-                    generation,
-                    deadline_ms,
-                } => Some((*generation, *deadline_ms)),
-                _ => None,
-            }
-        }) {
-            effects.extend(self.timer_fired_with_context(
-                wake_generation,
-                deadline_ms,
-                Some(original_input),
-                Some(session_id),
-            ));
+        let intent = Intent::Rewrite {
+            source: Source::Voice,
+            text,
+        };
+        let Some((intent, privacy, original_input)) = self.route_privacy(intent) else {
+            return Vec::new();
+        };
+        if privacy != RequestPrivacy::CloudAllowed {
+            return Vec::new();
         }
-        effects
+        let effects = self
+            .scheduler
+            .issue_voice_track_c(generation, intent, privacy);
+        self.record_effects(&effects, original_input, Some(session_id))
     }
 
     fn dispatch_at_inner(
@@ -170,13 +157,13 @@ impl AiRuntime {
         let request_id = result.request_id();
 
         // Unknown and already reclaimed identities are always NotFound.
-        let record = self
-            .registry
-            .get(request_id)
-            .cloned()
-            .ok_or(AiError::ProviderRequestNotFound {
-                request_id: request_id.get(),
-            })?;
+        let record =
+            self.registry
+                .get(request_id)
+                .cloned()
+                .ok_or(AiError::ProviderRequestNotFound {
+                    request_id: request_id.get(),
+                })?;
 
         // Identity validation precedes every mutation.
         if result.track() != record.request.track() {
@@ -189,22 +176,26 @@ impl AiRuntime {
             // it is stale input, not an unknown request identity. Keep both the
             // registry record and its scheduler slot available for the matching
             // result.
-            return Ok(Delivery::with_outcome(
-                crate::voice::VoiceOutcome::Dropped(DropReason::StaleGeneration),
-            ));
+            return Ok(Delivery::with_outcome(crate::voice::VoiceOutcome::Dropped(
+                DropReason::StaleGeneration,
+            )));
         }
 
         // A voice request may finish only for the session that created it. The
         // tombstone is valid until Dispose, so a completed voice final can still
         // receive its refinement result without exposing it to a newer session.
-        if let Some(session_id) = record.session_id
-            && !self.session_matches(session_id)
-        {
-            self.registry.remove(request_id);
-            self.scheduler.reclaim_request(request_id);
-            return Ok(Delivery::with_outcome(
-                crate::voice::VoiceOutcome::Dropped(DropReason::StaleSession),
-            ));
+        if let Some(session_id) = record.session_id {
+            let predates_active_session = self
+                .session_store
+                .active()
+                .is_some_and(|session| record.request.generation() < session.started_generation);
+            if predates_active_session || !self.session_matches(session_id) {
+                self.registry.remove(request_id);
+                self.scheduler.reclaim_request(request_id);
+                return Ok(Delivery::with_outcome(crate::voice::VoiceOutcome::Dropped(
+                    DropReason::StaleSession,
+                )));
+            }
         }
 
         // Matching terminal results reclaim both stores atomically before output.
@@ -214,10 +205,17 @@ impl AiRuntime {
         self.registry.remove(request_id);
         self.scheduler.reclaim_request(request_id);
 
-        if track == Track::B && request.generation() != self.scheduler.current_generation() {
-            return Ok(Delivery::with_outcome(
-                crate::voice::VoiceOutcome::Dropped(DropReason::StaleResult),
-            ));
+        if track == Track::B {
+            let current_generation = if request.source() == Source::Voice {
+                self.generation
+            } else {
+                self.scheduler.current_generation()
+            };
+            if request.generation() != current_generation {
+                return Ok(Delivery::with_outcome(crate::voice::VoiceOutcome::Dropped(
+                    DropReason::StaleResult,
+                )));
+            }
         }
 
         let status = result.into_status();
@@ -257,10 +255,7 @@ impl AiRuntime {
     /// Routes intent through privacy policy.
     /// Returns (sanitized_intent, privacy, original_text) where original_text
     /// is the pre-sanitization text for cloud intents (used for fallback).
-    fn route_privacy(
-        &self,
-        intent: Intent,
-    ) -> Option<(Intent, RequestPrivacy, Option<String>)> {
+    fn route_privacy(&self, intent: Intent) -> Option<(Intent, RequestPrivacy, Option<String>)> {
         match PrivacyPolicy::route(&self.privacy_context, &intent) {
             RouteDecision::Rejected { .. } => None,
             RouteDecision::CloudProcessing { sanitized_text } => {
@@ -347,35 +342,28 @@ impl AiRuntime {
     ) -> Vec<SchedulerEffect> {
         match (request.track(), status) {
             (Track::B, ProviderStatus::Succeeded(text)) => {
-                let continuation =
-                    Continuation::new(request.generation(), text, request.source());
+                let continuation = Continuation::new(request.generation(), text, request.source());
                 self.continuation = Some(continuation.clone());
                 vec![SchedulerEffect::Continuation(continuation)]
             }
             (Track::C, ProviderStatus::Succeeded(text)) => vec![SchedulerEffect::FinalReady {
                 generation: request.generation(),
-                text,
+                final_text: FinalText {
+                    text,
+                    origin: FinalOrigin::Refined,
+                },
             }],
-            // Track C Failed: emit FinalReady with original_input as fallback
-            (Track::C, ProviderStatus::Failed(_)) => {
-                if !original_input.is_empty() {
+            (Track::C, ProviderStatus::Failed(_) | ProviderStatus::TimedOut) => {
+                if original_input.is_empty() {
+                    Vec::new()
+                } else {
                     vec![SchedulerEffect::FinalReady {
                         generation: request.generation(),
-                        text: original_input.to_owned(),
+                        final_text: FinalText {
+                            text: original_input.to_owned(),
+                            origin: FinalOrigin::RefineFallback,
+                        },
                     }]
-                } else {
-                    Vec::new()
-                }
-            }
-            // Track C TimedOut: same fallback as Failed
-            (Track::C, ProviderStatus::TimedOut) => {
-                if !original_input.is_empty() {
-                    vec![SchedulerEffect::FinalReady {
-                        generation: request.generation(),
-                        text: original_input.to_owned(),
-                    }]
-                } else {
-                    Vec::new()
                 }
             }
             (Track::B, ProviderStatus::Failed(_) | ProviderStatus::TimedOut) => Vec::new(),

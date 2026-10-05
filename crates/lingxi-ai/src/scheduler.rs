@@ -5,6 +5,7 @@ use crate::constants::{
     DEFAULT_VOICE_DEBOUNCE_MS,
 };
 use crate::route::{Route, route};
+use crate::voice::FinalText;
 use crate::{
     Continuation, Generation, Intent, IntentKind, ProviderRequest, RequestId, RequestPrivacy,
     Source, Track,
@@ -62,7 +63,7 @@ pub enum SchedulerEffect {
     ProviderRequest(ProviderRequest),
     FinalReady {
         generation: Generation,
-        text: String,
+        final_text: FinalText,
     },
     Continuation(Continuation),
     Cancel {
@@ -82,6 +83,8 @@ pub(crate) struct Scheduler {
     next_request_id: RequestId,
     track_b: Option<ScheduledRequest>,
     track_c: Option<ScheduledRequest>,
+    /// 语音专用 Track B 槽位，不与键盘 `track_b` 共用。
+    voice_track_b: Option<ScheduledRequest>,
 }
 
 impl Scheduler {
@@ -93,7 +96,97 @@ impl Scheduler {
             next_request_id: RequestId::new(1),
             track_b: None,
             track_c: None,
+            voice_track_b: None,
         }
+    }
+
+    /// 调度语音 Track B 防抖唤醒；Track C 待处理时不调度。
+    pub(crate) fn schedule_voice_track_b(
+        &mut self,
+        generation: Generation,
+        now_ms: u64,
+        intent: Intent,
+        privacy: RequestPrivacy,
+    ) -> Option<SchedulerEffect> {
+        if self.track_c.is_some() {
+            return None;
+        }
+        let scheduled = ScheduledRequest {
+            request_id: self.take_request_id(),
+            generation,
+            track: Track::B,
+            intent,
+            privacy,
+            deadline_ms: now_ms.saturating_add(self.config.voice_debounce_ms()),
+            issued: false,
+        };
+        let wake = scheduled.wake_effect();
+        self.voice_track_b = Some(scheduled);
+        Some(wake)
+    }
+
+    /// 在截止时间到达后发出匹配的语音 Track B 请求，并保留 identity 供回收。
+    pub(crate) fn fire_voice_track_b(
+        &mut self,
+        generation: Generation,
+        now_ms: u64,
+    ) -> Option<SchedulerEffect> {
+        let scheduled = self.voice_track_b.as_mut()?;
+        if scheduled.generation != generation || scheduled.issued || now_ms < scheduled.deadline_ms
+        {
+            return None;
+        }
+        scheduled.issued = true;
+        let (source, input) = intent_parts(&scheduled.intent);
+        Some(SchedulerEffect::ProviderRequest(ProviderRequest::new(
+            scheduled.request_id,
+            scheduled.generation,
+            Track::B,
+            source,
+            intent_kind(&scheduled.intent),
+            input.to_owned(),
+            scheduled.privacy,
+        )))
+    }
+
+    /// 取消语音 Track B 槽位；只为已发请求返回取消效果。
+    pub(crate) fn cancel_voice_track_b(&mut self) -> Option<SchedulerEffect> {
+        self.voice_track_b
+            .take()
+            .and_then(ScheduledRequest::cancel_effect)
+    }
+
+    /// 为语音 Final 即时发出无防抖的 Track C ProviderRequest。
+    /// 若 Track C 已占用，则先取消旧请求再以最新请求替换。
+    pub(crate) fn issue_voice_track_c(
+        &mut self,
+        generation: Generation,
+        intent: Intent,
+        privacy: RequestPrivacy,
+    ) -> Vec<SchedulerEffect> {
+        let mut effects = self.cancel_track_c();
+        let request_id = self.take_request_id();
+        let (source, input) = intent_parts(&intent);
+        let request = ProviderRequest::new(
+            request_id,
+            generation,
+            Track::C,
+            source,
+            intent_kind(&intent),
+            input.to_owned(),
+            privacy,
+        );
+        self.track_c = Some(ScheduledRequest {
+            request_id,
+            generation,
+            track: Track::C,
+            intent,
+            privacy,
+            deadline_ms: 0,
+            issued: true,
+        });
+        effects.push(SchedulerEffect::ProviderRequest(request));
+        effects
     }
 
     /// 使用输入到达时的宿主时间和上游 generation 路由 Intent。
@@ -246,8 +339,7 @@ impl Scheduler {
             .collect()
     }
 
-    /// Reclaims the scheduler slot whose issued request matches the given identity.
-    /// Idempotent: if no slot matches, this is a no-op.
+    /// 回收与已发请求 identity 匹配的调度槽位；未匹配时幂等无操作。
     pub(crate) fn reclaim_request(&mut self, request_id: RequestId) {
         if let Some(ref req) = self.track_b
             && req.request_id == request_id
@@ -258,6 +350,11 @@ impl Scheduler {
             && req.request_id == request_id
         {
             self.track_c = None;
+        }
+        if let Some(ref req) = self.voice_track_b
+            && req.request_id == request_id
+        {
+            self.voice_track_b = None;
         }
     }
 

@@ -1,8 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use lingxi_ai::{
-    AiError, AiRuntime, DropReason, FailureCode, Generation, Intent, IntentKind,
-    LanguageModelProvider, MockProvider, PrivacyContext, ProviderCapabilities, ProviderRequest,
+    AiError, AiRuntime, DropReason, FailureCode, FinalOrigin, FinalText, Generation, Intent,
+    IntentKind, LanguageModelProvider, MockProvider, PrivacyContext, ProviderCapabilities,
+    ProviderRequest,
     ProviderResult, ProviderStatus, ProviderUsage, RequestId, RequestPrivacy, SchedulerConfig,
     SchedulerEffect, Source, Track, VoiceOutcome,
 };
@@ -239,7 +240,10 @@ fn provider_failure_keeps_the_original_explicit_final() {
         delivery.effects,
         vec![SchedulerEffect::FinalReady {
             generation: request.generation(),
-            text: "未经精炼的原始 final".to_owned(),
+            final_text: FinalText {
+                text: "未经精炼的原始 final".to_owned(),
+                origin: FinalOrigin::RefineFallback,
+            },
         }]
     );
     assert!(runtime.continuation().is_none());

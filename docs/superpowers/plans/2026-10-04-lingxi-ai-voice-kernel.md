@@ -1476,6 +1476,8 @@ git commit -m "feat: implement Finalizing timeout with WakeAt, PreviewFallback a
 - Create: `crates/lingxi-ai/src/registry.rs`
 - Create: `crates/lingxi-ai/src/runtime/deliver.rs`
 - Modify: `crates/lingxi-ai/src/runtime/mod.rs`（加 `registry` 字段；`deliver` 签名改为返回 `Result<Delivery, AiError>`）
+- Modify: `crates/lingxi-ai/src/scheduler.rs`（slot 绑定 request identity；按 identity 回收）
+- Modify: `crates/lingxi-ai/src/voice/types.rs`（`VoiceOutcome` 增加结构化 provider 失败/超时）
 - Modify: `crates/lingxi-ai/src/lib.rs`（导出 `Delivery`）
 - Modify: `crates/lingxi-ai/tests/provider.rs`、`tests/voice_session.rs`（更新 deliver 调用处）
 
@@ -1491,13 +1493,20 @@ pub(crate) struct RequestRegistry {
 }
 pub(crate) struct RequestRecord {
     pub(crate) request: ProviderRequest,
+    /// 脱敏前原始输入；只供本地 fallback，禁止进入 ProviderRequest、effect 或日志。
+    pub(crate) original_input: String,
     /// false = slot 已预留但尚未向宿主发出（隐私切换时静默丢弃，不发 Cancel）。
     pub(crate) issued: bool,
 }
 impl RequestRegistry {
     pub(crate) fn new() -> Self;
     /// 插入；超出对应 track 容量返回 false，不插入。
-    pub(crate) fn insert(&mut self, request: ProviderRequest, issued: bool) -> bool;
+    pub(crate) fn insert(
+        &mut self,
+        request: ProviderRequest,
+        original_input: String,
+        issued: bool,
+    ) -> bool;
     pub(crate) fn get(&self, id: RequestId) -> Option<&RequestRecord>;
     pub(crate) fn remove(&mut self, id: RequestId) -> Option<RequestRecord>;
     /// 当前活动数量（Track B + Track C）。
@@ -1519,25 +1528,46 @@ impl RequestRegistry {
 - Produces（`src/runtime/deliver.rs`）：
 
 ```rust
+/// `ProviderFailed` / `ProviderTimedOut` 仅用于 Delivery.outcome；
+/// `apply_voice` 的既有 Applied / Dropped / Rejected 语义不变。
+pub enum VoiceOutcome {
+    Applied,
+    Dropped(DropReason),
+    Rejected(VoiceRejection),
+    ProviderFailed,
+    ProviderTimedOut,
+}
+
 pub struct Delivery {
     pub outcome: VoiceOutcome,
     pub effects: Vec<SchedulerEffect>,
 }
 impl AiRuntime {
     /// 接收宿主返回的 provider 结果。
-    /// 四条 D8 判定（按顺序，首个命中即返回）：
+    /// D8 判定与回收顺序：
     /// 1. 记录不存在 → Err(AiError::ProviderRequestNotFound)
-    /// 2. result.track() != record.request.track() → Err(AiError::ProviderResultStale)
-    /// 3. result.generation() != record.request.generation() → Ok(Dropped(StaleGeneration))
-    /// 4. result.generation() < current_global_generation (且 track == B) → Ok(Dropped(StaleResult))
-    /// 5. 以上都通过 → 移除记录，按 status 产出效果（见 Task 4 实现）
+    /// 2. result.track() != record.request.track() → Err(AiError::ProviderResultStale)，状态不变
+    /// 3. result.generation() != record.request.generation() → Ok(Dropped(StaleGeneration))，状态不变
+    /// 4. request_id / track / generation 均匹配后，按 request identity 原子移除 registry 记录并清除对应 Scheduler slot
+    /// 5. 若 Track B 已落后于 current_global_generation → Ok(Dropped(StaleResult))
+    /// 6. 否则按 status 产出效果；Succeeded → Applied，Failed → ProviderFailed，TimedOut → ProviderTimedOut
     pub fn deliver(&mut self, result: ProviderResult) -> Result<Delivery, AiError>;
 }
 ```
 
-`AiError` 保留 `ProviderRequestNotFound`、`ProviderResultStale`；删除 `ProviderResultStale` 之外的旧错误（Task 4 已删 `ProviderFailed`）。回退原文（Track C failed / timed out）：移除记录后从 `record.request.input()` 取，不经任何 AI 处理。
+- `ScheduledRequest` 保存已发请求的 `Option<RequestId>`；`Scheduler::reclaim_request(request_id)` 只清除 identity 相同的 `track_b`、`voice_track_b` 或 `track_c` slot，不得按 track 粗粒度清除后来的替代请求。
+- 完成、失败、超时与取消都必须在同一状态转换中调用 `RequestRegistry::remove(request_id)` 与 `Scheduler::reclaim_request(request_id)`；成功/失败/超时由 `deliver` 回收，取消由产出 `SchedulerEffect::Cancel` 的路径回收。回收后容量立即可复用。
+- Track B 的 `Failed` / `TimedOut` 不产生 UI effect，但 `Delivery.outcome` 必须分别为 `VoiceOutcome::ProviderFailed` / `VoiceOutcome::ProviderTimedOut`，不得用 `Ok(Delivery { outcome: Applied, effects: [] })` 静默折叠；Rust 不自动重试。
+- `AiError` 保留 `ProviderRequestNotFound`、`ProviderResultStale`；删除 `ProviderResultStale` 之外的旧错误（Task 4 已删 `ProviderFailed`）。Track C failed / timed out 的 fallback 必须取 `RequestRecord.original_input`，不得取可能已脱敏的 `record.request.input()`；Task 10 验证含 PII 的云端路径。
 
 - [ ] **Step 1: 写失败测试（`tests/provider.rs` 追加 + `tests/voice_session.rs` 追加）**
+
+以下验收测试必须与既有测试一起加入，名称和断言固定：
+- `request_identity_reclaims_registry_and_slot_on_success_failure_timeout_and_cancel`：分别构造 Succeeded、Failed、TimedOut 与 Cancel；每次终态后同一 request_id 再 deliver 均为 `ProviderRequestNotFound`，且同 track 新请求可重新进入容量为 1 的 slot。
+- `reclaiming_old_request_identity_preserves_replacement_slot`：旧 request 的迟到终态不得清除 request_id 不同的替代 slot。
+- `track_c_completion_allows_track_b_to_schedule`：Track C 发出并完成后，TextEntry Track B dispatch 必须再次产出 WakeAt，timer 到期必须产出 Track B ProviderRequest。
+- `track_b_failed_is_structured_delivery_outcome`：effects 为空但 outcome 精确为 `VoiceOutcome::ProviderFailed`。
+- `track_b_timed_out_is_structured_delivery_outcome`：effects 为空但 outcome 精确为 `VoiceOutcome::ProviderTimedOut`。
 
 `tests/provider.rs` 追加：
 
@@ -1648,10 +1678,11 @@ Expected: 编译失败 `cannot find struct Delivery in crate lingxi_ai`。
 
 - [ ] **Step 3: 实现**
 
-- 新建 `src/registry.rs`（上方 Produces 原文）；`MAX_TRACK_B_PENDING` / `MAX_TRACK_C_PENDING` 经 `crate::constants::*` 引用。
-- 新建 `src/runtime/deliver.rs`：`Delivery` 结构体与 `AiRuntime::deliver` 实现；D8 四条判定按顺序执行；Track C failed/timed-out 回退路径取 `record.request.input().to_owned()`（`RefineFallback` origin，Task 10 补充统计）；`AiRuntime::deliver` 方法从 `scheduler.rs` 的原实现迁移至此，不再存于 `scheduler.rs`。
-- `src/runtime/mod.rs`：加 `registry: RequestRegistry` 字段；`mod deliver;`；把旧 `deliver` 删除，经 `deliver.rs` 提供；导出 `Delivery`；每次 `dispatch_at` / `timer_fired` 发出 `ProviderRequest` effect 时同步调用 `registry.insert(.., issued: true)` 并 `snapshot_peak()`；发出 `Cancel` effect 时调用 `registry.remove(id)`。
-- `src/lib.rs`：追加 `pub use runtime::deliver::Delivery;`（`deliver.rs` 需 `pub struct Delivery`）。
+- 新建 `src/registry.rs`（上方 Produces 原文）；`MAX_TRACK_B_PENDING` / `MAX_TRACK_C_PENDING` 经 `crate::constants::*` 引用；`RequestRecord.original_input` 保存 route/redact 前的原文，只在内存中用于 fallback。
+- 新建 `src/runtime/deliver.rs`：`Delivery` 结构体与 `AiRuntime::deliver` 实现；按上方 D8 顺序判定；request identity 有效后，Succeeded / Failed / TimedOut 三种终态都原子回收 registry 与 Scheduler slot。Track C failed/timed-out 回退路径取 `record.original_input`（`RefineFallback` origin，Task 10 补充统计）；Track B Failed / TimedOut 返回可区分的 `VoiceOutcome::ProviderFailed` / `ProviderTimedOut` 且 effects 为空；`AiRuntime::deliver` 方法从 `scheduler.rs` 的原实现迁移至此，不再存于 `scheduler.rs`。
+- `src/scheduler.rs`：已发出的 `ScheduledRequest` 绑定 `request_id`；实现 `reclaim_request(request_id)`，只回收 identity 精确匹配的 slot。所有生成 Cancel 的替换/取消路径在替换 slot 前按旧 request identity 回收。
+- `src/runtime/mod.rs`：加 `registry: RequestRegistry` 字段；`mod deliver;`；把旧 `deliver` 删除，经 `deliver.rs` 提供；导出 `Delivery`；每次 `dispatch_at` / `timer_fired` 发出 `ProviderRequest` effect 时，把脱敏后的 request 与脱敏前 `original_input` 一并插入 registry（`issued: true`）并 `snapshot_peak()`，同时把 request identity 绑定到对应 Scheduler slot；发出 `Cancel` effect 时同时调用 `registry.remove(id)` 与 `scheduler.reclaim_request(id)`。
+- `src/voice/types.rs` / `src/lib.rs`：为 `VoiceOutcome` 追加并导出 `ProviderFailed`、`ProviderTimedOut` 语义；追加 `pub use runtime::deliver::Delivery;`（`deliver.rs` 需 `pub struct Delivery`）。
 - `tests/provider.rs`：`deliver` 调用处改为 `.expect(..)` 取 `Delivery` 并用 `delivery.outcome` / `delivery.effects` 断言；旧 `Vec<SchedulerEffect>` 结果处理相应调整。
 
 - [ ] **Step 4: 运行确认通过**
@@ -1662,7 +1693,7 @@ Expected: PASS。然后全量验证。
 - [ ] **Step 5: 提交**
 
 ```bash
-git add crates/lingxi-ai/src/registry.rs crates/lingxi-ai/src/runtime/deliver.rs crates/lingxi-ai/src/runtime/mod.rs crates/lingxi-ai/src/lib.rs crates/lingxi-ai/tests/provider.rs crates/lingxi-ai/tests/voice_session.rs
+git add crates/lingxi-ai/src/registry.rs crates/lingxi-ai/src/runtime/deliver.rs crates/lingxi-ai/src/runtime/mod.rs crates/lingxi-ai/src/scheduler.rs crates/lingxi-ai/src/voice/types.rs crates/lingxi-ai/src/lib.rs crates/lingxi-ai/tests/provider.rs crates/lingxi-ai/tests/voice_session.rs
 git commit -m "feat: add request registry and structured deliver with Delivery return"
 ```
 
@@ -1676,17 +1707,19 @@ git commit -m "feat: add request registry and structured deliver with Delivery r
 - Create: `crates/lingxi-ai/tests/voice_tracks.rs`
 
 **Interfaces:**
-- Consumes: `PrivacyContext`、`RequestPrivacy`（Task 4）；`RequestRegistry::insert`（Task 9）；`VoiceEffect::{ProviderRequest, CancelRequest}`（Task 3）；`Delivery`（Task 9）；`IntentKind::{TextEntry, Rewrite}`（Task 4）；`Source::Voice`（Task 4）；`MAX_TRACK_B_PENDING`（Task 2）；`VOICE_FINAL_TIMEOUT_MS`（Task 2）。
+- Consumes: `PrivacyContext`、`RequestPrivacy`（Task 4）；`RequestRegistry::insert` 与 `RequestRecord.original_input`（Task 9）；`VoiceEffect::{ProviderRequest, CancelRequest}`（Task 3）；`Delivery`（Task 9）；`IntentKind::{TextEntry, Rewrite}`（Task 4）；`Source::Voice`（Task 4）；`MAX_TRACK_B_PENDING`（Task 2）；`VOICE_FINAL_TIMEOUT_MS`（Task 2）。
 - 语音 Track B 调度规则（D11）：
   - `Hypothesis` / `Committed` 使 preview 变化时，若无 pending Track C，调用 `scheduler.schedule_voice_track_b(generation, now_ms)` 产出 `VoiceEffect::WakeAt`；已有 Track C pending 时只更新 preview，不发 WakeAt（不阻塞 preview 更新）。
   - `TimerFired` payload 属于语音 Track B slot 时（`session_store` 有 active session 且 timer generation 匹配 Track B slot），发出 `VoiceEffect::ProviderRequest`（`IntentKind::TextEntry`、`source: Source::Voice`、`input: preview()`）并插入 registry（`issued: true`）。
 - 语音 Track C 调度规则：
-  - `Final(Recognized)` 且 `privacy == CloudAllowed` 时，立即产出 `VoiceEffect::ProviderRequest`（`IntentKind::Rewrite`、`source: Source::Voice`、`input: final_text`）并插入 registry（`issued: true`）；`LocalOnly` 时跳过，直接以 `Recognized` origin 作为 final。
-  - Track C result 经 `deliver` 返回 `Delivery { outcome: Applied, effects: [FinalReady { generation, final_text, origin: Refined }] }` 的 SchedulerEffect（D7）；`FailureCode` 的 `ProviderStatus::Failed` path 回退为 `RefineFallback`。
+  - `Final(Recognized)` 且 `privacy == CloudAllowed` 时，立即产出 `VoiceEffect::ProviderRequest`（`IntentKind::Rewrite`、`source: Source::Voice`、`input` 为脱敏文本）并插入 registry（`original_input` 为脱敏前 final，`issued: true`）；`LocalOnly` 时跳过，直接以 `Recognized` origin 作为 final。
+  - Track C result 经 `deliver` 返回 `Delivery { outcome: Applied, effects: [FinalReady { generation, final_text, origin: Refined }] }` 的 SchedulerEffect（D7）；`ProviderStatus::Failed` / `TimedOut` 分别返回结构化失败/超时 outcome，同时均以 `RequestRecord.original_input` 产出 `RefineFallback`，绝不把脱敏后的 `ProviderRequest.input()` 上屏。
 - `deliver` 中 `StaleSession` 判定（D8 扩展）：移除记录后，若 `record.request.source() == Source::Voice` 且当前活动 session_id 不匹配 `record.request` 关联的 session_id（通过 generation 范围判定：记录 generation < 会话开启 generation）→ `Dropped(StaleSession)`；否则走正常成功路径。
 - `SchedulerEffect::FinalReady { generation: Generation, final_text: FinalText }` — 新增变体，D7 规定（Task 4 `scheduler.rs` 中补充）。
 
 - [ ] **Step 1: 写失败测试 `tests/voice_tracks.rs`**
+
+除下列代码外，追加 `cloud_track_c_failed_and_timed_out_fallback_to_original_phone_text`：对 `ProviderStatus::Failed(FailureCode::new("provider_error"))` 与 `ProviderStatus::TimedOut` 两个 case，原始 final 使用 `"请联系 13800138000"`；断言发给 Provider 的 `req.input()` 不含手机号且含脱敏标记，deliver 的 `FinalReady.final_text.text` 两次都精确等于原始含手机号文本、origin 均为 `RefineFallback`，outcome 分别为 `ProviderFailed` 与 `ProviderTimedOut`。
 
 ```rust
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -1848,8 +1881,8 @@ Expected: 编译失败 `SchedulerEffect::FinalReady` 变体不存在，或运行
 - [ ] **Step 3: 实现**
 
 - `src/scheduler.rs`：追加 `SchedulerEffect::FinalReady { generation: Generation, final_text: FinalText }`；`pub(crate) fn schedule_voice_track_b(&mut self, generation: Generation, now_ms: u64, debounce_ms: u64) -> Option<SchedulerEffect>`（返回 WakeAt 或 None 若 Track C pending）；语音 Track B slot 存于 `Scheduler` 的 `voice_track_b: Option<ScheduledRequest>`（类似 `track_c`）。
-- `src/runtime/voice.rs`：`Final(Recognized)` 路径：若 `privacy == CloudAllowed`，构造 `ProviderRequest(IntentKind::Rewrite, Source::Voice)` 插入 registry；帧的 `effects` 携带 `VoiceEffect::ProviderRequest`。`Hypothesis` / `Committed` 变化路径：调用 `schedule_voice_track_b`，若返回 WakeAt 则转换为 `VoiceEffect::WakeAt` 追加帧 effects。`TimerFired` Voice Track B 路径：generation 匹配语音 Track B slot → 构造 `ProviderRequest(TextEntry, Voice)` 插入 registry，发出 `VoiceEffect::ProviderRequest`，清除 slot。
-- `src/runtime/deliver.rs`：`AiRuntime::deliver` 在成功 Track C 且 `source == Voice` 路径产出 `SchedulerEffect::FinalReady { generation, final_text: FinalText { text: output, origin: Refined } }`；failed / timed-out 路径产出 `FinalReady { .. origin: RefineFallback, text: input }`；两种路径均移除 registry 记录；D8 StaleSession 判定：记录的 `request.generation()` < `session_store.active().map(|s| s.started_generation).unwrap_or(0)` 时视为 StaleSession（`ActiveSession` 加 `started_generation: Generation` 字段，Task 6 `open()` 时设置当前 generation）。
+- `src/runtime/voice.rs`：`Final(Recognized)` 路径：若 `privacy == CloudAllowed`，先保留脱敏前 final 为 `original_input`，再构造只含脱敏文本的 `ProviderRequest(IntentKind::Rewrite, Source::Voice)`，两者一并插入 registry；帧的 `effects` 只携带脱敏后的 `VoiceEffect::ProviderRequest`。`Hypothesis` / `Committed` 变化路径：调用 `schedule_voice_track_b`，若返回 WakeAt 则转换为 `VoiceEffect::WakeAt` 追加帧 effects。`TimerFired` Voice Track B 路径：generation 匹配语音 Track B slot → 构造 `ProviderRequest(TextEntry, Voice)` 插入 registry，发出 `VoiceEffect::ProviderRequest`，并保留已发 slot 的 request identity 供终态回收。
+- `src/runtime/deliver.rs`：`AiRuntime::deliver` 在成功 Track C 且 `source == Voice` 路径产出 `SchedulerEffect::FinalReady { generation, final_text: FinalText { text: output, origin: Refined } }`；failed / timed-out 路径从 `RequestRecord.original_input` 产出 `FinalReady { .. origin: RefineFallback }`，并分别返回 `VoiceOutcome::ProviderFailed` / `ProviderTimedOut`；三种路径均按 request identity 回收 registry 与 Scheduler slot；D8 StaleSession 判定：记录的 `request.generation()` < `session_store.active().map(|s| s.started_generation).unwrap_or(0)` 时视为 StaleSession（`ActiveSession` 加 `started_generation: Generation` 字段，Task 6 `open()` 时设置当前 generation）。
 - `src/lib.rs`：`SchedulerEffect::FinalReady` 通过 `pub use scheduler::SchedulerEffect;` 自动导出，无需额外操作。
 
 - [ ] **Step 4: 运行确认通过**
@@ -1869,19 +1902,20 @@ git commit -m "feat: implement voice Track B/C routing and FinalReady delivery"
 ## Task 11: 隐私取消与云端 slot 静默移除
 
 **Files:**
-- Modify: `crates/lingxi-ai/src/runtime/mod.rs`（`update_privacy` 公开方法）
-- Modify: `crates/lingxi-ai/src/runtime/voice.rs`（`with_privacy_context` 兼容；privacy 变严格时取消会话）
+- Modify: `crates/lingxi-ai/src/runtime/mod.rs`（`update_privacy` 公开方法；timer 发出前隐私复检）
+- Modify: `crates/lingxi-ai/src/runtime/voice.rs`（`with_privacy_context` 兼容；安全输入时取消会话）
+- Modify: `crates/lingxi-ai/src/scheduler.rs`（清理/失效 CloudAllowed slot）
 - Create: `crates/lingxi-ai/tests/voice_privacy.rs`
 
 **Interfaces:**
-- Consumes: `PrivacyContext`、`RequestPrivacy::CloudAllowed`（Task 4）；`RequestRegistry::drain_where`（Task 9）；`VoiceState::is_active()`（Task 3）；D10「隐私变严格」判定；`SessionStore::active_mut`（Task 6）。
+- Consumes: `PrivacyContext`、`RequestPrivacy::CloudAllowed`（Task 4）；`RequestRegistry::drain_where`、`Scheduler::reclaim_request` 与 Scheduler slot 中保存的 request identity/privacy（Task 9）；`VoiceState::is_active()`（Task 3）；D10「隐私变严格」判定；`SessionStore::active_mut`（Task 6）。
 - Produces（`src/runtime/mod.rs`）：
 
 ```rust
 impl AiRuntime {
-    /// 更新隐私上下文。若变严格（D10），推进 generation，取消活动语音会话，
-    /// 取消已发出的云端 request，静默移除未发出的云端 slot。
-    /// 返回对宿主可见的 SchedulerEffect 列表（Cancel 效果）。
+    /// 更新隐私上下文。若变严格（D10），推进 generation；安全输入取消活动语音会话；
+    /// 取消并回收已发出的云端 request，清理/失效尚未发出的 CloudAllowed Scheduler slot。
+    /// 未发 slot 静默移除；返回值只包含已发 request 对宿主可见的 Cancel 效果。
     pub fn update_privacy(&mut self, ctx: PrivacyContext) -> Vec<SchedulerEffect>;
     /// 既有方法保留（Task 4）；内部委托 update_privacy 实现。
     pub fn with_privacy_context(self, ctx: PrivacyContext) -> Self;
@@ -1898,12 +1932,17 @@ fn is_stricter(old: &PrivacyContext, new: &PrivacyContext) -> bool {
 
 变严格时的处理顺序：
 1. 推进 generation（`self.generation = self.generation.next()`）。
-2. 若活动语音会话 `is_active()`，强制转入 `Cancelled` 状态，`seal_active(summary)`（`summary.final_origin = None`）。
-3. `registry.drain_where(|r| r.issued && r.request.privacy() == CloudAllowed)` → 每条产出 `SchedulerEffect::Cancel { request_id, generation }`。
-4. `registry.drain_where(|r| !r.issued && r.request.privacy() == CloudAllowed)` → 静默移除，不产出 Cancel（D11 「未发出的 slot 静默移除」）。
-5. 更新 `self.privacy`。
+2. 若 `new.secure_input` 且活动语音会话 `is_active()`，强制转入 `Cancelled` 状态，`seal_active(summary)`（`summary.final_origin = None`）。
+3. 清理/失效 `track_b`、`voice_track_b`、`track_c` 中所有 `privacy == CloudAllowed` 的 Scheduler slot；未绑定 request identity 的 slot 静默移除，已绑定 identity 的 slot 交由下一步取消。
+4. `registry.drain_where(|r| r.issued && r.request.privacy() == CloudAllowed)` → 对每条按 request identity 清除残余 slot，并产出 `SchedulerEffect::Cancel { request_id, generation }`。
+5. `registry.drain_where(|r| !r.issued && r.request.privacy() == CloudAllowed)` → 按 request identity 清除残余 slot并静默移除，不产出 Cancel（D11 「未发出的 slot 静默移除」）。
+6. 更新 `self.privacy`。
+
+`timer_fired` 在把任何 slot 转为 `ProviderRequest` 前，必须再次用当前 `PrivacyContext` 检查 slot 的 `RequestPrivacy`。若 CloudAllowed 已不再允许，则清除该 slot、返回空 effects，不分配 request_id、不插入 registry，也不产生 ProviderRequest；这条二次检查独立于 `update_privacy` 的主动清理，作为防御性不变量。
 
 - [ ] **Step 1: 写失败测试 `tests/voice_privacy.rs`**
+
+新增精确验收测试 `dispatch_then_tighten_then_timer_emits_no_cloud_request`：CloudAllowed Rewrite `dispatch_at` 得到 WakeAt 后，在 timer 前调用 `update_privacy(secure_ctx())`；随后以原 generation/deadline 调 `timer_fired`，断言既无 `SchedulerEffect::ProviderRequest` 也无新 Cancel、对应 slot/registry 均为空，重复触发同一 timer 仍无 request。
 
 ```rust
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -2034,8 +2073,9 @@ Expected: 编译失败 `cannot find method update_privacy`。
 
 - [ ] **Step 3: 实现**
 
-- `src/runtime/mod.rs`：实现 `update_privacy`，按 D10 判定与上方处理顺序；`with_privacy_context` 改为 `self.update_privacy(ctx); self`（或等效实现，注意 `with_privacy_context` 是构造时调用，不应触发取消；使用 `self.privacy = ctx; self` 保持原语义，`update_privacy` 只在运行时变更时触发取消）。两者区分：`with_privacy_context` 直接赋值，不产出 effects；`update_privacy` 全量执行 D10 逻辑。
-- `src/runtime/voice.rs`：强制取消活动会话路径：设 `session.state = VoiceState::Cancelled`；`session_store.seal_active(make_summary(..))`；帧不从这里产出（`update_privacy` 不返回 `VoiceFrame`，只返回 `Vec<SchedulerEffect>`）。
+- `src/runtime/mod.rs`：实现 `update_privacy`，按 D10 判定与上方处理顺序；先失效全部尚未发出的 CloudAllowed Scheduler slot，再按 request identity 取消并回收已发记录，确保 registry 与 slot 不留悬挂状态。`with_privacy_context` 直接赋值、不产出 effects；`update_privacy` 只用于运行时变更并执行完整 D10 逻辑。
+- `src/scheduler.rs` / `src/runtime/mod.rs`：`timer_fired` 在构造 `ProviderRequest` 前以当前隐私上下文复检 slot；CloudAllowed 已不允许时只清 slot并返回空 effects，禁止发 request 或写 registry。
+- `src/runtime/voice.rs`：仅在收紧到 `secure_input == true` 时强制取消活动会话：设 `session.state = VoiceState::Cancelled`；`session_store.seal_active(make_summary(..))`；帧不从这里产出（`update_privacy` 不返回 `VoiceFrame`，只返回 `Vec<SchedulerEffect>`）。
 
 - [ ] **Step 4: 运行确认通过**
 
@@ -2045,7 +2085,7 @@ Expected: PASS。然后全量验证。
 - [ ] **Step 5: 提交**
 
 ```bash
-git add crates/lingxi-ai/src/runtime/mod.rs crates/lingxi-ai/src/runtime/voice.rs crates/lingxi-ai/tests/voice_privacy.rs
+git add crates/lingxi-ai/src/runtime/mod.rs crates/lingxi-ai/src/runtime/voice.rs crates/lingxi-ai/src/scheduler.rs crates/lingxi-ai/tests/voice_privacy.rs
 git commit -m "feat: implement privacy tightening cancellation and silent cloud slot removal"
 ```
 
@@ -2488,6 +2528,7 @@ git commit -m "test: add proptest invariants and 100000-event replay for voice k
   - 常量：`MAX_FAILURE_CODE_BYTES`、`MAX_VOICE_EFFECTS`、`MAX_VOICE_TEXT_BYTES`、`VOICE_FINAL_TIMEOUT_MS`。
   - 函数：`normalize_final`。
   - 不导出：`Scheduler`（D1）、`RequestRegistry`、全部 `runtime::stats` 函数。
+- 合并门：Task 4 review 的 F1-F4 必须全部由其 owner Task 的命名测试关闭并在 Task 14 全量测试中通过；任一 finding 未关闭、测试缺失或失败，都不得合并。
 
 - [ ] **Step 1: 更新 `tests/public_api.rs`**
 
@@ -2641,9 +2682,9 @@ fn no_std_time_or_tokio_imports_in_src() {
 
 将开头文档注释更新为描述当前架构（语音内核、单入口 `apply_voice`、三轨、单线程状态机）；删除仍引用旧 `VoiceEvent` / `SpeechProvider` 的段落。文档块不超过 20 行。
 
-- [ ] **Step 4: 最终门禁（全部通过才算完成）**
+- [ ] **Step 4: 最终门禁（全部通过且 F1-F4 全部关闭才算完成）**
 
-按顺序执行，每条必须 0 error / 0 warning / PASS：
+先核对文末 `2026-10-04 Task4 review deferrals`：F1-F4 的 owner Task 均已完成，列出的每个命名测试均存在且 PASS；缺少任一测试、任一 finding 仍开放，或仅以人工说明替代测试，立即停止，禁止合并。随后按顺序执行，每条必须 0 error / 0 warning / PASS：
 
 **[G1] 格式检查**
 ```bash
@@ -2746,3 +2787,14 @@ git commit -m "chore: final api gates, source constraints and crate doc update"
 | `late_and_duplicate_voice_timers_issue_one_request` | Task 10 |
 | `secure_input_cancels_preparing_session` | Task 11 |
 | `unissued_cloud_slot_is_dropped_silently` | Task 11 |
+
+## 2026-10-04 Task4 review deferrals
+
+| Finding | 延后原因 | Owner Task | 必须通过的命名测试 |
+|---|---|---|---|
+| F1 — 隐私收紧后已排队 CloudAllowed slot 仍可能在 timer 到期时发出 | Task 4 只建立隐私路由与 Scheduler 基础，运行时隐私变更、slot 失效和发出前复检属于隐私取消闭环 | Task 11 | `dispatch_then_tighten_then_timer_emits_no_cloud_request`; `privacy_tightening_cancels_issued_cloud_requests`; `secure_input_cancels_preparing_session`; `unissued_cloud_slot_is_dropped_silently` |
+| F2 — RequestRegistry 与 Scheduler slot 未按 request identity 回收，已完成 Track C 会永久压制后续 Track B | Task 4 尚无 bounded registry 与跨 registry/slot 的统一终态回收点 | Task 9 | `request_identity_reclaims_registry_and_slot_on_success_failure_timeout_and_cancel`; `reclaiming_old_request_identity_preserves_replacement_slot`; `track_c_completion_allows_track_b_to_schedule` |
+| F3 — Track B Failed / TimedOut 被折叠为成功空 effects，宿主无法区分且无法正确记账 | Task 4 的 deliver 仍是临时返回形态；结构化 `Delivery` 在 Task 9 定型 | Task 9 | `track_b_failed_is_structured_delivery_outcome`; `track_b_timed_out_is_structured_delivery_outcome` |
+| F4 — Cloud Track C 失败/超时从脱敏后的 ProviderRequest.input fallback，可能把 `[REDACTED]` 上屏 | Task 4 尚未保存脱敏前原文；Task 9 增加仅本地保存的 `original_input`，Task 10 负责语音云端 fallback 闭环 | Task 10 | `cloud_track_c_failed_and_timed_out_fallback_to_original_phone_text` |
+
+**Task 14 merge gate：**只有 F1-F4 的 owner Task、上述全部命名测试以及 Task 14 G1-G5（G6 按既有可用性规则）全部关闭/通过后才允许合并；任何 finding 仍开放均不得合并。

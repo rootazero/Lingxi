@@ -70,7 +70,7 @@ Cargo package 名和 Rust crate 名同步采用短名，例如 `engine` 与 `use
 2. 导入 Rust 仓库目标分支的完整历史到 `core/` 路径，不复制文件后重新初始化 Git，也不 squash 掉 Rust 历史。
 3. 目标 Rust 内容以已经完成验证的 `feat/voice-rust-kernel` 为准，避免回退已完成的语音内核。
 4. 保存 Rust `main`、设计分支和相关 tag 的可追溯引用；过时 linked worktree 不作为普通源码复制。
-5. 保留旧 `rootazero/lingxi-core` 远端作为本地迁移期间的只读来源，不删除或改写远端。
+5. 迁移完成并通过本地验收后，删除旧 `rootazero/lingxi-core` 远端；迁移期间保留本地来源 remote、原始 refs 和归档记录，确保删除前历史已导入目标仓库。
 
 迁移提交只在新的父仓库分支 `refactor/unify-lingxi-repository` 中产生。父仓库原 `main` 不直接修改。
 
@@ -119,5 +119,5 @@ Cargo package 名和 Rust crate 名同步采用短名，例如 `engine` 与 `use
 - 不在本次迁移中实现 Swift 宿主或云端 AI。
 - 不提升 Cargo workspace 到仓库根。
 - 不改变 Rust crate 的算法、运行时边界或 FFI 契约。
-- 不删除旧远端、旧分支或旧 worktree 的历史，清理在迁移验收后另行执行。
+- 不删除旧远端、旧分支或旧 worktree 的历史，清理在迁移验收后另行执行；旧 `rootazero/lingxi-core` 远端的删除是本次用户已批准的迁移收尾动作。
 - 不在本次本地提交中公开 GitHub 仓库或推送远端。

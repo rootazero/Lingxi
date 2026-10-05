@@ -82,6 +82,7 @@ mod route;
 mod scheduler;
 mod transaction;
 mod types;
+mod voice;
 
 pub use constants::{MAX_FAILURE_CODE_BYTES, MAX_VOICE_EFFECTS, MAX_VOICE_TEXT_BYTES, VOICE_FINAL_TIMEOUT_MS};
 pub use continuation::Continuation;
@@ -95,4 +96,12 @@ pub use transaction::{
 pub use types::{
     Generation, Intent, PrivacyContext, ProviderRequest, ProviderResult, RequestId, Sequence,
     SessionId, Source, Track,
+};
+
+// voice module — public types
+pub use voice::normalize_final;
+pub use voice::{
+    DropReason, FailureCode, FinalOrigin, FinalText, SessionSummary, VoiceEffect, VoiceFailure,
+    VoiceFrame, VoiceInput, VoiceOutcome, VoicePayload, VoiceRejection, VoiceResource, VoiceStage,
+    VoiceState, VoiceStats,
 };

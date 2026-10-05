@@ -26,6 +26,18 @@ id_type!(SessionId);
 id_type!(Sequence);
 id_type!(RequestId);
 
+impl From<u64> for SessionId {
+    fn from(value: u64) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<u64> for Sequence {
+    fn from(value: u64) -> Self {
+        Self::new(value)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Source {
     Keyboard,

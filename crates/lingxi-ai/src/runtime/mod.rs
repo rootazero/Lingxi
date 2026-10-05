@@ -20,6 +20,7 @@ use crate::{
 pub struct AiRuntime {
     pub(crate) generation: Generation,
     last_dispatch_key: Generation,
+    last_now_ms: u64,
     pub(crate) scheduler: Scheduler,
     pub(crate) session_store: SessionStore,
     registry: RequestRegistry,
@@ -40,6 +41,7 @@ impl AiRuntime {
         Self {
             generation: Generation::new(0),
             last_dispatch_key: Generation::new(0),
+            last_now_ms: 0,
             scheduler: Scheduler::new(config),
             session_store: SessionStore::new(),
             registry: RequestRegistry::new(),
@@ -64,23 +66,26 @@ impl AiRuntime {
         }
 
         self.generation = Generation::new(self.generation.get().saturating_add(1));
-        if context.secure_input {
-            self.cancel_active_voice_for_privacy();
-        }
+        let mut effects = if context.secure_input {
+            self.cancel_active_voice_for_privacy()
+        } else {
+            Vec::new()
+        };
         self.scheduler.discard_cloud_allowed_slots();
 
         let issued = self.registry.drain_where(|record| {
             record.issued && record.request.privacy() == RequestPrivacy::CloudAllowed
         });
-        let mut effects = Vec::with_capacity(issued.len());
+        let mut cloud_effects = Vec::with_capacity(issued.len());
         for record in issued {
             self.scheduler.reclaim_request(record.request.request_id());
             stats::record_provider_cancel(&mut self.stats, record.request.source());
-            effects.push(SchedulerEffect::Cancel {
+            cloud_effects.push(SchedulerEffect::Cancel {
                 request_id: record.request.request_id(),
                 generation: record.request.generation(),
             });
         }
+        effects.extend(cloud_effects);
 
         let unissued = self.registry.drain_where(|record| {
             !record.issued && record.request.privacy() == RequestPrivacy::CloudAllowed

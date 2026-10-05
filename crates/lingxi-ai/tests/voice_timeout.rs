@@ -40,19 +40,10 @@ fn finish_emits_wake_at_with_correct_deadline() {
     assert!(is_applied(&frame));
     assert!(matches!(frame_state(&frame), VoiceState::Finalizing));
     let (wake_gen, deadline) = wake_info(&frame).expect("Finish must emit WakeAt");
-    // D1: wake_gen is captured BEFORE advance_generation().
-    // start(1) advances gen 0→1; finish captures wake_gen=1 before its own advance 1→2.
-    assert_eq!(
-        wake_gen.get(),
-        1,
-        "wake_gen must be the generation before Finish's advance_generation"
-    );
-    // The frame's generation is post-advance, i.e., wake_gen + 1.
-    assert_eq!(
-        frame.generation.get(),
-        wake_gen.get() + 1,
-        "frame.generation must be wake_gen + 1 (post-advance)"
-    );
+    // Finish does not advance generation; the wake carries the current generation.
+    // start(1) advances gen 0→1 and Finish preserves gen 1.
+    assert_eq!(wake_gen.get(), 1);
+    assert_eq!(frame.generation, wake_gen);
     assert_eq!(deadline, 1000 + VOICE_FINAL_TIMEOUT_MS);
 }
 
@@ -68,18 +59,9 @@ fn finalizing_timeout_with_preview_yields_preview_fallback() {
     ));
     let f = rt.apply_voice(finish(1, 3, 0));
     let (wake_gen, deadline) = wake_info(&f).unwrap();
-    // D1: assert Finish frame's wake_gen matches pre-advance generation.
-    // start: gen 0→1; Hypothesis: gen 1→2; Finish captures wake_gen=2 before advance 2→3.
-    assert_eq!(
-        wake_gen.get(),
-        2,
-        "wake_gen must be generation before Finish's advance_generation"
-    );
-    assert_eq!(
-        f.generation.get(),
-        wake_gen.get() + 1,
-        "Finish frame.generation must be wake_gen + 1"
-    );
+    // start: gen 0→1; Hypothesis: gen 1→2; Finish preserves gen 2.
+    assert_eq!(wake_gen.get(), 2);
+    assert_eq!(f.generation, wake_gen);
     // Timeout at deadline; timer carries wake_gen=2, matching session.wake_generation.
     let frame = rt.apply_voice(timer_fired(1, 4, deadline, r#wake_gen));
     assert!(is_applied(&frame));
@@ -183,18 +165,9 @@ fn keyboard_bump_does_not_block_final_timeout() {
     let f = rt.apply_voice(finish(1, 3, 0));
     let (wake_gen, deadline) = wake_info(&f).unwrap();
 
-    // D2: assert Finish frame's wake_gen and generation before keyboard bump.
-    // start: gen 0→1; Hypothesis: gen 1→2; Finish captures wake_gen=2 before advance 2→3.
-    assert_eq!(
-        wake_gen.get(),
-        2,
-        "wake_gen must be generation before Finish's advance_generation"
-    );
-    assert_eq!(
-        f.generation.get(),
-        wake_gen.get() + 1,
-        "Finish frame.generation must be wake_gen + 1"
-    );
+    // start: gen 0→1; Hypothesis: gen 1→2; Finish preserves gen 2.
+    assert_eq!(wake_gen.get(), 2);
+    assert_eq!(f.generation, wake_gen);
 
     // 键盘 dispatch_at 推进全局 generation（键盘 generation > wake_gen）
     rt.dispatch_at(
@@ -219,16 +192,11 @@ fn keyboard_bump_does_not_block_final_timeout() {
         .expect("must carry PreviewFallback");
     assert_eq!(ft.origin, FinalOrigin::PreviewFallback);
 
-    // D2: assert final frame generation. Keyboard dispatch_at(gen=wake_gen+1) does NOT
-    // advance the voice runtime's self.generation (it only updates scheduler.last_dispatch_key).
-    // Timer firing advances voice.gen 3→4; terminal_frame then advances 4→5.
-    // So final frame.generation = wake_gen + 3 (= 5), not wake_gen + 1 (= 3).
-    // The keyboard generation is preserved as the "bumped" baseline for intent deduplication;
-    // the final voice frame reflects voice-path advances beyond it.
+    // Timer firing is a generation point; Finish itself was not.
     assert_eq!(
         frame.generation.get(),
-        wake_gen.get() + 3,
-        "final frame.generation = wake_gen + 3 (timer + terminal_frame advances)"
+        wake_gen.get() + 2,
+        "timeout frame must advance once beyond the keyboard-adjusted generation"
     );
 }
 

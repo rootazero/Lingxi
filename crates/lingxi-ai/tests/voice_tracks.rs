@@ -6,7 +6,8 @@ use common::*;
 use lingxi_ai::{
     AiRuntime, DropReason, FailureCode, FinalOrigin, Generation, Intent, IntentKind,
     PrivacyContext, ProviderRequest, ProviderResult, ProviderStatus, ProviderUsage, RequestPrivacy,
-    SchedulerEffect, Source, Track, VoiceEffect, VoiceOutcome, VoicePayload,
+    SchedulerEffect, Source, Track, VoiceEffect, VoiceFailure, VoiceOutcome, VoicePayload,
+    VoiceStage, VoiceState,
 };
 
 fn cloud_rt() -> AiRuntime {
@@ -252,6 +253,179 @@ fn voice_track_c_pending_blocks_track_b_wakeup_without_blocking_preview() {
     );
 }
 
+#[test]
+fn voice_track_b_cancel_reclaims_issued_request_and_rejects_late_result() {
+    let mut runtime = AiRuntime::default();
+    runtime.apply_voice(start(1));
+    let scheduled = runtime.apply_voice(voice_input(
+        1,
+        2,
+        0,
+        VoicePayload::Hypothesis("取消前预览".into()),
+    ));
+    let (generation, deadline_ms) = scheduled
+        .effects
+        .iter()
+        .find_map(|effect| match effect {
+            VoiceEffect::WakeAt {
+                generation,
+                deadline_ms,
+            } => Some((*generation, *deadline_ms)),
+            _ => None,
+        })
+        .unwrap();
+    let issued = voice_provider_request(&runtime.apply_voice(voice_input(
+        1,
+        3,
+        deadline_ms,
+        VoicePayload::TimerFired { generation },
+    )))
+    .unwrap();
+
+    let cancelled = runtime.apply_voice(voice_input(1, 4, deadline_ms, VoicePayload::Cancel));
+    assert!(cancelled.effects.iter().any(|effect| matches!(
+        effect,
+        VoiceEffect::CancelRequest { request_id, .. } if *request_id == issued.request_id()
+    )));
+    assert!(runtime.active_requests().next().is_none());
+    assert_eq!(
+        runtime.deliver(ProviderResult::new(
+            issued.request_id(),
+            issued.generation(),
+            Track::B,
+            ProviderStatus::Succeeded("迟到结果".into()),
+            ProviderUsage::default(),
+        )),
+        Err(lingxi_ai::AiError::ProviderRequestNotFound {
+            request_id: issued.request_id().get(),
+        })
+    );
+
+    runtime.apply_voice(start(2));
+    let next = runtime.apply_voice(voice_input(
+        2,
+        2,
+        deadline_ms,
+        VoicePayload::Hypothesis("下一会话".into()),
+    ));
+    assert!(
+        next.effects
+            .iter()
+            .any(|effect| matches!(effect, VoiceEffect::WakeAt { .. }))
+    );
+}
+
+#[test]
+fn voice_track_b_failure_reclaims_issued_request_and_rejects_late_result() {
+    let mut runtime = AiRuntime::default();
+    runtime.apply_voice(start(1));
+    let scheduled = runtime.apply_voice(voice_input(
+        1,
+        2,
+        0,
+        VoicePayload::Hypothesis("失败前预览".into()),
+    ));
+    let (generation, deadline_ms) = scheduled
+        .effects
+        .iter()
+        .find_map(|effect| match effect {
+            VoiceEffect::WakeAt {
+                generation,
+                deadline_ms,
+            } => Some((*generation, *deadline_ms)),
+            _ => None,
+        })
+        .unwrap();
+    let issued = voice_provider_request(&runtime.apply_voice(voice_input(
+        1,
+        3,
+        deadline_ms,
+        VoicePayload::TimerFired { generation },
+    )))
+    .unwrap();
+
+    let failed = runtime.apply_voice(voice_input(
+        1,
+        4,
+        deadline_ms,
+        VoicePayload::Fail(VoiceFailure::new(
+            VoiceStage::Host,
+            FailureCode::new("host_error"),
+            true,
+        )),
+    ));
+    assert!(failed.effects.iter().any(|effect| matches!(
+        effect,
+        VoiceEffect::CancelRequest { request_id, .. } if *request_id == issued.request_id()
+    )));
+    assert!(runtime.active_requests().next().is_none());
+    assert_eq!(
+        runtime.deliver(ProviderResult::new(
+            issued.request_id(),
+            issued.generation(),
+            Track::B,
+            ProviderStatus::Succeeded("迟到结果".into()),
+            ProviderUsage::default(),
+        )),
+        Err(lingxi_ai::AiError::ProviderRequestNotFound {
+            request_id: issued.request_id().get(),
+        })
+    );
+}
+
+#[test]
+fn voice_track_b_privacy_cancellation_reclaims_issued_request_and_rejects_late_result() {
+    let mut runtime = AiRuntime::default();
+    runtime.apply_voice(start(1));
+    let scheduled = runtime.apply_voice(voice_input(
+        1,
+        2,
+        0,
+        VoicePayload::Hypothesis("隐私前预览".into()),
+    ));
+    let (generation, deadline_ms) = scheduled
+        .effects
+        .iter()
+        .find_map(|effect| match effect {
+            VoiceEffect::WakeAt {
+                generation,
+                deadline_ms,
+            } => Some((*generation, *deadline_ms)),
+            _ => None,
+        })
+        .unwrap();
+    let issued = voice_provider_request(&runtime.apply_voice(voice_input(
+        1,
+        3,
+        deadline_ms,
+        VoicePayload::TimerFired { generation },
+    )))
+    .unwrap();
+
+    let frame = runtime.set_privacy_context(PrivacyContext {
+        allow_cloud: false,
+        secure_input: true,
+        full_access: false,
+    });
+    assert_eq!(frame_state(&frame), &VoiceState::Cancelled);
+    assert!(frame.effects.iter().any(|effect| matches!(
+        effect,
+        VoiceEffect::CancelRequest { request_id, .. } if *request_id == issued.request_id()
+    )));
+    assert!(runtime.active_requests().next().is_none());
+    assert_eq!(
+        runtime.deliver(ProviderResult::new(
+            issued.request_id(),
+            issued.generation(),
+            Track::B,
+            ProviderStatus::Succeeded("迟到结果".into()),
+            ProviderUsage::default(),
+        )),
+        Err(lingxi_ai::AiError::ProviderRequestNotFound {
+            request_id: issued.request_id().get(),
+        })
+    );
+}
 #[test]
 fn voice_track_b_timer_issues_one_text_entry_request() {
     let mut runtime = AiRuntime::default();

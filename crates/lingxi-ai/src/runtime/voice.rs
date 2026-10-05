@@ -11,30 +11,41 @@ use crate::{
 };
 
 impl AiRuntime {
-    /// 安全输入收紧时终止活动会话；摘要只保留无文本时延元数据。
-    pub(crate) fn cancel_active_voice_for_privacy(&mut self) {
+    /// 安全输入收紧时终止活动会话，并回收该会话的语音 Track B 请求。
+    pub(crate) fn cancel_active_voice_for_privacy(&mut self) -> Vec<SchedulerEffect> {
+        let Some(session_id) = self
+            .session_store
+            .active()
+            .filter(|session| session.state.is_active())
+            .map(|session| session.session_id)
+        else {
+            return Vec::new();
+        };
+        let effects = self.cancel_voice_track_b(session_id);
         let summary = {
-            let Some(session) = self
-                .session_store
-                .active_mut()
-                .filter(|session| session.state.is_active())
-            else {
-                return;
+            let Some(session) = self.session_store.active_mut() else {
+                return effects;
             };
             session.state = VoiceState::Cancelled;
-            let ended_at_ms = session
-                .finish_ms
-                .or(session.first_preview_ms)
-                .unwrap_or(session.started_at_ms);
-            make_summary(session, ended_at_ms, None)
+            make_summary(session, self.last_now_ms, None)
         };
         stats::record_privacy_blocked(&mut self.stats);
         stats::record_session_terminal(&mut self.stats, &VoiceState::Cancelled);
         self.session_store.seal_active(summary);
+        effects
+    }
+
+    /// 隐私上下文切换的语音公开入口，直接返回宿主可消费的完整帧。
+    pub fn set_privacy_context(&mut self, context: crate::PrivacyContext) -> VoiceFrame {
+        let effects = self.update_privacy(context);
+        let mut frame = self.terminal_frame();
+        append_scheduler_effects(&mut frame, effects);
+        frame
     }
 
     /// 应用一条宿主注入的语音事件。
     pub fn apply_voice(&mut self, input: VoiceInput) -> VoiceFrame {
+        self.last_now_ms = input.now_ms;
         let frame = match self.session_store.route(&input) {
             SessionRoute::Drop(reason) => self.frame(VoiceOutcome::Dropped(reason), None, None),
             SessionRoute::Reject(reason) => self.frame(VoiceOutcome::Rejected(reason), None, None),
@@ -125,7 +136,6 @@ impl AiRuntime {
         session.wake_generation = Some(wake_gen);
         session.finalizing_preview = Some(preview);
         session.state = VoiceState::Finalizing;
-        self.advance_generation();
         let cancel_effects = self.cancel_voice_track_b(session_id);
         let mut frame = self.frame(VoiceOutcome::Applied, preview_for_frame, None);
         frame.effects.push(VoiceEffect::WakeAt {
@@ -308,11 +318,32 @@ impl AiRuntime {
     }
 
     fn cancel_voice_track_b(&mut self, session_id: crate::SessionId) -> Vec<SchedulerEffect> {
-        self.scheduler
-            .cancel_voice_track_b()
-            .map_or_else(Vec::new, |effect| {
-                self.record_effects(&[effect], None, Some(session_id))
-            })
+        // Remove the registry record first so a late provider result is unknown before
+        // the host receives the cancellation effect. Track C has a separate slot and
+        // is deliberately excluded here.
+        let records = self.registry.drain_where(|record| {
+            record.session_id == Some(session_id)
+                && record.request.source() == Source::Voice
+                && record.request.track() == crate::Track::B
+        });
+        let mut effects = Vec::with_capacity(records.len());
+        for record in records {
+            let request_id = record.request.request_id();
+            self.scheduler.reclaim_request(request_id);
+            if record.issued {
+                stats::record_provider_cancel(&mut self.stats, record.request.source());
+                effects.push(SchedulerEffect::Cancel {
+                    request_id,
+                    generation: record.request.generation(),
+                });
+            }
+        }
+
+        // A debounced Track B may have a scheduler slot without a registry record.
+        // Cancelling that slot is intentionally silent; an issued request must have
+        // appeared in the identity-matched records above.
+        let _ = self.scheduler.cancel_voice_track_b();
+        effects
     }
 
     fn apply_ready(&mut self, sequence: Sequence) -> VoiceFrame {
@@ -453,18 +484,22 @@ impl AiRuntime {
     }
 
     fn apply_cancel(&mut self, sequence: Sequence, now_ms: u64) -> VoiceFrame {
-        let summary = {
+        let (session_id, summary) = {
             let Some(session) = self.session_store.active_mut() else {
                 return self.invalid_state_frame();
             };
             session.sequence = sequence;
+            let session_id = session.session_id;
             session.state = VoiceState::Cancelled;
-            make_summary(session, now_ms, None)
+            (session_id, make_summary(session, now_ms, None))
         };
         self.advance_generation();
+        let cancel_effects = self.cancel_voice_track_b(session_id);
         stats::record_session_terminal(&mut self.stats, &VoiceState::Cancelled);
         self.session_store.seal_active(summary);
-        self.terminal_frame()
+        let mut frame = self.terminal_frame();
+        append_scheduler_effects(&mut frame, cancel_effects);
+        frame
     }
 
     fn apply_failure(
@@ -480,18 +515,26 @@ impl AiRuntime {
                 None,
             );
         }
-        let (summary, terminal_state) = {
+        let (session_id, summary, terminal_state) = {
             let Some(session) = self.session_store.active_mut() else {
                 return self.invalid_state_frame();
             };
             session.sequence = sequence;
+            let session_id = session.session_id;
             session.state = VoiceState::Failed(failure);
-            (make_summary(session, now_ms, None), session.state.clone())
+            (
+                session_id,
+                make_summary(session, now_ms, None),
+                session.state.clone(),
+            )
         };
         self.advance_generation();
+        let cancel_effects = self.cancel_voice_track_b(session_id);
         stats::record_session_terminal(&mut self.stats, &terminal_state);
         self.session_store.seal_active(summary);
-        self.terminal_frame()
+        let mut frame = self.terminal_frame();
+        append_scheduler_effects(&mut frame, cancel_effects);
+        frame
     }
 
     fn apply_dispose(&mut self) -> VoiceFrame {

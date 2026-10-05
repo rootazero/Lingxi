@@ -551,6 +551,17 @@ fn apply_voice_signature_matches_spec() {
 }
 
 #[test]
+fn set_privacy_context_signature_matches_voice_frame_contract() {
+    fn accepts(_: fn(&mut AiRuntime, PrivacyContext) -> VoiceFrame) {}
+    accepts(AiRuntime::set_privacy_context);
+
+    let mut runtime = AiRuntime::default();
+    let frame = runtime.set_privacy_context(PrivacyContext::local_only());
+    assert_eq!(frame.state, VoiceState::Idle);
+    assert_eq!(frame.outcome, VoiceOutcome::Applied);
+    assert!(frame.effects.is_empty());
+}
+#[test]
 fn public_voice_types_implement_debug_and_clone() {
     fn assert_debug_clone<T: std::fmt::Debug + Clone>() {}
     assert_debug_clone::<VoiceInput>();

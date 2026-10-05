@@ -2,8 +2,8 @@
 
 use lingxi_ai::{
     AiError, AiRuntime, Generation, Intent, LanguageModelProvider, MockProvider,
-    ProviderCapabilities, ProviderKind, ProviderRequest, ProviderResult, RequestId,
-    SchedulerConfig, SchedulerEffect, Source, SpeechProvider, Track,
+    ProviderCapabilities, ProviderRequest, ProviderResult, RequestId, SchedulerConfig,
+    SchedulerEffect, Source, Track,
 };
 
 fn text_entry(source: Source, text: &str) -> Intent {
@@ -47,7 +47,6 @@ fn success(request: &ProviderRequest, output: &str) -> ProviderResult {
     ProviderResult::new(
         request.request_id(),
         request.generation(),
-        request.provider_kind(),
         Ok(output.to_owned()),
     )
 }
@@ -58,7 +57,6 @@ fn unknown_duplicate_and_cancelled_requests_are_distinguished() {
     let unknown = ProviderResult::new(
         RequestId::new(999),
         Generation::new(1),
-        ProviderKind::LanguageModel,
         Ok("未知".to_owned()),
     );
     assert_eq!(
@@ -88,36 +86,19 @@ fn unknown_duplicate_and_cancelled_requests_are_distinguished() {
 }
 
 #[test]
-fn generation_and_provider_kind_must_match_before_visible_state_changes() {
+fn generation_must_match_before_visible_state_changes() {
     let mut runtime = AiRuntime::new(SchedulerConfig::default());
     let request = issue(&mut runtime, text_entry(Source::Voice, "天气"), 10, 3_000);
 
     let wrong_generation = ProviderResult::new(
         request.request_id(),
         Generation::new(request.generation().get() + 1),
-        request.provider_kind(),
         Ok("错误 generation".to_owned()),
     );
     assert_eq!(
         runtime.deliver(wrong_generation).unwrap_err(),
         AiError::ProviderResultStale {
             request_id: request.request_id().get(),
-        }
-    );
-    assert!(runtime.continuation().is_none());
-
-    let wrong_kind = ProviderResult::new(
-        request.request_id(),
-        request.generation(),
-        ProviderKind::Speech,
-        Ok("错误 provider".to_owned()),
-    );
-    assert_eq!(
-        runtime.deliver(wrong_kind).unwrap_err(),
-        AiError::ProviderKindMismatch {
-            request_id: request.request_id().get(),
-            expected: "language_model",
-            actual: "speech",
         }
     );
     assert!(runtime.continuation().is_none());
@@ -147,10 +128,11 @@ fn continuation_is_independent_output_and_space_never_accepts_it() {
         [SchedulerEffect::Continuation(continuation)]
             if continuation.visible && continuation.text == "去公园吧"
     ));
-    assert!(!delivered.iter().any(|effect| matches!(
-        effect,
-        SchedulerEffect::FinalReady { .. } | SchedulerEffect::Preview { .. }
-    )));
+    assert!(
+        !delivered
+            .iter()
+            .any(|effect| matches!(effect, SchedulerEffect::FinalReady { .. }))
+    );
 
     let space = runtime.dispatch_at(
         text_entry(Source::Keyboard, " "),
@@ -192,7 +174,6 @@ fn provider_failure_keeps_the_original_explicit_final() {
         .deliver(ProviderResult::new(
             request.request_id(),
             request.generation(),
-            request.provider_kind(),
             Err(provider_error),
         ))
         .unwrap();
@@ -208,13 +189,39 @@ fn provider_failure_keeps_the_original_explicit_final() {
 }
 
 #[test]
-fn mock_provider_exposes_synchronous_structured_seams() {
+fn provider_request_and_result_keep_generation_and_request_id() {
+    let request = ProviderRequest::new(
+        RequestId::new(100),
+        Generation::new(11),
+        Track::B,
+        Source::Voice,
+        "候选重排".to_owned(),
+    );
+
+    assert_eq!(request.request_id(), RequestId::new(100));
+    assert_eq!(request.generation(), Generation::new(11));
+    assert_eq!(request.track(), Track::B);
+    assert_eq!(request.source(), Source::Voice);
+    assert_eq!(request.input(), "候选重排");
+
+    let result = ProviderResult::new(
+        request.request_id(),
+        request.generation(),
+        Ok("结果".to_owned()),
+    );
+
+    assert_eq!(result.request_id(), request.request_id());
+    assert_eq!(result.generation(), request.generation());
+    assert_eq!(result.output().unwrap(), "结果");
+}
+
+#[test]
+fn mock_provider_exposes_synchronous_structured_seam() {
     let capabilities = ProviderCapabilities::new(true, true);
     let request = ProviderRequest::new(
         RequestId::new(7),
         Generation::new(8),
         Track::B,
-        ProviderKind::LanguageModel,
         Source::Clipboard,
         "输入".to_owned(),
     );
@@ -222,10 +229,5 @@ fn mock_provider_exposes_synchronous_structured_seams() {
 
     assert!(LanguageModelProvider::capabilities(&provider).supports(Track::B));
     let language_result = LanguageModelProvider::process(&mut provider, &request);
-    assert_eq!(language_result.provider_kind(), ProviderKind::LanguageModel);
     assert_eq!(language_result.output().unwrap(), "输出");
-
-    let speech_result = SpeechProvider::process(&mut provider, &request);
-    assert_eq!(speech_result.provider_kind(), ProviderKind::Speech);
-    assert_eq!(speech_result.output().unwrap(), "输出");
 }

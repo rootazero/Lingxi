@@ -1,6 +1,6 @@
 //! Provider 的同步结构化接缝与纯 Rust 测试实现。
 
-use crate::{AiError, ProviderKind, ProviderRequest, ProviderResult, Track};
+use crate::{AiError, ProviderRequest, ProviderResult, Track};
 
 /// Provider 明确声明可处理的调度轨道。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,13 +31,6 @@ pub trait LanguageModelProvider {
     fn process(&mut self, request: &ProviderRequest) -> ProviderResult;
 }
 
-/// 语音识别文本提供方接缝；不接收音频或平台对象。
-pub trait SpeechProvider {
-    fn capabilities(&self) -> ProviderCapabilities;
-
-    fn process(&mut self, request: &ProviderRequest) -> ProviderResult;
-}
-
 /// 只用于纯 Rust 测试和宿主接缝验证的确定性 Provider。
 #[derive(Debug, Clone)]
 pub struct MockProvider {
@@ -54,11 +47,10 @@ impl MockProvider {
         }
     }
 
-    fn result(&self, request: &ProviderRequest, provider_kind: ProviderKind) -> ProviderResult {
+    fn result(&self, request: &ProviderRequest) -> ProviderResult {
         ProviderResult::new(
             request.request_id(),
             request.generation(),
-            provider_kind,
             self.output.clone(),
         )
     }
@@ -70,16 +62,6 @@ impl LanguageModelProvider for MockProvider {
     }
 
     fn process(&mut self, request: &ProviderRequest) -> ProviderResult {
-        self.result(request, ProviderKind::LanguageModel)
-    }
-}
-
-impl SpeechProvider for MockProvider {
-    fn capabilities(&self) -> ProviderCapabilities {
-        self.capabilities
-    }
-
-    fn process(&mut self, request: &ProviderRequest) -> ProviderResult {
-        self.result(request, ProviderKind::Speech)
+        self.result(request)
     }
 }

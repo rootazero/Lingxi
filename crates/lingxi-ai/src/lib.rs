@@ -23,11 +23,9 @@
 //!   `sanitize_for_cloud` 替换输入文本。
 //! - `Scheduler` / `AiRuntime`：单线程、无时钟的纯状态机。输出
 //!   `SchedulerEffect`，由宿主解释：`WakeAt` → 启动 timer，
-//!   `ProviderRequest` → 调用 Provider，`Preview` / `FinalReady` /
+//!   `ProviderRequest` → 调用 Provider，`FinalReady` /
 //!   `Continuation` → 展示或上屏，`Cancel` → 取消进行中的 Provider 请求，
 //!   `Noop` → 不动。
-//! - `SessionState`：把宿主注入的 `VoiceEvent` 序列化为 `SessionOutput`，
-//!   作为 `Scheduler::dispatch_session_at` 的输入。
 //! - `EditTransaction` / `PendingTransaction`：改写 / 纠错的原子事务，校验
 //!   generation / session / anchor / head；任一不匹配都跳到对应终态
 //!   （`Stale` / `Rejected`），原 `PendingTransaction` 被消费且永不复活。
@@ -47,7 +45,7 @@
 //! - **Intent 三源**：键盘文本、语音文本（已识别）、剪贴板内容统一走同一
 //!   `Intent` 通道；不同 source 走不同 Track（`Keyboard TextEntry` 走
 //!   Track A，本 crate 不处理）。
-//! - **不调模型实现**：`LanguageModelProvider` / `SpeechProvider` 是
+//! - **不调模型实现**：`LanguageModelProvider` 是
 //!   `pub` trait；本 crate 只提供 `MockProvider` 这一**仅测试**的确定性
 //!   实现。宿主（Core ML、Foundation Models、云端 API 等）必须自行实现
 //!   trait 后注入 runtime；本 crate 不写死任何模型版本。
@@ -81,20 +79,18 @@ mod privacy;
 mod provider;
 mod route;
 mod scheduler;
-mod session;
 mod transaction;
 mod types;
 
 pub use continuation::Continuation;
 pub use error::AiError;
 pub use privacy::{PrivacyPolicy, RejectReason, RouteDecision, sanitize_for_cloud};
-pub use provider::{LanguageModelProvider, MockProvider, ProviderCapabilities, SpeechProvider};
+pub use provider::{LanguageModelProvider, MockProvider, ProviderCapabilities};
 pub use scheduler::{AiRuntime, Scheduler, SchedulerConfig, SchedulerEffect};
-pub use session::{SessionOutput, SessionState};
 pub use transaction::{
     AppliedEdit, Cursor, EditTransaction, PendingTransaction, TargetSnapshot, TransactionId,
 };
 pub use types::{
-    Generation, Intent, PrivacyContext, ProviderKind, ProviderRequest, ProviderResult, RequestId,
-    Sequence, SessionId, Source, Track, VoiceEvent, VoicePhase,
+    Generation, Intent, PrivacyContext, ProviderRequest, ProviderResult, RequestId, Sequence,
+    SessionId, Source, Track,
 };

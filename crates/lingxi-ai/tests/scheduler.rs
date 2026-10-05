@@ -1,8 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use lingxi_ai::{
-    Generation, Intent, ProviderRequest, Scheduler, SchedulerConfig, SchedulerEffect, Sequence,
-    SessionId, SessionOutput, SessionState, Source, Track, VoiceEvent, VoicePhase,
+    Generation, Intent, ProviderRequest, Scheduler, SchedulerConfig, SchedulerEffect, Source, Track,
 };
 
 fn text_entry(source: Source, text: &str) -> Intent {
@@ -17,35 +16,6 @@ fn rewrite(source: Source, text: &str) -> Intent {
         source,
         text: text.to_owned(),
     }
-}
-
-fn voice_event(
-    session_id: SessionId,
-    sequence: u64,
-    phase: VoicePhase,
-    text: Option<&str>,
-    now_ms: u64,
-) -> VoiceEvent {
-    VoiceEvent::new(
-        session_id,
-        Sequence::new(sequence),
-        phase,
-        text.map(str::to_owned),
-        now_ms,
-    )
-    .unwrap()
-}
-
-fn apply_voice(
-    session: &mut SessionState,
-    scheduler: &mut Scheduler,
-    event: VoiceEvent,
-) -> (SessionOutput, Vec<SchedulerEffect>) {
-    let phase = event.phase().clone();
-    let now_ms = event.now_ms();
-    let output = session.apply_voice(event).unwrap();
-    let effects = scheduler.dispatch_session_at(output.clone(), phase, now_ms);
-    (output, effects)
 }
 
 fn wake(effects: &[SchedulerEffect]) -> (Generation, u64) {
@@ -95,75 +65,6 @@ fn default_config_uses_the_fixed_initial_windows_and_limit() {
 }
 
 #[test]
-fn multiple_partials_use_each_real_arrival_time_without_a_timer_side_channel() {
-    let config = SchedulerConfig::default();
-    let mut session = SessionState::new();
-    let mut scheduler = Scheduler::new(config);
-    let session_id = SessionId::new(10);
-
-    apply_voice(
-        &mut session,
-        &mut scheduler,
-        voice_event(session_id, 1, VoicePhase::Started, None, 1_000),
-    );
-    let (first_output, first) = apply_voice(
-        &mut session,
-        &mut scheduler,
-        voice_event(session_id, 2, VoicePhase::Partial, Some("今"), 1_010),
-    );
-    let (first_generation, first_deadline) = wake(&first);
-    assert_eq!(first_generation, first_output.generation());
-    assert_eq!(first_deadline, 1_010 + config.voice_debounce_ms());
-
-    let (second_output, second) = apply_voice(
-        &mut session,
-        &mut scheduler,
-        voice_event(session_id, 3, VoicePhase::Partial, Some("今天"), 1_030),
-    );
-    let (second_generation, second_deadline) = wake(&second);
-    assert_eq!(second_generation, second_output.generation());
-    assert_eq!(second_deadline, 1_030 + config.voice_debounce_ms());
-
-    assert!(!has_request(
-        &scheduler.timer_fired(first_generation, first_deadline)
-    ));
-    assert!(!has_request(
-        &scheduler.timer_fired(second_generation, second_deadline - 1)
-    ));
-    let ready = scheduler.timer_fired(second_generation, second_deadline);
-    assert_eq!(request(&ready).input(), "今天");
-}
-
-#[test]
-fn committed_voice_update_uses_the_committed_merge_window() {
-    let config = SchedulerConfig::default();
-    let mut session = SessionState::new();
-    let mut scheduler = Scheduler::new(config);
-    let session_id = SessionId::new(11);
-
-    apply_voice(
-        &mut session,
-        &mut scheduler,
-        voice_event(session_id, 1, VoicePhase::Started, None, 2_000),
-    );
-    let (output, effects) = apply_voice(
-        &mut session,
-        &mut scheduler,
-        voice_event(session_id, 2, VoicePhase::Committed, Some("今天"), 2_040),
-    );
-    let (generation, deadline) = wake(&effects);
-
-    assert_eq!(generation, output.generation());
-    assert_eq!(deadline, 2_040 + config.committed_merge_ms());
-    assert!(!has_request(
-        &scheduler.timer_fired(generation, deadline - 1)
-    ));
-    let ready = scheduler.timer_fired(generation, deadline);
-    assert_eq!(request(&ready).track(), Track::B);
-    assert_eq!(request(&ready).input(), "今天");
-}
-
-#[test]
 fn keyboard_track_a_propagates_generation_and_invalidates_pending_track_b() {
     let mut scheduler = Scheduler::new(SchedulerConfig::default());
     let pending = scheduler.dispatch_at(
@@ -184,89 +85,6 @@ fn keyboard_track_a_propagates_generation_and_invalidates_pending_track_b() {
     assert!(!has_request(
         &scheduler.timer_fired(old_generation, old_deadline + 100)
     ));
-}
-
-#[test]
-fn session_generation_is_rebased_after_keyboard_track_a_changes_global_generation() {
-    let mut session = SessionState::new();
-    let mut scheduler = Scheduler::new(SchedulerConfig::default());
-    let session_id = SessionId::new(13);
-
-    apply_voice(
-        &mut session,
-        &mut scheduler,
-        voice_event(session_id, 1, VoicePhase::Started, None, 3_500),
-    );
-    let (partial_output, _) = apply_voice(
-        &mut session,
-        &mut scheduler,
-        voice_event(session_id, 2, VoicePhase::Partial, Some("输入中"), 3_510),
-    );
-    assert_eq!(partial_output.generation(), Generation::new(2));
-
-    scheduler.dispatch_at(
-        text_entry(Source::Keyboard, "keyboard"),
-        Generation::new(3),
-        3_520,
-    );
-    let (cancelled_output, _) = apply_voice(
-        &mut session,
-        &mut scheduler,
-        voice_event(session_id, 3, VoicePhase::Cancelled, None, 3_530),
-    );
-
-    assert_eq!(cancelled_output.generation(), Generation::new(3));
-    assert_eq!(scheduler.current_generation(), Generation::new(4));
-}
-
-#[test]
-fn voice_cancel_and_failure_propagate_generation_and_cancel_provider_work() {
-    for terminal_phase in [
-        VoicePhase::Cancelled,
-        VoicePhase::Failed {
-            code: "asr_timeout".to_owned(),
-        },
-    ] {
-        let config = SchedulerConfig::default();
-        let mut session = SessionState::new();
-        let mut scheduler = Scheduler::new(config);
-        let session_id = SessionId::new(12);
-
-        apply_voice(
-            &mut session,
-            &mut scheduler,
-            voice_event(session_id, 1, VoicePhase::Started, None, 4_000),
-        );
-        let (_, pending) = apply_voice(
-            &mut session,
-            &mut scheduler,
-            voice_event(session_id, 2, VoicePhase::Partial, Some("旧文本"), 4_010),
-        );
-        let (old_generation, deadline) = wake(&pending);
-        let issued = scheduler.timer_fired(old_generation, deadline);
-        let old_request = request(&issued).clone();
-
-        let (terminal_output, terminal_effects) = apply_voice(
-            &mut session,
-            &mut scheduler,
-            voice_event(session_id, 3, terminal_phase, None, 4_100),
-        );
-
-        assert_eq!(scheduler.current_generation(), terminal_output.generation());
-        assert!(terminal_effects.iter().any(|effect| {
-            matches!(
-                effect,
-                SchedulerEffect::Cancel {
-                    request_id,
-                    generation,
-                } if *request_id == old_request.request_id()
-                    && *generation == old_request.generation()
-            )
-        }));
-        assert!(!has_request(
-            &scheduler.timer_fired(old_generation, deadline + 1_000)
-        ));
-    }
 }
 
 #[test]
@@ -356,43 +174,6 @@ fn explicit_track_c_outranks_later_replaceable_track_b_without_generation_change
     assert_eq!(track_c_request.generation(), scheduler.current_generation());
     assert_eq!(track_c_request.track(), Track::C);
     assert_eq!(track_c_request.input(), "请改写");
-}
-
-#[test]
-fn session_track_b_preview_does_not_advance_or_invalidate_active_track_c() {
-    let mut session = SessionState::new();
-    let mut scheduler = Scheduler::new(SchedulerConfig::default());
-    let session_id = SessionId::new(14);
-
-    apply_voice(
-        &mut session,
-        &mut scheduler,
-        voice_event(session_id, 1, VoicePhase::Started, None, 7_500),
-    );
-    apply_voice(
-        &mut session,
-        &mut scheduler,
-        voice_event(session_id, 2, VoicePhase::Partial, Some("初始文本"), 7_510),
-    );
-    let explicit = scheduler.dispatch_at(
-        rewrite(Source::Voice, "显式任务"),
-        Generation::new(20),
-        7_520,
-    );
-    let (track_c_generation, track_c_deadline) = wake(&explicit);
-
-    let (_, later_track_b) = apply_voice(
-        &mut session,
-        &mut scheduler,
-        voice_event(session_id, 3, VoicePhase::Partial, Some("后到文本"), 7_530),
-    );
-
-    assert!(!has_wake(&later_track_b));
-    assert_eq!(scheduler.current_generation(), Generation::new(20));
-    assert_eq!(
-        request(&scheduler.timer_fired(track_c_generation, track_c_deadline)).input(),
-        "显式任务"
-    );
 }
 
 #[test]

@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use crate::privacy::{PrivacyPolicy, RouteDecision};
 use crate::route::{Route, route};
 use crate::{
-    AiError, Continuation, Generation, Intent, PrivacyContext, ProviderKind, ProviderRequest,
-    ProviderResult, RequestId, SessionOutput, Source, Track, VoicePhase,
+    AiError, Continuation, Generation, Intent, PrivacyContext, ProviderRequest, ProviderResult,
+    RequestId, Source, Track,
 };
 
 const DEFAULT_VOICE_DEBOUNCE_MS: u64 = 75;
@@ -72,10 +72,6 @@ pub enum SchedulerEffect {
         deadline_ms: u64,
     },
     ProviderRequest(ProviderRequest),
-    Preview {
-        generation: Generation,
-        text: String,
-    },
     FinalReady {
         generation: Generation,
         text: String,
@@ -95,7 +91,6 @@ pub enum SchedulerEffect {
 pub struct Scheduler {
     config: SchedulerConfig,
     generation: Generation,
-    last_session_generation: Generation,
     next_request_id: RequestId,
     track_b: Option<ScheduledRequest>,
     track_c: Vec<ScheduledRequest>,
@@ -107,7 +102,6 @@ impl Scheduler {
         Self {
             config,
             generation: Generation::new(0),
-            last_session_generation: Generation::new(0),
             next_request_id: RequestId::new(1),
             track_b: None,
             track_c: Vec::new(),
@@ -141,49 +135,6 @@ impl Scheduler {
         }
     }
 
-    /// 把 Task 2 session 输出、原语音阶段和同一事件的宿主时间送入 Scheduler。
-    ///
-    /// Session generation 用于源内去重；若键盘等外部事件已推进全局 generation，
-    /// Scheduler 会把新的 session generation 单调映射到下一个全局 generation。
-    pub fn dispatch_session_at(
-        &mut self,
-        output: SessionOutput,
-        phase: VoicePhase,
-        now_ms: u64,
-    ) -> Vec<SchedulerEffect> {
-        let source_generation = output.generation();
-        if source_generation <= self.last_session_generation {
-            return vec![self.noop()];
-        }
-        self.last_session_generation = source_generation;
-
-        match output {
-            SessionOutput::PreviewChanged { text, .. } if !self.track_c.is_empty() => vec![
-                SchedulerEffect::Preview {
-                    generation: self.generation,
-                    text,
-                },
-                self.noop(),
-            ],
-            SessionOutput::PreviewChanged { text, .. } => {
-                let generation = self.advance_session_generation(source_generation);
-                self.schedule_voice_preview(generation, phase, text, now_ms)
-            }
-            SessionOutput::Noop { .. }
-            | SessionOutput::Cancelled { .. }
-            | SessionOutput::Failed { .. } => {
-                self.advance_session_generation(source_generation);
-                self.invalidate_all()
-            }
-            SessionOutput::FinalReady { text, .. } => {
-                let generation = self.advance_session_generation(source_generation);
-                let mut effects = self.cancel_all();
-                effects.push(SchedulerEffect::FinalReady { generation, text });
-                effects
-            }
-        }
-    }
-
     /// 接收宿主 timer；早到、已失效和重复 timer 均无副作用。
     pub fn timer_fired(&mut self, generation: Generation, now_ms: u64) -> Vec<SchedulerEffect> {
         if generation != self.generation {
@@ -210,35 +161,6 @@ impl Scheduler {
     #[must_use]
     pub const fn current_generation(&self) -> Generation {
         self.generation
-    }
-
-    fn schedule_voice_preview(
-        &mut self,
-        generation: Generation,
-        phase: VoicePhase,
-        text: String,
-        now_ms: u64,
-    ) -> Vec<SchedulerEffect> {
-        let preview = SchedulerEffect::Preview {
-            generation,
-            text: text.clone(),
-        };
-        let debounce_ms = match phase {
-            VoicePhase::Partial => self.config.voice_debounce_ms(),
-            VoicePhase::Committed => self.config.committed_merge_ms(),
-            _ => {
-                let mut effects = self.invalidate_all();
-                effects.insert(0, preview);
-                return effects;
-            }
-        };
-        let intent = Intent::TextEntry {
-            source: Source::Voice,
-            text,
-        };
-        let mut effects = self.schedule_track_b(intent, generation, now_ms, debounce_ms);
-        effects.insert(0, preview);
-        effects
     }
 
     fn schedule_track_b(
@@ -289,14 +211,7 @@ impl Scheduler {
     ) -> ScheduledRequest {
         let (source, input) = intent_parts(intent);
         let request_id = self.take_request_id();
-        let request = ProviderRequest::new(
-            request_id,
-            generation,
-            track,
-            ProviderKind::LanguageModel,
-            source,
-            input,
-        );
+        let request = ProviderRequest::new(request_id, generation, track, source, input);
         ScheduledRequest {
             request,
             deadline_ms: now_ms.saturating_add(debounce_ms),
@@ -335,16 +250,6 @@ impl Scheduler {
         let request_id = self.next_request_id;
         self.next_request_id = RequestId::new(request_id.get().saturating_add(1));
         request_id
-    }
-
-    fn advance_session_generation(&mut self, source_generation: Generation) -> Generation {
-        self.generation = Generation::new(
-            self.generation
-                .get()
-                .saturating_add(1)
-                .max(source_generation.get()),
-        );
-        self.generation
     }
 
     const fn noop(&self) -> SchedulerEffect {
@@ -427,17 +332,6 @@ impl AiRuntime {
         self.finish_scheduler_step(effects, previous_generation)
     }
 
-    pub fn dispatch_session_at(
-        &mut self,
-        output: SessionOutput,
-        phase: VoicePhase,
-        now_ms: u64,
-    ) -> Vec<SchedulerEffect> {
-        let previous_generation = self.scheduler.current_generation();
-        let effects = self.scheduler.dispatch_session_at(output, phase, now_ms);
-        self.finish_scheduler_step(effects, previous_generation)
-    }
-
     pub fn timer_fired(&mut self, generation: Generation, now_ms: u64) -> Vec<SchedulerEffect> {
         let effects = self.scheduler.timer_fired(generation, now_ms);
         self.record_effects(&effects);
@@ -463,14 +357,6 @@ impl AiRuntime {
                 request_id: request_id.get(),
             });
         }
-        if result.provider_kind() != record.request.provider_kind() {
-            return Err(AiError::ProviderKindMismatch {
-                request_id: request_id.get(),
-                expected: record.request.provider_kind().name(),
-                actual: result.provider_kind().name(),
-            });
-        }
-
         let request = record.request.clone();
         if let Some(record) = self.requests.get_mut(&request_id) {
             record.status = RequestStatus::Completed;

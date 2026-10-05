@@ -15,10 +15,9 @@
 use lingxi_ai::{
     AiError, AiRuntime, AppliedEdit, Continuation, Cursor, EditTransaction, Generation, Intent,
     LanguageModelProvider, MockProvider, PendingTransaction, PrivacyContext, PrivacyPolicy,
-    ProviderCapabilities, ProviderKind, ProviderRequest, ProviderResult, RejectReason, RequestId,
-    RouteDecision, Scheduler, SchedulerConfig, SchedulerEffect, Sequence, SessionId, SessionOutput,
-    SessionState, Source, SpeechProvider, TargetSnapshot, Track, TransactionId, VoiceEvent,
-    VoicePhase, sanitize_for_cloud,
+    ProviderCapabilities, ProviderRequest, ProviderResult, RejectReason, RequestId, RouteDecision,
+    Scheduler, SchedulerConfig, SchedulerEffect, Sequence, SessionId, Source, TargetSnapshot,
+    Track, TransactionId, sanitize_for_cloud,
 };
 
 // --- 标识类型 -----------------------------------------------------------
@@ -35,16 +34,13 @@ fn identifier_types_round_trip_through_new_and_get() {
 // --- 枚举与纯数据 -------------------------------------------------------
 
 #[test]
-fn source_track_and_provider_kind_expose_expected_variants() {
+fn source_and_track_expose_expected_variants() {
     let sources = [Source::Keyboard, Source::Voice, Source::Clipboard];
     assert_eq!(sources.len(), 3);
 
     assert_eq!(Track::B, Track::B);
     assert_eq!(Track::C, Track::C);
     assert_ne!(Track::B, Track::C);
-
-    assert_eq!(ProviderKind::LanguageModel.name(), "language_model");
-    assert_eq!(ProviderKind::Speech.name(), "speech");
 }
 
 // --- Intent 三源构造在根路径可用 ---------------------------------------
@@ -65,70 +61,6 @@ fn intent_three_source_variants_construct_at_root() {
     };
 }
 
-// --- VoiceEvent → SessionState → SessionOutput ---------------------------
-
-#[test]
-fn voice_event_round_trips_through_session_state() {
-    let mut state = SessionState::new();
-    let started = state
-        .apply_voice(
-            VoiceEvent::new(
-                SessionId::new(1),
-                Sequence::new(1),
-                VoicePhase::Started,
-                None,
-                10,
-            )
-            .unwrap(),
-        )
-        .unwrap();
-    assert!(matches!(started, SessionOutput::Noop { .. }));
-
-    let preview = state
-        .apply_voice(
-            VoiceEvent::new(
-                SessionId::new(1),
-                Sequence::new(2),
-                VoicePhase::Partial,
-                Some("今".to_owned()),
-                20,
-            )
-            .unwrap(),
-        )
-        .unwrap();
-    assert!(matches!(preview, SessionOutput::PreviewChanged { .. }));
-
-    let final_output = state
-        .apply_voice(
-            VoiceEvent::new(
-                SessionId::new(1),
-                Sequence::new(3),
-                VoicePhase::Final,
-                Some("今天".to_owned()),
-                30,
-            )
-            .unwrap(),
-        )
-        .unwrap();
-    match final_output {
-        SessionOutput::FinalReady { text, .. } => assert_eq!(text, "今天"),
-        other => panic!("expected FinalReady, got {other:?}"),
-    }
-}
-
-#[test]
-fn voice_event_rejects_text_required_phase_without_text() {
-    let error = VoiceEvent::new(
-        SessionId::new(2),
-        Sequence::new(1),
-        VoicePhase::Partial,
-        None,
-        5,
-    )
-    .expect_err("partial phase must require text");
-    assert_eq!(error.code(), "voice_event_missing_text");
-}
-
 // --- ProviderRequest / ProviderResult -----------------------------------
 
 #[test]
@@ -137,49 +69,38 @@ fn provider_request_and_result_carry_generation_and_track() {
         RequestId::new(100),
         Generation::new(2),
         Track::B,
-        ProviderKind::LanguageModel,
         Source::Voice,
         "input".to_owned(),
     );
     let result = ProviderResult::new(
         request.request_id(),
         request.generation(),
-        request.provider_kind(),
         Ok("output".to_owned()),
     );
     assert_eq!(result.request_id(), request.request_id());
     assert_eq!(result.generation(), request.generation());
-    assert_eq!(result.provider_kind(), ProviderKind::LanguageModel);
     assert_eq!(result.output().unwrap(), "output");
 }
 
-// --- MockProvider：仅测试 seam，两个 trait 都实现 -------------------------
+// --- MockProvider：仅测试 seam ------------------------------------------
 
 #[test]
-fn mock_provider_satisfies_both_provider_traits() {
+fn mock_provider_satisfies_language_model_provider_trait() {
     let capabilities = ProviderCapabilities::new(true, true);
     let mut mock = MockProvider::new(capabilities, Ok("mock-output".to_owned()));
 
     fn accepts_lm(_: &dyn LanguageModelProvider) {}
-    fn accepts_speech(_: &dyn SpeechProvider) {}
-
-    // 同一个值同时实现两个 trait，证明 trait 边界在根路径上可见。
     accepts_lm(&mock);
-    accepts_speech(&mock);
 
     let request = ProviderRequest::new(
         RequestId::new(1),
         Generation::new(1),
         Track::B,
-        ProviderKind::LanguageModel,
         Source::Voice,
         "x".to_owned(),
     );
-    // UFCS 形式调用 process，避免 trait 方法歧义。
-    let lm_result = <MockProvider as LanguageModelProvider>::process(&mut mock, &request);
-    let speech_result = <MockProvider as SpeechProvider>::process(&mut mock, &request);
-    assert_eq!(lm_result.output().unwrap(), "mock-output");
-    assert_eq!(speech_result.output().unwrap(), "mock-output");
+    let result = <MockProvider as LanguageModelProvider>::process(&mut mock, &request);
+    assert_eq!(result.output().unwrap(), "mock-output");
     assert!(capabilities.supports(Track::B));
     assert!(capabilities.supports(Track::C));
 }
@@ -282,7 +203,7 @@ fn runtime_rejects_keyboard_text_entry_without_ai_effect() {
 fn runtime_rejects_secure_input_cloud_rewrite_without_ai_effect() {
     // 走 AiRuntime::dispatch_at 入口：secure_input + cloud-capable + Rewrite
     // 必须被 PrivacyPolicy::route 拒绝，且不能推进 scheduler generation、
-    // 不能产生 ProviderRequest / WakeAt / Continuation / Preview / FinalReady。
+    // 不能产生 ProviderRequest / WakeAt / Continuation / FinalReady。
     // 这条用例覆盖顶部注释"PrivacyPolicy 在 AiRuntime 入口处必经"的真实执行点。
     let mut runtime = AiRuntime::default().with_privacy_context(PrivacyContext {
         allow_cloud: true,
@@ -426,15 +347,17 @@ fn stale_generation_drop_is_a_silent_noop() {
 
 #[test]
 fn ai_error_codes_match_documented_stable_strings() {
-    let cases: [(AiError, &str); 3] = [
-        (
-            AiError::VoiceEventMissingText { phase: "partial" },
-            "voice_event_missing_text",
-        ),
-        (AiError::VoiceEventMissingCode, "voice_event_missing_code"),
+    let cases: [(AiError, &str); 2] = [
         (
             AiError::EditTransactionStale { transaction_id: 1 },
             "edit_transaction_stale",
+        ),
+        (
+            AiError::EditTransactionRejected {
+                transaction_id: 2,
+                reason: "session_mismatch",
+            },
+            "edit_transaction_rejected",
         ),
     ];
     for (error, expected) in cases {

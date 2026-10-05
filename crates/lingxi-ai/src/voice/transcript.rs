@@ -48,32 +48,24 @@ impl Transcript {
     ///   否则保留 hypothesis，返回 `Ok(preview 是否实际变化)`。
     /// - 不以旧 committed 为前缀：`Err(CommittedRegression)`，零副作用。
     pub(crate) fn apply_committed(&mut self, text: String) -> Result<bool, VoiceRejection> {
-        // 幂等：不变化
         if text == self.committed {
             return Ok(false);
         }
-        // 回归：不以旧前缀为前缀
         if !text.starts_with(&self.committed) {
             return Err(VoiceRejection::CommittedRegression);
         }
-        // 严格增长：更新 committed
-        let old_preview = self.preview().to_owned();
-        self.committed = text.clone();
 
-        // hypothesis 有效当且仅当 committed 是 hypothesis 的前缀（hypothesis extends committed）。
-        // 若 hypothesis 不再以此为前缀则清除，返回 Ok(true)。
-        if self
+        // 有 hypothesis 时，只有它被新 committed 破坏才会改变 preview；
+        // 无 hypothesis 时，严格增长的 committed 必然改变 preview。
+        let preview_changed = self
             .hypothesis
             .as_ref()
-            .is_some_and(|h| !h.starts_with(&text))
-        {
+            .is_none_or(|hypothesis| !hypothesis.starts_with(&text));
+        self.committed = text;
+        if preview_changed {
             self.hypothesis = None;
-            return Ok(true);
         }
-
-        // hypothesis 仍有效；preview 是否实际变化
-        let changed = self.preview() != old_preview;
-        Ok(changed)
+        Ok(preview_changed)
     }
 
     /// 尝试更新 hypothesis。
@@ -84,17 +76,19 @@ impl Transcript {
         if !text.starts_with(&self.committed) {
             return Err(DropReason::HypothesisDiverged);
         }
-        let old_preview = self.preview().to_owned();
+        let preview_changed = text != self.preview();
         self.hypothesis = Some(text);
-        let changed = self.preview() != old_preview;
-        Ok(changed)
+        Ok(preview_changed)
     }
 
     /// 清除 hypothesis（进入 Finalizing 时调用）。返回 preview 是否实际变化。
+    ///
+    /// committed 在此方法中不变，故 preview 变化当且仅当 hypothesis 存在且不等于
+    /// committed。直接 take 出旧值比较，避免克隆 preview。
     pub(crate) fn clear_hypothesis(&mut self) -> bool {
-        let old_preview = self.preview().to_owned();
-        self.hypothesis = None;
-        self.preview() != old_preview
+        self.hypothesis
+            .take()
+            .is_some_and(|hypothesis| hypothesis != self.committed)
     }
 
     /// 消费 transcript，返回 (committed, hypothesis)；终态后调用以释放内存。

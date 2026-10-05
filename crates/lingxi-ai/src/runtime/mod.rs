@@ -16,6 +16,7 @@ use crate::{
 #[derive(Debug)]
 pub struct AiRuntime {
     pub(crate) generation: Generation,
+    last_dispatch_key: Generation,
     pub(crate) scheduler: Scheduler,
     pub(crate) session_store: SessionStore,
     requests: HashMap<RequestId, RequestRecord>,
@@ -34,6 +35,7 @@ impl AiRuntime {
     pub fn new(config: SchedulerConfig) -> Self {
         Self {
             generation: Generation::new(0),
+            last_dispatch_key: Generation::new(0),
             scheduler: Scheduler::new(config),
             session_store: SessionStore::new(),
             requests: HashMap::new(),
@@ -60,6 +62,9 @@ impl AiRuntime {
     }
 
     /// 派发非语音生命周期 Intent；隐私策略是 Scheduler 的必经入口。
+    ///
+    /// 宿主传入的 `generation` 只用于调度去重。Scheduler 接受新调度时使用
+    /// runtime 统一推进后的 generation，避免语音路径已推进后复用旧值。
     pub fn dispatch_at(
         &mut self,
         intent: Intent,
@@ -70,10 +75,18 @@ impl AiRuntime {
             Some(routed) => routed,
             None => return vec![self.scheduler_noop()],
         };
+        if generation <= self.last_dispatch_key {
+            return vec![self.scheduler_noop()];
+        }
+
         let previous = self.scheduler.current_generation();
-        let effects = self
-            .scheduler
-            .dispatch_at(intent, generation, now_ms, privacy);
+        let next_generation = Generation::new(self.generation.get().saturating_add(1)).max(generation);
+        let effects =
+            self.scheduler
+                .dispatch_at(intent, next_generation, now_ms, privacy);
+        if self.scheduler.current_generation() != previous {
+            self.last_dispatch_key = generation;
+        }
         self.finish_scheduler_step(effects, previous)
     }
 

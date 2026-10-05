@@ -268,6 +268,63 @@ fn changed_hypothesis_advances_generation_and_sets_preview() {
 }
 
 #[test]
+fn dispatch_after_voice_bump_uses_host_key_only_for_dedup() {
+    let mut runtime = AiRuntime::default();
+    runtime.apply_voice(start(1));
+    let voice_frame = runtime.apply_voice(voice_input(
+        1,
+        2,
+        0,
+        VoicePayload::Hypothesis("语音先推进".into()),
+    ));
+    assert_eq!(voice_frame.generation, Generation::new(2));
+
+    let first = runtime.dispatch_at(
+        Intent::Rewrite {
+            source: Source::Keyboard,
+            text: "第一版".into(),
+        },
+        Generation::new(1),
+        0,
+    );
+    assert!(first.iter().any(|effect| matches!(
+        effect,
+        SchedulerEffect::WakeAt { generation, .. } if *generation == Generation::new(3)
+    )));
+    assert_eq!(runtime.current_generation(), Generation::new(3));
+
+    let duplicate = runtime.dispatch_at(
+        Intent::Rewrite {
+            source: Source::Keyboard,
+            text: "重复键".into(),
+        },
+        Generation::new(1),
+        1,
+    );
+    assert_eq!(
+        duplicate,
+        vec![SchedulerEffect::Noop {
+            generation: Generation::new(3),
+        }]
+    );
+    assert_eq!(runtime.current_generation(), Generation::new(3));
+
+    let next = runtime.dispatch_at(
+        Intent::Rewrite {
+            source: Source::Keyboard,
+            text: "第二版".into(),
+        },
+        Generation::new(2),
+        2,
+    );
+    assert!(next.iter().any(|effect| matches!(
+        effect,
+        SchedulerEffect::WakeAt { generation, .. } if *generation == Generation::new(4)
+    )));
+    assert_eq!(runtime.current_generation(), Generation::new(4));
+}
+
+#[test]
 fn keyboard_timer_survives_voice_generation_bump() {
     let mut runtime = AiRuntime::default();
     let effects = runtime.dispatch_at(

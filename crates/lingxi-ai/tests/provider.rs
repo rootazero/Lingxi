@@ -243,7 +243,14 @@ fn result_with_wrong_track_cannot_change_state() {
         ProviderStatus::Succeeded("改写".into()),
         ProviderUsage::default(),
     );
-    assert!(runtime.deliver(wrong).is_err());
+    assert_eq!(
+        runtime.deliver(wrong).unwrap_err(),
+        AiError::ProviderResultStale {
+            request_id: request.request_id().get(),
+        }
+    );
+    // Registry, continuation, and final are all unchanged after the stale result.
+    assert!(runtime.continuation().is_none());
     let right = ProviderResult::new(
         request.request_id(),
         request.generation(),
@@ -258,10 +265,8 @@ fn result_with_wrong_track_cannot_change_state() {
 fn mock_provider_echoes_identity_and_structured_status() {
     let mut runtime = AiRuntime::default();
     let request = issue(&mut runtime, rewrite(Source::Keyboard, "abc"), 1, 0);
-    let mut mock = MockProvider::new(
-        ProviderCapabilities::new(false, true),
-        ProviderStatus::TimedOut,
-    );
+    let caps = ProviderCapabilities::new(false, true);
+    let mut mock = MockProvider::new(caps, ProviderStatus::TimedOut);
     let result = mock.process(&request);
     assert_eq!(
         (result.request_id(), result.generation(), result.track()),
@@ -269,4 +274,7 @@ fn mock_provider_echoes_identity_and_structured_status() {
     );
     assert_eq!(result.status(), &ProviderStatus::TimedOut);
     assert_eq!(result.usage().input_units, 3);
+    assert_eq!(result.usage().output_units, 0);
+    // Capabilities are preserved on the mock after processing.
+    assert_eq!(mock.capabilities(), ProviderCapabilities::new(false, true));
 }

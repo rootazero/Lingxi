@@ -151,8 +151,8 @@ pub enum VoiceOutcome {
 
 /// 宿主传入的短字符串代码（不校验合法性）。
 ///
-/// 内部构造器 `empty_final()` 与 `final_timeout()`（Task 7/8）通过
-/// `#[cfg_attr]` 排除 `dead_code` 警告。
+/// 内部构造器 `empty_final()` 与 `final_timeout()`（Task 7/8）保留但暂未调用，
+/// 由 `#[allow(dead_code)]` 抑制警告。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailureCode(String);
 

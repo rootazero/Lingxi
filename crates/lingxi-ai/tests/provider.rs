@@ -142,6 +142,24 @@ fn generation_must_match_before_visible_state_changes() {
     assert!(delivery.effects.is_empty(), "StaleGeneration must have no effects");
     assert!(runtime.continuation().is_none());
 
+    // An older generation on the same registry record is also a structured
+    // drop. The record and scheduler slot must remain available.
+    let old_generation = ProviderResult::new(
+        request.request_id(),
+        Generation::new(request.generation().get().saturating_sub(1)),
+        request.track(),
+        ProviderStatus::Succeeded("旧 generation".to_owned()),
+        ProviderUsage::default(),
+    );
+    let stale = runtime
+        .deliver(old_generation)
+        .expect("old generation must be dropped");
+    assert!(matches!(
+        stale.outcome,
+        VoiceOutcome::Dropped(DropReason::StaleGeneration)
+    ));
+    assert!(stale.effects.is_empty());
+
     let delivery = runtime.deliver(success(&request, "今天有雨")).unwrap();
     let continuation = runtime
         .continuation()
@@ -452,16 +470,24 @@ fn reclaiming_old_request_identity_preserves_replacement_slot() {
         .find(|r| r.track() == Track::C)
         .expect("req2 must be in registry")
         .clone();
-    // req1 已由 Cancel effect 回收
+    // An older generation on the replacement identity is a structured drop;
+    // it must not clear the replacement slot.
     let old = ProviderResult::new(
         req2.request_id(),
-        Generation::new(req2.generation().get() - 1),
+        Generation::new(req2.generation().get().saturating_sub(1)),
         Track::C,
         ProviderStatus::Succeeded("旧结果".into()),
         ProviderUsage::default(),
     );
-    assert!(matches!(runtime.deliver(old), Err(AiError::ProviderRequestNotFound { request_id: _ })));
-    // req2 仍可 deliver
+    let stale = runtime
+        .deliver(old)
+        .expect("old generation must be dropped");
+    assert!(matches!(
+        stale.outcome,
+        VoiceOutcome::Dropped(DropReason::StaleGeneration)
+    ));
+
+    // req2 remains deliverable after the stale result.
     let new_result = ProviderResult::new(
         req2.request_id(),
         req2.generation(),
@@ -501,20 +527,21 @@ fn track_c_completion_allows_track_b_to_schedule() {
         })
         .expect("second timer_fired must issue req_c2");
 
-    // req_c1 已由 dispatch_at 的 Cancel effect 回收；deliver → NotFound
+    // The replacement remains active; an older generation on its identity is
+    // a structured stale drop rather than NotFound.
     let r1 = ProviderResult::new(
         req_c2.request_id(),
-        Generation::new(req_c2.generation().get() - 1),
+        Generation::new(req_c2.generation().get().saturating_sub(1)),
         Track::C,
-        ProviderStatus::Succeeded("x".into()),
+        ProviderStatus::Succeeded("旧结果".into()),
         ProviderUsage::default(),
     );
-    assert!(
-        matches!(runtime.deliver(r1), Err(AiError::ProviderRequestNotFound { request_id: _ })),
-        "first request must be NotFound after replacement"
-    );
+    assert!(matches!(
+        runtime.deliver(r1).expect("old generation must be dropped").outcome,
+        VoiceOutcome::Dropped(DropReason::StaleGeneration)
+    ));
 
-    // Track C 完成
+    // Track C completion
     runtime
         .deliver(ProviderResult::new(
             req_c2.request_id(),

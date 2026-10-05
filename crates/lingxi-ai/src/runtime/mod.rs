@@ -162,8 +162,7 @@ impl AiRuntime {
         session_id: Option<crate::SessionId>,
     ) -> Vec<SchedulerEffect> {
         let effects = self.scheduler.timer_fired(generation, now_ms);
-        self.record_effects(&effects, original_text, session_id);
-        effects
+        self.record_effects(&effects, original_text, session_id)
     }
 
     /// 接收宿主返回的 provider 结果。
@@ -186,14 +185,10 @@ impl AiRuntime {
             });
         }
         if result.generation() != record.request.generation() {
-            // A result carrying an older identity cannot consume the replacement
-            // occupying this request id. A newer generation is stale but still
-            // belongs to this record and is therefore a structured drop.
-            if result.generation() < record.request.generation() {
-                return Err(AiError::ProviderRequestNotFound {
-                    request_id: request_id.get(),
-                });
-            }
+            // Any generation mismatch belongs to this existing registry record;
+            // it is stale input, not an unknown request identity. Keep both the
+            // registry record and its scheduler slot available for the matching
+            // result.
             return Ok(Delivery::with_outcome(
                 crate::voice::VoiceOutcome::Dropped(DropReason::StaleGeneration),
             ));
@@ -282,12 +277,12 @@ impl AiRuntime {
 
     fn finish_scheduler_step(
         &mut self,
-        mut effects: Vec<SchedulerEffect>,
+        effects: Vec<SchedulerEffect>,
         previous: Generation,
         original_text: Option<String>,
         session_id: Option<crate::SessionId>,
     ) -> Vec<SchedulerEffect> {
-        self.record_effects(&effects, original_text, session_id);
+        let mut effects = self.record_effects(&effects, original_text, session_id);
         let current = self.scheduler.current_generation();
         if current != previous {
             self.generation = self.generation.max(current);
@@ -301,31 +296,39 @@ impl AiRuntime {
         effects: &[SchedulerEffect],
         original_text: Option<String>,
         session_id: Option<crate::SessionId>,
-    ) {
+    ) -> Vec<SchedulerEffect> {
+        let mut recorded = Vec::with_capacity(effects.len());
         for effect in effects {
             match effect {
                 SchedulerEffect::ProviderRequest(request) => {
-                    // original_input: for cloud intents store the pre-sanitization original text;
-                    // for local intents store the original text. Used for Track C failed/timed-out
-                    // fallback (Task 10). record_effects receives original_text from the routing
-                    // step, which is the pre-sanitization text for CloudProcessing.
+                    // A scheduler slot must never produce a request the host
+                    // cannot later deliver. If the bounded registry rejects it,
+                    // reclaim this exact scheduler identity and omit the effect.
                     let original_input = if let Some(ref s) = original_text {
                         s.clone()
                     } else {
                         request.input().to_owned()
                     };
-                    self.registry
-                        .insert(request.clone(), session_id, original_input, true);
-                    self.registry.snapshot_peak();
+                    if self
+                        .registry
+                        .insert(request.clone(), session_id, original_input, true)
+                    {
+                        self.registry.snapshot_peak();
+                        recorded.push(effect.clone());
+                    } else {
+                        self.scheduler.reclaim_request(request.request_id());
+                    }
                 }
                 SchedulerEffect::Cancel { request_id, .. } => {
                     // Cancel: atomically remove from registry and reclaim scheduler slot
                     let _removed = self.registry.remove(*request_id);
                     self.scheduler.reclaim_request(*request_id);
+                    recorded.push(effect.clone());
                 }
-                _ => {}
+                _ => recorded.push(effect.clone()),
             }
         }
+        recorded
     }
 
     fn hide_continuation(&mut self, effects: &mut Vec<SchedulerEffect>) {
@@ -405,5 +408,106 @@ fn rewrite_intent_text(intent: Intent, sanitized: String) -> Intent {
             command: sanitized,
         },
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::*;
+
+    #[test]
+    fn capacity_rejection_drops_untrackable_provider_effect_and_reclaims_slot() {
+        let mut runtime = AiRuntime::default();
+        let first = runtime.dispatch_at(
+            Intent::Rewrite {
+                source: crate::Source::Keyboard,
+                text: "第一条".to_owned(),
+            },
+            Generation::new(1),
+            0,
+        );
+        let (generation, deadline_ms) = first
+            .iter()
+            .find_map(|effect| match effect {
+                SchedulerEffect::WakeAt {
+                    generation,
+                    deadline_ms,
+                } => Some((*generation, *deadline_ms)),
+                _ => None,
+            })
+            .expect("first dispatch must schedule a wake");
+        let first_request = runtime
+            .timer_fired(generation, deadline_ms)
+            .into_iter()
+            .find_map(|effect| match effect {
+                SchedulerEffect::ProviderRequest(request) => Some(request),
+                _ => None,
+            })
+            .expect("first timer must issue a request");
+
+        // Simulate a stale scheduler slot while the active registry record is
+        // still present. The next request therefore exercises the real bounded
+        // insertion rejection path.
+        runtime
+            .scheduler
+            .reclaim_request(first_request.request_id());
+        let second = runtime.dispatch_at(
+            Intent::Rewrite {
+                source: crate::Source::Keyboard,
+                text: "第二条".to_owned(),
+            },
+            Generation::new(2),
+            50,
+        );
+        let (generation, deadline_ms) = second
+            .iter()
+            .find_map(|effect| match effect {
+                SchedulerEffect::WakeAt {
+                    generation,
+                    deadline_ms,
+                } => Some((*generation, *deadline_ms)),
+                _ => None,
+            })
+            .expect("second dispatch must schedule a wake");
+        let fired = runtime.timer_fired(generation, deadline_ms);
+
+        assert!(
+            !fired
+                .iter()
+                .any(|effect| matches!(effect, SchedulerEffect::ProviderRequest(_))),
+            "capacity rejection must not expose an untracked ProviderRequest"
+        );
+        assert!(
+            runtime
+                .active_requests()
+                .any(|request| request.request_id() == first_request.request_id()),
+            "capacity rejection must preserve the existing registry record"
+        );
+
+        // The rejected identity was reclaimed, so a later Track C request can
+        // still use the scheduler slot after the registry record is completed.
+        runtime
+            .deliver(ProviderResult::new(
+                first_request.request_id(),
+                first_request.generation(),
+                Track::C,
+                ProviderStatus::Succeeded("完成".to_owned()),
+                crate::ProviderUsage::default(),
+            ))
+            .expect("existing request must remain deliverable");
+        let third = runtime.dispatch_at(
+            Intent::Rewrite {
+                source: crate::Source::Keyboard,
+                text: "第三条".to_owned(),
+            },
+            Generation::new(3),
+            100,
+        );
+        assert!(
+            third
+                .iter()
+                .any(|effect| matches!(effect, SchedulerEffect::WakeAt { .. })),
+            "reclaimed capacity must be reusable"
+        );
     }
 }

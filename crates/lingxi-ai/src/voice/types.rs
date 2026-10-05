@@ -123,7 +123,7 @@ pub enum DropReason {
 }
 
 /// 引擎拒绝处理请求的原因。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VoiceRejection {
     InvalidState,
     SessionBusy,
@@ -139,6 +139,14 @@ pub enum VoiceRejection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VoiceResource {
     VoiceText,
+}
+
+/// 帧处置结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VoiceOutcome {
+    Applied,
+    Dropped(DropReason),
+    Rejected(VoiceRejection),
 }
 
 /// 宿主传入的短字符串代码（不校验合法性）。

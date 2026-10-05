@@ -4,7 +4,7 @@
 
 use lingxi_ai::{
     normalize_final, FailureCode, FinalOrigin, SessionSummary, VoiceFailure, VoiceStage, VoiceState,
-    VoiceStats, MAX_FAILURE_CODE_BYTES,
+    VoiceStats, VoiceRejection, MAX_FAILURE_CODE_BYTES,
 };
 
 #[test]
@@ -79,6 +79,13 @@ fn voice_stats_default_is_zero() {
 fn final_origin_is_copy() {
     fn _assert_copy<T: Copy>() {}
     _assert_copy::<FinalOrigin>();
+}
+
+// Extra: VoiceRejection is Copy (F-1 fix)
+#[test]
+fn voice_rejection_is_copy() {
+    fn _assert_copy<T: Copy>() {}
+    _assert_copy::<VoiceRejection>();
 }
 
 // Extra: SessionSummary does not impl Default

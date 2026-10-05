@@ -1,7 +1,7 @@
 //! 语音引擎输出的帧结构。
 
 use crate::types::{Generation, ProviderRequest, RequestId, SessionId};
-use crate::voice::types::VoiceState;
+use crate::voice::types::{VoiceOutcome, VoiceState};
 
 /// 语音引擎每轮向宿主推送的完整状态帧。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,10 +100,4 @@ pub struct VoiceStats {
     pub peak_active_requests: u64,
 }
 
-/// 帧处置结果。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum VoiceOutcome {
-    Applied,
-    Dropped(crate::voice::types::DropReason),
-    Rejected(crate::voice::types::VoiceRejection),
-}
+

@@ -11,6 +11,26 @@ use crate::{
 };
 
 impl AiRuntime {
+    /// 安全输入收紧时终止活动会话；摘要只保留无文本时延元数据。
+    pub(crate) fn cancel_active_voice_for_privacy(&mut self) {
+        let summary = {
+            let Some(session) = self
+                .session_store
+                .active_mut()
+                .filter(|session| session.state.is_active())
+            else {
+                return;
+            };
+            session.state = VoiceState::Cancelled;
+            let ended_at_ms = session
+                .finish_ms
+                .or(session.first_preview_ms)
+                .unwrap_or(session.started_at_ms);
+            make_summary(session, ended_at_ms, None)
+        };
+        self.session_store.seal_active(summary);
+    }
+
     /// 应用一条宿主注入的语音事件。
     pub fn apply_voice(&mut self, input: VoiceInput) -> VoiceFrame {
         match self.session_store.route(&input) {
@@ -121,7 +141,11 @@ impl AiRuntime {
         else {
             return self.dropped_frame(crate::DropReason::TimerEarlyOrStale);
         };
-        if let Some(effect) = self.scheduler.fire_voice_track_b(generation, now_ms) {
+        let cloud_allowed = self.cloud_requests_allowed();
+        if let Some(effect) = self
+            .scheduler
+            .fire_voice_track_b(generation, now_ms, cloud_allowed)
+        {
             let effects = self.record_effects(&[effect], None, Some(session_id));
             if let Some(session) = self.session_store.active_mut() {
                 session.sequence = sequence;

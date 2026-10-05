@@ -1,0 +1,271 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+use common::*;
+use lingxi_ai::{
+    AiError, AiRuntime, DropReason, Generation, Intent, PrivacyContext, ProviderRequest,
+    ProviderResult, ProviderStatus, ProviderUsage, RequestPrivacy, SchedulerEffect, Source, Track,
+    VoiceEffect, VoicePayload, VoiceState,
+};
+
+fn cloud_ctx() -> PrivacyContext {
+    PrivacyContext {
+        allow_cloud: true,
+        secure_input: false,
+        full_access: true,
+    }
+}
+
+fn secure_ctx() -> PrivacyContext {
+    PrivacyContext {
+        allow_cloud: false,
+        secure_input: true,
+        full_access: false,
+    }
+}
+
+fn local_ctx() -> PrivacyContext {
+    PrivacyContext {
+        allow_cloud: false,
+        secure_input: false,
+        full_access: false,
+    }
+}
+
+fn rewrite(text: &str) -> Intent {
+    Intent::Rewrite {
+        source: Source::Keyboard,
+        text: text.to_owned(),
+    }
+}
+
+fn wake(effects: &[SchedulerEffect]) -> (Generation, u64) {
+    effects
+        .iter()
+        .find_map(|effect| match effect {
+            SchedulerEffect::WakeAt {
+                generation,
+                deadline_ms,
+            } => Some((*generation, *deadline_ms)),
+            _ => None,
+        })
+        .expect("dispatch must schedule a timer")
+}
+
+fn request(effects: &[SchedulerEffect]) -> &ProviderRequest {
+    effects
+        .iter()
+        .find_map(|effect| match effect {
+            SchedulerEffect::ProviderRequest(request) => Some(request),
+            _ => None,
+        })
+        .expect("timer must issue a provider request")
+}
+
+#[test]
+fn dispatch_then_tighten_then_timer_emits_no_cloud_request() {
+    let mut runtime = AiRuntime::default().with_privacy_context(cloud_ctx());
+    let scheduled = runtime.dispatch_at(rewrite("云端改写"), Generation::new(1), 10);
+    let (generation, deadline_ms) = wake(&scheduled);
+
+    let cancel = runtime.update_privacy(secure_ctx());
+    assert!(cancel.is_empty(), "an unissued slot must not emit Cancel");
+    assert!(runtime.active_requests().next().is_none());
+
+    let first = runtime.timer_fired(generation, deadline_ms);
+    let duplicate = runtime.timer_fired(generation, deadline_ms);
+    assert!(first.is_empty(), "invalidated cloud timer must be silent");
+    assert!(
+        duplicate.is_empty(),
+        "duplicate invalidated timer must be silent"
+    );
+    assert!(runtime.active_requests().next().is_none());
+}
+
+#[test]
+fn timer_rechecks_privacy_without_update_privacy_cleanup() {
+    let mut runtime = AiRuntime::default().with_privacy_context(cloud_ctx());
+    let scheduled = runtime.dispatch_at(rewrite("防御复检"), Generation::new(1), 20);
+    let (generation, deadline_ms) = wake(&scheduled);
+
+    runtime = runtime.with_privacy_context(secure_ctx());
+    let fired = runtime.timer_fired(generation, deadline_ms);
+
+    assert!(
+        fired.is_empty(),
+        "timer must recheck current privacy itself"
+    );
+    assert!(runtime.active_requests().next().is_none());
+    assert!(runtime.timer_fired(generation, deadline_ms).is_empty());
+}
+
+#[test]
+fn secure_input_cancels_preparing_session() {
+    let mut runtime = AiRuntime::default();
+    let started = runtime.apply_voice(start(1));
+    let before = started.generation;
+    assert_eq!(frame_state(&started), &VoiceState::Preparing);
+
+    let effects = runtime.update_privacy(secure_ctx());
+    assert!(effects.is_empty());
+    assert!(runtime.current_generation() > before);
+
+    let after = runtime.apply_voice(ready(1, 2));
+    assert_eq!(frame_state(&after), &VoiceState::Cancelled);
+    assert!(is_dropped(&after, DropReason::AfterTerminal));
+}
+
+#[test]
+fn secure_input_cancels_finalizing_session() {
+    let mut runtime = AiRuntime::default();
+    runtime.apply_voice(start(1));
+    let finalizing = runtime.apply_voice(voice_input(1, 2, 50, VoicePayload::Finish));
+    assert_eq!(frame_state(&finalizing), &VoiceState::Finalizing);
+
+    assert!(runtime.update_privacy(secure_ctx()).is_empty());
+    let after = runtime.apply_voice(voice_input(
+        1,
+        3,
+        2_050,
+        VoicePayload::TimerFired {
+            generation: finalizing.generation,
+        },
+    ));
+    assert_eq!(frame_state(&after), &VoiceState::Cancelled);
+    assert!(is_dropped(&after, DropReason::AfterTerminal));
+}
+
+#[test]
+fn unissued_cloud_slot_is_dropped_silently() {
+    let mut runtime = AiRuntime::default().with_privacy_context(cloud_ctx());
+    let scheduled = runtime.dispatch_at(rewrite("尚未发出"), Generation::new(1), 30);
+    let (generation, deadline_ms) = wake(&scheduled);
+
+    let effects = runtime.update_privacy(local_ctx());
+    assert!(
+        effects.is_empty(),
+        "unissued cloud slot must be removed silently"
+    );
+    assert!(runtime.timer_fired(generation, deadline_ms).is_empty());
+    assert!(runtime.active_requests().next().is_none());
+}
+
+#[test]
+fn privacy_loosening_does_not_cancel_session() {
+    let mut runtime = AiRuntime::default().with_privacy_context(secure_ctx());
+    let started = runtime.apply_voice(start(1));
+
+    let effects = runtime.update_privacy(cloud_ctx());
+    assert!(effects.is_empty());
+    assert_eq!(runtime.current_generation(), started.generation);
+
+    let ready_frame = runtime.apply_voice(ready(1, 2));
+    assert!(is_applied(&ready_frame));
+    assert_eq!(frame_state(&ready_frame), &VoiceState::Capturing);
+}
+
+#[test]
+fn local_only_request_survives_privacy_tightening() {
+    let mut runtime = AiRuntime::default().with_privacy_context(local_ctx());
+    let scheduled = runtime.dispatch_at(rewrite("本地改写"), Generation::new(1), 40);
+    let (generation, deadline_ms) = wake(&scheduled);
+    let issued = request(&runtime.timer_fired(generation, deadline_ms)).clone();
+    assert_eq!(issued.privacy(), RequestPrivacy::LocalOnly);
+
+    let effects = runtime.update_privacy(secure_ctx());
+    assert!(!effects.iter().any(|effect| matches!(
+        effect,
+        SchedulerEffect::Cancel { request_id, .. } if *request_id == issued.request_id()
+    )));
+    assert!(
+        runtime
+            .active_requests()
+            .any(|request| request.request_id() == issued.request_id())
+    );
+    let delivered = runtime.deliver(ProviderResult::new(
+        issued.request_id(),
+        issued.generation(),
+        issued.track(),
+        ProviderStatus::Succeeded("本地结果".to_owned()),
+        ProviderUsage::default(),
+    ));
+    assert!(
+        delivered.is_ok(),
+        "LocalOnly request must remain deliverable"
+    );
+}
+
+#[test]
+fn privacy_tightening_cancels_issued_cloud_requests() {
+    let mut runtime = AiRuntime::default().with_privacy_context(cloud_ctx());
+    let scheduled = runtime.dispatch_at(rewrite("已发云请求"), Generation::new(1), 50);
+    let (generation, deadline_ms) = wake(&scheduled);
+    let issued = request(&runtime.timer_fired(generation, deadline_ms)).clone();
+    assert_eq!(issued.privacy(), RequestPrivacy::CloudAllowed);
+
+    let effects = runtime.update_privacy(local_ctx());
+    assert_eq!(
+        effects,
+        vec![SchedulerEffect::Cancel {
+            request_id: issued.request_id(),
+            generation: issued.generation(),
+        }]
+    );
+    assert!(runtime.active_requests().next().is_none());
+
+    let result = ProviderResult::new(
+        issued.request_id(),
+        issued.generation(),
+        issued.track(),
+        ProviderStatus::Succeeded("不应接收".to_owned()),
+        ProviderUsage::default(),
+    );
+    assert_eq!(
+        runtime.deliver(result),
+        Err(AiError::ProviderRequestNotFound {
+            request_id: issued.request_id().get(),
+        })
+    );
+}
+
+#[test]
+fn privacy_tightening_cancels_voice_final_cloud_request() {
+    let mut runtime = AiRuntime::default().with_privacy_context(cloud_ctx());
+    runtime.apply_voice(start(1));
+    let final_frame = runtime.apply_voice(voice_input(
+        1,
+        2,
+        60,
+        VoicePayload::Final("语音终稿".to_owned()),
+    ));
+    let issued = final_frame
+        .effects
+        .iter()
+        .find_map(|effect| match effect {
+            VoiceEffect::ProviderRequest(request) => Some(request.clone()),
+            _ => None,
+        })
+        .expect("cloud voice final must issue Track C");
+    assert_eq!(issued.track(), Track::C);
+    assert_eq!(issued.privacy(), RequestPrivacy::CloudAllowed);
+
+    let effects = runtime.update_privacy(local_ctx());
+    assert!(effects.contains(&SchedulerEffect::Cancel {
+        request_id: issued.request_id(),
+        generation: issued.generation(),
+    }));
+
+    let result = ProviderResult::new(
+        issued.request_id(),
+        issued.generation(),
+        Track::C,
+        ProviderStatus::TimedOut,
+        ProviderUsage::default(),
+    );
+    assert_eq!(
+        runtime.deliver(result),
+        Err(AiError::ProviderRequestNotFound {
+            request_id: issued.request_id().get(),
+        })
+    );
+}

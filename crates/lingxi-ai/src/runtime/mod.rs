@@ -46,21 +46,57 @@ impl AiRuntime {
         }
     }
 
-    /// 设置 PrivacyContext；返回 self 以便链式构造。
+    /// 设置初始 PrivacyContext；不执行运行时取消副作用。
     #[must_use]
     pub fn with_privacy_context(mut self, context: PrivacyContext) -> Self {
         self.privacy_context = context;
         self
     }
 
-    /// 运行时更新 PrivacyContext；Task 11 将改为返回结构化语音帧。
-    pub fn set_privacy_context(&mut self, context: PrivacyContext) {
+    /// 更新隐私上下文，并在隐私收紧时取消已发出的云端请求。
+    pub fn update_privacy(&mut self, context: PrivacyContext) -> Vec<SchedulerEffect> {
+        if !is_stricter(&self.privacy_context, &context) {
+            self.privacy_context = context;
+            return Vec::new();
+        }
+
+        self.generation = Generation::new(self.generation.get().saturating_add(1));
+        if context.secure_input {
+            self.cancel_active_voice_for_privacy();
+        }
+        self.scheduler.discard_cloud_allowed_slots();
+
+        let issued = self.registry.drain_where(|record| {
+            record.issued && record.request.privacy() == RequestPrivacy::CloudAllowed
+        });
+        let mut effects = Vec::with_capacity(issued.len());
+        for record in issued {
+            self.scheduler.reclaim_request(record.request.request_id());
+            effects.push(SchedulerEffect::Cancel {
+                request_id: record.request.request_id(),
+                generation: record.request.generation(),
+            });
+        }
+
+        let unissued = self.registry.drain_where(|record| {
+            !record.issued && record.request.privacy() == RequestPrivacy::CloudAllowed
+        });
+        for record in unissued {
+            self.scheduler.reclaim_request(record.request.request_id());
+        }
         self.privacy_context = context;
+        effects
     }
 
     #[must_use]
     pub const fn privacy_context(&self) -> PrivacyContext {
         self.privacy_context
+    }
+
+    pub(crate) const fn cloud_requests_allowed(&self) -> bool {
+        self.privacy_context.allow_cloud
+            && self.privacy_context.full_access
+            && !self.privacy_context.secure_input
     }
 
     /// 派发非语音生命周期 Intent；隐私策略是 Scheduler 的必经入口。
@@ -148,7 +184,10 @@ impl AiRuntime {
         original_text: Option<String>,
         session_id: Option<crate::SessionId>,
     ) -> Vec<SchedulerEffect> {
-        let effects = self.scheduler.timer_fired(generation, now_ms);
+        let cloud_allowed = self.cloud_requests_allowed();
+        let effects = self
+            .scheduler
+            .timer_fired(generation, now_ms, cloud_allowed);
         self.record_effects(&effects, original_text, session_id)
     }
 
@@ -375,6 +414,11 @@ impl AiRuntime {
             generation: self.scheduler.current_generation(),
         }
     }
+}
+
+fn is_stricter(old: &PrivacyContext, new: &PrivacyContext) -> bool {
+    (!old.secure_input && new.secure_input)
+        || ((old.allow_cloud && old.full_access) && !(new.allow_cloud && new.full_access))
 }
 
 fn intent_text(intent: &Intent) -> Option<&str> {

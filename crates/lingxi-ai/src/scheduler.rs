@@ -130,7 +130,12 @@ impl Scheduler {
         &mut self,
         generation: Generation,
         now_ms: u64,
+        cloud_allowed: bool,
     ) -> Option<SchedulerEffect> {
+        if slot_is_blocked(&self.voice_track_b, generation, cloud_allowed) {
+            self.voice_track_b = None;
+            return None;
+        }
         let scheduled = self.voice_track_b.as_mut()?;
         if scheduled.generation != generation || scheduled.issued || now_ms < scheduled.deadline_ms
         {
@@ -222,24 +227,37 @@ impl Scheduler {
         &mut self,
         generation: Generation,
         now_ms: u64,
+        cloud_allowed: bool,
     ) -> Vec<SchedulerEffect> {
         if generation != self.generation {
             return vec![self.noop()];
         }
 
+        if slot_is_blocked(&self.track_c, generation, cloud_allowed) {
+            self.track_c = None;
+            return Vec::new();
+        }
         if let Some(scheduled) = self.track_c.as_mut()
             && scheduled.generation == generation
         {
             return scheduled.fire(now_ms, self.generation);
         }
 
+        if slot_is_blocked(&self.track_b, generation, cloud_allowed) {
+            self.track_b = None;
+            return Vec::new();
+        }
         if let Some(scheduled) = self.track_b.as_mut()
             && scheduled.generation == generation
         {
             return scheduled.fire(now_ms, self.generation);
         }
 
-        vec![self.noop()]
+        if cloud_allowed {
+            vec![self.noop()]
+        } else {
+            Vec::new()
+        }
     }
 
     #[must_use]
@@ -339,6 +357,13 @@ impl Scheduler {
             .collect()
     }
 
+    /// 静默移除全部 CloudAllowed 槽位；取消效果由 registry 中的 issued 记录产生。
+    pub(crate) fn discard_cloud_allowed_slots(&mut self) {
+        discard_cloud_slot(&mut self.track_b);
+        discard_cloud_slot(&mut self.voice_track_b);
+        discard_cloud_slot(&mut self.track_c);
+    }
+
     /// 回收与已发请求 identity 匹配的调度槽位；未匹配时幂等无操作。
     pub(crate) fn reclaim_request(&mut self, request_id: RequestId) {
         if let Some(ref req) = self.track_b
@@ -421,6 +446,27 @@ impl ScheduledRequest {
             self.privacy,
         );
         vec![SchedulerEffect::ProviderRequest(request)]
+    }
+}
+
+fn slot_is_blocked(
+    slot: &Option<ScheduledRequest>,
+    generation: Generation,
+    cloud_allowed: bool,
+) -> bool {
+    slot.as_ref().is_some_and(|scheduled| {
+        scheduled.generation == generation
+            && scheduled.privacy == RequestPrivacy::CloudAllowed
+            && !cloud_allowed
+    })
+}
+
+fn discard_cloud_slot(slot: &mut Option<ScheduledRequest>) {
+    if slot
+        .as_ref()
+        .is_some_and(|scheduled| scheduled.privacy == RequestPrivacy::CloudAllowed)
+    {
+        *slot = None;
     }
 }
 

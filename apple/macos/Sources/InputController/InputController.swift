@@ -162,10 +162,33 @@ public final class InputController: IMKInputController {
             nowMs: nowMs
         )
 
-        // 交还应用：不发 Rust、不消费。
-        guard semantic != .passthrough else { return false }
+        // bridge 之前的路由分派（spec §5）：只有引擎事件允许进入 Rust。
+        switch semantic.route {
+        case .passthrough:
+            // 交还应用：不发 Rust、不消费。
+            return false
+        case .panel(let directive):
+            return handlePanelDirective(directive)
+        case .engine:
+            return process(semantic, nowMs: nowMs, client: sender as? any IMKTextInput)
+        }
+    }
 
-        return process(semantic, nowMs: nowMs, client: sender as? any IMKTextInput)
+    /// 候选面板私有布局事件入口（spec §5）。
+    ///
+    /// `[` / `]` 在 ``KeyEventNormalizer`` 中归一化为 ``SemanticEvent/candidateCollapse`` /
+    /// ``SemanticEvent/candidateExpand``，**必须**在 bridge 之前截获：它们没有
+    /// `LX_EV_*` 标签，任何情况下都不得调用 `RustHostBridge.process`（reviewer 转交项 a）。
+    ///
+    /// 面板的「展开 / 收起」状态机由后续任务（Task 4）在 `CandidatePanelController`
+    /// 上实现；本任务只负责宿主路由，因此当面板尚不能实际变更布局时按「未消费」
+    /// 处理，把按键交还目标应用（与 spec「无法变更 ⇒ 不消费」一致）。
+    ///
+    /// - Returns: 是否消费该按键。当前恒为 `false`，且**绝不**发 bridge。
+    private func handlePanelDirective(_ directive: CandidatePanelDirective) -> Bool {
+        // Task 4 将在 main-actor 面板路径上执行 collapse/expand；此处刻意不发 bridge。
+        _ = directive
+        return false
     }
 
     /// 候选面板点击（**绝对**下标）入口（§7.4）。

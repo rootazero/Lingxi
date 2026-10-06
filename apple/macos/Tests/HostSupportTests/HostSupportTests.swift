@@ -33,6 +33,41 @@ final class SecureInputPolicyTests: XCTestCase {
     }
 }
 
+/// ``SemanticEvent`` 路由分类（spec §5）：引擎 / 私有面板 / 交还目标应用。
+///
+/// 这是 `InputController` 在 bridge 之前的唯二分派依据——只有 ``.engine`` 允许
+/// 进入 Rust；宿主私有事件不可能成为有效 `LxEvent`。
+final class SemanticEventRouteTests: XCTestCase {
+    func testEngineEventsRouteToBridge() {
+        XCTAssertEqual(SemanticEvent.char(0x61, nowMs: 0).route, .engine)
+        XCTAssertEqual(SemanticEvent.backspace(nowMs: 0).route, .engine)
+        XCTAssertEqual(SemanticEvent.space(nowMs: 0).route, .engine)
+        XCTAssertEqual(SemanticEvent.enter(nowMs: 0).route, .engine)
+        XCTAssertEqual(SemanticEvent.escape(nowMs: 0).route, .engine)
+        XCTAssertEqual(SemanticEvent.reset(nowMs: 0).route, .engine)
+        XCTAssertEqual(SemanticEvent.select(index: 2, nowMs: 0).route, .engine)
+        XCTAssertEqual(SemanticEvent.moveSelection(delta: 1, nowMs: 0).route, .engine)
+        XCTAssertEqual(SemanticEvent.movePage(delta: -1, nowMs: 0).route, .engine)
+    }
+
+    func testPassthroughRoutesBackToApplication() {
+        XCTAssertEqual(SemanticEvent.passthrough.route, .passthrough)
+    }
+
+    func testPrivateLayoutEventsRouteToPanelPath() {
+        XCTAssertEqual(SemanticEvent.candidateCollapse.route, .panel(.collapse))
+        XCTAssertEqual(SemanticEvent.candidateExpand.route, .panel(.expand))
+    }
+
+    /// 只有引擎事件可编码为有效 `LxEvent`。
+    func testOnlyEngineEventsAreFFIEncodable() {
+        XCTAssertTrue(SemanticEvent.escape(nowMs: 0).isFFIEncodable)
+        XCTAssertFalse(SemanticEvent.passthrough.isFFIEncodable)
+        XCTAssertFalse(SemanticEvent.candidateCollapse.isFFIEncodable)
+        XCTAssertFalse(SemanticEvent.candidateExpand.isFFIEncodable)
+    }
+}
+
 /// ``HostExecutionContext`` 专用串行队列测试（决策 D1）。
 final class HostExecutionContextTests: XCTestCase {
 

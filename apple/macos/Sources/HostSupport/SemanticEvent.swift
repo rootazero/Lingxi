@@ -2,15 +2,14 @@ import Foundation
 
 /// 宿主可语义化的按键事件。
 ///
-/// 该枚举是 `lingxi_track_a.h` 冻结事件标签（§14.1）在 Swift 侧的唯一表达，
-/// 与 Rust ABI 的 `LX_EV_*` 常量一一对应。额外保留 ``passthrough`` 表示
-/// 「宿主不消费、把原始按键交还焦点应用」——它永远不会跨 FFI 边界。
+/// 该枚举是 `lingxi_track_a.h` 冻结事件标签（§14.1）在 Swift 侧的唯一表达。
+/// **只有引擎事件**与 Rust ABI 的 `LX_EV_*` 常量一一对应；``passthrough``、
+/// ``candidateCollapse``、``candidateExpand`` 是宿主私有值，**没有**对应的
+/// `LX_EV_*` 标签，永远不会出现在 FFI 边界另一侧。用 ``SemanticEvent/isFFIEncodable``
+/// 判定某事件能否编码为有效 `LxEvent`，用 ``SemanticEvent/route`` 做 bridge 前的
+/// 路由分派（spec §5）。
 ///
 /// 时间戳 `nowMs` 由宿主注入（Rust 层不取时钟，CLAUDE.md）。
-///
-/// ``candidateCollapse`` / ``candidateExpand`` 是宿主私有布局事件，只在 Swift
-/// 侧（`InputController` → `CandidatePanelController`）消费；它们**没有**对应的
-/// `LX_EV_*` 标签，FFI 编码器不得接受（spec §5）。
 public enum SemanticEvent: Equatable, Sendable {
     /// 无修饰可打印 ASCII 字符（`LX_EV_CHAR`，0x21...0x7E）。
     case char(UInt8, nowMs: UInt64)
@@ -36,4 +35,49 @@ public enum SemanticEvent: Equatable, Sendable {
     case candidateCollapse
     /// 展开候选面板（横排专用，宿主私有值；**不得**跨 FFI 编码）。
     case candidateExpand
+}
+
+/// 候选面板私有指令（spec §5）：只在 Swift 宿主本地面板路径消费。
+public enum CandidatePanelDirective: Equatable, Sendable {
+    /// 收起候选面板（横排专用）。
+    case collapse
+    /// 展开候选面板（横排专用）。
+    case expand
+}
+
+/// ``SemanticEvent`` 的宿主路由分类（spec §5）。
+///
+/// 这是 `InputController` 在调用 Rust bridge **之前**的唯二分派依据：
+/// 只有 ``engine`` 会进入 `RustHostBridge.process`；``panel`` 在 main-actor
+/// 面板路径本地消费；``passthrough`` 交还目标应用。
+public enum SemanticEventRoute: Equatable, Sendable {
+    /// 交还目标应用：不消费、不发 bridge。
+    case passthrough
+    /// 宿主私有候选面板指令：只在面板路径消费，绝不跨 FFI。
+    case panel(CandidatePanelDirective)
+    /// 引擎事件：经 `RustHostBridge.process`。
+    case engine
+}
+
+public extension SemanticEvent {
+    /// 宿主路由分类（spec §5）。
+    var route: SemanticEventRoute {
+        switch self {
+        case .passthrough:
+            return .passthrough
+        case .candidateCollapse:
+            return .panel(.collapse)
+        case .candidateExpand:
+            return .panel(.expand)
+        case .char, .backspace, .space, .enter, .escape, .select, .moveSelection, .movePage, .reset:
+            return .engine
+        }
+    }
+
+    /// 该事件是否存在对应的 `LX_EV_*` 标签、可编码为有效 `LxEvent`。
+    ///
+    /// `passthrough` / `candidateCollapse` / `candidateExpand` 为宿主私有值，
+    /// 返回 `false`：它们**不可能**成为有效 FFI 事件（编码器只会写出 `LX_EV_NONE`，
+    /// Rust 侧以 `INVALID_EVENT` 拒绝）。
+    var isFFIEncodable: Bool { route == .engine }
 }

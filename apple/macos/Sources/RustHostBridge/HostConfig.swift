@@ -2,7 +2,8 @@ import Foundation
 
 /// 宿主配置，镜像 `lx_host_config`（§14.1）。
 ///
-/// 冻结约束：`learnDir` 为空字符串表示不启用学习；`pageSize` 默认 9、范围 1...64；
+/// 冻结约束：`learnDir` 为空字符串表示不启用学习；`pageSize` 默认 45（Track A
+/// 候选面板窗口，范围 1...64）；
 /// `scheme` 仅允许 ``schemeQuanpin`` / ``schemeXiaohe``。校验由 Rust 侧执行，
 /// 这里只保证宿主不会构造明显越界的值。
 public struct HostConfig: Equatable, Sendable {
@@ -45,17 +46,24 @@ public struct HostConfig: Equatable, Sendable {
     /// `~/Library/Application Support/Lingxi/dict/base.lx`；否则使用打包在
     /// `Contents/Resources/seed.lx` 内的离线词库。找不到 seed 时保留空路径，
     /// 让 FFI 返回结构化的词库不可用错误，而不是把不存在的目录当作词库路径。
-    public static func installedBundle(bundle: Bundle = .main) -> HostConfig {
-        let base = FileManager.default
+    ///
+    /// `bundle` / `applicationSupportDirectory` 可注入以便测试；生产调用点
+    /// 用默认值（`.main`、用户 Application Support）。
+    public static func installedBundle(
+        bundle: Bundle = .main,
+        applicationSupportDirectory: URL? = nil,
+        fileManager: FileManager = .default
+    ) -> HostConfig {
+        let supportRoot = applicationSupportDirectory
+            ?? fileManager
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)
-            .first?
-            .appendingPathComponent("Lingxi", isDirectory: true)
+            .first
+        let base = supportRoot?.appendingPathComponent("Lingxi", isDirectory: true)
         let downloadedBase = base?
             .appendingPathComponent("dict", isDirectory: true)
             .appendingPathComponent("base.lx", isDirectory: false)
         let bundledSeed = bundle.resourceURL?
             .appendingPathComponent("seed.lx", isDirectory: false)
-        let fileManager = FileManager.default
         let dictPath = dictionaryPath(
             downloadedBase: downloadedBase?.path,
             bundledSeed: bundledSeed?.path,
@@ -64,7 +72,7 @@ public struct HostConfig: Equatable, Sendable {
         return HostConfig(
             dictPath: dictPath,
             learnDir: base?.appendingPathComponent("learn", isDirectory: true).path ?? "",
-            pageSize: 9,
+            pageSize: 45,
             scheme: HostConfig.schemeQuanpin
         )
     }

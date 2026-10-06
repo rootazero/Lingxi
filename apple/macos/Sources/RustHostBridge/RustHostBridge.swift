@@ -65,8 +65,13 @@ public final class RustHostBridge {
     ///
     /// 返回 `nil` 表示入口返回了非 `OK` 状态（调用方**不得消费**该按键，§6.3）。
     /// 帧级错误通过 ``FrameSnapshot/error`` 表达，仍在返回值内。
+    ///
+    /// 宿主私有事件（``SemanticEvent/passthrough`` / ``candidateCollapse`` /
+    /// ``candidateExpand``）没有 `LX_EV_*` 标签，**绝不允许**进入 backend；正常
+    /// 由 `InputController` 在路由层拦截，此处是防御性第二道闸门，返回 `nil`。
     public func process(_ event: SemanticEvent) -> FrameSnapshot? {
-        performOnQueue { try? backend.process(event) }
+        guard event.isFFIEncodable else { return nil }
+        return performOnQueue { try? backend.process(event) }
     }
 
     /// 持久化学习状态；失败抛 ``BridgeError``。

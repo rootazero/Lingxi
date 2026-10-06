@@ -285,6 +285,114 @@ final class FrameSnapshotContractTests: XCTestCase {
     }
 }
 
+/// 生产默认：installedBundle 请求 45 项窗口，同时保留词库优先级与 seed 回退。
+final class HostConfigInstalledBundleTests: XCTestCase {
+    func testInstalledBundleRequestsFortyFiveItemWindow() {
+        XCTAssertEqual(HostConfig.installedBundle().pageSize, 45)
+    }
+
+    func testInstalledBundlePrefersDownloadedBaseOverBundledSeed() throws {
+        let support = try Self.makeTemporaryDirectory()
+        let bundleRoot = try Self.makeTemporaryDirectory()
+        defer { Self.remove(support); Self.remove(bundleRoot) }
+
+        // 下载的 base.lx：<applicationSupport>/Lingxi/dict/base.lx。
+        let dictDirectory = support.appendingPathComponent("Lingxi/dict", isDirectory: true)
+        try FileManager.default.createDirectory(at: dictDirectory, withIntermediateDirectories: true)
+        let base = dictDirectory.appendingPathComponent("base.lx")
+        try Data([1]).write(to: base)
+
+        let bundle = try Self.makeBundle(in: bundleRoot, seedContents: Data([2]))
+
+        let config = HostConfig.installedBundle(
+            bundle: bundle,
+            applicationSupportDirectory: support
+        )
+        XCTAssertEqual(config.dictPath, base.path)
+        XCTAssertEqual(config.pageSize, 45)
+    }
+
+    func testInstalledBundleFallsBackToBundledSeed() throws {
+        let support = try Self.makeTemporaryDirectory()
+        let bundleRoot = try Self.makeTemporaryDirectory()
+        defer { Self.remove(support); Self.remove(bundleRoot) }
+
+        // 无下载 base.lx，仅 bundle 内置 seed.lx。
+        let bundle = try Self.makeBundle(in: bundleRoot, seedContents: Data([2]))
+        let seed = bundleRoot.appendingPathComponent("Fixture.bundle/Contents/Resources/seed.lx")
+
+        let config = HostConfig.installedBundle(
+            bundle: bundle,
+            applicationSupportDirectory: support
+        )
+        XCTAssertEqual(config.dictPath, seed.path)
+        XCTAssertEqual(config.pageSize, 45)
+    }
+
+    private static func makeTemporaryDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
+    /// 构造一个 `Fixture.bundle/Contents/Resources/seed.lx` 目录布局，返回可用的 `Bundle`。
+    private static func makeBundle(in root: URL, seedContents: Data) throws -> Bundle {
+        let bundlePath = root.appendingPathComponent("Fixture.bundle", isDirectory: true)
+        let resources = bundlePath.appendingPathComponent("Contents/Resources", isDirectory: true)
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        try seedContents.write(to: resources.appendingPathComponent("seed.lx"))
+        guard let bundle = Bundle(path: bundlePath.path) else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        return bundle
+    }
+
+    private static func remove(_ url: URL) {
+        try? FileManager.default.removeItem(at: url)
+    }
+}
+
+/// 事件路由边界：引擎事件到达 backend，宿主私有布局事件绝不调用 backend。
+final class SemanticEventBridgeRoutingTests: XCTestCase {
+    private let queue = DispatchQueue(label: "test.routing.queue")
+
+    /// Tab 归一化后的 `.moveSelection` 必须命中既有 Rust 路径。
+    func testMoveSelectionReachesBackend() {
+        let backend = FakeBackend()
+        let bridge = RustHostBridge(config: config(), queue: queue, backend: backend)
+
+        let frame = bridge.process(.moveSelection(delta: 1, nowMs: 5))
+
+        XCTAssertEqual(frame?.generation, 1)
+        XCTAssertEqual(backend.processCalls, [.moveSelection(delta: 1, nowMs: 5)])
+    }
+
+    /// 私有布局事件（`[`/`]`）绝不得进入 bridge；`passthrough` 同理。
+    func testPrivateLayoutEventsNeverReachBackend() {
+        let backend = FakeBackend()
+        let bridge = RustHostBridge(config: config(), queue: queue, backend: backend)
+
+        XCTAssertNil(bridge.process(.candidateCollapse))
+        XCTAssertNil(bridge.process(.candidateExpand))
+        XCTAssertNil(bridge.process(.passthrough))
+        XCTAssertTrue(backend.processCalls.isEmpty)
+    }
+
+    /// 回归：宿主私有事件不可能被编码为有效 `LxEvent`（无 `LX_EV_*` 标签）。
+    func testPrivateEventsAreNotFFIEncodable() {
+        XCTAssertFalse(SemanticEvent.candidateCollapse.isFFIEncodable)
+        XCTAssertFalse(SemanticEvent.candidateExpand.isFFIEncodable)
+        XCTAssertFalse(SemanticEvent.passthrough.isFFIEncodable)
+        XCTAssertTrue(SemanticEvent.reset(nowMs: 0).isFFIEncodable)
+        XCTAssertTrue(SemanticEvent.moveSelection(delta: -1, nowMs: 0).isFFIEncodable)
+    }
+
+    private func config() -> HostConfig {
+        HostConfig(dictPath: "/tmp/dict", learnDir: "", pageSize: 45, scheme: HostConfig.schemeQuanpin)
+    }
+}
+
 /// 词库资源选择：下载的 Rime-derived base.lx 优先，bundle seed.lx 回退。
 final class HostConfigDictionaryTests: XCTestCase {
     func testDownloadedBaseTakesPrecedenceOverBundledSeed() throws {

@@ -164,10 +164,11 @@ public final class RustFFIBackend: HostBackend {
             // 但 RustHostBridge 的调用方在归一化阶段就已截断 passthrough）。
             raw.kind = UInt32(LX_EV_NONE)
         case .candidateCollapse, .candidateExpand:
-            // 候选面板私有布局事件（spec §5）：没有对应的 `LX_EV_*` 标签，
-            // 不得接受。正常路径由 `InputController` 在 bridge 前截获；
-            // 此处保留与 `.passthrough` 相同的空事件编码作防御，若有人绕过
-            // 路由直接调用 backend，Rust 会以 INVALID_EVENT 拒绝。
+            // 候选面板私有布局事件（spec §5）：没有对应的 `LX_EV_*` 标签
+            // （`SemanticEvent/isFFIEncodable == false`），不得接受。正常路径由
+            // `InputController` 在 bridge 前截获，且 `RustHostBridge.process` 会
+            // 提前拒绝；此处保留与 `.passthrough` 相同的空事件编码作防御，若有人
+            // 绕过路由直接调用 backend，Rust 会以 INVALID_EVENT 拒绝。
             raw.kind = UInt32(LX_EV_NONE)
         }
         return raw

@@ -5,12 +5,12 @@ from pathlib import Path
 import tempfile
 import unittest
 from evidence_common import run_fixture, put
-from lingxi_experiments.json_io import sha256
+from experiments.json_io import sha256
 
 
 class EvidenceExtractTest(unittest.TestCase):
     def api(self):
-        name = "lingxi_experiments.evidence_extract"
+        name = "experiments.evidence_extract"
         self.assertIsNotNone(importlib.util.find_spec(name), "extractor missing")
         return importlib.import_module(name)
 
@@ -49,7 +49,7 @@ class EvidenceExtractTest(unittest.TestCase):
         api = self.api()
         with tempfile.TemporaryDirectory() as tmp:
             directory, roots, mappings = run_fixture(Path(tmp))
-            from lingxi_experiments.json_io import load_json
+            from experiments.json_io import load_json
             provenance = load_json(directory / "provenance.json")
             provenance["run"].update(engine_tunes={"correction_penalty": -4.6},
                                       learning_mode="learn", learner_config={"personal_k": 16},
@@ -69,7 +69,7 @@ class EvidenceExtractTest(unittest.TestCase):
         api = self.api()
         with tempfile.TemporaryDirectory() as tmp:
             directory, roots, mappings = run_fixture(Path(tmp))
-            from lingxi_experiments.json_io import load_json
+            from experiments.json_io import load_json
             provenance = load_json(directory / "provenance.json")
             provenance["run"]["learning_mode"] = "learner"
             expected = {}
@@ -93,7 +93,7 @@ class EvidenceExtractTest(unittest.TestCase):
         api = self.api()
         with tempfile.TemporaryDirectory() as tmp:
             directory, roots, mappings = run_fixture(Path(tmp))
-            from lingxi_experiments.json_io import load_json
+            from experiments.json_io import load_json
             manifest = put(roots["ARCHIVE"] / "experiments/manifest.json", {"schema_version": 1,
                 "datasets": [{"id": "original", "path": "keys.tsv", "sha256": "a" * 64,
                               "readings": None, "role": "development"}]})

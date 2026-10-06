@@ -1,4 +1,4 @@
-from lingxi_corpus.cli import main
+from corpus.cli import main
 
 
 def test_clean_wiki_errors_when_raw_has_no_parquet(tmp_path, capsys):

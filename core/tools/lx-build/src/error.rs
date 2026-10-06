@@ -18,11 +18,11 @@ pub enum Error {
     #[error("{0}")]
     Invalid(String),
     #[error(transparent)]
-    Dict(#[from] lingxi_dict::Error),
+    Dict(#[from] dict::Error),
     #[error(transparent)]
-    Format(#[from] lingxi_format::Error),
+    Format(#[from] format::Error),
     #[error(transparent)]
-    Lm(#[from] lingxi_lm::Error),
+    Lm(#[from] lm::Error),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

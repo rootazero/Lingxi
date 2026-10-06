@@ -1,0 +1,407 @@
+//! 从某个按键偏移出发枚举音节路径，也就是词图的格子。全拼靠 DAG 边表达切分歧义，
+//! 双拼退化成一条链。计划 3 的整句转换从所有偏移调用它。
+use pinyin::{Edge, EdgeOptions, InputScheme, SpellingKind, SyllableSpec};
+
+/// 一条音节路径的拼写统计（spec §7.1）：各类非精确边的条数与 `Exact` 边消耗的键数。
+/// 拼写惩罚（`Scorer::spelling_penalty`）、取词数（`arcs::span_limit`）、束内平局与候选分层都读它。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct SpellingStats {
+    pub abbrev: u8,
+    pub partial: u8,
+    pub fuzzy: u8,
+    pub correction: u8,
+    /// `Exact` 边消耗的键数（含折进去的撇号）。
+    pub exact_keys: u8,
+}
+
+impl SpellingStats {
+    /// 路径上全是 `Exact` 边。占位弧的统计全 0，也算「是」——调用方要另判占位弧。
+    pub fn is_exact(&self) -> bool {
+        self.abbrev == 0 && self.partial == 0 && self.fuzzy == 0 && self.correction == 0
+    }
+
+    /// 加上一条 `kind` 类、消耗 `len` 键的边后的统计（饱和累加）。
+    pub fn with_edge(self, kind: SpellingKind, len: u8) -> SpellingStats {
+        let mut next = self;
+        match kind {
+            SpellingKind::Exact => next.exact_keys = next.exact_keys.saturating_add(len),
+            SpellingKind::Abbrev => next.abbrev = next.abbrev.saturating_add(1),
+            SpellingKind::Partial => next.partial = next.partial.saturating_add(1),
+            SpellingKind::Fuzzy => next.fuzzy = next.fuzzy.saturating_add(1),
+            SpellingKind::Correction => next.correction = next.correction.saturating_add(1),
+        }
+        next
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpanPath {
+    pub specs: Vec<SyllableSpec>,
+    /// 每个音节结束后的按键偏移（含折进去的撇号）。
+    pub bounds: Vec<usize>,
+    pub spelling: SpellingStats,
+}
+
+impl SpanPath {
+    pub fn key_end(&self) -> usize {
+        self.bounds.last().copied().unwrap_or(0)
+    }
+}
+
+/// 从 `start` 出发、最多 `max_syllables` 个音节的所有路径：无纠错路径在前（长音节优先），
+/// 开纠错时纠错路径按前缀分配额度排在其后。
+///
+/// 两遍枚举（spec §7.1「每条路径最多 1 条 Correction 边」）：第一遍不取纠错边（模糊音边照取），
+/// 最多 `cap` 条，结果与关纠错时逐条相同；开纠错时第二遍以「空路径 + 第一遍每条路径」为前缀
+/// （root），在前缀末尾插入恰好一条纠错边、再按第一遍的规则延伸。纠错路径因此永远挤不掉无纠错
+/// 路径，每条路径也至多含 1 条纠错边。
+///
+/// 第二遍额度按 root 分配：按 root 原顺序，每个 root 最多 `max(1, cap / roots.len())` 条，总数
+/// 仍不超过 `cap`（额度用完后剩下的 root 不再生成）；某个 root 没用完的额度不回填给别的 root。
+/// 否则深度优先时偏移 0 的纠错分支会吃光全部额度，后面音节的错键永远修不了。
+pub fn paths_from(
+    scheme: InputScheme,
+    options: &EdgeOptions,
+    keys: &[u8],
+    start: usize,
+    max_syllables: usize,
+    cap: usize,
+) -> Vec<SpanPath> {
+    let mut walker = Walker::new(scheme, *options, keys, max_syllables, cap);
+    walker.walk(start, true);
+    let mut out = std::mem::take(&mut walker.out);
+    if options.correction {
+        let mut corrected = walker.corrections(start, &out, options, cap);
+        out.append(&mut corrected);
+    }
+    out
+}
+
+struct Walker<'a> {
+    scheme: InputScheme,
+    /// 延伸用的取边开关：构造时强制关纠错，纠错边只经 `correct` 接入。
+    options: EdgeOptions,
+    keys: &'a [u8],
+    max_syllables: usize,
+    /// `out` 的长度上限；第二遍按 root 逐个调高。
+    cap: usize,
+    specs: Vec<SyllableSpec>,
+    bounds: Vec<usize>,
+    spelling: SpellingStats,
+    out: Vec<SpanPath>,
+}
+
+impl<'a> Walker<'a> {
+    fn new(
+        scheme: InputScheme,
+        options: EdgeOptions,
+        keys: &'a [u8],
+        max_syllables: usize,
+        cap: usize,
+    ) -> Walker<'a> {
+        Walker {
+            scheme,
+            options: EdgeOptions {
+                correction: false,
+                ..options
+            },
+            keys,
+            max_syllables,
+            cap,
+            specs: Vec::new(),
+            bounds: Vec::new(),
+            spelling: SpellingStats::default(),
+            out: Vec::new(),
+        }
+    }
+
+    /// 第二遍：以空路径（起于 `start`）与 `clean` 的每条路径为 root，按 `paths_from` 文档的
+    /// 规则分配 `total` 条额度，返回全部纠错路径。
+    fn corrections(
+        &mut self,
+        start: usize,
+        clean: &[SpanPath],
+        options: &EdgeOptions,
+        total: usize,
+    ) -> Vec<SpanPath> {
+        let empty = SpanPath {
+            specs: Vec::new(),
+            bounds: Vec::new(),
+            spelling: SpellingStats::default(),
+        };
+        let quota = (total / (clean.len() + 1)).max(1);
+        for root in std::iter::once(&empty).chain(clean) {
+            let used = self.out.len();
+            if used >= total {
+                break;
+            }
+            if root.specs.len() >= self.max_syllables {
+                continue;
+            }
+            self.cap = used + quota.min(total - used);
+            let at = if root.specs.is_empty() {
+                start
+            } else {
+                root.key_end()
+            };
+            self.specs.clone_from(&root.specs);
+            self.bounds.clone_from(&root.bounds);
+            self.spelling = root.spelling;
+            self.correct(at, options);
+        }
+        std::mem::take(&mut self.out)
+    }
+
+    fn walk(&mut self, at: usize, record: bool) {
+        if self.out.len() >= self.cap {
+            return;
+        }
+        if record && !self.specs.is_empty() {
+            self.out.push(SpanPath {
+                specs: self.specs.clone(),
+                bounds: self.bounds.clone(),
+                spelling: self.spelling,
+            });
+        }
+        if self.specs.len() >= self.max_syllables {
+            return;
+        }
+        for edge in self.scheme.edges_at(self.keys, at, &self.options) {
+            if edge.spec.is_separator() {
+                self.walk(at + usize::from(edge.len), false);
+            } else {
+                self.follow(at, edge);
+            }
+        }
+    }
+
+    /// 第二遍：在 `at` 处只取纠错边（撇号照常跳过），接上后按第一遍的规则延伸。
+    fn correct(&mut self, at: usize, options: &EdgeOptions) {
+        for edge in self.scheme.edges_at(self.keys, at, options) {
+            if self.out.len() >= self.cap {
+                return;
+            }
+            if edge.spec.is_separator() {
+                self.correct(at + usize::from(edge.len), options);
+            } else if edge.kind == SpellingKind::Correction {
+                self.follow(at, edge);
+            }
+        }
+    }
+
+    fn follow(&mut self, at: usize, edge: Edge) {
+        let next = at + usize::from(edge.len);
+        let before = self.spelling;
+        self.spelling = before.with_edge(edge.kind, edge.len);
+        self.specs.push(edge.spec);
+        self.bounds.push(next);
+        self.walk(next, true);
+        self.specs.pop();
+        self.bounds.pop();
+        self.spelling = before;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pinyin::{prefix_range, syllable_id};
+
+    fn exact(text: &str) -> SyllableSpec {
+        SyllableSpec::exact(syllable_id(text).unwrap())
+    }
+
+    fn range(prefix: &str) -> SyllableSpec {
+        let (lo, hi) = prefix_range(prefix).unwrap();
+        SyllableSpec::range(lo, hi)
+    }
+
+    const PLAIN: EdgeOptions = EdgeOptions::PLAIN;
+
+    fn exact_keys(n: u8) -> SpellingStats {
+        SpellingStats {
+            exact_keys: n,
+            ..SpellingStats::default()
+        }
+    }
+
+    fn xiaohe() -> InputScheme {
+        InputScheme::by_name("xiaohe").unwrap()
+    }
+
+    #[test]
+    fn xiaohe_is_a_chain() {
+        let paths = paths_from(xiaohe(), &PLAIN, b"hcde", 0, 8, 64);
+        assert_eq!(
+            paths,
+            vec![
+                SpanPath {
+                    specs: vec![exact("hao")],
+                    bounds: vec![2],
+                    spelling: exact_keys(2),
+                },
+                SpanPath {
+                    specs: vec![exact("hao"), exact("de")],
+                    bounds: vec![2, 4],
+                    spelling: exact_keys(4),
+                },
+            ]
+        );
+        assert_eq!(paths[1].key_end(), 4);
+    }
+
+    #[test]
+    fn quanpin_enumerates_ambiguous_splits() {
+        let paths = paths_from(InputScheme::QuanPin, &PLAIN, b"nihao", 0, 8, 64);
+        assert_eq!(paths.len(), 11);
+        assert_eq!(
+            paths[0],
+            SpanPath {
+                specs: vec![exact("ni")],
+                bounds: vec![2],
+                spelling: exact_keys(2),
+            }
+        );
+        assert!(paths.contains(&SpanPath {
+            specs: vec![exact("ni"), exact("hao")],
+            bounds: vec![2, 5],
+            spelling: exact_keys(5),
+        }));
+        assert!(paths.contains(&SpanPath {
+            specs: vec![exact("ni"), range("h"), exact("ao")],
+            bounds: vec![2, 3, 5],
+            spelling: SpellingStats {
+                abbrev: 1,
+                exact_keys: 4,
+                ..SpellingStats::default()
+            },
+        }));
+        assert!(paths.contains(&SpanPath {
+            specs: vec![range("n")],
+            bounds: vec![1],
+            spelling: SpellingStats {
+                abbrev: 1,
+                ..SpellingStats::default()
+            },
+        }));
+        assert!(paths.iter().all(|p| p.key_end() <= 5));
+    }
+
+    #[test]
+    fn respects_cap_and_max_syllables() {
+        assert_eq!(
+            paths_from(InputScheme::QuanPin, &PLAIN, b"hao", 0, 8, 2).len(),
+            2
+        );
+        let short = paths_from(InputScheme::QuanPin, &PLAIN, b"aaaa", 0, 2, 64);
+        assert!(!short.is_empty());
+        assert!(short.iter().all(|p| p.specs.len() <= 2));
+    }
+
+    #[test]
+    fn leading_separator_is_consumed_without_a_syllable() {
+        let paths = paths_from(InputScheme::QuanPin, &PLAIN, b"'a", 0, 8, 64);
+        assert_eq!(paths.len(), 2);
+        assert!(paths.iter().all(|p| p.key_end() == 2 && p.specs.len() == 1));
+    }
+
+    #[test]
+    fn nothing_from_invalid_start() {
+        assert!(paths_from(InputScheme::QuanPin, &PLAIN, b"iu", 0, 8, 64).is_empty());
+        assert!(paths_from(InputScheme::QuanPin, &PLAIN, b"", 0, 8, 64).is_empty());
+        assert!(paths_from(xiaohe(), &PLAIN, b"iq", 0, 8, 64).is_empty());
+    }
+
+    const CORRECTION: EdgeOptions = EdgeOptions {
+        fuzzy: pinyin::FuzzyMask::NONE,
+        correction: true,
+    };
+
+    #[test]
+    fn stats_count_kinds_and_exact_keys() {
+        let s = SpellingStats::default()
+            .with_edge(SpellingKind::Exact, 3)
+            .with_edge(SpellingKind::Abbrev, 1)
+            .with_edge(SpellingKind::Partial, 2)
+            .with_edge(SpellingKind::Fuzzy, 2)
+            .with_edge(SpellingKind::Correction, 3);
+        assert_eq!(
+            s,
+            SpellingStats {
+                abbrev: 1,
+                partial: 1,
+                fuzzy: 1,
+                correction: 1,
+                exact_keys: 3
+            }
+        );
+        assert!(!s.is_exact());
+        assert!(exact_keys(5).is_exact() && SpellingStats::default().is_exact());
+        let full = SpellingStats {
+            exact_keys: u8::MAX,
+            ..SpellingStats::default()
+        };
+        assert_eq!(full.with_edge(SpellingKind::Exact, 9).exact_keys, u8::MAX);
+    }
+
+    #[test]
+    fn at_most_one_correction_per_path() {
+        // gao → hao 是一次纠错（g→h）；[hao hao] 要两次纠错，不允许
+        let paths = paths_from(InputScheme::QuanPin, &CORRECTION, b"gaogao", 0, 8, 256);
+        assert!(paths.iter().all(|p| p.spelling.correction <= 1));
+        let hao = syllable_id("hao").unwrap();
+        assert!(
+            paths
+                .iter()
+                .any(|p| p.specs == vec![SyllableSpec::exact(hao)]
+                    && p.spelling.correction == 1
+                    && p.spelling.exact_keys == 0)
+        );
+        assert!(
+            !paths
+                .iter()
+                .any(|p| p.specs == vec![SyllableSpec::exact(hao), SyllableSpec::exact(hao)])
+        );
+    }
+
+    #[test]
+    fn correction_does_not_evict_clean_paths_under_the_cap() {
+        let keys = b"zhonghuarenmin";
+        let clean = paths_from(InputScheme::QuanPin, &PLAIN, keys, 0, 8, 64);
+        let with = paths_from(InputScheme::QuanPin, &CORRECTION, keys, 0, 8, 64);
+        // 第一遍与关纠错逐条相同，纠错路径全部排在其后、另占额度
+        assert_eq!(with[..clean.len()], clean[..]);
+        assert!(
+            with[clean.len()..]
+                .iter()
+                .all(|p| p.spelling.correction == 1)
+        );
+        assert!(with.len() > clean.len());
+        assert!(with.len() <= 128);
+    }
+
+    #[test]
+    fn correction_budget_is_shared_across_roots() {
+        // mim 的末键 m→n 纠成 min：纠错边起于偏移 11，前缀 [zhong guo ren] 是第一遍的一条路径。
+        // 若第二遍额度被偏移 0 的纠错吃光，这条路径就不会出现。
+        let paths = paths_from(
+            InputScheme::QuanPin,
+            &CORRECTION,
+            b"zhongguorenmim",
+            0,
+            8,
+            64,
+        );
+        assert!(paths.contains(&SpanPath {
+            specs: vec![exact("zhong"), exact("guo"), exact("ren"), exact("min")],
+            bounds: vec![5, 8, 11, 14],
+            spelling: SpellingStats {
+                correction: 1,
+                exact_keys: 11,
+                ..SpellingStats::default()
+            },
+        }));
+        let corrected = paths.iter().filter(|p| p.spelling.correction == 1).count();
+        assert!(corrected <= 64);
+    }
+}

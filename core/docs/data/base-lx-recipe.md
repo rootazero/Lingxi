@@ -26,7 +26,7 @@
 
 `make clean-data` 删除 `data/corpus`、`data/generated`、`data/out`（清洗结果、词表/统计中间产物与打包产物），但**保留 `data/raw`**（已下载的原始语料与词典），重新 `make all` 时不用重新下载。
 
-备忘：`corpus` 阶段的 `lingxi_corpus.clean()` 在内存里维护一份句子哈希（`hash(sentence)`）集合做全语料去重，覆盖全量 Wikipedia + LCCC 的数千万句，规模随语料线性增长；在 ≥ 16GB 内存的机器上没问题，内存明显更小的机器上可能需要先用 `LIMIT` 分批或改造成分片/磁盘态去重。
+备忘：`corpus` 阶段的 `corpus.clean()` 在内存里维护一份句子哈希（`hash(sentence)`）集合做全语料去重，覆盖全量 Wikipedia + LCCC 的数千万句，规模随语料线性增长；在 ≥ 16GB 内存的机器上没问题，内存明显更小的机器上可能需要先用 `LIMIT` 分批或改造成分片/磁盘态去重。
 
 ## 产物
 - `data/out/seed.lx`（随 App 打包，MIT AND Unicode-3.0）与 `data/out/NOTICE-seed.txt`

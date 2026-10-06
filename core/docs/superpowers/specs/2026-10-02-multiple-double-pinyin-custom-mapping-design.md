@@ -3,16 +3,16 @@
 - 日期：2026-10-02
 - 状态：2026-10-02 对话设计已批准；书面 spec 待用户审核；未实施。同日按自审修订（身份与行为分离、无碰撞 registry、操作级 resolver、规范行为序列仅用于指纹、跨方案验收口径、内置消歧显式化、单键规则、诊断闭合、性能与来源门禁口径）；同日按自审收口四点：unsupported 音节反向编码的结构化拒绝（§9.6）、`set_scheme` 行为相同为真正 no-op（§8）、完全重复条目仍为编译错误（§4.2）、单键规则沿用现有语义并 26 键穷举（§5.1、§11）。本文无未决设计问题。
 - 起点：公开仓库 `main` @ `3fd73cdbf54b`。
-- 主规范关系：本文是 [核心引擎 v1 设计](2026-09-19-lingxi-core-engine-design.md) 的专题规范，替代其 §2「其他双拼方案（自然码、微软、搜狗）；结构上只是加表」与 §7.1 `InputScheme::QuanPin | ShuangPin(Scheme)`（代码中为 `ShuangPin(&'static Scheme)`）的表述。主规范的其余约束（§4 延迟门槛、§5.2 硬约束、§7.1 模糊音与邻键纠错、§7.2 增量不变量、§8 学习数据）不变，本文不放松其中任何一条。主规范 2026-10-02 修订处引用本文。
+- 主规范关系：本文是 [核心引擎 v1 设计](2026-09-19-core-engine-design.md) 的专题规范，替代其 §2「其他双拼方案（自然码、微软、搜狗）；结构上只是加表」与 §7.1 `InputScheme::QuanPin | ShuangPin(Scheme)`（代码中为 `ShuangPin(&'static Scheme)`）的表述。主规范的其余约束（§4 延迟门槛、§5.2 硬约束、§7.1 模糊音与邻键纠错、§7.2 增量不变量、§8 学习数据）不变，本文不放松其中任何一条。主规范 2026-10-02 修订处引用本文。
 
 ## 1. 层级与范围
 
 本设计属于 L1 确定性输入引擎的公开输入层，AI 关闭时完整可用，不产生 L2 / L3 结果，不涉及 generation；方案切换与按键解码都属于 Track A。
 
 涉及：
-- `lingxi-pinyin`：方案类型、冷路径定义与编译器、编译表、内置四表、解码与编码。
-- `lingxi-engine`：必要接线——`EngineConfig.scheme` 的类型变化与唯一的方案切换入口（§8）。
-- 公开工具与评测协议：`lingxi-cli`、`tools/lx-build` 的方案名、readings / generation JSON、eval 与 bench 矩阵。
+- `pinyin`：方案类型、冷路径定义与编译器、编译表、内置四表、解码与编码。
+- `engine`：必要接线——`EngineConfig.scheme` 的类型变化与唯一的方案切换入口（§8）。
+- 公开工具与评测协议：`cli`、`tools/lx-build` 的方案名、readings / generation JSON、eval 与 bench 矩阵。
 
 不涉及：Swift UI、宿主配置文件格式、FFI 字节协议与内存布局、云端、Custom 方案的文件格式与持久化。它们由各自子项目 spec 引用本文的语义，本文不为其预设字段。
 
@@ -82,7 +82,7 @@ impl InputScheme {
 
 ## 3. 音节空间与格式不变量
 
-- canonical 音节仍是 `lingxi-pinyin` 现有音节表的 414 项，音节 id 即字母序编号，`TABLE_HASH` 不变。
+- canonical 音节仍是 `pinyin` 现有音节表的 414 项，音节 id 即字母序编号，`TABLE_HASH` 不变。
 - Custom 方案只能把键映射到已有音节，不能新增音节。
 - `.lx` 容器、词典、学习 TSV、DAG、lattice、LM 的格式与语义都不变。所有方案的解码结果都是 canonical 音节 id 与 `SyllableSpec`，下游不知道当前是哪个方案。
 
@@ -176,7 +176,7 @@ impl CompiledDoublePinyinTable {
 |---|---|---|
 | 1 | 魔数 `LXDP` | 4 |
 | 2 | `serialization_version`（首版为 1） | 2 |
-| 3 | `syllable_table_hash`（即 `lingxi-pinyin::syllable::TABLE_HASH`） | 8 |
+| 3 | `syllable_table_hash`（即 `pinyin::syllable::TABLE_HASH`） | 8 |
 | 4 | 音节数 414（u16） | 2 |
 | 5 | 段标记 `0x01`，随后 676 个 u16：`pair` 按 `first * 26 + second` 升序 | 1 + 1352 |
 | 6 | 段标记 `0x02`，随后 26 项单键：每项 tag u8、lo u16、hi u16；无项写 `00 0000 0000` | 1 + 130 |
@@ -206,7 +206,7 @@ impl CompiledDoublePinyinTable {
 
 ### 5.4 内置表
 
-- 四张内置表以常量 / 构建期静态表形式存在于 `lingxi-pinyin`（与 `fuzzy.rs` 的 `const fn` 预展开同类做法，不引入 build 依赖），`DoublePinyinScheme::builtin` 直接引用 `&'static` 常量，运行时不编译。
+- 四张内置表以常量 / 构建期静态表形式存在于 `pinyin`（与 `fuzzy.rs` 的 `const fn` 预展开同类做法，不引入 build 依赖），`DoublePinyinScheme::builtin` 直接引用 `&'static` 常量，运行时不编译。
 - 每个内置方案同时保留其 `DoublePinyinDefinition`（源码形式）。测试用 §4.2 的编译器重编译该定义，与常量表逐字段比较行为字段与指纹，并检查常量表满足 §4.2 / §5.1 的同一套不变量；常量表与定义任一改动而另一方未同步即测试失败。
 - 内置定义必须把旧实现依赖书写顺序的消歧全部显式化为 `overrides` 与 `unsupported`，不得依赖 `final_keys` 的排列顺序。小鹤至少钉住现有测试证实的 `jt→jue`、`qt→que`、`xt→xue`、`lt→lve`、`nt→nve`、`lo→luo`，并把 canonical `lo` 声明为 unsupported。这不是完整清单；完整清单由 `CompileReport` 与 676 键对穷举测试验证：任何未被 override 命名的多候选键对都会以 `PairConflict` 让内置定义编译失败。
 - Custom 方案在冷路径编译一次，结果放进 `Arc`；之后所有克隆共享同一张表。
@@ -277,7 +277,7 @@ impl Engine {
   4. 以保留的首词上下文重建空 lattice，返回空合成帧：`preedit` 与 `candidates` 为空，`commit` 为 `None`，`persist_hint` 与 `persist_hint()` 同值。
 - 不自动上屏、不把旧按键按新方案重新解释、不调用 `Learner::on_commit`、不推进 tick。
 - 实现不得直接调用 `reset()`：`reset()` 会清 `last_commit` 并可能置 `reset_pending`，语义是切换输入上下文而不是切换方案。切换走针对性失效：复用 `Escape` 的「清空 composition、不清 `last_commit`」路径，再加上方案安装与上述缓存失效。
-- 未来 lingxi-ffi 与宿主的方案切换复用本语义，不另定义。
+- 未来 ffi 与宿主的方案切换复用本语义，不另定义。
 
 ## 9. 兼容与协议
 
@@ -307,7 +307,7 @@ impl Engine {
 - reader 同时接受 v1 与 v2，读入后归一为同一内部结构：v1 的 `canonical_quanpin` / `canonical_xiaohe` 映射为 `canonical_keys.quanpin` / `.xiaohe`；任何版本都校验 `syllables` 重编码与所给按键一致，不一致即报错。
 - Custom 协议键的解析：库级 reader 由调用方显式传入一个**操作级 resolver**——本次读取操作内的 `fingerprint -> Option<Arc<CompiledDoublePinyinTable>>`，不是全局 registry，也不跨操作保存。reader 解析协议键得到 `SchemeFingerprint`，向 resolver 取表；未传 resolver、resolver 返回 `None`、或返回表的 `fingerprint()` 与协议键不符，都拒绝该文件。构造 resolver 的调用方若同时持有两张指纹相同而 `same_behavior` 为假的表，即发现碰撞，必须拒绝本次解析而不是任选其一。
 - 不是五个公开名也不是合法 Custom 协议键（含未知指纹版本）的键：拒绝。
-- 当前 `lingxi-cli` 只解析五个内置名，不传 resolver，因此含 Custom 键的文件在 CLI 中一律被拒绝；本设计不新增 `--scheme-file`、方案配置文件格式、FFI 或宿主持久化。
+- 当前 `cli` 只解析五个内置名，不传 resolver，因此含 Custom 键的文件在 CLI 中一律被拒绝；本设计不新增 `--scheme-file`、方案配置文件格式、FFI 或宿主持久化。
 - 现有 v1 readings 可由 `syllables` 为新内置方案重编码出按键；遇到该方案 unsupported 的音节按 §9.6 拒绝。writer 默认写 v2，Custom 键只为调用方传入的句柄写出；显式选择 legacy 时写 v1，且只在所含方案为 quanpin 与 xiaohe 时允许。现有已提交的 v1 文件不改写。
 
 ### 9.3 generation JSON v2
@@ -321,7 +321,7 @@ impl Engine {
 
 ### 9.5 单一注册元数据
 
-`lingxi-pinyin` 提供一张静态元数据表（协议名、显示名、`BuiltinDoublePinyin` 或全拼标记），是 `quanpin` 与四个内置方案名称的唯一来源。`lingxi-cli`（`--scheme`、报告）、`lx-build`（`keys`、`--neighbor-scheme`）、教学与 eval 报告都从这张表取名称与枚举，不各自硬编码字符串。它是只读常量，不是运行时 registry，不能注册新方案，不包含 Custom。
+`pinyin` 提供一张静态元数据表（协议名、显示名、`BuiltinDoublePinyin` 或全拼标记），是 `quanpin` 与四个内置方案名称的唯一来源。`cli`（`--scheme`、报告）、`lx-build`（`keys`、`--neighbor-scheme`）、教学与 eval 报告都从这张表取名称与枚举，不各自硬编码字符串。它是只读常量，不是运行时 registry，不能注册新方案，不包含 Custom。
 
 ### 9.6 反向编码遇到 unsupported 音节
 
@@ -344,7 +344,7 @@ impl Engine {
 4. 跨方案一致性：同一 canonical 音节序列在关闭模糊音与纠错时，经各方案的规范按键输入，得到相同的 canonical 音节路径、相同的词典 arcs（词与音节区间；按键偏移因方案而异）、相同的关键 / 首选候选文本。scorer 中除方案相关的 `SpellingStats` / 拼写惩罚与显式纠错项外各项相同。不同方案可因拼写统计得到不同总分，验收不要求总评分逐字相同。全拼固定件只选切分无歧义（或以撇号消歧）的序列。
 5. 切换语义（§8）：行为相同（含 Builtin 与行为相同的 Custom 互换）时全部状态不变、`config.scheme` 仍是切换前的句柄与身份（`id()` 不变）、返回帧与 `frame()` 相同；行为不同时整个未提交 composition 清空、`last_commit` 与学习数据保留、无上屏、无 `on_commit`、tick 不变，切换后首个上屏的首词上下文与切换前一致；指纹相同而表不同的两张测试表（测试内直接构造）按行为不同处理。
 6. 协议：v1 readings / generation 读入与 v2 归一结果一致；v2 写出再读回一致；legacy v1 写出与现有文件格式相同；现有 eval TSV 与已提交 v1 文件原字节不变；Custom 键在无 resolver、resolver 无表或指纹不符时拒绝；未知协议键与未知指纹版本拒绝；在选定方案下反向编码含 unsupported 音节（含小鹤 `lo`）的行按 §9.6 以携带方案协议键、行定位与音节 id 的结构化错误拒绝，无静默跳过、无全拼回退、无不可往返键串。
-7. 性能：沿用主规范 §4 的既有测量口径（`lingxi-cli bench` 与 `eval` 计时，Apple Silicon Mac，Release）与现有 hand-200 / heldout eval 流程；四个内置方案与全拼下引擎单键 p99 ≤ 5 ms。每次报告记录硬件、构建模式、样本量与 cold / warm 条件。`decode_pair` / `decode_single` / `encode` O(1)、无分配、无锁；`size_of::<CompiledDoublePinyinTable>() <= 4096`。五方案完整的 eval 与 bench 矩阵是 release / spec 验收项，不规定每次 CI 都全跑。
+7. 性能：沿用主规范 §4 的既有测量口径（`cli bench` 与 `eval` 计时，Apple Silicon Mac，Release）与现有 hand-200 / heldout eval 流程；四个内置方案与全拼下引擎单键 p99 ≤ 5 ms。每次报告记录硬件、构建模式、样本量与 cold / warm 条件。`decode_pair` / `decode_single` / `encode` O(1)、无分配、无锁；`size_of::<CompiledDoublePinyinTable>() <= 4096`。五方案完整的 eval 与 bench 矩阵是 release / spec 验收项，不规定每次 CI 都全跑。
 8. 约束：无新增热路径依赖，无新增 unsafe；workspace `cargo fmt --all --check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo test --workspace` 通过；覆盖率 ≥ 80%；§10 的来源门禁通过。
 9. Cargo 验证遵守宿主 4 GiB 可用内存门槛与串行排他锁，每条 Cargo 命令前重新检查。
 

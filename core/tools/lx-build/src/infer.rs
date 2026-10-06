@@ -2,9 +2,9 @@
 //! 先验按各字权重乘积归一化，积大于 1 的打 AMBIGUOUS。
 use std::path::Path;
 
+use dict::{FLAG_AMBIGUOUS, FLAG_INFERRED};
 use foldhash::HashMap;
-use lingxi_dict::{FLAG_AMBIGUOUS, FLAG_INFERRED};
-use lingxi_pinyin::syllable_id;
+use pinyin::syllable_id;
 
 use crate::error::{Result, read_to_string};
 use crate::reading::{normalize_syllable, syllable_ids};
@@ -278,8 +278,8 @@ pub fn infer(text: &str, chars: &CharTable, phrases: Option<&PhraseTable>) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lingxi_dict::{FLAG_AMBIGUOUS, FLAG_INFERRED};
-    use lingxi_pinyin::syllable_id;
+    use dict::{FLAG_AMBIGUOUS, FLAG_INFERRED};
+    use pinyin::syllable_id;
 
     fn id(name: &str) -> u16 {
         syllable_id(name).unwrap()

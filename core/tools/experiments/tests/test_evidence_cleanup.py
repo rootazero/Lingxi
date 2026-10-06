@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 class EvidenceCleanupTest(unittest.TestCase):
     def api(self):
-        name = "lingxi_experiments.evidence_cleanup"
+        name = "experiments.evidence_cleanup"
         self.assertIsNotNone(importlib.util.find_spec(name), "cleanup module missing")
         return importlib.import_module(name)
 

@@ -7,14 +7,14 @@ from pathlib import Path
 import tempfile
 import unittest
 from evidence_common import run_fixture, put
-from lingxi_experiments.evidence_extract import extract_run
-from lingxi_experiments.json_io import sha256
+from experiments.evidence_extract import extract_run
+from experiments.json_io import sha256
 from test_evidence_verify import make_index
 
 
 class EvidencePublishTest(unittest.TestCase):
     def api(self):
-        name = "lingxi_experiments.evidence_publish"
+        name = "experiments.evidence_publish"
         self.assertIsNotNone(importlib.util.find_spec(name), "publisher missing")
         return importlib.import_module(name)
 

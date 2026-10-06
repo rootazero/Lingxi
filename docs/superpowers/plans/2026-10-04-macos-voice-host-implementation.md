@@ -1,10 +1,12 @@
 # macOS Voice Host Implementation Plan
 
+> 2026-10-06 修订（单仓库迁移）：当前路径与 crate 名统一为 `core/` workspace 和短名；平台命令从单仓库根执行，Rust 命令先 `cd core`。算法 / API、原始提交与测量身份不变，历史文档文件名保留。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 在 macOS 私有宿主中接通受控的语音采集、VAD、ASR partial/final、Rust FFI、Provider、Generation 校验和目标应用上屏，并在 AI 失败时保留 L1 输入。
 
-**Architecture:** Swift 宿主持有 IMK 生命周期、权限、音频、VAD、ASR、timer、模型/网络 Provider 和上屏；Rust 只经 `lingxi-ffi` 接收识别文本并返回 frame/request。Session/Take 以身份和 generation 双重隔离，所有队列有界，原始 final 是最终降级路径。
+**Architecture:** Swift 宿主持有 IMK 生命周期、权限、音频、VAD、ASR、timer、模型/网络 Provider 和上屏；Rust 只经 `ffi` 接收识别文本并返回 frame/request。Session/Take 以身份和 generation 双重隔离，所有队列有界，原始 final 是最终降级路径。
 
 **Tech Stack:** Swift 6 strict concurrency、macOS 16+/项目既定最低系统、IMK/AppKit/Core Audio；无第三方 UI 或 Rust 音频/网络依赖。具体模型通过 Swift `SpeechProvider` 抽象接入。
 
@@ -163,4 +165,4 @@
 
 ## Execution Notes
 
-本计划必须在已实现并冻结 `lingxi-ai` 和 `lingxi-ffi` 的独立 worktree 后执行；Swift 计划不定义 Rust Scheduler 的第二份实现。若现有私有宿主目录尚无 Swift package/target，Task 1 先按实际项目结构落位，但不得把宿主代码放入 `lingxi-core`。
+本计划必须在已实现并冻结 `ai` 和 `ffi` 的独立 worktree 后执行；Swift 计划不定义 Rust Scheduler 的第二份实现。若现有宿主目录尚无 Swift package/target，Task 1 先按单仓库平台边界落位到 `apple/`，但不得把宿主代码放入 Rust workspace `core/`；本次迁移不创建空目录。

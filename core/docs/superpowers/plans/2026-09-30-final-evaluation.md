@@ -1,5 +1,7 @@
 # E 批：真实扫参与最终双方案验收实施计划
 
+> 2026-10-06 修订（单仓库迁移）：当前路径与 crate 名统一为 `core/` workspace 和短名；Rust 命令默认先从仓库根 `cd core`。算法 / API、原始提交与测量身份不变，历史文档文件名保留。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Native 执行：主代理逐项实施，结束时一次独立终审。Steps use checkbox syntax for tracking.
 
 **Goal:** 在当前 s256 词库与最终代码下完成真实扫参、全拼和小鹤全部门槛、140 条错例归类及工程门禁，留下可追溯的结果和未达标项。
@@ -8,7 +10,7 @@
 
 **Tech Stack:** Rust workspace、Python 标准库离线实验工具、macOS 独立性能与内存 harness。
 
-**Spec:** [引擎设计](../specs/2026-09-19-lingxi-core-engine-design.md) §4、§7.3、§8、§11、§13；[D 批实验协议](../specs/2026-09-30-evaluation-reproducibility-design.md) §3–9、§11。总路线位于私有仓库 docs/decisions/2026-09-26-engine-backlog-audit.md。
+**Spec:** [引擎设计](../specs/2026-09-19-core-engine-design.md) §4、§7.3、§8、§11、§13；[D 批实验协议](../specs/2026-09-30-evaluation-reproducibility-design.md) §3–9、§11。总路线位于单仓库根 docs/decisions/2026-09-26-engine-backlog-audit.md。
 
 ## Global Constraints
 
@@ -45,7 +47,7 @@
 
 ## Task 1：冻结真实开发输入和复现入口
 
-**Files:** 新增 tools/experiments/lingxi_experiments/evaluation_inputs.py、tools/experiments/tests/test_evaluation_inputs.py；必要时扩展 tools/lx-build/src/keys.rs 及其现有辅助模块/测试；必要的离线入口说明加 tools/experiments/README.md；本地输出 data/e-batch/inputs/。
+**Files:** 新增 tools/experiments/experiments/evaluation_inputs.py、tools/experiments/tests/test_evaluation_inputs.py；必要时扩展 tools/lx-build/src/keys.rs 及其现有辅助模块/测试；必要的离线入口说明加 tools/experiments/README.md；本地输出 data/e-batch/inputs/。
 
 - [ ] 创建本计划 SDD workspace/ledger，记录主检出输入引用、起点、授权边界和基线检查结果。
 - [ ] TDD：测试同文本重复分区、源行映射、读音键对无法唯一恢复时拒绝、人工长读音原样保留；先观察失败再实现。
@@ -60,7 +62,7 @@
 
 ## Task 2：完成开发集真实扫参与参数冻结
 
-**Files:** 必要扩展 tools/experiments/lingxi_experiments/scan.py、scan_config.py 和专用模块/测试；本地输出 data/e-batch/scans/、frozen-config.json。
+**Files:** 必要扩展 tools/experiments/experiments/scan.py、scan_config.py 和专用模块/测试；本地输出 data/e-batch/scans/、frozen-config.json。
 
 - [ ] 如现有扫描只支持目标集自身 canonical 约束，TDD 增加独立真实 canonical 开发集约束；测试真实干净集下降否决目标收益、两个方案与训练/跨域身份。扩展前按 D §9 明确记录实现契约。
 - [ ] 干净约束使用完整 LCCC/wiki 开发集；目标轴用Task1冻结的真实开发派生、目标标签及适用方案。目标按实际整数计数合并开发域，两域单独数字另报，不能将验收扰动拿来选参。
@@ -76,7 +78,7 @@
 
 ## Task 3：最终参数接线与源代码冻结
 
-**Files:** 如果选值变化，按当前设计调整对应默认参数及 spec附录B；性能 CLI 的 crates/lingxi-cli/src/commands/bench_learning.rs 和独立 memory harness 只补必要参数接线；相关 meaningful regression tests。
+**Files:** 如果选值变化，按当前设计调整对应默认参数及 spec附录B；性能 CLI 的 crates/cli/src/commands/bench_learning.rs 和独立 memory harness 只补必要参数接线；相关 meaningful regression tests。
 
 - [ ] 默认值不变时记录 no_difference/约束结果，跳过无意义代码修改。选值变化时先按现有设计流程回写spec，TDD证明 CLI评测与Engine/learner使用相同值。
 - [ ] bench-learning目前硬编码默认EngineConfig/LearnerConfig。若选值改变，增加与eval一致的配置入口并测试参数解析及实际传播；memory harness亦使用同一冻结参数。
@@ -126,7 +128,7 @@
 
 - [ ] cargo fmt --all -- --check；cargo clippy --workspace --all-targets --all-features -- -D warnings；cargo test --workspace。
 - [ ] cargo llvm-cov --workspace --lcov --output-path data/e-batch/gates/lcov.info；独立解析行覆盖率≥80%。
-- [ ] cargo check -p lingxi-engine -p lingxi-learning --target aarch64-apple-ios；cargo audit；uv run --directory tools/corpus pytest -q；实验工具unittest全量。
+- [ ] cargo check -p engine -p learning --target aarch64-apple-ios；cargo audit；uv run --directory tools/corpus pytest -q；实验工具unittest全量。
 - [ ] git diff --check；按仓库现有检查审视800行/50行、依赖与禁用模式。新失败调查来源并修复真实问题。
 - [ ] 汇总每个质量/性能/工程门槛及暴露数据、排除、回退、无差异、未收敛、macOS限定。报告区分历史兼容和冻结后的验收证据。
 - [ ] Expected：实际命令、退出码、配置和二进制身份可核对；有未达标门槛就不能写「全部通过」。

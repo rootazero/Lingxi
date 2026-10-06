@@ -7,10 +7,10 @@ import unittest
 from common import inputs, repository, fake_build, fake_eval
 from evidence_common import run_fixture, put
 from test_evidence_verify import make_index
-from lingxi_experiments.evidence_extract import extract_run
-from lingxi_experiments.evidence_publish import publish_index, materialize_config
-from lingxi_experiments.json_io import sha256, load_json
-from lingxi_experiments.cli import _inputs
+from experiments.evidence_extract import extract_run
+from experiments.evidence_publish import publish_index, materialize_config
+from experiments.json_io import sha256, load_json
+from experiments.cli import _inputs
 
 
 def replay_fixture(root):
@@ -60,7 +60,7 @@ class FinalReplayTest(unittest.TestCase):
             self.assertEqual(_inputs(target).dictionary, validated.dictionary)
 
     def test_replay_entry_runs_recorded_canonical_instead_of_typed(self):
-        api = importlib.import_module("lingxi_experiments.evidence_replay")
+        api = importlib.import_module("experiments.evidence_replay")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             validated = inputs(root)
@@ -74,7 +74,7 @@ class FinalReplayTest(unittest.TestCase):
             manifest["datasets"][0].update(input_kind="typed", sha256=sha256(data),
                 readings=reading.name, readings_sha256=sha256(reading))
             put(validated.manifest.path, manifest)
-            from lingxi_experiments.provenance import build
+            from experiments.provenance import build
             repo = repository(root)
             record = build(repo, repo / "data/build", executor=fake_build)
             for variant, expected in (("typed", "hade"), ("canonical", "haode")):

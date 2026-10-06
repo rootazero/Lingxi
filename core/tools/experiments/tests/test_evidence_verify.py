@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from evidence_common import run_fixture
-from lingxi_experiments.evidence_extract import extract_run
+from experiments.evidence_extract import extract_run
 
 
 def make_index(group):
@@ -15,7 +15,7 @@ def make_index(group):
 
 class EvidenceVerifyTest(unittest.TestCase):
     def api(self):
-        name = "lingxi_experiments.evidence_verify"
+        name = "experiments.evidence_verify"
         self.assertIsNotNone(importlib.util.find_spec(name), "verifier missing")
         return importlib.import_module(name)
 
@@ -60,7 +60,7 @@ class EvidenceVerifyTest(unittest.TestCase):
         self.assertFalse(api.verify_index(value, {}, scope="public")["ok"])
 
     def test_changed_public_command_fails_its_recorded_hash(self):
-        from lingxi_experiments.evidence_publish import publish_index
+        from experiments.evidence_publish import publish_index
         import json
         with tempfile.TemporaryDirectory() as tmp:
             directory, roots, mappings = run_fixture(Path(tmp))

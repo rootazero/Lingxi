@@ -6,10 +6,10 @@ import tempfile
 import unittest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from lingxi_experiments.generation import generate
-from lingxi_experiments.json_io import sha256
-from lingxi_experiments.manifest import load_manifest,validate_inputs
-from lingxi_experiments.provenance import build
+from experiments.generation import generate
+from experiments.json_io import sha256
+from experiments.manifest import load_manifest,validate_inputs
+from experiments.provenance import build
 from tests.common import repository,inputs,fake_build
 
 

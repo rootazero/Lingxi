@@ -1,14 +1,16 @@
 # Lingxi macOS Voice Host 设计规格：语音输入二期宿主
 
+> 2026-10-06 修订（单仓库迁移）：当前路径与 crate 名统一为 `core/` workspace 和短名；平台命令从单仓库根执行，Rust 命令先 `cd core`。算法 / API、原始提交与测量身份不变，历史文档文件名保留。
+
 - 状态：设计稿，待用户审阅
 - 日期：2026-10-04
-- 范围：私有 macOS Swift 宿主；不进入 `lingxi-core`
+- 范围：单仓库的 macOS Swift 宿主，未来落在 `apple/`；不进入 Rust workspace `core/`，本次迁移不创建空目录。
 
 ## 1. 目标与边界
 
-macOS 是 Lingxi Voice 的第一个完整实验场。宿主负责 IMK 生命周期、麦克风权限、音频采集、VAD、ASR Provider、模型预热、timer、网络传输、Swift UI 和目标应用上屏；Rust 通过唯一 `lingxi-ffi` 边界负责识别后文本的 Intent、Scheduler、Generation、隐私策略、精炼和 Edit Transaction。
+macOS 是 Lingxi Voice 的第一个完整实验场。宿主负责 IMK 生命周期、麦克风权限、音频采集、VAD、ASR Provider、模型预热、timer、网络传输、Swift UI 和目标应用上屏；Rust 通过唯一 `ffi` 边界负责识别后文本的 Intent、Scheduler、Generation、隐私策略、精炼和 Edit Transaction。
 
-宿主不把音频或 Apple 类型传给 Rust，不直接调用 `lingxi-engine`，不绕过 FFI 写文档。iOS 键盘扩展不是本规格的目标，不复用 macOS 事件层。
+宿主不把音频或 Apple 类型传给 Rust，不直接调用 `engine`，不绕过 FFI 写文档。iOS 键盘扩展不是本规格的目标，不复用 macOS 事件层。
 
 ## 2. 宿主数据流
 
@@ -94,4 +96,4 @@ Swift 单元/集成测试覆盖：权限、prepare 取消、capture start/stop�
 
 ## 10. 实施前置
 
-必须先完成并审定公开 `lingxi-ffi` 与 `lingxi-ai` spec，随后由 `writing-plans` 生成实现计划。Swift 宿主实现应在独立 worktree 中，并以已冻结的 ABI 和 mock Provider 测试作为入口。
+必须先完成并审定公开 `ffi` 与 `ai` spec，随后由 `writing-plans` 生成实现计划。Swift 宿主实现应在独立 worktree 中，并以已冻结的 ABI 和 mock Provider 测试作为入口。

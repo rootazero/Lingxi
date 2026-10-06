@@ -78,7 +78,7 @@ fn count_output_is_byte_reproducible_across_runs() {
 fn pack_writes_lx_with_meta_dict_and_lm() {
     let dir = tempfile::tempdir().unwrap();
     let lx = pack_tiny(dir.path());
-    let container = lingxi_format::Container::open(&lx).unwrap();
+    let container = format::Container::open(&lx).unwrap();
     let tags: Vec<String> = container
         .sections()
         .iter()
@@ -97,7 +97,7 @@ fn pack_writes_lx_with_meta_dict_and_lm() {
         meta.contains("[[sources]]\nname = \"tiny\"\nversion = \"1\"\nlicense = \"MIT\"\n"),
         "{meta}"
     );
-    let base = lingxi_engine::Base::open(&lx).unwrap();
+    let base = engine::Base::open(&lx).unwrap();
     assert_eq!(base.dict.len(), 9);
     let lm = base.lm.unwrap();
     assert_eq!(lm.word_count(), 9);
@@ -149,7 +149,7 @@ fn pack_is_deterministic_and_query_reads_it() {
         String::from_utf8_lossy(&output.stderr)
     );
     let build_id_of = |bytes: &[u8]| {
-        lingxi_format::Container::from_vec(bytes.to_vec())
+        format::Container::from_vec(bytes.to_vec())
             .unwrap()
             .header()
             .build_id

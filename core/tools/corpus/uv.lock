@@ -160,7 +160,7 @@ wheels = [
 ]
 
 [[package]]
-name = "lingxi-corpus"
+name = "corpus"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

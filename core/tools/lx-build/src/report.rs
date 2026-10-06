@@ -1,5 +1,5 @@
 //! 报告渲染：`import-rime` 的导入报告，`pack` 的打包报告与 NOTICE。纯字符串拼接，不引模板库。
-use lingxi_format::{Meta, Source};
+use format::{Meta, Source};
 
 use crate::lm_build::LmStats;
 use crate::primary::TieStats;

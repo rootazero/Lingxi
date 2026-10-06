@@ -96,7 +96,7 @@ impl ReadingRow {
             .syllables
             .iter()
             .map(|s| {
-                lingxi_pinyin::syllable_id(s).ok_or_else(|| {
+                pinyin::syllable_id(s).ok_or_else(|| {
                     Error::Invalid(format!(
                         "unknown syllable {s} at data row {}",
                         input.data_row

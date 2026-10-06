@@ -6,9 +6,9 @@ import tempfile
 import unittest
 from evidence_common import run_fixture, put
 from test_evidence_verify import make_index
-from lingxi_experiments.evidence_extract import extract_run
-from lingxi_experiments.evidence_publish import publish_index
-from lingxi_experiments.evidence_index import main
+from experiments.evidence_extract import extract_run
+from experiments.evidence_publish import publish_index
+from experiments.evidence_index import main
 
 
 def publish(index, output, roots):

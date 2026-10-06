@@ -6,13 +6,13 @@ import tempfile
 import unittest
 from dataclasses import replace
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from lingxi_experiments.cli import main
-from lingxi_experiments.manifest import load_manifest,validate_inputs
-from lingxi_experiments.json_io import sha256
-from lingxi_experiments.provenance import build
-from lingxi_experiments.runner import run
-from lingxi_experiments.models import RunConfig
-from lingxi_experiments.grid import ScanResult,choose_candidate
+from experiments.cli import main
+from experiments.manifest import load_manifest,validate_inputs
+from experiments.json_io import sha256
+from experiments.provenance import build
+from experiments.runner import run
+from experiments.models import RunConfig
+from experiments.grid import ScanResult,choose_candidate
 from tests.common import repository,inputs,fake_build,fake_eval
 
 

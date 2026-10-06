@@ -1,5 +1,7 @@
 # 评测数据与实验复现 Implementation Plan
 
+> 2026-10-06 修订（单仓库迁移）：当前路径与 crate 名统一为 `core/` workspace 和短名；Rust 命令默认先从仓库根 `cd core`。算法 / API、原始提交与测量身份不变，历史文档文件名保留。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox syntax for tracking.
 
 **Goal:** 保留人工读音，补齐长句与多音字测量，用版本化离线工具复现双方案评测和 K/μ、拼写实验。
@@ -36,15 +38,15 @@
 
 | 文件 | 职责 |
 |---|---|
-| crates/lingxi-engine/src/config.rs | 非正惩罚校验 |
-| crates/lingxi-pinyin/src/fuzzy/tests.rs | 独立规则参考算法与全规则测试 |
+| crates/engine/src/config.rs | 非正惩罚校验 |
+| crates/pinyin/src/fuzzy/tests.rs | 独立规则参考算法与全规则测试 |
 | tools/lx-build/tests/{imports,build,keys}.rs、tests/common/mod.rs | 按职责拆分原 CLI 测试 |
 | tools/lx-build/src/commands/keys/{readings,records}.rs | 严格标注校验、生成记录 |
 | tools/lx-build/src/commands/{keys,perturb}.rs | 规范读音入口与方案专属邻键 |
 | assets/eval/manifest.json、*.readings.json、hand-long-60.tsv、spelling-dev.tsv | 数据身份、完整读音、标签、角色 |
-| crates/lingxi-cli/src/commands/eval/{readings,teaching,learner_config,json_report}.rs | CLI 契约、对齐、配置、逐句输出 |
-| crates/lingxi-cli/src/commands/eval/{mod,set,learn,report,metrics}.rs | 接线、行身份与两遍指标 |
-| tools/experiments/lingxi_experiments/{cli,manifest,provenance,runner,grid,summary}.py | Python 标准库实验工具 |
+| crates/cli/src/commands/eval/{readings,teaching,learner_config,json_report}.rs | CLI 契约、对齐、配置、逐句输出 |
+| crates/cli/src/commands/eval/{mod,set,learn,report,metrics}.rs | 接线、行身份与两遍指标 |
+| tools/experiments/experiments/{cli,manifest,provenance,runner,grid,summary}.py | Python 标准库实验工具 |
 | tools/experiments/{tests,README.md,configs}、Makefile | unittest、可复用入口、冻结配方 |
 | 主引擎设计、D 批公开报告、私有欠账账本 | 契约回写与证据闭环 |
 
@@ -54,7 +56,7 @@ Rust CLI 与 lx-build 分别解析同一标注协议，用共享 JSON 固定件�
 
 ### Task 1: 主规范、惩罚边界与 fuzzy 全规则行为
 
-**Files:** Modify 主引擎设计、crates/lingxi-engine/src/config.rs、crates/lingxi-pinyin/src/fuzzy.rs；create src/fuzzy/tests.rs；modify CLI 调参测试。
+**Files:** Modify 主引擎设计、crates/engine/src/config.rs、crates/pinyin/src/fuzzy.rs；create src/fuzzy/tests.rs；modify CLI 调参测试。
 
 **Interfaces:** EngineConfig::set 签名不变；parse_score(name, value) 的 backoff/abbrev/partial/fuzzy/correction penalty 增加 ≤0 校验。pinyin 生产接口不变，测试参考算法只使用音节文本及手写规则对，不读取生成关系表。
 
@@ -68,8 +70,8 @@ Rust CLI 与 lx-build 分别解析同一标注协议，用共享 JSON 固定件�
   assert_eq!(config, before);
   assert!(config.set(name, "0").is_ok());
   ~~~
-- [ ] **Step 3: 红灯。** cargo test -p lingxi-engine penalty_tuning_rejects_positive_without_mutation；预期当前接受正值。fuzzy 测试如直接通过，记为覆盖补齐，不伪造红灯。
-- [ ] **Step 4: 实现与绿灯。** 最小修改调参校验；cargo test -p lingxi-engine config::、cargo test -p lingxi-pinyin fuzzy、CLI 新具名测试全部通过。fuzzy 若暴露缺陷先定位再补具名回归。
+- [ ] **Step 3: 红灯。** cargo test -p engine penalty_tuning_rejects_positive_without_mutation；预期当前接受正值。fuzzy 测试如直接通过，记为覆盖补齐，不伪造红灯。
+- [ ] **Step 4: 实现与绿灯。** 最小修改调参校验；cargo test -p engine config::、cargo test -p pinyin fuzzy、CLI 新具名测试全部通过。fuzzy 若暴露缺陷先定位再补具名回归。
 - [ ] **Step 5: 提交。** git commit -m "fix: 校验非正惩罚并验证全部模糊音规则"。
 
 ### Task 2: 拆分 lx-build CLI 测试
@@ -138,9 +140,9 @@ Rust CLI 与 lx-build 分别解析同一标注协议，用共享 JSON 固定件�
   assert_eq!(config.personal_k, 512.0);
   assert_eq!(config.personal_mu_cap, 0.2);
   ~~~
-- [ ] **Step 2: 红灯。** cargo test -p lingxi-cli --test learning input_reading_beats_unigram_for_both_schemes；预期旧最高一元读音与要求冲突。
+- [ ] **Step 2: 红灯。** cargo test -p cli --test learning input_reading_beats_unigram_for_both_schemes；预期旧最高一元读音与要求冲突。
 - [ ] **Step 3: 实现。** 保留最长文本切分，键偏移DP读音路径数封顶2，同音槽一元降序/ID升序；有标注按规范音节跨度选槽，不等长按设计回退。分类与段明细返回Task6；不改learner算法。
-- [ ] **Step 4: 绿灯。** cargo test -p lingxi-cli；真实FileLearner两方案保存重开通过，旧safety/learning测试通过。
+- [ ] **Step 4: 绿灯。** cargo test -p cli；真实FileLearner两方案保存重开通过，旧safety/learning测试通过。
 - [ ] **Step 5: 提交。** git commit -m "fix: 对齐教学读音并注入评测学习配置"。
 
 ### Task 6: 全量逐句 JSON 与子集指标
@@ -157,16 +159,16 @@ Rust CLI 与 lx-build 分别解析同一标注协议，用共享 JSON 固定件�
   assert_eq!(report["passes"].as_array().unwrap().len(), 2);
   assert!(all_skipped["passes"][0]["totals"]["char_accuracy"].is_null());
   ~~~
-- [ ] **Step 2: 红灯。** cargo test -p lingxi-cli --test eval_json；预期flag缺失。
+- [ ] **Step 2: 红灯。** cargo test -p cli --test eval_json；预期flag缺失。
 - [ ] **Step 3: 实现。** 仍调用char_matches，全配置序列化（fuzzy为bits）；所有计数/开关/分数都出现。逐句可流式暂存，全部成功才替换输出。检查输出与输入路径冲突，不把JSON引入engine。
-- [ ] **Step 4: 绿灯。** cargo test -p lingxi-cli；核对无错例截断、无只保留第二遍。
+- [ ] **Step 4: 绿灯。** cargo test -p cli；核对无错例截断、无只保留第二遍。
 - [ ] **Step 5: 提交。** git commit -m "feat: 输出可核对的逐句评测JSON"。
 
 ### Task 7: 实验清单、分区与输入验证
 
 **Files:** Create Python package __init__.py/__main__.py/cli.py/manifest.py、tests/test_manifest.py、README.md与configs示例。tests/__init__.py 提供可导入测试包，公用帮助放 tests/common.py。
 
-**Interfaces:** PYTHONPATH=tools/experiments python3 -m lingxi_experiments；load_manifest(path: Path) -> Manifest；validate_inputs(manifest: Manifest, config_path: Path) -> ValidatedInputs；partition_rows(rows: list[Row]) -> Partition。dataclass只存路径/角色/hash/ID，不做拼音推断。
+**Interfaces:** PYTHONPATH=tools/experiments python3 -m experiments；load_manifest(path: Path) -> Manifest；validate_inputs(manifest: Manifest, config_path: Path) -> ValidatedInputs；partition_rows(rows: list[Row]) -> Partition。dataclass只存路径/角色/hash/ID，不做拼音推断。
 
 - [ ] **Step 1: 写失败测试。** manifest_rejects_hash_mismatch_and_unknown_fields、derived_acceptance_cannot_be_scanned、partition_groups_duplicate_texts_with_exact_seed_recipe：断言首8字节大端mod5、同文本同分区；paths_with_spaces_and_unicode_resolve_from_config：中文空格目录解析正确，输出覆盖输入/标注冲突拒绝。
 
@@ -197,7 +199,7 @@ Rust CLI 与 lx-build 分别解析同一标注协议，用共享 JSON 固定件�
   self.assertEqual(source_learner_hashes_before, source_learner_hashes_after)
   ~~~
 - [ ] **Step 2: 红灯。** 分别unittest discover test_provenance.py/test_runner.py，预期模块不存在。
-- [ ] **Step 3: 实现。** cargo build --release --locked --offline -p lingxi-cli -p lx-build，加专用--target-dir；记录有效RUSTFLAGS/CARGO_ENCODED_RUSTFLAGS、前后源码检查。tracked及未跟踪源码脏拒绝，忽略data/target允许。前后双重hash，每点独立教学目录或源learner副本，argv/cwd/退出码/日志完整。success最后写、失败保留，resume仅匹配完整成功身份。
+- [ ] **Step 3: 实现。** cargo build --release --locked --offline -p cli -p lx-build，加专用--target-dir；记录有效RUSTFLAGS/CARGO_ENCODED_RUSTFLAGS、前后源码检查。tracked及未跟踪源码脏拒绝，忽略data/target允许。前后双重hash，每点独立教学目录或源learner副本，argv/cwd/退出码/日志完整。success最后写、失败保留，resume仅匹配完整成功身份。
 - [ ] **Step 4: 绿灯。** provenance/runner unittest通过；build单元测试另覆盖缺离线依赖的Cargo非零退出，没有成功构建记录。实施依赖解析若需下载按沙箱权限处理，正式证据构建仍 --locked --offline。后续docs提交可引用旧source_commit证据；新run仍要求当前HEAD匹配，不用文档HEAD冒充exe来源。
 - [ ] **Step 5: 提交。** git commit -m "feat: 校验离线构建并隔离每次实验运行"。
 
@@ -228,7 +230,7 @@ Rust CLI 与 lx-build 分别解析同一标注协议，用共享 JSON 固定件�
 
 - [ ] **Step 1: 冻结与真实构建。** 提交全部代码/数据/配置，源码干净后build；记录Cargo.lock/toolchain/base SHA。用原创小固定件真实build/run/scan矩阵走控制链，独立学习目录，不以mock代替。
 - [ ] **Step 2: 数据测量。** 默认参数，两方案各跑hand200、long60默认48及96诊断；summary单列20多音与两长桶，全部逐句分子分母/回退/排除。hand严格生成与旧两列完全一致；两次邻键/模糊生成字节相同、Xiaohe真实changed可追溯。另对hand200做两方案各一次严格标注 --learn，核对教学分类/实际段读音/落盘重开，并记录输入对齐相对旧最高一元策略变化；学习收益门槛留E。报告已观察身份，D不选真实参数。
-- [ ] **Step 3: 门禁。** cargo fmt --all --check；cargo clippy --all-targets --all-features -- -D warnings；cargo test --workspace；cargo llvm-cov --workspace --fail-under-lines 80；cargo audit；cargo check -p lingxi-engine -p lingxi-learning --target aarch64-apple-ios；uv run --directory tools/corpus pytest -q；python3 -m unittest discover -s tools/experiments/tests -v；git diff --check。保存退出码，环境故障记录并按权限重试，门禁不并行计时。
+- [ ] **Step 3: 门禁。** cargo fmt --all --check；cargo clippy --all-targets --all-features -- -D warnings；cargo test --workspace；cargo llvm-cov --workspace --fail-under-lines 80；cargo audit；cargo check -p engine -p learning --target aarch64-apple-ios；uv run --directory tools/corpus pytest -q；python3 -m unittest discover -s tools/experiments/tests -v；git diff --check。保存退出码，环境故障记录并按权限重试，门禁不并行计时。
 - [ ] **Step 4: 报告与审查。** 逐项映射设计验收到具名测试/真实结果；按Native请求独立整分支审查，修复后重跑受影响检查。生产/数据修复必须新build并重测受影响结果。
 - [ ] **Step 5: 账本与合入。** H02/H03/H20/H30/H32/H33/H34/H37有证据才关闭；H21/H26/H28写准备完成、E扫描开放；H35清理仍F。两仓分别提交，公开ff-only合main、主检出workspace tests；归档原始证据核对hash后清理worktree，不删主data历史输入，不push/PR。
 

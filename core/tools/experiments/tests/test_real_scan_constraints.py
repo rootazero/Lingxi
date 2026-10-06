@@ -1,6 +1,6 @@
 import unittest
-from lingxi_experiments.grid import ScanResult, choose_candidate
-from lingxi_experiments.scan_config import validate_grid
+from experiments.grid import ScanResult, choose_candidate
+from experiments.scan_config import validate_grid
 
 
 class RealScanConstraintsTests(unittest.TestCase):

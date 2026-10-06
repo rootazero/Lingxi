@@ -5,12 +5,12 @@ from pathlib import Path
 import tempfile
 import unittest
 from evidence_common import run_fixture, put
-from lingxi_experiments.json_io import sha256
+from experiments.json_io import sha256
 
 
 class EvidenceETest(unittest.TestCase):
     def api(self):
-        name = "lingxi_experiments.evidence_e"
+        name = "experiments.evidence_e"
         self.assertIsNotNone(importlib.util.find_spec(name), "E adapter missing")
         return importlib.import_module(name)
 

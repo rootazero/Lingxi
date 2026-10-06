@@ -4,7 +4,7 @@ import json
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from lingxi_corpus.clean import clean, is_good, iter_lccc_texts, iter_wiki_texts, sentences
+from corpus.clean import clean, is_good, iter_lccc_texts, iter_wiki_texts, sentences
 
 
 def fake_t2s(text: str) -> str:

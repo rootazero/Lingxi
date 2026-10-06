@@ -1,7 +1,7 @@
 # 2026-10-04 语音 Rust 内核决定
 
 - 状态：设计已在对话中逐节确认；书面 spec 待用户审阅
-- 详细规格：`../superpowers/specs/2026-10-04-lingxi-ai-design.md`（2026-10-04 修订）
+- 详细规格：`../superpowers/specs/2026-10-04-ai-design.md`（2026-10-04 修订）
 
 ## 背景
 

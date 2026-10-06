@@ -5,12 +5,12 @@ from pathlib import Path
 import tempfile
 import unittest
 from evidence_common import run_fixture, put
-from lingxi_experiments.json_io import sha256, load_json
+from experiments.json_io import sha256, load_json
 
 
 class EvidenceDTest(unittest.TestCase):
     def test_final_version_and_old_run_separate(self):
-        name = "lingxi_experiments.evidence_d"
+        name = "experiments.evidence_d"
         self.assertIsNotNone(importlib.util.find_spec(name), "D adapter missing")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -23,7 +23,7 @@ class EvidenceDTest(unittest.TestCase):
             self.assertEqual(len([g for g in groups if g["status"] == "superseded"]), 1)
 
     def test_summary_rows_attach_to_run_and_reject_mismatch(self):
-        api = importlib.import_module("lingxi_experiments.evidence_d")
+        api = importlib.import_module("experiments.evidence_d")
         self.assertTrue(hasattr(api, "attach_summary"), "summary attachment missing")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -47,7 +47,7 @@ class EvidenceDTest(unittest.TestCase):
                 api.attach_summary(groups, roots["ARCHIVE"])
 
     def test_matrix_selected_rows_exclude_same_directory_success_retry(self):
-        api = importlib.import_module("lingxi_experiments.evidence_d")
+        api = importlib.import_module("experiments.evidence_d")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             first, roots, mappings = run_fixture(root, "fixture-v3/spelling-matrix/subrun-00001")

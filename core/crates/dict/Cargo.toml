@@ -1,0 +1,20 @@
+[package]
+name = "dict"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "词库：排序音节键上的区间收窄查询，TSV 或 .lx"
+
+[lints]
+workspace = true
+
+[dependencies]
+format.workspace = true
+pinyin.workspace = true
+thiserror.workspace = true
+zerocopy.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true

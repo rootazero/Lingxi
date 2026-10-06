@@ -1,7 +1,7 @@
 """原创、完整的磁盘证据固定件；不使用外部词库。"""
 import json
 from pathlib import Path
-from lingxi_experiments.json_io import sha256
+from experiments.json_io import sha256
 
 
 def put(path, value):

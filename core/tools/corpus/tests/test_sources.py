@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from lingxi_corpus.sources import load_sources
+from corpus.sources import load_sources
 
 ROOT = Path(__file__).resolve().parents[1]
 

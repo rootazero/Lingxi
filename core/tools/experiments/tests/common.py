@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 import subprocess
-from lingxi_experiments.json_io import sha256
+from experiments.json_io import sha256
 
 
 def git(repo, *args):
@@ -34,7 +34,7 @@ def fake_build(argv, **kwargs):
 
 
 def inputs(root, mode="cold"):
-    from lingxi_experiments.manifest import load_manifest, validate_inputs
+    from experiments.manifest import load_manifest, validate_inputs
     data = root/"输入 数据.tsv"
     data.write_text("好的\thaode\thcde\n")
     dictionary = root/"dictionary.lx"
@@ -62,9 +62,9 @@ def inputs(root, mode="cold"):
 
 def fake_eval(argv, **kwargs):
     output = Path(argv[argv.index("--report-json")+1])
-    from lingxi_experiments.rows import read_rows
-    from lingxi_experiments.summary import totals
-    from lingxi_experiments.grid import DEFAULTS
+    from experiments.rows import read_rows
+    from experiments.summary import totals
+    from experiments.grid import DEFAULTS
     scheme = argv[argv.index("--scheme")+1]
     rows = read_rows(Path(argv[argv.index("--set")+1]))
     cases = [dict(data_row=r["data_row"],physical_line=r["physical_line"],reference=r["sentence"],

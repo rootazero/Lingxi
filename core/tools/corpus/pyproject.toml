@@ -1,5 +1,5 @@
 [project]
-name = "lingxi-corpus"
+name = "corpus"
 version = "0.1.0"
 description = "灵犀语料流水线：下载、繁转简、切句、留出"
 requires-python = ">=3.12"

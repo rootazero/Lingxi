@@ -1,0 +1,29 @@
+[package]
+name = "cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "灵犀核心引擎命令行：查询与评测"
+
+[[bin]]
+name = "lingxi"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+clap.workspace = true
+engine.workspace = true
+learning.workspace = true
+tempfile.workspace = true
+pinyin.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+dict.workspace = true
+engine = { workspace = true, features = ["testkit"] }
+learning = { workspace = true, features = ["testkit"] }
+tempfile.workspace = true

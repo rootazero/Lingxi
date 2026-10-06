@@ -8,7 +8,7 @@ import unittest
 
 class EvidencePathsTest(unittest.TestCase):
     def api(self):
-        name = "lingxi_experiments.evidence_paths"
+        name = "experiments.evidence_paths"
         self.assertIsNotNone(importlib.util.find_spec(name), "evidence paths missing")
         return importlib.import_module(name)
 

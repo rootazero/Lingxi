@@ -2,9 +2,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use lingxi_dict::Dictionary;
-use lingxi_format::{Container, META_TAG};
-use lingxi_lm::{LanguageModel, TAG_BOFF};
+use dict::Dictionary;
+use format::{Container, META_TAG};
+use lm::{LanguageModel, TAG_BOFF};
 
 use crate::error::Result;
 

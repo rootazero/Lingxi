@@ -117,8 +117,7 @@ fn neighbor_xiaohe_changes_only_its_encoded_column() {
         .collect();
     assert_eq!(changes, [offset]);
     assert!(
-        lingxi_pinyin::keyboard::neighbors(canonical[offset])
-            .contains(&columns[2].as_bytes()[offset])
+        pinyin::keyboard::neighbors(canonical[offset]).contains(&columns[2].as_bytes()[offset])
     );
     assert!(annotated(dir.path(), ANNOTATION, &extra).status.success());
     assert_eq!(

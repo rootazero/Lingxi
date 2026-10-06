@@ -6,10 +6,10 @@
 //!   表；多个对应取 id 最小者），全拼与小鹤都按改写后的音节生成；扰动位置 = 被改写音节的序号。
 //!
 //! 伪随机数用 SplitMix64（几行、无依赖）：同 seed、同输入、同词表 → 输出逐字节相同。
-use lingxi_pinyin::keyboard::neighbors;
+use pinyin::keyboard::neighbors;
 #[cfg(test)]
-use lingxi_pinyin::syllable;
-use lingxi_pinyin::{FuzzyMask, FuzzyRule, fuzzy_of};
+use pinyin::syllable;
+use pinyin::{FuzzyMask, FuzzyRule, fuzzy_of};
 
 use crate::error::{Error, Result};
 
@@ -133,7 +133,7 @@ pub fn fuzzy(ids: &[u16], mask: FuzzyMask) -> (Vec<u16>, Vec<usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lingxi_pinyin::syllable_id;
+    use pinyin::syllable_id;
 
     fn ids(text: &str) -> Vec<u16> {
         text.split(' ').map(|s| syllable_id(s).unwrap()).collect()

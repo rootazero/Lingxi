@@ -11,7 +11,7 @@
 - `FileLearner` 把句首上屏计入个人 n-gram，`<s>` 与普通前词共用一张表、一套 TSV 读写与容量淘汰逻辑（`crates/lingxi-learning/src/{learner,ngram,tsv/read,tsv/write,tables/mod}.rs`）。
 - `eval --learn` 的教学循环现在从句首开始教（不再省略首词的前文），使回归覆盖句首转移（`crates/lingxi-cli/src/commands/eval/learn.rs`）。
 - 新增/改写测试钉住句首翻转与落盘往返：`crates/lingxi-engine/tests/{learning,scorer_personal}.rs`、`crates/lingxi-learning/tests/{engine_roundtrip,properties}.rs`、`crates/lingxi-learning/src/tables/tests.rs`、`crates/lingxi-cli/tests/learning.rs`。
-- spec 修订 §7.2、§7.4、§8.1–8.3、§11.1、§11.2、§13（`docs/superpowers/specs/2026-09-19-lingxi-core-engine-design.md`）。
+- spec 修订 §7.2、§7.4、§8.1–8.3、§11.1、§11.2、§13（`docs/superpowers/specs/2026-09-19-core-engine-design.md`）。
 
 七个提交（`2aee6fb` spec 修订 → `755a199` 本次门槛复测前的最后一次代码/spec 补丁），diffstat：17 个文件，+463/−62 行。
 

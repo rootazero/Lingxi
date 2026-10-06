@@ -3,9 +3,9 @@ from dataclasses import replace
 import json
 import tempfile
 import unittest
-from lingxi_experiments.manifest import _lineage
-from lingxi_experiments.models import Dataset
-from lingxi_experiments.json_io import sha256
+from experiments.manifest import _lineage
+from experiments.models import Dataset
+from experiments.json_io import sha256
 
 
 class EligibleInputsTests(unittest.TestCase):

@@ -5,10 +5,10 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from lingxi_experiments.provenance import build
-from lingxi_experiments.runner import run
-from lingxi_experiments.models import RunConfig
-from lingxi_experiments.json_io import sha256
+from experiments.provenance import build
+from experiments.runner import run
+from experiments.models import RunConfig
+from experiments.json_io import sha256
 from tests.common import repository, inputs, fake_build, fake_eval
 
 

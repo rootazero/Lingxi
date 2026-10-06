@@ -1,10 +1,12 @@
 # 学习数据安全与句首保留标记 Implementation Plan
 
+> 2026-10-06 修订（单仓库迁移）：当前路径与 crate 名统一为 `core/` workspace 和短名；Rust 命令默认先从仓库根 `cd core`。算法 / API、原始提交与测量身份不变，历史文档文件名保留。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** 加载受阻时保全磁盘学习数据，并让 `<s>` 在正式数据生产和学习路径中仅表示句首前文。
 
-**Architecture:** 按表加载并记录结构化问题，FileLearner 在保存前统一检查不可覆盖状态。句首符号归 lingxi-format 所有，engine 和 lx-build 重导出；学习 TSV 与 vocab 入口统一校验合法位置。正常格式、评分和依赖方向保持不变。
+**Architecture:** 按表加载并记录结构化问题，FileLearner 在保存前统一检查不可覆盖状态。句首符号归 format 所有，engine 和 lx-build 重导出；学习 TSV 与 vocab 入口统一校验合法位置。正常格式、评分和依赖方向保持不变。
 
 **Tech Stack:** Rust 1.96.0 / edition 2024，现有 std::fs、thiserror、tempfile、proptest；不增加依赖。
 
@@ -18,7 +20,7 @@
 - “受保护实例继续提供已加载数据的查询，也可进行内存学习。”
 - “本批不提供阻塞期间内存增量的导出、回放或自动合并。”
 - “没有阻塞记录时仍按 `counts → ngram → words` 各自原子写。”
-- “本批保护 lx-build 正式生产路径及学习路径，不新增对既有 `.lx` 所有词文本的启动扫描，也不修改 `lingxi-dict` 通用构造 API。”
+- “本批保护 lx-build 正式生产路径及学习路径，不新增对既有 `.lx` 所有词文本的启动扫描，也不修改 `dict` 通用构造 API。”
 - Rust 库文件 I/O 只在加载/落盘入口；unsafe 不扩散到其他 crate；非测试代码禁 unwrap/expect；文件上限 800 行。
 - 中文文档和注释，英文标识符与提交类型；测试使用原创固定件，不引入外部词条。
 - 在公开仓库隔离工作树执行产品改动；保持主检出 data/，不清理、不重新构建真实词库。依据宿主环境的权限规则创建工作树。
@@ -36,20 +38,20 @@
 
 | 文件 | 操作与职责 |
 |---|---|
-| `docs/superpowers/specs/2026-09-19-lingxi-core-engine-design.md`、`CLAUDE.md` | 回写获批契约，纠正 TableSizes 与句首合入状态 |
-| `crates/lingxi-learning/src/tsv/load_report.rs` | 新建：LoadReport、LoadBlock、LoadBlockReason |
-| `crates/lingxi-learning/src/tsv/read.rs` | 字节读取、内容分类、表加载与报告归并；保留旧报告类型导出路径 |
-| `crates/lingxi-learning/src/tsv/quarantine.rs` | 新建私有模块：隔离目标查找与 rename；失败返回 io::Error |
-| `crates/lingxi-learning/src/tsv/read/tests.rs` | 从 read.rs 移出原测试并添加加载矩阵 |
-| `crates/lingxi-learning/src/learner.rs`、`learner/tests.rs` | 保存预检；原测试移出，新测试验证真实实例禁写 |
-| `crates/lingxi-learning/src/lib.rs`、`tsv/mod.rs` | 模块声明与公开重导出 |
-| `crates/lingxi-engine/src/learner.rs` | LearnError 新变体；句首常量重导出 |
-| `crates/lingxi-learning/tests/data_safety.rs` | 新建：真实 Engine/FileLearner 错误、目录快照、重新加载恢复 |
-| `crates/lingxi-cli/src/commands/eval/learn.rs`、`tests/learning_safety.rs` | 加载诊断、CLI 实际输出回归 |
-| `crates/lingxi-format/src/symbols.rs`、`src/lib.rs` | 唯一 SENTENCE_START 定义与导出 |
-| `crates/lingxi-engine/src/testkit.rs`、`tools/lx-build/src/counts.rs` | 共享测试辅助与计数别名消费共同符号 |
-| `crates/lingxi-learning/src/tsv/validation.rs` | 新建私有模块：文本、词、前文校验，无 I/O |
-| `crates/lingxi-learning/src/tsv/{read,write}.rs`、`src/tables/mod.rs` | 使用共同校验，保留 Raw 清链与句首语义 |
+| `docs/superpowers/specs/2026-09-19-core-engine-design.md`、`CLAUDE.md` | 回写获批契约，纠正 TableSizes 与句首合入状态 |
+| `crates/learning/src/tsv/load_report.rs` | 新建：LoadReport、LoadBlock、LoadBlockReason |
+| `crates/learning/src/tsv/read.rs` | 字节读取、内容分类、表加载与报告归并；保留旧报告类型导出路径 |
+| `crates/learning/src/tsv/quarantine.rs` | 新建私有模块：隔离目标查找与 rename；失败返回 io::Error |
+| `crates/learning/src/tsv/read/tests.rs` | 从 read.rs 移出原测试并添加加载矩阵 |
+| `crates/learning/src/learner.rs`、`learner/tests.rs` | 保存预检；原测试移出，新测试验证真实实例禁写 |
+| `crates/learning/src/lib.rs`、`tsv/mod.rs` | 模块声明与公开重导出 |
+| `crates/engine/src/learner.rs` | LearnError 新变体；句首常量重导出 |
+| `crates/learning/tests/data_safety.rs` | 新建：真实 Engine/FileLearner 错误、目录快照、重新加载恢复 |
+| `crates/cli/src/commands/eval/learn.rs`、`tests/learning_safety.rs` | 加载诊断、CLI 实际输出回归 |
+| `crates/format/src/symbols.rs`、`src/lib.rs` | 唯一 SENTENCE_START 定义与导出 |
+| `crates/engine/src/testkit.rs`、`tools/lx-build/src/counts.rs` | 共享测试辅助与计数别名消费共同符号 |
+| `crates/learning/src/tsv/validation.rs` | 新建私有模块：文本、词、前文校验，无 I/O |
+| `crates/learning/src/tsv/{read,write}.rs`、`src/tables/mod.rs` | 使用共同校验，保留 Raw 清链与句首语义 |
 | `tools/lx-build/src/vocab.rs`、`commands/import_tsv.rs` | 保留词条拒绝、词表读写预检 |
 | `tools/lx-build/src/{seed,report}.rs`、`commands/{import_rime,import_seed}.rs` | 容错导入丢弃原因与 reserved_text 统计 |
 | `tools/lx-build/tests/reserved_text.rs` | 新建：TSV、pack、Rime、seed 的 CLI 回归 |
@@ -67,7 +69,7 @@
 
 ### Task 1: 实现加载分类与保存前保护
 
-**Files:** 主规范、公开 CLAUDE.md；`crates/lingxi-learning/src/{lib,learner}.rs`、`src/learner/tests.rs`、`src/tsv/{mod,read,load_report,quarantine}.rs`、`src/tsv/read/tests.rs`；`crates/lingxi-engine/src/learner.rs`。
+**Files:** 主规范、公开 CLAUDE.md；`crates/learning/src/{lib,learner}.rs`、`src/learner/tests.rs`、`src/tsv/{mod,read,load_report,quarantine}.rs`、`src/tsv/read/tests.rs`；`crates/engine/src/learner.rs`。
 
 **Interfaces:**
 - Produces：spec §4 定义的 LoadReport/LoadBlock/LoadBlockReason、`LearnError::LoadBlocked { files: Vec<String> }`，字段、类型与派生按原文。
@@ -119,7 +121,7 @@ assert!(!learner.persist_hint()); // 按现有契约，尝试保存即清零次�
 
 - [x] **Step 3: 跑红灯并确认失败原因**
 
-Run：`cargo test -p lingxi-learning --lib`。Expected：新接口尚未定义导致编译失败，或缺保护行为导致断言失败；先排除测试代码本身的拼写/类型错误。记录失败与对应需求。
+Run：`cargo test -p learning --lib`。Expected：新接口尚未定义导致编译失败，或缺保护行为导致断言失败；先排除测试代码本身的拼写/类型错误。记录失败与对应需求。
 
 - [x] **Step 4: 实现接口与分支**
 
@@ -129,7 +131,7 @@ quarantine 用 `symlink_metadata` 查目录项（2026-09-27 审查修正：悬�
 
 - [x] **Step 5: 跑绿灯与接口兼容测试**
 
-Run：`cargo test -p lingxi-learning --lib`；`cargo test -p lingxi-engine --lib`。Expected：退出 0，旧 TSV/learner 测试和新矩阵均通过。
+Run：`cargo test -p learning --lib`；`cargo test -p engine --lib`。Expected：退出 0，旧 TSV/learner 测试和新矩阵均通过。
 
 - [x] **Step 6: 提交**
 
@@ -137,7 +139,7 @@ Run：`cargo test -p lingxi-learning --lib`；`cargo test -p lingxi-engine --lib
 
 ### Task 2: 验证宿主恢复并补 CLI 诊断
 
-**Files:** 新建 `crates/lingxi-learning/tests/data_safety.rs`、`crates/lingxi-cli/tests/learning_safety.rs`；修改 `crates/lingxi-cli/src/commands/eval/learn.rs`。
+**Files:** 新建 `crates/learning/tests/data_safety.rs`、`crates/cli/tests/learning_safety.rs`；修改 `crates/cli/src/commands/eval/learn.rs`。
 
 **Interfaces:**
 - Consumes：Task 1 的 LoadReport 与 LearnError，既有 Engine::persist/reset/persist_hint 和 FileLearner::open。
@@ -149,7 +151,7 @@ Run：`cargo test -p lingxi-learning --lib`；`cargo test -p lingxi-engine --lib
 
 ```rust
 assert!(engine.persist_hint());
-assert!(matches!(engine.persist(), Err(lingxi_engine::Error::Learning(LearnError::LoadBlocked { .. }))));
+assert!(matches!(engine.persist(), Err(engine::Error::Learning(LearnError::LoadBlocked { .. }))));
 assert_eq!(snapshot(dir), before);
 engine.reset();
 assert!(engine.persist_hint()); // 失败没有把 dirty 清掉。
@@ -172,7 +174,7 @@ assert!(!report_text.contains("密文哨兵")); // 表正文不得出现在诊�
 
 - [x] **Step 2: 跑红灯**
 
-Run：`cargo test -p lingxi-learning --test data_safety`；`cargo test -p lingxi-cli --test learning_safety`。Expected：Engine 行为在 Task 1 后可已通过；CLI 新诊断断言应失败，不能为制造红灯改坏实现。
+Run：`cargo test -p learning --test data_safety`；`cargo test -p cli --test learning_safety`。Expected：Engine 行为在 Task 1 后可已通过；CLI 新诊断断言应失败，不能为制造红灯改坏实现。
 
 - [x] **Step 3: 更新诊断并完成恢复验证**
 
@@ -180,7 +182,7 @@ Mount::note 追加每个阻塞文件的原因和上述固定说明，使用元�
 
 - [x] **Step 4: 跑绿灯**
 
-Run：重复 Step 2 两条命令，再运行 `cargo test -p lingxi-learning --test engine_roundtrip`、`cargo test -p lingxi-cli --test learning`。Expected：全部退出 0，原学习流程未退化。
+Run：重复 Step 2 两条命令，再运行 `cargo test -p learning --test engine_roundtrip`、`cargo test -p cli --test learning`。Expected：全部退出 0，原学习流程未退化。
 
 - [x] **Step 5: 提交**
 
@@ -188,10 +190,10 @@ Run：重复 Step 2 两条命令，再运行 `cargo test -p lingxi-learning --te
 
 ### Task 3: 统一句首常量和学习 TSV 校验
 
-**Files:** 新建 `crates/lingxi-format/src/symbols.rs`、`crates/lingxi-learning/src/tsv/validation.rs`；修改 format/lib.rs、engine/{learner,testkit}.rs、lx-build/counts.rs、learning/tsv/{mod,read,write}.rs、learning/tables/mod.rs 及其现有测试。
+**Files:** 新建 `crates/format/src/symbols.rs`、`crates/learning/src/tsv/validation.rs`；修改 format/lib.rs、engine/{learner,testkit}.rs、lx-build/counts.rs、learning/tsv/{mod,read,write}.rs、learning/tables/mod.rs 及其现有测试。
 
 **Interfaces:**
-- Produces：`lingxi_format::symbols::SENTENCE_START`，根重导出；engine::learner 同名重导出；`counts::START` 用 `pub use lingxi_format::SENTENCE_START as START`。
+- Produces：`format::symbols::SENTENCE_START`，根重导出；engine::learner 同名重导出；`counts::START` 用 `pub use format::SENTENCE_START as START`。
 - 内部校验：`text_ok(text: &str) -> bool`（原 TSV 普通文本规则）、`word_ok(text: &str) -> bool`（text_ok 且不等于句首标记）、`context_word_ok(text: &str, position: usize) -> bool`（text_ok、无空格且标记只能在 position 0）；均 pub(crate)，validation 模块不公开。
 - 公开 word_line/count_line/ngram_line 签名不变。实施裁决：调用者均改用共同的词/前文校验后，移除无人使用的 crate 私有 write::text_ok 重导出。
 
@@ -200,7 +202,7 @@ Run：重复 Step 2 两条命令，再运行 `cargo test -p lingxi-learning --te
 在 write.rs 测试新增 `reserved_marker_is_only_a_leading_context`：
 
 ```rust
-assert!(word_line(&[lingxi_engine::syllable_id("hao").unwrap()], "<s>", 1).is_none());
+assert!(word_line(&[engine::syllable_id("hao").unwrap()], "<s>", 1).is_none());
 assert!(count_line("<s>", 1.0, 1).is_none());
 assert!(ngram_line(&["我"], "<s>", 1).is_none());
 assert!(ngram_line(&["我", "<s>"], "你", 1).is_none());
@@ -212,7 +214,7 @@ read/tests.rs 对同一字段矩阵验证坏行计数及合法往返；write::re
 
 - [x] **Step 2: 跑红灯**
 
-Run：`cargo test -p lingxi-learning reserved_marker`。Expected：当前 word_line/count_line/ngram_line 接受非法标记，新断言失败。
+Run：`cargo test -p learning reserved_marker`。Expected：当前 word_line/count_line/ngram_line 接受非法标记，新断言失败。
 
 - [x] **Step 3: 实现唯一符号与共同校验**
 
@@ -220,7 +222,7 @@ Run：`cargo test -p lingxi-learning reserved_marker`。Expected：当前 word_l
 
 - [x] **Step 4: 验证学习与构建兼容**
 
-Run：`cargo test -p lingxi-format`；`cargo test -p lingxi-learning`；`cargo test -p lingxi-engine`；`cargo test -p lx-build counts::`。
+Run：`cargo test -p format`；`cargo test -p learning`；`cargo test -p engine`；`cargo test -p lx-build counts::`。
 
 Expected：均退出 0；`rg -n 'const (SENTENCE_START|START).*"<s>"' crates tools/lx-build/src` 只有 format/symbols.rs 的生产定义。
 
@@ -326,7 +328,7 @@ cargo fmt --all --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --workspace
 cargo llvm-cov --workspace --fail-under-lines 80
-cargo check -p lingxi-engine -p lingxi-learning --target aarch64-apple-ios
+cargo check -p engine -p learning --target aarch64-apple-ios
 cargo audit
 uv run --directory tools/corpus pytest -q
 git diff --check

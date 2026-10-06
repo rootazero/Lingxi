@@ -4,11 +4,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::Args;
+use dict::Dictionary;
 use foldhash::HashMap;
-use lingxi_dict::Dictionary;
-use lingxi_format::{Container, Kind, META_TAG, Meta, Source, Writer};
-use lingxi_lm::{LanguageModel, LmTables};
-use lingxi_pinyin::TABLE_HASH;
+use format::{Container, Kind, META_TAG, Meta, Source, Writer};
+use lm::{LanguageModel, LmTables};
+use pinyin::TABLE_HASH;
 
 use crate::counts::read_unigram;
 use crate::error::{Error, Result, write_bytes};
@@ -332,7 +332,7 @@ fn probe(dict: &Dictionary, model: &LanguageModel, word: &str) -> (String, Vec<(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lingxi_dict::ScoredEntry;
+    use dict::ScoredEntry;
 
     fn ids(pinyin: &str) -> Vec<u16> {
         crate::reading::syllable_ids(pinyin).unwrap()

@@ -3,7 +3,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from lingxi_experiments.grid import GRIDS, extensions, choose_candidate, expand_grid, ScanConfig, ScanResult
+from experiments.grid import GRIDS, extensions, choose_candidate, expand_grid, ScanConfig, ScanResult
 
 
 class GridTests(unittest.TestCase):

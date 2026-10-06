@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //! 开发标签必须对应可到达的真实引擎路径，而不只是数据里的字符串。
-use lingxi_engine::{Base, Engine, EngineConfig, KeyEvent};
-use lingxi_pinyin::{FuzzyMask, FuzzyRule};
+use engine::{Base, Engine, EngineConfig, KeyEvent};
+use pinyin::{FuzzyMask, FuzzyRule};
 
 #[test]
 fn spelling_dev_tags_have_real_scored_paths() {

@@ -1,0 +1,238 @@
+//! 前缀候选（spec §7.3 第 2 条）与统一归并（R2、R3）：从剩余键起点出发的每条音节路径查 base 与
+//! 用户两本词典，与补全候选合池后按 (覆盖键数, 完整匹配, 全 Exact, 用户词, 分数, id) 排序、按文本
+//! 去重。分数是 `Scorer::prefix_score`：转移分（§7.2 同一套），base 词另加个人权重。
+use std::collections::HashSet;
+
+use dict::WordId;
+
+use crate::config::EngineConfig;
+use crate::dag::paths_from;
+use crate::lexicon::{Lexicon, is_user};
+use crate::scorer::{Context, Scorer};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ranked {
+    pub word_id: WordId,
+    pub key_span: usize,
+    pub syllables: usize,
+    /// 路径上每条边都是 `Exact`（第一层）。
+    pub exact: bool,
+    /// 完整匹配：前缀词为真；补全词为假（它的键长于已输入部分，spec §7.3 R2）。
+    pub complete: bool,
+    pub score: f32,
+}
+
+impl Ranked {
+    /// 「用户词」排序项 = `is_user && all_exact`（R3）：经模糊音 / 纠错到达的用户词不享有优先。
+    pub fn user_first(&self) -> bool {
+        is_user(self.word_id) && self.exact
+    }
+}
+
+/// 前缀候选，已按统一归并键排好并去重（单独用时即前缀层的次序）。
+pub fn rank(scorer: &Scorer<'_>, config: &EngineConfig, keys: &[u8], ctx: Context) -> Vec<Ranked> {
+    let lexicon = scorer.lexicon();
+    let mut ranked = Vec::new();
+    for path in paths_from(
+        config.scheme,
+        &config.edge_options(),
+        keys,
+        0,
+        config.max_word_syllables,
+        config.max_paths_per_start,
+    ) {
+        let exact = path.spelling.is_exact();
+        for word_id in lexicon.lookup(&path.specs, usize::MAX) {
+            ranked.push(Ranked {
+                word_id,
+                key_span: path.key_end(),
+                syllables: path.specs.len(),
+                exact,
+                complete: true,
+                score: scorer.prefix_score(ctx, word_id, &path.spelling),
+            });
+        }
+    }
+    merge(ranked, &lexicon)
+}
+
+/// 统一归并键（spec §7.3，裁决 R2、R3）：`(覆盖键数 desc, 完整匹配 desc, 全 Exact desc,
+/// 用户词 desc, 分数 desc, 词 id asc)`，再按文本去重（先出现者保留）。
+pub fn merge(mut ranked: Vec<Ranked>, lexicon: &Lexicon<'_>) -> Vec<Ranked> {
+    ranked.sort_by(|a, b| {
+        b.key_span
+            .cmp(&a.key_span)
+            .then(b.complete.cmp(&a.complete))
+            .then(b.exact.cmp(&a.exact))
+            .then(b.user_first().cmp(&a.user_first()))
+            .then(b.score.total_cmp(&a.score))
+            .then(a.word_id.cmp(&b.word_id))
+    });
+    dedupe_by_text(lexicon, ranked)
+}
+
+fn dedupe_by_text(lexicon: &Lexicon<'_>, ranked: Vec<Ranked>) -> Vec<Ranked> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    ranked
+        .into_iter()
+        .filter(|r| {
+            lexicon
+                .text(r.word_id)
+                .is_some_and(|text| seen.insert(text))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base::Base;
+    use crate::learner::Learner;
+    use crate::testkit::{FakeLearner, sample_base_with_lm, sample_dictionary, user_dictionary};
+    use pinyin::InputScheme;
+
+    fn ranked(base: &Base, scheme: &str, keys: &[u8], ctx: Context) -> Vec<Ranked> {
+        let config = EngineConfig::new(InputScheme::by_name(scheme).unwrap());
+        rank(&Scorer::for_base(base, &config), &config, keys, ctx)
+    }
+
+    fn texts<'a>(base: &'a Base, ranked: &[Ranked]) -> Vec<&'a str> {
+        ranked
+            .iter()
+            .map(|r| base.dict.text(r.word_id).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn longest_cover_first_then_probability() {
+        let base = Base::from_dictionary(sample_dictionary());
+        let r = ranked(&base, "xiaohe", b"hcde", Context::Start);
+        assert_eq!(
+            texts(&base, &r),
+            vec!["好的", "好得", "好", "号", "豪", "浩", "耗"]
+        );
+        assert_eq!(r[0].key_span, 4);
+        assert!(r[0].exact && r[0].syllables == 2);
+    }
+
+    #[test]
+    fn exact_tier_precedes_abbreviated_matches() {
+        let base = Base::from_dictionary(sample_dictionary());
+        let r = ranked(&base, "quanpin", b"xian", Context::Start);
+        assert_eq!(texts(&base, &r), vec!["先", "西安", "线", "想", "西", "行"]);
+        assert!(r[0].exact && r[1].exact && r[2].exact && !r[3].exact);
+        assert_eq!(r[1].syllables, 2);
+    }
+
+    #[test]
+    fn context_bigram_reorders_within_a_tier() {
+        let base = sample_base_with_lm();
+        let wo = base.dict.entries().find(|e| e.text == "我").unwrap().id;
+        let r = ranked(&base, "quanpin", b"xian", Context::Word(wo));
+        // 我→线 -0.2 命中，先/西安 回退：线 升到精确层第一
+        assert_eq!(&texts(&base, &r)[..3], ["线", "先", "西安"]);
+    }
+
+    #[test]
+    fn no_candidates_for_unreadable_keys_or_empty() {
+        let base = Base::from_dictionary(sample_dictionary());
+        assert!(ranked(&base, "quanpin", b"iu", Context::Start).is_empty());
+        assert!(ranked(&base, "quanpin", b"", Context::Start).is_empty());
+    }
+
+    #[test]
+    fn correction_words_fall_into_the_second_tier() {
+        // 开纠错：g→h 把 gao 纠成 hao，「好」等以纠错词出现，只进第二层；
+        // 全精确的「高 gao」权重低于「好」，仍在第一层领先
+        let base = Base::from_dictionary(sample_dictionary());
+        let mut corrected = EngineConfig::new(InputScheme::QuanPin);
+        corrected.correction_enabled = true;
+        let r = rank(
+            &Scorer::for_base(&base, &corrected),
+            &corrected,
+            b"gao",
+            Context::Start,
+        );
+        assert_eq!(&texts(&base, &r)[..6], ["高", "好", "号", "豪", "浩", "耗"]);
+        assert!(r[0].exact);
+        assert!(r[1..].iter().all(|x| !x.exact));
+        // 默认关纠错：没有这些候选
+        assert!(!texts(&base, &ranked(&base, "quanpin", b"gao", Context::Start)).contains(&"好"));
+    }
+
+    fn with_user<'a>(
+        base: &'a Base,
+        learner: &'a FakeLearner,
+        config: &EngineConfig,
+    ) -> Scorer<'a> {
+        let learner: &dyn Learner = learner;
+        Scorer::for_engine(base, Some(learner), config)
+    }
+
+    #[test]
+    fn exact_user_words_lead_their_span_but_not_via_correction() {
+        let base = Base::from_dictionary(sample_dictionary());
+        let learner = FakeLearner {
+            user: Some(user_dictionary(&[("豪的", "hao de")])),
+            ..FakeLearner::default()
+        };
+        let config = EngineConfig::new(InputScheme::QuanPin);
+        let scorer = with_user(&base, &learner, &config);
+        let r = rank(&scorer, &config, b"haode", Context::Start);
+        let lexicon = scorer.lexicon();
+        let texts: Vec<&str> = r.iter().map(|x| lexicon.text(x.word_id).unwrap()).collect();
+        // R3：同覆盖键数的第一层里用户词先于非用户词，哪怕它的分最低
+        assert_eq!(&texts[..3], ["豪的", "好的", "好得"]);
+        assert!(r[0].user_first() && !r[1].user_first());
+        // 「纠错候选失去优先权」：经 g→h 纠错到达的用户词在第二层、按分数排
+        let mut corrected = config;
+        corrected.correction_enabled = true;
+        let scorer = with_user(&base, &learner, &corrected);
+        let r = rank(&scorer, &corrected, b"gaode", Context::Start);
+        let lexicon = scorer.lexicon();
+        let pos = |t: &str| {
+            r.iter()
+                .position(|x| lexicon.text(x.word_id) == Some(t))
+                .unwrap()
+        };
+        assert!(pos("好的") < pos("豪的"));
+        assert!(!r[pos("豪的")].user_first());
+    }
+
+    #[test]
+    fn merge_puts_completions_right_after_complete_words_of_the_same_span() {
+        let base = Base::from_dictionary(sample_dictionary());
+        let lexicon = Lexicon::new(&base.dict, None);
+        let id = |t: &str| base.dict.entries().find(|e| e.text == t).unwrap().id;
+        let item = |t: &str, key_span, complete, score| Ranked {
+            word_id: id(t),
+            key_span,
+            syllables: 2,
+            exact: true,
+            complete,
+            score,
+        };
+        let merged = merge(
+            vec![
+                item("中", 5, true, -1.0),
+                item("中华人民共和国", 8, false, 0.0),
+                item("中华", 8, true, -9.0),
+                // 与前缀词同文本的补全被去掉（完整匹配先出现）
+                item("中华", 8, false, 5.0),
+                // 完整匹配但非全 Exact：仍先于全 Exact 的补全（完整匹配先于全 Exact）
+                Ranked {
+                    exact: false,
+                    ..item("人民", 8, true, 10.0)
+                },
+            ],
+            &lexicon,
+        );
+        let texts: Vec<&str> = merged
+            .iter()
+            .map(|r| lexicon.text(r.word_id).unwrap())
+            .collect();
+        assert_eq!(texts, ["中华", "人民", "中华人民共和国", "中"]);
+        assert!(merged[0].complete && merged[1].complete && !merged[2].complete);
+        assert!(!merged[1].exact && merged[2].exact);
+    }
+}

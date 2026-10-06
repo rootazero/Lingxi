@@ -1,4 +1,4 @@
-from lingxi_corpus.heldout import clauses, is_heldout, split
+from corpus.heldout import clauses, is_heldout, split
 
 
 def test_is_heldout_is_deterministic_and_roughly_one_percent():

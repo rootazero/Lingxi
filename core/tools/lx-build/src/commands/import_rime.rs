@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use clap::Args;
-use lingxi_dict::FLAG_AMBIGUOUS;
-use lingxi_format::SENTENCE_START;
+use dict::FLAG_AMBIGUOUS;
+use format::SENTENCE_START;
 
 use crate::error::{Result, write_bytes};
 use crate::infer::{CharTable, PhraseTable, infer};

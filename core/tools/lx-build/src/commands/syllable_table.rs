@@ -1,7 +1,7 @@
 use std::io::{self, Write};
 
 use crate::error::{Error, Result};
-use lingxi_pinyin::{shuangpin::xiaohe::XIAOHE, syllable::SYLLABLES};
+use pinyin::{shuangpin::xiaohe::XIAOHE, syllable::SYLLABLES};
 
 pub fn run() -> Result<()> {
     let mut out = io::stdout().lock();

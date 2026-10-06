@@ -4,7 +4,7 @@
 - 状态：三节对话设计已获确认；本文待书面审阅，尚未批准实施。
 - 起点：公开仓库本地 `main` 的 `eea717d`。A 批学习数据安全修复已合入。
 - 范围：引擎历史欠账 B 批，处理已建用户词被同文本整句遮住后的学习归属，并复核真实词库补全的可达性。
-- 主规范：[引擎 v1 设计](2026-09-19-lingxi-core-engine-design.md) §7.3–7.5、§8.1–8.2、§11、§13。实施计划须将本设计回写主规范。
+- 主规范：[引擎 v1 设计](2026-09-19-core-engine-design.md) §7.3–7.5、§8.1–8.2、§11、§13。实施计划须将本设计回写主规范。
 
 ## 1. 意图与完成条件
 
@@ -62,8 +62,8 @@
 旧报告记载“中华人民共和国”在真实词库的补全位排第 523；那是在 R2 统一归并前取得，不能当作当前实现的失败。以 `main` 的 `eea717d` 运行当前源码对应的 CLI，并使用 `data/out/base.lx`（SHA-256 `e09a8a93d04066714457e331f4591bd9b564c885a8d60968c22f87b9192baa7b`）：
 
 ```sh
-cargo run --quiet -p lingxi-cli -- query zhonghuarenmin --scheme quanpin --dict data/out/base.lx --limit 10
-cargo run --quiet -p lingxi-cli -- query vshxrfmb --scheme xiaohe --dict data/out/base.lx --limit 10
+cargo run --quiet -p cli -- query zhonghuarenmin --scheme quanpin --dict data/out/base.lx --limit 10
+cargo run --quiet -p cli -- query vshxrfmb --scheme xiaohe --dict data/out/base.lx --limit 10
 ```
 
 两次输出的“中华人民共和国”均为第 4 位。当前实现已进入首页，B 批不新增补全名额或改变归并键。实施验收须在最终 B 代码下重复这两条命令，记录提交、词库哈希和排名；若结果变化，按实际原因复查，并在改排序前补独立设计。旧报告保留历史原值，由新报告标明其适用的构建与时点。

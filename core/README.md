@@ -1,30 +1,34 @@
-# lingxi-core
+# Lingxi Rust core
+
+单仓库的 `core/` Rust workspace，当前整体私有、未来整体公开；本目录不是独立仓库。内部 Cargo package / Rust crate 采用短名，CLI 二进制继续叫 `lingxi`。以下命令从单仓库根先执行 `cd core`（或在已有 `core/` 工作目录中直接运行）。
+
+2026-10-06 修订（单仓库迁移）：仅路径与命名变更，不改变算法 / API；文档文件名和历史评测保持原始身份。
 
 灵犀（Lingxi）中文输入法的核心引擎：平台无关的 Rust workspace，全拼 / 小鹤双拼到候选词。
 
-- 设计：`docs/superpowers/specs/2026-09-19-lingxi-core-engine-design.md`
+- 设计：`docs/superpowers/specs/2026-09-19-core-engine-design.md`
 - 计划：`docs/superpowers/plans/`
 
 ```bash
 cargo test --workspace
-cargo run -p lingxi-cli -- query hcde --scheme xiaohe --dict assets/sample/sample.tsv
+cargo run -p cli -- query hcde --scheme xiaohe --dict assets/sample/sample.tsv
 # 以下两条需要先 make all 生成 data/out/base.lx
-cargo run --release -p lingxi-cli -- query woxian --dict data/out/base.lx --explain --tune beam_width=4
-cargo run --release -p lingxi-cli -- eval --set assets/eval/hand-200.tsv --scheme xiaohe --dict data/out/base.lx --report /tmp/hand.md
+cargo run --release -p cli -- query woxian --dict data/out/base.lx --explain --tune beam_width=4
+cargo run --release -p cli -- eval --set assets/eval/hand-200.tsv --scheme xiaohe --dict data/out/base.lx --report /tmp/hand.md
 ```
 
 许可：MIT OR Apache-2.0。
 
 ## 组件
-- `crates/`：`lingxi-format`、`lingxi-pinyin`、`lingxi-dict`、`lingxi-lm`（只读语言模型）、`lingxi-engine`、`lingxi-cli`（`lingxi query` 与 `lingxi eval`）、`lingxi-ai`（AI 编排运行时公共领域类型，详见下节）
+- `crates/`：`format`、`pinyin`、`dict`、`lm`（只读语言模型）、`engine`、`cli`（`lingxi query` 与 `lingxi eval`）、`ai`（AI 编排运行时公共领域类型，详见下节）
 - `tools/lx-build`：数据生产命令行（导入、统计、打包 `.lx`）
 - `tools/corpus`：语料流水线（下载、繁转简切句、留出；Python + uv）
 
-## `lingxi-ai`：AI 编排运行时公共领域类型
+## `ai`：AI 编排运行时公共领域类型
 
-`lingxi-ai` 是宿主侧 AI 编排运行时的**纯 Rust 领域类型层**，只暴露按值消费的纯状态机与 trait 边界，不解析文本、不直接调用模型、不接触音频 / 平台 API / 网络 / 系统时钟。所有实现模块（`continuation` / `error` / `privacy` / `provider` / `route` / `scheduler` / `session` / `transaction` / `types`）为私有；宿主只通过 `lingxi_ai::...` 根路径拿到类型。
+`ai` 是宿主侧 AI 编排运行时的**纯 Rust 领域类型层**，只暴露按值消费的纯状态机与 trait 边界，不解析文本、不直接调用模型、不接触音频 / 平台 API / 网络 / 系统时钟。所有实现模块（`continuation` / `error` / `privacy` / `provider` / `route` / `scheduler` / `session` / `transaction` / `types`）为私有；宿主只通过 `ai::...` 根路径拿到类型。
 
-设计位置见 [`docs/superpowers/specs/2026-10-04-lingxi-ai-design.md`](docs/superpowers/specs/2026-10-04-lingxi-ai-design.md)。完整 crate 契约与逐字段语义以 `crates/lingxi-ai/src/lib.rs` 的模块级文档为准。
+设计位置见 [`docs/superpowers/specs/2026-10-04-ai-design.md`](docs/superpowers/specs/2026-10-04-ai-design.md)。完整 crate 契约与逐字段语义以 `crates/ai/src/lib.rs` 的模块级文档为准。
 
 ### 公共 API 速览（根 re-export）
 
@@ -54,7 +58,7 @@ cargo run --release -p lingxi-cli -- eval --set assets/eval/hand-200.tsv --schem
 
 ### 门禁命令
 
-`lingxi-ai` 与其它 crate 共用同一套工作区门禁：
+`ai` 与其它 crate 共用同一套工作区门禁：
 
 ```bash
 cargo fmt --all --check
@@ -62,7 +66,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-`lingxi-ai` 自己的根路径 smoke test 见 `crates/lingxi-ai/tests/public_api.rs`，仅使用 `lingxi_ai::...` 根导出，验证宿主实际需要的根 re-export 与关键构造 / 状态机入口。
+`ai` 自己的根路径 smoke test 见 `crates/ai/tests/public_api.rs`，仅使用 `ai::...` 根导出，验证宿主实际需要的根 re-export 与关键构造 / 状态机入口。
 
 ## 开发门禁
 
@@ -72,7 +76,7 @@ cargo clippy --all-targets --all-features -- -D warnings
 cargo test --workspace
 cargo llvm-cov --workspace --fail-under-lines 80
 cargo audit
-cargo check -p lingxi-engine --target aarch64-apple-ios
+cargo check -p engine --target aarch64-apple-ios
 ```
 
 ## 数据生产

@@ -19,7 +19,7 @@ def index():
 
 class EvidenceModelsTest(unittest.TestCase):
     def validate(self, value):
-        name = "lingxi_experiments.evidence_models"
+        name = "experiments.evidence_models"
         self.assertIsNotNone(importlib.util.find_spec(name), "index contract missing")
         importlib.import_module(name).validate_index(value)
 

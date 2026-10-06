@@ -1,7 +1,7 @@
 //! `import-tsv`：计划 1 的三列 TSV → vocab.tsv。先验按同文本权重占比。
 use std::path::Path;
 
-use lingxi_dict::tsv::parse_tsv;
+use dict::tsv::parse_tsv;
 
 use crate::error::{Result, read_to_string};
 use crate::vocab::{VocabEntry, assign_priors, write_vocab};

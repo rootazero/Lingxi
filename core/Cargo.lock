@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "ai"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
 name = "anstream"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -135,6 +143,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
+name = "cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "dict",
+ "engine",
+ "learning",
+ "pinyin",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "colorchoice"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -185,6 +207,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dict"
+version = "0.1.0"
+dependencies = [
+ "format",
+ "pinyin",
+ "proptest",
+ "tempfile",
+ "thiserror",
+ "zerocopy",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -199,6 +233,20 @@ name = "either"
 version = "1.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "252afb9ae5eaa683babdc6a068b3f5726eb19e05070c731f9b2a23a7c3e8ed34"
+
+[[package]]
+name = "engine"
+version = "0.1.0"
+dependencies = [
+ "dict",
+ "engine",
+ "format",
+ "lm",
+ "pinyin",
+ "proptest",
+ "tempfile",
+ "thiserror",
+]
 
 [[package]]
 name = "errno"
@@ -227,6 +275,16 @@ name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
+
+[[package]]
+name = "format"
+version = "0.1.0"
+dependencies = [
+ "memmap2",
+ "tempfile",
+ "thiserror",
+ "zerocopy",
+]
 
 [[package]]
 name = "generic-array"
@@ -280,93 +338,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
+name = "learning"
+version = "0.1.0"
+dependencies = [
+ "dict",
+ "engine",
+ "foldhash",
+ "learning",
+ "proptest",
+ "tempfile",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.189"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
-
-[[package]]
-name = "lingxi-ai"
-version = "0.1.0"
-dependencies = [
- "proptest",
- "thiserror",
-]
-
-[[package]]
-name = "lingxi-cli"
-version = "0.1.0"
-dependencies = [
- "clap",
- "lingxi-dict",
- "lingxi-engine",
- "lingxi-learning",
- "lingxi-pinyin",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "lingxi-dict"
-version = "0.1.0"
-dependencies = [
- "lingxi-format",
- "lingxi-pinyin",
- "proptest",
- "tempfile",
- "thiserror",
- "zerocopy",
-]
-
-[[package]]
-name = "lingxi-engine"
-version = "0.1.0"
-dependencies = [
- "lingxi-dict",
- "lingxi-engine",
- "lingxi-format",
- "lingxi-lm",
- "lingxi-pinyin",
- "proptest",
- "tempfile",
- "thiserror",
-]
-
-[[package]]
-name = "lingxi-format"
-version = "0.1.0"
-dependencies = [
- "memmap2",
- "tempfile",
- "thiserror",
- "zerocopy",
-]
-
-[[package]]
-name = "lingxi-learning"
-version = "0.1.0"
-dependencies = [
- "foldhash",
- "lingxi-dict",
- "lingxi-engine",
- "lingxi-learning",
- "proptest",
- "tempfile",
-]
-
-[[package]]
-name = "lingxi-lm"
-version = "0.1.0"
-dependencies = [
- "lingxi-format",
- "thiserror",
- "zerocopy",
-]
-
-[[package]]
-name = "lingxi-pinyin"
-version = "0.1.0"
 
 [[package]]
 name = "linux-raw-sys"
@@ -375,16 +362,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
+name = "lm"
+version = "0.1.0"
+dependencies = [
+ "format",
+ "thiserror",
+ "zerocopy",
+]
+
+[[package]]
 name = "lx-build"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "dict",
+ "engine",
  "foldhash",
- "lingxi-dict",
- "lingxi-engine",
- "lingxi-format",
- "lingxi-lm",
- "lingxi-pinyin",
+ "format",
+ "lm",
+ "pinyin",
  "rayon",
  "serde",
  "serde_json",
@@ -428,6 +424,10 @@ name = "once_cell_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
+
+[[package]]
+name = "pinyin"
+version = "0.1.0"
 
 [[package]]
 name = "ppv-lite86"

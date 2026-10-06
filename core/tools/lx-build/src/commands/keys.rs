@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use clap::Args;
 use foldhash::HashMap;
-use lingxi_pinyin::shuangpin::xiaohe::XIAOHE;
-use lingxi_pinyin::syllable;
+use pinyin::shuangpin::xiaohe::XIAOHE;
+use pinyin::syllable;
 
 use super::perturb::{self, Perturb, SplitMix64};
 use crate::counts::read_unigram;

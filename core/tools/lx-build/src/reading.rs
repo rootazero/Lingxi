@@ -1,5 +1,5 @@
 //! 读音归一：去声调、`ü → v`、小写，再查音节表。任何映射不到的字符让整个音节失败。
-use lingxi_pinyin::syllable_id;
+use pinyin::syllable_id;
 
 /// 一个带声调的字母 → 无声调小写字母；ASCII 字母原样；其余 None。
 fn plain_letter(ch: char) -> Option<char> {

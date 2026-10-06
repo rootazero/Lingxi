@@ -1,9 +1,9 @@
 //! 文本级二元计数 → 槽级 CSR：按读音先验拆分、最小次数、每行上限、JM 插值。
 use std::path::Path;
 
+use dict::{Dictionary, WordId};
 use foldhash::HashMap;
-use lingxi_dict::{Dictionary, WordId};
-use lingxi_lm::LmTables;
+use lm::LmTables;
 
 use crate::counts::{START, for_each_bigram};
 use crate::error::Result;
@@ -140,8 +140,8 @@ fn finish_row(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lingxi_dict::ScoredEntry;
-    use lingxi_lm::LanguageModel;
+    use dict::ScoredEntry;
+    use lm::LanguageModel;
 
     fn ids(pinyin: &str) -> Vec<u16> {
         crate::reading::syllable_ids(pinyin).unwrap()

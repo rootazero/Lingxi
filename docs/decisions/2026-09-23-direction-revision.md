@@ -1,6 +1,6 @@
 # 2026-09-23 方向修订决定
 
-详见 `../superpowers/specs/2026-09-23-lingxi-direction-revision-design.md`。输入：`../research/架构定位.md`、`../research/AI定位.md`。
+详见 `../superpowers/specs/2026-09-23-direction-revision-design.md`。输入：`../research/架构定位.md`、`../research/AI定位.md`。
 
 | # | 分岔 | 决定 | 一句话理由 |
 |---|---|---|---|

@@ -1,6 +1,6 @@
 //! 把文本级语料计数落到读音槽：乘先验、加 rime 权重伪计数、多音阈值、裁剪，得到每槽 logp。
+use dict::{FLAG_AMBIGUOUS, ScoredEntry};
 use foldhash::HashMap;
-use lingxi_dict::{FLAG_AMBIGUOUS, ScoredEntry};
 
 use crate::vocab::VocabEntry;
 
@@ -133,7 +133,7 @@ fn finish(kept: Vec<Effective>, stats: &mut ScoreStats) -> Scored {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lingxi_dict::{FLAG_AMBIGUOUS, FLAG_INFERRED};
+    use dict::{FLAG_AMBIGUOUS, FLAG_INFERRED};
 
     fn entry(text: &str, pinyin: &str, weight: u32, prior: f32, flags: u8) -> VocabEntry {
         VocabEntry {

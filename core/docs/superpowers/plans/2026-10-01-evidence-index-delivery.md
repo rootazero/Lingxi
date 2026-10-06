@@ -6,7 +6,7 @@
 
 **Architecture:** 在现有 Python 实验包中新增只读历史索引入口，复用 JSON 与哈希模块，按 D/E 证据格式分别提取。Markdown 导航由 JSON 明细生成，原始收据通过独立路径映射核验。产物整理采用清单驱动的隔离操作，远端发布独立记状态。
 
-**Tech Stack:** Python 标准库、unittest、现有 lingxi_experiments、Rust workspace 工程门禁、Git worktree；不新增依赖。
+**Tech Stack:** Python 标准库、unittest、现有 experiments、Rust workspace 工程门禁、Git worktree；不新增依赖。
 
 **Spec:** `docs/superpowers/specs/2026-10-01-evidence-index-delivery-design.md`（已批准）。
 
@@ -38,7 +38,7 @@
 
 | 文件 | 责任 |
 |---|---|
-| `tools/experiments/lingxi_experiments/evidence_paths.py` | 原路径、归档路径与公开符号根的映射及边界校验 |
+| `tools/experiments/experiments/evidence_paths.py` | 原路径、归档路径与公开符号根的映射及边界校验 |
 | `…/evidence_models.py` | 索引结构、版本、ID、状态及字段验证 |
 | `…/evidence_extract.py` | 通用收据、命令、输入与输出提取 |
 | `…/evidence_d.py`、`…/evidence_e.py` | D/E 归档布局适配与覆盖清单 |
@@ -114,8 +114,8 @@
 **Interfaces:** Consumes Task 3 `extract/verify`；产出 D coverage 报告及导航，供追溯与清理任务引用。
 
 - [ ] **Step 1:** 登记主检出 D 归档根、原 worktree→归档/源码/二进制的明确映射，保存本地 `data/f-sdd/d/mapping.json` 和 `roots.json`；读取原 build/command 记录确定前缀，不从文件名推测。
-- [ ] **Step 2:** Run `PYTHONPATH=tools/experiments python3 -m lingxi_experiments.evidence_index extract --batch d --repo . --archive "$LINGXI_MAIN/data/d-sdd" --mapping data/f-sdd/d/mapping.json --output docs/eval/indexes/2026-09-30-d-evidence.json`。`LINGXI_MAIN` 是账本登记的主检出绝对路径，仅用作环境变量。Expected：八组测量、六生成、12/150 控制链及准备/门禁均有证据定位。
-- [ ] **Step 3:** Run `PYTHONPATH=tools/experiments python3 -m lingxi_experiments.evidence_index verify --index docs/eval/indexes/2026-09-30-d-evidence.json --roots data/f-sdd/d/roots.json --scope full --report data/f-sdd/d/verification.json`；Expected：ok=true，missing/mismatches 为空；36 行统计逐行映射。失败则保留诊断，解决提取或证据定位问题后重试，不改原收据。
+- [ ] **Step 2:** Run `PYTHONPATH=tools/experiments python3 -m experiments.evidence_index extract --batch d --repo . --archive "$LINGXI_MAIN/data/d-sdd" --mapping data/f-sdd/d/mapping.json --output docs/eval/indexes/2026-09-30-d-evidence.json`。`LINGXI_MAIN` 是账本登记的主检出绝对路径，仅用作环境变量。Expected：八组测量、六生成、12/150 控制链及准备/门禁均有证据定位。
+- [ ] **Step 3:** Run `PYTHONPATH=tools/experiments python3 -m experiments.evidence_index verify --index docs/eval/indexes/2026-09-30-d-evidence.json --roots data/f-sdd/d/roots.json --scope full --report data/f-sdd/d/verification.json`；Expected：ok=true，missing/mismatches 为空；36 行统计逐行映射。失败则保留诊断，解决提取或证据定位问题后重试，不改原收据。
 - [ ] **Step 4:** 更新 D 报告链接和 Minor 处理证据，说明原记录本地忽略、公开索引可用性；只在覆盖和 full 通过后关闭该 Minor。
 - [ ] **Step 5:** 检查公开配置无机器路径、语料或私有内容，Run 全实验 unittest 及 diff check；Commit `docs: publish D configuration command and hash index`。
 
@@ -151,7 +151,7 @@
 - Produces: `inventory_candidates(repo: Path, candidates: list[Path], protected: set[Path]) -> dict`；每项含 bytes/SHA/用途/引用/重建入口/action，未知为 keep。
 - Produces: `quarantine_candidates(manifest: dict, repo: Path, destination: Path) -> dict`；只执行已登记 quarantine，当前 SHA/尺寸/文件类型复核，拒绝硬链接或越界/符号链接候选；移动日志允许恢复。
 - Produces: `restore_candidates(log: dict, repo: Path) -> None`；原位已占用则停止，不能覆盖新文件。
-- Produces: 独立 `python3 -m lingxi_experiments.evidence_cleanup` 子命令 `inventory --repo --candidates --protected --output`、`quarantine --repo --manifest --destination --log`、`restore --repo --log`；不提供递归永久删除入口。
+- Produces: 独立 `python3 -m experiments.evidence_cleanup` 子命令 `inventory --repo --candidates --protected --output`、`quarantine --repo --manifest --destination --log`、`restore --repo --log`；不提供递归永久删除入口。
 
 - [ ] **Step 1:** 写 `test_protected_reference_and_unknown_source_keep`：有效 base、唯一对照、收据引用不能隔离。写 `test_hardlink_or_changed_identity_aborts` 与 `test_restore_preserves_new_file`；Run 新文件 unittest，Expected：未实现失败。
 - [ ] **Step 2:** 实现上述接口并通过测试；隔离成功 bytes 写入 quarantined，不写入 freed；副本/hash 未确认、重建入口未确认的项目保持 keep。
@@ -163,7 +163,7 @@
 
 **Files:** Create `docs/eval/indexes/2026-10-01-delivery.md`；Modify F 私有结果；本地 `data/f-sdd/gates/`、`ledger/`、`integration.json`。
 
-- [ ] **Step 1:** Run 并分别归档 `cargo fmt --all --check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo test --workspace`、`python3 -m unittest discover -s tools/experiments/tests -v`、`uv run --directory tools/corpus pytest -q`、`cargo llvm-cov --workspace --fail-under-lines 80`、`cargo check -p lingxi-engine -p lingxi-learning --target aarch64-apple-ios`、`cargo audit` 和 `git diff --check`。Expected：退出 0、覆盖率 ≥80%；权限/网络失败按环境规则重试并保留原错误。
+- [ ] **Step 1:** Run 并分别归档 `cargo fmt --all --check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo test --workspace`、`python3 -m unittest discover -s tools/experiments/tests -v`、`uv run --directory tools/corpus pytest -q`、`cargo llvm-cov --workspace --fail-under-lines 80`、`cargo check -p engine -p learning --target aarch64-apple-ios`、`cargo audit` 和 `git diff --check`。Expected：退出 0、覆盖率 ≥80%；权限/网络失败按环境规则重试并保留原错误。
 - [ ] **Step 2:** 保存最终 JSON/配置/归档保护及用户文件哈希核验，检查公开路径与许可边界。交付报告列最终代码身份、门禁身份、D/E 历史测量源、质量失败、清理结果和未恢复历史缺口；不宣称性能重测。
 - [ ] **Step 3:** Commit `docs: record F verification and local delivery evidence`；运行 executing-plans 整分支最终审查：一名 fresh-context reviewer，最有能力模型，输入 spec/plan/BASE..HEAD/五项 Review Focus。按技能 regrade，Critical/Important 一次修补，每项 RED→GREEN，相关全套通过；Minor 如实登记。
 - [ ] **Step 4:** F 记录先归档到主检出 `data/f-sdd/`，保留原目录映射与 manifest，逐项 SHA 或 checksum dry-run 无差异。对主检出作 `--ff-only` 合入，复验 Rust/实验 Python 与公开索引；若产品代码未改，不重复历史性能测量。

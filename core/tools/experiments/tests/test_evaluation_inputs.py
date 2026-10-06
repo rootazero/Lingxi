@@ -7,7 +7,7 @@ import unittest
 class EvaluationInputsTests(unittest.TestCase):
     def module(self):
         try:
-            return importlib.import_module('lingxi_experiments.evaluation_inputs')
+            return importlib.import_module('experiments.evaluation_inputs')
         except ModuleNotFoundError:
             self.fail('real evaluation input preparation is missing')
 

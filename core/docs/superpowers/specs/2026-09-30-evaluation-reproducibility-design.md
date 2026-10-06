@@ -84,7 +84,7 @@ TSV 继续使用句子、全拼键、小鹤键三列；扰动可有第四列位�
 
 `tools/experiments/` 提供 `build`、`validate`、`run`、`scan`、`summarize` 子命令。JSON 配置记录 schema/recipe 版本、集合角色、输入路径与预期 SHA-256、scheme、engine tunes、学习模式和 learner 配置、种子及网格。路径相对配置文件解析，词库/外部集合通过本地配置指定；提交示例不包含用户绝对路径或外部数据内容。
 
-构建入口要求源仓库 tracked 内容及未跟踪源码干净，忽略的 data/target 不参与此判断。在专用空 target 目录执行 `cargo build --release --locked --offline -p lingxi-cli -p lx-build`，记录 HEAD、构建参数、Cargo.lock SHA、Rust/Cargo 版本与两个可执行文件 SHA-256。构建前后重新检查 HEAD 与源码状态，变化则失败。正式 run 只接受本工具生成且源码来源匹配的构建记录；手填来源或直接指定旧 target/release 二进制拒绝。当前源提交与记录不同须重建，不能只因可执行文件存在就复用。
+构建入口要求源仓库 tracked 内容及未跟踪源码干净，忽略的 data/target 不参与此判断。在专用空 target 目录执行 `cargo build --release --locked --offline -p cli -p lx-build`，记录 HEAD、构建参数、Cargo.lock SHA、Rust/Cargo 版本与两个可执行文件 SHA-256。构建前后重新检查 HEAD 与源码状态，变化则失败。正式 run 只接受本工具生成且源码来源匹配的构建记录；手填来源或直接指定旧 target/release 二进制拒绝。当前源提交与记录不同须重建，不能只因可执行文件存在就复用。
 
 run 开始前校验二进制、字典、数据、标注和配置哈希；结束后再次核对输入与二进制哈希。输入有变动时结果标为失败，不产出成功汇总。记录所有 argv、工作目录、退出码与 stdout/stderr；调用 subprocess 的参数数组，路径中空格无需 shell 转义。基线实验每行 reset 的协议照现有 CLI。
 

@@ -1,4 +1,5 @@
-# 数据生产流水线。全部产物在 data/（gitignore）。用法：make all；开发迭代：make all LIMIT=3000
+# 数据生产流水线。从单仓库根先 cd core，再 make all；开发迭代：make all LIMIT=3000。
+# 全部产物在当前 workspace 的 data/（gitignore），不是单仓库根目录。
 DATA    ?= data
 RAW     := $(DATA)/raw
 CORPUS  := $(DATA)/corpus
@@ -7,9 +8,9 @@ OUT     := $(DATA)/out
 LIMIT   ?=
 LIMIT_FLAG := $(if $(LIMIT),--limit $(LIMIT),)
 
-PY      := uv run --directory tools/corpus python -m lingxi_corpus.cli
+PY      := uv run --directory tools/corpus python -m corpus.cli
 LXB     := cargo run --release -q -p lx-build --
-LINGXI  := cargo run --release -q -p lingxi-cli --
+LINGXI  := cargo run --release -q -p cli --
 DATE    ?= $(shell date +%F)
 # base 变体：make base BASE_NAME=base-b4 PACK_FLAGS="--min-bigram 4"
 #           make base BASE_NAME=base-s512 BASE_SUCCESSORS=512（重建剪枝前的默认基线）
@@ -28,8 +29,8 @@ EXPERIMENTS ?= $(DATA)/experiments
 EXPERIMENT_CONFIG ?= $(EXPERIMENTS)/local.json
 BUILD_RECORD ?= $(EXPERIMENTS)/build-d/build.json
 NEIGHBOR_SCHEME ?= quanpin
-EXP := env PYTHONPATH=tools/experiments $(PYTHON3) -m lingxi_experiments
-# $(PY) 的工作目录是 tools/corpus，所以这个路径相对它；其余路径相对仓库根。
+EXP := env PYTHONPATH=tools/experiments $(PYTHON3) -m experiments
+# $(PY) 的工作目录是 tools/corpus，所以这个路径相对它；其余路径相对 Rust workspace core/。
 SOURCES := sources.toml
 RIME    := $(RAW)/rime-ice
 PYD     := $(RAW)/pinyin-data

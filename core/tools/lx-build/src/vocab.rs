@@ -1,10 +1,10 @@
 //! 五列 `vocab.tsv`：文本、音节名、权重、读音先验、flags。所有导入器写它，count/keys/pack 读它。
 use std::path::Path;
 
+use dict::{FLAG_AMBIGUOUS, FLAG_INFERRED, MAX_SYLLABLES, MAX_TEXT_BYTES};
 use foldhash::HashMap;
-use lingxi_dict::{FLAG_AMBIGUOUS, FLAG_INFERRED, MAX_SYLLABLES, MAX_TEXT_BYTES};
-use lingxi_format::SENTENCE_START;
-use lingxi_pinyin::syllable;
+use format::SENTENCE_START;
+use pinyin::syllable;
 
 #[cfg(test)]
 use crate::error::Error;

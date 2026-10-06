@@ -7,8 +7,8 @@ import unittest
 import subprocess
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from lingxi_experiments.manifest import load_manifest, validate_inputs, partition_rows, validate_output
-from lingxi_experiments.partition import RECIPE
+from experiments.manifest import load_manifest, validate_inputs, partition_rows, validate_output
+from experiments.partition import RECIPE
 
 
 class ManifestTests(unittest.TestCase):
@@ -27,7 +27,7 @@ class ManifestTests(unittest.TestCase):
             request.update(datasets=["spelling-dev"], schemes=["quanpin"], purpose="scan")
             config.write_text(json.dumps(request))
             validate_inputs(load_manifest(actual), config)
-            result = subprocess.run([sys.executable, "-m", "lingxi_experiments", "validate", "--config", str(config)],
+            result = subprocess.run([sys.executable, "-m", "experiments", "validate", "--config", str(config)],
                                     cwd=repo/"tools/experiments", capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)["status"], "valid")

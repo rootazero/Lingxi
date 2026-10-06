@@ -2,10 +2,10 @@ from pathlib import Path
 import json
 import tempfile
 import unittest
-from lingxi_experiments.json_io import sha256
-from lingxi_experiments.manifest import load_manifest, validate_inputs
-from lingxi_experiments.provenance import build
-from lingxi_experiments.scan import Matrix
+from experiments.json_io import sha256
+from experiments.manifest import load_manifest, validate_inputs
+from experiments.provenance import build
+from experiments.scan import Matrix
 from tests.common import repository, inputs, fake_build, fake_eval
 
 

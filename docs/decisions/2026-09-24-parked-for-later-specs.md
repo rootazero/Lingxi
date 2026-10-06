@@ -1,6 +1,6 @@
 # 2026-09-24 停放给后续 spec 的裁决项
 
-来源：2026-09-23 方向修订终审（`../superpowers/specs/2026-09-23-lingxi-direction-revision-design.md` §11 之外的三条建议）。这些不是已定的决定，而是**必须由指定子项目的 brainstorm 在第一轮回答**的问题；宪法 §9 的顺序不因它们改变，不在其他子项目里偷跑。每条裁决后在本文件追加「裁决」行并注明 spec 出处。
+来源：2026-09-23 方向修订终审（`../superpowers/specs/2026-09-23-direction-revision-design.md` §11 之外的三条建议）。这些不是已定的决定，而是**必须由指定子项目的 brainstorm 在第一轮回答**的问题；宪法 §9 的顺序不因它们改变，不在其他子项目里偷跑。每条裁决后在本文件追加「裁决」行并注明 spec 出处。
 
 | # | 归属 spec | 待裁决 | 为什么现在不定 |
 |---|---|---|---|
@@ -10,4 +10,4 @@
 
 追加规则：裁决后在下方追加一行 `- P<n> 裁决（YYYY-MM-DD）：<结论> — <spec 路径与节号>`。
 
-- P3 裁决（2026-09-24）：Rust 层不读时钟、不起线程；时间一律由宿主注入。引擎分期 4 用逻辑 tick（每次上屏加一）做衰减与落盘节奏，宿主看到 `Frame.persist_hint` 调 `Engine::persist()`；lingxi-ai 需要毫秒时由宿主把 `now_ms` 作为事件的一部分传入，Scheduler 是纯状态机，定时器由 Swift 持有 — 宪法 §6「时间由宿主注入」；引擎 spec `lingxi-core/docs/superpowers/specs/2026-09-19-lingxi-core-engine-design.md` §5.2、§8.3（2026-09-24 修订（分期 4））
+- P3 裁决（2026-09-24）：Rust 层不读时钟、不起线程；时间一律由宿主注入。引擎分期 4 用逻辑 tick（每次上屏加一）做衰减与落盘节奏，宿主看到 `Frame.persist_hint` 调 `Engine::persist()`；lingxi-ai 需要毫秒时由宿主把 `now_ms` 作为事件的一部分传入，Scheduler 是纯状态机，定时器由 Swift 持有 — 宪法 §6「时间由宿主注入」；引擎 spec `lingxi-core/docs/superpowers/specs/2026-09-19-core-engine-design.md` §5.2、§8.3（2026-09-24 修订（分期 4））

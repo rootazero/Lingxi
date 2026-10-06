@@ -1,8 +1,15 @@
 # macOS
 .DS_Store
 
-# lingxi-core 是独立的公开仓库（自带 .git），不在此仓库跟踪
-lingxi-core/
+# 单仓库 Rust workspace 可追踪；构建、外部数据和词库产物不入库
+/core/target/
+/core/data/
+/target/
+/data/
+*.lx
+
+# 本地迁移核对快照，不进入提交
+/.migration/
 
 # pi agent 会话与任务追踪数据，不进仓库
 .pi/

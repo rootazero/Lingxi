@@ -1,8 +1,8 @@
 //! 从规范读音派生按键；教学来源与 typed keys 保持分离。
 use super::records::RowRecord;
 use super::{encode, perturb};
-use lingxi_pinyin::{FUZZY_RULES, FuzzyMask, fuzzy_of};
 use perturb::{Perturb, SplitMix64};
+use pinyin::{FUZZY_RULES, FuzzyMask, fuzzy_of};
 
 pub fn render(
     data_row: usize,
@@ -51,7 +51,7 @@ pub fn render(
 fn apply_abbrev(row: &mut RowRecord, ids: &[u16]) -> Option<()> {
     let names = ids
         .iter()
-        .map(|&id| lingxi_pinyin::syllable(id))
+        .map(|&id| pinyin::syllable(id))
         .collect::<Option<Vec<_>>>()?;
     row.typed_quanpin = names.iter().filter_map(|s| s.chars().next()).collect();
     row.offsets = names
@@ -64,7 +64,7 @@ fn apply_abbrev(row: &mut RowRecord, ids: &[u16]) -> Option<()> {
 }
 
 fn apply_partial(row: &mut RowRecord, ids: &[u16]) -> Option<()> {
-    let last = lingxi_pinyin::syllable(*ids.last()?)?;
+    let last = pinyin::syllable(*ids.last()?)?;
     if last.len() > 1 {
         row.typed_quanpin.pop();
         row.offsets.push(row.typed_quanpin.len());
@@ -136,7 +136,7 @@ pub fn dropped(data_row: usize) -> RowRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lingxi_pinyin::syllable_id;
+    use pinyin::syllable_id;
 
     fn generate(names: &[&str], recipe: &str) -> RowRecord {
         let ids: Vec<u16> = names.iter().map(|s| syllable_id(s).unwrap()).collect();

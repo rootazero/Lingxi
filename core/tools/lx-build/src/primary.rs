@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use foldhash::HashMap;
-use lingxi_pinyin::syllable_id;
+use pinyin::syllable_id;
 
 use crate::error::{Result, read_to_string};
 use crate::infer::{SkippedLines, is_blank_or_comment, parse_codepoint_line};
@@ -171,7 +171,7 @@ mod tests {
     }
 
     fn id(name: &str) -> u16 {
-        lingxi_pinyin::syllable_id(name).unwrap()
+        pinyin::syllable_id(name).unwrap()
     }
 
     fn priors(entries: &[VocabEntry]) -> Vec<f32> {

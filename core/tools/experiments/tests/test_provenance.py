@@ -5,11 +5,29 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from lingxi_experiments.provenance import build, verify_build, load_build
+from experiments.provenance import build, verify_build, load_build, source_identity
 from tests.common import repository, fake_build, git
 
 
 class ProvenanceTests(unittest.TestCase):
+    def test_core_workspace_checks_whole_monorepo_without_cargo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = repository(Path(tmp))
+            core = repo/"core"
+            core.mkdir()
+            (repo/"Cargo.lock").rename(core/"Cargo.lock")
+            git(repo, "add", ".")
+            git(repo, "commit", "-qm", "move workspace")
+            identity = source_identity(core)
+            self.assertEqual(identity["source_commit"], git(repo, "rev-parse", "HEAD"))
+            (repo/"source.rs").write_text("root changed")
+            with self.assertRaisesRegex(ValueError, "dirty"):
+                source_identity(core)
+            git(repo, "checkout", "--", "source.rs")
+            (repo/"outside-core.txt").write_text("untracked root input")
+            with self.assertRaisesRegex(ValueError, "dirty"):
+                source_identity(core)
+
     def test_dirty_or_changed_source_cannot_build(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

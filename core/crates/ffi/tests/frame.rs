@@ -4,7 +4,7 @@
 // 二次 publish 后不再访问旧快照（Miri 下无 UB）。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use engine::{Candidate, CandidateKind, Frame, PreeditKind, PreeditSegment, TextRef};
+use engine::{Candidate, CandidateKind, Engine, Frame, PreeditKind, PreeditSegment, TextRef};
 use ffi::abi::*;
 use ffi::frame::FrameStore;
 
@@ -12,14 +12,27 @@ use ffi::frame::FrameStore;
 const STATIC_TEXTS: [&str; 3] = ["静态甲", "static_b", "第三"];
 
 /// 测试用 resolver：Static 查表，Owned 直接返回自身文本。
-fn resolve(text: &TextRef) -> &str {
-    match text {
+///
+/// 返回**拥有型** `Vec<u8>`（C1 修复）：`Engine::resolve` 把 self 与 text 生命期绑定，
+/// 捕获 engine 的闭包无法满足 `Fn(&TextRef) -> &str` 的 HRTB；返回拥有型 bytes 后
+/// 生命期无歧义。
+fn resolve(text: &TextRef) -> Vec<u8> {
+    let text = match text {
         TextRef::Static { word_id } => STATIC_TEXTS
             .get(*word_id as usize)
             .copied()
             .unwrap_or_default(),
         TextRef::Owned(owned) => owned.as_str(),
-    }
+    };
+    text.as_bytes().to_vec()
+}
+
+/// 编译期断言（C1 / Task 2d 接缝）：`publish` 的泛型签名必须接受 Task 2d 的真实闭包
+/// `|t| engine.resolve(t).as_bytes().to_vec()`。函数从不调用（`Engine` 构造需词典 fixture），
+/// 只参与类型检查；不改 `Engine`。
+#[allow(dead_code)]
+fn task_2d_resolver_closure_typechecks(engine: &Engine, store: &mut FrameStore, frame: &Frame) {
+    let _ptr = store.publish(frame, 0, 0, 0, 0, |t| engine.resolve(t).as_bytes().to_vec());
 }
 
 /// 读取 `LxBytes` 为拥有型字节；空表示返回空 `Vec`。
@@ -92,17 +105,17 @@ fn sample_frame() -> Frame {
 fn publish_maps_fields_text_and_kinds() {
     let mut store = FrameStore::new();
     let frame = sample_frame();
-    let ptr = store.publish(&frame, 42, resolve);
+    let ptr = store.publish(&frame, 42, 7, 3, 1, resolve);
     assert!(!ptr.is_null());
     let lx = unsafe { &*ptr };
 
     assert_eq!(lx.size, std::mem::size_of::<LxFrame>() as u32);
     assert_eq!(lx.version, LX_ABI_VERSION);
     assert_eq!(lx.session_id, 42);
-    // Track A 当前阶段：generation / window_start / highlight 固定写 0。
-    assert_eq!(lx.generation, 0);
-    assert_eq!(lx.window_start, 0);
-    assert_eq!(lx.highlight, 0);
+    // I2：generation / window_start / highlight 由参数写入，不再 hardcode 0。
+    assert_eq!(lx.generation, 7);
+    assert_eq!(lx.window_start, 3);
+    assert_eq!(lx.highlight, 1);
     assert_eq!(lx.preedit_count, 3);
     assert_eq!(lx.candidate_count, 5);
     assert_eq!(lx.has_more, 1);
@@ -114,8 +127,7 @@ fn publish_maps_fields_text_and_kinds() {
     assert!(lx.error_detail.ptr.is_null());
     assert_eq!(lx.error_detail.len, 0);
 
-    let preedit =
-        unsafe { std::slice::from_raw_parts(lx.preedit_ptr, lx.preedit_count as usize) };
+    let preedit = unsafe { std::slice::from_raw_parts(lx.preedit_ptr, lx.preedit_count as usize) };
     assert_eq!(unsafe { read_str(preedit[0].text) }, "ni");
     assert_eq!(preedit[0].kind, LX_PREEDIT_KIND_PENDING);
     assert_eq!(unsafe { read_str(preedit[1].text) }, "你");
@@ -148,7 +160,7 @@ fn publish_maps_fields_text_and_kinds() {
 fn empty_frame_has_null_pointers() {
     let mut store = FrameStore::new();
     let frame = Frame::default();
-    let ptr = store.publish(&frame, 7, resolve);
+    let ptr = store.publish(&frame, 7, 0, 0, 0, resolve);
     let lx = unsafe { &*ptr };
 
     assert_eq!(lx.session_id, 7);
@@ -167,7 +179,7 @@ fn empty_frame_has_null_pointers() {
 fn clear_resets_counts_and_pointers() {
     let mut store = FrameStore::new();
     let frame = sample_frame();
-    let _published = store.publish(&frame, 1, resolve);
+    let _published = store.publish(&frame, 1, 0, 0, 0, resolve);
     // clear 返回复位后的新指针；旧 publish 指针已失效，不得再解引用。
     let ptr = store.clear();
 
@@ -185,14 +197,13 @@ fn clear_resets_counts_and_pointers() {
 fn copied_bytes_survive_clear() {
     let mut store = FrameStore::new();
     let frame = sample_frame();
-    let ptr = store.publish(&frame, 1, resolve);
+    let ptr = store.publish(&frame, 1, 0, 0, 0, resolve);
     let lx = unsafe { &*ptr };
 
     let candidates =
         unsafe { std::slice::from_raw_parts(lx.candidates_ptr, lx.candidate_count as usize) };
     let owned_text = unsafe { read_str(candidates[1].text) };
-    let preedit =
-        unsafe { std::slice::from_raw_parts(lx.preedit_ptr, lx.preedit_count as usize) };
+    let preedit = unsafe { std::slice::from_raw_parts(lx.preedit_ptr, lx.preedit_count as usize) };
     let preedit_text = unsafe { read_str(preedit[0].text) };
 
     store.clear();
@@ -206,11 +217,11 @@ fn copied_bytes_survive_clear() {
 fn second_publish_does_not_touch_old_snapshot() {
     let mut store = FrameStore::new();
     let first = sample_frame();
-    let old = store.publish(&first, 1, resolve);
+    let old = store.publish(&first, 1, 0, 0, 0, resolve);
     assert!(!old.is_null());
 
     let second = Frame::default();
-    let fresh = store.publish(&second, 2, resolve);
+    let fresh = store.publish(&second, 2, 0, 0, 0, resolve);
 
     // 不通过 old 访问任何内容（其字节已被第二次 publish 复用/清空）。
     // 只校验新快照正确。

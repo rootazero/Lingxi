@@ -11,14 +11,15 @@
 //!   它们不是 `extern "C"`、无 `#[no_mangle]`，cbindgen 的显式 export 列表不含本类型，
 //!   因此 C ABI 头文件不会暴露它们。
 //!
-//! Track A 当前阶段字段 fallback（不自行新增 `Engine` 字段）：
-//! - `generation` 固定写 0：由后续 host session/process 负责；
-//! - `window_start` / `highlight` 固定写 0：由后续 `LxHostInner` 导航状态负责；
-//! - `error_stage` / `error_code` / `error_flags` / `error_detail` 清 0（无错误）。
+//! 展示层字段由调用方（Task 2d 的 `LxHostInner`）持有并逐次传入：
+//! - `generation` / `window_start` / `highlight` 由 `publish` 参数写入，**不再 hardcode 0**；
+//! - `error_stage` / `error_code` / `error_flags` / `error_detail` 正常发布时清 0（无错误）。
 //!
 //! 整数溢出策略：本模块不使用 `unwrap`/`expect`。所有 `usize → u32` 走 checked 转换；
 //! 一旦溢出（现实中不可达，向量总长受内存限制），`publish` 不 panic，而是发布一个
-//! 确定的空安全帧（全零计数 / 空指针），保证 ABI 视图始终自洽。
+//! **可检测的非 `OK`** 错误帧：保留 `session_id`，`error_stage = LX_STAGE_FRAME`、
+//! `error_code = LxStatus::Internal`、`error_flags = 0`，其余计数/指针/文本全空。
+//! `clear` 仍返回正常 `OK` 复位帧（不是错误）。
 
 use core::ptr;
 
@@ -27,8 +28,8 @@ use engine::{CandidateKind, Frame, PreeditKind, TextRef};
 use crate::abi::{
     LX_ABI_VERSION, LX_CAND_KIND_CHAR, LX_CAND_KIND_COMPLETION, LX_CAND_KIND_RAW,
     LX_CAND_KIND_SENTENCE, LX_CAND_KIND_WORD, LX_CAND_SOURCE_OWNED, LX_CAND_SOURCE_STATIC,
-    LX_PREEDIT_KIND_COMMITTED, LX_PREEDIT_KIND_PENDING, LX_PREEDIT_KIND_RAW, LxBytes,
-    LxCandidate, LxFrame, LxPreedit, LxStatus,
+    LX_PREEDIT_KIND_COMMITTED, LX_PREEDIT_KIND_PENDING, LX_PREEDIT_KIND_RAW, LX_STAGE_FRAME,
+    LxBytes, LxCandidate, LxFrame, LxPreedit, LxStatus,
 };
 
 /// 空字节表示：`ptr == NULL, len == 0`（ABI 约定）。
@@ -82,6 +83,18 @@ const fn empty_frame(session_id: u64) -> LxFrame {
     }
 }
 
+/// 一个可检测的内部错误帧：保留 `session_id`，其余计数/指针/文本全空。
+///
+/// 用于 `publish` 在计数/长度无法用 `u32` 表示时的安全降级——宿主可据
+/// `error_code != LxStatus::Ok` 判定失败，绝不会把降级帧误读为正常空帧。
+const fn internal_error_frame(session_id: u64) -> LxFrame {
+    let mut frame = empty_frame(session_id);
+    frame.error_stage = LX_STAGE_FRAME;
+    frame.error_code = LxStatus::Internal as u32;
+    frame.error_flags = 0;
+    frame
+}
+
 /// 从**已冻结**的 `scratch` 生成借用视图。
 ///
 /// 不变量：调用方保证 `offset + len <= scratch.len()`；`scratch` 此后不再增长
@@ -127,26 +140,58 @@ impl FrameStore {
         }
     }
 
+    /// 空存储是否处于 `OK` 状态（供测试区分「正常空帧」与「内部错误帧」）。
+    #[cfg(test)]
+    fn is_ok(&self) -> bool {
+        self.frame.error_code == LxStatus::Ok as u32
+    }
+
     /// 发布一帧：拥有 `engine_frame` 的全部文本并返回指向内部 `LxFrame` 的指针。
     ///
-    /// `resolve` 把 [`TextRef`] 解析为文本（Task 2d 传入 `|t| engine.resolve(t)`）；
-    /// `Static` 与 `Owned` 都经此解析。返回值只在下一次同 `store` 调用前有效。
+    /// `generation` / `window_start` / `highlight` 为宿主（Task 2d `LxHostInner`）
+    /// 持有的展示层状态，逐次写入帧头；不再 hardcode 0。
     ///
-    /// 若内部计数/长度溢出 `u32`（现实中不可达），不 panic，改为发布确定空安全帧。
-    pub fn publish<R>(&mut self, engine_frame: &Frame, session_id: u64, resolve: R) -> *const LxFrame
+    /// `resolve` 把 [`TextRef`] 解析为**拥有型** bytes（Task 2d 传入
+    /// `|t| engine.resolve(t).as_bytes().to_vec()`）；`Static` 与 `Owned` 都经此解析。
+    /// 之所以返回 `Vec<u8>` 而非 `&str`：`Engine::resolve<'a>(&'a self, &'a TextRef)` 把
+    /// self 与 text 的生命期绑定在一起，捕获 engine 的闭包无法满足 `Fn(&TextRef) -> &str`
+    /// 所需的 HRTB；让 resolver 交出拥有型 bytes 后闭包参数生命期无歧义，可如实编译。
+    /// 返回值只在下一次同 `store` 调用前有效。
+    ///
+    /// 若内部计数/长度溢出 `u32`（现实中不可达），不 panic，改为发布一个
+    /// **可检测的非 `OK`** 内部错误帧（见 [`internal_error_frame`]）。
+    pub fn publish<R>(
+        &mut self,
+        engine_frame: &Frame,
+        session_id: u64,
+        generation: u64,
+        window_start: u32,
+        highlight: u32,
+        resolve: R,
+    ) -> *const LxFrame
     where
-        R: Fn(&TextRef) -> &str,
+        R: Fn(&TextRef) -> Vec<u8>,
     {
-        match self.try_publish(engine_frame, session_id, resolve) {
+        match self.try_publish(
+            engine_frame,
+            session_id,
+            generation,
+            window_start,
+            highlight,
+            resolve,
+        ) {
             Some(frame) => frame,
-            None => self.publish_empty(session_id),
+            None => self.publish_internal_error(session_id),
         }
     }
 
-    /// 复位为确定空帧：计数 0、指针 null、`session_id` 清 0，并返回新帧指针。
+    /// 复位为正常（`OK`）空帧：计数 0、指针 null、`session_id` / `generation` /
+    /// `window_start` / `highlight` 清 0，并返回新帧指针。**不是错误帧**。
     ///
-    /// 应在下一次 `process` 前调用；返回指针与 [`Self::publish`] 遵循同一有效期
-    /// （下次同 `store` 调用前）。调用 `clear` 会使此前 `publish` 返回的指针失效。
+    /// 返回 `*const LxFrame` 而非 `()`：Stacked Borrows 下 `&mut self` 调用会使此前
+    /// `publish`/`clear` 返回的指针失效，若让测试经旧指针观测复位状态即为 UB（Miri 已实证）。
+    /// 返回复位后指针使调用方能在同一有效期契约内观测 `count=0 / null pointers`。
+    /// 返回指针与 [`Self::publish`] 遵循同一有效期（下次同 `store` 调用前）。
     pub fn clear(&mut self) -> *const LxFrame {
         self.scratch.clear();
         self.preedit_segments.clear();
@@ -155,12 +200,12 @@ impl FrameStore {
         ptr::addr_of!(self.frame)
     }
 
-    /// 发布空安全帧并返回其指针。
-    fn publish_empty(&mut self, session_id: u64) -> *const LxFrame {
+    /// 发布可检测的内部错误帧（保留 `session_id`），返回其指针。
+    fn publish_internal_error(&mut self, session_id: u64) -> *const LxFrame {
         self.scratch.clear();
         self.preedit_segments.clear();
         self.candidates.clear();
-        self.frame = empty_frame(session_id);
+        self.frame = internal_error_frame(session_id);
         ptr::addr_of!(self.frame)
     }
 
@@ -169,18 +214,20 @@ impl FrameStore {
         &mut self,
         engine_frame: &Frame,
         session_id: u64,
+        generation: u64,
+        window_start: u32,
+        highlight: u32,
         resolve: R,
     ) -> Option<*const LxFrame>
     where
-        R: Fn(&TextRef) -> &str,
+        R: Fn(&TextRef) -> Vec<u8>,
     {
         // 第一步：清空旧状态，随后先把**全部** bytes 拷进 scratch 并记录 (offset, len)。
         self.scratch.clear();
         self.preedit_segments.clear();
         self.candidates.clear();
 
-        let mut preedit_spans: Vec<(usize, usize)> =
-            Vec::with_capacity(engine_frame.preedit.len());
+        let mut preedit_spans: Vec<(usize, usize)> = Vec::with_capacity(engine_frame.preedit.len());
         for segment in &engine_frame.preedit {
             let offset = self.scratch.len();
             self.scratch.extend_from_slice(segment.text.as_bytes());
@@ -201,7 +248,7 @@ impl FrameStore {
             };
             let text = resolve(&candidate.text);
             let offset = self.scratch.len();
-            self.scratch.extend_from_slice(text.as_bytes());
+            self.scratch.extend_from_slice(&text);
             candidate_spans.push((offset, self.scratch.len() - offset));
             self.candidates.push(LxCandidate {
                 text: EMPTY_BYTES,
@@ -238,7 +285,7 @@ impl FrameStore {
         self.frame = LxFrame {
             size: core::mem::size_of::<LxFrame>() as u32,
             version: LX_ABI_VERSION,
-            generation: 0,
+            generation,
             session_id,
             preedit_ptr: if self.preedit_segments.is_empty() {
                 ptr::null()
@@ -253,8 +300,8 @@ impl FrameStore {
                 self.candidates.as_ptr()
             },
             candidate_count,
-            window_start: 0,
-            highlight: 0,
+            window_start,
+            highlight,
             truncated: u32::from(engine_frame.truncated),
             commit: commit_bytes,
             persist_hint: u32::from(engine_frame.persist_hint),
@@ -277,6 +324,9 @@ impl Default for FrameStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // 仅测试需要：生产路径不引用 `LX_STAGE_NONE`（正常帧直接写 0），
+    // 放在此处以避免非 test 构建的 unused import。
+    use crate::abi::LX_STAGE_NONE;
 
     #[test]
     fn bytes_view_degrades_on_overflow() {
@@ -301,5 +351,74 @@ mod tests {
         assert_eq!(view.len, 3);
         let read = unsafe { core::slice::from_raw_parts(view.ptr, view.len as usize) };
         assert_eq!(read, b"ell");
+    }
+
+    #[test]
+    fn internal_error_frame_is_detectable_non_ok() {
+        let frame = internal_error_frame(9);
+        assert_eq!(frame.session_id, 9);
+        assert_eq!(frame.error_stage, LX_STAGE_FRAME);
+        assert_eq!(frame.error_code, LxStatus::Internal as u32);
+        assert_eq!(frame.error_flags, 0);
+        assert_eq!(frame.preedit_count, 0);
+        assert_eq!(frame.candidate_count, 0);
+        assert!(frame.preedit_ptr.is_null());
+        assert!(frame.candidates_ptr.is_null());
+        assert!(frame.commit.ptr.is_null());
+        assert_eq!(frame.commit.len, 0);
+        assert!(frame.error_detail.ptr.is_null());
+        assert_eq!(frame.error_detail.len, 0);
+    }
+
+    #[test]
+    fn publish_internal_error_helper_sets_non_ok() {
+        let mut store = FrameStore::new();
+        // 模拟 try_publish 溢出后 publish 走的安全降级路径。
+        let ptr = store.publish_internal_error(77);
+        let lx = unsafe { &*ptr };
+        assert_eq!(lx.session_id, 77);
+        assert_eq!(lx.error_stage, LX_STAGE_FRAME);
+        assert_eq!(lx.error_code, LxStatus::Internal as u32);
+        assert_eq!(lx.error_flags, 0);
+        assert_eq!(lx.preedit_count, 0);
+        assert_eq!(lx.candidate_count, 0);
+        assert!(lx.preedit_ptr.is_null());
+        assert!(lx.candidates_ptr.is_null());
+        assert!(lx.commit.ptr.is_null());
+        assert!(!store.is_ok());
+    }
+
+    #[test]
+    fn normal_empty_publish_is_ok_not_internal() {
+        // 正常空帧（无溢出）不得误报 internal。
+        let mut store = FrameStore::new();
+        let frame = Frame::default();
+        let lx = unsafe { &*store.publish(&frame, 5, 0, 0, 0, |_| Vec::new()) };
+        assert_eq!(lx.error_code, LxStatus::Ok as u32);
+        assert_eq!(lx.error_stage, LX_STAGE_NONE);
+        assert_eq!(lx.error_flags, 0);
+        assert!(store.is_ok());
+    }
+
+    #[test]
+    fn clear_is_ok_reset_frame() {
+        let mut store = FrameStore::new();
+        let frame = Frame::default();
+        let _ = store.publish(&frame, 5, 0, 0, 0, |_| Vec::new());
+        let lx = unsafe { &*store.clear() };
+        assert_eq!(lx.error_code, LxStatus::Ok as u32);
+        assert_eq!(lx.error_stage, LX_STAGE_NONE);
+        assert_eq!(lx.session_id, 0);
+        assert!(store.is_ok());
+    }
+
+    #[test]
+    fn generation_window_and_highlight_are_written() {
+        let mut store = FrameStore::new();
+        let frame = Frame::default();
+        let lx = unsafe { &*store.publish(&frame, 3, 42, 9, 2, |_| Vec::new()) };
+        assert_eq!(lx.generation, 42);
+        assert_eq!(lx.window_start, 9);
+        assert_eq!(lx.highlight, 2);
     }
 }

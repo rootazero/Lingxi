@@ -249,7 +249,8 @@ pub(crate) unsafe fn decode_event(
 // frame.rs
 pub(crate) struct FrameStore {
     // 拥有所有文本 bytes（preedit text、candidate text、commit text、error detail）
-    // 通过 LxFrame 向宿主提供只读 view（有效期：下次同 handle 调用前）
+    // 通过 LxFrame 向宿主提供只读 view。
+    // 有效期：**同一 store 的下一次调用（publish 或 clear）使此前返回的全部指针失效**。
     scratch: Vec<u8>,
     preedit_segments: Vec<LxPreedit>,
     candidates: Vec<LxCandidate>,
@@ -257,13 +258,26 @@ pub(crate) struct FrameStore {
 }
 
 impl FrameStore {
-    pub(crate) fn publish(
+    /// `resolve` 把 `TextRef` 解析为**拥有型** bytes（Task 2d 传入
+    /// `|t| engine.resolve(t).as_bytes().to_vec()`）；`Static` 与 `Owned` 都经此解析。
+    /// 之所以交出 `Vec<u8>`：`Engine::resolve<'a>(&'a self, &'a TextRef)` 把 self 与 text
+    /// 生命期绑死，捕获 engine 的闭包无法满足 `Fn(&TextRef) -> &str` 所需的 HRTB。
+    /// `generation` / `window_start` / `highlight` 为宿主展示层状态，逐次写入帧头。
+    pub(crate) fn publish<R>(
         &mut self,
         engine_frame: &engine::Frame,  // Rust 内部 Frame 类型
         session_id: u64,
-    ) -> *const LxFrame;               // 指向 self.frame，生命周期与 self 绑定
+        generation: u64,
+        window_start: u32,
+        highlight: u32,
+        resolve: R,
+    ) -> *const LxFrame                 // 指向 self.frame，生命周期与 self 绑定
+    where
+        R: Fn(&TextRef) -> Vec<u8>;
 
-    pub(crate) fn clear(&mut self);    // 下一次 process 前调用
+    /// 返回复位后的**新**帧指针（不是 `()`）：`&mut self` 调用会使此前 publish 返回的
+    /// 指针失效，返回新指针让调用方在同一有效期契约内观测复位状态。
+    pub(crate) fn clear(&mut self) -> *const LxFrame; // 下一次 process 前调用
 }
 ```
 
@@ -307,9 +321,17 @@ struct LxHostInner {
     learner: learning::Learner,
     store:   FrameStore,
     session_id: u64,
+    // 展示层状态：宿主持有并逐次传给 store.publish。
+    generation:   u64,   // 每次 process 递增；写入帧头 generation
+    window_start: u32,   // 导航窗口起点（MovePage/MoveSelection 更新）
+    highlight:    u32,   // 当前高亮下标
 }
 // Box<LxHostInner> 以原始指针形式暴露为 lx_host
 ```
+
+`lx_host_process` / `lx_host_maintain` 调 `store.publish(&engine_frame, session_id, self.generation,
+self.window_start, self.highlight, |t| self.engine.resolve(t).as_bytes().to_vec())`；
+`process(Reset)` 调 `store.clear()` 并**使用返回的新指针**作为 `*out_frame`（旧指针已失效）。
 
 **Steps:**
 

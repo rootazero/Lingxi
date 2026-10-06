@@ -36,6 +36,10 @@ pub const MAX_PHONETIC_BYTES: usize = 4096;
 pub const MAX_REORDER_IDS: usize = MAX_CANDIDATE_ITEMS;
 /// `Confidence` 的最大 basis points（1.0）。
 pub const MAX_CONFIDENCE_BPS: u16 = 10_000;
+/// 纠错输入或替换文本的 UTF-8 字节上限。
+pub const MAX_CORRECTION_TEXT_BYTES: usize = 4096;
+/// 纠错建议最低展示置信度（basis points）。
+pub const MIN_CORRECTION_CONFIDENCE_BPS: u16 = 5000;
 
 // FNV-1a 64 位摘要参数：仅用于确定性身份校验，不宣称密码学安全。
 pub(crate) const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;

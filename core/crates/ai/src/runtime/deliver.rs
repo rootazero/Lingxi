@@ -10,6 +10,8 @@ pub enum DeliveryOutcome {
     Voice(crate::voice::VoiceOutcome),
     /// A result applied on the candidate channel.
     Candidate(CandidateDeliveryOutcome),
+    /// A result applied on the correction channel.
+    Correction(CorrectionDeliveryOutcome),
 }
 
 /// The structured outcome of a candidate-channel delivery.
@@ -25,6 +27,14 @@ pub enum CandidateDeliveryOutcome {
     /// The provider reported a non-timeout failure.
     ProviderFailed,
     /// The provider did not answer within its deadline.
+    ProviderTimedOut,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CorrectionDeliveryOutcome {
+    Applied,
+    Stale(crate::voice::DropReason),
+    ProviderFailed,
     ProviderTimedOut,
 }
 
@@ -55,6 +65,17 @@ impl Delivery {
     ) -> Self {
         Self {
             outcome: DeliveryOutcome::Voice(outcome),
+            effects,
+        }
+    }
+
+    /// Constructs a correction delivery with the given outcome and effects.
+    pub(crate) fn correction(
+        outcome: CorrectionDeliveryOutcome,
+        effects: Vec<crate::SchedulerEffect>,
+    ) -> Self {
+        Self {
+            outcome: DeliveryOutcome::Correction(outcome),
             effects,
         }
     }

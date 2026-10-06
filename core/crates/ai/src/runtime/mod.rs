@@ -6,14 +6,15 @@ mod voice;
 
 use crate::privacy::{PrivacyPolicy, RouteDecision};
 use crate::registry::RequestRegistry;
-use crate::runtime::deliver::{CandidateDeliveryOutcome, Delivery};
+use crate::runtime::deliver::{CandidateDeliveryOutcome, CorrectionDeliveryOutcome, Delivery};
 use crate::scheduler::Scheduler;
 use crate::voice::session::SessionStore;
 use crate::{
-    AiError, CandidateRankingInput, CandidateSnapshot, ContextWindow, Continuation, DropReason,
-    FinalOrigin, FinalText, Generation, Intent, PrivacyContext, ProviderOperation, ProviderOutput,
-    ProviderRequest, ProviderResult, ProviderStatus, RequestPrivacy, SchedulerConfig,
-    SchedulerEffect, Source, Track, VoiceStats,
+    AiError, BoundaryKind, BoundarySignal, CandidateRankingInput, CandidateSnapshot, ContextWindow,
+    Continuation, CorrectionInput, CorrectionSuggestion, DropReason, FinalOrigin, FinalText,
+    Generation, Intent, PrivacyContext, ProviderOperation, ProviderOutput, ProviderRequest,
+    ProviderResult, ProviderStatus, RequestPrivacy, SchedulerConfig, SchedulerEffect, Source,
+    Track, VoiceStats,
 };
 
 /// Scheduler、Provider request 记录与单活动语音会话的组合门面。
@@ -26,6 +27,7 @@ pub struct AiRuntime {
     pub(crate) session_store: SessionStore,
     registry: RequestRegistry,
     continuation: Option<Continuation>,
+    suggestion: Option<CorrectionSuggestion>,
     privacy_context: PrivacyContext,
     stats: VoiceStats,
 }
@@ -47,6 +49,7 @@ impl AiRuntime {
             session_store: SessionStore::new(),
             registry: RequestRegistry::new(),
             continuation: None,
+            suggestion: None,
             privacy_context: PrivacyContext::local_only(),
             stats: VoiceStats::default(),
         }
@@ -161,9 +164,97 @@ impl AiRuntime {
         self.record_effects(&effects, original_input, Some(session_id))
     }
 
-    /// 调度候选重排：以 Track B 防抖窗口产生独立 `WakeAt` / `ProviderRequest`。
+    /// 从边界和宿主提供的目标文本调度本地纠错 Track B。
+    pub fn apply_boundary(
+        &mut self,
+        signal: BoundarySignal,
+        text: String,
+        context: ContextWindow,
+    ) -> Vec<SchedulerEffect> {
+        if matches!(signal.kind(), BoundaryKind::ExplicitCorrection) {
+            return vec![self.scheduler_noop()];
+        }
+        let input = match CorrectionInput::new(
+            signal,
+            signal.target(),
+            text,
+            context,
+            RequestPrivacy::LocalOnly,
+        ) {
+            Ok(input) => input,
+            Err(_) => return vec![self.scheduler_noop()],
+        };
+        self.suggestion = None;
+        let previous = self.scheduler.current_generation();
+        let generation = Generation::new(self.generation.get().saturating_add(1));
+        let effects = self
+            .scheduler
+            .schedule_correction(generation, signal.now_ms(), input);
+        self.finish_scheduler_step(effects, previous, None, None)
+    }
+
+    #[must_use]
+    pub fn suggestion(&self) -> Option<&CorrectionSuggestion> {
+        self.suggestion.as_ref()
+    }
+
+    pub fn dismiss_suggestion(&mut self, suggestion_id: crate::SuggestionId) {
+        if self
+            .suggestion
+            .as_ref()
+            .is_some_and(|s| s.suggestion_id() == suggestion_id)
+        {
+            self.suggestion = None;
+        }
+    }
+
+    pub fn accept_suggestion(
+        &mut self,
+        suggestion_id: crate::SuggestionId,
+        transaction_id: crate::TransactionId,
+        target: crate::TargetSnapshot,
+        original_digest: crate::TextDigest,
+    ) -> Result<crate::PendingTransaction, AiError> {
+        let suggestion = self
+            .suggestion
+            .as_ref()
+            .filter(|suggestion| suggestion.suggestion_id() == suggestion_id)
+            .ok_or(AiError::EditTransactionStale {
+                transaction_id: transaction_id.get(),
+            })?;
+        if !suggestion.is_current(
+            self.generation,
+            suggestion.context_revision(),
+            &crate::TextTarget::new(target.session(), target.anchor(), target.head()),
+            original_digest,
+        ) {
+            return Err(AiError::EditTransactionStale {
+                transaction_id: transaction_id.get(),
+            });
+        }
+        Ok(crate::EditTransaction::begin_suggestion(
+            suggestion,
+            transaction_id,
+        ))
+    }
+
+    pub fn apply_accepted_edit(
+        &mut self,
+        transaction: &mut crate::EditTransaction,
+        target: &crate::TargetSnapshot,
+        replacement: String,
+    ) -> Result<crate::AppliedEdit, AiError> {
+        let digest = transaction
+            .original_digest()
+            .ok_or(AiError::EditTransactionStale { transaction_id: 0 })?;
+        let applied = transaction.apply_checked(&replacement, self.generation, target, digest)?;
+        self.generation = Generation::new(self.generation.get().saturating_add(1));
+        self.suggestion = None;
+        Ok(applied)
+    }
+
     ///
-    /// 候选只允许本地 provider；隐私固定为 `LocalOnly`，永不进入云端。新的
+    /// 候选只允许本地 provider;隐私固定为 `LocalOnly`,永不进入云端。新的
     /// 快照会取消同一槽位上的旧候选请求，且语音 Track B 占用时退回 L1。
     pub fn schedule_candidate_ranking(
         &mut self,
@@ -257,6 +348,11 @@ impl AiRuntime {
         // `VoiceStats`; they are handled on their own structured path.
         let candidate_snapshot = match record.request.operation() {
             ProviderOperation::CandidateRanking(input) => Some(input.snapshot().clone()),
+            ProviderOperation::Correction(input) => {
+                let target = input.target();
+                let digest = input.original_digest();
+                return Ok(self.deliver_correction(record, result, target, digest));
+            }
             ProviderOperation::Text { .. } => None,
         };
         if let Some(snapshot) = candidate_snapshot {
@@ -371,6 +467,58 @@ impl AiRuntime {
                     }
                 };
                 Delivery::candidate(outcome, Vec::new())
+            }
+        }
+    }
+
+    /// Applies a correction suggestion on its own channel.
+    fn deliver_correction(
+        &mut self,
+        record: crate::registry::RequestRecord,
+        result: ProviderResult,
+        target: crate::TextTarget,
+        original_digest: crate::TextDigest,
+    ) -> Delivery {
+        let request_id = result.request_id();
+        if result.generation() != record.request.generation() {
+            return Delivery::correction(
+                CorrectionDeliveryOutcome::Stale(DropReason::StaleGeneration),
+                Vec::new(),
+            );
+        }
+        let status = result.status().clone();
+        let output = result.into_output();
+        let suggestion = match (&status, output) {
+            (ProviderStatus::Succeeded, Some(ProviderOutput::Suggestion(suggestion)))
+                if suggestion.generation() == record.request.generation()
+                    && suggestion.target() == target
+                    && suggestion.original_digest() == original_digest
+                    && suggestion.context_revision() == record.request.context().revision()
+                    && suggestion.confidence().get()
+                        >= crate::constants::MIN_CORRECTION_CONFIDENCE_BPS =>
+            {
+                Some(suggestion)
+            }
+            _ => None,
+        };
+        self.registry.remove(request_id);
+        self.scheduler.reclaim_request(request_id);
+        match suggestion {
+            Some(suggestion) => {
+                self.suggestion = Some(suggestion.clone());
+                Delivery::correction(
+                    CorrectionDeliveryOutcome::Applied,
+                    vec![SchedulerEffect::CorrectionSuggestion(suggestion)],
+                )
+            }
+            None => {
+                let outcome = match status {
+                    ProviderStatus::TimedOut => CorrectionDeliveryOutcome::ProviderTimedOut,
+                    ProviderStatus::Succeeded | ProviderStatus::Failed(_) => {
+                        CorrectionDeliveryOutcome::ProviderFailed
+                    }
+                };
+                Delivery::correction(outcome, Vec::new())
             }
         }
     }

@@ -5,6 +5,7 @@ use crate::candidate::{CandidateReorder, CandidateSnapshot};
 use crate::constants::MAX_CONFIDENCE_BPS;
 use crate::context::{ContextBuffer, ContextWindow};
 use crate::continuation::Continuation;
+use crate::correction::{CorrectionInput, CorrectionSuggestion};
 use crate::voice::FinalText;
 use thiserror::Error;
 
@@ -135,6 +136,7 @@ impl CandidateRankingInput {
 pub enum ProviderOperation {
     Text { intent: IntentKind, input: String },
     CandidateRanking(CandidateRankingInput),
+    Correction(CorrectionInput),
 }
 
 /// Provider 成功时返回的结构化内容。
@@ -142,6 +144,7 @@ pub enum ProviderOperation {
 pub enum ProviderOutput {
     Text(String),
     CandidateReorder(CandidateReorder),
+    Suggestion(CorrectionSuggestion),
     Continuation(Continuation),
     FinalText(FinalText),
 }
@@ -244,7 +247,7 @@ impl ProviderRequest {
     pub const fn intent(&self) -> Option<IntentKind> {
         match &self.operation {
             ProviderOperation::Text { intent, .. } => Some(*intent),
-            ProviderOperation::CandidateRanking(_) => None,
+            ProviderOperation::CandidateRanking(_) | ProviderOperation::Correction(_) => None,
         }
     }
 
@@ -253,7 +256,7 @@ impl ProviderRequest {
     pub fn input(&self) -> Option<&str> {
         match &self.operation {
             ProviderOperation::Text { input, .. } => Some(input.as_str()),
-            ProviderOperation::CandidateRanking(_) => None,
+            ProviderOperation::CandidateRanking(_) | ProviderOperation::Correction(_) => None,
         }
     }
 

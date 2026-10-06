@@ -21,7 +21,7 @@
 //! 终态上的 `apply` 不修改事务状态；只在已经处于终态时返回 `EditTransactionStale`，
 //! 让调用方能继续观测到原本的状态（避免静默覆盖）。
 
-use crate::{AiError, Generation, SessionId};
+use crate::{AiError, Generation, SessionId, TextDigest};
 
 /// Edit Transaction 唯一标识。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -71,6 +71,7 @@ pub struct PendingTransaction {
     session: SessionId,
     anchor: Cursor,
     head: Cursor,
+    original_digest: TextDigest,
 }
 
 impl PendingTransaction {
@@ -86,6 +87,25 @@ impl PendingTransaction {
         session: SessionId,
         anchor: Cursor,
         head: Cursor,
+    ) -> Self {
+        Self::begin_with_digest(
+            transaction_id,
+            generation,
+            session,
+            anchor,
+            head,
+            TextDigest::new(0),
+        )
+    }
+
+    #[must_use]
+    pub fn begin_with_digest(
+        transaction_id: TransactionId,
+        generation: Generation,
+        session: SessionId,
+        anchor: Cursor,
+        head: Cursor,
+        original_digest: TextDigest,
     ) -> Self {
         if !cursor_ordered(anchor, head) {
             panic!(
@@ -103,7 +123,13 @@ impl PendingTransaction {
             session,
             anchor,
             head,
+            original_digest,
         }
+    }
+
+    #[must_use]
+    pub const fn original_digest(&self) -> TextDigest {
+        self.original_digest
     }
 
     /// 装入事务状态机。
@@ -155,6 +181,7 @@ pub struct AppliedEdit {
     session: SessionId,
     anchor: Cursor,
     head: Cursor,
+    original_digest: TextDigest,
     text: String,
 }
 
@@ -182,6 +209,11 @@ impl AppliedEdit {
     #[must_use]
     pub const fn head(&self) -> Cursor {
         self.head
+    }
+
+    #[must_use]
+    pub const fn original_digest(&self) -> TextDigest {
+        self.original_digest
     }
 
     #[must_use]
@@ -229,6 +261,7 @@ impl TargetSnapshot {
 pub const REJECT_REASON_SESSION_MISMATCH: &str = "session_mismatch";
 pub const REJECT_REASON_ANCHOR_MISMATCH: &str = "anchor_mismatch";
 pub const REJECT_REASON_HEAD_MISMATCH: &str = "head_mismatch";
+pub const REJECT_REASON_DIGEST_MISMATCH: &str = "original_digest_mismatch";
 
 /// Edit Transaction 状态机。
 ///
@@ -276,11 +309,44 @@ impl EditTransaction {
     /// 所有验证失败都是原子的：状态机跳到对应终态，原 `PendingTransaction` 被消费，
     /// 调用方拿到 `AiError`。任意终态上重复 `apply` 不会修改事务状态，仅返回 stale 错误，
     /// 让宿主仍能观测到原本的终态。
+    pub fn begin_suggestion(
+        suggestion: &crate::CorrectionSuggestion,
+        transaction_id: TransactionId,
+    ) -> PendingTransaction {
+        PendingTransaction::begin_with_digest(
+            transaction_id,
+            suggestion.generation(),
+            suggestion.target().session(),
+            suggestion.target().anchor(),
+            suggestion.target().head(),
+            suggestion.original_digest(),
+        )
+    }
+
     pub fn apply(
         &mut self,
         result: &str,
         current_generation: Generation,
         target: &TargetSnapshot,
+    ) -> Result<AppliedEdit, AiError> {
+        self.apply_checked(result, current_generation, target, TextDigest::new(0))
+    }
+
+    #[must_use]
+    pub const fn original_digest(&self) -> Option<TextDigest> {
+        match self {
+            Self::Pending(pending) => Some(pending.original_digest()),
+            Self::Applied(applied) => Some(applied.original_digest()),
+            Self::Cancelled { .. } | Self::Rejected { .. } | Self::Stale { .. } => None,
+        }
+    }
+
+    pub fn apply_checked(
+        &mut self,
+        result: &str,
+        current_generation: Generation,
+        target: &TargetSnapshot,
+        original_digest: TextDigest,
     ) -> Result<AppliedEdit, AiError> {
         // 终态上的 apply 不改变事务状态；只返回 stale 错误。
         if !self.is_pending() {
@@ -321,6 +387,9 @@ impl EditTransaction {
         if pending.head() != target.head() {
             return Err(Self::reject(self, pending, REJECT_REASON_HEAD_MISMATCH));
         }
+        if pending.original_digest() != original_digest {
+            return Err(Self::reject(self, pending, REJECT_REASON_DIGEST_MISMATCH));
+        }
 
         let applied = AppliedEdit {
             transaction_id: pending.transaction_id(),
@@ -328,6 +397,7 @@ impl EditTransaction {
             session: pending.session(),
             anchor: pending.anchor(),
             head: pending.head(),
+            original_digest: pending.original_digest(),
             text: result.to_owned(),
         };
         *self = Self::Applied(applied.clone());

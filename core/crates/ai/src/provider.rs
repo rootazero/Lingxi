@@ -9,6 +9,7 @@ use crate::{
 pub enum OperationKind {
     Text,
     CandidateRanking,
+    Correction,
 }
 
 /// Provider 明确声明可处理的调度轨道。
@@ -40,6 +41,7 @@ impl ProviderCapabilities {
         match operation {
             OperationKind::Text => self.track_b || self.track_c,
             OperationKind::CandidateRanking => self.track_b,
+            OperationKind::Correction => self.track_b,
         }
     }
 }
@@ -72,7 +74,18 @@ impl MockProvider {
             crate::ProviderOperation::Text { input, .. } => {
                 u32::try_from(input.len()).unwrap_or(u32::MAX)
             }
-            crate::ProviderOperation::CandidateRanking(_) => 0,
+            crate::ProviderOperation::CandidateRanking(input) => input
+                .snapshot()
+                .candidates()
+                .iter()
+                .map(|candidate| candidate.text().len())
+                .try_fold(0_u32, |total, bytes| {
+                    total.checked_add(u32::try_from(bytes).unwrap_or(u32::MAX))
+                })
+                .unwrap_or(u32::MAX),
+            crate::ProviderOperation::Correction(input) => {
+                u32::try_from(input.text().len()).unwrap_or(u32::MAX)
+            }
         };
         ProviderResult::new(
             request.request_id(),

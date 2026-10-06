@@ -20,6 +20,7 @@ mod candidate;
 mod constants;
 mod context;
 mod continuation;
+mod correction;
 mod error;
 mod privacy;
 mod provider;
@@ -45,12 +46,17 @@ pub use context::{
     ContextSegment, ContextWindow, TextTarget,
 };
 pub use continuation::Continuation;
+pub use correction::{
+    CorrectionError, CorrectionInput, CorrectionOrigin, CorrectionSuggestion, SuggestionId,
+};
 pub use error::AiError;
 pub use privacy::{PrivacyPolicy, RejectReason, RouteDecision, sanitize_for_cloud};
 pub use provider::{LanguageModelProvider, MockProvider, OperationKind, ProviderCapabilities};
 
 pub use runtime::AiRuntime;
-pub use runtime::deliver::{CandidateDeliveryOutcome, Delivery, DeliveryOutcome};
+pub use runtime::deliver::{
+    CandidateDeliveryOutcome, CorrectionDeliveryOutcome, Delivery, DeliveryOutcome,
+};
 pub use scheduler::{SchedulerConfig, SchedulerEffect};
 pub use transaction::{
     AppliedEdit, Cursor, EditTransaction, PendingTransaction, TargetSnapshot, TransactionId,

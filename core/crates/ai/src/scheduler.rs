@@ -4,6 +4,7 @@ use crate::constants::{
     DEFAULT_COMMITTED_MERGE_MS, DEFAULT_TRACK_B_DEBOUNCE_MS, DEFAULT_TRACK_C_DEBOUNCE_MS,
     DEFAULT_VOICE_DEBOUNCE_MS,
 };
+use crate::correction::CorrectionInput;
 use crate::route::{Route, route};
 use crate::voice::FinalText;
 use crate::{
@@ -79,6 +80,7 @@ pub enum SchedulerEffect {
         context_revision: ContextRevision,
         ordered_indices: Vec<usize>,
     },
+    CorrectionSuggestion(crate::CorrectionSuggestion),
     Noop {
         generation: Generation,
     },
@@ -96,6 +98,7 @@ pub(crate) struct Scheduler {
     voice_track_b: Option<ScheduledRequest>,
     /// 候选重排专用 Track B 槽位；同一时刻最多一个候选请求。
     candidate: Option<ScheduledCandidate>,
+    correction: Option<ScheduledCorrection>,
 }
 
 impl Scheduler {
@@ -109,6 +112,7 @@ impl Scheduler {
             track_c: None,
             voice_track_b: None,
             candidate: None,
+            correction: None,
         }
     }
 
@@ -204,7 +208,28 @@ impl Scheduler {
         effects
     }
 
-    /// 为语音 Final 即时发出无防抖的 Track C ProviderRequest。
+    pub(crate) fn schedule_correction(
+        &mut self,
+        generation: Generation,
+        now_ms: u64,
+        input: CorrectionInput,
+    ) -> Vec<SchedulerEffect> {
+        let mut effects = self.cancel_correction();
+        let scheduled = ScheduledCorrection {
+            request_id: self.take_request_id(),
+            generation,
+            deadline_ms: now_ms.saturating_add(self.config.track_b_debounce_ms()),
+            issued: false,
+            input,
+        };
+        effects.push(scheduled.wake_effect());
+        self.correction = Some(scheduled);
+        if generation > self.generation {
+            self.generation = generation;
+        }
+        effects
+    }
+
     /// 若 Track C 已占用，则先取消旧请求再以最新请求替换。
     pub(crate) fn issue_voice_track_c(
         &mut self,
@@ -296,7 +321,12 @@ impl Scheduler {
             return scheduled.fire(now_ms, self.generation);
         }
 
-        // 候选重排与语音 Track B 互斥：语音占用时候选退回 L1，不发出请求。
+        if let Some(scheduled) = self.correction.as_mut()
+            && scheduled.generation == generation
+        {
+            return scheduled.fire(now_ms, self.generation);
+        }
+
         if self.voice_track_b.is_some() {
             if self
                 .candidate
@@ -415,6 +445,13 @@ impl Scheduler {
             .collect()
     }
 
+    fn cancel_correction(&mut self) -> Vec<SchedulerEffect> {
+        self.correction
+            .take()
+            .and_then(ScheduledCorrection::cancel_effect)
+            .into_iter()
+            .collect()
+    }
     fn cancel_candidate(&mut self) -> Vec<SchedulerEffect> {
         self.candidate
             .take()
@@ -447,10 +484,10 @@ impl Scheduler {
         {
             self.voice_track_b = None;
         }
-        if let Some(ref req) = self.candidate
+        if let Some(ref req) = self.correction
             && req.request_id == request_id
         {
-            self.candidate = None;
+            self.correction = None;
         }
     }
 
@@ -567,6 +604,50 @@ impl ScheduledCandidate {
     }
 }
 
+#[derive(Debug)]
+struct ScheduledCorrection {
+    request_id: RequestId,
+    generation: Generation,
+    deadline_ms: u64,
+    issued: bool,
+    input: CorrectionInput,
+}
+
+impl ScheduledCorrection {
+    fn wake_effect(&self) -> SchedulerEffect {
+        SchedulerEffect::WakeAt {
+            generation: self.generation,
+            deadline_ms: self.deadline_ms,
+        }
+    }
+
+    fn cancel_effect(self) -> Option<SchedulerEffect> {
+        self.issued.then_some(SchedulerEffect::Cancel {
+            request_id: self.request_id,
+            generation: self.generation,
+        })
+    }
+
+    fn fire(&mut self, now_ms: u64, current_generation: Generation) -> Vec<SchedulerEffect> {
+        if self.issued || now_ms < self.deadline_ms {
+            return vec![SchedulerEffect::Noop {
+                generation: current_generation,
+            }];
+        }
+        self.issued = true;
+        let context = self.input.context().clone();
+        let request = ProviderRequest::new(
+            self.request_id,
+            self.generation,
+            Track::B,
+            Source::Keyboard,
+            self.input.privacy(),
+            ProviderOperation::Correction(self.input.clone()),
+            context,
+        );
+        vec![SchedulerEffect::ProviderRequest(request)]
+    }
+}
 fn slot_is_blocked(
     slot: &Option<ScheduledRequest>,
     generation: Generation,

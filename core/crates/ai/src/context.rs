@@ -116,8 +116,22 @@ impl TextTarget {
             head,
         }
     }
-}
 
+    #[must_use]
+    pub const fn session(&self) -> SessionId {
+        self.session
+    }
+
+    #[must_use]
+    pub const fn anchor(&self) -> Cursor {
+        self.anchor
+    }
+
+    #[must_use]
+    pub const fn head(&self) -> Cursor {
+        self.head
+    }
+}
 /// 宿主注入的输入边界事件；时间原样保留，不做任何时钟读取。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BoundarySignal {

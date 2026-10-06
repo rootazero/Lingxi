@@ -1,0 +1,146 @@
+import Foundation
+
+/// 预编辑段（`lx_preedit`，§14.1）。
+///
+/// `kind` 决定它是否写入文档：
+/// - ``Kind/committed``：**绝不能**送入 `setMarkedText`，只能走提交通道（§7.1）；
+/// - ``Kind/pending`` / ``Kind/raw``：作为 marked text（带下划线）显示。
+public struct PreeditSegment: Equatable, Sendable {
+    public enum Kind: UInt32, Sendable {
+        case committed = 0
+        case pending = 1
+        case raw = 2
+    }
+
+    public let text: String
+    public let kind: Kind
+
+    public init(text: String, kind: Kind) {
+        self.text = text
+        self.kind = kind
+    }
+}
+
+/// 候选词条（`lx_candidate`，§14.1）。
+///
+/// `kind` / `source` 使用冻结值；Track A 只有 `static` / `owned` 两种来源。
+public struct CandidateItem: Equatable, Sendable {
+    public enum Kind: UInt32, Sendable {
+        case sentence = 0
+        case word = 1
+        case char = 2
+        case raw = 3
+        case completion = 4
+    }
+
+    public enum Source: UInt32, Sendable {
+        case `static` = 0
+        case owned = 1
+    }
+
+    public let text: String
+    /// 该候选对应的按键宽度（用于选择键提示）。
+    public let keySpan: Int
+    public let kind: Kind
+    public let source: Source
+
+    public init(text: String, keySpan: Int, kind: Kind, source: Source) {
+        self.text = text
+        self.keySpan = keySpan
+        self.kind = kind
+        self.source = source
+    }
+}
+
+/// 帧携带的错误信息（`lx_frame` 的 error_* 字段，§14.1）。
+public struct FrameError: Equatable, Sendable {
+    public let stage: UInt32
+    public let code: UInt32
+    public let recoverable: Bool
+    public let userVisible: Bool
+    public let detail: String
+
+    public init(stage: UInt32, code: UInt32, recoverable: Bool, userVisible: Bool, detail: String) {
+        self.stage = stage
+        self.code = code
+        self.recoverable = recoverable
+        self.userVisible = userVisible
+        self.detail = detail
+    }
+}
+
+/// 一次 `lx_host_process` / `lx_host_maintain` 返回的完整帧快照。
+///
+/// 这是宿主侧的值类型镜像；Task 3 只建立字段契约，解码在 Task 4 接入。
+/// `error == nil` 表示 status OK —— 宿主**只**在这种情况下消费按键（§6.3）。
+public struct FrameSnapshot: Equatable, Sendable {
+    public let generation: UInt64
+    public let sessionId: UInt64
+    public let preedit: [PreeditSegment]
+    public let candidates: [CandidateItem]
+    /// 候选窗口起点（FFI 持有的展示层状态，供面板计算绝对下标）。
+    public let windowStart: UInt32
+    /// 当前高亮候选的**绝对**候选下标（§7.4 / §8）。
+    /// 展示时必须转成窗口内相对行号（``highlightedRow``）；不能与相对行号直接比较。
+    public let highlight: UInt32
+    /// 送入 `setMarkedText` 的文本：**只**含 Pending / Raw。
+    /// Committed 段只能用于面板内联回显，绝不能作为 marked text（§7.1）。
+    public var markedText: String {
+        preedit.filter { $0.kind != .committed }.map(\.text).joined()
+    }
+
+    /// 面板内联回显文本：包含全部段（含 Committed）。
+    public var panelEchoText: String {
+        preedit.map(\.text).joined()
+    }
+
+    /// 高亮候选在 `candidates` 内的相对行号（§7.4 / §8）。
+    ///
+    /// `highlight` 是**绝对**候选下标，必须减去 `windowStart` 才能与本窗口的行号比较。
+    /// 无符号下溢（`highlight < windowStart`）或越界（≥ 候选数）时返回 `nil`，
+    /// 表示本帧没有可高亮的行。
+    public var highlightedRow: Int? {
+        guard !candidates.isEmpty, highlight >= windowStart else { return nil }
+        let relative = highlight - windowStart
+        guard relative < UInt32(candidates.count) else { return nil }
+        return Int(relative)
+    }
+
+    /// 本窗口内的相对行 `row` 是否为当前高亮行。
+    public func isHighlighted(row: Int) -> Bool {
+        highlightedRow == row
+    }
+
+    /// 非空时表示本帧有已提交文本（唯一写入文档的通道，§7.1）。
+    public let commit: String?
+    public let hasMore: Bool
+    public let truncated: Bool
+    public let persistHint: UInt32
+    public let error: FrameError?
+
+    public init(
+        generation: UInt64,
+        sessionId: UInt64,
+        preedit: [PreeditSegment],
+        candidates: [CandidateItem],
+        windowStart: UInt32 = 0,
+        highlight: UInt32 = 0,
+        commit: String?,
+        hasMore: Bool,
+        truncated: Bool,
+        persistHint: UInt32,
+        error: FrameError?
+    ) {
+        self.generation = generation
+        self.sessionId = sessionId
+        self.preedit = preedit
+        self.candidates = candidates
+        self.windowStart = windowStart
+        self.highlight = highlight
+        self.commit = commit
+        self.hasMore = hasMore
+        self.truncated = truncated
+        self.persistHint = persistHint
+        self.error = error
+    }
+}

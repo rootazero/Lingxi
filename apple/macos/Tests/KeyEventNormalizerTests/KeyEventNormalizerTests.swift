@@ -1,0 +1,403 @@
+import HostSupport
+import KeyEventNormalizer
+import XCTest
+
+/// `KeyEventNormalizer` 的纯决策核心测试：覆盖 spec §6.2 全消费矩阵。
+///
+/// 测试只使用平台的 ``KeyStroke`` / ``KeyModifiers`` 值类型，不构造 `NSEvent`，
+/// 因此完整矩阵可以在任何平台运行（§6.1：修饰键只在归一化器解析）。
+final class KeyEventNormalizerTests: XCTestCase {
+
+    // MARK: - 虚拟键码（US / ANSI，与 KeyEventNormalizer 内部常量一致）
+
+    private enum KC {
+        static let a: UInt16 = 0
+        static let z: UInt16 = 6
+        static let comma: UInt16 = 43
+        static let equal: UInt16 = 24
+        static let minus: UInt16 = 27
+        static let digit1: UInt16 = 18
+        static let digit2: UInt16 = 19
+        static let digit3: UInt16 = 20
+        static let digit4: UInt16 = 21
+        static let digit5: UInt16 = 23
+        static let digit6: UInt16 = 22
+        static let digit7: UInt16 = 26
+        static let digit8: UInt16 = 28
+        static let digit9: UInt16 = 25
+        static let enter: UInt16 = 36
+        static let keypadEnter: UInt16 = 76
+        static let space: UInt16 = 49
+        static let escape: UInt16 = 53
+        static let backspace: UInt16 = 51
+        static let up: UInt16 = 126
+        static let down: UInt16 = 125
+        static let pageUp: UInt16 = 116
+        static let pageDown: UInt16 = 121
+        static let f5: UInt16 = 96
+    }
+
+    private let now: UInt64 = 4242
+
+    private func stroke(
+        _ keyCode: UInt16,
+        modifiers: KeyModifiers = [],
+        chars: String? = nil
+    ) -> KeyStroke {
+        KeyStroke(keyCode: keyCode, modifiers: modifiers, charactersIgnoringModifiers: chars)
+    }
+
+    private func normalize(
+        _ input: KeyStroke,
+        composition: Bool = false
+    ) -> SemanticEvent {
+        KeyEventNormalizer.normalize(input, hasComposition: composition, nowMs: now)
+    }
+
+    // MARK: - §6.2 行 3：无修饰普通可打印字符 → Char
+
+    func testUnmodifiedPrintableCharMapsToChar() {
+        XCTAssertEqual(
+            normalize(stroke(KC.a, chars: "a")),
+            .char(0x61, nowMs: now)
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.z, chars: "z")),
+            .char(0x7A, nowMs: now)
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.comma, chars: ",")),
+            .char(0x2C, nowMs: now)
+        )
+    }
+
+    /// 空格（0x20）不在 `Char` 的 `0x21...0x7E` 区间内；即便来自可打印路径也交还。
+    func testSpaceCodepointFromPunctuationKeyIsNotChar() {
+        XCTAssertEqual(normalize(stroke(KC.a, chars: " ")), .passthrough)
+    }
+
+    /// 非 ASCII 可打印字符不进 Track A（Rust 只收无修饰 ASCII）。
+    func testNonASCIIPrintableIsPassthrough() {
+        XCTAssertEqual(normalize(stroke(KC.a, chars: "中")), .passthrough)
+    }
+
+    // MARK: - §6.2 行 4：无修饰功能键
+
+    func testUnmodifiedBackspace() {
+        XCTAssertEqual(normalize(stroke(KC.backspace)), .backspace(nowMs: now))
+    }
+
+    func testUnmodifiedSpace() {
+        XCTAssertEqual(normalize(stroke(KC.space)), .space(nowMs: now))
+    }
+
+    func testUnmodifiedEnter() {
+        XCTAssertEqual(normalize(stroke(KC.enter)), .enter(nowMs: now))
+        // 数字键盘 Enter 也归一化为 Enter。
+        XCTAssertEqual(normalize(stroke(KC.keypadEnter)), .enter(nowMs: now))
+    }
+
+    func testUnmodifiedEscape() {
+        XCTAssertEqual(normalize(stroke(KC.escape)), .escape(nowMs: now))
+    }
+
+    // MARK: - §6.2 行 5：数字键（无修饰）→ Select，仅在有组成时有意义
+
+    func testDigitsSelectWhenCompositionPresent() {
+        let table: [(UInt16, UInt32)] = [
+            (KC.digit1, 0), (KC.digit2, 1), (KC.digit3, 2), (KC.digit4, 3), (KC.digit5, 4),
+            (KC.digit6, 5), (KC.digit7, 6), (KC.digit8, 7), (KC.digit9, 8),
+        ]
+        for (keyCode, index) in table {
+            XCTAssertEqual(
+                normalize(stroke(keyCode, chars: "\(index + 1)"), composition: true),
+                .select(index: index, nowMs: now),
+                "数字键 \(index + 1) 有组成时应归一化为 Select(index: \(index))"
+            )
+        }
+    }
+
+    func testDigitsPassthroughWithoutComposition() {
+        let table: [UInt16] = [
+            KC.digit1, KC.digit2, KC.digit3, KC.digit4, KC.digit5,
+            KC.digit6, KC.digit7, KC.digit8, KC.digit9,
+        ]
+        for keyCode in table {
+            XCTAssertEqual(
+                normalize(stroke(keyCode), composition: false),
+                .passthrough,
+                "无组成时数字键必须交还目标应用（数字不参与拼音输入）"
+            )
+        }
+    }
+
+    // MARK: - §6.2 行 6：上下方向键 → MoveSelection
+
+    func testUnmodifiedArrowKeysMoveSelection() {
+        XCTAssertEqual(normalize(stroke(KC.up)), .moveSelection(delta: -1, nowMs: now))
+        XCTAssertEqual(normalize(stroke(KC.down)), .moveSelection(delta: 1, nowMs: now))
+    }
+
+    /// 真实 `NSEvent` 方向键会带 `.numericPad` 标志；它不算修饰键，必须仍导航。
+    func testArrowKeysWithNumericPadFlagStillMove() {
+        XCTAssertEqual(
+            normalize(stroke(KC.up, modifiers: [.numericPad])),
+            .moveSelection(delta: -1, nowMs: now)
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.down, modifiers: [.numericPad])),
+            .moveSelection(delta: 1, nowMs: now)
+        )
+    }
+
+    // MARK: - §6.2 行 7：Page Up / Page Down → MovePage
+
+    func testPageKeysMovePage() {
+        XCTAssertEqual(normalize(stroke(KC.pageUp)), .movePage(delta: -1, nowMs: now))
+        XCTAssertEqual(normalize(stroke(KC.pageDown)), .movePage(delta: 1, nowMs: now))
+    }
+
+    // MARK: - 回归 C1：`.function` / `.numericPad` 是功能键分类标志，不是用户意图修饰
+    //
+    // 真实 AppKit 的 ↑/↓/PageUp/PageDown 常置位 `.function`（Fn 组），方向/翻页键还常带
+    // `.numericPad`。修复前它们先撞上含 `.function` 的 handedBack 门 → 整体吞成 passthrough，
+    // 候选高亮/翻页在真实键盘上失效。归一化改为「导航键优先，仅当修饰键 ⊆
+    // {`.function`, `.numericPad`} 时映射」。以下为锁定该行为的回归用例。
+
+    /// `.function`（Fn 组标志）不得吞掉上下方向键的 MoveSelection。
+    func testArrowKeysWithFunctionFlagStillMoveSelection() {
+        XCTAssertEqual(
+            normalize(stroke(KC.up, modifiers: [.function])),
+            .moveSelection(delta: -1, nowMs: now)
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.down, modifiers: [.function])),
+            .moveSelection(delta: 1, nowMs: now)
+        )
+        // `.function` 与 `.numericPad` 同时置位（真实方向键常见组合）也必须导航。
+        XCTAssertEqual(
+            normalize(stroke(KC.up, modifiers: [.function, .numericPad])),
+            .moveSelection(delta: -1, nowMs: now)
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.down, modifiers: [.function, .numericPad])),
+            .moveSelection(delta: 1, nowMs: now)
+        )
+    }
+
+    /// `.function`（Fn 组标志）不得吞掉 PageUp/PageDown 的 MovePage。
+    func testPageKeysWithFunctionFlagStillMovePage() {
+        XCTAssertEqual(
+            normalize(stroke(KC.pageUp, modifiers: [.function])),
+            .movePage(delta: -1, nowMs: now)
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.pageDown, modifiers: [.function])),
+            .movePage(delta: 1, nowMs: now)
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.pageUp, modifiers: [.function, .numericPad])),
+            .movePage(delta: -1, nowMs: now)
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.pageDown, modifiers: [.function, .numericPad])),
+            .movePage(delta: 1, nowMs: now)
+        )
+    }
+
+    /// 真实修饰键（Shift/Cmd/Option）叠加导航键一律交还目标应用（spec §6.2「有修饰的导航键」）。
+    func testNavigationWithRealModifiersIsHandedBack() {
+        XCTAssertEqual(normalize(stroke(KC.up, modifiers: [.shift])), .passthrough)
+        XCTAssertEqual(normalize(stroke(KC.down, modifiers: [.shift])), .passthrough)
+        XCTAssertEqual(normalize(stroke(KC.pageUp, modifiers: [.shift])), .passthrough)
+        XCTAssertEqual(normalize(stroke(KC.pageDown, modifiers: [.shift])), .passthrough)
+        // `.function` 与真实修饰共存时，真实修饰生效 → 交还。
+        XCTAssertEqual(normalize(stroke(KC.up, modifiers: [.function, .command])), .passthrough)
+        XCTAssertEqual(
+            normalize(stroke(KC.pageDown, modifiers: [.function, .option])),
+            .passthrough
+        )
+    }
+
+    /// `.function` 不改变可打印字符判定：Fn+可打印字符仍交还目标应用。
+    func testFunctionModifiedPrintableIsHandedBack() {
+        XCTAssertEqual(
+            normalize(stroke(KC.a, modifiers: [.function], chars: "a")),
+            .passthrough
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.equal, modifiers: [.function], chars: "="), composition: true),
+            .passthrough
+        )
+    }
+
+    /// `.function` + Backspace（Fn+Delete）仍交还目标应用，不得映射为退格。
+    func testFunctionModifiedBackspaceIsHandedBack() {
+        XCTAssertEqual(normalize(stroke(KC.backspace, modifiers: [.function])), .passthrough)
+    }
+
+    // MARK: - §6.2 行 8：`-` / `=` 翻页，仅在有组成时
+
+    func testMinusAndEqualMovePageWithComposition() {
+        XCTAssertEqual(
+            normalize(stroke(KC.minus, chars: "-"), composition: true),
+            .movePage(delta: -1, nowMs: now)
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.equal, chars: "="), composition: true),
+            .movePage(delta: 1, nowMs: now)
+        )
+    }
+
+    func testMinusAndEqualPassthroughWithoutComposition() {
+        XCTAssertEqual(normalize(stroke(KC.minus, chars: "-"), composition: false), .passthrough)
+        XCTAssertEqual(normalize(stroke(KC.equal, chars: "="), composition: false), .passthrough)
+    }
+
+    // MARK: - §6.2 行 1：Cmd / Ctrl / Option / Fn（含组合）一律交还
+
+    func testCommandCtrlOptionFnAreHandedBack() {
+        XCTAssertEqual(normalize(stroke(KC.a, modifiers: [.command], chars: "a")), .passthrough)
+        XCTAssertEqual(normalize(stroke(KC.space, modifiers: [.control])), .passthrough)
+        XCTAssertEqual(normalize(stroke(KC.up, modifiers: [.option])), .passthrough)
+        XCTAssertEqual(normalize(stroke(KC.backspace, modifiers: [.function])), .passthrough)
+    }
+
+    func testModifierCombinationsAreHandedBack() {
+        XCTAssertEqual(
+            normalize(stroke(KC.a, modifiers: [.command, .shift], chars: "A")),
+            .passthrough
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.up, modifiers: [.control, .option])),
+            .passthrough
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.digit1, modifiers: [.command], chars: "1"), composition: true),
+            .passthrough,
+            "带 Cmd 的数字键即使有组成也交还（不触发 Select）"
+        )
+    }
+
+    // MARK: - §6.2 行 2：Shift / CapsLock 可打印字符一律交还
+
+    func testShiftPrintableIsHandedBack() {
+        XCTAssertEqual(normalize(stroke(KC.a, modifiers: [.shift], chars: "A")), .passthrough)
+        // 仅有 Shift 位（charactersIgnoringModifiers 仍是小写）也必须交还。
+        XCTAssertEqual(normalize(stroke(KC.a, modifiers: [.shift], chars: "a")), .passthrough)
+    }
+
+    func testCapsLockPrintableIsHandedBack() {
+        XCTAssertEqual(normalize(stroke(KC.a, modifiers: [.capsLock], chars: "a")), .passthrough)
+        XCTAssertEqual(
+            normalize(stroke(KC.a, modifiers: [.shift, .capsLock], chars: "A")),
+            .passthrough
+        )
+    }
+
+    // MARK: - 回归：Shift / CapsLock 参与的候选快捷键必须交还（spec §6.2）
+    //
+    // 修复前数字分支与 `-`/`=` 分支在 textModifiers 门之前，导致 Shift+1 / CapsLock+1 /
+    // Shift+- / Shift+= 在有组成时被错误消费为 Select / MovePage。按 §6.2，Shift / CapsLock
+    // 参与的可打印键一律 passthrough；以下为锁定该行为的回归用例（均带组成，确保覆盖旧的错误路径）。
+
+    /// Shift+数字是可打印字符（`!`…），不得消费为 Select。
+    func testShiftedDigitIsHandedBack() {
+        XCTAssertEqual(
+            normalize(stroke(KC.digit1, modifiers: [.shift], chars: "!"), composition: true),
+            .passthrough
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.digit1, modifiers: [.shift], chars: "1"), composition: true),
+            .passthrough
+        )
+    }
+
+    /// CapsLock+数字仍不得消费为 Select。
+    func testCapsLockDigitIsHandedBack() {
+        XCTAssertEqual(
+            normalize(stroke(KC.digit1, modifiers: [.capsLock], chars: "1"), composition: true),
+            .passthrough
+        )
+    }
+
+    /// Shift+`-` 是可打印字符（`_`），不得消费为 MovePage(-1)。
+    func testShiftedMinusIsHandedBack() {
+        XCTAssertEqual(
+            normalize(stroke(KC.minus, modifiers: [.shift], chars: "_"), composition: true),
+            .passthrough
+        )
+    }
+
+    /// Shift+`=` 是可打印字符（`+`），不得消费为 MovePage(+1)。
+    func testShiftedEqualIsHandedBack() {
+        XCTAssertEqual(
+            normalize(stroke(KC.equal, modifiers: [.shift], chars: "+"), composition: true),
+            .passthrough
+        )
+    }
+
+    // MARK: - §6.2 行 2：Shift + Space 交还
+
+    func testShiftSpaceIsHandedBack() {
+        XCTAssertEqual(normalize(stroke(KC.space, modifiers: [.shift])), .passthrough)
+    }
+
+    // MARK: - §6.2 行 9：未识别键 / 无合成的普通键交还
+
+    func testUnknownKeyWithoutCompositionIsPassthrough() {
+        XCTAssertEqual(normalize(stroke(KC.f5, chars: nil)), .passthrough)
+    }
+
+    func testUnknownPrintableKeyIsCharRegardlessOfComposition() {
+        // 未在矩阵中列出的可打印字符仍是普通 Char。
+        XCTAssertEqual(
+            normalize(stroke(KC.comma, chars: ","), composition: true),
+            .char(0x2C, nowMs: now)
+        )
+    }
+
+    // MARK: - Reset 不由键盘产生（§3.3：来源是宿主）
+
+    /// `Reset` 是宿主事件（切换输入框 / 失焦），不是按键映射。
+    /// 归一化器对任何按键都不得产出 `.reset`——它必须由 `InputController` 显式发出。
+    func testKeyboardNeverProducesReset() {
+        let sweep: [KeyStroke] = [
+            stroke(KC.a, chars: "a"),
+            stroke(KC.a, modifiers: [.command], chars: "a"),
+            stroke(KC.a, modifiers: [.shift], chars: "A"),
+            stroke(KC.space),
+            stroke(KC.space, modifiers: [.shift]),
+            stroke(KC.enter),
+            stroke(KC.escape),
+            stroke(KC.backspace),
+            stroke(KC.up),
+            stroke(KC.down),
+            stroke(KC.pageUp),
+            stroke(KC.pageDown),
+            stroke(KC.minus, chars: "-"),
+            stroke(KC.equal, chars: "="),
+            stroke(KC.digit1, chars: "1"),
+            stroke(KC.f5, chars: nil),
+        ]
+        for input in sweep {
+            for composition in [false, true] {
+                XCTAssertNotEqual(
+                    normalize(input, composition: composition),
+                    .reset(nowMs: now),
+                    "按键不得映射为 Reset（keyCode \(input.keyCode)）"
+                )
+            }
+        }
+    }
+
+    // MARK: - nowMs 注入
+
+    func testNowMsIsInjectedIntoEveryEvent() {
+        let other: UInt64 = 99
+        let char = KeyEventNormalizer.normalize(stroke(KC.a, chars: "a"), hasComposition: false, nowMs: other)
+        XCTAssertEqual(char, .char(0x61, nowMs: other))
+        let backspace = KeyEventNormalizer.normalize(stroke(KC.backspace), hasComposition: false, nowMs: other)
+        XCTAssertEqual(backspace, .backspace(nowMs: other))
+    }
+}

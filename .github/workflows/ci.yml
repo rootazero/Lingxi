@@ -15,8 +15,12 @@ jobs:
         run: rustup toolchain install 1.96.0 --profile minimal --component rustfmt,clippy,llvm-tools-preview --target aarch64-apple-ios
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-llvm-cov,cargo-audit
+          tool: cargo-llvm-cov,cargo-audit,cbindgen@0.29.4
       - run: cargo fmt --all --check
+      - name: cbindgen header is up to date
+        run: |
+          cbindgen --config crates/ffi/cbindgen.toml --crate ffi --output crates/ffi/include/lingxi_track_a.h
+          git diff --exit-code -- crates/ffi/include/lingxi_track_a.h
       - run: cargo clippy --all-targets --all-features -- -D warnings
       - run: cargo test --workspace
       - run: cargo llvm-cov --workspace --fail-under-lines 80

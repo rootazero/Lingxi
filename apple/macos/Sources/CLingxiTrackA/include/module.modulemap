@@ -1,0 +1,4 @@
+module CLingxiTrackA [system] {
+    header "lingxi_track_a_bridge.h"
+    export *
+}

@@ -1,0 +1,171 @@
+// Track A ABI 类型布局测试。
+//
+// 断言每个 `#[repr(C)]` 类型的 size / align / 字段 offset 与 spec §14 冻结表一致；
+// 断言事件 tag、status、kind / source / stage 常量精确匹配；断言 `LxBytes` 空表示合法。
+//
+// 逐字段 offset 断言同时排除了 `bool`（1 字节）与 C `long`（平台相关）——任何非固定宽度
+// 字段都会改变下列 offset 或 size/align。
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::mem::{align_of, offset_of, size_of};
+
+use ffi::abi::*;
+
+#[test]
+fn lx_bytes_layout() {
+    assert_eq!(size_of::<LxBytes>(), 16);
+    assert_eq!(align_of::<LxBytes>(), 8);
+    assert_eq!(offset_of!(LxBytes, ptr), 0);
+    assert_eq!(offset_of!(LxBytes, len), 8);
+    assert_eq!(offset_of!(LxBytes, _pad), 12);
+
+    // 空表示：NULL + len 0 合法。
+    let empty = LxBytes {
+        ptr: std::ptr::null(),
+        len: 0,
+        _pad: 0,
+    };
+    assert!(empty.ptr.is_null());
+    assert_eq!(empty.len, 0);
+}
+
+#[test]
+fn lx_event_layout() {
+    assert_eq!(size_of::<LxEvent>(), 40);
+    assert_eq!(align_of::<LxEvent>(), 8);
+    assert_eq!(offset_of!(LxEvent, size), 0);
+    assert_eq!(offset_of!(LxEvent, version), 4);
+    assert_eq!(offset_of!(LxEvent, kind), 8);
+    assert_eq!(offset_of!(LxEvent, flags), 12);
+    assert_eq!(offset_of!(LxEvent, now_ms), 16);
+    assert_eq!(offset_of!(LxEvent, arg0), 24);
+    assert_eq!(offset_of!(LxEvent, arg1), 32);
+}
+
+#[test]
+fn lx_preedit_layout() {
+    assert_eq!(size_of::<LxPreedit>(), 24);
+    assert_eq!(align_of::<LxPreedit>(), 8);
+    assert_eq!(offset_of!(LxPreedit, text), 0);
+    assert_eq!(offset_of!(LxPreedit, kind), 16);
+    assert_eq!(offset_of!(LxPreedit, _pad), 20);
+}
+
+#[test]
+fn lx_candidate_layout() {
+    assert_eq!(size_of::<LxCandidate>(), 32);
+    assert_eq!(align_of::<LxCandidate>(), 8);
+    assert_eq!(offset_of!(LxCandidate, text), 0);
+    assert_eq!(offset_of!(LxCandidate, key_span), 16);
+    assert_eq!(offset_of!(LxCandidate, kind), 20);
+    assert_eq!(offset_of!(LxCandidate, source), 24);
+    assert_eq!(offset_of!(LxCandidate, _pad), 28);
+}
+
+#[test]
+fn lx_frame_layout() {
+    assert_eq!(size_of::<LxFrame>(), 112);
+    assert_eq!(align_of::<LxFrame>(), 8);
+    assert_eq!(offset_of!(LxFrame, size), 0);
+    assert_eq!(offset_of!(LxFrame, version), 4);
+    assert_eq!(offset_of!(LxFrame, generation), 8);
+    assert_eq!(offset_of!(LxFrame, session_id), 16);
+    assert_eq!(offset_of!(LxFrame, preedit_ptr), 24);
+    assert_eq!(offset_of!(LxFrame, preedit_count), 32);
+    assert_eq!(offset_of!(LxFrame, has_more), 36);
+    assert_eq!(offset_of!(LxFrame, candidates_ptr), 40);
+    assert_eq!(offset_of!(LxFrame, candidate_count), 48);
+    assert_eq!(offset_of!(LxFrame, window_start), 52);
+    assert_eq!(offset_of!(LxFrame, highlight), 56);
+    assert_eq!(offset_of!(LxFrame, truncated), 60);
+    assert_eq!(offset_of!(LxFrame, commit), 64);
+    assert_eq!(offset_of!(LxFrame, persist_hint), 80);
+    assert_eq!(offset_of!(LxFrame, error_stage), 84);
+    assert_eq!(offset_of!(LxFrame, error_code), 88);
+    assert_eq!(offset_of!(LxFrame, error_flags), 92);
+    assert_eq!(offset_of!(LxFrame, error_detail), 96);
+}
+
+#[test]
+fn lx_host_config_layout() {
+    assert_eq!(size_of::<LxHostConfig>(), 48);
+    assert_eq!(align_of::<LxHostConfig>(), 8);
+    assert_eq!(offset_of!(LxHostConfig, size), 0);
+    assert_eq!(offset_of!(LxHostConfig, version), 4);
+    assert_eq!(offset_of!(LxHostConfig, dict_path), 8);
+    assert_eq!(offset_of!(LxHostConfig, learn_dir), 24);
+    assert_eq!(offset_of!(LxHostConfig, page_size), 40);
+    assert_eq!(offset_of!(LxHostConfig, scheme), 44);
+}
+
+#[test]
+fn abi_version_and_event_tags() {
+    assert_eq!(LX_ABI_VERSION, 1);
+    assert_eq!(LX_EV_NONE, 0);
+    assert_eq!(LX_EV_CHAR, 1);
+    assert_eq!(LX_EV_BACKSPACE, 2);
+    assert_eq!(LX_EV_SPACE, 3);
+    assert_eq!(LX_EV_ENTER, 4);
+    assert_eq!(LX_EV_SELECT, 5);
+    assert_eq!(LX_EV_MOVE_SELECTION, 6);
+    assert_eq!(LX_EV_MOVE_PAGE, 7);
+    assert_eq!(LX_EV_ESCAPE, 8);
+    assert_eq!(LX_EV_RESET, 9);
+}
+
+#[test]
+fn status_values() {
+    assert_eq!(size_of::<LxStatus>(), 4);
+    assert_eq!(align_of::<LxStatus>(), 4);
+    assert_eq!(LxStatus::Ok as u32, 0);
+    assert_eq!(LxStatus::InvalidArgument as u32, 1);
+    assert_eq!(LxStatus::InvalidUtf8 as u32, 2);
+    assert_eq!(LxStatus::InvalidEvent as u32, 3);
+    assert_eq!(LxStatus::StaleResult as u32, 4);
+    assert_eq!(LxStatus::NotFound as u32, 5);
+    assert_eq!(LxStatus::Backpressure as u32, 6);
+    assert_eq!(LxStatus::TransactionRejected as u32, 7);
+    assert_eq!(LxStatus::Internal as u32, 8);
+}
+
+#[test]
+fn preedit_kind_values() {
+    assert_eq!(LX_PREEDIT_KIND_COMMITTED, 0);
+    assert_eq!(LX_PREEDIT_KIND_PENDING, 1);
+    assert_eq!(LX_PREEDIT_KIND_RAW, 2);
+}
+
+#[test]
+fn candidate_kind_values() {
+    assert_eq!(LX_CAND_KIND_SENTENCE, 0);
+    assert_eq!(LX_CAND_KIND_WORD, 1);
+    assert_eq!(LX_CAND_KIND_CHAR, 2);
+    assert_eq!(LX_CAND_KIND_RAW, 3);
+    assert_eq!(LX_CAND_KIND_COMPLETION, 4);
+}
+
+#[test]
+fn candidate_source_values() {
+    assert_eq!(LX_CAND_SOURCE_STATIC, 0);
+    assert_eq!(LX_CAND_SOURCE_OWNED, 1);
+}
+
+#[test]
+fn stage_values() {
+    assert_eq!(LX_STAGE_NONE, 0);
+    assert_eq!(LX_STAGE_ABI, 1);
+    assert_eq!(LX_STAGE_CONFIG, 2);
+    assert_eq!(LX_STAGE_DICT, 3);
+    assert_eq!(LX_STAGE_LEARN, 4);
+    assert_eq!(LX_STAGE_EVENT, 5);
+    assert_eq!(LX_STAGE_FRAME, 6);
+    assert_eq!(LX_STAGE_PERSIST, 7);
+    assert_eq!(LX_STAGE_MAINTAIN, 8);
+}
+
+#[test]
+fn error_flags_are_distinct_bits() {
+    assert_eq!(LX_ERROR_FLAG_RECOVERABLE, 1);
+    assert_eq!(LX_ERROR_FLAG_USER_VISIBLE, 2);
+    assert_eq!(LX_ERROR_FLAG_RECOVERABLE & LX_ERROR_FLAG_USER_VISIBLE, 0);
+}

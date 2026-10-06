@@ -1,0 +1,831 @@
+//! Task 2d：宿主生命周期与粗粒度 `process` / `persist` / `maintain` / `destroy`。
+//!
+//! 本模块是 Track A 唯一的**有状态** C ABI 入口：`lx_host_create` 建立一个不透明宿主
+//! 句柄（[`LxHost`]），把 `Engine`、拥有型 [`FrameStore`] 与 FFI 层的分页/高亮状态
+//! 打包进 `LxHostInner`（`Box` 分配，句柄即裸指针）。分页与高亮**只**存在于 FFI 层
+//! （spec §3.9）；`Space` / `Select` 沿用引擎既有的绝对下标语义，`MoveSelection` /
+//! `MovePage` 在 FFI 层换算后驱动同一路径。
+//!
+//! 约定（spec §3.6）：非 `OK` 返回**上一有效帧**；宿主只消费 `OK`。任何失败都不得
+//! 部分修改状态，`out_frame` / `out_host` 只在成功时写入。
+//!
+//! 本 crate 平台无关：不读时钟、不起线程、不设 timer（`core/CLAUDE.md` §6）。`now_ms`
+//! 仅作为 ABI 契约占位，引擎维护不读取它。
+//!
+//! Task 2e：本模块的五个 `extern "C"` 入口全部经 [`ffi_guard`] 保护，Rust panic 绝不
+//! 能穿过 C ABI；受控 panic 统一返回 [`LxStatus::Internal`] 且不改写任何 out 指针。
+
+use core::ptr;
+use core::slice;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use engine::{Base, Engine, EngineConfig, Error, Frame, InputScheme, KeyEvent, MaintainOutcome};
+use learning::{FileLearner, LearnerConfig};
+
+use crate::abi::{LX_ABI_VERSION, LxBytes, LxEvent, LxFrame, LxHostConfig, LxStatus};
+use crate::decode::{DecodedEvent, decode_event};
+use crate::frame::FrameStore;
+
+/// 串行化 `ffi_guard` 期间的 process-global panic hook swap。
+///
+/// pgm 约束（Track A）：同一 host handle 由宿主单条串行队列驱动，guard 调用不会重叠；
+/// 该 Mutex 只是防御意外的重入，并确保「取旧 hook → 装 no-op hook → catch_unwind →
+/// 恢复旧 hook」这一窗口内不会与其他 guard 交错。锁被 poison（此前持锁的 guard 内
+/// panic——闭包体已被完整捕获，正常不会发生）时取回内部 guard，避免把已 containment 的
+/// panic 升级成二次 panic/UB。
+static PANIC_HOOK_SERIAL: Mutex<()> = Mutex::new(());
+
+/// 统一 panic containment 边界（spec Task 2e）。
+///
+/// **每个** Track A `extern "C"` 入口都必须经此包装：Rust panic 绝不允许穿越 C ABI。
+/// 受控 panic 一律映射为调用方给的兜底值（入口均为 `LxStatus::Internal`，`destroy` 为
+/// `()`），且**不**把 panic payload 写入 `error_detail`、日志或磁盘——`Err(_)` 被丢弃，
+/// 只保留「发生了内部错误」这一事实。`AssertUnwindSafe` 是刻意的：ABI 入口以裸指针
+/// 访问宿主状态，无法在类型层证明 `UnwindSafe`，但 panic 后我们只向外返回状态码、
+/// 绝不继续触碰那份可能已不一致的状态。
+///
+/// 除丢弃 payload 外，本函数还在 `catch_unwind` 期间**抑制默认 panic hook**：默认 hook
+/// 会把 panic message 打到 stderr，而 message 可能内嵌原始用户输入/PII（spec §9.2）。
+/// 这里临时 `take_hook()` 并安装一个**不读取 payload、不写任何诊断**的 no-op hook，
+/// 无论 `f` 正常返回还是 panic 一律在退出前恢复原 hook。hook 是 process-global 的，
+/// swap 只在 [`PANIC_HOOK_SERIAL`] 串行窗口内发生，符合 Track A「同一 handle 串行调用」
+/// 约束。注意：需要 panic containment 的构建不得启用 `panic = "abort"`——abort 会直接
+/// 终止进程，`catch_unwind` 无法兜底。
+fn ffi_guard<F, R>(f: F, on_panic: R) -> R
+where
+    F: FnOnce() -> R,
+    R: Copy,
+{
+    let _serial = match PANIC_HOOK_SERIAL.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+
+    // 安装不读取 payload 的 no-op hook；恢复放在捕获之后，Ok/Err 两条路径都恢复。
+    let previous_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let outcome = catch_unwind(AssertUnwindSafe(f));
+    std::panic::set_hook(previous_hook);
+
+    match outcome {
+        Ok(value) => value,
+        Err(_) => on_panic,
+    }
+}
+
+/// 测试专用 panic 注入钩子（仅 `#[cfg(test)]`）。
+///
+/// 这些项**不是** C ABI：无 `#[no_mangle]`、非 `extern "C"`、cbindgen 的显式 export
+/// 列表不含，且只在本 crate 的 `cfg(test)` 构建里存在。集成测试编译的是非 `cfg(test)`
+/// 的 rlib，生产 `staticlib` 同理，因此测试入口不会泄漏到生产 ABI。
+#[cfg(test)]
+mod panic_hook {
+    use std::cell::Cell;
+
+    // 当前线程要注入 panic 的入口点编号；`0` 表示关闭。用线程局部避免并行测试串扰。
+    thread_local! {
+        static POINT: Cell<u8> = const { Cell::new(0) };
+    }
+
+    pub(super) const CREATE: u8 = 1;
+    pub(super) const PROCESS: u8 = 2;
+    pub(super) const PERSIST: u8 = 3;
+    pub(super) const MAINTAIN: u8 = 4;
+    pub(super) const DESTROY: u8 = 5;
+
+    /// 在当前线程的下一次 `point` 入口注入 panic。
+    pub(super) fn arm(point: u8) {
+        POINT.with(|p| p.set(point));
+    }
+
+    /// 取消注入。
+    pub(super) fn disarm() {
+        POINT.with(|p| p.set(0));
+    }
+
+    /// 若当前入口点被武装则 panic；该 panic 由入口的 [`super::ffi_guard`] 在边界内捕获。
+    pub(super) fn hit(point: u8) {
+        if POINT.with(Cell::get) == point {
+            panic!("ffi test panic injection");
+        }
+    }
+}
+
+/// 不透明宿主句柄。C 侧只持有其指针，看不到内部布局；由 [`lx_host_create`] 分配、
+/// [`lx_host_destroy`] 释放。内部实际类型是私有的 `LxHostInner`。
+pub struct LxHost {
+    _private: [u8; 0],
+}
+
+/// 句柄背后的真实状态。`engine` 已通过 `Engine::with_learner` 持有可选的学习器，
+/// 因此这里**不再**单独保存 learner 字段。
+struct LxHostInner {
+    engine: Engine,
+    store: FrameStore,
+    session_id: u64,
+    generation: u64,
+    window_start: u32,
+    highlight: u32,
+    page_size: u32,
+}
+
+impl LxHostInner {
+    /// 把给定帧按 FFI 分页窗口裁剪后发布，返回新帧指针。
+    ///
+    /// 展示层状态（`window_start` / `highlight` / `generation`）逐次写入帧头；候选内容
+    /// 来自同一份完整候选列表 `Engine::candidates(0, usize::MAX)`（绝对下标空间）上的
+    /// `[start, end)` 切片，`has_more` 表示切片之后是否仍有候选。其余引擎字段（preedit /
+    /// commit / truncated / persist_hint）原样保留。`window_start` 超出可用窗口时钳到
+    /// `total.saturating_sub(page_size)`（空候选时为 0）。
+    ///
+    /// 完整候选列表**只物化一次**：`total` 与窗口都从同一份 `all` 派生，绝不在同一个
+    /// `publish_frame` 内二次调用 `Engine::candidates`（`candidate_list` 每次重算全表，
+    /// 是热路径上的重复候选生成）。
+    fn publish_frame(&mut self, engine_frame: &Frame) -> *const LxFrame {
+        let all = self.engine.candidates(0, usize::MAX);
+        let total = all.len();
+        let max_start = total.saturating_sub(self.page_size as usize);
+        let start = (self.window_start as usize).min(max_start);
+        self.window_start = start as u32;
+        // `start <= max_start <= total` 且 `page_size >= 1` ⇒ `start <= end <= total`，切片安全。
+        let end = start.saturating_add(self.page_size as usize).min(total);
+
+        let mut frame = engine_frame.clone();
+        frame.candidates = all[start..end].to_vec();
+        frame.has_more = end < total;
+
+        // 显式拆分字段借用：闭包只捕获 `&self.engine`，不冲突 `&mut self.store`。
+        let engine = &self.engine;
+        let store = &mut self.store;
+        store.publish(
+            &frame,
+            self.session_id,
+            self.generation,
+            self.window_start,
+            self.highlight,
+            |text| engine.resolve(text).as_bytes().to_vec(),
+        )
+    }
+
+    /// 取当前引擎状态（`Engine::frame`）并按分页窗口发布。
+    fn publish(&mut self) -> *const LxFrame {
+        let engine_frame = self.engine.frame();
+        self.publish_frame(&engine_frame)
+    }
+
+    /// 候选总数（绝对下标空间）。
+    fn candidate_total(&self) -> usize {
+        self.engine.candidates(0, usize::MAX).len()
+    }
+
+    /// `MoveSelection`：把相对增量作用到 `highlight`（绝对下标 [0,total-1]）。
+    ///
+    /// 返回是否真的改变了展示层状态：`delta == 0`、越界钳制到边界、空候选均为
+    /// `false`（此时 `highlight` / `window_start` 复位为 0）。命中变化时若新
+    /// `highlight` 离开当前窗口，`window_start` 对齐到该 highlight 所在页并钳到
+    /// `max_start`，保证 highlight 始终落在窗口内。
+    fn move_selection(&mut self, delta: i16) -> bool {
+        let total = self.candidate_total();
+        if total == 0 {
+            let changed = self.highlight != 0 || self.window_start != 0;
+            self.highlight = 0;
+            self.window_start = 0;
+            return changed;
+        }
+        let max = (total - 1) as i64;
+        let next = (i64::from(self.highlight) + i64::from(delta)).clamp(0, max) as u32;
+        if next == self.highlight {
+            return false;
+        }
+        self.highlight = next;
+
+        let page = self.page_size as usize;
+        let start = (self.highlight as usize / page) * page;
+        let max_start = total.saturating_sub(page);
+        self.window_start = start.min(max_start) as u32;
+        true
+    }
+
+    /// `MovePage`：把相对页增量作用到 `window_start`，返回是否真的改变了窗口。
+    ///
+    /// `delta * page_size` 累加到 `window_start` 后钳到 [0, max_start]（max_start =
+    /// `total.saturating_sub(page_size)`）；`delta == 0`、越界钳制到原值、空候选均返回
+    /// `false`（空候选复位 nav 为 0）。窗口改变后若 `highlight` 落到新窗口之外，
+    /// 则将其拉回 `window_start`（绝对下标）。
+    fn move_page(&mut self, delta: i16) -> bool {
+        let total = self.candidate_total();
+        if total == 0 {
+            let changed = self.window_start != 0 || self.highlight != 0;
+            self.window_start = 0;
+            self.highlight = 0;
+            return changed;
+        }
+        let page = self.page_size as usize;
+        let max_start = total.saturating_sub(page);
+        let step = i64::from(self.page_size) * i64::from(delta);
+        let next = (i64::from(self.window_start) + step).clamp(0, max_start as i64) as u32;
+        if next == self.window_start {
+            return false;
+        }
+        self.window_start = next;
+
+        let start = self.window_start as usize;
+        let end = start.saturating_add(page) as u64;
+        let highlight = self.highlight as u64;
+        if highlight < start as u64 || highlight >= end {
+            self.highlight = self.window_start;
+        }
+        true
+    }
+}
+
+/// 把 `LxBytes` 读成绝对路径。
+///
+/// - `len == 0` ⇒ `Ok(None)`（未提供）。
+/// - 空指针、非 UTF-8、含 NUL、非绝对路径 ⇒ `Err`。
+///
+/// # Safety
+/// `bytes.ptr` 非空时必须指向 `bytes.len` 个可读字节，且在本调用期间有效。
+unsafe fn read_optional_path(bytes: LxBytes) -> Result<Option<PathBuf>, LxStatus> {
+    if bytes.len == 0 {
+        return Ok(None);
+    }
+    if bytes.ptr.is_null() {
+        return Err(LxStatus::InvalidArgument);
+    }
+    let raw = unsafe { slice::from_raw_parts(bytes.ptr, bytes.len as usize) };
+    let text = core::str::from_utf8(raw).map_err(|_| LxStatus::InvalidUtf8)?;
+    if text.as_bytes().contains(&0) {
+        return Err(LxStatus::InvalidArgument);
+    }
+    let path = Path::new(text);
+    if !path.is_absolute() {
+        return Err(LxStatus::InvalidArgument);
+    }
+    Ok(Some(path.to_path_buf()))
+}
+
+/// 读取并校验 `lx_host_config`（`size` / `version` / `page_size`）。
+///
+/// # Safety
+/// `config` 非空时必须指向一个 `LxHostConfig`（至少 `size` 字段可读）。
+unsafe fn read_config(config: *const LxHostConfig) -> Result<LxHostConfig, LxStatus> {
+    if config.is_null() {
+        return Err(LxStatus::InvalidArgument);
+    }
+    // 先只读 declared size，避免从可能更短的缓冲区整块读取。
+    let declared = unsafe { ptr::read_unaligned(config.cast::<u32>()) };
+    if declared != core::mem::size_of::<LxHostConfig>() as u32 {
+        return Err(LxStatus::InvalidArgument);
+    }
+    let cfg = unsafe { ptr::read_unaligned(config) };
+    if cfg.version != LX_ABI_VERSION {
+        return Err(LxStatus::InvalidArgument);
+    }
+    if !(1..=64).contains(&cfg.page_size) {
+        return Err(LxStatus::InvalidArgument);
+    }
+    Ok(cfg)
+}
+
+/// `scheme` 编码（spec §3.4）：`0 = quanpin`、`1 = xiaohe`。
+fn scheme_from(code: u32) -> Result<InputScheme, LxStatus> {
+    match code {
+        0 => Ok(InputScheme::QuanPin),
+        1 => InputScheme::by_name("xiaohe").ok_or(LxStatus::Internal),
+        _ => Err(LxStatus::InvalidArgument),
+    }
+}
+
+/// `DecodedEvent` → 引擎 `KeyEvent`；导航与 `Reset` 由 FFI 层直接处理，返回 `None`。
+fn key_event(event: DecodedEvent) -> Option<KeyEvent> {
+    match event {
+        DecodedEvent::Char { ch, .. } => Some(KeyEvent::Char(ch)),
+        DecodedEvent::Backspace { .. } => Some(KeyEvent::Backspace),
+        DecodedEvent::Space { .. } => Some(KeyEvent::Space),
+        DecodedEvent::Enter { .. } => Some(KeyEvent::Enter),
+        DecodedEvent::Select { index, .. } => u16::try_from(index).ok().map(KeyEvent::Select),
+        DecodedEvent::Escape { .. } => Some(KeyEvent::Escape),
+        DecodedEvent::MoveSelection { .. }
+        | DecodedEvent::MovePage { .. }
+        | DecodedEvent::Reset { .. } => None,
+    }
+}
+
+/// 建立宿主的实现体。返回待写入 `*out_host` 的句柄，或非 `OK` 状态。
+///
+/// `learn_dir` 为空 ⇒ 不启用 learner；否则用 [`FileLearner::open`] 建立学习器并交给
+/// `Engine::with_learner`（引擎持有它，宿主不另存字段）。
+///
+/// # Safety
+/// `config` 指向合法 `lx_host_config`（或 null）。
+unsafe fn create_impl(config: *const LxHostConfig) -> Result<*mut LxHost, LxStatus> {
+    #[cfg(test)]
+    panic_hook::hit(panic_hook::CREATE);
+    let cfg = unsafe { read_config(config) }?;
+    let dict_path = match unsafe { read_optional_path(cfg.dict_path) }? {
+        Some(path) => path,
+        // 词库路径必填：空同样视为参数错误。
+        None => return Err(LxStatus::InvalidArgument),
+    };
+    let learn_dir = unsafe { read_optional_path(cfg.learn_dir) }?;
+    let scheme = scheme_from(cfg.scheme)?;
+
+    let base = match Base::open(&dict_path) {
+        Ok(base) => base,
+        // 缺失/不可读的文件归为 NOT_FOUND；其余载入失败是内部错误。
+        Err(Error::Io(_)) => return Err(LxStatus::NotFound),
+        Err(_) => return Err(LxStatus::Internal),
+    };
+    let mut engine = Engine::new(base, EngineConfig::new(scheme));
+    if let Some(dir) = learn_dir {
+        engine = engine.with_learner(Box::new(FileLearner::open(&dir, LearnerConfig::default())));
+    }
+
+    let inner = LxHostInner {
+        engine,
+        store: FrameStore::new(),
+        session_id: 0,
+        generation: 0,
+        window_start: 0,
+        highlight: 0,
+        page_size: cfg.page_size,
+    };
+    Ok(Box::into_raw(Box::new(inner)).cast::<LxHost>())
+}
+
+/// 建立宿主。成功时写入 `*out_host`（唯一写入点）并返回 [`LxStatus::Ok`]。
+///
+/// panic containment（Task 2e）：入口经 [`ffi_guard`] 包裹；受控 panic 返回
+/// [`LxStatus::Internal`]，且**不**改写 `*out_host`。
+///
+/// # Safety
+/// `config` 指向合法 `lx_host_config`；`out_host` 指向可写的 `*mut LxHost`。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_create(
+    config: *const LxHostConfig,
+    out_host: *mut *mut LxHost,
+) -> LxStatus {
+    if out_host.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    ffi_guard(
+        || match unsafe { create_impl(config) } {
+            Ok(handle) => {
+                // 仅成功时才写入；`create_impl` panic 时本语句不会执行。
+                unsafe { *out_host = handle };
+                LxStatus::Ok
+            }
+            Err(status) => status,
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// `process` 实现体：处理一个事件，成功时返回新帧指针。
+///
+/// `Reset` 走 `Engine::reset()` + `FrameStore::clear()`（清 `last_commit` 记忆并复位帧，
+/// spec §3.8）；`Escape` 走普通 `KeyEvent::Escape`（保留记忆）。导航事件在 FFI 层换算
+/// 分页/高亮后回显当前帧。任何非 `Ok` 路径都不触碰宿主的已发布帧。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；`event` 是合法 `lx_event`。
+unsafe fn process_impl(
+    host: *mut LxHost,
+    event: *const LxEvent,
+) -> Result<*const LxFrame, LxStatus> {
+    #[cfg(test)]
+    panic_hook::hit(panic_hook::PROCESS);
+    if host.is_null() {
+        return Err(LxStatus::InvalidArgument);
+    }
+    let decoded = unsafe { decode_event(event) }.map_err(|error| error.status())?;
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+
+    let frame = match decoded {
+        DecodedEvent::Reset { .. } => {
+            // 合成 / 末词 / 剩余按键任一非空即视为状态变化；只有变化才自增 generation。
+            let changed = inner.engine.frame() != Frame::default()
+                || inner.engine.last_commit().is_some()
+                || !inner.engine.keys().is_empty();
+            inner.engine.reset();
+            inner.window_start = 0;
+            inner.highlight = 0;
+            if changed {
+                inner.generation = inner.generation.wrapping_add(1);
+            }
+            // 复位帧仍带当前 generation / session_id（正常 OK 空帧）。
+            let generation = inner.generation;
+            let session_id = inner.session_id;
+            inner.store.clear_with(session_id, generation, 0, 0)
+        }
+        DecodedEvent::MoveSelection { delta, .. } => {
+            if inner.move_selection(delta) {
+                inner.generation = inner.generation.wrapping_add(1);
+            }
+            inner.publish()
+        }
+        DecodedEvent::MovePage { delta, .. } => {
+            if inner.move_page(delta) {
+                inner.generation = inner.generation.wrapping_add(1);
+            }
+            inner.publish()
+        }
+        other => match key_event(other) {
+            Some(key) => {
+                // 引擎帧逐字节比较：真正变化才自增 generation。
+                let before = inner.engine.frame();
+                let engine_frame = inner.engine.handle(key);
+                if before != engine_frame {
+                    inner.generation = inner.generation.wrapping_add(1);
+                }
+                inner.publish_frame(&engine_frame)
+            }
+            // `Select` 下标超出 `u16` 表达：越界，状态不变，回显当前帧（不自增 generation）。
+            None => inner.publish(),
+        },
+    };
+    Ok(frame)
+}
+
+/// 处理一个事件，成功时把新帧指针写入 `*out_frame`。
+///
+/// panic containment（Task 2e）：入口经 [`ffi_guard`] 包裹；受控 panic 返回
+/// [`LxStatus::Internal`]，且**不**改写 `*out_frame`（调用者保留的上一有效帧保持不变）。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；`event` 是合法 `lx_event`；
+/// `out_frame` 指向可写的 `*const LxFrame`。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_process(
+    host: *mut LxHost,
+    event: *const LxEvent,
+    out_frame: *mut *const LxFrame,
+) -> LxStatus {
+    if out_frame.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    ffi_guard(
+        || match unsafe { process_impl(host, event) } {
+            Ok(frame) => {
+                unsafe { *out_frame = frame };
+                LxStatus::Ok
+            }
+            Err(status) => status,
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// `persist` 实现体：落盘学习层。失败返回 [`LxStatus::Internal`]（内存表照旧、脏标记
+/// 保留，spec §8.3）。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未销毁；可为 null（返回参数错误）。
+unsafe fn persist_impl(host: *mut LxHost) -> LxStatus {
+    #[cfg(test)]
+    panic_hook::hit(panic_hook::PERSIST);
+    if host.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    match inner.engine.persist() {
+        Ok(()) => LxStatus::Ok,
+        Err(_) => LxStatus::Internal,
+    }
+}
+
+/// 落盘学习层。panic containment（Task 2e）：受控 panic 返回 [`LxStatus::Internal`]。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未销毁；可为 null（返回参数错误）。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_persist(host: *mut LxHost) -> LxStatus {
+    ffi_guard(|| unsafe { persist_impl(host) }, LxStatus::Internal)
+}
+
+/// `maintain` 实现体：空闲维护，成功时返回新帧指针。`now_ms` 是 ABI 契约占位：引擎维护
+/// 不读取时钟（本 crate 不读时钟）。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未销毁。
+unsafe fn maintain_impl(host: *mut LxHost, now_ms: u64) -> Result<*const LxFrame, LxStatus> {
+    #[cfg(test)]
+    panic_hook::hit(panic_hook::MAINTAIN);
+    if host.is_null() {
+        return Err(LxStatus::InvalidArgument);
+    }
+    // 记录契约参数：Track A 的维护不消费时间。
+    let _ = now_ms;
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    let outcome = inner.engine.maintain().map_err(|_| LxStatus::Internal)?;
+    // 只有真的合并了用户词快照（`Merged`）才算状态变化。
+    if outcome == MaintainOutcome::Merged {
+        inner.generation = inner.generation.wrapping_add(1);
+    }
+    Ok(inner.publish())
+}
+
+/// 空闲维护，成功时把新帧指针写入 `*out_frame`。
+///
+/// panic containment（Task 2e）：入口经 [`ffi_guard`] 包裹；受控 panic 返回
+/// [`LxStatus::Internal`]，且**不**改写 `*out_frame`。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未销毁；`out_frame` 指向可写的 `*const LxFrame`。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_maintain(
+    host: *mut LxHost,
+    now_ms: u64,
+    out_frame: *mut *const LxFrame,
+) -> LxStatus {
+    if out_frame.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    ffi_guard(
+        || match unsafe { maintain_impl(host, now_ms) } {
+            Ok(frame) => {
+                unsafe { *out_frame = frame };
+                LxStatus::Ok
+            }
+            Err(status) => status,
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// `destroy` 实现体：释放宿主。`host` 为 null 时是 no-op。
+///
+/// # Safety
+/// `host` 必须是 [`lx_host_create`] 返回的指针，且此前未被销毁（或为 null）。
+unsafe fn destroy_impl(host: *mut LxHost) {
+    #[cfg(test)]
+    panic_hook::hit(panic_hook::DESTROY);
+    if host.is_null() {
+        return;
+    }
+    drop(unsafe { Box::from_raw(host.cast::<LxHostInner>()) });
+}
+
+/// 释放宿主。`host` 为 null 时是 no-op；调用后该指针不得再使用。
+///
+/// panic containment（Task 2e）：受控 panic 被 [`ffi_guard`] 在边界内食掉，退化为
+/// no-op（句柄泄漏，但不 panic 穿过 C ABI）。
+///
+/// # Safety
+/// `host` 必须是 [`lx_host_create`] 返回的指针，且此前未被销毁。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_destroy(host: *mut LxHost) {
+    ffi_guard(|| unsafe { destroy_impl(host) }, ());
+}
+
+/// Task 2e panic containment 回归测试。
+///
+/// 用 `#[cfg(test)]` 的 [`panic_hook`] 在内部 helper 中注入 panic，证明：
+/// 1. panic 不穿过 C ABI（进程不 abort），入口返回 [`LxStatus::Internal`]；
+/// 2. `out_frame` / `out_host` 在 panic 路径**不被写入**，调用者保留的上一有效帧不被破坏；
+/// 3. `destroy` 的 panic 被食掉，不 abort；
+/// 4. 正常输入错误仍如实返回（不吞正常错误）。
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::abi::LX_EV_CHAR;
+    use engine::testkit::SAMPLE_TSV;
+
+    fn sample_dict() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample.tsv");
+        std::fs::write(&path, SAMPLE_TSV).unwrap();
+        (dir, path)
+    }
+
+    fn lx_bytes(text: &str) -> LxBytes {
+        LxBytes {
+            ptr: text.as_ptr(),
+            len: text.len() as u32,
+            _pad: 0,
+        }
+    }
+
+    fn empty_bytes() -> LxBytes {
+        LxBytes {
+            ptr: ptr::null(),
+            len: 0,
+            _pad: 0,
+        }
+    }
+
+    fn config(dict: &Path, learn: Option<&Path>) -> LxHostConfig {
+        LxHostConfig {
+            size: core::mem::size_of::<LxHostConfig>() as u32,
+            version: LX_ABI_VERSION,
+            dict_path: lx_bytes(dict.to_str().unwrap()),
+            learn_dir: match learn {
+                Some(dir) => lx_bytes(dir.to_str().unwrap()),
+                None => empty_bytes(),
+            },
+            page_size: 9,
+            scheme: 0,
+        }
+    }
+
+    fn event(kind: u32, arg0: u64) -> LxEvent {
+        LxEvent {
+            size: core::mem::size_of::<LxEvent>() as u32,
+            version: LX_ABI_VERSION,
+            kind,
+            flags: 0,
+            now_ms: 0,
+            arg0,
+            arg1: 0,
+        }
+    }
+
+    unsafe fn create_host(cfg: &LxHostConfig) -> *mut LxHost {
+        let mut out: *mut LxHost = ptr::null_mut();
+        let status = unsafe { lx_host_create(cfg, &mut out) };
+        assert_eq!(status, LxStatus::Ok);
+        assert!(!out.is_null());
+        out
+    }
+
+    unsafe fn process(host: *mut LxHost, ev: &LxEvent) -> *const LxFrame {
+        let mut out: *const LxFrame = ptr::null();
+        let status = unsafe { lx_host_process(host, ev, &mut out) };
+        assert_eq!(status, LxStatus::Ok);
+        assert!(!out.is_null());
+        out
+    }
+
+    unsafe fn feed(host: *mut LxHost, keys: &str) -> *const LxFrame {
+        let mut last: *const LxFrame = ptr::null();
+        for b in keys.bytes() {
+            last = unsafe { process(host, &event(LX_EV_CHAR, u64::from(b))) };
+        }
+        last
+    }
+
+    unsafe fn candidate_texts(frame: *const LxFrame) -> Vec<String> {
+        let frame = unsafe { &*frame };
+        if frame.candidate_count == 0 {
+            return Vec::new();
+        }
+        let candidates = unsafe {
+            core::slice::from_raw_parts(frame.candidates_ptr, frame.candidate_count as usize)
+        };
+        candidates
+            .iter()
+            .map(|c| {
+                let bytes = unsafe { core::slice::from_raw_parts(c.text.ptr, c.text.len as usize) };
+                String::from_utf8(bytes.to_vec()).unwrap()
+            })
+            .collect()
+    }
+
+    /// `create` 的 panic 被隔离：返回 INTERNAL 且不改写 `out_host`。
+    #[test]
+    fn create_panic_is_contained_and_leaves_out_host_untouched() {
+        let (_dir, dict) = sample_dict();
+        let cfg = config(&dict, None);
+        // 非空哨兵，证明 panic 路径不改写调用者的输出槽。
+        let sentinel = core::ptr::NonNull::<LxHost>::dangling().as_ptr();
+        let mut out: *mut LxHost = sentinel;
+
+        panic_hook::arm(panic_hook::CREATE);
+        let status = unsafe { lx_host_create(&cfg, &mut out) };
+        panic_hook::disarm();
+
+        assert_eq!(status, LxStatus::Internal, "受控 panic 必须映射为 INTERNAL");
+        assert_eq!(out, sentinel, "panic 路径不得改写 out_host");
+
+        // 取消注入后正常路径不受影响。
+        let host = unsafe { create_host(&cfg) };
+        unsafe { lx_host_destroy(host) };
+    }
+
+    /// `process` 的 panic 被隔离：不改写 `out_frame`，上一有效帧与宿主状态保持完好。
+    #[test]
+    fn process_panic_is_contained_and_preserves_last_frame() {
+        let (_dir, dict) = sample_dict();
+        let cfg = config(&dict, None);
+        let host = unsafe { create_host(&cfg) };
+
+        let last = unsafe { feed(host, "hao") };
+        let before = unsafe { candidate_texts(last) };
+        assert!(!before.is_empty(), "『hao』应有候选，作为上一有效帧");
+
+        // 调用者把 out_frame 预置为上一有效帧；panic 路径必须原样保留。
+        let mut out: *const LxFrame = last;
+        panic_hook::arm(panic_hook::PROCESS);
+        let status = unsafe { lx_host_process(host, &event(LX_EV_CHAR, b'a' as u64), &mut out) };
+        panic_hook::disarm();
+
+        assert_eq!(status, LxStatus::Internal);
+        assert_eq!(out, last, "panic 路径不得改写 out_frame");
+        // 无状态调用发生在 panic 之前 ⇒ 上一有效帧逐字节不变。
+        assert_eq!(
+            unsafe { candidate_texts(last) },
+            before,
+            "上一有效帧内容不得被破坏"
+        );
+
+        // 宿主仍可用：后续正常调用成功。
+        let after = unsafe { process(host, &event(LX_EV_CHAR, b'o' as u64)) };
+        assert!(!unsafe { candidate_texts(after) }.is_empty());
+        unsafe { lx_host_destroy(host) };
+    }
+
+    /// `maintain` 的 panic 被隔离：不改写 `out_frame`，上一有效帧保持完好。
+    #[test]
+    fn maintain_panic_is_contained_and_preserves_last_frame() {
+        let (_dir, dict) = sample_dict();
+        let cfg = config(&dict, None);
+        let host = unsafe { create_host(&cfg) };
+
+        let last = unsafe { feed(host, "hao") };
+        let before = unsafe { candidate_texts(last) };
+
+        let mut out: *const LxFrame = last;
+        panic_hook::arm(panic_hook::MAINTAIN);
+        let status = unsafe { lx_host_maintain(host, 0, &mut out) };
+        panic_hook::disarm();
+
+        assert_eq!(status, LxStatus::Internal);
+        assert_eq!(out, last, "panic 路径不得改写 out_frame");
+        assert_eq!(unsafe { candidate_texts(last) }, before);
+
+        // 正常 maintain 仍返回有效帧。
+        let mut ok: *const LxFrame = ptr::null();
+        assert_eq!(unsafe { lx_host_maintain(host, 0, &mut ok) }, LxStatus::Ok);
+        assert!(!ok.is_null());
+        unsafe { lx_host_destroy(host) };
+    }
+
+    /// `persist` 的 panic 被隔离：返回 INTERNAL；正常落盘路径不受影响。
+    #[test]
+    fn persist_panic_is_contained() {
+        let (_dir, dict) = sample_dict();
+        let learn = tempfile::tempdir().unwrap();
+        let cfg = config(&dict, Some(learn.path()));
+        let host = unsafe { create_host(&cfg) };
+
+        panic_hook::arm(panic_hook::PERSIST);
+        assert_eq!(unsafe { lx_host_persist(host) }, LxStatus::Internal);
+        panic_hook::disarm();
+
+        // 取消注入后正常落盘成功。
+        assert_eq!(unsafe { lx_host_persist(host) }, LxStatus::Ok);
+        unsafe { lx_host_destroy(host) };
+    }
+
+    /// `destroy` 的 panic 被隔离（不 abort），且句柄未被释放、仍可继续使用。
+    #[test]
+    fn destroy_panic_is_contained_and_host_survives() {
+        let (_dir, dict) = sample_dict();
+        let cfg = config(&dict, None);
+        let host = unsafe { create_host(&cfg) };
+
+        panic_hook::arm(panic_hook::DESTROY);
+        // 若 panic 穿过 C ABI，这里会 abort 整个测试进程。
+        unsafe { lx_host_destroy(host) };
+        panic_hook::disarm();
+
+        // panic 发生在 Box 释放之前 ⇒ 句柄仍有效，process 仍返回 OK。
+        let frame = unsafe { process(host, &event(LX_EV_CHAR, b'n' as u64)) };
+        assert!(!frame.is_null());
+        unsafe { lx_host_destroy(host) };
+    }
+
+    /// 正常参数错误仍如实返回 INVALID_ARGUMENT（panic containment 不吞正常错误）。
+    #[test]
+    fn null_args_return_invalid_argument_without_panic() {
+        let mut out_host: *mut LxHost = ptr::null_mut();
+        let mut out_frame: *const LxFrame = ptr::null();
+        let ev = event(LX_EV_CHAR, b'a' as u64);
+
+        assert_eq!(
+            unsafe { lx_host_create(ptr::null(), &mut out_host) },
+            LxStatus::InvalidArgument
+        );
+        assert_eq!(
+            unsafe { lx_host_process(ptr::null_mut(), &ev, &mut out_frame) },
+            LxStatus::InvalidArgument
+        );
+        assert_eq!(
+            unsafe { lx_host_process(ptr::null_mut(), &ev, ptr::null_mut()) },
+            LxStatus::InvalidArgument
+        );
+        assert_eq!(
+            unsafe { lx_host_maintain(ptr::null_mut(), 0, &mut out_frame) },
+            LxStatus::InvalidArgument
+        );
+        assert_eq!(
+            unsafe { lx_host_persist(ptr::null_mut()) },
+            LxStatus::InvalidArgument
+        );
+        // destroy(null) 是 no-op，不得 panic。
+        unsafe { lx_host_destroy(ptr::null_mut()) };
+    }
+}

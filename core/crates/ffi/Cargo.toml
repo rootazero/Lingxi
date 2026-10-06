@@ -1,0 +1,25 @@
+[package]
+name = "ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Track A 唯一 C ABI 边界：粗粒度 process/persist/maintain（cbindgen）"
+
+# Track A 交付 `staticlib` 供 Swift 链接；同时保留 `rlib` 供集成测试（layout 等）链接。
+[lib]
+crate-type = ["lib", "staticlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+# FrameStore 适配 engine::Frame；这是 Task 2c 的必需依赖。
+engine.workspace = true
+# Task 2d：config 的 learn_dir 非空时用 FileLearner 建立学习器。
+learning.workspace = true
+
+[dev-dependencies]
+# 宿主测试用引擎 testkit 写样例词库，用 tempfile 建临时目录。
+engine = { workspace = true, features = ["testkit"] }
+tempfile.workspace = true

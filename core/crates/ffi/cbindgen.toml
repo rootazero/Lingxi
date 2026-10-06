@@ -1,0 +1,103 @@
+# cbindgen 配置：由 `core/crates/ffi` 的公开 ABI 类型生成 `include/lingxi_track_a.h`。
+#
+# 生成命令（在 `core/` 下执行）：
+#   cbindgen --config crates/ffi/cbindgen.toml --crate ffi \
+#     --output crates/ffi/include/lingxi_track_a.h
+# CI 以 `git diff --exit-code` 校验 committed 头文件与源一致（spec §14 (7)）。
+
+language = "C"
+include_guard = "LINGXI_TRACK_A_H"
+
+header = """/* lingxi_track_a.h — 由 cbindgen 生成，请勿手写。 */
+
+/*
+ * Lingxi Track A 唯一 C ABI 边界（Rust core/crates/ffi ←→ Swift apple/macos）。
+ *
+ * 所有权与调用约定：
+ *  - `lx_host` 是 opaque handle；create/process/persist/maintain/destroy 必须由宿主
+ *    同一串行执行上下文调用。公开 handle 没有内部状态锁，ABI 不承诺并发安全；
+ *    panic containment 为 process-global panic hook swap 使用一段内部短临界区
+ *    （Task 2e 防御性保护），调用契约仍要求同一 handle 串行。
+ *  - ABI 只读宿主传入字节；返回的 frame 只在下一次同一 handle 调用前有效，
+ *    跨调用保存必须复制字节。
+ *  - 所有公开结构使用固定宽度整数与显式 size/version/flags；禁止 C bool/long。
+ *
+ * 布局数值来自 spec §14「冻结决议记录（2026-10-06，方案 A）」；不得自行发明数值。
+ */"""
+
+autogen_warning = "/* 自动生成，请勿手改。运行 cbindgen 重新生成。 */"
+
+cpp_compat = true
+documentation = true
+documentation_style = "doxy"
+line_length = 100
+tab_width = 4
+style = "both"
+usize_is_size_t = false
+
+# 只包含固定宽度整数所需的 stdint.h；不引入 stdbool（ABI 禁用 bool）。
+no_includes = true
+sys_includes = ["stdint.h"]
+
+after_includes = """
+/*
+ * Track A 常量（数值冻结，见 spec §14 (6)）：
+ * 事件 tag `LX_EV_*`；preedit kind `LX_PREEDIT_KIND_*`；
+ * candidate kind `LX_CAND_KIND_*`；candidate source `LX_CAND_SOURCE_*`；
+ * error flags `LX_ERROR_FLAG_*`；stage `LX_STAGE_*`。
+ */
+"""
+
+# 显式导出全部公开 ABI 类型与冻结常量（cbindgen 默认不导出未被引用的类型）。
+[export]
+include = [
+    "LX_ABI_VERSION",
+    "LX_EV_NONE",
+    "LX_EV_CHAR",
+    "LX_EV_BACKSPACE",
+    "LX_EV_SPACE",
+    "LX_EV_ENTER",
+    "LX_EV_SELECT",
+    "LX_EV_MOVE_SELECTION",
+    "LX_EV_MOVE_PAGE",
+    "LX_EV_ESCAPE",
+    "LX_EV_RESET",
+    "LX_PREEDIT_KIND_COMMITTED",
+    "LX_PREEDIT_KIND_PENDING",
+    "LX_PREEDIT_KIND_RAW",
+    "LX_CAND_KIND_SENTENCE",
+    "LX_CAND_KIND_WORD",
+    "LX_CAND_KIND_CHAR",
+    "LX_CAND_KIND_RAW",
+    "LX_CAND_KIND_COMPLETION",
+    "LX_CAND_SOURCE_STATIC",
+    "LX_CAND_SOURCE_OWNED",
+    "LX_ERROR_FLAG_RECOVERABLE",
+    "LX_ERROR_FLAG_USER_VISIBLE",
+    "LX_STAGE_NONE",
+    "LX_STAGE_ABI",
+    "LX_STAGE_CONFIG",
+    "LX_STAGE_DICT",
+    "LX_STAGE_LEARN",
+    "LX_STAGE_EVENT",
+    "LX_STAGE_FRAME",
+    "LX_STAGE_PERSIST",
+    "LX_STAGE_MAINTAIN",
+    "LxStatus",
+    "LxBytes",
+    "LxEvent",
+    "LxPreedit",
+    "LxCandidate",
+    "LxFrame",
+    "LxHostConfig",
+    "LxHost",
+    "lx_host_create",
+    "lx_host_process",
+    "lx_host_persist",
+    "lx_host_maintain",
+    "lx_host_destroy",
+]
+
+# Rust 侧 `LxHost` 在 C 侧取小写下划线名 `lx_host`（与函数命名空间一致）。
+[export.rename]
+"LxHost" = "lx_host"

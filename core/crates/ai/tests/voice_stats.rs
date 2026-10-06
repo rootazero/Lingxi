@@ -51,6 +51,17 @@ fn request(frame: &ai::VoiceFrame) -> ProviderRequest {
         .expect("frame must contain ProviderRequest")
 }
 
+fn explicit_request(runtime: &mut AiRuntime, text: &str, session: u64) -> ProviderRequest {
+    runtime
+        .request_voice_refinement(text.to_owned(), ai::SessionId::new(session))
+        .into_iter()
+        .find_map(|effect| match effect {
+            SchedulerEffect::ProviderRequest(request) => Some(request),
+            _ => None,
+        })
+        .expect("explicit voice refinement must issue ProviderRequest")
+}
+
 fn deliver(
     runtime: &mut AiRuntime,
     request: &ProviderRequest,
@@ -138,8 +149,8 @@ fn voice_stats_counts_all_final_origins() {
 
     let mut refined = cloud_runtime();
     refined.apply_voice(start(1));
-    let frame = refined.apply_voice(voice_input(1, 2, 10, VoicePayload::Final("原文".into())));
-    let refine_request = request(&frame);
+    refined.apply_voice(voice_input(1, 2, 10, VoicePayload::Final("原文".into())));
+    let refine_request = explicit_request(&mut refined, "原文", 1);
     deliver(
         &mut refined,
         &refine_request,
@@ -150,8 +161,8 @@ fn voice_stats_counts_all_final_origins() {
 
     let mut fallback = cloud_runtime();
     fallback.apply_voice(start(1));
-    let frame = fallback.apply_voice(voice_input(1, 2, 10, VoicePayload::Final("原文".into())));
-    let fallback_request = request(&frame);
+    fallback.apply_voice(voice_input(1, 2, 10, VoicePayload::Final("原文".into())));
+    let fallback_request = explicit_request(&mut fallback, "原文", 1);
     deliver(
         &mut fallback,
         &fallback_request,
@@ -277,14 +288,15 @@ fn voice_stats_counts_voice_provider_requests_cancels_failures_and_timeouts() {
         deadline_ms,
         VoicePayload::Final("终稿".into()),
     ));
+    let _ = explicit_request(&mut cancelled, "终稿", 1);
     let stats = cancelled.voice_stats();
     assert_eq!(stats.provider_requests, 2);
     assert_eq!(stats.provider_cancels, 1);
 
     let mut failed = cloud_runtime();
     failed.apply_voice(start(1));
-    let frame = failed.apply_voice(voice_input(1, 2, 0, VoicePayload::Final("终稿".into())));
-    let provider_request = request(&frame);
+    failed.apply_voice(voice_input(1, 2, 0, VoicePayload::Final("终稿".into())));
+    let provider_request = explicit_request(&mut failed, "终稿", 1);
     deliver(
         &mut failed,
         &provider_request,
@@ -295,8 +307,8 @@ fn voice_stats_counts_voice_provider_requests_cancels_failures_and_timeouts() {
 
     let mut timed_out = cloud_runtime();
     timed_out.apply_voice(start(1));
-    let frame = timed_out.apply_voice(voice_input(1, 2, 0, VoicePayload::Final("终稿".into())));
-    let provider_request = request(&frame);
+    timed_out.apply_voice(voice_input(1, 2, 0, VoicePayload::Final("终稿".into())));
+    let provider_request = explicit_request(&mut timed_out, "终稿", 1);
     deliver(
         &mut timed_out,
         &provider_request,
@@ -346,9 +358,8 @@ fn non_voice_provider_activity_is_not_counted() {
 fn privacy_tightening_counts_blocked_session_and_voice_cancel() {
     let mut runtime = cloud_runtime();
     runtime.apply_voice(start(1));
-    let final_frame =
-        runtime.apply_voice(voice_input(1, 2, 10, VoicePayload::Final("终稿".into())));
-    let issued = request(&final_frame);
+    runtime.apply_voice(voice_input(1, 2, 10, VoicePayload::Final("终稿".into())));
+    let issued = explicit_request(&mut runtime, "终稿", 1);
     assert_eq!(issued.source(), Source::Voice);
 
     let effects = runtime.update_privacy(secure_context());
@@ -443,13 +454,14 @@ fn voice_stats_tracks_peak_active_requests_across_tracks() {
             .any(|effect| matches!(effect, SchedulerEffect::ProviderRequest(_)))
     );
 
-    let final_frame = runtime.apply_voice(voice_input(
+    runtime.apply_voice(voice_input(
         1,
         2,
         deadline_ms,
         VoicePayload::Final("语音终稿".into()),
     ));
-    assert_eq!(request(&final_frame).track(), Track::C);
+    let issued_voice = explicit_request(&mut runtime, "语音终稿", 1);
+    assert_eq!(issued_voice.track(), Track::C);
 
     assert_eq!(runtime.voice_stats().peak_active_requests, 2);
 }

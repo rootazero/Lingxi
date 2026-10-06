@@ -4,7 +4,7 @@ mod common;
 
 use ai::{
     AiRuntime, DropReason, FailureCode, Generation, Intent, PrivacyContext, ProviderOutput,
-    ProviderResult, ProviderStatus, ProviderUsage, SchedulerEffect, Source, Track, VoiceEffect,
+    ProviderResult, ProviderStatus, ProviderUsage, SchedulerEffect, Source, Track,
     VoiceFailure, VoicePayload, VoiceRejection, VoiceStage, VoiceState,
 };
 use common::*;
@@ -384,18 +384,15 @@ fn voice_rewrite_result_after_new_session_is_stale_session() {
     };
     let mut rt = AiRuntime::default().with_privacy_context(ctx);
     rt.apply_voice(start(1));
-    let final_frame = rt.apply_voice(voice_input(1, 2, 0, VoicePayload::Final("识别文本".into())));
-    let refine_req = final_frame
-        .effects
-        .iter()
-        .find_map(|e| {
-            if let VoiceEffect::ProviderRequest(r) = e {
-                Some(r.clone())
-            } else {
-                None
-            }
+    rt.apply_voice(voice_input(1, 2, 0, VoicePayload::Final("识别文本".into())));
+    let refine_req = rt
+        .request_voice_refinement("识别文本".into(), ai::SessionId::new(1))
+        .into_iter()
+        .find_map(|effect| match effect {
+            SchedulerEffect::ProviderRequest(request) => Some(request),
+            _ => None,
         })
-        .expect("Final must trigger refinement request");
+        .expect("explicit refinement must issue request");
 
     // 开启新会话
     rt.apply_voice(dispose(1, 3));

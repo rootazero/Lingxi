@@ -476,20 +476,20 @@ fn cloud_track_c_failed_and_timed_out_fallback_to_original_phone_text() {
         0,
         VoicePayload::Start,
     ));
-    let frame = runtime.apply_voice(VoiceInput::new(
+    runtime.apply_voice(VoiceInput::new(
         SessionId::new(1),
         Sequence::new(2),
         1,
         VoicePayload::Final(original.to_owned()),
     ));
-    let request = frame
-        .effects
-        .iter()
+    let request = runtime
+        .request_voice_refinement(original.to_owned(), SessionId::new(1))
+        .into_iter()
         .find_map(|effect| match effect {
-            VoiceEffect::ProviderRequest(request) => Some(request.clone()),
+            SchedulerEffect::ProviderRequest(request) => Some(request),
             _ => None,
         })
-        .expect("voice final must issue Track C request");
+        .expect("explicit voice refinement must issue Track C request");
     assert_eq!(request.input(), Some("电话 [REDACTED]"));
 
     let failed = ProviderResult::new(
@@ -529,20 +529,20 @@ fn cloud_track_c_failed_and_timed_out_fallback_to_original_phone_text() {
         0,
         VoicePayload::Start,
     ));
-    let frame = runtime.apply_voice(VoiceInput::new(
+    runtime.apply_voice(VoiceInput::new(
         SessionId::new(2),
         Sequence::new(2),
         1,
         VoicePayload::Final(original.to_owned()),
     ));
-    let request = frame
-        .effects
-        .iter()
+    let request = runtime
+        .request_voice_refinement(original.to_owned(), SessionId::new(2))
+        .into_iter()
         .find_map(|effect| match effect {
-            VoiceEffect::ProviderRequest(request) => Some(request.clone()),
+            SchedulerEffect::ProviderRequest(request) => Some(request),
             _ => None,
         })
-        .expect("second voice final must issue Track C request");
+        .expect("explicit voice refinement must issue Track C request");
     let timed_out = ProviderResult::new(
         request.request_id(),
         request.generation(),

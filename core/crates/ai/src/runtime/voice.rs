@@ -312,8 +312,6 @@ impl AiRuntime {
             if let Some(session_id) = session_id {
                 let cancel_effects = self.cancel_voice_track_b(session_id);
                 append_scheduler_effects(&mut frame, cancel_effects);
-                let effects = self.dispatch_voice_final(normalized, session_id, self.generation);
-                append_scheduler_effects(&mut frame, effects);
             }
             frame
         }

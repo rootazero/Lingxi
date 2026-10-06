@@ -38,13 +38,33 @@ fn final_ready(delivery: &ai::Delivery) -> Option<&ai::FinalText> {
     })
 }
 
+fn explicit_voice_request(runtime: &mut AiRuntime, text: &str) -> ProviderRequest {
+    runtime
+        .request_voice_refinement(text.to_owned(), ai::SessionId::new(1))
+        .into_iter()
+        .find_map(|effect| match effect {
+            SchedulerEffect::ProviderRequest(request) => Some(request),
+            _ => None,
+        })
+        .expect("explicit refinement must issue Track C request")
+}
+
 #[test]
-fn voice_final_triggers_track_c_refinement_when_cloud_allowed() {
+fn voice_final_does_not_trigger_track_c_implicitly() {
     let mut runtime = cloud_rt();
     runtime.apply_voice(start(1));
 
     let frame = runtime.apply_voice(voice_input(1, 2, 0, VoicePayload::Final("识别文本".into())));
-    let request = voice_provider_request(&frame).expect("Final must issue Track C request");
+    assert!(voice_provider_request(&frame).is_none());
+    assert_eq!(frame.final_text.unwrap().origin, FinalOrigin::Recognized);
+}
+
+#[test]
+fn explicit_voice_refinement_issues_track_c() {
+    let mut runtime = cloud_rt();
+    runtime.apply_voice(start(1));
+    runtime.apply_voice(voice_input(1, 2, 0, VoicePayload::Final("识别文本".into())));
+    let request = explicit_voice_request(&mut runtime, "识别文本");
 
     assert_eq!(request.track(), Track::C);
     assert_eq!(request.input(), Some("识别文本"));
@@ -84,17 +104,24 @@ fn voice_final_replaces_issued_track_c_and_emits_cancel() {
         })
         .expect("old Track C must issue");
 
-    let frame = runtime.apply_voice(voice_input(
+    runtime.apply_voice(voice_input(
         1,
         2,
         deadline_ms,
         VoicePayload::Final("新 final".into()),
     ));
-    let replacement = voice_provider_request(&frame).expect("voice Final must replace Track C");
+    let effects = runtime.request_voice_refinement("新 final".into(), ai::SessionId::new(1));
+    let replacement = effects
+        .iter()
+        .find_map(|effect| match effect {
+            SchedulerEffect::ProviderRequest(request) => Some(request),
+            _ => None,
+        })
+        .expect("explicit refinement must issue Track C");
 
     assert_eq!(replacement.track(), Track::C);
-    assert!(frame.effects.iter().any(|effect| {
-        matches!(effect, VoiceEffect::CancelRequest { request_id, .. }
+    assert!(effects.iter().any(|effect| {
+        matches!(effect, SchedulerEffect::Cancel { request_id, .. }
             if *request_id == old_request.request_id())
     }));
 }
@@ -116,8 +143,8 @@ fn voice_final_local_only_skips_refinement_and_is_recognized() {
 fn voice_track_c_result_yields_final_ready_with_refined_origin() {
     let mut runtime = cloud_rt();
     runtime.apply_voice(start(1));
-    let frame = runtime.apply_voice(voice_input(1, 2, 0, VoicePayload::Final("原始".into())));
-    let request = voice_provider_request(&frame).unwrap();
+    runtime.apply_voice(voice_input(1, 2, 0, VoicePayload::Final("原始".into())));
+    let request = explicit_voice_request(&mut runtime, "原始");
 
     let delivery = runtime
         .deliver(ProviderResult::new(
@@ -144,8 +171,8 @@ fn voice_track_c_failure_restores_phone_before_privacy_sanitization() {
     let original = "请联系 13800000000";
     let mut runtime = cloud_rt();
     runtime.apply_voice(start(1));
-    let frame = runtime.apply_voice(voice_input(1, 2, 0, VoicePayload::Final(original.into())));
-    let request = voice_provider_request(&frame).unwrap();
+    runtime.apply_voice(voice_input(1, 2, 0, VoicePayload::Final(original.into())));
+    let request = explicit_voice_request(&mut runtime, original);
 
     assert!(!request.input().unwrap().contains("13800000000"));
     assert!(request.input().unwrap().contains("[REDACTED]"));
@@ -171,8 +198,8 @@ fn voice_track_c_timeout_restores_phone_before_privacy_sanitization() {
     let original = "请联系 13800000000";
     let mut runtime = cloud_rt();
     runtime.apply_voice(start(1));
-    let frame = runtime.apply_voice(voice_input(1, 2, 0, VoicePayload::Final(original.into())));
-    let request = voice_provider_request(&frame).unwrap();
+    runtime.apply_voice(voice_input(1, 2, 0, VoicePayload::Final(original.into())));
+    let request = explicit_voice_request(&mut runtime, original);
 
     assert!(!request.input().unwrap().contains("13800000000"));
     assert!(request.input().unwrap().contains("[REDACTED]"));

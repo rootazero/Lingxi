@@ -269,6 +269,15 @@ impl AiRuntime {
         self.finish_scheduler_step(effects, previous, None, None)
     }
 
+    /// 显式请求语音终稿精炼；普通 `Final` 生命周期不会调用此入口。
+    pub fn request_voice_refinement(
+        &mut self,
+        text: String,
+        session_id: crate::SessionId,
+    ) -> Vec<SchedulerEffect> {
+        self.dispatch_voice_final(text, session_id, self.generation)
+    }
+
     fn dispatch_at_inner(
         &mut self,
         intent: Intent,

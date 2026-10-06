@@ -4,7 +4,7 @@ mod common;
 use ai::{
     AiError, AiRuntime, DropReason, Generation, Intent, PrivacyContext, ProviderOutput,
     ProviderRequest, ProviderResult, ProviderStatus, ProviderUsage, RequestPrivacy,
-    SchedulerEffect, Source, Track, VoiceEffect, VoicePayload, VoiceState,
+    SchedulerEffect, Source, Track, VoicePayload, VoiceState,
 };
 use common::*;
 
@@ -234,20 +234,20 @@ fn privacy_tightening_cancels_issued_cloud_requests() {
 fn privacy_tightening_cancels_voice_final_cloud_request() {
     let mut runtime = AiRuntime::default().with_privacy_context(cloud_ctx());
     runtime.apply_voice(start(1));
-    let final_frame = runtime.apply_voice(voice_input(
+    runtime.apply_voice(voice_input(
         1,
         2,
         60,
         VoicePayload::Final("语音终稿".to_owned()),
     ));
-    let issued = final_frame
-        .effects
-        .iter()
+    let issued = runtime
+        .request_voice_refinement("语音终稿".to_owned(), ai::SessionId::new(1))
+        .into_iter()
         .find_map(|effect| match effect {
-            VoiceEffect::ProviderRequest(request) => Some(request.clone()),
+            SchedulerEffect::ProviderRequest(request) => Some(request),
             _ => None,
         })
-        .expect("cloud voice final must issue Track C");
+        .expect("explicit voice refinement must issue Track C");
     assert_eq!(issued.track(), Track::C);
     assert_eq!(issued.privacy(), RequestPrivacy::CloudAllowed);
 

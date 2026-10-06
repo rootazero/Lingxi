@@ -157,6 +157,85 @@ final class KeyEventNormalizerTests: XCTestCase {
         XCTAssertEqual(normalize(stroke(KC.pageDown)), .movePage(delta: 1, nowMs: now))
     }
 
+    // MARK: - 回归 C1：`.function` / `.numericPad` 是功能键分类标志，不是用户意图修饰
+    //
+    // 真实 AppKit 的 ↑/↓/PageUp/PageDown 常置位 `.function`（Fn 组），方向/翻页键还常带
+    // `.numericPad`。修复前它们先撞上含 `.function` 的 handedBack 门 → 整体吞成 passthrough，
+    // 候选高亮/翻页在真实键盘上失效。归一化改为「导航键优先，仅当修饰键 ⊆
+    // {`.function`, `.numericPad`} 时映射」。以下为锁定该行为的回归用例。
+
+    /// `.function`（Fn 组标志）不得吞掉上下方向键的 MoveSelection。
+    func testArrowKeysWithFunctionFlagStillMoveSelection() {
+        XCTAssertEqual(
+            normalize(stroke(KC.up, modifiers: [.function])),
+            .moveSelection(delta: -1, nowMs: now)
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.down, modifiers: [.function])),
+            .moveSelection(delta: 1, nowMs: now)
+        )
+        // `.function` 与 `.numericPad` 同时置位（真实方向键常见组合）也必须导航。
+        XCTAssertEqual(
+            normalize(stroke(KC.up, modifiers: [.function, .numericPad])),
+            .moveSelection(delta: -1, nowMs: now)
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.down, modifiers: [.function, .numericPad])),
+            .moveSelection(delta: 1, nowMs: now)
+        )
+    }
+
+    /// `.function`（Fn 组标志）不得吞掉 PageUp/PageDown 的 MovePage。
+    func testPageKeysWithFunctionFlagStillMovePage() {
+        XCTAssertEqual(
+            normalize(stroke(KC.pageUp, modifiers: [.function])),
+            .movePage(delta: -1, nowMs: now)
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.pageDown, modifiers: [.function])),
+            .movePage(delta: 1, nowMs: now)
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.pageUp, modifiers: [.function, .numericPad])),
+            .movePage(delta: -1, nowMs: now)
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.pageDown, modifiers: [.function, .numericPad])),
+            .movePage(delta: 1, nowMs: now)
+        )
+    }
+
+    /// 真实修饰键（Shift/Cmd/Option）叠加导航键一律交还目标应用（spec §6.2「有修饰的导航键」）。
+    func testNavigationWithRealModifiersIsHandedBack() {
+        XCTAssertEqual(normalize(stroke(KC.up, modifiers: [.shift])), .passthrough)
+        XCTAssertEqual(normalize(stroke(KC.down, modifiers: [.shift])), .passthrough)
+        XCTAssertEqual(normalize(stroke(KC.pageUp, modifiers: [.shift])), .passthrough)
+        XCTAssertEqual(normalize(stroke(KC.pageDown, modifiers: [.shift])), .passthrough)
+        // `.function` 与真实修饰共存时，真实修饰生效 → 交还。
+        XCTAssertEqual(normalize(stroke(KC.up, modifiers: [.function, .command])), .passthrough)
+        XCTAssertEqual(
+            normalize(stroke(KC.pageDown, modifiers: [.function, .option])),
+            .passthrough
+        )
+    }
+
+    /// `.function` 不改变可打印字符判定：Fn+可打印字符仍交还目标应用。
+    func testFunctionModifiedPrintableIsHandedBack() {
+        XCTAssertEqual(
+            normalize(stroke(KC.a, modifiers: [.function], chars: "a")),
+            .passthrough
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.equal, modifiers: [.function], chars: "="), composition: true),
+            .passthrough
+        )
+    }
+
+    /// `.function` + Backspace（Fn+Delete）仍交还目标应用，不得映射为退格。
+    func testFunctionModifiedBackspaceIsHandedBack() {
+        XCTAssertEqual(normalize(stroke(KC.backspace, modifiers: [.function])), .passthrough)
+    }
+
     // MARK: - §6.2 行 8：`-` / `=` 翻页，仅在有组成时
 
     func testMinusAndEqualMovePageWithComposition() {

@@ -30,6 +30,15 @@ public enum KeyEventNormalizer {
     /// 参与可打印字符判定的修饰键：Shift / CapsLock 存在即交还。
     private static let textModifiers: KeyModifiers = [.shift, .capsLock]
 
+    /// 导航键放行的修饰键集合：`.function` 与 `.numericPad`。
+    ///
+    /// 这两个不是用户意图修饰键，而是 AppKit 对「功能键组」的分类标志：真实键盘上
+    /// `↑`/`↓`/`PageUp`/`PageDown` 常常置位 `.function`（Fn 组），方向键/翻页键还常带
+    /// `.numericPad`。因此导航键只在修饰键是本集合的**子集**时才映射为移动事件；
+    /// 出现 `Cmd`/`Ctrl`/`Option`/`Shift`/`CapsLock` 等真实修饰则交还目标应用
+    /// （spec §6.2「有修饰的上述导航键」）。
+    private static let navigationModifierAllowlist: KeyModifiers = [.function, .numericPad]
+
     /// AppKit 适配：从 `NSEvent` 抽取 ``KeyStroke`` 后走纯决策核心。
     public static func normalize(
         _ event: NSEvent,
@@ -54,12 +63,27 @@ public enum KeyEventNormalizer {
         hasComposition: Bool,
         nowMs: UInt64
     ) -> SemanticEvent {
-        // 1) Cmd / Ctrl / Option / Fn（含组合）一律交还应用。
+        // 1) 导航键优先于 handedBack 门处理。
+        //    真实 AppKit 的 ↑/↓/PageUp/PageDown 常携带 `.function`（Fn 组）标志；
+        //    若先走含 `.function` 的 handedBack 门，导航会被整体吞成 passthrough，
+        //    候选高亮/翻页在真实键盘上直接失效（review C1）。因此这里先判导航键：
+        //    仅当修饰键 ⊆ {`.function`, `.numericPad`} 时映射，其余真实修饰一律交还。
+        if let navigation = Self.navigationDelta(for: stroke.keyCode) {
+            guard navigationModifierAllowlist.isSuperset(of: stroke.modifiers) else {
+                return .passthrough
+            }
+            return navigation.isSelection
+                ? .moveSelection(delta: navigation.delta, nowMs: nowMs)
+                : .movePage(delta: navigation.delta, nowMs: nowMs)
+        }
+
+        // 2) Cmd / Ctrl / Option / Fn（含组合）一律交还应用；Fn+Backspace、Fn+可打印字符
+        //    也在此交还（导航键已在第 1 步放行）。
         if !stroke.modifiers.isDisjoint(with: handedBackModifiers) {
             return .passthrough
         }
 
-        // 2) 无修饰功能键。
+        // 3) 无修饰功能键。
         switch stroke.keyCode {
         case KeyCode.escape:
             return .escape(nowMs: nowMs)
@@ -70,30 +94,22 @@ public enum KeyEventNormalizer {
         case KeyCode.space:
             // Shift+Space 交还应用；其余空格进 Rust。
             return stroke.modifiers.contains(.shift) ? .passthrough : .space(nowMs: nowMs)
-        case KeyCode.up:
-            return .moveSelection(delta: -1, nowMs: nowMs)
-        case KeyCode.down:
-            return .moveSelection(delta: 1, nowMs: nowMs)
-        case KeyCode.pageUp:
-            return .movePage(delta: -1, nowMs: nowMs)
-        case KeyCode.pageDown:
-            return .movePage(delta: 1, nowMs: nowMs)
         default:
             break
         }
 
-        // 3) 数字只作为候选选择；无组成时交还（数字不参与拼音输入）。
+        // 4) 数字只作为候选选择；无组成时交还（数字不参与拼音输入）。
         if let index = KeyCode.candidateIndex(for: stroke.keyCode) {
             return hasComposition ? .select(index: UInt32(index), nowMs: nowMs) : .passthrough
         }
 
-        // 4) `-` / `=` 只在有候选时翻页；无组成时交还。
+        // 5) `-` / `=` 只在有候选时翻页；无组成时交还。
         if stroke.keyCode == KeyCode.minus || stroke.keyCode == KeyCode.equal {
             guard hasComposition else { return .passthrough }
             return .movePage(delta: stroke.keyCode == KeyCode.minus ? -1 : 1, nowMs: nowMs)
         }
 
-        // 5) 无 Shift/CapsLock 的可打印 ASCII 字符 → Char。
+        // 6) 无 Shift/CapsLock 的可打印 ASCII 字符 → Char。
         if stroke.modifiers.isDisjoint(with: textModifiers),
            let characters = stroke.charactersIgnoringModifiers,
            characters.count == 1,
@@ -103,8 +119,21 @@ public enum KeyEventNormalizer {
             return .char(UInt8(scalar.value), nowMs: nowMs)
         }
 
-        // 6) 其余（含 Shift/CapsLock 字符、非 ASCII、未知键）交还应用。
+        // 7) 其余（含 Shift/CapsLock 字符、非 ASCII、未知键）交还应用。
         return .passthrough
+    }
+
+    /// 导航键 → (是否为候选高亮移动, 有符号增量)；非导航键返回 `nil`。
+    private static func navigationDelta(
+        for keyCode: UInt16
+    ) -> (isSelection: Bool, delta: Int16)? {
+        switch keyCode {
+        case KeyCode.up: return (true, -1)
+        case KeyCode.down: return (true, 1)
+        case KeyCode.pageUp: return (false, -1)
+        case KeyCode.pageDown: return (false, 1)
+        default: return nil
+        }
     }
 }
 

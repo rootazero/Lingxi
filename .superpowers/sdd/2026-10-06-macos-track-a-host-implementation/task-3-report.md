@@ -46,6 +46,8 @@
 - `apple/macos` 尚未链接 `lingxi_track_a` staticlib（`RustHostBridge` 存根返回 `nil`，无有效帧 ⇒ 宿主不消费按键），**Task 4** 接入。
 - **Rust target triple 修正**：plan Task 3 Step 3 原写 `-L core/target/aarch64-apple-macosx/release`，但 Rust 的 macOS triple 是 `aarch64-apple-darwin`（`aarch64-apple-macosx` 不是合法 Rust triple）。本机 `rustup target list --installed` 已含 `aarch64-apple-darwin`，故**无目标缺失限制**；仅路径字面按上述修正。已在 plan 中改注。
 - Xcode 工程（`LingxiHost.xcodeproj`）Task 3 未建立——本任务 gate 为纯 SwiftPM；app bundle / scheme / 签名在 Task 4–5 补建。
+- **消费判定（Task 4 必守）**：`InputController` 仅当 Rust status OK **且返回 frame 体现实际状态变化**（组成 / 候选 / 高亮 / 上屏任一改变）时才消费 `NSEvent`；边界 no-op（`Select`/`MoveSelection`/`MovePage` 越界）与无组成（数字 / `-` / `=` 无组成）Rust 虽返 OK 但状态不变 → **不消费并交还**目标应用。
+- **桥接创建失败可见（Task 4 必守）**：`RustHostBridge` 创建失败必须保留 **structured error** 并在宿主侧显示「词库不可用」；**禁止 `try?` 静默吞错**（错误不得只塌成 `nil` / 空 frame 被无视）。
 
 ## 6. 文档同步
 

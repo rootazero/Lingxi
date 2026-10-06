@@ -39,7 +39,8 @@
 - **L1 parity**：FFI `process` 在无 AI / 无 Provider 时与直接调 `Engine` 的黄金结果逐字节一致（Task 2d）。
 - **串行执行上下文不变性**：`RustHostBridge` 与 `ClientSession` 的全部调用是否在同一 `DispatchQueue.serial` 上；有无线程越界（Task 4）。
 - **commit/preedit 顺序**：先处理 `commit`（写入目标应用），再按 `Pending`/`Raw` 重设 marked text；`Committed` 段严禁进 `setMarkedText`（Task 4）。
-- **消费判定正确性**：仅当 Rust 成功返回有效 frame 才消费 `NSEvent`；`Select`/`MoveSelection`/`MovePage` 越界 Rust 返回 OK 但宿主不消费（spec §6.3 / Task 3/4）。
+- **消费判定正确性（Task 4）**：`InputController` **仅当 Rust status 为 OK 且返回 frame 确实体现状态变化**（组成 / 候选 / 高亮 / 上屏任一改变）时才消费 `NSEvent`；边界 no-op（`Select`/`MoveSelection`/`MovePage` 越界，Rust 返回 OK 但状态不变）与无组成（数字 / `-` / `=` 未产生组成）一律交还目标应用（spec §6.3 / Task 3 归一化 + Task 4 消费判定）。
+- **桥接创建失败可见（Task 4）**：`RustHostBridge` 创建失败必须**保留 structured error**（错误码 / 文案）并在宿主侧显示「词库不可用」；**禁止 `try?` 静默吞错**——错误不得只塌成 `nil` 或空 frame 而被无视。
 - **停用不隐式上屏**：`deactivateServer` 发 `Reset` → 忽略 frame → 清 marked text → 隐藏面板 → `persist`；绝不把 pending preedit 当 commit（Task 3）。
 - **安全输入隔离**：`IsSecureEventInputEnabled` 时关闭学习并强制断网（Task 4）。
 - **视觉截图采集时机**：Task 5 必须在真实 macOS 26 环境，采集系统「简体拼音」同组状态截图；每帧记录 display scale / appearance / 目标应用 / 输入内容（spec §11.3）。
@@ -694,6 +695,7 @@ final class CandidatePanelController {
   - `lx_host_destroy` 在 `queue.sync` 内调用；
   - `setLearningEnabled(false)`：调用对应 config update（待 Task 0 冻结决议 config API）。
   - 错误映射：`INTERNAL` → `FrameError(recoverable: true)`；其余 status 见 §3.7。
+  - 创建失败：`init(config:queue:)` 失败必须**保留 structured error**（错误码 / 文案）并让宿主显示「词库不可用」；**禁止 `try?` 静默吞错**（不得把错误塌成 `nil` 而被无视）。
 - [ ] **Step 4: 实现 `CandidateTheme` 与 `CandidatePanelController`**
   - 非激活 `NSPanel`（`styleMask: .nonactivatingPanel | .borderless`）；
   - 自绘候选行（Core Text 渲染候选文本 + 序号 + annotation）；
@@ -708,7 +710,7 @@ final class CandidatePanelController {
   - 先 `commit` 后 `setMarkedText`（严格顺序，见 §7.1）；
   - `Committed` 段不进 `setMarkedText`；
   - 失败不消费；`INTERNAL` 发 Reset 再继续；
-  - `Select`/`MoveSelection`/`MovePage` 越界：Rust 返回 OK 但状态不变，宿主按帧判断不消费；
+  - 消费判定：仅当 status OK **且返回 frame 体现实际状态变化**（组成 / 候选 / 高亮 / 上屏任一改变）才消费；边界 no-op（`Select`/`MoveSelection`/`MovePage` 越界）与无组成（数字 / `-` / `=` 无组成）Rust 返回 OK 但状态不变 → 按帧判断**不消费并交还目标应用**；
   - Secure input 检测：`IsSecureEventInputEnabled()` 为真时 `bridge.setLearningEnabled(false)` 并强制断网。
 - [ ] **Step 6: 编译并运行全部 Swift 测试**——`BridgeTests` + `PanelGeometryTests` + `KeyEventNormalizerTests` + `ClientSessionTests` 全部通过。
 - [ ] **Step 7: 在真实 macOS 26 上手动启动 input source**——在「系统设置 → 键盘 → 输入法」添加 Lingxi；TextEdit 中可打字、候选窗出现、选候选上屏、退格、Escape 清空合成。

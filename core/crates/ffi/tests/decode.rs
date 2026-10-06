@@ -93,14 +93,21 @@ fn char_accepts_printable_ascii_only() {
     for ch in [0x20u8, b'0', b'A', b'z', 0x7e] {
         assert_eq!(
             decode(&event(LX_EV_CHAR, 11, ch as u64, 0)),
-            Ok(DecodedEvent::Char {
-                ch,
-                now_ms: 11
-            })
+            Ok(DecodedEvent::Char { ch, now_ms: 11 })
         );
     }
     // 控制字符 / 高位 / 非 ASCII / 越界 / 高位非零。
-    for bad in [0x00u64, 0x01, 0x1f, 0x7f, 0x80, 0xff, 0x100, 0x4e2d, u64::MAX] {
+    for bad in [
+        0x00u64,
+        0x01,
+        0x1f,
+        0x7f,
+        0x80,
+        0xff,
+        0x100,
+        0x4e2d,
+        u64::MAX,
+    ] {
         assert_invalid(&event(LX_EV_CHAR, 0, bad, 0), INVALID_EV);
     }
     // Char 的 arg1 必须为 0（严格拒绝未使用 payload）。
@@ -167,7 +174,10 @@ fn move_delta_is_twos_complement_i16() {
                 delta: v,
                 now_ms: 9,
             },
-            _ => DecodedEvent::MovePage { delta: v, now_ms: 9 },
+            _ => DecodedEvent::MovePage {
+                delta: v,
+                now_ms: 9,
+            },
         };
         assert_eq!(decode(&event(kind, 9, 0, wire(i64::from(v)))), Ok(expected));
     };

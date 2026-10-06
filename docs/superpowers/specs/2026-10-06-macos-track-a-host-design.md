@@ -79,7 +79,7 @@
 
 ### 3.1 所有权与调用模型
 
-- `lx_host` 是 **opaque handle**。所有调用（create/process/persist/maintain/destroy）必须来自**宿主的同一串行执行上下文**；ABI 内部无锁、不承诺并发安全。
+- `lx_host` 是 **opaque handle**。所有调用（create/process/persist/maintain/destroy）必须来自**宿主的同一串行执行上下文**；公开 handle 没有内部状态锁、不承诺并发安全。唯一的例外是 **panic containment（Task 2e）**：为串行化 process-global panic hook 的临时 swap，`ffi_guard` 在每次入口调用期间持有一小段内部短临界区；这只是防御性保护，**不**放松调用契约——同一 handle 仍必须串行调用。
 - 调用期间 ABI 只读宿主传入的字节；Rust 需要保存的内容立即复制。返回的 frame 只在**下一次同一 handle 调用前**有效；宿主跨调用保存必须复制字节。
 - ABI 不暴露 `Vec`、`String`、trait object 或 Rust 内部引用。
 
@@ -93,7 +93,7 @@
   - 非法 UTF-8（除非字段明确声明为不透明 bytes）→ `INVALID_UTF8`。
   - 其余非法输入（`ptr == NULL && len != 0`、整数溢出等）按 §3.7 归类。
 - 非法输入必须返回结构化错误，**不得 panic、不得部分修改状态**。
-- **panic containment**：FFI 边界用 `catch_unwind` 包住 Rust 逻辑，panic 转为 `INTERNAL` 错误，绝不让 panic 穿过 C ABI。
+- **panic containment**：FFI 边界用 `catch_unwind` 包住 Rust 逻辑，panic 转为 `INTERNAL` 错误，绝不让 panic 穿过 C ABI。受控 panic 不得泄漏 panic payload（可能内嵌用户输入/PII）：`ffi_guard` 丢弃 payload，并在捕获期间抑制默认 panic hook（临时 `take_hook()` + no-op hook，退出前恢复）。因 panic hook 是 process-global 状态，hook swap 由内部短临界区（`PANIC_HOOK_SERIAL: Mutex<()>`）串行化；该临界区是**防御性**的，不改变“同一 handle 串行调用”的外部契约。
 
 ### 3.3 Track A 事件集
 
@@ -507,7 +507,7 @@ destroyed
 
 - 配置：`core/crates/ffi/cbindgen.toml`。
 - 生成物：`core/crates/ffi/include/lingxi_track_a.h`。
-- cbindgen **版本由 `core/Cargo.lock` / `cargo metadata` 实际锁定**（本文不写具体版本号）；CI 在 pinned toolchain 环境执行生成，并以 `git diff --exit-code` 校验 committed 头文件与源一致。
+- cbindgen **版本在 CI 显式固定为 `0.29.4`**（`taiki-e/install-action` 的 `cbindgen@0.29.4`，与 `rust-toolchain.toml` 钉定环境一致）；CI 生成 `include/lingxi_track_a.h` 并以 `git diff --exit-code` 校验 committed 头文件与源一致，作为独立 gate。
 - 布局测试断言每个 `#[repr(C)]` struct 的 `size` / `align` / 字段 `offset`。
 
 #### (8) `Reset` / `Escape` 记忆语义

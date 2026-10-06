@@ -105,8 +105,9 @@ unsafe fn candidate_texts(frame: *const LxFrame) -> Vec<String> {
     if frame.candidate_count == 0 {
         return Vec::new();
     }
-    let candidates =
-        unsafe { core::slice::from_raw_parts(frame.candidates_ptr, frame.candidate_count as usize) };
+    let candidates = unsafe {
+        core::slice::from_raw_parts(frame.candidates_ptr, frame.candidate_count as usize)
+    };
     candidates
         .iter()
         .map(|c| String::from_utf8(unsafe { read_bytes(c.text) }).unwrap())
@@ -139,8 +140,7 @@ fn move_page_shifts_window_and_clamps() {
     assert_eq!(lx1.window_start, 1, "『hao』候选应≥2，足以翻到第二页");
     assert_eq!(lx1.candidate_count, 1);
     assert!(
-        lx1.highlight >= lx1.window_start
-            && lx1.highlight < lx1.window_start + lx1.candidate_count,
+        lx1.highlight >= lx1.window_start && lx1.highlight < lx1.window_start + lx1.candidate_count,
         "highlight 必须落在窗口内"
     );
     let second = unsafe { candidate_texts(f1) };
@@ -149,7 +149,11 @@ fn move_page_shifts_window_and_clamps() {
     // -1 翻回第 0 页（delta 为符号扩展的 i64 二补码）。
     let minus_one = i64::from(-1i16) as u64;
     let f2 = process(host, &event(LX_EV_MOVE_PAGE, 0, minus_one));
-    assert_eq!(unsafe { (*f2).window_start }, 0, "MovePage(-1) 应回到第 0 页");
+    assert_eq!(
+        unsafe { (*f2).window_start },
+        0,
+        "MovePage(-1) 应回到第 0 页"
+    );
 
     // 连续 +1 走到边界。
     let mut last = 0u32;
@@ -168,8 +172,7 @@ fn move_page_shifts_window_and_clamps() {
     let lb = unsafe { &*boundary };
     assert_eq!(lb.window_start, last, "边界处 +1 不应改变 window_start");
     assert!(
-        lb.highlight >= lb.window_start
-            && lb.highlight < lb.window_start + lb.candidate_count,
+        lb.highlight >= lb.window_start && lb.highlight < lb.window_start + lb.candidate_count,
         "边界处 highlight 仍在窗口内"
     );
 
@@ -201,8 +204,7 @@ fn move_selection_tracks_window_and_keeps_highlight_visible() {
         let f = process(host, &event(LX_EV_MOVE_SELECTION, 0, 1));
         let f = unsafe { &*f };
         assert!(
-            f.highlight >= f.window_start
-                && f.highlight < f.window_start + f.candidate_count,
+            f.highlight >= f.window_start && f.highlight < f.window_start + f.candidate_count,
             "highlight={} window_start={} count={}",
             f.highlight,
             f.window_start,
@@ -223,7 +225,11 @@ fn move_selection_tracks_window_and_keeps_highlight_visible() {
     // 边界 no-op 不自增 generation。
     let g = boundary_generation.expect("应到达高亮边界");
     let again = process(host, &event(LX_EV_MOVE_SELECTION, 0, 1));
-    assert_eq!(unsafe { (*again).generation }, g, "边界 no-op 不得自增 generation");
+    assert_eq!(
+        unsafe { (*again).generation },
+        g,
+        "边界 no-op 不得自增 generation"
+    );
     assert_eq!(unsafe { (*again).highlight }, prev_highlight);
 
     unsafe { lx_host_destroy(host) };
@@ -467,7 +473,11 @@ fn move_page_delta_zero_and_boundary_keep_generation() {
 
     // 边界处继续 +1：window_start 与 generation 均不变。
     let boundary = process(host, &event(LX_EV_MOVE_PAGE, 0, 1));
-    assert_eq!(unsafe { (*boundary).window_start }, last, "边界处 +1 不应改变 window_start");
+    assert_eq!(
+        unsafe { (*boundary).window_start },
+        last,
+        "边界处 +1 不应改变 window_start"
+    );
     assert_eq!(
         unsafe { (*boundary).generation },
         boundary_generation,
@@ -487,7 +497,10 @@ fn reset_preserves_session_id_and_generation() {
     let before = unsafe { &*frame };
     let session_id = before.session_id;
     let generation = before.generation;
-    assert!(generation > 0, "非空输入后 generation 应已自增，实际 {generation}");
+    assert!(
+        generation > 0,
+        "非空输入后 generation 应已自增，实际 {generation}"
+    );
 
     // Reset：非空状态视为变化 ⇒ generation 自增；帧仍带当前 session_id / generation。
     let reset = process(host, &event(LX_EV_RESET, 0, 0));
@@ -515,9 +528,15 @@ fn empty_candidates_navigation_is_noop() {
     let sel = process(host, &event(LX_EV_MOVE_SELECTION, 0, 1));
     let sel = unsafe { &*sel };
     assert_eq!(sel.candidate_count, 0, "空候选下应无候选");
-    assert_eq!(sel.generation, 0, "空候选 MoveSelection 不得自增 generation");
+    assert_eq!(
+        sel.generation, 0,
+        "空候选 MoveSelection 不得自增 generation"
+    );
     assert_eq!(sel.highlight, 0, "空候选 MoveSelection 后 highlight 为 0");
-    assert_eq!(sel.window_start, 0, "空候选 MoveSelection 后 window_start 为 0");
+    assert_eq!(
+        sel.window_start, 0,
+        "空候选 MoveSelection 后 window_start 为 0"
+    );
 
     let page = process(host, &event(LX_EV_MOVE_PAGE, 0, 1));
     let page = unsafe { &*page };

@@ -5,7 +5,9 @@
  *
  * 所有权与调用约定：
  *  - `lx_host` 是 opaque handle；create/process/persist/maintain/destroy 必须由宿主
- *    同一串行执行上下文调用，ABI 不提供内部锁。
+ *    同一串行执行上下文调用。公开 handle 没有内部状态锁，ABI 不承诺并发安全；
+ *    panic containment 为 process-global panic hook swap 使用一段内部短临界区
+ *    （Task 2e 防御性保护），调用契约仍要求同一 handle 串行。
  *  - ABI 只读宿主传入字节；返回的 frame 只在下一次同一 handle 调用前有效，
  *    跨调用保存必须复制字节。
  *  - 所有公开结构使用固定宽度整数与显式 size/version/flags；禁止 C bool/long。

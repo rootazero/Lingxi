@@ -198,7 +198,7 @@ ABI status 至少包括 `OK`、`INVALID_ARGUMENT`、`INVALID_UTF8`、`INVALID_EV
 
 约束：
 
-- `ClientSession` 与 `RustHostBridge` 的调用必须在同一个串行执行上下文（宿主主线程或专用串行队列，二选一后固定）。
+- `ClientSession` 与 `RustHostBridge` 的调用必须在同一个串行执行上下文。**已固定（决策 D1，2026-10-06 Task 3 落地）：专用串行 `DispatchQueue`**（`HostSupport/HostExecutionContext.shared`，label `com.lingxi.inputmethod.track-a.host`），非主线程；`InputController` / `ClientSession` / `RustHostBridge` 的可变状态只在该队列访问，候选面板等 UI 仍在主线程。不用 `@unchecked Sendable` 掩饰竞态。
 - 只有 `RustHostBridge` 触碰 `lx_host`；其它模块不认识 C 类型。
 - Rust 不识别任何 Apple 类型；`RustHostBridge` 只传字节、整数与枚举 tag。
 
@@ -276,8 +276,10 @@ destroyed
 
 - 检测到 secure input（`NSSecureTextField` / `IsSecureEventInputEnabled()`）时：
   - 关闭学习（`set_learning(false)`）并**强制断网**（`CLAUDE.md` §5）。
-  - Track A 仍可用；学习数据不出设备。
-- 离开安全输入后恢复。
+  - **抑制候选面板的组成/候选文本**：`SecureInputPolicy.panelShowsCompositionText == false`，`InputController` 据此隐藏候选面板（密码原文不进入候选面板或辅助功能树，§8）。
+  - Track A 仍可用（本地输入恒可用）；学习数据不出设备。
+- 离开安全输入后恢复（学习与候选面板文本恢复）。
+- 实现约束：以上为纯决策值类型 `HostSupport/SecureInputPolicy`（`{ isSecureEventInput }` → `localInputAvailable` / `networkAllowed` / `learningEnabled` / `panelShowsCompositionText`）；平台开关查询隔离在 `SecureInputState.isSecure()`。
 
 ### 7.4 候选窗
 

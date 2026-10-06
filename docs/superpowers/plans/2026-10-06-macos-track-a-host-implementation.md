@@ -20,7 +20,7 @@
 - **ABI 数值已冻结**：`TODO` / `0xDEAD` 等占位 tag 绝不进入可构建代码；所有数值直接取自 spec §14「冻结决议记录」。
 - **单仓库文件落点**：Rust 在 `core/crates/ffi/`（`core/CLAUDE.md`）；Swift 在 `apple/macos/`（monorepo-unification-design §2）；平台宿主不成为 Cargo workspace member；文档在 `docs/superpowers/{specs,plans}/`。
 - **Rust 层零平台依赖**：`ffi` crate 内不调用 Apple API、不联网、不读时钟、不起线程、不设 timer；`core/CLAUDE.md` §6 硬约束。`unsafe` 只允许在 `format` 和 `ffi`；其余 `#![forbid(unsafe_code)]`。
-- **Swift 严格并发**：`ClientSession` 与 `RustHostBridge` 调用共享同一串行执行上下文（宿主主线程 vs 专用串行 queue，见文末「已知需用户决策的事项」第 2 项，Task 3 前固定），严格标注隔离域，不用 `@unchecked Sendable` 掩饰竞态。
+- **Swift 严格并发**：`ClientSession` 与 `RustHostBridge` 调用共享同一串行执行上下文——**已固定为专用串行 `DispatchQueue`（决策 D1，2026-10-06 Task 3 落地）**，见 `Sources/HostSupport/HostExecutionContext.swift`；严格标注隔离域，不用 `@unchecked Sendable` 掩饰竞态。
 - **UIｏnly AppKit**：候选窗与 preedit 用 AppKit / Core Text / Core Graphics 自绘；不引 SwiftUI 进输入同步路径；第三方 UI 依赖数量为零。
 - **Cargo 串行执行**：所有 `cargo` 命令经 `/tmp/lingxi-cargo-guard.sh`（共同排他锁 `/tmp/lingxi-cargo.lock`），仅在真实编译阶段检查 `(free + inactive + speculative) × page_size ≥ 4 GiB`；已编译宿主的运行测试不需要。
 - **交流语言**：交流、文档、注释用中文；标识符、类型名、命令、提交类型用英文。
@@ -404,19 +404,20 @@ pub unsafe extern "C" fn lx_host_process(…) -> LxStatus {
 > 依赖：Task 2e 完成（`lingxi_track_a.h` 已提交，`staticlib` 可链接）。
 
 **Files:**
-- Create: `apple/macos/Package.swift`
-- Create: `apple/macos/LingxiHost.xcodeproj/`（Xcode 工程，含 scheme / build settings）
+- Create: `apple/macos/Package.swift`（**8 个 target** = spec §4 的 7 职责模块 + `HostSupport` 支撑 target）
+- Create: `apple/macos/Sources/HostSupport/{HostExecutionContext,KeyModifiers,KeyStroke,SemanticEvent,SecureInputPolicy,SecureInputState}.swift`（平台无关值类型、执行上下文、安全输入策略）
 - Create: `apple/macos/Sources/MacInputMethodApp/MacInputMethodApp.swift`
 - Create: `apple/macos/Sources/MacInputMethodApp/Info.plist`
 - Create: `apple/macos/Sources/InputMethodServer/InputMethodServer.swift`
 - Create: `apple/macos/Sources/InputController/InputController.swift`
 - Create: `apple/macos/Sources/ClientSession/ClientSession.swift`
 - Create: `apple/macos/Sources/KeyEventNormalizer/KeyEventNormalizer.swift`
-- Create: `apple/macos/Sources/RustHostBridge/RustHostBridge.swift`（存根，Task 4 实现）
+- Create: `apple/macos/Sources/RustHostBridge/{RustHostBridge,FrameSnapshot,HostConfig}.swift`（存根，Task 4 实现）
 - Create: `apple/macos/Sources/CandidatePanelController/CandidatePanelController.swift`（存根，Task 4 实现）
-- Create: `apple/macos/Sources/RustHostBridge/FrameSnapshot.swift`
 - Create: `apple/macos/Tests/KeyEventNormalizerTests/KeyEventNormalizerTests.swift`
-- Create: `apple/macos/Tests/ClientSessionTests/ClientSessionTests.swift`
+- Create: `apple/macos/Tests/ClientSessionTests/{ClientSessionTests,MockTextInput}.swift`
+- Create: `apple/macos/Tests/HostSupportTests/HostSupportTests.swift`
+- Note: Xcode 工程（`LingxiHost.xcodeproj`）在 Task 3 **不建立**——本任务 gate 是纯 SwiftPM（`swift build` / `swift test`）；app bundle / scheme / 签名在 Task 4–5 需要打包时补建。
 
 **Interfaces:**
 
@@ -543,7 +544,7 @@ struct MacInputMethodApp: App {
 
 **Steps:**
 
-- [ ] **Step 1: 写 `KeyEventNormalizerTests`（修饰键矩阵）**
+- [x] **Step 1: 写 `KeyEventNormalizerTests`（修饰键矩阵）**
   - `Cmd+A` → `.passthrough`；`Ctrl+Space` → `.passthrough`；
   - `Option+Left` → `.passthrough`；`Fn+Backspace` → `.passthrough`；
   - `Shift+A` → `.passthrough`（Shift 参与的可打印字符全部交还）；
@@ -559,23 +560,23 @@ struct MacInputMethodApp: App {
   - 无修饰 `PageUp` → `.movePage(delta: -1)`；
   - 无修饰 `-`（有合成）→ `.movePage(delta: -1)`；（无合成）→ `.passthrough`；
   - 未知 keyCode 无合成 → `.passthrough`。
-  运行 `xcodebuild test -scheme LingxiHost -destination …`——预期失败（源文件未建立）。
-- [ ] **Step 2: 写 `ClientSessionTests`**
+  运行 `swift test`——预期失败（源文件未建立）。
+- [x] **Step 2: 写 `ClientSessionTests`**
   - `activate` 后 `isActive == true`；
   - `deactivate` 后 `isActive == false`，`markedTextRange == NSRange(0,0)`；
   - 新 `activate` 生成新 `generation`（递增）；
   - `sessionId` 在实例生命周期内不变。
-- [ ] **Step 3: 建立 Swift Package 与 Xcode 工程骨架**
-  - `Package.swift`：定义各 target（按 7 模块，`.product(name:package:)` 互引）；链接 `lingxi_track_a` staticlib（`-L core/target/aarch64-apple-macosx/release -l lingxi_track_a`）；Swift 6 严格并发。
+- [x] **Step 3: 建立 Swift Package 骨架**
+  - `Package.swift`：**8 个 target**（spec §4 的 7 职责模块 + `HostSupport` 支撑 target）；未来链接 `lingxi_track_a` staticlib（`-L core/target/aarch64-apple-darwin/release -l lingxi_track_a`——注意 Rust 的 macOS triple 是 `aarch64-apple-darwin`，不是 `aarch64-apple-macosx`）；Swift 6 严格并发。
   - `Info.plist`：填写 `InputMethodServerName`、`CFBundleIdentifier`、`LSMinimumSystemVersion`。
-  - 各模块 Swift 文件写完整签名 + 正文存根（`fatalError("TODO: Task 4")` 或编译可通过的最小实现）。
-  - `KeyEventNormalizer` 需完整实现（§6 消费矩阵，Task 1 测试需通过）。
-- [ ] **Step 4: 实现 `KeyEventNormalizer.normalize`**——完整覆盖 §6 消费矩阵；`hasComposition` 决定数字键和 `-`/`=` 的路由；`now_ms` 注入每个事件。
-- [ ] **Step 5: 实现 `ClientSession`（含状态机 §5 的 created/active/inactive/recoverable）**——测试全部通过。
-- [ ] **Step 6: 实现 `InputController` 骨架**——`handle(_:client:)` 调用 `normalize` → 根据结果决定消费/交还（bridge 存根返回 nil 时不消费）；`activateServer` / `deactivateServer` 驱动 `ClientSession`；`deactivateServer` 发 Reset（存根）→ 清 marked text → 隐藏 panel（存根）→ `persist`（存根）；不隐式上屏。
-- [ ] **Step 7: 编译整个 Swift Package**——`xcodebuild build -scheme LingxiHost …`——零 error，零 warning（Swift 6 严格并发）。
-- [ ] **Step 8: 运行 Swift 测试**——`xcodebuild test …`——`KeyEventNormalizerTests` 与 `ClientSessionTests` 全部通过。
-- [ ] **Step 9: Commit** `feat(apple/macos): host skeleton, normalizer, session state machine`
+  - 各模块 Swift 文件写完整签名 + 正文存根（编译可通过的最小实现，**不用** `fatalError`/落 `TODO` 存根；Task 4 接入）。
+  - `KeyEventNormalizer` 需完整实现（§6 消费矩阵）。
+- [x] **Step 4: 实现 `KeyEventNormalizer.normalize`**——完整覆盖 §6 消费矩阵；`hasComposition` 决定数字键和 `-`/`=` 的路由；`now_ms` 注入每个事件。
+- [x] **Step 5: 实现 `ClientSession`（含状态机 §5 的 created/active/inactive/recoverable）**——测试全部通过。
+- [x] **Step 6: 实现 `InputController` 骨架**——`handle(_:client:)` 调用 `normalize` → 根据结果决定消费/交还（bridge 存根返回 nil 时不消费）；`activateServer` / `deactivateServer` 驱动 `ClientSession`；`deactivateServer` 发 Reset（存根）→ 清 marked text → 隐藏 panel（存根）→ `persist`（存根）；不隐式上屏。
+- [x] **Step 7: 编译整个 Swift Package**——`swift build`——零 error，零 warning（Swift 6 严格并发）。
+- [x] **Step 8: 运行 Swift 测试**——`swift test`——`KeyEventNormalizerTests`、`ClientSessionTests`、`HostSupportTests` 全部通过（Task 3 实测 39 tests / 0 failures）。
+- [x] **Step 9: Commit** `feat(macos): scaffold Track A host`
 
 ---
 
@@ -829,9 +830,9 @@ Task 0（冻结门禁）
 ## 已知需用户决策的事项
 
 1. ~~**Task 0 §14 全部 9 项**~~——**已关闭（2026-10-06）**，见 spec §14「冻结决议记录」；Task 1 可开始。
-2. **串行执行上下文选择**（spec §4 约束）——宿主主线程（`@MainActor`）vs 专用串行 `DispatchQueue`；Task 3 前须固定，影响 `InputController` 的隔离标注方式。建议：专用串行 queue（避免在主线程上同步等待 Rust FFI）。
+2. ~~**串行执行上下文选择**（spec §4 约束）~~——**已关闭（2026-10-06，决策 D1）**：固定为**专用串行 `DispatchQueue`**（`HostSupport/HostExecutionContext.shared`，label `com.lingxi.inputmethod.track-a.host`，qos `.userInteractive`），**非**主线程。`InputController` / `ClientSession` / `RustHostBridge` 的可变状态只在该队列上访问（经 `HostExecutionContext.sync` 的同步非逃逸闭包），候选面板等 UI 仍在主线程。理由：`handle(_:client:)` 必须同步返回 `Bool` 且 `lx_host_process` 是同步调用，把阻塞放在宿主队列上避免主线程直接阻塞，并给宿主状态明确的 happens-before 关系。类型保持非 `Sendable`，编译器拒绝跨线程/逃逸传递，不用 `@unchecked Sendable`。`HostSupportTests` 以串行探针断言 `maxInFlight == 1`。
 3. ~~**`callbacks` 参数去留**（§14 第 5 项）~~——**已关闭**：Track A 无 callbacks，未来 v2 才引入（spec §14 (5)）。
-4. **Secure input 时 Track A 行为**——spec §7.3 说「Track A 仍可用；学习数据不出设备」，但密码框候选窗是否显示（显示 raw 候选 vs 完全隐藏）需用户确认 UX 决策。
+4. ~~**Secure input 时 Track A 行为**（spec §7.3）~~——**已关闭（2026-10-06，Task 3 固定）**：`HostSupport/SecureInputPolicy.swift` 冻结四条不变量——① 本地输入恒可用（`localInputAvailable == true`）；② 网络恒关闭（`networkAllowed == false`）；③ 安全输入关闭学习（`learningEnabled == false`）；④ 安全输入**抑制候选面板的组成/候选文本**（`panelShowsCompositionText == false`），`InputController` 据此隐藏候选面板（密码原文不进入面板或辅助功能树）。离开安全输入后恢复。
 
 ---
 

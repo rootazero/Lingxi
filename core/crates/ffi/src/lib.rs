@@ -4,11 +4,12 @@
 //! （`core/CLAUDE.md` §6 硬约束）。`unsafe` 只允许出现在本 crate 与 `format`，且每处
 //! 必须写明不变量。
 //!
-//! 当前任务（Task 2a）只建立 ABI 类型与冻结常量，并生成 cbindgen 头文件；
-//! 事件解码、帧存储、生命周期与 `process` 实现留给后续任务。
+//! Task 2a 建立 ABI 类型与冻结常量并生成 cbindgen 头文件；Task 2b 加入 [`decode`]
+//! 事件校验/解码；帧存储、生命周期与 `process` 实现留给后续任务。
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod abi;
+pub mod decode;
 
 pub use abi::{
     LX_ABI_VERSION, LX_CAND_KIND_CHAR, LX_CAND_KIND_COMPLETION, LX_CAND_KIND_RAW,
@@ -20,3 +21,4 @@ pub use abi::{
     LX_STAGE_FRAME, LX_STAGE_LEARN, LX_STAGE_MAINTAIN, LX_STAGE_NONE, LX_STAGE_PERSIST,
     LxBytes, LxCandidate, LxEvent, LxFrame, LxHostConfig, LxPreedit, LxStatus,
 };
+pub use decode::{DecodedEvent, FfiError, decode_event};

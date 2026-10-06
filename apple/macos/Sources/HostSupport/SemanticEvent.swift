@@ -74,10 +74,50 @@ public extension SemanticEvent {
         }
     }
 
+    /// 宿主在调用 Rust bridge **之前**的分派决策（spec §5）。
+    ///
+    /// 与 ``route`` 同义，但显式携带引擎事件，供 `InputController` 唯一调用
+    /// `RustHostBridge.process` 的分支使用。
+    var dispatch: HostDispatch {
+        switch route {
+        case .passthrough:
+            return .passToClient
+        case .panel(let directive):
+            return .panelDirective(directive)
+        case .engine:
+            return .engine(self)
+        }
+    }
+
+    /// 该事件是否存在调用 `RustHostBridge.process` 的可能（spec §5：只有引擎事件）。
+    ///
+    /// 负覆盖锚点：`passthrough` / `candidateCollapse` / `candidateExpand` 恒为 `false`。
+    var mayInvokeRustBridge: Bool { dispatch.invokesRustBridge }
+
     /// 该事件是否存在对应的 `LX_EV_*` 标签、可编码为有效 `LxEvent`。
     ///
     /// `passthrough` / `candidateCollapse` / `candidateExpand` 为宿主私有值，
     /// 返回 `false`：它们**不可能**成为有效 FFI 事件（编码器只会写出 `LX_EV_NONE`，
     /// Rust 侧以 `INVALID_EVENT` 拒绝）。
     var isFFIEncodable: Bool { route == .engine }
+}
+
+/// `InputController` 在 bridge 之前的宿主分派决策（spec §5，reviewer I1）。
+///
+/// 该类型位于**不依赖** `RustHostBridge` 的 `HostSupport` target：`passToClient`
+/// 与 `panelDirective` 分支在编译期就**不可能**触达 `RustHostBridge.process`，
+/// 只有 `.engine` 允许跨 FFI。控制器只切换此枚举，不自行判断路由。
+public enum HostDispatch: Equatable, Sendable {
+    /// 交还目标应用：不消费、不调用 bridge。
+    case passToClient
+    /// 宿主私有候选面板指令：仅在本地面板路径消费，绝不调用 bridge。
+    case panelDirective(CandidatePanelDirective)
+    /// 引擎事件：唯一允许调用 `RustHostBridge.process` 的分支。
+    case engine(SemanticEvent)
+
+    /// 该分派是否允许调用 `RustHostBridge.process`。
+    public var invokesRustBridge: Bool {
+        if case .engine = self { return true }
+        return false
+    }
 }

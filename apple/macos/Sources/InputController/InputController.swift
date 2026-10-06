@@ -163,14 +163,17 @@ public final class InputController: IMKInputController {
         )
 
         // bridge 之前的路由分派（spec §5）：只有引擎事件允许进入 Rust。
-        switch semantic.route {
-        case .passthrough:
+        // 走 `dispatch`（显式携带引擎事件的分派决策）：`.passToClient` /
+        // `.panelDirective` 分支在编译期即不可能调用 `RustHostBridge.process`，
+        // 只有 `.engine` 允许跨 FFI。
+        switch semantic.dispatch {
+        case .passToClient:
             // 交还应用：不发 Rust、不消费。
             return false
-        case .panel(let directive):
+        case .panelDirective(let directive):
             return handlePanelDirective(directive)
-        case .engine:
-            return process(semantic, nowMs: nowMs, client: sender as? any IMKTextInput)
+        case .engine(let engineEvent):
+            return process(engineEvent, nowMs: nowMs, client: sender as? any IMKTextInput)
         }
     }
 

@@ -355,3 +355,50 @@ public enum CandidatePanelLayoutEngine {
         return highlight < firstIndex ? 0 : max(rows.count - 1, 0)
     }
 }
+
+/// 候选序号列的**全局**统一宽度（spec §4.1，reviewer M1）。
+///
+/// 测量与绘制必须共用同一序号列宽：若按各候选自身标签宽度测量、再按全局列宽
+/// 扣减文本区，宽标签候选会把窄标签候选的文本提前截断。这里的纯函数是这一
+/// 不变量的唯一来源。
+public enum CandidateNumberColumn {
+    /// 序号列宽 = 最宽序号标签宽度 + 标签与文本间距。
+    ///
+    /// 非有限 / 负标签宽度按 0 处理；`spacing` 非有限 / 负按 0 处理。
+    /// 空输入返回 `spacing`（即只保留标签与文本的间距）。
+    public static func width(labelWidths: [Double], spacing: Double) -> Double {
+        let gap = spacing.isFinite ? max(spacing, 0) : 0
+        let widest = labelWidths.reduce(0.0) { partial, value in
+            let sanitized = value.isFinite ? max(value, 0) : 0
+            return max(partial, sanitized)
+        }
+        return widest + gap
+    }
+
+    /// 单元格宽度 = 统一序号列宽 + 该候选文本宽度（各自非有限 / 负均安全化为 0）。
+    public static func cellWidth(textWidth: Double, numberColumn: Double) -> Double {
+        let text = textWidth.isFinite ? max(textWidth, 0) : 0
+        let column = numberColumn.isFinite ? max(numberColumn, 0) : 0
+        return column + text
+    }
+}
+
+/// 候选面板私有指令的**消费决策**（spec §5，reviewer I1）——纯函数。
+///
+/// 由 ``CandidatePanelController/directiveIsConsumable(_:)`` 与测试共用：竖排
+/// 恒不消费（`[` / `]` 交还目标应用）；横排仅在状态确实改变时消费。决策不触碰
+/// `RustHostBridge`，消费与否只影响 Swift 展示层。
+public enum CandidatePanelDirectiveRouting {
+    /// 该指令在给定方向 / 展开状态下是否应被面板消费。
+    public static func consumes(
+        _ directive: CandidatePanelDirective,
+        orientation: CandidateOrientation,
+        isExpanded: Bool
+    ) -> Bool {
+        guard orientation == .horizontal else { return false }
+        switch directive {
+        case .collapse: return isExpanded
+        case .expand: return !isExpanded
+        }
+    }
+}

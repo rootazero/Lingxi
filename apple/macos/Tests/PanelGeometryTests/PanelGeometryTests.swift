@@ -362,6 +362,22 @@ final class CandidatePanelLayoutTests: XCTestCase {
 /// 控制器生命周期与指令消费（Task 4，spec §4.1 / §5）。
 @MainActor
 final class CandidatePanelControllerLifecycleTests: XCTestCase {
+    private var suiteName: String!
+    private var defaults: UserDefaults!
+
+    override func setUp() {
+        super.setUp()
+        suiteName = "CandidatePanelControllerLifecycleTests.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)
+    }
+
+    override func tearDown() {
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults = nil
+        suiteName = nil
+        super.tearDown()
+    }
+
     private func makeController(orientation: CandidateOrientation) -> CandidatePanelController {
         CandidatePanelController(
             preferences: CandidateLayoutPreferences(orientation: orientation, horizontalWidth: 420)
@@ -433,5 +449,115 @@ final class CandidatePanelControllerLifecycleTests: XCTestCase {
         XCTAssertEqual(controller.currentFrame, frame)
         XCTAssertTrue(controller.collapseCandidates())
         XCTAssertEqual(controller.currentFrame, frame)
+    }
+
+    // MARK: - M2：show(frame:) 保持展开
+
+    /// `show(frame:)`（生产路径）与 `update(frame:)` 必须共用同一「保留展开状态」
+    /// 语义：展示新帧不得重置展开（spec §4.1 / review M2）。
+    func testShowPreservesExpansion() {
+        let controller = makeController(orientation: .horizontal)
+        XCTAssertTrue(controller.expandCandidates())
+        controller.show(
+            frame: Self.frame(),
+            cursorRect: NSRect(x: 100, y: 100, width: 0, height: 20),
+            targetScreen: nil
+        )
+        XCTAssertTrue(controller.isExpanded, "show(frame:) 必须保留展开状态（与 update 语义一致）")
+    }
+
+    // MARK: - I2：组合边界重读 UserDefaults 配置
+
+    func testCompositionBoundaryRereadsPreferencesButNotWithinComposition() {
+        defaults.set(CandidateOrientation.horizontal.rawValue, forKey: CandidateLayoutPreferences.orientationKey)
+        defaults.set(420.0, forKey: CandidateLayoutPreferences.horizontalWidthKey)
+        let controller = CandidatePanelController(readPreferences: { CandidateLayoutPreferences(defaults: self.defaults) })
+        XCTAssertEqual(controller.layoutPreferences.orientation, .horizontal)
+
+        // 组合开始：读取当前配置。
+        XCTAssertTrue(controller.beginCompositionIfNeeded())
+        XCTAssertEqual(controller.layoutPreferences.orientation, .horizontal)
+
+        // 组合中途改配置 + frame 更新：当前组合保持旧值，不重读。
+        defaults.set(CandidateOrientation.vertical.rawValue, forKey: CandidateLayoutPreferences.orientationKey)
+        controller.update(frame: Self.frame())
+        XCTAssertEqual(controller.layoutPreferences.orientation, .horizontal, "组合内 frame 更新不得重读配置")
+        XCTAssertFalse(controller.beginCompositionIfNeeded(), "同一组合内不得视为新组合开始")
+        XCTAssertEqual(controller.layoutPreferences.orientation, .horizontal, "同一组合内不得重读配置")
+
+        // 组合结束 → 下一次组合开始：看到新值。
+        controller.hide()
+        XCTAssertTrue(controller.beginCompositionIfNeeded())
+        XCTAssertEqual(controller.layoutPreferences.orientation, .vertical, "下一次组合必须看到新配置")
+    }
+
+    /// 生产路径（`show`）确实经过组合边界：同一组合内重复 `show` 不重读，
+    /// `hide` 之后的下一次 `show` 重读。
+    func testShowRereadsPreferencesOnlyAtNewComposition() {
+        defaults.set(CandidateOrientation.horizontal.rawValue, forKey: CandidateLayoutPreferences.orientationKey)
+        let controller = CandidatePanelController(readPreferences: { CandidateLayoutPreferences(defaults: self.defaults) })
+        let rect = NSRect(x: 0, y: 0, width: 0, height: 20)
+
+        controller.show(frame: Self.frame(), cursorRect: rect, targetScreen: nil)
+        defaults.set(CandidateOrientation.vertical.rawValue, forKey: CandidateLayoutPreferences.orientationKey)
+        // 组合内再次 show：仍是同一组合，不重读。
+        controller.show(frame: Self.frame(), cursorRect: rect, targetScreen: nil)
+        XCTAssertEqual(controller.layoutPreferences.orientation, .horizontal)
+
+        controller.hide()
+        controller.show(frame: Self.frame(), cursorRect: rect, targetScreen: nil)
+        XCTAssertEqual(controller.layoutPreferences.orientation, .vertical, "hide 之后的下一次 show 必须重读配置")
+    }
+}
+
+/// 候选面板指令消费决策（spec §5，reviewer I1）——纯函数负覆盖。
+///
+/// 竖排、或横排下状态不变的指令一律**不**消费（交还目标应用），且该决策位于
+/// 纯值层，不依赖 `RustHostBridge`。
+final class CandidatePanelDirectiveRoutingTests: XCTestCase {
+    func testHorizontalConsumesOnlyStateChangingDirectives() {
+        XCTAssertTrue(CandidatePanelDirectiveRouting.consumes(.expand, orientation: .horizontal, isExpanded: false))
+        XCTAssertFalse(CandidatePanelDirectiveRouting.consumes(.expand, orientation: .horizontal, isExpanded: true))
+        XCTAssertTrue(CandidatePanelDirectiveRouting.consumes(.collapse, orientation: .horizontal, isExpanded: true))
+        XCTAssertFalse(CandidatePanelDirectiveRouting.consumes(.collapse, orientation: .horizontal, isExpanded: false))
+    }
+
+    func testVerticalNeverConsumesEitherDirective() {
+        for expanded in [true, false] {
+            XCTAssertFalse(
+                CandidatePanelDirectiveRouting.consumes(.collapse, orientation: .vertical, isExpanded: expanded)
+            )
+            XCTAssertFalse(
+                CandidatePanelDirectiveRouting.consumes(.expand, orientation: .vertical, isExpanded: expanded)
+            )
+        }
+    }
+}
+
+/// 候选序号列的**全局**宽度一致性（spec §4.1，reviewer M1）。
+///
+/// 回归：单元格宽度必须用**全局**序号列宽（最宽标签）测量，而非各候选自身的
+/// 标签宽度；否则绘制按全局列宽扣减文本区时会提前截断文本。
+final class CandidateNumberColumnTests: XCTestCase {
+    func testNumberColumnUsesWidestLabelPlusSpacing() {
+        XCTAssertEqual(CandidateNumberColumn.width(labelWidths: [8, 20, 12], spacing: 6), 26)
+        XCTAssertEqual(CandidateNumberColumn.width(labelWidths: [], spacing: 6), 6)
+    }
+
+    func testNumberColumnSanitizesNonFiniteAndNegativeInputs() {
+        XCTAssertEqual(CandidateNumberColumn.width(labelWidths: [.nan, -100, .infinity, 10], spacing: 6), 16)
+        XCTAssertEqual(CandidateNumberColumn.width(labelWidths: [.nan, 10], spacing: .nan), 10)
+    }
+
+    func testCellWidthReservesUniformColumnSoTextIsNotPrematurelyTruncated() {
+        // 序号 "1." 窄、"10." 宽：全局列宽取最宽者 + 间距。
+        let column = CandidateNumberColumn.width(labelWidths: [8, 30], spacing: 6)
+        XCTAssertEqual(column, 36)
+        // 相同文本宽度的单元格必须等宽（统一列宽），且文本区恰等于文本宽度。
+        let narrowLabelCell = CandidateNumberColumn.cellWidth(textWidth: 40, numberColumn: column)
+        let wideLabelCell = CandidateNumberColumn.cellWidth(textWidth: 40, numberColumn: column)
+        XCTAssertEqual(narrowLabelCell, wideLabelCell, "统一序号列宽 ⇒ 相同文本宽度的单元格等宽")
+        XCTAssertEqual(narrowLabelCell - column, 40, "文本区必须等于文本宽度，不得提前截断")
+        XCTAssertEqual(wideLabelCell - column, 40)
     }
 }

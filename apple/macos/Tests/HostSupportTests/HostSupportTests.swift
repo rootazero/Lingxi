@@ -68,6 +68,70 @@ final class SemanticEventRouteTests: XCTestCase {
     }
 }
 
+/// ``SemanticEvent`` 的宿主分派边界（spec §5，reviewer I1）。
+///
+/// 负覆盖：`candidateCollapse` / `candidateExpand`（以及 `passthrough`）在
+/// ``HostDispatch`` 中**不**落在 `.engine`，因此 `InputController` 按此分派时
+/// 不可能触达 `RustHostBridge.process`。只有引擎事件允许跨 FFI。
+final class HostDispatchTests: XCTestCase {
+    func testPanelDirectivesNeverInvokeRustBridge() {
+        XCTAssertEqual(SemanticEvent.candidateCollapse.dispatch, .panelDirective(.collapse))
+        XCTAssertEqual(SemanticEvent.candidateExpand.dispatch, .panelDirective(.expand))
+        XCTAssertFalse(SemanticEvent.candidateCollapse.mayInvokeRustBridge)
+        XCTAssertFalse(SemanticEvent.candidateExpand.mayInvokeRustBridge)
+        XCTAssertFalse(SemanticEvent.candidateCollapse.dispatch.invokesRustBridge)
+        XCTAssertFalse(SemanticEvent.candidateExpand.dispatch.invokesRustBridge)
+    }
+
+    func testPassthroughNeverInvokesRustBridge() {
+        XCTAssertEqual(SemanticEvent.passthrough.dispatch, .passToClient)
+        XCTAssertFalse(SemanticEvent.passthrough.mayInvokeRustBridge)
+        XCTAssertFalse(SemanticEvent.passthrough.dispatch.invokesRustBridge)
+    }
+
+    func testEngineEventsDispatchCarriesEventAndInvokesBridge() {
+        let events: [SemanticEvent] = [
+            .char(0x61, nowMs: 1),
+            .backspace(nowMs: 1),
+            .space(nowMs: 1),
+            .enter(nowMs: 1),
+            .escape(nowMs: 1),
+            .select(index: 2, nowMs: 1),
+            .moveSelection(delta: 1, nowMs: 1),
+            .movePage(delta: -1, nowMs: 1),
+            .reset(nowMs: 1),
+        ]
+        for event in events {
+            XCTAssertEqual(event.dispatch, .engine(event))
+            XCTAssertTrue(event.mayInvokeRustBridge)
+        }
+    }
+
+    /// `dispatch` 是 `route` 的加强版：两者分类必须一致，且引擎分派原样携带事件。
+    func testDispatchAgreesWithRouteClassification() {
+        let samples: [SemanticEvent] = [
+            .passthrough,
+            .candidateCollapse,
+            .candidateExpand,
+            .char(0x61, nowMs: 0),
+            .escape(nowMs: 0),
+            .moveSelection(delta: 1, nowMs: 0),
+        ]
+        for event in samples {
+            switch (event.route, event.dispatch) {
+            case (.passthrough, .passToClient):
+                break
+            case let (.panel(expected), .panelDirective(actual)):
+                XCTAssertEqual(expected, actual, "\(event) 的 panel 分派不一致")
+            case let (.engine, .engine(dispatched)):
+                XCTAssertEqual(dispatched, event, ".engine 分派必须原样携带事件")
+            default:
+                XCTFail("route/dispatch 分类不一致：\(event)")
+            }
+        }
+    }
+}
+
 /// ``HostExecutionContext`` 专用串行队列测试（决策 D1）。
 final class HostExecutionContextTests: XCTestCase {
 

@@ -52,6 +52,12 @@ public final class CandidatePanelController {
     private var theme: CandidateTheme
     /// 最近一次定位使用的锚点（光标矩形 + 目标屏），供展开/收起后重新定位复用。
     private var lastAnchor: (cursorRect: NSRect, targetScreen: NSScreen?)?
+    /// 每次「新组合开始」时重新读取配置的来源（spec §3）。默认读 `.standard`；
+    /// 测试可注入隔离 `UserDefaults`。绝不写入 `UserDefaults`，也不触及 Rust FFI。
+    private let readPreferences: @MainActor () -> CandidateLayoutPreferences
+    /// Swift 侧镜像：自上次 ``hide()`` 后面板是否仍处于同一组合。
+    /// 用来判定「hidden → visible」边界（新组合开始），避免组合内重读配置。
+    private var isComposing = false
 
     /// 横/竖排与横排固定宽度（§3）。改动即时重算已显示面板的布局。
     public var layoutPreferences: CandidateLayoutPreferences {
@@ -70,14 +76,24 @@ public final class CandidatePanelController {
         }
     }
 
+    /// 创建控制器。
+    ///
+    /// - Parameters:
+    ///   - theme: 初始主题（否则用 ``CandidateTheme/system``）。
+    ///   - preferences: 显式初始配置；`nil` 时立即从 `readPreferences` 读取。
+    ///   - readPreferences: 组合边界重读配置的来源；`nil` 时读 `.standard`。
     public init(
         theme: CandidateTheme = .system,
-        preferences: CandidateLayoutPreferences = CandidateLayoutPreferences()
+        preferences: CandidateLayoutPreferences? = nil,
+        readPreferences: (@MainActor () -> CandidateLayoutPreferences)? = nil
     ) {
+        let provider = readPreferences ?? { CandidateLayoutPreferences() }
+        self.readPreferences = provider
         self.theme = theme
-        self.layoutPreferences = preferences
+        let initial = preferences ?? provider()
+        self.layoutPreferences = initial
         self.listView.theme = theme
-        self.listView.preferences = preferences
+        self.listView.preferences = initial
     }
 
     /// 安装「点击 → 通知」桥：把 ``onSelect`` 设为只发布通知的闭包。
@@ -100,7 +116,11 @@ public final class CandidatePanelController {
     public var currentFrame: FrameSnapshot? { lastFrame }
 
     /// 显示/更新候选面板。
+    ///
+    /// 首次展示（hidden → visible）标志新组合开始，此时按 spec §3 重新读取
+    /// ``CandidateLayoutPreferences``；同一组合内的后续 `show` 不重读。
     public func show(frame: FrameSnapshot, cursorRect: NSRect, targetScreen: NSScreen?) {
+        beginCompositionIfNeeded()
         lastFrame = frame
         listView.message = nil
         listView.snapshot = frame
@@ -124,11 +144,35 @@ public final class CandidatePanelController {
         present(cursorRect: cursorRect, targetScreen: targetScreen)
     }
 
-    /// 隐藏候选面板。展开状态一并清除（§5：本次组合结束）。
+    /// 隐藏候选面板。展开状态与组合边界一并清除（§5：本次组合结束）。
     public func hide() {
         listView.message = nil
         isExpanded = false
+        isComposing = false
         panel?.orderOut(nil)
+    }
+
+    // MARK: - 组合边界（§3）
+
+    /// 组合边界：面板由**隐藏转可见**（新组合开始）时重新读取
+    /// ``CandidateLayoutPreferences``；同一组合内的 frame 更新（`update(frame:)`
+    /// 或重复 `show`）**不**重读，避免布局在组合中途突变。
+    ///
+    /// `show` 在展示前调用本方法；测试可直接调用以验证边界而不触发 AppKit。
+    ///
+    /// - Returns: 本次是否为新组合开始（并因此重读了配置）。
+    @discardableResult
+    public func beginCompositionIfNeeded() -> Bool {
+        guard !isComposing else { return false }
+        isComposing = true
+        applyPreferences(readPreferences())
+        return true
+    }
+
+    private func applyPreferences(_ preferences: CandidateLayoutPreferences) {
+        // `layoutPreferences` 的 didSet 会刷新已显示面板；值不变时跳过避免重绘。
+        guard preferences != layoutPreferences else { return }
+        layoutPreferences = preferences
     }
 
     // MARK: - 展开 / 收起（§4.1）
@@ -138,11 +182,11 @@ public final class CandidatePanelController {
     /// 竖排不消费任何方向键：`[` / `]` 交还给系统。横排仅在状态会改变时消费
     /// （收起仅在已展开时、展开仅在已收起时），因此重复按同一键不被吞掉。
     public func directiveIsConsumable(_ directive: CandidatePanelDirective) -> Bool {
-        guard layoutPreferences.orientation == .horizontal else { return false }
-        switch directive {
-        case .collapse: return isExpanded
-        case .expand: return !isExpanded
-        }
+        CandidatePanelDirectiveRouting.consumes(
+            directive,
+            orientation: layoutPreferences.orientation,
+            isExpanded: isExpanded
+        )
     }
 
     /// 收起横排候选面板。返回是否消费了对应指令（`false` 表示应把事件交还给系统）。
@@ -166,7 +210,7 @@ public final class CandidatePanelController {
     private func present(cursorRect: NSRect, targetScreen: NSScreen?) {
         // 外观随时间变化重算（浅 / 深色 + Reduce Motion）。
         theme = CandidateTheme.make(
-            appearance: CandidateTheme.appearance(for: NSApp.effectiveAppearance),
+            appearance: CandidateTheme.appearance(for: NSApp?.effectiveAppearance),
             reduceMotion: CandidateTheme.systemReducesMotion
         )
         listView.theme = theme
@@ -246,6 +290,8 @@ private final class CandidatePanel: NSPanel {
 private final class CandidateListView: NSView {
     /// 同一行内相邻候选的水平间距。
     static let horizontalSpacing: CGFloat = 16
+    /// 序号标签与候选文本之间的间距（spec §4.1）。测量与绘制共用。
+    static let numberLabelSpacing: CGFloat = 6
 
     var snapshot: FrameSnapshot? {
         didSet { needsDisplay = true }
@@ -310,12 +356,26 @@ private final class CandidateListView: NSView {
         )
     }
 
+    /// 把帧内候选映射为布局项。
+    ///
+    /// **统一序号列宽（spec §4.1，reviewer M1）**：所有单元格共用同一序号列宽
+    /// ——取本帧**最宽**序号标签宽度 + 间距，而非各候选自身的标签宽度。否则绘制
+    /// 按全局列宽扣减文本区时，窄标签候选的文本会被提前截断。测量与绘制共用
+    /// ``CandidateNumberColumn`` 这一唯一来源。
     private func layoutItems(for snapshot: FrameSnapshot) -> [CandidateLayoutItem] {
-        snapshot.candidates.enumerated().map { offset, candidate in
+        let labelWidths = snapshot.candidates.indices.map { offset -> Double in
             let absolute = snapshot.windowStart &+ UInt32(offset)
-            let width = textWidth(numberLabel(absolute), font: theme.font) + 6
-                + textWidth(candidate.text, font: theme.font)
-            return CandidateLayoutItem(absoluteIndex: absolute, text: candidate.text, width: Double(width))
+            return Double(textWidth(numberLabel(absolute), font: theme.font))
+        }
+        let numberColumn = CandidateNumberColumn.width(
+            labelWidths: labelWidths,
+            spacing: Double(Self.numberLabelSpacing)
+        )
+        return snapshot.candidates.enumerated().map { offset, candidate in
+            let absolute = snapshot.windowStart &+ UInt32(offset)
+            let textWidth = Double(textWidth(candidate.text, font: theme.font))
+            let width = CandidateNumberColumn.cellWidth(textWidth: textWidth, numberColumn: numberColumn)
+            return CandidateLayoutItem(absoluteIndex: absolute, text: candidate.text, width: width)
         }
     }
 
@@ -404,11 +464,17 @@ private final class CandidateListView: NSView {
         return top
     }
 
+    /// 绘制阶段使用的全局序号列宽；必须与 ``layoutItems(for:)`` 的测量一致。
     private func numberColumnWidth(layout: CandidatePanelLayout) -> CGFloat {
-        let widest = layout.cells
-            .map { textWidth(numberLabel($0.absoluteIndex), font: theme.font) }
-            .max() ?? 0
-        return widest + 6
+        let labelWidths = layout.cells.map {
+            Double(textWidth(numberLabel($0.absoluteIndex), font: theme.font))
+        }
+        return CGFloat(
+            CandidateNumberColumn.width(
+                labelWidths: labelWidths,
+                spacing: Double(Self.numberLabelSpacing)
+            )
+        )
     }
 
     private func numberLabel(_ absolute: UInt32) -> String {

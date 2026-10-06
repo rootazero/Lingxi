@@ -19,6 +19,7 @@ use core::ptr;
 use core::slice;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use engine::{Base, Engine, EngineConfig, Error, Frame, InputScheme, KeyEvent, MaintainOutcome};
 use learning::{FileLearner, LearnerConfig};
@@ -26,6 +27,15 @@ use learning::{FileLearner, LearnerConfig};
 use crate::abi::{LX_ABI_VERSION, LxBytes, LxEvent, LxFrame, LxHostConfig, LxStatus};
 use crate::decode::{DecodedEvent, decode_event};
 use crate::frame::FrameStore;
+
+/// 串行化 `ffi_guard` 期间的 process-global panic hook swap。
+///
+/// pgm 约束（Track A）：同一 host handle 由宿主单条串行队列驱动，guard 调用不会重叠；
+/// 该 Mutex 只是防御意外的重入，并确保「取旧 hook → 装 no-op hook → catch_unwind →
+/// 恢复旧 hook」这一窗口内不会与其他 guard 交错。锁被 poison（此前持锁的 guard 内
+/// panic——闭包体已被完整捕获，正常不会发生）时取回内部 guard，避免把已 containment 的
+/// panic 升级成二次 panic/UB。
+static PANIC_HOOK_SERIAL: Mutex<()> = Mutex::new(());
 
 /// 统一 panic containment 边界（spec Task 2e）。
 ///
@@ -35,12 +45,31 @@ use crate::frame::FrameStore;
 /// 只保留「发生了内部错误」这一事实。`AssertUnwindSafe` 是刻意的：ABI 入口以裸指针
 /// 访问宿主状态，无法在类型层证明 `UnwindSafe`，但 panic 后我们只向外返回状态码、
 /// 绝不继续触碰那份可能已不一致的状态。
+///
+/// 除丢弃 payload 外，本函数还在 `catch_unwind` 期间**抑制默认 panic hook**：默认 hook
+/// 会把 panic message 打到 stderr，而 message 可能内嵌原始用户输入/PII（spec §9.2）。
+/// 这里临时 `take_hook()` 并安装一个**不读取 payload、不写任何诊断**的 no-op hook，
+/// 无论 `f` 正常返回还是 panic 一律在退出前恢复原 hook。hook 是 process-global 的，
+/// swap 只在 [`PANIC_HOOK_SERIAL`] 串行窗口内发生，符合 Track A「同一 handle 串行调用」
+/// 约束。注意：需要 panic containment 的构建不得启用 `panic = "abort"`——abort 会直接
+/// 终止进程，`catch_unwind` 无法兜底。
 fn ffi_guard<F, R>(f: F, on_panic: R) -> R
 where
     F: FnOnce() -> R,
     R: Copy,
 {
-    match catch_unwind(AssertUnwindSafe(f)) {
+    let _serial = match PANIC_HOOK_SERIAL.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+
+    // 安装不读取 payload 的 no-op hook；恢复放在捕获之后，Ok/Err 两条路径都恢复。
+    let previous_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let outcome = catch_unwind(AssertUnwindSafe(f));
+    std::panic::set_hook(previous_hook);
+
+    match outcome {
         Ok(value) => value,
         Err(_) => on_panic,
     }

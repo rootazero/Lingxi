@@ -88,4 +88,14 @@ include = [
     "LxCandidate",
     "LxFrame",
     "LxHostConfig",
+    "LxHost",
+    "lx_host_create",
+    "lx_host_process",
+    "lx_host_persist",
+    "lx_host_maintain",
+    "lx_host_destroy",
 ]
+
+# Rust 侧 `LxHost` 在 C 侧取小写下划线名 `lx_host`（与函数命名空间一致）。
+[export.rename]
+"LxHost" = "lx_host"

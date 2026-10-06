@@ -269,6 +269,8 @@ name = "ffi"
 version = "0.1.0"
 dependencies = [
  "engine",
+ "learning",
+ "tempfile",
 ]
 
 [[package]]

@@ -243,6 +243,12 @@ typedef uint32_t LxStatus;
 #endif // __cplusplus
 
 /**
+ * 不透明宿主句柄。C 侧只持有其指针，看不到内部布局；由 [`lx_host_create`] 分配、
+ * [`lx_host_destroy`] 释放。内部实际类型是私有的 `LxHostInner`。
+ */
+typedef struct lx_host lx_host;
+
+/**
  * 不拥有内存、只在调用期间有效的字节切片。
  *
  * `ptr == NULL && len == 0` 表示空字节；`len > 0` 时 `ptr` 必须非空且内容为
@@ -264,6 +270,42 @@ typedef struct LxBytes {
      */
     uint32_t _pad;
 } LxBytes;
+
+/**
+ * 宿主创建配置。
+ *
+ * `size` 必须等于 `sizeof(LxHostConfig)`；`version` 必须等于 [`LX_ABI_VERSION`]。
+ * `dict_path` / `learn_dir` 为绝对路径、UTF-8、非 NUL 的 [`LxBytes`]；
+ * `learn_dir` 为空（`len == 0`）表示不启用 learner。Track A 不含 Provider / AI 字段。
+ *
+ * size = 48，align = 8。
+ */
+typedef struct LxHostConfig {
+    /**
+     * 偏移 0：`sizeof(LxHostConfig)`。
+     */
+    uint32_t size;
+    /**
+     * 偏移 4：`LX_ABI_VERSION`。
+     */
+    uint32_t version;
+    /**
+     * 偏移 8：词典绝对路径。
+     */
+    struct LxBytes dict_path;
+    /**
+     * 偏移 24：学习目录绝对路径；空表示无 learner。
+     */
+    struct LxBytes learn_dir;
+    /**
+     * 偏移 40：分页大小，默认 9，有效范围 1..=64。
+     */
+    uint32_t page_size;
+    /**
+     * 偏移 44：scheme，`0 = quanpin`、`1 = xiaohe`。
+     */
+    uint32_t scheme;
+} LxHostConfig;
 
 /**
  * 单次输入事件。
@@ -443,40 +485,66 @@ typedef struct LxFrame {
     struct LxBytes error_detail;
 } LxFrame;
 
+#ifdef __cplusplus
+extern "C" {
+#endif // __cplusplus
+
 /**
- * 宿主创建配置。
+ * 建立宿主。成功时写入 `*out_host`（唯一写入点）并返回 [`LxStatus::Ok`]。
  *
- * `size` 必须等于 `sizeof(LxHostConfig)`；`version` 必须等于 [`LX_ABI_VERSION`]。
- * `dict_path` / `learn_dir` 为绝对路径、UTF-8、非 NUL 的 [`LxBytes`]；
- * `learn_dir` 为空（`len == 0`）表示不启用 learner。Track A 不含 Provider / AI 字段。
+ * `learn_dir` 为空 ⇒ 不启用 learner；否则用 [`FileLearner::open`] 建立学习器并交给
+ * `Engine::with_learner`（引擎持有它，宿主不另存字段）。
  *
- * size = 48，align = 8。
+ * # Safety
+ * `config` 指向合法 `lx_host_config`；`out_host` 指向可写的 `*mut LxHost`。
  */
-typedef struct LxHostConfig {
-    /**
-     * 偏移 0：`sizeof(LxHostConfig)`。
-     */
-    uint32_t size;
-    /**
-     * 偏移 4：`LX_ABI_VERSION`。
-     */
-    uint32_t version;
-    /**
-     * 偏移 8：词典绝对路径。
-     */
-    struct LxBytes dict_path;
-    /**
-     * 偏移 24：学习目录绝对路径；空表示无 learner。
-     */
-    struct LxBytes learn_dir;
-    /**
-     * 偏移 40：分页大小，默认 9，有效范围 1..=64。
-     */
-    uint32_t page_size;
-    /**
-     * 偏移 44：scheme，`0 = quanpin`、`1 = xiaohe`。
-     */
-    uint32_t scheme;
-} LxHostConfig;
+LxStatus lx_host_create(const struct LxHostConfig *config,
+                        struct lx_host **out_host);
+
+/**
+ * 处理一个事件，成功时把新帧指针写入 `*out_frame`。
+ *
+ * `Reset` 走 `Engine::reset()` + `FrameStore::clear()`（清 `last_commit` 记忆并复位帧，
+ * spec §3.8）；`Escape` 走普通 `KeyEvent::Escape`（保留记忆）。导航事件在 FFI 层换算
+ * 分页/高亮后回显当前帧。非 `Ok` 时不写入 `*out_frame`。
+ *
+ * # Safety
+ * `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；`event` 是合法 `lx_event`；
+ * `out_frame` 指向可写的 `*const LxFrame`。
+ */
+LxStatus lx_host_process(struct lx_host *host,
+                         const struct LxEvent *event,
+                         const struct LxFrame **out_frame);
+
+/**
+ * 落盘学习层。失败返回 [`LxStatus::Internal`]（内存表照旧、脏标记保留，spec §8.3）。
+ *
+ * # Safety
+ * `host` 由 [`lx_host_create`] 返回且未销毁；可为 null（返回参数错误）。
+ */
+LxStatus lx_host_persist(struct lx_host *host);
+
+/**
+ * 空闲维护，成功时把新帧指针写入 `*out_frame`。`now_ms` 是 ABI 契约占位：引擎维护
+ * 不读取时钟（本 crate 不读时钟）。
+ *
+ * # Safety
+ * `host` 由 [`lx_host_create`] 返回且未销毁；`out_frame` 指向可写的 `*const LxFrame`。
+ */
+LxStatus lx_host_maintain(struct lx_host *host,
+                          uint64_t now_ms,
+                          const struct LxFrame **out_frame);
+
+/**
+ * 释放宿主。`host` 为 null 时是 no-op；调用后该指针不得再使用。
+ *
+ * # Safety
+ * `host` 必须是 [`lx_host_create`] 返回的指针，且此前未被销毁。
+ */
+void lx_host_destroy(struct lx_host *host);
+
+#ifdef __cplusplus
+}  // extern "C"
+#endif  // __cplusplus
 
 #endif  /* LINGXI_TRACK_A_H */

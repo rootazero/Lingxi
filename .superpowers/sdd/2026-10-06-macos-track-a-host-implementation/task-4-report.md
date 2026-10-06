@@ -28,12 +28,20 @@
 ## 2. Swift gates（apple/macos）
 
 - `swift build` → `Build complete!`，0 error / 0 warning。
-- `swift test` → **73 tests / 0 failures**：
-  - `PanelGeometryTests` 11（`CandidateGeometryTests` 7 + `CandidateThemeTests` 4）
+- `swift test` → **83 tests / 0 failures**：
+  - `PanelGeometryTests` 15（`CandidateGeometryTests` 7 + `CandidateClickTests` 4 + `CandidateThemeTests` 4）
   - `KeyEventNormalizerTests` 32
   - `HostSupportTests` 8
   - `ClientSessionTests` 8
-  - `BridgeTests` 14（`RustHostBridgeTests` 7 + `FrameGateTests` 5 + `FrameSnapshotContractTests` 2）
+  - `BridgeTests` 20（`RustHostBridgeTests` 7 + `FrameGateTests` 7 + `FrameSnapshotHighlightTests` 4 + `FrameSnapshotContractTests` 2）
+- `PanelGeometryTests` 补 `import HostSupport`（用例引用 `SemanticEvent` 的 `.select` 等值比较，显式声明被测类型的来源模块）。
+
+## 2b. 候选点击接线修复（2026-10-06，Task 4 收尾）
+
+- **问题**：`InputController.init` 里 `MainActor.assumeIsolated { panel.onSelect = { [weak self] ... } }` 让主线程闭包捕获非 `Sendable` 的 `IMKInputController` self，Swift 6.4 region isolation 报 `sending 'self' risks causing data races`，`swift build` 阻断。
+- **修复（无竞态，不用 `@unchecked Sendable`，不给 `InputController` 整体标 `@MainActor`）**：候选面板点击改为**通知桥**——`CandidatePanelController.installSelectNotificationBridge()` 安装的 `onSelect` 闭包只捕获 `@MainActor` 面板自身（隐式 `Sendable`）与 `UInt32` 值，发布 `CandidatePanelSelection.notificationName`（`object` = 面板、`userInfo[absoluteIndex]` = 绝对下标）；`InputController` 在 `super.init` 后用 selector 观察者 `addObserver(self, #selector(candidatePanelDidSelect(_:)), object: nil)` 接收，handler 用 `AS?` 反解回面板实例做身份校验后调既有 `selectCandidate(index:)`，`deinit` 移除观察者。
+- **语义保持**：通知由主线程 `mouseDown` 同步发布，handler 同步抵达，仍走同一 D1 消费管线；点击仍是**绝对** `UInt32` 下标（`CandidateClick`）；D1 queue/process/apply/frameGate 不变。
+- **新增/保留测试**：C1 纯 `highlightedRow`/`isHighlighted`（`FrameSnapshotHighlightTests` 4）；C2 `CandidateClick` 绝对下标（`CandidateClickTests` 4）；I1 `FrameGate` reset 种子基线（`FrameGateTests` +2）。
 - 本次为 Task 4 补的最小回归测试（CandidateGeometry 本已支持任意 `visibleFrame`，故只加一条）：
   `testPlacementUsesSecondDisplayVisibleFrame` — 第二屏 `visibleFrame = CGRect(x:1600,y:0,w:1440,h:900)`，anchor `x=2980`（近右缘），断言 `placedAbove == false`、`frame.maxX == 3040`（clamp 到第二屏右缘）、`frame.minX >= 1600`。
 - 未编写 AX / Reduce-Motion 的「假运行」测试（无 window server 无法运行）。

@@ -1,4 +1,5 @@
 import Foundation
+import HostSupport
 
 /// 候选面板的**纯值**定位几何（不依赖 AppKit / NSScreen）。
 ///
@@ -83,5 +84,25 @@ public struct CandidateGeometry: Equatable, Sendable {
 
     private static func clamp(_ value: CGFloat, lower: CGFloat, upper: CGFloat) -> CGFloat {
         min(max(value, lower), upper)
+    }
+}
+
+/// 候选点击 → 选择事件的**纯值**映射（不依赖 AppKit，可纯测试）。
+///
+/// 面板内命中的是**窗口内相对行**，而 Rust 引擎消费的是**绝对**候选下标；
+/// 该类型是这一转换的唯一来源，供面板命中测试与测试用例共用。
+public enum CandidateClick {
+    /// 窗口内相对行 + 窗口起点 → 绝对候选下标。
+    ///
+    /// 行号非正时返回窗口起点本身；全程使用 `&+`，即使极端输入也**不触发**
+    /// 算术溢出陷阱（与渲染路径对无符号下溢的防护一致）。
+    public static func absoluteIndex(row: Int, windowStart: UInt32) -> UInt32 {
+        guard row > 0 else { return windowStart }
+        return windowStart &+ UInt32(row)
+    }
+
+    /// 面板点击（相对行）→ 供宿主消费的绝对 `.select` 事件（`nowMs` 由宿主注入）。
+    public static func selectionEvent(row: Int, windowStart: UInt32, nowMs: UInt64) -> SemanticEvent {
+        .select(index: absoluteIndex(row: row, windowStart: windowStart), nowMs: nowMs)
     }
 }

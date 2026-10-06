@@ -80,7 +80,8 @@ public struct FrameSnapshot: Equatable, Sendable {
     public let candidates: [CandidateItem]
     /// 候选窗口起点（FFI 持有的展示层状态，供面板计算绝对下标）。
     public let windowStart: UInt32
-    /// 当前高亮候选的**窗口内**下标（§7.4 / §8）。
+    /// 当前高亮候选的**绝对**候选下标（§7.4 / §8）。
+    /// 展示时必须转成窗口内相对行号（``highlightedRow``）；不能与相对行号直接比较。
     public let highlight: UInt32
     /// 送入 `setMarkedText` 的文本：**只**含 Pending / Raw。
     /// Committed 段只能用于面板内联回显，绝不能作为 marked text（§7.1）。
@@ -91,6 +92,23 @@ public struct FrameSnapshot: Equatable, Sendable {
     /// 面板内联回显文本：包含全部段（含 Committed）。
     public var panelEchoText: String {
         preedit.map(\.text).joined()
+    }
+
+    /// 高亮候选在 `candidates` 内的相对行号（§7.4 / §8）。
+    ///
+    /// `highlight` 是**绝对**候选下标，必须减去 `windowStart` 才能与本窗口的行号比较。
+    /// 无符号下溢（`highlight < windowStart`）或越界（≥ 候选数）时返回 `nil`，
+    /// 表示本帧没有可高亮的行。
+    public var highlightedRow: Int? {
+        guard !candidates.isEmpty, highlight >= windowStart else { return nil }
+        let relative = highlight - windowStart
+        guard relative < UInt32(candidates.count) else { return nil }
+        return Int(relative)
+    }
+
+    /// 本窗口内的相对行 `row` 是否为当前高亮行。
+    public func isHighlighted(row: Int) -> Bool {
+        highlightedRow == row
     }
 
     /// 非空时表示本帧有已提交文本（唯一写入文档的通道，§7.1）。

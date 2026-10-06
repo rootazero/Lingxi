@@ -1,5 +1,27 @@
 import AppKit
+import Foundation
 import RustHostBridge
+
+/// 候选点击的**跨隔离域**通知契约（§7.4）。
+///
+/// 面板在主线程 `mouseDown` 触发点击后，只发布一条携带**面板自身**（`object`）与
+/// **绝对候选下标**（`userInfo`）的通知；``InputController`` 以 selector 观察者接收。
+/// 这样闭包只需捕获 `@MainActor` 面板（隐式 `Sendable`），**不**捕获非 `Sendable`
+/// 的 `InputController`——避免 Swift 6 region isolation 的 data-race 诊断，也无需
+/// `@unchecked Sendable`。
+///
+/// 该类型为无隔离的纯命名空间，便于在非主线程的接线代码里引用常量。
+public enum CandidatePanelSelection {
+    /// 面板发布的选择通知名。
+    public static let notificationName = Notification.Name("Lingxi.CandidatePanelSelection")
+    /// `userInfo` 中绝对候选下标的键（值为 `NSNumber` 承载的 `UInt32`）。
+    public static let absoluteIndexKey = "absoluteIndex"
+
+    /// 从通知 `userInfo` 解出绝对候选下标。
+    public static func absoluteIndex(from userInfo: [AnyHashable: Any]?) -> UInt32? {
+        (userInfo?[absoluteIndexKey] as? NSNumber)?.uint32Value
+    }
+}
 
 /// 候选窗口控制器（Task 4：真实现）。
 ///
@@ -16,7 +38,10 @@ import RustHostBridge
 @MainActor
 public final class CandidatePanelController {
     /// 面板点击某候选后回调其**绝对**下标（§7.4）。
-    public var onSelect: ((UInt32) -> Void)? {
+    ///
+    /// 类型标注为 `@MainActor`：回调在主线程（`mouseDown`）触发，宿主接线时
+    /// 捕获的非 `Sendable` 控制器因此不会跨隔离域发送（Swift 6 严格并发）。
+    public var onSelect: (@MainActor (UInt32) -> Void)? {
         didSet { listView.onSelect = onSelect }
     }
 
@@ -28,6 +53,22 @@ public final class CandidatePanelController {
     public init(theme: CandidateTheme = .system) {
         self.theme = theme
         self.listView.theme = theme
+    }
+
+    /// 安装「点击 → 通知」桥：把 ``onSelect`` 设为只发布通知的闭包。
+    ///
+    /// 闭包仅捕获 `@MainActor` 面板自身（隐式 `Sendable`）与值类型下标，不捕获任何
+    /// 非 `Sendable` 控制器，因此在本 `@MainActor` 方法内构造是数据竞争安全的。
+    /// 宿主用 selector 观察者按 `object`（本面板）接收，再走各自的消费管线。
+    public func installSelectNotificationBridge() {
+        onSelect = { [weak self] index in
+            guard let self else { return }
+            NotificationCenter.default.post(
+                name: CandidatePanelSelection.notificationName,
+                object: self,
+                userInfo: [CandidatePanelSelection.absoluteIndexKey: index]
+            )
+        }
     }
 
     /// 最近一次收到的帧；供渲染与测试观察。
@@ -140,7 +181,7 @@ private final class CandidateListView: NSView {
     var theme = CandidateTheme.system {
         didSet { needsDisplay = true }
     }
-    var onSelect: ((UInt32) -> Void)?
+    var onSelect: (@MainActor (UInt32) -> Void)?
 
     override var isFlipped: Bool { true }
 
@@ -214,7 +255,7 @@ private final class CandidateListView: NSView {
 
         for (index, candidate) in candidates.enumerated() {
             let rowRect = candidateRowRect(index)
-            if index == Int(snapshot?.highlight ?? 0) {
+            if snapshot?.isHighlighted(row: index) == true {
                 theme.highlightColor.setFill()
                 NSBezierPath(
                     roundedRect: rowRect.insetBy(dx: -2, dy: 0),
@@ -245,7 +286,8 @@ private final class CandidateListView: NSView {
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         guard let index = candidateIndex(at: point), let snapshot else { return }
-        onSelect?(snapshot.windowStart &+ UInt32(index))
+        // 窗口内相对行 → 绝对候选下标（唯一转换来源，见 `CandidateClick`）。
+        onSelect?(CandidateClick.absoluteIndex(row: index, windowStart: snapshot.windowStart))
     }
 
     // MARK: 辅助
@@ -302,7 +344,7 @@ private final class CandidateListView: NSView {
             let element = NSAccessibilityElement()
             element.setAccessibilityRole(.staticText)
             element.setAccessibilityLabel("\(numberLabel(index)) \(candidate.text)")
-            element.setAccessibilitySelected(index == Int(snapshot?.highlight ?? 0))
+            element.setAccessibilitySelected(snapshot?.isHighlighted(row: index) == true)
             element.setAccessibilityFrame(screenRect(for: candidateRowRect(index)))
             element.setAccessibilityParent(self)
             elements.append(element)

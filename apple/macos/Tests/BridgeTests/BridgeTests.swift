@@ -70,6 +70,8 @@ extension FrameSnapshot {
         generation: UInt64 = 1,
         preedit: [PreeditSegment] = [],
         candidates: [CandidateItem] = [],
+        windowStart: UInt32 = 0,
+        highlight: UInt32 = 0,
         commit: String? = nil,
         persistHint: UInt32 = 0,
         error: FrameError? = nil
@@ -79,8 +81,8 @@ extension FrameSnapshot {
             sessionId: 1,
             preedit: preedit,
             candidates: candidates,
-            windowStart: 0,
-            highlight: 0,
+            windowStart: windowStart,
+            highlight: highlight,
             commit: commit,
             hasMore: false,
             truncated: false,
@@ -192,12 +194,74 @@ final class FrameGateTests: XCTestCase {
         XCTAssertTrue(gate.shouldConsume(.fixture(generation: 5)))
     }
 
+    func testResetSeedsBaselineAndSuppressesUnchangedGeneration() {
+        var gate = FrameGate()
+        _ = gate.shouldConsume(.fixture(generation: 2))
+        // Reset 返回 frame.generation == 7 ⇒ 以此为新基线。
+        gate.reset(to: .fixture(generation: 7))
+        XCTAssertEqual(gate.trackedGeneration, 7)
+        // 紧随其后、状态未变的同世代帧不得消费（I1 核心）。
+        XCTAssertFalse(gate.shouldConsume(.fixture(generation: 7)))
+        // 世代真正推进才消费。
+        XCTAssertTrue(gate.shouldConsume(.fixture(generation: 8)))
+    }
+
+    func testNilResetLeavesNoBaselineButStillRejectsErrors() {
+        var gate = FrameGate()
+        _ = gate.shouldConsume(.fixture(generation: 4))
+        // Reset 入口非 OK（返回 nil）⇒ 清空基线，不静默当作「无变化」。
+        gate.reset(to: nil)
+        XCTAssertNil(gate.trackedGeneration)
+        // 后续错误帧仍被明确拒绝；nil 帧不会进入闸门消费路径。
+        let error = FrameError(stage: BridgeStage.event, code: BridgeStatus.internalError, recoverable: true, userVisible: false, detail: "x")
+        XCTAssertFalse(gate.shouldConsume(.fixture(generation: 9, error: error)))
+        XCTAssertNil(gate.trackedGeneration)
+    }
+
     func testResetClearsTrackedGeneration() {
         var gate = FrameGate()
         _ = gate.shouldConsume(.fixture(generation: 2))
         gate.reset()
         XCTAssertNil(gate.trackedGeneration)
         XCTAssertTrue(gate.shouldConsume(.fixture(generation: 2)))
+    }
+}
+
+/// 候选高亮：绝对 highlight 与窗口相对行号的转换（C1）。
+final class FrameSnapshotHighlightTests: XCTestCase {
+    private func candidates(_ count: Int) -> [CandidateItem] {
+        (0..<count).map { CandidateItem(text: "c\($0)", keySpan: 1, kind: .word, source: .static) }
+    }
+
+    func testHighlightedRowIsWindowRelative() {
+        let frame = FrameSnapshot.fixture(
+            candidates: candidates(4),
+            windowStart: 5,
+            highlight: 7
+        )
+        // highlight 是绝对下标 7，windowStart 是 5 ⇒ 相对行 2。
+        XCTAssertEqual(frame.highlightedRow, 2)
+        XCTAssertTrue(frame.isHighlighted(row: 2))
+        XCTAssertFalse(frame.isHighlighted(row: 7))
+        XCTAssertFalse(frame.isHighlighted(row: 0))
+    }
+
+    func testHighlightUnderflowIsSafeAndNotHighlighted() {
+        // highlight < windowStart（无符号下溢）⇒ 不得崩，且无可高亮行。
+        let frame = FrameSnapshot.fixture(candidates: candidates(3), windowStart: 5, highlight: 2)
+        XCTAssertNil(frame.highlightedRow)
+        XCTAssertFalse(frame.isHighlighted(row: 2))
+    }
+
+    func testHighlightOutOfWindowIsNotHighlighted() {
+        // highlight 超出本窗口候选数 ⇒ 无可高亮行。
+        let frame = FrameSnapshot.fixture(candidates: candidates(3), windowStart: 5, highlight: 9)
+        XCTAssertNil(frame.highlightedRow)
+    }
+
+    func testEmptyCandidatesHasNoHighlightedRow() {
+        let frame = FrameSnapshot.fixture(candidates: [], windowStart: 5, highlight: 7)
+        XCTAssertNil(frame.highlightedRow)
     }
 }
 

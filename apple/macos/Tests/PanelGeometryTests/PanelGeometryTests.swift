@@ -1,5 +1,6 @@
 import AppKit
 import CandidatePanelController
+import HostSupport
 import XCTest
 
 /// 候选面板纯值几何（spec §8）。
@@ -74,6 +75,30 @@ final class CandidateGeometryTests: XCTestCase {
         )
         XCTAssertEqual(placement.frame.width, 0)
         XCTAssertEqual(placement.frame.height, 0)
+    }
+}
+
+/// 候选点击 → 绝对选择事件（C2：不启动真实 NSPanel 的纯 helper 验证）。
+final class CandidateClickTests: XCTestCase {
+    func testAbsoluteIndexUsesWindowStart() {
+        // 窗口内相对行 2 + 窗口起点 5 ⇒ 绝对下标 7。
+        XCTAssertEqual(CandidateClick.absoluteIndex(row: 2, windowStart: 5), 7)
+    }
+
+    func testAbsoluteIndexSafeForNonPositiveRow() {
+        XCTAssertEqual(CandidateClick.absoluteIndex(row: 0, windowStart: 5), 5)
+        XCTAssertEqual(CandidateClick.absoluteIndex(row: -3, windowStart: 5), 5)
+    }
+
+    func testClickProducesAbsoluteSelectEvent() {
+        // 点击相对行 2（窗口起点 5）必须产生**绝对** `.select(index: 7)`。
+        let event = CandidateClick.selectionEvent(row: 2, windowStart: 5, nowMs: 42)
+        XCTAssertEqual(event, .select(index: 7, nowMs: 42))
+    }
+
+    func testAbsoluteIndexWrapsWithoutTrapping() {
+        // 极端输入下使用 `&+`：不触发算术陷阱。
+        XCTAssertEqual(CandidateClick.absoluteIndex(row: 2, windowStart: UInt32.max), UInt32.max &+ 2)
     }
 }
 

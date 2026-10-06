@@ -60,8 +60,8 @@ let package = Package(
             linkerSettings: [.unsafeFlags([rustStaticLibrary])]
         ),
 
-        // 候选主题与纯值几何（`CandidateGeometry` 不依赖 AppKit，可纯测试）。
-        .target(name: "CandidatePanelController", dependencies: ["RustHostBridge"]),
+        // 候选主题与纯值几何/选择映射（不依赖 AppKit 的部分可纯测试）。
+        .target(name: "CandidatePanelController", dependencies: ["RustHostBridge", "HostSupport"]),
 
         // IMK 输入控制器：归一化 → 消费判定 → 状态机（§5/§6.3）。
         .target(
@@ -96,8 +96,8 @@ let package = Package(
         // Task 4：桥接解码/深拷贝/错误/时序（注入 fake backend，不需要 C 符号）。
         .testTarget(name: "BridgeTests", dependencies: ["RustHostBridge", "HostSupport"]),
 
-        // Task 4：候选面板纯值几何与主题（Reduce Motion / 浅深色）。
-        .testTarget(name: "PanelGeometryTests", dependencies: ["CandidatePanelController"])
+        // Task 4：候选面板纯值几何、主题与点击→选择映射（Reduce Motion / 浅深色）。
+        .testTarget(name: "PanelGeometryTests", dependencies: ["CandidatePanelController", "HostSupport"])
     ],
     swiftLanguageModes: [.v6]
 )

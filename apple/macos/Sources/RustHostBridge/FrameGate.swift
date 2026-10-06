@@ -8,6 +8,10 @@ import Foundation
 /// - 否则记录新世代并允许消费。
 ///
 /// 该类型不依赖 AppKit / FFI，可在纯测试中完整验证消费判定。
+///
+/// **Reset 语义（I1）**：Reset / 激活 / 反激活后**不得**把基线清成 `nil`，
+/// 否则紧随其后、引擎状态其实未变的同世代帧会被误判为「变化」而消费。
+/// 正确做法是用 Reset 返回帧的 `generation` 作为基线（``reset(to:)``）。
 public struct FrameGate: Sendable, Equatable {
     private var lastGeneration: UInt64?
 
@@ -26,7 +30,20 @@ public struct FrameGate: Sendable, Equatable {
         return true
     }
 
-    /// 复位（激活 / 反激活 / Reset 后调用）。
+    /// 以已知世代建立基线。
+    ///
+    /// 传入 Reset 返回的帧后，与该帧同世代的下一帧会被判定为未变化（不消费），
+    /// 只有世代真正推进才消费。传入 `nil` 或帧级错误帧 ⇒ 清空基线（无基线），
+    /// 此时后续**错误帧**仍由 ``shouldConsume`` 明确拒绝，不会静默吞掉。
+    public mutating func reset(to frame: FrameSnapshot?) {
+        guard let frame, frame.error == nil else {
+            lastGeneration = nil
+            return
+        }
+        lastGeneration = frame.generation
+    }
+
+    /// 复位：清除已记录的世代（下一个非错误帧视为新帧）。
     public mutating func reset() {
         lastGeneration = nil
     }

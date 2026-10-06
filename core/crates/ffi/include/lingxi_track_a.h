@@ -492,21 +492,19 @@ extern "C" {
 /**
  * 建立宿主。成功时写入 `*out_host`（唯一写入点）并返回 [`LxStatus::Ok`]。
  *
- * `learn_dir` 为空 ⇒ 不启用 learner；否则用 [`FileLearner::open`] 建立学习器并交给
- * `Engine::with_learner`（引擎持有它，宿主不另存字段）。
+ * panic containment（Task 2e）：入口经 [`ffi_guard`] 包裹；受控 panic 返回
+ * [`LxStatus::Internal`]，且**不**改写 `*out_host`。
  *
  * # Safety
  * `config` 指向合法 `lx_host_config`；`out_host` 指向可写的 `*mut LxHost`。
  */
-LxStatus lx_host_create(const struct LxHostConfig *config,
-                        struct lx_host **out_host);
+LxStatus lx_host_create(const struct LxHostConfig *config, struct lx_host **out_host);
 
 /**
  * 处理一个事件，成功时把新帧指针写入 `*out_frame`。
  *
- * `Reset` 走 `Engine::reset()` + `FrameStore::clear()`（清 `last_commit` 记忆并复位帧，
- * spec §3.8）；`Escape` 走普通 `KeyEvent::Escape`（保留记忆）。导航事件在 FFI 层换算
- * 分页/高亮后回显当前帧。非 `Ok` 时不写入 `*out_frame`。
+ * panic containment（Task 2e）：入口经 [`ffi_guard`] 包裹；受控 panic 返回
+ * [`LxStatus::Internal`]，且**不**改写 `*out_frame`（调用者保留的上一有效帧保持不变）。
  *
  * # Safety
  * `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；`event` 是合法 `lx_event`；
@@ -517,7 +515,7 @@ LxStatus lx_host_process(struct lx_host *host,
                          const struct LxFrame **out_frame);
 
 /**
- * 落盘学习层。失败返回 [`LxStatus::Internal`]（内存表照旧、脏标记保留，spec §8.3）。
+ * 落盘学习层。panic containment（Task 2e）：受控 panic 返回 [`LxStatus::Internal`]。
  *
  * # Safety
  * `host` 由 [`lx_host_create`] 返回且未销毁；可为 null（返回参数错误）。
@@ -525,8 +523,10 @@ LxStatus lx_host_process(struct lx_host *host,
 LxStatus lx_host_persist(struct lx_host *host);
 
 /**
- * 空闲维护，成功时把新帧指针写入 `*out_frame`。`now_ms` 是 ABI 契约占位：引擎维护
- * 不读取时钟（本 crate 不读时钟）。
+ * 空闲维护，成功时把新帧指针写入 `*out_frame`。
+ *
+ * panic containment（Task 2e）：入口经 [`ffi_guard`] 包裹；受控 panic 返回
+ * [`LxStatus::Internal`]，且**不**改写 `*out_frame`。
  *
  * # Safety
  * `host` 由 [`lx_host_create`] 返回且未销毁；`out_frame` 指向可写的 `*const LxFrame`。
@@ -537,6 +537,9 @@ LxStatus lx_host_maintain(struct lx_host *host,
 
 /**
  * 释放宿主。`host` 为 null 时是 no-op；调用后该指针不得再使用。
+ *
+ * panic containment（Task 2e）：受控 panic 被 [`ffi_guard`] 在边界内食掉，退化为
+ * no-op（句柄泄漏，但不 panic 穿过 C ABI）。
  *
  * # Safety
  * `host` 必须是 [`lx_host_create`] 返回的指针，且此前未被销毁。

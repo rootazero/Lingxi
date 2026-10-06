@@ -6,7 +6,8 @@
 //!
 //! Task 2a 建立 ABI 类型与冻结常量并生成 cbindgen 头文件；Task 2b 加入 [`decode`]
 //! 事件校验/解码；Task 2c 加入 [`frame`] 拥有型帧快照存储；Task 2d 加入 [`host`]
-//! 宿主生命周期与 `create` / `process` / `persist` / `maintain` / `destroy`。
+//! 宿主生命周期与 `create` / `process` / `persist` / `maintain` / `destroy`；Task 2e
+//! 在每个 `extern "C"` 入口加统一 panic containment 边界（panic 不穿 C ABI）。
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod abi;
@@ -21,8 +22,8 @@ pub use abi::{
     LX_EV_ENTER, LX_EV_ESCAPE, LX_EV_MOVE_PAGE, LX_EV_MOVE_SELECTION, LX_EV_NONE, LX_EV_RESET,
     LX_EV_SELECT, LX_EV_SPACE, LX_PREEDIT_KIND_COMMITTED, LX_PREEDIT_KIND_PENDING,
     LX_PREEDIT_KIND_RAW, LX_STAGE_ABI, LX_STAGE_CONFIG, LX_STAGE_DICT, LX_STAGE_EVENT,
-    LX_STAGE_FRAME, LX_STAGE_LEARN, LX_STAGE_MAINTAIN, LX_STAGE_NONE, LX_STAGE_PERSIST,
-    LxBytes, LxCandidate, LxEvent, LxFrame, LxHostConfig, LxPreedit, LxStatus,
+    LX_STAGE_FRAME, LX_STAGE_LEARN, LX_STAGE_MAINTAIN, LX_STAGE_NONE, LX_STAGE_PERSIST, LxBytes,
+    LxCandidate, LxEvent, LxFrame, LxHostConfig, LxPreedit, LxStatus,
 };
 pub use decode::{DecodedEvent, FfiError, decode_event};
 pub use host::{

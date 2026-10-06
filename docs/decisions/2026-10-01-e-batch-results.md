@@ -16,7 +16,7 @@
 
 质量失败保持开放：历史 LCCC 全拼 131027→131026；开发 LCCC 教学的 wiki 跨域损失全拼 1.506869pp、小鹤 1.315073pp，25 个 K×μ 点无合格配置。hand 教学跨域两方案分别 0.3396/0.2433pp 通过，与开发实验不同。没有按验收结果回调参数或放宽一般门槛。
 
-公开报告：[总验收](../../lingxi-core/docs/eval/2026-09-30-final-evaluation.md)、[参数](../../lingxi-core/docs/eval/2026-09-30-parameter-scan.md)、[质量](../../lingxi-core/docs/eval/2026-09-30-quality-gates.md)、[错例](../../lingxi-core/docs/eval/2026-09-30-error-analysis.md)。
+公开报告：[总验收](../../docs/eval/2026-09-30-final-evaluation.md)、[参数](../../docs/eval/2026-09-30-parameter-scan.md)、[质量](../../docs/eval/2026-09-30-quality-gates.md)、[错例](../../docs/eval/2026-09-30-error-analysis.md)。
 原始数据、脚本、失败尝试、收据、实测二进制和 SDD 账本在公开主检出忽略目录 `data/e-sdd/`；保留原路径，不重写 provenance。`archive-manifest.json`、`binary-map.json` 和 `verify_archive.py` 提供迁移核对。
 
 ## 全部执行裁决及误判代价

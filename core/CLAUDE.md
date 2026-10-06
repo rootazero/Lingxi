@@ -8,10 +8,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 2026-10-06 修订（单仓库迁移与命名收口）：本文件自包含 Rust 工程规则，目录、Cargo / Rust crate、Python 模块与当前 spec / plan 文件名统一短名。以下路径与命令除特别标注外均相对 `core/`；当前文件名与链接同步更新，旧提交中的路径和历史记录身份不重写。
 
-- 设计（唯一真相）：`docs/superpowers/specs/2026-09-19-core-engine-design.md`，状态行记录已合入的计划，修订处逐一标日期
-- 计划：`docs/superpowers/plans/`（计划 1–4 与 3.5 = 分期 0–4 与 3.5 已合入 main；分期 5 性能收口未做）
+- 设计（唯一真相）：`../docs/superpowers/specs/2026-09-19-core-engine-design.md`，状态行记录已合入的计划，修订处逐一标日期
+- 计划：`../docs/superpowers/plans/`（计划 1–4 与 3.5 = 分期 0–4 与 3.5 已合入 main；分期 5 性能收口未做）
 - Rust 库位于 `crates/{engine,ai,format,pinyin,dict,lm,learning}/`，离线 CLI 在 `crates/cli/`；未来唯一 C ABI 边界落在 `crates/ffi/`。平台宿主不成为 Cargo workspace member。
-- 数据配方与构建报告：`docs/data/`；评测基线与剪枝对比：`docs/eval/`
+- 数据配方与构建报告：`../docs/data/`；评测基线与剪枝对比：`../docs/eval/`
 
 ## 系统边界与隐私红线
 
@@ -46,7 +46,7 @@ format   .lx 容器：32 字节 header、分节表、零拷贝 Table<T>/Text（O
   ← engine   Engine 门面（见下）
   ← learning 用户词、选择计数、个人 n-gram 内存表与 TSV 加载 / 落盘；`FileLearner` 实现 `Learner`；依赖 engine
   ← cli      `lingxi query` / `lingxi eval` / `lingxi synth-learning`（`bench` 在分期 5）
-  ← ai       编排运行时领域类型与纯状态机：Scheduler、Generation、Intent 与 Context、Edit Transaction、脱敏策略、Provider trait；不含模型实现与网络；见 docs/superpowers/specs/2026-10-04-ai-design.md
+  ← ai       编排运行时领域类型与纯状态机：Scheduler、Generation、Intent 与 Context、Edit Transaction、脱敏策略、Provider trait；不含模型实现与网络；见 `../docs/superpowers/specs/2026-10-04-ai-design.md`
   ← ffi      （规划中）唯一 C ABI 边界（cbindgen）：粗粒度 process(event) → Frame，deliver(generation, bytes) 推回；另立 spec；依赖 engine、ai 与 learning（宿主经 ffi 构造 `FileLearner`；2026-09-24 修订（分期 4））
 ```
 
@@ -59,7 +59,7 @@ format   .lx 容器：32 字节 header、分节表、零拷贝 Table<T>/Text（O
 - **无语言模型的 Base**（`assets/sample/sample.tsv`）退化为一元，只测状态机与排序规则，不测准确率；`eval` 对它只告警不报错。
 - **trait 接缝**（spec §5.3 / §8.1；`Learner` 由 learning 的 `FileLearner` 实现，`SentenceScorer` 的签名在 ai spec 定，不在按键同步路径上调用）：`Learner`（用户词、个人 n-gram、上屏回调；`on_commit` 在 `engine/learning.rs` 的 `finish_commit`）与 `SentenceScorer`（前 K=3 条整句重打分，AI 重排的落点）。
 - `testkit` feature 把固定件构造暴露给 cli 的测试，不是引擎 API。
-- **数据生产**：`tools/corpus`（Python/uv，只产纯文本，版本钉在 `sources.toml`）→ `lx-build import-rime / import-seed → count → pack → keys`，串在根 `Makefile`；中间格式 `vocab.tsv` 五列（文本、音节、权重、读音先验、flags）；`--primary` 做主读音平局修正；`--max-successors 256` 是评测定下的剪枝（`docs/eval/2026-09-20-pruning.md`）。
+- **数据生产**：`tools/corpus`（Python/uv，只产纯文本，版本钉在 `sources.toml`）→ `lx-build import-rime / import-seed → count → pack → keys`，串在根 `Makefile`；中间格式 `vocab.tsv` 五列（文本、音节、权重、读音先验、flags）；`--primary` 做主读音平局修正；`--max-successors 256` 是评测定下的剪枝（`../docs/eval/2026-09-20-pruning.md`）。
 
 ## 常用命令
 每条本地 Cargo 命令（包括 fmt）均经共同排他锁 `/tmp/lingxi-cargo.lock` 和 guard `/tmp/lingxi-cargo-guard.sh` 串行执行。macOS 在锁内逐条以 `(free + inactive + speculative) × page_size` 估算内存，≥ 4 GiB 才运行；这不是 Linux MemAvailable 或立即可回收保证。不足时只清系统页缓存（`purge`，必要时非交互 `sudo -n purge`）再复查，失败则记录并停止；不删除项目 / 词库 / 构建文件，不关闭应用，不收密码。
@@ -92,11 +92,11 @@ cargo run --release -p cli -- eval --set assets/eval/hand-200.tsv --dict data/ou
 cargo run --release -p cli -- eval --set data/corpus/heldout-wiki.tsv --dict data/out/base.lx --learner /tmp/learn-hand   # 只读挂载
 cargo run --release -p cli -- synth-learning /tmp/synth --dict data/out/base.lx --seed 20260924   # 满容量合成学习表
 
-# 数据生产（产物全在 data/，gitignore；全量约 12–15 分钟，见 docs/data/reports/）
+# 数据生产（产物全在 data/，gitignore；全量约 12–15 分钟，见 ../docs/data/reports/）
 make all LIMIT=3000                                          # 开发迭代只取前 N 篇
 make all                                                     # 全量：seed base keys check
 make base BASE_NAME=base-b4 PACK_FLAGS="--min-bigram 4"      # 剪枝变体
-make eval                                                    # 六份基线报告到 docs/eval/<日期>-<集合>-<方案>.md
+make eval                                                    # 六份基线报告到 `../docs/eval/<日期>-<集合>-<方案>.md`
 make hand-keys                                               # 严格读音复编码后比较，原文件只读
 make hand-typo NEIGHBOR_SCHEME=xiaohe                         # 新邻键产物到 data/experiments；需本地配置和构建记录
 make hand-fuzzy                                              # 新模糊产物到 data/experiments；历史产物只读
@@ -110,10 +110,10 @@ cargo run --release -p lx-build -- report data/out/base.lx --word 我 --top 10
 
 ## 学习数据安全（2026-09-26 修订，2026-09-27 已实施）
 
-加载受阻时仍可输入，但该 FileLearner 整个生命周期禁写；`load_report().blocked_files` 给出 Read/UnsupportedVersion/Quarantine 原因，`Engine::persist` 返回 `Error::Learning(LearnError::LoadBlocked { files })`，不触碰任何学习文件。只有成功隔离才加入 corrupt_files。权限恢复需宿主重新加载，旧实例未保存增量不自动迁移。`<s>` 唯一生产定义来自 format，经 engine 重导出，lx-build 和学习读写入口拒绝把它当词文本。细则见 `docs/superpowers/specs/2026-09-26-learning-data-safety-design.md`。
+加载受阻时仍可输入，但该 FileLearner 整个生命周期禁写；`load_report().blocked_files` 给出 Read/UnsupportedVersion/Quarantine 原因，`Engine::persist` 返回 `Error::Learning(LearnError::LoadBlocked { files })`，不触碰任何学习文件。只有成功隔离才加入 corrupt_files。权限恢复需宿主重新加载，旧实例未保存增量不自动迁移。`<s>` 唯一生产定义来自 format，经 engine 重导出，lx-build 和学习读写入口拒绝把它当词文本。细则见 `../docs/eval/2026-09-26-learning-data-safety-design.md`。
 
 ## 实验工具（2026-09-30）
 
-`tools/experiments/README.md` 说明严格清单、固定外部分区、构建记录、隔离运行、冻结网格与失败恢复。完整构建源必须干净；每次 run 重新验证当前 HEAD，文档新提交也要求新建记录。D 批数据/控制链报告见 `docs/eval/2026-09-30-evaluation-reproducibility.md`；E 真实扫描和双方案验收见 `docs/eval/2026-09-30-final-evaluation.md`。E 保留默认参数，历史字符不降和开发跨域约束仍未达标；历史产物清理归 F。
+`tools/experiments/README.md` 说明严格清单、固定外部分区、构建记录、隔离运行、冻结网格与失败恢复。完整构建源必须干净；每次 run 重新验证当前 HEAD，文档新提交也要求新建记录。D 批数据/控制链报告见 `../docs/eval/2026-09-30-evaluation-reproducibility.md`；E 真实扫描和双方案验收见 `../docs/eval/2026-09-30-final-evaluation.md`。E 保留默认参数，历史字符不降和开发跨域约束仍未达标；历史产物清理归 F。
 
-F 的 D/E 逐组配置、完整命令和原/公开 SHA 索引位于 `docs/eval/indexes/`；问题→规范→修复→回归→测量追溯见 `2026-10-01-backlog-trace.md`。历史索引入口只读旧归档，public 与 full 核验分开，复跑须 materialize 到新配置/清单并创建新 build 和输出。必要输入与唯一历史证据保留；索引完成不表示两项质量失败或远端交付关闭。
+F 的 D/E 逐组配置、完整命令和原/公开 SHA 索引位于 `../docs/eval/indexes/`；问题→规范→修复→回归→测量追溯见 `2026-10-01-backlog-trace.md`。历史索引入口只读旧归档，public 与 full 核验分开，复跑须 materialize 到新配置/清单并创建新 build 和输出。必要输入与唯一历史证据保留；索引完成不表示两项质量失败或远端交付关闭。

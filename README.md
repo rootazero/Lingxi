@@ -9,7 +9,7 @@
 - `core/`：Rust workspace，`core/Cargo.toml` 不提升到根。
 - `core/crates/{engine,ai,format,pinyin,dict,lm,learning,cli}/`：短名 Cargo package / Rust crate；CLI 二进制仍叫 `lingxi`。
 - `core/crates/ffi/`：未来唯一 C ABI 边界，尚未实现，不创建空目录。
-- `core/tools/`、`core/assets/`、`core/docs/`：离线工具、受许可约束的数据样例与 Rust 文档。
+- `core/tools/`、`core/assets/`：离线工具、受许可约束的数据样例；Rust 文档统一位于 `docs/`。
 - `docs/`：平台、仓库治理、决定与研究文档。
 - `apple/`：未来 Swift 宿主边界，尚未落地，不创建空目录。
 

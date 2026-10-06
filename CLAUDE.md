@@ -61,14 +61,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```text
 Lingxi/            唯一 Git 仓库；当前整体私有，未来整体公开
-├── docs/
-│   ├── superpowers/{specs,plans}/   平台宿主、方向与仓库治理的 spec 和计划
-│   ├── decisions/                   决定记录（只追加）
-│   └── research/                    外部分析文档
+├── docs/           平台、Rust、方向与仓库治理的 spec、计划、决定、评测与研究文档
 └── core/           平台无关 Rust workspace；Cargo.toml 不提升到根
     ├── crates/{engine,ai,format,pinyin,dict,lm,learning,cli}/
-    ├── tools/
-    └── docs/       Rust spec、计划、数据与评测文档
+    └── tools/
 ```
 
 - `core/` 是普通受 Git 跟踪的子目录，不含独立 `.git`，不使用 submodule；未来 `ffi` 落在 `core/crates/ffi/`。
@@ -150,7 +146,7 @@ Lingxi/            唯一 Git 仓库；当前整体私有，未来整体公开
    写 spec 时先裁决停放项：§7.3 整句按 exact_keys 分层缺陷、补全进不了首页、librime 两条排序规则
 2. ffi + macOS 薄宿主（只接 Track A）
    交付：能日常使用、像素级复刻系统简体拼音候选窗 / 内联 preedit / 快捷键的离线输入法
-   spec：Rust ffi spec（core/docs/superpowers/specs/）+ 平台宿主 spec（docs/superpowers/specs/）
+   spec：Rust ffi spec（docs/superpowers/specs/）+ 平台宿主 spec（docs/superpowers/specs/）
 3. ai 编排运行时 + macOS 第一个 Provider（Apple Foundation Models）
    交付：Track B 重排（SentenceScorer）、Continuation、Track C 改写 / 纠错（Edit Transaction）
    spec：Rust ai spec + 平台 provider spec
@@ -165,7 +161,7 @@ Lingxi/            唯一 Git 仓库；当前整体私有，未来整体公开
 ## 10. 工作流（铁律）
 
 - **spec 是唯一真相**。先 brainstorm 再立 spec，spec 逐节确认后写计划，计划按任务 TDD 实施。设计变更先改 spec 并标「YYYY-MM-DD 修订」，再改代码。
-- Rust 子系统的 spec / 计划在 `core/docs/superpowers/{specs,plans}/`；平台宿主、云端、方向与仓库治理的放根 `docs/superpowers/{specs,plans}/`。这是职责分区，不是公开边界。
+- Rust 子系统、平台宿主、云端、方向与仓库治理的 spec / 计划统一放在 `docs/superpowers/{specs,plans}/`；这是文档集中位置，不再按仓库拆分。
 - 计划用 superpowers `writing-plans` 格式，实施用 `subagent-driven-development` 或 `executing-plans`，代码改动在 git worktree 里做，`--ff-only` 合回 main。
 - 代码之外的决定（取舍、停放的发现、数据状态）记入 Claude 持久记忆、`docs/decisions/` 或 spec，不靠对话记忆。
 - 提交 `<type>: <description>`，type ∈ feat fix refactor docs test chore perf ci；不加署名行。
@@ -183,8 +179,8 @@ Lingxi/            唯一 Git 仓库；当前整体私有，未来整体公开
 | `docs/research/架构定位.md` | Rust / Swift 分工与 FFI 的外部分析 |
 | `docs/research/AI定位.md` | 三层三轨、Intent Bus、语音约束的外部分析 |
 | `core/CLAUDE.md` | 引擎硬约束、架构概览、命令 |
-| `core/docs/superpowers/specs/2026-09-19-core-engine-design.md` | 引擎 v1 设计（状态行记录已合入的计划与逐处修订） |
-| `core/docs/superpowers/plans/` | 计划 1–3、3.5（已实施） |
-| `core/docs/eval/` | 评测基线与剪枝对比 |
-| `core/docs/data/` | `base.lx` 构建配方与构建报告 |
+| `docs/superpowers/specs/2026-09-19-core-engine-design.md` | 引擎 v1 设计（状态行记录已合入的计划与逐处修订） |
+| `docs/superpowers/plans/` | Rust 与平台实施计划 |
+| `docs/eval/` | 评测基线与剪枝对比 |
+| `docs/data/` | `base.lx` 构建配方与构建报告 |
 | `screenshot/` | iPhone / iPad 原生键盘参考截图 |

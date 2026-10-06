@@ -154,7 +154,7 @@ def collect_e(archive: Path, repo: Path, mappings: dict[str, Path]) -> list[dict
         if parent in ids:
             group["parent_group_id"] = parent
         if group.get("final"):
-            group["report_refs"].append("docs/eval/2026-09-30-final-evaluation.md")
+            group["report_refs"].append("../docs/eval/2026-09-30-final-evaluation.md")
     return groups
 
 

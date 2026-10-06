@@ -188,7 +188,7 @@ Lingxi/            私有仓库（本目录）：宪法、架构笔记、截图�
 ```
 
 - **Open Core 的边界就是目录边界**：`lingxi-core/` 内全部公开，其外全部私有。
-- 商业策略、私有笔记、截图、Swift UI、云端服务代码一律不进 `lingxi-core/`，包括 `lingxi-core/docs/`。
+- 商业策略、私有笔记、截图、Swift UI、云端服务代码一律不进 `lingxi-core/`，包括 `docs/`。
 - 在 `lingxi-core/` 里的 commit message 也是公开的，不写私有信息。
 - 英文名只有拼音 `lingxi` / `Lingxi`（2026-09-21 定案）；不得为项目另起任何英文词作名称或代号，历史代号已从全部文件中删除。
 
@@ -279,7 +279,7 @@ Rust 层（lingxi-core，公开）：引擎分期 0–3.5 已合入 main
 ## 10. 工作流（铁律）
 
 - **spec 是唯一真相**。先 brainstorm 再立 spec，spec 逐节确认后写计划，计划按任务 TDD 实施。设计变更先改 spec 并标「YYYY-MM-DD 修订」，再改代码。
-- 公开子项目的 spec / 计划在 `lingxi-core/docs/superpowers/{specs,plans}/`；私有子项目（Swift 宿主、云端）与方向修订的放本目录 `docs/superpowers/{specs,plans}/`，不进 `lingxi-core/`。
+- 公开子项目的 spec / 计划在 `docs/superpowers/{specs,plans}/`；私有子项目（Swift 宿主、云端）与方向修订的放本目录 `docs/superpowers/{specs,plans}/`，不进 `lingxi-core/`。
 - 计划用 superpowers `writing-plans` 格式，实施用 `subagent-driven-development` 或 `executing-plans`，代码改动在 git worktree 里做，`--ff-only` 合回 main。
 - 代码之外的决定（取舍、停放的发现、数据状态）记入 Claude 持久记忆、`docs/decisions/` 或 spec，不靠对话记忆。
 - 提交 `<type>: <description>`，type ∈ feat fix refactor docs test chore perf ci；不加署名行。
@@ -295,10 +295,10 @@ Rust 层（lingxi-core，公开）：引擎分期 0–3.5 已合入 main
 | `docs/research/架构定位.md` | Rust / Swift 分工与 FFI 的外部分析 |
 | `docs/research/AI定位.md` | 三层三轨、Intent Bus、语音约束的外部分析 |
 | `lingxi-core/CLAUDE.md` | 引擎硬约束、架构概览、命令 |
-| `lingxi-core/docs/superpowers/specs/2026-09-19-core-engine-design.md` | 引擎 v1 设计（状态行记录已合入的计划与逐处修订） |
-| `lingxi-core/docs/superpowers/plans/` | 计划 1–3、3.5（已实施） |
-| `lingxi-core/docs/eval/` | 评测基线与剪枝对比 |
-| `lingxi-core/docs/data/` | `base.lx` 构建配方与构建报告 |
+| `docs/superpowers/specs/2026-09-19-core-engine-design.md` | 引擎 v1 设计（状态行记录已合入的计划与逐处修订） |
+| `docs/superpowers/plans/` | 计划 1–3、3.5（已实施） |
+| `docs/eval/` | 评测基线与剪枝对比 |
+| `docs/data/` | `base.lx` 构建配方与构建报告 |
 | `screenshot/` | iPhone / iPad 原生键盘参考截图 |
 ````
 
@@ -403,7 +403,7 @@ cd /Volumes/TBU/Workspace/Lingxi && git add Lingxi_Architecture_Notes.md && git 
 
 **Files:**
 - Modify: `lingxi-core/CLAUDE.md`（三处硬约束、crate 图、计划行）
-- Modify: `lingxi-core/docs/superpowers/specs/2026-09-19-core-engine-design.md`（状态行第 4 行、§1 首段、§2、§3 首行、§5.3 图、§13）
+- Modify: `docs/superpowers/specs/2026-09-19-core-engine-design.md`（状态行第 4 行、§1 首段、§2、§3 首行、§5.3 图、§13）
 
 **Interfaces:**
 - Consumes: 宪法 §6 的 crate 名 `lingxi-ai`、`lingxi-ffi` 与顺序 §9。
@@ -558,11 +558,11 @@ cd /Users/zouguojun/.claude/projects/-Volumes-TBU-Workspace-Lingxi/memory && gre
 ```
 把 2026-09-19 列表里的
 ```
-- 子项目顺序：Rust 核心引擎 → iOS 键盘 UI 壳 → FFI/真机集成 → AI 云端 → 语音 → macOS。第一个 spec 在 `Lingxi/lingxi-core/docs/superpowers/specs/2026-09-19-core-engine-design.md`（独立 git 仓库，MIT OR Apache-2.0）。
+- 子项目顺序：Rust 核心引擎 → iOS 键盘 UI 壳 → FFI/真机集成 → AI 云端 → 语音 → macOS。第一个 spec 在 `Lingxi/docs/superpowers/specs/2026-09-19-core-engine-design.md`（独立 git 仓库，MIT OR Apache-2.0）。
 ```
 改为
 ```
-- 子项目顺序（2026-09-23 第三次定案，D4）：引擎分期 4 学习 → `lingxi-ffi` + macOS 薄宿主（只接 Track A）→ `lingxi-ai` + Apple FM 提供方 → 引擎分期 5 → macOS 语音 → iOS。作废 2026-09-21「AI + 语音先于任何宿主」与 2026-09-19「引擎 → iOS UI → FFI → AI → 语音 → macOS」。第一个 spec 在 `Lingxi/lingxi-core/docs/superpowers/specs/2026-09-19-core-engine-design.md`（独立 git 仓库，MIT OR Apache-2.0）。
+- 子项目顺序（2026-09-23 第三次定案，D4）：引擎分期 4 学习 → `lingxi-ffi` + macOS 薄宿主（只接 Track A）→ `lingxi-ai` + Apple FM 提供方 → 引擎分期 5 → macOS 语音 → iOS。作废 2026-09-21「AI + 语音先于任何宿主」与 2026-09-19「引擎 → iOS UI → FFI → AI → 语音 → macOS」。第一个 spec 在 `Lingxi/docs/superpowers/specs/2026-09-19-core-engine-design.md`（独立 git 仓库，MIT OR Apache-2.0）。
 ```
 在「**Why:**」行之前插入一段：
 ```

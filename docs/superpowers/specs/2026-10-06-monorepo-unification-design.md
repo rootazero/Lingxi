@@ -126,7 +126,7 @@ Cargo package 名和 Rust crate 名同步采用短名，例如 `engine` 与 `use
 
 用户新增批准：当前 tracked 子文件名和内部工程目录不再含 `lingxi`。根产品文档 `Lingxi_Architecture_Notes.md` 和根仓库名称 `Lingxi` 保留，不借路径重命名去除产品品牌。
 
-- 当前 spec / plan 文件名去除 `lingxi-`，覆盖 `core/docs/` 和根 `docs/`；隐藏 SDD 工程记录目录采用 `2026-10-04-ai-voice-kernel/`。
+- 当前 spec / plan 文件名去除 `lingxi-`，统一位于根 `docs/`；隐藏 SDD 工程记录目录采用 `2026-10-04-ai-voice-kernel/`。
 - Python 工具采用 `core/tools/corpus/corpus/` 与 `core/tools/experiments/experiments/`；模块入口、imports、package 配置、锁文件、Makefile 和现行文档同步更新。
 - 以 `git mv` 保留当前重命名关系，不重写旧提交中的路径。历史正文可以记录旧路径，但不能作为现行链接、命令或 import。
 - 历史证据 JSON 的原始 argv / SHA 与构建收据 schema 的固定 `tool` 数据标识保留；它们不是当前模块入口。CLI 产品二进制和宿主共同资源锁不在本次源文件路径改名范围内。

@@ -123,8 +123,8 @@
 - `CLAUDE.md` §6、§9、§10。
 - `docs/decisions/2026-09-24-phase-4-open-items.md`。
 - `docs/decisions/2026-09-24-parked-for-later-specs.md`。
-- `lingxi-core/docs/superpowers/specs/2026-09-19-core-engine-design.md` §4、§7.3、§8、§13。
-- `lingxi-core/docs/eval/2026-09-20-baseline.md`、`2026-09-24-phase-4.md`、`2026-09-24-phase-4-sentence-start.md`。
+- `docs/superpowers/specs/2026-09-19-core-engine-design.md` §4、§7.3、§8、§13。
+- `docs/eval/2026-09-20-baseline.md`、`2026-09-24-phase-4.md`、`2026-09-24-phase-4-sentence-start.md`。
 - `lingxi-core/crates/lingxi-learning/src/tsv/read.rs`、`learner.rs`、`ngram.rs`。
 - `lingxi-core/crates/lingxi-engine/src/candidates/{assemble,prefix,completion}.rs`、`engine/learning.rs`、`config.rs`。
 - `lingxi-core/tools/lx-build/src/counts.rs`、`Makefile`、`data/plan35/`、`data/plan4/`。
@@ -134,18 +134,18 @@
 
 ## 进展追加
 
-- 2026-09-26：用户确认路线，并批准将 A 批设计写成正式 spec。已形成 `lingxi-core/docs/superpowers/specs/2026-09-26-learning-data-safety-design.md`，等待书面 spec 审阅；此次确认尚不等于批准实施计划或产品代码修改。
-- 2026-09-26：用户确认 A 批书面 spec；已形成六任务实施计划 `lingxi-core/docs/superpowers/plans/2026-09-26-learning-data-safety.md` 并完成自审，等待计划审阅及执行方式选择。计划包括权限故障注入、真实文件快照、全拼/小鹤学习往返与最终门禁，尚未修改产品代码。
+- 2026-09-26：用户确认路线，并批准将 A 批设计写成正式 spec。已形成 `docs/superpowers/specs/2026-09-26-learning-data-safety-design.md`，等待书面 spec 审阅；此次确认尚不等于批准实施计划或产品代码修改。
+- 2026-09-26：用户确认 A 批书面 spec；已形成六任务实施计划 `docs/superpowers/plans/2026-09-26-learning-data-safety.md` 并完成自审，等待计划审阅及执行方式选择。计划包括权限故障注入、真实文件快照、全拼/小鹤学习往返与最终门禁，尚未修改产品代码。
 
 - 2026-09-26：用户确认 A 批计划并选择 Native 实施，本会话串行完成六任务、末尾一次独立审查。
-- 2026-09-27：A 批代码最终提交 `976f127`，验收文档 `4ad5224`，已 fast-forward 合入公开仓库本地 main。加载安全、TableSizes、句首符号和正式生产入口（H14/H17/H38/H39）关闭；H18 的 A 部分完成。公开证据：`lingxi-core/docs/eval/2026-09-26-learning-data-safety.md`。
+- 2026-09-27：A 批代码最终提交 `976f127`，验收文档 `4ad5224`，已 fast-forward 合入公开仓库本地 main。加载安全、TableSizes、句首符号和正式生产入口（H14/H17/H38/H39）关闭；H18 的 A 部分完成。公开证据：`docs/eval/2026-09-26-learning-data-safety.md`。
 - 最终代码门禁：fmt/clippy/workspace tests/llvm-cov/iOS engine+learning check/audit/corpus pytest 全部通过；544 项 Rust 测试、13 项 Python 测试；行覆盖率 97.44%。独立审查发现三项（公开 Rows 绕过校验、悬空隔离链接覆盖、两条真实写失败测试失效），已全部 RED→GREEN 修补，无本批遗留 Minor；审查边界与裁决逐项保存在公开验收报告。
 - A 批没有重建真实 base、重测真实语料/性能、清理主检出 data/、push 或创建 PR。H05/H06 所指缺失历史 Minor 和两处 spec 措辞仍未恢复，不因本批审查通过而关闭。B–F 与后续子项目继续开放；下一批是同文本用户词学习身份与当前补全可达性。
 - 2026-09-27：B 批书面设计 `8f00391` 与实施计划 `fd708be` 已分别获用户确认，沿用 Native。`fix/candidate-identity` 已完成候选身份代码及真实学习回归，独立审查没有发现生产逻辑错误；提出的两项 Important 验收缺口已补：真实 FileLearner 覆盖全拼及小鹤建词、落盘重开；release CLI 在 hand-200 上对照旧版与本分支，均挂载或不挂载 159 条可见用户词，按键 p50/p99 无持续回退。证据见公开 `docs/eval/2026-09-27-candidate-identity.md`。最终 554 项 Rust 测试、13 项 Python 测试通过，行覆盖率 97.48%；全拼/小鹤真实词库补全均第 4。B 批不含完整语料、满容量性能/内存、扫参与历史错例复测，C–F 继续开放。
 - 2026-09-27：B 批最终提交 `f626aab` 已快进合入公开仓库本地 main；主检出 `cargo test --workspace -q` 再次通过，临时工作树和分支已清理。C 批的独立普通按键基线：当前 release `f626aab`，满容量合成表、hand-200、learning on；全拼打字 p50/p99 412/1223 µs、上屏 71/301 µs，小鹤打字 74/218 µs、上屏 18/49 µs。该测法仍不触发拼选建词与同步重建，不能用来证明 C 批建词门槛达标。
 
 
-- 2026-09-28：C 批实现、满容量性能验收和最终工程门禁已完成，整分支独立审查及本地合入待控制流程执行；此处不提前宣称合入完成。公开最终 CLI `6e7f842`、最终学习库 `bc69c5e`；公开证据见 `lingxi-core/docs/eval/2026-09-27-learning-capacity-performance.md`。独立 seed 20260928 两组输入均实载 20,000/50,000/100,000，混合组含 40,000 三元；四组两方案各 3×30 次共 2,160 个独立起点，所有逐键、稳定 Space、建词、首次越限和复活 p99 均 ≤5 ms，维护另列。普通 Space 先在准备阶段完成同词/同句首上下文的首次计数与转移淘汰，计时前后条数不变。
+- 2026-09-28：C 批实现、满容量性能验收和最终工程门禁已完成，整分支独立审查及本地合入待控制流程执行；此处不提前宣称合入完成。公开最终 CLI `6e7f842`、最终学习库 `bc69c5e`；公开证据见 `docs/eval/2026-09-27-learning-capacity-performance.md`。独立 seed 20260928 两组输入均实载 20,000/50,000/100,000，混合组含 40,000 三元；四组两方案各 3×30 次共 2,160 个独立起点，所有逐键、稳定 Space、建词、首次越限和复活 p99 均 ≤5 ms，维护另列。普通 Space 先在准备阶段完成同词/同句首上下文的首次计数与转移淘汰，计时前后条数不变。
 - 最终学习库的全拼/小鹤各 40,000 次无维护无保存 Engine 长跑通过；独立混合表 8 轮内存长跑及 8 轮加载/越限/合并通过。初测最高活堆超额 34,688 B，经 RED→GREEN 回收加载后空的 pending 队列容量；最终最高活堆增量 20,739,584 B（余 231,936 B）、物理峰值增量 33,980,464 B。内部索引/墓碑/驻留高水位另由小容量 40k 测试核对，报告明确其与满容量实测的边界；Mac 结果不代表 iOS 宿主 jetsam 通过。
 - 最终 585 项 Rust 测试、13 项 Python 测试通过；行覆盖率 97.01%，fmt、全 feature clippy、iOS engine+learning check、audit、两方案真实词库补全首页（均第 4）及 diff check 通过。audit/uv 的沙箱缓存权限与最终 audit 的一次网络失败均保留原始错误并重试通过。原始输入、脚本、harness、构建哈希与失败/通过日志保留在公开 worktree 的忽略目录 `data/task7/`，未改动主检出 data；没有 push、PR 或 worktree 合入/清理。D–F 与后续子项目继续开放。
 
@@ -156,13 +156,13 @@
 - 2026-09-30（C 批整分支最终审查修复收尾，实测于 9 月 28 日完成）：集中修复两个 Important 与一个 Minor。`31c3f7e` 在 counts 淘汰时同步标脏同文本全部读音，本次上屏即隐藏快照/增量中的失热词，maintain 后仍隐藏；counts/words 被选淘汰前缀、驻留 pending 与用户词 retired 排序，消除 hash 顺序对槽复用及后续存活结果的影响；主规范校正 epoch、persist 不压缩和实际加载顺序。`b39bf48` 强化 5,000 条 heat=1 初始计数、6,200 次 heat=2 上屏、half_life=0 的 counts-only 回归；原实现明确 RED，修复后与带用户词/n-gram 模式各6实例均一致，比较存活键、可见id、TSV字节和个人概率。API与TSV v1保持兼容。
 - 修复后四组纯二元/60k+40k × 全拼/小鹤各3×30次，2,160个独立起点全部通过5ms门槛：最高建词p99 1,441 µs，普通Space最高226 µs；两方案各40,000次真实Engine无维护无保存建词通过，终点19,800/49,932/99,790。18个内存进程（混合seed 0–7各长跑/合并，加纯二元seed 0长跑/合并）均通过：最高存活堆增量20,900,368 B（19.932 MiB，余71,152 B），最高物理增量36,077,616 B（34.406 MiB，余5,865,424 B）。活堆余量窄，结果限定于所测输入/平台，iOS宿主总预算仍须另测。
 - 9轮满容量内部高水位均有具名测试 `...full_capacity_churn_records_index_and_resident_high_water ... ok`、`1 passed` 与40,000次终点；随后其他集成二进制因过滤显示0 tests，不属于缺跑。每次上屏检查的增量有效项/槽/墓碑峰值均20,000，mixed驻留活跃/槽峰值86,390、空闲55，pure 88,594、空闲38；源表峰值20k/50k/100k。9月30日逐个核对四组延迟样本、两个Engine终点、18内存进程、9高水位轮次及退出码，并复核二进制/输入哈希；证据有效，没有重跑重负载测量。修正汇总长跑正则，避免将首行参数当作终点。
-- 最终587项Rust、13项Python通过，行覆盖率97.01%；fmt、全feature clippy、iOS engine/learning check、audit、真实词库两方案第4位补全与diff check通过。最终验收公开报告提交 `e9a3fd7`，路径 `lingxi-core/docs/eval/2026-09-27-learning-capacity-performance.md`；原始RED/GREEN、门禁、测量与汇总/核对清单在公开worktree忽略目录 `data/final-fix/`。修复生产提交 `31c3f7e`、最终验收代码 `b39bf48`。待控制流程最终复审及本地合入，本次未merge/push/PR；D–F及后续子项目继续开放。私有仓库原有三个未跟踪Markdown文件保持原样。
+- 最终587项Rust、13项Python通过，行覆盖率97.01%；fmt、全feature clippy、iOS engine/learning check、audit、真实词库两方案第4位补全与diff check通过。最终验收公开报告提交 `e9a3fd7`，路径 `docs/eval/2026-09-27-learning-capacity-performance.md`；原始RED/GREEN、门禁、测量与汇总/核对清单在公开worktree忽略目录 `data/final-fix/`。修复生产提交 `31c3f7e`、最终验收代码 `b39bf48`。待控制流程最终复审及本地合入，本次未merge/push/PR；D–F及后续子项目继续开放。私有仓库原有三个未跟踪Markdown文件保持原样。
 
 - 2026-09-30：C 批最终修复范围复审确认两项 Important 和一项 Minor 全部解决，未发现新重大问题。公开分支 `learning-capacity-performance` 已从 `63ef025` 快进合入本地 `main`，终点 `e9a3fd7`；主检出再次运行 `cargo test --workspace -q`，退出码 0。`data/task5/`、`data/task7/`（均排除可重建的 `target/`）、`data/final-fix/` 与 C 批执行账本已复制到主检出忽略目录，逐项用 `rsync --checksum --dry-run` 核对无差异；主检出 `base.lx` 与验收副本 SHA-256 一致。原工作树已移除，已合入的本地分支已删除。此前各段的“待合入”仅是当时状态。未 push、未创建 PR。D–F 批继续开放。
 
-- 2026-09-30：用户确认 D 批对话方案。公开书面设计已提交为 `5062e79`，路径 `lingxi-core/docs/superpowers/specs/2026-09-30-evaluation-reproducibility-design.md`，完成占位、契约一致性、范围与歧义自审，等待用户审阅书面设计。设计包含完整读音标注、20 行多音字独立报告、两桶各 30 条原创长句、双方案扰动、教学对齐与回退报告、评测专用 K/μ 注入、构建来源校验和结构化结果，以及 fuzzy 行为测试/CLI 测试拆分/非正惩罚校验。D 批最终选参与全部门槛仍交 E；产物清理交 F。此次确认只批准写设计，尚未写实施计划或修改产品代码，未 push/PR。三个用户未跟踪 Markdown 保持原样。
+- 2026-09-30：用户确认 D 批对话方案。公开书面设计已提交为 `5062e79`，路径 `docs/superpowers/specs/2026-09-30-evaluation-reproducibility-design.md`，完成占位、契约一致性、范围与歧义自审，等待用户审阅书面设计。设计包含完整读音标注、20 行多音字独立报告、两桶各 30 条原创长句、双方案扰动、教学对齐与回退报告、评测专用 K/μ 注入、构建来源校验和结构化结果，以及 fuzzy 行为测试/CLI 测试拆分/非正惩罚校验。D 批最终选参与全部门槛仍交 E；产物清理交 F。此次确认只批准写设计，尚未写实施计划或修改产品代码，未 push/PR。三个用户未跟踪 Markdown 保持原样。
 
-- 2026-09-30：用户确认 D 批书面设计。十任务实施计划已完成自审并提交为公开 `d132726`，路径 `lingxi-core/docs/superpowers/plans/2026-09-30-evaluation-reproducibility.md`，等待计划审阅，继续沿用 Native。计划依次覆盖惩罚/fuzzy、测试拆分、严格读音/扰动、原创数据、教学配置、逐句 JSON、清单分区、构建运行、矩阵汇总、真实测量/门禁/审查/本地合入；最终选参与清理仍为 E/F。公开 `eda0e4c` 同步设计批准状态。尚未创建 D 批工作树或修改产品代码；未 push/PR，用户原未跟踪文件不变。
+- 2026-09-30：用户确认 D 批书面设计。十任务实施计划已完成自审并提交为公开 `d132726`，路径 `docs/superpowers/plans/2026-09-30-evaluation-reproducibility.md`，等待计划审阅，继续沿用 Native。计划依次覆盖惩罚/fuzzy、测试拆分、严格读音/扰动、原创数据、教学配置、逐句 JSON、清单分区、构建运行、矩阵汇总、真实测量/门禁/审查/本地合入；最终选参与清理仍为 E/F。公开 `eda0e4c` 同步设计批准状态。尚未创建 D 批工作树或修改产品代码；未 push/PR，用户原未跟踪文件不变。
 
 - 2026-09-30：用户已确认 D 批十任务实施计划，继续采用 Native；前一条“等待计划审阅”现已过期。十任务实现与实测提交至公开 `198f5e5`，生产实验工具来源 `eb6bae5`；重新验证 Rust 612 passed/1 ignored、实验工具 Python 30 passed。首次整分支 reviewer 因模型额度限制在审查前失败，已改派可用模型执行 fresh-context 独立审查；当前仍未合入或移除 D 工作树，不提前关闭 D。原始记录和实测二进制已预复制至公开主检出忽略目录 `data/d-sdd/`，最终审查后再同步校验。未 push/PR，用户三个未跟踪文件保持原样。
 

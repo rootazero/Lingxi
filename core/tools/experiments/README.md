@@ -88,10 +88,10 @@ PYTHONPATH=tools/experiments python3 -m experiments generate --config data/exper
 历史索引入口只读归档，不调用 `load_build` 的当前 HEAD 校验。原收据和机器路径保持原字节；公开表示另算 SHA。映射 JSON 的键是原目录前缀，值是本地目标目录；采用最长完整组件前缀，拒绝未知根和越界。
 
 ```sh
-PYTHONPATH=tools/experiments python3 -m experiments.evidence_index extract --batch d --repo . --archive /path/to/data/d-sdd --mapping data/f-sdd/d/mapping.json --output docs/eval/indexes/2026-09-30-d-evidence.json
-PYTHONPATH=tools/experiments python3 -m experiments.evidence_index verify --index docs/eval/indexes/2026-09-30-d-evidence.json --roots data/f-sdd/d/roots.json --scope public --report data/f-sdd/d/public-verification.json
-PYTHONPATH=tools/experiments python3 -m experiments.evidence_index verify --index docs/eval/indexes/2026-09-30-d-evidence.json --roots data/f-sdd/d/roots.json --scope full --report data/f-sdd/d/full-verification.json
-PYTHONPATH=tools/experiments python3 -m experiments.evidence_index materialize --config docs/eval/indexes/configs/d/selected-group.json --roots data/f-sdd/reproduction-roots.json --output data/f-sdd/new-config.json
+PYTHONPATH=tools/experiments python3 -m experiments.evidence_index extract --batch d --repo . --archive /path/to/data/d-sdd --mapping data/f-sdd/d/mapping.json --output ../docs/eval/indexes/2026-09-30-d-evidence.json
+PYTHONPATH=tools/experiments python3 -m experiments.evidence_index verify --index ../docs/eval/indexes/2026-09-30-d-evidence.json --roots data/f-sdd/d/roots.json --scope public --report data/f-sdd/d/public-verification.json
+PYTHONPATH=tools/experiments python3 -m experiments.evidence_index verify --index ../docs/eval/indexes/2026-09-30-d-evidence.json --roots data/f-sdd/d/roots.json --scope full --report data/f-sdd/d/full-verification.json
+PYTHONPATH=tools/experiments python3 -m experiments.evidence_index materialize --config ../docs/eval/indexes/configs/d/selected-group.json --roots data/f-sdd/reproduction-roots.json --output data/f-sdd/new-config.json
 ```
 
 roots JSON 为符号根名称到本地绝对目录的映射，只有本地保存；verify 的 `INDEX` 默认是索引所在目录，materialize 的 roots 必须显式登记 `INDEX` 为公开索引目录。public 检查公开配置和清单；full 还核验全部原证据、输入、二进制与结果，缺失或失配退出非零。materialize 保留实际子运行参数，将 `${ROOT}` 展开到登记路径，生成新的配置及同目录清单，拒绝未知根和已有目标。原始 SHA 与公开表示 SHA 分开记录，相同相对清单在不同目录的解析位置分别保留。相对dict、learner及内嵌集合路径先按原配置目录定位；cold配置省略不适用的learner设置。

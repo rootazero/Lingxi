@@ -6,7 +6,7 @@
 - 状态：设计已逐节确认（brainstorm 四项决定 + A–G 七节）；2026-09-23 已实施（私有仓库 e464fa0、803eb3b、b86b34a；公开仓库 15915dd、8ff9919；记忆已更新），偏差见 §11
 - 范围：私有仓库文档、公开仓库 `lingxi-core` 的 `CLAUDE.md` 与引擎 spec 的少量修订、持久记忆。**不含任何代码改动。**
 - 输入文档：`docs/research/架构定位.md`（Rust/Swift 分工与 FFI）、`docs/research/AI定位.md`（三层三轨、Intent Bus、语音约束）——实施时从仓库根目录移入
-- 上游：`CLAUDE.md`（项目宪法，本 spec 的修订对象）、`Lingxi_Architecture_Notes.md`、`lingxi-core/docs/superpowers/specs/2026-09-19-core-engine-design.md`
+- 上游：`CLAUDE.md`（项目宪法，本 spec 的修订对象）、`Lingxi_Architecture_Notes.md`、`docs/superpowers/specs/2026-09-19-core-engine-design.md`
 
 ## 1. 背景与目标
 

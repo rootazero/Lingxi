@@ -1,8 +1,8 @@
 # 2026-09-24 引擎分期 4 合入后的开放裁决项
 
-来源：引擎分期 4（学习与落盘）实施收口——Task 25 门槛判定、终审整分支 review 与唯一修补波。2026-09-24 用户指示合并推送，`lingxi-core` 的 `phase-4-learning` 已 fast-forward 合入 main（cc26811，盖章 76540cb）。下列各项在合入时**未裁决**，代码按实施时的假设进入了 main；每一项都要先改引擎 spec（`../../lingxi-core/docs/superpowers/specs/2026-09-19-core-engine-design.md`，标「YYYY-MM-DD 修订」）再动代码，宪法 §10。裁决后在文末追加「裁决」行并注明 spec 节号。
+来源：引擎分期 4（学习与落盘）实施收口——Task 25 门槛判定、终审整分支 review 与唯一修补波。2026-09-24 用户指示合并推送，`lingxi-core` 的 `phase-4-learning` 已 fast-forward 合入 main（cc26811，盖章 76540cb）。下列各项在合入时**未裁决**，代码按实施时的假设进入了 main；每一项都要先改引擎 spec（`../../docs/superpowers/specs/2026-09-19-core-engine-design.md`，标「YYYY-MM-DD 修订」）再动代码，宪法 §10。裁决后在文末追加「裁决」行并注明 spec 节号。
 
-引用的证据：`lingxi-core/docs/eval/2026-09-24-phase-4.md`（六份基线、门槛判定、满容量延迟与内存、终审补测）。
+引用的证据：`docs/eval/2026-09-24-phase-4.md`（六份基线、门槛判定、满容量延迟与内存、终审补测）。
 
 ## 一、门槛与容量（Task 25）
 1. **门槛 1**：六份基线五份逐行相同；lccc-quanpin 131027 → 131026（−1 字，88.99% 不变，分桶行变、首选率与前 20 错例不变）。二分到 5 句，两版 top-3 整句集合相同、只换序 → 纯 R1 效应。spec §4 写「不降」。选项：(a) 认可为「相同」并在 §4 加容差（如 ±0.01pp 或 ±5 字）；(b) 判不过，回退 R1（会失去 fuzzy +6.5pp / typo +2.1pp）。建议 (a)。
@@ -52,4 +52,4 @@
 ## 追加规则
 
 裁决后在下方追加一行 `- 第 <n> 项裁决（YYYY-MM-DD）：<结论> — <spec 路径与节号>`。
-- 第 3 项裁决（2026-09-24）：句首以保留前文 `<s>` 进个人 n-gram（引擎 `Context::Start` 查 `["<s>"]`，学习层把 `Commit.context == None` 记成 `<s>` 起链），与其他前词共用 K=8、μ 上限 0.5；实测门槛 3 −0.34pp，扫参显示 K 无效（`c(<s>)` 已饱和）、μ 上限 ≤ 0.2 才过但句首建的用户词永远翻不到首位，裁决保留 0.5、门槛 3 放宽为 0.4 个百分点 — `lingxi-core/docs/superpowers/specs/2026-09-19-core-engine-design.md` §4 分期 4 门槛 3、§7.2、§7.4、§8.1–8.3、§11.1、§11.2、§13（2026-09-24 修订（分期 4，句首上下文））；分支 `phase-4-sentence-start`，评测 `docs/eval/2026-09-24-phase-4-sentence-start.md`
+- 第 3 项裁决（2026-09-24）：句首以保留前文 `<s>` 进个人 n-gram（引擎 `Context::Start` 查 `["<s>"]`，学习层把 `Commit.context == None` 记成 `<s>` 起链），与其他前词共用 K=8、μ 上限 0.5；实测门槛 3 −0.34pp，扫参显示 K 无效（`c(<s>)` 已饱和）、μ 上限 ≤ 0.2 才过但句首建的用户词永远翻不到首位，裁决保留 0.5、门槛 3 放宽为 0.4 个百分点 — `docs/superpowers/specs/2026-09-19-core-engine-design.md` §4 分期 4 门槛 3、§7.2、§7.4、§8.1–8.3、§11.1、§11.2、§13（2026-09-24 修订（分期 4，句首上下文））；分支 `phase-4-sentence-start`，评测 `docs/eval/2026-09-24-phase-4-sentence-start.md`

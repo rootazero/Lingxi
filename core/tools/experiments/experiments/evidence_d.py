@@ -53,7 +53,7 @@ def collect_d(archive: Path, repo: Path, mappings: dict[str, Path]) -> list[dict
         group = extract_run(directory, roots, mappings)
         group["final"] = final_d(directory.relative_to(archive))
         if group["final"]:
-            group["report_refs"] = ["docs/eval/2026-09-30-evaluation-reproducibility.md"]
+            group["report_refs"] = ["../docs/eval/2026-09-30-evaluation-reproducibility.md"]
         groups.append(group)
     apply_selection(groups, selected_runs(archive, roots, mappings, MATRICES), MATRICES, roots)
     for group in groups:
@@ -106,7 +106,7 @@ def attach_gates(groups, archive):
                 "environment": "inherited; not independently recorded"},
                 "representation": "argv from retained gates.json; cwd from driver script"}],
             "outputs": [reference(Path(archive) / f"evidence/final-review-{gate}.log", roots)],
-            "report_refs": ["docs/eval/2026-09-30-evaluation-reproducibility.md"],
+            "report_refs": ["../docs/eval/2026-09-30-evaluation-reproducibility.md"],
             "reproduction": {"policy": "run gate on fresh corresponding source checkout"},
             "not_applicable": {"parent_group_id": "independent check", "config": "gate argv",
                                "build": "engineering gate; no single measured release binary"}})

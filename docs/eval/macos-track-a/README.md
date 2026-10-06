@@ -21,7 +21,13 @@
 
 `base.lx` 是本地由雾凇拼音来源构建的 GPL 词库，当前只作为用户下载到 Application Support 的本地开发验收文件；它没有进入 `Lingxi.app`。安装 bundle 的 Resources 只包含离线回退用的 `seed.lx` 和 `NOTICE-seed.txt`。
 
-## 当前完成度
+## 未通过或未完成的目标应用
+
+- Terminal：在真实 `com.lingxi.inputmethod.TrackA.Hans` 选择状态下发送 `zhongguo`，终端收到原始组合文本，但本次截图没有观察到 Lingxi 候选窗，因此不计为通过。
+- Safari：Carbon 选择输入源后 System Settings 抢回前台，后续截图无法证明 Safari 使用 Lingxi；该截图不计为证据。
+- Xcode：应用存在，但本轮尚未完成真实输入验证。
+- 由于 per-app 自动切换设置的 UI 脚本不稳定，本轮没有继续修改用户输入源偏好，也没有用上述失败尝试生成 mock 结果。
+
 
 已验证：
 

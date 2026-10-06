@@ -431,3 +431,100 @@ fn l1_parity_ffi_vs_engine() {
 
     assert_eq!(via_ffi, direct, "FFI 与直接引擎的候选文本应逐字节一致");
 }
+
+#[test]
+fn move_page_delta_zero_and_boundary_keep_generation() {
+    let (_dir, dict) = sample_dict();
+    // page_size = 1：每个候选独占一页，便于观测窗口位移。
+    let cfg = config(&dict, None, 1, 0);
+    let host = create_host(&cfg);
+
+    let frame = feed_chars(host, "hao");
+    let after_input = unsafe { (*frame).generation };
+
+    // delta == 0：窗口与 generation 均不变。
+    let same = process(host, &event(LX_EV_MOVE_PAGE, 0, 0));
+    assert_eq!(
+        unsafe { (*same).generation },
+        after_input,
+        "MovePage(0) 不得自增 generation"
+    );
+    assert_eq!(unsafe { (*same).window_start }, 0);
+
+    // 连续 +1 走到右边界。
+    let mut last = unsafe { (*frame).window_start };
+    let mut boundary_generation = after_input;
+    for _ in 0..128 {
+        let f = process(host, &event(LX_EV_MOVE_PAGE, 0, 1));
+        let ws = unsafe { (*f).window_start };
+        if ws == last {
+            boundary_generation = unsafe { (*f).generation };
+            break;
+        }
+        last = ws;
+    }
+    assert!(last > 0, "应至少翻过一页（max_start ≥ 1）");
+
+    // 边界处继续 +1：window_start 与 generation 均不变。
+    let boundary = process(host, &event(LX_EV_MOVE_PAGE, 0, 1));
+    assert_eq!(unsafe { (*boundary).window_start }, last, "边界处 +1 不应改变 window_start");
+    assert_eq!(
+        unsafe { (*boundary).generation },
+        boundary_generation,
+        "边界 no-op 不得自增 generation"
+    );
+
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn reset_preserves_session_id_and_generation() {
+    let (_dir, dict) = sample_dict();
+    let cfg = config(&dict, None, 9, 0);
+    let host = create_host(&cfg);
+
+    let frame = feed_chars(host, "hao");
+    let before = unsafe { &*frame };
+    let session_id = before.session_id;
+    let generation = before.generation;
+    assert!(generation > 0, "非空输入后 generation 应已自增，实际 {generation}");
+
+    // Reset：非空状态视为变化 ⇒ generation 自增；帧仍带当前 session_id / generation。
+    let reset = process(host, &event(LX_EV_RESET, 0, 0));
+    let reset = unsafe { &*reset };
+    assert_eq!(reset.session_id, session_id, "Reset 帧应保留 session_id");
+    assert_eq!(
+        reset.generation,
+        generation.wrapping_add(1),
+        "非空状态 Reset 应自增 generation"
+    );
+    assert_eq!(reset.candidate_count, 0, "Reset 后无候选");
+    assert_eq!(reset.window_start, 0, "Reset 后 nav 复位");
+    assert_eq!(reset.highlight, 0, "Reset 后高亮复位");
+
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn empty_candidates_navigation_is_noop() {
+    let (_dir, dict) = sample_dict();
+    let cfg = config(&dict, None, 9, 0);
+    let host = create_host(&cfg);
+
+    // 未输入任何按键：候选为空，导航不得自增 generation（generation 初值 0）。
+    let sel = process(host, &event(LX_EV_MOVE_SELECTION, 0, 1));
+    let sel = unsafe { &*sel };
+    assert_eq!(sel.candidate_count, 0, "空候选下应无候选");
+    assert_eq!(sel.generation, 0, "空候选 MoveSelection 不得自增 generation");
+    assert_eq!(sel.highlight, 0, "空候选 MoveSelection 后 highlight 为 0");
+    assert_eq!(sel.window_start, 0, "空候选 MoveSelection 后 window_start 为 0");
+
+    let page = process(host, &event(LX_EV_MOVE_PAGE, 0, 1));
+    let page = unsafe { &*page };
+    assert_eq!(page.candidate_count, 0, "空候选下应无候选");
+    assert_eq!(page.generation, 0, "空候选 MovePage 不得自增 generation");
+    assert_eq!(page.window_start, 0, "空候选 MovePage 后 window_start 为 0");
+    assert_eq!(page.highlight, 0, "空候选 MovePage 后 highlight 为 0");
+
+    unsafe { lx_host_destroy(host) };
+}

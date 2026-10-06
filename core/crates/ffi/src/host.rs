@@ -46,22 +46,27 @@ struct LxHostInner {
 impl LxHostInner {
     /// 把给定帧按 FFI 分页窗口裁剪后发布，返回新帧指针。
     ///
-    /// 展示层状态（`window_start` / `highlight` / `generation`）逐次写入帧头；
-    /// 候选内容来自 `Engine::candidates(window_start, page_size)`（绝对下标窗口），
-    /// `has_more` 表示窗口之后是否仍有候选。其余引擎字段（preedit / commit /
-    /// truncated / persist_hint）原样保留。`window_start` 超出可用窗口时钳到
+    /// 展示层状态（`window_start` / `highlight` / `generation`）逐次写入帧头；候选内容
+    /// 来自同一份完整候选列表 `Engine::candidates(0, usize::MAX)`（绝对下标空间）上的
+    /// `[start, end)` 切片，`has_more` 表示切片之后是否仍有候选。其余引擎字段（preedit /
+    /// commit / truncated / persist_hint）原样保留。`window_start` 超出可用窗口时钳到
     /// `total.saturating_sub(page_size)`（空候选时为 0）。
+    ///
+    /// 完整候选列表**只物化一次**：`total` 与窗口都从同一份 `all` 派生，绝不在同一个
+    /// `publish_frame` 内二次调用 `Engine::candidates`（`candidate_list` 每次重算全表，
+    /// 是热路径上的重复候选生成）。
     fn publish_frame(&mut self, engine_frame: &Frame) -> *const LxFrame {
-        let total = self.engine.candidates(0, usize::MAX).len();
+        let all = self.engine.candidates(0, usize::MAX);
+        let total = all.len();
         let max_start = total.saturating_sub(self.page_size as usize);
         let start = (self.window_start as usize).min(max_start);
         self.window_start = start as u32;
-        let window = self.engine.candidates(start, self.page_size as usize);
-        let window_len = window.len();
+        // `start <= max_start <= total` 且 `page_size >= 1` ⇒ `start <= end <= total`，切片安全。
+        let end = start.saturating_add(self.page_size as usize).min(total);
 
         let mut frame = engine_frame.clone();
-        frame.candidates = window;
-        frame.has_more = start.saturating_add(window_len) < total;
+        frame.candidates = all[start..end].to_vec();
+        frame.has_more = end < total;
 
         // 显式拆分字段借用：闭包只捕获 `&self.engine`，不冲突 `&mut self.store`。
         let engine = &self.engine;

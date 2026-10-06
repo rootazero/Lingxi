@@ -15,7 +15,6 @@ pub(crate) const MAX_TRACK_B_PENDING: usize = 1;
 #[allow(dead_code)]
 pub(crate) const MAX_TRACK_C_PENDING: usize = 1;
 pub(crate) const DEFAULT_VOICE_DEBOUNCE_MS: u64 = 75;
-pub(crate) const DEFAULT_COMMITTED_MERGE_MS: u64 = 125;
 pub(crate) const DEFAULT_TRACK_B_DEBOUNCE_MS: u64 = 100;
 pub(crate) const DEFAULT_TRACK_C_DEBOUNCE_MS: u64 = 300;
 

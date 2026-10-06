@@ -4,9 +4,7 @@
 
 use crate::constants::{MAX_CORRECTION_TEXT_BYTES, MIN_CORRECTION_CONFIDENCE_BPS};
 use crate::types::TextDigest;
-use crate::{
-    BoundarySignal, Confidence, ContextRevision, Cursor, Generation, SessionId, TextTarget,
-};
+use crate::{BoundarySignal, Confidence, ContextRevision, Generation, TextTarget};
 use thiserror::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -200,10 +198,4 @@ pub enum CorrectionError {
     ReplacementTooLong { limit: usize },
     #[error("correction confidence is below the display threshold")]
     LowConfidence,
-}
-
-// Keep these imports in the public module's type surface without coupling to a host document model.
-#[allow(dead_code)]
-const fn _target_shape(target: TextTarget) -> (SessionId, Cursor, Cursor) {
-    (target.session, target.anchor, target.head)
 }

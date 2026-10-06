@@ -57,7 +57,6 @@ fn has_wake(effects: &[SchedulerEffect]) -> bool {
 fn default_config_uses_the_fixed_initial_windows() {
     let config = SchedulerConfig::default();
     assert_eq!(config.voice_debounce_ms(), 75);
-    assert_eq!(config.committed_merge_ms(), 125);
     assert_eq!(config.track_b_debounce_ms(), 100);
     assert_eq!(config.track_c_debounce_ms(), 300);
     assert_eq!(ai::VOICE_FINAL_TIMEOUT_MS, 2000);

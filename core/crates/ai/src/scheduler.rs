@@ -1,8 +1,7 @@
 //! 宿主时间与 generation 驱动的 AI 调度纯状态机。
 
 use crate::constants::{
-    DEFAULT_COMMITTED_MERGE_MS, DEFAULT_TRACK_B_DEBOUNCE_MS, DEFAULT_TRACK_C_DEBOUNCE_MS,
-    DEFAULT_VOICE_DEBOUNCE_MS,
+    DEFAULT_TRACK_B_DEBOUNCE_MS, DEFAULT_TRACK_C_DEBOUNCE_MS, DEFAULT_VOICE_DEBOUNCE_MS,
 };
 use crate::correction::CorrectionInput;
 use crate::route::{Route, route};
@@ -16,7 +15,6 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SchedulerConfig {
     voice_debounce_ms: u64,
-    committed_merge_ms: u64,
     track_b_debounce_ms: u64,
     track_c_debounce_ms: u64,
 }
@@ -25,7 +23,6 @@ impl Default for SchedulerConfig {
     fn default() -> Self {
         Self {
             voice_debounce_ms: DEFAULT_VOICE_DEBOUNCE_MS,
-            committed_merge_ms: DEFAULT_COMMITTED_MERGE_MS,
             track_b_debounce_ms: DEFAULT_TRACK_B_DEBOUNCE_MS,
             track_c_debounce_ms: DEFAULT_TRACK_C_DEBOUNCE_MS,
         }
@@ -36,11 +33,6 @@ impl SchedulerConfig {
     #[must_use]
     pub const fn voice_debounce_ms(self) -> u64 {
         self.voice_debounce_ms
-    }
-
-    #[must_use]
-    pub const fn committed_merge_ms(self) -> u64 {
-        self.committed_merge_ms
     }
 
     #[must_use]

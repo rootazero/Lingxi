@@ -98,6 +98,31 @@ public enum KeyEventNormalizer {
             break
         }
 
+        // 3.5) 候选窗私有快捷键（spec §5）。
+        //      Tab 只移动高亮（复用既有 `moveSelection` 路径，不选择、不提交）；
+        //      `[` / `]` 只在有组成时收成/展开面板。
+        //
+        //      修饰策略：Cmd/Ctrl/Option/Fn 已在第 2 步交还；此处只再挡 Shift/CapsLock。
+        //      Tab 要求**严格无修饰**（Shift+Tab 即交还，不得移动高亮）。
+        //
+        //      `[` / `]` 必须在此先于第 6 步 Char 处理：它们是无修饰可打印 ASCII，
+        //      若无组成时落到 Char 会被误送入 Rust 组成路径；按 spec 「无组成交还」
+        //      返回 passthrough，故 `[` / `]` 永不作为普通字符进入 Rust。
+        //      方向无关：本函数不接收布局方向，横/竖排取舍交给面板。
+        switch stroke.keyCode {
+        case KeyCode.tab:
+            guard stroke.modifiers.isEmpty else { return .passthrough }
+            return hasComposition ? .moveSelection(delta: 1, nowMs: nowMs) : .passthrough
+        case KeyCode.leftBracket, KeyCode.rightBracket:
+            guard stroke.modifiers.isDisjoint(with: textModifiers) else { return .passthrough }
+            guard hasComposition else { return .passthrough }
+            return stroke.keyCode == KeyCode.leftBracket
+                ? .candidateCollapse
+                : .candidateExpand
+        default:
+            break
+        }
+
         // 4) 数字只作为候选选择；无组成时交还（数字不参与拼音输入）。
         //    但 Shift / CapsLock 参与时数字是可打印字符（`!`/`@`…、CapsLock 的数字），
         //    按 §6.2「Shift/CapsLock 可打印字符一律交还」必须 passthrough，不得消费为 Select。
@@ -157,6 +182,9 @@ private enum KeyCode {
     static let pageDown: UInt16 = 121
     static let minus: UInt16 = 27
     static let equal: UInt16 = 24
+    static let tab: UInt16 = 48
+    static let leftBracket: UInt16 = 33
+    static let rightBracket: UInt16 = 30
 
     /// 数字键 `1`...`9`，索引即候选序号 0...8。
     private static let candidateKeys: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25]

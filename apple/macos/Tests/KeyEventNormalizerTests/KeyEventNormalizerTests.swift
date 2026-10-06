@@ -35,6 +35,9 @@ final class KeyEventNormalizerTests: XCTestCase {
         static let pageUp: UInt16 = 116
         static let pageDown: UInt16 = 121
         static let f5: UInt16 = 96
+        static let tab: UInt16 = 48
+        static let leftBracket: UInt16 = 33
+        static let rightBracket: UInt16 = 30
     }
 
     private let now: UInt64 = 4242
@@ -236,6 +239,111 @@ final class KeyEventNormalizerTests: XCTestCase {
         XCTAssertEqual(normalize(stroke(KC.backspace, modifiers: [.function])), .passthrough)
     }
 
+    // MARK: - 候选窗私有快捷键（spec §5）：Tab 移动高亮、`[` 收起、`]` 展开
+    //
+    // 本归一化器**不接收**布局方向参数：`[`/`]` 只要「有组成 + 无修饰」就归一化为
+    // 宿主私有事件，横/竖排的取舍由 `InputController` 与面板决定（竖排忽略并交还）。
+    // 因此以下断言与方向无关，即「vertical-independent normalizer input」。
+
+    /// 有组成、无修饰的 Tab → 复用既有 MoveSelection(+1) 路径（不选择、不提交）。
+    func testTabMovesSelectionWithComposition() {
+        XCTAssertEqual(
+            normalize(stroke(KC.tab, chars: "\t"), composition: true),
+            .moveSelection(delta: 1, nowMs: now)
+        )
+        // charactersIgnoringModifiers 为 nil 时同样按 keyCode 命中。
+        XCTAssertEqual(
+            normalize(stroke(KC.tab), composition: true),
+            .moveSelection(delta: 1, nowMs: now)
+        )
+    }
+
+    /// 无组成、无修饰的 Tab → 交还目标应用（Tab 不参与拼音输入）。
+    func testTabPassthroughWithoutComposition() {
+        XCTAssertEqual(normalize(stroke(KC.tab, chars: "\t"), composition: false), .passthrough)
+        XCTAssertEqual(normalize(stroke(KC.tab), composition: false), .passthrough)
+        // 默认参数即无组成。
+        XCTAssertEqual(normalize(stroke(KC.tab)), .passthrough)
+    }
+
+    /// 有组成、无修饰的 `[` → 宿主私有 candidateCollapse。
+    func testLeftBracketCollapsesWithComposition() {
+        XCTAssertEqual(
+            normalize(stroke(KC.leftBracket, chars: "["), composition: true),
+            .candidateCollapse
+        )
+    }
+
+    /// 有组成、无修饰的 `]` → 宿主私有 candidateExpand。
+    func testRightBracketExpandsWithComposition() {
+        XCTAssertEqual(
+            normalize(stroke(KC.rightBracket, chars: "]"), composition: true),
+            .candidateExpand
+        )
+    }
+
+    /// 无组成时 `[`/`]` 不得变成 Char（否则会误入 Rust 组成路径），必须交还。
+    func testBracketsPassthroughWithoutComposition() {
+        XCTAssertEqual(
+            normalize(stroke(KC.leftBracket, chars: "["), composition: false),
+            .passthrough
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.rightBracket, chars: "]"), composition: false),
+            .passthrough
+        )
+        XCTAssertEqual(normalize(stroke(KC.leftBracket, chars: "[")), .passthrough)
+        XCTAssertEqual(normalize(stroke(KC.rightBracket, chars: "]")), .passthrough)
+    }
+
+    /// 方向无关性：归一化器没有方向输入，横/竖排下私有事件取值完全一致。
+    func testBracketShortcutsAreOrientationIndependent() {
+        let collapse = normalize(stroke(KC.leftBracket, chars: "["), composition: true)
+        let expand = normalize(stroke(KC.rightBracket, chars: "]"), composition: true)
+        XCTAssertEqual(collapse, .candidateCollapse)
+        XCTAssertEqual(expand, .candidateExpand)
+        // 竖排中面板忽略这两个事件并交还；归一化层不因此改变输出。
+        XCTAssertEqual(
+            KeyEventNormalizer.normalize(
+                stroke(KC.rightBracket, chars: "]"),
+                hasComposition: true,
+                nowMs: now
+            ),
+            .candidateExpand
+        )
+    }
+
+    /// Tab 带真实修饰 / Shift / CapsLock / Fn 一律交还；Shift+Tab 不得移动高亮。
+    func testTabWithModifiersIsHandedBack() {
+        XCTAssertEqual(normalize(stroke(KC.tab, modifiers: [.shift]), composition: true), .passthrough)
+        XCTAssertEqual(normalize(stroke(KC.tab, modifiers: [.capsLock]), composition: true), .passthrough)
+        XCTAssertEqual(normalize(stroke(KC.tab, modifiers: [.command]), composition: true), .passthrough)
+        XCTAssertEqual(normalize(stroke(KC.tab, modifiers: [.control]), composition: true), .passthrough)
+        XCTAssertEqual(normalize(stroke(KC.tab, modifiers: [.option]), composition: true), .passthrough)
+        XCTAssertEqual(normalize(stroke(KC.tab, modifiers: [.function]), composition: true), .passthrough)
+        // 无组成时带修饰同样交还。
+        XCTAssertEqual(normalize(stroke(KC.tab, modifiers: [.shift]), composition: false), .passthrough)
+    }
+
+    /// `[`/`]` 带 Shift / CapsLock / Cmd / Ctrl / Option / Fn 一律交还（spec §5 末行）。
+    func testBracketShortcutsWithModifiersAreHandedBack() {
+        let handedBack: [KeyModifiers] = [
+            [.shift], [.capsLock], [.command], [.control], [.option], [.function],
+        ]
+        for modifiers in handedBack {
+            XCTAssertEqual(
+                normalize(stroke(KC.leftBracket, modifiers: modifiers, chars: "["), composition: true),
+                .passthrough,
+                "带 \(modifiers) 的 `[` 必须交还"
+            )
+            XCTAssertEqual(
+                normalize(stroke(KC.rightBracket, modifiers: modifiers, chars: "]"), composition: true),
+                .passthrough,
+                "带 \(modifiers) 的 `]` 必须交还"
+            )
+        }
+    }
+
     // MARK: - §6.2 行 8：`-` / `=` 翻页，仅在有组成时
 
     func testMinusAndEqualMovePageWithComposition() {
@@ -379,6 +487,9 @@ final class KeyEventNormalizerTests: XCTestCase {
             stroke(KC.equal, chars: "="),
             stroke(KC.digit1, chars: "1"),
             stroke(KC.f5, chars: nil),
+            stroke(KC.tab, chars: "\t"),
+            stroke(KC.leftBracket, chars: "["),
+            stroke(KC.rightBracket, chars: "]"),
         ]
         for input in sweep {
             for composition in [false, true] {

@@ -99,12 +99,19 @@ public enum KeyEventNormalizer {
         }
 
         // 4) 数字只作为候选选择；无组成时交还（数字不参与拼音输入）。
+        //    但 Shift / CapsLock 参与时数字是可打印字符（`!`/`@`…、CapsLock 的数字），
+        //    按 §6.2「Shift/CapsLock 可打印字符一律交还」必须 passthrough，不得消费为 Select。
+        //    `.function` / `.numericPad` 已在第 2 步/第 3 步之外保留：它们不是用户意图修饰，
+        //    不参与 textModifiers 判定，故仅带这两者的无修饰数字仍映射为 Select。
         if let index = KeyCode.candidateIndex(for: stroke.keyCode) {
+            guard stroke.modifiers.isDisjoint(with: textModifiers) else { return .passthrough }
             return hasComposition ? .select(index: UInt32(index), nowMs: nowMs) : .passthrough
         }
 
         // 5) `-` / `=` 只在有候选时翻页；无组成时交还。
+        //    Shift / CapsLock 参与时 `-`/`=` 是可打印字符（`_`/`+`），按 §6.2 一律交还。
         if stroke.keyCode == KeyCode.minus || stroke.keyCode == KeyCode.equal {
+            guard stroke.modifiers.isDisjoint(with: textModifiers) else { return .passthrough }
             guard hasComposition else { return .passthrough }
             return .movePage(delta: stroke.keyCode == KeyCode.minus ? -1 : 1, nowMs: nowMs)
         }

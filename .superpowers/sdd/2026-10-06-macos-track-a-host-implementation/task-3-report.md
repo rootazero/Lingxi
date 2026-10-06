@@ -53,3 +53,11 @@
 
 - plan「已知需用户决策的事项」第 2、4 项标记关闭；Global Constraints 串行上下文条目更新；Task 3 Files/Steps 更新（8 target、文件清单、`swift build`/`swift test`、`- [x]`）。
 - spec §4 执行上下文约束更新为 D1；§7.3 secure input 补充面板抑制与策略实现约束。
+
+## 7. Reviewer blocker 修复（2026-10-06）
+
+- 问题：候选数字分支与 `-`/`=` 分支位于 `textModifiers` gate 之前，`Shift+1` / `CapsLock+1` / `Shift+-` / `Shift+=` 在有组成时被错误消费为 `Select` / `MovePage`（spec §6.2 要求 Shift/CapsLock 参与的可打印键**一律交还**）。
+- 修复：`KeyEventNormalizer.swift` 候选数字分支与 minus/equal 分支各加 `guard stroke.modifiers.isDisjoint(with: textModifiers) else { return .passthrough }`；无修饰 / 仅 `.function` / 仅 `.numericPad` 的语义不变，Shift+Space、无修饰 printable 行为不变。
+- 回归测试：新增 4 例（Shift+1、CapsLock+1、Shift+-、Shift+=，均带组成，期望 `.passthrough`）。KeyEventNormalizerTests 28→32；全量 44→48，0 failures。
+- Gates：`swift build` 0 error / 0 warning；`swift test` 48/0；`git diff --check` 干净。
+- Commit：`fix(macos): honor shifted candidate shortcuts`。

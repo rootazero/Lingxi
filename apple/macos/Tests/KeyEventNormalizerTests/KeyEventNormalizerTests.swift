@@ -295,6 +295,48 @@ final class KeyEventNormalizerTests: XCTestCase {
         )
     }
 
+    // MARK: - 回归：Shift / CapsLock 参与的候选快捷键必须交还（spec §6.2）
+    //
+    // 修复前数字分支与 `-`/`=` 分支在 textModifiers 门之前，导致 Shift+1 / CapsLock+1 /
+    // Shift+- / Shift+= 在有组成时被错误消费为 Select / MovePage。按 §6.2，Shift / CapsLock
+    // 参与的可打印键一律 passthrough；以下为锁定该行为的回归用例（均带组成，确保覆盖旧的错误路径）。
+
+    /// Shift+数字是可打印字符（`!`…），不得消费为 Select。
+    func testShiftedDigitIsHandedBack() {
+        XCTAssertEqual(
+            normalize(stroke(KC.digit1, modifiers: [.shift], chars: "!"), composition: true),
+            .passthrough
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.digit1, modifiers: [.shift], chars: "1"), composition: true),
+            .passthrough
+        )
+    }
+
+    /// CapsLock+数字仍不得消费为 Select。
+    func testCapsLockDigitIsHandedBack() {
+        XCTAssertEqual(
+            normalize(stroke(KC.digit1, modifiers: [.capsLock], chars: "1"), composition: true),
+            .passthrough
+        )
+    }
+
+    /// Shift+`-` 是可打印字符（`_`），不得消费为 MovePage(-1)。
+    func testShiftedMinusIsHandedBack() {
+        XCTAssertEqual(
+            normalize(stroke(KC.minus, modifiers: [.shift], chars: "_"), composition: true),
+            .passthrough
+        )
+    }
+
+    /// Shift+`=` 是可打印字符（`+`），不得消费为 MovePage(+1)。
+    func testShiftedEqualIsHandedBack() {
+        XCTAssertEqual(
+            normalize(stroke(KC.equal, modifiers: [.shift], chars: "+"), composition: true),
+            .passthrough
+        )
+    }
+
     // MARK: - §6.2 行 2：Shift + Space 交还
 
     func testShiftSpaceIsHandedBack() {

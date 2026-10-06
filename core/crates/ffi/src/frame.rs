@@ -193,10 +193,30 @@ impl FrameStore {
     /// 返回复位后指针使调用方能在同一有效期契约内观测 `count=0 / null pointers`。
     /// 返回指针与 [`Self::publish`] 遵循同一有效期（下次同 `store` 调用前）。
     pub fn clear(&mut self) -> *const LxFrame {
+        self.clear_with(0, 0, 0, 0)
+    }
+
+    /// 复位为正常（`OK`）空帧，但写入调用方提供的展示层 metadata：`session_id` /
+    /// `generation` / `window_start` / `highlight` 逐项写入，计数 0、指针 null、无错误。
+    /// **不是错误帧**。Task 2d 的 `Reset` 路径用它发布「复位后仍带当前 generation 的
+    /// 正常空帧」——旧 [`Self::clear`] 恒写 0，无法表达复位后自增的 generation。
+    ///
+    /// 返回值有效期与 [`Self::publish`] 相同（下次同 `store` 调用前）。
+    pub fn clear_with(
+        &mut self,
+        session_id: u64,
+        generation: u64,
+        window_start: u32,
+        highlight: u32,
+    ) -> *const LxFrame {
         self.scratch.clear();
         self.preedit_segments.clear();
         self.candidates.clear();
-        self.frame = empty_frame(0);
+        let mut frame = empty_frame(session_id);
+        frame.generation = generation;
+        frame.window_start = window_start;
+        frame.highlight = highlight;
+        self.frame = frame;
         ptr::addr_of!(self.frame)
     }
 
@@ -409,6 +429,26 @@ mod tests {
         assert_eq!(lx.error_code, LxStatus::Ok as u32);
         assert_eq!(lx.error_stage, LX_STAGE_NONE);
         assert_eq!(lx.session_id, 0);
+        assert!(store.is_ok());
+    }
+
+    #[test]
+    fn clear_with_writes_metadata_and_is_ok_empty() {
+        let mut store = FrameStore::new();
+        let frame = Frame::default();
+        let _ = store.publish(&frame, 5, 0, 7, 3, |_| Vec::new());
+
+        let lx = unsafe { &*store.clear_with(11, 42, 0, 0) };
+        assert_eq!(lx.error_code, LxStatus::Ok as u32);
+        assert_eq!(lx.error_stage, LX_STAGE_NONE);
+        assert_eq!(lx.session_id, 11);
+        assert_eq!(lx.generation, 42);
+        assert_eq!(lx.window_start, 0);
+        assert_eq!(lx.highlight, 0);
+        assert_eq!(lx.preedit_count, 0);
+        assert_eq!(lx.candidate_count, 0);
+        assert!(lx.preedit_ptr.is_null());
+        assert!(lx.candidates_ptr.is_null());
         assert!(store.is_ok());
     }
 

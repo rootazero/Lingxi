@@ -16,7 +16,7 @@ use core::ptr;
 use core::slice;
 use std::path::{Path, PathBuf};
 
-use engine::{Base, Engine, EngineConfig, Error, Frame, InputScheme, KeyEvent};
+use engine::{Base, Engine, EngineConfig, Error, Frame, InputScheme, KeyEvent, MaintainOutcome};
 use learning::{FileLearner, LearnerConfig};
 
 use crate::abi::{
@@ -44,13 +44,30 @@ struct LxHostInner {
 }
 
 impl LxHostInner {
-    /// 把当前引擎帧发布到帧存储，返回新帧指针。
+    /// 把给定帧按 FFI 分页窗口裁剪后发布，返回新帧指针。
+    ///
+    /// 展示层状态（`window_start` / `highlight` / `generation`）逐次写入帧头；
+    /// 候选内容来自 `Engine::candidates(window_start, page_size)`（绝对下标窗口），
+    /// `has_more` 表示窗口之后是否仍有候选。其余引擎字段（preedit / commit /
+    /// truncated / persist_hint）原样保留。`window_start` 超出可用窗口时钳到
+    /// `total.saturating_sub(page_size)`（空候选时为 0）。
     fn publish_frame(&mut self, engine_frame: &Frame) -> *const LxFrame {
+        let total = self.engine.candidates(0, usize::MAX).len();
+        let max_start = total.saturating_sub(self.page_size as usize);
+        let start = (self.window_start as usize).min(max_start);
+        self.window_start = start as u32;
+        let window = self.engine.candidates(start, self.page_size as usize);
+        let window_len = window.len();
+
+        let mut frame = engine_frame.clone();
+        frame.candidates = window;
+        frame.has_more = start.saturating_add(window_len) < total;
+
         // 显式拆分字段借用：闭包只捕获 `&self.engine`，不冲突 `&mut self.store`。
         let engine = &self.engine;
         let store = &mut self.store;
         store.publish(
-            engine_frame,
+            &frame,
             self.session_id,
             self.generation,
             self.window_start,
@@ -59,7 +76,7 @@ impl LxHostInner {
         )
     }
 
-    /// 取当前引擎状态（`Engine::frame`）并发布。
+    /// 取当前引擎状态（`Engine::frame`）并按分页窗口发布。
     fn publish(&mut self) -> *const LxFrame {
         let engine_frame = self.engine.frame();
         self.publish_frame(&engine_frame)
@@ -70,28 +87,64 @@ impl LxHostInner {
         self.engine.candidates(0, usize::MAX).len()
     }
 
-    /// `MoveSelection`：把相对增量作用到 `highlight`，越界/`delta == 0` 时状态不变。
-    fn move_selection(&mut self, delta: i16) {
+    /// `MoveSelection`：把相对增量作用到 `highlight`（绝对下标 [0,total-1]）。
+    ///
+    /// 返回是否真的改变了展示层状态：`delta == 0`、越界钳制到边界、空候选均为
+    /// `false`（此时 `highlight` / `window_start` 复位为 0）。命中变化时若新
+    /// `highlight` 离开当前窗口，`window_start` 对齐到该 highlight 所在页并钳到
+    /// `max_start`，保证 highlight 始终落在窗口内。
+    fn move_selection(&mut self, delta: i16) -> bool {
         let total = self.candidate_total();
         if total == 0 {
-            return;
+            let changed = self.highlight != 0 || self.window_start != 0;
+            self.highlight = 0;
+            self.window_start = 0;
+            return changed;
         }
         let max = (total - 1) as i64;
-        let next = (i64::from(self.highlight) + i64::from(delta)).clamp(0, max);
-        self.highlight = next as u32;
+        let next = (i64::from(self.highlight) + i64::from(delta)).clamp(0, max) as u32;
+        if next == self.highlight {
+            return false;
+        }
+        self.highlight = next;
+
+        let page = self.page_size as usize;
+        let start = (self.highlight as usize / page) * page;
+        let max_start = total.saturating_sub(page);
+        self.window_start = start.min(max_start) as u32;
+        true
     }
 
-    /// `MovePage`：把相对页增量作用到 `window_start`，越界/`delta == 0` 时状态不变。
-    fn move_page(&mut self, delta: i16) {
+    /// `MovePage`：把相对页增量作用到 `window_start`，返回是否真的改变了窗口。
+    ///
+    /// `delta * page_size` 累加到 `window_start` 后钳到 [0, max_start]（max_start =
+    /// `total.saturating_sub(page_size)`）；`delta == 0`、越界钳制到原值、空候选均返回
+    /// `false`（空候选复位 nav 为 0）。窗口改变后若 `highlight` 落到新窗口之外，
+    /// 则将其拉回 `window_start`（绝对下标）。
+    fn move_page(&mut self, delta: i16) -> bool {
         let total = self.candidate_total();
         if total == 0 {
+            let changed = self.window_start != 0 || self.highlight != 0;
             self.window_start = 0;
-            return;
+            self.highlight = 0;
+            return changed;
         }
-        let max_start = (total - 1) as i64;
+        let page = self.page_size as usize;
+        let max_start = total.saturating_sub(page);
         let step = i64::from(self.page_size) * i64::from(delta);
-        let next = (i64::from(self.window_start) + step).clamp(0, max_start);
-        self.window_start = next as u32;
+        let next = (i64::from(self.window_start) + step).clamp(0, max_start as i64) as u32;
+        if next == self.window_start {
+            return false;
+        }
+        self.window_start = next;
+
+        let start = self.window_start as usize;
+        let end = start.saturating_add(page) as u64;
+        let highlight = self.highlight as u64;
+        if highlight < start as u64 || highlight >= end {
+            self.highlight = self.window_start;
+        }
+        true
     }
 }
 
@@ -250,29 +303,47 @@ pub unsafe extern "C" fn lx_host_process(
         Err(error) => return error.status(),
     };
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
-    inner.generation = inner.generation.wrapping_add(1);
 
     let frame = match decoded {
         DecodedEvent::Reset { .. } => {
+            // 合成 / 末词 / 剩余按键任一非空即视为状态变化；只有变化才自增 generation。
+            let changed = inner.engine.frame() != Frame::default()
+                || inner.engine.last_commit().is_some()
+                || !inner.engine.keys().is_empty();
             inner.engine.reset();
             inner.window_start = 0;
             inner.highlight = 0;
-            inner.store.clear()
+            if changed {
+                inner.generation = inner.generation.wrapping_add(1);
+            }
+            // 复位帧仍带当前 generation / session_id（正常 OK 空帧）。
+            let generation = inner.generation;
+            let session_id = inner.session_id;
+            inner.store.clear_with(session_id, generation, 0, 0)
         }
         DecodedEvent::MoveSelection { delta, .. } => {
-            inner.move_selection(delta);
+            if inner.move_selection(delta) {
+                inner.generation = inner.generation.wrapping_add(1);
+            }
             inner.publish()
         }
         DecodedEvent::MovePage { delta, .. } => {
-            inner.move_page(delta);
+            if inner.move_page(delta) {
+                inner.generation = inner.generation.wrapping_add(1);
+            }
             inner.publish()
         }
         other => match key_event(other) {
             Some(key) => {
+                // 引擎帧逐字节比较：真正变化才自增 generation。
+                let before = inner.engine.frame();
                 let engine_frame = inner.engine.handle(key);
+                if before != engine_frame {
+                    inner.generation = inner.generation.wrapping_add(1);
+                }
                 inner.publish_frame(&engine_frame)
             }
-            // `Select` 下标超出 `u16` 表达：越界，状态不变，回显当前帧。
+            // `Select` 下标超出 `u16` 表达：越界，状态不变，回显当前帧（不自增 generation）。
             None => inner.publish(),
         },
     };
@@ -313,10 +384,14 @@ pub unsafe extern "C" fn lx_host_maintain(
     // 记录契约参数：Track A 的维护不消费时间。
     let _ = now_ms;
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
-    if inner.engine.maintain().is_err() {
-        return LxStatus::Internal;
+    let outcome = match inner.engine.maintain() {
+        Ok(outcome) => outcome,
+        Err(_) => return LxStatus::Internal,
+    };
+    // 只有真的合并了用户词快照（`Merged`）才算状态变化。
+    if outcome == MaintainOutcome::Merged {
+        inner.generation = inner.generation.wrapping_add(1);
     }
-    inner.generation = inner.generation.wrapping_add(1);
     let frame = inner.publish();
     unsafe { *out_frame = frame };
     LxStatus::Ok

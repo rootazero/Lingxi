@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use engine::testkit::SAMPLE_TSV;
 use engine::{Base, Engine, EngineConfig, InputScheme, KeyEvent};
 use ffi::abi::{
-    LX_ABI_VERSION, LX_EV_CHAR, LX_EV_MOVE_SELECTION, LX_EV_RESET, LX_EV_SPACE, LxBytes, LxEvent,
-    LxFrame, LxHostConfig, LxStatus,
+    LX_ABI_VERSION, LX_EV_CHAR, LX_EV_MOVE_PAGE, LX_EV_MOVE_SELECTION, LX_EV_RESET, LX_EV_SPACE,
+    LxBytes, LxEvent, LxFrame, LxHostConfig, LxStatus,
 };
 use ffi::host::{
     LxHost, lx_host_create, lx_host_destroy, lx_host_maintain, lx_host_persist, lx_host_process,
@@ -111,6 +111,155 @@ unsafe fn candidate_texts(frame: *const LxFrame) -> Vec<String> {
         .iter()
         .map(|c| String::from_utf8(unsafe { read_bytes(c.text) }).unwrap())
         .collect()
+}
+
+#[test]
+fn move_page_shifts_window_and_clamps() {
+    let (_dir, dict) = sample_dict();
+    // page_size = 1：每个候选独占一页，便于观测窗口位移。
+    let cfg = config(&dict, None, 1, 0);
+    let host = create_host(&cfg);
+
+    let frame = feed_chars(host, "hao");
+    assert_eq!(unsafe { (*frame).window_start }, 0);
+    assert_eq!(
+        unsafe { (*frame).candidate_count },
+        1,
+        "page_size=1 窗口应只含 1 个候选"
+    );
+    let first = unsafe { candidate_texts(frame) };
+
+    // delta == 0：不改变状态。
+    let f0 = process(host, &event(LX_EV_MOVE_PAGE, 0, 0));
+    assert_eq!(unsafe { (*f0).window_start }, 0);
+
+    // +1 翻页：window_start 前进、候选窗口内容更换、highlight 落在新窗口内。
+    let f1 = process(host, &event(LX_EV_MOVE_PAGE, 0, 1));
+    let lx1 = unsafe { &*f1 };
+    assert_eq!(lx1.window_start, 1, "『hao』候选应≥2，足以翻到第二页");
+    assert_eq!(lx1.candidate_count, 1);
+    assert!(
+        lx1.highlight >= lx1.window_start
+            && lx1.highlight < lx1.window_start + lx1.candidate_count,
+        "highlight 必须落在窗口内"
+    );
+    let second = unsafe { candidate_texts(f1) };
+    assert_ne!(first, second, "翻页后候选窗口内容应改变");
+
+    // -1 翻回第 0 页（delta 为符号扩展的 i64 二补码）。
+    let minus_one = i64::from(-1i16) as u64;
+    let f2 = process(host, &event(LX_EV_MOVE_PAGE, 0, minus_one));
+    assert_eq!(unsafe { (*f2).window_start }, 0, "MovePage(-1) 应回到第 0 页");
+
+    // 连续 +1 走到边界。
+    let mut last = 0u32;
+    for _ in 0..128 {
+        let f = process(host, &event(LX_EV_MOVE_PAGE, 0, 1));
+        let ws = unsafe { (*f).window_start };
+        if ws == last {
+            break;
+        }
+        last = ws;
+    }
+    assert!(last > 0, "应能翻过至少一页（max_start ≥ 1）");
+
+    // 边界处继续 +1 不再改变 window_start，且 highlight 仍在窗口内。
+    let boundary = process(host, &event(LX_EV_MOVE_PAGE, 0, 1));
+    let lb = unsafe { &*boundary };
+    assert_eq!(lb.window_start, last, "边界处 +1 不应改变 window_start");
+    assert!(
+        lb.highlight >= lb.window_start
+            && lb.highlight < lb.window_start + lb.candidate_count,
+        "边界处 highlight 仍在窗口内"
+    );
+
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn move_selection_tracks_window_and_keeps_highlight_visible() {
+    let (_dir, dict) = sample_dict();
+    let cfg = config(&dict, None, 1, 0);
+    let host = create_host(&cfg);
+
+    let frame = feed_chars(host, "hao");
+    let lx = unsafe { &*frame };
+    assert_eq!(lx.highlight, 0);
+    assert_eq!(lx.window_start, 0);
+    let start_generation = lx.generation;
+
+    // delta == 0：状态与 generation 均不变。
+    let same = process(host, &event(LX_EV_MOVE_SELECTION, 0, 0));
+    assert_eq!(unsafe { (*same).generation }, start_generation);
+    assert_eq!(unsafe { (*same).highlight }, 0);
+
+    // 连续前进：highlight 单调 +1，window_start 跟随，highlight 始终可见。
+    let mut prev_highlight = 0u32;
+    let mut seen_window_change = false;
+    let mut boundary_generation = None;
+    for _ in 0..128 {
+        let f = process(host, &event(LX_EV_MOVE_SELECTION, 0, 1));
+        let f = unsafe { &*f };
+        assert!(
+            f.highlight >= f.window_start
+                && f.highlight < f.window_start + f.candidate_count,
+            "highlight={} window_start={} count={}",
+            f.highlight,
+            f.window_start,
+            f.candidate_count
+        );
+        if f.highlight == prev_highlight {
+            boundary_generation = Some(f.generation);
+            break;
+        }
+        assert_eq!(f.highlight, prev_highlight + 1, "highlight 应逐次前进");
+        prev_highlight = f.highlight;
+        if f.window_start > 0 {
+            seen_window_change = true;
+        }
+    }
+    assert!(seen_window_change, "page_size=1 前进应推动窗口");
+
+    // 边界 no-op 不自增 generation。
+    let g = boundary_generation.expect("应到达高亮边界");
+    let again = process(host, &event(LX_EV_MOVE_SELECTION, 0, 1));
+    assert_eq!(unsafe { (*again).generation }, g, "边界 no-op 不得自增 generation");
+    assert_eq!(unsafe { (*again).highlight }, prev_highlight);
+
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn learn_dir_create_process_persist_maintain_roundtrip() {
+    let (_dir, dict) = sample_dict();
+    let learn = tempfile::tempdir().unwrap();
+    let cfg = config(&dict, Some(learn.path()), 9, 0);
+    let host = create_host(&cfg);
+
+    // process：输入 + 上屏，触发学习层回调。
+    let frame = feed_chars(host, "hao");
+    assert!(unsafe { (*frame).candidate_count } > 0, "『hao』应有候选");
+    let committed = process(host, &event(LX_EV_SPACE, 0, 0));
+    assert!(
+        !unsafe { read_bytes((*committed).commit) }.is_empty(),
+        "Space 应上屏非空 commit"
+    );
+
+    // persist：落盘学习层（应写出文件）。
+    assert_eq!(unsafe { lx_host_persist(host) }, LxStatus::Ok);
+
+    // maintain：空闲合并快照，返回有效帧。
+    let mut out: *const LxFrame = ptr::null();
+    assert_eq!(unsafe { lx_host_maintain(host, 0, &mut out) }, LxStatus::Ok);
+    assert!(!out.is_null());
+    assert_eq!(unsafe { (*out).version }, LX_ABI_VERSION);
+    assert_eq!(unsafe { (*out).size }, size_of::<LxFrame>() as u32);
+
+    unsafe { lx_host_destroy(host) };
+
+    // learn_dir 落盘后应非空。
+    let entries: Vec<_> = std::fs::read_dir(learn.path()).unwrap().collect();
+    assert!(!entries.is_empty(), "learn_dir 落盘后应非空");
 }
 
 #[test]

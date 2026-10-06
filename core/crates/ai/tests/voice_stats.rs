@@ -4,7 +4,7 @@ mod common;
 
 use ai::{
     AiRuntime, DropReason, FailureCode, FinalOrigin, Generation, Intent, MAX_VOICE_TEXT_BYTES,
-    PrivacyContext, ProviderRequest, ProviderResult, ProviderStatus, ProviderUsage,
+    PrivacyContext, ProviderOutput, ProviderRequest, ProviderResult, ProviderStatus, ProviderUsage,
     SchedulerEffect, Source, Track, VoiceEffect, VoiceFailure, VoiceOutcome, VoicePayload,
     VoiceRejection, VoiceResource, VoiceStage, VoiceState, VoiceStats,
 };
@@ -51,13 +51,19 @@ fn request(frame: &ai::VoiceFrame) -> ProviderRequest {
         .expect("frame must contain ProviderRequest")
 }
 
-fn deliver(runtime: &mut AiRuntime, request: &ProviderRequest, status: ProviderStatus) {
+fn deliver(
+    runtime: &mut AiRuntime,
+    request: &ProviderRequest,
+    status: ProviderStatus,
+    output: Option<ProviderOutput>,
+) {
     runtime
         .deliver(ProviderResult::new(
             request.request_id(),
             request.generation(),
             request.track(),
             status,
+            output,
             ProviderUsage::default(),
         ))
         .expect("provider result must be accepted");
@@ -137,7 +143,8 @@ fn voice_stats_counts_all_final_origins() {
     deliver(
         &mut refined,
         &refine_request,
-        ProviderStatus::Succeeded("精炼".into()),
+        ProviderStatus::Succeeded,
+        Some(ProviderOutput::Text("精炼".into())),
     );
     assert_eq!(refined.voice_stats().finals_refined, 1);
 
@@ -149,6 +156,7 @@ fn voice_stats_counts_all_final_origins() {
         &mut fallback,
         &fallback_request,
         ProviderStatus::Failed(FailureCode::new("model_failed")),
+        None,
     );
     assert_eq!(fallback.voice_stats().refine_fallbacks, 1);
 }
@@ -281,6 +289,7 @@ fn voice_stats_counts_voice_provider_requests_cancels_failures_and_timeouts() {
         &mut failed,
         &provider_request,
         ProviderStatus::Failed(FailureCode::new("provider_failed")),
+        None,
     );
     assert_eq!(failed.voice_stats().provider_failures, 1);
 
@@ -288,7 +297,12 @@ fn voice_stats_counts_voice_provider_requests_cancels_failures_and_timeouts() {
     timed_out.apply_voice(start(1));
     let frame = timed_out.apply_voice(voice_input(1, 2, 0, VoicePayload::Final("终稿".into())));
     let provider_request = request(&frame);
-    deliver(&mut timed_out, &provider_request, ProviderStatus::TimedOut);
+    deliver(
+        &mut timed_out,
+        &provider_request,
+        ProviderStatus::TimedOut,
+        None,
+    );
     assert_eq!(timed_out.voice_stats().provider_timeouts, 1);
 }
 
@@ -321,7 +335,7 @@ fn non_voice_provider_activity_is_not_counted() {
             _ => None,
         })
         .expect("timer must issue request");
-    deliver(&mut runtime, &request, ProviderStatus::TimedOut);
+    deliver(&mut runtime, &request, ProviderStatus::TimedOut, None);
 
     let stats = runtime.voice_stats();
     assert_eq!(stats.provider_requests, 0);

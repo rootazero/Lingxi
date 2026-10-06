@@ -1,6 +1,15 @@
 //! Provider 的同步结构化接缝与纯 Rust 测试实现。
 
-use crate::{ProviderRequest, ProviderResult, ProviderStatus, ProviderUsage, Track};
+use crate::{
+    ProviderOutput, ProviderRequest, ProviderResult, ProviderStatus, ProviderUsage, Track,
+};
+
+/// Provider 可执行的结构化操作种类（能力协商用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OperationKind {
+    Text,
+    CandidateRanking,
+}
 
 /// Provider 明确声明可处理的调度轨道。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +31,17 @@ impl ProviderCapabilities {
             Track::C => self.track_c,
         }
     }
+
+    /// 操作级能力协商；不影响现有 `supports(Track)` 轨道路由。
+    ///
+    /// 文本操作要求至少一个轨道可用；候选重排目前对齐 Track B。
+    #[must_use]
+    pub const fn supports_operation(self, operation: OperationKind) -> bool {
+        match operation {
+            OperationKind::Text => self.track_b || self.track_c,
+            OperationKind::CandidateRanking => self.track_b,
+        }
+    }
 }
 
 /// 文本模型提供方接缝；调用由宿主同步驱动，不创建异步任务。
@@ -35,26 +55,33 @@ pub trait LanguageModelProvider {
 #[derive(Debug, Clone)]
 pub struct MockProvider {
     capabilities: ProviderCapabilities,
-    status: ProviderStatus,
+    output: ProviderOutput,
 }
 
 impl MockProvider {
     #[must_use]
-    pub const fn new(capabilities: ProviderCapabilities, status: ProviderStatus) -> Self {
+    pub const fn new(capabilities: ProviderCapabilities, output: ProviderOutput) -> Self {
         Self {
             capabilities,
-            status,
+            output,
         }
     }
 
     fn result(&self, request: &ProviderRequest) -> ProviderResult {
+        let input_units = match request.operation() {
+            crate::ProviderOperation::Text { input, .. } => {
+                u32::try_from(input.len()).unwrap_or(u32::MAX)
+            }
+            crate::ProviderOperation::CandidateRanking(_) => 0,
+        };
         ProviderResult::new(
             request.request_id(),
             request.generation(),
             request.track(),
-            self.status.clone(),
+            ProviderStatus::Succeeded,
+            Some(self.output.clone()),
             ProviderUsage {
-                input_units: u32::try_from(request.input().len()).unwrap_or(u32::MAX),
+                input_units,
                 output_units: 0,
             },
         )

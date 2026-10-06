@@ -2,9 +2,9 @@
 
 mod common;
 use ai::{
-    AiError, AiRuntime, DropReason, Generation, Intent, PrivacyContext, ProviderRequest,
-    ProviderResult, ProviderStatus, ProviderUsage, RequestPrivacy, SchedulerEffect, Source, Track,
-    VoiceEffect, VoicePayload, VoiceState,
+    AiError, AiRuntime, DropReason, Generation, Intent, PrivacyContext, ProviderOutput,
+    ProviderRequest, ProviderResult, ProviderStatus, ProviderUsage, RequestPrivacy,
+    SchedulerEffect, Source, Track, VoiceEffect, VoicePayload, VoiceState,
 };
 use common::*;
 
@@ -186,7 +186,8 @@ fn local_only_request_survives_privacy_tightening() {
         issued.request_id(),
         issued.generation(),
         issued.track(),
-        ProviderStatus::Succeeded("本地结果".to_owned()),
+        ProviderStatus::Succeeded,
+        Some(ProviderOutput::Text("本地结果".to_owned())),
         ProviderUsage::default(),
     ));
     assert!(
@@ -217,7 +218,8 @@ fn privacy_tightening_cancels_issued_cloud_requests() {
         issued.request_id(),
         issued.generation(),
         issued.track(),
-        ProviderStatus::Succeeded("不应接收".to_owned()),
+        ProviderStatus::Succeeded,
+        Some(ProviderOutput::Text("不应接收".to_owned())),
         ProviderUsage::default(),
     );
     assert_eq!(
@@ -260,6 +262,7 @@ fn privacy_tightening_cancels_voice_final_cloud_request() {
         issued.generation(),
         Track::C,
         ProviderStatus::TimedOut,
+        None,
         ProviderUsage::default(),
     );
     assert_eq!(

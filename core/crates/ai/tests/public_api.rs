@@ -14,17 +14,17 @@
 
 use ai::{
     AiError, AiRuntime, AppliedEdit, BoundaryKind, BoundarySignal, CandidateDigest, CandidateId,
-    CandidateItem, CandidateKind, CandidateSnapshot, CompositionRevision, Confidence, ContextBuffer,
-    ContextRevision, ContextSegment, ContextWindow, Continuation, Cursor, Delivery, EditTransaction,
-    FailureCode, FinalOrigin, FinalText, Generation, Intent, IntentKind, LanguageModelProvider,
-    MAX_CANDIDATE_ITEMS, MAX_CONTEXT_BYTES, MAX_CONTEXT_SEGMENTS, MAX_FAILURE_CODE_BYTES,
-    MAX_VOICE_EFFECTS, MAX_VOICE_TEXT_BYTES, MockProvider,
-    PendingTransaction, PrivacyContext, PrivacyPolicy, ProviderCapabilities, ProviderRequest,
-    ProviderResult, ProviderStatus, ProviderUsage, RejectReason, RequestId, RequestPrivacy,
-    RouteDecision, SchedulerConfig, SchedulerEffect, Sequence, SessionId, SessionSummary, Source,
-    TargetSnapshot, Track, TransactionId, VOICE_FINAL_TIMEOUT_MS, VoiceEffect, VoiceFailure,
-    VoiceFrame, VoiceInput, VoiceOutcome, VoicePayload, VoiceRejection, VoiceResource, VoiceStage,
-    VoiceState, VoiceStats, normalize_final, sanitize_for_cloud,
+    CandidateItem, CandidateKind, CandidateSnapshot, CompositionRevision, Confidence,
+    ContextBuffer, ContextRevision, ContextSegment, ContextWindow, Continuation, Cursor, Delivery,
+    EditTransaction, FailureCode, FinalOrigin, FinalText, Generation, Intent, IntentKind,
+    LanguageModelProvider, MAX_CANDIDATE_ITEMS, MAX_CONTEXT_BYTES, MAX_CONTEXT_SEGMENTS,
+    MAX_FAILURE_CODE_BYTES, MAX_VOICE_EFFECTS, MAX_VOICE_TEXT_BYTES, MockProvider,
+    PendingTransaction, PrivacyContext, PrivacyPolicy, ProviderCapabilities, ProviderOutput,
+    ProviderRequest, ProviderResult, ProviderStatus, ProviderUsage, RejectReason, RequestId,
+    RequestPrivacy, RouteDecision, SchedulerConfig, SchedulerEffect, Sequence, SessionId,
+    SessionSummary, Source, TargetSnapshot, Track, TransactionId, VOICE_FINAL_TIMEOUT_MS,
+    VoiceEffect, VoiceFailure, VoiceFrame, VoiceInput, VoiceOutcome, VoicePayload, VoiceRejection,
+    VoiceResource, VoiceStage, VoiceState, VoiceStats, normalize_final, sanitize_for_cloud,
 };
 
 // --- 标识类型 -----------------------------------------------------------
@@ -149,22 +149,24 @@ fn provider_request_and_result_carry_structured_contract() {
         },
         2,
     );
-    assert_eq!(request.intent(), IntentKind::TextEntry);
+    assert_eq!(request.intent(), Some(IntentKind::TextEntry));
     assert_eq!(request.privacy(), RequestPrivacy::LocalOnly);
 
     let result = ProviderResult::new(
         request.request_id(),
         request.generation(),
         request.track(),
-        ProviderStatus::Succeeded("output".to_owned()),
+        ProviderStatus::Succeeded,
+        Some(ProviderOutput::Text("output".to_owned())),
         ProviderUsage::default(),
     );
     assert_eq!(result.request_id(), request.request_id());
     assert_eq!(result.generation(), request.generation());
     assert_eq!(result.track(), request.track());
+    assert_eq!(result.status(), &ProviderStatus::Succeeded);
     assert_eq!(
-        result.status(),
-        &ProviderStatus::Succeeded("output".to_owned())
+        result.output(),
+        Some(&ProviderOutput::Text("output".to_owned()))
     );
 }
 
@@ -173,10 +175,7 @@ fn provider_request_and_result_carry_structured_contract() {
 #[test]
 fn mock_provider_satisfies_language_model_provider_trait() {
     let capabilities = ProviderCapabilities::new(true, true);
-    let mut mock = MockProvider::new(
-        capabilities,
-        ProviderStatus::Succeeded("mock-output".to_owned()),
-    );
+    let mut mock = MockProvider::new(capabilities, ProviderOutput::Text("mock-output".to_owned()));
 
     fn accepts_lm(_: &dyn LanguageModelProvider) {}
     accepts_lm(&mock);
@@ -191,9 +190,10 @@ fn mock_provider_satisfies_language_model_provider_trait() {
         1,
     );
     let result = <MockProvider as LanguageModelProvider>::process(&mut mock, &request);
+    assert_eq!(result.status(), &ProviderStatus::Succeeded);
     assert_eq!(
-        result.status(),
-        &ProviderStatus::Succeeded("mock-output".to_owned())
+        result.output(),
+        Some(&ProviderOutput::Text("mock-output".to_owned()))
     );
     assert!(capabilities.supports(Track::B));
     assert!(capabilities.supports(Track::C));
@@ -489,13 +489,14 @@ fn cloud_track_c_failed_and_timed_out_fallback_to_original_phone_text() {
             _ => None,
         })
         .expect("voice final must issue Track C request");
-    assert_eq!(request.input(), "电话 [REDACTED]");
+    assert_eq!(request.input(), Some("电话 [REDACTED]"));
 
     let failed = ProviderResult::new(
         request.request_id(),
         request.generation(),
         Track::C,
         ProviderStatus::Failed(FailureCode::new("network_error")),
+        None,
         ProviderUsage::default(),
     );
     let delivery = runtime
@@ -543,6 +544,7 @@ fn cloud_track_c_failed_and_timed_out_fallback_to_original_phone_text() {
         request.generation(),
         Track::C,
         ProviderStatus::TimedOut,
+        None,
         ProviderUsage::default(),
     );
     let delivery = runtime

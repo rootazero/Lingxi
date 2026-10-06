@@ -1,7 +1,11 @@
 //! ai 的公共领域类型。
 
 use crate::FailureCode;
+use crate::candidate::{CandidateReorder, CandidateSnapshot};
 use crate::constants::MAX_CONFIDENCE_BPS;
+use crate::context::{ContextBuffer, ContextWindow};
+use crate::continuation::Continuation;
+use crate::voice::FinalText;
 use thiserror::Error;
 
 macro_rules! id_type {
@@ -77,11 +81,69 @@ pub enum RequestPrivacy {
     CloudAllowed,
 }
 
+/// Provider 终态；成功内容统一放在 `ProviderOutput`，状态本身不携带用户文本。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderStatus {
-    Succeeded(String),
+    Succeeded,
     Failed(FailureCode),
     TimedOut,
+}
+
+/// Track B 候选重排的结构化输入：只携带快照，不携带伪造的 `Intent`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CandidateRankingInput {
+    snapshot: CandidateSnapshot,
+    context: ContextWindow,
+    privacy: RequestPrivacy,
+}
+
+impl CandidateRankingInput {
+    #[must_use]
+    pub const fn new(
+        snapshot: CandidateSnapshot,
+        context: ContextWindow,
+        privacy: RequestPrivacy,
+    ) -> Self {
+        Self {
+            snapshot,
+            context,
+            privacy,
+        }
+    }
+
+    #[must_use]
+    pub const fn snapshot(&self) -> &CandidateSnapshot {
+        &self.snapshot
+    }
+
+    #[must_use]
+    pub const fn context(&self) -> &ContextWindow {
+        &self.context
+    }
+
+    #[must_use]
+    pub const fn privacy(&self) -> RequestPrivacy {
+        self.privacy
+    }
+}
+
+/// Provider 需要执行的结构化操作。
+///
+/// `Text` 保留现有语音/键盘文本语义；`CandidateRanking` 只承载候选快照，
+/// 不把候选重排伪装成文本 `Intent`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderOperation {
+    Text { intent: IntentKind, input: String },
+    CandidateRanking(CandidateRankingInput),
+}
+
+/// Provider 成功时返回的结构化内容。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderOutput {
+    Text(String),
+    CandidateReorder(CandidateReorder),
+    Continuation(Continuation),
+    FinalText(FinalText),
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -96,9 +158,9 @@ pub struct ProviderRequest {
     generation: Generation,
     track: Track,
     source: Source,
-    intent: IntentKind,
-    input: String,
     privacy: RequestPrivacy,
+    operation: ProviderOperation,
+    context: ContextWindow,
 }
 
 impl ProviderRequest {
@@ -108,19 +170,43 @@ impl ProviderRequest {
         generation: Generation,
         track: Track,
         source: Source,
-        intent: IntentKind,
-        input: String,
         privacy: RequestPrivacy,
+        operation: ProviderOperation,
+        context: ContextWindow,
     ) -> Self {
         Self {
             request_id,
             generation,
             track,
             source,
-            intent,
-            input,
             privacy,
+            operation,
+            context,
         }
+    }
+
+    /// 旧文本/意图路径的便捷构造器：`operation` 为 `Text`，`context` 为空窗口。
+    ///
+    /// 空窗口由空 `ContextBuffer` 快照得到，不伪造任何上下文内容。
+    #[must_use]
+    pub fn text(
+        request_id: RequestId,
+        generation: Generation,
+        track: Track,
+        source: Source,
+        intent: IntentKind,
+        input: String,
+        privacy: RequestPrivacy,
+    ) -> Self {
+        Self::new(
+            request_id,
+            generation,
+            track,
+            source,
+            privacy,
+            ProviderOperation::Text { intent, input },
+            ContextBuffer::new(SessionId::new(0)).snapshot(),
+        )
     }
 
     #[must_use]
@@ -144,13 +230,31 @@ impl ProviderRequest {
     }
 
     #[must_use]
-    pub const fn intent(&self) -> IntentKind {
-        self.intent
+    pub const fn operation(&self) -> &ProviderOperation {
+        &self.operation
     }
 
     #[must_use]
-    pub fn input(&self) -> &str {
-        self.input.as_str()
+    pub const fn context(&self) -> &ContextWindow {
+        &self.context
+    }
+
+    /// 仅文本操作携带 `IntentKind`；候选重排等操作返回 `None`。
+    #[must_use]
+    pub const fn intent(&self) -> Option<IntentKind> {
+        match &self.operation {
+            ProviderOperation::Text { intent, .. } => Some(*intent),
+            ProviderOperation::CandidateRanking(_) => None,
+        }
+    }
+
+    /// 仅文本操作携带输入文本；候选重排等操作返回 `None`。
+    #[must_use]
+    pub fn input(&self) -> Option<&str> {
+        match &self.operation {
+            ProviderOperation::Text { input, .. } => Some(input.as_str()),
+            ProviderOperation::CandidateRanking(_) => None,
+        }
     }
 
     #[must_use]
@@ -165,6 +269,7 @@ pub struct ProviderResult {
     generation: Generation,
     track: Track,
     status: ProviderStatus,
+    output: Option<ProviderOutput>,
     usage: ProviderUsage,
 }
 
@@ -175,6 +280,7 @@ impl ProviderResult {
         generation: Generation,
         track: Track,
         status: ProviderStatus,
+        output: Option<ProviderOutput>,
         usage: ProviderUsage,
     ) -> Self {
         Self {
@@ -182,6 +288,7 @@ impl ProviderResult {
             generation,
             track,
             status,
+            output,
             usage,
         }
     }
@@ -211,8 +318,14 @@ impl ProviderResult {
         self.usage
     }
 
-    pub(crate) fn into_status(self) -> ProviderStatus {
-        self.status
+    #[must_use]
+    pub const fn output(&self) -> Option<&ProviderOutput> {
+        self.output.as_ref()
+    }
+
+    #[must_use]
+    pub fn into_output(self) -> Option<ProviderOutput> {
+        self.output
     }
 }
 

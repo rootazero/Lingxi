@@ -7,8 +7,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use ai::{
-    AiRuntime, FailureCode, Generation, Intent, PrivacyContext, ProviderResult, ProviderStatus,
-    ProviderUsage, RequestId, SchedulerConfig, SchedulerEffect, Source, Track,
+    AiRuntime, FailureCode, Generation, Intent, PrivacyContext, ProviderOutput, ProviderResult,
+    ProviderStatus, ProviderUsage, RequestId, SchedulerConfig, SchedulerEffect, Source, Track,
 };
 use proptest::prelude::*;
 
@@ -180,11 +180,13 @@ impl Driver {
     }
 
     fn deliver(&mut self, request: DeliverResult, output: DeliverOutput) {
-        let status = match output {
-            DeliverOutput::Ok(text) => ProviderStatus::Succeeded(text),
-            DeliverOutput::Err(code) => ProviderStatus::Failed(FailureCode::new(code)),
+        let (status, provider_output) = match output {
+            DeliverOutput::Ok(text) => {
+                (ProviderStatus::Succeeded, Some(ProviderOutput::Text(text)))
+            }
+            DeliverOutput::Err(code) => (ProviderStatus::Failed(FailureCode::new(code)), None),
         };
-        let Some(result) = self.provider_result(request, status) else {
+        let Some(result) = self.provider_result(request, status, provider_output) else {
             return;
         };
         let _ = self.runtime.deliver(result);
@@ -194,6 +196,7 @@ impl Driver {
         &self,
         request: DeliverResult,
         status: ProviderStatus,
+        output: Option<ProviderOutput>,
     ) -> Option<ProviderResult> {
         match request {
             DeliverResult::UseIssued { track } => self.latest_for_track(track).map(|issued| {
@@ -202,6 +205,7 @@ impl Driver {
                     issued.generation,
                     issued.track,
                     status,
+                    output,
                     ProviderUsage::default(),
                 )
             }),
@@ -211,6 +215,7 @@ impl Driver {
                     Generation::new(issued.generation.get().saturating_add(1_000)),
                     issued.track,
                     status,
+                    output,
                     ProviderUsage::default(),
                 )
             }),
@@ -219,6 +224,7 @@ impl Driver {
                 Generation::new(0),
                 Track::B,
                 status,
+                output,
                 ProviderUsage::default(),
             )),
         }
@@ -272,7 +278,8 @@ proptest! {
             request.request_id(),
             Generation::new(request.generation().get() + 1),
             request.track(),
-            ProviderStatus::Succeeded("STALE_TEXT".to_owned()),
+            ProviderStatus::Succeeded,
+            Some(ProviderOutput::Text("STALE_TEXT".to_owned())),
             ProviderUsage::default(),
         );
         let _ = runtime.deliver(stale);
@@ -335,7 +342,7 @@ proptest! {
         let fire = runtime.timer_fired(Generation::new(1), 500);
         let all: Vec<&SchedulerEffect> = wake.iter().chain(fire.iter()).collect();
         let requests: Vec<String> = all.iter().filter_map(|effect| match effect {
-            SchedulerEffect::ProviderRequest(request) => Some(request.input().to_owned()),
+            SchedulerEffect::ProviderRequest(request) => Some(request.input().unwrap_or_default().to_owned()),
             _ => None,
         }).collect();
         prop_assert_eq!(requests.len(), 1, "expected exactly one request");

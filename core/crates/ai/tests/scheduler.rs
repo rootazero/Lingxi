@@ -79,7 +79,7 @@ fn track_c_keeps_one_pending_request_and_latest_replaces() {
     }));
     let (generation, deadline) = wake(&second);
     let replacement = request(&runtime.timer_fired(generation, deadline)).clone();
-    assert_eq!(replacement.input(), "二");
+    assert_eq!(replacement.input(), Some("二"));
     assert!(!has_request(
         &runtime.timer_fired(issued.generation(), deadline)
     ));
@@ -194,7 +194,7 @@ fn explicit_track_c_outranks_later_replaceable_track_b_without_generation_change
     let track_c_request = request(&track_c_ready);
     assert_eq!(track_c_request.generation(), scheduler.current_generation());
     assert_eq!(track_c_request.track(), Track::C);
-    assert_eq!(track_c_request.input(), "请改写");
+    assert_eq!(track_c_request.input(), Some("请改写"));
 }
 
 #[test]
@@ -242,7 +242,7 @@ fn superseded_track_c_is_cancelled_reclaimed_and_cannot_fire() {
     ));
     assert_eq!(
         request(&scheduler.timer_fired(latest_generation, latest_deadline)).input(),
-        "新任务二"
+        Some("新任务二")
     );
 }
 
@@ -281,5 +281,5 @@ fn a_new_track_b_generation_cancels_and_replaces_an_issued_request() {
     let replacement_ready = scheduler.timer_fired(replacement_generation, replacement_deadline);
     let replacement_request = request(&replacement_ready);
     assert_ne!(replacement_request.request_id(), first_request.request_id());
-    assert_eq!(replacement_request.input(), "第二版");
+    assert_eq!(replacement_request.input(), Some("第二版"));
 }

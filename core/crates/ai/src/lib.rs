@@ -47,7 +47,7 @@ pub use context::{
 pub use continuation::Continuation;
 pub use error::AiError;
 pub use privacy::{PrivacyPolicy, RejectReason, RouteDecision, sanitize_for_cloud};
-pub use provider::{LanguageModelProvider, MockProvider, ProviderCapabilities};
+pub use provider::{LanguageModelProvider, MockProvider, OperationKind, ProviderCapabilities};
 
 pub use runtime::AiRuntime;
 pub use runtime::deliver::Delivery;
@@ -56,9 +56,10 @@ pub use transaction::{
     AppliedEdit, Cursor, EditTransaction, PendingTransaction, TargetSnapshot, TransactionId,
 };
 pub use types::{
-    CandidateDigest, CandidateId, CompositionRevision, Confidence, ConfidenceError, Generation,
-    Intent, IntentKind, PrivacyContext, ProviderRequest, ProviderResult, ProviderStatus,
-    ProviderUsage, RequestId, RequestPrivacy, Sequence, SessionId, Source, TextDigest, Track,
+    CandidateDigest, CandidateId, CandidateRankingInput, CompositionRevision, Confidence,
+    ConfidenceError, Generation, Intent, IntentKind, PrivacyContext, ProviderOperation,
+    ProviderOutput, ProviderRequest, ProviderResult, ProviderStatus, ProviderUsage, RequestId,
+    RequestPrivacy, Sequence, SessionId, Source, TextDigest, Track,
 };
 
 // voice module — public types

@@ -62,7 +62,7 @@ pub(crate) fn record_provider_result(
     match status {
         ProviderStatus::Failed(_) => increment(&mut stats.provider_failures),
         ProviderStatus::TimedOut => increment(&mut stats.provider_timeouts),
-        ProviderStatus::Succeeded(_) => {}
+        ProviderStatus::Succeeded => {}
     }
 }
 

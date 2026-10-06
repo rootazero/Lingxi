@@ -4,9 +4,9 @@ mod common;
 
 use ai::{
     AiRuntime, DropReason, FailureCode, FinalOrigin, Generation, Intent, IntentKind,
-    PrivacyContext, ProviderRequest, ProviderResult, ProviderStatus, ProviderUsage, RequestPrivacy,
-    SchedulerEffect, Source, Track, VoiceEffect, VoiceFailure, VoiceOutcome, VoicePayload,
-    VoiceStage, VoiceState,
+    PrivacyContext, ProviderOutput, ProviderRequest, ProviderResult, ProviderStatus, ProviderUsage,
+    RequestPrivacy, SchedulerEffect, Source, Track, VoiceEffect, VoiceFailure, VoiceOutcome,
+    VoicePayload, VoiceStage, VoiceState,
 };
 use common::*;
 
@@ -47,8 +47,8 @@ fn voice_final_triggers_track_c_refinement_when_cloud_allowed() {
     let request = voice_provider_request(&frame).expect("Final must issue Track C request");
 
     assert_eq!(request.track(), Track::C);
-    assert_eq!(request.input(), "识别文本");
-    assert_eq!(request.intent(), IntentKind::Rewrite);
+    assert_eq!(request.input(), Some("识别文本"));
+    assert_eq!(request.intent(), Some(IntentKind::Rewrite));
     assert_eq!(request.source(), Source::Voice);
     assert_eq!(request.privacy(), RequestPrivacy::CloudAllowed);
 }
@@ -124,7 +124,8 @@ fn voice_track_c_result_yields_final_ready_with_refined_origin() {
             request.request_id(),
             request.generation(),
             Track::C,
-            ProviderStatus::Succeeded("精炼后".into()),
+            ProviderStatus::Succeeded,
+            Some(ProviderOutput::Text("精炼后".into())),
             ProviderUsage::default(),
         ))
         .expect("deliver must succeed");
@@ -143,8 +144,8 @@ fn voice_track_c_failure_restores_phone_before_privacy_sanitization() {
     let frame = runtime.apply_voice(voice_input(1, 2, 0, VoicePayload::Final(original.into())));
     let request = voice_provider_request(&frame).unwrap();
 
-    assert!(!request.input().contains("13800000000"));
-    assert!(request.input().contains("[REDACTED]"));
+    assert!(!request.input().unwrap().contains("13800000000"));
+    assert!(request.input().unwrap().contains("[REDACTED]"));
 
     let delivery = runtime
         .deliver(ProviderResult::new(
@@ -152,6 +153,7 @@ fn voice_track_c_failure_restores_phone_before_privacy_sanitization() {
             request.generation(),
             Track::C,
             ProviderStatus::Failed(FailureCode::new("model_error")),
+            None,
             ProviderUsage::default(),
         ))
         .expect("failed result must be delivered");
@@ -169,8 +171,8 @@ fn voice_track_c_timeout_restores_phone_before_privacy_sanitization() {
     let frame = runtime.apply_voice(voice_input(1, 2, 0, VoicePayload::Final(original.into())));
     let request = voice_provider_request(&frame).unwrap();
 
-    assert!(!request.input().contains("13800000000"));
-    assert!(request.input().contains("[REDACTED]"));
+    assert!(!request.input().unwrap().contains("13800000000"));
+    assert!(request.input().unwrap().contains("[REDACTED]"));
 
     let delivery = runtime
         .deliver(ProviderResult::new(
@@ -178,6 +180,7 @@ fn voice_track_c_timeout_restores_phone_before_privacy_sanitization() {
             request.generation(),
             Track::C,
             ProviderStatus::TimedOut,
+            None,
             ProviderUsage::default(),
         ))
         .expect("timed-out result must be delivered");
@@ -293,7 +296,8 @@ fn voice_track_b_cancel_reclaims_issued_request_and_rejects_late_result() {
             issued.request_id(),
             issued.generation(),
             Track::B,
-            ProviderStatus::Succeeded("迟到结果".into()),
+            ProviderStatus::Succeeded,
+            Some(ProviderOutput::Text("迟到结果".into())),
             ProviderUsage::default(),
         )),
         Err(ai::AiError::ProviderRequestNotFound {
@@ -364,7 +368,8 @@ fn voice_track_b_failure_reclaims_issued_request_and_rejects_late_result() {
             issued.request_id(),
             issued.generation(),
             Track::B,
-            ProviderStatus::Succeeded("迟到结果".into()),
+            ProviderStatus::Succeeded,
+            Some(ProviderOutput::Text("迟到结果".into())),
             ProviderUsage::default(),
         )),
         Err(ai::AiError::ProviderRequestNotFound {
@@ -418,7 +423,8 @@ fn voice_track_b_privacy_cancellation_reclaims_issued_request_and_rejects_late_r
             issued.request_id(),
             issued.generation(),
             Track::B,
-            ProviderStatus::Succeeded("迟到结果".into()),
+            ProviderStatus::Succeeded,
+            Some(ProviderOutput::Text("迟到结果".into())),
             ProviderUsage::default(),
         )),
         Err(ai::AiError::ProviderRequestNotFound {
@@ -504,7 +510,8 @@ fn voice_track_b_preview_replacement_cancels_old_issued_request() {
             first_request.request_id(),
             first_request.generation(),
             Track::B,
-            ProviderStatus::Succeeded("迟到旧结果".into()),
+            ProviderStatus::Succeeded,
+            Some(ProviderOutput::Text("迟到旧结果".into())),
             ProviderUsage::default(),
         )),
         Err(ai::AiError::ProviderRequestNotFound {
@@ -549,9 +556,9 @@ fn voice_track_b_timer_issues_one_text_entry_request() {
     ));
     let request = voice_provider_request(&fired).expect("timer must issue Track B request");
     assert_eq!(request.track(), Track::B);
-    assert_eq!(request.intent(), IntentKind::TextEntry);
+    assert_eq!(request.intent(), Some(IntentKind::TextEntry));
     assert_eq!(request.source(), Source::Voice);
-    assert_eq!(request.input(), "内容");
+    assert_eq!(request.input(), Some("内容"));
     assert_eq!(request.privacy(), RequestPrivacy::LocalOnly);
 
     let duplicate = runtime.apply_voice(voice_input(

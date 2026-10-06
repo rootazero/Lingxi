@@ -143,7 +143,7 @@ impl Scheduler {
         }
         scheduled.issued = true;
         let (source, input) = intent_parts(&scheduled.intent);
-        Some(SchedulerEffect::ProviderRequest(ProviderRequest::new(
+        Some(SchedulerEffect::ProviderRequest(ProviderRequest::text(
             scheduled.request_id,
             scheduled.generation,
             Track::B,
@@ -172,7 +172,7 @@ impl Scheduler {
         let mut effects = self.cancel_track_c();
         let request_id = self.take_request_id();
         let (source, input) = intent_parts(&intent);
-        let request = ProviderRequest::new(
+        let request = ProviderRequest::text(
             request_id,
             generation,
             Track::C,
@@ -436,7 +436,7 @@ impl ScheduledRequest {
 
         self.issued = true;
         let (source, input) = intent_parts(&self.intent);
-        let request = ProviderRequest::new(
+        let request = ProviderRequest::text(
             self.request_id,
             self.generation,
             self.track,

@@ -3,8 +3,8 @@
 use ai::{
     AiError, AiRuntime, DropReason, FailureCode, FinalOrigin, FinalText, Generation, Intent,
     IntentKind, LanguageModelProvider, MockProvider, PrivacyContext, ProviderCapabilities,
-    ProviderRequest, ProviderResult, ProviderStatus, ProviderUsage, RequestId, RequestPrivacy,
-    SchedulerConfig, SchedulerEffect, Source, Track, VoiceOutcome,
+    ProviderOutput, ProviderRequest, ProviderResult, ProviderStatus, ProviderUsage, RequestId,
+    RequestPrivacy, SchedulerConfig, SchedulerEffect, Source, Track, VoiceOutcome,
 };
 
 fn text_entry(source: Source, text: &str) -> Intent {
@@ -74,7 +74,8 @@ fn success(request: &ProviderRequest, output: &str) -> ProviderResult {
         request.request_id(),
         request.generation(),
         request.track(),
-        ProviderStatus::Succeeded(output.to_owned()),
+        ProviderStatus::Succeeded,
+        Some(ProviderOutput::Text(output.to_owned())),
         ProviderUsage::default(),
     )
 }
@@ -86,7 +87,8 @@ fn unknown_duplicate_and_cancelled_requests_are_distinguished() {
         RequestId::new(999),
         Generation::new(1),
         Track::B,
-        ProviderStatus::Succeeded("未知".to_owned()),
+        ProviderStatus::Succeeded,
+        Some(ProviderOutput::Text("未知".to_owned())),
         ProviderUsage::default(),
     );
     assert_eq!(
@@ -126,7 +128,8 @@ fn generation_must_match_before_visible_state_changes() {
         request.request_id(),
         Generation::new(request.generation().get() + 1),
         request.track(),
-        ProviderStatus::Succeeded("错误 generation".to_owned()),
+        ProviderStatus::Succeeded,
+        Some(ProviderOutput::Text("错误 generation".to_owned())),
         ProviderUsage::default(),
     );
     // D8: generation mismatch → Ok(Dropped(StaleGeneration))，零副作用
@@ -151,7 +154,8 @@ fn generation_must_match_before_visible_state_changes() {
         request.request_id(),
         Generation::new(request.generation().get().saturating_sub(1)),
         request.track(),
-        ProviderStatus::Succeeded("旧 generation".to_owned()),
+        ProviderStatus::Succeeded,
+        Some(ProviderOutput::Text("旧 generation".to_owned())),
         ProviderUsage::default(),
     );
     let stale = runtime
@@ -265,6 +269,7 @@ fn provider_failure_keeps_the_original_explicit_final() {
             request.generation(),
             request.track(),
             ProviderStatus::Failed(FailureCode::new("model_error")),
+            None,
             ProviderUsage::default(),
         ))
         .unwrap();
@@ -293,18 +298,18 @@ fn requests_carry_intent_kind_and_privacy() {
     let request = issue(&mut runtime, rewrite(Source::Voice, "回 13800000000"), 1, 0);
     assert_eq!(request.track(), Track::C);
     assert_eq!(request.source(), Source::Voice);
-    assert_eq!(request.intent(), IntentKind::Rewrite);
+    assert_eq!(request.intent(), Some(IntentKind::Rewrite));
     assert_eq!(request.privacy(), RequestPrivacy::CloudAllowed);
-    assert!(!request.input().contains("13800000000"));
+    assert!(!request.input().unwrap().contains("13800000000"));
 
     let mut local = AiRuntime::default();
     let request = issue(&mut local, text_entry(Source::Clipboard, "剪贴"), 1, 0);
     assert_eq!(
-        (request.track(), request.intent()),
+        (request.track(), request.intent().unwrap()),
         (Track::B, IntentKind::TextEntry)
     );
     assert_eq!(request.privacy(), RequestPrivacy::LocalOnly);
-    assert_eq!(request.input(), "剪贴");
+    assert_eq!(request.input(), Some("剪贴"));
 }
 
 #[test]
@@ -315,7 +320,8 @@ fn result_with_wrong_track_cannot_change_state() {
         request.request_id(),
         request.generation(),
         Track::B,
-        ProviderStatus::Succeeded("改写".into()),
+        ProviderStatus::Succeeded,
+        Some(ProviderOutput::Text("改写".into())),
         ProviderUsage::default(),
     );
     assert_eq!(
@@ -330,7 +336,8 @@ fn result_with_wrong_track_cannot_change_state() {
         request.request_id(),
         request.generation(),
         Track::C,
-        ProviderStatus::Succeeded("改写".into()),
+        ProviderStatus::Succeeded,
+        Some(ProviderOutput::Text("改写".into())),
         ProviderUsage::default(),
     );
     assert!(runtime.deliver(right).is_ok());
@@ -341,13 +348,14 @@ fn mock_provider_echoes_identity_and_structured_status() {
     let mut runtime = AiRuntime::default();
     let request = issue(&mut runtime, rewrite(Source::Keyboard, "abc"), 1, 0);
     let caps = ProviderCapabilities::new(false, true);
-    let mut mock = MockProvider::new(caps, ProviderStatus::TimedOut);
+    let mut mock = MockProvider::new(caps, ProviderOutput::Text("echo".into()));
     let result = mock.process(&request);
     assert_eq!(
         (result.request_id(), result.generation(), result.track()),
         (request.request_id(), request.generation(), Track::C)
     );
-    assert_eq!(result.status(), &ProviderStatus::TimedOut);
+    assert_eq!(result.status(), &ProviderStatus::Succeeded);
+    assert_eq!(result.output(), Some(&ProviderOutput::Text("echo".into())));
     assert_eq!(result.usage().input_units, 3);
     assert_eq!(result.usage().output_units, 0);
     // Capabilities are preserved on the mock after processing.
@@ -364,7 +372,8 @@ fn deliver_reclaims_request_record_on_completion() {
         req.request_id(),
         req.generation(),
         Track::C,
-        ProviderStatus::Succeeded("改写后".into()),
+        ProviderStatus::Succeeded,
+        Some(ProviderOutput::Text("改写后".into())),
         ProviderUsage::default(),
     );
     let delivery = runtime.deliver(result).expect("must succeed");
@@ -374,7 +383,8 @@ fn deliver_reclaims_request_record_on_completion() {
         req.request_id(),
         req.generation(),
         Track::C,
-        ProviderStatus::Succeeded("二次".into()),
+        ProviderStatus::Succeeded,
+        Some(ProviderOutput::Text("二次".into())),
         ProviderUsage::default(),
     );
     assert!(matches!(
@@ -392,7 +402,8 @@ fn deliver_stale_generation_returns_dropped_not_err() {
         req.request_id(),
         Generation::new(req.generation().get() + 5),
         Track::C,
-        ProviderStatus::Succeeded("新".into()),
+        ProviderStatus::Succeeded,
+        Some(ProviderOutput::Text("新".into())),
         ProviderUsage::default(),
     );
     let delivery = runtime
@@ -426,7 +437,8 @@ fn registry_rejects_insertion_beyond_track_capacity() {
         req1.request_id(),
         req1.generation(),
         Track::C,
-        ProviderStatus::Succeeded("x".into()),
+        ProviderStatus::Succeeded,
+        Some(ProviderOutput::Text("x".into())),
         ProviderUsage::default(),
     );
     assert!(matches!(
@@ -438,10 +450,18 @@ fn registry_rejects_insertion_beyond_track_capacity() {
 #[test]
 fn request_identity_reclaims_registry_and_slot_on_success_failure_timeout_and_cancel() {
     // Track B capacity = 1：Succeeded / Failed / TimedOut / Cancel 各回收后，新请求可重新进入 slot
-    for (label, status) in [
-        ("succeeded", ProviderStatus::Succeeded("out".into())),
-        ("failed", ProviderStatus::Failed(FailureCode::new("err"))),
-        ("timed_out", ProviderStatus::TimedOut),
+    for (label, status, output) in [
+        (
+            "succeeded",
+            ProviderStatus::Succeeded,
+            Some(ProviderOutput::Text("out".into())),
+        ),
+        (
+            "failed",
+            ProviderStatus::Failed(FailureCode::new("err")),
+            None,
+        ),
+        ("timed_out", ProviderStatus::TimedOut, None),
     ] {
         let mut runtime = AiRuntime::default();
         let req = issue(&mut runtime, text_entry(Source::Voice, "in"), 1, 0);
@@ -451,6 +471,7 @@ fn request_identity_reclaims_registry_and_slot_on_success_failure_timeout_and_ca
                 req.generation(),
                 Track::B,
                 status,
+                output,
                 ProviderUsage::default(),
             ))
             .expect("ok");
@@ -465,7 +486,8 @@ fn request_identity_reclaims_registry_and_slot_on_success_failure_timeout_and_ca
             req.request_id(),
             req.generation(),
             Track::B,
-            ProviderStatus::Succeeded("dup".into()),
+            ProviderStatus::Succeeded,
+            Some(ProviderOutput::Text("dup".into())),
             ProviderUsage::default(),
         );
         assert!(
@@ -481,7 +503,8 @@ fn request_identity_reclaims_registry_and_slot_on_success_failure_timeout_and_ca
             req2.request_id(),
             req2.generation(),
             Track::B,
-            ProviderStatus::Succeeded("ok".into()),
+            ProviderStatus::Succeeded,
+            Some(ProviderOutput::Text("ok".into())),
             ProviderUsage::default(),
         );
         assert!(
@@ -499,7 +522,8 @@ fn request_identity_reclaims_registry_and_slot_on_success_failure_timeout_and_ca
         req.request_id(),
         req.generation(),
         Track::B,
-        ProviderStatus::Succeeded("x".into()),
+        ProviderStatus::Succeeded,
+        Some(ProviderOutput::Text("x".into())),
         ProviderUsage::default(),
     );
     assert!(matches!(
@@ -511,7 +535,8 @@ fn request_identity_reclaims_registry_and_slot_on_success_failure_timeout_and_ca
         req2.request_id(),
         req2.generation(),
         Track::B,
-        ProviderStatus::Succeeded("ok".into()),
+        ProviderStatus::Succeeded,
+        Some(ProviderOutput::Text("ok".into())),
         ProviderUsage::default(),
     );
     assert!(runtime.deliver(dup2).is_ok());
@@ -540,7 +565,8 @@ fn reclaiming_old_request_identity_preserves_replacement_slot() {
         req2.request_id(),
         Generation::new(req2.generation().get().saturating_sub(1)),
         Track::C,
-        ProviderStatus::Succeeded("旧结果".into()),
+        ProviderStatus::Succeeded,
+        Some(ProviderOutput::Text("旧结果".into())),
         ProviderUsage::default(),
     );
     let stale = runtime
@@ -556,7 +582,8 @@ fn reclaiming_old_request_identity_preserves_replacement_slot() {
         req2.request_id(),
         req2.generation(),
         Track::C,
-        ProviderStatus::Succeeded("新结果".into()),
+        ProviderStatus::Succeeded,
+        Some(ProviderOutput::Text("新结果".into())),
         ProviderUsage::default(),
     );
     let delivery = runtime
@@ -599,7 +626,8 @@ fn track_c_completion_allows_track_b_to_schedule() {
         req_c2.request_id(),
         Generation::new(req_c2.generation().get().saturating_sub(1)),
         Track::C,
-        ProviderStatus::Succeeded("旧结果".into()),
+        ProviderStatus::Succeeded,
+        Some(ProviderOutput::Text("旧结果".into())),
         ProviderUsage::default(),
     );
     assert!(matches!(
@@ -616,7 +644,8 @@ fn track_c_completion_allows_track_b_to_schedule() {
             req_c2.request_id(),
             req_c2.generation(),
             Track::C,
-            ProviderStatus::Succeeded("C完成".into()),
+            ProviderStatus::Succeeded,
+            Some(ProviderOutput::Text("C完成".into())),
             ProviderUsage::default(),
         ))
         .expect("C deliver must succeed");
@@ -644,6 +673,7 @@ fn track_b_failed_is_structured_delivery_outcome() {
             req.generation(),
             Track::B,
             ProviderStatus::Failed(FailureCode::new("model_err")),
+            None,
             ProviderUsage::default(),
         ))
         .expect("deliver must succeed");
@@ -668,6 +698,7 @@ fn track_b_timed_out_is_structured_delivery_outcome() {
             req.generation(),
             Track::B,
             ProviderStatus::TimedOut,
+            None,
             ProviderUsage::default(),
         ))
         .expect("deliver must succeed");

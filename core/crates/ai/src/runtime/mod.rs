@@ -11,8 +11,8 @@ use crate::scheduler::Scheduler;
 use crate::voice::session::SessionStore;
 use crate::{
     AiError, Continuation, DropReason, FinalOrigin, FinalText, Generation, Intent, PrivacyContext,
-    ProviderRequest, ProviderResult, ProviderStatus, RequestPrivacy, SchedulerConfig,
-    SchedulerEffect, Source, Track, VoiceStats,
+    ProviderOutput, ProviderRequest, ProviderResult, ProviderStatus, RequestPrivacy,
+    SchedulerConfig, SchedulerEffect, Source, Track, VoiceStats,
 };
 
 /// Scheduler、Provider request 记录与单活动语音会话的组合门面。
@@ -266,14 +266,21 @@ impl AiRuntime {
         self.registry.remove(request_id);
         self.scheduler.reclaim_request(request_id);
 
-        let status = result.into_status();
+        let status = result.status().clone();
+        let output = result.into_output();
         stats::record_provider_result(&mut self.stats, source, &status);
-        let outcome = match &status {
-            ProviderStatus::Succeeded(_) => crate::voice::VoiceOutcome::Applied,
-            ProviderStatus::Failed(_) => crate::voice::VoiceOutcome::ProviderFailed,
-            ProviderStatus::TimedOut => crate::voice::VoiceOutcome::ProviderTimedOut,
+        let succeeded_with_text = matches!(
+            (&status, &output),
+            (ProviderStatus::Succeeded, Some(ProviderOutput::Text(_)))
+        );
+        let outcome = match (&status, succeeded_with_text) {
+            (ProviderStatus::Succeeded, true) => crate::voice::VoiceOutcome::Applied,
+            // 成功但无文本 payload（含 CandidateReorder 等非语音结构）：此阶段按失败处理。
+            (ProviderStatus::Succeeded, false) => crate::voice::VoiceOutcome::ProviderFailed,
+            (ProviderStatus::Failed(_), _) => crate::voice::VoiceOutcome::ProviderFailed,
+            (ProviderStatus::TimedOut, _) => crate::voice::VoiceOutcome::ProviderTimedOut,
         };
-        let effects = self.apply_provider_output(request, status, &original_input);
+        let effects = self.apply_provider_output(request, status, output, &original_input);
         if source == Source::Voice {
             for effect in &effects {
                 if let SchedulerEffect::FinalReady { final_text, .. } = effect {
@@ -358,7 +365,7 @@ impl AiRuntime {
                     let original_input = if let Some(ref s) = original_text {
                         s.clone()
                     } else {
-                        request.input().to_owned()
+                        request.input().unwrap_or_default().to_owned()
                     };
                     if self
                         .registry
@@ -398,25 +405,36 @@ impl AiRuntime {
         &mut self,
         request: ProviderRequest,
         status: ProviderStatus,
+        output: Option<ProviderOutput>,
         original_input: &str,
     ) -> Vec<SchedulerEffect> {
-        match (request.track(), status) {
-            (Track::B, ProviderStatus::Succeeded(text)) => {
-                let continuation = Continuation::new(request.generation(), text, request.source());
-                self.continuation = Some(continuation.clone());
-                vec![SchedulerEffect::Continuation(continuation)]
-            }
-            (Track::C, ProviderStatus::Succeeded(text)) => vec![SchedulerEffect::FinalReady {
-                generation: request.generation(),
-                final_text: FinalText {
-                    text,
-                    origin: FinalOrigin::Refined,
-                },
-            }],
-            (Track::C, ProviderStatus::Failed(_) | ProviderStatus::TimedOut) => {
-                if original_input.is_empty() {
-                    Vec::new()
-                } else {
+        // 只有 `Succeeded` + `Text` 才产生可见语音效果；其余成功结构（例如
+        // `CandidateReorder`）此阶段统一忽略，不污染 VoiceOutcome/VoiceStats。
+        let text = match (&status, output) {
+            (ProviderStatus::Succeeded, Some(ProviderOutput::Text(text))) => Some(text),
+            _ => None,
+        };
+        match (&status, text) {
+            (ProviderStatus::Succeeded, Some(text)) => match request.track() {
+                Track::B => {
+                    let continuation =
+                        Continuation::new(request.generation(), text, request.source());
+                    self.continuation = Some(continuation.clone());
+                    vec![SchedulerEffect::Continuation(continuation)]
+                }
+                Track::C => vec![SchedulerEffect::FinalReady {
+                    generation: request.generation(),
+                    final_text: FinalText {
+                        text,
+                        origin: FinalOrigin::Refined,
+                    },
+                }],
+            },
+            // 无文本 payload 的成功结果与失败/超时同样回退到原始输入。
+            (ProviderStatus::Succeeded, None)
+            | (ProviderStatus::Failed(_), _)
+            | (ProviderStatus::TimedOut, _) => {
+                if request.track() == Track::C && !original_input.is_empty() {
                     vec![SchedulerEffect::FinalReady {
                         generation: request.generation(),
                         final_text: FinalText {
@@ -424,9 +442,10 @@ impl AiRuntime {
                             origin: FinalOrigin::RefineFallback,
                         },
                     }]
+                } else {
+                    Vec::new()
                 }
             }
-            (Track::B, ProviderStatus::Failed(_) | ProviderStatus::TimedOut) => Vec::new(),
         }
     }
 
@@ -544,7 +563,8 @@ mod capacity_tests {
                 first_request.request_id(),
                 first_request.generation(),
                 Track::C,
-                ProviderStatus::Succeeded("完成".to_owned()),
+                ProviderStatus::Succeeded,
+                Some(ProviderOutput::Text("完成".to_owned())),
                 crate::ProviderUsage::default(),
             ))
             .expect("existing request must remain deliverable");

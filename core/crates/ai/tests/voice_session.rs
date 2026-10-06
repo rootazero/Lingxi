@@ -3,9 +3,9 @@
 mod common;
 
 use ai::{
-    AiRuntime, DropReason, FailureCode, Generation, Intent, PrivacyContext, ProviderResult,
-    ProviderStatus, ProviderUsage, SchedulerEffect, Source, Track, VoiceEffect, VoiceFailure,
-    VoicePayload, VoiceRejection, VoiceStage, VoiceState,
+    AiRuntime, DropReason, FailureCode, Generation, Intent, PrivacyContext, ProviderOutput,
+    ProviderResult, ProviderStatus, ProviderUsage, SchedulerEffect, Source, Track, VoiceEffect,
+    VoiceFailure, VoicePayload, VoiceRejection, VoiceStage, VoiceState,
 };
 use common::*;
 
@@ -406,7 +406,8 @@ fn voice_rewrite_result_after_new_session_is_stale_session() {
         refine_req.request_id(),
         refine_req.generation(),
         Track::C,
-        ProviderStatus::Succeeded("精炼后".into()),
+        ProviderStatus::Succeeded,
+        Some(ProviderOutput::Text("精炼后".into())),
         ProviderUsage::default(),
     );
     let delivery = rt.deliver(result).expect("must return Ok(Dropped)");

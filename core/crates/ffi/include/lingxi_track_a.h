@@ -1,0 +1,472 @@
+/* lingxi_track_a.h — 由 cbindgen 生成，请勿手写。 */
+
+/*
+ * Lingxi Track A 唯一 C ABI 边界（Rust core/crates/ffi ←→ Swift apple/macos）。
+ *
+ * 所有权与调用约定：
+ *  - `lx_host` 是 opaque handle；create/process/persist/maintain/destroy 必须由宿主
+ *    同一串行执行上下文调用，ABI 不提供内部锁。
+ *  - ABI 只读宿主传入字节；返回的 frame 只在下一次同一 handle 调用前有效，
+ *    跨调用保存必须复制字节。
+ *  - 所有公开结构使用固定宽度整数与显式 size/version/flags；禁止 C bool/long。
+ *
+ * 布局数值来自 spec §14「冻结决议记录（2026-10-06，方案 A）」；不得自行发明数值。
+ */
+
+#ifndef LINGXI_TRACK_A_H
+#define LINGXI_TRACK_A_H
+
+/* 自动生成，请勿手改。运行 cbindgen 重新生成。 */
+
+#include <stdint.h>
+/*
+ * Track A 常量（数值冻结，见 spec §14 (6)）：
+ * 事件 tag `LX_EV_*`；preedit kind `LX_PREEDIT_KIND_*`；
+ * candidate kind `LX_CAND_KIND_*`；candidate source `LX_CAND_SOURCE_*`；
+ * error flags `LX_ERROR_FLAG_*`；stage `LX_STAGE_*`。
+ */
+
+
+/**
+ * ABI 版本。每次调用严格校验 `version == LX_ABI_VERSION`（校验实现见后续任务）。
+ */
+#define LX_ABI_VERSION 1
+
+/**
+ * 空事件 / 占位。
+ */
+#define LX_EV_NONE 0
+
+/**
+ * 字符输入；`arg0` 承载字符码点，`arg1` 未用。
+ */
+#define LX_EV_CHAR 1
+
+/**
+ * 退格。
+ */
+#define LX_EV_BACKSPACE 2
+
+/**
+ * 空格（选中第 0 位候选，保持引擎既有绝对下标语义）。
+ */
+#define LX_EV_SPACE 3
+
+/**
+ * 回车。
+ */
+#define LX_EV_ENTER 4
+
+/**
+ * 选择候选；`arg0` 承载**绝对**候选下标。
+ */
+#define LX_EV_SELECT 5
+
+/**
+ * 移动高亮；`arg1` 承载**有符号**增量（在 FFI 层处理，不进入 `Engine::KeyEvent`）。
+ */
+#define LX_EV_MOVE_SELECTION 6
+
+/**
+ * 翻页；`arg1` 承载**有符号**增量（在 FFI 层处理，不进入 `Engine::KeyEvent`）。
+ */
+#define LX_EV_MOVE_PAGE 7
+
+/**
+ * 取消未完成组合，保留 `last_commit` 记忆。
+ */
+#define LX_EV_ESCAPE 8
+
+/**
+ * 复位：清合成并清 `last_commit`（在 FFI 层路由到 `engine.reset()`）。
+ */
+#define LX_EV_RESET 9
+
+/**
+ * 已上屏。
+ */
+#define LX_PREEDIT_KIND_COMMITTED 0
+
+/**
+ * 待定（正在组字）。
+ */
+#define LX_PREEDIT_KIND_PENDING 1
+
+/**
+ * 原始输入（degraded mode）。
+ */
+#define LX_PREEDIT_KIND_RAW 2
+
+/**
+ * 整句候选。
+ */
+#define LX_CAND_KIND_SENTENCE 0
+
+/**
+ * 词候选。
+ */
+#define LX_CAND_KIND_WORD 1
+
+/**
+ * 单字候选。
+ */
+#define LX_CAND_KIND_CHAR 2
+
+/**
+ * 原始输入候选。
+ */
+#define LX_CAND_KIND_RAW 3
+
+/**
+ * 补全（前缀续写）候选。
+ */
+#define LX_CAND_KIND_COMPLETION 4
+
+/**
+ * 来自 mmap 静态词库，宿主不得释放。
+ */
+#define LX_CAND_SOURCE_STATIC 0
+
+/**
+ * Rust 生成或复制的文本，宿主不得释放。
+ */
+#define LX_CAND_SOURCE_OWNED 1
+
+/**
+ * bit0：错误可恢复（宿主可继续使用上一有效 frame）。
+ */
+#define LX_ERROR_FLAG_RECOVERABLE (1 << 0)
+
+/**
+ * bit1：错误对用户可见。
+ */
+#define LX_ERROR_FLAG_USER_VISIBLE (1 << 1)
+
+/**
+ * 无 stage。
+ */
+#define LX_STAGE_NONE 0
+
+/**
+ * ABI 校验阶段。
+ */
+#define LX_STAGE_ABI 1
+
+/**
+ * 配置解析阶段。
+ */
+#define LX_STAGE_CONFIG 2
+
+/**
+ * 词典加载阶段。
+ */
+#define LX_STAGE_DICT 3
+
+/**
+ * 学习数据阶段。
+ */
+#define LX_STAGE_LEARN 4
+
+/**
+ * 事件处理阶段。
+ */
+#define LX_STAGE_EVENT 5
+
+/**
+ * 帧构造阶段。
+ */
+#define LX_STAGE_FRAME 6
+
+/**
+ * 落盘阶段。
+ */
+#define LX_STAGE_PERSIST 7
+
+/**
+ * 维护阶段。
+ */
+#define LX_STAGE_MAINTAIN 8
+
+/**
+ * `lx_host_create` / 各入口的统一返回码。
+ *
+ * 非 `OK` 时返回上一有效 frame；宿主**只消费 `OK`**（spec §14 (6)）。
+ */
+enum LxStatus
+#if __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // __STDC_VERSION__ >= 202311L
+ {
+    /**
+     * 成功。
+     */
+    Ok = 0,
+    /**
+     * 参数非法（size / version / flags / 指针组合不匹配）。
+     */
+    InvalidArgument = 1,
+    /**
+     * 非法 UTF-8。
+     */
+    InvalidUtf8 = 2,
+    /**
+     * 非法事件（未知 kind 等）。
+     */
+    InvalidEvent = 3,
+    /**
+     * 结果过期。
+     */
+    StaleResult = 4,
+    /**
+     * 未找到。
+     */
+    NotFound = 5,
+    /**
+     * 背压。
+     */
+    Backpressure = 6,
+    /**
+     * 事务被拒绝。
+     */
+    TransactionRejected = 7,
+    /**
+     * 内部错误（含 panic containment）。
+     */
+    Internal = 8,
+};
+#if __STDC_VERSION__ >= 202311L
+typedef enum LxStatus LxStatus;
+#else
+typedef uint32_t LxStatus;
+#endif // __STDC_VERSION__ >= 202311L
+
+/**
+ * 不拥有内存、只在调用期间有效的字节切片。
+ *
+ * `ptr == NULL && len == 0` 表示空字节；`len > 0` 时 `ptr` 必须非空且内容为
+ * 有效 UTF-8（除非字段明确声明为不透明 bytes）。`_pad` 仅用于显式对齐，值恒为 0。
+ *
+ * size = 16，align = 8。
+ */
+typedef struct LxBytes {
+    /**
+     * 偏移 0：字节起始指针（只读，借用，不转移所有权）。
+     */
+    const uint8_t *ptr;
+    /**
+     * 偏移 8：字节长度。
+     */
+    uint32_t len;
+    /**
+     * 偏移 12：显式填充，恒为 0。
+     */
+    uint32_t _pad;
+} LxBytes;
+
+/**
+ * 单次输入事件。
+ *
+ * `size` 必须等于 `sizeof(LxEvent)`；`version` 必须等于 [`LX_ABI_VERSION`]；
+ * `flags` Track A 未用，必须为 0（已知位严格校验）。校验实现见后续任务。
+ *
+ * size = 40，align = 8。
+ */
+typedef struct LxEvent {
+    /**
+     * 偏移 0：`sizeof(LxEvent)`。
+     */
+    uint32_t size;
+    /**
+     * 偏移 4：`LX_ABI_VERSION`。
+     */
+    uint32_t version;
+    /**
+     * 偏移 8：`LX_EV_*` tag。
+     */
+    uint32_t kind;
+    /**
+     * 偏移 12：标志位，Track A 必须为 0。
+     */
+    uint32_t flags;
+    /**
+     * 偏移 16：宿主注入的单调时间。
+     */
+    uint64_t now_ms;
+    /**
+     * 偏移 24：kind 相关（`CHAR`：字符；`SELECT`：绝对下标）。
+     */
+    uint64_t arg0;
+    /**
+     * 偏移 32：kind 相关（`MOVE_SELECTION` / `MOVE_PAGE`：有符号增量）。
+     */
+    uint64_t arg1;
+} LxEvent;
+
+/**
+ * 帧内的 preedit 项。
+ *
+ * size = 24，align = 8。
+ */
+typedef struct LxPreedit {
+    /**
+     * 偏移 0：文本。
+     */
+    struct LxBytes text;
+    /**
+     * 偏移 16：`LX_PREEDIT_KIND_*`。
+     */
+    uint32_t kind;
+    /**
+     * 偏移 20：显式填充，恒为 0。
+     */
+    uint32_t _pad;
+} LxPreedit;
+
+/**
+ * 帧内的候选项。
+ *
+ * size = 32，align = 8。
+ */
+typedef struct LxCandidate {
+    /**
+     * 偏移 0：候选文本。
+     */
+    struct LxBytes text;
+    /**
+     * 偏移 16：该候选覆盖的剩余键数。
+     */
+    uint32_t key_span;
+    /**
+     * 偏移 20：`LX_CAND_KIND_*`。
+     */
+    uint32_t kind;
+    /**
+     * 偏移 24：`LX_CAND_SOURCE_*`（无 `User`）。
+     */
+    uint32_t source;
+    /**
+     * 偏移 28：显式填充，恒为 0。
+     */
+    uint32_t _pad;
+} LxCandidate;
+
+/**
+ * 调用期间有效的语义快照。
+ *
+ * `size` 必须等于 `sizeof(LxFrame)`；`version` 必须等于 [`LX_ABI_VERSION`]。
+ * 返回的 `lx_frame` 只在下一次同一 handle 调用前有效；宿主跨调用保存必须复制字节。
+ *
+ * size = 112，align = 8。
+ */
+typedef struct LxFrame {
+    /**
+     * 偏移 0：`sizeof(LxFrame)`。
+     */
+    uint32_t size;
+    /**
+     * 偏移 4：`LX_ABI_VERSION`。
+     */
+    uint32_t version;
+    /**
+     * 偏移 8：结果 generation。
+     */
+    uint64_t generation;
+    /**
+     * 偏移 16：宿主生成的 session id。
+     */
+    uint64_t session_id;
+    /**
+     * 偏移 24：preedit 数组指针。
+     */
+    const struct LxPreedit *preedit_ptr;
+    /**
+     * 偏移 32：preedit 数量。
+     */
+    uint32_t preedit_count;
+    /**
+     * 偏移 36：候选是否还有更多（分页）。
+     */
+    uint32_t has_more;
+    /**
+     * 偏移 40：候选数组指针。
+     */
+    const struct LxCandidate *candidates_ptr;
+    /**
+     * 偏移 48：候选数量。
+     */
+    uint32_t candidate_count;
+    /**
+     * 偏移 52：窗口起点（FFI 持有的展示层状态）。
+     */
+    uint32_t window_start;
+    /**
+     * 偏移 56：当前高亮下标（FFI 持有的展示层状态）。
+     */
+    uint32_t highlight;
+    /**
+     * 偏移 60：候选是否被截断。
+     */
+    uint32_t truncated;
+    /**
+     * 偏移 64：最终上屏字节。
+     */
+    struct LxBytes commit;
+    /**
+     * 偏移 80：落盘提示。
+     */
+    uint32_t persist_hint;
+    /**
+     * 偏移 84：`LX_STAGE_*`。
+     */
+    uint32_t error_stage;
+    /**
+     * 偏移 88：`LxStatus` 值。
+     */
+    uint32_t error_code;
+    /**
+     * 偏移 92：`LX_ERROR_FLAG_*` 位域。
+     */
+    uint32_t error_flags;
+    /**
+     * 偏移 96：非敏感错误明细。
+     */
+    struct LxBytes error_detail;
+} LxFrame;
+
+/**
+ * 宿主创建配置。
+ *
+ * `size` 必须等于 `sizeof(LxHostConfig)`；`version` 必须等于 [`LX_ABI_VERSION`]。
+ * `dict_path` / `learn_dir` 为绝对路径、UTF-8、非 NUL 的 [`LxBytes`]；
+ * `learn_dir` 为空（`len == 0`）表示不启用 learner。Track A 不含 Provider / AI 字段。
+ *
+ * size = 48，align = 8。
+ */
+typedef struct LxHostConfig {
+    /**
+     * 偏移 0：`sizeof(LxHostConfig)`。
+     */
+    uint32_t size;
+    /**
+     * 偏移 4：`LX_ABI_VERSION`。
+     */
+    uint32_t version;
+    /**
+     * 偏移 8：词典绝对路径。
+     */
+    struct LxBytes dict_path;
+    /**
+     * 偏移 24：学习目录绝对路径；空表示无 learner。
+     */
+    struct LxBytes learn_dir;
+    /**
+     * 偏移 40：分页大小，默认 9，有效范围 1..=64。
+     */
+    uint32_t page_size;
+    /**
+     * 偏移 44：scheme，`0 = quanpin`、`1 = xiaohe`。
+     */
+    uint32_t scheme;
+} LxHostConfig;
+
+#endif  /* LINGXI_TRACK_A_H */

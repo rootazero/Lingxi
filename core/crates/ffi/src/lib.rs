@@ -1,0 +1,22 @@
+//! Lingxi Track A 宿主与 Rust 核心之间唯一的 C ABI 边界。
+//!
+//! 本 crate 是平台无关的：不调用 Apple API、不联网、不读时钟、不起线程、不设 timer
+//! （`core/CLAUDE.md` §6 硬约束）。`unsafe` 只允许出现在本 crate 与 `format`，且每处
+//! 必须写明不变量。
+//!
+//! 当前任务（Task 2a）只建立 ABI 类型与冻结常量，并生成 cbindgen 头文件；
+//! 事件解码、帧存储、生命周期与 `process` 实现留给后续任务。
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
+pub mod abi;
+
+pub use abi::{
+    LX_ABI_VERSION, LX_CAND_KIND_CHAR, LX_CAND_KIND_COMPLETION, LX_CAND_KIND_RAW,
+    LX_CAND_KIND_SENTENCE, LX_CAND_KIND_WORD, LX_CAND_SOURCE_OWNED, LX_CAND_SOURCE_STATIC,
+    LX_ERROR_FLAG_RECOVERABLE, LX_ERROR_FLAG_USER_VISIBLE, LX_EV_BACKSPACE, LX_EV_CHAR,
+    LX_EV_ENTER, LX_EV_ESCAPE, LX_EV_MOVE_PAGE, LX_EV_MOVE_SELECTION, LX_EV_NONE, LX_EV_RESET,
+    LX_EV_SELECT, LX_EV_SPACE, LX_PREEDIT_KIND_COMMITTED, LX_PREEDIT_KIND_PENDING,
+    LX_PREEDIT_KIND_RAW, LX_STAGE_ABI, LX_STAGE_CONFIG, LX_STAGE_DICT, LX_STAGE_EVENT,
+    LX_STAGE_FRAME, LX_STAGE_LEARN, LX_STAGE_MAINTAIN, LX_STAGE_NONE, LX_STAGE_PERSIST,
+    LxBytes, LxCandidate, LxEvent, LxFrame, LxHostConfig, LxPreedit, LxStatus,
+};

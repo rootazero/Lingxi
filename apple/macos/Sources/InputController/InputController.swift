@@ -180,15 +180,25 @@ public final class InputController: IMKInputController {
     /// ``SemanticEvent/candidateExpand``，**必须**在 bridge 之前截获：它们没有
     /// `LX_EV_*` 标签，任何情况下都不得调用 `RustHostBridge.process`（reviewer 转交项 a）。
     ///
-    /// 面板的「展开 / 收起」状态机由后续任务（Task 4）在 `CandidatePanelController`
-    /// 上实现；本任务只负责宿主路由，因此当面板尚不能实际变更布局时按「未消费」
-    /// 处理，把按键交还目标应用（与 spec「无法变更 ⇒ 不消费」一致）。
+    /// 消费规则（Task 4）：
+    /// - 仅当面板处于**横排**且状态确实会变化时才消费（收起需已展开，展开需已收起）；
+    /// - 竖排、或状态不变（重复按同一键）时**交还**，返回 `false`；
+    /// - 无论是否消费，都**不**触碰 Rust 状态。
     ///
-    /// - Returns: 是否消费该按键。当前恒为 `false`，且**绝不**发 bridge。
+    /// 展开 / 收起只改 Swift 展示层：不写 marked text、不产生新帧、不发 bridge。
+    ///
+    /// - Returns: 是否消费该按键。
     private func handlePanelDirective(_ directive: CandidatePanelDirective) -> Bool {
-        // Task 4 将在 main-actor 面板路径上执行 collapse/expand；此处刻意不发 bridge。
-        _ = directive
-        return false
+        // 面板为 @MainActor：在 IMK 已处于主线程的回调中同步求值。
+        let panel = self.panel
+        return MainActor.assumeIsolated {
+            switch directive {
+            case .collapse:
+                return panel.collapseCandidates()
+            case .expand:
+                return panel.expandCandidates()
+            }
+        }
     }
 
     /// 候选面板点击（**绝对**下标）入口（§7.4）。

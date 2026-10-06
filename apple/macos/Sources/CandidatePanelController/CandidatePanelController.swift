@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import HostSupport
 import RustHostBridge
 
 /// 候选点击的**跨隔离域**通知契约（§7.4）。
@@ -49,10 +50,34 @@ public final class CandidatePanelController {
     private let listView = CandidateListView()
     private var lastFrame: FrameSnapshot?
     private var theme: CandidateTheme
+    /// 最近一次定位使用的锚点（光标矩形 + 目标屏），供展开/收起后重新定位复用。
+    private var lastAnchor: (cursorRect: NSRect, targetScreen: NSScreen?)?
 
-    public init(theme: CandidateTheme = .system) {
+    /// 横/竖排与横排固定宽度（§3）。改动即时重算已显示面板的布局。
+    public var layoutPreferences: CandidateLayoutPreferences {
+        didSet {
+            listView.preferences = layoutPreferences
+            refreshIfVisible()
+        }
+    }
+
+    /// 横排是否处于展开状态（§4.1）。仅可由 ``collapseCandidates()`` /
+    /// ``expandCandidates()`` / ``hide()`` 改变；``update(frame:)`` 保持不变。
+    public private(set) var isExpanded = false {
+        didSet {
+            listView.expanded = isExpanded
+            refreshIfVisible()
+        }
+    }
+
+    public init(
+        theme: CandidateTheme = .system,
+        preferences: CandidateLayoutPreferences = CandidateLayoutPreferences()
+    ) {
         self.theme = theme
+        self.layoutPreferences = preferences
         self.listView.theme = theme
+        self.listView.preferences = preferences
     }
 
     /// 安装「点击 → 通知」桥：把 ``onSelect`` 设为只发布通知的闭包。
@@ -99,10 +124,41 @@ public final class CandidatePanelController {
         present(cursorRect: cursorRect, targetScreen: targetScreen)
     }
 
-    /// 隐藏候选面板。
+    /// 隐藏候选面板。展开状态一并清除（§5：本次组合结束）。
     public func hide() {
         listView.message = nil
+        isExpanded = false
         panel?.orderOut(nil)
+    }
+
+    // MARK: - 展开 / 收起（§4.1）
+
+    /// 该指令在当前布局/状态下是否可被面板消费（§5）。
+    ///
+    /// 竖排不消费任何方向键：`[` / `]` 交还给系统。横排仅在状态会改变时消费
+    /// （收起仅在已展开时、展开仅在已收起时），因此重复按同一键不被吞掉。
+    public func directiveIsConsumable(_ directive: CandidatePanelDirective) -> Bool {
+        guard layoutPreferences.orientation == .horizontal else { return false }
+        switch directive {
+        case .collapse: return isExpanded
+        case .expand: return !isExpanded
+        }
+    }
+
+    /// 收起横排候选面板。返回是否消费了对应指令（`false` 表示应把事件交还给系统）。
+    @discardableResult
+    public func collapseCandidates() -> Bool {
+        guard directiveIsConsumable(.collapse) else { return false }
+        isExpanded = false
+        return true
+    }
+
+    /// 展开横排候选面板。返回是否消费了对应指令。
+    @discardableResult
+    public func expandCandidates() -> Bool {
+        guard directiveIsConsumable(.expand) else { return false }
+        isExpanded = true
+        return true
     }
 
     // MARK: - 内部
@@ -114,11 +170,21 @@ public final class CandidatePanelController {
             reduceMotion: CandidateTheme.systemReducesMotion
         )
         listView.theme = theme
+        lastAnchor = (cursorRect, targetScreen)
         let panel = panel ?? makePanel()
         self.panel = panel
         refresh(panel: panel, cursorRect: cursorRect, targetScreen: targetScreen)
         // 非激活面板：不抢焦点，直接前置。
         panel.orderFrontRegardless()
+    }
+
+    /// 在面板可见时按最新状态重算尺寸并重绘。
+    ///
+    /// 用于展开/收起（§4.1）：只改 Swift 展示层，**不**触碰 Rust 状态，也不请求
+    /// 新帧。尺寸变化后用最近一次锚点重新定位，保证面板仍贴合光标。
+    private func refreshIfVisible() {
+        guard let panel, panel.isVisible else { return }
+        refresh(panel: panel, cursorRect: lastAnchor?.cursorRect, targetScreen: lastAnchor?.targetScreen)
     }
 
     private func refresh(panel: NSPanel) {
@@ -173,11 +239,26 @@ private final class CandidatePanel: NSPanel {
 
 /// 候选列表自绘视图。
 ///
-/// 使用 `isFlipped` 让行布局从顶部向下推进；高亮只改背景色，**不改变行高**（§8）。
+/// 使用 `isFlipped` 让行布局从顶部向下推进；单元格几何全部来自
+/// ``CandidatePanelLayoutEngine``（纯值，可测试）。命中测试与 AX 均直接给出
+/// **绝对**候选下标，不再自行做相对行 → 绝对下标转换。
 @MainActor
 private final class CandidateListView: NSView {
-    var snapshot: FrameSnapshot?
-    var message: String?
+    /// 同一行内相邻候选的水平间距。
+    static let horizontalSpacing: CGFloat = 16
+
+    var snapshot: FrameSnapshot? {
+        didSet { needsDisplay = true }
+    }
+    var message: String? {
+        didSet { needsDisplay = true }
+    }
+    var preferences = CandidateLayoutPreferences() {
+        didSet { needsDisplay = true }
+    }
+    var expanded = false {
+        didSet { needsDisplay = true }
+    }
     var theme = CandidateTheme.system {
         didSet { needsDisplay = true }
     }
@@ -190,33 +271,52 @@ private final class CandidateListView: NSView {
     /// 面板期望尺寸。
     func measuredSize() -> NSSize {
         let insets = theme.contentInsets
-        var width: CGFloat = 0
-        var height = insets.top + insets.bottom
+        let messageWidth = message?.isEmpty == false ? textWidth(message ?? "", font: theme.font) : 0
+        let preeditWidth = preeditText.isEmpty ? 0 : textWidth(preeditText, font: theme.font)
+        var width = max(messageWidth, preeditWidth) + insets.left + insets.right
 
-        if let message, !message.isEmpty {
-            width = max(width, textWidth(message, font: theme.font))
-            height += theme.baseLine
+        let height: CGFloat
+        if let layout = currentLayout() {
+            width = max(width, layout.size.width)
+            height = layout.size.height
+        } else {
+            height = contentTop + insets.bottom
         }
 
-        let preedit = preeditText
-        if !preedit.isEmpty {
-            width = max(width, textWidth(preedit, font: theme.font))
-            height += theme.baseLine
-        }
-
-        for (index, candidate) in candidates.enumerated() {
-            let number = numberLabel(index)
-            let numberWidth = textWidth(number, font: theme.font)
-            width = max(width, numberWidth + 6 + textWidth(candidate.text, font: theme.font))
-            height += theme.baseLine
-            if index < candidates.count - 1 {
-                height += theme.itemSpacing
-            }
-        }
-
-        width += insets.left + insets.right
         let minimumHeight = insets.top + theme.baseLine + insets.bottom
         return NSSize(width: max(width, 40), height: max(height, minimumHeight))
+    }
+
+    // MARK: 布局
+
+    /// 当前帧的布局；无候选时为 `nil`。
+    private func currentLayout() -> CandidatePanelLayout? {
+        guard let snapshot, !snapshot.candidates.isEmpty else { return nil }
+        let insets = theme.contentInsets
+        let metrics = CandidateLayoutMetrics(
+            baseLine: Double(theme.baseLine),
+            itemSpacing: Double(theme.itemSpacing),
+            horizontalSpacing: Double(Self.horizontalSpacing),
+            trailingInset: Double(insets.right),
+            bottomInset: Double(insets.bottom)
+        )
+        return CandidatePanelLayoutEngine.layout(
+            items: layoutItems(for: snapshot),
+            highlight: snapshot.highlight,
+            preferences: preferences,
+            expanded: expanded,
+            metrics: metrics,
+            origin: CGPoint(x: insets.left, y: contentTop)
+        )
+    }
+
+    private func layoutItems(for snapshot: FrameSnapshot) -> [CandidateLayoutItem] {
+        snapshot.candidates.enumerated().map { offset, candidate in
+            let absolute = snapshot.windowStart &+ UInt32(offset)
+            let width = textWidth(numberLabel(absolute), font: theme.font) + 6
+                + textWidth(candidate.text, font: theme.font)
+            return CandidateLayoutItem(absoluteIndex: absolute, text: candidate.text, width: Double(width))
+        }
     }
 
     // MARK: 绘制
@@ -253,29 +353,27 @@ private final class CandidateListView: NSView {
             y += theme.baseLine
         }
 
-        for (index, candidate) in candidates.enumerated() {
-            let rowRect = candidateRowRect(index)
-            if snapshot?.isHighlighted(row: index) == true {
+        guard let snapshot, let layout = currentLayout() else { return }
+        let numberColumn = numberColumnWidth(layout: layout)
+        for cell in layout.cells {
+            if cell.absoluteIndex == snapshot.highlight {
                 theme.highlightColor.setFill()
-                NSBezierPath(
-                    roundedRect: rowRect.insetBy(dx: -2, dy: 0),
-                    xRadius: 4,
-                    yRadius: 4
-                ).fill()
+                NSBezierPath(roundedRect: cell.frame.insetBy(dx: -2, dy: 0), xRadius: 4, yRadius: 4).fill()
             }
             drawText(
-                numberLabel(index),
-                at: NSPoint(x: insets.left, y: rowRect.minY),
+                numberLabel(cell.absoluteIndex),
+                at: NSPoint(x: cell.frame.minX, y: cell.frame.minY),
                 color: theme.annotationColor,
                 font: theme.font
             )
-            drawText(
-                candidate.text,
-                at: NSPoint(x: insets.left + numberColumnWidth, y: rowRect.minY),
-                color: theme.textColor,
-                font: theme.font
+            // 超出单元格宽度的文本尾部截断（§4）；点击命中仍以整格为准。
+            let textRect = NSRect(
+                x: cell.frame.minX + numberColumn,
+                y: cell.frame.minY,
+                width: max(cell.frame.width - numberColumn, 0),
+                height: cell.frame.height
             )
-            y += theme.baseLine + theme.itemSpacing
+            drawTruncated(text(for: cell.absoluteIndex), in: textRect, color: theme.textColor)
         }
     }
 
@@ -285,46 +383,44 @@ private final class CandidateListView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        guard let index = candidateIndex(at: point), let snapshot else { return }
-        // 窗口内相对行 → 绝对候选下标（唯一转换来源，见 `CandidateClick`）。
-        onSelect?(CandidateClick.absoluteIndex(row: index, windowStart: snapshot.windowStart))
+        // 命中结果已是**绝对**下标（含换行后的换算），无需再次转换。
+        guard let layout = currentLayout(), let cell = layout.cell(at: point) else { return }
+        onSelect?(cell.absoluteIndex)
     }
 
     // MARK: 辅助
-
-    private var candidates: [CandidateItem] { snapshot?.candidates ?? [] }
 
     /// 预编辑回显文本：把全部段（含 committed）拼接，仅用于面板内联展示。
     private var preeditText: String {
         snapshot?.panelEchoText ?? ""
     }
 
-    private var numberColumnWidth: CGFloat {
-        let widest = max(candidates.count, 1)
-        return textWidth(numberLabel(widest - 1), font: theme.font) + 6
-    }
-
-    private func numberLabel(_ index: Int) -> String {
-        let number = Int(snapshot?.windowStart ?? 0) + index + 1
-        return "\(number)."
-    }
-
-    /// 候选 `index` 的行矩形（视图坐标，flipped）。
-    private func candidateRowRect(_ index: Int) -> CGRect {
+    /// 单元格区域左上角的 y（消息 / 预编辑之下）。
+    private var contentTop: CGFloat {
         let insets = theme.contentInsets
-        var y = insets.top
-        if message?.isEmpty == false { y += theme.baseLine }
-        if !preeditText.isEmpty { y += theme.baseLine }
-        y += CGFloat(index) * (theme.baseLine + theme.itemSpacing)
-        let width = bounds.width - insets.left - insets.right
-        return CGRect(x: insets.left, y: y, width: max(width, 1), height: theme.baseLine)
+        var top = insets.top
+        if message?.isEmpty == false { top += theme.baseLine }
+        if !preeditText.isEmpty { top += theme.baseLine }
+        return top
     }
 
-    private func candidateIndex(at point: NSPoint) -> Int? {
-        for index in candidates.indices where candidateRowRect(index).insetBy(dx: 0, dy: -1).contains(point) {
-            return index
-        }
-        return nil
+    private func numberColumnWidth(layout: CandidatePanelLayout) -> CGFloat {
+        let widest = layout.cells
+            .map { textWidth(numberLabel($0.absoluteIndex), font: theme.font) }
+            .max() ?? 0
+        return widest + 6
+    }
+
+    private func numberLabel(_ absolute: UInt32) -> String {
+        "\(Int(absolute) + 1)."
+    }
+
+    /// 把绝对下标映射回候选文本（`windowStart` 之后的偏移）。
+    private func text(for absolute: UInt32) -> String {
+        guard let snapshot, absolute >= snapshot.windowStart else { return "" }
+        let offset = absolute &- snapshot.windowStart
+        guard offset < UInt32(snapshot.candidates.count) else { return "" }
+        return snapshot.candidates[Int(offset)].text
     }
 
     private func textWidth(_ text: String, font: NSFont) -> CGFloat {
@@ -336,20 +432,31 @@ private final class CandidateListView: NSView {
         (text as NSString).draw(at: point, withAttributes: attributes)
     }
 
+    /// 在给定矩形内尾部截断绘制（§4：超宽候选保留绝对下标与命中区域）。
+    private func drawTruncated(_ text: String, in rect: NSRect, color: NSColor) {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: theme.font,
+            .foregroundColor: color,
+            .paragraphStyle: style
+        ]
+        (text as NSString).draw(in: rect, withAttributes: attributes)
+    }
+
     // MARK: 辅助功能（AX）
 
     override func accessibilityChildren() -> [Any]? {
-        var elements: [Any] = []
-        for (index, candidate) in candidates.enumerated() {
+        guard let snapshot, let layout = currentLayout() else { return [] }
+        return layout.cells.map { cell in
             let element = NSAccessibilityElement()
             element.setAccessibilityRole(.staticText)
-            element.setAccessibilityLabel("\(numberLabel(index)) \(candidate.text)")
-            element.setAccessibilitySelected(snapshot?.isHighlighted(row: index) == true)
-            element.setAccessibilityFrame(screenRect(for: candidateRowRect(index)))
+            element.setAccessibilityLabel("\(numberLabel(cell.absoluteIndex)) \(text(for: cell.absoluteIndex))")
+            element.setAccessibilitySelected(cell.absoluteIndex == snapshot.highlight)
+            element.setAccessibilityFrame(screenRect(for: cell.frame))
             element.setAccessibilityParent(self)
-            elements.append(element)
+            return element
         }
-        return elements
     }
 
     private func screenRect(for rect: CGRect) -> CGRect {

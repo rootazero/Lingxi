@@ -147,4 +147,77 @@ final class CandidateLayoutTests: XCTestCase {
             []
         )
     }
+
+    // MARK: - 竖排滚动契约（Task 4 明确：窗口底部锚定高亮）
+
+    /// 竖排视口在跟随高亮向下滚动时，把高亮放在窗口**最后一行**（底部锚定）。
+    /// 这是 Task 4 渲染层依赖的显式契约：向下滚动时新候选从底部出现，而不是让
+    /// 高亮停在中部再二次滚动。
+    func testVerticalWindowBottomAnchorsHighlightWhenScrolling() {
+        let list = items(Array(repeating: 10, count: 20), startingAt: 0) // 下标 0...19
+        // 高亮 12，窗口 9：底部锚定 ⇒ [4...12]，高亮恰在末端。
+        let window = CandidateLayoutEngine.verticalWindow(items: list, start: 12, limit: 9)
+        XCTAssertEqual(window.first, 4)
+        XCTAssertEqual(window.last, 12)
+        XCTAssertEqual(window.count, 9)
+    }
+
+    /// 高亮位于顶部可见范围内时，窗口不向下滚动（保持从首个候选开始）。
+    func testVerticalWindowStaysAtTopWhileHighlightNearStart() {
+        let list = items(Array(repeating: 10, count: 20), startingAt: 0)
+        let window = CandidateLayoutEngine.verticalWindow(items: list, start: 3, limit: 9)
+        XCTAssertEqual(window.first, 0)
+        XCTAssertTrue(window.contains(3))
+    }
+}
+
+/// 非有限测量值防护（Task 1 review Minor，Task 4 承接）：NaN / ±∞ 的测量宽度、
+/// 间距与可用宽度都必须被安全化，绝不产生 NaN 布局或算术陷阱。
+final class CandidateLayoutEngineHardeningTests: XCTestCase {
+    private func item(_ index: UInt32, _ width: Double) -> CandidateLayoutItem {
+        CandidateLayoutItem(absoluteIndex: index, text: "c\(index)", width: width)
+    }
+
+    func testNonFiniteItemWidthIsTreatedAsZero() {
+        let rows = CandidateLayoutEngine.horizontalRows(
+            items: [item(0, .nan), item(1, .infinity), item(2, 10)],
+            availableWidth: 30,
+            rowLimit: 5,
+            spacing: 5
+        )
+        // 0 + 5 + 0 + 5 + 10 = 20 ≤ 30 ⇒ 同行。
+        XCTAssertEqual(rows, [[0, 1, 2]])
+    }
+
+    func testNonFiniteSpacingIsTreatedAsZero() {
+        let rows = CandidateLayoutEngine.horizontalRows(
+            items: [item(0, 10), item(1, 10), item(2, 10)],
+            availableWidth: 25,
+            rowLimit: 5,
+            spacing: .nan
+        )
+        // 间距按 0：10+10=20 ≤ 25，加入第三个 30 > 25 ⇒ 换行。
+        XCTAssertEqual(rows, [[0, 1], [2]])
+    }
+
+    func testNonFiniteAvailableWidthIsTreatedAsZero() {
+        let rows = CandidateLayoutEngine.horizontalRows(
+            items: [item(0, 10), item(1, 10)],
+            availableWidth: .nan,
+            rowLimit: 5,
+            spacing: 5
+        )
+        // 可用宽度按 0 ⇒ 每个候选取一行，且绝不丢弃候选项。
+        XCTAssertEqual(rows, [[0], [1]])
+    }
+
+    func testNegativeSpacingIsTreatedAsZero() {
+        let rows = CandidateLayoutEngine.horizontalRows(
+            items: [item(0, 10), item(1, 10), item(2, 10)],
+            availableWidth: 25,
+            rowLimit: 5,
+            spacing: -100
+        )
+        XCTAssertEqual(rows, [[0, 1], [2]])
+    }
 }

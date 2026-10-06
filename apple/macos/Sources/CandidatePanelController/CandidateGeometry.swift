@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import HostSupport
 
@@ -104,5 +105,253 @@ public enum CandidateClick {
     /// 面板点击（相对行）→ 供宿主消费的绝对 `.select` 事件（`nowMs` 由宿主注入）。
     public static func selectionEvent(row: Int, windowStart: UInt32, nowMs: UInt64) -> SemanticEvent {
         .select(index: absoluteIndex(row: row, windowStart: windowStart), nowMs: nowMs)
+    }
+}
+
+// MARK: - 单元格布局（Task 4）
+
+/// 面板布局所需的**纯值**度量（logical point，不依赖 AppKit）。
+///
+/// 横排的可用宽度由 ``CandidateLayoutPreferences/horizontalWidth`` 减去
+/// `origin.x` 与 `trailingInset` 得到；竖排的宽度由可见候选的最长测量宽度决定。
+public struct CandidateLayoutMetrics: Equatable, Sendable {
+    /// 单行高度。
+    public var baseLine: Double
+    /// 行与行之间的垂直间距。
+    public var itemSpacing: Double
+    /// 同一行内相邻单元格的水平间距。
+    public var horizontalSpacing: Double
+    /// 内容区右侧内边距（参与面板宽度计算）。
+    public var trailingInset: Double
+    /// 内容区底部内边距（参与面板高度计算）。
+    public var bottomInset: Double
+
+    public init(
+        baseLine: Double,
+        itemSpacing: Double,
+        horizontalSpacing: Double,
+        trailingInset: Double,
+        bottomInset: Double
+    ) {
+        self.baseLine = baseLine
+        self.itemSpacing = itemSpacing
+        self.horizontalSpacing = horizontalSpacing
+        self.trailingInset = trailingInset
+        self.bottomInset = bottomInset
+    }
+}
+
+/// 已定位的候选单元格：携带**绝对**下标与其在视图中的矩形（坐标系由调用方约定）。
+public struct CandidateCell: Equatable, Sendable {
+    public let absoluteIndex: UInt32
+    /// 可见窗口内的相对行（0 为最顶可见行）。
+    public let row: Int
+    public let frame: CGRect
+
+    public init(absoluteIndex: UInt32, row: Int, frame: CGRect) {
+        self.absoluteIndex = absoluteIndex
+        self.row = row
+        self.frame = frame
+    }
+}
+
+/// 一次布局的结果：面板尺寸 + 可见单元格 + 高亮可见性。
+public struct CandidatePanelLayout: Equatable, Sendable {
+    public let orientation: CandidateOrientation
+    public let expanded: Bool
+    /// 当前高亮的**绝对**候选下标。
+    public let highlight: UInt32
+    /// 面板期望尺寸。
+    public let size: CGSize
+    public let cells: [CandidateCell]
+
+    public init(
+        orientation: CandidateOrientation,
+        expanded: Bool,
+        highlight: UInt32,
+        size: CGSize,
+        cells: [CandidateCell]
+    ) {
+        self.orientation = orientation
+        self.expanded = expanded
+        self.highlight = highlight
+        self.size = size
+        self.cells = cells
+    }
+
+    /// 当前高亮是否落在可见单元格中（用于断言局部视口确实把高亮带入可见区域）。
+    public var highlightVisible: Bool {
+        cells.contains { $0.absoluteIndex == highlight }
+    }
+
+    /// 命中测试：返回点 `point` 命中的单元格（行高上加 1pt 容差）。
+    ///
+    /// 命中结果是**绝对**下标，调用方不再自行做相对行 → 绝对下标的转换。
+    public func cell(at point: CGPoint) -> CandidateCell? {
+        cells.first { $0.frame.insetBy(dx: 0, dy: -1).contains(point) }
+    }
+}
+
+/// 候选单元格布局引擎（Task 4，spec §4）。
+///
+/// 把 ``CandidateLayoutItem`` 列表（绝对下标 + 测量宽度）按偏好落到具体单元格：
+/// - 横排：固定 `horizontalWidth`，折叠 1 行 / 展开 5 行，超出换行并滚动到高亮行；
+/// - 竖排：固定 9 行局部视口，宽度跟随可见候选最长文本，滚动到高亮；
+/// - 任何方向都最多渲染 ``CandidateLayoutEngine/maximumCandidateWindow``（45）个候选；
+/// - 非有限（NaN / ±∞）测量值、内边距一律安全化为 0，绝不产生 NaN 几何。
+public enum CandidatePanelLayoutEngine {
+    /// 计算一次布局。
+    ///
+    /// - Parameters:
+    ///   - items: 候选（绝对下标 + 测量宽度）。超过 45 的部分直接丢弃。
+    ///   - highlight: 当前高亮的绝对下标；视口滚动以它为准。
+    ///   - preferences: 横/竖排与横排固定宽度。
+    ///   - expanded: 横排是否展开（竖排忽略，恒为 9 行视口）。
+    ///   - metrics: 行高、间距与内边距。
+    ///   - origin: 单元格区域左上角在视图内的位置（默认原点）。
+    public static func layout(
+        items: [CandidateLayoutItem],
+        highlight: UInt32,
+        preferences: CandidateLayoutPreferences,
+        expanded: Bool,
+        metrics: CandidateLayoutMetrics,
+        origin: CGPoint = .zero
+    ) -> CandidatePanelLayout {
+        let baseLine = sanitized(metrics.baseLine)
+        let itemSpacing = sanitized(metrics.itemSpacing)
+        let horizontalSpacing = sanitized(metrics.horizontalSpacing)
+        let trailingInset = sanitized(metrics.trailingInset)
+        let bottomInset = sanitized(metrics.bottomInset)
+        let originX = origin.x.isFinite ? Double(origin.x) : 0
+        let originY = origin.y.isFinite ? Double(origin.y) : 0
+
+        // 实际消费 45 常量：任何方向都不渲染超过一个 FFI 窗口的候选。
+        let windowed = Array(items.prefix(CandidateLayoutEngine.maximumCandidateWindow))
+        var byIndex: [UInt32: CandidateLayoutItem] = [:]
+        for item in windowed { byIndex[item.absoluteIndex] = item }
+
+        let orientation = preferences.orientation
+        var cells: [CandidateCell] = []
+        var size: CGSize
+
+        switch orientation {
+        case .horizontal:
+            let panelWidth = Double(preferences.horizontalWidth)
+            let contentWidth = max(panelWidth - originX - trailingInset, 0)
+            let rows = CandidateLayoutEngine.horizontalRows(
+                items: windowed,
+                availableWidth: contentWidth,
+                rowLimit: Int.max,
+                spacing: horizontalSpacing
+            )
+            let rowLimit = expanded ? CandidateLayoutEngine.expandedRows : CandidateLayoutEngine.collapsedRows
+            let highlightRow = rows.firstIndex { $0.contains(highlight) }
+                ?? fallbackRow(rows, highlight: highlight)
+            let window = rowWindow(count: rows.count, position: highlightRow, limit: rowLimit)
+
+            for localRow in 0..<window.length {
+                let row = rows[window.offset + localRow]
+                var x = originX
+                let y = originY + Double(localRow) * (baseLine + itemSpacing)
+                for absoluteIndex in row {
+                    guard let item = byIndex[absoluteIndex] else { continue }
+                    let cellWidth = min(sanitized(item.width), contentWidth)
+                    cells.append(
+                        CandidateCell(
+                            absoluteIndex: absoluteIndex,
+                            row: localRow,
+                            frame: CGRect(x: x, y: y, width: cellWidth, height: baseLine)
+                        )
+                    )
+                    x += cellWidth + horizontalSpacing
+                }
+            }
+            size = CGSize(
+                width: panelWidth,
+                height: panelHeight(
+                    originY: originY,
+                    rowCount: window.length,
+                    baseLine: baseLine,
+                    itemSpacing: itemSpacing,
+                    bottomInset: bottomInset
+                )
+            )
+
+        case .vertical:
+            let visible = CandidateLayoutEngine.verticalWindow(
+                items: windowed,
+                start: highlight,
+                limit: CandidateLayoutEngine.verticalVisibleRows
+            )
+            let contentWidth = visible
+                .compactMap { byIndex[$0] }
+                .map { sanitized($0.width) }
+                .max() ?? 0
+            for (localRow, absoluteIndex) in visible.enumerated() {
+                let y = originY + Double(localRow) * (baseLine + itemSpacing)
+                cells.append(
+                    CandidateCell(
+                        absoluteIndex: absoluteIndex,
+                        row: localRow,
+                        frame: CGRect(x: originX, y: y, width: contentWidth, height: baseLine)
+                    )
+                )
+            }
+            size = CGSize(
+                width: originX + contentWidth + trailingInset,
+                height: panelHeight(
+                    originY: originY,
+                    rowCount: cells.count,
+                    baseLine: baseLine,
+                    itemSpacing: itemSpacing,
+                    bottomInset: bottomInset
+                )
+            )
+        }
+
+        return CandidatePanelLayout(
+            orientation: orientation,
+            expanded: expanded,
+            highlight: highlight,
+            size: size,
+            cells: cells
+        )
+    }
+
+    /// 非有限值（NaN / ±∞）安全化为 0；负值截断为 0。
+    private static func sanitized(_ value: Double) -> Double {
+        guard value.isFinite else { return 0 }
+        return max(value, 0)
+    }
+
+    /// 面板高度 = 起点 + 行块高度 + 底部内边距。
+    private static func panelHeight(
+        originY: Double,
+        rowCount: Int,
+        baseLine: Double,
+        itemSpacing: Double,
+        bottomInset: Double
+    ) -> Double {
+        guard rowCount > 0 else { return originY + bottomInset }
+        return originY
+            + Double(rowCount) * baseLine
+            + Double(rowCount - 1) * itemSpacing
+            + bottomInset
+    }
+
+    /// 把 `position` 滚动到 `limit` 大小的窗口内（底部锚定，与 ``CandidateLayoutEngine/verticalWindow`` 同规则）。
+    private static func rowWindow(count: Int, position: Int, limit: Int) -> (offset: Int, length: Int) {
+        guard count > 0, limit > 0 else { return (0, 0) }
+        let effective = min(limit, count)
+        let clamped = min(max(position, 0), count - 1)
+        let maxOffset = count - effective
+        let offset = min(max(clamped - effective + 1, 0), maxOffset)
+        return (offset, effective)
+    }
+
+    /// 高亮不在任何行内（越界 / 下溢）时的兜底行号：小于窗口首下标则回顶部，否则贴底部。
+    private static func fallbackRow(_ rows: [[UInt32]], highlight: UInt32) -> Int {
+        guard let firstIndex = rows.first?.first else { return 0 }
+        return highlight < firstIndex ? 0 : max(rows.count - 1, 0)
     }
 }

@@ -116,15 +116,16 @@ public enum CandidateLayoutEngine {
         spacing: Double
     ) -> [[UInt32]] {
         guard rowLimit > 0, !items.isEmpty else { return [] }
-        let maxWidth = max(availableWidth, 0)
-        let gap = max(spacing, 0)
+        // 非有限测量值（NaN / ±∞）一律安全化为 0，避免 NaN 传播到布局。
+        let maxWidth = availableWidth.isFinite ? max(availableWidth, 0) : 0
+        let gap = spacing.isFinite ? max(spacing, 0) : 0
 
         var rows: [[UInt32]] = []
         var currentRow: [UInt32] = []
         var currentWidth = 0.0
 
         for item in items {
-            let itemWidth = max(item.width, 0)
+            let itemWidth = item.width.isFinite ? max(item.width, 0) : 0
             let projected = currentRow.isEmpty ? itemWidth : currentWidth + gap + itemWidth
             if !currentRow.isEmpty && projected > maxWidth {
                 rows.append(currentRow)

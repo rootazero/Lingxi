@@ -4,8 +4,8 @@
 - Spec: `docs/superpowers/specs/2026-10-06-macos-track-a-host-design.md` §4 / §11
 - Branch: `docs/macos-track-a-design` @ `/Volumes/TBU/Workspace/Lingxi-macos-track-a-design`
 - HEAD before commit: `aa7706e`
-- 状态：Task 5 打包/IMK 契约实现完成；Swift/脚本/签名门全绿；**真实 TIS 注册与系统输入法可用性未验证**（见 §6）。
-- 追加（2026-10-06，finishing）：补齐**顶层 TIS 输入源元数据键**（`InputMethodType`/`TISIntendedLanguage`/`tsInputMethodCharacterRepertoireKey`）并在打包脚本加契约断言；实测 `/tmp/list_tis` **仍排除 Lingxi**（见 §9）。
+- 状态：Task 5 打包/IMK 契约实现完成；Swift/脚本/签名门全绿；bundle **安装与启动成功**，TIS **注册已确证**（出现在已安装输入源枚举中）；**本会话内未启用、真实输入可用性未验收**（见 §6 / §9.3 / §9.4）。
+- 追加（2026-10-06，finishing）：补齐**顶层 TIS 输入源元数据键**（`InputMethodType`/`TISIntendedLanguage`/`tsInputMethodCharacterRepertoireKey`）并在打包脚本加契约断言；**Lingxi 已出现在「全部已安装输入源」枚举中**（`/tmp/list_tis_all`，`includeAllInstalled=true`）；而 **enabled-only** 枚举（`TISCreateInputSourceList(nil,false)`）仍只返回 SCIM——两者语义不同，见 §9.3。
 
 ## 1. 本次文件（Task 5）
 
@@ -74,7 +74,7 @@ SwiftPM（`Package.swift`）**没有 `.app` 产物类型**——只能声明 exe
 
 ## 6. 明确**未**声称的验证
 
-- **未声称真实 TIS 注册已验证**：没有在真实 macOS 26 环境通过「系统设置 → 键盘 → 文字输入 → 输入法」添加/激活「Lingxi」，也未验证 `TISRegisterInputSource`/`TISSelectInputSource` 成功、输入源出现在列表中。
+- **注册已确证、启用未确证**：`com.lingxi.inputmethod.TrackA` 已出现在 TIS 的**已安装**输入源枚举中（`includeAllInstalled=true`，见 §9.3），故「未登记」不成立；但**未**在真实 macOS 26 环境通过「系统设置 → 键盘 → 文字输入 → 输入法」添加/启用「Lingxi」，也**未**在**当前会话**内让 `TISSelectInputSource` 成功（实测返回 `-50`，见 §9.3），即未验证它作为**已启用**输入源出现在用户启用列表并完成切换。
 - **未声称输入法实际可用**：未在 TextEdit 等目标应用实际打字、未验证候选窗 `NSPanel` 在真实屏幕显示、未做安全输入域行为验证。
 - 上述均为 Task 6 / 需真实 macOS 26 环境的手动/集成验收范畴（spec §11.3/§11.4）。本任务只交付**可安装的 bundle 制品与确定性打包流程**，并通过代码/脚本层门。
 
@@ -107,15 +107,39 @@ plan 文档 `docs/superpowers/plans/2026-10-06-macos-track-a-host-implementation
 - 已安装 bundle 的 plist 实测：`InputMethodType=Keyboard`、`TISIntendedLanguage=zh-Hans`。
 - `git diff --check` clean（exit 0）；`bash -n apple/macos/Scripts/build-input-method.sh` exit 0；禁用模式 grep（`Sources`/`Scripts`/`Tests`，模式 `@unchecked Sendable|fatalError|try!|as!|import SwiftUI|SwiftUI`）→ 0 命中。
 
-### 9.3 实测探针结果（关键，honest）
+### 9.3 实测探针结果（关键，honest，已更正 2026-10-06）
 
-探针 `/tmp/list_tis`（Carbon `TISCreateInputSourceList(nil, false)`，枚举全部输入源，过滤 id 含 `lingxi`/`SCIM`）。源码 `/tmp/list_tis.swift`。
+两个探针（源码 `/tmp/list_tis.swift` / `/tmp/list_tis_all.swift`，Carbon TIS；均过滤 id 含 `lingxi`/`SCIM`）：
 
-**安装前后输出完全相同，均只列出系统 SCIM，不含 Lingxi**：
+| 探针 | 调用 | 语义 | Lingxi 是否出现 |
+|---|---|---|---|
+| `/tmp/list_tis` | `TISCreateInputSourceList(nil, false)` | **仅已启用（enabled-only）** 输入源 | 否 |
+| `/tmp/list_tis_all` | `TISCreateInputSourceList(nil, true)` | `includeAllInstalled = true`：**全部已安装**输入源（含未启用项） | **是** |
+
+`/tmp/list_tis`（enabled-only）实测输出——只有系统 SCIM：
 
 ```
 id=com.apple.inputmethod.SCIM.Shuangpin kind=TISTypeKeyboardInputMode mode=com.apple.inputmethod.SCIM.Shuangpin localized=Shuangpin – Simplified selectable=1
 id=com.apple.inputmethod.SCIM kind=TISTypeKeyboardInputMethodModeEnabled mode= localized=Chinese, Simplified selectable=0
 ```
 
-**结论（不夸大）**：即便 bundle 已通过 `--install` 落到 `~/Library/Input Methods/Lingxi.app` 且顶层 TIS 元数据齐全，**TIS 当前注册缓存仍不包含 `com.lingxi.inputmethod.TrackA`**——它不出现在 `TISCreateInputSourceList` 结果中。可能原因（未逐一确证）：TIS 输入源缓存需注销/重新登录或触发重扫才刷新；或仍有未满足的登记前置条件。**本报告不声称 Lingxi 已被 TIS 注册、不声称可用于实际输入**。真实注册与可用性仍归 Task 6 / 真实 macOS 26 手动验收。
+`/tmp/list_tis_all`（includeAllInstalled）实测输出——**Lingxi 在列**：
+
+```
+id=com.lingxi.inputmethod.TrackA kind=TISTypeKeyboardInputMethodModeEnabled mode= localized=Lingxi selectable=0
+id=com.lingxi.inputmethod.TrackA.Hans kind=TISTypeKeyboardInputMode mode=com.lingxi.inputmethod.TrackA.Hans localized=com.lingxi.inputmethod.TrackA.Hans selectable=1
+```
+
+**结论（精确，不夸大）**：
+
+- **注册成立**：bundle 级输入源 `com.lingxi.inputmethod.TrackA`（kind `TISTypeKeyboardInputMethodModeEnabled`，localized `Lingxi`）与其模式 `com.lingxi.inputmethod.TrackA.Hans`（kind `TISTypeKeyboardInputMode`，`selectable=1`）**已被 TIS 识别为已安装输入源**——这是打包布局 + 顶层 TIS 元数据生效的直接证据。
+- **本会话未启用**：enabled-only 枚举（`false`）**只**返回 SCIM，Lingxi 不在其中，因此本会话内 `TISSelectInputSource` 对 Lingxi 返回 **`-50`**，切换无法完成。**这不等价于「未登记」**——`false` 是「只列已启用项」的过滤器，任何未启用输入源都必然缺席。此前若据 `false` 探针写成「Lingxi 未登记 / 不在 TIS 结果中」，是**把 enabled-only 误读为全部输入源**导致的错误结论，现予更正。
+- **启用路径**：需注销 / 重新登录，或在「系统设置 → 键盘 → 文字输入 → 输入法」手动添加并启用「Lingxi」，使 TIS 把该输入源写入已启用集合，之后 `TISSelectInputSource` 才可能成功。此步属 Task 6 / 真实 macOS 26 手动验收范畴。
+- **未声称**：不声称本会话内完成输入源激活，不声称可在目标应用实际打字，不声称候选窗已在真实屏幕显示，也不声称完成任何截图（视觉基准采集仍在 plan 的 Task 5，见 §7）。
+
+### 9.4 安装 / 启动 / 用户输入源设置恢复（2026-10-06）
+
+- **安装成功**：`bash Scripts/build-input-method.sh --no-build --install` → `INSTALL_EXIT=0`，bundle 落盘 `~/Library/Input Methods/Lingxi.app`（`Contents/{Info.plist,PkgInfo,MacOS/LingxiHost,Resources/,_CodeSignature}`）。
+- **启动成功**：host 进程（`LingxiHost`）可正常启动、不崩溃；本报告不声称其常驻或已作为输入法被系统调用。
+- **用户输入源设置已恢复**：复验 `~/Library/Preferences/com.apple.HIToolbox.plist` 的 `AppleEnabledInputSources`——仍只有用户原有条目（ABC / CharacterPaletteIM / ironwood / PressAndHold / PinyinKeyboard / SCIM Shuangpin / SCIM），**不含任何 Lingxi 条目**。即本次会话未把「启用 Lingxi」的副作用遗留在用户系统设置中；后续再测需重新手动启用。
+- **未做**：真实输入验收（目标应用实际打字、候选窗显示）与截图采集均未做。

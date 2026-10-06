@@ -86,13 +86,13 @@
 ### 3.2 布局、校验与生命周期
 
 - 所有公开结构使用固定宽度整数、显式 tag、显式 `size`；禁止 C `bool`、`long`、隐式布局依赖。
-- 每次调用校验：`struct.size` 与当前 ABI 期望一致（或按版本兼容策略接受旧 size）、`version` 兼容、tag 已知。
+- 每次调用**严格**校验：`struct.size` 等于当前 ABI 期望的确切值（例如 `lx_event` 必须**严格等于 40**，不是只满足最小值）、`version` 等于 `LX_ABI_VERSION`、`flags` 仅含已知位、tag 已知；任何不匹配一律返回 `INVALID_ARGUMENT`，不 panic、不部分修改状态。**不接受任何旧 size**。
 - 非法输入必须返回结构化错误，**不得 panic、不得部分修改状态**：未知 tag、尺寸不匹配、整数溢出、`ptr == NULL && len != 0`、非法 UTF-8（除非字段明确声明为不透明 bytes）。
 - **panic containment**：FFI 边界用 `catch_unwind` 包住 Rust 逻辑，panic 转为 `INTERNAL` 错误，绝不让 panic 穿过 C ABI。
 
 ### 3.3 Track A 事件集
 
-Track A 事件集合（方向性；数值待冻结）限定为：
+Track A 事件集合限定为：
 
 | 事件 | 语义 | 来源 |
 |---|---|---|
@@ -104,11 +104,11 @@ Track A 事件集合（方向性；数值待冻结）限定为：
 | `MoveSelection` | 在候选窗口内按步移动选择（有符号增量） | 方向键 |
 | `MovePage` | 候选翻页（有符号页增量） | `-` / `=`、Page Up/Down |
 | `Escape` | 取消当前合成，清空未完成组合 | 键盘 |
-| `Reset` | 上下文重置（切换输入框/失焦/MoveSelection 后清记忆） | 宿主 |
+| `Reset` | 上下文重置（切换输入框 / 失焦）：清合成并清 `last_commit` 记忆 | 宿主 |
 
-每个事件带宿主注入的 `now_ms`（单调逻辑时间）。`Char` 只承载**无修饰**可打印字符；`Modifiers` 不在 Rust 解释（§6）。`Reset` 与 `Escape` 的区别：`Escape` 清未完成组合但**不清** last_commit 记忆；`Reset` 清合成且清记忆（对应引擎 `reset()`）。
+每个事件带宿主注入的 `now_ms`（单调逻辑时间）。`Char` 只承载**无修饰**可打印字符；`Modifiers` 不在 Rust 解释（§6）。`Reset` 与 `Escape` 的区别：`Escape` 清未完成组合但**保留** `last_commit` 记忆（对应 `Engine::handle(KeyEvent::Escape)`）；`Reset` 清合成**并清** `last_commit` 记忆（对应引擎 `reset()`）。`MoveSelection` / `MovePage` **不隐式清任何记忆**。
 
-`MoveSelection` / `MovePage` 的候选窗口语义：Rust 拥有候选顺序与分页，因此这两个事件由 Rust 解释，映射到帧内候选窗口；宿主只负责把按键/手势归一化并传入有符号增量。窗口容量（分页页大小）进入 config，数值待冻结。
+`MoveSelection` / `MovePage` 的候选窗口语义：分页与高亮状态由 FFI 的 `LxHostInner` 拥有；候选窗口通过**既有的** `Engine::candidates(offset, limit)` 取得；`MoveSelection` / `MovePage` **在 FFI 层处理**，把有符号增量作用到 `window_start` / `highlight` 后，再以**绝对下标**驱动既有 `Space` / `Select` 路径。**不新增 `Engine::KeyEvent` 变体**。`Space` / `Select` 保持引擎现有的绝对候选下标语义。越界 / `delta == 0` 返回 `OK` 且状态不变，**不新增 status**。宿主只负责把按键 / 手势归一化并传入有符号增量；窗口容量（分页页大小）由 config 的 `page_size` 决定（§14）。
 
 ### 3.4 Frame：语义快照
 
@@ -124,7 +124,8 @@ Frame 是调用期间有效的语义快照，不是 Rust 内部 `Frame` 的直�
 - `candidates`：结构化候选列表，每项 `{ kind, key_span, text, source }`：
   - `kind ∈ { Sentence, Word, Char, Raw, Completion }`（与引擎 `CandidateKind` 同名同义）。
   - `key_span`：该候选覆盖的剩余键数。
-  - `text`：UTF-8 字节；`source ∈ { Static, User, Owned }`，宿主一律不释放。
+  - `text`：UTF-8 字节；`source ∈ { Static=0, Owned=1 }`（**无 `User`**；Track A 不存在 Provider / 用户来源候选），宿主一律不释放。
+- `window_start` / `highlight`：Frame 的**语义字段**。`window_start` 是当前候选窗口在全量候选序列中的起始**绝对**下标，`highlight` 是当前高亮候选的**绝对**下标；二者由 FFI 的 `LxHostInner` 拥有并随分页 / 选择移动更新，帧只承载其语义快照（§14 (9)）。
 - `commit`：可选。非空表示本次调用产生一次上屏文本；宿主把该文本写入目标应用。
 - `has_more` / `truncated`：候选是否还有更多（分页）、合成是否因按键上限（48 键，引擎现有实现常量，**非 ABI 冻结值**）被截断。
 - `persist_hint`：为真表示宿主应在下一个空闲点调 `persist`（§10）。
@@ -137,13 +138,14 @@ Frame 为语义快照的核心后果（写给宿主）：**commit 与 preedit �
 第一版只保留（`docs/superpowers/specs/2026-10-04-ffi-design.md` §3）：
 
 ```text
-lx_host_create(config, callbacks, &host)
+lx_host_create(config, &host)
 lx_host_process(host, event, &frame)
 lx_host_persist(host)
 lx_host_maintain(host, now_ms, &frame)
 lx_host_destroy(host)
 ```
 
+- 第一版 `lx_host_create` **不带 `callbacks` 参数**；Track A **不含 callbacks**（§14 (5)），未来 v2 才引入。
 - `persist` / `maintain` 延续宿主驱动原则：Rust 不读时钟、不起线程、不自行落盘 timer。
 - `maintain` 用于空闲维护（学习表防抖落盘、容量淘汰、`persist_hint` 回传）。
 - 第一版 **不含 `deliver`**；Provider request/result 不进 Track A。
@@ -154,7 +156,7 @@ lx_host_destroy(host)
 
 ### 3.7 错误分类与退化
 
-ABI status 至少包括 `OK`、`INVALID_ARGUMENT`、`INVALID_UTF8`、`INVALID_EVENT`、`STALE_RESULT`（后续版本用）、`NOT_FOUND`、`BACKPRESSURE`、`TRANSACTION_REJECTED`（后续版本用）、`INTERNAL`。
+ABI status 至少包括 `OK`、`INVALID_ARGUMENT`、`INVALID_UTF8`、`INVALID_EVENT`、`STALE_RESULT`、`NOT_FOUND`、`BACKPRESSURE`、`TRANSACTION_REJECTED`、`INTERNAL`。Track A **当前不产生** `STALE_RESULT` 与 `TRANSACTION_REJECTED`；二者保留编号（§14 (6)）供 ABI 向前兼容，宿主仍必须识别并安全处理。
 
 退化原则：
 
@@ -392,19 +394,19 @@ destroyed
 2. **Frame / candidate / preedit 的完整布局**：字段顺序、宽度、对齐、`key_span` 类型、`source`/`kind` 枚举值。
 3. **版本字段与 ABI 兼容策略**：`version` 语义、`size` 不匹配时的接受/拒绝规则。
 4. **config 字段**：分页页大小、词典路径、学习目录、初始 scheme；Track A 不得含 Provider/AI 字段。
-5. **`callbacks` 是否保留**：第一版 `create` 的 `callbacks` 参数去留。
+5. **`callbacks` 是否保留**：已决议——第一版 `create` 的 `callbacks` 参数**删除**（见 (5)）。
 6. **错误 code 表**：§3.7 各 status 与 `stage` 的完整映射。
 7. **cbindgen 生成流程**：头文件生成与校验如何进 CI。
 8. **`Reset` / `Escape` 记忆语义**：与引擎 `reset()` / `Escape` 行为逐值对齐的确认。
 9. **`MoveSelection` / `MovePage` 的窗口语义**：窗口容量与 Rust/宿主职责划分确认。
 
-本规格其余各节（边界、生命周期、隐私、性能、验收）不依赖上述数值即可审阅；数值冻结只影响 §3 的落地形式，不改变其语义与约束。
+本规格其余各节（边界、生命周期、隐私、性能、验收）不依赖上述数值即可审阅；§14 的冻结记录**补充并收口正文**，正文按本记录解释。
 
 ### 14.1 冻结决议记录（2026-10-06，方案 A）
 
 - **确认人**：用户，2026-10-06 会话中明确选择**方案 A**，逐项确认下列 1–9 项。
 - 状态：**已冻结**。§14 门槛 9 项全部关闭，Task 0 出口达成；实现阶段一律按本记录取值，**不得自行发明数值**。
-- 冻结只落地 §3 的数值形式，不改变 §3 的语义与约束。
+- 冻结记录**补充并收口正文**；正文与冻结记录冲突时，以本记录为准。
 
 #### (1) 事件 tag 全表（`u32`，`lx_event.kind`）
 
@@ -467,6 +469,8 @@ destroyed
 
 #### (4) config（`lx_host_config`）
 
+`lx_host_config`（size **48**，align **8**，`#[repr(C)]`）：`size`/`version`（各 `uint32_t`，偏移 0/4）+ `dict_path`/`learn_dir`（各 `lx_bytes` 16，偏移 8/24）+ `page_size`/`scheme`（各 `uint32_t`，偏移 40/44）。
+
 - `dict_path`：**绝对路径**、`lx_bytes`、UTF-8、非 NUL。
 - `learn_dir`：**绝对路径**、`lx_bytes`、UTF-8、非 NUL；**空**（`len == 0`）表示不启用 learner。
 - `page_size`：默认 **9**，有效范围 **1..64**。
@@ -487,7 +491,7 @@ destroyed
 
 - 配置：`core/crates/ffi/cbindgen.toml`。
 - 生成物：`core/crates/ffi/include/lingxi_track_a.h`。
-- **钉定 cbindgen 版本**；CI 生成后 `git diff --exit-code` 校验 committed 头文件与源一致。
+- cbindgen **版本由 `core/Cargo.lock` / `cargo metadata` 实际锁定**（本文不写具体版本号）；CI 在 pinned toolchain 环境执行生成，并以 `git diff --exit-code` 校验 committed 头文件与源一致。
 - 布局测试断言每个 `#[repr(C)]` struct 的 `size` / `align` / 字段 `offset`。
 
 #### (8) `Reset` / `Escape` 记忆语义

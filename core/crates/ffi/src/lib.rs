@@ -5,11 +5,13 @@
 //! 必须写明不变量。
 //!
 //! Task 2a 建立 ABI 类型与冻结常量并生成 cbindgen 头文件；Task 2b 加入 [`decode`]
-//! 事件校验/解码；帧存储、生命周期与 `process` 实现留给后续任务。
+//! 事件校验/解码；Task 2c 加入 [`frame`] 拥有型帧快照存储；生命周期与 `process`
+//! 实现留给后续任务。
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod abi;
 pub mod decode;
+pub mod frame;
 
 pub use abi::{
     LX_ABI_VERSION, LX_CAND_KIND_CHAR, LX_CAND_KIND_COMPLETION, LX_CAND_KIND_RAW,

@@ -13,9 +13,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use ai::{
-    AiError, AiRuntime, AppliedEdit, Continuation, Cursor, Delivery, EditTransaction, FailureCode,
-    FinalOrigin, FinalText, Generation, Intent, IntentKind, LanguageModelProvider,
-    MAX_FAILURE_CODE_BYTES, MAX_VOICE_EFFECTS, MAX_VOICE_TEXT_BYTES, MockProvider,
+    AiError, AiRuntime, AppliedEdit, BoundaryKind, BoundarySignal, CandidateDigest, CandidateId,
+    CandidateItem, CandidateKind, CandidateSnapshot, CompositionRevision, Confidence, ContextBuffer,
+    ContextRevision, ContextSegment, ContextWindow, Continuation, Cursor, Delivery, EditTransaction,
+    FailureCode, FinalOrigin, FinalText, Generation, Intent, IntentKind, LanguageModelProvider,
+    MAX_CANDIDATE_ITEMS, MAX_CONTEXT_BYTES, MAX_CONTEXT_SEGMENTS, MAX_FAILURE_CODE_BYTES,
+    MAX_VOICE_EFFECTS, MAX_VOICE_TEXT_BYTES, MockProvider,
     PendingTransaction, PrivacyContext, PrivacyPolicy, ProviderCapabilities, ProviderRequest,
     ProviderResult, ProviderStatus, ProviderUsage, RejectReason, RequestId, RequestPrivacy,
     RouteDecision, SchedulerConfig, SchedulerEffect, Sequence, SessionId, SessionSummary, Source,
@@ -32,7 +35,53 @@ fn identifier_types_round_trip_through_new_and_get() {
     assert_eq!(SessionId::new(11).get(), 11);
     assert_eq!(Sequence::new(13).get(), 13);
     assert_eq!(RequestId::new(17).get(), 17);
+    assert_eq!(CandidateId::new(23).get(), 23);
+    assert_eq!(CandidateDigest::new(29).get(), 29);
+    assert_eq!(CompositionRevision::new(31).get(), 31);
+    assert_eq!(Confidence::new(10_000).unwrap().get(), 10_000);
     assert_eq!(TransactionId::new(19).get(), 19);
+}
+
+#[test]
+fn candidate_and_context_contracts_construct_at_root() {
+    let item = CandidateItem::new(
+        CandidateId::new(1),
+        "你好".to_owned(),
+        2,
+        CandidateKind::Word,
+        0,
+    );
+    let snapshot = CandidateSnapshot::new(
+        Generation::new(1),
+        CompositionRevision::new(1),
+        ContextRevision::new(0),
+        "nihao".to_owned(),
+        vec![item],
+    )
+    .unwrap();
+    assert_eq!(snapshot.candidates().len(), 1);
+
+    let mut context = ContextBuffer::new(SessionId::new(1));
+    context
+        .append(ContextSegment::new(
+            "你好".to_owned(),
+            Source::Keyboard,
+            Generation::new(1),
+        ))
+        .unwrap();
+    let window: ContextWindow = context.snapshot();
+    assert_eq!(window.bytes(), "你好".len());
+    let signal = BoundarySignal::new(
+        BoundaryKind::QuietPeriod,
+        123,
+        ai::TextTarget::new(SessionId::new(1), Cursor::new(0, 0), Cursor::new(0, 2)),
+        false,
+    );
+    assert_eq!(signal.now_ms(), 123);
+    assert_eq!(window.revision(), ContextRevision::new(1));
+    assert_eq!(MAX_CANDIDATE_ITEMS, 512);
+    assert_eq!(MAX_CONTEXT_BYTES, 4096);
+    assert_eq!(MAX_CONTEXT_SEGMENTS, 64);
 }
 
 // --- 枚举与纯数据 -------------------------------------------------------

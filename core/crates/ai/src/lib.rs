@@ -16,7 +16,9 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+mod candidate;
 mod constants;
+mod context;
 mod continuation;
 mod error;
 mod privacy;
@@ -29,8 +31,18 @@ mod transaction;
 mod types;
 mod voice;
 
+pub use candidate::{
+    CandidateItem, CandidateKind, CandidateReorder, CandidateReorderError, CandidateSnapshot,
+    CandidateSnapshotError,
+};
 pub use constants::{
-    MAX_FAILURE_CODE_BYTES, MAX_VOICE_EFFECTS, MAX_VOICE_TEXT_BYTES, VOICE_FINAL_TIMEOUT_MS,
+    MAX_CANDIDATE_ITEMS, MAX_CANDIDATE_TEXT_BYTES, MAX_CONFIDENCE_BPS, MAX_CONTEXT_BYTES,
+    MAX_CONTEXT_SEGMENTS, MAX_FAILURE_CODE_BYTES, MAX_PHONETIC_BYTES, MAX_REORDER_IDS,
+    MAX_VOICE_EFFECTS, MAX_VOICE_TEXT_BYTES, VOICE_FINAL_TIMEOUT_MS,
+};
+pub use context::{
+    BoundaryKind, BoundarySignal, ContextBuffer, ContextClearReason, ContextError, ContextRevision,
+    ContextSegment, ContextWindow, TextTarget,
 };
 pub use continuation::Continuation;
 pub use error::AiError;
@@ -44,8 +56,9 @@ pub use transaction::{
     AppliedEdit, Cursor, EditTransaction, PendingTransaction, TargetSnapshot, TransactionId,
 };
 pub use types::{
-    Generation, Intent, IntentKind, PrivacyContext, ProviderRequest, ProviderResult,
-    ProviderStatus, ProviderUsage, RequestId, RequestPrivacy, Sequence, SessionId, Source, Track,
+    CandidateDigest, CandidateId, CompositionRevision, Confidence, ConfidenceError, Generation,
+    Intent, IntentKind, PrivacyContext, ProviderRequest, ProviderResult, ProviderStatus,
+    ProviderUsage, RequestId, RequestPrivacy, Sequence, SessionId, Source, TextDigest, Track,
 };
 
 // voice module — public types

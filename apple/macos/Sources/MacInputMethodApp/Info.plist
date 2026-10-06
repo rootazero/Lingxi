@@ -2,6 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- 输入法 bundle 的 IMK / TIS 契约。权威依据见 Task 5 报告 §契约依据：
+	     Apple IMKFR Table 3-1、InputMethodKit 文档，以及 rime/squirrel 的
+	     resources/Info.plist 与 ShikiSuen《macOS Input Method Development
+	     Guidelines for 2026》。 -->
+
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh_CN</string>
 	<key>CFBundleExecutable</key>
@@ -12,18 +17,70 @@
 	<string>6.0</string>
 	<key>CFBundleName</key>
 	<string>Lingxi</string>
+	<!-- 输入法是 .app 应用 bundle ⇒ APPL（不是 BNDL；BNDL 用于可加载 bundle，
+	     例如 input method 之外的可插拔组件）。TIS 只把 APPL bundle 当作输入源。 -->
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
+	<key>CFBundleSignature</key>
+	<string>????</string>
 	<key>CFBundleShortVersionString</key>
 	<string>0.1.0</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
+	<!-- 无 Dock / 无主菜单的后台 agent；候选窗用 NSPanel（非激活）。
+	     注意不用 LSBackgroundOnly：那会禁用一切窗口，候选面板将无法显示。 -->
+	<key>LSUIElement</key>
+	<true/>
+	<!-- 应用主体类 = NSApplication（不是 InputController）。IMK 输入控制器的类名
+	     由 InputMethodServerControllerClass 指定。 -->
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
-	<!-- IMKServer 连接名；InputMethodServer 读取此键。 -->
-	<key>InputMethodServerName</key>
+
+	<!-- IMK 连接名（NSConnection）。macOS 10.7+ 约定：<bundle id>_Connection。 -->
+	<key>InputMethodConnectionName</key>
+	<string>com.lingxi.inputmethod.TrackA_Connection</string>
+	<!-- IMKInputController 子类的 ObjC 运行时名。InputController.swift 上以
+	     @objc(LingxiInputController) 固定，避免依赖 Swift 模块名。 -->
+	<key>InputMethodServerControllerClass</key>
+	<string>LingxiInputController</string>
+
+	<!-- 输入源 ID（TIS）。 -->
+	<key>TISInputSourceID</key>
 	<string>com.lingxi.inputmethod.TrackA</string>
+	<key>TICapsLockLanguageSwitchCapable</key>
+	<true/>
+
+	<!-- 输入模式声明：简体拼音（Track A 只做简体全拼）。 -->
+	<key>ComponentInputModeDict</key>
+	<dict>
+		<key>tsInputModeListKey</key>
+		<dict>
+			<key>com.lingxi.inputmethod.TrackA.Hans</key>
+			<dict>
+				<key>TISInputSourceID</key>
+				<string>com.lingxi.inputmethod.TrackA.Hans</string>
+				<key>TISIntendedLanguage</key>
+				<string>zh-Hans</string>
+				<key>tsInputModeCharacterRepertoireKey</key>
+				<array>
+					<string>Hans</string>
+				</array>
+				<key>tsInputModeDefaultStateKey</key>
+				<true/>
+				<key>tsInputModeIsVisibleKey</key>
+				<true/>
+				<key>tsInputModePrimaryInScriptKey</key>
+				<true/>
+				<key>tsInputModeScriptKey</key>
+				<string>smSimpChinese</string>
+			</dict>
+		</dict>
+		<key>tsVisibleInputModeOrderedArrayKey</key>
+		<array>
+			<string>com.lingxi.inputmethod.TrackA.Hans</string>
+		</array>
+	</dict>
 </dict>
 </plist>

@@ -25,6 +25,7 @@ import RustHostBridgeFFI
 ///
 /// 边界 no-op（Select 越界、MoveSelection/MovePage 到头、无组合的数字）不会推进
 /// `generation`，因此按键被交还应用。
+@objc(LingxiInputController)
 public final class InputController: IMKInputController {
     /// 词库不可用提示（spec §9.4）。
     private static let dictionaryUnavailableMessage = "词库不可用"

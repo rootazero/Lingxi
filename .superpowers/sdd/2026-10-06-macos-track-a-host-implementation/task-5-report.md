@@ -4,7 +4,7 @@
 - Spec: `docs/superpowers/specs/2026-10-06-macos-track-a-host-design.md` §4 / §11
 - Branch: `docs/macos-track-a-design` @ `/Volumes/TBU/Workspace/Lingxi-macos-track-a-design`
 - HEAD before commit: `aa7706e`
-- 状态：Task 5 打包/IMK 契约实现完成；Swift/脚本/签名门全绿；bundle **安装与启动成功**，TIS **注册已确证**（出现在已安装输入源枚举中）；**本会话内未启用、真实输入可用性未验收**（见 §6 / §9.3 / §9.4）。
+- 状态：Task 5 打包/IMK 契约实现完成；词库资源契约已补齐；Swift/脚本/签名门全绿；bundle **安装与启动成功**，TIS **注册与当前会话选择已确证**，TextEdit 中已取得真实候选窗证据；完整目标应用/快捷键/视觉基准矩阵仍未验收（见 §10）。
 - 追加（2026-10-06，finishing）：补齐**顶层 TIS 输入源元数据键**（`InputMethodType`/`TISIntendedLanguage`/`tsInputMethodCharacterRepertoireKey`）并在打包脚本加契约断言；**Lingxi 已出现在「全部已安装输入源」枚举中**（`/tmp/list_tis_all`，`includeAllInstalled=true`）；而 **enabled-only** 枚举（`TISCreateInputSourceList(nil,false)`）仍只返回 SCIM——两者语义不同，见 §9.3。
 
 ## 1. 本次文件（Task 5）
@@ -69,14 +69,15 @@ SwiftPM（`Package.swift`）**没有 `.app` 产物类型**——只能声明 exe
 
 ## 5. 未做 / 不做
 
-- **未执行 `--install`**，即未把 bundle 复制进 `~/Library/Input Methods/`。
-- Task 6 不做（按指令）。未调用任何 agents。
+- 已执行 `--install`，bundle 已复制到 `~/Library/Input Methods/Lingxi.app`；本节旧的“未执行”记录由 §10 的后续实测更新。
+- 完整视觉基准和目标应用集成验收仍未完成；Task 6 不提前开始。
+- 未调用任何 agents。
 
 ## 6. 明确**未**声称的验证
 
-- **注册已确证、启用未确证**：`com.lingxi.inputmethod.TrackA` 已出现在 TIS 的**已安装**输入源枚举中（`includeAllInstalled=true`，见 §9.3），故「未登记」不成立；但**未**在真实 macOS 26 环境通过「系统设置 → 键盘 → 文字输入 → 输入法」添加/启用「Lingxi」，也**未**在**当前会话**内让 `TISSelectInputSource` 成功（实测返回 `-50`，见 §9.3），即未验证它作为**已启用**输入源出现在用户启用列表并完成切换。
-- **未声称输入法实际可用**：未在 TextEdit 等目标应用实际打字、未验证候选窗 `NSPanel` 在真实屏幕显示、未做安全输入域行为验证。
-- 上述均为 Task 6 / 需真实 macOS 26 环境的手动/集成验收范畴（spec §11.3/§11.4）。本任务只交付**可安装的 bundle 制品与确定性打包流程**，并通过代码/脚本层门。
+- **注册与当前会话选择已确证**：`com.lingxi.inputmethod.TrackA` 已出现在 TIS 的已安装输入源枚举中，之后通过真实 System Settings / Carbon API 路径启用并选择 `com.lingxi.inputmethod.TrackA.Hans`，`TISSelectInputSource` 返回 `0`；这不等于完整目标应用矩阵已通过。
+- **已取得有限真实输入证据**：已在 TextEdit 实际输入并显示候选窗，且 `lsof` 证明加载了用户 `base.lx`；尚未据此声称完整目标应用、快捷键矩阵或视觉验收完成。
+- 上述仍属于 Task 5 的有限实测；完整目标应用、快捷键、安全输入域和视觉基准仍需真实 macOS 手动/集成验收（spec §11.3/§11.4）。
 
 ## 7. 计划 / 指令差异（需后续对账）
 
@@ -107,7 +108,7 @@ plan 文档 `docs/superpowers/plans/2026-10-06-macos-track-a-host-implementation
 - 已安装 bundle 的 plist 实测：`InputMethodType=Keyboard`、`TISIntendedLanguage=zh-Hans`。
 - `git diff --check` clean（exit 0）；`bash -n apple/macos/Scripts/build-input-method.sh` exit 0；禁用模式 grep（`Sources`/`Scripts`/`Tests`，模式 `@unchecked Sendable|fatalError|try!|as!|import SwiftUI|SwiftUI`）→ 0 命中。
 
-### 9.3 实测探针结果（关键，honest，已更正 2026-10-06）
+### 9.3 初始 TIS 探针结果（2026-10-06；后续真实启用结果见 §10）
 
 两个探针（源码 `/tmp/list_tis.swift` / `/tmp/list_tis_all.swift`，Carbon TIS；均过滤 id 含 `lingxi`/`SCIM`）：
 
@@ -133,13 +134,43 @@ id=com.lingxi.inputmethod.TrackA.Hans kind=TISTypeKeyboardInputMode mode=com.lin
 **结论（精确，不夸大）**：
 
 - **注册成立**：bundle 级输入源 `com.lingxi.inputmethod.TrackA`（kind `TISTypeKeyboardInputMethodModeEnabled`，localized `Lingxi`）与其模式 `com.lingxi.inputmethod.TrackA.Hans`（kind `TISTypeKeyboardInputMode`，`selectable=1`）**已被 TIS 识别为已安装输入源**——这是打包布局 + 顶层 TIS 元数据生效的直接证据。
-- **本会话未启用**：enabled-only 枚举（`false`）**只**返回 SCIM，Lingxi 不在其中，因此本会话内 `TISSelectInputSource` 对 Lingxi 返回 **`-50`**，切换无法完成。**这不等价于「未登记」**——`false` 是「只列已启用项」的过滤器，任何未启用输入源都必然缺席。此前若据 `false` 探针写成「Lingxi 未登记 / 不在 TIS 结果中」，是**把 enabled-only 误读为全部输入源**导致的错误结论，现予更正。
-- **启用路径**：需注销 / 重新登录，或在「系统设置 → 键盘 → 文字输入 → 输入法」手动添加并启用「Lingxi」，使 TIS 把该输入源写入已启用集合，之后 `TISSelectInputSource` 才可能成功。此步属 Task 6 / 真实 macOS 26 手动验收范畴。
-- **未声称**：不声称本会话内完成输入源激活，不声称可在目标应用实际打字，不声称候选窗已在真实屏幕显示，也不声称完成任何截图（视觉基准采集仍在 plan 的 Task 5，见 §7）。
+- **初始会话未启用**：以下 `-50` 结果是首次安装后、尚未完成系统设置启用时的基线；后续通过真实系统设置和 Carbon API 启用/选择成功，见 §10。enabled-only 枚举（`false`）当时**只**返回 SCIM，Lingxi 不在其中。**这不等价于「未登记」**——`false` 是「只列已启用项」的过滤器，任何未启用输入源都必然缺席。此前若据 `false` 探针写成「Lingxi 未登记 / 不在 TIS 结果中」，是**把 enabled-only 误读为全部输入源**导致的错误结论，现予更正。
+- **初始状态未声称**：以下“未完成输入源激活”的记录只描述首次安装时的基线；后续当前会话已完成启用/选择，真实 TextEdit 证据见 §10。
 
 ### 9.4 安装 / 启动 / 用户输入源设置恢复（2026-10-06）
 
 - **安装成功**：`bash Scripts/build-input-method.sh --no-build --install` → `INSTALL_EXIT=0`，bundle 落盘 `~/Library/Input Methods/Lingxi.app`（`Contents/{Info.plist,PkgInfo,MacOS/LingxiHost,Resources/,_CodeSignature}`）。
 - **启动成功**：host 进程（`LingxiHost`）可正常启动、不崩溃；本报告不声称其常驻或已作为输入法被系统调用。
 - **用户输入源设置已恢复**：复验 `~/Library/Preferences/com.apple.HIToolbox.plist` 的 `AppleEnabledInputSources`——仍只有用户原有条目（ABC / CharacterPaletteIM / ironwood / PressAndHold / PinyinKeyboard / SCIM Shuangpin / SCIM），**不含任何 Lingxi 条目**。即本次会话未把「启用 Lingxi」的副作用遗留在用户系统设置中；后续再测需重新手动启用。
-- **未做**：真实输入验收（目标应用实际打字、候选窗显示）与截图采集均未做。
+- **已完成的真实集成范围**：TextEdit 中的输入和候选窗已取得证据，运行时加载 `base.lx` 已由 `lsof` 复核。
+- **仍未做**：完整目标应用矩阵、快捷键矩阵、安全输入域行为与全套视觉基准采集。
+
+## 10. 词库资源契约与真实 TextEdit 证据（2026-10-06）
+
+### 10.1 资源契约
+
+`HostConfig.installedBundle()` 现在按以下顺序选择词库：
+
+1. 用户下载的 `~/Library/Application Support/Lingxi/dict/base.lx`；
+2. 安装 bundle 的 `Contents/Resources/seed.lx`；
+3. 两者都不可读时传递空路径，让 FFI 返回结构化的词库不可用错误。
+
+`base.lx` 可以由雾凇拼音来源构建，但 GPL 词库不进入安装 bundle；`build-input-method.sh` 只复制 `seed.lx` 和 `NOTICE-seed.txt`，并断言两者存在且 seed 非空。`HostConfigDictionaryTests` 覆盖 base 优先、seed 回退、资源缺失三条路径。
+
+### 10.2 构建与安装
+
+- `make base` 成功，`core/data/out/base.lx` 54,856,656 bytes，build id `0x43700b96fce0ba8a`。
+- `cargo build -p ffi --release --manifest-path core/Cargo.toml` 成功；执行前估算可回收内存 12.86 GiB，高于 4 GiB 门槛。
+- `bash apple/macos/Scripts/build-input-method.sh --install` 成功。
+- 安装 bundle Resources 实测只有 `seed.lx` 与 `NOTICE-seed.txt`，没有 `base.lx`。
+- `~/Library/Application Support/Lingxi/dict/base.lx` 与构建产物 SHA-256 均为 `e09a8a93d04066714457e331f4591bd9b564c885a8d60968c22f87b9192baa7b`。
+
+### 10.3 TextEdit 实测
+
+- 系统：macOS 27.0.1（Build 26A434），Apple M3 Max，内置 3024×1964 Retina。
+- 当前输入源：`com.lingxi.inputmethod.TrackA.Hans`。
+- TextEdit 输入 `zhongguo` 后，候选窗真实显示在编辑区附近，候选包含数字快捷键，首选为“就是中国”。
+- `lsof` 对运行中的 `/Users/zouguojun/Library/Input Methods/Lingxi.app/Contents/MacOS/LingxiHost` 实测显示已打开 `/Users/zouguojun/Library/Application Support/Lingxi/dict/base.lx`，大小 54,856,656 bytes。
+- Retina PNG 与元数据已保存到 `docs/eval/macos-track-a/README.md` 和 `docs/eval/macos-track-a/textedit-base-candidates.png`。
+
+这组证据证明词库不可用问题已修复，并证明真实宿主加载了 base.lx；Task 5 的完整快捷键、目标应用和视觉矩阵仍待完成，不能据此将整体验收标为 completed。

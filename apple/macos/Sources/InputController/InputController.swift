@@ -52,7 +52,7 @@ public final class InputController: IMKInputController {
         var bridge: RustHostBridge?
         var bridgeError: BridgeError?
         do {
-            bridge = try RustHostBridge(config: HostConfig.applicationSupport())
+            bridge = try RustHostBridge(config: HostConfig.installedBundle())
         } catch let error as BridgeError {
             bridgeError = error
         } catch {

@@ -25,16 +25,44 @@ public struct HostConfig: Equatable, Sendable {
         self.scheme = scheme
     }
 
-    /// 应用支持目录下的默认布局：`~/Library/Application Support/Lingxi/{dict,learn}`。
+    public static func dictionaryPath(
+        downloadedBase: String?,
+        bundledSeed: String?,
+        fileManager: FileManager = .default
+    ) -> String {
+        if let downloadedBase, fileManager.isReadableFile(atPath: downloadedBase) {
+            return downloadedBase
+        }
+        if let bundledSeed, fileManager.isReadableFile(atPath: bundledSeed) {
+            return bundledSeed
+        }
+        return ""
+    }
+
+    /// 安装 bundle 内置的 seed.lx 与用户学习目录。
     ///
-    /// Task 3 只提供位置，实际词库/学习数据的生成属于后续任务。
-    public static func applicationSupport() -> HostConfig {
+    /// 如果用户已经下载了合规的 `base.lx`，优先使用
+    /// `~/Library/Application Support/Lingxi/dict/base.lx`；否则使用打包在
+    /// `Contents/Resources/seed.lx` 内的离线词库。找不到 seed 时保留空路径，
+    /// 让 FFI 返回结构化的词库不可用错误，而不是把不存在的目录当作词库路径。
+    public static func installedBundle(bundle: Bundle = .main) -> HostConfig {
         let base = FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)
             .first?
             .appendingPathComponent("Lingxi", isDirectory: true)
+        let downloadedBase = base?
+            .appendingPathComponent("dict", isDirectory: true)
+            .appendingPathComponent("base.lx", isDirectory: false)
+        let bundledSeed = bundle.resourceURL?
+            .appendingPathComponent("seed.lx", isDirectory: false)
+        let fileManager = FileManager.default
+        let dictPath = dictionaryPath(
+            downloadedBase: downloadedBase?.path,
+            bundledSeed: bundledSeed?.path,
+            fileManager: fileManager
+        )
         return HostConfig(
-            dictPath: base?.appendingPathComponent("dict", isDirectory: true).path ?? "",
+            dictPath: dictPath,
             learnDir: base?.appendingPathComponent("learn", isDirectory: true).path ?? "",
             pageSize: 9,
             scheme: HostConfig.schemeQuanpin

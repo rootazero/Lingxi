@@ -284,3 +284,46 @@ final class FrameSnapshotContractTests: XCTestCase {
         XCTAssertEqual(frame.panelEchoText, "ni已上屏")
     }
 }
+
+/// 词库资源选择：下载的 Rime-derived base.lx 优先，bundle seed.lx 回退。
+final class HostConfigDictionaryTests: XCTestCase {
+    func testDownloadedBaseTakesPrecedenceOverBundledSeed() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let base = directory.appendingPathComponent("base.lx").path
+        let seed = directory.appendingPathComponent("seed.lx").path
+        XCTAssertTrue(FileManager.default.createFile(atPath: base, contents: Data([1])))
+        XCTAssertTrue(FileManager.default.createFile(atPath: seed, contents: Data([2])))
+
+        XCTAssertEqual(
+            HostConfig.dictionaryPath(downloadedBase: base, bundledSeed: seed),
+            base
+        )
+    }
+
+    func testBundledSeedIsUsedWhenDownloadedBaseIsMissing() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let seed = directory.appendingPathComponent("seed.lx").path
+        XCTAssertTrue(FileManager.default.createFile(atPath: seed, contents: Data([2])))
+
+        XCTAssertEqual(
+            HostConfig.dictionaryPath(
+                downloadedBase: directory.appendingPathComponent("missing.lx").path,
+                bundledSeed: seed
+            ),
+            seed
+        )
+    }
+
+    func testMissingDictionariesProduceEmptyPath() {
+        XCTAssertEqual(
+            HostConfig.dictionaryPath(downloadedBase: nil, bundledSeed: nil),
+            ""
+        )
+    }
+}

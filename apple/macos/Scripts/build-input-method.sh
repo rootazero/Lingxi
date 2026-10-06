@@ -47,6 +47,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PACKAGE_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"        # apple/macos
 REPO_ROOT="$(cd "${PACKAGE_DIR}/../.." && pwd)"      # 仓库根
 RUST_STATICLIB="${REPO_ROOT}/core/target/release/libffi.a"
+SEED_DICT="${REPO_ROOT}/core/data/out/seed.lx"
+SEED_NOTICE="${REPO_ROOT}/core/data/out/NOTICE-seed.txt"
 INFOPLIST_SRC="${PACKAGE_DIR}/Sources/MacInputMethodApp/Info.plist"
 
 CONFIGURATION="release"
@@ -77,6 +79,8 @@ step() { echo "==> $*"; }
 # 0) 前置检查：所有输入必须在场，否则明确失败（不静默降级）。
 # ---------------------------------------------------------------------------
 [[ -f "${INFOPLIST_SRC}" ]] || fail "缺少 Info.plist: ${INFOPLIST_SRC}"
+[[ -f "${SEED_DICT}" ]] || fail "缺少 seed.lx: ${SEED_DICT}。请先在 core/ 运行 make seed"
+[[ -f "${SEED_NOTICE}" ]] || fail "缺少 NOTICE-seed.txt: ${SEED_NOTICE}。请先在 core/ 运行 make seed"
 [[ -f "${PACKAGE_DIR}/Package.swift" ]] || fail "缺少 Package.swift: ${PACKAGE_DIR}/Package.swift"
 [[ -f "${RUST_STATICLIB}" ]] || fail "缺少 Rust staticlib: ${RUST_STATICLIB}
    Package.swift 以 archive 全路径链接该归档。请先构建（shell 中）:
@@ -106,8 +110,14 @@ mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
 
 cp "${EXECUTABLE}" "${APP_DIR}/Contents/MacOS/${EXECUTABLE_NAME}"
 chmod 0755 "${APP_DIR}/Contents/MacOS/${EXECUTABLE_NAME}"
+cp "${SEED_DICT}" "${APP_DIR}/Contents/Resources/seed.lx"
+cp "${SEED_NOTICE}" "${APP_DIR}/Contents/Resources/NOTICE-seed.txt"
 cp "${INFOPLIST_SRC}" "${APP_DIR}/Contents/Info.plist"
 printf 'APPL????' > "${APP_DIR}/Contents/PkgInfo"
+
+[[ -f "${APP_DIR}/Contents/Resources/seed.lx" ]] || fail "bundle 缺少 Resources/seed.lx"
+[[ -s "${APP_DIR}/Contents/Resources/seed.lx" ]] || fail "bundle 内 seed.lx 为空"
+[[ -f "${APP_DIR}/Contents/Resources/NOTICE-seed.txt" ]] || fail "bundle 缺少 Resources/NOTICE-seed.txt"
 
 # plist 必须是合法 XML plist，且关键 IMK 键在场。
 plutil -lint "${APP_DIR}/Contents/Info.plist" >/dev/null \

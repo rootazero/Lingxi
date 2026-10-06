@@ -5,6 +5,7 @@
 - Branch: `docs/macos-track-a-design` @ `/Volumes/TBU/Workspace/Lingxi-macos-track-a-design`
 - HEAD before commit: `aa7706e`
 - 状态：Task 5 打包/IMK 契约实现完成；Swift/脚本/签名门全绿；**真实 TIS 注册与系统输入法可用性未验证**（见 §6）。
+- 追加（2026-10-06，finishing）：补齐**顶层 TIS 输入源元数据键**（`InputMethodType`/`TISIntendedLanguage`/`tsInputMethodCharacterRepertoireKey`）并在打包脚本加契约断言；实测 `/tmp/list_tis` **仍排除 Lingxi**（见 §9）。
 
 ## 1. 本次文件（Task 5）
 
@@ -85,3 +86,36 @@ plan 文档 `docs/superpowers/plans/2026-10-06-macos-track-a-host-implementation
 
 - Commit message: `feat(apple/macos): package installable input method bundle`
 - 仅 stage Task 5 文件（`.gitignore`、`Info.plist`、`InputMethodServer.swift`、`InputController.swift`、`Scripts/build-input-method.sh`）与相关生成文档（本 report、`progress.md`）；**不含** `dist/`、`.build/`。
+
+## 9. 顶层 TIS 元数据补齐 + 实测探针（2026-10-06，finishing）
+
+### 9.1 改动（why）
+
+上一轮只声明了 `TISInputSourceID` + 模式级 `ComponentInputModeDict`，**缺顶层 TIS 登记契约键**。TIS 用顶层键把 bundle 归入语言脚本、判定输入源类型并纳入候选排序；缺任一键时 TIS 可能根本不把 bundle 当作输入源（不进入 `TISCreateInputSourceList` 的可选项）。本轮在 `apple/macos/Sources/MacInputMethodApp/Info.plist` 顶层补齐：
+
+- `InputMethodType = Keyboard`（键盘输入法，区别于输入板/handwriting 类输入源）。
+- `TISIntendedLanguage = zh-Hans`（把输入源归入「简体中文」脚本）。
+- `tsInputMethodCharacterRepertoireKey = [Hans, Latn]`（顶层字符集：简体汉字 + 拉丁，支持中英混输；模式级 `ComponentInputModeDict` 的 Track A 仍只声明 `Hans`）。
+
+`Scripts/build-input-method.sh` 新增对应断言（组装后读 dist plist）：四个 TIS 键必须非空，`TISIntendedLanguage == zh-Hans`、`InputMethodType == Keyboard`、`tsInputMethodCharacterRepertoireKey` 必须同时含 `Hans` 与 `Latn`，否则 `fail`。防止 plist 与脚本契约漂移。
+
+### 9.2 Gates（真实运行结果，2026-10-06）
+
+- `cd apple/macos && swift test` → **83/0 failures**（PanelGeometry 15、KeyEventNormalizer 32、HostSupport 8、ClientSession 8、BridgeTests 20；逐 bundle 摘要确认，`SWIFT_TEST_EXIT=0`）。
+- `bash Scripts/build-input-method.sh`（默认 release）→ `BUILD_EXIT=0`：`Build complete! (2.71秒)`；组装 `dist/Lingxi.app`；TIS 契约键断言通过；`Signature=adhoc`，`codesign --verify --strict` 通过；未安装。
+- `bash Scripts/build-input-method.sh --no-build --install` → `INSTALL_EXIT=0`：复用 `.build/out/Products/Release/LingxiHost`，重组装 + ad-hoc 签名，复制到 `~/Library/Input Methods/Lingxi.app`。
+- 已安装 bundle 的 plist 实测：`InputMethodType=Keyboard`、`TISIntendedLanguage=zh-Hans`。
+- `git diff --check` clean（exit 0）；`bash -n apple/macos/Scripts/build-input-method.sh` exit 0；禁用模式 grep（`Sources`/`Scripts`/`Tests`，模式 `@unchecked Sendable|fatalError|try!|as!|import SwiftUI|SwiftUI`）→ 0 命中。
+
+### 9.3 实测探针结果（关键，honest）
+
+探针 `/tmp/list_tis`（Carbon `TISCreateInputSourceList(nil, false)`，枚举全部输入源，过滤 id 含 `lingxi`/`SCIM`）。源码 `/tmp/list_tis.swift`。
+
+**安装前后输出完全相同，均只列出系统 SCIM，不含 Lingxi**：
+
+```
+id=com.apple.inputmethod.SCIM.Shuangpin kind=TISTypeKeyboardInputMode mode=com.apple.inputmethod.SCIM.Shuangpin localized=Shuangpin – Simplified selectable=1
+id=com.apple.inputmethod.SCIM kind=TISTypeKeyboardInputMethodModeEnabled mode= localized=Chinese, Simplified selectable=0
+```
+
+**结论（不夸大）**：即便 bundle 已通过 `--install` 落到 `~/Library/Input Methods/Lingxi.app` 且顶层 TIS 元数据齐全，**TIS 当前注册缓存仍不包含 `com.lingxi.inputmethod.TrackA`**——它不出现在 `TISCreateInputSourceList` 结果中。可能原因（未逐一确证）：TIS 输入源缓存需注销/重新登录或触发重扫才刷新；或仍有未满足的登记前置条件。**本报告不声称 Lingxi 已被 TIS 注册、不声称可用于实际输入**。真实注册与可用性仍归 Task 6 / 真实 macOS 26 手动验收。

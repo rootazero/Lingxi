@@ -126,6 +126,22 @@ plist_exe="$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "${APP_DIR}/
 [[ "${plist_exe}" == "${EXECUTABLE_NAME}" ]] \
   || fail "CFBundleExecutable 期望 '${EXECUTABLE_NAME}'，实际 '${plist_exe}'"
 
+# TIS 登记契约键不得漂移（缺任一项 TIS 可能不把 bundle 当作输入源）。
+# 证据/背景见 .superpowers/sdd/2026-10-06-macos-track-a-host-implementation/task-5-report.md §9。
+for key in TISInputSourceID TISIntendedLanguage InputMethodType tsInputMethodCharacterRepertoireKey; do
+  value="$(/usr/libexec/PlistBuddy -c "Print :${key}" "${APP_DIR}/Contents/Info.plist" 2>/dev/null || true)"
+  [[ -n "${value}" ]] || fail "Info.plist 缺少 TIS 登记契约键: ${key}"
+done
+plist_lang="$(/usr/libexec/PlistBuddy -c "Print :TISIntendedLanguage" "${APP_DIR}/Contents/Info.plist")"
+[[ "${plist_lang}" == "zh-Hans" ]] \
+  || fail "TISIntendedLanguage 期望 'zh-Hans'，实际 '${plist_lang}'"
+plist_type="$(/usr/libexec/PlistBuddy -c "Print :InputMethodType" "${APP_DIR}/Contents/Info.plist")"
+[[ "${plist_type}" == "Keyboard" ]] \
+  || fail "InputMethodType 期望 'Keyboard'，实际 '${plist_type}'"
+plist_repertoire="$(/usr/libexec/PlistBuddy -c "Print :tsInputMethodCharacterRepertoireKey" "${APP_DIR}/Contents/Info.plist")"
+[[ "${plist_repertoire}" == *Hans* && "${plist_repertoire}" == *Latn* ]] \
+  || fail "tsInputMethodCharacterRepertoireKey 期望含 Hans + Latn，实际 '${plist_repertoire}'"
+
 # ---------------------------------------------------------------------------
 # 3) ad-hoc 签名（TIS 只会加载已签名的 bundle）。
 # ---------------------------------------------------------------------------

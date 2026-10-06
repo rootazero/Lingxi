@@ -45,10 +45,24 @@
 	     @objc(LingxiInputController) 固定，避免依赖 Swift 模块名。 -->
 	<key>InputMethodServerControllerClass</key>
 	<string>LingxiInputController</string>
+	<!-- 输入法类型：键盘输入法（非手写/非输入板）。TIS 以此与输入板类输入源区分。 -->
+	<key>InputMethodType</key>
+	<string>Keyboard</string>
 
 	<!-- 输入源 ID（TIS）。 -->
 	<key>TISInputSourceID</key>
 	<string>com.lingxi.inputmethod.TrackA</string>
+	<!-- 顶层预期语言。TIS 用它把输入源归入「简体中文」脚本并在候选排序/语言切换中定位。
+	     缺此键时 TIS 无法把 bundle 归入任何语言脚本，输入源不会出现在可选项列表。 -->
+	<key>TISIntendedLanguage</key>
+	<string>zh-Hans</string>
+	<!-- 顶层字符集声明（Hans + Latn：简体汉字 + 拉丁字母，支持中英混输）。
+	     模式级（ComponentInputModeDict）Track A 只声明 Hans（简体全拼）。 -->
+	<key>tsInputMethodCharacterRepertoireKey</key>
+	<array>
+		<string>Hans</string>
+		<string>Latn</string>
+	</array>
 	<key>TICapsLockLanguageSwitchCapable</key>
 	<true/>
 

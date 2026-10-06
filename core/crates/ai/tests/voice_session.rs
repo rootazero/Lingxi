@@ -375,7 +375,7 @@ fn keyboard_timer_survives_voice_generation_bump() {
 
 #[test]
 fn voice_rewrite_result_after_new_session_is_stale_session() {
-    use ai::VoiceOutcome;
+    use ai::{DeliveryOutcome, VoiceOutcome};
     // 旧会话 Track C 精炼已发出，新会话 Start 后结果到达 → Dropped(StaleSession)
     let ctx = PrivacyContext {
         allow_cloud: true,
@@ -414,7 +414,7 @@ fn voice_rewrite_result_after_new_session_is_stale_session() {
     assert!(
         matches!(
             delivery.outcome,
-            VoiceOutcome::Dropped(DropReason::StaleSession)
+            DeliveryOutcome::Voice(VoiceOutcome::Dropped(DropReason::StaleSession))
         ),
         "old session result must be StaleSession, got {:?}",
         delivery.outcome

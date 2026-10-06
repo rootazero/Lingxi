@@ -16,15 +16,16 @@ use ai::{
     AiError, AiRuntime, AppliedEdit, BoundaryKind, BoundarySignal, CandidateDigest, CandidateId,
     CandidateItem, CandidateKind, CandidateSnapshot, CompositionRevision, Confidence,
     ContextBuffer, ContextRevision, ContextSegment, ContextWindow, Continuation, Cursor, Delivery,
-    EditTransaction, FailureCode, FinalOrigin, FinalText, Generation, Intent, IntentKind,
-    LanguageModelProvider, MAX_CANDIDATE_ITEMS, MAX_CONTEXT_BYTES, MAX_CONTEXT_SEGMENTS,
-    MAX_FAILURE_CODE_BYTES, MAX_VOICE_EFFECTS, MAX_VOICE_TEXT_BYTES, MockProvider,
-    PendingTransaction, PrivacyContext, PrivacyPolicy, ProviderCapabilities, ProviderOutput,
-    ProviderRequest, ProviderResult, ProviderStatus, ProviderUsage, RejectReason, RequestId,
-    RequestPrivacy, RouteDecision, SchedulerConfig, SchedulerEffect, Sequence, SessionId,
-    SessionSummary, Source, TargetSnapshot, Track, TransactionId, VOICE_FINAL_TIMEOUT_MS,
-    VoiceEffect, VoiceFailure, VoiceFrame, VoiceInput, VoiceOutcome, VoicePayload, VoiceRejection,
-    VoiceResource, VoiceStage, VoiceState, VoiceStats, normalize_final, sanitize_for_cloud,
+    DeliveryOutcome, EditTransaction, FailureCode, FinalOrigin, FinalText, Generation, Intent,
+    IntentKind, LanguageModelProvider, MAX_CANDIDATE_ITEMS, MAX_CONTEXT_BYTES,
+    MAX_CONTEXT_SEGMENTS, MAX_FAILURE_CODE_BYTES, MAX_VOICE_EFFECTS, MAX_VOICE_TEXT_BYTES,
+    MockProvider, PendingTransaction, PrivacyContext, PrivacyPolicy, ProviderCapabilities,
+    ProviderOutput, ProviderRequest, ProviderResult, ProviderStatus, ProviderUsage, RejectReason,
+    RequestId, RequestPrivacy, RouteDecision, SchedulerConfig, SchedulerEffect, Sequence,
+    SessionId, SessionSummary, Source, TargetSnapshot, Track, TransactionId,
+    VOICE_FINAL_TIMEOUT_MS, VoiceEffect, VoiceFailure, VoiceFrame, VoiceInput, VoiceOutcome,
+    VoicePayload, VoiceRejection, VoiceResource, VoiceStage, VoiceState, VoiceStats,
+    normalize_final, sanitize_for_cloud,
 };
 
 // --- 标识类型 -----------------------------------------------------------
@@ -502,7 +503,10 @@ fn cloud_track_c_failed_and_timed_out_fallback_to_original_phone_text() {
     let delivery = runtime
         .deliver(failed)
         .expect("failed delivery must succeed");
-    assert!(matches!(delivery.outcome, VoiceOutcome::ProviderFailed));
+    assert!(matches!(
+        delivery.outcome,
+        DeliveryOutcome::Voice(VoiceOutcome::ProviderFailed)
+    ));
     let final_text = delivery
         .effects
         .iter()
@@ -550,7 +554,10 @@ fn cloud_track_c_failed_and_timed_out_fallback_to_original_phone_text() {
     let delivery = runtime
         .deliver(timed_out)
         .expect("timeout delivery must succeed");
-    assert!(matches!(delivery.outcome, VoiceOutcome::ProviderTimedOut));
+    assert!(matches!(
+        delivery.outcome,
+        DeliveryOutcome::Voice(VoiceOutcome::ProviderTimedOut)
+    ));
     let final_text = delivery
         .effects
         .iter()

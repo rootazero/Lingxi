@@ -50,7 +50,7 @@ pub use privacy::{PrivacyPolicy, RejectReason, RouteDecision, sanitize_for_cloud
 pub use provider::{LanguageModelProvider, MockProvider, OperationKind, ProviderCapabilities};
 
 pub use runtime::AiRuntime;
-pub use runtime::deliver::Delivery;
+pub use runtime::deliver::{CandidateDeliveryOutcome, Delivery, DeliveryOutcome};
 pub use scheduler::{SchedulerConfig, SchedulerEffect};
 pub use transaction::{
     AppliedEdit, Cursor, EditTransaction, PendingTransaction, TargetSnapshot, TransactionId,

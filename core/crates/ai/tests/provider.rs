@@ -1,10 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use ai::{
-    AiError, AiRuntime, DropReason, FailureCode, FinalOrigin, FinalText, Generation, Intent,
-    IntentKind, LanguageModelProvider, MockProvider, PrivacyContext, ProviderCapabilities,
-    ProviderOutput, ProviderRequest, ProviderResult, ProviderStatus, ProviderUsage, RequestId,
-    RequestPrivacy, SchedulerConfig, SchedulerEffect, Source, Track, VoiceOutcome,
+    AiError, AiRuntime, DeliveryOutcome, DropReason, FailureCode, FinalOrigin, FinalText,
+    Generation, Intent, IntentKind, LanguageModelProvider, MockProvider, PrivacyContext,
+    ProviderCapabilities, ProviderOutput, ProviderRequest, ProviderResult, ProviderStatus,
+    ProviderUsage, RequestId, RequestPrivacy, SchedulerConfig, SchedulerEffect, Source, Track,
+    VoiceOutcome,
 };
 
 fn text_entry(source: Source, text: &str) -> Intent {
@@ -137,7 +138,7 @@ fn generation_must_match_before_visible_state_changes() {
     assert!(
         matches!(
             delivery.outcome,
-            VoiceOutcome::Dropped(DropReason::StaleGeneration)
+            DeliveryOutcome::Voice(VoiceOutcome::Dropped(DropReason::StaleGeneration))
         ),
         "got {:?}",
         delivery.outcome
@@ -163,7 +164,7 @@ fn generation_must_match_before_visible_state_changes() {
         .expect("old generation must be dropped");
     assert!(matches!(
         stale.outcome,
-        VoiceOutcome::Dropped(DropReason::StaleGeneration)
+        DeliveryOutcome::Voice(VoiceOutcome::Dropped(DropReason::StaleGeneration))
     ));
     assert!(stale.effects.is_empty());
 
@@ -201,7 +202,10 @@ fn voice_track_b_delivery_survives_later_voice_generation_change() {
     let delivery = runtime
         .deliver(success(&request, "语音结果"))
         .expect("matching registry record must accept result");
-    assert!(matches!(delivery.outcome, VoiceOutcome::Applied));
+    assert!(matches!(
+        delivery.outcome,
+        DeliveryOutcome::Voice(VoiceOutcome::Applied)
+    ));
     assert_eq!(
         runtime.continuation().expect("voice Track B output").text,
         "语音结果"
@@ -377,7 +381,10 @@ fn deliver_reclaims_request_record_on_completion() {
         ProviderUsage::default(),
     );
     let delivery = runtime.deliver(result).expect("must succeed");
-    assert!(matches!(delivery.outcome, VoiceOutcome::Applied));
+    assert!(matches!(
+        delivery.outcome,
+        DeliveryOutcome::Voice(VoiceOutcome::Applied)
+    ));
     // 同一 request_id 再次 deliver → ProviderRequestNotFound
     let dup = ProviderResult::new(
         req.request_id(),
@@ -412,7 +419,7 @@ fn deliver_stale_generation_returns_dropped_not_err() {
     assert!(
         matches!(
             delivery.outcome,
-            VoiceOutcome::Dropped(DropReason::StaleGeneration)
+            DeliveryOutcome::Voice(VoiceOutcome::Dropped(DropReason::StaleGeneration))
         ),
         "got {:?}",
         delivery.outcome
@@ -476,9 +483,18 @@ fn request_identity_reclaims_registry_and_slot_on_success_failure_timeout_and_ca
             ))
             .expect("ok");
         match label {
-            "succeeded" => assert!(matches!(delivery.outcome, VoiceOutcome::Applied)),
-            "failed" => assert!(matches!(delivery.outcome, VoiceOutcome::ProviderFailed)),
-            "timed_out" => assert!(matches!(delivery.outcome, VoiceOutcome::ProviderTimedOut)),
+            "succeeded" => assert!(matches!(
+                delivery.outcome,
+                DeliveryOutcome::Voice(VoiceOutcome::Applied)
+            )),
+            "failed" => assert!(matches!(
+                delivery.outcome,
+                DeliveryOutcome::Voice(VoiceOutcome::ProviderFailed)
+            )),
+            "timed_out" => assert!(matches!(
+                delivery.outcome,
+                DeliveryOutcome::Voice(VoiceOutcome::ProviderTimedOut)
+            )),
             _ => unreachable!(),
         }
         // 同一 request_id 再次 deliver → NotFound（record 已由 deliver 回收，无 active session）
@@ -574,7 +590,7 @@ fn reclaiming_old_request_identity_preserves_replacement_slot() {
         .expect("old generation must be dropped");
     assert!(matches!(
         stale.outcome,
-        VoiceOutcome::Dropped(DropReason::StaleGeneration)
+        DeliveryOutcome::Voice(VoiceOutcome::Dropped(DropReason::StaleGeneration))
     ));
 
     // req2 remains deliverable after the stale result.
@@ -589,7 +605,10 @@ fn reclaiming_old_request_identity_preserves_replacement_slot() {
     let delivery = runtime
         .deliver(new_result)
         .expect("req2 must still be deliverable");
-    assert!(matches!(delivery.outcome, VoiceOutcome::Applied));
+    assert!(matches!(
+        delivery.outcome,
+        DeliveryOutcome::Voice(VoiceOutcome::Applied)
+    ));
 }
 
 #[test]
@@ -635,7 +654,7 @@ fn track_c_completion_allows_track_b_to_schedule() {
             .deliver(r1)
             .expect("old generation must be dropped")
             .outcome,
-        VoiceOutcome::Dropped(DropReason::StaleGeneration)
+        DeliveryOutcome::Voice(VoiceOutcome::Dropped(DropReason::StaleGeneration))
     ));
 
     // Track C completion
@@ -678,7 +697,10 @@ fn track_b_failed_is_structured_delivery_outcome() {
         ))
         .expect("deliver must succeed");
     assert!(
-        matches!(delivery.outcome, VoiceOutcome::ProviderFailed),
+        matches!(
+            delivery.outcome,
+            DeliveryOutcome::Voice(VoiceOutcome::ProviderFailed)
+        ),
         "got {:?}",
         delivery.outcome
     );
@@ -703,7 +725,10 @@ fn track_b_timed_out_is_structured_delivery_outcome() {
         ))
         .expect("deliver must succeed");
     assert!(
-        matches!(delivery.outcome, VoiceOutcome::ProviderTimedOut),
+        matches!(
+            delivery.outcome,
+            DeliveryOutcome::Voice(VoiceOutcome::ProviderTimedOut)
+        ),
         "got {:?}",
         delivery.outcome
     );

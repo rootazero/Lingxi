@@ -130,7 +130,10 @@ fn voice_track_c_result_yields_final_ready_with_refined_origin() {
         ))
         .expect("deliver must succeed");
 
-    assert_eq!(delivery.outcome, VoiceOutcome::Applied);
+    assert_eq!(
+        delivery.outcome,
+        ai::DeliveryOutcome::Voice(VoiceOutcome::Applied)
+    );
     let final_text = final_ready(&delivery).expect("must emit FinalReady");
     assert_eq!(final_text.origin, FinalOrigin::Refined);
     assert_eq!(final_text.text, "精炼后");

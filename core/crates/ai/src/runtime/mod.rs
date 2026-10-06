@@ -6,13 +6,14 @@ mod voice;
 
 use crate::privacy::{PrivacyPolicy, RouteDecision};
 use crate::registry::RequestRegistry;
-use crate::runtime::deliver::Delivery;
+use crate::runtime::deliver::{CandidateDeliveryOutcome, Delivery};
 use crate::scheduler::Scheduler;
 use crate::voice::session::SessionStore;
 use crate::{
-    AiError, Continuation, DropReason, FinalOrigin, FinalText, Generation, Intent, PrivacyContext,
-    ProviderOutput, ProviderRequest, ProviderResult, ProviderStatus, RequestPrivacy,
-    SchedulerConfig, SchedulerEffect, Source, Track, VoiceStats,
+    AiError, CandidateRankingInput, CandidateSnapshot, ContextWindow, Continuation, DropReason,
+    FinalOrigin, FinalText, Generation, Intent, PrivacyContext, ProviderOperation, ProviderOutput,
+    ProviderRequest, ProviderResult, ProviderStatus, RequestPrivacy, SchedulerConfig,
+    SchedulerEffect, Source, Track, VoiceStats,
 };
 
 /// Scheduler、Provider request 记录与单活动语音会话的组合门面。
@@ -160,6 +161,23 @@ impl AiRuntime {
         self.record_effects(&effects, original_input, Some(session_id))
     }
 
+    /// 调度候选重排：以 Track B 防抖窗口产生独立 `WakeAt` / `ProviderRequest`。
+    ///
+    /// 候选只允许本地 provider；隐私固定为 `LocalOnly`，永不进入云端。新的
+    /// 快照会取消同一槽位上的旧候选请求，且语音 Track B 占用时退回 L1。
+    pub fn schedule_candidate_ranking(
+        &mut self,
+        snapshot: CandidateSnapshot,
+        context: ContextWindow,
+        now_ms: u64,
+    ) -> Vec<SchedulerEffect> {
+        let previous = self.scheduler.current_generation();
+        let generation = Generation::new(self.generation.get().saturating_add(1));
+        let input = CandidateRankingInput::new(snapshot, context, RequestPrivacy::LocalOnly);
+        let effects = self.scheduler.schedule_candidate(generation, now_ms, input);
+        self.finish_scheduler_step(effects, previous, None, None)
+    }
+
     fn dispatch_at_inner(
         &mut self,
         intent: Intent,
@@ -234,6 +252,17 @@ impl AiRuntime {
                 request_id: request_id.get(),
             });
         }
+
+        // Candidate ranking results never flow into the voice channel or
+        // `VoiceStats`; they are handled on their own structured path.
+        let candidate_snapshot = match record.request.operation() {
+            ProviderOperation::CandidateRanking(input) => Some(input.snapshot().clone()),
+            ProviderOperation::Text { .. } => None,
+        };
+        if let Some(snapshot) = candidate_snapshot {
+            return Ok(self.deliver_candidate_ranking(record, result, snapshot));
+        }
+
         if result.generation() != record.request.generation() {
             stats::record_stale_drop(&mut self.stats);
             // Any generation mismatch belongs to this existing registry record;
@@ -289,6 +318,61 @@ impl AiRuntime {
             }
         }
         Ok(Delivery::with(outcome, effects))
+    }
+
+    /// Applies a candidate reorder result without touching the voice channel.
+    ///
+    /// The snapshot identity and reorder are re-validated through the existing
+    /// `CandidateSnapshot::validate_reorder`; any mismatch or failure produces a
+    /// zero-side-effect outcome and never mutates the current L1 order.
+    fn deliver_candidate_ranking(
+        &mut self,
+        record: crate::registry::RequestRecord,
+        result: ProviderResult,
+        snapshot: CandidateSnapshot,
+    ) -> Delivery {
+        let request_id = result.request_id();
+        if result.generation() != record.request.generation() {
+            // Stale provider output for a live identity: keep the registry
+            // record and slot for a matching result, with zero voice accounting.
+            return Delivery::candidate(
+                CandidateDeliveryOutcome::Stale(DropReason::StaleGeneration),
+                Vec::new(),
+            );
+        }
+
+        let status = result.status().clone();
+        let output = result.into_output();
+        let reorder_effect = match (&status, &output) {
+            (ProviderStatus::Succeeded, Some(ProviderOutput::CandidateReorder(reorder))) => {
+                snapshot
+                    .validate_reorder(reorder)
+                    .ok()
+                    .map(|ordered_indices| SchedulerEffect::CandidateReordered {
+                        generation: snapshot.generation(),
+                        composition_revision: snapshot.composition_revision(),
+                        context_revision: snapshot.context_revision(),
+                        ordered_indices,
+                    })
+            }
+            _ => None,
+        };
+
+        self.registry.remove(request_id);
+        self.scheduler.reclaim_request(request_id);
+
+        match reorder_effect {
+            Some(effect) => Delivery::candidate(CandidateDeliveryOutcome::Applied, vec![effect]),
+            None => {
+                let outcome = match status {
+                    ProviderStatus::TimedOut => CandidateDeliveryOutcome::ProviderTimedOut,
+                    ProviderStatus::Succeeded | ProviderStatus::Failed(_) => {
+                        CandidateDeliveryOutcome::ProviderFailed
+                    }
+                };
+                Delivery::candidate(outcome, Vec::new())
+            }
+        }
     }
 
     fn session_matches(&self, session_id: crate::SessionId) -> bool {

@@ -7,8 +7,8 @@ use crate::constants::{
 use crate::route::{Route, route};
 use crate::voice::FinalText;
 use crate::{
-    Continuation, Generation, Intent, IntentKind, ProviderRequest, RequestId, RequestPrivacy,
-    Source, Track,
+    CandidateRankingInput, CompositionRevision, ContextRevision, Continuation, Generation, Intent,
+    IntentKind, ProviderOperation, ProviderRequest, RequestId, RequestPrivacy, Source, Track,
 };
 
 /// Scheduler 的固定初始预算。
@@ -70,6 +70,15 @@ pub enum SchedulerEffect {
         request_id: RequestId,
         generation: Generation,
     },
+    /// 候选重排的结构化结果：只携带快照身份与排列索引。
+    ///
+    /// 该 effect 只属于候选通道，绝不等价于 `VoiceEffect`，也不计入 `VoiceStats`。
+    CandidateReordered {
+        generation: Generation,
+        composition_revision: CompositionRevision,
+        context_revision: ContextRevision,
+        ordered_indices: Vec<usize>,
+    },
     Noop {
         generation: Generation,
     },
@@ -85,6 +94,8 @@ pub(crate) struct Scheduler {
     track_c: Option<ScheduledRequest>,
     /// 语音专用 Track B 槽位，不与键盘 `track_b` 共用。
     voice_track_b: Option<ScheduledRequest>,
+    /// 候选重排专用 Track B 槽位；同一时刻最多一个候选请求。
+    candidate: Option<ScheduledCandidate>,
 }
 
 impl Scheduler {
@@ -97,6 +108,7 @@ impl Scheduler {
             track_b: None,
             track_c: None,
             voice_track_b: None,
+            candidate: None,
         }
     }
 
@@ -159,6 +171,37 @@ impl Scheduler {
         self.voice_track_b
             .take()
             .and_then(ScheduledRequest::cancel_effect)
+    }
+
+    /// 调度候选重排的 Track B 防抖唤醒。
+    ///
+    /// 同一时刻最多一个候选请求：新快照先取消旧槽位。语音 Track B 占用时，
+    /// 候选请求退回 L1，不再发出新的唤醒；候选永远只走本地 provider。
+    pub(crate) fn schedule_candidate(
+        &mut self,
+        generation: Generation,
+        now_ms: u64,
+        input: CandidateRankingInput,
+    ) -> Vec<SchedulerEffect> {
+        let mut effects = self.cancel_candidate();
+        if self.voice_track_b.is_some() {
+            effects.push(self.noop());
+            return effects;
+        }
+        let scheduled = ScheduledCandidate {
+            request_id: self.take_request_id(),
+            generation,
+            privacy: RequestPrivacy::LocalOnly,
+            deadline_ms: now_ms.saturating_add(self.config.track_b_debounce_ms()),
+            issued: false,
+            input,
+        };
+        effects.push(scheduled.wake_effect());
+        if generation > self.generation {
+            self.generation = generation;
+        }
+        self.candidate = Some(scheduled);
+        effects
     }
 
     /// 为语音 Final 即时发出无防抖的 Track C ProviderRequest。
@@ -248,6 +291,21 @@ impl Scheduler {
             return Vec::new();
         }
         if let Some(scheduled) = self.track_b.as_mut()
+            && scheduled.generation == generation
+        {
+            return scheduled.fire(now_ms, self.generation);
+        }
+
+        // 候选重排与语音 Track B 互斥：语音占用时候选退回 L1，不发出请求。
+        if self.voice_track_b.is_some() {
+            if self
+                .candidate
+                .as_ref()
+                .is_some_and(|scheduled| scheduled.generation == generation)
+            {
+                self.candidate = None;
+            }
+        } else if let Some(scheduled) = self.candidate.as_mut()
             && scheduled.generation == generation
         {
             return scheduled.fire(now_ms, self.generation);
@@ -357,6 +415,14 @@ impl Scheduler {
             .collect()
     }
 
+    fn cancel_candidate(&mut self) -> Vec<SchedulerEffect> {
+        self.candidate
+            .take()
+            .and_then(ScheduledCandidate::cancel_effect)
+            .into_iter()
+            .collect()
+    }
+
     /// 静默移除全部 CloudAllowed 槽位；取消效果由 registry 中的 issued 记录产生。
     pub(crate) fn discard_cloud_allowed_slots(&mut self) {
         discard_cloud_slot(&mut self.track_b);
@@ -380,6 +446,11 @@ impl Scheduler {
             && req.request_id == request_id
         {
             self.voice_track_b = None;
+        }
+        if let Some(ref req) = self.candidate
+            && req.request_id == request_id
+        {
+            self.candidate = None;
         }
     }
 
@@ -444,6 +515,53 @@ impl ScheduledRequest {
             intent_kind(&self.intent),
             input.to_owned(),
             self.privacy,
+        );
+        vec![SchedulerEffect::ProviderRequest(request)]
+    }
+}
+
+#[derive(Debug)]
+struct ScheduledCandidate {
+    request_id: RequestId,
+    generation: Generation,
+    privacy: RequestPrivacy,
+    deadline_ms: u64,
+    issued: bool,
+    input: CandidateRankingInput,
+}
+
+impl ScheduledCandidate {
+    fn wake_effect(&self) -> SchedulerEffect {
+        SchedulerEffect::WakeAt {
+            generation: self.generation,
+            deadline_ms: self.deadline_ms,
+        }
+    }
+
+    fn cancel_effect(self) -> Option<SchedulerEffect> {
+        self.issued.then_some(SchedulerEffect::Cancel {
+            request_id: self.request_id,
+            generation: self.generation,
+        })
+    }
+
+    fn fire(&mut self, now_ms: u64, current_generation: Generation) -> Vec<SchedulerEffect> {
+        if self.issued || now_ms < self.deadline_ms {
+            return vec![SchedulerEffect::Noop {
+                generation: current_generation,
+            }];
+        }
+        self.issued = true;
+        let input = self.input.clone();
+        let context = input.context().clone();
+        let request = ProviderRequest::new(
+            self.request_id,
+            self.generation,
+            Track::B,
+            Source::Keyboard,
+            self.privacy,
+            ProviderOperation::CandidateRanking(input),
+            context,
         );
         vec![SchedulerEffect::ProviderRequest(request)]
     }

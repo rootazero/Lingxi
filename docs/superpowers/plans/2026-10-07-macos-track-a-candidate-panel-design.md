@@ -151,6 +151,7 @@
 
 **Files:**
 - Modify: `apple/macos/Sources/CandidatePanelController/CandidatePanelController.swift`
+- Modify: `apple/macos/Sources/InputController/InputController.swift` to connect `handlePanelDirective(_:)` to the panel state machine
 - Modify: `apple/macos/Sources/CandidatePanelController/CandidateGeometry.swift` if fixed-width placement needs a focused helper
 - Modify: `apple/macos/Tests/PanelGeometryTests/PanelGeometryTests.swift`
 - Modify: `apple/macos/Tests/PanelGeometryTests/CandidateLayoutTests.swift`
@@ -175,9 +176,11 @@
 
   Replace the single-column size/draw loop with a layout pass that measures candidate text, calls `CandidateLayoutEngine`, and draws each returned cell. Use a fixed horizontal panel width, AppKit text truncation for a single over-wide item, and the existing `CandidateTheme`. Keep `NSPanel` nonactivating and preserve `.canJoinAllSpaces`, `.fullScreenAuxiliary`, and target-screen `visibleFrame` placement.
 
-- [ ] **Step 4: Implement expand/collapse lifecycle**
+- [ ] **Step 4: Implement expand/collapse lifecycle and host routing**
 
-  Wire `collapseCandidates()` and `expandCandidates()` to redraw and resize without changing the frame or Rust state. Ensure `update(frame:)` preserves expansion and `hide()`/composition end resets it. Keep candidate click, AX labels, highlight and absolute index behavior intact.
+  Wire `collapseCandidates()` and `expandCandidates()` to redraw and resize without changing the frame or Rust state. Update `InputController.handlePanelDirective(_:)` in this task: consume collapse only when the current orientation is horizontal and the panel is expanded; consume expand only when horizontal and collapsed; return the event to the client for vertical mode or when no state change is possible. Neither directive may call `RustHostBridge.process`. Ensure `update(frame:)` preserves expansion and `hide()`/Escape/Space/Enter/composition end/client switch resets it. Keep candidate click, AX labels, highlight and absolute index behavior intact.
+
+  Add routing/lifecycle coverage for both consume conditions, vertical/no-op passthrough, reset triggers, and the guarantee that neither directive invokes the bridge.
 
 - [ ] **Step 5: Run Swift tests and commit**
 

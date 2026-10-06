@@ -1,40 +1,94 @@
+import Dispatch
 import Foundation
 import HostSupport
 
-/// Rust 引擎的 Swift 门面（Task 3 **存根**）。
+/// Rust 宿主的后端抽象。
+///
+/// 这是**唯一**允许接触 `lx_host_*` 的能力边界。真实实现
+/// （``RustHostBridgeFFI/RustFFIBackend``）只在 macOS 上存在并引用 C 符号；
+/// 纯测试可以注入一个 fake，从而在没有 Rust 静态库时也能验证桥接逻辑。
+///
+/// 语义约定（与 C ABI 一致）：
+/// - `process` / `maintain` 抛 ``BridgeError`` 表示入口返回了非 `OK` 状态
+///   （此时 Rust 侧未改写 `out_frame`，调用方保留的上一有效帧不变）；
+///   帧内 `error != nil` 表示「入口成功但帧级错误」，不抛异常。
+/// - 返回的 ``FrameSnapshot`` 必须已经**深拷贝**全部借用字节，调用后可安全跨界。
+public protocol HostBackend: AnyObject {
+    /// 推进一次事件。
+    func process(_ event: SemanticEvent) throws -> FrameSnapshot
+    /// 落盘学习层。
+    func persist() throws
+    /// 空闲维护。
+    func maintain(nowMs: UInt64) throws -> FrameSnapshot
+    /// 安全输入下关闭学习（ABI v1 无对应入口，由后端在 `persist` 层抑制写盘）。
+    func setLearningEnabled(_ enabled: Bool)
+    /// 释放句柄。
+    func destroy()
+}
+
+/// Rust 引擎的 Swift 门面（Task 4：真桥接）。
 ///
 /// ## 边界约定
-/// - 这是唯一允许接触 `lx_host_*` C ABI 的类型；其余 Swift 代码只看到
+/// - 只有本类型（及其后端）接触 `lx_host_*`；其余 Swift 代码只看到
 ///   ``FrameSnapshot`` / ``SemanticEvent`` 等值类型。
 /// - 传给 Rust 的只有字节、整数与枚举，绝不传 Apple 类型（spec §4）。
-/// - 调用只发生在 ``HostSupport/HostExecutionContext`` 的串行队列上。
+/// - 所有对后端句柄的调用都串行化在 ``queue`` 上（决策 D1）。
 ///
-/// ## Task 3 范围
-/// 真正的事件编码、帧解码与 `lingxi_track_a.h` 静态库链接在 **Task 4** 接入。
-/// 存根固定返回 `nil`（无有效帧 ⇒ 宿主不消费任何按键），因此不会引用任何
-/// C 符号，`swift build` / `swift test` 无需预构建 Rust 静态库。
+/// ## 所有权 / 生命周期
+/// - 帧字节在后端调用返回前完成深拷贝；``FrameSnapshot`` 不持有任何 FFI 内存。
+/// - `deinit` 在 ``queue`` 上调用 `destroy`，保证句柄释放与在途调用不重叠。
 public final class RustHostBridge {
+    /// 宿主配置（创建时使用的值；供诊断/测试观察）。
     public let config: HostConfig
 
-    public init(config: HostConfig) throws {
+    private let queue: DispatchQueue
+    private let backend: HostBackend
+
+    /// 用于识别「当前线程已在宿主队列上」，避免重入 `queue.sync` 死锁。
+    private static let queueMarker = DispatchSpecificKey<UInt8>()
+
+    /// 注入式设计：纯测试用 fake backend，生产用 `RustHostBridgeFFI` 的便利初始化器。
+    public init(config: HostConfig, queue: DispatchQueue, backend: HostBackend) {
         self.config = config
+        self.queue = queue
+        self.backend = backend
+        queue.setSpecific(key: Self.queueMarker, value: 1)
+    }
+
+    deinit {
+        // 不能在 deinit 的转义闭包里捕获 self，先取出后端引用。
+        let backend = self.backend
+        performOnQueue { backend.destroy() }
     }
 
     /// 推进一次按键，返回该次调用的帧快照。
     ///
-    /// Task 3 存根：始终返回 `nil`。Task 4 会在这里完成
-    /// `encode(SemanticEvent) -> LxEvent` 与 `decode(LxFrame) -> FrameSnapshot`。
+    /// 返回 `nil` 表示入口返回了非 `OK` 状态（调用方**不得消费**该按键，§6.3）。
+    /// 帧级错误通过 ``FrameSnapshot/error`` 表达，仍在返回值内。
     public func process(_ event: SemanticEvent) -> FrameSnapshot? {
-        _ = event
-        return nil
+        performOnQueue { try? backend.process(event) }
     }
 
-    /// 持久化学习状态。Task 3 存根为空操作（真正的写盘由 Rust 侧执行）。
-    public func persist() throws {}
+    /// 持久化学习状态；失败抛 ``BridgeError``。
+    public func persist() throws {
+        try performOnQueue { try backend.persist() }
+    }
 
-    /// 周期性维护（过期/回收）。Task 3 存根：始终返回 `nil`。
+    /// 周期性维护（过期/回收）。返回 `nil` 表示入口非 `OK`。
     public func maintain(nowMs: UInt64) -> FrameSnapshot? {
-        _ = nowMs
-        return nil
+        performOnQueue { try? backend.maintain(nowMs: nowMs) }
+    }
+
+    /// 安全输入下关闭学习（spec §7.3）。
+    public func setLearningEnabled(_ enabled: Bool) {
+        performOnQueue { backend.setLearningEnabled(enabled) }
+    }
+
+    /// 在宿主队列上同步执行；若已在队列上则直接执行（避免死锁）。
+    private func performOnQueue<T>(_ body: () throws -> T) rethrows -> T {
+        if DispatchQueue.getSpecific(key: Self.queueMarker) != nil {
+            return try body()
+        }
+        return try queue.sync(execute: body)
     }
 }

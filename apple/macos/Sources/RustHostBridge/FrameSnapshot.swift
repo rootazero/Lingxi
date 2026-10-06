@@ -78,6 +78,21 @@ public struct FrameSnapshot: Equatable, Sendable {
     public let sessionId: UInt64
     public let preedit: [PreeditSegment]
     public let candidates: [CandidateItem]
+    /// 候选窗口起点（FFI 持有的展示层状态，供面板计算绝对下标）。
+    public let windowStart: UInt32
+    /// 当前高亮候选的**窗口内**下标（§7.4 / §8）。
+    public let highlight: UInt32
+    /// 送入 `setMarkedText` 的文本：**只**含 Pending / Raw。
+    /// Committed 段只能用于面板内联回显，绝不能作为 marked text（§7.1）。
+    public var markedText: String {
+        preedit.filter { $0.kind != .committed }.map(\.text).joined()
+    }
+
+    /// 面板内联回显文本：包含全部段（含 Committed）。
+    public var panelEchoText: String {
+        preedit.map(\.text).joined()
+    }
+
     /// 非空时表示本帧有已提交文本（唯一写入文档的通道，§7.1）。
     public let commit: String?
     public let hasMore: Bool
@@ -90,6 +105,8 @@ public struct FrameSnapshot: Equatable, Sendable {
         sessionId: UInt64,
         preedit: [PreeditSegment],
         candidates: [CandidateItem],
+        windowStart: UInt32 = 0,
+        highlight: UInt32 = 0,
         commit: String?,
         hasMore: Bool,
         truncated: Bool,
@@ -100,6 +117,8 @@ public struct FrameSnapshot: Equatable, Sendable {
         self.sessionId = sessionId
         self.preedit = preedit
         self.candidates = candidates
+        self.windowStart = windowStart
+        self.highlight = highlight
         self.commit = commit
         self.hasMore = hasMore
         self.truncated = truncated

@@ -3,11 +3,25 @@
 //
 // 依赖方向（Rust 侧永远不出现 Apple 类型；本包不依赖 core/）：
 //   MacInputMethodApp → InputMethodServer → InputController
-//   InputController  → KeyEventNormalizer / ClientSession / RustHostBridge / CandidatePanelController / HostSupport
+//   InputController  → KeyEventNormalizer / ClientSession / RustHostBridge / RustHostBridgeFFI
+//                      / CandidatePanelController / HostSupport
 //   KeyEventNormalizer → HostSupport（纯值类型）
+//   RustHostBridgeFFI → RustHostBridge + CLingxiTrackA（Rust staticlib 的 C ABI）
+//
+// 「纯」目标（HostSupport / KeyEventNormalizer / ClientSession / RustHostBridge）
+// 不引用任何 C 符号；只有 RustHostBridgeFFI 依赖 `lingxi_track_a.h` 并链接
+// `core/target/release/libffi.a`。因此 BridgeTests 等纯逻辑测试不需要预构建 Rust 静态库。
 //
 // 执行上下文决策：见 docs/superpowers/specs 与 Sources/HostSupport/HostExecutionContext.swift。
+import Foundation
 import PackageDescription
+
+// Rust `ffi` crate 的 staticlib 产物（crate-type = ["lib", "staticlib"]）。
+// 直接以 archive 全路径链接，避免 `-lffi` 与系统 libffi 同名冲突。
+let packageDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+let rustStaticLibrary = packageDirectory
+    .appendingPathComponent("../../core/target/release/libffi.a")
+    .standardizedFileURL.path
 
 let package = Package(
     name: "LingxiHost",
@@ -28,10 +42,25 @@ let package = Package(
         // client/session 生命周期状态机（§5）。
         .target(name: "ClientSession"),
 
-        // Rust 引擎门面存根与帧值类型（Task 3 只建立契约，Task 4 接入 FFI，§14）。
+        // Rust 引擎门面与帧值类型（纯 Swift：协议 + 值解码契约，不含 C 符号）。
         .target(name: "RustHostBridge", dependencies: ["HostSupport"]),
 
-        // 候选面板控制器存根（Task 4 完成定位与渲染，§7.4/§8）。
+        // Rust staticlib 的 C ABI 模块（`core/crates/ffi/include/lingxi_track_a.h`，只读公开头）。
+        // 该目标仅提供 module map，不编译任何实现（头文件即 ABI 契约）。
+        .target(
+            name: "CLingxiTrackA",
+            path: "Sources/CLingxiTrackA",
+            publicHeadersPath: "include"
+        ),
+
+        // 真实 FFI 后端：编码事件、深拷贝帧、管理句柄生命周期。链接 Rust staticlib。
+        .target(
+            name: "RustHostBridgeFFI",
+            dependencies: ["RustHostBridge", "CLingxiTrackA", "HostSupport"],
+            linkerSettings: [.unsafeFlags([rustStaticLibrary])]
+        ),
+
+        // 候选主题与纯值几何（`CandidateGeometry` 不依赖 AppKit，可纯测试）。
         .target(name: "CandidatePanelController", dependencies: ["RustHostBridge"]),
 
         // IMK 输入控制器：归一化 → 消费判定 → 状态机（§5/§6.3）。
@@ -42,6 +71,7 @@ let package = Package(
                 "KeyEventNormalizer",
                 "ClientSession",
                 "RustHostBridge",
+                "RustHostBridgeFFI",
                 "CandidatePanelController"
             ]
         ),
@@ -61,7 +91,13 @@ let package = Package(
         // 纯 Swift 测试：归一化全矩阵、生命周期决策、安全输入与执行上下文。
         .testTarget(name: "KeyEventNormalizerTests", dependencies: ["KeyEventNormalizer", "HostSupport"]),
         .testTarget(name: "ClientSessionTests", dependencies: ["ClientSession"]),
-        .testTarget(name: "HostSupportTests", dependencies: ["HostSupport"])
+        .testTarget(name: "HostSupportTests", dependencies: ["HostSupport"]),
+
+        // Task 4：桥接解码/深拷贝/错误/时序（注入 fake backend，不需要 C 符号）。
+        .testTarget(name: "BridgeTests", dependencies: ["RustHostBridge", "HostSupport"]),
+
+        // Task 4：候选面板纯值几何与主题（Reduce Motion / 浅深色）。
+        .testTarget(name: "PanelGeometryTests", dependencies: ["CandidatePanelController"])
     ],
     swiftLanguageModes: [.v6]
 )

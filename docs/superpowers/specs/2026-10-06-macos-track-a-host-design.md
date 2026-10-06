@@ -1,6 +1,6 @@
 # Lingxi macOS Track A 宿主设计规格
 
-- 状态：设计稿，用户已批准方向，待逐节审阅；实现前必须通过 §14「公开 API 冻结门槛」
+- 状态：设计稿；§14「公开 API 冻结门槛」已于 2026-10-06 逐项决议并冻结（见 §14「冻结决议记录」），Task 0 出口达成
 - 日期：2026-10-06
 - 范围：Lingxi 离线 macOS Track A 宿主（Input Method Kit）与 Rust `core/crates/ffi` 边界的唯一真相
 - 交流/文档用中文；标识符、类型名、命令、提交类型用英文
@@ -12,7 +12,7 @@
 - 当前仓库只有平台无关 Rust engine 已合入 main；`core/crates/{format,pinyin,dict,lm,engine,learning,ai}` 已存在。
 - FFI 目前**只有草案与计划**：`docs/superpowers/specs/2026-10-04-ffi-design.md`、`docs/superpowers/plans/2026-10-04-ffi-implementation.md`。`core/crates/ffi/` 尚未创建，尚无任何 C ABI 实现。
 - 仓库**没有 `apple/` 目录，没有 Swift 工程，没有任何 macOS 宿主代码**。`apple/` 是单仓库预留边界（`docs/superpowers/specs/2026-10-06-monorepo-unification-design.md` §2），无实现前不创建空目录。
-- 因此本文所有 C 结构体字段名与事件枚举名是**方向性契约**，其数值（tag 常量、size 常量、对齐、版本号）一律未冻结，见 §14。
+- 因此本文所有 C 结构体字段名与事件枚举名是**方向性契约**；其数值（tag 常量、size 常量、对齐、版本号）已于 2026-10-06 在 §14「冻结决议记录」逐项冻结。
 
 不在本文范围内：语音（`docs/superpowers/specs/2026-10-04-macos-voice-host-design.md` 是独立规格）、Track B/C 的 AI 能力、iOS 键盘扩展、云端、StoreKit。
 
@@ -399,3 +399,109 @@ destroyed
 9. **`MoveSelection` / `MovePage` 的窗口语义**：窗口容量与 Rust/宿主职责划分确认。
 
 本规格其余各节（边界、生命周期、隐私、性能、验收）不依赖上述数值即可审阅；数值冻结只影响 §3 的落地形式，不改变其语义与约束。
+
+### 14.1 冻结决议记录（2026-10-06，方案 A）
+
+- **确认人**：用户，2026-10-06 会话中明确选择**方案 A**，逐项确认下列 1–9 项。
+- 状态：**已冻结**。§14 门槛 9 项全部关闭，Task 0 出口达成；实现阶段一律按本记录取值，**不得自行发明数值**。
+- 冻结只落地 §3 的数值形式，不改变 §3 的语义与约束。
+
+#### (1) 事件 tag 全表（`u32`，`lx_event.kind`）
+
+| 常量 | 值 |
+|---|---|
+| `LX_EV_NONE` | 0 |
+| `LX_EV_CHAR` | 1 |
+| `LX_EV_BACKSPACE` | 2 |
+| `LX_EV_SPACE` | 3 |
+| `LX_EV_ENTER` | 4 |
+| `LX_EV_SELECT` | 5 |
+| `LX_EV_MOVE_SELECTION` | 6 |
+| `LX_EV_MOVE_PAGE` | 7 |
+| `LX_EV_ESCAPE` | 8 |
+| `LX_EV_RESET` | 9 |
+
+#### (2) 固定布局（`#[repr(C)]`，固定宽度整数，显式 size/version/flags）
+
+`lx_bytes`（size **16**，align **8**）：`ptr`（偏移 0，`const uint8_t *`）/ `len`（偏移 8，`uint32_t`）/ `_pad`（偏移 12，`uint32_t`）。
+
+`lx_event`（size **40**，align **8**）：`size`/`version`/`kind`/`flags`（各 `uint32_t`，偏移 0/4/8/12）+ `now_ms`/`arg0`/`arg1`（各 `uint64_t`，偏移 16/24/32）。`arg0`/`arg1` 按 `kind` 解释：`CHAR` 承载字符，`SELECT` 承载**绝对**候选下标，`MOVE_SELECTION`/`MOVE_PAGE` 承载**有符号**增量。
+
+`lx_preedit`（size **24**，align **8**）：`text: lx_bytes`（16）+ `kind: uint32_t` + `_pad: uint32_t`。
+
+`lx_candidate`（size **32**，align **8**）：`text: lx_bytes`（16）+ `key_span: uint32_t` + `kind: uint32_t` + `source: uint32_t` + `_pad: uint32_t`。
+
+`lx_frame`（size **112**，align **8**），含 `window_start` 与 `highlight`：
+
+| 偏移 | 字段 | 类型 |
+|---|---|---|
+| 0 | `size` | `uint32_t` |
+| 4 | `version` | `uint32_t` |
+| 8 | `generation` | `uint64_t` |
+| 16 | `session_id` | `uint64_t` |
+| 24 | `preedit_ptr` | `const lx_preedit *` |
+| 32 | `preedit_count` | `uint32_t` |
+| 36 | `has_more` | `uint32_t` |
+| 40 | `candidates_ptr` | `const lx_candidate *` |
+| 48 | `candidate_count` | `uint32_t` |
+| 52 | `window_start` | `uint32_t` |
+| 56 | `highlight` | `uint32_t` |
+| 60 | `truncated` | `uint32_t` |
+| 64 | `commit` | `lx_bytes` |
+| 80 | `persist_hint` | `uint32_t` |
+| 84 | `error_stage` | `uint32_t` |
+| 88 | `error_code` | `uint32_t` |
+| 92 | `error_flags` | `uint32_t`（bit0 `recoverable`，bit1 `user_visible`）|
+| 96 | `error_detail` | `lx_bytes` |
+
+枚举值：
+
+- `lx_preedit_kind`：`Committed=0`、`Pending=1`、`Raw=2`。
+- `lx_candidate_kind`：`Sentence=0`、`Word=1`、`Char=2`、`Raw=3`、`Completion=4`。
+- `lx_candidate_source`：**`Static=0`、`Owned=1`，无 `User`**。（Track A 不存在 Provider/用户来源候选。）
+
+#### (3) ABI 版本与校验
+
+- `LX_ABI_VERSION = 1`。
+- 每次调用**严格**校验 `size`（等于当前期望值）、`version`（等于 `1`）、`flags`（仅接受已知位）；不匹配返回 `INVALID_ARGUMENT`，不 panic、不部分修改状态。
+
+#### (4) config（`lx_host_config`）
+
+- `dict_path`：**绝对路径**、`lx_bytes`、UTF-8、非 NUL。
+- `learn_dir`：**绝对路径**、`lx_bytes`、UTF-8、非 NUL；**空**（`len == 0`）表示不启用 learner。
+- `page_size`：默认 **9**，有效范围 **1..64**。
+- `scheme`：`0 = quanpin`、`1 = xiaohe`。
+- Track A **不含** Provider / AI 开关或字段。
+
+#### (5) callbacks
+
+- Track A **无 callbacks**：第一版 `lx_host_create` 不带 callbacks 参数；未来 v2 才引入。
+
+#### (6) status 与 stage
+
+- `lx_status`：`OK=0`、`INVALID_ARGUMENT=1`、`INVALID_UTF8=2`、`INVALID_EVENT=3`、`STALE_RESULT=4`、`NOT_FOUND=5`、`BACKPRESSURE=6`、`TRANSACTION_REJECTED=7`、`INTERNAL=8`。
+- `lx_stage`：`NONE=0`、`ABI=1`、`CONFIG=2`、`DICT=3`、`LEARN=4`、`EVENT=5`、`FRAME=6`、`PERSIST=7`、`MAINTAIN=8`。
+- 非 `OK` 返回**上一有效 frame**；宿主**只消费 `OK`**。
+
+#### (7) cbindgen 生成流程
+
+- 配置：`core/crates/ffi/cbindgen.toml`。
+- 生成物：`core/crates/ffi/include/lingxi_track_a.h`。
+- **钉定 cbindgen 版本**；CI 生成后 `git diff --exit-code` 校验 committed 头文件与源一致。
+- 布局测试断言每个 `#[repr(C)]` struct 的 `size` / `align` / 字段 `offset`。
+
+#### (8) `Reset` / `Escape` 记忆语义
+
+- `Escape` → `Engine::handle(KeyEvent::Escape)`：清未完成组合，**保留 `last_commit` 记忆**。
+- `Reset` → `Engine::reset()`：清合成**并清 `last_commit`**。
+- **不新增** `KeyEvent::Reset`——`Reset` 在 FFI 层路由到 `engine.reset()`。
+
+#### (9) 窗口 / 高亮语义
+
+- 分页与高亮状态**由 FFI `LxHostInner` 拥有**；候选窗口通过 `Engine::candidates(offset, limit)` 取得。
+- `Space` / `Select` 保持引擎现有的**绝对候选下标**语义。
+- `MoveSelection` / `MovePage` **在 FFI 层处理**，不进入 `Engine::KeyEvent`；越界 / `delta == 0` 返回 `OK` 且状态不变，**不新增 status**。
+
+#### 兼容性裁决：Engine 的绝对 `Space` / `Select` 语义保持不变
+
+现有引擎对 `Space`（选中第 0 位候选）与 `Select(index)`（**绝对**下标）的语义**不改**：绝对下标是引擎既有的、经 L1 验证的行为，任何相对化 / 窗口内偏移都会改变黄金结果并破坏 L1 parity（§11.1）。分页是**展示层关注点**，因此窗口起点 `window_start` 与高亮 `highlight` 由 FFI 持有，只在帧内换算，不回流引擎。`MoveSelection` / `MovePage` 由 FFI 把相对增量作用到 `window_start` / `highlight` 后再以绝对下标驱动既有 `Space` / `Select` 路径——由此 Track A 的候选导航**不新增任何引擎变体，也不改变现有绝对语义**。

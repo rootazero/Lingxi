@@ -16,11 +16,11 @@
 
 ## Global Constraints
 
-- **§14 冻结门禁阻塞全部实现**：事件 tag 数值、Frame 完整布局、版本字段、config 字段、callbacks 去留、错误 code 表、cbindgen CI 流程、Reset/Escape 语义、窗口容量——必须全部在 Task 0 经评审决议并写入冻结记录，实现阶段一律按冻结记录取值，**不得自行发明数值**。
-- **不得创建 ABI 数值占位**：Task 2 之前 `TODO` / `0xDEAD` 等占位 tag 绝不进入可构建代码；头文件草稿仅写 `/* FROZEN_BY_TASK_0 */` 注释，等冻结后替换。
+- **§14 冻结门禁已关闭（2026-10-06）**：事件 tag 数值、Frame 完整布局、版本字段、config 字段、callbacks 去留、错误 code 表、cbindgen CI 流程、Reset/Escape 语义、窗口语义——已在 spec §14「冻结决议记录」逐项决议；实现阶段一律按冻结记录取值，**不得自行发明数值**。
+- **ABI 数值已冻结**：`TODO` / `0xDEAD` 等占位 tag 绝不进入可构建代码；所有数值直接取自 spec §14「冻结决议记录」。
 - **单仓库文件落点**：Rust 在 `core/crates/ffi/`（`core/CLAUDE.md`）；Swift 在 `apple/macos/`（monorepo-unification-design §2）；平台宿主不成为 Cargo workspace member；文档在 `docs/superpowers/{specs,plans}/`。
 - **Rust 层零平台依赖**：`ffi` crate 内不调用 Apple API、不联网、不读时钟、不起线程、不设 timer；`core/CLAUDE.md` §6 硬约束。`unsafe` 只允许在 `format` 和 `ffi`；其余 `#![forbid(unsafe_code)]`。
-- **Swift 严格并发**：`ClientSession` 与 `RustHostBridge` 调用共享同一串行执行上下文（Task 0 冻结门禁第 9 项给出最终裁决），严格标注隔离域，不用 `@unchecked Sendable` 掩饰竞态。
+- **Swift 严格并发**：`ClientSession` 与 `RustHostBridge` 调用共享同一串行执行上下文（宿主主线程 vs 专用串行 queue，见文末「已知需用户决策的事项」第 2 项，Task 3 前固定），严格标注隔离域，不用 `@unchecked Sendable` 掩饰竞态。
 - **UIｏnly AppKit**：候选窗与 preedit 用 AppKit / Core Text / Core Graphics 自绘；不引 SwiftUI 进输入同步路径；第三方 UI 依赖数量为零。
 - **Cargo 串行执行**：所有 `cargo` 命令经 `/tmp/lingxi-cargo-guard.sh`（共同排他锁 `/tmp/lingxi-cargo.lock`），仅在真实编译阶段检查 `(free + inactive + speculative) × page_size ≥ 4 GiB`；已编译宿主的运行测试不需要。
 - **交流语言**：交流、文档、注释用中文；标识符、类型名、命令、提交类型用英文。
@@ -32,7 +32,7 @@
 
 ## Review Focus
 
-- **冻结门禁完整性**：§14 全部 9 项是否有明确决议与数值记录，是否写入冻结文档（Task 0 出口）。
+- **冻结门禁完整性**：§14 全部 9 项已决议并写入 spec §14「冻结决议记录」（Task 0 已关闭）。
 - **ABI 布局稳定性**：固定宽度整数、显式 size/tag、无 `bool`/`long`/隐式布局；cbindgen 头文件与 committed header 一致（Task 2a/2e）。
 - **Frame 借用生命周期**：宿主复制 bytes 前 Rust 下一次调用不得使旧帧失效；Swift 侧 `FrameSnapshot` 深拷贝完整性（Task 2c/4）。
 - **panic containment**：每个 `extern "C"` 入口经统一 `catch_unwind` wrapper；受控 panic 返回 `INTERNAL`，不穿过 C ABI（Task 2e）。
@@ -48,86 +48,59 @@
 
 ## Task 0: §14 公开 API 冻结门禁（用户决策，阻塞全部后续任务）
 
-> ⚠️ **本任务无代码实现**。全部 9 项需由用户明确决议并写入冻结记录后，方可进入 Task 1。
+> ✅ **状态：已关闭（2026-10-06）**。全部 9 项已由用户逐项决议，冻结记录写入 `docs/superpowers/specs/2026-10-06-macos-track-a-host-design.md` §14「冻结决议记录」。本任务无代码实现。
 
 **Files:**
-- Modify: `docs/superpowers/specs/2026-10-06-macos-track-a-host-design.md`（在 §14 末尾追加「冻结决议记录」小节，逐项填写数值和裁决）
+- Modify: `docs/superpowers/specs/2026-10-06-macos-track-a-host-design.md`（§14「冻结决议记录」小节，**已写入**，逐项数值与裁决）
 - Create: `core/crates/ffi/include/lingxi_track_a.h`（冻结后由 cbindgen 生成；本任务只写决议文字，不写头文件代码）
 
-**需要决议的 9 项（spec §14）：**
+**已决议的 9 项（spec §14，2026-10-06 冻结）：**
 
 1. **事件 tag 全表**：`LX_EV_CHAR`、`LX_EV_BACKSPACE`、`LX_EV_SPACE`、`LX_EV_ENTER`、`LX_EV_SELECT`、`LX_EV_MOVE_SELECTION`、`LX_EV_MOVE_PAGE`、`LX_EV_ESCAPE`、`LX_EV_RESET` 的 `u32` 数值常量。
-2. **Frame / candidate / preedit 完整布局**：每个 `#[repr(C)]` struct 的字段顺序、宽度、对齐；`key_span` 类型（`u8` / `u16`）；`source` enum 数值（`Static=0`, `User=1`, `Owned=2`）；`kind` enum 数值（`Committed=0`, `Pending=1`, `Raw=2`；`Sentence=0`, `Word=1`, `Char=2`, `Raw=3`, `Completion=4`）。
+2. **Frame / candidate / preedit 完整布局**：每个 `#[repr(C)]` struct 的字段顺序、宽度、对齐；`key_span` 类型（`u8` / `u16`）；`source` enum 数值（**`Static=0`, `Owned=1`，无 `User`**）；`kind` enum 数值（`Committed=0`, `Pending=1`, `Raw=2`；`Sentence=0`, `Word=1`, `Char=2`, `Raw=3`, `Completion=4`）。
 3. **版本字段与 ABI 兼容策略**：`version` 字段语义（`u32` 单调递增？major.minor packed？）；`size` 不匹配时的接受/拒绝规则（严格匹配 vs 向下兼容旧 size）。
 4. **config 字段**：`lx_host_config` 字段列表（词典路径、学习目录、分页页大小、初始 scheme）；确认 Track A 不含 Provider/AI 字段。
 5. **`callbacks` 参数去留**：第一版 `lx_host_create` 的 `callbacks` 参数是否保留（保留空 struct，还是直接删除）。
 6. **错误 code 表**：§3.7 各 `lx_status` 值与 `stage` 的完整数值映射（`OK=0`, `INVALID_ARGUMENT=1`, …）。
 7. **cbindgen 生成流程**：头文件生成命令、头文件路径（`core/crates/ffi/include/lingxi_track_a.h`）、CI diff-check 方式（`git diff --exit-code`）。
-8. **Reset / Escape 记忆语义确认**：`Escape` 清未完成组合但不清 `last_commit` 记忆；`Reset` 调用 `Engine::reset()`（清合成 + 清记忆）——与引擎现有行为逐值对齐确认。注：`Reset` 在 FFI 层路由到 `engine.reset()`，不要求在 `KeyEvent` enum 新增变体（FFI 内部处理）。
-9. **`MoveSelection` / `MovePage` 窗口语义**：窗口容量（分页页大小，进 config）；Rust 持有候选顺序与分页逻辑，宿主只传有符号增量，确认职责划分；确认 `MoveSelection(i16)` / `MovePage(i16)` 将新增到 `core/crates/engine/src/types.rs::KeyEvent`。
+8. **Reset / Escape 记忆语义确认**：`Escape` → `Engine::handle(KeyEvent::Escape)`（清未完成组合、**保留 `last_commit`**）；`Reset` → `Engine::reset()`（清合成 + 清记忆）。**不新增** `KeyEvent::Reset`——`Reset` 在 FFI 层路由到 `engine.reset()`。
+9. **`MoveSelection` / `MovePage` 窗口语义**：分页与高亮状态**由 FFI `LxHostInner` 拥有**，通过 `Engine::candidates(offset, limit)` 取窗口；`Space`/`Select` 保持绝对下标语义；`MoveSelection`/`MovePage` **在 FFI 层处理**，**不新增** `Engine::KeyEvent` 变体；越界 / `delta=0` 返回 `OK` 且状态不变。
 
-**Contract:** `docs/superpowers/specs/2026-10-06-macos-track-a-host-design.md` §14 末尾有「冻结决议记录」，全部 9 项有明确数值和裁决；凡有数值的字段已记录类型与十六进制/十进制表示。
+**Contract:** `docs/superpowers/specs/2026-10-06-macos-track-a-host-design.md` §14「冻结决议记录」已包含全部 9 项明确数值与裁决；凡有数值的字段已记录类型、size / align / offset。
 
-**Verify:** 人工阅读冻结记录，逐项勾选 9 项全部有值。
+**Verify:** 阅读 §14 冻结决议记录，逐项确认 9 项全部有值（**已完成 2026-10-06**）。
 
-- [ ] **Step 1: 与用户逐项讨论并决议**——9 项全部决议。
-- [ ] **Step 2: 在 §14 末尾追加「冻结决议记录」表格**，每行：项目 / 决议值 / 说明。
-- [ ] **Step 3: Commit** `docs: freeze track-a abi gate decisions`
+- [x] **Step 1: 与用户逐项讨论并决议**——9 项全部决议（方案 A）。
+- [x] **Step 2: 在 §14 末尾写入「冻结决议记录」**（含数值、布局表、兼容性裁决）。
+- [x] **Step 3: Commit** `docs: freeze Track A ABI decisions`
 
 ---
 
-## Task 1: Engine KeyEvent 扩展（`MoveSelection` / `MovePage`）
+## Task 1: Engine 导航原语核验（**不新增 `KeyEvent` 变体**）
 
-> 依赖：Task 0 §14 第 9 项决议（确认这两个变体名与类型）。
+> 依赖：Task 0 已关闭（§14 第 8、9 项决议：FFI 拥有分页/高亮；不新增 `KeyEvent::Reset` / `KeyEvent::MoveSelection` / `KeyEvent::MovePage`）。
 
 **Files:**
-- Modify: `core/crates/engine/src/types.rs`（新增 `KeyEvent` 变体）
-- Modify: `core/crates/engine/src/engine.rs`（处理新变体）
-- Test: `core/crates/engine/src/engine.rs` 内联单元测试或 `core/crates/engine/tests/move_selection.rs`
+- Verify/Test: `core/crates/engine/src/engine.rs`（现有 `Engine::candidates(offset, limit)`、`Engine::handle(KeyEvent::Escape)`、`Engine::reset()`）
+- Test（可选）: `core/crates/engine/tests/navigation_boundaries.rs`（仅当缺回归测试时新增）
 
-**Interfaces:**
-```rust
-// core/crates/engine/src/types.rs — 新增到 KeyEvent enum
-pub enum KeyEvent {
-    // ...（现有变体不变）...
-    /// 在候选窗内按步移动高亮（有符号增量；+1 = 下一个，-1 = 上一个）
-    MoveSelection(i16),
-    /// 候选翻页（有符号页增量；+1 = 下一页，-1 = 上一页）
-    MovePage(i16),
-}
-```
-
-```rust
-// core/crates/engine/src/engine.rs — 在 handle() match 分支新增
-KeyEvent::MoveSelection(delta) => {
-    // 在当前候选窗内移动 highlighted index，越界时停在边界（返回 OK，状态不变）
-    // 返回更新后的 Frame（高亮下标变化）
-}
-KeyEvent::MovePage(delta) => {
-    // 翻页（page_size 来自 config 冻结值）；越界时停在边界（返回 OK，状态不变）
-    // 返回更新后的 Frame
-}
-```
+**裁定（来自 spec §14 冻结决议记录）：**
+- 窗口与高亮状态**由 FFI `LxHostInner` 拥有**；分页经 `Engine::candidates(offset, limit)` 取窗口，**不在 Engine 内新增分页/高亮状态**。
+- `Space` / `Select` 保持引擎现有**绝对候选下标**语义（不可相对化，否则破坏 L1 parity）。
+- `MoveSelection` / `MovePage` **由 FFI 解释**并夹在边界；`delta = 0` / 越界返回 `OK` 且状态不变。
+- `Escape` → `Engine::handle(KeyEvent::Escape)`（保留 `last_commit`）；`Reset` → `Engine::reset()`（清合成 + 清 `last_commit`）。**不新增** `KeyEvent::Reset`。
 
 **Steps:**
 
-- [ ] **Step 1: 写测试**
-  - 有候选时 `MoveSelection(+1)` → frame 高亮下标 +1。
-  - 有候选时 `MoveSelection(-1)` 已在第 0 位 → OK，状态不变（越界不报错）。
-  - `MovePage(+1)` 翻到下一页 → frame 候选列表更新；已在最后页 → OK，状态不变。
-  - 无候选时 `MoveSelection(+1)` → OK，frame 不变。
-  - `MoveSelection(0)` → OK，frame 不变。
-  - 运行 `bash /tmp/lingxi-cargo-guard.sh cargo test -p engine` 确认失败。
-- [ ] **Step 2: 新增 `KeyEvent::MoveSelection(i16)` 和 `MovePage(i16)` 变体**——注释说明语义与越界行为。
-- [ ] **Step 3: 在 `engine.rs` `handle()` 增加 match 分支**——使用 config 内的 `page_size`（来自 Task 0 冻结值）；越界夹在 `[0, count-1]` / `[0, last_page]`；不新增 status。
-- [ ] **Step 4: 运行 `bash /tmp/lingxi-cargo-guard.sh cargo test -p engine` 和 `cargo clippy -p engine -- -D warnings`**——全部通过。
-- [ ] **Step 5: Commit** `feat(engine): add MoveSelection and MovePage key events`
+- [ ] **Step 1: 核验现有 API**——确认 `Engine::candidates(offset, limit)` 返回按**绝对下标**索引的候选窗口；确认 `KeyEvent::Escape` 与 `Engine::reset()` 的记忆语义与 §14 逐值一致；记录签名与行为。
+- [ ] **Step 2: 补边界回归测试**（仅当缺失）——`candidates(offset, limit)` 的 offset/limit 越界藱制；`Escape` 保留 `last_commit`；`reset()` 清 `last_commit`。运行 `bash /tmp/lingxi-cargo-guard.sh cargo test -p engine`。
+- [ ] **Step 3: Commit**——若仅核验无代码改动则**不产生提交**，把核验结论记入本任务；若补了回归测试则 `test(engine): verify navigation primitives for track-a window semantics`。
 
 ---
 
 ## Task 2a: ffi crate 建立、ABI 类型与 cbindgen
 
-> 依赖：Task 0（全部冻结数值）；Task 1（KeyEvent 扩展已合入）。
+> 依赖：Task 0（全部冻结数值，spec §14）；Task 1（引擎导航原语核验完成）。
 
 **Files:**
 - Modify: `core/Cargo.toml`（workspace members 加 `crates/ffi`）
@@ -138,68 +111,80 @@ KeyEvent::MovePage(delta) => {
 - Create: `core/crates/ffi/include/lingxi_track_a.h`（cbindgen 生成后提交）
 - Test: `core/crates/ffi/tests/layout.rs`
 
-**Interfaces（使用冻结数值，下方 `FROZEN` 为占位说明）:**
+**Interfaces（数值已冻结，取自 spec §14「冻结决议记录」）:**
 ```rust
 // abi.rs — 所有公开类型使用固定宽度整数
-pub const LX_ABI_VERSION: u32 = /* FROZEN */;
-pub const LX_EV_CHAR: u32        = /* FROZEN */;
-pub const LX_EV_BACKSPACE: u32   = /* FROZEN */;
-pub const LX_EV_SPACE: u32       = /* FROZEN */;
-pub const LX_EV_ENTER: u32       = /* FROZEN */;
-pub const LX_EV_SELECT: u32      = /* FROZEN */;
-pub const LX_EV_MOVE_SELECTION: u32 = /* FROZEN */;
-pub const LX_EV_MOVE_PAGE: u32   = /* FROZEN */;
-pub const LX_EV_ESCAPE: u32      = /* FROZEN */;
-pub const LX_EV_RESET: u32       = /* FROZEN */;
+pub const LX_ABI_VERSION: u32 = 1;
+pub const LX_EV_NONE: u32          = 0;
+pub const LX_EV_CHAR: u32          = 1;
+pub const LX_EV_BACKSPACE: u32     = 2;
+pub const LX_EV_SPACE: u32         = 3;
+pub const LX_EV_ENTER: u32         = 4;
+pub const LX_EV_SELECT: u32        = 5;
+pub const LX_EV_MOVE_SELECTION: u32 = 6;
+pub const LX_EV_MOVE_PAGE: u32     = 7;
+pub const LX_EV_ESCAPE: u32        = 8;
+pub const LX_EV_RESET: u32         = 9;
 
 #[repr(u32)]
-pub enum LxStatus { Ok = 0, InvalidArgument = /* FROZEN */, InvalidUtf8 = /* FROZEN */,
-    InvalidEvent = /* FROZEN */, NotFound = /* FROZEN */, Internal = /* FROZEN */ }
-
-#[repr(C)]
-pub struct LxBytes { pub ptr: *const u8, pub len: u32, pub _pad: u32 }
-
-#[repr(C)]
-pub struct LxEventHeader {
-    pub size: u32,     // sizeof(LxEventHeader)
-    pub version: u32,  // LX_ABI_VERSION
-    pub kind: u32,     // LX_EV_* tag
-    pub now_ms: u64,   // 宿主注入单调时间
-}
-
-// Char 事件附加字段（紧跟 LxEventHeader）
-#[repr(C)]
-pub struct LxEventChar { pub header: LxEventHeader, pub ch: u8, pub _pad: [u8; 3] }
-
-// Select 事件
-#[repr(C)]
-pub struct LxEventSelect { pub header: LxEventHeader, pub index: u32 }
-
-// MoveSelection / MovePage 事件
-#[repr(C)]
-pub struct LxEventMove { pub header: LxEventHeader, pub delta: i16, pub _pad: u16 }
-
-// --- Frame types (使用冻结布局) ---
-#[repr(C)]
-pub struct LxPreeditSegment { pub text: LxBytes, pub kind: u32 /* 冻结值 */ }
-
-#[repr(C)]
-pub struct LxCandidate {
-    pub text: LxBytes, pub key_span: /* FROZEN TYPE */,
-    pub kind: u32, pub source: u32, pub _pad: /* align pad */
+pub enum LxStatus {
+    Ok = 0, InvalidArgument = 1, InvalidUtf8 = 2, InvalidEvent = 3,
+    StaleResult = 4, NotFound = 5, Backpressure = 6,
+    TransactionRejected = 7, Internal = 8,
 }
 
 #[repr(C)]
-pub struct LxFrame {
+pub struct LxBytes { pub ptr: *const u8, pub len: u32, pub _pad: u32 }  // size 16, align 8
+
+#[repr(C)]
+pub struct LxEvent {           // size 40, align 8
+    pub size: u32,             // sizeof(LxEvent)
+    pub version: u32,          // LX_ABI_VERSION = 1
+    pub kind: u32,             // LX_EV_* tag
+    pub flags: u32,            // 0（Track A 未用；严格校验已知位）
+    pub now_ms: u64,           // 宿主注入单调时间
+    pub arg0: u64,             // kind 相关（CHAR: 字符；SELECT: 绝对下标）
+    pub arg1: u64,             // kind 相关（MOVE_SELECTION/MOVE_PAGE: 有符号增量）
+}
+
+// --- Frame types（spec §14 冻结布局）---
+#[repr(C)]
+pub struct LxPreedit {         // size 24, align 8
+    pub text: LxBytes,         // 16
+    pub kind: u32,             // Committed=0, Pending=1, Raw=2
+    pub _pad: u32,
+}
+
+#[repr(C)]
+pub struct LxCandidate {       // size 32, align 8
+    pub text: LxBytes,         // 16
+    pub key_span: u32,         // 该候选覆盖的剩余键数
+    pub kind: u32,             // Sentence=0, Word=1, Char=2, Raw=3, Completion=4
+    pub source: u32,           // Static=0, Owned=1（无 User）
+    pub _pad: u32,
+}
+
+#[repr(C)]
+pub struct LxFrame {           // size 112, align 8
     pub size: u32, pub version: u32,
     pub generation: u64, pub session_id: u64,
-    pub preedit_ptr: *const LxPreeditSegment, pub preedit_count: u32,
-    pub candidates_ptr: *const LxCandidate,  pub candidate_count: u32,
-    pub commit_ptr: *const u8, pub commit_len: u32,
-    pub has_more: u32, pub truncated: u32, pub persist_hint: u32,
-    pub error_stage: u32, pub error_code: u32,
-    pub error_recoverable: u32,
+    pub preedit_ptr: *const LxPreedit, pub preedit_count: u32, pub has_more: u32,
+    pub candidates_ptr: *const LxCandidate, pub candidate_count: u32,
+    pub window_start: u32, pub highlight: u32,
+    pub truncated: u32,
+    pub commit: LxBytes,
+    pub persist_hint: u32,
+    pub error_stage: u32, pub error_code: u32, pub error_flags: u32,
     pub error_detail: LxBytes,
+}
+
+// config：dict_path/learn_dir 为绝对 UTF-8 非 NUL lx_bytes；
+// learn_dir 为空（len==0）→ 无 learner；page_size 默认 9（1..64）；scheme 0=quanpin/1=xiaohe
+#[repr(C)]
+pub struct LxHostConfig {
+    pub size: u32, pub version: u32,
+    pub dict_path: LxBytes, pub learn_dir: LxBytes,
+    pub page_size: u32, pub scheme: u32,
 }
 ```
 
@@ -238,13 +223,13 @@ pub enum DecodedEvent {
 /// 校验指针非空、size 匹配、version 兼容、kind 已知，然后解码。
 /// 所有校验先于状态借用；不接受 `ptr == NULL && len != 0`。
 pub(crate) unsafe fn decode_event(
-    raw: *const LxEventHeader,
+    raw: *const LxEvent,
 ) -> Result<DecodedEvent, FfiError>;
 ```
 
 **Steps:**
 
-- [ ] **Step 1: 写失败测试**——`NULL` 指针 → `INVALID_ARGUMENT`；size 小于 `sizeof(LxEventHeader)` → `INVALID_ARGUMENT`；未知 kind → `INVALID_EVENT`；`Char` ch 非可打印 ASCII（如 0x00）→ `INVALID_EVENT`（或 `INVALID_ARGUMENT`，按冻结决议）；`Select` index 溢出 u32 边界；`MoveSelection` delta=0（合法，不报错）；`now_ms` 的任意值均合法。
+- [ ] **Step 1: 写失败测试**——`NULL` 指针 → `INVALID_ARGUMENT`；size 小于 `sizeof(LxEvent)` → `INVALID_ARGUMENT`；未知 kind → `INVALID_EVENT`；`Char` ch 非可打印 ASCII（如 0x00）→ `INVALID_EVENT`（或 `INVALID_ARGUMENT`，按冻结决议）；`Select` index 溢出 u32 边界；`MoveSelection` delta=0（合法，不报错）；`now_ms` 的任意值均合法。
 - [ ] **Step 2: 运行 `bash /tmp/lingxi-cargo-guard.sh cargo test -p ffi --test decode`**——预期失败。
 - [ ] **Step 3: 实现 checked pointer/length arithmetic**——`slice::from_raw_parts` 只在验证后调用；size 检查在 kind 分发之前；校验路径先于状态借用；禁止整数溢出（使用 `checked_add` / `checked_mul`）。
 - [ ] **Step 4: 运行 `bash /tmp/lingxi-cargo-guard.sh cargo test -p ffi --test decode` 和 `cargo clippy -p ffi -- -D warnings`**——全部通过。
@@ -266,7 +251,7 @@ pub(crate) struct FrameStore {
     // 拥有所有文本 bytes（preedit text、candidate text、commit text、error detail）
     // 通过 LxFrame 向宿主提供只读 view（有效期：下次同 handle 调用前）
     scratch: Vec<u8>,
-    preedit_segments: Vec<LxPreeditSegment>,
+    preedit_segments: Vec<LxPreedit>,
     candidates: Vec<LxCandidate>,
     frame: LxFrame,
 }
@@ -307,7 +292,7 @@ impl FrameStore {
 ```c
 /* lingxi_track_a.h — 由 cbindgen 生成，不手写 */
 lx_status lx_host_create(const lx_host_config *config, lx_host **out_host);
-lx_status lx_host_process(lx_host *host, const lx_event_header *event,
+lx_status lx_host_process(lx_host *host, const lx_event *event,
                            const lx_frame **out_frame);
 lx_status lx_host_persist(lx_host *host);
 lx_status lx_host_maintain(lx_host *host, uint64_t now_ms,
@@ -492,7 +477,7 @@ struct CandidateItem {
     let kind: CandidateKind; let source: CandidateSource
 }
 enum CandidateKind { case sentence, word, char, raw, completion }
-enum CandidateSource { case `static`, user, owned }
+enum CandidateSource { case `static`, owned }  // 无 user（spec §14 冻结）
 struct FrameError { let stage: UInt32; let code: UInt32; let recoverable: Bool
     let userVisible: Bool; let detail: String }
 ```
@@ -821,9 +806,9 @@ Task 0（冻结门禁）
 
 ## 已知需用户决策的事项
 
-1. **Task 0 §14 全部 9 项**——实现完全阻塞于此；待用户确认数值后方可开始 Task 1。
+1. ~~**Task 0 §14 全部 9 项**~~——**已关闭（2026-10-06）**，见 spec §14「冻结决议记录」；Task 1 可开始。
 2. **串行执行上下文选择**（spec §4 约束）——宿主主线程（`@MainActor`）vs 专用串行 `DispatchQueue`；Task 3 前须固定，影响 `InputController` 的隔离标注方式。建议：专用串行 queue（避免在主线程上同步等待 Rust FFI）。
-3. **`callbacks` 参数去留**（§14 第 5 项）——如果保留，需定义空 `lx_host_callbacks` struct 布局。
+3. ~~**`callbacks` 参数去留**（§14 第 5 项）~~——**已关闭**：Track A 无 callbacks，未来 v2 才引入（spec §14 (5)）。
 4. **Secure input 时 Track A 行为**——spec §7.3 说「Track A 仍可用；学习数据不出设备」，但密码框候选窗是否显示（显示 raw 候选 vs 完全隐藏）需用户确认 UX 决策。
 
 ---
@@ -836,7 +821,7 @@ Task 0（冻结门禁）
 | §1.3 工具链锁定（Swift 6、Xcode 27、macOS 26+）| Task 3 Package.swift | ✅ |
 | §2 Rust/Swift 边界禁止清单 | Global Constraints + Review Focus | ✅ |
 | §3 FFI 合同（所有权、校验、Track A 事件集、Frame、函数集）| Task 2a–2d | ✅ |
-| §3.3 MoveSelection/MovePage（engine 缺失）| Task 1 | ✅ |
+| §3.3 MoveSelection/MovePage（FFI 拥有窗口/高亮，engine 无新变体）| Task 1 核验 + Task 2d | ✅ |
 | §3.3 Reset 路由 Engine::reset()（非 KeyEvent 变体）| Task 2d + Review Focus | ✅ |
 | §3.5 Track A 不含 deliver | Global Constraints | ✅ |
 | §4 七模块 | Task 3 全部建立 | ✅ |
@@ -851,5 +836,5 @@ Task 0（冻结门禁）
 | §11.3 视觉基准尚未入库 | Task 5（手动采集，先于 Task 6）| ✅ |
 | §12 实施顺序（严格串行）| 任务依赖图 | ✅ |
 | §13 许可红线 | Global Constraints | ✅ |
-| §14 冻结门禁（全部 9 项）| Task 0（用户决策，阻塞全部实现）| ✅ |
+| §14 冻结门禁（全部 9 项）| Task 0（已关闭 2026-10-06）| ✅ |
 | Cargo 串行锁（core/CLAUDE.md）| Global Constraints + 每个 cargo 命令 | ✅ |

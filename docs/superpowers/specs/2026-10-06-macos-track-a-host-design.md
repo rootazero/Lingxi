@@ -28,7 +28,7 @@
 
 ### 1.3 工具链锁定
 
-- 最低系统：**macOS 26+**（`CLAUDE.md` §2；端侧 AI 走 Apple Foundation Models 也不降低最低系统）。
+- 最低系统：**macOS 26+**。这是本 Track A 项目的决策，理由是当前验收工具链 / 平台基线；`CLAUDE.md` §2 只规定「现代 Apple 生态」以及「最低系统不因引入 AI 而提高」，并未规定 macOS 26。
 - 语言：**Swift 6**，开启严格并发（Strict Concurrency）。宿主内部跨线程状态必须显式标注隔离域，不用 `@unchecked Sendable` 掩饰竞态。
 - IDE/SDK：**Xcode 27**。工程用 Swift Package + Xcode 工程本体提交；不使用 CocoaPods/Carthage。
 - Rust：仓库根 `core/rust-toolchain.toml` 钉定的 stable 工具链；`ffi` 以 `staticlib` + `cbindgen` 头文件交付（`core/CLAUDE.md`）。
@@ -92,7 +92,7 @@
 
 ### 3.3 Track A 事件集
 
-Track A 事件枚举（方向性；数值待冻结）固定为：
+Track A 事件集合（方向性；数值待冻结）限定为：
 
 | 事件 | 语义 | 来源 |
 |---|---|---|
@@ -117,15 +117,16 @@ Frame 是调用期间有效的语义快照，不是 Rust 内部 `Frame` 的直�
 - `generation`：输入状态版本，每次状态变化递增。
 - `session_id`：宿主生成，用于校验旧会话结果。
 - `preedit`：**分段** preedit，每段 `{ text, kind }`，`kind ∈ { Committed, Pending, Raw }`。
-  - `Committed`：已上屏段的回显（候选窗内联文本）。
+  - `Committed`：仅作为**候选面板内联回显**；**严禁**送入 `setMarkedText`。
   - `Pending`：未上屏的按键按最优路径分组的显示文本。
   - `Raw`：无法解释的占位弧（原字母）。
+  - **`commit` 是唯一写入目标文档的通道**；目标应用的 marked text 只含 `Pending` / `Raw` 段。先按 frame 写 `commit`，再按 `Pending` / `Raw` 重设 marked text（§7.1）。
 - `candidates`：结构化候选列表，每项 `{ kind, key_span, text, source }`：
   - `kind ∈ { Sentence, Word, Char, Raw, Completion }`（与引擎 `CandidateKind` 同名同义）。
   - `key_span`：该候选覆盖的剩余键数。
   - `text`：UTF-8 字节；`source ∈ { Static, User, Owned }`，宿主一律不释放。
 - `commit`：可选。非空表示本次调用产生一次上屏文本；宿主把该文本写入目标应用。
-- `has_more` / `truncated`：候选是否还有更多（分页）、合成是否因按键上限（48 键）被截断。
+- `has_more` / `truncated`：候选是否还有更多（分页）、合成是否因按键上限（48 键，引擎现有实现常量，**非 ABI 冻结值**）被截断。
 - `persist_hint`：为真表示宿主应在下一个空闲点调 `persist`（§10）。
 - `error`：结构化错误 `{ stage, code, recoverable, user_visible, detail }`；`detail` 非敏感。
 
@@ -161,6 +162,7 @@ ABI status 至少包括 `OK`、`INVALID_ARGUMENT`、`INVALID_UTF8`、`INVALID_EV
 - `INVALID_EVENT` / `INVALID_UTF8`：忽略该次输入，返回上一有效状态帧，宿主不得上屏。
 - `INTERNAL`：宿主保留当前 marked text，不清空、不提交；向 Rust 发 `Reset` 后继续。
 - `persist` 失败只返回错误，内存表照旧；不影响 Track A 输入。
+- 越界不报错：`Select` 下标越界、`MoveSelection` / `MovePage` 已到边界时返回 `OK` 且状态不变——**不新增 status、不当作错误**。宿主据 frame 判定是否消费（§6.3）。
 
 ## 4. 宿主模块建议（`apple/macos`）
 
@@ -191,10 +193,10 @@ created
   └─ activate(client, session_id) → active
 active
   ├─ deactivate() → inactive
-  └─ (client / input source 切换) → inactive
+  ├─ (client / input source 切换) → inactive
+  └─ (persist 失败 / 学习加载受阻 / 可恢复宿主错误) → recoverable
 inactive
-  ├─ activate(client, new session_id) → active
-  └─ (destination 恢复) → inactive / recoverable
+  └─ activate(client, new session_id) → active
 recoverable
   └─ activate → active   |  destroy → destroyed
 destroyed
@@ -205,9 +207,9 @@ destroyed
 1. `created` → `active`：为当前 client 分配 `session_id`，Rust `create` 时注入。
 2. `active` 期间每次按键走 `process`，只有成功返回有效 frame 才消费事件（§6）。
 3. **client / input source 切换使旧 session 失效**：先失效（使旧 generation/session 结果失效、清 marked text）、再为新 client 建新会话。旧回调永不写入新会话。
-4. 停用（`deactivate`）时：清空未完成组合、**不隐式上屏**、清理 marked text、隐藏候选窗、`persist`。停用不得把 pending preedit 当成 commit。
-5. `recoverable`：`persist` 失败、学习加载受阻等非致命错误下仍可输入；恢复需宿主重新加载（§9）。
-6. **提交失败不重复提交**：`commit` 写入目标应用失败时，宿主记一次失败、清 marked text、不重试同一 commit，也不把同一 commit 再次送入 Rust。
+4. 停用（`deactivate`）时：先向 Rust 发 `Reset`（清合成与 last_commit 记忆），**忽略其返回 frame**；再清 client marked text、隐藏候选窗、`persist`。停用**不得隐式上屏**，不得把 pending preedit 当成 commit。
+5. `recoverable`：仍是**可本地输入的降级态**，由 `persist` 失败、学习加载受阻或可恢复宿主错误触发；`activate` 回到 `active`，`destroy` 进入 `destroyed`；恢复需宿主重新加载（§9）。
+6. **提交失败不重复提交、不丢输入**：`commit` 写入目标应用失败时，宿主不自动重试同一 commit，也不把同一 commit 再次送入 Rust；保留当前会话内存中的 recovery marked text，以免丢失输入。若 client 拒绝 marked text，会话进入 `recoverable`（见上文状态图），该文本**不写日志、不落磁盘**。
 7. `destroy` 前必须停止一切 timer / 回调、使旧回调失效；`destroy` 后不再有任何 `process`。
 
 ## 6. 快捷键与事件消费矩阵
@@ -221,7 +223,8 @@ destroyed
 | 输入 | 处理 |
 |---|---|
 | 组合 `Cmd` / `Ctrl` / `Option` / `Fn`（含与其它键组合） | **默认交还目标应用**：不送 Rust、不消费、不改 marked text |
-| 无修饰普通可打印字符 | 归一化为 `Char`，送 Rust |
+| `Shift` / `CapsLock` 参与的可打印字符，及 `Shift`+`Space` | **一律交还目标应用**：不送 Rust、不消费 |
+| 无修饰普通可打印字符（`Char` 仅承载无修饰字符） | 归一化为 `Char`，送 Rust |
 | 无修饰 `Backspace` / `Space` / `Enter` / `Escape` | 分别归一化为对应事件，送 Rust |
 | 数字键（无修饰） | 归一化为 `Select(index)`；仅当当前有候选时由 Rust 消费 |
 | 上/下方向键（无修饰） | 归一化为 `MoveSelection(∓1)` |
@@ -234,15 +237,17 @@ destroyed
 
 - **仅当 Rust 成功返回有效 frame 后才消费**（非 `error != OK` 的失败调用不消费）。
 - 当无未完成组合且无候选时，普通输入键交还目标应用（不吞键）。
+- `Select` 越界、`MoveSelection` / `MovePage` 已到边界时，Rust 返回 `OK` 但状态不变；宿主**不消费并交还**目标应用（**不新增 status**）。
 - 交还的本质是：宿主判断该事件不属于 Track A 或 Rust 未接受，就不调用 `interpretKeyEvents`/不消费 `NSEvent`，让系统默认处理。
 
 ## 7. IMK 文档连线
 
 ### 7.1 commit 与 preedit 严格按 frame
 
+- **`commit` 是唯一写入目标文档的通道**；除 `commit` 外任何字段都不得写目标文档。
 - `commit` 非空：一次性按 frame 文本提交；**不猜测、不合并、不跨调用累积**。
-- `preedit` 非空：按段设 marked text，`Committed` 段作为已上屏回显，`Pending`/`Raw` 段为带下划线的 marked 区。
-- marked text 的设置与 `commit` 的写入必须按同一 frame 原子决策：先处理 `commit`，再按 frame 重设 marked text。
+- `preedit` 非空：`Pending` / `Raw` 段设为带下划线的 marked 区；`Committed` 段**仅供候选面板内联回显**，**严禁**作为 `setMarkedText` 入参——目标应用的 marked text 只含 `Pending` / `Raw`。
+- marked text 的设置与 `commit` 的写入必须按同一 frame 原子决策：**先处理 `commit`，再按 `Pending` / `Raw` 重设 marked text**。
 
 ### 7.2 selected range 与 insertion point
 
@@ -276,7 +281,8 @@ destroyed
   - 多显示器 / 全屏 Space：跟随当前 Space 与当前屏幕；**无锚点时不跨 session 复用**上一次位置。
 - **更新纪律**：先测全部候选窗口内容再一次性更新视图，避免逐候选增量重排。
 - **动效**：默认无复杂动效；系统 **Reduce Motion** 开启时全部关闭。
-- **辅助功能**：候选窗暴露可访问标签（候选文本、序号、高亮项）；键盘可达；对比度满足系统设置。
+- **辅助功能**：候选窗暴露可访问标签（候选文本、序号、高亮项）；对比度满足系统设置。
+- **焦点与键盘可达**：非激活面板**不接收键盘焦点**；键盘导航全部由 `InputController` / `KeyEventNormalizer` 驱动（§4、§6），面板只提供 AX 元素供辅助功能读取，不自行处理键盘。面板上的点击仍归一化为 `Select` 回送 Rust（§7.4）。
 
 ## 9. 错误恢复、日志隐私、学习加载与降级
 
@@ -335,7 +341,8 @@ destroyed
 
 - 目标应用矩阵：**TextEdit / Terminal / Xcode / 浏览器**。
 - 场景：普通窗口 / 全屏 / 多 Space / 多显示器 / 缩放（HiDPI）/ 安全输入 / 视觉截图对比。
-- 视觉：截图叠加半透明像素比对（`screenshot/` 有参考图，`CLAUDE.md` §7）。
+- **视觉门禁**：当前 `screenshot/` 只有 iOS 参考，macOS 简体拼音基准**尚未入库**。实现前必须在**真实 macOS 26** 环境采集同组状态截图，逐张记录 display scale / appearance（浅色/深色）/ 目标应用 / 输入内容；原始素材与来源说明存 `docs/eval/macos-track-a/`（**待采集时再创建，本文不创建该目录**）。
+- 在基准采集完成前，像素级比对要求是**目标**而非已验证事实；不得据现有 iOS 参考断言 macOS 视觉一致。
 
 ### 11.4 环境要求
 
@@ -351,7 +358,7 @@ destroyed
 2. **实现 `core/crates/ffi`**：cbindgen 导出、固定布局、panic containment、§11.1 测试；不加 `deliver`。
 3. **实现 `apple/macos` 宿主骨架**：§4 模块、状态机（§5）、事件矩阵（§6）、IMK 连线（§7）。
 4. **桥接与呈现**：`RustHostBridge` 串行调用、marked text、`CandidatePanelController`（§8）、边界用例。
-5. **验收**：§11.3 集成 + 视觉比对。
+5. **验收**：§11.3 集成 + 视觉比对。视觉比对的 macOS 简体拼音基准必须先在真实 macOS 26 采集并入库 `docs/eval/macos-track-a/`（§11.3），未采集前不得宣称像素级一致。
 6. **清理**：删除旧接口与死代码（`CLAUDE.md`：不留未解释死代码）。
 
 文件落点：
@@ -370,7 +377,7 @@ destroyed
 |---|---|---|---|
 | qingjian | GPL-3.0-or-later | crate 分层、词图、个人 n-gram、评测方法（模式） | 依赖、复制代码；GPL 不引入 |
 | tasty-imitation-keyboard | BSD-3-Clause | 程序化布局、状态机（模式） | 它是 **iOS**；本规格是 macOS IMK，事件层不复用；不复制源码 |
-| KeyboardKit 11.0.1 | 11.0.1 为**闭源 binary** | API 分层（概念） | 不可依赖、不可引入；tag ≤ 8.9.0 才 MIT，且只允许提取布局参数与色值 |
+| KeyboardKit | 版本 `11.0.1`；本地 / 目标参考 checkout commit `27ef98cdf6b3378c34cc5eb0858364eef67933f7`；该版本为**闭源 binary target** | API 分层（概念） | 不可依赖、不可引入；只允许提取布局参数与色值 |
 | graphify-out | —— | —— | **本仓库缺失，不能当证据**；不得据其结论做设计断言 |
 | rime-ice（雾凇拼音） | GPL-3.0-only | 数据经 `lx-build import-rime` 导入为可下载 base.lx | 进安装包、测试固定件、样例、注释、`--report` 输出 |
 | librime / squirrel | BSD-3 / GPL-3 | 学 schema / translator / 拼写可信度设计 | 封装、复制 |

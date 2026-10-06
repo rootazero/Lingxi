@@ -269,7 +269,15 @@ typedef struct LxBytes {
  * 单次输入事件。
  *
  * `size` 必须等于 `sizeof(LxEvent)`；`version` 必须等于 [`LX_ABI_VERSION`]；
- * `flags` Track A 未用，必须为 0（已知位严格校验）。校验实现见后续任务。
+ * `flags` Track A 未用，必须为 0。三项校验不匹配返回 `INVALID_ARGUMENT`；
+ * 未知 `kind`、或 kind 相关 payload 非法返回 `INVALID_EVENT`。校验实现见后续任务。
+ *
+ * `arg0` / `arg1` 按 `kind` 解释；Track A **未使用的字段必须为 0**，非零 reserved
+ * payload 返回 `INVALID_EVENT`：
+ * - `CHAR`：`arg0` 为可打印 ASCII 码点（`0x20..=0x7e`），`arg1 == 0`。
+ * - `BACKSPACE` / `SPACE` / `ENTER` / `ESCAPE` / `RESET`：`arg0 == 0 && arg1 == 0`。
+ * - `SELECT`：`arg0` 为绝对候选下标（`<= u32::MAX`），`arg1 == 0`。
+ * - `MOVE_SELECTION` / `MOVE_PAGE`：`arg1` 为有符号增量（二补码，`i16` 范围），`arg0 == 0`。
  *
  * size = 40，align = 8。
  */

@@ -8,6 +8,9 @@
 //! - 公开类型一律 `#[repr(C)]`，字段只用固定宽度整数与裸指针，禁用 `bool` / C `long` / 隐式布局。
 //! - 每个含 `size` / `version` / `flags` 的类型只在此处声明**语义**（注释 + 常量）；
 //!   `size` / `version` / `flags` 的**校验**留给后续 decode / process 任务，本任务不实现。
+//! - 解码器对 `size` / `version` / `flags` 的检查是**版本 / 长度偏移校验**，不是内存安全措施：
+//!   调用方仍必须保证裸指针指向至少 `size_of::<LxEvent>()` 的可读内存，校验只用于拒绝
+//!   不匹配的 ABI 版本 / 长度 / 保留位。
 //! - Track A 不含 Provider / AI / callbacks / `User` 来源字段。
 
 /// ABI 版本。每次调用严格校验 `version == LX_ABI_VERSION`（校验实现见后续任务）。
@@ -134,7 +137,15 @@ pub struct LxBytes {
 /// 单次输入事件。
 ///
 /// `size` 必须等于 `sizeof(LxEvent)`；`version` 必须等于 [`LX_ABI_VERSION`]；
-/// `flags` Track A 未用，必须为 0（已知位严格校验）。校验实现见后续任务。
+/// `flags` Track A 未用，必须为 0。三项校验不匹配返回 `INVALID_ARGUMENT`；
+/// 未知 `kind`、或 kind 相关 payload 非法返回 `INVALID_EVENT`。校验实现见后续任务。
+///
+/// `arg0` / `arg1` 按 `kind` 解释；Track A **未使用的字段必须为 0**，非零 reserved
+/// payload 返回 `INVALID_EVENT`：
+/// - `CHAR`：`arg0` 为可打印 ASCII 码点（`0x20..=0x7e`），`arg1 == 0`。
+/// - `BACKSPACE` / `SPACE` / `ENTER` / `ESCAPE` / `RESET`：`arg0 == 0 && arg1 == 0`。
+/// - `SELECT`：`arg0` 为绝对候选下标（`<= u32::MAX`），`arg1 == 0`。
+/// - `MOVE_SELECTION` / `MOVE_PAGE`：`arg1` 为有符号增量（二补码，`i16` 范围），`arg0 == 0`。
 ///
 /// size = 40，align = 8。
 #[repr(C)]

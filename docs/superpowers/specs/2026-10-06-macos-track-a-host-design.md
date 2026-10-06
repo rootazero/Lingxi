@@ -86,8 +86,13 @@
 ### 3.2 布局、校验与生命周期
 
 - 所有公开结构使用固定宽度整数、显式 tag、显式 `size`；禁止 C `bool`、`long`、隐式布局依赖。
-- 每次调用**严格**校验：`struct.size` 等于当前 ABI 期望的确切值（例如 `lx_event` 必须**严格等于 40**，不是只满足最小值）、`version` 等于 `LX_ABI_VERSION`、`flags` 仅含已知位、tag 已知；任何不匹配一律返回 `INVALID_ARGUMENT`，不 panic、不部分修改状态。**不接受任何旧 size**。
-- 非法输入必须返回结构化错误，**不得 panic、不得部分修改状态**：未知 tag、尺寸不匹配、整数溢出、`ptr == NULL && len != 0`、非法 UTF-8（除非字段明确声明为不透明 bytes）。
+- 每次调用**严格**校验结构头：`struct.size` 等于当前 ABI 期望的确切值（例如 `lx_event` 必须**严格等于 40**，不是只满足最小值）、`version` 等于 `LX_ABI_VERSION`、`flags` 仅含已知位。三项任一不匹配返回 `INVALID_ARGUMENT`；不 panic、不部分修改状态。**不接受任何旧 size**。
+- 错误分类（与 §3.7 / §14 及实际 decode 一致，避免把不同类别混为一类）：
+  - `size` / `version` / `flags` 不匹配 → `INVALID_ARGUMENT`（结构级）。
+  - 未知 tag/kind（含 `LX_EV_NONE`）、或事件 kind 相关参数非法（含非零 reserved `arg0`/`arg1`）→ `INVALID_EVENT`。
+  - 非法 UTF-8（除非字段明确声明为不透明 bytes）→ `INVALID_UTF8`。
+  - 其余非法输入（`ptr == NULL && len != 0`、整数溢出等）按 §3.7 归类。
+- 非法输入必须返回结构化错误，**不得 panic、不得部分修改状态**。
 - **panic containment**：FFI 边界用 `catch_unwind` 包住 Rust 逻辑，panic 转为 `INTERNAL` 错误，绝不让 panic 穿过 C ABI。
 
 ### 3.3 Track A 事件集
@@ -106,7 +111,18 @@ Track A 事件集合限定为：
 | `Escape` | 取消当前合成，清空未完成组合 | 键盘 |
 | `Reset` | 上下文重置（切换输入框 / 失焦）：清合成并清 `last_commit` 记忆 | 宿主 |
 
-每个事件带宿主注入的 `now_ms`（单调逻辑时间）。`Char` 只承载**无修饰**可打印字符；`Modifiers` 不在 Rust 解释（§6）。`Reset` 与 `Escape` 的区别：`Escape` 清未完成组合但**保留** `last_commit` 记忆（对应 `Engine::handle(KeyEvent::Escape)`）；`Reset` 清合成**并清** `last_commit` 记忆（对应引擎 `reset()`）。`MoveSelection` / `MovePage` **不隐式清任何记忆**。
+每个事件带宿主注入的 `now_ms`（单调逻辑时间）。`Char` 只承载**无修饰**可打印字符；`Modifiers` 不在 Rust 解释（§6）。
+
+`lx_event` 的 `arg0` / `arg1` 按 `kind` 解释；Track A **未使用的 `arg0` / `arg1` 必须为 0**，非零 reserved payload 一律返回 `INVALID_EVENT`（严格拒绝，防止宿主用错字段而静默降级）。逐 kind 的未用字段契约：
+
+| kind | 使用字段 | 未用字段（必须为 0） |
+|---|---|---|
+| `CHAR` | `arg0` = 可打印 ASCII 码点（`0x20..=0x7e`） | `arg1` |
+| `BACKSPACE` / `SPACE` / `ENTER` / `ESCAPE` / `RESET` | 无 | `arg0`、`arg1` |
+| `SELECT` | `arg0` = 绝对候选下标（`<= u32::MAX`） | `arg1` |
+| `MOVE_SELECTION` / `MOVE_PAGE` | `arg1` = 有符号增量（二补码，`i16` 范围） | `arg0` |
+
+`NONE` 与未知 kind 返回 `INVALID_EVENT`。`kind` 相关参数非法同样返回 `INVALID_EVENT`；`now_ms` 任意值均合法。`Reset` 与 `Escape` 的区别：`Escape` 清未完成组合但**保留** `last_commit` 记忆（对应 `Engine::handle(KeyEvent::Escape)`）；`Reset` 清合成**并清** `last_commit` 记忆（对应引擎 `reset()`）。`MoveSelection` / `MovePage` **不隐式清任何记忆**。
 
 `MoveSelection` / `MovePage` 的候选窗口语义：分页与高亮状态由 FFI 的 `LxHostInner` 拥有；候选窗口通过**既有的** `Engine::candidates(offset, limit)` 取得；`MoveSelection` / `MovePage` **在 FFI 层处理**，把有符号增量作用到 `window_start` / `highlight` 后，再以**绝对下标**驱动既有 `Space` / `Select` 路径。**不新增 `Engine::KeyEvent` 变体**。`Space` / `Select` 保持引擎现有的绝对候选下标语义。越界 / `delta == 0` 返回 `OK` 且状态不变，**不新增 status**。宿主只负责把按键 / 手势归一化并传入有符号增量；窗口容量（分页页大小）由 config 的 `page_size` 决定（§14）。
 

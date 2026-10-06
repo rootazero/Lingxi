@@ -11,7 +11,7 @@ use crate::constants::{MAX_CONTEXT_BYTES, MAX_CONTEXT_SEGMENT_BYTES, MAX_CONTEXT
 use crate::{Cursor, Generation, SessionId, Source};
 
 /// 上下文版本：每次 `append` / `clear` 递增，用于让旧 provider 结果失效。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ContextRevision(u64);
 
 impl ContextRevision {
@@ -29,12 +29,6 @@ impl ContextRevision {
     #[must_use]
     pub const fn next(self) -> Self {
         Self(self.0.saturating_add(1))
-    }
-}
-
-impl Default for ContextRevision {
-    fn default() -> Self {
-        Self(0)
     }
 }
 

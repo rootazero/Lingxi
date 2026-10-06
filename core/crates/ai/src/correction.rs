@@ -42,7 +42,6 @@ pub struct CorrectionInput {
 }
 
 impl CorrectionInput {
-    #[must_use]
     pub fn new(
         signal: BoundarySignal,
         target: TextTarget,
@@ -107,7 +106,7 @@ pub struct CorrectionSuggestion {
 }
 
 impl CorrectionSuggestion {
-    #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         suggestion_id: SuggestionId,
         generation: Generation,

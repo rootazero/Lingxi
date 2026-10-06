@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use ai::{
     AiRuntime, BoundaryKind, BoundarySignal, Confidence, ContextBuffer, CorrectionOrigin,
     CorrectionSuggestion, Cursor, EditTransaction, Generation, SessionId, SuggestionId,

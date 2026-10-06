@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use ai::{
     AiRuntime, BoundaryKind, BoundarySignal, Confidence, ContextBuffer, CorrectionDeliveryOutcome,
     CorrectionError, CorrectionOrigin, CorrectionSuggestion, Cursor, Generation, ProviderOutput,

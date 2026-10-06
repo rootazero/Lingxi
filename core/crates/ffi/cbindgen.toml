@@ -25,7 +25,7 @@ header = """/* lingxi_track_a.h — 由 cbindgen 生成，请勿手写。 */
 
 autogen_warning = "/* 自动生成，请勿手改。运行 cbindgen 重新生成。 */"
 
-cpp_compat = false
+cpp_compat = true
 documentation = true
 documentation_style = "doxy"
 line_length = 100

@@ -193,9 +193,9 @@
  * 非 `OK` 时返回上一有效 frame；宿主**只消费 `OK`**（spec §14 (6)）。
  */
 enum LxStatus
-#if __STDC_VERSION__ >= 202311L
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
   : uint32_t
-#endif // __STDC_VERSION__ >= 202311L
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
  {
     /**
      * 成功。
@@ -234,11 +234,13 @@ enum LxStatus
      */
     Internal = 8,
 };
+#ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
 typedef enum LxStatus LxStatus;
 #else
 typedef uint32_t LxStatus;
 #endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
 
 /**
  * 不拥有内存、只在调用期间有效的字节切片。

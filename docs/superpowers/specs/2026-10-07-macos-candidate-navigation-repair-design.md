@@ -177,7 +177,7 @@ RowChain 绑定 Swift candidateRevision 与 layoutRevision，行元数据为 `[s
 ## 7. 选择、帧消费与可达上限
 
 - 数字、Space、mouse、AX 均从**当前实际 geometry**映射到同候选 revision 的绝对 index；不以旧 window_start 或未显示 prefix 选择另一项。Space 显式转 selected highlight 的 Select，不再直传 Engine.Space/select(0)，不改 Engine.Space 自身语义。
-- 数字仍只有既有 1…9 可达槽 0…8：normalizer 输出槽意图，**InputController 按最终有效 geometry 的 visible slot→absolute 表**转 Select；mouse/AX 命中同表，表绑定 candidate revision/activation。只在真正可见槽数内有效，不外扩多位输入；收起/展开/导航后逐槽 fixture 验证。
+- 数字仍只有既有 1…9 可达槽 0…8：normalizer 输出槽意图，**InputController 按最终有效 geometry 的 visible slot→absolute 表**转 Select；mouse/AX 命中同表，表绑定 candidate revision/activation。只在真正可见槽数内有效，不外扩多位输入；收起/展开/导航后逐槽 fixture 验证。选择 payload 必须携带命中/渲染快照的 activation、generation、candidateRevision、layoutRevision 与 absolute index；mouse/AX 不能处理时改取最新 generation 冒充原快照。提交前须与当前实际可见 geometry 全量匹配；keyboard 在 normalize/命中时采集同一快照，不匹配拒绝、不重放。
 - 当前 UI 编号是 **absolute rank+1**，数字快捷键是 visible slot，二者不同；不宣称标签已是 native 1…9。完整原生编号矩阵仍待 B，快捷键提示可停放完整 UI 规格，不静默换字体/版式。
 - set_view 成功帧与旧 nav-only/refresh 帧经本地身份与 generation 接受检查，只更新 candidate/persist metadata，不 insertText/setMarkedText；相同 generation 的显示 refresh 可刷新展示，不重开 commit gate。
 - 真正选择只在唯一普通提交管线消费一次，保安全输入策略先行；点击/AX 与键盘同管线。out-of-frame/out-of-geometry 索引拒绝，不借旧偏移选错。

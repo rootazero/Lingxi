@@ -145,7 +145,45 @@ id=com.lingxi.inputmethod.TrackA.Hans kind=TISTypeKeyboardInputMode mode=com.lin
 - **已完成的真实集成范围**：TextEdit 中的输入和候选窗已取得证据，运行时加载 `base.lx` 已由 `lsof` 复核。
 - **仍未做**：完整目标应用矩阵、快捷键矩阵、安全输入域行为与全套视觉基准采集。
 
-## 10. 词库资源契约与真实 TextEdit 证据（2026-10-06）
+## 10a. 2026-10-07 candidate layout real-session evidence and blocker
+
+### 11.1 Gates and installed resources
+
+After the candidate layout Task 4 review fixes, the following gates passed in the implementation worktree:
+
+- `/tmp/lingxi-cargo-guard.sh cargo test --workspace --manifest-path core/Cargo.toml` — all Rust workspace tests passed.
+- `/tmp/lingxi-cargo-guard.sh cargo build -p ffi --release --manifest-path core/Cargo.toml` — release FFI build passed; guard reported `11.7 GiB OK`.
+- `swift test --package-path apple/macos` — **175 tests / 0 failures**.
+- `swift build --package-path apple/macos -c release` — passed.
+- `bash -n apple/macos/Scripts/build-input-method.sh` — passed.
+- `bash apple/macos/Scripts/build-input-method.sh --install` — built, ad-hoc signed and installed the bundle.
+- `git diff --check` — passed.
+
+Installed resource checks:
+
+- `/Users/zouguojun/Library/Input Methods/Lingxi.app/Contents/Resources/seed.lx` — 6,814,344 bytes.
+- `/Users/zouguojun/Library/Input Methods/Lingxi.app/Contents/Resources/NOTICE-seed.txt` — 5,577 bytes.
+- `/Users/zouguojun/Library/Input Methods/Lingxi.app/Contents/Resources/base.lx` — absent, as required for the GPL local artifact.
+- `/Users/zouguojun/Library/Application Support/Lingxi/dict/base.lx` — 54,856,656 bytes and available to the host.
+
+### 11.2 TextEdit evidence
+
+On macOS 27.0.1 build 26A434, Apple M3 Max, 3024×1964 Retina, the current source was explicitly selected as `com.lingxi.inputmethod.TrackA.Hans` after TextEdit activation. The valid current captures and their observations are registered in `docs/eval/macos-track-a/candidate-layout/README.md` and its PNG directory:
+
+- default horizontal mode packs six `zhongguo` candidates in one row;
+- key code 30 expands to four rows / 26 visible candidates;
+- key code 33 collapses back to one row;
+- numeric key code 19 commits candidate 2 as `中过`;
+- Space commits `你好`;
+- Tab moves highlight from 1 to 2 without committing;
+- Backspace shortens marked pinyin; Escape clears it and hides the panel.
+
+Each accepted screenshot is a real 3024×1964 PNG. The Safari screenshot produced after a failed foreground transition and the later lock-screen screenshot are excluded.
+
+### 11.3 Remaining blocker
+
+The Enter attempt needs a clean re-run with the target application active and Lingxi explicitly selected. One earlier real attempt left italic marked `nihao` after Enter while hiding the panel, which is an unresolved concern. A later attempt to create a fresh TextEdit document caused automatic input-source switching to ABC and then the macOS session entered the lock screen. No password was requested or collected and no unlock bypass was attempted. Therefore Terminal, Xcode, browser, Enter confirmation, vertical mode, full-screen/Spaces/displays, appearance and secure-input evidence remain incomplete. Task 5 remains in progress; this report does not claim full Track A acceptance.
+
 
 ### 10.1 资源契约
 

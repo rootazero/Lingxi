@@ -1,14 +1,14 @@
 # macOS 候选面板行导航与可见视口契约修复设计
 
 - 日期：2026-10-07 修订。
-- 状态：会话设计已认可（含翻行落目标行首）；**书面稿待用户审阅**。只授权 spec，不授权 plan 或产品实施。
+- 状态：**完整书面 spec 已获用户批准**（含翻行落目标行首及本稿全部具体契约）。本次仅授权 `writing-plans`；产品实施仍须等待书面实施计划获用户批准。
 - 基线：`9599963c1fc1c77078fd57644f09d6a33e6c696a`；文档分支 `docs/macos-candidate-navigation-design`。
-- 本子项目是独立已准优先的导航修复，**不等待**完整 native 关卡 B 或声调/结构数据关卡 D。书面批准后仅进入 `writing-plans`；用户批准计划并选择执行方法后才实施。
+- 本子项目是独立已准优先的导航修复，**不等待**完整 native 关卡 B 或声调/结构数据关卡 D。当前仅进入已获授权的 `writing-plans`；执行方法已由用户指定，书面实施计划获用户批准后才实施。
 - 完整 native 目标仍开放，后续 B 的实测可以经规格修订校准本子行为；本稿不宣称 native 一致性、像素预算或性能已经通过。
 
 ## 1. 范围与定向覆盖
 
-交付横排 `=`/`-` **实际行**导航、组成变化时导航重置、完整候选缓存与精确 slice/set_view、稳定编号列，以及数字/Space/鼠标/AX 选择闭环。**显式纳入纯索引宽度连线修复**：Engine Select 的 u16 限窄改为 u32，与既有 ABI 和新 view/query 对齐，含 CLI/caller/tests 必要更新；这是供书面审阅的 scope，不是已实施事实。保留变宽候选、当前字体、Swift 前向贪心与既有组件，不改候选算法/排序，不新建组成状态机或提交旁路。
+交付横排 `=`/`-` **实际行**导航、组成变化时导航重置、完整候选缓存与精确 slice/set_view、稳定编号列，以及数字/Space/鼠标/AX 选择闭环。**显式纳入纯索引宽度连线修复**：Engine Select 的 u16 限窄改为 u32，与既有 ABI 和新 view/query 对齐，含 CLI/caller/tests 必要更新；这是已获书面批准的 scope，不是已实施事实。保留变宽候选、当前字体、Swift 前向贪心与既有组件，不改候选算法/排序，不新建组成状态机或提交旁路。
 竖排和其他快捷键不增加未实测语义；`[`/`]` 保留收展，方向/Tab 保留逐候选绑定，PageUp/PageDown 保留旧页动作，不假称其等于 native 行导航。AI、语音、iOS、学习算法、隐私策略、完整会话 epoch 修复不在范围内。
 
 | 旧规格及条款 | 仅由本稿替换/补充的部分 |
@@ -20,7 +20,7 @@
 | `docs/superpowers/specs/2026-10-07-macos-native-ui-parity-design.md` §4.4、§5.1–§5.2、§8.1、§8.4 | 仅本子行导航、候选查询/视图、编号测绘、可见选择；完整快捷键/视觉目标不缩减 |
 | `docs/superpowers/specs/2026-10-07-macos-native-ui-parity-design.md` §6.2–§6.3、§7.1 | 仅导航的本地身份检查、mutator 缓存失效与展示帧消费；不覆盖整节安全、学习或完整会话治理 |
 | `docs/superpowers/specs/2026-10-04-ffi-design.md` 的所有权/错误契约 | 两新入口的具体布局、借用和拒绝规则见 §3；既有 C 类型布局、status 和事件数值不变 |
-| `docs/superpowers/specs/2026-09-19-core-engine-design.md` 的 KeyEvent/选择接口 | 仅 Select 的 Rust source interface 机械宽化 u16→u32 及 checked usize 连线；绝对下标语义、候选算法/排序不变，仍须书面 review |
+| `docs/superpowers/specs/2026-09-19-core-engine-design.md` 的 KeyEvent/选择接口 | 仅 Select 的 Rust source interface 机械宽化 u16→u32 及 checked usize 连线；绝对下标语义、候选算法/排序不变，已随本稿获书面批准，实施仍待计划批准 |
 
 未列条款继续有效；根 `CLAUDE.md`、`core/CLAUDE.md` 的离线、单线程、无时钟/系统 API/网络/Tokio、unsafe 边界、许可和隐私红线不放松。
 
@@ -62,7 +62,7 @@
 | `apple/macos/Sources/InputController/InputController.swift:275-290` | 空 commit 后仍 setMarkedText；必须按导航/refresh 来源隔离文档写入 |
 | `apple/macos/Sources/RustHostBridgeFFI/RustFFIBackend.swift`、`apple/macos/Package.swift:19-24`、`apple/macos/Package.swift:56-60` | 直接 C 调用并同步复制，链接 `core/target/release/libffi.a`，不是 dlopen/dlsym 后端 |
 
-## 3. 新增 C ABI（具体契约拟定，书面待 review，尚未实施）
+## 3. 新增 C ABI（具体契约已获书面批准，尚未实施）
 
 两独立函数，不塞 kind 8/9/10，不复用事件 reserved。既有 `LxEvent`、`LxFrame`、`LxCandidate`、`LxStatus`、事件值不改。
 真实 cbindgen 头为 `core/crates/ffi/include/lingxi_track_a.h`，Swift 桥头为 `apple/macos/Sources/CLingxiTrackA/include/lingxi_track_a_bridge.h`；类型沿用实际拼写 `lx_host`、`LxStatus`、`LxFrame`、`LxCandidate`。
@@ -77,7 +77,7 @@
 | `LxSliceResult` | 48 | size u32@0，version u32@4，generation u64@8，session_id u64@16，total u32@24，actual_start u32@28，count u32@32，has_more u32@36，items `const LxCandidate *`@40 |
 | `LxViewRequest` | 32 | size u32@0，version u32@4，expected_generation u64@8，start u32@16，highlight u32@20，flags u32@24，reserved0 u32@28 |
 
-请求 size 严格等于表值，version=1，flags=reserved0=0；result size=48、version=1，has_more 只为 0/1。result 不另加 flags/reserved 改变本稿指定的 48-byte 布局；具体字段/编号 attributes 尚待书面批准，不宣称用户已逐字段认可。
+请求 size 严格等于表值，version=1，flags=reserved0=0；result size=48、version=1，has_more 只为 0/1。result 不另加 flags/reserved 改变本稿指定的 48-byte 布局；具体字段/编号 attributes 已随完整书面 spec 获用户批准；批准不代表已经实施或测量通过。
 
 ```c
 LxStatus lx_host_query_slice(lx_host *host,
@@ -182,7 +182,7 @@ RowChain 绑定 Swift candidateRevision 与 layoutRevision，行元数据为 `[s
 - set_view 成功帧与旧 nav-only/refresh 帧经本地身份与 generation 接受检查，只更新 candidate/persist metadata，不 insertText/setMarkedText；相同 generation 的显示 refresh 可刷新展示，不重开 commit gate。
 - 真正选择只在唯一普通提交管线消费一次，保安全输入策略先行；点击/AX 与键盘同管线。out-of-frame/out-of-geometry 索引拒绝，不借旧偏移选错。
 - **选择不可交错事务**：数字/mouse/AX/Space 在同一 `HostExecutionContext` 串行执行闭包内校验本地身份，先 `query_slice(expectedGeneration, chosenAbsoluteIndex, 1)` 成功且 count=1，再 `process(SELECT chosenAbsoluteIndex)`（或 SPACE 由 Rust highlight 映射 SELECT）。二者间不退出闭包、不 await、不允许同 handle maintain/persist/其他调用插入；Rust 单线程且无后台异步，故世代检查与选择不可交错。query 文本/metadata 在 nextcall 前复制处理，只 gate 最终 commit frame，中间 slice 不应用；stale/count异常消费旧选择，不 replay、不 commit，可 candidate-only no-op refresh 更新 UI。不增加第三 C 函数，不往旧 Event reserved 塞 generation。
-- **拟定索引闭环**：`KeyEvent::Select(u16)`→`KeyEvent::Select(u32)`，内部选择入口接受 u32 并 checked 转 usize；去掉 FFI helper 的 u16 限窄回显。对齐既有 ABI SELECT arg0 的 u32 解码和新 query/view 的 u32 start/highlight，不改 C layout/tag/status 数值，不改变候选算法/排序。
+- **已批准索引闭环**：`KeyEvent::Select(u16)`→`KeyEvent::Select(u32)`，内部选择入口接受 u32 并 checked 转 usize；去掉 FFI helper 的 u16 限窄回显。对齐既有 ABI SELECT arg0 的 u32 解码和新 query/view 的 u32 start/highlight，不改 C layout/tag/status 数值，不改变候选算法/排序。
 - 所有 index 必须<真实 total，FFI 对实际越界/usize 转换失败返回 InvalidArgument、不提交；Engine 直接入口同样 checked/非提交安全回显。不能 `min(total,65536)`，不能导航到本来存在却被窄化而无法提交的候选。65535/65536 均须可提交（候选存在时）。
 - total 若不能以 u32 表示则明确 Internal/metadata 诊断，不截断；这是既有表示容量的极端限制，不扩展新容量 feature。以小型边界注入/索引 fixture 验证 65535/65536、u32MAX、checked usize/总数溢出，不制造巨型候选固定件。
 
@@ -224,4 +224,4 @@ RowChain 绑定 Swift candidateRevision 与 layoutRevision，行元数据为 `[s
 - 未来 Cargo 经 `/tmp/lingxi-cargo.lock` 与 `/tmp/lingxi-cargo-guard.sh` 串行；`vm_stat` 实际 page_size×(free+inactive+speculative)≥4GiB 才启动。不是 free 单项，不并发重型 Cargo，不删数据/项目、不关闭应用、不收密码。
 - 后续实施在独立 worktree，双线临时 integration branch 联调，不直接 main；验收并确认提交树/工作区无遗漏后才 `--ff-only` 合 main。当前文档工作不触碰 main/既存 NOTICE/旧截图 worktree。
 - 文档自审以客观检查为准：证据等级/机器身份正确；所有源码与旧规格引用完整路径；ABI 数字/拒绝/借用一致；generation/cache/nav规则互不冲突；显示选择同锚；计划审批与已测结果分离。自审不是用户书面批准，不用永久“从未提交”口号代替状态证据。
-- 当前未验收：SCIM 本次基线、用户 `]` 失败复现、installed build commit 匹配、完整 native 图像/矩阵、性能与内存记录、产品实现及功能/E2E结果。§7 已显式纳入 u32 选择闭环修复及容量拒绝规则，无隐式 65536 上限；其 Rust 接口必要变更一并等待本稿书面批准。
+- 当前未验收：SCIM 本次基线、用户 `]` 失败复现、installed build commit 匹配、完整 native 图像/矩阵、性能与内存记录、产品实现及功能/E2E结果。§7 已显式纳入 u32 选择闭环修复及容量拒绝规则，无隐式 65536 上限；其 Rust 接口必要变更已随本稿获书面批准，实施一并等待书面实施计划获用户批准。

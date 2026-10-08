@@ -1,0 +1,16 @@
+guard: (free + inactive + speculative) × page_size = 6183550976 bytes (5.76 GiB)
+guard: 4 GiB gate OK; exclusive lock held
+   Compiling ffi v0.1.0 (/Volumes/TBU4/Workspace/Lingxi-nav-ffi/core/crates/ffi)
+    Finished `release` profile [optimized] target(s) in 3.09s
+     Running tests/navigation_perf.rs (target/release/deps/navigation_perf-ccd85e3ac89140da)
+
+running 4 tests
+test copied_frame_survives_reset_and_navigation_has_real_identity ... ok
+test ffi_probe_copies_real_publication ... ok
+test real_ffi_navigation_measurement ... ignored, 完整 release 实测：每 case/operation 100 warmups + 10000 samples，五轮；由 shared guard 运行
+test stress_total_is_observed_not_tsv_entry_count ... focused fixture_entries=128 observed_total=128 one_navigation_ns=96500
+focused fixture_entries=4096 observed_total=4096 one_navigation_ns=2332625
+ok
+
+test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.02s
+

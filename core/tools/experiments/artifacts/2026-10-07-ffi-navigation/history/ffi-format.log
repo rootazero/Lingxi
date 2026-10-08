@@ -1,0 +1,6 @@
+guard: (free + inactive + speculative) × page_size = 2789818368 bytes (2.60 GiB)
+Unable to purge disk buffers: Operation not permitted
+guard: ['/usr/sbin/purge'] exit=1; estimate=2787672064 bytes (2.60 GiB)
+sudo: a password is required
+guard: ['/usr/bin/sudo', '-n', '/usr/sbin/purge'] exit=1; estimate=2795683840 bytes (2.60 GiB)
+BLOCKED: reclaimable estimate 2795683840 bytes < 4 GiB; no Cargo executed

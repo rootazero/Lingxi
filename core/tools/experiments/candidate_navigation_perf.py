@@ -20,13 +20,17 @@ Aggregate report schema (runner-internal, built by build_report):
         consistent within each producer, legitimately distinct across producers (the Rust
         and Swift harnesses are built independently). Never rewritten to integration HEAD.
     records: the raw NAV_PERF records
-    cases[case_id]: {category, probe, fixture_sha256, actual_total, fixture_entry_count,
+    cases[case_id]: {category, workload, probe, fixture_sha256, actual_total, fixture_entry_count,
                      comparison_signature, ops}
+    ops[operation].variants[variant]: per-scope measurements + comparison_signature;
+        empty key denotes legacy records without variant. Operation aggregates are display
+        summaries only. The case signature describes its first record, not all operations.
     comparison_signature: documented structured comparison dimensions extracted from record
-        metadata, one per case; a changed dimension fails compare even if case_id matches:
+        metadata, per operation/variant; a changed dimension fails compare even if case_id matches:
         os_build, machine, tool_versions, font_postscript_name, font_size_pt, width_pt,
-        scale, logical_100hz_injection, measured_scope. Null only where genuinely not
-        applicable (e.g. font/width/scale for non-layout cases). Code commit/hash are
+        scale, logical_100hz_injection, measured_scope, variant. Null only where genuinely not
+        applicable (e.g. font/width/scale for non-layout cases, injection for operation timings).
+        Raw Swift field names are explicitly mapped by the local adapter. Code commit/hash are
         traceability data, NOT comparison dimensions; baseline and after legitimately
         differ in code identity, so producer identity is never compared across phases.
     swift_suite_peak_rss: {bytes, metric: "maximum resident set size",
@@ -170,9 +174,65 @@ def _find_swift_suite_rss(swift_report_path: str):
 
 
 # --- aggregation -------------------------------------------------------------
-def _comparison_signature(metadata) -> dict:
-    md = metadata if isinstance(metadata, dict) else {}
-    return {k: md.get(k) for k in COMPARISON_METADATA_KEYS}
+def _normalize_metadata(metadata) -> dict:
+    """本地 Swift adapter：保留原字段，显式映射，不补造测量身份。"""
+    md = dict(metadata) if isinstance(metadata, dict) else {}
+    for raw, canonical in (("font_postscript", "font_postscript_name"),
+                           ("font_size", "font_size_pt"), ("width", "width_pt"),
+                           ("measurement_scope", "measured_scope")):
+        if canonical not in md and raw in md:
+            md[canonical] = md[raw]
+    if "tool_versions" not in md and "swift_version" in md:
+        md["tool_versions"] = {"swift": md["swift_version"]}
+    if md.get("logical_100hz_injection") == "N/A":
+        md["logical_100hz_injection"] = None
+    return md
+
+
+def _variant(record):
+    value = record.get("variant")
+    if value is None:
+        metadata = record.get("metadata")
+        value = metadata.get("variant") if isinstance(metadata, dict) else None
+    if value is None:
+        return None  # 旧记录无 variant，独立于任何具名 variant。
+    if not isinstance(value, str) or not value.strip():
+        return ""  # validate 拒绝，不伪装为旧记录。
+    return re.sub(r"[\s-]+", "_", value.strip().lower())
+
+
+def _variant_key(variant):
+    return "" if variant is None else variant
+
+
+def _comparison_signature(metadata, variant=None) -> dict:
+    md = _normalize_metadata(metadata)
+    return {**{k: md.get(k) for k in COMPARISON_METADATA_KEYS}, "variant": variant}
+
+
+def _metadata_errors(record):
+    md = _normalize_metadata(record.get("metadata"))
+    required = ("font_postscript_name", "font_size_pt", "width_pt", "scale", "measured_scope") \
+        if record.get("category") == "synthetic-layout" else \
+        ("os_build", "machine", "tool_versions", "measured_scope")
+    errors = []
+    for key in required:
+        value = md.get(key)
+        if key in ("font_size_pt", "width_pt", "scale"):
+            valid = _is_number(value) and value > 0
+        elif key == "tool_versions":
+            valid = isinstance(value, dict) and bool(value) and all(
+                isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip()
+                for k, v in value.items())
+        else:
+            valid = isinstance(value, str) and bool(value.strip())
+        if not valid:
+            errors.append("metadata.%s missing/invalid: %s" % (key, record.get("case_id")))
+    injection = md.get("logical_100hz_injection")
+    # 单独 operation timing 不等于输入节拍实验，允许显式 N/A 或省略。
+    if injection is not None and injection != "N/A" and not isinstance(injection, bool):
+        errors.append("metadata.logical_100hz_injection invalid: %s" % record.get("case_id"))
+    return errors
 
 
 def _max_num(old, new):
@@ -198,19 +258,29 @@ def build_report(records: list, swift_suite_rss_bytes=None) -> dict:
             continue
         c = cases.setdefault(cid, {
             "category": r.get("category"),
+            "workload": r.get("workload"),
             "probe": probe,
             "fixture_sha256": r.get("fixture_sha256"),
             "actual_total": r.get("actual_total"),
             "fixture_entry_count": r.get("fixture_entry_count"),
-            "comparison_signature": _comparison_signature(r.get("metadata")),
+            "comparison_signature": _comparison_signature(r.get("metadata"), _variant(r)),
             "ops": {},
         })
-        o = c["ops"].setdefault(op, {"p99_ns": None, "peak_retained_bytes": None, "peak_rss_bytes": None})
+        o = c["ops"].setdefault(op, {
+            "p99_ns": None, "peak_retained_bytes": None, "peak_rss_bytes": None, "variants": {},
+        })
+        variant = _variant(r)
+        scope = o["variants"].setdefault(_variant_key(variant), {
+            "comparison_signature": _comparison_signature(r.get("metadata"), variant),
+            "p99_ns": None, "peak_retained_bytes": None, "peak_rss_bytes": None,
+        })
         t = r.get("timing_ns") or {}
-        o["p99_ns"] = _max_num(o["p99_ns"], t.get("p99"))
         m = r.get("memory") or {}
-        o["peak_retained_bytes"] = _max_num(o["peak_retained_bytes"], m.get("retained_bytes"))
-        o["peak_rss_bytes"] = _max_num(o["peak_rss_bytes"], m.get("peak_process_rss_bytes"))
+        # 顶层最大值仅作汇总；compare 必须逐 operation/variant 比较。
+        for target in (o, scope):
+            target["p99_ns"] = _max_num(target["p99_ns"], t.get("p99"))
+            target["peak_retained_bytes"] = _max_num(target["peak_retained_bytes"], m.get("retained_bytes"))
+            target["peak_rss_bytes"] = _max_num(target["peak_rss_bytes"], m.get("peak_process_rss_bytes"))
 
     report = {
         "schema_version": 1,
@@ -257,9 +327,11 @@ def validate(report) -> Validation:
 
     seen = set()
     case_sig = {}
-    case_meta_sig = {}
+    scope_meta_sig = {}
     case_ops = defaultdict(set)
     rounds_by = defaultdict(set)
+    required_variants = defaultdict(set)
+    case_variants = defaultdict(set)
     probe_identity = {}
     probes_present = set()
     categories_present = set()
@@ -268,6 +340,12 @@ def validate(report) -> Validation:
         op = r.get("operation")
         cat = r.get("category")
         probe = r.get("probe")
+        variant = _variant(r)
+        if not isinstance(cid, str) or not cid.strip():
+            errors.append("case_id missing/invalid")
+        if variant == "":
+            errors.append("variant missing/invalid: %s" % cid)
+        errors.extend(_metadata_errors(r))
         if r.get("schema_version") != 1:
             errors.append("record schema_version != 1: %s" % cid)
         if probe not in ALLOWED_PROBES:
@@ -332,27 +410,31 @@ def validate(report) -> Validation:
                         and not (vals["p50"] <= vals["p95"] <= vals["p99"]):
                     errors.append("timing_ns not monotonic p50<=p95<=p99 for %s: %s" % (op, cid))
 
-        key = (cid, op, r.get("round"))
+        key = (cid, op, variant, r.get("round"))
         if key in seen:
-            errors.append("duplicate (case_id, operation, round): %r" % (key,))
+            errors.append("duplicate (case_id, operation, variant, round): %r" % (key,))
         seen.add(key)
-        sig = (probe, cat, r.get("fixture_sha256"), r.get("actual_total"))
+        sig = (probe, cat, r.get("fixture_sha256"), r.get("actual_total"), r.get("workload"))
         if cid in case_sig and case_sig[cid] != sig:
             errors.append("case %s inconsistent category/fixture/actual_total" % cid)
         else:
             case_sig[cid] = sig
-        msig = _canonical(_comparison_signature(r.get("metadata")))
-        if cid in case_meta_sig and case_meta_sig[cid] != msig:
-            errors.append("case %s inconsistent comparison metadata across records" % cid)
+        scope = (cid, op, variant)
+        msig = _canonical(_comparison_signature(r.get("metadata"), variant))
+        if scope in scope_meta_sig and scope_meta_sig[scope] != msig:
+            errors.append("case %s op %s variant %r inconsistent comparison metadata across records"
+                          % scope)
         else:
-            case_meta_sig[cid] = msig
+            scope_meta_sig[scope] = msig
         case_ops[cid].add(op)
-        rounds_by[(cid, op)].add(r.get("round"))
+        rounds_by[scope].add(r.get("round"))
+        required_variants[(cat, r.get("workload"), op)].add(variant)
+        case_variants[(cid, op)].add(variant)
 
-    for (cid, op), rounds in rounds_by.items():
+    for (cid, op, variant), rounds in rounds_by.items():
         missing = [x for x in ROUNDS if x not in rounds]
         if missing:
-            errors.append("case %s op %s missing rounds %s" % (cid, op, missing))
+            errors.append("case %s op %s variant %r missing rounds %s" % (cid, op, variant, missing))
     # I2: every allowed category must be present; an absent category cannot freeze a budget.
     for cat in ALLOWED_CATEGORIES:
         if cat not in categories_present:
@@ -364,6 +446,10 @@ def validate(report) -> Validation:
             for op in REQUIRED_OPS[cat]:
                 if op not in ops:
                     errors.append("case %s missing required operation %s" % (cid, op))
+                workload = case_sig[cid][4]
+                for variant in required_variants[(cat, workload, op)]:
+                    if variant not in case_variants[(cid, op)]:
+                        errors.append("case %s op %s missing required variant %r" % (cid, op, variant))
     # Swift lane suite-level process RSS evidence (time.txt maximum resident set size).
     if "swift" in probes_present:
         s = report.get("swift_suite_peak_rss")
@@ -421,42 +507,43 @@ def compare(after, budget) -> Validation:
         if acase is None:
             errors.append("after missing case %s" % cid)
             continue
-        for f in ("category", "fixture_sha256", "actual_total"):
+        for f in ("category", "workload", "fixture_sha256", "actual_total"):
             if acase.get(f) != bcase.get(f):
                 errors.append("case %s %s mismatch (after=%r budget=%r)"
                               % (cid, f, acase.get(f), bcase.get(f)))
-        # structured comparison dimensions: any changed dimension fails, even if case_id matches
-        bsig = bcase.get("comparison_signature")
-        if not isinstance(bsig, dict):
-            errors.append("budget case %s missing comparison signature" % cid)
-        else:
-            asig = acase.get("comparison_signature")
-            asig = asig if isinstance(asig, dict) else {}
-            for k in COMPARISON_METADATA_KEYS:
-                if asig.get(k) != bsig.get(k):
-                    errors.append("case %s comparison dimension %s changed (baseline=%r after=%r)"
-                                  % (cid, k, bsig.get(k), asig.get(k)))
         for op, bop in bcase.get("ops", {}).items():
             aop = acase.get("ops", {}).get(op)
             if aop is None:
                 errors.append("after case %s missing op %s" % (cid, op))
                 continue
-            # explicit None checks: a frozen zero threshold is still compared, never skipped as falsy
-            if bop.get("p99_ns") is not None:
-                av = aop.get("p99_ns")
-                if not _is_number(av) or av > bop["p99_ns"]:
-                    errors.append("case %s op %s p99 %r > budget %d"
-                                  % (cid, op, av, bop["p99_ns"]))
-            if bop.get("peak_retained_bytes") is not None:
-                av = aop.get("peak_retained_bytes")
-                if not _is_number(av) or av > bop["peak_retained_bytes"]:
-                    errors.append("case %s op %s retained_bytes %r > budget %d"
-                                  % (cid, op, av, bop["peak_retained_bytes"]))
-            if bop.get("peak_rss_bytes") is not None:
-                av = aop.get("peak_rss_bytes")
-                if not _is_number(av) or av > bop["peak_rss_bytes"]:
-                    errors.append("case %s op %s rss_bytes %r > budget %d"
-                                  % (cid, op, av, bop["peak_rss_bytes"]))
+            bvariants = bop.get("variants", {})
+            avariants = aop.get("variants", {})
+            if not bvariants:
+                errors.append("budget case %s op %s missing variant comparison scopes" % (cid, op))
+            if set(bvariants) != set(avariants):
+                errors.append("case %s op %s variant set mismatch (baseline=%r after=%r)"
+                              % (cid, op, sorted(bvariants), sorted(avariants)))
+            for variant, bscope in bvariants.items():
+                ascope = avariants.get(variant)
+                if ascope is None:
+                    errors.append("after case %s op %s missing variant %r" % (cid, op, variant))
+                    continue
+                label = "case %s op %s variant %r" % (cid, op, variant)
+                bsig = bscope.get("comparison_signature")
+                asig = ascope.get("comparison_signature")
+                if not isinstance(bsig, dict) or not isinstance(asig, dict):
+                    errors.append("%s missing comparison signature" % label)
+                    continue
+                for k in (*COMPARISON_METADATA_KEYS, "variant"):
+                    if asig.get(k) != bsig.get(k):
+                        errors.append("%s comparison dimension %s changed (baseline=%r after=%r)"
+                                      % (label, k, bsig.get(k), asig.get(k)))
+                # 逐 variant 比较，不能用另一 variant 的最大值掩盖退化。
+                for metric in ("p99_ns", "peak_retained_bytes", "peak_rss_bytes"):
+                    bv = bscope.get(metric)
+                    av = ascope.get(metric)
+                    if bv is not None and (not _is_number(av) or av > bv):
+                        errors.append("%s %s %r > budget %r" % (label, metric, av, bv))
     brss = budget.get("swift_suite_peak_rss")
     arss = after.get("swift_suite_peak_rss")
     if isinstance(brss, dict) and _valid_number(brss.get("bytes")):
@@ -890,7 +977,177 @@ def _run_self_tests():
             assert _parse_time_txt_max_rss(tp) == 268435456
             assert _parse_time_txt_max_rss(os.path.join(d, "nope.txt")) is None
 
+    def _variant_records():
+        recs = []
+        for r in _valid_records():
+            if r["probe"] == "swift" and r["operation"] == "warm_navigation":
+                for variant, p99 in (("forward", 2_000_000), ("previous_anchor", 4_000_000)):
+                    scoped = copy.deepcopy(r)
+                    scoped["variant"] = variant
+                    scoped["timing_ns"]["p99"] = p99
+                    scoped["metadata"]["measured_scope"] = "operation:" + variant
+                    recs.append(scoped)
+            else:
+                recs.append(r)
+        return recs
+
+    def t_two_operation_variants_complete():
+        rep = _report(_variant_records())
+        v = validate(rep)
+        assert v.ok, v.errors
+        variants = rep["cases"]["layout-420pt-scale1"]["ops"]["warm_navigation"]["variants"]
+        assert set(variants) == {"forward", "previous_anchor"}
+        assert variants["forward"]["comparison_signature"]["variant"] == "forward"
+        assert compare(rep, freeze(rep)).ok
+        # 其他 operations 仍为旧无 variant 记录，不应强制套用导航的 variants。
+        assert set(rep["cases"]["layout-420pt-scale1"]["ops"]["cold_publish"]["variants"]) == {""}
+
+    def t_missing_variant_rounds_and_whole_variant():
+        complete = _variant_records()
+        recs = [r for r in complete if not (r.get("variant") == "previous_anchor" and r["round"] == 4)]
+        v = validate(_report(recs))
+        assert not v.ok and any("previous_anchor" in e and "missing rounds" in e for e in v.errors)
+        recs = [r for r in complete if r.get("variant") != "previous_anchor"]
+        c = compare(_report(recs), freeze(_report(complete)))
+        assert not c.ok and any("missing variant" in e and "previous_anchor" in e for e in c.errors)
+        # 同组完整 case 不能掩盖第二个 case 的整个 variant 缺失。
+        for r in complete:
+            if r["probe"] == "swift" and r.get("variant") != "previous_anchor":
+                second = copy.deepcopy(r)
+                second["case_id"] = "layout-second"
+                recs.append(second)
+        recs.extend(r for r in complete if r.get("variant") == "previous_anchor")
+        v = validate(_report(recs))
+        assert not v.ok and any("layout-second" in e and "missing required variant" in e
+                                and "previous_anchor" in e for e in v.errors), v.errors
+
+    def t_variant_normalization_and_duplicate():
+        recs = _variant_records()
+        for r in recs:
+            if r.get("variant") == "previous_anchor":
+                r["variant"] = " Previous-Anchor "
+        rep = _report(recs)
+        assert validate(rep).ok
+        assert compare(rep, freeze(_report(_variant_records()))).ok
+        duplicate = copy.deepcopy(next(r for r in recs if r.get("variant") == "forward"))
+        duplicate["variant"] = " Forward "
+        recs.append(duplicate)
+        assert any("duplicate" in e for e in validate(_report(recs)).errors)
+
+    def t_variant_measurements_not_mixed():
+        recs = _variant_records()
+        budget = freeze(_report(recs))
+        for r in recs:
+            if r.get("variant") == "forward":
+                r["timing_ns"]["p99"] = 3_000_000  # 仍小于 previous_anchor 的 4ms。
+        c = compare(_report(recs), budget)
+        assert not c.ok and any("forward" in e and "p99_ns" in e for e in c.errors)
+        recs = _variant_records()
+        for r in recs:
+            if r.get("variant") == "previous_anchor":
+                r["metadata"]["measured_scope"] = "changed-operation-scope"
+        c = compare(_report(recs), budget)
+        assert not c.ok and any("previous_anchor" in e and "measured_scope" in e for e in c.errors)
+
+    def _raw_swift_records():
+        recs = _valid_records()
+        for r in recs:
+            if r["probe"] == "swift":
+                md = r["metadata"]
+                for canonical, raw in (("font_postscript_name", "font_postscript"),
+                                       ("font_size_pt", "font_size"), ("width_pt", "width"),
+                                       ("measured_scope", "measurement_scope")):
+                    md[raw] = md.pop(canonical)
+                md["swift_version"] = "synthetic-0"
+                md.pop("tool_versions")
+                md["logical_100hz_injection"] = "N/A"
+        return recs
+
+    def t_raw_swift_mapping():
+        recs = _raw_swift_records()
+        before = copy.deepcopy(recs)
+        rep = _report(recs)
+        v = validate(rep)
+        assert v.ok, v.errors
+        sig = rep["cases"]["layout-420pt-scale1"]["ops"]["warm_navigation"]["variants"][""]["comparison_signature"]
+        assert sig["font_postscript_name"] == "PingFangSC-Regular"
+        assert (sig["font_size_pt"], sig["width_pt"]) == (16, 420)
+        assert sig["tool_versions"] == {"swift": "synthetic-0"}
+        assert sig["measured_scope"] == "synthetic-unit-fixture"
+        assert sig["logical_100hz_injection"] is None
+        assert recs == before  # 不改写提供方原始记录。
+        canonical = copy.deepcopy(recs)
+        for r in canonical:
+            r["metadata"] = _normalize_metadata(r["metadata"])
+        assert compare(_report(canonical), freeze(rep)).ok
+
+    def t_mapping_missing_core_metadata_fails():
+        for raw in ("font_postscript", "font_size", "width", "scale", "measurement_scope"):
+            recs = _raw_swift_records()
+            for r in recs:
+                if r["probe"] == "swift":
+                    r["metadata"].pop(raw)
+            v = validate(_report(recs))
+            assert not v.ok and any("metadata." in e for e in v.errors), raw
+        for category, keys in (("real-Engine", ("os_build", "machine", "tool_versions", "measured_scope")),
+                               ("real-FFI", ("os_build", "machine", "tool_versions", "measured_scope"))):
+            for key in keys:
+                for empty in (None, "", {}, " "):
+                    recs = _valid_records()
+                    for r in recs:
+                        if r["category"] == category:
+                            r["metadata"][key] = empty
+                    v = validate(_report(recs))
+                    assert not v.ok and any("metadata." + key in e for e in v.errors), (category, key, empty)
+        recs = _raw_swift_records()
+        for r in recs:
+            if r["probe"] == "swift":
+                r["metadata"]["font_postscript_name"] = ""  # canonical 空值不能被 raw 遮盖。
+        assert not validate(_report(recs)).ok
+
+    def t_logical_injection_operation_timing():
+        for value in (None, "N/A", False, True):
+            recs = _valid_records()
+            for r in recs:
+                r["metadata"]["logical_100hz_injection"] = value
+            v = validate(_report(recs))
+            assert v.ok, (value, v.errors)
+        for value in ("unknown", "true", 100, {}, []):
+            recs = _valid_records()
+            recs[0]["metadata"]["logical_100hz_injection"] = value
+            assert any("logical_100hz_injection invalid" in e for e in validate(_report(recs)).errors)
+
+    def t_legacy_no_variant_compatible():
+        rep = _valid_report()
+        assert validate(rep).ok
+        assert compare(rep, freeze(rep)).ok
+        for case in rep["cases"].values():
+            for op in case["ops"].values():
+                assert set(op["variants"]) == {""}
+                assert op["variants"][""]["comparison_signature"]["variant"] is None
+
+    def t_partial_raw_swift_still_invalid():
+        # 原生 Swift raw metadata 兼容不代表只有 Swift 的 partial 输入已完整。
+        recs = [r for r in _raw_swift_records() if r["probe"] == "swift"]
+        recs[0]["timing_ns"] = None
+        v = validate(_report(recs))
+        assert not v.ok
+        assert any("missing required category real-Engine" in e for e in v.errors)
+        assert any("missing required category real-FFI" in e for e in v.errors)
+        assert any("timing_ns missing" in e for e in v.errors)
+        assert not any("metadata." in e for e in v.errors), v.errors
+        assert not validate(build_report([])).ok
+
     tests = [
+        ("two_operation_variants_complete", t_two_operation_variants_complete),
+        ("missing_variant_rounds_and_whole_variant", t_missing_variant_rounds_and_whole_variant),
+        ("variant_normalization_and_duplicate", t_variant_normalization_and_duplicate),
+        ("variant_measurements_not_mixed", t_variant_measurements_not_mixed),
+        ("raw_swift_mapping", t_raw_swift_mapping),
+        ("mapping_missing_core_metadata_fails", t_mapping_missing_core_metadata_fails),
+        ("logical_injection_operation_timing", t_logical_injection_operation_timing),
+        ("legacy_no_variant_compatible", t_legacy_no_variant_compatible),
+        ("partial_raw_swift_still_invalid", t_partial_raw_swift_still_invalid),
         ("identity_missing", t_identity_missing),
         ("source_tree_hash_missing", t_source_tree_hash_missing),
         ("prefix_scan_missing", t_prefix_scan_missing),

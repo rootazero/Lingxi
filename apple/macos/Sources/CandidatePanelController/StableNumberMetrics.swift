@@ -115,6 +115,65 @@ public struct StableNumberMetrics: Equatable, Sendable {
         )
     }
 
+    /// 编号列使用的**真实**全表 total（spec §3 / §6）；无法确定时返回 `nil`，绝不伪造。
+    ///
+    /// - `knownTotal`（T7 `CandidateSliceSnapshot.total` 经 T8 按 candidate revision 注入）
+    ///   与帧一致才采用：`start + count ≤ total`，且 `hasMore == (start + count < total)`；
+    ///   矛盾（stale）⇒ `nil`，不放大、不截断。
+    /// - 未注入且 `hasMore == false`：按 has_more 定义 `start + count` 即真实 total。
+    /// - 未注入且 `hasMore == true`：只有下界 ⇒ `nil`（宿主退 L1 整批列）；
+    ///   **不以 `UInt32.max` 模拟**——真实 total 入口由 T7/T8 补齐。
+    /// - `count < 0` 或 `start + count` 超出 u32 ⇒ `nil`（宽整数检查，不回绕）。
+    public static func layoutTotal(
+        knownTotal: UInt32?,
+        windowStart: UInt32,
+        count: Int,
+        hasMore: Bool
+    ) -> UInt32? {
+        guard count >= 0 else { return nil }
+        let end = UInt64(windowStart) + UInt64(count)
+        guard end <= UInt64(UInt32.max) else { return nil }
+        if let knownTotal {
+            let total = UInt64(knownTotal)
+            guard end <= total, hasMore == (end < total) else { return nil }
+            return knownTotal
+        }
+        return hasMore ? nil : UInt32(end)
+    }
+
+    /// metrics 不可得时 L1 旧路径的**整批**编号列宽：`max(标签宽) + spacing`。
+    ///
+    /// 由测绘一次计算、绘制复用（同一 W）。某标签度量非有限 / 负（缺字体度量）时，
+    /// 以 `字符数 × safeGlyphBound` 保守替代，不 NaN→0；需要替代却无有限正上界、
+    /// 或 `spacing` 非法 ⇒ `nil`。
+    public static func legacyColumnWidth(
+        labels: [String],
+        spacing: Double = defaultSpacing,
+        safeGlyphBound: Double?,
+        measure: (String) -> Double
+    ) -> Double? {
+        guard spacing.isFinite, spacing >= 0 else { return nil }
+        let bound: Double? = {
+            guard let value = safeGlyphBound, value.isFinite, value > 0 else { return nil }
+            return value
+        }()
+        var widest = 0.0
+        for label in labels {
+            let measured = measure(label)
+            let width: Double
+            if measured.isFinite, measured >= 0 {
+                width = measured
+            } else if let bound {
+                width = Double(label.count) * bound
+            } else {
+                return nil
+            }
+            widest = max(widest, width)
+        }
+        let column = widest + spacing
+        return column.isFinite ? column : nil
+    }
+
     /// 编号标签文本（UInt64 防 u32 溢出）。
     public static func label(absolute: UInt32) -> String {
         "\(UInt64(absolute) + 1)."

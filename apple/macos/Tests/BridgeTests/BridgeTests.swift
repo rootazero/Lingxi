@@ -19,6 +19,9 @@ private final class FakeBackend: HostBackend {
     var processResult: Result<FrameSnapshot, Error> = .success(FrameSnapshot.fixture())
     var maintainResult: Result<FrameSnapshot, Error> = .success(FrameSnapshot.fixture())
     var persistError: Error?
+    var sliceResult: Result<CandidateSliceSnapshot, Error> = .success(CandidateSliceSnapshot.fixture())
+    var viewResult: Result<FrameSnapshot, Error> = .success(FrameSnapshot.fixture())
+    var trace: [String] = []
 
     var destroyed: Bool { lock.withLock { _destroyed } }
     var learningEnabled: Bool { lock.withLock { _learningEnabled } }
@@ -42,6 +45,21 @@ private final class FakeBackend: HostBackend {
         return try maintainResult.get()
     }
 
+    func querySlice(expectedGeneration: UInt64, start: UInt32, limit: UInt32) throws -> CandidateSliceSnapshot {
+        lock.withLock { trace.append("query") }
+        return try sliceResult.get()
+    }
+
+    func setView(expectedGeneration: UInt64, start: UInt32, highlight: UInt32) throws -> FrameSnapshot {
+        lock.withLock { trace.append("setView") }
+        return try viewResult.get()
+    }
+
+    /// 测试事务时使用；fake 的新接口也是显式实现，避免默认空实现掩盖缺口。
+    func selectForTest() {
+        lock.withLock { trace.append("select") }
+    }
+
     func setLearningEnabled(_ enabled: Bool) {
         lock.withLock { _learningEnabled = enabled }
     }
@@ -62,6 +80,25 @@ private final class FakeBackend: HostBackend {
         lock.lock()
         _active -= 1
         lock.unlock()
+    }
+}
+
+extension CandidateSliceSnapshot {
+    static func fixture(
+        generation: UInt64 = 1,
+        total: UInt32 = 1,
+        actualStart: UInt32 = 0,
+        items: [CandidateItem] = [],
+        hasMore: Bool = false
+    ) -> CandidateSliceSnapshot {
+        CandidateSliceSnapshot(
+            generation: generation,
+            sessionId: 1,
+            total: total,
+            actualStart: actualStart,
+            items: items,
+            hasMore: hasMore
+        )
     }
 }
 

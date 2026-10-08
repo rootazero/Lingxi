@@ -95,6 +95,7 @@ let package = Package(
 
         // Task 4：桥接解码/深拷贝/错误/时序（注入 fake backend，不需要 C 符号）。
         .testTarget(name: "BridgeTests", dependencies: ["RustHostBridge", "HostSupport"]),
+        .testTarget(name: "FFIBridgeTests", dependencies: ["RustHostBridgeFFI", "RustHostBridge", "CLingxiTrackA", "HostSupport"]),
 
         // Task 4：候选面板纯值几何、主题与点击→选择映射（Reduce Motion / 浅深色）。
         .testTarget(name: "PanelGeometryTests", dependencies: ["CandidatePanelController", "HostSupport"]),

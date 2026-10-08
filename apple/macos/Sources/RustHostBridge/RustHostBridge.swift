@@ -20,6 +20,10 @@ public protocol HostBackend: AnyObject {
     func persist() throws
     /// 空闲维护。
     func maintain(nowMs: UInt64) throws -> FrameSnapshot
+    /// 查询候选切片；返回值已经复制全部 Rust borrowed memory。
+    func querySlice(expectedGeneration: UInt64, start: UInt32, limit: UInt32) throws -> CandidateSliceSnapshot
+    /// 设置候选视图；返回值已经复制全部 Rust borrowed memory。
+    func setView(expectedGeneration: UInt64, start: UInt32, highlight: UInt32) throws -> FrameSnapshot
     /// 安全输入下关闭学习（ABI v1 无对应入口，由后端在 `persist` 层抑制写盘）。
     func setLearningEnabled(_ enabled: Bool)
     /// 释放句柄。
@@ -82,6 +86,24 @@ public final class RustHostBridge {
     /// 周期性维护（过期/回收）。返回 `nil` 表示入口非 `OK`。
     public func maintain(nowMs: UInt64) -> FrameSnapshot? {
         performOnQueue { try? backend.maintain(nowMs: nowMs) }
+    }
+
+    /// 设置候选视图。
+    public func setView(expectedGeneration: UInt64, start: UInt32, highlight: UInt32) throws -> FrameSnapshot {
+        try performOnQueue { try backend.setView(expectedGeneration: expectedGeneration, start: start, highlight: highlight) }
+    }
+
+    /// 查询候选切片。
+    public func querySlice(expectedGeneration: UInt64, start: UInt32, limit: UInt32) throws -> CandidateSliceSnapshot {
+        try performOnQueue { try backend.querySlice(expectedGeneration: expectedGeneration, start: start, limit: limit) }
+    }
+
+    /// 在同一宿主队列上连续执行一个后端事务。
+    ///
+    /// body 内部的后端调用不会被另一个 bridge 操作插入；已在队列上时复用
+    /// re-entry marker，避免 shared sync 递归死锁。
+    public func withBackendTransaction<T>(_ body: (any HostBackend) throws -> T) rethrows -> T {
+        try performOnQueue { try body(backend) }
     }
 
     /// 安全输入下关闭学习（spec §7.3）。

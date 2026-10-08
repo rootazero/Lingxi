@@ -105,6 +105,74 @@ public final class RustFFIBackend: HostBackend {
         return Self.decode(frame)
     }
 
+    public func querySlice(expectedGeneration: UInt64, start: UInt32, limit: UInt32) throws -> CandidateSliceSnapshot {
+        guard let handle else { throw Self.destroyed() }
+        var request = LxSliceRequest(
+            size: UInt32(MemoryLayout<LxSliceRequest>.size),
+            version: UInt32(LX_ABI_VERSION),
+            expected_generation: expectedGeneration,
+            start: start,
+            limit: limit,
+            flags: 0,
+            reserved0: 0
+        )
+        var result: UnsafePointer<LxSliceResult>?
+        let status = UInt32(lx_host_query_slice(handle, &request, &result))
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.frame)
+        }
+        guard let result else { throw Self.malformedABI() }
+        let raw = result.pointee
+        guard raw.size == UInt32(MemoryLayout<LxSliceResult>.size),
+              raw.version == UInt32(LX_ABI_VERSION),
+              raw.has_more <= 1,
+              raw.actual_start <= raw.total,
+              raw.count <= raw.total - raw.actual_start,
+              raw.count == 0 ? raw.items == nil : raw.items != nil
+        else { throw Self.malformedABI() }
+
+        var items: [CandidateItem] = []
+        if let base = raw.items, raw.count > 0 {
+            let buffer = UnsafeBufferPointer(start: base, count: Int(raw.count))
+            items = buffer.map { item in
+                CandidateItem(
+                    text: Self.string(from: item.text) ?? "",
+                    keySpan: Int(item.key_span),
+                    kind: CandidateItem.Kind(rawValue: item.kind) ?? .word,
+                    source: CandidateItem.Source(rawValue: item.source) ?? .owned
+                )
+            }
+        }
+        return CandidateSliceSnapshot(
+            generation: raw.generation,
+            sessionId: raw.session_id,
+            total: raw.total,
+            actualStart: raw.actual_start,
+            items: items,
+            hasMore: raw.has_more != 0
+        )
+    }
+
+    public func setView(expectedGeneration: UInt64, start: UInt32, highlight: UInt32) throws -> FrameSnapshot {
+        guard let handle else { throw Self.destroyed() }
+        var request = LxViewRequest(
+            size: UInt32(MemoryLayout<LxViewRequest>.size),
+            version: UInt32(LX_ABI_VERSION),
+            expected_generation: expectedGeneration,
+            start: start,
+            highlight: highlight,
+            flags: 0,
+            reserved0: 0
+        )
+        var frame: UnsafePointer<LxFrame>?
+        let status = UInt32(lx_host_set_view(handle, &request, &frame))
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.frame)
+        }
+        guard let frame else { throw Self.malformedABI() }
+        return Self.decode(frame)
+    }
+
     public func setLearningEnabled(_ enabled: Bool) {
         learningEnabled = enabled
     }
@@ -246,6 +314,10 @@ public final class RustFFIBackend: HostBackend {
         case LXStatusCode.invalidArgument: return BridgeStage.config
         default: return BridgeStage.dict
         }
+    }
+
+    private static func malformedABI() -> BridgeError {
+        BridgeError(status: BridgeStatus.internalError, stage: BridgeStage.abi, detail: "ABI 返回值非法")
     }
 
     private static func destroyed() -> BridgeError {

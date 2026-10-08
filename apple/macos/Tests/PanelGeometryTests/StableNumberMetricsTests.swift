@@ -392,7 +392,7 @@ final class StableNumberMetricsTests: XCTestCase {
 
         func items(_ range: Range<UInt32>) -> [CandidateLayoutItem] {
             range.map { absolute in
-                let text = "候选\(absolute)"
+                let text = "候选\(absolute % 45)"
                 let width = StableNumberMetrics.cellWidth(
                     text: text,
                     fontPostScriptName: postScript,
@@ -406,9 +406,13 @@ final class StableNumberMetricsTests: XCTestCase {
         let sliceA = items(0..<45)
         let sliceB = items(45..<100)
         // 同 revision 切片前后 W 一致：相同文本的单元格等宽（文本区都扣同一个 W）。
-        for (a, b) in zip(sliceA, sliceB) where a.text == b.text {
+        var comparedPairs = 0
+        for (a, b) in zip(sliceA, sliceB) {
+            XCTAssertEqual(a.text, b.text)
             XCTAssertEqual(a.width, b.width)
+            comparedPairs += 1
         }
+        XCTAssertEqual(comparedPairs, 45, "两个切片必须逐对比较相同文本")
         for item in sliceA + sliceB {
             let textArea = item.width - m.columnWidth
             XCTAssertGreaterThan(textArea, 0, "文本区 = 单元格宽 − 同一 W")

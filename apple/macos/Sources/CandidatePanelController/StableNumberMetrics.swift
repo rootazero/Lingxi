@@ -98,9 +98,12 @@ public struct StableNumberMetrics: Equatable, Sendable {
         }
         let periodAdvance = glyphs[10] == 0 ? Double.nan : Double(advances[10].width)
 
-        // 同字体最大正水平度量上界：字体 bounding box 的水平宽度。
-        let bounding = font.boundingRectForFont.width
-        let safeGlyphBound = (bounding.isFinite && bounding > 0) ? Double(bounding) : nil
+        // 同字体最大正水平度量上界：取字体 bounding box 宽度与最大 glyph advance 的较大者，
+        // 保证覆盖任一 glyph 的 advance（缺 glyph 时编号不被裁切）。
+        let bounding = Double(font.boundingRectForFont.width)
+        let maxAdvance = Double(font.maximumAdvancement.width)
+        let candidates = [bounding, maxAdvance].filter { $0.isFinite && $0 > 0 }
+        let safeGlyphBound = candidates.max()
 
         return make(
             total: total,

@@ -26,9 +26,13 @@ use engine::MaintainOutcome;
 use engine::{Base, Candidate, Engine, EngineConfig, Error, Frame, InputScheme, KeyEvent};
 use learning::{FileLearner, LearnerConfig};
 
-use crate::abi::{LX_ABI_VERSION, LxBytes, LxEvent, LxFrame, LxHostConfig, LxStatus};
-use crate::decode::{DecodedEvent, decode_event};
+use crate::abi::{
+    LX_ABI_VERSION, LxBytes, LxEvent, LxFrame, LxHostConfig, LxSliceRequest, LxSliceResult,
+    LxStatus, LxViewRequest,
+};
+use crate::decode::{DecodedEvent, decode_event, decode_slice_request, decode_view_request};
 use crate::frame::FrameStore;
+use crate::slice::SliceStore;
 
 /// 串行化 `ffi_guard` 期间的 process-global panic hook swap。
 ///
@@ -140,6 +144,9 @@ struct LxHostInner {
     truncated: bool,
     /// 完整候选快照；只在当前 engine 稳定段内复用。
     cached_candidate_snapshot: Option<Vec<Candidate>>,
+    /// Task 4 切片查询独立 store；拥有切片文本与 `LxSliceResult`，下一次同 handle
+    /// 调用开始前借用终止。
+    slicestore: SliceStore,
     #[cfg(test)]
     maintain_override: Option<Result<MaintainOutcome, LxStatus>>,
     #[cfg(test)]
@@ -152,6 +159,9 @@ impl LxHostInner {
     /// 丢弃当前候选快照。调用任何会触碰 engine / learner 的 mutator 前必须执行。
     fn invalidate_candidates(&mut self) {
         self.cached_candidate_snapshot = None;
+        // 同步丢弃上次切片查询的内部状态，避免旧 `*const LxSliceResult` 与新候选
+        // 表的 generation 不一致；下一次 query 会按全量重填。
+        self.slicestore.clear();
     }
 
     /// 惰性物化完整候选表；同一稳定段内后续查询只复用这一份快照。
@@ -443,6 +453,7 @@ unsafe fn create_impl(config: *const LxHostConfig) -> Result<*mut LxHost, LxStat
         preedit: Vec::new(),
         truncated: false,
         cached_candidate_snapshot: None,
+        slicestore: SliceStore::new(),
         #[cfg(test)]
         maintain_override: None,
         #[cfg(test)]
@@ -537,6 +548,20 @@ unsafe fn process_impl(
                     let selected = inner.current_selection()?.unwrap_or(0);
                     KeyEvent::Select(selected)
                 }
+                DecodedEvent::Select { index, .. } => {
+                    // Task 4：FFI 层 SELECT 范围校验。`index >= total` 返回
+                    // `InvalidArgument` 且**不**触碰任何 mutator——generation /
+                    // 候选缓存 / engine 状态全部保持原样，调用者下一帧仍可比对。
+                    // Engine 自身有 `checked_index` 兜底，但 FFI 必须在契约层显式区分
+                    // "非法输入" 与 "合法但无 commit"；返回 INVALID_ARGUMENT 是
+                    // 宿主在 navigation 修复路径上预期的明确错误。
+                    inner.ensure_candidates()?;
+                    let total = inner.cached_candidate_snapshot.as_ref().map_or(0, Vec::len);
+                    if (index as usize) >= total {
+                        return Err(LxStatus::InvalidArgument);
+                    }
+                    KeyEvent::Select(index)
+                }
                 _ => key_event(other).ok_or(LxStatus::InvalidEvent)?,
             };
             let keys_before = inner.engine.keys().to_vec();
@@ -581,6 +606,174 @@ pub unsafe extern "C" fn lx_host_process(
     }
     ffi_guard(
         || match unsafe { process_impl(host, event) } {
+            Ok(frame) => {
+                unsafe { *out_frame = frame };
+                LxStatus::Ok
+            }
+            Err(status) => status,
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// Task 4：`lx_host_query_slice` 的实现体（spec §3.2 / §3.3）。
+///
+/// 校验顺序：结构（`decode_slice_request`）→ generation → range。`start > total`
+/// 拒绝，`start == total` 走 `SliceStore::query` 的精确空尾。**不**推进 generation、
+/// 不触碰 `window_start` / `highlight`、不调用 `engine.handle`、不写 FrameGate、
+/// 不向宿主写文档——纯只读切片。结果借用在下一次同 handle 调用开始前终止。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；`request` 是合法
+/// `LxSliceRequest`（或 null）；`out_slice` 指向可写的 `*const LxSliceResult`。
+unsafe fn query_impl(
+    host: *mut LxHost,
+    request: *const LxSliceRequest,
+) -> Result<*const LxSliceResult, LxStatus> {
+    if host.is_null() {
+        return Err(LxStatus::InvalidArgument);
+    }
+    let req = unsafe { decode_slice_request(request) }.map_err(|error| error.status())?;
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    if req.expected_generation != inner.generation {
+        return Err(LxStatus::StaleResult);
+    }
+    // 候选完整表必须先物化；不写入 `cached_candidate_snapshot` 之外的任何状态。
+    inner.ensure_candidates()?;
+    let snapshot = inner.cached_candidate_snapshot.as_ref();
+    let total = snapshot.map_or(0, Vec::len);
+    // `start > total` 拒绝；`start == total` 由 `SliceStore` 走精确空尾。
+    if (req.start as usize) > total {
+        return Err(LxStatus::InvalidArgument);
+    }
+    // `ensure_candidates` 返回 `Ok` 后快照必须就位；理论上不可达，触达即
+    // 引擎层不变量被破坏，回 `LxStatus::Internal`。
+    let Some(all) = snapshot else {
+        return Err(LxStatus::Internal);
+    };
+    let engine = &inner.engine;
+    inner.slicestore.query(
+        inner.session_id,
+        inner.generation,
+        all,
+        req.start,
+        req.limit,
+        |text| engine.resolve(text).as_bytes().to_vec(),
+    )
+}
+
+/// Task 4：只读候选切片查询。
+///
+/// 成功时把指向内部 [`LxSliceResult`] 的指针写入 `*out_slice`；失败时**不**写入
+/// `out_slice`，调用者保留的上一有效切片 / 帧保持不变。返回值与同 handle 下一次
+/// 调用开始前有效，借用终止后旧指针不得解引用。
+///
+/// panic containment（Task 2e）：入口经 [`ffi_guard`] 包裹；受控 panic 返回
+/// [`LxStatus::Internal`]，且**不**改写 `out_slice`。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；`request` 是合法
+/// `LxSliceRequest`（或 null）；`out_slice` 指向可写的 `*const LxSliceResult`。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_query_slice(
+    host: *mut LxHost,
+    request: *const LxSliceRequest,
+    out_slice: *mut *const LxSliceResult,
+) -> LxStatus {
+    if out_slice.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    ffi_guard(
+        || match unsafe { query_impl(host, request) } {
+            Ok(slice) => {
+                unsafe { *out_slice = slice };
+                LxStatus::Ok
+            }
+            Err(status) => status,
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// Task 4：`lx_host_set_view` 的实现体（spec §3.2 / §3.3）。
+///
+/// 校验顺序：结构（`decode_view_request`）→ generation → range。
+/// - `total == 0` 仅接受 `(0, 0)`。
+/// - `total > 0` 要求 `start < total` 且 `highlight ∈ [start, min(start + 45, total))`；
+///   `start + 45` 使用 checked 算术防 u32 溢出。
+///
+/// 行为：不 clamp、不对齐、不调用 `engine.handle`、不写 FrameGate / 文档；
+/// tuple `(start, highlight)` 与当前 `(window_start, highlight)` 不同时推进
+/// generation 并将 `view_limit` 置 45（精确 view 激活）；同 tuple 不推进 generation、
+/// 不动 `view_limit`。`view_limit` 的归零（Escape / Reset / 输入后按键为空）由
+/// `process_impl` 维护。
+/// commit 永远为空——set_view 不上屏，只切展示层。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；`request` 是合法
+/// `LxViewRequest`（或 null）。
+unsafe fn set_view_impl(
+    host: *mut LxHost,
+    request: *const LxViewRequest,
+) -> Result<*const LxFrame, LxStatus> {
+    if host.is_null() {
+        return Err(LxStatus::InvalidArgument);
+    }
+    let req = unsafe { decode_view_request(request) }.map_err(|error| error.status())?;
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    if req.expected_generation != inner.generation {
+        return Err(LxStatus::StaleResult);
+    }
+    // 范围校验依赖真实 total；先惰性物化完整候选表。
+    inner.ensure_candidates()?;
+    let total = inner.cached_candidate_snapshot.as_ref().map_or(0, Vec::len);
+    if total == 0 {
+        if req.start != 0 || req.highlight != 0 {
+            return Err(LxStatus::InvalidArgument);
+        }
+    } else {
+        if (req.start as usize) >= total {
+            return Err(LxStatus::InvalidArgument);
+        }
+        // `start + 45` 可能 u32 溢出；checked 失败时退化为 internal（实测不可达，
+        // 物理内存上 u32::MAX 条候选进不来，但契约必须显式覆盖）。
+        let end_u32 = req.start.checked_add(45).ok_or(LxStatus::Internal)?;
+        let end = (end_u32 as usize).min(total);
+        if req.highlight < req.start || (req.highlight as usize) >= end {
+            return Err(LxStatus::InvalidArgument);
+        }
+    }
+    let tuple_changed = (inner.window_start, inner.highlight) != (req.start, req.highlight);
+    if tuple_changed {
+        inner.generation = inner.generation.wrapping_add(1);
+        // 精确 view 激活；组成归零时（Escape / Reset / 输入后按键为空）由 process_impl 复位。
+        // 同 tuple 不推进 generation、也不动 view_limit，调用方拿到的展示层与请求前一致。
+        inner.view_limit = 45;
+    }
+    inner.window_start = req.start;
+    inner.highlight = req.highlight;
+    inner.publish()
+}
+
+/// Task 4：精确视窗设置。成功时把新帧指针写入 `*out_frame`；失败时不写入。
+///
+/// panic containment（Task 2e）：入口经 [`ffi_guard`] 包裹；受控 panic 返回
+/// [`LxStatus::Internal`]，且**不**改写 `out_frame`。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；`request` 是合法
+/// `LxViewRequest`（或 null）；`out_frame` 指向可写的 `*const LxFrame`。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_set_view(
+    host: *mut LxHost,
+    request: *const LxViewRequest,
+    out_frame: *mut *const LxFrame,
+) -> LxStatus {
+    if out_frame.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    ffi_guard(
+        || match unsafe { set_view_impl(host, request) } {
             Ok(frame) => {
                 unsafe { *out_frame = frame };
                 LxStatus::Ok

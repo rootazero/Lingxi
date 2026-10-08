@@ -269,3 +269,86 @@ pub struct LxHostConfig {
     /// 偏移 44：scheme，`0 = quanpin`、`1 = xiaohe`。
     pub scheme: u32,
 }
+
+/// 候选切片查询请求（`lx_host_query_slice` 的只读输入）。
+///
+/// `size` 必须等于 `sizeof(LxSliceRequest)`；`version` 必须等于 [`LX_ABI_VERSION`]；
+/// `flags` / `reserved0` 必须为 0；`limit` 有效范围 `1..=45`。请求按 **exact start**
+/// 解释：`0 <= start <= total`，`start == total` 返回空尾，不回拉、不对齐。
+///
+/// size = 32，align = 8。
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct LxSliceRequest {
+    /// 偏移 0：`sizeof(LxSliceRequest)`。
+    pub size: u32,
+    /// 偏移 4：`LX_ABI_VERSION`。
+    pub version: u32,
+    /// 偏移 8：宿主持有的当前 generation；不匹配返回 `STALE_RESULT`。
+    pub expected_generation: u64,
+    /// 偏移 16：绝对起始下标（exact）。
+    pub start: u32,
+    /// 偏移 20：最多返回项数，`1..=45`。
+    pub limit: u32,
+    /// 偏移 24：保留标志，必须为 0。
+    pub flags: u32,
+    /// 偏移 28：保留字段，必须为 0。
+    pub reserved0: u32,
+}
+
+/// 候选切片结果（Rust 独立 slice store 持有）。
+///
+/// `size` 恒为 `sizeof(LxSliceResult)`、`version` 恒为 [`LX_ABI_VERSION`]；`has_more` 只取
+/// 0 / 1；`count == 0` 时 `items == NULL`。结果、`items` 与全部文本均为借用，只在
+/// **下一次任意同一 handle 调用开始前**有效（含失败调用）；宿主必须在此前复制。
+///
+/// size = 48，align = 8。
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct LxSliceResult {
+    /// 偏移 0：`sizeof(LxSliceResult)`。
+    pub size: u32,
+    /// 偏移 4：`LX_ABI_VERSION`。
+    pub version: u32,
+    /// 偏移 8：结果所属 generation。
+    pub generation: u64,
+    /// 偏移 16：宿主 session id（Track A 恒为 0）。
+    pub session_id: u64,
+    /// 偏移 24：完整候选表总数。
+    pub total: u32,
+    /// 偏移 28：实际起点，恒等于请求 `start`。
+    pub actual_start: u32,
+    /// 偏移 32：返回项数，`min(limit, total - start)`。
+    pub count: u32,
+    /// 偏移 36：`start + count < total` 时为 1，否则为 0。
+    pub has_more: u32,
+    /// 偏移 40：候选数组指针；`count == 0` 时为 NULL。
+    pub items: *const LxCandidate,
+}
+
+/// 精确视窗请求（`lx_host_set_view` 的只读输入）。
+///
+/// `size` 必须等于 `sizeof(LxViewRequest)`；`version` 必须等于 [`LX_ABI_VERSION`]；
+/// `flags` / `reserved0` 必须为 0。`total > 0` 时要求 `start < total` 且
+/// `highlight ∈ [start, min(start + 45, total))`；`total == 0` 仅接受 `0 / 0`。
+/// 非法目标拒绝，不 clamp。
+///
+/// size = 32，align = 8。
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct LxViewRequest {
+    /// 偏移 0：`sizeof(LxViewRequest)`。
+    pub size: u32,
+    /// 偏移 4：`LX_ABI_VERSION`。
+    pub version: u32,
+    /// 偏移 8：宿主持有的当前 generation；不匹配返回 `STALE_RESULT`。
+    pub expected_generation: u64,
+    /// 偏移 16：可见窗口绝对起点（exact）。
+    pub start: u32,
+    /// 偏移 20：绝对高亮下标。
+    pub highlight: u32,
+    /// 偏移 24：保留标志，必须为 0。
+    pub flags: u32,
+    /// 偏移 28：保留字段，必须为 0。
+    pub reserved0: u32,
+}

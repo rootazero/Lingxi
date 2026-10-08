@@ -169,3 +169,45 @@ fn error_flags_are_distinct_bits() {
     assert_eq!(LX_ERROR_FLAG_USER_VISIBLE, 2);
     assert_eq!(LX_ERROR_FLAG_RECOVERABLE & LX_ERROR_FLAG_USER_VISIBLE, 0);
 }
+
+/// Task 4：spec §3.1 三个新增类型的 size / align / 逐字段 offset。
+#[test]
+fn slice_view_layout_exact() {
+    assert_eq!(
+        (size_of::<LxSliceRequest>(), align_of::<LxSliceRequest>()),
+        (32, 8)
+    );
+    assert_eq!(offset_of!(LxSliceRequest, size), 0);
+    assert_eq!(offset_of!(LxSliceRequest, version), 4);
+    assert_eq!(offset_of!(LxSliceRequest, expected_generation), 8);
+    assert_eq!(offset_of!(LxSliceRequest, start), 16);
+    assert_eq!(offset_of!(LxSliceRequest, limit), 20);
+    assert_eq!(offset_of!(LxSliceRequest, flags), 24);
+    assert_eq!(offset_of!(LxSliceRequest, reserved0), 28);
+
+    assert_eq!(
+        (size_of::<LxSliceResult>(), align_of::<LxSliceResult>()),
+        (48, 8)
+    );
+    assert_eq!(offset_of!(LxSliceResult, size), 0);
+    assert_eq!(offset_of!(LxSliceResult, version), 4);
+    assert_eq!(offset_of!(LxSliceResult, generation), 8);
+    assert_eq!(offset_of!(LxSliceResult, session_id), 16);
+    assert_eq!(offset_of!(LxSliceResult, total), 24);
+    assert_eq!(offset_of!(LxSliceResult, actual_start), 28);
+    assert_eq!(offset_of!(LxSliceResult, count), 32);
+    assert_eq!(offset_of!(LxSliceResult, has_more), 36);
+    assert_eq!(offset_of!(LxSliceResult, items), 40);
+
+    assert_eq!(
+        (size_of::<LxViewRequest>(), align_of::<LxViewRequest>()),
+        (32, 8)
+    );
+    assert_eq!(offset_of!(LxViewRequest, size), 0);
+    assert_eq!(offset_of!(LxViewRequest, version), 4);
+    assert_eq!(offset_of!(LxViewRequest, expected_generation), 8);
+    assert_eq!(offset_of!(LxViewRequest, start), 16);
+    assert_eq!(offset_of!(LxViewRequest, highlight), 20);
+    assert_eq!(offset_of!(LxViewRequest, flags), 24);
+    assert_eq!(offset_of!(LxViewRequest, reserved0), 28);
+}

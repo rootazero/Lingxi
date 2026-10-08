@@ -9,7 +9,7 @@
 use std::mem::size_of;
 
 use ffi::abi::*;
-use ffi::{DecodedEvent, FfiError, decode_event};
+use ffi::{DecodedEvent, FfiError, decode_event, decode_slice_request, decode_view_request};
 
 /// 构造一个字段齐全、默认合法的 `LxEvent`。
 fn event(kind: u32, now_ms: u64, arg0: u64, arg1: u64) -> LxEvent {
@@ -210,4 +210,173 @@ fn error_kinds_map_distinctly_and_input_is_not_mutated() {
 
     let null_like = event(LX_EV_NONE, 0, 0, 0);
     assert_ne!(assert_invalid(&null_like, INVALID_EV).status(), INVALID_ARG);
+}
+
+// === Task 4：slice / view 请求结构校验 ===
+
+fn slice_req(limit: u32) -> LxSliceRequest {
+    LxSliceRequest {
+        size: size_of::<LxSliceRequest>() as u32,
+        version: LX_ABI_VERSION,
+        expected_generation: 7,
+        start: 3,
+        limit,
+        flags: 0,
+        reserved0: 0,
+    }
+}
+
+fn view_req() -> LxViewRequest {
+    LxViewRequest {
+        size: size_of::<LxViewRequest>() as u32,
+        version: LX_ABI_VERSION,
+        expected_generation: 7,
+        start: 3,
+        highlight: 4,
+        flags: 0,
+        reserved0: 0,
+    }
+}
+
+fn slice_status(req: &LxSliceRequest) -> Result<LxSliceRequest, LxStatus> {
+    // SAFETY: `req` 指向完整初始化的请求。
+    unsafe { decode_slice_request(req) }.map_err(FfiError::status)
+}
+
+fn view_status(req: &LxViewRequest) -> Result<LxViewRequest, LxStatus> {
+    // SAFETY: `req` 指向完整初始化的请求。
+    unsafe { decode_view_request(req) }.map_err(FfiError::status)
+}
+
+#[test]
+fn slice_request_structure_is_strict() {
+    assert_eq!(
+        unsafe { decode_slice_request(std::ptr::null()) }
+            .map_err(FfiError::status)
+            .err(),
+        Some(LxStatus::InvalidArgument)
+    );
+    for limit in [1, 2, 44, 45] {
+        let decoded = slice_status(&slice_req(limit)).unwrap();
+        assert_eq!(
+            (decoded.expected_generation, decoded.start, decoded.limit),
+            (7, 3, limit)
+        );
+    }
+    for limit in [0, 46, u32::MAX] {
+        assert_eq!(
+            slice_status(&slice_req(limit)).err(),
+            Some(LxStatus::InvalidArgument)
+        );
+    }
+    let bad = [
+        LxSliceRequest {
+            size: 31,
+            ..slice_req(1)
+        },
+        LxSliceRequest {
+            size: 33,
+            ..slice_req(1)
+        },
+        LxSliceRequest {
+            size: 0,
+            ..slice_req(1)
+        },
+        LxSliceRequest {
+            version: 0,
+            ..slice_req(1)
+        },
+        LxSliceRequest {
+            version: 2,
+            ..slice_req(1)
+        },
+        LxSliceRequest {
+            flags: 1,
+            ..slice_req(1)
+        },
+        LxSliceRequest {
+            reserved0: 1,
+            ..slice_req(1)
+        },
+    ];
+    for req in &bad {
+        assert_eq!(
+            slice_status(req).err(),
+            Some(LxStatus::InvalidArgument),
+            "{req:?}"
+        );
+    }
+    let err = unsafe { decode_slice_request(&bad[0]) }.unwrap_err();
+    assert_eq!(err.stage(), LX_STAGE_ABI);
+}
+
+#[test]
+fn view_request_structure_is_strict() {
+    assert_eq!(
+        unsafe { decode_view_request(std::ptr::null()) }
+            .map_err(FfiError::status)
+            .err(),
+        Some(LxStatus::InvalidArgument)
+    );
+    let decoded = view_status(&view_req()).unwrap();
+    assert_eq!(
+        (
+            decoded.expected_generation,
+            decoded.start,
+            decoded.highlight
+        ),
+        (7, 3, 4)
+    );
+    // 结构层不判断范围：越界 start/highlight 留给 host 在 generation 之后判断。
+    let range = LxViewRequest {
+        start: u32::MAX,
+        highlight: 0,
+        ..view_req()
+    };
+    assert!(view_status(&range).is_ok());
+    let bad = [
+        LxViewRequest {
+            size: 31,
+            ..view_req()
+        },
+        LxViewRequest {
+            size: 33,
+            ..view_req()
+        },
+        LxViewRequest {
+            version: 0,
+            ..view_req()
+        },
+        LxViewRequest {
+            flags: 1 << 31,
+            ..view_req()
+        },
+        LxViewRequest {
+            reserved0: 1,
+            ..view_req()
+        },
+    ];
+    for req in &bad {
+        assert_eq!(
+            view_status(req).err(),
+            Some(LxStatus::InvalidArgument),
+            "{req:?}"
+        );
+    }
+}
+
+/// 短 size 只保证首 4 字节可读：只给 4 字节的缓冲，size 不匹配时绝不读后续字段。
+#[test]
+fn short_size_reads_only_first_u32() {
+    let short: [u32; 1] = [4];
+    let slice = unsafe { decode_slice_request(short.as_ptr().cast::<LxSliceRequest>()) };
+    assert_eq!(
+        slice.map_err(FfiError::status).err(),
+        Some(LxStatus::InvalidArgument)
+    );
+    let view = unsafe { decode_view_request(short.as_ptr().cast::<LxViewRequest>()) };
+    assert_eq!(
+        view.map_err(FfiError::status).err(),
+        Some(LxStatus::InvalidArgument)
+    );
 }

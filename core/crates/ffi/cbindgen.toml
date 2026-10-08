@@ -90,12 +90,17 @@ include = [
     "LxCandidate",
     "LxFrame",
     "LxHostConfig",
+    "LxSliceRequest",
+    "LxSliceResult",
+    "LxViewRequest",
     "LxHost",
     "lx_host_create",
     "lx_host_process",
     "lx_host_persist",
     "lx_host_maintain",
     "lx_host_destroy",
+    "lx_host_query_slice",
+    "lx_host_set_view",
 ]
 
 # Rust 侧 `LxHost` 在 C 侧取小写下划线名 `lx_host`（与函数命名空间一致）。

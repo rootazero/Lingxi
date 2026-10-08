@@ -487,6 +487,135 @@ typedef struct LxFrame {
     struct LxBytes error_detail;
 } LxFrame;
 
+/**
+ * 候选切片查询请求（`lx_host_query_slice` 的只读输入）。
+ *
+ * `size` 必须等于 `sizeof(LxSliceRequest)`；`version` 必须等于 [`LX_ABI_VERSION`]；
+ * `flags` / `reserved0` 必须为 0；`limit` 有效范围 `1..=45`。请求按 **exact start**
+ * 解释：`0 <= start <= total`，`start == total` 返回空尾，不回拉、不对齐。
+ *
+ * size = 32，align = 8。
+ */
+typedef struct LxSliceRequest {
+    /**
+     * 偏移 0：`sizeof(LxSliceRequest)`。
+     */
+    uint32_t size;
+    /**
+     * 偏移 4：`LX_ABI_VERSION`。
+     */
+    uint32_t version;
+    /**
+     * 偏移 8：宿主持有的当前 generation；不匹配返回 `STALE_RESULT`。
+     */
+    uint64_t expected_generation;
+    /**
+     * 偏移 16：绝对起始下标（exact）。
+     */
+    uint32_t start;
+    /**
+     * 偏移 20：最多返回项数，`1..=45`。
+     */
+    uint32_t limit;
+    /**
+     * 偏移 24：保留标志，必须为 0。
+     */
+    uint32_t flags;
+    /**
+     * 偏移 28：保留字段，必须为 0。
+     */
+    uint32_t reserved0;
+} LxSliceRequest;
+
+/**
+ * 候选切片结果（Rust 独立 slice store 持有）。
+ *
+ * `size` 恒为 `sizeof(LxSliceResult)`、`version` 恒为 [`LX_ABI_VERSION`]；`has_more` 只取
+ * 0 / 1；`count == 0` 时 `items == NULL`。结果、`items` 与全部文本均为借用，只在
+ * **下一次任意同一 handle 调用开始前**有效（含失败调用）；宿主必须在此前复制。
+ *
+ * size = 48，align = 8。
+ */
+typedef struct LxSliceResult {
+    /**
+     * 偏移 0：`sizeof(LxSliceResult)`。
+     */
+    uint32_t size;
+    /**
+     * 偏移 4：`LX_ABI_VERSION`。
+     */
+    uint32_t version;
+    /**
+     * 偏移 8：结果所属 generation。
+     */
+    uint64_t generation;
+    /**
+     * 偏移 16：宿主 session id（Track A 恒为 0）。
+     */
+    uint64_t session_id;
+    /**
+     * 偏移 24：完整候选表总数。
+     */
+    uint32_t total;
+    /**
+     * 偏移 28：实际起点，恒等于请求 `start`。
+     */
+    uint32_t actual_start;
+    /**
+     * 偏移 32：返回项数，`min(limit, total - start)`。
+     */
+    uint32_t count;
+    /**
+     * 偏移 36：`start + count < total` 时为 1，否则为 0。
+     */
+    uint32_t has_more;
+    /**
+     * 偏移 40：候选数组指针；`count == 0` 时为 NULL。
+     */
+    const struct LxCandidate *items;
+} LxSliceResult;
+
+/**
+ * 精确视窗请求（`lx_host_set_view` 的只读输入）。
+ *
+ * `size` 必须等于 `sizeof(LxViewRequest)`；`version` 必须等于 [`LX_ABI_VERSION`]；
+ * `flags` / `reserved0` 必须为 0。`total > 0` 时要求 `start < total` 且
+ * `highlight ∈ [start, min(start + 45, total))`；`total == 0` 仅接受 `0 / 0`。
+ * 非法目标拒绝，不 clamp。
+ *
+ * size = 32，align = 8。
+ */
+typedef struct LxViewRequest {
+    /**
+     * 偏移 0：`sizeof(LxViewRequest)`。
+     */
+    uint32_t size;
+    /**
+     * 偏移 4：`LX_ABI_VERSION`。
+     */
+    uint32_t version;
+    /**
+     * 偏移 8：宿主持有的当前 generation；不匹配返回 `STALE_RESULT`。
+     */
+    uint64_t expected_generation;
+    /**
+     * 偏移 16：可见窗口绝对起点（exact）。
+     */
+    uint32_t start;
+    /**
+     * 偏移 20：绝对高亮下标。
+     */
+    uint32_t highlight;
+    /**
+     * 偏移 24：保留标志，必须为 0。
+     */
+    uint32_t flags;
+    /**
+     * 偏移 28：保留字段，必须为 0。
+     */
+    uint32_t reserved0;
+} LxViewRequest;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -515,6 +644,38 @@ LxStatus lx_host_create(const struct LxHostConfig *config, struct lx_host **out_
 LxStatus lx_host_process(struct lx_host *host,
                          const struct LxEvent *event,
                          const struct LxFrame **out_frame);
+
+/**
+ * Task 4：只读候选切片查询。
+ *
+ * 成功时把指向内部 [`LxSliceResult`] 的指针写入 `*out_slice`；失败时**不**写入
+ * `out_slice`，调用者保留的上一有效切片 / 帧保持不变。返回值与同 handle 下一次
+ * 调用开始前有效，借用终止后旧指针不得解引用。
+ *
+ * panic containment（Task 2e）：入口经 [`ffi_guard`] 包裹；受控 panic 返回
+ * [`LxStatus::Internal`]，且**不**改写 `out_slice`。
+ *
+ * # Safety
+ * `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；`request` 是合法
+ * `LxSliceRequest`（或 null）；`out_slice` 指向可写的 `*const LxSliceResult`。
+ */
+LxStatus lx_host_query_slice(struct lx_host *host,
+                             const struct LxSliceRequest *request,
+                             const struct LxSliceResult **out_slice);
+
+/**
+ * Task 4：精确视窗设置。成功时把新帧指针写入 `*out_frame`；失败时不写入。
+ *
+ * panic containment（Task 2e）：入口经 [`ffi_guard`] 包裹；受控 panic 返回
+ * [`LxStatus::Internal`]，且**不**改写 `out_frame`。
+ *
+ * # Safety
+ * `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；`request` 是合法
+ * `LxViewRequest`（或 null）；`out_frame` 指向可写的 `*const LxFrame`。
+ */
+LxStatus lx_host_set_view(struct lx_host *host,
+                          const struct LxViewRequest *request,
+                          const struct LxFrame **out_frame);
 
 /**
  * 落盘学习层。panic containment（Task 2e）：受控 panic 返回 [`LxStatus::Internal`]。

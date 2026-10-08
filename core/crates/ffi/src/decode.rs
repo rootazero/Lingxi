@@ -13,8 +13,15 @@ use core::mem::size_of;
 
 use crate::abi::{
     LX_ABI_VERSION, LX_EV_BACKSPACE, LX_EV_CHAR, LX_EV_ENTER, LX_EV_ESCAPE, LX_EV_MOVE_PAGE,
-    LX_EV_MOVE_SELECTION, LX_EV_RESET, LX_EV_SELECT, LX_EV_SPACE, LX_STAGE_ABI, LxEvent, LxStatus,
+    LX_EV_MOVE_SELECTION, LX_EV_RESET, LX_EV_SELECT, LX_EV_SPACE, LX_STAGE_ABI, LxEvent,
+    LxSliceRequest, LxStatus, LxViewRequest,
 };
+
+/// `LxSliceRequest` / `LxViewRequest` 共享的 `limit` 上界：spec §3.1 / §3.2。
+/// 不属于 ABI 公开常量（`lx_host_query_slice` 是 1..=45；`set_view` 的窗宽是 45）。
+const VIEW_WINDOW: u32 = 45;
+/// `LxSliceRequest.limit` 下界：至少返回 1 项。
+const SLICE_LIMIT_MIN: u32 = 1;
 
 /// `Char` 事件允许的字符下界：可打印 ASCII 起点（空格）。
 const CHAR_MIN: u64 = 0x20;
@@ -192,4 +199,63 @@ fn decode_delta(arg0: u64, arg1: u64) -> Result<i16, FfiError> {
     }
     let signed = arg1 as i64;
     i16::try_from(signed).map_err(|_| FfiError::abi(LxStatus::InvalidEvent))
+}
+
+/// Task 4：解码 `lx_host_query_slice` 的只读输入 [`LxSliceRequest`]。
+///
+/// 校验顺序：非空 → `size` 严格相等 → 完整读取 → `version` / `flags` / `reserved0`
+/// → `limit ∈ 1..=45`。任一失败返回 [`FfiError`]。**不**做 `expected_generation` /
+/// `start` 的范围校验——这两项属于 host 在 generation 之后、range 之前的语义校验。
+///
+/// # Safety
+/// `raw` 非空时调用方必须保证它指向至少可读 `size_of::<LxSliceRequest>()` 字节的
+/// 合法内存；首字段 `size` 声明的长度被信任。函数只做只读访问。
+pub unsafe fn decode_slice_request(raw: *const LxSliceRequest) -> Result<LxSliceRequest, FfiError> {
+    // (1) 空指针。
+    if raw.is_null() {
+        return Err(FfiError::abi(LxStatus::InvalidArgument));
+    }
+    // (2) 先读首字段 `size`（4 字节），不读完整结构体。
+    // SAFETY: `raw` 非空；调用方保证首 4 字节可读。
+    let declared_size = unsafe { core::ptr::read_unaligned(raw.cast::<u32>()) };
+    if declared_size != size_of::<LxSliceRequest>() as u32 {
+        return Err(FfiError::abi(LxStatus::InvalidArgument));
+    }
+    // (3) 完整读取。
+    // SAFETY: `declared_size` 可信且缓冲区至少 `sizeof(LxSliceRequest)` 字节。
+    let req = unsafe { core::ptr::read_unaligned(raw) };
+    // (4) 结构级校验：version、flags、reserved0。
+    if req.version != LX_ABI_VERSION || req.flags != 0 || req.reserved0 != 0 {
+        return Err(FfiError::abi(LxStatus::InvalidArgument));
+    }
+    // (5) `limit` 必须在 1..=45 之间；范围校验留给 host。
+    if !(SLICE_LIMIT_MIN..=VIEW_WINDOW).contains(&req.limit) {
+        return Err(FfiError::abi(LxStatus::InvalidArgument));
+    }
+    Ok(req)
+}
+
+/// Task 4：解码 `lx_host_set_view` 的只读输入 [`LxViewRequest`]。
+///
+/// 校验顺序：非空 → `size` 严格相等 → 完整读取 → `version` / `flags` / `reserved0`。
+/// `start` / `highlight` 的范围（`total == 0` 仅 0/0；`total > 0` 时
+/// `start < total` 且 `highlight ∈ [start, min(start + 45, total))`）由 host 在
+/// generation 校验之后判断——结构层不区分组合是否非空。
+///
+/// # Safety
+/// `raw` 非空时调用方必须保证它指向至少可读 `size_of::<LxViewRequest>()` 字节的
+/// 合法内存；首字段 `size` 声明的长度被信任。函数只做只读访问。
+pub unsafe fn decode_view_request(raw: *const LxViewRequest) -> Result<LxViewRequest, FfiError> {
+    if raw.is_null() {
+        return Err(FfiError::abi(LxStatus::InvalidArgument));
+    }
+    let declared_size = unsafe { core::ptr::read_unaligned(raw.cast::<u32>()) };
+    if declared_size != size_of::<LxViewRequest>() as u32 {
+        return Err(FfiError::abi(LxStatus::InvalidArgument));
+    }
+    let req = unsafe { core::ptr::read_unaligned(raw) };
+    if req.version != LX_ABI_VERSION || req.flags != 0 || req.reserved0 != 0 {
+        return Err(FfiError::abi(LxStatus::InvalidArgument));
+    }
+    Ok(req)
 }

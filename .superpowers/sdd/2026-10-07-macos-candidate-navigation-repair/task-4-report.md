@@ -320,3 +320,96 @@ nothing added to commit but untracked files present (use "git add" to track)
 - `git diff HEAD^ --check` exit=0，无冲突
 - HEAD 推进历史：`feffa53c98cd00a9f9eefb061d3fd3a4bf4ed708` → `7410ac36cb2349e00e4ddca1d78b0f0c0c24f1e4`
 - 未跑 `cargo build --release`、`nm`；未触 `main` / `integration` 源代码
+
+---
+
+# Task 4 Borrow Lifetime — 集成验证（cherry-pick `2023772`）
+
+工作树：`/Volumes/TBU4/Workspace/Lingxi-macos-candidate-navigation-repair`
+分支：`impl/macos-candidate-navigation-repair`
+源 cherry-pick：`20237724917ec74d21d762764df60e56de36b9f5`（T4 worktree `/Volumes/TBU4/Workspace/Lingxi-nav-t4` 的 `fix: terminate stale slice borrows at FFI entry`，单文件 `core/crates/ffi/src/host.rs` +13 行）
+未触 `main` / Swift / T4 worktree；未跑 `cargo build --release` / `nm`。
+
+## 1. 源 commit 校验
+
+```
+cd /Volumes/TBU4/Workspace/Lingxi-nav-t4 && git log -1 --format='%H %s' 2023772
+  → 20237724917ec74d21d762764df60e56de36b9f5 fix: terminate stale slice borrows at FFI entry
+git show --stat --format= 2023772
+  →  core/crates/ffi/src/host.rs | 13 +++++++++++++
+     1 file changed, 13 insertions(+)
+```
+
+源仅改 `core/crates/ffi/src/host.rs` 一个文件，无其它路径污染。
+
+## 2. integration cherry-pick 落地状态（已存在，reflog 复核）
+
+```
+cd /Volumes/TBU4/Workspace/Lingxi-macos-candidate-navigation-repair
+git rev-parse HEAD                                  → 20237724917ec74d21d762764df60e56de36b9f5
+git merge-base --is-ancestor 2023772 HEAD           → YES, ancestor of HEAD
+git log --oneline 8de8729..HEAD                     → 2023772 fix: terminate stale slice borrows at FFI entry
+git reflog -5
+  2023772 HEAD@{0}: commit:  fix: terminate stale slice borrows at FFI entry
+  8de8729 HEAD@{1}: commit:  docs: record task 4 integration verification
+  7410ac3 HEAD@{2}: cherry-pick: feat: add exact candidate slice and view ABI
+  ...
+```
+
+`2023772` 已作为 cherry-pick 存在于 integration HEAD（reflog HEAD@{0}），提交信息与源一致。`git diff 8de8729..2023772 -- core/crates/ffi/src/host.rs` 与 T4 源 `2023772^..2023772` 字节相同（同一 patch：`unsafe fn clear_slice_borrow` + `lx_host_process / query_slice / set_view / persist / maintain` 五处入口首行 `unsafe { clear_slice_borrow(host) };`）。**无须再次 cherry-pick**，未做重复操作。
+
+## 3. 真实修复描述
+
+新增 `unsafe fn clear_slice_borrow(host: *mut LxHost)`（`core/crates/ffi/src/host.rs` L341–348）：null-safe 地将 `LxHostInner::slicestore` 清空。**在 `lx_host_process` / `lx_host_query_slice` / `lx_host_set_view` / `lx_host_persist` / `lx_host_maintain` 五个 FFI 入口首行**插入 `unsafe { clear_slice_borrow(host) };`（六处总计 +13 行）。
+
+语义：任何 FFI 调用进入引擎前，先丢弃上一次 slice 借用期未消费完的 `SliceStore` 借用，防止跨调用借用悬空（与 `tests/slice.rs::borrow_ends_at_next_call_even_on_failure` / `mutator_invalidates_slice_generation_and_texts` 联动）。调用方在 `lx_host_persist` 也得到同一保护——持久化路径上若宿主仍持旧 `LxSliceResult::texts` 指针，先回收。
+
+## 4. guard cargo test（cwd core）
+
+```
+cd /Volumes/TBU4/Workspace/Lingxi-macos-candidate-navigation-repair/core \
+  && /tmp/lingxi-cargo-guard.sh cargo test -p ffi --test slice --test layout --test decode \
+       > /Volumes/TBU4/Workspace/Lingxi-macos-candidate-navigation-repair/.superpowers/sdd/2026-10-07-macos-candidate-navigation-repair/logs/task-4-borrow-integration-test.log 2>&1
+EXIT=0
+guard: 4 GiB gate OK; exclusive lock held
+guard: (free + inactive + speculative) × page_size = 6765314048 bytes (6.30 GiB)
+Finished `test` profile [unoptimized + debuginfo] target(s) in 0.02s
+```
+
+测试结果（摘录同 log）：
+
+```
+running 12 tests ... test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s   (tests/decode.rs)
+running 14 tests ... test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s   (tests/layout.rs)
+running 10 tests ... test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s   (tests/slice.rs)
+```
+
+合计 **36 passed, 0 failed**（12 + 14 + 10）。新增 / 受影响的 slice 测试（`borrow_ends_at_next_call_even_on_failure` / `mutator_invalidates_slice_generation_and_texts` / `select_rejects_out_of_range_before_mutation` / `set_view_rejects_not_clamps` 等 10 项）全部 ok，未见回归。
+
+log 路径：`/Volumes/TBU4/Workspace/Lingxi-macos-candidate-navigation-repair/.superpowers/sdd/2026-10-07-macos-candidate-navigation-repair/logs/task-4-borrow-integration-test.log`
+
+## 5. git diff HEAD^ --check & status
+
+```
+cd /Volumes/TBU4/Workspace/Lingxi-macos-candidate-navigation-repair
+git diff HEAD^ --check   → 无输出，EXIT=0（无空白 / 行尾 / 冲突标记告警）
+git status               → On branch impl/macos-candidate-navigation-repair
+                           nothing to commit, working tree clean
+```
+
+`HEAD^` = `8de8729 docs: record task 4 integration verification`；与 `2023772` 的 host.rs 改动均符合 linemarker 规约，无 merge conflict 标记。
+
+## 6. 未做的事（按指令硬约束）
+
+- 未跑 `cargo build --release`、`nm`
+- 未触 `main` / `integration` 其它源代码 / Swift
+- 未改 `.superpowers/sdd/2026-10-07-macos-candidate-navigation-repair/logs/` 之外路径
+- 未重复 cherry-pick（`2023772` 已在 HEAD，reflog 复核确认）
+
+## 7. 落地总结
+
+- HEAD 推进：`8de8729` → **`2023772`**
+- 本 cherry-pick 修改文件数：1（`core/crates/ffi/src/host.rs`，+13 行）
+- 测试 36/36 通过（decode 12 / layout 14 / slice 10）
+- `git diff HEAD^ --check` exit=0，无冲突
+- guard 内存门禁 4 GiB OK

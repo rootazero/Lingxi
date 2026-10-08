@@ -216,6 +216,8 @@ RowChain 绑定 Swift candidateRevision 与 layoutRevision，行元数据为 `[s
 性能只继承 `docs/superpowers/specs/2026-09-19-core-engine-design.md` §4 的 **Engine 单键 p99≤5ms**；不虚构 FFI p99≤5ms 来源。Track A 整体仍≤一个输入周期，不能把显示刷新率自动当输入率。
 在 §2 同一测试机固定候选负载/字体/宽度/scale/事件节奏，先记录当前 baseline，再测 after：warm/cold query、set_view/nav、首次/维护后 rebuild、unknown anchor prefix scan、连续收展、缓存+slice+RowChain 峰值内存；记录 p50/p95/p99、样本数、构建身份与负载元数据。
 **warm-navigation p99 不得退化于同条件既有 baseline**；cold/prefix rebuild 与峰值内存的数值预算在计划阶段先测 baseline 并冻结记录，性能改动前确认，不得测完 after 为过关改预算。当前这些测量/预算记录未完成，不声称 cold O(1) 或已通过；不达预算 ship-blocked，不能搬到 Rust 线程/AI/Tokio。
+**2026-10-07 修订（T1 离线适配契约）**：synthetic-layout 的必需 operations 为 `warm_navigation`、`cold_publish`、`rebuild`、`prefix_scan`、`expand_collapse`、`memory`，与已批准计划及 Swift 测量源码一致；保留 `rebuild` 原测量名称。每个 layout 的 base case/workload 为 `layout-n{count}-w{width}-s{scale}`；warm variants 固定为 `forward`/`previous_anchor`，其余 timed op 各用自身名称，memory 固定保留这六种测量 variants。Engine/FFI 分别用 `engine-{fixture}`/`ffi-{fixture}` 作为 case/workload，不依赖 raw 未声明的 workload。矩阵独立于观测声明，五轮及原始 scope、variant、metadata、identity 全部保留。离线 adapter 可冻结这些已观测 scope 的数值预算（observed-only，无余量）；此冻结不是未测 scope 的预算或验收：real-FFI 当前仅 Rust host process/owned copy，不含 Swift queue/layout；synthetic-layout 仅预置宽度纯值布局，不是真实 Swift/FFI 或 E2E。Swift memory 是逻辑 payload 下界，额外 payload/allocation 观测不得冒充 retained/RSS 的冻结门；suite RSS 须读真实 time 日志。真实 queue/layout、临时 allocator/cache 峰值与 paced E2E 未测部分仍为后续交付门，不能用三类别拼接或 baseline 自比较 PASS 替代。
+
 本子合 main 的门为本子功能测试、真实 E2E、上述预算全部通过；**不是**完整 native B/D 通过。大目标的 native 图像/完整矩阵验收仍独立开放。
 
 ## 10. 隔离与审阅规则

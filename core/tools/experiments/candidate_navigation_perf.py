@@ -82,7 +82,7 @@ ALLOWED_OPERATIONS = (
 REQUIRED_OPS = {
     "real-Engine": ("engine_key", "cold_publish", "rebuild", "prefix_scan", "memory"),
     "real-FFI": ("warm_navigation", "cold_publish", "rebuild", "memory"),
-    "synthetic-layout": ("warm_navigation", "cold_publish", "prefix_scan", "expand_collapse", "memory"),
+    "synthetic-layout": ("warm_navigation", "cold_publish", "rebuild", "prefix_scan", "expand_collapse", "memory"),
 }
 # Each category is produced by exactly one probe role.
 CATEGORY_PROBE = {"real-Engine": "engine", "real-FFI": "ffi", "synthetic-layout": "swift"}
@@ -761,7 +761,7 @@ def _valid_records():
     add_case("ffi-hom128", "real-FFI",
              ["warm_navigation", "cold_publish", "rebuild", "memory"])
     add_case("layout-420pt-scale1", "synthetic-layout",
-             ["warm_navigation", "cold_publish", "prefix_scan", "expand_collapse", "memory"])
+             ["warm_navigation", "cold_publish", "rebuild", "prefix_scan", "expand_collapse", "memory"])
     return records
 
 

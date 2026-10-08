@@ -18,6 +18,9 @@
 #                               --archive FILE [--header FILE] [--configuration NAME]
 #   verify-navigation-bundle.sh --check-archive --archive FILE [--header FILE | --repo-root DIR]
 #   verify-navigation-bundle.sh --check-executable FILE [--header FILE | --repo-root DIR]
+#   verify-navigation-bundle.sh --check-receipt --manifest FILE --repo-root DIR
+#                                [--header FILE | --repo-root DIR] [--archive FILE]
+#                                [--receipt-executable FILE]
 #
 # 退出码：0 通过；1 验证失败（代码/产物问题）；2 用法错误；3 阻塞（缺 bundle、manifest、工具或仓库，
 # 属于资源门禁，不是代码失败）。
@@ -31,6 +34,9 @@ HEADER_REL="core/crates/ffi/include/lingxi_track_a.h"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEFAULT_REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 EXECUTABLE_NAME="LingxiHost"
+# 候选导航交付必需的 Rust 符号（T7-T9 导航契约锚点）；仅解析出 lx_* 是不够的，
+# 旧头文件或来源不明的头文件可能在 parse 时漏过这俩，从而让旧 archive / fake archive 滑过。
+required_nav_symbols=(lx_host_query_slice lx_host_set_view)
 
 MODE="verify"
 BUNDLE=""
@@ -42,6 +48,7 @@ CONFIGURATION="unspecified"
 ALLOW_DIRTY=0
 REQUIRE_SIGNATURE=0
 CHECK_TARGET=""
+RECEIPT_EXECUTABLE=""
 
 usage() {
   sed -n '2,/^set -uo pipefail/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'
@@ -61,6 +68,8 @@ while [[ $# -gt 0 ]]; do
     --emit-manifest)      MODE="emit"; shift ;;
     --check-archive)      MODE="check-archive"; shift ;;
     --check-executable)   MODE="check-executable"; [[ $# -ge 2 ]] || usage_error "--check-executable 需要文件"; CHECK_TARGET="$2"; shift 2 ;;
+    --check-receipt)      MODE="check-receipt"; shift ;;
+    --receipt-executable) [[ $# -ge 2 ]] || usage_error "--receipt-executable 需要参数"; RECEIPT_EXECUTABLE="$2"; shift 2 ;;
     --allow-dirty)        ALLOW_DIRTY=1; shift ;;
     --require-signature)  REQUIRE_SIGNATURE=1; shift ;;
     -h|--help)            usage; exit 0 ;;
@@ -124,12 +133,90 @@ finish() {
   exit 0
 }
 
-require_header() { [[ -f "${HEADER}" ]] || blocked "缺少 Rust ABI 头文件: ${HEADER}"; }
+require_header() {
+  [[ -f "${HEADER}" ]] || blocked "缺少 Rust ABI 头文件: ${HEADER}"
+  [[ -s "${HEADER}" ]] || blocked "Rust ABI 头文件为空: ${HEADER}"
+  local symbols
+  symbols="$(header_symbols "${HEADER}")"
+  [[ -n "${symbols}" ]] || blocked "Rust ABI 头文件 ${HEADER} 没有解析出任何 lx_* 符号；不是有效 ABI 头"
+  local required
+  for required in "${required_nav_symbols[@]}"; do
+    grep -Fxq "${required}" <<<"${symbols}" \
+      || blocked "Rust ABI 头文件 ${HEADER} 缺少导航必需符号 ${required}；拒绝作为 ABI 来源"
+  done
+}
+
+# ar 归档结构校验：必须真的是 ar 归档，不是含相同字符串的文本文件。
+assert_ar_archive() {
+  local file="$1" label="$2" magic
+  magic="$(file -b "${file}")"
+  [[ "${magic}" == *"current ar archive"* ]] \
+    || fail_check "${label} 不是 ar 归档（file 报 '${magic}'）；拒绝使用"
+}
+
+# Mach-O 镜像结构校验：必须真的是 Mach-O，不是含相同字符串的文本文件。
+assert_macho_executable() {
+  local file="$1" label="$2" magic
+  magic="$(file -b "${file}")"
+  [[ "${magic}" == *"Mach-O"* ]] \
+    || fail_check "${label} 不是 Mach-O 镜像（file 报 '${magic}'）；拒绝使用"
+}
+
+# 从 manifest 取字段，缺则返回空（不当作 fatal；调用方根据语义判断）。
+jget() { plutil -extract "$1" raw -o - "${MANIFEST}" 2>/dev/null || true; }
+
+# 验证 manifest 的 receipt：commit/tree/header/archive/binary 真实匹配当前仓库与产物。
+# 不接受 mtime 或现场重 emit 的 manifest：必须来自先前正常 build 产出。
+check_receipt() {
+  local receipt_exe="${1:-}"
+  [[ -f "${MANIFEST}" ]] || fail_check "--check-receipt: manifest 不存在: ${MANIFEST}"
+  [[ -d "${REPO_ROOT}" ]] || fail_check "--check-receipt: repo-root 不存在: ${REPO_ROOT}"
+  git -C "${REPO_ROOT}" rev-parse --git-dir >/dev/null 2>&1 \
+    || fail_check "--check-receipt: ${REPO_ROOT} 不是 git 仓库"
+  local m_commit m_tree m_dirty m_header m_archive m_exe actual_header actual_tree actual_archive actual_exe committed_header
+  m_commit="$(jget committedTree.commit || true)"
+  m_tree="$(jget committedTree.tree || true)"
+  m_dirty="$(jget committedTree.dirty || true)"
+  m_header="$(jget committedTree.ffiHeaderSha256 || true)"
+  [[ -n "${m_commit}" ]] || fail_check "manifest 缺少 committedTree.commit"
+  [[ -n "${m_tree}" ]] || fail_check "manifest 缺少 committedTree.tree"
+  [[ -n "${m_header}" ]] || fail_check "manifest 缺少 committedTree.ffiHeaderSha256"
+  actual_header="$(sha256_of "${HEADER}")"
+  [[ "${m_header}" == "${actual_header}" ]] || fail_check "header sha256 不一致: manifest '${m_header}'，实际 ${actual_header}"
+  if ! git -C "${REPO_ROOT}" cat-file -e "${m_commit}^{commit}" 2>/dev/null; then
+    fail_check "manifest commit '${m_commit}' 不在仓库中"
+  else
+    actual_tree="$(git -C "${REPO_ROOT}" rev-parse "${m_commit}^{tree}")"
+    [[ "${m_tree}" == "${actual_tree}" ]] || fail_check "tree 不一致: manifest '${m_tree}'，commit ${m_commit} 的 tree 是 ${actual_tree}"
+    committed_header="$(git -C "${REPO_ROOT}" show "${m_commit}:${HEADER_REL}" 2>/dev/null | shasum -a 256 | awk '{print $1}')"
+    [[ "${committed_header}" == "${m_header}" ]] \
+      || fail_check "header sha256 与 commit ${m_commit} 里提交的头文件不一致: 提交 ${committed_header}，manifest ${m_header}"
+  fi
+  [[ "${m_dirty}" == "true" ]] && fail_check "manifest 来自 dirty 工作树；rebuild 后重发 receipt"
+  if [[ -n "${ARCHIVE}" && -f "${ARCHIVE}" ]]; then
+    m_archive="$(jget generated.ffiArchiveSha256 || true)"
+    [[ -n "${m_archive}" ]] || fail_check "manifest 缺少 generated.ffiArchiveSha256"
+    actual_archive="$(sha256_of "${ARCHIVE}")"
+    [[ "${m_archive}" == "${actual_archive}" ]] \
+      || fail_check "archive sha256 与 manifest 不一致: manifest '${m_archive}'，实际 ${actual_archive}"
+    assert_ar_archive "${ARCHIVE}" "libffi.a"
+  fi
+  if [[ -n "${receipt_exe}" ]]; then
+    [[ -f "${receipt_exe}" ]] || fail_check "--receipt-executable 不存在: ${receipt_exe}"
+    assert_macho_executable "${receipt_exe}" "receipt executable"
+    m_exe="$(jget generated.executableUnsignedSha256 || true)"
+    [[ -n "${m_exe}" ]] || fail_check "manifest 缺少 generated.executableUnsignedSha256"
+    actual_exe="$(unsigned_sha256_of "${receipt_exe}")"
+    [[ "${m_exe}" == "${actual_exe}" ]] \
+      || fail_check "executable sha256 与 manifest 不一致: manifest '${m_exe}'，实际 ${actual_exe}"
+  fi
+}
 
 # 检查 archive 含全部头文件符号；缺失的逐个点名。
 check_archive_symbols() {
   local symbol
   [[ -f "${ARCHIVE}" ]] || blocked "缺少 libffi.a: ${ARCHIVE}（先 cargo build -p ffi --release）"
+  assert_ar_archive "${ARCHIVE}" "libffi.a"
   while IFS= read -r symbol; do
     archive_has_symbol "${ARCHIVE}" "${symbol}" || fail_check "archive 缺少头文件声明的符号 ${symbol}（旧归档？请重建 libffi.a）"
   done < <(header_symbols "${HEADER}")
@@ -138,6 +225,7 @@ check_archive_symbols() {
 check_executable_symbols() {
   local file="$1" symbol
   [[ -f "${file}" ]] || blocked "缺少可执行文件: ${file}"
+  assert_macho_executable "${file}" "executable"
   while IFS= read -r symbol; do
     executable_has_symbol "${file}" "${symbol}" || fail_check "executable 缺少 Rust 符号 ${symbol}（未链接新版 libffi.a）"
   done < <(header_symbols "${HEADER}")
@@ -153,6 +241,12 @@ if [[ "${MODE}" == "check-executable" ]]; then
   require_header
   check_executable_symbols "${CHECK_TARGET}"
   finish "executable 含头文件声明的全部符号"
+fi
+
+if [[ "${MODE}" == "check-receipt" ]]; then
+  require_header
+  check_receipt "${RECEIPT_EXECUTABLE}"
+  finish "manifest receipt 与当前仓库 / header / archive / executable 一致"
 fi
 
 [[ -n "${BUNDLE}" ]] || usage_error "缺少 --bundle"
@@ -237,8 +331,6 @@ fi
 [[ -d "${BUNDLE}" ]] || blocked "缺少 bundle: ${BUNDLE}"
 [[ -f "${MANIFEST}" ]] || blocked "缺少 manifest: ${MANIFEST}"
 require_header
-
-jget() { plutil -extract "$1" raw -o - "${MANIFEST}" 2>/dev/null; }
 
 schema="$(jget schema || true)"
 [[ "${schema}" == "${SCHEMA}" ]] || { fail_check "manifest schema 期望 '${SCHEMA}'，实际 '${schema}'"; finish "unreachable"; }

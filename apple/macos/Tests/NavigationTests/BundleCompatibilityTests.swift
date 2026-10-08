@@ -418,6 +418,7 @@ final class BundleCompatibilityTests: XCTestCase {
     // MARK: - 构建脚本：替换前校验
 
     /// 在临时目录复制脚本并布置最小「仓库」：头文件、Info.plist、seed、给定的 libffi.a。
+    /// 同步 git init：门禁 d) 需仓库 commit / tree 才能验证 manifest receipt。
     private func makeFakeBuildTree(_ fixture: Fixture, archiveNames: [String]) throws -> (script: URL, installRoot: URL, archive: URL) {
         let tree = fixture.path("tree")
         let macos = tree.appendingPathComponent("apple/macos")
@@ -444,6 +445,19 @@ final class BundleCompatibilityTests: XCTestCase {
         let installed = installRoot.appendingPathComponent("Lingxi.app/Contents")
         try FileManager.default.createDirectory(at: installed, withIntermediateDirectories: true)
         try Data("previously-installed\n".utf8).write(to: installed.appendingPathComponent("marker"))
+        // git init：装好 user/email + .gitignore 排除 libffi.a，提交所有源文件。
+        // libffi.a 是构建产物，不入仓；commit 内容必须与 receipt 比对的 tree 形状一致。
+        let initResult = try run("/usr/bin/git", ["init", "-q", "-b", "main"], cwd: tree)
+        XCTAssertEqual(initResult.status, 0, "git init 失败: \(initResult.output)")
+        let gitignore = tree.appendingPathComponent(".gitignore")
+        try Data("core/target/release/libffi.a\n".utf8).write(to: gitignore, atomically: true, encoding: .utf8)
+        for args in [["config", "user.name", "t10-fixture"],
+                     ["config", "user.email", "t10-fixture@example.invalid"],
+                     ["add", "-A"],
+                     ["commit", "-q", "-m", "fixture"]] as [[String]] {
+            let result = try run("/usr/bin/git", args, cwd: tree)
+            XCTAssertEqual(result.status, 0, "git \(args.joined(separator: " ")) 失败: \(result.output)")
+        }
         return (scripts.appendingPathComponent("build-input-method.sh"), installRoot, archive)
     }
 
@@ -476,17 +490,19 @@ final class BundleCompatibilityTests: XCTestCase {
         let tree = try makeFakeBuildTree(fixture, archiveNames: try headerSymbols())
         let binDir = fixture.path("bin")
         try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
-        // 没有可执行文件：必须失败，不得静默复用。
+        // 没有可执行文件：mtime 检查会在「EXECUTABLE -ot ARCHIVE」上捕获，给出含 LingxiHost 的拒绝。
         let missing = try bash(tree.script, ["--no-build", "--bin-dir", binDir.path, "--no-sign",
                                              "--dist", fixture.path("dist").path],
                                env: ["LINGXI_INSTALL_ROOT": tree.installRoot.path])
         XCTAssertNotEqual(missing.status, 0, missing.output)
         XCTAssertTrue(missing.output.contains("LingxiHost"), missing.output)
-        // 可执行文件缺符号：不能被当作导航构建。
-        let exe = try makeExecutable(names: ["unrelated_symbol"], into: fixture, at: "bin/LingxiHost")
-        _ = exe
-        let wrong = try bash(tree.script, ["--no-build", "--bin-dir", binDir.path, "--no-sign",
-                                           "--dist", fixture.path("dist").path],
+        // 可执行文件缺符号：不能被当作导航构建。emit 一个与坏 exe hash 匹配的 manifest，
+        // 让 receipt check 通过，把拒绝点落到 pre-swap 的 symbol check 上（与新增的
+        // testNoBuildRejectsBinaryMismatchedToPriorManifest 共同覆盖符号身份门禁）。
+        let badExe = try makeExecutable(names: ["unrelated_symbol"], into: fixture, at: "bin/LingxiHost")
+        let manifest = try emitManifest(for: tree, exe: badExe, into: fixture, label: "bad-exe")
+        let wrong = try bash(tree.script, ["--no-build", "--bin-dir", binDir.path, "--manifest", manifest.path,
+                                           "--no-sign", "--dist", fixture.path("dist").path],
                              env: ["LINGXI_INSTALL_ROOT": tree.installRoot.path])
         XCTAssertNotEqual(wrong.status, 0, "--no-build 复用的可执行文件必须通过符号校验: \(wrong.output)")
         XCTAssertTrue(wrong.output.contains("lx_host_query_slice"), wrong.output)
@@ -519,5 +535,191 @@ final class BundleCompatibilityTests: XCTestCase {
                           "资源门禁：core/target/release/libffi.a 不存在（先 cargo build -p ffi --release）；本项未验证")
         let result = try bash(verifier, ["--check-archive", "--archive", archive.path, "--header", headerURL.path])
         XCTAssertEqual(result.status, 0, "真实 libffi.a 必须含头文件声明的全部符号: \(result.output)")
+    }
+
+    // MARK: - 门禁 b) / c)：验证器拒绝伪造 / 空头 / 伪 archive / 伪 Mach-O
+
+    func testVerifierRejectsEmptyHeaderInCheckArchive() throws {
+        let fixture = try Fixture()
+        let symbols = try headerSymbols()
+        let archive = try makeArchive(names: symbols, into: fixture, at: "fake/libffi.a")
+        let empty = fixture.path("empty.h")
+        try Data().write(to: empty, atomically: true)
+        let result = try bash(verifier, ["--check-archive", "--archive", archive.path, "--header", empty.path])
+        XCTAssertNotEqual(result.status, 0, "空 header 不得通过（vacuously PASS）: \(result.output)")
+        XCTAssertTrue(result.output.contains("空"), "应指明 header 为空: \(result.output)")
+    }
+
+    func testVerifierRejectsHeaderWithoutAnyLxSymbols() throws {
+        let fixture = try Fixture()
+        let symbols = try headerSymbols()
+        let archive = try makeArchive(names: symbols, into: fixture, at: "fake/libffi.a")
+        let header = fixture.path("nonav.h")
+        try Data("// 没有任何 lx_* 符号\n".utf8).write(to: header, atomically: true)
+        let result = try bash(verifier, ["--check-archive", "--archive", archive.path, "--header", header.path])
+        XCTAssertNotEqual(result.status, 0, "无 lx_* 符号的 header 不得通过: \(result.output)")
+        XCTAssertTrue(result.output.contains("没有解析出任何 lx_"), "应指明 header 没解析出 lx_*: \(result.output)")
+    }
+
+    func testVerifierRejectsHeaderMissingRequiredNavigationSymbols() throws {
+        let fixture = try Fixture()
+        let symbols = try headerSymbols()
+        let archive = try makeArchive(names: symbols, into: fixture, at: "fake/libffi.a")
+        // 声明 lx_host_create / lx_host_destroy 等“非导航”符号，缺 query_slice / set_view。
+        let header = fixture.path("partial.h")
+        let body = """
+        LxStatus lx_host_create(void);
+        void lx_host_destroy(void);
+        LxStatus lx_host_process(void);
+        LxStatus lx_host_persist(void);
+        LxStatus lx_host_maintain(void);
+        """
+        try Data(body.utf8).write(to: header, atomically: true)
+        let result = try bash(verifier, ["--check-archive", "--archive", archive.path, "--header", header.path])
+        XCTAssertNotEqual(result.status, 0, "缺导航必需符号的 header 不得通过: \(result.output)")
+        XCTAssertTrue(result.output.contains("lx_host_query_slice"), "应点名 query_slice 缺失: \(result.output)")
+        XCTAssertTrue(result.output.contains("lx_host_set_view"), "应点名 set_view 缺失: \(result.output)")
+    }
+
+    func testVerifierRejectsPlainTextMasqueradingAsArchive() throws {
+        let fixture = try Fixture()
+        let fake = fixture.path("fake-libffi.a")
+        // 文本文件含相同符号名字串：旧 strings 路径会判为有符号，结构校验必须先否定。
+        let body = "_lx_host_query_slice\n_lx_host_set_view\n_lx_host_create\n"
+        try Data(body.utf8).write(to: fake, atomically: true)
+        let result = try bash(verifier, ["--check-archive", "--archive", fake.path, "--header", headerURL.path])
+        XCTAssertNotEqual(result.status, 0, "文本伪 archive 不得通过: \(result.output)")
+        XCTAssertTrue(result.output.contains("不是 ar 归档"), "应指明不是 ar 归档: \(result.output)")
+    }
+
+    func testVerifierRejectsPlainTextMasqueradingAsExecutable() throws {
+        let fixture = try Fixture()
+        let fake = fixture.path("fake-host")
+        try Data("_lx_host_query_slice\n_lx_host_set_view\n".utf8).write(to: fake, atomically: true)
+        let result = try bash(verifier, ["--check-executable", fake.path, "--header", headerURL.path])
+        XCTAssertNotEqual(result.status, 0, "文本伪可执行文件不得通过: \(result.output)")
+        XCTAssertTrue(result.output.contains("Mach-O"), "应指明不是 Mach-O: \(result.output)")
+    }
+
+    // MARK: - 门禁 d)：--no-build receipt 身份
+
+    /// 在 fake build tree 上 emit 一个与给定 exe 配套的 manifest；供 receipt 类测试复用。
+    /// 关键：manifest 里记录的 exeUnsignedSha256 是当前产物的真实 hash；后续只要不动产物，
+    /// receipt check 就会通过。
+    private struct FakeReceipt {
+        let binDir: URL
+        let executable: URL
+        let manifest: URL
+        let treeRoot: URL
+    }
+
+    private func emitManifest(for tree: (script: URL, installRoot: URL, archive: URL),
+                              exe: URL, into fixture: Fixture, label: String) throws -> FakeReceipt {
+        let treeRoot = tree.script
+            .deletingLastPathComponent()  // Scripts
+            .deletingLastPathComponent()  // macos
+            .deletingLastPathComponent()  // apple
+            .deletingLastPathComponent()  // tree
+        let headerInTree = treeRoot.appendingPathComponent("core/crates/ffi/include/lingxi_track_a.h")
+        let binDir = fixture.path("bin-\(label)")
+        try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+        let exeInBin = binDir.appendingPathComponent("LingxiHost")
+        try? FileManager.default.removeItem(at: exeInBin)
+        try FileManager.default.copyItem(at: exe, to: exeInBin)
+        let app = fixture.path("candidate-\(label)/Lingxi.app")
+        let contents = app.appendingPathComponent("Contents")
+        let resources = contents.appendingPathComponent("Resources")
+        let macos = contents.appendingPathComponent("MacOS")
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: macos, withIntermediateDirectories: true)
+        try Data("APPL????".utf8).write(to: contents.appendingPathComponent("PkgInfo"))
+        let plist = try Data(contentsOf: repoRoot.appendingPathComponent("apple/macos/Sources/MacInputMethodApp/Info.plist"))
+        try plist.write(to: contents.appendingPathComponent("Info.plist"))
+        try Data("seed\n".utf8).write(to: resources.appendingPathComponent("seed.lx"))
+        try Data("NOTICE\n".utf8).write(to: resources.appendingPathComponent("NOTICE-seed.txt"))
+        try FileManager.default.copyItem(at: exe, to: macos.appendingPathComponent("LingxiHost"))
+        let manifest = resources.appendingPathComponent("navigation-build.json")
+        let emit = try bash(verifier, ["--emit-manifest", "--bundle", app.path, "--manifest", manifest.path,
+                                       "--repo-root", treeRoot.path, "--archive", tree.archive.path,
+                                       "--header", headerInTree.path, "--configuration", "fixture"])
+        XCTAssertEqual(emit.status, 0, "夹具 manifest emit 失败: \(emit.output)")
+        return FakeReceipt(binDir: binDir, executable: exeInBin, manifest: manifest, treeRoot: treeRoot)
+    }
+
+    func testNoBuildRefusesWithoutPriorManifest() throws {
+        let fixture = try Fixture()
+        let tree = try makeFakeBuildTree(fixture, archiveNames: try headerSymbols())
+        let binDir = fixture.path("bin")
+        try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+        _ = try makeExecutable(names: try headerSymbols(), into: fixture, at: "bin/LingxiHost")
+        let result = try bash(tree.script, ["--no-build", "--bin-dir", binDir.path, "--no-sign",
+                                            "--dist", fixture.path("dist").path],
+                              env: ["LINGXI_INSTALL_ROOT": tree.installRoot.path])
+        XCTAssertNotEqual(result.status, 0, "--no-build 缺 --manifest 必须拒绝: \(result.output)")
+        XCTAssertTrue(result.output.contains("manifest"), "应指明缺 --manifest: \(result.output)")
+    }
+
+    func testNoBuildAcceptsPriorManifestWhenArtifactsMatch() throws {
+        let fixture = try Fixture()
+        let tree = try makeFakeBuildTree(fixture, archiveNames: try headerSymbols())
+        let exe = try makeExecutable(names: try headerSymbols(), into: fixture, at: "src-exe")
+        let receipt = try emitManifest(for: tree, exe: exe, into: fixture, label: "matched")
+        let result = try bash(tree.script, ["--no-build", "--bin-dir", receipt.binDir.path,
+                                            "--manifest", receipt.manifest.path,
+                                            "--no-sign", "--dist", fixture.path("dist").path],
+                              env: ["LINGXI_INSTALL_ROOT": tree.installRoot.path])
+        XCTAssertEqual(result.status, 0, "自洽 receipt 应通过: \(result.output)")
+        XCTAssertTrue(result.output.contains("PASS"), result.output)
+    }
+
+    func testNoBuildRejectsBinaryMismatchedToPriorManifest() throws {
+        let fixture = try Fixture()
+        let tree = try makeFakeBuildTree(fixture, archiveNames: try headerSymbols())
+        let goodExe = try makeExecutable(names: try headerSymbols(), into: fixture, at: "good-exe")
+        let receipt = try emitManifest(for: tree, exe: goodExe, into: fixture, label: "binary-mismatch")
+        // 替换 bin/LingxiHost 为另一个不同 hash 的可执行文件（仍是合法 Mach-O）。
+        try? FileManager.default.removeItem(at: receipt.executable)
+        _ = try makeExecutable(names: ["only_unrelated_marker"], into: fixture, at: receipt.binDir.appendingPathComponent("LingxiHost").path)
+        let result = try bash(tree.script, ["--no-build", "--bin-dir", receipt.binDir.path,
+                                            "--manifest", receipt.manifest.path,
+                                            "--no-sign", "--dist", fixture.path("dist").path],
+                              env: ["LINGXI_INSTALL_ROOT": tree.installRoot.path])
+        XCTAssertNotEqual(result.status, 0, "binary 与 manifest 不一致必须拒绝: \(result.output)")
+        XCTAssertTrue(result.output.contains("executable sha256") || result.output.contains("executable"),
+                      "应指明 binary sha256 不一致: \(result.output)")
+    }
+
+    func testNoBuildRejectsArchiveMismatchedToPriorManifest() throws {
+        let fixture = try Fixture()
+        let tree = try makeFakeBuildTree(fixture, archiveNames: try headerSymbols())
+        let exe = try makeExecutable(names: try headerSymbols(), into: fixture, at: "ok-exe")
+        let receipt = try emitManifest(for: tree, exe: exe, into: fixture, label: "archive-mismatch")
+        // 替换 build tree 里的 libffi.a 为另一个不同 hash 的归档。
+        try? FileManager.default.removeItem(at: tree.archive)
+        _ = try makeArchive(names: ["only_unrelated_marker"], into: fixture, at: tree.archive.path)
+        let result = try bash(tree.script, ["--no-build", "--bin-dir", receipt.binDir.path,
+                                            "--manifest", receipt.manifest.path,
+                                            "--no-sign", "--dist", fixture.path("dist").path],
+                              env: ["LINGXI_INSTALL_ROOT": tree.installRoot.path])
+        XCTAssertNotEqual(result.status, 0, "archive 与 manifest 不一致必须拒绝: \(result.output)")
+        XCTAssertTrue(result.output.contains("archive sha256") || result.output.contains("archive"),
+                      "应指明 archive sha256 不一致: \(result.output)")
+    }
+
+    func testNoBuildRejectsHeaderMismatchedToPriorManifest() throws {
+        let fixture = try Fixture()
+        let tree = try makeFakeBuildTree(fixture, archiveNames: try headerSymbols())
+        let exe = try makeExecutable(names: try headerSymbols(), into: fixture, at: "h-exe")
+        let receipt = try emitManifest(for: tree, exe: exe, into: fixture, label: "header-mismatch")
+        // 改 build tree 里的头文件：与 manifest 里记录的原 sha256 不一致。
+        let headerInTree = receipt.treeRoot.appendingPathComponent("core/crates/ffi/include/lingxi_track_a.h")
+        try Data("// 在 emit-manifest 之后被改写\n".utf8).write(to: headerInTree, atomically: true)
+        let result = try bash(tree.script, ["--no-build", "--bin-dir", receipt.binDir.path,
+                                            "--manifest", receipt.manifest.path,
+                                            "--no-sign", "--dist", fixture.path("dist").path],
+                              env: ["LINGXI_INSTALL_ROOT": tree.installRoot.path])
+        XCTAssertNotEqual(result.status, 0, "header 与 manifest 不一致必须拒绝: \(result.output)")
+        XCTAssertTrue(result.output.contains("header sha256") || result.output.contains("header"),
+                      "应指明 header sha256 不一致: \(result.output)")
     }
 }

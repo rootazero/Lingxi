@@ -49,6 +49,8 @@ usage() {
   --no-sign      跳过 codesign（默认 ad-hoc 签名）
   --no-build     跳过 swift build，复用已有可执行文件；仍须通过符号与 manifest 核对
   --bin-dir DIR  指定可执行文件所在目录（默认取 swift build --show-bin-path；供测试隔离）
+  --manifest     --no-build 时提供先前正常 build 产出的 manifest（receipt），可核对 commit / tree /
+                 header / archive / binary 全部真实匹配
   --allow-dirty  允许来自 dirty 工作树的 bundle（只给警告）；--install 时不放行
   -h, --help     显示本帮助
 
@@ -78,6 +80,9 @@ BIN_DIR_OVERRIDE=""
 EXECUTABLE_NAME="LingxiHost"
 BUNDLE_NAME="Lingxi.app"
 CONNECTION_NAME="com.lingxi.inputmethod.TrackA_Connection"
+MANIFEST_PATH=""
+SNAP_DIR=""
+STAGED_BUNDLE=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -87,6 +92,7 @@ while [[ $# -gt 0 ]]; do
     --no-sign)  DO_SIGN=0; shift ;;
     --no-build) DO_BUILD=0; shift ;;
     --bin-dir)  BIN_DIR_OVERRIDE="$2"; shift 2 ;;
+    --manifest) MANIFEST_PATH="$2"; shift 2 ;;
     --allow-dirty) ALLOW_DIRTY=1; shift ;;
     -h|--help)  usage; exit 0 ;;
     *) echo "未知参数: $1" >&2; usage >&2; exit 2 ;;
@@ -143,6 +149,21 @@ bash "${VERIFIER}" --check-executable "${EXECUTABLE}" --header "${FFI_HEADER}" \
 # 复用的可执行文件不得比 archive 更旧：旧于归档说明它链接的是更早的 libffi.a。
 if [[ "${DO_BUILD}" -eq 0 && "${EXECUTABLE}" -ot "${RUST_STATICLIB}" ]]; then
   fail "--no-build 复用的 ${EXECUTABLE_NAME} 比 libffi.a 更旧，可能链接的是旧归档；请去掉 --no-build 重新构建"
+fi
+
+# 导航门禁 d)：--no-build 必须提供先前正常 build 产出的 manifest（receipt），可核对
+# commit / tree / header / archive / binary 全部真实匹配；mtime 不足以证明来源，
+# 现场重 emit 的 manifest 也不接受。这一道先于组装、签名与安装。
+if [[ "${DO_BUILD}" -eq 0 ]]; then
+  if [[ -z "${MANIFEST_PATH}" ]]; then
+    fail "--no-build 必须提供 --manifest PATH（先前正常 build 产出的 receipt）；mtime 不足以证明来源，请去掉 --no-build 重新构建"
+  fi
+  [[ -f "${MANIFEST_PATH}" ]] || fail "--manifest 指向的文件不存在: ${MANIFEST_PATH}"
+  step "校验 --manifest receipt（commit / tree / header / archive / binary 全部匹配）"
+  bash "${VERIFIER}" --check-receipt --manifest "${MANIFEST_PATH}" --repo-root "${REPO_ROOT}" \
+    --header "${FFI_HEADER}" --archive "${RUST_STATICLIB}" \
+    --receipt-executable "${EXECUTABLE}" \
+    || fail "--manifest receipt 核对未通过：拒绝复用该 ${EXECUTABLE_NAME}，请去掉 --no-build 重新构建"
 fi
 
 # ---------------------------------------------------------------------------
@@ -238,13 +259,77 @@ if [[ "${DO_INSTALL}" -eq 1 ]]; then
   INSTALL_ROOT="${LINGXI_INSTALL_ROOT:-${HOME}/Library/Input Methods}"
   step "安装到 ${INSTALL_ROOT}/${BUNDLE_NAME}"
   mkdir -p "${INSTALL_ROOT}"
-  rm -rf "${INSTALL_ROOT:?}/${BUNDLE_NAME}"
-  cp -R "${APP_DIR}" "${INSTALL_ROOT}/${BUNDLE_NAME}"
-  # 装完再核对已安装副本：确认复制没有改写身份。
-  INSTALLED_VERIFY=(--bundle "${INSTALL_ROOT}/${BUNDLE_NAME}" --manifest "${INSTALL_ROOT}/${BUNDLE_NAME}/${MANIFEST_RELATIVE}"
+  TARGET="${INSTALL_ROOT}/${BUNDLE_NAME}"
+  cleanup_install() {
+    if [[ -n "${SNAP_DIR}" && -d "${SNAP_DIR}" ]]; then
+      rm -rf "${SNAP_DIR}" || true
+    fi
+    if [[ -n "${STAGED_BUNDLE}" && -d "${STAGED_BUNDLE}" ]]; then
+      rm -rf "${STAGED_BUNDLE}" || true
+    fi
+  }
+  trap cleanup_install EXIT
+
+  install_one_step() { echo "    install: $*"; }
+
+  # 1) snapshot 现有副本（若存在）。SNAP_DIR 与 STAGED_BUNDLE 都建在 INSTALL_ROOT 下，
+  # 这样 mv 走的是同一文件系统的 rename（原子）；bundle 改名前先把它搬走留出位置。
+  if [[ -e "${TARGET}" ]]; then
+    SNAP_DIR="$(mktemp -d "${INSTALL_ROOT}/.${BUNDLE_NAME}.snapshot.XXXXXX")" \
+      || fail "无法创建 snapshot 目录: ${INSTALL_ROOT}/.${BUNDLE_NAME}.snapshot.*"
+    mv "${TARGET}" "${SNAP_DIR}/${BUNDLE_NAME}" \
+      || { rm -rf "${SNAP_DIR}"; fail "snapshot 已安装副本失败（${TARGET} 未被改动）"; }
+    install_one_step "snapshot 旧副本 → ${SNAP_DIR##*/}/"
+  fi
+
+  # 2) staged copy：先复制到隐藏目录，验证通过再原子替换。
+  STAGED_DIR="$(mktemp -d "${INSTALL_ROOT}/.${BUNDLE_NAME}.staged.XXXXXX")" \
+    || { [[ -n "${SNAP_DIR}" ]] && mv "${SNAP_DIR}/${BUNDLE_NAME}" "${TARGET}"; fail "无法创建 staged 目录"; }
+  STAGED_BUNDLE="${STAGED_DIR}/${BUNDLE_NAME}"
+  install_one_step "staged cp -R → ${STAGED_DIR##*/}/"
+  cp -R "${APP_DIR}" "${STAGED_BUNDLE}" \
+    || { [[ -n "${SNAP_DIR}" ]] && mv "${SNAP_DIR}/${BUNDLE_NAME}" "${TARGET}"; rm -rf "${STAGED_DIR}"; fail "staged 复制失败（${APP_DIR} → ${STAGED_BUNDLE}）"; }
+
+  # 3) pre-swap verify：在替换前先核对 staged 副本。
+  install_one_step "staged verify（pre-swap）"
+  STAGED_VERIFY=(--bundle "${STAGED_BUNDLE}" --manifest "${STAGED_BUNDLE}/${MANIFEST_RELATIVE}"
+                 --repo-root "${REPO_ROOT}" --archive "${RUST_STATICLIB}" --header "${FFI_HEADER}")
+  [[ "${DO_SIGN}" -eq 1 ]] && STAGED_VERIFY+=(--require-signature)
+  if ! bash "${VERIFIER}" "${STAGED_VERIFY[@]}"; then
+    [[ -n "${SNAP_DIR}" ]] && mv "${SNAP_DIR}/${BUNDLE_NAME}" "${TARGET}"
+    rm -rf "${STAGED_DIR}"
+    fail "staged 副本核对未通过：旧包保持不变"
+  fi
+
+  # 4) 原子替换：mv staged → 正式位置。rm -rf TARGET 不再调用，mv 本身是原子 rename。
+  mv "${STAGED_BUNDLE}" "${TARGET}" \
+    || { [[ -n "${SNAP_DIR}" ]] && mv "${SNAP_DIR}/${BUNDLE_NAME}" "${TARGET}"; rm -rf "${STAGED_DIR}"; fail "staged → 正式路径原子 mv 失败：旧包保持不变"; }
+  STAGED_BUNDLE=""
+  install_one_step "atomic swap → ${TARGET##*/}"
+
+  # 5) post-swap verify：核对已安装副本。若失败从 snapshot 恢复旧包。
+  install_one_step "installed verify（post-swap）"
+  INSTALLED_VERIFY=(--bundle "${TARGET}" --manifest "${TARGET}/${MANIFEST_RELATIVE}"
                     --repo-root "${REPO_ROOT}" --archive "${RUST_STATICLIB}" --header "${FFI_HEADER}")
   [[ "${DO_SIGN}" -eq 1 ]] && INSTALLED_VERIFY+=(--require-signature)
-  bash "${VERIFIER}" "${INSTALLED_VERIFY[@]}" || fail "已安装副本核对未通过: ${INSTALL_ROOT}/${BUNDLE_NAME}"
+  if ! bash "${VERIFIER}" "${INSTALLED_VERIFY[@]}"; then
+    if [[ -n "${SNAP_DIR}" && -d "${SNAP_DIR}/${BUNDLE_NAME}" ]]; then
+      rm -rf "${TARGET}"
+      mv "${SNAP_DIR}/${BUNDLE_NAME}" "${TARGET}"
+      SNAP_DIR=""
+      fail "已安装副本核对未通过：已从 snapshot 恢复旧包"
+    else
+      fail "已安装副本核对未通过：无 snapshot 可恢复（旧包不存在），请手动检查 ${TARGET}"
+    fi
+  fi
+
+  # 6) 清理 snapshot。
+  if [[ -n "${SNAP_DIR}" ]]; then
+    rm -rf "${SNAP_DIR}"
+    SNAP_DIR=""
+    install_one_step "清理 snapshot"
+  fi
+
   echo "已安装。在「系统设置 → 键盘 → 文字输入 → 输入法」中添加「Lingxi」，"
   echo "或注销/重新登录后由 TIS 重新扫描。"
 else

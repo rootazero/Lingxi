@@ -258,14 +258,26 @@ final class NavigationPerformanceTests: XCTestCase {
         // 顶层身份
         XCTAssertEqual(root["schema_version"] as? Int, 1, "schema_version 必须为 1")
         XCTAssertEqual(root["probe"] as? String, "swift", "probe 必须为 swift")
-        let topCommit = root["source_commit"] as? String
-        XCTAssertEqual(topCommit?.count, 40, "source_commit 必须是 40 位 hex")
-        let topTree = root["source_tree_sha256"] as? String
-        XCTAssertEqual(topTree?.count, 64, "source_tree_sha256 必须是 64 位 hex")
-        // 外部峰值：/usr/bin/time -l 的 maximum resident set size（不是 phys_footprint）
-        let externalPeak = root["external_peak_process_rss_bytes"] as? Int
-        XCTAssertNotNil(externalPeak, "缺 external_peak_process_rss_bytes（/usr/bin/time -l 峰值）")
-        XCTAssertGreaterThan(externalPeak ?? 0, 0, "外部 RSS 峰值不得为 0 或缺失")
+        // 2026-10-08 修订（spec，c987d54）：Swift 侧有两个独立 producer——`swift`（synthetic-layout）
+        // 与 `swiftffi`（real-FFI，case_id 前缀 `swiftffi-`），各有自己的冻结身份与 suite RSS，
+        // 不得拼成单一身份；`swiftffi` 不含 prefix_scan，prefix 由 `swift` 的 synthetic-layout 覆盖。
+        guard let producers = root["producers"] as? [String: [String: Any]] else {
+            XCTFail("缺 producers（swift / swiftffi 各自身份）")
+            return
+        }
+        let expectedCategory = ["swift": "synthetic-layout", "swiftffi": "real-FFI"]
+        XCTAssertEqual(Set(producers.keys), Set(expectedCategory.keys), "producers 必须恰为 swift 与 swiftffi")
+        for (name, producer) in producers {
+            XCTAssertEqual((producer["source_commit"] as? String)?.count, 40, "\(name) source_commit 必须是 40 位 hex")
+            XCTAssertEqual((producer["source_tree_sha256"] as? String)?.count, 64, "\(name) source_tree_sha256 必须是 64 位 hex")
+            // 外部峰值：/usr/bin/time -l 的 maximum resident set size（不是 phys_footprint）
+            let externalPeak = producer["external_peak_process_rss_bytes"] as? Int
+            XCTAssertNotNil(externalPeak, "\(name) 缺 external_peak_process_rss_bytes（/usr/bin/time -l 峰值）")
+            XCTAssertGreaterThan(externalPeak ?? 0, 0, "\(name) 外部 RSS 峰值不得为 0 或缺失")
+        }
+        func producerName(_ record: [String: Any]) -> String {
+            (record["case_id"] as? String)?.hasPrefix("swiftffi-") == true ? "swiftffi" : "swift"
+        }
 
         guard let records = root["records"] as? [[String: Any]], !records.isEmpty else {
             XCTFail("records 缺失或为空")
@@ -277,6 +289,7 @@ final class NavigationPerformanceTests: XCTestCase {
         XCTAssertTrue(categories.contains("synthetic-layout"), "缺 synthetic-layout 类别记录")
 
         var hasPrefixScan = false
+        var recordsPerProducer: [String: Int] = [:]
         // 外部 suite RSS 在顶层验证；逐 case 只验证独立 payload accounting。
         var hasMemoryAccounting = false
         var hasMemoryRetained = false
@@ -299,8 +312,13 @@ final class NavigationPerformanceTests: XCTestCase {
             }
             XCTAssertEqual((record["fixture_sha256"] as? String)?.count, 64, "\(label) fixture_sha256 须 64 位 hex")
             XCTAssertGreaterThan(record["actual_total"] as? Int ?? 0, 0, "\(label) actual_total 必须实测且 > 0")
-            XCTAssertEqual(record["source_commit"] as? String, topCommit, "\(label) source_commit 与顶层不一致")
-            XCTAssertEqual(record["source_tree_sha256"] as? String, topTree, "\(label) source_tree_sha256 与顶层不一致")
+            let name = producerName(record)
+            recordsPerProducer[name, default: 0] += 1
+            XCTAssertEqual(record["category"] as? String, expectedCategory[name], "\(label) category 与 producer \(name) 不符")
+            XCTAssertEqual(record["source_commit"] as? String, producers[name]?["source_commit"] as? String,
+                           "\(label) source_commit 与 producer \(name) 不一致")
+            XCTAssertEqual(record["source_tree_sha256"] as? String, producers[name]?["source_tree_sha256"] as? String,
+                           "\(label) source_tree_sha256 与 producer \(name) 不一致")
             guard record["metadata"] is [String: Any] else {
                 XCTFail("\(label) 缺 metadata")
                 continue
@@ -343,7 +361,10 @@ final class NavigationPerformanceTests: XCTestCase {
                     XCTAssertLessThanOrEqual(p50, p95, "\(label) p50<=p95<=p99 顺序")
                     XCTAssertLessThanOrEqual(p95, p99, "\(label) p50<=p95<=p99 顺序")
                 }
-                if operation == "prefix_scan" { hasPrefixScan = true }
+                if operation == "prefix_scan" {
+                    XCTAssertEqual(name, "swift", "\(label) swiftffi 的 prefix_scan 不是冻结口径")
+                    hasPrefixScan = true
+                }
             }
 
             let fixtureKey = (record["fixture_entry_count"] as? Int).map(String.init) ?? "none"
@@ -351,6 +372,9 @@ final class NavigationPerformanceTests: XCTestCase {
             roundsPerCase[caseKey, default: []].insert(round)
         }
 
+        for name in expectedCategory.keys {
+            XCTAssertGreaterThan(recordsPerProducer[name] ?? 0, 0, "缺 producer \(name) 的记录")
+        }
         XCTAssertTrue(hasPrefixScan, "缺 prefix_scan 计时记录（旧全表物化后前向 greedy 参考成本）")
         XCTAssertTrue(hasMemoryAccounting, "缺逐 case 临时内存 payload accounting（非 allocator peak）")
         XCTAssertTrue(hasMemoryRetained, "缺驻留内存观测（retained_bytes）")

@@ -86,6 +86,23 @@ REQUIRED_OPS = {
 }
 # Each category is produced by exactly one probe role.
 CATEGORY_PROBE = {"real-Engine": "engine", "real-FFI": "ffi", "synthetic-layout": "swift"}
+# 2026-10-07 修订（Swift real-FFI 切片）：swift 探针经真实 FFI + 真实字体布局产出的 real-FFI
+# case 以 case_id 前缀区分；它由 swift 探针独占，ops 与 ffi lane 相同（prefix 参考成本由 real-Engine
+# 与 synthetic-layout 覆盖；4096 逐页前向扫描实测约 15h，裁决见 ledger）。其它 real-FFI case 仍只属 ffi。
+SWIFT_FFI_CASE_PREFIX = "swiftffi-"
+SWIFT_FFI_REQUIRED_OPS = ("warm_navigation", "cold_publish", "rebuild", "memory")
+
+
+def _is_swift_ffi_case(category, case_id):
+    return category == "real-FFI" and isinstance(case_id, str) and case_id.startswith(SWIFT_FFI_CASE_PREFIX)
+
+
+def _required_ops(category, case_id):
+    return SWIFT_FFI_REQUIRED_OPS if _is_swift_ffi_case(category, case_id) else REQUIRED_OPS[category]
+
+
+def _expected_probe(category, case_id):
+    return "swift" if _is_swift_ffi_case(category, case_id) else CATEGORY_PROBE[category]
 # operation -> aggregate report key (timed ops)
 OP_AGG = {
     "engine_key": "engine_key_p99_ns",
@@ -361,8 +378,9 @@ def _declared_scopes(matrix):
                 errors.append("expected_matrix category/operations invalid: %s" % cid)
                 continue
             categories.add(cat)
-            if set(ops) != set(REQUIRED_OPS[cat]):
-                errors.append("expected_matrix case %s must declare required operations %s" % (cid, REQUIRED_OPS[cat]))
+            if set(ops) != set(_required_ops(cat, cid)):
+                errors.append("expected_matrix case %s must declare required operations %s"
+                              % (cid, _required_ops(cat, cid)))
             for op, variants in ops.items():
                 if not isinstance(variants, list) or not variants:
                     errors.append("expected_matrix variants missing/invalid: %s/%s" % (cid, op))
@@ -427,12 +445,12 @@ def validate(report) -> Validation:
             errors.append("unknown category: %r" % cat)
         else:
             categories_present.add(cat)
-            if probe in ALLOWED_PROBES and probe != CATEGORY_PROBE[cat]:
+            if probe in ALLOWED_PROBES and probe != _expected_probe(cat, cid):
                 errors.append("probe %s does not match category %s (expected %s): %s"
-                              % (probe, cat, CATEGORY_PROBE[cat], cid))
+                              % (probe, cat, _expected_probe(cat, cid), cid))
         if op not in ALLOWED_OPERATIONS:
             errors.append("unknown operation: %r" % op)
-        elif cat in REQUIRED_OPS and op not in REQUIRED_OPS[cat]:
+        elif cat in REQUIRED_OPS and op not in _required_ops(cat, cid):
             errors.append("unknown operation %s for category %s" % (op, cat))
         commit = r.get("source_commit")
         tree = r.get("source_tree_sha256")
@@ -1060,6 +1078,34 @@ def _run_self_tests():
             assert _parse_time_txt_max_rss(tp) == 268435456
             assert _parse_time_txt_max_rss(os.path.join(d, "nope.txt")) is None
 
+    def t_swift_real_ffi_probe_accepted():
+        swift_ops = ("warm_navigation", "cold_publish", "rebuild", "memory")
+        matrix = copy.deepcopy(_FIXTURE_MATRIX)
+        matrix["synthetic-unit"]["swiftffi-hom128"] = {
+            "category": "real-FFI", "operations": {op: [None] for op in swift_ops}}
+
+        def swift_ffi_recs(cid="swiftffi-hom128", probe="swift", ops=swift_ops):
+            return [_rec(cid, "real-FFI", op, r, probe=probe, source_commit=SWIFT_LANE_COMMIT,
+                         source_tree_sha256=SWIFT_LANE_TREE) for op in ops for r in ROUNDS]
+
+        v = validate(_report(_valid_records() + swift_ffi_recs(), matrix))
+        assert v.ok, v.errors
+        # swift 只能产出 swiftffi- 前缀的 real-FFI；ffi 不能冒充 swiftffi-。
+        bad = _valid_records() + swift_ffi_recs()
+        for r in bad:
+            if r["case_id"] == "ffi-hom128":
+                r["probe"] = "swift"
+                r["source_commit"], r["source_tree_sha256"] = SWIFT_LANE_COMMIT, SWIFT_LANE_TREE
+        assert not validate(_report(bad, matrix)).ok
+        bad = _valid_records() + swift_ffi_recs(probe="ffi")
+        for r in bad:
+            if r["case_id"] == "swiftffi-hom128":
+                r["source_commit"], r["source_tree_sha256"] = RUST_LANE_COMMIT, RUST_LANE_TREE
+        assert not validate(_report(bad, matrix)).ok
+        # swiftffi- case 必须声明并产出全部 ops；缺 memory 失败。
+        assert not validate(_report(_valid_records() + swift_ffi_recs(
+            ops=[o for o in swift_ops if o != "memory"]), matrix)).ok
+
     def _variant_records():
         recs = []
         for r in _valid_records():
@@ -1410,6 +1456,7 @@ def _run_self_tests():
         ("invalid_timing_values_rejected", t_invalid_timing_values_rejected),
         ("zero_threshold_compared", t_zero_threshold_compared),
         ("swift_suite_rss_required_and_parsed", t_swift_suite_rss_required_and_parsed),
+        ("swift_real_ffi_probe_accepted", t_swift_real_ffi_probe_accepted),
     ]
     failed = []
     for name, fn in tests:

@@ -104,7 +104,7 @@ let package = Package(
         // `baseline.json` 是测量记录而非资源，生成后在 exclude 中显式排除。
         .testTarget(
             name: "NavigationPerformanceTests",
-            dependencies: ["CandidatePanelController", "RustHostBridgeFFI", "HostSupport"],
+            dependencies: ["CandidatePanelController", "RustHostBridge", "RustHostBridgeFFI", "HostSupport"],
             exclude: ["baseline.json"]
         )
     ],

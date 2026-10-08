@@ -55,7 +55,7 @@ public final class InputController: IMKInputController {
     private var panelContext: CandidatePanelContext?
     private var navigationMeasurement: CandidateNavigationMeasurement?
 
-    public override init!(server: IMKServer!, delegate: Any!, client: Any!) {
+        public override init!(server: IMKServer!, delegate: Any!, client: Any!) {
         // IMK 在主线程构造控制器；面板因此可以在主线程创建。
         let panel = MainActor.assumeIsolated { CandidatePanelController() }
         self.panel = panel
@@ -108,33 +108,59 @@ public final class InputController: IMKInputController {
         selectCandidate(payload: payload)
     }
 
-    /// 候选面板点击（payload）入口（§7.4 / Task 8）。
+    /// 候选面板点击（payload）入口（§7.4 / Task 9）。
     ///
     /// payload 携带 activation / handleIdentity / generation / candidateRevision /
-    /// layoutRevision / absoluteIndex；协调器据此判定 stale 与可见性。
-    /// 与按键路径共用同一套消费策略：消费但不写文档（stale / 边界 / 不可见）。
+    /// layoutRevision / absoluteIndex；所有校验与 `bridge.process` 在同一
+    /// `hostContext.sync` 事务中完成，保证不出现第二条提交 / persist 管线。
+    ///
+    /// 消费策略（§6.3 / T9）：
+    /// - `bridge == nil` → 不消费（`false`）；
+    /// - stale / 不可见 / 越界 / 无客户端 / 错误帧 / generation 未推进 →
+    ///   消费但不写客户端（`true`）；
+    /// - 有效帧 → 经唯一 `apply` 路径写客户端，返回 `true`。
     @discardableResult
     public func selectCandidate(payload: CandidateSelectionPayload) -> Bool {
         guard bridge != nil else { return false }
-        // payload 的 generation / revision 必须与本控制器当前 frame 一致；不一致按
-        // stale 处理，消费但不写文档。
+
         let panel = self.panel
+        // 在 MainActor 上捕获当前可见快照（调用点已在 IMK 主线程 / 通知回调）。
         let visible = MainActor.assumeIsolated { panel.visibleSnapshot }
-        guard payload.activation == sessionCounter,
-              payload.handleIdentity == navigation?.handleIdentity,
-              payload.generation == lastAppliedGeneration,
-              payload.candidateRevision == lastAppliedCandidateRevision,
-              payload.layoutRevision == lastAppliedLayoutRevision,
-              let visible,
-              visible.payload(forAbsolute: payload.absoluteIndex) == payload else {
-            return true
-        }
-        // T9 handoff：这里暂时只复用 process(.select)；尚未实现原子 query→select
-        // transaction、完整客户端身份校验及独立显示闸门。提交仍只有 apply 一条路径。
         let nowMs = Self.monotonicMilliseconds()
-        return process(.select(index: payload.absoluteIndex, nowMs: nowMs),
-                       nowMs: nowMs,
-                       client: hostContext.sync { session?.client })
+
+        // 单一原子事务：校验 + bridge.process + FrameGate 判定，全部在宿主队列上。
+        let applyArgs: (FrameSnapshot, (any IMKTextInput)?)? = hostContext.sync {
+            // --- 身份 / stale / 可见性校验 ---
+            guard payload.activation == sessionCounter,
+                  payload.handleIdentity == navigation?.handleIdentity,
+                  payload.generation == lastAppliedGeneration,
+                  payload.candidateRevision == lastAppliedCandidateRevision,
+                  payload.layoutRevision == lastAppliedLayoutRevision,
+                  let visible,
+                  visible.payload(forAbsolute: payload.absoluteIndex) == payload else {
+                // stale / 不可见 / 越界：消费但不写客户端。
+                return nil
+            }
+            // --- 唯一 bridge.process 调用点 ---
+            guard let frame = bridge?.process(.select(index: payload.absoluteIndex, nowMs: nowMs)) else {
+                return nil
+            }
+            // 错误帧：复位引擎，消费但不写客户端。
+            guard frame.error == nil else {
+                resetEngine(nowMs: nowMs)
+                return nil
+            }
+            // generation 未推进（边界 no-op）：消费但不写客户端。
+            guard frameGate.shouldConsume(frame) else { return nil }
+            navigation?.invalidateCandidates()
+            return (frame, session?.client)
+        }
+
+        // bridge != nil 已在入口确认 → 始终消费；有有效帧时才写客户端。
+        if let (frame, client) = applyArgs {
+            apply(frame: frame, client: client)
+        }
+        return true
     }
 
     /// 重置协调器会话上下文（每次 ``activateServer`` 由 `IMKInputController` 调用）。
@@ -346,8 +372,11 @@ public final class InputController: IMKInputController {
         return true
     }
 
-    /// T8 仅应用导航的最终显示帧；不处理 commit / marked text / persist。
-    /// T9 在此接显示接受闸门，选择提交仍交给唯一的 apply 管线。
+    /// 应用导航 / 刷新的最终显示帧（不处理 commit / marked text / persist）。
+    ///
+    /// T9 显示闸门：通过 `frameGate.acceptDisplay` 拒绝严格过期帧（错误帧与
+    /// generation 严格倒退）；同 generation 的新视口（候选导航）**允许通过**，
+    /// 以确保同 generation 内的多次导航步骤均能刷新面板。
     private func applyNavigation(
         frame: FrameSnapshot,
         viewport: CandidateViewport,
@@ -355,6 +384,9 @@ public final class InputController: IMKInputController {
         numberMetrics: StableNumberMetrics?,
         client: (any IMKTextInput)?
     ) {
+        // 显示闸门（T9）：拒绝错误帧与严格过期帧，不影响提交闸门。
+        let accepted = hostContext.sync { frameGate.acceptDisplay(frame) }
+        guard accepted else { return }
         let policy = SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure())
         guard let client else { return }
         let cursor = cursorRect(for: client, markedLength: (frame.markedText as NSString).length)

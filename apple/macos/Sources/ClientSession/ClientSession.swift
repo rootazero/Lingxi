@@ -16,6 +16,10 @@ public final class ClientSession {
     /// 帧世代号；宿主用它丢弃过期帧（Task 4 接入）。
     public private(set) var generation: UInt64 = 0
 
+    /// 激活令牌；每次 `activate` 调用单调递增（不依赖 `sessionId`）。
+    /// 用于 ``CandidateSelectionPayload`` 的跨帧一致性校验。
+    public private(set) var activationToken: UInt64 = 0
+
     /// 会话是否处于 active 状态。
     public private(set) var isActive: Bool = false
 
@@ -32,10 +36,11 @@ public final class ClientSession {
         markedTextRange.length > 0
     }
 
-    /// 进入 active：绑定 client、递增世代、清空残留组成状态。
+    /// 进入 active：绑定 client、递增世代与激活令牌、清空残留组成状态。
     public func activate(client: any IMKTextInput) {
         self.client = client
         generation &+= 1
+        activationToken &+= 1
         isActive = true
         markedTextRange = NSRange(location: 0, length: 0)
     }

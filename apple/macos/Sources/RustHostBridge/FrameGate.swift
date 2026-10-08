@@ -50,4 +50,35 @@ public struct FrameGate: Sendable, Equatable {
 
     /// 当前记录的世代（仅用于测试观察）。
     public var trackedGeneration: UInt64? { lastGeneration }
+
+    // MARK: - 显示专用闸门（T9）
+
+    /// 独立的显示世代基线；只供导航 / 刷新帧使用，**不影响**提交闸门。
+    private var lastDisplayGeneration: UInt64?
+
+    /// 判定导航 / 刷新帧是否应被显示；会更新显示世代基线。
+    ///
+    /// - 帧级错误 ⇒ 不接受（不更新基线）；
+    /// - 帧世代 **严格小于** 上一已显示世代 ⇒ 不接受（过期帧）；
+    /// - 否则（相同世代的新视口、或世代推进）记录世代并接受。
+    ///
+    /// 同世代的导航刷新**不被拒绝**：候选导航只改变视口，不推进引擎世代，
+    /// 因此必须允许同世代多次调用，否则第二个及之后的导航步骤会被静默丢弃。
+    ///
+    /// **不触碰** ``shouldConsume`` 的基线；两个闸门严格独立。
+    /// 调用方负责只在导航 / 刷新路径上调用本方法；选择提交帧仍只经 ``shouldConsume``。
+    public mutating func acceptDisplay(_ frame: FrameSnapshot) -> Bool {
+        guard frame.error == nil else { return false }
+        if let last = lastDisplayGeneration, frame.generation < last { return false }
+        lastDisplayGeneration = frame.generation
+        return true
+    }
+
+    /// 重置显示基线（激活 / 失活 / 引擎复位时调用）。
+    public mutating func resetDisplay() {
+        lastDisplayGeneration = nil
+    }
+
+    /// 当前记录的显示世代（仅用于测试观察）。
+    public var trackedDisplayGeneration: UInt64? { lastDisplayGeneration }
 }

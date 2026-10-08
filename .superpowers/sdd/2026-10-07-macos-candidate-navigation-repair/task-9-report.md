@@ -1,14 +1,14 @@
 # Task 9 报告：候选选择事务闭环
 
 **任务**：`fix: make candidate selection transactional`
-**提交**：`c42c147`（分支 `impl/macos-nav-t9`）
+**提交**：`c42c147`（实现）；`e767311`（生命周期收口修复 `fix: close T9 lifecycle gates`）（分支 `impl/macos-nav-t9`）
 **日期**：2026-10-08
 
 ---
 
 ## 目标与 T8 handoff
 
-T8 遗留的 handoff：`selectCandidate(payload:)` 把 payload 直接送 `process(.select)`，但 activation / handleIdentity / generation / candidateRevision / layoutRevision / visible membership 校验在 panel / main actor 上完成，与 `process` 不在同一 `hostContext.sync` 事务内，存在校验与写客户端的窗口条件。T9 的目标是把这五条校验与 bridge.process、FrameGate 判定、navigation.invalidateCandidates 合并成一个单一 `hostContext.sync` 事务，结果只经现有 `apply` 路径写客户端，不产生第二条 commit / persist / marked text 管线。
+T8 遗留的 handoff：`selectCandidate(payload:)` 把 payload 直接送 `process(.select)`，但 activation / handleIdentity / generation / candidateRevision / layoutRevision / visible membership 校验在 panel / main actor 上完成，与 `process` 不在同一 `hostContext.sync` 事务内，存在校验与写客户端的窗口条件。T9 的目标是把这六条校验与 bridge.process、FrameGate 判定、navigation.invalidateCandidates 合并成一个单一 `hostContext.sync` 事务，结果只经现有 `apply` 路径写客户端，不产生第二条 commit / persist / marked text 管线。
 
 ---
 
@@ -16,7 +16,7 @@ T8 遗留的 handoff：`selectCandidate(payload:)` 把 payload 直接送 `proces
 
 ### 1. `ClientSession.swift`
 
-新增 `public private(set) var activationToken: UInt64 = 0`；`activate()` 中 `activationToken &+= 1`。为后续 InputController 读取 session 身份提供额外令牌，不改变既有 `generation` 语义。
+新增 `public private(set) var activationToken: UInt64 = 0`；`activate()` 中 `activationToken &+= 1`。它现在是 `CandidateSelectionPayload` / `VisibleCandidateSnapshot` 的 activation 唯一来源，不改变既有 `generation` 语义。
 
 ### 2. `FrameGate.swift`
 
@@ -49,7 +49,7 @@ public func selectCandidate(payload: CandidateSelectionPayload) -> Bool {
     let nowMs = Self.monotonicMilliseconds()
 
     let applyArgs: (FrameSnapshot, (any IMKTextInput)?)? = hostContext.sync {
-        guard payload.activation == sessionCounter,
+        guard payload.activation == currentActivation,
               payload.handleIdentity == navigation?.handleIdentity,
               payload.generation == lastAppliedGeneration,
               payload.candidateRevision == lastAppliedCandidateRevision,
@@ -108,7 +108,7 @@ guard accepted else { return }
 
 包含两个 `XCTestCase`：
 
-### `FrameGateDisplayTests`（14 个测试）
+### `FrameGateDisplayTests`（15 个测试）
 
 覆盖 `FrameGate.acceptDisplay` 的全部边界：
 
@@ -122,6 +122,7 @@ guard accepted else { return }
 - `shouldConsume` 不影响 `acceptDisplay` 基线
 - `shouldConsume` 拒绝同世代重入，`acceptDisplay` 允许（两闸门独立）
 - `resetDisplay()` 清除基线；主 `reset()` 不影响显示基线
+- 引擎复位序列（`reset(to:)` + `resetDisplay()`）清显示基线、保留提交基线（e767311 新增）
 
 ### `CandidateSelectionPayloadTests`（12 个测试）
 
@@ -140,20 +141,33 @@ guard accepted else { return }
 ## 测试运行结果
 
 ```
+swift test --package-path apple/macos --filter 'NavigationTests|ClientSessionTests'（经 /tmp/lingxi-cargo-guard.sh，4 GiB 门禁通过）
 Build complete!
 
-CandidateNavigationTests      10 tests   passed
-CandidateSelectionPayloadTests 12 tests  passed
-FrameGateDisplayTests          14 tests  passed
-
-NavigationTests.xctest passed
+CandidateNavigationTests       11 tests   passed（含新增 testReactivationMakesPreviousSnapshotStale）
+CandidateSelectionPayloadTests 12 tests   passed
+FrameGateDisplayTests          15 tests   passed（含新增 testEngineResetSequenceClearsDisplayButKeepsCommitBaseline）
+NavigationTests 合计           38 tests   0 failures
+ClientSessionTests              9 tests   0 failures（含新增 testActivationTokenAdvancesOnEveryActivate）
 ```
 
-**合计新增 26 个测试，全部通过。既有 10 个 CandidateNavigationTests 全部保持通过。**
+c42c147 时 NavigationTests 为 10+12+14=36；e767311 新增 2 个 NavigationTests、1 个 ClientSessionTests，共新增 3 个测试，全部通过。
 
 `git diff --check` 无空白问题。
 
 > 注：`FFIBridgeTests` 需要 `core/target/release/libffi.a`，在本次构建前已通过 `cargo build --release -p ffi` 预构建。该目标在 `--filter NavigationTests` 时仍参与链接（NavigationTests 依赖 InputController → RustHostBridgeFFI），因此 Rust release build 是运行 NavigationTests 的前提。
+
+---
+
+## e767311 生命周期收口（独立 review 后）
+
+1. `InputController.resetEngine` 在 `frameGate.reset(to:)` 后显式调用 `frameGate.resetDisplay()`；`FrameGate.reset()` 与显示闸门仍相互独立（未改动语义）。activate / deactivate / 错误帧复位均经 `resetEngine`，不再保留旧显示基线。
+2. `ClientSession.activationToken` 接线为 payload 身份唯一来源：新增 `InputController.currentActivation`（`session?.activationToken ?? 0`，宿主队列读取），`visibleSnapshot`、`selectCandidate(payload:)` 校验、`resetNavigationContext`（`navigation.setActivation` 与 `CandidatePanelContext`）统一使用。原先用的 `sessionCounter` 只在创建 `ClientSession` 时递增，重复 activate 同一会话时不变，旧 payload 会误判有效；现在 `sessionCounter` 仅作 `sessionId`。
+3. 修正 `InputController.init` 缩进。
+4. `selectCandidate(payload:)` 的 visible 预取处补中文注释：在 MainActor 上预取（hostContext.sync 之外），仅作候选，等值校验仍在 hostContext.sync 内兜底。
+5. 相关文档注释（`CandidateSelectionPayload`、`CandidateNavigationCoordinator`、`ClientSession`）已同步。
+
+**未覆盖声明**：`InputController` 本身（`resetEngine`、`currentActivation` 接线、`activateServer` 生命周期）无法在无真实 IMK 的环境中实例化，上述两处接线由代码审查 + 纯值层测试（FrameGate 序列、`ClientSession` 令牌、协调器 stale 判定）间接保证，**未经真实 IMK / E2E 覆盖**，归入 T10/E2E。
 
 ---
 

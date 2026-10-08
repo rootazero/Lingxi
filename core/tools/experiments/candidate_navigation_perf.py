@@ -14,8 +14,19 @@ Public interface (per brief):
 
 CLI: --phase baseline|after --rust-report PATH --swift-report PATH --budget PATH [--self-test]
 
+Adapter 输入契约（2026-10-07 修订）：完整 baseline/after 必须独立声明 expected_matrix，
+    结构为 {workload: {case_id: {category, operations: {operation: [variant, ...]}}}}。
+    case_id 在整个矩阵内唯一；每个 case 声明所属类别的全部 REQUIRED_OPS。
+    每个 scope 声明全部 variants；旧无 variant
+    scope 显式写 [null]（固定 LEGACY_VARIANTS），不能根据 records 自动选择 legacy 模式。
+    所有类别都必须声明，所有声明 scope 都必须有且仅有 5 rounds；额外 scope 也拒绝。
+    CLI JSON envelope 带 records 和 expected_matrix；日志目录可带 contract.json 声明矩阵。
+    两个 lane 可共用一份完整矩阵；若各自声明，两份必须相同。裸数组/日志没有契约时拒绝，
+    当前 probe 的合法 partial scope 仍只是测量片段，不可直接冻结完整预算。
+
 Aggregate report schema (runner-internal, built by build_report):
     schema_version: 1
+    expected_matrix: 上述独立于观测 records 的完整声明
     producers: {probe: {"source_commit", "source_tree_sha256"}}  # identity is per-producer;
         consistent within each producer, legitimately distinct across producers (the Rust
         and Swift harnesses are built independently). Never rewritten to integration HEAD.
@@ -58,6 +69,7 @@ EXPERIMENT_BUDGET_CYCLE_MS = 10       # 100Hz injection metadata; never a thresh
 WARMUP_COUNT = 100
 SAMPLE_COUNT = 10000
 ROUNDS = (0, 1, 2, 3, 4)
+LEGACY_VARIANTS = (None,)  # 旧记录的明确 variant 集，永不从观测值推导。
 ALLOWED_PROBES = ("engine", "ffi", "swift")
 ALLOWED_CATEGORIES = ("real-Engine", "real-FFI", "synthetic-layout")
 ALLOWED_OPERATIONS = (
@@ -156,6 +168,20 @@ def _load_records_from_path(path: str) -> list:
     return _extract_from_text(raw)
 
 
+def _load_expected_matrix_from_path(path: str):
+    """读取独立声明；裸 NAV_PERF 日志和数组不隐式生成矩阵。"""
+    p = os.path.abspath(path)
+    if os.path.isdir(p):
+        p = os.path.join(p, "contract.json")
+        if not os.path.isfile(p):
+            return None
+    if not p.endswith(".json"):
+        return None
+    with open(p, encoding="utf-8") as f:
+        obj = json.load(f)
+    return obj.get("expected_matrix") if isinstance(obj, dict) else None
+
+
 def _parse_time_txt_max_rss(path: str):
     """macOS `/usr/bin/time -l` 'maximum resident set size' (bytes); None if absent."""
     if not os.path.isfile(path):
@@ -242,7 +268,7 @@ def _max_num(old, new):
     return new if old is None else max(old, new)
 
 
-def build_report(records: list, swift_suite_rss_bytes=None) -> dict:
+def build_report(records: list, swift_suite_rss_bytes=None, expected_matrix=None) -> dict:
     cases = {}
     producers = {}
     for r in records:
@@ -284,6 +310,7 @@ def build_report(records: list, swift_suite_rss_bytes=None) -> dict:
 
     report = {
         "schema_version": 1,
+        "expected_matrix": copy.deepcopy(expected_matrix),
         "producers": producers,
         "records": records,
         "cases": cases,
@@ -313,6 +340,45 @@ def build_report(records: list, swift_suite_rss_bytes=None) -> dict:
     return report
 
 
+def _declared_scopes(matrix):
+    """校验声明并展开 scope；绝不读取 records 推导必需维度。"""
+    errors, scopes, categories, cases = [], {}, set(), set()
+    if not isinstance(matrix, dict) or not matrix:
+        return {}, ["expected_matrix missing/invalid (declare the complete workload/case/operation/variant matrix)"]
+    for workload, declared_cases in matrix.items():
+        if not isinstance(workload, str) or not workload.strip() or not isinstance(declared_cases, dict) or not declared_cases:
+            errors.append("expected_matrix workload/cases invalid: %r" % workload)
+            continue
+        for cid, case in declared_cases.items():
+            if not isinstance(cid, str) or not cid.strip() or not isinstance(case, dict):
+                errors.append("expected_matrix case invalid: %r" % cid)
+                continue
+            if cid in cases:
+                errors.append("expected_matrix case_id reused across workloads: %s" % cid)
+            cases.add(cid)
+            cat, ops = case.get("category"), case.get("operations")
+            if not isinstance(cat, str) or cat not in REQUIRED_OPS or not isinstance(ops, dict):
+                errors.append("expected_matrix category/operations invalid: %s" % cid)
+                continue
+            categories.add(cat)
+            if set(ops) != set(REQUIRED_OPS[cat]):
+                errors.append("expected_matrix case %s must declare required operations %s" % (cid, REQUIRED_OPS[cat]))
+            for op, variants in ops.items():
+                if not isinstance(variants, list) or not variants:
+                    errors.append("expected_matrix variants missing/invalid: %s/%s" % (cid, op))
+                    continue
+                normalized = [_variant({"variant": v}) for v in variants]
+                if any(v == "" for v in normalized) or normalized != variants or len(set(normalized)) != len(variants):
+                    errors.append("expected_matrix variants must be unique canonical names or null: %s/%s" % (cid, op))
+                    continue
+                for variant in variants:
+                    scopes[(workload, cid, op, variant)] = cat
+    for cat in ALLOWED_CATEGORIES:
+        if cat not in categories:
+            errors.append("expected_matrix missing required category %s" % cat)
+    return scopes, errors
+
+
 # --- public API ---------------------------------------------------------------
 def validate(report) -> Validation:
     if not isinstance(report, dict):
@@ -320,6 +386,8 @@ def validate(report) -> Validation:
     errors = []
     if report.get("schema_version") != 1:
         errors.append("schema_version must be 1")
+    expected_scopes, matrix_errors = _declared_scopes(report.get("expected_matrix"))
+    errors.extend(matrix_errors)
     records = report.get("records") or []
     if not records:
         errors.append("no records")
@@ -328,10 +396,7 @@ def validate(report) -> Validation:
     seen = set()
     case_sig = {}
     scope_meta_sig = {}
-    case_ops = defaultdict(set)
     rounds_by = defaultdict(set)
-    required_variants = defaultdict(set)
-    case_variants = defaultdict(set)
     probe_identity = {}
     probes_present = set()
     categories_present = set()
@@ -341,6 +406,12 @@ def validate(report) -> Validation:
         cat = r.get("category")
         probe = r.get("probe")
         variant = _variant(r)
+        workload = r.get("workload")
+        declared = (workload, cid, op, variant)
+        if declared not in expected_scopes:
+            errors.append("undeclared workload/case/operation/variant: %r" % (declared,))
+        elif expected_scopes[declared] != cat:
+            errors.append("case %s category does not match expected_matrix" % cid)
         if not isinstance(cid, str) or not cid.strip():
             errors.append("case_id missing/invalid")
         if variant == "":
@@ -426,30 +497,18 @@ def validate(report) -> Validation:
                           % scope)
         else:
             scope_meta_sig[scope] = msig
-        case_ops[cid].add(op)
-        rounds_by[scope].add(r.get("round"))
-        required_variants[(cat, r.get("workload"), op)].add(variant)
-        case_variants[(cid, op)].add(variant)
+        rounds_by[declared].add(r.get("round"))
 
-    for (cid, op, variant), rounds in rounds_by.items():
+    for workload, cid, op, variant in expected_scopes:
+        rounds = rounds_by.get((workload, cid, op, variant), set())
         missing = [x for x in ROUNDS if x not in rounds]
         if missing:
-            errors.append("case %s op %s variant %r missing rounds %s" % (cid, op, variant, missing))
+            errors.append("workload %s case %s op %s missing required variant %r: missing rounds %s"
+                          % (workload, cid, op, variant, missing))
     # I2: every allowed category must be present; an absent category cannot freeze a budget.
     for cat in ALLOWED_CATEGORIES:
         if cat not in categories_present:
             errors.append("missing required category %s" % cat)
-    # I1: per-case required operations; a complete case cannot cover a deficient second case.
-    for cid, ops in case_ops.items():
-        cat = case_sig.get(cid, (None, None, None, None))[1]
-        if cat in REQUIRED_OPS:
-            for op in REQUIRED_OPS[cat]:
-                if op not in ops:
-                    errors.append("case %s missing required operation %s" % (cid, op))
-                workload = case_sig[cid][4]
-                for variant in required_variants[(cat, workload, op)]:
-                    if variant not in case_variants[(cid, op)]:
-                        errors.append("case %s op %s missing required variant %r" % (cid, op, variant))
     # Swift lane suite-level process RSS evidence (time.txt maximum resident set size).
     if "swift" in probes_present:
         s = report.get("swift_suite_peak_rss")
@@ -465,6 +524,7 @@ def freeze(baseline) -> dict:
     budget = {
         "schema_version": 1,
         "baseline_digest": _sha256_hex(baseline),
+        "expected_matrix": copy.deepcopy(baseline["expected_matrix"]),
         # deep copies: mutating the baseline afterwards must not alias-mutate the frozen budget
         "producers": copy.deepcopy(baseline["producers"]),
         "engine_key_hard_limit_ns": ENGINE_KEY_HARD_LIMIT_NS,
@@ -497,6 +557,8 @@ def compare(after, budget) -> Validation:
         errors.extend("after report invalid: " + e for e in va.errors)
         return Validation(ok=False, errors=errors)
 
+    if after.get("expected_matrix") != budget.get("expected_matrix"):
+        errors.append("expected_matrix changed from frozen baseline contract")
     limit = budget.get("engine_key_hard_limit_ns", ENGINE_KEY_HARD_LIMIT_NS)
     engine_key = after.get("engine_key_p99_ns")
     if _is_number(engine_key) and engine_key > limit:
@@ -566,6 +628,11 @@ def main(argv) -> int:
     try:
         rust_records = _load_records_from_path(args.rust_report)
         swift_records = _load_records_from_path(args.swift_report)
+        rust_matrix = _load_expected_matrix_from_path(args.rust_report)
+        swift_matrix = _load_expected_matrix_from_path(args.swift_report)
+        if rust_matrix is not None and swift_matrix is not None and rust_matrix != swift_matrix:
+            raise ValueError("source reports declare conflicting expected_matrix contracts")
+        expected_matrix = rust_matrix if rust_matrix is not None else swift_matrix
     except (OSError, ValueError) as e:
         print("error: cannot load source reports: %s" % e, file=sys.stderr)
         return 2
@@ -584,7 +651,8 @@ def main(argv) -> int:
         print("error: swift report contains no swift producer records", file=sys.stderr)
         return 2
     suite_rss = _find_swift_suite_rss(args.swift_report)
-    report = build_report(rust_records + swift_records, swift_suite_rss_bytes=suite_rss)
+    report = build_report(rust_records + swift_records, swift_suite_rss_bytes=suite_rss,
+                          expected_matrix=expected_matrix)
     v = validate(report)
     if not v.ok:
         print("error: report invalid:", file=sys.stderr)
@@ -623,6 +691,16 @@ RUST_LANE_TREE = "b" * 64
 SWIFT_LANE_COMMIT = "c" * 40
 SWIFT_LANE_TREE = "d" * 64
 _PROBE_FOR = {"real-Engine": "engine", "real-FFI": "ffi", "synthetic-layout": "swift"}
+# 测试专用批准矩阵，独立于 _valid_records；删 records 不会缩小契约。
+_FIXTURE_MATRIX = {"synthetic-unit": {
+    cid: {"category": cat, "operations": {op: list(LEGACY_VARIANTS) for op in REQUIRED_OPS[cat]}}
+    for cid, cat in (("engine-hom128", "real-Engine"), ("ffi-hom128", "real-FFI"),
+                     ("layout-420pt-scale1", "synthetic-layout"))
+}}
+_VARIANT_FIXTURE_MATRIX = copy.deepcopy(_FIXTURE_MATRIX)
+_VARIANT_FIXTURE_MATRIX["synthetic-unit"]["layout-420pt-scale1"]["operations"]["warm_navigation"] = [
+    "forward", "previous_anchor",
+]
 
 
 def _fixture_metadata(category):
@@ -653,6 +731,7 @@ def _rec(case_id, category, operation, round_, probe=None, fixture_sha256="e" * 
         "schema_version": 1,
         "probe": probe,
         "case_id": case_id,
+        "workload": "synthetic-unit",
         "category": category,
         "operation": operation,
         "round": round_,
@@ -686,8 +765,8 @@ def _valid_records():
     return records
 
 
-def _report(recs):
-    rep = build_report(recs)
+def _report(recs, expected_matrix=_FIXTURE_MATRIX):
+    rep = build_report(recs, expected_matrix=expected_matrix)
     rep["swift_suite_peak_rss"] = {
         "bytes": 268_435_456,
         "metric": "maximum resident set size",
@@ -708,7 +787,7 @@ def _run_self_tests():
         for r in recs:
             if r["probe"] == "engine":
                 r["source_commit"] = ""
-        v = validate(build_report(recs))
+        v = validate(_report(recs))
         assert v.ok is False and any("source_commit" in e for e in v.errors)
 
     def t_source_tree_hash_missing():
@@ -716,13 +795,13 @@ def _run_self_tests():
         for r in recs:
             if r["probe"] == "engine":
                 r["source_tree_sha256"] = ""
-        v = validate(build_report(recs))
+        v = validate(_report(recs))
         assert v.ok is False and any("source_tree_sha256" in e for e in v.errors)
 
     def t_prefix_scan_missing():
         recs = [r for r in _valid_records()
                 if not (r["category"] == "real-Engine" and r["operation"] == "prefix_scan")]
-        v = validate(build_report(recs))
+        v = validate(_report(recs))
         assert v.ok is False and any("prefix_scan" in e for e in v.errors)
 
     def t_memory_peak_missing():
@@ -730,30 +809,30 @@ def _run_self_tests():
         for r in recs:
             if r["operation"] == "memory":
                 r["memory"] = None
-        v = validate(build_report(recs))
+        v = validate(_report(recs))
         assert v.ok is False and any("peak" in e for e in v.errors)
 
     def t_rounds_complete_and_counts():
         recs = [r for r in _valid_records()
                 if not (r["case_id"] == "engine-hom128" and r["category"] == "real-Engine"
                         and r["operation"] == "engine_key" and r["round"] == 4)]
-        v = validate(build_report(recs))
+        v = validate(_report(recs))
         assert v.ok is False and any("missing rounds" in e for e in v.errors)
 
         recs2 = _valid_records()
         recs2[0]["sample_count"] = 9999
-        assert validate(build_report(recs2)).ok is False
+        assert validate(_report(recs2)).ok is False
 
         recs3 = _valid_records()
         recs3[0]["warmup_count"] = 99
-        assert validate(build_report(recs3)).ok is False
+        assert validate(_report(recs3)).ok is False
 
     def t_case_consistency():
         recs = _valid_records()
         for r in recs:
             if r["case_id"] == "engine-hom128" and r["operation"] == "cold_publish" and r["round"] == 1:
                 r["fixture_sha256"] = "f" * 64
-        v = validate(build_report(recs))
+        v = validate(_report(recs))
         assert v.ok is False and any("inconsistent" in e for e in v.errors)
 
     def t_fixture_entry_count_not_total():
@@ -761,22 +840,22 @@ def _run_self_tests():
         for r in recs:
             if r["category"] in ("real-Engine", "real-FFI"):
                 r["actual_total"] = None  # fixture_entry_count still present; must not substitute
-        v = validate(build_report(recs))
+        v = validate(_report(recs))
         assert v.ok is False and any("actual_total" in e for e in v.errors)
 
     def t_unknown_and_duplicate():
         recs = _valid_records()
         recs[0]["probe"] = "bogus"
-        assert validate(build_report(recs)).ok is False
+        assert validate(_report(recs)).ok is False
 
         recs2 = _valid_records()
         recs2.append(_rec("engine-hom128", "real-Engine", "expand_collapse", 0))
-        v2 = validate(build_report(recs2))
+        v2 = validate(_report(recs2))
         assert v2.ok is False and any("expand_collapse" in e for e in v2.errors)
 
         recs3 = _valid_records()
         recs3.append(_rec("engine-hom128", "real-Engine", "engine_key", 0))
-        v3 = validate(build_report(recs3))
+        v3 = validate(_report(recs3))
         assert v3.ok is False and any("duplicate" in e for e in v3.errors)
 
     def t_freeze_preserves_values():
@@ -834,8 +913,10 @@ def _run_self_tests():
     def _write_lane_files(d, recs):
         rust = os.path.join(d, "rust.json")
         swift = os.path.join(d, "swift.json")
-        json.dump([r for r in recs if r["probe"] in ("engine", "ffi")], open(rust, "w"))
-        json.dump([r for r in recs if r["probe"] == "swift"], open(swift, "w"))
+        json.dump({"expected_matrix": _FIXTURE_MATRIX,
+                   "records": [r for r in recs if r["probe"] in ("engine", "ffi")]}, open(rust, "w"))
+        json.dump({"expected_matrix": _FIXTURE_MATRIX,
+                   "records": [r for r in recs if r["probe"] == "swift"]}, open(swift, "w"))
         open(os.path.join(d, "time.txt"), "w").write("   268435456  maximum resident set size\n")
         return rust, swift
 
@@ -889,7 +970,9 @@ def _run_self_tests():
             for rd in ROUNDS:
                 recs.append(_rec("engine-hom4k", "real-Engine", op, rd,
                                  fixture_sha256="f" * 64, actual_total=4096))
-        v = validate(_report(recs))
+        matrix = copy.deepcopy(_FIXTURE_MATRIX)
+        matrix["synthetic-unit"]["engine-hom4k"] = copy.deepcopy(matrix["synthetic-unit"]["engine-hom128"])
+        v = validate(_report(recs, matrix))
         assert v.ok is False and any("engine-hom4k" in e and "prefix_scan" in e for e in v.errors)
 
     def t_within_probe_mixed_identity_fails():
@@ -944,10 +1027,10 @@ def _run_self_tests():
         for bad in (-1, float("nan"), "fast"):
             recs = _valid_records()
             recs[0]["timing_ns"]["p99"] = bad
-            assert validate(build_report(recs)).ok is False, repr(bad)
+            assert validate(_report(recs)).ok is False, repr(bad)
         recs = _valid_records()
         recs[0]["timing_ns"]["p50"] = 9_000_000  # p50 > p95: non-monotonic
-        assert validate(build_report(recs)).ok is False
+        assert validate(_report(recs)).ok is False
 
     def t_zero_threshold_compared():
         # a frozen zero threshold must still be compared, not skipped as falsy
@@ -967,7 +1050,7 @@ def _run_self_tests():
         assert c.ok is False and any("warm_navigation" in e for e in c.errors)
 
     def t_swift_suite_rss_required_and_parsed():
-        rep = build_report(_valid_records())  # no suite RSS evidence attached
+        rep = build_report(_valid_records(), expected_matrix=_FIXTURE_MATRIX)  # no suite RSS evidence attached
         v = validate(rep)
         assert v.ok is False and any("RSS" in e for e in v.errors)
         import tempfile
@@ -991,8 +1074,11 @@ def _run_self_tests():
                 recs.append(r)
         return recs
 
+    def _variant_report(recs):
+        return _report(recs, _VARIANT_FIXTURE_MATRIX)
+
     def t_two_operation_variants_complete():
-        rep = _report(_variant_records())
+        rep = _variant_report(_variant_records())
         v = validate(rep)
         assert v.ok, v.errors
         variants = rep["cases"]["layout-420pt-scale1"]["ops"]["warm_navigation"]["variants"]
@@ -1005,11 +1091,13 @@ def _run_self_tests():
     def t_missing_variant_rounds_and_whole_variant():
         complete = _variant_records()
         recs = [r for r in complete if not (r.get("variant") == "previous_anchor" and r["round"] == 4)]
-        v = validate(_report(recs))
+        v = validate(_variant_report(recs))
         assert not v.ok and any("previous_anchor" in e and "missing rounds" in e for e in v.errors)
         recs = [r for r in complete if r.get("variant") != "previous_anchor"]
-        c = compare(_report(recs), freeze(_report(complete)))
-        assert not c.ok and any("missing variant" in e and "previous_anchor" in e for e in c.errors)
+        rep = _variant_report(recs)
+        _assert_baseline_rejected(rep, "previous_anchor")
+        c = compare(rep, freeze(_variant_report(complete)))
+        assert not c.ok and any("missing required variant" in e and "previous_anchor" in e for e in c.errors)
         # 同组完整 case 不能掩盖第二个 case 的整个 variant 缺失。
         for r in complete:
             if r["probe"] == "swift" and r.get("variant") != "previous_anchor":
@@ -1017,7 +1105,9 @@ def _run_self_tests():
                 second["case_id"] = "layout-second"
                 recs.append(second)
         recs.extend(r for r in complete if r.get("variant") == "previous_anchor")
-        v = validate(_report(recs))
+        matrix = copy.deepcopy(_VARIANT_FIXTURE_MATRIX)
+        matrix["synthetic-unit"]["layout-second"] = copy.deepcopy(matrix["synthetic-unit"]["layout-420pt-scale1"])
+        v = validate(_report(recs, matrix))
         assert not v.ok and any("layout-second" in e and "missing required variant" in e
                                 and "previous_anchor" in e for e in v.errors), v.errors
 
@@ -1026,27 +1116,27 @@ def _run_self_tests():
         for r in recs:
             if r.get("variant") == "previous_anchor":
                 r["variant"] = " Previous-Anchor "
-        rep = _report(recs)
+        rep = _variant_report(recs)
         assert validate(rep).ok
-        assert compare(rep, freeze(_report(_variant_records()))).ok
+        assert compare(rep, freeze(_variant_report(_variant_records()))).ok
         duplicate = copy.deepcopy(next(r for r in recs if r.get("variant") == "forward"))
         duplicate["variant"] = " Forward "
         recs.append(duplicate)
-        assert any("duplicate" in e for e in validate(_report(recs)).errors)
+        assert any("duplicate" in e for e in validate(_variant_report(recs)).errors)
 
     def t_variant_measurements_not_mixed():
         recs = _variant_records()
-        budget = freeze(_report(recs))
+        budget = freeze(_variant_report(recs))
         for r in recs:
             if r.get("variant") == "forward":
                 r["timing_ns"]["p99"] = 3_000_000  # 仍小于 previous_anchor 的 4ms。
-        c = compare(_report(recs), budget)
+        c = compare(_variant_report(recs), budget)
         assert not c.ok and any("forward" in e and "p99_ns" in e for e in c.errors)
         recs = _variant_records()
         for r in recs:
             if r.get("variant") == "previous_anchor":
                 r["metadata"]["measured_scope"] = "changed-operation-scope"
-        c = compare(_report(recs), budget)
+        c = compare(_variant_report(recs), budget)
         assert not c.ok and any("previous_anchor" in e and "measured_scope" in e for e in c.errors)
 
     def _raw_swift_records():
@@ -1138,7 +1228,152 @@ def _run_self_tests():
         assert not any("metadata." in e for e in v.errors), v.errors
         assert not validate(build_report([])).ok
 
+    def _assert_baseline_rejected(rep, dimension):
+        v = validate(rep)
+        assert not v.ok and any(dimension in e for e in v.errors), v.errors
+        try:
+            freeze(rep)
+        except ValueError as e:
+            assert "cannot freeze invalid baseline" in str(e) and dimension in str(e), str(e)
+        else:
+            raise AssertionError("incomplete matrix frozen: " + dimension)
+
+    def _multi_workload_fixture():
+        # 契约先定义，再产生测试数据；删任何记录不会改变声明。
+        matrix = copy.deepcopy(_VARIANT_FIXTURE_MATRIX)
+        matrix["synthetic-unit"]["layout-second"] = copy.deepcopy(
+            matrix["synthetic-unit"]["layout-420pt-scale1"])
+        matrix["secondary-unit"] = {
+            "secondary-" + cid: copy.deepcopy(case)
+            for cid, case in matrix["synthetic-unit"].items()
+        }
+        records = []
+        for workload, cases in matrix.items():
+            for cid, case in cases.items():
+                for op, variants in case["operations"].items():
+                    for variant in variants:
+                        for rd in ROUNDS:
+                            r = _rec(cid, case["category"], op, rd)
+                            r["workload"] = workload
+                            if variant is not None:
+                                r["variant"] = variant
+                            records.append(r)
+        rep = _report(records, matrix)
+        assert validate(rep).ok, validate(rep).errors
+        assert compare(rep, freeze(rep)).ok
+        return records, matrix
+
+    def t_missing_entire_workload_baseline_fails():
+        recs, matrix = _multi_workload_fixture()
+        recs = [r for r in recs if r["workload"] != "secondary-unit"]
+        # 三个 category 仍存在，不能仅靠类别完整性发现缺失。
+        assert {r["category"] for r in recs} == set(ALLOWED_CATEGORIES)
+        _assert_baseline_rejected(_report(recs, matrix), "workload secondary-unit")
+
+    def t_missing_entire_case_baseline_fails():
+        recs, matrix = _multi_workload_fixture()
+        recs = [r for r in recs if r["case_id"] != "layout-second"]
+        _assert_baseline_rejected(_report(recs, matrix), "case layout-second")
+
+    def t_missing_group_previous_anchor_baseline_fails():
+        recs, matrix = _multi_workload_fixture()
+        recs = [r for r in recs if not (r["workload"] == "synthetic-unit"
+                                      and r.get("variant") == "previous_anchor")]
+        rep = _report(recs, matrix)
+        _assert_baseline_rejected(rep, "previous_anchor")
+        errors = validate(rep).errors
+        for cid in ("layout-420pt-scale1", "layout-second"):
+            assert any("case " + cid in e and "previous_anchor" in e for e in errors), errors
+
+    def t_empty_baseline_fails():
+        _assert_baseline_rejected(_report([], _VARIANT_FIXTURE_MATRIX), "no records")
+        _assert_baseline_rejected({}, "expected_matrix")
+
+    def t_frozen_matrix_preserved_and_after_contract_changes_fail():
+        recs, matrix = _multi_workload_fixture()
+        base = _report(recs, matrix)
+        budget = freeze(base)
+        assert budget["expected_matrix"] == matrix
+        # 从另一份契约删除整个 workload 后，remaining report 自身完整，仍不能绕过预算。
+        narrower = copy.deepcopy(matrix)
+        del narrower["secondary-unit"]
+        remaining = [r for r in recs if r["workload"] != "secondary-unit"]
+        after = _report(remaining, narrower)
+        assert validate(after).ok, validate(after).errors
+        c = compare(after, budget)
+        assert not c.ok and "expected_matrix changed from frozen baseline contract" in c.errors
+        base["expected_matrix"]["synthetic-unit"]["layout-second"]["operations"]["warm_navigation"].clear()
+        assert budget["expected_matrix"] == matrix  # 深拷贝，不随源对象变动。
+
+    def t_explicit_contract_required_and_not_narrowed():
+        _assert_baseline_rejected(build_report(_valid_records(), swift_suite_rss_bytes=268_435_456),
+                                  "expected_matrix")
+        for dimension in ("operations", "variants"):
+            matrix = copy.deepcopy(_FIXTURE_MATRIX)
+            case = matrix["synthetic-unit"]["engine-hom128"]
+            if dimension == "operations":
+                del case["operations"]["prefix_scan"]
+            else:
+                case["operations"]["prefix_scan"] = []
+            _assert_baseline_rejected(_report(_valid_records(), matrix), "expected_matrix")
+        # after 不得通过缩小声明规避冻结矩阵；新增未声明 scope 也失败。
+        base = _valid_report()
+        narrowed = copy.deepcopy(_FIXTURE_MATRIX)
+        del narrowed["synthetic-unit"]["engine-hom128"]
+        recs = [r for r in _valid_records() if r["probe"] != "engine"]
+        assert not compare(_report(recs, narrowed), freeze(base)).ok
+        recs = _valid_records() + [_rec("undeclared-case", "real-Engine", "engine_key", 0)]
+        _assert_baseline_rejected(_report(recs), "undeclared")
+
+    def t_cli_matrix_contract_required_and_conflicts_rejected():
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            rust, swift = _write_lane_files(d, _valid_records())
+            bp = os.path.join(d, "budget.json")
+            rust_obj, swift_obj = json.load(open(rust)), json.load(open(swift))
+            json.dump(rust_obj["records"], open(rust, "w"))
+            json.dump(swift_obj["records"], open(swift, "w"))
+            argv = ["--phase", "baseline", "--rust-report", rust,
+                    "--swift-report", swift, "--budget", bp]
+            assert main(argv) == 3 and not os.path.exists(bp)
+            json.dump(rust_obj, open(rust, "w"))
+            swift_obj["expected_matrix"] = _VARIANT_FIXTURE_MATRIX
+            json.dump(swift_obj, open(swift, "w"))
+            assert main(argv) == 2 and not os.path.exists(bp)
+            # 一份完整声明可服务两个 lanes；不推导裸 lane 的矩阵。
+            json.dump(swift_obj["records"], open(swift, "w"))
+            assert main(argv) == 0 and os.path.exists(bp)
+
+    def t_log_directory_declared_contract():
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            rust, swift = os.path.join(d, "rust"), os.path.join(d, "swift")
+            os.mkdir(rust)
+            os.mkdir(swift)
+            for probe in ALLOWED_PROBES:
+                lane = swift if probe == "swift" else rust
+                with open(os.path.join(lane, probe + ".log"), "w") as f:
+                    for r in _valid_records():
+                        if r["probe"] == probe:
+                            f.write("NAV_PERF " + json.dumps(r) + "\n")
+            open(os.path.join(swift, "time.txt"), "w").write("268435456 maximum resident set size\n")
+            bp = os.path.join(d, "budget.json")
+            argv = ["--phase", "baseline", "--rust-report", rust,
+                    "--swift-report", swift, "--budget", bp]
+            assert main(argv) == 3 and not os.path.exists(bp)
+            json.dump({"expected_matrix": _FIXTURE_MATRIX}, open(os.path.join(rust, "contract.json"), "w"))
+            assert main(argv) == 0 and os.path.exists(bp)
+            assert json.load(open(bp))["expected_matrix"] == _FIXTURE_MATRIX
+
     tests = [
+        ("log_directory_declared_contract", t_log_directory_declared_contract),
+        ("missing_entire_workload_baseline_fails", t_missing_entire_workload_baseline_fails),
+        ("missing_entire_case_baseline_fails", t_missing_entire_case_baseline_fails),
+        ("missing_group_previous_anchor_baseline_fails", t_missing_group_previous_anchor_baseline_fails),
+        ("empty_baseline_fails", t_empty_baseline_fails),
+        ("frozen_matrix_preserved_and_after_contract_changes_fail", t_frozen_matrix_preserved_and_after_contract_changes_fail),
+        ("explicit_contract_required_and_not_narrowed", t_explicit_contract_required_and_not_narrowed),
+        ("cli_matrix_contract_required_and_conflicts_rejected", t_cli_matrix_contract_required_and_conflicts_rejected),
         ("two_operation_variants_complete", t_two_operation_variants_complete),
         ("missing_variant_rounds_and_whole_variant", t_missing_variant_rounds_and_whole_variant),
         ("variant_normalization_and_duplicate", t_variant_normalization_and_duplicate),

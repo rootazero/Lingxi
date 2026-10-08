@@ -131,6 +131,9 @@ struct LxHostInner {
     window_start: u32,
     highlight: u32,
     page_size: u32,
+    /// 精确 view 的有效展示窗宽：0 表示未激活（按 `min(page_size, 45)`）；精确 view
+    /// 激活后为 45，直到组成归零（Escape / Reset / 输入后按键为空）才复位为 0。
+    view_limit: u32,
     /// 最近输入产生的组成展示字段，不保存候选 ID 或 commit。
     /// persist 不改组成；maintain 在组成非空时 Deferred，故导航可直接复用。
     preedit: Vec<engine::PreeditSegment>,
@@ -178,6 +181,11 @@ impl LxHostInner {
         Ok(())
     }
 
+    /// 当前有效展示窗宽：精确 view 激活时 45，否则 `min(page_size, 45)`。
+    fn window_limit(&self) -> u32 {
+        self.view_limit.max(self.page_size.min(45))
+    }
+
     /// 取当前合法高亮，用于把 Space 映射成绝对 Select。
     fn current_selection(&mut self) -> Result<Option<u32>, LxStatus> {
         self.ensure_candidates()?;
@@ -188,7 +196,7 @@ impl LxHostInner {
         if total == 0 || (self.highlight as usize) >= total {
             return Ok(None);
         }
-        let limit = self.page_size.min(45) as usize;
+        let limit = self.window_limit() as usize;
         let start = self.window_start as usize;
         let end = start.saturating_add(limit).min(total);
         if start <= self.highlight as usize && (self.highlight as usize) < end {
@@ -263,7 +271,7 @@ impl LxHostInner {
             persist_hint: self.engine.persist_hint(),
             ..Frame::default()
         };
-        self.publish_frame(&engine_frame, self.page_size.min(45))
+        self.publish_frame(&engine_frame, self.window_limit())
     }
 
     /// `MoveSelection`：把相对增量作用到 `highlight`（绝对下标 [0,total-1]）。
@@ -280,7 +288,7 @@ impl LxHostInner {
         let max = i64::try_from(total - 1).map_err(|_| LxStatus::Internal)?;
         self.highlight = (i64::from(self.highlight) + i64::from(delta)).clamp(0, max) as u32;
 
-        let limit = self.page_size.min(45);
+        let limit = self.window_limit();
         self.window_start = self.window_start.min(max as u32);
         // 窗内逐项移动保持 exact start；仅离开实际窗口时做最小滚动，不按页对齐。
         if self.highlight < self.window_start {
@@ -310,7 +318,7 @@ impl LxHostInner {
 
         let start = self.window_start as usize;
         let end = start
-            .saturating_add(self.page_size.min(45) as usize)
+            .saturating_add(self.window_limit() as usize)
             .min(total);
         let highlight = self.highlight as usize;
         if highlight < start || highlight >= end {
@@ -431,6 +439,7 @@ unsafe fn create_impl(config: *const LxHostConfig) -> Result<*mut LxHost, LxStat
         window_start: 0,
         highlight: 0,
         page_size: cfg.page_size,
+        view_limit: 0,
         preedit: Vec::new(),
         truncated: false,
         cached_candidate_snapshot: None,
@@ -501,6 +510,7 @@ unsafe fn process_impl(
             inner.truncated = false;
             inner.window_start = 0;
             inner.highlight = 0;
+            inner.view_limit = 0;
             let generation = inner.generation;
             let session_id = inner.session_id;
             Ok(inner.store.clear_with(session_id, generation, 0, 0))
@@ -543,7 +553,11 @@ unsafe fn process_impl(
                 inner.window_start = 0;
                 inner.highlight = 0;
             }
-            inner.publish_frame(&engine_frame, inner.page_size.min(45))
+            // 组成归零才退出精确 view；组成变化但非空时保留有效窗宽。
+            if is_escape || inner.engine.keys().is_empty() {
+                inner.view_limit = 0;
+            }
+            inner.publish_frame(&engine_frame, inner.window_limit())
         }
     }
 }
@@ -1089,6 +1103,103 @@ mod tests {
         assert_eq!(unsafe { (*frame).window_start }, 90);
         assert_eq!(unsafe { (*frame).candidate_count }, 7);
         assert_eq!(unsafe { (*frame).highlight }, 96);
+        unsafe { lx_host_destroy(host) };
+    }
+
+    /// 精确 view 激活后（T4 set_view 前以私有字段模拟），有效窗宽保持 45，
+    /// 直到组成归零；旧 kind7 仍按配置 page_size 步进。
+    #[test]
+    fn exact_view_width_survives_refresh_until_composition_clears() {
+        let (_dir, dict) = sample_dict();
+        let host = unsafe { create_host(&config(&dict, None)) };
+        unsafe { feed(host, "hao") };
+        let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+        assert_eq!(inner.page_size, 9);
+        inner.invalidate_candidates();
+        inner.candidate_override = Some(owned_candidates(60));
+        // 模拟一次成功的精确 45 窗：exact start=3、highlight=40（位于 45 窗内、9 窗外）。
+        inner.view_limit = 45;
+        inner.window_start = 3;
+        inner.highlight = 40;
+        inner.publish_frame(&Frame::default(), 45).unwrap();
+        let generation = inner.generation;
+
+        let refresh = unsafe { &*process(host, &event(LX_EV_MOVE_SELECTION, 0)) };
+        assert_eq!(
+            (
+                refresh.window_start,
+                refresh.highlight,
+                refresh.candidate_count,
+                refresh.generation
+            ),
+            (3, 40, 45, generation),
+            "refresh 不得把精确 45 窗缩回 page_size"
+        );
+        let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+        assert_eq!(inner.current_selection().unwrap(), Some(40));
+
+        let moved = unsafe {
+            &*process(
+                host,
+                &LxEvent {
+                    arg1: 1,
+                    ..event(LX_EV_MOVE_SELECTION, 0)
+                },
+            )
+        };
+        assert_eq!(
+            (moved.window_start, moved.highlight, moved.candidate_count),
+            (3, 41, 45),
+            "45 窗内逐项移动不得按 page_size 滚动"
+        );
+        let paged = unsafe {
+            &*process(
+                host,
+                &LxEvent {
+                    arg1: 1,
+                    ..event(LX_EV_MOVE_PAGE, 0)
+                },
+            )
+        };
+        assert_eq!(
+            (paged.window_start, paged.highlight, paged.candidate_count),
+            (12, 41, 45),
+            "kind7 步长仍为配置 page_size，展示窗仍为 45"
+        );
+        let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+        assert_eq!(
+            inner.current_selection().unwrap(),
+            Some(41),
+            "Space 必须映射到绝对 highlight，而非 fallback 0"
+        );
+
+        // 组成归零后恢复配置 page_size。
+        unsafe { process(host, &event(crate::abi::LX_EV_ESCAPE, 0)) };
+        let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+        assert!(inner.engine.keys().is_empty());
+        inner.invalidate_candidates();
+        inner.candidate_override = Some(owned_candidates(60));
+        let cleared = unsafe { &*inner.publish().unwrap() };
+        assert_eq!(
+            (
+                cleared.window_start,
+                cleared.highlight,
+                cleared.candidate_count
+            ),
+            (0, 0, 9)
+        );
+        unsafe { lx_host_destroy(host) };
+    }
+
+    #[test]
+    fn page_size_one_caller_initially_shows_one_candidate() {
+        let (_dir, dict) = sample_dict();
+        let mut cfg = config(&dict, None);
+        cfg.page_size = 1;
+        let host = unsafe { create_host(&cfg) };
+        let frame = unsafe { &*feed(host, "hao") };
+        assert_eq!(frame.candidate_count, 1);
+        assert_eq!(frame.has_more, 1);
         unsafe { lx_host_destroy(host) };
     }
 

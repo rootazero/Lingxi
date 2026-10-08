@@ -151,6 +151,21 @@ public enum CandidateLayoutEngine {
         count > 0 && (count >= maximumCandidateWindow || width + spacing + itemWidth > availableWidth)
     }
 
+    /// 宽度比较的舍入容差（logical point）：`max(1e-9, 量级 × ulpOfOne × 64)`。
+    ///
+    /// 只吸收不同求和次序/等价表达式带来的若干 ulp 差；面板宽度 ≤ 800pt 时恒为 1e-9，
+    /// 远小于任何可测量的文本宽度差，因此不会放行真正超宽的行或单元格。
+    static func widthTolerance(_ magnitude: Double) -> Double {
+        let scale = magnitude.isFinite ? abs(magnitude) : 0
+        return max(1e-9, scale * Double.ulpOfOne * 64)
+    }
+
+    /// 两个有限宽度在舍入容差内视为同一布局度量。
+    static func widthsMatch(_ lhs: Double, _ rhs: Double) -> Bool {
+        guard lhs.isFinite, rhs.isFinite else { return false }
+        return abs(lhs - rhs) <= widthTolerance(max(abs(lhs), abs(rhs)))
+    }
+
     /// 竖排可见窗口：返回包含高亮 `start` 的连续候选绝对下标，最多 `limit` 个。
     ///
     /// - `start` 是**绝对**高亮下标；视口跟随它滚动，并钳制在候选列表边界内，

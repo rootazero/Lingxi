@@ -221,7 +221,7 @@ public enum CandidatePanelLayoutEngine {
         let contentWidth = preferences.horizontalWidth - Double(origin.x) - metrics.trailingInset
         let rowLimit = expanded ? CandidateLayoutEngine.expandedRows : CandidateLayoutEngine.collapsedRows
         guard values.allSatisfy({ $0.isFinite && $0 >= 0 }), metrics.baseLine > 0,
-              contentWidth > 0, contentWidth == viewport.availableWidth,
+              contentWidth > 0, CandidateLayoutEngine.widthsMatch(contentWidth, viewport.availableWidth),
               metrics.horizontalSpacing == viewport.spacing,
               !viewport.rows.isEmpty, viewport.rows.count <= rowLimit,
               viewport.items.count <= CandidateLayoutEngine.maximumCandidateWindow,
@@ -230,21 +230,29 @@ public enum CandidatePanelLayoutEngine {
 
         var cells: [CandidateCell] = []
         var offset = 0
+        let rightEdge = Double(origin.x) + contentWidth
+        let tolerance = CandidateLayoutEngine.widthTolerance(max(contentWidth, viewport.availableWidth))
         for (localRow, row) in viewport.rows.enumerated() {
-            var x = Double(origin.x)
+            // 与行链同序累加 `(used + spacing) + width`，不另起一套求和次序。
+            var used = 0.0
             let y = Double(origin.y) + Double(localRow) * (metrics.baseLine + metrics.itemSpacing)
             for absoluteIndex in row.start..<row.end {
                 guard offset < viewport.items.count else { return empty }
                 let item = viewport.items[offset]
-                guard item.absoluteIndex == absoluteIndex else { return empty }
-                // 超宽单项整格 clip，绝不从一格拆出部分候选或越过右边界。
-                let width = min(item.width, contentWidth)
-                guard width.isFinite, width >= 0,
-                      x + width <= Double(origin.x) + contentWidth else { return empty }
+                guard item.absoluteIndex == absoluteIndex, item.width.isFinite, item.width >= 0 else { return empty }
+                let first = absoluteIndex == row.start
+                let lead = first ? 0 : used + metrics.horizontalSpacing
+                used = lead + item.width
+                // 多项行必须整体装入；容差只吸收舍入，可测量的超宽仍返回空布局。
+                guard first || used <= contentWidth + tolerance else { return empty }
+                let x = Double(origin.x) + lead
+                // 超宽单项整格 clip；舍入级越界收回到右边界内，绝不拆出部分候选。
+                var width = min(item.width, max(rightEdge - x, 0))
+                while width > 0, x + width > rightEdge { width = width.nextDown }
+                guard x + width <= rightEdge else { return empty }
                 cells.append(CandidateCell(absoluteIndex: absoluteIndex, row: localRow,
                                            frame: CGRect(x: x, y: y, width: width, height: metrics.baseLine)))
                 offset += 1
-                x += width + metrics.horizontalSpacing
             }
         }
         guard offset == viewport.items.count else { return empty }

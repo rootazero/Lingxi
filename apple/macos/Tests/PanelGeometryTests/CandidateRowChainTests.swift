@@ -184,6 +184,72 @@ final class CandidateRowChainTests: XCTestCase {
         XCTAssertTrue(mismatch.cells.isEmpty)
     }
 
+    /// 行链按 `(used + spacing) + width` 累加、几何按 `x += width + spacing` 推进；
+    /// 小数宽度恰好贴边时两者可差 1 ulp，不得因此返回空布局。
+    func testFractionalExactFitRowSurvivesAccumulationOrder() throws {
+        let origin = CGPoint(x: 12.4, y: 0)
+        let trailing = 8.1
+        let preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 434.8)
+        let available = 434.8 - 12.4 - trailing
+        let spacing = 0.3
+        let source = items([141.8, 174.4, 67.2, 30.0, 10])
+        // 前提：行链认定前四项恰好装入一行（链自身累加顺序），第五项换行。
+        var used = 141.8
+        for width in [174.4, 67.2, 30.0] { used = used + spacing + width }
+        XCTAssertLessThanOrEqual(used, available)
+        var value = chain(width: available, spacing: spacing)
+        try append(source, to: &value)
+        XCTAssertEqual(value.row(containing: 0), ConfirmedCandidateRow(start: 0, end: 4))
+        let view = try XCTUnwrap(value.viewport(start: 0, highlight: 3, expanded: true))
+        let metrics = CandidateLayoutMetrics(baseLine: 20, itemSpacing: 2, horizontalSpacing: spacing,
+                                             trailingInset: trailing, bottomInset: 4)
+        let layout = CandidatePanelLayoutEngine.layout(viewport: view, preferences: preferences, expanded: true,
+                                                      metrics: metrics, origin: origin)
+        XCTAssertEqual(layout.cells.map(\.absoluteIndex), [0, 1, 2, 3, 4])
+        XCTAssertEqual(layout.cells.map(\.row), [0, 0, 0, 0, 1])
+        XCTAssertTrue(layout.highlightVisible)
+        XCTAssertTrue(layout.cells.allSatisfy { Double($0.frame.maxX) <= 12.4 + available })
+    }
+
+    /// 宿主与几何用不同但数学等价的表达式求可用宽度（差 1 ulp）仍应匹配。
+    func testEquivalentWidthExpressionWithinUlpMatches() throws {
+        let preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 300)
+        let chainWidth = 300 - (10.1 + 0.3)
+        let geometryWidth = 300 - 10.1 - 0.3
+        XCTAssertNotEqual(chainWidth, geometryWidth) // 前提：两个表达式确有舍入差。
+        var value = chain(width: chainWidth, spacing: 0)
+        try append(items([100, 100, 80]), to: &value)
+        let view = try XCTUnwrap(value.viewport(start: 0, highlight: 2, expanded: false))
+        let metrics = CandidateLayoutMetrics(baseLine: 20, itemSpacing: 2, horizontalSpacing: 0,
+                                             trailingInset: 0.3, bottomInset: 4)
+        let layout = CandidatePanelLayoutEngine.layout(viewport: view, preferences: preferences, expanded: false,
+                                                      metrics: metrics, origin: CGPoint(x: 10.1, y: 0))
+        XCTAssertEqual(layout.cells.map(\.absoluteIndex), [0, 1, 2])
+        XCTAssertTrue(layout.cells.allSatisfy { Double($0.frame.maxX) <= 10.1 + geometryWidth })
+    }
+
+    /// 容差只吸收舍入：可测量的宽度差（0.001pt）仍拒绝，真正超宽的行不被放行。
+    func testMeasurableWidthMismatchStillRejected() throws {
+        let preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 300)
+        let contentWidth = 300 - 10.1 - 0.3
+        let metrics = CandidateLayoutMetrics(baseLine: 20, itemSpacing: 2, horizontalSpacing: 0,
+                                             trailingInset: 0.3, bottomInset: 4)
+        // 行链宽 0.001 更宽：两项之和超出几何内容区 0.0005，必须空布局而非越界绘制。
+        var wider = chain(width: contentWidth + 0.001, spacing: 0)
+        try append(items([200, contentWidth - 200 + 0.0005]), to: &wider)
+        XCTAssertEqual(wider.row(containing: 1), ConfirmedCandidateRow(start: 0, end: 2))
+        let view = try XCTUnwrap(wider.viewport(start: 0, highlight: 1, expanded: false))
+        let layout = CandidatePanelLayoutEngine.layout(viewport: view, preferences: preferences, expanded: false,
+                                                      metrics: metrics, origin: CGPoint(x: 10.1, y: 0))
+        XCTAssertTrue(layout.cells.isEmpty)
+        // 行链宽 0.001 更窄同样拒绝：边界不是同一组度量。
+        var narrower = chain(width: contentWidth - 0.001, spacing: 0)
+        try append(items([100, 100]), to: &narrower)
+        let narrowView = try XCTUnwrap(narrower.viewport(start: 0, highlight: 1, expanded: false))
+        XCTAssertTrue(CandidatePanelLayoutEngine.layout(viewport: narrowView, preferences: preferences, expanded: false,
+                                                        metrics: metrics, origin: CGPoint(x: 10.1, y: 0)).cells.isEmpty)
+    }
+
     func testHistoricalTextIsBoundedAndOwnedSliceCanRestoreViewport() throws {
         let source = items(Array(repeating: 70, count: 4096))
         var value = chain()

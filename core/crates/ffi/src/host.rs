@@ -136,6 +136,8 @@ struct LxHostInner {
     #[cfg(test)]
     maintain_override: Option<Result<MaintainOutcome, LxStatus>>,
     #[cfg(test)]
+    candidate_override: Option<Vec<Candidate>>,
+    #[cfg(test)]
     candidate_materialization_count: usize,
 }
 
@@ -148,7 +150,14 @@ impl LxHostInner {
     /// 惰性物化完整候选表；同一稳定段内后续查询只复用这一份快照。
     fn ensure_candidates(&mut self) -> Result<(), LxStatus> {
         if self.cached_candidate_snapshot.is_none() {
-            self.cached_candidate_snapshot = Some(self.engine.candidates(0, usize::MAX));
+            #[cfg(test)]
+            let candidates = self
+                .candidate_override
+                .take()
+                .unwrap_or_else(|| self.engine.candidates(0, usize::MAX));
+            #[cfg(not(test))]
+            let candidates = self.engine.candidates(0, usize::MAX);
+            self.cached_candidate_snapshot = Some(candidates);
             #[cfg(test)]
             {
                 self.candidate_materialization_count =
@@ -190,8 +199,8 @@ impl LxHostInner {
     /// 展示层状态（`window_start` / `highlight` / `generation`）逐次写入帧头；候选内容
     /// 来自同一份完整候选列表 `Engine::candidates(0, usize::MAX)`（绝对下标空间）上的
     /// `[start, end)` 切片，`has_more` 表示切片之后是否仍有候选。其余引擎字段（preedit /
-    /// commit / truncated / persist_hint）原样保留。`window_start` 超出可用窗口时钳到
-    /// `total.saturating_sub(page_size)`（空候选时为 0）。
+    /// commit / truncated / persist_hint）原样保留。非空候选时只把旧 publication 的
+    /// `window_start` 钳到 `total - 1`；合法尾部起点不因当前展示窗口大小被拉回。
     ///
     /// 完整候选列表**只物化一次**：`total` 与窗口都从同一份 `all` 派生，绝不在同一个
     /// `publish_frame` 内二次调用 `Engine::candidates`（`candidate_list` 每次重算全表，
@@ -211,7 +220,7 @@ impl LxHostInner {
         let total = all.len();
         u32::try_from(total).map_err(|_| LxStatus::Internal)?;
         let limit = window_limit as usize;
-        let max_start = total.saturating_sub(limit);
+        let max_start = total.saturating_sub(1);
         let start = (self.window_start as usize).min(max_start);
         self.window_start = u32::try_from(start).map_err(|_| LxStatus::Internal)?;
         if total == 0 {
@@ -417,6 +426,8 @@ unsafe fn create_impl(config: *const LxHostConfig) -> Result<*mut LxHost, LxStat
         cached_candidate_snapshot: None,
         #[cfg(test)]
         maintain_override: None,
+        #[cfg(test)]
+        candidate_override: None,
         #[cfg(test)]
         candidate_materialization_count: 0,
     };
@@ -949,6 +960,206 @@ mod tests {
         inner.ensure_candidates().unwrap();
         assert_eq!(inner.candidate_materialization_count, 2);
         unsafe { lx_host_destroy(host) };
+    }
+
+    // 原创拥有型候选只注入全表物化来源；仍走生产 invalidate / publisher 路径。
+    fn owned_candidates(count: usize) -> Vec<Candidate> {
+        (0..count)
+            .map(|index| Candidate {
+                text: engine::TextRef::Owned(format!("原创候选{index}")),
+                key_span: 3,
+                kind: engine::CandidateKind::Word,
+            })
+            .collect()
+    }
+
+    unsafe fn published_texts(frame: *const LxFrame) -> Vec<String> {
+        let frame = unsafe { &*frame };
+        if frame.candidate_count == 0 {
+            return Vec::new();
+        }
+        // 指针只在当前成功发布的借用期读取，结果立即复制为拥有型文本。
+        unsafe { slice::from_raw_parts(frame.candidates_ptr, frame.candidate_count as usize) }
+            .iter()
+            .map(|candidate| {
+                let bytes = unsafe {
+                    slice::from_raw_parts(candidate.text.ptr, candidate.text.len as usize)
+                };
+                String::from_utf8(bytes.to_vec()).unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn mutator_rematerializes_changed_tail_with_identical_visible_prefix() {
+        let (_dir, dict) = sample_dict();
+        let host = unsafe { create_host(&config(&dict, None)) };
+        let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+        inner.candidate_override = Some(owned_candidates(50));
+        let before = inner.publish().unwrap();
+        let prefix = unsafe { published_texts(before) };
+        let generation = inner.generation;
+        let count = inner.candidate_materialization_count;
+        let mut changed = owned_candidates(51);
+        changed[50].text = engine::TextRef::Owned("原创新尾项".into());
+        inner.candidate_override = Some(changed);
+        inner.maintain_override = Some(Ok(MaintainOutcome::Merged));
+
+        let after = unsafe { maintain_impl(host, 0) }.unwrap();
+        assert_eq!(unsafe { published_texts(after) }, prefix);
+        let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+        assert_eq!(inner.generation, generation + 1);
+        assert_eq!(inner.candidate_materialization_count, count + 1);
+        assert_eq!(inner.cached_candidate_snapshot.as_ref().unwrap().len(), 51);
+        inner.window_start = 6;
+        inner.highlight = 6;
+        let tail = inner.publish_frame(&Frame::default(), 45).unwrap();
+        assert_eq!(unsafe { (*tail).candidate_count }, 45);
+        assert_eq!(unsafe { (*tail).has_more }, 0);
+        assert_eq!(unsafe { published_texts(tail) }[44], "原创新尾项");
+        unsafe { lx_host_destroy(host) };
+    }
+
+    #[test]
+    fn maintain_empty_table_repairs_navigation_and_advances_once() {
+        let (_dir, dict) = sample_dict();
+        let host = unsafe { create_host(&config(&dict, None)) };
+        let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+        inner.candidate_override = Some(owned_candidates(60));
+        inner.window_start = 45;
+        inner.highlight = 49;
+        let before = inner.publish().unwrap();
+        assert_eq!(unsafe { (*before).candidate_count }, 9);
+        let generation = inner.generation;
+        let count = inner.candidate_materialization_count;
+        inner.candidate_override = Some(Vec::new());
+        inner.maintain_override = Some(Ok(MaintainOutcome::Merged));
+
+        let after = unsafe { maintain_impl(host, 0) }.unwrap();
+        let after = unsafe { &*after };
+        assert_eq!(
+            (after.candidate_count, after.window_start, after.highlight),
+            (0, 0, 0)
+        );
+        assert_eq!(after.generation, generation + 1);
+        let inner = unsafe { &*host.cast::<LxHostInner>() };
+        assert_eq!(inner.candidate_materialization_count, count + 1);
+        assert!(inner.cached_candidate_snapshot.as_ref().unwrap().is_empty());
+        unsafe { lx_host_destroy(host) };
+    }
+
+    #[test]
+    fn publisher_preserves_legal_tail_navigation_start() {
+        let (_dir, dict) = sample_dict();
+        let host = unsafe { create_host(&config(&dict, None)) };
+        let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+        inner.page_size = 45;
+        inner.candidate_override = Some(owned_candidates(97));
+        assert!(inner.move_page(2).unwrap());
+        let legal_start = inner.window_start;
+        assert_eq!(
+            legal_start, 52,
+            "尾页 start 应是 total - 45，而不是 45 对齐"
+        );
+        let frame = inner.publish_frame(&Frame::default(), 45).unwrap();
+        assert_eq!(unsafe { (*frame).window_start }, legal_start);
+        assert_eq!(unsafe { (*frame).candidate_count }, 45);
+        assert_eq!(unsafe { (*frame).highlight }, legal_start);
+        assert_eq!(unsafe { (*frame).has_more }, 0);
+        // §3.3 的 publisher 也须保留任意合法 exact start，而不是 45 对齐。
+        inner.window_start = 90;
+        inner.highlight = 96;
+        let frame = inner.publish_frame(&Frame::default(), 45).unwrap();
+        assert_eq!(unsafe { (*frame).window_start }, 90);
+        assert_eq!(unsafe { (*frame).candidate_count }, 7);
+        assert_eq!(unsafe { (*frame).highlight }, 96);
+        unsafe { lx_host_destroy(host) };
+    }
+
+    #[test]
+    fn publisher_repairs_illegal_highlight_into_current_window() {
+        let (_dir, dict) = sample_dict();
+        let host = unsafe { create_host(&config(&dict, None)) };
+        let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+        inner.candidate_override = Some(owned_candidates(97));
+        for highlight in [0, 55, 97, u32::MAX] {
+            inner.window_start = 10;
+            inner.highlight = highlight;
+            let frame = inner.publish_frame(&Frame::default(), 45).unwrap();
+            let frame = unsafe { &*frame };
+            assert_eq!(frame.window_start, 10);
+            assert_eq!(frame.candidate_count, 45);
+            assert_eq!(
+                frame.highlight, 10,
+                "旧非法 high={highlight} 必须修回实际窗内"
+            );
+        }
+        unsafe { lx_host_destroy(host) };
+    }
+
+    #[test]
+    fn persist_normal_error_invalidates_cache_and_advances_once() {
+        let (_dir, dict) = sample_dict();
+        let learn = tempfile::tempdir().unwrap();
+        let blocker = learn.path().join("blocked");
+        let host = unsafe { create_host(&config(&dict, Some(&blocker))) };
+        unsafe { feed(host, "hao") };
+        unsafe { process(host, &event(crate::abi::LX_EV_SPACE, 0)) };
+        unsafe { feed(host, "hao") };
+        // 正常 I/O 错误：加载成功后把学习目录路径变成文件，不注入 panic。
+        std::fs::write(&blocker, "阻止目录创建").unwrap();
+        let inner = unsafe { &*host.cast::<LxHostInner>() };
+        assert!(inner.cached_candidate_snapshot.is_some());
+        let generation = inner.generation;
+        let count = inner.candidate_materialization_count;
+        assert_eq!(unsafe { lx_host_persist(host) }, LxStatus::Internal);
+        let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+        assert_eq!(inner.generation, generation + 1);
+        assert!(inner.cached_candidate_snapshot.is_none());
+        assert_eq!(inner.candidate_materialization_count, count);
+        let refreshed = inner.publish().unwrap();
+        assert_eq!(unsafe { (*refreshed).generation }, generation + 1);
+        assert_eq!(inner.candidate_materialization_count, count + 1);
+        unsafe { lx_host_destroy(host) };
+    }
+
+    #[test]
+    fn maintain_each_outcome_invalidates_cache_and_advances_once() {
+        for outcome in [
+            Ok(MaintainOutcome::Merged),
+            Ok(MaintainOutcome::Deferred),
+            Ok(MaintainOutcome::Unchanged),
+            Err(LxStatus::Internal),
+        ] {
+            let (_dir, dict) = sample_dict();
+            let host = unsafe { create_host(&config(&dict, None)) };
+            let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+            inner.candidate_override = Some(owned_candidates(12));
+            inner.publish().unwrap();
+            let generation = inner.generation;
+            let count = inner.candidate_materialization_count;
+            inner.candidate_override = Some(owned_candidates(13));
+            inner.maintain_override = Some(outcome);
+            let mut out = ptr::null();
+            let status = unsafe { lx_host_maintain(host, 0, &mut out) };
+            assert_eq!(status, outcome.map_or_else(|error| error, |_| LxStatus::Ok));
+            let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+            assert_eq!(inner.generation, generation + 1, "outcome={outcome:?}");
+            if outcome.is_err() {
+                assert!(out.is_null());
+                assert!(inner.cached_candidate_snapshot.is_none());
+                assert_eq!(inner.candidate_materialization_count, count);
+            } else {
+                assert_eq!(unsafe { (*out).generation }, generation + 1);
+                assert_eq!(inner.candidate_materialization_count, count + 1);
+                assert_eq!(inner.cached_candidate_snapshot.as_ref().unwrap().len(), 13);
+            }
+            inner.publish().unwrap();
+            assert_eq!(inner.generation, generation + 1);
+            assert_eq!(inner.candidate_materialization_count, count + 1);
+            assert_eq!(inner.cached_candidate_snapshot.as_ref().unwrap().len(), 13);
+            unsafe { lx_host_destroy(host) };
+        }
     }
 
     #[test]

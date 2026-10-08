@@ -364,6 +364,45 @@ fn space_commits_when_preedit_non_empty() {
 }
 
 #[test]
+fn space_commits_current_absolute_highlight_after_move_selection() {
+    let (_dir, dict) = sample_dict();
+    let cfg = config(&dict, None, 1, 0);
+    let host = create_host(&cfg);
+    let initial = feed_chars(host, "hao");
+    let first = unsafe { candidate_texts(initial) };
+    let moved = process(host, &event(LX_EV_MOVE_SELECTION, 0, 1));
+    assert_eq!(unsafe { (*moved).highlight }, 1);
+    assert_eq!(unsafe { (*moved).window_start }, 1);
+    let selected = unsafe { candidate_texts(moved) };
+    assert_ne!(selected, first, "目标候选必须与 Select(0) 可区分");
+    let committed = process(host, &event(LX_EV_SPACE, 0, 0));
+    let commit = String::from_utf8(unsafe { read_bytes((*committed).commit) }).unwrap();
+    assert_eq!(commit, selected[0]);
+    assert_eq!(unsafe { (*committed).candidate_count }, 0);
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn reset_empty_state_still_advances_generation_once() {
+    let (_dir, dict) = sample_dict();
+    let host = create_host(&config(&dict, None, 9, 0));
+    let before = process(host, &event(LX_EV_MOVE_SELECTION, 0, 0));
+    assert_eq!(unsafe { (*before).candidate_count }, 0);
+    let mut generation = unsafe { (*before).generation };
+    for _ in 0..2 {
+        let reset = process(host, &event(LX_EV_RESET, 0, 0));
+        let reset = unsafe { &*reset };
+        assert_eq!(reset.generation, generation + 1);
+        assert_eq!(
+            (reset.candidate_count, reset.window_start, reset.highlight),
+            (0, 0, 0)
+        );
+        generation = reset.generation;
+    }
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
 fn reset_clears_composition_and_frame() {
     let (_dir, dict) = sample_dict();
     let cfg = config(&dict, None, 9, 0);

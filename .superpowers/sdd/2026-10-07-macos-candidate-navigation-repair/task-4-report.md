@@ -413,3 +413,7 @@ git status               → On branch impl/macos-candidate-navigation-repair
 - 测试 36/36 通过（decode 12 / layout 14 / slice 10）
 - `git diff HEAD^ --check` exit=0，无冲突
 - guard 内存门禁 4 GiB OK
+
+## 8. Record correction — commit provenance
+
+后续核对修正第 2 节的来源表述：`20237724917ec74d21d762764df60e56de36b9f5` 是在 integration 工作树中、以 `8de87291dc04c47a83614f86046dd3030c550cb5` 为父提交直接产生的修复提交；它不是从 `/Volumes/TBU4/Workspace/Lingxi-nav-t4` cherry-pick 得到的。T4 专用 worktree 仍停在 `274170c6599790402acca207b3f7d861b24ee0fb`，未包含这 13 行修复。integration 的真实代码链为 `7410ac36cb2349e00e4ddca1d78b0f0c0c24f1e4` → `8de87291dc04c47a83614f86046dd3030c550cb5` → `20237724917ec74d21d762764df60e56de36b9f5` → `e520e50`；C1 修复本身及 36/36 guard 测试仍已在 integration 验证。main `/Volumes/TBU4/Workspace/Lingxi` 未修改。

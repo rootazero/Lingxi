@@ -100,6 +100,20 @@ let package = Package(
         // Task 4：候选面板纯值几何、主题与点击→选择映射（Reduce Motion / 浅深色）。
         .testTarget(name: "PanelGeometryTests", dependencies: ["CandidatePanelController", "HostSupport"]),
 
+        // Task 8：候选导航协调器纯值测试（payload 身份、可见过滤、revision 递增、
+        // 横排不做 45 对齐、stale 抛错等）；真实 IMK 客户端注入由 T9 补齐。
+        .testTarget(
+            name: "NavigationTests",
+            dependencies: [
+                "HostSupport",
+                "RustHostBridge",
+                "CandidatePanelController",
+                "InputController",
+                "ClientSession",
+                "KeyEventNormalizer"
+            ]
+        ),
+
         // Task 1：候选导航性能 baseline 探针（真实 FFI 帧 + 纯 Swift 布局压力）。
         // 测量测试默认跳过（`LINGXI_NAV_PERF_MEASURE=1` 才执行，等价 Rust 侧 `--ignored` 门）；
         // `baseline.json` 是测量记录而非资源，生成后在 exclude 中显式排除。

@@ -42,6 +42,18 @@ public final class InputController: IMKInputController {
     private var frameGate = FrameGate()
     /// 词库不可用提示是否已在本会话展示（避免每键重复弹出）。
     private var dictionaryUnavailableNotified = false
+    /// 横排候选导航协调器（Task 8）；`bridge == nil` 时为 `nil`。
+    private let navigation: CandidateNavigationCoordinator?
+    /// 当帧快照 generation（供协调器在 ``navigate`` / ``reconcile`` 校验）。
+    /// `hostContext.sync` 读；写入由 ``process`` / ``apply`` 路径负责。
+    private var lastAppliedGeneration: UInt64 = 0
+    /// 当帧快照的 candidate / layout revision（供协调器在 ``navigate`` / ``reconcile``
+    /// 校验；这两个值由本控制器在 `apply` 与 `invalidate*` 路径管理）。
+    private var lastAppliedCandidateRevision: UInt64 = 0
+    private var lastAppliedLayoutRevision: UInt64 = 0
+    /// 面板与协调器上下文（Task 8）；session 变化时由 ``setSessionContext`` 同步。
+    private var panelContext: CandidatePanelContext?
+    private var navigationMeasurement: CandidateNavigationMeasurement?
 
     public override init!(server: IMKServer!, delegate: Any!, client: Any!) {
         // IMK 在主线程构造控制器；面板因此可以在主线程创建。
@@ -64,6 +76,7 @@ public final class InputController: IMKInputController {
         }
         self.bridge = bridge
         self.bridgeError = bridgeError
+        self.navigation = bridge.map { CandidateNavigationCoordinator(bridge: $0) }
 
         super.init(server: server, delegate: delegate, client: client)
 
@@ -84,15 +97,60 @@ public final class InputController: IMKInputController {
         NotificationCenter.default.removeObserver(self)
     }
 
-    /// 候选面板点击（绝对下标，经通知桥）→ 与按键路径共用的 D1 消费管线。
+    /// 候选面板点击（payload，经通知桥）→ 与按键路径共用的消费管线。
     @objc private func candidatePanelDidSelect(_ notification: Notification) {
         guard let sender = notification.object as? CandidatePanelController, sender === panel else {
             return
         }
-        guard let index = CandidatePanelSelection.absoluteIndex(from: notification.userInfo) else {
+        guard let payload = CandidatePanelSelection.payload(from: notification.userInfo) else {
             return
         }
-        selectCandidate(index: index)
+        selectCandidate(payload: payload)
+    }
+
+    /// 候选面板点击（payload）入口（§7.4 / Task 8）。
+    ///
+    /// payload 携带 activation / handleIdentity / generation / candidateRevision /
+    /// layoutRevision / absoluteIndex；协调器据此判定 stale 与可见性。
+    /// 与按键路径共用同一套消费策略：消费但不写文档（stale / 边界 / 不可见）。
+    @discardableResult
+    public func selectCandidate(payload: CandidateSelectionPayload) -> Bool {
+        guard bridge != nil else { return false }
+        // payload 的 generation / revision 必须与本控制器当前 frame 一致；不一致按
+        // stale 处理，消费但不写文档。
+        let panel = self.panel
+        let visible = MainActor.assumeIsolated { panel.visibleSnapshot }
+        guard payload.activation == sessionCounter,
+              payload.handleIdentity == navigation?.handleIdentity,
+              payload.generation == lastAppliedGeneration,
+              payload.candidateRevision == lastAppliedCandidateRevision,
+              payload.layoutRevision == lastAppliedLayoutRevision,
+              let visible,
+              visible.payload(forAbsolute: payload.absoluteIndex) == payload else {
+            return true
+        }
+        // T9 handoff：这里暂时只复用 process(.select)；尚未实现原子 query→select
+        // transaction、完整客户端身份校验及独立显示闸门。提交仍只有 apply 一条路径。
+        let nowMs = Self.monotonicMilliseconds()
+        return process(.select(index: payload.absoluteIndex, nowMs: nowMs),
+                       nowMs: nowMs,
+                       client: hostContext.sync { session?.client })
+    }
+
+    /// 重置协调器会话上下文（每次 ``activateServer`` 由 `IMKInputController` 调用）。
+    private func resetNavigationContext() {
+        guard let navigation, bridge != nil else { return }
+        hostContext.sync { navigation.setActivation(sessionCounter) }
+        let handleIdentity: UInt64 = navigation.handleIdentity
+        let context = CandidatePanelContext(
+            activation: sessionCounter,
+            handleIdentity: handleIdentity
+        )
+        let panel = self.panel
+        MainActor.assumeIsolated {
+            panel.setSessionContext(context)
+        }
+        self.panelContext = context
     }
 
     public override func activateServer(_ sender: Any!) {
@@ -111,6 +169,7 @@ public final class InputController: IMKInputController {
                 session = created
             }
         }
+        resetNavigationContext()
     }
 
     /// 固定顺序（§5）：发 Reset → 忽略返回帧 → 清 marked text → 隐藏面板 → 持久化。
@@ -164,14 +223,16 @@ public final class InputController: IMKInputController {
 
         // bridge 之前的路由分派（spec §5）：只有引擎事件允许进入 Rust。
         // 走 `dispatch`（显式携带引擎事件的分派决策）：`.passToClient` /
-        // `.panelDirective` 分支在编译期即不可能调用 `RustHostBridge.process`，
-        // 只有 `.engine` 允许跨 FFI。
+        // `.panelDirective` / `.candidateAction` 分支在编译期即不可能调用
+        // `RustHostBridge.process`，只有 `.engine` 允许跨 FFI。
         switch semantic.dispatch {
         case .passToClient:
             // 交还应用：不发 Rust、不消费。
             return false
         case .panelDirective(let directive):
             return handlePanelDirective(directive)
+        case .candidateAction(let action):
+            return handleCandidateAction(action, nowMs: nowMs, client: sender as? any IMKTextInput)
         case .engine(let engineEvent):
             return process(engineEvent, nowMs: nowMs, client: sender as? any IMKTextInput)
         }
@@ -186,21 +247,155 @@ public final class InputController: IMKInputController {
     /// 消费规则（Task 4）：
     /// - 仅当面板处于**横排**且状态确实会变化时才消费（收起需已展开，展开需已收起）；
     /// - 竖排、或状态不变（重复按同一键）时**交还**，返回 `false`；
-    /// - 无论是否消费，都**不**触碰 Rust 状态。
+    /// - 无论是否消费，都不提交文本或改写 marked text。
     ///
-    /// 展开 / 收起只改 Swift 展示层：不写 marked text、不产生新帧、不发 bridge。
+    /// 展开 / 收起只更新候选显示；必要时 query / setView 补整行，不写客户端。
     ///
     /// - Returns: 是否消费该按键。
     private func handlePanelDirective(_ directive: CandidatePanelDirective) -> Bool {
         // 面板为 @MainActor：在 IMK 已处于主线程的回调中同步求值。
         let panel = self.panel
-        return MainActor.assumeIsolated {
+        let consumed = MainActor.assumeIsolated {
             switch directive {
-            case .collapse:
-                return panel.collapseCandidates()
-            case .expand:
-                return panel.expandCandidates()
+            case .collapse: return panel.collapseCandidates()
+            case .expand: return panel.expandCandidates()
             }
+        }
+        if consumed, let navigation, let visible = MainActor.assumeIsolated({ panel.visibleSnapshot }) {
+            _ = runNavigation(navigation, delta: 0, visible: visible, nowMs: Self.monotonicMilliseconds(),
+                              client: hostContext.sync { session?.client })
+        }
+        return consumed
+    }
+
+    /// 横排候选导航 / 选择键（Task 8）入口：`.candidateRow` / `.candidateSlot`。
+    ///
+    /// 在 bridge 之前截获，绝不调用 `RustHostBridge.process`（`isFFIEncodable == false`）。
+    /// 行为：
+    /// - 协调器未就绪（`bridge == nil`）⇒ 不消费；
+    /// - 配置未完成 / 协调器抛 stale ⇒ 消费但**不**写文档（边界按 §6.3）；
+    /// - 正常路径 ⇒ 调 `bridge.setView` 并仅显示最终视口，不进入提交管线。
+    ///
+    /// - Returns: 是否消费（**不**代表写文档：边界 stale 也算消费）。
+    private func handleCandidateAction(
+        _ action: SemanticEvent,
+        nowMs: UInt64,
+        client: (any IMKTextInput)?
+    ) -> Bool {
+        guard let navigation else { return false }
+        let panel = self.panel
+        let visible = MainActor.assumeIsolated { panel.visibleSnapshot }
+        guard let visible else {
+            // 布局失效后只刷新候选，不重放本次选择 / 导航键。
+            if let frame = MainActor.assumeIsolated({ panel.currentFrame }), let client {
+                displayCandidates(frame: frame, client: client,
+                    showsComposition: SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure()).panelShowsCompositionText)
+            }
+            return true
+        }
+        switch action {
+        case let .candidateRow(delta, _):
+            if MainActor.assumeIsolated({ panel.layoutPreferences.orientation == .vertical }) {
+                return process(.movePage(delta: delta, nowMs: nowMs), nowMs: nowMs, client: client)
+            }
+            return runNavigation(navigation, delta: delta, visible: visible, nowMs: nowMs, client: client)
+        case let .candidateSlot(slot, _):
+            guard let payload = visible.payload(forSlot: slot) else { return true }
+            return selectCandidate(payload: payload)
+        case .candidateCollapse, .candidateExpand, .passthrough,
+             .char, .backspace, .space, .enter, .escape, .select,
+             .moveSelection, .movePage, .reset:
+            // 不应到达；其它分支由语义事件层排除。
+            return false
+        }
+    }
+
+    /// 导航仅更新帧 / 视口 / 显示；边界或 stale 消费但绝不写客户端。
+    private func runNavigation(
+        _ navigation: CandidateNavigationCoordinator,
+        delta: Int16,
+        visible: VisibleCandidateSnapshot,
+        nowMs: UInt64,
+        client: (any IMKTextInput)?
+    ) -> Bool {
+        let panel = self.panel
+        let expanded = MainActor.assumeIsolated { panel.isExpanded }
+        guard let measurement = navigationMeasurement,
+              let total = hostContext.sync({ navigation.total }),
+              let current = MainActor.assumeIsolated({ panel.navigationMeasurement(total: total) }) else { return true }
+        if current != measurement {
+            if let frame = MainActor.assumeIsolated({ panel.currentFrame }), let client {
+                displayCandidates(frame: frame, client: client,
+                    showsComposition: SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure()).panelShowsCompositionText)
+            }
+            return true
+        }
+        do {
+            let result = try hostContext.sync {
+                try navigation.navigate(delta: delta, snapshot: visible, expanded: expanded,
+                                        measure: Self.measure(using: measurement))
+            }
+            if let result {
+                applyNavigation(frame: result.frame, viewport: result.viewport,
+                    visible: visibleSnapshot(frame: result.frame, indices: result.viewport.items.map(\.absoluteIndex)),
+                    numberMetrics: measurement.numberMetrics, client: client)
+            }
+        } catch {
+            // stale / 边界 / 无法测量均不重放、不写客户端。
+        }
+        return true
+    }
+
+    /// T8 仅应用导航的最终显示帧；不处理 commit / marked text / persist。
+    /// T9 在此接显示接受闸门，选择提交仍交给唯一的 apply 管线。
+    private func applyNavigation(
+        frame: FrameSnapshot,
+        viewport: CandidateViewport,
+        visible: VisibleCandidateSnapshot,
+        numberMetrics: StableNumberMetrics?,
+        client: (any IMKTextInput)?
+    ) {
+        let policy = SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure())
+        guard let client else { return }
+        let cursor = cursorRect(for: client, markedLength: (frame.markedText as NSString).length)
+        let showsComposition = policy.panelShowsCompositionText
+        let panel = self.panel
+        MainActor.assumeIsolated {
+            guard showsComposition, !(frame.preedit.isEmpty && frame.candidates.isEmpty) else {
+                panel.hide()
+                return
+            }
+            panel.show(
+                frame: frame,
+                viewport: viewport,
+                visible: visible,
+                numberMetrics: numberMetrics,
+                cursorRect: cursor,
+                targetScreen: Self.screen(containing: cursor)
+            )
+        }
+
+        // 更新本控制器记录以供下次 payload 校验
+        lastAppliedGeneration = frame.generation
+        lastAppliedCandidateRevision = navigation?.candidateRevision ?? 0
+        lastAppliedLayoutRevision = navigation?.layoutRevision ?? 0
+    }
+
+    private static func measure(using values: CandidateNavigationMeasurement) -> @Sendable (CandidateItem, UInt32) throws -> CandidateLayoutItem {
+        { item, absolute in
+            guard let width = StableNumberMetrics.cellWidth(text: item.text,
+                fontPostScriptName: values.fontName, fontSize: values.fontSize, numberMetrics: values.numberMetrics) else {
+                throw CandidateNavigationError.unavailableLayout
+            }
+            return CandidateLayoutItem(absoluteIndex: absolute, text: item.text, width: width, keySpan: item.keySpan)
+        }
+    }
+
+    private func visibleSnapshot(frame: FrameSnapshot, indices: [UInt32]) -> VisibleCandidateSnapshot {
+        hostContext.sync {
+            VisibleCandidateSnapshot(activation: sessionCounter, handleIdentity: navigation?.handleIdentity ?? 0,
+                generation: frame.generation, candidateRevision: navigation?.candidateRevision ?? 0,
+                layoutRevision: navigation?.layoutRevision ?? 0, absoluteIndices: indices, highlight: frame.highlight)
         }
     }
 
@@ -245,6 +440,14 @@ public final class InputController: IMKInputController {
         let changed = hostContext.sync { frameGate.shouldConsume(frame) }
         guard changed else { return false }
 
+        hostContext.sync {
+            switch semantic {
+            case .moveSelection, .movePage:
+                navigation?.rebase(generation: frame.generation)
+            default:
+                navigation?.invalidateCandidates()
+            }
+        }
         apply(frame: frame, client: client)
         return true
     }
@@ -260,6 +463,7 @@ public final class InputController: IMKInputController {
     private func resetEngine(nowMs: UInt64) {
         let frame = bridge?.process(.reset(nowMs: nowMs))
         frameGate.reset(to: frame)
+        navigation?.invalidateCandidates()
     }
 
     /// 应用一个有效帧（§7.1：先 commit，再把 Pending/Raw 写为 marked text）。
@@ -296,26 +500,66 @@ public final class InputController: IMKInputController {
             )
         }
 
-        // 3) 候选面板。
-        //    `NSScreen` 非 `Sendable`，只在主线程闭包内解析（AppKit 展示 API 本就在主线程）。
-        let cursor = cursorRect(for: client, markedLength: markedLength)
-        let panel = self.panel
-        let showsComposition = policy.panelShowsCompositionText
-        MainActor.assumeIsolated {
-            guard showsComposition, !(frame.preedit.isEmpty && frame.candidates.isEmpty) else {
-                panel.hide()
-                return
-            }
-            panel.show(
-                frame: frame,
-                cursorRect: cursor,
-                targetScreen: Self.screen(containing: cursor)
-            )
-        }
+        // 3) 最终显示帧可由 setView 推进 generation；不能在显示后以旧帧覆盖它。
+        lastAppliedGeneration = frame.generation
+        lastAppliedCandidateRevision = navigation?.candidateRevision ?? 0
+        lastAppliedLayoutRevision = navigation?.layoutRevision ?? 0
+        displayCandidates(frame: frame, client: client, showsComposition: policy.panelShowsCompositionText)
 
         // 4) 落盘提示（异步/空闲语义由 Rust 侧决定；此处只在提示时落一次）。
         if frame.persistHint != 0 {
             hostContext.sync { try? bridge?.persist() }
+        }
+
+    }
+
+    /// 候选入口统一建立真实布局；查询不触及文档，导航结果也不再次进入 apply。
+    private func displayCandidates(frame: FrameSnapshot, client: any IMKTextInput, showsComposition: Bool) {
+        let panel = self.panel
+        guard showsComposition, !frame.candidates.isEmpty else {
+            MainActor.assumeIsolated { panel.hide() }
+            hostContext.sync { navigation?.hide() }
+            return
+        }
+        guard let navigation, let bridge else { return }
+        let cursor = cursorRect(for: client, markedLength: (frame.markedText as NSString).length)
+        let horizontal = MainActor.assumeIsolated {
+            panel.beginCompositionIfNeeded()
+            return panel.layoutPreferences.orientation == .horizontal
+        }
+        if !horizontal {
+            // 竖排仍用旧窗口，但数字、鼠标、AX 绑定实际绘出的九项。
+            MainActor.assumeIsolated { panel.show(frame: frame, cursorRect: cursor, targetScreen: Self.screen(containing: cursor)) }
+            let indices = MainActor.assumeIsolated { panel.visibleAbsoluteIndices }
+            let visible = visibleSnapshot(frame: frame, indices: indices)
+            MainActor.assumeIsolated { panel.show(frame: frame, cursorRect: cursor, targetScreen: Self.screen(containing: cursor), visible: visible) }
+            return
+        }
+        do {
+            let total = try hostContext.sync {
+                try navigation.total ?? bridge.querySlice(expectedGeneration: frame.generation, start: 0, limit: 1).total
+            }
+            guard let values = MainActor.assumeIsolated({ panel.navigationMeasurement(total: total) }) else {
+                throw CandidateNavigationError.unavailableLayout
+            }
+            try hostContext.sync {
+                if let previous = navigationMeasurement, previous != values { navigation.invalidateLayout() }
+                try navigation.configure(availableWidth: values.availableWidth, spacing: values.spacing)
+            }
+            navigationMeasurement = values
+            let snapshot = visibleSnapshot(frame: frame, indices: [])
+            let expanded = MainActor.assumeIsolated { panel.isExpanded }
+            let result = try hostContext.sync {
+                try navigation.reconcile(highlight: frame.highlight, snapshot: snapshot, expanded: expanded,
+                                         measure: Self.measure(using: values))
+            }
+            guard let result else { throw CandidateNavigationError.invalidSlice }
+            applyNavigation(frame: result.frame, viewport: result.viewport,
+                visible: visibleSnapshot(frame: result.frame, indices: result.viewport.items.map(\.absoluteIndex)),
+                numberMetrics: values.numberMetrics, client: client)
+        } catch {
+            // 不生成零宽占位或以 FFI 的 45 项冒充可见集合。
+            MainActor.assumeIsolated { panel.hide() }
         }
     }
 

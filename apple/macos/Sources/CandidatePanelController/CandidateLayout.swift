@@ -73,10 +73,14 @@ public struct CandidateLayoutItem: Equatable, Sendable {
     /// 已测量的候选宽度（logical point）。
     public let width: Double
 
-    public init(absoluteIndex: UInt32, text: String, width: Double) {
+    /// 原候选覆盖的按键数；布局不改写词条身份。
+    public let keySpan: Int
+
+    public init(absoluteIndex: UInt32, text: String, width: Double, keySpan: Int = 0) {
         self.absoluteIndex = absoluteIndex
         self.text = text
         self.width = width
+        self.keySpan = keySpan
     }
 }
 

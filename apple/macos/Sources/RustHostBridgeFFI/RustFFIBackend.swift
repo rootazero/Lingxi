@@ -73,6 +73,9 @@ public final class RustFFIBackend: HostBackend {
     // MARK: - HostBackend
 
     public func process(_ event: SemanticEvent) throws -> FrameSnapshot {
+        guard event.isFFIEncodable else {
+            throw BridgeError.from(status: BridgeStatus.invalidEvent, stage: BridgeStage.event)
+        }
         guard let handle else { throw Self.destroyed() }
         var raw = Self.encode(event)
         var frame: UnsafePointer<LxFrame>?
@@ -237,6 +240,12 @@ public final class RustFFIBackend: HostBackend {
             // `InputController` 在 bridge 前截获，且 `RustHostBridge.process` 会
             // 提前拒绝；此处保留与 `.passthrough` 相同的空事件编码作防御，若有人
             // 绕过路由直接调用 backend，Rust 会以 INVALID_EVENT 拒绝。
+            raw.kind = UInt32(LX_EV_NONE)
+        case .candidateRow, .candidateSlot:
+            // 候选行/选择键（Task 8）：同样没有对应的 `LX_EV_*` 标签，绝不跨 FFI。
+            // `isFFIEncodable == false`，`RustHostBridge.process` 已在最外层拒绝；
+            // 此处编码为 `LX_EV_NONE` 仅作显式防御，绕过路由调用将以 INVALID_EVENT
+            // 触发 `BridgeError(status: invalidEvent)`，调用方按边界 no-op 处理。
             raw.kind = UInt32(LX_EV_NONE)
         }
         return raw

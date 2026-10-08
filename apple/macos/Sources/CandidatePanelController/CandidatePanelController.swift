@@ -3,52 +3,66 @@ import Foundation
 import HostSupport
 import RustHostBridge
 
-/// 候选点击的**跨隔离域**通知契约（§7.4）。
+/// 候选点击的**跨隔离域**通知契约（§7.4 / Task 8）。
 ///
 /// 面板在主线程 `mouseDown` 触发点击后，只发布一条携带**面板自身**（`object`）与
-/// **绝对候选下标**（`userInfo`）的通知；``InputController`` 以 selector 观察者接收。
-/// 这样闭包只需捕获 `@MainActor` 面板（隐式 `Sendable`），**不**捕获非 `Sendable`
-/// 的 `InputController`——避免 Swift 6 region isolation 的 data-race 诊断，也无需
-/// `@unchecked Sendable`。
+/// ``CandidateSelectionPayload``（`userInfo`）的通知；``InputController`` 以
+/// selector 观察者接收。这样闭包只需捕获 `@MainActor` 面板（隐式 `Sendable`），
+/// **不**捕获非 `Sendable` 的 `InputController`——避免 Swift 6 region isolation
+/// 的 data-race 诊断，也无需 `@unchecked Sendable`。
 ///
 /// 该类型为无隔离的纯命名空间，便于在非主线程的接线代码里引用常量。
 public enum CandidatePanelSelection {
     /// 面板发布的选择通知名。
     public static let notificationName = Notification.Name("Lingxi.CandidatePanelSelection")
-    /// `userInfo` 中绝对候选下标的键（值为 `NSNumber` 承载的 `UInt32`）。
-    public static let absoluteIndexKey = "absoluteIndex"
+    /// `userInfo` 中选择负载的键（值为 ``CandidateSelectionPayload``）。
+    public static let payloadKey = "payload"
 
-    /// 从通知 `userInfo` 解出绝对候选下标。
-    public static func absoluteIndex(from userInfo: [AnyHashable: Any]?) -> UInt32? {
-        (userInfo?[absoluteIndexKey] as? NSNumber)?.uint32Value
+    /// 从通知 `userInfo` 解出选择负载。
+    public static func payload(from userInfo: [AnyHashable: Any]?) -> CandidateSelectionPayload? {
+        userInfo?[payloadKey] as? CandidateSelectionPayload
     }
 }
 
-/// 候选窗口控制器（Task 4：真实现）。
+/// 候选窗口控制器（Task 4：真实现；Task 8：可见快照 + payload 派发）。
 ///
 /// ## 范围
 /// - 自绘的非激活 `NSPanel`（`nonactivatingPanel`，不成为 key window；键盘焦点始终
 ///   留在 ``InputController``，§7.4）；
 /// - 定位取自 ``CandidateGeometry``（光标下方优先，不足时上方，clamp 到
 ///   `NSScreen.visibleFrame`，支持多屏与 Space）；
-/// - 点击候选归一化为绝对下标的 ``onSelect``；
+/// - 点击候选归一化为 ``CandidateSelectionPayload`` 的 ``onSelect``；
 /// - 以 AX element 暴露候选文字 / 序号 / 选中态，**不依赖** panel 是否为 key window（§8）。
 ///
 /// ## 主线程
 /// 所有 `NSPanel` / AppKit 操作必须在主线程；该类整体 `@MainActor`。
 @MainActor
 public final class CandidatePanelController {
-    /// 面板点击某候选后回调其**绝对**下标（§7.4）。
+    /// 面板点击某候选后回调 ``CandidateSelectionPayload``（§7.4 / Task 8）。
     ///
-    /// 类型标注为 `@MainActor`：回调在主线程（`mouseDown`）触发，宿主接线时
-    /// 捕获的非 `Sendable` 控制器因此不会跨隔离域发送（Swift 6 严格并发）。
-    public var onSelect: (@MainActor (UInt32) -> Void)? {
+    /// 回调在主线程（`mouseDown` / AX press）触发；payload 已绑定当帧的可见集合与
+    /// session / handle identity，调用方据此判定 stale 与可见性。类型标注为
+    /// `@MainActor`：宿主接线时捕获的非 `Sendable` 控制器因此不会跨隔离域发送
+    /// （Swift 6 严格并发）。
+    public var onSelect: (@MainActor (CandidateSelectionPayload) -> Void)? {
         didSet { listView.onSelect = onSelect }
     }
 
     private var panel: CandidatePanel?
-    private let listView = CandidateListView()
+    private let listViewStorage = CandidateListView()
     private var lastFrame: FrameSnapshot?
+    /// 最近一次 ``show(frame:viewport:visible:numberMetrics:cursorRect:targetScreen:)``
+    /// 留下的视口几何（Task 8）；隐藏或布局输入改变立即清空。
+    private var lastViewport: CandidateViewport?
+    /// 当帧可见快照（Task 8）：所有按下路径（mouse / AX / future sources）
+    /// 都从此读取并派生 payload；构造时锁定 activation / handleIdentity /
+    /// generation / candidateRevision / layoutRevision，避免跨帧借用。
+    private var lastVisible: VisibleCandidateSnapshot?
+    /// 当帧已注入的 T5 全表稳定编号度量（Task 8）。
+    private var lastNumberMetrics: StableNumberMetrics?
+    /// 会话上下文（Task 8）：activation / handleIdentity，构造 ``VisibleCandidateSnapshot``
+    /// 时写入。
+    private var sessionContext: CandidatePanelContext?
     private var theme: CandidateTheme
     /// 最近一次定位使用的锚点（光标矩形 + 目标屏），供展开/收起后重新定位复用。
     private var lastAnchor: (cursorRect: NSRect, targetScreen: NSScreen?)?
@@ -62,6 +76,7 @@ public final class CandidatePanelController {
     /// 横/竖排与横排固定宽度（§3）。改动即时重算已显示面板的布局。
     public var layoutPreferences: CandidateLayoutPreferences {
         didSet {
+            if oldValue != layoutPreferences { clearVisibleLayout() }
             listView.preferences = layoutPreferences
             refreshIfVisible()
         }
@@ -94,32 +109,60 @@ public final class CandidatePanelController {
         self.layoutPreferences = initial
         self.listView.theme = theme
         self.listView.preferences = initial
+        self.listView.panel = self
     }
 
     /// 安装「点击 → 通知」桥：把 ``onSelect`` 设为只发布通知的闭包。
     ///
-    /// 闭包仅捕获 `@MainActor` 面板自身（隐式 `Sendable`）与值类型下标，不捕获任何
+    /// 闭包仅捕获 `@MainActor` 面板自身（隐式 `Sendable`）与值类型 payload，不捕获任何
     /// 非 `Sendable` 控制器，因此在本 `@MainActor` 方法内构造是数据竞争安全的。
     /// 宿主用 selector 观察者按 `object`（本面板）接收，再走各自的消费管线。
     public func installSelectNotificationBridge() {
-        onSelect = { [weak self] index in
+        onSelect = { [weak self] payload in
             guard let self else { return }
             NotificationCenter.default.post(
                 name: CandidatePanelSelection.notificationName,
                 object: self,
-                userInfo: [CandidatePanelSelection.absoluteIndexKey: index]
+                userInfo: [CandidatePanelSelection.payloadKey: payload]
             )
         }
     }
 
+    /// 注入会话上下文（Task 8）：包含 `activation` 与 `handleIdentity`，供 `show(...)`
+    /// 时构造 ``VisibleCandidateSnapshot``。
+    public func setSessionContext(_ context: CandidatePanelContext) {
+        sessionContext = context
+    }
+
+    /// 当前可见快照（Task 8）；隐藏后为 nil，旧 mouse / AX payload 不再可派发。
+    public var visibleSnapshot: VisibleCandidateSnapshot? { lastVisible }
+
+    /// 只把字体与几何的纯值送到宿主队列；AppKit 对象不进入测量闭包。
+    public func navigationMeasurement(total: UInt32) -> CandidateNavigationMeasurement? {
+        beginCompositionIfNeeded()
+        let scale = Double(lastAnchor?.targetScreen?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1)
+        guard let metrics = StableNumberMetrics.measure(total: total, font: theme.font, scale: scale) else { return nil }
+        return CandidateNavigationMeasurement(fontName: theme.font.fontName, fontSize: Double(theme.font.pointSize),
+            numberMetrics: metrics, availableWidth: layoutPreferences.horizontalWidth - Double(theme.contentInsets.left + theme.contentInsets.right),
+            spacing: Double(CandidateListView.horizontalSpacing), scale: scale)
+    }
+
+    public var visibleAbsoluteIndices: [UInt32] { listView.currentLayout()?.cells.map(\.absoluteIndex) ?? [] }
+
+    /// 当前已注入的视口（Task 8）。
+    public var currentViewport: CandidateViewport? { lastViewport }
+
+    /// 当前已注入的全表稳定编号度量（Task 8）。
+    public var currentNumberMetrics: StableNumberMetrics? { lastNumberMetrics }
+
     /// 最近一次收到的帧；供渲染与测试观察。
     public var currentFrame: FrameSnapshot? { lastFrame }
 
+    /// 反查入口（Task 8）：AX element 通过此获取列表视图作为 parent。
+    /// Swift 6 严格并发下候选面板整体 `@MainActor`，`listView` 内部访问也限主线程。
+    var listView: CandidateListView { self.listViewStorage }
+
     /// 当前候选 revision 的**真实**全表 total（spec §6）；未知时为 `nil`。
-    ///
-    /// `FrameSnapshot` 不携带 total；真实值由 T7 `CandidateSliceSnapshot.total`
-    /// 经 T8 协调器按 candidate revision 写入（新 revision 先写 total 再 show/update）。
-    /// 未知且 `hasMore` 时编号列不伪造上界，退回整批 L1 列（见 ``StableNumberMetrics/layoutTotal``）。
     public var candidateTotal: UInt32? {
         get { listView.candidateTotal }
         set {
@@ -128,20 +171,59 @@ public final class CandidatePanelController {
         }
     }
 
-    /// 显示/更新候选面板。
+    /// 显示/更新候选面板（Task 8 完整版本）。
+    ///
+    /// `viewport` / `visible` / `numberMetrics` 由 ``CandidateNavigationCoordinator``
+    /// 提供：调用方一次性传入当帧的视口几何与可见集合与 T5 度量，面板不再自行重排
+    /// prefix；横排绘制只走 `viewport.rows` 与 `viewport.items`。
     ///
     /// 首次展示（hidden → visible）标志新组合开始，此时按 spec §3 重新读取
     /// ``CandidateLayoutPreferences``；同一组合内的后续 `show` 不重读。
-    public func show(frame: FrameSnapshot, cursorRect: NSRect, targetScreen: NSScreen?) {
+    ///
+    /// 调用方负责保证 `visible.activation / handleIdentity / candidateRevision /
+    /// layoutRevision` 与本面板上下文一致，否则按下路径将派生 stale payload。
+    public func show(
+        frame: FrameSnapshot,
+        viewport: CandidateViewport,
+        visible: VisibleCandidateSnapshot,
+        numberMetrics: StableNumberMetrics?,
+        cursorRect: NSRect,
+        targetScreen: NSScreen?
+    ) {
+        beginCompositionIfNeeded()
+        lastFrame = frame
+        lastViewport = viewport
+        lastVisible = visible
+        lastNumberMetrics = numberMetrics
+        listView.message = nil
+        listView.snapshot = frame
+        listView.viewport = viewport
+        listView.visibleSnapshot = visible
+        listView.numberMetrics = numberMetrics
+        present(cursorRect: cursorRect, targetScreen: targetScreen)
+    }
+
+    /// 显示/更新候选面板（Task 8 之前的兼容入口）。
+    ///
+    /// 竖排与旧测试入口；未显式提供 visible 时清除旧选择快照。
+    public func show(frame: FrameSnapshot, cursorRect: NSRect, targetScreen: NSScreen?, visible: VisibleCandidateSnapshot? = nil) {
         beginCompositionIfNeeded()
         lastFrame = frame
         listView.message = nil
         listView.snapshot = frame
+        // 竖排保留旧布局，但仍绑定其实际可见集合。
+        lastViewport = nil
+        lastVisible = visible
+        lastNumberMetrics = nil
+        listView.viewport = nil
+        listView.visibleSnapshot = visible
+        listView.numberMetrics = nil
         present(cursorRect: cursorRect, targetScreen: targetScreen)
     }
 
     /// 用新帧更新已显示的面板内容；若面板尚未显示则不做任何事。
     public func update(frame: FrameSnapshot) {
+        clearVisibleLayout()
         lastFrame = frame
         listView.message = nil
         listView.snapshot = frame
@@ -152,17 +234,31 @@ public final class CandidatePanelController {
     /// 显示一条非敏感的宿主提示（例如「词库不可用」，§9.4）。
     /// 不写 marked text、不消费按键。
     public func showMessage(_ message: String, cursorRect: NSRect, targetScreen: NSScreen?) {
+        clearVisibleLayout()
         listView.snapshot = nil
         listView.message = message
         present(cursorRect: cursorRect, targetScreen: targetScreen)
     }
 
     /// 隐藏候选面板。展开状态与组合边界一并清除（§5：本次组合结束）。
+    ///
+    /// 清除可选择集合；仅保留 lastFrame 供调试观察。
     public func hide() {
+        clearVisibleLayout()
+        listView.snapshot = nil
         listView.message = nil
         isExpanded = false
         isComposing = false
         panel?.orderOut(nil)
+    }
+
+    private func clearVisibleLayout() {
+        lastVisible = nil
+        lastViewport = nil
+        lastNumberMetrics = nil
+        listView.visibleSnapshot = nil
+        listView.viewport = nil
+        listView.numberMetrics = nil
     }
 
     // MARK: - 组合边界（§3）
@@ -191,9 +287,6 @@ public final class CandidatePanelController {
     // MARK: - 展开 / 收起（§4.1）
 
     /// 该指令在当前布局/状态下是否可被面板消费（§5）。
-    ///
-    /// 竖排不消费任何方向键：`[` / `]` 交还给系统。横排仅在状态会改变时消费
-    /// （收起仅在已展开时、展开仅在已收起时），因此重复按同一键不被吞掉。
     public func directiveIsConsumable(_ directive: CandidatePanelDirective) -> Bool {
         CandidatePanelDirectiveRouting.consumes(
             directive,
@@ -236,9 +329,6 @@ public final class CandidatePanelController {
     }
 
     /// 在面板可见时按最新状态重算尺寸并重绘。
-    ///
-    /// 用于展开/收起（§4.1）：只改 Swift 展示层，**不**触碰 Rust 状态，也不请求
-    /// 新帧。尺寸变化后用最近一次锚点重新定位，保证面板仍贴合光标。
     private func refreshIfVisible() {
         guard let panel, panel.isVisible else { return }
         refresh(panel: panel, cursorRect: lastAnchor?.cursorRect, targetScreen: lastAnchor?.targetScreen)
@@ -265,7 +355,6 @@ public final class CandidatePanelController {
             )
             panel.setFrame(placement.frame, display: false)
         }
-        // 无光标矩形时保持当前 frame（例如 update 路径）。
     }
 
     private func makePanel() -> CandidatePanel {
@@ -285,6 +374,17 @@ public final class CandidatePanelController {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.contentView = listView
         return panel
+    }
+
+    // MARK: - AX 选择派发（Task 8）
+
+    /// 公开供 ``CandidateAccessibilityElement`` 调用的 payload 发送通道
+    /// （AX press 路径）。仅主线程调用。
+    @discardableResult
+    func dispatchSelection(_ payload: CandidateSelectionPayload) -> Bool {
+        guard lastVisible?.payload(forAbsolute: payload.absoluteIndex) == payload else { return false }
+        onSelect?(payload)
+        return true
     }
 }
 
@@ -325,7 +425,23 @@ final class CandidateListView: NSView {
     var candidateTotal: UInt32? {
         didSet { needsDisplay = true }
     }
-    var onSelect: (@MainActor (UInt32) -> Void)?
+    /// 当帧视口（Task 8）：由 ``CandidatePanelController`` 在 `show(...)` 写入；
+    /// 列表绘制优先按 `viewport.items` 排版，不自行重排 prefix。
+    var viewport: CandidateViewport? {
+        didSet { needsDisplay = true }
+    }
+    /// 当帧可见集合（Task 8）。
+    var visibleSnapshot: VisibleCandidateSnapshot? {
+        didSet { needsDisplay = true }
+    }
+    /// T5 全表稳定编号度量（Task 8）。
+    var numberMetrics: StableNumberMetrics? {
+        didSet { needsDisplay = true }
+    }
+    /// 反向引用面板（Task 8）：AX element 重建与可见集合派生需要面板本身。
+    weak var panel: CandidatePanelController?
+
+    var onSelect: (@MainActor (CandidateSelectionPayload) -> Void)?
 
     override var isFlipped: Bool { true }
 
@@ -353,7 +469,7 @@ final class CandidateListView: NSView {
     // MARK: 布局
 
     /// 当前帧的布局；无候选时为 `nil`。
-    private func currentLayout() -> CandidatePanelLayout? {
+    func currentLayout() -> CandidatePanelLayout? {
         guard let snapshot, !snapshot.candidates.isEmpty else { return nil }
         return layout(for: snapshot, column: resolveNumberColumn(for: snapshot))
     }
@@ -368,6 +484,10 @@ final class CandidateListView: NSView {
             trailingInset: Double(insets.right),
             bottomInset: Double(insets.bottom)
         )
+        if let viewport, preferences.orientation == .horizontal {
+            return CandidatePanelLayoutEngine.layout(viewport: viewport, preferences: preferences,
+                expanded: expanded, metrics: metrics, origin: CGPoint(x: insets.left, y: contentTop))
+        }
         return CandidatePanelLayoutEngine.layout(
             items: layoutItems(for: snapshot, column: column),
             highlight: snapshot.highlight,
@@ -391,7 +511,7 @@ final class CandidateListView: NSView {
     /// 可用时用全表稳定 metrics；否则退 L1：以**整批**标签、编号同一 attributes 测出
     /// 一次列宽，测量与绘制共用，缺字体度量时用同字体安全上界，不 NaN→0。
     func resolveNumberColumn(for snapshot: FrameSnapshot) -> NumberColumn {
-        resolveNumberColumn(for: snapshot, metrics: stableNumberMetrics(for: snapshot))
+        resolveNumberColumn(for: snapshot, metrics: numberMetrics ?? stableNumberMetrics(for: snapshot))
     }
 
     /// 同上，但显式给定 metrics（测试可注入 `nil` 走 L1）。
@@ -452,9 +572,6 @@ final class CandidateListView: NSView {
     }
 
     /// 当前帧的全表稳定编号度量；真实 total 未知或字体度量不可用时为 `nil`（回退 L1）。
-    ///
-    /// total 只取真实值（``StableNumberMetrics/layoutTotal``），**不以 `UInt32.max`
-    /// 或 batch 推断伪造**。scale 取窗口 backing 因子，未挂载时退主屏、再退 1。
     func stableNumberMetrics(for snapshot: FrameSnapshot) -> StableNumberMetrics? {
         guard let total = StableNumberMetrics.layoutTotal(
             knownTotal: candidateTotal,
@@ -514,7 +631,6 @@ final class CandidateListView: NSView {
                 at: NSPoint(x: cell.frame.minX, y: cell.frame.minY),
                 color: theme.annotationColor
             )
-            // 超出单元格宽度的文本尾部截断（§4）；点击命中仍以整格为准。
             let textRect = NSRect(
                 x: cell.frame.minX + numberColumn,
                 y: cell.frame.minY,
@@ -533,7 +649,12 @@ final class CandidateListView: NSView {
         let point = convert(event.locationInWindow, from: nil)
         // 命中结果已是**绝对**下标（含换行后的换算），无需再次转换。
         guard let layout = currentLayout(), let cell = layout.cell(at: point) else { return }
-        onSelect?(cell.absoluteIndex)
+        // 优先从可见集合派生 payload（Task 8）；若面板经旧入口 show 而无
+        // `visibleSnapshot`，按 stale 处理（不发 payload）。
+        if let visible = visibleSnapshot,
+           let payload = visible.payload(forAbsolute: cell.absoluteIndex) {
+            onSelect?(payload)
+        }
     }
 
     // MARK: 辅助
@@ -599,6 +720,18 @@ final class CandidateListView: NSView {
     // MARK: 辅助功能（AX）
 
     override func accessibilityChildren() -> [Any]? {
+        // Task 8：优先走 viewport + visible 派发的可 press AX element；
+        // 旧路径（无 viewport / visible）退回只读 staticText（不参与选择）。
+        if let layout = currentLayout(), let visible = visibleSnapshot, let panel = panel {
+            return layout.cells.compactMap { cell -> CandidateAccessibilityElement? in
+                guard let payload = visible.payload(forAbsolute: cell.absoluteIndex) else { return nil }
+                let element = CandidateAccessibilityElement(panel: panel, payload: payload)
+                element.setAccessibilityLabel("\(numberLabel(cell.absoluteIndex)) \(text(for: cell.absoluteIndex))")
+                element.setAccessibilitySelected(cell.absoluteIndex == visible.highlight)
+                element.setAccessibilityFrame(screenRect(for: cell.frame))
+                return element
+            }
+        }
         guard let snapshot, let layout = currentLayout() else { return [] }
         return layout.cells.map { cell in
             let element = NSAccessibilityElement()
@@ -614,5 +747,50 @@ final class CandidateListView: NSView {
     private func screenRect(for rect: CGRect) -> CGRect {
         let windowRect = convert(rect, to: nil)
         return window?.convertToScreen(windowRect) ?? windowRect
+    }
+}
+
+/// 主线程提取的测量输入；不持有 NSFont / NSScreen / 面板。
+public struct CandidateNavigationMeasurement: Equatable, Sendable {
+    public let fontName: String
+    public let fontSize: Double
+    public let numberMetrics: StableNumberMetrics
+    public let availableWidth: Double
+    public let spacing: Double
+    public let scale: Double
+}
+
+/// 会话上下文（Task 8）：从 `InputController` 注入到面板；用于在 `show(...)` 时
+/// 构造 ``VisibleCandidateSnapshot`` 的 `activation` / `handleIdentity` 字段。
+public struct CandidatePanelContext: Equatable, Sendable {
+    public let activation: UInt64
+    public let handleIdentity: UInt64
+    public init(activation: UInt64, handleIdentity: UInt64) {
+        self.activation = activation
+        self.handleIdentity = handleIdentity
+    }
+}
+
+/// AX 选择元素（Task 8）：持有 ``CandidateSelectionPayload``，`accessibilityPerformPress()`
+/// 复用同 payload 通道；其余属性按 `staticText` 角色呈现（保留可读性与选中态）。
+@MainActor
+final class CandidateAccessibilityElement: NSAccessibilityElement {
+    private nonisolated let press: @MainActor @Sendable () -> Bool
+
+    init(panel: CandidatePanelController, payload: CandidateSelectionPayload) {
+        self.press = { [weak panel] in
+            panel?.dispatchSelection(payload) ?? false
+        }
+        super.init()
+        self.setAccessibilityRole(.staticText)
+        self.setAccessibilityLabel("候选 \(payload.absoluteIndex + 1)")
+        self.setAccessibilityParent(panel.listView)
+    }
+
+    /// AX press：VoiceOver / 自动化测试触发；与 `mouseDown` 共用同一条 `onSelect` 通道。
+    override func accessibilityPerformPress() -> Bool {
+        // AppKit 的 AX override 为 nonisolated；非主线程请求不能同步进入 UI。
+        guard Thread.isMainThread else { return false }
+        return MainActor.assumeIsolated { [press] in press() }
     }
 }

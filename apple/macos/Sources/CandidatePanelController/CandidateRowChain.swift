@@ -113,6 +113,10 @@ public struct CandidateRowChain: Equatable, Sendable {
         return confirmed[position]
     }
 
+    /// 确认行集合（Task 8）：按构造顺序返回所有已确认的行区间。供协调器计算
+    /// 当前行下标、目标行下标，**不**用于绘制（绘制走 `viewport`）。
+    public var confirmedRows: [ConfirmedCandidateRow] { confirmed }
+
     public func viewport(start: UInt32, highlight: UInt32, expanded: Bool) -> CandidateViewport? {
         guard let offset = recentItems.firstIndex(where: { $0.absoluteIndex == start }) else { return nil }
         return viewport(start: start, highlight: highlight, expanded: expanded, items: Array(recentItems[offset...]))

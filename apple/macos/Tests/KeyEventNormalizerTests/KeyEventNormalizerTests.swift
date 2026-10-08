@@ -114,8 +114,8 @@ final class KeyEventNormalizerTests: XCTestCase {
         for (keyCode, index) in table {
             XCTAssertEqual(
                 normalize(stroke(keyCode, chars: "\(index + 1)"), composition: true),
-                .select(index: index, nowMs: now),
-                "数字键 \(index + 1) 有组成时应归一化为 Select(index: \(index))"
+                .candidateSlot(slot: UInt8(index), nowMs: now),
+                "数字键 \(index + 1) 有组成时应归一化为可见槽位 \(index)"
             )
         }
     }
@@ -349,11 +349,11 @@ final class KeyEventNormalizerTests: XCTestCase {
     func testMinusAndEqualMovePageWithComposition() {
         XCTAssertEqual(
             normalize(stroke(KC.minus, chars: "-"), composition: true),
-            .movePage(delta: -1, nowMs: now)
+            .candidateRow(delta: -1, nowMs: now)
         )
         XCTAssertEqual(
             normalize(stroke(KC.equal, chars: "="), composition: true),
-            .movePage(delta: 1, nowMs: now)
+            .candidateRow(delta: 1, nowMs: now)
         )
     }
 

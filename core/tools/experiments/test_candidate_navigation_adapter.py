@@ -16,7 +16,8 @@ class AdapterTests(unittest.TestCase):
     def setUpClass(cls):
         cls.raw = (adapter.read_records(ROOT / ".local/nav-perf/engine/engine-final.log")
                    + adapter.read_records(ROOT / "core/tools/experiments/artifacts/2026-10-07-ffi-navigation/full.log")
-                   + adapter.read_records(ROOT / ".local/nav-perf/swift/layout-records.jsonl"))
+                   + adapter.read_records(ROOT / ".local/nav-perf/swift/layout-records.jsonl")
+                   + adapter.read_records(ROOT / "core/tools/experiments/artifacts/2026-10-08-swiftffi-navigation/records.reassembled.log"))
 
     def report(self, records):
         # 故意不补 suite RSS；测试缺失证据的拒绝门。
@@ -26,7 +27,8 @@ class AdapterTests(unittest.TestCase):
     def test_complete_raw_slice_inventory(self):
         result = adapter.inventory(self.raw)
         self.assertTrue(result["ok"], result["errors"])
-        self.assertEqual([result["summary"][p]["records"] for p in ("engine", "ffi", "swift")], [75, 60, 720])
+        self.assertEqual([result["summary"][p]["records"] for p in ("engine", "ffi", "swift", "swiftffi")],
+                         [75, 60, 720, 60])
         self.assertEqual(result["summary"]["swift"]["timed_sample_counts"], 3600000)
         # Swift memory 观察是同批采样边界，不得算第二批独立 timing。
         self.assertEqual(result["summary"]["swift"]["record_sample_counts"], 7200000)
@@ -39,8 +41,11 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual(normalized["raw_record"], raw)
             for field in ("source_commit", "source_tree_sha256", "fixture_sha256", "actual_total",
                           "fixture_entry_count", "sample_count", "warmup_count", "round", "category",
-                          "probe", "operation", "timing_ns", "memory"):
+                          "operation", "timing_ns", "memory"):
                 self.assertEqual(normalized[field], raw[field])
+            # 只有 swift 真实 FFI 切片的 producer 角色被规范化为 swiftffi；raw 值在 raw_record 保留。
+            expected_probe = "swiftffi" if raw["case_id"].startswith("swiftffi-") else raw["probe"]
+            self.assertEqual(normalized["probe"], expected_probe)
             for key, value in raw["metadata"].items():
                 self.assertEqual(normalized["metadata"][key], value)
 
@@ -53,12 +58,15 @@ class AdapterTests(unittest.TestCase):
         self.assertTrue(any("missing rounds" in e for e in runner.validate(errors).errors))
 
     def test_entire_category_missing_fails(self):
-        records = [r for r in self.raw if r["probe"] != "ffi"]
+        # swiftffi 也是 real-FFI；整类缺失必须同时去掉两个 producer。
+        only_host = [r for r in self.raw if r["probe"] != "ffi"]
+        self.assertTrue(adapter.inventory(only_host)["errors"])
+        records = [r for r in self.raw if r["category"] != "real-FFI"]
         self.assertFalse(adapter.inventory(records)["ok"])
         self.assertIn("missing required category real-FFI", runner.validate(self.report(records)).errors)
 
     def test_missing_forward_variant_not_covered_by_previous(self):
-        records = [r for r in self.raw if not (r["probe"] == "swift" and
+        records = [r for r in self.raw if not (r["category"] == "synthetic-layout" and
                    r["metadata"]["measured_operation"] == "forward")]
         errors = runner.validate(self.report(records)).errors
         self.assertTrue(any("missing required variant 'forward'" in e for e in errors))
@@ -101,6 +109,10 @@ class AdapterTests(unittest.TestCase):
                       runner.validate(report).errors)
         report["swift_suite_peak_rss"] = {"bytes": 1037303808, "metric": "maximum resident set size",
                                           "scope": "swift_suite_aggregate", "source": "time.txt"}
+        self.assertIn("swiftffi suite peak RSS missing/invalid (time-swiftffi.txt maximum resident set size)",
+                      runner.validate(report).errors)
+        report["swiftffi_suite_peak_rss"] = {"bytes": 331186176, "metric": "maximum resident set size",
+                                             "scope": "swiftffi_suite_aggregate", "source": "time-swiftffi.txt"}
         self.assertTrue(runner.validate(report).ok, runner.validate(report).errors)
         budget = runner.freeze(report)
         self.assertTrue(runner.compare(report, budget).ok)
@@ -116,18 +128,18 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual(row["workload"], row["case_id"])
             observed.add((row["workload"], row["case_id"], row["operation"], runner._variant(row)))
         self.assertEqual(set(expected), observed)
-        self.assertEqual(len(expected), 171)
+        self.assertEqual(len(expected), 171 + 12)
 
     def test_missing_memory_variant_cannot_shrink_contract(self):
-        rows = [r for r in self.raw if not (r["probe"] == "swift" and r["operation"] == "memory"
+        rows = [r for r in self.raw if not (r["category"] == "synthetic-layout" and r["operation"] == "memory"
                 and r["metadata"]["measured_operation"] == "rebuild")]
         errors = runner.validate(self.report(rows)).errors
         self.assertTrue(any("op memory missing required variant 'rebuild'" in e for e in errors))
 
     def test_each_producer_declares_matrix_without_observations(self):
         matrices = adapter.producer_matrices()
-        self.assertEqual(set(matrices), {"engine", "ffi", "swift"})
-        self.assertEqual([len(matrices[p]) for p in ("engine", "ffi", "swift")], [3, 3, 12])
+        self.assertEqual(set(matrices), {"engine", "ffi", "swift", "swiftffi"})
+        self.assertEqual([len(matrices[p]) for p in ("engine", "ffi", "swift", "swiftffi")], [3, 3, 12, 3])
         combined = {}
         for matrix in matrices.values():
             combined.update(matrix)
@@ -173,7 +185,9 @@ class AdapterTests(unittest.TestCase):
             self.assertTrue(audit["raw_inventory"]["ok"])
             self.assertFalse(audit["validate"]["ok"])
             self.assertFalse(audit["freeze"]["ok"])
-            self.assertEqual(set(audit["producer_expected_matrices"]), {"engine", "ffi", "swift"})
+            self.assertEqual(set(audit["producer_expected_matrices"]), {"engine", "ffi", "swift", "swiftffi"})
+            self.assertEqual(audit["status"], "BLOCKED")
+            self.assertIn("swiftffi time log absent; swiftffi suite RSS unproven.", audit["contract_blockers"])
             self.assertEqual(audit["scope_validation"]["engine"]["freeze"]["ok"], False)
             self.assertEqual(set(p.name for p in output.iterdir()), {"rust.json", "swift.json", "audit.json"})
 

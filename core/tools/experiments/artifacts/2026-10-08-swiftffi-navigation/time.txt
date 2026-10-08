@@ -1,0 +1,28 @@
+warning: 'macos': Invalid Exclude '/Volumes/TBU4/Workspace/Lingxi-nav-swift-ffi/apple/macos/Tests/NavigationPerformanceTests/baseline.json': File not found.
+warning: 'macos': Invalid Exclude '/Volumes/TBU4/Workspace/Lingxi-nav-swift-ffi/apple/macos/Tests/NavigationPerformanceTests/baseline.json': File not found.
+Building for production...
+[Computing dependencies]
+[1 / 1]
+[2 / 6] NavigationPerformanceTests-product
+[3 / 7] NavigationPerformanceTests-product
+[6 / 7] NavigationPerformanceTests-product
+[9 / 9] NavigationPerformanceTests-product
+Build complete! (4.34秒)
+     1218.42 real      1199.68 user         8.68 sys
+           331186176  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+              209553  page reclaims
+               43815  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+               11546  voluntary context switches
+             1233586  involuntary context switches
+         20033975303  instructions retired
+          7112134366  cycles elapsed
+           184566768  peak memory footprint

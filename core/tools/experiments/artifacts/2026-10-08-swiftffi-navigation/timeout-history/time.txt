@@ -1,0 +1,143 @@
+warning: 'macos': Invalid Exclude '/Volumes/TBU4/Workspace/Lingxi-nav-swift-ffi/apple/macos/Tests/NavigationPerformanceTests/baseline.json': File not found.
+warning: 'macos': Invalid Exclude '/Volumes/TBU4/Workspace/Lingxi-nav-swift-ffi/apple/macos/Tests/NavigationPerformanceTests/baseline.json': File not found.
+Building for production...
+[Computing dependencies]
+[Planning deferred tasks]
+[3 / 22] HostSupport
+[11 / 29] ClientSession
+[12 / 29] HostSupport
+[20 / 39] RustHostBridge
+[24 / 42] ClientSessionTests-product
+[33 / 47] HostSupportTests-product
+[40 / 55] RustHostBridge
+[41 / 56] RustHostBridgeFFI
+[45 / 59] BridgeTests-product
+[46 / 60] RustHostBridgeFFI
+/Volumes/TBU4/Workspace/Lingxi-nav-swift-ffi/apple/macos/Tests/BridgeTests/BridgeTests.swift:145:13: [1;33mwarning: [1;39mvariable 'bridge' was written to, but never read[0;0m
+[0;36m143 |[0;0m     func testDeinitCallsDestroy() {
+[0;36m144 |[0;0m         let backend = FakeBackend()
+[0;36m145 |[0;0m         var bridge: RustHostBridge? = RustHostBridge(config: config(), queue: queue, backend: backend)
+    [0;36m|[0;0m             `- [1;33mwarning: [1;39mvariable 'bridge' was written to, but never read[0;0m
+[0;36m146 |[0;0m         XCTAssertFalse(backend.destroyed)
+[0;36m147 |[0;0m         bridge = nil
+[52 / 61] BridgeTests-product
+[54 / 61] BridgeTests-product
+[59 / 71] CandidatePanelController
+[62 / 74] InputController
+[66 / 77] InputController
+[71 / 80] InputMethodServer
+[79 / 87] InputMethodServer
+[80 / 88] LingxiHost-product
+[82 / 88] LingxiHost-product
+/Volumes/TBU4/Workspace/Lingxi-nav-swift-ffi/apple/macos/Tests/PanelGeometryTests/PanelGeometryTests.swift:370:9: [1;33mwarning: [1;39mmain actor-isolated property 'suiteName' can not be mutated from a nonisolated context[0;0m
+[0;36m363 |[0;0m @MainActor
+[0;36m364 |[0;0m final class CandidatePanelControllerLifecycleTests: XCTestCase {
+[0;36m365 |[0;0m     private var suiteName: String!
+    [0;36m|[0;0m                 `- [1;39mnote: [1;39mmutation of this property is only permitted within the actor[0;0m
+[0;36m366 |[0;0m     private var defaults: UserDefaults!
+[0;36m367 |[0;0m 
+[0;36m368 |[0;0m     override func setUp() {
+[0;36m369 |[0;0m         super.setUp()
+[0;36m370 |[0;0m         suiteName = "CandidatePanelControllerLifecycleTests.\(UUID().uuidString)"
+    [0;36m|[0;0m         `- [1;33mwarning: [1;39mmain actor-isolated property 'suiteName' can not be mutated from a nonisolated context[0;0m
+[0;36m371 |[0;0m         defaults = UserDefaults(suiteName: suiteName)
+[0;36m372 |[0;0m     }
+
+/Volumes/TBU4/Workspace/Lingxi-nav-swift-ffi/apple/macos/Tests/PanelGeometryTests/PanelGeometryTests.swift:371:9: [1;33mwarning: [1;39mmain actor-isolated property 'defaults' can not be mutated from a nonisolated context[0;0m
+[0;36m364 |[0;0m final class CandidatePanelControllerLifecycleTests: XCTestCase {
+[0;36m365 |[0;0m     private var suiteName: String!
+[0;36m366 |[0;0m     private var defaults: UserDefaults!
+    [0;36m|[0;0m                 `- [1;39mnote: [1;39mmutation of this property is only permitted within the actor[0;0m
+[0;36m367 |[0;0m 
+[0;36m368 |[0;0m     override func setUp() {
+[0;36m369 |[0;0m         super.setUp()
+[0;36m370 |[0;0m         suiteName = "CandidatePanelControllerLifecycleTests.\(UUID().uuidString)"
+[0;36m371 |[0;0m         defaults = UserDefaults(suiteName: suiteName)
+    [0;36m|[0;0m         `- [1;33mwarning: [1;39mmain actor-isolated property 'defaults' can not be mutated from a nonisolated context[0;0m
+[0;36m372 |[0;0m     }
+[0;36m373 |[0;0m 
+
+/Volumes/TBU4/Workspace/Lingxi-nav-swift-ffi/apple/macos/Tests/PanelGeometryTests/PanelGeometryTests.swift:371:44: [1;33mwarning: [1;39mmain actor-isolated property 'suiteName' can not be referenced from a nonisolated context[0;0m
+[0;36m363 |[0;0m @MainActor
+[0;36m364 |[0;0m final class CandidatePanelControllerLifecycleTests: XCTestCase {
+[0;36m365 |[0;0m     private var suiteName: String!
+    [0;36m|[0;0m                 `- [1;39mnote: [1;39mproperty declared here[0;0m
+[0;36m366 |[0;0m     private var defaults: UserDefaults!
+[0;36m367 |[0;0m 
+    [0;36m:[0;0m
+[0;36m369 |[0;0m         super.setUp()
+[0;36m370 |[0;0m         suiteName = "CandidatePanelControllerLifecycleTests.\(UUID().uuidString)"
+[0;36m371 |[0;0m         defaults = UserDefaults(suiteName: suiteName)
+    [0;36m|[0;0m                                            `- [1;33mwarning: [1;39mmain actor-isolated property 'suiteName' can not be referenced from a nonisolated context[0;0m
+[0;36m372 |[0;0m     }
+[0;36m373 |[0;0m 
+
+/Volumes/TBU4/Workspace/Lingxi-nav-swift-ffi/apple/macos/Tests/PanelGeometryTests/PanelGeometryTests.swift:375:9: [1;33mwarning: [1;39mmain actor-isolated property 'defaults' can not be referenced from a nonisolated context[0;0m
+[0;36m364 |[0;0m final class CandidatePanelControllerLifecycleTests: XCTestCase {
+[0;36m365 |[0;0m     private var suiteName: String!
+[0;36m366 |[0;0m     private var defaults: UserDefaults!
+    [0;36m|[0;0m                 `- [1;39mnote: [1;39mproperty declared here[0;0m
+[0;36m367 |[0;0m 
+[0;36m368 |[0;0m     override func setUp() {
+    [0;36m:[0;0m
+[0;36m373 |[0;0m 
+[0;36m374 |[0;0m     override func tearDown() {
+[0;36m375 |[0;0m         defaults.removePersistentDomain(forName: suiteName)
+    [0;36m|[0;0m         `- [1;33mwarning: [1;39mmain actor-isolated property 'defaults' can not be referenced from a nonisolated context[0;0m
+[0;36m376 |[0;0m         defaults = nil
+[0;36m377 |[0;0m         suiteName = nil
+
+/Volumes/TBU4/Workspace/Lingxi-nav-swift-ffi/apple/macos/Tests/PanelGeometryTests/PanelGeometryTests.swift:375:50: [1;33mwarning: [1;39mmain actor-isolated property 'suiteName' can not be referenced from a nonisolated context[0;0m
+[0;36m363 |[0;0m @MainActor
+[0;36m364 |[0;0m final class CandidatePanelControllerLifecycleTests: XCTestCase {
+[0;36m365 |[0;0m     private var suiteName: String!
+    [0;36m|[0;0m                 `- [1;39mnote: [1;39mproperty declared here[0;0m
+[0;36m366 |[0;0m     private var defaults: UserDefaults!
+[0;36m367 |[0;0m 
+    [0;36m:[0;0m
+[0;36m373 |[0;0m 
+[0;36m374 |[0;0m     override func tearDown() {
+[0;36m375 |[0;0m         defaults.removePersistentDomain(forName: suiteName)
+    [0;36m|[0;0m                                                  `- [1;33mwarning: [1;39mmain actor-isolated property 'suiteName' can not be referenced from a nonisolated context[0;0m
+[0;36m376 |[0;0m         defaults = nil
+[0;36m377 |[0;0m         suiteName = nil
+
+/Volumes/TBU4/Workspace/Lingxi-nav-swift-ffi/apple/macos/Tests/PanelGeometryTests/PanelGeometryTests.swift:376:9: [1;33mwarning: [1;39mmain actor-isolated property 'defaults' can not be mutated from a nonisolated context[0;0m
+[0;36m364 |[0;0m final class CandidatePanelControllerLifecycleTests: XCTestCase {
+[0;36m365 |[0;0m     private var suiteName: String!
+[0;36m366 |[0;0m     private var defaults: UserDefaults!
+    [0;36m|[0;0m                 `- [1;39mnote: [1;39mmutation of this property is only permitted within the actor[0;0m
+[0;36m367 |[0;0m 
+[0;36m368 |[0;0m     override func setUp() {
+    [0;36m:[0;0m
+[0;36m374 |[0;0m     override func tearDown() {
+[0;36m375 |[0;0m         defaults.removePersistentDomain(forName: suiteName)
+[0;36m376 |[0;0m         defaults = nil
+    [0;36m|[0;0m         `- [1;33mwarning: [1;39mmain actor-isolated property 'defaults' can not be mutated from a nonisolated context[0;0m
+[0;36m377 |[0;0m         suiteName = nil
+[0;36m378 |[0;0m         super.tearDown()
+
+/Volumes/TBU4/Workspace/Lingxi-nav-swift-ffi/apple/macos/Tests/PanelGeometryTests/PanelGeometryTests.swift:377:9: [1;33mwarning: [1;39mmain actor-isolated property 'suiteName' can not be mutated from a nonisolated context[0;0m
+[0;36m363 |[0;0m @MainActor
+[0;36m364 |[0;0m final class CandidatePanelControllerLifecycleTests: XCTestCase {
+[0;36m365 |[0;0m     private var suiteName: String!
+    [0;36m|[0;0m                 `- [1;39mnote: [1;39mmutation of this property is only permitted within the actor[0;0m
+[0;36m366 |[0;0m     private var defaults: UserDefaults!
+[0;36m367 |[0;0m 
+    [0;36m:[0;0m
+[0;36m375 |[0;0m         defaults.removePersistentDomain(forName: suiteName)
+[0;36m376 |[0;0m         defaults = nil
+[0;36m377 |[0;0m         suiteName = nil
+    [0;36m|[0;0m         `- [1;33mwarning: [1;39mmain actor-isolated property 'suiteName' can not be mutated from a nonisolated context[0;0m
+[0;36m378 |[0;0m         super.tearDown()
+[0;36m379 |[0;0m     }
+[82 / 88] PanelGeometryTests-product
+[87 / 91] PanelGeometryTests-product
+[90 / 93] PanelGeometryTests-product
+[91 / 95] NavigationPerformanceTests-product
+[108 / 109] NavigationPerformanceTests-product
+[111 / 111] NavigationPerformanceTests-product
+[119 / 119] HostSupportTests-product
+[127 / 127] BridgeTests-product
+[128 / 128] LingxiHost-product
+Build complete! (6.34秒)

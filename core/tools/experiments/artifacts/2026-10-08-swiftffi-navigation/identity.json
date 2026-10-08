@@ -1,0 +1,15 @@
+{
+  "source_commit": "a0efb68bac0e6a826c9b38febd52f07efc65bfe0",
+  "source_tree_sha256": "61d0d1ee36ec326abfbe46c6e5754234d4f454a0dcb46f76c98f3791b926d330",
+  "metadata": {
+    "swift_version": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0",
+    "os_version": "27.0.1",
+    "os_build": "26A434",
+    "machine": "Mac16,10",
+    "architecture": "arm64",
+    "build_configuration": "release",
+    "event_timing": null,
+    "ffi_generation": null,
+    "tree_includes_uncommitted": true
+  }
+}

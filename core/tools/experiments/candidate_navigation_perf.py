@@ -70,7 +70,7 @@ WARMUP_COUNT = 100
 SAMPLE_COUNT = 10000
 ROUNDS = (0, 1, 2, 3, 4)
 LEGACY_VARIANTS = (None,)  # 旧记录的明确 variant 集，永不从观测值推导。
-ALLOWED_PROBES = ("engine", "ffi", "swift")
+ALLOWED_PROBES = ("engine", "ffi", "swift", "swiftffi")
 ALLOWED_CATEGORIES = ("real-Engine", "real-FFI", "synthetic-layout")
 ALLOWED_OPERATIONS = (
     "engine_key", "warm_navigation", "cold_publish", "rebuild",
@@ -87,7 +87,8 @@ REQUIRED_OPS = {
 # Each category is produced by exactly one probe role.
 CATEGORY_PROBE = {"real-Engine": "engine", "real-FFI": "ffi", "synthetic-layout": "swift"}
 # 2026-10-07 修订（Swift real-FFI 切片）：swift 探针经真实 FFI + 真实字体布局产出的 real-FFI
-# case 以 case_id 前缀区分；它由 swift 探针独占，ops 与 ffi lane 相同（prefix 参考成本由 real-Engine
+# case 以 case_id 前缀区分；它由独立 producer 角色 swiftffi 独占（与 synthetic swift 不同源码身份，
+# 不得混成同一 producer identity），ops 与 ffi lane 相同（prefix 参考成本由 real-Engine
 # 与 synthetic-layout 覆盖；4096 逐页前向扫描实测约 15h，裁决见 ledger）。其它 real-FFI case 仍只属 ffi。
 SWIFT_FFI_CASE_PREFIX = "swiftffi-"
 SWIFT_FFI_REQUIRED_OPS = ("warm_navigation", "cold_publish", "rebuild", "memory")
@@ -102,7 +103,7 @@ def _required_ops(category, case_id):
 
 
 def _expected_probe(category, case_id):
-    return "swift" if _is_swift_ffi_case(category, case_id) else CATEGORY_PROBE[category]
+    return "swiftffi" if _is_swift_ffi_case(category, case_id) else CATEGORY_PROBE[category]
 # operation -> aggregate report key (timed ops)
 OP_AGG = {
     "engine_key": "engine_key_p99_ns",
@@ -216,6 +217,14 @@ def _find_swift_suite_rss(swift_report_path: str):
     return _parse_time_txt_max_rss(cand)
 
 
+def _find_swiftffi_suite_rss(swift_report_path: str):
+    """swiftffi 测量是独立 xctest 进程；其 RSS 证据是同目录 time-swiftffi.txt。"""
+    p = os.path.abspath(swift_report_path)
+    cand = os.path.join(p, "time-swiftffi.txt") if os.path.isdir(p) \
+        else os.path.join(os.path.dirname(p), "time-swiftffi.txt")
+    return _parse_time_txt_max_rss(cand)
+
+
 # --- aggregation -------------------------------------------------------------
 def _normalize_metadata(metadata) -> dict:
     """本地 Swift adapter：保留原字段，显式映射，不补造测量身份。"""
@@ -285,7 +294,8 @@ def _max_num(old, new):
     return new if old is None else max(old, new)
 
 
-def build_report(records: list, swift_suite_rss_bytes=None, expected_matrix=None) -> dict:
+def build_report(records: list, swift_suite_rss_bytes=None, expected_matrix=None,
+                 swiftffi_suite_rss_bytes=None) -> dict:
     cases = {}
     producers = {}
     for r in records:
@@ -332,7 +342,15 @@ def build_report(records: list, swift_suite_rss_bytes=None, expected_matrix=None
         "records": records,
         "cases": cases,
         "swift_suite_peak_rss": None,
+        "swiftffi_suite_peak_rss": None,
     }
+    if swiftffi_suite_rss_bytes is not None:
+        report["swiftffi_suite_peak_rss"] = {
+            "bytes": swiftffi_suite_rss_bytes,
+            "metric": "maximum resident set size",
+            "scope": "swiftffi_suite_aggregate",
+            "source": "time-swiftffi.txt",
+        }
     if swift_suite_rss_bytes is not None:
         report["swift_suite_peak_rss"] = {
             "bytes": swift_suite_rss_bytes,
@@ -532,6 +550,10 @@ def validate(report) -> Validation:
         s = report.get("swift_suite_peak_rss")
         if not isinstance(s, dict) or not _valid_number(s.get("bytes")) or s.get("bytes") <= 0:
             errors.append("swift suite peak RSS missing/invalid (time.txt maximum resident set size)")
+    if "swiftffi" in probes_present:
+        s = report.get("swiftffi_suite_peak_rss")
+        if not isinstance(s, dict) or not _valid_number(s.get("bytes")) or s.get("bytes") <= 0:
+            errors.append("swiftffi suite peak RSS missing/invalid (time-swiftffi.txt maximum resident set size)")
     return Validation(ok=not errors, errors=sorted(set(errors)))
 
 
@@ -555,6 +577,7 @@ def freeze(baseline) -> dict:
         "memory_peak_retained_bytes": baseline["memory_peak_retained_bytes"],
         "memory_peak_rss_bytes": baseline["memory_peak_rss_bytes"],
         "swift_suite_peak_rss": copy.deepcopy(baseline.get("swift_suite_peak_rss")),
+        "swiftffi_suite_peak_rss": copy.deepcopy(baseline.get("swiftffi_suite_peak_rss")),
         "cases": copy.deepcopy(baseline["cases"]),
     }
     budget["checksum"] = _sha256_hex({k: v for k, v in budget.items() if k != "checksum"})
@@ -624,12 +647,13 @@ def compare(after, budget) -> Validation:
                     av = ascope.get(metric)
                     if bv is not None and (not _is_number(av) or av > bv):
                         errors.append("%s %s %r > budget %r" % (label, metric, av, bv))
-    brss = budget.get("swift_suite_peak_rss")
-    arss = after.get("swift_suite_peak_rss")
-    if isinstance(brss, dict) and _valid_number(brss.get("bytes")):
-        abytes = arss.get("bytes") if isinstance(arss, dict) else None
-        if not _valid_number(abytes) or abytes > brss["bytes"]:
-            errors.append("swift suite peak RSS %r > budget %d" % (abytes, brss["bytes"]))
+    for key, label in (("swift_suite_peak_rss", "swift"), ("swiftffi_suite_peak_rss", "swiftffi")):
+        brss = budget.get(key)
+        arss = after.get(key)
+        if isinstance(brss, dict) and _valid_number(brss.get("bytes")):
+            abytes = arss.get("bytes") if isinstance(arss, dict) else None
+            if not _valid_number(abytes) or abytes > brss["bytes"]:
+                errors.append("%s suite peak RSS %r > budget %d" % (label, abytes, brss["bytes"]))
     return Validation(ok=not errors, errors=errors)
 
 
@@ -665,12 +689,13 @@ def main(argv) -> int:
     if not any(r.get("probe") in ("engine", "ffi") for r in rust_records):
         print("error: rust report contains no engine/ffi producer records", file=sys.stderr)
         return 2
-    if not any(r.get("probe") == "swift" for r in swift_records):
+    if not any(r.get("probe") in ("swift", "swiftffi") for r in swift_records):
         print("error: swift report contains no swift producer records", file=sys.stderr)
         return 2
     suite_rss = _find_swift_suite_rss(args.swift_report)
     report = build_report(rust_records + swift_records, swift_suite_rss_bytes=suite_rss,
-                          expected_matrix=expected_matrix)
+                          expected_matrix=expected_matrix,
+                          swiftffi_suite_rss_bytes=_find_swiftffi_suite_rss(args.swift_report))
     v = validate(report)
     if not v.ok:
         print("error: report invalid:", file=sys.stderr)
@@ -1084,19 +1109,31 @@ def _run_self_tests():
         matrix["synthetic-unit"]["swiftffi-hom128"] = {
             "category": "real-FFI", "operations": {op: [None] for op in swift_ops}}
 
-        def swift_ffi_recs(cid="swiftffi-hom128", probe="swift", ops=swift_ops):
+        def swift_ffi_recs(cid="swiftffi-hom128", probe="swiftffi", ops=swift_ops):
             return [_rec(cid, "real-FFI", op, r, probe=probe, source_commit=SWIFT_LANE_COMMIT,
                          source_tree_sha256=SWIFT_LANE_TREE) for op in ops for r in ROUNDS]
 
-        v = validate(_report(_valid_records() + swift_ffi_recs(), matrix))
+        rep = _report(_valid_records() + swift_ffi_recs(), matrix)
+        v = validate(rep)
+        assert not v.ok and any("swiftffi suite peak RSS" in e for e in v.errors), v.errors
+        rep["swiftffi_suite_peak_rss"] = {"bytes": 300_000_000, "metric": "maximum resident set size",
+                                          "scope": "swiftffi_suite_aggregate", "source": "time-swiftffi.txt"}
+        v = validate(rep)
         assert v.ok, v.errors
+        budget = freeze(rep)
+        assert compare(rep, budget).ok
+        worse = copy.deepcopy(rep)
+        worse["swiftffi_suite_peak_rss"]["bytes"] = 300_000_001
+        assert any("swiftffi suite peak RSS" in e for e in compare(worse, budget).errors)
         # swift 只能产出 swiftffi- 前缀的 real-FFI；ffi 不能冒充 swiftffi-。
         bad = _valid_records() + swift_ffi_recs()
         for r in bad:
             if r["case_id"] == "ffi-hom128":
-                r["probe"] = "swift"
+                r["probe"] = "swiftffi"
                 r["source_commit"], r["source_tree_sha256"] = SWIFT_LANE_COMMIT, SWIFT_LANE_TREE
         assert not validate(_report(bad, matrix)).ok
+        # synthetic swift 角色不能冒充 swiftffi- real-FFI case。
+        assert not validate(_report(_valid_records() + swift_ffi_recs(probe="swift"), matrix)).ok
         bad = _valid_records() + swift_ffi_recs(probe="ffi")
         for r in bad:
             if r["case_id"] == "swiftffi-hom128":

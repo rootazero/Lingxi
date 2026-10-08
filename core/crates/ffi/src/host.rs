@@ -338,6 +338,14 @@ impl LxHostInner {
     }
 }
 
+unsafe fn clear_slice_borrow(host: *mut LxHost) {
+    if !host.is_null() {
+        unsafe {
+            (&mut *host.cast::<LxHostInner>()).slicestore.clear();
+        }
+    }
+}
+
 /// 把 `LxBytes` 读成绝对路径。
 ///
 /// - `len == 0` ⇒ `Ok(None)`（未提供）。
@@ -601,6 +609,7 @@ pub unsafe extern "C" fn lx_host_process(
     event: *const LxEvent,
     out_frame: *mut *const LxFrame,
 ) -> LxStatus {
+    unsafe { clear_slice_borrow(host) };
     if out_frame.is_null() {
         return LxStatus::InvalidArgument;
     }
@@ -680,6 +689,7 @@ pub unsafe extern "C" fn lx_host_query_slice(
     request: *const LxSliceRequest,
     out_slice: *mut *const LxSliceResult,
 ) -> LxStatus {
+    unsafe { clear_slice_borrow(host) };
     if out_slice.is_null() {
         return LxStatus::InvalidArgument;
     }
@@ -769,6 +779,7 @@ pub unsafe extern "C" fn lx_host_set_view(
     request: *const LxViewRequest,
     out_frame: *mut *const LxFrame,
 ) -> LxStatus {
+    unsafe { clear_slice_borrow(host) };
     if out_frame.is_null() {
         return LxStatus::InvalidArgument;
     }
@@ -810,6 +821,7 @@ unsafe fn persist_impl(host: *mut LxHost) -> LxStatus {
 /// `host` 由 [`lx_host_create`] 返回且未销毁；可为 null（返回参数错误）。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lx_host_persist(host: *mut LxHost) -> LxStatus {
+    unsafe { clear_slice_borrow(host) };
     ffi_guard(|| unsafe { persist_impl(host) }, LxStatus::Internal)
 }
 
@@ -854,6 +866,7 @@ pub unsafe extern "C" fn lx_host_maintain(
     now_ms: u64,
     out_frame: *mut *const LxFrame,
 ) -> LxStatus {
+    unsafe { clear_slice_borrow(host) };
     if out_frame.is_null() {
         return LxStatus::InvalidArgument;
     }

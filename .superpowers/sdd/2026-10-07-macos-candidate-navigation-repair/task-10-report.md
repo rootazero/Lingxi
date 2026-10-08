@@ -1,5 +1,8 @@
 # Task 10 报告 — 候选导航 bundle 身份与交付门禁
 
+实现提交：`b43e144 test: verify navigation bundle identity and delivery gates`
+报告提交：`28fb8c6 docs: add T10 task report`
+
 ## 概要
 
 交付了三项 T10 交付物：
@@ -63,8 +66,8 @@ Executed 14 tests, with 29 failures (8 unexpected)
 
 ### 关键 BUG 发现与修复
 
-`grep -q` 在 `pipefail` 下提前退出导致 `strings` 收到 SIGPIPE，在大归档（>1MB）上 20/20 误判缺符号。  
-修复：`strings -a "$1" | grep -Fx "_$SYM" >/dev/null`（`grep -Fx` + `>/dev/null` 替换 `-q`）。  
+`grep -q` 在 `pipefail` 下提前退出导致 `strings` 收到 SIGPIPE，在大归档（>1MB）上 20/20 误判缺符号。
+修复：`strings -a "$1" | grep -Fx "_$SYM" >/dev/null`（`grep -Fx` + `>/dev/null` 替换 `-q`）。
 `testArchiveSymbolCheckSurvivesLargeStringTables` 覆盖了此回归。
 
 ### 回归测试（各 suite 单独运行，guard 下）
@@ -106,8 +109,8 @@ clippy 失败根因：`navigation_perf.rs:509,532,601,650,654` — unneeded_retu
 
 **未运行**（资源 / provenance 门禁）。
 
-现有 integration artifacts（`.local/nav-perf/{rust.json,swift.json,audit.json}`）是 baseline-phase 报告（`audit.json status=BLOCKED t1_complete=False`），包含 `compare_without_legal_budget.ok=False`、多条 `contract_blockers`。  
-T10 未产出 after-phase 报告（`candidate-navigation-after.json` 和 `after.json` 均不存在）。  
+现有 integration artifacts（`.local/nav-perf/{rust.json,swift.json,audit.json}`）是 baseline-phase 报告（`audit.json status=BLOCKED t1_complete=False`），包含 `compare_without_legal_budget.ok=False`、多条 `contract_blockers`。
+T10 未产出 after-phase 报告（`candidate-navigation-after.json` 和 `after.json` 均不存在）。
 不重建 native E2E baseline，不声称 perf gate 通过。
 
 ### 真实 bundle 构建
@@ -118,20 +121,20 @@ T10 未产出 after-phase 报告（`candidate-navigation-after.json` 和 `after.
 error: 缺少 seed.lx: .../core/data/out/seed.lx。请先在 core/ 运行 make seed
 ```
 
-`core/data/` 目录在所有工作树中均不存在，`make seed` 需要 `data/raw/`（语料流水线）。  
+`core/data/` 目录在所有工作树中均不存在，`make seed` 需要 `data/raw/`（语料流水线）。
 build-input-method.sh 中的新增检查均未到达，预期路径正确（archive 符号检查 → swift 构建 → 组装 → manifest → 签名 → verify）。
 
 ### 手工 IMK / native E2E
 
-**未执行**（无安装的 bundle，无签名权限，seed 缺失）。  
+**未执行**（无安装的 bundle，无签名权限，seed 缺失）。
 `jump-46 / bracket / double-submit` 等原生场景尚属未完成项，同 T9 报告中的记录一致。
 
 ---
 
 ## libffi.a 溯源
 
-`core/target/release/libffi.a` 复用自 integration worktree（HEAD `00d8689`，与 t10 HEAD 相同）。  
-sha256: `2fb268c2219b71acf6bc23a7df280ace77e36acc3f545eaf2e4334d3b92221c8`（与 integration 同）。  
+`core/target/release/libffi.a` 复用自 integration worktree（HEAD `00d8689`，与 t10 HEAD 相同）。
+sha256: `2fb268c2219b71acf6bc23a7df280ace77e36acc3f545eaf2e4334d3b92221c8`（与 integration 同）。
 记录于 `.local/t10/reused-libffi.sha256`；非 t10 自行首次构建，但 t10 下 `cargo build -p ffi --release`（guard，rc0）产出相同 hash，可确认一致。
 
 ---

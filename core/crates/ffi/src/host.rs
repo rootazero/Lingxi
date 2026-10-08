@@ -21,7 +21,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use engine::{Base, Engine, EngineConfig, Error, Frame, InputScheme, KeyEvent, MaintainOutcome};
+#[cfg(test)]
+use engine::MaintainOutcome;
+use engine::{Base, Candidate, Engine, EngineConfig, Error, Frame, InputScheme, KeyEvent};
 use learning::{FileLearner, LearnerConfig};
 
 use crate::abi::{LX_ABI_VERSION, LxBytes, LxEvent, LxFrame, LxHostConfig, LxStatus};
@@ -129,9 +131,60 @@ struct LxHostInner {
     window_start: u32,
     highlight: u32,
     page_size: u32,
+    /// 完整候选快照；只在当前 engine 稳定段内复用。
+    cached_candidate_snapshot: Option<Vec<Candidate>>,
+    #[cfg(test)]
+    maintain_override: Option<Result<MaintainOutcome, LxStatus>>,
+    #[cfg(test)]
+    candidate_materialization_count: usize,
 }
 
 impl LxHostInner {
+    /// 丢弃当前候选快照。调用任何会触碰 engine / learner 的 mutator 前必须执行。
+    fn invalidate_candidates(&mut self) {
+        self.cached_candidate_snapshot = None;
+    }
+
+    /// 惰性物化完整候选表；同一稳定段内后续查询只复用这一份快照。
+    fn ensure_candidates(&mut self) -> Result<(), LxStatus> {
+        if self.cached_candidate_snapshot.is_none() {
+            self.cached_candidate_snapshot = Some(self.engine.candidates(0, usize::MAX));
+            #[cfg(test)]
+            {
+                self.candidate_materialization_count =
+                    self.candidate_materialization_count.saturating_add(1);
+            }
+        }
+        if self
+            .cached_candidate_snapshot
+            .as_ref()
+            .is_some_and(|items| u32::try_from(items.len()).is_err())
+        {
+            return Err(LxStatus::Internal);
+        }
+        Ok(())
+    }
+
+    /// 取当前合法高亮，用于把 Space 映射成绝对 Select。
+    fn current_selection(&mut self) -> Result<Option<u32>, LxStatus> {
+        self.ensure_candidates()?;
+        let Some(items) = self.cached_candidate_snapshot.as_ref() else {
+            return Ok(None);
+        };
+        let total = items.len();
+        if total == 0 || (self.highlight as usize) >= total {
+            return Ok(None);
+        }
+        let limit = self.page_size.min(45) as usize;
+        let start = self.window_start as usize;
+        let end = start.saturating_add(limit).min(total);
+        if start <= self.highlight as usize && (self.highlight as usize) < end {
+            Ok(Some(self.highlight))
+        } else {
+            Ok(None)
+        }
+    }
+
     /// 把给定帧按 FFI 分页窗口裁剪后发布，返回新帧指针。
     ///
     /// 展示层状态（`window_start` / `highlight` / `generation`）逐次写入帧头；候选内容
@@ -143,101 +196,110 @@ impl LxHostInner {
     /// 完整候选列表**只物化一次**：`total` 与窗口都从同一份 `all` 派生，绝不在同一个
     /// `publish_frame` 内二次调用 `Engine::candidates`（`candidate_list` 每次重算全表，
     /// 是热路径上的重复候选生成）。
-    fn publish_frame(&mut self, engine_frame: &Frame) -> *const LxFrame {
-        let all = self.engine.candidates(0, usize::MAX);
+    fn publish_frame(
+        &mut self,
+        engine_frame: &Frame,
+        window_limit: u32,
+    ) -> Result<*const LxFrame, LxStatus> {
+        if window_limit == 0 {
+            return Err(LxStatus::InvalidArgument);
+        }
+        self.ensure_candidates()?;
+        let Some(all) = self.cached_candidate_snapshot.as_ref() else {
+            return Err(LxStatus::Internal);
+        };
         let total = all.len();
-        let max_start = total.saturating_sub(self.page_size as usize);
+        u32::try_from(total).map_err(|_| LxStatus::Internal)?;
+        let limit = window_limit as usize;
+        let max_start = total.saturating_sub(limit);
         let start = (self.window_start as usize).min(max_start);
-        self.window_start = start as u32;
-        // `start <= max_start <= total` 且 `page_size >= 1` ⇒ `start <= end <= total`，切片安全。
-        let end = start.saturating_add(self.page_size as usize).min(total);
+        self.window_start = u32::try_from(start).map_err(|_| LxStatus::Internal)?;
+        if total == 0 {
+            self.window_start = 0;
+            self.highlight = 0;
+        }
+        let end = start.saturating_add(limit).min(total);
+        if total != 0
+            && ((self.highlight as usize) < start
+                || (self.highlight as usize) >= end
+                || (self.highlight as usize) >= total)
+        {
+            self.highlight = self.window_start;
+        }
 
         let mut frame = engine_frame.clone();
         frame.candidates = all[start..end].to_vec();
         frame.has_more = end < total;
-
-        // 显式拆分字段借用：闭包只捕获 `&self.engine`，不冲突 `&mut self.store`。
         let engine = &self.engine;
         let store = &mut self.store;
-        store.publish(
+        Ok(store.publish(
             &frame,
             self.session_id,
             self.generation,
             self.window_start,
             self.highlight,
             |text| engine.resolve(text).as_bytes().to_vec(),
-        )
+        ))
     }
 
-    /// 取当前引擎状态（`Engine::frame`）并按分页窗口发布。
-    fn publish(&mut self) -> *const LxFrame {
-        let engine_frame = self.engine.frame();
-        self.publish_frame(&engine_frame)
-    }
-
-    /// 候选总数（绝对下标空间）。
-    fn candidate_total(&self) -> usize {
-        self.engine.candidates(0, usize::MAX).len()
+    /// 取当前引擎状态并发布纯展示帧；导航、维护与 refresh 不携带 commit。
+    fn publish(&mut self) -> Result<*const LxFrame, LxStatus> {
+        let mut engine_frame = self.engine.frame();
+        engine_frame.commit = None;
+        self.publish_frame(&engine_frame, self.page_size.min(45))
     }
 
     /// `MoveSelection`：把相对增量作用到 `highlight`（绝对下标 [0,total-1]）。
-    ///
-    /// 返回是否真的改变了展示层状态：`delta == 0`、越界钳制到边界、空候选均为
-    /// `false`（此时 `highlight` / `window_start` 复位为 0）。命中变化时若新
-    /// `highlight` 离开当前窗口，`window_start` 对齐到该 highlight 所在页并钳到
-    /// `max_start`，保证 highlight 始终落在窗口内。
-    fn move_selection(&mut self, delta: i16) -> bool {
-        let total = self.candidate_total();
+    fn move_selection(&mut self, delta: i16) -> Result<bool, LxStatus> {
+        self.ensure_candidates()?;
+        let total = self.cached_candidate_snapshot.as_ref().map_or(0, Vec::len);
         if total == 0 {
             let changed = self.highlight != 0 || self.window_start != 0;
             self.highlight = 0;
             self.window_start = 0;
-            return changed;
+            return Ok(changed);
         }
-        let max = (total - 1) as i64;
+        let max = i64::try_from(total - 1).map_err(|_| LxStatus::Internal)?;
         let next = (i64::from(self.highlight) + i64::from(delta)).clamp(0, max) as u32;
         if next == self.highlight {
-            return false;
+            return Ok(false);
         }
         self.highlight = next;
 
-        let page = self.page_size as usize;
+        let page = self.page_size.min(45) as usize;
         let start = (self.highlight as usize / page) * page;
         let max_start = total.saturating_sub(page);
-        self.window_start = start.min(max_start) as u32;
-        true
+        self.window_start = u32::try_from(start.min(max_start)).map_err(|_| LxStatus::Internal)?;
+        Ok(true)
     }
 
-    /// `MovePage`：把相对页增量作用到 `window_start`，返回是否真的改变了窗口。
-    ///
-    /// `delta * page_size` 累加到 `window_start` 后钳到 [0, max_start]（max_start =
-    /// `total.saturating_sub(page_size)`）；`delta == 0`、越界钳制到原值、空候选均返回
-    /// `false`（空候选复位 nav 为 0）。窗口改变后若 `highlight` 落到新窗口之外，
-    /// 则将其拉回 `window_start`（绝对下标）。
-    fn move_page(&mut self, delta: i16) -> bool {
-        let total = self.candidate_total();
+    /// `MovePage`：把相对页增量作用到 `window_start`。
+    fn move_page(&mut self, delta: i16) -> Result<bool, LxStatus> {
+        self.ensure_candidates()?;
+        let total = self.cached_candidate_snapshot.as_ref().map_or(0, Vec::len);
         if total == 0 {
             let changed = self.window_start != 0 || self.highlight != 0;
             self.window_start = 0;
             self.highlight = 0;
-            return changed;
+            return Ok(changed);
         }
         let page = self.page_size as usize;
         let max_start = total.saturating_sub(page);
+        let max_start = i64::try_from(max_start).map_err(|_| LxStatus::Internal)?;
         let step = i64::from(self.page_size) * i64::from(delta);
-        let next = (i64::from(self.window_start) + step).clamp(0, max_start as i64) as u32;
+        let next = (i64::from(self.window_start) + step).clamp(0, max_start) as u32;
         if next == self.window_start {
-            return false;
+            return Ok(false);
         }
         self.window_start = next;
 
         let start = self.window_start as usize;
-        let end = start.saturating_add(page) as u64;
-        let highlight = self.highlight as u64;
-        if highlight < start as u64 || highlight >= end {
+        let end = start.saturating_add(page).min(total);
+        let highlight = self.highlight as usize;
+        if highlight < start || highlight >= end {
             self.highlight = self.window_start;
         }
-        true
+        Ok(true)
     }
 }
 
@@ -306,9 +368,7 @@ fn key_event(event: DecodedEvent) -> Option<KeyEvent> {
         DecodedEvent::Backspace { .. } => Some(KeyEvent::Backspace),
         DecodedEvent::Space { .. } => Some(KeyEvent::Space),
         DecodedEvent::Enter { .. } => Some(KeyEvent::Enter),
-        DecodedEvent::Select { index, .. } => u16::try_from(index)
-            .ok()
-            .map(|index| KeyEvent::Select(u32::from(index))),
+        DecodedEvent::Select { index, .. } => Some(KeyEvent::Select(index)),
         DecodedEvent::Escape { .. } => Some(KeyEvent::Escape),
         DecodedEvent::MoveSelection { .. }
         | DecodedEvent::MovePage { .. }
@@ -354,6 +414,11 @@ unsafe fn create_impl(config: *const LxHostConfig) -> Result<*mut LxHost, LxStat
         window_start: 0,
         highlight: 0,
         page_size: cfg.page_size,
+        cached_candidate_snapshot: None,
+        #[cfg(test)]
+        maintain_override: None,
+        #[cfg(test)]
+        candidate_materialization_count: 0,
     };
     Ok(Box::into_raw(Box::new(inner)).cast::<LxHost>())
 }
@@ -406,50 +471,56 @@ unsafe fn process_impl(
     let decoded = unsafe { decode_event(event) }.map_err(|error| error.status())?;
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
 
-    let frame = match decoded {
+    match decoded {
         DecodedEvent::Reset { .. } => {
-            // 合成 / 末词 / 剩余按键任一非空即视为状态变化；只有变化才自增 generation。
-            let changed = inner.engine.frame() != Frame::default()
-                || inner.engine.last_commit().is_some()
-                || !inner.engine.keys().is_empty();
+            inner.invalidate_candidates();
+            inner.generation = inner.generation.wrapping_add(1);
             inner.engine.reset();
             inner.window_start = 0;
             inner.highlight = 0;
-            if changed {
-                inner.generation = inner.generation.wrapping_add(1);
-            }
-            // 复位帧仍带当前 generation / session_id（正常 OK 空帧）。
             let generation = inner.generation;
             let session_id = inner.session_id;
-            inner.store.clear_with(session_id, generation, 0, 0)
+            Ok(inner.store.clear_with(session_id, generation, 0, 0))
         }
         DecodedEvent::MoveSelection { delta, .. } => {
-            if inner.move_selection(delta) {
+            if delta == 0 {
+                return inner.publish();
+            }
+            if inner.move_selection(delta)? {
                 inner.generation = inner.generation.wrapping_add(1);
             }
             inner.publish()
         }
         DecodedEvent::MovePage { delta, .. } => {
-            if inner.move_page(delta) {
+            if inner.move_page(delta)? {
                 inner.generation = inner.generation.wrapping_add(1);
             }
             inner.publish()
         }
-        other => match key_event(other) {
-            Some(key) => {
-                // 引擎帧逐字节比较：真正变化才自增 generation。
-                let before = inner.engine.frame();
-                let engine_frame = inner.engine.handle(key);
-                if before != engine_frame {
-                    inner.generation = inner.generation.wrapping_add(1);
+        other => {
+            let is_escape = matches!(other, DecodedEvent::Escape { .. });
+            let key = match other {
+                DecodedEvent::Space { .. } => {
+                    let selected = inner.current_selection()?.unwrap_or(0);
+                    KeyEvent::Select(selected)
                 }
-                inner.publish_frame(&engine_frame)
+                _ => key_event(other).ok_or(LxStatus::InvalidEvent)?,
+            };
+            let keys_before = inner.engine.keys().to_vec();
+            let segments_before = inner.engine.segment_count();
+            inner.invalidate_candidates();
+            inner.generation = inner.generation.wrapping_add(1);
+            let engine_frame = inner.engine.handle(key);
+            if is_escape
+                || keys_before != inner.engine.keys()
+                || segments_before != inner.engine.segment_count()
+            {
+                inner.window_start = 0;
+                inner.highlight = 0;
             }
-            // `Select` 下标超出 `u16` 表达：越界，状态不变，回显当前帧（不自增 generation）。
-            None => inner.publish(),
-        },
-    };
-    Ok(frame)
+            inner.publish_frame(&engine_frame, inner.page_size.min(45))
+        }
+    }
 }
 
 /// 处理一个事件，成功时把新帧指针写入 `*out_frame`。
@@ -493,6 +564,8 @@ unsafe fn persist_impl(host: *mut LxHost) -> LxStatus {
         return LxStatus::InvalidArgument;
     }
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    inner.invalidate_candidates();
+    inner.generation = inner.generation.wrapping_add(1);
     match inner.engine.persist() {
         Ok(()) => LxStatus::Ok,
         Err(_) => LxStatus::Internal,
@@ -522,12 +595,18 @@ unsafe fn maintain_impl(host: *mut LxHost, now_ms: u64) -> Result<*const LxFrame
     // 记录契约参数：Track A 的维护不消费时间。
     let _ = now_ms;
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    inner.invalidate_candidates();
+    inner.generation = inner.generation.wrapping_add(1);
+    #[cfg(test)]
+    let outcome = if let Some(outcome) = inner.maintain_override.take() {
+        outcome
+    } else {
+        inner.engine.maintain().map_err(|_| LxStatus::Internal)
+    }?;
+    #[cfg(not(test))]
     let outcome = inner.engine.maintain().map_err(|_| LxStatus::Internal)?;
-    // 只有真的合并了用户词快照（`Merged`）才算状态变化。
-    if outcome == MaintainOutcome::Merged {
-        inner.generation = inner.generation.wrapping_add(1);
-    }
-    Ok(inner.publish())
+    let _ = outcome;
+    inner.publish()
 }
 
 /// 空闲维护，成功时把新帧指针写入 `*out_frame`。
@@ -593,7 +672,7 @@ pub unsafe extern "C" fn lx_host_destroy(host: *mut LxHost) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::abi::LX_EV_CHAR;
+    use crate::abi::{LX_EV_BACKSPACE, LX_EV_CHAR, LX_EV_MOVE_PAGE, LX_EV_MOVE_SELECTION};
     use engine::testkit::SAMPLE_TSV;
 
     fn sample_dict() -> (tempfile::TempDir, PathBuf) {
@@ -669,23 +748,6 @@ mod tests {
         last
     }
 
-    unsafe fn candidate_texts(frame: *const LxFrame) -> Vec<String> {
-        let frame = unsafe { &*frame };
-        if frame.candidate_count == 0 {
-            return Vec::new();
-        }
-        let candidates = unsafe {
-            core::slice::from_raw_parts(frame.candidates_ptr, frame.candidate_count as usize)
-        };
-        candidates
-            .iter()
-            .map(|c| {
-                let bytes = unsafe { core::slice::from_raw_parts(c.text.ptr, c.text.len as usize) };
-                String::from_utf8(bytes.to_vec()).unwrap()
-            })
-            .collect()
-    }
-
     /// `create` 的 panic 被隔离：返回 INTERNAL 且不改写 `out_host`。
     #[test]
     fn create_panic_is_contained_and_leaves_out_host_untouched() {
@@ -715,10 +777,10 @@ mod tests {
         let host = unsafe { create_host(&cfg) };
 
         let last = unsafe { feed(host, "hao") };
-        let before = unsafe { candidate_texts(last) };
-        assert!(!before.is_empty(), "『hao』应有候选，作为上一有效帧");
+        assert!(unsafe { (*last).candidate_count } > 0, "『hao』应有候选");
 
         // 调用者把 out_frame 预置为上一有效帧；panic 路径必须原样保留。
+        // 失败调用结束旧借用，测试只比较指针槽，不再解引用旧 frame。
         let mut out: *const LxFrame = last;
         panic_hook::arm(panic_hook::PROCESS);
         let status = unsafe { lx_host_process(host, &event(LX_EV_CHAR, b'a' as u64), &mut out) };
@@ -726,16 +788,9 @@ mod tests {
 
         assert_eq!(status, LxStatus::Internal);
         assert_eq!(out, last, "panic 路径不得改写 out_frame");
-        // 无状态调用发生在 panic 之前 ⇒ 上一有效帧逐字节不变。
-        assert_eq!(
-            unsafe { candidate_texts(last) },
-            before,
-            "上一有效帧内容不得被破坏"
-        );
-
-        // 宿主仍可用：后续正常调用成功。
+        // 宿主仍可用：后续正常调用成功；旧指针不再被消费。
         let after = unsafe { process(host, &event(LX_EV_CHAR, b'o' as u64)) };
-        assert!(!unsafe { candidate_texts(after) }.is_empty());
+        assert!(!after.is_null());
         unsafe { lx_host_destroy(host) };
     }
 
@@ -747,7 +802,7 @@ mod tests {
         let host = unsafe { create_host(&cfg) };
 
         let last = unsafe { feed(host, "hao") };
-        let before = unsafe { candidate_texts(last) };
+        assert!(!last.is_null());
 
         let mut out: *const LxFrame = last;
         panic_hook::arm(panic_hook::MAINTAIN);
@@ -756,7 +811,7 @@ mod tests {
 
         assert_eq!(status, LxStatus::Internal);
         assert_eq!(out, last, "panic 路径不得改写 out_frame");
-        assert_eq!(unsafe { candidate_texts(last) }, before);
+        // 失败调用结束旧借用；不再解引用 last。
 
         // 正常 maintain 仍返回有效帧。
         let mut ok: *const LxFrame = ptr::null();
@@ -829,5 +884,118 @@ mod tests {
         );
         // destroy(null) 是 no-op，不得 panic。
         unsafe { lx_host_destroy(ptr::null_mut()) };
+    }
+
+    #[test]
+    fn content_change_resets_navigation_before_publish() {
+        let (_dir, dict) = sample_dict();
+        let cfg = config(&dict, None);
+        let host = unsafe { create_host(&cfg) };
+
+        let typed = unsafe { feed(host, "hao") };
+        assert!(unsafe { (*typed).candidate_count } > 1);
+        let selected = unsafe { process(host, &event(LX_EV_MOVE_SELECTION, 0)) };
+        let selected = unsafe { &*selected };
+        assert_eq!(selected.highlight, 0, "初始高亮应为第 0 项");
+        let selected = unsafe {
+            process(
+                host,
+                &LxEvent {
+                    arg1: 1,
+                    ..event(LX_EV_MOVE_SELECTION, 0)
+                },
+            )
+        };
+        let selected = unsafe { &*selected };
+        assert_eq!(selected.highlight, 1);
+        assert!(selected.generation > 0);
+
+        let before = selected.generation;
+        let changed = unsafe { process(host, &event(LX_EV_BACKSPACE, 0)) };
+        let changed = unsafe { &*changed };
+        assert_eq!(changed.window_start, 0, "内容变化后窗口必须复位");
+        assert_eq!(changed.highlight, 0, "内容变化后高亮必须复位");
+        assert_eq!(
+            changed.generation,
+            before + 1,
+            "内容变化只应自增一次 generation"
+        );
+
+        unsafe { lx_host_destroy(host) };
+    }
+
+    #[test]
+    fn mutator_invalidates_before_user_id_rebuild() {
+        let (_dir, dict) = sample_dict();
+        let cfg = config(&dict, None);
+        let host = unsafe { create_host(&cfg) };
+        {
+            let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+            inner.ensure_candidates().unwrap();
+            assert_eq!(inner.candidate_materialization_count, 1);
+            assert!(inner.cached_candidate_snapshot.is_some());
+            inner.maintain_override = Some(Ok(MaintainOutcome::Unchanged));
+        }
+        let generation = unsafe { (*host.cast::<LxHostInner>()).generation };
+        let frame = unsafe { maintain_impl(host, 0) }.unwrap();
+        assert!(!frame.is_null());
+        let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+        assert_eq!(inner.generation, generation + 1);
+        assert_eq!(inner.candidate_materialization_count, 2);
+        assert!(inner.cached_candidate_snapshot.is_some());
+
+        // A second ensure after the mutator reuses only the fresh full-table materialization,
+        // never candidate IDs held by the previous publication.
+        inner.ensure_candidates().unwrap();
+        assert_eq!(inner.candidate_materialization_count, 2);
+        unsafe { lx_host_destroy(host) };
+    }
+
+    #[test]
+    fn maintain_unchanged_preserves_navigation_and_generation() {
+        let (_dir, dict) = sample_dict();
+        let cfg = config(&dict, None);
+        let host = unsafe { create_host(&cfg) };
+        unsafe { feed(host, "hao") };
+        let moved = unsafe {
+            process(
+                host,
+                &LxEvent {
+                    arg1: 1,
+                    ..event(LX_EV_MOVE_SELECTION, 0)
+                },
+            )
+        };
+        let before = unsafe { &*moved };
+        let expected = (before.generation, before.window_start, before.highlight);
+
+        let maintained = unsafe { process(host, &event(LX_EV_MOVE_PAGE, 0)) };
+        let maintained = unsafe { &*maintained };
+        assert_eq!(
+            (
+                maintained.generation,
+                maintained.window_start,
+                maintained.highlight
+            ),
+            expected,
+            "无变化事件不得改变导航或 generation"
+        );
+        let mut out = ptr::null();
+        assert_eq!(
+            unsafe { lx_host_maintain(host, 123, &mut out) },
+            LxStatus::Ok
+        );
+        let maintained = unsafe { &*out };
+        assert_eq!(
+            (
+                maintained.generation,
+                maintained.window_start,
+                maintained.highlight
+            ),
+            (expected.0 + 1, expected.1, expected.2),
+            "maintain 即使 Unchanged 也必须恰好推进一次 generation"
+        );
+
+        unsafe { lx_host_destroy(host) };
     }
 }

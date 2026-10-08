@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use engine::testkit::SAMPLE_TSV;
 use engine::{Base, Engine, EngineConfig, InputScheme, KeyEvent};
 use ffi::abi::{
-    LX_ABI_VERSION, LX_EV_CHAR, LX_EV_MOVE_PAGE, LX_EV_MOVE_SELECTION, LX_EV_RESET, LX_EV_SPACE,
-    LxBytes, LxEvent, LxFrame, LxHostConfig, LxStatus,
+    LX_ABI_VERSION, LX_EV_CHAR, LX_EV_ESCAPE, LX_EV_MOVE_PAGE, LX_EV_MOVE_SELECTION, LX_EV_RESET,
+    LX_EV_SPACE, LxBytes, LxEvent, LxFrame, LxHostConfig, LxStatus,
 };
 use ffi::host::{
     LxHost, lx_host_create, lx_host_destroy, lx_host_maintain, lx_host_persist, lx_host_process,
@@ -112,6 +112,70 @@ unsafe fn candidate_texts(frame: *const LxFrame) -> Vec<String> {
         .iter()
         .map(|c| String::from_utf8(unsafe { read_bytes(c.text) }).unwrap())
         .collect()
+}
+
+#[test]
+fn mutator_invalidates_before_user_id_rebuild() {
+    let (_dir, dict) = sample_dict();
+    let learn = tempfile::tempdir().unwrap();
+    let cfg = config(&dict, Some(learn.path()), 9, 0);
+    let host = create_host(&cfg);
+
+    let before = feed_chars(host, "hao");
+    let before = unsafe { &*before };
+    let generation = before.generation;
+    let candidates = unsafe { candidate_texts(before) };
+    assert_eq!(unsafe { lx_host_persist(host) }, LxStatus::Ok);
+
+    let after = process(host, &event(LX_EV_MOVE_SELECTION, 0, 0));
+    let after = unsafe { &*after };
+    assert_eq!(after.generation, generation + 1);
+    assert_eq!(unsafe { candidate_texts(after) }, candidates);
+
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn refresh_preserves_generation_and_cache() {
+    let (_dir, dict) = sample_dict();
+    let cfg = config(&dict, None, 9, 0);
+    let host = create_host(&cfg);
+
+    let before = feed_chars(host, "hao");
+    let before = unsafe { &*before };
+    let generation = before.generation;
+    let candidates = unsafe { candidate_texts(before) };
+    let refresh = process(host, &event(LX_EV_MOVE_SELECTION, 0, 0));
+    let refresh = unsafe { &*refresh };
+
+    assert_eq!(refresh.generation, generation);
+    assert_eq!(unsafe { candidate_texts(refresh) }, candidates);
+    assert_eq!(refresh.commit.len, 0, "refresh 不得重放 commit");
+
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn escape_resets_nav_but_keeps_last_commit() {
+    let (_dir, dict) = sample_dict();
+    let cfg = config(&dict, None, 9, 0);
+    let host = create_host(&cfg);
+
+    let committed = process(host, &event(LX_EV_CHAR, b'h' as u64, 0));
+    let _ = committed;
+    feed_chars(host, "ao");
+    let committed = process(host, &event(LX_EV_SPACE, 0, 0));
+    assert!(!unsafe { read_bytes((*committed).commit) }.is_empty());
+    feed_chars(host, "hao");
+    let committed = process(host, &event(LX_EV_MOVE_SELECTION, 0, 1));
+    assert_eq!(unsafe { (*committed).highlight }, 1);
+
+    let escaped = process(host, &event(LX_EV_ESCAPE, 0, 0));
+    let escaped = unsafe { &*escaped };
+    assert_eq!((escaped.window_start, escaped.highlight), (0, 0));
+    assert_eq!(escaped.commit.len, 0, "Escape 不得重放上次 commit");
+
+    unsafe { lx_host_destroy(host) };
 }
 
 #[test]

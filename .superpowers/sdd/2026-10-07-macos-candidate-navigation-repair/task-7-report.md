@@ -26,4 +26,4 @@
 - `CandidateSliceFFITests`：编译并注册成功，但 1 个真实 FFI 测试因未提供合规的 `LINGXI_T7_DICT` 环境变量而跳过。没有把跳过记录为真实 FFI 通过；需要原创临时 `.lx` 词库后再补跑该门。
 - `git diff --check`：通过。
 
-SwiftPM 仍报告独立冻结性能基线 `apple/macos/Tests/NavigationPerformanceTests/baseline.json` 在本工作树缺失；该资源属于单独的基线提交，未在 T7 中伪造或放宽测试契约。
+T7 验证时 SwiftPM 报告独立冻结性能基线 `apple/macos/Tests/NavigationPerformanceTests/baseline.json` 尚未出现在 T7 工作树；随后该资源由提交 `e7650cb` 以独立 baseline commit `0288915` 集成。T7 没有伪造或放宽测试契约。

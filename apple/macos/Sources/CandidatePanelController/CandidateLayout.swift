@@ -86,7 +86,7 @@ public struct CandidateLayoutItem: Equatable, Sendable {
 /// 只按输入顺序与绝对下标输出视图层需要的分组/窗口。文本测量与 AppKit 截断
 /// 由 Task 4 负责。
 public enum CandidateLayoutEngine {
-    /// Swift 一次 FFI 帧可显示的候选上限（横排五行 × 每行最多九个槽，spec §3）。
+    /// Swift 一次切片/视口的候选容量；也是单行安全上限，不是固定行长。
     public static let maximumCandidateWindow = 45
     /// 横排收起行数。
     public static let collapsedRows = 1
@@ -127,7 +127,8 @@ public enum CandidateLayoutEngine {
         for item in items {
             let itemWidth = item.width.isFinite ? max(item.width, 0) : 0
             let projected = currentRow.isEmpty ? itemWidth : currentWidth + gap + itemWidth
-            if !currentRow.isEmpty && projected > maxWidth {
+            if startsNewHorizontalRow(count: currentRow.count, width: currentWidth, itemWidth: itemWidth,
+                                      availableWidth: maxWidth, spacing: gap) {
                 rows.append(currentRow)
                 if rows.count >= rowLimit { return rows }
                 currentRow = [item.absoluteIndex]
@@ -142,6 +143,12 @@ public enum CandidateLayoutEngine {
             rows.append(currentRow)
         }
         return rows
+    }
+
+    /// 全量参考与跨批次行链共用同一个前向 greedy 断行条件。
+    static func startsNewHorizontalRow(count: Int, width: Double, itemWidth: Double,
+                                       availableWidth: Double, spacing: Double) -> Bool {
+        count > 0 && (count >= maximumCandidateWindow || width + spacing + itemWidth > availableWidth)
     }
 
     /// 竖排可见窗口：返回包含高亮 `start` 的连续候选绝对下标，最多 `limit` 个。

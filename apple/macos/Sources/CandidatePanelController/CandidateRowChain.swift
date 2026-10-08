@@ -1,0 +1,173 @@
+/// 一次拥有型候选切片；批次边界不是行边界。
+public struct RowBatch: Equatable, Sendable {
+    public let start: UInt32
+    public let total: UInt32
+    public let items: [CandidateLayoutItem]
+    public let hasMore: Bool
+
+    public init(start: UInt32, total: UInt32, items: [CandidateLayoutItem], hasMore: Bool) {
+        self.start = start
+        self.total = total
+        self.items = items
+        self.hasMore = hasMore
+    }
+}
+
+/// 前向确认的完整半开行区间，不持有历史候选文本。
+public struct ConfirmedCandidateRow: Equatable, Sendable {
+    public let start: UInt32
+    public let end: UInt32
+
+    public init(start: UInt32, end: UInt32) {
+        self.start = start
+        self.end = end
+    }
+}
+
+/// 同一候选/布局 revision 的完整视口；只能由行链构造。
+public struct CandidateViewport: Equatable, Sendable {
+    public let start: UInt32
+    public let highlight: UInt32
+    public let rows: [ConfirmedCandidateRow]
+    public let items: [CandidateLayoutItem]
+    public let candidateRevision: UInt64
+    public let layoutRevision: UInt64
+    public let availableWidth: Double
+    public let spacing: Double
+}
+
+public enum CandidateRowChainError: Error, Equatable, Sendable {
+    case invalidBatch
+    case invalidMetrics
+}
+
+/// 从零顺序消费切片的前向行链（导航 spec §5.1）。
+///
+/// 未完成行只在 lookahead、45 项容量或真实表尾时确认。lookahead 随即成为
+/// 下一行首，已经读取的项永不再 query；历史只保存边界，文本最多保留最近
+/// 45 项与未完成行。旧锚点的文本由调用方重新取得 exact slice 后提供。
+public struct CandidateRowChain: Equatable, Sendable {
+    public let candidateRevision: UInt64
+    public let layoutRevision: UInt64
+    public let availableWidth: Double
+    public let spacing: Double
+    public private(set) var nextUnread: UInt32 = 0
+
+    private var total: UInt32?
+    private var confirmed: [ConfirmedCandidateRow] = []
+    private var unfinished: [CandidateLayoutItem] = []
+    private var unfinishedWidth: Double = 0
+    private var recentItems: [CandidateLayoutItem] = []
+
+    public init(candidateRevision: UInt64, layoutRevision: UInt64, availableWidth: Double, spacing: Double) {
+        self.candidateRevision = candidateRevision
+        self.layoutRevision = layoutRevision
+        self.availableWidth = availableWidth
+        self.spacing = spacing
+    }
+
+    /// 文本保留量的保守计数（含 recent 与 unfinished 的重叠）。
+    public var retainedItemCount: Int { recentItems.count + unfinished.count }
+
+    /// 校验全部完成后才修改状态，任何拒绝都保留原行链。
+    public mutating func append(_ batch: RowBatch) throws {
+        guard availableWidth.isFinite, availableWidth > 0, spacing.isFinite, spacing >= 0 else {
+            throw CandidateRowChainError.invalidMetrics
+        }
+        let end = UInt64(batch.start) + UInt64(batch.items.count)
+        guard batch.start == nextUnread,
+              total == nil || total == batch.total,
+              batch.items.count <= CandidateLayoutEngine.maximumCandidateWindow,
+              end <= UInt64(batch.total),
+              batch.hasMore == (end < UInt64(batch.total)),
+              !batch.items.isEmpty || end == UInt64(batch.total),
+              batch.items.enumerated().allSatisfy({ offset, item in
+                  UInt64(item.absoluteIndex) == UInt64(batch.start) + UInt64(offset)
+                      && item.width.isFinite && item.width >= 0
+              }) else {
+            throw CandidateRowChainError.invalidBatch
+        }
+
+        total = batch.total
+        for item in batch.items {
+            if CandidateLayoutEngine.startsNewHorizontalRow(
+                count: unfinished.count, width: unfinishedWidth, itemWidth: item.width,
+                availableWidth: availableWidth, spacing: spacing
+            ) {
+                // 此项是 lookahead，确认前一行后保留为新行首，不丢弃/不重复读取。
+                confirmUnfinished(end: item.absoluteIndex)
+            }
+            unfinishedWidth = unfinished.isEmpty ? item.width : unfinishedWidth + spacing + item.width
+            unfinished.append(item)
+            nextUnread = item.absoluteIndex + 1 // 已证明 index < total <= UInt32.max。
+            if unfinished.count == CandidateLayoutEngine.maximumCandidateWindow {
+                confirmUnfinished(end: nextUnread)
+            }
+        }
+        if !batch.hasMore { confirmUnfinished(end: nextUnread) }
+        recentItems = Array((recentItems + batch.items).suffix(CandidateLayoutEngine.maximumCandidateWindow))
+    }
+
+    public func row(containing index: UInt32) -> ConfirmedCandidateRow? {
+        guard let position = rowPosition(containing: index) else { return nil }
+        return confirmed[position]
+    }
+
+    public func viewport(start: UInt32, highlight: UInt32, expanded: Bool) -> CandidateViewport? {
+        guard let offset = recentItems.firstIndex(where: { $0.absoluteIndex == start }) else { return nil }
+        return viewport(start: start, highlight: highlight, expanded: expanded, items: Array(recentItems[offset...]))
+    }
+
+    /// 历史锚点可通过重新拥有的 exact 切片恢复；不反向装箱、不回拉尾部。
+    public func viewport(start: UInt32, highlight: UInt32, expanded: Bool,
+                         items: [CandidateLayoutItem]) -> CandidateViewport? {
+        guard let position = rowPosition(containing: start), confirmed[position].start == start,
+              !items.isEmpty, items.count <= CandidateLayoutEngine.maximumCandidateWindow,
+              items.enumerated().allSatisfy({ offset, item in
+                  UInt64(item.absoluteIndex) == UInt64(start) + UInt64(offset)
+                      && item.width.isFinite && item.width >= 0
+              }) else { return nil }
+
+        let rowLimit = expanded ? CandidateLayoutEngine.expandedRows : CandidateLayoutEngine.collapsedRows
+        var rows: [ConfirmedCandidateRow] = []
+        var count = 0
+        for row in confirmed[position...].prefix(rowLimit) {
+            let nextCount = count + Int(row.end - row.start)
+            guard nextCount <= CandidateLayoutEngine.maximumCandidateWindow,
+                  nextCount <= items.count else { break }
+            rows.append(row)
+            count = nextCount
+        }
+        guard let last = rows.last, highlight >= start, highlight < last.end else { return nil }
+        let visible = Array(items.prefix(count))
+        // 重取文本也必须遵守同一测绘输入，不能用旧边界隐藏一次新的换行。
+        let packed = CandidateLayoutEngine.horizontalRows(
+            items: visible, availableWidth: availableWidth, rowLimit: rowLimit, spacing: spacing
+        )
+        guard packed == rows.map({ Array($0.start..<$0.end) }) else { return nil }
+        return CandidateViewport(start: start, highlight: highlight, rows: rows, items: visible,
+                                 candidateRevision: candidateRevision, layoutRevision: layoutRevision,
+                                 availableWidth: availableWidth, spacing: spacing)
+    }
+
+    private mutating func confirmUnfinished(end: UInt32) {
+        guard let first = unfinished.first else { return }
+        confirmed.append(ConfirmedCandidateRow(start: first.absoluteIndex, end: end))
+        unfinished.removeAll(keepingCapacity: true)
+        unfinishedWidth = 0
+    }
+
+    /// 元数据二分查询：旧行查询不需要重扫候选文本。
+    private func rowPosition(containing index: UInt32) -> Int? {
+        var lower = 0
+        var upper = confirmed.count
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            let row = confirmed[middle]
+            if index < row.start { upper = middle }
+            else if index >= row.end { lower = middle + 1 }
+            else { return middle }
+        }
+        return nil
+    }
+}

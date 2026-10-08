@@ -200,6 +200,62 @@ public struct CandidatePanelLayout: Equatable, Sendable {
 /// - 任何方向都最多渲染 ``CandidateLayoutEngine/maximumCandidateWindow``（45）个候选；
 /// - 非有限（NaN / ±∞）测量值、内边距一律安全化为 0，绝不产生 NaN 几何。
 public enum CandidatePanelLayoutEngine {
+    /// 渲染行链已经确认的完整视口；不再从局部切片贴底/反向重排。
+    /// 宽度与间距必须匹配建立行链时的参数，否则旧边界不可使用。
+    public static func layout(
+        viewport: CandidateViewport,
+        preferences: CandidateLayoutPreferences,
+        expanded: Bool,
+        metrics: CandidateLayoutMetrics,
+        origin: CGPoint = .zero
+    ) -> CandidatePanelLayout {
+        // 竖排继续使用原有局部窗口契约；行链只改变横排。
+        if preferences.orientation == .vertical {
+            return layout(items: viewport.items, highlight: viewport.highlight, preferences: preferences,
+                          expanded: expanded, metrics: metrics, origin: origin)
+        }
+        let empty = CandidatePanelLayout(orientation: .horizontal, expanded: expanded,
+                                         highlight: viewport.highlight, size: .zero, cells: [])
+        let values = [metrics.baseLine, metrics.itemSpacing, metrics.horizontalSpacing,
+                      metrics.trailingInset, metrics.bottomInset, Double(origin.x), Double(origin.y)]
+        let contentWidth = preferences.horizontalWidth - Double(origin.x) - metrics.trailingInset
+        let rowLimit = expanded ? CandidateLayoutEngine.expandedRows : CandidateLayoutEngine.collapsedRows
+        guard values.allSatisfy({ $0.isFinite && $0 >= 0 }), metrics.baseLine > 0,
+              contentWidth > 0, contentWidth == viewport.availableWidth,
+              metrics.horizontalSpacing == viewport.spacing,
+              !viewport.rows.isEmpty, viewport.rows.count <= rowLimit,
+              viewport.items.count <= CandidateLayoutEngine.maximumCandidateWindow,
+              viewport.rows.first?.start == viewport.start,
+              viewport.items.contains(where: { $0.absoluteIndex == viewport.highlight }) else { return empty }
+
+        var cells: [CandidateCell] = []
+        var offset = 0
+        for (localRow, row) in viewport.rows.enumerated() {
+            var x = Double(origin.x)
+            let y = Double(origin.y) + Double(localRow) * (metrics.baseLine + metrics.itemSpacing)
+            for absoluteIndex in row.start..<row.end {
+                guard offset < viewport.items.count else { return empty }
+                let item = viewport.items[offset]
+                guard item.absoluteIndex == absoluteIndex else { return empty }
+                // 超宽单项整格 clip，绝不从一格拆出部分候选或越过右边界。
+                let width = min(item.width, contentWidth)
+                guard width.isFinite, width >= 0,
+                      x + width <= Double(origin.x) + contentWidth else { return empty }
+                cells.append(CandidateCell(absoluteIndex: absoluteIndex, row: localRow,
+                                           frame: CGRect(x: x, y: y, width: width, height: metrics.baseLine)))
+                offset += 1
+                x += width + metrics.horizontalSpacing
+            }
+        }
+        guard offset == viewport.items.count else { return empty }
+        let height = panelHeight(originY: Double(origin.y), rowCount: viewport.rows.count,
+                                 baseLine: metrics.baseLine, itemSpacing: metrics.itemSpacing,
+                                 bottomInset: metrics.bottomInset)
+        guard height.isFinite else { return empty }
+        return CandidatePanelLayout(orientation: .horizontal, expanded: expanded, highlight: viewport.highlight,
+                                    size: CGSize(width: preferences.horizontalWidth, height: height), cells: cells)
+    }
+
     /// 计算一次布局。
     ///
     /// - Parameters:

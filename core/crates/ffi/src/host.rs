@@ -131,6 +131,10 @@ struct LxHostInner {
     window_start: u32,
     highlight: u32,
     page_size: u32,
+    /// 最近输入产生的组成展示字段，不保存候选 ID 或 commit。
+    /// persist 不改组成；maintain 在组成非空时 Deferred，故导航可直接复用。
+    preedit: Vec<engine::PreeditSegment>,
+    truncated: bool,
     /// 完整候选快照；只在当前 engine 稳定段内复用。
     cached_candidate_snapshot: Option<Vec<Candidate>>,
     #[cfg(test)]
@@ -253,8 +257,12 @@ impl LxHostInner {
 
     /// 取当前引擎状态并发布纯展示帧；导航、维护与 refresh 不携带 commit。
     fn publish(&mut self) -> Result<*const LxFrame, LxStatus> {
-        let mut engine_frame = self.engine.frame();
-        engine_frame.commit = None;
+        let engine_frame = Frame {
+            preedit: self.preedit.clone(),
+            truncated: self.truncated,
+            persist_hint: self.engine.persist_hint(),
+            ..Frame::default()
+        };
         self.publish_frame(&engine_frame, self.page_size.min(45))
     }
 
@@ -268,18 +276,19 @@ impl LxHostInner {
             self.window_start = 0;
             return Ok(changed);
         }
+        let before = (self.window_start, self.highlight);
         let max = i64::try_from(total - 1).map_err(|_| LxStatus::Internal)?;
-        let next = (i64::from(self.highlight) + i64::from(delta)).clamp(0, max) as u32;
-        if next == self.highlight {
-            return Ok(false);
-        }
-        self.highlight = next;
+        self.highlight = (i64::from(self.highlight) + i64::from(delta)).clamp(0, max) as u32;
 
-        let page = self.page_size.min(45) as usize;
-        let start = (self.highlight as usize / page) * page;
-        let max_start = total.saturating_sub(page);
-        self.window_start = u32::try_from(start.min(max_start)).map_err(|_| LxStatus::Internal)?;
-        Ok(true)
+        let limit = self.page_size.min(45);
+        self.window_start = self.window_start.min(max as u32);
+        // 窗内逐项移动保持 exact start；仅离开实际窗口时做最小滚动，不按页对齐。
+        if self.highlight < self.window_start {
+            self.window_start = self.highlight;
+        } else if self.highlight - self.window_start >= limit {
+            self.window_start = self.highlight - (limit - 1);
+        }
+        Ok(before != (self.window_start, self.highlight))
     }
 
     /// `MovePage`：把相对页增量作用到 `window_start`。
@@ -292,23 +301,22 @@ impl LxHostInner {
             self.highlight = 0;
             return Ok(changed);
         }
-        let page = self.page_size as usize;
-        let max_start = total.saturating_sub(page);
-        let max_start = i64::try_from(max_start).map_err(|_| LxStatus::Internal)?;
+        let before = (self.window_start, self.highlight);
+        let max_start = i64::try_from(total - 1).map_err(|_| LxStatus::Internal)?;
         let step = i64::from(self.page_size) * i64::from(delta);
-        let next = (i64::from(self.window_start) + step).clamp(0, max_start) as u32;
-        if next == self.window_start {
-            return Ok(false);
-        }
-        self.window_start = next;
+        // 页步长仍是配置值；合法尾部起点不因不足一页而回拉到 total-page。
+        let start = i64::from(self.window_start).min(max_start);
+        self.window_start = (start + step).clamp(0, max_start) as u32;
 
         let start = self.window_start as usize;
-        let end = start.saturating_add(page).min(total);
+        let end = start
+            .saturating_add(self.page_size.min(45) as usize)
+            .min(total);
         let highlight = self.highlight as usize;
         if highlight < start || highlight >= end {
             self.highlight = self.window_start;
         }
-        Ok(true)
+        Ok(before != (self.window_start, self.highlight))
     }
 }
 
@@ -423,6 +431,8 @@ unsafe fn create_impl(config: *const LxHostConfig) -> Result<*mut LxHost, LxStat
         window_start: 0,
         highlight: 0,
         page_size: cfg.page_size,
+        preedit: Vec::new(),
+        truncated: false,
         cached_candidate_snapshot: None,
         #[cfg(test)]
         maintain_override: None,
@@ -487,6 +497,8 @@ unsafe fn process_impl(
             inner.invalidate_candidates();
             inner.generation = inner.generation.wrapping_add(1);
             inner.engine.reset();
+            inner.preedit.clear();
+            inner.truncated = false;
             inner.window_start = 0;
             inner.highlight = 0;
             let generation = inner.generation;
@@ -522,6 +534,8 @@ unsafe fn process_impl(
             inner.invalidate_candidates();
             inner.generation = inner.generation.wrapping_add(1);
             let engine_frame = inner.engine.handle(key);
+            inner.preedit.clone_from(&engine_frame.preedit);
+            inner.truncated = engine_frame.truncated;
             if is_escape
                 || keys_before != inner.engine.keys()
                 || segments_before != inner.engine.segment_count()
@@ -682,6 +696,8 @@ pub unsafe extern "C" fn lx_host_destroy(host: *mut LxHost) {
 /// 4. 正常输入错误仍如实返回（不吞正常错误）。
 #[cfg(test)]
 mod tests {
+    mod navigation_regressions;
+
     use super::*;
     use crate::abi::{LX_EV_BACKSPACE, LX_EV_CHAR, LX_EV_MOVE_PAGE, LX_EV_MOVE_SELECTION};
     use engine::testkit::SAMPLE_TSV;
@@ -1058,12 +1074,12 @@ mod tests {
         assert!(inner.move_page(2).unwrap());
         let legal_start = inner.window_start;
         assert_eq!(
-            legal_start, 52,
-            "尾页 start 应是 total - 45，而不是 45 对齐"
+            legal_start, 90,
+            "页步长为 45；合法尾部 start 不得回拉到 total - 45"
         );
         let frame = inner.publish_frame(&Frame::default(), 45).unwrap();
         assert_eq!(unsafe { (*frame).window_start }, legal_start);
-        assert_eq!(unsafe { (*frame).candidate_count }, 45);
+        assert_eq!(unsafe { (*frame).candidate_count }, 7);
         assert_eq!(unsafe { (*frame).highlight }, legal_start);
         assert_eq!(unsafe { (*frame).has_more }, 0);
         // §3.3 的 publisher 也须保留任意合法 exact start，而不是 45 对齐。

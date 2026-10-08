@@ -90,7 +90,7 @@ impl Engine {
                 None
             }
             KeyEvent::Space => self.select(0),
-            KeyEvent::Select(index) => self.select(usize::from(index)),
+            KeyEvent::Select(index) => self.select(index),
             KeyEvent::Enter => self.enter(),
         };
         let mut frame = self.frame();
@@ -229,11 +229,17 @@ impl Engine {
 
     /// 越界回显；全覆盖候选上屏（补全按「覆盖全部剩余键」处理，spec §7.4）；部分候选追加成段并以
     /// 其为上下文重放。部分候选只会是前缀词（整句总是全覆盖），展开后恰为一段。
-    fn select(&mut self, index: usize) -> Option<String> {
+    fn select(&mut self, index: u32) -> Option<String> {
         let (sentences, candidates) = self.candidate_list();
-        let candidate = candidates.into_iter().nth(index)?;
+        let at = checked_index(index, candidates.len())?;
+        let candidate = candidates.into_iter().nth(at)?;
+        self.select_candidate(candidate, &sentences)
+    }
+
+    /// 取中选候选后的提交分支（全覆盖上屏 / 部分候选成段重放）；不另建排序路径。
+    fn select_candidate(&mut self, candidate: Candidate, sentences: &[Sentence]) -> Option<String> {
         let text = self.resolve(&candidate.text).to_string();
-        let (segments, last) = candidate_segments(&candidate, &sentences, &self.lexicon());
+        let (segments, last) = candidate_segments(&candidate, sentences, &self.lexicon());
         let span = usize::from(candidate.key_span);
         if span < self.composition.keys.len() {
             let last_word = last.map(|w| w.id);
@@ -303,6 +309,11 @@ fn kind_of(lexicon: &Lexicon<'_>, word_id: WordId) -> CandidateKind {
     }
 }
 
+/// 绝对候选下标：u32 → usize 受检转换且必须落在真实全表内；越界为 `None`（回显）。
+fn checked_index(index: u32, total: usize) -> Option<usize> {
+    usize::try_from(index).ok().filter(|&at| at < total)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,6 +373,60 @@ mod tests {
             }),
             ""
         );
+    }
+
+    /// 两项稀疏候选：只在 total-2 / total-1 处有原创候选，经与真实选择相同的上屏分支。
+    fn virtual_select(index: u32, total: usize) -> Frame {
+        let mut engine = engine();
+        let mut lookups = 0usize;
+        let commit = checked_index(index, total).and_then(|at| {
+            lookups += 1;
+            let text = if at + 2 == total {
+                "原创甲"
+            } else if at + 1 == total {
+                "原创乙"
+            } else {
+                return None;
+            };
+            let candidate = Candidate {
+                text: TextRef::Owned(text.into()),
+                key_span: 0,
+                kind: CandidateKind::Word,
+            };
+            engine.select_candidate(candidate, &[])
+        });
+        assert!(lookups <= 1, "index lookup 恰一次");
+        let mut frame = engine.frame();
+        frame.commit = commit;
+        frame
+    }
+
+    #[test]
+    fn select_u32_boundary_reaches_commit_path() {
+        let event = KeyEvent::Select(65_536u32);
+        assert_eq!(event, KeyEvent::Select(65_536));
+        assert_eq!(
+            virtual_select(65_535, 65_537).commit.as_deref(),
+            Some("原创甲")
+        );
+        assert_eq!(
+            virtual_select(65_536, 65_537).commit.as_deref(),
+            Some("原创乙")
+        );
+        assert!(virtual_select(u32::MAX, 65_537).commit.is_none());
+        assert_eq!(checked_index(65_536, 65_537), Some(65_536usize));
+        assert_eq!(checked_index(u32::MAX, 3), None);
+        assert_eq!(checked_index(3, 3), None);
+    }
+
+    #[test]
+    fn select_out_of_range_echoes_without_commit() {
+        let mut engine = engine();
+        engine.handle(KeyEvent::Char(b'h'));
+        let before = engine.frame();
+        let frame = engine.handle(KeyEvent::Select(u32::MAX));
+        assert!(frame.commit.is_none());
+        assert_eq!(frame, before);
     }
 
     #[test]

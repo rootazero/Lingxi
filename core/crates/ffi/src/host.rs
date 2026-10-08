@@ -306,7 +306,9 @@ fn key_event(event: DecodedEvent) -> Option<KeyEvent> {
         DecodedEvent::Backspace { .. } => Some(KeyEvent::Backspace),
         DecodedEvent::Space { .. } => Some(KeyEvent::Space),
         DecodedEvent::Enter { .. } => Some(KeyEvent::Enter),
-        DecodedEvent::Select { index, .. } => u16::try_from(index).ok().map(KeyEvent::Select),
+        DecodedEvent::Select { index, .. } => u16::try_from(index)
+            .ok()
+            .map(|index| KeyEvent::Select(u32::from(index))),
         DecodedEvent::Escape { .. } => Some(KeyEvent::Escape),
         DecodedEvent::MoveSelection { .. }
         | DecodedEvent::MovePage { .. }

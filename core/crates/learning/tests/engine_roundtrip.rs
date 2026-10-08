@@ -51,7 +51,7 @@ fn select_text(engine: &mut Engine, text: &str) -> Frame {
         .iter()
         .position(|t| t == text)
         .unwrap_or_else(|| panic!("`{text}` not among {:?}", texts(engine, &frame)));
-    engine.handle(KeyEvent::Select(u16::try_from(index).unwrap()))
+    engine.handle(KeyEvent::Select(u32::try_from(index).unwrap()))
 }
 
 /// 拼选「豪」+「的」：两段显式点选，全覆盖上屏时引擎报 `joined = 豪的, exists = false`。

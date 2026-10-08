@@ -5,7 +5,7 @@ pub enum KeyEvent {
     Backspace,
     Space,
     Enter,
-    Select(u16),
+    Select(u32),
     Escape,
 }
 

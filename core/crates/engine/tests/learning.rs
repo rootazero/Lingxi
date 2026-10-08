@@ -38,7 +38,7 @@ fn select_text(engine: &mut Engine, text: &str) -> Frame {
         .iter()
         .position(|c| engine.resolve(&c.text) == text)
         .unwrap_or_else(|| panic!("`{text}` not among candidates"));
-    engine.handle(KeyEvent::Select(index as u16))
+    engine.handle(KeyEvent::Select(u32::try_from(index).unwrap()))
 }
 
 fn syl(names: &str) -> Vec<u16> {
@@ -112,7 +112,7 @@ fn same_text_sentence_commits_as_one_selected_user_word() {
             1
         );
 
-        let selected = engine.handle(KeyEvent::Select(index as u16));
+        let selected = engine.handle(KeyEvent::Select(u32::try_from(index).unwrap()));
         assert_eq!(selected.commit.as_deref(), Some("豪的"));
         let commits = log.commits();
         assert_eq!(commits.len(), 1);
@@ -338,7 +338,7 @@ fn no_op_learner_changes_nothing() {
                 hosted.handle(KeyEvent::Enter),
             ),
             s if s.starts_with('#') => {
-                let i: u16 = s[1..].parse().unwrap();
+                let i: u32 = s[1..].parse().unwrap();
                 (
                     plain.handle(KeyEvent::Select(i)),
                     hosted.handle(KeyEvent::Select(i)),

@@ -262,20 +262,20 @@ fn type_keys(engine: &mut Engine, keys: &[u8]) {
     }
 }
 
-fn selection(engine: &Engine, text: &str) -> Result<u16, Box<dyn std::error::Error>> {
-    let candidates = engine.candidates(0, usize::from(u16::MAX));
+fn selection(engine: &Engine, text: &str) -> Result<u32, Box<dyn std::error::Error>> {
+    let candidates = engine.candidates(0, usize::MAX);
     let index = candidates
         .iter()
         .position(|c| engine.resolve(&c.text) == text)
         .ok_or_else(|| format!("candidate `{text}` unavailable for {:?}", engine.keys()))?;
-    Ok(u16::try_from(index)?)
+    Ok(u32::try_from(index)?)
 }
 
 fn prepare_join(
     engine: &mut Engine,
     a: &Part,
     b: &Part,
-) -> Result<u16, Box<dyn std::error::Error>> {
+) -> Result<u32, Box<dyn std::error::Error>> {
     engine.reset();
     type_keys(engine, &a.keys);
     type_keys(engine, &b.keys);
@@ -289,7 +289,7 @@ fn prepare_join(
 
 fn finish_join(
     engine: &mut Engine,
-    index: u16,
+    index: u32,
     expected: &str,
 ) -> Result<Duration, Box<dyn std::error::Error>> {
     let start = Instant::now();
@@ -306,13 +306,10 @@ fn visible(engine: &mut Engine, a: &Part, b: &Part) -> bool {
     type_keys(engine, &a.keys);
     type_keys(engine, &b.keys);
     let text = Part::joined(a, b);
-    let found = engine
-        .candidates(0, usize::from(u16::MAX))
-        .iter()
-        .any(|candidate| {
-            matches!(candidate.text, TextRef::Static { word_id } if is_user(word_id))
-                && engine.resolve(&candidate.text) == text
-        });
+    let found = engine.candidates(0, usize::MAX).iter().any(|candidate| {
+        matches!(candidate.text, TextRef::Static { word_id } if is_user(word_id))
+            && engine.resolve(&candidate.text) == text
+    });
     engine.handle(KeyEvent::Escape);
     found
 }
@@ -506,13 +503,10 @@ fn churn(
 fn churn_visible(engine: &mut Engine, expected: &str, keys: &[u8]) -> bool {
     engine.reset();
     type_keys(engine, keys);
-    let found = engine
-        .candidates(0, usize::from(u16::MAX))
-        .iter()
-        .any(|candidate| {
-            matches!(candidate.text, TextRef::Static { word_id } if is_user(word_id))
-                && engine.resolve(&candidate.text) == expected
-        });
+    let found = engine.candidates(0, usize::MAX).iter().any(|candidate| {
+        matches!(candidate.text, TextRef::Static { word_id } if is_user(word_id))
+            && engine.resolve(&candidate.text) == expected
+    });
     engine.handle(KeyEvent::Escape);
     found
 }

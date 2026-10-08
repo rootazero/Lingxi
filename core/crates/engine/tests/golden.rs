@@ -462,7 +462,7 @@ fn zhonghuarenmin_offers_the_completion_and_commits_it() {
             .iter()
             .all(|c| c.kind != CandidateKind::Completion)
     );
-    let frame = engine.handle(KeyEvent::Select(index as u16));
+    let frame = engine.handle(KeyEvent::Select(u32::try_from(index).unwrap()));
     assert_eq!(frame.commit.as_deref(), Some("中华人民共和国"));
     assert!(engine.keys().is_empty() && engine.segment_count() == 0);
 }
@@ -471,14 +471,16 @@ fn zhonghuarenmin_offers_the_completion_and_commits_it() {
 fn completion_commits_after_a_partial_segment() {
     let mut engine = engine_lm("quanpin");
     type_keys(&mut engine, "wozhonghua");
-    let frame = engine.handle(KeyEvent::Select(frame_index(&engine, "我").unwrap() as u16));
+    let frame = engine.handle(KeyEvent::Select(
+        u32::try_from(frame_index(&engine, "我").unwrap()).unwrap(),
+    ));
     assert_eq!(engine.keys(), b"zhonghua");
     let index = frame
         .candidates
         .iter()
         .position(|c| c.kind == CandidateKind::Completion)
         .unwrap();
-    let frame = engine.handle(KeyEvent::Select(index as u16));
+    let frame = engine.handle(KeyEvent::Select(u32::try_from(index).unwrap()));
     assert_eq!(frame.commit.as_deref(), Some("我中华人民共和国"));
 }
 

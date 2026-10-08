@@ -16,7 +16,7 @@ fn event() -> impl Strategy<Value = KeyEvent> {
         1 => Just(KeyEvent::Escape),
         2 => Just(KeyEvent::Space),
         1 => Just(KeyEvent::Enter),
-        2 => (0u16..8).prop_map(KeyEvent::Select),
+        2 => (0u32..8).prop_map(KeyEvent::Select),
     ]
 }
 

@@ -1,0 +1,2 @@
+guard: (free + inactive + speculative) × page_size = 8331886592 bytes (7.76 GiB)
+guard: 4 GiB gate OK; exclusive lock held

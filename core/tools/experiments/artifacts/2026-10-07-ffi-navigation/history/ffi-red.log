@@ -1,0 +1,47 @@
+guard: (free + inactive + speculative) × page_size = 10513612800 bytes (9.79 GiB)
+guard: 4 GiB gate OK; exclusive lock held
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.26
+   Compiling libc v0.2.189
+   Compiling zerocopy v0.8.57
+   Compiling thiserror v2.0.20
+   Compiling pinyin v0.1.0 (/Volumes/TBU4/Workspace/Lingxi-nav-ffi/core/crates/pinyin)
+   Compiling syn v2.0.119
+   Compiling syn v3.0.6
+   Compiling memmap2 v0.9.11
+   Compiling rustix v1.1.5
+   Compiling getrandom v0.4.3
+   Compiling errno v0.3.14
+   Compiling bitflags v2.13.2
+   Compiling cfg-if v1.0.5
+   Compiling foldhash v0.2.0
+   Compiling once_cell v1.21.4
+   Compiling thiserror-impl v2.0.20
+   Compiling fastrand v2.5.0
+   Compiling zerocopy-derive v0.8.57
+   Compiling tempfile v3.27.0
+   Compiling format v0.1.0 (/Volumes/TBU4/Workspace/Lingxi-nav-ffi/core/crates/format)
+   Compiling lm v0.1.0 (/Volumes/TBU4/Workspace/Lingxi-nav-ffi/core/crates/lm)
+   Compiling dict v0.1.0 (/Volumes/TBU4/Workspace/Lingxi-nav-ffi/core/crates/dict)
+   Compiling engine v0.1.0 (/Volumes/TBU4/Workspace/Lingxi-nav-ffi/core/crates/engine)
+   Compiling learning v0.1.0 (/Volumes/TBU4/Workspace/Lingxi-nav-ffi/core/crates/learning)
+   Compiling ffi v0.1.0 (/Volumes/TBU4/Workspace/Lingxi-nav-ffi/core/crates/ffi)
+    Finished `release` profile [optimized] target(s) in 11.29s
+     Running tests/navigation_perf.rs (target/release/deps/navigation_perf-ccd85e3ac89140da)
+
+running 1 test
+
+thread 'ffi_probe_copies_real_publication' (23661704) panicked at crates/ffi/tests/navigation_perf.rs:10:44:
+missing real-FFI publication probe
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test ffi_probe_copies_real_publication ... FAILED
+
+failures:
+
+failures:
+    ffi_probe_copies_real_publication
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p ffi --test navigation_perf`

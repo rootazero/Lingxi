@@ -17,7 +17,8 @@ public final class ClientSession {
     public private(set) var generation: UInt64 = 0
 
     /// 激活令牌；每次 `activate` 调用单调递增（不依赖 `sessionId`）。
-    /// 用于 ``CandidateSelectionPayload`` 的跨帧一致性校验。
+    /// 是 ``CandidateSelectionPayload`` / `VisibleCandidateSnapshot` 的 `activation` 唯一来源
+    /// （由 `InputController.currentActivation` 读取），重复 activate 后旧 payload 一律 stale。
     public private(set) var activationToken: UInt64 = 0
 
     /// 会话是否处于 active 状态。

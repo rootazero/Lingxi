@@ -153,6 +153,21 @@ final class FrameGateDisplayTests: XCTestCase {
         XCTAssertFalse(gate.shouldConsume(frame(generation: 8)))
     }
 
+    /// InputController.resetEngine 的闸门序列：`reset(to:)` + `resetDisplay()`。
+    /// 序列后显示基线清空（旧世代残留不再拒绝新帧），提交基线仍为 Reset 帧世代。
+    func testEngineResetSequenceClearsDisplayButKeepsCommitBaseline() {
+        var gate = FrameGate()
+        XCTAssertTrue(gate.acceptDisplay(frame(generation: 9)))
+        // 仅 reset(to:) 不清显示基线：旧世代残留会拒绝新会话的低世代帧（缺陷场景）
+        gate.reset(to: frame(generation: 1))
+        XCTAssertFalse(gate.acceptDisplay(frame(generation: 1)))
+        gate.resetDisplay()
+        XCTAssertNil(gate.trackedDisplayGeneration)
+        XCTAssertTrue(gate.acceptDisplay(frame(generation: 1)), "复位序列后新会话低世代帧应被接受")
+        XCTAssertEqual(gate.trackedGeneration, 1, "resetDisplay 不改变提交基线")
+        XCTAssertFalse(gate.shouldConsume(frame(generation: 1)))
+    }
+
     func testMainResetDoesNotAffectDisplayBaseline() {
         var gate = FrameGate()
         _ = gate.acceptDisplay(frame(generation: 8))

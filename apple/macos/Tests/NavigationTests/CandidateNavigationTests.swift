@@ -85,6 +85,24 @@ final class CandidateNavigationTests: XCTestCase {
         XCTAssertEqual(backend.trace.last, "view:0:0")
     }
 
+    /// 重复 activate（activationToken 变化）后，旧 activation 的可见快照一律 stale，
+    /// 且不触碰后端（不 query / 不 setView）。新 activation 下重新构造的快照可用。
+    func testReactivationMakesPreviousSnapshotStale() throws {
+        let (backend, coordinator) = try fixture()
+        let old = snapshot(coordinator)            // activation == 7
+        coordinator.setActivation(8)               // 模拟重复 activate 后令牌推进
+        XCTAssertEqual(coordinator.currentActivation, 8)
+        XCTAssertThrowsError(try coordinator.navigate(delta: 1, snapshot: old, expanded: false, measure: measure)) {
+            XCTAssertEqual($0 as? CandidateNavigationError, .staleSnapshot)
+        }
+        XCTAssertTrue(backend.trace.isEmpty, "stale 快照不得触碰后端：\(backend.trace)")
+        let fresh = VisibleCandidateSnapshot(activation: 8, handleIdentity: coordinator.handleIdentity, generation: 1,
+                                             candidateRevision: coordinator.candidateRevision,
+                                             layoutRevision: coordinator.layoutRevision,
+                                             absoluteIndices: [0, 1, 2], highlight: 0)
+        XCTAssertNotNil(try coordinator.navigate(delta: 1, snapshot: fresh, expanded: false, measure: measure))
+    }
+
     func testBoundaryAndStaleRowActionNeverWritesClient() throws {
         let (backend, coordinator) = try fixture(count: 3)
         let visible = snapshot(coordinator)

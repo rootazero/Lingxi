@@ -36,7 +36,8 @@ public final class InputController: IMKInputController {
     private let bridgeError: BridgeError?
 
     private var session: ClientSession?
-    /// 单调递增的会话序号（只在本控制器生命周期内有效）。
+    /// 会话序号（只在创建 ``ClientSession`` 时递增，仅作 `sessionId`；
+    /// payload 身份用 ``currentActivation``，不要用它）。
     private var sessionCounter: UInt64 = 0
     /// 消费闸门：只有引擎状态实际改变（generation 推进、无帧级错误）才消费（§6.3）。
     private var frameGate = FrameGate()
@@ -55,7 +56,7 @@ public final class InputController: IMKInputController {
     private var panelContext: CandidatePanelContext?
     private var navigationMeasurement: CandidateNavigationMeasurement?
 
-        public override init!(server: IMKServer!, delegate: Any!, client: Any!) {
+    public override init!(server: IMKServer!, delegate: Any!, client: Any!) {
         // IMK 在主线程构造控制器；面板因此可以在主线程创建。
         let panel = MainActor.assumeIsolated { CandidatePanelController() }
         self.panel = panel
@@ -124,14 +125,17 @@ public final class InputController: IMKInputController {
         guard bridge != nil else { return false }
 
         let panel = self.panel
-        // 在 MainActor 上捕获当前可见快照（调用点已在 IMK 主线程 / 通知回调）。
+        // 在 MainActor 上预取当前面板的可见快照；该读取发生在 hostContext.sync 之外，
+        // 因此只是一次「候选」捕获，不构成身份依据。真正的等值校验（activation /
+        // handleIdentity / generation / revision 与 `visible.payload(forAbsolute:)`）
+        // 仍在下面的 hostContext.sync 事务内兜底，快照过期即按 stale 处理。
         let visible = MainActor.assumeIsolated { panel.visibleSnapshot }
         let nowMs = Self.monotonicMilliseconds()
 
         // 单一原子事务：校验 + bridge.process + FrameGate 判定，全部在宿主队列上。
         let applyArgs: (FrameSnapshot, (any IMKTextInput)?)? = hostContext.sync {
             // --- 身份 / stale / 可见性校验 ---
-            guard payload.activation == sessionCounter,
+            guard payload.activation == currentActivation,
                   payload.handleIdentity == navigation?.handleIdentity,
                   payload.generation == lastAppliedGeneration,
                   payload.candidateRevision == lastAppliedCandidateRevision,
@@ -163,13 +167,26 @@ public final class InputController: IMKInputController {
         return true
     }
 
+    /// 当前激活令牌：payload / visible 快照 / 协调器 / 面板上下文共用的唯一 activation 来源。
+    ///
+    /// 取自 ``ClientSession/activationToken``（每次 `activate` 递增，重复激活同一会话也会变），
+    /// 而不是只在创建会话时递增的 `sessionCounter`（后者仅作 `sessionId`）。
+    /// 必须在宿主队列上读取。
+    private var currentActivation: UInt64 {
+        session?.activationToken ?? 0
+    }
+
     /// 重置协调器会话上下文（每次 ``activateServer`` 由 `IMKInputController` 调用）。
     private func resetNavigationContext() {
         guard let navigation, bridge != nil else { return }
-        hostContext.sync { navigation.setActivation(sessionCounter) }
+        let activation: UInt64 = hostContext.sync {
+            let token = currentActivation
+            navigation.setActivation(token)
+            return token
+        }
         let handleIdentity: UInt64 = navigation.handleIdentity
         let context = CandidatePanelContext(
-            activation: sessionCounter,
+            activation: activation,
             handleIdentity: handleIdentity
         )
         let panel = self.panel
@@ -425,7 +442,7 @@ public final class InputController: IMKInputController {
 
     private func visibleSnapshot(frame: FrameSnapshot, indices: [UInt32]) -> VisibleCandidateSnapshot {
         hostContext.sync {
-            VisibleCandidateSnapshot(activation: sessionCounter, handleIdentity: navigation?.handleIdentity ?? 0,
+            VisibleCandidateSnapshot(activation: currentActivation, handleIdentity: navigation?.handleIdentity ?? 0,
                 generation: frame.generation, candidateRevision: navigation?.candidateRevision ?? 0,
                 layoutRevision: navigation?.layoutRevision ?? 0, absoluteIndices: indices, highlight: frame.highlight)
         }
@@ -495,6 +512,9 @@ public final class InputController: IMKInputController {
     private func resetEngine(nowMs: UInt64) {
         let frame = bridge?.process(.reset(nowMs: nowMs))
         frameGate.reset(to: frame)
+        // 显示闸门与提交闸门相互独立（FrameGate.reset 不碰显示基线），
+        // 引擎复位（activate / deactivate / 错误帧）必须显式清显示基线，避免旧世代残留。
+        frameGate.resetDisplay()
         navigation?.invalidateCandidates()
     }
 

@@ -67,7 +67,7 @@ public struct CandidateNavigationResult: Equatable, Sendable {
 public final class CandidateNavigationCoordinator: @unchecked Sendable {
     /// Rust 句柄稳定身份（`ObjectIdentifier(bridge).hashValue` 截断为 `UInt64`）。
     public let handleIdentity: UInt64
-    /// 当前会话序号（`InputController` 在 `activateServer` 时递增并 ``setActivation``）。
+    /// 当前激活令牌（`ClientSession.activationToken`；`InputController` 在每次 `activateServer` 后 ``setActivation``）。
     private var activation: UInt64 = 0
 
     private let bridge: RustHostBridge

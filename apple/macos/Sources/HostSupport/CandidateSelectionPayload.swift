@@ -5,7 +5,7 @@ import Foundation
 /// 面板（mouse / AX / future sources）按下时把**当帧**的可见状态与本次按下
 /// 的 `absoluteIndex` 一起打包给协调器；协调器据此判定：
 ///
-/// 1. 该 payload 仍属于当前会话（``activation`` 与当前 ``sessionCounter`` 一致）；
+/// 1. 该 payload 仍属于当前会话（``activation`` 与当前 ``ClientSession/activationToken`` 一致，重复 activate 即失效）；
 /// 2. 该 payload 仍属于当前 Rust 句柄（``handleIdentity`` 与当前 bridge 一致）；
 /// 3. 引擎 generation 与协调器基线一致（否则视为过期，丢弃）；
 /// 4. candidate / layout revision 与协调器本地一致（否则 slice / 几何已失效）；

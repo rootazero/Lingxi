@@ -103,4 +103,20 @@ final class ClientSessionTests: XCTestCase {
         session.activate(client: client)
         XCTAssertEqual(session.sessionId, 77, "sessionId 在实例生命周期内不变")
     }
+
+    /// 重复 activate（含不经 deactivate 的重入）都必须推进 activationToken，
+    /// 且 deactivate 不改变它；`sessionId` 不随之变化。
+    func testActivationTokenAdvancesOnEveryActivate() {
+        let (session, client) = makeSession(sessionId: 9)
+        XCTAssertEqual(session.activationToken, 0)
+        session.activate(client: client)
+        XCTAssertEqual(session.activationToken, 1)
+        session.deactivate()
+        XCTAssertEqual(session.activationToken, 1, "deactivate 不推进令牌")
+        session.activate(client: client)
+        XCTAssertEqual(session.activationToken, 2)
+        session.activate(client: client)
+        XCTAssertEqual(session.activationToken, 3, "重入 activate 同样推进令牌")
+        XCTAssertEqual(session.sessionId, 9)
+    }
 }

@@ -358,11 +358,26 @@ private final class CandidateListView: NSView {
 
     /// 把帧内候选映射为布局项。
     ///
-    /// **统一序号列宽（spec §4.1，reviewer M1）**：所有单元格共用同一序号列宽
-    /// ——取本帧**最宽**序号标签宽度 + 间距，而非各候选自身的标签宽度。否则绘制
-    /// 按全局列宽扣减文本区时，窄标签候选的文本会被提前截断。测量与绘制共用
-    /// ``CandidateNumberColumn`` 这一唯一来源。
+    /// **全表稳定序号列宽（2026-10-07 spec §6，Task 5）**：列宽只由全表
+    /// `total`、字体与 scale 决定（`StableNumberMetrics`），同 revision 内不随
+    /// batch / slice 变化。metrics 不可得（字体度量无效且无安全上界）时回退到
+    /// ``CandidateNumberColumn`` 的 batch 局部旧路径（L1 兜底，测绘/绘制仍一致）。
     private func layoutItems(for snapshot: FrameSnapshot) -> [CandidateLayoutItem] {
+        if let metrics = stableNumberMetrics(for: snapshot) {
+            let fontName = theme.font.fontName
+            let fontSize = Double(theme.font.pointSize)
+            return snapshot.candidates.enumerated().map { offset, candidate in
+                let absolute = snapshot.windowStart &+ UInt32(offset)
+                let width = StableNumberMetrics.cellWidth(
+                    text: candidate.text,
+                    fontPostScriptName: fontName,
+                    fontSize: fontSize,
+                    numberMetrics: metrics
+                ) ?? (metrics.columnWidth + Double(textWidth(candidate.text, font: theme.font)))
+                return CandidateLayoutItem(absoluteIndex: absolute, text: candidate.text, width: width)
+            }
+        }
+        // 旧路径（L1 兜底）：按本帧最宽序号标签测量 batch 局部列宽。
         let labelWidths = snapshot.candidates.indices.map { offset -> Double in
             let absolute = snapshot.windowStart &+ UInt32(offset)
             return Double(textWidth(numberLabel(absolute), font: theme.font))
@@ -377,6 +392,19 @@ private final class CandidateListView: NSView {
             let width = CandidateNumberColumn.cellWidth(textWidth: textWidth, numberColumn: numberColumn)
             return CandidateLayoutItem(absoluteIndex: absolute, text: candidate.text, width: width)
         }
+    }
+
+    /// 当前帧的全表稳定编号度量；字体度量不可用时为 `nil`（宿主回退 L1 旧路径）。
+    ///
+    /// `hasMore` 时用 `UInt32.max`（10 位保守列，跨 batch / slice 稳定、不裁标签）；
+    /// 否则以 `windowStart + count` 作为当前全表 total 的下界。scale 取窗口 backing
+    /// 因子，窗口未挂载时退主屏、再退 1。
+    private func stableNumberMetrics(for snapshot: FrameSnapshot) -> StableNumberMetrics? {
+        let total: UInt32 = snapshot.hasMore
+            ? UInt32.max
+            : max(snapshot.windowStart &+ UInt32(snapshot.candidates.count), 1)
+        let scale = Double(window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1)
+        return StableNumberMetrics.measure(total: total, font: theme.font, scale: scale)
     }
 
     // MARK: 绘制
@@ -414,17 +442,16 @@ private final class CandidateListView: NSView {
         }
 
         guard let snapshot, let layout = currentLayout() else { return }
-        let numberColumn = numberColumnWidth(layout: layout)
+        let numberColumn = numberColumnWidth(layout: layout, snapshot: snapshot)
         for cell in layout.cells {
             if cell.absoluteIndex == snapshot.highlight {
                 theme.highlightColor.setFill()
                 NSBezierPath(roundedRect: cell.frame.insetBy(dx: -2, dy: 0), xRadius: 4, yRadius: 4).fill()
             }
-            drawText(
+            drawNumberLabel(
                 numberLabel(cell.absoluteIndex),
                 at: NSPoint(x: cell.frame.minX, y: cell.frame.minY),
-                color: theme.annotationColor,
-                font: theme.font
+                color: theme.annotationColor
             )
             // 超出单元格宽度的文本尾部截断（§4）；点击命中仍以整格为准。
             let textRect = NSRect(
@@ -465,7 +492,11 @@ private final class CandidateListView: NSView {
     }
 
     /// 绘制阶段使用的全局序号列宽；必须与 ``layoutItems(for:)`` 的测量一致。
-    private func numberColumnWidth(layout: CandidatePanelLayout) -> CGFloat {
+    /// 优先取全表稳定度量（``StableNumberMetrics``），不可用时回退 batch 局部旧路径。
+    private func numberColumnWidth(layout: CandidatePanelLayout, snapshot: FrameSnapshot) -> CGFloat {
+        if let metrics = stableNumberMetrics(for: snapshot) {
+            return CGFloat(metrics.columnWidth)
+        }
         let labelWidths = layout.cells.map {
             Double(textWidth(numberLabel($0.absoluteIndex), font: theme.font))
         }
@@ -478,7 +509,7 @@ private final class CandidateListView: NSView {
     }
 
     private func numberLabel(_ absolute: UInt32) -> String {
-        "\(Int(absolute) + 1)."
+        StableNumberMetrics.label(absolute: absolute)
     }
 
     /// 把绝对下标映射回候选文本（`windowStart` 之后的偏移）。
@@ -491,6 +522,18 @@ private final class CandidateListView: NSView {
 
     private func textWidth(_ text: String, font: NSFont) -> CGFloat {
         (text as NSString).size(withAttributes: [.font: font]).width
+    }
+
+    /// 绘制序号标签：kern = 0、ligature = 0 只作用编号（正文保现设置），
+    /// 与 ``StableNumberMetrics.measure`` 的未整形 advance 求和口径一致。
+    private func drawNumberLabel(_ text: String, at point: NSPoint, color: NSColor) {
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: theme.font,
+            .foregroundColor: color,
+            .kern: 0,
+            .ligature: 0
+        ]
+        (text as NSString).draw(at: point, withAttributes: attributes)
     }
 
     private func drawText(_ text: String, at point: NSPoint, color: NSColor, font: NSFont) {

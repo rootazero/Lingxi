@@ -358,6 +358,10 @@ public enum CandidatePanelLayoutEngine {
 
 /// 候选序号列的**全局**统一宽度（spec §4.1，reviewer M1）。
 ///
+/// **legacy（2026-10-07 spec §6，Task 5）**：主路径已由 ``StableNumberMetrics``
+/// 的全表稳定列宽取代；本类型仅保留为 L1 兜底——字体度量不可得时
+/// `CandidateListView` 回退到这里的 batch 局部列宽，测绘/绘制仍共用同一来源。
+///
 /// 测量与绘制必须共用同一序号列宽：若按各候选自身标签宽度测量、再按全局列宽
 /// 扣减文本区，宽标签候选会把窄标签候选的文本提前截断。这里的纯函数是这一
 /// 不变量的唯一来源。

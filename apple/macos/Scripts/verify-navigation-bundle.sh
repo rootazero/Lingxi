@@ -1,0 +1,354 @@
+#!/usr/bin/env bash
+#
+# verify-navigation-bundle.sh — 候选导航 bundle 身份与交付门禁（T10）。
+#
+# 回答一个问题：这个 Lingxi.app（或这个 libffi.a）是不是由「这棵提交树 + 这份 Rust ABI 头文件」
+# 产出、并且真的带着候选导航所需的 Rust 符号？所有 hash 都由本脚本现场计算，
+# 不读取任何预置的「期望值」，也不写死任何工作树路径。
+#
+# 三类事实在 manifest 中分开记录（navigation-build.json）：
+#   committedTree     提交树事实：commit / tree / dirty / ABI 头文件 hash / 必需符号
+#   generated         生成物事实：libffi.a、可执行文件、seed、NOTICE、Info.plist 的 SHA-256
+#   nonCodeArtifacts  不属于代码资源的本地报告（baseline.json、性能报告、截图）：只声明「不得入包」
+#
+# 用法：
+#   verify-navigation-bundle.sh --bundle APP --manifest JSON [--repo-root DIR] [--archive FILE]
+#                               [--header FILE] [--allow-dirty] [--require-signature]
+#   verify-navigation-bundle.sh --emit-manifest --bundle APP --manifest OUT --repo-root DIR
+#                               --archive FILE [--header FILE] [--configuration NAME]
+#   verify-navigation-bundle.sh --check-archive --archive FILE [--header FILE | --repo-root DIR]
+#   verify-navigation-bundle.sh --check-executable FILE [--header FILE | --repo-root DIR]
+#
+# 退出码：0 通过；1 验证失败（代码/产物问题）；2 用法错误；3 阻塞（缺 bundle、manifest、工具或仓库，
+# 属于资源门禁，不是代码失败）。
+#
+# 符号检查说明：Apple `nm` 读不了 Rust LLVM 22 的 bitcode 归档（Unknown attribute kind），
+# 所以 archive 用 `strings` 整行精确匹配 `_符号`；可执行文件是真正的 Mach-O，用 `nm`。
+set -uo pipefail
+
+SCHEMA="lingxi.navigation-build/1"
+HEADER_REL="core/crates/ffi/include/lingxi_track_a.h"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DEFAULT_REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
+EXECUTABLE_NAME="LingxiHost"
+
+MODE="verify"
+BUNDLE=""
+MANIFEST=""
+REPO_ROOT=""
+ARCHIVE=""
+HEADER=""
+CONFIGURATION="unspecified"
+ALLOW_DIRTY=0
+REQUIRE_SIGNATURE=0
+CHECK_TARGET=""
+
+usage() {
+  sed -n '2,/^set -uo pipefail/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'
+}
+
+blocked() { echo "BLOCKED: $*" >&2; exit 3; }
+usage_error() { echo "用法错误: $*" >&2; exit 2; }
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --bundle)             [[ $# -ge 2 ]] || usage_error "--bundle 需要参数"; BUNDLE="$2"; shift 2 ;;
+    --manifest)           [[ $# -ge 2 ]] || usage_error "--manifest 需要参数"; MANIFEST="$2"; shift 2 ;;
+    --repo-root)          [[ $# -ge 2 ]] || usage_error "--repo-root 需要参数"; REPO_ROOT="$2"; shift 2 ;;
+    --archive)            [[ $# -ge 2 ]] || usage_error "--archive 需要参数"; ARCHIVE="$2"; shift 2 ;;
+    --header)             [[ $# -ge 2 ]] || usage_error "--header 需要参数"; HEADER="$2"; shift 2 ;;
+    --configuration)      [[ $# -ge 2 ]] || usage_error "--configuration 需要参数"; CONFIGURATION="$2"; shift 2 ;;
+    --emit-manifest)      MODE="emit"; shift ;;
+    --check-archive)      MODE="check-archive"; shift ;;
+    --check-executable)   MODE="check-executable"; [[ $# -ge 2 ]] || usage_error "--check-executable 需要文件"; CHECK_TARGET="$2"; shift 2 ;;
+    --allow-dirty)        ALLOW_DIRTY=1; shift ;;
+    --require-signature)  REQUIRE_SIGNATURE=1; shift ;;
+    -h|--help)            usage; exit 0 ;;
+    *) usage_error "未知参数: $1" ;;
+  esac
+done
+
+for tool in plutil nm lipo shasum strings git codesign; do
+  command -v "${tool}" >/dev/null 2>&1 || blocked "缺少必需工具: ${tool}"
+done
+
+[[ -n "${REPO_ROOT}" ]] || REPO_ROOT="${DEFAULT_REPO_ROOT}"
+[[ -n "${HEADER}" ]] || HEADER="${REPO_ROOT}/${HEADER_REL}"
+[[ -n "${ARCHIVE}" ]] || ARCHIVE="${REPO_ROOT}/core/target/release/libffi.a"
+
+sha256_of() { shasum -a 256 "$1" | awk '{print $1}'; }
+
+# 可执行文件 hash 取「去掉签名后」的字节：codesign 会改写 Mach-O，
+# 而 manifest 位于被签名密封的 Resources 里，只能在签名前写，所以两端都用同一个去签名口径。
+unsigned_sha256_of() {
+  local tmp
+  tmp="$(mktemp "${TMPDIR:-/tmp}/lingxi-unsigned.XXXXXX")" || return 1
+  cp "$1" "${tmp}"
+  codesign --remove-signature "${tmp}" >/dev/null 2>&1 || true
+  sha256_of "${tmp}"
+  rm -f "${tmp}"
+}
+
+# 头文件声明的全部 lx_* 导出函数名（唯一 ABI 契约），一行一个。
+header_symbols() {
+  sed -nE 's/^[A-Za-z_][A-Za-z0-9_ *]*[ *](lx_[a-z0-9_]+)\(.*/\1/p' "$1" | sort -u
+}
+
+# archive 含该符号？Rust LLVM bitcode 归档里符号表字符串之间没有分隔符（会粘成一长串），
+# 但每个导出符号在 Mach-O 符号表中以独占一行的 `_符号` 出现，所以必须整行精确匹配；
+# 子串或边界匹配会在真实归档上全部漏判，也会被 panic 文案等无关字符串误判。
+archive_has_symbol() {
+  # 不用 grep -q：它提前退出会让 strings 收到 SIGPIPE，在 pipefail 下把「找到了」误判成失败。
+  strings -a "$1" | grep -Fx "_$2" >/dev/null
+}
+
+# 可执行文件定义了该符号？（真实 Mach-O，nm）
+executable_has_symbol() {
+  nm -U "$1" 2>/dev/null | awk '{print $NF}' | grep -Fx "_$2" >/dev/null
+}
+
+FAILS=()
+WARNS=()
+fail_check() { FAILS+=("$*"); }
+warn_check() { WARNS+=("$*"); }
+
+finish() {
+  local item
+  for item in "${WARNS[@]+"${WARNS[@]}"}"; do echo "WARN: ${item}" >&2; done
+  if [[ ${#FAILS[@]} -gt 0 ]]; then
+    for item in "${FAILS[@]}"; do echo "FAIL: ${item}" >&2; done
+    echo "FAIL: ${#FAILS[@]} 项检查未通过" >&2
+    exit 1
+  fi
+  echo "PASS: $1"
+  exit 0
+}
+
+require_header() { [[ -f "${HEADER}" ]] || blocked "缺少 Rust ABI 头文件: ${HEADER}"; }
+
+# 检查 archive 含全部头文件符号；缺失的逐个点名。
+check_archive_symbols() {
+  local symbol
+  [[ -f "${ARCHIVE}" ]] || blocked "缺少 libffi.a: ${ARCHIVE}（先 cargo build -p ffi --release）"
+  while IFS= read -r symbol; do
+    archive_has_symbol "${ARCHIVE}" "${symbol}" || fail_check "archive 缺少头文件声明的符号 ${symbol}（旧归档？请重建 libffi.a）"
+  done < <(header_symbols "${HEADER}")
+}
+
+check_executable_symbols() {
+  local file="$1" symbol
+  [[ -f "${file}" ]] || blocked "缺少可执行文件: ${file}"
+  while IFS= read -r symbol; do
+    executable_has_symbol "${file}" "${symbol}" || fail_check "executable 缺少 Rust 符号 ${symbol}（未链接新版 libffi.a）"
+  done < <(header_symbols "${HEADER}")
+}
+
+if [[ "${MODE}" == "check-archive" ]]; then
+  require_header
+  check_archive_symbols
+  finish "archive 含头文件声明的全部符号"
+fi
+
+if [[ "${MODE}" == "check-executable" ]]; then
+  require_header
+  check_executable_symbols "${CHECK_TARGET}"
+  finish "executable 含头文件声明的全部符号"
+fi
+
+[[ -n "${BUNDLE}" ]] || usage_error "缺少 --bundle"
+[[ -n "${MANIFEST}" ]] || usage_error "缺少 --manifest"
+
+# ---------------------------------------------------------------------------
+# 生成 manifest：现场计算 hash，来源均为磁盘上的真实文件。
+# ---------------------------------------------------------------------------
+if [[ "${MODE}" == "emit" ]]; then
+  [[ -d "${BUNDLE}" ]] || blocked "缺少 bundle: ${BUNDLE}"
+  require_header
+  [[ -f "${ARCHIVE}" ]] || blocked "缺少 libffi.a: ${ARCHIVE}"
+  git -C "${REPO_ROOT}" rev-parse --git-dir >/dev/null 2>&1 || blocked "${REPO_ROOT} 不是 git 仓库，无法记录提交树身份"
+  contents="${BUNDLE}/Contents"
+  exe="${contents}/MacOS/${EXECUTABLE_NAME}"
+  res="${contents}/Resources"
+  for file in "${exe}" "${res}/seed.lx" "${res}/NOTICE-seed.txt" "${contents}/Info.plist"; do
+    [[ -f "${file}" ]] || blocked "bundle 缺少文件: ${file#"${BUNDLE}"/}"
+  done
+  commit="$(git -C "${REPO_ROOT}" rev-parse HEAD)" || blocked "无法读取 HEAD"
+  tree="$(git -C "${REPO_ROOT}" rev-parse 'HEAD^{tree}')" || blocked "无法读取 HEAD tree"
+  dirty=false
+  if [[ -n "$(git -C "${REPO_ROOT}" status --porcelain --untracked-files=normal -- core apple/macos/Sources apple/macos/Package.swift 2>/dev/null)" ]]; then
+    dirty=true
+  fi
+  mkdir -p "$(dirname "${MANIFEST}")"
+  # plutil 不能原地改 JSON：先在临时 XML plist 里逐项插入，最后转换为 JSON 落盘。
+  final_manifest="${MANIFEST}"
+  MANIFEST="$(mktemp "${TMPDIR:-/tmp}/lingxi-manifest.XXXXXX")" || blocked "无法创建临时 manifest"
+  trap 'rm -f "${MANIFEST}"' EXIT
+  plutil -create xml1 "${MANIFEST}" || blocked "无法创建临时 manifest"
+  put_string() { plutil -insert "$1" -string "$2" "${MANIFEST}"; }
+  put_dict() { plutil -insert "$1" -dictionary "${MANIFEST}"; }
+  put_string schema "${SCHEMA}"
+
+  put_dict committedTree
+  put_string committedTree.commit "${commit}"
+  put_string committedTree.tree "${tree}"
+  plutil -insert committedTree.dirty -bool "${dirty}" "${MANIFEST}"
+  put_string committedTree.ffiHeaderPath "${HEADER_REL}"
+  put_string committedTree.ffiHeaderSha256 "$(sha256_of "${HEADER}")"
+  plutil -insert committedTree.requiredSymbols -array "${MANIFEST}"
+  while IFS= read -r symbol; do
+    plutil -insert committedTree.requiredSymbols -string "${symbol}" -append "${MANIFEST}"
+  done < <(header_symbols "${HEADER}")
+
+  put_dict generated
+  put_string generated.configuration "${CONFIGURATION}"
+  put_string generated.ffiArchiveSha256 "$(sha256_of "${ARCHIVE}")"
+  put_string generated.executableBuiltSha256 "$(sha256_of "${exe}")"
+  put_string generated.executableUnsignedSha256 "$(unsigned_sha256_of "${exe}")"
+  put_string generated.executableArchs "$(lipo -archs "${exe}" 2>/dev/null | tr ' ' ',')"
+  put_string generated.seedSha256 "$(sha256_of "${res}/seed.lx")"
+  put_string generated.noticeSha256 "$(sha256_of "${res}/NOTICE-seed.txt")"
+  put_string generated.infoPlistSha256 "$(sha256_of "${contents}/Info.plist")"
+
+  put_dict producer
+  put_string producer.script "apple/macos/Scripts/build-input-method.sh"
+  put_string producer.swift "$(swift --version 2>/dev/null | head -n 1 || true)"
+  put_string producer.rustc "$(rustc --version 2>/dev/null | head -n 1 || echo unavailable)"
+  put_string producer.clang "$(clang --version 2>/dev/null | head -n 1 || echo unavailable)"
+  put_string producer.macOS "$(sw_vers -productVersion 2>/dev/null || echo unknown)"
+  put_string producer.macOSBuild "$(sw_vers -buildVersion 2>/dev/null || echo unknown)"
+  put_string producer.hostArch "$(uname -m)"
+  put_string producer.symbolCheck "archive: strings(_symbol); executable: nm -U"
+
+  put_dict nonCodeArtifacts
+  put_string nonCodeArtifacts.note "baseline.json、after.json、性能报告与截图是测量记录，不是代码资源；本地报告放在被忽略的 .local/，不得进入 bundle。"
+  plutil -insert nonCodeArtifacts.excludedFromBundle -array "${MANIFEST}"
+  for name in baseline.json after.json rust.json swift.json audit.json time.txt '*.png' '.local/**'; do
+    plutil -insert nonCodeArtifacts.excludedFromBundle -string "${name}" -append "${MANIFEST}"
+  done
+  rm -f "${final_manifest}"
+  plutil -convert json -r -o "${final_manifest}" "${MANIFEST}" || blocked "无法写出 ${final_manifest}"
+  echo "manifest: ${final_manifest##*/}"
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# 验证。
+# ---------------------------------------------------------------------------
+[[ -d "${BUNDLE}" ]] || blocked "缺少 bundle: ${BUNDLE}"
+[[ -f "${MANIFEST}" ]] || blocked "缺少 manifest: ${MANIFEST}"
+require_header
+
+jget() { plutil -extract "$1" raw -o - "${MANIFEST}" 2>/dev/null; }
+
+schema="$(jget schema || true)"
+[[ "${schema}" == "${SCHEMA}" ]] || { fail_check "manifest schema 期望 '${SCHEMA}'，实际 '${schema}'"; finish "unreachable"; }
+
+contents="${BUNDLE}/Contents"
+exe="${contents}/MacOS/${EXECUTABLE_NAME}"
+res="${contents}/Resources"
+
+# 1) 布局与非代码资源。
+for rel in "MacOS/${EXECUTABLE_NAME}" "Info.plist" "PkgInfo" "Resources/seed.lx" "Resources/NOTICE-seed.txt"; do
+  [[ -f "${contents}/${rel}" ]] || fail_check "bundle 缺少 Contents/${rel}"
+done
+[[ -x "${exe}" ]] || fail_check "executable 不可执行: Contents/MacOS/${EXECUTABLE_NAME}"
+if [[ -d "${res}" ]]; then
+  while IFS= read -r file; do
+    base="$(basename "${file}")"
+    case "${base}" in
+      seed.lx|NOTICE-seed.txt|navigation-build.json) ;;
+      *) fail_check "Resources 里有不在白名单内的文件 ${file#"${res}"/}（baseline.json / 性能报告 / 截图不是代码资源，不得入包）" ;;
+    esac
+  done < <(find "${res}" -type f | sort)
+fi
+
+# 2) 生成物 hash：与 manifest 逐项对账。
+compare_hash() { # 名称 manifest键 实际值
+  local expected
+  expected="$(jget "$2" || true)"
+  if [[ -z "${expected}" ]]; then
+    fail_check "manifest 缺少 $2"
+  elif [[ "${expected}" != "$3" ]]; then
+    fail_check "$1 sha256 不一致: manifest ${expected}，实际 $3"
+  fi
+}
+if [[ -f "${exe}" ]]; then
+  compare_hash "executable" generated.executableUnsignedSha256 "$(unsigned_sha256_of "${exe}")"
+fi
+[[ -f "${res}/seed.lx" ]] && compare_hash "seed" generated.seedSha256 "$(sha256_of "${res}/seed.lx")"
+[[ -f "${res}/NOTICE-seed.txt" ]] && compare_hash "NOTICE" generated.noticeSha256 "$(sha256_of "${res}/NOTICE-seed.txt")"
+[[ -f "${contents}/Info.plist" ]] && compare_hash "Info.plist" generated.infoPlistSha256 "$(sha256_of "${contents}/Info.plist")"
+
+# 3) 架构与符号：必需符号来自 manifest，且必须与当前头文件声明一致。
+if [[ -f "${exe}" ]]; then
+  expected_archs="$(jget generated.executableArchs || true)"
+  actual_archs="$(lipo -archs "${exe}" 2>/dev/null | tr ' ' ',')"
+  [[ "${expected_archs}" == "${actual_archs}" ]] \
+    || fail_check "executable 架构不一致: manifest '${expected_archs}'，实际 '${actual_archs}'"
+fi
+manifest_symbols=()
+index=0
+while value="$(plutil -extract "committedTree.requiredSymbols.${index}" raw -o - "${MANIFEST}" 2>/dev/null)"; do
+  manifest_symbols+=("${value}")
+  index=$((index + 1))
+done
+header_list="$(header_symbols "${HEADER}")"
+manifest_list="$(printf '%s\n' "${manifest_symbols[@]+"${manifest_symbols[@]}"}" | sed '/^$/d' | sort -u)"
+[[ "${header_list}" == "${manifest_list}" ]] \
+  || fail_check "manifest 必需符号与头文件声明不一致: header=[$(echo ${header_list})] manifest=[$(echo ${manifest_list})]"
+for required in lx_host_query_slice lx_host_set_view; do
+  grep -Fxq "${required}" <<<"${manifest_list}" || fail_check "manifest 未要求导航符号 ${required}"
+done
+if [[ -f "${exe}" ]]; then
+  while IFS= read -r symbol; do
+    executable_has_symbol "${exe}" "${symbol}" || fail_check "executable 缺少 Rust 符号 ${symbol}"
+  done <<<"${header_list}"
+fi
+
+# 4) 提交树身份与 ABI 头文件。
+git -C "${REPO_ROOT}" rev-parse --git-dir >/dev/null 2>&1 || blocked "${REPO_ROOT} 不是 git 仓库，无法核对提交树身份"
+m_commit="$(jget committedTree.commit || true)"
+m_tree="$(jget committedTree.tree || true)"
+m_dirty="$(jget committedTree.dirty || true)"
+m_header="$(jget committedTree.ffiHeaderSha256 || true)"
+actual_header="$(sha256_of "${HEADER}")"
+if [[ "${m_header}" != "${actual_header}" ]]; then
+  fail_check "header sha256 不一致: manifest '${m_header}'，实际 ${actual_header}"
+fi
+if ! git -C "${REPO_ROOT}" cat-file -e "${m_commit}^{commit}" 2>/dev/null; then
+  fail_check "manifest commit '${m_commit}' 不在仓库中"
+else
+  actual_tree="$(git -C "${REPO_ROOT}" rev-parse "${m_commit}^{tree}")"
+  [[ "${m_tree}" == "${actual_tree}" ]] || fail_check "tree 不一致: manifest '${m_tree}'，commit ${m_commit} 的 tree 是 ${actual_tree}"
+  if [[ "${m_dirty}" != "true" ]]; then
+    committed_header="$(git -C "${REPO_ROOT}" show "${m_commit}:${HEADER_REL}" 2>/dev/null | shasum -a 256 | awk '{print $1}')"
+    [[ "${committed_header}" == "${m_header}" ]] \
+      || fail_check "header sha256 与 commit ${m_commit} 里提交的头文件不一致: 提交 ${committed_header}，manifest ${m_header}"
+  fi
+  head_commit="$(git -C "${REPO_ROOT}" rev-parse HEAD 2>/dev/null || true)"
+  [[ "${head_commit}" == "${m_commit}" ]] || warn_check "manifest commit ${m_commit} 不是当前 HEAD ${head_commit}"
+fi
+if [[ "${m_dirty}" == "true" ]]; then
+  if [[ "${ALLOW_DIRTY}" -eq 1 ]]; then
+    warn_check "bundle 来自 dirty 工作树（committedTree.dirty=true），提交树事实不能完整复现；已因 --allow-dirty 放行"
+  else
+    fail_check "bundle 来自 dirty 工作树（committedTree.dirty=true），提交树事实不可复现；提交后重建，或显式 --allow-dirty"
+  fi
+fi
+
+# 5) libffi.a：hash 与符号。archive 不在场只告警（bundle 可能在别处验证），在场则必须一致。
+if [[ -f "${ARCHIVE}" ]]; then
+  compare_hash "archive" generated.ffiArchiveSha256 "$(sha256_of "${ARCHIVE}")"
+  while IFS= read -r symbol; do
+    archive_has_symbol "${ARCHIVE}" "${symbol}" || fail_check "archive 缺少符号 ${symbol}"
+  done <<<"${header_list}"
+else
+  warn_check "archive 不在场（${ARCHIVE##*/}），跳过 archive hash 与符号对账"
+fi
+
+# 6) 签名（构建脚本在签名后要求；夹具与未签名产物不要求）。
+if [[ "${REQUIRE_SIGNATURE}" -eq 1 ]]; then
+  codesign --verify --strict "${BUNDLE}" >/dev/null 2>&1 || fail_check "bundle 签名校验失败（codesign --verify --strict）"
+fi
+
+finish "bundle 身份、符号与资源清单一致"

@@ -1,0 +1,4955 @@
+{
+  "baseline_digest": "bc8373ae1660fa13ade6513f9c3a27f505ed16b050ead7cf72fedad3cb25d1ee",
+  "cases": {
+    "engine-homophones_128": {
+      "actual_total": 128,
+      "category": "real-Engine",
+      "comparison_signature": {
+        "font_postscript_name": null,
+        "font_size_pt": null,
+        "logical_100hz_injection": false,
+        "machine": "Mac16,10",
+        "measured_scope": "handle_final_char_including_frame",
+        "os_build": "26A434",
+        "scale": null,
+        "tool_versions": {
+          "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+          "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+        },
+        "variant": null,
+        "width_pt": null
+      },
+      "fixture_entry_count": 128,
+      "fixture_sha256": "c90a2431fb323a36fd193a746f37282030595bc471562a5b00f430ad23b19447",
+      "ops": {
+        "cold_publish": {
+          "p99_ns": 68083,
+          "peak_retained_bytes": 12290,
+          "peak_rss_bytes": 7503872,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": false,
+                "machine": "Mac16,10",
+                "measured_scope": "mutated_handle_plus_full_candidates_and_owned_text_copy",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": 68083,
+              "peak_retained_bytes": 12290,
+              "peak_rss_bytes": 7503872
+            }
+          }
+        },
+        "engine_key": {
+          "p99_ns": 36458,
+          "peak_retained_bytes": 4226,
+          "peak_rss_bytes": 7536640,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": false,
+                "machine": "Mac16,10",
+                "measured_scope": "handle_final_char_including_frame",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": 36458,
+              "peak_retained_bytes": 4226,
+              "peak_rss_bytes": 7536640
+            }
+          }
+        },
+        "memory": {
+          "p99_ns": null,
+          "peak_retained_bytes": 12290,
+          "peak_rss_bytes": 7520256,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": false,
+                "machine": "Mac16,10",
+                "measured_scope": "frame_and_old_full_materialization_owned_text_copy_simultaneously_alive",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 12290,
+              "peak_rss_bytes": 7520256
+            }
+          }
+        },
+        "prefix_scan": {
+          "p99_ns": 36833,
+          "peak_retained_bytes": 8064,
+          "peak_rss_bytes": 7553024,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": false,
+                "machine": "Mac16,10",
+                "measured_scope": "old_full_candidates_owned_text_copy_forward_walk_to_last_no_layout",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": 36833,
+              "peak_retained_bytes": 8064,
+              "peak_rss_bytes": 7553024
+            }
+          }
+        },
+        "rebuild": {
+          "p99_ns": 128625,
+          "peak_retained_bytes": 12290,
+          "peak_rss_bytes": 7503872,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": false,
+                "machine": "Mac16,10",
+                "measured_scope": "reset_replay_all_keys_plus_frame_full_candidates_owned_text_copy",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": 128625,
+              "peak_retained_bytes": 12290,
+              "peak_rss_bytes": 7503872
+            }
+          }
+        }
+      },
+      "probe": "engine",
+      "workload": "engine-homophones_128"
+    },
+    "engine-homophones_4096": {
+      "actual_total": 4096,
+      "category": "real-Engine",
+      "comparison_signature": {
+        "font_postscript_name": null,
+        "font_size_pt": null,
+        "logical_100hz_injection": false,
+        "machine": "Mac16,10",
+        "measured_scope": "handle_final_char_including_frame",
+        "os_build": "26A434",
+        "scale": null,
+        "tool_versions": {
+          "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+          "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+        },
+        "variant": null,
+        "width_pt": null
+      },
+      "fixture_entry_count": 4096,
+      "fixture_sha256": "265a8056371e711eaf5dd3ba0a6b97319b91573b1eaf88b3af4d1fcf6285c17b",
+      "ops": {
+        "cold_publish": {
+          "p99_ns": 1406500,
+          "peak_retained_bytes": 389250,
+          "peak_rss_bytes": 7323648,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": false,
+                "machine": "Mac16,10",
+                "measured_scope": "mutated_handle_plus_full_candidates_and_owned_text_copy",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": 1406500,
+              "peak_retained_bytes": 389250,
+              "peak_rss_bytes": 7323648
+            }
+          }
+        },
+        "engine_key": {
+          "p99_ns": 809292,
+          "peak_retained_bytes": 131202,
+          "peak_rss_bytes": 7503872,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": false,
+                "machine": "Mac16,10",
+                "measured_scope": "handle_final_char_including_frame",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": 809292,
+              "peak_retained_bytes": 131202,
+              "peak_rss_bytes": 7503872
+            }
+          }
+        },
+        "memory": {
+          "p99_ns": null,
+          "peak_retained_bytes": 389250,
+          "peak_rss_bytes": 7520256,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": false,
+                "machine": "Mac16,10",
+                "measured_scope": "frame_and_old_full_materialization_owned_text_copy_simultaneously_alive",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 389250,
+              "peak_rss_bytes": 7520256
+            }
+          }
+        },
+        "prefix_scan": {
+          "p99_ns": 715000,
+          "peak_retained_bytes": 258048,
+          "peak_rss_bytes": 7503872,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": false,
+                "machine": "Mac16,10",
+                "measured_scope": "old_full_candidates_owned_text_copy_forward_walk_to_last_no_layout",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": 715000,
+              "peak_retained_bytes": 258048,
+              "peak_rss_bytes": 7503872
+            }
+          }
+        },
+        "rebuild": {
+          "p99_ns": 2667625,
+          "peak_retained_bytes": 389250,
+          "peak_rss_bytes": 7520256,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": false,
+                "machine": "Mac16,10",
+                "measured_scope": "reset_replay_all_keys_plus_frame_full_candidates_owned_text_copy",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": 2667625,
+              "peak_retained_bytes": 389250,
+              "peak_rss_bytes": 7520256
+            }
+          }
+        }
+      },
+      "probe": "engine",
+      "workload": "engine-homophones_4096"
+    },
+    "engine-sample": {
+      "actual_total": 5,
+      "category": "real-Engine",
+      "comparison_signature": {
+        "font_postscript_name": null,
+        "font_size_pt": null,
+        "logical_100hz_injection": false,
+        "machine": "Mac16,10",
+        "measured_scope": "handle_final_char_including_frame",
+        "os_build": "26A434",
+        "scale": null,
+        "tool_versions": {
+          "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+          "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+        },
+        "variant": null,
+        "width_pt": null
+      },
+      "fixture_entry_count": 54,
+      "fixture_sha256": "a664878712310ecab404cef5aa02393ed180cd3b175036d87e2def1d01320f4f",
+      "ops": {
+        "cold_publish": {
+          "p99_ns": 21792,
+          "peak_retained_bytes": 813,
+          "peak_rss_bytes": 7503872,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": false,
+                "machine": "Mac16,10",
+                "measured_scope": "mutated_handle_plus_full_candidates_and_owned_text_copy",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": 21792,
+              "peak_retained_bytes": 813,
+              "peak_rss_bytes": 7503872
+            }
+          }
+        },
+        "engine_key": {
+          "p99_ns": 19959,
+          "peak_retained_bytes": 401,
+          "peak_rss_bytes": 7520256,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": false,
+                "machine": "Mac16,10",
+                "measured_scope": "handle_final_char_including_frame",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": 19959,
+              "peak_retained_bytes": 401,
+              "peak_rss_bytes": 7520256
+            }
+          }
+        },
+        "memory": {
+          "p99_ns": null,
+          "peak_retained_bytes": 813,
+          "peak_rss_bytes": 7503872,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": false,
+                "machine": "Mac16,10",
+                "measured_scope": "frame_and_old_full_materialization_owned_text_copy_simultaneously_alive",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 813,
+              "peak_rss_bytes": 7503872
+            }
+          }
+        },
+        "prefix_scan": {
+          "p99_ns": 6458,
+          "peak_retained_bytes": 412,
+          "peak_rss_bytes": 7503872,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": false,
+                "machine": "Mac16,10",
+                "measured_scope": "old_full_candidates_owned_text_copy_forward_walk_to_last_no_layout",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": 6458,
+              "peak_retained_bytes": 412,
+              "peak_rss_bytes": 7503872
+            }
+          }
+        },
+        "rebuild": {
+          "p99_ns": 53458,
+          "peak_retained_bytes": 813,
+          "peak_rss_bytes": 7536640,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": false,
+                "machine": "Mac16,10",
+                "measured_scope": "reset_replay_all_keys_plus_frame_full_candidates_owned_text_copy",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": 53458,
+              "peak_retained_bytes": 813,
+              "peak_rss_bytes": 7536640
+            }
+          }
+        }
+      },
+      "probe": "engine",
+      "workload": "engine-sample"
+    },
+    "ffi-homophones_128": {
+      "actual_total": 128,
+      "category": "real-FFI",
+      "comparison_signature": {
+        "font_postscript_name": null,
+        "font_size_pt": null,
+        "logical_100hz_injection": true,
+        "machine": "Mac16,10",
+        "measured_scope": "existing_host_process_and_owned_frame_copy_no_swift_queue_or_layout",
+        "os_build": "26A434",
+        "scale": null,
+        "tool_versions": {
+          "cargo": "cargo 1.96.0 (30a34c682 2026-05-25)",
+          "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+          "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+        },
+        "variant": null,
+        "width_pt": null
+      },
+      "fixture_entry_count": 128,
+      "fixture_sha256": "c90a2431fb323a36fd193a746f37282030595bc471562a5b00f430ad23b19447",
+      "ops": {
+        "cold_publish": {
+          "p99_ns": 70250,
+          "peak_retained_bytes": 81,
+          "peak_rss_bytes": 7520256,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": true,
+                "machine": "Mac16,10",
+                "measured_scope": "existing_host_process_and_owned_frame_copy_no_swift_queue_or_layout",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "cargo": "cargo 1.96.0 (30a34c682 2026-05-25)",
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": 70250,
+              "peak_retained_bytes": 81,
+              "peak_rss_bytes": 7520256
+            }
+          }
+        },
+        "memory": {
+          "p99_ns": null,
+          "peak_retained_bytes": 81,
+          "peak_rss_bytes": 7520256,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": true,
+                "machine": "Mac16,10",
+                "measured_scope": "existing_host_process_and_owned_frame_copy_no_swift_queue_or_layout",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "cargo": "cargo 1.96.0 (30a34c682 2026-05-25)",
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 81,
+              "peak_rss_bytes": 7520256
+            }
+          }
+        },
+        "rebuild": {
+          "p99_ns": 129000,
+          "peak_retained_bytes": 81,
+          "peak_rss_bytes": 7520256,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": true,
+                "machine": "Mac16,10",
+                "measured_scope": "existing_host_process_and_owned_frame_copy_no_swift_queue_or_layout",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "cargo": "cargo 1.96.0 (30a34c682 2026-05-25)",
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": 129000,
+              "peak_retained_bytes": 81,
+              "peak_rss_bytes": 7520256
+            }
+          }
+        },
+        "warm_navigation": {
+          "p99_ns": 73625,
+          "peak_retained_bytes": 81,
+          "peak_rss_bytes": 7520256,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": true,
+                "machine": "Mac16,10",
+                "measured_scope": "existing_host_process_and_owned_frame_copy_no_swift_queue_or_layout",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "cargo": "cargo 1.96.0 (30a34c682 2026-05-25)",
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": 73625,
+              "peak_retained_bytes": 81,
+              "peak_rss_bytes": 7520256
+            }
+          }
+        }
+      },
+      "probe": "ffi",
+      "workload": "ffi-homophones_128"
+    },
+    "ffi-homophones_4096": {
+      "actual_total": 4096,
+      "category": "real-FFI",
+      "comparison_signature": {
+        "font_postscript_name": null,
+        "font_size_pt": null,
+        "logical_100hz_injection": true,
+        "machine": "Mac16,10",
+        "measured_scope": "existing_host_process_and_owned_frame_copy_no_swift_queue_or_layout",
+        "os_build": "26A434",
+        "scale": null,
+        "tool_versions": {
+          "cargo": "cargo 1.96.0 (30a34c682 2026-05-25)",
+          "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+          "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+        },
+        "variant": null,
+        "width_pt": null
+      },
+      "fixture_entry_count": 4096,
+      "fixture_sha256": "265a8056371e711eaf5dd3ba0a6b97319b91573b1eaf88b3af4d1fcf6285c17b",
+      "ops": {
+        "cold_publish": {
+          "p99_ns": 1801458,
+          "peak_retained_bytes": 81,
+          "peak_rss_bytes": 7520256,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": true,
+                "machine": "Mac16,10",
+                "measured_scope": "existing_host_process_and_owned_frame_copy_no_swift_queue_or_layout",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "cargo": "cargo 1.96.0 (30a34c682 2026-05-25)",
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": 1801458,
+              "peak_retained_bytes": 81,
+              "peak_rss_bytes": 7520256
+            }
+          }
+        },
+        "memory": {
+          "p99_ns": null,
+          "peak_retained_bytes": 81,
+          "peak_rss_bytes": 7520256,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": true,
+                "machine": "Mac16,10",
+                "measured_scope": "existing_host_process_and_owned_frame_copy_no_swift_queue_or_layout",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "cargo": "cargo 1.96.0 (30a34c682 2026-05-25)",
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 81,
+              "peak_rss_bytes": 7520256
+            }
+          }
+        },
+        "rebuild": {
+          "p99_ns": 7542167,
+          "peak_retained_bytes": 81,
+          "peak_rss_bytes": 7520256,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": true,
+                "machine": "Mac16,10",
+                "measured_scope": "existing_host_process_and_owned_frame_copy_no_swift_queue_or_layout",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "cargo": "cargo 1.96.0 (30a34c682 2026-05-25)",
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": 7542167,
+              "peak_retained_bytes": 81,
+              "peak_rss_bytes": 7520256
+            }
+          }
+        },
+        "warm_navigation": {
+          "p99_ns": 1936375,
+          "peak_retained_bytes": 81,
+          "peak_rss_bytes": 7520256,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": true,
+                "machine": "Mac16,10",
+                "measured_scope": "existing_host_process_and_owned_frame_copy_no_swift_queue_or_layout",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "cargo": "cargo 1.96.0 (30a34c682 2026-05-25)",
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": 1936375,
+              "peak_retained_bytes": 81,
+              "peak_rss_bytes": 7520256
+            }
+          }
+        }
+      },
+      "probe": "ffi",
+      "workload": "ffi-homophones_4096"
+    },
+    "ffi-sample": {
+      "actual_total": 6,
+      "category": "real-FFI",
+      "comparison_signature": {
+        "font_postscript_name": null,
+        "font_size_pt": null,
+        "logical_100hz_injection": true,
+        "machine": "Mac16,10",
+        "measured_scope": "existing_host_process_and_owned_frame_copy_no_swift_queue_or_layout",
+        "os_build": "26A434",
+        "scale": null,
+        "tool_versions": {
+          "cargo": "cargo 1.96.0 (30a34c682 2026-05-25)",
+          "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+          "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+        },
+        "variant": null,
+        "width_pt": null
+      },
+      "fixture_entry_count": null,
+      "fixture_sha256": "a664878712310ecab404cef5aa02393ed180cd3b175036d87e2def1d01320f4f",
+      "ops": {
+        "cold_publish": {
+          "p99_ns": 15458,
+          "peak_retained_bytes": 78,
+          "peak_rss_bytes": 7520256,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": true,
+                "machine": "Mac16,10",
+                "measured_scope": "existing_host_process_and_owned_frame_copy_no_swift_queue_or_layout",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "cargo": "cargo 1.96.0 (30a34c682 2026-05-25)",
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": 15458,
+              "peak_retained_bytes": 78,
+              "peak_rss_bytes": 7520256
+            }
+          }
+        },
+        "memory": {
+          "p99_ns": null,
+          "peak_retained_bytes": 78,
+          "peak_rss_bytes": 7520256,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": true,
+                "machine": "Mac16,10",
+                "measured_scope": "existing_host_process_and_owned_frame_copy_no_swift_queue_or_layout",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "cargo": "cargo 1.96.0 (30a34c682 2026-05-25)",
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 78,
+              "peak_rss_bytes": 7520256
+            }
+          }
+        },
+        "rebuild": {
+          "p99_ns": 34709,
+          "peak_retained_bytes": 78,
+          "peak_rss_bytes": 7520256,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": true,
+                "machine": "Mac16,10",
+                "measured_scope": "existing_host_process_and_owned_frame_copy_no_swift_queue_or_layout",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "cargo": "cargo 1.96.0 (30a34c682 2026-05-25)",
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": 34709,
+              "peak_retained_bytes": 78,
+              "peak_rss_bytes": 7520256
+            }
+          }
+        },
+        "warm_navigation": {
+          "p99_ns": 12041,
+          "peak_retained_bytes": 78,
+          "peak_rss_bytes": 7520256,
+          "variants": {
+            "": {
+              "comparison_signature": {
+                "font_postscript_name": null,
+                "font_size_pt": null,
+                "logical_100hz_injection": true,
+                "machine": "Mac16,10",
+                "measured_scope": "existing_host_process_and_owned_frame_copy_no_swift_queue_or_layout",
+                "os_build": "26A434",
+                "scale": null,
+                "tool_versions": {
+                  "cargo": "cargo 1.96.0 (30a34c682 2026-05-25)",
+                  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": null,
+                "width_pt": null
+              },
+              "p99_ns": 12041,
+              "peak_retained_bytes": 78,
+              "peak_rss_bytes": 7520256
+            }
+          }
+        }
+      },
+      "probe": "ffi",
+      "workload": "ffi-sample"
+    },
+    "layout-n128-w280-s1": {
+      "actual_total": 128,
+      "category": "synthetic-layout",
+      "comparison_signature": {
+        "font_postscript_name": ".AppleSystemUIFont",
+        "font_size_pt": 13,
+        "logical_100hz_injection": null,
+        "machine": "Mac16,10",
+        "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+        "os_build": "26A434",
+        "scale": 1,
+        "tool_versions": {
+          "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+        },
+        "variant": "forward",
+        "width_pt": 280
+      },
+      "fixture_entry_count": 128,
+      "fixture_sha256": "0b055f50fb8ddc64f5ee94e08845f7e59ea39ac1aa9169e4cce9fa8ed1e0bd17",
+      "ops": {
+        "cold_publish": {
+          "p99_ns": 8500,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "cold_publish": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "fresh_full_synthetic_materialization_then_first_five_rows; no_FFI",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "cold_publish",
+                "width_pt": 280
+              },
+              "p99_ns": 8500,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "expand_collapse": {
+          "p99_ns": 542,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "expand_collapse": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_anchor_45_item_window_greedy_five_rows_then_one_row; no_UI",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "expand_collapse",
+                "width_pt": 280
+              },
+              "p99_ns": 542,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "memory": {
+          "p99_ns": null,
+          "peak_retained_bytes": 8050,
+          "peak_rss_bytes": null,
+          "variants": {
+            "cold_publish": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "fresh_full_synthetic_materialization_then_first_five_rows; no_FFI",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "cold_publish",
+                "width_pt": 280
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 8050,
+              "peak_rss_bytes": null
+            },
+            "expand_collapse": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_anchor_45_item_window_greedy_five_rows_then_one_row; no_UI",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "expand_collapse",
+                "width_pt": 280
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 8050,
+              "peak_rss_bytes": null
+            },
+            "forward": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "forward",
+                "width_pt": 280
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 8050,
+              "peak_rss_bytes": null
+            },
+            "prefix_scan": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "unknown_anchor_greedy_all_rows_from_zero_then_find_near_end_index",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "prefix_scan",
+                "width_pt": 280
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 8050,
+              "peak_rss_bytes": null
+            },
+            "previous_anchor": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_previous_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "previous_anchor",
+                "width_pt": 280
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 8050,
+              "peak_rss_bytes": null
+            },
+            "rebuild": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "retained_full_items_greedy_all_rows_rebuild",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "rebuild",
+                "width_pt": 280
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 8050,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "prefix_scan": {
+          "p99_ns": 2583,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "prefix_scan": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "unknown_anchor_greedy_all_rows_from_zero_then_find_near_end_index",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "prefix_scan",
+                "width_pt": 280
+              },
+              "p99_ns": 2583,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "rebuild": {
+          "p99_ns": 2334,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "rebuild": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "retained_full_items_greedy_all_rows_rebuild",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "rebuild",
+                "width_pt": 280
+              },
+              "p99_ns": 2334,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "warm_navigation": {
+          "p99_ns": 250,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "forward": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "forward",
+                "width_pt": 280
+              },
+              "p99_ns": 250,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            },
+            "previous_anchor": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_previous_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "previous_anchor",
+                "width_pt": 280
+              },
+              "p99_ns": 250,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        }
+      },
+      "probe": "swift",
+      "workload": "layout-n128-w280-s1"
+    },
+    "layout-n128-w280-s2": {
+      "actual_total": 128,
+      "category": "synthetic-layout",
+      "comparison_signature": {
+        "font_postscript_name": ".AppleSystemUIFont",
+        "font_size_pt": 13,
+        "logical_100hz_injection": null,
+        "machine": "Mac16,10",
+        "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+        "os_build": "26A434",
+        "scale": 2,
+        "tool_versions": {
+          "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+        },
+        "variant": "forward",
+        "width_pt": 280
+      },
+      "fixture_entry_count": 128,
+      "fixture_sha256": "0b055f50fb8ddc64f5ee94e08845f7e59ea39ac1aa9169e4cce9fa8ed1e0bd17",
+      "ops": {
+        "cold_publish": {
+          "p99_ns": 8709,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "cold_publish": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "fresh_full_synthetic_materialization_then_first_five_rows; no_FFI",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "cold_publish",
+                "width_pt": 280
+              },
+              "p99_ns": 8709,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "expand_collapse": {
+          "p99_ns": 542,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "expand_collapse": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_anchor_45_item_window_greedy_five_rows_then_one_row; no_UI",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "expand_collapse",
+                "width_pt": 280
+              },
+              "p99_ns": 542,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "memory": {
+          "p99_ns": null,
+          "peak_retained_bytes": 8050,
+          "peak_rss_bytes": null,
+          "variants": {
+            "cold_publish": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "fresh_full_synthetic_materialization_then_first_five_rows; no_FFI",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "cold_publish",
+                "width_pt": 280
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 8050,
+              "peak_rss_bytes": null
+            },
+            "expand_collapse": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_anchor_45_item_window_greedy_five_rows_then_one_row; no_UI",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "expand_collapse",
+                "width_pt": 280
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 8050,
+              "peak_rss_bytes": null
+            },
+            "forward": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "forward",
+                "width_pt": 280
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 8050,
+              "peak_rss_bytes": null
+            },
+            "prefix_scan": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "unknown_anchor_greedy_all_rows_from_zero_then_find_near_end_index",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "prefix_scan",
+                "width_pt": 280
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 8050,
+              "peak_rss_bytes": null
+            },
+            "previous_anchor": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_previous_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "previous_anchor",
+                "width_pt": 280
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 8050,
+              "peak_rss_bytes": null
+            },
+            "rebuild": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "retained_full_items_greedy_all_rows_rebuild",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "rebuild",
+                "width_pt": 280
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 8050,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "prefix_scan": {
+          "p99_ns": 2583,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "prefix_scan": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "unknown_anchor_greedy_all_rows_from_zero_then_find_near_end_index",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "prefix_scan",
+                "width_pt": 280
+              },
+              "p99_ns": 2583,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "rebuild": {
+          "p99_ns": 2542,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "rebuild": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "retained_full_items_greedy_all_rows_rebuild",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "rebuild",
+                "width_pt": 280
+              },
+              "p99_ns": 2542,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "warm_navigation": {
+          "p99_ns": 250,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "forward": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "forward",
+                "width_pt": 280
+              },
+              "p99_ns": 250,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            },
+            "previous_anchor": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_previous_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "previous_anchor",
+                "width_pt": 280
+              },
+              "p99_ns": 250,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        }
+      },
+      "probe": "swift",
+      "workload": "layout-n128-w280-s2"
+    },
+    "layout-n128-w420-s1": {
+      "actual_total": 128,
+      "category": "synthetic-layout",
+      "comparison_signature": {
+        "font_postscript_name": ".AppleSystemUIFont",
+        "font_size_pt": 13,
+        "logical_100hz_injection": null,
+        "machine": "Mac16,10",
+        "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+        "os_build": "26A434",
+        "scale": 1,
+        "tool_versions": {
+          "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+        },
+        "variant": "forward",
+        "width_pt": 420
+      },
+      "fixture_entry_count": 128,
+      "fixture_sha256": "0b055f50fb8ddc64f5ee94e08845f7e59ea39ac1aa9169e4cce9fa8ed1e0bd17",
+      "ops": {
+        "cold_publish": {
+          "p99_ns": 8709,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "cold_publish": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "fresh_full_synthetic_materialization_then_first_five_rows; no_FFI",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "cold_publish",
+                "width_pt": 420
+              },
+              "p99_ns": 8709,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "expand_collapse": {
+          "p99_ns": 542,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "expand_collapse": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_anchor_45_item_window_greedy_five_rows_then_one_row; no_UI",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "expand_collapse",
+                "width_pt": 420
+              },
+              "p99_ns": 542,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "memory": {
+          "p99_ns": null,
+          "peak_retained_bytes": 8050,
+          "peak_rss_bytes": null,
+          "variants": {
+            "cold_publish": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "fresh_full_synthetic_materialization_then_first_five_rows; no_FFI",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "cold_publish",
+                "width_pt": 420
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 8050,
+              "peak_rss_bytes": null
+            },
+            "expand_collapse": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_anchor_45_item_window_greedy_five_rows_then_one_row; no_UI",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "expand_collapse",
+                "width_pt": 420
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 8050,
+              "peak_rss_bytes": null
+            },
+            "forward": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "forward",
+                "width_pt": 420
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 8050,
+              "peak_rss_bytes": null
+            },
+            "prefix_scan": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "unknown_anchor_greedy_all_rows_from_zero_then_find_near_end_index",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "prefix_scan",
+                "width_pt": 420
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 8050,
+              "peak_rss_bytes": null
+            },
+            "previous_anchor": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_previous_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "previous_anchor",
+                "width_pt": 420
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 8050,
+              "peak_rss_bytes": null
+            },
+            "rebuild": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "retained_full_items_greedy_all_rows_rebuild",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "rebuild",
+                "width_pt": 420
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 8050,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "prefix_scan": {
+          "p99_ns": 2625,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "prefix_scan": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "unknown_anchor_greedy_all_rows_from_zero_then_find_near_end_index",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "prefix_scan",
+                "width_pt": 420
+              },
+              "p99_ns": 2625,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "rebuild": {
+          "p99_ns": 2500,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "rebuild": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "retained_full_items_greedy_all_rows_rebuild",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "rebuild",
+                "width_pt": 420
+              },
+              "p99_ns": 2500,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "warm_navigation": {
+          "p99_ns": 250,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "forward": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "forward",
+                "width_pt": 420
+              },
+              "p99_ns": 250,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            },
+            "previous_anchor": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_previous_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "previous_anchor",
+                "width_pt": 420
+              },
+              "p99_ns": 250,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        }
+      },
+      "probe": "swift",
+      "workload": "layout-n128-w420-s1"
+    },
+    "layout-n128-w420-s2": {
+      "actual_total": 128,
+      "category": "synthetic-layout",
+      "comparison_signature": {
+        "font_postscript_name": ".AppleSystemUIFont",
+        "font_size_pt": 13,
+        "logical_100hz_injection": null,
+        "machine": "Mac16,10",
+        "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+        "os_build": "26A434",
+        "scale": 2,
+        "tool_versions": {
+          "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+        },
+        "variant": "forward",
+        "width_pt": 420
+      },
+      "fixture_entry_count": 128,
+      "fixture_sha256": "0b055f50fb8ddc64f5ee94e08845f7e59ea39ac1aa9169e4cce9fa8ed1e0bd17",
+      "ops": {
+        "cold_publish": {
+          "p99_ns": 8584,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "cold_publish": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "fresh_full_synthetic_materialization_then_first_five_rows; no_FFI",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "cold_publish",
+                "width_pt": 420
+              },
+              "p99_ns": 8584,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "expand_collapse": {
+          "p99_ns": 542,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "expand_collapse": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_anchor_45_item_window_greedy_five_rows_then_one_row; no_UI",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "expand_collapse",
+                "width_pt": 420
+              },
+              "p99_ns": 542,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "memory": {
+          "p99_ns": null,
+          "peak_retained_bytes": 8050,
+          "peak_rss_bytes": null,
+          "variants": {
+            "cold_publish": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "fresh_full_synthetic_materialization_then_first_five_rows; no_FFI",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "cold_publish",
+                "width_pt": 420
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 8050,
+              "peak_rss_bytes": null
+            },
+            "expand_collapse": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_anchor_45_item_window_greedy_five_rows_then_one_row; no_UI",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "expand_collapse",
+                "width_pt": 420
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 8050,
+              "peak_rss_bytes": null
+            },
+            "forward": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "forward",
+                "width_pt": 420
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 8050,
+              "peak_rss_bytes": null
+            },
+            "prefix_scan": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "unknown_anchor_greedy_all_rows_from_zero_then_find_near_end_index",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "prefix_scan",
+                "width_pt": 420
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 8050,
+              "peak_rss_bytes": null
+            },
+            "previous_anchor": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_previous_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "previous_anchor",
+                "width_pt": 420
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 8050,
+              "peak_rss_bytes": null
+            },
+            "rebuild": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "retained_full_items_greedy_all_rows_rebuild",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "rebuild",
+                "width_pt": 420
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 8050,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "prefix_scan": {
+          "p99_ns": 2667,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "prefix_scan": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "unknown_anchor_greedy_all_rows_from_zero_then_find_near_end_index",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "prefix_scan",
+                "width_pt": 420
+              },
+              "p99_ns": 2667,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "rebuild": {
+          "p99_ns": 2542,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "rebuild": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "retained_full_items_greedy_all_rows_rebuild",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "rebuild",
+                "width_pt": 420
+              },
+              "p99_ns": 2542,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "warm_navigation": {
+          "p99_ns": 250,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "forward": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "forward",
+                "width_pt": 420
+              },
+              "p99_ns": 250,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            },
+            "previous_anchor": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_previous_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "previous_anchor",
+                "width_pt": 420
+              },
+              "p99_ns": 250,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        }
+      },
+      "probe": "swift",
+      "workload": "layout-n128-w420-s2"
+    },
+    "layout-n128-w800-s1": {
+      "actual_total": 128,
+      "category": "synthetic-layout",
+      "comparison_signature": {
+        "font_postscript_name": ".AppleSystemUIFont",
+        "font_size_pt": 13,
+        "logical_100hz_injection": null,
+        "machine": "Mac16,10",
+        "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+        "os_build": "26A434",
+        "scale": 1,
+        "tool_versions": {
+          "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+        },
+        "variant": "forward",
+        "width_pt": 800
+      },
+      "fixture_entry_count": 128,
+      "fixture_sha256": "0b055f50fb8ddc64f5ee94e08845f7e59ea39ac1aa9169e4cce9fa8ed1e0bd17",
+      "ops": {
+        "cold_publish": {
+          "p99_ns": 8417,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "cold_publish": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "fresh_full_synthetic_materialization_then_first_five_rows; no_FFI",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "cold_publish",
+                "width_pt": 800
+              },
+              "p99_ns": 8417,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "expand_collapse": {
+          "p99_ns": 791,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "expand_collapse": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_anchor_45_item_window_greedy_five_rows_then_one_row; no_UI",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "expand_collapse",
+                "width_pt": 800
+              },
+              "p99_ns": 791,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "memory": {
+          "p99_ns": null,
+          "peak_retained_bytes": 7642,
+          "peak_rss_bytes": null,
+          "variants": {
+            "cold_publish": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "fresh_full_synthetic_materialization_then_first_five_rows; no_FFI",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "cold_publish",
+                "width_pt": 800
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 7642,
+              "peak_rss_bytes": null
+            },
+            "expand_collapse": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_anchor_45_item_window_greedy_five_rows_then_one_row; no_UI",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "expand_collapse",
+                "width_pt": 800
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 7642,
+              "peak_rss_bytes": null
+            },
+            "forward": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "forward",
+                "width_pt": 800
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 7642,
+              "peak_rss_bytes": null
+            },
+            "prefix_scan": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "unknown_anchor_greedy_all_rows_from_zero_then_find_near_end_index",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "prefix_scan",
+                "width_pt": 800
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 7642,
+              "peak_rss_bytes": null
+            },
+            "previous_anchor": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_previous_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "previous_anchor",
+                "width_pt": 800
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 7642,
+              "peak_rss_bytes": null
+            },
+            "rebuild": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "retained_full_items_greedy_all_rows_rebuild",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "rebuild",
+                "width_pt": 800
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 7642,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "prefix_scan": {
+          "p99_ns": 2500,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "prefix_scan": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "unknown_anchor_greedy_all_rows_from_zero_then_find_near_end_index",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "prefix_scan",
+                "width_pt": 800
+              },
+              "p99_ns": 2500,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "rebuild": {
+          "p99_ns": 2416,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "rebuild": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "retained_full_items_greedy_all_rows_rebuild",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "rebuild",
+                "width_pt": 800
+              },
+              "p99_ns": 2416,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "warm_navigation": {
+          "p99_ns": 292,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "forward": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "forward",
+                "width_pt": 800
+              },
+              "p99_ns": 292,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            },
+            "previous_anchor": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_previous_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "previous_anchor",
+                "width_pt": 800
+              },
+              "p99_ns": 291,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        }
+      },
+      "probe": "swift",
+      "workload": "layout-n128-w800-s1"
+    },
+    "layout-n128-w800-s2": {
+      "actual_total": 128,
+      "category": "synthetic-layout",
+      "comparison_signature": {
+        "font_postscript_name": ".AppleSystemUIFont",
+        "font_size_pt": 13,
+        "logical_100hz_injection": null,
+        "machine": "Mac16,10",
+        "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+        "os_build": "26A434",
+        "scale": 2,
+        "tool_versions": {
+          "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+        },
+        "variant": "forward",
+        "width_pt": 800
+      },
+      "fixture_entry_count": 128,
+      "fixture_sha256": "0b055f50fb8ddc64f5ee94e08845f7e59ea39ac1aa9169e4cce9fa8ed1e0bd17",
+      "ops": {
+        "cold_publish": {
+          "p99_ns": 8542,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "cold_publish": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "fresh_full_synthetic_materialization_then_first_five_rows; no_FFI",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "cold_publish",
+                "width_pt": 800
+              },
+              "p99_ns": 8542,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "expand_collapse": {
+          "p99_ns": 708,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "expand_collapse": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_anchor_45_item_window_greedy_five_rows_then_one_row; no_UI",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "expand_collapse",
+                "width_pt": 800
+              },
+              "p99_ns": 708,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "memory": {
+          "p99_ns": null,
+          "peak_retained_bytes": 7642,
+          "peak_rss_bytes": null,
+          "variants": {
+            "cold_publish": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "fresh_full_synthetic_materialization_then_first_five_rows; no_FFI",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "cold_publish",
+                "width_pt": 800
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 7642,
+              "peak_rss_bytes": null
+            },
+            "expand_collapse": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_anchor_45_item_window_greedy_five_rows_then_one_row; no_UI",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "expand_collapse",
+                "width_pt": 800
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 7642,
+              "peak_rss_bytes": null
+            },
+            "forward": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "forward",
+                "width_pt": 800
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 7642,
+              "peak_rss_bytes": null
+            },
+            "prefix_scan": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "unknown_anchor_greedy_all_rows_from_zero_then_find_near_end_index",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "prefix_scan",
+                "width_pt": 800
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 7642,
+              "peak_rss_bytes": null
+            },
+            "previous_anchor": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_previous_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "previous_anchor",
+                "width_pt": 800
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 7642,
+              "peak_rss_bytes": null
+            },
+            "rebuild": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "retained_full_items_greedy_all_rows_rebuild",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "rebuild",
+                "width_pt": 800
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 7642,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "prefix_scan": {
+          "p99_ns": 2459,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "prefix_scan": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "unknown_anchor_greedy_all_rows_from_zero_then_find_near_end_index",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "prefix_scan",
+                "width_pt": 800
+              },
+              "p99_ns": 2459,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "rebuild": {
+          "p99_ns": 2417,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "rebuild": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "retained_full_items_greedy_all_rows_rebuild",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "rebuild",
+                "width_pt": 800
+              },
+              "p99_ns": 2417,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "warm_navigation": {
+          "p99_ns": 291,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "forward": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "forward",
+                "width_pt": 800
+              },
+              "p99_ns": 291,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            },
+            "previous_anchor": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_previous_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "previous_anchor",
+                "width_pt": 800
+              },
+              "p99_ns": 291,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        }
+      },
+      "probe": "swift",
+      "workload": "layout-n128-w800-s2"
+    },
+    "layout-n4096-w280-s1": {
+      "actual_total": 4096,
+      "category": "synthetic-layout",
+      "comparison_signature": {
+        "font_postscript_name": ".AppleSystemUIFont",
+        "font_size_pt": 13,
+        "logical_100hz_injection": null,
+        "machine": "Mac16,10",
+        "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+        "os_build": "26A434",
+        "scale": 1,
+        "tool_versions": {
+          "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+        },
+        "variant": "forward",
+        "width_pt": 280
+      },
+      "fixture_entry_count": 4096,
+      "fixture_sha256": "d7793293f1d5a69efb6d9e62293ba3bfe0706944bb442398064513d6bfd0c129",
+      "ops": {
+        "cold_publish": {
+          "p99_ns": 243500,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "cold_publish": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "fresh_full_synthetic_materialization_then_first_five_rows; no_FFI",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "cold_publish",
+                "width_pt": 280
+              },
+              "p99_ns": 243500,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "expand_collapse": {
+          "p99_ns": 583,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "expand_collapse": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_anchor_45_item_window_greedy_five_rows_then_one_row; no_UI",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "expand_collapse",
+                "width_pt": 280
+              },
+              "p99_ns": 583,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "memory": {
+          "p99_ns": null,
+          "peak_retained_bytes": 263914,
+          "peak_rss_bytes": null,
+          "variants": {
+            "cold_publish": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "fresh_full_synthetic_materialization_then_first_five_rows; no_FFI",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "cold_publish",
+                "width_pt": 280
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 263914,
+              "peak_rss_bytes": null
+            },
+            "expand_collapse": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_anchor_45_item_window_greedy_five_rows_then_one_row; no_UI",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "expand_collapse",
+                "width_pt": 280
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 263914,
+              "peak_rss_bytes": null
+            },
+            "forward": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "forward",
+                "width_pt": 280
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 263914,
+              "peak_rss_bytes": null
+            },
+            "prefix_scan": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "unknown_anchor_greedy_all_rows_from_zero_then_find_near_end_index",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "prefix_scan",
+                "width_pt": 280
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 263914,
+              "peak_rss_bytes": null
+            },
+            "previous_anchor": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_previous_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "previous_anchor",
+                "width_pt": 280
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 263914,
+              "peak_rss_bytes": null
+            },
+            "rebuild": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "retained_full_items_greedy_all_rows_rebuild",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "rebuild",
+                "width_pt": 280
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 263914,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "prefix_scan": {
+          "p99_ns": 72333,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "prefix_scan": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "unknown_anchor_greedy_all_rows_from_zero_then_find_near_end_index",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "prefix_scan",
+                "width_pt": 280
+              },
+              "p99_ns": 72333,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "rebuild": {
+          "p99_ns": 71292,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "rebuild": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "retained_full_items_greedy_all_rows_rebuild",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "rebuild",
+                "width_pt": 280
+              },
+              "p99_ns": 71292,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "warm_navigation": {
+          "p99_ns": 250,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "forward": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "forward",
+                "width_pt": 280
+              },
+              "p99_ns": 250,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            },
+            "previous_anchor": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_previous_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "previous_anchor",
+                "width_pt": 280
+              },
+              "p99_ns": 250,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        }
+      },
+      "probe": "swift",
+      "workload": "layout-n4096-w280-s1"
+    },
+    "layout-n4096-w280-s2": {
+      "actual_total": 4096,
+      "category": "synthetic-layout",
+      "comparison_signature": {
+        "font_postscript_name": ".AppleSystemUIFont",
+        "font_size_pt": 13,
+        "logical_100hz_injection": null,
+        "machine": "Mac16,10",
+        "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+        "os_build": "26A434",
+        "scale": 2,
+        "tool_versions": {
+          "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+        },
+        "variant": "forward",
+        "width_pt": 280
+      },
+      "fixture_entry_count": 4096,
+      "fixture_sha256": "d7793293f1d5a69efb6d9e62293ba3bfe0706944bb442398064513d6bfd0c129",
+      "ops": {
+        "cold_publish": {
+          "p99_ns": 241958,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "cold_publish": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "fresh_full_synthetic_materialization_then_first_five_rows; no_FFI",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "cold_publish",
+                "width_pt": 280
+              },
+              "p99_ns": 241958,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "expand_collapse": {
+          "p99_ns": 542,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "expand_collapse": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_anchor_45_item_window_greedy_five_rows_then_one_row; no_UI",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "expand_collapse",
+                "width_pt": 280
+              },
+              "p99_ns": 542,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "memory": {
+          "p99_ns": null,
+          "peak_retained_bytes": 263914,
+          "peak_rss_bytes": null,
+          "variants": {
+            "cold_publish": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "fresh_full_synthetic_materialization_then_first_five_rows; no_FFI",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "cold_publish",
+                "width_pt": 280
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 263914,
+              "peak_rss_bytes": null
+            },
+            "expand_collapse": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_anchor_45_item_window_greedy_five_rows_then_one_row; no_UI",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "expand_collapse",
+                "width_pt": 280
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 263914,
+              "peak_rss_bytes": null
+            },
+            "forward": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "forward",
+                "width_pt": 280
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 263914,
+              "peak_rss_bytes": null
+            },
+            "prefix_scan": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "unknown_anchor_greedy_all_rows_from_zero_then_find_near_end_index",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "prefix_scan",
+                "width_pt": 280
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 263914,
+              "peak_rss_bytes": null
+            },
+            "previous_anchor": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_previous_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "previous_anchor",
+                "width_pt": 280
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 263914,
+              "peak_rss_bytes": null
+            },
+            "rebuild": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "retained_full_items_greedy_all_rows_rebuild",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "rebuild",
+                "width_pt": 280
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 263914,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "prefix_scan": {
+          "p99_ns": 71958,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "prefix_scan": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "unknown_anchor_greedy_all_rows_from_zero_then_find_near_end_index",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "prefix_scan",
+                "width_pt": 280
+              },
+              "p99_ns": 71958,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "rebuild": {
+          "p99_ns": 69625,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "rebuild": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "retained_full_items_greedy_all_rows_rebuild",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "rebuild",
+                "width_pt": 280
+              },
+              "p99_ns": 69625,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "warm_navigation": {
+          "p99_ns": 250,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "forward": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "forward",
+                "width_pt": 280
+              },
+              "p99_ns": 250,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            },
+            "previous_anchor": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_previous_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "previous_anchor",
+                "width_pt": 280
+              },
+              "p99_ns": 250,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        }
+      },
+      "probe": "swift",
+      "workload": "layout-n4096-w280-s2"
+    },
+    "layout-n4096-w420-s1": {
+      "actual_total": 4096,
+      "category": "synthetic-layout",
+      "comparison_signature": {
+        "font_postscript_name": ".AppleSystemUIFont",
+        "font_size_pt": 13,
+        "logical_100hz_injection": null,
+        "machine": "Mac16,10",
+        "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+        "os_build": "26A434",
+        "scale": 1,
+        "tool_versions": {
+          "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+        },
+        "variant": "forward",
+        "width_pt": 420
+      },
+      "fixture_entry_count": 4096,
+      "fixture_sha256": "d7793293f1d5a69efb6d9e62293ba3bfe0706944bb442398064513d6bfd0c129",
+      "ops": {
+        "cold_publish": {
+          "p99_ns": 258583,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "cold_publish": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "fresh_full_synthetic_materialization_then_first_five_rows; no_FFI",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "cold_publish",
+                "width_pt": 420
+              },
+              "p99_ns": 258583,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "expand_collapse": {
+          "p99_ns": 542,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "expand_collapse": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_anchor_45_item_window_greedy_five_rows_then_one_row; no_UI",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "expand_collapse",
+                "width_pt": 420
+              },
+              "p99_ns": 542,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "memory": {
+          "p99_ns": null,
+          "peak_retained_bytes": 263914,
+          "peak_rss_bytes": null,
+          "variants": {
+            "cold_publish": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "fresh_full_synthetic_materialization_then_first_five_rows; no_FFI",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "cold_publish",
+                "width_pt": 420
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 263914,
+              "peak_rss_bytes": null
+            },
+            "expand_collapse": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_anchor_45_item_window_greedy_five_rows_then_one_row; no_UI",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "expand_collapse",
+                "width_pt": 420
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 263914,
+              "peak_rss_bytes": null
+            },
+            "forward": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "forward",
+                "width_pt": 420
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 263914,
+              "peak_rss_bytes": null
+            },
+            "prefix_scan": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "unknown_anchor_greedy_all_rows_from_zero_then_find_near_end_index",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "prefix_scan",
+                "width_pt": 420
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 263914,
+              "peak_rss_bytes": null
+            },
+            "previous_anchor": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_previous_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "previous_anchor",
+                "width_pt": 420
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 263914,
+              "peak_rss_bytes": null
+            },
+            "rebuild": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "retained_full_items_greedy_all_rows_rebuild",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "rebuild",
+                "width_pt": 420
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 263914,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "prefix_scan": {
+          "p99_ns": 71834,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "prefix_scan": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "unknown_anchor_greedy_all_rows_from_zero_then_find_near_end_index",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "prefix_scan",
+                "width_pt": 420
+              },
+              "p99_ns": 71834,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "rebuild": {
+          "p99_ns": 69458,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "rebuild": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "retained_full_items_greedy_all_rows_rebuild",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "rebuild",
+                "width_pt": 420
+              },
+              "p99_ns": 69458,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "warm_navigation": {
+          "p99_ns": 250,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "forward": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "forward",
+                "width_pt": 420
+              },
+              "p99_ns": 250,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            },
+            "previous_anchor": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_previous_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "previous_anchor",
+                "width_pt": 420
+              },
+              "p99_ns": 250,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        }
+      },
+      "probe": "swift",
+      "workload": "layout-n4096-w420-s1"
+    },
+    "layout-n4096-w420-s2": {
+      "actual_total": 4096,
+      "category": "synthetic-layout",
+      "comparison_signature": {
+        "font_postscript_name": ".AppleSystemUIFont",
+        "font_size_pt": 13,
+        "logical_100hz_injection": null,
+        "machine": "Mac16,10",
+        "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+        "os_build": "26A434",
+        "scale": 2,
+        "tool_versions": {
+          "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+        },
+        "variant": "forward",
+        "width_pt": 420
+      },
+      "fixture_entry_count": 4096,
+      "fixture_sha256": "d7793293f1d5a69efb6d9e62293ba3bfe0706944bb442398064513d6bfd0c129",
+      "ops": {
+        "cold_publish": {
+          "p99_ns": 241833,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "cold_publish": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "fresh_full_synthetic_materialization_then_first_five_rows; no_FFI",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "cold_publish",
+                "width_pt": 420
+              },
+              "p99_ns": 241833,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "expand_collapse": {
+          "p99_ns": 625,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "expand_collapse": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_anchor_45_item_window_greedy_five_rows_then_one_row; no_UI",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "expand_collapse",
+                "width_pt": 420
+              },
+              "p99_ns": 625,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "memory": {
+          "p99_ns": null,
+          "peak_retained_bytes": 263914,
+          "peak_rss_bytes": null,
+          "variants": {
+            "cold_publish": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "fresh_full_synthetic_materialization_then_first_five_rows; no_FFI",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "cold_publish",
+                "width_pt": 420
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 263914,
+              "peak_rss_bytes": null
+            },
+            "expand_collapse": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_anchor_45_item_window_greedy_five_rows_then_one_row; no_UI",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "expand_collapse",
+                "width_pt": 420
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 263914,
+              "peak_rss_bytes": null
+            },
+            "forward": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "forward",
+                "width_pt": 420
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 263914,
+              "peak_rss_bytes": null
+            },
+            "prefix_scan": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "unknown_anchor_greedy_all_rows_from_zero_then_find_near_end_index",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "prefix_scan",
+                "width_pt": 420
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 263914,
+              "peak_rss_bytes": null
+            },
+            "previous_anchor": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_previous_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "previous_anchor",
+                "width_pt": 420
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 263914,
+              "peak_rss_bytes": null
+            },
+            "rebuild": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "retained_full_items_greedy_all_rows_rebuild",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "rebuild",
+                "width_pt": 420
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 263914,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "prefix_scan": {
+          "p99_ns": 71292,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "prefix_scan": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "unknown_anchor_greedy_all_rows_from_zero_then_find_near_end_index",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "prefix_scan",
+                "width_pt": 420
+              },
+              "p99_ns": 71292,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "rebuild": {
+          "p99_ns": 69542,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "rebuild": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "retained_full_items_greedy_all_rows_rebuild",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "rebuild",
+                "width_pt": 420
+              },
+              "p99_ns": 69542,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "warm_navigation": {
+          "p99_ns": 291,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "forward": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "forward",
+                "width_pt": 420
+              },
+              "p99_ns": 291,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            },
+            "previous_anchor": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_previous_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "previous_anchor",
+                "width_pt": 420
+              },
+              "p99_ns": 250,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        }
+      },
+      "probe": "swift",
+      "workload": "layout-n4096-w420-s2"
+    },
+    "layout-n4096-w800-s1": {
+      "actual_total": 4096,
+      "category": "synthetic-layout",
+      "comparison_signature": {
+        "font_postscript_name": ".AppleSystemUIFont",
+        "font_size_pt": 13,
+        "logical_100hz_injection": null,
+        "machine": "Mac16,10",
+        "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+        "os_build": "26A434",
+        "scale": 1,
+        "tool_versions": {
+          "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+        },
+        "variant": "forward",
+        "width_pt": 800
+      },
+      "fixture_entry_count": 4096,
+      "fixture_sha256": "d7793293f1d5a69efb6d9e62293ba3bfe0706944bb442398064513d6bfd0c129",
+      "ops": {
+        "cold_publish": {
+          "p99_ns": 241292,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "cold_publish": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "fresh_full_synthetic_materialization_then_first_five_rows; no_FFI",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "cold_publish",
+                "width_pt": 800
+              },
+              "p99_ns": 241292,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "expand_collapse": {
+          "p99_ns": 709,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "expand_collapse": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_anchor_45_item_window_greedy_five_rows_then_one_row; no_UI",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "expand_collapse",
+                "width_pt": 800
+              },
+              "p99_ns": 709,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "memory": {
+          "p99_ns": null,
+          "peak_retained_bytes": 250906,
+          "peak_rss_bytes": null,
+          "variants": {
+            "cold_publish": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "fresh_full_synthetic_materialization_then_first_five_rows; no_FFI",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "cold_publish",
+                "width_pt": 800
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 250906,
+              "peak_rss_bytes": null
+            },
+            "expand_collapse": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_anchor_45_item_window_greedy_five_rows_then_one_row; no_UI",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "expand_collapse",
+                "width_pt": 800
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 250906,
+              "peak_rss_bytes": null
+            },
+            "forward": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "forward",
+                "width_pt": 800
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 250906,
+              "peak_rss_bytes": null
+            },
+            "prefix_scan": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "unknown_anchor_greedy_all_rows_from_zero_then_find_near_end_index",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "prefix_scan",
+                "width_pt": 800
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 250906,
+              "peak_rss_bytes": null
+            },
+            "previous_anchor": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_previous_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "previous_anchor",
+                "width_pt": 800
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 250906,
+              "peak_rss_bytes": null
+            },
+            "rebuild": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "retained_full_items_greedy_all_rows_rebuild",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "rebuild",
+                "width_pt": 800
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 250906,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "prefix_scan": {
+          "p99_ns": 65292,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "prefix_scan": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "unknown_anchor_greedy_all_rows_from_zero_then_find_near_end_index",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "prefix_scan",
+                "width_pt": 800
+              },
+              "p99_ns": 65292,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "rebuild": {
+          "p99_ns": 63916,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "rebuild": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "retained_full_items_greedy_all_rows_rebuild",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "rebuild",
+                "width_pt": 800
+              },
+              "p99_ns": 63916,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "warm_navigation": {
+          "p99_ns": 292,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "forward": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "forward",
+                "width_pt": 800
+              },
+              "p99_ns": 292,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            },
+            "previous_anchor": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_previous_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 1,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "previous_anchor",
+                "width_pt": 800
+              },
+              "p99_ns": 292,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        }
+      },
+      "probe": "swift",
+      "workload": "layout-n4096-w800-s1"
+    },
+    "layout-n4096-w800-s2": {
+      "actual_total": 4096,
+      "category": "synthetic-layout",
+      "comparison_signature": {
+        "font_postscript_name": ".AppleSystemUIFont",
+        "font_size_pt": 13,
+        "logical_100hz_injection": null,
+        "machine": "Mac16,10",
+        "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+        "os_build": "26A434",
+        "scale": 2,
+        "tool_versions": {
+          "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+        },
+        "variant": "forward",
+        "width_pt": 800
+      },
+      "fixture_entry_count": 4096,
+      "fixture_sha256": "d7793293f1d5a69efb6d9e62293ba3bfe0706944bb442398064513d6bfd0c129",
+      "ops": {
+        "cold_publish": {
+          "p99_ns": 247084,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "cold_publish": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "fresh_full_synthetic_materialization_then_first_five_rows; no_FFI",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "cold_publish",
+                "width_pt": 800
+              },
+              "p99_ns": 247084,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "expand_collapse": {
+          "p99_ns": 708,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "expand_collapse": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_anchor_45_item_window_greedy_five_rows_then_one_row; no_UI",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "expand_collapse",
+                "width_pt": 800
+              },
+              "p99_ns": 708,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "memory": {
+          "p99_ns": null,
+          "peak_retained_bytes": 250906,
+          "peak_rss_bytes": null,
+          "variants": {
+            "cold_publish": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "fresh_full_synthetic_materialization_then_first_five_rows; no_FFI",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "cold_publish",
+                "width_pt": 800
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 250906,
+              "peak_rss_bytes": null
+            },
+            "expand_collapse": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_anchor_45_item_window_greedy_five_rows_then_one_row; no_UI",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "expand_collapse",
+                "width_pt": 800
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 250906,
+              "peak_rss_bytes": null
+            },
+            "forward": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "forward",
+                "width_pt": 800
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 250906,
+              "peak_rss_bytes": null
+            },
+            "prefix_scan": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "unknown_anchor_greedy_all_rows_from_zero_then_find_near_end_index",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "prefix_scan",
+                "width_pt": 800
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 250906,
+              "peak_rss_bytes": null
+            },
+            "previous_anchor": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_previous_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "previous_anchor",
+                "width_pt": 800
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 250906,
+              "peak_rss_bytes": null
+            },
+            "rebuild": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "retained_full_items_greedy_all_rows_rebuild",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "rebuild",
+                "width_pt": 800
+              },
+              "p99_ns": null,
+              "peak_retained_bytes": 250906,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "prefix_scan": {
+          "p99_ns": 72042,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "prefix_scan": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "unknown_anchor_greedy_all_rows_from_zero_then_find_near_end_index",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "prefix_scan",
+                "width_pt": 800
+              },
+              "p99_ns": 72042,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "rebuild": {
+          "p99_ns": 63458,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "rebuild": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "retained_full_items_greedy_all_rows_rebuild",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "rebuild",
+                "width_pt": 800
+              },
+              "p99_ns": 63458,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        },
+        "warm_navigation": {
+          "p99_ns": 292,
+          "peak_retained_bytes": null,
+          "peak_rss_bytes": null,
+          "variants": {
+            "forward": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_next_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "forward",
+                "width_pt": 800
+              },
+              "p99_ns": 292,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            },
+            "previous_anchor": {
+              "comparison_signature": {
+                "font_postscript_name": ".AppleSystemUIFont",
+                "font_size_pt": 13,
+                "logical_100hz_injection": null,
+                "machine": "Mac16,10",
+                "measured_scope": "known_previous_anchor_copy_at_most_45_items_then_one_row_greedy; harness_anchor_table",
+                "os_build": "26A434",
+                "scale": 2,
+                "tool_versions": {
+                  "swift": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0"
+                },
+                "variant": "previous_anchor",
+                "width_pt": 800
+              },
+              "p99_ns": 292,
+              "peak_retained_bytes": null,
+              "peak_rss_bytes": null
+            }
+          }
+        }
+      },
+      "probe": "swift",
+      "workload": "layout-n4096-w800-s2"
+    }
+  },
+  "checksum": "8425dd30d2a4ca210f70df254ff66e850efa9bec946d78bfda80d5bda2da690c",
+  "cold_publish_p99_ns": 1801458,
+  "engine_key_hard_limit_ns": 5000000,
+  "engine_key_p99_ns": 809292,
+  "expand_collapse_p99_ns": 791,
+  "expected_matrix": {
+    "engine-homophones_128": {
+      "engine-homophones_128": {
+        "category": "real-Engine",
+        "operations": {
+          "cold_publish": [
+            null
+          ],
+          "engine_key": [
+            null
+          ],
+          "memory": [
+            null
+          ],
+          "prefix_scan": [
+            null
+          ],
+          "rebuild": [
+            null
+          ]
+        }
+      }
+    },
+    "engine-homophones_4096": {
+      "engine-homophones_4096": {
+        "category": "real-Engine",
+        "operations": {
+          "cold_publish": [
+            null
+          ],
+          "engine_key": [
+            null
+          ],
+          "memory": [
+            null
+          ],
+          "prefix_scan": [
+            null
+          ],
+          "rebuild": [
+            null
+          ]
+        }
+      }
+    },
+    "engine-sample": {
+      "engine-sample": {
+        "category": "real-Engine",
+        "operations": {
+          "cold_publish": [
+            null
+          ],
+          "engine_key": [
+            null
+          ],
+          "memory": [
+            null
+          ],
+          "prefix_scan": [
+            null
+          ],
+          "rebuild": [
+            null
+          ]
+        }
+      }
+    },
+    "ffi-homophones_128": {
+      "ffi-homophones_128": {
+        "category": "real-FFI",
+        "operations": {
+          "cold_publish": [
+            null
+          ],
+          "memory": [
+            null
+          ],
+          "rebuild": [
+            null
+          ],
+          "warm_navigation": [
+            null
+          ]
+        }
+      }
+    },
+    "ffi-homophones_4096": {
+      "ffi-homophones_4096": {
+        "category": "real-FFI",
+        "operations": {
+          "cold_publish": [
+            null
+          ],
+          "memory": [
+            null
+          ],
+          "rebuild": [
+            null
+          ],
+          "warm_navigation": [
+            null
+          ]
+        }
+      }
+    },
+    "ffi-sample": {
+      "ffi-sample": {
+        "category": "real-FFI",
+        "operations": {
+          "cold_publish": [
+            null
+          ],
+          "memory": [
+            null
+          ],
+          "rebuild": [
+            null
+          ],
+          "warm_navigation": [
+            null
+          ]
+        }
+      }
+    },
+    "layout-n128-w280-s1": {
+      "layout-n128-w280-s1": {
+        "category": "synthetic-layout",
+        "operations": {
+          "cold_publish": [
+            "cold_publish"
+          ],
+          "expand_collapse": [
+            "expand_collapse"
+          ],
+          "memory": [
+            "forward",
+            "previous_anchor",
+            "cold_publish",
+            "rebuild",
+            "prefix_scan",
+            "expand_collapse"
+          ],
+          "prefix_scan": [
+            "prefix_scan"
+          ],
+          "rebuild": [
+            "rebuild"
+          ],
+          "warm_navigation": [
+            "forward",
+            "previous_anchor"
+          ]
+        }
+      }
+    },
+    "layout-n128-w280-s2": {
+      "layout-n128-w280-s2": {
+        "category": "synthetic-layout",
+        "operations": {
+          "cold_publish": [
+            "cold_publish"
+          ],
+          "expand_collapse": [
+            "expand_collapse"
+          ],
+          "memory": [
+            "forward",
+            "previous_anchor",
+            "cold_publish",
+            "rebuild",
+            "prefix_scan",
+            "expand_collapse"
+          ],
+          "prefix_scan": [
+            "prefix_scan"
+          ],
+          "rebuild": [
+            "rebuild"
+          ],
+          "warm_navigation": [
+            "forward",
+            "previous_anchor"
+          ]
+        }
+      }
+    },
+    "layout-n128-w420-s1": {
+      "layout-n128-w420-s1": {
+        "category": "synthetic-layout",
+        "operations": {
+          "cold_publish": [
+            "cold_publish"
+          ],
+          "expand_collapse": [
+            "expand_collapse"
+          ],
+          "memory": [
+            "forward",
+            "previous_anchor",
+            "cold_publish",
+            "rebuild",
+            "prefix_scan",
+            "expand_collapse"
+          ],
+          "prefix_scan": [
+            "prefix_scan"
+          ],
+          "rebuild": [
+            "rebuild"
+          ],
+          "warm_navigation": [
+            "forward",
+            "previous_anchor"
+          ]
+        }
+      }
+    },
+    "layout-n128-w420-s2": {
+      "layout-n128-w420-s2": {
+        "category": "synthetic-layout",
+        "operations": {
+          "cold_publish": [
+            "cold_publish"
+          ],
+          "expand_collapse": [
+            "expand_collapse"
+          ],
+          "memory": [
+            "forward",
+            "previous_anchor",
+            "cold_publish",
+            "rebuild",
+            "prefix_scan",
+            "expand_collapse"
+          ],
+          "prefix_scan": [
+            "prefix_scan"
+          ],
+          "rebuild": [
+            "rebuild"
+          ],
+          "warm_navigation": [
+            "forward",
+            "previous_anchor"
+          ]
+        }
+      }
+    },
+    "layout-n128-w800-s1": {
+      "layout-n128-w800-s1": {
+        "category": "synthetic-layout",
+        "operations": {
+          "cold_publish": [
+            "cold_publish"
+          ],
+          "expand_collapse": [
+            "expand_collapse"
+          ],
+          "memory": [
+            "forward",
+            "previous_anchor",
+            "cold_publish",
+            "rebuild",
+            "prefix_scan",
+            "expand_collapse"
+          ],
+          "prefix_scan": [
+            "prefix_scan"
+          ],
+          "rebuild": [
+            "rebuild"
+          ],
+          "warm_navigation": [
+            "forward",
+            "previous_anchor"
+          ]
+        }
+      }
+    },
+    "layout-n128-w800-s2": {
+      "layout-n128-w800-s2": {
+        "category": "synthetic-layout",
+        "operations": {
+          "cold_publish": [
+            "cold_publish"
+          ],
+          "expand_collapse": [
+            "expand_collapse"
+          ],
+          "memory": [
+            "forward",
+            "previous_anchor",
+            "cold_publish",
+            "rebuild",
+            "prefix_scan",
+            "expand_collapse"
+          ],
+          "prefix_scan": [
+            "prefix_scan"
+          ],
+          "rebuild": [
+            "rebuild"
+          ],
+          "warm_navigation": [
+            "forward",
+            "previous_anchor"
+          ]
+        }
+      }
+    },
+    "layout-n4096-w280-s1": {
+      "layout-n4096-w280-s1": {
+        "category": "synthetic-layout",
+        "operations": {
+          "cold_publish": [
+            "cold_publish"
+          ],
+          "expand_collapse": [
+            "expand_collapse"
+          ],
+          "memory": [
+            "forward",
+            "previous_anchor",
+            "cold_publish",
+            "rebuild",
+            "prefix_scan",
+            "expand_collapse"
+          ],
+          "prefix_scan": [
+            "prefix_scan"
+          ],
+          "rebuild": [
+            "rebuild"
+          ],
+          "warm_navigation": [
+            "forward",
+            "previous_anchor"
+          ]
+        }
+      }
+    },
+    "layout-n4096-w280-s2": {
+      "layout-n4096-w280-s2": {
+        "category": "synthetic-layout",
+        "operations": {
+          "cold_publish": [
+            "cold_publish"
+          ],
+          "expand_collapse": [
+            "expand_collapse"
+          ],
+          "memory": [
+            "forward",
+            "previous_anchor",
+            "cold_publish",
+            "rebuild",
+            "prefix_scan",
+            "expand_collapse"
+          ],
+          "prefix_scan": [
+            "prefix_scan"
+          ],
+          "rebuild": [
+            "rebuild"
+          ],
+          "warm_navigation": [
+            "forward",
+            "previous_anchor"
+          ]
+        }
+      }
+    },
+    "layout-n4096-w420-s1": {
+      "layout-n4096-w420-s1": {
+        "category": "synthetic-layout",
+        "operations": {
+          "cold_publish": [
+            "cold_publish"
+          ],
+          "expand_collapse": [
+            "expand_collapse"
+          ],
+          "memory": [
+            "forward",
+            "previous_anchor",
+            "cold_publish",
+            "rebuild",
+            "prefix_scan",
+            "expand_collapse"
+          ],
+          "prefix_scan": [
+            "prefix_scan"
+          ],
+          "rebuild": [
+            "rebuild"
+          ],
+          "warm_navigation": [
+            "forward",
+            "previous_anchor"
+          ]
+        }
+      }
+    },
+    "layout-n4096-w420-s2": {
+      "layout-n4096-w420-s2": {
+        "category": "synthetic-layout",
+        "operations": {
+          "cold_publish": [
+            "cold_publish"
+          ],
+          "expand_collapse": [
+            "expand_collapse"
+          ],
+          "memory": [
+            "forward",
+            "previous_anchor",
+            "cold_publish",
+            "rebuild",
+            "prefix_scan",
+            "expand_collapse"
+          ],
+          "prefix_scan": [
+            "prefix_scan"
+          ],
+          "rebuild": [
+            "rebuild"
+          ],
+          "warm_navigation": [
+            "forward",
+            "previous_anchor"
+          ]
+        }
+      }
+    },
+    "layout-n4096-w800-s1": {
+      "layout-n4096-w800-s1": {
+        "category": "synthetic-layout",
+        "operations": {
+          "cold_publish": [
+            "cold_publish"
+          ],
+          "expand_collapse": [
+            "expand_collapse"
+          ],
+          "memory": [
+            "forward",
+            "previous_anchor",
+            "cold_publish",
+            "rebuild",
+            "prefix_scan",
+            "expand_collapse"
+          ],
+          "prefix_scan": [
+            "prefix_scan"
+          ],
+          "rebuild": [
+            "rebuild"
+          ],
+          "warm_navigation": [
+            "forward",
+            "previous_anchor"
+          ]
+        }
+      }
+    },
+    "layout-n4096-w800-s2": {
+      "layout-n4096-w800-s2": {
+        "category": "synthetic-layout",
+        "operations": {
+          "cold_publish": [
+            "cold_publish"
+          ],
+          "expand_collapse": [
+            "expand_collapse"
+          ],
+          "memory": [
+            "forward",
+            "previous_anchor",
+            "cold_publish",
+            "rebuild",
+            "prefix_scan",
+            "expand_collapse"
+          ],
+          "prefix_scan": [
+            "prefix_scan"
+          ],
+          "rebuild": [
+            "rebuild"
+          ],
+          "warm_navigation": [
+            "forward",
+            "previous_anchor"
+          ]
+        }
+      }
+    }
+  },
+  "memory_peak_retained_bytes": 389250,
+  "memory_peak_rss_bytes": 7520256,
+  "prefix_p99_ns": 715000,
+  "producers": {
+    "engine": {
+      "source_commit": "cc46fc44d8fc9e2ed85367e55e12239b3e9fecb6",
+      "source_tree_sha256": "7dd5cbe3bb4b70009ced57963bd12918a9212e6497837a35d6f99099b32b7816"
+    },
+    "ffi": {
+      "source_commit": "7abf57a40b68689abd81922d7274ed3f90f1dda3",
+      "source_tree_sha256": "52ecda447b49888db3614d7854d523533b872184267d0ecfcaa559e29312926f"
+    },
+    "swift": {
+      "source_commit": "1ff878b7138cc25519902778ccdb3bc581d8cecc",
+      "source_tree_sha256": "74d8c964310d28cfccad53e4d80c766e01820738cd6006be777c954da263411f"
+    }
+  },
+  "rebuild_p99_ns": 7542167,
+  "schema_version": 1,
+  "swift_suite_peak_rss": {
+    "bytes": 1037303808,
+    "metric": "maximum resident set size",
+    "scope": "swift_suite_aggregate",
+    "source": "time.txt"
+  },
+  "warm_nav_p99_ns": 1936375
+}

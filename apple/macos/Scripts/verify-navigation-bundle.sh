@@ -140,10 +140,13 @@ require_header() {
   symbols="$(header_symbols "${HEADER}")"
   [[ -n "${symbols}" ]] || blocked "Rust ABI 头文件 ${HEADER} 没有解析出任何 lx_* 符号；不是有效 ABI 头"
   local required
+  local missing_symbols=()
   for required in "${required_nav_symbols[@]}"; do
-    grep -Fxq "${required}" <<<"${symbols}" \
-      || blocked "Rust ABI 头文件 ${HEADER} 缺少导航必需符号 ${required}；拒绝作为 ABI 来源"
+    grep -Fxq "${required}" <<<"${symbols}" || missing_symbols+=("${required}")
   done
+  if [[ ${#missing_symbols[@]} -gt 0 ]]; then
+    blocked "Rust ABI 头文件 ${HEADER} 缺少导航必需符号 ${missing_symbols[*]}；拒绝作为 ABI 来源"
+  fi
 }
 
 # ar 归档结构校验：必须真的是 ar 归档，不是含相同字符串的文本文件。

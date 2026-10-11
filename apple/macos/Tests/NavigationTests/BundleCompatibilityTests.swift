@@ -576,7 +576,7 @@ final class BundleCompatibilityTests: XCTestCase {
         """
         try Data(body.utf8).write(to: header, options: .atomic)
         let result = try bash(verifier, ["--check-archive", "--archive", archive.path, "--header", header.path])
-        XCTAssertNotEqual(result.status, 0, "缺导航必需符号的 header 不得通过: \(result.output)")
+        XCTAssertEqual(result.status, 3, "缺导航必需符号的 header 必须阻塞: \(result.output)")
         XCTAssertTrue(result.output.contains("lx_host_query_slice"), "应点名 query_slice 缺失: \(result.output)")
         XCTAssertTrue(result.output.contains("lx_host_set_view"), "应点名 set_view 缺失: \(result.output)")
     }
@@ -677,15 +677,16 @@ final class BundleCompatibilityTests: XCTestCase {
         let tree = try makeFakeBuildTree(fixture, archiveNames: try headerSymbols())
         let goodExe = try makeExecutable(names: try headerSymbols(), into: fixture, at: "good-exe")
         let receipt = try emitManifest(for: tree, exe: goodExe, into: fixture, label: "binary-mismatch")
-        // 替换 bin/LingxiHost 为另一个不同 hash 的可执行文件（仍是合法 Mach-O）。
+        // 保留全部必需符号，只改变二进制 hash，让拒绝点落在 receipt hash 校验。
         try? FileManager.default.removeItem(at: receipt.executable)
-        _ = try makeExecutable(names: ["only_unrelated_marker"], into: fixture, at: receipt.binDir.appendingPathComponent("LingxiHost").path)
+        _ = try makeExecutable(names: try headerSymbols() + ["extra_marker"], into: fixture,
+                               at: "bin-binary-mismatch/LingxiHost")
         let result = try bash(tree.script, ["--no-build", "--bin-dir", receipt.binDir.path,
                                             "--manifest", receipt.manifest.path,
                                             "--no-sign", "--dist", fixture.path("dist").path],
                               env: ["LINGXI_INSTALL_ROOT": tree.installRoot.path])
         XCTAssertNotEqual(result.status, 0, "binary 与 manifest 不一致必须拒绝: \(result.output)")
-        XCTAssertTrue(result.output.contains("executable sha256") || result.output.contains("executable"),
+        XCTAssertTrue(result.output.contains("executable sha256 与 manifest 不一致"),
                       "应指明 binary sha256 不一致: \(result.output)")
     }
 
@@ -711,15 +712,17 @@ final class BundleCompatibilityTests: XCTestCase {
         let tree = try makeFakeBuildTree(fixture, archiveNames: try headerSymbols())
         let exe = try makeExecutable(names: try headerSymbols(), into: fixture, at: "h-exe")
         let receipt = try emitManifest(for: tree, exe: exe, into: fixture, label: "header-mismatch")
-        // 改 build tree 里的头文件：与 manifest 里记录的原 sha256 不一致。
+        // 保留全部 ABI 声明，只追加注释改变 hash，避免先被符号门禁拒绝。
         let headerInTree = receipt.treeRoot.appendingPathComponent("core/crates/ffi/include/lingxi_track_a.h")
-        try Data("// 在 emit-manifest 之后被改写\n".utf8).write(to: headerInTree, options: .atomic)
+        let originalHeader = try String(contentsOf: headerInTree, encoding: .utf8)
+        try Data((originalHeader + "\n// 在 emit-manifest 之后追加注释\n").utf8)
+            .write(to: headerInTree, options: .atomic)
         let result = try bash(tree.script, ["--no-build", "--bin-dir", receipt.binDir.path,
                                             "--manifest", receipt.manifest.path,
                                             "--no-sign", "--dist", fixture.path("dist").path],
                               env: ["LINGXI_INSTALL_ROOT": tree.installRoot.path])
         XCTAssertNotEqual(result.status, 0, "header 与 manifest 不一致必须拒绝: \(result.output)")
-        XCTAssertTrue(result.output.contains("header sha256") || result.output.contains("header"),
+        XCTAssertTrue(result.output.contains("header sha256 不一致"),
                       "应指明 header sha256 不一致: \(result.output)")
     }
 }

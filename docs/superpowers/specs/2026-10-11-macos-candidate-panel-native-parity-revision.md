@@ -228,3 +228,153 @@ Swift 自动测试和离线渲染只能证明实现几何；不能替代已安�
 | P4 交付验收 | 全矩阵/真实安装构建身份/多客户端/辅助功能/性能与内存；独立审阅最终树 | 默认原生无 unknown 验收项、完整报告且预算通过，人工 checkpoint 通过后才走既有合并授权 |
 
 未知字体/alpha 可以明确记录并用采集解决，不能捏造数值先完工再回填。可以完成已确定的 P1 接线而不把整轮宣称完成；P2/P3 的未知视觉/行为必须先经过对应冻结。只要未通过的原生功能、底栏能力或像素容差仍存在，最终交付状态是“部分完成/受阻”，不是“完全复刻”。本次状态只关闭**文档创建与提交**，不关闭任何产品测试或 main/install 门。
+
+## 10. 2026-10-11 修订（用户决策）：允许 AppKit/截图近似值，unknown 不再阻塞 ship
+
+本日补充修订，与 §1–§9 共同阅读；不撤销既有证据登记与像素验收矩阵，仅放宽 ship 门禁与实施节奏，让“完全复刻”目标与“可推进的实施”不再互斥。
+
+### 10.1 决策要点
+
+1. **§3 观测值作为 v1 冻结 token**：§3.1 几何表与 §3.2 颜色/字体采样值（已 ICC→sRGB）作为默认原生模式的 v1 实施常量直接写入 Swift；不再以“unknown 不阻塞 ship-blocked”为由延迟写入。
+2. **unknown 明确三档近似**：
+   - 字体：`NSFont.systemFont(ofSize:)` / `monospacedDigitSystemFont`；字号由 §3.2 墨迹高度反推；
+   - 颜色：`NSColor.controlBackgroundColor` / `selectedContentBackgroundColor` / `tertiaryLabelColor` 等系统语义色，参照 §3.2 样本；
+   - 几何：`CandidateTheme` 中与 §3.1 观测最接近的常量；
+   - 路径：`NSImage(systemSymbolName:)` 等系统符号资源。
+   所有近似值在源码注释中加 `// approx-2026-10-11`，**不伪称精确测量**，不进入 §8.1 像素验收的已知值列表。
+3. **unknown 不再是 ship-blocker**：unknown 一律归入 §10.4 残余风险/后续校准清单；仅在出现回归或采到真实值时回填校准。§9 P0 “全部 unknown 解析”前置作废，P0 仅聚焦可消减项的真实测量。
+4. **P0/P1 立即开始**：§9 P0 证据冻结聚焦 §10.4 高/中优先级项的真实采集；§9 P1 默认与设置允许使用 §10.2 近似值完成接线。
+5. **验收双轨**：
+   - **近似通过（Native-Approx Pass）**：用 §10.2 近似值 + §3 冻结 token 实施的默认原生模式，肉眼与 §8.1 算法在常用硬件上无明显非原生视觉或交互；满足此条即可合 main/install。
+   - **完全复刻待校准（Full-Replica Pending Calibration）**：在近似通过基础上，§10.4 清单全部替换为真实测量/行为后再次验收，进入正式“完全复刻通过”声明。
+   默认行为必须原生一致——字体回退、颜色语义、命中区域、accessibility 不因近似值产生明显非原生结果。
+
+### 10.2 近似策略与默认落点
+
+| 维度 | 首选近似 | Swift 落点 | 注释 |
+|---|---|---|---|
+| 正文 fontSize | `NSFont.systemFontSize`（≈14pt，由 §3.2 墨迹 13–14.5pt 反推） | `CandidateTheme.candidateFont` | `// approx-2026-10-11: fontSize` |
+| 编号 fontSize | `NSFont.smallSystemFontSize` 或正文 -2pt | `CandidateTheme.numberFont` | `// approx-2026-10-11: numberFont` |
+| 选中胶囊色 | `NSColor.selectedContentBackgroundColor`（≈ §3.2 #007AFF） | `CandidateTheme.accentFill` | `// approx-2026-10-11: accent` |
+| 正文文字色 | `NSColor.labelColor`（≈ §3.2 #252525） | `CandidateTheme.textColor` | `// approx-2026-10-11: text` |
+| 编号灰色 | `NSColor.tertiaryLabelColor`（≈ §3.2 #B6B6B6） | `CandidateTheme.annotationColor` | `// approx-2026-10-11: annotation` |
+| 分隔线 | `NSColor.separatorColor`（≈ §3.2 #E4E4E4） | `CandidateTheme.dividerColor` | `// approx-2026-10-11: divider` |
+| chevron | `NSImage(systemSymbolName: "chevron.down")` | `CandidateGeometry.dropChevron` | `// approx-2026-10-11: chevron` |
+| 外框 radius | 14pt（§3.1 圆角拟合 28–30px / 2） | `CandidateTheme.cornerRadius` | `// approx-2026-10-11: radius` |
+| 底栏背景 | `NSColor.windowBackgroundColor`（≈ §3.2 #E2E2E2） | `CandidateTheme.footerBackground` | `// approx-2026-10-11: footer` |
+| 阴影 | `panel.hasShadow = true`（保留系统默认） | `CandidatePanelController` 配置 | `// approx-2026-10-11: shadow` |
+
+近似值仅用于默认原生模式；偏好开关、安全策略、几何测宽、命中与 AX 不依赖近似值正确性，可在不重写近似值的情况下直接接入真实测量。
+
+### 10.3 §3 冻结 token 进入实施
+
+§3.1 logical point 列与 §3.2 颜色表（ICC→sRGB 后）作为 v1 实施常量进入：
+
+- `apple/macos/Sources/CandidatePanelController/CandidateTheme.swift` 角色字体/颜色/外框圆角/insets/spacing；
+- `apple/macos/Sources/CandidatePanelController/CandidateGeometry.swift` 外框/胶囊/分隔/网格/底栏/下拉的 bbox 与 placement gap；
+- `apple/macos/Sources/CandidatePanelController/StableNumberMetrics.swift` 无句点编号与正文不同字号的测宽输入。
+
+实测值与 §3 冻结值偏差超出 ±2pt 或 ΔE > 5 时，记录为新 unknown 并在 §10.4 登记，**不静默改写 §3**：§3 是 v1 冻结 token 与 §10.4 校准基准，偏离记录在 §10.4，下一次修订统一替换。
+
+### 10.4 残余风险与校准清单
+
+| ID | 项 | 当前近似 | 校准方法 | 优先级 |
+|---|---|---|---|---|
+| R1 | 原生正文/编号的 PostScript 名与字重 | systemFont / monospacedDigitSystemFont | 同输入源 CoreText `CTFontCreateUIFontForLanguage` 测量 | 中 |
+| R2 | 选中胶囊的真实 alpha 与系统色 | selectedContentBackgroundColor | sRGB 探针对比 §3.2 蓝锚 | 中 |
+| R3 | 外框 alpha、模糊半径、阴影偏移 | 系统默认 hasShadow | 多背景屏幕采集差分 | 中 |
+| R4 | chevron 真实系统资源名与描边 | "chevron.down" | 试系统符号或私有资源 | 低 |
+| R5 | 底栏选中块/不可用态的精确色与状态 | windowBackgroundColor + 估算 | 同输入源采底栏 ROI | 中 |
+| R6 | 鼠标收展动画时长与缓动 | 默认 NSAnimationContext | 录屏逐帧 | 低 |
+| R7 | 深色/增加对比度/减少透明度外观 | 浅色路径，深色走 systemDynamicProvider | 同输入源采深色 N1/N2 | 中 |
+| R8 | 物理键修饰（Shift/Cmd/Ctrl/Option/Fn）实际影响 | 仅 keyCode 33/30 截获 | 真机物理键矩阵 | 高 |
+| R9 | 真实 IMK 是否把 `【`/`】` 交给客户端或含全角转换 | 既有客户端写入入口 | 真注册输入法下 TextEdit/Terminal/Xcode/浏览器矩阵 | 高 |
+| R10 | JIS/ISO/其他布局 keyCode 映射 | ANSI 常量 | JIS/ISO 物理键盘 | 低 |
+| R11 | 展开底部网格的 6 列是否恒定 | 来自 N2 截获 | 不同候选数/词长重复采样 | 中 |
+| R12 | 底栏 5 个类别的真实功能 | 仅占位可见 | 真注册输入法交互采证 | 中 |
+
+每项首次有真实证据即替换近似值并从清单移除；空清单后才进入“完全复刻通过”声明。
+
+### 10.5 §9 关闭条件修订
+
+- **P0**：聚焦 §10.4 高/中优先级项的真实采集；冻结 token 已写入 §3，本日 ship 不再以“全部 unknown 解析”为前置。关闭：§10.4 高/中优先级项取得至少一条真实测量；其余项保留登记。
+- **P1**：允许使用 §10.2 近似值完成接线。关闭：默认原生模式 + 拼音偏好 + bracket 截获的“近似通过”测试与真实输入源人工 checkpoint 通过。
+- **P2/P3**：在近似通过基础上推进；残余项随实施自然消减。
+- **P4**：完全复刻通过要求 §10.4 清单为空；当前 ship 默认走“近似通过 + 残余风险登记”，不主张“完全复刻通过”。
+
+本日之后，§9 末段“本次状态只关闭文档创建与提交”同时表示：文档补充修订与 ship 决策允许进入主分支的人工 checkpoint 评估。完全复刻的最终结论仍按 §9 P4 既有合并授权办理；本节只放开 ship 门禁，不放宽 P4 通过条件。
+
+## 10. 2026-10-11 修订（用户决策）：允许 AppKit/截图近似值，unknown 不再阻塞 ship
+
+本日补充修订，与 §1–§9 共同阅读；不撤销既有证据登记与像素验收矩阵，仅放宽 ship 门禁与实施节奏，让“完全复刻”目标与“可推进的实施”不再互斥。
+
+### 10.1 决策要点
+
+1. **§3 观测值作为 v1 冻结 token**：§3.1 几何表与 §3.2 颜色/字体采样值（已 ICC→sRGB）作为默认原生模式的 v1 实施常量直接写入 Swift；不再以“unknown 不阻塞 ship-blocked”为由延迟写入。
+2. **unknown 明确三档近似**：
+   - 字体：`NSFont.systemFont(ofSize:)` / `monospacedDigitSystemFont`；字号由 §3.2 墨迹高度反推；
+   - 颜色：`NSColor.controlBackgroundColor` / `selectedContentBackgroundColor` / `tertiaryLabelColor` 等系统语义色，参照 §3.2 样本；
+   - 几何：`CandidateTheme` 中与 §3.1 观测最接近的常量；
+   - 路径：`NSImage(systemSymbolName:)` 等系统符号资源。
+   所有近似值在源码注释中加 `// approx-2026-10-11`，**不伪称精确测量**，不进入 §8.1 像素验收的已知值列表。
+3. **unknown 不再是 ship-blocker**：unknown 一律归入 §10.4 残余风险/后续校准清单；仅在出现回归或采到真实值时回填校准。§9 P0 “全部 unknown 解析”前置作废，P0 仅聚焦可消减项的真实测量。
+4. **P0/P1 立即开始**：§9 P0 证据冻结聚焦 §10.4 高/中优先级项的真实采集；§9 P1 默认与设置允许使用 §10.2 近似值完成接线。
+5. **验收双轨**：
+   - **近似通过（Native-Approx Pass）**：用 §10.2 近似值 + §3 冻结 token 实施的默认原生模式，肉眼与 §8.1 算法在常用硬件上无明显非原生视觉或交互；满足此条即可合 main/install。
+   - **完全复刻待校准（Full-Replica Pending Calibration）**：在近似通过基础上，§10.4 清单全部替换为真实测量/行为后再次验收，进入正式“完全复刻通过”声明。
+   默认行为必须原生一致——字体回退、颜色语义、命中区域、accessibility 不因近似值产生明显非原生结果。
+
+### 10.2 近似策略与默认落点
+
+| 维度 | 首选近似 | Swift 落点 | 注释 |
+|---|---|---|---|
+| 正文 fontSize | `NSFont.systemFontSize`（≈14pt，由 §3.2 墨迹 13–14.5pt 反推） | `CandidateTheme.candidateFont` | `// approx-2026-10-11: fontSize` |
+| 编号 fontSize | `NSFont.smallSystemFontSize` 或正文 -2pt | `CandidateTheme.numberFont` | `// approx-2026-10-11: numberFont` |
+| 选中胶囊色 | `NSColor.selectedContentBackgroundColor`（≈ §3.2 #007AFF） | `CandidateTheme.accentFill` | `// approx-2026-10-11: accent` |
+| 正文文字色 | `NSColor.labelColor`（≈ §3.2 #252525） | `CandidateTheme.textColor` | `// approx-2026-10-11: text` |
+| 编号灰色 | `NSColor.tertiaryLabelColor`（≈ §3.2 #B6B6B6） | `CandidateTheme.annotationColor` | `// approx-2026-10-11: annotation` |
+| 分隔线 | `NSColor.separatorColor`（≈ §3.2 #E4E4E4） | `CandidateTheme.dividerColor` | `// approx-2026-10-11: divider` |
+| chevron | `NSImage(systemSymbolName: "chevron.down")` | `CandidateGeometry.dropChevron` | `// approx-2026-10-11: chevron` |
+| 外框 radius | 14pt（§3.1 圆角拟合 28–30px / 2） | `CandidateTheme.cornerRadius` | `// approx-2026-10-11: radius` |
+| 底栏背景 | `NSColor.windowBackgroundColor`（≈ §3.2 #E2E2E2） | `CandidateTheme.footerBackground` | `// approx-2026-10-11: footer` |
+| 阴影 | `panel.hasShadow = true`（保留系统默认） | `CandidatePanelController` 配置 | `// approx-2026-10-11: shadow` |
+
+近似值仅用于默认原生模式；偏好开关、安全策略、几何测宽、命中与 AX 不依赖近似值正确性，可在不重写近似值的情况下直接接入真实测量。
+
+### 10.3 §3 冻结 token 进入实施
+
+§3.1 logical point 列与 §3.2 颜色表（ICC→sRGB 后）作为 v1 实施常量进入：
+
+- `apple/macos/Sources/CandidatePanelController/CandidateTheme.swift` 角色字体/颜色/外框圆角/insets/spacing；
+- `apple/macos/Sources/CandidatePanelController/CandidateGeometry.swift` 外框/胶囊/分隔/网格/底栏/下拉的 bbox 与 placement gap；
+- `apple/macos/Sources/CandidatePanelController/StableNumberMetrics.swift` 无句点编号与正文不同字号的测宽输入。
+
+实测值与 §3 冻结值偏差超出 ±2pt 或 ΔE > 5 时，记录为新 unknown 并在 §10.4 登记，**不静默改写 §3**：§3 是 v1 冻结 token 与 §10.4 校准基准，偏离记录在 §10.4，下一次修订统一替换。
+
+### 10.4 残余风险与校准清单
+
+| ID | 项 | 当前近似 | 校准方法 | 优先级 |
+|---|---|---|---|---|
+| R1 | 原生正文/编号的 PostScript 名与字重 | systemFont / monospacedDigitSystemFont | 同输入源 CoreText `CTFontCreateUIFontForLanguage` 测量 | 中 |
+| R2 | 选中胶囊的真实 alpha 与系统色 | selectedContentBackgroundColor | sRGB 探针对比 §3.2 蓝锚 | 中 |
+| R3 | 外框 alpha、模糊半径、阴影偏移 | 系统默认 hasShadow | 多背景屏幕采集差分 | 中 |
+| R4 | chevron 真实系统资源名与描边 | "chevron.down" | 试系统符号或私有资源 | 低 |
+| R5 | 底栏选中块/不可用态的精确色与状态 | windowBackgroundColor + 估算 | 同输入源采底栏 ROI | 中 |
+| R6 | 鼠标收展动画时长与缓动 | 默认 NSAnimationContext | 录屏逐帧 | 低 |
+| R7 | 深色/增加对比度/减少透明度外观 | 浅色路径，深色走 systemDynamicProvider | 同输入源采深色 N1/N2 | 中 |
+| R8 | 物理键修饰（Shift/Cmd/Ctrl/Option/Fn）实际影响 | 仅 keyCode 33/30 截获 | 真机物理键矩阵 | 高 |
+| R9 | 真实 IMK 是否把 `【`/`】` 交给客户端或含全角转换 | 既有客户端写入入口 | 真注册输入法下 TextEdit/Terminal/Xcode/浏览器矩阵 | 高 |
+| R10 | JIS/ISO/其他布局 keyCode 映射 | ANSI 常量 | JIS/ISO 物理键盘 | 低 |
+| R11 | 展开底部网格的 6 列是否恒定 | 来自 N2 截获 | 不同候选数/词长重复采样 | 中 |
+| R12 | 底栏 5 个类别的真实功能 | 仅占位可见 | 真注册输入法交互采证 | 中 |
+
+每项首次有真实证据即替换近似值并从清单移除；空清单后才进入“完全复刻通过”声明。
+
+### 10.5 §9 关闭条件修订
+
+- **P0**：聚焦 §10.4 高/中优先级项的真实采集；冻结 token 已写入 §3，本日 ship 不再以“全部 unknown 解析”为前置。关闭：§10.4 高/中优先级项取得至少一条真实测量；其余项保留登记。
+- **P1**：允许使用 §10.2 近似值完成接线。关闭：默认原生模式 + 拼音偏好 + bracket 截获的“近似通过”测试与真实输入源人工 checkpoint 通过。
+- **P2/P3**：在近似通过基础上推进；残余项随实施自然消减。
+- **P4**：完全复刻通过要求 §10.4 清单为空；当前 ship 默认走“近似通过 + 残余风险登记”，不主张“完全复刻通过”。
+
+本日之后，§9 末段“本次状态只关闭文档创建与提交”同时表示：文档补充修订与 ship 决策允许进入主分支的人工 checkpoint 评估。完全复刻的最终结论仍按 §9 P4 既有合并授权办理；本节只放开 ship 门禁，不放宽 P4 通过条件。

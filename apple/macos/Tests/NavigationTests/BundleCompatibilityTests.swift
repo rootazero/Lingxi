@@ -450,7 +450,7 @@ final class BundleCompatibilityTests: XCTestCase {
         let initResult = try run("/usr/bin/git", ["init", "-q", "-b", "main"], cwd: tree)
         XCTAssertEqual(initResult.status, 0, "git init 失败: \(initResult.output)")
         let gitignore = tree.appendingPathComponent(".gitignore")
-        try Data("core/target/release/libffi.a\n".utf8).write(to: gitignore, atomically: true, encoding: .utf8)
+        try Data("core/target/release/libffi.a\n".utf8).write(to: gitignore, options: .atomic)
         for args in [["config", "user.name", "t10-fixture"],
                      ["config", "user.email", "t10-fixture@example.invalid"],
                      ["add", "-A"],
@@ -500,8 +500,8 @@ final class BundleCompatibilityTests: XCTestCase {
         // 让 receipt check 通过，把拒绝点落到 pre-swap 的 symbol check 上（与新增的
         // testNoBuildRejectsBinaryMismatchedToPriorManifest 共同覆盖符号身份门禁）。
         let badExe = try makeExecutable(names: ["unrelated_symbol"], into: fixture, at: "bin/LingxiHost")
-        let manifest = try emitManifest(for: tree, exe: badExe, into: fixture, label: "bad-exe")
-        let wrong = try bash(tree.script, ["--no-build", "--bin-dir", binDir.path, "--manifest", manifest.path,
+        let receipt = try emitManifest(for: tree, exe: badExe, into: fixture, label: "bad-exe")
+        let wrong = try bash(tree.script, ["--no-build", "--bin-dir", binDir.path, "--manifest", receipt.manifest.path,
                                            "--no-sign", "--dist", fixture.path("dist").path],
                              env: ["LINGXI_INSTALL_ROOT": tree.installRoot.path])
         XCTAssertNotEqual(wrong.status, 0, "--no-build 复用的可执行文件必须通过符号校验: \(wrong.output)")
@@ -544,7 +544,7 @@ final class BundleCompatibilityTests: XCTestCase {
         let symbols = try headerSymbols()
         let archive = try makeArchive(names: symbols, into: fixture, at: "fake/libffi.a")
         let empty = fixture.path("empty.h")
-        try Data().write(to: empty, atomically: true)
+        try Data().write(to: empty, options: .atomic)
         let result = try bash(verifier, ["--check-archive", "--archive", archive.path, "--header", empty.path])
         XCTAssertNotEqual(result.status, 0, "空 header 不得通过（vacuously PASS）: \(result.output)")
         XCTAssertTrue(result.output.contains("空"), "应指明 header 为空: \(result.output)")
@@ -555,7 +555,7 @@ final class BundleCompatibilityTests: XCTestCase {
         let symbols = try headerSymbols()
         let archive = try makeArchive(names: symbols, into: fixture, at: "fake/libffi.a")
         let header = fixture.path("nonav.h")
-        try Data("// 没有任何 lx_* 符号\n".utf8).write(to: header, atomically: true)
+        try Data("// 没有任何 lx_* 符号\n".utf8).write(to: header, options: .atomic)
         let result = try bash(verifier, ["--check-archive", "--archive", archive.path, "--header", header.path])
         XCTAssertNotEqual(result.status, 0, "无 lx_* 符号的 header 不得通过: \(result.output)")
         XCTAssertTrue(result.output.contains("没有解析出任何 lx_"), "应指明 header 没解析出 lx_*: \(result.output)")
@@ -574,7 +574,7 @@ final class BundleCompatibilityTests: XCTestCase {
         LxStatus lx_host_persist(void);
         LxStatus lx_host_maintain(void);
         """
-        try Data(body.utf8).write(to: header, atomically: true)
+        try Data(body.utf8).write(to: header, options: .atomic)
         let result = try bash(verifier, ["--check-archive", "--archive", archive.path, "--header", header.path])
         XCTAssertNotEqual(result.status, 0, "缺导航必需符号的 header 不得通过: \(result.output)")
         XCTAssertTrue(result.output.contains("lx_host_query_slice"), "应点名 query_slice 缺失: \(result.output)")
@@ -586,7 +586,7 @@ final class BundleCompatibilityTests: XCTestCase {
         let fake = fixture.path("fake-libffi.a")
         // 文本文件含相同符号名字串：旧 strings 路径会判为有符号，结构校验必须先否定。
         let body = "_lx_host_query_slice\n_lx_host_set_view\n_lx_host_create\n"
-        try Data(body.utf8).write(to: fake, atomically: true)
+        try Data(body.utf8).write(to: fake, options: .atomic)
         let result = try bash(verifier, ["--check-archive", "--archive", fake.path, "--header", headerURL.path])
         XCTAssertNotEqual(result.status, 0, "文本伪 archive 不得通过: \(result.output)")
         XCTAssertTrue(result.output.contains("不是 ar 归档"), "应指明不是 ar 归档: \(result.output)")
@@ -595,7 +595,7 @@ final class BundleCompatibilityTests: XCTestCase {
     func testVerifierRejectsPlainTextMasqueradingAsExecutable() throws {
         let fixture = try Fixture()
         let fake = fixture.path("fake-host")
-        try Data("_lx_host_query_slice\n_lx_host_set_view\n".utf8).write(to: fake, atomically: true)
+        try Data("_lx_host_query_slice\n_lx_host_set_view\n".utf8).write(to: fake, options: .atomic)
         let result = try bash(verifier, ["--check-executable", fake.path, "--header", headerURL.path])
         XCTAssertNotEqual(result.status, 0, "文本伪可执行文件不得通过: \(result.output)")
         XCTAssertTrue(result.output.contains("Mach-O"), "应指明不是 Mach-O: \(result.output)")
@@ -713,7 +713,7 @@ final class BundleCompatibilityTests: XCTestCase {
         let receipt = try emitManifest(for: tree, exe: exe, into: fixture, label: "header-mismatch")
         // 改 build tree 里的头文件：与 manifest 里记录的原 sha256 不一致。
         let headerInTree = receipt.treeRoot.appendingPathComponent("core/crates/ffi/include/lingxi_track_a.h")
-        try Data("// 在 emit-manifest 之后被改写\n".utf8).write(to: headerInTree, atomically: true)
+        try Data("// 在 emit-manifest 之后被改写\n".utf8).write(to: headerInTree, options: .atomic)
         let result = try bash(tree.script, ["--no-build", "--bin-dir", receipt.binDir.path,
                                             "--manifest", receipt.manifest.path,
                                             "--no-sign", "--dist", fixture.path("dist").path],

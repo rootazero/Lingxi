@@ -159,10 +159,9 @@ public enum KeyEventNormalizer {
             )
         }
 
-        // 6) 无 Shift/CapsLock 的可打印 ASCII 字符 → Char（仅在有组成时）。
-        //    无组成时可打印字符必须交还应用（标点不参与拼音输入）。
-        if hasComposition,
-           stroke.modifiers.isDisjoint(with: textModifiers),
+        // 6) 无 Shift/CapsLock 的可打印 ASCII 字符 → Char。
+        //    无论是否有组成，普通可打印字符都进入 Track A（初始输入时 hasComposition = false）。
+        if stroke.modifiers.isDisjoint(with: textModifiers),
            let characters = stroke.charactersIgnoringModifiers,
            characters.count == 1,
            let scalar = characters.unicodeScalars.first,

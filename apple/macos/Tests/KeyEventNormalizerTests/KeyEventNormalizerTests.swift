@@ -58,9 +58,10 @@ final class KeyEventNormalizerTests: XCTestCase {
         KeyEventNormalizer.normalize(input, hasComposition: composition, hasCandidates: candidates, nowMs: now)
     }
 
-    // MARK: - §6.2 行 3：无修饰普通可打印字符 → Char（仅在有组成时）
+    // MARK: - §6.2 行 3：无修饰普通可打印字符 → Char
 
     func testUnmodifiedPrintableCharMapsToChar() {
+        // 有组成时映射为 Char
         XCTAssertEqual(
             normalize(stroke(KC.a, chars: "a"), composition: true),
             .char(0x61, nowMs: now),
@@ -75,6 +76,18 @@ final class KeyEventNormalizerTests: XCTestCase {
             normalize(stroke(KC.comma, chars: ","), composition: true),
             .char(0x2C, nowMs: now),
             "有组成时无修饰标点应映射为 Char"
+        )
+        
+        // 无组成时也映射为 Char（初始输入时 hasComposition = false）
+        XCTAssertEqual(
+            normalize(stroke(KC.a, chars: "a"), composition: false),
+            .char(0x61, nowMs: now),
+            "无组成时无修饰字母也应映射为 Char"
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.comma, chars: ","), composition: false),
+            .char(0x2C, nowMs: now),
+            "无组成时无修饰标点也应映射为 Char"
         )
     }
 
@@ -536,17 +549,29 @@ final class KeyEventNormalizerTests: XCTestCase {
         )
     }
 
-    /// 半角标点无组成时必须 passthrough。
-    func testHalfwidthPunctuationPassthroughWithoutComposition() {
+    /// 半角标点映射为 Char（有组成与无组成均适用）。
+    func testHalfwidthPunctuationMapsToChar() {
+        // 有组成时映射为 Char
+        XCTAssertEqual(
+            normalize(stroke(KC.comma, chars: ","), composition: true),
+            .char(0x2C, nowMs: now),
+            "有组成的逗号应映射为 Char"
+        )
+        XCTAssertEqual(
+            normalize(stroke(47, chars: "."), composition: true),
+            .char(0x2E, nowMs: now),
+            "有组成的句号应映射为 Char"
+        )
+        // 无组成时也映射为 Char
         XCTAssertEqual(
             normalize(stroke(KC.comma, chars: ","), composition: false),
-            .passthrough,
-            "无组成的逗号必须交还应用"
+            .char(0x2C, nowMs: now),
+            "无组成的逗号也应映射为 Char"
         )
         XCTAssertEqual(
             normalize(stroke(47, chars: "."), composition: false),
-            .passthrough,
-            "无组成的句号必须交还应用"
+            .char(0x2E, nowMs: now),
+            "无组成的句号也应映射为 Char"
         )
     }
 
@@ -579,9 +604,13 @@ final class KeyEventNormalizerTests: XCTestCase {
     }
 
     func testUnknownPrintableKeyIsCharRegardlessOfComposition() {
-        // 未在矩阵中列出的可打印字符仍是普通 Char。
+        // 未在矩阵中列出的可打印字符仍是普通 Char，无论是否有组成。
         XCTAssertEqual(
             normalize(stroke(KC.comma, chars: ","), composition: true),
+            .char(0x2C, nowMs: now)
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.comma, chars: ","), composition: false),
             .char(0x2C, nowMs: now)
         )
     }

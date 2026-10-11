@@ -58,20 +58,23 @@ final class KeyEventNormalizerTests: XCTestCase {
         KeyEventNormalizer.normalize(input, hasComposition: composition, hasCandidates: candidates, nowMs: now)
     }
 
-    // MARK: - §6.2 行 3：无修饰普通可打印字符 → Char
+    // MARK: - §6.2 行 3：无修饰普通可打印字符 → Char（仅在有组成时）
 
     func testUnmodifiedPrintableCharMapsToChar() {
         XCTAssertEqual(
-            normalize(stroke(KC.a, chars: "a")),
-            .char(0x61, nowMs: now)
+            normalize(stroke(KC.a, chars: "a"), composition: true),
+            .char(0x61, nowMs: now),
+            "有组成时无修饰字母应映射为 Char"
         )
         XCTAssertEqual(
-            normalize(stroke(KC.z, chars: "z")),
-            .char(0x7A, nowMs: now)
+            normalize(stroke(KC.z, chars: "z"), composition: true),
+            .char(0x7A, nowMs: now),
+            "有组成时无修饰字母应映射为 Char"
         )
         XCTAssertEqual(
-            normalize(stroke(KC.comma, chars: ",")),
-            .char(0x2C, nowMs: now)
+            normalize(stroke(KC.comma, chars: ","), composition: true),
+            .char(0x2C, nowMs: now),
+            "有组成时无修饰标点应映射为 Char"
         )
     }
 
@@ -327,23 +330,69 @@ final class KeyEventNormalizerTests: XCTestCase {
         XCTAssertEqual(normalize(stroke(KC.tab, modifiers: [.shift]), composition: false), .passthrough)
     }
 
-    /// `[`/`]` 带 Shift / CapsLock / Cmd / Ctrl / Option / Fn 一律交还（spec §5 末行）。
-    func testBracketShortcutsWithModifiersAreHandedBack() {
+    /// `[`/`]` 带 Cmd / Ctrl / Option / Fn 一律交还（第 2 步早期交还）。
+    func testBracketShortcutsWithCommandModifiersAreHandedBack() {
         let handedBack: [KeyModifiers] = [
-            [.shift], [.capsLock], [.command], [.control], [.option], [.function],
+            [.command], [.control], [.option], [.function],
         ]
         for modifiers in handedBack {
             XCTAssertEqual(
-                normalize(stroke(KC.leftBracket, modifiers: modifiers, chars: "["), composition: true),
+                normalize(stroke(KC.leftBracket, modifiers: modifiers, chars: "["), composition: true, candidates: true),
                 .passthrough,
                 "带 \(modifiers) 的 `[` 必须交还"
             )
             XCTAssertEqual(
-                normalize(stroke(KC.rightBracket, modifiers: modifiers, chars: "]"), composition: true),
+                normalize(stroke(KC.rightBracket, modifiers: modifiers, chars: "]"), composition: true, candidates: true),
                 .passthrough,
                 "带 \(modifiers) 的 `]` 必须交还"
             )
         }
+    }
+
+    /// 有候选时，`[`/`]` 按 keyCode 优先映射快捷键，即使带 Shift/CapsLock（全角【/】）。
+    func testBracketShortcutsWithShiftOrCapsLockStillMapWhenHasCandidates() {
+        // Shift+[ → 全角【，但用户意图是候选窗收起快捷键。
+        XCTAssertEqual(
+            normalize(stroke(KC.leftBracket, modifiers: [.shift], chars: "【"), composition: true, candidates: true),
+            .candidateCollapse,
+            "有候选时 Shift+[ 应映射 collapse，支持全角【快捷键"
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.rightBracket, modifiers: [.shift], chars: "】"), composition: true, candidates: true),
+            .candidateExpand,
+            "有候选时 Shift+] 应映射 expand，支持全角】快捷键"
+        )
+        // CapsLock 同理。
+        XCTAssertEqual(
+            normalize(stroke(KC.leftBracket, modifiers: [.capsLock], chars: "["), composition: true, candidates: true),
+            .candidateCollapse
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.rightBracket, modifiers: [.capsLock], chars: "]"), composition: true, candidates: true),
+            .candidateExpand
+        )
+    }
+
+    /// 无候选时，`[`/`]` 必须 passthrough，不论修饰键。
+    func testBracketShortcutsPassthroughWithoutCandidates() {
+        // 无候选、无修饰。
+        XCTAssertEqual(
+            normalize(stroke(KC.leftBracket, chars: "["), composition: true, candidates: false),
+            .passthrough
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.rightBracket, chars: "]"), composition: true, candidates: false),
+            .passthrough
+        )
+        // 无候选、带 Shift。
+        XCTAssertEqual(
+            normalize(stroke(KC.leftBracket, modifiers: [.shift], chars: "【"), composition: true, candidates: false),
+            .passthrough
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.rightBracket, modifiers: [.shift], chars: "】"), composition: true, candidates: false),
+            .passthrough
+        )
     }
 
     // MARK: - §6.2 行 8：`-` / `=` 翻页，仅在有组成时
@@ -459,6 +508,76 @@ final class KeyEventNormalizerTests: XCTestCase {
         XCTAssertEqual(normalize(stroke(KC.f5, chars: nil)), .passthrough)
     }
 
+    /// 半角标点（逗号、句号、分号、斜杠等）在有组成、无修饰时进入 Char 路径。
+    func testHalfwidthPunctuationMapsToCharWithComposition() {
+        // 逗号 0x2C
+        XCTAssertEqual(
+            normalize(stroke(KC.comma, chars: ","), composition: true),
+            .char(0x2C, nowMs: now),
+            "有组成、无修饰的逗号应映射为 Char"
+        )
+        // 句号 0x2E（假设 keyCode=47）
+        XCTAssertEqual(
+            normalize(stroke(47, chars: "."), composition: true),
+            .char(0x2E, nowMs: now),
+            "有组成、无修饰的句号应映射为 Char"
+        )
+        // 分号 0x3B（假设 keyCode=41）
+        XCTAssertEqual(
+            normalize(stroke(41, chars: ";"), composition: true),
+            .char(0x3B, nowMs: now),
+            "有组成、无修饰的分号应映射为 Char"
+        )
+        // 斜杠 0x2F（假设 keyCode=44）
+        XCTAssertEqual(
+            normalize(stroke(44, chars: "/"), composition: true),
+            .char(0x2F, nowMs: now),
+            "有组成、无修饰的斜杠应映射为 Char"
+        )
+    }
+
+    /// 半角标点无组成时必须 passthrough。
+    func testHalfwidthPunctuationPassthroughWithoutComposition() {
+        XCTAssertEqual(
+            normalize(stroke(KC.comma, chars: ","), composition: false),
+            .passthrough,
+            "无组成的逗号必须交还应用"
+        )
+        XCTAssertEqual(
+            normalize(stroke(47, chars: "."), composition: false),
+            .passthrough,
+            "无组成的句号必须交还应用"
+        )
+    }
+
+    /// Shift/CapsLock 标点（全角或其他变体）必须 passthrough。
+    func testShiftedPunctuationIsHandedBack() {
+        // Shift+逗号 → `<`
+        XCTAssertEqual(
+            normalize(stroke(KC.comma, modifiers: [.shift], chars: "<"), composition: true),
+            .passthrough,
+            "Shift+逗号产生的 `<` 必须交还"
+        )
+        // Shift+句号 → `>`
+        XCTAssertEqual(
+            normalize(stroke(47, modifiers: [.shift], chars: ">"), composition: true),
+            .passthrough,
+            "Shift+句号产生的 `>` 必须交还"
+        )
+        // Shift+分号 → `:`
+        XCTAssertEqual(
+            normalize(stroke(41, modifiers: [.shift], chars: ":"), composition: true),
+            .passthrough,
+            "Shift+分号产生的 `:` 必须交还"
+        )
+        // Shift+斜杠 → `?`
+        XCTAssertEqual(
+            normalize(stroke(44, modifiers: [.shift], chars: "?"), composition: true),
+            .passthrough,
+            "Shift+斜杠产生的 `?` 必须交还"
+        )
+    }
+
     func testUnknownPrintableKeyIsCharRegardlessOfComposition() {
         // 未在矩阵中列出的可打印字符仍是普通 Char。
         XCTAssertEqual(
@@ -508,7 +627,7 @@ final class KeyEventNormalizerTests: XCTestCase {
 
     func testNowMsIsInjectedIntoEveryEvent() {
         let other: UInt64 = 99
-        let char = KeyEventNormalizer.normalize(stroke(KC.a, chars: "a"), hasComposition: false, hasCandidates: false, nowMs: other)
+        let char = KeyEventNormalizer.normalize(stroke(KC.a, chars: "a"), hasComposition: true, hasCandidates: false, nowMs: other)
         XCTAssertEqual(char, .char(0x61, nowMs: other))
         let backspace = KeyEventNormalizer.normalize(stroke(KC.backspace), hasComposition: false, hasCandidates: false, nowMs: other)
         XCTAssertEqual(backspace, .backspace(nowMs: other))
@@ -609,11 +728,15 @@ final class KeyEventNormalizerTests: XCTestCase {
     }
 
     /// Brackets with modifiers must passthrough regardless of candidates.
-    func testBracketWithModifiersPassesThrough() {
-        let modifierSets: [KeyModifiers] = [
-            [.shift], [.capsLock], [.command], [.control], [.option], [.function]
+    /// 旧测试：已被新的细粒度测试覆盖（testBracketShortcutsWithCommandModifiersAreHandedBack
+    /// 与 testBracketShortcutsWithShiftOrCapsLockStillMapWhenHasCandidates）。
+    /// 新需求：有候选时 keyCode 优先，Shift/CapsLock bracket 仍映射快捷键（支持全角【】）。
+    func testBracketWithModifiersPassesThrough_Legacy() {
+        // 仅验证 Cmd/Ctrl/Option/Fn 早期交还（第 2 步）。
+        let commandModifiers: [KeyModifiers] = [
+            [.command], [.control], [.option], [.function]
         ]
-        for modifiers in modifierSets {
+        for modifiers in commandModifiers {
             XCTAssertEqual(
                 normalize(stroke(KC.leftBracket, modifiers: modifiers, chars: "["), candidates: true),
                 .passthrough,

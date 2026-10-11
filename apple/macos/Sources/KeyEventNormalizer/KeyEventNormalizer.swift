@@ -107,19 +107,24 @@ public enum KeyEventNormalizer {
         //      Tab 只移动高亮（复用既有 `moveSelection` 路径，不选择、不提交）；
         //      `[` / `]` 只在有**候选**时收起/展开面板（Task 2：keyCode 优先于 chars）。
         //
-        //      修饰策略：Cmd/Ctrl/Option/Fn 已在第 2 步交还；此处只再挡 Shift/CapsLock。
-        //      Tab 要求**严格无修饰**（Shift+Tab 即交还，不得移动高亮）。
+        //      修饰策略：Cmd/Ctrl/Option/Fn 已在第 2 步交还；Tab 要求**严格无修饰**
+        //      （Shift+Tab 即交还，不得移动高亮）。
         //
-        //      `[` / `]` 必须在此先于第 6 步 Char 处理：它们是无修饰可打印 ASCII，
-        //      若无候选时落到 Char 会被误送入 Rust 组成路径；按 Task 2 「无候选交还」
-        //      返回 passthrough，故 `[` / `]` 永不作为普通字符进入 Rust。
+        //      `[` / `]` 按 keyCode 优先：中文输入/全角标点状态下，Shift+[ / Shift+]
+        //      产生全角【/】，但用户意图仍是候选窗快捷键而非输入全角标点。因此当有
+        //      候选时，keyCode 33/30 优先映射 collapse/expand，即使带 Shift 或 CapsLock。
+        //      Cmd/Ctrl/Option/Fn 仍早期交还（第 2 步），无候选必须 passthrough。
+        //
+        //      `[` / `]` 必须在此先于第 6 步 Char 处理：它们是可打印 ASCII，若无候选
+        //      时落到 Char 会被误送入 Rust 组成路径；按 Task 2 「无候选交还」返回
+        //      passthrough，故 `[` / `]` 永不作为普通字符进入 Rust。
         //      方向无关：本函数不接收布局方向，横/竖排取舍交给面板。
         switch stroke.keyCode {
         case KeyCode.tab:
             guard stroke.modifiers.isEmpty else { return .passthrough }
             return hasComposition ? .moveSelection(delta: 1, nowMs: nowMs) : .passthrough
         case KeyCode.leftBracket, KeyCode.rightBracket:
-            guard stroke.modifiers.isDisjoint(with: textModifiers) else { return .passthrough }
+            // 有候选时 keyCode 优先，支持全角【/】快捷键（Shift+[/]）。
             guard hasCandidates else { return .passthrough }
             return stroke.keyCode == KeyCode.leftBracket
                 ? .candidateCollapse
@@ -154,8 +159,10 @@ public enum KeyEventNormalizer {
             )
         }
 
-        // 6) 无 Shift/CapsLock 的可打印 ASCII 字符 → Char。
-        if stroke.modifiers.isDisjoint(with: textModifiers),
+        // 6) 无 Shift/CapsLock 的可打印 ASCII 字符 → Char（仅在有组成时）。
+        //    无组成时可打印字符必须交还应用（标点不参与拼音输入）。
+        if hasComposition,
+           stroke.modifiers.isDisjoint(with: textModifiers),
            let characters = stroke.charactersIgnoringModifiers,
            characters.count == 1,
            let scalar = characters.unicodeScalars.first,

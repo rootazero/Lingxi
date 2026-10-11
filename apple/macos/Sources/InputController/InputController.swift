@@ -298,6 +298,20 @@ public final class InputController: IMKInputController {
     private func handlePanelDirective(_ directive: CandidatePanelDirective) -> Bool {
         // 面板为 @MainActor：在 IMK 已处于主线程的回调中同步求值。
         let panel = self.panel
+        // 已展开的横排：`]` 进入下一行；`[` 回到上一行，已在首行时收起。
+        let horizontalExpanded = MainActor.assumeIsolated {
+            panel.isExpanded && panel.layoutPreferences.orientation == .horizontal
+        }
+        if horizontalExpanded, let navigation,
+           let visible = MainActor.assumeIsolated({ panel.visibleSnapshot }) {
+            let nowMs = Self.monotonicMilliseconds()
+            let client = hostContext.sync { session?.client }
+            var moved = false
+            _ = runNavigation(navigation, delta: directive == .expand ? 1 : -1, visible: visible,
+                              nowMs: nowMs, client: client, moved: { moved = $0 })
+            guard directive == .collapse, !moved else { return true }
+            // 首行再按 `[`：收起并让视口回到含高亮的行。
+        }
         let consumed = MainActor.assumeIsolated {
             switch directive {
             case .collapse: return panel.collapseCandidates()
@@ -359,7 +373,8 @@ public final class InputController: IMKInputController {
         delta: Int16,
         visible: VisibleCandidateSnapshot,
         nowMs: UInt64,
-        client: (any IMKTextInput)?
+        client: (any IMKTextInput)?,
+        moved: ((Bool) -> Void)? = nil
     ) -> Bool {
         let panel = self.panel
         let expanded = MainActor.assumeIsolated { panel.isExpanded }
@@ -378,6 +393,7 @@ public final class InputController: IMKInputController {
                 try navigation.navigate(delta: delta, snapshot: visible, expanded: expanded,
                                         measure: Self.measure(using: measurement))
             }
+            moved?(result != nil)
             if let result {
                 applyNavigation(frame: result.frame, viewport: result.viewport,
                     visible: visibleSnapshot(frame: result.frame, indices: result.viewport.items.map(\.absoluteIndex)),

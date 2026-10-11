@@ -1,0 +1,513 @@
+guard: (free + inactive + speculative) × page_size = 6982615040 bytes (6.50 GiB)
+guard: 4 GiB gate OK; exclusive lock held
+Building for debugging...
+[Computing dependencies]
+[10 / 22] KeyEventNormalizerTests-product
+[17 / 22] PanelGeometryTests-product
+[19 / 24] PanelGeometryTests-product
+/Volumes/TBU4/Workspace/Lingxi-nav-bundle-closeout/apple/macos/Tests/PanelGeometryTests/StableNumberColumnTotalTests.swift:99:95: [1;33mwarning: [1;39m'font' is deprecated: Use candidateFont[0;0m [#]8;;https://docs.swift.org/compiler/documentation/diagnostics/deprecated-declaration\DeprecatedDeclaration]8;;\]
+ [0;36m97 |[0;0m         XCTAssertEqual(column.width, expected, accuracy: 1e-9, "L1 列来自所有合法行内标签而非可见子集")
+ [0;36m98 |[0;0m         let items = view.layoutItems(for: snapshot, column: column)
+ [0;36m99 |[0;0m         let textWidth = Double(("原创" as NSString).size(withAttributes: [.font: view.theme.font]).width)
+    [0;36m|[0;0m                                                                                           `- [1;33mwarning: [1;39m'font' is deprecated: Use candidateFont[0;0m [#]8;;https://docs.swift.org/compiler/documentation/diagnostics/deprecated-declaration\DeprecatedDeclaration]8;;\]
+[0;36m100 |[0;0m         for item in items {
+[0;36m101 |[0;0m             XCTAssertEqual(item.width - textWidth, column.width, accuracy: 1e-9, "文本区扣减 == 测量 W")
+
+[#DeprecatedDeclaration]: <https://docs.swift.org/compiler/documentation/diagnostics/deprecated-declaration>
+[24 / 28] PanelGeometryTests-product
+Build complete! (0.92秒)
+Test Suite 'Selected tests' started at 2026-10-11 23:17:47.429.
+Test Suite 'PanelGeometryTests.xctest' started at 2026-10-11 23:17:47.429.
+Test Suite 'CandidateClickTests' started at 2026-10-11 23:17:47.429.
+Test Case '-[PanelGeometryTests.CandidateClickTests testAbsoluteIndexSafeForNonPositiveRow]' started.
+Test Case '-[PanelGeometryTests.CandidateClickTests testAbsoluteIndexSafeForNonPositiveRow]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateClickTests testAbsoluteIndexUsesWindowStart]' started.
+Test Case '-[PanelGeometryTests.CandidateClickTests testAbsoluteIndexUsesWindowStart]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateClickTests testAbsoluteIndexWrapsWithoutTrapping]' started.
+Test Case '-[PanelGeometryTests.CandidateClickTests testAbsoluteIndexWrapsWithoutTrapping]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateClickTests testClickProducesAbsoluteSelectEvent]' started.
+Test Case '-[PanelGeometryTests.CandidateClickTests testClickProducesAbsoluteSelectEvent]' passed (0.000 seconds).
+Test Suite 'CandidateClickTests' passed at 2026-10-11 23:17:47.430.
+	 Executed 4 tests, with 0 failures (0 unexpected) in 0.001 (0.001) seconds
+Test Suite 'CandidateGeometryTests' started at 2026-10-11 23:17:47.430.
+Test Case '-[PanelGeometryTests.CandidateGeometryTests testClampedHelperRespectsBounds]' started.
+Test Case '-[PanelGeometryTests.CandidateGeometryTests testClampedHelperRespectsBounds]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateGeometryTests testClampsHorizontallyToRightEdge]' started.
+Test Case '-[PanelGeometryTests.CandidateGeometryTests testClampsHorizontallyToRightEdge]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateGeometryTests testClampsVerticallyWhenBothSidesInsufficient]' started.
+Test Case '-[PanelGeometryTests.CandidateGeometryTests testClampsVerticallyWhenBothSidesInsufficient]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateGeometryTests testFixedWidthPanelClampsOnSecondaryDisplay]' started.
+Test Case '-[PanelGeometryTests.CandidateGeometryTests testFixedWidthPanelClampsOnSecondaryDisplay]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateGeometryTests testPlacementUsesSecondDisplayVisibleFrame]' started.
+Test Case '-[PanelGeometryTests.CandidateGeometryTests testPlacementUsesSecondDisplayVisibleFrame]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateGeometryTests testPlacesAboveOnSmallDisplayWhenBelowInsufficient]' started.
+Test Case '-[PanelGeometryTests.CandidateGeometryTests testPlacesAboveOnSmallDisplayWhenBelowInsufficient]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateGeometryTests testPlacesAboveWhenNoRoomBelow]' started.
+Test Case '-[PanelGeometryTests.CandidateGeometryTests testPlacesAboveWhenNoRoomBelow]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateGeometryTests testPlacesBelowWhenRoomAvailable]' started.
+Test Case '-[PanelGeometryTests.CandidateGeometryTests testPlacesBelowWhenRoomAvailable]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateGeometryTests testZeroSizedPanelIsSafe]' started.
+Test Case '-[PanelGeometryTests.CandidateGeometryTests testZeroSizedPanelIsSafe]' passed (0.000 seconds).
+Test Suite 'CandidateGeometryTests' passed at 2026-10-11 23:17:47.431.
+	 Executed 9 tests, with 0 failures (0 unexpected) in 0.001 (0.001) seconds
+Test Suite 'CandidateLayoutEngineHardeningTests' started at 2026-10-11 23:17:47.431.
+Test Case '-[PanelGeometryTests.CandidateLayoutEngineHardeningTests testNegativeSpacingIsTreatedAsZero]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutEngineHardeningTests testNegativeSpacingIsTreatedAsZero]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutEngineHardeningTests testNonFiniteAvailableWidthIsTreatedAsZero]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutEngineHardeningTests testNonFiniteAvailableWidthIsTreatedAsZero]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutEngineHardeningTests testNonFiniteItemWidthIsTreatedAsZero]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutEngineHardeningTests testNonFiniteItemWidthIsTreatedAsZero]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutEngineHardeningTests testNonFiniteSpacingIsTreatedAsZero]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutEngineHardeningTests testNonFiniteSpacingIsTreatedAsZero]' passed (0.000 seconds).
+Test Suite 'CandidateLayoutEngineHardeningTests' passed at 2026-10-11 23:17:47.432.
+	 Executed 4 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+Test Suite 'CandidateLayoutPreferencesTests' started at 2026-10-11 23:17:47.432.
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testDefaultWidthIs398WhenMissing]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testDefaultWidthIs398WhenMissing]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testDirectInitializerClampsAndRejectsNonFinite]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testDirectInitializerClampsAndRejectsNonFinite]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testDirectInitializerKeepsLegalValues]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testDirectInitializerKeepsLegalValues]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testExplicit420StillHonoured]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testExplicit420StillHonoured]' passed (0.001 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testInvalidOrientationFallsBackToHorizontal]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testInvalidOrientationFallsBackToHorizontal]' passed (0.001 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testNaNWidthFallsBackToDefault]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testNaNWidthFallsBackToDefault]' passed (0.001 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testNegativeInfinityWidthFallsBackToDefault]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testNegativeInfinityWidthFallsBackToDefault]' passed (0.001 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testNonNumericWidthFallsBackToDefault]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testNonNumericWidthFallsBackToDefault]' passed (0.001 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testNonStringOrientationFallsBackToHorizontal]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testNonStringOrientationFallsBackToHorizontal]' passed (0.001 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testOrientationEnumRawValuesAreStable]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testOrientationEnumRawValuesAreStable]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testPinyinHiddenWithoutHeightGapAndEnabledRowIs22]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testPinyinHiddenWithoutHeightGapAndEnabledRowIs22]' passed (0.021 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testPositiveInfinityWidthFallsBackToDefault]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testPositiveInfinityWidthFallsBackToDefault]' passed (0.001 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testPreferenceAppliesAtNextComposition]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testPreferenceAppliesAtNextComposition]' passed (0.001 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testPreferenceWindowHidePreservesCompositionSnapshot]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testPreferenceWindowHidePreservesCompositionSnapshot]' passed (0.020 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testReadingPreferencesDoesNotMutateDefaultsOrBridgeConfig]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testReadingPreferencesDoesNotMutateDefaultsOrBridgeConfig]' passed (0.001 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testReadsHorizontalOrientation]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testReadsHorizontalOrientation]' passed (0.001 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testReadsVerticalOrientation]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testReadsVerticalOrientation]' passed (0.001 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testShowPinyinDefaultsFalse]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testShowPinyinDefaultsFalse]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testShowPinyinRejectsNonBool]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testShowPinyinRejectsNonBool]' passed (0.001 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testShowPinyinTrueWhenBoolStored]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testShowPinyinTrueWhenBoolStored]' passed (0.001 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testSuitesAreIsolated]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testSuitesAreIsolated]' passed (0.001 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testWidthAboveMaximumClampsTo800]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testWidthAboveMaximumClampsTo800]' passed (0.001 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testWidthAtBoundariesIsPreserved]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testWidthAtBoundariesIsPreserved]' passed (0.001 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testWidthBelowMinimumClampsTo280]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutPreferencesTests testWidthBelowMinimumClampsTo280]' passed (0.001 seconds).
+Test Suite 'CandidateLayoutPreferencesTests' passed at 2026-10-11 23:17:47.491.
+	 Executed 24 tests, with 0 failures (0 unexpected) in 0.058 (0.059) seconds
+Test Suite 'CandidateLayoutTests' started at 2026-10-11 23:17:47.491.
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testEachItemAppearsAtMostOnceWithOriginalAbsoluteIndex]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testEachItemAppearsAtMostOnceWithOriginalAbsoluteIndex]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testExactFitStaysOnSameRow]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testExactFitStaysOnSameRow]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testLongItemsReduceCountPerRow]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testLongItemsReduceCountPerRow]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testOverwideSingleItemStillGetsOwnRow]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testOverwideSingleItemStillGetsOwnRow]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testPacksShortItemsInOrderUntilWidth]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testPacksShortItemsInOrderUntilWidth]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testRowLimitFiveProducesAtMostFiveRows]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testRowLimitFiveProducesAtMostFiveRows]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testRowLimitOneProducesSingleRow]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testRowLimitOneProducesSingleRow]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testVerticalWindowBottomAnchorsHighlightWhenScrolling]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testVerticalWindowBottomAnchorsHighlightWhenScrolling]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testVerticalWindowClampsAtBothEnds]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testVerticalWindowClampsAtBothEnds]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testVerticalWindowEmptyOrZeroLimit]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testVerticalWindowEmptyOrZeroLimit]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testVerticalWindowFollowsHighlightAndIsContinuous]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testVerticalWindowFollowsHighlightAndIsContinuous]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testVerticalWindowKeepsHighlightVisible]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testVerticalWindowKeepsHighlightVisible]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testVerticalWindowRespectsLimitLargerThanList]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testVerticalWindowRespectsLimitLargerThanList]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testVerticalWindowStaysAtTopWhileHighlightNearStart]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testVerticalWindowStaysAtTopWhileHighlightNearStart]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testZeroRowLimitAndEmptyItemsProduceNoRows]' started.
+Test Case '-[PanelGeometryTests.CandidateLayoutTests testZeroRowLimitAndEmptyItemsProduceNoRows]' passed (0.000 seconds).
+Test Suite 'CandidateLayoutTests' passed at 2026-10-11 23:17:47.493.
+	 Executed 15 tests, with 0 failures (0 unexpected) in 0.001 (0.002) seconds
+Test Suite 'CandidateNumberColumnTests' started at 2026-10-11 23:17:47.493.
+Test Case '-[PanelGeometryTests.CandidateNumberColumnTests testCellWidthReservesUniformColumnSoTextIsNotPrematurelyTruncated]' started.
+Test Case '-[PanelGeometryTests.CandidateNumberColumnTests testCellWidthReservesUniformColumnSoTextIsNotPrematurelyTruncated]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateNumberColumnTests testNumberColumnSanitizesNonFiniteAndNegativeInputs]' started.
+Test Case '-[PanelGeometryTests.CandidateNumberColumnTests testNumberColumnSanitizesNonFiniteAndNegativeInputs]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateNumberColumnTests testNumberColumnUsesWidestLabelPlusSpacing]' started.
+Test Case '-[PanelGeometryTests.CandidateNumberColumnTests testNumberColumnUsesWidestLabelPlusSpacing]' passed (0.000 seconds).
+Test Suite 'CandidateNumberColumnTests' passed at 2026-10-11 23:17:47.494.
+	 Executed 3 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+Test Suite 'CandidatePanelControllerLifecycleTests' started at 2026-10-11 23:17:47.494.
+Test Case '-[PanelGeometryTests.CandidatePanelControllerLifecycleTests testCompositionBoundaryRereadsPreferencesButNotWithinComposition]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelControllerLifecycleTests testCompositionBoundaryRereadsPreferencesButNotWithinComposition]' passed (0.001 seconds).
+Test Case '-[PanelGeometryTests.CandidatePanelControllerLifecycleTests testDirectivesDoNotChangeFrameSnapshot]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelControllerLifecycleTests testDirectivesDoNotChangeFrameSnapshot]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidatePanelControllerLifecycleTests testHideResetsExpansion]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelControllerLifecycleTests testHideResetsExpansion]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidatePanelControllerLifecycleTests testHorizontalCollapsedConsumesExpandAndRejectsCollapse]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelControllerLifecycleTests testHorizontalCollapsedConsumesExpandAndRejectsCollapse]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidatePanelControllerLifecycleTests testHorizontalExpandedConsumesCollapseAndRejectsExpand]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelControllerLifecycleTests testHorizontalExpandedConsumesCollapseAndRejectsExpand]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidatePanelControllerLifecycleTests testShowPreservesExpansion]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelControllerLifecycleTests testShowPreservesExpansion]' passed (0.002 seconds).
+Test Case '-[PanelGeometryTests.CandidatePanelControllerLifecycleTests testShowRereadsPreferencesOnlyAtNewComposition]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelControllerLifecycleTests testShowRereadsPreferencesOnlyAtNewComposition]' passed (0.004 seconds).
+Test Case '-[PanelGeometryTests.CandidatePanelControllerLifecycleTests testUpdatePreservesExpansion]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelControllerLifecycleTests testUpdatePreservesExpansion]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidatePanelControllerLifecycleTests testVerticalProgrammaticSettersRejectBothDirectives]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelControllerLifecycleTests testVerticalProgrammaticSettersRejectBothDirectives]' passed (0.000 seconds).
+Test Suite 'CandidatePanelControllerLifecycleTests' passed at 2026-10-11 23:17:47.503.
+	 Executed 9 tests, with 0 failures (0 unexpected) in 0.009 (0.009) seconds
+Test Suite 'CandidatePanelDirectiveRoutingTests' started at 2026-10-11 23:17:47.503.
+Test Case '-[PanelGeometryTests.CandidatePanelDirectiveRoutingTests testCandidatesConsumeHorizontalDirectivesRegardlessOfStateChange]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelDirectiveRoutingTests testCandidatesConsumeHorizontalDirectivesRegardlessOfStateChange]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidatePanelDirectiveRoutingTests testDecisionSeparatesConsumptionFromAction]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelDirectiveRoutingTests testDecisionSeparatesConsumptionFromAction]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidatePanelDirectiveRoutingTests testNoCandidatesNeverConsumesEitherDirective]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelDirectiveRoutingTests testNoCandidatesNeverConsumesEitherDirective]' passed (0.000 seconds).
+Test Suite 'CandidatePanelDirectiveRoutingTests' passed at 2026-10-11 23:17:47.503.
+	 Executed 3 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+Test Suite 'CandidatePanelLayoutTests' started at 2026-10-11 23:17:47.503.
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testClickAfterWrappingResolvesAbsoluteIndex]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testClickAfterWrappingResolvesAbsoluteIndex]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testCollapsedHorizontalScrollsHighlightIntoFirstRow]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testCollapsedHorizontalScrollsHighlightIntoFirstRow]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testCollapsedHorizontalShowsSingleRow]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testCollapsedHorizontalShowsSingleRow]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testEveryVisibleCellIsClickableWithAbsoluteIndex]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testEveryVisibleCellIsClickableWithAbsoluteIndex]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testExpandedHorizontalScrollsHighlightIntoFiveRowWindow]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testExpandedHorizontalScrollsHighlightIntoFiveRowWindow]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testExpandedHorizontalShowsFiveRowsContainingHighlight]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testExpandedHorizontalShowsFiveRowsContainingHighlight]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testHorizontalPanelKeepsFixedWidth]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testHorizontalPanelKeepsFixedWidth]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testHorizontalPanelWidthIgnoresCandidateWidths]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testHorizontalPanelWidthIgnoresCandidateWidths]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testLongAndShortCandidatesChangeVisibleCount]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testLongAndShortCandidatesChangeVisibleCount]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testNoItemsProducesEmptyCells]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testNoItemsProducesEmptyCells]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testNonFiniteMetricsDoNotTrap]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testNonFiniteMetricsDoNotTrap]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testRendersAtMostMaximumCandidateWindow]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testRendersAtMostMaximumCandidateWindow]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testVerticalPanelWidthFollowsLongestVisibleCandidate]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testVerticalPanelWidthFollowsLongestVisibleCandidate]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testVerticalShowsAtMostNineRows]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testVerticalShowsAtMostNineRows]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testVerticalViewportFollowsAbsoluteHighlight]' started.
+Test Case '-[PanelGeometryTests.CandidatePanelLayoutTests testVerticalViewportFollowsAbsoluteHighlight]' passed (0.000 seconds).
+Test Suite 'CandidatePanelLayoutTests' passed at 2026-10-11 23:17:47.505.
+	 Executed 15 tests, with 0 failures (0 unexpected) in 0.002 (0.002) seconds
+Test Suite 'CandidateRowChainTests' started at 2026-10-11 23:17:47.505.
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testBatchEndIsNotRowEnd]' started.
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testBatchEndIsNotRowEnd]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testBatchSplitsHaveIdenticalForwardBoundaries]' started.
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testBatchSplitsHaveIdenticalForwardBoundaries]' passed (0.007 seconds).
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testCapacityConfirmsRowWhileHasMore]' started.
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testCapacityConfirmsRowWhileHasMore]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testEmptyTailAndOversizeAreSafe]' started.
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testEmptyTailAndOversizeAreSafe]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testEquivalentWidthExpressionWithinUlpMatches]' started.
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testEquivalentWidthExpressionWithinUlpMatches]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testExpandedViewportContainsOnlyWholeRows]' started.
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testExpandedViewportContainsOnlyWholeRows]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testExpandedViewportStartsAtAnchorNotBottomAligned]' started.
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testExpandedViewportStartsAtAnchorNotBottomAligned]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testFractionalExactFitRowSurvivesAccumulationOrder]' started.
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testFractionalExactFitRowSurvivesAccumulationOrder]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testHistoricalTextIsBoundedAndOwnedSliceCanRestoreViewport]' started.
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testHistoricalTextIsBoundedAndOwnedSliceCanRestoreViewport]' passed (0.002 seconds).
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testInvalidBatchIsAtomicAndMetricsRejected]' started.
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testInvalidBatchIsAtomicAndMetricsRejected]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testLookaheadBecomesNextRowWithoutDropOrRepeat]' started.
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testLookaheadBecomesNextRowWithoutDropOrRepeat]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testMeasurableWidthMismatchStillRejected]' started.
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testMeasurableWidthMismatchStillRejected]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testUnknownAnchorRebuildsForward]' started.
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testUnknownAnchorRebuildsForward]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testViewportGeometryClipsWholeCellsAndPreservesAnchor]' started.
+Test Case '-[PanelGeometryTests.CandidateRowChainTests testViewportGeometryClipsWholeCellsAndPreservesAnchor]' passed (0.000 seconds).
+Test Suite 'CandidateRowChainTests' passed at 2026-10-11 23:17:47.516.
+	 Executed 14 tests, with 0 failures (0 unexpected) in 0.010 (0.011) seconds
+Test Suite 'CandidateThemeTests' started at 2026-10-11 23:17:47.516.
+Test Case '-[PanelGeometryTests.CandidateThemeTests testAppearanceResolutionFromNSAppearance]' started.
+Test Case '-[PanelGeometryTests.CandidateThemeTests testAppearanceResolutionFromNSAppearance]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateThemeTests testHighlightDoesNotChangeBaseLine]' started.
+Test Case '-[PanelGeometryTests.CandidateThemeTests testHighlightDoesNotChangeBaseLine]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateThemeTests testReduceMotionIsCarriedThrough]' started.
+Test Case '-[PanelGeometryTests.CandidateThemeTests testReduceMotionIsCarriedThrough]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CandidateThemeTests testSystemThemeDefaultsToNoReducedMotion]' started.
+Test Case '-[PanelGeometryTests.CandidateThemeTests testSystemThemeDefaultsToNoReducedMotion]' passed (0.000 seconds).
+Test Suite 'CandidateThemeTests' passed at 2026-10-11 23:17:47.517.
+	 Executed 4 tests, with 0 failures (0 unexpected) in 0.001 (0.001) seconds
+Test Suite 'CollapsedPanelVisualTests' started at 2026-10-11 23:17:47.517.
+Test Case '-[PanelGeometryTests.CollapsedPanelVisualTests testChevronAXPressTogglesOnceAndStaleElementsAreRejected]' started.
+Test Case '-[PanelGeometryTests.CollapsedPanelVisualTests testChevronAXPressTogglesOnceAndStaleElementsAreRejected]' passed (0.007 seconds).
+Test Case '-[PanelGeometryTests.CollapsedPanelVisualTests testCollapsedReservesControlFrame]' started.
+Test Case '-[PanelGeometryTests.CollapsedPanelVisualTests testCollapsedReservesControlFrame]' passed (0.001 seconds).
+Test Case '-[PanelGeometryTests.CollapsedPanelVisualTests testCollapsedSize398x29]' started.
+Test Case '-[PanelGeometryTests.CollapsedPanelVisualTests testCollapsedSize398x29]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CollapsedPanelVisualTests testControlCollapseTrimsViewportToHighlightedRowWithoutEmptyLayout]' started.
+Test Case '-[PanelGeometryTests.CollapsedPanelVisualTests testControlCollapseTrimsViewportToHighlightedRowWithoutEmptyLayout]' passed (0.003 seconds).
+Test Case '-[PanelGeometryTests.CollapsedPanelVisualTests testNumberLabelHasNoPeriod]' started.
+Test Case '-[PanelGeometryTests.CollapsedPanelVisualTests testNumberLabelHasNoPeriod]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CollapsedPanelVisualTests testOnlyTopRowNumberedWhenExpanded]' started.
+Test Case '-[PanelGeometryTests.CollapsedPanelVisualTests testOnlyTopRowNumberedWhenExpanded]' passed (0.001 seconds).
+Test Case '-[PanelGeometryTests.CollapsedPanelVisualTests testStableMetricsMeasureDigitsOnly]' started.
+Test Case '-[PanelGeometryTests.CollapsedPanelVisualTests testStableMetricsMeasureDigitsOnly]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CollapsedPanelVisualTests testThemeRolesMatchNativeApproximation]' started.
+Test Case '-[PanelGeometryTests.CollapsedPanelVisualTests testThemeRolesMatchNativeApproximation]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.CollapsedPanelVisualTests testToggleHitDoesNotProduceCandidate]' started.
+Test Case '-[PanelGeometryTests.CollapsedPanelVisualTests testToggleHitDoesNotProduceCandidate]' passed (0.001 seconds).
+Test Suite 'CollapsedPanelVisualTests' passed at 2026-10-11 23:17:47.530.
+	 Executed 9 tests, with 0 failures (0 unexpected) in 0.012 (0.013) seconds
+Test Suite 'PerRowNumberingTests' started at 2026-10-11 23:17:47.530.
+Test Case '-[PanelGeometryTests.PerRowNumberingTests testCollapsedSlotsRestartAtNavigatedHighlightedRow]' started.
+Test Case '-[PanelGeometryTests.PerRowNumberingTests testCollapsedSlotsRestartAtNavigatedHighlightedRow]' passed (0.004 seconds).
+Test Case '-[PanelGeometryTests.PerRowNumberingTests testHorizontalAXLabelsRestartOnEveryRowAndAfterNavigation]' started.
+Test Case '-[PanelGeometryTests.PerRowNumberingTests testHorizontalAXLabelsRestartOnEveryRowAndAfterNavigation]' passed (0.006 seconds).
+Test Case '-[PanelGeometryTests.PerRowNumberingTests testNumberWidthIsSingleDigitAcrossTotalsAndMeasurementMatchesRendering]' started.
+Test Case '-[PanelGeometryTests.PerRowNumberingTests testNumberWidthIsSingleDigitAcrossTotalsAndMeasurementMatchesRendering]' passed (0.002 seconds).
+Test Case '-[PanelGeometryTests.PerRowNumberingTests testSlotsSelectHighlightedRowAndNeverSpillIntoNextRow]' started.
+Test Case '-[PanelGeometryTests.PerRowNumberingTests testSlotsSelectHighlightedRowAndNeverSpillIntoNextRow]' passed (0.004 seconds).
+Test Case '-[PanelGeometryTests.PerRowNumberingTests testVerticalAXLabelsRestartAtCurrentPage]' started.
+Test Case '-[PanelGeometryTests.PerRowNumberingTests testVerticalAXLabelsRestartAtCurrentPage]' passed (0.001 seconds).
+Test Case '-[PanelGeometryTests.PerRowNumberingTests testVerticalSlotsSelectPageNotHighlightedSingleCell]' started.
+Test Case '-[PanelGeometryTests.PerRowNumberingTests testVerticalSlotsSelectPageNotHighlightedSingleCell]' passed (0.004 seconds).
+Test Case '-[PanelGeometryTests.PerRowNumberingTests testWideRowsAreLimitedToNineInBothPackingAndRowChain]' started.
+Test Case '-[PanelGeometryTests.PerRowNumberingTests testWideRowsAreLimitedToNineInBothPackingAndRowChain]' passed (0.000 seconds).
+Test Suite 'PerRowNumberingTests' passed at 2026-10-11 23:17:47.550.
+	 Executed 7 tests, with 0 failures (0 unexpected) in 0.020 (0.021) seconds
+Test Suite 'StableNumberColumnTotalTests' started at 2026-10-11 23:17:47.550.
+Test Case '-[PanelGeometryTests.StableNumberColumnTotalTests testControllerColumnBoundedByKnownTotalAtDigitBoundaries]' started.
+Test Case '-[PanelGeometryTests.StableNumberColumnTotalTests testControllerColumnBoundedByKnownTotalAtDigitBoundaries]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.StableNumberColumnTotalTests testControllerUnknownTotalWithMoreDoesNotFabricateMax]' started.
+Test Case '-[PanelGeometryTests.StableNumberColumnTotalTests testControllerUnknownTotalWithMoreDoesNotFabricateMax]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.StableNumberColumnTotalTests testLayoutTotalUsesKnownTotalAndNeverFabricatesMax]' started.
+Test Case '-[PanelGeometryTests.StableNumberColumnTotalTests testLayoutTotalUsesKnownTotalAndNeverFabricatesMax]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.StableNumberColumnTotalTests testLegacyColumnWidthUsesSafeBoundInsteadOfNaN]' started.
+Test Case '-[PanelGeometryTests.StableNumberColumnTotalTests testLegacyColumnWidthUsesSafeBoundInsteadOfNaN]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.StableNumberColumnTotalTests testUnavailableMetricsUsesWholeBatchColumnForMeasureAndDraw]' started.
+Test Case '-[PanelGeometryTests.StableNumberColumnTotalTests testUnavailableMetricsUsesWholeBatchColumnForMeasureAndDraw]' passed (0.002 seconds).
+Test Suite 'StableNumberColumnTotalTests' passed at 2026-10-11 23:17:47.553.
+	 Executed 5 tests, with 0 failures (0 unexpected) in 0.002 (0.002) seconds
+Test Suite 'StableNumberMetricsTests' started at 2026-10-11 23:17:47.553.
+Test Case '-[PanelGeometryTests.StableNumberMetricsTests testAllDecimalLabelsFitStableColumn]' started.
+Test Case '-[PanelGeometryTests.StableNumberMetricsTests testAllDecimalLabelsFitStableColumn]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.StableNumberMetricsTests testCellWidthPureValueMeasurementSharesStableColumn]' started.
+Test Case '-[PanelGeometryTests.StableNumberMetricsTests testCellWidthPureValueMeasurementSharesStableColumn]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.StableNumberMetricsTests testInvalidMetricsFallbackOrDisable]' started.
+Test Case '-[PanelGeometryTests.StableNumberMetricsTests testInvalidMetricsFallbackOrDisable]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.StableNumberMetricsTests testLabelUsesUInt64ToAvoidOverflow]' started.
+Test Case '-[PanelGeometryTests.StableNumberMetricsTests testLabelUsesUInt64ToAvoidOverflow]' passed (0.000 seconds).
+Test Case '-[PanelGeometryTests.StableNumberMetricsTests testLayoutIntegrationStableAcrossSlicesAndOversizeClip]' started.
+Test Case '-[PanelGeometryTests.StableNumberMetricsTests testLayoutIntegrationStableAcrossSlicesAndOversizeClip]' passed (0.003 seconds).
+Test Case '-[PanelGeometryTests.StableNumberMetricsTests testRealFontLabelsFitAtMultipleScalesAndTotals]' started.
+Test Case '-[PanelGeometryTests.StableNumberMetricsTests testRealFontLabelsFitAtMultipleScalesAndTotals]' passed (0.002 seconds).
+Test Suite 'StableNumberMetricsTests' passed at 2026-10-11 23:17:47.559.
+	 Executed 6 tests, with 0 failures (0 unexpected) in 0.006 (0.006) seconds
+Test Suite 'PanelGeometryTests.xctest' passed at 2026-10-11 23:17:47.559.
+	 Executed 131 tests, with 0 failures (0 unexpected) in 0.123 (0.129) seconds
+Test Suite 'Selected tests' passed at 2026-10-11 23:17:47.559.
+	 Executed 131 tests, with 0 failures (0 unexpected) in 0.123 (0.130) seconds
+Test Suite 'Selected tests' started at 2026-10-11 23:17:47.631.
+Test Suite 'NavigationTests.xctest' started at 2026-10-11 23:17:47.631.
+Test Suite 'BundleCompatibilityTests' started at 2026-10-11 23:17:47.631.
+Test Case '-[NavigationTests.BundleCompatibilityTests testArchiveSymbolCheckSurvivesLargeStringTables]' started.
+Test Case '-[NavigationTests.BundleCompatibilityTests testArchiveSymbolCheckSurvivesLargeStringTables]' passed (3.091 seconds).
+Test Case '-[NavigationTests.BundleCompatibilityTests testHeaderDeclaresNavigationSymbolsAndSwiftUsesOnlyHeaderSymbols]' started.
+Test Case '-[NavigationTests.BundleCompatibilityTests testHeaderDeclaresNavigationSymbolsAndSwiftUsesOnlyHeaderSymbols]' passed (0.001 seconds).
+Test Case '-[NavigationTests.BundleCompatibilityTests testManifestRecordsIndependentlyComputedHashesAndSeparatesFactKinds]' started.
+Test Case '-[NavigationTests.BundleCompatibilityTests testManifestRecordsIndependentlyComputedHashesAndSeparatesFactKinds]' passed (1.104 seconds).
+Test Case '-[NavigationTests.BundleCompatibilityTests testManifestRejectsMismatchedHeaderOrExecutable]' started.
+Test Case '-[NavigationTests.BundleCompatibilityTests testManifestRejectsMismatchedHeaderOrExecutable]' passed (4.215 seconds).
+Test Case '-[NavigationTests.BundleCompatibilityTests testMatchedBundlePassesWithExitZero]' started.
+Test Case '-[NavigationTests.BundleCompatibilityTests testMatchedBundlePassesWithExitZero]' passed (1.369 seconds).
+Test Case '-[NavigationTests.BundleCompatibilityTests testNavigationInterfacesRemainCompatible]' started.
+Test Case '-[NavigationTests.BundleCompatibilityTests testNavigationInterfacesRemainCompatible]' passed (0.000 seconds).
+Test Case '-[NavigationTests.BundleCompatibilityTests testNoBuildAcceptsPriorManifestWhenArtifactsMatch]' started.
+Test Case '-[NavigationTests.BundleCompatibilityTests testNoBuildAcceptsPriorManifestWhenArtifactsMatch]' passed (2.221 seconds).
+Test Case '-[NavigationTests.BundleCompatibilityTests testNoBuildRefusesStaleOrMissingExecutable]' started.
+Test Case '-[NavigationTests.BundleCompatibilityTests testNoBuildRefusesStaleOrMissingExecutable]' passed (1.495 seconds).
+Test Case '-[NavigationTests.BundleCompatibilityTests testNoBuildRefusesWithoutPriorManifest]' started.
+Test Case '-[NavigationTests.BundleCompatibilityTests testNoBuildRefusesWithoutPriorManifest]' passed (0.905 seconds).
+Test Case '-[NavigationTests.BundleCompatibilityTests testNoBuildRejectsArchiveMismatchedToPriorManifest]' started.
+Test Case '-[NavigationTests.BundleCompatibilityTests testNoBuildRejectsArchiveMismatchedToPriorManifest]' passed (1.440 seconds).
+Test Case '-[NavigationTests.BundleCompatibilityTests testNoBuildRejectsBinaryMismatchedToPriorManifest]' started.
+Test Case '-[NavigationTests.BundleCompatibilityTests testNoBuildRejectsBinaryMismatchedToPriorManifest]' passed (1.588 seconds).
+Test Case '-[NavigationTests.BundleCompatibilityTests testNoBuildRejectsHeaderMismatchedToPriorManifest]' started.
+Test Case '-[NavigationTests.BundleCompatibilityTests testNoBuildRejectsHeaderMismatchedToPriorManifest]' passed (1.489 seconds).
+Test Case '-[NavigationTests.BundleCompatibilityTests testNoDynamicSymbolFallbackInHostSources]' started.
+Test Case '-[NavigationTests.BundleCompatibilityTests testNoDynamicSymbolFallbackInHostSources]' passed (0.009 seconds).
+Test Case '-[NavigationTests.BundleCompatibilityTests testOldArchiveMissingSymbolsIsRejectedBeforeReplacement]' started.
+Test Case '-[NavigationTests.BundleCompatibilityTests testOldArchiveMissingSymbolsIsRejectedBeforeReplacement]' passed (0.740 seconds).
+Test Case '-[NavigationTests.BundleCompatibilityTests testPackageIdentityMatchesBundleContract]' started.
+Test Case '-[NavigationTests.BundleCompatibilityTests testPackageIdentityMatchesBundleContract]' passed (0.001 seconds).
+Test Case '-[NavigationTests.BundleCompatibilityTests testRealRustArchiveContainsNavigationSymbolsWhenPresent]' started.
+Test Case '-[NavigationTests.BundleCompatibilityTests testRealRustArchiveContainsNavigationSymbolsWhenPresent]' passed (0.576 seconds).
+Test Case '-[NavigationTests.BundleCompatibilityTests testVerifierRejectsCommitOrTreeThatDoesNotMatchRepository]' started.
+Test Case '-[NavigationTests.BundleCompatibilityTests testVerifierRejectsCommitOrTreeThatDoesNotMatchRepository]' passed (1.365 seconds).
+Test Case '-[NavigationTests.BundleCompatibilityTests testVerifierRejectsDirtyBuildUnlessExplicitlyAllowed]' started.
+Test Case '-[NavigationTests.BundleCompatibilityTests testVerifierRejectsDirtyBuildUnlessExplicitlyAllowed]' passed (1.720 seconds).
+Test Case '-[NavigationTests.BundleCompatibilityTests testVerifierRejectsEmptyHeaderInCheckArchive]' started.
+Test Case '-[NavigationTests.BundleCompatibilityTests testVerifierRejectsEmptyHeaderInCheckArchive]' passed (0.233 seconds).
+Test Case '-[NavigationTests.BundleCompatibilityTests testVerifierRejectsExecutableMissingRequiredSymbolAndStaleArchive]' started.
+Test Case '-[NavigationTests.BundleCompatibilityTests testVerifierRejectsExecutableMissingRequiredSymbolAndStaleArchive]' passed (3.120 seconds).
+Test Case '-[NavigationTests.BundleCompatibilityTests testVerifierRejectsHeaderMissingRequiredNavigationSymbols]' started.
+Test Case '-[NavigationTests.BundleCompatibilityTests testVerifierRejectsHeaderMissingRequiredNavigationSymbols]' passed (0.262 seconds).
+Test Case '-[NavigationTests.BundleCompatibilityTests testVerifierRejectsHeaderWithoutAnyLxSymbols]' started.
+Test Case '-[NavigationTests.BundleCompatibilityTests testVerifierRejectsHeaderWithoutAnyLxSymbols]' passed (0.261 seconds).
+Test Case '-[NavigationTests.BundleCompatibilityTests testVerifierRejectsPlainTextMasqueradingAsArchive]' started.
+Test Case '-[NavigationTests.BundleCompatibilityTests testVerifierRejectsPlainTextMasqueradingAsArchive]' passed (0.163 seconds).
+Test Case '-[NavigationTests.BundleCompatibilityTests testVerifierRejectsPlainTextMasqueradingAsExecutable]' started.
+Test Case '-[NavigationTests.BundleCompatibilityTests testVerifierRejectsPlainTextMasqueradingAsExecutable]' passed (0.137 seconds).
+Test Case '-[NavigationTests.BundleCompatibilityTests testVerifierRejectsSeedTamperingAndPerfArtifactsInsideBundle]' started.
+Test Case '-[NavigationTests.BundleCompatibilityTests testVerifierRejectsSeedTamperingAndPerfArtifactsInsideBundle]' passed (6.921 seconds).
+Test Case '-[NavigationTests.BundleCompatibilityTests testVerifierReportsBlockedWhenBundleOrManifestIsAbsent]' started.
+Test Case '-[NavigationTests.BundleCompatibilityTests testVerifierReportsBlockedWhenBundleOrManifestIsAbsent]' passed (0.158 seconds).
+Test Suite 'BundleCompatibilityTests' passed at 2026-10-11 23:18:22.218.
+	 Executed 26 tests, with 0 failures (0 unexpected) in 34.584 (34.587) seconds
+Test Suite 'CandidateNavigationTests' started at 2026-10-11 23:18:22.218.
+Test Case '-[NavigationTests.CandidateNavigationTests testBoundaryAndStaleRowActionNeverWritesClient]' started.
+Test Case '-[NavigationTests.CandidateNavigationTests testBoundaryAndStaleRowActionNeverWritesClient]' passed (0.001 seconds).
+Test Case '-[NavigationTests.CandidateNavigationTests testExpandAndCollapseReuseActualRowBoundaries]' started.
+Test Case '-[NavigationTests.CandidateNavigationTests testExpandAndCollapseReuseActualRowBoundaries]' passed (0.001 seconds).
+Test Case '-[NavigationTests.CandidateNavigationTests testExpandedCrossBatchReconcileKeepsExactHighlight]' started.
+Test Case '-[NavigationTests.CandidateNavigationTests testExpandedCrossBatchReconcileKeepsExactHighlight]' passed (0.000 seconds).
+Test Case '-[NavigationTests.CandidateNavigationTests testInvalidMeasurementNeverSetsView]' started.
+Test Case '-[NavigationTests.CandidateNavigationTests testInvalidMeasurementNeverSetsView]' passed (0.000 seconds).
+Test Case '-[NavigationTests.CandidateNavigationTests testLayoutAndActivationInvalidationRejectOldVisibleSnapshot]' started.
+Test Case '-[NavigationTests.CandidateNavigationTests testLayoutAndActivationInvalidationRejectOldVisibleSnapshot]' passed (0.000 seconds).
+Test Case '-[NavigationTests.CandidateNavigationTests testLegacyBindingsAndModifiersPreserved]' started.
+Test Case '-[NavigationTests.CandidateNavigationTests testLegacyBindingsAndModifiersPreserved]' passed (0.000 seconds).
+Test Case '-[NavigationTests.CandidateNavigationTests testOldGenerationRejectedWithoutSetView]' started.
+Test Case '-[NavigationTests.CandidateNavigationTests testOldGenerationRejectedWithoutSetView]' passed (0.000 seconds).
+Test Case '-[NavigationTests.CandidateNavigationTests testReactivationMakesPreviousSnapshotStale]' started.
+Test Case '-[NavigationTests.CandidateNavigationTests testReactivationMakesPreviousSnapshotStale]' passed (0.002 seconds).
+Test Case '-[NavigationTests.CandidateNavigationTests testRowActionLandsAtTargetRowStart]' started.
+Test Case '-[NavigationTests.CandidateNavigationTests testRowActionLandsAtTargetRowStart]' passed (0.000 seconds).
+Test Case '-[NavigationTests.CandidateNavigationTests testThrowingAndMismatchedMeasurementNeverSetsView]' started.
+Test Case '-[NavigationTests.CandidateNavigationTests testThrowingAndMismatchedMeasurementNeverSetsView]' passed (0.000 seconds).
+Test Case '-[NavigationTests.CandidateNavigationTests testVisiblePayloadsOnlyComeFromViewport]' started.
+Test Case '-[NavigationTests.CandidateNavigationTests testVisiblePayloadsOnlyComeFromViewport]' passed (0.000 seconds).
+Test Suite 'CandidateNavigationTests' passed at 2026-10-11 23:18:22.224.
+	 Executed 11 tests, with 0 failures (0 unexpected) in 0.005 (0.006) seconds
+Test Suite 'CandidateSelectionPayloadTests' started at 2026-10-11 23:18:22.224.
+Test Case '-[NavigationTests.CandidateSelectionPayloadTests testContainsReturnsFalseForInvisibleIndex]' started.
+Test Case '-[NavigationTests.CandidateSelectionPayloadTests testContainsReturnsFalseForInvisibleIndex]' passed (0.000 seconds).
+Test Case '-[NavigationTests.CandidateSelectionPayloadTests testContainsReturnsTrueForVisibleIndex]' started.
+Test Case '-[NavigationTests.CandidateSelectionPayloadTests testContainsReturnsTrueForVisibleIndex]' passed (0.000 seconds).
+Test Case '-[NavigationTests.CandidateSelectionPayloadTests testEmptyVisibleIndicesAlwaysReturnsFalse]' started.
+Test Case '-[NavigationTests.CandidateSelectionPayloadTests testEmptyVisibleIndicesAlwaysReturnsFalse]' passed (0.000 seconds).
+Test Case '-[NavigationTests.CandidateSelectionPayloadTests testPayloadEqualityHoldsForSameValues]' started.
+Test Case '-[NavigationTests.CandidateSelectionPayloadTests testPayloadEqualityHoldsForSameValues]' passed (0.000 seconds).
+Test Case '-[NavigationTests.CandidateSelectionPayloadTests testPayloadForAbsoluteReturnsFirstAndLastIndex]' started.
+Test Case '-[NavigationTests.CandidateSelectionPayloadTests testPayloadForAbsoluteReturnsFirstAndLastIndex]' passed (0.000 seconds).
+Test Case '-[NavigationTests.CandidateSelectionPayloadTests testPayloadForAbsoluteReturnsNilForOutOfRangeIndex]' started.
+Test Case '-[NavigationTests.CandidateSelectionPayloadTests testPayloadForAbsoluteReturnsNilForOutOfRangeIndex]' passed (0.000 seconds).
+Test Case '-[NavigationTests.CandidateSelectionPayloadTests testPayloadForAbsoluteReturnsPayloadForValidIndex]' started.
+Test Case '-[NavigationTests.CandidateSelectionPayloadTests testPayloadForAbsoluteReturnsPayloadForValidIndex]' passed (0.000 seconds).
+Test Case '-[NavigationTests.CandidateSelectionPayloadTests testPayloadForHighlightReturnsHighlightedCandidate]' started.
+Test Case '-[NavigationTests.CandidateSelectionPayloadTests testPayloadForHighlightReturnsHighlightedCandidate]' passed (0.000 seconds).
+Test Case '-[NavigationTests.CandidateSelectionPayloadTests testPayloadForHighlightReturnsNilWhenHighlightNotInVisible]' started.
+Test Case '-[NavigationTests.CandidateSelectionPayloadTests testPayloadForHighlightReturnsNilWhenHighlightNotInVisible]' passed (0.000 seconds).
+Test Case '-[NavigationTests.CandidateSelectionPayloadTests testPayloadInequalityOnActivationMismatch]' started.
+Test Case '-[NavigationTests.CandidateSelectionPayloadTests testPayloadInequalityOnActivationMismatch]' passed (0.000 seconds).
+Test Case '-[NavigationTests.CandidateSelectionPayloadTests testPayloadInequalityOnGenerationMismatch]' started.
+Test Case '-[NavigationTests.CandidateSelectionPayloadTests testPayloadInequalityOnGenerationMismatch]' passed (0.000 seconds).
+Test Case '-[NavigationTests.CandidateSelectionPayloadTests testPayloadInequalityOnRevisionMismatch]' started.
+Test Case '-[NavigationTests.CandidateSelectionPayloadTests testPayloadInequalityOnRevisionMismatch]' passed (0.000 seconds).
+Test Suite 'CandidateSelectionPayloadTests' passed at 2026-10-11 23:18:22.226.
+	 Executed 12 tests, with 0 failures (0 unexpected) in 0.002 (0.002) seconds
+Test Suite 'FrameGateDisplayTests' started at 2026-10-11 23:18:22.226.
+Test Case '-[NavigationTests.FrameGateDisplayTests testAcceptDisplayDoesNotAffectShouldConsume]' started.
+Test Case '-[NavigationTests.FrameGateDisplayTests testAcceptDisplayDoesNotAffectShouldConsume]' passed (0.000 seconds).
+Test Case '-[NavigationTests.FrameGateDisplayTests testEngineResetSequenceClearsDisplayButKeepsCommitBaseline]' started.
+Test Case '-[NavigationTests.FrameGateDisplayTests testEngineResetSequenceClearsDisplayButKeepsCommitBaseline]' passed (0.000 seconds).
+Test Case '-[NavigationTests.FrameGateDisplayTests testErrorFrameAfterValidDoesNotUpdateBaseline]' started.
+Test Case '-[NavigationTests.FrameGateDisplayTests testErrorFrameAfterValidDoesNotUpdateBaseline]' passed (0.000 seconds).
+Test Case '-[NavigationTests.FrameGateDisplayTests testErrorFrameIsRejectedAndBaselineUnchanged]' started.
+Test Case '-[NavigationTests.FrameGateDisplayTests testErrorFrameIsRejectedAndBaselineUnchanged]' passed (0.000 seconds).
+Test Case '-[NavigationTests.FrameGateDisplayTests testFirstValidFrameIsAccepted]' started.
+Test Case '-[NavigationTests.FrameGateDisplayTests testFirstValidFrameIsAccepted]' passed (0.000 seconds).
+Test Case '-[NavigationTests.FrameGateDisplayTests testMainResetDoesNotAffectDisplayBaseline]' started.
+Test Case '-[NavigationTests.FrameGateDisplayTests testMainResetDoesNotAffectDisplayBaseline]' passed (0.000 seconds).
+Test Case '-[NavigationTests.FrameGateDisplayTests testMuchOlderGenerationIsRejected]' started.
+Test Case '-[NavigationTests.FrameGateDisplayTests testMuchOlderGenerationIsRejected]' passed (0.000 seconds).
+Test Case '-[NavigationTests.FrameGateDisplayTests testMultipleAdvancingGenerations]' started.
+Test Case '-[NavigationTests.FrameGateDisplayTests testMultipleAdvancingGenerations]' passed (0.000 seconds).
+Test Case '-[NavigationTests.FrameGateDisplayTests testNewerGenerationIsAccepted]' started.
+Test Case '-[NavigationTests.FrameGateDisplayTests testNewerGenerationIsAccepted]' passed (0.000 seconds).
+Test Case '-[NavigationTests.FrameGateDisplayTests testResetDisplayClearsBaseline]' started.
+Test Case '-[NavigationTests.FrameGateDisplayTests testResetDisplayClearsBaseline]' passed (0.000 seconds).
+Test Case '-[NavigationTests.FrameGateDisplayTests testResetDisplayDoesNotAffectShouldConsumeBaseline]' started.
+Test Case '-[NavigationTests.FrameGateDisplayTests testResetDisplayDoesNotAffectShouldConsumeBaseline]' passed (0.000 seconds).
+Test Case '-[NavigationTests.FrameGateDisplayTests testSameGenerationDisplayIsAccepted]' started.
+Test Case '-[NavigationTests.FrameGateDisplayTests testSameGenerationDisplayIsAccepted]' passed (0.000 seconds).
+Test Case '-[NavigationTests.FrameGateDisplayTests testShouldConsumeDoesNotAffectAcceptDisplay]' started.
+Test Case '-[NavigationTests.FrameGateDisplayTests testShouldConsumeDoesNotAffectAcceptDisplay]' passed (0.000 seconds).
+Test Case '-[NavigationTests.FrameGateDisplayTests testShouldConsumeRejectsRepeatButAcceptDisplayAllows]' started.
+Test Case '-[NavigationTests.FrameGateDisplayTests testShouldConsumeRejectsRepeatButAcceptDisplayAllows]' passed (0.000 seconds).
+Test Case '-[NavigationTests.FrameGateDisplayTests testStrictlyOlderGenerationIsRejected]' started.
+Test Case '-[NavigationTests.FrameGateDisplayTests testStrictlyOlderGenerationIsRejected]' passed (0.000 seconds).
+Test Suite 'FrameGateDisplayTests' passed at 2026-10-11 23:18:22.229.
+	 Executed 15 tests, with 0 failures (0 unexpected) in 0.002 (0.003) seconds
+Test Suite 'NavigationTests.xctest' passed at 2026-10-11 23:18:22.229.
+	 Executed 64 tests, with 0 failures (0 unexpected) in 34.593 (34.598) seconds
+Test Suite 'Selected tests' passed at 2026-10-11 23:18:22.229.
+	 Executed 64 tests, with 0 failures (0 unexpected) in 34.593 (34.598) seconds
+Test Suite 'Selected tests' started at 2026-10-11 23:18:22.315.
+Test Suite 'NavigationPerformanceTests.xctest' started at 2026-10-11 23:18:22.316.
+Test Suite 'NavigationPerformanceTests.xctest' passed at 2026-10-11 23:18:22.316.
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+Test Suite 'Selected tests' passed at 2026-10-11 23:18:22.316.
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+Test Suite 'Selected tests' started at 2026-10-11 23:18:22.388.
+Test Suite 'KeyEventNormalizerTests.xctest' started at 2026-10-11 23:18:22.388.
+Test Suite 'KeyEventNormalizerTests.xctest' passed at 2026-10-11 23:18:22.388.
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+Test Suite 'Selected tests' passed at 2026-10-11 23:18:22.388.
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+Test Suite 'Selected tests' started at 2026-10-11 23:18:22.460.
+Test Suite 'HostSupportTests.xctest' started at 2026-10-11 23:18:22.461.
+Test Suite 'HostSupportTests.xctest' passed at 2026-10-11 23:18:22.461.
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+Test Suite 'Selected tests' passed at 2026-10-11 23:18:22.461.
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+Test Suite 'Selected tests' started at 2026-10-11 23:18:22.533.
+Test Suite 'FFIBridgeTests.xctest' started at 2026-10-11 23:18:22.534.
+Test Suite 'FFIBridgeTests.xctest' passed at 2026-10-11 23:18:22.534.
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+Test Suite 'Selected tests' passed at 2026-10-11 23:18:22.534.
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+Test Suite 'Selected tests' started at 2026-10-11 23:18:22.606.
+Test Suite 'ClientSessionTests.xctest' started at 2026-10-11 23:18:22.607.
+Test Suite 'ClientSessionTests.xctest' passed at 2026-10-11 23:18:22.607.
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+Test Suite 'Selected tests' passed at 2026-10-11 23:18:22.607.
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+Test Suite 'Selected tests' started at 2026-10-11 23:18:22.678.
+Test Suite 'BridgeTests.xctest' started at 2026-10-11 23:18:22.679.
+Test Suite 'BridgeTests.xctest' passed at 2026-10-11 23:18:22.679.
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+Test Suite 'Selected tests' passed at 2026-10-11 23:18:22.679.
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds

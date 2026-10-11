@@ -24,6 +24,21 @@ public enum CandidatePanelSelection {
     }
 }
 
+/// chevron toggle 的跨隔离域通知契约（2026-10-11，spec §10.4）。
+///
+/// 与 ``CandidatePanelSelection`` 同模式：面板只发布 `object = 面板自身` 的通知，
+/// 宿主按 object 过滤；不携带候选下标，不进入 ``CandidateSelectionPayload`` 管线。
+public enum CandidatePanelToggle {
+    /// 面板发布的 toggle 通知名。
+    public static let notificationName = Notification.Name("Lingxi.CandidatePanelToggle")
+}
+
+/// chevron 按下时绑定的面板状态；hide / 换布局 / 展开态变化后旧 token 一律失效。
+struct CandidatePanelToggleToken: Equatable, Sendable {
+    let visible: VisibleCandidateSnapshot
+    let expanded: Bool
+}
+
 /// 候选窗口控制器（Task 4：真实现；Task 8：可见快照 + payload 派发）。
 ///
 /// ## 范围
@@ -46,6 +61,12 @@ public final class CandidatePanelController {
     /// （Swift 6 严格并发）。
     public var onSelect: (@MainActor (CandidateSelectionPayload) -> Void)? {
         didSet { listView.onSelect = onSelect }
+    }
+
+    /// chevron toggle 请求回调（2026-10-11，spec §10.4）。
+    /// 点击 chevron 或 AX press 时触发；不提交候选、不抢焦点。
+    public var onToggleRequest: (@MainActor () -> Void)? {
+        didSet { listView.onToggleRequest = onToggleRequest }
     }
 
     private var panel: CandidatePanel?
@@ -144,9 +165,11 @@ public final class CandidatePanelController {
     public func navigationMeasurement(total: UInt32) -> CandidateNavigationMeasurement? {
         beginCompositionIfNeeded()
         let scale = Double(lastAnchor?.targetScreen?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1)
-        guard let metrics = StableNumberMetrics.measureCandidateNumbers(font: theme.font, scale: scale) else { return nil }
-        return CandidateNavigationMeasurement(fontName: theme.font.fontName, fontSize: Double(theme.font.pointSize),
-            numberMetrics: metrics, availableWidth: layoutPreferences.horizontalWidth - Double(theme.contentInsets.left + theme.contentInsets.right),
+        guard let metrics = StableNumberMetrics.measureCandidateNumbers(font: theme.numberFont, scale: scale) else { return nil }
+        // 横排右侧 controlWidth 预留给 chevron；与 CandidateListView.layout 的 trailingInset 同源。
+        let control = layoutPreferences.orientation == .horizontal ? Double(CandidateListView.controlWidth) : 0
+        return CandidateNavigationMeasurement(fontName: theme.candidateFont.fontName, fontSize: Double(theme.candidateFont.pointSize),
+            numberMetrics: metrics, availableWidth: layoutPreferences.horizontalWidth - Double(theme.contentInsets.left + theme.contentInsets.right) - control,
             spacing: Double(CandidateListView.horizontalSpacing), scale: scale)
     }
 
@@ -302,11 +325,35 @@ public final class CandidatePanelController {
     }
 
     /// 收起横排候选面板。返回是否改变了面板状态。
+    ///
+    /// 2026-10-11：若当前为行链视口，就地裁到高亮所在行（纯 Swift，不调 Rust），
+    /// 避免展开态多行视口在收起后超出 1 行上限而得到空布局。
     @discardableResult
     public func collapseCandidates() -> Bool {
         guard layoutPreferences.orientation == .horizontal, isExpanded else { return false }
+        trimViewportToHighlightedRow()
         isExpanded = false
         return true
+    }
+
+    private func trimViewportToHighlightedRow() {
+        guard let viewport = lastViewport,
+              let row = viewport.rows.first(where: { $0.start <= viewport.highlight && viewport.highlight < $0.end }),
+              viewport.rows.count > 1 else { return }
+        let items = viewport.items.filter { $0.absoluteIndex >= row.start && $0.absoluteIndex < row.end }
+        let trimmed = CandidateViewport(start: row.start, highlight: viewport.highlight, rows: [row], items: items,
+            candidateRevision: viewport.candidateRevision, layoutRevision: viewport.layoutRevision,
+            availableWidth: viewport.availableWidth, spacing: viewport.spacing)
+        lastViewport = trimmed
+        listView.viewport = trimmed
+        if let visible = lastVisible {
+            let narrowed = VisibleCandidateSnapshot(activation: visible.activation, handleIdentity: visible.handleIdentity,
+                generation: visible.generation, candidateRevision: visible.candidateRevision,
+                layoutRevision: visible.layoutRevision, absoluteIndices: items.map(\.absoluteIndex),
+                highlight: visible.highlight)
+            lastVisible = narrowed
+            listView.visibleSnapshot = narrowed
+        }
     }
 
     /// 展开横排候选面板。返回是否改变了面板状态。
@@ -392,6 +439,39 @@ public final class CandidatePanelController {
         onSelect?(payload)
         return true
     }
+
+    // MARK: - chevron toggle（2026-10-11，spec §10.4）
+
+    /// 当前组合下 chevron 的有效 token；无可见横排候选时为 nil。
+    var currentToggleToken: CandidatePanelToggleToken? {
+        guard layoutPreferences.orientation == .horizontal, let visible = lastVisible,
+              let layout = listView.currentLayout(), layout.controlFrame != nil else { return nil }
+        return CandidatePanelToggleToken(visible: visible, expanded: isExpanded)
+    }
+
+    /// mouse / AX 共用的 toggle 入口：token 与当前状态不一致（hide、重布局、
+    /// 已切换）一律拒绝，不回调；从不发布候选选择。
+    @discardableResult
+    func dispatchToggle(_ token: CandidatePanelToggleToken) -> Bool {
+        guard let current = currentToggleToken, current == token else { return false }
+        onToggleRequest?()
+        return true
+    }
+
+    /// 安装「chevron → 通知」桥（与 ``installSelectNotificationBridge()`` 同模式）。
+    public func installToggleNotificationBridge() {
+        onToggleRequest = { [weak self] in
+            guard let self else { return }
+            NotificationCenter.default.post(name: CandidatePanelToggle.notificationName, object: self)
+        }
+    }
+
+    /// 宿主收到 toggle 后调用：展开态直接收起、收起态直接展开；不走键盘行移动。
+    /// - Returns: 新的展开状态是否已改变。
+    @discardableResult
+    public func toggleExpansionFromControl() -> Bool {
+        isExpanded ? collapseCandidates() : expandCandidates()
+    }
 }
 
 /// 非激活面板：永不成为 key / main window（§7.4 / §8）。
@@ -409,6 +489,8 @@ private final class CandidatePanel: NSPanel {
 final class CandidateListView: NSView {
     /// 同一行内相邻候选的水平间距。
     static let horizontalSpacing: CGFloat = 16
+    /// 横排右侧 chevron 控制区宽度（2026-10-11，spec §10.2）。// approx-2026-10-11
+    static let controlWidth: CGFloat = 28
     /// 序号标签与候选文本之间的间距（spec §4.1）。测量与绘制共用。
     static let numberLabelSpacing: CGFloat = 6
 
@@ -448,6 +530,8 @@ final class CandidateListView: NSView {
     weak var panel: CandidatePanelController?
 
     var onSelect: (@MainActor (CandidateSelectionPayload) -> Void)?
+    /// chevron toggle 请求回调（2026-10-11）。
+    var onToggleRequest: (@MainActor () -> Void)?
 
     override var isFlipped: Bool { true }
 
@@ -456,8 +540,8 @@ final class CandidateListView: NSView {
     /// 面板期望尺寸。
     func measuredSize() -> NSSize {
         let insets = theme.contentInsets
-        let messageWidth = message?.isEmpty == false ? textWidth(message ?? "", font: theme.font) : 0
-        let preeditWidth = preeditText.isEmpty ? 0 : textWidth(preeditText, font: theme.font)
+        let messageWidth = message?.isEmpty == false ? textWidth(message ?? "", font: theme.candidateFont) : 0
+        let preeditWidth = preeditText.isEmpty ? 0 : textWidth(preeditText, font: theme.candidateFont)
         var width = max(messageWidth, preeditWidth) + insets.left + insets.right
 
         let height: CGFloat
@@ -468,7 +552,7 @@ final class CandidateListView: NSView {
             height = contentTop + insets.bottom
         }
 
-        let minimumHeight = insets.top + theme.baseLine + insets.bottom
+        let minimumHeight = insets.top + theme.rowHeight + insets.bottom
         return NSSize(width: max(width, 40), height: max(height, minimumHeight))
     }
 
@@ -484,24 +568,35 @@ final class CandidateListView: NSView {
     func layout(for snapshot: FrameSnapshot, column: NumberColumn) -> CandidatePanelLayout {
         let insets = theme.contentInsets
         let metrics = CandidateLayoutMetrics(
-            baseLine: Double(theme.baseLine),
+            baseLine: Double(theme.rowHeight),
             itemSpacing: Double(theme.itemSpacing),
             horizontalSpacing: Double(Self.horizontalSpacing),
-            trailingInset: Double(insets.right),
+            trailingInset: Double(insets.right) + (preferences.orientation == .horizontal ? Double(Self.controlWidth) : 0),
             bottomInset: Double(insets.bottom)
         )
+        let baseLayout: CandidatePanelLayout
         if let viewport, preferences.orientation == .horizontal {
-            return CandidatePanelLayoutEngine.layout(viewport: viewport, preferences: preferences,
+            baseLayout = CandidatePanelLayoutEngine.layout(viewport: viewport, preferences: preferences,
                 expanded: expanded, metrics: metrics, origin: CGPoint(x: insets.left, y: contentTop))
+        } else {
+            baseLayout = CandidatePanelLayoutEngine.layout(
+                items: layoutItems(for: snapshot, column: column),
+                highlight: snapshot.highlight,
+                preferences: preferences,
+                expanded: expanded,
+                metrics: metrics,
+                origin: CGPoint(x: insets.left, y: contentTop)
+            )
         }
-        return CandidatePanelLayoutEngine.layout(
-            items: layoutItems(for: snapshot, column: column),
-            highlight: snapshot.highlight,
-            preferences: preferences,
-            expanded: expanded,
-            metrics: metrics,
-            origin: CGPoint(x: insets.left, y: contentTop)
-        )
+        guard preferences.orientation == .horizontal, !baseLayout.cells.isEmpty,
+              baseLayout.size.width > Self.controlWidth else { return baseLayout }
+        // chevron 固定在顶行（收起态即整行高），不随展开行数增长。
+        let controlHeight = min(baseLayout.size.height, contentTop + theme.rowHeight + insets.bottom)
+        let frame = CGRect(x: baseLayout.size.width - Self.controlWidth, y: 0,
+                           width: Self.controlWidth, height: controlHeight)
+        return CandidatePanelLayout(orientation: baseLayout.orientation, expanded: baseLayout.expanded,
+            highlight: baseLayout.highlight, size: baseLayout.size, cells: baseLayout.cells,
+            controlFrame: frame)
     }
 
     /// 一次解析出的编号列：`width` 是测量 cellWidth 与绘制正文扣减共用的唯一 W；
@@ -525,7 +620,7 @@ final class CandidateListView: NSView {
         let labels = (0..<CandidateLayoutEngine.maximumCandidatesPerRow).map {
             StableNumberMetrics.label(absolute: UInt32($0))
         }
-        let attributes = numberAttributes(color: theme.annotationColor)
+        let attributes = numberAttributes(color: theme.numberColor)
         let width = StableNumberMetrics.legacyColumnWidth(
             labels: labels,
             spacing: Double(Self.numberLabelSpacing),
@@ -537,7 +632,7 @@ final class CandidateListView: NSView {
 
     /// L1 旧路径单字符安全上界：同字体 bounding / 最大 advance / 字号中最大的有限正值。
     private var legacyGlyphBound: Double? {
-        let font = theme.font
+        let font = theme.numberFont
         return [
             Double(font.boundingRectForFont.width),
             Double(font.maximumAdvancement.width),
@@ -551,8 +646,8 @@ final class CandidateListView: NSView {
     /// L1 兜底时也共用九个标签的列宽 + 正文，与绘制扣减一致。
     func layoutItems(for snapshot: FrameSnapshot, column: NumberColumn) -> [CandidateLayoutItem] {
         if let metrics = column.metrics {
-            let fontName = theme.font.fontName
-            let fontSize = Double(theme.font.pointSize)
+            let fontName = theme.candidateFont.fontName
+            let fontSize = Double(theme.candidateFont.pointSize)
             return snapshot.candidates.enumerated().map { offset, candidate in
                 let absolute = snapshot.windowStart &+ UInt32(offset)
                 let width = StableNumberMetrics.cellWidth(
@@ -560,14 +655,14 @@ final class CandidateListView: NSView {
                     fontPostScriptName: fontName,
                     fontSize: fontSize,
                     numberMetrics: metrics
-                ) ?? (metrics.columnWidth + Double(textWidth(candidate.text, font: theme.font)))
+                ) ?? (metrics.columnWidth + Double(textWidth(candidate.text, font: theme.candidateFont)))
                 return CandidateLayoutItem(absoluteIndex: absolute, text: candidate.text, width: width)
             }
         }
         // 旧路径（L1 兜底）：整批同一列宽（resolveNumberColumn 已一次算好）。
         return snapshot.candidates.enumerated().map { offset, candidate in
             let absolute = snapshot.windowStart &+ UInt32(offset)
-            let textWidth = Double(textWidth(candidate.text, font: theme.font))
+            let textWidth = Double(textWidth(candidate.text, font: theme.candidateFont))
             let width = CandidateNumberColumn.cellWidth(textWidth: textWidth, numberColumn: column.width)
             return CandidateLayoutItem(absoluteIndex: absolute, text: candidate.text, width: width)
         }
@@ -576,7 +671,7 @@ final class CandidateListView: NSView {
     /// 与导航行链相同的 1–9 字体度量；不可用时回退 L1。
     func stableNumberMetrics(for snapshot: FrameSnapshot) -> StableNumberMetrics? {
         let scale = Double(window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1)
-        return StableNumberMetrics.measureCandidateNumbers(font: theme.font, scale: scale)
+        return StableNumberMetrics.measureCandidateNumbers(font: theme.numberFont, scale: scale)
     }
 
     // MARK: 绘制
@@ -585,31 +680,22 @@ final class CandidateListView: NSView {
         NSColor.clear.setFill()
         dirtyRect.fill()
 
+        // 外框：panelFill 圆角 14（approx-2026-10-11）。
         let path = NSBezierPath(roundedRect: bounds, xRadius: theme.cornerRadius, yRadius: theme.cornerRadius)
-        NSColor.windowBackgroundColor.setFill()
+        theme.panelFill.setFill()
         path.fill()
 
         let insets = theme.contentInsets
         var y = insets.top
 
         if let message, !message.isEmpty {
-            drawText(
-                message,
-                at: NSPoint(x: insets.left, y: y),
-                color: theme.annotationColor,
-                font: theme.font
-            )
-            y += theme.baseLine
+            drawText(message, at: NSPoint(x: insets.left, y: y), color: theme.annotationColor, font: theme.candidateFont)
+            y += theme.rowHeight
         }
 
         let preedit = preeditText
         if !preedit.isEmpty {
-            drawText(
-                preedit,
-                at: NSPoint(x: insets.left, y: y),
-                color: theme.annotationColor,
-                font: theme.font
-            )
+            drawText(preedit, at: NSPoint(x: insets.left, y: y), color: theme.annotationColor, font: theme.candidateFont)
             y += Self.pinyinLineHeight
         }
 
@@ -618,23 +704,68 @@ final class CandidateListView: NSView {
         let layout = layout(for: snapshot, column: column)
         let numberColumn = CGFloat(column.width)
         for cell in layout.cells {
-            if cell.absoluteIndex == snapshot.highlight {
-                theme.highlightColor.setFill()
-                NSBezierPath(roundedRect: cell.frame.insetBy(dx: -2, dy: 0), xRadius: 4, yRadius: 4).fill()
+            let selected = cell.absoluteIndex == snapshot.highlight
+            if selected {
+                // 不透明胶囊：高 pillHeight，圆端（radius = pillHeight / 2），行内垂直居中。
+                let pill = Self.pillRect(for: cell.frame, pillHeight: theme.pillHeight)
+                theme.selectionFill.setFill()
+                NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2).fill()
             }
-            drawNumberLabel(
-                layout.numberLabel(forAbsolute: cell.absoluteIndex) ?? "",
-                at: NSPoint(x: cell.frame.minX, y: cell.frame.minY),
-                color: theme.annotationColor
-            )
+            if let label = layout.numberLabel(forAbsolute: cell.absoluteIndex) {
+                let numberHeight = theme.numberFont.ascender - theme.numberFont.descender
+                drawNumberLabel(
+                    label,
+                    at: NSPoint(x: cell.frame.minX, y: cell.frame.midY - numberHeight / 2),
+                    color: selected ? theme.selectedTextColor : theme.numberColor
+                )
+            }
+            let textHeight = ceil(theme.candidateFont.ascender - theme.candidateFont.descender)
             let textRect = NSRect(
                 x: cell.frame.minX + numberColumn,
-                y: cell.frame.minY,
+                y: cell.frame.midY - textHeight / 2,
                 width: max(cell.frame.width - numberColumn, 0),
-                height: cell.frame.height
+                height: textHeight
             )
-            drawTruncated(text(for: cell.absoluteIndex), in: textRect, color: theme.textColor)
+            drawTruncated(text(for: cell.absoluteIndex), in: textRect,
+                          color: selected ? theme.selectedTextColor : theme.textColor)
         }
+        if let controlFrame = layout.controlFrame {
+            drawChevron(in: controlFrame, expanded: layout.expanded)
+        }
+    }
+
+    /// 选中胶囊几何：与单元格同宽外扩 4pt，垂直居中于行。
+    static func pillRect(for cell: CGRect, pillHeight: CGFloat) -> CGRect {
+        let height = min(pillHeight, cell.height)
+        return CGRect(x: cell.minX - 4, y: cell.midY - height / 2, width: cell.width + 8, height: height)
+    }
+
+    /// chevron：公开 SF Symbol（chevron.down / chevron.up）；不可用时 NSBezierPath 折线。
+    private func drawChevron(in frame: CGRect, expanded: Bool) {
+        let symbol = expanded ? "chevron.up" : "chevron.down"
+        let description = expanded ? "收起候选" : "展开候选"
+        let configuration = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [theme.chevronColor]))
+        if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: description)?
+            .withSymbolConfiguration(configuration) {
+            let size = image.size
+            let rect = CGRect(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2,
+                              width: size.width, height: size.height)
+            image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1,
+                       respectFlipped: true, hints: nil)
+            return
+        }
+        let half: CGFloat = 4
+        let rise: CGFloat = expanded ? -2 : 2
+        let line = NSBezierPath()
+        line.move(to: NSPoint(x: frame.midX - half, y: frame.midY - rise))
+        line.line(to: NSPoint(x: frame.midX, y: frame.midY + rise))
+        line.line(to: NSPoint(x: frame.midX + half, y: frame.midY - rise))
+        line.lineWidth = 1.5
+        line.lineCapStyle = .round
+        line.lineJoinStyle = .round
+        theme.chevronColor.setStroke()
+        line.stroke()
     }
 
     // MARK: 命中测试
@@ -642,14 +773,28 @@ final class CandidateListView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        // 命中结果已是**绝对**下标（含换行后的换算），无需再次转换。
-        guard let layout = currentLayout(), let cell = layout.cell(at: point) else { return }
-        // 优先从可见集合派生 payload（Task 8）；若面板经旧入口 show 而无
-        // `visibleSnapshot`，按 stale 处理（不发 payload）。
-        if let visible = visibleSnapshot,
-           let payload = visible.payload(forAbsolute: cell.absoluteIndex) {
-            onSelect?(payload)
+        handleClick(at: convert(event.locationInWindow, from: nil))
+    }
+
+    /// mouseDown 的纯分派（测试可直接调用）：候选 → onSelect；chevron → toggle；其它忽略。
+    func handleClick(at point: CGPoint) {
+        guard let layout = currentLayout() else { return }
+        switch layout.hit(at: point) {
+        case let .candidate(cell):
+            // 优先从可见集合派生 payload（Task 8）；无 `visibleSnapshot` 按 stale 处理。
+            if let visible = visibleSnapshot,
+               let payload = visible.payload(forAbsolute: cell.absoluteIndex) {
+                onSelect?(payload)
+            }
+        case .toggle:
+            // toggle 永不发布候选；有控制器时经同一 token 闸门，与 AX press 共用。
+            if let panel {
+                if let token = panel.currentToggleToken { panel.dispatchToggle(token) }
+            } else {
+                onToggleRequest?()
+            }
+        case .footer, .none:
+            break
         }
     }
 
@@ -667,7 +812,7 @@ final class CandidateListView: NSView {
     private var contentTop: CGFloat {
         let insets = theme.contentInsets
         var top = insets.top
-        if message?.isEmpty == false { top += theme.baseLine }
+        if message?.isEmpty == false { top += theme.rowHeight }
         if !preeditText.isEmpty { top += Self.pinyinLineHeight }
         return top
     }
@@ -692,7 +837,7 @@ final class CandidateListView: NSView {
 
     /// 编号测量与绘制共用的 attributes（同字体，kern = 0、ligature = 0）。
     private func numberAttributes(color: NSColor) -> [NSAttributedString.Key: Any] {
-        [.font: theme.font, .foregroundColor: color, .kern: 0, .ligature: 0]
+        [.font: theme.numberFont, .foregroundColor: color, .kern: 0, .ligature: 0]
     }
 
     private func drawText(_ text: String, at point: NSPoint, color: NSColor, font: NSFont) {
@@ -705,7 +850,7 @@ final class CandidateListView: NSView {
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: theme.font,
+            .font: theme.candidateFont,
             .foregroundColor: color,
             .paragraphStyle: style
         ]
@@ -718,25 +863,39 @@ final class CandidateListView: NSView {
         // Task 8：优先走 viewport + visible 派发的可 press AX element；
         // 旧路径（无 viewport / visible）退回只读 staticText（不参与选择）。
         if let layout = currentLayout(), let visible = visibleSnapshot, let panel = panel {
-            return layout.cells.compactMap { cell -> CandidateAccessibilityElement? in
+            var elements: [NSAccessibilityElement] = layout.cells.compactMap { cell -> CandidateAccessibilityElement? in
                 guard let payload = visible.payload(forAbsolute: cell.absoluteIndex) else { return nil }
                 let element = CandidateAccessibilityElement(panel: panel, payload: payload)
-                element.setAccessibilityLabel("\(layout.numberLabel(forAbsolute: cell.absoluteIndex) ?? "") \(text(for: cell.absoluteIndex))")
+                element.setAccessibilityLabel(accessibilityLabel(for: cell.absoluteIndex, layout: layout))
                 element.setAccessibilitySelected(cell.absoluteIndex == visible.highlight)
                 element.setAccessibilityFrame(screenRect(for: cell.frame))
                 return element
             }
+            // chevron：AX button，press 与 mouse 共用 dispatchToggle；token 绑定创建时状态。
+            if let controlFrame = layout.controlFrame, let token = panel.currentToggleToken {
+                let toggle = CandidateToggleAccessibilityElement(panel: panel, token: token)
+                toggle.setAccessibilityFrame(screenRect(for: controlFrame))
+                elements.append(toggle)
+            }
+            return elements
         }
         guard let snapshot, let layout = currentLayout() else { return [] }
         return layout.cells.map { cell in
             let element = NSAccessibilityElement()
             element.setAccessibilityRole(.staticText)
-            element.setAccessibilityLabel("\(layout.numberLabel(forAbsolute: cell.absoluteIndex) ?? "") \(text(for: cell.absoluteIndex))")
+            element.setAccessibilityLabel(accessibilityLabel(for: cell.absoluteIndex, layout: layout))
             element.setAccessibilitySelected(cell.absoluteIndex == snapshot.highlight)
             element.setAccessibilityFrame(screenRect(for: cell.frame))
             element.setAccessibilityParent(self)
             return element
         }
+    }
+
+    /// 编号仅顶行存在；无编号时 AX 标签只读正文。
+    private func accessibilityLabel(for absolute: UInt32, layout: CandidatePanelLayout) -> String {
+        let text = text(for: absolute)
+        guard let number = layout.numberLabel(forAbsolute: absolute) else { return text }
+        return "\(number) \(text)"
     }
 
     private func screenRect(for rect: CGRect) -> CGRect {
@@ -785,6 +944,28 @@ final class CandidateAccessibilityElement: NSAccessibilityElement {
     /// AX press：VoiceOver / 自动化测试触发；与 `mouseDown` 共用同一条 `onSelect` 通道。
     override func accessibilityPerformPress() -> Bool {
         // AppKit 的 AX override 为 nonisolated；非主线程请求不能同步进入 UI。
+        guard Thread.isMainThread else { return false }
+        return MainActor.assumeIsolated { [press] in press() }
+    }
+}
+
+/// chevron AX 按钮（2026-10-11，spec §10.4）：press 经 ``CandidatePanelController/dispatchToggle(_:)``，
+/// 绑定创建时 token；hide / 重布局 / 已切换后旧元素 press 返回 false 且不回调。
+@MainActor
+final class CandidateToggleAccessibilityElement: NSAccessibilityElement {
+    private nonisolated let press: @MainActor @Sendable () -> Bool
+
+    init(panel: CandidatePanelController, token: CandidatePanelToggleToken) {
+        self.press = { [weak panel] in
+            panel?.dispatchToggle(token) ?? false
+        }
+        super.init()
+        self.setAccessibilityRole(.button)
+        self.setAccessibilityLabel(token.expanded ? "收起候选" : "展开候选")
+        self.setAccessibilityParent(panel.listView)
+    }
+
+    override func accessibilityPerformPress() -> Bool {
         guard Thread.isMainThread else { return false }
         return MainActor.assumeIsolated { [press] in press() }
     }

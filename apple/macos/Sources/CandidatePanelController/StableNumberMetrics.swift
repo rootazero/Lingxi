@@ -30,9 +30,8 @@ public struct StableNumberMetrics: Equatable, Sendable {
     /// 纯值公式入口（spec §6）。合成度量、单测与 `measure` 共用同一段逻辑。
     ///
     /// - `digitAdvances` 必须恰好 10 项（0…9 的 advance），全部有限且 ≥ 0；
-    /// - 任一数字 / 句点 advance 缺失或非有限时，用 `safeGlyphBound`
-    ///   （有限且 > 0）替代并标 `usedFallback`；安全上界也不可用 ⇒ `nil`；
-    /// - `scale` 必须有限且 > 0，`spacing` 必须有限且 ≥ 0，否则 `nil`（不 NaN→0）。
+    /// - `periodAdvance` is retained for source compatibility but ignored: native labels are digits-only.
+    /// - `scale` must be finite and > 0, `spacing` must be finite and ≥ 0, otherwise `nil`.
     public static func make(
         total: UInt32,
         digitAdvances: [Double],
@@ -60,30 +59,22 @@ public struct StableNumberMetrics: Equatable, Sendable {
             return nil
         }
 
-        let period: Double
-        if periodAdvance.isFinite, periodAdvance >= 0 {
-            period = periodAdvance
-        } else if let bound {
-            period = bound
-            usedFallback = true
-        } else {
-            return nil
-        }
-
+        // Native labels contain digits only. Keep periodAdvance in the API for old callers,
+        // but do not let it affect geometry or fallback state.
         let digits = Self.decimalDigits(max(total, 1))
-        let width = ceil((Double(digits) * digitMax + period + spacing) * scale) / scale
+        let width = ceil((Double(digits) * digitMax + spacing) * scale) / scale
         guard width.isFinite, width > 0 else { return nil }
         return StableNumberMetrics(columnWidth: width, usedFallback: usedFallback)
     }
 
-    /// 真实字体测量入口（测绘侧，主线程）：数字 0…9 与 `.` 的原始 advance。
+    /// 真实字体测量入口（测绘侧，主线程）：数字 0…9 的原始 advance。
     ///
     /// kern = 0 / ligature = 0 的编号绘制与未整形 advance 求和一致，
     /// 因此测绘与绘制共用同一 W。缺 glyph（advance 为 0 / 缺失）或非有限时，
     /// 以同字体 bounding box 最大水平宽度作为安全上界走 `make` 的 fallback 路径。
     @MainActor
     public static func measure(total: UInt32, font: NSFont, scale: Double) -> StableNumberMetrics? {
-        let characters: [UniChar] = Array("0123456789.".utf16)
+        let characters: [UniChar] = Array("0123456789".utf16)
         var glyphs = [CGGlyph](repeating: 0, count: characters.count)
         CTFontGetGlyphsForCharacters(font, characters, &glyphs, characters.count)
         var advances = [CGSize](repeating: .zero, count: characters.count)
@@ -96,7 +87,7 @@ public struct StableNumberMetrics: Equatable, Sendable {
             // 缺 glyph（glyph 0 ⇒ advance 0）视为无效，走 fallback。
             digitAdvances.append(glyphs[index] == 0 ? .nan : advance)
         }
-        let periodAdvance = glyphs[10] == 0 ? Double.nan : Double(advances[10].width)
+        let periodAdvance = 0.0
 
         // 同字体最大正水平度量上界：取字体 bounding box 宽度与最大 glyph advance 的较大者，
         // 保证覆盖任一 glyph 的 advance（缺 glyph 时编号不被裁切）。
@@ -182,8 +173,9 @@ public struct StableNumberMetrics: Equatable, Sendable {
     }
 
     /// 编号标签文本（UInt64 防 u32 溢出）。
+    /// 2026-10-11：原生不带句点（spec §10.3）。
     public static func label(absolute: UInt32) -> String {
-        "\(UInt64(absolute) + 1)."
+        "\(UInt64(absolute) + 1)"
     }
 
     /// D1 纯值测量：只凭 postscript 名与字号在任意队列测量正文（CoreText），

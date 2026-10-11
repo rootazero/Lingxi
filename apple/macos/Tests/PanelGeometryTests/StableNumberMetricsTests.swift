@@ -6,10 +6,10 @@ import XCTest
 /// 全表稳定共享编号列（2026-10-07 spec §6，Task 5）。
 ///
 /// 合同：
-/// - 列宽只由 `d = digits(max(total,1))`、`a = max(0…9 advance)`、`s = . advance`、
-///   `spacing = 6` 与 `scale` 决定：`W = ceil((d*a+s+p)*scale)/scale`；
+/// - 列宽只由 `d = digits(max(total,1))`、`a = max(0…9 advance)`、
+///   `spacing = 6` 与 `scale` 决定：`W = ceil((d*a+p)*scale)/scale`；
 /// - 同一 total/字体/scale 下 W 恒定，**不随当前 batch / slice 变化**；
-/// - 任何合法编号标签（absolute+1 十进制 + `.`）的真实测量宽度 + spacing ≤ W；
+/// - 任何合法编号标签（absolute+1 十进制，无句点）的真实测量宽度 + spacing ≤ W；
 /// - glyph 缺失 / 非有限度量时使用同字体安全上界并置 `usedFallback`；
 ///   连安全上界都无法取得时返回 `nil`（宿主关闭新布局、保留 L1）。
 final class StableNumberMetricsTests: XCTestCase {
@@ -21,7 +21,7 @@ final class StableNumberMetricsTests: XCTestCase {
     /// 不等宽数字（0…9 advance 各不相同）下，所有十进制标签都必须放进同一稳定列宽。
     func testAllDecimalLabelsFitStableColumn() throws {
         let maxDigitAdvance = 8.25
-        let periodAdvance = 3.1
+        let periodAdvance = 0.0
         let decimalDigits = 3
         let scale = 2.0
         // 故意让数字 advance 不等：最宽者（8.25）决定 a。
@@ -39,15 +39,15 @@ final class StableNumberMetricsTests: XCTestCase {
         )
         XCTAssertEqual(
             m.columnWidth,
-            ceil((Double(decimalDigits) * maxDigitAdvance + periodAdvance + spacing) * scale) / scale
+            ceil((Double(decimalDigits) * maxDigitAdvance + spacing) * scale) / scale
         )
         XCTAssertFalse(m.usedFallback)
 
-        // 合成模型下每个标签（"1."…"100."）的保守宽度都必须 ≤ W。
+        // 合成模型下每个无句点标签（"1"…"100"）的保守宽度都必须 ≤ W。
         for absolute: UInt32 in 0..<100 {
             let label = StableNumberMetrics.label(absolute: absolute)
-            let digits = label.count - 1 // 去掉末尾 "."
-            let measured = Double(digits) * maxDigitAdvance + periodAdvance
+            let digits = label.count
+            let measured = Double(digits) * maxDigitAdvance
             XCTAssertLessThanOrEqual(measured + spacing, m.columnWidth, "label \(label) 必须放进稳定列")
         }
 
@@ -92,12 +92,12 @@ final class StableNumberMetricsTests: XCTestCase {
         let w99 = try width(99)
         let w100 = try width(100)
         let w101 = try width(101)
-        XCTAssertEqual(w9, ceil((1 * maxDigitAdvance + periodAdvance + spacing) * scale) / scale)
+        XCTAssertEqual(w9, ceil((1 * maxDigitAdvance + spacing) * scale) / scale)
         XCTAssertEqual(w10, w99)
         XCTAssertEqual(w100, w101)
         XCTAssertGreaterThan(w100, w99, "99→100 是 total 位数变化，列宽必须重算")
 
-        // u32 大 total：10 位数十进制，最大真实标签 "4294967295." 必须放进列。
+        // u32 大 total：10 位数十进制，最大真实标签 "4294967295" 必须放进列。
         let huge = try XCTUnwrap(
             StableNumberMetrics.make(
                 total: UInt32.max,
@@ -110,9 +110,9 @@ final class StableNumberMetricsTests: XCTestCase {
         )
         XCTAssertEqual(
             huge.columnWidth,
-            ceil((10 * maxDigitAdvance + periodAdvance + spacing) * scale) / scale
+            ceil((10 * maxDigitAdvance + spacing) * scale) / scale
         )
-        XCTAssertEqual(StableNumberMetrics.label(absolute: UInt32.max - 1), "4294967295.")
+        XCTAssertEqual(StableNumberMetrics.label(absolute: UInt32.max - 1), "4294967295")
     }
 
     // MARK: - 无效度量：fallback 与关闭
@@ -144,7 +144,7 @@ final class StableNumberMetricsTests: XCTestCase {
             )
         )
         XCTAssertTrue(fallback.usedFallback)
-        XCTAssertEqual(fallback.columnWidth, ceil((3 * 12.5 + 12.5 + spacing) * 2) / 2)
+        XCTAssertEqual(fallback.columnWidth, ceil((3 * 12.5 + spacing) * 2) / 2)
 
         // 数字数量错误（非 10 项）同样走 fallback。
         let shortDigits = try XCTUnwrap(
@@ -255,11 +255,11 @@ final class StableNumberMetricsTests: XCTestCase {
     // MARK: - 标签：UInt64 防溢出
 
     func testLabelUsesUInt64ToAvoidOverflow() {
-        XCTAssertEqual(StableNumberMetrics.label(absolute: 0), "1.")
-        XCTAssertEqual(StableNumberMetrics.label(absolute: 9), "10.")
-        XCTAssertEqual(StableNumberMetrics.label(absolute: 99), "100.")
-        XCTAssertEqual(StableNumberMetrics.label(absolute: 65_535), "65536.")
-        XCTAssertEqual(StableNumberMetrics.label(absolute: UInt32.max), "4294967296.")
+        XCTAssertEqual(StableNumberMetrics.label(absolute: 0), "1")
+        XCTAssertEqual(StableNumberMetrics.label(absolute: 9), "10")
+        XCTAssertEqual(StableNumberMetrics.label(absolute: 99), "100")
+        XCTAssertEqual(StableNumberMetrics.label(absolute: 65_535), "65536")
+        XCTAssertEqual(StableNumberMetrics.label(absolute: UInt32.max), "4294967296")
     }
 
     // MARK: - 真实字体：全部数字 glyph 与真实标签宽度
@@ -292,8 +292,8 @@ final class StableNumberMetricsTests: XCTestCase {
             for total: UInt32 in [1_000, 4_096, 65_536, 1_000_000, UInt32.max] {
                 let m = try XCTUnwrap(StableNumberMetrics.measure(total: total, font: font, scale: scale))
                 let digitCount = String(total).count
-                // 该 total 下可能出现的最长真实标签 = total 本身（"total."）。
-                let longest = "\(total)."
+                // 该 total 下可能出现的最长真实标签 = total 本身（无句点）。
+                let longest = "\(total)"
                 let width = Self.labelWidth(longest, font: font)
                 XCTAssertLessThanOrEqual(
                     width + spacing,

@@ -1,0 +1,199 @@
+import AppKit
+@testable import CandidatePanelController
+import HostSupport
+import RustHostBridge
+import XCTest
+
+/// Task 3（2026-10-11）：收起态原生近似视觉——主题角色、编号、尺寸、chevron 命中与 AX。
+final class CollapsedPanelVisualTests: XCTestCase {
+    private func frame(start: UInt32 = 0, count: Int = 12, highlight: UInt32 = 0) -> FrameSnapshot {
+        FrameSnapshot(generation: 1, sessionId: 1, preedit: [],
+            candidates: (0..<count).map { _ in CandidateItem(text: "原创", keySpan: 2, kind: .word, source: .owned) },
+            windowStart: start, highlight: highlight, commit: nil, hasMore: true,
+            truncated: false, persistHint: 0, error: nil)
+    }
+
+    private func visible(_ indices: [UInt32], highlight: UInt32) -> VisibleCandidateSnapshot {
+        VisibleCandidateSnapshot(activation: 1, handleIdentity: 42, generation: 1,
+            candidateRevision: 1, layoutRevision: 1, absoluteIndices: indices, highlight: highlight)
+    }
+
+    private let collapsed398 = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 398)
+
+    func testThemeRolesMatchNativeApproximation() {
+        let theme = CandidateTheme.make(appearance: .light, reduceMotion: true)
+        XCTAssertEqual(theme.candidateFont.pointSize, 16)
+        XCTAssertEqual(theme.numberFont.pointSize, 9)
+        XCTAssertEqual(theme.footerFont.pointSize, 14)
+        XCTAssertEqual(theme.rowHeight, 28)
+        XCTAssertEqual(theme.pillHeight, 24)
+        XCTAssertEqual(theme.cornerRadius, 14)
+        XCTAssertEqual(theme.selectionFill.alphaComponent, 1)
+        let blue = theme.selectionFill.usingColorSpace(.sRGB)!
+        XCTAssertEqual(blue.redComponent, 0, accuracy: 0.002)
+        XCTAssertEqual(blue.greenComponent, 0x7A / 255.0, accuracy: 0.002)
+        XCTAssertEqual(blue.blueComponent, 1, accuracy: 0.002)
+        XCTAssertEqual(theme.selectedTextColor, .white)
+        XCTAssertEqual(theme.numberColor, .secondaryLabelColor)
+        XCTAssertEqual(theme.panelFill.usingColorSpace(.sRGB)!.redComponent, 0xF0 / 255.0, accuracy: 0.002)
+        XCTAssertEqual(theme.chevronColor.usingColorSpace(.sRGB)!.redComponent, 0xB6 / 255.0, accuracy: 0.002)
+        XCTAssertEqual(theme.dividerColor.usingColorSpace(.sRGB)!.redComponent, 0xE4 / 255.0, accuracy: 0.002)
+        XCTAssertTrue(theme.reducedMotion)
+        // 深色沿用既有主题：选中文字不得与浅色白字同时套用浅底。
+        let dark = CandidateTheme.make(appearance: .dark, reduceMotion: false)
+        XCTAssertNotEqual(dark.panelFill, theme.panelFill)
+        XCTAssertFalse(dark.reducedMotion)
+    }
+
+    func testNumberLabelHasNoPeriod() {
+        XCTAssertEqual(StableNumberMetrics.label(absolute: 0), "1")
+        let layout = CandidatePanelLayout(orientation: .horizontal, expanded: false, highlight: 0,
+            size: CGSize(width: 398, height: 29),
+            cells: [CandidateCell(absoluteIndex: 7, row: 0, frame: CGRect(x: 8, y: 0.5, width: 40, height: 28))])
+        XCTAssertEqual(layout.numberLabel(forAbsolute: 7), "1")
+    }
+
+    @MainActor
+    func testOnlyTopRowNumberedWhenExpanded() throws {
+        let view = CandidateListView()
+        view.preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 280)
+        view.expanded = true
+        view.snapshot = frame()
+        let layout = try XCTUnwrap(view.currentLayout())
+        XCTAssertGreaterThan(Set(layout.cells.map(\.row)).count, 1)
+        var slot = 0
+        for cell in layout.cells {
+            if cell.row == 0 {
+                slot += 1
+                XCTAssertEqual(layout.numberLabel(forAbsolute: cell.absoluteIndex), "\(slot)")
+            } else {
+                XCTAssertNil(layout.numberLabel(forAbsolute: cell.absoluteIndex), "row \(cell.row) 不得编号")
+            }
+        }
+    }
+
+    @MainActor
+    func testCollapsedSize398x29() {
+        let view = CandidateListView()
+        view.preferences = collapsed398
+        view.snapshot = frame()
+        let size = view.measuredSize()
+        XCTAssertEqual(size.width, 398, accuracy: 0.5)
+        XCTAssertEqual(size.height, 29, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testCollapsedReservesControlFrame() throws {
+        let view = CandidateListView()
+        view.preferences = collapsed398
+        view.snapshot = frame()
+        let layout = try XCTUnwrap(view.currentLayout())
+        let control = try XCTUnwrap(layout.controlFrame)
+        XCTAssertEqual(control.width, 28)
+        XCTAssertEqual(control.maxX, 398, accuracy: 0.001)
+        XCTAssertFalse(layout.cells.isEmpty)
+        for cell in layout.cells {
+            XCTAssertFalse(cell.frame.intersects(control), "候选 \(cell.absoluteIndex) 与 chevron 区相交")
+            XCTAssertLessThanOrEqual(cell.frame.maxX, control.minX)
+        }
+        XCTAssertEqual(layout.hit(at: CGPoint(x: control.midX, y: control.midY)), .toggle)
+        let first = try XCTUnwrap(layout.cells.first)
+        XCTAssertEqual(layout.hit(at: CGPoint(x: first.frame.midX, y: first.frame.midY)), .candidate(first))
+        XCTAssertEqual(layout.hit(at: CGPoint(x: -10, y: -10)), .none)
+    }
+
+    @MainActor
+    func testToggleHitDoesNotProduceCandidate() throws {
+        let view = CandidateListView()
+        view.preferences = collapsed398
+        let snapshot = frame()
+        view.snapshot = snapshot
+        let layout = try XCTUnwrap(view.currentLayout())
+        view.visibleSnapshot = visible(layout.cells.map(\.absoluteIndex), highlight: 0)
+        var selections: [UInt32] = []
+        var toggles = 0
+        view.onSelect = { selections.append($0.absoluteIndex) }
+        view.onToggleRequest = { toggles += 1 }
+        let control = try XCTUnwrap(layout.controlFrame)
+        view.handleClick(at: CGPoint(x: control.midX, y: control.midY))
+        XCTAssertEqual(toggles, 1)
+        XCTAssertTrue(selections.isEmpty, "chevron 不得发布候选")
+        let first = try XCTUnwrap(layout.cells.first)
+        view.handleClick(at: CGPoint(x: first.frame.midX, y: first.frame.midY))
+        XCTAssertEqual(selections, [first.absoluteIndex])
+        XCTAssertEqual(toggles, 1)
+    }
+
+    func testStableMetricsMeasureDigitsOnly() throws {
+        let digits = Array(repeating: 6.0, count: 10)
+        let withPeriod = try XCTUnwrap(StableNumberMetrics.make(total: 9, digitAdvances: digits,
+            periodAdvance: 50, spacing: 6, scale: 2, safeGlyphBound: 10))
+        let noPeriod = try XCTUnwrap(StableNumberMetrics.make(total: 9, digitAdvances: digits,
+            periodAdvance: 0, spacing: 6, scale: 2, safeGlyphBound: 10))
+        XCTAssertEqual(withPeriod, noPeriod)
+        XCTAssertEqual(noPeriod.columnWidth, 12)
+    }
+
+    @MainActor
+    func testChevronAXPressTogglesOnceAndStaleElementsAreRejected() throws {
+        _ = NSApplication.shared
+        let preferences = collapsed398
+        let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences })
+        defer { panel.hide() }
+        let snapshot = frame()
+        panel.show(frame: snapshot, cursorRect: .zero, targetScreen: nil)
+        let indices = panel.visibleAbsoluteIndices
+        panel.show(frame: snapshot, cursorRect: .zero, targetScreen: nil, visible: visible(indices, highlight: 0))
+        var toggles = 0
+        var selections = 0
+        panel.onToggleRequest = { toggles += 1 }
+        panel.onSelect = { _ in selections += 1 }
+
+        func chevron() throws -> NSAccessibilityElement {
+            let children = try XCTUnwrap(panel.listView.accessibilityChildren() as? [NSAccessibilityElement])
+            return try XCTUnwrap(children.first { $0.accessibilityRole() == .button })
+        }
+        let current = try chevron()
+        XCTAssertEqual(current.accessibilityLabel(), "展开候选")
+        XCTAssertTrue(current.accessibilityPerformPress())
+        XCTAssertEqual(toggles, 1)
+        XCTAssertEqual(selections, 0)
+
+        // 重布局（展开态改变）后旧元素失效。
+        XCTAssertTrue(panel.expandCandidates())
+        XCTAssertFalse(current.accessibilityPerformPress())
+        XCTAssertEqual(toggles, 1)
+        let expanded = try chevron()
+        XCTAssertEqual(expanded.accessibilityLabel(), "收起候选")
+
+        // hide 后旧元素失效。
+        panel.hide()
+        XCTAssertFalse(expanded.accessibilityPerformPress())
+        XCTAssertEqual(toggles, 1)
+        XCTAssertEqual(selections, 0)
+    }
+
+    @MainActor
+    func testControlCollapseTrimsViewportToHighlightedRowWithoutEmptyLayout() throws {
+        _ = NSApplication.shared
+        let preferences = collapsed398
+        let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences })
+        defer { panel.hide() }
+        let measurement = try XCTUnwrap(panel.navigationMeasurement(total: 12))
+        let items = (0..<6).map { CandidateLayoutItem(absoluteIndex: UInt32($0), text: "原创", width: 50) }
+        let viewport = CandidateViewport(start: 0, highlight: 4,
+            rows: [ConfirmedCandidateRow(start: 0, end: 3), ConfirmedCandidateRow(start: 3, end: 6)],
+            items: items, candidateRevision: 1, layoutRevision: 1,
+            availableWidth: measurement.availableWidth, spacing: measurement.spacing)
+        XCTAssertTrue(panel.expandCandidates())
+        panel.show(frame: frame(highlight: 4), viewport: viewport, visible: visible(Array(0..<6), highlight: 4),
+                   numberMetrics: measurement.numberMetrics, cursorRect: .zero, targetScreen: nil)
+        XCTAssertEqual(panel.visibleAbsoluteIndices, Array(0..<6))
+        XCTAssertTrue(panel.toggleExpansionFromControl())
+        XCTAssertFalse(panel.isExpanded)
+        XCTAssertEqual(panel.visibleAbsoluteIndices, [3, 4, 5])
+        let shown = try XCTUnwrap(panel.visibleSnapshot)
+        XCTAssertEqual(shown.payload(forSlot: 0)?.absoluteIndex, 3)
+        XCTAssertNil(shown.payload(forAbsolute: 0), "收起后隐藏行不得可选")
+    }
+}

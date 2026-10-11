@@ -39,7 +39,7 @@ final class StableNumberColumnTotalTests: XCTestCase {
     @MainActor
     func testControllerColumnBoundedByKnownTotalAtDigitBoundaries() throws {
         let view = CandidateListView()
-        let font = view.theme.font
+        let font = view.theme.numberFont
         let scale = Double(NSScreen.main?.backingScaleFactor ?? 1)
         var widths: [UInt32: Double] = [:]
         for total: UInt32 in [9, 10, 99, 100] {
@@ -74,7 +74,7 @@ final class StableNumberColumnTotalTests: XCTestCase {
         let view = CandidateListView()
         let snapshot = Self.batch(start: 0, count: 45, hasMore: true)
         let column = view.resolveNumberColumn(for: snapshot)
-        let expected = try XCTUnwrap(StableNumberMetrics.measure(total: 9, font: view.theme.font,
+        let expected = try XCTUnwrap(StableNumberMetrics.measure(total: 9, font: view.theme.numberFont,
             scale: Double(NSScreen.main?.backingScaleFactor ?? 1)))
         XCTAssertEqual(column.metrics, expected, "未知 total 仍使用行内单数字度量")
         XCTAssertEqual(column.width, expected.columnWidth, accuracy: 1e-9)
@@ -93,7 +93,7 @@ final class StableNumberColumnTotalTests: XCTestCase {
         let layout = view.layout(for: snapshot, column: column)
         XCTAssertFalse(layout.cells.isEmpty, "metrics 不可用仍保留可选择的 L1 候选")
         XCTAssertLessThan(layout.cells.count, 10, "fixture：收起可见子集只有一位编号")
-        let expected = (1...9).map { Self.labelWidth("\($0).", font: view.theme.font) }.max()! + spacing
+        let expected = (1...9).map { Self.labelWidth("\($0)", font: view.theme.numberFont) }.max()! + spacing
         XCTAssertEqual(column.width, expected, accuracy: 1e-9, "L1 列来自所有合法行内标签而非可见子集")
         let items = view.layoutItems(for: snapshot, column: column)
         let textWidth = Double(("原创" as NSString).size(withAttributes: [.font: view.theme.font]).width)

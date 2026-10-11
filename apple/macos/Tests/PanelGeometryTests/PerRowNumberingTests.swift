@@ -24,11 +24,13 @@ final class PerRowNumberingTests: XCTestCase {
             var positions: [Int: Int] = [:]
             for (cell, element) in zip(layout.cells, children) {
                 positions[cell.row, default: 0] += 1
-                XCTAssertEqual(element.accessibilityLabel(), "\(positions[cell.row]!). 原创")
+                // 2026-10-11：原生仅顶行编号，row ≥ 1 只读正文。
+                let expected = cell.row == 0 ? "\(positions[cell.row]!) 原创" : "原创"
+                XCTAssertEqual(element.accessibilityLabel(), expected)
             }
             XCTAssertGreaterThan(positions.count, 1)
             view.expanded = false
-            XCTAssertEqual((view.accessibilityChildren()?.first as? NSAccessibilityElement)?.accessibilityLabel(), "1. 原创")
+            XCTAssertEqual((view.accessibilityChildren()?.first as? NSAccessibilityElement)?.accessibilityLabel(), "1 原创")
             view.expanded = true
         }
     }
@@ -40,7 +42,7 @@ final class PerRowNumberingTests: XCTestCase {
         view.snapshot = frame(start: 23, highlight: 26)
         let children = try XCTUnwrap(view.accessibilityChildren() as? [NSAccessibilityElement])
         XCTAssertEqual(children.count, 9)
-        XCTAssertEqual(children.map { $0.accessibilityLabel() ?? "" }, (1...9).map { "\($0). 原创" })
+        XCTAssertEqual(children.map { $0.accessibilityLabel() ?? "" }, (1...9).map { "\($0) 原创" })
     }
 
     @MainActor
@@ -48,7 +50,7 @@ final class PerRowNumberingTests: XCTestCase {
         let panel = CandidatePanelController()
         let view = CandidateListView()
         let scale = Double(NSScreen.main?.backingScaleFactor ?? 1)
-        let expected = try XCTUnwrap(StableNumberMetrics.measure(total: 9, font: view.theme.font, scale: scale))
+        let expected = try XCTUnwrap(StableNumberMetrics.measure(total: 9, font: view.theme.numberFont, scale: scale))
         let baseline = try XCTUnwrap(panel.navigationMeasurement(total: 9))
         for total: UInt32 in [9, 45, 100, UInt32.max] {
             view.candidateTotal = total

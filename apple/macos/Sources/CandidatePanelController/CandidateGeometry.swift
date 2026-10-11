@@ -156,6 +156,7 @@ public struct CandidateCell: Equatable, Sendable {
 }
 
 /// 一次布局的结果：面板尺寸 + 可见单元格 + 高亮可见性。
+/// 2026-10-11：增加 controlFrame（右侧 chevron 区）与 hit 测试（spec §10.2）。
 public struct CandidatePanelLayout: Equatable, Sendable {
     public let orientation: CandidateOrientation
     public let expanded: Bool
@@ -164,19 +165,23 @@ public struct CandidatePanelLayout: Equatable, Sendable {
     /// 面板期望尺寸。
     public let size: CGSize
     public let cells: [CandidateCell]
+    /// 控制区几何（chevron 或其他控件）；候选不得与此相交。// approx-2026-10-11
+    public let controlFrame: CGRect?
 
     public init(
         orientation: CandidateOrientation,
         expanded: Bool,
         highlight: UInt32,
         size: CGSize,
-        cells: [CandidateCell]
+        cells: [CandidateCell],
+        controlFrame: CGRect? = nil
     ) {
         self.orientation = orientation
         self.expanded = expanded
         self.highlight = highlight
         self.size = size
         self.cells = cells
+        self.controlFrame = controlFrame
     }
 
     /// 编号与数字键共同消费实际绘制的分组；竖排九项视口视作一页。
@@ -192,10 +197,18 @@ public struct CandidatePanelLayout: Equatable, Sendable {
     }
 
     /// 标签按行内（竖排页内）位置生成，绝对下标仅用于候选身份。
+    /// 2026-10-11：原生不带句点（spec §10.3）；仅顶行编号。
     public func numberLabel(forAbsolute absoluteIndex: UInt32) -> String? {
+        // 横排展开时仅顶行（row 0）编号；收起时顶行即唯一行。
+        let topRow = numberedRows.first
+        if orientation == .horizontal, expanded {
+            guard let topRow, let slot = topRow.firstIndex(of: absoluteIndex) else { return nil }
+            return "\(slot + 1)"
+        }
+        // 竖排或收起态按原规则。
         guard let row = numberedRows.first(where: { $0.contains(absoluteIndex) }),
               let slot = row.firstIndex(of: absoluteIndex) else { return nil }
-        return "\(slot + 1)."
+        return "\(slot + 1)"
     }
 
     /// 当前高亮是否落在可见单元格中（用于断言局部视口确实把高亮带入可见区域）。
@@ -209,6 +222,26 @@ public struct CandidatePanelLayout: Equatable, Sendable {
     public func cell(at point: CGPoint) -> CandidateCell? {
         cells.first { $0.frame.insetBy(dx: 0, dy: -1).contains(point) }
     }
+
+    /// 命中测试（2026-10-11，spec §10.4）：区分候选、toggle、footer、none。
+    public func hit(at point: CGPoint) -> CandidatePanelHit {
+        if let controlFrame, controlFrame.contains(point) {
+            return .toggle
+        }
+        // footer 检测在此处预留；Task 4 实现。
+        if let cell = cell(at: point) {
+            return .candidate(cell)
+        }
+        return .none
+    }
+}
+
+/// 候选面板命中结果（2026-10-11，spec §10.4）。
+public enum CandidatePanelHit: Equatable, Sendable {
+    case candidate(CandidateCell)
+    case toggle
+    case footer(Int)
+    case none
 }
 
 /// 候选单元格布局引擎（Task 4，spec §4）。

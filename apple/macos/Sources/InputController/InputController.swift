@@ -88,11 +88,21 @@ public final class InputController: IMKInputController {
         // 面板点击只发布 Notification（object = 面板自身），闭包不捕获本控制器，
         // 避免 Swift 6 region isolation 把「非 Sendable 的 self 被主线程闭包捕获」
         // 判为 data race。观察者按 object 过滤，主线程 `mouseDown` → `post` 同步抵达。
-        MainActor.assumeIsolated { panel.installSelectNotificationBridge() }
+        MainActor.assumeIsolated {
+            panel.installSelectNotificationBridge()
+            panel.installToggleNotificationBridge()
+        }
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(candidatePanelDidSelect(_:)),
             name: CandidatePanelSelection.notificationName,
+            object: nil
+        )
+        // chevron toggle 同样经通知桥（不捕获本控制器），按 object === panel 过滤。
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(candidatePanelDidToggle(_:)),
+            name: CandidatePanelToggle.notificationName,
             object: nil
         )
     }
@@ -118,6 +128,23 @@ public final class InputController: IMKInputController {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+    }
+
+    /// chevron toggle（经通知桥）：直接收起 / 展开面板，不走键盘行移动，不提交候选。
+    ///
+    /// 收起只在 Swift 面板内裁剪视口（不调 Rust）；展开需要更多行，复用既有
+    /// delta 0 reconcile 取得五行视口。面板侧 token 已拒 stale 元素。
+    @objc private func candidatePanelDidToggle(_ notification: Notification) {
+        guard let sender = notification.object as? CandidatePanelController, sender === panel else { return }
+        let panel = self.panel
+        guard hostContext.sync({ hasAcceptedCandidates }) else { return }
+        let (changed, expanded) = MainActor.assumeIsolated {
+            (panel.toggleExpansionFromControl(), panel.isExpanded)
+        }
+        guard changed, expanded, let navigation,
+              let visible = MainActor.assumeIsolated({ panel.visibleSnapshot }) else { return }
+        _ = runNavigation(navigation, delta: 0, visible: visible, nowMs: Self.monotonicMilliseconds(),
+                          client: hostContext.sync { session?.client })
     }
 
     /// 候选面板点击（payload，经通知桥）→ 与按键路径共用的消费管线。

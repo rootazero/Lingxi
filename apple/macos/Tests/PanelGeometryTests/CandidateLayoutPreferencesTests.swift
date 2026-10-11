@@ -1,5 +1,9 @@
+import AppKit
+import CoreFoundation
 import Foundation
-import CandidatePanelController
+@testable import CandidatePanelController
+import HostSupport
+import RustHostBridge
 import XCTest
 
 /// 候选布局配置读取（spec §3）。
@@ -26,10 +30,106 @@ final class CandidateLayoutPreferencesTests: XCTestCase {
 
     // MARK: - 精确默认值
 
-    func testDefaultsAreHorizontalAnd420WhenNothingStored() {
+    func testDefaultWidthIs398WhenMissing() {
         let preferences = CandidateLayoutPreferences(defaults: defaults)
         XCTAssertEqual(preferences.orientation, .horizontal)
-        XCTAssertEqual(preferences.horizontalWidth, 420)
+        XCTAssertEqual(preferences.horizontalWidth, 398)
+    }
+
+    func testExplicit420StillHonoured() {
+        defaults.set(420, forKey: CandidateLayoutPreferences.horizontalWidthKey)
+        XCTAssertEqual(CandidateLayoutPreferences(defaults: defaults).horizontalWidth, 420)
+    }
+
+    func testShowPinyinDefaultsFalse() {
+        XCTAssertFalse(CandidateLayoutPreferences(defaults: defaults).showPinyinInPanel)
+        XCTAssertFalse(CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 398).showPinyinInPanel)
+    }
+
+    func testShowPinyinRejectsNonBool() {
+        for value: Any in [1, NSNumber(value: 1), "true", "false", 0, 1.0] {
+            defaults.set(value, forKey: CandidateLayoutPreferences.showPinyinKey)
+            XCTAssertFalse(CandidateLayoutPreferences(defaults: defaults).showPinyinInPanel, "拒绝非 CFBoolean：\(value)")
+            XCTAssertFalse(CandidateLayoutPreferences.strictBool(value))
+        }
+        XCTAssertFalse(CandidateLayoutPreferences.strictBool(nil))
+    }
+
+    func testShowPinyinTrueWhenBoolStored() {
+        defaults.set(true, forKey: CandidateLayoutPreferences.showPinyinKey)
+        XCTAssertEqual(CFGetTypeID(defaults.object(forKey: CandidateLayoutPreferences.showPinyinKey)! as CFTypeRef), CFBooleanGetTypeID())
+        XCTAssertTrue(CandidateLayoutPreferences(defaults: defaults).showPinyinInPanel)
+        defaults.set(false, forKey: CandidateLayoutPreferences.showPinyinKey)
+        XCTAssertFalse(CandidateLayoutPreferences(defaults: defaults).showPinyinInPanel)
+    }
+
+    @MainActor
+    func testPreferenceAppliesAtNextComposition() {
+        let controller = CandidatePanelController(readPreferences: { CandidateLayoutPreferences(defaults: self.defaults) })
+        XCTAssertTrue(controller.beginCompositionIfNeeded())
+        XCTAssertFalse(controller.layoutPreferences.showPinyinInPanel)
+        defaults.set(true, forKey: CandidateLayoutPreferences.showPinyinKey)
+        XCTAssertFalse(controller.beginCompositionIfNeeded())
+        XCTAssertFalse(controller.layoutPreferences.showPinyinInPanel)
+        controller.hide()
+        XCTAssertTrue(controller.beginCompositionIfNeeded())
+        XCTAssertTrue(controller.layoutPreferences.showPinyinInPanel)
+    }
+
+    @MainActor
+    func testPreferenceWindowHidePreservesCompositionSnapshot() throws {
+        _ = NSApplication.shared
+        let controller = CandidatePanelController(readPreferences: { CandidateLayoutPreferences(defaults: self.defaults) })
+        XCTAssertTrue(controller.beginCompositionIfNeeded())
+        let frame = FrameSnapshot(generation: 1, sessionId: 1,
+            preedit: [.init(text: "ni", kind: .raw)],
+            candidates: [.init(text: "你", keySpan: 2, kind: .word, source: .owned)],
+            commit: nil, hasMore: false, truncated: false, persistHint: 0, error: nil)
+        let visible = VisibleCandidateSnapshot(activation: 1, handleIdentity: 42, generation: 1,
+            candidateRevision: 1, layoutRevision: 1, absoluteIndices: [0], highlight: 0)
+        controller.show(frame: frame, cursorRect: .zero, targetScreen: nil, visible: visible)
+        XCTAssertNotNil(controller.visibleSnapshot)
+        XCTAssertEqual(controller.visibleAbsoluteIndices, [0])
+        let oldAX = try XCTUnwrap(controller.listView.accessibilityChildren()?.first as? CandidateAccessibilityElement)
+        var selected = false
+        controller.onSelect = { _ in selected = true }
+        controller.hide(preserveComposition: true)
+        defaults.set(true, forKey: CandidateLayoutPreferences.showPinyinKey)
+        XCTAssertNil(controller.visibleSnapshot)
+        XCTAssertTrue(controller.visibleAbsoluteIndices.isEmpty)
+        XCTAssertEqual(controller.listView.accessibilityChildren()?.count, 0)
+        XCTAssertFalse(oldAX.accessibilityPerformPress())
+        XCTAssertFalse(selected)
+        controller.update(frame: frame)
+        XCTAssertFalse(controller.beginCompositionIfNeeded())
+        XCTAssertFalse(controller.layoutPreferences.showPinyinInPanel)
+        controller.hide()
+        XCTAssertTrue(controller.beginCompositionIfNeeded())
+        XCTAssertTrue(controller.layoutPreferences.showPinyinInPanel)
+    }
+
+    @MainActor
+    func testPinyinHiddenWithoutHeightGapAndEnabledRowIs22() throws {
+        let view = CandidateListView()
+        view.preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 398)
+        view.snapshot = FrameSnapshot(generation: 1, sessionId: 1,
+            preedit: [.init(text: "已选", kind: .committed), .init(text: "ni", kind: .pending), .init(text: "!", kind: .raw)],
+            candidates: [.init(text: "你", keySpan: 2, kind: .word, source: .owned)],
+            commit: nil, hasMore: false, truncated: false, persistHint: 0, error: nil)
+        XCTAssertEqual(view.preeditText, "")
+        let hiddenSize = view.measuredSize()
+        let hiddenLayout = try XCTUnwrap(view.currentLayout())
+        XCTAssertEqual(hiddenLayout.cells[0].frame.minY, view.theme.contentInsets.top)
+        view.preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 398, showPinyinInPanel: true)
+        XCTAssertEqual(view.preeditText, "ni!")
+        XCTAssertEqual(view.measuredSize().height - hiddenSize.height, 22)
+        XCTAssertEqual(try XCTUnwrap(view.currentLayout()).cells[0].frame.minY - hiddenLayout.cells[0].frame.minY, 22)
+        view.snapshot = FrameSnapshot(generation: 2, sessionId: 1,
+            preedit: [.init(text: "已选", kind: .committed)],
+            candidates: [.init(text: "你", keySpan: 2, kind: .word, source: .owned)],
+            commit: nil, hasMore: false, truncated: false, persistHint: 0, error: nil)
+        XCTAssertEqual(view.preeditText, "")
+        XCTAssertEqual(view.measuredSize(), hiddenSize)
     }
 
     func testDirectInitializerKeepsLegalValues() {

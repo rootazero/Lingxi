@@ -243,15 +243,16 @@ public final class CandidatePanelController {
         present(cursorRect: cursorRect, targetScreen: targetScreen)
     }
 
-    /// 隐藏候选面板。展开状态与组合边界一并清除（§5：本次组合结束）。
+    /// 隐藏候选面板并清除可选择集合；仅保留 lastFrame 供调试观察。
     ///
-    /// 清除可选择集合；仅保留 lastFrame 供调试观察。
-    public func hide() {
+    /// 默认结束组合；偏好窗口暂时夺取焦点时传 `preserveComposition: true`，
+    /// 仍使旧 click/AX 失效，但不提前读取下一组合的偏好。
+    public func hide(preserveComposition: Bool = false) {
         clearVisibleLayout()
         listView.snapshot = nil
         listView.message = nil
         isExpanded = false
-        isComposing = false
+        if !preserveComposition { isComposing = false }
         panel?.orderOut(nil)
     }
 
@@ -607,7 +608,7 @@ final class CandidateListView: NSView {
                 color: theme.annotationColor,
                 font: theme.font
             )
-            y += theme.baseLine
+            y += Self.pinyinLineHeight
         }
 
         guard let snapshot, !snapshot.candidates.isEmpty else { return }
@@ -652,17 +653,20 @@ final class CandidateListView: NSView {
 
     // MARK: 辅助
 
-    /// 预编辑回显文本：把全部段（含 committed）拼接，仅用于面板内联展示。
-    private var preeditText: String {
-        snapshot?.panelEchoText ?? ""
+    /// 拼音辅助行仅包含 Pending/Raw；默认隐藏且不占用几何高度。
+    var preeditText: String {
+        guard preferences.showPinyinInPanel else { return "" }
+        return snapshot?.markedText ?? ""
     }
+
+    private static let pinyinLineHeight: CGFloat = 22
 
     /// 单元格区域左上角的 y（消息 / 预编辑之下）。
     private var contentTop: CGFloat {
         let insets = theme.contentInsets
         var top = insets.top
         if message?.isEmpty == false { top += theme.baseLine }
-        if !preeditText.isEmpty { top += theme.baseLine }
+        if !preeditText.isEmpty { top += Self.pinyinLineHeight }
         return top
     }
 

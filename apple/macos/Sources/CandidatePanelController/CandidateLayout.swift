@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 
 /// 候选布局方向（spec §3）。
@@ -21,9 +22,13 @@ public struct CandidateLayoutPreferences: Equatable, Sendable {
     public static let orientationKey = "com.lingxi.inputmethod.candidateOrientation"
     /// `UserDefaults` key：横排固定宽度（logical point）。
     public static let horizontalWidthKey = "com.lingxi.inputmethod.candidateHorizontalWidth"
+    /// `UserDefaults` key：面板拼音辅助行（严格 Bool）。
+    public static let showPinyinKey = "com.lingxi.inputmethod.showPinyinInCandidatePanel"
 
-    /// 默认横排宽度（logical point）。
-    public static let defaultHorizontalWidth: Double = 420
+    /// 缺失宽度 key 时的默认横排宽度（logical point）。
+    public static let defaultHorizontalWidth: Double = 398
+    /// 已存非法宽度及显式构造非有限值沿用原有回退，不迁移用户配置。
+    private static let invalidHorizontalWidth: Double = 420
     /// 读取时允许的最小宽度。
     public static let minimumHorizontalWidth: Double = 280
     /// 读取时允许的最大宽度。
@@ -33,30 +38,43 @@ public struct CandidateLayoutPreferences: Equatable, Sendable {
     public let orientation: CandidateOrientation
     /// 归一化后的横排宽度，恒在 `280...800` 内。
     public let horizontalWidth: Double
+    /// 本次组合是否显示面板拼音辅助行；不影响文档内联 marked text。
+    public let showPinyinInPanel: Bool
 
     /// 显式构造（同样归一化，保证实例不变量）。
-    public init(orientation: CandidateOrientation, horizontalWidth: Double) {
+    public init(orientation: CandidateOrientation, horizontalWidth: Double, showPinyinInPanel: Bool = false) {
         self.orientation = orientation
         self.horizontalWidth = Self.normalizedWidth(horizontalWidth)
+        self.showPinyinInPanel = showPinyinInPanel
     }
 
     /// 从 `UserDefaults` 读取；缺失/非法值使用安全默认值。
     ///
     /// - 方向：缺失或非 `horizontal`/`vertical` 字符串 ⇒ `.horizontal`。
-    /// - 宽度：缺失、非数值、NaN 或 ±无穷 ⇒ `420`；有限值钳制到 `280...800`。
+    /// - 宽度：仅缺失 key ⇒ `398`；已存非数值、NaN 或 ±无穷沿用 `420` 回退；有限值钳制到 `280...800`。
+    /// - 拼音：仅 CFBoolean 读取真值，缺失或任何其他类型 ⇒ `false`。
     public init(defaults: UserDefaults = .standard) {
         let orientation = defaults.string(forKey: Self.orientationKey)
             .flatMap(CandidateOrientation.init(rawValue:))
             ?? .horizontal
-        let storedWidth = (defaults.object(forKey: Self.horizontalWidthKey) as? NSNumber)?.doubleValue
+        let widthObject = defaults.object(forKey: Self.horizontalWidthKey)
+        let storedWidth = (widthObject as? NSNumber)?.doubleValue
         self.init(
             orientation: orientation,
-            horizontalWidth: storedWidth ?? Self.defaultHorizontalWidth
+            horizontalWidth: widthObject == nil ? Self.defaultHorizontalWidth : (storedWidth ?? Self.invalidHorizontalWidth),
+            showPinyinInPanel: Self.strictBool(defaults.object(forKey: Self.showPinyinKey))
         )
     }
 
+    /// Swift `as? Bool` 会接受 NSNumber(1)；先核对 CF 类型身份才能严格区分。
+    public static func strictBool(_ object: Any?) -> Bool {
+        guard let number = object as? NSNumber,
+              CFGetTypeID(number) == CFBooleanGetTypeID() else { return false }
+        return number.boolValue
+    }
+
     private static func normalizedWidth(_ raw: Double) -> Double {
-        guard raw.isFinite else { return defaultHorizontalWidth }
+        guard raw.isFinite else { return invalidHorizontalWidth }
         return min(max(raw, minimumHorizontalWidth), maximumHorizontalWidth)
     }
 }

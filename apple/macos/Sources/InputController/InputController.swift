@@ -94,6 +94,24 @@ public final class InputController: IMKInputController {
         )
     }
 
+    /// IMK 在主线程请求菜单；NSMenu/NSMenuItem 不跨隔离域传递。
+    public override func menu() -> NSMenu! {
+        let menu = NSMenu()
+        let preferences = NSMenuItem(title: "偏好设置…", action: #selector(openPreferences(_:)), keyEquivalent: "")
+        preferences.target = self
+        menu.addItem(preferences)
+        return menu
+    }
+
+    @objc private func openPreferences(_ sender: Any?) {
+        let panel = self.panel
+        MainActor.assumeIsolated {
+            // 清除旧 click/AX；Raw 组合仍可能有效，不能提前刷新偏好快照。
+            panel.hide(preserveComposition: true)
+            PreferencesWindowController.shared.showWindow()
+        }
+    }
+
     deinit {
         NotificationCenter.default.removeObserver(self)
     }

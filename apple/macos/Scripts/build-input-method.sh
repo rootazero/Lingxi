@@ -231,7 +231,9 @@ bash "${VERIFIER}" --emit-manifest --bundle "${APP_DIR}" --manifest "${APP_DIR}/
 # ---------------------------------------------------------------------------
 if [[ "${DO_SIGN}" -eq 1 ]]; then
   step "ad-hoc 签名"
-  codesign --force --sign - --timestamp=none "${APP_DIR}" >/dev/null \
+  # 固定 4 KiB 页：与链接器签名一致，去签名后 Mach-O 头字节不变，manifest 的
+  # executableUnsignedSha256 才能在签名后复核（默认 16 KiB 页会改动头部 2 字节）。
+  codesign --force --sign - --timestamp=none --pagesize 4096 "${APP_DIR}" >/dev/null \
     || fail "codesign 失败"
   codesign --verify --strict "${APP_DIR}" \
     || fail "签名校验失败"

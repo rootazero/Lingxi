@@ -22,7 +22,7 @@ final class CandidateRowChainTests: XCTestCase {
     }
 
     func testBatchEndIsNotRowEnd() throws {
-        // 第一行七项正好280，随后38个窄项仍未占满下一行。
+        // 第一行七项正好280，随后九项一行；批尾两项尚不足完整行。
         let source = items(Array(repeating: 40, count: 7) + Array(repeating: 1, count: 50))
         var value = chain()
         try value.append(RowBatch(start: 0, total: 57, items: Array(source.prefix(45)), hasMore: true))
@@ -31,7 +31,7 @@ final class CandidateRowChainTests: XCTestCase {
         XCTAssertNil(value.viewport(start: 7, highlight: 44, expanded: false))
         XCTAssertEqual(value.nextUnread, 45)
         try value.append(RowBatch(start: 45, total: 57, items: Array(source.suffix(12)), hasMore: false))
-        XCTAssertEqual(value.row(containing: 44), ConfirmedCandidateRow(start: 7, end: 52))
+        XCTAssertEqual(value.row(containing: 44), ConfirmedCandidateRow(start: 43, end: 52))
         XCTAssertEqual(value.row(containing: 56), ConfirmedCandidateRow(start: 52, end: 57))
         XCTAssertEqual(value.nextUnread, 57)
     }
@@ -39,8 +39,8 @@ final class CandidateRowChainTests: XCTestCase {
     func testCapacityConfirmsRowWhileHasMore() throws {
         var value = chain(width: 800)
         try value.append(RowBatch(start: 0, total: 46, items: items(Array(repeating: 1, count: 45)), hasMore: true))
-        XCTAssertEqual(value.row(containing: 44), ConfirmedCandidateRow(start: 0, end: 45))
-        XCTAssertEqual(value.viewport(start: 0, highlight: 44, expanded: false)?.items.count, 45)
+        XCTAssertEqual(value.row(containing: 44), ConfirmedCandidateRow(start: 36, end: 45))
+        XCTAssertEqual(value.viewport(start: 36, highlight: 44, expanded: false)?.items.count, 9)
         XCTAssertNil(value.row(containing: 45))
         XCTAssertEqual(value.nextUnread, 45)
     }
@@ -49,7 +49,7 @@ final class CandidateRowChainTests: XCTestCase {
         let source = items(Array(repeating: 1, count: 44) + [840, 20])
         var value = chain(width: 800)
         try value.append(RowBatch(start: 0, total: 46, items: Array(source.prefix(45)), hasMore: true))
-        XCTAssertEqual(value.row(containing: 43), ConfirmedCandidateRow(start: 0, end: 44))
+        XCTAssertEqual(value.row(containing: 43), ConfirmedCandidateRow(start: 36, end: 44))
         XCTAssertNil(value.row(containing: 44))
         XCTAssertEqual(value.nextUnread, 45)
         try value.append(RowBatch(start: 45, total: 46, items: [source[45]], hasMore: false))
@@ -76,14 +76,14 @@ final class CandidateRowChainTests: XCTestCase {
     }
 
     func testExpandedViewportContainsOnlyWholeRows() throws {
-        // 五行分别为10/10/10/10/6项，合46；只显示前四整行。
+        // 每行最多九项，46项成为五个九项完整行与一项尾行；只显示前五行。
         let source = items(Array(repeating: 28, count: 46))
         var value = chain()
         try append(source, to: &value)
         let view = try XCTUnwrap(value.viewport(start: 0, highlight: 39, expanded: true, items: Array(source.prefix(45))))
-        XCTAssertEqual(view.rows, (0..<4).map { ConfirmedCandidateRow(start: UInt32($0 * 10), end: UInt32(($0 + 1) * 10)) })
-        XCTAssertEqual(view.items.map(\.absoluteIndex), Array(0..<40).map(UInt32.init))
-        XCTAssertNil(value.viewport(start: 0, highlight: 40, expanded: true, items: Array(source.prefix(45))))
+        XCTAssertEqual(view.rows, (0..<5).map { ConfirmedCandidateRow(start: UInt32($0 * 9), end: UInt32(($0 + 1) * 9)) })
+        XCTAssertEqual(view.items.map(\.absoluteIndex), Array(0..<45).map(UInt32.init))
+        XCTAssertNil(value.viewport(start: 0, highlight: 45, expanded: true, items: Array(source.prefix(45))))
         XCTAssertNil(value.viewport(start: 1, highlight: 1, expanded: true, items: Array(source.prefix(45))))
         XCTAssertNil(value.viewport(start: 0, highlight: 10, expanded: false, items: Array(source.prefix(45))))
     }

@@ -68,6 +68,9 @@ public struct VisibleCandidateSnapshot: Equatable, Sendable {
     public let absoluteIndices: [UInt32]
     /// 当帧高亮候选的**绝对**下标（无候选或未高亮时为 0）。
     public let highlight: UInt32
+    /// 横排按实际绘制行分组；竖排用一个组表示当前九项页。
+    /// nil 仅供旧调用方使用单一可见页，正式面板会绑定实际布局。
+    public let numberedRows: [[UInt32]]?
 
     public init(
         activation: UInt64,
@@ -76,7 +79,8 @@ public struct VisibleCandidateSnapshot: Equatable, Sendable {
         candidateRevision: UInt64,
         layoutRevision: UInt64,
         absoluteIndices: [UInt32],
-        highlight: UInt32
+        highlight: UInt32,
+        numberedRows: [[UInt32]]? = nil
     ) {
         self.activation = activation
         self.handleIdentity = handleIdentity
@@ -85,6 +89,7 @@ public struct VisibleCandidateSnapshot: Equatable, Sendable {
         self.layoutRevision = layoutRevision
         self.absoluteIndices = absoluteIndices
         self.highlight = highlight
+        self.numberedRows = numberedRows
     }
 }
 
@@ -112,12 +117,26 @@ extension VisibleCandidateSnapshot {
         )
     }
 
-    /// 从可见集合派生 ``CandidateSelectionPayload``；slot 0..<9 对应绝对下标
-    /// `absoluteIndices[slot]`。slot 越界或绝对集合为空 ⇒ `nil`。
+    /// 用实际绘制行补齐数字键语义，保持原可见集合与身份不变。
+    public func bindingNumberedRows(_ rows: [[UInt32]]) -> VisibleCandidateSnapshot {
+        VisibleCandidateSnapshot(activation: activation, handleIdentity: handleIdentity,
+            generation: generation, candidateRevision: candidateRevision, layoutRevision: layoutRevision,
+            absoluteIndices: absoluteIndices, highlight: highlight, numberedRows: rows)
+    }
+
+    /// slot 0..<9 只选高亮所在横排行（竖排当前页）；不足 k 项返回 nil，绝不跨行。
     public func payload(forSlot slot: UInt8) -> CandidateSelectionPayload? {
-        let index = Int(slot)
-        guard slot < 9, index < absoluteIndices.count else { return nil }
-        return payload(forAbsolute: absoluteIndices[index])
+        let rows = numberedRows ?? [absoluteIndices]
+        guard slot < 9, rows.flatMap({ $0 }) == absoluteIndices,
+              numberedRows == nil || rows.allSatisfy({ !$0.isEmpty && $0.count <= 9 }),
+              let row = rows.first(where: { $0.contains(highlight) }), Int(slot) < row.count else { return nil }
+        return payload(forAbsolute: row[Int(slot)])
+    }
+
+    /// 数字键不存在对应候选时仍消费，但不调用上屏管线。
+    public func selectSlot(_ slot: UInt8, select: (CandidateSelectionPayload) -> Bool) -> Bool {
+        guard let payload = payload(forSlot: slot) else { return true }
+        return select(payload)
     }
 
     /// 高亮行（可见集合中等于 `highlight` 的项）派生的 payload；高亮不在可见集合

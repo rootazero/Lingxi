@@ -68,7 +68,7 @@ final class CandidateLayoutTests: XCTestCase {
             spacing: 0
         )
         XCTAssertEqual(rows.count, 1)
-        XCTAssertEqual(rows[0], Array(0..<10).map { UInt32($0) })
+        XCTAssertEqual(rows[0], Array(0..<9).map { UInt32($0) })
     }
 
     func testRowLimitFiveProducesAtMostFiveRows() {

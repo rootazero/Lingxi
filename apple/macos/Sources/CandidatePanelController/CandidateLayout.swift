@@ -90,8 +90,10 @@ public struct CandidateLayoutItem: Equatable, Sendable {
 /// 只按输入顺序与绝对下标输出视图层需要的分组/窗口。文本测量与 AppKit 截断
 /// 由 Task 4 负责。
 public enum CandidateLayoutEngine {
-    /// Swift 一次切片/视口的候选容量；也是单行安全上限，不是固定行长。
+    /// Swift 一次切片/视口的候选容量，不是单行容量。
     public static let maximumCandidateWindow = 45
+    /// 数字键 1–9 对应行内序号；宽度仍可让一行更早结束。
+    public static let maximumCandidatesPerRow = 9
     /// 横排收起行数。
     public static let collapsedRows = 1
     /// 横排展开行数。
@@ -103,7 +105,7 @@ public enum CandidateLayoutEngine {
     ///
     /// 规则：
     /// - 每行的宽度 = 各候选测量宽度之和 + 相邻候选间的 `spacing`；
-    /// - 只有「加入后超过可用宽度」才换行，恰好等于可用宽度允许同放；
+    /// - 加入后超过可用宽度或行内已有 9 项时换行，未满 9 项时恰好等宽允许同放；
     /// - 单个候选本身宽于可用宽度时仍独占一行（由 Task 4 尾部省略），不会被丢弃；
     /// - 最多返回 `rowLimit` 行，超出的候选不显示；
     /// - 返回值为各候选的**绝对下标**，顺序与输入一致、不重复。
@@ -152,7 +154,7 @@ public enum CandidateLayoutEngine {
     /// 全量参考与跨批次行链共用同一个前向 greedy 断行条件。
     static func startsNewHorizontalRow(count: Int, width: Double, itemWidth: Double,
                                        availableWidth: Double, spacing: Double) -> Bool {
-        count > 0 && (count >= maximumCandidateWindow || width + spacing + itemWidth > availableWidth)
+        count > 0 && (count >= maximumCandidatesPerRow || width + spacing + itemWidth > availableWidth)
     }
 
     /// 宽度比较的舍入容差（logical point）：`max(1e-9, 量级 × ulpOfOne × 64)`。

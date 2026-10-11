@@ -357,8 +357,7 @@ public final class InputController: IMKInputController {
             }
             return runNavigation(navigation, delta: delta, visible: visible, nowMs: nowMs, client: client)
         case let .candidateSlot(slot, _):
-            guard let payload = visible.payload(forSlot: slot) else { return true }
-            return selectCandidate(payload: payload)
+            return visible.selectSlot(slot) { selectCandidate(payload: $0) }
         case .candidateCollapse, .candidateExpand, .passthrough,
              .char, .backspace, .space, .enter, .escape, .select,
              .moveSelection, .movePage, .reset:

@@ -3,9 +3,8 @@ import AppKit
 import RustHostBridge
 import XCTest
 
-/// T5 条件 C1 / C2（2026-10-07 spec §6）：编号列只由**真实** total 决定，
-/// 不以 `UInt32.max` 或 batch 推断伪造；metrics 不可得时 L1 列整批稳定、
-/// 测绘共用同一 W，缺字体度量不 NaN→0。
+/// 保留真实 total 校验覆盖；候选 UI 编号列现按行内 / 页内 1–9 固定。
+/// metrics 不可得时 L1 列也单数字稳定，测绘共用同一 W，缺字体度量不 NaN→0。
 final class StableNumberColumnTotalTests: XCTestCase {
     private let spacing = 6.0
 
@@ -35,7 +34,7 @@ final class StableNumberColumnTotalTests: XCTestCase {
         XCTAssertNil(StableNumberMetrics.layoutTotal(knownTotal: nil, windowStart: 0, count: -1, hasMore: false))
     }
 
-    // MARK: - C1 controller：total 边界 9/10/99/100，前批与尾批同 W
+    // MARK: - controller：total 边界 9/10/99/100，前批与尾批仍为同一单数字 W
 
     @MainActor
     func testControllerColumnBoundedByKnownTotalAtDigitBoundaries() throws {
@@ -45,39 +44,40 @@ final class StableNumberColumnTotalTests: XCTestCase {
         var widths: [UInt32: Double] = [:]
         for total: UInt32 in [9, 10, 99, 100] {
             view.candidateTotal = total
-            let expected = try XCTUnwrap(StableNumberMetrics.measure(total: total, font: font, scale: scale))
+            let expected = try XCTUnwrap(StableNumberMetrics.measure(total: 9, font: font, scale: scale))
             var start: UInt32 = 0
             repeat {
                 let count = min(45, Int(total - start))
                 let snapshot = Self.batch(start: start, count: count, hasMore: start + UInt32(count) < total)
                 let column = view.resolveNumberColumn(for: snapshot)
-                XCTAssertEqual(column.metrics, expected, "total=\(total) start=\(start)：W 只随真实 total")
+                XCTAssertEqual(column.metrics, expected, "total=\(total) start=\(start)：W 不随全局序号变化")
                 XCTAssertEqual(column.width, expected.columnWidth)
                 // 最大合法标签放得下。
                 XCTAssertLessThanOrEqual(
-                    Self.labelWidth(StableNumberMetrics.label(absolute: total - 1), font: font) + spacing,
+                    Self.labelWidth(StableNumberMetrics.label(absolute: 8), font: font) + spacing,
                     column.width
                 )
                 start += UInt32(count)
             } while start < total
             widths[total] = expected.columnWidth
         }
-        // 位数边界：9→10、99→100 才变宽；不再被 hasMore 逼成 10 位。
-        XCTAssertLessThan(try XCTUnwrap(widths[9]), try XCTUnwrap(widths[10]))
-        XCTAssertLessThan(try XCTUnwrap(widths[99]), try XCTUnwrap(widths[100]))
+        // 全局位数变化不再改变行内 / 页内编号列宽。
+        XCTAssertEqual(try XCTUnwrap(widths[9]), try XCTUnwrap(widths[10]))
+        XCTAssertEqual(try XCTUnwrap(widths[99]), try XCTUnwrap(widths[100]))
         let tenDigits = try XCTUnwrap(StableNumberMetrics.measure(total: UInt32.max, font: font, scale: scale))
         XCTAssertLessThan(try XCTUnwrap(widths[100]), tenDigits.columnWidth, "有真实 total 不得用 u32 上界")
     }
 
-    /// 未注入 total 的非尾批不得伪造 `UInt32.max`：走 L1 整批列。
+    /// 未知 total 也能测量真实的 1–9 标签，不伪造全局 total。
     @MainActor
     func testControllerUnknownTotalWithMoreDoesNotFabricateMax() throws {
         let view = CandidateListView()
         let snapshot = Self.batch(start: 0, count: 45, hasMore: true)
         let column = view.resolveNumberColumn(for: snapshot)
-        XCTAssertNil(column.metrics, "未知 total 不得构造稳定 metrics")
-        let expected = (1...45).map { Self.labelWidth("\($0).", font: view.theme.font) }.max()! + spacing
-        XCTAssertEqual(column.width, expected, accuracy: 1e-9)
+        let expected = try XCTUnwrap(StableNumberMetrics.measure(total: 9, font: view.theme.font,
+            scale: Double(NSScreen.main?.backingScaleFactor ?? 1)))
+        XCTAssertEqual(column.metrics, expected, "未知 total 仍使用行内单数字度量")
+        XCTAssertEqual(column.width, expected.columnWidth, accuracy: 1e-9)
     }
 
     // MARK: - C2：nil metrics 的 L1 列整批稳定、测绘同 W
@@ -93,8 +93,8 @@ final class StableNumberColumnTotalTests: XCTestCase {
         let layout = view.layout(for: snapshot, column: column)
         XCTAssertFalse(layout.cells.isEmpty, "metrics 不可用仍保留可选择的 L1 候选")
         XCTAssertLessThan(layout.cells.count, 10, "fixture：收起可见子集只有一位编号")
-        let expected = (1...45).map { Self.labelWidth("\($0).", font: view.theme.font) }.max()! + spacing
-        XCTAssertEqual(column.width, expected, accuracy: 1e-9, "L1 列来自整批而非可见子集")
+        let expected = (1...9).map { Self.labelWidth("\($0).", font: view.theme.font) }.max()! + spacing
+        XCTAssertEqual(column.width, expected, accuracy: 1e-9, "L1 列来自所有合法行内标签而非可见子集")
         let items = view.layoutItems(for: snapshot, column: column)
         let textWidth = Double(("原创" as NSString).size(withAttributes: [.font: view.theme.font]).width)
         for item in items {

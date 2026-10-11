@@ -135,13 +135,16 @@ public final class CandidatePanelController {
     }
 
     /// 当前可见快照（Task 8）；隐藏后为 nil，旧 mouse / AX payload 不再可派发。
-    public var visibleSnapshot: VisibleCandidateSnapshot? { lastVisible }
+    public var visibleSnapshot: VisibleCandidateSnapshot? {
+        guard let visible = lastVisible, let layout = listView.currentLayout() else { return nil }
+        return visible.bindingNumberedRows(layout.numberedRows)
+    }
 
     /// 只把字体与几何的纯值送到宿主队列；AppKit 对象不进入测量闭包。
     public func navigationMeasurement(total: UInt32) -> CandidateNavigationMeasurement? {
         beginCompositionIfNeeded()
         let scale = Double(lastAnchor?.targetScreen?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1)
-        guard let metrics = StableNumberMetrics.measure(total: total, font: theme.font, scale: scale) else { return nil }
+        guard let metrics = StableNumberMetrics.measureCandidateNumbers(font: theme.font, scale: scale) else { return nil }
         return CandidateNavigationMeasurement(fontName: theme.font.fontName, fontSize: Double(theme.font.pointSize),
             numberMetrics: metrics, availableWidth: layoutPreferences.horizontalWidth - Double(theme.contentInsets.left + theme.contentInsets.right),
             spacing: Double(CandidateListView.horizontalSpacing), scale: scale)
@@ -434,7 +437,7 @@ final class CandidateListView: NSView {
     var visibleSnapshot: VisibleCandidateSnapshot? {
         didSet { needsDisplay = true }
     }
-    /// T5 全表稳定编号度量（Task 8）。
+    /// 导航与绘制共享的行内 / 页内单数字编号度量。
     var numberMetrics: StableNumberMetrics? {
         didSet { needsDisplay = true }
     }
@@ -505,11 +508,8 @@ final class CandidateListView: NSView {
         var metrics: StableNumberMetrics?
     }
 
-    /// 解析当前帧的编号列（spec §6）。
-    ///
-    /// 真实 total 可得（注入的 ``candidateTotal`` 或 `hasMore == false` 的尾批）且字体度量
-    /// 可用时用全表稳定 metrics；否则退 L1：以**整批**标签、编号同一 attributes 测出
-    /// 一次列宽，测量与绘制共用，缺字体度量时用同字体安全上界，不 NaN→0。
+    /// 解析行内 / 页内编号列：统一测量 1–9，total 未知也不会扩大列宽。
+    /// 字体度量不可用时用相同九个标签走 L1 上界兜底，测绘共用一次列宽。
     func resolveNumberColumn(for snapshot: FrameSnapshot) -> NumberColumn {
         resolveNumberColumn(for: snapshot, metrics: numberMetrics ?? stableNumberMetrics(for: snapshot))
     }
@@ -519,8 +519,8 @@ final class CandidateListView: NSView {
         if let metrics {
             return NumberColumn(width: metrics.columnWidth, metrics: metrics)
         }
-        let labels = snapshot.candidates.indices.map { offset in
-            numberLabel(snapshot.windowStart &+ UInt32(offset))
+        let labels = (0..<CandidateLayoutEngine.maximumCandidatesPerRow).map {
+            StableNumberMetrics.label(absolute: UInt32($0))
         }
         let attributes = numberAttributes(color: theme.annotationColor)
         let width = StableNumberMetrics.legacyColumnWidth(
@@ -544,9 +544,8 @@ final class CandidateListView: NSView {
 
     /// 把帧内候选映射为布局项。
     ///
-    /// **全表稳定序号列宽（2026-10-07 spec §6，Task 5）**：列宽只由真实全表
-    /// `total`、字体与 scale 决定（`StableNumberMetrics`），同 revision 内不随
-    /// batch / slice 变化。L1 旧路径时单元格 = 整批同一列宽 + 正文，与绘制扣减一致。
+    /// 行内 / 页内单数字列宽只由字体与 scale 决定，不随 total 或 batch 变化。
+    /// L1 兜底时也共用九个标签的列宽 + 正文，与绘制扣减一致。
     func layoutItems(for snapshot: FrameSnapshot, column: NumberColumn) -> [CandidateLayoutItem] {
         if let metrics = column.metrics {
             let fontName = theme.font.fontName
@@ -571,16 +570,10 @@ final class CandidateListView: NSView {
         }
     }
 
-    /// 当前帧的全表稳定编号度量；真实 total 未知或字体度量不可用时为 `nil`（回退 L1）。
+    /// 与导航行链相同的 1–9 字体度量；不可用时回退 L1。
     func stableNumberMetrics(for snapshot: FrameSnapshot) -> StableNumberMetrics? {
-        guard let total = StableNumberMetrics.layoutTotal(
-            knownTotal: candidateTotal,
-            windowStart: snapshot.windowStart,
-            count: snapshot.candidates.count,
-            hasMore: snapshot.hasMore
-        ) else { return nil }
         let scale = Double(window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1)
-        return StableNumberMetrics.measure(total: total, font: theme.font, scale: scale)
+        return StableNumberMetrics.measureCandidateNumbers(font: theme.font, scale: scale)
     }
 
     // MARK: 绘制
@@ -627,7 +620,7 @@ final class CandidateListView: NSView {
                 NSBezierPath(roundedRect: cell.frame.insetBy(dx: -2, dy: 0), xRadius: 4, yRadius: 4).fill()
             }
             drawNumberLabel(
-                numberLabel(cell.absoluteIndex),
+                layout.numberLabel(forAbsolute: cell.absoluteIndex) ?? "",
                 at: NSPoint(x: cell.frame.minX, y: cell.frame.minY),
                 color: theme.annotationColor
             )
@@ -671,10 +664,6 @@ final class CandidateListView: NSView {
         if message?.isEmpty == false { top += theme.baseLine }
         if !preeditText.isEmpty { top += theme.baseLine }
         return top
-    }
-
-    private func numberLabel(_ absolute: UInt32) -> String {
-        StableNumberMetrics.label(absolute: absolute)
     }
 
     /// 把绝对下标映射回候选文本（`windowStart` 之后的偏移）。
@@ -726,7 +715,7 @@ final class CandidateListView: NSView {
             return layout.cells.compactMap { cell -> CandidateAccessibilityElement? in
                 guard let payload = visible.payload(forAbsolute: cell.absoluteIndex) else { return nil }
                 let element = CandidateAccessibilityElement(panel: panel, payload: payload)
-                element.setAccessibilityLabel("\(numberLabel(cell.absoluteIndex)) \(text(for: cell.absoluteIndex))")
+                element.setAccessibilityLabel("\(layout.numberLabel(forAbsolute: cell.absoluteIndex) ?? "") \(text(for: cell.absoluteIndex))")
                 element.setAccessibilitySelected(cell.absoluteIndex == visible.highlight)
                 element.setAccessibilityFrame(screenRect(for: cell.frame))
                 return element
@@ -736,7 +725,7 @@ final class CandidateListView: NSView {
         return layout.cells.map { cell in
             let element = NSAccessibilityElement()
             element.setAccessibilityRole(.staticText)
-            element.setAccessibilityLabel("\(numberLabel(cell.absoluteIndex)) \(text(for: cell.absoluteIndex))")
+            element.setAccessibilityLabel("\(layout.numberLabel(forAbsolute: cell.absoluteIndex) ?? "") \(text(for: cell.absoluteIndex))")
             element.setAccessibilitySelected(cell.absoluteIndex == snapshot.highlight)
             element.setAccessibilityFrame(screenRect(for: cell.frame))
             element.setAccessibilityParent(self)

@@ -115,6 +115,13 @@ public struct StableNumberMetrics: Equatable, Sendable {
         )
     }
 
+    /// 横排行内 / 竖排页内 1–9 的共享单数字列；不随 total、视口或切片变化。
+    /// 导航行链与渲染必须共同使用此入口，不能各自根据当前批次计算位数。
+    @MainActor
+    public static func measureCandidateNumbers(font: NSFont, scale: Double) -> StableNumberMetrics? {
+        measure(total: UInt32(CandidateLayoutEngine.maximumCandidatesPerRow), font: font, scale: scale)
+    }
+
     /// 编号列使用的**真实**全表 total（spec §3 / §6）；无法确定时返回 `nil`，绝不伪造。
     ///
     /// - `knownTotal`（T7 `CandidateSliceSnapshot.total` 经 T8 按 candidate revision 注入）

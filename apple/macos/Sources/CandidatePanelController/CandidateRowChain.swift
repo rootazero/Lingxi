@@ -100,7 +100,7 @@ public struct CandidateRowChain: Equatable, Sendable {
             unfinishedWidth = unfinished.isEmpty ? item.width : unfinishedWidth + spacing + item.width
             unfinished.append(item)
             nextUnread = item.absoluteIndex + 1 // 已证明 index < total <= UInt32.max。
-            if unfinished.count == CandidateLayoutEngine.maximumCandidateWindow {
+            if unfinished.count == CandidateLayoutEngine.maximumCandidatesPerRow {
                 confirmUnfinished(end: nextUnread)
             }
         }

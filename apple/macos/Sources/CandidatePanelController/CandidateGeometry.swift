@@ -179,6 +179,25 @@ public struct CandidatePanelLayout: Equatable, Sendable {
         self.cells = cells
     }
 
+    /// 编号与数字键共同消费实际绘制的分组；竖排九项视口视作一页。
+    public var numberedRows: [[UInt32]] {
+        if orientation == .vertical { return cells.isEmpty ? [] : [cells.map(\.absoluteIndex)] }
+        var rows: [[UInt32]] = []
+        var previousRow: Int?
+        for cell in cells {
+            if previousRow != cell.row { rows.append([]); previousRow = cell.row }
+            rows[rows.count - 1].append(cell.absoluteIndex)
+        }
+        return rows
+    }
+
+    /// 标签按行内（竖排页内）位置生成，绝对下标仅用于候选身份。
+    public func numberLabel(forAbsolute absoluteIndex: UInt32) -> String? {
+        guard let row = numberedRows.first(where: { $0.contains(absoluteIndex) }),
+              let slot = row.firstIndex(of: absoluteIndex) else { return nil }
+        return "\(slot + 1)."
+    }
+
     /// 当前高亮是否落在可见单元格中（用于断言局部视口确实把高亮带入可见区域）。
     public var highlightVisible: Bool {
         cells.contains { $0.absoluteIndex == highlight }
@@ -233,6 +252,8 @@ public enum CandidatePanelLayoutEngine {
         let rightEdge = Double(origin.x) + contentWidth
         let tolerance = CandidateLayoutEngine.widthTolerance(max(contentWidth, viewport.availableWidth))
         for (localRow, row) in viewport.rows.enumerated() {
+            guard row.end > row.start,
+                  row.end - row.start <= UInt32(CandidateLayoutEngine.maximumCandidatesPerRow) else { return empty }
             // 与行链同序累加 `(used + spacing) + width`，不另起一套求和次序。
             var used = 0.0
             let y = Double(origin.y) + Double(localRow) * (metrics.baseLine + metrics.itemSpacing)

@@ -1,3 +1,11 @@
+/// 候选行打包模式（Task 4）。
+public enum CandidateRowPacking: Equatable, Sendable {
+    /// 收起态贪心打包：从左到右累加，超宽则换行。
+    case greedy
+    /// 展开态 span 网格：每项占据 ceil(width/columnWidth) 列，钳 1…columns。
+    case spanGrid(columns: Int, columnWidth: Double)
+}
+
 /// 一次拥有型候选切片；批次边界不是行边界。
 public struct RowBatch: Equatable, Sendable {
     public let start: UInt32
@@ -51,6 +59,7 @@ public struct CandidateRowChain: Equatable, Sendable {
     public let layoutRevision: UInt64
     public let availableWidth: Double
     public let spacing: Double
+    public let packing: CandidateRowPacking
     public private(set) var nextUnread: UInt32 = 0
 
     private var total: UInt32?
@@ -59,11 +68,12 @@ public struct CandidateRowChain: Equatable, Sendable {
     private var unfinishedWidth: Double = 0
     private var recentItems: [CandidateLayoutItem] = []
 
-    public init(candidateRevision: UInt64, layoutRevision: UInt64, availableWidth: Double, spacing: Double) {
+    public init(candidateRevision: UInt64, layoutRevision: UInt64, availableWidth: Double, spacing: Double, packing: CandidateRowPacking = .greedy) {
         self.candidateRevision = candidateRevision
         self.layoutRevision = layoutRevision
         self.availableWidth = availableWidth
         self.spacing = spacing
+        self.packing = packing
     }
 
     /// 文本保留量的保守计数（含 recent 与 unfinished 的重叠）。
@@ -90,10 +100,22 @@ public struct CandidateRowChain: Equatable, Sendable {
 
         total = batch.total
         for item in batch.items {
-            if CandidateLayoutEngine.startsNewHorizontalRow(
-                count: unfinished.count, width: unfinishedWidth, itemWidth: item.width,
-                availableWidth: availableWidth, spacing: spacing
-            ) {
+            let shouldStartNewRow: Bool
+            switch packing {
+            case .greedy:
+                shouldStartNewRow = CandidateLayoutEngine.startsNewHorizontalRow(
+                    count: unfinished.count, width: unfinishedWidth, itemWidth: item.width,
+                    availableWidth: availableWidth, spacing: spacing
+                )
+            case .spanGrid(let columns, let columnWidth):
+                let currentSpan = unfinished.reduce(0) { total, item in
+                    total + CandidateGridPacking.span(itemWidth: item.width, columnWidth: columnWidth, columns: columns)
+                }
+                let itemSpan = CandidateGridPacking.span(itemWidth: item.width, columnWidth: columnWidth, columns: columns)
+                shouldStartNewRow = !unfinished.isEmpty && (currentSpan + itemSpan > columns)
+            }
+
+            if shouldStartNewRow {
                 // 此项是 lookahead，确认前一行后保留为新行首，不丢弃/不重复读取。
                 confirmUnfinished(end: item.absoluteIndex)
             }
@@ -145,9 +167,16 @@ public struct CandidateRowChain: Equatable, Sendable {
         guard let last = rows.last, highlight >= start, highlight < last.end else { return nil }
         let visible = Array(items.prefix(count))
         // 重取文本也必须遵守同一测绘输入，不能用旧边界隐藏一次新的换行。
-        let packed = CandidateLayoutEngine.horizontalRows(
-            items: visible, availableWidth: availableWidth, rowLimit: rowLimit, spacing: spacing
-        )
+        let packed: [[UInt32]]
+        switch packing {
+        case .greedy:
+            packed = CandidateLayoutEngine.horizontalRows(
+                items: visible, availableWidth: availableWidth, rowLimit: rowLimit, spacing: spacing
+            )
+        case .spanGrid(let columns, let columnWidth):
+            let spanRows = CandidateGridPacking.rows(visible, columns: columns, columnWidth: columnWidth)
+            packed = spanRows.map { row in row.map { $0.absoluteIndex } }
+        }
         guard packed == rows.map({ Array($0.start..<$0.end) }) else { return nil }
         return CandidateViewport(start: start, highlight: highlight, rows: rows, items: visible,
                                  candidateRevision: candidateRevision, layoutRevision: layoutRevision,

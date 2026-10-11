@@ -46,10 +46,10 @@ public struct CandidateNavigationResult: Equatable, Sendable {
 ///   与清链，不主动探测 Rust。
 /// - 维护 ``CandidateRowChain``（T6）：用 Rust T7 切片喂入链，链自行按行边界
 ///   确认；协调器不重做横向分行。
-/// - 提供 ``navigate(delta:snapshot:expanded:preservingViewport:measure:)`` 与
+/// - 提供 ``navigate(delta:snapshot:expanded:measure:)`` 与
 ///   ``reconcile(highlight:snapshot:expanded:measure:)`` 两个公开入口；
 ///   顶 / 底边界返回 nil，stale 抛错；调用方均按「消费但无客户端写入」处理。
-/// - `setView(start:viewportStart,highlight:rowStart)` 严格**不做 45 对齐**：Rust
+/// - `setView(start:rowStart,highlight:rowStart)` 严格**不做 45 对齐**：Rust
 ///   按窗口语义返回帧；面板绘制使用 Rust 返回的 `windowStart`，不再额外拉回 45。
 ///
 /// ## 队列
@@ -191,8 +191,6 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
     /// 横排导航：`delta == +1` 推进到下一行首，`-1` 回退到上一行首。
     ///
     /// 顶 / 底边界返回 nil，过期快照抛 staleSnapshot；调用方消费但不写客户端。
-    /// `preservingViewport` 仅供横排展开的 `[` / `]` 行步进：可见区内只移动高亮，
-    /// 越界才滚动；默认仍把目标行置顶，保留 `=` / `-` 等旧导航语义。
     ///
     /// - Returns: 新一行首对应的 `setView` 结果 + 派生的 viewport；顶/底边界 ⇒ `nil`。
     /// - Throws: ``CandidateNavigationError`` 任一子类。
@@ -200,7 +198,6 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
         delta: Int16,
         snapshot: VisibleCandidateSnapshot,
         expanded: Bool,
-        preservingViewport: Bool = false,
         measure: @Sendable (CandidateItem, UInt32) throws -> CandidateLayoutItem
     ) throws -> CandidateNavigationResult? {
         try validateConfigured()
@@ -251,26 +248,8 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
         guard targetIndex < chain.confirmedRows.count else { return nil }
 
         let targetRow = chain.confirmedRows[targetIndex]
-        var start = targetRow.start
-        if expanded, preservingViewport, let last = lastResult,
-           last.frame.generation == generation,
-           let firstIndex = chain.confirmedRows.firstIndex(where: { $0.start == last.viewport.start }) {
-            if last.viewport.rows.contains(targetRow) {
-                // 当前五行内只改高亮；Rust 的窗口起点与绘制视口同步保持。
-                start = last.viewport.start
-            } else if targetIndex > firstIndex {
-                // 目标行落在下方：通常只下滚一行，把它放在第五行。
-                var firstVisible = max(firstIndex + 1, targetIndex - CandidateLayoutEngine.expandedRows + 1)
-                // 极窄候选可能让五行超过 45 项；只显示整行，保证目标仍在 FFI 帧内。
-                while targetRow.end - chain.confirmedRows[firstVisible].start > UInt32(CandidateLayoutEngine.maximumCandidateWindow) {
-                    firstVisible += 1
-                }
-                start = chain.confirmedRows[firstVisible].start
-            }
-            // 目标在视口之上：用目标行作首行（单步即上滚一行）。
-        }
         return try setViewAndBuild(
-            start: start,
+            start: targetRow.start,
             highlight: targetRow.start,
             generation: generation,
             expanded: expanded,
@@ -280,7 +259,7 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
 
     /// 高亮当前行 / 推到含高亮的最近可见行（不变则不调 `setView`）。
     ///
-    /// 与 ``navigate(delta:snapshot:expanded:preservingViewport:measure:)`` 的差别：`reconcile` 不基于
+    /// 与 ``navigate(delta:snapshot:expanded:measure:)`` 的差别：`reconcile` 不基于
     /// 当前行 + delta，而是**直接**把 highlight 所在行设为首行；仅收起且高亮
     /// 已在当前视口首项时不调 `setView`，重建 viewport 后返回。
     ///

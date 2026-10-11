@@ -223,6 +223,159 @@ final class CandidateNavigationTests: XCTestCase {
         XCTAssertEqual(visible.payload(forHighlight: 3), visible.payload(forAbsolute: 3))
     }
 
+    private func step(_ delta: Int16, from result: CandidateNavigationResult,
+                      coordinator: CandidateNavigationCoordinator,
+                      measure: @Sendable (CandidateItem, UInt32) -> CandidateLayoutItem) throws -> CandidateNavigationResult? {
+        try coordinator.navigate(delta: delta,
+            snapshot: snapshot(coordinator, generation: result.frame.generation, highlight: result.viewport.highlight,
+                               indices: result.viewport.items.map(\.absoluteIndex)),
+            expanded: true, preservingViewport: true, measure: measure)
+    }
+
+    func testExpandedLegacyRowActionStillPlacesTargetAtViewportStart() throws {
+        let (_, coordinator) = try fixture()
+        let initial = try XCTUnwrap(coordinator.reconcile(highlight: 0, snapshot: snapshot(coordinator), expanded: true, measure: measure))
+        let next = try XCTUnwrap(coordinator.navigate(delta: 1,
+            snapshot: snapshot(coordinator, generation: initial.frame.generation), expanded: true, measure: measure))
+        XCTAssertEqual(next.viewport.start, 3)
+        XCTAssertEqual(next.viewport.highlight, 3)
+        XCTAssertEqual(next.viewport.rows.count, 5)
+    }
+
+    @MainActor
+    func testCollapsedExpandKeepsViewportStartAndCurrentHighlight() throws {
+        let (_, coordinator) = try fixture()
+        let panel = CandidatePanelController(preferences: CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 420))
+        // 当前高亮并非行首，展开仍应留在首行当前候选。
+        let collapsed = try XCTUnwrap(coordinator.reconcile(highlight: 42,
+            snapshot: snapshot(coordinator, highlight: 42), expanded: false, measure: measure))
+        XCTAssertTrue(panel.expandCandidates())
+        let expanded = try XCTUnwrap(coordinator.navigate(delta: 0,
+            snapshot: snapshot(coordinator, generation: collapsed.frame.generation, highlight: 42),
+            expanded: panel.isExpanded, measure: measure))
+        XCTAssertEqual(expanded.viewport.start, collapsed.viewport.start)
+        XCTAssertEqual(expanded.viewport.highlight, 42)
+        XCTAssertEqual(expanded.viewport.rows.count, 5)
+    }
+
+    func testExpandedDownMovesHighlightWithinFiveRowsThenScrollsOneRow() throws {
+        let (_, coordinator) = try fixture()
+        var result = try XCTUnwrap(coordinator.reconcile(highlight: 0, snapshot: snapshot(coordinator), expanded: true, measure: measure))
+        let starts = result.viewport.rows.map(\.start)
+        XCTAssertEqual(starts, [0, 3, 4, 5, 8]) // 变宽 / 超宽行。
+        for target in starts.dropFirst() {
+            result = try XCTUnwrap(step(1, from: result, coordinator: coordinator, measure: measure))
+            XCTAssertEqual(result.viewport.start, 0)
+            XCTAssertEqual(result.viewport.highlight, target)
+            XCTAssertEqual(result.frame.windowStart, 0)
+            XCTAssertEqual(result.frame.highlight, target)
+        }
+        result = try XCTUnwrap(step(1, from: result, coordinator: coordinator, measure: measure))
+        XCTAssertEqual(result.viewport.start, 3)
+        XCTAssertEqual(result.viewport.highlight, 11)
+        XCTAssertEqual(result.viewport.rows.last?.start, 11)
+    }
+
+    func testExpandedLastRowDownIsNoOpWithoutSetView() throws {
+        let (backend, coordinator) = try fixture(count: 14)
+        var result = try XCTUnwrap(coordinator.reconcile(highlight: 0, snapshot: snapshot(coordinator), expanded: true, measure: measure))
+        for target: UInt32 in [3, 4, 5, 8, 11] {
+            result = try XCTUnwrap(step(1, from: result, coordinator: coordinator, measure: measure))
+            XCTAssertEqual(result.viewport.highlight, target)
+        }
+        let trace = backend.trace
+        XCTAssertNil(try step(1, from: result, coordinator: coordinator, measure: measure))
+        XCTAssertEqual(coordinator.lastResult, result)
+        XCTAssertEqual(backend.trace, trace)
+    }
+
+    func testExpandedUpWithinViewportDoesNotScrollThenScrollsAboveTop() throws {
+        let (_, coordinator) = try fixture()
+        var result = try XCTUnwrap(coordinator.reconcile(highlight: 0, snapshot: snapshot(coordinator), expanded: true, measure: measure))
+        for _ in 0..<5 { result = try XCTUnwrap(step(1, from: result, coordinator: coordinator, measure: measure)) }
+        XCTAssertEqual(result.viewport.start, 3)
+        for target: UInt32 in [8, 5, 4, 3] {
+            result = try XCTUnwrap(step(-1, from: result, coordinator: coordinator, measure: measure))
+            XCTAssertEqual(result.viewport.start, 3)
+            XCTAssertEqual(result.viewport.highlight, target)
+        }
+        result = try XCTUnwrap(step(-1, from: result, coordinator: coordinator, measure: measure))
+        XCTAssertEqual(result.viewport.start, 0)
+        XCTAssertEqual(result.viewport.highlight, 0)
+        XCTAssertEqual(result.viewport.rows.first?.start, 0)
+    }
+
+    @MainActor
+    func testExpandedFirstRowUpAllowsCollapseWithoutMovingHighlight() throws {
+        let (backend, coordinator) = try fixture()
+        let panel = CandidatePanelController(preferences: CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 420))
+        XCTAssertTrue(panel.expandCandidates())
+        let result = try XCTUnwrap(coordinator.reconcile(highlight: 1, snapshot: snapshot(coordinator, highlight: 1), expanded: true, measure: measure))
+        let trace = backend.trace
+        XCTAssertNil(try step(-1, from: result, coordinator: coordinator, measure: measure))
+        XCTAssertEqual(backend.trace, trace)
+        XCTAssertTrue(panel.collapseCandidates())
+        let collapsed = try XCTUnwrap(coordinator.navigate(delta: 0,
+            snapshot: snapshot(coordinator, generation: result.frame.generation, highlight: 1),
+            expanded: panel.isExpanded, measure: measure))
+        XCTAssertFalse(panel.isExpanded)
+        XCTAssertEqual(collapsed.viewport.start, 0)
+        XCTAssertEqual(collapsed.viewport.highlight, 1)
+        XCTAssertEqual(collapsed.viewport.rows.count, 1)
+    }
+
+    @MainActor
+    func testVerticalBracketsRemainUnconsumedAndDoNotExpand() {
+        let panel = CandidatePanelController(preferences: CandidateLayoutPreferences(orientation: .vertical, horizontalWidth: 420))
+        XCTAssertFalse(panel.expandCandidates())
+        XCTAssertFalse(panel.collapseCandidates())
+        XCTAssertFalse(panel.isExpanded)
+    }
+
+    func testExpandedRowSteppingAcross45SliceBoundaryAndBack() throws {
+        let (backend, coordinator) = try fixture(count: 100)
+        var result = try XCTUnwrap(coordinator.reconcile(highlight: 41, snapshot: snapshot(coordinator, highlight: 41), expanded: true, measure: measure))
+        for target: UInt32 in [44, 47, 50, 53] {
+            result = try XCTUnwrap(step(1, from: result, coordinator: coordinator, measure: measure))
+            XCTAssertEqual(result.viewport.start, 41)
+            XCTAssertEqual(result.viewport.highlight, target)
+        }
+        result = try XCTUnwrap(step(1, from: result, coordinator: coordinator, measure: measure))
+        XCTAssertEqual(result.viewport.start, 44)
+        XCTAssertEqual(result.viewport.highlight, 56)
+        XCTAssertEqual(result.viewport.rows.last?.start, 56)
+        XCTAssertTrue(backend.trace.contains("query:45:45"))
+        for _ in 0..<5 { result = try XCTUnwrap(step(-1, from: result, coordinator: coordinator, measure: measure)) }
+        XCTAssertEqual(result.viewport.start, 41)
+        XCTAssertEqual(result.viewport.highlight, 41)
+        XCTAssertEqual(result.viewport.items.map(\.absoluteIndex), Array(UInt32(41)..<56))
+        XCTAssertFalse(backend.trace.contains("process"))
+    }
+
+    func testExpandedRowSteppingHonors45ItemViewportCapacity() throws {
+        let (_, coordinator) = try fixture(count: 100)
+        // 每行 20 项：45 项切片只能容纳两整行，不能为了五行切掉半行或藏高亮。
+        let narrow: @Sendable (CandidateItem, UInt32) -> CandidateLayoutItem = { item, index in
+            CandidateLayoutItem(absoluteIndex: index, text: item.text, width: 5, keySpan: item.keySpan)
+        }
+        try coordinator.configure(availableWidth: 100, spacing: 0)
+        var result = try XCTUnwrap(coordinator.reconcile(highlight: 0, snapshot: snapshot(coordinator), expanded: true, measure: narrow))
+        XCTAssertEqual(result.viewport.rows.map(\.start), [0, 20])
+        result = try XCTUnwrap(step(1, from: result, coordinator: coordinator, measure: narrow))
+        XCTAssertEqual(result.viewport.start, 0)
+        XCTAssertEqual(result.viewport.highlight, 20)
+        result = try XCTUnwrap(step(1, from: result, coordinator: coordinator, measure: narrow))
+        XCTAssertEqual(result.viewport.start, 20)
+        XCTAssertEqual(result.viewport.highlight, 40)
+        XCTAssertEqual(result.viewport.rows.last?.start, 40)
+        XCTAssertLessThanOrEqual(result.viewport.items.count, 45)
+        result = try XCTUnwrap(step(-1, from: result, coordinator: coordinator, measure: narrow))
+        XCTAssertEqual(result.viewport.start, 20)
+        result = try XCTUnwrap(step(-1, from: result, coordinator: coordinator, measure: narrow))
+        XCTAssertEqual(result.viewport.start, 0)
+        XCTAssertEqual(result.viewport.highlight, 0)
+    }
+
     func testLegacyBindingsAndModifiersPreserved() {
         func normalize(_ key: UInt16, _ modifiers: KeyModifiers = [], _ chars: String? = nil) -> SemanticEvent {
             KeyEventNormalizer.normalize(KeyStroke(keyCode: key, modifiers: modifiers, charactersIgnoringModifiers: chars), hasComposition: true, nowMs: 9)

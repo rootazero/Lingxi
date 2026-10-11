@@ -287,9 +287,10 @@ public final class InputController: IMKInputController {
     /// ``SemanticEvent/candidateExpand``，**必须**在 bridge 之前截获：它们没有
     /// `LX_EV_*` 标签，任何情况下都不得调用 `RustHostBridge.process`（reviewer 转交项 a）。
     ///
-    /// 消费规则（Task 4）：
-    /// - 仅当面板处于**横排**且状态确实会变化时才消费（收起需已展开，展开需已收起）；
-    /// - 竖排、或状态不变（重复按同一键）时**交还**，返回 `false`；
+    /// 消费规则：
+    /// - 横排收起时 `]` 展开；展开后 `[` / `]` 在五行视口内逐行移动，越界才滚动；
+    /// - 最后一行 `]` 不动但消费，整个列表第一行 `[` 收起；stale 不收起、不重放；
+    /// - 竖排、或收起时 `[` **交还**，返回 `false`；
     /// - 无论是否消费，都不提交文本或改写 marked text。
     ///
     /// 展开 / 收起只更新候选显示；必要时 query / setView 补整行，不写客户端。
@@ -306,9 +307,10 @@ public final class InputController: IMKInputController {
            let visible = MainActor.assumeIsolated({ panel.visibleSnapshot }) {
             let nowMs = Self.monotonicMilliseconds()
             let client = hostContext.sync { session?.client }
-            var moved = false
+            // 只有成功判定顶界（result == nil）才允许收起；stale / 测量失败不冒充顶界。
+            var moved = true
             _ = runNavigation(navigation, delta: directive == .expand ? 1 : -1, visible: visible,
-                              nowMs: nowMs, client: client, moved: { moved = $0 })
+                              nowMs: nowMs, client: client, preservingViewport: true, moved: { moved = $0 })
             guard directive == .collapse, !moved else { return true }
             // 首行再按 `[`：收起并让视口回到含高亮的行。
         }
@@ -374,6 +376,7 @@ public final class InputController: IMKInputController {
         visible: VisibleCandidateSnapshot,
         nowMs: UInt64,
         client: (any IMKTextInput)?,
+        preservingViewport: Bool = false,
         moved: ((Bool) -> Void)? = nil
     ) -> Bool {
         let panel = self.panel
@@ -391,7 +394,7 @@ public final class InputController: IMKInputController {
         do {
             let result = try hostContext.sync {
                 try navigation.navigate(delta: delta, snapshot: visible, expanded: expanded,
-                                        measure: Self.measure(using: measurement))
+                                        preservingViewport: preservingViewport, measure: Self.measure(using: measurement))
             }
             moved?(result != nil)
             if let result {

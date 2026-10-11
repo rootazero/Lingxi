@@ -55,6 +55,9 @@ public final class InputController: IMKInputController {
     /// 面板与协调器上下文（Task 8）；session 变化时由 ``setSessionContext`` 同步。
     private var panelContext: CandidatePanelContext?
     private var navigationMeasurement: CandidateNavigationMeasurement?
+    /// Task 2：当前会话是否已接受过含非空候选的帧（供 normalize 判定 bracket 路由）。
+    /// 应用含非空 candidates 的帧时置真；hide / deactivate / 切 client / 空候选帧置假。
+    private var hasAcceptedCandidates: Bool = false
 
     public override init!(server: IMKServer!, delegate: Any!, client: Any!) {
         // IMK 在主线程构造控制器；面板因此可以在主线程创建。
@@ -104,6 +107,7 @@ public final class InputController: IMKInputController {
     }
 
     @objc private func openPreferences(_ sender: Any?) {
+        hostContext.sync { hasAcceptedCandidates = false }
         let panel = self.panel
         MainActor.assumeIsolated {
             // 清除旧 click/AX；Raw 组合仍可能有效，不能提前刷新偏好快照。
@@ -275,10 +279,17 @@ public final class InputController: IMKInputController {
         }
 
         let nowMs = Self.monotonicMilliseconds()
-        let hasComposition = hostContext.sync { session?.hasComposition ?? false }
+        let senderClient = sender as? any IMKTextInput
+        let (hasComposition, hasCandidates) = hostContext.sync {
+            guard let senderClient, let currentClient = session?.client, currentClient === senderClient else {
+                return (false, false)
+            }
+            return (session?.hasComposition ?? false, hasAcceptedCandidates)
+        }
         let semantic = KeyEventNormalizer.normalize(
             event,
             hasComposition: hasComposition,
+            hasCandidates: hasCandidates,
             nowMs: nowMs
         )
 
@@ -305,23 +316,35 @@ public final class InputController: IMKInputController {
     /// ``SemanticEvent/candidateExpand``，**必须**在 bridge 之前截获：它们没有
     /// `LX_EV_*` 标签，任何情况下都不得调用 `RustHostBridge.process`（reviewer 转交项 a）。
     ///
-    /// 消费规则（Task 4）：
-    /// - 仅当面板处于**横排**且状态确实会变化时才消费（收起需已展开，展开需已收起）；
-    /// - 竖排、或状态不变（重复按同一键）时**交还**，返回 `false`；
-    /// - 无论是否消费，都不提交文本或改写 marked text。
-    ///
-    /// 展开 / 收起只更新候选显示；必要时 query / setView 补整行，不写客户端。
+    /// 消费与行动分离：只要当前镜像仍有候选就消费；只有横排且可见快照仍匹配
+    /// activation / handleIdentity / generation / candidateRevision / layoutRevision 时才行动。
+    /// stale 或无可见快照、以及竖排事件，均只消费而不触及面板状态。
     ///
     /// - Returns: 是否消费该按键。
     private func handlePanelDirective(_ directive: CandidatePanelDirective) -> Bool {
-        // 面板为 @MainActor：在 IMK 已处于主线程的回调中同步求值。
         let panel = self.panel
-        // 已展开的横排：`]` 进入下一行；`[` 回到上一行，已在首行时收起。
-        let horizontalExpanded = MainActor.assumeIsolated {
-            panel.isExpanded && panel.layoutPreferences.orientation == .horizontal
+        let visible = MainActor.assumeIsolated { panel.visibleSnapshot }
+        let (hasCandidates, activation, handleIdentity, generation, candidateRevision, layoutRevision) = hostContext.sync {
+            (hasAcceptedCandidates, currentActivation, navigation?.handleIdentity,
+             lastAppliedGeneration, lastAppliedCandidateRevision, lastAppliedLayoutRevision)
         }
-        if horizontalExpanded, let navigation,
-           let visible = MainActor.assumeIsolated({ panel.visibleSnapshot }) {
+        let visibleIsCurrent = visible.map {
+            $0.activation == activation &&
+            $0.handleIdentity == handleIdentity &&
+            $0.generation == generation &&
+            $0.candidateRevision == candidateRevision &&
+            $0.layoutRevision == layoutRevision
+        } ?? false
+        let orientation = MainActor.assumeIsolated { panel.layoutPreferences.orientation }
+        let decision = CandidatePanelDirectiveRouting.decision(
+            hasCandidates: hasCandidates,
+            orientation: orientation,
+            visibleIsCurrent: visibleIsCurrent
+        )
+        guard decision.consumed else { return false }
+        guard decision.mayAct else { return true }
+        let horizontalExpanded = MainActor.assumeIsolated { panel.isExpanded }
+        if horizontalExpanded, let navigation, let visible {
             let nowMs = Self.monotonicMilliseconds()
             let client = hostContext.sync { session?.client }
             var moved = false
@@ -330,17 +353,18 @@ public final class InputController: IMKInputController {
             guard directive == .collapse, !moved else { return true }
             // 首行再按 `[`：收起并让视口回到含高亮的行。
         }
-        let consumed = MainActor.assumeIsolated {
+        let actionChanged = MainActor.assumeIsolated {
             switch directive {
             case .collapse: return panel.collapseCandidates()
             case .expand: return panel.expandCandidates()
             }
         }
-        if consumed, let navigation, let visible = MainActor.assumeIsolated({ panel.visibleSnapshot }) {
+        if actionChanged, let navigation, let visible = MainActor.assumeIsolated({ panel.visibleSnapshot }) {
             _ = runNavigation(navigation, delta: 0, visible: visible, nowMs: Self.monotonicMilliseconds(),
                               client: hostContext.sync { session?.client })
         }
-        return consumed
+        // 有候选的 directive 无论 action 是否改变都已由上面的 decision 消费。
+        return true
     }
 
     /// 横排候选导航 / 选择键（Task 8）入口：`.candidateRow` / `.candidateSlot`。
@@ -439,6 +463,9 @@ public final class InputController: IMKInputController {
         guard accepted else { return }
         let policy = SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure())
         guard let client else { return }
+        hostContext.sync {
+            hasAcceptedCandidates = policy.panelShowsCompositionText && !frame.candidates.isEmpty && session?.client === client
+        }
         let cursor = cursorRect(for: client, markedLength: (frame.markedText as NSString).length)
         let showsComposition = policy.panelShowsCompositionText
         let panel = self.panel
@@ -549,6 +576,7 @@ public final class InputController: IMKInputController {
         // 引擎复位（activate / deactivate / 错误帧）必须显式清显示基线，避免旧世代残留。
         frameGate.resetDisplay()
         navigation?.invalidateCandidates()
+        hasAcceptedCandidates = false
     }
 
     /// 应用一个有效帧（§7.1：先 commit，再把 Pending/Raw 写为 marked text）。
@@ -560,6 +588,10 @@ public final class InputController: IMKInputController {
         bridge?.setLearningEnabled(policy.learningEnabled)
 
         guard let client else { return }
+
+        hostContext.sync {
+            hasAcceptedCandidates = policy.panelShowsCompositionText && !frame.candidates.isEmpty && session?.client === client
+        }
 
         // 1) 提交是**唯一**写文档通道（§7.1）。Committed 预编辑段绝不走 setMarkedText。
         if let commit = frame.commit, !commit.isEmpty {
@@ -603,7 +635,11 @@ public final class InputController: IMKInputController {
         let panel = self.panel
         guard showsComposition, !frame.candidates.isEmpty else {
             MainActor.assumeIsolated { panel.hide() }
-            hostContext.sync { navigation?.hide() }
+            hostContext.sync {
+                navigation?.hide()
+                // Task 2：隐藏候选或空候选帧时清除已接受候选标记。
+                hasAcceptedCandidates = false
+            }
             return
         }
         guard let navigation, let bridge else { return }
@@ -644,7 +680,7 @@ public final class InputController: IMKInputController {
                 numberMetrics: values.numberMetrics, client: client)
         } catch {
             // 不生成零宽占位或以 FFI 的 45 项冒充可见集合。
-            MainActor.assumeIsolated { panel.hide() }
+            MainActor.assumeIsolated { panel.hide(preserveComposition: true) }
         }
     }
 

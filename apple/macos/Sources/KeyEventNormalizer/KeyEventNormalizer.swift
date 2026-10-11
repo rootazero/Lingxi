@@ -43,6 +43,7 @@ public enum KeyEventNormalizer {
     public static func normalize(
         _ event: NSEvent,
         hasComposition: Bool,
+        hasCandidates: Bool,
         nowMs: UInt64
     ) -> SemanticEvent {
         let stroke = KeyStroke(
@@ -50,7 +51,7 @@ public enum KeyEventNormalizer {
             modifiers: KeyModifiers(event.modifierFlags),
             charactersIgnoringModifiers: event.charactersIgnoringModifiers
         )
-        return normalize(stroke, hasComposition: hasComposition, nowMs: nowMs)
+        return normalize(stroke, hasComposition: hasComposition, hasCandidates: hasCandidates, nowMs: nowMs)
     }
 
     /// 纯决策核心。
@@ -58,9 +59,13 @@ public enum KeyEventNormalizer {
     /// - Parameter hasComposition: 当前会话是否存在 marked text / 候选。
     ///   数字与 `-`/`=` 只在有组成时才映射为 `Select`/`MovePage`；
     ///   越界与否由 Rust 判定，宿主的「未消费则交还」规则见 §6.3。
+    /// - Parameter hasCandidates: 当前会话是否存在非空候选列表。
+    ///   `[`/`]` 只在有候选时才映射为 `candidateCollapse`/`candidateExpand`；
+    ///   无候选时必须交还，不得进入 Rust 组成路径（Task 2）。
     public static func normalize(
         _ stroke: KeyStroke,
         hasComposition: Bool,
+        hasCandidates: Bool,
         nowMs: UInt64
     ) -> SemanticEvent {
         // 1) 导航键优先于 handedBack 门处理。
@@ -98,15 +103,15 @@ public enum KeyEventNormalizer {
             break
         }
 
-        // 3.5) 候选窗私有快捷键（spec §5）。
+        // 3.5) 候选窗私有快捷键（spec §5 / Task 2）。
         //      Tab 只移动高亮（复用既有 `moveSelection` 路径，不选择、不提交）；
-        //      `[` / `]` 只在有组成时收成/展开面板。
+        //      `[` / `]` 只在有**候选**时收起/展开面板（Task 2：keyCode 优先于 chars）。
         //
         //      修饰策略：Cmd/Ctrl/Option/Fn 已在第 2 步交还；此处只再挡 Shift/CapsLock。
         //      Tab 要求**严格无修饰**（Shift+Tab 即交还，不得移动高亮）。
         //
         //      `[` / `]` 必须在此先于第 6 步 Char 处理：它们是无修饰可打印 ASCII，
-        //      若无组成时落到 Char 会被误送入 Rust 组成路径；按 spec 「无组成交还」
+        //      若无候选时落到 Char 会被误送入 Rust 组成路径；按 Task 2 「无候选交还」
         //      返回 passthrough，故 `[` / `]` 永不作为普通字符进入 Rust。
         //      方向无关：本函数不接收布局方向，横/竖排取舍交给面板。
         switch stroke.keyCode {
@@ -115,7 +120,7 @@ public enum KeyEventNormalizer {
             return hasComposition ? .moveSelection(delta: 1, nowMs: nowMs) : .passthrough
         case KeyCode.leftBracket, KeyCode.rightBracket:
             guard stroke.modifiers.isDisjoint(with: textModifiers) else { return .passthrough }
-            guard hasComposition else { return .passthrough }
+            guard hasCandidates else { return .passthrough }
             return stroke.keyCode == KeyCode.leftBracket
                 ? .candidateCollapse
                 : .candidateExpand

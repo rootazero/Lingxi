@@ -225,7 +225,7 @@ final class CandidateNavigationTests: XCTestCase {
 
     func testLegacyBindingsAndModifiersPreserved() {
         func normalize(_ key: UInt16, _ modifiers: KeyModifiers = [], _ chars: String? = nil) -> SemanticEvent {
-            KeyEventNormalizer.normalize(KeyStroke(keyCode: key, modifiers: modifiers, charactersIgnoringModifiers: chars), hasComposition: true, nowMs: 9)
+            KeyEventNormalizer.normalize(KeyStroke(keyCode: key, modifiers: modifiers, charactersIgnoringModifiers: chars), hasComposition: true, hasCandidates: true, nowMs: 9)
         }
         XCTAssertEqual(normalize(24, [], "="), .candidateRow(delta: 1, nowMs: 9))
         XCTAssertEqual(normalize(27, [], "-"), .candidateRow(delta: -1, nowMs: 9))

@@ -291,26 +291,28 @@ public final class CandidatePanelController {
     // MARK: - 展开 / 收起（§4.1）
 
     /// 该指令在当前布局/状态下是否可被面板消费（§5）。
+    /// 只观察当前仍有可见候选的面板快照；程序化展开/收起不走此入口。
     public func directiveIsConsumable(_ directive: CandidatePanelDirective) -> Bool {
         CandidatePanelDirectiveRouting.consumes(
             directive,
             orientation: layoutPreferences.orientation,
-            isExpanded: isExpanded
+            isExpanded: isExpanded,
+            hasCandidates: lastVisible != nil && !(lastFrame?.candidates.isEmpty ?? true)
         )
     }
 
-    /// 收起横排候选面板。返回是否消费了对应指令（`false` 表示应把事件交还给系统）。
+    /// 收起横排候选面板。返回是否改变了面板状态。
     @discardableResult
     public func collapseCandidates() -> Bool {
-        guard directiveIsConsumable(.collapse) else { return false }
+        guard layoutPreferences.orientation == .horizontal, isExpanded else { return false }
         isExpanded = false
         return true
     }
 
-    /// 展开横排候选面板。返回是否消费了对应指令。
+    /// 展开横排候选面板。返回是否改变了面板状态。
     @discardableResult
     public func expandCandidates() -> Bool {
-        guard directiveIsConsumable(.expand) else { return false }
+        guard layoutPreferences.orientation == .horizontal, !isExpanded else { return false }
         isExpanded = true
         return true
     }

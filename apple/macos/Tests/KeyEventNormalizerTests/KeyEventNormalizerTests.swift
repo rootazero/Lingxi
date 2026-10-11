@@ -52,9 +52,10 @@ final class KeyEventNormalizerTests: XCTestCase {
 
     private func normalize(
         _ input: KeyStroke,
-        composition: Bool = false
+        composition: Bool = false,
+        candidates: Bool = false
     ) -> SemanticEvent {
-        KeyEventNormalizer.normalize(input, hasComposition: composition, nowMs: now)
+        KeyEventNormalizer.normalize(input, hasComposition: composition, hasCandidates: candidates, nowMs: now)
     }
 
     // MARK: - §6.2 行 3：无修饰普通可打印字符 → Char
@@ -266,18 +267,18 @@ final class KeyEventNormalizerTests: XCTestCase {
         XCTAssertEqual(normalize(stroke(KC.tab)), .passthrough)
     }
 
-    /// 有组成、无修饰的 `[` → 宿主私有 candidateCollapse。
+    /// 有组成、有候选、无修饰的 `[` → 宿主私有 candidateCollapse。
     func testLeftBracketCollapsesWithComposition() {
         XCTAssertEqual(
-            normalize(stroke(KC.leftBracket, chars: "["), composition: true),
+            normalize(stroke(KC.leftBracket, chars: "["), composition: true, candidates: true),
             .candidateCollapse
         )
     }
 
-    /// 有组成、无修饰的 `]` → 宿主私有 candidateExpand。
+    /// 有组成、有候选、无修饰的 `]` → 宿主私有 candidateExpand。
     func testRightBracketExpandsWithComposition() {
         XCTAssertEqual(
-            normalize(stroke(KC.rightBracket, chars: "]"), composition: true),
+            normalize(stroke(KC.rightBracket, chars: "]"), composition: true, candidates: true),
             .candidateExpand
         )
     }
@@ -298,8 +299,8 @@ final class KeyEventNormalizerTests: XCTestCase {
 
     /// 方向无关性：归一化器没有方向输入，横/竖排下私有事件取值完全一致。
     func testBracketShortcutsAreOrientationIndependent() {
-        let collapse = normalize(stroke(KC.leftBracket, chars: "["), composition: true)
-        let expand = normalize(stroke(KC.rightBracket, chars: "]"), composition: true)
+        let collapse = normalize(stroke(KC.leftBracket, chars: "["), composition: true, candidates: true)
+        let expand = normalize(stroke(KC.rightBracket, chars: "]"), composition: true, candidates: true)
         XCTAssertEqual(collapse, .candidateCollapse)
         XCTAssertEqual(expand, .candidateExpand)
         // 竖排中面板忽略这两个事件并交还；归一化层不因此改变输出。
@@ -307,6 +308,7 @@ final class KeyEventNormalizerTests: XCTestCase {
             KeyEventNormalizer.normalize(
                 stroke(KC.rightBracket, chars: "]"),
                 hasComposition: true,
+                hasCandidates: true,
                 nowMs: now
             ),
             .candidateExpand
@@ -506,9 +508,122 @@ final class KeyEventNormalizerTests: XCTestCase {
 
     func testNowMsIsInjectedIntoEveryEvent() {
         let other: UInt64 = 99
-        let char = KeyEventNormalizer.normalize(stroke(KC.a, chars: "a"), hasComposition: false, nowMs: other)
+        let char = KeyEventNormalizer.normalize(stroke(KC.a, chars: "a"), hasComposition: false, hasCandidates: false, nowMs: other)
         XCTAssertEqual(char, .char(0x61, nowMs: other))
-        let backspace = KeyEventNormalizer.normalize(stroke(KC.backspace), hasComposition: false, nowMs: other)
+        let backspace = KeyEventNormalizer.normalize(stroke(KC.backspace), hasComposition: false, hasCandidates: false, nowMs: other)
         XCTAssertEqual(backspace, .backspace(nowMs: other))
+    }
+
+    // MARK: - Task 2: Bracket keys consume only with candidates
+
+    /// Bracket keyCode (33/30) wins over characters when hasCandidates=true.
+    func testBracketKeyCodeWinsOverCharacters() {
+        // keyCode 33 (leftBracket) with various chars → candidateCollapse when hasCandidates
+        XCTAssertEqual(
+            normalize(stroke(KC.leftBracket, chars: "["), candidates: true),
+            .candidateCollapse
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.leftBracket, chars: "【"), candidates: true),
+            .candidateCollapse,
+            "keyCode 33 with full-width char should still map to collapse"
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.leftBracket, chars: "】"), candidates: true),
+            .candidateCollapse,
+            "keyCode 33 with mismatched full-width char should still map to collapse"
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.leftBracket, chars: nil), candidates: true),
+            .candidateCollapse,
+            "keyCode 33 with nil chars should still map to collapse"
+        )
+
+        // keyCode 30 (rightBracket) with various chars → candidateExpand when hasCandidates
+        XCTAssertEqual(
+            normalize(stroke(KC.rightBracket, chars: "]"), candidates: true),
+            .candidateExpand
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.rightBracket, chars: "【"), candidates: true),
+            .candidateExpand,
+            "keyCode 30 with full-width char should still map to expand"
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.rightBracket, chars: "】"), candidates: true),
+            .candidateExpand,
+            "keyCode 30 with mismatched full-width char should still map to expand"
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.rightBracket, chars: nil), candidates: true),
+            .candidateExpand,
+            "keyCode 30 with nil chars should still map to expand"
+        )
+    }
+
+    /// Without candidates, brackets must passthrough regardless of composition or chars.
+    func testBracketWithoutCandidatesPassesThrough() {
+        // No candidates, hasComposition=true, ASCII brackets → passthrough
+        XCTAssertEqual(
+            normalize(stroke(KC.leftBracket, chars: "["), composition: true, candidates: false),
+            .passthrough,
+            "ASCII [ without candidates should passthrough even with composition"
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.rightBracket, chars: "]"), composition: true, candidates: false),
+            .passthrough,
+            "ASCII ] without candidates should passthrough even with composition"
+        )
+
+        // No candidates, hasComposition=false, ASCII brackets → passthrough
+        XCTAssertEqual(
+            normalize(stroke(KC.leftBracket, chars: "["), composition: false, candidates: false),
+            .passthrough
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.rightBracket, chars: "]"), composition: false, candidates: false),
+            .passthrough
+        )
+
+        // No candidates, full-width brackets → passthrough (not .char)
+        XCTAssertEqual(
+            normalize(stroke(KC.leftBracket, chars: "【"), composition: true, candidates: false),
+            .passthrough,
+            "Full-width 【 without candidates should passthrough, not become .char"
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.rightBracket, chars: "】"), composition: true, candidates: false),
+            .passthrough,
+            "Full-width 】 without candidates should passthrough, not become .char"
+        )
+
+        // No candidates, nil chars → passthrough
+        XCTAssertEqual(
+            normalize(stroke(KC.leftBracket, chars: nil), composition: true, candidates: false),
+            .passthrough
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.rightBracket, chars: nil), composition: true, candidates: false),
+            .passthrough
+        )
+    }
+
+    /// Brackets with modifiers must passthrough regardless of candidates.
+    func testBracketWithModifiersPassesThrough() {
+        let modifierSets: [KeyModifiers] = [
+            [.shift], [.capsLock], [.command], [.control], [.option], [.function]
+        ]
+        for modifiers in modifierSets {
+            XCTAssertEqual(
+                normalize(stroke(KC.leftBracket, modifiers: modifiers, chars: "["), candidates: true),
+                .passthrough,
+                "[ with \(modifiers) and candidates should passthrough"
+            )
+            XCTAssertEqual(
+                normalize(stroke(KC.rightBracket, modifiers: modifiers, chars: "]"), candidates: true),
+                .passthrough,
+                "] with \(modifiers) and candidates should passthrough"
+            )
+        }
     }
 }

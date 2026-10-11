@@ -404,9 +404,9 @@ final class CandidatePanelControllerLifecycleTests: XCTestCase {
         let controller = makeController(orientation: .horizontal)
         XCTAssertFalse(controller.isExpanded)
         XCTAssertFalse(controller.directiveIsConsumable(.collapse))
-        XCTAssertTrue(controller.directiveIsConsumable(.expand))
+        XCTAssertFalse(controller.directiveIsConsumable(.expand), "空态不消费 directive")
         XCTAssertFalse(controller.collapseCandidates())
-        XCTAssertTrue(controller.expandCandidates())
+        XCTAssertTrue(controller.expandCandidates(), "程序化 update-only setter 不依赖 visible frame")
         XCTAssertTrue(controller.isExpanded)
     }
 
@@ -418,10 +418,12 @@ final class CandidatePanelControllerLifecycleTests: XCTestCase {
         XCTAssertFalse(controller.isExpanded)
     }
 
-    func testVerticalRejectsBothDirectives() {
+    func testVerticalProgrammaticSettersRejectBothDirectives() {
         let controller = makeController(orientation: .vertical)
+        // No visible candidate snapshot exists here, so the observation API does not consume.
         XCTAssertFalse(controller.directiveIsConsumable(.collapse))
         XCTAssertFalse(controller.directiveIsConsumable(.expand))
+        // Programmatic setters independently reject vertical layout.
         XCTAssertFalse(controller.collapseCandidates())
         XCTAssertFalse(controller.expandCandidates())
         XCTAssertFalse(controller.isExpanded)
@@ -510,26 +512,54 @@ final class CandidatePanelControllerLifecycleTests: XCTestCase {
     }
 }
 
-/// 候选面板指令消费决策（spec §5，reviewer I1）——纯函数负覆盖。
+/// 候选面板指令消费决策（spec §5，Task 2）——纯值层覆盖。
 ///
-/// 竖排、或横排下状态不变的指令一律**不**消费（交还目标应用），且该决策位于
-/// 纯值层，不依赖 `RustHostBridge`。
+/// 消费与行动分离：有候选时横/竖排及重复/边界指令都消费；布局方向和快照新鲜度
+/// 只决定是否允许行动。该决策位于纯值层，不依赖 `RustHostBridge`。
 final class CandidatePanelDirectiveRoutingTests: XCTestCase {
-    func testHorizontalConsumesOnlyStateChangingDirectives() {
-        XCTAssertTrue(CandidatePanelDirectiveRouting.consumes(.expand, orientation: .horizontal, isExpanded: false))
-        XCTAssertFalse(CandidatePanelDirectiveRouting.consumes(.expand, orientation: .horizontal, isExpanded: true))
-        XCTAssertTrue(CandidatePanelDirectiveRouting.consumes(.collapse, orientation: .horizontal, isExpanded: true))
-        XCTAssertFalse(CandidatePanelDirectiveRouting.consumes(.collapse, orientation: .horizontal, isExpanded: false))
+    func testCandidatesConsumeHorizontalDirectivesRegardlessOfStateChange() {
+        XCTAssertTrue(CandidatePanelDirectiveRouting.consumes(.expand, orientation: .horizontal, isExpanded: false, hasCandidates: true))
+        XCTAssertTrue(CandidatePanelDirectiveRouting.consumes(.expand, orientation: .horizontal, isExpanded: true, hasCandidates: true))
+        XCTAssertTrue(CandidatePanelDirectiveRouting.consumes(.collapse, orientation: .horizontal, isExpanded: true, hasCandidates: true))
+        XCTAssertTrue(CandidatePanelDirectiveRouting.consumes(.collapse, orientation: .horizontal, isExpanded: false, hasCandidates: true))
     }
 
-    func testVerticalNeverConsumesEitherDirective() {
-        for expanded in [true, false] {
-            XCTAssertFalse(
-                CandidatePanelDirectiveRouting.consumes(.collapse, orientation: .vertical, isExpanded: expanded)
-            )
-            XCTAssertFalse(
-                CandidatePanelDirectiveRouting.consumes(.expand, orientation: .vertical, isExpanded: expanded)
-            )
+    /// 面板空态的消费观察必须为 false；有可见候选时横/竖排都由生产入口消费，
+    /// 方向与快照新鲜度只决定是否允许 action。
+    func testDecisionSeparatesConsumptionFromAction() {
+        for orientation in [CandidateOrientation.horizontal, .vertical] {
+            for hasCandidates in [false, true] {
+                for visibleIsCurrent in [false, true] {
+                    let decision = CandidatePanelDirectiveRouting.decision(
+                        hasCandidates: hasCandidates,
+                        orientation: orientation,
+                        visibleIsCurrent: visibleIsCurrent
+                    )
+                    XCTAssertEqual(decision.consumed, hasCandidates)
+                    XCTAssertEqual(
+                        decision.mayAct,
+                        hasCandidates && orientation == .horizontal && visibleIsCurrent,
+                        "orientation=\(orientation), candidates=\(hasCandidates), current=\(visibleIsCurrent)"
+                    )
+                }
+            }
+        }
+    }
+
+    func testNoCandidatesNeverConsumesEitherDirective() {
+        for orientation in [CandidateOrientation.horizontal, .vertical] {
+            for expanded in [true, false] {
+                XCTAssertFalse(
+                    CandidatePanelDirectiveRouting.consumes(
+                        .collapse, orientation: orientation, isExpanded: expanded, hasCandidates: false
+                    )
+                )
+                XCTAssertFalse(
+                    CandidatePanelDirectiveRouting.consumes(
+                        .expand, orientation: orientation, isExpanded: expanded, hasCandidates: false
+                    )
+                )
+            }
         }
     }
 }

@@ -482,12 +482,33 @@ public enum CandidatePanelDirectiveRouting {
     public static func consumes(
         _ directive: CandidatePanelDirective,
         orientation: CandidateOrientation,
-        isExpanded: Bool
+        isExpanded: Bool,
+        hasCandidates: Bool
     ) -> Bool {
-        guard orientation == .horizontal else { return false }
-        switch directive {
-        case .collapse: return isExpanded
-        case .expand: return !isExpanded
-        }
+        guard hasCandidates else { return false }
+        guard orientation == .horizontal else { return true }
+        // 消费与可执行状态变化分离：控制器仍决定是否实际展开/收起。
+        _ = isExpanded
+        _ = directive
+        return true
+    }
+
+    /// 纯决策 helper：返回是否消费及是否可执行状态变化（ghost-key 契约）。
+    ///
+    /// - Parameters:
+    ///   - hasCandidates: 是否有候选。
+    ///   - orientation: 当前布局方向。
+    ///   - visibleIsCurrent: 可见快照是否与当前帧的 generation / revision 匹配。
+    /// - Returns:
+    ///   - consumed: 是否消费该按键（无候选时为 `false`）。
+    ///   - mayAct: 是否可执行状态变化或导航（横排 + 有候选 + 可见快照当前时为 `true`）。
+    public static func decision(
+        hasCandidates: Bool,
+        orientation: CandidateOrientation,
+        visibleIsCurrent: Bool
+    ) -> (consumed: Bool, mayAct: Bool) {
+        let consumed = hasCandidates
+        let mayAct = hasCandidates && orientation == .horizontal && visibleIsCurrent
+        return (consumed, mayAct)
     }
 }

@@ -17,6 +17,8 @@
 	<string>6.0</string>
 	<key>CFBundleName</key>
 	<string>Lingxi</string>
+	<key>CFBundleDisplayName</key>
+	<string>灵犀</string>
 	<!-- 输入法是 .app 应用 bundle ⇒ APPL（不是 BNDL；BNDL 用于可加载 bundle，
 	     例如 input method 之外的可插拔组件）。TIS 只把 APPL bundle 当作输入源。 -->
 	<key>CFBundlePackageType</key>
@@ -73,6 +75,8 @@
 		<dict>
 			<key>com.lingxi.inputmethod.TrackA.Hans</key>
 			<dict>
+				<key>tsInputModeLocalizedNameKey</key>
+				<string>灵犀</string>
 				<key>TISInputSourceID</key>
 				<string>com.lingxi.inputmethod.TrackA.Hans</string>
 				<key>TISIntendedLanguage</key>

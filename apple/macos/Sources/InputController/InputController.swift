@@ -1,6 +1,7 @@
 import AppKit
 import CandidatePanelController
 import ClientSession
+import CloudAI
 import Dispatch
 import HostSupport
 import InputMethodKit
@@ -34,6 +35,20 @@ public final class InputController: IMKInputController {
     private let panel: CandidatePanelController
     private let bridge: RustHostBridge?
     private let bridgeError: BridgeError?
+    private let cloudAIService = CloudAIService()
+    private let cloudAISettings = CloudAISettingsStore()
+    private let cloudAIKeychain = CloudAIKeychain()
+    private var cloudAIRequestInFlight = false
+    private var cloudAIPendingSnapshot: CloudAISelectionSnapshot?
+    private var cloudAIObserverIdentity: UInt = 0
+    private static let cloudAICompletionNotification = Notification.Name("LingxiCloudAICompletion")
+    private static let cloudAIOwnerKey = "owner"
+    private static let cloudAIClientIdentityKey = "clientIdentity"
+    private static let cloudAIActivationKey = "activation"
+    private static let cloudAILocationKey = "location"
+    private static let cloudAILengthKey = "length"
+    private static let cloudAIAdjustedTextKey = "adjustedText"
+    private static let cloudAIErrorKey = "error"
 
     private var session: ClientSession?
     /// 会话序号（只在创建 ``ClientSession`` 时递增，仅作 `sessionId`；
@@ -83,6 +98,7 @@ public final class InputController: IMKInputController {
         self.navigation = bridge.map { CandidateNavigationCoordinator(bridge: $0) }
 
         super.init(server: server, delegate: delegate, client: client)
+        cloudAIObserverIdentity = UInt(bitPattern: Unmanaged.passUnretained(self as AnyObject).toOpaque())
 
         // 候选点击（绝对下标）经通知桥接回同一 D1 消费管线（§7.4）。
         // 面板点击只发布 Notification（object = 面板自身），闭包不捕获本控制器，
@@ -98,6 +114,12 @@ public final class InputController: IMKInputController {
             name: CandidatePanelSelection.notificationName,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(cloudAICompleted(_:)),
+            name: Self.cloudAICompletionNotification,
+            object: nil
+        )
         // chevron toggle 同样经通知桥（不捕获本控制器），按 object === panel 过滤。
         NotificationCenter.default.addObserver(
             self,
@@ -110,10 +132,205 @@ public final class InputController: IMKInputController {
     /// IMK 在主线程请求菜单；NSMenu/NSMenuItem 不跨隔离域传递。
     public override func menu() -> NSMenu! {
         let menu = NSMenu()
+        let aiAdjustment = NSMenuItem(
+            title: cloudAIRequestInFlight ? "AI 智能调整处理中…" : "AI 智能调整所选文本…",
+            action: #selector(adjustSelectedText(_:)),
+            keyEquivalent: ""
+        )
+        aiAdjustment.target = self
+        aiAdjustment.isEnabled = !cloudAIRequestInFlight
+        menu.addItem(aiAdjustment)
+        menu.addItem(.separator())
         let preferences = NSMenuItem(title: "偏好设置…", action: #selector(openPreferences(_:)), keyEquivalent: "")
         preferences.target = self
         menu.addItem(preferences)
         return menu
+    }
+
+    private struct CloudAISelectionSnapshot: Sendable {
+        let clientIdentity: UInt
+        let activationToken: UInt64
+        let range: NSRange
+        let originalText: String
+    }
+
+    @objc private func adjustSelectedText(_ sender: Any?) {
+        guard !cloudAIRequestInFlight else { return }
+        let client = hostContext.sync { () -> (any IMKTextInput)? in
+            guard let session, session.isActive else { return nil }
+            return session.client
+        }
+        guard let client else {
+            showCloudAIAlert(title: "无法调整文本", message: "当前没有活动的输入目标。", style: .warning)
+            return
+        }
+
+        let range = client.selectedRange()
+        guard range.location != NSNotFound, range.length > 0,
+              let attributed = client.attributedSubstring(from: range),
+              !attributed.string.isEmpty else {
+            showCloudAIAlert(title: "无法调整文本", message: "请先在当前应用中选中要调整的文本。", style: .warning)
+            return
+        }
+        let originalText = attributed.string
+        let activationToken = hostContext.sync { session?.activationToken ?? 0 }
+        let snapshot = CloudAISelectionSnapshot(
+            clientIdentity: UInt(bitPattern: Unmanaged.passUnretained(client as AnyObject).toOpaque()),
+            activationToken: activationToken,
+            range: range,
+            originalText: originalText
+        )
+
+        let configuration: CloudAIConfiguration
+        do {
+            configuration = try cloudAISettings.load().configuration()
+        } catch let error as CloudAIConfigurationError {
+            showCloudAIAlert(title: "云端 AI 配置错误", message: Self.cloudAIErrorMessage(error), style: .warning)
+            return
+        } catch {
+            showCloudAIAlert(title: "云端 AI 配置错误", message: "Endpoint 或 model 配置无效。", style: .warning)
+            return
+        }
+        let apiKey: String
+        do {
+            guard let storedKey = try cloudAIKeychain.readAPIKey(), !storedKey.isEmpty else {
+                showCloudAIAlert(title: "云端 AI 未配置", message: "请先在偏好设置中保存 Wokey API key。", style: .warning)
+                return
+            }
+            apiKey = storedKey
+        } catch {
+            showCloudAIAlert(title: "云端 AI 未配置", message: "无法从 Keychain 读取 API key。", style: .warning)
+            return
+        }
+
+        cloudAIRequestInFlight = true
+        cloudAIPendingSnapshot = snapshot
+        let ownerIdentity = cloudAIObserverIdentity
+        // 后台只持有 Sendable 的请求值；IMK client 与 self 不跨线程传递。
+        Task.detached(priority: .userInitiated) { [cloudAIService, configuration, apiKey, originalText, snapshot, ownerIdentity] in
+            let adjustedText: String?
+            let errorMessage: String?
+            do {
+                adjustedText = try await cloudAIService.adjust(
+                    configuration: configuration,
+                    apiKey: apiKey,
+                    originalText: originalText
+                )
+                errorMessage = nil
+            } catch {
+                adjustedText = nil
+                errorMessage = error.localizedDescription
+            }
+            let userInfo: [String: Any] = [
+                Self.cloudAIOwnerKey: ownerIdentity,
+                Self.cloudAIClientIdentityKey: snapshot.clientIdentity,
+                Self.cloudAIActivationKey: snapshot.activationToken,
+                Self.cloudAILocationKey: snapshot.range.location,
+                Self.cloudAILengthKey: snapshot.range.length,
+                Self.cloudAIAdjustedTextKey: adjustedText as Any,
+                Self.cloudAIErrorKey: errorMessage as Any
+            ]
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: Self.cloudAICompletionNotification, object: nil, userInfo: userInfo)
+            }
+        }
+    }
+
+    @objc private func cloudAICompleted(_ notification: Notification) {
+        guard let userInfo = notification.userInfo,
+              let owner = userInfo[Self.cloudAIOwnerKey] as? UInt,
+              owner == cloudAIObserverIdentity,
+              let clientIdentity = userInfo[Self.cloudAIClientIdentityKey] as? UInt,
+              let activationToken = userInfo[Self.cloudAIActivationKey] as? UInt64,
+              let location = userInfo[Self.cloudAILocationKey] as? Int,
+              let length = userInfo[Self.cloudAILengthKey] as? Int,
+              let snapshot = cloudAIPendingSnapshot else { return }
+        guard snapshot.clientIdentity == clientIdentity,
+              snapshot.activationToken == activationToken,
+              snapshot.range.location == location,
+              snapshot.range.length == length else { return }
+        if let errorMessage = userInfo[Self.cloudAIErrorKey] as? String {
+            finishCloudAI(.failure(CloudAICompletionError(message: errorMessage)), snapshot: snapshot)
+        } else if let adjustedText = userInfo[Self.cloudAIAdjustedTextKey] as? String {
+            finishCloudAI(.success(adjustedText), snapshot: snapshot)
+        } else {
+            finishCloudAI(.failure(CloudAICompletionError(message: "服务没有返回结果。")), snapshot: snapshot)
+        }
+    }
+
+    private struct CloudAICompletionError: Error, LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    private func finishCloudAI(_ result: Result<String, Error>, snapshot: CloudAISelectionSnapshot) {
+        cloudAIRequestInFlight = false
+        cloudAIPendingSnapshot = nil
+        switch result {
+        case .failure(let error):
+            showCloudAIAlert(title: "云端 AI 调整失败", message: Self.cloudAIErrorMessage(error), style: .warning)
+        case .success(let adjustedText):
+            guard !adjustedText.isEmpty else {
+                showCloudAIAlert(title: "云端 AI 调整失败", message: "服务返回了空文本。", style: .warning)
+                return
+            }
+            let currentClient = hostContext.sync { session?.client }
+            guard let currentClient,
+                  UInt(bitPattern: Unmanaged.passUnretained(currentClient as AnyObject).toOpaque())
+                    == snapshot.clientIdentity,
+                  hostContext.sync({ session?.isActive == true && session?.activationToken == snapshot.activationToken }) else {
+                showCloudAIAlert(title: "云端 AI 结果已放弃", message: "当前输入目标或会话已变化，未替换文本。", style: .warning)
+                return
+            }
+            let currentRange = currentClient.selectedRange()
+            guard NSEqualRanges(currentRange, snapshot.range),
+                  let currentAttributed = currentClient.attributedSubstring(from: currentRange),
+                  currentAttributed.string == snapshot.originalText else {
+                showCloudAIAlert(title: "云端 AI 结果已放弃", message: "选区已变化，未替换文本。", style: .warning)
+                return
+            }
+            currentClient.insertText(adjustedText, replacementRange: snapshot.range)
+            showCloudAIAlert(title: "云端 AI 调整完成", message: "已替换当前选中的文本。", style: .informational)
+        }
+    }
+
+    private func showCloudAIAlert(title: String, message: String, style: NSAlert.Style) {
+        MainActor.assumeIsolated {
+            let alert = NSAlert()
+            alert.alertStyle = style
+            alert.messageText = title
+            alert.informativeText = message
+            alert.addButton(withTitle: "好")
+            alert.runModal()
+        }
+    }
+
+    private static func cloudAIErrorMessage(_ error: Error) -> String {
+        if let error = error as? CloudAIConfigurationError {
+            switch error {
+            case .invalidEndpoint: return "Endpoint 必须是 https URL。"
+            case .emptyModel: return "Model 不能为空。"
+            case .missingAPIKey: return "API key 不能为空。"
+            }
+        }
+        if let error = error as? CloudAIServiceError {
+            switch error {
+            case .missingAPIKey: return "请先保存 API key。"
+            case .httpStatus(let status): return "服务返回 HTTP \(status)。"
+            case .transport(let detail): return "网络请求失败：\(detail)"
+            case .invalidResponse: return "服务返回了无法解析的 JSON。"
+            case .emptyResponse: return "服务返回了空文本。"
+            case .invalidRequest: return "请求无法构造。"
+            case .invalidConfiguration(let configurationError): return cloudAIErrorMessage(configurationError)
+            }
+        }
+        if let error = error as? CloudAIKeychainError {
+            switch error {
+            case .unavailable: return "无法访问 macOS Keychain。"
+            case .unexpectedData: return "Keychain 中的 API key 格式无效。"
+            }
+        }
+        return "发生了未知错误。"
     }
 
     @objc private func openPreferences(_ sender: Any?) {

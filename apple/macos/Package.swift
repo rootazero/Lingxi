@@ -63,6 +63,9 @@ let package = Package(
         // 候选主题与纯值几何/选择映射（不依赖 AppKit 的部分可纯测试）。
         .target(name: "CandidatePanelController", dependencies: ["RustHostBridge", "HostSupport"]),
 
+        // 云端 AI 协议、配置与 Keychain 封装；不含 AppKit，不联网测试。
+        .target(name: "CloudAI"),
+
         // IMK 输入控制器：归一化 → 消费判定 → 状态机（§5/§6.3）。
         .target(
             name: "InputController",
@@ -72,7 +75,8 @@ let package = Package(
                 "ClientSession",
                 "RustHostBridge",
                 "RustHostBridgeFFI",
-                "CandidatePanelController"
+                "CandidatePanelController",
+                "CloudAI"
             ]
         ),
 
@@ -87,6 +91,8 @@ let package = Package(
             dependencies: ["InputMethodServer"],
             exclude: ["Info.plist", "Localization"]
         ),
+
+        .testTarget(name: "CloudAITests", dependencies: ["CloudAI"]),
 
         // 纯 Swift 测试：归一化全矩阵、生命周期决策、安全输入与执行上下文。
         .testTarget(name: "KeyEventNormalizerTests", dependencies: ["KeyEventNormalizer", "HostSupport"]),

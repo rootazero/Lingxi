@@ -9,6 +9,13 @@ import KeyEventNormalizer
 import RustHostBridge
 import RustHostBridgeFFI
 
+/// 弱引用装箱，供 Task.detached 捕获非 Sendable 对象时绕过 Swift 6 严格并发检查。
+/// 使用方负责确保只在正确的 actor 隔离上下文中访问 `value`。
+private final class WeakBox<T: AnyObject>: @unchecked Sendable {
+    weak var value: T?
+    init(_ value: T) { self.value = value }
+}
+
 /// Track A 输入控制器：把 IMK 回调接到「归一化 → 消费判定 → 会话状态机 → 文档写入 / 面板」。
 ///
 /// ## 执行上下文（决策 D1）
@@ -238,14 +245,35 @@ public final class InputController: IMKInputController {
         cloudAIRequestInFlight = true
         cloudAIPendingSnapshot = snapshot
         let ownerIdentity = cloudAIObserverIdentity
-        // 后台只持有 Sendable 的脱敏请求值；IMK client、原文与 self 不跨线程传递。
-        Task.detached(priority: .userInitiated) {
-            [cloudAIService, configuration, apiKey, redactedText,
-             clientIdentity = snapshot.clientIdentity,
-             activationToken = snapshot.activationToken,
-             range = snapshot.range,
-             snapshotInputEpoch = snapshot.inputEpoch,
-             ownerIdentity] in
+        let requestClientIdentity = snapshot.clientIdentity
+        let requestActivationToken = snapshot.activationToken
+        let requestRange = snapshot.range
+        let requestInputEpoch = snapshot.inputEpoch
+        let weakSelf = WeakBox(self)
+        // 后台只持有 Sendable 的脱敏请求值和标量身份；IMK client、原文与 self 不跨线程传递。
+        Task.detached(priority: .userInitiated) { [cloudAIService, configuration, apiKey, redactedText,
+             clientIdentity = requestClientIdentity,
+             activationToken = requestActivationToken,
+             range = requestRange,
+             snapshotInputEpoch = requestInputEpoch,
+             ownerIdentity, weakSelf] in
+            // Gate: 回跳 MainActor 校验请求身份仍匹配，失败则清理状态并提前返回
+            let shouldProceed = await MainActor.run {
+                guard let self = weakSelf.value,
+                      let pendingSnapshot = self.cloudAIPendingSnapshot,
+                      pendingSnapshot.clientIdentity == requestClientIdentity,
+                      pendingSnapshot.activationToken == requestActivationToken,
+                      NSEqualRanges(pendingSnapshot.range, requestRange),
+                      pendingSnapshot.inputEpoch == requestInputEpoch,
+                      self.cloudAIStateStillMatches(pendingSnapshot) else {
+                    weakSelf.value?.cloudAIRequestInFlight = false
+                    weakSelf.value?.cloudAIPendingSnapshot = nil
+                    return false
+                }
+                return true
+            }
+            guard shouldProceed else { return }
+
             let adjustedText: String?
             let errorMessage: String?
             do {

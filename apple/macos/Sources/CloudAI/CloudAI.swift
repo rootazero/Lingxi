@@ -1,6 +1,48 @@
 import Foundation
 import Security
 
+public enum CloudAIPrivacy {
+    public static let maximumTextLength = 4_000
+
+    private static let emailPattern = #"[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}"#
+    private static let urlPattern = #"https?://[^\s<>\"']+"#
+    private static let phoneOrLongNumberPattern = #"(?<!\d)\+?\d[\d\s().-]{5,}\d(?!\d)"#
+
+    private enum Replacement {
+        case email
+        case url
+        case phoneOrLongNumber
+
+        var marker: String {
+            switch self {
+            case .email: return "[已脱敏邮箱]"
+            case .url: return "[已脱敏链接]"
+            case .phoneOrLongNumber: return "[已脱敏号码]"
+            }
+        }
+    }
+
+    /// 只返回替换后的文本；长度限制由 UI 和请求入口分别执行。
+    public static func redact(_ text: String) -> String {
+        var redacted = replaceMatches(in: text, pattern: urlPattern, with: .url)
+        redacted = replaceMatches(in: redacted, pattern: emailPattern, with: .email)
+        return replaceMatches(in: redacted, pattern: phoneOrLongNumberPattern, with: .phoneOrLongNumber)
+    }
+
+    private static func replaceMatches(in text: String, pattern: String, with replacement: Replacement) -> String {
+        guard let expression = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return replacement.marker
+        }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return expression.stringByReplacingMatches(
+            in: text,
+            options: [],
+            range: range,
+            withTemplate: replacement.marker
+        )
+    }
+}
+
 public enum CloudAIConfigurationError: Error, Equatable, Sendable, LocalizedError {
     case invalidEndpoint
     case emptyModel
@@ -174,11 +216,11 @@ public struct CloudAIRequest: Codable, Equatable, Sendable {
     public let model: String
     public let messages: [Message]
 
-    public init(model: String, originalText: String) {
+    public init(model: String, redactedText: String) {
         self.model = model
         self.messages = [
-            Message(role: "system", content: "只返回调整后的文本，不要解释"),
-            Message(role: "user", content: originalText)
+            Message(role: "system", content: "只返回调整后的文本，不要解释；输入内容已在本地脱敏"),
+            Message(role: "user", content: redactedText)
         ]
     }
 }
@@ -221,26 +263,55 @@ public struct CloudAIService: Sendable {
     public let session: URLSession
     public let timeout: TimeInterval
 
-    public init(session: URLSession = .shared, timeout: TimeInterval = 30) {
-        self.session = session
+    public init(session: URLSession? = nil, timeout: TimeInterval = 30) {
+        if let session {
+            self.session = session
+        } else {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.httpCookieAcceptPolicy = .never
+            configuration.httpShouldSetCookies = false
+            configuration.urlCache = nil
+            configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+            self.session = URLSession(configuration: configuration, delegate: RedirectBlockingDelegate(), delegateQueue: nil)
+        }
         self.timeout = timeout
     }
 
-    public func makeRequest(configuration: CloudAIConfiguration, apiKey: String, originalText: String) throws -> URLRequest {
+    internal final class RedirectBlockingDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
+    }
+
+    public func makeRequest(configuration: CloudAIConfiguration, apiKey: String, redactedText: String) throws -> URLRequest {
         guard !apiKey.isEmpty else { throw CloudAIServiceError.missingAPIKey }
+        guard redactedText.count <= CloudAIPrivacy.maximumTextLength else {
+            throw CloudAIServiceError.invalidRequest
+        }
+        let safeText = CloudAIPrivacy.redact(redactedText)
+        guard !safeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw CloudAIServiceError.invalidRequest
+        }
         var request = URLRequest(url: configuration.completionsURL)
         request.httpMethod = "POST"
         request.timeoutInterval = timeout
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        request.httpBody = try JSONEncoder().encode(CloudAIRequest(model: configuration.model, originalText: originalText))
+        request.httpBody = try JSONEncoder().encode(CloudAIRequest(model: configuration.model, redactedText: safeText))
         return request
     }
 
-    public func adjust(configuration: CloudAIConfiguration, apiKey: String, originalText: String) async throws -> String {
+    public func adjust(configuration: CloudAIConfiguration, apiKey: String, redactedText: String) async throws -> String {
         let request: URLRequest
         do {
-            request = try makeRequest(configuration: configuration, apiKey: apiKey, originalText: originalText)
+            request = try makeRequest(configuration: configuration, apiKey: apiKey, redactedText: redactedText)
         } catch let error as CloudAIServiceError {
             throw error
         } catch {
@@ -262,8 +333,10 @@ public struct CloudAIService: Sendable {
         }
         do {
             let decoded = try JSONDecoder().decode(CloudAIResponse.self, from: data)
-            guard let content = decoded.choices.first?.message.content,
-                  !content.isEmpty else {
+            guard let content = decoded.choices.first?.message.content else {
+                throw CloudAIServiceError.emptyResponse
+            }
+            guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw CloudAIServiceError.emptyResponse
             }
             return content

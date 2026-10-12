@@ -19,7 +19,7 @@ public final class PreferencesWindowController: NSWindowController {
 
     private init() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 330),
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 360),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -98,13 +98,25 @@ public final class PreferencesWindowController: NSWindowController {
         let settings = CloudAISettings(endpoint: endpointField.stringValue, model: modelField.stringValue)
         do {
             _ = try settings.configuration()
-            try settingsStore.save(settings)
             let key = apiKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !key.isEmpty {
+            let hasNewKey = !key.isEmpty
+            let existingKey = try keychain.readAPIKey()
+            guard hasNewKey || existingKey != nil else {
+                throw CloudAIConfigurationError.missingAPIKey
+            }
+
+            // 先写入 Keychain，再写入不含密钥的偏好；后一步失败时不会留下“已保存”假象。
+            if hasNewKey {
                 try keychain.saveAPIKey(key)
             }
+            try settingsStore.save(settings)
             apiKeyField.stringValue = ""
-            showCloudStatus("云端 AI 设置已保存。API key 已安全保存。", error: false)
+
+            if hasNewKey {
+                showCloudStatus("云端 AI 设置已保存。API key 已安全保存。", error: false)
+            } else {
+                showCloudStatus("云端 AI 设置已保存。保留已有 API key。", error: false)
+            }
         } catch let error as CloudAIConfigurationError {
             showCloudStatus(Self.configurationErrorMessage(error), error: true)
         } catch {

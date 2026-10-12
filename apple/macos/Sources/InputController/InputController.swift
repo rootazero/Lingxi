@@ -40,15 +40,10 @@ public final class InputController: IMKInputController {
     private let cloudAIKeychain = CloudAIKeychain()
     private var cloudAIRequestInFlight = false
     private var cloudAIPendingSnapshot: CloudAISelectionSnapshot?
+    private var inputEpoch: UInt64 = 0
     private var cloudAIObserverIdentity: UInt = 0
     private static let cloudAICompletionNotification = Notification.Name("LingxiCloudAICompletion")
     private static let cloudAIOwnerKey = "owner"
-    private static let cloudAIClientIdentityKey = "clientIdentity"
-    private static let cloudAIActivationKey = "activation"
-    private static let cloudAILocationKey = "location"
-    private static let cloudAILengthKey = "length"
-    private static let cloudAIAdjustedTextKey = "adjustedText"
-    private static let cloudAIErrorKey = "error"
 
     private var session: ClientSession?
     /// 会话序号（只在创建 ``ClientSession`` 时递增，仅作 `sessionId`；
@@ -147,14 +142,29 @@ public final class InputController: IMKInputController {
         return menu
     }
 
-    private struct CloudAISelectionSnapshot: Sendable {
+    private struct CloudAISelectionSnapshot: Sendable, Equatable {
         let clientIdentity: UInt
         let activationToken: UInt64
         let range: NSRange
         let originalText: String
+        let inputEpoch: UInt64
+    }
+
+    private struct CloudAICompletion: Sendable {
+        let ownerIdentity: UInt
+        let clientIdentity: UInt
+        let activationToken: UInt64
+        let range: NSRange
+        let inputEpoch: UInt64
+        let adjustedText: String?
+        let errorMessage: String?
     }
 
     @objc private func adjustSelectedText(_ sender: Any?) {
+        guard !SecureInputState.isSecure() else {
+            showCloudAIAlert(title: "无法调整文本", message: "安全输入场景禁止使用云端 AI。", style: .warning)
+            return
+        }
         guard !cloudAIRequestInFlight else { return }
         let client = hostContext.sync { () -> (any IMKTextInput)? in
             guard let session, session.isActive else { return nil }
@@ -166,20 +176,41 @@ public final class InputController: IMKInputController {
         }
 
         let range = client.selectedRange()
-        guard range.location != NSNotFound, range.length > 0,
-              let attributed = client.attributedSubstring(from: range),
+        guard range.location != NSNotFound, range.length > 0 else {
+            showCloudAIAlert(title: "无法调整文本", message: "请先在当前应用中选中要调整的文本。", style: .warning)
+            return
+        }
+        guard range.length <= CloudAIPrivacy.maximumTextLength else {
+            showCloudAIAlert(title: "无法调整文本", message: "选中的文本超过 \(CloudAIPrivacy.maximumTextLength) 字符。", style: .warning)
+            return
+        }
+        guard let attributed = client.attributedSubstring(from: range),
               !attributed.string.isEmpty else {
             showCloudAIAlert(title: "无法调整文本", message: "请先在当前应用中选中要调整的文本。", style: .warning)
             return
         }
         let originalText = attributed.string
+        guard originalText.count <= CloudAIPrivacy.maximumTextLength else {
+            showCloudAIAlert(title: "无法调整文本", message: "选中的文本超过 \(CloudAIPrivacy.maximumTextLength) 字符。", style: .warning)
+            return
+        }
+        let redactedText = CloudAIPrivacy.redact(originalText)
+        guard !redactedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            showCloudAIAlert(title: "无法调整文本", message: "选中的文本脱敏后为空。", style: .warning)
+            return
+        }
+
         let activationToken = hostContext.sync { session?.activationToken ?? 0 }
         let snapshot = CloudAISelectionSnapshot(
             clientIdentity: UInt(bitPattern: Unmanaged.passUnretained(client as AnyObject).toOpaque()),
             activationToken: activationToken,
             range: range,
-            originalText: originalText
+            originalText: originalText,
+            inputEpoch: inputEpoch
         )
+
+        guard confirmCloudAIPrivacyPreview(redactedText) else { return }
+        guard cloudAIStateStillMatches(snapshot) else { return }
 
         let configuration: CloudAIConfiguration
         do {
@@ -203,55 +234,91 @@ public final class InputController: IMKInputController {
             return
         }
 
+        guard cloudAIStateStillMatches(snapshot) else { return }
         cloudAIRequestInFlight = true
         cloudAIPendingSnapshot = snapshot
         let ownerIdentity = cloudAIObserverIdentity
-        // 后台只持有 Sendable 的请求值；IMK client 与 self 不跨线程传递。
-        Task.detached(priority: .userInitiated) { [cloudAIService, configuration, apiKey, originalText, snapshot, ownerIdentity] in
+        // 后台只持有 Sendable 的脱敏请求值；IMK client、原文与 self 不跨线程传递。
+        Task.detached(priority: .userInitiated) {
+            [cloudAIService, configuration, apiKey, redactedText,
+             clientIdentity = snapshot.clientIdentity,
+             activationToken = snapshot.activationToken,
+             range = snapshot.range,
+             snapshotInputEpoch = snapshot.inputEpoch,
+             ownerIdentity] in
             let adjustedText: String?
             let errorMessage: String?
             do {
                 adjustedText = try await cloudAIService.adjust(
                     configuration: configuration,
                     apiKey: apiKey,
-                    originalText: originalText
+                    redactedText: redactedText
                 )
                 errorMessage = nil
             } catch {
                 adjustedText = nil
                 errorMessage = error.localizedDescription
             }
-            let userInfo: [String: Any] = [
-                Self.cloudAIOwnerKey: ownerIdentity,
-                Self.cloudAIClientIdentityKey: snapshot.clientIdentity,
-                Self.cloudAIActivationKey: snapshot.activationToken,
-                Self.cloudAILocationKey: snapshot.range.location,
-                Self.cloudAILengthKey: snapshot.range.length,
-                Self.cloudAIAdjustedTextKey: adjustedText as Any,
-                Self.cloudAIErrorKey: errorMessage as Any
-            ]
+            let completion = CloudAICompletion(
+                ownerIdentity: ownerIdentity,
+                clientIdentity: clientIdentity,
+                activationToken: activationToken,
+                range: range,
+                inputEpoch: snapshotInputEpoch,
+                adjustedText: adjustedText,
+                errorMessage: errorMessage
+            )
             DispatchQueue.main.async {
-                NotificationCenter.default.post(name: Self.cloudAICompletionNotification, object: nil, userInfo: userInfo)
+                NotificationCenter.default.post(name: Self.cloudAICompletionNotification, object: completion)
             }
         }
     }
 
+    private func confirmCloudAIPrivacyPreview(_ redactedText: String) -> Bool {
+        MainActor.assumeIsolated {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "发送前确认脱敏文本"
+            alert.informativeText = "本地正则已遮蔽邮箱、链接与号码；姓名、地址等无法保证识别，请勿发送敏感内容。\n\n\(redactedText)"
+            alert.addButton(withTitle: "取消")
+            alert.addButton(withTitle: "发送")
+            return alert.runModal() == .alertSecondButtonReturn
+        }
+    }
+
+    private func cloudAIStateStillMatches(_ snapshot: CloudAISelectionSnapshot) -> Bool {
+        guard !SecureInputState.isSecure(), inputEpoch == snapshot.inputEpoch else { return false }
+        let currentClient = hostContext.sync { session?.client }
+        guard let currentClient,
+              UInt(bitPattern: Unmanaged.passUnretained(currentClient as AnyObject).toOpaque()) == snapshot.clientIdentity,
+              hostContext.sync({ session?.isActive == true && session?.activationToken == snapshot.activationToken }) else {
+            return false
+        }
+        let currentRange = currentClient.selectedRange()
+        guard NSEqualRanges(currentRange, snapshot.range),
+              let currentAttributed = currentClient.attributedSubstring(from: currentRange),
+              currentAttributed.string == snapshot.originalText else {
+            return false
+        }
+        return true
+    }
+
     @objc private func cloudAICompleted(_ notification: Notification) {
-        guard let userInfo = notification.userInfo,
-              let owner = userInfo[Self.cloudAIOwnerKey] as? UInt,
-              owner == cloudAIObserverIdentity,
-              let clientIdentity = userInfo[Self.cloudAIClientIdentityKey] as? UInt,
-              let activationToken = userInfo[Self.cloudAIActivationKey] as? UInt64,
-              let location = userInfo[Self.cloudAILocationKey] as? Int,
-              let length = userInfo[Self.cloudAILengthKey] as? Int,
-              let snapshot = cloudAIPendingSnapshot else { return }
-        guard snapshot.clientIdentity == clientIdentity,
-              snapshot.activationToken == activationToken,
-              snapshot.range.location == location,
-              snapshot.range.length == length else { return }
-        if let errorMessage = userInfo[Self.cloudAIErrorKey] as? String {
+        guard let completion = notification.object as? CloudAICompletion,
+              completion.ownerIdentity == cloudAIObserverIdentity,
+              let snapshot = cloudAIPendingSnapshot,
+              snapshot.clientIdentity == completion.clientIdentity,
+              snapshot.activationToken == completion.activationToken,
+              NSEqualRanges(snapshot.range, completion.range),
+              snapshot.inputEpoch == completion.inputEpoch else { return }
+        guard inputEpoch == snapshot.inputEpoch else {
+            cloudAIRequestInFlight = false
+            cloudAIPendingSnapshot = nil
+            return
+        }
+        if let errorMessage = completion.errorMessage {
             finishCloudAI(.failure(CloudAICompletionError(message: errorMessage)), snapshot: snapshot)
-        } else if let adjustedText = userInfo[Self.cloudAIAdjustedTextKey] as? String {
+        } else if let adjustedText = completion.adjustedText {
             finishCloudAI(.success(adjustedText), snapshot: snapshot)
         } else {
             finishCloudAI(.failure(CloudAICompletionError(message: "服务没有返回结果。")), snapshot: snapshot)
@@ -266,6 +333,8 @@ public final class InputController: IMKInputController {
     private func finishCloudAI(_ result: Result<String, Error>, snapshot: CloudAISelectionSnapshot) {
         cloudAIRequestInFlight = false
         cloudAIPendingSnapshot = nil
+        guard cloudAIStateStillMatches(snapshot) else { return }
+
         switch result {
         case .failure(let error):
             showCloudAIAlert(title: "云端 AI 调整失败", message: Self.cloudAIErrorMessage(error), style: .warning)
@@ -274,23 +343,7 @@ public final class InputController: IMKInputController {
                 showCloudAIAlert(title: "云端 AI 调整失败", message: "服务返回了空文本。", style: .warning)
                 return
             }
-            let currentClient = hostContext.sync { session?.client }
-            guard let currentClient,
-                  UInt(bitPattern: Unmanaged.passUnretained(currentClient as AnyObject).toOpaque())
-                    == snapshot.clientIdentity,
-                  hostContext.sync({ session?.isActive == true && session?.activationToken == snapshot.activationToken }) else {
-                showCloudAIAlert(title: "云端 AI 结果已放弃", message: "当前输入目标或会话已变化，未替换文本。", style: .warning)
-                return
-            }
-            let currentRange = currentClient.selectedRange()
-            guard NSEqualRanges(currentRange, snapshot.range),
-                  let currentAttributed = currentClient.attributedSubstring(from: currentRange),
-                  currentAttributed.string == snapshot.originalText else {
-                showCloudAIAlert(title: "云端 AI 结果已放弃", message: "选区已变化，未替换文本。", style: .warning)
-                return
-            }
-            currentClient.insertText(adjustedText, replacementRange: snapshot.range)
-            showCloudAIAlert(title: "云端 AI 调整完成", message: "已替换当前选中的文本。", style: .informational)
+            showCloudAIAlert(title: "云端 AI 调整结果预览", message: adjustedText, style: .informational)
         }
     }
 
@@ -388,6 +441,7 @@ public final class InputController: IMKInputController {
     /// - 有效帧 → 经唯一 `apply` 路径写客户端，返回 `true`。
     @discardableResult
     public func selectCandidate(payload: CandidateSelectionPayload) -> Bool {
+        inputEpoch &+= 1
         guard bridge != nil else { return false }
 
         let panel = self.panel
@@ -463,6 +517,7 @@ public final class InputController: IMKInputController {
     }
 
     public override func activateServer(_ sender: Any!) {
+        inputEpoch &+= 1
         let nowMs = Self.monotonicMilliseconds()
         guard let client = sender as? any IMKTextInput else { return }
         dictionaryUnavailableNotified = false
@@ -484,6 +539,7 @@ public final class InputController: IMKInputController {
     /// 固定顺序（§5）：发 Reset → 忽略返回帧 → 清 marked text → 隐藏面板 → 持久化。
     /// 全程**不做隐式提交**。
     public override func deactivateServer(_ sender: Any!) {
+        inputEpoch &+= 1
         let nowMs = Self.monotonicMilliseconds()
 
         let client = hostContext.sync { () -> (any IMKTextInput)? in
@@ -515,6 +571,7 @@ public final class InputController: IMKInputController {
 
     public override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event else { return false }
+        inputEpoch &+= 1
 
         // 词库不可用：不消费、不写 marked text，仅显示一次提示（§9.4）。
         guard bridge != nil else {
@@ -761,6 +818,7 @@ public final class InputController: IMKInputController {
     /// - Returns: 是否消费该选择。无 backend / 帧级错误 / generation 未推进 ⇒ `false`。
     @discardableResult
     public func selectCandidate(index: UInt32) -> Bool {
+        inputEpoch &+= 1
         guard bridge != nil else { return false }
         let nowMs = Self.monotonicMilliseconds()
         let client = hostContext.sync { session?.client }

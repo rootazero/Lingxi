@@ -85,7 +85,7 @@ let package = Package(
         .executableTarget(
             name: "MacInputMethodApp",
             dependencies: ["InputMethodServer"],
-            exclude: ["Info.plist"]
+            exclude: ["Info.plist", "Localization"]
         ),
 
         // 纯 Swift 测试：归一化全矩阵、生命周期决策、安全输入与执行上下文。

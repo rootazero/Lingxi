@@ -352,6 +352,11 @@ if [[ -d "${res}" ]]; then
     base="$(basename "${file}")"
     case "${base}" in
       seed.lx|NOTICE-seed.txt|navigation-build.json) ;;
+      InfoPlist.strings)
+        case "${file#"${res}"/}" in
+          zh-Hans.lproj/InfoPlist.strings|en.lproj/InfoPlist.strings) ;;
+          *) fail_check "未登记的本地化资源 ${file#"${res}"/}" ;;
+        esac ;;
       *) fail_check "Resources 里有不在白名单内的文件 ${file#"${res}"/}（baseline.json / 性能报告 / 截图不是代码资源，不得入包）" ;;
     esac
   done < <(find "${res}" -type f | sort)

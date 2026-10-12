@@ -179,6 +179,14 @@ chmod 0755 "${APP_DIR}/Contents/MacOS/${EXECUTABLE_NAME}"
 cp "${SEED_DICT}" "${APP_DIR}/Contents/Resources/seed.lx"
 cp "${SEED_NOTICE}" "${APP_DIR}/Contents/Resources/NOTICE-seed.txt"
 cp "${INFOPLIST_SRC}" "${APP_DIR}/Contents/Info.plist"
+for lproj in "${PACKAGE_DIR}/Sources/MacInputMethodApp/Localization/"*.lproj; do
+  [[ -f "${lproj}/InfoPlist.strings" ]] || fail "本地化目录缺少 InfoPlist.strings: ${lproj}"
+  plutil -lint "${lproj}/InfoPlist.strings" >/dev/null || fail "InfoPlist.strings 非法: ${lproj}"
+  mkdir -p "${APP_DIR}/Contents/Resources/$(basename "${lproj}")"
+  cp "${lproj}/InfoPlist.strings" "${APP_DIR}/Contents/Resources/$(basename "${lproj}")/InfoPlist.strings"
+done
+zh_name="$(plutil -extract com\\.lingxi\\.inputmethod\\.TrackA\\.Hans raw -o - "${APP_DIR}/Contents/Resources/zh-Hans.lproj/InfoPlist.strings" 2>/dev/null || true)"
+[[ "${zh_name}" == "灵犀" ]] || fail "zh-Hans 输入模式显示名期望 '灵犀'，实际 '${zh_name}'"
 printf 'APPL????' > "${APP_DIR}/Contents/PkgInfo"
 
 [[ -f "${APP_DIR}/Contents/Resources/seed.lx" ]] || fail "bundle 缺少 Resources/seed.lx"

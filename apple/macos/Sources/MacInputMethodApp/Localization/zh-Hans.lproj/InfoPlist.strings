@@ -1,0 +1,4 @@
+/* 输入法在系统设置与输入法菜单中的显示名；键为 Info.plist 键或输入模式 ID。 */
+"CFBundleDisplayName" = "灵犀";
+"CFBundleName" = "灵犀";
+"com.lingxi.inputmethod.TrackA.Hans" = "灵犀";

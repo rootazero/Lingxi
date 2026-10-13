@@ -17,6 +17,9 @@ pub(crate) const MAX_TRACK_C_PENDING: usize = 1;
 pub(crate) const DEFAULT_VOICE_DEBOUNCE_MS: u64 = 75;
 pub(crate) const DEFAULT_TRACK_B_DEBOUNCE_MS: u64 = 100;
 pub(crate) const DEFAULT_TRACK_C_DEBOUNCE_MS: u64 = 300;
+pub(crate) const TRACK_BC_REQUEST_TIMEOUT_MS: u64 = 750;
+pub(crate) const TRACK_BC_COHORT_TIMEOUT_MS: u64 = 1600;
+pub(crate) const TRACK_BC_REWRITE_TIMEOUT_MS: u64 = 30000;
 
 pub const TRACK_BC_INPUT_BYTES: usize = 1_048_576;
 pub const TRACK_BC_RESULT_BYTES: usize = 65_536;

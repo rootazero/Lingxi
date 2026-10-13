@@ -2,6 +2,8 @@
 
 pub(crate) mod deliver;
 mod stats;
+mod track_bc;
+mod track_bc_deliver;
 mod voice;
 
 use crate::privacy::{PrivacyPolicy, RouteDecision};
@@ -30,6 +32,7 @@ pub struct AiRuntime {
     suggestion: Option<CorrectionSuggestion>,
     privacy_context: PrivacyContext,
     stats: VoiceStats,
+    track_bc: track_bc::TrackBCState,
 }
 
 impl Default for AiRuntime {
@@ -52,6 +55,7 @@ impl AiRuntime {
             suggestion: None,
             privacy_context: PrivacyContext::local_only(),
             stats: VoiceStats::default(),
+            track_bc: track_bc::TrackBCState::default(),
         }
     }
 

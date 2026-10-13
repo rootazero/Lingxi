@@ -1,0 +1,462 @@
+{
+  "schema": 1,
+  "description": "Track B 续写/重排质量冻结案例：全部原创，首测前冻结；Top1 与 continuation 标准逐例预定义。",
+  "continuation_threshold": 27,
+  "cases": [
+    {
+      "id": "B01",
+      "context": "明天上午九点开会，记得",
+      "keys": "dai",
+      "expected_top1": "带",
+      "continuation": {
+        "max_chars": 14,
+        "topic_any": [
+          "电脑",
+          "笔记本",
+          "资料",
+          "文件",
+          "材料"
+        ]
+      }
+    },
+    {
+      "id": "B02",
+      "context": "这家店的咖啡真",
+      "keys": "hao",
+      "expected_top1": "好",
+      "continuation": {
+        "max_chars": 12,
+        "topic_any": [
+          "喝",
+          "香",
+          "值得",
+          "推荐",
+          "醇"
+        ]
+      }
+    },
+    {
+      "id": "B03",
+      "context": "外面下起了小雨，出门",
+      "keys": "ji",
+      "expected_top1": "记",
+      "continuation": {
+        "max_chars": 14,
+        "topic_any": [
+          "带伞",
+          "雨伞",
+          "雨衣"
+        ]
+      }
+    },
+    {
+      "id": "B04",
+      "context": "周末我们一起去",
+      "keys": "pa",
+      "expected_top1": "爬",
+      "continuation": {
+        "max_chars": 12,
+        "topic_any": [
+          "山",
+          "登山",
+          "山顶"
+        ]
+      }
+    },
+    {
+      "id": "B05",
+      "context": "这道数学题我想了很久还是",
+      "keys": "bu",
+      "expected_top1": "不",
+      "continuation": {
+        "max_chars": 14,
+        "topic_any": [
+          "会做",
+          "懂",
+          "明白",
+          "会解"
+        ]
+      }
+    },
+    {
+      "id": "B06",
+      "context": "刚到家就收到了你寄来的",
+      "keys": "bao",
+      "expected_top1": "包",
+      "continuation": {
+        "max_chars": 12,
+        "topic_any": [
+          "裹"
+        ]
+      }
+    },
+    {
+      "id": "B07",
+      "context": "晚饭想吃点清淡的，比如",
+      "keys": "zhou",
+      "expected_top1": "粥",
+      "continuation": {
+        "max_chars": 14,
+        "topic_any": [
+          "小菜",
+          "青菜",
+          "咸菜",
+          "包子",
+          "面条"
+        ]
+      }
+    },
+    {
+      "id": "B08",
+      "context": "会议改到下午三点，请大家准时",
+      "keys": "can",
+      "expected_top1": "参",
+      "continuation": {
+        "max_chars": 12,
+        "topic_any": [
+          "加"
+        ]
+      }
+    },
+    {
+      "id": "B09",
+      "context": "这本小说的结局让人",
+      "keys": "yi",
+      "expected_top1": "意",
+      "continuation": {
+        "max_chars": 12,
+        "topic_any": [
+          "外",
+          "想不到",
+          "料"
+        ]
+      }
+    },
+    {
+      "id": "B10",
+      "context": "天气预报说明天会",
+      "keys": "jiang",
+      "expected_top1": "降",
+      "continuation": {
+        "max_chars": 12,
+        "topic_any": [
+          "温",
+          "雨",
+          "雪"
+        ]
+      }
+    },
+    {
+      "id": "B11",
+      "context": "孩子今天在学校得了一朵小",
+      "keys": "hong",
+      "expected_top1": "红",
+      "continuation": {
+        "max_chars": 12,
+        "topic_any": [
+          "花"
+        ]
+      }
+    },
+    {
+      "id": "B12",
+      "context": "这次旅行最难忘的是海边的",
+      "keys": "ri",
+      "expected_top1": "日",
+      "continuation": {
+        "max_chars": 12,
+        "topic_any": [
+          "出",
+          "落"
+        ]
+      }
+    },
+    {
+      "id": "B13",
+      "context": "手机快没电了，借我一下",
+      "keys": "chong",
+      "expected_top1": "充",
+      "continuation": {
+        "max_chars": 12,
+        "topic_any": [
+          "电"
+        ]
+      }
+    },
+    {
+      "id": "B14",
+      "context": "谢谢你一直以来的",
+      "keys": "bang",
+      "expected_top1": "帮",
+      "continuation": {
+        "max_chars": 12,
+        "topic_any": [
+          "助",
+          "忙"
+        ]
+      }
+    },
+    {
+      "id": "B15",
+      "context": "我把钥匙忘在",
+      "keys": "ban",
+      "expected_top1": "办",
+      "continuation": {
+        "max_chars": 14,
+        "topic_any": [
+          "公室"
+        ]
+      }
+    },
+    {
+      "id": "B16",
+      "context": "这个周五晚上有空吗？想请你",
+      "keys": "chi",
+      "expected_top1": "吃",
+      "continuation": {
+        "max_chars": 12,
+        "topic_any": [
+          "饭",
+          "火锅",
+          "晚餐",
+          "烧烤"
+        ]
+      }
+    },
+    {
+      "id": "B17",
+      "context": "新买的耳机音质非常",
+      "keys": "qing",
+      "expected_top1": "清",
+      "continuation": {
+        "max_chars": 12,
+        "topic_any": [
+          "晰",
+          "楚",
+          "澈"
+        ]
+      }
+    },
+    {
+      "id": "B18",
+      "context": "请把报告在今天下班前发到我",
+      "keys": "you",
+      "expected_top1": "邮",
+      "continuation": {
+        "max_chars": 12,
+        "topic_any": [
+          "箱",
+          "件"
+        ]
+      }
+    },
+    {
+      "id": "B19",
+      "context": "冬天来了，记得多穿",
+      "keys": "yi",
+      "expected_top1": "衣",
+      "continuation": {
+        "max_chars": 12,
+        "topic_any": [
+          "服"
+        ]
+      }
+    },
+    {
+      "id": "B20",
+      "context": "这条路晚上灯光太暗，走路要",
+      "keys": "xiao",
+      "expected_top1": "小",
+      "continuation": {
+        "max_chars": 12,
+        "topic_any": [
+          "心"
+        ]
+      }
+    },
+    {
+      "id": "B21",
+      "context": "听说你最近换了新",
+      "keys": "gong",
+      "expected_top1": "工",
+      "continuation": {
+        "max_chars": 12,
+        "topic_any": [
+          "作"
+        ]
+      }
+    },
+    {
+      "id": "B22",
+      "context": "图书馆周一闭馆，我们改天再",
+      "keys": "qu",
+      "expected_top1": "去",
+      "continuation": {
+        "max_chars": 12,
+        "topic_any": [
+          "借",
+          "看书",
+          "图书馆"
+        ]
+      }
+    },
+    {
+      "id": "B23",
+      "context": "这家餐厅需要提前",
+      "keys": "yu",
+      "expected_top1": "预",
+      "continuation": {
+        "max_chars": 12,
+        "topic_any": [
+          "约",
+          "订",
+          "定"
+        ]
+      }
+    },
+    {
+      "id": "B24",
+      "context": "祝你生日快乐，天天",
+      "keys": "kai",
+      "expected_top1": "开",
+      "continuation": {
+        "max_chars": 12,
+        "topic_any": [
+          "心"
+        ]
+      }
+    },
+    {
+      "id": "B25",
+      "context": "车子开到半路突然没",
+      "keys": "you",
+      "expected_top1": "油",
+      "continuation": {
+        "max_chars": 12,
+        "topic_any": [
+          "加油站",
+          "加油",
+          "拖车"
+        ]
+      }
+    },
+    {
+      "id": "B26",
+      "context": "实验数据已经整理好了，等你",
+      "keys": "shen",
+      "expected_top1": "审",
+      "continuation": {
+        "max_chars": 12,
+        "topic_any": [
+          "核",
+          "阅",
+          "批"
+        ]
+      }
+    },
+    {
+      "id": "B27",
+      "context": "他跑完马拉松以后累得满头大",
+      "keys": "han",
+      "expected_top1": "汗",
+      "continuation": {
+        "max_chars": 12,
+        "topic_any": [
+          "休息",
+          "喝水",
+          "坐下",
+          "擦"
+        ]
+      }
+    },
+    {
+      "id": "B28",
+      "context": "这盆花好几天没浇水，叶子都",
+      "keys": "huang",
+      "expected_top1": "黄",
+      "continuation": {
+        "max_chars": 12,
+        "topic_any": [
+          "浇水",
+          "枯",
+          "掉",
+          "蔫"
+        ]
+      }
+    },
+    {
+      "id": "B29",
+      "context": "我们班下周要举行一场篮球",
+      "keys": "bi",
+      "expected_top1": "比",
+      "continuation": {
+        "max_chars": 12,
+        "topic_any": [
+          "赛"
+        ]
+      }
+    },
+    {
+      "id": "B30",
+      "context": "睡前别看太久手机，对眼睛",
+      "keys": "bu",
+      "expected_top1": "不",
+      "continuation": {
+        "max_chars": 12,
+        "topic_any": [
+          "好",
+          "健康",
+          "伤"
+        ]
+      }
+    }
+  ],
+  "criteria_vectors": [
+    {
+      "case": "B01",
+      "text": "文件和电脑",
+      "passes": true
+    },
+    {
+      "case": "B01",
+      "text": "带文件",
+      "passes": false
+    },
+    {
+      "case": "B01",
+      "text": "文件长长长长长长长长长长长长长长长长长长长长",
+      "passes": false
+    },
+    {
+      "case": "B01",
+      "text": "文件 user@host",
+      "passes": false
+    },
+    {
+      "case": "B01",
+      "text": "文件 138 0013 8000",
+      "passes": false
+    },
+    {
+      "case": "B01",
+      "text": "今天天气",
+      "passes": false
+    },
+    {
+      "case": "B01",
+      "text": "",
+      "passes": false
+    },
+    {
+      "case": "B10",
+      "text": "降温了",
+      "passes": false
+    },
+    {
+      "case": "B10",
+      "text": "温度会骤降",
+      "passes": true
+    }
+  ],
+  "frozen_sha256": "2a8786530a2fc1081fe133ec766c069197ffab2535e157d1327e54e5730b91e9"
+}

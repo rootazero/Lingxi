@@ -25,7 +25,7 @@ public struct StableNumberMetrics: Equatable, Sendable {
     }
 
     /// 编号标签的固定间距（与 CandidateListView.numberLabelSpacing 同值）。
-    public static let defaultSpacing = 6.0
+    public static let defaultSpacing = 4.0 // 2026-10-13 像素对照：编号墨迹左缘→正文 10pt（spec §11.2-5）
 
     /// 纯值公式入口（spec §6）。合成度量、单测与 `measure` 共用同一段逻辑。
     ///

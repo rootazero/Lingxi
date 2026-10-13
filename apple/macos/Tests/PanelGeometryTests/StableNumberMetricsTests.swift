@@ -7,14 +7,15 @@ import XCTest
 ///
 /// 合同：
 /// - 列宽只由 `d = digits(max(total,1))`、`a = max(0…9 advance)`、
-///   `spacing = 6` 与 `scale` 决定：`W = ceil((d*a+p)*scale)/scale`；
+///   `spacing = StableNumberMetrics.defaultSpacing` 与 `scale` 决定：`W = ceil((d*a+p)*scale)/scale`；
 /// - 同一 total/字体/scale 下 W 恒定，**不随当前 batch / slice 变化**；
 /// - 任何合法编号标签（absolute+1 十进制，无句点）的真实测量宽度 + spacing ≤ W；
 /// - glyph 缺失 / 非有限度量时使用同字体安全上界并置 `usedFallback`；
 ///   连安全上界都无法取得时返回 `nil`（宿主关闭新布局、保留 L1）。
 final class StableNumberMetricsTests: XCTestCase {
     // spec §6 固定间距（与 CandidateListView.numberLabelSpacing 同值）。
-    private let spacing = 6.0
+    // 与产品同源（2026-10-13 像素对照校准为 4pt，spec §11.2-5）；不变量「标签 + 间距 ≤ W」不随数值放宽。
+    private let spacing = StableNumberMetrics.defaultSpacing
 
     // MARK: - 合成度量：公式与 batch 稳定性
 

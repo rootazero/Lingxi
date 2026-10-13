@@ -25,7 +25,7 @@ final class CollapsedPanelVisualTests: XCTestCase {
         let accent = NSColor(srgbRed: 0, green: 0x7A / 255.0, blue: 1, alpha: 1)
         let theme = CandidateTheme.make(appearance: .light, reduceMotion: true, accent: accent)
         XCTAssertEqual(theme.candidateFont.pointSize, 16)
-        XCTAssertEqual(theme.numberFont.pointSize, 9)
+        XCTAssertEqual(theme.numberFont.pointSize, 8.5, "2026-10-13 像素对照：数字墨迹 8×12px@2x")
         XCTAssertEqual(theme.footerFont.pointSize, 16)
         XCTAssertEqual(theme.rowHeight, 28)
         XCTAssertEqual(theme.pillHeight, 24)

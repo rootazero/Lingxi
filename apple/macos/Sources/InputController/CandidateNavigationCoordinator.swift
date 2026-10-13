@@ -87,6 +87,8 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
     private var configured = false
     private var availableWidth: Double = 0
     private var spacing: Double = 0
+    /// 行边界打包模式：收起贪心、展开 span 网格（2026-10-13）；变化即布局失效。
+    private var packing: CandidateRowPacking = .greedy
     /// 已观察到的 Rust 全表 total（由 query bootstrap 注入）；`nil` 表示尚未
     /// bootstrap；mutation 一律清空（hide / invalidateCandidates / invalidateLayout）。
     private var observedTotal: UInt32?
@@ -119,21 +121,28 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
     /// 配置或重配横排几何。
     ///
     /// 首次调用必须先发生于任何 `navigate` / `reconcile`；后续调用表示布局输入
-    /// 改变（字体 / 字号 / 面板宽度 / 方向变化），内部 ``invalidateLayout()``
-    /// 清链 + 递增 revision + 用新几何重建。
-    public func configure(availableWidth: Double, spacing: Double) throws {
+    /// 改变（字体 / 字号 / 面板宽度 / 方向 / 收展 packing 变化），内部
+    /// ``invalidateLayout()`` 清链 + 递增 revision + 用新几何重建。
+    public func configure(availableWidth: Double, spacing: Double, packing: CandidateRowPacking = .greedy) throws {
         guard availableWidth.isFinite, availableWidth > 0,
               spacing.isFinite, spacing >= 0 else {
             throw CandidateNavigationError.unavailableLayout
         }
+        if case let .spanGrid(columns, columnWidth) = packing {
+            guard columns > 0, columnWidth.isFinite, columnWidth > 0 else {
+                throw CandidateNavigationError.unavailableLayout
+            }
+        }
         if configured
             && availableWidth == self.availableWidth
-            && spacing == self.spacing {
+            && spacing == self.spacing
+            && packing == self.packing {
             return
         }
         let wasConfigured = configured
         self.availableWidth = availableWidth
         self.spacing = spacing
+        self.packing = packing
         if wasConfigured {
             invalidateLayout()
         } else {
@@ -142,7 +151,8 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
                 candidateRevision: candidateRevision,
                 layoutRevision: layoutRevision,
                 availableWidth: availableWidth,
-                spacing: spacing
+                spacing: spacing,
+                packing: packing
             )
             configured = true
         }
@@ -159,7 +169,8 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
             candidateRevision: candidateRevision,
             layoutRevision: layoutRevision,
             availableWidth: availableWidth,
-            spacing: spacing
+            spacing: spacing,
+            packing: packing
         )
     }
 
@@ -173,7 +184,8 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
             candidateRevision: candidateRevision,
             layoutRevision: layoutRevision,
             availableWidth: availableWidth,
-            spacing: spacing
+            spacing: spacing,
+            packing: packing
         )
     }
 

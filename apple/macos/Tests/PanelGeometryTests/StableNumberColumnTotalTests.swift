@@ -6,7 +6,8 @@ import XCTest
 /// 保留真实 total 校验覆盖；候选 UI 编号列现按行内 / 页内 1–9 固定。
 /// metrics 不可得时 L1 列也单数字稳定，测绘共用同一 W，缺字体度量不 NaN→0。
 final class StableNumberColumnTotalTests: XCTestCase {
-    private let spacing = 6.0
+    // 与产品同源（2026-10-13 校准为 4pt）。
+    private let spacing = StableNumberMetrics.defaultSpacing
 
     // MARK: - C1 纯值：layoutTotal 只取真实 total
 

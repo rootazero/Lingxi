@@ -148,7 +148,7 @@ public struct CandidateTheme {
         accent: NSColor = .controlAccentColor
     ) -> CandidateTheme {
         let candidateFont = NSFont.systemFont(ofSize: 16)
-        let numberFont = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .regular) // approx-2026-10-11
+        let numberFont = NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .regular) // 2026-10-13 像素对照：数字墨迹 8×12px@2x
         let footerFont = NSFont.systemFont(ofSize: 16)
         let opaqueAccent = (accent.usingColorSpace(.sRGB) ?? accent).withAlphaComponent(1)
         let panelFill: NSColor
@@ -184,7 +184,7 @@ public struct CandidateTheme {
             selectedTextColor: .white,
             cornerRadius: 14, // approx-2026-10-11
             shadowPath: nil,
-            contentInsets: NSEdgeInsets(top: 0.5, left: 8, bottom: 0.5, right: 8), // approx-2026-10-11
+            contentInsets: NSEdgeInsets(top: 0.5, left: 6.5, bottom: 0.5, right: 8), // 2026-10-13 像素对照：编号起点距外框 6.5pt
             textColor: .labelColor,
             numberColor: .secondaryLabelColor,
             chevronColor: srgb(0xB6B6B6), // 观测（N1 #B6B6B6 / N3 #B5B5B5）

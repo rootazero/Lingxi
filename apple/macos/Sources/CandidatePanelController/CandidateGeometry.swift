@@ -165,8 +165,13 @@ public struct CandidatePanelLayout: Equatable, Sendable {
     /// 面板期望尺寸。
     public let size: CGSize
     public let cells: [CandidateCell]
-    /// 控制区几何（chevron 或其他控件）；候选不得与此相交。// approx-2026-10-11
+    /// 控制区几何；候选不得与此相交。收起态为可见 chevron（鼠标 + AX），展开态仅作
+    /// 无视觉的 AX「收起候选」按钮帧（2026-10-13，spec §11.3）。// approx-2026-10-11
     public let controlFrame: CGRect?
+    /// 展开态水平分隔线的 y（每行下缘一条，末行后 4pt 再一条）；收起态为空。
+    public let dividers: [CGFloat]
+    /// 展开态底栏；收起态为 nil。
+    public let footer: CandidateFooterLayout?
 
     public init(
         orientation: CandidateOrientation,
@@ -174,7 +179,9 @@ public struct CandidatePanelLayout: Equatable, Sendable {
         highlight: UInt32,
         size: CGSize,
         cells: [CandidateCell],
-        controlFrame: CGRect? = nil
+        controlFrame: CGRect? = nil,
+        dividers: [CGFloat] = [],
+        footer: CandidateFooterLayout? = nil
     ) {
         self.orientation = orientation
         self.expanded = expanded
@@ -182,6 +189,8 @@ public struct CandidatePanelLayout: Equatable, Sendable {
         self.size = size
         self.cells = cells
         self.controlFrame = controlFrame
+        self.dividers = dividers
+        self.footer = footer
     }
 
     /// 编号与数字键共同消费实际绘制的分组；竖排九项视口视作一页。
@@ -223,12 +232,15 @@ public struct CandidatePanelLayout: Equatable, Sendable {
         cells.first { $0.frame.insetBy(dx: 0, dy: -1).contains(point) }
     }
 
-    /// 命中测试（2026-10-11，spec §10.4）：区分候选、toggle、footer、none。
+    /// 命中测试（2026-10-11，spec §10.4；2026-10-13 §11.3）：区分候选、toggle、footer、none。
+    /// 展开态没有可见 chevron，control 帧只服务 AX，鼠标点击不收起；disabled 底栏段惰性。
     public func hit(at point: CGPoint) -> CandidatePanelHit {
-        if let controlFrame, controlFrame.contains(point) {
+        if !expanded, let controlFrame, controlFrame.contains(point) {
             return .toggle
         }
-        // footer 检测在此处预留；Task 4 实现。
+        if let footer, let index = footer.segments.firstIndex(where: { $0.contains(point) }) {
+            return footer.isEnabled(index) ? .footer(index) : .none
+        }
         if let cell = cell(at: point) {
             return .candidate(cell)
         }
@@ -265,6 +277,15 @@ public enum CandidatePanelLayoutEngine {
         if preferences.orientation == .vertical {
             return layout(items: viewport.items, highlight: viewport.highlight, preferences: preferences,
                           expanded: expanded, metrics: metrics, origin: origin)
+        }
+        // 展开态：span 网格视口按列定位（2026-10-13，spec §11.3）；列宽与当前宽度不符即空布局。
+        if expanded, case .spanGrid = viewport.packing {
+            return CandidateExpandedGrid.layout(
+                viewport: viewport,
+                columnWidth: CandidateExpandedGrid.columnWidth(panelWidth: preferences.horizontalWidth),
+                panelWidth: preferences.horizontalWidth, rowHeight: metrics.baseLine, origin: origin
+            ) ?? CandidatePanelLayout(orientation: .horizontal, expanded: true, highlight: viewport.highlight,
+                                      size: .zero, cells: [])
         }
         let empty = CandidatePanelLayout(orientation: .horizontal, expanded: expanded,
                                          highlight: viewport.highlight, size: .zero, cells: [])

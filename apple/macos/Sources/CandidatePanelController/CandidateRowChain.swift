@@ -42,6 +42,22 @@ public struct CandidateViewport: Equatable, Sendable {
     public let layoutRevision: UInt64
     public let availableWidth: Double
     public let spacing: Double
+    /// 建立行边界的打包模式；展开态布局只接受同列宽的 span 网格视口（2026-10-13）。
+    public let packing: CandidateRowPacking
+
+    init(start: UInt32, highlight: UInt32, rows: [ConfirmedCandidateRow], items: [CandidateLayoutItem],
+         candidateRevision: UInt64, layoutRevision: UInt64, availableWidth: Double, spacing: Double,
+         packing: CandidateRowPacking = .greedy) {
+        self.start = start
+        self.highlight = highlight
+        self.rows = rows
+        self.items = items
+        self.candidateRevision = candidateRevision
+        self.layoutRevision = layoutRevision
+        self.availableWidth = availableWidth
+        self.spacing = spacing
+        self.packing = packing
+    }
 }
 
 public enum CandidateRowChainError: Error, Equatable, Sendable {
@@ -180,7 +196,7 @@ public struct CandidateRowChain: Equatable, Sendable {
         guard packed == rows.map({ Array($0.start..<$0.end) }) else { return nil }
         return CandidateViewport(start: start, highlight: highlight, rows: rows, items: visible,
                                  candidateRevision: candidateRevision, layoutRevision: layoutRevision,
-                                 availableWidth: availableWidth, spacing: spacing)
+                                 availableWidth: availableWidth, spacing: spacing, packing: packing)
     }
 
     private mutating func confirmUnfinished(end: UInt32) {

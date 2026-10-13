@@ -436,13 +436,18 @@ public final class InputController: IMKInputController {
         guard let sender = notification.object as? CandidatePanelController, sender === panel else { return }
         let panel = self.panel
         guard hostContext.sync({ hasAcceptedCandidates }) else { return }
-        let (changed, expanded) = MainActor.assumeIsolated {
-            (panel.toggleExpansionFromControl(), panel.isExpanded)
-        }
-        guard changed, expanded, let navigation,
-              let visible = MainActor.assumeIsolated({ panel.visibleSnapshot }) else { return }
-        _ = runNavigation(navigation, delta: 0, visible: visible, nowMs: Self.monotonicMilliseconds(),
-                          client: hostContext.sync { session?.client })
+        let changed = MainActor.assumeIsolated { panel.toggleExpansionFromControl() }
+        guard changed else { return }
+        // 收展改变行边界打包（贪心 ↔ span 网格），旧视口/可见快照不能沿用：按当前帧重建。
+        redisplayCurrentFrame(client: hostContext.sync { session?.client })
+    }
+
+    /// 以面板当前帧重新走 ``displayCandidates``：重配协调器（含 packing）并 reconcile 高亮行。
+    private func redisplayCurrentFrame(client: (any IMKTextInput)?) {
+        let panel = self.panel
+        guard let frame = MainActor.assumeIsolated({ panel.currentFrame }), let client else { return }
+        displayCandidates(frame: frame, client: client,
+            showsComposition: SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure()).panelShowsCompositionText)
     }
 
     /// 候选面板点击（payload，经通知桥）→ 与按键路径共用的消费管线。
@@ -692,9 +697,8 @@ public final class InputController: IMKInputController {
             case .expand: return panel.expandCandidates()
             }
         }
-        if actionChanged, let navigation, let visible = MainActor.assumeIsolated({ panel.visibleSnapshot }) {
-            _ = runNavigation(navigation, delta: 0, visible: visible, nowMs: Self.monotonicMilliseconds(),
-                              client: hostContext.sync { session?.client })
+        if actionChanged {
+            redisplayCurrentFrame(client: hostContext.sync { session?.client })
         }
         // 有候选的 directive 无论 action 是否改变都已由上面的 decision 消费。
         return true
@@ -999,7 +1003,8 @@ public final class InputController: IMKInputController {
             }
             try hostContext.sync {
                 if let previous = navigationMeasurement, previous != values { navigation.invalidateLayout() }
-                try navigation.configure(availableWidth: values.availableWidth, spacing: values.spacing)
+                try navigation.configure(availableWidth: values.availableWidth, spacing: values.spacing,
+                                         packing: values.packing)
             }
             navigationMeasurement = values
             let snapshot = visibleSnapshot(frame: frame, indices: [])

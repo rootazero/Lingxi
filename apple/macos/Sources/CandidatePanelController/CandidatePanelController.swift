@@ -181,9 +181,14 @@ public final class CandidatePanelController {
         guard let metrics = StableNumberMetrics.measureCandidateNumbers(font: theme.numberFont, scale: scale) else { return nil }
         // 横排右侧 controlWidth 预留给 chevron；与 CandidateListView.layout 的 trailingInset 同源。
         let control = layoutPreferences.orientation == .horizontal ? Double(CandidateListView.controlWidth) : 0
+        // 展开态行边界按 6 列 span 网格（2026-10-13，spec §11.3）；收起态沿用贪心。
+        let packing: CandidateRowPacking = layoutPreferences.orientation == .horizontal && isExpanded
+            ? .spanGrid(columns: CandidateExpandedGrid.columns,
+                        columnWidth: CandidateExpandedGrid.columnWidth(panelWidth: layoutPreferences.horizontalWidth))
+            : .greedy
         return CandidateNavigationMeasurement(fontName: theme.candidateFont.fontName, fontSize: Double(theme.candidateFont.pointSize),
             numberMetrics: metrics, availableWidth: layoutPreferences.horizontalWidth - Double(theme.contentInsets.left + theme.contentInsets.right) - control,
-            spacing: Double(CandidateListView.horizontalSpacing), scale: scale)
+            spacing: Double(CandidateListView.horizontalSpacing), scale: scale, packing: packing)
     }
 
     public var visibleAbsoluteIndices: [UInt32] { listView.currentLayout()?.cells.map(\.absoluteIndex) ?? [] }
@@ -358,7 +363,7 @@ public final class CandidatePanelController {
         let items = viewport.items.filter { $0.absoluteIndex >= row.start && $0.absoluteIndex < row.end }
         let trimmed = CandidateViewport(start: row.start, highlight: viewport.highlight, rows: [row], items: items,
             candidateRevision: viewport.candidateRevision, layoutRevision: viewport.layoutRevision,
-            availableWidth: viewport.availableWidth, spacing: viewport.spacing)
+            availableWidth: viewport.availableWidth, spacing: viewport.spacing, packing: viewport.packing)
         lastViewport = trimmed
         listView.viewport = trimmed
         if let visible = lastVisible {
@@ -504,11 +509,13 @@ private final class CandidatePanel: NSPanel {
 @MainActor
 final class CandidateListView: NSView {
     /// 同一行内相邻候选的水平间距。
-    static let horizontalSpacing: CGFloat = 16
+    static let horizontalSpacing: CGFloat = 14.75 // 2026-10-13 像素对照：14.5/14.75/15/15.25 中 N3 MAE 最低（spec §11.2-5）
     /// 横排右侧 chevron 控制区宽度（2026-10-11，spec §10.2）。// approx-2026-10-11
     static let controlWidth: CGFloat = 28
     /// 序号标签与候选文本之间的间距（spec §4.1）。测量与绘制共用。
-    static let numberLabelSpacing: CGFloat = 6
+    static let numberLabelSpacing: CGFloat = 4 // 2026-10-13 像素对照（spec §11.2-5）
+    /// 正文相对行中线上移量：N3/N4 正文墨迹比几何居中高 0.5pt（2026-10-13 像素对照）。
+    static let textBaselineLift: CGFloat = 0.5
 
     var snapshot: FrameSnapshot? {
         didSet { needsDisplay = true }
@@ -604,7 +611,8 @@ final class CandidateListView: NSView {
                 origin: CGPoint(x: insets.left, y: contentTop)
             )
         }
-        guard preferences.orientation == .horizontal, !baseLayout.cells.isEmpty,
+        // 展开网格自带 AX 收起帧与分隔/底栏几何（2026-10-13），不得用收起态 chevron 覆盖。
+        guard baseLayout.footer == nil, preferences.orientation == .horizontal, !baseLayout.cells.isEmpty,
               baseLayout.size.width > Self.controlWidth else { return baseLayout }
         // chevron 固定在顶行（收起态即整行高），不随展开行数增长。
         let controlHeight = min(baseLayout.size.height, contentTop + theme.rowHeight + insets.bottom)
@@ -696,10 +704,11 @@ final class CandidateListView: NSView {
         NSColor.clear.setFill()
         dirtyRect.fill()
 
-        // 外框：panelFill 圆角 14（approx-2026-10-11）。
+        // 外框：panelFill 圆角 14（approx-2026-10-11）+ 1 device pixel hairline（2026-10-13）。
         let path = NSBezierPath(roundedRect: bounds, xRadius: theme.cornerRadius, yRadius: theme.cornerRadius)
         theme.panelFill.setFill()
         path.fill()
+        drawOutline()
 
         let insets = theme.contentInsets
         var y = insets.top
@@ -719,11 +728,16 @@ final class CandidateListView: NSView {
         let column = resolveNumberColumn(for: snapshot)
         let layout = layout(for: snapshot, column: column)
         let numberColumn = CGFloat(column.width)
+        let grid = layout.footer != nil
+        if grid {
+            drawDividers(layout.dividers)
+            if let footer = layout.footer { drawFooter(footer) }
+        }
         for cell in layout.cells {
             let selected = cell.absoluteIndex == snapshot.highlight
             if selected {
                 // 不透明胶囊：高 pillHeight，圆端（radius = pillHeight / 2），行内垂直居中。
-                let pill = Self.pillRect(for: cell.frame, pillHeight: theme.pillHeight)
+                let pill = Self.pillRect(for: cell.frame, pillHeight: theme.pillHeight, expanded: grid)
                 theme.selectionFill.setFill()
                 NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2).fill()
             }
@@ -738,22 +752,28 @@ final class CandidateListView: NSView {
             let textHeight = ceil(theme.candidateFont.ascender - theme.candidateFont.descender)
             let textRect = NSRect(
                 x: cell.frame.minX + numberColumn,
-                y: cell.frame.midY - textHeight / 2,
+                y: cell.frame.midY - textHeight / 2 - Self.textBaselineLift,
                 width: max(cell.frame.width - numberColumn, 0),
                 height: textHeight
             )
             drawTruncated(text(for: cell.absoluteIndex), in: textRect,
                           color: selected ? theme.selectedTextColor : theme.textColor)
         }
-        if let controlFrame = layout.controlFrame {
+        // 收起态：竖分隔 + chevron；展开态没有可见收起控件（N4 观测），control 帧只服务 AX。
+        if !grid, let controlFrame = layout.controlFrame {
+            theme.dividerColor.setFill()
+            Self.controlSeparatorRect(controlFrame: controlFrame, rowTop: contentTop, rowHeight: theme.rowHeight).fill()
             drawChevron(in: controlFrame, expanded: layout.expanded)
         }
     }
 
-    /// 选中胶囊几何：与单元格同宽外扩 4pt，垂直居中于行。
-    static func pillRect(for cell: CGRect, pillHeight: CGFloat) -> CGRect {
+    /// 选中胶囊几何，垂直居中于行。收起态：单元格左外扩 4pt、右外扩 6.5pt（N3 像素对照）；展开网格：
+    /// 覆盖整个 span，右缘止于下一列起点前 8.5pt（N4 观测）。
+    nonisolated static func pillRect(for cell: CGRect, pillHeight: CGFloat, expanded: Bool = false) -> CGRect {
         let height = min(pillHeight, cell.height)
-        return CGRect(x: cell.minX - 4, y: cell.midY - height / 2, width: cell.width + 8, height: height)
+        let right = expanded ? cell.maxX - 8.5 : cell.maxX + 6.5
+        return CGRect(x: cell.minX - 4, y: cell.midY - height / 2, width: max(right - (cell.minX - 4), 0),
+                      height: height)
     }
 
     /// chevron：公开 SF Symbol（chevron.down / chevron.up）；不可用时 NSBezierPath 折线。
@@ -825,7 +845,7 @@ final class CandidateListView: NSView {
     private static let pinyinLineHeight: CGFloat = 22
 
     /// 单元格区域左上角的 y（消息 / 预编辑之下）。
-    private var contentTop: CGFloat {
+    var contentTop: CGFloat {
         let insets = theme.contentInsets
         var top = insets.top
         if message?.isEmpty == false { top += theme.rowHeight }
@@ -893,6 +913,9 @@ final class CandidateListView: NSView {
                 toggle.setAccessibilityFrame(screenRect(for: controlFrame))
                 elements.append(toggle)
             }
+            if let footer = layout.footer {
+                elements.append(contentsOf: footerAccessibilityElements(footer))
+            }
             return elements
         }
         guard let snapshot, let layout = currentLayout() else { return [] }
@@ -914,7 +937,7 @@ final class CandidateListView: NSView {
         return "\(number) \(text)"
     }
 
-    private func screenRect(for rect: CGRect) -> CGRect {
+    func screenRect(for rect: CGRect) -> CGRect {
         let windowRect = convert(rect, to: nil)
         return window?.convertToScreen(windowRect) ?? windowRect
     }
@@ -928,6 +951,8 @@ public struct CandidateNavigationMeasurement: Equatable, Sendable {
     public let availableWidth: Double
     public let spacing: Double
     public let scale: Double
+    /// 当前收展对应的行边界打包；变化时宿主必须重配协调器并重建视口。
+    public let packing: CandidateRowPacking
 }
 
 /// 会话上下文（Task 8）：从 `InputController` 注入到面板；用于在 `show(...)` 时

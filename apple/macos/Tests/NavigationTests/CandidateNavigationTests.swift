@@ -240,14 +240,50 @@ final class CandidateNavigationTests: XCTestCase {
         XCTAssertFalse(normalize(18, [], "1").isFFIEncodable)
     }
 
+    /// 2026-10-13（spec §11.3 / §10.2 规则 3–4）：展开态行链按 span 网格分行；导航到第 3 行后
+    /// 顶行就是该 span 行，数字 2 选中它的第 2 项（取代旧占位断言）。
     func testDigitAfterRowMoveUsesSpanRow() throws {
-        // Task 4: After navigating to row 3, digit keys should select from the current span row (top row),
-        // not from the old greedy row. This will be implemented once span grid navigation is connected.
-        // For now, verify that navigation and numbering use consistent row boundaries.
-        let (backend, coordinator) = try fixture(count: 60)
+        let (backend, coordinator) = try fixture()
+        let packing = CandidateRowPacking.spanGrid(columns: 6, columnWidth: 61)
+        try coordinator.configure(availableWidth: 366, spacing: 16, packing: packing)
+        let grid: @Sendable (CandidateItem, UInt32) -> CandidateLayoutItem = { item, index in
+            CandidateLayoutItem(absoluteIndex: index, text: item.text, width: index % 7 == 0 ? 74 : 42,
+                                keySpan: item.keySpan)
+        }
+        let expected = CandidateGridPacking.rows(
+            backend.items.enumerated().map { grid($1, UInt32($0)) }, columns: 6, columnWidth: 61
+        ).map { $0.map(\.absoluteIndex) }
+        var result = try XCTUnwrap(coordinator.reconcile(highlight: 0, snapshot: snapshot(coordinator, indices: []),
+                                                         expanded: true, measure: grid))
+        XCTAssertEqual(result.viewport.packing, packing)
+        for _ in 0..<2 {
+            let visible = snapshot(coordinator, generation: result.frame.generation, highlight: result.frame.highlight,
+                                   indices: result.viewport.items.map(\.absoluteIndex))
+            result = try XCTUnwrap(coordinator.navigate(delta: 1, snapshot: visible, expanded: true, measure: grid))
+        }
+        let top = try XCTUnwrap(result.viewport.rows.first)
+        XCTAssertEqual(Array(top.start..<top.end), expected[2])
+        XCTAssertEqual(result.viewport.rows.map { Array($0.start..<$0.end) }, Array(expected[2..<7]))
+        let visible = snapshot(coordinator, generation: result.frame.generation, highlight: result.frame.highlight,
+                               indices: result.viewport.items.map(\.absoluteIndex))
+            .bindingNumberedRows(result.viewport.rows.map { Array($0.start..<$0.end) })
+        XCTAssertEqual(visible.payload(forSlot: 1)?.absoluteIndex, expected[2][1])
+    }
 
-        // Verify coordinator can be configured (actual span grid integration is Task 4 scope)
-        XCTAssertNotNil(coordinator)
-        XCTAssertGreaterThan(backend.items.count, 0)
+    /// 收展切换改变 packing → 布局 revision 推进、旧快照 stale；同 packing 重配不推进。
+    func testPackingChangeBumpsLayoutRevisionAndStalesOldSnapshots() throws {
+        let (_, coordinator) = try fixture()
+        let before = coordinator.layoutRevision
+        let old = snapshot(coordinator)
+        let packing = CandidateRowPacking.spanGrid(columns: 6, columnWidth: 61)
+        try coordinator.configure(availableWidth: 100, spacing: 5, packing: packing)
+        XCTAssertEqual(coordinator.layoutRevision, before + 1)
+        XCTAssertThrowsError(try coordinator.navigate(delta: 1, snapshot: old, expanded: true, measure: measure)) {
+            XCTAssertEqual($0 as? CandidateNavigationError, .staleSnapshot)
+        }
+        try coordinator.configure(availableWidth: 100, spacing: 5, packing: packing)
+        XCTAssertEqual(coordinator.layoutRevision, before + 1)
+        try coordinator.configure(availableWidth: 100, spacing: 5)
+        XCTAssertEqual(coordinator.layoutRevision, before + 2, "回到收起的贪心打包同样失效旧布局")
     }
 }

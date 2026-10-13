@@ -562,6 +562,10 @@ public final class InputController: IMKInputController {
             }
         }
         resetNavigationContext()
+        // 2026-10-13（spec §11.3）：胶囊强调色跟随客户端 App（多色模式）；每次激活解析一次。
+        let bundleIdentifier = client.bundleIdentifier()
+        let panel = self.panel
+        MainActor.assumeIsolated { panel.setClientBundleIdentifier(bundleIdentifier) }
     }
 
     /// 固定顺序（§5）：发 Reset → 忽略返回帧 → 清 marked text → 隐藏面板 → 持久化。

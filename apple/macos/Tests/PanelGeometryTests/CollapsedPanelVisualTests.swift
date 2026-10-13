@@ -21,10 +21,12 @@ final class CollapsedPanelVisualTests: XCTestCase {
     private let collapsed398 = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 398)
 
     func testThemeRolesMatchNativeApproximation() {
-        let theme = CandidateTheme.make(appearance: .light, reduceMotion: true)
+        // 2026-10-13（spec §11.3）：胶囊跟随强调色（此处注入 #007AFF 复现 N1/N2），底栏 16pt。
+        let accent = NSColor(srgbRed: 0, green: 0x7A / 255.0, blue: 1, alpha: 1)
+        let theme = CandidateTheme.make(appearance: .light, reduceMotion: true, accent: accent)
         XCTAssertEqual(theme.candidateFont.pointSize, 16)
         XCTAssertEqual(theme.numberFont.pointSize, 9)
-        XCTAssertEqual(theme.footerFont.pointSize, 14)
+        XCTAssertEqual(theme.footerFont.pointSize, 16)
         XCTAssertEqual(theme.rowHeight, 28)
         XCTAssertEqual(theme.pillHeight, 24)
         XCTAssertEqual(theme.cornerRadius, 14)
@@ -40,7 +42,7 @@ final class CollapsedPanelVisualTests: XCTestCase {
         XCTAssertEqual(theme.dividerColor.usingColorSpace(.sRGB)!.redComponent, 0xE4 / 255.0, accuracy: 0.002)
         XCTAssertTrue(theme.reducedMotion)
         // 深色沿用既有主题：选中文字不得与浅色白字同时套用浅底。
-        let dark = CandidateTheme.make(appearance: .dark, reduceMotion: false)
+        let dark = CandidateTheme.make(appearance: .dark, reduceMotion: false, accent: accent)
         XCTAssertNotEqual(dark.panelFill, theme.panelFill)
         XCTAssertFalse(dark.reducedMotion)
     }

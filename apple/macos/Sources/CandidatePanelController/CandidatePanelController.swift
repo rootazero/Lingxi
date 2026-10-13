@@ -90,6 +90,10 @@ public final class CandidatePanelController {
     /// 每次「新组合开始」时重新读取配置的来源（spec §3）。默认读 `.standard`；
     /// 测试可注入隔离 `UserDefaults`。绝不写入 `UserDefaults`，也不触及 Rust FFI。
     private let readPreferences: @MainActor () -> CandidateLayoutPreferences
+    /// 胶囊强调色来源（2026-10-13，spec §11.3）；每个新组合按当前客户端重新解析到 ``accent``。
+    private let accentSource: CandidateAccentSource
+    private var clientBundleIdentifier: String?
+    private var accent: NSColor = .controlAccentColor
     /// Swift 侧镜像：自上次 ``hide()`` 后面板是否仍处于同一组合。
     /// 用来判定「hidden → visible」边界（新组合开始），避免组合内重读配置。
     private var isComposing = false
@@ -118,13 +122,16 @@ public final class CandidatePanelController {
     ///   - theme: 初始主题（否则用 ``CandidateTheme/system``）。
     ///   - preferences: 显式初始配置；`nil` 时立即从 `readPreferences` 读取。
     ///   - readPreferences: 组合边界重读配置的来源；`nil` 时读 `.standard`。
+    ///   - accentSource: 客户端强调色来源；`nil` 时读真实 App bundle 与全局偏好。
     public init(
         theme: CandidateTheme = .system,
         preferences: CandidateLayoutPreferences? = nil,
-        readPreferences: (@MainActor () -> CandidateLayoutPreferences)? = nil
+        readPreferences: (@MainActor () -> CandidateLayoutPreferences)? = nil,
+        accentSource: CandidateAccentSource? = nil
     ) {
         let provider = readPreferences ?? { CandidateLayoutPreferences() }
         self.readPreferences = provider
+        self.accentSource = accentSource ?? CandidateAccentSource()
         self.theme = theme
         let initial = preferences ?? provider()
         self.layoutPreferences = initial
@@ -147,6 +154,12 @@ public final class CandidatePanelController {
                 userInfo: [CandidatePanelSelection.payloadKey: payload]
             )
         }
+    }
+
+    /// 客户端切换（激活）时调用：记录其 bundle id 并解析胶囊强调色，下次展示生效。
+    public func setClientBundleIdentifier(_ identifier: String?) {
+        clientBundleIdentifier = identifier
+        accent = accentSource.accent(forClientBundleIdentifier: identifier)
     }
 
     /// 注入会话上下文（Task 8）：包含 `activation` 与 `handleIdentity`，供 `show(...)`
@@ -301,6 +314,8 @@ public final class CandidatePanelController {
     public func beginCompositionIfNeeded() -> Bool {
         guard !isComposing else { return false }
         isComposing = true
+        // 系统强调色设置可能在两次组合之间改变；客户端声明色已按 bundle 缓存，重解析很便宜。
+        accent = accentSource.accent(forClientBundleIdentifier: clientBundleIdentifier)
         applyPreferences(readPreferences())
         return true
     }
@@ -370,7 +385,8 @@ public final class CandidatePanelController {
         // 外观随时间变化重算（浅 / 深色 + Reduce Motion）。
         theme = CandidateTheme.make(
             appearance: CandidateTheme.appearance(for: NSApp?.effectiveAppearance),
-            reduceMotion: CandidateTheme.systemReducesMotion
+            reduceMotion: CandidateTheme.systemReducesMotion,
+            accent: accent
         )
         listView.theme = theme
         lastAnchor = (cursorRect, targetScreen)

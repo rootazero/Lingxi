@@ -21,7 +21,7 @@
 
 **Files:** `apple/macos/Sources/CandidatePanelController/CandidateTheme.swift`、新建 `apple/macos/Sources/CandidatePanelController/CandidateAccent.swift`、`CandidatePanelController.swift`（`present` 取主题处）、`apple/macos/Sources/InputController/InputController.swift`（client 强调色注入）；测试 `apple/macos/Tests/PanelGeometryTests/CollapsedPanelVisualTests.swift`、新建 `CandidateAccentTests.swift`。
 
-- [ ] RED：`CandidateAccent.resolve(systemAccentIsExplicit:clientAccent:systemAccent:)` 纯值规则（显式全局 → system；多色且有 client → client；否则 system）；`CandidateTheme.make(appearance:reduceMotion:accent:)` 选中胶囊 = accent（不透明）、选中字白；底栏字体 16pt；底栏文字/描边/选中段颜色按 §11.3；外框 hairline 角色；编号后间距 4pt。
+- [ ] RED：`CandidateAccent.resolve(systemAccentIsExplicit:clientAccent:systemAccent:)` 纯值规则（显式全局 → system；多色且有 client → client；否则 system）；`CandidateTheme.make(appearance:reduceMotion:accent:)` 选中胶囊 = accent（不透明）、选中字白；底栏字体 16pt；底栏文字/描边/选中段颜色按 §11.3；外框 hairline 角色。（编号后间距 4pt 会改变全部测宽与行链边界，移到 U5 以像素对照确认后再改。）
 - [ ] 实现：`CandidateAccentSource`（AppKit 适配，只读 client bundle 的 `NSAccentColorName` + `NSColor(named:bundle:)`，按 bundle id 缓存；全局 `AppleAccentColor` 是否存在）；面板 `setAccent(_:)`，`present` 用当前 accent 生成主题。
 - [ ] GREEN：`--filter PanelGeometryTests`。
 
@@ -48,7 +48,7 @@
 
 ## Task U5：像素对照、全量验证与构建
 
-- [ ] 门控渲染测试（`LINGXI_UI_RENDER_SPEC` 指向 `.local/ui-n/render-spec.json`）把收起/展开面板 @2x 渲染到 `.local/ui-n/render/`；`.local/ui-n/scripts/diff.py` 与 N3/N4 内框 ROI 对齐（整数平移），报告逐角色 MAE/ΔE00/轮廓与叠加图；按差异校准 §11 工程近似值并回写 spec。
+- [ ] 门控渲染测试（`LINGXI_UI_RENDER_SPEC` 指向 `.local/ui-n/render-spec.json`）把收起/展开面板 @2x 渲染到 `.local/ui-n/render/`；`.local/ui-n/scripts/diff.py` 与 N3/N4 内框 ROI 对齐（整数平移），报告逐角色 MAE/ΔE00/轮廓与叠加图；按差异校准 §11 工程近似值（含编号后间距 6→4pt、内容左缩进、收起胶囊右缘）并回写 spec。
 - [ ] 全量 `swift test` 与既有性能门；`build-input-method.sh` 构建 bundle 并记录身份。
 - [ ] 停：安装与人工 checkpoint 请用户授权。
 - [ ] 每个 Task 结束独立复核（spec + quality）后提交：U1 `feat: follow accent color in candidate panel`、U2–U4 `feat: draw native expanded candidate grid`（可按复核意见拆分）、U5 `docs: record candidate panel calibration`。

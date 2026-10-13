@@ -24,6 +24,29 @@ final class FrameGateTests: XCTestCase {
         XCTAssertEqual(again.generation, shown.generation)
     }
 
+    func testPublicationRecoveryRebasesBothGatesWithoutConsumingOrLosingComposition() throws {
+        let h = try TrackBHarness(test: self, continuation: false)
+        let composing = try h.type("ni")
+        var gate = FrameGate()
+        XCTAssertTrue(gate.shouldConsume(composing))
+        XCTAssertTrue(gate.acceptDisplay(composing))
+        let request = try h.wakeRank()
+        h.publisher.failsPublication = true
+        h.succeed(request, order: h.reversedIds(request))
+        let recovered = try XCTUnwrap(h.publisher.recovered.last)
+        XCTAssertEqual(recovered.preedit, composing.preedit)
+        XCTAssertNil(recovered.commit)
+        gate.reset(to: recovered)
+        XCTAssertTrue(gate.acceptDisplay(recovered))
+        XCTAssertFalse(gate.shouldConsume(recovered), "恢复帧仅显示、不进入 apply 上屏")
+        XCTAssertFalse(gate.acceptDisplay(composing), "旧可点击视图失效")
+        let same = try h.press { .moveSelection(delta: 0, nowMs: $0) }
+        XCTAssertFalse(gate.shouldConsume(same), "恢复后的 no-op 不吞键")
+        let committed = try h.press { .space(nowMs: $0) }
+        XCTAssertTrue(gate.shouldConsume(committed), "下一次正常 Space 仍可提交")
+        XCTAssertEqual(committed.commit, h.texts(request).first)
+    }
+
     func testAcceptAfterAPartialCommitPublishesTheActualCommitPlusSuffixExactlyOnce() throws {
         let h = try TrackBHarness(test: self, continuation: true)
         for byte in "nihao".utf8 { _ = h.host.process(.char(byte, nowMs: 1)) }

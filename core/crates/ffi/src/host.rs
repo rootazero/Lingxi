@@ -216,6 +216,18 @@ impl LxHostInner {
         Ok(())
     }
 
+    /// 发布失败终态撤销 host 安装视图；不触碰 Engine、已选片段或 preedit。
+    /// 无已安装排序时保持当前用户导航与 generation 不变。
+    pub(crate) fn discard_installed_order(&mut self) {
+        if !self.has_installed_order() {
+            return;
+        }
+        self.invalidate_candidates();
+        self.generation = self.generation.wrapping_add(1);
+        self.window_start = 0;
+        self.highlight = 0;
+    }
+
     /// Engine 正常键处理并发布帧；返回帧与 owned commit（Track A 与 4d ContinuationAccept
     /// 共用同一路径，保证 Select/Learner 语义一致）。
     fn handle_key(

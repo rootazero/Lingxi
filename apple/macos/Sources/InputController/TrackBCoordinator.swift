@@ -81,6 +81,8 @@ public protocol TrackBPublishing: AnyObject {
     func canPublishInstalledOrder(_ prepared: OwnedPreparedOrder) -> Bool
     /// 展示 install 后同 tuple 的真实 Frame；返回实际展示身份，`nil` 表示发布失败。
     func publishInstalledFrame(_ frame: FrameSnapshot) -> TrackBPublication?
+    /// PublicationFailed 已送达 Rust 后，只刷新当前 L1 候选；失败时隐藏旧 UI，不写文档。
+    func resetAfterPublicationFailure()
     func showContinuation(_ display: ContinuationDisplay)
     func hideContinuation()
 }
@@ -380,7 +382,18 @@ public final class TrackBCoordinator {
     /// RankPrepared → 几何预构建 → 同步 install → 展示真实同 tuple Frame → OrderPublished。
     /// 安装被拒（用户导航/stale）保留当前 L1 视图；安装后发布失败终态关闭 cohort，不重试。
     private func installAndPublish(_ prepared: OwnedPreparedOrder) {
-        guard let publisher, publisher.canPublishInstalledOrder(prepared) else { return }
+        guard let publisher else {
+            reset(reason: .publicationFailed)
+            return
+        }
+        // 几何预检失败也必须终结 RankPrepared cohort；不能把 prepared 留在 Rust
+        // 里等待一个已经不会到来的 OrderPublished。
+        guard publisher.canPublishInstalledOrder(prepared) else {
+            reset(reason: .publicationFailed)
+            // 当前 host 可能仍有上一轮的已安装排序；Reset 后也须同步显示视图。
+            publisher.resetAfterPublicationFailure()
+            return
+        }
         let result: InstallResult
         do {
             result = try installPreparedOrder(prepared)
@@ -392,7 +405,10 @@ public final class TrackBCoordinator {
         guard let installed = Self.installedIdentity(result.batch) else { return }
         publicationRevision = result.receipt.publication_revision
         guard let publication = publisher.publishInstalledFrame(result.frame) else {
+            // 先由 Rust 撤销已安装排序，再取 L1 刷新帧；反序会读回 AI 顺序。
+            // 恢复只显示候选，不清 composition、不重放 commit、不重试 cohort。
             reset(reason: .publicationFailed)
+            publisher.resetAfterPublicationFailure()
             return
         }
         geometryRevision = geometryRevision == UInt64.max ? 1 : geometryRevision + 1

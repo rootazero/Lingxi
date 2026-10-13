@@ -97,6 +97,11 @@ impl AiRuntime {
         self.track_bc.process(event, now_ms)
     }
 
+    /// 与处理入口共用的接收闸门；供宿主在事件被接收时同步撤销安装状态。
+    pub fn accepts_track_bc_event(&self, event: &TrackBCEvent, now_ms: u64) -> bool {
+        self.track_bc.accepts_event(event, now_ms)
+    }
+
     /// 使用物理 callback 时间校验 retained request 与 deadline。
     pub fn deliver_track_bc(
         &mut self,
@@ -125,13 +130,16 @@ impl TrackBCState {
         Some(token)
     }
 
+    fn accepts_event(&self, event: &TrackBCEvent, now: u64) -> bool {
+        event.now_ms == now
+            && now >= self.last_now_ms
+            && event.validate().is_ok()
+            && (matches!(event.payload, TrackBCEventPayload::Activate { .. })
+                || self.same_host(event.identity))
+    }
+
     fn process(&mut self, event: TrackBCEvent, now: u64) -> Vec<SchedulerEffect> {
-        if event.now_ms != now || now < self.last_now_ms || event.validate().is_err() {
-            return Vec::new();
-        }
-        if !matches!(event.payload, TrackBCEventPayload::Activate { .. })
-            && !self.same_host(event.identity)
-        {
+        if !self.accepts_event(&event, now) {
             return Vec::new();
         }
         // CandidateChanged 是 wake 的快照输入，不自行推进逻辑时间。

@@ -17,7 +17,7 @@
 use core::ptr;
 use core::slice;
 
-use ai::{SchedulerEffect, TimerKind, TrackBCEffect, TrackBCEvent, TrackBCEventPayload};
+use ai::{Reason, SchedulerEffect, TimerKind, TrackBCEffect, TrackBCEvent, TrackBCEventPayload};
 
 use crate::LxBytes;
 use crate::LxHost;
@@ -82,6 +82,14 @@ fn run_event(
         _ => {}
     }
     let now_ms = event.now_ms;
+    // 空 effect 不代表 Reset 被接收。复用 runtime 的完整 guard；外来 host 或倒退时间
+    // 不得撤销当前合法安装映射。仅该终态需要 host 与 AI 状态同步退回 L1。
+    let revoke_order = matches!(
+        event.payload,
+        TrackBCEventPayload::Reset {
+            reason: Reason::PublicationFailed
+        }
+    ) && inner.ai.runtime.accepts_track_bc_event(&event, now_ms);
     let debounce = matches!(
         event.payload,
         TrackBCEventPayload::Timer {
@@ -91,6 +99,9 @@ fn run_event(
     );
     let before = inner.ai.runtime.track_bc_awaiting_snapshot();
     let mut effects = inner.ai.runtime.process_track_bc(event, now_ms);
+    if revoke_order {
+        inner.discard_installed_order();
+    }
     let after = inner.ai.runtime.track_bc_awaiting_snapshot();
     if let (true, None, Some(cohort)) = (debounce, before, after) {
         effects.extend(wake::wake(inner, cohort, now_ms)?);

@@ -84,10 +84,96 @@ final class TrackBTests: XCTestCase {
     func testPublicationFailureClosesTheCohortWithoutAContinuation() throws {
         let h = try TrackBHarness(test: self, continuation: true)
         h.publisher.failsPublication = true
-        try h.type("ni")
+        let composing = try h.type("ni")
         let request = try h.wakeRank()
+        let base = h.texts(request)
         h.succeed(request, order: h.reversedIds(request))
         XCTAssertTrue(h.provider.continuations.isEmpty, "发布失败终态关闭 cohort，不派发续写、不重试")
+        let recovered = try XCTUnwrap(h.publisher.recovered.last)
+        XCTAssertEqual(recovered.candidates.prefix(base.count).map(\.text), base, "恢复 hook 必须在 Rust Reset 之后")
+        XCTAssertEqual(recovered.preedit, composing.preedit, "不清组成、不丢 marked text")
+        XCTAssertNil(recovered.commit, "恢复不得重放上屏")
+        XCTAssertGreaterThan(recovered.generation, composing.generation)
+        XCTAssertEqual(recovered.windowStart, 0)
+        XCTAssertEqual(recovered.highlight, 0)
+        let committed = try h.press { .space(nowMs: $0) }
+        XCTAssertEqual(committed.commit, base.first, "发布失败后 Rust display→base 必须回到当前 L1 顺序")
+    }
+
+    func testPublicationFailureRestoresNumberSelectionAndPartialComposition() throws {
+        let h = try TrackBHarness(test: self, continuation: false)
+        let all = try h.type("nihao")
+        let ni = try XCTUnwrap(all.candidates.firstIndex { $0.text == "你" })
+        let partial = try h.press { .select(index: UInt32(ni), nowMs: $0) }
+        XCTAssertNil(partial.commit)
+        XCTAssertTrue(partial.preedit.contains { $0.kind == .committed && $0.text == "你" })
+        h.coordinator.compositionChanged(.key(.otherMutation), frameGeneration: partial.generation)
+        let request = try h.wakeRank()
+        let base = h.texts(request)
+        XCTAssertGreaterThanOrEqual(base.count, 2)
+        h.publisher.failsPublication = true
+        h.succeed(request, order: h.reversedIds(request))
+        let recovered = try XCTUnwrap(h.publisher.recovered.last)
+        XCTAssertEqual(recovered.preedit, partial.preedit, "已选片段与剩余键不丢")
+        XCTAssertEqual(recovered.markedText, partial.markedText)
+        XCTAssertEqual(recovered.candidates.prefix(base.count).map(\.text), base)
+        XCTAssertNil(recovered.commit)
+        let committed = try h.press { .select(index: 1, nowMs: $0) }
+        XCTAssertEqual(committed.commit, "你" + base[1], "数字沿恢复后的 L1 下标提交")
+    }
+
+    func testPreflightFailureAfterAPreviousInstallRestoresTheDisplayedL1Order() throws {
+        let h = try TrackBHarness(test: self, continuation: false)
+        let composing = try h.type("ni")
+        let request = try h.wakeRank()
+        let base = h.texts(request)
+        h.succeed(request, order: h.reversedIds(request))
+        XCTAssertEqual(try XCTUnwrap(h.publisher.published.last).candidates.map(\.text), Array(base.reversed()))
+        let prepared = try XCTUnwrap(h.publisher.preparations.last)
+        // 在 owned batch 消费边界注入滞留的 RankPrepared：Rust 已有上一轮成功安装。
+        // 不伪造第二次 Provider / wake；只复现发布面在该状态下的 preflight 失败。
+        h.publisher.allowsInstall = false
+        let id = prepared.prepared_stamp.identity
+        h.coordinator.route(OwnedAIBatch(identity: id, effects: [
+            .rankPrepared(identity: id, arg0: 0, arg1: id.publication_revision, payload: prepared.order)
+        ]))
+        let recovered = try XCTUnwrap(h.publisher.recovered.last)
+        XCTAssertEqual(recovered.candidates.map(\.text), base)
+        XCTAssertEqual(recovered.preedit, composing.preedit)
+        XCTAssertNil(recovered.commit)
+        XCTAssertEqual(h.publisher.published.count, 1, "preflight 失败不再次安装或发布 AI 排序")
+        XCTAssertEqual(try h.press { .space(nowMs: $0) }.commit, base.first)
+    }
+
+    func testFailedRecoveryHidesStaleCandidatesWithoutClearingComposition() throws {
+        let h = try TrackBHarness(test: self, continuation: false)
+        let composing = try h.type("ni")
+        let request = try h.wakeRank()
+        h.publisher.failsPublication = true
+        h.publisher.recoverPublication = { nil }
+        h.succeed(request, order: h.reversedIds(request))
+        XCTAssertEqual(h.publisher.recoveryHides, 1, "无合法恢复帧时旧 UI 不可点击")
+        XCTAssertTrue(h.publisher.recovered.isEmpty)
+        let refreshed = try h.press { .moveSelection(delta: 0, nowMs: $0) }
+        XCTAssertEqual(refreshed.preedit, composing.preedit)
+        XCTAssertNil(refreshed.commit)
+        XCTAssertEqual(try h.press { .space(nowMs: $0) }.commit, h.texts(request).first)
+    }
+
+    func testSecureInputAppearingDuringRankHidesRecoveryWithoutAnInputEvent() throws {
+        let h = try TrackBHarness(test: self, continuation: true)
+        let composing = try h.type("ni")
+        let request = try h.wakeRank()
+        // 平台策略先变化，不发送按键或 SecureChanged；发布面必须读当前策略。
+        h.publisher.isSecureInput = true
+        h.succeed(request, order: h.reversedIds(request))
+        XCTAssertTrue(h.publisher.published.isEmpty)
+        XCTAssertTrue(h.publisher.recovered.isEmpty, "安全输入期间不得重新展示候选")
+        XCTAssertEqual(h.publisher.recoveryHides, 1)
+        XCTAssertTrue(h.provider.continuations.isEmpty)
+        let frame = try h.press { .moveSelection(delta: 0, nowMs: $0) }
+        XCTAssertEqual(frame.preedit, composing.preedit, "隐藏 UI 不清组成")
+        XCTAssertNil(frame.commit)
     }
 
     func testRankFailureContinuesOnTheL1AnchorAndShowsAnIndependentContinuation() throws {

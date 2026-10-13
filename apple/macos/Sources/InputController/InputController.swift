@@ -1028,7 +1028,9 @@ public final class InputController: IMKInputController {
 
     /// 展示 install 后同 tuple 帧：只刷新候选显示，不调用 setMarkedText/insertText。
     fileprivate func trackBPublish(_ frame: FrameSnapshot) -> TrackBPublication? {
-        guard let client = hostContext.sync({ session?.client }) else { return nil }
+        // Provider 返回期间安全输入可独立变化；恢复路径也必须重新读策略，不能绕过预检。
+        guard SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure()).panelShowsCompositionText,
+              let client = hostContext.sync({ session?.client }) else { return nil }
         let accepted = hostContext.sync { () -> Bool in
             guard frameGate.acceptDisplay(frame) else { return false }
             navigation?.invalidateCandidates()
@@ -1045,6 +1047,33 @@ public final class InputController: IMKInputController {
         let generation = hostContext.sync { lastAppliedGeneration }
         guard MainActor.assumeIsolated({ panel.visibleSnapshot?.generation }) == generation else { return nil }
         return TrackBPublication(frameGeneration: generation)
+    }
+
+    /// 发布失败后恢复当前 L1 候选；不走 apply / resetEngine，保留 marked text 与组成。
+    fileprivate func trackBRecoverPublicationFailure() {
+        let nowMs = Self.monotonicMilliseconds()
+        let frame = hostContext.sync { () -> FrameSnapshot? in
+            guard let frame = bridge?.process(.moveSelection(delta: 0, nowMs: nowMs)),
+                  frame.error == nil, (frame.commit ?? "").isEmpty else { return nil }
+            frameGate.reset(to: frame)
+            return frame
+        }
+        if let frame, let publication = trackBPublish(frame) {
+            let panel = self.panel
+            if let displayed = MainActor.assumeIsolated({ panel.currentFrame }),
+               displayed.generation == publication.frameGeneration {
+                // 几何 reconcile 可推进展示 generation；提交闸门以最终显示帧为基线。
+                hostContext.sync { frameGate.reset(to: displayed) }
+                return
+            }
+        }
+        // 无法刷新时不让旧绝对下标继续可点击；不触碰客户端或 engine。
+        hostContext.sync {
+            navigation?.hide()
+            hasAcceptedCandidates = false
+        }
+        let panel = self.panel
+        MainActor.assumeIsolated { panel.hide(preserveComposition: true) }
     }
 
     fileprivate func trackBShow(_ display: ContinuationDisplay) {
@@ -1250,6 +1279,7 @@ private final class TrackBInputPublisher: TrackBPublishing {
 
     func canPublishInstalledOrder(_ prepared: OwnedPreparedOrder) -> Bool { controller?.trackBCanPublish() ?? false }
     func publishInstalledFrame(_ frame: FrameSnapshot) -> TrackBPublication? { controller?.trackBPublish(frame) }
+    func resetAfterPublicationFailure() { controller?.trackBRecoverPublicationFailure() }
     func showContinuation(_ display: ContinuationDisplay) { controller?.trackBShow(display) }
     func hideContinuation() { controller?.trackBHide() }
 }

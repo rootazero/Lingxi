@@ -102,8 +102,25 @@ pub(crate) fn build_change<'a>(
     ids: &mut StableIds,
 ) -> Result<CandidateChanged, LxStatus> {
     let total = u32::try_from(candidates.len()).map_err(|_| LxStatus::Internal)?;
-    let texts: Vec<&str> = candidates.iter().map(|c| resolve(&c.text)).collect();
     let parts = Preedit::new(preedit);
+    if candidates.len() > MAX_CANDIDATE_ITEMS {
+        let anchor = ids.peek().and_then(|id| {
+            let first = candidates.first()?;
+            let text = resolve(&first.text);
+            anchor_for(&parts, first, text, id)
+        });
+        if anchor.is_some() {
+            // anchor 以 peek 的 ID 构建；None 分支在此真正消耗它。
+            ids.take().ok_or(LxStatus::Internal)?;
+        }
+        let change = CandidateChanged {
+            candidate_revision,
+            ..CandidateChanged::capacity_skip(total, anchor)
+        };
+        change.validate().map_err(|_| LxStatus::Internal)?;
+        return Ok(change);
+    }
+    let texts: Vec<&str> = candidates.iter().map(|c| resolve(&c.text)).collect();
     let anchor = ids.peek().and_then(|id| {
         let first = candidates.first()?;
         anchor_for(&parts, first, texts.first()?, id)
@@ -322,6 +339,8 @@ pub(crate) fn wake(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
     use ai::{
         MAX_CANDIDATE_ITEMS, MAX_CANDIDATE_TEXT_BYTES, MAX_PHONETIC_BYTES, TrackCandidate,
         Utf16Span,
@@ -462,6 +481,29 @@ mod tests {
         assert_eq!(change.total_count, 513, "真实 total_count，不裁剪");
         assert_eq!(change.anchor.as_ref().unwrap().candidate.stable_id, 1);
         assert_eq!(ids.next, Some(2), "None 分支只为 anchor 分配");
+    }
+
+    #[test]
+    fn count_513_skips_before_resolving_the_full_table() {
+        let mut ids = StableIds::default();
+        let items = candidates(&vec![("你", 2); MAX_CANDIDATE_ITEMS + 1]);
+        let resolved = Cell::new(0usize);
+        let change = build_change(
+            &pending("ni"),
+            &items,
+            |text| {
+                resolved.set(resolved.get() + 1);
+                owned(text)
+            },
+            REVISION,
+            &mut ids,
+        )
+        .expect("wake builds");
+
+        assert_eq!(change.snapshot, None);
+        assert_eq!(change.total_count, 513);
+        assert_eq!(change.anchor.as_ref().unwrap().candidate.stable_id, 1);
+        assert_eq!(resolved.get(), 1, "capacity skip only resolves the anchor");
     }
 
     #[test]

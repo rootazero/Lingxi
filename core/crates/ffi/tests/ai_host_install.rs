@@ -232,6 +232,143 @@ fn number_select_after_install_maps_display_to_base() {
     );
 }
 
+/// Reset wire tag 19 + PublicationFailed reason 12（不新增 ABI）。
+fn publication_failed(r: &Ranked, mut identity: ffi::ai_abi::LxAiIdentity, now: u64) {
+    // Reset 是宿主 idle 元数据，不携带 retained request/cohort 身份。
+    identity.request_id = 0;
+    identity.cohort_id = 0;
+    let (status, effects) = ai_process(r.host.0, identity, 19, now, &schema(u32le(12)));
+    assert_eq!(status, LxStatus::Ok);
+    assert!(effects.iter().all(|e| e.kind != CONTINUATION_REQUEST_KIND));
+}
+
+fn preedit(frame: *const ffi::abi::LxFrame) -> Vec<(u32, String)> {
+    // SAFETY: 只在返回该帧的调用后立即读取；复制字节，不跨同 handle 调用保留借用。
+    unsafe {
+        let frame = &*frame;
+        (0..frame.preedit_count as usize)
+            .map(|i| {
+                let segment = &*frame.preedit_ptr.add(i);
+                let bytes =
+                    core::slice::from_raw_parts(segment.text.ptr, segment.text.len as usize);
+                (segment.kind, String::from_utf8(bytes.to_vec()).unwrap())
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn publication_failure_restores_l1_view_and_space_without_clearing_composition() {
+    let r = ranked(true);
+    let before = preedit(track_a(r.host.0, &noop_refresh()));
+    let installed = r.installed();
+    let old_generation = installed.receipt().frame_generation;
+    all_slice_texts(r.host.0, old_generation); // 先物化 AI 顺序的切片。
+    publication_failed(&r, installed.identity, 202);
+    let frame = track_a(r.host.0, &noop_refresh());
+    let generation = unsafe { (*frame).generation };
+    assert!(generation > old_generation);
+    assert_eq!(preedit(frame), before, "恢复不能丢组成");
+    unsafe {
+        assert_eq!(frame_texts(frame), r.base_texts());
+        assert_eq!(frame_commit(frame), "", "恢复帧不重放 commit");
+        assert_eq!(((*frame).window_start, (*frame).highlight), (0, 0));
+    }
+    assert_eq!(all_slice_texts(r.host.0, generation).1, r.base_texts());
+    assert!(
+        set_view(r.host.0, old_generation, 0, 0).is_err(),
+        "旧帧身份失效"
+    );
+    assert!(
+        publish(&r, &installed, old_generation).is_empty(),
+        "旧 ack 不派发续写"
+    );
+    publication_failed(&r, installed.identity, 203);
+    assert_eq!(
+        unsafe { (*track_a(r.host.0, &noop_refresh())).generation },
+        generation,
+        "重复失败终态不推进帧或重做选择"
+    );
+    let committed = track_a(r.host.0, &space_event());
+    assert_eq!(unsafe { frame_commit(committed) }, r.base_texts()[0]);
+}
+
+#[test]
+fn publication_failure_keeps_partial_selected_prefix_and_number_selection() {
+    let (host, generation) = typed_host_with(HostHandle::new(), b"nihao", false);
+    let (_, texts) = all_slice_texts(host.0, generation);
+    let ni = texts.iter().position(|t| t == "你").unwrap() as u32;
+    let partial = track_a(host.0, &select_event(ni));
+    assert_eq!(unsafe { frame_commit(partial) }, "");
+    let generation = unsafe { (*partial).generation };
+    let before = preedit(partial);
+    assert!(before.iter().any(|(_, text)| text == "你"));
+    let r = ranked_on(host, generation);
+    let installed = r.installed();
+    publication_failed(&r, installed.identity, 202);
+    let frame = track_a(r.host.0, &noop_refresh());
+    assert_eq!(preedit(frame), before, "已选前缀与剩余拼音完整保留");
+    assert_eq!(unsafe { frame_texts(frame) }, r.base_texts());
+    let committed = track_a(r.host.0, &select_event(1));
+    assert_eq!(
+        unsafe { frame_commit(committed) },
+        format!("你{}", r.base_texts()[1])
+    );
+}
+
+#[test]
+fn rejected_publication_failure_never_changes_installed_mapping_or_navigation() {
+    for mismatch in 0..4 {
+        let r = ranked(false);
+        let installed = r.installed();
+        let frame = set_view(r.host.0, installed.receipt().frame_generation, 1, 1).unwrap();
+        let generation = unsafe { (*frame).generation };
+        let mut identity = installed.identity;
+        let now = match mismatch {
+            0 => {
+                identity.session_id += 1;
+                202
+            }
+            1 => {
+                identity.activation_token += 1;
+                202
+            }
+            2 => {
+                identity.client_token += 1;
+                202
+            }
+            _ => 200, // OrderInstall 已接受 201；倒退时间须拒收。
+        };
+        publication_failed(&r, identity, now);
+        let frame = track_a(r.host.0, &noop_refresh());
+        unsafe {
+            assert_eq!((*frame).generation, generation);
+            assert_eq!(((*frame).window_start, (*frame).highlight), (1, 1));
+        }
+        assert_eq!(all_slice_texts(r.host.0, generation).1, r.reversed_texts());
+        assert_eq!(
+            unsafe { frame_commit(track_a(r.host.0, &space_event())) },
+            r.reversed_texts()[1],
+            "拒收事件不得改变 display→base"
+        );
+    }
+}
+
+#[test]
+fn publication_failure_without_an_install_preserves_the_user_view() {
+    let r = ranked(false);
+    let prepared = r.prepare_reversed();
+    let frame = track_a(r.host.0, &move_selection_event(1));
+    let generation = unsafe { (*frame).generation };
+    publication_failed(&r, prepared.identity, 202);
+    let frame = track_a(r.host.0, &noop_refresh());
+    unsafe {
+        assert_eq!((*frame).generation, generation);
+        assert_eq!((*frame).highlight, 1);
+        assert_eq!(frame_texts(frame), r.base_texts());
+    }
+}
+
 fn publish(r: &Ranked, installed: &OwnedEffect, frame_generation: u64) -> Vec<OwnedEffect> {
     let receipt = installed.receipt();
     let payload = order_published_payload(

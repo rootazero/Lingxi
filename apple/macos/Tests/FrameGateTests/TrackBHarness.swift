@@ -56,17 +56,32 @@ final class RecordingProvider: @unchecked Sendable {
 final class FakePublisher: TrackBPublishing {
     var allowsInstall = true
     var failsPublication = false
+    var recoverPublication: (() -> FrameSnapshot?)?
+    private(set) var preparations: [OwnedPreparedOrder] = []
+    private(set) var recovered: [FrameSnapshot] = []
+    private(set) var recoveryHides = 0
     private(set) var published: [FrameSnapshot] = []
     private(set) var displays: [ContinuationDisplay] = []
     private(set) var hides = 0
 
-    func canPublishInstalledOrder(_ prepared: OwnedPreparedOrder) -> Bool { allowsInstall }
+    func canPublishInstalledOrder(_ prepared: OwnedPreparedOrder) -> Bool {
+        preparations.append(prepared)
+        return allowsInstall
+    }
 
     func publishInstalledFrame(_ frame: FrameSnapshot) -> TrackBPublication? {
         guard !failsPublication else { return nil }
         published.append(frame)
         // 几何版本由协调器自持（复核 H1）：发布面只报告实际展示帧。
         return TrackBPublication(frameGeneration: frame.generation)
+    }
+
+    func resetAfterPublicationFailure() {
+        guard let frame = recoverPublication?(), frame.error == nil, (frame.commit ?? "").isEmpty else {
+            recoveryHides += 1
+            return
+        }
+        recovered.append(frame)
     }
 
     func showContinuation(_ display: ContinuationDisplay) { displays.append(display) }
@@ -100,6 +115,12 @@ final class TrackBHarness {
         coordinator = TrackBCoordinator(bridge: bridge, handleEpoch: 7, provider: provider.port, timers: timers,
                                         clock: { clock.now })
         coordinator.publisher = publisher
+        publisher.recoverPublication = { [weak self] in
+            guard let self else { return nil }
+            let refreshed = self.host.process(.moveSelection(delta: 0, nowMs: self.clock.now))
+            self.frame = refreshed
+            return refreshed
+        }
         coordinator.activate(session: 1, activation: 4, client: 3,
                              config: TrackBConfig(localEnabled: local, continuationEnabled: continuation), secure: false)
     }

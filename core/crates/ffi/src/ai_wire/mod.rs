@@ -1,0 +1,93 @@
+//! Track B/C LE payload codec。安全 API 从不解引用 native 裸指针。
+mod effect;
+mod event;
+mod reader;
+mod records;
+mod result;
+mod write_records;
+mod writer;
+
+pub use effect::{encode_candidate_changed, encode_track_bc_effect};
+pub use event::decode_track_bc_event;
+pub use result::decode_track_bc_result;
+
+use crate::{LxBytes, ai_abi::LxAiIdentity};
+use ai::track_bc::{TrackBCError, TrackBCIdentity};
+
+// Wire 固定布局常量集中区；领域容量直接使用 ai::constants。
+const SCHEMA: u32 = 1;
+const ALIGNMENT: usize = 4;
+const U32_BYTES: usize = 4;
+const U64_BYTES: usize = 8;
+const CANDIDATE_MIN_BYTES: usize = 24;
+const CONTEXT_MIN_BYTES: usize = 12;
+
+/// 不含输入文本的本地解码错误。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WireError {
+    Header,
+    Schema,
+    Truncated,
+    Trailing,
+    Tag,
+    Utf8,
+    Padding,
+    Capacity,
+    Overflow,
+    Domain(TrackBCError),
+}
+impl From<TrackBCError> for WireError {
+    fn from(error: TrackBCError) -> Self {
+        Self::Domain(error)
+    }
+}
+impl core::fmt::Display for WireError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "Track B/C wire error: {self:?}")
+    }
+}
+impl std::error::Error for WireError {}
+
+fn identity(id: LxAiIdentity) -> TrackBCIdentity {
+    TrackBCIdentity {
+        session_id: id.session_id,
+        generation: id.generation,
+        request_id: id.request_id,
+        cohort_id: id.cohort_id,
+        client_token: id.client_token,
+        activation_token: id.activation_token,
+        input_epoch: id.input_epoch,
+        composition_revision: id.composition_revision,
+        context_revision: id.context_revision,
+        candidate_revision: id.candidate_revision,
+        publication_revision: id.publication_revision,
+        anchor_revision: id.anchor_revision,
+        frame_generation: id.frame_generation,
+        transaction_id: id.transaction_id,
+        apply_nonce: id.apply_nonce,
+    }
+}
+
+fn check_bytes(bytes: LxBytes, payload: &[u8], cap: usize) -> Result<(), WireError> {
+    let length = usize::try_from(bytes.len).map_err(|_| WireError::Overflow)?;
+    if length > cap {
+        return Err(WireError::Capacity);
+    }
+    let pointer_matches = if payload.is_empty() {
+        bytes.ptr.is_null()
+    } else {
+        bytes.ptr == payload.as_ptr()
+    };
+    if bytes._pad != 0 || length != payload.len() || !pointer_matches {
+        return Err(WireError::Header);
+    }
+    Ok(())
+}
+
+fn check_layout<T>(size: u32, version: u32) -> Result<(), WireError> {
+    let expected = u32::try_from(core::mem::size_of::<T>()).map_err(|_| WireError::Overflow)?;
+    if size != expected || version != SCHEMA {
+        return Err(WireError::Header);
+    }
+    Ok(())
+}

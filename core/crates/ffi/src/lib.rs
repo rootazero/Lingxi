@@ -11,6 +11,8 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod abi;
+pub mod ai_abi;
+pub mod ai_wire;
 pub mod decode;
 pub mod frame;
 pub mod host;
@@ -27,6 +29,7 @@ pub use abi::{
     LxCandidate, LxEvent, LxFrame, LxHostConfig, LxPreedit, LxSliceRequest, LxSliceResult,
     LxStatus, LxViewRequest,
 };
+pub use ai_abi::{lx_host_ai_deliver, lx_host_ai_process, lx_host_ai_snapshot};
 pub use decode::{DecodedEvent, FfiError, decode_event, decode_slice_request, decode_view_request};
 pub use host::{
     LxHost, lx_host_create, lx_host_destroy, lx_host_maintain, lx_host_persist, lx_host_process,

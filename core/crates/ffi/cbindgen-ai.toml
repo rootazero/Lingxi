@@ -1,0 +1,26 @@
+# Track B/C 附加 ABI；旧 Track A 定义由 include 复用。
+language = "C"
+include_guard = "LINGXI_TRACK_B_AI_H"
+header = "/* lingxi_track_b_ai.h — 由 cbindgen 生成，请勿手写。 */"
+autogen_warning = "/* 自动生成，请勿手改。运行 cbindgen 重新生成。 */"
+cpp_compat = true
+documentation = true
+documentation_style = "doxy"
+line_length = 100
+tab_width = 4
+style = "both"
+usize_is_size_t = false
+no_includes = true
+includes = ["lingxi_track_a.h"]
+
+[export]
+item_types = ["structs", "functions"]
+include = ["LxAiIdentity", "LxAiEvent", "LxAiResult", "LxAiEffect", "LxAiBatch",
+           "lx_host_ai_process", "lx_host_ai_deliver", "lx_host_ai_snapshot"]
+exclude = ["LxStatus", "LxBytes", "LxEvent", "LxPreedit", "LxCandidate", "LxFrame",
+           "LxHostConfig", "LxSliceRequest", "LxSliceResult", "LxViewRequest", "LxHost",
+           "lx_host_create", "lx_host_process", "lx_host_persist", "lx_host_maintain",
+           "lx_host_destroy", "lx_host_query_slice", "lx_host_set_view"]
+
+[export.rename]
+"LxHost" = "lx_host"

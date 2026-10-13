@@ -277,7 +277,8 @@ fn candidate_kind_mapping_rejects_unknown_wire_values() {
     assert_eq!(RewriteApplyMode::OwnedApply.wire_value(), 1);
     assert_eq!(RewriteApplyMode::CopyOnly.wire_value(), 2);
     assert_eq!(TimerKind::from_wire(3), Some(TimerKind::ContDeadline));
-    assert_eq!(CloudPolicy::from_wire(2), None);
+    // 2026-10-13 修订：2 = Cloud（用户授权的正式云端）；3 起仍拒绝。
+    assert_eq!(CloudPolicy::from_wire(3), None);
     assert_eq!(ProofSource::from_wire(2), None);
     macro_rules! mapping {
         ($ty:ty, $($variant:ident = $wire:literal),+ $(,)?) => {
@@ -349,7 +350,7 @@ fn candidate_kind_mapping_rejects_unknown_wire_values() {
     mapping!(OrderIntent, Apply = 1, Copy = 2);
     mapping!(RewriteApplyMode, OwnedApply = 1, CopyOnly = 2);
     mapping!(PublicationMode, Continuation = 1, Rewrite = 2);
-    mapping!(CloudPolicy, Disabled = 0, MockOnly = 1);
+    mapping!(CloudPolicy, Disabled = 0, MockOnly = 1, Cloud = 2);
     mapping!(ProofSource, OwnCommit = 1);
     mapping!(TrackBCKind, Rank = 1, Continuation = 2, Rewrite = 3);
     mapping!(

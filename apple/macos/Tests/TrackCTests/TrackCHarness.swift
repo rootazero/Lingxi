@@ -70,6 +70,7 @@ final class FakeCHost: TrackCHosting {
     var gate: TrackCGateState
     private(set) var copies: [String] = []
     private(set) var results: [RewriteResult] = []
+    private(set) var failures = 0
 
     init(gate: TrackCGateState) { self.gate = gate }
 
@@ -79,6 +80,7 @@ final class FakeCHost: TrackCHosting {
         return true
     }
     func showRewriteResult(_ result: RewriteResult) { results.append(result) }
+    func showRewriteFailure() { failures += 1 }
 }
 
 /// 真实 RustFFIBackend + Track B/C 协调器；C 走 MockOnly 策略、记录发送端。
@@ -88,6 +90,7 @@ final class TrackCHarness {
     let host: RustHostBridge
     let clock = CClock()
     let sender = RecordingSender()
+    let timers = CTimers()
     let fake: FakeCHost
     let trackB: TrackBCoordinator
     let trackC: TrackCCoordinator
@@ -109,7 +112,7 @@ final class TrackCHarness {
         self.bridge = bridge
         trackB = TrackBCoordinator(bridge: bridge, handleEpoch: 7,
             provider: TrackBProviderPort(rank: { _ in }, continuation: { _ in }, cancel: { _ in }, revoke: { _ in }),
-            timers: CTimers(), clock: { clock.now })
+            timers: timers, clock: { clock.now })
         trackB.activate(session: 1, activation: 4, client: 3,
                         config: TrackBConfig(localEnabled: true, continuationEnabled: false, cloudPolicy: policy),
                         secure: false)

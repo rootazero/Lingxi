@@ -39,6 +39,8 @@ public protocol TrackCHosting: AnyObject {
     func currentGate() -> TrackCGateState
     func copy(_ text: String) -> Bool
     func showRewriteResult(_ result: RewriteResult)
+    /// 已确认发送的请求最终失败（网络、HTTP、超时）：只提示一次，不含 key 或原文。
+    func showRewriteFailure()
 }
 
 /// C 发送端口：`start` 必须在同一同步段内先求值 `gate()` 再启动发送（URLSession 即 resume），
@@ -83,6 +85,8 @@ public final class TrackCCoordinator {
     /// Rust/codec 拒收计数（诊断；不记录文本）。
     public private(set) var rejectedEvents = 0
     private var shown: RewriteResult?
+    /// 已启动发送、尚未返回的请求；只对它的失败提示用户。
+    private var sending: AIRequestStamp?
 
     public init(bridge: any AIHostBridgeProtocol, trackB: TrackBCoordinator, handleEpoch: UInt64,
                 sender: TrackCSendPort, clock: @escaping TrackBCoordinator.Clock) {
@@ -91,7 +95,13 @@ public final class TrackCCoordinator {
         self.handleEpoch = handleEpoch
         self.sender = sender
         self.clock = clock
-        trackB.rewriteCancelled = { [weak self] stamp in self?.sender.cancel(stamp) }
+        trackB.rewriteCancelled = { [weak self] stamp, reason in
+            guard let self else { return }
+            self.sender.cancel(stamp)
+            guard reason == .deadline, self.sending == stamp else { return }
+            self.sending = nil
+            self.host?.showRewriteFailure()
+        }
     }
 
     /// 本地预览：只校验并由 Rust 分配 transaction/confirm_nonce，不授权发送。
@@ -134,6 +144,7 @@ public final class TrackCCoordinator {
         trackB.route(batch)
         guard let request = Self.rewriteRequest(batch, epoch: handleEpoch) else { throw TrackCError.rejected }
         let started = sender.start(request) { [weak self] in self?.isOpen(gate) ?? false }
+        if started { sending = request.stamp }
         guard started else {
             // 同一同步段沿用本次 now_ms：Rust 拒绝倒退时间，另采样会让取消被静默丢弃。
             cancel(request, now_ms: now_ms)
@@ -144,21 +155,28 @@ public final class TrackCCoordinator {
     /// 物理返回：宿主物理回调时刻采样 now_ms；只有 Rust 校验通过的结果才展示。
     public func deliver(_ result: AIProviderResult) {
         guard result.stamp.handle_epoch == handleEpoch else { return }
+        let wasSending = sending == result.stamp
+        if wasSending { sending = nil }
+        if wasSending, result.status != .success { host?.showRewriteFailure() }
         let batch: OwnedAIBatch
         do {
             batch = try bridge.deliver(result, now_ms: clock())
         } catch {
             rejectedEvents &+= 1
+            if wasSending, result.status == .success { host?.showRewriteFailure() }
             return
         }
         trackB.route(batch)
+        var accepted = false
         for effect in batch.effects {
             if case let .rewriteResult(id, _, _, preview) = effect {
+                accepted = true
                 let shown = RewriteResult(stamp: stamp(id), preview: preview)
                 self.shown = shown
                 host?.showRewriteResult(shown)
             }
         }
+        if wasSending, result.status == .success, !accepted { host?.showRewriteFailure() }
     }
 
     /// 用户显式 Apply/Copy：Rust 消费 apply_nonce 并返回许可；一次性，不重试。

@@ -355,7 +355,8 @@ Full snapshot 的候选表最多 512 条且必须真实完整；phonetic ≤4096
 | `PublicationMode` | 1 | Continuation | 已owned且等于anchor.expected_commit的实际Engine commit+suffix 上屏 decision |
 |  | 2 | Rewrite | C ApplyPermit decision |
 | `CloudPolicy` (ConfigChanged) | 0 | Disabled | 不允许 |
-|  | 1 | MockOnly | 仅 mock；本切片不允许正式云 |
+|  | 1 | MockOnly | 仅 mock |
+|  | 2 | Cloud | 用户授权的正式云端（2026-10-13 修订，见 §13） |
 | `Source` (CommitProof) | 1 | OwnCommit | 灵犀自产 |
 | `DropReason` (StaleDropped) | 1..12 | 复用 `Reason` 数值 |  |
 
@@ -699,3 +700,14 @@ Swift只创建一套AIHostBridge模块、一套AIProvider模块；TrackBC/CCoord
 - **平台回执**：IMK `insertText` 无平台结果，OwnCommit 与续写上屏 `L1Commit` 报 `Unknown`、proof=None。
 - **Track C**：云端策略仅 Disabled/MockOnly；无自产 `CommitProof` 时恒 copy-only，复制不发 `L1Commit`；C 预览依赖 `local_enabled`（T2 runtime 既有语义）。
 - **计划文本**：`docs/superpowers/plans/2026-10-12-macos-track-bc-ai.md` 在 G0 批准后为 T1 加注 voice 最小例外（SHA 由 `9cde0ca1…` 变为 `4521fc79…`），其余未改；该加注需用户确认。
+
+## 13. 2026-10-13 修订：正式云端 Track C（Wokey）
+
+本节取代 §5.5、§6（tag 12）、§8、§11.4 与 §12 中「云端仅 Disabled/MockOnly、本切片不允许正式云」的表述；其余约束不变。
+
+- 用户提供 Wokey endpoint/key/model 并要求接通，Lead 记为用户裁决：接受「脱敏文本经第三方中转、服务端是否留存日志未经验证」的隐私前提（理由与风险见 `docs/decisions/2026-10-13-macos-track-c-wokey-cloud.md`）。
+- `CloudPolicy` 新增 `Cloud = 2`（Rust `ai::CloudPolicy`、ffi wire、Swift `AICloudPolicy`）；3 起仍拒绝。缺省仍 Disabled，宿主以 `LingxiAITrackCPolicy=cloud` 显式开启；C 预览仍依赖 `local_enabled`。
+- 发送出口：`TrackCCloudSender` → `CloudRewriteTransport`（ephemeral、无 cookie/cache、拒 redirect、key 只从 Keychain 读入 Authorization、body 仅 model+固定 system+确认脱敏文本、文本 cap、`gate()` 与 resume 同段）。失败统一 `Failure{error_code=4 Transport}`，不重试；取消即 cancel 在途任务。确认弹窗写明发送目的地主机。
+- 主机白名单：key 只发往已确认的 `api.wokey.ai`（产品稿「初版只允许已确认的 Wokey HTTPS origin」），白名单外在读取 key 前拒绝；确认弹窗展示的目的地配置在确认时冻结、单次使用，发送不重读偏好。单次请求总时长上限 30s。
+- 确认发送后的失败（网络/HTTP/超时）向用户提示一次；云端不可用（配置无效、主机不在白名单、缺 key）在确认前给出具体原因。
+- 结果仍 copy-only；不改变 §4.2 其余约束。服务端隐私合规证据仍缺，不声明符合宪法 §5「推理侧不落日志」。

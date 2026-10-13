@@ -86,7 +86,7 @@ public protocol TrackBPublishing: AnyObject {
 }
 
 /// AI 能力配置；默认全关（真实端侧模型运行需用户单独授权后再开启）。
-/// `cloudPolicy` 只有 Disabled/MockOnly：正式云端改写需另行授权，本切片不开放。
+/// `cloudPolicy`：Disabled（缺省）、MockOnly、Cloud（用户授权的 Wokey，见契约 §13）。
 public struct TrackBConfig: Equatable, Sendable {
     public let localEnabled: Bool
     public let continuationEnabled: Bool
@@ -150,7 +150,7 @@ public final class TrackBCoordinator {
     }
 
     /// C 请求被 Rust 取消（deadline/新输入/配置等）时的发送端撤销钩子；B 请求仍走 Provider 端口。
-    public var rewriteCancelled: (@MainActor (AIRequestStamp) -> Void)?
+    public var rewriteCancelled: (@MainActor (AIRequestStamp, AICancelKind) -> Void)?
 
     /// 当前空闲身份的 stamp（C 预览事件使用）；未激活时为 `nil`。
     public func idleStamp() -> AIRequestStamp? {
@@ -339,9 +339,9 @@ public final class TrackBCoordinator {
                 provider.rank(OwnedRankRequest(stamp: stamp(id), payload: payload))
             case let .continuationRequest(id, _, _, payload):
                 provider.continuation(OwnedContinuationRequest(stamp: stamp(id), payload: payload))
-            case let .cancelRequest(id, _, _, _):
+            case let .cancelRequest(id, _, _, payload):
                 if id.transaction_id != 0 {
-                    rewriteCancelled?(stamp(id))
+                    rewriteCancelled?(stamp(id), payload.reason)
                 } else {
                     provider.cancel(stamp(id))
                 }

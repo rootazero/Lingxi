@@ -368,6 +368,8 @@ public struct CloudAIService: Sendable {
 /// 启动发送前的拒绝原因；全部发生在任何网络活动之前。
 public enum CloudRewriteStartFailure: Error, Equatable, Sendable {
     case invalidText
+    /// endpoint 主机不在白名单：在读取 key 之前拒绝，key 永不发往未确认的主机。
+    case hostNotAllowed
     case missingAPIKey
     case keychainUnavailable
     case gateClosed
@@ -391,20 +393,30 @@ public final class CloudRewriteTask: @unchecked Sendable {
 public final class CloudRewriteTransport {
     public static let maxUTF8Bytes = 4096
     public static let maxUTF16Units = 4000
+    /// 响应 JSON 的硬上限；足以容纳协议包装与合法改写结果，避免服务端无界占用输入法内存。
+    public nonisolated static let maxResponseBytes = 64 * 1024
+    /// 产品稿：初版只允许已确认的 Wokey HTTPS origin（避免把 key 发到任意新主机）。
+    public nonisolated static let defaultAllowedHosts: Set<String> = ["api.wokey.ai"]
+    /// 单次请求总时长上限（秒），与 C 逻辑 deadline 一致。
+    public nonisolated static let resourceTimeout: TimeInterval = 30
 
     private let configuration: CloudAIConfiguration
+    private let allowedHosts: Set<String>
     private let keys: any CloudAIKeyProviding
     private let session: URLSession
     private let timeout: TimeInterval
+    private let delegate: CloudRewriteDelegate
 
     public init(configuration: CloudAIConfiguration, keys: any CloudAIKeyProviding,
                 sessionConfiguration: URLSessionConfiguration = CloudRewriteTransport.hardenedConfiguration(),
-                timeout: TimeInterval = 30) {
+                timeout: TimeInterval = 30, allowedHosts: Set<String> = CloudRewriteTransport.defaultAllowedHosts) {
         self.configuration = configuration
+        self.allowedHosts = allowedHosts
         self.keys = keys
         self.timeout = timeout
-        session = URLSession(configuration: sessionConfiguration,
-                             delegate: CloudAIService.RedirectBlockingDelegate(), delegateQueue: nil)
+        let delegate = CloudRewriteDelegate(maxBytes: Self.maxResponseBytes)
+        self.delegate = delegate
+        session = URLSession(configuration: sessionConfiguration, delegate: delegate, delegateQueue: nil)
     }
 
     /// 释放即取消在途请求，不让已撤销的发送在后台继续。
@@ -420,6 +432,7 @@ public final class CloudRewriteTransport {
         configuration.httpCookieStorage = nil
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForResource = resourceTimeout
         return configuration
     }
 
@@ -429,6 +442,9 @@ public final class CloudRewriteTransport {
                       completion: @escaping @Sendable (Result<String, CloudAIServiceError>) -> Void) throws
         -> CloudRewriteTask {
         guard Self.isSendable(system), Self.isSendable(redacted) else { throw CloudRewriteStartFailure.invalidText }
+        guard let host = configuration.completionsURL.host?.lowercased(), allowedHosts.contains(host) else {
+            throw CloudRewriteStartFailure.hostNotAllowed
+        }
         let key: String
         do {
             guard let stored = try keys.readAPIKey(), !stored.isEmpty else { throw CloudRewriteStartFailure.missingAPIKey }
@@ -449,12 +465,106 @@ public final class CloudRewriteTransport {
             throw CloudRewriteStartFailure.invalidText
         }
         request.httpBody = body
-        let task = session.dataTask(with: request) { data, response, error in
-            completion(Self.decode(data: data, response: response, error: error))
+        let task = session.dataTask(with: request)
+        delegate.register(task, completion: completion)
+        guard gate() else {
+            delegate.remove(task)
+            throw CloudRewriteStartFailure.gateClosed
         }
-        guard gate() else { throw CloudRewriteStartFailure.gateClosed }
         task.resume()
         return CloudRewriteTask(task: task)
+    }
+
+    private final class CloudRewriteDelegate: NSObject, URLSessionDataDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+        private struct Pending {
+            var data = Data()
+            var response: URLResponse?
+            var oversized = false
+            let completion: @Sendable (Result<String, CloudAIServiceError>) -> Void
+        }
+
+        private let maxBytes: Int
+        private let lock = NSLock()
+        private var pending: [Int: Pending] = [:]
+
+        init(maxBytes: Int) { self.maxBytes = maxBytes }
+
+        func register(_ task: URLSessionDataTask,
+                      completion: @escaping @Sendable (Result<String, CloudAIServiceError>) -> Void) {
+            lock.lock()
+            pending[task.taskIdentifier] = Pending(completion: completion)
+            lock.unlock()
+        }
+
+        func remove(_ task: URLSessionDataTask) {
+            lock.lock()
+            pending[task.taskIdentifier] = nil
+            lock.unlock()
+            task.cancel()
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                       didReceive response: URLResponse,
+                       completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+            lock.lock()
+            guard var state = pending[dataTask.taskIdentifier] else {
+                lock.unlock()
+                completionHandler(.cancel)
+                return
+            }
+            if response.expectedContentLength > Int64(maxBytes) {
+                state.oversized = true
+                pending[dataTask.taskIdentifier] = state
+                lock.unlock()
+                completionHandler(.cancel)
+                return
+            }
+            state.response = response
+            pending[dataTask.taskIdentifier] = state
+            lock.unlock()
+            completionHandler(.allow)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            lock.lock()
+            guard var state = pending[dataTask.taskIdentifier] else {
+                lock.unlock()
+                return
+            }
+            if state.data.count > maxBytes - data.count {
+                state.oversized = true
+                pending[dataTask.taskIdentifier] = state
+                lock.unlock()
+                dataTask.cancel()
+                return
+            }
+            state.data.append(data)
+            pending[dataTask.taskIdentifier] = state
+            lock.unlock()
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                       didCompleteWithError error: Error?) {
+            lock.lock()
+            guard let state = pending.removeValue(forKey: task.taskIdentifier) else {
+                lock.unlock()
+                return
+            }
+            lock.unlock()
+            if state.oversized {
+                state.completion(.failure(.invalidResponse))
+                return
+            }
+            state.completion(CloudRewriteTransport.decode(data: state.data, response: state.response,
+                                                           error: error))
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                       willPerformHTTPRedirection response: HTTPURLResponse,
+                       newRequest request: URLRequest,
+                       completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
     }
 
     private static func isSendable(_ text: String) -> Bool {

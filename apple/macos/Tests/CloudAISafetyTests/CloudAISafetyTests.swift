@@ -1,5 +1,7 @@
+import AIHostBridge
 import CloudAI
 import Foundation
+import InputController
 import XCTest
 
 /// 内存 key 替身：测试禁止触碰生产 Keychain。
@@ -67,13 +69,15 @@ final class CloudAISafetyTests: XCTestCase {
         StubProtocol.requests = []
         StubProtocol.bodies = []
         StubProtocol.status = 200
+        StubProtocol.reply = #"{"choices":[{"message":{"content":"改写结果"}}]}"#
     }
 
     private func transport(key: String?) throws -> CloudRewriteTransport {
         let configuration = CloudRewriteTransport.hardenedConfiguration()
         configuration.protocolClasses = [StubProtocol.self]
         return CloudRewriteTransport(configuration: try CloudAIConfiguration(endpoint: "https://cloud-ai.invalid/v1"),
-                                     keys: MemoryKeys(key: key), sessionConfiguration: configuration)
+                                     keys: MemoryKeys(key: key), sessionConfiguration: configuration,
+                                     allowedHosts: ["cloud-ai.invalid"])
     }
 
     private func send(_ transport: CloudRewriteTransport, redacted: String = "原创句子",
@@ -94,6 +98,20 @@ final class CloudAISafetyTests: XCTestCase {
         XCTAssertFalse(configuration.httpShouldSetCookies)
         XCTAssertNil(configuration.httpCookieStorage)
         XCTAssertEqual(configuration.requestCachePolicy, .reloadIgnoringLocalCacheData)
+        XCTAssertEqual(configuration.timeoutIntervalForResource, 30, "总时长上限，不只是空闲超时")
+    }
+
+    func testAKeyIsNeverSentToAHostOutsideTheAllowlist() throws {
+        let configuration = CloudRewriteTransport.hardenedConfiguration()
+        configuration.protocolClasses = [StubProtocol.self]
+        let transport = CloudRewriteTransport(
+            configuration: try CloudAIConfiguration(endpoint: "https://attacker.invalid/v1"),
+            keys: MemoryKeys(key: secret), sessionConfiguration: configuration)
+        XCTAssertThrowsError(try transport.start(system: system, redacted: "原创句子", gate: { true }) { _ in }) {
+            XCTAssertEqual($0 as? CloudRewriteStartFailure, .hostNotAllowed)
+        }
+        XCTAssertTrue(StubProtocol.requests.isEmpty)
+        XCTAssertEqual(CloudRewriteTransport.defaultAllowedHosts, ["api.wokey.ai"])
     }
 
     func testBodyCarriesOnlyModelFixedSystemAndConfirmedRedactedTextAndTheKeyOnlyInTheHeader() async throws {
@@ -137,6 +155,14 @@ final class CloudAISafetyTests: XCTestCase {
         XCTAssertTrue(StubProtocol.requests.isEmpty)
     }
 
+    func testOversizedResponseIsCancelledBeforeUnboundedDecode() async throws {
+        let oversized = String(repeating: "长", count: CloudRewriteTransport.maxResponseBytes)
+        StubProtocol.reply = "{\"choices\":[{\"message\":{\"content\":\"\(oversized)\"}}]}"
+        let result = try await send(try transport(key: secret))
+        XCTAssertEqual(result, .failure(.invalidResponse))
+        XCTAssertEqual(StubProtocol.requests.count, 1)
+    }
+
     func testRedirectsAreRefusedAndReportedAsAFailure() async throws {
         StubProtocol.status = 302
         let result = try await send(try transport(key: secret))
@@ -150,5 +176,115 @@ final class CloudAISafetyTests: XCTestCase {
         guard case let .failure(error) = result else { return XCTFail("应失败") }
         XCTAssertFalse((error.errorDescription ?? "").contains(secret))
         XCTAssertFalse(String(describing: error).contains(secret))
+    }
+
+    // MARK: - 云端发送端（Track C 出口接 Wokey 传输；仍只走 stub）
+
+    private func request() -> OwnedRewriteRequest {
+        let identity = AIIdentity(session_id: 1, generation: 1, request_id: 5, cohort_id: 0, client_token: 3,
+            activation_token: 4, input_epoch: 1, composition_revision: 1, context_revision: 0, candidate_revision: 0,
+            publication_revision: 1, anchor_revision: 1, frame_generation: 0, transaction_id: 2, apply_nonce: 0)
+        return OwnedRewriteRequest(stamp: AIRequestStamp(handle_epoch: 7, identity: identity),
+                                   payload: AIRewriteSend(system: system, redacted: "原创句子", config_revision: 1))
+    }
+
+    private func sender(key: String?, delivered: @escaping @MainActor (AIProviderResult) -> Void) throws
+        -> TrackCCloudSender {
+        let configuration = CloudRewriteTransport.hardenedConfiguration()
+        configuration.protocolClasses = [StubProtocol.self]
+        let cloud = try CloudAIConfiguration(endpoint: "https://cloud-ai.invalid/v1")
+        let sender = TrackCCloudSender(makeTransport: { frozen in
+            CloudRewriteTransport(configuration: frozen, keys: MemoryKeys(key: key), sessionConfiguration: configuration,
+                                  allowedHosts: ["cloud-ai.invalid"])
+        }, deliver: delivered)
+        sender.arm(cloud)
+        return sender
+    }
+
+    func testCloudSenderDeliversTheRewriteWithTheRetainedStamp() throws {
+        let done = expectation(description: "delivered")
+        var results: [AIProviderResult] = []
+        let sender = try sender(key: secret) { results.append($0); done.fulfill() }
+        let request = request()
+        XCTAssertTrue(sender.port.start(request, { true }))
+        wait(for: [done], timeout: 5)
+        XCTAssertEqual(results, [AIProviderResult(stamp: request.stamp, status: .success, kind: .rewrite,
+                                                  error_code: 0, output: .rewrite("改写结果"))])
+        let body = try XCTUnwrap(StubProtocol.bodies.first)
+        let decoded = try JSONDecoder().decode(CloudAIRequest.self, from: body)
+        XCTAssertEqual(decoded.messages.map(\.content), [system, "原创句子"])
+    }
+
+    func testCloudSenderRefusesWithAClosedGateOrMissingKeyWithoutNetwork() throws {
+        var results: [AIProviderResult] = []
+        XCTAssertFalse(try sender(key: secret) { results.append($0) }.port.start(request(), { false }))
+        XCTAssertFalse(try sender(key: nil) { results.append($0) }.port.start(request(), { true }))
+        XCTAssertTrue(StubProtocol.requests.isEmpty)
+        XCTAssertTrue(results.isEmpty)
+    }
+
+    func testCloudSenderReportsServiceFailuresAsTransportFailures() throws {
+        StubProtocol.status = 500
+        let done = expectation(description: "delivered")
+        var results: [AIProviderResult] = []
+        let sender = try sender(key: secret) { results.append($0); done.fulfill() }
+        let request = request()
+        XCTAssertTrue(sender.port.start(request, { true }))
+        wait(for: [done], timeout: 5)
+        XCTAssertEqual(results, [AIProviderResult(stamp: request.stamp, status: .failure, kind: .rewrite,
+                                                  error_code: AIErrorCode.transport.rawValue, output: .none)])
+    }
+
+    func testAnUnarmedSenderRefusesSoTheConfirmedDestinationIsTheOneUsed() throws {
+        var results: [AIProviderResult] = []
+        let sender = TrackCCloudSender(makeTransport: { CloudRewriteTransport(configuration: $0,
+            keys: MemoryKeys(key: self.secret), allowedHosts: ["cloud-ai.invalid"]) }, deliver: { results.append($0) })
+        XCTAssertFalse(sender.port.start(request(), { true }), "未在确认时冻结目的地不得发送")
+        sender.arm(try CloudAIConfiguration(endpoint: "https://cloud-ai.invalid/v1"))
+        XCTAssertFalse(sender.port.start(request(), { false }))
+        XCTAssertFalse(sender.port.start(request(), { true }), "冻结的目的地单次使用")
+        XCTAssertTrue(StubProtocol.requests.isEmpty)
+    }
+
+    func testCancelDropsALateResult() throws {
+        var results: [AIProviderResult] = []
+        let sender = try sender(key: secret) { results.append($0) }
+        let request = request()
+        XCTAssertTrue(sender.port.start(request, { true }))
+        sender.port.cancel(request.stamp)
+        let settled = expectation(description: "settle")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { settled.fulfill() }
+        wait(for: [settled], timeout: 2)
+        XCTAssertTrue(results.isEmpty, "取消后的结果不得投递")
+    }
+
+    func testThePolicyRouterHoldsTheCloudSenderAndRoutesByPolicyAtSendTime() throws {
+        var policy = AICloudPolicy.cloud
+        var mockStarts = 0
+        let mock = TrackCSendPort(start: { _, gate in mockStarts += 1; return gate() }, cancel: { _ in })
+        let done = expectation(description: "delivered")
+        var results: [AIProviderResult] = []
+        weak var weakSender: TrackCCloudSender?
+        let router: TrackCSendPort = try {
+            let sender = try sender(key: secret) { results.append($0); done.fulfill() }
+            weakSender = sender
+            return TrackCPolicyRouter.port(policy: { policy }, mock: mock, cloud: sender)
+        }()
+        XCTAssertNotNil(weakSender, "路由必须强持有云端发送端")
+        XCTAssertTrue(router.start(request(), { true }))
+        wait(for: [done], timeout: 5)
+        XCTAssertEqual(results.first?.status, .success)
+        policy = .mockOnly
+        XCTAssertTrue(router.start(request(), { true }))
+        XCTAssertEqual(mockStarts, 1)
+        policy = .disabled
+        XCTAssertFalse(router.start(request(), { true }))
+    }
+
+    func testPolicyPreferenceParsing() {
+        XCTAssertEqual(TrackCPolicyRouter.policy(from: "cloud"), .cloud)
+        XCTAssertEqual(TrackCPolicyRouter.policy(from: "mock"), .mockOnly)
+        XCTAssertEqual(TrackCPolicyRouter.policy(from: nil), .disabled)
+        XCTAssertEqual(TrackCPolicyRouter.policy(from: "Cloud"), .disabled, "只认精确值")
     }
 }

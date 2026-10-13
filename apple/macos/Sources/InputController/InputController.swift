@@ -68,6 +68,8 @@ public final class InputController: IMKInputController {
     /// Track C（Task 7）：Scheduler 拥有的显式改写；与 Track B 共用同一 AI 桥接与身份。
     private var trackC: TrackCCoordinator?
     private var trackCHost: TrackCInputHost?
+    /// 正式云端发送端（确认时冻结目的地）；路由也强持有它。
+    private var trackCCloud: TrackCCloudSender?
     /// 当前客户端的 opaque 身份（C 闸门比对用）。
     private var currentClientToken: UInt64 = 0
     private let continuationPanel: ContinuationPanelController
@@ -77,8 +79,14 @@ public final class InputController: IMKInputController {
     /// AI 默认关闭：真实端侧模型运行需用户单独授权后以 `defaults write` 开启。
     private static let trackBLocalKey = "LingxiAITrackBLocalEnabled"
     private static let trackBContinuationKey = "LingxiAITrackBContinuationEnabled"
-    /// C 云端策略：仅 `mock`（MockOnly，本地确定性改写、不触网）；缺省 Disabled。正式云端另需授权。
+    /// C 云端策略：`mock`（MockOnly，本地确定性改写、不触网）、`cloud`（用户授权的 Wokey 正式云端，
+    /// key 只从 Keychain 读取）；缺省 Disabled。
     private static let trackCPolicyKey = "LingxiAITrackCPolicy"
+
+    /// 当前 C 策略（每次读取，配置变化即时生效于下一次闸门）。
+    private static func trackCPolicy() -> AICloudPolicy {
+        TrackCPolicyRouter.policy(from: UserDefaults.standard.string(forKey: trackCPolicyKey))
+    }
 
     public override init!(server: IMKServer!, delegate: Any!, client: Any!) {
         // IMK 在主线程构造控制器；面板因此可以在主线程创建。
@@ -158,18 +166,23 @@ public final class InputController: IMKInputController {
             controller.trackB = coordinator
             controller.trackBPublisher = publisher
             let cBox = MainActorWeakBox<TrackCCoordinator>()
+            let cloud = TrackCCloudSender(makeTransport: { frozen in
+                CloudRewriteTransport(configuration: frozen, keys: CloudAIKeychain())
+            }, deliver: { cBox.value?.deliver($0) })
             let trackC = TrackCCoordinator(bridge: ai, trackB: coordinator, handleEpoch: epoch,
-                sender: Self.mockSender(cBox), clock: { DispatchTime.now().uptimeNanoseconds / 1_000_000 })
+                sender: TrackCPolicyRouter.port(policy: { Self.trackCPolicy() }, mock: Self.mockSender(cBox),
+                                                cloud: cloud),
+                clock: { DispatchTime.now().uptimeNanoseconds / 1_000_000 })
             cBox.value = trackC
             let cHost = TrackCInputHost(controller: controller)
             trackC.host = cHost
             controller.trackC = trackC
             controller.trackCHost = cHost
+            controller.trackCCloud = cloud
         }
     }
 
     /// MockOnly 发送端：闸门通过后由本地确定性 Provider 产生结果，不访问网络。
-    /// 正式云端（Wokey）发送端未接入：需用户另行授权（契约 §8）。
     @MainActor
     private static func mockSender(_ box: MainActorWeakBox<TrackCCoordinator>) -> TrackCSendPort {
         TrackCSendPort(
@@ -233,10 +246,18 @@ public final class InputController: IMKInputController {
                 guard let stamp = trackB.idleStamp() else { throw TrackCError.disabled }
                 return try trackC.prepareRewritePreview(target, stamp: stamp, now_ms: Self.monotonicMilliseconds())
             }
-            guard confirmCloudAIPrivacyPreview(preview.target.redacted) else {
+            let frozen = try? CloudAISettingsStore().load().configuration()
+            if Self.trackCPolicy() == .cloud, let reason = Self.cloudUnavailableReason(frozen) {
+                MainActor.assumeIsolated { trackC.discardPreview() }
+                showCloudAIAlert(title: "云端改写不可用", message: reason, style: .warning)
+                return
+            }
+            guard confirmCloudAIPrivacyPreview(preview.target.redacted, destination: Self.trackCDestination(frozen))
+            else {
                 MainActor.assumeIsolated { trackC.discardPreview() }
                 return
             }
+            if let frozen, let cloud = trackCCloud { MainActor.assumeIsolated { cloud.arm(frozen) } }
             try MainActor.assumeIsolated { try trackC.confirmAndSend(preview, now_ms: Self.monotonicMilliseconds()) }
         } catch TrackCError.disabled {
             showCloudAIAlert(title: "AI 改写未启用", message: "改写需开启本地 AI 并获得云端授权后才可使用。", style: .informational)
@@ -264,12 +285,35 @@ public final class InputController: IMKInputController {
                                          documentLength: length)
     }
 
-    private func confirmCloudAIPrivacyPreview(_ redactedText: String) -> Bool {
+    /// 确认弹窗写明发送目的地：正式云端为第三方服务主机名，模拟策略为「本机（不联网）」。
+    /// 云端发送前的可用性检查（只给原因，不含 key 或原文）；可用返回 `nil`。
+    private static func cloudUnavailableReason(_ configuration: CloudAIConfiguration?) -> String? {
+        guard let configuration else { return "偏好设置中的 Endpoint 或 Model 无效。" }
+        guard let host = configuration.completionsURL.host?.lowercased(),
+              CloudRewriteTransport.defaultAllowedHosts.contains(host) else {
+            return "Endpoint 主机不在允许列表（仅 api.wokey.ai）。"
+        }
+        do {
+            guard let key = try CloudAIKeychain().readAPIKey(), !key.isEmpty else {
+                return "请先在偏好设置中保存 API key。"
+            }
+        } catch {
+            return "无法读取 Keychain 中的 API key。"
+        }
+        return nil
+    }
+
+    private static func trackCDestination(_ configuration: CloudAIConfiguration?) -> String {
+        guard trackCPolicy() == .cloud else { return "本机模拟（不联网）" }
+        return "第三方云端服务 \(configuration?.completionsURL.host ?? "（配置无效）")"
+    }
+
+    private func confirmCloudAIPrivacyPreview(_ redactedText: String, destination: String) -> Bool {
         MainActor.assumeIsolated {
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = "发送前确认脱敏文本"
-            alert.informativeText = "本地正则已遮蔽邮箱、链接与号码；姓名、地址等无法保证识别，请勿发送敏感内容。\n\n\(redactedText)"
+            alert.informativeText = "将发送至：\(destination)\n本地正则已遮蔽邮箱、链接与号码；姓名、地址等无法保证识别，请勿发送敏感内容。\n\n\(redactedText)"
             alert.addButton(withTitle: "取消")
             alert.addButton(withTitle: "发送")
             return alert.runModal() == .alertSecondButtonReturn
@@ -279,8 +323,7 @@ public final class InputController: IMKInputController {
     // MARK: - Track C 宿主面（由 ``TrackCInputHost`` 在主线程调用）
 
     fileprivate func trackCGate() -> TrackCGateState {
-        let policy: AICloudPolicy = UserDefaults.standard.string(forKey: Self.trackCPolicyKey) == "mock"
-            ? .mockOnly : .disabled
+        let policy = Self.trackCPolicy()
         let (client, activation) = hostContext.sync { () -> ((any IMKTextInput)?, UInt64) in
             guard let session, session.isActive else { return (nil, 0) }
             return (session.client, currentActivation)
@@ -299,6 +342,10 @@ public final class InputController: IMKInputController {
     }
 
     /// 只在用户点击「复制」后写剪贴板；不读剪贴板。
+    fileprivate func trackCShowFailure() {
+        showCloudAIAlert(title: "AI 改写失败", message: "云端请求未成功（网络、服务或超时），未做任何改动。", style: .warning)
+    }
+
     fileprivate func trackCCopy(_ text: String) -> Bool {
         MainActor.assumeIsolated {
             NSPasteboard.general.clearContents()
@@ -508,7 +555,7 @@ public final class InputController: IMKInputController {
         let clientToken = UInt64(UInt(bitPattern: ObjectIdentifier(client as AnyObject).hashValue)) | 1
         currentClientToken = clientToken
         let defaults = UserDefaults.standard
-        let policy: AICloudPolicy = defaults.string(forKey: Self.trackCPolicyKey) == "mock" ? .mockOnly : .disabled
+        let policy = Self.trackCPolicy()
         let config = TrackBConfig(localEnabled: defaults.bool(forKey: Self.trackBLocalKey),
                                   continuationEnabled: defaults.bool(forKey: Self.trackBContinuationKey),
                                   cloudPolicy: policy)
@@ -1220,4 +1267,5 @@ private final class TrackCInputHost: TrackCHosting {
     }
     func copy(_ text: String) -> Bool { controller?.trackCCopy(text) ?? false }
     func showRewriteResult(_ result: RewriteResult) { controller?.trackCShow(result) }
+    func showRewriteFailure() { controller?.trackCShowFailure() }
 }

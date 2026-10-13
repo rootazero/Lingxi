@@ -110,4 +110,13 @@ final class AIWireCodecTests: XCTestCase {
                                                                      error_code: 1, output: .none)),
                              "Cancelled 只接受 error_code 6")
     }
+
+    func testConfigChangedEncodesTheAuthorizedCloudPolicyAsTwo() throws {
+        let identity = AIIdentity(session_id: 1, generation: 1, request_id: 0, cohort_id: 0, client_token: 3,
+            activation_token: 4, input_epoch: 1, composition_revision: 0, context_revision: 0, candidate_revision: 0,
+            publication_revision: 0, anchor_revision: 0, frame_generation: 0, transaction_id: 0, apply_nonce: 0)
+        let event = try AIWireCodec.encode(.configChanged(identity: identity, config_revision: 1,
+            provider_capability_revision: 1, local_enabled: true, continuation_enabled: false, cloud_policy: .cloud))
+        XCTAssertEqual(Array(event.payload.suffix(4)), [2, 0, 0, 0], "2026-10-13 修订：Cloud = 2")
+    }
 }

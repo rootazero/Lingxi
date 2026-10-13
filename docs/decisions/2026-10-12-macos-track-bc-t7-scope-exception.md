@@ -1,7 +1,7 @@
 # 2026-10-12 Track B/C Task 7 范围例外与假设（Lead 裁决，未询问用户，记为假设）
 
 1. **文件**：除 plan 列出的文件外，修改 `apple/macos/Sources/InputController/TrackBCoordinator.swift`（`TrackBConfig.cloudPolicy`、公开 `configRevision`、`idleStamp()`、共享 effect 路由 `route(_:)`、C 请求取消钩子 `rewriteCancelled`），新增 `apple/macos/Tests/TrackCTests/TrackCHarness.swift`。理由：C 与 B 共用同一 Rust Scheduler、身份与 Timer，不能另起第二套身份/调度；由 B 协调器统一执行共享 effect。
-2. **云端策略**：只有 Disabled（缺省）与 MockOnly（`defaults write <bundle> LingxiAITrackCPolicy mock`）。MockOnly 由本地确定性 Provider 回显脱敏文本，不触网。正式 Wokey 发送端（`CloudRewriteTransport`）已实现并由 URLProtocol stub 测试（`cloud-ai.invalid`、内存 key），但生产未接入，需用户另行授权。
+2. **云端策略**（2026-10-13 起被 `docs/decisions/2026-10-13-macos-track-c-wokey-cloud.md` 与契约 §13 取代：已接入 Cloud 策略）：只有 Disabled（缺省）与 MockOnly（`defaults write <bundle> LingxiAITrackCPolicy mock`）。MockOnly 由本地确定性 Provider 回显脱敏文本，不触网。正式 Wokey 发送端（`CloudRewriteTransport`）已实现并由 URLProtocol stub 测试（`cloud-ai.invalid`、内存 key），但生产未接入，需用户另行授权。
 3. **C 依赖本地 AI 开关**：Rust `begin_preview` 要求 `local_enabled`（T2 既有语义），故 C 预览需同时开启 `LingxiAITrackBLocalEnabled`。未改 Rust。
 4. **全部目标 copy-only**：Swift 不生成自产 `CommitProof`（G4 TextEdit Apply 实测前禁用），Rust 因此恒给 CopyOnly；结果预览只提供「复制」/「关闭」。复制不是文档上屏，不发 `L1Commit`；`ApplyResult.outcome` 表示剪贴板写入结果。OwnedApply 许可在 Swift 侧抛 `disabled`。
 5. **发送文本不再二次脱敏**：`CloudRewriteTransport` 原样发送用户确认过的 `RewriteSend.redacted`（旧 `makeRequest` 会再跑一次 redact，可能与用户看到的不一致）；旧 `CloudAIService` 保留供既有测试，不再被调用。

@@ -24,7 +24,8 @@ public enum AICommitOutcome: UInt32, Sendable { case success = 0, failure = 1, u
 public enum AIOrderIntent: UInt32, Sendable { case apply = 1, copy = 2 }
 public enum AIRewriteApplyMode: UInt32, Sendable { case ownedApply = 1, copyOnly = 2 }
 public enum AIPublicationMode: UInt32, Sendable { case continuation = 1, rewrite = 2 }
-public enum AICloudPolicy: UInt32, Sendable { case disabled = 0, mockOnly = 1 }
+/// 2026-10-13 修订：`cloud` = 用户授权的正式云端（Wokey）；缺省仍 `disabled`。
+public enum AICloudPolicy: UInt32, Sendable { case disabled = 0, mockOnly = 1, cloud = 2 }
 public enum AIProofSource: UInt32, Sendable { case ownCommit = 1 }
 public enum AIProviderStatus: UInt32, Sendable { case success = 0, failure = 1, cancelled = 2 }
 public enum AIRequestKind: UInt32, Sendable { case rank = 1, continuation = 2, rewrite = 3 }

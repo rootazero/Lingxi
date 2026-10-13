@@ -213,4 +213,43 @@ final class TrackCTests: XCTestCase {
                                              context: window, contextOffset: start - 16, documentLength: document.count)
         XCTAssertEqual(proof.text, "原创句子")
     }
+
+    func testCDeadlineCancellationShowsFailureOnceAndCancelsProvider() throws {
+        let h = try TrackCHarness(test: self)
+        let preview = try h.preview()
+        try h.trackC.confirmAndSend(preview, now_ms: h.clock.now + 1)
+        let request = try XCTUnwrap(h.sender.started.first)
+        h.clock.now += 30_001
+        let timer = try XCTUnwrap(h.timers.pending.first, "C deadline must schedule a host timer")
+        timer()
+        XCTAssertEqual(h.sender.cancelled, [request.stamp])
+        XCTAssertEqual(h.fake.failures, 1, "C deadline must tell the user once")
+    }
+
+    func testAProviderSuccessRejectedByRustShowsFailureOnce() throws {
+        let h = try TrackCHarness(test: self)
+        let preview = try h.preview()
+        try h.trackC.confirmAndSend(preview, now_ms: h.clock.now + 1)
+        let request = try XCTUnwrap(h.sender.started.first)
+        let oversized = String(repeating: "长", count: 2_000)
+        h.clock.now += 5
+        h.trackC.deliver(AIProviderResult(stamp: request.stamp, status: .success, kind: .rewrite, error_code: 0,
+                                          output: .rewrite(oversized)))
+        XCTAssertEqual(h.fake.failures, 1, "Rust 拒收成功结果时必须提示用户一次")
+        XCTAssertTrue(h.fake.results.isEmpty)
+    }
+
+    func testAProviderFailureAfterSendIsShownOnceAndAForeignFailureIsIgnored() throws {
+        let h = try TrackCHarness(test: self)
+        let preview = try h.preview()
+        try h.trackC.confirmAndSend(preview, now_ms: h.clock.now + 1)
+        let request = try XCTUnwrap(h.sender.started.first)
+        h.clock.now += 5
+        h.trackC.deliver(AIProviderResult(stamp: request.stamp, status: .failure, kind: .rewrite,
+                                          error_code: AIErrorCode.transport.rawValue, output: .none))
+        h.trackC.deliver(AIProviderResult(stamp: request.stamp, status: .failure, kind: .rewrite,
+                                          error_code: AIErrorCode.transport.rawValue, output: .none))
+        XCTAssertEqual(h.fake.failures, 1, "确认发送后的失败必须让用户知道，且只提示一次")
+        XCTAssertTrue(h.fake.results.isEmpty)
+    }
 }

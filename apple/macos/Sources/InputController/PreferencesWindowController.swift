@@ -35,7 +35,7 @@ public final class PreferencesWindowController: NSWindowController {
         let explanationLabel = NSTextField(labelWithString: Self.explanation)
         explanationLabel.textColor = .secondaryLabelColor
 
-        let cloudTitle = NSTextField(labelWithString: "云端 AI（改写当前未启用：正式云端发送需单独授权）")
+        let cloudTitle = NSTextField(labelWithString: "云端 AI 改写（第三方服务；需开启本地 AI 并设 LingxiAITrackCPolicy=cloud）")
         cloudTitle.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
         let endpointRow = Self.formRow(label: "Endpoint", field: endpointField)
         let modelRow = Self.formRow(label: "Model", field: modelField)

@@ -498,7 +498,8 @@ wire_enum!(NavKind { Keyboard = 1, Mouse = 2, Accessibility = 3 });
 wire_enum!(OrderIntent { Apply = 1, Copy = 2 });
 wire_enum!(RewriteApplyMode { OwnedApply = 1, CopyOnly = 2 });
 wire_enum!(PublicationMode { Continuation = 1, Rewrite = 2 });
-wire_enum!(CloudPolicy { Disabled = 0, MockOnly = 1 });
+// 2026-10-13 修订：Cloud = 用户授权的正式云端（Wokey）；默认仍 Disabled。
+wire_enum!(CloudPolicy { Disabled = 0, MockOnly = 1, Cloud = 2 });
 wire_enum!(TrackBCKind { Rank = 1, Continuation = 2, Rewrite = 3 });
 wire_enum!(TrackBCPhysicalStatus { Success = 0, Failure = 1, Cancelled = 2 });
 wire_enum!(TrackBCErrorCode { None = 0, ProviderFailure = 1, LocalBusy = 2, LocalUnavailable = 3, Transport = 4, GateRejected = 5, Cancelled = 6, Timeout = 7 });

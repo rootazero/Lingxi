@@ -156,7 +156,13 @@ public enum CloudAIKeychainError: Error, Equatable, Sendable, LocalizedError {
     }
 }
 
-public struct CloudAIKeychain: Sendable {
+/// API key 来源接缝：生产只读 Keychain（``CloudAIKeychain``），测试注入内存替身。
+/// key 只用于 Authorization header，不进 Rust、body、query 或日志。
+public protocol CloudAIKeyProviding: Sendable {
+    func readAPIKey() throws -> String?
+}
+
+public struct CloudAIKeychain: CloudAIKeyProviding, Sendable {
     public static let service = "com.lingxi.inputmethod.cloud-ai"
     public static let account = "wokey"
 
@@ -215,6 +221,15 @@ public struct CloudAIRequest: Codable, Equatable, Sendable {
 
     public let model: String
     public let messages: [Message]
+
+    /// Track C：固定 system（来自 Rust Scheduler 的 RewriteSend）+ 用户确认过的脱敏文本，原样发送、不再改写。
+    public init(model: String, system: String, redacted: String) {
+        self.model = model
+        self.messages = [
+            Message(role: "system", content: system),
+            Message(role: "user", content: redacted)
+        ]
+    }
 
     public init(model: String, redactedText: String) {
         self.model = model
@@ -345,5 +360,121 @@ public struct CloudAIService: Sendable {
         } catch {
             throw CloudAIServiceError.invalidResponse
         }
+    }
+}
+
+// MARK: - Track C 云端改写传输（Task 7）
+
+/// 启动发送前的拒绝原因；全部发生在任何网络活动之前。
+public enum CloudRewriteStartFailure: Error, Equatable, Sendable {
+    case invalidText
+    case missingAPIKey
+    case keychainUnavailable
+    case gateClosed
+}
+
+/// 已启动的一次改写请求；只能取消，不能重试。
+public final class CloudRewriteTask: @unchecked Sendable {
+    private let task: URLSessionDataTask
+
+    init(task: URLSessionDataTask) { self.task = task }
+
+    public func cancel() { task.cancel() }
+}
+
+/// Track C 唯一的云端发送适配（契约 §4.2、§8）。
+///
+/// 最后闸门：调用方的 `gate()` 与 `dataTask.resume()` 在同一 MainActor 同步段内求值，中间无 await。
+/// ephemeral、无 cookie/cache、拒绝 redirect；key 只读一次写入 Authorization header。
+/// body 只含 model、固定 system 与用户确认过的脱敏文本；不自动重试。
+@MainActor
+public final class CloudRewriteTransport {
+    public static let maxUTF8Bytes = 4096
+    public static let maxUTF16Units = 4000
+
+    private let configuration: CloudAIConfiguration
+    private let keys: any CloudAIKeyProviding
+    private let session: URLSession
+    private let timeout: TimeInterval
+
+    public init(configuration: CloudAIConfiguration, keys: any CloudAIKeyProviding,
+                sessionConfiguration: URLSessionConfiguration = CloudRewriteTransport.hardenedConfiguration(),
+                timeout: TimeInterval = 30) {
+        self.configuration = configuration
+        self.keys = keys
+        self.timeout = timeout
+        session = URLSession(configuration: sessionConfiguration,
+                             delegate: CloudAIService.RedirectBlockingDelegate(), delegateQueue: nil)
+    }
+
+    /// 释放即取消在途请求，不让已撤销的发送在后台继续。
+    deinit {
+        session.invalidateAndCancel()
+    }
+
+    /// ephemeral、无 cookie、无缓存的会话配置。
+    public nonisolated static func hardenedConfiguration() -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieAcceptPolicy = .never
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return configuration
+    }
+
+    /// 校验文本与 key、构造请求，并在 `gate()` 通过的同一同步段内 resume；任何拒绝都不触网。
+    @discardableResult
+    public func start(system: String, redacted: String, gate: () -> Bool,
+                      completion: @escaping @Sendable (Result<String, CloudAIServiceError>) -> Void) throws
+        -> CloudRewriteTask {
+        guard Self.isSendable(system), Self.isSendable(redacted) else { throw CloudRewriteStartFailure.invalidText }
+        let key: String
+        do {
+            guard let stored = try keys.readAPIKey(), !stored.isEmpty else { throw CloudRewriteStartFailure.missingAPIKey }
+            key = stored
+        } catch let failure as CloudRewriteStartFailure {
+            throw failure
+        } catch {
+            throw CloudRewriteStartFailure.keychainUnavailable
+        }
+        var request = URLRequest(url: configuration.completionsURL)
+        request.httpMethod = "POST"
+        request.timeoutInterval = timeout
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        guard let body = try? JSONEncoder().encode(CloudAIRequest(model: configuration.model, system: system,
+                                                                 redacted: redacted)) else {
+            throw CloudRewriteStartFailure.invalidText
+        }
+        request.httpBody = body
+        let task = session.dataTask(with: request) { data, response, error in
+            completion(Self.decode(data: data, response: response, error: error))
+        }
+        guard gate() else { throw CloudRewriteStartFailure.gateClosed }
+        task.resume()
+        return CloudRewriteTask(task: task)
+    }
+
+    private static func isSendable(_ text: String) -> Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && text.utf8.count <= maxUTF8Bytes && text.utf16.count <= maxUTF16Units
+    }
+
+    /// 错误只含状态码或系统传输描述，不含请求头、key 或用户文本。
+    nonisolated static func decode(data: Data?, response: URLResponse?,
+                                   error: (any Error)?) -> Result<String, CloudAIServiceError> {
+        if let error { return .failure(.transport((error as NSError).localizedDescription)) }
+        guard let http = response as? HTTPURLResponse else { return .failure(.invalidResponse) }
+        guard (200..<300).contains(http.statusCode) else { return .failure(.httpStatus(http.statusCode)) }
+        guard let data, let decoded = try? JSONDecoder().decode(CloudAIResponse.self, from: data) else {
+            return .failure(.invalidResponse)
+        }
+        guard let content = decoded.choices.first?.message.content,
+              !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return .failure(.emptyResponse)
+        }
+        return .success(content)
     }
 }

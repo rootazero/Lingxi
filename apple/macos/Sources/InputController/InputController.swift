@@ -11,13 +11,6 @@ import KeyEventNormalizer
 import RustHostBridge
 import RustHostBridgeFFI
 
-/// 弱引用装箱，供 Task.detached 捕获非 Sendable 对象时绕过 Swift 6 严格并发检查。
-/// 使用方负责确保只在正确的 actor 隔离上下文中访问 `value`。
-private final class WeakBox<T: AnyObject>: @unchecked Sendable {
-    weak var value: T?
-    init(_ value: T) { self.value = value }
-}
-
 /// Track A 输入控制器：把 IMK 回调接到「归一化 → 消费判定 → 会话状态机 → 文档写入 / 面板」。
 ///
 /// ## 执行上下文（决策 D1）
@@ -44,15 +37,7 @@ public final class InputController: IMKInputController {
     private let panel: CandidatePanelController
     private let bridge: RustHostBridge?
     private let bridgeError: BridgeError?
-    private let cloudAIService = CloudAIService()
-    private let cloudAISettings = CloudAISettingsStore()
-    private let cloudAIKeychain = CloudAIKeychain()
-    private var cloudAIRequestInFlight = false
-    private var cloudAIPendingSnapshot: CloudAISelectionSnapshot?
     private var inputEpoch: UInt64 = 0
-    private var cloudAIObserverIdentity: UInt = 0
-    private static let cloudAICompletionNotification = Notification.Name("LingxiCloudAICompletion")
-    private static let cloudAIOwnerKey = "owner"
 
     private var session: ClientSession?
     /// 会话序号（只在创建 ``ClientSession`` 时递增，仅作 `sessionId`；
@@ -80,6 +65,11 @@ public final class InputController: IMKInputController {
     /// Track B（Task 6）：协调器与续写独立区；`bridge == nil` 时为 `nil`。只在主线程访问。
     private var trackB: TrackBCoordinator?
     private var trackBPublisher: TrackBInputPublisher?
+    /// Track C（Task 7）：Scheduler 拥有的显式改写；与 Track B 共用同一 AI 桥接与身份。
+    private var trackC: TrackCCoordinator?
+    private var trackCHost: TrackCInputHost?
+    /// 当前客户端的 opaque 身份（C 闸门比对用）。
+    private var currentClientToken: UInt64 = 0
     private let continuationPanel: ContinuationPanelController
     private var lastSecureForTrackB = false
     /// 组成中收到的落盘提示（宿主队列上访问）；组成结束或停用时落盘。
@@ -87,6 +77,8 @@ public final class InputController: IMKInputController {
     /// AI 默认关闭：真实端侧模型运行需用户单独授权后以 `defaults write` 开启。
     private static let trackBLocalKey = "LingxiAITrackBLocalEnabled"
     private static let trackBContinuationKey = "LingxiAITrackBContinuationEnabled"
+    /// C 云端策略：仅 `mock`（MockOnly，本地确定性改写、不触网）；缺省 Disabled。正式云端另需授权。
+    private static let trackCPolicyKey = "LingxiAITrackCPolicy"
 
     public override init!(server: IMKServer!, delegate: Any!, client: Any!) {
         // IMK 在主线程构造控制器；面板因此可以在主线程创建。
@@ -113,7 +105,6 @@ public final class InputController: IMKInputController {
         self.navigation = bridge.map { CandidateNavigationCoordinator(bridge: $0) }
 
         super.init(server: server, delegate: delegate, client: client)
-        cloudAIObserverIdentity = UInt(bitPattern: Unmanaged.passUnretained(self as AnyObject).toOpaque())
 
         // 候选点击（绝对下标）经通知桥接回同一 D1 消费管线（§7.4）。
         // 面板点击只发布 Notification（object = 面板自身），闭包不捕获本控制器，
@@ -127,12 +118,6 @@ public final class InputController: IMKInputController {
             self,
             selector: #selector(candidatePanelDidSelect(_:)),
             name: CandidatePanelSelection.notificationName,
-            object: nil
-        )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(cloudAICompleted(_:)),
-            name: Self.cloudAICompletionNotification,
             object: nil
         )
         // chevron toggle 同样经通知桥（不捕获本控制器），按 object === panel 过滤。
@@ -155,7 +140,7 @@ public final class InputController: IMKInputController {
     /// Provider 回调经弱引用回到 MainActor；控制器释放后不再投递（物理 slot 仍按返回释放）。
     private func installTrackB(bridge: RustHostBridge, handleEpoch: UInt64) {
         let epoch = max(handleEpoch, 1)
-        // IMK 在主线程构造控制器；宿主桥接与控制器只在主线程交给 MainActor 协调器（同 WeakBox 约定）。
+        // IMK 在主线程构造控制器；宿主桥接与控制器只在主线程交给 MainActor 协调器。
         nonisolated(unsafe) let bridge = bridge
         nonisolated(unsafe) let controller = self
         MainActor.assumeIsolated {
@@ -172,19 +157,43 @@ public final class InputController: IMKInputController {
             coordinator.publisher = publisher
             controller.trackB = coordinator
             controller.trackBPublisher = publisher
+            let cBox = MainActorWeakBox<TrackCCoordinator>()
+            let trackC = TrackCCoordinator(bridge: ai, trackB: coordinator, handleEpoch: epoch,
+                sender: Self.mockSender(cBox), clock: { DispatchTime.now().uptimeNanoseconds / 1_000_000 })
+            cBox.value = trackC
+            let cHost = TrackCInputHost(controller: controller)
+            trackC.host = cHost
+            controller.trackC = trackC
+            controller.trackCHost = cHost
         }
+    }
+
+    /// MockOnly 发送端：闸门通过后由本地确定性 Provider 产生结果，不访问网络。
+    /// 正式云端（Wokey）发送端未接入：需用户另行授权（契约 §8）。
+    @MainActor
+    private static func mockSender(_ box: MainActorWeakBox<TrackCCoordinator>) -> TrackCSendPort {
+        TrackCSendPort(
+            start: { request, gate in
+                guard gate() else { return false }
+                Task {
+                    let result = await MockCloudProvider().rewrite(request)
+                    await MainActor.run { box.value?.deliver(result) }
+                }
+                return true
+            },
+            cancel: { _ in })
     }
 
     /// IMK 在主线程请求菜单；NSMenu/NSMenuItem 不跨隔离域传递。
     public override func menu() -> NSMenu! {
         let menu = NSMenu()
         let aiAdjustment = NSMenuItem(
-            title: cloudAIRequestInFlight ? "AI 智能调整处理中…" : "AI 智能调整所选文本…",
+            title: "AI 改写所选文本…",
             action: #selector(adjustSelectedText(_:)),
             keyEquivalent: ""
         )
         aiAdjustment.target = self
-        aiAdjustment.isEnabled = !cloudAIRequestInFlight
+        aiAdjustment.isEnabled = trackC != nil
         menu.addItem(aiAdjustment)
         menu.addItem(.separator())
         let preferences = NSMenuItem(title: "偏好设置…", action: #selector(openPreferences(_:)), keyEquivalent: "")
@@ -193,157 +202,66 @@ public final class InputController: IMKInputController {
         return menu
     }
 
-    private struct CloudAISelectionSnapshot: Sendable, Equatable {
-        let clientIdentity: UInt
-        let activationToken: UInt64
-        let range: NSRange
-        let originalText: String
-        let inputEpoch: UInt64
-    }
-
-    private struct CloudAICompletion: Sendable {
-        let ownerIdentity: UInt
-        let clientIdentity: UInt
-        let activationToken: UInt64
-        let range: NSRange
-        let inputEpoch: UInt64
-        let adjustedText: String?
-        let errorMessage: String?
-    }
-
+    /// 显式改写入口（Track C）：有界读取选区 → 结构证明 → 本地脱敏 → Rust 预览 → 用户确认 → 授权发送。
+    /// 原文与 IMK client 只留在此 MainActor 段；异步发送只携带 Scheduler 产生的脱敏请求。
     @objc private func adjustSelectedText(_ sender: Any?) {
+        guard let trackC, let trackB else { return }
         guard !SecureInputState.isSecure() else {
-            showCloudAIAlert(title: "无法调整文本", message: "安全输入场景禁止使用云端 AI。", style: .warning)
+            showCloudAIAlert(title: "无法改写", message: "安全输入场景禁止使用 AI 改写。", style: .warning)
             return
         }
-        guard !cloudAIRequestInFlight else { return }
-        let client = hostContext.sync { () -> (any IMKTextInput)? in
+        guard let client = hostContext.sync({ () -> (any IMKTextInput)? in
             guard let session, session.isActive else { return nil }
             return session.client
-        }
-        guard let client else {
-            showCloudAIAlert(title: "无法调整文本", message: "当前没有活动的输入目标。", style: .warning)
+        }), let proof = Self.selectionProof(client) else {
+            showCloudAIAlert(title: "无法改写", message: "请先选中不超过 4000 字符的完整文本。", style: .warning)
             return
         }
-
-        let range = client.selectedRange()
-        guard range.location != NSNotFound, range.length > 0 else {
-            showCloudAIAlert(title: "无法调整文本", message: "请先在当前应用中选中要调整的文本。", style: .warning)
+        let redacted = CloudAIPrivacy.redact(proof.text)
+        // 脱敏标记可能让文本变长：同样受 C 容量约束，超限给出准确提示而不是笼统失败。
+        guard redacted.utf8.count <= UTF16RangeProof.maxUTF8Bytes,
+              redacted.utf16.count <= UTF16RangeProof.maxUTF16Units else {
+            showCloudAIAlert(title: "无法改写", message: "脱敏后的文本超过长度上限，请缩短选区。", style: .warning)
             return
         }
-        guard range.length <= CloudAIPrivacy.maximumTextLength else {
-            showCloudAIAlert(title: "无法调整文本", message: "选中的文本超过 \(CloudAIPrivacy.maximumTextLength) 字符。", style: .warning)
-            return
-        }
-        guard let attributed = client.attributedSubstring(from: range),
-              !attributed.string.isEmpty else {
-            showCloudAIAlert(title: "无法调整文本", message: "请先在当前应用中选中要调整的文本。", style: .warning)
-            return
-        }
-        let originalText = attributed.string
-        guard originalText.count <= CloudAIPrivacy.maximumTextLength else {
-            showCloudAIAlert(title: "无法调整文本", message: "选中的文本超过 \(CloudAIPrivacy.maximumTextLength) 字符。", style: .warning)
-            return
-        }
-        let redactedText = CloudAIPrivacy.redact(originalText)
-        guard !redactedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            showCloudAIAlert(title: "无法调整文本", message: "选中的文本脱敏后为空。", style: .warning)
-            return
-        }
-
-        let activationToken = hostContext.sync { session?.activationToken ?? 0 }
-        let snapshot = CloudAISelectionSnapshot(
-            clientIdentity: UInt(bitPattern: Unmanaged.passUnretained(client as AnyObject).toOpaque()),
-            activationToken: activationToken,
-            range: range,
-            originalText: originalText,
-            inputEpoch: inputEpoch
-        )
-
-        guard confirmCloudAIPrivacyPreview(redactedText) else { return }
-        guard cloudAIStateStillMatches(snapshot) else { return }
-
-        let configuration: CloudAIConfiguration
+        let configRevision = MainActor.assumeIsolated { trackB.configRevision }
+        let target = AICPreviewTarget(original: proof.text, redacted: redacted,
+            selected_range: AIUtf16Span(location: UInt64(proof.location), length: UInt64(proof.length)),
+            proof: nil, config_revision: configRevision, confirm_nonce: 0)
         do {
-            configuration = try cloudAISettings.load().configuration()
-        } catch let error as CloudAIConfigurationError {
-            showCloudAIAlert(title: "云端 AI 配置错误", message: Self.cloudAIErrorMessage(error), style: .warning)
-            return
-        } catch {
-            showCloudAIAlert(title: "云端 AI 配置错误", message: "Endpoint 或 model 配置无效。", style: .warning)
-            return
-        }
-        let apiKey: String
-        do {
-            guard let storedKey = try cloudAIKeychain.readAPIKey(), !storedKey.isEmpty else {
-                showCloudAIAlert(title: "云端 AI 未配置", message: "请先在偏好设置中保存 Wokey API key。", style: .warning)
+            let preview = try MainActor.assumeIsolated { () throws -> RewritePreview in
+                guard let stamp = trackB.idleStamp() else { throw TrackCError.disabled }
+                return try trackC.prepareRewritePreview(target, stamp: stamp, now_ms: Self.monotonicMilliseconds())
+            }
+            guard confirmCloudAIPrivacyPreview(preview.target.redacted) else {
+                MainActor.assumeIsolated { trackC.discardPreview() }
                 return
             }
-            apiKey = storedKey
+            try MainActor.assumeIsolated { try trackC.confirmAndSend(preview, now_ms: Self.monotonicMilliseconds()) }
+        } catch TrackCError.disabled {
+            showCloudAIAlert(title: "AI 改写未启用", message: "改写需开启本地 AI 并获得云端授权后才可使用。", style: .informational)
         } catch {
-            showCloudAIAlert(title: "云端 AI 未配置", message: "无法从 Keychain 读取 API key。", style: .warning)
-            return
+            showCloudAIAlert(title: "无法改写", message: "选区或状态已变化，请重新选择后再试。", style: .warning)
         }
+    }
 
-        guard cloudAIStateStillMatches(snapshot) else { return }
-        cloudAIRequestInFlight = true
-        cloudAIPendingSnapshot = snapshot
-        let ownerIdentity = cloudAIObserverIdentity
-        let requestClientIdentity = snapshot.clientIdentity
-        let requestActivationToken = snapshot.activationToken
-        let requestRange = snapshot.range
-        let requestInputEpoch = snapshot.inputEpoch
-        let weakSelf = WeakBox(self)
-        // 后台只持有 Sendable 的脱敏请求值和标量身份；IMK client、原文与 self 不跨线程传递。
-        Task.detached(priority: .userInitiated) { [cloudAIService, configuration, apiKey, redactedText,
-             clientIdentity = requestClientIdentity,
-             activationToken = requestActivationToken,
-             range = requestRange,
-             snapshotInputEpoch = requestInputEpoch,
-             ownerIdentity, weakSelf] in
-            // Gate: 回跳 MainActor 校验请求身份仍匹配，失败则清理状态并提前返回
-            let shouldProceed = await MainActor.run {
-                guard let self = weakSelf.value,
-                      let pendingSnapshot = self.cloudAIPendingSnapshot,
-                      pendingSnapshot.clientIdentity == requestClientIdentity,
-                      pendingSnapshot.activationToken == requestActivationToken,
-                      NSEqualRanges(pendingSnapshot.range, requestRange),
-                      pendingSnapshot.inputEpoch == requestInputEpoch,
-                      self.cloudAIStateStillMatches(pendingSnapshot) else {
-                    weakSelf.value?.cloudAIRequestInFlight = false
-                    weakSelf.value?.cloudAIPendingSnapshot = nil
-                    return false
-                }
-                return true
-            }
-            guard shouldProceed else { return }
+    /// 选区两侧有界读取的上下文窗口（UTF-16 单元）；足以容纳常见 ZWJ/组合序列。
+    private static let selectionContextUnits = 16
 
-            let adjustedText: String?
-            let errorMessage: String?
-            do {
-                adjustedText = try await cloudAIService.adjust(
-                    configuration: configuration,
-                    apiKey: apiKey,
-                    redactedText: redactedText
-                )
-                errorMessage = nil
-            } catch {
-                adjustedText = nil
-                errorMessage = error.localizedDescription
-            }
-            let completion = CloudAICompletion(
-                ownerIdentity: ownerIdentity,
-                clientIdentity: clientIdentity,
-                activationToken: activationToken,
-                range: range,
-                inputEpoch: snapshotInputEpoch,
-                adjustedText: adjustedText,
-                errorMessage: errorMessage
-            )
-            DispatchQueue.main.async {
-                NotificationCenter.default.post(name: Self.cloudAICompletionNotification, object: completion)
-            }
-        }
+    /// 有界读取选区及两侧各 16 个 UTF-16 单元，证明范围不拆字形簇且满足 C 容量。
+    /// 取不到上下文即失败（不退化为只看选区本身）。
+    private static func selectionProof(_ client: any IMKTextInput) -> UTF16RangeProof? {
+        let range = client.selectedRange()
+        let length = client.length()
+        guard range.location != NSNotFound, range.length > 0, range.length <= UTF16RangeProof.maxUTF16Units,
+              range.location + range.length <= length,
+              let selected = client.attributedSubstring(from: range)?.string else { return nil }
+        let start = max(range.location - selectionContextUnits, 0)
+        let end = min(range.location + range.length + selectionContextUnits, length)
+        guard let context = client.attributedSubstring(from: NSRange(location: start, length: end - start))?.string,
+              context.utf16.count == end - start else { return nil }
+        return try? UTF16RangeProof.make(range: range, selected: selected, context: context, contextOffset: start,
+                                         documentLength: length)
     }
 
     private func confirmCloudAIPrivacyPreview(_ redactedText: String) -> Bool {
@@ -358,64 +276,56 @@ public final class InputController: IMKInputController {
         }
     }
 
-    private func cloudAIStateStillMatches(_ snapshot: CloudAISelectionSnapshot) -> Bool {
-        guard !SecureInputState.isSecure(), inputEpoch == snapshot.inputEpoch else { return false }
-        let currentClient = hostContext.sync { session?.client }
-        guard let currentClient,
-              UInt(bitPattern: Unmanaged.passUnretained(currentClient as AnyObject).toOpaque()) == snapshot.clientIdentity,
-              hostContext.sync({ session?.isActive == true && session?.activationToken == snapshot.activationToken }) else {
-            return false
+    // MARK: - Track C 宿主面（由 ``TrackCInputHost`` 在主线程调用）
+
+    fileprivate func trackCGate() -> TrackCGateState {
+        let policy: AICloudPolicy = UserDefaults.standard.string(forKey: Self.trackCPolicyKey) == "mock"
+            ? .mockOnly : .disabled
+        let (client, activation) = hostContext.sync { () -> ((any IMKTextInput)?, UInt64) in
+            guard let session, session.isActive else { return (nil, 0) }
+            return (session.client, currentActivation)
         }
-        let currentRange = currentClient.selectedRange()
-        guard NSEqualRanges(currentRange, snapshot.range),
-              let currentAttributed = currentClient.attributedSubstring(from: currentRange),
-              currentAttributed.string == snapshot.originalText else {
-            return false
-        }
-        return true
+        let range = client?.selectedRange()
+        let selection = range.flatMap { $0.location == NSNotFound ? nil
+            : AIUtf16Span(location: UInt64($0.location), length: UInt64($0.length)) }
+        // 有界读取：超过 C 上限的选区不读文本，闸门自然关闭。
+        let text = range.flatMap { $0.location == NSNotFound || $0.length > UTF16RangeProof.maxUTF16Units ? nil
+            : client?.attributedSubstring(from: $0)?.string }
+        let trackB = self.trackB
+        let configRevision = MainActor.assumeIsolated { trackB?.configRevision ?? 0 }
+        return TrackCGateState(secure: SecureInputState.isSecure(), activation: max(activation, 1),
+                               client: client == nil ? 0 : currentClientToken, selection: selection,
+                               selectedText: text, configRevision: configRevision, policy: policy)
     }
 
-    @objc private func cloudAICompleted(_ notification: Notification) {
-        guard let completion = notification.object as? CloudAICompletion,
-              completion.ownerIdentity == cloudAIObserverIdentity,
-              let snapshot = cloudAIPendingSnapshot,
-              snapshot.clientIdentity == completion.clientIdentity,
-              snapshot.activationToken == completion.activationToken,
-              NSEqualRanges(snapshot.range, completion.range),
-              snapshot.inputEpoch == completion.inputEpoch else { return }
-        guard inputEpoch == snapshot.inputEpoch else {
-            cloudAIRequestInFlight = false
-            cloudAIPendingSnapshot = nil
-            return
-        }
-        if let errorMessage = completion.errorMessage {
-            finishCloudAI(.failure(CloudAICompletionError(message: errorMessage)), snapshot: snapshot)
-        } else if let adjustedText = completion.adjustedText {
-            finishCloudAI(.success(adjustedText), snapshot: snapshot)
-        } else {
-            finishCloudAI(.failure(CloudAICompletionError(message: "服务没有返回结果。")), snapshot: snapshot)
+    /// 只在用户点击「复制」后写剪贴板；不读剪贴板。
+    fileprivate func trackCCopy(_ text: String) -> Bool {
+        MainActor.assumeIsolated {
+            NSPasteboard.general.clearContents()
+            return NSPasteboard.general.setString(text, forType: .string)
         }
     }
 
-    private struct CloudAICompletionError: Error, LocalizedError {
-        let message: String
-        var errorDescription: String? { message }
-    }
-
-    private func finishCloudAI(_ result: Result<String, Error>, snapshot: CloudAISelectionSnapshot) {
-        cloudAIRequestInFlight = false
-        cloudAIPendingSnapshot = nil
-        guard cloudAIStateStillMatches(snapshot) else { return }
-
-        switch result {
-        case .failure(let error):
-            showCloudAIAlert(title: "云端 AI 调整失败", message: Self.cloudAIErrorMessage(error), style: .warning)
-        case .success(let adjustedText):
-            guard !adjustedText.isEmpty else {
-                showCloudAIAlert(title: "云端 AI 调整失败", message: "服务返回了空文本。", style: .warning)
-                return
+    /// 结果预览：只提供「复制」与「关闭」（任意应用直接写回在 G4 实测前禁用）。
+    fileprivate func trackCShow(_ result: RewriteResult) {
+        guard let trackC else { return }
+        let copy = MainActor.assumeIsolated { () -> Bool in
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = "AI 改写结果"
+            alert.informativeText = result.preview.result
+            alert.addButton(withTitle: "复制")
+            alert.addButton(withTitle: "关闭")
+            return alert.runModal() == .alertFirstButtonReturn
+        }
+        guard copy else { return }
+        do {
+            try MainActor.assumeIsolated {
+                let permit = try trackC.requestPermit(result, intent: .copy, now_ms: Self.monotonicMilliseconds())
+                _ = try trackC.apply(result, permit: permit, now_ms: Self.monotonicMilliseconds())
             }
-            showCloudAIAlert(title: "云端 AI 调整结果预览", message: adjustedText, style: .informational)
+        } catch {
+            showCloudAIAlert(title: "无法复制", message: "结果已失效，请重新改写。", style: .warning)
         }
     }
 
@@ -428,34 +338,6 @@ public final class InputController: IMKInputController {
             alert.addButton(withTitle: "好")
             alert.runModal()
         }
-    }
-
-    private static func cloudAIErrorMessage(_ error: Error) -> String {
-        if let error = error as? CloudAIConfigurationError {
-            switch error {
-            case .invalidEndpoint: return "Endpoint 必须是 https URL。"
-            case .emptyModel: return "Model 不能为空。"
-            case .missingAPIKey: return "API key 不能为空。"
-            }
-        }
-        if let error = error as? CloudAIServiceError {
-            switch error {
-            case .missingAPIKey: return "请先保存 API key。"
-            case .httpStatus(let status): return "服务返回 HTTP \(status)。"
-            case .transport(let detail): return "网络请求失败：\(detail)"
-            case .invalidResponse: return "服务返回了无法解析的 JSON。"
-            case .emptyResponse: return "服务返回了空文本。"
-            case .invalidRequest: return "请求无法构造。"
-            case .invalidConfiguration(let configurationError): return cloudAIErrorMessage(configurationError)
-            }
-        }
-        if let error = error as? CloudAIKeychainError {
-            switch error {
-            case .unavailable: return "无法访问 macOS Keychain。"
-            case .unexpectedData: return "Keychain 中的 API key 格式无效。"
-            }
-        }
-        return "发生了未知错误。"
     }
 
     @objc private func openPreferences(_ sender: Any?) {
@@ -624,9 +506,12 @@ public final class InputController: IMKInputController {
         guard let trackB else { return }
         let (sessionId, activation) = hostContext.sync { (session?.sessionId ?? 0, currentActivation) }
         let clientToken = UInt64(UInt(bitPattern: ObjectIdentifier(client as AnyObject).hashValue)) | 1
+        currentClientToken = clientToken
         let defaults = UserDefaults.standard
+        let policy: AICloudPolicy = defaults.string(forKey: Self.trackCPolicyKey) == "mock" ? .mockOnly : .disabled
         let config = TrackBConfig(localEnabled: defaults.bool(forKey: Self.trackBLocalKey),
-                                  continuationEnabled: defaults.bool(forKey: Self.trackBContinuationKey))
+                                  continuationEnabled: defaults.bool(forKey: Self.trackBContinuationKey),
+                                  cloudPolicy: policy)
         let secure = SecureInputState.isSecure()
         lastSecureForTrackB = secure
         MainActor.assumeIsolated {
@@ -1316,4 +1201,19 @@ private final class TrackBInputPublisher: TrackBPublishing {
     func publishInstalledFrame(_ frame: FrameSnapshot) -> TrackBPublication? { controller?.trackBPublish(frame) }
     func showContinuation(_ display: ContinuationDisplay) { controller?.trackBShow(display) }
     func hideContinuation() { controller?.trackBHide() }
+}
+
+/// ``TrackCHosting`` 的输入控制器适配：弱引用控制器。
+@MainActor
+private final class TrackCInputHost: TrackCHosting {
+    private weak var controller: InputController?
+
+    init(controller: InputController) { self.controller = controller }
+
+    func currentGate() -> TrackCGateState {
+        controller?.trackCGate() ?? TrackCGateState(secure: true, activation: 0, client: 0, selection: nil,
+                                                    selectedText: nil, configRevision: 0, policy: .disabled)
+    }
+    func copy(_ text: String) -> Bool { controller?.trackCCopy(text) ?? false }
+    func showRewriteResult(_ result: RewriteResult) { controller?.trackCShow(result) }
 }

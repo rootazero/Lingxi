@@ -86,13 +86,16 @@ public protocol TrackBPublishing: AnyObject {
 }
 
 /// AI 能力配置；默认全关（真实端侧模型运行需用户单独授权后再开启）。
+/// `cloudPolicy` 只有 Disabled/MockOnly：正式云端改写需另行授权，本切片不开放。
 public struct TrackBConfig: Equatable, Sendable {
     public let localEnabled: Bool
     public let continuationEnabled: Bool
+    public let cloudPolicy: AICloudPolicy
 
-    public init(localEnabled: Bool, continuationEnabled: Bool) {
+    public init(localEnabled: Bool, continuationEnabled: Bool, cloudPolicy: AICloudPolicy = .disabled) {
         self.localEnabled = localEnabled
         self.continuationEnabled = continuationEnabled
+        self.cloudPolicy = cloudPolicy
     }
 
     public static let disabled = TrackBConfig(localEnabled: false, continuationEnabled: false)
@@ -126,7 +129,8 @@ public final class TrackBCoordinator {
     private var inputEpoch: UInt64 = 0
     private var compositionRevision: UInt64 = 1
     private var publicationRevision: UInt64 = 1
-    private var configRevision: UInt64 = 0
+    /// 当前配置修订（C 预览与确认须匹配）。
+    public private(set) var configRevision: UInt64 = 0
     private var segmentCounter: UInt64 = 0
     private var displayToken: UInt64 = 0
     private var geometryRevision: UInt64 = 0
@@ -145,6 +149,20 @@ public final class TrackBCoordinator {
         self.clock = clock
     }
 
+    /// C 请求被 Rust 取消（deadline/新输入/配置等）时的发送端撤销钩子；B 请求仍走 Provider 端口。
+    public var rewriteCancelled: (@MainActor (AIRequestStamp) -> Void)?
+
+    /// 当前空闲身份的 stamp（C 预览事件使用）；未激活时为 `nil`。
+    public func idleStamp() -> AIRequestStamp? {
+        host == nil ? nil : stamp(identity(frameGeneration: 0))
+    }
+
+    /// 执行一个由其他入口（Track C）取得的 batch 中的共享 effect：Timer、取消、续写隐藏等。
+    /// C 专属 effect（预览/结果/许可/发送）由 Track C 协调器自行消费，这里忽略。
+    public func route(_ batch: OwnedAIBatch) {
+        handle(batch)
+    }
+
     /// 当前展示中的续写 token（宿主据此拒绝旧面板动作）。
     public var visibleContinuationToken: UInt64? { ready == nil ? nil : shown }
 
@@ -158,7 +176,7 @@ public final class TrackBCoordinator {
         configRevision &+= 1
         run(.configChanged(identity: identity(frameGeneration: 0), config_revision: configRevision,
                            provider_capability_revision: 1, local_enabled: config.localEnabled,
-                           continuation_enabled: config.continuationEnabled, cloud_policy: .disabled), now)
+                           continuation_enabled: config.continuationEnabled, cloud_policy: config.cloudPolicy), now)
         if secure { run(.secureChanged(identity: identity(frameGeneration: 0), secure: true), now) }
     }
 
@@ -322,7 +340,11 @@ public final class TrackBCoordinator {
             case let .continuationRequest(id, _, _, payload):
                 provider.continuation(OwnedContinuationRequest(stamp: stamp(id), payload: payload))
             case let .cancelRequest(id, _, _, _):
-                provider.cancel(stamp(id))
+                if id.transaction_id != 0 {
+                    rewriteCancelled?(stamp(id))
+                } else {
+                    provider.cancel(stamp(id))
+                }
             case let .rankPrepared(id, _, _, order):
                 installAndPublish(OwnedPreparedOrder(prepared_stamp: stamp(id), order: order))
             case let .continuationReady(id, _, _, record):

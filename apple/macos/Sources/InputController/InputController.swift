@@ -985,7 +985,11 @@ public final class InputController: IMKInputController {
         let accepted = hostContext.sync { () -> Bool in
             guard frameGate.acceptDisplay(frame) else { return false }
             navigation?.invalidateCandidates()
+            // 与 apply() 同序：失效候选后同步 revision 镜像。竖排分支不经 applyNavigation，若不在此
+            // 同步，新可见快照的 payload 会因 revision 不等被选择门禁静默拒绝（T9 复核 H1）。
             lastAppliedGeneration = frame.generation
+            lastAppliedCandidateRevision = navigation?.candidateRevision ?? 0
+            lastAppliedLayoutRevision = navigation?.layoutRevision ?? 0
             return true
         }
         guard accepted else { return nil }

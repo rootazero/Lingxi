@@ -58,10 +58,8 @@ impl TrackBCState {
         let Some(snapshot) = cohort.snapshot.as_ref() else {
             return self.continue_b(now);
         };
-        let order = CandidateOrder {
-            ids,
-            anchor: snapshot.anchor.clone(),
-        };
+        let anchor = reanchor(snapshot, ids.first());
+        let order = CandidateOrder { ids, anchor };
         if order.validate_against(snapshot).is_err() {
             return vec![stale(result.identity)];
         }
@@ -186,6 +184,31 @@ impl TrackBCState {
         }
         self.continue_b(now)
     }
+}
+
+/// 重排后首选的 full-span anchor：沿用 wake 时 L1 anchor 的 Committed 前缀、marked range、
+/// expected_preedit 与 phonetic_len，只换成新首选；新首选不覆盖全部按键或 wake 时没有
+/// anchor 则为 None（rank 仍可安装，只是不续写）。
+fn reanchor(snapshot: &FullSnapshot, first: Option<&u64>) -> Option<FullSpanAnchor> {
+    let base = snapshot.anchor.as_ref()?;
+    let top = snapshot
+        .candidates
+        .iter()
+        .find(|candidate| Some(&candidate.stable_id) == first)?;
+    if top.stable_id == base.candidate.stable_id {
+        return Some(base.clone());
+    }
+    let prefix = base
+        .expected_commit
+        .strip_suffix(base.candidate.text.as_str())?;
+    FullSpanAnchor::from_committed_prefix(
+        top.clone(),
+        base.phonetic_len,
+        base.marked_range,
+        base.expected_preedit.clone(),
+        prefix,
+    )
+    .ok()
 }
 
 fn stale(id: TrackBCIdentity) -> SchedulerEffect {

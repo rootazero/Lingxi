@@ -1,6 +1,7 @@
 //! Track B/C 新增 native ABI；旧 Track A 类型与布局保持原样。
+use crate::ai_host;
+use crate::host::ffi_guard;
 use crate::{LxBytes, LxHost, LxStatus};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// 本地身份戳，size 120 / align 8；不是 LE payload。
 #[repr(C)]
@@ -79,56 +80,69 @@ pub struct LxAiBatch {
     pub effects: LxBytes,
 }
 
-/// T3 占位入口，不处理事件、不暴露旧借用。
+/// `lx_host_ai_process`：处理一条 Track B/C 事件，发布一个 borrowed batch。
 /// # Safety
-/// 非 NULL 的 out_batch 必须有效、对齐、可写；host/event 本步不解引用。
+/// `host` 由 `lx_host_create` 返回且未 `lx_host_destroy`；`event` 是合法
+/// `LxAiEvent`；`out_batch` 指向可写的 `*const LxAiBatch`。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lx_host_ai_process(
-    _host: *mut LxHost,
-    _event: *const LxAiEvent,
+    host: *mut LxHost,
+    event: *const LxAiEvent,
     out_batch: *mut *const LxAiBatch,
 ) -> LxStatus {
-    // SAFETY: caller 保证非 NULL out 指针可写；占位函数只写 NULL。
-    unsafe { unimplemented_batch(out_batch) }
+    // SAFETY: host 为 NULL 时 no-op；否则由 lx_host_create 返回且未 destroy。任何同 handle
+    // 调用（含失败调用）开始即终止上次 slice / AI 借用。
+    unsafe {
+        crate::host::clear_slice_borrow(host);
+        crate::host::clear_ai_borrow(host);
+    }
+    ffi_guard(
+        || unsafe { ai_host::exports::process_impl(host, event, out_batch) },
+        LxStatus::Internal,
+    )
 }
 
-/// T3 占位入口；now_ms 的真实推进属于 T4。
+/// `lx_host_ai_deliver`：收一条物理 Provider 返回，发布一个 borrowed batch。
 /// # Safety
-/// 非 NULL 的 out_batch 必须有效、对齐、可写；host/result 本步不解引用。
+/// 同上；`now_ms` 由宿主单调时钟注入（spec：时间由宿主注入）。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lx_host_ai_deliver(
-    _host: *mut LxHost,
-    _result: *const LxAiResult,
-    _now_ms: u64,
+    host: *mut LxHost,
+    result: *const LxAiResult,
+    now_ms: u64,
     out_batch: *mut *const LxAiBatch,
 ) -> LxStatus {
-    // SAFETY: caller 保证非 NULL out 指针可写；占位函数只写 NULL。
-    unsafe { unimplemented_batch(out_batch) }
+    // SAFETY: host 为 NULL 时 no-op；否则由 lx_host_create 返回且未 destroy。任何同 handle
+    // 调用（含失败调用）开始即终止上次 slice / AI 借用。
+    unsafe {
+        crate::host::clear_slice_borrow(host);
+        crate::host::clear_ai_borrow(host);
+    }
+    ffi_guard(
+        || unsafe { ai_host::exports::deliver_impl(host, result, now_ms, out_batch) },
+        LxStatus::Internal,
+    )
 }
 
-/// T3 占位入口，不返回成功的空快照。
+/// `lx_host_ai_snapshot`：入口先使上一次 borrowed batch 失效，因此恒返回 effect 为空、
+/// 仅携带最近一次 process/deliver identity 的 batch header；effect 只经
+/// `lx_host_ai_process` / `lx_host_ai_deliver` 的返回 batch 交付。
 /// # Safety
-/// 非 NULL 的 out_batch 必须有效、对齐、可写；host 本步不解引用。
+/// `host` 由 `lx_host_create` 返回且未 `lx_host_destroy`；`out_batch` 指向可写
+/// `*const LxAiBatch`。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lx_host_ai_snapshot(
-    _host: *mut LxHost,
+    host: *mut LxHost,
     out_batch: *mut *const LxAiBatch,
 ) -> LxStatus {
-    // SAFETY: caller 保证非 NULL out 指针可写；占位函数只写 NULL。
-    unsafe { unimplemented_batch(out_batch) }
-}
-
-unsafe fn unimplemented_batch(out: *mut *const LxAiBatch) -> LxStatus {
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
-        if out.is_null() {
-            return LxStatus::InvalidArgument;
-        }
-        // SAFETY: caller 保证 out 对齐且可写；上面已排除 NULL。
-        unsafe { out.write(core::ptr::null()) };
-        LxStatus::Internal
-    }));
-    match outcome {
-        Ok(status) => status,
-        Err(_) => LxStatus::Internal,
+    // SAFETY: host 为 NULL 时 no-op；否则由 lx_host_create 返回且未 destroy。任何同 handle
+    // 调用（含失败调用）开始即终止上次 slice / AI 借用。
+    unsafe {
+        crate::host::clear_slice_borrow(host);
+        crate::host::clear_ai_borrow(host);
     }
+    ffi_guard(
+        || unsafe { ai_host::exports::snapshot_impl(host, out_batch) },
+        LxStatus::Internal,
+    )
 }

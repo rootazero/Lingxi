@@ -12,6 +12,7 @@
 
 pub mod abi;
 pub mod ai_abi;
+mod ai_host;
 pub mod ai_wire;
 pub mod decode;
 pub mod frame;

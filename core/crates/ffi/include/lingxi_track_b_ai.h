@@ -89,30 +89,35 @@ extern "C" {
 #endif // __cplusplus
 
 /**
- * T3 占位入口，不处理事件、不暴露旧借用。
+ * `lx_host_ai_process`：处理一条 Track B/C 事件，发布一个 borrowed batch。
  * # Safety
- * 非 NULL 的 out_batch 必须有效、对齐、可写；host/event 本步不解引用。
+ * `host` 由 `lx_host_create` 返回且未 `lx_host_destroy`；`event` 是合法
+ * `LxAiEvent`；`out_batch` 指向可写的 `*const LxAiBatch`。
  */
-LxStatus lx_host_ai_process(lx_host *_host,
-                            const struct LxAiEvent *_event,
+LxStatus lx_host_ai_process(lx_host *host,
+                            const struct LxAiEvent *event,
                             const struct LxAiBatch **out_batch);
 
 /**
- * T3 占位入口；now_ms 的真实推进属于 T4。
+ * `lx_host_ai_deliver`：收一条物理 Provider 返回，发布一个 borrowed batch。
  * # Safety
- * 非 NULL 的 out_batch 必须有效、对齐、可写；host/result 本步不解引用。
+ * 同上；`now_ms` 由宿主单调时钟注入（spec：时间由宿主注入）。
  */
-LxStatus lx_host_ai_deliver(lx_host *_host,
-                            const struct LxAiResult *_result,
-                            uint64_t _now_ms,
+LxStatus lx_host_ai_deliver(lx_host *host,
+                            const struct LxAiResult *result,
+                            uint64_t now_ms,
                             const struct LxAiBatch **out_batch);
 
 /**
- * T3 占位入口，不返回成功的空快照。
+ * `lx_host_ai_snapshot`：入口先使上一次 borrowed batch 失效，因此恒返回 effect 为空、
+ * 仅携带最近一次 process/deliver identity 的 batch header；effect 只经
+ * `lx_host_ai_process` / `lx_host_ai_deliver` 的返回 batch 交付。
  * # Safety
- * 非 NULL 的 out_batch 必须有效、对齐、可写；host 本步不解引用。
+ * `host` 由 `lx_host_create` 返回且未 `lx_host_destroy`；`out_batch` 指向可写
+ * `*const LxAiBatch`。
  */
-LxStatus lx_host_ai_snapshot(lx_host *_host, const struct LxAiBatch **out_batch);
+LxStatus lx_host_ai_snapshot(lx_host *host,
+                             const struct LxAiBatch **out_batch);
 
 #ifdef __cplusplus
 }  // extern "C"

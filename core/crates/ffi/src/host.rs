@@ -43,6 +43,10 @@ use crate::slice::SliceStore;
 /// panic 升级成二次 panic/UB。
 static PANIC_HOOK_SERIAL: Mutex<()> = Mutex::new(());
 
+/// 精确 view 激活后（set_view 换 tuple、AI 安装重排）展示层可见的候选上限；与 Swift 侧
+/// `CandidateLayoutEngine.maximumCandidateWindow` 及契约 §11.3 的 view_limit=45 一致。
+const EXACT_VIEW_LIMIT: u32 = 45;
+
 /// 统一 panic containment 边界（spec Task 2e）。
 ///
 /// **每个** Track A `extern "C"` 入口都必须经此包装：Rust panic 绝不允许穿越 C ABI。
@@ -59,7 +63,7 @@ static PANIC_HOOK_SERIAL: Mutex<()> = Mutex::new(());
 /// swap 只在 [`PANIC_HOOK_SERIAL`] 串行窗口内发生，符合 Track A「同一 handle 串行调用」
 /// 约束。注意：需要 panic containment 的构建不得启用 `panic = "abort"`——abort 会直接
 /// 终止进程，`catch_unwind` 无法兜底。
-fn ffi_guard<F, R>(f: F, on_panic: R) -> R
+pub(crate) fn ffi_guard<F, R>(f: F, on_panic: R) -> R
 where
     F: FnOnce() -> R,
     R: Copy,
@@ -127,7 +131,7 @@ pub struct LxHost {
 
 /// 句柄背后的真实状态。`engine` 已通过 `Engine::with_learner` 持有可选的学习器，
 /// 因此这里**不再**单独保存 learner 字段。
-struct LxHostInner {
+pub(crate) struct LxHostInner {
     engine: Engine,
     store: FrameStore,
     session_id: u64,
@@ -147,6 +151,13 @@ struct LxHostInner {
     /// Task 4 切片查询独立 store；拥有切片文本与 `LxSliceResult`，下一次同 handle
     /// 调用开始前借用终止。
     slicestore: SliceStore,
+    /// Task 4 切片 4a：AI host 状态（runtime + owned batch store）。同 handle 任何调用
+    /// 开始时由 [`clear_ai_borrow`] 调用 [`crate::ai_host::AiHostState::invalidate`]；
+    /// destroy 通过 `Box::from_raw` 统一 drop。
+    pub(crate) ai: crate::ai_host::AiHostState,
+    /// Task 4 切片 4c：已安装 AI 排序时 display 下标 → base（Engine）下标；`None` 为恒等。
+    /// 与候选快照同生命周期，`invalidate_candidates` 一并清除。
+    display_to_base: Option<Vec<u32>>,
     #[cfg(test)]
     maintain_override: Option<Result<MaintainOutcome, LxStatus>>,
     #[cfg(test)]
@@ -157,11 +168,148 @@ struct LxHostInner {
 
 impl LxHostInner {
     /// 丢弃当前候选快照。调用任何会触碰 engine / learner 的 mutator 前必须执行。
+    /// 同时推进 host 所有的完整候选集身份（Task 4 切片 4b）。
     fn invalidate_candidates(&mut self) {
         self.cached_candidate_snapshot = None;
         // 同步丢弃上次切片查询的内部状态，避免旧 `*const LxSliceResult` 与新候选
         // 表的 generation 不一致；下一次 query 会按全量重填。
         self.slicestore.clear();
+        self.ai.bump_candidate_revision();
+        self.display_to_base = None;
+    }
+
+    /// 当前 host generation（旧 `LxFrame.generation` 的来源）。
+    pub(crate) fn frame_generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// 是否已安装 AI 排序。
+    pub(crate) fn has_installed_order(&self) -> bool {
+        self.display_to_base.is_some()
+    }
+
+    /// 安装前置：完整候选表已物化、条数与 order 一致且尚未安装。
+    pub(crate) fn install_ready(&mut self, count: usize) -> Result<bool, LxStatus> {
+        self.ensure_candidates()?;
+        let total = self.cached_candidate_snapshot.as_ref().map_or(0, Vec::len);
+        Ok(total == count && self.display_to_base.is_none())
+    }
+
+    /// 原子安装 display 顺序：快照按 display 重排，tuple 置 (0,0)、精确 view 窗宽 45
+    /// （与 set_view 精确 view 同值）；不推进 generation（receipt 即当前 generation）。
+    pub(crate) fn install_display_order(&mut self, bases: Vec<u32>) -> Result<(), LxStatus> {
+        let all = self
+            .cached_candidate_snapshot
+            .as_ref()
+            .ok_or(LxStatus::Internal)?;
+        let reordered = bases
+            .iter()
+            .map(|base| all.get(*base as usize).cloned())
+            .collect::<Option<Vec<_>>>()
+            .ok_or(LxStatus::Internal)?;
+        self.cached_candidate_snapshot = Some(reordered);
+        self.display_to_base = Some(bases);
+        self.slicestore.clear();
+        self.window_start = 0;
+        self.highlight = 0;
+        self.view_limit = EXACT_VIEW_LIMIT;
+        Ok(())
+    }
+
+    /// Engine 正常键处理并发布帧；返回帧与 owned commit（Track A 与 4d ContinuationAccept
+    /// 共用同一路径，保证 Select/Learner 语义一致）。
+    fn handle_key(
+        &mut self,
+        key: KeyEvent,
+        is_escape: bool,
+    ) -> Result<(*const LxFrame, Option<String>), LxStatus> {
+        let keys_before = self.engine.keys().to_vec();
+        let segments_before = self.engine.segment_count();
+        self.invalidate_candidates();
+        self.generation = self.generation.wrapping_add(1);
+        let engine_frame = self.engine.handle(key);
+        self.preedit.clone_from(&engine_frame.preedit);
+        self.truncated = engine_frame.truncated;
+        if is_escape
+            || keys_before != self.engine.keys()
+            || segments_before != self.engine.segment_count()
+        {
+            self.window_start = 0;
+            self.highlight = 0;
+        }
+        // 组成归零才退出精确 view；组成变化但非空时保留有效窗宽。
+        if is_escape || self.engine.keys().is_empty() {
+            self.view_limit = 0;
+        }
+        let frame = self.publish_frame(&engine_frame, self.window_limit())?;
+        Ok((frame, engine_frame.commit))
+    }
+
+    /// 4d 选择前的非消费闸门：base 下标处仍是 anchor 绑定的候选（文本与 key_span）。
+    pub(crate) fn base_candidate_matches(
+        &mut self,
+        base: u32,
+        text: &str,
+        key_span: u32,
+    ) -> Result<bool, LxStatus> {
+        self.ensure_candidates()?;
+        let display = match &self.display_to_base {
+            Some(bases) => bases.iter().position(|b| *b == base),
+            None => Some(base as usize),
+        };
+        let Some(all) = self.cached_candidate_snapshot.as_ref() else {
+            return Err(LxStatus::Internal);
+        };
+        Ok(display
+            .and_then(|index| all.get(index))
+            .is_some_and(|candidate| {
+                u32::from(candidate.key_span) == key_span
+                    && self.engine.resolve(&candidate.text) == text
+            }))
+    }
+
+    /// 4d：以 Engine base 下标做一次正常 Select（含 Learner），返回 owned 实际 commit。
+    pub(crate) fn select_base(&mut self, base: u32) -> Result<Option<String>, LxStatus> {
+        self.ensure_candidates()?;
+        let total = self.cached_candidate_snapshot.as_ref().map_or(0, Vec::len);
+        if (base as usize) >= total {
+            return Err(LxStatus::InvalidArgument);
+        }
+        self.handle_key(KeyEvent::Select(base), false)
+            .map(|(_, commit)| commit)
+    }
+
+    /// 测试钩子：丢弃缓存并让下一次物化返回给定候选（构造 Engine 与快照分歧）。
+    #[cfg(test)]
+    pub(crate) fn override_candidates_for_test(&mut self, items: Vec<Candidate>) {
+        self.invalidate_candidates();
+        self.candidate_override = Some(items);
+    }
+
+    /// display 下标 → Engine base 下标；未安装为恒等。
+    fn base_index(&self, display: u32) -> u32 {
+        self.display_to_base
+            .as_ref()
+            .and_then(|bases| bases.get(display as usize).copied())
+            .unwrap_or(display)
+    }
+
+    /// Task 4 切片 4b：Debounce wake 后以分离借用构造 CandidateChanged；完整候选表复用
+    /// 已物化缓存，preedit 用已缓存的 owned 副本，不重算、不改 Engine。
+    pub(crate) fn wake_change(&mut self, revision: u64) -> Result<ai::CandidateChanged, LxStatus> {
+        self.ensure_candidates()?;
+        let candidates = self
+            .cached_candidate_snapshot
+            .as_deref()
+            .ok_or(LxStatus::Internal)?;
+        let engine = &self.engine;
+        crate::ai_host::wake::build_change(
+            &self.preedit,
+            candidates,
+            |text| engine.resolve(text),
+            revision,
+            self.ai.stable_ids_mut(),
+        )
     }
 
     /// 惰性物化完整候选表；同一稳定段内后续查询只复用这一份快照。
@@ -338,10 +486,26 @@ impl LxHostInner {
     }
 }
 
-unsafe fn clear_slice_borrow(host: *mut LxHost) {
+pub(crate) unsafe fn clear_slice_borrow(host: *mut LxHost) {
     if !host.is_null() {
         unsafe {
             (&mut *host.cast::<LxHostInner>()).slicestore.clear();
+        }
+    }
+}
+
+/// Task 4 切片 4a：终止上次的 AI borrowed batch。与 [`clear_slice_borrow`] 同位；在
+/// Track A 五个 C ABI 入口（process / query / set_view / persist / maintain）及 AI
+/// 三入口开头调用，使旧 `*const LxAiBatch` 借用在下一次进入前失效。
+///
+/// # Safety
+/// `host` 由 `lx_host_create` 返回且未 `lx_host_destroy`（可为 null，函数 no-op）。
+pub(crate) unsafe fn clear_ai_borrow(host: *mut LxHost) {
+    if !host.is_null() {
+        // SAFETY: host 合法且 non-null；cast 对齐（`Box<LxHostInner>` 的 alignment 即
+        // LxHostInner 的 alignment，LxHost 是 zero-sized 占位）。
+        unsafe {
+            (&mut *host.cast::<LxHostInner>()).ai.invalidate();
         }
     }
 }
@@ -462,6 +626,8 @@ unsafe fn create_impl(config: *const LxHostConfig) -> Result<*mut LxHost, LxStat
         truncated: false,
         cached_candidate_snapshot: None,
         slicestore: SliceStore::new(),
+        ai: crate::ai_host::AiHostState::new(),
+        display_to_base: None,
         #[cfg(test)]
         maintain_override: None,
         #[cfg(test)]
@@ -554,7 +720,7 @@ unsafe fn process_impl(
             let key = match other {
                 DecodedEvent::Space { .. } => {
                     let selected = inner.current_selection()?.unwrap_or(0);
-                    KeyEvent::Select(selected)
+                    KeyEvent::Select(inner.base_index(selected))
                 }
                 DecodedEvent::Select { index, .. } => {
                     // Task 4：FFI 层 SELECT 范围校验。`index >= total` 返回
@@ -568,29 +734,11 @@ unsafe fn process_impl(
                     if (index as usize) >= total {
                         return Err(LxStatus::InvalidArgument);
                     }
-                    KeyEvent::Select(index)
+                    KeyEvent::Select(inner.base_index(index))
                 }
                 _ => key_event(other).ok_or(LxStatus::InvalidEvent)?,
             };
-            let keys_before = inner.engine.keys().to_vec();
-            let segments_before = inner.engine.segment_count();
-            inner.invalidate_candidates();
-            inner.generation = inner.generation.wrapping_add(1);
-            let engine_frame = inner.engine.handle(key);
-            inner.preedit.clone_from(&engine_frame.preedit);
-            inner.truncated = engine_frame.truncated;
-            if is_escape
-                || keys_before != inner.engine.keys()
-                || segments_before != inner.engine.segment_count()
-            {
-                inner.window_start = 0;
-                inner.highlight = 0;
-            }
-            // 组成归零才退出精确 view；组成变化但非空时保留有效窗宽。
-            if is_escape || inner.engine.keys().is_empty() {
-                inner.view_limit = 0;
-            }
-            inner.publish_frame(&engine_frame, inner.window_limit())
+            inner.handle_key(key, is_escape).map(|(frame, _)| frame)
         }
     }
 }
@@ -610,6 +758,7 @@ pub unsafe extern "C" fn lx_host_process(
     out_frame: *mut *const LxFrame,
 ) -> LxStatus {
     unsafe { clear_slice_borrow(host) };
+    unsafe { clear_ai_borrow(host) };
     if out_frame.is_null() {
         return LxStatus::InvalidArgument;
     }
@@ -690,6 +839,7 @@ pub unsafe extern "C" fn lx_host_query_slice(
     out_slice: *mut *const LxSliceResult,
 ) -> LxStatus {
     unsafe { clear_slice_borrow(host) };
+    unsafe { clear_ai_borrow(host) };
     if out_slice.is_null() {
         return LxStatus::InvalidArgument;
     }
@@ -758,7 +908,7 @@ unsafe fn set_view_impl(
         inner.generation = inner.generation.wrapping_add(1);
         // 精确 view 激活；组成归零时（Escape / Reset / 输入后按键为空）由 process_impl 复位。
         // 同 tuple 不推进 generation、也不动 view_limit，调用方拿到的展示层与请求前一致。
-        inner.view_limit = 45;
+        inner.view_limit = EXACT_VIEW_LIMIT;
     }
     inner.window_start = req.start;
     inner.highlight = req.highlight;
@@ -780,6 +930,7 @@ pub unsafe extern "C" fn lx_host_set_view(
     out_frame: *mut *const LxFrame,
 ) -> LxStatus {
     unsafe { clear_slice_borrow(host) };
+    unsafe { clear_ai_borrow(host) };
     if out_frame.is_null() {
         return LxStatus::InvalidArgument;
     }
@@ -822,6 +973,7 @@ unsafe fn persist_impl(host: *mut LxHost) -> LxStatus {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lx_host_persist(host: *mut LxHost) -> LxStatus {
     unsafe { clear_slice_borrow(host) };
+    unsafe { clear_ai_borrow(host) };
     ffi_guard(|| unsafe { persist_impl(host) }, LxStatus::Internal)
 }
 
@@ -867,6 +1019,7 @@ pub unsafe extern "C" fn lx_host_maintain(
     out_frame: *mut *const LxFrame,
 ) -> LxStatus {
     unsafe { clear_slice_borrow(host) };
+    unsafe { clear_ai_borrow(host) };
     if out_frame.is_null() {
         return LxStatus::InvalidArgument;
     }

@@ -105,6 +105,17 @@ impl AiRuntime {
     ) -> Vec<SchedulerEffect> {
         self.track_bc.deliver(result, now_ms)
     }
+
+    /// 当前 cohort 是否已 awake 且未 started（即宿主应在 wake 成功后提交快照）。
+    /// 存在唯一的这种 cohort；不存在则返回 None。
+    pub fn track_bc_awaiting_snapshot(&self) -> Option<TrackBCIdentity> {
+        let cohort = self.track_bc.cohort.as_ref()?;
+        if cohort.awake && !cohort.started {
+            Some(cohort.identity)
+        } else {
+            None
+        }
+    }
 }
 
 impl TrackBCState {
@@ -479,6 +490,8 @@ impl TrackBCState {
         self.installed = Some(installed_id);
         if let Some(cohort) = self.cohort.as_mut() {
             cohort.identity.publication_revision = publication_revision;
+            // 已安装 order 的首选即当前发布锚点；续写只锚定它。
+            cohort.anchor = order.anchor.clone();
         }
         vec![effect(
             installed_id,

@@ -84,6 +84,97 @@ fn effects(effects: Vec<SchedulerEffect>) -> Vec<TrackBCEffect> {
 }
 
 #[test]
+fn awaiting_snapshot_some_after_debounce_timer_and_none_after_candidate_changed() {
+    let mut runtime = AiRuntime::default();
+    setup(&mut runtime);
+    let id = TrackBCIdentity {
+        generation: 2,
+        input_epoch: 2,
+        ..identity()
+    };
+    // 1) KeyInput → 登记 Debounce wake；cohort awake=false、started=false。
+    //    awaiting snapshot 在 wake 之前必然为 None。
+    let output = effects(runtime.process_track_bc(
+        event(
+            id,
+            50,
+            TrackBCEventPayload::KeyInput {
+                key: KeyMutationKind::PhoneticMutation,
+                metadata_generation: id.generation,
+            },
+        ),
+        50,
+    ));
+    assert!(
+        !output
+            .iter()
+            .any(|e| matches!(e.payload, TrackBCEffectPayload::RankRequest { .. })),
+        "KeyInput 之后未到期时不应派发 rank"
+    );
+    assert_eq!(runtime.track_bc_awaiting_snapshot(), None);
+
+    // 2) 到期 Debounce Timer：awake 变 true，仍未 started。
+    let wake = output
+        .into_iter()
+        .find(|e| {
+            matches!(
+                e.payload,
+                TrackBCEffectPayload::RankWake {
+                    timer_kind: TimerKind::Debounce,
+                    ..
+                }
+            )
+        })
+        .expect("必须登记 debounce");
+    let (deadline, token) = match wake.payload {
+        TrackBCEffectPayload::RankWake {
+            deadline_ms,
+            timer_token,
+            ..
+        } => (deadline_ms, timer_token),
+        _ => unreachable!(),
+    };
+    let timer_event = event(
+        wake.identity,
+        deadline,
+        TrackBCEventPayload::Timer {
+            timer_kind: TimerKind::Debounce,
+            deadline_ms: deadline,
+            timer_token: token,
+        },
+    );
+    let timer_effects = effects(runtime.process_track_bc(timer_event.clone(), deadline));
+    // Timer 仅置 awake=true，不产生 effects。
+    assert!(
+        timer_effects.is_empty(),
+        "Debounce Timer 仅置 awake，不派发 effect"
+    );
+    let awaiting = runtime
+        .track_bc_awaiting_snapshot()
+        .expect("Debounce 到期后 cohort 应处于 awake+!started 状态");
+    assert_eq!(awaiting.cohort_id, wake.identity.cohort_id);
+    assert_eq!(awaiting.session_id, wake.identity.session_id);
+    assert_eq!(awaiting.client_token, wake.identity.client_token);
+    assert_eq!(awaiting.activation_token, wake.identity.activation_token);
+
+    // 3) CandidateChanged 后 started=true，awaiting 必须归 None。
+    let output = effects(runtime.process_track_bc(
+        event(
+            awaiting,
+            deadline + 1,
+            TrackBCEventPayload::CandidateChanged(full_change()),
+        ),
+        deadline + 1,
+    ));
+    assert!(
+        output
+            .iter()
+            .any(|e| matches!(e.payload, TrackBCEffectPayload::RankRequest { .. }))
+    );
+    assert_eq!(runtime.track_bc_awaiting_snapshot(), None);
+}
+
+#[test]
 fn key_input_registers_exact_100ms_debounce_without_issuing_provider() {
     let mut runtime = AiRuntime::default();
     setup(&mut runtime);
@@ -611,6 +702,145 @@ fn rank_prepared_install_and_publication_ack_gate_continuation() {
         installed.identity.publication_revision
     );
     no_requests(&send(&mut runtime, installed.identity, 204, ack));
+}
+
+/// 带 Committed 前缀「前」的 anchor：expected_commit = 前缀 + 候选文本。
+fn prefixed_anchor(candidate: TrackCandidate) -> FullSpanAnchor {
+    FullSpanAnchor::from_committed_prefix(
+        candidate,
+        2,
+        Utf16Span {
+            location: 0,
+            length: 3,
+        },
+        "前ni".into(),
+        "前",
+    )
+    .expect("legal prefixed anchor")
+}
+
+fn prefixed_change(second_span: u32) -> CandidateChangedRecord {
+    let second = TrackCandidate {
+        key_span: second_span,
+        ..candidate(2, 1)
+    };
+    let anchor = prefixed_anchor(candidate(1, 0));
+    CandidateChangedRecord {
+        candidate_revision: 1,
+        total_count: 2,
+        snapshot: Some(FullSnapshot {
+            phonetic: "ni".into(),
+            candidates: vec![candidate(1, 0), second],
+            anchor: Some(anchor.clone()),
+        }),
+        anchor: Some(anchor),
+    }
+}
+
+/// rank 改变首选：prepared order 的 anchor 必须换成新首选（同一 Committed 前缀），
+/// 而不是把整次重排当 stale 丢弃。
+fn prepare_reordered(runtime: &mut AiRuntime, change: CandidateChangedRecord) -> TrackBCEffect {
+    let output = runtime_begin_rank(runtime, change);
+    let rank = output
+        .iter()
+        .find(|e| matches!(e.payload, TrackBCEffectPayload::RankRequest { .. }))
+        .expect("rank dispatched")
+        .clone();
+    let reorder = result(
+        rank.identity,
+        TrackBCKind::Rank,
+        TrackBCPhysicalStatus::Success,
+        0,
+        Some(TrackBCProviderOutput::SuccessRank { order: vec![2, 1] }),
+    );
+    let output = effects(runtime.deliver_track_bc(reorder, 200));
+    output
+        .iter()
+        .find(|e| matches!(e.payload, TrackBCEffectPayload::RankPrepared { .. }))
+        .unwrap_or_else(|| panic!("改变首选的合法重排必须 prepared: {output:?}"))
+        .clone()
+}
+
+fn runtime_begin_rank(
+    runtime: &mut AiRuntime,
+    change: CandidateChangedRecord,
+) -> Vec<TrackBCEffect> {
+    setup(runtime);
+    let wake = wake(runtime, 50);
+    timer(runtime, &wake, 150);
+    send(
+        runtime,
+        wake.identity,
+        150,
+        TrackBCEventPayload::CandidateChanged(change),
+    )
+}
+
+fn prepared_order(prepared: &TrackBCEffect) -> ai::CandidateOrder {
+    match &prepared.payload {
+        TrackBCEffectPayload::RankPrepared { order, .. } => order.clone(),
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn rank_changing_the_top_reanchors_on_the_new_first_candidate() {
+    let mut runtime = AiRuntime::default();
+    let prepared = prepare_reordered(&mut runtime, prefixed_change(2));
+    let order = prepared_order(&prepared);
+    assert_eq!(order.ids, vec![2, 1]);
+    let expected = prefixed_anchor(candidate(2, 1));
+    assert_eq!(order.anchor, Some(expected.clone()));
+    assert_eq!(expected.expected_commit, "前词2", "保留同一 Committed 前缀");
+    let installed = send(
+        &mut runtime,
+        prepared.identity,
+        201,
+        TrackBCEventPayload::OrderInstall {
+            order,
+            prepared_request_id: prepared.identity.request_id,
+            prepared_publication_revision: prepared.identity.publication_revision,
+        },
+    );
+    let installed = installed
+        .iter()
+        .find(|e| matches!(e.payload, TrackBCEffectPayload::RankInstalled { .. }))
+        .expect("新首选的 order 可安装")
+        .clone();
+    let output = send(
+        &mut runtime,
+        installed.identity,
+        202,
+        TrackBCEventPayload::OrderPublished {
+            prepared_request_id: prepared.identity.request_id,
+            publication_revision: installed.identity.publication_revision,
+            frame_generation: installed.identity.frame_generation,
+            geometry_revision: 1,
+        },
+    );
+    let anchors: Vec<_> = output
+        .iter()
+        .filter_map(|e| match &e.payload {
+            TrackBCEffectPayload::ContinuationRequest { request, .. } => {
+                Some(request.anchor.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        anchors,
+        vec![expected],
+        "续写锚定已发布的新首选: {output:?}"
+    );
+}
+
+#[test]
+fn rank_with_partial_span_new_top_prepares_without_anchor() {
+    let mut runtime = AiRuntime::default();
+    let prepared = prepare_reordered(&mut runtime, prefixed_change(1));
+    let order = prepared_order(&prepared);
+    assert_eq!(order.ids, vec![2, 1]);
+    assert_eq!(order.anchor, None, "新首选不覆盖全部按键时没有续写锚点");
 }
 
 #[test]

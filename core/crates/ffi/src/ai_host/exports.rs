@@ -1,0 +1,218 @@
+//! Task 4 切片 4a：三个 AI 公开 ABI 入口的实现。
+//!
+//! 校验顺序（三个入口同形）：
+//!   1. `out_batch` 为 NULL → `InvalidArgument`；
+//!   2. 有效 `out_batch` 立即写 NULL（先置零避免失败时残留旧借用）；
+//!   3. `host` 为 NULL → `InvalidArgument`；
+//!   4. event/result 头（`size`/`version`/`flags`/`reserved`/`payload` 指针）校验
+//!      + decode 失败 → `InvalidArgument`；
+//!   5. 入口包装（`ai_abi.rs`）在任何检查前已 `clear_slice_borrow` + `clear_ai_borrow`，
+//!      失败调用同样终止上次 borrowed batch；
+//!   6. 调用 `AiRuntime::process_track_bc` / `deliver_track_bc`；
+//!   7. 从 `Vec<SchedulerEffect>` 提取 `TrackBC(e)` 变体进 batch store；门禁超限
+//!      返回 `Internal` 且不部分发布；
+//!   8. 成功时把 batch 头指针写回 `*out_batch` 并返回 `Ok`。
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
+use core::ptr;
+use core::slice;
+
+use ai::{SchedulerEffect, TimerKind, TrackBCEffect, TrackBCEvent, TrackBCEventPayload};
+
+use crate::LxBytes;
+use crate::LxHost;
+use crate::LxStatus;
+use crate::ai_abi::{LxAiBatch, LxAiEvent, LxAiResult};
+use crate::ai_host::{accept, install, wake};
+use crate::ai_wire::{decode_track_bc_event, decode_track_bc_result};
+use crate::host::LxHostInner;
+
+/// `lx_host_ai_process` 的实现体。
+///
+/// # Safety
+/// 契约同 `lx_host_ai_process`；进入函数时已由 `ffi_guard` 提供 panic containment。
+pub(crate) unsafe fn process_impl(
+    host: *mut LxHost,
+    event: *const LxAiEvent,
+    out_batch: *mut *const LxAiBatch,
+) -> LxStatus {
+    if out_batch.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    // SAFETY: 上面已排除 NULL；out_batch 对齐可写。
+    unsafe { out_batch.write(ptr::null()) };
+
+    if host.is_null() || event.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    // SAFETY: event 非 NULL；caller 保证它指向本调用期间有效的 `LxAiEvent`。
+    let event_ref = unsafe { &*event };
+    // SAFETY: NULL/超 cap 已在 payload_slice 内排除；其余由 caller 保证本调用期间可读；寿命绑定 event_ref。
+    let payload = unsafe { payload_slice(event_ref, event_ref.payload, ai::TRACK_BC_INPUT_BYTES) };
+    let Ok(decoded) = decode_track_bc_event(event_ref, payload) else {
+        return LxStatus::InvalidArgument;
+    };
+
+    // SAFETY: host 由 lx_host_create 返回且未 destroy；non-null 已校验；同 handle 串行。
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    let decoded = match inner.ai.stamp_ingest(decoded) {
+        Ok(event) => event,
+        Err(status) => return status,
+    };
+    inner.ai.set_last_identity(event_ref.identity);
+    match run_event(inner, decoded) {
+        Ok(effects) => publish_to_batch(inner, effects, out_batch),
+        Err(status) => status,
+    }
+}
+
+/// 交给 runtime；OrderInstall/OrderPublished 先经 host 闸门（4c），ContinuationAccept 走
+/// 唯一的选择/核对动作（4d）；若本事件是把 cohort
+/// 唤醒的 Debounce Timer，再提交 wake 快照（4b）。
+/// wake 构造失败返回错误状态（不发布部分 batch）；cohort 保持已唤醒未开始，
+/// 下一次输入代际自然撤销它，L1 不受影响。
+fn run_event(
+    inner: &mut LxHostInner,
+    event: TrackBCEvent,
+) -> Result<Vec<SchedulerEffect>, LxStatus> {
+    match &event.payload {
+        TrackBCEventPayload::OrderInstall { .. } => return install::install(inner, event),
+        TrackBCEventPayload::OrderPublished { .. } => return install::published(inner, event),
+        TrackBCEventPayload::ContinuationAccept { .. } => return accept::accept(inner, event),
+        _ => {}
+    }
+    let now_ms = event.now_ms;
+    let debounce = matches!(
+        event.payload,
+        TrackBCEventPayload::Timer {
+            timer_kind: TimerKind::Debounce,
+            ..
+        }
+    );
+    let before = inner.ai.runtime.track_bc_awaiting_snapshot();
+    let mut effects = inner.ai.runtime.process_track_bc(event, now_ms);
+    let after = inner.ai.runtime.track_bc_awaiting_snapshot();
+    if let (true, None, Some(cohort)) = (debounce, before, after) {
+        effects.extend(wake::wake(inner, cohort, now_ms)?);
+    }
+    Ok(effects)
+}
+
+/// `lx_host_ai_deliver` 的实现体。
+///
+/// # Safety
+/// 契约同 `lx_host_ai_deliver`。
+pub(crate) unsafe fn deliver_impl(
+    host: *mut LxHost,
+    result: *const LxAiResult,
+    now_ms: u64,
+    out_batch: *mut *const LxAiBatch,
+) -> LxStatus {
+    if out_batch.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    // SAFETY: 上面已排除 NULL；out_batch 对齐可写。
+    unsafe { out_batch.write(ptr::null()) };
+
+    if host.is_null() || result.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    // SAFETY: result 非 NULL；caller 保证它指向本调用期间有效的 `LxAiResult`。
+    let result_ref = unsafe { &*result };
+    // SAFETY: NULL/超 cap 已在 payload_slice 内排除；其余由 caller 保证本调用期间可读；寿命绑定 result_ref。
+    let payload =
+        unsafe { payload_slice(result_ref, result_ref.payload, ai::TRACK_BC_RESULT_BYTES) };
+
+    let decoded = match decode_track_bc_result(result_ref, payload) {
+        Ok(r) => r,
+        Err(_) => return LxStatus::InvalidArgument,
+    };
+
+    // SAFETY: host 由 lx_host_create 返回；non-null 已校验。
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    inner.ai.set_last_identity(result_ref.identity);
+
+    let effects = inner.ai.runtime.deliver_track_bc(decoded, now_ms);
+    publish_to_batch(inner, effects, out_batch)
+}
+
+/// `lx_host_ai_snapshot` 的实现体。
+///
+/// 同 handle 进入时外层已使上次 borrowed batch 失效，因此这里恒返回空 batch，只带
+/// 最近的 `last_identity`（满足 `snapshot_returns_ok_with_empty_batch_on_fresh_host`）。
+///
+/// # Safety
+/// 契约同 `lx_host_ai_snapshot`。
+pub(crate) unsafe fn snapshot_impl(
+    host: *mut LxHost,
+    out_batch: *mut *const LxAiBatch,
+) -> LxStatus {
+    if out_batch.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    // SAFETY: 上面已排除 NULL；out_batch 对齐可写。
+    unsafe { out_batch.write(ptr::null()) };
+
+    if host.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    // SAFETY: host 由 lx_host_create 返回；non-null 已校验。
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    let identity = inner.ai.last_identity();
+    // SAFETY: out_batch 非 NULL、对齐可写；batch_ptr 有效至下次同 handle 调用。
+    unsafe { out_batch.write(inner.ai.batch.snapshot(identity)) };
+    LxStatus::Ok
+}
+
+/// 把 runtime 返回的 `Vec<SchedulerEffect>` 过滤后写进 batch store；成功时回填
+/// `*out_batch` 为新 batch 头指针，失败则保持 out_batch 为 NULL（已在入口写）。
+fn publish_to_batch(
+    inner: &mut LxHostInner,
+    effects: Vec<SchedulerEffect>,
+    out_batch: *mut *const LxAiBatch,
+) -> LxStatus {
+    let identity = inner.ai.last_identity();
+    match inner.ai.batch.publish(filter_track_bc(effects), identity) {
+        Ok(()) => {
+            let batch_ptr = inner.ai.batch.snapshot(identity);
+            // SAFETY: out_batch 非 NULL、对齐可写；batch_ptr 有效至下次同 handle 调用。
+            unsafe { out_batch.write(batch_ptr) };
+            LxStatus::Ok
+        }
+        Err(status) => {
+            // 失败不部分发布：清空 store 防止失败状态外泄。
+            inner.ai.batch.invalidate();
+            status
+        }
+    }
+}
+
+/// 从 `Vec<SchedulerEffect>` 提取 `TrackBC(e)` 变体；旧 Scheduler 变体不属于本 ABI。
+fn filter_track_bc(effects: Vec<SchedulerEffect>) -> Vec<TrackBCEffect> {
+    let mut out = Vec::new();
+    for effect in effects {
+        if let SchedulerEffect::TrackBC(t) = effect {
+            out.push(t);
+        }
+    }
+    out
+}
+
+/// 把 `LxBytes` 读为只读 slice。空、NULL 或超过 `cap` 的 payload 一律返回 `&[]`，
+/// 不形成 slice；随后 `ai_wire::check_bytes` 因声明长度与 slice 不符（或超 cap）
+/// 拒绝，入口返回 `InvalidArgument`。寿命绑定到 caller 提供的 `event`/`result`
+/// 引用，不得逃逸本次调用。
+///
+/// # Safety
+/// `bytes.ptr` 非空且 `bytes.len ≤ cap` 时必须指向 `bytes.len` 个可读字节，且本调用
+/// 期间（caller 提供的 `event`/`result` 借用范围内）有效。
+unsafe fn payload_slice<T>(_owner: &T, bytes: LxBytes, cap: usize) -> &[u8] {
+    let Ok(len) = usize::try_from(bytes.len) else {
+        return &[];
+    };
+    if len == 0 || len > cap || bytes.ptr.is_null() {
+        return &[];
+    }
+    // SAFETY: ptr 非 NULL、len ≤ cap（≤ 1 MiB，远小于 isize::MAX）；可读性见函数级契约。
+    unsafe { slice::from_raw_parts(bytes.ptr, len) }
+}

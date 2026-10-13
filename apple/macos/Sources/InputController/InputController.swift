@@ -1,3 +1,5 @@
+import AIHostBridge
+import AIProvider
 import AppKit
 import CandidatePanelController
 import ClientSession
@@ -75,11 +77,22 @@ public final class InputController: IMKInputController {
     /// Task 2：当前会话是否已接受过含非空候选的帧（供 normalize 判定 bracket 路由）。
     /// 应用含非空 candidates 的帧时置真；hide / deactivate / 切 client / 空候选帧置假。
     private var hasAcceptedCandidates: Bool = false
+    /// Track B（Task 6）：协调器与续写独立区；`bridge == nil` 时为 `nil`。只在主线程访问。
+    private var trackB: TrackBCoordinator?
+    private var trackBPublisher: TrackBInputPublisher?
+    private let continuationPanel: ContinuationPanelController
+    private var lastSecureForTrackB = false
+    /// 组成中收到的落盘提示（宿主队列上访问）；组成结束或停用时落盘。
+    private var persistPending = false
+    /// AI 默认关闭：真实端侧模型运行需用户单独授权后以 `defaults write` 开启。
+    private static let trackBLocalKey = "LingxiAITrackBLocalEnabled"
+    private static let trackBContinuationKey = "LingxiAITrackBContinuationEnabled"
 
     public override init!(server: IMKServer!, delegate: Any!, client: Any!) {
         // IMK 在主线程构造控制器；面板因此可以在主线程创建。
         let panel = MainActor.assumeIsolated { CandidatePanelController() }
         self.panel = panel
+        self.continuationPanel = MainActor.assumeIsolated { ContinuationPanelController() }
 
         // 创建失败**不得**吞掉：保留结构化错误，稍后向用户显示「词库不可用」。
         var bridge: RustHostBridge?
@@ -129,6 +142,37 @@ public final class InputController: IMKInputController {
             name: CandidatePanelToggle.notificationName,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(continuationPanelDidAct(_:)),
+            name: ContinuationPanelAction.notificationName,
+            object: nil
+        )
+        if let bridge, let navigation { installTrackB(bridge: bridge, handleEpoch: navigation.handleIdentity) }
+    }
+
+    /// Track B（Task 6）：同一宿主 handle 上建 AI 桥接、Provider 派发与协调器。
+    /// Provider 回调经弱引用回到 MainActor；控制器释放后不再投递（物理 slot 仍按返回释放）。
+    private func installTrackB(bridge: RustHostBridge, handleEpoch: UInt64) {
+        let epoch = max(handleEpoch, 1)
+        // IMK 在主线程构造控制器；宿主桥接与控制器只在主线程交给 MainActor 协调器（同 WeakBox 约定）。
+        nonisolated(unsafe) let bridge = bridge
+        nonisolated(unsafe) let controller = self
+        MainActor.assumeIsolated {
+            let ai = RustAIHostBridge(host: bridge, handleEpoch: epoch)
+            let box = MainActorWeakBox<TrackBCoordinator>()
+            let dispatcher = AIProviderDispatcher(
+                provider: AppleFoundationModelsProvider(backend: SystemFoundationModelBackend()),
+                deliver: { result in await MainActor.run { box.value?.deliver(result) } })
+            let coordinator = TrackBCoordinator(bridge: ai, handleEpoch: epoch,
+                provider: .dispatching(dispatcher), timers: TrackBDispatchTimers(),
+                clock: { DispatchTime.now().uptimeNanoseconds / 1_000_000 })
+            box.value = coordinator
+            let publisher = TrackBInputPublisher(controller: controller)
+            coordinator.publisher = publisher
+            controller.trackB = coordinator
+            controller.trackBPublisher = publisher
+        }
     }
 
     /// IMK 在主线程请求菜单；NSMenu/NSMenuItem 不跨隔离域传递。
@@ -516,6 +560,7 @@ public final class InputController: IMKInputController {
         // bridge != nil 已在入口确认 → 始终消费；有有效帧时才写客户端。
         if let (frame, client) = applyArgs {
             apply(frame: frame, client: client)
+            notifyTrackB(.select(index: payload.absoluteIndex, nowMs: nowMs), frame: frame, navigation: .mouse)
         }
         return true
     }
@@ -571,6 +616,23 @@ public final class InputController: IMKInputController {
         let bundleIdentifier = client.bundleIdentifier()
         let panel = self.panel
         MainActor.assumeIsolated { panel.setClientBundleIdentifier(bundleIdentifier) }
+        activateTrackB(client: client)
+    }
+
+    /// AI 激活：身份取自当前会话；配置默认关闭（见 ``trackBLocalKey``）。
+    private func activateTrackB(client: any IMKTextInput) {
+        guard let trackB else { return }
+        let (sessionId, activation) = hostContext.sync { (session?.sessionId ?? 0, currentActivation) }
+        let clientToken = UInt64(UInt(bitPattern: ObjectIdentifier(client as AnyObject).hashValue)) | 1
+        let defaults = UserDefaults.standard
+        let config = TrackBConfig(localEnabled: defaults.bool(forKey: Self.trackBLocalKey),
+                                  continuationEnabled: defaults.bool(forKey: Self.trackBContinuationKey))
+        let secure = SecureInputState.isSecure()
+        lastSecureForTrackB = secure
+        MainActor.assumeIsolated {
+            trackB.activate(session: max(sessionId, 1), activation: max(activation, 1), client: clientToken,
+                            config: config, secure: secure)
+        }
     }
 
     /// 固定顺序（§5）：发 Reset → 忽略返回帧 → 清 marked text → 隐藏面板 → 持久化。
@@ -600,10 +662,19 @@ public final class InputController: IMKInputController {
         //    先把 @MainActor 的 panel 取出为局部量，避免闭包捕获非 Sendable 的 self
         //    （全局 actor 隔离类型隐式 Sendable，提取后闭包不再引用 self）。
         let panel = self.panel
-        MainActor.assumeIsolated { panel.hide() }
+        let continuationPanel = self.continuationPanel
+        let trackB = self.trackB
+        MainActor.assumeIsolated {
+            panel.hide()
+            trackB?.deactivate()
+            continuationPanel.hide()
+        }
 
         // 5) 持久化学习状态（安全输入下后端会跳过写盘，§7.3）。
-        hostContext.sync { try? bridge?.persist() }
+        hostContext.sync {
+            persistPending = false
+            try? bridge?.persist()
+        }
     }
 
     public override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
@@ -776,6 +847,7 @@ public final class InputController: IMKInputController {
                 applyNavigation(frame: result.frame, viewport: result.viewport,
                     visible: visibleSnapshot(frame: result.frame, indices: result.viewport.items.map(\.absoluteIndex)),
                     numberMetrics: measurement.numberMetrics, client: client)
+                notifyTrackB(.moveSelection(delta: 0, nowMs: nowMs), frame: result.frame, navigation: .keyboard)
             }
         } catch {
             // stale / 边界 / 无法测量均不重放、不写客户端。
@@ -896,7 +968,163 @@ public final class InputController: IMKInputController {
             }
         }
         apply(frame: frame, client: client)
+        notifyTrackB(semantic, frame: frame, navigation: .keyboard)
         return true
+    }
+
+    /// L1 已处理并显示后，把宿主事实翻译为 Track B metadata（按键路径只 O(1)，不等 AI）。
+    /// frame_generation 取显示后的最终 generation（导航 reconcile 可能推进），供 install 闸门比对。
+    private func notifyTrackB(_ semantic: SemanticEvent, frame: FrameSnapshot, navigation kind: AINavKind) {
+        guard let trackB else { return }
+        let (generation, composing) = hostContext.sync { (lastAppliedGeneration, session?.hasComposition ?? false) }
+        let secure = SecureInputState.isSecure()
+        let secureChanged = secure != lastSecureForTrackB
+        lastSecureForTrackB = secure
+        let continuing = !frame.candidates.isEmpty && composing
+        let committed = !(frame.commit ?? "").isEmpty
+        MainActor.assumeIsolated {
+            if secureChanged { trackB.secureChanged(secure) }
+            switch semantic {
+            case .char:
+                trackB.compositionChanged(.key(.phoneticMutation), frameGeneration: generation)
+            case .backspace:
+                if continuing { trackB.compositionChanged(.delete, frameGeneration: generation) } else { trackB.reset() }
+            case .space, .enter, .select:
+                // IMK insertText 不返回平台结果：如实报告 Unknown，不伪造自产 proof。
+                if committed { trackB.committed(frameGeneration: generation, outcome: .unknown) }
+                if continuing {
+                    trackB.compositionChanged(.key(.otherMutation), frameGeneration: generation)
+                } else if !committed {
+                    trackB.reset()
+                }
+            case .moveSelection, .movePage:
+                trackB.navigated(displayIndex: frame.highlight, kind: kind, frameGeneration: generation)
+            case .escape, .reset:
+                trackB.reset()
+            case .passthrough, .candidateCollapse, .candidateExpand, .candidateRow, .candidateSlot:
+                break
+            }
+        }
+    }
+
+    /// 续写独立区动作（经通知桥）：只有当前展示 token 才行动；Space/数字/Enter/Tab 永不到达此处。
+    @objc private func continuationPanelDidAct(_ notification: Notification) {
+        guard let sender = notification.object as? ContinuationPanelController, sender === continuationPanel,
+              let action = ContinuationPanelAction.action(from: notification.userInfo), let trackB else { return }
+        let token = MainActor.assumeIsolated { trackB.visibleContinuationToken }
+        switch action {
+        case let .close(actionToken):
+            guard actionToken == token else { return }
+            MainActor.assumeIsolated { trackB.dismissContinuation() }
+        case let .accept(actionToken):
+            guard actionToken == token else { return }
+            acceptContinuation(trackB)
+        }
+    }
+
+    /// 续写接受事务（契约 §11.3）：先在同段核对 marked range，再消费 nonce 并经 Engine 恰一次选择；
+    /// 唯一 publisher 一次写入「已核对的实际 Engine commit + suffix」。Mismatch 零平台写，只刷新 UI。
+    private func acceptContinuation(_ trackB: TrackBCoordinator) {
+        guard let (record, stamp) = MainActor.assumeIsolated({ trackB.ready }),
+              let client = hostContext.sync({ session?.client }) else { return }
+        // 取应用侧真实 marked range（不是本地镜像），写入时就替换这一已验证范围。
+        let marked = client.markedRange()
+        let pending = Self.pendingMarkedText(record.anchor)
+        let panel = self.panel
+        let current = MainActor.assumeIsolated { panel.currentFrame?.markedText }
+        guard let pending, current == pending, marked.location != NSNotFound,
+              marked.length == (pending as NSString).length else {
+            MainActor.assumeIsolated { trackB.dismissContinuation() }
+            return
+        }
+        let accepted: ContinuationAcceptResult
+        do {
+            accepted = try MainActor.assumeIsolated { try trackB.acceptContinuation(record, stamp: stamp) }
+        } catch {
+            refreshAfterRejectedAccept(client: client)
+            return
+        }
+        let text = accepted.publication.anchor.expected_commit + accepted.publication.suffix
+        client.insertText(text, replacementRange: marked)
+        hostContext.sync {
+            session?.updateMarkedRange(NSRange(location: 0, length: 0))
+            _ = frameGate.shouldConsume(accepted.frame)
+            navigation?.invalidateCandidates()
+        }
+        apply(frame: accepted.frame, client: client)
+        MainActor.assumeIsolated { trackB.recordContinuationPublication(accepted, outcome: .unknown) }
+    }
+
+    /// 拒绝/Mismatch 后只取当前帧清 UI（commit 恒空），绝不写客户端、不重选。
+    private func refreshAfterRejectedAccept(client: any IMKTextInput) {
+        let nowMs = Self.monotonicMilliseconds()
+        let frame = hostContext.sync { () -> FrameSnapshot? in
+            guard let frame = bridge?.process(.moveSelection(delta: 0, nowMs: nowMs)), frame.error == nil else { return nil }
+            _ = frameGate.shouldConsume(frame)
+            navigation?.invalidateCandidates()
+            return frame
+        }
+        if let frame, (frame.commit ?? "").isEmpty { apply(frame: frame, client: client) }
+    }
+
+    /// 锚点对应的当前 marked text：expected_preedit 去掉已选 Committed 前缀
+    /// （expected_commit = 前缀 + candidate.text）。不能证明时返回 `nil`。
+    static func pendingMarkedText(_ anchor: AIFullSpanAnchor) -> String? {
+        let commit = anchor.expected_commit
+        guard commit.hasSuffix(anchor.candidate.text) else { return nil }
+        let prefix = String(commit.dropLast(anchor.candidate.text.count))
+        guard anchor.expected_preedit.hasPrefix(prefix) else { return nil }
+        return String(anchor.expected_preedit.dropFirst(prefix.count))
+    }
+
+    // MARK: - Track B 发布面（由 ``TrackBInputPublisher`` 在主线程调用）
+
+    /// install 前几何预检（契约 §11.3：几何失败须在 install 前退出）：有客户端、仍在组成、
+    /// 非安全输入；横排还须已有与当前面板一致的测量（全表条数不变，换序不改变测量输入）。
+    fileprivate func trackBCanPublish() -> Bool {
+        guard SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure()).panelShowsCompositionText,
+              hostContext.sync({ session?.client != nil && (session?.hasComposition ?? false) }) else {
+            return false
+        }
+        let panel = self.panel
+        guard MainActor.assumeIsolated({ panel.layoutPreferences.orientation == .horizontal }) else { return true }
+        guard let measurement = navigationMeasurement, let total = hostContext.sync({ navigation?.total }) else {
+            return false
+        }
+        return MainActor.assumeIsolated { panel.navigationMeasurement(total: total) } == measurement
+    }
+
+    /// 展示 install 后同 tuple 帧：只刷新候选显示，不调用 setMarkedText/insertText。
+    fileprivate func trackBPublish(_ frame: FrameSnapshot) -> TrackBPublication? {
+        guard let client = hostContext.sync({ session?.client }) else { return nil }
+        let accepted = hostContext.sync { () -> Bool in
+            guard frameGate.acceptDisplay(frame) else { return false }
+            navigation?.invalidateCandidates()
+            lastAppliedGeneration = frame.generation
+            return true
+        }
+        guard accepted else { return nil }
+        displayCandidates(frame: frame, client: client, showsComposition: true)
+        let panel = self.panel
+        let generation = hostContext.sync { lastAppliedGeneration }
+        guard MainActor.assumeIsolated({ panel.visibleSnapshot?.generation }) == generation else { return nil }
+        return TrackBPublication(frameGeneration: generation)
+    }
+
+    fileprivate func trackBShow(_ display: ContinuationDisplay) {
+        guard let client = hostContext.sync({ session?.client }) else { return }
+        let panel = self.panel
+        let marked = MainActor.assumeIsolated { panel.currentFrame?.markedText ?? "" }
+        let cursor = cursorRect(for: client, markedLength: (marked as NSString).length)
+        let continuationPanel = self.continuationPanel
+        MainActor.assumeIsolated {
+            continuationPanel.show(display, cursorRect: cursor, targetScreen: Self.screen(containing: cursor))
+        }
+    }
+
+    fileprivate func trackBHide() {
+        let continuationPanel = self.continuationPanel
+        MainActor.assumeIsolated { continuationPanel.hide() }
     }
 
     /// 发 Reset，并用返回帧的 `generation` 作为 gate 基线（I1）。
@@ -961,9 +1189,14 @@ public final class InputController: IMKInputController {
         lastAppliedLayoutRevision = navigation?.layoutRevision ?? 0
         displayCandidates(frame: frame, client: client, showsComposition: policy.panelShowsCompositionText)
 
-        // 4) 落盘提示（异步/空闲语义由 Rust 侧决定；此处只在提示时落一次）。
-        if frame.persistHint != 0 {
-            hostContext.sync { try? bridge?.persist() }
+        // 4) 落盘提示：persist 会推进 host generation 并使候选失效，组成中落盘会让已发出的
+        //    Track B frame_generation 过期（复核 M3）。故组成中只记下提示，组成结束（或停用）再落一次。
+        hostContext.sync {
+            if frame.persistHint != 0 { persistPending = true }
+            if persistPending, frame.preedit.isEmpty {
+                persistPending = false
+                try? bridge?.persist()
+            }
         }
 
     }
@@ -1064,4 +1297,23 @@ public final class InputController: IMKInputController {
     private static func monotonicMilliseconds() -> UInt64 {
         DispatchTime.now().uptimeNanoseconds / 1_000_000
     }
+}
+
+/// MainActor 弱引用盒：Provider 回调（Sendable 闭包）只经它回到协调器，释放后不投递。
+@MainActor
+private final class MainActorWeakBox<T: AnyObject>: Sendable {
+    weak var value: T?
+}
+
+/// ``TrackBPublishing`` 的输入控制器适配：弱引用控制器，全部只显示、不写文档。
+@MainActor
+private final class TrackBInputPublisher: TrackBPublishing {
+    private weak var controller: InputController?
+
+    init(controller: InputController) { self.controller = controller }
+
+    func canPublishInstalledOrder(_ prepared: OwnedPreparedOrder) -> Bool { controller?.trackBCanPublish() ?? false }
+    func publishInstalledFrame(_ frame: FrameSnapshot) -> TrackBPublication? { controller?.trackBPublish(frame) }
+    func showContinuation(_ display: ContinuationDisplay) { controller?.trackBShow(display) }
+    func hideContinuation() { controller?.trackBHide() }
 }

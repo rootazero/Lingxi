@@ -6,7 +6,7 @@
 4. **全部目标 copy-only**：Swift 不生成自产 `CommitProof`（G4 TextEdit Apply 实测前禁用），Rust 因此恒给 CopyOnly；结果预览只提供「复制」/「关闭」。复制不是文档上屏，不发 `L1Commit`；`ApplyResult.outcome` 表示剪贴板写入结果。OwnedApply 许可在 Swift 侧抛 `disabled`。
 5. **发送文本不再二次脱敏**：`CloudRewriteTransport` 原样发送用户确认过的 `RewriteSend.redacted`（旧 `makeRequest` 会再跑一次 redact，可能与用户看到的不一致）；旧 `CloudAIService` 保留供既有测试，不再被调用。
 6. **旁路删除**：InputController 中旧 `Task.detached` + 通知回调 + 弹窗旁路全部删除；菜单改为「AI 改写所选文本…」，走 Rust 预览 → 用户确认 → Rust 消费 confirm_nonce → 发送端闸门同段 resume。
-7. **选区证明**：有界读取选区及两侧各 2 个 UTF-16 单元，要求两端为字形簇边界（不拆代理对/ZWJ）、UTF-8 ≤4096 且 UTF-16 ≤4000；不读全文、不按文本搜索位置。
+7. **选区证明**（已被下方「补充」取代为两侧各 16 个单元）：有界读取选区及两侧各 2 个 UTF-16 单元，要求两端为字形簇边界（不拆代理对/ZWJ）、UTF-8 ≤4096 且 UTF-16 ≤4000；不读全文、不按文本搜索位置。
 若用户否决，可调整。
 
 ## 补充：独立复核处置（2026-10-13）

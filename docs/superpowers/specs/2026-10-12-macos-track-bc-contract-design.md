@@ -686,3 +686,16 @@ ContinuationAccept的ffi action先消费nonce，再正常Engine Select/Learner�
 Swift只创建一套AIHostBridge模块、一套AIProvider模块；TrackBC/CCoordinator在InputController，ContinuationPanelController只在CandidatePanelController目录。Package.swift的archive选择由已有Foundation的ProcessInfo.processInfo.environment读取绝对LINGXI_FFI_ARCHIVE；AI测试必设debug文件并验证link输入SHA，不能在运行时navigation协调器读文件来假装验证链接。未设置环境时仅旧TrackA维持release默认；隔离AI测试命令不允许该回退。新增targets/dependencies与测试注册在第一轮Swift RED之前bootstrap；Task 5 必须创建并提交 `apple/macos/Tests/TrackBTests/BootstrapTests.swift`、`apple/macos/Tests/FrameGateTests/BootstrapTests.swift`、`apple/macos/Tests/TrackCTests/BootstrapTests.swift`、`apple/macos/Tests/CloudAISafetyTests/BootstrapTests.swift`，各只含独立 bootstrap smoke，使包可构建，不作为功能证据。在新 worktree 可从 Task 5 冻结提交重建 bootstrap。Task 6/7 再创建相应功能 Tests.swift，不必改 scaffold；功能 filter 必须明确具体 test class、排除 bootstrap 假 GREEN。功能缺失的精确compiler diagnostic可作RED，缺target/零过滤不算RED。
 
 所有C adapter/safety测试只用注入URLProtocol的保留invalid域名与内存Keychain fake，禁止真实DNS、网络和生产Keychain。Wokey供应商隐私兼容未裁决前CloudPolicy只Disabled/MockOnly；真实端侧FM质量/IMK Apply/安装门需独立用户授权，mockGREEN只证明协议/退化，不证明这些门。Rust/Swift预算8MiB分别累计retained snapshot、context、requests、proof、owned队列、native store、几何与DTO复制，必须在分配前checked预留并计peak，不能只统计单个payload；OS/FM模型占用独立报告。
+
+## 12. 2026-10-13 修订（实施回写）
+
+以下为 Task 1–8 实施期间经独立复核的裁决，回写为契约正文；原决策与理由见 `docs/decisions/2026-10-12-macos-track-bc-t{1..8}-scope-exception.md`。本节是事后回写，不改变 G0 已批准的行为边界；与前文冲突处以本节为准，交付前须经用户确认。
+
+- **candidate_revision 由 ffi 持有**（用户裁决 A）：初值 1，`invalidate_candidates` checked 加一，耗尽后注入 0 使 AI 请求被拒而不影响 L1。Swift 在 `KeyInput`/`Delete` 的 identity 中必须送 0，非 0 拒绝；其余事件回显 retained identity。外部送入的 `CandidateChanged` 一律 `InvalidArgument`，该事件只由 host 在 Debounce wake 后构造。
+- **安装锚点与 generation**：成功 install 后 cohort 锚点换为新首选的 anchor（续写只锚定已发布首选）；install 不推进 host frame generation，receipt 的 `frame_generation` 即安装后真实 generation。
+- **geometry_revision**：由 Swift 协调器为每次成功发布自持（从 1 递增，非零），不取面板布局 revision（首次组成/竖排为 0）。
+- **时间采样**：install/accept 的协议签名不带时间，桥接注入宿主单调时钟在调用时刻采样；同一同步段内的后续事件（如闸门失败后的 Cancel）沿用本段 `now_ms`。
+- **落盘时机**（改变 Track A 行为）：组成中收到的 `persist_hint` 延迟到组成结束或停用时落盘，避免 persist 推进 host generation 使已发出的 Track B frame_generation 过期。
+- **平台回执**：IMK `insertText` 无平台结果，OwnCommit 与续写上屏 `L1Commit` 报 `Unknown`、proof=None。
+- **Track C**：云端策略仅 Disabled/MockOnly；无自产 `CommitProof` 时恒 copy-only，复制不发 `L1Commit`；C 预览依赖 `local_enabled`（T2 runtime 既有语义）。
+- **计划文本**：`docs/superpowers/plans/2026-10-12-macos-track-bc-ai.md` 在 G0 批准后为 T1 加注 voice 最小例外（SHA 由 `9cde0ca1…` 变为 `4521fc79…`），其余未改；该加注需用户确认。

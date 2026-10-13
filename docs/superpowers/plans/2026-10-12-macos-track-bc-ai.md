@@ -44,6 +44,7 @@
 - Modify: `core/crates/ai/src/candidate.rs`
 - Modify: `core/crates/ai/src/transaction.rs`
 - Modify: `core/crates/ai/src/runtime/mod.rs`
+- Modify: `core/crates/ai/src/runtime/voice.rs`（经 `docs/decisions/2026-10-12-macos-track-bc-t1-scope-exception.md` 批准；仅为 TrackBC 增加忽略分支）
 - Create: `core/crates/ai/src/track_bc.rs`
 - Create: `core/crates/ai/tests/track_bc_contract.rs`
 

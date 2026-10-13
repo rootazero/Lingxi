@@ -21,6 +21,7 @@
 //! 终态上的 `apply` 不修改事务状态；只在已经处于终态时返回 `EditTransactionStale`，
 //! 让调用方能继续观测到原本的状态（避免静默覆盖）。
 
+use crate::constants::{MAX_CONTINUATION_BYTES, MAX_REWRITE_BYTES, MAX_UTF16_UNITS};
 use crate::{AiError, Generation, SessionId, TextDigest};
 
 /// Edit Transaction 唯一标识。
@@ -584,5 +585,210 @@ mod tests {
             same,
         );
         assert_eq!(tx.anchor(), tx.head());
+    }
+}
+
+pub type TrackUtf16Span = crate::candidate::Utf16Span;
+fn utf16_units(text: &str) -> usize {
+    text.chars().map(char::len_utf16).sum()
+}
+fn utf16_byte_offset(text: &str, requested: u64) -> Option<usize> {
+    let mut units = 0u64;
+    for (byte, ch) in text.char_indices() {
+        if units == requested {
+            return Some(byte);
+        }
+        units = units.checked_add(ch.len_utf16() as u64)?;
+        if units > requested {
+            return None;
+        }
+    }
+    (units == requested).then_some(text.len())
+}
+fn utf16_slice(text: &str, span: TrackUtf16Span) -> Option<&str> {
+    let end = span.location.checked_add(span.length)?;
+    text.get(utf16_byte_offset(text, span.location)?..utf16_byte_offset(text, end)?)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitProof {
+    pub segment_id: u64,
+    pub source: crate::ProofSource,
+    pub range: TrackUtf16Span,
+    pub original: String,
+    pub expected_replacement_range: TrackUtf16Span,
+}
+impl CommitProof {
+    pub fn validate(&self) -> Result<(), crate::TrackBCError> {
+        if self.segment_id == 0
+            || self.source != crate::ProofSource::OwnCommit
+            || self.original.len() > MAX_REWRITE_BYTES
+            || utf16_units(&self.original) > MAX_UTF16_UNITS
+        {
+            return Err(crate::TrackBCError::Proof);
+        }
+        self.range.validate()?;
+        self.expected_replacement_range.validate()?;
+        let end = self
+            .range
+            .location
+            .checked_add(self.range.length)
+            .ok_or(crate::TrackBCError::Proof)?;
+        let target_end = self
+            .expected_replacement_range
+            .location
+            .checked_add(self.expected_replacement_range.length)
+            .ok_or(crate::TrackBCError::Proof)?;
+        if self.expected_replacement_range.location < self.range.location
+            || target_end > end
+            || u64::try_from(utf16_units(&self.original)).ok()
+                != Some(self.expected_replacement_range.length)
+        {
+            return Err(crate::TrackBCError::Proof);
+        }
+        Ok(())
+    }
+    pub fn validate_against_owned(&self, owned: &str) -> Result<(), crate::TrackBCError> {
+        self.validate()?;
+        let full = owned;
+        let relative = TrackUtf16Span {
+            location: self.expected_replacement_range.location - self.range.location,
+            length: self.expected_replacement_range.length,
+        };
+        let target = utf16_slice(owned, relative).ok_or(crate::TrackBCError::Proof)?;
+        if full.len() > MAX_REWRITE_BYTES
+            || utf16_units(full) > MAX_UTF16_UNITS
+            || u64::try_from(utf16_units(full)).ok() != Some(self.range.length)
+            || target != self.original
+        {
+            return Err(crate::TrackBCError::Proof);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CPreviewTarget {
+    pub original: String,
+    pub redacted: String,
+    pub selected_range: TrackUtf16Span,
+    pub proof: Option<CommitProof>,
+    pub config_revision: u64,
+    pub confirm_nonce: u64,
+}
+pub(crate) fn valid_c_text(value: &str) -> bool {
+    value.len() <= MAX_REWRITE_BYTES && utf16_units(value) <= MAX_UTF16_UNITS
+}
+impl CPreviewTarget {
+    pub fn validate(&self) -> Result<(), crate::TrackBCError> {
+        if !valid_c_text(&self.original)
+            || !valid_c_text(&self.redacted)
+            || self.config_revision == 0
+        {
+            return Err(crate::TrackBCError::Field);
+        }
+        self.selected_range.validate()?;
+        if self.selected_range.length != utf16_units(&self.original) as u64 {
+            return Err(crate::TrackBCError::Proof);
+        }
+        if let Some(proof) = &self.proof {
+            proof.validate()?;
+            if proof.expected_replacement_range != self.selected_range
+                || proof.original != self.original
+            {
+                return Err(crate::TrackBCError::Proof);
+            }
+        }
+        Ok(())
+    }
+}
+use crate::types::RewriteApplyMode;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewritePreviewResult {
+    pub result: String,
+    pub result_revision: u64,
+    pub apply_nonce: u64,
+    pub apply_mode: RewriteApplyMode,
+}
+impl RewritePreviewResult {
+    pub fn validate(&self) -> Result<(), crate::TrackBCError> {
+        crate::types::require(
+            valid_c_text(&self.result) && self.result_revision != 0 && self.apply_nonce != 0,
+            crate::TrackBCError::Field,
+        )
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplyPermit {
+    pub result: String,
+    pub selected_range: TrackUtf16Span,
+    pub proof: Option<CommitProof>,
+    pub result_revision: u64,
+    pub apply_nonce: u64,
+    pub apply_mode: RewriteApplyMode,
+}
+impl ApplyPermit {
+    pub fn validate(&self) -> Result<(), crate::TrackBCError> {
+        if !valid_c_text(&self.result) || self.result_revision == 0 || self.apply_nonce == 0 {
+            return Err(crate::TrackBCError::Field);
+        }
+        if self.apply_mode == RewriteApplyMode::OwnedApply && self.proof.is_none() {
+            return Err(crate::TrackBCError::Proof);
+        }
+        if let Some(proof) = &self.proof {
+            proof.validate()?;
+            if proof.expected_replacement_range != self.selected_range {
+                return Err(crate::TrackBCError::Proof);
+            }
+        }
+        self.selected_range.validate()
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewriteSend {
+    pub system: String,
+    pub redacted: String,
+    pub config_revision: u64,
+}
+impl RewriteSend {
+    pub fn validate(&self) -> Result<(), crate::TrackBCError> {
+        if self.system != crate::constants::TRACK_BC_REWRITE_SYSTEM
+            || !valid_c_text(&self.redacted)
+            || self.config_revision == 0
+        {
+            Err(crate::TrackBCError::Field)
+        } else {
+            Ok(())
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContinuationRecord {
+    pub anchor: crate::FullSpanAnchor,
+    pub suffix: String,
+    pub continuation_nonce: u64,
+}
+impl ContinuationRecord {
+    pub fn validate(&self) -> Result<(), crate::TrackBCError> {
+        self.anchor.validate()?;
+        crate::types::require(
+            self.suffix.len() <= MAX_CONTINUATION_BYTES && self.continuation_nonce != 0,
+            crate::TrackBCError::Field,
+        )
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContinuationApply {
+    pub anchor: crate::FullSpanAnchor,
+    pub suffix: String,
+    pub continuation_nonce: u64,
+}
+impl ContinuationApply {
+    pub fn validate(&self) -> Result<(), crate::TrackBCError> {
+        self.anchor.validate()?;
+        crate::types::require(
+            self.continuation_nonce != 0 && self.suffix.len() <= MAX_CONTINUATION_BYTES,
+            crate::TrackBCError::Field,
+        )
     }
 }

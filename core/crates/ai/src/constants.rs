@@ -18,6 +18,19 @@ pub(crate) const DEFAULT_VOICE_DEBOUNCE_MS: u64 = 75;
 pub(crate) const DEFAULT_TRACK_B_DEBOUNCE_MS: u64 = 100;
 pub(crate) const DEFAULT_TRACK_C_DEBOUNCE_MS: u64 = 300;
 
+pub const TRACK_BC_INPUT_BYTES: usize = 1_048_576;
+pub const TRACK_BC_RESULT_BYTES: usize = 65_536;
+pub const TRACK_BC_EFFECT_BYTES: usize = 1_048_576;
+pub const TRACK_BC_BATCH_BYTES: usize = 2_097_152;
+pub const TRACK_BC_OWNED_BYTES: usize = 8_388_608;
+pub const TRACK_BC_EFFECT_COUNT: usize = 16;
+pub const MAX_ANCHOR_BYTES: usize = 4096;
+pub const MAX_CONTINUATION_BYTES: usize = 4096;
+pub const MAX_DELETE_COUNT: u32 = 4096;
+pub const MAX_REWRITE_BYTES: usize = 4096;
+pub const MAX_UTF16_UNITS: usize = 4000;
+pub const TRACK_BC_REWRITE_SYSTEM: &str = "保持原意、修正明显表达问题并使文字自然";
+
 /// `ContextBuffer` 保留上下文的总 UTF-8 字节上限。
 pub const MAX_CONTEXT_BYTES: usize = 4096;
 /// `ContextBuffer` 保留的最多段数。

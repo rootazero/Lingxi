@@ -10,8 +10,8 @@
 //! 候选种类映射进来，使 Engine 与 `ai` 之间不产生类型依赖。
 
 use crate::constants::{
-    FNV_OFFSET_BASIS, FNV_PRIME, MAX_CANDIDATE_ITEMS, MAX_CANDIDATE_TEXT_BYTES, MAX_PHONETIC_BYTES,
-    MAX_REORDER_IDS,
+    FNV_OFFSET_BASIS, FNV_PRIME, MAX_ANCHOR_BYTES, MAX_CANDIDATE_ITEMS, MAX_CANDIDATE_TEXT_BYTES,
+    MAX_PHONETIC_BYTES, MAX_REORDER_IDS, TRACK_BC_INPUT_BYTES, TRACK_BC_OWNED_BYTES,
 };
 use crate::context::ContextRevision;
 use crate::types::{
@@ -380,7 +380,6 @@ fn compute_digest(
     }
     CandidateDigest::new(hash)
 }
-
 const fn kind_tag(kind: CandidateKind) -> u8 {
     match kind {
         CandidateKind::Sentence => 0,
@@ -390,3 +389,396 @@ const fn kind_tag(kind: CandidateKind) -> u8 {
         CandidateKind::Completion => 4,
     }
 }
+
+impl CandidateKind {
+    pub const fn from_wire(value: u32) -> Option<Self> {
+        match value {
+            1 => Some(Self::Sentence),
+            2 => Some(Self::Word),
+            3 => Some(Self::Char),
+            4 => Some(Self::Raw),
+            5 => Some(Self::Completion),
+            _ => None,
+        }
+    }
+
+    pub const fn wire_value(self) -> u32 {
+        match self {
+            Self::Sentence => 1,
+            Self::Word => 2,
+            Self::Char => 3,
+            Self::Raw => 4,
+            Self::Completion => 5,
+        }
+    }
+
+    pub const fn track_a_value(self) -> u32 {
+        match self {
+            Self::Sentence => 0,
+            Self::Word => 1,
+            Self::Char => 2,
+            Self::Raw => 3,
+            Self::Completion => 4,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackCandidate {
+    pub stable_id: u64,
+    pub base_index: u32,
+    pub key_span: u32,
+    pub kind: CandidateKind,
+    pub text: String,
+}
+
+impl TrackCandidate {
+    pub fn validate(&self) -> Result<(), crate::TrackBCError> {
+        if self.stable_id == 0 || self.key_span == 0 || self.text.len() > MAX_CANDIDATE_TEXT_BYTES {
+            return Err(crate::TrackBCError::Field);
+        }
+        Ok(())
+    }
+
+    pub fn into_internal(self) -> Result<CandidateItem, crate::TrackBCError> {
+        self.validate()?;
+        let key_span =
+            u16::try_from(self.key_span).map_err(|_| crate::TrackBCError::LegacyWidth)?;
+        let base_rank =
+            u16::try_from(self.base_index).map_err(|_| crate::TrackBCError::LegacyWidth)?;
+        if self.base_index >= MAX_CANDIDATE_ITEMS as u32 {
+            return Err(crate::TrackBCError::LegacyWidth);
+        }
+        Ok(CandidateItem::new(
+            CandidateId::new(self.stable_id),
+            self.text,
+            key_span,
+            self.kind,
+            base_rank,
+        ))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Utf16Span {
+    pub location: u64,
+    pub length: u64,
+}
+
+impl Utf16Span {
+    pub fn validate(self) -> Result<(), crate::TrackBCError> {
+        self.location
+            .checked_add(self.length)
+            .ok_or(crate::TrackBCError::Span)
+            .map(|_| ())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FullSpanAnchor {
+    pub candidate: TrackCandidate,
+    pub phonetic_len: u32,
+    pub marked_range: Utf16Span,
+    pub expected_preedit: String,
+    pub expected_commit: String,
+}
+
+impl FullSpanAnchor {
+    pub fn from_committed_prefix(
+        candidate: TrackCandidate,
+        phonetic_len: u32,
+        marked_range: Utf16Span,
+        expected_preedit: String,
+        committed_prefix: impl Into<String>,
+    ) -> Result<Self, crate::TrackBCError> {
+        let mut expected_commit = committed_prefix.into();
+        if expected_commit
+            .len()
+            .checked_add(candidate.text.len())
+            .is_none_or(|bytes| bytes > MAX_ANCHOR_BYTES)
+        {
+            return Err(crate::TrackBCError::Anchor);
+        }
+        expected_commit.push_str(&candidate.text);
+        let anchor = Self {
+            candidate,
+            phonetic_len,
+            marked_range,
+            expected_preedit,
+            expected_commit,
+        };
+        anchor.validate()?;
+        Ok(anchor)
+    }
+
+    pub fn validate(&self) -> Result<(), crate::TrackBCError> {
+        self.candidate.validate()?;
+        if self.candidate.key_span != self.phonetic_len
+            || self.expected_preedit.len() > MAX_ANCHOR_BYTES
+            || self.expected_commit.len() > MAX_ANCHOR_BYTES
+            || !self.expected_commit.ends_with(&self.candidate.text)
+            || self.owned_bytes() > TRACK_BC_OWNED_BYTES
+        {
+            return Err(crate::TrackBCError::Anchor);
+        }
+        self.marked_range.validate()
+    }
+
+    pub fn owned_bytes(&self) -> usize {
+        self.candidate.text.capacity()
+            + self.expected_preedit.capacity()
+            + self.expected_commit.capacity()
+            + std::mem::size_of::<Self>()
+    }
+
+    /// 宿主本地 owned 前缀校验；字符串后缀或 Provider 声明不是 ownership 证明。
+    pub fn validate_committed_prefix(
+        &self,
+        committed_prefix: &str,
+    ) -> Result<(), crate::TrackBCError> {
+        self.validate()?;
+        let expected_len = committed_prefix
+            .len()
+            .checked_add(self.candidate.text.len())
+            .ok_or(crate::TrackBCError::Budget)?;
+        if expected_len != self.expected_commit.len()
+            || self.expected_commit.get(..committed_prefix.len()) != Some(committed_prefix)
+            || self.expected_commit.get(committed_prefix.len()..)
+                != Some(self.candidate.text.as_str())
+        {
+            return Err(crate::TrackBCError::Anchor);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FullSnapshot {
+    pub phonetic: String,
+    pub candidates: Vec<TrackCandidate>,
+    pub anchor: Option<FullSpanAnchor>,
+}
+
+impl FullSnapshot {
+    pub fn validate(&self) -> Result<(), crate::TrackBCError> {
+        if self.phonetic.len() > MAX_PHONETIC_BYTES || self.candidates.len() > MAX_CANDIDATE_ITEMS {
+            return Err(crate::TrackBCError::Budget);
+        }
+        for (index, candidate) in self.candidates.iter().enumerate() {
+            candidate.validate()?;
+            if candidate.base_index >= self.candidates.len() as u32
+                || candidate.key_span as usize > self.phonetic.len()
+            {
+                return Err(crate::TrackBCError::Field);
+            }
+            if self.candidates[..index].iter().any(|old| {
+                old.stable_id == candidate.stable_id || old.base_index == candidate.base_index
+            }) {
+                return Err(crate::TrackBCError::Duplicate);
+            }
+        }
+        if let Some(anchor) = &self.anchor {
+            anchor.validate()?;
+            if anchor.phonetic_len as usize != self.phonetic.len() {
+                return Err(crate::TrackBCError::Anchor);
+            }
+            if self
+                .candidates
+                .iter()
+                .find(|candidate| candidate.stable_id == anchor.candidate.stable_id)
+                != Some(&anchor.candidate)
+            {
+                return Err(crate::TrackBCError::Anchor);
+            }
+        }
+        if self.owned_bytes() > TRACK_BC_OWNED_BYTES {
+            return Err(crate::TrackBCError::Budget);
+        }
+        Ok(())
+    }
+
+    pub fn owned_bytes(&self) -> usize {
+        self.phonetic.capacity()
+            + self.candidates.capacity() * std::mem::size_of::<TrackCandidate>()
+            + self
+                .candidates
+                .iter()
+                .map(|candidate| candidate.text.capacity())
+                .sum::<usize>()
+            + self.anchor.as_ref().map_or(0, FullSpanAnchor::owned_bytes)
+            + std::mem::size_of::<Self>()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CandidateOrder {
+    pub ids: Vec<u64>,
+    pub anchor: Option<FullSpanAnchor>,
+}
+
+impl CandidateOrder {
+    pub fn validate(&self) -> Result<(), crate::TrackBCError> {
+        if self.ids.is_empty() || self.ids.len() > MAX_CANDIDATE_ITEMS {
+            return Err(crate::TrackBCError::Permutation);
+        }
+        for (index, id) in self.ids.iter().enumerate() {
+            if *id == 0 || self.ids[..index].contains(id) {
+                return Err(crate::TrackBCError::Permutation);
+            }
+        }
+        if let Some(anchor) = &self.anchor {
+            anchor.validate()?;
+            if self.ids.first() != Some(&anchor.candidate.stable_id) {
+                return Err(crate::TrackBCError::Anchor);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn validate_against(&self, snapshot: &FullSnapshot) -> Result<(), crate::TrackBCError> {
+        self.validate()?;
+        snapshot.validate()?;
+        if self.ids.len() != snapshot.candidates.len() {
+            return Err(crate::TrackBCError::Permutation);
+        }
+        let mut actual = self.ids.clone();
+        actual.sort_unstable();
+        let mut expected: Vec<_> = snapshot
+            .candidates
+            .iter()
+            .map(|candidate| candidate.stable_id)
+            .collect();
+        expected.sort_unstable();
+        if actual != expected {
+            return Err(crate::TrackBCError::Permutation);
+        }
+        if let Some(anchor) = &self.anchor {
+            anchor.validate()?;
+            if self.ids.first() != Some(&anchor.candidate.stable_id)
+                || snapshot
+                    .candidates
+                    .iter()
+                    .find(|candidate| candidate.stable_id == anchor.candidate.stable_id)
+                    != Some(&anchor.candidate)
+            {
+                return Err(crate::TrackBCError::Anchor);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CandidateChanged {
+    pub candidate_revision: u64,
+    pub total_count: u32,
+    pub snapshot: Option<FullSnapshot>,
+    pub anchor: Option<FullSpanAnchor>,
+}
+
+impl CandidateChanged {
+    /// 仅 wake 构建前的容量分支；不得用于接收部分解码的 snapshot。
+    pub fn capacity_skip(total_count: u32, anchor: Option<FullSpanAnchor>) -> Self {
+        Self {
+            candidate_revision: 1,
+            total_count,
+            snapshot: None,
+            anchor: anchor.filter(|value| value.validate().is_ok()),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), crate::TrackBCError> {
+        if self.candidate_revision == 0 {
+            return Err(crate::TrackBCError::Field);
+        }
+        match (&self.snapshot, &self.anchor) {
+            (Some(snapshot), outer_anchor) => {
+                snapshot.validate()?;
+                if self.total_count > MAX_CANDIDATE_ITEMS as u32
+                    || snapshot.candidates.len() != self.total_count as usize
+                    || snapshot.anchor.as_ref() != outer_anchor.as_ref()
+                {
+                    return Err(crate::TrackBCError::Field);
+                }
+            }
+            (None, Some(anchor)) => anchor.validate()?,
+            (None, None) => {}
+        }
+        if self.owned_bytes() > TRACK_BC_OWNED_BYTES {
+            return Err(crate::TrackBCError::Budget);
+        }
+        Ok(())
+    }
+
+    pub fn owned_bytes(&self) -> usize {
+        self.snapshot.as_ref().map_or(0, FullSnapshot::owned_bytes)
+            + self.anchor.as_ref().map_or(0, FullSpanAnchor::owned_bytes)
+    }
+
+    pub fn validate_with_budget(
+        &self,
+        input_bytes: usize,
+        encoded_bytes: usize,
+    ) -> Result<(), crate::TrackBCError> {
+        if input_bytes > TRACK_BC_INPUT_BYTES
+            || encoded_bytes > TRACK_BC_INPUT_BYTES
+            || self.owned_bytes() > TRACK_BC_OWNED_BYTES
+        {
+            return Err(crate::TrackBCError::Budget);
+        }
+        self.validate()
+    }
+
+    /// ffi wake 在构建 Some 前报告已检查的全表预算；失败整体跳过、不裁剪。
+    pub fn from_wake(
+        candidate_revision: u64,
+        total_count: u32,
+        mut snapshot: FullSnapshot,
+        independent_anchor: Option<FullSpanAnchor>,
+        encoded_bytes: usize,
+        owned_bytes: usize,
+    ) -> Result<Self, crate::TrackBCError> {
+        if candidate_revision == 0 {
+            return Err(crate::TrackBCError::Field);
+        }
+        if snapshot.candidates.len() != total_count as usize {
+            return Err(crate::TrackBCError::Field);
+        }
+        // 只有构建前路径可独立撤销非法 anchor；decoder 必须严格拒绝非法 Some。
+        snapshot.anchor = snapshot.anchor.filter(|anchor| anchor.validate().is_ok());
+        let fits = total_count <= MAX_CANDIDATE_ITEMS as u32
+            && snapshot.validate().is_ok()
+            && encoded_bytes <= TRACK_BC_INPUT_BYTES
+            && owned_bytes <= TRACK_BC_OWNED_BYTES;
+        let change = if fits {
+            Self {
+                candidate_revision,
+                total_count,
+                anchor: snapshot.anchor.clone(),
+                snapshot: Some(snapshot),
+            }
+        } else {
+            Self {
+                candidate_revision,
+                ..Self::capacity_skip(total_count, independent_anchor)
+            }
+        };
+        change.validate()?;
+        Ok(change)
+    }
+
+    pub fn validate_with_owned_budget(
+        &self,
+        input_bytes: usize,
+        encoded_bytes: usize,
+        owned_bytes: usize,
+    ) -> Result<(), crate::TrackBCError> {
+        if owned_bytes > TRACK_BC_OWNED_BYTES {
+            return Err(crate::TrackBCError::Budget);
+        }
+        self.validate_with_budget(input_bytes, encoded_bytes)
+    }
+}
+
+pub type Candidate = TrackCandidate;
+pub type CandidateChangedRecord = CandidateChanged;

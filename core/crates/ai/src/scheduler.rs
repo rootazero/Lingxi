@@ -73,6 +73,8 @@ pub enum SchedulerEffect {
         ordered_indices: Vec<usize>,
     },
     CorrectionSuggestion(crate::CorrectionSuggestion),
+    /// Track B/C 领域效果；不进入旧语音效果或统计通道。
+    TrackBC(crate::TrackBCEffect),
     Noop {
         generation: Generation,
     },

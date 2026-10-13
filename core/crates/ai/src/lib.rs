@@ -28,6 +28,7 @@ mod registry;
 mod route;
 mod runtime;
 mod scheduler;
+pub mod track_bc;
 mod transaction;
 mod types;
 mod voice;
@@ -37,9 +38,12 @@ pub use candidate::{
     CandidateSnapshotError,
 };
 pub use constants::{
-    MAX_CANDIDATE_ITEMS, MAX_CANDIDATE_TEXT_BYTES, MAX_CONFIDENCE_BPS, MAX_CONTEXT_BYTES,
-    MAX_CONTEXT_SEGMENTS, MAX_FAILURE_CODE_BYTES, MAX_PHONETIC_BYTES, MAX_REORDER_IDS,
-    MAX_VOICE_EFFECTS, MAX_VOICE_TEXT_BYTES, VOICE_FINAL_TIMEOUT_MS,
+    MAX_ANCHOR_BYTES, MAX_CANDIDATE_ITEMS, MAX_CANDIDATE_TEXT_BYTES, MAX_CONFIDENCE_BPS,
+    MAX_CONTEXT_BYTES, MAX_CONTEXT_SEGMENTS, MAX_CONTINUATION_BYTES, MAX_DELETE_COUNT,
+    MAX_FAILURE_CODE_BYTES, MAX_PHONETIC_BYTES, MAX_REORDER_IDS, MAX_REWRITE_BYTES,
+    MAX_UTF16_UNITS, MAX_VOICE_EFFECTS, MAX_VOICE_TEXT_BYTES, TRACK_BC_BATCH_BYTES,
+    TRACK_BC_EFFECT_BYTES, TRACK_BC_EFFECT_COUNT, TRACK_BC_INPUT_BYTES, TRACK_BC_OWNED_BYTES,
+    TRACK_BC_RESULT_BYTES, VOICE_FINAL_TIMEOUT_MS,
 };
 pub use context::{
     BoundaryKind, BoundarySignal, ContextBuffer, ContextClearReason, ContextError, ContextRevision,
@@ -58,6 +62,18 @@ pub use runtime::deliver::{
     CandidateDeliveryOutcome, CorrectionDeliveryOutcome, Delivery, DeliveryOutcome,
 };
 pub use scheduler::{SchedulerConfig, SchedulerEffect};
+pub use track_bc::{
+    ApplyDecision, ApplyPermit, BusyRecord, CPreviewTarget, CancelKind, CancelRecord, Candidate,
+    CandidateChanged, CandidateChangedRecord, CandidateOrder, CloudPolicy, CommitKind,
+    CommitOutcome, CommitProof, ContextRecord, ContinuationApply, ContinuationProviderRequest,
+    ContinuationRecord, EmptyPayload, FullSnapshot, FullSpanAnchor, InstallReceipt,
+    KeyMutationKind, NavKind, OrderIntent, ProofSource, PublicationMode, RankProviderRequest,
+    Reason, RewriteApplyMode, RewritePreviewResult, RewriteSend, StaleRecord, TimerKind,
+    TrackBCBudget, TrackBCEffect, TrackBCEffectPayload, TrackBCError, TrackBCErrorCode,
+    TrackBCEvent, TrackBCEventPayload, TrackBCIdentity, TrackBCKind, TrackBCPhysicalStatus,
+    TrackBCProviderOutput, TrackBCProviderResult, TrackCandidate, UnavailableRecord, Utf16Span,
+};
+pub use track_bc::{ContextSegment as TrackBCContextSegment, DropReason as TrackBCDropReason};
 pub use transaction::{
     AppliedEdit, Cursor, EditTransaction, PendingTransaction, TargetSnapshot, TransactionId,
 };

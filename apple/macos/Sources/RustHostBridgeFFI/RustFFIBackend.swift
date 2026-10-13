@@ -338,6 +338,156 @@ public final class RustFFIBackend: HostBackend {
     }
 }
 
+// MARK: - Track B/C AI（契约 §11.2）
+
+/// AI 入口的本地限量镜像（与 `ai::TRACK_BC_*` 常量一致；底层严格校验，不信任上层 codec）。
+private enum AIABILimit {
+    static let version: UInt32 = 1
+    static let eventPayloadBytes = 1_048_576
+    static let resultPayloadBytes = 65_536
+    static let effectPayloadBytes = 1_048_576
+    static let batchBytes = 2_097_152
+    static let effectCount = 16
+}
+
+extension RustFFIBackend {
+    /// 处理一条 AI 事件；`nowMs` 写入 native `event.now_ms`。返回前 owned-copy 全部借用。
+    public func aiProcess(_ event: AITransportEvent, nowMs: UInt64) throws -> AITransportBatch {
+        guard event.flags == 0, event.payload.count <= AIABILimit.eventPayloadBytes else {
+            throw BridgeError.from(status: BridgeStatus.invalidArgument, stage: BridgeStage.event)
+        }
+        guard let handle else { throw Self.destroyed() }
+        var out: UnsafePointer<LxAiBatch>?
+        let status: UInt32 = event.payload.withUnsafeBytes { bytes in
+            var raw = LxAiEvent(
+                size: UInt32(MemoryLayout<LxAiEvent>.size),
+                version: AIABILimit.version,
+                identity: Self.native(event.identity),
+                kind: event.tag,
+                flags: 0,
+                now_ms: nowMs,
+                payload: Self.borrowed(bytes),
+                reserved0: 0,
+                reserved1: 0
+            )
+            return UInt32(lx_host_ai_process(handle, &raw, &out))
+        }
+        return try Self.copyBatch(status: status, out, stage: BridgeStage.event)
+    }
+
+    /// 投递一条物理 Provider 返回；`nowMs` 是宿主物理回调时刻，原样传入四参 C deliver。
+    public func aiDeliver(_ result: AITransportResult, nowMs: UInt64) throws -> AITransportBatch {
+        guard result.flags == 0, result.proof.isEmpty,
+              result.payload.count <= AIABILimit.resultPayloadBytes
+        else {
+            throw BridgeError.from(status: BridgeStatus.invalidArgument, stage: BridgeStage.event)
+        }
+        guard let handle else { throw Self.destroyed() }
+        var out: UnsafePointer<LxAiBatch>?
+        let status: UInt32 = result.payload.withUnsafeBytes { bytes in
+            var raw = LxAiResult(
+                size: UInt32(MemoryLayout<LxAiResult>.size),
+                version: AIABILimit.version,
+                identity: Self.native(result.identity),
+                status: result.status,
+                kind: result.kind,
+                error_code: result.error_code,
+                payload: Self.borrowed(bytes),
+                proof: LxBytes(ptr: nil, len: 0, _pad: 0),
+                reserved0: 0,
+                reserved1: 0
+            )
+            return UInt32(lx_host_ai_deliver(handle, &raw, nowMs, &out))
+        }
+        return try Self.copyBatch(status: status, out, stage: BridgeStage.event)
+    }
+
+    /// 取当前 batch 快照；不推进时间，恒无 effect。
+    public func aiSnapshot() throws -> AITransportBatch {
+        guard let handle else { throw Self.destroyed() }
+        var out: UnsafePointer<LxAiBatch>?
+        let status = UInt32(lx_host_ai_snapshot(handle, &out))
+        return try Self.copyBatch(status: status, out, stage: BridgeStage.frame)
+    }
+
+    // MARK: AI 编解码（深拷贝）
+
+    private static func borrowed(_ bytes: UnsafeRawBufferPointer) -> LxBytes {
+        guard let base = bytes.baseAddress, !bytes.isEmpty else {
+            return LxBytes(ptr: nil, len: 0, _pad: 0)
+        }
+        return LxBytes(ptr: base.assumingMemoryBound(to: UInt8.self), len: UInt32(bytes.count), _pad: 0)
+    }
+
+    private static func native(_ id: AITransportIdentity) -> LxAiIdentity {
+        LxAiIdentity(
+            session_id: id.session_id, generation: id.generation, request_id: id.request_id,
+            cohort_id: id.cohort_id, client_token: id.client_token, activation_token: id.activation_token,
+            input_epoch: id.input_epoch, composition_revision: id.composition_revision,
+            context_revision: id.context_revision, candidate_revision: id.candidate_revision,
+            publication_revision: id.publication_revision, anchor_revision: id.anchor_revision,
+            frame_generation: id.frame_generation, transaction_id: id.transaction_id,
+            apply_nonce: id.apply_nonce
+        )
+    }
+
+    private static func transport(_ id: LxAiIdentity) -> AITransportIdentity {
+        AITransportIdentity(
+            session_id: id.session_id, generation: id.generation, request_id: id.request_id,
+            cohort_id: id.cohort_id, client_token: id.client_token, activation_token: id.activation_token,
+            input_epoch: id.input_epoch, composition_revision: id.composition_revision,
+            context_revision: id.context_revision, candidate_revision: id.candidate_revision,
+            publication_revision: id.publication_revision, anchor_revision: id.anchor_revision,
+            frame_generation: id.frame_generation, transaction_id: id.transaction_id,
+            apply_nonce: id.apply_nonce
+        )
+    }
+
+    /// 校验 batch 头与 effect 数组，并在任何下一次 `lx_host_*` 调用前复制全部借用字节。
+    private static func copyBatch(status: UInt32, _ out: UnsafePointer<LxAiBatch>?,
+                                  stage: UInt32) throws -> AITransportBatch {
+        guard status == LXStatusCode.ok else { throw BridgeError.from(status: status, stage: stage) }
+        guard let out else { throw malformedABI() }
+        let raw = out.pointee
+        let count = Int(raw.effect_count)
+        let stride = MemoryLayout<LxAiEffect>.size
+        guard raw.size == UInt32(MemoryLayout<LxAiBatch>.size),
+              raw.version == AIABILimit.version,
+              raw.reserved0 == 0,
+              raw.effects._pad == 0,
+              count <= AIABILimit.effectCount,
+              Int(raw.effects.len) == count * stride,
+              (count == 0) == (raw.effects.ptr == nil)
+        else { throw malformedABI() }
+        guard let base = raw.effects.ptr, count > 0 else {
+            return AITransportBatch(identity: transport(raw.identity), effects: [])
+        }
+        let effects = UnsafeBufferPointer(
+            start: UnsafeRawPointer(base).bindMemory(to: LxAiEffect.self, capacity: count), count: count)
+        // 先按头部长度核对聚合上限，再复制，避免超限 batch 先被整体复制。
+        let total = effects.reduce(0) { $0 + Int($1.payload.len) + stride }
+        guard total <= AIABILimit.batchBytes else { throw malformedABI() }
+        let copied = try effects.map(copyEffect)
+        return AITransportBatch(identity: transport(raw.identity), effects: copied)
+    }
+
+    private static func copyEffect(_ item: LxAiEffect) throws -> AITransportEffect {
+        let length = Int(item.payload.len)
+        guard item.size == UInt32(MemoryLayout<LxAiEffect>.size),
+              item.version == AIABILimit.version,
+              item.payload._pad == 0,
+              length <= AIABILimit.effectPayloadBytes,
+              (length == 0) == (item.payload.ptr == nil)
+        else { throw malformedABI() }
+        var payload = Data()
+        if let pointer = item.payload.ptr, length > 0 {
+            payload = Data(bytes: pointer, count: length)
+        }
+        return AITransportEffect(kind: item.kind, identity: transport(item.identity),
+                                 arg0: item.arg0, arg1: item.arg1, payload: payload)
+    }
+}
+
 public extension RustHostBridge {
     /// 生产初始化器：在宿主队列上创建真实 FFI 后端。
     ///

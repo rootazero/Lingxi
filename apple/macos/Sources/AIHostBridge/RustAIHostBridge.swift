@@ -1,0 +1,109 @@
+import Foundation
+import HostSupport
+import RustHostBridge
+
+/// 错误：结果/请求的 handle 代际不属于本桥接（例如 host 已销毁重建），在进入 FFI 前拒绝。
+public enum AIHostBridgeError: Error, Equatable, Sendable {
+    case foreignHandleEpoch
+    case missingEffect
+}
+
+/// `AIHostBridgeProtocol` 的生产实现（契约 §11.2 / §11.3）。
+///
+/// 只做 typed ↔ transport 转换，经 `RustHostBridge.withBackendTransaction` 在既有宿主串行
+/// 队列上调用同一个 backend；不直接调用 C、不新建 host、不外露 handle。install 与
+/// continuation accept 在**同一个**后端事务里完成 AI 调用与随后的 Track A 取帧，期间不会
+/// 插入其它宿主调用。
+///
+/// install / accept 的协议签名不带时间（契约 §11.2），但 Rust runtime 拒绝倒退的
+/// `now_ms`；因此这两条事件由注入的宿主单调时钟在调用时刻采样（与 Track A 事件同一
+/// `DispatchTime` uptime 基准），绝不传 0、也不沿用上个事件的时间。
+@MainActor
+public final class RustAIHostBridge: AIHostBridgeProtocol {
+    public typealias Clock = @MainActor () -> UInt64
+
+    private let host: RustHostBridge
+    private let clock: Clock
+    /// 本桥接所属 handle 的代际；Provider 结果必须原样回显。
+    public let handleEpoch: UInt64
+
+    public init(host: RustHostBridge, handleEpoch: UInt64,
+                clock: @escaping Clock = { DispatchTime.now().uptimeNanoseconds / 1_000_000 }) {
+        self.host = host
+        self.handleEpoch = handleEpoch
+        self.clock = clock
+    }
+
+    public func process(_ event: AIEvent, now_ms: UInt64) throws -> OwnedAIBatch {
+        let transport = try AIWireCodec.encode(event)
+        let batch = try host.withBackendTransaction { try $0.aiProcess(transport, nowMs: now_ms) }
+        return try AIWireCodec.decode(batch)
+    }
+
+    /// `now_ms` 必须是宿主在物理回调时刻采样的单调时间，而不是请求发出时的旧时间。
+    public func deliver(_ result: AIProviderResult, now_ms: UInt64) throws -> OwnedAIBatch {
+        guard result.stamp.handle_epoch == handleEpoch else { throw AIHostBridgeError.foreignHandleEpoch }
+        let transport = try AIWireCodec.encode(result)
+        let batch = try host.withBackendTransaction { try $0.aiDeliver(transport, nowMs: now_ms) }
+        return try AIWireCodec.decode(batch)
+    }
+
+    public func snapshot() throws -> OwnedAIBatch {
+        try AIWireCodec.decode(try host.withBackendTransaction { try $0.aiSnapshot() })
+    }
+
+    /// OrderInstall → 立即 owned-copy RankInstalled → 同事务以旧 set_view(0,0, receipt.frame_generation)
+    /// 取同 tuple 纯展示 Frame（契约 §11.3）。
+    public func install(_ prepared: OwnedPreparedOrder) throws -> InstallResult {
+        guard prepared.prepared_stamp.handle_epoch == handleEpoch else { throw AIHostBridgeError.foreignHandleEpoch }
+        let identity = prepared.prepared_stamp.identity
+        let event = try AIWireCodec.encode(.orderInstall(identity: identity, order: prepared.order,
+            prepared_request_id: identity.request_id, prepared_publication_revision: identity.publication_revision))
+        let now = clock()
+        return try host.withBackendTransaction { backend in
+            let batch = try AIWireCodec.decode(try backend.aiProcess(event, nowMs: now))
+            guard let receipt = batch.effects.lazy.compactMap(Self.receipt).first else {
+                throw AIHostBridgeError.missingEffect
+            }
+            let frame = try backend.setView(expectedGeneration: receipt.frame_generation, start: 0, highlight: 0)
+            return InstallResult(receipt: receipt, frame: frame, batch: batch)
+        }
+    }
+
+    /// ContinuationAccept：ffi 先消费 nonce、Engine 正常选择恰一次并核对实际 commit；只有
+    /// ApplyDecision(continuation) 才算成功。随后同事务以不推进 generation 的刷新取组成结束 Frame。
+    public func acceptContinuation(_ ready: AIContinuationRecord, stamp: AIRequestStamp) throws
+        -> ContinuationAcceptResult {
+        guard stamp.handle_epoch == handleEpoch else { throw AIHostBridgeError.foreignHandleEpoch }
+        let base = stamp.identity
+        let identity = AIIdentity(session_id: base.session_id, generation: base.generation,
+            request_id: base.request_id, cohort_id: base.cohort_id, client_token: base.client_token,
+            activation_token: base.activation_token, input_epoch: base.input_epoch,
+            composition_revision: base.composition_revision, context_revision: base.context_revision,
+            candidate_revision: base.candidate_revision, publication_revision: base.publication_revision,
+            anchor_revision: base.anchor_revision, frame_generation: base.frame_generation,
+            transaction_id: base.transaction_id, apply_nonce: ready.continuation_nonce)
+        let event = try AIWireCodec.encode(.continuationAccept(identity: identity,
+            continuation_nonce: ready.continuation_nonce, anchor: ready.anchor, suffix: ready.suffix))
+        let now = clock()
+        return try host.withBackendTransaction { backend in
+            let batch = try AIWireCodec.decode(try backend.aiProcess(event, nowMs: now))
+            guard let publication = batch.effects.lazy.compactMap(Self.continuationApply).first else {
+                throw AIHostBridgeError.missingEffect
+            }
+            let frame = try backend.process(.moveSelection(delta: 0, nowMs: now))
+            return ContinuationAcceptResult(stamp: AIRequestStamp(handle_epoch: handleEpoch, identity: identity),
+                                            publication: publication, frame: frame, batch: batch)
+        }
+    }
+
+    private static func receipt(_ effect: OwnedAIEffect) -> AIInstallReceipt? {
+        if case let .rankInstalled(_, _, _, payload) = effect { return payload }
+        return nil
+    }
+
+    private static func continuationApply(_ effect: OwnedAIEffect) -> AIContinuationApply? {
+        if case let .applyContinuation(_, _, _, payload) = effect { return payload }
+        return nil
+    }
+}

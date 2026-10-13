@@ -29,6 +29,7 @@ final class BundleCompatibilityTests: XCTestCase {
     private var verifier: URL { scriptsDir.appendingPathComponent("verify-navigation-bundle.sh") }
     private var buildScript: URL { scriptsDir.appendingPathComponent("build-input-method.sh") }
     private var headerURL: URL { repoRoot.appendingPathComponent("core/crates/ffi/include/lingxi_track_a.h") }
+    private var aiHeaderURL: URL { repoRoot.appendingPathComponent("core/crates/ffi/include/lingxi_track_b_ai.h") }
 
     private struct Run { let status: Int32; let output: String }
 
@@ -68,8 +69,8 @@ final class BundleCompatibilityTests: XCTestCase {
     }
 
     /// 解析头文件里声明的全部 `lx_*` 导出函数名（与 Rust ABI 的唯一契约）。
-    private func headerSymbols() throws -> [String] {
-        let text = try String(contentsOf: headerURL, encoding: .utf8)
+    private func headerSymbols(at url: URL? = nil) throws -> [String] {
+        let text = try String(contentsOf: url ?? headerURL, encoding: .utf8)
         let regex = try NSRegularExpression(pattern: #"^(?:LxStatus|void|[A-Za-z_][A-Za-z0-9_ \*]*?)\s+\**(lx_[a-z0-9_]+)\("#,
                                             options: [.anchorsMatchLines])
         let range = NSRange(text.startIndex..., in: text)
@@ -207,10 +208,12 @@ final class BundleCompatibilityTests: XCTestCase {
     }
 
     func testHeaderDeclaresNavigationSymbolsAndSwiftUsesOnlyHeaderSymbols() throws {
-        let declared = Set(try headerSymbols())
+        let trackA = Set(try headerSymbols())
+        // CLingxiTrackA module map 同时导出 Track B/C AI 头（契约 §11.2）；Swift 用到的符号必须在二者之一声明。
+        let declared = trackA.union(try headerSymbols(at: aiHeaderURL))
         for required in ["lx_host_create", "lx_host_process", "lx_host_query_slice", "lx_host_set_view",
                          "lx_host_persist", "lx_host_maintain", "lx_host_destroy"] {
-            XCTAssertTrue(declared.contains(required), "ABI 头文件缺少 \(required)（T7 导航契约）")
+            XCTAssertTrue(trackA.contains(required), "ABI 头文件缺少 \(required)（T7 导航契约）")
         }
         let backend = try String(contentsOf: repoRoot.appendingPathComponent("apple/macos/Sources/RustHostBridgeFFI/RustFFIBackend.swift"),
                                  encoding: .utf8)

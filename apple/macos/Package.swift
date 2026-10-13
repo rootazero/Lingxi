@@ -9,8 +9,13 @@
 //   RustHostBridgeFFI → RustHostBridge + CLingxiTrackA（Rust staticlib 的 C ABI）
 //
 // 「纯」目标（HostSupport / KeyEventNormalizer / ClientSession / RustHostBridge）
-// 不引用任何 C 符号；只有 RustHostBridgeFFI 依赖 `lingxi_track_a.h` 并链接
-// `core/target/release/libffi.a`。因此 BridgeTests 等纯逻辑测试不需要预构建 Rust 静态库。
+// 不引用任何 C 符号；只有 RustHostBridgeFFI 依赖 `lingxi_track_a.h` / `lingxi_track_b_ai.h`
+// 并链接 Rust staticlib：默认 `core/target/release/libffi.a`，设置 `LINGXI_FFI_ARCHIVE`
+// （非空绝对路径的既存常规文件）时改链该归档（测试用 debug 归档）。
+// 因此 BridgeTests 等纯逻辑测试不需要预构建 Rust 静态库。
+//
+//   AIHostBridge → RustHostBridge + HostSupport（typed ↔ transport codec，不直接调 C）
+//   AIProvider   → AIHostBridge（本地 FM slot / dispatcher；无网络 fallback）
 //
 // 执行上下文决策：见 docs/superpowers/specs 与 Sources/HostSupport/HostExecutionContext.swift。
 import Foundation
@@ -19,9 +24,20 @@ import PackageDescription
 // Rust `ffi` crate 的 staticlib 产物（crate-type = ["lib", "staticlib"]）。
 // 直接以 archive 全路径链接，避免 `-lffi` 与系统 libffi 同名冲突。
 let packageDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-let rustStaticLibrary = packageDirectory
-    .appendingPathComponent("../../core/target/release/libffi.a")
-    .standardizedFileURL.path
+// Track B/C（契约 §11.4）：`LINGXI_FFI_ARCHIVE` 一旦设置就必须是非空绝对路径且为已存在的
+// 普通文件，否则拒绝 manifest，绝不回退；只有未设置该变量的旧 Track A 构建沿用 release 默认。
+let rustStaticLibrary: String = {
+    guard let override = ProcessInfo.processInfo.environment["LINGXI_FFI_ARCHIVE"] else {
+        return packageDirectory
+            .appendingPathComponent("../../core/target/release/libffi.a")
+            .standardizedFileURL.path
+    }
+    let type = (try? FileManager.default.attributesOfItem(atPath: override))?[.type] as? FileAttributeType
+    guard !override.isEmpty, override.hasPrefix("/"), type == .typeRegular else {
+        fatalError("LINGXI_FFI_ARCHIVE 必须是已存在普通文件的绝对路径：\(override)")
+    }
+    return override
+}()
 
 let package = Package(
     name: "LingxiHost",
@@ -66,6 +82,15 @@ let package = Package(
         // 云端 AI 协议、配置与 Keychain 封装；不含 AppKit，不联网测试。
         .target(name: "CloudAI"),
 
+        // Track B/C（契约 §11.2）：typed AI DTO 与 typed↔transport codec；不直接调用 C。
+        .target(
+            name: "AIHostBridge",
+            dependencies: ["RustHostBridge", "RustHostBridgeFFI", "CLingxiTrackA", "HostSupport"]
+        ),
+
+        // 本地 Provider（Apple Foundation Models）与 mock 云端 Provider；只收 owned 请求。
+        .target(name: "AIProvider", dependencies: ["AIHostBridge", "CloudAI"]),
+
         // IMK 输入控制器：归一化 → 消费判定 → 状态机（§5/§6.3）。
         .target(
             name: "InputController",
@@ -76,7 +101,9 @@ let package = Package(
                 "RustHostBridge",
                 "RustHostBridgeFFI",
                 "CandidatePanelController",
-                "CloudAI"
+                "CloudAI",
+                "AIHostBridge",
+                "AIProvider"
             ]
         ),
 
@@ -93,6 +120,31 @@ let package = Package(
         ),
 
         .testTarget(name: "CloudAITests", dependencies: ["CloudAI"]),
+
+        // Track B/C（Task 5 一次性注册；后四个 target 在 Task 5 只含 bootstrap smoke）。
+        .testTarget(
+            name: "AIHostBridgeTests",
+            dependencies: ["AIHostBridge", "RustHostBridge", "RustHostBridgeFFI", "CLingxiTrackA", "HostSupport"]
+        ),
+        .testTarget(name: "AIProviderTests", dependencies: ["AIProvider", "AIHostBridge", "CloudAI"]),
+        .testTarget(
+            name: "TrackBTests",
+            dependencies: ["InputController", "AIHostBridge", "AIProvider", "RustHostBridge", "RustHostBridgeFFI",
+                           "CandidatePanelController", "HostSupport"]
+        ),
+        .testTarget(
+            name: "FrameGateTests",
+            dependencies: ["InputController", "AIHostBridge", "RustHostBridge", "RustHostBridgeFFI",
+                           "CandidatePanelController", "HostSupport"]
+        ),
+        .testTarget(
+            name: "TrackCTests",
+            dependencies: ["InputController", "AIHostBridge", "AIProvider", "CloudAI", "HostSupport"]
+        ),
+        .testTarget(
+            name: "CloudAISafetyTests",
+            dependencies: ["CloudAI", "AIProvider", "AIHostBridge", "InputController", "HostSupport"]
+        ),
 
         // 纯 Swift 测试：归一化全矩阵、生命周期决策、安全输入与执行上下文。
         .testTarget(name: "KeyEventNormalizerTests", dependencies: ["KeyEventNormalizer", "HostSupport"]),

@@ -1,4 +1,5 @@
 module CLingxiTrackA [system] {
     header "lingxi_track_a_bridge.h"
+    header "../../../../../core/crates/ffi/include/lingxi_track_b_ai.h"
     export *
 }

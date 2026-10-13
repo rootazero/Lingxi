@@ -28,6 +28,28 @@ public protocol HostBackend: AnyObject {
     func setLearningEnabled(_ enabled: Bool)
     /// 释放句柄。
     func destroy()
+    /// Track B/C（契约 §11.2）：处理一条 AI 事件；`nowMs` 写入 native event.now_ms。
+    /// 返回值已复制全部 Rust borrowed batch/effects/payload。
+    func aiProcess(_ event: AITransportEvent, nowMs: UInt64) throws -> AITransportBatch
+    /// 投递一条物理 Provider 返回；`nowMs` 是宿主物理回调时刻。
+    func aiDeliver(_ result: AITransportResult, nowMs: UInt64) throws -> AITransportBatch
+    /// 取当前 batch 快照（不推进时间）。
+    func aiSnapshot() throws -> AITransportBatch
+}
+
+/// 旧 fake backend 无需实现 AI 方法：默认一律抛 `internalError` + `abi`。
+public extension HostBackend {
+    func aiProcess(_ event: AITransportEvent, nowMs: UInt64) throws -> AITransportBatch {
+        throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
+    }
+
+    func aiDeliver(_ result: AITransportResult, nowMs: UInt64) throws -> AITransportBatch {
+        throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
+    }
+
+    func aiSnapshot() throws -> AITransportBatch {
+        throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
+    }
 }
 
 /// Rust 引擎的 Swift 门面（Task 4：真桥接）。

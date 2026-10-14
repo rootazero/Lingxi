@@ -86,8 +86,13 @@ func authorize(environment: [String: String], manifest: RunManifest, verified: V
           approval.source_commit == manifest.identity["source_commit"], approval.output_root == verified.outputRoot,
           approval.window_start == manifest.window_start, approval.window_end == manifest.window_end else { throw RunnerBlocked.authorization }
     let formatter = ISO8601DateFormatter()
-    guard let start = formatter.date(from: manifest.window_start), let end = formatter.date(from: manifest.window_end),
-          let now = formatter.date(from: verified.verifiedAt), start <= now, now <= end else { throw RunnerBlocked.authorization }
+    let fractionalFormatter = ISO8601DateFormatter()
+    fractionalFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    func date(_ value: String) -> Date? {
+        fractionalFormatter.date(from: value) ?? formatter.date(from: value)
+    }
+    guard let start = date(manifest.window_start), let end = date(manifest.window_end),
+          let now = date(verified.verifiedAt), start <= now, now <= end else { throw RunnerBlocked.authorization }
     guard verified.clean, verified.buildRecordMatches, manifest.identity == verified.identity,
           Set(manifest.identity.keys) == Set(RunManifest.shaKeys + ["source_commit", "buildcommit", "os", "os_build", "sdk", "model_id"]),
           RunManifest.shaKeys.allSatisfy({ matches(manifest.identity[$0] ?? "", "^[0-9a-f]{64}$") }),
@@ -237,14 +242,22 @@ func runPhase(_ run: AuthorizedRun, backendFactory: BackendFactory, artifactWrit
             // availability 是真实 backend Bool；不可用不 respond，记录 fallback 后停止。
             let available = await backend.isAvailable()
             summary.modelavailability = available
-            let provider = AppleFoundationModelsProvider(backend: backend, slot: LocalModelSlot())
             let start = ContinuousClock.now
-            let result = await provider.continueText(item.request)
+            let result: AIProviderResult
+            if available {
+                let provider = AppleFoundationModelsProvider(backend: backend, slot: LocalModelSlot())
+                result = await provider.continueText(item.request)
+            } else {
+                // 首次 false 是本 phase 的停止点，不再探测或调用 Provider。
+                result = AIProviderResult(stamp: item.request.stamp, status: .failure, kind: .continuation,
+                    error_code: AIErrorCode.localUnavailable.rawValue, output: .none)
+            }
+            summary.calls += await backend.calls
+            try Task.checkCancellation()
             let elapsed = start.duration(to: .now).components
             let observed = await observer.snapshot()
             summary.modelavailability = observed.availability ?? available
             let labels = diagnosticLabels(result: result, observation: observed, criteria: item.criteria)
-            summary.calls += await backend.calls
             let outcome: String
             if let frozen = item.frozen {
                 switch ContinuationQuality.classify(result, case: frozen) {

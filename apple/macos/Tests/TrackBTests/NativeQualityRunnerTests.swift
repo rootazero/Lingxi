@@ -17,6 +17,33 @@ actor RunnerSpyBackend: FoundationModelBackend {
     }
 }
 
+actor RunnerAvailabilityFlipBackend: FoundationModelBackend {
+    var availabilityChecks = 0
+    var calls = 0
+    func isAvailable() async -> Bool { availabilityChecks += 1; return availabilityChecks > 1 }
+    func respond(instructions: String, prompt: String) async throws -> String { calls += 1; return "天气" }
+}
+
+actor RunnerPausedBackend: FoundationModelBackend {
+    var calls = 0
+    private var response: CheckedContinuation<String, Never>?
+    private var waiting: CheckedContinuation<Void, Never>?
+    func isAvailable() async -> Bool { true }
+    func respond(instructions: String, prompt: String) async throws -> String {
+        calls += 1
+        guard calls == 30 else { return "天气" }
+        return await withCheckedContinuation { continuation in
+            response = continuation
+            waiting?.resume(); waiting = nil
+        }
+    }
+    func waitUntilPaused() async {
+        if response != nil { return }
+        await withCheckedContinuation { waiting = $0 }
+    }
+    func resumeReply() { response?.resume(returning: "天气"); response = nil }
+}
+
 actor RunnerFactorySpy {
     var calls = 0
     func make() -> any FoundationModelBackend { calls += 1; return RunnerSpyBackend() }
@@ -66,6 +93,49 @@ final class NativeQualityRunnerTests: XCTestCase {
         let env = ["LINGXI_NATIVE_FM_QUALITY": "1", "LINGXI_FM_PHASE": manifest.phase.rawValue,
                    "LINGXI_FM_MANIFEST": verified.manifestPath, "LINGXI_FM_OUTPUT_DIR": root]
         return (manifest, verified, env)
+    }
+
+    func testPythonTimestampFormatsAuthorizeOffline() throws {
+        let (manifest, facts, env) = try fixture()
+        for value in ["2026-10-14T00:30:00.123456Z", "2026-10-14T00:30:00.000000Z", "2026-10-14T00:30:00Z"] {
+            var verified = facts; verified.verifiedAt = value
+            XCTAssertNoThrow(try authorize(environment: env, manifest: manifest, verified: verified), value)
+        }
+        var expired = facts; expired.verifiedAt = "2026-10-14T01:00:01.123456Z"
+        XCTAssertThrowsError(try authorize(environment: env, manifest: manifest, verified: expired))
+    }
+
+    func testInitialUnavailableNeverRespondsEvenIfNextProbeWouldBeAvailable() async throws {
+        let (manifest, verified, env) = try fixture()
+        let run = try authorize(environment: env, manifest: manifest, verified: verified)
+        let backend = RunnerAvailabilityFlipBackend(), writer = RunnerSpyWriter()
+        let summary = try await runPhase(run, backendFactory: { backend }, artifactWriter: writer)
+        let checks = await backend.availabilityChecks, calls = await backend.calls
+        XCTAssertEqual(checks, 1); XCTAssertEqual(calls, 0)
+        XCTAssertEqual(summary.calls, 0)
+        XCTAssertTrue(summary.blocked); XCTAssertFalse(summary.complete); XCTAssertFalse(summary.modelavailability)
+        XCTAssertEqual(summary.aggregate.fallback, 1)
+        XCTAssertEqual(summary.records.first?.outcome, "fallback")
+        XCTAssertEqual(summary.records.first?.errorCode, 3)
+        let cleanups = await writer.cleanups, writes = await writer.writes
+        XCTAssertEqual(cleanups, 1); XCTAssertEqual(writes, 0)
+    }
+
+    func testCancellationDuringFinalResponseCannotComplete() async throws {
+        let (manifest, verified, env) = try fixture()
+        let run = try authorize(environment: env, manifest: manifest, verified: verified)
+        let backend = RunnerPausedBackend(), writer = RunnerSpyWriter()
+        let task = Task { try await runPhase(run, backendFactory: { backend }, artifactWriter: writer) }
+        await backend.waitUntilPaused()
+        task.cancel()
+        await backend.resumeReply()
+        do { _ = try await task.value; XCTFail("最后响应期间取消必须 blocked") }
+        catch let failure as PhaseExecutionFailure {
+            XCTAssertTrue(failure.summary.blocked); XCTAssertFalse(failure.summary.complete)
+            XCTAssertEqual(failure.summary.calls, 30)
+        }
+        let calls = await backend.calls, cleanups = await writer.cleanups
+        XCTAssertEqual(calls, 30); XCTAssertEqual(cleanups, 1)
     }
 
     func testAuthorizationRejectsBeforeBackendFactory() async throws {

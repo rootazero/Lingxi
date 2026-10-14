@@ -201,14 +201,14 @@ def verify(manifest, *, phase, manifest_path, output_root, root=ROOT, environmen
                            output_root=str(output_root), window_start=manifest["window_start"], window_end=manifest["window_end"]).items():
         if approval.get(key) != value: raise Blocked("authorization-scope")
     if approval.get("approved_by") != "user" or not approval.get("evidence_ref", "").strip(): raise Blocked("authorization-evidence")
-    clock = timestamp(now or datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"))
+    clock = timestamp(now or datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z"))
     if not timestamp(manifest["window_start"]) <= clock <= timestamp(manifest["window_end"]): raise Blocked("time-window")
     for key, expected in {"LINGXI_FM_PHASE": phase, "LINGXI_FM_MANIFEST": str(manifest_path), "LINGXI_FM_OUTPUT_DIR": str(output_root)}.items():
         if key in environment and environment[key] != expected: raise Blocked("environment-conflict")
     if environment.get("LINGXI_NATIVE_FM_QUALITY", "0") not in {"0", "1"}: raise Blocked("environment-conflict")
     reject_existing_run(output_root, manifest["run_id"])
     return dict(identity=actual, clean=clean, buildRecordMatches=matches, approval=approval,
-                outputRoot=str(output_root), manifestPath=str(manifest_path), verifiedAt=clock.isoformat().replace("+00:00", "Z"))
+                outputRoot=str(output_root), manifestPath=str(manifest_path), verifiedAt=clock.isoformat(timespec="microseconds").replace("+00:00", "Z"))
 
 
 def launch(manifest, verified, manifest_path, output_root, *, root=ROOT, environment=None, launcher=None):

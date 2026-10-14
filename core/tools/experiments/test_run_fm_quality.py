@@ -48,12 +48,23 @@ class RunnerTests(unittest.TestCase):
                 ("sw_vers", "-buildVersion"): "fixture-build", ("git", "rev-parse", "HEAD"): self.commit,
                 ("git", "status", "--porcelain", "--untracked-files=normal"): ""}[tuple(args)]
 
-    def verify(self, manifest=None, approvals=None, probe=None):
+    def verify(self, manifest=None, approvals=None, probe=None, now="2026-10-14T00:30:00Z"):
         return runner.verify(manifest or self.manifest, phase="frozen-baseline", manifest_path=self.manifest_path,
                              output_root=self.output, root=self.root, environment=self.env, probe=probe or self.probe,
                              approval_records=[self.approval] if approvals is None else approvals,
                              identity_files=self.manifest["identity"], buildrecord=self.record, header=self.header,
-                             now="2026-10-14T00:30:00Z")
+                             now=now)
+
+    def testActualDefaultClockEmitsExplicitUTCFullPrecision(self):
+        real_datetime = runner.datetime.datetime
+        for micros in [0, 123456]:
+            clock_value = real_datetime(2026, 10, 14, 0, 30, 0, micros, tzinfo=runner.datetime.timezone.utc)
+            with patch.object(runner.datetime, "datetime", wraps=real_datetime) as clock:
+                clock.now.return_value = clock_value
+                verified = self.verify(now=None)
+                clock.now.assert_called_once_with(runner.datetime.timezone.utc)
+            self.assertEqual(verified["verifiedAt"], f"2026-10-14T00:30:00.{micros:06d}Z")
+            self.assertEqual(runner.timestamp(verified["verifiedAt"]), clock_value)
 
     def testAuthorizationRejectsBeforeLaunch(self):
         for changed in [dict(authorized_run_ref=""), dict(phase="bad"), dict(modelavailability=False)]:

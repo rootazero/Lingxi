@@ -415,4 +415,128 @@ final class ContinuationDiagnosticsTests: XCTestCase {
             check(observed: await observer.snapshot())
         }
     }
+
+    // MARK: - Brief Task 3 vector coverage
+
+    /// Step 2 of brief Task 3: anchor and topic predicates fire on the text
+    /// only. The anchor is matched as a literal Unicode-scalar prefix; the
+    /// topic word is matched as a substring anywhere in the text. The
+    /// surrounding "context" (input that produced the text) is not part of
+    /// either predicate and must not suppress a label.
+    func testAnchorAndTopicPredicatesAreLiteralOnTextOnly() {
+        // Anchor appears as a substring but NOT as a prefix → no .anchorRepeat.
+        let middleAnchor = diagnosticLabels(
+            result: result(status: .success, code: 0, output: .continuation("天已天气")),
+            observation: BackendObservation(availability: true, returnedReply: "天已天气", threw: false),
+            criteria: criteria)
+        XCTAssertFalse(middleAnchor.contains(.anchorRepeat),
+                       "anchor must be a literal prefix, not a substring: \(middleAnchor)")
+
+        // Text exactly equal to anchor → .anchorRepeat fires; no topic word so
+        // .topicMismatch also fires.
+        let exactAnchor = diagnosticLabels(
+            result: result(status: .success, code: 0, output: .continuation("已提交")),
+            observation: BackendObservation(availability: true, returnedReply: "已提交", threw: false),
+            criteria: criteria)
+        XCTAssertTrue(exactAnchor.contains(.anchorRepeat), "exact anchor must fire: \(exactAnchor)")
+        XCTAssertTrue(exactAnchor.contains(.topicMismatch), "no topic word must fire: \(exactAnchor)")
+        XCTAssertFalse(exactAnchor.contains(.invalidOrOverlong), "3 scalars fit ≤ maxCharacters")
+
+        // Anchor at prefix but text long → .anchorRepeat + .invalidOrOverlong.
+        let anchoredLong = diagnosticLabels(
+            result: result(status: .success, code: 0, output: .continuation("已提交天气很长")),
+            observation: BackendObservation(availability: true, returnedReply: "已提交天气很长", threw: false),
+            criteria: criteria)
+        XCTAssertTrue(anchoredLong.contains(.anchorRepeat), "prefix anchor must fire")
+        XCTAssertTrue(anchoredLong.contains(.invalidOrOverlong), "6 scalars > maxCharacters 4")
+        XCTAssertFalse(anchoredLong.contains(.topicMismatch), "topic word present in text")
+
+        // Topic appears as a suffix → no .topicMismatch; the predicate
+        // searches the trimmed text for any member of `topicAny`.
+        let suffixTopic = diagnosticLabels(
+            result: result(status: .success, code: 0, output: .continuation("今天天气")),
+            observation: BackendObservation(availability: true, returnedReply: "今天天气", threw: false),
+            criteria: criteria)
+        XCTAssertFalse(suffixTopic.contains(.topicMismatch),
+                       "topic at suffix must be found by contains(): \(suffixTopic)")
+
+        // Text has no topic word → .topicMismatch fires regardless of any
+        // context that may have mentioned "天气".
+        let noTopic = diagnosticLabels(
+            result: result(status: .success, code: 0, output: .continuation("晴朗")),
+            observation: BackendObservation(availability: true, returnedReply: "晴朗", threw: false),
+            criteria: criteria)
+        XCTAssertTrue(noTopic.contains(.topicMismatch),
+                      "topic must be checked on text only: \(noTopic)")
+    }
+
+    /// Step 2c: combining sequences and emoji ZWJ families must bucket scalar
+    /// vs grapheme differently even when both fit the low bucket. The 0/1–12/
+    /// >12 (grapheme) and 0/1–4096/>4096 (UTF-8) buckets diverge when one
+    /// scalar carries a combining mark or a ZWJ joins multiple code points.
+    func testCombiningSequencesAndEmojiZWJDisambiguateBuckets() {
+        // "e" + combining acute (U+0301): 1 grapheme, 2 scalars, 3 UTF-8 bytes.
+        let decomposed = "e\u{0301}"
+        XCTAssertEqual(decomposed.count, 1, "single grapheme cluster")
+        XCTAssertEqual(decomposed.unicodeScalars.count, 2, "two Unicode scalars")
+        XCTAssertEqual(decomposed.utf8.count, 3, "3 UTF-8 bytes")
+        XCTAssertEqual(LengthBucket.grapheme(decomposed.count), .low, "1 grapheme in 1-12")
+        XCTAssertEqual(LengthBucket.scalar(decomposed.unicodeScalars.count), .low, "2 scalars in 1-12")
+        XCTAssertEqual(LengthBucket.utf8(decomposed.utf8.count), .low, "3 bytes in 1-4096")
+
+        // 👨‍👩‍👧 ZWJ family: 1 grapheme, 5 scalars, 18 UTF-8 bytes.
+        let family = "👨\u{200D}👩\u{200D}👧"
+        XCTAssertEqual(family.count, 1, "single ZWJ grapheme")
+        XCTAssertEqual(family.unicodeScalars.count, 5, "5 Unicode scalars")
+        XCTAssertEqual(family.utf8.count, 18, "18 UTF-8 bytes")
+        XCTAssertEqual(LengthBucket.grapheme(family.count), .low, "1 grapheme in 1-12")
+        XCTAssertEqual(LengthBucket.scalar(family.unicodeScalars.count), .low, "5 scalars in 1-12")
+        XCTAssertEqual(LengthBucket.utf8(family.utf8.count), .low, "18 bytes in 1-4096")
+
+        // 13 decomposed "é" graphemes: 13 graphemes, 26 scalars, 39 bytes.
+        // Scalar and grapheme buckets diverge (grapheme .high because > 12,
+        // UTF-8 still .low because < 4096). The 1-12 boundary is on
+        // graphemes; a 13-grapheme string must register as long for the
+        // continuation's `maxCharacters` budget.
+        let longDecomposed = String(repeating: "e\u{0301}", count: 13)
+        XCTAssertEqual(LengthBucket.grapheme(longDecomposed.count), .high, "13 graphemes > 12")
+        XCTAssertEqual(LengthBucket.scalar(longDecomposed.unicodeScalars.count), .high, "26 scalars > 12")
+        XCTAssertEqual(LengthBucket.utf8(longDecomposed.utf8.count), .low, "39 bytes < 4096")
+
+        // Unknown / not-observed is encoded as .notObserved and never as .zero.
+        // The 4-arg init of BackendObservation synthesizes all three length
+        // buckets as .notObserved whenever there is no reply, so the
+        // no-provider-call snapshot in testNoProviderCallYieldsAllUnknownStates
+        // is the canonical "unknown" check. Here we just pin the static
+        // function semantics on non-zero inputs.
+        XCTAssertEqual(LengthBucket.utf8(0), .zero, "0 UTF-8 bytes is the zero bucket")
+        XCTAssertEqual(LengthBucket.scalar(0), .zero, "0 scalars is the zero bucket")
+        XCTAssertEqual(LengthBucket.grapheme(0), .zero, "0 graphemes is the zero bucket")
+        XCTAssertEqual(LengthBucket.utf8(1), .low, "1 UTF-8 byte is the low bucket")
+        XCTAssertEqual(LengthBucket.utf8(4096), .low, "4096 UTF-8 bytes is still the low bucket")
+        XCTAssertEqual(LengthBucket.utf8(4097), .high, "4097 UTF-8 bytes crosses to high")
+    }
+
+    /// Step 3: a fresh `BackendObservation` (no provider call) must snapshot
+    /// to `.notCalled` for backendReturn, `.notObserved` for every bucket, and
+    /// `.notAttempted` for parseRejected. The 4-arg init must never synthesize
+    /// the zero bucket for missing data, and the default predicate/prompt
+    /// revisions are `diagnostic`/`original`.
+    func testNoProviderCallYieldsAllUnknownStates() async {
+        let observer = BackendObservationActor()
+        let observed = await observer.snapshot()
+        XCTAssertNil(observed.availability, "no availability recorded")
+        XCTAssertNil(observed.returnedReply, "no reply recorded")
+        XCTAssertFalse(observed.threw, "no throw recorded")
+        XCTAssertFalse(observed.enteredRespond, "never entered respond")
+        XCTAssertEqual(observed.backendReturn, .notCalled, "backend never called")
+        XCTAssertEqual(observed.availabilityState, .notObserved, "availability is notObserved")
+        XCTAssertEqual(observed.parseRejected, .notAttempted, "no parse attempted")
+        XCTAssertEqual(observed.parserAccepted, .notObserved, "no parse result")
+        XCTAssertEqual(observed.scalarBucket, .notObserved, "scalar bucket is notObserved, not zero")
+        XCTAssertEqual(observed.graphemeBucket, .notObserved, "grapheme bucket is notObserved, not zero")
+        XCTAssertEqual(observed.utf8Bucket, .notObserved, "UTF-8 bucket is notObserved, not zero")
+        XCTAssertEqual(observed.predicateRevision, .diagnostic, "default predicate revision is diagnostic")
+        XCTAssertEqual(observed.promptRevision, .original, "default prompt revision is original")
+    }
 }

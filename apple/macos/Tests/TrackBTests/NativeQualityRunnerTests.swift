@@ -393,4 +393,188 @@ final class NativeQualityRunnerTests: XCTestCase {
         let run = try authorize(environment: env, manifest: manifest, verified: verified)
         XCTAssertThrowsError(try PrivateArtifactWriter(run: run))
     }
+
+    // MARK: - Brief Task 3 vector coverage
+
+    /// `replyLengthBucket` must be `.notObserved` when no trimmed reply was
+    /// observed (thrown, unavailable, or cancel-before-respond). The JSON
+    /// encoding must serialize the literal `"notObserved"` and never the
+    /// `"zero"` bucket for missing data.
+    func testPhaseRecordReplyLengthBucketNotObservedForUnknownOutcomes() async throws {
+        let (manifest, verified, env) = try fixture()
+        // Thrown backend → no reply was returned; length is unknown.
+        do {
+            let run = try authorize(environment: env, manifest: manifest, verified: verified)
+            let summary = try await runPhase(run, backendFactory: { RunnerSpyBackend(.failure) },
+                                             artifactWriter: RunnerSpyWriter())
+            XCTAssertFalse(summary.records.isEmpty, "frozen baseline produces 30 records")
+            for record in summary.records {
+                let encoded = String(decoding: try JSONEncoder().encode(record), as: UTF8.self)
+                XCTAssertTrue(encoded.contains("\"notObserved\""),
+                              "thrown outcome must serialize as notObserved, got: \(encoded)")
+                XCTAssertFalse(encoded.contains("\"zero\""),
+                               "thrown outcome must never serialize as zero bucket, got: \(encoded)")
+            }
+        }
+        // Unavailable backend → isAvailable returned false; length is unknown.
+        do {
+            let run = try authorize(environment: env, manifest: manifest, verified: verified)
+            let summary = try await runPhase(run, backendFactory: { RunnerSpyBackend(.unavailable) },
+                                             artifactWriter: RunnerSpyWriter())
+            XCTAssertFalse(summary.records.isEmpty, "unavailable baseline still records")
+            for record in summary.records {
+                let encoded = String(decoding: try JSONEncoder().encode(record), as: UTF8.self)
+                XCTAssertTrue(encoded.contains("\"notObserved\""),
+                              "unavailable outcome must serialize as notObserved, got: \(encoded)")
+                XCTAssertFalse(encoded.contains("\"zero\""),
+                               "unavailable outcome must never serialize as zero bucket, got: \(encoded)")
+            }
+        }
+    }
+
+    /// `PhaseRecord` and `PhaseAggregate` must not leak input text, anchor,
+    /// topic, prompt, raw reply, error description, or SDK type name across
+    /// any outcome (success, thrown, unavailable). The brief permits the
+    /// redacted fields (`replyLengthBucket`, `predicateRevision`,
+    /// `promptRevision`) and historical identity (`caseID`, `round`, `stamp`)
+    /// only.
+    func testPhaseRecordPrivacyAcrossAllOutcomes() async throws {
+        let markers = ["天气", "已提交", "stubraw", "rawreply", "PRIVATE_LEAK_MARKER",
+                       "FoundationModels", "GenerationError", "LanguageModelSession",
+                       "PROMPT_LEAK", "INPUT_LEAK", "ANCHOR_LEAK", "TOPIC_LEAK"]
+        let (manifest, verified, env) = try fixture()
+
+        for (label, backend) in [("success", RunnerSpyBackend(.text("天气"))),
+                                 ("thrown", RunnerSpyBackend(.failure)),
+                                 ("unavailable", RunnerSpyBackend(.unavailable))] {
+            let run = try authorize(environment: env, manifest: manifest, verified: verified)
+            let summary: PhaseSummary
+            do {
+                summary = try await runPhase(run, backendFactory: { backend },
+                                             artifactWriter: RunnerSpyWriter())
+            } catch {
+                // Unavailable backend may surface as a thrown phase; the
+                // privacy contract still applies to whatever records survive.
+                if let failure = error as? PhaseExecutionFailure {
+                    let recordsEncoded = String(decoding: try JSONEncoder().encode(failure.summary.records), as: UTF8.self)
+                    let aggregateEncoded = String(decoding: try JSONEncoder().encode(failure.summary.aggregate), as: UTF8.self)
+                    for marker in markers {
+                        XCTAssertFalse(recordsEncoded.contains(marker),
+                                       "\(label) records must not contain \(marker): \(recordsEncoded)")
+                        XCTAssertFalse(aggregateEncoded.contains(marker),
+                                       "\(label) aggregate must not contain \(marker): \(aggregateEncoded)")
+                    }
+                } else {
+                    XCTFail("\(label) outcome threw unexpected error: \(error)")
+                }
+                continue
+            }
+            let recordsEncoded = String(decoding: try JSONEncoder().encode(summary.records), as: UTF8.self)
+            let aggregateEncoded = String(decoding: try JSONEncoder().encode(summary.aggregate), as: UTF8.self)
+            for marker in markers {
+                XCTAssertFalse(recordsEncoded.contains(marker),
+                               "\(label) records must not contain \(marker): \(recordsEncoded)")
+                XCTAssertFalse(aggregateEncoded.contains(marker),
+                               "\(label) aggregate must not contain \(marker): \(aggregateEncoded)")
+            }
+        }
+    }
+
+    /// `removeRawReplies()` must be called exactly once per successful
+    /// `runPhase` invocation. The cleanup-before-writeSummary ordering is
+    /// the contract that prevents stale raw replies from surviving into a
+    /// later phase run.
+    func testCleanupCalledExactlyOncePerRunOnSuccess() async throws {
+        let (manifest, verified, env) = try fixture()
+        let run = try authorize(environment: env, manifest: manifest, verified: verified)
+        let writer = RunnerSpyWriter()
+        _ = try await runPhase(run, backendFactory: { RunnerSpyBackend() }, artifactWriter: writer)
+        let cleanups = await writer.cleanups
+        let writes = await writer.writes
+        XCTAssertEqual(cleanups, 1, "cleanup must be called exactly once on success")
+        XCTAssertGreaterThan(writes, 0, "success path writes at least one reply")
+    }
+
+    /// `PrivateArtifactWriter` must reject output roots that escape the
+    /// `ignored.local/` tree via `..` path components, even when the literal
+    /// substring `/ignored.local/` is present. The string allowlist accepts
+    /// any path containing the substring; the `openDirectory` check
+    /// additionally rejects paths with a `..` component. This test pins the
+    /// second defense line as a regression guard.
+    func testPrivateArtifactWriterRejectsDotDotTraversalUnderIgnoredLocal() throws {
+        let testFile = URL(fileURLWithPath: #filePath)
+        let worktreeRoot = testFile
+            .deletingLastPathComponent()  // NativeQualityRunnerTests
+            .deletingLastPathComponent()  // TrackBTests
+            .deletingLastPathComponent()  // Tests
+            .deletingLastPathComponent()  // macos
+            .deletingLastPathComponent()  // apple
+            .path
+        // Path contains "/ignored.local/" as substring AND a ".." component
+        // attempting to traverse out of the worktree.
+        let hostile = worktreeRoot + "/ignored.local/../hostile-escape-" + UUID().uuidString
+        var identity = Dictionary(uniqueKeysWithValues: RunManifest.shaKeys.map { ($0, String(repeating: "b", count: 64)) })
+        identity["requestsnapshotSHA"] = try RequestSnapshotPin.load().requestSnapshotSHA
+        identity.merge(["source_commit": String(repeating: "a", count: 40), "buildcommit": String(repeating: "a", count: 40),
+                        "os": "26.0", "os_build": "fixture", "sdk": "26.0", "model_id": "unknown"]) { _, value in value }
+        let start = "2026-10-14T00:00:00Z", end = "2026-10-14T01:00:00Z"
+        let manifest = RunManifest(schema: "fm-quality-run-v1", run_id: "fixture-run", phase: .frozenBaseline,
+            revision: "original", identity: identity, modelavailability: true, authorized_run_ref: "fixture-user-approval",
+            generation_settings: "default", runnerMode: "provider-only-serial", deviceRef: "device-fixture", language: "zh-CN",
+            window_start: start, window_end: end, target: "TrackBTests", filter: nativeQualityFilter, command: nativeQualityCommand)
+        let approval = RunApproval(ref: manifest.authorized_run_ref, run_id: manifest.run_id, phase: manifest.phase.rawValue,
+            revision: manifest.revision, source_commit: identity["source_commit"]!, output_root: hostile, window_start: start,
+            window_end: end, evidence_ref: "fixture-user-message", approved_by: "user")
+        let verified = VerifiedProvenance(identity: identity, clean: true, buildRecordMatches: true, approval: approval,
+            outputRoot: hostile, manifestPath: hostile + "/manifest.json", verifiedAt: "2026-10-14T00:30:00Z")
+        let env = ["LINGXI_NATIVE_FM_QUALITY": "1", "LINGXI_FM_PHASE": manifest.phase.rawValue,
+                   "LINGXI_FM_MANIFEST": verified.manifestPath, "LINGXI_FM_OUTPUT_DIR": hostile]
+        let run = try authorize(environment: env, manifest: manifest, verified: verified)
+        XCTAssertThrowsError(try PrivateArtifactWriter(run: run),
+                             "hostile path with .. must be rejected")
+    }
+
+    /// `PrivateArtifactWriter` must accept a nested subdirectory under
+    /// `ignored.local/`. The string allowlist uses a substring match so
+    /// additional path components after `/ignored.local/` are permitted.
+    /// This is a positive control for the rejection tests above.
+    func testPrivateArtifactWriterAcceptsNestedSubdirectoryOfIgnoredLocal() throws {
+        let testFile = URL(fileURLWithPath: #filePath)
+        let worktreeRoot = testFile
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .path
+        let localBase = worktreeRoot + "/ignored.local/fm-test-artifacts"
+        try FileManager.default.createDirectory(atPath: localBase, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let root = localBase + "/" + UUID().uuidString + "/nested/sub"
+        try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        addTeardownBlock {
+            if FileManager.default.fileExists(atPath: root) {
+                try? FileManager.default.removeItem(atPath: root)
+            }
+        }
+        var identity = Dictionary(uniqueKeysWithValues: RunManifest.shaKeys.map { ($0, String(repeating: "b", count: 64)) })
+        identity["requestsnapshotSHA"] = try RequestSnapshotPin.load().requestSnapshotSHA
+        identity.merge(["source_commit": String(repeating: "a", count: 40), "buildcommit": String(repeating: "a", count: 40),
+                        "os": "26.0", "os_build": "fixture", "sdk": "26.0", "model_id": "unknown"]) { _, value in value }
+        let start = "2026-10-14T00:00:00Z", end = "2026-10-14T01:00:00Z"
+        let manifest = RunManifest(schema: "fm-quality-run-v1", run_id: "fixture-run", phase: .frozenBaseline,
+            revision: "original", identity: identity, modelavailability: true, authorized_run_ref: "fixture-user-approval",
+            generation_settings: "default", runnerMode: "provider-only-serial", deviceRef: "device-fixture", language: "zh-CN",
+            window_start: start, window_end: end, target: "TrackBTests", filter: nativeQualityFilter, command: nativeQualityCommand)
+        let approval = RunApproval(ref: manifest.authorized_run_ref, run_id: manifest.run_id, phase: manifest.phase.rawValue,
+            revision: manifest.revision, source_commit: identity["source_commit"]!, output_root: root, window_start: start,
+            window_end: end, evidence_ref: "fixture-user-message", approved_by: "user")
+        let verified = VerifiedProvenance(identity: identity, clean: true, buildRecordMatches: true, approval: approval,
+            outputRoot: root, manifestPath: root + "/manifest.json", verifiedAt: "2026-10-14T00:30:00Z")
+        let env = ["LINGXI_NATIVE_FM_QUALITY": "1", "LINGXI_FM_PHASE": manifest.phase.rawValue,
+                   "LINGXI_FM_MANIFEST": verified.manifestPath, "LINGXI_FM_OUTPUT_DIR": root]
+        let run = try authorize(environment: env, manifest: manifest, verified: verified)
+        XCTAssertNoThrow(try PrivateArtifactWriter(run: run),
+                         "nested subdirectory under ignored.local/ must be accepted")
+    }
 }

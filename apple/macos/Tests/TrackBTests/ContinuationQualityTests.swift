@@ -175,3 +175,25 @@ final class ContinuationQualityTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(passed, cases.continuation_threshold)
     }
 }
+
+/// 修改 helper 可见性前锁定全部原请求的独立快照；fixture 缺失时必须真实 RED。
+final class OriginalRequestPreVisibilitySnapshotTests: XCTestCase {
+    func testOriginalRequestSnapshotMatchesApprovedFixture() throws {
+        let cases = try QualityCases.load()
+        let records = cases.cases.enumerated().map { RequestSnapshotRecord(ContinuationQuality.request($1, index: $0)) }
+        XCTAssertEqual(records.count, 30)
+        XCTAssertEqual(Set(records.map { $0.stamp.identity.request_id }).count, 30)
+        let fixture = try loadRequestSnapshotFixture()
+        let pins = try RequestSnapshotPin.load()
+        XCTAssertEqual(records, fixture)
+        XCTAssertEqual(try originalRequestDigest(records: records), pins.requestSnapshotSHA)
+        XCTAssertEqual(try records.map { try requestDigest($0) }, pins.requestDigests)
+        let mutatedAnchor = RequestSnapshotRecord.Anchor(
+            candidate: records[0].anchor.candidate, phonetic_len: records[0].anchor.phonetic_len,
+            marked_range: records[0].anchor.marked_range, expected_preedit: records[0].anchor.expected_preedit,
+            expected_commit: "变更")
+        var mutated = records
+        mutated[0] = RequestSnapshotRecord(stamp: records[0].stamp, anchor: mutatedAnchor, context: records[0].context)
+        XCTAssertNotEqual(try originalRequestDigest(records: mutated), pins.requestSnapshotSHA)
+    }
+}

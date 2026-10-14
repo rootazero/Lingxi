@@ -147,9 +147,12 @@ struct PhaseRecord: Codable, Sendable {
     let outcome: String
     let allLabels: [String]
     let errorCode: UInt64
-    let unicodeCount: Int
     let duration: Double
     let stamp: RequestSnapshotRecord.Stamp
+    /// 隐私脱敏：原文长度只用分桶落盘，不存 unicodeScalars 计数。
+    let replyLengthBucket: LengthBucket
+    let predicateRevision: PredicateRevision
+    let promptRevision: PromptRevision
 }
 
 struct PhaseAggregate: Codable, Sendable {
@@ -273,9 +276,11 @@ func runPhase(_ run: AuthorizedRun, backendFactory: BackendFactory, artifactWrit
             } else { throw RunnerBlocked.provenance }
             let record = PhaseRecord(caseID: item.id, round: 1, outcome: outcome,
                 allLabels: labels.map { String(describing: $0) }.sorted(), errorCode: result.error_code,
-                unicodeCount: observed.returnedReply?.unicodeScalars.count ?? 0,
                 duration: Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18,
-                stamp: RequestSnapshotRecord(item.request).stamp)
+                stamp: RequestSnapshotRecord(item.request).stamp,
+                replyLengthBucket: observed.utf8Bucket,
+                predicateRevision: observed.predicateRevision,
+                promptRevision: observed.promptRevision)
             summary.records.append(record)
             summary.aggregate.cases += 1
             switch outcome { case "pass": summary.aggregate.pass += 1; case "fail": summary.aggregate.fail += 1; default: summary.aggregate.fallback += 1 }
@@ -321,7 +326,13 @@ private func openDirectory(_ path: String) throws -> Int32 {
 actor PrivateArtifactWriter: ArtifactWriter {
     private let directory: Int32
     init(run: AuthorizedRun) throws {
-        let root = try openDirectory(run.verified.outputRoot)
+        let outputRoot = run.verified.outputRoot
+        // 隐私：raw reply 目录只允许在 git-ignored 的 ignored.local/ 私有树。
+        // 任何其他路径一律拒收，避免在 /var/folders 或 /tmp 留下未脱敏原文。
+        guard outputRoot.contains("/ignored.local/") || outputRoot.hasSuffix("/ignored.local") else {
+            throw RunnerBlocked.artifact
+        }
+        let root = try openDirectory(outputRoot)
         defer { close(root) }
         var info = stat()
         guard fstat(root, &info) == 0, info.st_uid == getuid(), (info.st_mode & 0o777) == 0o700 else { throw RunnerBlocked.artifact }

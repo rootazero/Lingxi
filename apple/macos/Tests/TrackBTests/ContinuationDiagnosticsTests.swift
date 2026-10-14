@@ -295,6 +295,68 @@ final class ContinuationDiagnosticsTests: XCTestCase {
         }
     }
 
+    /// `recordThrow` must clear any prior `returnedReply`; `recordReply` must
+    /// clear any prior `threw`. The wrapper never calls both, but defensive
+    /// resets keep the snapshot coherent if a future caller does.
+    func testRecordThrowAndRecordReplyMutuallyResetOppositeState() async {
+        do {
+            let observer = BackendObservationActor()
+            await observer.recordReply("天气")
+            await observer.recordThrow()
+            let snap = await observer.snapshot()
+            XCTAssertTrue(snap.threw)
+            XCTAssertNil(snap.returnedReply)
+            XCTAssertEqual(snap.backendReturn, .threw)
+            XCTAssertEqual(snap.parseRejected, .notAttempted)
+            XCTAssertEqual(snap.parserAccepted, .notObserved)
+            XCTAssertEqual(snap.scalarBucket, .notObserved)
+            XCTAssertEqual(snap.graphemeBucket, .notObserved)
+            XCTAssertEqual(snap.utf8Bucket, .notObserved)
+        }
+        do {
+            let observer = BackendObservationActor()
+            await observer.recordEnteredRespond()
+            await observer.recordThrow()
+            await observer.recordReply("晴朗")
+            let snap = await observer.snapshot()
+            XCTAssertFalse(snap.threw)
+            XCTAssertEqual(snap.returnedReply, "晴朗")
+            XCTAssertEqual(snap.backendReturn, .nonemptyAfterTrim)
+            XCTAssertEqual(snap.parseRejected, .accepted)
+            XCTAssertEqual(snap.parserAccepted, .yes)
+            XCTAssertEqual(snap.scalarBucket, .low)
+            XCTAssertEqual(snap.graphemeBucket, .low)
+            XCTAssertEqual(snap.utf8Bucket, .low)
+        }
+    }
+
+    /// Each record method touches only the field it owns; nothing else flips.
+    func testObservableStateIsIsolatedPerRecordMethod() async {
+        do {
+            let observer = BackendObservationActor()
+            await observer.recordAvailability(true)
+            let snap = await observer.snapshot()
+            XCTAssertEqual(snap.availability, true)
+            XCTAssertNil(snap.returnedReply)
+            XCTAssertFalse(snap.threw)
+            XCTAssertFalse(snap.enteredRespond)
+            XCTAssertEqual(snap.availabilityState, .available)
+            XCTAssertEqual(snap.parseRejected, .notAttempted)
+            XCTAssertEqual(snap.scalarBucket, .notObserved)
+        }
+        do {
+            let observer = BackendObservationActor()
+            await observer.recordEnteredRespond()
+            let snap = await observer.snapshot()
+            XCTAssertTrue(snap.enteredRespond)
+            XCTAssertNil(snap.returnedReply)
+            XCTAssertFalse(snap.threw)
+            XCTAssertEqual(snap.backendReturn, .notCalled)
+            XCTAssertEqual(snap.parseRejected, .notAttempted)
+            XCTAssertEqual(snap.scalarBucket, .notObserved)
+        }
+    }
+
     /// `parseRejected` and `parserAccepted` must remain consistent:
     /// accepted ↔ yes; empty/over4096Bytes ↔ no; notAttempted ↔ notObserved.
     func testParserAcceptanceIsConsistentWithParseRejected() async throws {

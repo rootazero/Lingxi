@@ -38,7 +38,7 @@ enum ParserAccepted: String, Equatable, Sendable {
 
 /// 固定分桶：scalar/grapheme 为 0 / 1–12 / >12；utf8 为 0 / 1–4096 / >4096。
 /// 长度未知时使用 `.notObserved`，禁止映射到 `.zero`。
-enum LengthBucket: String, Equatable, Sendable {
+enum LengthBucket: String, Equatable, Sendable, Codable {
     case notObserved
     case zero
     case low
@@ -63,13 +63,13 @@ enum LengthBucket: String, Equatable, Sendable {
     }
 }
 
-enum PredicateRevision: String, Equatable, Sendable {
+enum PredicateRevision: String, Equatable, Sendable, Codable {
     case frozen
     case development
     case diagnostic
 }
 
-enum PromptRevision: String, Equatable, Sendable {
+enum PromptRevision: String, Equatable, Sendable, Codable {
     case original
     case continuationPrefixV1 = "continuation-prefix-v1"
     case continuationColumnsV1 = "continuation-columns-v1"
@@ -199,12 +199,14 @@ actor BackendObservationActor {
 
     func recordReply(_ reply: String) {
         self.enteredRespond = true
+        self.threw = false
         self.returnedReply = reply
     }
 
     func recordThrow() {
         self.enteredRespond = true
         self.threw = true
+        self.returnedReply = nil
     }
 
     func snapshot() -> BackendObservation {

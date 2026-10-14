@@ -69,9 +69,20 @@ actor RunnerSpyWriter: ArtifactWriter {
 
 final class NativeQualityRunnerTests: XCTestCase {
     func fixture() throws -> (RunManifest, VerifiedProvenance, [String: String]) {
-        let resolved = try XCTUnwrap(realpath(FileManager.default.temporaryDirectory.path, nil))
-        let basePath = String(cString: resolved); free(resolved)
-        let root = basePath + "/" + UUID().uuidString
+        // Raw reply dir must live under `ignored.local/`: production writer
+        // rejects any other root, so the test fixture mirrors that constraint.
+        let testFile = URL(fileURLWithPath: #filePath)
+        let worktreeRoot = testFile
+            .deletingLastPathComponent()  // NativeQualityRunnerTests
+            .deletingLastPathComponent()  // TrackBTests
+            .deletingLastPathComponent()  // Tests
+            .deletingLastPathComponent()  // macos
+            .deletingLastPathComponent()  // apple
+            .path
+        let localBase = worktreeRoot + "/ignored.local/fm-test-artifacts"
+        try FileManager.default.createDirectory(atPath: localBase, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let root = localBase + "/" + UUID().uuidString
         try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         addTeardownBlock {
             if FileManager.default.fileExists(atPath: root) { try FileManager.default.removeItem(atPath: root) }
@@ -320,5 +331,66 @@ final class NativeQualityRunnerTests: XCTestCase {
         do { _ = try await runPhase(run, backendFactory: { throw RunnerBlocked.backend }, artifactWriter: writer); XCTFail("factory throw") }
         catch {}
         let cleaned = await writer.cleanups; XCTAssertEqual(cleaned, 1)
+    }
+
+    /// PhaseRecord must persist only the approved redacted fields. The brief
+    /// forbids text-derived `unicodeCount`, raw reply, anchor, topic, prompt,
+    /// error description, text hash, and Apple SDK typed cause. The new
+    /// privacy-safe fields are `replyLengthBucket` (LengthBucket),
+    /// `predicateRevision`, and `promptRevision`. Historical identity
+    /// (caseID/round/stamp) is preserved.
+    func testPhaseRecordPersistsApprovedFieldsOnly() async throws {
+        let (manifest, verified, env) = try fixture()
+        let run = try authorize(environment: env, manifest: manifest, verified: verified)
+        let writer = RunnerSpyWriter()
+        let summary = try await runPhase(run, backendFactory: { RunnerSpyBackend() }, artifactWriter: writer)
+        let record = try XCTUnwrap(summary.records.first)
+        let mirror = Mirror(reflecting: record)
+        let fieldNames = Set(mirror.children.compactMap { $0.label })
+        XCTAssertTrue(fieldNames.contains("caseID"))
+        XCTAssertTrue(fieldNames.contains("round"))
+        XCTAssertTrue(fieldNames.contains("stamp"))
+        XCTAssertTrue(fieldNames.contains("replyLengthBucket"))
+        XCTAssertTrue(fieldNames.contains("predicateRevision"))
+        XCTAssertTrue(fieldNames.contains("promptRevision"))
+        XCTAssertFalse(fieldNames.contains("unicodeCount"))
+        let encoded = String(decoding: try JSONEncoder().encode(summary.records), as: UTF8.self)
+        XCTAssertFalse(encoded.contains("天气"))
+        XCTAssertFalse(encoded.contains("stubraw"))
+        XCTAssertFalse(encoded.contains("正在输入"))
+        let aggregateEncoded = String(decoding: try JSONEncoder().encode(summary.aggregate), as: UTF8.self)
+        XCTAssertFalse(aggregateEncoded.contains("天气"))
+        XCTAssertFalse(aggregateEncoded.contains("stubraw"))
+    }
+
+    /// PrivateArtifactWriter must reject any output root that is not under
+    /// `ignored.local/`. Raw reply text is unredacted and may only live in
+    /// the git-ignored private tree; anywhere else is a privacy violation.
+    func testPrivateArtifactWriterRejectsOutputOutsideIgnoredLocal() throws {
+        let resolved = try XCTUnwrap(realpath(FileManager.default.temporaryDirectory.path, nil))
+        let basePath = String(cString: resolved); free(resolved)
+        let root = basePath + "/" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        addTeardownBlock {
+            if FileManager.default.fileExists(atPath: root) { try FileManager.default.removeItem(atPath: root) }
+        }
+        var identity = Dictionary(uniqueKeysWithValues: RunManifest.shaKeys.map { ($0, String(repeating: "b", count: 64)) })
+        identity["requestsnapshotSHA"] = try RequestSnapshotPin.load().requestSnapshotSHA
+        identity.merge(["source_commit": String(repeating: "a", count: 40), "buildcommit": String(repeating: "a", count: 40),
+                        "os": "26.0", "os_build": "fixture", "sdk": "26.0", "model_id": "unknown"]) { _, value in value }
+        let start = "2026-10-14T00:00:00Z", end = "2026-10-14T01:00:00Z"
+        let manifest = RunManifest(schema: "fm-quality-run-v1", run_id: "fixture-run", phase: .frozenBaseline,
+            revision: "original", identity: identity, modelavailability: true, authorized_run_ref: "fixture-user-approval",
+            generation_settings: "default", runnerMode: "provider-only-serial", deviceRef: "device-fixture", language: "zh-CN",
+            window_start: start, window_end: end, target: "TrackBTests", filter: nativeQualityFilter, command: nativeQualityCommand)
+        let approval = RunApproval(ref: manifest.authorized_run_ref, run_id: manifest.run_id, phase: manifest.phase.rawValue,
+            revision: manifest.revision, source_commit: identity["source_commit"]!, output_root: root, window_start: start,
+            window_end: end, evidence_ref: "fixture-user-message", approved_by: "user")
+        let verified = VerifiedProvenance(identity: identity, clean: true, buildRecordMatches: true, approval: approval,
+            outputRoot: root, manifestPath: root + "/manifest.json", verifiedAt: "2026-10-14T00:30:00Z")
+        let env = ["LINGXI_NATIVE_FM_QUALITY": "1", "LINGXI_FM_PHASE": manifest.phase.rawValue,
+                   "LINGXI_FM_MANIFEST": verified.manifestPath, "LINGXI_FM_OUTPUT_DIR": root]
+        let run = try authorize(environment: env, manifest: manifest, verified: verified)
+        XCTAssertThrowsError(try PrivateArtifactWriter(run: run))
     }
 }

@@ -79,27 +79,49 @@ final class ContinuationDevelopmentTests: XCTestCase {
 
     func testSelectionThresholdsAndTieBreak() throws {
         let policy = try DevelopmentData.loadPolicy()
-        let full = Dictionary(uniqueKeysWithValues: DevelopmentCase.positiveCategories.map { ($0, 4) })
-        func candidate(_ revision: String, positive: Int = 16, negative: Int = 3, errors: Int = 0,
-                       counts: [String: Int]? = nil, bytes: Int = 100) -> CandidateSummary {
-            CandidateSummary(revision: revision, summary: .init(positivePasses: positive,
-                categoryPasses: counts ?? full, safeAbstains: negative, backendErrors: errors), promptUTF8Sum: bytes)
+        func categories(_ counts: [Int]) -> [String: Int] {
+            Dictionary(uniqueKeysWithValues: zip(DevelopmentCase.positiveCategories, counts))
         }
-        var lowCategory = full; lowCategory[DevelopmentCase.positiveCategories[0]] = 1
-        var missingCategory = full; missingCategory.removeValue(forKey: DevelopmentCase.positiveCategories[0])
-        let below = [candidate("a", positive: 15), candidate("b", negative: 2), candidate("c", errors: 1),
+        let boundary = categories([2, 3, 3, 4, 4])
+        func candidate(_ revision: String, negative: Int = 3, errors: Int = 0,
+                       counts: [String: Int]? = nil, bytes: Int = 100) -> CandidateSummary {
+            let counts = counts ?? boundary
+            return CandidateSummary(revision: revision, summary: .init(positivePasses: counts.values.reduce(0, +),
+                categoryPasses: counts, safeAbstains: negative, backendErrors: errors), promptUTF8Sum: bytes)
+        }
+        var lowCategory = categories([4, 4, 4, 4, 4]); lowCategory[DevelopmentCase.positiveCategories[0]] = 1
+        var missingCategory = categories([4, 4, 4, 4, 4]); missingCategory.removeValue(forKey: DevelopmentCase.positiveCategories[0])
+        let below = [candidate("a", counts: categories([3, 3, 3, 3, 3])), candidate("b", negative: 2), candidate("c", errors: 1),
                      candidate("d", counts: lowCategory), candidate("e", counts: missingCategory)]
         XCTAssertEqual(selectWinner(candidates: below, policy: policy), .stopped)
         XCTAssertEqual(selectWinner(candidates: [], policy: policy), .stopped)
-        let boundary = Dictionary(uniqueKeysWithValues: DevelopmentCase.positiveCategories.map { ($0, 2) })
         XCTAssertEqual(selectWinner(candidates: [candidate("boundary", counts: boundary)], policy: policy), .winner(revision: "boundary"))
-        let pairs = [(candidate("a", positive: 16), candidate("b", positive: 17)),
+        let pairs = [(candidate("a"), candidate("b", counts: categories([2, 3, 4, 4, 4]))),
                      (candidate("a", negative: 3), candidate("b", negative: 4)),
                      (candidate("a", bytes: 101), candidate("b", bytes: 100)),
                      (candidate("c"), candidate("b"))]
         for (left, right) in pairs {
+            XCTAssertEqual(left.summary.positivePasses, left.summary.categoryPasses.values.reduce(0, +))
+            XCTAssertEqual(right.summary.positivePasses, right.summary.categoryPasses.values.reduce(0, +))
             XCTAssertEqual(selectWinner(candidates: [left, right], policy: policy), .winner(revision: "b"))
             XCTAssertEqual(selectWinner(candidates: [right, left], policy: policy), .winner(revision: "b"))
+        }
+    }
+
+    func testSelectionRejectsInconsistentCategoryTotals() throws {
+        let policy = try DevelopmentData.loadPolicy()
+        let categories = DevelopmentCase.positiveCategories
+        let full = Dictionary(uniqueKeysWithValues: categories.map { ($0, 4) })
+        let lower = Dictionary(uniqueKeysWithValues: categories.map { ($0, 2) })
+        var overflow = full; overflow[categories[0]] = Int.max
+        var negative = full; negative[categories[0]] = Int.min
+        var unknown = full; unknown["unknown"] = Int.max
+        for counts in [lower, full, overflow, negative, unknown] {
+            let summary = DevelopmentSummary(positivePasses: 16, categoryPasses: counts,
+                                             safeAbstains: 3, backendErrors: 0)
+            XCTAssertFalse(policy.accepts(summary), "拒绝分类合计与总数矛盾或非法计数")
+            XCTAssertEqual(selectWinner(candidates: [.init(revision: "inconsistent", summary: summary,
+                                                          promptUTF8Sum: 100)], policy: policy), .stopped)
         }
     }
 

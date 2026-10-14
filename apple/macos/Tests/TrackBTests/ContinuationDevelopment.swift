@@ -147,11 +147,15 @@ struct SelectionPolicy: Decodable, Sendable {
         }
     }
     func accepts(_ summary: DevelopmentSummary) -> Bool {
-        summary.backendErrors == thresholds.maximumBackendErrors &&
-        (thresholds.positivePasses...20).contains(summary.positivePasses) &&
-        (thresholds.negativePasses...4).contains(summary.safeAbstains) &&
-        Set(summary.categoryPasses.keys) == Set(DevelopmentCase.positiveCategories) &&
-        summary.categoryPasses.values.allSatisfy { (thresholds.minimumPositivePerCategory...4).contains($0) }
+        guard summary.backendErrors == thresholds.maximumBackendErrors,
+              (thresholds.positivePasses...20).contains(summary.positivePasses),
+              (thresholds.negativePasses...4).contains(summary.safeAbstains),
+              Set(summary.categoryPasses.keys) == Set(DevelopmentCase.positiveCategories),
+              summary.categoryPasses.values.allSatisfy({ (thresholds.minimumPositivePerCategory...4).contains($0) }) else {
+            return false
+        }
+        // 固定五类且各类计数已限定为 2...4；求和最多 20，不会溢出。
+        return summary.categoryPasses.values.reduce(0, +) == summary.positivePasses
     }
 }
 

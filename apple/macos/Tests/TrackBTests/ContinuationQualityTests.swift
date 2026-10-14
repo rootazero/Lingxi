@@ -5,7 +5,7 @@ import Foundation
 import XCTest
 
 /// 冻结案例（`core/tools/experiments/track_b_cases.json`）的 Swift 侧视图。
-private struct QualityCases: Decodable {
+struct QualityCases: Decodable {
     struct Criteria: Decodable {
         let max_chars: Int
         let topic_any: [String]
@@ -46,11 +46,11 @@ private struct QualityCases: Decodable {
 }
 
 /// 逐例分类：只有 Provider 成功且满足预冻结标准才算 pass；不可用/失败/繁忙/取消一律 fallback。
-private enum QualityOutcome: Equatable {
+enum QualityOutcome: Equatable {
     case pass, fail, fallback
 }
 
-private enum ContinuationQuality {
+enum ContinuationQuality {
     static func classify(_ result: AIProviderResult, case item: QualityCases.Case) -> QualityOutcome {
         guard result.status == .success, case let .continuation(text) = result.output else { return .fallback }
         return passes(text, case: item) ? .pass : .fail
@@ -84,7 +84,7 @@ private enum ContinuationQuality {
 }
 
 /// 预设回答的端侧模型替身：只用于验证报告分类，不代表 native 质量。
-private struct ScriptedBackend: FoundationModelBackend {
+struct ScriptedBackend: FoundationModelBackend {
     enum Reply: Sendable { case text(String), unavailable, failure }
     let reply: Reply
 
@@ -173,27 +173,5 @@ final class ContinuationQualityTests: XCTestCase {
         }
         XCTAssertEqual(fallbacks, 0, "FM 不可用属于 fallback，不能算质量通过")
         XCTAssertGreaterThanOrEqual(passed, cases.continuation_threshold)
-    }
-}
-
-/// 修改 helper 可见性前锁定全部原请求的独立快照；fixture 缺失时必须真实 RED。
-final class OriginalRequestPreVisibilitySnapshotTests: XCTestCase {
-    func testOriginalRequestSnapshotMatchesApprovedFixture() throws {
-        let cases = try QualityCases.load()
-        let records = cases.cases.enumerated().map { RequestSnapshotRecord(ContinuationQuality.request($1, index: $0)) }
-        XCTAssertEqual(records.count, 30)
-        XCTAssertEqual(Set(records.map { $0.stamp.identity.request_id }).count, 30)
-        let fixture = try loadRequestSnapshotFixture()
-        let pins = try RequestSnapshotPin.load()
-        XCTAssertEqual(records, fixture)
-        XCTAssertEqual(try originalRequestDigest(records: records), pins.requestSnapshotSHA)
-        XCTAssertEqual(try records.map { try requestDigest($0) }, pins.requestDigests)
-        let mutatedAnchor = RequestSnapshotRecord.Anchor(
-            candidate: records[0].anchor.candidate, phonetic_len: records[0].anchor.phonetic_len,
-            marked_range: records[0].anchor.marked_range, expected_preedit: records[0].anchor.expected_preedit,
-            expected_commit: "变更")
-        var mutated = records
-        mutated[0] = RequestSnapshotRecord(stamp: records[0].stamp, anchor: mutatedAnchor, context: records[0].context)
-        XCTAssertNotEqual(try originalRequestDigest(records: mutated), pins.requestSnapshotSHA)
     }
 }

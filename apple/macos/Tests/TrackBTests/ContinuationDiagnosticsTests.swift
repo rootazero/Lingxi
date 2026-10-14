@@ -92,4 +92,265 @@ final class ContinuationDiagnosticsTests: XCTestCase {
         let value = await observer.snapshot()
         XCTAssertEqual(value, BackendObservation(availability: true, returnedReply: "天气", threw: false))
     }
+
+    /// BackendReturn must distinguish throw from trimmed-empty from nonempty;
+    /// `enteredRespond` must follow wrapper entry, not errorCode;
+    /// `parseRejected`/`parserAccepted` must agree; length buckets are derived
+    /// from trimmed text without persisting the raw.
+    func testBackendReturnSeparatesThrowFromTrimmedEmptyAndNonempty() async throws {
+        let item = try XCTUnwrap(QualityCases.load().cases.first)
+
+        // Throw: backend throws, no reply returned.
+        do {
+            let observer = BackendObservationActor()
+            let provider = AppleFoundationModelsProvider(
+                backend: ObservedFoundationModelBackend(backend: ScriptedBackend(reply: .failure), observation: observer),
+                slot: LocalModelSlot())
+            _ = await provider.continueText(ContinuationQuality.request(item, index: 0))
+            let observed = await observer.snapshot()
+            XCTAssertEqual(observed.backendReturn, .threw)
+            XCTAssertTrue(observed.enteredRespond)
+            XCTAssertTrue(observed.threw)
+            XCTAssertNil(observed.returnedReply)
+            XCTAssertEqual(observed.parseRejected, .notAttempted)
+            XCTAssertEqual(observed.parserAccepted, .notObserved)
+            XCTAssertEqual(observed.scalarBucket, .notObserved)
+            XCTAssertEqual(observed.graphemeBucket, .notObserved)
+            XCTAssertEqual(observed.utf8Bucket, .notObserved)
+        }
+
+        // Trimmed-empty: " \n" returned.
+        do {
+            let observer = BackendObservationActor()
+            let provider = AppleFoundationModelsProvider(
+                backend: ObservedFoundationModelBackend(backend: ScriptedBackend(reply: .text(" \n")), observation: observer),
+                slot: LocalModelSlot())
+            _ = await provider.continueText(ContinuationQuality.request(item, index: 0))
+            let observed = await observer.snapshot()
+            XCTAssertEqual(observed.backendReturn, .emptyAfterTrim)
+            XCTAssertTrue(observed.enteredRespond)
+            XCTAssertFalse(observed.threw)
+            XCTAssertEqual(observed.returnedReply, " \n")
+            XCTAssertEqual(observed.parseRejected, .empty)
+            XCTAssertEqual(observed.parserAccepted, .no)
+            XCTAssertEqual(observed.scalarBucket, .zero)
+            XCTAssertEqual(observed.graphemeBucket, .zero)
+            XCTAssertEqual(observed.utf8Bucket, .zero)
+        }
+
+        // Nonempty after trim: "天气" returned.
+        do {
+            let observer = BackendObservationActor()
+            let provider = AppleFoundationModelsProvider(
+                backend: ObservedFoundationModelBackend(backend: ScriptedBackend(reply: .text("天气")), observation: observer),
+                slot: LocalModelSlot())
+            _ = await provider.continueText(ContinuationQuality.request(item, index: 0))
+            let observed = await observer.snapshot()
+            XCTAssertEqual(observed.backendReturn, .nonemptyAfterTrim)
+            XCTAssertTrue(observed.enteredRespond)
+            XCTAssertFalse(observed.threw)
+            XCTAssertEqual(observed.returnedReply, "天气")
+            XCTAssertEqual(observed.parseRejected, .accepted)
+            XCTAssertEqual(observed.parserAccepted, .yes)
+            XCTAssertEqual(observed.scalarBucket, .low)
+            XCTAssertEqual(observed.graphemeBucket, .low)
+            XCTAssertEqual(observed.utf8Bucket, .low)
+        }
+    }
+
+    /// `notCalled`, `unavailable`, `cancelled`, parse-not-attempted must not be
+    /// inferred from error code or length; unknown length is never encoded as
+    /// the zero bucket.
+    func testObservationStatesRemainUnknownWhenNoRespondOrParse() async throws {
+        let item = try XCTUnwrap(QualityCases.load().cases.first)
+
+        // notCalled: never invoked the observer.
+        do {
+            let observer = BackendObservationActor()
+            let observed = await observer.snapshot()
+            XCTAssertEqual(observed.backendReturn, .notCalled)
+            XCTAssertFalse(observed.enteredRespond)
+            XCTAssertEqual(observed.availabilityState, .notObserved)
+            XCTAssertEqual(observed.parseRejected, .notAttempted)
+            XCTAssertEqual(observed.parserAccepted, .notObserved)
+            XCTAssertEqual(observed.scalarBucket, .notObserved)
+            XCTAssertEqual(observed.graphemeBucket, .notObserved)
+            XCTAssertEqual(observed.utf8Bucket, .notObserved)
+        }
+
+        // unavailable: isAvailable() returns false, respond never entered.
+        do {
+            let observer = BackendObservationActor()
+            let provider = AppleFoundationModelsProvider(
+                backend: ObservedFoundationModelBackend(backend: ScriptedBackend(reply: .unavailable), observation: observer),
+                slot: LocalModelSlot())
+            _ = await provider.continueText(ContinuationQuality.request(item, index: 0))
+            let observed = await observer.snapshot()
+            XCTAssertEqual(observed.availabilityState, .unavailable)
+            XCTAssertFalse(observed.enteredRespond)
+            XCTAssertEqual(observed.backendReturn, .notCalled)
+            XCTAssertEqual(observed.parseRejected, .notAttempted)
+            XCTAssertEqual(observed.parserAccepted, .notObserved)
+            XCTAssertEqual(observed.scalarBucket, .notObserved)
+            XCTAssertEqual(observed.graphemeBucket, .notObserved)
+            XCTAssertEqual(observed.utf8Bucket, .notObserved)
+        }
+
+        // cancelled: tombstone placed before continueText, respond never entered.
+        do {
+            let observer = BackendObservationActor()
+            let provider = AppleFoundationModelsProvider(
+                backend: ObservedFoundationModelBackend(backend: ScriptedBackend(reply: .text("天气")), observation: observer),
+                slot: LocalModelSlot())
+            let request = ContinuationQuality.request(item, index: 0)
+            await provider.cancel(request.stamp)
+            let result = await provider.continueText(request)
+            let observed = await observer.snapshot()
+            XCTAssertEqual(result.status, .cancelled)
+            XCTAssertEqual(result.error_code, AIErrorCode.cancelled.rawValue)
+            XCTAssertEqual(observed.backendReturn, .notCalled)
+            XCTAssertFalse(observed.enteredRespond)
+            XCTAssertEqual(observed.parseRejected, .notAttempted)
+            XCTAssertEqual(observed.parserAccepted, .notObserved)
+            XCTAssertEqual(observed.scalarBucket, .notObserved)
+            XCTAssertEqual(observed.graphemeBucket, .notObserved)
+            XCTAssertEqual(observed.utf8Bucket, .notObserved)
+        }
+    }
+
+    /// Scalar, grapheme and UTF-8 buckets must be computed against the trimmed
+    /// reply, use the fixed bin boundaries (0 / 1–12 / >12 and 0 / 1–4096 /
+    /// >4096), and distinguish 4096 from 4097 UTF-8 bytes.
+    func testLengthBucketsUseTrimmedScalarGraphemeAndUTF8Boundaries() async throws {
+        let item = try XCTUnwrap(QualityCases.load().cases.first)
+
+        // 4096 UTF-8 bytes is accepted; UTF-8 bucket is "low" (1–4096).
+        do {
+            let text = String(repeating: "A", count: 4096)
+            XCTAssertEqual(text.utf8.count, 4096)
+            let observer = BackendObservationActor()
+            let provider = AppleFoundationModelsProvider(
+                backend: ObservedFoundationModelBackend(backend: ScriptedBackend(reply: .text(text)), observation: observer),
+                slot: LocalModelSlot())
+            _ = await provider.continueText(ContinuationQuality.request(item, index: 0))
+            let observed = await observer.snapshot()
+            XCTAssertEqual(observed.backendReturn, .nonemptyAfterTrim)
+            XCTAssertEqual(observed.parseRejected, .accepted)
+            XCTAssertEqual(observed.parserAccepted, .yes)
+            XCTAssertEqual(observed.utf8Bucket, .low)
+            XCTAssertEqual(observed.scalarBucket, .high)
+            XCTAssertEqual(observed.graphemeBucket, .high)
+        }
+
+        // 4097 UTF-8 bytes is over4096Bytes; UTF-8 bucket is "high".
+        do {
+            let text = String(repeating: "A", count: 4097)
+            XCTAssertEqual(text.utf8.count, 4097)
+            let observer = BackendObservationActor()
+            let provider = AppleFoundationModelsProvider(
+                backend: ObservedFoundationModelBackend(backend: ScriptedBackend(reply: .text(text)), observation: observer),
+                slot: LocalModelSlot())
+            _ = await provider.continueText(ContinuationQuality.request(item, index: 0))
+            let observed = await observer.snapshot()
+            XCTAssertEqual(observed.backendReturn, .nonemptyAfterTrim)
+            XCTAssertEqual(observed.parseRejected, .over4096Bytes)
+            XCTAssertEqual(observed.parserAccepted, .no)
+            XCTAssertEqual(observed.utf8Bucket, .high)
+            XCTAssertEqual(observed.scalarBucket, .high)
+            XCTAssertEqual(observed.graphemeBucket, .high)
+        }
+
+        // Combining sequence "e" + U+0301: 1 grapheme, 2 scalars, 3 UTF-8 bytes.
+        do {
+            let text = "e\u{0301}"
+            XCTAssertEqual(text.unicodeScalars.count, 2)
+            XCTAssertEqual(text.count, 1)
+            XCTAssertEqual(text.utf8.count, 3)
+            let observer = BackendObservationActor()
+            let provider = AppleFoundationModelsProvider(
+                backend: ObservedFoundationModelBackend(backend: ScriptedBackend(reply: .text(text)), observation: observer),
+                slot: LocalModelSlot())
+            _ = await provider.continueText(ContinuationQuality.request(item, index: 0))
+            let observed = await observer.snapshot()
+            XCTAssertEqual(observed.backendReturn, .nonemptyAfterTrim)
+            XCTAssertEqual(observed.parseRejected, .accepted)
+            XCTAssertEqual(observed.scalarBucket, .low)
+            XCTAssertEqual(observed.graphemeBucket, .low)
+            XCTAssertEqual(observed.utf8Bucket, .low)
+        }
+
+        // 13 scalars / 13 graphemes: scalar and grapheme buckets both "high" (boundary >12).
+        do {
+            let text = String(repeating: "a", count: 13)
+            XCTAssertEqual(text.unicodeScalars.count, 13)
+            XCTAssertEqual(text.count, 13)
+            let observer = BackendObservationActor()
+            let provider = AppleFoundationModelsProvider(
+                backend: ObservedFoundationModelBackend(backend: ScriptedBackend(reply: .text(text)), observation: observer),
+                slot: LocalModelSlot())
+            _ = await provider.continueText(ContinuationQuality.request(item, index: 0))
+            let observed = await observer.snapshot()
+            XCTAssertEqual(observed.scalarBucket, .high)
+            XCTAssertEqual(observed.graphemeBucket, .high)
+        }
+    }
+
+    /// `parseRejected` and `parserAccepted` must remain consistent:
+    /// accepted ↔ yes; empty/over4096Bytes ↔ no; notAttempted ↔ notObserved.
+    func testParserAcceptanceIsConsistentWithParseRejected() async throws {
+        let item = try XCTUnwrap(QualityCases.load().cases.first)
+
+        func check(observed: BackendObservation) {
+            switch observed.parseRejected {
+            case .accepted:
+                XCTAssertEqual(observed.parserAccepted, .yes)
+            case .empty, .over4096Bytes:
+                XCTAssertEqual(observed.parserAccepted, .no)
+            case .notAttempted:
+                XCTAssertEqual(observed.parserAccepted, .notObserved)
+            }
+        }
+
+        // accepted ↔ yes
+        do {
+            let observer = BackendObservationActor()
+            let provider = AppleFoundationModelsProvider(
+                backend: ObservedFoundationModelBackend(backend: ScriptedBackend(reply: .text("天气")), observation: observer),
+                slot: LocalModelSlot())
+            _ = await provider.continueText(ContinuationQuality.request(item, index: 0))
+            check(observed: await observer.snapshot())
+        }
+        // empty ↔ no
+        do {
+            let observer = BackendObservationActor()
+            let provider = AppleFoundationModelsProvider(
+                backend: ObservedFoundationModelBackend(backend: ScriptedBackend(reply: .text(" \n")), observation: observer),
+                slot: LocalModelSlot())
+            _ = await provider.continueText(ContinuationQuality.request(item, index: 0))
+            check(observed: await observer.snapshot())
+        }
+        // over4096Bytes ↔ no
+        do {
+            let observer = BackendObservationActor()
+            let provider = AppleFoundationModelsProvider(
+                backend: ObservedFoundationModelBackend(backend: ScriptedBackend(reply: .text(String(repeating: "A", count: 4097))), observation: observer),
+                slot: LocalModelSlot())
+            _ = await provider.continueText(ContinuationQuality.request(item, index: 0))
+            check(observed: await observer.snapshot())
+        }
+        // notAttempted ↔ notObserved (no call)
+        do {
+            let observer = BackendObservationActor()
+            check(observed: await observer.snapshot())
+        }
+        // notAttempted ↔ notObserved (threw)
+        do {
+            let observer = BackendObservationActor()
+            let provider = AppleFoundationModelsProvider(
+                backend: ObservedFoundationModelBackend(backend: ScriptedBackend(reply: .failure), observation: observer),
+                slot: LocalModelSlot())
+            _ = await provider.continueText(ContinuationQuality.request(item, index: 0))
+            check(observed: await observer.snapshot())
+        }
+    }
 }

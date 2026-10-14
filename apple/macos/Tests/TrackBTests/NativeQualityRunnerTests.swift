@@ -1,0 +1,254 @@
+import AIHostBridge
+@testable import AIProvider
+import Darwin
+import Foundation
+import XCTest
+
+actor RunnerSpyBackend: FoundationModelBackend {
+    var calls = 0
+    var received: [String] = []
+    let reply: ScriptedBackend.Reply
+    init(_ reply: ScriptedBackend.Reply = .text("天气")) { self.reply = reply }
+    func isAvailable() async -> Bool { if case .unavailable = reply { return false }; return true }
+    func respond(instructions: String, prompt: String) async throws -> String {
+        calls += 1; received = [instructions, prompt]
+        if case let .text(text) = reply { return text }
+        throw RunnerBlocked.backend
+    }
+}
+
+actor RunnerFactorySpy {
+    var calls = 0
+    func make() -> any FoundationModelBackend { calls += 1; return RunnerSpyBackend() }
+}
+
+actor RunnerSpyWriter: ArtifactWriter {
+    var writes = 0
+    var cleanups = 0
+    let failWrite: Bool
+    let failCleanup: Bool
+    init(failWrite: Bool = false, failCleanup: Bool = false) {
+        self.failWrite = failWrite; self.failCleanup = failCleanup
+    }
+    func writeReply(_ reply: String, caseID: String, round: Int) async throws {
+        writes += 1
+        if failWrite { throw RunnerBlocked.artifact }
+    }
+    func removeRawReplies() async throws {
+        cleanups += 1
+        if failCleanup { throw RunnerBlocked.cleanup }
+    }
+}
+
+final class NativeQualityRunnerTests: XCTestCase {
+    func fixture() throws -> (RunManifest, VerifiedProvenance, [String: String]) {
+        let resolved = try XCTUnwrap(realpath(FileManager.default.temporaryDirectory.path, nil))
+        let basePath = String(cString: resolved); free(resolved)
+        let root = basePath + "/" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        addTeardownBlock {
+            if FileManager.default.fileExists(atPath: root) { try FileManager.default.removeItem(atPath: root) }
+        }
+        var identity = Dictionary(uniqueKeysWithValues: RunManifest.shaKeys.map { ($0, String(repeating: "b", count: 64)) })
+        identity["requestsnapshotSHA"] = try RequestSnapshotPin.load().requestSnapshotSHA
+        identity.merge(["source_commit": String(repeating: "a", count: 40), "buildcommit": String(repeating: "a", count: 40),
+                        "os": "26.0", "os_build": "fixture", "sdk": "26.0", "model_id": "unknown"]) { _, value in value }
+        let start = "2026-10-14T00:00:00Z", end = "2026-10-14T01:00:00Z"
+        let manifest = RunManifest(schema: "fm-quality-run-v1", run_id: "fixture-run", phase: .frozenBaseline,
+            revision: "original", identity: identity, modelavailability: true, authorized_run_ref: "fixture-user-approval",
+            generation_settings: "default", runnerMode: "provider-only-serial", deviceRef: "device-fixture", language: "zh-CN",
+            window_start: start, window_end: end, target: "TrackBTests", filter: nativeQualityFilter, command: nativeQualityCommand)
+        let approval = RunApproval(ref: manifest.authorized_run_ref, run_id: manifest.run_id, phase: manifest.phase.rawValue,
+            revision: manifest.revision, source_commit: identity["source_commit"]!, output_root: root, window_start: start,
+            window_end: end, evidence_ref: "fixture-user-message", approved_by: "user")
+        let verified = VerifiedProvenance(identity: identity, clean: true, buildRecordMatches: true, approval: approval,
+            outputRoot: root, manifestPath: root + "/manifest.json", verifiedAt: "2026-10-14T00:30:00Z")
+        let env = ["LINGXI_NATIVE_FM_QUALITY": "1", "LINGXI_FM_PHASE": manifest.phase.rawValue,
+                   "LINGXI_FM_MANIFEST": verified.manifestPath, "LINGXI_FM_OUTPUT_DIR": root]
+        return (manifest, verified, env)
+    }
+
+    func testAuthorizationRejectsBeforeBackendFactory() async throws {
+        let (manifest, verified, env) = try fixture()
+        let factory = RunnerFactorySpy()
+        let writer = RunnerSpyWriter()
+        func denied(_ badEnv: [String: String], _ badManifest: RunManifest, _ facts: VerifiedProvenance) async {
+            do {
+                let run = try authorize(environment: badEnv, manifest: badManifest, verified: facts)
+                _ = try await runPhase(run, backendFactory: { await factory.make() }, artifactWriter: writer)
+                XCTFail("必须拒绝授权")
+            } catch {}
+        }
+        for key in ["LINGXI_NATIVE_FM_QUALITY", "LINGXI_FM_PHASE", "LINGXI_FM_MANIFEST", "LINGXI_FM_OUTPUT_DIR"] {
+            var bad = env; bad[key] = "conflict"
+            XCTAssertThrowsError(try authorize(environment: bad, manifest: manifest, verified: verified))
+            await denied(bad, manifest, verified)
+        }
+        var missing = manifest; missing.authorized_run_ref = ""
+        XCTAssertThrowsError(try authorize(environment: env, manifest: missing, verified: verified))
+        await denied(env, missing, verified)
+        var wrong = manifest; wrong.identity["source_commit"] = String(repeating: "c", count: 40)
+        XCTAssertThrowsError(try authorize(environment: env, manifest: wrong, verified: verified))
+        await denied(env, wrong, verified)
+        var forged = verified; forged.approval = nil
+        XCTAssertThrowsError(try authorize(environment: env, manifest: manifest, verified: forged))
+        await denied(env, manifest, forged)
+        let calls = await factory.calls
+        XCTAssertEqual(calls, 0)
+    }
+
+    func testBackendChecksProductionAndCallsBaseOnce() async throws {
+        let base = RunnerSpyBackend()
+        let production = PromptSpec(revision: "original", instructions: "原", body: "正文")
+        let replacement = PromptSpec(revision: "candidate", instructions: "新", body: "候选正文")
+        let backend = ExperimentBackend(base: base, expectedProduction: production,
+                                        replacement: replacement, observation: BackendObservationActor())
+        do { _ = try await backend.respond(instructions: "错误", prompt: production.body); XCTFail("应拒绝") }
+        catch {}
+        do { _ = try await backend.respond(instructions: production.instructions, prompt: "错误正文"); XCTFail("应拒绝") }
+        catch { XCTAssertEqual(error as? RunnerBlocked, .productionMismatch) }
+        var calls = await base.calls; XCTAssertEqual(calls, 0)
+        _ = try await backend.respond(instructions: production.instructions, prompt: production.body)
+        calls = await base.calls; XCTAssertEqual(calls, 1)
+        let received = await base.received; XCTAssertEqual(received, [replacement.instructions, replacement.body])
+        let plain = ExperimentBackend(base: base, expectedProduction: production,
+                                     replacement: nil, observation: BackendObservationActor())
+        _ = try await plain.respond(instructions: production.instructions, prompt: production.body)
+        let plainReceived = await base.received; XCTAssertEqual(plainReceived, [production.instructions, production.body])
+        let totalCalls = await base.calls; XCTAssertEqual(totalCalls, 2)
+    }
+
+    func testMetadataCannotBeClaimedByEnvironment() throws {
+        let (manifest, verified, env) = try fixture()
+        for key in RunManifest.shaKeys + ["os", "os_build", "sdk", "source_commit", "buildcommit", "headerSHA"] {
+            var changed = manifest; changed.identity[key] = "unknown"
+            var claimed = env; claimed[key] = manifest.identity[key]
+            XCTAssertThrowsError(try authorize(environment: claimed, manifest: changed, verified: verified), key)
+        }
+        var missing = manifest; missing.identity.removeValue(forKey: "dev_raw_SHA")
+        XCTAssertThrowsError(try authorize(environment: env, manifest: missing, verified: verified))
+        var dirty = verified; dirty.clean = false
+        XCTAssertThrowsError(try authorize(environment: env, manifest: manifest, verified: dirty))
+        var build = verified; build.buildRecordMatches = false
+        XCTAssertThrowsError(try authorize(environment: env, manifest: manifest, verified: build))
+        var metadata = verified; metadata.identity["sdk"] = "different"
+        XCTAssertThrowsError(try authorize(environment: env, manifest: manifest, verified: metadata))
+        _ = try authorize(environment: env, manifest: manifest, verified: verified)
+    }
+
+    func testDevelopmentBaselineAndCandidatesUseOneSerialCallEach() async throws {
+        let (original, facts, originalEnv) = try fixture()
+        for revision in ["original", "continuation-prefix-v1", "continuation-columns-v1"] {
+            var manifest = original
+            manifest.phase = revision == "original" ? .devBaseline : .devCandidate
+            manifest.revision = revision
+            var verified = facts
+            verified.approval = RunApproval(ref: manifest.authorized_run_ref, run_id: manifest.run_id,
+                phase: manifest.phase.rawValue, revision: revision, source_commit: manifest.identity["source_commit"]!,
+                output_root: facts.outputRoot, window_start: manifest.window_start, window_end: manifest.window_end,
+                evidence_ref: "fixture-user-message", approved_by: "user")
+            var env = originalEnv; env["LINGXI_FM_PHASE"] = manifest.phase.rawValue
+            let run = try authorize(environment: env, manifest: manifest, verified: verified)
+            let factory = RunnerFactorySpy(), writer = RunnerSpyWriter()
+            let summary = try await runPhase(run, backendFactory: { await factory.make() }, artifactWriter: writer)
+            XCTAssertTrue(summary.complete)
+            XCTAssertEqual(summary.calls, 24)
+            XCTAssertEqual(summary.aggregate.cases, 24)
+            let factoryCalls = await factory.calls
+            XCTAssertEqual(factoryCalls, 24)
+            XCTAssertEqual(summary.records.count, 24)
+            XCTAssertTrue(summary.records.allSatisfy { $0.round == 1 })
+            let encoded = String(decoding: try JSONEncoder().encode(summary.records), as: UTF8.self)
+            XCTAssertFalse(encoded.contains("stubraw"))
+            XCTAssertFalse(encoded.contains("正在输入"))
+        }
+    }
+
+    func testFactoryThrowAndCancellationAlwaysCleanup() async throws {
+        let (manifest, verified, env) = try fixture()
+        let run = try authorize(environment: env, manifest: manifest, verified: verified)
+        let writer = RunnerSpyWriter()
+        do {
+            _ = try await runPhase(run, backendFactory: { throw RunnerBlocked.backend }, artifactWriter: writer)
+            XCTFail("factory throw")
+        } catch let failure as PhaseExecutionFailure {
+            XCTAssertTrue(failure.summary.blocked); XCTAssertFalse(failure.summary.complete)
+            XCTAssertEqual(failure.summary.calls, 0)
+        }
+        let cleaned = await writer.cleanups; XCTAssertEqual(cleaned, 1)
+        let secondWriter = RunnerSpyWriter()
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await runPhase(run, backendFactory: { RunnerSpyBackend() }, artifactWriter: secondWriter)
+        }
+        do { _ = try await task.value; XCTFail("cancelled run") }
+        catch let failure as PhaseExecutionFailure { XCTAssertTrue(failure.summary.blocked); XCTAssertEqual(failure.summary.calls, 0) }
+        let secondCleaned = await secondWriter.cleanups; XCTAssertEqual(secondCleaned, 1)
+    }
+
+    func testRawSymlinkCleanupIsBlockedAndDoesNotTouchTarget() async throws {
+        let (manifest, verified, env) = try fixture()
+        let run = try authorize(environment: env, manifest: manifest, verified: verified)
+        let writer = try PrivateArtifactWriter(run: run)
+        let target = verified.outputRoot + "/target.txt"
+        try Data("stubraw".utf8).write(to: URL(fileURLWithPath: target))
+        let link = verified.outputRoot + "/" + manifest.run_id + "/C01-1.raw"
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: target)
+        do { try await writer.removeRawReplies(); XCTFail("symlink cleanup") }
+        catch { XCTAssertEqual(error as? RunnerBlocked, .cleanup) }
+        XCTAssertEqual(try String(contentsOfFile: target, encoding: .utf8), "stubraw")
+        XCTAssertThrowsError(try PrivateArtifactWriter(run: run))
+    }
+
+    func testArtifactPermissionsCleanupAndResidualBlock() async throws {
+        let (manifest, verified, env) = try fixture()
+        let run = try authorize(environment: env, manifest: manifest, verified: verified)
+        defer { do { try FileManager.default.removeItem(atPath: verified.outputRoot) } catch { XCTFail("fixture cleanup") } }
+        let writer = try PrivateArtifactWriter(run: run)
+        try await writer.writeReply("合成回答", caseID: "C01", round: 1)
+        let dir = verified.outputRoot + "/" + manifest.run_id
+        let raw = dir + "/C01-1.raw"
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: dir)[.posixPermissions] as? Int, 0o700)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: raw)[.posixPermissions] as? Int, 0o600)
+        do { try await writer.writeReply("覆盖", caseID: "C01", round: 1); XCTFail("overwrite") } catch {}
+        try await writer.removeRawReplies()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: raw))
+        XCTAssertThrowsError(try PrivateArtifactWriter(run: run))
+        // 模拟 kill 遗留：再次访问必须清理受控 raw 后 blocked，不续跑。
+        try Data("遗留".utf8).write(to: URL(fileURLWithPath: raw))
+        XCTAssertThrowsError(try PrivateArtifactWriter(run: run))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: raw))
+        try FileManager.default.createSymbolicLink(atPath: raw, withDestinationPath: "/tmp")
+        XCTAssertThrowsError(try PrivateArtifactWriter(run: run))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: raw))
+    }
+
+    func testInjectedLifecycleSuccessFailureThrowAndCleanupBlocked() async throws {
+        let (manifest, verified, env) = try fixture()
+        let run = try authorize(environment: env, manifest: manifest, verified: verified)
+        for reply in [ScriptedBackend.Reply.text("天气"), .failure, .unavailable] {
+            let writer = RunnerSpyWriter()
+            let summary = try await runPhase(run, backendFactory: { RunnerSpyBackend(reply) }, artifactWriter: writer)
+            let cleaned = await writer.cleanups; XCTAssertEqual(cleaned, 1)
+            XCTAssertEqual(summary.complete, !summary.blocked)
+            if case .unavailable = reply { XCTAssertEqual(summary.calls, 0); XCTAssertTrue(summary.blocked) }
+            else { XCTAssertEqual(summary.calls, 30) }
+        }
+        for (writeFailure, cleanupFailure) in [(true, false), (false, true), (true, true)] {
+            let writer = RunnerSpyWriter(failWrite: writeFailure, failCleanup: cleanupFailure)
+            do { _ = try await runPhase(run, backendFactory: { RunnerSpyBackend() }, artifactWriter: writer); XCTFail("必须抛错") }
+            catch {
+                let failure = try XCTUnwrap(error as? PhaseExecutionFailure)
+                XCTAssertTrue(failure.summary.blocked)
+                XCTAssertFalse(failure.summary.complete)
+                XCTAssertGreaterThan(failure.summary.aggregate.cases, 0)
+                if cleanupFailure { XCTAssertEqual(failure.cause, .cleanup) }
+            }
+            let cleaned = await writer.cleanups; XCTAssertEqual(cleaned, 1)
+        }
+        let writer = RunnerSpyWriter()
+        do { _ = try await runPhase(run, backendFactory: { throw RunnerBlocked.backend }, artifactWriter: writer); XCTFail("factory throw") }
+        catch {}
+        let cleaned = await writer.cleanups; XCTAssertEqual(cleaned, 1)
+    }
+}

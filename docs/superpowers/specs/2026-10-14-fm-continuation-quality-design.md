@@ -1,9 +1,9 @@
 # Apple Foundation Models Continuation 质量补充设计
 
 - 日期：2026-10-14。
-- 状态：补充设计草案；已同意的诊断→通用 prompt→必要时核验 SDK 并调整生成设置范围，不等于本文件或完整实施计划已获批准。
+- 状态：用户已批准完整设计；进入实施计划编写。范围和合成评测原始回答暂存例外已获同意；实施计划尚待批准。
 - 关联设计：`docs/superpowers/specs/2026-10-12-macos-track-bc-contract-design.md`、`docs/superpowers/specs/2026-10-13-macos-track-bc-ai-design.md`。
-- 本文件尚未批准；仅记录范围与隐私例外的同意，未授权实施、native 调用或合入 main。
+- 设计批准不等于实施计划、native 调用或合入 main 已获批准；先完成并确认计划，再进入隔离实施。
 
 ## 1. 意图、证据与假设
 
@@ -29,17 +29,17 @@
 
 首测前固定：案例文件两种 SHA、代码 commit、测试 target/命令、完整 OS/build 身份、SDK/FoundationModels 可用性、prompt/schema revision、生成设置、语言/区域与模型 availability。Apple 未公开精确模型 ID 时记录 `unknown`，不得造值。每轮标明配置版本、时间窗、设备身份的去机器化引用及 runner 模式；无法获得的字段显式 `unknown`。
 
-**主 agent 建议，已获用户同意，待完整设计批准**：原创固定件与非敏感 prompt/config 可 tracked；本次隔离 native 评测允许仅保存 FM 原始回答到本地未跟踪 artifact，用于失败归因，验收后清理。该例外不允许保存输入文本：输入只以固定件 ID、案例文件 SHA 和请求身份引用；不扩展到真实用户输入、生产日志或其他评测。tracked 报告只能汇总 cases/pass/fail/fallback、版本、摘要、独立诊断统计、SHA 与去机器化引用，严格不含用户文本、案例答案回显、native 原始回答、临时机器路径或真实用户输入。2026-10-14 修订：本条补充 `docs/superpowers/specs/2026-10-13-macos-track-bc-ai-design.md` §11 G4 的“不保存输入内容”，不解除该禁令；只为本专项合成固定件的模型回答暂存提供上述限定例外。若回答重复输入，不增加独立输入字段或 prompt 回显，仍作为回答受同一例外约束。真实平台 G4、真实用户输入和生产日志的原约束完全不变。该策略服从既有契约 spec §10 的“计数、版本和路径”边界，并把“路径”收窄为去机器化引用。
+**原始回答暂存例外（用户已批准）**：原创固定件与非敏感 prompt/config 可 tracked；本次隔离 native 评测允许仅保存 FM 原始回答到本地未跟踪 artifact，用于失败归因，验收后清理。该例外不允许保存输入文本：输入只以固定件 ID、案例文件 SHA 和请求身份引用；不扩展到真实用户输入、生产日志或其他评测。tracked 报告只能汇总 cases/pass/fail/fallback、版本、摘要、独立诊断统计、SHA 与去机器化引用，严格不含用户文本、案例答案回显、native 原始回答、临时机器路径或真实用户输入。2026-10-14 修订：本条补充 `docs/superpowers/specs/2026-10-13-macos-track-bc-ai-design.md` §11 G4 的“不保存输入内容”，不解除该禁令；只为本专项合成固定件的模型回答暂存提供上述限定例外。若回答重复输入，不增加独立输入字段或 prompt 回显，仍作为回答受同一例外约束。真实平台 G4、真实用户输入和生产日志的原约束完全不变。该策略服从既有契约 spec §10 的“计数、版本和路径”边界，并把“路径”收窄为去机器化引用。
 
 ## 5. 数据集与诊断契约
 
-冻结集 `core/tools/experiments/track_b_cases.json` 仅用于一次原配置基线诊断和最终锁定后的验收，不作为候选配置的调参集；请求映射固定为 `apple/macos/Tests/TrackBTests/ContinuationQualityTests.swift` 中的 `ContinuationQuality.request`。另建与冻结集来源独立的原创开发集：不携带冻结 case 答案，不向 prompt 传 `topic_any`；覆盖不同上下文、单字 anchor、词中补全、可合理续写与应拒答/空结果边界。开发集长度、覆盖矩阵、选择指标和通过线由 builder 在首测前锁定并写入配置，**主 agent 建议，待完整设计批准**。
+冻结集 `core/tools/experiments/track_b_cases.json` 仅用于一次原配置基线诊断和最终锁定后的验收，不作为候选配置的调参集；请求映射固定为 `apple/macos/Tests/TrackBTests/ContinuationQualityTests.swift` 中的 `ContinuationQuality.request`。另建与冻结集来源独立的原创开发集：不携带冻结 case 答案，不向 prompt 传 `topic_any`；覆盖不同上下文、单字 anchor、词中补全、可合理续写与应拒答/空结果边界。开发集长度、覆盖矩阵、选择指标和通过线由 builder 在首测前锁定并写入配置，这是主 agent 提出的设计裁量，已随完整设计获批。
 
 诊断 runner 每例恰一次 native Provider 调用、serial、无 retry、无择优；输入通过固定件 ID/SHA 和请求身份引用，不落盘输入文本；仅按上述例外保存 FM 原始回答与结构化诊断到本地未跟踪 artifact，供本机复核，tracked 只输出聚合。验收完成后清理原始回答 artifact。单例失败保留，不修补该例、不改变 frame/deadline/scheduler/request budget。历史已读冻结案例造成的污染风险须披露；结果只代表固定集与本机版本，不声称泛化。
 
 ## 6. Prompt 与 SDK 受控实验
 
-**主 agent 建议，待完整设计批准**：在冻结集原请求映射上跑一轮 current baseline（30 次），只恢复身份和多标签诊断，报告其失败类别但不据逐例答案定向修补。再在独立开发集对同一原配置跑一轮 baseline，后续候选选择只使用开发集反馈。历史和新基线的差异如实记录，不覆写 1/30。
+**基线流程（随完整设计获批）**：在冻结集原请求映射上跑一轮 current baseline（30 次），只恢复身份和多标签诊断，报告其失败类别但不据逐例答案定向修补。再在独立开发集对同一原配置跑一轮 baseline，后续候选选择只使用开发集反馈。历史和新基线的差异如实记录，不覆写 1/30。
 
 候选配置最多三个通用 prompt/backend 配置版本（包括 SDK 设置变体），每个版本在开发集全量运行一轮、每例一次。预先冻结选择指标、停止线和并列处理；不依据冻结集输出进行词表定向修改。当前实现将上文与 anchor 分栏展示，只说“简短”，没有数值长度目标；单字 anchor 的词中补全和超长输出是待证实假设。
 
@@ -49,9 +49,9 @@
 
 ## 7. 最终验收、停止条件与权限
 
-**主 agent 建议，待完整设计批准**：最终配置锁定后，冻结集连续运行 3 轮；每轮 30 例、每例一次，必须同时满足 pass ≥27/30 与 fallback=0。不得挑最佳轮、取平均或按 case 合并；任一轮失败即本次 final 验收失败，不据此反复调冻结题。验收结果仍不承诺必达标：保留聚合报告（成功或失败均在本次验收结束后清理原始回答），保持生产 AI 默认关闭，并记录已排除与未排除的假设。授权不足、模型不可用或关键构建身份无法核实则停止并报告 blocker；模型能力不足时不无限追加候选/重跑。三轮要求是本专项额外稳定性检查，不改既有单轮 27/30 门。mock/普通单测必须做相关诊断分类、共享判定向量、请求映射冻结、prompt/严格解析及 Provider slot/取消行为回归，但不纳入本专项的完整 host/rank/IMK 或实时 deadline 证明。
+**稳定性验收（随完整设计获批）**：最终配置锁定后，冻结集连续运行 3 轮；每轮 30 例、每例一次，必须同时满足 pass ≥27/30 与 fallback=0。不得挑最佳轮、取平均或按 case 合并；任一轮失败即本次 final 验收失败，不据此反复调冻结题。验收结果仍不承诺必达标：保留聚合报告（成功或失败均在本次验收结束后清理原始回答），保持生产 AI 默认关闭，并记录已排除与未排除的假设。授权不足、模型不可用或关键构建身份无法核实则停止并报告 blocker；模型能力不足时不无限追加候选/重跑。三轮要求是本专项额外稳定性检查，不改既有单轮 27/30 门。mock/普通单测必须做相关诊断分类、共享判定向量、请求映射冻结、prompt/严格解析及 Provider slot/取消行为回归，但不纳入本专项的完整 host/rank/IMK 或实时 deadline 证明。
 
-**主 agent 建议，待完整设计批准**：native 测量须后续单独授权，并以显式 `LINGXI_NATIVE_FM_QUALITY=1` opt-in；未授权时只能运行 mock/静态契约检查。实施前须审批本补充设计及其计划；之后任何契约变更先修 spec。
+**执行授权边界（随完整设计获批）**：native 测量须后续单独授权，并以显式 `LINGXI_NATIVE_FM_QUALITY=1` opt-in；未授权时只能运行 mock/静态契约检查。实施前须审批本补充设计及其计划；之后任何契约变更先修 spec。
 
 ## 8. 待 builder 处理的细节
 

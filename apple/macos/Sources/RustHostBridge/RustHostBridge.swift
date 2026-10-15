@@ -56,7 +56,8 @@ public extension HostBackend {
     }
 
     /// Task 5：旧 fake 默认 fail-closed（不实现 V2 select 路径）。Task 4 的真实 backend
-    /// 在 `RustFFIBackend` 内 dlsym 找到 `lx_host_select_candidate_v2` 时实现。
+    /// 在 `RustFFIBackend` 内直接调用静态导入的 C 符号 `lx_host_select_candidate_v2`
+    ///（cbindgen 在 `lingxi_track_b_ai.h` 中声明），无运行时 dlsym fallback。
     func aiSelectDisplayCandidate(_ event: AITransportEvent, nowMs: UInt64) throws -> FrameSnapshot {
         throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
     }

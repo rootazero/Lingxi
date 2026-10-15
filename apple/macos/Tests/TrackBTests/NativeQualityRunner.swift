@@ -323,6 +323,20 @@ private func openDirectory(_ path: String) throws -> Int32 {
     return fd
 }
 
+/// True iff some ancestor of `path` (including `path` itself) is a git
+/// worktree, i.e. contains a `.git` file or directory. Walks up via
+/// `deletingLastPathComponent` and stops at root. Used to enforce that the
+/// `ignored.local/` raw reply directory only exists inside a real checkout.
+private func isInsideGitWorktree(_ path: String) -> Bool {
+    var current = URL(fileURLWithPath: path).standardizedFileURL
+    let fm = FileManager.default
+    while current.path != "/" {
+        if fm.fileExists(atPath: current.path + "/.git") { return true }
+        current = current.deletingLastPathComponent()
+    }
+    return false
+}
+
 actor PrivateArtifactWriter: ArtifactWriter {
     private let directory: Int32
     init(run: AuthorizedRun) throws {
@@ -332,6 +346,18 @@ actor PrivateArtifactWriter: ArtifactWriter {
         guard outputRoot.contains("/ignored.local/") || outputRoot.hasSuffix("/ignored.local") else {
             throw RunnerBlocked.artifact
         }
+        // 结构血统：raw reply 目录必须落在某个 git worktree 内。strallowlist
+        // 只会查 `/ignored.local/` 子串；一个不含 `..` 的非 worktree 路径
+        // (例如 `/tmp/hostile-foo/ignored.local/sub`) 仍会通过 strallowlist。
+        // 此处把 outputRoot 的真实路径解析到 `ignored.local` 之前的父目录，
+        // 再沿父链向上找 `.git` 证明是真实 worktree，否则拒收。
+        let resolved = URL(fileURLWithPath: outputRoot).resolvingSymlinksInPath().standardizedFileURL.path
+        let components = resolved.split(separator: "/").map(String.init)
+        guard let ignoredIdx = components.firstIndex(of: "ignored.local"), ignoredIdx > 0 else {
+            throw RunnerBlocked.artifact
+        }
+        let claimedParent = "/" + components[..<ignoredIdx].joined(separator: "/")
+        guard isInsideGitWorktree(claimedParent) else { throw RunnerBlocked.artifact }
         let root = try openDirectory(outputRoot)
         defer { close(root) }
         var info = stat()

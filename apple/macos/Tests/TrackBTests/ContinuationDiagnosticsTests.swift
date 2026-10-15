@@ -505,38 +505,15 @@ final class ContinuationDiagnosticsTests: XCTestCase {
 
         // Unknown / not-observed is encoded as .notObserved and never as .zero.
         // The 4-arg init of BackendObservation synthesizes all three length
-        // buckets as .notObserved whenever there is no reply, so the
-        // no-provider-call snapshot in testNoProviderCallYieldsAllUnknownStates
-        // is the canonical "unknown" check. Here we just pin the static
-        // function semantics on non-zero inputs.
+        // buckets as .notObserved whenever there is no reply, which the
+        // notCalled sub-case of testObservationStatesRemainUnknownWhenNoRespondOrParse
+        // already pins end-to-end. Here we just pin the static function
+        // semantics on non-zero inputs.
         XCTAssertEqual(LengthBucket.utf8(0), .zero, "0 UTF-8 bytes is the zero bucket")
         XCTAssertEqual(LengthBucket.scalar(0), .zero, "0 scalars is the zero bucket")
         XCTAssertEqual(LengthBucket.grapheme(0), .zero, "0 graphemes is the zero bucket")
         XCTAssertEqual(LengthBucket.utf8(1), .low, "1 UTF-8 byte is the low bucket")
         XCTAssertEqual(LengthBucket.utf8(4096), .low, "4096 UTF-8 bytes is still the low bucket")
         XCTAssertEqual(LengthBucket.utf8(4097), .high, "4097 UTF-8 bytes crosses to high")
-    }
-
-    /// Step 3: a fresh `BackendObservation` (no provider call) must snapshot
-    /// to `.notCalled` for backendReturn, `.notObserved` for every bucket, and
-    /// `.notAttempted` for parseRejected. The 4-arg init must never synthesize
-    /// the zero bucket for missing data, and the default predicate/prompt
-    /// revisions are `diagnostic`/`original`.
-    func testNoProviderCallYieldsAllUnknownStates() async {
-        let observer = BackendObservationActor()
-        let observed = await observer.snapshot()
-        XCTAssertNil(observed.availability, "no availability recorded")
-        XCTAssertNil(observed.returnedReply, "no reply recorded")
-        XCTAssertFalse(observed.threw, "no throw recorded")
-        XCTAssertFalse(observed.enteredRespond, "never entered respond")
-        XCTAssertEqual(observed.backendReturn, .notCalled, "backend never called")
-        XCTAssertEqual(observed.availabilityState, .notObserved, "availability is notObserved")
-        XCTAssertEqual(observed.parseRejected, .notAttempted, "no parse attempted")
-        XCTAssertEqual(observed.parserAccepted, .notObserved, "no parse result")
-        XCTAssertEqual(observed.scalarBucket, .notObserved, "scalar bucket is notObserved, not zero")
-        XCTAssertEqual(observed.graphemeBucket, .notObserved, "grapheme bucket is notObserved, not zero")
-        XCTAssertEqual(observed.utf8Bucket, .notObserved, "UTF-8 bucket is notObserved, not zero")
-        XCTAssertEqual(observed.predicateRevision, .diagnostic, "default predicate revision is diagnostic")
-        XCTAssertEqual(observed.promptRevision, .original, "default prompt revision is original")
     }
 }

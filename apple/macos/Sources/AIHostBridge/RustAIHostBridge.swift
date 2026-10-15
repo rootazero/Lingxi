@@ -106,4 +106,36 @@ public final class RustAIHostBridge: AIHostBridgeProtocol {
         if case let .applyContinuation(_, _, _, payload) = effect { return payload }
         return nil
     }
+
+    // MARK: - Task 5：V2 选择（唯一 C 入口）
+
+    /// 宿主选择 L1/Correction 候选（契约 §11.2 / Task 5 brief）。
+    ///
+    /// 路径：构造 V2 SelectionRecordV2 → `lx_host_select_candidate_v2`（kind=24, schema=2）
+    /// → 立即 owned-copy 帧。失败零写入零学习。
+    ///
+    /// 输入身份（displayRevision/geometryRevision/stableID）必须与最近一次展示 Frame
+    /// 匹配；不匹配时 Rust 侧以 `stale` 拒绝并返回 stale Frame。调用方在 stale 时应重取
+    /// snapshot，不要把 stale Frame 交付给用户。
+    @discardableResult
+    public func selectDisplayCandidate(stamp: AIRequestStamp,
+                                       displayRevision: UInt64,
+                                       geometryRevision: UInt64,
+                                       stableID: UInt64) throws -> FrameSnapshot {
+        guard stamp.handle_epoch == handleEpoch else { throw AIHostBridgeError.foreignHandleEpoch }
+        let record = SelectionRecordV2(
+            displayRevision: displayRevision,
+            geometryRevision: geometryRevision,
+            stableID: stableID
+        )
+        let payload = CloudL2EffectEncoder.encodeSelectionRecordV2(record)
+        let event = AITransportEvent(
+            tag: CloudL2WireTag.selectionRecordV2,
+            flags: 0,
+            identity: stamp.identity.transport,
+            payload: payload
+        )
+        let now = clock()
+        return try host.withBackendTransaction { try $0.aiSelectDisplayCandidate(event, nowMs: now) }
+    }
 }

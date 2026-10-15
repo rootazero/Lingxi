@@ -35,6 +35,10 @@ public protocol HostBackend: AnyObject {
     func aiDeliver(_ result: AITransportResult, nowMs: UInt64) throws -> AITransportBatch
     /// 取当前 batch 快照（不推进时间）。
     func aiSnapshot() throws -> AITransportBatch
+    /// Track B/C（契约 §11.2）：宿主选择 L1/Correction 候选（Task 5 唯一 C 选择入口）。
+    /// 真实 backend 调 `lx_host_select_candidate_v2` 一次并立即 owned-copy 帧。
+    /// 失败零写入零学习，由调用方按 stale 处理。
+    func aiSelectDisplayCandidate(_ event: AITransportEvent, nowMs: UInt64) throws -> FrameSnapshot
 }
 
 /// 旧 fake backend 无需实现 AI 方法：默认一律抛 `internalError` + `abi`。
@@ -48,6 +52,12 @@ public extension HostBackend {
     }
 
     func aiSnapshot() throws -> AITransportBatch {
+        throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
+    }
+
+    /// Task 5：旧 fake 默认 fail-closed（不实现 V2 select 路径）。Task 4 的真实 backend
+    /// 在 `RustFFIBackend` 内 dlsym 找到 `lx_host_select_candidate_v2` 时实现。
+    func aiSelectDisplayCandidate(_ event: AITransportEvent, nowMs: UInt64) throws -> FrameSnapshot {
         throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
     }
 }

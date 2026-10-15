@@ -348,6 +348,9 @@ private enum AIABILimit {
     static let effectPayloadBytes = 1_048_576
     static let batchBytes = 2_097_152
     static let effectCount = 16
+    /// Task 5：kind=24 (SelectionRecordV2) 与 Rust `SELECT_CANDIDATE_V2=24` 一致。
+    /// 本地镜像避免反向依赖 `AIHostBridge.CloudL2WireTag`。
+    static let selectionRecordTag: UInt32 = 24
 }
 
 extension RustFFIBackend {
@@ -408,6 +411,52 @@ extension RustFFIBackend {
         var out: UnsafePointer<LxAiBatch>?
         let status = UInt32(lx_host_ai_snapshot(handle, &out))
         return try Self.copyBatch(status: status, out, stage: BridgeStage.frame)
+    }
+
+    /// Task 5：宿主选择 L1/Correction 候选。
+    /// 唯一 C 入口 `lx_host_select_candidate_v2`（kind=24, schema=2）。该符号在
+    /// `lingxi_track_b_ai.h` 中已由 cbindgen 声明，Swift 可直接导入。
+    /// Rust 侧实现在 Task 4 合并后才会在 libffi.a 出现；Task 5 阶段尚不链接可用，
+    /// 此入口的集成测试需在 Task 4 合入后补跑。
+    /// 旧 fake backend 默认抛错（`.abi`），不进入此路径。
+    /// 调用一次 C 函数后立即深拷贝 LxFrame，不额外 setView/process/moveSelection。
+    public func aiSelectDisplayCandidate(_ event: AITransportEvent, nowMs: UInt64) throws -> FrameSnapshot {
+        guard event.flags == 0, event.payload.count <= AIABILimit.eventPayloadBytes,
+              event.tag == AIABILimit.selectionRecordTag else {
+            throw BridgeError.from(status: BridgeStatus.invalidArgument, stage: BridgeStage.event)
+        }
+        guard let handle else { throw Self.destroyed() }
+        // 零初始化 LxFrame：Rust 会填全部字段；使用堆分配以避开栈结构手工布局。
+        let framePtr = UnsafeMutablePointer<LxFrame>.allocate(capacity: 1)
+        defer { framePtr.deallocate() }
+        framePtr.pointee = LxFrame(
+            size: 0, version: 0, generation: 0, session_id: 0,
+            preedit_ptr: nil, preedit_count: 0, has_more: 0,
+            candidates_ptr: nil, candidate_count: 0,
+            window_start: 0, highlight: 0, truncated: 0,
+            commit: LxBytes(ptr: nil, len: 0, _pad: 0), persist_hint: 0,
+            error_stage: 0, error_code: 0, error_flags: 0,
+            error_detail: LxBytes(ptr: nil, len: 0, _pad: 0)
+        )
+        let status: UInt32 = event.payload.withUnsafeBytes { bytes -> UInt32 in
+            var raw = LxAiEvent(
+                size: UInt32(MemoryLayout<LxAiEvent>.size),
+                version: AIABILimit.version,
+                identity: Self.native(event.identity),
+                kind: event.tag,
+                flags: 0,
+                now_ms: nowMs,
+                payload: Self.borrowed(bytes),
+                reserved0: 0,
+                reserved1: 0
+            )
+            return UInt32(lx_host_select_candidate_v2(handle, &raw, framePtr))
+        }
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.frame)
+        }
+        // 在本次调用返回前以指针取并立即解码；下方不再有第二个 lx_host_* 调用。
+        return Self.decode(UnsafePointer(framePtr))
     }
 
     // MARK: AI 编解码（深拷贝）

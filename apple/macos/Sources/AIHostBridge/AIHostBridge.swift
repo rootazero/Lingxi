@@ -505,6 +505,8 @@ public enum AIProviderOutput: Equatable, Sendable {
     case continuation(String)
     case rewrite(String)
     case none
+    /// Task 5：V2 Cloud L2 rank + ≤2 纠错提案（契约 §5.4 RankWithCorrections）。
+    case rankWithCorrections(RankWithCorrections)
 }
 
 public struct AIProviderResult: Equatable, Sendable {

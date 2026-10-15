@@ -179,4 +179,28 @@ public enum AIWireCodec {
             return .applyRewrite(identity: id, arg0: e.arg0, arg1: e.arg1, payload: permit)
         }
     }
+
+    // MARK: Task 5：V2 envelope 内嵌 V1 owned 字节
+
+    /// 编码 AIFullSnapshot 为原始 V1 字段字节（去除 schema 前缀）。
+    /// 用于 V2 RankRequestV2 / ContinuationRequestV2 envelope 内嵌。
+    public static func encodeSnapshotBytes(_ value: AIFullSnapshot) throws -> Data {
+        var w = AIWireWriter()
+        try w.snapshot(value)
+        return Data(w.bytes.dropFirst(4))
+    }
+
+    /// 编码 AIContextRecord 为原始 V1 字段字节。
+    public static func encodeContextBytes(_ value: AIContextRecord) throws -> Data {
+        var w = AIWireWriter()
+        try w.context(value)
+        return Data(w.bytes.dropFirst(4))
+    }
+
+    /// 编码 AIFullSpanAnchor 为原始 V1 字段字节。
+    public static func encodeAnchorBytes(_ value: AIFullSpanAnchor) throws -> Data {
+        var w = AIWireWriter()
+        try w.anchor(value)
+        return Data(w.bytes.dropFirst(4))
+    }
 }

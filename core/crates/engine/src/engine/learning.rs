@@ -50,6 +50,8 @@ impl Engine {
     /// 合成非空时不调用 learner；成功后按 epoch 重解析末词，必要时重放空词图。
     /// 不清理脏标记，也不代替 `persist`。
     pub fn maintain(&mut self) -> Result<MaintainOutcome, Error> {
+        // 维护窗口顺带回收已失效的纠错登记项（键入路径只推进 revision）。
+        self.reclaim_corrections();
         if !self.composition.is_empty() {
             return Ok(MaintainOutcome::Deferred);
         }

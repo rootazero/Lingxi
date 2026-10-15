@@ -53,3 +53,5 @@ pub const CORRECTION_MAX_SYLLABLES: usize = 32;
 pub const CORRECTION_MAX_EDITS: usize = 2;
 /// 编辑密度：此数 × 编辑次数 ≤ 原始键数。
 pub const CORRECTION_EDIT_RATIO: usize = 4;
+/// 纠错登记表容量上限：一次 install 的提案数与在册登记项总数都不超过它（spec §2.1）。
+pub const CORRECTION_MAX_PROPOSALS: usize = 2;

@@ -3,6 +3,8 @@
 //! 落盘委托）在 `engine/learning.rs`。
 mod learning;
 
+use std::sync::Arc;
+
 use dict::WordId;
 
 use crate::base::Base;
@@ -13,8 +15,11 @@ use crate::candidates::sentence::{Sentence, sentences};
 use crate::commit::{LastWord, candidate_segments, raw_segment};
 use crate::composition::{Composition, Push, Segment};
 use crate::config::EngineConfig;
-use crate::constants::{EXPLAIN_LOSERS, SENTENCE_ALTERNATIVES};
-use crate::correction::{CorrectionError, CorrectionProposal, PreparedCorrection};
+use crate::constants::{CORRECTION_MAX_PROPOSALS, EXPLAIN_LOSERS, SENTENCE_ALTERNATIVES};
+use crate::correction::{
+    CorrectionError, CorrectionProposal, CorrectionToken, PreparedCorrection,
+    issue_correction_token,
+};
 use crate::lattice::Lattice;
 use crate::learner::Learner;
 use crate::lexicon::Lexicon;
@@ -39,8 +44,19 @@ pub struct Engine {
     /// 上次读到的 `Learner::user_words_epoch`；变了就重解析末词 id。
     user_epoch: u32,
     /// 纠错 revision：剩余键、合成状态或用户词典 epoch 每变一次 +1（回绕只判变不判等）；
-    /// `prepare_correction` 签发时冻结，install 比对（Task 2）。
+    /// `prepare_correction` 签发时冻结，install / select 比对。
     revision: u64,
+    /// 纠错签发实例的身份戳：Prepared 私有克隆它，install 用 `Arc::ptr_eq` 验明正身。
+    correction_identity: Arc<()>,
+    /// 纠错登记表（≤ `CORRECTION_MAX_PROPOSALS` 项）：状态变化只推进 revision 使登记项失效，
+    /// 堆内存由 install / maintain 回收，键入路径不打批释放。
+    corrections: Vec<RegisteredCorrection>,
+}
+
+/// 一条已登记的纠错：token 一次性，select 消费或失效后回收。
+struct RegisteredCorrection {
+    token: CorrectionToken,
+    prepared: PreparedCorrection,
 }
 
 impl Engine {
@@ -57,6 +73,8 @@ impl Engine {
             reset_pending: false,
             user_epoch: 0,
             revision: 0,
+            correction_identity: Arc::new(()),
+            corrections: Vec::new(),
         }
     }
 
@@ -92,6 +110,93 @@ impl Engine {
         proposal: &CorrectionProposal,
     ) -> Result<PreparedCorrection, CorrectionError> {
         crate::correction::prepare(self, proposal)
+    }
+
+    /// 纠错签发实例的身份戳（仅 `correction` 模块签发 Prepared 时克隆）。
+    pub(crate) fn correction_identity(&self) -> &Arc<()> {
+        &self.correction_identity
+    }
+
+    /// 登记纠错提案（非按键路径，spec §2.3）。原子生效：任一 Prepared 不属于本引擎
+    /// （`Binding`）或已失效（`Stale`），整批都不登记；一次最多 `CORRECTION_MAX_PROPOSALS`
+    /// 个，超出报 `Capacity`。登记前先回收已失效项。登记本身不上屏、不学习。
+    pub fn install_corrections(
+        &mut self,
+        prepared: Vec<PreparedCorrection>,
+    ) -> Result<Vec<CorrectionToken>, CorrectionError> {
+        if prepared.len() > CORRECTION_MAX_PROPOSALS {
+            return Err(CorrectionError::Capacity);
+        }
+        for item in &prepared {
+            if !item.origin_matches(&self.correction_identity) {
+                return Err(CorrectionError::Binding);
+            }
+            if !item.is_fresh(self.revision, self.config.scheme.name(), self.user_epoch) {
+                return Err(CorrectionError::Stale);
+            }
+        }
+        self.reclaim_corrections();
+        if self.corrections.len() + prepared.len() > CORRECTION_MAX_PROPOSALS {
+            return Err(CorrectionError::Capacity);
+        }
+        // 先发齐 token 再登记，保证整批原子：发放溢出（checked-add 耗尽后永久失败，纠错
+        // 随之禁用）时已登记项不受影响。
+        let tokens: Vec<CorrectionToken> = prepared
+            .iter()
+            .map(|_| issue_correction_token())
+            .collect::<Option<Vec<_>>>()
+            .ok_or(CorrectionError::Capacity)?;
+        self.corrections
+            .extend(
+                prepared
+                    .into_iter()
+                    .zip(tokens.iter().copied())
+                    .map(|(item, token)| RegisteredCorrection {
+                        token,
+                        prepared: item,
+                    }),
+            );
+        Ok(tokens)
+    }
+
+    /// 选中纠错候选（唯一上屏路径）：未知 / 失效 / 跨实例 token 一律回显当前帧、不上屏、
+    /// 不学习；有效 token 消费后按真实词条走既有 `select_candidate` → `finish_commit` →
+    /// `Learner::on_commit` 路径，学习的是规范词与规范读音。`key_span` 消费**原始**剩余
+    /// 错键串长，与 prepare 时用户看到的组合一致。
+    pub fn select_correction(&mut self, token: CorrectionToken) -> Frame {
+        let Some(index) = self
+            .corrections
+            .iter()
+            .position(|entry| entry.token == token)
+        else {
+            return self.frame();
+        };
+        let fresh = self.corrections[index].prepared.is_fresh(
+            self.revision,
+            self.config.scheme.name(),
+            self.user_epoch,
+        );
+        if !fresh {
+            return self.frame();
+        }
+        let prepared = self.corrections.swap_remove(index).prepared;
+        let word_id = prepared.word_id();
+        let candidate = Candidate {
+            text: TextRef::Static { word_id },
+            key_span: prepared.key_span(),
+            kind: kind_of(&self.lexicon(), word_id),
+        };
+        let commit = self.select_candidate(candidate, &[]);
+        let mut frame = self.frame();
+        frame.commit = commit;
+        frame
+    }
+
+    /// 回收已失效的登记项（install / maintain 时调用；键入路径只推进 revision）。
+    pub(crate) fn reclaim_corrections(&mut self) {
+        let (revision, scheme, epoch) = (self.revision, self.config.scheme.name(), self.user_epoch);
+        self.corrections
+            .retain(|entry| entry.prepared.is_fresh(revision, scheme, epoch));
     }
 
     /// 本次合成里已上屏的段数。

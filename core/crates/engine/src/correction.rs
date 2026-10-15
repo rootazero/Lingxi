@@ -9,8 +9,12 @@
 //!    用户词典找到同音同字的真实词条（`Reading`）。
 //!
 //! 全部通过才签发 `PreparedCorrection`：冻结签发时的引擎 revision、方案名、用户词典 epoch
-//! 与真实词条 id。本模块只做核验：安装（install）与上屏（select）归 Task 2；引擎不认识任何
-//! AI 类型，不联网、不读时钟、不起线程。
+//! 与真实词条 id，并用私有 `Arc` 绑定签发实例（Task 2）。install 原子登记（任一失效则整批
+//! 拒绝），select 是唯一上屏路径：伪造、失效、重复、跨实例 token 一律不上屏、不学习。
+//! 引擎不认识任何 AI 类型，不联网、不读时钟、不起线程。
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use dict::WordId;
 use pinyin::{EdgeOptions, SpellingKind};
 
@@ -66,10 +70,8 @@ pub enum CorrectionError {
 }
 
 /// 核验通过的纠错（spec §2.3）：冻结签发时的引擎 revision、方案名、用户词典 epoch、真实
-/// 词条 id 与原始 / 纠正键串。字段不外露：install / select（Task 2）在引擎内部消费，外部
-/// 无法伪造。
-// 字段由 Task 2 的 install / select 读取，Task 1 只构造。
-#[allow(dead_code)]
+/// 词条 id 与原始 / 纠正键串，并用私有 `Arc` 绑定签发实例。字段不外露：install / select 在
+/// 引擎内部消费，外部无法伪造、无法跨实例挪用。
 #[derive(Clone, Debug)]
 pub struct PreparedCorrection {
     revision: u64,
@@ -77,10 +79,65 @@ pub struct PreparedCorrection {
     user_epoch: u32,
     word_id: WordId,
     original_keys: Vec<u8>,
+    // 以下四个字段是回传宿主的证据（纠正键串 / 文本 / 规范音节 / 编辑脚本），install / select
+    // 不读：上屏文本与读音一律由词典按 word_id 现查，不信任 Prepared 携带的副本。
+    #[allow(dead_code)]
     corrected_keys: Vec<u8>,
+    #[allow(dead_code)]
     text: String,
+    #[allow(dead_code)]
     syllables: Vec<u16>,
+    #[allow(dead_code)]
     edits: Vec<KeyboardEdit>,
+    /// 签发实例的身份戳：`Arc::ptr_eq` 即同一 Engine（O(1)，无 DP、无词典查找）。
+    origin: Arc<()>,
+}
+
+impl PreparedCorrection {
+    /// 是否由持有 `identity` 的引擎签发。
+    pub(crate) fn origin_matches(&self, identity: &Arc<()>) -> bool {
+        Arc::ptr_eq(&self.origin, identity)
+    }
+
+    /// 签发时冻结的 revision / 方案 / 用户词典 epoch 与当前完全一致才有效。
+    pub(crate) fn is_fresh(&self, revision: u64, scheme: &str, user_epoch: u32) -> bool {
+        self.revision == revision && self.scheme == scheme && self.user_epoch == user_epoch
+    }
+
+    /// 核验过的真实词条 id（静态或用户词典内已存在的词，绝不新造）。
+    pub(crate) fn word_id(&self) -> WordId {
+        self.word_id
+    }
+
+    /// 候选消费的键数：**原始**剩余错键串长度，不是纠正键串长（spec §2.3）。
+    pub(crate) fn key_span(&self) -> u16 {
+        u16::try_from(self.original_keys.len()).unwrap_or(u16::MAX)
+    }
+}
+
+/// 一次纠错上屏的凭据：进程内唯一、非零、单调发放；`Copy` 但无公开构造器，外部无法伪造。
+/// checked-add 溢出后永久发放失败（纠错随之禁用，绝不回绕复用）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CorrectionToken(u64);
+
+impl CorrectionToken {
+    /// 只读序号（跨 Task 3 的宿主回传用）；不提供任何构造途径。
+    pub fn id(self) -> u64 {
+        self.0
+    }
+}
+
+/// 进程内唯一的纠错 token 发放器：所有 Engine 共享，跨实例不碰撞；只在 install（非按键
+/// 路径）分配一次。
+static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn issue_correction_token() -> Option<CorrectionToken> {
+    NEXT_TOKEN
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+            next.checked_add(1)
+        })
+        .ok()
+        .map(CorrectionToken)
 }
 
 /// 四步核验；通过则按引擎当前状态签发。
@@ -102,6 +159,7 @@ pub(crate) fn prepare(
         text: proposal.text.clone(),
         syllables: proposal.syllables.clone(),
         edits: proposal.edits.clone(),
+        origin: engine.correction_identity().clone(),
     })
 }
 

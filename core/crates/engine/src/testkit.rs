@@ -87,8 +87,8 @@ pub fn user_dictionary(rows: &[(&str, &str)]) -> Dictionary {
     Dictionary::from_entries(entries).expect("fixture user dictionary builds")
 }
 
-/// 纠错测试固定件：迷你原创词典（Task 1 测试专用，不来自任何第三方词库）。
-const CORRECTION_TSV: &str = "\
+/// 纠错测试固定件：迷你原创词典（Task 1/2 测试专用，不来自任何第三方词库）。
+pub const CORRECTION_TSV: &str = "\
 你好\tni hao\t9000
 好的\thao de\t8000
 你\tni\t7000

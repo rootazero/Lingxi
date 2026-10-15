@@ -114,6 +114,8 @@ rank 子结果与 correction 子结果分别校验：合法的 L1 完整排列�
 
 Engine 必须在登记前重新检查组成绑定、剩余跨度、文本与读音，不信任 Swift 或模型输入；完整编辑/读音核验在非按键准备阶段完成，普通选择只消费当前可信身份，不能将 AI 验证搬进同步按键路径。首版工程建议只接受覆盖当前剩余组成的完整纠错，不扩展部分纠错选择与任意已提交文本替换。消费的是原始剩余键入范围，学习的是纠正后的规范音节，两者长度可能不同，禁止混用跨度坐标。已选定前缀保留，最终 commit = 实际 Engine 前缀 + 被接受的纠正文本；不能用 Provider 拼接结果代替 Engine 实际输出。
 
+2026-10-15 修订（实施身份补充）：可信 prepared 还绑定签发的 Engine 实例，不能只比较可能在不同实例相同的 revision、方案、词典 epoch 与键串。Engine 用私有 `Arc<()>` 标记实例，prepare 克隆、install 以 `Arc::ptr_eq` 做常量时间核对；不在安装/选择阶段重新运行读音 DP。私有 `CorrectionToken(u64)` 的数值由进程内 checked 原子计数器分配，跨 Engine 不重复；耗尽后停止新增纠错，L1 仍可用。只提供 `id(self) -> u64` 读取，不提供公开数值构造器；FFI 将数值映射回本地保存的真实 token。代价是每实例一个小分配和安装阶段的原子发号，不增加按键核验工作。
+
 当前 `core/crates/engine/src/commit.rs::candidate_segments` 会将没有对应句子记录的 owned 文本退为 Raw，`core/crates/learning/src/tables/mod.rs::learn_segment` 会跳过 Raw。实施必须补受控纠错段的可信来源、规范音节与分词记录，命中已有词时复用真实词身份；不能伪造 `User(word_id)` 或把纠正文本一律塞进 Raw 后宣称已学习。容量耗尽时沿既有正常选择策略处理上屏与学习降级，不重选、不重复 commit；学习失败不得伪报成功。
 
 用户选择后只 commit 一次，并按正常学习策略记录：

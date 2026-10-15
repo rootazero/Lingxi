@@ -146,6 +146,14 @@ pub unsafe extern "C" fn lx_host_select_candidate_v2(
 
 该入口仅接受 kind24、schema2 的本地选择记录 `(display_revision:u64, geometry_revision:u64, stable_id:u64)`；同时校验 event.identity 的完整当前身份。stable ID 在 ffi host 内解析成 L1 base index 或 CorrectionToken。选择仍返回原 `LxFrame`，借用有效期与重入/销毁保护沿用；失败零写入、零学习。不得把新的 display index 传给原 `Select(u32)` 猜选。数字、Space、鼠标、AX 最终使用同一入口；无 AI 展示时保留原选择路径。
 
+### 2.4 2026-10-15 修订：Task3 wire 冻结补充
+
+- `RankWithCorrections.rank_ids=None` 使用该请求冻结的完整 L1 原顺序；`Some(ids)` 必须为该快照完整排列，空数组不冒充 None。进入 `merge_display_order` 前归一化。wire kind4 始终映射逻辑 Rank；Failure/Cancelled 的载荷固定为 V2 头后 `error_code:u64`，与 native 值一致，Failure 仅1–5、Cancelled仅6。
+- 新增本地冻结的 `ModelIdentity { provider_revision: String, model_revision: String, prompt_revision: String }`；各值非空、无NUL、UTF-8 ≤128 bytes。`ConfigChangedV2`、两个 V2 request 与派发 registry 保存 `Option<ModelIdentity>`，变更属于 capability/config 失效边界；字段由本地提供方能力注册配置，不由网络结果回显覆盖。无法确定版本时为 None，仍可 tail-only，禁止标定抢首。不得为满足标定伪造明确版本。
+- `RankInstalledV2` 显式携 `display_revision:u64`、`geometry_revision:u64` 与 receipt、完整显示条目。display_revision 等于本次 receipt.publication_revision（同一 checked 版本，不另起不一致计数器）；geometry_revision 回显已核对的安装几何版本。二者与 stable-ID→可信目标映射原子发布。新纠错 stable ID 来自本地 checked 唯一分配，不直接复用 token 数值，不能碰撞任何 L1 ID；去重命中 L1 则复用该 L1 ID/单一 L1 选择目标，保留纠错 provenance。
+- 新 DTO 的 bool、枚举、编辑 offset、音节、编辑单字节均编码为 LE u32，再检查对应窄类型范围；新 optional 以 u32 的0/1表示，None无值。旧嵌套记录保持原布局，包括旧 u8 optional。所有具名 offset、最小长度与 padding 在 Task3 补充合同及黄金字节冻结。
+- codec 只拒绝结构破坏：截断、非法UTF-8/padding、未知tag、非0/1 presence、超限counts、窄类型溢出/算术溢出和尾随字节整包拒绝；完整结构后的编辑重放、读音、词典命中、置信度范围或标定资格失败仅移除对应纠错，不抛弃合法 rank。校准缺证据只取消抢首资格，不取消已通过本地证据门的 tail 候选。rank512/proposals2/display514分别限流。
+
 ## 3. 文件职责
 
 | 边界 | 主要文件 |
@@ -170,11 +178,13 @@ Swift测试统一使用现有XCTest；下列反引号内为行为名，实现方
 
 **Interfaces:** 产出 §2.3 的 `KeyboardEdit`、`CorrectionProposal`、`PreparedCorrection`、`CorrectionError` 与 `Engine::prepare_correction`。测试用 testkit 新增 `correction_engine(scheme: &str) -> Engine`，只用自行编写的“你好”等极小词/读音构造词库；不读取下载的 base.lx。
 
-- [ ] **Step 1: 写失败测试。** `replayUsesOriginalByteOffsets` 断言对 `nihap` 的最后字节 `p→o` 可还原 `nihao`；`wrongTextReadingIsRejected` 将相同音节与不对应文本配对，断言 `Err(CorrectionError::Reading)`。`xiaoheWrongReadingIsRejected` 用 `nihao` 当小鹤纠正键串，断言拒绝。另断言零编辑、越界、重叠、比例超限、前缀不符、半音节和 OOV 均拒绝。
-- [ ] **Step 2: 运行并确认 RED。** 从 `core/` 用下文 Cargo wrapper 运行 `cargo test -p engine --test keyboard_correction --features testkit`；预期新增接口缺失导致编译失败，记录首条诊断。
-- [ ] **Step 3: 实现 prepare。** 按 §2.1 的受限 DP 和 Lexicon 联合查询构造私有 PreparedCorrection；Engine 内推进修订号，冻结 schema/user_words_epoch/remaining keys，不把本地句子上下文发给模型。无时钟、系统调用、新依赖或 AI trait 调用。
-- [ ] **Step 4: 同命令 GREEN。** 预期所有新断言通过；再运行既有 `cargo test -p engine --test lattice_prop`，证明没有改变 L1 解码。
-- [ ] **Step 5: 定向提交。** 仅添加上述文件，提交 `feat: validate keyboard correction evidence`。
+- [x] **Step 1: 写失败测试。** `replayUsesOriginalByteOffsets` 断言对 `nihap` 的最后字节 `p→o` 可还原 `nihao`；`wrongTextReadingIsRejected` 将相同音节与不对应文本配对，断言 `Err(CorrectionError::Reading)`。`xiaoheWrongReadingIsRejected` 用 `nihao` 当小鹤纠正键串，断言拒绝。另断言零编辑、越界、重叠、比例超限、前缀不符、半音节和 OOV 均拒绝。
+- [x] **Step 2: 运行并确认 RED。** 从 `core/` 用下文 Cargo wrapper 运行 `cargo test -p engine --test keyboard_correction --features testkit`；预期新增接口缺失导致编译失败，记录首条诊断。
+- [x] **Step 3: 实现 prepare。** 按 §2.1 的受限 DP 和 Lexicon 联合查询构造私有 PreparedCorrection；Engine 内推进修订号，冻结 schema/user_words_epoch/remaining keys，不把本地句子上下文发给模型。无时钟、系统调用、新依赖或 AI trait 调用。
+- [x] **Step 4: 同命令 GREEN。** 预期所有新断言通过；再运行既有 `cargo test -p engine --test lattice_prop`，证明没有改变 L1 解码。
+- [x] **Step 5: 定向提交。** 仅添加上述文件，提交 `feat: validate keyboard correction evidence`。
+
+验收记录：实现 `ae30cd2`；新增测试14、既有 lattice_prop 1、Engine 单元127与专项回归58通过，独立 spec/质量审查通过。完整命令与 RED 首条诊断记于 SDD Task1 报告；未运行真实性能测量。
 
 ### Task 2: Engine 登记可信候选并统一提交学习
 
@@ -182,11 +192,13 @@ Swift测试统一使用现有XCTest；下列反引号内为行为名，实现方
 
 **Interfaces:** 消费 Task1 PreparedCorrection；产出 §2.3 `install_corrections`、`select_correction`、opaque CorrectionToken。L1 `select_candidate` 与纠错选择共用现有上屏段构造/`finish_commit`，Learner trait 不变。
 
-- [ ] **Step 1: 写失败测试。** `selectedCorrectionLearnsCanonicalReadingOnce` 用 FakeLearner 断言 commit=`你好`，记录的是 `ni,hao`，绝无 `nihap`；重复 token、仅 install、取消与 stale token 均不新增 commit/on_commit。`preservesSelectedPrefix` 断言最终文本等于实际前缀+纠正词。`dictionaryEpochAndCapacityPreserveSingleCommit` 断言词典 epoch 变化后旧 token 拒绝；学习满容量时新有效选择仍只上屏一次，遵循原学习降级。
-- [ ] **Step 2: RED。** `cargo test -p engine --test correction_selection --features testkit` 和 `cargo test -p learning --test correction_roundtrip`；预期登记/选择接口缺失。
-- [ ] **Step 3: 实现登记与消费。** 表最多2项，install 原子校验全部 prepared 的 Engine stamp；若已过期一个也不装。真实词 ID 构造成正常候选，key_span 消费原错键范围，词典提供规范音节。只在真正选择时调用原 on_commit；不新增 Raw 学习许可，不伪造 static/user 来源。所有状态变化使 token 一次性失效，安全输入与学习开关沿宿主/既有 Engine 策略。
-- [ ] **Step 4: GREEN。** 上述测试以及 `cargo test -p engine --test learning`、`cargo test -p learning --test engine_roundtrip` 通过；检查 TSV 往返只有正确音节/词与真实上下文，无 AI 原始回复。
-- [ ] **Step 5: 提交。** `feat: commit registered corrections through engine learning`。
+- [x] **Step 1: 写失败测试。** `selectedCorrectionLearnsCanonicalReadingOnce` 用 FakeLearner 断言 commit=`你好`，记录的是 `ni,hao`，绝无 `nihap`；重复 token、仅 install、取消与 stale token 均不新增 commit/on_commit。`preservesSelectedPrefix` 断言最终文本等于实际前缀+纠正词。`dictionaryEpochAndCapacityPreserveSingleCommit` 断言词典 epoch 变化后旧 token 拒绝；学习满容量时新有效选择仍只上屏一次，遵循原学习降级。
+- [x] **Step 2: RED。** `cargo test -p engine --test correction_selection --features testkit` 和 `cargo test -p learning --test correction_roundtrip`；预期登记/选择接口缺失。
+- [x] **Step 3: 实现登记与消费。** 表最多2项，install 原子校验全部 prepared 的 Engine stamp；若已过期一个也不装。真实词 ID 构造成正常候选，key_span 消费原错键范围，词典提供规范音节。只在真正选择时调用原 on_commit；不新增 Raw 学习许可，不伪造 static/user 来源。所有状态变化使 token 一次性失效，安全输入与学习开关沿宿主/既有 Engine 策略。
+- [x] **Step 4: GREEN。** 上述测试以及 `cargo test -p engine --test learning`、`cargo test -p learning --test engine_roundtrip` 通过；检查 TSV 往返只有正确音节/词与真实上下文，无 AI 原始回复。
+- [x] **Step 5: 提交。** `feat: commit registered corrections through engine learning`。
+
+验收记录：实现 `1be63ea`；9个选择测试、2个真实 FileLearner TSV 往返测试与 workspace 测试通过，fmt通过；独立 spec/质量审查 Approved。token 耗尽未实测，clippy 仍有既有 navigation_perf 的5条警告；详见 SDD Task2 报告。
 
 ### Task 3: 冻结 B v2 DTO、选择入口与双向 wire
 
@@ -202,7 +214,9 @@ Swift测试统一使用现有XCTest；下列反引号内为行为名，实现方
 
 ### Task 4: Scheduler 路由、上下文资格与候选发布
 
-**Files:** Modify `core/crates/ai/src/{keyboard_correction,track_bc,types,constants}.rs`、`core/crates/ai/src/runtime/{track_bc,track_bc_deliver}.rs`；Create `core/crates/ai/tests/cloud_l2_scheduler.rs`。
+**Files:** Modify `core/crates/ai/src/{keyboard_correction,track_bc,types,constants}.rs`、`core/crates/ai/src/runtime/{track_bc,track_bc_deliver}.rs`、`core/crates/ffi/src/ai_host/{mod,install,wake}.rs`；Create `core/crates/ai/tests/cloud_l2_scheduler.rs`。
+
+2026-10-15 修订（任务边界补充）：Task3 冻结 DTO/codec、新选择入口与 Engine 可信目标解析辅助层，并分别验证有效目标/未知目标；它不提前实现 Scheduler 的新请求与发布状态机。Task4 将新状态机、host 观察/安装处理与 Task3 的可信目标层接通，保证发布的 mixed view 与 Engine 登记表原子一致。最终生产路径验证归 Task11；不能将仅有 wire/辅助层通过表述成完整云端选择已接通。
 
 **Interfaces:** 新增 `pub fn merge_display_order(l1: &[Candidate], ranked_ids: &[u64], corrections: &[DisplayCandidate], first_page_count: usize, tail_slots: u8) -> Result<DisplayOrderV2, TrackBCError>`（在 keyboard_correction.rs）；通过新 events/effects 实现 config/capability revision 与 mode routing，registry 保留原完整身份。
 

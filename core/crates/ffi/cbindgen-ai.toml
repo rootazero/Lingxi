@@ -16,7 +16,8 @@ includes = ["lingxi_track_a.h"]
 [export]
 item_types = ["structs", "functions"]
 include = ["LxAiIdentity", "LxAiEvent", "LxAiResult", "LxAiEffect", "LxAiBatch",
-           "lx_host_ai_process", "lx_host_ai_deliver", "lx_host_ai_snapshot"]
+           "lx_host_ai_process", "lx_host_ai_deliver", "lx_host_ai_snapshot",
+           "lx_host_select_candidate_v2"]
 exclude = ["LxStatus", "LxBytes", "LxEvent", "LxPreedit", "LxCandidate", "LxFrame",
            "LxHostConfig", "LxSliceRequest", "LxSliceResult", "LxViewRequest", "LxHost",
            "lx_host_create", "lx_host_process", "lx_host_persist", "lx_host_maintain",

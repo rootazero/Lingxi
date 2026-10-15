@@ -42,6 +42,27 @@ impl Writer {
         }
         Ok(())
     }
+    pub(super) fn optional_v2<T>(
+        &mut self,
+        value: &Option<T>,
+        encode: impl FnOnce(&mut Self, &T) -> Result<(), WireError>,
+    ) -> Result<(), WireError> {
+        match value {
+            Some(value) => {
+                self.u32(1)?;
+                encode(self, value)
+            }
+            None => self.u32(0),
+        }
+    }
+    pub(super) fn bytes_v2(&mut self, value: &[u8]) -> Result<(), WireError> {
+        self.count(value.len())?;
+        self.bytes(value)?;
+        for _ in 0..((ALIGNMENT - value.len() % ALIGNMENT) % ALIGNMENT) {
+            self.u8(0)?;
+        }
+        Ok(())
+    }
     pub(super) fn optional<T>(
         &mut self,
         value: &Option<T>,
@@ -61,19 +82,39 @@ pub(super) fn encode(
     cap: usize,
     record: impl Fn(&mut Writer) -> Result<(), WireError>,
 ) -> Result<Vec<u8>, WireError> {
+    encode_header(cap, &[SCHEMA], record)
+}
+
+pub(super) fn encode_v2(
+    cap: usize,
+    tag: u32,
+    record: impl Fn(&mut Writer) -> Result<(), WireError>,
+) -> Result<Vec<u8>, WireError> {
+    encode_header(cap, &[ai::V2_SCHEMA, tag], record)
+}
+
+fn encode_header(
+    cap: usize,
+    header: &[u32],
+    record: impl Fn(&mut Writer) -> Result<(), WireError>,
+) -> Result<Vec<u8>, WireError> {
     let mut measure = Writer {
         output: None,
         length: 0,
         cap,
     };
-    measure.u32(SCHEMA)?;
+    for value in header {
+        measure.u32(*value)?;
+    }
     record(&mut measure)?;
     let mut writer = Writer {
         output: Some(Vec::with_capacity(measure.length)),
         length: 0,
         cap,
     };
-    writer.u32(SCHEMA)?;
+    for value in header {
+        writer.u32(*value)?;
+    }
     record(&mut writer)?;
     writer.output.ok_or(WireError::Header)
 }

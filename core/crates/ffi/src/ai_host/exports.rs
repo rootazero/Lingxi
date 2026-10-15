@@ -24,8 +24,47 @@ use crate::LxHost;
 use crate::LxStatus;
 use crate::ai_abi::{LxAiBatch, LxAiEvent, LxAiResult};
 use crate::ai_host::{accept, install, wake};
-use crate::ai_wire::{decode_track_bc_event, decode_track_bc_result};
+use crate::ai_wire::{decode_selection_event, decode_track_bc_event, decode_track_bc_result};
 use crate::host::LxHostInner;
+
+/// 新选择入口只消费 host 内部 trusted mapping，不把 stable ID 当作 L1 index。
+pub(crate) unsafe fn select_candidate_v2_impl(
+    host: *mut LxHost,
+    event: *const LxAiEvent,
+    out_frame: *mut crate::abi::LxFrame,
+) -> LxStatus {
+    if out_frame.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    if host.is_null() || event.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    // SAFETY: ABI 调用方保证 event 指向本次调用有效的 LxAiEvent。
+    let event_ref = unsafe { &*event };
+    if event_ref.version != 1
+        || event_ref.flags != 0
+        || event_ref.reserved0 != 0
+        || event_ref.reserved1 != 0
+    {
+        return LxStatus::InvalidArgument;
+    }
+    // SAFETY: payload_slice 拒绝空/超限指针；可读字节的寿命由 event 调用契约保证。
+    let payload = unsafe { payload_slice(event_ref, event_ref.payload, ai::TRACK_BC_INPUT_BYTES) };
+    let Ok(selection) = decode_selection_event(event_ref, payload) else {
+        return LxStatus::InvalidArgument;
+    };
+    // SAFETY: host 来自 create，尚未 destroy；同一 host 由宿主串行调用。
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    if event_ref.identity != inner.ai.last_identity() {
+        return LxStatus::StaleResult;
+    }
+    let Ok(frame) = inner.select_trusted(selection) else {
+        return LxStatus::StaleResult;
+    };
+    // SAFETY: select_trusted 成功返回 host FrameStore 持有的有效帧；调用方保证输出可写。
+    unsafe { out_frame.write(*frame) };
+    LxStatus::Ok
+}
 
 /// `lx_host_ai_process` 的实现体。
 ///

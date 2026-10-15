@@ -158,6 +158,8 @@ pub(crate) struct LxHostInner {
     /// Task 4 切片 4c：已安装 AI 排序时 display 下标 → base（Engine）下标；`None` 为恒等。
     /// 与候选快照同生命周期，`invalidate_candidates` 一并清除。
     display_to_base: Option<Vec<u32>>,
+    /// Task3 非公开可信显示目标表；只由 Rust host 内部构造，stable ID 不等于 token。
+    trusted_targets: Vec<TrustedTarget>,
     #[cfg(test)]
     maintain_override: Option<Result<MaintainOutcome, LxStatus>>,
     #[cfg(test)]
@@ -165,6 +167,9 @@ pub(crate) struct LxHostInner {
     #[cfg(test)]
     candidate_materialization_count: usize,
 }
+
+mod selection;
+use selection::TrustedTarget;
 
 impl LxHostInner {
     /// 丢弃当前候选快照。调用任何会触碰 engine / learner 的 mutator 前必须执行。
@@ -176,6 +181,7 @@ impl LxHostInner {
         self.slicestore.clear();
         self.ai.bump_candidate_revision();
         self.display_to_base = None;
+        self.trusted_targets.clear();
     }
 
     /// 当前 host generation（旧 `LxFrame.generation` 的来源）。
@@ -640,6 +646,7 @@ unsafe fn create_impl(config: *const LxHostConfig) -> Result<*mut LxHost, LxStat
         slicestore: SliceStore::new(),
         ai: crate::ai_host::AiHostState::new(),
         display_to_base: None,
+        trusted_targets: Vec::new(),
         #[cfg(test)]
         maintain_override: None,
         #[cfg(test)]

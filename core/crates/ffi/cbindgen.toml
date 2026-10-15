@@ -50,6 +50,15 @@ after_includes = """
 
 # 显式导出全部公开 ABI 类型与冻结常量（cbindgen 默认不导出未被引用的类型）。
 [export]
+# AI 附加 ABI 仅进 B 头；include 不会阻止 cbindgen 收集公开函数和常量。
+exclude = [
+    "LxAiIdentity", "LxAiEvent", "LxAiResult", "LxAiEffect", "LxAiBatch",
+    "lx_host_ai_process", "lx_host_ai_deliver", "lx_host_ai_snapshot",
+    "lx_host_select_candidate_v2",
+    "CONFIG_CHANGED_V2", "CANDIDATE_CHANGED_V2", "ORDER_INSTALL_V2", "SELECT_CANDIDATE_V2",
+    "RANK_REQUEST_V2", "RANK_PREPARED_V2", "RANK_INSTALLED_V2", "CONTINUATION_REQUEST_V2",
+    "RANK_WITH_CORRECTIONS_V2",
+]
 include = [
     "LX_ABI_VERSION",
     "LX_EV_NONE",

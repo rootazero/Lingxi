@@ -30,7 +30,9 @@ pub use abi::{
     LxCandidate, LxEvent, LxFrame, LxHostConfig, LxPreedit, LxSliceRequest, LxSliceResult,
     LxStatus, LxViewRequest,
 };
-pub use ai_abi::{lx_host_ai_deliver, lx_host_ai_process, lx_host_ai_snapshot};
+pub use ai_abi::{
+    lx_host_ai_deliver, lx_host_ai_process, lx_host_ai_snapshot, lx_host_select_candidate_v2,
+};
 pub use decode::{DecodedEvent, FfiError, decode_event, decode_slice_request, decode_view_request};
 pub use host::{
     LxHost, lx_host_create, lx_host_destroy, lx_host_maintain, lx_host_persist, lx_host_process,

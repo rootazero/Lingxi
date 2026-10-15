@@ -1,5 +1,5 @@
 //! 三值物理 status 与三种 Provider output；proof 不来自 Provider。
-use super::{WireError, check_bytes, check_layout, identity, reader::Reader};
+use super::{WireError, check_bytes, check_layout, decode_result_v2, identity, reader::Reader};
 use crate::ai_abi::LxAiResult;
 use ai::{MAX_CONTINUATION_BYTES, MAX_REWRITE_BYTES, TRACK_BC_RESULT_BYTES, track_bc::*};
 
@@ -14,6 +14,9 @@ pub fn decode_track_bc_result(
     }
     check_bytes(result.payload, payload, TRACK_BC_RESULT_BYTES)?;
     check_bytes(result.proof, &[], 0)?;
+    if result.kind == super::correction::RANK_WITH_CORRECTIONS_V2 {
+        return decode_result_v2(result, payload);
+    }
     let status = TrackBCPhysicalStatus::from_wire(result.status).ok_or(WireError::Tag)?;
     let kind = TrackBCKind::from_wire(result.kind).ok_or(WireError::Tag)?;
     let identity = identity(result.identity);

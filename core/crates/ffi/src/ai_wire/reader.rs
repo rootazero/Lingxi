@@ -14,6 +14,41 @@ impl<'a> Reader<'a> {
         Ok(reader)
     }
 
+    pub(super) fn v2(bytes: &'a [u8], tag: u32, cap: usize) -> Result<Self, WireError> {
+        if bytes.len() > cap {
+            return Err(WireError::Capacity);
+        }
+        let mut reader = Self { bytes, position: 0 };
+        if reader.u32()? != ai::V2_SCHEMA {
+            return Err(WireError::Schema);
+        }
+        if reader.u32()? != tag {
+            return Err(WireError::Tag);
+        }
+        Ok(reader)
+    }
+
+    pub(super) fn optional_v2<T>(
+        &mut self,
+        decode: impl FnOnce(&mut Self) -> Result<T, WireError>,
+    ) -> Result<Option<T>, WireError> {
+        match self.u32()? {
+            0 => Ok(None),
+            1 => Ok(Some(decode(self)?)),
+            _ => Err(WireError::Tag),
+        }
+    }
+
+    pub(super) fn bytes_v2(&mut self, cap: usize) -> Result<Vec<u8>, WireError> {
+        let length = self.count(cap, 1)?;
+        let bytes = self.take(length)?.to_vec();
+        let padding = (ALIGNMENT - length % ALIGNMENT) % ALIGNMENT;
+        if self.take(padding)?.iter().any(|byte| *byte != 0) {
+            return Err(WireError::Padding);
+        }
+        Ok(bytes)
+    }
+
     pub(super) fn take(&mut self, count: usize) -> Result<&'a [u8], WireError> {
         let end = self
             .position

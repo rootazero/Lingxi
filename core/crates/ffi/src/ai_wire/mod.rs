@@ -1,21 +1,27 @@
 //! Track B/C LE payload codec。安全 API 从不解引用 native 裸指针。
+mod correction;
 mod effect;
 mod event;
 mod reader;
 mod records;
 mod result;
+mod v2_dispatch;
+mod v2_records;
 mod write_records;
 mod writer;
 
+pub use correction::*;
 pub use effect::{encode_candidate_changed, encode_track_bc_effect};
 pub use event::decode_track_bc_event;
 pub use result::decode_track_bc_result;
+pub use v2_dispatch::*;
 
 use crate::{LxBytes, ai_abi::LxAiIdentity};
 use ai::track_bc::{TrackBCError, TrackBCIdentity};
 
 // Wire 固定布局常量集中区；领域容量直接使用 ai::constants。
 const SCHEMA: u32 = 1;
+const NATIVE_VERSION: u32 = crate::LX_ABI_VERSION;
 const ALIGNMENT: usize = 4;
 const U32_BYTES: usize = 4;
 const U64_BYTES: usize = 8;
@@ -85,8 +91,12 @@ fn check_bytes(bytes: LxBytes, payload: &[u8], cap: usize) -> Result<(), WireErr
 }
 
 fn check_layout<T>(size: u32, version: u32) -> Result<(), WireError> {
+    check_native_layout::<T>(size, version)
+}
+
+fn check_native_layout<T>(size: u32, version: u32) -> Result<(), WireError> {
     let expected = u32::try_from(core::mem::size_of::<T>()).map_err(|_| WireError::Overflow)?;
-    if size != expected || version != SCHEMA {
+    if size != expected || version != NATIVE_VERSION {
         return Err(WireError::Header);
     }
     Ok(())

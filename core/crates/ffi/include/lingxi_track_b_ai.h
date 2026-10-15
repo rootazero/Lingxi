@@ -99,6 +99,15 @@ LxStatus lx_host_ai_process(lx_host *host,
                             const struct LxAiBatch **out_batch);
 
 /**
+ * `lx_host_select_candidate_v2`：按本地 trusted mapping 解析 L2 展示目标并走真实 Engine 选择。
+ * # Safety
+ * `host`、`event` 和 `out_frame` 遵守同其他 ABI 入口的句柄、借用和可写指针契约。
+ */
+LxStatus lx_host_select_candidate_v2(lx_host *host,
+                                     const struct LxAiEvent *event,
+                                     LxFrame *out_frame);
+
+/**
  * `lx_host_ai_deliver`：收一条物理 Provider 返回，发布一个 borrowed batch。
  * # Safety
  * 同上；`now_ms` 由宿主单调时钟注入（spec：时间由宿主注入）。

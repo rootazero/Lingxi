@@ -1,11 +1,11 @@
 //! Track B/C 新增 native ABI；旧 Track A 类型与布局保持原样。
 use crate::ai_host;
 use crate::host::ffi_guard;
-use crate::{LxBytes, LxHost, LxStatus};
+use crate::{LxBytes, LxFrame, LxHost, LxStatus};
 
 /// 本地身份戳，size 120 / align 8；不是 LE payload。
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LxAiIdentity {
     pub session_id: u64,
     pub generation: u64,
@@ -98,6 +98,26 @@ pub unsafe extern "C" fn lx_host_ai_process(
     }
     ffi_guard(
         || unsafe { ai_host::exports::process_impl(host, event, out_batch) },
+        LxStatus::Internal,
+    )
+}
+
+/// `lx_host_select_candidate_v2`：按本地 trusted mapping 解析 L2 展示目标并走真实 Engine 选择。
+/// # Safety
+/// `host`、`event` 和 `out_frame` 遵守同其他 ABI 入口的句柄、借用和可写指针契约。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_select_candidate_v2(
+    host: *mut LxHost,
+    event: *const LxAiEvent,
+    out_frame: *mut LxFrame,
+) -> LxStatus {
+    // SAFETY: 句柄由 create 返回且未销毁；与其他入口一致，调用开始即结束旧借用。
+    unsafe {
+        crate::host::clear_slice_borrow(host);
+        crate::host::clear_ai_borrow(host);
+    }
+    ffi_guard(
+        || unsafe { ai_host::exports::select_candidate_v2_impl(host, event, out_frame) },
         LxStatus::Internal,
     )
 }

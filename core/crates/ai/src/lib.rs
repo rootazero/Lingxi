@@ -22,8 +22,11 @@ mod context;
 mod continuation;
 mod correction;
 mod error;
+mod keyboard_correction;
+mod keyboard_records;
 mod privacy;
 mod provider;
+mod provider_result;
 mod registry;
 mod route;
 mod runtime;
@@ -54,6 +57,15 @@ pub use correction::{
     CorrectionError, CorrectionInput, CorrectionOrigin, CorrectionSuggestion, SuggestionId,
 };
 pub use error::AiError;
+pub use keyboard_correction::{
+    DisplayCandidate, DisplayOrderV2, DisplaySource, DisplayTarget, KeyboardCorrectionProposal,
+    KeyboardEditV2, KeyboardWitness, L2ConfigV2, L2ProviderMode, ModelIdentity,
+    RankWithCorrections, SelectionRecordV2, V2_SCHEMA,
+};
+pub use keyboard_records::{
+    CandidateChangedV2, ContinuationRequestV2, OrderInstallV2, RankInstalledV2, RankPreparedV2,
+    RankRequestV2, RequestConfigV2, TrackBEffectV2, TrackBEventV2,
+};
 pub use privacy::{PrivacyPolicy, RejectReason, RouteDecision, sanitize_for_cloud};
 pub use provider::{LanguageModelProvider, MockProvider, OperationKind, ProviderCapabilities};
 

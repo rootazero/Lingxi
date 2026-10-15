@@ -1,5 +1,14 @@
 //! 集中常数：所有裸数值字面量只在此处出现（`u64` / `usize`）。
 
+// Cloud L2 schema2 的结构上限，不扩大旧 L1 512 上限。
+pub const V2_SCHEMA: u32 = 2;
+pub const MAX_CORRECTIONS: usize = 2;
+pub const MAX_DISPLAY_ITEMS: usize = 514;
+pub const MAX_MODEL_IDENTITY_BYTES: usize = 128;
+pub const MAX_KEYBOARD_CORRECTION_TEXT_BYTES: usize = 1024;
+pub const MAX_KEY_BYTES: usize = 4096;
+pub const MAX_CORRECTION_SYLLABLES: usize = 32;
+
 /// 单段语音文本（preview、committed、final）的 UTF-8 字节上限。
 pub const MAX_VOICE_TEXT_BYTES: usize = 8192;
 /// `FailureCode` 的字节上限。

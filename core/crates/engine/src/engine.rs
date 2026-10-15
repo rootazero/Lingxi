@@ -14,6 +14,7 @@ use crate::commit::{LastWord, candidate_segments, raw_segment};
 use crate::composition::{Composition, Push, Segment};
 use crate::config::EngineConfig;
 use crate::constants::{EXPLAIN_LOSERS, SENTENCE_ALTERNATIVES};
+use crate::correction::{CorrectionError, CorrectionProposal, PreparedCorrection};
 use crate::lattice::Lattice;
 use crate::learner::Learner;
 use crate::lexicon::Lexicon;
@@ -37,6 +38,9 @@ pub struct Engine {
     reset_pending: bool,
     /// 上次读到的 `Learner::user_words_epoch`；变了就重解析末词 id。
     user_epoch: u32,
+    /// 纠错 revision：剩余键、合成状态或用户词典 epoch 每变一次 +1（回绕只判变不判等）；
+    /// `prepare_correction` 签发时冻结，install 比对（Task 2）。
+    revision: u64,
 }
 
 impl Engine {
@@ -52,6 +56,7 @@ impl Engine {
             dirty: false,
             reset_pending: false,
             user_epoch: 0,
+            revision: 0,
         }
     }
 
@@ -62,6 +67,31 @@ impl Engine {
     /// 剩余（未上屏）按键。
     pub fn keys(&self) -> &[u8] {
         &self.composition.keys
+    }
+
+    /// 当前纠错 revision（Task 2 的 install 比对它判 `Stale`）。
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// 上次读到的 `Learner::user_words_epoch`（纠错签发时一并冻结）。
+    pub(crate) fn user_epoch(&self) -> u32 {
+        self.user_epoch
+    }
+
+    /// 输入状态每变一次推进 revision。
+    fn advance_revision(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// 核验云端纠错提案（云端 L2 纠错候选 spec §2.1/§2.3，Task 1）：编辑脚本按原坐标重放、
+    /// 受限 DP 核对声明音节、`Lexicon::find` 核验文本读音；全部通过才签发绑定当前状态的
+    /// `PreparedCorrection`。安装（install）与上屏（select）归 Task 2。
+    pub fn prepare_correction(
+        &self,
+        proposal: &CorrectionProposal,
+    ) -> Result<PreparedCorrection, CorrectionError> {
+        crate::correction::prepare(self, proposal)
     }
 
     /// 本次合成里已上屏的段数。
@@ -85,6 +115,9 @@ impl Engine {
                 None
             }
             KeyEvent::Escape => {
+                if !self.composition.is_empty() {
+                    self.advance_revision();
+                }
                 self.composition.clear();
                 self.settle();
                 None
@@ -99,6 +132,7 @@ impl Engine {
     }
 
     pub fn reset(&mut self) {
+        self.advance_revision();
         self.composition.clear();
         self.last_commit = None;
         if self.dirty {
@@ -213,6 +247,7 @@ impl Engine {
 
     fn push_key(&mut self, key: u8) {
         if self.composition.push_key(key, self.config.max_keys) == Push::Pushed {
+            self.advance_revision();
             let scorer = engine_scorer(&self.base, &self.learner, &self.config);
             self.lattice
                 .push_key(&scorer, &self.config, &self.composition.keys);
@@ -221,8 +256,10 @@ impl Engine {
 
     fn backspace(&mut self) {
         if self.composition.pop_key() {
+            self.advance_revision();
             self.lattice.pop_key();
         } else if self.composition.restore_segment() {
+            self.advance_revision();
             self.relattice();
         }
     }
@@ -238,6 +275,7 @@ impl Engine {
 
     /// 取中选候选后的提交分支（全覆盖上屏 / 部分候选成段重放）；不另建排序路径。
     fn select_candidate(&mut self, candidate: Candidate, sentences: &[Sentence]) -> Option<String> {
+        self.advance_revision();
         let text = self.resolve(&candidate.text).to_string();
         let (segments, last) = candidate_segments(&candidate, sentences, &self.lexicon());
         let span = usize::from(candidate.key_span);
@@ -270,6 +308,7 @@ impl Engine {
         if self.composition.is_empty() {
             return None;
         }
+        self.advance_revision();
         let raw = String::from_utf8_lossy(&self.composition.keys).into_owned();
         let commit = self.composition.committed_text() + &raw;
         self.last_commit = if self.composition.keys.is_empty() {

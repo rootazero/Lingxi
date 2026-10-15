@@ -110,6 +110,7 @@ impl Engine {
             return false;
         }
         self.user_epoch = epoch;
+        self.advance_revision();
         let last = self.last_commit.take();
         self.last_commit = last.and_then(|last| self.re_resolve(last));
         true

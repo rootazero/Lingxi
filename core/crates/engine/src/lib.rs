@@ -8,6 +8,7 @@ pub mod commit;
 pub mod composition;
 pub mod config;
 pub mod constants;
+pub mod correction;
 pub mod dag;
 pub mod engine;
 pub mod error;

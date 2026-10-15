@@ -41,3 +41,15 @@ pub const USER_UNIGRAM_FLOOR: f32 = -8.0;
 /// 建词护栏（spec §8.1，裁决 R6；附录 B 位置为 engine）：拼接词最多几个字。由引擎在上屏时判定，
 /// 不进 `TUNABLES`。
 pub const USER_WORD_MAX_CHARS: usize = 8;
+
+/// 键盘纠错核验（云端 L2 纠错候选 spec §2.1/§2.3，Task 1）的容量与密度上限；不进 `TUNABLES`。
+/// 原/纠正键串的绝对上限；实际还受 `EngineConfig::max_keys` 更小值限制。
+pub const CORRECTION_MAX_KEYS: usize = 4096;
+/// 纠正文本的 UTF-8 字节上限。
+pub const CORRECTION_MAX_TEXT_BYTES: usize = 1024;
+/// 声明的规范音节上限。
+pub const CORRECTION_MAX_SYLLABLES: usize = 32;
+/// 单次纠错的编辑次数上限（下界为 1：零编辑直接拒绝）。
+pub const CORRECTION_MAX_EDITS: usize = 2;
+/// 编辑密度：此数 × 编辑次数 ≤ 原始键数。
+pub const CORRECTION_EDIT_RATIO: usize = 4;

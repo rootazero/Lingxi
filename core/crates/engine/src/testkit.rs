@@ -9,9 +9,11 @@ use std::rc::Rc;
 use dict::{Dictionary, Entry};
 use format::{Kind, Writer};
 use lm::{LanguageModel, LmTables};
-use pinyin::TABLE_HASH;
+use pinyin::{InputScheme, TABLE_HASH};
 
 use crate::base::Base;
+use crate::config::EngineConfig;
+use crate::engine::Engine;
 use crate::learner::{Commit, LearnError, Learner};
 
 pub const SAMPLE_TSV: &str = include_str!("../../../assets/sample/sample.tsv");
@@ -83,6 +85,24 @@ pub fn user_dictionary(rows: &[(&str, &str)]) -> Dictionary {
         .map(|(text, pinyin)| Entry::new(text, pinyin, 1).expect("fixture pinyin parses"))
         .collect();
     Dictionary::from_entries(entries).expect("fixture user dictionary builds")
+}
+
+/// 纠错测试固定件：迷你原创词典（Task 1 测试专用，不来自任何第三方词库）。
+const CORRECTION_TSV: &str = "\
+你好\tni hao\t9000
+好的\thao de\t8000
+你\tni\t7000
+好\thao\t6000
+我们\two men\t5000
+";
+
+/// 纠错测试引擎：迷你原创词典、无语言模型、无 learner。
+pub fn correction_engine(scheme: &str) -> Engine {
+    let dict = Dictionary::parse_tsv(CORRECTION_TSV).expect("correction fixture parses");
+    Engine::new(
+        Base::from_dictionary(dict),
+        EngineConfig::new(InputScheme::by_name(scheme).expect("known scheme")),
+    )
 }
 
 #[derive(Default)]

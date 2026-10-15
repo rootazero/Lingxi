@@ -4,6 +4,7 @@ pub use crate::candidate::{
     FullSnapshot, FullSpanAnchor, TrackCandidate, Utf16Span,
 };
 use crate::constants::*;
+pub use crate::keyboard_correction::{merge_calibrated_display_order, merge_display_order};
 use crate::transaction::valid_c_text;
 pub use crate::transaction::{
     ApplyPermit, CPreviewTarget, CommitProof, ContinuationApply, ContinuationRecord,

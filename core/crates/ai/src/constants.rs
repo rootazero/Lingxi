@@ -2,6 +2,10 @@
 
 // Cloud L2 schema2 的结构上限，不扩大旧 L1 512 上限。
 pub const V2_SCHEMA: u32 = 2;
+/// 本地标定的抢首门槛；Provider 建议分不得用于此门。
+pub const CORRECTION_TOP1_BPS: u32 = 9900;
+/// 每个 V2 版本的输入预算；预留副本、host 快照与 borrowed batch 的共同空间。
+pub const V2_VERSION_BYTES: usize = TRACK_BC_INPUT_BYTES / 2;
 pub const MAX_CORRECTIONS: usize = 2;
 pub const MAX_DISPLAY_ITEMS: usize = 514;
 pub const MAX_MODEL_IDENTITY_BYTES: usize = 128;

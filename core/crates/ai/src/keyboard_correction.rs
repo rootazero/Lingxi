@@ -217,6 +217,99 @@ impl RankWithCorrections {
         )
     }
 }
+/// 将完整 L1 排列与已通过本地证据门的末尾纠错合并；不改写 L1 身份。
+pub fn merge_display_order(
+    l1: &[crate::TrackCandidate],
+    ranked_ids: &[u64],
+    corrections: &[DisplayCandidate],
+    first_page_count: usize,
+    tail_slots: u8,
+) -> Result<DisplayOrderV2, TrackBCError> {
+    validate_ids(ranked_ids)?;
+    if first_page_count == 0 || !(1..=2).contains(&tail_slots) || l1.len() != ranked_ids.len() {
+        return Err(TrackBCError::Permutation);
+    }
+    let mut candidates = ranked_l1(l1, ranked_ids)?;
+    let mut additions: Vec<DisplayCandidate> = Vec::new();
+    for item in corrections {
+        item.validate()?;
+        if !matches!(item.target, DisplayTarget::Correction { .. }) {
+            return Err(TrackBCError::Field);
+        }
+        if candidates
+            .iter()
+            .chain(additions.iter())
+            .any(|old| old.stable_id == item.stable_id || old.target == item.target)
+        {
+            continue;
+        }
+        if additions.len() < usize::from(tail_slots) {
+            additions.push(item.clone());
+        }
+    }
+    let page = first_page_count.min(candidates.len() + additions.len());
+    let at = page.saturating_sub(additions.len()).min(candidates.len());
+    candidates.splice(at..at, additions);
+    let order = DisplayOrderV2 {
+        display_revision: 1,
+        geometry_revision: 1,
+        first_page_count: page as u32,
+        tail_slots: u32::from(tail_slots),
+        candidates,
+    };
+    order.validate()?;
+    Ok(order)
+}
+
+fn ranked_l1(
+    l1: &[crate::TrackCandidate],
+    ids: &[u64],
+) -> Result<Vec<DisplayCandidate>, TrackBCError> {
+    ids.iter()
+        .map(|id| {
+            let item = l1
+                .iter()
+                .find(|item| item.stable_id == *id)
+                .ok_or(TrackBCError::Permutation)?;
+            Ok(DisplayCandidate {
+                stable_id: *id,
+                text: item.text.clone(),
+                source: DisplaySource::L1,
+                target: DisplayTarget::L1 {
+                    base_index: item.base_index,
+                },
+            })
+        })
+        .collect()
+}
+
+/// 本地标定层专用：参数是匹配当前版本 profile 的 Wilson 下界，不是 Provider 建议分。
+/// wire 没有该参数；生产宿主在 Task10 提供有效 profile 以前只调用末尾合并入口。
+/// 单个可选身份保证最多一项抢首，其余纠错和完整 L1 保持原相对顺序。
+pub fn merge_calibrated_display_order(
+    l1: &[crate::TrackCandidate],
+    ranked_ids: &[u64],
+    corrections: &[DisplayCandidate],
+    first_page_count: usize,
+    tail_slots: u8,
+    calibrated: Option<(u64, u32)>,
+) -> Result<DisplayOrderV2, TrackBCError> {
+    let mut order = merge_display_order(l1, ranked_ids, corrections, first_page_count, tail_slots)?;
+    if let Some((id, score)) = calibrated
+        && (crate::constants::CORRECTION_TOP1_BPS..=u32::from(crate::constants::MAX_CONFIDENCE_BPS))
+            .contains(&score)
+        && let Some(index) = order
+            .candidates
+            .iter()
+            .position(|c| c.stable_id == id && c.source == DisplaySource::Correction)
+    {
+        let candidate = order.candidates.remove(index);
+        order.candidates.insert(0, candidate);
+    }
+    order.validate()?;
+    Ok(order)
+}
+
 pub(crate) fn validate_ids(ids: &[u64]) -> Result<(), TrackBCError> {
     if ids.is_empty() || ids.len() > MAX_REORDER_IDS {
         return Err(TrackBCError::Budget);

@@ -1,4 +1,6 @@
 //! Track B/C 的宿主时间驱动状态机；物理 Provider 槽位不由 Rust 管理。
+#[path = "track_bc_v2.rs"]
+mod v2;
 use super::AiRuntime;
 use crate::SchedulerEffect;
 use crate::constants::{
@@ -9,6 +11,7 @@ use crate::track_bc::*;
 
 #[derive(Debug)]
 pub(super) struct TrackBCState {
+    v2: v2::VersionedState,
     current: Option<TrackBCIdentity>,
     last_now_ms: u64,
     next_token: u64,
@@ -54,6 +57,7 @@ pub(super) struct Pending {
 impl Default for TrackBCState {
     fn default() -> Self {
         Self {
+            v2: v2::VersionedState::default(),
             current: None,
             last_now_ms: 0,
             next_token: 1,
@@ -94,7 +98,8 @@ fn base(mut id: TrackBCIdentity) -> TrackBCIdentity {
 impl AiRuntime {
     /// 处理宿主事件；时间仅来自调用参数，不读取时钟。
     pub fn process_track_bc(&mut self, event: TrackBCEvent, now_ms: u64) -> Vec<SchedulerEffect> {
-        self.track_bc.process(event, now_ms)
+        let effects = self.track_bc.process(event, now_ms);
+        self.track_bc.version_effects(effects)
     }
 
     /// 与处理入口共用的接收闸门；供宿主在事件被接收时同步撤销安装状态。
@@ -108,7 +113,9 @@ impl AiRuntime {
         result: TrackBCProviderResult,
         now_ms: u64,
     ) -> Vec<SchedulerEffect> {
-        self.track_bc.deliver(result, now_ms)
+        let result = self.track_bc.normalize_v2_result(result, now_ms);
+        let effects = self.track_bc.deliver(result, now_ms);
+        self.track_bc.version_effects(effects)
     }
 
     /// 当前 cohort 是否已 awake 且未 started（即宿主应在 wake 成功后提交快照）。
@@ -142,11 +149,14 @@ impl TrackBCState {
         if !self.accepts_event(&event, now) {
             return Vec::new();
         }
+        self.version_lifecycle(&event.payload);
         // CandidateChanged 是 wake 的快照输入，不自行推进逻辑时间。
         if !matches!(event.payload, TrackBCEventPayload::CandidateChanged(_)) {
             self.last_now_ms = now;
         }
-        self.route(event.identity, event.payload, now)
+        let mut effects = self.version_context_change(&event.payload);
+        effects.extend(self.route(event.identity, event.payload, now));
+        effects
     }
 
     fn same_host(&self, id: TrackBCIdentity) -> bool {
@@ -217,15 +227,18 @@ impl TrackBCState {
                 },
             ));
         }
-        if let Some((id, _)) = self.ready.take() {
+        if let Some((id, _)) = self.ready.as_ref() {
             effects.push(effect(
-                id,
+                *id,
                 TrackBCEffectPayload::HideContinuation {
                     reason,
                     anchor_revision: id.anchor_revision,
                 },
             ));
         }
+        self.retire_version();
+        self.ready = None;
+        self.v2.clear_publication();
         self.cohort = None;
         self.prepared = None;
         self.installed = None;
@@ -298,6 +311,7 @@ impl TrackBCState {
                 && cohort.wake_ms == deadline
                 && !cohort.awake
                 && now >= deadline
+                && now < cohort.cap_ms
             {
                 cohort.awake = true;
             }
@@ -352,6 +366,11 @@ impl TrackBCState {
         change: CandidateChangedRecord,
         now: u64,
     ) -> Vec<SchedulerEffect> {
+        if !self.version_context_eligible()
+            || (self.v2_enabled() && change.owned_bytes() > crate::constants::V2_VERSION_BYTES)
+        {
+            return Vec::new();
+        }
         let Some(cohort) = self.cohort.as_mut() else {
             return Vec::new();
         };
@@ -432,7 +451,8 @@ impl TrackBCState {
     }
 
     pub(super) fn continue_b(&mut self, now: u64) -> Vec<SchedulerEffect> {
-        if !self.continuation_enabled
+        if !self.version_context_eligible()
+            || !self.continuation_enabled
             || !self.local_enabled
             || self.secure
             || self.prepared.is_some()

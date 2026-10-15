@@ -10,6 +10,7 @@ mod accept;
 mod batch;
 pub(crate) mod exports;
 mod install;
+mod versioned;
 pub(crate) mod wake;
 
 pub(crate) use batch::AiBatchStore;
@@ -35,6 +36,10 @@ pub(crate) struct AiHostState {
     stable_ids: wake::StableIds,
     /// 最近一次 `snapshot=Some` 的 wake 为全表分配的连续 stable ID（4c 安装映射用）。
     ranked: Option<RankedIds>,
+    /// V2 原子安装已准备的 batch；exports 不得重复编码后失败。
+    prebuilt_v2: bool,
+    published_v2: Option<TrackBCIdentity>,
+    frozen_v2: Option<ai::FullSnapshot>,
 }
 
 /// wake 为完整候选表分配的连续 stable ID：`first + base_index`。
@@ -55,12 +60,16 @@ impl AiHostState {
             candidate_revision: Some(1),
             stable_ids: wake::StableIds::default(),
             ranked: None,
+            prebuilt_v2: false,
+            published_v2: None,
+            frozen_v2: None,
         }
     }
 
     /// 使当前 batch 借用终止；下次 publish 覆盖。
     pub(crate) fn invalidate(&mut self) {
         self.batch.invalidate();
+        self.prebuilt_v2 = false;
     }
 
     /// 候选表失效时推进完整候选集身份；溢出后保持耗尽。
@@ -80,8 +89,19 @@ impl AiHostState {
         &mut self.stable_ids
     }
 
+    #[cfg(test)]
+    pub(crate) fn frozen_v2_bytes(&self) -> usize {
+        self.frozen_v2
+            .as_ref()
+            .map_or(0, ai::FullSnapshot::owned_bytes)
+    }
+
     /// 记录 wake 结果：snapshot=Some 时保存全表连续 ID 与其候选集身份，否则清空。
     pub(crate) fn record_wake(&mut self, change: &ai::CandidateChanged) {
+        self.frozen_v2 = self
+            .runtime
+            .track_b_v2_config()
+            .and_then(|_| change.snapshot.clone());
         self.ranked = change.snapshot.as_ref().and_then(|snapshot| {
             Some(RankedIds {
                 candidate_revision: change.candidate_revision,
@@ -168,6 +188,27 @@ const fn default_identity() -> LxAiIdentity {
 /// `TrackBCIdentity` → `LxAiIdentity` 字段一一对应；与 `ai_wire::identity` 反向。
 pub(crate) fn to_lx_identity(id: TrackBCIdentity) -> LxAiIdentity {
     LxAiIdentity {
+        session_id: id.session_id,
+        generation: id.generation,
+        request_id: id.request_id,
+        cohort_id: id.cohort_id,
+        client_token: id.client_token,
+        activation_token: id.activation_token,
+        input_epoch: id.input_epoch,
+        composition_revision: id.composition_revision,
+        context_revision: id.context_revision,
+        candidate_revision: id.candidate_revision,
+        publication_revision: id.publication_revision,
+        anchor_revision: id.anchor_revision,
+        frame_generation: id.frame_generation,
+        transaction_id: id.transaction_id,
+        apply_nonce: id.apply_nonce,
+    }
+}
+
+/// native ABI 旧 identity 固定布局的逆转换；不改变任何字段宽度。
+pub(crate) fn from_lx_identity(id: LxAiIdentity) -> TrackBCIdentity {
+    TrackBCIdentity {
         session_id: id.session_id,
         generation: id.generation,
         request_id: id.request_id,

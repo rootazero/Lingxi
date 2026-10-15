@@ -97,6 +97,91 @@ impl LxHostInner {
         }
     }
 
+    /// wake 的键入证据只能取自当前 Engine 与其 committed preedit。
+    pub(crate) fn keyboard_witness(&self) -> ai::KeyboardWitness {
+        ai::KeyboardWitness {
+            original_keys: self.engine.keys().to_vec(),
+            selected_prefix: self
+                .preedit
+                .iter()
+                .filter(|s| s.kind == engine::PreeditKind::Committed)
+                .map(|s| s.text.as_str())
+                .collect(),
+            scheme: u32::from(self.engine.config().scheme.name() != "quanpin"),
+        }
+    }
+
+    /// 先克隆完整 L1 表，失败不改缓存；V2 mixed view 与旧 Track A 表分开。
+    pub(crate) fn prepare_v2_l1(&self, bases: &[u32]) -> Option<Vec<engine::Candidate>> {
+        if self.display_to_base.is_some() {
+            return None;
+        }
+        let all = self.cached_candidate_snapshot.as_ref()?;
+        if all.len() != bases.len() {
+            return None;
+        }
+        bases
+            .iter()
+            .map(|b| all.get(*b as usize).cloned())
+            .collect()
+    }
+
+    /// Engine 在整个批次新鲜且有容量时才签发真实令牌，wire 数字不能走此入口。
+    pub(crate) fn install_v2_tokens(
+        &mut self,
+        prepared: Vec<engine::correction::PreparedCorrection>,
+    ) -> Result<Vec<CorrectionToken>, LxStatus> {
+        self.engine
+            .install_corrections(prepared)
+            .map_err(|_| LxStatus::StaleResult)
+    }
+
+    /// 所有可失败核验及 batch 编码完成后，一次性提交视图与真实可信凭据。
+    pub(crate) fn commit_v2_view(
+        &mut self,
+        id: ai::TrackBCIdentity,
+        order: &ai::DisplayOrderV2,
+        bases: Vec<u32>,
+        l1: Vec<engine::Candidate>,
+        tokens: &[CorrectionToken],
+    ) {
+        let mut next = 0;
+        let targets = order
+            .candidates
+            .iter()
+            .map(|item| {
+                let target = match item.target {
+                    ai::DisplayTarget::L1 { base_index } => TrustedTargetKind::L1(base_index),
+                    ai::DisplayTarget::Correction { .. } => {
+                        let token = tokens[next];
+                        next += 1;
+                        TrustedTargetKind::Correction(token)
+                    }
+                };
+                TrustedTarget {
+                    identity: id,
+                    display_revision: order.display_revision,
+                    geometry_revision: order.geometry_revision,
+                    stable_id: item.stable_id,
+                    target,
+                }
+            })
+            .collect();
+        self.cached_candidate_snapshot = Some(l1);
+        self.display_to_base = Some(bases);
+        self.trusted_targets = targets;
+        self.slicestore.clear();
+        self.window_start = 0;
+        self.highlight = 0;
+        self.view_limit = super::EXACT_VIEW_LIMIT;
+    }
+
+    /// 生命周期撤销必须同时移除 V2 的可信选择表。
+    pub(crate) fn revoke_v2_view(&mut self) {
+        self.trusted_targets.clear();
+        self.discard_installed_order();
+    }
+
     /// 仅供模块单测装入本地目标；没有公开注册/文本注入 API。
     #[cfg(test)]
     fn install_trusted_for_test(

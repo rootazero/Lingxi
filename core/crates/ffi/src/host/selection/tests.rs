@@ -1,6 +1,7 @@
 //! 通过真实 C 入口与真实 Engine token 验证可信目标；不引入公开信任入口。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::*;
+mod versioned;
 use crate::abi::{LX_ABI_VERSION, LxBytes, LxHostConfig};
 use crate::ai_abi::{LxAiEvent, LxAiIdentity, lx_host_select_candidate_v2};
 use crate::host::{LxHost, lx_host_create, lx_host_destroy};
@@ -14,7 +15,7 @@ fn bytes(text: &str) -> LxBytes {
         _pad: 0,
     }
 }
-fn setup() -> (*mut LxHost, LearnLog) {
+pub(super) fn setup() -> (*mut LxHost, LearnLog) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("correction.tsv");
     std::fs::write(&path, CORRECTION_TSV).unwrap();
@@ -85,7 +86,7 @@ fn wire() -> Vec<u8> {
     ]
     .concat()
 }
-fn proposal() -> KeyboardCorrectionProposal {
+pub(super) fn proposal() -> KeyboardCorrectionProposal {
     KeyboardCorrectionProposal {
         original_keys: b"nihap".to_vec(),
         corrected_keys: b"nihao".to_vec(),

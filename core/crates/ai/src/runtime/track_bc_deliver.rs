@@ -9,7 +9,7 @@ impl TrackBCState {
         result: TrackBCProviderResult,
         now: u64,
     ) -> Vec<SchedulerEffect> {
-        if result.validate().is_err() {
+        if result.validate().is_err() || (self.v2_enabled() && now < self.v2_last_now()) {
             return vec![stale(result.identity)];
         }
         let Some(pending) = self.pending.as_ref() else {
@@ -22,6 +22,7 @@ impl TrackBCState {
         {
             return vec![stale(result.identity)];
         }
+        self.record_v2_now(now);
         let Some(pending) = self.pending.take() else {
             return vec![stale(result.identity)];
         };

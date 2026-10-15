@@ -17,7 +17,7 @@
 use core::ptr;
 use core::slice;
 
-use ai::{Reason, SchedulerEffect, TimerKind, TrackBCEffect, TrackBCEvent, TrackBCEventPayload};
+use ai::{SchedulerEffect, TimerKind, TrackBCEffect, TrackBCEvent, TrackBCEventPayload};
 
 use crate::LxBytes;
 use crate::LxHost;
@@ -55,7 +55,11 @@ pub(crate) unsafe fn select_candidate_v2_impl(
     };
     // SAFETY: host 来自 create，尚未 destroy；同一 host 由宿主串行调用。
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
-    if event_ref.identity != inner.ai.last_identity() {
+    if inner
+        .ai
+        .published_v2
+        .is_some_and(|id| selection.identity != id)
+    {
         return LxStatus::StaleResult;
     }
     let Ok(frame) = inner.select_trusted(selection) else {
@@ -88,6 +92,11 @@ pub(crate) unsafe fn process_impl(
     let event_ref = unsafe { &*event };
     // SAFETY: NULL/超 cap 已在 payload_slice 内排除；其余由 caller 保证本调用期间可读；寿命绑定 event_ref。
     let payload = unsafe { payload_slice(event_ref, event_ref.payload, ai::TRACK_BC_INPUT_BYTES) };
+    if (21..=24).contains(&event_ref.kind) {
+        // SAFETY: host 已校验非空；同 handle 串行。
+        let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+        return process_versioned(inner, event_ref, payload, out_batch);
+    }
     let Ok(decoded) = decode_track_bc_event(event_ref, payload) else {
         return LxStatus::InvalidArgument;
     };
@@ -100,6 +109,27 @@ pub(crate) unsafe fn process_impl(
     };
     inner.ai.set_last_identity(event_ref.identity);
     match run_event(inner, decoded) {
+        Ok(effects) => publish_to_batch(inner, effects, out_batch),
+        Err(status) => status,
+    }
+}
+
+fn process_versioned(
+    inner: &mut LxHostInner,
+    event: &LxAiEvent,
+    payload: &[u8],
+    out_batch: *mut *const LxAiBatch,
+) -> LxStatus {
+    let Ok(decoded) = crate::ai_wire::decode_track_b_event_v2(event, payload) else {
+        return LxStatus::InvalidArgument;
+    };
+    inner.ai.set_last_identity(event.identity);
+    match super::versioned::process(
+        inner,
+        super::from_lx_identity(event.identity),
+        decoded,
+        event.now_ms,
+    ) {
         Ok(effects) => publish_to_batch(inner, effects, out_batch),
         Err(status) => status,
     }
@@ -123,12 +153,19 @@ fn run_event(
     let now_ms = event.now_ms;
     // 空 effect 不代表 Reset 被接收。复用 runtime 的完整 guard；外来 host 或倒退时间
     // 不得撤销当前合法安装映射。仅该终态需要 host 与 AI 状态同步退回 L1。
-    let revoke_order = matches!(
-        event.payload,
-        TrackBCEventPayload::Reset {
-            reason: Reason::PublicationFailed
-        }
-    ) && inner.ai.runtime.accepts_track_bc_event(&event, now_ms);
+    let revoke_order = matches!(event.payload, TrackBCEventPayload::Reset { .. })
+        && inner.ai.runtime.accepts_track_bc_event(&event, now_ms);
+    let revoke_v2 = inner.ai.runtime.track_b_v2_config().is_some()
+        && inner.ai.runtime.accepts_track_bc_event(&event, now_ms)
+        && matches!(
+            event.payload,
+            TrackBCEventPayload::Reset { .. }
+                | TrackBCEventPayload::Deactivate { .. }
+                | TrackBCEventPayload::Activate { .. }
+                | TrackBCEventPayload::UserNavigate { .. }
+                | TrackBCEventPayload::SecureChanged { secure: true }
+                | TrackBCEventPayload::ContextChanged { .. }
+        );
     let debounce = matches!(
         event.payload,
         TrackBCEventPayload::Timer {
@@ -138,7 +175,11 @@ fn run_event(
     );
     let before = inner.ai.runtime.track_bc_awaiting_snapshot();
     let mut effects = inner.ai.runtime.process_track_bc(event, now_ms);
-    if revoke_order {
+    if revoke_v2 {
+        inner.revoke_v2_view();
+        inner.ai.published_v2 = None;
+        // frozen 身份已撤销，单槽快照留到下次 wake/配置维护再替换，按键不释放大表。
+    } else if revoke_order {
         inner.discard_installed_order();
     }
     let after = inner.ai.runtime.track_bc_awaiting_snapshot();
@@ -173,7 +214,11 @@ pub(crate) unsafe fn deliver_impl(
     let payload =
         unsafe { payload_slice(result_ref, result_ref.payload, ai::TRACK_BC_RESULT_BYTES) };
 
-    let decoded = match decode_track_bc_result(result_ref, payload) {
+    let decoded = match if result_ref.kind == crate::ai_wire::RANK_WITH_CORRECTIONS_V2 {
+        crate::ai_wire::decode_result_v2(result_ref, payload)
+    } else {
+        decode_track_bc_result(result_ref, payload)
+    } {
         Ok(r) => r,
         Err(_) => return LxStatus::InvalidArgument,
     };
@@ -222,7 +267,19 @@ fn publish_to_batch(
     out_batch: *mut *const LxAiBatch,
 ) -> LxStatus {
     let identity = inner.ai.last_identity();
-    match inner.ai.batch.publish(filter_track_bc(effects), identity) {
+    let versioned = inner.ai.runtime.take_track_b_v2_effects();
+    let result = if inner.ai.prebuilt_v2 {
+        inner.ai.prebuilt_v2 = false;
+        Ok(())
+    } else if versioned.is_empty() {
+        inner.ai.batch.publish(filter_track_bc(effects), identity)
+    } else {
+        inner
+            .ai
+            .batch
+            .publish_mixed(filter_track_bc(effects), versioned, identity)
+    };
+    match result {
         Ok(()) => {
             let batch_ptr = inner.ai.batch.snapshot(identity);
             // SAFETY: out_batch 非 NULL、对齐可写；batch_ptr 有效至下次同 handle 调用。

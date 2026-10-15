@@ -1,0 +1,313 @@
+//! V2 仅包装既有 B/C 调度状态；不引入 Engine、时钟或第二套请求配额。
+#[path = "track_bc_retired.rs"]
+mod retired;
+use super::{AiRuntime, TrackBCState};
+use crate::track_bc::*;
+use crate::{
+    CandidateChangedV2, ContinuationRequestV2, KeyboardCorrectionProposal, KeyboardWitness,
+    L2ConfigV2, L2ProviderMode, RankPreparedV2, RankRequestV2, RequestConfigV2, SchedulerEffect,
+    TrackBEffectV2, TrackBEventV2,
+};
+
+#[derive(Debug, Default)]
+pub(super) struct VersionedState {
+    pub(super) config: Option<L2ConfigV2>,
+    retired: Option<retired::RetiredVersion>,
+    witness: Option<KeyboardWitness>,
+    own_context: bool,
+    corrections: Vec<KeyboardCorrectionProposal>,
+    prepared: Option<(TrackBCIdentity, RankPreparedV2)>,
+    effects: Vec<(TrackBCIdentity, TrackBEffectV2)>,
+}
+impl VersionedState {
+    pub(super) fn clear_publication(&mut self) {
+        self.witness = None;
+        self.corrections.clear();
+        self.prepared = None;
+        self.effects.clear();
+    }
+    fn request_config(&self) -> Option<RequestConfigV2> {
+        let config = self.config.as_ref()?;
+        Some(RequestConfigV2 {
+            mode: config.mode,
+            config_revision: config.config_revision,
+            capability_revision: config.capability_revision,
+            local_model_identity: config.local_model_identity.clone(),
+        })
+    }
+}
+impl AiRuntime {
+    /// V2 宿主事件；沿用旧 runtime 的目标身份及注入时间闸门。
+    pub fn process_track_b_v2(
+        &mut self,
+        id: TrackBCIdentity,
+        payload: TrackBEventV2,
+        now: u64,
+    ) -> Vec<SchedulerEffect> {
+        if id.validate().is_err()
+            || payload.validate().is_err()
+            || !self.track_bc.same_host(id)
+            || now < self.track_bc.last_now_ms
+        {
+            return Vec::new();
+        }
+        self.track_bc.last_now_ms = now;
+        self.track_bc.maintain_version();
+        let effects = match payload {
+            TrackBEventV2::ConfigChanged(config) => self.track_bc.configure_v2(config),
+            TrackBEventV2::CandidateChanged(change) => self.track_bc.candidates_v2(id, change, now),
+            // Engine 安装和选择归 host；不能在纯调度层接收未经核验的 token。
+            _ => Vec::new(),
+        };
+        self.track_bc.version_effects(effects)
+    }
+    /// 提取拥有型 V2 effects；host 统一写入现有 borrowed batch。
+    pub fn take_track_b_v2_effects(&mut self) -> Vec<(TrackBCIdentity, TrackBEffectV2)> {
+        std::mem::take(&mut self.track_bc.v2.effects)
+    }
+    pub fn track_b_v2_config(&self) -> Option<&L2ConfigV2> {
+        self.track_bc.v2.config.as_ref()
+    }
+    /// 只读预检，失败不得消费 prepared；真实安装仍由旧 OrderInstall 握手完成。
+    pub fn track_b_v2_prepared(
+        &self,
+        id: TrackBCIdentity,
+        install: &crate::OrderInstallV2,
+        now: u64,
+    ) -> bool {
+        install.validate().is_ok()
+            && now >= self.track_bc.last_now_ms
+            && self.track_bc.same_host(id)
+            && self
+                .track_bc
+                .cohort
+                .as_ref()
+                .is_some_and(|c| now < c.cap_ms)
+            && id.request_id == install.prepared_request_id
+            && id.publication_revision == install.prepared_publication_revision
+            && id.publication_revision.checked_add(1).is_some()
+            && self
+                .track_bc
+                .v2
+                .prepared
+                .as_ref()
+                .is_some_and(|(stamp, p)| *stamp == id && p == &install.prepared)
+            && self
+                .track_bc
+                .prepared
+                .as_ref()
+                .is_some_and(|(stamp, p)| *stamp == id && p == &install.prepared.order)
+    }
+}
+impl TrackBCState {
+    fn configure_v2(&mut self, config: L2ConfigV2) -> Vec<SchedulerEffect> {
+        if self.v2.config.as_ref() == Some(&config) {
+            return Vec::new();
+        }
+        let mut effects = self.invalidate(CancelKind::Config, Reason::Config);
+        let monotonic = self.v2.config.as_ref().is_none_or(|old| {
+            config.config_revision > old.config_revision
+                && config.capability_revision >= old.capability_revision
+        });
+        let enabled = monotonic
+            && config.ai_enabled
+            && config.config_revision < u64::MAX
+            && config.capability_revision < u64::MAX
+            && match config.mode {
+                L2ProviderMode::Local => true,
+                L2ProviderMode::Cloud => {
+                    config.cloud_ready
+                        && config.consent_revision > 0
+                        && config.cloud_policy != CloudPolicy::Disabled.wire_value()
+                }
+            };
+        self.local_enabled = enabled;
+        self.continuation_enabled = enabled && config.continuation_enabled;
+        self.config_revision = config.config_revision;
+        self.capability_revision = config.capability_revision;
+        self.cloud_policy =
+            CloudPolicy::from_wire(config.cloud_policy).unwrap_or(CloudPolicy::Disabled);
+        self.v2.config = Some(config);
+        // 已经过时的配置只能关闭，不能重新启动请求。
+        if !monotonic {
+            effects.extend(self.invalidate(CancelKind::Config, Reason::Config));
+        }
+        effects
+    }
+    fn candidates_v2(
+        &mut self,
+        id: TrackBCIdentity,
+        change: CandidateChangedV2,
+        now: u64,
+    ) -> Vec<SchedulerEffect> {
+        let valid = self
+            .cohort
+            .as_ref()
+            .is_some_and(|c| c.awake && !c.started && c.identity == id && now < c.cap_ms);
+        if !valid {
+            return Vec::new();
+        }
+        if change.change.owned_bytes() > crate::constants::V2_VERSION_BYTES {
+            return Vec::new();
+        }
+        self.v2.witness = change.witness;
+        let eligible = self.v2.own_context
+            || self
+                .v2
+                .witness
+                .as_ref()
+                .is_some_and(|w| !w.selected_prefix.is_empty());
+        if !eligible || !self.local_enabled || self.secure {
+            if let Some(c) = self.cohort.as_mut() {
+                c.started = true;
+                c.continued = true;
+            }
+            return Vec::new();
+        }
+        self.candidates(id, change.change, now)
+    }
+    pub(super) fn version_lifecycle(&mut self, payload: &TrackBCEventPayload) {
+        if self.v2.config.is_none() {
+            return;
+        }
+        if matches!(
+            payload,
+            TrackBCEventPayload::Timer { .. } | TrackBCEventPayload::ConfigChanged { .. }
+        ) {
+            self.maintain_version();
+        }
+        match payload {
+            TrackBCEventPayload::Activate { .. }
+            | TrackBCEventPayload::Deactivate { .. }
+            | TrackBCEventPayload::Reset { .. }
+            | TrackBCEventPayload::SecureChanged { secure: true }
+            | TrackBCEventPayload::UserNavigate { .. } => self.v2.own_context = false,
+            TrackBCEventPayload::ContextChanged { context, .. } if context.segments.is_empty() => {
+                self.v2.own_context = false;
+            }
+            TrackBCEventPayload::L1Commit { outcome, proof, .. } => {
+                self.v2.own_context = *outcome == CommitOutcome::Success
+                    && proof.as_ref().is_some_and(|p| !p.original.is_empty());
+            }
+            _ => {}
+        }
+    }
+    pub(in crate::runtime) fn v2_enabled(&self) -> bool {
+        self.v2.config.is_some()
+    }
+    pub(in crate::runtime) fn v2_last_now(&self) -> u64 {
+        self.last_now_ms
+    }
+    pub(in crate::runtime) fn record_v2_now(&mut self, now: u64) {
+        if self.v2_enabled() {
+            self.last_now_ms = now;
+        }
+    }
+    pub(super) fn version_context_eligible(&self) -> bool {
+        self.v2.config.is_none()
+            || self.v2.own_context
+            || self
+                .v2
+                .witness
+                .as_ref()
+                .is_some_and(|w| !w.selected_prefix.is_empty())
+    }
+    pub(super) fn version_context_change(
+        &mut self,
+        payload: &TrackBCEventPayload,
+    ) -> Vec<SchedulerEffect> {
+        if self.v2.config.is_some() && matches!(payload, TrackBCEventPayload::ContextChanged { .. })
+        {
+            return self.invalidate(CancelKind::Generation, Reason::Stale);
+        }
+        Vec::new()
+    }
+    pub(super) fn normalize_v2_result(
+        &mut self,
+        mut result: TrackBCProviderResult,
+        now: u64,
+    ) -> TrackBCProviderResult {
+        if self.v2.config.is_none()
+            || result.validate().is_err()
+            || now < self.last_now_ms
+            || !self.pending.as_ref().is_some_and(|p| {
+                p.identity == result.identity && p.kind == TrackBCKind::Rank && now < p.deadline_ms
+            })
+            || self.cohort.as_ref().is_none_or(|c| now >= c.cap_ms)
+        {
+            return result;
+        }
+        let Some(crate::TrackBCProviderOutput::SuccessRankWithCorrections(value)) = &result.output
+        else {
+            return result;
+        };
+        let frozen = self
+            .cohort
+            .as_ref()
+            .and_then(|c| c.snapshot.as_ref())
+            .map(|s| s.candidates.iter().map(|c| c.stable_id).collect::<Vec<_>>());
+        let Some(ids) = frozen.and_then(|f| value.normalized_rank(&f).ok()) else {
+            return result;
+        };
+        self.v2.corrections = value
+            .corrections
+            .iter()
+            .filter(|p| {
+                p.validate().is_ok()
+                    && self
+                        .v2
+                        .witness
+                        .as_ref()
+                        .is_some_and(|w| p.original_keys == w.original_keys)
+            })
+            .cloned()
+            .collect();
+        result.output = Some(crate::TrackBCProviderOutput::SuccessRank { order: ids });
+        result
+    }
+    pub(super) fn version_effects(
+        &mut self,
+        effects: Vec<SchedulerEffect>,
+    ) -> Vec<SchedulerEffect> {
+        let Some(config) = self.v2.request_config() else {
+            return effects;
+        };
+        let mut legacy = Vec::new();
+        for effect in effects {
+            let SchedulerEffect::TrackBC(e) = &effect else {
+                legacy.push(effect);
+                continue;
+            };
+            let next = match &e.payload {
+                TrackBCEffectPayload::RankRequest { request, .. } => {
+                    Some(TrackBEffectV2::RankRequest(RankRequestV2 {
+                        request: request.clone(),
+                        config: config.clone(),
+                        witness: self.v2.witness.clone(),
+                    }))
+                }
+                TrackBCEffectPayload::ContinuationRequest { request, .. } => {
+                    Some(TrackBEffectV2::ContinuationRequest(ContinuationRequestV2 {
+                        request: request.clone(),
+                        config: config.clone(),
+                    }))
+                }
+                TrackBCEffectPayload::RankPrepared { order, .. } => {
+                    let prepared = RankPreparedV2 {
+                        order: order.clone(),
+                        corrections: std::mem::take(&mut self.v2.corrections),
+                    };
+                    self.v2.prepared = Some((e.identity, prepared.clone()));
+                    Some(TrackBEffectV2::RankPrepared(prepared))
+                }
+                _ => None,
+            };
+            if let Some(next) = next {
+                self.v2.effects.push((e.identity, next));
+            } else {
+                legacy.push(effect);
+            }
+        }
+        legacy
+    }
+}

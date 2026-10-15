@@ -72,6 +72,20 @@ fn add_to_total(total: usize, payload_len: usize) -> Result<usize, LxStatus> {
     Ok(next)
 }
 
+fn versioned_args(value: &ai::TrackBEffectV2, stamp: ai::TrackBCIdentity) -> (u64, u64) {
+    match value {
+        ai::TrackBEffectV2::RankRequest(_) | ai::TrackBEffectV2::ContinuationRequest(_) => {
+            (2, stamp.request_id)
+        }
+        ai::TrackBEffectV2::RankPrepared(p) => {
+            (p.order.ids.len() as u64, stamp.publication_revision)
+        }
+        ai::TrackBEffectV2::RankInstalled(p) => {
+            (p.order.candidates.len() as u64, p.order.display_revision)
+        }
+    }
+}
+
 /// Owned AI batch store：`LxAiBatch` 头指针指向 store 内部 `batch` 字段。
 pub(crate) struct AiBatchStore {
     effects: Vec<LxAiEffect>,
@@ -92,10 +106,18 @@ impl AiBatchStore {
     /// identity 字段保持不变（由 [`Self::snapshot`] 覆盖）。
     pub(crate) fn invalidate(&mut self) {
         self.effects.clear();
-        self.payloads.clear();
+        // 按键只撤销借用头；有界旧 payload 留在同一容器，下一次 AI publish/销毁才释放。
         self.batch.effect_count = 0;
         self.batch.reserved0 = 0;
         self.batch.effects = empty_bytes();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn owned_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.effects.capacity() * size_of::<LxAiEffect>()
+            + self.payloads.capacity() * size_of::<Vec<u8>>()
+            + self.payloads.iter().map(Vec::capacity).sum::<usize>()
     }
 
     /// 编码并发布一批 effect；任一门禁超限返回 `Err` 且不部分发布。
@@ -123,6 +145,49 @@ impl AiBatchStore {
             new_payloads.push(payload);
         }
         self.commit(new_effects, new_payloads, identity)
+    }
+
+    /// V2 与旧 effects 共用同一容量门；只在完整编码成功后替换 store。
+    pub(crate) fn publish_mixed(
+        &mut self,
+        legacy: Vec<TrackBCEffect>,
+        versioned: Vec<(ai::TrackBCIdentity, ai::TrackBEffectV2)>,
+        identity: LxAiIdentity,
+    ) -> Result<(), LxStatus> {
+        if legacy.len() + versioned.len() > MAX_EFFECTS {
+            return Err(LxStatus::Internal);
+        }
+        let mut effects = Vec::new();
+        let mut payloads = Vec::new();
+        let mut total = 0;
+        for effect in legacy {
+            let (native, payload) = encode_effect(&effect)?;
+            total = add_to_total(total, payload.len())?;
+            effects.push(native);
+            payloads.push(payload);
+        }
+        for (stamp, value) in versioned {
+            let payload = crate::ai_wire::encode_track_b_effect_v2(&value)
+                .map_err(|_| LxStatus::InvalidArgument)?;
+            check_effect_len(payload.len())?;
+            total = add_to_total(total, payload.len())?;
+            let (arg0, arg1) = versioned_args(&value, stamp);
+            effects.push(LxAiEffect {
+                size: EFFECT_STRUCT_BYTES as u32,
+                version: 1,
+                identity: super::to_lx_identity(stamp),
+                kind: value.wire_tag(),
+                arg0: u32::try_from(arg0).map_err(|_| LxStatus::InvalidArgument)?,
+                arg1,
+                payload: LxBytes {
+                    ptr: payload.as_ptr(),
+                    len: payload.len() as u32,
+                    _pad: 0,
+                },
+            });
+            payloads.push(payload);
+        }
+        self.commit(effects, payloads, identity)
     }
 
     /// 提交 store：先移动 Vec，再以新 `effects.as_ptr()` 构造 header（payload 指针指向

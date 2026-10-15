@@ -46,7 +46,7 @@ impl StableIds {
         self.next
     }
 
-    fn take(&mut self) -> Option<u64> {
+    pub(super) fn take(&mut self) -> Option<u64> {
         let id = self.next?;
         self.next = id.checked_add(1);
         Some(id)
@@ -327,6 +327,17 @@ pub(crate) fn wake(
     }
     let change = inner.wake_change(revision)?;
     inner.ai.record_wake(&change);
+    if inner.ai.runtime.track_b_v2_config().is_some() {
+        let witness = inner.keyboard_witness();
+        return Ok(inner.ai.runtime.process_track_b_v2(
+            cohort,
+            ai::TrackBEventV2::CandidateChanged(ai::CandidateChangedV2 {
+                change,
+                witness: Some(witness),
+            }),
+            now_ms,
+        ));
+    }
     let event = TrackBCEvent {
         identity: cohort,
         now_ms,

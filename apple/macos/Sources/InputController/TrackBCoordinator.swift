@@ -247,6 +247,18 @@ public final class TrackBCoordinator {
         ingestKeyMetadata(.secureChanged(identity: identity(frameGeneration: 0), secure: secure), now_ms: clock())
     }
 
+    // MARK: - Task 6：L2 配置（V2 envelope；不接 V1 兼容）
+
+    /// 推送一次 ConfigChangedV2。`configRevision` 来自 `L2ConfigV2.configRevision`，
+    /// 每次调用 +1；Rust 端据此撤销旧 revision 的 in-flight 请求。
+    /// `host == nil` 时直接返回（未激活不发送），已拒绝事件计入 `rejectedEvents`。
+    public func updateL2Config(_ config: L2ConfigV2, now_ms: UInt64) {
+        guard host != nil else { return }
+        configRevision = config.configRevision
+        let id = identity(frameGeneration: 0)
+        run(.configChangedV2(identity: id, config: config), now_ms)
+    }
+
     /// 契约 §11.2 固定入口：处理一条 metadata 事件并执行其 effect。
     public func ingestKeyMetadata(_ event: AIEvent, now_ms: UInt64) {
         run(event, now_ms)

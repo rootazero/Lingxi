@@ -435,6 +435,9 @@ public enum AIEvent: Equatable, Sendable {
     case reset(identity: AIIdentity, reason: AIReason)
     case orderPublished(identity: AIIdentity, prepared_request_id: UInt64, publication_revision: UInt64,
                         frame_generation: UInt64, geometry_revision: UInt64)
+    /// Task 6：V2 L2 配置（云 L2 上行授权、尾槽数等）。V2 envelope 走 `CloudL2EffectEncoder`，
+    /// 顶层 tag=21 (ConfigChangedV2)；身份字段在 `AITransportEvent.identity`。
+    case configChangedV2(identity: AIIdentity, config: L2ConfigV2)
 }
 
 // MARK: - 请求、结果与 Track C 共用值（契约 §11.2）

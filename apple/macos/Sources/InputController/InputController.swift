@@ -73,6 +73,17 @@ public final class InputController: IMKInputController {
     /// 当前客户端的 opaque 身份（C 闸门比对用）。
     private var currentClientToken: UInt64 = 0
     private let continuationPanel: ContinuationPanelController
+    /// L2 用户偏好（Task 6）。生产环境由 `init` 装填默认 `L2SettingsStore()`；
+    /// 测试可通过 `replaceL2SettingsStore(_:)` 注入临时目录。`applyL2Settings` 成功后才
+    /// 更新 `currentL2Config` / `currentL2Consent`。
+    private var l2SettingsStoreInternal: L2SettingsStore
+    /// 最近一次成功下推的 V2 配置（仅在主线程读写）；首次激活时由 store 装填。
+    private var currentL2Config: L2ConfigV2?
+    /// V2 config/capability revision 计数器；每次成功 `applyL2Settings` 递增。
+    private var l2ConfigRevision: UInt64 = 0
+    private var l2CapabilityRevision: UInt64 = 0
+    /// 当前已加载的 consent（仅在主线程读写）；用于「缺 consent 不请求 Cloud」与 UI 展示。
+    private var currentL2Consent: L2Consent?
     private var lastSecureForTrackB = false
     /// 组成中收到的落盘提示（宿主队列上访问）；组成结束或停用时落盘。
     private var persistPending = false
@@ -93,6 +104,8 @@ public final class InputController: IMKInputController {
         let panel = MainActor.assumeIsolated { CandidatePanelController() }
         self.panel = panel
         self.continuationPanel = MainActor.assumeIsolated { ContinuationPanelController() }
+        // Task 6：L2 用户偏好持久化器。`l2SettingsStore` 公开属性供 UI / 测试覆盖。
+        self.l2SettingsStoreInternal = L2SettingsStore()
 
         // 创建失败**不得**吞掉：保留结构化错误，稍后向用户显示「词库不可用」。
         var bridge: RustHostBridge?
@@ -526,6 +539,8 @@ public final class InputController: IMKInputController {
     public override func activateServer(_ sender: Any!) {
         inputEpoch &+= 1
         let nowMs = Self.monotonicMilliseconds()
+        // Task 6：供偏好窗口推送设置的最近控制器。IMK 回调在主线程。
+        Self.active = self
         guard let client = sender as? any IMKTextInput else { return }
         dictionaryUnavailableNotified = false
         hostContext.sync {
@@ -548,22 +563,39 @@ public final class InputController: IMKInputController {
         activateTrackB(client: client)
     }
 
-    /// AI 激活：身份取自当前会话；配置默认关闭（见 ``trackBLocalKey``）。
+    /// AI 激活：身份取自当前会话；配置默认关闭。
     private func activateTrackB(client: any IMKTextInput) {
         guard let trackB else { return }
         let (sessionId, activation) = hostContext.sync { (session?.sessionId ?? 0, currentActivation) }
         let clientToken = UInt64(UInt(bitPattern: ObjectIdentifier(client as AnyObject).hashValue)) | 1
         currentClientToken = clientToken
-        let defaults = UserDefaults.standard
-        let policy = Self.trackCPolicy()
-        let config = TrackBConfig(localEnabled: defaults.bool(forKey: Self.trackBLocalKey),
-                                  continuationEnabled: defaults.bool(forKey: Self.trackBContinuationKey),
-                                  cloudPolicy: policy)
+        // Task 6：设置从 ``L2SettingsStore`` 取（默认 / 迁移 / 损坏回退均由 store 负责）。
+        let loaded = l2SettingsStoreInternal.load()
+        let consent = l2SettingsStoreInternal.loadConsent()
+        let v2 = Self.makeL2ConfigV2(
+            settings: loaded,
+            consent: consent,
+            configRevision: 1,
+            capabilityRevision: 1
+        )
+        let config = TrackBConfig(
+            localEnabled: loaded.aiEnabled,
+            continuationEnabled: loaded.continuationEnabled,
+            cloudPolicy: v2.cloudPolicy.asAICloudPolicy
+        )
+        currentL2Config = v2
+        currentL2Consent = consent
+        l2ConfigRevision = 1
+        l2CapabilityRevision = 1
         let secure = SecureInputState.isSecure()
         lastSecureForTrackB = secure
+        let coordinator = trackB
+        let snapshot = v2
         MainActor.assumeIsolated {
-            trackB.activate(session: max(sessionId, 1), activation: max(activation, 1), client: clientToken,
+            coordinator.activate(session: max(sessionId, 1), activation: max(activation, 1), client: clientToken,
                             config: config, secure: secure)
+            // 随后下推 V2 L2ConfigV2（AI 总闸 / 模式 / 尾槽 / 上行授权状态）。
+            coordinator.updateL2Config(snapshot, now_ms: Self.monotonicMilliseconds())
         }
     }
 
@@ -1261,6 +1293,123 @@ public final class InputController: IMKInputController {
     /// 单调时钟毫秒（Rust 层不取时钟，时间由宿主注入）。
     private static func monotonicMilliseconds() -> UInt64 {
         DispatchTime.now().uptimeNanoseconds / 1_000_000
+    }
+
+    // MARK: - Task 6：L2 用户偏好 + 上行授权
+
+    /// 最近一次激活的控制器（供 `PreferencesWindowController` 推设置；多实例时取最近者）。
+    /// 仅在 IMK `activateServer`（主线程）写入；UI 读端亦在主线程；用 `nonisolated(unsafe)` 避开
+    /// `MainActor.assumeIsolated` 中 `self` 的 `@Sendable` 约束。
+    public nonisolated(unsafe) static var active: InputController?
+
+    /// L2 持久化器（公开，便于 UI / 测试访问与覆盖）。
+    public var l2SettingsStore: L2SettingsStore { l2SettingsStoreInternal }
+
+    /// 测试入口：用自定义 store（临时目录）覆盖默认 store。
+    public func replaceL2SettingsStore(_ store: L2SettingsStore) {
+        l2SettingsStoreInternal = store
+    }
+
+    /// 加载当前 L2 设置（从 store；不在缓存，避免 UI 与磁盘不一致）。
+    public func loadL2Settings() -> (settings: L2Settings, consent: L2Consent?) {
+        (l2SettingsStoreInternal.load(), l2SettingsStoreInternal.loadConsent())
+    }
+
+    /// 切换 L2 设置：先 atomic 落盘，失败抛错保留旧文件/旧运行值；成功才推 V2。
+    /// - 若 `consent == nil`：**不**改动现有 consent 文件（独立保存）。
+    public func applyL2Settings(_ settings: L2Settings, consent: L2Consent?) throws {
+        try settings.validate()
+        try l2SettingsStoreInternal.save(settings)
+        if let consent {
+            try l2SettingsStoreInternal.saveConsent(consent)
+        }
+        // 全部落盘成功后才递增 revision 并推 V2。
+        l2ConfigRevision &+= 1
+        l2CapabilityRevision &+= 1
+        let config = Self.makeL2ConfigV2(
+            settings: settings,
+            consent: consent ?? l2SettingsStoreInternal.loadConsent(),
+            configRevision: l2ConfigRevision,
+            capabilityRevision: l2CapabilityRevision
+        )
+        currentL2Config = config
+        currentL2Consent = consent ?? l2SettingsStoreInternal.loadConsent()
+        let coordinator = trackB
+        let snapshot = config
+        MainActor.assumeIsolated {
+            coordinator?.updateL2Config(snapshot, now_ms: Self.monotonicMilliseconds())
+        }
+    }
+
+    /// 首次激活时装填 `currentL2Config` 并下推一次 V2。
+    public func pushInitialL2ConfigIfNeeded() {
+        guard currentL2Config == nil, trackB != nil else { return }
+        let loaded = l2SettingsStoreInternal.load()
+        let consent = l2SettingsStoreInternal.loadConsent()
+        // 首次装填 configRevision=1（与 activate V1 configChanged 保持同代纪）。
+        l2ConfigRevision = 1
+        l2CapabilityRevision = 1
+        let config = Self.makeL2ConfigV2(
+            settings: loaded,
+            consent: consent,
+            configRevision: l2ConfigRevision,
+            capabilityRevision: l2CapabilityRevision
+        )
+        currentL2Config = config
+        currentL2Consent = consent
+        let coordinator = trackB
+        let snapshot = config
+        MainActor.assumeIsolated {
+            coordinator?.updateL2Config(snapshot, now_ms: Self.monotonicMilliseconds())
+        }
+    }
+
+    /// L2 状态：仅 `currentL2Config` 不为 `nil` 时（首次激活后）返回。
+    public var currentL2Configuration: L2ConfigV2? { currentL2Config }
+
+    /// 由 L2Settings + L2Consent 推导 `cloudPolicy`：
+    /// aiEnabled=false → disabled；mode=local → disabled；
+    /// mode=cloud + 有有效 consent → cloud；mode=cloud + 缺 consent → mockOnly。
+    public static func cloudPolicy(for settings: L2Settings, consent: L2Consent?) -> L2CloudPolicy {
+        if !settings.aiEnabled { return .disabled }
+        switch settings.mode {
+        case .local: return .disabled
+        case .cloud:
+            if let consent, consent.granted { return .cloud }
+            return .mockOnly
+        }
+    }
+
+    /// 构造 V2 配置：consent 缺失时 `consentRevision=0`、`cloudReady=false`。
+    public static func makeL2ConfigV2(
+        settings: L2Settings,
+        consent: L2Consent?,
+        configRevision: UInt64,
+        capabilityRevision: UInt64
+    ) -> L2ConfigV2 {
+        L2ConfigV2(
+            configRevision: configRevision,
+            capabilityRevision: capabilityRevision,
+            aiEnabled: settings.aiEnabled,
+            mode: settings.mode,
+            continuationEnabled: settings.continuationEnabled,
+            tailSlots: UInt32(settings.tailSlots),
+            cloudPolicy: cloudPolicy(for: settings, consent: consent),
+            consentRevision: consent?.policyRevision ?? 0,
+            cloudReady: consent?.granted ?? false,
+            localModelIdentity: nil
+        )
+    }
+}
+
+/// V2 `L2CloudPolicy` ↔ V1 `AICloudPolicy` 转换。两套枚举 case 名称一致、rawValue 相同。
+extension L2CloudPolicy {
+    fileprivate var asAICloudPolicy: AICloudPolicy {
+        switch self {
+        case .disabled: return .disabled
+        case .mockOnly: return .mockOnly
+        case .cloud: return .cloud
+        }
     }
 }
 

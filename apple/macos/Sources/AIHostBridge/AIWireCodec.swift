@@ -6,6 +6,13 @@ public enum AIWireCodec {
     // MARK: 事件（§6）
 
     public static func encode(_ event: AIEvent) throws -> AITransportEvent {
+        // V2 L2 config：tag 21，payload 由 CloudL2V2Record 自带 `V2_SCHEMA=2 + tag` 前缀，
+        // 不走 V1 AIWireWriter。其它事件走 V1 AIWireWriter。
+        if case let .configChangedV2(id, config) = event {
+            let payload = try CloudL2EffectEncoder.encodeConfigChangedV2(config)
+            return AITransportEvent(tag: CloudL2WireTag.configChangedV2, flags: 0,
+                                    identity: id.transport, payload: payload)
+        }
         var w = AIWireWriter()
         let (tag, identity) = try write(event, into: &w)
         guard w.bytes.count <= AIWireLimit.eventPayload else { throw AIWireError.capacity }

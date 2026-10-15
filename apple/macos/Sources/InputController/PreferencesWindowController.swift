@@ -243,6 +243,31 @@ public final class PreferencesWindowController: NSWindowController {
         let tailIndex = loaded.tailSlots == 2 ? 1 : 0
         tailSlotsPopup.selectItem(at: tailIndex)
         updateConsentSummary(consent)
+        updateL2Status(settings: loaded, consent: consent)
+    }
+
+    /// 根据当前加载的 L2 设置 + consent 推导「当前不可用原因」。
+    /// 映射与 `InputController.cloudPolicy(for:consent:)` 一致：仅在主线程读写控件。
+    private func updateL2Status(settings: L2Settings, consent: L2Consent?) {
+        let reason = Self.l2UnavailableReason(settings: settings, consent: consent)
+        showL2Status(reason, error: false)
+    }
+
+    /// 计算当前 L2 状态的可见原因。契约：`InputController.cloudPolicy(for:consent:)` 是
+    /// 同一映射的权威来源；本函数只把 enum 翻译为中文 UI 文案。
+    internal static func l2UnavailableReason(settings: L2Settings, consent: L2Consent?) -> String {
+        if !settings.aiEnabled {
+            return "当前不可用原因：AI 未启用（Track A 仍可用）。"
+        }
+        switch settings.mode {
+        case .local:
+            return "当前不可用原因：本地模式（不上云）。"
+        case .cloud:
+            if let consent, consent.granted {
+                return "当前不可用原因：Cloud 已授权。"
+            }
+            return "当前不可用原因：缺 Cloud 授权（仅 mock 不会上云）。"
+        }
     }
 
     private func showCloudStatus(_ text: String, error: Bool) {

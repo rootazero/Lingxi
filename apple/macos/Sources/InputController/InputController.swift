@@ -1310,6 +1310,12 @@ public final class InputController: IMKInputController {
         l2SettingsStoreInternal = store
     }
 
+    /// 测试入口：注入已激活的 TrackBCoordinator。仅供 `InputControllerL2SettingsFailureTests`
+    /// 等 L2 路径集成测试使用；生产路径仍由 `installTrackB(bridge:handleEpoch:)` 创建。
+    public func attachTrackBCoordinatorForTests(_ coordinator: TrackBCoordinator) {
+        trackB = coordinator
+    }
+
     /// 加载当前 L2 设置（从 store；不在缓存，避免 UI 与磁盘不一致）。
     public func loadL2Settings() -> (settings: L2Settings, consent: L2Consent?) {
         (l2SettingsStoreInternal.load(), l2SettingsStoreInternal.loadConsent())
@@ -1334,29 +1340,6 @@ public final class InputController: IMKInputController {
         )
         currentL2Config = config
         currentL2Consent = consent ?? l2SettingsStoreInternal.loadConsent()
-        let coordinator = trackB
-        let snapshot = config
-        MainActor.assumeIsolated {
-            coordinator?.updateL2Config(snapshot, now_ms: Self.monotonicMilliseconds())
-        }
-    }
-
-    /// 首次激活时装填 `currentL2Config` 并下推一次 V2。
-    public func pushInitialL2ConfigIfNeeded() {
-        guard currentL2Config == nil, trackB != nil else { return }
-        let loaded = l2SettingsStoreInternal.load()
-        let consent = l2SettingsStoreInternal.loadConsent()
-        // 首次装填 configRevision=1（与 activate V1 configChanged 保持同代纪）。
-        l2ConfigRevision = 1
-        l2CapabilityRevision = 1
-        let config = Self.makeL2ConfigV2(
-            settings: loaded,
-            consent: consent,
-            configRevision: l2ConfigRevision,
-            capabilityRevision: l2CapabilityRevision
-        )
-        currentL2Config = config
-        currentL2Consent = consent
         let coordinator = trackB
         let snapshot = config
         MainActor.assumeIsolated {

@@ -90,6 +90,31 @@ struct CloudL2LexicalJSONCheckTests {
         } catch { Issue.record("wrong error: \(error)") }
     }
 
+    @Test("rejects unknown field inside corrections array element")
+    func rejectsUnknownFieldInCorrection() {
+        // eavesdrop 不在 correction 白名单中；词法层必须在 JSONDecoder 前抛 unknownField。
+        let payload = Data("""
+        {"operation":"rank","schema":2,"rank":[0,1,2],
+         "corrections":[{
+           "original_keys":"ni-hao",
+           "corrected_keys":"ni hao",
+           "text":"你好",
+           "confidence_bps":9500,
+           "eavesdrop":"x"
+         }]}
+        """.utf8)
+        do {
+            try CloudL2LexicalJSONCheck.check(payload, allowedTopLevel: allowed)
+            Issue.record("expected throw")
+        } catch let e as CloudL2ResponseDecoderError {
+            if case .unknownField(let key) = e {
+                #expect(key == "eavesdrop", "unknown field 应报告 eavesdrop")
+                return
+            }
+            Issue.record("expected unknownField, got \(e)")
+        } catch { Issue.record("wrong error: \(error)") }
+    }
+
     @Test("rejects number with dot not followed by digit")
     func rejectsBareDot() {
         let payload = #"{"operation":"rank","schema":2,"rank":[1.,0,2]}"#
@@ -260,15 +285,16 @@ struct CloudL2ResponseDecoderTests {
            "corrected_keys":"ni\u{0020}hao",
            "text":"你好",
            "syllables":[{"value":110}],
-           "edits":[{"at":2,"from":105,"to":32}],
+           "edits":[{"at":2,"from":2,"to":32}],
            "confidence_bps":9500
          }]}
         """.utf8)
         let r = try CloudL2ResponseDecoder.decode(payload, registry: registry, schema: 2,
                                                   keyText: "ni-hao", frozenRank: frozen)
-        #expect(r.corrections.count == 1)
+        #expect(r.corrections.count == 1, "合法 correction 必须在词法与本地证据后保留")
         #expect(r.corrections[0].text == "你好")
         #expect(r.corrections[0].confidenceBps == 9500)
+        #expect(r.rank == [101, 202, 303], "合法 correction 不得污染 rank")
     }
 
     @Test("correction with confidence over 10000 dropped")

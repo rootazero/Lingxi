@@ -31,15 +31,21 @@ public enum CloudL2ResponseDecoder {
         let rank: [UInt64]?
         switch envelope.rank {
         case .some(.array(let temps)):
-            guard registry.isCompletePermutation(temps) else {
+            switch registry.checkPermutation(temps) {
+            case .complete:
+                rank = temps.map { registry.stableID(forTempIndex: $0)! }
+            case .duplicate(let t):
+                throw CloudL2ResponseDecoderError.duplicateRankIndex(t)
+            case .outOfRange(let t):
+                throw CloudL2ResponseDecoderError.rankIndexOutOfRange(t)
+            case .incomplete:
                 throw CloudL2ResponseDecoderError.incompleteRank
             }
-            rank = temps.compactMap { registry.stableID(forTempIndex: $0) }
-            guard rank?.count == Int(registry.count) else { throw CloudL2ResponseDecoderError.incompleteRank }
         case .some(.empty):
             throw CloudL2ResponseDecoderError.rankExplictlyEmpty
         case .none:
-            rank = nil
+            // rank 缺省 = nil：使用本地冻结顺序作为有效 rank（brief: rank default None uses frozen order）。
+            rank = frozenRank
         }
         let frozenRankOut: [UInt64] = envelope.frozenRank ?? frozenRank
         let corrections: [KeyboardCorrectionProposal]

@@ -127,6 +127,31 @@ public struct CloudL2CandidateTempRegistry: Equatable, Sendable {
         }
         return true
     }
+
+    /// 详细校验一组 temp 序号，区分重复/越界/缺项，供 decoder 报精确错误。
+    /// - `.complete`：完整排列，调用方可映射回 stable id。
+    /// - `.duplicate(t)`：发现重复 temp 序号。
+    /// - `.outOfRange(t)`：发现 temp 序号 ≥ `count`。
+    /// - `.incomplete`：长度不够或 `0..<count` 有缺项（仍可能是服务端降级）。
+    public enum PermutationCheck: Equatable, Sendable {
+        case complete
+        case duplicate(UInt32)
+        case outOfRange(UInt32)
+        case incomplete
+    }
+
+    public func checkPermutation(_ temps: [UInt32]) -> PermutationCheck {
+        var seen = Set<UInt32>()
+        seen.reserveCapacity(temps.count)
+        for t in temps {
+            if t >= count { return .outOfRange(t) }
+            if !seen.insert(t).inserted { return .duplicate(t) }
+        }
+        // 长度达标且无重复无越界：检查是否覆盖整个 0..<count。
+        if temps.count == Int(count) { return .complete }
+        // 长度未达 count：仅当每个已见序号都 < count 且不重复，仍属 incomplete。
+        return .incomplete
+    }
 }
 
 // MARK: - 上行 body 编码
@@ -312,7 +337,8 @@ public enum CloudL2LexicalJSONCheck {
             case 0x7B: // {
                 try parseObject(depth: depth + 1, allowedKeys: allowedKeys)
             case 0x5B: // [
-                try parseArray(depth: depth + 1)
+                // 数组元素层使用父键推导出的白名单：元素若是对象，parseObject 会按该白名单校验字段。
+                try parseArray(depth: depth + 1, elementAllowedKeys: allowedKeys)
             case 0x22: // "
                 _ = try parseString()
             case 0x74, 0x66: // t, f
@@ -361,7 +387,7 @@ public enum CloudL2LexicalJSONCheck {
             }
         }
 
-        mutating func parseArray(depth: Int) throws {
+        mutating func parseArray(depth: Int, elementAllowedKeys: Set<String>?) throws {
             guard depth <= CloudL2Limit.maxJSONDepth else { throw CloudL2ResponseDecoderError.depthExceeded }
             position += 1
             skipWhitespace()
@@ -372,8 +398,8 @@ public enum CloudL2LexicalJSONCheck {
                 if count > CloudL2Limit.maxJSONArrayItems {
                     throw CloudL2ResponseDecoderError.oversizeArray
                 }
-                // 数组元素层不强制白名单；嵌套对象靠 nextAllowed 在子节点上生效。
-                try parseValue(depth: depth, allowedKeys: nil)
+                // 数组元素层使用父键推导出的白名单：标量/数组传 nil，对象按 elementAllowedKeys 校验。
+                try parseValue(depth: depth, allowedKeys: elementAllowedKeys)
                 skipWhitespace()
                 if current == 0x2C { position += 1; continue }
                 if current == 0x5D { position += 1; return }

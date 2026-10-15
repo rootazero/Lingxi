@@ -1,5 +1,7 @@
 # macOS Track B / C AI 设计：Intent-Aware 输入系统的 Text Entry 与显式改写切片
 
+> 2026-10-15 修订入口：Cloud L2 完整设计见 `docs/superpowers/specs/2026-10-15-cloud-l2-correction-candidates-design.md`（完整设计已确认；实施计划见 `docs/superpowers/plans/2026-10-15-cloud-l2-correction-candidates.md`）；本文 §13–§14 为已确认行为。旧 §3/§6 的完整 L1 排列仍有效，但不足以承载新增纠错身份；旧 §9.1 / G3 的“B 零网络”只用于 Local 或未获 Cloud 授权的分支，Cloud 分支须按新设计授权和验证。新一轮是根工作树文档修订，下面工作树信息记录原切片实施范围，不禁止本轮文档写作；不据此授权代码、真实调用、安装或合并。
+
 - 日期：2026-10-13。
 - 2026-10-13 修订：按 `docs/research/AI定位.md` 补齐 Intent→Expression、三层三轨、Intent Bus 与 Scheduler 责任；独立复核后按用户确认采用「AI 更新自动首选、主动导航保留用户选择」，同步修订续写锚点；本次只修订设计，不扩大已批准功能范围。
 - 状态：用户已批准本文件完整设计并要求继续；默认首选、§12.1 首版范围同时确认。G0 的具体 API/ABI、容量与验收参数仍须在实施计划冻结；批准设计不等于代码交付、平台实测、Wokey 正式启用或 main/install 门禁通过。
@@ -334,7 +336,7 @@ UI 在候选列表之外显示「AI 续写」与明确「接受续写」/关闭�
 
 ## 9. Wokey、脱敏、配置与安全输入
 
-### 9.1 仅显式 C 的网络边界
+### 9.1 仅显式 C 的网络边界（原切片；2026-10-15 Cloud B 例外见 §13 和完整设计）
 
 Swift Wokey adapter 仅接受 registry 已授权的 `Track C + ConfirmSend`；B/普通 TextEntry/缺预览授权一律拒绝，route 的默认分支不得上云。云端 body 仅用户确认的脱敏选区与固定意图指令，不含 ContextBuffer、宿主全文、应用/用户主键、client/activation、原文或 Keychain 信息。
 
@@ -403,7 +405,9 @@ Wokey BYOK API key 可能长期有效，不是短期匿名 session token；仅 H
 
 ### G3：隐私与网络否证
 
-MockURLProtocol/注入 Provider 覆盖：普通输入、候选提交、停顿、B 不可用/超时、secure 进入、用户取消发送，**网络请求数全部为零**。显式 C 仅一次确认 payload；再次脱敏变化必重新预览；401/429/5xx/302/TLS/非法 JSON/超限响应与取消均无原文泄露、不自动重试。key 不进 settings/日志/UI/Rust；endpoint换 host 不复用旧授权或泄漏 key。
+2026-10-15 修订：下列 B 零网络断言适用于 Local/AI 关闭/无可用前文/未授权 Cloud/隐私拒绝等分支。已获授权且通过全部 gate 的 Cloud B 可按唯一 Scheduler 每 cohort 的 operation 配额发请求；请求带脱敏后的有界必要字段，取消/超时/无效结果不能自动补发、切 Provider 或变成 C。最终网络计数与隐私验收须区分这两个模式，详见完整设计 §7、§9。
+
+MockURLProtocol/注入 Provider 覆盖：普通输入、候选提交、停顿、B 不可用/超时、secure 进入、用户取消发送，**在上述零网络分支中网络请求数全部为零**。显式 C 仅一次确认 payload；再次脱敏变化必重新预览；401/429/5xx/302/TLS/非法 JSON/超限响应与取消均无原文泄露、不自动重试。key 不进 settings/日志/UI/Rust；endpoint换 host 不复用旧授权或泄漏 key。
 
 ### G4：真实平台和退化验证
 
@@ -437,3 +441,25 @@ AI 开关对照测 Track A engine p99≤5ms，另测 FFI/Swift owned copy、队�
 - **工程冻结项**：API/ABI、总 payload 容量、B 双阶段与 C timeout、内存/功耗、宿主附加延迟和质量验收值在设计确认后形成明确提案并于实施计划冻结；首版文本结果缓存关闭，不进行跨请求文本复用。研究延迟区间不作为已达标数字，既有导航预算不变。
 
 后续顺序：逐节确认设计 → 裁决产品问题与隐私兼容 → 冻结未定 API/总容量/context/cache/timeout/性能预算 → writing-plans → 经批准的独立 worktree TDD实施 → 独立审查与可复现门禁 → 人工checkpoint。未经这条链不得把文档承诺提前变成生产行为。此次仅文档修订，仍未提交，不运行上述实施测试。
+
+## 13. 2026-10-15 修订：Track B L2 暂以云端 Provider 为默认实现
+
+用户决定：在本地 AI 达到产品质量门槛前，Track B 的 L2 暂时使用云端 AI；本地 AI 与云端 AI 通过设置切换。该决定取代本文件之前「Track B 本地 Provider」及「普通输入不上云」的产品选择，但不改变三轨边界与隐私红线。
+
+- `Cloud` 是当前暂时默认的 L2 Provider 模式，`Local` 是用户可选模式；模式由设置持久化，并经 `ConfigChanged` 和递增的 config revision 进入 Rust `Scheduler`。旧请求和旧结果必须按 generation/config revision 丢弃。
+- Cloud L2 只能对 L1 已生成的完整合法候选重排，或在有当前键入错误证据时返回受 Rust 校验的 `CorrectionCandidate`，并可生成独立 Continuation；不得自由生成、删除或修改 L1 候选，不得让模型文本直接进入 Engine。Continuation 不进候选列表，空格永不接受。
+- Cloud L2 仍是 Track B 异步请求，不进入 Track A 同步按键路径；Scheduler 仍是唯一 debounce、取消、优先级、隐私判断与 Provider 路由点，Swift 不创建第二套调度状态机。
+- 安全输入、授权/Keychain 缺失、PII 脱敏失败、endpoint 不在白名单、断网、超时和 Provider 失败都禁止发出或安装结果；只回退到 L1，不自动切换 Local。只有用户在设置中选择 Local 才切换本地 Provider。
+- 当前文档修订不代表 Cloud L2 已接通。Cloud Rank/Continuation Provider、设置 UI、Swift→Rust 配置事件、临时 session token、服务端日志策略与端到端验收仍是后续实施项。
+
+## 14. 2026-10-15 修订：L1 立即显示，AI 异步补充纠错候选
+
+用户补充确认：用户键入瞬间先显示 L1 候选，不能等待 AI 重排；AI 在后续输入间隔内异步完成重排或键入纠错候选补充。候选框的流畅性和 Track A 即时性优先于等待更优排序。
+
+- 每次合法键入先同步返回并显示 L1 `Frame`；Track A 不复制候选表、不等待 Provider、不联网，也不因 AI 尚未完成而延迟候选窗。
+- 第二个词形成可用前文后，Scheduler 才按 debounce 调度 Track B；Cloud/Local Provider 只处理已经显示的 L1 快照及有界上下文。
+- AI 成功时以完整、原子、带 generation/composition/candidate revision 的显示快照更新顺序，或插入通过键入错误证据校验的 `CorrectionCandidate`；失败、超时、过期保留当前 L1。rank 与 correction 子结果分别校验，无纠错证据只拒绝纠错项，合法 L1 重排仍可独立采用。
+- AI 结果到达前用户已经导航、选择或上屏时，用户动作优先；迟到结果零 UI、提交和学习副作用。未主动导航时，仍可按既定策略把合法 AI 首选更新为高亮首位。
+- AI 更新不重新执行 Engine commit，不重放旧 `Frame.commit`，不改变普通候选编号和选择映射；显示更新与映射必须同一快照切换。
+
+这项修订不改变 Track A、Scheduler 唯一调度点、generation/stale 校验、Candidate/Continuation 隔离或 L1 始终可用的约束。

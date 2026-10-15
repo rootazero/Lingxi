@@ -1,5 +1,7 @@
 # macOS Track B/C 工程契约（G0 提案）
 
+> 2026-10-15 修订入口：Cloud L2 完整设计见 `docs/superpowers/specs/2026-10-15-cloud-l2-correction-candidates-design.md`（完整设计已确认；实施计划见 `docs/superpowers/plans/2026-10-15-cloud-l2-correction-candidates.md`），已确认行为见本文 §14–§15。前文原 wire/ABI 和 stable ID→base index 仅能承载 L1 排列，不能视为已支持纠错候选；新增身份/选择/学习与版本契约以新实施计划为准。本轮授权为根工作树内的文档修订；下列旧工作树限制记录原切片范围，不限制本轮文档写作，代码仍须隔离实施。
+
 > 状态：G0 工程契约草案，待用户审阅。上位产品设计已获批准；本文件新增的 API、ABI、wire、容量、预算和验收门仍是工程提案，不能视为设计批准、生产实施或平台实测结果。
 >
 > 2026-10-12 修订：补齐 typed wire/Swift/领域接缝、deliver 物理回调时间、完整 expected_commit、无环 transport、Task 5 bootstrap 归属与全表容量 skip；区分 prepared/publication 身份、发送/应用 nonce 和逻辑/物理终态；独立复核状态与覆盖边界见 `docs/superpowers/reviews/2026-10-12-track-bc-contract-review.md`，G0仍待用户审阅。
@@ -10,7 +12,7 @@
 
 Track A 继续由现有 `LxHost`、`LxEvent`、`LxFrame` 和 Engine 同步处理。AI 关闭、断网、Full Access 关闭、Apple FM 不可用、Provider 失败或结果过期时，L1 仍是完整可用的本地输入法。Track A 单键 p99 ≤5ms 的既有门禁不被 AI 扩大解释。
 
-Track B 是本地预测：Rust 现有 `ai::AiRuntime` / `Scheduler` 负责防抖、取消、generation、registry、路由和结果校验；Swift 只实现 Provider、Timer、平台对象和 owned copy。B 只对 L1 已生成的完整合法候选做重排，并在独立区域提供 Continuation。候选生成、Engine 选择、学习归属仍属于 L1。
+Track B 是预测：Rust 现有 `ai::AiRuntime` / `Scheduler` 负责防抖、取消、generation、registry、路由和结果校验；Swift 只实现 Provider、Timer、平台对象和 owned copy。B 对 L1 已生成的完整合法候选做重排，并可在有结构化键入错误证据时增加受 Rust 校验的 `CorrectionCandidate`；同时在独立区域提供 Continuation。自由候选生成、Engine 选择、学习归属仍不属于 AI Provider。L1 必须先显示，B 只能异步更新后续候选快照。
 
 Track C 只由用户显式发起 Rewrite Intent，经脱敏预览、一次确认发送、结果预览和一次性 ApplyPermit。无法证明目标属于灵犀自产文本时只能复制或拒绝。Wokey 仅是显式 C 的当前 mock/adapter 边界，不是 B fallback，也不解除根隐私约束。
 
@@ -711,3 +713,38 @@ Swift只创建一套AIHostBridge模块、一套AIProvider模块；TrackBC/CCoord
 - 主机白名单：key 只发往已确认的 `api.wokey.ai`（产品稿「初版只允许已确认的 Wokey HTTPS origin」），白名单外在读取 key 前拒绝；确认弹窗展示的目的地配置在确认时冻结、单次使用，发送不重读偏好。单次请求总时长上限 30s。
 - 确认发送后的失败（网络/HTTP/超时）向用户提示一次；云端不可用（配置无效、主机不在白名单、缺 key）在确认前给出具体原因。
 - 结果仍 copy-only；不改变 §4.2 其余约束。服务端隐私合规证据仍缺，不声明符合宪法 §5「推理侧不落日志」。
+
+## 14. 2026-10-15 修订：Track B Provider 模式可切换，Cloud 暂为默认
+
+用户决定：L2 预测暂时改为云端 AI；本地 AI 与云端 AI 后续通过设置切换。此节取代前文「普通输入的 B Provider 只允许本地 Apple FM」的 Provider 选择，但不取代 Track A 本地性、L1 候选生成归属、Candidate/Continuation 隔离或隐私门禁。
+
+- `Cloud` 暂为默认的 B Provider 模式，`Local` 为设置中的可选模式。模式改变经 `ConfigChanged` 进入 Rust `ai::Scheduler`，递增 config revision，并使旧请求、旧结果和旧 Provider capability 失效。
+- Cloud B 仍只接收 L1 完整合法候选快照和有界上下文；只能返回合法重排、绑定当前键入错误证据且经 Rust 校验的 `CorrectionCandidate`，或独立 Continuation；不得自由生成、删除或修改 L1 候选，不得直接写入 Engine。Provider 结果仍只能经唯一 `lx_host_ai_deliver` 进入。
+- Swift 实现 Local/Cloud Provider adapter；URLSession、endpoint、Keychain、脱敏和网络策略仍归 Swift。Rust 不联网、不保存凭据、不持有平台类型。不得新增独立 Swift Scheduler。
+- Cloud B 需要通过安全输入、授权、脱敏、endpoint allowlist、generation/config revision、取消和 stale 校验；任何失败或拒绝只回退 L1，不自动切换 Local。用户只有在设置中选择 Local 时才切换。
+- 本修订仅更新设计，不表示 Cloud B Rank/Continuation、设置 UI、ConfigChanged 贯通、临时 session token 或服务端无日志策略已实现。此前 G0 的 mock、native FM、安装与服务端隐私门禁仍分别验收。
+
+## 15. 2026-10-15 修订：L1 先显示与键入纠错候选
+
+本节取代本文件中「B 只对 L1 候选做排列、不得增加候选」的旧产品表述，但不放宽 L1、Rust 校验、唯一 Scheduler、Candidate/Continuation 隔离、学习归属或隐私约束。
+
+### 15.1 即时首帧与异步后续
+
+- 每次合法键入先同步完成 Track A 并显示 L1 候选；按键路径不得复制完整候选表、等待 Provider、联网或等待 AI 排序。
+- 第二个词形成可用前文后，Scheduler 才可在用户后续键入间隔内 debounce 并派发 Track B。AI 完成时间不应阻塞候选窗出现、普通数字/鼠标选择或 Space 的 L1 选择路径。
+- AI 返回后，只有在 generation、composition、context、candidate revision、provider mode 和当前选择状态均仍匹配时，才能原子切换完整显示快照。用户已主动导航、选择或上屏时，迟到结果零 UI、提交、学习和新请求副作用。
+- 快照切换必须同时更新候选编号、点击区域和 display→base/CorrectionCandidate 映射；不得先展示模型文本再补选择映射，不得重放旧 `Frame.commit`。
+
+### 15.2 CorrectionCandidate
+
+`CorrectionCandidate` 是候选通道中的受控纠错对象，不是自由生成候选，也不是 Continuation。Provider 必须以当前键入片段、音节/双拼组成和有限纠错操作给出可验证证据；Rust 校验 generation、composition、candidate/context revision、输入绑定、文本容量和身份后，才允许将其纳入显示快照。无法证明是当前键入错误的文本丢弃，即使上下文语义合理也不得显示。
+
+- 初始首词没有可用前文时不请求上下文纠错；从第二个词开始才允许 Track B 纠错/重排。
+- 高置信度纠错候选可排在第一位，L1 按本次合法重排后的顺序向后顺延，无重排时保留原序；不能直接信任模型自评分作为高置信度门槛。
+- 不能抢占首位的纠错候选只能使用设置指定的末尾 1 个或 2 个展示槽；被替换的 L1 候选不删除，而是在完整顺序中继续向后顺延。
+- 纠错候选左侧显示已确认的单色星光矢量标识（当前视觉方向为 `✦`），不占候选编号、不显示“纠错建议”文字；无障碍标签可读为“AI 纠错候选”。该标识不用于 Continuation。
+- 用户选择纠错候选时，需先由 Engine 登记为受控候选身份，再复用真实选择→commit/Learner 收尾恰一次；现有 L1 base index 不能承载新增文本。学习层记录纠错后的词/文本、本地核验的正确音节和实际有界上下文；不能把原始错键写成该词读音。AI Scheduler 不直接发学习事件，未选择、stale 或拒绝的结果不学习，原始云端回复不落盘。
+
+完整设计 §3–§9 进一步定义上下文资格、独立证据核验、基础集合与展示版本、授权、候选身份和验收。原 §5.5 的完整排列仍约束 rank 子结果；它不是新增纠错文本的 wire，禁止将纠错打包为未知 ID 或偷偷扩大 schema=1。后续扩展须独立冻结与校验。
+
+本修订是产品/工程契约更新，不表示 Cloud Rank/Correction Provider、FFI 扩展、设置 UI 或端到端云端验收已经完成。

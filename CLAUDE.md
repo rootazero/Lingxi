@@ -11,6 +11,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 2026-09-24 分期 4 设计定案：§6 新增「时间由宿主注入」条款，停放项 P3 按 `docs/decisions/2026-09-24-parked-for-later-specs.md` 裁决。
 
 2026-10-06 修订（单仓库迁移与命名收口）：按 `docs/superpowers/specs/2026-10-06-monorepo-unification-design.md` 统一仓库、`core/` 路径与短 crate / Python 模块名；当前子文件名与内部工程目录去除重复产品前缀，根产品文档与仓库名保留。取代旧 Open Core 目录边界，不改变算法、API、许可或隐私红线。
+2026-10-15 修订（Track B Provider 模式与键入纠错候选）：按 `docs/decisions/2026-10-15-track-b-cloud-l2.md` 与 `docs/decisions/2026-10-15-track-b-correction-candidate.md`，L2 暂以云端 Provider 为默认，本地/云端由用户设置切换；L1 即时显示，AI 异步重排或提供受键入证据约束的纠错候选。星光标识与正常选择后学习已确认；完整设计汇总见 `docs/superpowers/specs/2026-10-15-cloud-l2-correction-candidates-design.md`（完整设计已确认；实施计划见 `docs/superpowers/plans/2026-10-15-cloud-l2-correction-candidates.md`）。Track A、Candidate/Continuation 隔离与隐私门禁保持。
 
 交流、文档、注释用中文；标识符、命令、提交类型用英文。
 
@@ -22,7 +23,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 三层（铁律）：
 - **L1 确定性输入引擎**（Rust）：拼音 / 双拼解析、切分、词库、候选生成、编辑、上屏、学习。永不依赖 AI。即现有 `engine` 及其依赖。
-- **L2 本地预测 AI**：对 L1 的输出做上下文重排与续写；落点是 `SentenceScorer` 接缝与 `Continuation` 对象。失败直接丢弃。
+- **L2 预测 AI**：在 L1 候选已即时显示后，异步做上下文重排、受当前键入错误证据约束的 `CorrectionCandidate` 与独立续写；当前暂以云端 Provider 为默认实现，本地 Provider 由用户设置切换；失败直接丢弃并回退 L1。
 - **L3 生成式 AI / Agent**：用户显式意图——改写、纠错、翻译、回复、语音精炼、Agent 操作。
 
 三轨延迟预算（铁律）：
@@ -37,7 +38,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 因此五条方向，每一条都是后续 spec 的验收视角：
 1. **算法参考 rime**：词级 bigram + 束搜索 Viterbi、音节 DAG、mmap 词库——只学设计，不封装 librime，不复制代码（许可见 §4）。
-2. **AI 编排引擎**：统计引擎是离线毫秒级的地板，永远可用；AI 的介入点是候选排序、续写、意图理解与表达，**不是候选生成**——`P(text | phonetic, context, user)` 中 phonetic 由引擎约束，AI 给出 `P(candidate | context)`。
+2. **AI 编排引擎**：统计引擎是离线毫秒级的地板，永远可用；AI 的介入点是候选排序、受键入约束的纠错候选、续写、意图理解与表达，**不是自由候选生成**——`P(text | phonetic, context, user)` 中 phonetic 与实际键入由引擎/宿主约束；只有能证明对应当前键入错误的 `CorrectionCandidate` 才能进入候选窗。
 3. **语音是一等输入源**：与键盘、剪贴板同为 Intent 的三个输入源；识别本身由平台提供方完成，Rust 负责听写文本之后的意图与表达。
 4. **苹果平台先行，macOS 是第一个宿主**：像素级复刻系统自带「简体拼音」的候选窗、内联 preedit 与快捷键。
 5. **跨端统一的边界**：品牌、视觉语言、配置、数据模型、Rust 核心统一；macOS IMK 与 iOS 键盘扩展是两个独立的平台适配器，不共享 UI 与事件层。禁止像 rime 那样按平台分叉成不同产品。
@@ -92,7 +93,7 @@ Lingxi/            唯一 Git 仓库；当前整体私有，未来整体公开
 - 上云前本地脱敏 PII；本地 VAD（在 Swift 采音侧）切除静音，不发无效请求。
 - 上下文引擎的历史、用户画像、事务日志只在设备；上下文提取只由 `ai` 的 Scheduler 进行，出设备前经脱敏（2026-09-23 修订）。
 - 剪贴板只嗅探状态（`hasStrings`），不读内容；读取只经用户主动点击（iOS 16+ 用 `UIPasteControl`）。
-- 云端请求用极短生命周期的 session token，不携带用户身份主键。
+- 云端请求用极短生命周期的 session token，不携带用户身份主键；L2 云端模式只有在用户设置选择且通过安全输入、脱敏、授权与 endpoint 门禁后才可请求。
 - 推理侧不落日志，数据随连接释放；账本只记 token 消耗等元数据。
 
 ## 6. Rust / Swift 边界（铁律，细则在 `core/CLAUDE.md`；2026-09-23 修订）
@@ -112,10 +113,10 @@ Lingxi/            唯一 Git 仓库；当前整体私有，未来整体公开
 
 1. **Generation**：每次输入状态变化递增 generation；所有 L2 / L3 结果带 generation，不等于当前值的一律丢弃、永不渲染。
 2. **Scheduler 是唯一的 AI 调度点**：负责 debounce（Track B 约 50–150ms、Track C 约 200–500ms 或显式触发）、取消、优先级、模型路由。禁止「每次击键起一个 AI 任务」。
-3. **Candidate 与 Continuation 是两种对象**：Continuation 不进候选列表，UI 上有独立区域与明显的 AI 标识；空格永不接受 Continuation。
+3. **Candidate 与 Continuation 是两种对象**：L1 Candidate 与通过 Rust 校验的 `CorrectionCandidate` 属于候选通道；Continuation 不进候选列表，UI 上有独立区域与明显的 AI 标识；空格永不接受 Continuation。纠错候选使用已确认的单色星光标识，不显示“纠错建议”文字。
 4. **Edit Transaction**：纠错与改写只回退本输入法产生的文本段，校验 generation 与光标后写回；禁止读整篇文档做 diff 重写。
 5. **Provider 抽象**：业务层只认 `LanguageModelProvider` 与 `SpeechProvider`；不写死 Apple FM，不依赖任何模型版本；Apple 系统模型随 OS 变化，prompt 带回归测试。
-6. **模型路由**：普通输入与续写走本地；改写、纠错、翻译、回复、语音精炼、Agent 只在用户显式触发后才可上云；快速连续输入不调云端。
+6. **模型路由**：普通输入的异步重排、键入纠错候选与续写使用用户在设置中选择的 L2 Provider；当前暂以云端为默认，但必须通过安全输入、脱敏、授权、endpoint 与 generation 门禁，快速连续输入仍由 Scheduler 防抖且不阻塞 L1；L3 改写、纠错、翻译、回复、语音精炼、Agent 仍只在用户显式触发后才可上云。
 7. **退化**：iOS 关闭 Full Access 或任何平台断网时，至少仍是完整的 L1 输入法；端侧 L2 / L3 可用则照常。
 8. **Intent Bus**：键盘、语音、剪贴板统一为 Intent 的输入源，路由到 Text Entry / Rewrite / Action；AI 功能不做成按钮集合。`/润色` 类快捷指令保留为显式意图入口之一。
 
@@ -183,4 +184,7 @@ Lingxi/            唯一 Git 仓库；当前整体私有，未来整体公开
 | `docs/superpowers/plans/` | Rust 与平台实施计划 |
 | `docs/eval/` | 评测基线与剪枝对比 |
 | `docs/data/` | `base.lx` 构建配方与构建报告 |
+| `docs/superpowers/specs/2026-10-15-cloud-l2-correction-candidates-design.md` | Cloud L2、即时 L1、受控纠错候选、星光、选择学习与五模块依赖的完整设计（已确认；实施计划见 `docs/superpowers/plans/2026-10-15-cloud-l2-correction-candidates.md`） |
+| `docs/decisions/2026-10-15-track-b-cloud-l2.md` | L2 默认 Cloud、设置切换与失败只退 L1 的已确认决定 |
+| `docs/decisions/2026-10-15-track-b-correction-candidate.md` | 键入纠错边界、异步显示、星光与选择后学习的已确认决定 |
 | `screenshot/` | iPhone / iPad 原生键盘参考截图 |

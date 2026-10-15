@@ -15,12 +15,18 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 系统边界与隐私红线
 
-- Lingxi 是意图感知输入系统：L1 确定性输入永不依赖 AI；L2 仅重排 / 续写、失败即弃；L3 改写、纠错、翻译、回复、语音精炼和 Action 必须用户显式触发。
+- Lingxi 是意图感知输入系统：L1 确定性输入永不依赖 AI；L2 异步重排、受当前键入错误证据约束的纠错候选与独立续写，失败即弃；L3 改写、已提交文本纠错、翻译、回复、语音精炼和 Action 必须用户显式触发。
 - Track A 完全本地同步，单键 p99 ≤ 5ms，AI 永不进入其同步路径；Track B 异步预测，Track C 显式生成。断网、关闭 Full Access 或 Provider 失败仍保留完整 L1。
-- Generation 随输入状态变化递增；所有 AI 结果带 generation，过期结果永不渲染。Scheduler 是唯一 AI 调度点，禁止每击键启动 AI 请求。
-- Candidate 与 Continuation 分离；空格永不接受 Continuation。Edit Transaction 只回退本输入法产生的文本段，并校验 generation 与光标；不读整篇文档做 diff 重写。
+- L1 每次合法键入先立即返回候选；AI 只能在其后异步工作，不得阻塞按键或候选窗。Generation 随输入状态变化递增；所有 AI 结果带 generation，过期结果永不渲染。Scheduler 是唯一 AI 调度点，禁止每击键启动 AI 请求。
+- L1 Candidate 与通过 Rust 校验的、绑定当前键入错误证据的 `CorrectionCandidate` 属于候选通道；Continuation 独立且空格永不接受。用户选择纠错候选按正常 Engine Select/commit 上屏，学习层可记录纠错后的词与有界上下文。Edit Transaction 只回退本输入法产生的文本段，并校验 generation 与光标；不读整篇文档做 diff 重写。
 - 键盘、语音听写文本、显式读取的剪贴板统一经 Intent；Rust 不采音、不识别音频、不实现模型。Provider 由宿主实现，不绑定 Apple 类型或模型版本。
-- 密码 / 安全输入场景禁止数据出设备；云端仅显式意图可用，先本地脱敏 PII。历史、画像、事务日志只在设备；剪贴板内容只由用户主动读取。Rust 不传输网络数据，不保存 token 或用户身份主键。
+- 密码 / 安全输入场景禁止数据出设备；L2 云端模式仅在用户设置选择并通过本地脱敏、授权与 endpoint 门禁后可用，Track C 云端仍只允许显式意图。历史、画像、事务日志只在设备；剪贴板内容只由用户主动读取。Rust 不传输网络数据，不保存 token 或用户身份主键。
+
+## 2026-10-15 修订：L2 Provider 模式
+
+L2 Provider 为用户可切换的 `Local` / `Cloud`，当前 `Cloud` 暂为默认实现；模式通过 `ConfigChanged` / config revision 进入 `ai::Scheduler`。该设置不改变 Track A 同步本地性，Cloud 失败只回退 L1，不自动切换 Local。Cloud Rank/Continuation 的 Swift 网络接线、临时 session token 与服务端无日志策略仍须单独实现和验收。
+
+完整设计见 `../docs/superpowers/specs/2026-10-15-cloud-l2-correction-candidates-design.md`（完整设计已确认；实施计划见 `../docs/superpowers/plans/2026-10-15-cloud-l2-correction-candidates.md`）：新增纠错候选须扩展 Engine 的受控身份/选择入口，复用正常 commit/Learner 收尾；现有 L1 index/完整排列协议不能直接承载新增文本。学习仅使用纠正后的文本、经本地核验的规范读音与实际上下文，不能把原始错键作为该词读音。上述设计不等于已实施。
 
 ## 硬约束（spec §5.2，CI 检查）
 - 库 crate（format / pinyin / dict / lm / engine / learning，以及规划中的 ai / ffi）不调用系统 API、不联网；文件 I/O 只在加载与落盘入口。cli 与 tools/ 是离线开发工具：同样不联网、不调系统 API，文件 I/O 不受此限。判定：宿主从 macOS IMK 换成 iOS 扩展或 CLI，Rust 层一行不改（2026-09-23 修订：原只限引擎 crate；细则见 spec §5.2）。

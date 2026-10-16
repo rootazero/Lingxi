@@ -90,6 +90,15 @@ final class FakePublisher: TrackBPublishing {
         recovered.append(frame)
     }
 
+
+    // V1 专用夹具明确不提供 V2 测量/发布/选择授权。
+    func canPublishV2Order(_ prepared: OwnedPreparedOrderV2, geometryRevision: UInt64) -> Bool { false }
+    func publishV2Order(_ publication: V2Publication, frame: FrameSnapshot) -> Bool { false }
+    func clearV2Order(_ reason: V2PublicationClearReason) {}
+    func currentV2Publication() -> V2Publication? { nil }
+    func initialV2PageCount() -> UInt32? { nil }
+    func measureV2Preview(_ preview: OwnedDisplayPreviewV2) -> UInt32? { nil }
+
     func showContinuation(_ display: ContinuationDisplay) { displays.append(display) }
     func hideContinuation() { hides += 1 }
 }

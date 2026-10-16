@@ -65,6 +65,8 @@ public final class InputController: IMKInputController {
     /// Track B（Task 6）：协调器与续写独立区；`bridge == nil` 时为 `nil`。只在主线程访问。
     private var trackB: TrackBCoordinator?
     private var trackBPublisher: TrackBInputPublisher?
+    /// V2 owned publication；目前生产端口 fail-closed，不能伪造首页容量。
+    private var installedV2Publication: V2Publication?
     /// Track C（Task 7）：Scheduler 拥有的显式改写；与 Track B 共用同一 AI 桥接与身份。
     private var trackC: TrackCCoordinator?
     private var trackCHost: TrackCInputHost?
@@ -471,16 +473,14 @@ public final class InputController: IMKInputController {
         guard bridge != nil else { return false }
 
         let panel = self.panel
-        // 在 MainActor 上预取当前面板的可见快照；该读取发生在 hostContext.sync 之外，
-        // 因此只是一次「候选」捕获，不构成身份依据。真正的等值校验（activation /
-        // handleIdentity / generation / revision 与 `visible.payload(forAbsolute:)`）
-        // 仍在下面的 hostContext.sync 事务内兜底，快照过期即按 stale 处理。
         let visible = MainActor.assumeIsolated { panel.visibleSnapshot }
         let nowMs = Self.monotonicMilliseconds()
 
-        // 单一原子事务：校验 + bridge.process + FrameGate 判定，全部在宿主队列上。
+        // V2 owned publication must use its stable identity and the unique typed bridge path.
+        if payload.stableID != nil || payload.displayRevision != 0 {
+            return selectV2Candidate(payload: payload, visible: visible, nowMs: nowMs)
+        }
         let applyArgs: (FrameSnapshot, (any IMKTextInput)?)? = hostContext.sync {
-            // --- 身份 / stale / 可见性校验 ---
             guard payload.activation == currentActivation,
                   payload.handleIdentity == navigation?.handleIdentity,
                   payload.generation == lastAppliedGeneration,
@@ -511,6 +511,45 @@ public final class InputController: IMKInputController {
 
         // bridge != nil 已在入口确认 → 始终消费；有有效帧时才写客户端。
         if let (frame, client) = applyArgs {
+            apply(frame: frame, client: client)
+            notifyTrackB(.select(index: payload.absoluteIndex, nowMs: nowMs), frame: frame, navigation: .mouse)
+        }
+        return true
+    }
+
+    private func selectV2Candidate(payload: CandidateSelectionPayload,
+                                   visible: VisibleCandidateSnapshot?, nowMs: UInt64) -> Bool {
+        let publisher = self.trackBPublisher
+        let publication = MainActor.assumeIsolated { publisher?.currentV2Publication() }
+        guard let stableID = payload.stableID, payload.displayRevision > 0,
+              let publication,
+              let visible,
+              visible.isAIActive,
+              visible.accepts(payload),
+              publication.displayRevision == payload.displayRevision,
+              publication.geometryRevision > 0,
+              publication.stableID(forAbsolute: payload.absoluteIndex) == stableID else { return true }
+        let client = hostContext.sync { () -> (any IMKTextInput)? in
+            guard payload.activation == currentActivation,
+                  payload.handleIdentity == navigation?.handleIdentity,
+                  payload.generation == lastAppliedGeneration,
+                  payload.candidateRevision == lastAppliedCandidateRevision,
+                  payload.layoutRevision == lastAppliedLayoutRevision else { return nil }
+            return session?.client
+        }
+        guard let client else { return true }
+        let coordinator = trackB
+        let frame = MainActor.assumeIsolated {
+            coordinator?.selectV2Candidate(payload, visible: visible)
+        }
+        guard let frame else { return true }
+        let accepted = hostContext.sync {
+            guard frame.error == nil, frameGate.shouldConsume(frame) else { return false }
+            navigation?.invalidateCandidates()
+            installedV2Publication = nil
+            return true
+        }
+        if accepted {
             apply(frame: frame, client: client)
             notifyTrackB(.select(index: payload.absoluteIndex, nowMs: nowMs), frame: frame, navigation: .mouse)
         }
@@ -1137,6 +1176,33 @@ public final class InputController: IMKInputController {
         MainActor.assumeIsolated { panel.hide(preserveComposition: true) }
     }
 
+    /// 面板的 V2 原子发布与导航适配尚未完成；明确拒绝，交由 coordinator 恢复 L1。
+    /// 不能用完整 order 条数冒充真实面板的首页容量。
+    fileprivate func trackBCanPublishV2(geometryRevision: UInt64) -> Bool { false }
+    fileprivate func trackBInitialV2PageCount() -> UInt32? { nil }
+    fileprivate func trackBMeasureV2Preview(_ preview: OwnedDisplayPreviewV2) -> UInt32? { nil }
+    fileprivate func trackBPublishV2(_ publication: V2Publication, frame: FrameSnapshot) -> Bool { false }
+
+    fileprivate func trackBCurrentV2Publication() -> V2Publication? {
+        hostContext.sync { installedV2Publication }
+    }
+
+    fileprivate func trackBClearV2Order(_ reason: V2PublicationClearReason) {
+        let needsHide = hostContext.sync {
+            let installed = installedV2Publication != nil
+            installedV2Publication = nil
+            if installed {
+                navigation?.invalidateCandidates()
+                hasAcceptedCandidates = false
+            }
+            return installed
+        }
+        if needsHide {
+            let panel = self.panel
+            MainActor.assumeIsolated { panel.hide(preserveComposition: true) }
+        }
+    }
+
     fileprivate func trackBShow(_ display: ContinuationDisplay) {
         guard let client = hostContext.sync({ session?.client }) else { return }
         let panel = self.panel
@@ -1443,6 +1509,27 @@ private final class TrackBInputPublisher: TrackBPublishing {
     func resetAfterPublicationFailure() { controller?.trackBRecoverPublicationFailure() }
     func showContinuation(_ display: ContinuationDisplay) { controller?.trackBShow(display) }
     func hideContinuation() { controller?.trackBHide() }
+
+    // MARK: - Task 31：V2 owned publication 转发
+
+    func initialV2PageCount() -> UInt32? { controller?.trackBInitialV2PageCount() }
+    func measureV2Preview(_ preview: OwnedDisplayPreviewV2) -> UInt32? { controller?.trackBMeasureV2Preview(preview) }
+
+    func canPublishV2Order(_ prepared: OwnedPreparedOrderV2, geometryRevision: UInt64) -> Bool {
+        controller?.trackBCanPublishV2(geometryRevision: geometryRevision) ?? false
+    }
+
+    func publishV2Order(_ publication: V2Publication, frame: FrameSnapshot) -> Bool {
+        controller?.trackBPublishV2(publication, frame: frame) ?? false
+    }
+
+    func clearV2Order(_ reason: V2PublicationClearReason) {
+        controller?.trackBClearV2Order(reason)
+    }
+
+    func currentV2Publication() -> V2Publication? {
+        controller?.trackBCurrentV2Publication()
+    }
 }
 
 /// ``TrackCHosting`` 的输入控制器适配：弱引用控制器。

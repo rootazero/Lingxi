@@ -3,6 +3,7 @@ import AIProvider
 import CandidatePanelController
 import Dispatch
 import Foundation
+import HostSupport
 import OSLog
 import RustHostBridge
 
@@ -90,6 +91,25 @@ public protocol TrackBPublishing: AnyObject {
     func resetAfterPublicationFailure()
     func showContinuation(_ display: ContinuationDisplay)
     func hideContinuation()
+
+    // MARK: - Task 31：V2 owned publication 接线
+
+    /// V2 preview 入口预检：无法承接 order 或真实几何时立即失败闭并恢复 L1。
+    /// 只有成功测量但 P 不收敛时才进入 rank-only preview 回退，避免空发回执。
+    func canPublishV2Order(_ prepared: OwnedPreparedOrderV2, geometryRevision: UInt64) -> Bool
+    /// V2 finalize 成功后原子发布：本方法在 `hostContext.sync` 之外预取面板可见集合，
+    /// 然后以 receipt/order/visibleEntries 原子绑定 publication。返回 `true` 表示
+    /// 面板已就位；`false` 时由协调器按 publicationFailed 走 L1 恢复。
+    @discardableResult
+    func publishV2Order(_ publication: V2Publication, frame: FrameSnapshot) -> Bool
+    /// 主动清空当前 V2 publication（composition change / commit / reset /
+    /// secure input / 被新 publication 覆盖等场景）。
+    func clearV2Order(_ reason: V2PublicationClearReason)
+    /// 当前 V2 publication；面板/导航/选择仅当本方法返回非 nil 时走 V2 分支。
+    func currentV2Publication() -> V2Publication?
+    /// 纯 UI 测量；不安装、不发布 preview，也不授予选择权限。
+    func initialV2PageCount() -> UInt32?
+    func measureV2Preview(_ preview: OwnedDisplayPreviewV2) -> UInt32?
 }
 
 /// AI 能力配置；默认全关（真实端侧模型运行需用户单独授权后再开启）。
@@ -194,6 +214,7 @@ public final class TrackBCoordinator {
     public func deactivate() {
         guard let host else { return }
         clearContinuation()
+        publisher?.clearV2Order(.deactivated)
         run(.deactivate(identity: identity(frameGeneration: 0), activation_token: host.activation,
                         reason: .deactivate), clock())
         timers.cancelAll()
@@ -203,6 +224,7 @@ public final class TrackBCoordinator {
     /// host 销毁：撤销全部回调并请求取消；物理 slot 仍待返回才释放。
     public func revoke() {
         clearContinuation()
+        publisher?.clearV2Order(.deactivated)
         timers.cancelAll()
         provider.revoke(handleEpoch)
         host = nil
@@ -214,6 +236,7 @@ public final class TrackBCoordinator {
     public func compositionChanged(_ input: TrackBInput, frameGeneration: UInt64) {
         guard host != nil else { return }
         dismissContinuation()
+        publisher?.clearV2Order(.compositionChange)
         compositionRevision &+= 1
         let id = advance(frameGeneration: frameGeneration)
         switch input {
@@ -228,15 +251,21 @@ public final class TrackBCoordinator {
     public func committed(frameGeneration: UInt64, outcome: AICommitOutcome) {
         guard host != nil else { return }
         dismissContinuation()
+        publisher?.clearV2Order(.commit)
         segmentCounter &+= 1
         let id = advance(frameGeneration: frameGeneration)
         ingestKeyMetadata(.l1Commit(identity: id, kind: .ownCommit, outcome: outcome,
                                     segment_id: segmentCounter, proof: nil), now_ms: clock())
     }
 
-    /// 用户主动导航：推进 generation、撤销旧 cohort（迟到排序不得覆盖用户选择）。
+    /// 普通 L1 用户导航。V2 导航尚未接入时必须终结旧 publication；
+    /// 不能用会清空 cohort/request 的 idle identity 重绑 mixed 表。
     public func navigated(displayIndex: UInt32, kind: AINavKind, frameGeneration: UInt64) {
         guard host != nil else { return }
+        if publisher?.currentV2Publication() != nil {
+            failV2Publication()
+            return
+        }
         dismissContinuation()
         let id = advance(frameGeneration: frameGeneration)
         ingestKeyMetadata(.userNavigate(identity: id, display_index: displayIndex, stable_id: nil,
@@ -247,12 +276,16 @@ public final class TrackBCoordinator {
     public func reset(reason: AIReason = .reset) {
         guard host != nil else { return }
         clearContinuation()
+        publisher?.clearV2Order(.reset)
         ingestKeyMetadata(.reset(identity: identity(frameGeneration: 0), reason: reason), now_ms: clock())
     }
 
     public func secureChanged(_ secure: Bool) {
         guard host != nil else { return }
-        if secure { clearContinuation() }
+        if secure {
+            clearContinuation()
+            publisher?.clearV2Order(.secureInputEntered)
+        }
         ingestKeyMetadata(.secureChanged(identity: identity(frameGeneration: 0), secure: secure), now_ms: clock())
     }
 
@@ -268,6 +301,7 @@ public final class TrackBCoordinator {
             let batch = try bridge.process(.configChangedV2(identity: id, config: config), now_ms: now_ms)
             configRevision = config.configRevision
             currentL2Config = config
+            publisher?.clearV2Order(.superseded)
             handle(batch)
         } catch {
             // Rust/codec 拒收的配置不能改变后续请求的冻结路由。
@@ -298,6 +332,40 @@ public final class TrackBCoordinator {
     /// 契约 §11.2 固定入口：OrderInstall → owned RankInstalled → 同 tuple 展示 Frame。
     public func installPreparedOrder(_ prepared: OwnedPreparedOrder) throws -> InstallResult {
         try bridge.install(prepared)
+    }
+
+    /// 同一 publication 的所有选择源共用入口；preview 及旧 L1 payload 无选择授权。
+    /// 保留完整请求戳调用一次 typed V2 selector，失败不回退到旧 index Select。
+    public func selectV2Candidate(_ payload: CandidateSelectionPayload,
+                                  visible: VisibleCandidateSnapshot) -> FrameSnapshot? {
+        guard let host, let publication = publisher?.currentV2Publication(),
+              visible.isAIActive, visible.accepts(payload),
+              payload.activation == host.activation,
+              publication.stamp.activationToken == host.activation,
+              publication.stamp.sessionID == host.session,
+              publication.stamp.clientToken == host.client,
+              publication.stamp.handleEpoch == handleEpoch,
+              payload.displayRevision == publication.displayRevision,
+              payload.generation == publication.receipt.frameGeneration,
+              let stableID = payload.stableID,
+              publication.stableID(forAbsolute: payload.absoluteIndex) == stableID else { return nil }
+        do {
+            let frame = try bridge.selectDisplayCandidate(
+                stamp: V2PublicationAdapter.requestStamp(from: publication.stamp),
+                displayRevision: publication.displayRevision,
+                geometryRevision: publication.geometryRevision, stableID: stableID)
+            guard frame.error == nil, frame.generation > payload.generation else {
+                failV2Publication()
+                return nil
+            }
+            publisher?.clearV2Order(.commit)
+            clearContinuation()
+            return frame
+        } catch {
+            reject(error)
+            failV2Publication()
+            return nil
+        }
     }
 
     /// 契约 §11.2 固定入口：消费 nonce → Engine 恰一次选择 → 实际 commit 逐字节核对。
@@ -394,9 +462,16 @@ public final class TrackBCoordinator {
                 show(record, stamp: stamp(id))
             case .hideContinuation:
                 clearContinuation()
-            case .rankRequestV2, .rankPreparedV2, .rankInstalledV2,
-                 .continuationRequestV2, .displayPreviewReadyV2:
-                // V2 发布由 Task9 owned publication 接线；边界完成前维持 L1。
+            case let .rankPreparedV2(id, _, _, prepared):
+                installAndPublishV2(OwnedPreparedOrderV2(prepared_stamp: stamp(id), prepared: prepared))
+            case let .rankRequestV2(id, _, _, payload, config, witness):
+                provider.rank(OwnedRankRequestV2(stamp: stamp(id), snapshot: payload.snapshot,
+                    context: payload.context, requestConfig: config, witness: witness))
+            case let .continuationRequestV2(id, _, _, payload, config):
+                provider.continuation(OwnedContinuationRequestV2(stamp: stamp(id), anchor: payload.anchor,
+                    context: payload.context, requestConfig: config))
+            case .rankInstalledV2, .displayPreviewReadyV2:
+                // preview/finalize 的结果由同步桥接事务消费。
                 continue
             case .rankInstalled, .localBusy, .localUnavailable, .staleDropped, .rewritePreview, .rewriteResult,
                  .applyContinuation, .applyRewrite, .rewriteRequest:
@@ -489,6 +564,86 @@ public final class TrackBCoordinator {
         shown = displayToken
         publisher?.showContinuation(ContinuationDisplay(prefix: record.anchor.expected_commit,
                                                         suffix: record.suffix, token: displayToken))
+    }
+
+    // MARK: - Task 31：V2 owned publication 安装与发布
+
+    /// RankPreparedV2 → 最多 3 轮几何收敛（includeCorrections=true）→ 1 轮 rank-only
+    /// 回退（includeCorrections=false）→ 仍不收敛则清 pending；任一阶段失败按
+    /// `publicationFailed` 走 L1 恢复，不重试 cohort。
+    private func installAndPublishV2(_ owned: OwnedPreparedOrderV2) {
+        guard let publisher, var pageCount = publisher.initialV2PageCount(), pageCount > 0 else {
+            failV2Publication()
+            return
+        }
+        for includeCorrections in [true, true, true, false] {
+            guard geometryRevision < UInt64.max else { failV2Publication(); return }
+            geometryRevision += 1
+            guard publisher.canPublishV2Order(owned, geometryRevision: geometryRevision) else {
+                failV2Publication()
+                return
+            }
+            do {
+                let preview = try bridge.previewDisplay(owned, firstPageCount: pageCount,
+                    geometryRevision: geometryRevision, includeCorrections: includeCorrections)
+                guard preview.stamp == owned.prepared_stamp,
+                      preview.preview.first_page_count == pageCount,
+                      preview.preview.geometry_revision == geometryRevision,
+                      preview.preview.include_corrections == includeCorrections,
+                      let measured = publisher.measureV2Preview(preview), measured > 0 else {
+                    failV2Publication()
+                    return
+                }
+                if measured == pageCount {
+                    finalizeAndPublishV2(preview, publisher: publisher)
+                    return
+                }
+                pageCount = measured
+            } catch {
+                reject(error)
+                failV2Publication()
+                return
+            }
+        }
+        failV2Publication()
+    }
+
+    private func failV2Publication() {
+        reset(reason: .publicationFailed)
+        publisher?.resetAfterPublicationFailure()
+    }
+
+    private func finalizeAndPublishV2(_ preview: OwnedDisplayPreviewV2, publisher: any TrackBPublishing) {
+        do {
+            let installed = try bridge.finalizeDisplay(preview)
+            guard installed.order.geometryRevision == preview.preview.geometry_revision,
+                  installed.order.firstPageCount == preview.preview.first_page_count,
+                  installed.order.displayRevision == preview.preview.display_revision,
+                  installed.order.candidates.count == preview.preview.candidates.count,
+                  zip(installed.order.candidates, preview.preview.candidates).allSatisfy({
+                      $0.stableID == $1.stable_id && $0.text == $1.text && $0.source == $1.source
+                  }),
+                  case let .success(publication) = V2PublicationAdapter.assemble(
+                    result: installed, handleEpoch: handleEpoch, highlight: installed.frame.highlight,
+                    totalCount: UInt32(installed.order.candidates.count)) else {
+                failV2Publication()
+                return
+            }
+            publicationRevision = installed.receipt.publication_revision
+            if installed.order.candidates.first?.source == .correction { clearContinuation() }
+            guard publisher.publishV2Order(publication, frame: installed.frame) else {
+                failV2Publication()
+                return
+            }
+            run(.orderPublished(identity: installed.batch.identity,
+                prepared_request_id: installed.receipt.prepared_request_id,
+                publication_revision: installed.receipt.publication_revision,
+                frame_generation: installed.receipt.frame_generation,
+                geometry_revision: installed.order.geometryRevision), clock())
+        } catch {
+            reject(error)
+            failV2Publication()
+        }
     }
 
     private static func installedIdentity(_ batch: OwnedAIBatch) -> AIIdentity? {

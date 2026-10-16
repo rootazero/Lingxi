@@ -8,6 +8,7 @@ import AIHostBridge
 import Foundation
 import HostSupport
 import InputController
+import RustHostBridge
 import XCTest
 
 @MainActor
@@ -156,6 +157,20 @@ final class RecordingBridgeForL2: AIHostBridgeProtocol {
     }
     func acceptContinuation(_ ready: AIContinuationRecord, stamp: AIRequestStamp) throws -> AIHostBridge.ContinuationAcceptResult {
         throw AIHostBridge.AIWireError.tag
+    }
+
+
+    // 本 fake 仅覆盖 V1；V2 能力显式拒绝，不能静默继承协议默认行为。
+    func previewDisplay(_ prepared: OwnedPreparedOrderV2, firstPageCount: UInt32,
+                        geometryRevision: UInt64, includeCorrections: Bool) throws -> OwnedDisplayPreviewV2 {
+        throw AIHostBridgeError.previewUnsupported
+    }
+    func finalizeDisplay(_ preview: OwnedDisplayPreviewV2) throws -> DisplayInstallResultV2 {
+        throw AIHostBridgeError.previewUnsupported
+    }
+    func selectDisplayCandidate(stamp: AIRequestStamp, displayRevision: UInt64,
+                                geometryRevision: UInt64, stableID: UInt64) throws -> FrameSnapshot {
+        throw AIHostBridgeError.previewUnsupported
     }
 
     func clearEvents() { events.removeAll() }

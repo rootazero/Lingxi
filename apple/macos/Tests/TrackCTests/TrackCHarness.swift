@@ -57,6 +57,19 @@ final class RecordingBridge: AIHostBridgeProtocol {
     func deliver(_ result: AIProviderResult, now_ms: UInt64) throws -> OwnedAIBatch {
         try inner.deliver(result, now_ms: now_ms)
     }
+    func previewDisplay(_ prepared: OwnedPreparedOrderV2, firstPageCount: UInt32,
+                        geometryRevision: UInt64, includeCorrections: Bool) throws -> OwnedDisplayPreviewV2 {
+        try inner.previewDisplay(prepared, firstPageCount: firstPageCount,
+                                 geometryRevision: geometryRevision, includeCorrections: includeCorrections)
+    }
+    func finalizeDisplay(_ preview: OwnedDisplayPreviewV2) throws -> DisplayInstallResultV2 {
+        try inner.finalizeDisplay(preview)
+    }
+    func selectDisplayCandidate(stamp: AIRequestStamp, displayRevision: UInt64,
+                                geometryRevision: UInt64, stableID: UInt64) throws -> FrameSnapshot {
+        try inner.selectDisplayCandidate(stamp: stamp, displayRevision: displayRevision,
+                                        geometryRevision: geometryRevision, stableID: stableID)
+    }
     func snapshot() throws -> OwnedAIBatch { try inner.snapshot() }
     func install(_ prepared: OwnedPreparedOrder) throws -> InstallResult { try inner.install(prepared) }
     func acceptContinuation(_ ready: AIContinuationRecord, stamp: AIRequestStamp) throws -> ContinuationAcceptResult {

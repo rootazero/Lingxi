@@ -19,6 +19,48 @@ pub(super) struct TrustedTarget {
     target: TrustedTargetKind,
 }
 
+/// 已完成全部分配/真实 token 解析的 owned 视图；commit 只移动，不再构造目标。
+pub(crate) struct PreparedV2View {
+    bases: Vec<u32>,
+    l1: Vec<engine::Candidate>,
+    targets: Vec<TrustedTarget>,
+}
+
+impl PreparedV2View {
+    pub(crate) fn new(
+        id: ai::TrackBCIdentity,
+        order: &ai::DisplayOrderV2,
+        bases: Vec<u32>,
+        l1: Vec<engine::Candidate>,
+        tokens: &[CorrectionToken],
+    ) -> Result<Self, LxStatus> {
+        let targets = order
+            .candidates
+            .iter()
+            .map(|item| {
+                let target = match item.target {
+                    ai::DisplayTarget::L1 { base_index } => TrustedTargetKind::L1(base_index),
+                    ai::DisplayTarget::Correction { token } => TrustedTargetKind::Correction(
+                        tokens
+                            .iter()
+                            .copied()
+                            .find(|t| t.id() == token)
+                            .ok_or(LxStatus::Internal)?,
+                    ),
+                };
+                Ok(TrustedTarget {
+                    identity: id,
+                    display_revision: order.display_revision,
+                    geometry_revision: order.geometry_revision,
+                    stable_id: item.stable_id,
+                    target,
+                })
+            })
+            .collect::<Result<Vec<_>, LxStatus>>()?;
+        Ok(Self { bases, l1, targets })
+    }
+}
+
 impl LxHostInner {
     /// 只转换有界领域字段；读音、重放、词典与实例绑定仍由真实 Engine 核验。
     #[cfg_attr(not(test), allow(dead_code))]
@@ -127,6 +169,7 @@ impl LxHostInner {
     }
 
     /// Engine 在整个批次新鲜且有容量时才签发真实令牌，wire 数字不能走此入口。
+    #[cfg(test)]
     pub(crate) fn install_v2_tokens(
         &mut self,
         prepared: Vec<engine::correction::PreparedCorrection>,
@@ -136,40 +179,34 @@ impl LxHostInner {
             .map_err(|_| LxStatus::StaleResult)
     }
 
-    /// 所有可失败核验及 batch 编码完成后，一次性提交视图与真实可信凭据。
-    pub(crate) fn commit_v2_view(
+    /// runtime 与 Engine 的借用横跨闭包；编码/容量/目标分配失败时均不登记 token。
+    pub(crate) fn register_v2_install<T>(
         &mut self,
         id: ai::TrackBCIdentity,
-        order: &ai::DisplayOrderV2,
-        bases: Vec<u32>,
-        l1: Vec<engine::Candidate>,
-        tokens: &[CorrectionToken],
-    ) {
-        let mut next = 0;
-        let targets = order
-            .candidates
-            .iter()
-            .map(|item| {
-                let target = match item.target {
-                    ai::DisplayTarget::L1 { base_index } => TrustedTargetKind::L1(base_index),
-                    ai::DisplayTarget::Correction { .. } => {
-                        let token = tokens[next];
-                        next += 1;
-                        TrustedTargetKind::Correction(token)
-                    }
-                };
-                TrustedTarget {
-                    identity: id,
-                    display_revision: order.display_revision,
-                    geometry_revision: order.geometry_revision,
-                    stable_id: item.stable_id,
-                    target,
-                }
+        install: &ai::OrderInstallV2,
+        now: u64,
+        prepared: Vec<engine::correction::PreparedCorrection>,
+        prepare: impl FnOnce(&mut engine::engine::CorrectionInstall<'_>) -> Result<T, LxStatus>,
+    ) -> Result<T, LxStatus> {
+        let engine = &mut self.engine;
+        self.ai
+            .runtime
+            .with_track_b_v2_install(id, install, now, || {
+                let mut transaction = engine
+                    .stage_corrections(prepared)
+                    .map_err(|_| LxStatus::StaleResult)?;
+                let output = prepare(&mut transaction)?;
+                transaction.commit();
+                Ok(output)
             })
-            .collect();
-        self.cached_candidate_snapshot = Some(l1);
-        self.display_to_base = Some(bases);
-        self.trusted_targets = targets;
+            .ok_or(LxStatus::StaleResult)?
+    }
+
+    /// 所有可失败核验及 batch 编码完成后，只移动 owned 视图与真实可信凭据。
+    pub(crate) fn commit_v2_view(&mut self, view: PreparedV2View) {
+        self.cached_candidate_snapshot = Some(view.l1);
+        self.display_to_base = Some(view.bases);
+        self.trusted_targets = view.targets;
         self.slicestore.clear();
         self.window_start = 0;
         self.highlight = 0;
@@ -178,6 +215,7 @@ impl LxHostInner {
 
     /// 生命周期撤销必须同时移除 V2 的可信选择表。
     pub(crate) fn revoke_v2_view(&mut self) {
+        self.ai.invalidate_v2_preview();
         self.trusted_targets.clear();
         self.discard_installed_order();
     }

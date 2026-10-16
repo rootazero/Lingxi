@@ -1,12 +1,16 @@
-//! V2 的宿主安装事务：证据准备、完整排列与 batch 门禁先于任何可见状态变更。
+//! V2 宿主事务：preview 不安装，finalize 的全部可失败工作先于 token 登记。
 use super::{AiBatchStore, to_lx_identity};
-use crate::{LxStatus, host::LxHostInner};
+use crate::{
+    LxStatus,
+    host::{LxHostInner, PreparedV2View},
+};
 use ai::{
     DisplayCandidate, DisplaySource, DisplayTarget, InstallReceipt, OrderInstallV2,
     RankInstalledV2, SchedulerEffect, TrackBCEvent, TrackBCEventPayload, TrackBCIdentity,
     TrackBEffectV2, TrackBEventV2,
 };
 use engine::correction::{CorrectionToken, PreparedCorrection};
+use std::sync::Arc;
 
 pub(super) fn process(
     inner: &mut LxHostInner,
@@ -38,8 +42,15 @@ pub(super) fn process(
             }
             Ok(effects)
         }
-        TrackBEventV2::OrderInstall(install) => install_v2(inner, id, install, now),
-        // CandidateChanged 只由 wake 构建，选择只走专用 ABI。
+        TrackBEventV2::OrderInstall(install) => {
+            // 旧事件仍只执行一次安装；绝不把它当作 preview 协议。
+            if !fresh(inner, id, &install, now) {
+                return Ok(vec![]);
+            }
+            let order = preview_v2(inner, id, &install, now)?;
+            finalize_v2(inner, id, &install, &order, now)?;
+            Ok(vec![])
+        }
         _ => Err(LxStatus::InvalidArgument),
     }
 }
@@ -47,137 +58,254 @@ pub(super) fn process(
 struct Additions {
     candidates: Vec<DisplayCandidate>,
     prepared: Vec<PreparedCorrection>,
-    alternates: Vec<u64>,
 }
 
-fn install_v2(
+/// 唯一 host-owned staging 槽；占位 target 从不进入 batch、可信表或 Engine registry。
+pub(crate) struct DisplayPreviewV2 {
+    valid: bool,
+    now_ms: u64,
+    owner: Arc<()>,
+    identity: TrackBCIdentity,
+    config: ai::L2ConfigV2,
+    install: OrderInstallV2,
+    order: ai::DisplayOrderV2,
+    additions: Additions,
+    bases: Vec<u32>,
+    l1: Vec<engine::Candidate>,
+}
+
+impl DisplayPreviewV2 {
+    pub(super) fn invalidate(&mut self) {
+        self.valid = false;
+    }
+
+    fn matches_source(
+        &self,
+        inner: &LxHostInner,
+        id: TrackBCIdentity,
+        install: &OrderInstallV2,
+        config: &ai::L2ConfigV2,
+    ) -> bool {
+        self.valid
+            && Arc::ptr_eq(&self.owner, &inner.ai.preview_owner)
+            && self.identity == id
+            && &self.config == config
+            && self.install.prepared == install.prepared
+    }
+
+    fn validate(
+        &self,
+        inner: &LxHostInner,
+        id: TrackBCIdentity,
+        install: &OrderInstallV2,
+        order: &ai::DisplayOrderV2,
+        now: u64,
+    ) -> Result<(), LxStatus> {
+        if !self.matches_source(inner, id, install, &self.config)
+            || &self.install != install
+            || &self.order != order
+            || inner.ai.runtime.track_b_v2_config() != Some(&self.config)
+            || now < self.now_ms
+            || !fresh(inner, id, install, now)
+            || inner
+                .ai
+                .display_bases(id.candidate_revision, &install.prepared.order.ids)
+                .as_ref()
+                != Some(&self.bases)
+            || inner.prepare_v2_l1(&self.bases).as_ref() != Some(&self.l1)
+            || merge_order(inner, install, &self.additions, self.config.tail_slots)? != self.order
+        {
+            return Err(LxStatus::StaleResult);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn move_preview_for_test(source: &mut LxHostInner, target: &mut LxHostInner) {
+    target.ai.staged_v2 = source.ai.staged_v2.take();
+}
+
+fn fresh(inner: &LxHostInner, id: TrackBCIdentity, install: &OrderInstallV2, now: u64) -> bool {
+    id.validate().is_ok()
+        && inner.frame_generation() == id.frame_generation
+        && inner.ai.candidate_revision() == Some(id.candidate_revision)
+        && inner.ai.runtime.track_b_v2_prepared(id, install, now)
+        && preview_fits_budget(inner)
+}
+
+fn preview_fits_budget(inner: &LxHostInner) -> bool {
+    let (_, versions, runtime_bytes) = inner.ai.runtime.track_b_v2_resource_usage();
+    let frozen_bytes = inner
+        .ai
+        .frozen_v2
+        .as_ref()
+        .map_or(0, ai::FullSnapshot::owned_bytes);
+    // prepared 活跃版本 + frozen + batch + 唯一 staging ≤4；wake 先回收旧 staging。
+    // 额外预留 4MiB：完整 order/L1 副本、prepared 证据、返回测量表和 finalize 编码暂存。
+    // 各输入仍受 512/2/514 与单版本 512KiB 门禁，不把 staging 藏在 registry 账外。
+    let reserved = 4 * ai::TRACK_BC_INPUT_BYTES;
+    versions <= 1
+        && runtime_bytes
+            .saturating_add(frozen_bytes)
+            .saturating_add(inner.ai.batch.owned_bytes())
+            .saturating_add(reserved)
+            <= ai::TRACK_BC_OWNED_BYTES
+}
+
+/// host-only Rust merge；返回 owned 测量表，不产生 Engine token，不消费 Scheduler prepared。
+/// 同一 source 的后续 P/geometry 重算保留 correction stable ID；失败显式撤销 staging。
+pub(crate) fn preview_v2(
     inner: &mut LxHostInner,
     id: TrackBCIdentity,
-    install: OrderInstallV2,
+    install: &OrderInstallV2,
     now: u64,
-) -> Result<Vec<SchedulerEffect>, LxStatus> {
-    if inner.frame_generation() != id.frame_generation
-        || inner.ai.candidate_revision() != Some(id.candidate_revision)
-        || !inner.ai.runtime.track_b_v2_prepared(id, &install, now)
-    {
-        return Ok(vec![]);
+) -> Result<ai::DisplayOrderV2, LxStatus> {
+    let previous = inner.ai.staged_v2.take();
+    if !fresh(inner, id, install, now) {
+        return Err(LxStatus::StaleResult);
     }
-    let Some(bases) = inner
+    let config = inner
+        .ai
+        .runtime
+        .track_b_v2_config()
+        .cloned()
+        .ok_or(LxStatus::StaleResult)?;
+    let bases = inner
         .ai
         .display_bases(id.candidate_revision, &install.prepared.order.ids)
-    else {
-        return Ok(vec![]);
+        .ok_or(LxStatus::StaleResult)?;
+    let l1 = inner.prepare_v2_l1(&bases).ok_or(LxStatus::StaleResult)?;
+    let additions = match previous {
+        Some(stage) if stage.matches_source(inner, id, install, &config) => {
+            if now < stage.now_ms || install.geometry_revision < stage.install.geometry_revision {
+                return Err(LxStatus::StaleResult);
+            }
+            stage.additions
+        }
+        _ => prepare_additions(
+            inner,
+            &sorted_proposals(&install.prepared.corrections),
+            config.tail_slots as usize,
+        )?,
     };
-    let Some(l1) = inner.prepare_v2_l1(&bases) else {
-        return Ok(vec![]);
-    };
-    let (mut order, additions) = prepare_order(inner, &install)?;
+    let order = merge_order(inner, install, &additions, config.tail_slots)?;
+    inner.ai.staged_v2 = Some(DisplayPreviewV2 {
+        valid: true,
+        now_ms: now,
+        owner: inner.ai.preview_owner.clone(),
+        identity: id,
+        config,
+        install: install.clone(),
+        order: order.clone(),
+        additions,
+        bases,
+        l1,
+    });
+    Ok(order)
+}
+
+/// 只接受最新 preview 的完整输入与完整输出；任何失败只撤 staging，不动旧 view/prepared。
+pub(crate) fn finalize_v2(
+    inner: &mut LxHostInner,
+    id: TrackBCIdentity,
+    install: &OrderInstallV2,
+    order: &ai::DisplayOrderV2,
+    now: u64,
+) -> Result<(), LxStatus> {
+    finalize_v2_with_batch(inner, id, install, order, now, prepared_batch)
+}
+
+/// 将 batch 编码作为独立 prepare 步骤；测试可注入真实 writer 拒绝，验证登记前的回滚。
+pub(crate) fn finalize_v2_with_batch(
+    inner: &mut LxHostInner,
+    id: TrackBCIdentity,
+    install: &OrderInstallV2,
+    order: &ai::DisplayOrderV2,
+    now: u64,
+    encode: impl FnOnce(
+        TrackBCIdentity,
+        InstallReceipt,
+        &ai::DisplayOrderV2,
+    ) -> Result<AiBatchStore, LxStatus>,
+) -> Result<(), LxStatus> {
+    let stage = inner.ai.staged_v2.take().ok_or(LxStatus::StaleResult)?;
+    stage.validate(inner, id, install, order, now)?;
     let installed_id = TrackBCIdentity {
-        publication_revision: order.display_revision,
+        publication_revision: stage.order.display_revision,
         ..id
     };
     let receipt = InstallReceipt {
         prepared_request_id: id.request_id,
-        publication_revision: order.display_revision,
+        publication_revision: stage.order.display_revision,
         frame_generation: id.frame_generation,
     };
-    // 固定宽度 token 先用占位值通过全部结构及 batch 容量门，再调用 Engine 原子安装。
-    let mut batch = prepared_batch(installed_id, &receipt, &order)?;
-    let tokens = inner.install_v2_tokens(additions.prepared)?;
-    bind_tokens(&mut order, &tokens, &additions.alternates);
-    // 这里只替换有界 u64，字节长度不变；全部可能失败路径仍在视图提交之前。
-    fill_batch(&mut batch, installed_id, &receipt, &order)?;
-    if !advance_install(inner, id, install.prepared.order, now) {
-        return Ok(vec![]);
-    }
-    inner.commit_v2_view(installed_id, &order, bases, l1, &tokens);
+    let mut order = stage.order;
+    let stable_ids = order
+        .candidates
+        .iter()
+        .map(|c| c.stable_id)
+        .collect::<Vec<_>>();
+    let (batch, view) =
+        inner.register_v2_install(id, install, now, stage.additions.prepared, |transaction| {
+            transaction
+                .exclude_token_ids(&stable_ids)
+                .map_err(|_| LxStatus::StaleResult)?;
+            let tokens = transaction.tokens();
+            bind_tokens(&mut order, tokens)?;
+            let batch = encode(installed_id, receipt, &order)?;
+            let view = PreparedV2View::new(installed_id, &order, stage.bases, stage.l1, tokens)?;
+            Ok((batch, view))
+        })?;
+    // 临界区已同时登记 token/消费 prepared。以下只有 owned 移动，无编码/分配/Result。
+    inner.commit_v2_view(view);
     inner.ai.batch = batch;
     inner.ai.prebuilt_v2 = true;
     inner.ai.published_v2 = Some(installed_id);
     inner.ai.set_last_identity(to_lx_identity(installed_id));
-    Ok(vec![])
+    Ok(())
 }
 
-fn bind_tokens(order: &mut ai::DisplayOrderV2, tokens: &[CorrectionToken], alternates: &[u64]) {
-    let mut index = 0;
+fn bind_tokens(order: &mut ai::DisplayOrderV2, tokens: &[CorrectionToken]) -> Result<(), LxStatus> {
+    let mut pairs = tokens.iter();
     for candidate in &mut order.candidates {
         if let DisplayTarget::Correction { .. } = candidate.target {
-            let token = tokens[index];
-            if token.id() == candidate.stable_id {
-                candidate.stable_id = alternates[index];
-            }
+            let token = pairs.next().ok_or(LxStatus::Internal)?;
             candidate.target = DisplayTarget::Correction { token: token.id() };
-            index += 1;
         }
     }
-}
-
-fn advance_install(
-    inner: &mut LxHostInner,
-    id: TrackBCIdentity,
-    order: ai::CandidateOrder,
-    now: u64,
-) -> bool {
-    let effects = inner.ai.runtime.process_track_bc(
-        TrackBCEvent {
-            identity: id,
-            now_ms: now,
-            flags: 0,
-            payload: TrackBCEventPayload::OrderInstall {
-                order,
-                prepared_request_id: id.request_id,
-                prepared_publication_revision: id.publication_revision,
-            },
-        },
-        now,
-    );
-    effects.iter().any(|e| {
-        matches!(e, SchedulerEffect::TrackBC(e)
-        if matches!(e.payload, ai::TrackBCEffectPayload::RankInstalled {..}))
-    })
+    if pairs.next().is_some() {
+        return Err(LxStatus::Internal);
+    }
+    order.validate().map_err(|_| LxStatus::InvalidArgument)
 }
 
 fn prepared_batch(
     id: TrackBCIdentity,
-    receipt: &InstallReceipt,
+    receipt: InstallReceipt,
     order: &ai::DisplayOrderV2,
 ) -> Result<AiBatchStore, LxStatus> {
     let mut batch = AiBatchStore::new();
-    fill_batch(&mut batch, id, receipt, order)?;
-    Ok(batch)
-}
-
-fn fill_batch(
-    batch: &mut AiBatchStore,
-    id: TrackBCIdentity,
-    receipt: &InstallReceipt,
-    order: &ai::DisplayOrderV2,
-) -> Result<(), LxStatus> {
     batch.publish_mixed(
         vec![],
         vec![(
             id,
             TrackBEffectV2::RankInstalled(RankInstalledV2 {
-                receipt: receipt.clone(),
+                receipt,
                 order: order.clone(),
             }),
         )],
         to_lx_identity(id),
-    )
+    )?;
+    Ok(batch)
 }
 
-fn prepare_order(
-    inner: &mut LxHostInner,
+fn merge_order(
+    inner: &LxHostInner,
     install: &OrderInstallV2,
-) -> Result<(ai::DisplayOrderV2, Additions), LxStatus> {
-    let slots = inner
-        .ai
-        .runtime
-        .track_b_v2_config()
-        .ok_or(LxStatus::StaleResult)?
-        .tail_slots;
-    let proposals = sorted_proposals(&install.prepared.corrections);
-    let additions = prepare_additions(inner, &proposals, slots as usize)?;
+    additions: &Additions,
+    slots: u32,
+) -> Result<ai::DisplayOrderV2, LxStatus> {
     let frozen = inner.ai.frozen_v2.as_ref().ok_or(LxStatus::StaleResult)?;
     let mut order = ai::track_bc::merge_display_order(
         &frozen.candidates,
@@ -187,12 +315,16 @@ fn prepare_order(
         slots as u8,
     )
     .map_err(|_| LxStatus::InvalidArgument)?;
+    if order.first_page_count != install.first_page_count {
+        return Err(LxStatus::InvalidArgument);
+    }
     order.display_revision = install
         .prepared_publication_revision
         .checked_add(1)
         .ok_or(LxStatus::StaleResult)?;
     order.geometry_revision = install.geometry_revision;
-    Ok((order, additions))
+    order.validate().map_err(|_| LxStatus::InvalidArgument)?;
+    Ok(order)
 }
 
 fn sorted_proposals(
@@ -221,7 +353,6 @@ fn prepare_additions(
     let mut additions = Additions {
         candidates: vec![],
         prepared: vec![],
-        alternates: vec![],
     };
     for proposal in proposals {
         if additions.prepared.len() >= slots {
@@ -235,11 +366,6 @@ fn prepare_additions(
             .stable_ids_mut()
             .take()
             .ok_or(LxStatus::StaleResult)?;
-        let alternate = inner
-            .ai
-            .stable_ids_mut()
-            .take()
-            .ok_or(LxStatus::StaleResult)?;
         let placeholder = u64::MAX - additions.prepared.len() as u64;
         additions.candidates.push(DisplayCandidate {
             stable_id,
@@ -248,7 +374,6 @@ fn prepare_additions(
             target: DisplayTarget::Correction { token: placeholder },
         });
         additions.prepared.push(item);
-        additions.alternates.push(alternate);
     }
     Ok(additions)
 }

@@ -169,6 +169,7 @@ pub(crate) struct LxHostInner {
 }
 
 mod selection;
+pub(crate) use selection::PreparedV2View;
 use selection::TrustedTarget;
 
 impl LxHostInner {

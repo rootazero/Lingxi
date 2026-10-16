@@ -10,7 +10,7 @@ mod accept;
 mod batch;
 pub(crate) mod exports;
 mod install;
-mod versioned;
+pub(crate) mod versioned;
 pub(crate) mod wake;
 
 pub(crate) use batch::AiBatchStore;
@@ -40,6 +40,9 @@ pub(crate) struct AiHostState {
     prebuilt_v2: bool,
     published_v2: Option<TrackBCIdentity>,
     frozen_v2: Option<ai::FullSnapshot>,
+    /// 每个 handle 唯一 Arc；staging 不可跨 host 复用，也不依赖裸地址复用。
+    preview_owner: std::sync::Arc<()>,
+    staged_v2: Option<versioned::DisplayPreviewV2>,
 }
 
 /// wake 为完整候选表分配的连续 stable ID：`first + base_index`。
@@ -63,6 +66,8 @@ impl AiHostState {
             prebuilt_v2: false,
             published_v2: None,
             frozen_v2: None,
+            preview_owner: std::sync::Arc::new(()),
+            staged_v2: None,
         }
     }
 
@@ -74,9 +79,17 @@ impl AiHostState {
 
     /// 候选表失效时推进完整候选集身份；溢出后保持耗尽。
     pub(crate) fn bump_candidate_revision(&mut self) {
+        self.invalidate_v2_preview();
         self.candidate_revision = self
             .candidate_revision
             .and_then(|value| value.checked_add(1));
+    }
+
+    /// Track A 只翻有效位；有界 owned staging 在下次 preview/finalize 或销毁时回收。
+    pub(crate) fn invalidate_v2_preview(&mut self) {
+        if let Some(stage) = self.staged_v2.as_mut() {
+            stage.invalidate();
+        }
     }
 
     /// 当前完整候选集身份；耗尽为 `None`。
@@ -98,6 +111,8 @@ impl AiHostState {
 
     /// 记录 wake 结果：snapshot=Some 时保存全表连续 ID 与其候选集身份，否则清空。
     pub(crate) fn record_wake(&mut self, change: &ai::CandidateChanged) {
+        // wake 是非按键维护入口；先释放上一版本的 staging，再接新 frozen。
+        self.staged_v2 = None;
         self.frozen_v2 = self
             .runtime
             .track_b_v2_config()

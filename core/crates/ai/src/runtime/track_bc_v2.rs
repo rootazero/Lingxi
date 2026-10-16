@@ -68,7 +68,7 @@ impl AiRuntime {
     pub fn track_b_v2_config(&self) -> Option<&L2ConfigV2> {
         self.track_bc.v2.config.as_ref()
     }
-    /// 只读预检，失败不得消费 prepared；真实安装仍由旧 OrderInstall 握手完成。
+    /// 只读预检；预览与最终安装都不能提前消费 prepared。
     pub fn track_b_v2_prepared(
         &self,
         id: TrackBCIdentity,
@@ -99,6 +99,49 @@ impl AiRuntime {
                 .is_some_and(|(stamp, p)| *stamp == id && p == &install.prepared.order)
     }
 }
+impl AiRuntime {
+    /// 宿主专用安装临界区：借用阻止重入；prepare 的错误保留原 prepared/view。
+    /// 闭包必须在返回 Ok 前完成所有可失败工作；Ok 后仅有无分配的状态移动。
+    pub fn with_track_b_v2_install<T, E>(
+        &mut self,
+        id: TrackBCIdentity,
+        install: &crate::OrderInstallV2,
+        now: u64,
+        prepare: impl FnOnce() -> Result<T, E>,
+    ) -> Option<Result<T, E>> {
+        let event = TrackBCEvent {
+            identity: id,
+            now_ms: now,
+            flags: 0,
+            payload: TrackBCEventPayload::OrderInstall {
+                order: install.prepared.order.clone(),
+                prepared_request_id: install.prepared_request_id,
+                prepared_publication_revision: install.prepared_publication_revision,
+            },
+        };
+        if !self.track_b_v2_prepared(id, install, now) || !self.accepts_track_bc_event(&event, now)
+        {
+            return None;
+        }
+        let publication_revision = id.publication_revision.checked_add(1)?;
+        let anchor = install.prepared.order.anchor.clone();
+        Some(prepare().inspect(|_| {
+            let state = &mut self.track_bc;
+            state.last_now_ms = now;
+            state.prepared = None;
+            state.v2.prepared = None;
+            state.installed = Some(TrackBCIdentity {
+                publication_revision,
+                ..id
+            });
+            if let Some(cohort) = state.cohort.as_mut() {
+                cohort.identity.publication_revision = publication_revision;
+                cohort.anchor = anchor;
+            }
+        }))
+    }
+}
+
 impl TrackBCState {
     fn configure_v2(&mut self, config: L2ConfigV2) -> Vec<SchedulerEffect> {
         if self.v2.config.as_ref() == Some(&config) {

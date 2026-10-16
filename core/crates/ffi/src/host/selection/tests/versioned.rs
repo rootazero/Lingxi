@@ -1,5 +1,6 @@
 //! 真实 native process → wake → deliver → install → select；无网络、无模型。
 use super::*;
+mod staging;
 use crate::ai_abi::{LxAiBatch, LxAiEffect, LxAiResult, lx_host_ai_deliver, lx_host_ai_process};
 use crate::ai_host::{from_lx_identity, to_lx_identity};
 use ai::*;

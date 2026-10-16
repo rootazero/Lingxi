@@ -112,7 +112,7 @@ impl AiBatchStore {
         self.batch.effects = empty_bytes();
     }
 
-    #[cfg(test)]
+    /// retained payload 也计入 preview/finalize 的宿主预算，不能只看借用头。
     pub(crate) fn owned_bytes(&self) -> usize {
         size_of::<Self>()
             + self.effects.capacity() * size_of::<LxAiEffect>()

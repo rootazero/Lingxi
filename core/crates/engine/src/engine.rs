@@ -59,6 +59,41 @@ struct RegisteredCorrection {
     prepared: PreparedCorrection,
 }
 
+/// 未登记的整批纠错安装；借用锁定实例与 revision，drop 不产生可选 token。
+#[must_use]
+pub struct CorrectionInstall<'a> {
+    engine: &'a mut Engine,
+    prepared: Vec<PreparedCorrection>,
+    tokens: Vec<CorrectionToken>,
+}
+
+impl CorrectionInstall<'_> {
+    /// 排除显示 stable ID；尚未登记的 token 可重签，显示身份在 preview/finalize 间不变。
+    pub fn exclude_token_ids(&mut self, forbidden: &[u64]) -> Result<(), CorrectionError> {
+        for token in &mut self.tokens {
+            while forbidden.contains(&token.id()) {
+                *token = issue_correction_token().ok_or(CorrectionError::Capacity)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn tokens(&self) -> &[CorrectionToken] {
+        &self.tokens
+    }
+
+    /// 容量已在 stage 预留；这里无校验、无分配、无失败分支。
+    pub fn commit(self) -> Vec<CorrectionToken> {
+        self.engine.corrections.extend(
+            self.prepared
+                .into_iter()
+                .zip(self.tokens.iter().copied())
+                .map(|(prepared, token)| RegisteredCorrection { token, prepared }),
+        );
+        self.tokens
+    }
+}
+
 impl Engine {
     pub fn new(base: Base, config: EngineConfig) -> Engine {
         Engine {
@@ -124,6 +159,15 @@ impl Engine {
         &mut self,
         prepared: Vec<PreparedCorrection>,
     ) -> Result<Vec<CorrectionToken>, CorrectionError> {
+        Ok(self.stage_corrections(prepared)?.commit())
+    }
+
+    /// 只签发未登记 token；宿主可先用真实 ID 完成编码与分配，再不可失败地 commit。
+    /// 丢弃 guard 不改变登记表；序号允许有空洞，永不复用。Arc 身份门禁保持不变。
+    pub fn stage_corrections(
+        &mut self,
+        prepared: Vec<PreparedCorrection>,
+    ) -> Result<CorrectionInstall<'_>, CorrectionError> {
         if prepared.len() > CORRECTION_MAX_PROPOSALS {
             return Err(CorrectionError::Capacity);
         }
@@ -139,24 +183,21 @@ impl Engine {
         if self.corrections.len() + prepared.len() > CORRECTION_MAX_PROPOSALS {
             return Err(CorrectionError::Capacity);
         }
-        // 先发齐 token 再登记，保证整批原子：发放溢出（checked-add 耗尽后永久失败，纠错
-        // 随之禁用）时已登记项不受影响。
-        let tokens: Vec<CorrectionToken> = prepared
-            .iter()
-            .map(|_| issue_correction_token())
-            .collect::<Option<Vec<_>>>()
-            .ok_or(CorrectionError::Capacity)?;
         self.corrections
-            .extend(
-                prepared
-                    .into_iter()
-                    .zip(tokens.iter().copied())
-                    .map(|(item, token)| RegisteredCorrection {
-                        token,
-                        prepared: item,
-                    }),
-            );
-        Ok(tokens)
+            .try_reserve(prepared.len())
+            .map_err(|_| CorrectionError::Capacity)?;
+        let mut tokens = Vec::new();
+        tokens
+            .try_reserve_exact(prepared.len())
+            .map_err(|_| CorrectionError::Capacity)?;
+        for _ in &prepared {
+            tokens.push(issue_correction_token().ok_or(CorrectionError::Capacity)?);
+        }
+        Ok(CorrectionInstall {
+            engine: self,
+            prepared,
+            tokens,
+        })
     }
 
     /// 选中纠错候选（唯一上屏路径）：未知 / 失效 / 跨实例 token 一律回显当前帧、不上屏、

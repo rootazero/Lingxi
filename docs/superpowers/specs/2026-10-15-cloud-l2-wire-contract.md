@@ -52,6 +52,18 @@ Native ABI version=1、既有 structs/size/align 与 Track A 完全不变。payl
 
 Failure/Cancelled：error:u64 @8，固定16 bytes；分别1..=5/6且必须与native error一致。proof始终空。结构正确但建议置信度范围、键串/重放/读音/词典不合格，只丢对应proposal；合法rank仍保留。codec不伪装完成Engine语义验证。
 
+## 2026-10-16 修订：host-only display staging
+
+原因：Task9 Swift 需要最多三轮 Rust merge → 本地测量 → P；kind23 是一次真实安装，不能当 dry-run 重放。
+
+- Rust 内部 `preview_v2(inner, identity, &OrderInstallV2, now_ms)` 返回完整 `DisplayOrderV2`，并在该 host 唯一 staging 槽冻结完整 prepared stamp、request/publication/config、geometry/P、完整 order source、L1 映射与 Engine prepared 证据。Correction target 是内部占位值，不能选择、不能编码为安装 effect、不能交给现有选择 ABI。重复测量只重算 Rust merge，不由 Swift 删除 L1 或截断 correction。
+- `finalize_v2(inner, identity, &OrderInstallV2, &DisplayOrderV2, now_ms)` 必须匹配最新 staging、owner Arc 与当前 host/runtime/prepared。任何失败撤销 staging，但保留旧 view 和 scheduler prepared（除非生命周期事件本身已撤销）。单个 host 不接受其他 host 的 staging。
+- Engine 新增借用型 `stage_corrections`：核验实例 Arc/revision/词典 epoch、预留容量并签发尚未登记的 token；drop 不登记、不上屏、不学习。`commit` 只移动已准备对象到预留空间、无分配且不可失败。既有 `install_corrections` 复用 stage+commit，保持行为。
+- Runtime 新增借用型闭包事务 `with_track_b_v2_install`：完整身份、时间及 prepared 门禁先行；闭包返回 Err 不消费 prepared。闭包返回 Ok 后，无分配地更新 installed/cohort 并清理本次 prepared。借用阻止检查与提交之间的状态漂移；配置一致性由 host staging 验证。
+- Finalize 在 Engine guard 的 commit 前完成实际 token 的 effect18 编码、batch 长度门禁、可信选择表和完整视图分配；随后只有不可失败的 token 登记、runtime 消费及 owned 状态移动。失败可消耗全局 token 序号，但绝无已登记的 invisible token。OOM abort 不承诺恢复；所有可返回失败均在登记前。
+- Staging 只有一个 owned 槽；键入只翻有效位，wake 在接新 frozen 前回收旧 staging。preview/finalize 要求 runtime 活跃/退休容器合计≤1，与 host frozen、batch、staging 合计≤4；保守为 staging/测量副本/最终编码暂存预留4MiB，加上 runtime/frozen/retained batch 不超过 Rust 8MiB，容量不足只拒绝 AI 安装、不截断 L1。
+- kind23 仍是一次安装，内部使用 preview+finalize；不改变旧 tag、schema1、native structs、Track A header。当前只新增 Rust 内部入口，不扩 C ABI；Swift publication/三轮测量后续另立边界与验收，不宣称本修订已接通 Swift。
+
 ## 验证面
 
 独立黄金逐字段表覆盖全部tag，重点含两个proposal的kind4、混合显示表、选择、failure/cancel。每个完整payload逐byte截断；schema/native版本、tag错配、reserved、padding、UTF-8、超限count、窄化范围与尾随字节为负例。旧schema1黄金与native布局回归；cbindgen A与仓库文件逐byte相同，B只增加选择声明及所需LxFrame引用。Task3选择单测通过私有helper注册真实Engine token，成功一次及拒绝reuse/stale/unknown/L1；不声称Cloud、FM或Task4生产安装已接通。

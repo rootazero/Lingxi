@@ -1,6 +1,9 @@
 //! 本地可信目标解析；正常安装/原子发布由 Task4 接入。
+use super::mixed_navigation;
 use super::{LxFrame, LxHostInner, LxStatus};
+use crate::abi::LxViewRequest;
 use ai::SelectionRecordV2;
+use ai::TrackBCEventPayload;
 use engine::correction::CorrectionToken;
 
 // Task4 才构造生产映射；Task3 通过模块内 helper 验证真实两类目标。
@@ -11,18 +14,20 @@ pub(super) enum TrustedTargetKind {
     Correction(CorrectionToken),
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct TrustedTarget {
-    identity: ai::TrackBCIdentity,
-    display_revision: u64,
-    geometry_revision: u64,
-    stable_id: u64,
-    target: TrustedTargetKind,
+    pub(super) identity: ai::TrackBCIdentity,
+    pub(super) display_revision: u64,
+    pub(super) geometry_revision: u64,
+    pub(super) stable_id: u64,
+    pub(super) target: TrustedTargetKind,
 }
 
 /// 已完成全部分配/真实 token 解析的 owned 视图；commit 只移动，不再构造目标。
 pub(crate) struct PreparedV2View {
     bases: Vec<u32>,
     l1: Vec<engine::Candidate>,
+    mixed: Vec<engine::Candidate>,
     targets: Vec<TrustedTarget>,
 }
 
@@ -33,7 +38,24 @@ impl PreparedV2View {
         bases: Vec<u32>,
         l1: Vec<engine::Candidate>,
         tokens: &[CorrectionToken],
+        remaining_key_span: u16,
     ) -> Result<Self, LxStatus> {
+        let mixed = order
+            .candidates
+            .iter()
+            .map(|item| match item.target {
+                ai::DisplayTarget::L1 { base_index } => bases
+                    .iter()
+                    .position(|base| *base == base_index)
+                    .and_then(|index| l1.get(index).cloned())
+                    .ok_or(LxStatus::Internal),
+                ai::DisplayTarget::Correction { .. } => Ok(engine::Candidate {
+                    text: engine::TextRef::Owned(item.text.clone()),
+                    key_span: remaining_key_span,
+                    kind: engine::CandidateKind::Word,
+                }),
+            })
+            .collect::<Result<Vec<_>, LxStatus>>()?;
         let targets = order
             .candidates
             .iter()
@@ -57,13 +79,115 @@ impl PreparedV2View {
                 })
             })
             .collect::<Result<Vec<_>, LxStatus>>()?;
-        Ok(Self { bases, l1, targets })
+        Ok(Self {
+            bases,
+            l1,
+            mixed,
+            targets,
+        })
     }
 }
 
 impl LxHostInner {
-    /// 只转换有界领域字段；读音、重放、词典与实例绑定仍由真实 Engine 核验。
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Task36：stage pending authorization only after full mixed range validation.
+    pub(crate) fn mixed_pending_for_view(
+        &self,
+        req: &LxViewRequest,
+    ) -> Result<Option<mixed_navigation::PendingNavigation>, LxStatus> {
+        if !self.mixed_v2_active {
+            return Ok(None);
+        }
+        let target = self
+            .trusted_targets
+            .get(req.highlight as usize)
+            .ok_or(LxStatus::StaleResult)?;
+        if target.identity.frame_generation != self.generation
+            || Some(target.identity.candidate_revision) != self.ai.candidate_revision()
+        {
+            return Err(LxStatus::StaleResult);
+        }
+        Ok(Some(mixed_navigation::PendingNavigation::new(
+            target.identity,
+            target.display_revision,
+            target.geometry_revision,
+            target.stable_id,
+            req.start,
+            req.highlight,
+            self.generation,
+        )))
+    }
+
+    pub(crate) fn validate_mixed_navigation(
+        &self,
+        event: &ai::TrackBCEvent,
+    ) -> Result<ai::TrackBCIdentity, LxStatus> {
+        let pending = self
+            .pending_navigation
+            .as_ref()
+            .ok_or(LxStatus::StaleResult)?;
+        if !self.mixed_v2_active
+            || self.generation != pending.frame_generation
+            || self.window_start != pending.window_start
+            || self.highlight != pending.highlight
+            || self.ai.published_v2() != Some(pending.identity)
+            || self.ai.candidate_revision() != Some(pending.identity.candidate_revision)
+        {
+            return Err(LxStatus::StaleResult);
+        }
+        // display/geometry revisions must still match the current installed mixed
+        // publication; a re-install revokes the previous table and pending would otherwise
+        // be silently honored against a different order.
+        let Some(current) = self.trusted_targets.first() else {
+            return Err(LxStatus::StaleResult);
+        };
+        if current.display_revision != pending.display_revision
+            || current.geometry_revision != pending.geometry_revision
+        {
+            return Err(LxStatus::StaleResult);
+        }
+        let TrackBCEventPayload::UserNavigate {
+            display_index,
+            stable_id: Some(stable_id),
+            ..
+        } = event.payload
+        else {
+            return Err(LxStatus::StaleResult);
+        };
+        if display_index != pending.highlight || stable_id != pending.stable_id {
+            return Err(LxStatus::StaleResult);
+        }
+        let mut next = pending.identity;
+        next.generation = next
+            .generation
+            .checked_add(1)
+            .ok_or(LxStatus::StaleResult)?;
+        next.input_epoch = next
+            .input_epoch
+            .checked_add(1)
+            .ok_or(LxStatus::StaleResult)?;
+        next.frame_generation = self.generation;
+        // UserNavigate 是 idle 生命周期事件：已安装 publication identity 仍由
+        // host 保存，runtime 不接收 request/cohort/transaction/nonce 字段。
+        let mut event_identity = next;
+        event_identity.request_id = 0;
+        event_identity.cohort_id = 0;
+        event_identity.transaction_id = 0;
+        event_identity.apply_nonce = 0;
+        if event.identity != event_identity
+            || !self.ai.runtime.accepts_track_bc_event(event, event.now_ms)
+        {
+            return Err(LxStatus::StaleResult);
+        }
+        Ok(next)
+    }
+
+    pub(crate) fn complete_mixed_navigation(&mut self, next: ai::TrackBCIdentity) {
+        for target in &mut self.trusted_targets {
+            target.identity = next;
+        }
+        self.pending_navigation = None;
+    }
+
     pub(crate) fn prepare_keyboard_correction(
         &self,
         proposal: &ai::KeyboardCorrectionProposal,
@@ -204,10 +328,16 @@ impl LxHostInner {
 
     /// 所有可失败核验及 batch 编码完成后，只移动 owned 视图与真实可信凭据。
     pub(crate) fn commit_v2_view(&mut self, view: PreparedV2View) {
-        self.cached_candidate_snapshot = Some(view.l1);
-        self.display_to_base = Some(view.bases);
+        let mixed = view
+            .targets
+            .iter()
+            .any(|target| matches!(target.target, TrustedTargetKind::Correction(_)));
+        self.cached_candidate_snapshot = Some(if mixed { view.mixed } else { view.l1 });
+        self.display_to_base = if mixed { None } else { Some(view.bases) };
+        self.mixed_v2_active = mixed;
         self.trusted_targets = view.targets;
         self.slicestore.clear();
+        self.pending_navigation = None;
         self.window_start = 0;
         self.highlight = 0;
         self.view_limit = super::EXACT_VIEW_LIMIT;

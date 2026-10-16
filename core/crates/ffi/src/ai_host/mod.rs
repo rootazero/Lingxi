@@ -104,6 +104,10 @@ impl AiHostState {
         self.candidate_revision
     }
 
+    pub(crate) fn published_v2(&self) -> Option<TrackBCIdentity> {
+        self.published_v2
+    }
+
     /// wake 构造快照用的 stable ID 分配器。
     pub(crate) fn stable_ids_mut(&mut self) -> &mut wake::StableIds {
         &mut self.stable_ids

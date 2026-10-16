@@ -196,7 +196,13 @@ fn run_event(
     let now_ms = event.now_ms;
     // 空 effect 不代表 Reset 被接收。复用 runtime 的完整 guard；外来 host 或倒退时间
     // 不得撤销当前合法安装映射。仅该终态需要 host 与 AI 状态同步退回 L1。
-    let revoke_order = matches!(event.payload, TrackBCEventPayload::Reset { .. })
+    let mixed_navigation = match &event.payload {
+        TrackBCEventPayload::UserNavigate { .. } if inner.mixed_v2_active() => {
+            Some(inner.validate_mixed_navigation(&event)?)
+        }
+        _ => None,
+    };
+    let revoke_order = matches!(&event.payload, TrackBCEventPayload::Reset { .. })
         && inner.ai.runtime.accepts_track_bc_event(&event, now_ms);
     let revoke_v2 = inner.ai.runtime.track_b_v2_config().is_some()
         && inner.ai.runtime.accepts_track_bc_event(&event, now_ms)
@@ -205,7 +211,6 @@ fn run_event(
             TrackBCEventPayload::Reset { .. }
                 | TrackBCEventPayload::Deactivate { .. }
                 | TrackBCEventPayload::Activate { .. }
-                | TrackBCEventPayload::UserNavigate { .. }
                 | TrackBCEventPayload::SecureChanged { secure: true }
                 | TrackBCEventPayload::ContextChanged { .. }
         );
@@ -218,7 +223,11 @@ fn run_event(
     );
     let before = inner.ai.runtime.track_bc_awaiting_snapshot();
     let mut effects = inner.ai.runtime.process_track_bc(event, now_ms);
-    if revoke_v2 {
+    if let Some(next) = mixed_navigation {
+        inner.complete_mixed_navigation(next);
+        inner.ai.published_v2 = Some(next);
+        inner.ai.set_last_identity(super::to_lx_identity(next));
+    } else if revoke_v2 {
         inner.revoke_v2_view();
         inner.ai.published_v2 = None;
         // frozen 身份已撤销，单槽快照留到下次 wake/配置维护再替换，按键不释放大表。

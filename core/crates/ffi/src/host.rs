@@ -158,7 +158,11 @@ pub(crate) struct LxHostInner {
     /// Task 4 切片 4c：已安装 AI 排序时 display 下标 → base（Engine）下标；`None` 为恒等。
     /// 与候选快照同生命周期，`invalidate_candidates` 一并清除。
     display_to_base: Option<Vec<u32>>,
-    /// Task3 非公开可信显示目标表；只由 Rust host 内部构造，stable ID 不等于 token。
+    /// Task36：完整 mixed display cache cannot be interpreted through legacy base mapping.
+    mixed_v2_active: bool,
+    /// Task36：single host-side authorization slot for setView → UserNavigate.
+    pending_navigation: Option<mixed_navigation::PendingNavigation>,
+    /// Task3 non-public trusted display target table; stable IDs never equal tokens.
     trusted_targets: Vec<TrustedTarget>,
     #[cfg(test)]
     maintain_override: Option<Result<MaintainOutcome, LxStatus>>,
@@ -168,9 +172,10 @@ pub(crate) struct LxHostInner {
     candidate_materialization_count: usize,
 }
 
+mod mixed_navigation;
 mod selection;
 pub(crate) use selection::PreparedV2View;
-use selection::TrustedTarget;
+use selection::{TrustedTarget, TrustedTargetKind};
 
 impl LxHostInner {
     /// 丢弃当前候选快照。调用任何会触碰 engine / learner 的 mutator 前必须执行。
@@ -182,6 +187,8 @@ impl LxHostInner {
         self.slicestore.clear();
         self.ai.bump_candidate_revision();
         self.display_to_base = None;
+        self.mixed_v2_active = false;
+        self.pending_navigation = None;
         self.trusted_targets.clear();
     }
 
@@ -190,9 +197,17 @@ impl LxHostInner {
         self.generation
     }
 
-    /// 是否已安装 AI 排序。
+    pub(crate) fn remaining_key_span(&self) -> u16 {
+        u16::try_from(self.engine.keys().len()).unwrap_or(u16::MAX)
+    }
+
+    /// 是否已安装 AI 排序或完整 mixed publication。
     pub(crate) fn has_installed_order(&self) -> bool {
-        self.display_to_base.is_some()
+        self.mixed_v2_active || self.display_to_base.is_some()
+    }
+
+    pub(crate) fn mixed_v2_active(&self) -> bool {
+        self.mixed_v2_active
     }
 
     /// 安装前置：完整候选表已物化、条数与 order 一致且尚未安装。
@@ -272,9 +287,15 @@ impl LxHostInner {
         key_span: u32,
     ) -> Result<bool, LxStatus> {
         self.ensure_candidates()?;
-        let display = match &self.display_to_base {
-            Some(bases) => bases.iter().position(|b| *b == base),
-            None => Some(base as usize),
+        let display = if self.mixed_v2_active {
+            self.trusted_targets.iter().position(|target| {
+                matches!(target.target, TrustedTargetKind::L1(candidate) if candidate == base)
+            })
+        } else {
+            match &self.display_to_base {
+                Some(bases) => bases.iter().position(|b| *b == base),
+                None => Some(base as usize),
+            }
         };
         let Some(all) = self.cached_candidate_snapshot.as_ref() else {
             return Err(LxStatus::Internal);
@@ -290,8 +311,15 @@ impl LxHostInner {
     /// 4d：以 Engine base 下标做一次正常 Select（含 Learner），返回 owned 实际 commit。
     pub(crate) fn select_base(&mut self, base: u32) -> Result<Option<String>, LxStatus> {
         self.ensure_candidates()?;
+        if self.mixed_v2_active
+            && !self.trusted_targets.iter().any(|target| {
+                matches!(target.target, TrustedTargetKind::L1(candidate) if candidate == base)
+            })
+        {
+            return Err(LxStatus::StaleResult);
+        }
         let total = self.cached_candidate_snapshot.as_ref().map_or(0, Vec::len);
-        if (base as usize) >= total {
+        if !self.mixed_v2_active && (base as usize) >= total {
             return Err(LxStatus::InvalidArgument);
         }
         self.handle_key(KeyEvent::Select(base), false)
@@ -647,6 +675,8 @@ unsafe fn create_impl(config: *const LxHostConfig) -> Result<*mut LxHost, LxStat
         slicestore: SliceStore::new(),
         ai: crate::ai_host::AiHostState::new(),
         display_to_base: None,
+        mixed_v2_active: false,
+        pending_navigation: None,
         trusted_targets: Vec::new(),
         #[cfg(test)]
         maintain_override: None,
@@ -735,14 +765,23 @@ unsafe fn process_impl(
             }
             inner.publish()
         }
+        DecodedEvent::Enter { .. } if inner.mixed_v2_active => {
+            return Err(LxStatus::StaleResult);
+        }
         other => {
             let is_escape = matches!(other, DecodedEvent::Escape { .. });
             let key = match other {
                 DecodedEvent::Space { .. } => {
+                    if inner.mixed_v2_active {
+                        return Err(LxStatus::StaleResult);
+                    }
                     let selected = inner.current_selection()?.unwrap_or(0);
                     KeyEvent::Select(inner.base_index(selected))
                 }
                 DecodedEvent::Select { index, .. } => {
+                    if inner.mixed_v2_active {
+                        return Err(LxStatus::StaleResult);
+                    }
                     // Task 4：FFI 层 SELECT 范围校验。`index >= total` 返回
                     // `InvalidArgument` 且**不**触碰任何 mutator——generation /
                     // 候选缓存 / engine 状态全部保持原样，调用者下一帧仍可比对。
@@ -923,6 +962,7 @@ unsafe fn set_view_impl(
             return Err(LxStatus::InvalidArgument);
         }
     }
+    let pending = inner.mixed_pending_for_view(&req)?;
     let tuple_changed = (inner.window_start, inner.highlight) != (req.start, req.highlight);
     if tuple_changed {
         inner.generation = inner.generation.wrapping_add(1);
@@ -932,7 +972,12 @@ unsafe fn set_view_impl(
     }
     inner.window_start = req.start;
     inner.highlight = req.highlight;
-    inner.publish()
+    let frame = inner.publish()?;
+    if let Some(mut pending) = pending {
+        pending.frame_generation = inner.generation;
+        inner.pending_navigation = Some(pending);
+    }
+    Ok(frame)
 }
 
 /// Task 4：精确视窗设置。成功时把新帧指针写入 `*out_frame`；失败时不写入。

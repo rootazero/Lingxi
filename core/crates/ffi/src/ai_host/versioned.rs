@@ -331,6 +331,7 @@ pub(crate) fn finalize_v2_with_batch(
         .iter()
         .map(|c| c.stable_id)
         .collect::<Vec<_>>();
+    let remaining_key_span = inner.remaining_key_span();
     let (batch, view) =
         inner.register_v2_install(id, install, now, stage.additions.prepared, |transaction| {
             transaction
@@ -339,7 +340,14 @@ pub(crate) fn finalize_v2_with_batch(
             let tokens = transaction.tokens();
             bind_tokens(&mut order, tokens)?;
             let batch = encode(installed_id, receipt, &order)?;
-            let view = PreparedV2View::new(installed_id, &order, stage.bases, stage.l1, tokens)?;
+            let view = PreparedV2View::new(
+                installed_id,
+                &order,
+                stage.bases,
+                stage.l1,
+                tokens,
+                remaining_key_span,
+            )?;
             Ok((batch, view))
         })?;
     // 临界区已同时登记 token/消费 prepared。以下只有 owned 移动，无编码/分配/Result。

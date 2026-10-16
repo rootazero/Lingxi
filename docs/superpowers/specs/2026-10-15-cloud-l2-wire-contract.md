@@ -89,6 +89,12 @@ Task36 保持 event25/26、effect20、旧 schema1、native ABI 与既有 `UserNa
 
 该修订增加一份有界 mixed 展示缓存和单槽 pending 授权状态，维护成本是 raw frame、trusted target 与 accepted identity 必须原子一致；导航路径之外不重建 mixed 表，也不改变 Track A 行为。
 
+### 2026-10-16 补充：Swift 宿主事务与首页测量接缝
+
+不新增 wire tag 或修改产品行为。Swift typed bridge 冻结 `navigateDisplay(stamp:start:highlight:stableID:kind:) throws -> OwnedDisplayNavigationV2`；owned 返回值包含完整 `stamp`、`frame` 与 `batch`。事务内 `UserNavigate` 的生命周期 identity 按既有 Rust 校验清零 request/cohort/transaction/nonce；成功返回的 retained publication identity 则保留这些字段，仅 generation/input_epoch checked +1 与 frame_generation 重绑定。溢出在触碰 setView 前拒绝，旧 fake 默认拒绝。此接缝不得分拆为两次可被其他宿主操作插入的队列调用。
+
+候选面板提供 `measureV2FirstPage(texts:hasCorrections:) -> UInt32?`，复用生产编号列、字体、宽度、control inset、scale 与行 packing；P 是真实首页首行/竖排页容量，不是完整 mixed order 或展开全部行数。纠错占位与渲染同源，测量不发布面板/不登记 token。调用方在有界 preview 收敛期间冻结几何，最终帧只构建 viewport，不重复 setView；导航成功才重绑 owned publication 与可见 payload，失败终止旧 publication 并恢复 L1。维护代价是测量值、viewport 和 retained identity 必须同代，禁止以宽松 fallback 掩盖不同步。
+
 ## 验证面
 
 独立黄金逐字段表覆盖全部tag（含 2026-10-16 新增 kind25/26/effect20），重点含两个proposal的kind4、混合显示表、选择、failure/cancel、preview/finalize 完整往返、include_corrections=false 的全 L1 effect20、preview_revision 跨 host 拒绝。每个完整payload逐byte截断；schema/native版本、tag错配、reserved、padding、UTF-8、超限count、窄化范围与尾随字节为负例。effect20 独立负例：`include_corrections=false` + 出现 source=1、count=0、空 text、stable_id 重复/0、超出 514/20 上限、显式尾随字节、超 schema/tag 范围。旧schema1黄金与native布局回归；cbindgen A与仓库文件逐byte相同，B只增加选择声明及所需LxFrame引用。Task3选择单测通过私有helper注册真实Engine token，成功一次及拒绝reuse/stale/unknown/L1；新增 Task9 主机路径单测覆盖 preview 不消耗 token、preview 失败保留旧 view/prepared、3 轮 P 重算 stable_id 不变、跨 host staging 拒绝、finalize 编码失败撤销 staging、rank-only 保留完整 prepared 不登记 token、malformed bool/length/duplicate ID/trailing/truncation 拒绝。不声称Cloud、FM、Swift publication 或Task4生产安装已接通。

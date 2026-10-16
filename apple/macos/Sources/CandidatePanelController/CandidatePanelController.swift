@@ -177,18 +177,12 @@ public final class CandidatePanelController {
     /// 只把字体与几何的纯值送到宿主队列；AppKit 对象不进入测量闭包。
     public func navigationMeasurement(total: UInt32) -> CandidateNavigationMeasurement? {
         beginCompositionIfNeeded()
-        let scale = Double(lastAnchor?.targetScreen?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1)
-        guard let metrics = StableNumberMetrics.measureCandidateNumbers(font: theme.numberFont, scale: scale) else { return nil }
-        // 横排右侧 controlWidth 预留给 chevron；与 CandidateListView.layout 的 trailingInset 同源。
-        let control = layoutPreferences.orientation == .horizontal ? Double(CandidateListView.controlWidth) : 0
-        // 展开态行边界按 6 列 span 网格（2026-10-13，spec §11.3）；收起态沿用贪心。
-        let packing: CandidateRowPacking = layoutPreferences.orientation == .horizontal && isExpanded
-            ? .spanGrid(columns: CandidateExpandedGrid.columns,
-                        columnWidth: CandidateExpandedGrid.columnWidth(panelWidth: layoutPreferences.horizontalWidth))
-            : .greedy
-        return CandidateNavigationMeasurement(fontName: theme.candidateFont.fontName, fontSize: Double(theme.candidateFont.pointSize),
-            numberMetrics: metrics, availableWidth: layoutPreferences.horizontalWidth - Double(theme.contentInsets.left + theme.contentInsets.right) - control,
-            spacing: Double(CandidateListView.horizontalSpacing), scale: scale, packing: packing)
+        return makeNavigationMeasurement(hasCorrections: listView.reservesCorrectionLeading)
+    }
+
+    /// 导航与无发布测量共用当前屏幕 scale；不推进组合或创建面板。
+    var navigationScale: Double {
+        Double(lastAnchor?.targetScreen?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1)
     }
 
     public var visibleAbsoluteIndices: [UInt32] { listView.currentLayout()?.cells.map(\.absoluteIndex) ?? [] }
@@ -986,18 +980,6 @@ final class CandidateListView: NSView {
         let windowRect = convert(rect, to: nil)
         return window?.convertToScreen(windowRect) ?? windowRect
     }
-}
-
-/// 主线程提取的测量输入；不持有 NSFont / NSScreen / 面板。
-public struct CandidateNavigationMeasurement: Equatable, Sendable {
-    public let fontName: String
-    public let fontSize: Double
-    public let numberMetrics: StableNumberMetrics
-    public let availableWidth: Double
-    public let spacing: Double
-    public let scale: Double
-    /// 当前收展对应的行边界打包；变化时宿主必须重配协调器并重建视口。
-    public let packing: CandidateRowPacking
 }
 
 /// 会话上下文（Task 8）：从 `InputController` 注入到面板；用于在 `show(...)` 时

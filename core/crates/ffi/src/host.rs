@@ -765,9 +765,7 @@ unsafe fn process_impl(
             }
             inner.publish()
         }
-        DecodedEvent::Enter { .. } if inner.mixed_v2_active => {
-            Err(LxStatus::StaleResult)
-        }
+        DecodedEvent::Enter { .. } if inner.mixed_v2_active => Err(LxStatus::StaleResult),
         other => {
             let is_escape = matches!(other, DecodedEvent::Escape { .. });
             let key = match other {

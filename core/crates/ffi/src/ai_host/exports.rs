@@ -110,9 +110,17 @@ pub(crate) unsafe fn process_impl(
         Ok(event) => event,
         Err(status) => return status,
     };
-    inner.ai.set_last_identity(event_ref.identity);
+    // Err 不得污染 last_identity；成功 mixed 导航显式返回完整 next 身份，
+    // 不能根据前后值是否相等推断身份归属（此前可能已有同值的过期 ack）。
     match run_event(inner, decoded) {
-        Ok(effects) => publish_to_batch(inner, effects, out_batch),
+        Ok((effects, identity)) => {
+            inner.ai.set_last_identity(
+                identity
+                    .map(super::to_lx_identity)
+                    .unwrap_or(event_ref.identity),
+            );
+            publish_to_batch(inner, effects, out_batch)
+        }
         Err(status) => status,
     }
 }
@@ -186,11 +194,17 @@ fn process_versioned(
 fn run_event(
     inner: &mut LxHostInner,
     event: TrackBCEvent,
-) -> Result<Vec<SchedulerEffect>, LxStatus> {
+) -> Result<(Vec<SchedulerEffect>, Option<ai::TrackBCIdentity>), LxStatus> {
     match &event.payload {
-        TrackBCEventPayload::OrderInstall { .. } => return install::install(inner, event),
-        TrackBCEventPayload::OrderPublished { .. } => return install::published(inner, event),
-        TrackBCEventPayload::ContinuationAccept { .. } => return accept::accept(inner, event),
+        TrackBCEventPayload::OrderInstall { .. } => {
+            return install::install(inner, event).map(|effects| (effects, None));
+        }
+        TrackBCEventPayload::OrderPublished { .. } => {
+            return install::published(inner, event).map(|effects| (effects, None));
+        }
+        TrackBCEventPayload::ContinuationAccept { .. } => {
+            return accept::accept(inner, event).map(|effects| (effects, None));
+        }
         _ => {}
     }
     let now_ms = event.now_ms;
@@ -226,7 +240,6 @@ fn run_event(
     if let Some(next) = mixed_navigation {
         inner.complete_mixed_navigation(next);
         inner.ai.published_v2 = Some(next);
-        inner.ai.set_last_identity(super::to_lx_identity(next));
     } else if revoke_v2 {
         inner.revoke_v2_view();
         inner.ai.published_v2 = None;
@@ -238,7 +251,7 @@ fn run_event(
     if let (true, None, Some(cohort)) = (debounce, before, after) {
         effects.extend(wake::wake(inner, cohort, now_ms)?);
     }
-    Ok(effects)
+    Ok((effects, mixed_navigation))
 }
 
 /// `lx_host_ai_deliver` 的实现体。

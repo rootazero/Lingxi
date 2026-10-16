@@ -77,8 +77,8 @@ final class TrackBTests: XCTestCase {
         let top = try XCTUnwrap(h.texts(request).last)
         h.succeed(request, order: h.reversedIds(request))
         let continuation = try XCTUnwrap(h.provider.continuations.last, "OrderPublished ack 后才请求续写")
-        XCTAssertEqual(continuation.payload.anchor.candidate.text, top)
-        XCTAssertEqual(continuation.payload.anchor.expected_commit, top)
+        XCTAssertEqual(continuation.anchor.candidate.text, top)
+        XCTAssertEqual(continuation.anchor.expected_commit, top)
     }
 
     func testPublicationFailureClosesTheCohortWithoutAContinuation() throws {

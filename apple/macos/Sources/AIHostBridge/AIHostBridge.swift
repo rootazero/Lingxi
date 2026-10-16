@@ -313,7 +313,7 @@ public struct AIEmptyPayload: Equatable, Sendable {
 // MARK: - 身份、戳与批次（契约 §11.2）
 
 /// 15 个 UInt64 身份字段（与 native `LxAiIdentity`、`AITransportIdentity` 同名同序）。
-public struct AIIdentity: Equatable, Sendable {
+public struct AIIdentity: Equatable, Hashable, Sendable {
     public let session_id: UInt64
     public let generation: UInt64
     public let request_id: UInt64
@@ -354,7 +354,7 @@ public struct AIIdentity: Equatable, Sendable {
 }
 
 /// 请求戳：宿主 handle 代际 + retained identity（Provider 结果必须原样回显）。
-public struct AIRequestStamp: Equatable, Sendable {
+public struct AIRequestStamp: Equatable, Hashable, Sendable {
     public let handle_epoch: UInt64
     public let identity: AIIdentity
 

@@ -32,12 +32,12 @@ final class ManualTimers: TrackBTimerScheduling {
 /// 同步记录 Provider 派发（替代物理 FM；结果由测试经 coordinator.deliver 投递）。
 final class RecordingProvider: @unchecked Sendable {
     private let lock = NSLock()
-    private var rankRequests: [OwnedRankRequest] = []
-    private var continuationRequests: [OwnedContinuationRequest] = []
+    private var rankRequests: [OwnedRankRequestV2] = []
+    private var continuationRequests: [OwnedContinuationRequestV2] = []
     private var cancelled: [AIRequestStamp] = []
 
-    var ranks: [OwnedRankRequest] { lock.withLock { rankRequests } }
-    var continuations: [OwnedContinuationRequest] { lock.withLock { continuationRequests } }
+    var ranks: [OwnedRankRequestV2] { lock.withLock { rankRequests } }
+    var continuations: [OwnedContinuationRequestV2] { lock.withLock { continuationRequests } }
     var cancels: [AIRequestStamp] { lock.withLock { cancelled } }
 
     var port: TrackBProviderPort {
@@ -140,19 +140,19 @@ final class TrackBHarness {
     }
 
     /// 推进到 debounce 到期并触发 wake，返回唯一 RankRequest。
-    func wakeRank() throws -> OwnedRankRequest {
+    func wakeRank() throws -> OwnedRankRequestV2 {
         clock.now += 150
         timers.fireAll()
         return try XCTUnwrap(provider.ranks.last, "debounce wake 后应派发 RankRequest")
     }
 
-    func succeed(_ request: OwnedRankRequest, order ids: [UInt64]) {
+    func succeed(_ request: OwnedRankRequestV2, order ids: [UInt64]) {
         clock.now += 10
         coordinator.deliver(AIProviderResult(stamp: request.stamp, status: .success, kind: .rank, error_code: 0,
                                              output: .rank(ids)))
     }
 
-    func fail(_ request: OwnedRankRequest) {
+    func fail(_ request: OwnedRankRequestV2) {
         clock.now += 10
         coordinator.deliver(AIProviderResult(stamp: request.stamp, status: .failure, kind: .rank, error_code: 1,
                                              output: .none))
@@ -173,8 +173,8 @@ final class TrackBHarness {
         return next
     }
 
-    func texts(_ request: OwnedRankRequest) -> [String] { request.payload.snapshot.candidates.map(\.text) }
-    func reversedIds(_ request: OwnedRankRequest) -> [UInt64] {
-        request.payload.snapshot.candidates.reversed().map(\.stable_id)
+    func texts(_ request: OwnedRankRequestV2) -> [String] { request.snapshot.candidates.map(\.text) }
+    func reversedIds(_ request: OwnedRankRequestV2) -> [UInt64] {
+        request.snapshot.candidates.reversed().map(\.stable_id)
     }
 }

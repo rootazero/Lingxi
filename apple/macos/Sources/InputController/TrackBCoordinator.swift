@@ -7,15 +7,20 @@ import OSLog
 import RustHostBridge
 
 /// Provider 物理派发端口：生产经 ``AIProviderDispatcher``（进程唯一 FM slot），测试同步记录。
-/// 只传 owned 请求；结果另经 ``TrackBCoordinator/deliver(_:)`` 回到 MainActor。
+/// 只传 owned V2 请求（Task 5/8）；结果另经 ``TrackBCoordinator/deliver(_:)`` 回到 MainActor。
+///
+/// 端口上的 V2 请求带 **冻结的** `requestConfig`（mode / configRevision /
+/// capabilityRevision / localModelIdentity）：由 TrackBCoordinator 在派发时从
+/// ``L2ConfigV2`` 取一次快照后写入；cancel / revoke 严格按原 stamp 查原 Provider，
+/// 绝不读当前模式去取消别的请求。
 public struct TrackBProviderPort: Sendable {
-    public let rank: @Sendable (OwnedRankRequest) -> Void
-    public let continuation: @Sendable (OwnedContinuationRequest) -> Void
+    public let rank: @Sendable (OwnedRankRequestV2) -> Void
+    public let continuation: @Sendable (OwnedContinuationRequestV2) -> Void
     public let cancel: @Sendable (AIRequestStamp) -> Void
     public let revoke: @Sendable (UInt64) -> Void
 
-    public init(rank: @escaping @Sendable (OwnedRankRequest) -> Void,
-                continuation: @escaping @Sendable (OwnedContinuationRequest) -> Void,
+    public init(rank: @escaping @Sendable (OwnedRankRequestV2) -> Void,
+                continuation: @escaping @Sendable (OwnedContinuationRequestV2) -> Void,
                 cancel: @escaping @Sendable (AIRequestStamp) -> Void,
                 revoke: @escaping @Sendable (UInt64) -> Void) {
         self.rank = rank
@@ -27,8 +32,8 @@ public struct TrackBProviderPort: Sendable {
     /// 生产端口：每次派发一个 Task 进入 dispatcher actor；取消先于占 slot 到达由 slot 墓碑兜底。
     public static func dispatching(_ dispatcher: AIProviderDispatcher) -> TrackBProviderPort {
         TrackBProviderPort(
-            rank: { request in Task { await dispatcher.submitRank(request) } },
-            continuation: { request in Task { await dispatcher.submitContinuation(request) } },
+            rank: { request in Task { await dispatcher.submitRankV2(request) } },
+            continuation: { request in Task { await dispatcher.submitContinuationV2(request) } },
             cancel: { stamp in Task { await dispatcher.cancel(stamp) } },
             revoke: { epoch in Task { await dispatcher.revoke(handleEpoch: epoch) } }
         )
@@ -133,6 +138,9 @@ public final class TrackBCoordinator {
     private var publicationRevision: UInt64 = 1
     /// 当前配置修订（C 预览与确认须匹配）。
     public private(set) var configRevision: UInt64 = 0
+    /// Task 6/8：最近一次 `L2ConfigV2`；派发 V2 请求时从中取出冻结的 mode /
+    /// capabilityRevision / localModelIdentity 写入 `L2RequestConfigV2`。
+    private var currentL2Config: L2ConfigV2?
     private var segmentCounter: UInt64 = 0
     private var displayToken: UInt64 = 0
     private var geometryRevision: UInt64 = 0
@@ -172,6 +180,7 @@ public final class TrackBCoordinator {
 
     public func activate(session: UInt64, activation: UInt64, client: UInt64, config: TrackBConfig, secure: Bool) {
         host = (session, activation, client)
+        currentL2Config = nil
         let id = advance(frameGeneration: 0)
         let now = clock()
         run(.activate(identity: id, activation_token: activation, client_token: client, session_id: session), now)
@@ -254,9 +263,16 @@ public final class TrackBCoordinator {
     /// `host == nil` 时直接返回（未激活不发送），已拒绝事件计入 `rejectedEvents`。
     public func updateL2Config(_ config: L2ConfigV2, now_ms: UInt64) {
         guard host != nil else { return }
-        configRevision = config.configRevision
         let id = identity(frameGeneration: 0)
-        run(.configChangedV2(identity: id, config: config), now_ms)
+        do {
+            let batch = try bridge.process(.configChangedV2(identity: id, config: config), now_ms: now_ms)
+            configRevision = config.configRevision
+            currentL2Config = config
+            handle(batch)
+        } catch {
+            // Rust/codec 拒收的配置不能改变后续请求的冻结路由。
+            reject(error)
+        }
     }
 
     /// 契约 §11.2 固定入口：处理一条 metadata 事件并执行其 effect。
@@ -350,9 +366,22 @@ public final class TrackBCoordinator {
             case let .rankWake(id, kind, deadline, payload):
                 schedule(id, kind: kind, deadline: deadline, token: payload.timer_token)
             case let .rankRequest(id, _, _, payload):
-                provider.rank(OwnedRankRequest(stamp: stamp(id), payload: payload))
+                let request = OwnedRankRequestV2(
+                    stamp: stamp(id),
+                    snapshot: payload.snapshot,
+                    context: payload.context,
+                    requestConfig: self.frozenRequestConfig(),
+                    witness: nil
+                )
+                provider.rank(request)
             case let .continuationRequest(id, _, _, payload):
-                provider.continuation(OwnedContinuationRequest(stamp: stamp(id), payload: payload))
+                let request = OwnedContinuationRequestV2(
+                    stamp: stamp(id),
+                    anchor: payload.anchor,
+                    context: payload.context,
+                    requestConfig: self.frozenRequestConfig()
+                )
+                provider.continuation(request)
             case let .cancelRequest(id, _, _, payload):
                 if id.transaction_id != 0 {
                     rewriteCancelled?(stamp(id), payload.reason)
@@ -371,6 +400,25 @@ public final class TrackBCoordinator {
                 continue
             }
         }
+    }
+
+    /// 从最近一次 `L2ConfigV2` 取出冻结的 `L2RequestConfigV2`；未推送配置时按
+    /// `local` 兜底（保留尚未启用 V2 配置的生产兼容路径）。
+    private func frozenRequestConfig() -> L2RequestConfigV2 {
+        if let c = currentL2Config {
+            return L2RequestConfigV2(
+                mode: c.mode,
+                configRevision: c.configRevision,
+                capabilityRevision: c.capabilityRevision,
+                localModelIdentity: c.localModelIdentity
+            )
+        }
+        return L2RequestConfigV2(
+            mode: .local,
+            configRevision: configRevision,
+            capabilityRevision: 0,
+            localModelIdentity: nil
+        )
     }
 
     private func schedule(_ id: AIIdentity, kind: UInt32, deadline: UInt64, token: UInt64) {

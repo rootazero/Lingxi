@@ -150,7 +150,8 @@ final class AIProviderTests: XCTestCase {
         let backend = GatedBackend()
         let slot = LocalModelSlot()
         let delivered = DeliveryLog()
-        let dispatcher = AIProviderDispatcher(provider: AppleFoundationModelsProvider(backend: backend, slot: slot),
+        let adapter = LocalL2ProviderAdapter(inner: AppleFoundationModelsProvider(backend: backend, slot: slot))
+        let dispatcher = AIProviderDispatcher(router: L2ProviderRouter(local: adapter),
                                               deliver: { await delivered.append($0) })
         await dispatcher.submitRank(rankRequest(1, epoch: 5))
         await waitForPending(backend, 1)
@@ -168,14 +169,34 @@ final class AIProviderTests: XCTestCase {
     func testDispatcherDeliversLiveResultsOnce() async {
         let backend = GatedBackend()
         let delivered = DeliveryLog()
-        let dispatcher = AIProviderDispatcher(provider: AppleFoundationModelsProvider(backend: backend,
-            slot: LocalModelSlot()), deliver: { await delivered.append($0) })
+        let adapter = LocalL2ProviderAdapter(inner: AppleFoundationModelsProvider(backend: backend,
+            slot: LocalModelSlot()))
+        let dispatcher = AIProviderDispatcher(router: L2ProviderRouter(local: adapter),
+                                              deliver: { await delivered.append($0) })
         await dispatcher.submitRank(rankRequest(1, epoch: 5))
         await waitForPending(backend, 1)
         await backend.finish("2,3,1")
         await dispatcher.drain()
         let results = await delivered.results
-        XCTAssertEqual(results.map(\.output), [.rank([20, 30, 10])])
+        XCTAssertEqual(results.map(\.output), [.rank([20, 30, 10])],
+                       "Local adapter 保留可被既有 Rust cohort 安装的 rank，不产生纠错")
+    }
+
+    func testV2LocalAdapterKeepsInstallableRank() async {
+        let backend = GatedBackend()
+        let adapter = LocalL2ProviderAdapter(inner: AppleFoundationModelsProvider(backend: backend,
+            slot: LocalModelSlot()))
+        let request = rankRequest(1, epoch: 5)
+        async let result = adapter.rank(OwnedRankRequestV2(stamp: request.stamp,
+            snapshot: request.payload.snapshot, context: request.payload.context,
+            requestConfig: L2RequestConfigV2(mode: .local, configRevision: 2,
+                capabilityRevision: 3, localModelIdentity: nil), witness: nil))
+        await waitForPending(backend, 1)
+        await backend.finish("2,3,1")
+        let value = await result
+        XCTAssertEqual(value.stamp, request.stamp)
+        XCTAssertEqual(value.output, .rank([20, 30, 10]),
+                       "V2 本地路由保留既有 Rust cohort 可安装的 rank；不伪造纠错")
     }
 
     func testContinuationReturnsATrimmedSuffixAndRejectsOversizeText() async {

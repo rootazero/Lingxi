@@ -91,7 +91,9 @@ let package = Package(
         ),
 
         // 本地 Provider（Apple Foundation Models）与 mock 云端 Provider；只收 owned 请求。
-        .target(name: "AIProvider", dependencies: ["AIHostBridge", "CloudAI"]),
+        // Task 8：`L2ProviderMode` 由 `HostSupport` 提供，作为字典 key 用的 AIRequestStamp
+        // 由 `AIHostBridge` 暴露；故 AIProvider 直接依赖两者。
+        .target(name: "AIProvider", dependencies: ["AIHostBridge", "CloudAI", "HostSupport"]),
 
         // IMK 输入控制器：归一化 → 消费判定 → 状态机（§5/§6.3）。
         .target(
@@ -128,7 +130,10 @@ let package = Package(
             name: "AIHostBridgeTests",
             dependencies: ["AIHostBridge", "RustHostBridge", "RustHostBridgeFFI", "CLingxiTrackA", "HostSupport"]
         ),
-        .testTarget(name: "AIProviderTests", dependencies: ["AIProvider", "AIHostBridge", "CloudAI"]),
+        .testTarget(
+            name: "AIProviderTests",
+            dependencies: ["AIProvider", "AIHostBridge", "CloudAI", "HostSupport"]
+        ),
         .testTarget(
             name: "TrackBTests",
             dependencies: ["InputController", "AIHostBridge", "AIProvider", "RustHostBridge", "RustHostBridgeFFI",

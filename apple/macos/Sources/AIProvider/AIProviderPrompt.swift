@@ -1,7 +1,13 @@
 import AIHostBridge
 import Foundation
 
-/// 本地 Provider 的提示词与严格解析：解析失败即 Failure，绝不猜测补全。
+/// Provider 提示词与严格解析：解析失败即 Failure，绝不猜测补全。
+///
+/// Task 8：本地端侧模型（Apple Foundation Models）走 `rank(_:)` / `continuation(_:)`
+/// 两条自然语言指令；输入严格限定在请求里提供的 `snapshot.candidates` / `context`，
+/// 不允许自由联想、不使用模型自报 confidence 作本地证据。Cloud L2 不走
+/// `AIProviderPrompt`（其 prompt 已被 `CloudL2RequestBody` JSON 约束为
+/// 「仅操作给定候选 + 严格 JSON」），见 `CloudL2Provider.buildBody`。
 enum AIProviderPrompt {
     struct Text: Sendable {
         let instructions: String

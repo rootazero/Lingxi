@@ -167,8 +167,15 @@ public final class InputController: IMKInputController {
         MainActor.assumeIsolated {
             let ai = RustAIHostBridge(host: bridge, handleEpoch: epoch)
             let box = MainActorWeakBox<TrackBCoordinator>()
+            // Task 8：本地 adapter 复用既有 FM slot。生产未注入 Cloud adapter，
+            // 所以保持 local 兼容路径；测试显式注入 Cloud + send gate。
+            // 此处不代表生产 Cloud 配置/授权/凭据全链路已接通。
+            let localAdapter = LocalL2ProviderAdapter(
+                inner: AppleFoundationModelsProvider(backend: SystemFoundationModelBackend())
+            )
+            let router = L2ProviderRouter(local: localAdapter, cloud: nil)
             let dispatcher = AIProviderDispatcher(
-                provider: AppleFoundationModelsProvider(backend: SystemFoundationModelBackend()),
+                router: router,
                 deliver: { result in await MainActor.run { box.value?.deliver(result) } })
             let coordinator = TrackBCoordinator(bridge: ai, handleEpoch: epoch,
                 provider: .dispatching(dispatcher), timers: TrackBDispatchTimers(),

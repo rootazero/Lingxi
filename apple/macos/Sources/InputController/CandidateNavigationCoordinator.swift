@@ -37,6 +37,17 @@ public struct CandidateNavigationResult: Equatable, Sendable {
     }
 }
 
+/// 不修改宿主的导航计划；typed V2 事务在 MainActor 消费此纯值。
+public struct CandidateNavigationPlan: Equatable, Sendable {
+    public let start: UInt32
+    public let highlight: UInt32
+
+    public init(start: UInt32, highlight: UInt32) {
+        self.start = start
+        self.highlight = highlight
+    }
+}
+
 /// 横排候选导航协调器（Task 8）。
 ///
 /// ## 职责
@@ -212,6 +223,17 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
         expanded: Bool,
         measure: @Sendable (CandidateItem, UInt32) throws -> CandidateLayoutItem
     ) throws -> CandidateNavigationResult? {
+        guard let plan = try planNavigation(delta: delta, snapshot: snapshot, expanded: expanded, measure: measure) else { return nil }
+        return try setViewAndBuild(start: plan.start, highlight: plan.highlight,
+            generation: snapshot.generation, expanded: expanded, measure: measure)
+    }
+
+    public func planNavigation(
+        delta: Int16,
+        snapshot: VisibleCandidateSnapshot,
+        expanded: Bool,
+        measure: @Sendable (CandidateItem, UInt32) throws -> CandidateLayoutItem
+    ) throws -> CandidateNavigationPlan? {
         try validateConfigured()
         try validateSnapshot(snapshot)
 
@@ -232,7 +254,7 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
 
         guard delta != 0 else {
             // delta == 0 不会由键盘产生，但作为防御：等价 reconcile。
-            return try reconcile(
+            return try planReconcile(
                 highlight: snapshot.highlight,
                 snapshot: snapshot,
                 expanded: expanded,
@@ -260,13 +282,8 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
         guard targetIndex < chain.confirmedRows.count else { return nil }
 
         let targetRow = chain.confirmedRows[targetIndex]
-        return try setViewAndBuild(
-            start: targetRow.start,
-            highlight: targetRow.start,
-            generation: generation,
-            expanded: expanded,
-            measure: measure
-        )
+        try prepareRows(start: targetRow.start, generation: generation, expanded: expanded, measure: measure)
+        return CandidateNavigationPlan(start: targetRow.start, highlight: targetRow.start)
     }
 
     /// 高亮当前行 / 推到含高亮的最近可见行（不变则不调 `setView`）。
@@ -312,7 +329,21 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
             return result
         }
 
-        // 链喂到含 highlight 的行。
+        guard let plan = try planReconcile(highlight: highlight, snapshot: snapshot, expanded: expanded, measure: measure) else { return nil }
+        return try setViewAndBuild(start: plan.start, highlight: plan.highlight,
+            generation: generation, expanded: expanded, measure: measure)
+    }
+
+    public func planReconcile(
+        highlight: UInt32,
+        snapshot: VisibleCandidateSnapshot,
+        expanded: Bool,
+        measure: @Sendable (CandidateItem, UInt32) throws -> CandidateLayoutItem
+    ) throws -> CandidateNavigationPlan? {
+        try validateConfigured()
+        try validateSnapshot(snapshot)
+        let generation = snapshot.generation
+        if observedTotal == nil { try bootstrapTotal(generation: generation, measure: measure) }
         let currentRowIndex = try ensureChainCovers(highlight: highlight, generation: generation, measure: measure)
 
         // 若 highlight 已在当前 viewport.rows 中 → 仍然 setView 一次，让 Rust 的窗口
@@ -325,13 +356,8 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
             return nil
         }
 
-        return try setViewAndBuild(
-            start: start,
-            highlight: highlight,
-            generation: generation,
-            expanded: expanded,
-            measure: measure
-        )
+        try prepareRows(start: start, generation: generation, expanded: expanded, measure: measure)
+        return CandidateNavigationPlan(start: start, highlight: highlight)
     }
 
     // MARK: - 内部
@@ -424,18 +450,30 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
         expanded: Bool,
         measure: @Sendable (CandidateItem, UInt32) throws -> CandidateLayoutItem
     ) throws -> CandidateNavigationResult {
+        try prepareRows(start: start, generation: generation, expanded: expanded, measure: measure)
+        let frame = try bridge.setView(expectedGeneration: generation, start: start, highlight: highlight)
+        return try accept(frame: frame, plan: CandidateNavigationPlan(start: start, highlight: highlight),
+            expanded: expanded, measure: measure)
+    }
+
+    private func prepareRows(start: UInt32, generation: UInt64, expanded: Bool,
+                             measure: @Sendable (CandidateItem, UInt32) throws -> CandidateLayoutItem) throws {
         let position = try ensureChainCovers(highlight: start, generation: generation, measure: measure)
         guard position >= 0 else { throw CandidateNavigationError.invalidSlice }
         let rowLimit = expanded ? CandidateLayoutEngine.expandedRows : 1
-        // setView 会推进 generation；所需整行必须在它之前确认。
         while chain.confirmedRows.count - position < rowLimit,
               Int(chain.nextUnread - start) < CandidateLayoutEngine.maximumCandidateWindow,
               try extendChainForward(generation: generation, measure: measure) {}
-        let frame = try bridge.setView(expectedGeneration: generation, start: start, highlight: highlight)
-        currentGeneration = frame.generation
-        guard frame.error == nil, frame.windowStart == start, frame.highlight == highlight else {
+    }
+
+    /// 接受 finalize / typed 导航实际返回的帧。只构建视口，永不再次 setView。
+    public func accept(frame: FrameSnapshot, plan: CandidateNavigationPlan, expanded: Bool,
+                       measure: @Sendable (CandidateItem, UInt32) throws -> CandidateLayoutItem) throws -> CandidateNavigationResult {
+        try validateConfigured()
+        guard frame.error == nil, frame.windowStart == plan.start, frame.highlight == plan.highlight else {
             throw CandidateNavigationError.invalidSlice
         }
+        try prepareRows(start: plan.start, generation: frame.generation, expanded: expanded, measure: measure)
         let items = try buildLayoutItems(
             items: frame.candidates,
             start: frame.windowStart,
@@ -450,6 +488,7 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
             throw CandidateNavigationError.invalidSlice
         }
         let result = CandidateNavigationResult(frame: frame, viewport: viewport)
+        currentGeneration = frame.generation
         lastResult = result
         return result
     }

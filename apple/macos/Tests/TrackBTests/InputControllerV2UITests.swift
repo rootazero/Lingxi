@@ -1,0 +1,443 @@
+import AIHostBridge
+import AppKit
+@testable import CandidatePanelController
+import HostSupport
+@testable import InputController
+import InputMethodKit
+import RustHostBridge
+import RustHostBridgeFFI
+import XCTest
+
+final class InputControllerV2UITests: XCTestCase {
+    @MainActor
+    func testProductionMeasurementAndPreflightUseRealPanel() throws {
+        let h = UIHarness()
+        XCTAssertNotNil(h.controller.trackBInitialV2PageCount())
+        XCTAssertTrue(h.controller.trackBCanPublishV2(geometryRevision: 1))
+        XCTAssertTrue(h.client.insertions.isEmpty)
+        XCTAssertEqual(h.client.marks.count, 1)
+    }
+
+    @MainActor
+    func testRealFinalizeBindsProductionPanelWithoutLegacySetViewOrDocumentWrite() throws {
+        let h = try RealUIHarness(test: self)
+        try h.prepare()
+        let originalMarks = h.client.marks.count
+        h.publish()
+        let p = try XCTUnwrap(h.controller.installedV2Publication)
+        let visible = try XCTUnwrap(h.panel.visibleSnapshot)
+        XCTAssertTrue(visible.isAIActive)
+        XCTAssertFalse(p.correctionIndices.isEmpty)
+        XCTAssertEqual(h.panel.currentFrame?.generation, p.receipt.frameGeneration,
+            "真实 finalize generation 未被额外 legacy setView 推进")
+        XCTAssertEqual(visible.stableIDs.count, visible.absoluteIndices.count)
+        XCTAssertEqual(visible.correctionIndices, p.correctionIndices.intersection(visible.absoluteIndices))
+        XCTAssertTrue(h.client.insertions.isEmpty)
+        XCTAssertEqual(h.client.marks.count, originalMarks)
+        XCTAssertEqual(try h.ai.snapshot().identity.frame_generation, p.receipt.frameGeneration)
+    }
+
+    @MainActor
+    func testSameTupleTypedNavigationRebindsAuthorityAndRejectsOldPayload() throws {
+        let h = try RealUIHarness(test: self)
+        try h.prepare(); h.publish()
+        let before = try XCTUnwrap(h.controller.installedV2Publication)
+        let old = try XCTUnwrap(h.panel.visibleSnapshot?.payload(forHighlight: before.highlight))
+        XCTAssertTrue(h.controller.navigateV2(.reconcile))
+        let after = try XCTUnwrap(h.controller.installedV2Publication)
+        XCTAssertEqual(after.receipt.frameGeneration, before.receipt.frameGeneration)
+        XCTAssertGreaterThan(after.stamp.generation, before.stamp.generation)
+        XCTAssertGreaterThan(after.stamp.inputEpoch, before.stamp.inputEpoch)
+        XCTAssertEqual(h.coordinator.generation, after.stamp.generation)
+        XCTAssertEqual(h.coordinator.inputEpoch, after.stamp.inputEpoch)
+        XCTAssertTrue(h.controller.selectCandidate(payload: old))
+        XCTAssertTrue(h.client.insertions.isEmpty)
+        let fresh = try XCTUnwrap(h.panel.visibleSnapshot?.payload(forHighlight: after.highlight))
+        XCTAssertTrue(h.controller.selectCandidate(payload: fresh))
+        XCTAssertEqual(h.client.insertions.count, 1)
+        XCTAssertTrue(h.controller.selectCandidate(payload: fresh))
+        XCTAssertEqual(h.client.insertions.count, 1)
+    }
+
+    @MainActor
+    func testRealMouseEntryCommitsTypedCorrectionExactlyOnce() throws {
+        let h = try RealUIHarness(test: self)
+        try h.prepare(); h.publish()
+        let payload = try h.highlightCorrection()
+        let cell = try XCTUnwrap(h.panel.listView.currentLayout()?.cells.first {
+            $0.absoluteIndex == payload.absoluteIndex
+        })
+        let point = CGPoint(x: cell.frame.midX, y: cell.frame.midY)
+        let marks = h.client.marks.count
+        let before = try h.ai.snapshot().identity.frame_generation
+        h.panel.listView.beginPointerSelection(at: point)
+        XCTAssertTrue(h.panel.listView.endPointerSelection(at: point))
+        XCTAssertEqual(h.client.insertions, ["你好"])
+        XCTAssertGreaterThan(h.client.marks.count, marks)
+        XCTAssertNil(h.controller.installedV2Publication)
+        let committed = try h.ai.snapshot().identity.frame_generation
+        XCTAssertEqual(committed, before + 1)
+        XCTAssertFalse(h.panel.listView.endPointerSelection(at: point))
+        XCTAssertTrue(h.controller.selectCandidate(payload: payload))
+        XCTAssertEqual(h.client.insertions, ["你好"])
+        XCTAssertEqual(try h.ai.snapshot().identity.frame_generation, committed,
+            "旧 payload 不得再次进入真实引擎选择")
+    }
+
+    @MainActor
+    func testRealAXEntryCommitsTypedCorrectionExactlyOnce() throws {
+        let h = try RealUIHarness(test: self)
+        try h.prepare(); h.publish()
+        let payload = try h.highlightCorrection()
+        let children = try XCTUnwrap(h.panel.listView.accessibilityChildren() as? [NSAccessibilityElement])
+        let position = try XCTUnwrap(h.panel.visibleSnapshot?.absoluteIndices.firstIndex(of: payload.absoluteIndex))
+        let element = children[position]
+        let before = try h.ai.snapshot().identity.frame_generation
+        XCTAssertTrue(element.accessibilityPerformPress())
+        XCTAssertEqual(h.client.insertions, ["你好"])
+        XCTAssertNil(h.controller.installedV2Publication)
+        let committed = try h.ai.snapshot().identity.frame_generation
+        XCTAssertEqual(committed, before + 1)
+        XCTAssertFalse(element.accessibilityPerformPress())
+        XCTAssertTrue(h.controller.selectCandidate(payload: payload))
+        XCTAssertEqual(h.client.insertions, ["你好"])
+        XCTAssertEqual(try h.ai.snapshot().identity.frame_generation, committed)
+    }
+
+    @MainActor
+    func testRealNumberEntryCommitsTypedCorrectionExactlyOnce() throws {
+        try assertKeyboardCorrectionCommit(key: .number)
+    }
+
+    @MainActor
+    func testRealSpaceEntryCommitsTypedCorrectionExactlyOnce() throws {
+        try assertKeyboardCorrectionCommit(key: .space)
+    }
+
+    @MainActor
+    func testRealEnterEntryCommitsTypedCorrectionExactlyOnce() throws {
+        try assertKeyboardCorrectionCommit(key: .enter)
+    }
+
+    @MainActor
+    private func assertKeyboardCorrectionCommit(key: UISelectionKey) throws {
+        let h = try RealUIHarness(test: self)
+        try h.prepare(); h.publish()
+        let payload = try h.highlightCorrection()
+        let visible = try XCTUnwrap(h.panel.visibleSnapshot)
+        let slot = try XCTUnwrap((UInt8(0)..<9).first { visible.payload(forSlot: $0) == payload })
+        let before = try h.ai.snapshot().identity.frame_generation
+        XCTAssertTrue(h.press(key.code(slot: slot), characters: key.characters(slot: slot)))
+        XCTAssertEqual(h.client.insertions, ["你好"])
+        XCTAssertNil(h.controller.installedV2Publication)
+        let after = try h.ai.snapshot().identity.frame_generation
+        XCTAssertEqual(after, before + 1, "真实引擎只选择一次，不追加 legacy setView/Select")
+        XCTAssertTrue(h.controller.selectCandidate(payload: payload))
+        XCTAssertEqual(h.client.insertions, ["你好"])
+        XCTAssertEqual(try h.ai.snapshot().identity.frame_generation, after)
+    }
+
+    @MainActor
+    func testExpansionGeometryChangeClearsRealPublicationWithoutDocumentWrite() throws {
+        let h = try RealUIHarness(test: self)
+        try h.prepare(); h.publish()
+        let visible = try XCTUnwrap(h.panel.visibleSnapshot)
+        let old = try XCTUnwrap(visible.payload(forHighlight: visible.highlight))
+        let marks = h.client.marks
+        XCTAssertTrue(h.press(30, characters: "]"))
+        try assertRevokedWithoutWrite(h, old: old, marks: marks)
+    }
+
+    @MainActor
+    func testCollapseGeometryChangeClearsRealPublicationWithoutDocumentWrite() throws {
+        let h = try RealUIHarness(test: self)
+        try h.prepare()
+        XCTAssertTrue(h.panel.expandCandidates())
+        h.publish()
+        let visible = try XCTUnwrap(h.panel.visibleSnapshot)
+        let old = try XCTUnwrap(visible.payload(forHighlight: visible.highlight))
+        XCTAssertTrue(h.panel.isExpanded)
+        let marks = h.client.marks
+        XCTAssertTrue(h.press(33, characters: "["))
+        try assertRevokedWithoutWrite(h, old: old, marks: marks)
+    }
+
+    @MainActor
+    func testFrameGateRejectsRealNavigationFrameAndRevokesWithoutDocumentWrite() throws {
+        let h = try RealUIHarness(test: self)
+        try h.prepare(); h.publish()
+        let visible = try XCTUnwrap(h.panel.visibleSnapshot)
+        let old = try XCTUnwrap(visible.payload(forHighlight: visible.highlight))
+        let marks = h.client.marks
+        let frame = try XCTUnwrap(h.panel.currentFrame)
+        // 仅推进真实控制器的显示闸门，FFI 返回帧仍是真实 archive 的结果。
+        let newer = FrameSnapshot(generation: frame.generation + 10, sessionId: frame.sessionId,
+            preedit: frame.preedit, candidates: frame.candidates, commit: nil,
+            hasMore: frame.hasMore, truncated: false, persistHint: 0, error: nil)
+        XCTAssertTrue(h.controller.hostContext.sync { h.controller.frameGate.acceptDisplay(newer) })
+        XCTAssertTrue(h.controller.navigateV2(.reconcile))
+        try assertRevokedWithoutWrite(h, old: old, marks: marks)
+    }
+
+    @MainActor
+    func testSecureTransitionRevokesRealPublicationAndRejectsLatePreparedResultWithoutWrite() throws {
+        let h = try RealUIHarness(test: self)
+        try h.prepare(); h.publish()
+        let visible = try XCTUnwrap(h.panel.visibleSnapshot)
+        let old = try XCTUnwrap(visible.payload(forHighlight: visible.highlight))
+        let marks = h.client.marks
+        // 平台已确认 secure 后的真实入口：发 Rust SecureChanged，不操作全局系统开关。
+        h.coordinator.secureChanged(true)
+        try assertRevokedWithoutWrite(h, old: old, marks: marks)
+        h.publish()
+        try assertRevokedWithoutWrite(h, old: old, marks: marks)
+        XCTAssertNil(h.coordinator.ready)
+        XCTAssertNil(h.coordinator.visibleContinuationToken)
+    }
+
+    @MainActor
+    private func assertRevokedWithoutWrite(_ h: RealUIHarness, old: CandidateSelectionPayload,
+                                          marks: [String], file: StaticString = #filePath,
+                                          line: UInt = #line) throws {
+        XCTAssertNil(h.controller.installedV2Publication, file: file, line: line)
+        XCTAssertNil(h.controller.v2Geometry, file: file, line: line)
+        XCTAssertFalse(h.panel.visibleSnapshot?.isAIActive ?? false, file: file, line: line)
+        XCTAssertTrue(h.client.insertions.isEmpty, file: file, line: line)
+        XCTAssertEqual(h.client.marks, marks, file: file, line: line)
+        let after = try h.ai.snapshot().identity.frame_generation
+        XCTAssertTrue(h.controller.selectCandidate(payload: old), file: file, line: line)
+        XCTAssertTrue(h.client.insertions.isEmpty, file: file, line: line)
+        XCTAssertEqual(h.client.marks, marks, file: file, line: line)
+        XCTAssertEqual(try h.ai.snapshot().identity.frame_generation, after, file: file, line: line)
+    }
+
+    @MainActor
+    func testMixedTailL1StaysReachableThroughProductionRowNavigation() throws {
+        let h = try RealUIHarness(test: self)
+        try h.prepare(); h.publish()
+        let original = try XCTUnwrap(h.controller.installedV2Publication)
+        let tail = try XCTUnwrap(original.visibleEntries.last)
+        XCTAssertNil(tail.correctionToken)
+        var visited: Set<UInt32> = []
+        for _ in 0..<original.totalCount {
+            let visible = try XCTUnwrap(h.panel.visibleSnapshot)
+            visited.formUnion(visible.absoluteIndices)
+            if visited.contains(tail.absoluteIndex) { break }
+            XCTAssertTrue(h.controller.navigateV2(.row(1)))
+        }
+        XCTAssertTrue(visited.contains(tail.absoluteIndex))
+        let payload = try XCTUnwrap(h.panel.visibleSnapshot?.payload(forAbsolute: tail.absoluteIndex))
+        h.controller.selectCandidate(payload: payload)
+        // 原创样例 tail（泥/ni）是 nihap 的前缀，正常选择只固定前缀，不整句上屏。
+        XCTAssertGreaterThan(try XCTUnwrap(h.panel.currentFrame).generation, payload.generation)
+        XCTAssertEqual(h.panel.currentFrame?.preedit.first { $0.kind == .committed }?.text, tail.text)
+        XCTAssertTrue(h.client.insertions.isEmpty)
+        XCTAssertNil(h.controller.installedV2Publication)
+    }
+}
+
+private enum UISelectionKey {
+    case number, space, enter
+
+    func code(slot: UInt8) -> UInt16 {
+        switch self {
+        case .number: return [18, 19, 20, 21, 23, 22, 26, 28, 25][Int(slot)]
+        case .space: return 49
+        case .enter: return 36
+        }
+    }
+
+    func characters(slot: UInt8) -> String {
+        switch self {
+        case .number: return String(Int(slot) + 1)
+        case .space: return " "
+        case .enter: return "\r"
+        }
+    }
+}
+
+/// 真实 C 归档、typed AI 桥接与 InputController；只有 Provider 结果本地构造。
+@MainActor
+private final class RealUIHarness {
+    let host: RustHostBridge
+    let ai: RustAIHostBridge
+    let coordinator: TrackBCoordinator
+    let controller: InputController
+    // 窄横排确保纠错进入首页时，真实 L1 尾项被挤到下一行。
+    let panel = CandidatePanelController(readPreferences: {
+        CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 280)
+    })
+    let client = UIClient()
+    var delivered: OwnedAIBatch?
+    let clock = TestClock()
+    let epoch: UInt64
+    let activation: UInt64
+    var base: AIIdentity { identity(generation: 1, epoch: 5, context: 0, frame: 0, composition: 0) }
+
+    init(test: XCTestCase) throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let learn = FileManager.default.temporaryDirectory.appendingPathComponent("lingxi-ui-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: learn, withIntermediateDirectories: true)
+        test.addTeardownBlock { try? FileManager.default.removeItem(at: learn) }
+        let config = HostConfig(dictPath: root.appendingPathComponent("core/assets/sample/sample.tsv").path,
+            learnDir: learn.path, pageSize: 45, scheme: HostConfig.schemeQuanpin)
+        host = RustHostBridge(config: config, queue: HostExecutionContext.shared.queue,
+            backend: try RustFFIBackend(config: config))
+        controller = InputController(bridge: host, panel: panel, client: client)
+        epoch = controller.navigation!.handleIdentity
+        let controller = self.controller
+        activation = controller.hostContext.sync { controller.currentActivation }
+        ai = RustAIHostBridge(host: host, handleEpoch: epoch, clock: { 201 })
+        let clock = self.clock
+        clock.now = 0
+        coordinator = TrackBCoordinator(bridge: ai, handleEpoch: epoch, provider: RecordingProvider().port,
+            timers: ManualTimers(), clock: { clock.now })
+        controller.attachTrackBForTesting(coordinator, clientToken: 3)
+        coordinator.activate(session: 1, activation: activation, client: 3, config: .disabled, secure: false)
+    }
+
+    func identity(generation: UInt64, epoch: UInt64, context: UInt64, frame: UInt64, composition: UInt64 = 1) -> AIIdentity {
+        AIIdentity(session_id: 1, generation: generation, request_id: 0, cohort_id: 0, client_token: 3,
+            activation_token: activation, input_epoch: epoch, composition_revision: composition,
+            context_revision: context, candidate_revision: 0, publication_revision: composition,
+            anchor_revision: composition, frame_generation: frame, transaction_id: 0, apply_nonce: 0)
+    }
+
+    func type(_ keys: String) throws -> FrameSnapshot {
+        var result: FrameSnapshot?
+        for byte in keys.utf8 { result = host.process(.char(byte, nowMs: 1)) }
+        return try XCTUnwrap(result)
+    }
+
+    func prepare() throws {
+        _ = try ai.process(.activate(identity: base, activation_token: activation, client_token: 3, session_id: 1), now_ms: 0)
+        let config = L2ConfigV2(configRevision: 41, capabilityRevision: 17, aiEnabled: true, mode: .cloud,
+            continuationEnabled: false, tailSlots: 1, cloudPolicy: .mockOnly, consentRevision: 3,
+            cloudReady: true, localModelIdentity: nil)
+        _ = try ai.process(.configChangedV2(identity: base, config: config), now_ms: 0)
+        _ = try type("ni")
+        let text = try XCTUnwrap(host.process(.select(index: 0, nowMs: 1))?.commit)
+        let range = AIUtf16Span(location: 0, length: UInt64(text.utf16.count))
+        _ = try ai.process(.l1Commit(identity: base, kind: .ownCommit, outcome: .success, segment_id: 1,
+            proof: AICommitProof(segment_id: 1, source: .ownCommit, range: range, original: text,
+                expected_replacement_range: range)), now_ms: 1)
+        let context = identity(generation: 1, epoch: 5, context: 1, frame: 0, composition: 0)
+        _ = try ai.process(.contextChanged(identity: context, context_revision: 1,
+            context: AIContextRecord(segments: [AIContextSegment(segment_id: 1, text: text)])), now_ms: 2)
+        controller.seedDisplayForTesting(try type("nihap"))
+        let frame = try XCTUnwrap(panel.currentFrame)
+        let id = identity(generation: 2, epoch: 2, context: 1, frame: frame.generation)
+        let batch = try ai.process(.keyInput(identity: id, key: .phoneticMutation, metadata_generation: 2), now_ms: 50)
+        let snapshot = try ai.snapshot()
+        let wake = try XCTUnwrap(batch.effects.compactMap { effect -> (AIIdentity, UInt64, UInt64)? in
+            if case let .rankWake(id, kind, deadline, payload) = effect, kind == AITimerKind.debounce.rawValue {
+                return (id, deadline, payload.timer_token)
+            }
+            return nil
+        }.first, "key batch=\(batch), snapshot=\(snapshot), panelFrame=\(frame)")
+        let fired = try ai.process(.timer(identity: wake.0, timer_kind: .debounce,
+            deadline_ms: wake.1, timer_token: wake.2), now_ms: wake.1)
+        let request = try XCTUnwrap(fired.effects.compactMap { effect -> (AIIdentity, AIRankProviderRequest)? in
+            if case let .rankRequestV2(id, _, _, payload, _, _) = effect { return (id, payload) }
+            return nil
+        }.first)
+        let correction = KeyboardCorrectionProposal(originalKeys: "nihap", correctedKeys: "nihao", text: "你好",
+            syllables: [KeyboardSyllable(value: 221), KeyboardSyllable(value: 119)],
+            edits: [KeyboardEditV2(at: 4, from: 112, to: 111)], confidenceBps: 9000)
+        delivered = try ai.deliver(AIProviderResult(stamp: AIRequestStamp(handle_epoch: epoch, identity: request.0),
+            status: .success, kind: .rank, error_code: 0, output: .rankWithCorrections(RankWithCorrections(
+                rank: nil, corrections: [correction], frozenRank: request.1.snapshot.candidates.map(\.stable_id)))), now_ms: 200)
+    }
+
+    @discardableResult
+    func press(_ code: UInt16, characters: String) -> Bool {
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, characters: characters, charactersIgnoringModifiers: characters,
+            isARepeat: false, keyCode: code)!
+        return controller.handle(event, client: client)
+    }
+
+    func highlightCorrection() throws -> CandidateSelectionPayload {
+        let publication = try XCTUnwrap(controller.installedV2Publication)
+        let index = try XCTUnwrap(publication.correctionIndices.min())
+        XCTAssertTrue(controller.navigateV2(.item(Int16(index) - Int16(publication.highlight))))
+        let visible = try XCTUnwrap(panel.visibleSnapshot)
+        XCTAssertTrue(visible.isCorrection(absoluteIndex: index))
+        return try XCTUnwrap(visible.payload(forHighlight: index))
+    }
+
+    func publish() {
+        clock.now = 201
+        if let delivered { coordinator.handle(delivered) }
+    }
+}
+
+@MainActor
+private final class UIHarness {
+    let backend = UIBackend()
+    let client = UIClient()
+    let panel = CandidatePanelController()
+    let controller: InputController
+    init() {
+        let bridge = RustHostBridge(config: HostConfig(dictPath: "/unused", learnDir: "", pageSize: 45,
+            scheme: HostConfig.schemeQuanpin), queue: HostExecutionContext.shared.queue, backend: backend)
+        controller = InputController(bridge: bridge, panel: panel, client: client)
+        controller.seedDisplayForTesting(backend.frame())
+    }
+}
+
+private final class UIBackend: HostBackend {
+    var generation: UInt64 = 10
+    var views = 0
+    var items = (0..<60).map { CandidateItem(text: "原创候选\($0)", keySpan: 2, kind: .word, source: .owned) }
+    func frame(start: UInt32 = 0, highlight: UInt32 = 0) -> FrameSnapshot {
+        let end = min(Int(start) + 45, items.count)
+        return FrameSnapshot(generation: generation, sessionId: 77,
+            preedit: [PreeditSegment(text: "ni", kind: .raw)], candidates: Array(items[Int(start)..<end]),
+            windowStart: start, highlight: highlight, commit: nil, hasMore: end < items.count,
+            truncated: false, persistHint: 0, error: nil)
+    }
+    func process(_ event: SemanticEvent) throws -> FrameSnapshot { frame() }
+    func querySlice(expectedGeneration: UInt64, start: UInt32, limit: UInt32) throws -> CandidateSliceSnapshot {
+        guard expectedGeneration == generation else { throw CandidateNavigationError.staleSnapshot }
+        let end = min(Int(start + limit), items.count)
+        return CandidateSliceSnapshot(generation: generation, sessionId: 77, total: UInt32(items.count),
+            actualStart: start, items: Array(items[Int(start)..<end]), hasMore: end < items.count)
+    }
+    func setView(expectedGeneration: UInt64, start: UInt32, highlight: UInt32) throws -> FrameSnapshot {
+        guard expectedGeneration == generation else { throw CandidateNavigationError.staleSnapshot }
+        views += 1; generation += 1
+        return frame(start: start, highlight: highlight)
+    }
+    func persist() throws {}
+    func maintain(nowMs: UInt64) throws -> FrameSnapshot { frame() }
+    func setLearningEnabled(_ enabled: Bool) {}
+    func destroy() {}
+}
+
+private final class UIClient: NSObject, IMKTextInput {
+    var insertions: [String] = []
+    var marks: [String] = []
+    func insertText(_ string: Any!, replacementRange: NSRange) { insertions.append(string as? String ?? "") }
+    func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) { marks.append(string as? String ?? "") }
+    func selectedRange() -> NSRange { NSRange(location: 0, length: 0) }
+    func markedRange() -> NSRange { NSRange(location: 0, length: 2) }
+    func attributedSubstring(from range: NSRange) -> NSAttributedString! { NSAttributedString(string: "") }
+    func length() -> Int { 0 }
+    func characterIndex(for point: NSPoint, tracking mappingMode: IMKLocationToOffsetMappingMode,
+                        inMarkedRange: UnsafeMutablePointer<ObjCBool>!) -> Int { NSNotFound }
+    func attributes(forCharacterIndex index: Int, lineHeightRectangle lineRect: NSRectPointer!) -> [AnyHashable: Any]! {
+        lineRect?.pointee = NSRect(x: 100, y: 100, width: 1, height: 20); return [:]
+    }
+    func validAttributesForMarkedText() -> [Any]! { [] }
+    func overrideKeyboard(withKeyboardNamed keyboardUniqueName: String!) {}
+    func selectMode(_ modeIdentifier: String!) {}
+    func supportsUnicode() -> Bool { true }
+    func bundleIdentifier() -> String! { "com.lingxi.test" }
+    func windowLevel() -> CGWindowLevel { 0 }
+    func supportsProperty(_ property: TSMDocumentPropertyTag) -> Bool { false }
+    func uniqueClientIdentifierString() -> String! { "ui-test" }
+    func string(from range: NSRange, actualRange: NSRangePointer!) -> String! { "" }
+    func firstRect(forCharacterRange aRange: NSRange, actualRange: NSRangePointer!) -> NSRect { .zero }
+}

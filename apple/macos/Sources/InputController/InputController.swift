@@ -33,47 +33,48 @@ public final class InputController: IMKInputController {
     /// 词库不可用提示（spec §9.4）。
     private static let dictionaryUnavailableMessage = "词库不可用"
 
-    private let hostContext = HostExecutionContext.shared
-    private let panel: CandidatePanelController
-    private let bridge: RustHostBridge?
+    let hostContext = HostExecutionContext.shared
+    let panel: CandidatePanelController
+    let bridge: RustHostBridge?
     private let bridgeError: BridgeError?
     private var inputEpoch: UInt64 = 0
 
-    private var session: ClientSession?
+    var session: ClientSession?
     /// 会话序号（只在创建 ``ClientSession`` 时递增，仅作 `sessionId`；
     /// payload 身份用 ``currentActivation``，不要用它）。
     private var sessionCounter: UInt64 = 0
     /// 消费闸门：只有引擎状态实际改变（generation 推进、无帧级错误）才消费（§6.3）。
-    private var frameGate = FrameGate()
+    var frameGate = FrameGate()
     /// 词库不可用提示是否已在本会话展示（避免每键重复弹出）。
     private var dictionaryUnavailableNotified = false
     /// 横排候选导航协调器（Task 8）；`bridge == nil` 时为 `nil`。
-    private let navigation: CandidateNavigationCoordinator?
+    let navigation: CandidateNavigationCoordinator?
     /// 当帧快照 generation（供协调器在 ``navigate`` / ``reconcile`` 校验）。
     /// `hostContext.sync` 读；写入由 ``process`` / ``apply`` 路径负责。
-    private var lastAppliedGeneration: UInt64 = 0
+    var lastAppliedGeneration: UInt64 = 0
     /// 当帧快照的 candidate / layout revision（供协调器在 ``navigate`` / ``reconcile``
     /// 校验；这两个值由本控制器在 `apply` 与 `invalidate*` 路径管理）。
-    private var lastAppliedCandidateRevision: UInt64 = 0
-    private var lastAppliedLayoutRevision: UInt64 = 0
+    var lastAppliedCandidateRevision: UInt64 = 0
+    var lastAppliedLayoutRevision: UInt64 = 0
     /// 面板与协调器上下文（Task 8）；session 变化时由 ``setSessionContext`` 同步。
     private var panelContext: CandidatePanelContext?
-    private var navigationMeasurement: CandidateNavigationMeasurement?
+    var navigationMeasurement: CandidateNavigationMeasurement?
     /// Task 2：当前会话是否已接受过含非空候选的帧（供 normalize 判定 bracket 路由）。
     /// 应用含非空 candidates 的帧时置真；hide / deactivate / 切 client / 空候选帧置假。
-    private var hasAcceptedCandidates: Bool = false
+    var hasAcceptedCandidates: Bool = false
     /// Track B（Task 6）：协调器与续写独立区；`bridge == nil` 时为 `nil`。只在主线程访问。
-    private var trackB: TrackBCoordinator?
+    var trackB: TrackBCoordinator?
     private var trackBPublisher: TrackBInputPublisher?
-    /// V2 owned publication；目前生产端口 fail-closed，不能伪造首页容量。
-    private var installedV2Publication: V2Publication?
+    /// V2 发布与几何快照仅在同一个显示事务中绑定。
+    var installedV2Publication: V2Publication?
+    var v2Geometry: V2UIGeometry?
     /// Track C（Task 7）：Scheduler 拥有的显式改写；与 Track B 共用同一 AI 桥接与身份。
     private var trackC: TrackCCoordinator?
     private var trackCHost: TrackCInputHost?
     /// 正式云端发送端（确认时冻结目的地）；路由也强持有它。
     private var trackCCloud: TrackCCloudSender?
     /// 当前客户端的 opaque 身份（C 闸门比对用）。
-    private var currentClientToken: UInt64 = 0
+    var currentClientToken: UInt64 = 0
     private let continuationPanel: ContinuationPanelController
     /// L2 用户偏好（Task 6）。生产环境由 `init` 装填默认 `L2SettingsStore()`；
     /// 测试可通过 `replaceL2SettingsStore(_:)` 注入临时目录。`applyL2Settings` 成功后才
@@ -129,34 +130,53 @@ public final class InputController: IMKInputController {
 
         super.init(server: server, delegate: delegate, client: client)
 
-        // 候选点击（绝对下标）经通知桥接回同一 D1 消费管线（§7.4）。
-        // 面板点击只发布 Notification（object = 面板自身），闭包不捕获本控制器，
-        // 避免 Swift 6 region isolation 把「非 Sendable 的 self 被主线程闭包捕获」
-        // 判为 data race。观察者按 object 过滤，主线程 `mouseDown` → `post` 同步抵达。
+        installPanelNotificationBridges()
+        if let bridge, let navigation { installTrackB(bridge: bridge, handleEpoch: navigation.handleIdentity) }
+    }
+
+    /// 内部注入入口：测试保留真实控制器、面板与门禁，仅替换平台引擎/提供方。
+    init(bridge: RustHostBridge, panel: CandidatePanelController, client: any IMKTextInput) {
+        self.panel = panel
+        self.bridge = bridge
+        self.bridgeError = nil
+        self.navigation = CandidateNavigationCoordinator(bridge: bridge)
+        self.continuationPanel = MainActor.assumeIsolated { ContinuationPanelController() }
+        self.l2SettingsStoreInternal = L2SettingsStore()
+        super.init(server: nil, delegate: nil, client: nil)
+        hostContext.sync {
+            session = ClientSession(client: client, sessionId: 1)
+            session?.activate(client: client)
+        }
+        resetNavigationContext()
+        installPanelNotificationBridges()
+    }
+
+    /// 正式与注入初始化器共用通知链；闭包不捕获控制器，接收端按面板对象过滤。
+    private func installPanelNotificationBridges() {
+        let panel = panel
         MainActor.assumeIsolated {
             panel.installSelectNotificationBridge()
             panel.installToggleNotificationBridge()
         }
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(candidatePanelDidSelect(_:)),
-            name: CandidatePanelSelection.notificationName,
-            object: nil
-        )
-        // chevron toggle 同样经通知桥（不捕获本控制器），按 object === panel 过滤。
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(candidatePanelDidToggle(_:)),
-            name: CandidatePanelToggle.notificationName,
-            object: nil
-        )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(continuationPanelDidAct(_:)),
-            name: ContinuationPanelAction.notificationName,
-            object: nil
-        )
-        if let bridge, let navigation { installTrackB(bridge: bridge, handleEpoch: navigation.handleIdentity) }
+        NotificationCenter.default.addObserver(self, selector: #selector(candidatePanelDidSelect(_:)),
+            name: CandidatePanelSelection.notificationName, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(candidatePanelDidToggle(_:)),
+            name: CandidatePanelToggle.notificationName, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(continuationPanelDidAct(_:)),
+            name: ContinuationPanelAction.notificationName, object: nil)
+    }
+
+    func seedDisplayForTesting(_ frame: FrameSnapshot) {
+        apply(frame: frame, client: hostContext.sync { session?.client })
+    }
+
+    @MainActor
+    func attachTrackBForTesting(_ coordinator: TrackBCoordinator, clientToken: UInt64) {
+        let publisher = TrackBInputPublisher(controller: self)
+        trackB = coordinator
+        trackBPublisher = publisher
+        currentClientToken = clientToken
+        coordinator.publisher = publisher
     }
 
     /// Track B（Task 6）：同一宿主 handle 上建 AI 桥接、Provider 派发与协调器。
@@ -439,6 +459,10 @@ public final class InputController: IMKInputController {
 
     /// 以面板当前帧重新走 ``displayCandidates``：重配协调器（含 packing）并 reconcile 高亮行。
     private func redisplayCurrentFrame(client: (any IMKTextInput)?) {
+        if hostContext.sync({ installedV2Publication != nil }) {
+            navigateV2(.reconcile)
+            return
+        }
         let panel = self.panel
         guard let frame = MainActor.assumeIsolated({ panel.currentFrame }), let client else { return }
         displayCandidates(frame: frame, client: client,
@@ -561,7 +585,7 @@ public final class InputController: IMKInputController {
     /// 取自 ``ClientSession/activationToken``（每次 `activate` 递增，重复激活同一会话也会变），
     /// 而不是只在创建会话时递增的 `sessionCounter`（后者仅作 `sessionId`）。
     /// 必须在宿主队列上读取。
-    private var currentActivation: UInt64 {
+    var currentActivation: UInt64 {
         session?.activationToken ?? 0
     }
 
@@ -806,6 +830,7 @@ public final class InputController: IMKInputController {
         let panel = self.panel
         let visible = MainActor.assumeIsolated { panel.visibleSnapshot }
         guard let visible else {
+            if hostContext.sync({ installedV2Publication != nil }) { failV2Navigation(); return true }
             // 布局失效后只刷新候选，不重放本次选择 / 导航键。
             if let frame = MainActor.assumeIsolated({ panel.currentFrame }), let client {
                 displayCandidates(frame: frame, client: client,
@@ -838,6 +863,7 @@ public final class InputController: IMKInputController {
         client: (any IMKTextInput)?,
         moved: ((Bool) -> Void)? = nil
     ) -> Bool {
+        if hostContext.sync({ installedV2Publication != nil }) { return navigateV2(.row(delta), moved: moved) }
         let panel = self.panel
         let expanded = MainActor.assumeIsolated { panel.isExpanded }
         guard let measurement = navigationMeasurement,
@@ -912,13 +938,13 @@ public final class InputController: IMKInputController {
         lastAppliedLayoutRevision = navigation?.layoutRevision ?? 0
     }
 
-    private static func measure(using values: CandidateNavigationMeasurement) -> @Sendable (CandidateItem, UInt32) throws -> CandidateLayoutItem {
+    static func measure(using values: CandidateNavigationMeasurement) -> @Sendable (CandidateItem, UInt32) throws -> CandidateLayoutItem {
         { item, absolute in
             guard let width = StableNumberMetrics.cellWidth(text: item.text,
                 fontPostScriptName: values.fontName, fontSize: values.fontSize, numberMetrics: values.numberMetrics) else {
                 throw CandidateNavigationError.unavailableLayout
             }
-            return CandidateLayoutItem(absoluteIndex: absolute, text: item.text, width: width, keySpan: item.keySpan)
+            return CandidateLayoutItem(absoluteIndex: absolute, text: item.text, width: width + values.textLeading, keySpan: item.keySpan)
         }
     }
 
@@ -955,8 +981,15 @@ public final class InputController: IMKInputController {
         nowMs: UInt64,
         client: (any IMKTextInput)?
     ) -> Bool {
+        let hasV2 = hostContext.sync { installedV2Publication != nil }
+        if hasV2 {
+            switch semantic {
+            case let .moveSelection(delta, _): return navigateV2(.item(delta))
+            case let .movePage(delta, _): return navigateV2(.page(delta))
+            default: break
+            }
+        }
         // AI 帧的 Space / Enter / 显式选择与鼠标、AX、数字共用同一可见身份。
-        // 当前无 V2 publication producer，selectCandidate 会安全拒绝，不能回落到 base index。
         switch semantic {
         case .space, .enter, .select:
             let panel = self.panel
@@ -971,6 +1004,7 @@ public final class InputController: IMKInputController {
                 if let payload { return selectCandidate(payload: payload) }
                 return true
             }
+            if hasV2 { return true }
         default:
             break
         }
@@ -1176,13 +1210,6 @@ public final class InputController: IMKInputController {
         MainActor.assumeIsolated { panel.hide(preserveComposition: true) }
     }
 
-    /// 面板的 V2 原子发布与导航适配尚未完成；明确拒绝，交由 coordinator 恢复 L1。
-    /// 不能用完整 order 条数冒充真实面板的首页容量。
-    fileprivate func trackBCanPublishV2(geometryRevision: UInt64) -> Bool { false }
-    fileprivate func trackBInitialV2PageCount() -> UInt32? { nil }
-    fileprivate func trackBMeasureV2Preview(_ preview: OwnedDisplayPreviewV2) -> UInt32? { nil }
-    fileprivate func trackBPublishV2(_ publication: V2Publication, frame: FrameSnapshot) -> Bool { false }
-
     fileprivate func trackBCurrentV2Publication() -> V2Publication? {
         hostContext.sync { installedV2Publication }
     }
@@ -1191,6 +1218,7 @@ public final class InputController: IMKInputController {
         let needsHide = hostContext.sync {
             let installed = installedV2Publication != nil
             installedV2Publication = nil
+            v2Geometry = nil
             if installed {
                 navigation?.invalidateCandidates()
                 hasAcceptedCandidates = false
@@ -1350,7 +1378,7 @@ public final class InputController: IMKInputController {
 
     /// 光标锚点：优先用 `attributes(forCharacterIndex:lineHeightRectangle:)` 的行矩形，
     /// 退化到 `firstRect(forCharacterRange:actualRange:)`。
-    private func cursorRect(for client: any IMKTextInput, markedLength: Int) -> NSRect {
+    func cursorRect(for client: any IMKTextInput, markedLength: Int) -> NSRect {
         var lineRect = NSRect.zero
         let index = max(markedLength - 1, 0)
         _ = client.attributes(forCharacterIndex: index, lineHeightRectangle: &lineRect)
@@ -1365,7 +1393,7 @@ public final class InputController: IMKInputController {
     }
 
     /// 解析包含光标矩形的屏幕。`NSScreen` 非 `Sendable`，调用点必须位于主线程隔离域。
-    private static func screen(containing rect: NSRect) -> NSScreen? {
+    static func screen(containing rect: NSRect) -> NSScreen? {
         NSScreen.screens.first { $0.frame.contains(NSPoint(x: rect.midX, y: rect.midY)) } ?? NSScreen.main
     }
 

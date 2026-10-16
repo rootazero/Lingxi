@@ -144,16 +144,16 @@ public final class TrackBCoordinator {
     public typealias Clock = @MainActor () -> UInt64
     private static let log = Logger(subsystem: "com.lingxi.inputmethod", category: "track-b")
 
-    private let bridge: any AIHostBridgeProtocol
-    private let handleEpoch: UInt64
+    let bridge: any AIHostBridgeProtocol
+    let handleEpoch: UInt64
     private let provider: TrackBProviderPort
     private let timers: any TrackBTimerScheduling
     private let clock: Clock
     public weak var publisher: (any TrackBPublishing)?
 
-    private var host: (session: UInt64, activation: UInt64, client: UInt64)?
-    private var generation: UInt64 = 0
-    private var inputEpoch: UInt64 = 0
+    var host: (session: UInt64, activation: UInt64, client: UInt64)?
+    var generation: UInt64 = 0
+    var inputEpoch: UInt64 = 0
     private var compositionRevision: UInt64 = 1
     private var publicationRevision: UInt64 = 1
     /// 当前配置修订（C 预览与确认须匹配）。
@@ -406,7 +406,7 @@ public final class TrackBCoordinator {
 
     // MARK: - 内部
 
-    private func clearContinuation() {
+    func clearContinuation() {
         let wasShown = ready != nil || shown != nil
         ready = nil
         shown = nil
@@ -423,12 +423,12 @@ public final class TrackBCoordinator {
     }
 
     /// 拒收诊断：错误只含状态/阶段与静态说明，不含用户文本。
-    private func reject(_ error: any Error) {
+    func reject(_ error: any Error) {
         rejectedEvents &+= 1
         Self.log.debug("track b event rejected: \(String(describing: error), privacy: .public)")
     }
 
-    private func handle(_ batch: OwnedAIBatch) {
+    func handle(_ batch: OwnedAIBatch) {
         for effect in batch.effects {
             switch effect {
             case let .rankWake(id, kind, deadline, payload):
@@ -608,7 +608,7 @@ public final class TrackBCoordinator {
         failV2Publication()
     }
 
-    private func failV2Publication() {
+    func failV2Publication() {
         reset(reason: .publicationFailed)
         publisher?.resetAfterPublicationFailure()
     }

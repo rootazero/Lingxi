@@ -392,6 +392,20 @@ public enum OwnedAIEffect: Equatable, Sendable {
     case applyContinuation(identity: AIIdentity, arg0: UInt32, arg1: UInt64, payload: AIContinuationApply)
     case applyRewrite(identity: AIIdentity, arg0: UInt32, arg1: UInt64, payload: AIApplyPermit)
     case rewriteRequest(identity: AIIdentity, arg0: UInt32, arg1: UInt64, payload: AIRewriteSend)
+    // Task 35：V2 Cloud L2 effects 16..20。
+    // - 16 RankRequestV2：frozen snapshot+context+requestConfig+?witness（V2 envelope
+    //   内嵌 V1 inline sub-records，不重新从当前状态构造）。
+    // - 17 RankPreparedV2：order + proposals_v2（≤2）。
+    // - 18 RankInstalledV2：receipt + 完整 DisplayOrderV2（含 DisplayTarget）。
+    // - 19 ContinuationRequestV2：anchor+context+requestConfig。
+    // - 20 DisplayPreviewReadyV2：不含 token / target 的 preview 响应。
+    case rankRequestV2(identity: AIIdentity, arg0: UInt32, arg1: UInt64, payload: AIRankProviderRequest,
+                       requestConfig: L2RequestConfigV2, witness: KeyboardWitness?)
+    case rankPreparedV2(identity: AIIdentity, arg0: UInt32, arg1: UInt64, payload: RankPreparedV2)
+    case rankInstalledV2(identity: AIIdentity, arg0: UInt32, arg1: UInt64, payload: RankInstalledV2)
+    case continuationRequestV2(identity: AIIdentity, arg0: UInt32, arg1: UInt64, payload: AIContinuationProviderRequest,
+                               requestConfig: L2RequestConfigV2)
+    case displayPreviewReadyV2(identity: AIIdentity, arg0: UInt32, arg1: UInt64, payload: DisplayPreviewReadyV2)
 }
 
 /// 一次桥接调用返回的 owned batch。
@@ -438,6 +452,13 @@ public enum AIEvent: Equatable, Sendable {
     /// Task 6：V2 L2 配置（云 L2 上行授权、尾槽数等）。V2 envelope 走 `CloudL2EffectEncoder`，
     /// 顶层 tag=21 (ConfigChangedV2)；身份字段在 `AITransportEvent.identity`。
     case configChangedV2(identity: AIIdentity, config: L2ConfigV2)
+    // Task 35：V2 Cloud L2 events 22/25/26。
+    // - 22 CandidateChangedV2：change（V1 inline 记录） + ?witness。
+    // - 25 DisplayPreviewV2：include_corrections + 完整 OrderInstallV2（host 不裁剪）。
+    // - 26 DisplayFinalizeV2：preview_revision + prepared_* + geometry + P（44 bytes）。
+    case candidateChangedV2(identity: AIIdentity, change: CandidateChangedV2)
+    case displayPreviewV2(identity: AIIdentity, preview: DisplayPreviewV2)
+    case displayFinalizeV2(identity: AIIdentity, finalize: DisplayFinalizeV2)
 }
 
 // MARK: - 请求、结果与 Track C 共用值（契约 §11.2）
@@ -575,6 +596,60 @@ public protocol AIHostBridgeProtocol: AnyObject {
     func snapshot() throws -> OwnedAIBatch
     func install(_ prepared: OwnedPreparedOrder) throws -> InstallResult
     func acceptContinuation(_ ready: AIContinuationRecord, stamp: AIRequestStamp) throws -> ContinuationAcceptResult
+
+    // Task 35：V2 Display Preview / Finalize 边界（与 Rust `run_event` 中
+    // event25/26 + effect18/20 一一对应）。旧 fake backend 未实现时，
+    // 协议扩展的默认实现抛 `AIHostBridgeError.previewUnsupported`，由
+    // `LegacyFake` 风格的 fake 直接走该路径，无需自带 fail-closed。
+    //
+    // `previewDisplay`：单次 backend transaction 内发 event25 → 解码 effect20 →
+    // 校验 epoch / identity / prepared 字段。预览响应**绝不**导出可选择 correction
+    // token / 占位 target / 选择授权。
+    func previewDisplay(_ prepared: OwnedPreparedOrderV2,
+                        firstPageCount: UInt32,
+                        geometryRevision: UInt64,
+                        includeCorrections: Bool) throws -> OwnedDisplayPreviewV2
+
+    // `finalizeDisplay`：单次 backend transaction 内发 event26 → 解码 effect18
+    // → 同事务以 `receipt.frame_generation` 调 setView(0,0,_)（**禁止**选择
+    // 后再 setView），返回 OWNED installed order（不是 frame L1 文本）。
+    func finalizeDisplay(_ preview: OwnedDisplayPreviewV2) throws -> DisplayInstallResultV2
+
+    // `selectDisplayCandidate`：V2 唯一 C 选择入口（kind=24 SelectionRecordV2）。
+    // 旧协议未声明，这里提升为协议能力。
+    @discardableResult
+    func selectDisplayCandidate(stamp: AIRequestStamp,
+                                displayRevision: UInt64,
+                                geometryRevision: UInt64,
+                                stableID: UInt64) throws -> FrameSnapshot
+}
+
+// MARK: - Task 35：fail-closed 默认实现
+
+/// 旧 fake backend / 未实现 V2 路径的 adapter 一律走 fail-closed 抛错；
+/// 既不假装成功，也不暴露任何 host side state。
+public extension AIHostBridgeProtocol {
+    func previewDisplay(_ prepared: OwnedPreparedOrderV2,
+                        firstPageCount: UInt32,
+                        geometryRevision: UInt64,
+                        includeCorrections: Bool) throws -> OwnedDisplayPreviewV2 {
+        _ = prepared; _ = firstPageCount; _ = geometryRevision; _ = includeCorrections
+        throw AIHostBridgeError.previewUnsupported
+    }
+
+    func finalizeDisplay(_ preview: OwnedDisplayPreviewV2) throws -> DisplayInstallResultV2 {
+        _ = preview
+        throw AIHostBridgeError.previewUnsupported
+    }
+
+    @discardableResult
+    func selectDisplayCandidate(stamp: AIRequestStamp,
+                                displayRevision: UInt64,
+                                geometryRevision: UInt64,
+                                stableID: UInt64) throws -> FrameSnapshot {
+        _ = stamp; _ = displayRevision; _ = geometryRevision; _ = stableID
+        throw AIHostBridgeError.previewUnsupported
+    }
 }
 
 public protocol LocalLanguageModelProvider: Sendable {

@@ -81,6 +81,14 @@ Failure/Cancelled：error:u64 @8，固定16 bytes；分别1..=5/6且必须与nat
 - correction 来源在 DTO 中只能由 `source == 1` 表达；`include_corrections=false` 时接收侧 effect20 必须全 L1 (`source=0`)，任何 source=1 即与策略矛盾，整批 reject。
 - stable_id 唯一性：preview/finalize DTO 都由 Rust 端守门，Swift 不需重做去重；L1 来自 wake 连续区间，correction 来自 host 单调分配器；同 preview 内重复即 reject。
 
+## 2026-10-16 修订：mixed publication navigation（Task36）
+
+Task36 保持 event25/26、effect20、旧 schema1、native ABI 与既有 `UserNavigate` wire tag 不变。安装在 token 登记前构造完整 mixed `Vec<engine::Candidate>` 展示缓存：L1 保留原 `kind` 与 `key_span`，correction 使用 `TextRef::Owned` 与当前剩余 key span。展示缓存仅用于 frame/query/page total；可信选择仍只经私有 `TrustedTarget` 表与真实 Engine token。mixed active 时 legacy display-to-base 不能解释 mixed index，旧 Select/Space/Enter 必须 fail closed；V2 选择仍是唯一授权入口，tail displaced L1 必须可分页并可正常 commit。
+
+`set_view` 在 mixed 表上按完整 mixed total 严格校验后，暂存一个 pending navigation，冻结原 trusted identity、display/geometry revision、实际 stable ID、highlight 与目标 frame generation。tuple 改变仍推进 host frame generation，使旧 payload 立即 stale；同 tuple 也必须经过 pending 门禁。后续携带 `stable_id: Some` 的 `UserNavigate` 只有在 pending、当前 window/highlight、stable ID、host frame、candidate/display/geometry/config 和 runtime `accepts_event` 全部有效时才接受。接受后仍调用 runtime 的原 UserNavigate 生命周期，取消旧 cohort、prepared 与 continuation；host 只保留这次已验证组成内的 mixed cache/trusted targets，消费 pending，并从冻结身份推导新身份：仅 `generation`、`input_epoch` 各 checked +1，`frame_generation` 更新为当前 host generation，其余字段逐项保持不变。wrong stable ID/frame、过期或 replayed navigation 返回 stale 且不得重新授权；输入、配置、secure、deactivate、reset 仍撤销 mixed 表与 pending。Swift 必须在同一 `withBackendTransaction` 内 owned-copy setView 返回帧，发送完整身份的 UserNavigate，再校验 batch；中间 UI 不发布，成功 V2 selection 不额外 setView。
+
+该修订增加一份有界 mixed 展示缓存和单槽 pending 授权状态，维护成本是 raw frame、trusted target 与 accepted identity 必须原子一致；导航路径之外不重建 mixed 表，也不改变 Track A 行为。
+
 ## 验证面
 
 独立黄金逐字段表覆盖全部tag（含 2026-10-16 新增 kind25/26/effect20），重点含两个proposal的kind4、混合显示表、选择、failure/cancel、preview/finalize 完整往返、include_corrections=false 的全 L1 effect20、preview_revision 跨 host 拒绝。每个完整payload逐byte截断；schema/native版本、tag错配、reserved、padding、UTF-8、超限count、窄化范围与尾随字节为负例。effect20 独立负例：`include_corrections=false` + 出现 source=1、count=0、空 text、stable_id 重复/0、超出 514/20 上限、显式尾随字节、超 schema/tag 范围。旧schema1黄金与native布局回归；cbindgen A与仓库文件逐byte相同，B只增加选择声明及所需LxFrame引用。Task3选择单测通过私有helper注册真实Engine token，成功一次及拒绝reuse/stale/unknown/L1；新增 Task9 主机路径单测覆盖 preview 不消耗 token、preview 失败保留旧 view/prepared、3 轮 P 重算 stable_id 不变、跨 host staging 拒绝、finalize 编码失败撤销 staging、rank-only 保留完整 prepared 不登记 token、malformed bool/length/duplicate ID/trailing/truncation 拒绝。不声称Cloud、FM、Swift publication 或Task4生产安装已接通。

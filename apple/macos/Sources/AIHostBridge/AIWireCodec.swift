@@ -13,6 +13,22 @@ public enum AIWireCodec {
             return AITransportEvent(tag: CloudL2WireTag.configChangedV2, flags: 0,
                                     identity: id.transport, payload: payload)
         }
+        // Task 35：V2 envelope events 22/25/26（`schema=2 + tag` prefix 由编/解码自带）。
+        if case let .candidateChangedV2(id, change) = event {
+            let payload = try CloudL2EffectEncoder.encodeCandidateChangedV2(change)
+            return AITransportEvent(tag: CloudL2WireTag.candidateChangedV2, flags: 0,
+                                    identity: id.transport, payload: payload)
+        }
+        if case let .displayPreviewV2(id, preview) = event {
+            let payload = try CloudL2EffectEncoder.encodeDisplayPreviewV2(preview)
+            return AITransportEvent(tag: CloudL2WireTag.displayPreviewV2, flags: 0,
+                                    identity: id.transport, payload: payload)
+        }
+        if case let .displayFinalizeV2(id, finalize) = event {
+            let payload = CloudL2EffectEncoder.encodeDisplayFinalizeV2(finalize)
+            return AITransportEvent(tag: CloudL2WireTag.displayFinalizeV2, flags: 0,
+                                    identity: id.transport, payload: payload)
+        }
         var w = AIWireWriter()
         let (tag, identity) = try write(event, into: &w)
         guard w.bytes.count <= AIWireLimit.eventPayload else { throw AIWireError.capacity }
@@ -94,6 +110,19 @@ public enum AIWireCodec {
         switch (result.status, result.output) {
         case (.success, .rank(let ids)) where result.kind == .rank && result.error_code == 0:
             try w.ids(ids)
+        // Task 35：V2 rankWithCorrections（transport kind=4, semantic rank=1）。
+        // 走 V2 envelope 编码：layout 与 Rust `core/crates/ffi/src/ai_wire/correction.rs`
+        // 中 `rank_with_corrections` payload 一致。
+        case (.success, .rankWithCorrections(let value)) where result.kind == .rank && result.error_code == 0:
+            return AITransportResult(
+                status: result.status.rawValue,
+                kind: CloudL2WireTag.rankTransportKindV2,  // 4 (V2 transport kind)
+                flags: 0,
+                identity: result.stamp.identity.transport,
+                error_code: 0,
+                payload: try CloudL2EffectEncoder.encodeRankWithCorrections(value),
+                proof: Data()
+            )
         case (.success, .continuation(let suffix)) where result.kind == .continuation && result.error_code == 0:
             try w.string(suffix, cap: AIWireLimit.continuation)
         case (.success, .rewrite(let text)) where result.kind == .rewrite && result.error_code == 0:
@@ -120,6 +149,10 @@ public enum AIWireCodec {
 
     public static func decode(_ effect: AITransportEffect) throws -> OwnedAIEffect {
         guard effect.payload.count <= AIWireLimit.effectPayload else { throw AIWireError.capacity }
+        let id = AIIdentity(transport: effect.identity)
+        if (16...20).contains(effect.kind) {
+            return try decodeV2Effects(effect, id)
+        }
         var r = try AIWireReader(effect.payload)
         let decoded = try decode(effect, &r)
         try r.finish()
@@ -164,7 +197,34 @@ public enum AIWireCodec {
         case 14: return try decodeDecision(e, id, &r)
         case 15: return .rewriteRequest(identity: id, arg0: e.arg0, arg1: e.arg1, payload: AIRewriteSend(
                     system: try r.rewriteText(), redacted: try r.rewriteText(), config_revision: try r.u64()))
-        default: throw AIWireError.tag
+        // Task 35：V2 effects 16..20。kind 16/17/19 的 V1-inline sub-record 字段
+        // 由 `AIWireReader` 直接消费（无 V1 schema=1 prefix）；kind 18/20 的
+        // V2 envelope body 通过 `CloudL2EffectDecoder` 解码（自带 V2 prefix）。
+        default: return try decodeV2Effects(e, id)
+        }
+    }
+
+    private static func decodeV2Effects(_ e: AITransportEffect, _ id: AIIdentity) throws -> OwnedAIEffect {
+        switch e.kind {
+        case 16:
+            let value = try CloudL2EffectDecoder.decodeRankRequestV2(e.payload)
+            return .rankRequestV2(identity: id, arg0: e.arg0, arg1: e.arg1,
+                                  payload: value.request, requestConfig: value.config, witness: value.witness)
+        case 17:
+            let value = try CloudL2EffectDecoder.decodeRankPreparedV2(e.payload)
+            return .rankPreparedV2(identity: id, arg0: e.arg0, arg1: e.arg1, payload: value)
+        case 18:
+            let value = try CloudL2EffectDecoder.decodeRankInstalledV2(e.payload)
+            return .rankInstalledV2(identity: id, arg0: e.arg0, arg1: e.arg1, payload: value)
+        case 19:
+            let value = try CloudL2EffectDecoder.decodeContinuationRequestV2(e.payload)
+            return .continuationRequestV2(identity: id, arg0: e.arg0, arg1: e.arg1,
+                                          payload: value.request, requestConfig: value.config)
+        case 20:
+            let value = try CloudL2EffectDecoder.decodeDisplayPreviewReadyV2(e.payload)
+            return .displayPreviewReadyV2(identity: id, arg0: e.arg0, arg1: e.arg1, payload: value)
+        default:
+            throw AIWireError.tag
         }
     }
 

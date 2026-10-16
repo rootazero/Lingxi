@@ -16,9 +16,36 @@ public enum CloudL2EffectEncoder {
         try CloudL2V2Record.encodeConfigChanged(value)
     }
 
-    /// SelectionRecordV2 (event 24) payload = V2 顶层 record（Host → AI 同步本地选择）。
     public static func encodeSelectionRecordV2(_ value: SelectionRecordV2) -> Data {
         CloudL2V2Record.encodeSelectionRecord(value)
+    }
+
+    /// CandidateChangedV2 (event 22) payload.
+    public static func encodeCandidateChangedV2(_ value: CandidateChangedV2) throws -> Data {
+        try CloudL2WireWriter.encodeCandidateChangedV2Payload(value)
+    }
+
+    /// DisplayPreviewV2 (event 25) payload.
+    public static func encodeDisplayPreviewV2(_ value: DisplayPreviewV2) throws -> Data {
+        try CloudL2WireWriter.encodeDisplayPreviewV2Payload(value)
+    }
+
+    /// DisplayFinalizeV2 (event 26) payload.
+    public static func encodeDisplayFinalizeV2(_ value: DisplayFinalizeV2) -> Data {
+        CloudL2WireWriter.encodeDisplayFinalizeV2Payload(value)
+    }
+
+    public static func encodeDisplayPreviewReadyV2(_ value: DisplayPreviewReadyV2) throws -> Data {
+        try CloudL2WireWriter.encodeDisplayPreviewReadyV2Payload(value)
+    }
+
+    public static func encodeRankInstalledV2(_ value: RankInstalledV2) throws -> Data {
+        try CloudL2WireWriter.encodeRankInstalledV2Payload(value)
+    }
+
+    /// RankWithCorrections result kind=4 payload.
+    public static func encodeRankWithCorrections(_ value: RankWithCorrections) throws -> Data {
+        try AIWireCodec.encodeRankWithCorrectionsV2(value)
     }
 }
 
@@ -31,5 +58,43 @@ public enum CloudL2EffectDecoder {
 
     public static func decodeSelectionRecordV2(_ payload: Data) throws -> SelectionRecordV2 {
         try CloudL2V2Record.decodeSelectionRecord(Array(payload))
+    }
+
+    public static func decodeRankRequestV2(_ payload: Data) throws -> (request: AIRankProviderRequest,
+                                                                      config: L2RequestConfigV2,
+                                                                      witness: KeyboardWitness?) {
+        var r = try CloudL2V2Record.readV2Prefix(Array(payload), expectedTag: CloudL2WireTag.rankRequestV2)
+        let value = try r.decodeRankRequestV2()
+        try r.finish()
+        return (AIRankProviderRequest(snapshot: value.snapshot, context: value.context), value.config, value.witness)
+    }
+
+    public static func decodeRankPreparedV2(_ payload: Data) throws -> RankPreparedV2 {
+        var r = try CloudL2V2Record.readV2Prefix(Array(payload), expectedTag: CloudL2WireTag.rankPreparedV2)
+        let value = try r.decodeRankPreparedV2()
+        try r.finish()
+        return value
+    }
+
+    public static func decodeRankInstalledV2(_ payload: Data) throws -> RankInstalledV2 {
+        var r = try CloudL2V2Record.readV2Prefix(Array(payload), expectedTag: CloudL2WireTag.rankInstalledV2)
+        let value = try r.decodeRankInstalledV2()
+        try r.finish()
+        return value
+    }
+
+    public static func decodeContinuationRequestV2(_ payload: Data) throws -> (request: AIContinuationProviderRequest,
+                                                                               config: L2RequestConfigV2) {
+        var r = try CloudL2V2Record.readV2Prefix(Array(payload), expectedTag: CloudL2WireTag.continuationRequestV2)
+        let value = try r.decodeContinuationRequestV2()
+        try r.finish()
+        return (AIContinuationProviderRequest(anchor: value.anchor, context: value.context), value.config)
+    }
+
+    public static func decodeDisplayPreviewReadyV2(_ payload: Data) throws -> DisplayPreviewReadyV2 {
+        var r = try CloudL2V2Record.readV2Prefix(Array(payload), expectedTag: CloudL2WireTag.displayPreviewReadyV2)
+        let value = try r.decodeDisplayPreviewReadyV2()
+        try r.finish()
+        return value
     }
 }

@@ -30,9 +30,18 @@ final class AIHostBridgeFFITests: XCTestCase {
         activation_token: 4, input_epoch: 5, composition_revision: 0, context_revision: 0, candidate_revision: 0,
         publication_revision: 0, anchor_revision: 0, frame_generation: 0, transaction_id: 0, apply_nonce: 0)
 
-    private func input(generation: UInt64, frameGeneration: UInt64) -> AIIdentity {
+    private func contextIdentity(revision: UInt64) -> AIIdentity {
+        AIIdentity(session_id: base.session_id, generation: base.generation, request_id: base.request_id,
+            cohort_id: base.cohort_id, client_token: base.client_token, activation_token: base.activation_token,
+            input_epoch: base.input_epoch, composition_revision: base.composition_revision,
+            context_revision: revision, candidate_revision: base.candidate_revision,
+            publication_revision: base.publication_revision, anchor_revision: base.anchor_revision,
+            frame_generation: base.frame_generation, transaction_id: base.transaction_id, apply_nonce: base.apply_nonce)
+    }
+
+    private func input(generation: UInt64, frameGeneration: UInt64, contextRevision: UInt64 = 0) -> AIIdentity {
         AIIdentity(session_id: 1, generation: generation, request_id: 0, cohort_id: 0, client_token: 3,
-            activation_token: 4, input_epoch: generation, composition_revision: 1, context_revision: 0,
+            activation_token: 4, input_epoch: generation, composition_revision: 1, context_revision: contextRevision,
             candidate_revision: 0, publication_revision: 1, anchor_revision: 1, frame_generation: frameGeneration,
             transaction_id: 0, apply_nonce: 0)
     }
@@ -178,6 +187,107 @@ final class AIHostBridgeFFITests: XCTestCase {
                     XCTAssertEqual($0 as? AIHostBridgeError, .missingEffect)
                 }
             }
+        }
+    }
+
+    func testV2FrozenRequestPreviewFinalizeAndReplayUseRealFFI() throws {
+        var phase = "activate/config"
+        do {
+        let (host, ai) = try makeBridge(clock: { 201 })
+        _ = try ai.process(.activate(identity: base, activation_token: 4, client_token: 3, session_id: 1), now_ms: 0)
+        let config = L2ConfigV2(configRevision: 41, capabilityRevision: 17, aiEnabled: true,
+            mode: .cloud, continuationEnabled: false, tailSlots: 1, cloudPolicy: .mockOnly,
+            consentRevision: 3, cloudReady: true, localModelIdentity: nil)
+        _ = try ai.process(.configChangedV2(identity: base, config: config), now_ms: 0)
+
+        _ = try type(host, "ni")
+        let committed = host.process(.select(index: 0, nowMs: 1))
+        let text = try XCTUnwrap(committed?.commit)
+        XCTAssertFalse(text.isEmpty, "phase=activate/config: L1 commit 必须产出非空 commit 文本")
+        let range = AIUtf16Span(location: 0, length: UInt64(text.utf16.count))
+        let proof = AICommitProof(segment_id: 1, source: .ownCommit, range: range, original: text,
+                                  expected_replacement_range: range)
+        phase = "context"
+        _ = try ai.process(.l1Commit(identity: base, kind: .ownCommit, outcome: .success,
+                                     segment_id: 1, proof: proof), now_ms: 1)
+        _ = try ai.process(.contextChanged(identity: contextIdentity(revision: 1), context_revision: 1,
+            context: AIContextRecord(segments: [AIContextSegment(segment_id: 1, text: text)])), now_ms: 2)
+        let frame = try type(host, "ni")
+        XCTAssertNotEqual(frame.generation, 0, "phase=context: type 必须推进 frame.generation")
+        phase = "keyInput/timer"
+        let batch = try ai.process(.keyInput(identity: input(generation: 2, frameGeneration: frame.generation, contextRevision: 1),
+            key: .phoneticMutation, metadata_generation: 2), now_ms: 50)
+        XCTAssertFalse(batch.effects.contains { if case .rankRequestV2 = $0 { true } else { false } })
+        let wake = try XCTUnwrap(batch.effects.compactMap { effect -> (AIIdentity, UInt64, UInt64)? in
+            if case let .rankWake(id, kind, deadline, payload) = effect,
+               kind == AITimerKind.debounce.rawValue { return (id, deadline, payload.timer_token) }
+            return nil
+        }.first)
+        XCTAssertNotEqual(wake.2, 0, "phase=keyInput: rankWake.timer_token 必须非零")
+        let fired = try ai.process(.timer(identity: wake.0, timer_kind: .debounce,
+            deadline_ms: wake.1, timer_token: wake.2), now_ms: wake.1)
+        let request = try XCTUnwrap(fired.effects.compactMap { effect -> (AIIdentity, AIRankProviderRequest, L2RequestConfigV2)? in
+            if case let .rankRequestV2(id, _, _, payload, frozen, _) = effect { return (id, payload, frozen) }
+            return nil
+        }.first)
+        XCTAssertEqual(request.2.mode, .cloud)
+        XCTAssertEqual(request.2.configRevision, 41)
+        XCTAssertEqual(request.2.capabilityRevision, 17)
+        XCTAssertEqual(request.1.context.segments.map(\.text), [text])
+        let ids = request.1.snapshot.candidates.map(\.stable_id)
+        XCTAssertGreaterThan(ids.count, 0, "phase=timer: rankRequestV2 必须包含至少一个候选")
+        let result = AIProviderResult(stamp: AIRequestStamp(handle_epoch: 7, identity: request.0),
+            status: .success, kind: .rank, error_code: 0,
+            output: .rankWithCorrections(RankWithCorrections(rank: nil, corrections: [], frozenRank: ids)))
+        let transport = try AIWireCodec.encode(result)
+        XCTAssertEqual(Array(transport.payload), [2, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        XCTAssertEqual(transport.kind, 4, "V2 result 使用冻结的 kind 4")
+        phase = "deliver"
+        let delivered = try ai.deliver(result, now_ms: 200)
+        let prepared = try XCTUnwrap(delivered.effects.compactMap { effect -> OwnedPreparedOrderV2? in
+            if case let .rankPreparedV2(id, _, _, value) = effect {
+                return OwnedPreparedOrderV2(prepared_stamp: AIRequestStamp(handle_epoch: 7, identity: id), prepared: value)
+            }
+            return nil
+        }.first)
+        XCTAssertEqual(prepared.prepared.order.ids, ids,
+                       "phase=deliver: prepared.order.ids 必须等于 frozenRank ids")
+        XCTAssertEqual(prepared.prepared.corrections.count, 0, "phase=deliver: 本测试 corrections 必空")
+        phase = "preview"
+        let preview = try ai.previewDisplay(prepared, firstPageCount: 1, geometryRevision: 30, includeCorrections: false)
+        XCTAssertEqual(preview.preview.candidates.map(\.stable_id), ids)
+        XCTAssertGreaterThan(preview.preview.display_revision, 0,
+                             "phase=preview: preview.display_revision 必须 > 0")
+        XCTAssertEqual(preview.stamp.identity.session_id, base.session_id,
+                       "phase=preview: preview.stamp.identity.session_id 必须保持 base")
+        XCTAssertEqual(preview.stamp.identity.publication_revision, prepared.prepared_stamp.identity.publication_revision,
+                       "preview 保持 prepared 的 publication revision，只有 finalize 推进")
+        phase = "finalize"
+        let installed = try ai.finalizeDisplay(preview)
+        XCTAssertEqual(installed.receipt.publication_revision, preview.preview.display_revision,
+                       "phase=finalize: receipt.publication_revision 必须等于 display_revision")
+        XCTAssertEqual(installed.order.displayRevision, preview.preview.display_revision)
+        XCTAssertEqual(installed.frame.generation, installed.receipt.frame_generation)
+        XCTAssertEqual(installed.order.candidates.map(\.text), request.1.snapshot.candidates.map(\.text))
+        XCTAssertNil(installed.frame.commit)
+        // 桥接侧的 installed_id 写回：batch / effect 身份的 publication_revision
+        // 被推进到 display_revision，其它 14 字段与 preview.stamp.identity 严格相等。
+        if case let .rankInstalledV2(installedEffectId, _, _, _) = installed.batch.effects.first ?? .none {
+            XCTAssertEqual(installedEffectId.publication_revision, preview.preview.display_revision,
+                           "phase=finalize: effect.identity.publication_revision 必须推进到 display_revision")
+            XCTAssertEqual(installedEffectId.session_id, preview.stamp.identity.session_id,
+                           "phase=finalize: effect.identity.session_id 必须保持 preview")
+            XCTAssertEqual(installedEffectId.request_id, preview.stamp.identity.request_id)
+            XCTAssertEqual(installedEffectId.context_revision, preview.stamp.identity.context_revision)
+        } else {
+            XCTFail("phase=finalize: installed.batch.effects 缺少 rankInstalledV2")
+        }
+        XCTAssertEqual(installed.batch.identity.publication_revision, preview.preview.display_revision,
+                       "phase=finalize: batch.identity.publication_revision 必须推进到 display_revision")
+        XCTAssertEqual(installed.batch.identity.session_id, preview.stamp.identity.session_id)
+        XCTAssertThrowsError(try ai.finalizeDisplay(preview), "finalize 不能重放")
+        } catch {
+            XCTFail("V2 phase=\(phase): \(error)")
         }
     }
 

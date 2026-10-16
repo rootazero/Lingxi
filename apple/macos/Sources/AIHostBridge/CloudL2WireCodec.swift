@@ -31,6 +31,10 @@ public struct CloudL2WireWriter {
         self.data = Data(capacity: capacity)
     }
 
+    public mutating func append(_ bytes: [UInt8]) {
+        data.append(contentsOf: bytes)
+    }
+
     public mutating func writeU8(_ value: UInt8) {
         data.append(value)
     }
@@ -489,6 +493,87 @@ public enum CloudL2WireGuard {
         let bytes = value.utf8.count
         if bytes > Int(limit) {
             throw CloudL2WireError.overflow
+        }
+    }
+}
+
+// MARK: - Task 35：V1-inline sub-record 读写
+
+/// V2 envelope 内的 V1 sub-record 字段与 `AIWireReader` 一一对应，但**不带**
+/// schema=1 前缀；optional 标志位为 V1 风格 `u8(0/1)`，与 V2 的 `u32(0/1)` 区分。
+extension CloudL2WireReader {
+    public mutating func readV1Span() throws -> AIUtf16Span {
+        let span = AIUtf16Span(location: try readU64(), length: try readU64())
+        guard !span.location.addingReportingOverflow(span.length).overflow else { throw CloudL2WireError.field }
+        return span
+    }
+
+    public mutating func readV1Candidate() throws -> AICandidate {
+        let stableID = try readU64()
+        let baseIndex = try readU32()
+        let keySpan = try readU32()
+        let kind = try readU32()
+        let text = try readString(Int(CloudL2WireLimit.maxKeyboardCorrectionTextBytes))
+        guard let candidateKind = AICandidateKind(rawValue: kind) else { throw CloudL2WireError.tag }
+        guard stableID != 0, keySpan != 0, keySpan <= UInt32(UInt16.max) else { throw CloudL2WireError.field }
+        return AICandidate(stable_id: stableID, base_index: baseIndex, key_span: keySpan,
+                           kind: candidateKind, text: text)
+    }
+
+    public mutating func readV1Anchor() throws -> AIFullSpanAnchor {
+        let candidate = try readV1Candidate()
+        let phoneticLen = try readU32()
+        let markedRange = try readV1Span()
+        let expectedPreedit = try readString(Int(CloudL2WireLimit.maxKeyBytes))
+        let expectedCommit = try readString(Int(CloudL2WireLimit.maxKeyBytes))
+        return AIFullSpanAnchor(candidate: candidate, phonetic_len: phoneticLen,
+                                marked_range: markedRange, expected_preedit: expectedPreedit,
+                                expected_commit: expectedCommit)
+    }
+
+    public mutating func readV1Ids() throws -> [UInt64] {
+        let count = try readCount(Int(CloudL2WireLimit.maxDisplayItems), 8)
+        var ids: [UInt64] = []
+        ids.reserveCapacity(count)
+        for _ in 0..<count { ids.append(try readU64()) }
+        return ids
+    }
+
+    public mutating func readV1Order() throws -> AICandidateOrder {
+        let ids = try readV1Ids()
+        let anchor = try readV1Optional { try $0.readV1Anchor() }
+        return AICandidateOrder(ids: ids, anchor: anchor)
+    }
+
+    public mutating func readV1Snapshot() throws -> AIFullSnapshot {
+        let phonetic = try readString(Int(CloudL2WireLimit.maxKeyBytes))
+        let count = try readCount(Int(CloudL2WireLimit.maxDisplayItems), 24)
+        var candidates: [AICandidate] = []
+        candidates.reserveCapacity(count)
+        for _ in 0..<count { candidates.append(try readV1Candidate()) }
+        let anchor = try readV1Optional { try $0.readV1Anchor() }
+        return AIFullSnapshot(phonetic: phonetic, candidates: candidates, anchor: anchor)
+    }
+
+    public mutating func readV1Context() throws -> AIContextRecord {
+        let count = try readCount(64, 12)
+        var remaining = 4_096
+        var segments: [AIContextSegment] = []
+        segments.reserveCapacity(count)
+        for _ in 0..<count {
+            let id = try readU64()
+            let text = try readString(remaining)
+            remaining -= text.utf8.count
+            segments.append(AIContextSegment(segment_id: id, text: text))
+        }
+        return AIContextRecord(segments: segments)
+    }
+
+    public mutating func readV1Optional<T>(_ body: (inout CloudL2WireReader) throws -> T) throws -> T? {
+        switch try readU8() {
+        case 0: return nil
+        case 1: return try body(&self)
+        default: throw CloudL2WireError.tag
         }
     }
 }

@@ -394,6 +394,10 @@ public final class TrackBCoordinator {
                 show(record, stamp: stamp(id))
             case .hideContinuation:
                 clearContinuation()
+            case .rankRequestV2, .rankPreparedV2, .rankInstalledV2,
+                 .continuationRequestV2, .displayPreviewReadyV2:
+                // V2 发布由 Task9 owned publication 接线；边界完成前维持 L1。
+                continue
             case .rankInstalled, .localBusy, .localUnavailable, .staleDropped, .rewritePreview, .rewriteResult,
                  .applyContinuation, .applyRewrite, .rewriteRequest:
                 // 诊断或由专门入口消费的 effect：此处不产生 UI/学习/新请求副作用。

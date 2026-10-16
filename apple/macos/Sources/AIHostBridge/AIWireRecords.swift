@@ -28,6 +28,7 @@ enum AIWireLimit {
     static let eventPayload = 1_048_576
     static let resultPayload = 65_536
     static let effectPayload = 1_048_576
+    static let modelIdentityBytes = 128
     static let batchEffects = 16
 }
 

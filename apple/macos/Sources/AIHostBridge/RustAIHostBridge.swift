@@ -6,6 +6,9 @@ import RustHostBridge
 public enum AIHostBridgeError: Error, Equatable, Sendable {
     case foreignHandleEpoch
     case missingEffect
+    /// Task 35：V2 preview / finalize / select 路径在 backend 未实现时抛错。
+    /// 旧 fake backend 与未实现 V2 路径的 adapter 走协议扩展默认实现。
+    case previewUnsupported
 }
 
 /// `AIHostBridgeProtocol` 的生产实现（契约 §11.2 / §11.3）。
@@ -107,7 +110,133 @@ public final class RustAIHostBridge: AIHostBridgeProtocol {
         return nil
     }
 
-    // MARK: - Task 5：V2 选择（唯一 C 入口）
+    // MARK: - Task 35：V2 Display Preview / Finalize
+
+    public func previewDisplay(_ prepared: OwnedPreparedOrderV2,
+                               firstPageCount: UInt32,
+                               geometryRevision: UInt64,
+                               includeCorrections: Bool) throws -> OwnedDisplayPreviewV2 {
+        guard prepared.prepared_stamp.handle_epoch == handleEpoch else { throw AIHostBridgeError.foreignHandleEpoch }
+        let stamp = prepared.prepared_stamp
+        let install = OrderInstallV2(
+            prepared_request_id: stamp.identity.request_id,
+            prepared_publication_revision: stamp.identity.publication_revision,
+            geometry_revision: geometryRevision,
+            first_page_count: firstPageCount,
+            prepared: prepared.prepared
+        )
+        let event = try AIWireCodec.encode(.displayPreviewV2(
+            identity: stamp.identity,
+            preview: DisplayPreviewV2(include_corrections: includeCorrections, install: install)
+        ))
+        let now = clock()
+        return try host.withBackendTransaction { backend in
+            let batch = try AIWireCodec.decode(try backend.aiProcess(event, nowMs: now))
+            guard let effect = batch.effects.lazy.compactMap(Self.previewReady).first else {
+                throw AIHostBridgeError.missingEffect
+            }
+            guard batch.identity == stamp.identity,
+                  effect.identity == stamp.identity,
+                  effect.payload.prepared_request_id == install.prepared_request_id,
+                  effect.payload.prepared_publication_revision == install.prepared_publication_revision,
+                  effect.payload.geometry_revision == geometryRevision,
+                  effect.payload.first_page_count == firstPageCount,
+                  effect.payload.include_corrections == includeCorrections,
+                  effect.payload.preview_revision != 0 else {
+                throw AIHostBridgeError.missingEffect
+            }
+            return OwnedDisplayPreviewV2(stamp: stamp, preview: effect.payload)
+        }
+    }
+
+    public func finalizeDisplay(_ preview: OwnedDisplayPreviewV2) throws -> DisplayInstallResultV2 {
+        guard preview.stamp.handle_epoch == handleEpoch else { throw AIHostBridgeError.foreignHandleEpoch }
+        let value = preview.preview
+        // 安装（finalize_v2_with_batch）正常推进 publication_revision 到 order.display_revision
+        // （旧 display_revision = prepared_publication_revision + 1）；其它 14 个字段保持与
+        // preview.stamp.identity 严格相等。这是与 Rust 侧 installed_id 构造
+        // （`TrackBCIdentity { publication_revision: stage.order.display_revision, ..id }`）
+        // 唯一允许的差异；任何其它字段失配都按 stale 拒绝。
+        let expectedInstalledIdentity = AIIdentity(
+            session_id: preview.stamp.identity.session_id,
+            generation: preview.stamp.identity.generation,
+            request_id: preview.stamp.identity.request_id,
+            cohort_id: preview.stamp.identity.cohort_id,
+            client_token: preview.stamp.identity.client_token,
+            activation_token: preview.stamp.identity.activation_token,
+            input_epoch: preview.stamp.identity.input_epoch,
+            composition_revision: preview.stamp.identity.composition_revision,
+            context_revision: preview.stamp.identity.context_revision,
+            candidate_revision: preview.stamp.identity.candidate_revision,
+            publication_revision: value.display_revision,
+            anchor_revision: preview.stamp.identity.anchor_revision,
+            frame_generation: preview.stamp.identity.frame_generation,
+            transaction_id: preview.stamp.identity.transaction_id,
+            apply_nonce: preview.stamp.identity.apply_nonce
+        )
+        let finalize = DisplayFinalizeV2(
+            preview_revision: value.preview_revision,
+            prepared_request_id: value.prepared_request_id,
+            prepared_publication_revision: value.prepared_publication_revision,
+            geometry_revision: value.geometry_revision,
+            first_page_count: value.first_page_count
+        )
+        let event = try AIWireCodec.encode(.displayFinalizeV2(identity: preview.stamp.identity, finalize: finalize))
+        let now = clock()
+        return try host.withBackendTransaction { backend in
+            let batch = try AIWireCodec.decode(try backend.aiProcess(event, nowMs: now))
+            guard let effect = batch.effects.lazy.compactMap(Self.installedV2).first else {
+                throw AIHostBridgeError.missingEffect
+            }
+            let order = effect.payload.order
+            let previewEntries = value.candidates.map {
+                DisplayPreviewCandidate(stable_id: $0.stable_id, source: $0.source, text: $0.text)
+            }
+            let installedEntries = order.candidates.map {
+                DisplayPreviewCandidate(stable_id: $0.stableID, source: $0.source, text: $0.text)
+            }
+            guard batch.identity == expectedInstalledIdentity,
+                  effect.identity == expectedInstalledIdentity,
+                  effect.payload.receipt.prepared_request_id == value.prepared_request_id,
+                  effect.payload.receipt.publication_revision == order.displayRevision,
+                  order.displayRevision == value.display_revision,
+                  order.geometryRevision == value.geometry_revision,
+                  order.firstPageCount == value.first_page_count,
+                  order.tailSlots == value.tail_slots,
+                  previewEntries == installedEntries else {
+                throw AIHostBridgeError.missingEffect
+            }
+            let frame = try backend.setView(expectedGeneration: effect.payload.receipt.frame_generation,
+                                             start: 0, highlight: 0)
+            // Rust ABI v1 的 frame.session_id 尚未贯通 AI identity；其生命周期门禁由
+            // batch/effect identity 与 receipt generation 负责，不能将二者伪装成同一字段。
+            guard frame.generation == effect.payload.receipt.frame_generation,
+                  frame.windowStart == 0, frame.highlight == 0,
+                  frame.commit == nil, frame.error == nil else {
+                throw AIHostBridgeError.missingEffect
+            }
+            return DisplayInstallResultV2(receipt: effect.payload.receipt, order: order,
+                                          frame: frame, batch: batch)
+        }
+    }
+
+    private static func previewReady(_ effect: OwnedAIEffect) -> (identity: AIIdentity,
+                                                                   payload: DisplayPreviewReadyV2)? {
+        if case let .displayPreviewReadyV2(identity, _, _, payload) = effect {
+            return (identity, payload)
+        }
+        return nil
+    }
+
+    private static func installedV2(_ effect: OwnedAIEffect) -> (identity: AIIdentity,
+                                                                  payload: RankInstalledV2)? {
+        if case let .rankInstalledV2(identity, _, _, payload) = effect {
+            return (identity, payload)
+        }
+        return nil
+    }
+
+
 
     /// 宿主选择 L1/Correction 候选（契约 §11.2 / Task 5 brief）。
     ///

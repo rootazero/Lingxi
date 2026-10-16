@@ -9,6 +9,8 @@ public enum AIHostBridgeError: Error, Equatable, Sendable {
     /// Task 35：V2 preview / finalize / select 路径在 backend 未实现时抛错。
     /// 旧 fake backend 与未实现 V2 路径的 adapter 走协议扩展默认实现。
     case previewUnsupported
+    /// 导航计数溢出、setView 帧或完整 returned identity 未通过校验。
+    case invalidDisplayNavigation
 }
 
 /// `AIHostBridgeProtocol` 的生产实现（契约 §11.2 / §11.3）。
@@ -217,6 +219,35 @@ public final class RustAIHostBridge: AIHostBridgeProtocol {
             }
             return DisplayInstallResultV2(receipt: effect.payload.receipt, order: order,
                                           frame: frame, batch: batch)
+        }
+    }
+
+    /// Task38：setView 的帧先 owned-copy，再以 stable ID 完成 Rust pending 授权。
+    /// 中间不发布 UI、不选择、不再次 setView；任何失败由调用方负责 reset。
+    public func navigateDisplay(stamp: AIRequestStamp, start: UInt32, highlight: UInt32,
+                                stableID: UInt64, kind: AINavKind) throws -> OwnedDisplayNavigationV2 {
+        guard stamp.handle_epoch == handleEpoch else { throw AIHostBridgeError.foreignHandleEpoch }
+        let navigation = try DisplayNavigationIdentityV2(stamp.identity)
+        let now = clock()
+        return try host.withBackendTransaction { backend in
+            let frame = try backend.setView(expectedGeneration: stamp.identity.frame_generation,
+                                            start: start, highlight: highlight)
+            // ABI frame.sessionId 并不等于 AI session；仅核验本次 tuple、frame 与副作用。
+            guard frame.windowStart == start, frame.highlight == highlight,
+                  frame.generation >= stamp.identity.frame_generation,
+                  frame.commit == nil, frame.error == nil else {
+                throw AIHostBridgeError.invalidDisplayNavigation
+            }
+            let retained = navigation.identity(frameGeneration: frame.generation)
+            let event = try AIWireCodec.encode(.userNavigate(
+                identity: navigation.identity(frameGeneration: frame.generation, idle: true),
+                display_index: highlight, stable_id: stableID, navigation_kind: kind))
+            let batch = try AIWireCodec.decode(try backend.aiProcess(event, nowMs: now))
+            // run_event 成功后将完整 next 写入 last_identity，batch 头不是 idle 事件身份。
+            // cancellation effects 可以携带旧请求身份，不要求它们等于新展示身份。
+            guard batch.identity == retained else { throw AIHostBridgeError.invalidDisplayNavigation }
+            return OwnedDisplayNavigationV2(stamp: AIRequestStamp(handle_epoch: handleEpoch, identity: retained),
+                                             frame: frame, batch: batch)
         }
     }
 

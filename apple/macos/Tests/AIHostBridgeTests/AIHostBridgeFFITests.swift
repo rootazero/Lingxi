@@ -318,3 +318,149 @@ final class AIHostBridgeFFITests: XCTestCase {
         XCTAssertNil(accepted.frame.commit, "Frame 不得再携带 commit")
     }
 }
+
+// Task38：沿用本文件 makeBridge / type / input / contextIdentity，走真实 native 安装与导航。
+// 只交付本地构造的 Provider 结果；不调用模型、Cloud 或网络。
+extension AIHostBridgeFFITests {
+    func testV2MixedNavigationSameTupleThenChangedTupleSelectsDisplacedL1() throws {
+        let (_, ai, installed) = try installNavigationV2()
+        let original = AIRequestStamp(handle_epoch: 7, identity: installed.batch.identity)
+        let first = try XCTUnwrap(installed.order.candidates.first)
+        let same = try ai.navigateDisplay(stamp: original, start: 0, highlight: 0,
+                                          stableID: first.stableID, kind: .keyboard)
+        assertNavigationV2(same, previous: original)
+        XCTAssertEqual(same.frame.generation, installed.frame.generation, "同 tuple 不推进 host frame")
+        let tailIndex = UInt32(installed.order.candidates.count - 1)
+        let tail = try XCTUnwrap(installed.order.candidates.last)
+        XCTAssertEqual(tail.source, .l1, "纠错挤出的 L1 必须保留在 mixed tail")
+        let changed = try ai.navigateDisplay(stamp: same.stamp, start: tailIndex, highlight: tailIndex,
+                                             stableID: tail.stableID, kind: .accessibility)
+        assertNavigationV2(changed, previous: same.stamp)
+        XCTAssertGreaterThan(changed.frame.generation, same.frame.generation)
+        XCTAssertEqual(changed.frame.windowStart, tailIndex)
+        XCTAssertEqual(changed.frame.highlight, tailIndex)
+        XCTAssertEqual(changed.frame.candidates.map(\.text), [tail.text])
+        XCTAssertThrowsError(try ai.selectDisplayCandidate(stamp: same.stamp,
+            displayRevision: installed.order.displayRevision, geometryRevision: installed.order.geometryRevision,
+            stableID: tail.stableID), "旧 retained stamp 不得重新授权")
+        let selected = try ai.selectDisplayCandidate(stamp: changed.stamp,
+            displayRevision: installed.order.displayRevision, geometryRevision: installed.order.geometryRevision,
+            stableID: tail.stableID)
+        // tail 是 nihap 的前缀 L1（泥/ni），正常选择固定前缀而非整句上屏。
+        XCTAssertNil(selected.commit)
+        XCTAssertNil(selected.error)
+        XCTAssertEqual(selected.preedit.first { $0.kind == .committed }?.text, tail.text)
+        XCTAssertEqual(same.frame.candidates.first?.text, first.text, "后续调用不得破坏先前 owned frame")
+    }
+
+    func testV2MixedNavigationCorrectionIsSelectableAfterSameTuple() throws {
+        let (_, ai, installed) = try installNavigationV2()
+        let correction = try XCTUnwrap(installed.order.candidates.first)
+        XCTAssertEqual(correction.source, .correction)
+        let original = AIRequestStamp(handle_epoch: 7, identity: installed.batch.identity)
+        let navigated = try ai.navigateDisplay(stamp: original, start: 0, highlight: 0,
+            stableID: correction.stableID, kind: .mouse)
+        assertNavigationV2(navigated, previous: original)
+        let selected = try ai.selectDisplayCandidate(stamp: navigated.stamp,
+            displayRevision: installed.order.displayRevision, geometryRevision: installed.order.geometryRevision,
+            stableID: correction.stableID)
+        XCTAssertEqual(selected.commit, "你好")
+        XCTAssertNil(selected.error)
+        XCTAssertThrowsError(try ai.selectDisplayCandidate(stamp: navigated.stamp,
+            displayRevision: installed.order.displayRevision, geometryRevision: installed.order.geometryRevision,
+            stableID: correction.stableID), "同一选择不得 replay")
+    }
+
+    func testV2MixedNavigationRejectsWrongStableIDWithRealFFI() throws {
+        let (_, ai, installed) = try installNavigationV2()
+        XCTAssertFalse(installed.order.candidates.contains { $0.stableID == UInt64.max })
+        let original = AIRequestStamp(handle_epoch: 7, identity: installed.batch.identity)
+        XCTAssertThrowsError(try ai.navigateDisplay(stamp: original, start: 0, highlight: 0,
+            stableID: UInt64.max, kind: .keyboard)) {
+            XCTAssertEqual(($0 as? BridgeError)?.status, BridgeStatus.staleResult)
+        }
+        XCTAssertEqual(try ai.snapshot().identity, original.identity, "失败不返回新的 retained identity")
+    }
+
+    private func installNavigationV2() throws -> (RustHostBridge, RustAIHostBridge, DisplayInstallResultV2) {
+        let (host, ai) = try makeBridge(clock: { 201 })
+        try configureNavigationV2Context(host, ai)
+        let prepared = try prepareNavigationV2(host, ai)
+        XCTAssertEqual(prepared.prepared.corrections.count, 1, "必须真实安装 mixed correction")
+        let preview = try ai.previewDisplay(prepared, firstPageCount: 1,
+            geometryRevision: 30, includeCorrections: true)
+        let installed = try ai.finalizeDisplay(preview)
+        XCTAssertGreaterThan(installed.order.candidates.count, prepared.prepared.order.ids.count)
+        return (host, ai, installed)
+    }
+
+    private func configureNavigationV2Context(_ host: RustHostBridge, _ ai: RustAIHostBridge) throws {
+        _ = try ai.process(.activate(identity: base, activation_token: 4, client_token: 3, session_id: 1), now_ms: 0)
+        let config = L2ConfigV2(configRevision: 41, capabilityRevision: 17, aiEnabled: true,
+            mode: .cloud, continuationEnabled: false, tailSlots: 1, cloudPolicy: .mockOnly,
+            consentRevision: 3, cloudReady: true, localModelIdentity: nil)
+        _ = try ai.process(.configChangedV2(identity: base, config: config), now_ms: 0)
+        _ = try type(host, "ni")
+        let committed = host.process(.select(index: 0, nowMs: 1))
+        let text = try XCTUnwrap(committed?.commit)
+        let range = AIUtf16Span(location: 0, length: UInt64(text.utf16.count))
+        let proof = AICommitProof(segment_id: 1, source: .ownCommit, range: range,
+            original: text, expected_replacement_range: range)
+        _ = try ai.process(.l1Commit(identity: base, kind: .ownCommit, outcome: .success,
+            segment_id: 1, proof: proof), now_ms: 1)
+        _ = try ai.process(.contextChanged(identity: contextIdentity(revision: 1), context_revision: 1,
+            context: AIContextRecord(segments: [AIContextSegment(segment_id: 1, text: text)])), now_ms: 2)
+    }
+
+    private func prepareNavigationV2(_ host: RustHostBridge, _ ai: RustAIHostBridge) throws -> OwnedPreparedOrderV2 {
+        let frame = try type(host, "nihap")
+        let batch = try ai.process(.keyInput(identity: input(generation: 2,
+            frameGeneration: frame.generation, contextRevision: 1), key: .phoneticMutation,
+            metadata_generation: 2), now_ms: 50)
+        let wake = try XCTUnwrap(batch.effects.compactMap { effect -> (AIIdentity, UInt64, UInt64)? in
+            if case let .rankWake(id, kind, deadline, payload) = effect,
+               kind == AITimerKind.debounce.rawValue { return (id, deadline, payload.timer_token) }
+            return nil
+        }.first)
+        let fired = try ai.process(.timer(identity: wake.0, timer_kind: .debounce,
+            deadline_ms: wake.1, timer_token: wake.2), now_ms: wake.1)
+        let request = try XCTUnwrap(fired.effects.compactMap { effect -> (AIIdentity, AIRankProviderRequest)? in
+            if case let .rankRequestV2(id, _, _, value, _, witness) = effect {
+                XCTAssertEqual(witness?.originalKeys, "nihap")
+                return (id, value)
+            }
+            return nil
+        }.first)
+        // 原创样例已有 ni/hao；冻结音节表 known_ids 明定 ni=221、hao=119。
+        let correction = KeyboardCorrectionProposal(originalKeys: "nihap", correctedKeys: "nihao", text: "你好",
+            syllables: [KeyboardSyllable(value: 221), KeyboardSyllable(value: 119)],
+            edits: [KeyboardEditV2(at: 4, from: 112, to: 111)], confidenceBps: 9000)
+        let result = AIProviderResult(stamp: AIRequestStamp(handle_epoch: 7, identity: request.0),
+            status: .success, kind: .rank, error_code: 0, output: .rankWithCorrections(RankWithCorrections(
+                rank: nil, corrections: [correction], frozenRank: request.1.snapshot.candidates.map(\.stable_id))))
+        let delivered = try ai.deliver(result, now_ms: 200)
+        return try XCTUnwrap(delivered.effects.compactMap { effect -> OwnedPreparedOrderV2? in
+            if case let .rankPreparedV2(id, _, _, value) = effect {
+                return OwnedPreparedOrderV2(prepared_stamp: AIRequestStamp(handle_epoch: 7, identity: id), prepared: value)
+            }
+            return nil
+        }.first)
+    }
+
+    private func assertNavigationV2(_ actual: OwnedDisplayNavigationV2, previous: AIRequestStamp,
+                                    file: StaticString = #filePath, line: UInt = #line) {
+        let old = previous.identity
+        let expected = AIIdentity(session_id: old.session_id, generation: old.generation + 1,
+            request_id: old.request_id, cohort_id: old.cohort_id, client_token: old.client_token,
+            activation_token: old.activation_token, input_epoch: old.input_epoch + 1,
+            composition_revision: old.composition_revision, context_revision: old.context_revision,
+            candidate_revision: old.candidate_revision, publication_revision: old.publication_revision,
+            anchor_revision: old.anchor_revision, frame_generation: actual.frame.generation,
+            transaction_id: old.transaction_id, apply_nonce: old.apply_nonce)
+        XCTAssertEqual(actual.stamp, AIRequestStamp(handle_epoch: previous.handle_epoch, identity: expected),
+                       file: file, line: line)
+        XCTAssertEqual(actual.batch.identity, expected, file: file, line: line)
+        XCTAssertNil(actual.frame.commit, file: file, line: line)
+        XCTAssertNil(actual.frame.error, file: file, line: line)
+    }
+}

@@ -615,6 +615,11 @@ public protocol AIHostBridgeProtocol: AnyObject {
     // 后再 setView），返回 OWNED installed order（不是 frame L1 文本）。
     func finalizeDisplay(_ preview: OwnedDisplayPreviewV2) throws -> DisplayInstallResultV2
 
+    // Task38：同一 backend transaction 内 setView → UserNavigate → 完整 batch 校验。
+    // 即使 tuple 未变也不可跳过；失败后调用方负责 reset，不发布中间帧。
+    func navigateDisplay(stamp: AIRequestStamp, start: UInt32, highlight: UInt32,
+                         stableID: UInt64, kind: AINavKind) throws -> OwnedDisplayNavigationV2
+
     // `selectDisplayCandidate`：V2 唯一 C 选择入口（kind=24 SelectionRecordV2）。
     // 旧协议未声明，这里提升为协议能力。
     @discardableResult
@@ -639,6 +644,12 @@ public extension AIHostBridgeProtocol {
 
     func finalizeDisplay(_ preview: OwnedDisplayPreviewV2) throws -> DisplayInstallResultV2 {
         _ = preview
+        throw AIHostBridgeError.previewUnsupported
+    }
+
+    func navigateDisplay(stamp: AIRequestStamp, start: UInt32, highlight: UInt32,
+                         stableID: UInt64, kind: AINavKind) throws -> OwnedDisplayNavigationV2 {
+        _ = stamp; _ = start; _ = highlight; _ = stableID; _ = kind
         throw AIHostBridgeError.previewUnsupported
     }
 

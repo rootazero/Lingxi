@@ -367,10 +367,7 @@ public final class CandidatePanelController {
         lastViewport = trimmed
         listView.viewport = trimmed
         if let visible = lastVisible {
-            let narrowed = VisibleCandidateSnapshot(activation: visible.activation, handleIdentity: visible.handleIdentity,
-                generation: visible.generation, candidateRevision: visible.candidateRevision,
-                layoutRevision: visible.layoutRevision, absoluteIndices: items.map(\.absoluteIndex),
-                highlight: visible.highlight)
+            let narrowed = visible.narrowed(to: items.map(\.absoluteIndex), highlight: visible.highlight)
             lastVisible = narrowed
             listView.visibleSnapshot = narrowed
         }
@@ -456,7 +453,7 @@ public final class CandidatePanelController {
     /// （AX press 路径）。仅主线程调用。
     @discardableResult
     func dispatchSelection(_ payload: CandidateSelectionPayload) -> Bool {
-        guard lastVisible?.payload(forAbsolute: payload.absoluteIndex) == payload else { return false }
+        guard lastVisible?.accepts(payload) == true else { return false }
         onSelect?(payload)
         return true
     }
@@ -557,6 +554,25 @@ final class CandidateListView: NSView {
     var onToggleRequest: (@MainActor () -> Void)?
 
     override var isFlipped: Bool { true }
+
+    /// 只在当前帧显式含 correction source 时预留 leading；续写视图不使用本入口。
+    var reservesCorrectionLeading: Bool {
+        guard let visibleSnapshot, let snapshot,
+              visibleSnapshot.generation == snapshot.generation else { return false }
+        return visibleSnapshot.containsCorrections
+    }
+
+    func showsCorrectionAccent(for absolute: UInt32) -> Bool {
+        reservesCorrectionLeading && visibleSnapshot?.isCorrection(absoluteIndex: absolute) == true
+    }
+
+    func correctionGeometry(for cell: CandidateCell, column: NumberColumn? = nil) -> CorrectionAccent.Geometry {
+        let width = column?.width ?? snapshot.map { resolveNumberColumn(for: $0).width } ?? 0
+        return CorrectionAccent.geometry(cell: cell.frame, numberColumn: CGFloat(width),
+            pointSize: theme.candidateFont.pointSize,
+            textHeight: ceil(theme.candidateFont.ascender - theme.candidateFont.descender),
+            baselineLift: Self.textBaselineLift, reserveLeading: reservesCorrectionLeading)
+    }
 
     // MARK: 尺寸
 
@@ -680,7 +696,8 @@ final class CandidateListView: NSView {
                     fontSize: fontSize,
                     numberMetrics: metrics
                 ) ?? (metrics.columnWidth + Double(textWidth(candidate.text, font: theme.candidateFont)))
-                return CandidateLayoutItem(absoluteIndex: absolute, text: candidate.text, width: width)
+                let leading = reservesCorrectionLeading ? Double(CorrectionAccent.textLeadingOffset(for: theme.candidateFont.pointSize)) : 0
+                return CandidateLayoutItem(absoluteIndex: absolute, text: candidate.text, width: width + leading)
             }
         }
         // 旧路径（L1 兜底）：整批同一列宽（resolveNumberColumn 已一次算好）。
@@ -688,7 +705,8 @@ final class CandidateListView: NSView {
             let absolute = snapshot.windowStart &+ UInt32(offset)
             let textWidth = Double(textWidth(candidate.text, font: theme.candidateFont))
             let width = CandidateNumberColumn.cellWidth(textWidth: textWidth, numberColumn: column.width)
-            return CandidateLayoutItem(absoluteIndex: absolute, text: candidate.text, width: width)
+            let leading = reservesCorrectionLeading ? Double(CorrectionAccent.textLeadingOffset(for: theme.candidateFont.pointSize)) : 0
+            return CandidateLayoutItem(absoluteIndex: absolute, text: candidate.text, width: width + leading)
         }
     }
 
@@ -727,7 +745,6 @@ final class CandidateListView: NSView {
         guard let snapshot, !snapshot.candidates.isEmpty else { return }
         let column = resolveNumberColumn(for: snapshot)
         let layout = layout(for: snapshot, column: column)
-        let numberColumn = CGFloat(column.width)
         let grid = layout.footer != nil
         if grid {
             drawDividers(layout.dividers)
@@ -749,14 +766,11 @@ final class CandidateListView: NSView {
                     color: selected ? theme.selectedTextColor : theme.numberColor
                 )
             }
-            let textHeight = ceil(theme.candidateFont.ascender - theme.candidateFont.descender)
-            let textRect = NSRect(
-                x: cell.frame.minX + numberColumn,
-                y: cell.frame.midY - textHeight / 2 - Self.textBaselineLift,
-                width: max(cell.frame.width - numberColumn, 0),
-                height: textHeight
-            )
-            drawTruncated(text(for: cell.absoluteIndex), in: textRect,
+            let geometry = correctionGeometry(for: cell, column: column)
+            if showsCorrectionAccent(for: cell.absoluteIndex), let rect = geometry.symbolRect {
+                CorrectionAccent.draw(in: rect, isSelected: selected, selectedForeground: theme.selectedTextColor)
+            }
+            drawTruncated(text(for: cell.absoluteIndex), in: geometry.textRect,
                           color: selected ? theme.selectedTextColor : theme.textColor)
         }
         // 收起态：竖分隔 + chevron；展开态没有可见收起控件（N4 观测），control 帧只服务 AX。
@@ -808,11 +822,42 @@ final class CandidateListView: NSView {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    private var pressedCandidate: CandidateSelectionPayload?
+
     override func mouseDown(with event: NSEvent) {
-        handleClick(at: convert(event.locationInWindow, from: nil))
+        beginPointerSelection(at: convert(event.locationInWindow, from: nil))
     }
 
-    /// mouseDown 的纯分派（测试可直接调用）：候选 → onSelect；chevron → toggle；其它忽略。
+    override func mouseUp(with event: NSEvent) {
+        _ = endPointerSelection(at: convert(event.locationInWindow, from: nil))
+    }
+
+    /// 按下只捕获当帧 identity；替换后相同位置的 mouse-up 不能选择新词。
+    func beginPointerSelection(at point: CGPoint) {
+        pressedCandidate = nil
+        guard let layout = currentLayout() else { return }
+        switch layout.hit(at: point) {
+        case let .candidate(cell):
+            pressedCandidate = visibleSnapshot?.payload(forAbsolute: cell.absoluteIndex)
+        case .toggle:
+            handleClick(at: point)
+        case .footer, .none:
+            break
+        }
+    }
+
+    @discardableResult
+    func endPointerSelection(at point: CGPoint) -> Bool {
+        defer { pressedCandidate = nil }
+        guard let payload = pressedCandidate, let visible = visibleSnapshot, visible.accepts(payload),
+              let layout = currentLayout(), case let .candidate(cell) = layout.hit(at: point),
+              visible.payload(forAbsolute: cell.absoluteIndex) == payload else { return false }
+        if let panel { return panel.dispatchSelection(payload) }
+        onSelect?(payload)
+        return true
+    }
+
+    /// 完整点击的兼容测试入口：候选 → onSelect；chevron → toggle；其它忽略。
     func handleClick(at point: CGPoint) {
         guard let layout = currentLayout() else { return }
         switch layout.hit(at: point) {
@@ -820,7 +865,7 @@ final class CandidateListView: NSView {
             // 优先从可见集合派生 payload（Task 8）；无 `visibleSnapshot` 按 stale 处理。
             if let visible = visibleSnapshot,
                let payload = visible.payload(forAbsolute: cell.absoluteIndex) {
-                onSelect?(payload)
+                if let panel { _ = panel.dispatchSelection(payload) } else { onSelect?(payload) }
             }
         case .toggle:
             // toggle 永不发布候选；有控制器时经同一 token 闸门，与 AX press 共用。
@@ -933,8 +978,8 @@ final class CandidateListView: NSView {
     /// 编号仅顶行存在；无编号时 AX 标签只读正文。
     private func accessibilityLabel(for absolute: UInt32, layout: CandidatePanelLayout) -> String {
         let text = text(for: absolute)
-        guard let number = layout.numberLabel(forAbsolute: absolute) else { return text }
-        return "\(number) \(text)"
+        let label = layout.numberLabel(forAbsolute: absolute).map { "\($0) \(text)" } ?? text
+        return showsCorrectionAccent(for: absolute) ? "\(label) AI 纠错候选" : label
     }
 
     func screenRect(for rect: CGRect) -> CGRect {

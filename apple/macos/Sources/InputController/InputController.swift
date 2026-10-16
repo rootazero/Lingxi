@@ -487,11 +487,14 @@ public final class InputController: IMKInputController {
                   payload.candidateRevision == lastAppliedCandidateRevision,
                   payload.layoutRevision == lastAppliedLayoutRevision,
                   let visible,
-                  visible.payload(forAbsolute: payload.absoluteIndex) == payload else {
+                  visible.accepts(payload) else {
                 // stale / 不可见 / 越界：消费但不写客户端。
                 return nil
             }
-            // --- 唯一 bridge.process 调用点 ---
+            // V2 publication 尚未接入：拒绝 AI 载荷，绝不能把 display index 交给旧 base Select。
+            // 后续只能在 owned publication 的 stamp 校验后调用 selectDisplayCandidate。
+            guard !visible.isAIActive, payload.displayRevision == 0, payload.stableID == nil else { return nil }
+            // --- 唯一 L1 bridge.process 调用点 ---
             guard let frame = bridge?.process(.select(index: payload.absoluteIndex, nowMs: nowMs)) else {
                 return nil
             }
@@ -913,6 +916,25 @@ public final class InputController: IMKInputController {
         nowMs: UInt64,
         client: (any IMKTextInput)?
     ) -> Bool {
+        // AI 帧的 Space / Enter / 显式选择与鼠标、AX、数字共用同一可见身份。
+        // 当前无 V2 publication producer，selectCandidate 会安全拒绝，不能回落到 base index。
+        switch semantic {
+        case .space, .enter, .select:
+            let panel = self.panel
+            let visible = MainActor.assumeIsolated { panel.visibleSnapshot }
+            if let visible, visible.isAIActive {
+                let payload: CandidateSelectionPayload?
+                if case let .select(index, _) = semantic {
+                    payload = visible.payload(forAbsolute: index)
+                } else {
+                    payload = visible.payload(forHighlight: visible.highlight)
+                }
+                if let payload { return selectCandidate(payload: payload) }
+                return true
+            }
+        default:
+            break
+        }
         // 只有 status OK 且帧级无错误才可能消费（§6.3）。可恢复错误先复位，
         // 然后按「未消费」处理，把按键交还应用。
         let frame = hostContext.sync { () -> FrameSnapshot? in

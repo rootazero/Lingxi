@@ -83,6 +83,9 @@ fn versioned_args(value: &ai::TrackBEffectV2, stamp: ai::TrackBCIdentity) -> (u6
         ai::TrackBEffectV2::RankInstalled(p) => {
             (p.order.candidates.len() as u64, p.order.display_revision)
         }
+        ai::TrackBEffectV2::DisplayPreviewReady(p) => {
+            (p.candidates.len() as u64, p.preview_revision)
+        }
     }
 }
 

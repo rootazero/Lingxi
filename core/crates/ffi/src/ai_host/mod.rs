@@ -40,6 +40,7 @@ pub(crate) struct AiHostState {
     prebuilt_v2: bool,
     published_v2: Option<TrackBCIdentity>,
     frozen_v2: Option<ai::FullSnapshot>,
+    next_preview_revision: Option<u64>,
     /// 每个 handle 唯一 Arc；staging 不可跨 host 复用，也不依赖裸地址复用。
     preview_owner: std::sync::Arc<()>,
     staged_v2: Option<versioned::DisplayPreviewV2>,
@@ -66,6 +67,7 @@ impl AiHostState {
             prebuilt_v2: false,
             published_v2: None,
             frozen_v2: None,
+            next_preview_revision: Some(1),
             preview_owner: std::sync::Arc::new(()),
             staged_v2: None,
         }
@@ -85,7 +87,12 @@ impl AiHostState {
             .and_then(|value| value.checked_add(1));
     }
 
-    /// Track A 只翻有效位；有界 owned staging 在下次 preview/finalize 或销毁时回收。
+    pub(crate) fn allocate_preview_revision(&mut self) -> Option<u64> {
+        let revision = self.next_preview_revision?;
+        self.next_preview_revision = revision.checked_add(1);
+        Some(revision)
+    }
+
     pub(crate) fn invalidate_v2_preview(&mut self) {
         if let Some(stage) = self.staged_v2.as_mut() {
             stage.invalidate();

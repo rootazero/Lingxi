@@ -51,6 +51,10 @@ pub(super) fn process(
             finalize_v2(inner, id, &install, &order, now)?;
             Ok(vec![])
         }
+        TrackBEventV2::DisplayFinalize(finalize) => {
+            finalize_v2_staged(inner, id, finalize, now)?;
+            Ok(vec![])
+        }
         _ => Err(LxStatus::InvalidArgument),
     }
 }
@@ -67,6 +71,8 @@ pub(crate) struct DisplayPreviewV2 {
     owner: Arc<()>,
     identity: TrackBCIdentity,
     config: ai::L2ConfigV2,
+    include_corrections: bool,
+    preview_revision: u64,
     install: OrderInstallV2,
     order: ai::DisplayOrderV2,
     additions: Additions,
@@ -85,12 +91,14 @@ impl DisplayPreviewV2 {
         id: TrackBCIdentity,
         install: &OrderInstallV2,
         config: &ai::L2ConfigV2,
+        include_corrections: bool,
     ) -> bool {
         self.valid
             && Arc::ptr_eq(&self.owner, &inner.ai.preview_owner)
             && self.identity == id
             && &self.config == config
             && self.install.prepared == install.prepared
+            && self.include_corrections == include_corrections
     }
 
     fn validate(
@@ -101,7 +109,7 @@ impl DisplayPreviewV2 {
         order: &ai::DisplayOrderV2,
         now: u64,
     ) -> Result<(), LxStatus> {
-        if !self.matches_source(inner, id, install, &self.config)
+        if !self.matches_source(inner, id, install, &self.config, self.include_corrections)
             || &self.install != install
             || &self.order != order
             || inner.ai.runtime.track_b_v2_config() != Some(&self.config)
@@ -161,6 +169,16 @@ pub(crate) fn preview_v2(
     install: &OrderInstallV2,
     now: u64,
 ) -> Result<ai::DisplayOrderV2, LxStatus> {
+    preview_v2_with_policy(inner, id, install, true, now)
+}
+
+pub(crate) fn preview_v2_with_policy(
+    inner: &mut LxHostInner,
+    id: TrackBCIdentity,
+    install: &OrderInstallV2,
+    include_corrections: bool,
+    now: u64,
+) -> Result<ai::DisplayOrderV2, LxStatus> {
     let previous = inner.ai.staged_v2.take();
     if !fresh(inner, id, install, now) {
         return Err(LxStatus::StaleResult);
@@ -177,12 +195,16 @@ pub(crate) fn preview_v2(
         .ok_or(LxStatus::StaleResult)?;
     let l1 = inner.prepare_v2_l1(&bases).ok_or(LxStatus::StaleResult)?;
     let additions = match previous {
-        Some(stage) if stage.matches_source(inner, id, install, &config) => {
+        Some(stage) if stage.matches_source(inner, id, install, &config, include_corrections) => {
             if now < stage.now_ms || install.geometry_revision < stage.install.geometry_revision {
                 return Err(LxStatus::StaleResult);
             }
             stage.additions
         }
+        _ if !include_corrections => Additions {
+            candidates: vec![],
+            prepared: vec![],
+        },
         _ => prepare_additions(
             inner,
             &sorted_proposals(&install.prepared.corrections),
@@ -196,6 +218,11 @@ pub(crate) fn preview_v2(
         owner: inner.ai.preview_owner.clone(),
         identity: id,
         config,
+        include_corrections,
+        preview_revision: inner
+            .ai
+            .allocate_preview_revision()
+            .ok_or(LxStatus::StaleResult)?,
         install: install.clone(),
         order: order.clone(),
         additions,
@@ -203,6 +230,64 @@ pub(crate) fn preview_v2(
         l1,
     });
     Ok(order)
+}
+
+pub(crate) fn preview_ready(
+    inner: &LxHostInner,
+    install: &OrderInstallV2,
+    order: &ai::DisplayOrderV2,
+    include_corrections: bool,
+) -> Result<ai::DisplayPreviewReadyV2, LxStatus> {
+    let stage = inner.ai.staged_v2.as_ref().ok_or(LxStatus::StaleResult)?;
+    if stage.install != *install
+        || stage.order != *order
+        || stage.include_corrections != include_corrections
+    {
+        return Err(LxStatus::StaleResult);
+    }
+    let candidates = order
+        .candidates
+        .iter()
+        .map(|c| ai::DisplayPreviewCandidateV2 {
+            stable_id: c.stable_id,
+            source: c.source,
+            text: c.text.clone(),
+        })
+        .collect();
+    let value = ai::DisplayPreviewReadyV2 {
+        preview_revision: stage.preview_revision,
+        prepared_request_id: install.prepared_request_id,
+        prepared_publication_revision: install.prepared_publication_revision,
+        display_revision: order.display_revision,
+        geometry_revision: order.geometry_revision,
+        first_page_count: order.first_page_count,
+        tail_slots: order.tail_slots,
+        include_corrections,
+        candidates,
+    };
+    value.validate().map_err(|_| LxStatus::Internal)?;
+    Ok(value)
+}
+
+pub(crate) fn finalize_v2_staged(
+    inner: &mut LxHostInner,
+    id: TrackBCIdentity,
+    finalize: ai::DisplayFinalizeV2,
+    now: u64,
+) -> Result<(), LxStatus> {
+    finalize.validate().map_err(|_| LxStatus::InvalidArgument)?;
+    let stage = inner.ai.staged_v2.as_ref().ok_or(LxStatus::StaleResult)?;
+    if stage.preview_revision != finalize.preview_revision
+        || stage.install.prepared_request_id != finalize.prepared_request_id
+        || stage.install.prepared_publication_revision != finalize.prepared_publication_revision
+        || stage.install.geometry_revision != finalize.geometry_revision
+        || stage.install.first_page_count != finalize.first_page_count
+    {
+        return Err(LxStatus::StaleResult);
+    }
+    let install = stage.install.clone();
+    let order = stage.order.clone();
+    finalize_v2_with_batch(inner, id, &install, &order, now, prepared_batch)
 }
 
 /// 只接受最新 preview 的完整输入与完整输出；任何失败只撤 staging，不动旧 view/prepared。

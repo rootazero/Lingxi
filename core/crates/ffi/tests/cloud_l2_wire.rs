@@ -44,6 +44,18 @@ fn event_cases() -> Vec<Case> {
             encoded: encode_selection_v2(&selection()).unwrap(),
             decode: |b| decode_selection_v2(identity(), b).map(drop),
         },
+        Case {
+            tag: 25,
+            golden: preview_bytes(),
+            encoded: encode_display_preview_v2(&preview()).unwrap(),
+            decode: |b| decode_display_preview_v2(b).map(drop),
+        },
+        Case {
+            tag: 26,
+            golden: finalize_bytes(),
+            encoded: encode_display_finalize_v2(&finalize()).unwrap(),
+            decode: |b| decode_display_finalize_v2(b).map(drop),
+        },
     ]
 }
 fn effect_cases() -> Vec<Case> {
@@ -71,6 +83,12 @@ fn effect_cases() -> Vec<Case> {
             golden: continuation_bytes(),
             encoded: encode_continuation_request_v2(&continuation_request()).unwrap(),
             decode: |b| decode_continuation_request_v2(b).map(drop),
+        },
+        Case {
+            tag: 20,
+            golden: preview_ready_bytes(),
+            encoded: encode_display_preview_ready_v2(&preview_ready()).unwrap(),
+            decode: |b| decode_display_preview_ready_v2(b).map(drop),
         },
         Case {
             tag: 4,
@@ -111,6 +129,18 @@ fn every_v2_record_matches_independent_golden_and_decodes_it() {
         decode_continuation_request_v2(&continuation_bytes()).unwrap(),
         continuation_request()
     );
+    assert_eq!(
+        decode_display_preview_v2(&preview_bytes()).unwrap(),
+        preview()
+    );
+    assert_eq!(
+        decode_display_finalize_v2(&finalize_bytes()).unwrap(),
+        finalize()
+    );
+    assert_eq!(
+        decode_display_preview_ready_v2(&preview_ready_bytes()).unwrap(),
+        preview_ready()
+    );
     assert_eq!(decode_rank_with_corrections(&rank_bytes()).unwrap(), rank());
 }
 #[test]
@@ -134,18 +164,43 @@ fn every_tag_rejects_every_truncation_wrong_schema_tag_and_trailing() {
     }
 }
 #[test]
+fn preview_ready_rejects_page_overflow_and_rank_only_correction() {
+    let valid = preview_ready();
+    let bytes = preview_ready_bytes();
+    let mut invalid_page = valid.clone();
+    invalid_page.first_page_count = valid.candidates.len() as u32 + 1;
+    assert!(encode_display_preview_ready_v2(&invalid_page).is_err());
+    let mut invalid_bytes = bytes.clone();
+    invalid_bytes[48..52].copy_from_slice(&d(invalid_page.first_page_count));
+    assert!(decode_display_preview_ready_v2(&invalid_bytes).is_err());
+
+    let mut rank_only = valid;
+    rank_only.include_corrections = false;
+    rank_only.candidates[0].source = DisplaySource::Correction;
+    assert!(encode_display_preview_ready_v2(&rank_only).is_err());
+    let mut invalid_bytes = bytes;
+    invalid_bytes[56..60].copy_from_slice(&d(0));
+    invalid_bytes[72..76].copy_from_slice(&d(1));
+    assert!(decode_display_preview_ready_v2(&invalid_bytes).is_err());
+}
+
+#[test]
 fn event_effect_dispatch_preserves_wire_tag_and_identity() {
     let events = [
         TrackBEventV2::ConfigChanged(config()),
         TrackBEventV2::CandidateChanged(change()),
         TrackBEventV2::OrderInstall(order_install()),
         TrackBEventV2::SelectCandidate(selection()),
+        TrackBEventV2::DisplayPreview(preview()),
+        TrackBEventV2::DisplayFinalize(finalize()),
     ];
     let goldens = [
         config_bytes(),
         change_bytes(),
         order_install_bytes(),
         selection_bytes(),
+        preview_bytes(),
+        finalize_bytes(),
     ];
     for (v, bytes) in events.iter().zip(goldens) {
         assert_eq!(encode_track_b_event_v2(v).unwrap(), bytes);
@@ -159,18 +214,77 @@ fn event_effect_dispatch_preserves_wire_tag_and_identity() {
         TrackBEffectV2::RankPrepared(prepared()),
         TrackBEffectV2::RankInstalled(installed()),
         TrackBEffectV2::ContinuationRequest(continuation_request()),
+        TrackBEffectV2::DisplayPreviewReady(preview_ready()),
     ];
     let goldens = [
         rank_request_bytes(),
         head(17, prepared_body()),
         installed_bytes(),
         continuation_bytes(),
+        preview_ready_bytes(),
     ];
     for (v, bytes) in effects.iter().zip(goldens) {
         assert_eq!(encode_track_b_effect_v2(v).unwrap(), bytes);
         assert_eq!(decode_track_b_effect_v2(v.wire_tag(), &bytes).unwrap(), *v);
     }
 }
+#[test]
+fn preview_wire_rejects_malformed_bool_and_ready_rejects_duplicate_stable_ids() {
+    let mut preview = preview_bytes();
+    preview[8..12].copy_from_slice(&d(2));
+    assert!(decode_display_preview_v2(&preview).is_err());
+
+    let duplicate = vec![
+        DisplayPreviewCandidateV2 {
+            stable_id: 21,
+            source: DisplaySource::L1,
+            text: "a".into(),
+        },
+        DisplayPreviewCandidateV2 {
+            stable_id: 21,
+            source: DisplaySource::Correction,
+            text: "b".into(),
+        },
+    ];
+    let bytes = preview_ready_bytes_for(&duplicate);
+    assert!(decode_display_preview_ready_v2(&bytes).is_err());
+}
+
+#[test]
+fn preview_ready_accepts_minimum_entries_for_one_four_and_longer_utf8() {
+    for (stable_id, text, expected_entry_bytes) in [(31, "a", 20), (32, "😀", 20), (33, "你好", 24)]
+    {
+        let candidate = [DisplayPreviewCandidateV2 {
+            stable_id,
+            source: DisplaySource::L1,
+            text: text.into(),
+        }];
+        let entry = preview_ready_entry_bytes(stable_id, DisplaySource::L1, text);
+        assert_eq!(entry.len(), expected_entry_bytes);
+        let bytes = preview_ready_bytes_for(&candidate);
+        assert_eq!(
+            decode_display_preview_ready_v2(&bytes).unwrap().candidates,
+            candidate
+        );
+    }
+}
+
+#[test]
+fn preview_ready_rejects_zero_and_over_capacity_counts() {
+    for count in [0, 515] {
+        let mut bytes = preview_ready_bytes_for(&[DisplayPreviewCandidateV2 {
+            stable_id: 31,
+            source: DisplaySource::L1,
+            text: "a".into(),
+        }]);
+        bytes[60..64].copy_from_slice(&d(count));
+        assert!(
+            decode_display_preview_ready_v2(&bytes).is_err(),
+            "count {count}"
+        );
+    }
+}
+
 #[test]
 fn result_kind_four_is_logical_rank_and_all_status_layouts_are_frozen() {
     let bytes = rank_bytes();

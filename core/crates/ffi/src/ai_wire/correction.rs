@@ -6,7 +6,8 @@ use super::{
 };
 use crate::ai_abi::{LxAiEvent, LxAiResult};
 use ai::{
-    CandidateChangedV2, ContinuationRequestV2, L2ConfigV2, OrderInstallV2, RankInstalledV2,
+    CandidateChangedV2, ContinuationRequestV2, DisplayFinalizeV2, DisplayPreviewCandidateV2,
+    DisplayPreviewReadyV2, DisplayPreviewV2, L2ConfigV2, OrderInstallV2, RankInstalledV2,
     RankPreparedV2, RankRequestV2, RankWithCorrections, SelectionRecordV2, TrackBCError,
     TrackBCIdentity, TrackBCKind, TrackBCPhysicalStatus, TrackBCProviderOutput,
     TrackBCProviderResult,
@@ -16,11 +17,133 @@ pub const CONFIG_CHANGED_V2: u32 = 21;
 pub const CANDIDATE_CHANGED_V2: u32 = 22;
 pub const ORDER_INSTALL_V2: u32 = 23;
 pub const SELECT_CANDIDATE_V2: u32 = 24;
+pub const DISPLAY_PREVIEW_V2: u32 = 25;
+pub const DISPLAY_FINALIZE_V2: u32 = 26;
 pub const RANK_REQUEST_V2: u32 = 16;
 pub const RANK_PREPARED_V2: u32 = 17;
 pub const RANK_INSTALLED_V2: u32 = 18;
 pub const CONTINUATION_REQUEST_V2: u32 = 19;
+pub const DISPLAY_PREVIEW_READY_V2: u32 = 20;
 pub const RANK_WITH_CORRECTIONS_V2: u32 = 4;
+
+pub fn encode_display_preview_v2(value: &DisplayPreviewV2) -> Result<Vec<u8>, WireError> {
+    value.validate()?;
+    encode_v2(ai::TRACK_BC_INPUT_BYTES, DISPLAY_PREVIEW_V2, |w| {
+        w.u32(u32::from(value.include_corrections))?;
+        write_order_install_body(w, &value.install)
+    })
+}
+pub fn decode_display_preview_v2(bytes: &[u8]) -> Result<DisplayPreviewV2, WireError> {
+    let mut r = Reader::v2(bytes, DISPLAY_PREVIEW_V2, ai::TRACK_BC_INPUT_BYTES)?;
+    let value = DisplayPreviewV2 {
+        include_corrections: r.bool_v2()?,
+        install: read_order_install_body(&mut r)?,
+    };
+    value.validate()?;
+    r.finish()?;
+    Ok(value)
+}
+pub fn encode_display_finalize_v2(value: &DisplayFinalizeV2) -> Result<Vec<u8>, WireError> {
+    value.validate()?;
+    encode_v2(ai::TRACK_BC_INPUT_BYTES, DISPLAY_FINALIZE_V2, |w| {
+        w.u64(value.preview_revision)?;
+        w.u64(value.prepared_request_id)?;
+        w.u64(value.prepared_publication_revision)?;
+        w.u64(value.geometry_revision)?;
+        w.u32(value.first_page_count)
+    })
+}
+pub fn decode_display_finalize_v2(bytes: &[u8]) -> Result<DisplayFinalizeV2, WireError> {
+    let mut r = Reader::v2(bytes, DISPLAY_FINALIZE_V2, ai::TRACK_BC_INPUT_BYTES)?;
+    let value = DisplayFinalizeV2 {
+        preview_revision: r.u64()?,
+        prepared_request_id: r.u64()?,
+        prepared_publication_revision: r.u64()?,
+        geometry_revision: r.u64()?,
+        first_page_count: r.u32()?,
+    };
+    value.validate()?;
+    r.finish()?;
+    Ok(value)
+}
+
+fn write_order_install_body(w: &mut Writer, value: &OrderInstallV2) -> Result<(), WireError> {
+    w.u64(value.prepared_request_id)?;
+    w.u64(value.prepared_publication_revision)?;
+    w.u64(value.geometry_revision)?;
+    w.u32(value.first_page_count)?;
+    w.order(&value.prepared.order)?;
+    w.proposals_v2(&value.prepared.corrections)
+}
+fn read_order_install_body(r: &mut Reader<'_>) -> Result<OrderInstallV2, WireError> {
+    Ok(OrderInstallV2 {
+        prepared_request_id: r.u64()?,
+        prepared_publication_revision: r.u64()?,
+        geometry_revision: r.u64()?,
+        first_page_count: r.u32()?,
+        prepared: RankPreparedV2 {
+            order: r.order()?,
+            corrections: r.proposals_v2()?,
+        },
+    })
+}
+
+pub fn encode_display_preview_ready_v2(
+    value: &DisplayPreviewReadyV2,
+) -> Result<Vec<u8>, WireError> {
+    value.validate()?;
+    encode_v2(ai::TRACK_BC_EFFECT_BYTES, DISPLAY_PREVIEW_READY_V2, |w| {
+        w.u64(value.preview_revision)?;
+        w.u64(value.prepared_request_id)?;
+        w.u64(value.prepared_publication_revision)?;
+        w.u64(value.display_revision)?;
+        w.u64(value.geometry_revision)?;
+        w.u32(value.first_page_count)?;
+        w.u32(value.tail_slots)?;
+        w.u32(u32::from(value.include_corrections))?;
+        w.count(value.candidates.len())?;
+        for c in &value.candidates {
+            w.u64(c.stable_id)?;
+            w.u32(c.source.wire_value())?;
+            w.string(&c.text)?;
+        }
+        Ok(())
+    })
+}
+pub fn decode_display_preview_ready_v2(bytes: &[u8]) -> Result<DisplayPreviewReadyV2, WireError> {
+    let mut r = Reader::v2(bytes, DISPLAY_PREVIEW_READY_V2, ai::TRACK_BC_EFFECT_BYTES)?;
+    let preview_revision = r.u64()?;
+    let prepared_request_id = r.u64()?;
+    let prepared_publication_revision = r.u64()?;
+    let display_revision = r.u64()?;
+    let geometry_revision = r.u64()?;
+    let first_page_count = r.u32()?;
+    let tail_slots = r.u32()?;
+    let include_corrections = r.bool_v2()?;
+    let count = r.count(514, 20)?;
+    let mut candidates = Vec::with_capacity(count);
+    for _ in 0..count {
+        candidates.push(DisplayPreviewCandidateV2 {
+            stable_id: r.u64()?,
+            source: r.enumeration(ai::DisplaySource::from_wire)?,
+            text: r.string(1024)?,
+        });
+    }
+    let value = DisplayPreviewReadyV2 {
+        preview_revision,
+        prepared_request_id,
+        prepared_publication_revision,
+        display_revision,
+        geometry_revision,
+        first_page_count,
+        tail_slots,
+        include_corrections,
+        candidates,
+    };
+    value.validate()?;
+    r.finish()?;
+    Ok(value)
+}
 
 pub fn encode_config_changed_v2(value: &L2ConfigV2) -> Result<Vec<u8>, WireError> {
     value.validate()?;

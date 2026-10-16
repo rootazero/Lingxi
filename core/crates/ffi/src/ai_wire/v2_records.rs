@@ -47,7 +47,7 @@ impl Reader<'_> {
         value.validate()?;
         Ok(value)
     }
-    fn bool_v2(&mut self) -> Result<bool, WireError> {
+    pub(super) fn bool_v2(&mut self) -> Result<bool, WireError> {
         match self.u32()? {
             0 => Ok(false),
             1 => Ok(true),

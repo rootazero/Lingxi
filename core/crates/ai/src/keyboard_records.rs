@@ -1,8 +1,8 @@
 //! B v2 新记录；复用旧嵌套 DTO，不提前实现 Scheduler 状态流。
 use crate::{
     CandidateChangedRecord, CandidateOrder, ContinuationProviderRequest, DisplayOrderV2,
-    InstallReceipt, KeyboardCorrectionProposal, KeyboardWitness, L2ProviderMode, ModelIdentity,
-    RankProviderRequest, TrackBCError,
+    DisplaySource, InstallReceipt, KeyboardCorrectionProposal, KeyboardWitness, L2ProviderMode,
+    ModelIdentity, RankProviderRequest, TrackBCError,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,6 +117,91 @@ impl OrderInstallV2 {
         Ok(())
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DisplayPreviewV2 {
+    pub include_corrections: bool,
+    pub install: OrderInstallV2,
+}
+impl DisplayPreviewV2 {
+    pub fn validate(&self) -> Result<(), TrackBCError> {
+        self.install.validate()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DisplayFinalizeV2 {
+    pub preview_revision: u64,
+    pub prepared_request_id: u64,
+    pub prepared_publication_revision: u64,
+    pub geometry_revision: u64,
+    pub first_page_count: u32,
+}
+impl DisplayFinalizeV2 {
+    pub fn validate(&self) -> Result<(), TrackBCError> {
+        if self.preview_revision == 0
+            || self.prepared_request_id == 0
+            || self.prepared_publication_revision == 0
+            || self.geometry_revision == 0
+            || self.first_page_count == 0
+        {
+            return Err(TrackBCError::Field);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DisplayPreviewCandidateV2 {
+    pub stable_id: u64,
+    pub source: DisplaySource,
+    pub text: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DisplayPreviewReadyV2 {
+    pub preview_revision: u64,
+    pub prepared_request_id: u64,
+    pub prepared_publication_revision: u64,
+    pub display_revision: u64,
+    pub geometry_revision: u64,
+    pub first_page_count: u32,
+    pub tail_slots: u32,
+    pub include_corrections: bool,
+    pub candidates: Vec<DisplayPreviewCandidateV2>,
+}
+impl DisplayPreviewReadyV2 {
+    pub fn validate(&self) -> Result<(), TrackBCError> {
+        if self.preview_revision == 0
+            || self.prepared_request_id == 0
+            || self.prepared_publication_revision == 0
+            || self.display_revision == 0
+            || self.geometry_revision == 0
+            || self.first_page_count == 0
+            || !(1..=2).contains(&self.tail_slots)
+            || self.candidates.is_empty()
+            || self.first_page_count as usize > self.candidates.len()
+            || self.candidates.len() > crate::keyboard_correction::MAX_DISPLAY_ITEMS
+        {
+            return Err(TrackBCError::Field);
+        }
+        for (index, c) in self.candidates.iter().enumerate() {
+            if c.stable_id == 0
+                || c.text.is_empty()
+                || c.text.len() > 1024
+                || c.text.as_bytes().contains(&0)
+                || c.source.wire_value() > 1
+                || (!self.include_corrections && c.source == DisplaySource::Correction)
+                || self.candidates[..index]
+                    .iter()
+                    .any(|old| old.stable_id == c.stable_id)
+            {
+                return Err(TrackBCError::Field);
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RankInstalledV2 {
     pub receipt: InstallReceipt,
@@ -138,6 +223,8 @@ pub enum TrackBEventV2 {
     CandidateChanged(CandidateChangedV2),
     OrderInstall(OrderInstallV2),
     SelectCandidate(crate::SelectionRecordV2),
+    DisplayPreview(DisplayPreviewV2),
+    DisplayFinalize(DisplayFinalizeV2),
 }
 impl TrackBEventV2 {
     pub fn wire_tag(&self) -> u32 {
@@ -146,6 +233,8 @@ impl TrackBEventV2 {
             Self::CandidateChanged(_) => 22,
             Self::OrderInstall(_) => 23,
             Self::SelectCandidate(_) => 24,
+            Self::DisplayPreview(_) => 25,
+            Self::DisplayFinalize(_) => 26,
         }
     }
     pub fn validate(&self) -> Result<(), TrackBCError> {
@@ -154,6 +243,8 @@ impl TrackBEventV2 {
             Self::CandidateChanged(v) => v.validate(),
             Self::OrderInstall(v) => v.validate(),
             Self::SelectCandidate(v) => v.validate(),
+            Self::DisplayPreview(v) => v.validate(),
+            Self::DisplayFinalize(v) => v.validate(),
         }
     }
 }
@@ -163,6 +254,7 @@ pub enum TrackBEffectV2 {
     RankPrepared(RankPreparedV2),
     RankInstalled(RankInstalledV2),
     ContinuationRequest(ContinuationRequestV2),
+    DisplayPreviewReady(DisplayPreviewReadyV2),
 }
 impl TrackBEffectV2 {
     pub fn wire_tag(&self) -> u32 {
@@ -171,6 +263,7 @@ impl TrackBEffectV2 {
             Self::RankPrepared(_) => 17,
             Self::RankInstalled(_) => 18,
             Self::ContinuationRequest(_) => 19,
+            Self::DisplayPreviewReady(_) => 20,
         }
     }
     pub fn validate(&self) -> Result<(), TrackBCError> {
@@ -179,6 +272,7 @@ impl TrackBEffectV2 {
             Self::RankPrepared(v) => v.validate(),
             Self::RankInstalled(v) => v.validate(),
             Self::ContinuationRequest(v) => v.validate(),
+            Self::DisplayPreviewReady(v) => v.validate(),
         }
     }
 }

@@ -30,6 +30,8 @@ Native ABI version=1、既有 structs/size/align 与 Track A 完全不变。payl
 
 `DisplayCandidate`：stable_id:u64 @0、text:string @8、source:u32 @8+S(text)（L1=0/Correction provenance=1）、target_kind:u32 @12+S(text)、target @16+S(text)（L1 base_index:u32 / correction token_id:u64）。结构最小24/28。Correction provenance 可复用 L1 target；L1 provenance 不可指向 correction。stable ID 非零、唯一，correction stable ID 禁用 token 数值，分配与语义去重由 Task4 的本地 registry 负责，不能仅按文本去重。
 
+`DisplayPreviewCandidate`（2026-10-16）：stable_id:u64 @0、source:u32 @8（L1=0/Correction=1）、text:string @12。结构最小20（1-byte UTF-8 + 3-byte 末尾零 padding），最大≥1100。stable_id 非零、唯一；source 只能 0/1；text 非空、无 NUL、≤1024 UTF-8 bytes；**不导出 `DisplayTarget` / token / 占位**。L1 stable_id 来自 wake 连续区间，correction stable_id 来自 host 唯一分配器，二者不可在同集合内重复。
+
 `DisplayOrder`：display_revision:u64 @0、geometry_revision:u64 @8、first_page_count:u32 @16、tail_slots:u32 @20、count:u32 @24、candidates @28；结构最小28。L1≤512、correction targets≤2且≤tail_slots、总数≤514；first_page_count为已核对几何，1..=count；revision非零。
 
 ## 新事件
@@ -38,6 +40,8 @@ Native ABI version=1、既有 structs/size/align 与 Track A 完全不变。payl
 - kind22 CandidateChangedV2：Change @8、witness:u32 optional @8+len(Change)；最小26 bytes。
 - kind23 OrderInstallV2：prepared_request_id:u64 @8、prepared_publication_revision:u64 @16、geometry_revision:u64 @24、first_page_count:u32 @32、Order @36、correction_count:u32 @36+len(Order)、proposals @40+len(Order)；结构最小45 bytes。ID/revisions非零，rank保持完整全表，最多2 proposals。
 - kind24 SelectCandidateV2：display_revision:u64 @8、geometry_revision:u64 @16、stable_id:u64 @24；固定32 bytes。完整 event.identity 与本地映射、当前 host candidate/frame revision 同时相符才选择。失败时调用方必须传入非空合法 `out_frame` 缓冲；入口返回状态码且不写该缓冲，并保证零 commit/学习。空 `out_frame` 指针本身拒绝。成功时写入原 `LxFrame`，其中借用对象的生命周期仍遵循旧 FFI 内部 slice 约束。
+- kind25 DisplayPreviewV2（2026-10-16）：`include_corrections:u32 @8` (0/1)、`OrderInstallV2 body @12`。body 复用 kind23 去掉前 8 bytes 后的完整 prepared/install 字段：`prepared_request_id:u64 @0`、`prepared_publication_revision:u64 @8`、`geometry_revision:u64 @16`、`first_page_count:u32 @24`、`Order @28`、`correction_count:u32 @28+len(Order)`、`proposals @32+len(Order)`。结构最小 49 bytes（含 schema+tag 头 8 + body 41），include_corrections=false 时 rank-only 合法降级但仍必须带回同一原 prepared；调用方不得用 false 跳过 corrections 校验；Swift 不得裁剪 L1 或 correction。**预览响应不返回 token、不返回占位 target、不返回 prepared 私有字段**。
+- kind26 DisplayFinalizeV2（2026-10-16）：`preview_revision:u64 @8`、`prepared_request_id:u64 @16`、`prepared_publication_revision:u64 @24`、`geometry_revision:u64 @32`、`first_page_count:u32 @40`。固定 **44 bytes**（含 schema+tag 头 8 + body 36）。所有 revision 非零、first_page_count∈[1, count_of_corresponding_preview]；preview_revision 由 host 在最近一次成功 preview 中签发，**单 host 单调递增、非零、不可重用**；重复 finalize 同一 preview_revision 拒绝。host 仅使用 staging 槽内保存的 install/order，再次核对所有显式字段后再进入 Engine guard；调用方不得自造 order/stableID/correction 映射。
 
 ## 新 effects
 
@@ -45,6 +49,7 @@ Native ABI version=1、既有 structs/size/align 与 Track A 完全不变。payl
 - kind17 RankPreparedV2：Order @8、correction_count:u32 @8+len(Order)、proposals @12+len(Order)；结构最小17 bytes。领域只保存候选提案，是否通过Engine证据由Task4注册表掌握。
 - kind18 RankInstalledV2：Receipt @8、DisplayOrder @32；结构最小60 bytes。display_revision必须等于receipt.publication_revision，geometry_revision显式来自本地安装几何。ID/可信目标原子发布由Task4接入。
 - kind19 ContinuationRequestV2：Anchor @8、Context @8+len(Anchor)、RequestConfig @8+len(Anchor)+len(Context)；结构最小88 bytes，anchor永远是真实L1。
+- kind20 DisplayPreviewReadyV2（2026-10-16）：`preview_revision:u64 @8`、`prepared_request_id:u64 @16`、`prepared_publication_revision:u64 @24`、`display_revision:u64 @32`、`geometry_revision:u64 @40`、`first_page_count:u32 @48`、`tail_slots:u32 @52`、`include_corrections:u32 @56`、`count:u32 @60`、`entries @64`；每个 entry 为 `DisplayPreviewCandidate`（20 bytes 最小）。结构最小 **64 bytes**（含 schema+tag 头 8 + body 56，不含 entry）；count 边界 **1..=514**（由 `count(514, 20)` 校验），entries 实际字节 `count*20 ≤ bytes`；`preview_revision == stage.preview_revision`、各 revision 非零、`first_page_count ∈ [1, count]`、`tail_slots ∈ {1,2}`、每个 entry 独立校验；**绝不导出 `DisplayTarget`/token/可选择 correction 授权**。preview_ready 身份仍为 prepared 身份（不是新身份）；`include_corrections=false` 时 entries 全为 L1 source=0。重复 preview_revision 与跨 host preview_revision 一律拒绝。
 
 ## Result kind4
 
@@ -52,7 +57,14 @@ Native ABI version=1、既有 structs/size/align 与 Track A 完全不变。payl
 
 Failure/Cancelled：error:u64 @8，固定16 bytes；分别1..=5/6且必须与native error一致。proof始终空。结构正确但建议置信度范围、键串/重放/读音/词典不合格，只丢对应proposal；合法rank仍保留。codec不伪装完成Engine语义验证。
 
-## 2026-10-16 修订：host-only display staging
+## 2026-10-16 修订：host-only display staging（冻结）
+
+**冻结日期：2026-10-16。** 本节为 Task9 Rust 内部入口与新 DTO 的最终工程真相：
+- event25/26 与 effect20 的 wire 布局已在「新事件」「新 effects」两节给定；
+- 任何后续 DTO 增改须新立修订条目，**不得**就地改写既有字段偏移或类型；
+- Swift codec 须以本节字节序、padding 公式、count 上限与 ID/source 约束逐字段匹配，独立黄金字节双方一致才可验收。
+
+**进入协议（2026-10-16 Task35 修订）**：原 event23 `OrderInstallV2` 仍是一次安装，内部使用 preview+finalize；旧 tag、schema1、native structs 与 Track A header 不变。Task34 首先提供 Rust 内部 staging；本次 Task35 将 event25/26 接入现有公开 `lx_host_ai_process`，并通过其 batch 返回 effect20。这是既有 C 入口接受的 schema 2 记录扩展，不新增 C 函数或 native struct 字段。上述字段布局与拒绝规则在本修订冻结，后续不兼容扩展须使用新 tag/schema，不能修改已有偏移。调用期间输入 payload 只借用；返回 batch/effect payload 的借用期限沿用现有 AI batch 规则，Swift 必须在同一个 backend transaction 内完成 owned 深拷贝，不得跨下一次 host 调用保留指针。此项不等于 Task9 Swift UI 三轮测量与原子发布已经完成。
 
 原因：Task9 Swift 需要最多三轮 Rust merge → 本地测量 → P；kind23 是一次真实安装，不能当 dry-run 重放。
 
@@ -62,8 +74,13 @@ Failure/Cancelled：error:u64 @8，固定16 bytes；分别1..=5/6且必须与nat
 - Runtime 新增借用型闭包事务 `with_track_b_v2_install`：完整身份、时间及 prepared 门禁先行；闭包返回 Err 不消费 prepared。闭包返回 Ok 后，无分配地更新 installed/cohort 并清理本次 prepared。借用阻止检查与提交之间的状态漂移；配置一致性由 host staging 验证。
 - Finalize 在 Engine guard 的 commit 前完成实际 token 的 effect18 编码、batch 长度门禁、可信选择表和完整视图分配；随后只有不可失败的 token 登记、runtime 消费及 owned 状态移动。失败可消耗全局 token 序号，但绝无已登记的 invisible token。OOM abort 不承诺恢复；所有可返回失败均在登记前。
 - Staging 只有一个 owned 槽；键入只翻有效位，wake 在接新 frozen 前回收旧 staging。preview/finalize 要求 runtime 活跃/退休容器合计≤1，与 host frozen、batch、staging 合计≤4；保守为 staging/测量副本/最终编码暂存预留4MiB，加上 runtime/frozen/retained batch 不超过 Rust 8MiB，容量不足只拒绝 AI 安装、不截断 L1。
-- kind23 仍是一次安装，内部使用 preview+finalize；不改变旧 tag、schema1、native structs、Track A header。当前只新增 Rust 内部入口，不扩 C ABI；Swift publication/三轮测量后续另立边界与验收，不宣称本修订已接通 Swift。
+- kind23 仍是一次安装，内部使用 preview+finalize。Task35 通过既有 C process/batch 边界公开 kind25/26/effect20；Swift publication/三轮测量在 Task9 后续验收。
+- 单一 host `DisplayPreviewV2` 入口显式 `include_corrections`（u32 0/1）作为策略字段，纳入 staging 匹配/校验；同一 host 同一 `prepared_request_id/prepared_publication_revision/geometry_revision/first_page_count` 下，include_corrections 翻转会签发新的 `preview_revision`，旧 revision 不可 finalize。
+- `count(514, 20)` 校验：最小 20 来自 1-byte UTF-8 entry（u64 stable_id + u32 source + u32 length + 1 byte text + 3 byte padding）；≤ 4 byte 文本同样占 20 byte；> 4 byte 文本按 padding 增长；空文本被 `validate` 拒绝（`text.is_empty()`）。effect20 的固定头为 64 bytes：schema/tag 的 8 bytes + 5 个 u64 的 40 bytes + P/tail/include/count 四个 u32 的 16 bytes；这只是尚未计入 entry 的结构长度，**实际合法 effect20 必有 entries**（`validate` 拒绝空 candidates）。
+- `first_page_count` 是已核对几何的上界：`1..=entries.len()`；preview 与 finalize 必须传同一值，finalize 不允许从 `DisplayOrderV2.first_page_count` 反推；任何越界由 `validate` 拒绝整包。
+- correction 来源在 DTO 中只能由 `source == 1` 表达；`include_corrections=false` 时接收侧 effect20 必须全 L1 (`source=0`)，任何 source=1 即与策略矛盾，整批 reject。
+- stable_id 唯一性：preview/finalize DTO 都由 Rust 端守门，Swift 不需重做去重；L1 来自 wake 连续区间，correction 来自 host 单调分配器；同 preview 内重复即 reject。
 
 ## 验证面
 
-独立黄金逐字段表覆盖全部tag，重点含两个proposal的kind4、混合显示表、选择、failure/cancel。每个完整payload逐byte截断；schema/native版本、tag错配、reserved、padding、UTF-8、超限count、窄化范围与尾随字节为负例。旧schema1黄金与native布局回归；cbindgen A与仓库文件逐byte相同，B只增加选择声明及所需LxFrame引用。Task3选择单测通过私有helper注册真实Engine token，成功一次及拒绝reuse/stale/unknown/L1；不声称Cloud、FM或Task4生产安装已接通。
+独立黄金逐字段表覆盖全部tag（含 2026-10-16 新增 kind25/26/effect20），重点含两个proposal的kind4、混合显示表、选择、failure/cancel、preview/finalize 完整往返、include_corrections=false 的全 L1 effect20、preview_revision 跨 host 拒绝。每个完整payload逐byte截断；schema/native版本、tag错配、reserved、padding、UTF-8、超限count、窄化范围与尾随字节为负例。effect20 独立负例：`include_corrections=false` + 出现 source=1、count=0、空 text、stable_id 重复/0、超出 514/20 上限、显式尾随字节、超 schema/tag 范围。旧schema1黄金与native布局回归；cbindgen A与仓库文件逐byte相同，B只增加选择声明及所需LxFrame引用。Task3选择单测通过私有helper注册真实Engine token，成功一次及拒绝reuse/stale/unknown/L1；新增 Task9 主机路径单测覆盖 preview 不消耗 token、preview 失败保留旧 view/prepared、3 轮 P 重算 stable_id 不变、跨 host staging 拒绝、finalize 编码失败撤销 staging、rank-only 保留完整 prepared 不登记 token、malformed bool/length/duplicate ID/trailing/truncation 拒绝。不声称Cloud、FM、Swift publication 或Task4生产安装已接通。

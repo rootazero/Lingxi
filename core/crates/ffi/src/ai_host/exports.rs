@@ -17,7 +17,10 @@
 use core::ptr;
 use core::slice;
 
-use ai::{SchedulerEffect, TimerKind, TrackBCEffect, TrackBCEvent, TrackBCEventPayload};
+use ai::{
+    SchedulerEffect, TimerKind, TrackBCEffect, TrackBCEvent, TrackBCEventPayload, TrackBEffectV2,
+    TrackBEventV2,
+};
 
 use crate::LxBytes;
 use crate::LxHost;
@@ -92,7 +95,7 @@ pub(crate) unsafe fn process_impl(
     let event_ref = unsafe { &*event };
     // SAFETY: NULL/超 cap 已在 payload_slice 内排除；其余由 caller 保证本调用期间可读；寿命绑定 event_ref。
     let payload = unsafe { payload_slice(event_ref, event_ref.payload, ai::TRACK_BC_INPUT_BYTES) };
-    if (21..=24).contains(&event_ref.kind) {
+    if (21..=26).contains(&event_ref.kind) {
         // SAFETY: host 已校验非空；同 handle 串行。
         let inner = unsafe { &mut *host.cast::<LxHostInner>() };
         return process_versioned(inner, event_ref, payload, out_batch);
@@ -120,10 +123,50 @@ fn process_versioned(
     payload: &[u8],
     out_batch: *mut *const LxAiBatch,
 ) -> LxStatus {
-    let Ok(decoded) = crate::ai_wire::decode_track_b_event_v2(event, payload) else {
-        return LxStatus::InvalidArgument;
+    let decoded = match crate::ai_wire::decode_track_b_event_v2(event, payload) {
+        Ok(decoded) => decoded,
+        Err(_) => return LxStatus::InvalidArgument,
     };
     inner.ai.set_last_identity(event.identity);
+    if let TrackBEventV2::DisplayPreview(preview) = decoded.clone() {
+        let order = match super::versioned::preview_v2_with_policy(
+            inner,
+            super::from_lx_identity(event.identity),
+            &preview.install,
+            preview.include_corrections,
+            event.now_ms,
+        ) {
+            Ok(order) => order,
+            Err(status) => return status,
+        };
+        let ready = match super::versioned::preview_ready(
+            inner,
+            &preview.install,
+            &order,
+            preview.include_corrections,
+        ) {
+            Ok(value) => value,
+            Err(status) => {
+                inner.ai.invalidate_v2_preview();
+                return status;
+            }
+        };
+        if let Err(status) = inner.ai.batch.publish_mixed(
+            vec![],
+            vec![(
+                super::from_lx_identity(event.identity),
+                TrackBEffectV2::DisplayPreviewReady(ready),
+            )],
+            event.identity,
+        ) {
+            inner.ai.invalidate_v2_preview();
+            return status;
+        }
+        inner.ai.prebuilt_v2 = true;
+        let batch_ptr = inner.ai.batch.snapshot(event.identity);
+        unsafe { out_batch.write(batch_ptr) };
+        return LxStatus::Ok;
+    }
     match super::versioned::process(
         inner,
         super::from_lx_identity(event.identity),

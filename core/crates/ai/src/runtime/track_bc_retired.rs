@@ -62,6 +62,7 @@ fn effects_bytes(effects: &Vec<(TrackBCIdentity, TrackBEffectV2)>) -> usize {
                     r.request.anchor.owned_bytes() + crate::constants::MAX_CONTEXT_BYTES
                 }
                 TrackBEffectV2::RankInstalled(_) => 0, // 安装 effect 只由 host 构造，不进入 runtime。
+                TrackBEffectV2::DisplayPreviewReady(_) => 0, // preview effect 只由 host 构造。
             })
             .sum::<usize>()
 }

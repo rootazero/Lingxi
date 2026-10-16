@@ -73,6 +73,126 @@ fn assert_l1_preserved(install: &OrderInstallV2, order: &DisplayOrderV2) {
 }
 
 #[test]
+fn public_preview_and_finalize_events_use_v2_dispatch_and_keep_preview_token_free() {
+    let (host, log) = super::super::setup();
+    let (id, install) = prepare(host, true);
+    let before = {
+        let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+        view(inner)
+    };
+    let preview = DisplayPreviewV2 {
+        include_corrections: true,
+        install: install.clone(),
+    };
+    let preview_bytes = crate::ai_wire::encode_display_preview_v2(&preview).unwrap();
+    let output = super::process(host, id, 25, &preview_bytes, 102);
+    let (ready_id, TrackBEffectV2::DisplayPreviewReady(ready)) = &output[0] else {
+        panic!()
+    };
+    assert_eq!(*ready_id, id);
+    assert!(
+        ready
+            .candidates
+            .iter()
+            .any(|c| c.source == DisplaySource::Correction)
+    );
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    let after_preview = view(inner);
+    assert_eq!(after_preview.candidates, before.candidates);
+    assert_eq!(after_preview.bases, before.bases);
+    assert_eq!(after_preview.targets, before.targets);
+    assert_eq!(after_preview.identity, before.identity);
+    assert_eq!(after_preview.geometry, before.geometry);
+    assert!(inner.ai.runtime.track_b_v2_prepared(id, &install, 102));
+    let mut malformed_preview = super::super::event(super::to_lx_identity(id), &preview_bytes);
+    malformed_preview.kind = 25;
+    malformed_preview.version = 2;
+    let mut invalid_batch = core::ptr::null();
+    assert_eq!(
+        unsafe { lx_host_ai_process(host, &malformed_preview, &mut invalid_batch) },
+        crate::LxStatus::InvalidArgument
+    );
+    assert!(invalid_batch.is_null());
+    assert!(log.commits().is_empty());
+
+    let finalize = DisplayFinalizeV2 {
+        preview_revision: ready.preview_revision,
+        prepared_request_id: ready.prepared_request_id,
+        prepared_publication_revision: ready.prepared_publication_revision,
+        geometry_revision: ready.geometry_revision,
+        first_page_count: ready.first_page_count,
+    };
+    let finalize_bytes = crate::ai_wire::encode_display_finalize_v2(&finalize).unwrap();
+    let mut malformed_finalize = super::super::event(super::to_lx_identity(id), &finalize_bytes);
+    malformed_finalize.kind = 26;
+    malformed_finalize.version = 2;
+    let mut invalid_batch = core::ptr::null();
+    assert_eq!(
+        unsafe { lx_host_ai_process(host, &malformed_finalize, &mut invalid_batch) },
+        crate::LxStatus::InvalidArgument
+    );
+    assert!(invalid_batch.is_null());
+    let _output = super::process(host, id, 26, &finalize_bytes, 103);
+    assert!(log.commits().is_empty());
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn public_preview_without_corrections_keeps_full_prepared_order_and_installs_only_l1() {
+    let (host, log) = super::super::setup();
+    let (id, install) = prepare(host, true);
+    let preview = DisplayPreviewV2 {
+        include_corrections: false,
+        install: install.clone(),
+    };
+    let output = super::process(
+        host,
+        id,
+        25,
+        &crate::ai_wire::encode_display_preview_v2(&preview).unwrap(),
+        102,
+    );
+    let (ready_id, TrackBEffectV2::DisplayPreviewReady(ready)) = &output[0] else {
+        panic!()
+    };
+    assert_eq!(*ready_id, id);
+    assert!(!ready.include_corrections);
+    assert!(
+        ready
+            .candidates
+            .iter()
+            .all(|c| c.source == DisplaySource::L1)
+    );
+    assert_eq!(ready.candidates.len(), install.prepared.order.ids.len());
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    assert!(inner.ai.runtime.track_b_v2_prepared(id, &install, 102));
+
+    let finalize = DisplayFinalizeV2 {
+        preview_revision: ready.preview_revision,
+        prepared_request_id: ready.prepared_request_id,
+        prepared_publication_revision: ready.prepared_publication_revision,
+        geometry_revision: ready.geometry_revision,
+        first_page_count: ready.first_page_count,
+    };
+    let _output = super::process(
+        host,
+        id,
+        26,
+        &crate::ai_wire::encode_display_finalize_v2(&finalize).unwrap(),
+        103,
+    );
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    assert!(
+        inner
+            .trusted_targets
+            .iter()
+            .all(|target| matches!(target.target, TrustedTargetKind::L1(_)))
+    );
+    assert!(log.commits().is_empty());
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
 fn preview_keeps_engine_view_and_prepared_without_occupying_token_capacity() {
     with_prepared(|inner, id, install, log| {
         let before = view(inner);

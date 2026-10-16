@@ -9,6 +9,8 @@ pub fn encode_track_b_event_v2(value: &TrackBEventV2) -> Result<Vec<u8>, WireErr
         TrackBEventV2::CandidateChanged(v) => encode_candidate_changed_v2(v),
         TrackBEventV2::OrderInstall(v) => encode_order_install_v2(v),
         TrackBEventV2::SelectCandidate(v) => encode_selection_v2(v),
+        TrackBEventV2::DisplayPreview(v) => encode_display_preview_v2(v),
+        TrackBEventV2::DisplayFinalize(v) => encode_display_finalize_v2(v),
     }
 }
 pub fn decode_track_b_event_v2(
@@ -30,6 +32,8 @@ pub fn decode_track_b_event_v2(
         SELECT_CANDIDATE_V2 => {
             TrackBEventV2::SelectCandidate(decode_selection_event(event, bytes)?)
         }
+        DISPLAY_PREVIEW_V2 => TrackBEventV2::DisplayPreview(decode_display_preview_v2(bytes)?),
+        DISPLAY_FINALIZE_V2 => TrackBEventV2::DisplayFinalize(decode_display_finalize_v2(bytes)?),
         _ => return Err(WireError::Tag),
     })
 }
@@ -39,6 +43,7 @@ pub fn encode_track_b_effect_v2(value: &TrackBEffectV2) -> Result<Vec<u8>, WireE
         TrackBEffectV2::RankPrepared(v) => encode_rank_prepared_v2(v),
         TrackBEffectV2::RankInstalled(v) => encode_rank_installed_v2(v),
         TrackBEffectV2::ContinuationRequest(v) => encode_continuation_request_v2(v),
+        TrackBEffectV2::DisplayPreviewReady(v) => encode_display_preview_ready_v2(v),
     }
 }
 pub fn decode_track_b_effect_v2(kind: u32, bytes: &[u8]) -> Result<TrackBEffectV2, WireError> {
@@ -48,6 +53,9 @@ pub fn decode_track_b_effect_v2(kind: u32, bytes: &[u8]) -> Result<TrackBEffectV
         RANK_INSTALLED_V2 => TrackBEffectV2::RankInstalled(decode_rank_installed_v2(bytes)?),
         CONTINUATION_REQUEST_V2 => {
             TrackBEffectV2::ContinuationRequest(decode_continuation_request_v2(bytes)?)
+        }
+        DISPLAY_PREVIEW_READY_V2 => {
+            TrackBEffectV2::DisplayPreviewReady(decode_display_preview_ready_v2(bytes)?)
         }
         _ => return Err(WireError::Tag),
     })

@@ -63,7 +63,8 @@ pub use keyboard_correction::{
     RankWithCorrections, SelectionRecordV2, V2_SCHEMA,
 };
 pub use keyboard_records::{
-    CandidateChangedV2, ContinuationRequestV2, OrderInstallV2, RankInstalledV2, RankPreparedV2,
+    CandidateChangedV2, ContinuationRequestV2, DisplayFinalizeV2, DisplayPreviewCandidateV2,
+    DisplayPreviewReadyV2, DisplayPreviewV2, OrderInstallV2, RankInstalledV2, RankPreparedV2,
     RankRequestV2, RequestConfigV2, TrackBEffectV2, TrackBEventV2,
 };
 pub use privacy::{PrivacyPolicy, RejectReason, RouteDecision, sanitize_for_cloud};

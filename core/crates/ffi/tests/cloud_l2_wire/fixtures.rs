@@ -264,6 +264,98 @@ pub fn order_install() -> OrderInstallV2 {
 pub fn order_install_bytes() -> Vec<u8> {
     head(23, join(&[q(5), q(7), q(9), d(2), prepared_body()]))
 }
+pub fn preview() -> DisplayPreviewV2 {
+    DisplayPreviewV2 {
+        include_corrections: true,
+        install: order_install(),
+    }
+}
+pub fn preview_bytes() -> Vec<u8> {
+    head(25, join(&[d(1), q(5), q(7), q(9), d(2), prepared_body()]))
+}
+pub fn finalize() -> DisplayFinalizeV2 {
+    DisplayFinalizeV2 {
+        preview_revision: 11,
+        prepared_request_id: 5,
+        prepared_publication_revision: 7,
+        geometry_revision: 9,
+        first_page_count: 2,
+    }
+}
+pub fn finalize_bytes() -> Vec<u8> {
+    head(26, join(&[q(11), q(5), q(7), q(9), d(2)]))
+}
+pub fn preview_ready_candidates() -> Vec<DisplayPreviewCandidateV2> {
+    vec![
+        DisplayPreviewCandidateV2 {
+            stable_id: 21,
+            source: DisplaySource::L1,
+            text: "字".into(),
+        },
+        DisplayPreviewCandidateV2 {
+            stable_id: 91,
+            source: DisplaySource::Correction,
+            text: "你好".into(),
+        },
+    ]
+}
+pub fn preview_ready() -> DisplayPreviewReadyV2 {
+    DisplayPreviewReadyV2 {
+        preview_revision: 11,
+        prepared_request_id: 5,
+        prepared_publication_revision: 7,
+        display_revision: 8,
+        geometry_revision: 9,
+        first_page_count: 2,
+        tail_slots: 2,
+        include_corrections: true,
+        candidates: preview_ready_candidates(),
+    }
+}
+pub fn preview_ready_bytes() -> Vec<u8> {
+    join(&[
+        head(20, vec![]),
+        q(11),
+        q(5),
+        q(7),
+        q(8),
+        q(9),
+        d(2),
+        d(2),
+        d(1),
+        d(2),
+        q(21),
+        d(0),
+        s("字"),
+        q(91),
+        d(1),
+        s("你好"),
+    ])
+}
+pub fn preview_ready_entry_bytes(stable_id: u64, source: DisplaySource, text: &str) -> Vec<u8> {
+    join(&[q(stable_id), d(source.wire_value()), s(text)])
+}
+pub fn preview_ready_bytes_for(candidates: &[DisplayPreviewCandidateV2]) -> Vec<u8> {
+    let mut body = join(&[
+        q(11),
+        q(5),
+        q(7),
+        q(8),
+        q(9),
+        d(candidates.len().min(2) as u32),
+        d(2),
+        d(1),
+        d(candidates.len() as u32),
+    ]);
+    for candidate in candidates {
+        body.extend(preview_ready_entry_bytes(
+            candidate.stable_id,
+            candidate.source,
+            &candidate.text,
+        ));
+    }
+    head(20, body)
+}
 pub fn display() -> DisplayOrderV2 {
     DisplayOrderV2 {
         display_revision: 7,

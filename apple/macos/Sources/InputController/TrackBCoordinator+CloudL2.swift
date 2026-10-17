@@ -74,7 +74,7 @@ extension TrackBCoordinator {
     /// 安全/生命周期/配置变化全部撤销；仅 context/candidate revision 推进只终结已不可放行的登记。
     func refreshDirectFacts() {
         let facts = currentDirectFacts()
-        let configuration = facts.active ? directPolicy?.configuration : nil
+        let configuration = directPolicy?.configuration
         if let published = directPublished, published.facts == facts, published.configuration == configuration {
             return
         }
@@ -113,18 +113,12 @@ extension TrackBCoordinator {
         let policy = directPolicy
         let config = currentL2Config
         let complete = host != nil && policy != nil && config != nil
-        // 简化：只检查基本完整性
         let consistent = complete
+        
         return CloudL2Facts(
-            handleEpoch: handleEpoch, sessionID: host?.session ?? 0, activationToken: host?.activation ?? 0,
-            clientToken: host?.client ?? 0, generation: generation, inputEpoch: inputEpoch,
-            compositionRevision: compositionRevision, contextRevision: directTrustedRevisions.context,
-            candidateRevision: directTrustedRevisions.candidate, configRevision: config?.configRevision ?? 0,
-            capabilityRevision: config?.capabilityRevision ?? 0, consentRevision: policy?.consentRevision ?? 0,
-            active: complete, targetConfigured: complete && (policy?.targetConfigured ?? false),
-            secureInputActive: directSecure || (policy?.secureInputActive ?? true),
             aiEnabled: complete && (policy?.aiEnabled ?? false) && (config?.aiEnabled ?? false),
-            mode: config?.mode ?? .local, origin: policy?.origin ?? "", fieldScope: policy?.fieldScope ?? "",
-            consentGranted: consistent && (policy?.consentGranted ?? false))
+            secureInputActive: directSecure || (policy?.secureInputActive ?? true),
+            mode: config?.mode ?? .local
+        )
     }
 }

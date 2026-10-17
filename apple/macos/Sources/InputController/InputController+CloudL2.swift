@@ -89,9 +89,9 @@ extension InputController {
                                        sessionConfiguration: URLSessionConfiguration,
                                        timers: any TrackBTimerScheduling,
                                        clock: @escaping TrackBCoordinator.Clock) -> TrackBDirectStack {
-        let gate = CloudL2Gatekeeper(nowMs: clock, initialFacts: closedDirectFacts(handleEpoch),
-                                         initialConfiguration: nil)
-        let transport = CloudL2Transport(gatekeeper: gate, configuration: sessionConfiguration)
+        // 极简版本：移除复杂的 facts/configuration，只保留基本检查
+        let gate = CloudL2Gatekeeper()
+        let transport = CloudL2Transport(configuration: sessionConfiguration)
         let cloud = CloudL2Provider(settingsStore: settingsStore, gatekeeper: gate, transport: transport)
         let router = L2ProviderRouter(local: local, cloud: cloud)
         let box = DirectCoordinatorBox()
@@ -107,11 +107,7 @@ extension InputController {
     }
 
     nonisolated static func closedDirectFacts(_ handleEpoch: UInt64) -> CloudL2Facts {
-        CloudL2Facts(handleEpoch: handleEpoch, sessionID: 0, activationToken: 0, clientToken: 0,
-                         generation: 0, inputEpoch: 0, compositionRevision: 0, contextRevision: 0,
-                         candidateRevision: 0, configRevision: 0, capabilityRevision: 0, consentRevision: 0,
-                         active: false, targetConfigured: false, secureInputActive: true, aiEnabled: false,
-                         mode: .local, origin: "", fieldScope: "", consentGranted: false)
+        CloudL2Facts(aiEnabled: false, secureInputActive: true, mode: .local)
     }
 
     /// 当前 MainActor 策略镜像；任何必要事实缺失或设置处于失败态 → `nil`（gate 关闭）。

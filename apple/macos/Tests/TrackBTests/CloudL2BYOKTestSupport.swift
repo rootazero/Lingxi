@@ -81,36 +81,22 @@ final class BYOKHostStubProtocol: URLProtocol, @unchecked Sendable {
     }
 }
 
-/// 内存 Keychain + 偏好替身：同一实例既是 `CloudAIKeyProviding`（Provider 读）也是
-/// `CloudSettingsPersisting`（设置保存写）。可注入各类写失败。
-final class MemoryCloudPersistence: CloudSettingsPersisting, CloudAIKeyProviding, @unchecked Sendable {
-    private let lock = NSLock()
-    private var storedKey: String?
-    private var storedSettings = CloudAISettings()
-    var failKeyWrite = false
+/// 内存偏好替身：`CloudSettingsPersisting` 的测试实现。可注入各类写失败。
+/// 共享底层 `CloudAISettingsStore` 以保证 provider 读到最新值。
+final class MemoryCloudPersistence: CloudSettingsPersisting, @unchecked Sendable {
+    private let store: CloudAISettingsStore
     var failSettingsWrite = false
-    var keychainUnavailable = false
-    private(set) var keyWrites = 0
     private(set) var settingsWrites = 0
 
-    init(key: String?) { storedKey = key }
+    init(store: CloudAISettingsStore) { self.store = store }
 
-    var key: String? { lock.withLock { storedKey } }
-    var settings: CloudAISettings { lock.withLock { storedSettings } }
+    var settings: CloudAISettings { store.load() }
 
-    func readAPIKey() throws -> String? { lock.withLock { storedKey } }
-    func loadSettings() -> CloudAISettings { lock.withLock { storedSettings } }
-    func hasAPIKey() throws -> Bool {
-        if keychainUnavailable { throw CloudAIConfigurationError.missingAPIKey }
-        return lock.withLock { storedKey != nil }
-    }
-    func saveAPIKey(_ key: String) throws {
-        if failKeyWrite { throw CloudAIConfigurationError.missingAPIKey }
-        lock.withLock { storedKey = key; keyWrites += 1 }
-    }
+    func loadSettings() -> CloudAISettings { store.load() }
     func saveSettings(_ settings: CloudAISettings) throws {
         if failSettingsWrite { throw CloudAIConfigurationError.invalidEndpoint }
-        lock.withLock { storedSettings = settings; settingsWrites += 1 }
+        try store.save(settings)
+        settingsWrites += 1
     }
 }
 
@@ -260,8 +246,16 @@ final class BYOKHostHarness {
         let epoch = controller.navigation!.handleIdentity
         let clock = self.clock
         bridge = RecordingRealBridge(RustAIHostBridge(host: host, handleEpoch: epoch, clock: { clock.now }))
-        persistence = MemoryCloudPersistence(key: key)
-        stack = InputController.makeTrackBStack(ai: bridge, handleEpoch: epoch, local: local, keys: persistence,
+        let settingsStore = CloudAISettingsStore(defaults: UserDefaults(suiteName: "test-\(UUID().uuidString)")!)
+        let initialSettings = CloudAISettings(
+            endpoint: "https://api.wokey.ai",
+            model: "test-model",
+            apiKey: key ?? ""
+        )
+        try! settingsStore.save(initialSettings)
+        persistence = MemoryCloudPersistence(store: settingsStore)
+        stack = InputController.makeTrackBStack(ai: bridge, handleEpoch: epoch, local: local,
+            settingsStore: settingsStore,
             sessionConfiguration: BYOKHostStubProtocol.sessionConfiguration(), timers: timers,
             clock: { clock.now })
         store = L2SettingsStore(hostConfigDir: temp.appendingPathComponent("config"))

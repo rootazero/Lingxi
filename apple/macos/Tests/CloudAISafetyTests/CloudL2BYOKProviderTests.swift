@@ -5,13 +5,15 @@ import XCTest
 
 // MARK: - Provider 测试替身
 
-struct BYOKFakeKeychain: CloudAIKeyProviding {
-    var key: String?
-    var error: (any Error)?
-    func readAPIKey() throws -> String? {
-        if let error { throw error }
-        return key
-    }
+/// 创建一个隔离的 UserDefaults 和 CloudAISettingsStore。
+private func makeIsolatedSettingsStore(apiKey: String) -> CloudAISettingsStore {
+    let suite = UserDefaults(suiteName: "test-\(UUID().uuidString)")!
+    let store = CloudAISettingsStore(defaults: suite)
+    let settings = CloudAISettings(endpoint: "https://api.wokey.ai", 
+                                  model: "test-model",
+                                  apiKey: apiKey)
+    try! store.save(settings)
+    return store
 }
 
 // MARK: - 请求 fixtures
@@ -69,7 +71,7 @@ final class CloudL2BYOKProviderTests: XCTestCase {
     private var clock: BYOKTestClock!
     private var gate: CloudL2BYOKGatekeeper!
     private var transport: CloudL2BYOKTransport!
-    private var keychain: BYOKFakeKeychain!
+    private var settingsStore: CloudAISettingsStore!
     private var provider: CloudL2BYOKProvider!
 
     override func setUp() async throws {
@@ -83,8 +85,8 @@ final class CloudL2BYOKProviderTests: XCTestCase {
         sessionConfiguration.protocolClasses = [BYOKStubProtocol.self]
         transport = CloudL2BYOKTransport(gatekeeper: gate,
                                          configuration: sessionConfiguration)
-        keychain = BYOKFakeKeychain(key: "fixture-key", error: nil)
-        provider = CloudL2BYOKProvider(keyProvider: keychain,
+        settingsStore = makeIsolatedSettingsStore(apiKey: "fixture-key")
+        provider = CloudL2BYOKProvider(settingsStore: settingsStore,
                                        gatekeeper: gate,
                                        transport: transport)
         BYOKStubProtocol.reset(behavior: .respond(status: 200, headers: [:],
@@ -160,11 +162,12 @@ final class CloudL2BYOKProviderTests: XCTestCase {
         XCTAssertEqual(BYOKStubProtocol.recorded.count, 0)
     }
 
-    // MARK: Keychain 缺失 / 抛错 → 无网络、无密钥外泄
+    // MARK: API Key 缺失 → 无网络、无密钥外泄
 
     func testMissingKeyRejectedWithoutNetwork() async {
-        // 值类型 fake：重新注入缺 key 的 provider，确保 provider 实际读到 nil。
-        provider = CloudL2BYOKProvider(keyProvider: BYOKFakeKeychain(key: nil, error: nil),
+        // 重新注入缺 key 的 provider
+        let emptyStore = makeIsolatedSettingsStore(apiKey: "")
+        provider = CloudL2BYOKProvider(settingsStore: emptyStore,
                                        gatekeeper: gate, transport: transport)
         let stamp = register(requestID: 5)
         let result = await provider.rank(makeBYOKRankRequest(stamp: stamp))
@@ -176,19 +179,6 @@ final class CloudL2BYOKProviderTests: XCTestCase {
         XCTAssertEqual(gate.pendingCount, 0)
     }
 
-    func testKeychainThrowMapsProviderFailure() async {
-        struct FakeKeychainError: Error {}
-        provider = CloudL2BYOKProvider(
-            keyProvider: BYOKFakeKeychain(key: "fixture-key", error: FakeKeychainError()),
-            gatekeeper: gate, transport: transport)
-        let stamp = register(requestID: 6)
-        let result = await provider.rank(makeBYOKRankRequest(stamp: stamp))
-        XCTAssertEqual(result.status, .failure)
-        XCTAssertEqual(result.error_code, AIErrorCode.providerFailure.rawValue)
-        XCTAssertEqual(result.output, .none)
-        XCTAssertEqual(BYOKStubProtocol.recorded.count, 0)
-        XCTAssertEqual(gate.pendingCount, 0)
-    }
 
     // MARK: 网络错误 / 超时映射
 

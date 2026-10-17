@@ -48,8 +48,6 @@ public enum CloudSettingsApplyError: Error, Equatable, Sendable {
     /// 2026-10-17（Task 3 跟进 C）：https 但非 BYOK 白名单 origin（`https://api.wokey.ai`，默认端口）。
     case unsupportedEndpoint
     case missingAPIKey
-    case keychainUnavailable
-    case keychainWriteFailed
     case preferencesWriteFailed
     case revisionOverflow
 }
@@ -57,20 +55,15 @@ public enum CloudSettingsApplyError: Error, Equatable, Sendable {
 /// Cloud 设置持久化接缝：生产为 Keychain + UserDefaults；测试注入内存替身。
 public protocol CloudSettingsPersisting: AnyObject {
     func loadSettings() -> CloudAISettings
-    func hasAPIKey() throws -> Bool
-    func saveAPIKey(_ key: String) throws
     func saveSettings(_ settings: CloudAISettings) throws
 }
 
 public final class SystemCloudSettingsPersistence: CloudSettingsPersisting {
-    private let keychain = CloudAIKeychain()
     private let store = CloudAISettingsStore()
 
     public init() {}
 
     public func loadSettings() -> CloudAISettings { store.load() }
-    public func hasAPIKey() throws -> Bool { try keychain.readAPIKey() != nil }
-    public func saveAPIKey(_ key: String) throws { try keychain.saveAPIKey(key) }
     public func saveSettings(_ settings: CloudAISettings) throws { try store.save(settings) }
 }
 
@@ -92,14 +85,14 @@ extension InputController {
     /// 构造本身不发任何网络请求。生产与集成测试共用此入口。
     @MainActor
     public static func makeTrackBStack(ai: any AIHostBridgeProtocol, handleEpoch: UInt64,
-                                       local: any L2LanguageModelProvider, keys: any CloudAIKeyProviding,
+                                       local: any L2LanguageModelProvider, settingsStore: CloudAISettingsStore,
                                        sessionConfiguration: URLSessionConfiguration,
                                        timers: any TrackBTimerScheduling,
                                        clock: @escaping TrackBCoordinator.Clock) -> TrackBBYOKStack {
         let gate = CloudL2BYOKGatekeeper(nowMs: clock, initialFacts: closedBYOKFacts(handleEpoch),
                                          initialConfiguration: nil)
         let transport = CloudL2BYOKTransport(gatekeeper: gate, configuration: sessionConfiguration)
-        let cloud = CloudL2BYOKProvider(keyProvider: keys, gatekeeper: gate, transport: transport)
+        let cloud = CloudL2BYOKProvider(settingsStore: settingsStore, gatekeeper: gate, transport: transport)
         let router = L2ProviderRouter(local: local, cloud: cloud)
         let box = BYOKCoordinatorBox()
         let dispatcher = AIProviderDispatcher(
@@ -126,7 +119,14 @@ extension InputController {
         guard !byokSettingsFault, let config = currentL2Config, currentClientToken != 0 else { return nil }
         let consent = currentL2Consent
         let cloud = currentCloudSettings ?? cloudSettingsPersistence.loadSettings()
-        let configuration = try? CloudL2BYOKConfiguration(endpoint: cloud.endpoint, model: cloud.model,
+        // 先经 CloudAIConfiguration 补全 /v1，再传给 CloudL2BYOKConfiguration
+        let normalizedEndpoint: String
+        if let config = try? CloudAIConfiguration(endpoint: cloud.endpoint, model: cloud.model) {
+            normalizedEndpoint = config.endpoint
+        } else {
+            normalizedEndpoint = cloud.endpoint
+        }
+        let configuration = try? CloudL2BYOKConfiguration(endpoint: normalizedEndpoint, model: cloud.model,
                                                           epoch: max(l2ConfigRevision, 1))
         return TrackBBYOKPolicy(
             targetConfigured: currentClientToken != 0, secureInputActive: lastSecureForTrackB,
@@ -154,19 +154,19 @@ extension InputController {
     }
 
     /// Cloud Endpoint/Model/Key 保存的唯一入口（仅由用户保存动作调用）。
-    /// 顺序：先关闭 gate → 校验 → 写 Keychain（仅新 key）→ 写偏好 → 全部成功后 checked 推进
+    /// 顺序：先关闭 gate → 校验 → 写偏好 → 全部成功后 checked 推进
     /// config/capability revision、更新运行快照并恰好发一次 ConfigChangedV2。失败保留旧运行配置、
-    /// gate 保持关闭、L1 不受影响；已部分写入的存储不承诺回滚。不自动授权许可。
+    /// gate 保持关闭、L1 不受影响。不自动授权许可。
     /// 输入校验（纯函数）在关闭 gate 之前：被拒的输入不改变任何存储与运行时状态。
     @MainActor
-    public func applyCloudSettings(_ settings: CloudAISettings, newAPIKey: String?) throws {
+    public func applyCloudSettings(_ settings: CloudAISettings) throws {
         try Self.validateCloudSettings(settings)
         closeBYOK()
         byokSettingsFault = true
         let (configRevision, configOverflow) = l2ConfigRevision.addingReportingOverflow(1)
         let (capabilityRevision, capabilityOverflow) = l2CapabilityRevision.addingReportingOverflow(1)
         guard !configOverflow, !capabilityOverflow else { throw CloudSettingsApplyError.revisionOverflow }
-        try persistCloudSettings(settings, newAPIKey: newAPIKey)
+        try persistCloudSettings(settings)
         l2ConfigRevision = configRevision
         l2CapabilityRevision = capabilityRevision
         currentCloudSettings = settings
@@ -190,19 +190,8 @@ extension InputController {
     }
 
     @MainActor
-    private func persistCloudSettings(_ settings: CloudAISettings, newAPIKey: String?) throws {
-        let key = newAPIKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if key.isEmpty {
-            let hasKey: Bool
-            do { hasKey = try cloudSettingsPersistence.hasAPIKey() } catch {
-                throw CloudSettingsApplyError.keychainUnavailable
-            }
-            guard hasKey else { throw CloudSettingsApplyError.missingAPIKey }
-        } else {
-            do { try cloudSettingsPersistence.saveAPIKey(key) } catch {
-                throw CloudSettingsApplyError.keychainWriteFailed
-            }
-        }
+    private func persistCloudSettings(_ settings: CloudAISettings) throws {
+        guard !settings.apiKey.isEmpty else { throw CloudSettingsApplyError.missingAPIKey }
         do { try cloudSettingsPersistence.saveSettings(settings) } catch {
             throw CloudSettingsApplyError.preferencesWriteFailed
         }

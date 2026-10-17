@@ -103,11 +103,14 @@ public struct CloudAIConfiguration: Codable, Equatable, Sendable {
 public struct CloudAISettings: Codable, Equatable, Sendable {
     public let endpoint: String
     public let model: String
+    public let apiKey: String
 
     public init(endpoint: String = CloudAIConfiguration.defaultEndpoint,
-                model: String = CloudAIConfiguration.defaultModel) {
+                model: String = CloudAIConfiguration.defaultModel,
+                apiKey: String = "") {
         self.endpoint = endpoint
         self.model = model
+        self.apiKey = apiKey
     }
 
     public func configuration() throws -> CloudAIConfiguration {
@@ -133,6 +136,7 @@ public struct CloudAISettingsCodec: Sendable {
 public final class CloudAISettingsStore: @unchecked Sendable {
     public static let endpointKey = "com.lingxi.inputmethod.cloud-ai.endpoint"
     public static let modelKey = "com.lingxi.inputmethod.cloud-ai.model"
+    public static let apiKeyKey = "com.lingxi.inputmethod.cloud-ai.apikey"
 
     private let defaults: UserDefaults
 
@@ -143,7 +147,8 @@ public final class CloudAISettingsStore: @unchecked Sendable {
     public func load() -> CloudAISettings {
         CloudAISettings(
             endpoint: defaults.string(forKey: Self.endpointKey) ?? CloudAIConfiguration.defaultEndpoint,
-            model: defaults.string(forKey: Self.modelKey) ?? CloudAIConfiguration.defaultModel
+            model: defaults.string(forKey: Self.modelKey) ?? CloudAIConfiguration.defaultModel,
+            apiKey: defaults.string(forKey: Self.apiKeyKey) ?? ""
         )
     }
 
@@ -151,72 +156,10 @@ public final class CloudAISettingsStore: @unchecked Sendable {
         _ = try settings.configuration()
         defaults.set(settings.endpoint, forKey: Self.endpointKey)
         defaults.set(settings.model, forKey: Self.modelKey)
+        defaults.set(settings.apiKey, forKey: Self.apiKeyKey)
     }
 }
 
-public enum CloudAIKeychainError: Error, Equatable, Sendable, LocalizedError {
-    case unavailable(OSStatus)
-    case unexpectedData
-
-    public var errorDescription: String? {
-        switch self {
-        case .unavailable: return "无法访问 macOS Keychain。"
-        case .unexpectedData: return "Keychain 中的 API key 格式无效。"
-        }
-    }
-}
-
-/// API key 来源接缝：生产只读 Keychain（``CloudAIKeychain``），测试注入内存替身。
-/// key 只用于 Authorization header，不进 Rust、body、query 或日志。
-public protocol CloudAIKeyProviding: Sendable {
-    func readAPIKey() throws -> String?
-}
-
-public struct CloudAIKeychain: CloudAIKeyProviding, Sendable {
-    public static let service = "com.lingxi.inputmethod.cloud-ai"
-    public static let account = "wokey"
-
-    public init() {}
-
-    public func readAPIKey() throws -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.service,
-            kSecAttrAccount as String: Self.account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess else { throw CloudAIKeychainError.unavailable(status) }
-        guard let data = result as? Data, let key = String(data: data, encoding: .utf8) else {
-            throw CloudAIKeychainError.unexpectedData
-        }
-        return key.isEmpty ? nil : key
-    }
-
-    public func saveAPIKey(_ key: String) throws {
-        let data = Data(key.utf8)
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.service,
-            kSecAttrAccount as String: Self.account
-        ]
-        let attributes: [String: Any] = [kSecValueData as String: data]
-        let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
-        if updateStatus == errSecItemNotFound {
-            var addQuery = query
-            addQuery[kSecValueData as String] = data
-            let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
-            guard addStatus == errSecSuccess else {
-                throw CloudAIKeychainError.unavailable(addStatus)
-            }
-        } else if updateStatus != errSecSuccess {
-            throw CloudAIKeychainError.unavailable(updateStatus)
-        }
-    }
-}
 
 public struct CloudAIRequest: Codable, Equatable, Sendable {
     public struct Message: Codable, Equatable, Sendable {
@@ -381,7 +324,6 @@ public enum CloudRewriteStartFailure: Error, Equatable, Sendable {
     /// endpoint 主机不在白名单：在读取 key 之前拒绝，key 永不发往未确认的主机。
     case hostNotAllowed
     case missingAPIKey
-    case keychainUnavailable
     case gateClosed
 }
 
@@ -412,17 +354,17 @@ public final class CloudRewriteTransport {
 
     private let configuration: CloudAIConfiguration
     private let allowedHosts: Set<String>
-    private let keys: any CloudAIKeyProviding
+    private let settingsStore: CloudAISettingsStore
     private let session: URLSession
     private let timeout: TimeInterval
     private let delegate: CloudRewriteDelegate
 
-    public init(configuration: CloudAIConfiguration, keys: any CloudAIKeyProviding,
+    public init(configuration: CloudAIConfiguration, settingsStore: CloudAISettingsStore,
                 sessionConfiguration: URLSessionConfiguration = CloudRewriteTransport.hardenedConfiguration(),
                 timeout: TimeInterval = 30, allowedHosts: Set<String> = CloudRewriteTransport.defaultAllowedHosts) {
         self.configuration = configuration
         self.allowedHosts = allowedHosts
-        self.keys = keys
+        self.settingsStore = settingsStore
         self.timeout = timeout
         let delegate = CloudRewriteDelegate(maxBytes: Self.maxResponseBytes)
         self.delegate = delegate
@@ -456,14 +398,9 @@ public final class CloudRewriteTransport {
             throw CloudRewriteStartFailure.hostNotAllowed
         }
         let key: String
-        do {
-            guard let stored = try keys.readAPIKey(), !stored.isEmpty else { throw CloudRewriteStartFailure.missingAPIKey }
-            key = stored
-        } catch let failure as CloudRewriteStartFailure {
-            throw failure
-        } catch {
-            throw CloudRewriteStartFailure.keychainUnavailable
-        }
+        let stored = settingsStore.load().apiKey
+        guard !stored.isEmpty else { throw CloudRewriteStartFailure.missingAPIKey }
+        key = stored
         var request = URLRequest(url: configuration.completionsURL)
         request.httpMethod = "POST"
         request.timeoutInterval = timeout

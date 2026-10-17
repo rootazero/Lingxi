@@ -1,6 +1,6 @@
 // CloudL2BYOKSettingsTests.swift
 //
-// BYOK Task 3：Cloud 设置单入口 `applyCloudSettings(_:newAPIKey:)` 与许可边界。
+// BYOK Task 3：Cloud 设置单入口 `applyCloudSettings(_:)` 与许可边界。
 // 真实控制器 / 协调器 / Rust 桥接；ConfigChangedV2 由转发桥接计数。
 
 import AIHostBridge
@@ -17,11 +17,13 @@ final class CloudL2BYOKSettingsTests: XCTestCase {
         let h = try BYOKHostHarness(test: self, settings: BYOKFixtures.cloud, consent: BYOKFixtures.consent)
         let before = h.bridge.configChangedV2Count
         let oldRevision = try XCTUnwrap(h.coordinator.currentL2Config?.configRevision)
-        try h.controller.applyCloudSettings(CloudAISettings(model: "gpt-6-sol"), newAPIKey: nil)
+        try h.controller.applyCloudSettings(CloudAISettings(endpoint: "https://api.wokey.ai", 
+                                                            model: "gpt-6-sol",
+                                                            apiKey: "test-key"))
         XCTAssertEqual(h.bridge.configChangedV2Count - before, 1, "成功保存恰好一次 ConfigChangedV2")
         XCTAssertEqual(h.bridge.lastConfigV2?.configRevision, oldRevision + 1)
         XCTAssertEqual(h.persistence.settings.model, "gpt-6-sol")
-        XCTAssertEqual(h.persistence.keyWrites, 0, "未输入新 key 不写 Keychain")
+        XCTAssertEqual(h.persistence.settings.apiKey, "test-key")
         XCTAssertEqual(h.coordinator.publishedBYOKFacts?.configRevision, oldRevision + 1)
         XCTAssertEqual(h.publishedConsentGranted, true, "同 origin 同 scope 的许可保留")
     }
@@ -31,8 +33,9 @@ final class CloudL2BYOKSettingsTests: XCTestCase {
         let before = h.bridge.configChangedV2Count
         let oldConfig = h.coordinator.currentL2Config
         h.persistence.failSettingsWrite = true
-        XCTAssertThrowsError(try h.controller.applyCloudSettings(CloudAISettings(model: "gpt-6-sol"),
-                                                                 newAPIKey: nil)) { error in
+        XCTAssertThrowsError(try h.controller.applyCloudSettings(CloudAISettings(endpoint: "https://api.wokey.ai",
+                                                                                 model: "gpt-6-sol",
+                                                                                 apiKey: "test-key"))) { error in
             XCTAssertEqual(error as? CloudSettingsApplyError, .preferencesWriteFailed)
         }
         XCTAssertEqual(h.bridge.configChangedV2Count, before, "失败不发新 ConfigChangedV2")
@@ -50,14 +53,16 @@ final class CloudL2BYOKSettingsTests: XCTestCase {
         let h = try BYOKHostHarness(test: self, settings: BYOKFixtures.cloud, consent: BYOKFixtures.consent,
                                     key: nil)
         let before = h.bridge.configChangedV2Count
-        XCTAssertThrowsError(try h.controller.applyCloudSettings(CloudAISettings(), newAPIKey: nil)) {
+        XCTAssertThrowsError(try h.controller.applyCloudSettings(CloudAISettings(endpoint: "https://api.wokey.ai",
+                                                                                 model: "test-model",
+                                                                                 apiKey: ""))) {
             XCTAssertEqual($0 as? CloudSettingsApplyError, .missingAPIKey)
         }
-        XCTAssertThrowsError(try h.controller.applyCloudSettings(CloudAISettings(endpoint: "http://api.wokey.ai/v1"),
-                                                                 newAPIKey: "sk-x")) {
+        XCTAssertThrowsError(try h.controller.applyCloudSettings(CloudAISettings(endpoint: "http://api.wokey.ai/v1",
+                                                                                 model: "test-model",
+                                                                                 apiKey: "sk-x"))) {
             XCTAssertEqual($0 as? CloudSettingsApplyError, .invalidConfiguration)
         }
-        XCTAssertEqual(h.persistence.keyWrites, 0, "校验失败前不写 Keychain")
         XCTAssertEqual(h.bridge.configChangedV2Count, before)
     }
 
@@ -68,7 +73,9 @@ final class CloudL2BYOKSettingsTests: XCTestCase {
         h.wake()
         await h.settle { BYOKHostStubProtocol.recorded.count == 1 }
         XCTAssertEqual(h.gate.pendingCount, 1)
-        try h.controller.applyCloudSettings(CloudAISettings(), newAPIKey: "sk-byok-rotated")
+        try h.controller.applyCloudSettings(CloudAISettings(endpoint: "https://api.wokey.ai",
+                                                            model: "test-model",
+                                                            apiKey: "sk-byok-rotated"))
         XCTAssertEqual(h.gate.pendingCount, 0, "改 key 同步失效 in-flight")
         await h.settle { BYOKHostStubProtocol.stoppedCount >= 1 }
         XCTAssertGreaterThanOrEqual(BYOKHostStubProtocol.stoppedCount, 1)
@@ -93,12 +100,12 @@ final class CloudL2BYOKSettingsTests: XCTestCase {
             ("https://other.example.com/v1", .unsupportedEndpoint), ("https://api.wokey.ai:8443/v1", .unsupportedEndpoint),
             ("https://user@api.wokey.ai/v1", .invalidConfiguration), ("https://api.wokey.ai/v1?x=1", .invalidConfiguration)]
         for (endpoint, expected) in rejected {
-            XCTAssertThrowsError(try h.controller.applyCloudSettings(CloudAISettings(endpoint: endpoint),
-                                                                     newAPIKey: "sk-new")) {
+            XCTAssertThrowsError(try h.controller.applyCloudSettings(CloudAISettings(endpoint: endpoint,
+                                                                                     model: "test-model",
+                                                                                     apiKey: "sk-new"))) {
                 XCTAssertEqual($0 as? CloudSettingsApplyError, expected, endpoint)
             }
         }
-        XCTAssertEqual(h.persistence.keyWrites, 0, "拒绝前不写 Keychain")
         XCTAssertEqual(h.persistence.settingsWrites, 0, "拒绝前不写偏好")
         XCTAssertEqual(h.persistence.settings, oldSettings)
         XCTAssertEqual(h.bridge.configChangedV2Count, before, "不发 ConfigChangedV2")

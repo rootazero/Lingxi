@@ -27,16 +27,16 @@ import Foundation
 /// - rank / continueText 收敛到同一私有流水线 `perform`，函数均 ≤ 50 行。
 public actor CloudL2BYOKProvider: L2LanguageModelProvider {
 
-    private let keyProvider: any CloudAIKeyProviding
+    private let settingsStore: CloudAISettingsStore
     private let gatekeeper: CloudL2BYOKGatekeeper
     private let transport: CloudL2BYOKTransport
     /// 当前在途调用拥有的 stamp；只在 actor 隔离内读写。
     private var inFlight: Set<AIRequestStamp> = []
 
-    public init(keyProvider: any CloudAIKeyProviding,
+    public init(settingsStore: CloudAISettingsStore,
                 gatekeeper: CloudL2BYOKGatekeeper,
                 transport: CloudL2BYOKTransport) {
-        self.keyProvider = keyProvider
+        self.settingsStore = settingsStore
         self.gatekeeper = gatekeeper
         self.transport = transport
     }
@@ -95,16 +95,13 @@ public actor CloudL2BYOKProvider: L2LanguageModelProvider {
 
     // MARK: 私有
 
-    /// Keychain 读取：缺 key / 空 key → gateRejected；读取抛错 → providerFailure。
+    /// 从配置读取 API key：缺 key / 空 key → gateRejected。
     private func readAPIKey() async -> (key: String?, code: AIErrorCode) {
-        do {
-            guard let key = try keyProvider.readAPIKey(), !key.isEmpty else {
-                return (nil, .gateRejected)
-            }
-            return (key, .none)
-        } catch {
-            return (nil, .providerFailure)
+        let key = settingsStore.load().apiKey
+        guard !key.isEmpty else {
+            return (nil, .gateRejected)
         }
+        return (key, .none)
     }
 
     /// 编码前失败的登记结算（transport 未消费登记时由 provider 清账），返回给定结果。

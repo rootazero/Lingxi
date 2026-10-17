@@ -4,10 +4,15 @@ import Foundation
 import InputController
 import XCTest
 
-/// 内存 key 替身：测试禁止触碰生产 Keychain。
-private struct MemoryKeys: CloudAIKeyProviding {
-    let key: String?
-    func readAPIKey() throws -> String? { key }
+/// 创建一个隔离的 UserDefaults 和 CloudAISettingsStore。
+private func makeIsolatedSettingsStore(apiKey: String) -> CloudAISettingsStore {
+    let suite = UserDefaults(suiteName: "test-\(UUID().uuidString)")!
+    let store = CloudAISettingsStore(defaults: suite)
+    let settings = CloudAISettings(endpoint: "https://cloud-ai.invalid/v1", 
+                                  model: "test-model",
+                                  apiKey: apiKey)
+    try! store.save(settings)
+    return store
 }
 
 /// URLProtocol stub：拦截全部请求，绝不发生 DNS/真实网络。
@@ -75,8 +80,9 @@ final class CloudAISafetyTests: XCTestCase {
     private func transport(key: String?) throws -> CloudRewriteTransport {
         let configuration = CloudRewriteTransport.hardenedConfiguration()
         configuration.protocolClasses = [StubProtocol.self]
+        let store = makeIsolatedSettingsStore(apiKey: key ?? "")
         return CloudRewriteTransport(configuration: try CloudAIConfiguration(endpoint: "https://cloud-ai.invalid/v1"),
-                                     keys: MemoryKeys(key: key), sessionConfiguration: configuration,
+                                     settingsStore: store, sessionConfiguration: configuration,
                                      allowedHosts: ["cloud-ai.invalid"])
     }
 
@@ -104,9 +110,10 @@ final class CloudAISafetyTests: XCTestCase {
     func testAKeyIsNeverSentToAHostOutsideTheAllowlist() throws {
         let configuration = CloudRewriteTransport.hardenedConfiguration()
         configuration.protocolClasses = [StubProtocol.self]
+        let store = makeIsolatedSettingsStore(apiKey: secret)
         let transport = CloudRewriteTransport(
             configuration: try CloudAIConfiguration(endpoint: "https://attacker.invalid/v1"),
-            keys: MemoryKeys(key: secret), sessionConfiguration: configuration)
+            settingsStore: store, sessionConfiguration: configuration)
         XCTAssertThrowsError(try transport.start(system: system, redacted: "原创句子", gate: { true }) { _ in }) {
             XCTAssertEqual($0 as? CloudRewriteStartFailure, .hostNotAllowed)
         }
@@ -193,8 +200,9 @@ final class CloudAISafetyTests: XCTestCase {
         let configuration = CloudRewriteTransport.hardenedConfiguration()
         configuration.protocolClasses = [StubProtocol.self]
         let cloud = try CloudAIConfiguration(endpoint: "https://cloud-ai.invalid/v1")
+        let store = makeIsolatedSettingsStore(apiKey: key ?? "")
         let sender = TrackCCloudSender(makeTransport: { frozen in
-            CloudRewriteTransport(configuration: frozen, keys: MemoryKeys(key: key), sessionConfiguration: configuration,
+            CloudRewriteTransport(configuration: frozen, settingsStore: store, sessionConfiguration: configuration,
                                   allowedHosts: ["cloud-ai.invalid"])
         }, deliver: delivered)
         sender.arm(cloud)
@@ -237,8 +245,9 @@ final class CloudAISafetyTests: XCTestCase {
 
     func testAnUnarmedSenderRefusesSoTheConfirmedDestinationIsTheOneUsed() throws {
         var results: [AIProviderResult] = []
+        let store = makeIsolatedSettingsStore(apiKey: self.secret)
         let sender = TrackCCloudSender(makeTransport: { CloudRewriteTransport(configuration: $0,
-            keys: MemoryKeys(key: self.secret), allowedHosts: ["cloud-ai.invalid"]) }, deliver: { results.append($0) })
+            settingsStore: store, allowedHosts: ["cloud-ai.invalid"]) }, deliver: { results.append($0) })
         XCTAssertFalse(sender.port.start(request(), { true }), "未在确认时冻结目的地不得发送")
         sender.arm(try CloudAIConfiguration(endpoint: "https://cloud-ai.invalid/v1"))
         XCTAssertFalse(sender.port.start(request(), { false }))

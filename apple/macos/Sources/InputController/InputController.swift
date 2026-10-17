@@ -201,8 +201,9 @@ public final class InputController: IMKInputController {
             let localAdapter = LocalL2ProviderAdapter(
                 inner: AppleFoundationModelsProvider(backend: SystemFoundationModelBackend())
             )
+            let settingsStore = CloudAISettingsStore()
             let stack = Self.makeTrackBStack(
-                ai: ai, handleEpoch: epoch, local: localAdapter, keys: CloudAIKeychain(),
+                ai: ai, handleEpoch: epoch, local: localAdapter, settingsStore: settingsStore,
                 sessionConfiguration: .ephemeral, timers: TrackBDispatchTimers(),
                 clock: { DispatchTime.now().uptimeNanoseconds / 1_000_000 })
             let coordinator = stack.coordinator
@@ -213,7 +214,7 @@ public final class InputController: IMKInputController {
             controller.trackBPublisher = publisher
             let cBox = MainActorWeakBox<TrackCCoordinator>()
             let cloud = TrackCCloudSender(makeTransport: { frozen in
-                CloudRewriteTransport(configuration: frozen, keys: CloudAIKeychain())
+                CloudRewriteTransport(configuration: frozen, settingsStore: settingsStore)
             }, deliver: { cBox.value?.deliver($0) })
             let trackC = TrackCCoordinator(bridge: ai, trackB: coordinator, handleEpoch: epoch,
                 sender: TrackCPolicyRouter.port(policy: { Self.trackCPolicy() }, mock: Self.mockSender(cBox),
@@ -339,12 +340,9 @@ public final class InputController: IMKInputController {
               CloudRewriteTransport.defaultAllowedHosts.contains(host) else {
             return "Endpoint 主机不在允许列表（仅 api.wokey.ai）。"
         }
-        do {
-            guard let key = try CloudAIKeychain().readAPIKey(), !key.isEmpty else {
-                return "请先在偏好设置中保存 API key。"
-            }
-        } catch {
-            return "无法读取 Keychain 中的 API key。"
+        let key = CloudAISettingsStore().load().apiKey
+        guard !key.isEmpty else {
+            return "请先在偏好设置中保存 API key。"
         }
         return nil
     }

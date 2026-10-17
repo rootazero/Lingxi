@@ -128,13 +128,15 @@ struct CloudAITests {
         }
     }
 
-    @Test func settingsRoundTripDoesNotContainAnAPIKeyField() throws {
-        let settings = CloudAISettings(endpoint: fixtureEndpoint, model: "fixture-model")
+    @Test func settingsRoundTripIncludesAPIKey() throws {
+        let settings = CloudAISettings(endpoint: fixtureEndpoint, model: "fixture-model", apiKey: "test-key")
         let codec = CloudAISettingsCodec()
         let encoded = try codec.encode(settings)
         let decoded = try codec.decode(encoded)
         #expect(decoded == settings)
-        #expect(String(data: encoded, encoding: .utf8)?.contains("apiKey") == false)
+        #expect(decoded.apiKey == "test-key")
+        // API Key 现在直接存储在配置中，不再使用 Keychain
+        #expect(String(data: encoded, encoding: .utf8)?.contains("apiKey") == true)
     }
 
     @Test func sessionIsEphemeralWithNoCookiesAndNoCache() throws {

@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import HostSupport
 
 public enum CloudAIPrivacy {
     public static let maximumTextLength = 4_000
@@ -134,29 +135,42 @@ public struct CloudAISettingsCodec: Sendable {
 }
 
 public final class CloudAISettingsStore: @unchecked Sendable {
-    public static let endpointKey = "com.lingxi.inputmethod.cloud-ai.endpoint"
-    public static let modelKey = "com.lingxi.inputmethod.cloud-ai.model"
-    public static let apiKeyKey = "com.lingxi.inputmethod.cloud-ai.apikey"
+    // 适配器：内部使用 LingxiConfigurationStore
+    private let configStore: LingxiConfigurationStore
 
-    private let defaults: UserDefaults
-
-    public init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
+    public init(configStore: LingxiConfigurationStore = .shared) {
+        self.configStore = configStore
     }
 
     public func load() -> CloudAISettings {
-        CloudAISettings(
-            endpoint: defaults.string(forKey: Self.endpointKey) ?? CloudAIConfiguration.defaultEndpoint,
-            model: defaults.string(forKey: Self.modelKey) ?? CloudAIConfiguration.defaultModel,
-            apiKey: defaults.string(forKey: Self.apiKeyKey) ?? ""
-        )
+        do {
+            let config = try configStore.load()
+            
+            return CloudAISettings(
+                endpoint: config.cloudEndpoint,
+                model: config.cloudModel,
+                apiKey: config.cloudApiKey ?? ""
+            )
+        } catch {
+            // 加载失败，返回默认值
+            return CloudAISettings()
+        }
     }
 
     public func save(_ settings: CloudAISettings) throws {
+        // 验证配置
         _ = try settings.configuration()
-        defaults.set(settings.endpoint, forKey: Self.endpointKey)
-        defaults.set(settings.model, forKey: Self.modelKey)
-        defaults.set(settings.apiKey, forKey: Self.apiKeyKey)
+        
+        // 加载当前配置
+        var config = (try? configStore.load()) ?? .default
+        
+        // 更新 Cloud 字段
+        config.cloudEndpoint = settings.endpoint
+        config.cloudModel = settings.model
+        config.cloudApiKey = settings.apiKey.isEmpty ? nil : settings.apiKey
+        
+        // 保存配置
+        try configStore.save(config)
     }
 }
 

@@ -39,8 +39,13 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     /// Cloud model
     public var cloudModel: String = "grok-3-uncensored"
     
-    /// API Key 是否已设置（实际值存 Keychain）
-    public var cloudApiKeyConfigured: Bool = false
+    /// Cloud API Key（可选，为 nil 表示未配置）
+    public var cloudApiKey: String? = nil
+    
+    /// API Key 是否已设置（派生属性）
+    public var cloudApiKeyConfigured: Bool {
+        cloudApiKey != nil && !(cloudApiKey?.isEmpty ?? true)
+    }
     
     // MARK: - Consent 状态
     

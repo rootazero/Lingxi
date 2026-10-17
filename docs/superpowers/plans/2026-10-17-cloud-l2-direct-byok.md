@@ -37,7 +37,7 @@
 | Task | 文件边界 | 产物 |
 |---|---|---|
 | 1 | 新 `CloudAI/CloudL2BYOKCodec.swift`、`CloudL2BYOKPinyinTable.swift`；`CloudAITests/CloudL2BYOKCodecTests.swift`、`CloudL2BYOKPinyinTableTests.swift` | 请求/响应合同、414 项规范音节表 |
-| 2 | 新 `CloudAI/CloudL2BYOKGatekeeper.swift`、`CloudL2BYOKTransport.swift`、`CloudL2BYOKProvider.swift`；对应 CloudAISafetyTests | MainActor gate、物理取消、有界传输、协议实现 |
+| 2 | 新 `CloudAI/CloudL2BYOKGatekeeper.swift`、`CloudL2BYOKTransport.swift`、`CloudL2BYOKProvider.swift`；对应 CloudAISafetyTests；`apple/macos/Package.swift` 仅补 CloudAI→HostSupport 显式本地依赖 | MainActor gate、物理取消、有界传输、协议实现 |
 | 3 | `InputController/TrackBCoordinator.swift` 及必要同模块 extension、`InputController.swift`、`PreferencesWindowController.swift`；HostSupport/L2SettingsStore.swift 仅必要小增量；对应 TrackBTests/HostSupportTests | 真实生命周期、现有 cloud slot、保存/授权/UI 接线 |
 | 4 | 新 `CloudAISafetyTests/CloudL2BYOKRealSmokeTests.swift`、`docs/eval/2026-10-17-cloud-l2-byok-validation.md` | 回归、真实合成冒烟、独立审查、安装与分列风险 |
 
@@ -147,7 +147,7 @@ public actor CloudL2BYOKProvider: L2LanguageModelProvider {
 
 ## Task 2: MainActor admission、物理传输与 Provider
 
-**Files:** §1 Task 2 三个新源文件与 `CloudL2BYOKGatekeeperTests.swift`、`CloudL2BYOKTransportTests.swift`、`CloudL2BYOKProviderTests.swift`，都归 CloudAISafetyTests。
+**Files:** §1 Task 2 三个新源文件与 `CloudL2BYOKGatekeeperTests.swift`、`CloudL2BYOKTransportTests.swift`、`CloudL2BYOKProviderTests.swift`，测试都归 CloudAISafetyTests。另在 `apple/macos/Package.swift` 的 CloudAI target 仅追加已有 `HostSupport` 本地依赖（Facts.mode 使用其唯一 L2ProviderMode；不依赖隐式传递 import、不重复定义enum、不新增第三方依赖或target）。
 
 **Interfaces:** 消费 Task 1 与既有 `CloudAIKeyProviding`；产出 §2 的 Facts/Gatekeeper/Transport/Provider。不改官方 Cloud gate、不依赖后置 UI 类型。
 

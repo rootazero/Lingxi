@@ -1,0 +1,71 @@
+import Foundation
+import Testing
+@testable import CloudAI
+
+// Cloud L2 BYOK 拼音静态表测试（Task 1）。
+//
+//   - 与 Rust `core/crates/pinyin/src/syllable.rs::SYLLABLES` 1:1；运行时不读 Rust 源。
+//   - 0 基索引；id = UInt16 范围 0..<414，超界返回 nil。
+//   - 排序后须与 Rust 表完全一致（不是 `(text,id)` 元组，只暴露 `entries: [String]`）。
+
+@Suite
+struct CloudL2BYOKPinyinTableTests {
+
+    @Test func tableHasFourteenOneFourEntries() {
+        #expect(CloudL2BYOKPinyinTable.entries.count == 414)
+    }
+
+    @Test func firstAndLastMatchRustHeadAndTail() {
+        // Rust 表头是 "a"、表尾是 "zuo"；一旦漂移说明与 Rust 不同步。
+        #expect(CloudL2BYOKPinyinTable.entries.first == "a")
+        #expect(CloudL2BYOKPinyinTable.entries.last == "zuo")
+    }
+
+    @Test func idForKnownSyllablesIsZeroBasedIndex() {
+        #expect(CloudL2BYOKPinyinTable.id(forCanonical: "a") == 0)
+        #expect(CloudL2BYOKPinyinTable.id(forCanonical: "ai") == 1)
+        #expect(CloudL2BYOKPinyinTable.id(forCanonical: "de") == 63)
+        #expect(CloudL2BYOKPinyinTable.id(forCanonical: "hao") == 119)
+        #expect(CloudL2BYOKPinyinTable.id(forCanonical: "ni") == 221)
+        #expect(CloudL2BYOKPinyinTable.id(forCanonical: "lve") == 192)
+        #expect(CloudL2BYOKPinyinTable.id(forCanonical: "zuo") == 413)
+    }
+
+    @Test func idForUnknownOrEmptyReturnsNil() {
+        #expect(CloudL2BYOKPinyinTable.id(forCanonical: "") == nil)
+        #expect(CloudL2BYOKPinyinTable.id(forCanonical: "lue") == nil)  // ü 不写 u
+        #expect(CloudL2BYOKPinyinTable.id(forCanonical: "Z") == nil)
+        #expect(CloudL2BYOKPinyinTable.id(forCanonical: "啊") == nil)
+    }
+
+    @Test func textForKnownIDReturnsCanonical() {
+        #expect(CloudL2BYOKPinyinTable.text(forID: 0) == "a")
+        #expect(CloudL2BYOKPinyinTable.text(forID: 63) == "de")
+        #expect(CloudL2BYOKPinyinTable.text(forID: 119) == "hao")
+        #expect(CloudL2BYOKPinyinTable.text(forID: 192) == "lve")
+        #expect(CloudL2BYOKPinyinTable.text(forID: 413) == "zuo")
+    }
+
+    @Test func textForOutOfRangeIDReturnsNil() {
+        #expect(CloudL2BYOKPinyinTable.text(forID: 414) == nil)
+        #expect(CloudL2BYOKPinyinTable.text(forID: 9999) == nil)
+    }
+
+    @Test func roundTripIsTotalOverCanonicalEntries() {
+        for (index, value) in CloudL2BYOKPinyinTable.entries.enumerated() {
+            // id 反查必须得到自身；正文反查必须得到自身。
+            let id = CloudL2BYOKPinyinTable.id(forCanonical: value)
+            #expect(id == UInt16(index), "id(forCanonical: \(value)) = \(id.map(String.init) ?? "nil"), expected \(index)")
+            #expect(CloudL2BYOKPinyinTable.text(forID: UInt16(index)) == value)
+        }
+    }
+
+    @Test func entriesAreStrictlyAscendingAndUnique() {
+        // 与 Rust 测试 `table_is_sorted_and_unique` 等价：升序且互异。
+        for pair in CloudL2BYOKPinyinTable.entries.indices.dropFirst() {
+            let prev = CloudL2BYOKPinyinTable.entries[pair - 1]
+            let curr = CloudL2BYOKPinyinTable.entries[pair]
+            #expect(prev < curr, "\(prev) >= \(curr) at index \(pair)")
+        }
+    }
+}

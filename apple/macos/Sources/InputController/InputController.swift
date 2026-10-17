@@ -878,12 +878,22 @@ public final class InputController: IMKInputController {
         let nowMs = Self.monotonicMilliseconds()
         let senderClient = sender as? any IMKTextInput
         
+        // 快捷键：Ctrl + . 切换标点模式
+        if event.modifierFlags.contains(.control),
+           let characters = event.characters,
+           characters == "." {
+            togglePunctuationMode()
+            return true
+        }
+        
         // 英文模式：所有可打印字符直接上屏，不进 Rust 引擎
         if inputMode == .english {
             if let characters = event.characters, !characters.isEmpty {
-                // 强制转换为半角（防止 macOS 输出全角字符）
-                let halfwidth = CharacterWidthConverter.toHalfwidth(characters)
-                senderClient?.insertText(halfwidth, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+                // 根据英文模式的标点设置转换
+                let output = englishPunctuationMode == .halfwidth
+                    ? CharacterWidthConverter.toHalfwidth(characters)
+                    : CharacterWidthConverter.toFullwidth(characters)
+                senderClient?.insertText(output, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
                 return true
             }
             // 非字符键（如箭头、Esc 等）交还应用

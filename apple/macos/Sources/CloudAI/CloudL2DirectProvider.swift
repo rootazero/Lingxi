@@ -1,5 +1,6 @@
 import AIHostBridge
 import Foundation
+import os
 
 /// 云端 L2 直接接入 L2 Provider（Task 2 / plan 2026-10-17-cloud-l2-direct Task 2）。
 /// 只消费已通过 `CloudL2DirectGatekeeper.register` 的登记：无登记直接 `gateRejected`，
@@ -32,6 +33,7 @@ public actor CloudL2DirectProvider: L2LanguageModelProvider {
     private let transport: CloudL2DirectTransport
     /// 当前在途调用拥有的 stamp；只在 actor 隔离内读写。
     private var inFlight: Set<AIRequestStamp> = []
+    private let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "CloudL2DirectProvider")
 
     public init(settingsStore: CloudAISettingsStore,
                 gatekeeper: CloudL2DirectGatekeeper,
@@ -59,32 +61,51 @@ public actor CloudL2DirectProvider: L2LanguageModelProvider {
                          requestConfig: L2RequestConfigV2,
                          encode: (CloudL2DirectConfiguration) throws -> Data,
                          decode: (Data) throws -> AIProviderOutput) async -> AIProviderResult {
+        os_log(.info, log: logger, "[Provider] >>> perform entered, stamp.handle_epoch=%llu", stamp.handle_epoch)
         guard inFlight.insert(stamp).inserted else {
             // 重复调用：不结算、不触碰 transport。
+            os_log(.info, log: logger, "[Provider] >>> duplicate stamp, returning requestRevoked")
             return map(.requestRevoked, stamp: stamp, kind: kind)
         }
         defer { inFlight.remove(stamp) }
-        if Task.isCancelled { return await settled(stamp, map(.cancelled, stamp: stamp, kind: kind)) }
+        if Task.isCancelled {
+            os_log(.info, log: logger, "[Provider] >>> task cancelled before config check")
+            return await settled(stamp, map(.cancelled, stamp: stamp, kind: kind))
+        }
         // 配置快照精确匹配：requestConfig 必须与登记时 Entry.config 逐字段相等。
+        os_log(.info, log: logger, "[Provider] >>> checking gatekeeper configuration")
         guard let configuration = await gatekeeper.configuration(for: stamp, matching: requestConfig) else {
+            os_log(.info, log: logger, "[Provider] >>> gatekeeper.configuration returned nil, gateRejected")
             return await settled(stamp, failure(stamp: stamp, kind: kind, code: .gateRejected))
         }
-        if Task.isCancelled { return await settled(stamp, map(.cancelled, stamp: stamp, kind: kind)) }
+        os_log(.info, log: logger, "[Provider] >>> configuration OK, endpoint=%{public}@", configuration.endpoint as CVarArg)
+        if Task.isCancelled {
+            os_log(.info, log: logger, "[Provider] >>> task cancelled after config check")
+            return await settled(stamp, map(.cancelled, stamp: stamp, kind: kind))
+        }
+        os_log(.info, log: logger, "[Provider] >>> reading API key")
         let (apiKey, keyCode) = await readAPIKey()
         guard let apiKey else {
+            os_log(.info, log: logger, "[Provider] >>> no API key, code=%d", keyCode.rawValue)
             return await settled(stamp, failure(stamp: stamp, kind: kind, code: keyCode))
         }
+        os_log(.info, log: logger, "[Provider] >>> API key OK, encoding request")
         guard let body = try? encode(configuration) else {
+            os_log(.info, log: logger, "[Provider] >>> encoding failed")
             return await settled(stamp, failure(stamp: stamp, kind: kind, code: .providerFailure))
         }
+        os_log(.info, log: logger, "[Provider] >>> body encoded, calling transport.send")
         do {
             let data = try await transport.send(stamp: stamp, body: body, apiKey: apiKey)
+            os_log(.info, log: logger, "[Provider] >>> transport.send succeeded, decoding response")
             return AIProviderResult(stamp: stamp, status: .success, kind: kind,
                                     error_code: AIErrorCode.none.rawValue, output: try decode(data))
         } catch let error as CloudL2DirectTransportError {
+            os_log(.info, log: logger, "[Provider] >>> transport error: %{public}@", String(describing: error))
             return map(error, stamp: stamp, kind: kind)
         } catch {
             // 解码失败：登记已由 transport.send 成功路径结算（gate.complete 为 true）。
+            os_log(.info, log: logger, "[Provider] >>> decode failed")
             return failure(stamp: stamp, kind: kind, code: .providerFailure)
         }
     }

@@ -2,6 +2,7 @@ import AIHostBridge
 import Foundation
 import HostSupport
 import os.log
+import os
 
 // MARK: - CloudL2DirectFacts
 
@@ -104,6 +105,7 @@ public final class CloudL2DirectGatekeeper {
     /// key 数量受 handle_epoch 总数限制（每次 IME 重启推进一次），故有界；切换 handle 时
     /// 不重置旧 handle 的高水位，避免历史终结被新生命周期误判为可复用。
     private var requestIdHighWater: [UInt64: UInt64] = [:]
+    private let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "CloudL2DirectGatekeeper")
 
     public init(nowMs: @escaping @MainActor () -> UInt64,
                 initialFacts: CloudL2DirectFacts,
@@ -161,15 +163,40 @@ public final class CloudL2DirectGatekeeper {
     public func register(stamp: AIRequestStamp,
                          config: L2RequestConfigV2,
                          deadlineMs: UInt64) -> Bool {
-        guard isAdmissible() else { return false }
-        guard validateStamp(stamp) else { return false }
+        let now = nowMs()
+        let remaining = Int64(deadlineMs) - Int64(now)
+        os_log(.info, log: logger, "[Gatekeeper] register: now=%llu, deadline=%llu, remaining=%lld ms", now, deadlineMs, remaining)
+        
+        guard isAdmissible() else {
+            os_log(.info, log: logger, "[Gatekeeper] register REJECT: isAdmissible=false")
+            return false
+        }
+        guard validateStamp(stamp) else {
+            os_log(.info, log: logger, "[Gatekeeper] register REJECT: validateStamp=false")
+            return false
+        }
         guard config.mode == .cloud,
               config.configRevision == facts.configRevision,
-              config.capabilityRevision == facts.capabilityRevision else { return false }
-        guard let configuration else { return false }
-        guard nowMs() < deadlineMs else { return false }
-        guard entries[stamp] == nil else { return false }
-        guard entries.count < Self.maxPending else { return false }
+              config.capabilityRevision == facts.capabilityRevision else {
+            os_log(.info, log: logger, "[Gatekeeper] register REJECT: config mismatch")
+            return false
+        }
+        guard let configuration else {
+            os_log(.info, log: logger, "[Gatekeeper] register REJECT: no configuration")
+            return false
+        }
+        guard now < deadlineMs else {
+            os_log(.info, log: logger, "[Gatekeeper] register REJECT: deadline expired (remaining=%lld)", remaining)
+            return false
+        }
+        guard entries[stamp] == nil else {
+            os_log(.info, log: logger, "[Gatekeeper] register REJECT: duplicate stamp")
+            return false
+        }
+        guard entries.count < Self.maxPending else {
+            os_log(.info, log: logger, "[Gatekeeper] register REJECT: too many pending (%d)", entries.count)
+            return false
+        }
         // 高水位：同 handle_epoch 内若任一 stamp 的 request_id ≥ 当前 stamp 的 request_id
         // 已被终结（"终结"指 invalidate / complete / cancel 走过的 tombstone 路径），
         // 拒绝登记。None 表示该 handle 尚无终结，全部允许。

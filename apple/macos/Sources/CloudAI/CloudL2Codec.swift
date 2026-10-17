@@ -44,9 +44,9 @@ public struct CloudL2Configuration: Equatable, Sendable {
     public init(endpoint: String, model: String, epoch: UInt64) throws {
         guard let url = URL(string: endpoint),
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              components.scheme?.lowercased() == "https",
               let host = components.host?.lowercased(),
-              !host.isEmpty else {
+              !host.isEmpty,
+              Self.schemeAllowed(components.scheme, host: host) else {
             throw CloudL2ConfigurationError.invalidEndpoint
         }
         
@@ -69,6 +69,15 @@ public struct CloudL2Configuration: Equatable, Sendable {
     /// 实际请求 URL：保留 base path 追加 `chat/completions`；不自动补 `/v1`，不回退其它主机。
     public var completionsURL: URL {
         endpoint.appending(path: "chat/completions")
+    }
+
+    /// https 必选；仅 loopback（127.0.0.1 / localhost / ::1）允许 http，用于本机假服务器联调。
+    static func schemeAllowed(_ scheme: String?, host: String) -> Bool {
+        switch scheme?.lowercased() {
+        case "https": return true
+        case "http": return ["127.0.0.1", "localhost", "::1"].contains(host)
+        default: return false
+        }
     }
 
     /// 规范化 origin（scheme + host，不含 path；初版仅默认 443）。

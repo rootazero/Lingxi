@@ -68,8 +68,8 @@ public struct CloudAIConfiguration: Codable, Equatable, Sendable {
     public init(endpoint: String = Self.defaultEndpoint, model: String = Self.defaultModel) throws {
         let normalizedEndpoint = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: normalizedEndpoint),
-              url.scheme?.lowercased() == "https",
-              url.host != nil,
+              let host = url.host?.lowercased(),
+              CloudL2Configuration.schemeAllowed(url.scheme, host: host),
               url.user == nil,
               url.password == nil,
               url.query == nil,

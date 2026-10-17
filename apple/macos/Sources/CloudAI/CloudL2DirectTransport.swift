@@ -313,13 +313,19 @@ private final class Delegate: NSObject, URLSessionDataDelegate, Sendable {
     }
 
     func urlSession(_: URLSession, task: URLSessionTask,
-                    didReceive _: URLAuthenticationChallenge,
+                    didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        // 不做任何认证重试。
-        if let stamp = stamp(for: task) {
-            finish(stamp: stamp, result: .failure(.authenticationRejected))
+        // 允许标准 HTTPS 服务器信任验证（证书验证），拒绝其他认证挑战（如 HTTP Basic Auth）。
+        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust {
+            // 标准 HTTPS 证书验证：使用默认处理（系统验证证书链）
+            completionHandler(.performDefaultHandling, nil)
+        } else {
+            // 其他认证挑战（HTTP Basic Auth、客户端证书等）：拒绝
+            if let stamp = stamp(for: task) {
+                finish(stamp: stamp, result: .failure(.authenticationRejected))
+            }
+            completionHandler(.cancelAuthenticationChallenge, nil)
         }
-        completionHandler(.cancelAuthenticationChallenge, nil)
     }
 
     private static func map(_ error: any Error) -> CloudL2DirectTransportError {

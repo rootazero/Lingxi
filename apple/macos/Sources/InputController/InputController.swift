@@ -786,16 +786,21 @@ public final class InputController: IMKInputController {
         let controlOn = flags.contains(.control)
         let capsLockOn = flags.contains(.capsLock)
         
+        os_log(.info, log: .default, "[InputMode] flagsChanged: shift=%{public}d control=%{public}d capsLock=%{public}d",
+               shiftOn ? 1 : 0, controlOn ? 1 : 0, capsLockOn ? 1 : 0)
+        
         switch inputModeSwitchKey {
         case .shift:
             // 单按 Shift：检测从有到无的变化，且按压时间 < 0.3 秒
             if !shiftOn && lastShiftState {
                 let pressDuration = event.timestamp - modifierPressTime
+                os_log(.info, log: .default, "[InputMode] Shift released, duration=%.3f", pressDuration)
                 if pressDuration < 0.3 && !flags.contains(.command) && !flags.contains(.option) {
                     toggleInputMode()
                 }
             } else if shiftOn && !lastShiftState {
                 modifierPressTime = event.timestamp
+                os_log(.info, log: .default, "[InputMode] Shift pressed")
             }
             lastShiftState = shiftOn
             

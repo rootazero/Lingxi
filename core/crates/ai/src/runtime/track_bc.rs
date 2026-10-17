@@ -698,11 +698,16 @@ impl TrackBCState {
             cloud_policy,
         } = payload
         {
+            let old_policy = self.cloud_policy;
             self.config_revision = config_revision;
             self.capability_revision = provider_capability_revision;
             self.local_enabled = local_enabled;
             self.continuation_enabled = continuation_enabled;
             self.cloud_policy = cloud_policy;
+            // 策略改变撤销在途请求（例如 Cloud → Local 切换）。
+            if old_policy != cloud_policy {
+                return self.invalidate(CancelKind::Config, Reason::Stale);
+            }
         }
         Vec::new()
     }

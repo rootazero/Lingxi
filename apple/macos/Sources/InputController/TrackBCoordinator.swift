@@ -519,7 +519,12 @@ public final class TrackBCoordinator {
 
     /// `now` = 取得 batch 的同一次 bridge 调用所用 now_ms；`trusted` 仅对本轮同步 Rust 事件为真。
     func handle(_ batch: OwnedAIBatch, now: UInt64, trusted: Bool) {
+        let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "TrackBCoordinator")
+        os_log(.info, log: logger, "[Coordinator] handle: batch.effects.count=%{public}d trusted=%{public}@",
+               batch.effects.count, String(describing: trusted))
         for effect in batch.effects {
+            os_log(.info, log: logger, "[Coordinator] effect type: %{public}@",
+                   String(describing: type(of: effect)))
             switch effect {
             case let .rankWake(id, kind, deadline, payload):
                 schedule(id, kind: kind, deadline: deadline, token: payload.timer_token)

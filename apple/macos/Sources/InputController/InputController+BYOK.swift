@@ -175,20 +175,23 @@ extension InputController {
     }
 
     /// 保存前校验：通用 Cloud 配置有效（https + 非空 model），且 endpoint 落在 BYOK 白名单
-    /// （spec：首版不扩大主机白名单）。非白名单 endpoint 不再“保存成功但 gate 静默关闭”。
+    /// 保存前校验：通用 Cloud 配置有效（https + 非空 model + 非空 API key）。
+    /// TODO: 未来将锁定供应商，只允许使用官方提供的 AI API (api.wokey.ai)。
+    /// 届时需要恢复以下代码：
+    /// ```
+    /// do {
+    ///     _ = try CloudL2BYOKConfiguration(endpoint: settings.endpoint, model: settings.model, epoch: 1)
+    /// } catch CloudL2BYOKConfigurationError.emptyModel {
+    ///     throw CloudSettingsApplyError.invalidConfiguration
+    /// } catch {
+    ///     throw CloudSettingsApplyError.unsupportedEndpoint
+    /// }
+    /// ```
     static func validateCloudSettings(_ settings: CloudAISettings) throws {
         guard (try? settings.configuration()) != nil else {
             throw CloudSettingsApplyError.invalidConfiguration
         }
-        do {
-            _ = try CloudL2BYOKConfiguration(endpoint: settings.endpoint, model: settings.model, epoch: 1)
-        } catch CloudL2BYOKConfigurationError.emptyModel {
-            throw CloudSettingsApplyError.invalidConfiguration
-        } catch {
-            throw CloudSettingsApplyError.unsupportedEndpoint
-        }
     }
-
     @MainActor
     private func persistCloudSettings(_ settings: CloudAISettings) throws {
         guard !settings.apiKey.isEmpty else { throw CloudSettingsApplyError.missingAPIKey }

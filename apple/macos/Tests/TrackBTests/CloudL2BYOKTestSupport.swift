@@ -1,0 +1,312 @@
+// CloudL2BYOKTestSupport.swift
+//
+// BYOK Task 3 集成夹具：真实 InputController + 真实 TrackBCoordinator + 真实 Rust AI 桥接
+// + 生产 `makeTrackBStack`（真实 gate / transport / BYOKProvider）。网络只经 URLProtocol 桩，
+// Keychain 只是内存替身；不读取、不打印真实 key，不联网。
+
+import AIHostBridge
+import AIProvider
+import AppKit
+import CandidatePanelController
+import CloudAI
+import Foundation
+import HostSupport
+@testable import InputController
+import InputMethodKit
+import RustHostBridge
+import RustHostBridgeFFI
+import XCTest
+
+/// 进程内 URLProtocol 桩：记录每个物理请求、`stopLoading` 次数；不出设备。
+final class BYOKHostStubProtocol: URLProtocol, @unchecked Sendable {
+    struct Recorded {
+        var url: String
+        var authorization: String?
+        var timeout: TimeInterval
+    }
+
+    enum Behavior {
+        case respond(status: Int)
+        case hang
+    }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var behaviorStorage: Behavior = .respond(status: 500)
+    nonisolated(unsafe) private static var recordedStorage: [Recorded] = []
+    nonisolated(unsafe) private static var stoppedStorage = 0
+
+    static var recorded: [Recorded] { lock.withLock { recordedStorage } }
+    static var stoppedCount: Int { lock.withLock { stoppedStorage } }
+
+    static func reset(_ behavior: Behavior) {
+        lock.withLock {
+            recordedStorage = []
+            stoppedStorage = 0
+            behaviorStorage = behavior
+        }
+    }
+
+    override class func canInit(with _: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let request = self.request
+        let behavior = Self.lock.withLock { () -> Behavior in
+            Self.recordedStorage.append(Recorded(url: request.url?.absoluteString ?? "",
+                                                 authorization: request.value(forHTTPHeaderField: "Authorization"),
+                                                 timeout: request.timeoutInterval))
+            return Self.behaviorStorage
+        }
+        switch behavior {
+        case .respond(let status):
+            guard let url = request.url,
+                  let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
+                                                 headerFields: [:]) else { return }
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data("{}".utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        case .hang:
+            break
+        }
+    }
+
+    override func stopLoading() {
+        Self.lock.withLock { Self.stoppedStorage += 1 }
+    }
+
+    static func sessionConfiguration() -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [BYOKHostStubProtocol.self]
+        return configuration
+    }
+}
+
+/// 内存 Keychain + 偏好替身：同一实例既是 `CloudAIKeyProviding`（Provider 读）也是
+/// `CloudSettingsPersisting`（设置保存写）。可注入各类写失败。
+final class MemoryCloudPersistence: CloudSettingsPersisting, CloudAIKeyProviding, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedKey: String?
+    private var storedSettings = CloudAISettings()
+    var failKeyWrite = false
+    var failSettingsWrite = false
+    var keychainUnavailable = false
+    private(set) var keyWrites = 0
+    private(set) var settingsWrites = 0
+
+    init(key: String?) { storedKey = key }
+
+    var key: String? { lock.withLock { storedKey } }
+    var settings: CloudAISettings { lock.withLock { storedSettings } }
+
+    func readAPIKey() throws -> String? { lock.withLock { storedKey } }
+    func loadSettings() -> CloudAISettings { lock.withLock { storedSettings } }
+    func hasAPIKey() throws -> Bool {
+        if keychainUnavailable { throw CloudAIConfigurationError.missingAPIKey }
+        return lock.withLock { storedKey != nil }
+    }
+    func saveAPIKey(_ key: String) throws {
+        if failKeyWrite { throw CloudAIConfigurationError.missingAPIKey }
+        lock.withLock { storedKey = key; keyWrites += 1 }
+    }
+    func saveSettings(_ settings: CloudAISettings) throws {
+        if failSettingsWrite { throw CloudAIConfigurationError.invalidEndpoint }
+        lock.withLock { storedSettings = settings; settingsWrites += 1 }
+    }
+}
+
+/// 转发到真实 Rust 桥接并记录 `process` 事件（用于计数 ConfigChangedV2）。
+final class RecordingRealBridge: AIHostBridgeProtocol {
+    let inner: RustAIHostBridge
+    private(set) var events: [AIEvent] = []
+    private(set) var batches: [OwnedAIBatch] = []
+
+    init(_ inner: RustAIHostBridge) { self.inner = inner }
+
+    var configChangedV2Count: Int {
+        events.filter { if case .configChangedV2 = $0 { return true } else { return false } }.count
+    }
+    var lastConfigV2: L2ConfigV2? {
+        events.reversed().lazy.compactMap { event -> L2ConfigV2? in
+            if case let .configChangedV2(_, config) = event { return config }
+            return nil
+        }.first
+    }
+
+    func process(_ event: AIEvent, now_ms: UInt64) throws -> OwnedAIBatch {
+        events.append(event)
+        let batch = try inner.process(event, now_ms: now_ms)
+        batches.append(batch)
+        return batch
+    }
+    func deliver(_ result: AIProviderResult, now_ms: UInt64) throws -> OwnedAIBatch {
+        try inner.deliver(result, now_ms: now_ms)
+    }
+    func snapshot() throws -> OwnedAIBatch { try inner.snapshot() }
+    func install(_ prepared: OwnedPreparedOrder) throws -> InstallResult { try inner.install(prepared) }
+    func acceptContinuation(_ ready: AIContinuationRecord, stamp: AIRequestStamp) throws -> ContinuationAcceptResult {
+        try inner.acceptContinuation(ready, stamp: stamp)
+    }
+    func previewDisplay(_ prepared: OwnedPreparedOrderV2, firstPageCount: UInt32, geometryRevision: UInt64,
+                        includeCorrections: Bool) throws -> OwnedDisplayPreviewV2 {
+        try inner.previewDisplay(prepared, firstPageCount: firstPageCount, geometryRevision: geometryRevision,
+                                 includeCorrections: includeCorrections)
+    }
+    func finalizeDisplay(_ preview: OwnedDisplayPreviewV2) throws -> DisplayInstallResultV2 {
+        try inner.finalizeDisplay(preview)
+    }
+    func navigateDisplay(stamp: AIRequestStamp, start: UInt32, highlight: UInt32, stableID: UInt64,
+                         kind: AINavKind) throws -> OwnedDisplayNavigationV2 {
+        try inner.navigateDisplay(stamp: stamp, start: start, highlight: highlight, stableID: stableID, kind: kind)
+    }
+    @discardableResult
+    func selectDisplayCandidate(stamp: AIRequestStamp, displayRevision: UInt64, geometryRevision: UInt64,
+                                stableID: UInt64) throws -> FrameSnapshot {
+        try inner.selectDisplayCandidate(stamp: stamp, displayRevision: displayRevision,
+                                         geometryRevision: geometryRevision, stableID: stableID)
+    }
+}
+
+/// 最小 IMK 客户端（只记录上屏 / marked text）。
+final class BYOKClient: NSObject, IMKTextInput {
+    var insertions: [String] = []
+    func insertText(_ string: Any!, replacementRange: NSRange) { insertions.append(string as? String ?? "") }
+    func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {}
+    func selectedRange() -> NSRange { NSRange(location: 0, length: 0) }
+    func markedRange() -> NSRange { NSRange(location: 0, length: 2) }
+    func attributedSubstring(from range: NSRange) -> NSAttributedString! { NSAttributedString(string: "") }
+    func length() -> Int { 0 }
+    func characterIndex(for point: NSPoint, tracking mappingMode: IMKLocationToOffsetMappingMode,
+                        inMarkedRange: UnsafeMutablePointer<ObjCBool>!) -> Int { NSNotFound }
+    func attributes(forCharacterIndex index: Int, lineHeightRectangle lineRect: NSRectPointer!) -> [AnyHashable: Any]! {
+        lineRect?.pointee = NSRect(x: 100, y: 100, width: 1, height: 20); return [:]
+    }
+    func validAttributesForMarkedText() -> [Any]! { [] }
+    func overrideKeyboard(withKeyboardNamed keyboardUniqueName: String!) {}
+    func selectMode(_ modeIdentifier: String!) {}
+    func supportsUnicode() -> Bool { true }
+    func bundleIdentifier() -> String! { "com.lingxi.test.byok" }
+    func windowLevel() -> CGWindowLevel { 0 }
+    func supportsProperty(_ property: TSMDocumentPropertyTag) -> Bool { false }
+    func uniqueClientIdentifierString() -> String! { "byok-test" }
+    func string(from range: NSRange, actualRange: NSRangePointer!) -> String! { "" }
+    func firstRect(forCharacterRange aRange: NSRange, actualRange: NSRangePointer!) -> NSRect { .zero }
+}
+
+enum BYOKFixtures {
+    static let key = "sk-byok-test-fixture"
+    static let consent = L2Consent(origin: CloudL2BYOKConsentPolicy.origin, policyRevision: 3,
+                                   fieldScope: CloudL2BYOKConsentPolicy.fieldScope, granted: true)
+    /// 旧版（Task 6）granted 记录：origin/scope 均非 BYOK。
+    static let legacyConsent = L2Consent(origin: "com.lingxi.inputmethod.preferences", policyRevision: 2,
+                                         fieldScope: "composition.preedit,composition.candidates", granted: true)
+    static let cloud = L2Settings(aiEnabled: true, mode: .cloud, continuationEnabled: false, tailSlots: 1)
+    static let local = L2Settings(aiEnabled: true, mode: .local, continuationEnabled: false, tailSlots: 1)
+    static let aiOff = L2Settings(aiEnabled: false, mode: .cloud, continuationEnabled: false, tailSlots: 1)
+}
+
+/// 生产栈端到端夹具。
+@MainActor
+final class BYOKHostHarness {
+    let host: RustHostBridge
+    let bridge: RecordingRealBridge
+    let clock = TestClock()
+    let timers = ManualTimers()
+    let local = RoutingSpyProvider(kind: .local)
+    let persistence: MemoryCloudPersistence
+    let stack: TrackBBYOKStack
+    let controller: InputController
+    let client = BYOKClient()
+    let panel = CandidatePanelController()
+    let store: L2SettingsStore
+    var coordinator: TrackBCoordinator { stack.coordinator }
+    var gate: CloudL2BYOKGatekeeper { stack.gate }
+
+    init(test: XCTestCase, settings: L2Settings, consent: L2Consent?, key: String? = BYOKFixtures.key,
+         secure: Bool = false, behavior: BYOKHostStubProtocol.Behavior = .respond(status: 500)) throws {
+        BYOKHostStubProtocol.reset(behavior)
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("lingxi-byok-\(UUID().uuidString)")
+        let learn = temp.appendingPathComponent("learn")
+        try FileManager.default.createDirectory(at: learn, withIntermediateDirectories: true)
+        test.addTeardownBlock { try? FileManager.default.removeItem(at: temp) }
+        let config = HostConfig(dictPath: root.appendingPathComponent("core/assets/sample/sample.tsv").path,
+                                learnDir: learn.path, pageSize: 45, scheme: HostConfig.schemeQuanpin)
+        host = RustHostBridge(config: config, queue: HostExecutionContext.shared.queue,
+                              backend: try RustFFIBackend(config: config))
+        controller = InputController(bridge: host, panel: panel, client: client)
+        let epoch = controller.navigation!.handleIdentity
+        let clock = self.clock
+        bridge = RecordingRealBridge(RustAIHostBridge(host: host, handleEpoch: epoch, clock: { clock.now }))
+        persistence = MemoryCloudPersistence(key: key)
+        stack = InputController.makeTrackBStack(ai: bridge, handleEpoch: epoch, local: local, keys: persistence,
+            sessionConfiguration: BYOKHostStubProtocol.sessionConfiguration(), timers: timers,
+            clock: { clock.now })
+        store = L2SettingsStore(hostConfigDir: temp.appendingPathComponent("config"))
+        try store.save(settings)
+        if let consent { try store.saveConsent(consent) }
+        controller.replaceL2SettingsStore(store)
+        controller.replaceCloudSettingsPersistence(persistence)
+        controller.attachTrackBForTesting(stack.coordinator, clientToken: 3)
+        controller.byokGate = stack.gate
+        activate(secure: secure)
+        seedOwnContext()
+        baselineInsertions = client.insertions.count
+    }
+
+    /// 上屏前已存在的 L1 上屏条数（`seedOwnContext` 产生）。
+    private(set) var baselineInsertions = 0
+
+    /// V2 只在“自有上下文”存在时发 rank：经真实 L1 提交一段，再补一条带 proof 的 l1Commit。
+    /// 生产 `committed(frameGeneration:outcome:)` 目前传 `proof: nil`（Task 3 范围外，见报告）。
+    func seedOwnContext() {
+        type("ni ")
+        let commitID = bridge.events.reversed().compactMap { event -> AIIdentity? in
+            if case let .l1Commit(id, _, _, _, _) = event { return id }
+            return nil
+        }.first
+        guard let commitID, let text = client.insertions.last else { return }
+        let range = AIUtf16Span(location: 0, length: UInt64(text.utf16.count))
+        coordinator.ingestKeyMetadata(.l1Commit(identity: commitID, kind: .ownCommit, outcome: .success,
+            segment_id: 99, proof: AICommitProof(segment_id: 99, source: .ownCommit, range: range, original: text,
+                                                 expected_replacement_range: range)), now_ms: clock.now)
+    }
+
+    func activate(secure: Bool = false) {
+        let controller = self.controller
+        let activation = controller.hostContext.sync { controller.currentActivation }
+        controller.activateTrackB(session: 1, activation: max(activation, 1), clientToken: 3, secure: secure)
+    }
+
+    /// 经真实 `InputController.handle` 键入（L1 → notifyTrackB → Rust keyInput）。
+    func type(_ keys: String) {
+        let codes: [Character: UInt16] = ["n": 45, "i": 34, "h": 4, "a": 0, "o": 31, " ": 49]
+        for character in keys {
+            clock.now += 1
+            let text = String(character)
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: 0, context: nil, characters: text, charactersIgnoringModifiers: text,
+                isARepeat: false, keyCode: codes[character] ?? 0)!
+            _ = controller.handle(event, client: client)
+        }
+    }
+
+    /// 推进到 debounce 到期并触发 wake（同步：Rust 发 request effect → admit → 派发 Task）。
+    func wake() {
+        clock.now += 150
+        timers.fireAll()
+    }
+
+    /// 让出 MainActor 直到条件成立（上限约 3s）；只等待桩/派发的异步落地，不依赖真实网络。
+    func settle(timeout: Int = 300, until condition: () -> Bool) async {
+        for _ in 0..<timeout where !condition() {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+
+    /// 给已派发的 Task 一段固定时间（用于断言“没有发生”）。
+    func quiesce() async {
+        await settle(timeout: 30) { false }
+        await stack.dispatcher.drain()
+    }
+}

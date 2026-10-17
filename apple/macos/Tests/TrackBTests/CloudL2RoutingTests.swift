@@ -198,13 +198,13 @@ final class CloudL2RoutingTests: XCTestCase {
         let batch = OwnedAIBatch(identity: request.stamp.identity, effects: [
             .rankRequest(identity: request.stamp.identity, arg0: 0, arg1: 0, payload: payload)
         ])
-        coordinator.route(batch)
+        coordinator.route(batch, now_ms: 102)
         let frozen = try XCTUnwrap(provider.ranks.last)
         XCTAssertEqual(frozen.requestConfig, L2RequestConfigV2(mode: .cloud, configRevision: 5,
             capabilityRevision: 9, localModelIdentity: model))
         coordinator.deactivate()
         coordinator.activate(session: 2, activation: 5, client: 3, config: .disabled, secure: false)
-        coordinator.route(batch)
+        coordinator.route(batch, now_ms: 102)
         let reactivated = try XCTUnwrap(provider.ranks.last)
         XCTAssertEqual(reactivated.requestConfig.mode, .local)
         XCTAssertEqual(reactivated.requestConfig.capabilityRevision, 0)

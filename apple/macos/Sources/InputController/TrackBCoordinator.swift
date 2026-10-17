@@ -1,6 +1,7 @@
 import AIHostBridge
 import AIProvider
 import CandidatePanelController
+import CloudAI
 import Dispatch
 import Foundation
 import HostSupport
@@ -15,28 +16,72 @@ import RustHostBridge
 /// ``L2ConfigV2`` 取一次快照后写入；cancel / revoke 严格按原 stamp 查原 Provider，
 /// 绝不读当前模式去取消别的请求。
 public struct TrackBProviderPort: Sendable {
-    public let rank: @Sendable (OwnedRankRequestV2) -> Void
-    public let continuation: @Sendable (OwnedContinuationRequestV2) -> Void
-    public let cancel: @Sendable (AIRequestStamp) -> Void
-    public let revoke: @Sendable (UInt64) -> Void
+    /// BYOK 同步准入：`(stamp, 冻结 requestConfig, deadlineMs)`；返回 `false` 时协调器不派发。
+    public typealias Admit = @MainActor @Sendable (AIRequestStamp, L2RequestConfigV2, UInt64) -> Bool
+    /// BYOK 事实镜像刷新：`(facts, 已校验 BYOK 配置)`；生产实现为 `gate.update`。
+    public typealias UpdateFacts = @MainActor @Sendable (CloudL2BYOKFacts, CloudL2BYOKConfiguration?) -> Void
 
-    public init(rank: @escaping @Sendable (OwnedRankRequestV2) -> Void,
-                continuation: @escaping @Sendable (OwnedContinuationRequestV2) -> Void,
-                cancel: @escaping @Sendable (AIRequestStamp) -> Void,
-                revoke: @escaping @Sendable (UInt64) -> Void) {
+    public let rank: @MainActor @Sendable (OwnedRankRequestV2) -> Void
+    public let continuation: @MainActor @Sendable (OwnedContinuationRequestV2) -> Void
+    public let cancel: @MainActor @Sendable (AIRequestStamp) -> Void
+    public let revoke: @MainActor @Sendable (UInt64) -> Void
+    public let admit: Admit
+    public let updateFacts: UpdateFacts
+    /// 生命周期入口的同步失效（生产实现为 `gate.invalidateAll`）。
+    public let invalidate: @MainActor @Sendable () -> Void
+
+    /// 后三个 BYOK 钩子默认放行/no-op：既有测试 fake 源码兼容；生产 BYOK 必须用
+    /// ``dispatching(_:gate:)``，不得依赖默认 no-op 准入。
+    public init(rank: @escaping @MainActor @Sendable (OwnedRankRequestV2) -> Void,
+                continuation: @escaping @MainActor @Sendable (OwnedContinuationRequestV2) -> Void,
+                cancel: @escaping @MainActor @Sendable (AIRequestStamp) -> Void,
+                revoke: @escaping @MainActor @Sendable (UInt64) -> Void,
+                admit: @escaping Admit = { _, _, _ in true },
+                updateFacts: @escaping UpdateFacts = { _, _ in },
+                invalidate: @escaping @MainActor @Sendable () -> Void = {}) {
         self.rank = rank
         self.continuation = continuation
         self.cancel = cancel
         self.revoke = revoke
+        self.admit = admit
+        self.updateFacts = updateFacts
+        self.invalidate = invalidate
     }
 
-    /// 生产端口：每次派发一个 Task 进入 dispatcher actor；取消先于占 slot 到达由 slot 墓碑兜底。
+    /// 生产端口（无 BYOK）：每次派发一个 Task 进入 dispatcher actor；取消先于占 slot 到达由 slot 墓碑兜底。
+    @MainActor
     public static func dispatching(_ dispatcher: AIProviderDispatcher) -> TrackBProviderPort {
         TrackBProviderPort(
             rank: { request in Task { await dispatcher.submitRankV2(request) } },
             continuation: { request in Task { await dispatcher.submitContinuationV2(request) } },
             cancel: { stamp in Task { await dispatcher.cancel(stamp) } },
             revoke: { epoch in Task { await dispatcher.revoke(handleEpoch: epoch) } }
+        )
+    }
+
+    /// 生产 BYOK 端口（Task 3）：Cloud 请求在 MainActor 同步 `gate.register` 后才创建
+    /// dispatcher Task；Local 保持原路径。cancel/revoke 先同步撤销 gate 登记（物理 task
+    /// 由 gate 取消），再排队异步 dispatcher 清账。Task 继承 MainActor，不是 detached。
+    @MainActor
+    public static func dispatching(_ dispatcher: AIProviderDispatcher,
+                                   gate: CloudL2BYOKGatekeeper) -> TrackBProviderPort {
+        TrackBProviderPort(
+            rank: { request in Task { await dispatcher.submitRankV2(request) } },
+            continuation: { request in Task { await dispatcher.submitContinuationV2(request) } },
+            cancel: { stamp in
+                gate.cancel(stamp)
+                Task { await dispatcher.cancel(stamp) }
+            },
+            revoke: { epoch in
+                gate.invalidateAll()
+                Task { await dispatcher.revoke(handleEpoch: epoch) }
+            },
+            admit: { stamp, config, deadlineMs in
+                guard config.mode == .cloud else { return true }
+                return gate.register(stamp: stamp, config: config, deadlineMs: deadlineMs)
+            },
+            updateFacts: { facts, configuration in gate.update(facts: facts, configuration: configuration) },
+            invalidate: { gate.invalidateAll() }
         )
     }
 }
@@ -146,21 +191,21 @@ public final class TrackBCoordinator {
 
     let bridge: any AIHostBridgeProtocol
     let handleEpoch: UInt64
-    private let provider: TrackBProviderPort
+    let provider: TrackBProviderPort
     private let timers: any TrackBTimerScheduling
-    private let clock: Clock
+    let clock: Clock
     public weak var publisher: (any TrackBPublishing)?
 
     var host: (session: UInt64, activation: UInt64, client: UInt64)?
     var generation: UInt64 = 0
     var inputEpoch: UInt64 = 0
-    private var compositionRevision: UInt64 = 1
+    private(set) var compositionRevision: UInt64 = 1
     private var publicationRevision: UInt64 = 1
     /// 当前配置修订（C 预览与确认须匹配）。
     public private(set) var configRevision: UInt64 = 0
     /// Task 6/8：最近一次 `L2ConfigV2`；派发 V2 请求时从中取出冻结的 mode /
     /// capabilityRevision / localModelIdentity 写入 `L2RequestConfigV2`。
-    private var currentL2Config: L2ConfigV2?
+    private(set) var currentL2Config: L2ConfigV2?
     private var segmentCounter: UInt64 = 0
     private var displayToken: UInt64 = 0
     private var geometryRevision: UInt64 = 0
@@ -169,6 +214,19 @@ public final class TrackBCoordinator {
     public private(set) var rejectedEvents = 0
     /// 当前可接受的续写（Rust 校验后的 ContinuationReady）与其 retained stamp。
     public private(set) var ready: (record: AIContinuationRecord, stamp: AIRequestStamp)?
+
+    // MARK: - BYOK 事实镜像（Task 3；逻辑见 TrackBCoordinator+BYOK.swift）
+
+    /// InputController+BYOK 写入的策略镜像；`nil` 表示无完整可信镜像 → gate 关闭。
+    var byokPolicy: TrackBBYOKPolicy?
+    /// 当前 secure input 宿主事实（activate / secureChanged 同步维护）。
+    var byokSecure = false
+    /// 本 generation 内可信同步 request effect 镜像的 context/candidate revision；advance 时归零。
+    var byokTrustedRevisions: (context: UInt64, candidate: UInt64) = (0, 0)
+    /// 最近一次推给 gate 的事实；相同则不重复 update（gate.update 必然 invalidateAll）。
+    var byokPublished: (facts: CloudL2BYOKFacts, configuration: CloudL2BYOKConfiguration?)?
+    /// 每次写入策略镜像递增；异步回传令牌含此值，撤销/改配置后旧回传必然失配。
+    var byokPolicyEpoch: UInt64 = 0
 
     public init(bridge: any AIHostBridgeProtocol, handleEpoch: UInt64, provider: TrackBProviderPort,
                 timers: any TrackBTimerScheduling, clock: @escaping Clock) {
@@ -189,8 +247,10 @@ public final class TrackBCoordinator {
 
     /// 执行一个由其他入口（Track C）取得的 batch 中的共享 effect：Timer、取消、续写隐藏等。
     /// C 专属 effect（预览/结果/许可/发送）由 Track C 协调器自行消费，这里忽略。
-    public func route(_ batch: OwnedAIBatch) {
-        handle(batch)
+    /// `now_ms` 必须是取得该 batch 的那次 bridge.process/deliver 所用的同一个值（deadline 起算点）。
+    /// 外部 batch 不可信：不镜像其 identity，只按当前事实准入。
+    public func route(_ batch: OwnedAIBatch, now_ms: UInt64) {
+        handle(batch, now: now_ms, trusted: false)
     }
 
     /// 当前展示中的续写 token（宿主据此拒绝旧面板动作）。
@@ -199,8 +259,10 @@ public final class TrackBCoordinator {
     // MARK: - 生命周期
 
     public func activate(session: UInt64, activation: UInt64, client: UInt64, config: TrackBConfig, secure: Bool) {
+        provider.invalidate()
         host = (session, activation, client)
         currentL2Config = nil
+        byokSecure = secure
         let id = advance(frameGeneration: 0)
         let now = clock()
         run(.activate(identity: id, activation_token: activation, client_token: client, session_id: session), now)
@@ -213,12 +275,14 @@ public final class TrackBCoordinator {
 
     public func deactivate() {
         guard let host else { return }
+        provider.invalidate()
         clearContinuation()
         publisher?.clearV2Order(.deactivated)
         run(.deactivate(identity: identity(frameGeneration: 0), activation_token: host.activation,
                         reason: .deactivate), clock())
         timers.cancelAll()
         self.host = nil
+        refreshBYOKFacts()
     }
 
     /// host 销毁：撤销全部回调并请求取消；物理 slot 仍待返回才释放。
@@ -228,6 +292,7 @@ public final class TrackBCoordinator {
         timers.cancelAll()
         provider.revoke(handleEpoch)
         host = nil
+        refreshBYOKFacts()
     }
 
     // MARK: - 宿主事实
@@ -235,6 +300,7 @@ public final class TrackBCoordinator {
     /// L1 已处理的组成变化（键入/删除）：撤销可见续写，推进 generation，发 O(1) metadata。
     public func compositionChanged(_ input: TrackBInput, frameGeneration: UInt64) {
         guard host != nil else { return }
+        provider.invalidate()
         dismissContinuation()
         publisher?.clearV2Order(.compositionChange)
         compositionRevision &+= 1
@@ -250,6 +316,7 @@ public final class TrackBCoordinator {
     /// 普通 L1 上屏的平台回执（OwnCommit）；`outcome` 只能来自真实平台结果，不伪造 proof。
     public func committed(frameGeneration: UInt64, outcome: AICommitOutcome) {
         guard host != nil else { return }
+        provider.invalidate()
         dismissContinuation()
         publisher?.clearV2Order(.commit)
         segmentCounter &+= 1
@@ -262,6 +329,7 @@ public final class TrackBCoordinator {
     /// 不能用会清空 cohort/request 的 idle identity 重绑 mixed 表。
     public func navigated(displayIndex: UInt32, kind: AINavKind, frameGeneration: UInt64) {
         guard host != nil else { return }
+        provider.invalidate()
         if publisher?.currentV2Publication() != nil {
             failV2Publication()
             return
@@ -275,6 +343,7 @@ public final class TrackBCoordinator {
     /// Escape / 组成结束 / 错误复位：清 AI 临时状态，保留 L1 reset 语义。
     public func reset(reason: AIReason = .reset) {
         guard host != nil else { return }
+        provider.invalidate()
         clearContinuation()
         publisher?.clearV2Order(.reset)
         ingestKeyMetadata(.reset(identity: identity(frameGeneration: 0), reason: reason), now_ms: clock())
@@ -282,6 +351,9 @@ public final class TrackBCoordinator {
 
     public func secureChanged(_ secure: Bool) {
         guard host != nil else { return }
+        provider.invalidate()
+        byokSecure = secure
+        refreshBYOKFacts()
         if secure {
             clearContinuation()
             publisher?.clearV2Order(.secureInputEntered)
@@ -296,13 +368,15 @@ public final class TrackBCoordinator {
     /// `host == nil` 时直接返回（未激活不发送），已拒绝事件计入 `rejectedEvents`。
     public func updateL2Config(_ config: L2ConfigV2, now_ms: UInt64) {
         guard host != nil else { return }
+        provider.invalidate()
         let id = identity(frameGeneration: 0)
         do {
             let batch = try bridge.process(.configChangedV2(identity: id, config: config), now_ms: now_ms)
             configRevision = config.configRevision
             currentL2Config = config
+            refreshBYOKFacts()
             publisher?.clearV2Order(.superseded)
-            handle(batch)
+            handle(batch, now: now_ms, trusted: true)
         } catch {
             // Rust/codec 拒收的配置不能改变后续请求的冻结路由。
             reject(error)
@@ -321,7 +395,8 @@ public final class TrackBCoordinator {
         guard host != nil, result.stamp.handle_epoch == handleEpoch else { return }
         let now = clock()
         do {
-            handle(try bridge.deliver(result, now_ms: now))
+            // 迟到结果的 batch 头可能是旧身份：不可信，永不据此刷新事实或重开 gate。
+            handle(try bridge.deliver(result, now_ms: now), now: now, trusted: false)
         } catch {
             reject(error)
         }
@@ -380,6 +455,7 @@ public final class TrackBCoordinator {
     /// 回执仍携带已消费 nonce 的续写身份。
     public func recordContinuationPublication(_ accepted: ContinuationAcceptResult, outcome: AICommitOutcome) {
         guard host != nil else { return }
+        provider.invalidate()
         segmentCounter &+= 1
         let advanced = advance(frameGeneration: accepted.frame.generation)
         let base = accepted.stamp.identity
@@ -416,7 +492,7 @@ public final class TrackBCoordinator {
     private func run(_ event: AIEvent, _ now: UInt64) {
         guard host != nil else { return }
         do {
-            handle(try bridge.process(event, now_ms: now))
+            handle(try bridge.process(event, now_ms: now), now: now, trusted: true)
         } catch {
             reject(error)
         }
@@ -428,28 +504,22 @@ public final class TrackBCoordinator {
         Self.log.debug("track b event rejected: \(String(describing: error), privacy: .public)")
     }
 
-    func handle(_ batch: OwnedAIBatch) {
+    /// `now` = 取得 batch 的同一次 bridge 调用所用 now_ms；`trusted` 仅对本轮同步 Rust 事件为真。
+    func handle(_ batch: OwnedAIBatch, now: UInt64, trusted: Bool) {
         for effect in batch.effects {
             switch effect {
             case let .rankWake(id, kind, deadline, payload):
                 schedule(id, kind: kind, deadline: deadline, token: payload.timer_token)
             case let .rankRequest(id, _, _, payload):
-                let request = OwnedRankRequestV2(
-                    stamp: stamp(id),
-                    snapshot: payload.snapshot,
-                    context: payload.context,
-                    requestConfig: self.frozenRequestConfig(),
-                    witness: nil
-                )
-                provider.rank(request)
+                let config = frozenRequestConfig()
+                guard admitRequest(id, config: config, now: now, trusted: trusted) else { continue }
+                provider.rank(OwnedRankRequestV2(stamp: stamp(id), snapshot: payload.snapshot,
+                    context: payload.context, requestConfig: config, witness: nil))
             case let .continuationRequest(id, _, _, payload):
-                let request = OwnedContinuationRequestV2(
-                    stamp: stamp(id),
-                    anchor: payload.anchor,
-                    context: payload.context,
-                    requestConfig: self.frozenRequestConfig()
-                )
-                provider.continuation(request)
+                let config = frozenRequestConfig()
+                guard admitRequest(id, config: config, now: now, trusted: trusted) else { continue }
+                provider.continuation(OwnedContinuationRequestV2(stamp: stamp(id), anchor: payload.anchor,
+                    context: payload.context, requestConfig: config))
             case let .cancelRequest(id, _, _, payload):
                 if id.transaction_id != 0 {
                     rewriteCancelled?(stamp(id), payload.reason)
@@ -465,9 +535,11 @@ public final class TrackBCoordinator {
             case let .rankPreparedV2(id, _, _, prepared):
                 installAndPublishV2(OwnedPreparedOrderV2(prepared_stamp: stamp(id), prepared: prepared))
             case let .rankRequestV2(id, _, _, payload, config, witness):
+                guard admitRequest(id, config: config, now: now, trusted: trusted) else { continue }
                 provider.rank(OwnedRankRequestV2(stamp: stamp(id), snapshot: payload.snapshot,
                     context: payload.context, requestConfig: config, witness: witness))
             case let .continuationRequestV2(id, _, _, payload, config):
+                guard admitRequest(id, config: config, now: now, trusted: trusted) else { continue }
                 provider.continuation(OwnedContinuationRequestV2(stamp: stamp(id), anchor: payload.anchor,
                     context: payload.context, requestConfig: config))
             case .rankInstalledV2, .displayPreviewReadyV2:
@@ -653,13 +725,15 @@ public final class TrackBCoordinator {
         return nil
     }
 
-    private func stamp(_ id: AIIdentity) -> AIRequestStamp {
+    func stamp(_ id: AIIdentity) -> AIRequestStamp {
         AIRequestStamp(handle_epoch: handleEpoch, identity: id)
     }
 
     private func advance(frameGeneration: UInt64) -> AIIdentity {
         generation &+= 1
         inputEpoch &+= 1
+        byokTrustedRevisions = (0, 0)
+        refreshBYOKFacts()
         return identity(frameGeneration: frameGeneration)
     }
 

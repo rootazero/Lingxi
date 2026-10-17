@@ -113,7 +113,7 @@ public final class TrackCCoordinator {
         guard gate.selection == target.selected_range, gate.selectedText == target.original,
               gate.configRevision == target.config_revision else { throw TrackCError.gateClosed }
         let batch = try bridge.process(.rewritePreview(identity: stamp.identity, target: target), now_ms: now_ms)
-        trackB.route(batch)
+        trackB.route(batch, now_ms: now_ms)
         for effect in batch.effects {
             if case let .rewritePreview(id, _, _, payload) = effect {
                 let preview = RewritePreview(stamp: self.stamp(id), target: payload)
@@ -141,7 +141,7 @@ public final class TrackCCoordinator {
         let batch = try bridge.process(.rewriteConfirm(identity: preview.stamp.identity,
             transaction_id: preview.stamp.identity.transaction_id, confirm_nonce: target.confirm_nonce,
             confirmed_redacted: target.redacted, config_revision: target.config_revision), now_ms: now_ms)
-        trackB.route(batch)
+        trackB.route(batch, now_ms: now_ms)
         guard let request = Self.rewriteRequest(batch, epoch: handleEpoch) else { throw TrackCError.rejected }
         let started = sender.start(request) { [weak self] in self?.isOpen(gate) ?? false }
         if started { sending = request.stamp }
@@ -159,14 +159,16 @@ public final class TrackCCoordinator {
         if wasSending { sending = nil }
         if wasSending, result.status != .success { host?.showRewriteFailure() }
         let batch: OwnedAIBatch
+        // 同一 now 既交给 bridge.deliver 也交给共享 route（BYOK deadline 起算点不另采样）。
+        let now = clock()
         do {
-            batch = try bridge.deliver(result, now_ms: clock())
+            batch = try bridge.deliver(result, now_ms: now)
         } catch {
             rejectedEvents &+= 1
             if wasSending, result.status == .success { host?.showRewriteFailure() }
             return
         }
-        trackB.route(batch)
+        trackB.route(batch, now_ms: now)
         var accepted = false
         for effect in batch.effects {
             if case let .rewriteResult(id, _, _, preview) = effect {
@@ -187,7 +189,7 @@ public final class TrackCCoordinator {
         let batch = try bridge.process(.rewriteApply(identity: id, transaction_id: id.transaction_id,
             apply_nonce: result.preview.apply_nonce, result_revision: result.preview.result_revision,
             intent: intent), now_ms: now_ms)
-        trackB.route(batch)
+        trackB.route(batch, now_ms: now_ms)
         for effect in batch.effects {
             if case let .applyRewrite(permitId, _, _, payload) = effect {
                 return ApplyPermit(stamp: stamp(permitId), payload: payload)
@@ -219,7 +221,7 @@ public final class TrackCCoordinator {
         let id = request.stamp.identity
         do {
             trackB.route(try bridge.process(.cancel(identity: id, request_id: id.request_id, cancel_kind: .user),
-                                            now_ms: now_ms))
+                                            now_ms: now_ms), now_ms: now_ms)
         } catch {
             rejectedEvents &+= 1
         }

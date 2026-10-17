@@ -18,7 +18,6 @@ public final class PreferencesWindowController: NSWindowController {
     private static let explanation = "内联拼音仍显示；当前输入结束后生效"
 
     private let settingsStore = CloudAISettingsStore()
-    private let keychain = CloudAIKeychain()
 
     // MARK: - Task 6 L2 controls
 
@@ -196,30 +195,52 @@ public final class PreferencesWindowController: NSWindowController {
         readStoredValue()
     }
 
+    /// Task 3：Cloud 设置只经活动控制器的单入口 `applyCloudSettings` 保存（先关 gate，
+    /// 成功后恰好一次 ConfigChangedV2）；无活动控制器时只落盘，下次激活生效。
     @objc private func saveCloudSettings(_ sender: NSButton) {
         let settings = CloudAISettings(endpoint: endpointField.stringValue, model: modelField.stringValue)
+        let key = apiKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newKey: String? = key.isEmpty ? nil : key
         do {
-            _ = try settings.configuration()
-            let key = apiKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            let hasNewKey = !key.isEmpty
-            let existingKey = try keychain.readAPIKey()
-            guard hasNewKey || existingKey != nil else {
-                throw CloudAIConfigurationError.missingAPIKey
-            }
-            if hasNewKey {
-                try keychain.saveAPIKey(key)
-            }
-            try settingsStore.save(settings)
-            apiKeyField.stringValue = ""
-            if hasNewKey {
-                showCloudStatus("云端 AI 设置已保存。API key 已安全保存。", error: false)
+            if let controller = InputController.active {
+                try controller.applyCloudSettings(settings, newAPIKey: newKey)
             } else {
-                showCloudStatus("云端 AI 设置已保存。保留已有 API key。", error: false)
+                try Self.persistWithoutRuntime(settings, newAPIKey: newKey)
             }
-        } catch let error as CloudAIConfigurationError {
-            showCloudStatus(Self.configurationErrorMessage(error), error: true)
+            apiKeyField.stringValue = ""
+            showCloudStatus(newKey != nil ? "云端 AI 设置已保存。API key 已安全保存。"
+                                          : "云端 AI 设置已保存。保留已有 API key。", error: false)
+        } catch let error as CloudSettingsApplyError {
+            showCloudStatus(Self.applyErrorMessage(error), error: true)
         } catch {
             showCloudStatus("保存失败：Keychain 不可用或系统拒绝了操作。", error: true)
+        }
+    }
+
+    /// 无活动控制器时的落盘路径（不涉及运行时 gate/配置）。
+    private static func persistWithoutRuntime(_ settings: CloudAISettings, newAPIKey: String?) throws {
+        guard (try? settings.configuration()) != nil else { throw CloudSettingsApplyError.invalidConfiguration }
+        let persistence = SystemCloudSettingsPersistence()
+        if let newAPIKey {
+            do { try persistence.saveAPIKey(newAPIKey) } catch { throw CloudSettingsApplyError.keychainWriteFailed }
+        } else {
+            let hasKey: Bool
+            do { hasKey = try persistence.hasAPIKey() } catch { throw CloudSettingsApplyError.keychainUnavailable }
+            guard hasKey else { throw CloudSettingsApplyError.missingAPIKey }
+        }
+        do { try persistence.saveSettings(settings) } catch { throw CloudSettingsApplyError.preferencesWriteFailed }
+    }
+
+    /// 只展示失败类别；不声称跨 Keychain / 偏好的回滚。
+    static func applyErrorMessage(_ error: CloudSettingsApplyError) -> String {
+        switch error {
+        case .invalidConfiguration: return "保存失败：Endpoint 必须是 https URL，Model 不能为空。"
+        case .missingAPIKey: return "保存失败：API key 不能为空。"
+        case .keychainUnavailable: return "保存失败：Keychain 不可用。云端已暂停，本地输入不受影响。"
+        case .keychainWriteFailed: return "保存失败：API key 未写入 Keychain。云端已暂停，本地输入不受影响。"
+        case .preferencesWriteFailed:
+            return "保存失败：偏好未写入（Keychain 可能已更新）。云端已暂停，本地输入不受影响。"
+        case .revisionOverflow: return "保存失败：配置版本已耗尽，请重启输入法。"
         }
     }
 
@@ -263,8 +284,11 @@ public final class PreferencesWindowController: NSWindowController {
         case .local:
             return "当前不可用原因：本地模式（不上云）。"
         case .cloud:
+            if CloudL2BYOKConsentPolicy.authorizes(consent) {
+                return "当前不可用原因：Cloud（BYOK）已授权。"
+            }
             if let consent, consent.granted {
-                return "当前不可用原因：Cloud 已授权。"
+                return "当前不可用原因：旧授权不适用于 BYOK 直连，需重新授权（不会上云）。"
             }
             return "当前不可用原因：缺 Cloud 授权（仅 mock 不会上云）。"
         }
@@ -273,17 +297,6 @@ public final class PreferencesWindowController: NSWindowController {
     private func showCloudStatus(_ text: String, error: Bool) {
         cloudStatusLabel.stringValue = text
         cloudStatusLabel.textColor = error ? .systemRed : .secondaryLabelColor
-    }
-
-    private static func configurationErrorMessage(_ error: CloudAIConfigurationError) -> String {
-        switch error {
-        case .invalidEndpoint:
-            return "保存失败：Endpoint 必须是 https URL。"
-        case .emptyModel:
-            return "保存失败：Model 不能为空。"
-        case .missingAPIKey:
-            return "保存失败：API key 不能为空。"
-        }
     }
 
     private static func formRow(label: String, field: NSControl) -> NSStackView {
@@ -367,37 +380,37 @@ public final class PreferencesWindowController: NSWindowController {
         }
     }
 
+    /// Task 3：BYOK 许可只由用户在确认说明后显式授予；不自动授权、不迁移旧记录。
     @objc private func grantConsent(_ sender: NSButton) {
-        let store = activeStore()
-        let newRevision = (loadedConsent?.policyRevision ?? 0) &+ 1
-        let newConsent = L2Consent(
-            origin: "com.lingxi.inputmethod.preferences",
-            policyRevision: newRevision,
-            fieldScope: "composition.preedit,composition.candidates",
-            granted: true
-        )
+        let alert = NSAlert()
+        alert.messageText = "授权云端 L2 直连（BYOK）"
+        alert.informativeText = CloudL2BYOKConsentPolicy.disclosure
+        alert.addButton(withTitle: "授权")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard let newConsent = CloudL2BYOKConsentPolicy.grantedConsent(previous: loadedConsent) else {
+            showL2Status("授权失败：policyRevision 已耗尽。", error: true)
+            return
+        }
         do {
-            try store.saveConsent(newConsent)
+            try activeStore().saveConsent(newConsent)
             loadedConsent = newConsent
-            // 若已落盘 settings 且 AI 总闸打开，下推一次 V2。
-            if let controller = InputController.active, loadedL2.aiEnabled {
-                try controller.applyL2Settings(loadedL2, consent: newConsent)
-            }
+            try InputController.active?.applyL2Settings(loadedL2, consent: newConsent)
             updateConsentSummary(newConsent)
-            showL2Status("云端 L2 授权已写入（policyRevision=\(newRevision)）。", error: false)
+            showL2Status("云端 L2 授权已写入（policyRevision=\(newConsent.policyRevision)）。", error: false)
         } catch {
             showL2Status("保存失败：consent 未落盘。\(Self.describe(error))", error: true)
         }
     }
 
+    /// 撤回总是同步关闭运行时 gate（不论 AI 开关），再落盘删除。
     @objc private func revokeConsent(_ sender: NSButton) {
         let store = activeStore()
+        InputController.active?.closeBYOK()
         do {
             try store.deleteConsent()
             loadedConsent = nil
-            if let controller = InputController.active, loadedL2.aiEnabled {
-                try controller.applyL2Settings(loadedL2, consent: nil)
-            }
+            try InputController.active?.applyL2Settings(loadedL2, consent: nil)
             updateConsentSummary(nil)
             showL2Status("云端 L2 授权已撤回。", error: false)
         } catch {

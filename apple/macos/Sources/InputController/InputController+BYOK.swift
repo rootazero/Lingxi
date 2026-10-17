@@ -1,0 +1,208 @@
+import AIHostBridge
+import AIProvider
+import CloudAI
+import Foundation
+import HostSupport
+
+// MARK: - BYOK 生产接线（Task 3，plan 2026-10-17-cloud-l2-direct-byok）
+//
+// 本文件负责：
+// 1. 唯一 cloud slot 的 gate / transport / BYOKProvider 构造（`makeTrackBStack`）；
+// 2. MainActor 策略镜像（active / target / secure / AI 开关 / BYOK 许可 / 已校验配置）；
+// 3. Cloud 设置保存单入口 `applyCloudSettings(_:newAPIKey:)`。
+// 协调器只经 gate/port 收事实，永不接触 Keychain。
+
+/// BYOK 许可的唯一合法 origin（与 `CloudL2BYOKConfiguration.origin` 一致）。
+public enum CloudL2BYOKConsentPolicy {
+    public static let origin = "https://\(CloudL2BYOKConfiguration.allowedHost)"
+    public static let fieldScope = CloudL2BYOKGatekeeper.requiredScope
+
+    /// 只有精确 origin + 精确 scope + granted 才构成 BYOK 许可；旧 granted 记录不升级。
+    public static func authorizes(_ consent: L2Consent?) -> Bool {
+        guard let consent else { return false }
+        return consent.granted && consent.origin == origin && consent.fieldScope == fieldScope
+    }
+
+    /// 用户主动授权时写入的新记录（同一 L2Consent 文件/结构；revision 由调用方 checked 推进）。
+    public static func grantedConsent(previous: L2Consent?) -> L2Consent? {
+        let (next, overflow) = (previous?.policyRevision ?? 0).addingReportingOverflow(1)
+        guard !overflow else { return nil }
+        return L2Consent(origin: origin, policyRevision: next, fieldScope: fieldScope, granted: true)
+    }
+
+    /// 授权界面必须展示的说明：主机、字段/用途、第三方账户关联与保留风险。
+    public static let disclosure = """
+    授权后，灵犀会在你输入时把以下内容直接发送到 \(origin)（使用你自己的 API key）：
+      · 当前拼音键入（composition.keys）
+      · 当前候选列表（composition.candidates）
+      · 脱敏后的有限上下文（context）
+    用途：候选重排、键入纠错候选与续写。
+    请求与你在该服务的账户关联，服务方可能按其政策保留数据；灵犀无法控制或删除第三方留存。
+    安全输入、关闭 AI、撤回授权后不再发送。
+    """
+}
+
+/// Cloud 设置保存失败类别（只暴露类别，不含 key 或原始错误文本）。
+public enum CloudSettingsApplyError: Error, Equatable, Sendable {
+    case invalidConfiguration
+    case missingAPIKey
+    case keychainUnavailable
+    case keychainWriteFailed
+    case preferencesWriteFailed
+    case revisionOverflow
+}
+
+/// Cloud 设置持久化接缝：生产为 Keychain + UserDefaults；测试注入内存替身。
+public protocol CloudSettingsPersisting: AnyObject {
+    func loadSettings() -> CloudAISettings
+    func hasAPIKey() throws -> Bool
+    func saveAPIKey(_ key: String) throws
+    func saveSettings(_ settings: CloudAISettings) throws
+}
+
+public final class SystemCloudSettingsPersistence: CloudSettingsPersisting {
+    private let keychain = CloudAIKeychain()
+    private let store = CloudAISettingsStore()
+
+    public init() {}
+
+    public func loadSettings() -> CloudAISettings { store.load() }
+    public func hasAPIKey() throws -> Bool { try keychain.readAPIKey() != nil }
+    public func saveAPIKey(_ key: String) throws { try keychain.saveAPIKey(key) }
+    public func saveSettings(_ settings: CloudAISettings) throws { try store.save(settings) }
+}
+
+/// 一次构造、进程内唯一的 Track B Provider 栈（gate + transport + BYOKProvider 在 cloud slot）。
+@MainActor
+public struct TrackBBYOKStack {
+    public let gate: CloudL2BYOKGatekeeper
+    public let dispatcher: AIProviderDispatcher
+    public let coordinator: TrackBCoordinator
+}
+
+@MainActor
+private final class BYOKCoordinatorBox: Sendable {
+    weak var value: TrackBCoordinator?
+}
+
+extension InputController {
+    /// 构造 Track B 栈：BYOKProvider 注入既有 router 的 cloud slot；gate 初始关闭，
+    /// 构造本身不发任何网络请求。生产与集成测试共用此入口。
+    @MainActor
+    public static func makeTrackBStack(ai: any AIHostBridgeProtocol, handleEpoch: UInt64,
+                                       local: any L2LanguageModelProvider, keys: any CloudAIKeyProviding,
+                                       sessionConfiguration: URLSessionConfiguration,
+                                       timers: any TrackBTimerScheduling,
+                                       clock: @escaping TrackBCoordinator.Clock) -> TrackBBYOKStack {
+        let gate = CloudL2BYOKGatekeeper(nowMs: clock, initialFacts: closedBYOKFacts(handleEpoch),
+                                         initialConfiguration: nil)
+        let transport = CloudL2BYOKTransport(gatekeeper: gate, configuration: sessionConfiguration)
+        let cloud = CloudL2BYOKProvider(keyProvider: keys, gatekeeper: gate, transport: transport)
+        let router = L2ProviderRouter(local: local, cloud: cloud)
+        let box = BYOKCoordinatorBox()
+        let dispatcher = AIProviderDispatcher(
+            router: router,
+            deliver: { result in await MainActor.run { box.value?.deliver(result) } })
+        let coordinator = TrackBCoordinator(bridge: ai, handleEpoch: handleEpoch,
+                                            provider: .dispatching(dispatcher, gate: gate),
+                                            timers: timers, clock: clock)
+        box.value = coordinator
+        coordinator.updateBYOKPolicy(nil)
+        return TrackBBYOKStack(gate: gate, dispatcher: dispatcher, coordinator: coordinator)
+    }
+
+    nonisolated static func closedBYOKFacts(_ handleEpoch: UInt64) -> CloudL2BYOKFacts {
+        CloudL2BYOKFacts(handleEpoch: handleEpoch, sessionID: 0, activationToken: 0, clientToken: 0,
+                         generation: 0, inputEpoch: 0, compositionRevision: 0, contextRevision: 0,
+                         candidateRevision: 0, configRevision: 0, capabilityRevision: 0, consentRevision: 0,
+                         active: false, targetConfigured: false, secureInputActive: true, aiEnabled: false,
+                         mode: .local, origin: "", fieldScope: "", consentGranted: false)
+    }
+
+    /// 当前 MainActor 策略镜像；任何必要事实缺失或设置处于失败态 → `nil`（gate 关闭）。
+    func currentBYOKPolicy() -> TrackBBYOKPolicy? {
+        guard !byokSettingsFault, let config = currentL2Config, currentClientToken != 0 else { return nil }
+        let consent = currentL2Consent
+        let cloud = currentCloudSettings ?? cloudSettingsPersistence.loadSettings()
+        let configuration = try? CloudL2BYOKConfiguration(endpoint: cloud.endpoint, model: cloud.model,
+                                                          epoch: max(l2ConfigRevision, 1))
+        return TrackBBYOKPolicy(
+            targetConfigured: currentClientToken != 0, secureInputActive: lastSecureForTrackB,
+            aiEnabled: config.aiEnabled, mode: config.mode, consentRevision: consent?.policyRevision ?? 0,
+            origin: consent?.origin ?? "", fieldScope: consent?.fieldScope ?? "",
+            consentGranted: CloudL2BYOKConsentPolicy.authorizes(consent), configuration: configuration)
+    }
+
+    /// 生命周期/配置/许可变化后刷新镜像（内部先同步失效旧登记）。
+    @MainActor
+    func refreshBYOKPolicy() {
+        trackB?.updateBYOKPolicy(currentBYOKPolicy())
+    }
+
+    /// 同步关闭 BYOK（保存设置开始前）：先失效旧登记，再以 `nil` 镜像关闭 gate。
+    @MainActor
+    func closeBYOK() {
+        trackB?.updateBYOKPolicy(nil)
+    }
+
+    /// 测试入口：替换 Cloud 设置持久化（内存 Keychain/偏好）。
+    public func replaceCloudSettingsPersistence(_ persistence: any CloudSettingsPersisting) {
+        cloudSettingsPersistence = persistence
+        currentCloudSettings = nil
+    }
+
+    /// Cloud Endpoint/Model/Key 保存的唯一入口（仅由用户保存动作调用）。
+    /// 顺序：先关闭 gate → 校验 → 写 Keychain（仅新 key）→ 写偏好 → 全部成功后 checked 推进
+    /// config/capability revision、更新运行快照并恰好发一次 ConfigChangedV2。失败保留旧运行配置、
+    /// gate 保持关闭、L1 不受影响；已部分写入的存储不承诺回滚。不自动授权许可。
+    @MainActor
+    public func applyCloudSettings(_ settings: CloudAISettings, newAPIKey: String?) throws {
+        closeBYOK()
+        byokSettingsFault = true
+        let (configRevision, configOverflow) = l2ConfigRevision.addingReportingOverflow(1)
+        let (capabilityRevision, capabilityOverflow) = l2CapabilityRevision.addingReportingOverflow(1)
+        guard !configOverflow, !capabilityOverflow else { throw CloudSettingsApplyError.revisionOverflow }
+        // 只要求通用 Cloud 配置有效（Track C 共用）；非 BYOK origin 的 endpoint 可保存，
+        // 但镜像构造 `CloudL2BYOKConfiguration` 失败 → BYOK gate 保持关闭（需改回并重新授权）。
+        guard (try? settings.configuration()) != nil else {
+            throw CloudSettingsApplyError.invalidConfiguration
+        }
+        try persistCloudSettings(settings, newAPIKey: newAPIKey)
+        l2ConfigRevision = configRevision
+        l2CapabilityRevision = capabilityRevision
+        currentCloudSettings = settings
+        byokSettingsFault = false
+        publishCloudSettingsChange()
+    }
+
+    @MainActor
+    private func persistCloudSettings(_ settings: CloudAISettings, newAPIKey: String?) throws {
+        let key = newAPIKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if key.isEmpty {
+            let hasKey: Bool
+            do { hasKey = try cloudSettingsPersistence.hasAPIKey() } catch {
+                throw CloudSettingsApplyError.keychainUnavailable
+            }
+            guard hasKey else { throw CloudSettingsApplyError.missingAPIKey }
+        } else {
+            do { try cloudSettingsPersistence.saveAPIKey(key) } catch {
+                throw CloudSettingsApplyError.keychainWriteFailed
+            }
+        }
+        do { try cloudSettingsPersistence.saveSettings(settings) } catch {
+            throw CloudSettingsApplyError.preferencesWriteFailed
+        }
+    }
+
+    /// 成功保存后：以新 revision 重建 V2 配置（同 settings/consent），恰好一次 ConfigChangedV2，再刷新镜像。
+    @MainActor
+    private func publishCloudSettingsChange() {
+        guard let coordinator = trackB, currentL2Config != nil else { return }
+        let config = Self.makeL2ConfigV2(settings: l2SettingsStoreInternal.load(), consent: currentL2Consent,
+                                         configRevision: l2ConfigRevision,
+                                         capabilityRevision: l2CapabilityRevision)
+        currentL2Config = config
+        coordinator.updateL2Config(config, now_ms: coordinator.clock())
+        refreshBYOKPolicy()
+    }
+}

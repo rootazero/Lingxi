@@ -79,15 +79,23 @@ public final class InputController: IMKInputController {
     /// L2 用户偏好（Task 6）。生产环境由 `init` 装填默认 `L2SettingsStore()`；
     /// 测试可通过 `replaceL2SettingsStore(_:)` 注入临时目录。`applyL2Settings` 成功后才
     /// 更新 `currentL2Config` / `currentL2Consent`。
-    private var l2SettingsStoreInternal: L2SettingsStore
+    var l2SettingsStoreInternal: L2SettingsStore
     /// 最近一次成功下推的 V2 配置（仅在主线程读写）；首次激活时由 store 装填。
-    private var currentL2Config: L2ConfigV2?
+    var currentL2Config: L2ConfigV2?
     /// V2 config/capability revision 计数器；每次成功 `applyL2Settings` 递增。
-    private var l2ConfigRevision: UInt64 = 0
-    private var l2CapabilityRevision: UInt64 = 0
+    var l2ConfigRevision: UInt64 = 0
+    var l2CapabilityRevision: UInt64 = 0
     /// 当前已加载的 consent（仅在主线程读写）；用于「缺 consent 不请求 Cloud」与 UI 展示。
-    private var currentL2Consent: L2Consent?
-    private var lastSecureForTrackB = false
+    var currentL2Consent: L2Consent?
+    var lastSecureForTrackB = false
+    /// BYOK（Task 3）：进程内唯一 gate（cloud slot 的准入点）；只在主线程访问。
+    var byokGate: CloudL2BYOKGatekeeper?
+    /// Cloud Endpoint/Model/Key 持久化接缝；测试经 `replaceCloudSettingsPersistence(_:)` 注入。
+    var cloudSettingsPersistence: any CloudSettingsPersisting = SystemCloudSettingsPersistence()
+    /// 最近一次成功保存的 Cloud 设置；`nil` 时按持久化读取。
+    var currentCloudSettings: CloudAISettings?
+    /// Cloud 设置保存失败后置真：镜像不完整 → gate 保持关闭，直到下一次成功保存。
+    var byokSettingsFault = false
     /// 组成中收到的落盘提示（宿主队列上访问）；组成结束或停用时落盘。
     private var persistPending = false
     /// AI 默认关闭：真实端侧模型运行需用户单独授权后以 `defaults write` 开启。
@@ -188,21 +196,17 @@ public final class InputController: IMKInputController {
         nonisolated(unsafe) let controller = self
         MainActor.assumeIsolated {
             let ai = RustAIHostBridge(host: bridge, handleEpoch: epoch)
-            let box = MainActorWeakBox<TrackBCoordinator>()
-            // Task 8：本地 adapter 复用既有 FM slot。生产未注入 Cloud adapter，
-            // 所以保持 local 兼容路径；测试显式注入 Cloud + send gate。
-            // 此处不代表生产 Cloud 配置/授权/凭据全链路已接通。
+            // Task 3（BYOK）：本地 adapter 复用既有 FM slot；唯一 cloud slot 注入 BYOKProvider。
+            // gate 初始关闭：无完整可信镜像（AI 开关 / BYOK 许可 / 配置 / key）时构造不发任何请求。
             let localAdapter = LocalL2ProviderAdapter(
                 inner: AppleFoundationModelsProvider(backend: SystemFoundationModelBackend())
             )
-            let router = L2ProviderRouter(local: localAdapter, cloud: nil)
-            let dispatcher = AIProviderDispatcher(
-                router: router,
-                deliver: { result in await MainActor.run { box.value?.deliver(result) } })
-            let coordinator = TrackBCoordinator(bridge: ai, handleEpoch: epoch,
-                provider: .dispatching(dispatcher), timers: TrackBDispatchTimers(),
+            let stack = Self.makeTrackBStack(
+                ai: ai, handleEpoch: epoch, local: localAdapter, keys: CloudAIKeychain(),
+                sessionConfiguration: .ephemeral, timers: TrackBDispatchTimers(),
                 clock: { DispatchTime.now().uptimeNanoseconds / 1_000_000 })
-            box.value = coordinator
+            let coordinator = stack.coordinator
+            controller.byokGate = stack.gate
             let publisher = TrackBInputPublisher(controller: controller)
             coordinator.publisher = publisher
             controller.trackB = coordinator
@@ -638,19 +642,28 @@ public final class InputController: IMKInputController {
 
     /// AI 激活：身份取自当前会话；配置默认关闭。
     private func activateTrackB(client: any IMKTextInput) {
-        guard let trackB else { return }
+        guard trackB != nil else { return }
         let (sessionId, activation) = hostContext.sync { (session?.sessionId ?? 0, currentActivation) }
         let clientToken = UInt64(UInt(bitPattern: ObjectIdentifier(client as AnyObject).hashValue)) | 1
+        let secure = SecureInputState.isSecure()
+        nonisolated(unsafe) let controller = self
+        MainActor.assumeIsolated {
+            controller.activateTrackB(session: max(sessionId, 1), activation: max(activation, 1),
+                           clientToken: clientToken, secure: secure)
+        }
+    }
+
+    /// 激活 Track B 的可测入口：读 L2 设置/许可 → activate → 下推 V2 配置 → 刷新 BYOK 镜像。
+    /// `updateL2Config` 的 `now_ms` 取协调器同一时钟（BYOK 截止时间以此为发起时刻）。
+    @MainActor
+    func activateTrackB(session: UInt64, activation: UInt64, clientToken: UInt64, secure: Bool) {
+        guard let coordinator = trackB else { return }
+        closeBYOK()
         currentClientToken = clientToken
         // Task 6：设置从 ``L2SettingsStore`` 取（默认 / 迁移 / 损坏回退均由 store 负责）。
         let loaded = l2SettingsStoreInternal.load()
         let consent = l2SettingsStoreInternal.loadConsent()
-        let v2 = Self.makeL2ConfigV2(
-            settings: loaded,
-            consent: consent,
-            configRevision: 1,
-            capabilityRevision: 1
-        )
+        let v2 = Self.makeL2ConfigV2(settings: loaded, consent: consent, configRevision: 1, capabilityRevision: 1)
         let config = TrackBConfig(
             localEnabled: loaded.aiEnabled,
             continuationEnabled: loaded.continuationEnabled,
@@ -660,16 +673,12 @@ public final class InputController: IMKInputController {
         currentL2Consent = consent
         l2ConfigRevision = 1
         l2CapabilityRevision = 1
-        let secure = SecureInputState.isSecure()
         lastSecureForTrackB = secure
-        let coordinator = trackB
-        let snapshot = v2
-        MainActor.assumeIsolated {
-            coordinator.activate(session: max(sessionId, 1), activation: max(activation, 1), client: clientToken,
-                            config: config, secure: secure)
-            // 随后下推 V2 L2ConfigV2（AI 总闸 / 模式 / 尾槽 / 上行授权状态）。
-            coordinator.updateL2Config(snapshot, now_ms: Self.monotonicMilliseconds())
-        }
+        coordinator.activate(session: session, activation: activation, client: clientToken,
+                             config: config, secure: secure)
+        // 随后下推 V2 L2ConfigV2（AI 总闸 / 模式 / 尾槽 / 上行授权状态）。
+        coordinator.updateL2Config(v2, now_ms: coordinator.clock())
+        refreshBYOKPolicy()
     }
 
     /// 固定顺序（§5）：发 Reset → 忽略返回帧 → 清 marked text → 隐藏面板 → 持久化。
@@ -1048,8 +1057,12 @@ public final class InputController: IMKInputController {
         lastSecureForTrackB = secure
         let continuing = !frame.candidates.isEmpty && composing
         let committed = !(frame.commit ?? "").isEmpty
+        nonisolated(unsafe) let controller = self
         MainActor.assumeIsolated {
-            if secureChanged { trackB.secureChanged(secure) }
+            if secureChanged {
+                trackB.secureChanged(secure)
+                controller.refreshBYOKPolicy()
+            }
             switch semantic {
             case .char:
                 trackB.compositionChanged(.key(.phoneticMutation), frameGeneration: generation)
@@ -1447,6 +1460,9 @@ public final class InputController: IMKInputController {
     /// 切换 L2 设置：先 atomic 落盘，失败抛错保留旧文件/旧运行值；成功才推 V2。
     /// - 若 `consent == nil`：**不**改动现有 consent 文件（独立保存）。
     public func applyL2Settings(_ settings: L2Settings, consent: L2Consent?) throws {
+        // BYOK：先同步失效旧登记并关闭 gate；失败时保持关闭（fail-closed），成功后按新快照重开。
+        nonisolated(unsafe) let controller = self
+        MainActor.assumeIsolated { controller.closeBYOK() }
         try settings.validate()
         try l2SettingsStoreInternal.save(settings)
         if let consent {
@@ -1466,7 +1482,8 @@ public final class InputController: IMKInputController {
         let coordinator = trackB
         let snapshot = config
         MainActor.assumeIsolated {
-            coordinator?.updateL2Config(snapshot, now_ms: Self.monotonicMilliseconds())
+            if let coordinator { coordinator.updateL2Config(snapshot, now_ms: coordinator.clock()) }
+            controller.refreshBYOKPolicy()
         }
     }
 
@@ -1481,7 +1498,8 @@ public final class InputController: IMKInputController {
         switch settings.mode {
         case .local: return .disabled
         case .cloud:
-            if let consent, consent.granted { return .cloud }
+            // Task 3：只有精确 BYOK origin + scope 的新授权才算 Cloud；旧 granted 记录不升级。
+            if CloudL2BYOKConsentPolicy.authorizes(consent) { return .cloud }
             return .mockOnly
         }
     }
@@ -1502,7 +1520,7 @@ public final class InputController: IMKInputController {
             tailSlots: UInt32(settings.tailSlots),
             cloudPolicy: cloudPolicy(for: settings, consent: consent),
             consentRevision: consent?.policyRevision ?? 0,
-            cloudReady: consent?.granted ?? false,
+            cloudReady: CloudL2BYOKConsentPolicy.authorizes(consent),
             localModelIdentity: nil
         )
     }

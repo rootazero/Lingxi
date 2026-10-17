@@ -369,7 +369,7 @@ private final class RealUIHarness {
 
     func publish() {
         clock.now = 201
-        if let delivered { coordinator.handle(delivered) }
+        if let delivered { coordinator.route(delivered, now_ms: clock.now) }
     }
 }
 

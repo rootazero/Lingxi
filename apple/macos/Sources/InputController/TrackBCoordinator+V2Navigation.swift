@@ -13,6 +13,10 @@ extension TrackBCoordinator {
               publication.stamp.handleEpoch == handleEpoch,
               publication.stableID(forAbsolute: highlight) == stableID,
               start <= highlight, highlight < publication.totalCount else { return false }
+        // 导航是生命周期入口：先同步失效 BYOK 登记。navigateDisplay 用桥接内部时钟，
+        // 这里在调用前一刻采样同源 clock 作为 batch 内请求的 deadline 起算点。
+        provider.invalidate()
+        let now = clock()
         do {
             let old = V2PublicationAdapter.requestStamp(from: publication.stamp)
             let result = try bridge.navigateDisplay(stamp: old, start: start, highlight: highlight, stableID: stableID, kind: kind)
@@ -34,8 +38,10 @@ extension TrackBCoordinator {
             }
             generation = id.generation
             inputEpoch = id.input_epoch
+            byokTrustedRevisions = (0, 0)
+            refreshBYOKFacts()
             clearContinuation()
-            handle(result.batch)
+            handle(result.batch, now: now, trusted: true)
             let rebound = publication.rebinding(stamp: id, frameGeneration: result.frame.generation, highlight: highlight)
             guard publisher?.publishV2Order(rebound, frame: result.frame) == true else {
                 failV2Publication(); return false

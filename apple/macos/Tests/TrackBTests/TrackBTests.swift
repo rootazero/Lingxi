@@ -136,7 +136,7 @@ final class TrackBTests: XCTestCase {
         let id = prepared.prepared_stamp.identity
         h.coordinator.route(OwnedAIBatch(identity: id, effects: [
             .rankPrepared(identity: id, arg0: 0, arg1: id.publication_revision, payload: prepared.order)
-        ]))
+        ]), now_ms: h.clock.now)
         let recovered = try XCTUnwrap(h.publisher.recovered.last)
         XCTAssertEqual(recovered.candidates.map(\.text), base)
         XCTAssertEqual(recovered.preedit, composing.preedit)

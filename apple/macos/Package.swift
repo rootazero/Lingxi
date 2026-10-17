@@ -137,7 +137,7 @@ let package = Package(
         .testTarget(
             name: "TrackBTests",
             dependencies: ["InputController", "AIHostBridge", "AIProvider", "RustHostBridge", "RustHostBridgeFFI",
-                           "CandidatePanelController", "HostSupport"]
+                           "CandidatePanelController", "HostSupport", "CloudAI"]
         ),
         .testTarget(
             name: "FrameGateTests",

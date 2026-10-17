@@ -47,7 +47,7 @@ public final class PreferencesWindowController: NSWindowController {
     private var storeOverride: L2SettingsStore?
 
     private init() {
-        let window = NSWindow(
+        let window = PreferencesWindow(
             contentRect: NSRect(x: 0, y: 0, width: 600, height: 560),
             styleMask: [.titled, .closable],
             backing: .buffered,
@@ -175,11 +175,30 @@ public final class PreferencesWindowController: NSWindowController {
     required init?(coder: NSCoder) { nil }
 
     /// 重复打开只前置同一窗口；每次展示回读实际持久值。
+    ///
+    /// LSUIElement 应用的窗口焦点问题修复：
+    /// 1. 临时提升激活策略到 `.regular`（允许窗口接受焦点）
+    /// 2. 激活应用并让窗口成为 key window
+    /// 3. 延迟恢复 `.accessory` 策略（保持无 Dock 图标状态）
     public func showWindow() {
         readStoredValue()
+        
+        // 临时提升激活策略以允许窗口接受键盘焦点
+        let originalPolicy = NSApp.activationPolicy()
+        if originalPolicy == .accessory {
+            NSApp.setActivationPolicy(.regular)
+        }
+        
         NSApplication.shared.activate(ignoringOtherApps: true)
         super.showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
+        
+        // 延迟恢复原激活策略（给窗口时间成为 key）
+        if originalPolicy == .accessory {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                NSApp.setActivationPolicy(.accessory)
+            }
+        }
     }
 
     /// 测试入口：用临时目录的 L2SettingsStore 覆盖默认路径。

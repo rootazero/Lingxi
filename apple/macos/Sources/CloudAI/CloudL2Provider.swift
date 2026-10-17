@@ -9,6 +9,17 @@ public actor CloudL2Provider: L2LanguageModelProvider {
     private let gatekeeper: CloudL2Gatekeeper
     private let transport: CloudL2Transport
     private let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "CloudL2Provider")
+    /// 在途请求（按 request_id）；Rust 发出 cancelRequest 时物理取消，避免被取代的请求继续消耗 token。
+    private var inflight: [UInt64: Task<Data, Error>] = [:]
+
+    /// 以可取消的子 Task 发送；完成或取消后从在途表移除。
+    private func sendCancellable(requestID: UInt64, url: URL, body: Data, apiKey: String) async throws -> Data {
+        let transport = self.transport
+        let task = Task<Data, Error> { try await transport.send(url: url, body: body, apiKey: apiKey) }
+        inflight[requestID] = task
+        defer { inflight[requestID] = nil }
+        return try await task.value
+    }
     
     public init(settingsStore: CloudAISettingsStore, 
                 gatekeeper: CloudL2Gatekeeper,
@@ -68,7 +79,8 @@ public actor CloudL2Provider: L2LanguageModelProvider {
         // 发送请求
         os_log(.info, log: logger, "[Provider] Sending HTTP request...")
         do {
-            let responseData = try await transport.send(url: url, body: bodyData, apiKey: settings.apiKey)
+            let responseData = try await sendCancellable(requestID: request.stamp.identity.request_id,
+                                                         url: url, body: bodyData, apiKey: settings.apiKey)
             os_log(.info, log: logger, "[Provider] Got response, size=%{public}d bytes", responseData.count)
             
             // 解码响应
@@ -124,7 +136,8 @@ public actor CloudL2Provider: L2LanguageModelProvider {
         
         // 发送请求
         do {
-            let responseData = try await transport.send(url: url, body: bodyData, apiKey: settings.apiKey)
+            let responseData = try await sendCancellable(requestID: request.stamp.identity.request_id,
+                                                         url: url, body: bodyData, apiKey: settings.apiKey)
             
             // 解码响应
             let result = try CloudL2Codec.decodeContinuation(responseData)
@@ -143,7 +156,10 @@ public actor CloudL2Provider: L2LanguageModelProvider {
     }
     
     public func cancel(_ stamp: AIRequestStamp) async {
-        // 简化版本：不维护取消列表
+        guard let task = inflight.removeValue(forKey: stamp.identity.request_id) else { return }
+        task.cancel()
+        os_log(.info, log: logger, "[Provider] cancelled request_id=%{public}@",
+               String(describing: stamp.identity.request_id))
     }
     
     private func failure(stamp: AIRequestStamp, kind: AIRequestKind, code: AIErrorCode) -> AIProviderResult {

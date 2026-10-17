@@ -1,6 +1,7 @@
 import AIHostBridge
 import Foundation
 import HostSupport
+import os
 
 // MARK: - CloudL2Facts
 
@@ -28,33 +29,50 @@ public final class CloudL2Gatekeeper {
     private var aiEnabled: Bool = false
     private var secureInputActive: Bool = false
     private var mode: L2ProviderMode = .local
+    private let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "CloudL2Gate")
     
-    public init() {}
+    public init() {
+        os_log(.info, log: logger, "[Gate] Initialized")
+    }
     
     /// 更新状态（兼容旧接口：接收 CloudL2Facts）
     public func update(facts: CloudL2Facts, configuration: CloudL2Configuration?) {
         self.aiEnabled = facts.aiEnabled
         self.secureInputActive = facts.secureInputActive
         self.mode = facts.mode
+        os_log(.info, log: logger, "[Gate] Updated: aiEnabled=%{public}@ secure=%{public}@ mode=%{public}@",
+               String(describing: facts.aiEnabled),
+               String(describing: facts.secureInputActive),
+               String(describing: facts.mode))
     }
     
     /// 是否允许云端请求 - 只检查三个基本条件
     public func isAdmissible() -> Bool {
-        return aiEnabled && !secureInputActive && mode == .cloud
+        let result = aiEnabled && !secureInputActive && mode == .cloud
+        os_log(.info, log: logger, "[Gate] isAdmissible=%{public}@ (ai=%{public}@ secure=%{public}@ mode=%{public}@)",
+               String(describing: result),
+               String(describing: aiEnabled),
+               String(describing: secureInputActive),
+               String(describing: mode))
+        return result
     }
     
     /// 注册请求（简化版本：只返回是否可以继续）
     public func register(stamp: AIRequestStamp, config: L2RequestConfigV2, deadlineMs: UInt64) -> Bool {
-        return isAdmissible()
+        let result = isAdmissible()
+        os_log(.info, log: logger, "[Gate] register stamp.identity.request_id=%{public}@ result=%{public}@",
+               String(describing: stamp.identity.request_id), String(describing: result))
+        return result
     }
     
     /// 取消请求（简化版本：空实现）
     public func cancel(_ stamp: AIRequestStamp) {
-        // 简化版本：不维护请求列表
+        os_log(.debug, log: logger, "[Gate] cancel stamp.identity.request_id=%{public}@", 
+               String(describing: stamp.identity.request_id))
     }
     
     /// 失效所有请求（用于切换输入源、关闭 AI 等）
     public func invalidateAll() {
-        // 简化版本：不维护请求列表
+        os_log(.info, log: logger, "[Gate] invalidateAll")
     }
 }

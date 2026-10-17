@@ -82,7 +82,7 @@ let package = Package(
         // 云端 AI 协议、配置与 Keychain 封装；不含 AppKit，不联网测试。
         // Task 7：依赖 AIHostBridge 以复用 AIRequestStamp / L2ModelIdentity / CloudL2WireLimit
         // 等 Track B/C typed 契约值类型。
-        .target(name: "CloudAI", dependencies: ["AIHostBridge"]),
+        .target(name: "CloudAI", dependencies: ["AIHostBridge", "HostSupport"]),
 
         // Track B/C（契约 §11.2）：typed AI DTO 与 typed↔transport codec；不直接调用 C。
         .target(

@@ -95,6 +95,7 @@ Lingxi/            唯一 Git 仓库；当前整体私有，未来整体公开
 - 剪贴板只嗅探状态（`hasStrings`），不读内容；读取只经用户主动点击（iOS 16+ 用 `UIPasteControl`）。
 - 云端请求用极短生命周期的 session token，不携带用户身份主键；L2 云端模式只有在用户设置选择且通过安全输入、脱敏、授权与 endpoint 门禁后才可请求。
 - 推理侧不落日志，数据随连接释放；账本只记 token 消耗等元数据。
+- **2026-10-17 修订（BYOK L2 直接接入）**：BYOK 路径用本机 Keychain 长期 API Key 直连 OpenAI 兼容 `/chat/completions`，**不能**继续声称"无身份关联/服务端不落日志"——请求会关联用户在该第三方服务的账户，由其服务政策决定是否保留。授权 UI 必须显式显示目的主机、`fieldScope` 字符串、用途与"请求会关联你的第三方账户"风险。其它红线（密码框断网、本地脱敏、剪贴板嗅探、endpoint 白名单、Authorization 不进日志/环境/正文/仓库/测试输出、不引入 userID 等额外身份标识）全部保留。官方 Cloud 短 token 路径仍默认拒绝；BYOK 不包装成假短 token、不放宽既有 `CloudL2Transport` / `CloudL2SendGate` 的 production gate。BYOK 配套设计与计划：`docs/superpowers/specs/2026-10-17-cloud-l2-direct-byok-design.md`、`docs/superpowers/plans/2026-10-17-cloud-l2-direct-byok.md`、`docs/decisions/2026-10-17-cloud-l2-direct-byok.md`。
 
 ## 6. Rust / Swift 边界（铁律，细则在 `core/CLAUDE.md`；2026-09-23 修订）
 
@@ -119,6 +120,7 @@ Lingxi/            唯一 Git 仓库；当前整体私有，未来整体公开
 6. **模型路由**：普通输入的异步重排、键入纠错候选与续写使用用户在设置中选择的 L2 Provider；当前暂以云端为默认，但必须通过安全输入、脱敏、授权、endpoint 与 generation 门禁，快速连续输入仍由 Scheduler 防抖且不阻塞 L1；L3 改写、纠错、翻译、回复、语音精炼、Agent 仍只在用户显式触发后才可上云。
 7. **退化**：iOS 关闭 Full Access 或任何平台断网时，至少仍是完整的 L1 输入法；端侧 L2 / L3 可用则照常。
 8. **Intent Bus**：键盘、语音、剪贴板统一为 Intent 的输入源，路由到 Text Entry / Rewrite / Action；AI 功能不做成按钮集合。`/润色` 类快捷指令保留为显式意图入口之一。
+9. **2026-10-17 修订（BYOK L2 专属授权与发送门）**：BYOK 沿用既有 `L2Consent` 文件与结构，以实际 HTTPS origin 和精确 `fieldScope = "byok-l2-v1:composition.keys,composition.candidates,context"` 区分许可；旧授权不自动迁移为 BYOK 授权。独立 MainActor `CloudL2BYOKGatekeeper` 守住发送门，保留既有 dispatcher/router 的唯一 cloud slot。Cloud Endpoint/Model/Key 保存前先关闭 admission 并物理取消在途，Keychain 与偏好全部成功后才推进配置/能力 revision 并重建运行快照；部分失败保持 gate 关闭与 L1，提示失败，不假称跨存储原子回滚。L2 设置/授权继续 save-before-publish，不因保存配置自动授权。改变 origin、扩大字段范围需重新授权；撤回许可、模型/endpoint/凭据变更均立即取消旧请求，但同 origin/同 scope 的模型或凭据更新不自动抹掉授权。不监视外部直接修改偏好/Keychain 的进程，不替用户自动开启 AI 或授权。
 
 ## 7. 原生体验（铁律，来自架构笔记 §二、§六）
 

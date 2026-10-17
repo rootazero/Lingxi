@@ -176,7 +176,7 @@ extension InputController {
 
     /// 保存前校验：通用 Cloud 配置有效（https + 非空 model），且 endpoint 落在 BYOK 白名单
     /// 保存前校验：通用 Cloud 配置有效（https + 非空 model + 非空 API key）。
-    /// TODO: 未来将锁定供应商，只允许使用官方提供的 AI API (api.wokey.ai)。
+    /// TODO: 未来将锁定供应商，只允许使用官方提供的 AI API。
     /// 届时需要恢复以下代码：
     /// ```
     /// do {

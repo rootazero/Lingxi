@@ -269,10 +269,17 @@ public final class CloudL2DirectGatekeeper {
 
     private func isAdmissible() -> Bool {
         // 简化门禁：只保留核心安全与必要检查
-        facts.active
-            && !facts.secureInputActive  // 密码框断网
-            && facts.aiEnabled           // AI 总开关
-            && facts.mode == .cloud      // Cloud 模式
+        print("[CloudL2DirectGatekeeper] isAdmissible check:")
+        print("  active: \(facts.active)")
+        print("  secureInputActive: \(facts.secureInputActive)")
+        print("  aiEnabled: \(facts.aiEnabled)")
+        print("  mode: \(facts.mode)")
+        let result = facts.active
+            && !facts.secureInputActive
+            && facts.aiEnabled
+            && facts.mode == .cloud
+        print("  → result: \(result)")
+        return result
     }
 
     private func validateStamp(_ stamp: AIRequestStamp) -> Bool {

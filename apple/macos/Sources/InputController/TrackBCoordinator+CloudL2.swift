@@ -83,13 +83,19 @@ extension TrackBCoordinator {
 
     /// 同步准入：可信同步 batch 先镜像 context/candidate revision，再以同一 `now` 算 deadline。
     func admitRequest(_ id: AIIdentity, config: L2RequestConfigV2, now: UInt64, trusted: Bool) -> Bool {
+        print("[TrackBCoordinator] admitRequest called:")
+        print("  id: \(id)")
+        print("  config.mode: \(config.mode)")
+        print("  trusted: \(trusted)")
         if trusted { mirrorTrustedRevisions(from: id) }
         let (deadline, overflow) = now.addingReportingOverflow(Self.directDeadlineWindowMs)
         guard !overflow else {
-            // Cloud 失败闭合；Local 不受 Direct deadline 约束。
+            print("  → overflow, falling back")
             return config.mode != .cloud && provider.admit(stamp(id), config, .max)
         }
-        return provider.admit(stamp(id), config, deadline)
+        let result = provider.admit(stamp(id), config, deadline)
+        print("  → provider.admit result: \(result)")
+        return result
     }
 
     /// 只认与当前宿主生命周期逐字段一致的可信 request effect；其余（旧/外来）一律忽略。

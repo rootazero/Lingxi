@@ -79,9 +79,19 @@ public struct CloudAIConfiguration: Codable, Equatable, Sendable {
         guard !normalizedModel.isEmpty else {
             throw CloudAIConfigurationError.emptyModel
         }
-        self.endpoint = normalizedEndpoint.hasSuffix("/")
+        
+        // URL 自动补齐：用户只需输入基础 URL（如 https://api.wokey.ai），
+        // 系统自动补齐 /v1（OpenAI 兼容 API 的标准路径）。
+        var finalEndpoint = normalizedEndpoint.hasSuffix("/")
             ? String(normalizedEndpoint.dropLast())
             : normalizedEndpoint
+        
+        // 如果 URL 只有协议和主机名（无路径或只有 /），自动添加 /v1
+        if url.path.isEmpty || url.path == "/" {
+            finalEndpoint += "/v1"
+        }
+        
+        self.endpoint = finalEndpoint
         self.model = normalizedModel
     }
 

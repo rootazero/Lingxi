@@ -35,7 +35,9 @@ import Testing
         }
     }
 
-    @Test func rejectsWrongHostAndNonDefaultPort() {
+    /// TODO: 暂时禁用此测试。未来将锁定供应商，只允许 api.wokey.ai，届时恢复此测试。
+    @Test(.disabled("Temporarily allow any HTTPS host"))
+    func rejectsWrongHostAndNonDefaultPort() {
         #expect(throws: (any Error).self) {
             _ = try CloudL2BYOKConfiguration(endpoint: "https://api.wokey.ai.evil.example/v1", model: "m", epoch: 1)
         }

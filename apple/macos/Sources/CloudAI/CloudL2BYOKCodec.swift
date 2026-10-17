@@ -41,12 +41,17 @@ public struct CloudL2BYOKConfiguration: Equatable, Sendable {
     public let epoch: UInt64
 
     /// 严格校验：HTTPS、精确 host 白名单、默认 443 端口、无 userinfo/query/fragment；保留合法 base path。
+    /// TODO: 暂时放开 host 白名单检查，允许任意 HTTPS 主机。未来将锁定供应商后需恢复：
+    /// ```
+    /// host == Self.allowedHost,
+    /// ```
     public init(endpoint: String, model: String, epoch: UInt64) throws {
         guard let url = URL(string: endpoint),
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               components.scheme?.lowercased() == "https",
               let host = components.host?.lowercased(),
-              host == Self.allowedHost,
+              // 暂时允许任意主机
+              !host.isEmpty,
               components.user == nil, components.password == nil,
               components.query == nil, components.fragment == nil else {
             throw CloudL2BYOKConfigurationError.invalidEndpoint
@@ -68,8 +73,23 @@ public struct CloudL2BYOKConfiguration: Equatable, Sendable {
     }
 
     /// 规范化 origin（scheme + host，不含 path；初版仅默认 443）。
+    /// TODO: 暂时从实际 endpoint 提取 origin，不再硬编码。未来锁定供应商后恢复：
+    /// ```
+    /// "https://" + Self.allowedHost
+    /// ```
     public var origin: String {
-        "https://" + Self.allowedHost
+        // 从 endpoint 提取实际的 scheme + host
+        guard let components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false),
+              let scheme = components.scheme,
+              let host = components.host else {
+            // 如果无法解析，回退到硬编码值（不应该发生，因为 init 已检查）
+            return "https://" + Self.allowedHost
+        }
+        let port = components.port
+        if let port = port, port != 443 {
+            return "\(scheme)://\(host):\(port)"
+        }
+        return "\(scheme)://\(host)"
     }
 }
 

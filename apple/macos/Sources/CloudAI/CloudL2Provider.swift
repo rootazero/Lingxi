@@ -57,7 +57,7 @@ public actor CloudL2Provider: L2LanguageModelProvider {
             configuration = try CloudL2Configuration(
                 endpoint: settings.endpoint,
                 model: settings.model,
-                epoch: 0
+                epoch: 1  // 非零 epoch
             )
             os_log(.info, log: logger, "[Provider] Configuration created successfully")
         } catch {
@@ -126,7 +126,7 @@ public actor CloudL2Provider: L2LanguageModelProvider {
             configuration = try CloudL2Configuration(
                 endpoint: settings.endpoint,
                 model: settings.model,
-                epoch: 0
+                epoch: 1  // 非零 epoch
             )
         } catch {
             return failure(stamp: request.stamp, kind: .continuation, code: .providerFailure)

@@ -855,8 +855,9 @@ public final class InputController: IMKInputController {
         // 英文模式：所有可打印字符直接上屏，不进 Rust 引擎
         if inputMode == .english {
             if let characters = event.characters, !characters.isEmpty {
-                // 直接输出字符（半角）
-                senderClient?.insertText(characters, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+                // 强制转换为半角（防止 macOS 输出全角字符）
+                let halfwidth = CharacterWidthConverter.toHalfwidth(characters)
+                senderClient?.insertText(halfwidth, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
                 return true
             }
             // 非字符键（如箭头、Esc 等）交还应用

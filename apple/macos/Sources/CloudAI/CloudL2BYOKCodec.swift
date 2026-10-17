@@ -1,530 +1,956 @@
 import AIHostBridge
 import Foundation
 
-// Cloud L2 BYOK 协议 codec（Task 1）：
+// Cloud L2 BYOK 协议 codec（Task 1，spec `docs/superpowers/specs/2026-10-17-cloud-l2-direct-byok-design.md` §4）。
 //
-//  - 直接 BYOK：把 ``OwnedRankRequestV2`` / ``OwnedContinuationRequestV2`` 编成 OpenAI 兼容
-//    chat/completions 请求体；把响应解成 ``RankWithCorrections`` / suffix。
-//  - 严格有界：body ≤ 65536 bytes；JSON 深度 ≤ 8；字段白名单；无未知/重复字段（含转义等价）。
-//  - 凭据不出现：API key 仅由 Swift 端从 Keychain 读取并放 Authorization；本模块既不读
-//    Keychain、也不接收/存储/打印 key；body/URL/日志都不含凭据。
-//  - 上行只用 witness：witness.originalKeys 必填；展示用 snapshot.phonetic 永不替入。
-//  - 响应只取标准 `choices[0].message.content` 字符串；finish_reason 必须 stop；refusal /
-//    tool_calls / 数组 content 一律拒绝；流式与多 choice 一律拒绝。
-//  - 内层协议 `{operation, schema, ...}` 严格：未知字段、重复字段、非法 UTF-8、尾随内容、
-//    围栏、operation-schema 不符、frozen_rank、稳定 ID 全部整包拒绝。
-//  - 修正条目最多 2 条；每条独立按读音/编辑/置信度校验，失败只丢该条，结构坏整包拒绝。
-//  - 复用 ``CloudL2Privacy.prepare`` 的脱敏与改写判定：context 改写则整包拒绝。
-//  - 414 字符串表见 ``CloudL2BYOKPinyinTable``；canonical String ↔ UInt16 0 基。
+//  - 请求：标准非流式 `POST <base>/chat/completions`，body 含 model、带版本的固定 system prompt、
+//    `response_format={"type":"json_object"}` 与 JSON 编码的必要输入（witness/候选 0 基序号/脱敏 context）。
+//  - 证据一致性：keys / 候选文字 / selected_prefix / continuation anchor 一旦被脱敏改写即整包拒绝
+//    （证据与上行不一致）；context 使用脱敏后的版本照常发送。
+//  - 响应：严格 UTF-8 全量预检 + 自带的有界词法校验（深度/字段数/数组/字符串/总量上限、重复与未知
+//    字段、尾随内容）之后才可 Foundation 解码。包装只取单个 `choices[0].message.content` 字符串，
+//    `finish_reason == "stop"`；标准 `refusal:null` / `tool_calls:null` 视为无，非 null 值拒绝；
+//    标准有界 metadata（system_fingerprint / service_tier / usage / logprobs）允许但不解析。
+//  - 内层 rank：`{operation:"rank",schema:1,rank?:[UInt32],corrections?:[...]}`。`rank` 缺省 = 本地冻结
+//    原序（`RankWithCorrections.rank == nil`）；提供必须是完整唯一 0 基排列；null/空/重复/越界/不完整
+//    整包拒绝。网络 `frozen_rank` / stable ID 整包拒绝。`corrections` 缺省 = 无；null / 非数组 / 超过 2 条
+//    原始 correction / 非对象元素均整包拒绝。
+//  - 单条 correction 的读音 / 编辑 / 坐标 / 置信度 / 原键证据失败只丢该条，保留合法 rank；
+//    原键必须逐字节等于 witness（禁止互为前缀），编辑使用原始 UTF-8 字节坐标，from/to 为单个小写
+//    a-z 或显式 null（缺字段拒绝该条），按原坐标升序重放必须精确等于 corrected_keys（与 Engine
+//    `correction.rs` 的 replay 同规则）；编辑密度等最终仍由 Engine 证明。
+//  - 读音：`syllables` 是 `[String]` 规范无调拼音，经 ``CloudL2BYOKPinyinTable`` 映射为内部 UInt16；
+//    不接受数字 ID 或旧 `[{value:...}]` 形式。
+//  - 本模块不读 Keychain、不发网络、不打日志；凭据绝不进入 configuration / body / URL。
 
-// MARK: - 配置
+// MARK: - Configuration
 
 public enum CloudL2BYOKConfigurationError: Error, Equatable, Sendable {
     case invalidEndpoint
+    case disallowedHost
     case emptyModel
-    case zeroEpoch
+    case invalidEpoch
 }
 
 public struct CloudL2BYOKConfiguration: Equatable, Sendable {
-    /// 用户实际允许的 HTTPS origin（含 base path），与设计 §3 一致：
-    /// 默认 `https://api.wokey.ai`、443、无 userinfo/query/fragment。
+    /// 初版仅允许的主机（spec §3：不扩大主机白名单）。
+    public static let allowedHost = "api.wokey.ai"
+
     public let endpoint: URL
     public let model: String
     public let epoch: UInt64
 
+    /// 严格校验：HTTPS、精确 host 白名单、默认 443 端口、无 userinfo/query/fragment；保留合法 base path。
     public init(endpoint: String, model: String, epoch: UInt64) throws {
-        let normalized = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: normalized),
-              url.scheme?.lowercased() == "https",
-              url.host != nil,
-              url.user == nil,
-              url.password == nil,
-              url.query == nil,
-              url.fragment == nil,
-              (url.port == nil || url.port == 443) else {
+        guard let url = URL(string: endpoint),
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == "https",
+              let host = components.host?.lowercased(),
+              host == Self.allowedHost,
+              components.user == nil, components.password == nil,
+              components.query == nil, components.fragment == nil else {
             throw CloudL2BYOKConfigurationError.invalidEndpoint
         }
-        let normalizedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalizedModel.isEmpty else { throw CloudL2BYOKConfigurationError.emptyModel }
-        guard epoch != 0 else { throw CloudL2BYOKConfigurationError.zeroEpoch }
+        if let port = components.port, port != 443 {
+            throw CloudL2BYOKConfigurationError.invalidEndpoint
+        }
+        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw CloudL2BYOKConfigurationError.emptyModel }
+        guard epoch != 0 else { throw CloudL2BYOKConfigurationError.invalidEpoch }
         self.endpoint = url
-        self.model = normalizedModel
+        self.model = model
         self.epoch = epoch
     }
 
-    /// 实际请求 URL：保留 base path，追加 `chat/completions`。
+    /// 实际请求 URL：保留 base path 追加 `chat/completions`；不自动补 `/v1`，不回退其它主机。
     public var completionsURL: URL {
-        var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) ?? URLComponents()
-        let basePath = components.path
-        let trimmed = basePath.hasSuffix("/") ? String(basePath.dropLast()) : basePath
-        components.path = trimmed + "/chat/completions"
-        return components.url ?? endpoint
+        endpoint.appending(path: "chat/completions")
+    }
+
+    /// 规范化 origin（scheme + host，不含 path；初版仅默认 443）。
+    public var origin: String {
+        "https://" + Self.allowedHost
     }
 }
 
 // MARK: - 错误
 
 public enum CloudL2BYOKCodecError: Error, Equatable, Sendable {
+    // 请求侧
     case missingWitness
+    case emptyWitnessKey
+    case nonASCIIWitnessKey
+    case emptyCandidateList
+    case emptyCandidateText
+    case emptyAnchor
     case oversizedKey
     case oversizedCandidateText
     case oversizedContextSegment
-    case emptyCandidateList
-    case contextRedacted
+    case tooManyCandidates
+    case tooManyContextSegments
+    /// keys / candidates / prefix / anchor 被脱敏改写：证据与上行不一致，整包拒绝。
+    case evidenceChanged
     case bodyTooLarge
+    case encodingFailed
+    // 包装层
+    case wrapperOversize
+    case wrapperInvalidUTF8
+    case wrapperLexical(String)
+    case wrapperNotObject
     case wrapperMissingChoices
     case wrapperMultipleChoices
-    case wrapperMissingMessage
-    case wrapperContentNotString
-    case wrapperBadFinishReason(String)
-    case wrapperRefusalPresent
-    case wrapperToolCallsPresent
-    case wrapperOversize
-    case wrapperUnknownTopField(String)
+    case wrapperUnknownField(String)
+    case wrapperUnexpectedRole
+    case wrapperNonStopFinish(String)
+    case wrapperRefusal
+    case wrapperToolCalls
+    case wrapperNonStringContent
+    case wrapperEmptyContent
+    case wrapperInnerOversize
+    // 内层
     case innerOversize
-    case innerMissingOperation
-    case innerWrongOperation(String)
-    case innerSchemaMismatch(UInt32)
-    case innerMissingField(String)
-    case innerUnknownField(String)
-    case innerDuplicateField(String)
-    case innerIllegalUTF8
-    case innerTrailingContent
-    case innerDepthExceeded
-    case innerRankExplicitlyEmpty
-    case innerRankDuplicateIndex(UInt32)
-    case innerRankOutOfRange(UInt32)
-    case innerRankIncomplete
-    case innerFrozenRankForbidden
-    case innerStableIDForbidden
+    case innerInvalidUTF8
+    case innerLexical(String)
+    case innerNotObject
+    case innerOperationMismatch(expected: String, actual: String)
+    case innerSchemaMismatch
+    case innerUnexpectedField(String)
+    case innerRankNullOrEmpty
+    case innerRankNotArray
+    case innerRankNotPermutation
     case innerTooManyCorrections
-    case innerContinuationSuffixOversize
+    case innerCorrectionsNotArray
+    case innerCorrectionNotObject
     case innerContinuationSuffixMissing
+    case innerContinuationSuffixOversize
 }
 
-// MARK: - 顶层限制
+// MARK: - 限额
 
 private enum BYOKLimit {
-    static let maxBodyBytes: Int = 65_536
-    static let maxWrapperBytes: Int = 65_536
-    static let maxInnerBytes: Int = 65_536
-    static let maxSuffixBytes: Int = 4_096
-    static let maxJSONDepth: Int = 8
-    static let maxObjectKeys: Int = 64
-    static let maxArrayItems: Int = 1_024
-    static let maxStringBytes: Int = 4_096
-}
-
-// MARK: - System Prompt
-
-/// BYOK system prompt：固定且带版本（与 `core/crates/ai` 的 prompt revision 一致策略）。
-/// 不得包含任何凭据/身份/用户键入/候选/历史；只解释协议。
-private enum BYOKSystemPrompt {
-    static let revision = "byok-l2-v1"
-    static let rank = """
-You are a rank-and-correction function for the Lingxi input method. \
-Reply with a single JSON object only, no prose, no markdown fences. \
-Schema is enforced by `response_format=json_object`. Do not invent fields. \
-Do not echo credentials, identities, request IDs, or stable IDs. \
-Do not propose `frozen_rank` or stable IDs; rank is a 0-based permutation over the \
-provided candidate indexes. Up to two corrections are allowed; each must include \
-`original_keys` (lower-case ASCII that exactly matches the user's witness), \
-`corrected_keys`, `text`, `syllables` (canonical pinyin without tones, matching the \
-static 414-entry table), `edits` (byte indices into `original_keys`; from/to are single \
-ASCII characters or null), and `confidence_bps` (basis points, 0..10000). \
-Reject the request with a single `{"error":"refused"}` if any rule is violated.
-"""
-    static let continuation = """
-You are a text-continuation function for the Lingxi input method. \
-Reply with a single JSON object only, no prose, no markdown fences. \
-Schema is enforced by `response_format=json_object`. Do not invent fields. \
-The reply is a `suffix` string appended after the frozen anchor; do not include rank, \
-candidates, or any credentials/identities.
-"""
+    static let maxBodyBytes = 65_536
+    static let maxWrapperBytes = 65_536
+    static let maxInnerBytes = 65_536
+    static let maxSuffixBytes = 4_096
+    static let maxJSONDepth = 8
+    /// 词法：单对象字段数 / 单数组元素数 / 包装层单字符串 / 内层单字符串。
+    static let maxObjectKeys = 64
+    static let maxArrayItems = 1_024
+    static let maxWrapperStringBytes = 65_536
+    static let maxInnerStringBytes = 8_192
+    static let maxRawCorrections = 2
+    static let innerSchema: UInt32 = 1
 }
 
 // MARK: - Codec
 
 public enum CloudL2BYOKCodec {
 
-    // MARK: 编码：rank
+    // MARK: 请求编码
 
+    /// Rank 请求：只取 witness.originalKeys / scheme / selectedPrefix、候选 0 基序号与脱敏 context。
+    /// 绝不使用展示用 `snapshot.phonetic`，绝不发送 stable ID 或生命周期戳。
     public static func encodeRank(_ request: OwnedRankRequestV2,
                                   configuration: CloudL2BYOKConfiguration) throws -> Data {
         guard let witness = request.witness else { throw CloudL2BYOKCodecError.missingWitness }
-        guard witness.originalKeys.utf8.count <= CloudL2Limit.maxKeyUTF8 else {
-            throw CloudL2BYOKCodecError.oversizedKey
+        let key = witness.originalKeys
+        guard !key.isEmpty else { throw CloudL2BYOKCodecError.emptyWitnessKey }
+        guard key.utf8.allSatisfy({ $0 < 0x80 }) else { throw CloudL2BYOKCodecError.nonASCIIWitnessKey }
+        guard key.utf8.count <= CloudL2Limit.maxKeyUTF8 else { throw CloudL2BYOKCodecError.oversizedKey }
+        let prefix = witness.selectedPrefix
+        guard prefix.utf8.count <= CloudL2Limit.maxKeyUTF8 else { throw CloudL2BYOKCodecError.oversizedKey }
+        // 证据一致性：key / prefix 一旦被脱敏改写即整包拒绝（spec §4.1）。
+        guard CloudL2Privacy.redact(key) == key, CloudL2Privacy.redact(prefix) == prefix else {
+            throw CloudL2BYOKCodecError.evidenceChanged
         }
-        guard !request.snapshot.candidates.isEmpty else {
-            throw CloudL2BYOKCodecError.emptyCandidateList
+
+        let candidates = request.snapshot.candidates
+        guard !candidates.isEmpty else { throw CloudL2BYOKCodecError.emptyCandidateList }
+        guard candidates.count <= CloudL2Limit.maxCandidates else {
+            throw CloudL2BYOKCodecError.tooManyCandidates
         }
-        // 候选 0 基临时序号 + 脱敏文本
-        var candidateEntries: [JSONValue] = []
-        candidateEntries.reserveCapacity(request.snapshot.candidates.count)
-        for (index, cand) in request.snapshot.candidates.enumerated() {
-            guard cand.text.utf8.count <= CloudL2Limit.maxCandidateTextUTF8 else {
+        var candidateValues: [JSONValue] = []
+        candidateValues.reserveCapacity(candidates.count)
+        for (index, candidate) in candidates.enumerated() {
+            guard !candidate.text.isEmpty else { throw CloudL2BYOKCodecError.emptyCandidateText }
+            guard candidate.text.utf8.count <= CloudL2Limit.maxCandidateTextUTF8 else {
                 throw CloudL2BYOKCodecError.oversizedCandidateText
             }
-            var entry: [String: JSONValue] = [:]
-            entry["index"] = .number(Double(index))
-            entry["text"] = .string(cand.text)
-            candidateEntries.append(.object(entry))
-        }
-        // 脱敏 context；任一段被改写 = 整包拒绝
-        var redactedContext: [JSONValue] = []
-        for segment in request.context.segments {
-            guard segment.text.utf8.count <= CloudL2Limit.maxContextSegmentUTF8 else {
-                throw CloudL2BYOKCodecError.oversizedContextSegment
+            guard CloudL2Privacy.redact(candidate.text) == candidate.text else {
+                throw CloudL2BYOKCodecError.evidenceChanged
             }
-            let redacted = CloudL2Privacy.prepare(segment.text, maxUTF8: CloudL2Limit.maxContextSegmentUTF8)
-            if redacted.wasChanged { throw CloudL2BYOKCodecError.contextRedacted }
-            redactedContext.append(.string(redacted.redacted))
+            candidateValues.append(.object([
+                "index": .number(Double(index)),
+                "text": .string(candidate.text),
+            ]))
         }
-        // 内层 envelope
-        var inner: [String: JSONValue] = [:]
-        inner["operation"] = .string("rank")
-        inner["schema"] = .number(1)
-        inner["key"] = .string(witness.originalKeys)
-        inner["scheme"] = .string(schemeString(witness.scheme))
-        inner["selected_prefix"] = .string(witness.selectedPrefix)
-        inner["candidates"] = .array(candidateEntries)
-        inner["context"] = .array(redactedContext)
 
-        let userContent = try JSONValue.object(inner).encodeJSONBytes()
-        return try buildOpenAIBody(configuration: configuration, system: BYOKSystemPrompt.rank,
-                                   userContent: userContent, model: configuration.model)
+        let contextValues = try encodeContext(request.context)
+        let userJSON: [String: JSONValue] = [
+            "operation": .string("rank"),
+            "schema": .number(Double(BYOKLimit.innerSchema)),
+            "key": .string(key),
+            "scheme": .string(Self.schemeString(witness.scheme)),
+            "selected_prefix": .string(prefix),
+            "candidates": .array(candidateValues),
+            "context": .array(contextValues),
+        ]
+        return try encodeChatBody(userJSON: userJSON, configuration: configuration)
     }
 
-    // MARK: 编码：continuation
-
+    /// Continuation 请求：只发本次冻结的 anchor 文字与脱敏 context（spec §4.1）。
     public static func encodeContinuation(_ request: OwnedContinuationRequestV2,
                                           configuration: CloudL2BYOKConfiguration) throws -> Data {
-        let anchorText = request.anchor.expected_commit
-        guard anchorText.utf8.count <= CloudL2Limit.maxKeyUTF8 else { throw CloudL2BYOKCodecError.oversizedKey }
-        // 脱敏 context；任一段被改写 = 整包拒绝
-        var redactedContext: [JSONValue] = []
-        for segment in request.context.segments {
-            guard segment.text.utf8.count <= CloudL2Limit.maxContextSegmentUTF8 else {
+        let anchor = request.anchor.expected_commit
+        guard !anchor.isEmpty else { throw CloudL2BYOKCodecError.emptyAnchor }
+        guard anchor.utf8.count <= CloudL2Limit.maxKeyUTF8 else {
+            throw CloudL2BYOKCodecError.oversizedKey
+        }
+        guard CloudL2Privacy.redact(anchor) == anchor else {
+            throw CloudL2BYOKCodecError.evidenceChanged
+        }
+        let contextValues = try encodeContext(request.context)
+        let userJSON: [String: JSONValue] = [
+            "operation": .string("continuation"),
+            "schema": .number(Double(BYOKLimit.innerSchema)),
+            "anchor": .string(anchor),
+            "context": .array(contextValues),
+        ]
+        return try encodeChatBody(userJSON: userJSON, configuration: configuration)
+    }
+
+    /// context：脱敏后照常发送（context 改写不构成证据不一致）；单段/段数/单值界不变。
+    private static func encodeContext(_ context: AIContextRecord) throws -> [JSONValue] {
+        guard context.segments.count <= CloudL2Limit.maxContextSegments else {
+            throw CloudL2BYOKCodecError.tooManyContextSegments
+        }
+        var values: [JSONValue] = []
+        values.reserveCapacity(context.segments.count)
+        for segment in context.segments {
+            let prepared: CloudL2Redaction
+            do {
+                prepared = try CloudL2Privacy.prepare(segment.text, maxUTF8: CloudL2Limit.maxContextSegmentUTF8)
+            } catch {
                 throw CloudL2BYOKCodecError.oversizedContextSegment
             }
-            let redacted = CloudL2Privacy.prepare(segment.text, maxUTF8: CloudL2Limit.maxContextSegmentUTF8)
-            if redacted.wasChanged { throw CloudL2BYOKCodecError.contextRedacted }
-            redactedContext.append(.string(redacted.redacted))
+            values.append(.string(prepared.redacted))
         }
-        var inner: [String: JSONValue] = [:]
-        inner["operation"] = .string("continuation")
-        inner["schema"] = .number(1)
-        inner["anchor"] = .string(anchorText)
-        inner["context"] = .array(redactedContext)
-        let userContent = try JSONValue.object(inner).encodeJSONBytes()
-        return try buildOpenAIBody(configuration: configuration, system: BYOKSystemPrompt.continuation,
-                                   userContent: userContent, model: configuration.model)
+        return values
     }
 
-    // MARK: 解码：rank
-
-    public static func decodeRank(_ data: Data, request: OwnedRankRequestV2) throws -> RankWithCorrections {
-        let content = try extractOpenAIContent(data)
-        try Self.checkInner(content, allowedTopLevel: rankTopLevelAllowed)
-        let inner = try JSONValue.parse(content)
-        try Self.validateInnerHeader(inner, expectedOperation: "rank", expectedSchema: 1)
-        // frozen_rank 整包拒绝
-        if case .some = inner.lookup("frozen_rank") {
-            throw CloudL2BYOKCodecError.innerFrozenRankForbidden
+    private static func encodeChatBody(userJSON: [String: JSONValue],
+                                       configuration: CloudL2BYOKConfiguration) throws -> Data {
+        let userContent = try JSONValue.object(userJSON).encodeJSONBytes()
+        guard let userString = String(data: userContent, encoding: .utf8) else {
+            throw CloudL2BYOKCodecError.encodingFailed
         }
-        // 0 基 candidate 顺序 = frozen order
-        let stableIDs = request.snapshot.candidates.map(\.stable_id)
-        let tempIDs: [UInt32]
-        switch inner.lookup("rank") {
-        case .none:
-            tempIDs = Array(0..<UInt32(stableIDs.count))
-        case .some(.array(let arr)):
-            // 显式 [] 拒绝
-            if arr.isEmpty { throw CloudL2BYOKCodecError.innerRankExplicitlyEmpty }
-            tempIDs = try Self.validateRankArray(arr, candidateCount: stableIDs.count)
-        case .some(.null):
-            throw CloudL2BYOKCodecError.innerRankExplicitlyEmpty
-        case .some:
-            throw CloudL2BYOKCodecError.innerMissingField("rank")
-        }
-        // rank → stable id
-        let rank: [UInt64] = tempIDs.map { stableIDs[Int($0)] }
-        // corrections
-        let corrections: [KeyboardCorrectionProposal] = try Self.parseCorrections(inner: inner, request: request)
-        return RankWithCorrections(rank: rank, corrections: corrections, frozenRank: stableIDs)
-    }
-
-    // MARK: 解码：continuation
-
-    public static func decodeContinuation(_ data: Data) throws -> String {
-        let content = try extractOpenAIContent(data)
-        try Self.checkInner(content, allowedTopLevel: continuationTopLevelAllowed)
-        let inner = try JSONValue.parse(content)
-        try Self.validateInnerHeader(inner, expectedOperation: "continuation", expectedSchema: 1)
-        guard case .some(.string(let s)) = inner.lookup("suffix") else {
-            throw CloudL2BYOKCodecError.innerContinuationSuffixMissing
-        }
-        guard s.utf8.count <= BYOKLimit.maxSuffixBytes else {
-            throw CloudL2BYOKCodecError.innerContinuationSuffixOversize
-        }
-        return s
-    }
-
-    // MARK: - OpenAI body 构造
-
-    private static func buildOpenAIBody(configuration: CloudL2BYOKConfiguration,
-                                        system: String, userContent: Data,
-                                        model: String) throws -> Data {
-        // userContent 已是合法 JSON 字符串字面量值
-        var body: [String: JSONValue] = [:]
-        body["model"] = .string(model)
-        body["stream"] = .bool(false)
-        body["response_format"] = .object(["type": .string("json_object")])
-        body["messages"] = .array([
-            .object(["role": .string("system"), "content": .string(system)]),
-            .object(["role": .string("user"), "content": .string(String(data: userContent, encoding: .utf8) ?? "")]),
+        let body = JSONValue.object([
+            "model": .string(configuration.model),
+            "stream": .bool(false),
+            "response_format": .object(["type": .string("json_object")]),
+            "messages": .array([
+                .object(["role": .string("system"), "content": .string(BYOKSystemPrompt.text)]),
+                .object(["role": .string("user"), "content": .string(userString)]),
+            ]),
         ])
-        let data = try JSONValue.object(body).encodeJSONBytes()
+        let data = try body.encodeJSONBytes()
         guard data.count <= BYOKLimit.maxBodyBytes else { throw CloudL2BYOKCodecError.bodyTooLarge }
         return data
     }
 
+    /// 全拼与小鹤双拼都发送明确 scheme；双拼不做任何坐标转换（spec §4.2）。
     private static func schemeString(_ scheme: KeyboardScheme) -> String {
         switch scheme {
         case .quanpin: return "quanpin"
-        case .shuangpin: return "shuangpin"
+        case .shuangpin: return "shuangpin_xiaohe"
         }
     }
 
-    // MARK: - 包装解码（OpenAI choices[0].message.content）
+    // MARK: 响应解码
 
-    private static let wrapperTopLevelAllowed: Set<String> = [
-        "id", "object", "created", "model", "choices", "usage"
-    ]
-    private static let wrapperChoiceAllowed: Set<String> = [
-        "index", "message", "finish_reason"
-    ]
-    private static let wrapperMessageAllowed: Set<String> = [
-        "role", "content", "refusal", "tool_calls"
-    ]
+    public static func decodeRank(_ data: Data,
+                                  request: OwnedRankRequestV2) throws -> RankWithCorrections {
+        guard let witness = request.witness else { throw CloudL2BYOKCodecError.missingWitness }
+        let content = try extractOpenAIContent(data)
+        let inner = try parseInner(content, allowedTopLevel: innerRankAllowed, operation: "rank")
 
-    private static func extractOpenAIContent(_ data: Data) throws -> Data {
-        guard data.count <= BYOKLimit.maxWrapperBytes else { throw CloudL2BYOKCodecError.wrapperOversize }
-        try CloudL2LexicalJSONCheck.check(data, allowedTopLevel: wrapperTopLevelAllowed)
-        let value = try JSONValue.parse(data)
-        guard case .object(let obj) = value else { throw CloudL2BYOKCodecError.wrapperMissingChoices }
-        guard case .some(.array(let choices)) = obj["choices"] else {
-            throw CloudL2BYOKCodecError.wrapperMissingChoices
-        }
-        guard choices.count == 1 else { throw CloudL2BYOKCodecError.wrapperMultipleChoices }
-        guard case .object(let choice) = choices[0] else { throw CloudL2BYOKCodecError.wrapperMissingChoices }
-        guard case .some(.object(let message)) = choice["message"] else {
-            throw CloudL2BYOKCodecError.wrapperMissingMessage
-        }
-        // refusal 与 tool_calls 必须缺席
-        if message["refusal"] != nil { throw CloudL2BYOKCodecError.wrapperRefusalPresent }
-        if message["tool_calls"] != nil { throw CloudL2BYOKCodecError.wrapperToolCallsPresent }
-        // content 必须是字符串
-        guard case .some(.string(let s)) = message["content"] else {
-            throw CloudL2BYOKCodecError.wrapperContentNotString
-        }
-        // finish_reason 必须是 "stop"
-        guard case .some(.string(let finish)) = choice["finish_reason"], finish == "stop" else {
-            throw CloudL2BYOKCodecError.wrapperBadFinishReason("not_stop")
-        }
-        return Data(s.utf8)
-    }
+        let candidates = request.snapshot.candidates
+        let frozen = candidates.map(\.stable_id)
 
-    // MARK: - 内层 envelope 校验
-
-    private static let rankTopLevelAllowed: Set<String> = [
-        "operation", "schema", "rank", "corrections"
-    ]
-    private static let continuationTopLevelAllowed: Set<String> = [
-        "operation", "schema", "suffix"
-    ]
-    private static let correctionAllowed: Set<String> = [
-        "original_keys", "corrected_keys", "text", "syllables", "edits", "confidence_bps"
-    ]
-    private static let editAllowed: Set<String> = ["at", "from", "to"]
-    private static let syllableAllowed: Set<String> = ["value"]
-
-    private static func checkInner(_ data: Data, allowedTopLevel: Set<String>) throws {
-        guard data.count <= BYOKLimit.maxInnerBytes else { throw CloudL2BYOKCodecError.innerOversize }
-        try CloudL2LexicalJSONCheck.check(data, allowedTopLevel: allowedTopLevel)
-    }
-
-    private static func validateInnerHeader(_ value: JSONValue, expectedOperation: String,
-                                            expectedSchema: UInt32) throws {
-        guard case .object(let obj) = value else { throw CloudL2BYOKCodecError.innerMissingField("operation") }
-        guard case .some(.string(let op)) = obj["operation"] else {
-            throw CloudL2BYOKCodecError.innerMissingOperation
-        }
-        guard op == expectedOperation else { throw CloudL2BYOKCodecError.innerWrongOperation(op) }
-        guard case .some(.number(let s)) = obj["schema"] else {
-            throw CloudL2BYOKCodecError.innerMissingField("schema")
-        }
-        let schemaInt = UInt32(s)
-        guard schemaInt == expectedSchema else { throw CloudL2BYOKCodecError.innerSchemaMismatch(schemaInt) }
-    }
-
-    private static func validateRankArray(_ arr: [JSONValue], candidateCount: Int) throws -> [UInt32] {
-        // 长度与 0..<candidateCount 一致；无重复；每个元素为非负整数
-        guard arr.count == candidateCount else { throw CloudL2BYOKCodecError.innerRankIncomplete }
-        var seen = Set<UInt32>()
-        seen.reserveCapacity(arr.count)
-        var out: [UInt32] = []
-        out.reserveCapacity(arr.count)
-        for v in arr {
-            guard case .number(let n) = v, n >= 0, n <= Double(UInt32.max), n == floor(n) else {
-                throw CloudL2BYOKCodecError.innerRankOutOfRange(UInt32.max)
+        let rank: [UInt64]?
+        if let rankValue = inner["rank"] {
+            switch rankValue {
+            case .null, .array([]):
+                throw CloudL2BYOKCodecError.innerRankNullOrEmpty
+            case .array(let items):
+                var temps: [UInt32] = []
+                temps.reserveCapacity(items.count)
+                for item in items {
+                    guard let temp = exactUInt32(item) else {
+                        throw CloudL2BYOKCodecError.innerRankNotPermutation
+                    }
+                    temps.append(temp)
+                }
+                guard temps.count == candidates.count else {
+                    throw CloudL2BYOKCodecError.innerRankNotPermutation
+                }
+                var seen = Set<UInt32>()
+                seen.reserveCapacity(temps.count)
+                for temp in temps {
+                    guard temp < candidates.count, seen.insert(temp).inserted else {
+                        throw CloudL2BYOKCodecError.innerRankNotPermutation
+                    }
+                }
+                rank = temps.map { frozen[Int($0)] }
+            default:
+                throw CloudL2BYOKCodecError.innerRankNotArray
             }
-            let value = UInt32(n)
-            if value >= UInt32(candidateCount) { throw CloudL2BYOKCodecError.innerRankOutOfRange(value) }
-            if !seen.insert(value).inserted { throw CloudL2BYOKCodecError.innerRankDuplicateIndex(value) }
-            out.append(value)
+        } else {
+            // rank 缺省：保持本地冻结 L1 原序（nil = 冻结，见 RankWithCorrections 合同）。
+            rank = nil
+        }
+
+        let corrections = try convertCorrections(inner["corrections"], witness: witness)
+        return RankWithCorrections(rank: rank, corrections: corrections, frozenRank: frozen)
+    }
+
+    public static func decodeContinuation(_ data: Data) throws -> String {
+        let content = try extractOpenAIContent(data)
+        let inner = try parseInner(content, allowedTopLevel: innerContinuationAllowed,
+                                   operation: "continuation")
+        guard let suffixValue = inner["suffix"], case .string(let suffix) = suffixValue,
+              !suffix.isEmpty else {
+            throw CloudL2BYOKCodecError.innerContinuationSuffixMissing
+        }
+        guard suffix.utf8.count <= BYOKLimit.maxSuffixBytes else {
+            throw CloudL2BYOKCodecError.innerContinuationSuffixOversize
+        }
+        return suffix
+    }
+
+    // MARK: 内层 envelope
+
+    private static let innerRankAllowed: Set<String> = ["operation", "schema", "rank", "corrections"]
+    private static let innerContinuationAllowed: Set<String> = ["operation", "schema", "suffix"]
+    private static let innerCorrectionAllowed: Set<String> = [
+        "original_keys", "corrected_keys", "text", "syllables", "edits", "confidence_bps",
+    ]
+    private static let innerEditAllowed: Set<String> = ["at", "from", "to"]
+
+    /// 内层嵌套白名单：corrections 数组元素对象限六字段，edits 数组元素对象限 at/from/to；
+    /// syllables 元素是字符串，不需要对象白名单。
+    private static func innerNestedAllowed(_ key: String) -> Set<String>? {
+        switch key {
+        case "corrections": return innerCorrectionAllowed
+        case "edits": return innerEditAllowed
+        default: return nil
+        }
+    }
+
+    /// 词法 + Foundation 解析 + operation/schema 头校验；所有失败均整包拒绝。
+    private static func parseInner(_ content: String, allowedTopLevel: Set<String>,
+                                   operation: String) throws -> [String: JSONValue] {
+        let innerData = Data(content.utf8)
+        guard innerData.count <= BYOKLimit.maxInnerBytes else {
+            throw CloudL2BYOKCodecError.innerOversize
+        }
+        do {
+            try BYOKLexicalCheck.check(innerData, maxStringBytes: BYOKLimit.maxInnerStringBytes,
+                                       allowedTopLevel: allowedTopLevel,
+                                       nestedAllowed: innerNestedAllowed)
+        } catch let error as CloudL2BYOKCodecError {
+            throw error
+        } catch {
+            throw CloudL2BYOKCodecError.innerLexical("lexical")
+        }
+        let value = try parseJSONValue(innerData, mapError: {
+            CloudL2BYOKCodecError.innerLexical($0)
+        })
+        guard case .object(let object) = value else { throw CloudL2BYOKCodecError.innerNotObject }
+        for key in object.keys where !allowedTopLevel.contains(key) {
+            throw CloudL2BYOKCodecError.innerUnexpectedField(key)
+        }
+        guard let operationValue = object["operation"], case .string(let actual) = operationValue else {
+            throw CloudL2BYOKCodecError.innerOperationMismatch(expected: operation, actual: "")
+        }
+        guard actual == operation else {
+            throw CloudL2BYOKCodecError.innerOperationMismatch(expected: operation, actual: actual)
+        }
+        guard let schemaValue = object["schema"], let schema = exactUInt32(schemaValue),
+              schema == BYOKLimit.innerSchema else {
+            throw CloudL2BYOKCodecError.innerSchemaMismatch
+        }
+        return object
+    }
+
+    /// corrections 容器级校验（整包拒绝），逐条转换（单条失败只丢该条）。
+    private static func convertCorrections(_ value: JSONValue?,
+                                           witness: KeyboardWitness) throws -> [KeyboardCorrectionProposal] {
+        guard let value else { return [] }
+        guard case .array(let items) = value else {
+            // corrections:null / 非数组均整包拒绝。
+            throw CloudL2BYOKCodecError.innerCorrectionsNotArray
+        }
+        guard items.count <= BYOKLimit.maxRawCorrections else {
+            throw CloudL2BYOKCodecError.innerTooManyCorrections
+        }
+        var out: [KeyboardCorrectionProposal] = []
+        out.reserveCapacity(items.count)
+        for item in items {
+            guard case .object(let object) = item else {
+                throw CloudL2BYOKCodecError.innerCorrectionNotObject
+            }
+            if let proposal = convertCorrection(object, witness: witness) {
+                out.append(proposal)
+            }
         }
         return out
     }
 
-    private static func parseCorrections(inner: JSONValue, request: OwnedRankRequestV2) throws -> [KeyboardCorrectionProposal] {
-        let witnessText = request.witness?.originalKeys ?? ""
-        let witnessUTF16 = witnessText.utf16.count
-        switch inner.lookup("corrections") {
-        case .none, .some(.null):
-            return []
-        case .some(.array(let arr)):
-            // 上限 2
-            if arr.count > Int(CloudL2WireLimit.maxCorrections) {
-                throw CloudL2BYOKCodecError.innerTooManyCorrections
-            }
-            // 词法二次校验：correction 子对象白名单
-            for raw in arr {
-                guard case .object = raw else {
-                    throw CloudL2BYOKCodecError.innerMissingField("corrections[]")
-                }
-            }
-            var out: [KeyboardCorrectionProposal] = []
-            for raw in arr {
-                if let proposal = try? validateCorrection(raw, witnessUTF16: witnessUTF16,
-                                                          witnessText: witnessText) {
-                    out.append(proposal)
-                }
-                // 失败 = 静默丢弃该条
-            }
-            return out
-        case .some:
-            throw CloudL2BYOKCodecError.innerMissingField("corrections")
+    /// 单条 correction 的本地证据校验；任何字段/语义失败只丢该条（返回 nil），结构问题由词法层拒绝。
+    private static func convertCorrection(_ object: [String: JSONValue],
+                                          witness: KeyboardWitness) -> KeyboardCorrectionProposal? {
+        guard let originalKeys = stringField(object, "original_keys"),
+              !originalKeys.isEmpty,
+              originalKeys.utf8.count <= CloudL2WireLimit.maxKeyBytes,
+              // 原键必须逐字节精确等于 witness，禁止互为前缀。
+              originalKeys == witness.originalKeys else {
+            return nil
         }
-    }
-
-    private static func validateCorrection(_ raw: JSONValue, witnessUTF16: Int,
-                                           witnessText: String) throws -> KeyboardCorrectionProposal {
-        guard case .object(let obj) = raw else { throw CloudL2BYOKCodecError.innerMissingField("corrections[]") }
-        // 字段白名单（额外检查 edits/syllables 子对象）
-        for key in obj.keys {
-            guard correctionAllowed.contains(key) else {
-                throw CloudL2BYOKCodecError.innerUnknownField(key)
+        guard let correctedKeys = stringField(object, "corrected_keys"),
+              !correctedKeys.isEmpty,
+              correctedKeys.utf8.count <= CloudL2WireLimit.maxKeyBytes,
+              correctedKeys.utf8.allSatisfy({ $0 >= 0x61 && $0 <= 0x7A }) else {
+            return nil
+        }
+        guard let text = stringField(object, "text"),
+              !text.isEmpty,
+              text.utf8.count <= CloudL2WireLimit.maxKeyboardCorrectionTextBytes else {
+            return nil
+        }
+        // 读音：[String] 规范无调拼音；未知 / 非字符串元素 / 越界数量只丢该条。
+        guard let syllablesValue = object["syllables"], case .array(let syllableItems) = syllablesValue,
+              !syllableItems.isEmpty,
+              syllableItems.count <= CloudL2WireLimit.maxCorrectionSyllables else {
+            return nil
+        }
+        var syllables: [KeyboardSyllable] = []
+        syllables.reserveCapacity(syllableItems.count)
+        for item in syllableItems {
+            guard case .string(let canonical) = item,
+                  let id = CloudL2BYOKPinyinTable.id(forCanonical: canonical) else {
+                return nil
             }
+            syllables.append(KeyboardSyllable(value: id))
         }
-        guard case .some(.string(let originalKeys)) = obj["original_keys"], !originalKeys.isEmpty,
-              originalKeys.utf8.count <= Int(CloudL2WireLimit.maxKeyBytes) else {
-            throw CloudL2BYOKCodecError.innerMissingField("original_keys")
+        guard let editsValue = object["edits"], case .array(let editItems) = editsValue,
+              !editItems.isEmpty, editItems.count <= BYOKLimit.maxRawCorrections else {
+            return nil
         }
-        guard case .some(.string(let correctedKeys)) = obj["corrected_keys"], !correctedKeys.isEmpty,
-              correctedKeys.utf8.count <= Int(CloudL2WireLimit.maxKeyBytes) else {
-            throw CloudL2BYOKCodecError.innerMissingField("corrected_keys")
-        }
-        guard case .some(.string(let text)) = obj["text"], !text.isEmpty,
-              text.utf8.count <= Int(CloudL2WireLimit.maxKeyboardCorrectionTextBytes) else {
-            throw CloudL2BYOKCodecError.innerMissingField("text")
-        }
-        // local evidence：original_keys 必须与 witness 完全相同或互为前缀（与既有 decoder 一致）
-        guard witnessText == originalKeys ||
-              witnessText.hasPrefix(originalKeys) ||
-              originalKeys.hasPrefix(witnessText) else {
-            throw CloudL2BYOKCodecError.innerMissingField("local_evidence")
-        }
-        let confidence: UInt32
-        if case .some(.number(let c)) = obj["confidence_bps"] {
-            guard c >= 0, c <= 10_000, c == floor(c) else {
-                throw CloudL2BYOKCodecError.innerMissingField("confidence_bps")
+        var edits: [(at: UInt32, from: UInt8?, to: UInt8?)] = []
+        edits.reserveCapacity(editItems.count)
+        for item in editItems {
+            guard case .object(let editObject) = item,
+                  let edit = parseEdit(editObject) else {
+                return nil
             }
-            confidence = UInt32(c)
-        } else {
-            throw CloudL2BYOKCodecError.innerMissingField("confidence_bps")
+            edits.append(edit)
         }
-        // syllables：每条必须是 414 表内合法读音 → 内部 UInt16
-        let syllables: [KeyboardSyllable]
-        if case .some(.array(let arr)) = obj["syllables"] {
-            guard arr.count <= Int(CloudL2WireLimit.maxCorrectionSyllables) else {
-                throw CloudL2BYOKCodecError.innerMissingField("syllables")
-            }
-            var mapped: [KeyboardSyllable] = []
-            mapped.reserveCapacity(arr.count)
-            for s in arr {
-                guard case .object(let sObj) = s,
-                      sObj.keys.allSatisfy(syllableAllowed.contains),
-                      case .some(.string(let raw0)) = sObj["value"] else {
-                    throw CloudL2BYOKCodecError.innerMissingField("syllables[].value")
-                }
-                guard let id = CloudL2BYOKPinyinTable.id(forCanonical: raw0) else {
-                    throw CloudL2BYOKCodecError.innerMissingField("syllables[].value")
-                }
-                mapped.append(KeyboardSyllable(value: id))
-            }
-            syllables = mapped
-        } else {
-            syllables = []
+        guard let confidenceValue = object["confidence_bps"],
+              let confidence = exactUInt32(confidenceValue), confidence <= 10_000 else {
+            return nil
         }
-        // edits：每条必须有 at (UInt32)，from/to 可为 null 或单 ASCII 字符；at/from 不超过 witnessUTF16
-        let edits: [KeyboardEditV2]
-        if case .some(.array(let arr)) = obj["edits"] {
-            var mapped: [KeyboardEditV2] = []
-            for e in arr {
-                guard case .object(let eObj) = e,
-                      eObj.keys.allSatisfy(editAllowed.contains),
-                      case .some(.number(let atN)) = eObj["at"],
-                      atN >= 0, atN == floor(atN), atN <= Double(UInt32.max) else {
-                    throw CloudL2BYOKCodecError.innerMissingField("edits[].at")
-                }
-                let at = UInt32(atN)
-                if Int(at) > witnessUTF16 { throw CloudL2BYOKCodecError.innerMissingField("edits[].at") }
-                let from: UInt32?
-                if case .some(.string(let fStr)) = eObj["from"] {
-                    guard fStr.utf8.count == 1, let firstByte = fStr.utf8.first,
-                          firstByte < 0x80 else { throw CloudL2BYOKCodecError.innerMissingField("edits[].from") }
-                    from = UInt32(firstByte)
-                } else {
-                    from = nil
-                }
-                let to: UInt32?
-                if case .some(.string(let tStr)) = eObj["to"] {
-                    guard tStr.utf8.count == 1, let firstByte = tStr.utf8.first,
-                          firstByte < 0x80 else { throw CloudL2BYOKCodecError.innerMissingField("edits[].to") }
-                    to = UInt32(firstByte)
-                } else {
-                    to = nil
-                }
-                mapped.append(KeyboardEditV2(at: at, from: from, to: to))
-            }
-            edits = mapped
-        } else {
-            edits = []
+        let originalBytes = Array(originalKeys.utf8)
+        let correctedBytes = Array(correctedKeys.utf8)
+        guard let validated = validateAndReplayEdits(original: originalBytes,
+                                                     corrected: correctedBytes,
+                                                     edits: edits) else {
+            return nil
         }
         return KeyboardCorrectionProposal(
             originalKeys: originalKeys,
             correctedKeys: correctedKeys,
             text: text,
             syllables: syllables,
-            edits: edits,
+            edits: validated,
             confidenceBps: confidence
         )
     }
+
+    /// 单条编辑：`at` 必须精确 UInt32；`from` / `to` 字段必须存在，值为单个小写 a-z 字符串或显式 null；
+    /// 缺字段 / 任意其它类型 / 大写 / 多字符均拒绝该条 proposal（不默认为是 null）。
+    private static func parseEdit(_ object: [String: JSONValue]) -> (at: UInt32, from: UInt8?, to: UInt8?)? {
+        guard let atValue = object["at"], let at = exactUInt32(atValue) else { return nil }
+        guard let fromValue = object["from"], let toValue = object["to"] else { return nil }
+        guard let from = lowercaseASCIIByte(fromValue), let to = lowercaseASCIIByte(toValue) else {
+            return nil
+        }
+        return (at, from, to)
+    }
+
+    /// `.null` → nil（显式空）；`.string` 单个小写 a-z → 字节；其它 → 失败（用外层 Optional 的 nil 表示）。
+    private static func lowercaseASCIIByte(_ value: JSONValue) -> UInt8?? {
+        switch value {
+        case .null: return .some(nil)
+        case .string(let text):
+            let bytes = Array(text.utf8)
+            guard bytes.count == 1, bytes[0] >= 0x61, bytes[0] <= 0x7A else { return nil }
+            return .some(bytes[0])
+        default:
+            return nil
+        }
+    }
+
+    /// 与 Engine `correction.rs` 的 validate/replay 同规则：按原坐标升序重放、同一 at 拒绝、
+    /// 插入允许 at == len、替换/删除要求 at < len 且 from 匹配原字节、无零效果编辑、
+    /// 重放结果必须精确等于 corrected_keys。乱序但不重叠的合法输入不误拒。
+    private static func validateAndReplayEdits(
+        original: [UInt8], corrected: [UInt8],
+        edits: [(at: UInt32, from: UInt8?, to: UInt8?)]
+    ) -> [KeyboardEditV2]? {
+        let sorted = edits.sorted { $0.at < $1.at }
+        for pair in zip(sorted, sorted.dropFirst()) where pair.0.at == pair.1.at {
+            return nil
+        }
+        let length = original.count
+        for edit in sorted {
+            let at = Int(edit.at)
+            switch (edit.from, edit.to) {
+            case (.none, .none):
+                return nil
+            case (.some(let from), .some(let to)) where from == to:
+                return nil
+            default:
+                break
+            }
+            if let from = edit.from {
+                guard at < length, original[at] == from else { return nil }
+            } else {
+                guard at <= length else { return nil }
+            }
+        }
+        var replayed: [UInt8] = []
+        replayed.reserveCapacity(length + sorted.count)
+        var cursor = 0
+        for edit in sorted {
+            let at = Int(edit.at)
+            replayed.append(contentsOf: original[cursor..<at])
+            cursor = edit.from != nil ? at + 1 : at
+            if let to = edit.to {
+                replayed.append(to)
+            }
+        }
+        replayed.append(contentsOf: original[cursor..<length])
+        guard replayed == corrected else { return nil }
+        return sorted.map {
+            KeyboardEditV2(at: $0.at, from: $0.from.map(UInt32.init), to: $0.to.map(UInt32.init))
+        }
+    }
+
+    // MARK: 包装层
+
+    private static let wrapperTopLevelAllowed: Set<String> = [
+        "id", "object", "created", "model", "choices", "usage",
+        "system_fingerprint", "service_tier",
+    ]
+    private static let wrapperChoiceAllowed: Set<String> = [
+        "index", "message", "finish_reason", "logprobs",
+    ]
+    private static let wrapperMessageAllowed: Set<String> = [
+        "role", "content", "refusal", "tool_calls",
+    ]
+
+    /// 标准 OpenAI 非流式包装：严格 UTF-8 全量预检（不容错修复）+ 有界词法 + 白名单。
+    /// 只取单个 `choices[0].message.content` 字符串；`refusal:null` / `tool_calls:null` 视为无，
+    /// 非 null 值拒绝；标准有界 metadata 允许但不解析。
+    private static func extractOpenAIContent(_ data: Data) throws -> String {
+        guard !data.isEmpty, data.count <= BYOKLimit.maxWrapperBytes else {
+            throw CloudL2BYOKCodecError.wrapperOversize
+        }
+        guard String(data: data, encoding: .utf8) != nil else {
+            throw CloudL2BYOKCodecError.wrapperInvalidUTF8
+        }
+        do {
+            try BYOKLexicalCheck.check(data, maxStringBytes: BYOKLimit.maxWrapperStringBytes,
+                                       allowedTopLevel: wrapperTopLevelAllowed,
+                                       nestedAllowed: { _ in nil })
+        } catch {
+            // 包装层词法失败统一为固定类别；不携带 localizedDescription 或响应文本。
+            throw CloudL2BYOKCodecError.wrapperLexical("lexical")
+        }
+        let value = try parseJSONValue(data, mapError: {
+            CloudL2BYOKCodecError.wrapperLexical($0)
+        })
+        guard case .object(let object) = value else { throw CloudL2BYOKCodecError.wrapperNotObject }
+        guard let choicesValue = object["choices"], case .array(let choices) = choicesValue,
+              !choices.isEmpty else {
+            throw CloudL2BYOKCodecError.wrapperMissingChoices
+        }
+        guard choices.count == 1 else { throw CloudL2BYOKCodecError.wrapperMultipleChoices }
+        guard case .object(let choice) = choices[0] else {
+            throw CloudL2BYOKCodecError.wrapperNotObject
+        }
+        for key in choice.keys where !wrapperChoiceAllowed.contains(key) {
+            throw CloudL2BYOKCodecError.wrapperUnknownField(key)
+        }
+        guard let finishValue = choice["finish_reason"], case .string(let finish) = finishValue,
+              finish == "stop" else {
+            let actual: String
+            if let finishValue = choice["finish_reason"], case .string(let text) = finishValue {
+                actual = text
+            } else {
+                actual = ""
+            }
+            throw CloudL2BYOKCodecError.wrapperNonStopFinish(actual)
+        }
+        guard let messageValue = choice["message"], case .object(let message) = messageValue else {
+            throw CloudL2BYOKCodecError.wrapperNotObject
+        }
+        for key in message.keys where !wrapperMessageAllowed.contains(key) {
+            throw CloudL2BYOKCodecError.wrapperUnknownField(key)
+        }
+        if let role = message["role"], role != .string("assistant") {
+            throw CloudL2BYOKCodecError.wrapperUnexpectedRole
+        }
+        if let refusal = message["refusal"], refusal != .null {
+            throw CloudL2BYOKCodecError.wrapperRefusal
+        }
+        if let toolCalls = message["tool_calls"], toolCalls != .null {
+            throw CloudL2BYOKCodecError.wrapperToolCalls
+        }
+        guard let contentValue = message["content"], case .string(let content) = contentValue else {
+            throw CloudL2BYOKCodecError.wrapperNonStringContent
+        }
+        guard !content.isEmpty else { throw CloudL2BYOKCodecError.wrapperEmptyContent }
+        guard content.utf8.count <= BYOKLimit.maxInnerBytes else {
+            throw CloudL2BYOKCodecError.wrapperInnerOversize
+        }
+        return content
+    }
+
+    // MARK: 工具
+
+    private static func stringField(_ object: [String: JSONValue], _ key: String) -> String? {
+        guard let value = object[key], case .string(let text) = value else { return nil }
+        return text
+    }
+
+    /// 精确非负 UInt32：负数 / 超范围 / 分数 / 非有限值均返回 nil（绝不 trap、不截断）。
+    private static func exactUInt32(_ value: JSONValue) -> UInt32? {
+        guard case .number(let number) = value else { return nil }
+        return UInt32(exactly: number)
+    }
+
+    private static func parseJSONValue(_ data: Data,
+                                       mapError: (String) -> CloudL2BYOKCodecError) throws -> JSONValue {
+        do {
+            return try JSONValue.parse(data, maxDepth: BYOKLimit.maxJSONDepth)
+        } catch let error as JSONValueError {
+            switch error {
+            case .malformed: throw mapError("parse")
+            case .tooDeep: throw mapError("depth")
+            }
+        }
+    }
 }
 
-// MARK: - JSONValue（极简非 Foundation 替代，仅用于编码+解析已通过词法检查的输入）
+// MARK: - 系统提示
 
+private enum BYOKSystemPrompt {
+    /// 协议版本：与内层 schema 绑定，进入 prompt 文本（plan §Step 1）。
+    static let version = "byok-l2-v1"
+
+    static let text = """
+    你是中文输入法引擎的云端排序与纠错助手（协议版本 \(version)）。
+    用户消息是一段 JSON：operation="rank" 时字段为 key（用户实际剩余键入的原始 ASCII 字符串）、\
+    scheme（"quanpin" 或 "shuangpin_xiaohe"）、selected_prefix（已选前缀）、\
+    candidates（[{"index":0基序号,"text":"候选文字"}]）与 context（已脱敏的上下文片段数组）；
+    operation="continuation" 时字段为 anchor（冻结的上屏文字）与 context。
+    你必须只返回一个 JSON 对象（不得使用 Markdown 代码围栏或任何额外文字），operation 与 schema=1 必须照回。
+    rank 响应形状：{"operation":"rank","schema":1,"rank":[整数,...],"corrections":[...]}。
+    - rank 可省略（保持原顺序）；提供时必须恰好是 candidates 全部 0 基序号的一个完整排列。
+    - corrections 最多 2 条，每条：{"original_keys":"必须与请求 key 完全一致","corrected_keys":"纠错后键串",\
+    "text":"纠错候选文字","syllables":["规范无调拼音"],"edits":[{"at":原键串UTF-8字节偏移,\
+    "from":"单个小写ASCII字母或null","to":"单个小写ASCII字母或null"}],"confidence_bps":0到10000的整数}。
+      syllables 是字符串数组（如 ["ni","hao"]），不是数字或对象；from=null 表示在 at 前插入，\
+    to=null 表示删除 at 处字节；at 是原始键串的字节偏移，不随编辑前移。
+    continuation 响应形状：{"operation":"continuation","schema":1,"suffix":"非空续写文字"}。
+    不确定时省略 rank 或返回空 corrections，不要编造候选、读音或编辑坐标，不要改写已选前缀。
+    """
+}
+
+// MARK: - 有界词法校验
+
+/// 自带的有界 JSON 词法校验（总量/深度/字段数/数组项/字符串上限、重复与未知字段、转义等价、
+/// 尾随内容、严格 UTF-8 前置）。不用无界 `JSONSerialization` 提前读入。
+/// 与既有 `CloudL2LexicalJSONCheck` 同思路，但字符串上限按包装/内层分层（既有 4096 上限容不下
+/// 内层 4 KiB suffix + 转义，plan §Step 6 允许只复用确实合适的边界）。
+private enum BYOKLexicalCheck {
+    static func check(_ data: Data, maxStringBytes: Int, allowedTopLevel: Set<String>,
+                      nestedAllowed: @escaping (String) -> Set<String>?) throws {
+        var lexer = Lexer(bytes: Array(data), maxStringBytes: maxStringBytes,
+                          nestedAllowed: nestedAllowed)
+        try lexer.parseValue(depth: 0, allowedKeys: allowedTopLevel)
+        lexer.skipWhitespace()
+        guard lexer.isAtEnd else { throw CloudL2BYOKCodecError.innerLexical("trailing") }
+    }
+
+    private struct Lexer {
+        let bytes: [UInt8]
+        let maxStringBytes: Int
+        let nestedAllowed: (String) -> Set<String>?
+        var position: Int = 0
+        var frames: [Frame] = []
+
+        struct Frame {
+            var seenKeys: Set<String> = []
+            let allowedKeys: Set<String>?
+        }
+
+        var isAtEnd: Bool { position >= bytes.count }
+        var current: UInt8? { isAtEnd ? nil : bytes[position] }
+
+        mutating func parseValue(depth: Int, allowedKeys: Set<String>?) throws {
+            guard depth <= BYOKLimit.maxJSONDepth else {
+                throw CloudL2BYOKCodecError.innerLexical("depth")
+            }
+            skipWhitespace()
+            guard let byte = current else { throw CloudL2BYOKCodecError.innerLexical("truncated") }
+            switch byte {
+            case 0x7B: try parseObject(depth: depth + 1, allowedKeys: allowedKeys)
+            case 0x5B: try parseArray(depth: depth + 1, elementAllowedKeys: allowedKeys)
+            case 0x22: _ = try parseString()
+            case 0x74, 0x66: try parseBool()
+            case 0x6E: try parseNull()
+            case 0x30...0x39, 0x2D: try parseNumber()
+            default: throw CloudL2BYOKCodecError.innerLexical("value")
+            }
+        }
+
+        mutating func parseObject(depth: Int, allowedKeys: Set<String>?) throws {
+            guard depth <= BYOKLimit.maxJSONDepth else {
+                throw CloudL2BYOKCodecError.innerLexical("depth")
+            }
+            position += 1
+            skipWhitespace()
+            frames.append(Frame(allowedKeys: allowedKeys))
+            defer { frames.removeLast() }
+            if current == 0x7D { position += 1; return }
+            var keyCount = 0
+            while true {
+                skipWhitespace()
+                guard current == 0x22 else { throw CloudL2BYOKCodecError.innerLexical("field") }
+                let key = try parseString()
+                keyCount += 1
+                if keyCount > BYOKLimit.maxObjectKeys {
+                    throw CloudL2BYOKCodecError.innerLexical("object_keys")
+                }
+                if let allowed = frames.last?.allowedKeys, !allowed.contains(key) {
+                    throw CloudL2BYOKCodecError.innerLexical("unknown_field")
+                }
+                if frames.last?.seenKeys.contains(key) == true {
+                    throw CloudL2BYOKCodecError.innerLexical("duplicate_field")
+                }
+                frames[frames.count - 1].seenKeys.insert(key)
+                skipWhitespace()
+                guard current == 0x3A else { throw CloudL2BYOKCodecError.innerLexical("field") }
+                position += 1
+                try parseValue(depth: depth, allowedKeys: nestedAllowed(key))
+                skipWhitespace()
+                if current == 0x2C { position += 1; continue }
+                if current == 0x7D { position += 1; return }
+                throw CloudL2BYOKCodecError.innerLexical("field")
+            }
+        }
+
+        mutating func parseArray(depth: Int, elementAllowedKeys: Set<String>?) throws {
+            guard depth <= BYOKLimit.maxJSONDepth else {
+                throw CloudL2BYOKCodecError.innerLexical("depth")
+            }
+            position += 1
+            skipWhitespace()
+            if current == 0x5D { position += 1; return }
+            var count = 0
+            while true {
+                count += 1
+                if count > BYOKLimit.maxArrayItems {
+                    throw CloudL2BYOKCodecError.innerLexical("array_items")
+                }
+                try parseValue(depth: depth, allowedKeys: elementAllowedKeys)
+                skipWhitespace()
+                if current == 0x2C { position += 1; continue }
+                if current == 0x5D { position += 1; return }
+                throw CloudL2BYOKCodecError.innerLexical("field")
+            }
+        }
+
+        mutating func parseString() throws -> String {
+            position += 1
+            var decoded: [UInt8] = []
+            var sawHighSurrogate = false
+            var highSurrogate: UInt16 = 0
+            while position < bytes.count {
+                let byte = bytes[position]
+                if byte == 0x22 {
+                    position += 1
+                    if sawHighSurrogate { throw CloudL2BYOKCodecError.innerLexical("string") }
+                    return String(decoding: decoded, as: UTF8.self)
+                }
+                if byte == 0x5C {
+                    position += 1
+                    guard position < bytes.count else {
+                        throw CloudL2BYOKCodecError.innerLexical("truncated")
+                    }
+                    let escape = bytes[position]
+                    position += 1
+                    switch escape {
+                    case 0x22: decoded.append(0x22)
+                    case 0x5C: decoded.append(0x5C)
+                    case 0x2F: decoded.append(0x2F)
+                    case 0x62: decoded.append(0x08)
+                    case 0x66: decoded.append(0x0C)
+                    case 0x6E: decoded.append(0x0A)
+                    case 0x72: decoded.append(0x0D)
+                    case 0x74: decoded.append(0x09)
+                    case 0x75:
+                        guard position + 4 <= bytes.count else {
+                            throw CloudL2BYOKCodecError.innerLexical("truncated")
+                        }
+                        var scalar: UInt32 = 0
+                        for _ in 0..<4 {
+                            let hex = bytes[position]
+                            position += 1
+                            scalar <<= 4
+                            switch hex {
+                            case 0x30...0x39: scalar |= UInt32(hex - 0x30)
+                            case 0x61...0x66: scalar |= UInt32(hex - 0x61 + 10)
+                            case 0x41...0x46: scalar |= UInt32(hex - 0x41 + 10)
+                            default: throw CloudL2BYOKCodecError.innerLexical("string")
+                            }
+                        }
+                        if sawHighSurrogate {
+                            guard scalar >= 0xDC00, scalar <= 0xDFFF else {
+                                throw CloudL2BYOKCodecError.innerLexical("string")
+                            }
+                            let combined = 0x10000 + (UInt32(highSurrogate - 0xD800) << 10)
+                                + UInt32(scalar - 0xDC00)
+                            encodeUTF8(combined, into: &decoded)
+                            sawHighSurrogate = false
+                            highSurrogate = 0
+                        } else if scalar >= 0xD800, scalar <= 0xDBFF {
+                            sawHighSurrogate = true
+                            highSurrogate = UInt16(scalar)
+                        } else if scalar >= 0xDC00, scalar <= 0xDFFF {
+                            throw CloudL2BYOKCodecError.innerLexical("string")
+                        } else {
+                            encodeUTF8(scalar, into: &decoded)
+                        }
+                    default:
+                        throw CloudL2BYOKCodecError.innerLexical("string")
+                    }
+                } else if byte < 0x20 {
+                    throw CloudL2BYOKCodecError.innerLexical("string")
+                } else {
+                    decoded.append(byte)
+                    position += 1
+                }
+                if decoded.count > maxStringBytes {
+                    throw CloudL2BYOKCodecError.innerLexical("string_bytes")
+                }
+            }
+            throw CloudL2BYOKCodecError.innerLexical("truncated")
+        }
+
+        mutating func parseBool() throws {
+            if position + 4 <= bytes.count, bytes[position] == 0x74,
+               bytes[position + 1] == 0x72, bytes[position + 2] == 0x75, bytes[position + 3] == 0x65 {
+                position += 4
+                return
+            }
+            if position + 5 <= bytes.count, bytes[position] == 0x66,
+               bytes[position + 1] == 0x61, bytes[position + 2] == 0x6C,
+               bytes[position + 3] == 0x73, bytes[position + 4] == 0x65 {
+                position += 5
+                return
+            }
+            throw CloudL2BYOKCodecError.innerLexical("bool")
+        }
+
+        mutating func parseNull() throws {
+            if position + 4 <= bytes.count, bytes[position] == 0x6E,
+               bytes[position + 1] == 0x75, bytes[position + 2] == 0x6C, bytes[position + 3] == 0x6C {
+                position += 4
+                return
+            }
+            throw CloudL2BYOKCodecError.innerLexical("null")
+        }
+
+        mutating func parseNumber() throws {
+            var sawDigit = false
+            if current == 0x2D { position += 1 }
+            if current == 0x30 {
+                position += 1
+                sawDigit = true
+                if let next = current, next >= 0x30, next <= 0x39 {
+                    throw CloudL2BYOKCodecError.innerLexical("number")
+                }
+            } else {
+                while let next = current, next >= 0x30, next <= 0x39 {
+                    position += 1
+                    sawDigit = true
+                }
+            }
+            if current == 0x2E {
+                position += 1
+                guard let next = current, next >= 0x30, next <= 0x39 else {
+                    throw CloudL2BYOKCodecError.innerLexical("number")
+                }
+                while let next = current, next >= 0x30, next <= 0x39 {
+                    position += 1
+                }
+            }
+            if current == 0x65 || current == 0x45 {
+                position += 1
+                if current == 0x2B || current == 0x2D { position += 1 }
+                guard let next = current, next >= 0x30, next <= 0x39 else {
+                    throw CloudL2BYOKCodecError.innerLexical("number")
+                }
+                while let next = current, next >= 0x30, next <= 0x39 {
+                    position += 1
+                }
+            }
+            guard sawDigit else { throw CloudL2BYOKCodecError.innerLexical("number") }
+        }
+
+        mutating func skipWhitespace() {
+            while let byte = current, byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D {
+                position += 1
+            }
+        }
+
+        func encodeUTF8(_ scalar: UInt32, into out: inout [UInt8]) {
+            if scalar < 0x80 {
+                out.append(UInt8(scalar))
+            } else if scalar < 0x800 {
+                out.append(0xC0 | UInt8(scalar >> 6))
+                out.append(0x80 | UInt8(scalar & 0x3F))
+            } else if scalar < 0x10000 {
+                out.append(0xE0 | UInt8(scalar >> 12))
+                out.append(0x80 | UInt8((scalar >> 6) & 0x3F))
+                out.append(0x80 | UInt8(scalar & 0x3F))
+            } else if scalar < 0x110000 {
+                out.append(0xF0 | UInt8(scalar >> 18))
+                out.append(0x80 | UInt8((scalar >> 12) & 0x3F))
+                out.append(0x80 | UInt8((scalar >> 6) & 0x3F))
+                out.append(0x80 | UInt8(scalar & 0x3F))
+            }
+        }
+    }
+}
+
+// MARK: - 私有 JSON 值
+
+/// 绕开 Foundation 对 `[String: Any]` 的歧义，同时避免 `JSONEncoder` 无法直接编码异构字典。
 private enum JSONValue: Equatable, Sendable {
     case null
     case bool(Bool)
@@ -533,75 +959,88 @@ private enum JSONValue: Equatable, Sendable {
     case array([JSONValue])
     case object([String: JSONValue])
 
-    var encodeJSONBytes: Data {
-        // 委托 JSONEncoder + Foundation
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.withoutEscapingSlashes]
-        // 顶层 Data 用 Foundation 编码以保证正确转义；先转 Encodable 包装
-        let wrapper = JSONValueWrapper(value: self)
-        // 这里只可能因极端内存问题失败；测试中不出现。
-        return (try? enc.encode(wrapper)) ?? Data()
+    static func parse(_ data: Data, maxDepth: Int) throws -> JSONValue {
+        let object = try JSONSerialization.jsonObject(with: data, options: [])
+        return try convert(object, depth: 0, maxDepth: maxDepth)
     }
 
-    static func parse(_ data: Data) throws -> JSONValue {
-        // 通过 ``CloudL2LexicalJSONCheck`` 后用 JSONSerialization 解码为 Foundation 对象；
-        // 再严格转为 JSONValue；任何结构/类型不符都视为内层缺失字段。
-        let obj: Any
-        do {
-            obj = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
-        } catch {
-            throw CloudL2BYOKCodecError.innerIllegalUTF8
-        }
-        return try Self.convert(obj)
-    }
-
-    func lookup(_ key: String) -> JSONValue? {
-        if case .object(let obj) = self { return obj[key] } else { return nil }
-    }
-
-    private static func convert(_ raw: Any) throws -> JSONValue {
-        if raw is NSNull { return .null }
-        if let n = raw as? NSNumber {
-            // JSONSerialization: NSNumber 在 JSON 上既可表示 number 也可表示 bool
-            if CFGetTypeID(n) == CFBooleanGetTypeID() {
-                return .bool(n.boolValue)
+    private static func convert(_ object: Any, depth: Int, maxDepth: Int) throws -> JSONValue {
+        guard depth <= maxDepth else { throw JSONValueError.tooDeep }
+        switch object {
+        case is NSNull:
+            return .null
+        case let number as NSNumber:
+            if CFGetTypeID(number) == CFBooleanGetTypeID() {
+                return .bool(number.boolValue)
             }
-            return .number(n.doubleValue)
+            return .number(number.doubleValue)
+        case let string as String:
+            return .string(string)
+        case let array as [Any]:
+            var values: [JSONValue] = []
+            values.reserveCapacity(array.count)
+            for element in array {
+                values.append(try convert(element, depth: depth + 1, maxDepth: maxDepth))
+            }
+            return .array(values)
+        case let dictionary as [String: Any]:
+            var values: [String: JSONValue] = [:]
+            values.reserveCapacity(dictionary.count)
+            for (key, element) in dictionary {
+                values[key] = try convert(element, depth: depth + 1, maxDepth: maxDepth)
+            }
+            return .object(values)
+        default:
+            throw JSONValueError.malformed
         }
-        if let s = raw as? String { return .string(s) }
-        if let arr = raw as? [Any] { return .array(try arr.map(Self.convert)) }
-        if let dict = raw as? [String: Any] {
-            var out: [String: JSONValue] = [:]
-            for (k, v) in dict { out[k] = try Self.convert(v) }
-            return .object(out)
-        }
-        throw CloudL2BYOKCodecError.innerIllegalUTF8
+    }
+
+    /// 编码为 UTF-8 JSON 字节；错误（如非有限 Double）向上传播，绝不吞成空 Data。
+    func encodeJSONBytes() throws -> Data {
+        try JSONEncoder().encode(JSONValueWrapper(self))
     }
 }
 
-/// Encodable 包装：让 Foundation `JSONEncoder` 处理转义。
+private enum JSONValueError: Error {
+    case malformed
+    case tooDeep
+}
+
 private struct JSONValueWrapper: Encodable {
     let value: JSONValue
-
+    init(_ value: JSONValue) { self.value = value }
     func encode(to encoder: Encoder) throws {
         switch value {
-        case .null: var c = encoder.singleValueContainer(); try c.encodeNil()
-        case .bool(let b): var c = encoder.singleValueContainer(); try c.encode(b)
-        case .number(let n): var c = encoder.singleValueContainer(); try c.encode(n)
-        case .string(let s): var c = encoder.singleValueContainer(); try c.encode(s)
-        case .array(let arr):
-            var c = encoder.unkeyedContainer()
-            for v in arr { try c.encode(JSONValueWrapper(value: v)) }
-        case .object(let obj):
-            var c = encoder.container(keyedBy: DynamicKey.self)
-            for (k, v) in obj { try c.encode(JSONValueWrapper(value: v), forKey: DynamicKey(stringValue: k)) }
+        case .null:
+            var container = encoder.singleValueContainer()
+            try container.encodeNil()
+        case .bool(let bool):
+            var container = encoder.singleValueContainer()
+            try container.encode(bool)
+        case .number(let number):
+            var container = encoder.singleValueContainer()
+            try container.encode(number)
+        case .string(let string):
+            var container = encoder.singleValueContainer()
+            try container.encode(string)
+        case .array(let values):
+            var container = encoder.unkeyedContainer()
+            for value in values {
+                try container.encode(JSONValueWrapper(value))
+            }
+        case .object(let dictionary):
+            var container = encoder.container(keyedBy: DynamicKey.self)
+            for (key, value) in dictionary {
+                try container.encode(JSONValueWrapper(value), forKey: DynamicKey(key))
+            }
         }
     }
 }
 
 private struct DynamicKey: CodingKey {
-    let stringValue: String
+    var stringValue: String
     var intValue: Int? { nil }
+    init(_ stringValue: String) { self.stringValue = stringValue }
+    init?(stringValue: String) { self.stringValue = stringValue }
     init?(intValue: Int) { nil }
-    init(stringValue: String) { self.stringValue = stringValue }
 }

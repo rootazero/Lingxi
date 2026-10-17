@@ -46,6 +46,8 @@
 
 标准响应只提取非流式 `choices[0].message.content` 的 JSON 字符串；拒绝空结果、拒绝/截断/工具调用与不支持的包装。HTTP 包装也有总量、深度、字段数与字符串边界，允许标准提供方元数据，但不靠无界 `JSONSerialization` 提前读入。
 
+2026-10-17 修订（静态审查后的包装澄清）：标准包装中的 `refusal:null`、`tool_calls:null` 表示无拒绝/调用，可与字段缺席等价处理；非 null 值仍拒绝。§4.1 的请求 user JSON 承载 witness/候选/context，§4.2 的响应 envelope 才适用 rank/continuation 输出字段白名单；两者不是同一个对象。
+
 内层协议沿用 rank/continuation 的严格有界 JSON：无重复/未知字段、非法 UTF-8、尾随内容、Markdown 代码围栏或隐式修复。operation/schema 必须匹配本请求。
 
 - Rank：`rank` 缺省保持冻结 L1 原序；提供时必须为完整、唯一且范围内的 0 基序号排列；显式空数组拒绝。网络不能提供 `frozen_rank` 或本地 stable ID。本地映射后才构成现有 `RankWithCorrections`。

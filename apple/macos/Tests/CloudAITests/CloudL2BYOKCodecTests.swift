@@ -1,632 +1,797 @@
 import AIHostBridge
 import Foundation
+import HostSupport
 import Testing
 @testable import CloudAI
 
-// Cloud L2 BYOK 协议 codec 测试（Task 1）：
-//
-//  - rank body：witness.originalKeys/scheme/selectedPrefix + 0 基候选 + 脱敏 context。
-//  - continuation body：冻结 anchor 文字 + 脱敏 context。
-//  - body 不得包含生命周期 ID、凭据、AI 戳、AI 内部 model identity。
-//  - 完整 body ≤ 65536 bytes。
-//  - 响应：标准 OpenAI 包装 `choices[0].message.content`，`finish_reason=stop`，无 refusal/tool_calls/数组 content。
-//  - 内层 rank: `{operation:"rank",schema:1,rank?:[UInt32],corrections?:[...]}`。
-//    `rank` 缺省 → 冻结 L1 原序；null/[]/dup/oob/incomplete 整包拒绝。
-//    网络 frozen_rank / stableID 必须拒绝。
-//  - 内层 continuation: `{operation:"continuation",schema:1,suffix:String}`。
-//  - corrections 最多 2 条；每条字段、坐标、读音、置信度由本 codec 端到端校验。
-//  - 414 字符串表与 Rust `core/crates/pinyin/src/syllable.rs::SYLLABLES` 1:1。
-//  - configuration：https://api.wokey.ai 默认 443、无 userinfo/query/fragment、保留 base path。
-
-@Suite("CloudL2BYOKCodec.Configuration")
-struct CloudL2BYOKCodecConfigurationTests {
-
+@Suite struct CloudL2BYOKCodecConfigurationTests {
     @Test func acceptsAllowedDefaultEndpoint() throws {
-        let config = try CloudL2BYOKConfiguration(
-            endpoint: "https://api.wokey.ai",
-            model: "gpt-6-luna",
-            epoch: 1
-        )
-        #expect(config.completionsURL.absoluteString == "https://api.wokey.ai/v1/chat/completions")
-        #expect(config.model == "gpt-6-luna")
+        let config = try CloudL2BYOKConfiguration(endpoint: "https://api.wokey.ai", model: "m", epoch: 1)
+        // 根 base 不自动补 /v1；仅追加 chat/completions。
+        #expect(config.completionsURL.absoluteString == "https://api.wokey.ai/chat/completions")
+        #expect(config.origin == "https://api.wokey.ai")
+        #expect(config.model == "m")
         #expect(config.epoch == 1)
     }
 
     @Test func preservesBasePath() throws {
-        let config = try CloudL2BYOKConfiguration(
-            endpoint: "https://api.wokey.ai/openai",
-            model: "gpt-6-luna",
-            epoch: 1
-        )
-        #expect(config.completionsURL.absoluteString == "https://api.wokey.ai/openai/chat/completions")
+        let config = try CloudL2BYOKConfiguration(endpoint: "https://api.wokey.ai/v1", model: "m", epoch: 1)
+        #expect(config.completionsURL.absoluteString == "https://api.wokey.ai/v1/chat/completions")
+        #expect(config.origin == "https://api.wokey.ai")
     }
 
     @Test func rejectsHTTPAndUserinfoAndQueryAndFragment() {
-        #expect(throws: CloudL2BYOKConfigurationError.self) {
-            try CloudL2BYOKConfiguration(endpoint: "http://api.wokey.ai", model: "m", epoch: 1)
+        #expect(throws: (any Error).self) {
+            _ = try CloudL2BYOKConfiguration(endpoint: "http://api.wokey.ai/v1", model: "m", epoch: 1)
         }
-        #expect(throws: CloudL2BYOKConfigurationError.self) {
-            try CloudL2BYOKConfiguration(endpoint: "https://user:pass@api.wokey.ai", model: "m", epoch: 1)
+        #expect(throws: (any Error).self) {
+            _ = try CloudL2BYOKConfiguration(endpoint: "https://user:pass@api.wokey.ai/v1", model: "m", epoch: 1)
         }
-        #expect(throws: CloudL2BYOKConfigurationError.self) {
-            try CloudL2BYOKConfiguration(endpoint: "https://api.wokey.ai/?x=1", model: "m", epoch: 1)
+        #expect(throws: (any Error).self) {
+            _ = try CloudL2BYOKConfiguration(endpoint: "https://api.wokey.ai/v1?q=1", model: "m", epoch: 1)
         }
-        #expect(throws: CloudL2BYOKConfigurationError.self) {
-            try CloudL2BYOKConfiguration(endpoint: "https://api.wokey.ai/#frag", model: "m", epoch: 1)
+        #expect(throws: (any Error).self) {
+            _ = try CloudL2BYOKConfiguration(endpoint: "https://api.wokey.ai/v1#frag", model: "m", epoch: 1)
+        }
+    }
+
+    @Test func rejectsWrongHostAndNonDefaultPort() {
+        #expect(throws: (any Error).self) {
+            _ = try CloudL2BYOKConfiguration(endpoint: "https://api.wokey.ai.evil.example/v1", model: "m", epoch: 1)
+        }
+        #expect(throws: (any Error).self) {
+            _ = try CloudL2BYOKConfiguration(endpoint: "https://api.wokey.ai:8443/v1", model: "m", epoch: 1)
         }
     }
 
     @Test func rejectsEmptyModelAndZeroEpoch() {
-        #expect(throws: CloudL2BYOKConfigurationError.self) {
-            try CloudL2BYOKConfiguration(endpoint: "https://api.wokey.ai", model: "", epoch: 1)
+        #expect(throws: (any Error).self) {
+            _ = try CloudL2BYOKConfiguration(endpoint: "https://api.wokey.ai/v1", model: " ", epoch: 1)
         }
-        #expect(throws: CloudL2BYOKConfigurationError.self) {
-            try CloudL2BYOKConfiguration(endpoint: "https://api.wokey.ai", model: "m", epoch: 0)
+        #expect(throws: (any Error).self) {
+            _ = try CloudL2BYOKConfiguration(endpoint: "https://api.wokey.ai/v1", model: "m", epoch: 0)
         }
     }
 
-    @Test func configurationContainsNoKey() throws {
-        // init 不得要求/接受 API key；保证凭据绝不放进 configuration。
-        let config = try CloudL2BYOKConfiguration(
-            endpoint: "https://api.wokey.ai", model: "m", epoch: 1
-        )
-        let mirror = Mirror(reflecting: config)
-        for child in mirror.children {
-            #expect(child.label != "apiKey")
-            #expect(child.label != "authorization")
-            #expect(child.label != "token")
-        }
+    @Test func configurationContainsNoKeyOrSecret() throws {
+        let config = try CloudL2BYOKConfiguration(endpoint: "https://api.wokey.ai/v1", model: "m", epoch: 7)
+        let mirror = String(reflecting: config)
+        #expect(!mirror.lowercased().contains("api_key"))
+        #expect(!mirror.lowercased().contains("token"))
+        #expect(!mirror.lowercased().contains("secret"))
     }
 }
 
-@Suite("CloudL2BYOKCodec.EncodeRank")
-struct CloudL2BYOKCodecEncodeRankTests {
+@Suite struct CloudL2BYOKCodecEncodeRankTests {
+    private static let byokConfig = try! CloudL2BYOKConfiguration(
+        endpoint: "https://api.wokey.ai/v1", model: "moonshot-v1-8k", epoch: 42)
 
-    private static let endpoint = "https://api.wokey.ai"
-    private static let config = try! CloudL2BYOKConfiguration(
-        endpoint: endpoint, model: "gpt-6-luna", epoch: 1
-    )
+    private static func stamp(request: UInt64 = 1) -> AIRequestStamp {
+        AIRequestStamp(handle_epoch: 9, identity: AIIdentity(
+            session_id: 11, generation: 12, request_id: request, cohort_id: 13,
+            client_token: 14, activation_token: 15, input_epoch: 16,
+            composition_revision: 17, context_revision: 18, candidate_revision: 19,
+            publication_revision: 20, anchor_revision: 21, frame_generation: 22,
+            transaction_id: 23, apply_nonce: 24))
+    }
 
-    @Test func usesWitnessNotDisplayPhonetic() throws {
-        // 展示用 phonetic 与 witness.originalKeys 故意不同；body 必须使用 witness。
-        let witness = KeyboardWitness(
-            originalKeys: "nihap", scheme: .quanpin, selectedPrefix: "ni"
-        )
-        let candidates = [
-            AICandidate(stable_id: 10, base_index: 0, key_span: 4, kind: .word, text: "你好"),
-            AICandidate(stable_id: 11, base_index: 1, key_span: 4, kind: .word, text: "泥好"),
-        ]
-        let snapshot = AIFullSnapshot(phonetic: "ni ha p", candidates: candidates, anchor: nil)
-        let request = OwnedRankRequestV2(
-            stamp: Self.stamp(request: 42),
-            snapshot: snapshot,
-            context: AIContextRecord(segments: []),
-            requestConfig: Self.config(),
-            witness: witness
-        )
-        let body = try CloudL2BYOKCodec.encodeRank(request, configuration: Self.config)
-        let text = String(data: body, encoding: .utf8) ?? ""
-        // 严格禁止出现展示用 phonetic 的空格/段；只接受 witness 键与方案标记。
-        #expect(text.contains("\"key\":\"nihap\""))
-        #expect(text.contains("\"scheme\":\"quanpin\"") || text.contains("\"scheme\":0"))
-        #expect(text.contains("\"selected_prefix\":\"ni\""))
+    private static func requestConfig() -> L2RequestConfigV2 {
+        L2RequestConfigV2(mode: .cloud, configRevision: 1, capabilityRevision: 1,
+                          localModelIdentity: nil)
+    }
+
+    private static func makeSnapshot(phonetic: String = "ni ha p") -> AIFullSnapshot {
+        let texts = ["你", "好", "怕", "尼", "哈", "帕"]
+        let candidates = texts.enumerated().map { index, text in
+            AICandidate(stable_id: UInt64(1000 + index), base_index: UInt32(index),
+                        key_span: 5, kind: .word, text: text)
+        }
+        return AIFullSnapshot(phonetic: phonetic, candidates: candidates, anchor: nil)
+    }
+
+    private static func makeRequest(witness: KeyboardWitness?,
+                                    phonetic: String = "ni ha p") -> OwnedRankRequestV2 {
+        OwnedRankRequestV2(stamp: stamp(), snapshot: makeSnapshot(phonetic: phonetic),
+                           context: AIContextRecord(segments: []),
+                           requestConfig: requestConfig(), witness: witness)
+    }
+
+    /// 先解析外层 body，再解析 messages.user.content 的 JSON（不做 escaped 字符串 contains）。
+    private static func outerJSONObject(from body: Data) throws -> [String: Any] {
+        let raw = try JSONSerialization.jsonObject(with: body)
+        return try #require(raw as? [String: Any])
+    }
+
+    private static func userJSON(from body: Data) throws -> [String: Any] {
+        let outer = try outerJSONObject(from: body)
+        let messages = try #require(outer["messages"] as? [[String: Any]])
+        let user = try #require(messages.first { ($0["role"] as? String) == "user" })
+        let content = try #require(user["content"] as? String)
+        let raw = try JSONSerialization.jsonObject(with: Data(content.utf8))
+        return try #require(raw as? [String: Any])
+    }
+
+    @Test func usesWitnessKeysNotDisplayPhonetic() throws {
+        let witness = KeyboardWitness(originalKeys: "nihap", scheme: .quanpin, selectedPrefix: "ni")
+        let body = try CloudL2BYOKCodec.encodeRank(Self.makeRequest(witness: witness),
+                                                   configuration: Self.byokConfig)
+        let user = try Self.userJSON(from: body)
+        #expect(user["key"] as? String == "nihap")
+        #expect(user["scheme"] as? String == "quanpin")
+        #expect(user["selected_prefix"] as? String == "ni")
+        // 展示用 phonetic（"ni ha p" 带空格）绝不发送。
+        let text = String(decoding: body, as: UTF8.self)
         #expect(!text.contains("ni ha p"))
     }
 
-    @Test func candidatesAreZeroBasedAndExcludeStableID() throws {
-        let witness = KeyboardWitness(
-            originalKeys: "ni", scheme: .quanpin, selectedPrefix: "ni"
-        )
-        let candidates = (0..<6).map { idx in
-            AICandidate(stable_id: UInt64(idx + 1) * 100, base_index: UInt32(idx),
-                        key_span: 2, kind: .word, text: "候选\(idx)")
-        }
-        let request = OwnedRankRequestV2(
-            stamp: Self.stamp(request: 1),
-            snapshot: AIFullSnapshot(phonetic: "ni", candidates: candidates, anchor: nil),
-            context: AIContextRecord(segments: []),
-            requestConfig: Self.config(),
-            witness: witness
-        )
-        let body = try CloudL2BYOKCodec.encodeRank(request, configuration: Self.config)
-        let text = String(data: body, encoding: .utf8) ?? ""
-        // 0..5 必须按顺序出现在 candidates 列表
-        let lines = text.components(separatedBy: "\"index\":")
-        var foundIndexes: [Int] = []
-        for token in lines.dropFirst() {
-            if let end = token.firstIndex(of: ","),
-               let n = Int(token[..<end]) {
-                foundIndexes.append(n)
-            }
-        }
-        #expect(foundIndexes == [0, 1, 2, 3, 4, 5])
-        // 严禁 stable id 出现
-        for id in (0..<6).map({ UInt64($0 + 1) * 100 }) {
-            #expect(!text.contains(String(id)))
+    @Test func shuangpinSendsRawKeysWithExplicitXiaoheScheme() throws {
+        // 小鹤双拼 witness 与全拼不同，scheme 明确为小鹤，不做坐标转换。
+        let witness = KeyboardWitness(originalKeys: "nihc", scheme: .shuangpin, selectedPrefix: "ni")
+        let body = try CloudL2BYOKCodec.encodeRank(Self.makeRequest(witness: witness),
+                                                   configuration: Self.byokConfig)
+        let user = try Self.userJSON(from: body)
+        #expect(user["key"] as? String == "nihc")
+        #expect(user["scheme"] as? String == "shuangpin_xiaohe")
+    }
+
+    @Test func allowsRawASCIIWitnessKeysIncludingUppercase() throws {
+        // Rank 请求门不把 correction 的全小写策略推成整个 witness；Engine 对 correction 最终兜底。
+        let witness = KeyboardWitness(originalKeys: "NiHap", scheme: .quanpin, selectedPrefix: "")
+        let body = try CloudL2BYOKCodec.encodeRank(Self.makeRequest(witness: witness),
+                                                   configuration: Self.byokConfig)
+        let user = try Self.userJSON(from: body)
+        #expect(user["key"] as? String == "NiHap")
+    }
+
+    @Test func candidatesAreZeroBasedAndExcludeStableIDs() throws {
+        let witness = KeyboardWitness(originalKeys: "nihap", scheme: .quanpin, selectedPrefix: "")
+        let body = try CloudL2BYOKCodec.encodeRank(Self.makeRequest(witness: witness),
+                                                   configuration: Self.byokConfig)
+        let user = try Self.userJSON(from: body)
+        let candidates = try #require(user["candidates"] as? [[String: Any]])
+        #expect(candidates.count == 6)
+        #expect(candidates[0]["index"] as? Int == 0)
+        #expect(candidates[5]["index"] as? Int == 5)
+        #expect(candidates[0]["text"] as? String == "你")
+        // 结构断言：每个候选字段白名单即证明无 stable_id / 无数字 index 错位。
+        // 不再扫 body 数字子串——prompt 含 confidence_bps 0..10000 等合法数字会假失败。
+        for (offset, candidate) in candidates.enumerated() {
+            #expect(Set(candidate.keys) == ["index", "text"])
+            #expect(candidate["index"] as? Int == offset)
         }
     }
 
-    @Test func noWitnessFailsClosed() throws {
-        let candidates = [
-            AICandidate(stable_id: 1, base_index: 0, key_span: 2, kind: .word, text: "你")
-        ]
-        let request = OwnedRankRequestV2(
-            stamp: Self.stamp(request: 1),
-            snapshot: AIFullSnapshot(phonetic: "ni", candidates: candidates, anchor: nil),
-            context: AIContextRecord(segments: []),
-            requestConfig: Self.config(),
-            witness: nil  // 缺 witness = 失败关闭；不允许用 snapshot.phonetic 顶上。
-        )
-        #expect(throws: CloudL2BYOKCodecError.self) {
-            _ = try CloudL2BYOKCodec.encodeRank(request, configuration: Self.config)
+    @Test func missingWitnessFailsClosed() {
+        #expect(throws: CloudL2BYOKCodecError.missingWitness) {
+            _ = try CloudL2BYOKCodec.encodeRank(Self.makeRequest(witness: nil),
+                                                configuration: Self.byokConfig)
         }
     }
 
-    @Test func redactsContextButRejectsChangedKeysOrCandidates() throws {
-        // 1) 干净 context：保留。
-        let witness = KeyboardWitness(originalKeys: "ni", scheme: .quanpin, selectedPrefix: "ni")
-        let candidate = AICandidate(stable_id: 1, base_index: 0, key_span: 2, kind: .word, text: "你")
-        let cleanContext = AIContextRecord(segments: [
-            AIContextSegment(segment_id: 1, text: "普通上下文"),
-        ])
-        let cleanRequest = OwnedRankRequestV2(
-            stamp: Self.stamp(request: 1),
-            snapshot: AIFullSnapshot(phonetic: "ni", candidates: [candidate], anchor: nil),
-            context: cleanContext,
-            requestConfig: Self.config(),
-            witness: witness
-        )
-        let body = try CloudL2BYOKCodec.encodeRank(cleanRequest, configuration: Self.config)
-        let text = String(data: body, encoding: .utf8) ?? ""
-        #expect(text.contains("普通上下文"))
-        #expect(!text.contains("test@example.com"))
-
-        // 2) 命中邮箱：context 被改写，整包拒绝。
-        let piiContext = AIContextRecord(segments: [
-            AIContextSegment(segment_id: 2, text: "我的邮箱 test@example.com 待回复")
-        ])
-        let piiRequest = OwnedRankRequestV2(
-            stamp: Self.stamp(request: 2),
-            snapshot: AIFullSnapshot(phonetic: "ni", candidates: [candidate], anchor: nil),
-            context: piiContext,
-            requestConfig: Self.config(),
-            witness: witness
-        )
-        #expect(throws: CloudL2BYOKCodecError.self) {
-            _ = try CloudL2BYOKCodec.encodeRank(piiRequest, configuration: Self.config)
+    @Test func rejectsEmptyWitnessKey() {
+        let witness = KeyboardWitness(originalKeys: "", scheme: .quanpin, selectedPrefix: "")
+        #expect(throws: CloudL2BYOKCodecError.emptyWitnessKey) {
+            _ = try CloudL2BYOKCodec.encodeRank(Self.makeRequest(witness: witness),
+                                                configuration: Self.byokConfig)
         }
     }
 
-    @Test func bodyContainsNoLifecycleIDsOrCredentials() throws {
-        let witness = KeyboardWitness(originalKeys: "ni", scheme: .quanpin, selectedPrefix: "ni")
-        let candidate = AICandidate(stable_id: 1, base_index: 0, key_span: 2, kind: .word, text: "你")
-        let identity = AIIdentity(
-            session_id: 0x1111_2222_3333_4444, generation: 0x5555_6666_7777_8888,
-            request_id: 0xAAAA_BBBB_CCCC_DDDD, cohort_id: 1, client_token: 2,
-            activation_token: 3, input_epoch: 4, composition_revision: 5,
-            context_revision: 6, candidate_revision: 7, publication_revision: 8,
-            anchor_revision: 9, frame_generation: 10, transaction_id: 11, apply_nonce: 12
-        )
-        let stamp = AIRequestStamp(handle_epoch: 0xDEAD_BEEF_CAFE_F00D, identity: identity)
-        let request = OwnedRankRequestV2(
-            stamp: stamp,
-            snapshot: AIFullSnapshot(phonetic: "ni", candidates: [candidate], anchor: nil),
-            context: AIContextRecord(segments: [AIContextSegment(segment_id: 999, text: "上下文")]),
-            requestConfig: Self.config(),
-            witness: witness
-        )
-        let body = try CloudL2BYOKCodec.encodeRank(request, configuration: Self.config)
-        let text = String(data: body, encoding: .utf8) ?? ""
-        for forbidden in [
-            "1111222233334444", "5555666677778888", "AAAABBBBCCCCDDDD",
-            "DEADBEEFCAFFF00D", "session_id", "request_id", "cohort_id",
-            "client_token", "activation_token", "publication_revision",
-            "transaction_id", "apply_nonce", "Bearer", "sk-", "api_key",
-        ] {
-            #expect(!text.contains(forbidden), "body leaked: \(forbidden)")
+    @Test func rejectsNonASCIIWitnessKey() {
+        let witness = KeyboardWitness(originalKeys: "nǐ", scheme: .quanpin, selectedPrefix: "")
+        #expect(throws: CloudL2BYOKCodecError.nonASCIIWitnessKey) {
+            _ = try CloudL2BYOKCodec.encodeRank(Self.makeRequest(witness: witness),
+                                                configuration: Self.byokConfig)
         }
     }
 
-    @Test func requestBodyLimit65536() throws {
-        // 编码后完整 HTTP body ≤ 65536 字节。
-        let long = String(repeating: "z", count: 400)
-        let witness = KeyboardWitness(originalKeys: long, scheme: .quanpin, selectedPrefix: "z")
-        let candidates = (0..<200).map { idx in
-            AICandidate(stable_id: UInt64(idx + 1) * 7, base_index: UInt32(idx),
-                        key_span: 4, kind: .word, text: "候选\(idx)xyz")
-        }
+    @Test func contextIsRedactedAndStillSent() throws {
+        let witness = KeyboardWitness(originalKeys: "nihap", scheme: .quanpin, selectedPrefix: "")
         let request = OwnedRankRequestV2(
-            stamp: Self.stamp(request: 1),
-            snapshot: AIFullSnapshot(phonetic: "zz", candidates: candidates, anchor: nil),
+            stamp: Self.stamp(), snapshot: Self.makeSnapshot(),
             context: AIContextRecord(segments: [
-                AIContextSegment(segment_id: 1, text: String(repeating: "上下文", count: 100))
+                AIContextSegment(segment_id: 7, text: "联系 test@example.com 之后"),
             ]),
-            requestConfig: Self.config(),
-            witness: witness
-        )
-        let body = try CloudL2BYOKCodec.encodeRank(request, configuration: Self.config)
-        #expect(body.count <= 65_536, "body=\(body.count)")
+            requestConfig: Self.requestConfig(), witness: witness)
+        let body = try CloudL2BYOKCodec.encodeRank(request, configuration: Self.byokConfig)
+        let user = try Self.userJSON(from: body)
+        let context = try #require(user["context"] as? [String])
+        #expect(context.count == 1)
+        #expect(context[0].contains("[已脱敏邮箱]"))
+        #expect(!context[0].contains("test@example.com"))
     }
 
-    @Test func oversizeKeyOrCandidateFailsClosed() throws {
-        // 单 key 字节 > 4096：失败关闭；不接受截断或部分上行。
-        let hugeKey = String(repeating: "a", count: 5_000)
-        let witness = KeyboardWitness(originalKeys: hugeKey, scheme: .quanpin, selectedPrefix: "a")
-        let candidate = AICandidate(stable_id: 1, base_index: 0, key_span: 2, kind: .word, text: "你")
-        let request = OwnedRankRequestV2(
-            stamp: Self.stamp(request: 1),
-            snapshot: AIFullSnapshot(phonetic: "a", candidates: [candidate], anchor: nil),
-            context: AIContextRecord(segments: []),
-            requestConfig: Self.config(),
-            witness: witness
-        )
-        #expect(throws: CloudL2BYOKCodecError.self) {
-            _ = try CloudL2BYOKCodec.encodeRank(request, configuration: Self.config)
+    @Test func changedCandidatesOrPrefixFailClosed() {
+        // 候选文字一旦被脱敏改写，证据与上行不一致，整包拒绝。
+        let witness = KeyboardWitness(originalKeys: "nihap", scheme: .quanpin, selectedPrefix: "")
+        let snapshot = AIFullSnapshot(phonetic: "ni ha p", candidates: [
+            AICandidate(stable_id: 1, base_index: 0, key_span: 5, kind: .word,
+                        text: "邮箱 test@example.com"),
+        ], anchor: nil)
+        let request = OwnedRankRequestV2(stamp: Self.stamp(), snapshot: snapshot,
+                                         context: AIContextRecord(segments: []),
+                                         requestConfig: Self.requestConfig(), witness: witness)
+        #expect(throws: CloudL2BYOKCodecError.evidenceChanged) {
+            _ = try CloudL2BYOKCodec.encodeRank(request, configuration: Self.byokConfig)
         }
+    }
+
+    @Test func rejectsTooManyCandidatesAndContextSegments() {
+        let witness = KeyboardWitness(originalKeys: "nihap", scheme: .quanpin, selectedPrefix: "")
+        let many = (0..<513).map {
+            AICandidate(stable_id: UInt64($0), base_index: UInt32($0), key_span: 5,
+                        kind: .word, text: "测")
+        }
+        let overCandidates = OwnedRankRequestV2(
+            stamp: Self.stamp(),
+            snapshot: AIFullSnapshot(phonetic: "ni ha p", candidates: many, anchor: nil),
+            context: AIContextRecord(segments: []),
+            requestConfig: Self.requestConfig(), witness: witness)
+        #expect(throws: CloudL2BYOKCodecError.tooManyCandidates) {
+            _ = try CloudL2BYOKCodec.encodeRank(overCandidates, configuration: Self.byokConfig)
+        }
+        let overContext = OwnedRankRequestV2(
+            stamp: Self.stamp(), snapshot: Self.makeSnapshot(),
+            context: AIContextRecord(segments: (0..<65).map {
+                AIContextSegment(segment_id: UInt64($0), text: "段")
+            }),
+            requestConfig: Self.requestConfig(), witness: witness)
+        #expect(throws: CloudL2BYOKCodecError.tooManyContextSegments) {
+            _ = try CloudL2BYOKCodec.encodeRank(overContext, configuration: Self.byokConfig)
+        }
+    }
+
+    @Test func oversizedKeyOrCandidateTextFailsClosed() {
+        let longWitness = KeyboardWitness(originalKeys: String(repeating: "z", count: 5000),
+                                          scheme: .quanpin, selectedPrefix: "")
+        #expect(throws: CloudL2BYOKCodecError.oversizedKey) {
+            _ = try CloudL2BYOKCodec.encodeRank(Self.makeRequest(witness: longWitness),
+                                                configuration: Self.byokConfig)
+        }
+        let witness = KeyboardWitness(originalKeys: "nihap", scheme: .quanpin, selectedPrefix: "")
+        let snapshot = AIFullSnapshot(phonetic: "ni ha p", candidates: [
+            AICandidate(stable_id: 1, base_index: 0, key_span: 5, kind: .word,
+                        text: String(repeating: "啊", count: 101)),
+        ], anchor: nil)
+        let request = OwnedRankRequestV2(stamp: Self.stamp(), snapshot: snapshot,
+                                         context: AIContextRecord(segments: []),
+                                         requestConfig: Self.requestConfig(), witness: witness)
+        #expect(throws: CloudL2BYOKCodecError.oversizedCandidateText) {
+            _ = try CloudL2BYOKCodec.encodeRank(request, configuration: Self.byokConfig)
+        }
+    }
+
+    @Test func requestBodyTotalCapIsActuallyEnforced() {
+        // 每个单值都合法，但总量稳定超过 64 KiB：512 候选 × 255 字节正文（≤ maxCandidateTextUTF8=256）。
+        let witness = KeyboardWitness(originalKeys: "ni", scheme: .quanpin, selectedPrefix: "")
+        let candidates = (0..<512).map {
+            AICandidate(stable_id: UInt64($0), base_index: UInt32($0), key_span: 2,
+                        kind: .word, text: String(repeating: "文", count: 85))
+        }
+        let request = OwnedRankRequestV2(
+            stamp: Self.stamp(),
+            snapshot: AIFullSnapshot(phonetic: "ni", candidates: candidates, anchor: nil),
+            context: AIContextRecord(segments: []),
+            requestConfig: Self.requestConfig(), witness: witness)
+        #expect(throws: CloudL2BYOKCodecError.bodyTooLarge) {
+            _ = try CloudL2BYOKCodec.encodeRank(request, configuration: Self.byokConfig)
+        }
+    }
+
+    @Test func requestBodyHasHardSizeCap() throws {
+        let witness = KeyboardWitness(originalKeys: String(repeating: "z", count: 400),
+                                      scheme: .quanpin, selectedPrefix: "")
+        let candidates = (0..<200).map {
+            AICandidate(stable_id: UInt64($0), base_index: UInt32($0), key_span: 400,
+                        kind: .word, text: "测试")
+        }
+        let request = OwnedRankRequestV2(
+            stamp: Self.stamp(),
+            snapshot: AIFullSnapshot(phonetic: "z", candidates: candidates, anchor: nil),
+            context: AIContextRecord(segments: (0..<60).map {
+                AIContextSegment(segment_id: UInt64($0), text: "上下文")
+            }),
+            requestConfig: Self.requestConfig(), witness: witness)
+        let body = try CloudL2BYOKCodec.encodeRank(request, configuration: Self.byokConfig)
+        #expect(body.count <= 65_536)
     }
 
     @Test func nonStreamingFixedResponseFormatIsRequested() throws {
-        let witness = KeyboardWitness(originalKeys: "ni", scheme: .quanpin, selectedPrefix: "ni")
-        let candidate = AICandidate(stable_id: 1, base_index: 0, key_span: 2, kind: .word, text: "你")
-        let request = OwnedRankRequestV2(
-            stamp: Self.stamp(request: 1),
-            snapshot: AIFullSnapshot(phonetic: "ni", candidates: [candidate], anchor: nil),
-            context: AIContextRecord(segments: []),
-            requestConfig: Self.config(),
-            witness: witness
-        )
-        let body = try CloudL2BYOKCodec.encodeRank(request, configuration: Self.config)
-        let text = String(data: body, encoding: .utf8) ?? ""
-        // 非流式 + 标准 JSON response_format
-        #expect(text.contains("\"stream\":false"))
-        #expect(text.contains("\"response_format\""))
-        #expect(text.contains("\"type\":\"json_object\""))
+        let witness = KeyboardWitness(originalKeys: "nihap", scheme: .quanpin, selectedPrefix: "")
+        let body = try CloudL2BYOKCodec.encodeRank(Self.makeRequest(witness: witness),
+                                                   configuration: Self.byokConfig)
+        let outer = try Self.outerJSONObject(from: body)
+        #expect(outer["model"] as? String == "moonshot-v1-8k")
+        #expect(outer["stream"] as? Bool == false)
+        let format = try #require(outer["response_format"] as? [String: Any])
+        #expect(format["type"] as? String == "json_object")
+        let messages = try #require(outer["messages"] as? [[String: Any]])
+        let system = try #require(messages.first { ($0["role"] as? String) == "system" })
+        let content = try #require(system["content"] as? String)
+        #expect(content.contains("byok-l2-v1"))
+        #expect(!content.contains("test@example.com"))
     }
 
-    // MARK: - 工具
-
-    private static func stamp(request: UInt64) -> AIRequestStamp {
-        AIRequestStamp(handle_epoch: 1, identity: AIIdentity(
-            session_id: 1, generation: 1, request_id: request, cohort_id: 1,
-            client_token: 1, activation_token: 1, input_epoch: 1,
-            composition_revision: 1, context_revision: 1, candidate_revision: 1,
-            publication_revision: 1, anchor_revision: 1, frame_generation: 1,
-            transaction_id: 1, apply_nonce: 1))
-    }
-
-    private static func config() -> L2RequestConfigV2 {
-        L2RequestConfigV2(mode: .cloud, configRevision: 1, capabilityRevision: 1, localModelIdentity: nil)
+    @Test func bodyContainsNoLifecycleIDsOrCredentials() throws {
+        // 结构性断言：外/内层字段白名单精确匹配即证明无生命周期 ID、stableID、credentials 下行，
+        // 不依赖正文数字子串扫描（避免 prompt 未来含普通数字的假失败）。
+        let witness = KeyboardWitness(originalKeys: "nihap", scheme: .quanpin, selectedPrefix: "")
+        let body = try CloudL2BYOKCodec.encodeRank(Self.makeRequest(witness: witness),
+                                                   configuration: Self.byokConfig)
+        let outer = try Self.outerJSONObject(from: body)
+        #expect(Set(outer.keys) == ["model", "stream", "response_format", "messages"])
+        let format = try #require(outer["response_format"] as? [String: Any])
+        #expect(Set(format.keys) == ["type"])
+        let messages = try #require(outer["messages"] as? [[String: Any]])
+        #expect(messages.count == 2)
+        for message in messages {
+            #expect(Set(message.keys) == ["role", "content"])
+        }
+        let user = try Self.userJSON(from: body)
+        #expect(Set(user.keys) == ["operation", "schema", "key", "scheme",
+                                   "selected_prefix", "candidates", "context"])
+        let candidates = try #require(user["candidates"] as? [[String: Any]])
+        for candidate in candidates {
+            #expect(Set(candidate.keys) == ["index", "text"])
+        }
+        let context = try #require(user["context"] as? [Any])
+        #expect(context.isEmpty)
     }
 }
 
-@Suite("CloudL2BYOKCodec.EncodeContinuation")
-struct CloudL2BYOKCodecEncodeContinuationTests {
+@Suite struct CloudL2BYOKCodecEncodeContinuationTests {
+    private static let byokConfig = try! CloudL2BYOKConfiguration(
+        endpoint: "https://api.wokey.ai/v1", model: "moonshot-v1-8k", epoch: 42)
 
-    private static let config = try! CloudL2BYOKConfiguration(
-        endpoint: "https://api.wokey.ai", model: "gpt-6-luna", epoch: 1
-    )
-
-    @Test func sendsOnlyFrozenAnchorTextAndRedactedContext() throws {
-        let candidate = AICandidate(stable_id: 10, base_index: 0, key_span: 2, kind: .word, text: "你好")
-        let anchor = AIFullSpanAnchor(candidate: candidate, phonetic_len: 2,
-                                      marked_range: AIUtf16Span(location: 0, length: 2),
-                                      expected_preedit: "ni", expected_commit: "你好")
-        let request = OwnedContinuationRequestV2(
-            stamp: AIRequestStamp(handle_epoch: 1, identity: AIIdentity(
-                session_id: 1, generation: 1, request_id: 2, cohort_id: 1,
-                client_token: 1, activation_token: 1, input_epoch: 1,
-                composition_revision: 1, context_revision: 1, candidate_revision: 1,
-                publication_revision: 1, anchor_revision: 1, frame_generation: 1,
-                transaction_id: 1, apply_nonce: 1)),
-            anchor: anchor,
-            context: AIContextRecord(segments: [AIContextSegment(segment_id: 1, text: "上下文")]),
+    private static func makeRequest(anchor: String, contextText: String = "") -> OwnedContinuationRequestV2 {
+        OwnedContinuationRequestV2(
+            stamp: AIRequestStamp(handle_epoch: 3, identity: AIIdentity(
+                session_id: 1, generation: 2, request_id: 3, cohort_id: 4,
+                client_token: 5, activation_token: 6, input_epoch: 7,
+                composition_revision: 8, context_revision: 9, candidate_revision: 10,
+                publication_revision: 11, anchor_revision: 12, frame_generation: 13,
+                transaction_id: 14, apply_nonce: 15)),
+            anchor: AIFullSpanAnchor(
+                candidate: AICandidate(stable_id: 1, base_index: 0, key_span: 5,
+                                       kind: .word, text: "我们"),
+                phonetic_len: 5,
+                marked_range: AIUtf16Span(location: 0, length: 2),
+                expected_preedit: "我们", expected_commit: anchor),
+            context: AIContextRecord(segments: contextText.isEmpty
+                ? [] : [AIContextSegment(segment_id: 1, text: contextText)]),
             requestConfig: L2RequestConfigV2(mode: .cloud, configRevision: 1,
-                                            capabilityRevision: 1, localModelIdentity: nil)
-        )
-        let body = try CloudL2BYOKCodec.encodeContinuation(request, configuration: Self.config)
-        let text = String(data: body, encoding: .utf8) ?? ""
-        // 必须包含冻结 anchor 文字与 context
-        #expect(text.contains("\"anchor\":\"你好\""))
-        #expect(text.contains("\"context\":[\"上下文\"]"))
-        // 不发 scheme / phonetic 字段
-        #expect(!text.contains("\"scheme\""))
-        #expect(!text.contains("\"selected_prefix\""))
-        #expect(!text.contains("\"rank\""))
+                                             capabilityRevision: 1, localModelIdentity: nil))
+    }
+
+    private static func userJSON(from body: Data) throws -> [String: Any] {
+        let raw = try JSONSerialization.jsonObject(with: body)
+        let outer = try #require(raw as? [String: Any])
+        let messages = try #require(outer["messages"] as? [[String: Any]])
+        let user = try #require(messages.first { ($0["role"] as? String) == "user" })
+        let content = try #require(user["content"] as? String)
+        let rawUser = try JSONSerialization.jsonObject(with: Data(content.utf8))
+        return try #require(rawUser as? [String: Any])
+    }
+
+    @Test func sendsOnlyAnchorTextAndRedactedContext() throws {
+        let request = Self.makeRequest(anchor: "我们明天", contextText: "参考 test@example.com 的计划")
+        let body = try CloudL2BYOKCodec.encodeContinuation(request, configuration: Self.byokConfig)
+        let user = try Self.userJSON(from: body)
+        #expect(user["anchor"] as? String == "我们明天")
+        let context = try #require(user["context"] as? [String])
+        #expect(context.count == 1)
+        #expect(context[0].contains("[已脱敏邮箱]"))
+        #expect(user["key"] == nil)
+        #expect(user["selected_prefix"] == nil)
+        #expect(user["scheme"] == nil)
+        #expect(user["rank"] == nil)
+    }
+
+    @Test func rejectsEmptyAnchor() {
+        #expect(throws: CloudL2BYOKCodecError.emptyAnchor) {
+            _ = try CloudL2BYOKCodec.encodeContinuation(Self.makeRequest(anchor: ""),
+                                                        configuration: Self.byokConfig)
+        }
+    }
+
+    @Test func changedAnchorFailsClosed() {
+        #expect(throws: CloudL2BYOKCodecError.evidenceChanged) {
+            _ = try CloudL2BYOKCodec.encodeContinuation(
+                Self.makeRequest(anchor: "联系 test@example.com"),
+                configuration: Self.byokConfig)
+        }
+    }
+
+    @Test func oversizedAnchorFailsClosed() {
+        // 4000 个中文字符 = 12000 UTF-8 字节 > maxKeyUTF8(4096)。
+        #expect(throws: CloudL2BYOKCodecError.oversizedKey) {
+            _ = try CloudL2BYOKCodec.encodeContinuation(
+                Self.makeRequest(anchor: String(repeating: "啊", count: 4000)),
+                configuration: Self.byokConfig)
+        }
     }
 
     @Test func continuationBodyHasHardSizeCap() throws {
-        let candidate = AICandidate(stable_id: 1, base_index: 0, key_span: 2, kind: .word,
-                                    text: String(repeating: "啊", count: 4000))
-        let anchor = AIFullSpanAnchor(candidate: candidate, phonetic_len: 2,
-                                      marked_range: AIUtf16Span(location: 0, length: 2),
-                                      expected_preedit: "a", expected_commit: "啊")
-        let request = OwnedContinuationRequestV2(
-            stamp: AIRequestStamp(handle_epoch: 1, identity: AIIdentity(
-                session_id: 1, generation: 1, request_id: 1, cohort_id: 1,
-                client_token: 1, activation_token: 1, input_epoch: 1,
-                composition_revision: 1, context_revision: 1, candidate_revision: 1,
-                publication_revision: 1, anchor_revision: 1, frame_generation: 1,
-                transaction_id: 1, apply_nonce: 1)),
-            anchor: anchor,
-            context: AIContextRecord(segments: []),
-            requestConfig: L2RequestConfigV2(mode: .cloud, configRevision: 1,
-                                            capabilityRevision: 1, localModelIdentity: nil)
-        )
-        let body = try CloudL2BYOKCodec.encodeContinuation(request, configuration: Self.config)
+        let request = Self.makeRequest(anchor: String(repeating: "啊", count: 1000))
+        let body = try CloudL2BYOKCodec.encodeContinuation(request, configuration: Self.byokConfig)
         #expect(body.count <= 65_536)
     }
 }
 
-@Suite("CloudL2BYOKCodec.DecodeRank")
-struct CloudL2BYOKCodecDecodeRankTests {
-
-    @Test func acceptsCompleteRankWithZeroCorrections() throws {
-        let envelope = "{\"operation\":\"rank\",\"schema\":1,\"rank\":[2,0,1]}"
-        let data = wrapOpenAI(content: envelope, finish: "stop")
-        let request = Self.makeRequest()
-        let result = try CloudL2BYOKCodec.decodeRank(data, request: request)
-        // 0 基 0..2 是 0..<3 的完整排列 → 映射回原 stable id 顺序 [2,0,1]
-        let stableIDs = request.snapshot.candidates.map(\.stable_id)
-        #expect(result.rank == [stableIDs[2], stableIDs[0], stableIDs[1]])
-        #expect(result.corrections.isEmpty)
+@Suite struct CloudL2BYOKCodecDecodeRankTests {
+    private static func stamp() -> AIRequestStamp {
+        AIRequestStamp(handle_epoch: 9, identity: AIIdentity(
+            session_id: 11, generation: 12, request_id: 13, cohort_id: 13,
+            client_token: 14, activation_token: 15, input_epoch: 16,
+            composition_revision: 17, context_revision: 18, candidate_revision: 19,
+            publication_revision: 20, anchor_revision: 21, frame_generation: 22,
+            transaction_id: 23, apply_nonce: 24))
     }
 
-    @Test func rankAbsentUsesFrozenOrder() throws {
-        let envelope = "{\"operation\":\"rank\",\"schema\":1}"
-        let data = wrapOpenAI(content: envelope, finish: "stop")
-        let request = Self.makeRequest()
-        let result = try CloudL2BYOKCodec.decodeRank(data, request: request)
-        let stableIDs = request.snapshot.candidates.map(\.stable_id)
-        #expect(result.rank == stableIDs)  // 默认冻结顺序
+    private static func makeRequest(witnessKeys: String = "nihap",
+                                    scheme: KeyboardScheme = .quanpin) -> OwnedRankRequestV2 {
+        OwnedRankRequestV2(
+            stamp: stamp(),
+            snapshot: AIFullSnapshot(phonetic: "ni ha p", candidates: [
+                AICandidate(stable_id: 100, base_index: 0, key_span: 5, kind: .word, text: "你"),
+                AICandidate(stable_id: 101, base_index: 1, key_span: 5, kind: .sentence, text: "你好"),
+                AICandidate(stable_id: 102, base_index: 2, key_span: 5, kind: .sentence, text: "你好啊"),
+            ], anchor: nil),
+            context: AIContextRecord(segments: []),
+            requestConfig: L2RequestConfigV2(mode: .cloud, configRevision: 1,
+                                             capabilityRevision: 1, localModelIdentity: nil),
+            witness: KeyboardWitness(originalKeys: witnessKeys, scheme: scheme,
+                                     selectedPrefix: "ni"))
     }
 
-    @Test func rejectsExplicitlyEmptyRank() {
-        let envelope = "{\"operation\":\"rank\",\"schema\":1,\"rank\":[]}"
-        let data = wrapOpenAI(content: envelope, finish: "stop")
-        let request = Self.makeRequest()
-        #expect(throws: CloudL2BYOKCodecError.self) {
-            _ = try CloudL2BYOKCodec.decodeRank(data, request: request)
-        }
-    }
-
-    @Test func rejectsDuplicateOrOutOfRangeRankIndex() {
-        let dup = wrapOpenAI(content: "{\"operation\":\"rank\",\"schema\":1,\"rank\":[0,0,1]}", finish: "stop")
-        let oob = wrapOpenAI(content: "{\"operation\":\"rank\",\"schema\":1,\"rank\":[0,1,9]}", finish: "stop")
-        let request = Self.makeRequest()
-        #expect(throws: CloudL2BYOKCodecError.self) { _ = try CloudL2BYOKCodec.decodeRank(dup, request: request) }
-        #expect(throws: CloudL2BYOKCodecError.self) { _ = try CloudL2BYOKCodec.decodeRank(oob, request: request) }
-    }
-
-    @Test func rejectsNetworkFrozenRankOrStableIDLeak() {
-        // frozen_rank 出现在内层 rank 协议里必须被整包拒绝
-        let f1 = wrapOpenAI(content: "{\"operation\":\"rank\",\"schema\":1,\"frozen_rank\":[1,2,0]}", finish: "stop")
-        // stable_id 字段名必须被白名单拒
-        let f2 = wrapOpenAI(content: "{\"operation\":\"rank\",\"schema\":1,\"stable_id\":42}", finish: "stop")
-        let request = Self.makeRequest()
-        #expect(throws: CloudL2BYOKCodecError.self) { _ = try CloudL2BYOKCodec.decodeRank(f1, request: request) }
-        #expect(throws: CloudL2BYOKCodecError.self) { _ = try CloudL2BYOKCodec.decodeRank(f2, request: request) }
-    }
-
-    @Test func rejectsTrailingContentAndFenceAndUnknownField() {
-        let trailing = wrapOpenAI(content: "{\"operation\":\"rank\",\"schema\":1,\"rank\":[0,1,2]} GARBAGE", finish: "stop")
-        let fenced = wrapOpenAI(content: "```json\n{\"operation\":\"rank\",\"schema\":1,\"rank\":[0,1,2]}\n```", finish: "stop")
-        let unknown = wrapOpenAI(content: "{\"operation\":\"rank\",\"schema\":1,\"rank\":[0,1,2],\"smuggled\":1}", finish: "stop")
-        let request = Self.makeRequest()
-        #expect(throws: CloudL2BYOKCodecError.self) { _ = try CloudL2BYOKCodec.decodeRank(trailing, request: request) }
-        #expect(throws: CloudL2BYOKCodecError.self) { _ = try CloudL2BYOKCodec.decodeRank(fenced, request: request) }
-        #expect(throws: CloudL2BYOKCodecError.self) { _ = try CloudL2BYOKCodec.decodeRank(unknown, request: request) }
-    }
-
-    @Test func wrapperRejectsNonStopFinishAndRefusalAndArrayContent() {
-        let contentStop = "{\"operation\":\"rank\",\"schema\":1,\"rank\":[0,1,2]}"
-        let req = Self.makeRequest()
-        // 非 stop finish_reason
-        let length = wrapOpenAI(content: contentStop, finish: "length")
-        // 出现 refusal
-        let refusal = #"{"id":"x","choices":[{"index":0,"message":{"refusal":"blocked"},"finish_reason":"stop"}]}"#
-        // choices[0].message.content 是数组而非字符串
-        let arrayContent = #"{"choices":[{"index":0,"message":{"content":[{"type":"text","text":"x"}]},"finish_reason":"stop"}]}"#
-        // tool_calls 出现
-        let toolCalls = #"{"choices":[{"index":0,"message":{"content":"x","tool_calls":[{"id":"1"}]},"finish_reason":"stop"}]}"#
-        // 没有 choices[0]
-        let noChoices = #"{"choices":[]}"#
-        #expect(throws: CloudL2BYOKCodecError.self) { _ = try CloudL2BYOKCodec.decodeRank(Data(length.utf8), request: req) }
-        #expect(throws: CloudL2BYOKCodecError.self) { _ = try CloudL2BYOKCodec.decodeRank(Data(refusal.utf8), request: req) }
-        #expect(throws: CloudL2BYOKCodecError.self) { _ = try CloudL2BYOKCodec.decodeRank(Data(arrayContent.utf8), request: req) }
-        #expect(throws: CloudL2BYOKCodecError.self) { _ = try CloudL2BYOKCodec.decodeRank(Data(toolCalls.utf8), request: req) }
-        #expect(throws: CloudL2BYOKCodecError.self) { _ = try CloudL2BYOKCodec.decodeRank(Data(noChoices.utf8), request: req) }
-    }
-
-    @Test func keepsCorrectionWithValidEvidenceAndDropsInvalidSilently() throws {
-        // 一条好、一条坏：整包仍接受，坏的只丢。
-        let envelope = #"""
-        {"operation":"rank","schema":1,"rank":[0,1,2],"corrections":[
-            {
-              "original_keys":"nihap","corrected_keys":"nihao","text":"你好",
-              "syllables":[{"value":"ni"},{"value":"hao"}],
-              "edits":[{"at":4,"from":"p","to":"o"}],
-              "confidence_bps":9000
-            },
-            {
-              "original_keys":"nima","corrected_keys":"nima","text":"nima",
-              "syllables":[{"value":"nope"}],
-              "edits":[],"confidence_bps":9000
-            }
-        ]}
-        """#
-        let data = wrapOpenAI(content: envelope, finish: "stop")
-        let request = Self.makeRequest()
-        let result = try CloudL2BYOKCodec.decodeRank(data, request: request)
-        #expect(result.corrections.count == 1)
-        #expect(result.corrections.first?.originalKeys == "nihap")
-        #expect(result.corrections.first?.syllables.count == 2)
-        #expect(result.corrections.first?.syllables.map(\.value) == [221, 119])  // ni=221, hao=119
-    }
-
-    @Test func rejectsMoreThanTwoRawCorrections() {
-        // 3 条 correction：内层协议一次性拒绝（不是丢两条）。
-        let envelope = """
-        {"operation":"rank","schema":1,"rank":[0,1,2],"corrections":[
-            {"original_keys":"a","corrected_keys":"a","text":"a","syllables":[],"edits":[],"confidence_bps":1},
-            {"original_keys":"b","corrected_keys":"b","text":"b","syllables":[],"edits":[],"confidence_bps":1},
-            {"original_keys":"c","corrected_keys":"c","text":"c","syllables":[],"edits":[],"confidence_bps":1}
-        ]}
-        """
-        let data = wrapOpenAI(content: envelope, finish: "stop")
-        let request = Self.makeRequest()
-        #expect(throws: CloudL2BYOKCodecError.self) {
-            _ = try CloudL2BYOKCodec.decodeRank(data, request: request)
-        }
-    }
-
-    @Test func rejectsConfidenceAboveTenThousandAndDropsCorrection() throws {
-        // 唯一一条 correction 因 confidence > 10000 被丢：返回 rank，corrections 为空。
-        let envelope = """
-        {"operation":"rank","schema":1,"rank":[0,1,2],"corrections":[
-            {"original_keys":"a","corrected_keys":"a","text":"a","syllables":[],"edits":[],"confidence_bps":10001}
-        ]}
-        """
-        let data = wrapOpenAI(content: envelope, finish: "stop")
-        let request = Self.makeRequest()
-        let result = try CloudL2BYOKCodec.decodeRank(data, request: request)
-        #expect(result.corrections.isEmpty)
-    }
-
-    @Test func rejectsUnknownSyllableSilently() throws {
-        // 单一 correction：syllables 含未知条目；按语义失败只丢这条 correction。
-        let envelope = """
-        {"operation":"rank","schema":1,"rank":[0,1,2],"corrections":[
-            {"original_keys":"a","corrected_keys":"a","text":"a","syllables":[{"value":"zzz"}],"edits":[],"confidence_bps":9000}
-        ]}
-        """
-        let data = wrapOpenAI(content: envelope, finish: "stop")
-        let request = Self.makeRequest()
-        let result = try CloudL2BYOKCodec.decodeRank(data, request: request)
-        #expect(result.corrections.isEmpty)
-    }
-
-    @Test func rejectShuangpinEditAtExceedingOriginalUTF16() throws {
-        // 坐标 > 原键 utf16 长度：原 reject 整条 correction（语义失败），结构未坏，rank 仍接受。
-        let envelope = """
-        {"operation":"rank","schema":1,"rank":[0,1,2],"corrections":[
-            {"original_keys":"a","corrected_keys":"a","text":"a","syllables":[],"edits":[{"at":10,"from":"a","to":"b"}],"confidence_bps":9000}
-        ]}
-        """
-        let data = wrapOpenAI(content: envelope, finish: "stop")
-        let request = Self.makeRequest()
-        let result = try CloudL2BYOKCodec.decodeRank(data, request: request)
-        #expect(result.corrections.isEmpty)
-    }
-
-    @Test func acceptsShuangpinReplaceEditAtExactBytes() throws {
-        // 坐标 = 原键 utf16 长度（恰好尾部）；from/to 仍须单 ASCII；该条合法。
-        let envelope = """
-        {"operation":"rank","schema":1,"rank":[0,1,2],"corrections":[
-            {"original_keys":"a","corrected_keys":"b","text":"b","syllables":[{"value":"a"}],"edits":[{"at":1,"from":"a","to":"b"}],"confidence_bps":9000}
-        ]}
-        """
-        let data = wrapOpenAI(content: envelope, finish: "stop")
-        let request = Self.makeRequest()
-        let result = try CloudL2BYOKCodec.decodeRank(data, request: request)
-        #expect(result.corrections.count == 1)
-    }
-
-    @Test func rejectsNonASCIIFromOrToSilently() throws {
-        // from/to 必须为单 ASCII；非 ASCII（中文、emoji）按语义失败只丢该 correction。
-        let envelope = """
-        {"operation":"rank","schema":1,"rank":[0,1,2],"corrections":[
-            {"original_keys":"a","corrected_keys":"b","text":"b","syllables":[],"edits":[{"at":0,"from":"你","to":"好"}],"confidence_bps":9000}
-        ]}
-        """
-        let data = wrapOpenAI(content: envelope, finish: "stop")
-        let request = Self.makeRequest()
-        let result = try CloudL2BYOKCodec.decodeRank(data, request: request)
-        #expect(result.corrections.isEmpty)
-    }
-
-    @Test func rejectsIllegalUTF8InContent() {
-        // 包装层允许 \uXXXX，但不能内嵌未转义非 UTF-8 字节。
-        var raw = Array("{\"operation\":\"rank\",\"schema\":1,\"rank\":[0,1,2]}".utf8)
-        raw.append(0xC0)  // 非法 UTF-8 起始字节
-        let data = Data(raw)
-        let request = Self.makeRequest()
-        #expect(throws: CloudL2BYOKCodecError.self) {
-            _ = try CloudL2BYOKCodec.decodeRank(data, request: request)
-        }
-    }
-
-    // MARK: - 工具
-
-    private static func wrapOpenAI(content: String, finish: String) -> Data {
-        // 包装层手工 escape：避免在测试里再过一次 Foundation 编解码
+    private static func wrapOpenAI(_ content: String, finish: String = "stop") -> Data {
         let escaped = content
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
             .replacingOccurrences(of: "\n", with: "\\n")
-        let payload = #"{"id":"chatcmpl-test","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":""# +
-            escaped + #"""},"finish_reason":""# + finish + #""}]}"#
+        let payload = """
+        {"id":"chatcmpl-test","object":"chat.completion","created":1739000000,"model":"moonshot-v1-8k","choices":[{"index":0,"message":{"role":"assistant","content":"\(escaped)"},"finish_reason":"\(finish)"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}
+        """
         return Data(payload.utf8)
     }
 
-    private static func makeRequest() -> OwnedRankRequestV2 {
-        let witness = KeyboardWitness(originalKeys: "nihao", scheme: .quanpin, selectedPrefix: "ni")
-        let candidates = [
-            AICandidate(stable_id: 100, base_index: 0, key_span: 5, kind: .word, text: "你好"),
-            AICandidate(stable_id: 101, base_index: 1, key_span: 5, kind: .word, text: "泥好"),
-            AICandidate(stable_id: 102, base_index: 2, key_span: 5, kind: .word, text: "拟好"),
+    /// 合法 correction fixture：witness "nihap" → corrected "nihao"（at 4 处 p→o 替换）。
+    private static let validCorrection = #"""
+    {"original_keys":"nihap","corrected_keys":"nihao","text":"你好","syllables":["ni","hao"],"edits":[{"at":4,"from":"p","to":"o"}],"confidence_bps":9000}
+    """#
+
+    @Test func acceptsCompleteRankWithZeroCorrections() throws {
+        let data = Self.wrapOpenAI(#"{"operation":"rank","schema":1,"rank":[2,0,1],"corrections":[]}"#)
+        let result = try CloudL2BYOKCodec.decodeRank(data, request: Self.makeRequest())
+        #expect(result.rank == [102, 100, 101])
+        #expect(result.corrections.isEmpty)
+        #expect(result.frozenRank == [100, 101, 102])
+        // 内层 JSON 尾部空白合法（OpenAI 可能带尾部换行）。
+        var withTrailingWhitespace = Data(#"{"operation":"rank","schema":1,"rank":[2,0,1]}"#.utf8)
+        withTrailingWhitespace += Data(" \n".utf8)
+        let trailing = Self.wrapOpenAI(String(decoding: withTrailingWhitespace, as: UTF8.self))
+        let trailingResult = try CloudL2BYOKCodec.decodeRank(trailing, request: Self.makeRequest())
+        #expect(trailingResult.rank == [102, 100, 101])
+    }
+
+    @Test func rankAbsentKeepsFrozenOrderAsNil() throws {
+        let data = Self.wrapOpenAI(#"{"operation":"rank","schema":1,"corrections":[]}"#)
+        let result = try CloudL2BYOKCodec.decodeRank(data, request: Self.makeRequest())
+        // rank 缺省 = 本地冻结原序（nil，绝不伪造网络顺序）。
+        #expect(result.rank == nil)
+        #expect(result.frozenRank == [100, 101, 102])
+    }
+
+    @Test func rejectsNullOrEmptyRank() {
+        for content in [#"{"operation":"rank","schema":1,"rank":null}"#,
+                        #"{"operation":"rank","schema":1,"rank":[]}"#] {
+            #expect(throws: CloudL2BYOKCodecError.innerRankNullOrEmpty) {
+                _ = try CloudL2BYOKCodec.decodeRank(Self.wrapOpenAI(content),
+                                                    request: Self.makeRequest())
+            }
+        }
+    }
+
+    @Test func rejectsDuplicateIncompleteOrOutOfRangeRank() {
+        for rank in ["[0,0,1]", "[0,1]", "[0,1,9]", "[0,1,2,3]", "[1.5,0,2]", "[-1,0,2]"] {
+            let content = #"{"operation":"rank","schema":1,"rank":"# + rank + "}"
+            #expect(throws: (any Error).self) {
+                _ = try CloudL2BYOKCodec.decodeRank(Self.wrapOpenAI(content),
+                                                    request: Self.makeRequest())
+            }
+        }
+    }
+
+    @Test func rejectsFrozenRankOrStableIDLeak() {
+        for content in [
+            #"{"operation":"rank","schema":1,"frozen_rank":[0,1,2]}"#,
+            #"{"operation":"rank","schema":1,"rank":[0,1,2],"stable_id":[100,101,102]}"#,
+        ] {
+            #expect(throws: (any Error).self) {
+                _ = try CloudL2BYOKCodec.decodeRank(Self.wrapOpenAI(content),
+                                                    request: Self.makeRequest())
+            }
+        }
+    }
+
+    @Test func rejectsTrailingContentFenceAndUnknownField() {
+        let base = #"{"operation":"rank","schema":1,"rank":[0,1,2]}"#
+        for content in [base + " trailing", "```json\n" + base + "\n```",
+                        #"{"operation":"rank","schema":1,"extra":1}"#] {
+            #expect(throws: (any Error).self) {
+                _ = try CloudL2BYOKCodec.decodeRank(Self.wrapOpenAI(content),
+                                                    request: Self.makeRequest())
+            }
+        }
+    }
+
+    @Test func acceptsStandardMetadataAndNullRefusalOrToolCalls() throws {
+        let content = #"{"operation":"rank","schema":1,"rank":[0,1,2],"corrections":[]}"#
+        let escaped = content.replacingOccurrences(of: "\"", with: "\\\"")
+        let payload = """
+        {"id":"x","object":"chat.completion","created":1,"model":"m","system_fingerprint":"fp_1","service_tier":"default","choices":[{"index":0,"message":{"role":"assistant","content":"\(escaped)","refusal":null,"tool_calls":null},"finish_reason":"stop","logprobs":null}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}
+        """
+        let result = try CloudL2BYOKCodec.decodeRank(Data(payload.utf8),
+                                                     request: Self.makeRequest())
+        #expect(result.rank == [100, 101, 102])
+    }
+
+    @Test func rejectsNonStopRefusalToolCallsArrayContentAndMultiChoice() {
+        let content = #"{"operation":"rank","schema":1}"#
+        let escaped = content.replacingOccurrences(of: "\"", with: "\\\"")
+        var cases: [String] = [
+            #"{"choices":[{"index":0,"message":{"role":"assistant","content":""# + escaped + #""},"finish_reason":"length"}]}"#,
+            #"{"choices":[{"index":0,"message":{"role":"assistant","content":""# + escaped + #"","refusal":"no"},"finish_reason":"stop"}]}"#,
+            #"{"choices":[{"index":0,"message":{"role":"assistant","content":""# + escaped + #"","tool_calls":[{"id":"t"}]},"finish_reason":"stop"}]}"#,
+            #"{"choices":[{"index":0,"message":{"role":"assistant","content":[{"type":"text"}]},"finish_reason":"stop"}]}"#,
+            #"{"choices":[{"index":0,"message":{"role":"assistant","content":""# + escaped + #""},"finish_reason":"stop"},{"index":1,"message":{"role":"assistant","content":""# + escaped + #""},"finish_reason":"stop"}]}"#,
+            #"{"choices":[]}"#,
         ]
-        return OwnedRankRequestV2(
-            stamp: AIRequestStamp(handle_epoch: 1, identity: AIIdentity(
-                session_id: 1, generation: 1, request_id: 1, cohort_id: 1,
-                client_token: 1, activation_token: 1, input_epoch: 1,
-                composition_revision: 1, context_revision: 1, candidate_revision: 1,
-                publication_revision: 1, anchor_revision: 1, frame_generation: 1,
-                transaction_id: 1, apply_nonce: 1)),
-            snapshot: AIFullSnapshot(phonetic: "ni ha o", candidates: candidates, anchor: nil),
-            context: AIContextRecord(segments: []),
-            requestConfig: L2RequestConfigV2(mode: .cloud, configRevision: 1, capabilityRevision: 1, localModelIdentity: nil),
-            witness: witness
-        )
+        cases.append(#"{"choices":[{"index":0,"message":{"role":"user","content":""# + escaped + #""},"finish_reason":"stop"}]}"#)
+        for payload in cases {
+            #expect(throws: (any Error).self) {
+                _ = try CloudL2BYOKCodec.decodeRank(Data(payload.utf8),
+                                                    request: Self.makeRequest())
+            }
+        }
+    }
+
+    @Test func rejectsWrapperLexicalAsWrapperCategory() {
+        // 外包装词法失败必须报 wrapperLexical 固定类别，不得错配为内层错误。
+        var trailing = Self.wrapOpenAI(#"{"operation":"rank","schema":1}"#)
+        trailing += Data(" x".utf8)
+        #expect(throws: CloudL2BYOKCodecError.wrapperLexical("lexical")) {
+            _ = try CloudL2BYOKCodec.decodeRank(trailing, request: Self.makeRequest())
+        }
+        let unknownTopField = Data(
+            #"{"choices":[{"index":0,"message":{"role":"assistant","content":"{}"},"finish_reason":"stop"}],"evil":1}"#
+                .utf8)
+        #expect(throws: CloudL2BYOKCodecError.wrapperLexical("lexical")) {
+            _ = try CloudL2BYOKCodec.decodeRank(unknownTopField, request: Self.makeRequest())
+        }
+    }
+
+    @Test func keepsInnerLexicalAsInnerCategory() {
+        // 合法包装里的坏内层仍报 innerLexical，不被包装层类别吞掉。
+        let data = Self.wrapOpenAI(#"{"operation":"rank","schema":1} trailing"#)
+        #expect(throws: CloudL2BYOKCodecError.innerLexical("trailing")) {
+            _ = try CloudL2BYOKCodec.decodeRank(data, request: Self.makeRequest())
+        }
+    }
+
+    @Test func rejectsDuplicateKeysIncludingEscapeEquivalence() {
+        // "operatio\u006e" 与 "operation" 解码后同键，必须在词法层拒绝。
+        let escapedDuplicate = #"{"operation":"rank","operatio\u006e":"rank","schema":1}"#
+        let plainDuplicate = #"{"operation":"rank","schema":1,"schema":1}"#
+        for content in [escapedDuplicate, plainDuplicate] {
+            #expect(throws: (any Error).self) {
+                _ = try CloudL2BYOKCodec.decodeRank(Self.wrapOpenAI(content),
+                                                    request: Self.makeRequest())
+            }
+        }
+    }
+
+    @Test func rejectsIllegalUTF8InWrapperContent() {
+        // 原始字节包含非法 UTF-8（0xC0 孤立前缀），不得被 String(decoding:) 容错修复后接受。
+        var bytes = Array(#"{"choices":[{"index":0,"message":{"role":"assistant","content":""#.utf8)
+        bytes.append(0x43) // 'C'
+        bytes.append(0xC0) // 非法 UTF-8 孤立字节
+        bytes += Array(#""},"finish_reason":"stop"}]}"#.utf8)
+        #expect(throws: CloudL2BYOKCodecError.wrapperInvalidUTF8) {
+            _ = try CloudL2BYOKCodec.decodeRank(Data(bytes), request: Self.makeRequest())
+        }
+    }
+
+    @Test func rejectsNegativeHugeOrFractionalSchemaWithoutTrapping() {
+        for schema in ["-1", "4294967296", "1.5", "1e100", "\"1\""] {
+            let content = #"{"operation":"rank","schema":"# + schema + "}"
+            #expect(throws: CloudL2BYOKCodecError.innerSchemaMismatch) {
+                _ = try CloudL2BYOKCodec.decodeRank(Self.wrapOpenAI(content),
+                                                    request: Self.makeRequest())
+            }
+        }
+    }
+
+    @Test func keepsValidCorrectionDropsInvalidPrefixMismatch() throws {
+        let bad = #"""
+        {"original_keys":"niha","corrected_keys":"nihao","text":"你好","syllables":["ni","hao"],"edits":[{"at":4,"from":"p","to":"o"}],"confidence_bps":9000}
+        """#
+        let content = #"{"operation":"rank","schema":1,"corrections":["#
+            + Self.validCorrection + "," + bad + "]}"
+        let result = try CloudL2BYOKCodec.decodeRank(Self.wrapOpenAI(content),
+                                                     request: Self.makeRequest())
+        #expect(result.corrections.count == 1)
+        let proposal = try #require(result.corrections.first)
+        #expect(proposal.originalKeys == "nihap")
+        #expect(proposal.correctedKeys == "nihao")
+        #expect(proposal.text == "你好")
+        #expect(proposal.syllables.map(\.value) == [221, 119])
+        #expect(proposal.confidenceBps == 9000)
+        #expect(proposal.edits.count == 1)
+        #expect(proposal.edits[0].at == 4)
+        #expect(proposal.edits[0].from == 112) // 'p'
+        #expect(proposal.edits[0].to == 111) // 'o'
+    }
+
+    @Test func acceptsReplaceInsertAndDeleteEdits() throws {
+        let replace = #"""
+        {"original_keys":"nihap","corrected_keys":"nihao","text":"你好","syllables":["ni","hao"],"edits":[{"at":4,"from":"p","to":"o"}],"confidence_bps":100}
+        """#
+        // 尾部插入：from=null 且 at == len（5）。
+        let insert = #"""
+        {"original_keys":"nihap","corrected_keys":"nihapo","text":"你好哦","syllables":["ni","hao"],"edits":[{"at":5,"from":null,"to":"o"}],"confidence_bps":100}
+        """#
+        // 尾部删除：to=null。
+        let delete = #"""
+        {"original_keys":"nihap","corrected_keys":"niha","text":"你好","syllables":["ni","hao"],"edits":[{"at":4,"from":"p","to":null}],"confidence_bps":100}
+        """#
+        // 乱序但不重叠的合法编辑不误拒（重放按坐标升序）。
+        let unsorted = #"""
+        {"original_keys":"nihap","corrected_keys":"mihao","text":"米好","syllables":["mi","hao"],"edits":[{"at":4,"from":"p","to":"o"},{"at":0,"from":"n","to":"m"}],"confidence_bps":100}
+        """#
+        let content = #"{"operation":"rank","schema":1,"corrections":["#
+            + replace + "," + insert + "," + delete + "," + unsorted + "]}"
+        // 4 条超过原始 2 条上限 → 整包拒绝；逐条分别验证。
+        #expect(throws: CloudL2BYOKCodecError.innerTooManyCorrections) {
+            _ = try CloudL2BYOKCodec.decodeRank(Self.wrapOpenAI(content),
+                                                request: Self.makeRequest())
+        }
+        for (single, expectedCorrected, expectFromNil, expectToNil) in
+            [(replace, "nihao", false, false), (insert, "nihapo", true, false),
+             (delete, "niha", false, true), (unsorted, "mihao", false, false)] {
+            let singleContent = #"{"operation":"rank","schema":1,"corrections":["# + single + "]}"
+            let result = try CloudL2BYOKCodec.decodeRank(Self.wrapOpenAI(singleContent),
+                                                         request: Self.makeRequest())
+            let proposal = try #require(result.corrections.first)
+            #expect(proposal.correctedKeys == expectedCorrected)
+            #expect((proposal.edits[0].from == nil) == expectFromNil)
+            #expect((proposal.edits[0].to == nil) == expectToNil)
+        }
+    }
+
+    @Test func rejectsOutOfRangeMismatchedDuplicateOrMalformedEdits() {
+        let cases: [String] = [
+            // 替换 at == len 越界。
+            #"{"original_keys":"nihap","corrected_keys":"nihap","text":"你","syllables":["ni"],"edits":[{"at":5,"from":"p","to":"o"}],"confidence_bps":100}"#,
+            // 插入 at > len 越界。
+            #"{"original_keys":"nihap","corrected_keys":"nihapo","text":"你","syllables":["ni"],"edits":[{"at":6,"from":null,"to":"o"}],"confidence_bps":100}"#,
+            // from 与原字节不匹配。
+            #"{"original_keys":"nihap","corrected_keys":"xihap","text":"你","syllables":["ni"],"edits":[{"at":0,"from":"q","to":"x"}],"confidence_bps":100}"#,
+            // from/to 都 null（零效果）。
+            #"{"original_keys":"nihap","corrected_keys":"nihap","text":"你","syllables":["ni"],"edits":[{"at":0,"from":null,"to":null}],"confidence_bps":100}"#,
+            // from == to（零效果）。
+            #"{"original_keys":"nihap","corrected_keys":"nihap","text":"你","syllables":["ni"],"edits":[{"at":0,"from":"n","to":"n"}],"confidence_bps":100}"#,
+            // 缺 from 字段。
+            #"{"original_keys":"nihap","corrected_keys":"nihap","text":"你","syllables":["ni"],"edits":[{"at":0,"to":"x"}],"confidence_bps":100}"#,
+            // 大写 from。
+            #"{"original_keys":"nihap","corrected_keys":"Nihap","text":"你","syllables":["ni"],"edits":[{"at":0,"from":"N","to":"N"}],"confidence_bps":100}"#,
+            // 同一 at 出现两次。
+            #"{"original_keys":"nihap","corrected_keys":"nihap","text":"你","syllables":["ni"],"edits":[{"at":4,"from":"p","to":"o"},{"at":4,"from":null,"to":"x"}],"confidence_bps":100}"#,
+            // 重放结果与 corrected_keys 不一致。
+            #"{"original_keys":"nihap","corrected_keys":"nihax","text":"你","syllables":["ni"],"edits":[{"at":4,"from":"p","to":"o"}],"confidence_bps":100}"#,
+            // edits 为空数组。
+            #"{"original_keys":"nihap","corrected_keys":"nihao","text":"你","syllables":["ni"],"edits":[],"confidence_bps":100}"#,
+        ]
+        for correction in cases {
+            let content = #"{"operation":"rank","schema":1,"corrections":["# + correction + "]}"
+            let result = try? CloudL2BYOKCodec.decodeRank(Self.wrapOpenAI(content),
+                                                          request: Self.makeRequest())
+            // 语义失败只丢该条（不整包拒绝、不产生 proposal）。
+            #expect(result != nil)
+            #expect(result?.corrections.isEmpty == true)
+        }
+    }
+
+    @Test func dropsInvalidSyllablesAndConfidenceOnlyPerProposal() throws {
+        let cases: [String] = [
+            // 未知读音。
+            #"{"original_keys":"nihap","corrected_keys":"nihao","text":"你","syllables":["zzz"],"edits":[{"at":4,"from":"p","to":"o"}],"confidence_bps":100}"#,
+            // syllables 非数组容器。
+            #"{"original_keys":"nihap","corrected_keys":"nihao","text":"你","syllables":"ni","edits":[{"at":4,"from":"p","to":"o"}],"confidence_bps":100}"#,
+            // 数字 ID 元素。
+            #"{"original_keys":"nihap","corrected_keys":"nihao","text":"你","syllables":[1],"edits":[{"at":4,"from":"p","to":"o"}],"confidence_bps":100}"#,
+            // 空读音数组。
+            #"{"original_keys":"nihap","corrected_keys":"nihao","text":"你","syllables":[],"edits":[{"at":4,"from":"p","to":"o"}],"confidence_bps":100}"#,
+            // confidence 越界 / 分数。
+            #"{"original_keys":"nihap","corrected_keys":"nihao","text":"你","syllables":["ni","hao"],"edits":[{"at":4,"from":"p","to":"o"}],"confidence_bps":10001}"#,
+            #"{"original_keys":"nihap","corrected_keys":"nihao","text":"你","syllables":["ni","hao"],"edits":[{"at":4,"from":"p","to":"o"}],"confidence_bps":1.5}"#,
+        ]
+        for correction in cases {
+            let content = #"{"operation":"rank","schema":1,"corrections":["# + correction + "]}"
+            let result = try? CloudL2BYOKCodec.decodeRank(Self.wrapOpenAI(content),
+                                                          request: Self.makeRequest())
+            #expect(result != nil)
+            #expect(result?.corrections.isEmpty == true)
+        }
+    }
+
+    @Test func rejectsNullOrNonArrayCorrectionsAndNonObjectElements() {
+        for content in [
+            #"{"operation":"rank","schema":1,"corrections":null}"#,
+            #"{"operation":"rank","schema":1,"corrections":"x"}"#,
+            #"{"operation":"rank","schema":1,"corrections":["x"]}"#,
+        ] {
+            #expect(throws: (any Error).self) {
+                _ = try CloudL2BYOKCodec.decodeRank(Self.wrapOpenAI(content),
+                                                    request: Self.makeRequest())
+            }
+        }
+    }
+
+    @Test func validRankSurvivesBadProposal() throws {
+        let content = #"{"operation":"rank","schema":1,"rank":[0,1,2],"corrections":["#
+            + #"{"original_keys":"niha","corrected_keys":"nihao","text":"你好","syllables":["ni","hao"],"edits":[{"at":4,"from":"p","to":"o"}],"confidence_bps":1}"#
+            + "]}"
+        let result = try CloudL2BYOKCodec.decodeRank(Self.wrapOpenAI(content),
+                                                     request: Self.makeRequest())
+        #expect(result.rank == [100, 101, 102])
+        #expect(result.corrections.isEmpty)
     }
 }
 
-@Suite("CloudL2BYOKCodec.DecodeContinuation")
-struct CloudL2BYOKCodecDecodeContinuationTests {
-
-    @Test func acceptsBoundedSuffix() throws {
-        let envelope = "{\"operation\":\"continuation\",\"schema\":1,\"suffix\":\"世界你好\"}"
-        let data = wrapOpenAI(content: envelope, finish: "stop")
-        let result = try CloudL2BYOKCodec.decodeContinuation(data)
-        #expect(result == "世界你好")
+@Suite struct CloudL2BYOKCodecDecodeContinuationTests {
+    private static func wrapOpenAI(_ content: String, finish: String = "stop") -> Data {
+        let escaped = content
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: "\\n")
+        let payload = """
+        {"choices":[{"index":0,"message":{"role":"assistant","content":"\(escaped)"},"finish_reason":"\(finish)"}]}
+        """
+        return Data(payload.utf8)
     }
 
-    @Test func rejectsMissingSuffixOrWrongOperation() {
-        let missing = wrapOpenAI(content: "{\"operation\":\"continuation\",\"schema\":1}", finish: "stop")
-        let wrongOp = wrapOpenAI(content: "{\"operation\":\"rank\",\"schema\":1,\"suffix\":\"x\"}", finish: "stop")
-        #expect(throws: CloudL2BYOKCodecError.self) {
-            _ = try CloudL2BYOKCodec.decodeContinuation(missing)
+    @Test func acceptsBoundedSuffixWithoutTrimming() throws {
+        let suffix = String(repeating: "世界", count: 100) + " "
+        let content = #"{"operation":"continuation","schema":1,"suffix":""#
+            + suffix.replacingOccurrences(of: "\"", with: "\\\"") + "\"}"
+        let result = try CloudL2BYOKCodec.decodeContinuation(Self.wrapOpenAI(content))
+        #expect(result == suffix)
+    }
+
+    @Test func rejectsMissingNullOrEmptySuffix() {
+        for content in [
+            #"{"operation":"continuation","schema":1}"#,
+            #"{"operation":"continuation","schema":1,"suffix":null}"#,
+            #"{"operation":"continuation","schema":1,"suffix":""}"#,
+        ] {
+            #expect(throws: CloudL2BYOKCodecError.innerContinuationSuffixMissing) {
+                _ = try CloudL2BYOKCodec.decodeContinuation(Self.wrapOpenAI(content))
+            }
         }
-        #expect(throws: CloudL2BYOKCodecError.self) {
-            _ = try CloudL2BYOKCodec.decodeContinuation(wrongOp)
+    }
+
+    @Test func rejectsWrongOperation() {
+        let content = #"{"operation":"rank","schema":1,"suffix":"x"}"#
+        #expect(throws: (any Error).self) {
+            _ = try CloudL2BYOKCodec.decodeContinuation(Self.wrapOpenAI(content))
         }
     }
 
     @Test func rejectsOversizeSuffix() {
-        let huge = String(repeating: "啊", count: 4097)
-        let envelope = "{\"operation\":\"continuation\",\"schema\":1,\"suffix\":\"" + huge + "\"}"
-        let data = wrapOpenAI(content: envelope, finish: "stop")
-        #expect(throws: CloudL2BYOKCodecError.self) {
-            _ = try CloudL2BYOKCodec.decodeContinuation(data)
+        let content = #"{"operation":"continuation","schema":1,"suffix":""#
+            + String(repeating: "啊", count: 1366) + "\"}"
+        #expect(throws: CloudL2BYOKCodecError.innerContinuationSuffixOversize) {
+            _ = try CloudL2BYOKCodec.decodeContinuation(Self.wrapOpenAI(content))
         }
-    }
-
-    private func wrapOpenAI(content: String, finish: String) -> Data {
-        let escaped = content
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-            .replacingOccurrences(of: "\n", with: "\\n")
-        let payload = #"{"choices":[{"index":0,"message":{"role":"assistant","content":""# +
-            escaped + #"""},"finish_reason":""# + finish + #""}]}"#
-        return Data(payload.utf8)
     }
 }

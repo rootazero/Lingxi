@@ -68,4 +68,21 @@ struct CloudL2BYOKPinyinTableTests {
             #expect(prev < curr, "\(prev) >= \(curr) at index \(pair)")
         }
     }
+
+    @Test func matchesRustSyllableTableExactly() throws {
+        // 逐项与 Rust `core/crates/pinyin/src/syllable.rs::SYLLABLES` 对比（仅测试时读取，运行时不用）。
+        // #filePath 位于 apple/macos/Tests/CloudAITests/ 下，向上 5 层到仓库根。
+        var directory = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { directory.deleteLastPathComponent() }
+        let rustURL = directory.appendingPathComponent("core/crates/pinyin/src/syllable.rs")
+        let source = try String(contentsOf: rustURL, encoding: .utf8)
+        let marker = try #require(source.range(of: "pub const SYLLABLES"),
+                                  "Rust syllable.rs 中找不到 SYLLABLES 表")
+        let open = try #require(source.range(of: "[", range: marker.upperBound..<source.endIndex))
+        let close = try #require(source.range(of: "];", range: open.lowerBound..<source.endIndex))
+        let body = source[open.upperBound..<close.lowerBound]
+        let rustEntries = body.matches(of: /"([a-z]+)"/).map { String($0.1) }
+        #expect(rustEntries.count == 414)
+        #expect(rustEntries == CloudL2BYOKPinyinTable.entries)
+    }
 }

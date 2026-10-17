@@ -1,6 +1,7 @@
 import AIHostBridge
 import Foundation
 import HostSupport
+import os.log
 
 // MARK: - CloudL2DirectFacts
 
@@ -269,16 +270,17 @@ public final class CloudL2DirectGatekeeper {
 
     private func isAdmissible() -> Bool {
         // 简化门禁：只保留核心安全与必要检查
-        print("[CloudL2DirectGatekeeper] isAdmissible check:")
-        print("  active: \(facts.active)")
-        print("  secureInputActive: \(facts.secureInputActive)")
-        print("  aiEnabled: \(facts.aiEnabled)")
-        print("  mode: \(facts.mode)")
+        let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "CloudL2Gate")
+        os_log(.debug, log: logger, "[Gate] isAdmissible check: active=%{public}@ secure=%{public}@ ai=%{public}@ mode=%{public}@",
+               String(describing: facts.active),
+               String(describing: facts.secureInputActive),
+               String(describing: facts.aiEnabled),
+               String(describing: facts.mode))
         let result = facts.active
             && !facts.secureInputActive
             && facts.aiEnabled
             && facts.mode == .cloud
-        print("  → result: \(result)")
+        os_log(.debug, log: logger, "[Gate] isAdmissible result: %{public}@", String(describing: result))
         return result
     }
 

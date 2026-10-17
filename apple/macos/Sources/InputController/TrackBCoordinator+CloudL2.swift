@@ -1,6 +1,7 @@
 import AIHostBridge
 import CloudAI
 import HostSupport
+import os.log
 
 /// Direct 策略镜像（Task 3）：由 `InputController+CloudL2` 在 MainActor 汇总宿主策略事实后写入
 /// 协调器。只含策略与已校验配置，不含 Keychain 内容；生命周期计数仍由协调器自持。
@@ -83,18 +84,17 @@ extension TrackBCoordinator {
 
     /// 同步准入：可信同步 batch 先镜像 context/candidate revision，再以同一 `now` 算 deadline。
     func admitRequest(_ id: AIIdentity, config: L2RequestConfigV2, now: UInt64, trusted: Bool) -> Bool {
-        print("[TrackBCoordinator] admitRequest called:")
-        print("  id: \(id)")
-        print("  config.mode: \(config.mode)")
-        print("  trusted: \(trusted)")
+        let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "TrackBCoordinator")
+        os_log(.debug, log: logger, "[Coordinator] admitRequest: mode=%{public}@ trusted=%{public}@",
+               String(describing: config.mode), String(describing: trusted))
         if trusted { mirrorTrustedRevisions(from: id) }
         let (deadline, overflow) = now.addingReportingOverflow(Self.directDeadlineWindowMs)
         guard !overflow else {
-            print("  → overflow, falling back")
+            os_log(.debug, log: logger, "[Coordinator] overflow, falling back")
             return config.mode != .cloud && provider.admit(stamp(id), config, .max)
         }
         let result = provider.admit(stamp(id), config, deadline)
-        print("  → provider.admit result: \(result)")
+        os_log(.debug, log: logger, "[Coordinator] provider.admit result: %{public}@", String(describing: result))
         return result
     }
 

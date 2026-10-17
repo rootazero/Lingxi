@@ -268,6 +268,11 @@ public final class CloudL2BYOKGatekeeper {
     // MARK: 私有
 
     private func isAdmissible() -> Bool {
+        // TODO: 暂时不检查 facts.origin == configuration?.origin，允许任意 API 供应商。
+        // 未来将锁定供应商后需恢复：
+        // ```
+        // && facts.origin == configuration?.origin
+        // ```
         facts.active
             && facts.targetConfigured
             && !facts.secureInputActive
@@ -275,7 +280,7 @@ public final class CloudL2BYOKGatekeeper {
             && facts.consentGranted
             && facts.mode == .cloud
             && facts.fieldScope == Self.requiredScope
-            && facts.origin == configuration?.origin
+            // 暂时移除 origin 检查
     }
 
     private func validateStamp(_ stamp: AIRequestStamp) -> Bool {

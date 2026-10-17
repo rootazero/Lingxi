@@ -13,9 +13,9 @@ import HostSupport
 // 协调器只经 gate/port 收事实，永不接触 Keychain。
 
 /// Direct 许可简化检查
-public enum CloudL2DirectConsentPolicy {
-    public static let origin = "https://\(CloudL2DirectConfiguration.allowedHost)"
-    public static let fieldScope = CloudL2DirectGatekeeper.requiredScope
+public enum CloudL2ConsentPolicy {
+    public static let origin = "https://\(CloudL2Configuration.allowedHost)"
+    public static let fieldScope = CloudL2Gatekeeper.requiredScope
 
     /// 简化：只检查 granted
     public static func authorizes(_ consent: L2Consent?) -> Bool {
@@ -70,7 +70,7 @@ public final class SystemCloudSettingsPersistence: CloudSettingsPersisting {
 /// 一次构造、进程内唯一的 Track B Provider 栈（gate + transport + DirectProvider 在 cloud slot）。
 @MainActor
 public struct TrackBDirectStack {
-    public let gate: CloudL2DirectGatekeeper
+    public let gate: CloudL2Gatekeeper
     public let dispatcher: AIProviderDispatcher
     public let coordinator: TrackBCoordinator
 }
@@ -89,10 +89,10 @@ extension InputController {
                                        sessionConfiguration: URLSessionConfiguration,
                                        timers: any TrackBTimerScheduling,
                                        clock: @escaping TrackBCoordinator.Clock) -> TrackBDirectStack {
-        let gate = CloudL2DirectGatekeeper(nowMs: clock, initialFacts: closedDirectFacts(handleEpoch),
+        let gate = CloudL2Gatekeeper(nowMs: clock, initialFacts: closedDirectFacts(handleEpoch),
                                          initialConfiguration: nil)
-        let transport = CloudL2DirectTransport(gatekeeper: gate, configuration: sessionConfiguration)
-        let cloud = CloudL2DirectProvider(settingsStore: settingsStore, gatekeeper: gate, transport: transport)
+        let transport = CloudL2Transport(gatekeeper: gate, configuration: sessionConfiguration)
+        let cloud = CloudL2Provider(settingsStore: settingsStore, gatekeeper: gate, transport: transport)
         let router = L2ProviderRouter(local: local, cloud: cloud)
         let box = DirectCoordinatorBox()
         let dispatcher = AIProviderDispatcher(
@@ -106,8 +106,8 @@ extension InputController {
         return TrackBDirectStack(gate: gate, dispatcher: dispatcher, coordinator: coordinator)
     }
 
-    nonisolated static func closedDirectFacts(_ handleEpoch: UInt64) -> CloudL2DirectFacts {
-        CloudL2DirectFacts(handleEpoch: handleEpoch, sessionID: 0, activationToken: 0, clientToken: 0,
+    nonisolated static func closedDirectFacts(_ handleEpoch: UInt64) -> CloudL2Facts {
+        CloudL2Facts(handleEpoch: handleEpoch, sessionID: 0, activationToken: 0, clientToken: 0,
                          generation: 0, inputEpoch: 0, compositionRevision: 0, contextRevision: 0,
                          candidateRevision: 0, configRevision: 0, capabilityRevision: 0, consentRevision: 0,
                          active: false, targetConfigured: false, secureInputActive: true, aiEnabled: false,
@@ -119,20 +119,20 @@ extension InputController {
         guard !directSettingsFault, let config = currentL2Config, currentClientToken != 0 else { return nil }
         let consent = currentL2Consent
         let cloud = currentCloudSettings ?? cloudSettingsPersistence.loadSettings()
-        // 先经 CloudAIConfiguration 补全 /v1，再传给 CloudL2DirectConfiguration
+        // 先经 CloudAIConfiguration 补全 /v1，再传给 CloudL2Configuration
         let normalizedEndpoint: String
         if let config = try? CloudAIConfiguration(endpoint: cloud.endpoint, model: cloud.model) {
             normalizedEndpoint = config.endpoint
         } else {
             normalizedEndpoint = cloud.endpoint
         }
-        let configuration = try? CloudL2DirectConfiguration(endpoint: normalizedEndpoint, model: cloud.model,
+        let configuration = try? CloudL2Configuration(endpoint: normalizedEndpoint, model: cloud.model,
                                                           epoch: max(l2ConfigRevision, 1))
         return TrackBDirectPolicy(
             targetConfigured: currentClientToken != 0, secureInputActive: lastSecureForTrackB,
             aiEnabled: config.aiEnabled, mode: config.mode, consentRevision: consent?.policyRevision ?? 0,
             origin: consent?.origin ?? "", fieldScope: consent?.fieldScope ?? "",
-            consentGranted: CloudL2DirectConsentPolicy.authorizes(consent), configuration: configuration)
+            consentGranted: CloudL2ConsentPolicy.authorizes(consent), configuration: configuration)
     }
 
     /// 生命周期/配置/许可变化后刷新镜像（内部先同步失效旧登记）。
@@ -180,8 +180,8 @@ extension InputController {
     /// 届时需要恢复以下代码：
     /// ```
     /// do {
-    ///     _ = try CloudL2DirectConfiguration(endpoint: settings.endpoint, model: settings.model, epoch: 1)
-    /// } catch CloudL2DirectConfigurationError.emptyModel {
+    ///     _ = try CloudL2Configuration(endpoint: settings.endpoint, model: settings.model, epoch: 1)
+    /// } catch CloudL2ConfigurationError.emptyModel {
     ///     throw CloudSettingsApplyError.invalidConfiguration
     /// } catch {
     ///     throw CloudSettingsApplyError.unsupportedEndpoint

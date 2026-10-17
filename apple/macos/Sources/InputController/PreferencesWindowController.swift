@@ -311,7 +311,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         case .local:
             return "当前不可用原因：本地模式（不上云）。"
         case .cloud:
-            if CloudL2DirectConsentPolicy.authorizes(consent) {
+            if CloudL2ConsentPolicy.authorizes(consent) {
                 return "当前不可用原因：Cloud（Direct）已授权。"
             }
             if let consent, consent.granted {
@@ -411,11 +411,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     @objc private func grantConsent(_ sender: NSButton) {
         let alert = NSAlert()
         alert.messageText = "授权云端 L2 直连（Direct）"
-        alert.informativeText = CloudL2DirectConsentPolicy.disclosure
+        alert.informativeText = CloudL2ConsentPolicy.disclosure
         alert.addButton(withTitle: "授权")
         alert.addButton(withTitle: "取消")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        guard let newConsent = CloudL2DirectConsentPolicy.grantedConsent(previous: loadedConsent) else {
+        guard let newConsent = CloudL2ConsentPolicy.grantedConsent(previous: loadedConsent) else {
             showL2Status("授权失败：policyRevision 已耗尽。", error: true)
             return
         }

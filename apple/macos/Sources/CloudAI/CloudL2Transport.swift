@@ -1,637 +1,342 @@
 import AIHostBridge
 import Foundation
+import os
 
-// Cloud L2 HTTP 传输（Task 7）。
-//
-// 顺序：
-//   1. 同步预检：endpoint 主机白名单、redaction 证明、UTF-8 边界、candidates 临时序号。
-//   2. await 短期 token：来自 ``CloudL2CredentialProvider``，最多 300s。
-//   3. 同步重检：再次比对 session/generation/config/consent，全部不变才进入闸门。
-//   4. 同步闸门：``CloudL2SendGate.resume(_:stamp:consentRevision:)`` 在同一 MainActor 同步段内做
-//      最后一轮 9 项重检并 ``task.resume()`` 或 ``task.cancel()``。
-//   5. 异步等响应：64 KiB 总量上限、redirect 全拒、cancel/timeout/error 不重试；late callback 凭
-//      stamp 在 ``CloudL2SendGate`` 注销后丢弃。
-//
-// 关键不变量：
-//   - task 仅在 ``CloudL2SendGate.resume`` 内被 resume；其余任何路径只能 ``task.cancel()``。
-//   - gate 的 ``allowProductionEvidence`` 默认 ``false``；生产路径在无正式服务端证据时一律拒绝。
-//   - 长效 Keychain API key（``CloudAIKeyProviding``）不可作为 B token。
-//   - 不引入新的 JSON 库；上层有界词法检查（``CloudL2LexicalJSONCheck``）通过后再走 ``JSONDecoder``。
-
-// MARK: - 凭据
-
-public struct CloudL2SessionToken: Sendable, Equatable {
-    public let value: String
-    public let issuedAtMs: UInt64
-    public let expiresAtMs: UInt64
-    public let originRevision: UInt64
-
-    public init(value: String, issuedAtMs: UInt64, expiresAtMs: UInt64, originRevision: UInt64) {
-        self.value = value
-        self.issuedAtMs = issuedAtMs
-        self.expiresAtMs = expiresAtMs
-        self.originRevision = originRevision
-    }
-
-    public static let maxLifetimeMs: UInt64 = 300_000
-
-    public func isValid(nowMs: UInt64) -> Bool {
-        guard !value.isEmpty else { return false }
-        guard issuedAtMs <= nowMs else { return false }
-        let lifetime = expiresAtMs >= issuedAtMs ? expiresAtMs - issuedAtMs : 0
-        guard lifetime <= Self.maxLifetimeMs else { return false }
-        guard expiresAtMs > nowMs else { return false }
-        return true
-    }
-}
-
-/// 短期 token 来源；不得读长效 Keychain API key。
-public protocol CloudL2CredentialProvider: Sendable {
-    func sessionToken(originRevision: UInt64, nowMs: UInt64) async throws -> CloudL2SessionToken
-}
-
-/// 生产默认：拒绝出网；正式 token exchange 是外部交付，本任务无生产实现。
-public struct DenyCloudL2CredentialProvider: CloudL2CredentialProvider {
-    public init() {}
-    public func sessionToken(originRevision: UInt64, nowMs: UInt64) async throws -> CloudL2SessionToken {
-        throw CloudL2TransportError.productionDenied
-    }
-}
-
-// MARK: - 服务端证据
-
-/// 来自 Cloud L2 服务端的「本会话已登录 + 本主机可上传」证据；必须与 origin 绑定且 ≤300s。
-/// 正式证据链由后续交付提供；本任务 ``CloudL2SendGate`` 默认 ``allowProductionEvidence = false``。
-public struct CloudL2ServiceEvidence: Sendable, Equatable {
-    public let originRevision: UInt64
-    public let issuedAtMs: UInt64
-    public let expiresAtMs: UInt64
-    public let contentBinding: String
-    public let policy: String
-
-    public init(originRevision: UInt64, issuedAtMs: UInt64, expiresAtMs: UInt64,
-                contentBinding: String, policy: String) {
-        self.originRevision = originRevision
-        self.issuedAtMs = issuedAtMs
-        self.expiresAtMs = expiresAtMs
-        self.contentBinding = contentBinding
-        self.policy = policy
-    }
-
-    public func isValid(nowMs: UInt64, originRevision: UInt64) -> Bool {
-        guard !contentBinding.isEmpty else { return false }
-        guard self.originRevision == originRevision else { return false }
-        guard issuedAtMs <= nowMs else { return false }
-        let lifetime = expiresAtMs >= issuedAtMs ? expiresAtMs - issuedAtMs : 0
-        guard lifetime <= CloudL2SessionToken.maxLifetimeMs else { return false }
-        guard expiresAtMs > nowMs else { return false }
-        return true
-    }
-}
-
-// MARK: - 上行 HTTP body 形态
-
-/// 入口 body：``payload`` 已由 ``CloudL2BodyEncoder`` 编码；
-/// 其余字段承担「脱敏证明 + 同步重检」职责。
-public struct CloudL2HTTPBody: Sendable {
-    public let endpoint: URL
-    public let operation: String
-    public let schema: UInt32
-    public let modelIdentity: L2ModelIdentity?
-    public let keyRedaction: CloudL2Redaction
-    public let candidateRedactions: [CloudL2Redaction]
-    public let contextRedactions: [CloudL2Redaction]
-    public let payload: Data
-    public let registry: CloudL2CandidateTempRegistry
-
-    public init(endpoint: URL, operation: String, schema: UInt32, modelIdentity: L2ModelIdentity?,
-                keyRedaction: CloudL2Redaction, candidateRedactions: [CloudL2Redaction],
-                contextRedactions: [CloudL2Redaction], payload: Data,
-                registry: CloudL2CandidateTempRegistry) {
-        self.endpoint = endpoint
-        self.operation = operation
-        self.schema = schema
-        self.modelIdentity = modelIdentity
-        self.keyRedaction = keyRedaction
-        self.candidateRedactions = candidateRedactions
-        self.contextRedactions = contextRedactions
-        self.payload = payload
-        self.registry = registry
-    }
-}
-
-// MARK: - 错误
-
-public enum CloudL2TransportError: Error, Equatable, Sendable {
-    case productionDenied
-    case hostNotAllowed(String)
-    case redactedChanged
-    case emptyKey
-    case payloadOversized
-    case payloadEmpty
-    case endpointInvalid
-    case modelIdentityOversized
-    case tokenInvalid
-    case tokenLifetimeExceeded
-    case tokenOriginMismatch
-    case evidenceInvalid
-    case evidenceOriginMismatch
-    case gateClosed(CloudL2GateFailure)
-    case httpStatus(Int)
-    case transportCancelled
-    case transportTimedOut
-    case responseOversized
-    case redirectRejected
+/// 云端 L2 直接接入传输错误（固定分类，不携带响应正文、URL 查询、密钥或原始系统错误文本）。
+public enum CloudL2TransportError: Error, Equatable {
+    case emptyBody
+    case bodyTooLarge
+    case emptyAPIKey
+    case gateClosed
     case requestRevoked
-    case invalidEvidenceBinding
-    case generationStale
-    case configStale
-    case consentStale
-    case endpointStale
-    case sessionStale
-    case secureInputActive
-    case targetUnconfigured
-    case notActivated
-    case contentBindingMismatch
     case invalidResponse
-    case rankExplictlyEmpty
+    case redirectRejected
+    case authenticationRejected
+    case responseOversized
+    case httpStatus(Int)
+    case timeout
+    case cancelled
+    case transport
 }
 
-public enum CloudL2GateFailure: String, Sendable, Equatable {
-    case secureInputActive
-    case targetUnconfigured
-    case notActivated
-    case generationStale
-    case configStale
-    case consentStale
-    case endpointStale
-    case sessionStale
-    case tokenExpired
-    case tokenLifetimeExceeded
-    case evidenceMissing
-    case evidenceExpired
-    case evidenceOriginMismatch
-    case contentBindingMismatch
-    case rankExplictlyEmpty
-}
+/// 云端 L2 直接接入传输（Task 2 / plan 2026-10-17-cloud-l2-direct Task 2）：
+/// hardened ephemeral `URLSession`、无重试、无自定义 timer；密钥只出现在
+/// `Authorization` header；生命周期由 `CloudL2Gatekeeper` 全权裁决。
+///
+/// 2026-10-17 修订（review Needs fixes）：
+/// - init 与 plan §2 对齐：`(gatekeeper:, configuration: URLSessionConfiguration)`；
+///   Direct 配置（endpoint / model / epoch）从 Gatekeeper 在 send 时取，Transport
+///   不再持 `CloudL2Configuration` 字段，避免双源。
+/// - `Task.isCancelled` 在 send 入口、每次 MainActor hop 之后、`resume` 前各查一次；
+///   pre-cancelled task 永不发送。
+/// - `urlSession(_:dataTask:didReceive:)` 在 append 之前做 pre-append 边界检查：
+///   `pending.data.count + data.count > maxBytes` 直接拒绝并取消 task。
+/// - 真实 URL 取自 Gatekeeper 在异步准备阶段返回的 Direct 配置；Gatekeeper
+///   `resume` 内部再次校验 `entry.configuration.completionsURL` 与 task URL 相等。
+///
+/// 2026-10-17 修订（复审问题修复）：
+/// - 所有权：`inFlight` 集合保证同一 stamp 同时只有一个 send 在途。重复调用在任何
+///   await 之前（actor 隔离保证检查 + 插入原子）直接抛 `.requestRevoked`，不结算
+///   gate、不触碰 delegate，因此永远不会移除首个调用的 gate 登记，delegate 的
+///   per-stamp 槽位也不可能冲突。只有所有者才在早退路径上结算 gate。
+/// - Swift Task 取消经 `withTaskCancellationHandler` 立即取消物理 task 并结算。
+/// - 物理时限：不设自定义 timer。`request.timeoutInterval = min(剩余窗口, 750ms)`
+///   只是物理上界（≤ 750ms，且在 resume 前按注入时钟读取剩余窗口，故可能比真实
+///   剩余略长）；正确性由 Gatekeeper `resume` / `complete` 对逻辑 deadline 的再校验
+///   保证——越过 deadline 的结果一律 `.requestRevoked`，永不交付。
+/// - actor `deinit` 调用 `session.invalidateAndCancel()`，打破 session → delegate
+///   强引用并取消残留 task。
+public actor CloudL2Transport {
 
-// MARK: - 闸门
+    public nonisolated static let maxBytes = 65_536
+    nonisolated static let maxPhysicalTimeoutMs: UInt64 = 750
 
-/// Track B 最终同步闸门：9 项重检（secure/target/activation/generation/config/consent/endpoint/token/evidence）
-/// 全部在 MainActor 同步段内完成，与 ``task.resume()`` 紧邻；无 await 窗口。
-@MainActor
-public final class CloudL2SendGate {
-    public struct Snapshot: Sendable, Equatable {
-        public let nowMs: UInt64
-        public let sessionIdentity: UInt64
-        public let generation: UInt64
-        public let configRevision: UInt64
-        public let consentRevision: UInt64
-        public let endpointRevision: UInt64
-        public let originRevision: UInt64
-        public let activated: Bool
-        public let targetConfigured: Bool
-        public let secureInputActive: Bool
-
-        public init(nowMs: UInt64, sessionIdentity: UInt64, generation: UInt64,
-                    configRevision: UInt64, consentRevision: UInt64, endpointRevision: UInt64,
-                    originRevision: UInt64, activated: Bool, targetConfigured: Bool,
-                    secureInputActive: Bool) {
-            self.nowMs = nowMs
-            self.sessionIdentity = sessionIdentity
-            self.generation = generation
-            self.configRevision = configRevision
-            self.consentRevision = consentRevision
-            self.endpointRevision = endpointRevision
-            self.originRevision = originRevision
-            self.activated = activated
-            self.targetConfigured = targetConfigured
-            self.secureInputActive = secureInputActive
-        }
-    }
-
-    private struct Entry {
-        let snapshot: Snapshot
-    }
-
-    /// AIRequestStamp 不是 Hashable；用 handle_epoch 作 key；碰撞由上层 dispatcher 保证。
-    private struct StampKey: Hashable {
-        let handleEpoch: UInt64
-        init(_ stamp: AIRequestStamp) { self.handleEpoch = stamp.handle_epoch }
-    }
-
-    private func key(_ stamp: AIRequestStamp) -> StampKey { StampKey(stamp) }
-
-    /// 登记中的请求；保留直到 ``complete(stamp:)`` 显式清账，让 ``wasRevoked`` 长期可查。
-    private var pending: [StampKey: Entry] = [:]
-    /// 已登记但被撤销的 stamp；late callback 凭此在 ``wasRevoked`` 仍为 ``true`` 时丢弃。
-    private var revoked: Set<StampKey> = []
-    private var current: Snapshot
-    private let allowedHosts: Set<String>
-    private let allowProductionEvidence: Bool
-
-    public init(initial: Snapshot, allowedHosts: Set<String>, allowProductionEvidence: Bool = false) {
-        self.current = initial
-        self.allowedHosts = allowedHosts
-        self.allowProductionEvidence = allowProductionEvidence
-    }
-
-    public func updateCurrent(_ snapshot: Snapshot) {
-        current = snapshot
-    }
-
-    public var currentSnapshot: Snapshot { current }
-
-    public var allowProduction: Bool { allowProductionEvidence }
-
-    public var hosts: Set<String> { allowedHosts }
-
-    /// 登记一次待发送请求；调用方拿到 entry 后必须立即构造 task 并调用 ``resume(_:stamp:consentRevision:)``。
-    /// 两次调用之间任何 ``updateCurrent`` 都会使 ``resume`` 重检失败。
-    public func register(stamp: AIRequestStamp) -> Bool {
-        let k = key(stamp)
-        if pending[k] != nil { return false }
-        pending[k] = Entry(snapshot: current)
-        return true
-    }
-
-    /// 同步段最后一轮重检 + resume/cancel。
-    /// 登记项保留在 ``pending`` 中，由 ``complete(stamp:)`` 清账，确保 late callback 仍能查询 ``wasRevoked``。
-    /// 返回 ``ResumeOutcome``：``.allowed`` 表示已 ``task.resume()``；其余表示拒。
-    public enum ResumeOutcome: Equatable, Sendable {
-        case allowed
-        case revoked
-        case stale(CloudL2GateFailure)
-        case denied(CloudL2GateFailure)
-        case unknown
-    }
-
-    public func resume(_ task: URLSessionDataTask, stamp: AIRequestStamp, consentRevision: UInt64) -> ResumeOutcome {
-        let k = key(stamp)
-        guard let entry = pending[k] else { return .unknown }
-        if revoked.contains(k) {
-            task.cancel()
-            return .revoked
-        }
-        if let reason = recheck(entry: entry, consentRevision: consentRevision) {
-            task.cancel()
-            return .stale(reason)
-        }
-        task.resume()
-        return .allowed
-    }
-
-    /// 主动撤销登记中的请求；resume 路径上已 ``task.resume()`` 的请求也由 ``wasRevoked`` 长期标记，
-    /// 迟到回调据此丢弃。
-    public func revoke(stamp: AIRequestStamp) {
-        let k = key(stamp)
-        if pending[k] != nil {
-            revoked.insert(k)
-        }
-    }
-
-    /// 撤销所有登记中的请求（安全输入触发、配置回退、应用退出）。
-    public func revokeAll() {
-        for k in pending.keys { revoked.insert(k) }
-    }
-
-    /// 响应已落定（成功 / 错误 / 取消）后由调用方清账。
-    public func complete(stamp: AIRequestStamp) {
-        let k = key(stamp)
-        pending.removeValue(forKey: k)
-        revoked.remove(k)
-    }
-
-    public func isPending(_ stamp: AIRequestStamp) -> Bool { pending[key(stamp)] != nil }
-
-    public func wasRevoked(_ stamp: AIRequestStamp) -> Bool { revoked.contains(key(stamp)) }
-
-    public func pendingCount() -> Int { pending.count }
-
-    private func recheck(entry: Entry, consentRevision: UInt64) -> CloudL2GateFailure? {
-        let s = entry.snapshot
-        // 9 项同步重检：secure/target/activation/generation/config/consent/endpoint/token/evidence
-        // 顺序：先检查「当下宿主状态」（secure input / target / activation），它们是
-        // 请求登记后才可能发生变化的信号；再检查「请求级身份」（session/generation/config/
-        // consent/endpoint），它们在 register 与 resume 之间不应被改动。
-        if current.secureInputActive { return .secureInputActive }
-        if !current.targetConfigured { return .targetUnconfigured }
-        if !current.activated { return .notActivated }
-        if s.sessionIdentity != current.sessionIdentity { return .sessionStale }
-        if s.generation != current.generation { return .generationStale }
-        if s.configRevision != current.configRevision { return .configStale }
-        if s.consentRevision != consentRevision { return .consentStale }
-        if s.consentRevision != current.consentRevision { return .consentStale }
-        if s.endpointRevision != current.endpointRevision { return .endpointStale }
-        // evidence：生产默认 deny。无正式服务端证据链即拒，绝不靠任意 Bool / 非空注册表放行。
-        if !allowProductionEvidence { return .evidenceMissing }
-        return nil
-    }
-}
-
-// MARK: - 传输
-
-@MainActor
-public final class CloudL2Transport {
-    public nonisolated static let maxPayloadBytes: Int = 64 * 1024
-    public nonisolated static let responseHardLimit: Int = 64 * 1024
-    public nonisolated static let defaultAllowedHosts: Set<String> = ["api.wokey.ai"]
-    public nonisolated static let resourceTimeout: TimeInterval = 30
-
-    private let credentials: any CloudL2CredentialProvider
-    private let gate: CloudL2SendGate
+    private let gatekeeper: CloudL2Gatekeeper
+    private let delegate = Delegate()
     private let session: URLSession
-    private let delegate: CloudL2Delegate
-    private let timeout: TimeInterval
+    /// 当前在途 send 拥有的 stamp；只在 actor 隔离内读写。
+    private var inFlight: Set<AIRequestStamp> = []
 
-    public init(credentials: any CloudL2CredentialProvider, gate: CloudL2SendGate,
-                allowedHosts: Set<String> = CloudL2Transport.defaultAllowedHosts,
-                timeout: TimeInterval = CloudL2Transport.resourceTimeout,
-                configuration: URLSessionConfiguration? = nil) {
-        self.credentials = credentials
-        self.gate = gate
-        self.timeout = timeout
-        let delegate = CloudL2Delegate(maxBytes: Self.responseHardLimit)
-        self.delegate = delegate
-        let config = configuration ?? CloudL2Transport.hardenedConfiguration(timeout: timeout)
-        self.session = URLSession(configuration: config, delegate: delegate,
-                                  delegateQueue: OperationQueue.main)
+    public init(gatekeeper: CloudL2Gatekeeper,
+                configuration: URLSessionConfiguration) {
+        self.gatekeeper = gatekeeper
+        // 即使调用方注入 configuration，也只取副本并强制 ephemeral 语义，
+        // 不得恢复 cookie / cache / credential storage。`protocolClasses`
+        // 保留为测试桩注入点。
+        let hardened = (configuration.copy() as? URLSessionConfiguration)
+            ?? URLSessionConfiguration.ephemeral
+        hardened.httpCookieAcceptPolicy = .never
+        hardened.httpShouldSetCookies = false
+        hardened.httpCookieStorage = nil
+        hardened.urlCredentialStorage = nil
+        hardened.urlCache = nil
+        hardened.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let cap = TimeInterval(Self.maxPhysicalTimeoutMs) / 1_000.0
+        hardened.timeoutIntervalForRequest = min(hardened.timeoutIntervalForRequest, cap)
+        hardened.timeoutIntervalForResource = min(hardened.timeoutIntervalForResource, cap)
+        self.session = URLSession(configuration: hardened, delegate: delegate, delegateQueue: nil)
     }
 
     deinit {
+        // 打破 URLSession 对 delegate 的强引用，并取消任何残留 task。
         session.invalidateAndCancel()
     }
 
-    public nonisolated static func hardenedConfiguration(timeout: TimeInterval) -> URLSessionConfiguration {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpCookieAcceptPolicy = .never
-        configuration.httpShouldSetCookies = false
-        configuration.httpCookieStorage = nil
-        configuration.urlCache = nil
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.timeoutIntervalForResource = timeout
-        configuration.timeoutIntervalForRequest = timeout
-        return configuration
+    /// 测试钩子：暴露 delegate 以便以弱引用验证 deinit 后 session 释放 delegate。
+    nonisolated var sessionDelegateForTesting: AnyObject { delegate }
+
+    /// 发送一次 云端 L2 直接请求。同步窗口内的最终放行由 Gatekeeper 裁决；任何早退都只
+    /// 结算本调用拥有的 stamp。
+    public func send(stamp: AIRequestStamp, body: Data, apiKey: String) async throws -> Data {
+        // 所有权检查必须在任何 await 之前：重复调用不结算 gate、不触碰 delegate。
+        guard inFlight.insert(stamp).inserted else {
+            throw CloudL2TransportError.requestRevoked
+        }
+        defer { inFlight.remove(stamp) }
+        let request = try await prepare(stamp: stamp, body: body, apiKey: apiKey)
+        let task = session.dataTask(with: request)
+        guard delegate.register(stamp: stamp, task: task) else {
+            // 有 inFlight 所有权时不应发生；仍按 fail-closed 处理（本调用拥有 stamp）。
+            task.cancel()
+            try await fail(stamp, .requestRevoked)
+        }
+        // 真实 URL 校验 + 绑定 + resume 在 Gatekeeper 同一同步方法内完成。
+        let admitted = await gatekeeper.resume(task: task, stamp: stamp)
+        if !admitted {
+            task.cancel()
+            delegate.finish(stamp: stamp, result: .failure(.requestRevoked))
+        }
+        let result = await delegate.awaitResult(stamp: stamp)
+        return try await settle(stamp: stamp, result: result)
     }
 
-    public func send(_ body: CloudL2HTTPBody, stamp: AIRequestStamp) async throws -> Data {
-        try preflight(body)
-        let snapshot = gate.currentSnapshot
-        // 1) 拿短期 token；正式 token exchange 是外部交付，production provider 默认拒绝。
-        let token: CloudL2SessionToken
-        do {
-            token = try await credentials.sessionToken(originRevision: snapshot.originRevision,
-                                                       nowMs: snapshot.nowMs)
-        } catch {
-            throw CloudL2TransportError.productionDenied
+    public func cancel(stamp: AIRequestStamp) async {
+        await gatekeeper.cancel(stamp)
+        delegate.finish(stamp: stamp, result: .failure(.cancelled))
+    }
+
+    // MARK: - 私有步骤
+
+    /// 异步准备：校验输入、取登记快照与剩余窗口，构造请求。任何失败都先结算
+    /// gate（本调用已是所有者）再抛出。最后一次 `Task.isCancelled` 检查紧挨在
+    /// `remainingWindowMs` hop 之后、`resume` 之前。
+    private func prepare(stamp: AIRequestStamp, body: Data,
+                         apiKey: String) async throws -> URLRequest {
+        if Task.isCancelled { try await fail(stamp, .cancelled) }
+        if body.isEmpty { try await fail(stamp, .emptyBody) }
+        if body.count > Self.maxBytes { try await fail(stamp, .bodyTooLarge) }
+        if apiKey.isEmpty { try await fail(stamp, .emptyAPIKey) }
+        guard let directConfig = await gatekeeper.configuration(for: stamp) else {
+            try await fail(stamp, .gateClosed)
         }
-        // 先查 lifetime（>300s 即拒），再查 isValid（>now、issued ≤ now 等）。
-        let lifetime = token.expiresAtMs >= token.issuedAtMs ? token.expiresAtMs - token.issuedAtMs : 0
-        guard lifetime <= CloudL2SessionToken.maxLifetimeMs else {
-            throw CloudL2TransportError.tokenLifetimeExceeded
+        if Task.isCancelled { try await fail(stamp, .cancelled) }
+        guard let remainingMs = await gatekeeper.remainingWindowMs(for: stamp) else {
+            try await fail(stamp, .gateClosed)
         }
-        guard token.isValid(nowMs: snapshot.nowMs) else {
-            throw CloudL2TransportError.tokenInvalid
-        }
-        guard token.originRevision == snapshot.originRevision else {
-            throw CloudL2TransportError.tokenOriginMismatch
-        }
-        // 2) 同步重检 session/generation；任一变化即丢，报准确原因。
-        let postSnapshot = gate.currentSnapshot
-        if postSnapshot.sessionIdentity != snapshot.sessionIdentity {
-            throw CloudL2TransportError.gateClosed(.sessionStale)
-        }
-        if postSnapshot.generation != snapshot.generation {
-            throw CloudL2TransportError.gateClosed(.generationStale)
-        }
-        if postSnapshot.configRevision != snapshot.configRevision {
-            throw CloudL2TransportError.gateClosed(.configStale)
-        }
-        if postSnapshot.consentRevision != snapshot.consentRevision {
-            throw CloudL2TransportError.gateClosed(.consentStale)
-        }
-        if postSnapshot.endpointRevision != snapshot.endpointRevision {
-            throw CloudL2TransportError.gateClosed(.endpointStale)
-        }
-        if postSnapshot.originRevision != snapshot.originRevision {
-            throw CloudL2TransportError.gateClosed(.sessionStale)
-        }
-        // 3) 登记 + 构造 request。
-        guard gate.register(stamp: stamp) else {
-            throw CloudL2TransportError.requestRevoked
-        }
-        let request = makeRequest(body: body, token: token)
-        let task = session.dataTask(with: request)
-        // 4) 最终同步闸门：与 task.resume() 同段，中间无 await。
-        switch gate.resume(task, stamp: stamp, consentRevision: snapshot.consentRevision) {
-        case .allowed: break
-        case .revoked, .unknown:
-            throw CloudL2TransportError.requestRevoked
-        case .stale(let reason), .denied(let reason):
-            throw CloudL2TransportError.gateClosed(reason)
-        }
-        // 5) 等响应；late callback 由 delegate 按 stamp 丢弃。
-        do {
-            let data = try await delegate.awaitResponse(task: task, stamp: stamp, gate: gate, timeout: timeout)
-            gate.complete(stamp: stamp)
+        if Task.isCancelled { try await fail(stamp, .cancelled) }
+        // 物理上界 ≤ 750ms；逻辑 deadline 由 Gatekeeper resume / complete 再校验。
+        let timeoutMs = min(remainingMs, Self.maxPhysicalTimeoutMs)
+        var request = URLRequest(url: directConfig.completionsURL)
+        request.httpMethod = "POST"
+        request.timeoutInterval = TimeInterval(timeoutMs) / 1_000.0
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.httpBody = body
+        return request
+    }
+
+    /// 终结：无论成功失败都经 Gatekeeper `complete` 结算；逻辑 deadline 已过或
+    /// 登记已撤销时成功数据也不交付。
+    private func settle(stamp: AIRequestStamp,
+                        result: Result<Data, CloudL2TransportError>) async throws -> Data {
+        switch result {
+        case .success(let data):
+            guard await gatekeeper.complete(stamp) else {
+                throw CloudL2TransportError.requestRevoked
+            }
             return data
-        } catch {
-            gate.complete(stamp: stamp)
+        case .failure(let error):
+            _ = await gatekeeper.complete(stamp)
             throw error
         }
     }
 
-    private func preflight(_ body: CloudL2HTTPBody) throws {
-        guard let host = body.endpoint.host?.lowercased(), !host.isEmpty,
-              gate.hosts.contains(host) else {
-            throw CloudL2TransportError.hostNotAllowed(body.endpoint.host ?? "")
-        }
-        guard body.endpoint.scheme?.lowercased() == "https" else {
-            throw CloudL2TransportError.endpointInvalid
-        }
-        guard !body.operation.isEmpty else { throw CloudL2TransportError.endpointInvalid }
-        guard !body.keyRedaction.redacted.isEmpty else { throw CloudL2TransportError.emptyKey }
-        guard !body.keyRedaction.wasChanged else { throw CloudL2TransportError.redactedChanged }
-        for cand in body.candidateRedactions {
-            guard !cand.redacted.isEmpty else { throw CloudL2TransportError.emptyKey }
-            guard !cand.wasChanged else { throw CloudL2TransportError.redactedChanged }
-            guard cand.redacted.utf8.count <= CloudL2Limit.maxCandidateTextUTF8 else {
-                throw CloudL2TransportError.payloadOversized
-            }
-        }
-        for seg in body.contextRedactions {
-            guard seg.redacted.utf8.count <= CloudL2Limit.maxContextSegmentUTF8 else {
-                throw CloudL2TransportError.payloadOversized
-            }
-        }
-        if body.keyRedaction.redacted.utf8.count > CloudL2Limit.maxKeyUTF8 {
-            throw CloudL2TransportError.payloadOversized
-        }
-        if body.contextRedactions.count > CloudL2Limit.maxContextSegments {
-            throw CloudL2TransportError.payloadOversized
-        }
-        if body.registry.count > UInt32(CloudL2Limit.maxCandidates) {
-            throw CloudL2TransportError.payloadOversized
-        }
-        guard !body.payload.isEmpty else { throw CloudL2TransportError.payloadEmpty }
-        guard body.payload.count <= Self.maxPayloadBytes else { throw CloudL2TransportError.payloadOversized }
-        if let model = body.modelIdentity {
-            for s in [model.providerRevision, model.modelRevision, model.promptRevision] {
-                guard s.utf8.count <= Int(CloudL2WireLimit.maxModelIdentityBytes) else {
-                    throw CloudL2TransportError.modelIdentityOversized
-                }
-            }
-        }
-    }
-
-    private func makeRequest(body: CloudL2HTTPBody, token: CloudL2SessionToken) -> URLRequest {
-        var request = URLRequest(url: body.endpoint)
-        request.httpMethod = "POST"
-        request.timeoutInterval = timeout
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(token.value)", forHTTPHeaderField: "Authorization")
-        request.setValue(String(body.schema), forHTTPHeaderField: "X-Lingxi-Schema")
-        request.setValue(body.operation, forHTTPHeaderField: "X-Lingxi-Operation")
-        request.httpBody = body.payload
-        return request
+    /// 早退：结算本调用拥有的 gate 登记后抛出。
+    private func fail(_ stamp: AIRequestStamp,
+                      _ error: CloudL2TransportError) async throws -> Never {
+        _ = await gatekeeper.complete(stamp)
+        throw error
     }
 }
 
-// MARK: - Delegate 与 late callback 丢弃
+// MARK: - URLSession 委托
 
-@MainActor
-private final class CloudL2Delegate: NSObject, @preconcurrency URLSessionDataDelegate, @preconcurrency URLSessionTaskDelegate {
-    private struct Pending {
+/// 线程模型：URLSession 委托回调线程不确定。全部可变状态收拢在
+/// `OSAllocatedUnfairLock<State>` 中，continuation 一律在锁外 resume；
+/// `finish` 只在 pending 仍存在时生效，保证每个请求恰好结算一次，
+/// 迟到 / 重复 / 乱序回调一律丢弃。
+private final class Delegate: NSObject, URLSessionDataDelegate, Sendable {
+
+    typealias Outcome = Result<Data, CloudL2TransportError>
+
+    private struct Pending: Sendable {
+        let task: URLSessionDataTask
         var data = Data()
-        var response: URLResponse?
-        var oversize = false
-        var cancelled = false
-        var continuation: CheckedContinuation<Data, Error>?
+        var responseHandled = false
+        var continuation: CheckedContinuation<Outcome, Never>?
     }
 
-    private let maxBytes: Int
-    private var pending: [Int: Pending] = [:]
+    private struct State: Sendable {
+        var pendings: [AIRequestStamp: Pending] = [:]
+        var stampsByTaskID: [Int: AIRequestStamp] = [:]
+        var earlyResults: [AIRequestStamp: Outcome] = [:]
+    }
 
-    init(maxBytes: Int) { self.maxBytes = maxBytes }
+    private let state = OSAllocatedUnfairLock(initialState: State())
 
-    func awaitResponse(task: URLSessionDataTask, stamp: AIRequestStamp,
-                       gate: CloudL2SendGate, timeout: TimeInterval) async throws -> Data {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
-            pending[task.taskIdentifier] = Pending(continuation: continuation)
-            // late revocation：闸门一旦撤销该 stamp（即便 task.resume() 已发）即丢。
-            Task { @MainActor [weak self] in
-                while !Task.isCancelled {
-                    if gate.wasRevoked(stamp) {
-                        self?.markCancelled(taskIdentifier: task.taskIdentifier)
-                        task.cancel()
-                        return
+    /// 注册一个 pending。返回 `false` 表示同 stamp 已在 pendings 中（拒绝覆盖）。
+    func register(stamp: AIRequestStamp, task: URLSessionDataTask) -> Bool {
+        state.withLock { state in
+            if state.pendings[stamp] != nil { return false }
+            state.pendings[stamp] = Pending(task: task)
+            state.stampsByTaskID[task.taskIdentifier] = stamp
+            return true
+        }
+    }
+
+    func finish(stamp: AIRequestStamp, result: Outcome) {
+        let continuation = state.withLock { state -> CheckedContinuation<Outcome, Never>? in
+            guard let pending = state.pendings.removeValue(forKey: stamp) else { return nil }
+            state.stampsByTaskID.removeValue(forKey: pending.task.taskIdentifier)
+            if let continuation = pending.continuation { return continuation }
+            state.earlyResults[stamp] = result
+            return nil
+        }
+        continuation?.resume(returning: result)
+    }
+
+    /// 等待结果；Swift Task 被取消时立即取消物理 task 并以 `.cancelled` 结算
+    /// （`finish` 的恰好一次语义保证与迟到回调不冲突）。
+    func awaitResult(stamp: AIRequestStamp) async -> Outcome {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let immediate = state.withLock { state -> Outcome? in
+                    if let early = state.earlyResults.removeValue(forKey: stamp) { return early }
+                    guard var pending = state.pendings[stamp] else {
+                        // 未注册即被终结（如 resume 前取消）；不悬挂。
+                        return .failure(.requestRevoked)
                     }
-                    try? await Task.sleep(nanoseconds: 5_000_000)
+                    pending.continuation = continuation
+                    state.pendings[stamp] = pending
+                    return nil
                 }
+                if let immediate { continuation.resume(returning: immediate) }
             }
+        } onCancel: {
+            let task = state.withLock { $0.pendings[stamp]?.task }
+            task?.cancel()
+            finish(stamp: stamp, result: .failure(.cancelled))
         }
     }
 
-    private func markCancelled(taskIdentifier: Int) {
-        if var p = pending[taskIdentifier] {
-            p.cancelled = true
-            pending[taskIdentifier] = p
-        }
+    private func stamp(for task: URLSessionTask) -> AIRequestStamp? {
+        state.withLock { $0.stampsByTaskID[task.taskIdentifier] }
     }
 
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
-                   didReceive response: URLResponse,
-                   completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        guard var state = pending[dataTask.taskIdentifier] else {
-            completionHandler(.cancel)
-            return
+    // MARK: URLSessionDataDelegate
+
+    func urlSession(_: URLSession, dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        let decision = state.withLock { state -> (AIRequestStamp?, CloudL2TransportError?) in
+            // 已终结或未知 task：拒绝继续。
+            guard let stamp = state.stampsByTaskID[dataTask.taskIdentifier],
+                  var pending = state.pendings[stamp] else { return (nil, .invalidResponse) }
+            if pending.responseHandled { return (nil, .invalidResponse) }
+            pending.responseHandled = true
+            state.pendings[stamp] = pending
+            return (stamp, Self.classify(response))
         }
-        // 3xx 重定向全拒：willPerformHTTPRedirection 不一定被调用（如 URLProtocol 已 finishLoading），
-        // 此处直接当 redirectRejected 处理。
-        if let http = response as? HTTPURLResponse, (300..<400).contains(http.statusCode) {
-            finish(task: dataTask, error: CloudL2TransportError.redirectRejected)
-            completionHandler(.cancel)
-            return
+        if let stamp = decision.0, let error = decision.1 {
+            finish(stamp: stamp, result: .failure(error))
         }
-        if let http = response as? HTTPURLResponse, (http.statusCode >= 400) {
-            state.response = response
-            pending[dataTask.taskIdentifier] = state
-            let code = http.statusCode
-            finish(task: dataTask, error: CloudL2TransportError.httpStatus(code))
-            completionHandler(.cancel)
-            return
-        }
-        if response.expectedContentLength > Int64(maxBytes) {
-            state.oversize = true
-            pending[dataTask.taskIdentifier] = state
-            finish(task: dataTask, error: CloudL2TransportError.responseOversized)
-            completionHandler(.cancel)
-            return
-        }
-        state.response = response
-        pending[dataTask.taskIdentifier] = state
-        completionHandler(.allow)
+        completionHandler(decision.1 == nil ? .allow : .cancel)
     }
 
-    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard var state = pending[dataTask.taskIdentifier] else { return }
-        if state.data.count + data.count > maxBytes {
-            state.oversize = true
-            pending[dataTask.taskIdentifier] = state
+    /// 响应头分类：nil 表示放行。
+    private static func classify(_ response: URLResponse) -> CloudL2TransportError? {
+        guard let http = response as? HTTPURLResponse else { return .invalidResponse }
+        if (300...399).contains(http.statusCode) { return .redirectRejected }
+        if !(200...299).contains(http.statusCode) { return .httpStatus(http.statusCode) }
+        if response.expectedContentLength > Int64(CloudL2Transport.maxBytes) {
+            return .responseOversized
+        }
+        return nil
+    }
+
+    func urlSession(_: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let oversized = state.withLock { state -> AIRequestStamp? in
+            guard let stamp = state.stampsByTaskID[dataTask.taskIdentifier],
+                  var pending = state.pendings[stamp] else { return nil }
+            // pre-append 边界检查：append 前先比较当前 + 新增 vs maxBytes。
+            if pending.data.count + data.count > CloudL2Transport.maxBytes { return stamp }
+            pending.data.append(data)
+            state.pendings[stamp] = pending
+            return nil
+        }
+        if let stamp = oversized {
             dataTask.cancel()
-            finish(task: dataTask, error: CloudL2TransportError.responseOversized)
-            return
+            finish(stamp: stamp, result: .failure(.responseOversized))
         }
-        state.data.append(data)
-        pending[dataTask.taskIdentifier] = state
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                   didCompleteWithError error: Error?) {
-        guard let state = pending.removeValue(forKey: task.taskIdentifier) else { return }
-        if state.cancelled {
-            state.continuation?.resume(throwing: CloudL2TransportError.requestRevoked)
-            return
+    func urlSession(_: URLSession, task: URLSessionTask,
+                    didCompleteWithError error: (any Error)?) {
+        let target = state.withLock { state -> (AIRequestStamp, Data)? in
+            guard let stamp = state.stampsByTaskID[task.taskIdentifier],
+                  let pending = state.pendings[stamp] else { return nil }
+            return (stamp, pending.data)
         }
-        if state.oversize {
-            state.continuation?.resume(throwing: CloudL2TransportError.responseOversized)
-            return
-        }
-        if let error {
-            let nsError = error as NSError
-            if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled {
-                state.continuation?.resume(throwing: CloudL2TransportError.transportCancelled)
-                return
-            }
-            if nsError.code == NSURLErrorTimedOut {
-                state.continuation?.resume(throwing: CloudL2TransportError.transportTimedOut)
-                return
-            }
-            state.continuation?.resume(throwing: CloudL2TransportError.invalidResponse)
-            return
-        }
-        guard let http = state.response as? HTTPURLResponse else {
-            state.continuation?.resume(throwing: CloudL2TransportError.invalidResponse)
-            return
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            state.continuation?.resume(throwing: CloudL2TransportError.httpStatus(http.statusCode))
-            return
-        }
-        state.continuation?.resume(returning: state.data)
+        guard let (stamp, data) = target else { return }
+        finish(stamp: stamp, result: error.map { .failure(Self.map($0)) } ?? .success(data))
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                   willPerformHTTPRedirection response: HTTPURLResponse,
-                   newRequest request: URLRequest,
-                   completionHandler: @escaping (URLRequest?) -> Void) {
+    func urlSession(_: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection _: HTTPURLResponse,
+                    newRequest _: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        // 任何重定向一律拒绝（防御层；3xx 同时也在 didReceive response 拒绝）。
+        if let stamp = stamp(for: task) {
+            finish(stamp: stamp, result: .failure(.redirectRejected))
+        }
         completionHandler(nil)
-        finish(task: task, error: CloudL2TransportError.redirectRejected)
     }
 
-    private func finish(task: URLSessionTask, error: Error) {
-        guard let state = pending.removeValue(forKey: task.taskIdentifier) else { return }
-        state.continuation?.resume(throwing: error)
+    func urlSession(_: URLSession, task: URLSessionTask,
+                    didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        // 允许标准 HTTPS 服务器信任验证（证书验证），拒绝其他认证挑战（如 HTTP Basic Auth）。
+        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust {
+            // 标准 HTTPS 证书验证：使用默认处理（系统验证证书链）
+            completionHandler(.performDefaultHandling, nil)
+        } else {
+            // 其他认证挑战（HTTP Basic Auth、客户端证书等）：拒绝
+            if let stamp = stamp(for: task) {
+                finish(stamp: stamp, result: .failure(.authenticationRejected))
+            }
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        }
+    }
+
+    private static func map(_ error: any Error) -> CloudL2TransportError {
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain {
+            switch nsError.code {
+            case NSURLErrorCancelled: return .cancelled
+            case NSURLErrorTimedOut: return .timeout
+            default: break
+            }
+        }
+        return .transport
     }
 }

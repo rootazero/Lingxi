@@ -7,9 +7,9 @@ import Foundation
 //  - 0 基索引；id = `UInt16` 范围 `0..<414`，越界返回 nil。
 //  - 不暴露 `(text, id)` 元组；只暴露 `entries: [String]` 数组本身，便于 Swift 严格下标访问。
 //  - L2 Direct 服务端只能传「规范无调拼音」；本表负责把规范字符串映射为内部 `UInt16`，
-//    任何越界/非法读音由 ``CloudL2DirectCodec`` 端到端拒绝。
+//    任何越界/非法读音由 ``CloudL2Codec`` 端到端拒绝。
 
-public enum CloudL2DirectPinyinTable {
+public enum CloudL2PinyinTable {
 
     /// 与 Rust `core/crates/pinyin/src/syllable.rs::SYLLABLES` 同步；运行时不读 Rust 源；0 基 id。
     static let raw: [String] = [

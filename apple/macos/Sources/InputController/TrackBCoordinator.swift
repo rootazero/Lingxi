@@ -19,7 +19,7 @@ public struct TrackBProviderPort: Sendable {
     /// Direct 同步准入：`(stamp, 冻结 requestConfig, deadlineMs)`；返回 `false` 时协调器不派发。
     public typealias Admit = @MainActor @Sendable (AIRequestStamp, L2RequestConfigV2, UInt64) -> Bool
     /// Direct 事实镜像刷新：`(facts, 已校验 Direct 配置)`；生产实现为 `gate.update`。
-    public typealias UpdateFacts = @MainActor @Sendable (CloudL2DirectFacts, CloudL2DirectConfiguration?) -> Void
+    public typealias UpdateFacts = @MainActor @Sendable (CloudL2Facts, CloudL2Configuration?) -> Void
 
     public let rank: @MainActor @Sendable (OwnedRankRequestV2) -> Void
     public let continuation: @MainActor @Sendable (OwnedContinuationRequestV2) -> Void
@@ -64,7 +64,7 @@ public struct TrackBProviderPort: Sendable {
     /// 由 gate 取消），再排队异步 dispatcher 清账。Task 继承 MainActor，不是 detached。
     @MainActor
     public static func dispatching(_ dispatcher: AIProviderDispatcher,
-                                   gate: CloudL2DirectGatekeeper) -> TrackBProviderPort {
+                                   gate: CloudL2Gatekeeper) -> TrackBProviderPort {
         TrackBProviderPort(
             rank: { request in Task { await dispatcher.submitRankV2(request) } },
             continuation: { request in Task { await dispatcher.submitContinuationV2(request) } },
@@ -224,7 +224,7 @@ public final class TrackBCoordinator {
     /// 本 generation 内可信同步 request effect 镜像的 context/candidate revision；advance 时归零。
     var directTrustedRevisions: (context: UInt64, candidate: UInt64) = (0, 0)
     /// 最近一次推给 gate 的事实；相同则不重复 update（gate.update 必然 invalidateAll）。
-    var directPublished: (facts: CloudL2DirectFacts, configuration: CloudL2DirectConfiguration?)?
+    var directPublished: (facts: CloudL2Facts, configuration: CloudL2Configuration?)?
     /// 每次写入策略镜像递增；异步回传令牌含此值，撤销/改配置后旧回传必然失配。
     var directPolicyEpoch: UInt64 = 0
 

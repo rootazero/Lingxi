@@ -4,7 +4,7 @@ import HostSupport
 import os.log
 import os
 
-// MARK: - CloudL2DirectFacts
+// MARK: - CloudL2Facts
 
 /// 云端 L2 直接接入门的冻结事实快照（Task 2 / plan 2026-10-17-cloud-l2-direct Task 2）。
 /// 由宿主在主 actor 上构造并一次性注入；内部独立保存 consent revision、
@@ -12,7 +12,7 @@ import os
 ///
 /// 2026-10-17 修订：增加 `Equatable` 便于 plan §2 / review 明确"事实/配置变化失效旧条目"
 /// 时做精确比较，避免依赖弱 revision shortcut。
-public struct CloudL2DirectFacts: Equatable, Sendable {
+public struct CloudL2Facts: Equatable, Sendable {
     public var handleEpoch: UInt64
     public var sessionID: UInt64
     public var activationToken: UInt64
@@ -65,7 +65,7 @@ public struct CloudL2DirectFacts: Equatable, Sendable {
     }
 }
 
-// MARK: - CloudL2DirectGatekeeper
+// MARK: - CloudL2Gatekeeper
 
 /// 云端 L2 直接接入请求生命周期门：同步准入与仲裁（不含 Keychain / JSON / 脱敏，那些属于
 /// actor 异步准备）。真实 URL 校验、task 绑定与 `resume()` 在同一个同步方法内完成，
@@ -77,11 +77,11 @@ public struct CloudL2DirectFacts: Equatable, Sendable {
 /// - 防重放以"每个 handle_epoch 下 request_id 单调高水位"为依据；不依赖有界 tombstone
 ///   环（16 窗口），旧 stamp 在其 request_id 仍 ≤ 已观察到的最高终结 request_id 时
 ///   永不复活。handle_epoch 切换（IME 重启）独立保存各自高水位，互不污染。
-/// - 登记 Entry 完整冻结 `L2RequestConfigV2`（config 身份）与 `CloudL2DirectConfiguration`
+/// - 登记 Entry 完整冻结 `L2RequestConfigV2`（config 身份）与 `CloudL2Configuration`
 ///   （endpoint / model / epoch）；`configuration(for:)` / `resume` / `complete` 全部
 ///   只取并核对登记时快照；同 stamp 改 config / 改 endpoint / 改 model 不放行。
 @MainActor
-public final class CloudL2DirectGatekeeper {
+public final class CloudL2Gatekeeper {
 
     /// 与 spec / plan 一致的精确字段范围。
     public nonisolated static let requiredScope = "cloud-l2-direct-v1:composition.keys,composition.candidates,context"
@@ -92,24 +92,24 @@ public final class CloudL2DirectGatekeeper {
     private struct Entry {
         let stamp: AIRequestStamp
         let config: L2RequestConfigV2
-        let configuration: CloudL2DirectConfiguration
+        let configuration: CloudL2Configuration
         let deadlineMs: UInt64
         var task: URLSessionDataTask?
     }
 
     private let nowMs: @MainActor () -> UInt64
-    private var facts: CloudL2DirectFacts
-    private var configuration: CloudL2DirectConfiguration?
+    private var facts: CloudL2Facts
+    private var configuration: CloudL2Configuration?
     private var entries: [AIRequestStamp: Entry] = [:]
     /// 每个 handle_epoch 下已观察到的最高已终结 request_id。None = 该 handle 尚无终结。
     /// key 数量受 handle_epoch 总数限制（每次 IME 重启推进一次），故有界；切换 handle 时
     /// 不重置旧 handle 的高水位，避免历史终结被新生命周期误判为可复用。
     private var requestIdHighWater: [UInt64: UInt64] = [:]
-    private let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "CloudL2DirectGatekeeper")
+    private let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "CloudL2Gatekeeper")
 
     public init(nowMs: @escaping @MainActor () -> UInt64,
-                initialFacts: CloudL2DirectFacts,
-                initialConfiguration: CloudL2DirectConfiguration?) {
+                initialFacts: CloudL2Facts,
+                initialConfiguration: CloudL2Configuration?) {
         self.nowMs = nowMs
         self.facts = initialFacts
         self.configuration = initialConfiguration
@@ -129,8 +129,8 @@ public final class CloudL2DirectGatekeeper {
     ///   `revalidate` 的登记（其结果本就会被丢弃），仍有效的在途请求保留。
     /// handle_epoch 切换不重置旧 handle 的高水位（旧生命周期终结仍拒绝以同 handle 旧
     /// request_id 复用）。
-    public func update(facts: CloudL2DirectFacts,
-                       configuration: CloudL2DirectConfiguration?) {
+    public func update(facts: CloudL2Facts,
+                       configuration: CloudL2Configuration?) {
         let revisionsOnly = configuration == self.configuration
             && Self.securityFacts(facts) == Self.securityFacts(self.facts)
         self.facts = facts
@@ -139,7 +139,7 @@ public final class CloudL2DirectGatekeeper {
     }
 
     /// 抹掉 context/candidate revision 后的事实：其余字段全部视为必须撤销的变化。
-    private static func securityFacts(_ facts: CloudL2DirectFacts) -> CloudL2DirectFacts {
+    private static func securityFacts(_ facts: CloudL2Facts) -> CloudL2Facts {
         var masked = facts
         masked.contextRevision = 0
         masked.candidateRevision = 0
@@ -228,7 +228,7 @@ public final class CloudL2DirectGatekeeper {
 
     /// Provider actor 异步准备阶段（Keychain / JSON / 脱敏）消费的配置；
     /// 此时仍重检完整门状态与生命周期，过期即拒。不作为最终放行裁决。
-    public func configuration(for stamp: AIRequestStamp) -> CloudL2DirectConfiguration? {
+    public func configuration(for stamp: AIRequestStamp) -> CloudL2Configuration? {
         guard let entry = entries[stamp] else { return nil }
         guard revalidate(entry) else { return nil }
         return entry.configuration
@@ -239,7 +239,7 @@ public final class CloudL2DirectGatekeeper {
     /// 不等视为证据与已登记身份不一致，返回 nil；Provider 在编码前必须通过此门。
     public func configuration(for stamp: AIRequestStamp,
                              matching requestConfig: L2RequestConfigV2)
-        -> CloudL2DirectConfiguration? {
+        -> CloudL2Configuration? {
         guard let entry = entries[stamp] else { return nil }
         guard revalidate(entry) else { return nil }
         guard entry.config == requestConfig else { return nil }

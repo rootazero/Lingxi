@@ -14,11 +14,11 @@ public struct TrackBDirectPolicy: Equatable, Sendable {
     public var origin: String
     public var fieldScope: String
     public var consentGranted: Bool
-    public var configuration: CloudL2DirectConfiguration?
+    public var configuration: CloudL2Configuration?
 
     public init(targetConfigured: Bool, secureInputActive: Bool, aiEnabled: Bool, mode: L2ProviderMode,
                 consentRevision: UInt64, origin: String, fieldScope: String, consentGranted: Bool,
-                configuration: CloudL2DirectConfiguration?) {
+                configuration: CloudL2Configuration?) {
         self.targetConfigured = targetConfigured
         self.secureInputActive = secureInputActive
         self.aiEnabled = aiEnabled
@@ -45,7 +45,7 @@ extension TrackBCoordinator {
     static let directDeadlineWindowMs: UInt64 = 750
 
     /// 最近一次推给 gate 的事实（诊断/测试只读）。
-    public var publishedDirectFacts: CloudL2DirectFacts? { directPublished?.facts }
+    public var publishedDirectFacts: CloudL2Facts? { directPublished?.facts }
 
     /// 当前生命周期身份；未激活为 `nil`。异步回传前捕获，回传时以 ``updateDirectPolicy(_:ifCurrent:)`` 核对。
     public func directLifecycleToken() -> TrackBDirectLifecycleToken? {
@@ -109,13 +109,13 @@ extension TrackBCoordinator {
         refreshDirectFacts()
     }
 
-    private func currentDirectFacts() -> CloudL2DirectFacts {
+    private func currentDirectFacts() -> CloudL2Facts {
         let policy = directPolicy
         let config = currentL2Config
         let complete = host != nil && policy != nil && config != nil
         // 简化：只检查基本完整性
         let consistent = complete
-        return CloudL2DirectFacts(
+        return CloudL2Facts(
             handleEpoch: handleEpoch, sessionID: host?.session ?? 0, activationToken: host?.activation ?? 0,
             clientToken: host?.client ?? 0, generation: generation, inputEpoch: inputEpoch,
             compositionRevision: compositionRevision, contextRevision: directTrustedRevisions.context,

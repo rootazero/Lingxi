@@ -19,20 +19,20 @@ import Foundation
 //    原键必须逐字节等于 witness（禁止互为前缀），编辑使用原始 UTF-8 字节坐标，from/to 为单个小写
 //    a-z 或显式 null（缺字段拒绝该条），按原坐标升序重放必须精确等于 corrected_keys（与 Engine
 //    `correction.rs` 的 replay 同规则）；编辑密度等最终仍由 Engine 证明。
-//  - 读音：`syllables` 是 `[String]` 规范无调拼音，经 ``CloudL2DirectPinyinTable`` 映射为内部 UInt16；
+//  - 读音：`syllables` 是 `[String]` 规范无调拼音，经 ``CloudL2PinyinTable`` 映射为内部 UInt16；
 //    不接受数字 ID 或旧 `[{value:...}]` 形式。
 //  - 本模块不读 Keychain、不发网络、不打日志；凭据绝不进入 configuration / body / URL。
 
 // MARK: - Configuration
 
-public enum CloudL2DirectConfigurationError: Error, Equatable, Sendable {
+public enum CloudL2ConfigurationError: Error, Equatable, Sendable {
     case invalidEndpoint
     case disallowedHost
     case emptyModel
     case invalidEpoch
 }
 
-public struct CloudL2DirectConfiguration: Equatable, Sendable {
+public struct CloudL2Configuration: Equatable, Sendable {
     /// 初版仅允许的主机（spec §3：不扩大主机白名单）。
     public static let allowedHost = "api.wokey.ai"
 
@@ -47,11 +47,11 @@ public struct CloudL2DirectConfiguration: Equatable, Sendable {
               components.scheme?.lowercased() == "https",
               let host = components.host?.lowercased(),
               !host.isEmpty else {
-            throw CloudL2DirectConfigurationError.invalidEndpoint
+            throw CloudL2ConfigurationError.invalidEndpoint
         }
         let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw CloudL2DirectConfigurationError.emptyModel }
-        guard epoch != 0 else { throw CloudL2DirectConfigurationError.invalidEpoch }
+        guard !trimmed.isEmpty else { throw CloudL2ConfigurationError.emptyModel }
+        guard epoch != 0 else { throw CloudL2ConfigurationError.invalidEpoch }
         self.endpoint = url
         self.model = model
         self.epoch = epoch
@@ -85,7 +85,7 @@ public struct CloudL2DirectConfiguration: Equatable, Sendable {
 
 // MARK: - 错误
 
-public enum CloudL2DirectCodecError: Error, Equatable, Sendable {
+public enum CloudL2CodecError: Error, Equatable, Sendable {
     // 请求侧
     case missingWitness
     case emptyWitnessKey
@@ -137,7 +137,7 @@ public enum CloudL2DirectCodecError: Error, Equatable, Sendable {
 
 // MARK: - 限额
 
-private enum CloudL2DirectLimit {
+private enum CloudL2CodecLimit {
     static let maxBodyBytes = 65_536
     static let maxWrapperBytes = 65_536
     static let maxInnerBytes = 65_536
@@ -154,40 +154,40 @@ private enum CloudL2DirectLimit {
 
 // MARK: - Codec
 
-public enum CloudL2DirectCodec {
+public enum CloudL2Codec {
 
     // MARK: 请求编码
 
     /// Rank 请求：只取 witness.originalKeys / scheme / selectedPrefix、候选 0 基序号与脱敏 context。
     /// 绝不使用展示用 `snapshot.phonetic`，绝不发送 stable ID 或生命周期戳。
     public static func encodeRank(_ request: OwnedRankRequestV2,
-                                  configuration: CloudL2DirectConfiguration) throws -> Data {
-        guard let witness = request.witness else { throw CloudL2DirectCodecError.missingWitness }
+                                  configuration: CloudL2Configuration) throws -> Data {
+        guard let witness = request.witness else { throw CloudL2CodecError.missingWitness }
         let key = witness.originalKeys
-        guard !key.isEmpty else { throw CloudL2DirectCodecError.emptyWitnessKey }
-        guard key.utf8.allSatisfy({ $0 < 0x80 }) else { throw CloudL2DirectCodecError.nonASCIIWitnessKey }
-        guard key.utf8.count <= CloudL2Limit.maxKeyUTF8 else { throw CloudL2DirectCodecError.oversizedKey }
+        guard !key.isEmpty else { throw CloudL2CodecError.emptyWitnessKey }
+        guard key.utf8.allSatisfy({ $0 < 0x80 }) else { throw CloudL2CodecError.nonASCIIWitnessKey }
+        guard key.utf8.count <= CloudL2Limit.maxKeyUTF8 else { throw CloudL2CodecError.oversizedKey }
         let prefix = witness.selectedPrefix
-        guard prefix.utf8.count <= CloudL2Limit.maxKeyUTF8 else { throw CloudL2DirectCodecError.oversizedKey }
+        guard prefix.utf8.count <= CloudL2Limit.maxKeyUTF8 else { throw CloudL2CodecError.oversizedKey }
         // 证据一致性：key / prefix 一旦被脱敏改写即整包拒绝（spec §4.1）。
         guard CloudL2Privacy.redact(key) == key, CloudL2Privacy.redact(prefix) == prefix else {
-            throw CloudL2DirectCodecError.evidenceChanged
+            throw CloudL2CodecError.evidenceChanged
         }
 
         let candidates = request.snapshot.candidates
-        guard !candidates.isEmpty else { throw CloudL2DirectCodecError.emptyCandidateList }
+        guard !candidates.isEmpty else { throw CloudL2CodecError.emptyCandidateList }
         guard candidates.count <= CloudL2Limit.maxCandidates else {
-            throw CloudL2DirectCodecError.tooManyCandidates
+            throw CloudL2CodecError.tooManyCandidates
         }
         var candidateValues: [JSONValue] = []
         candidateValues.reserveCapacity(candidates.count)
         for (index, candidate) in candidates.enumerated() {
-            guard !candidate.text.isEmpty else { throw CloudL2DirectCodecError.emptyCandidateText }
+            guard !candidate.text.isEmpty else { throw CloudL2CodecError.emptyCandidateText }
             guard candidate.text.utf8.count <= CloudL2Limit.maxCandidateTextUTF8 else {
-                throw CloudL2DirectCodecError.oversizedCandidateText
+                throw CloudL2CodecError.oversizedCandidateText
             }
             guard CloudL2Privacy.redact(candidate.text) == candidate.text else {
-                throw CloudL2DirectCodecError.evidenceChanged
+                throw CloudL2CodecError.evidenceChanged
             }
             candidateValues.append(.object([
                 "index": .number(Double(index)),
@@ -198,7 +198,7 @@ public enum CloudL2DirectCodec {
         let contextValues = try encodeContext(request.context)
         let userJSON: [String: JSONValue] = [
             "operation": .string("rank"),
-            "schema": .number(Double(CloudL2DirectLimit.innerSchema)),
+            "schema": .number(Double(CloudL2CodecLimit.innerSchema)),
             "key": .string(key),
             "scheme": .string(Self.schemeString(witness.scheme)),
             "selected_prefix": .string(prefix),
@@ -210,19 +210,19 @@ public enum CloudL2DirectCodec {
 
     /// Continuation 请求：只发本次冻结的 anchor 文字与脱敏 context（spec §4.1）。
     public static func encodeContinuation(_ request: OwnedContinuationRequestV2,
-                                          configuration: CloudL2DirectConfiguration) throws -> Data {
+                                          configuration: CloudL2Configuration) throws -> Data {
         let anchor = request.anchor.expected_commit
-        guard !anchor.isEmpty else { throw CloudL2DirectCodecError.emptyAnchor }
+        guard !anchor.isEmpty else { throw CloudL2CodecError.emptyAnchor }
         guard anchor.utf8.count <= CloudL2Limit.maxKeyUTF8 else {
-            throw CloudL2DirectCodecError.oversizedKey
+            throw CloudL2CodecError.oversizedKey
         }
         guard CloudL2Privacy.redact(anchor) == anchor else {
-            throw CloudL2DirectCodecError.evidenceChanged
+            throw CloudL2CodecError.evidenceChanged
         }
         let contextValues = try encodeContext(request.context)
         let userJSON: [String: JSONValue] = [
             "operation": .string("continuation"),
-            "schema": .number(Double(CloudL2DirectLimit.innerSchema)),
+            "schema": .number(Double(CloudL2CodecLimit.innerSchema)),
             "anchor": .string(anchor),
             "context": .array(contextValues),
         ]
@@ -232,7 +232,7 @@ public enum CloudL2DirectCodec {
     /// context：脱敏后照常发送（context 改写不构成证据不一致）；单段/段数/单值界不变。
     private static func encodeContext(_ context: AIContextRecord) throws -> [JSONValue] {
         guard context.segments.count <= CloudL2Limit.maxContextSegments else {
-            throw CloudL2DirectCodecError.tooManyContextSegments
+            throw CloudL2CodecError.tooManyContextSegments
         }
         var values: [JSONValue] = []
         values.reserveCapacity(context.segments.count)
@@ -241,7 +241,7 @@ public enum CloudL2DirectCodec {
             do {
                 prepared = try CloudL2Privacy.prepare(segment.text, maxUTF8: CloudL2Limit.maxContextSegmentUTF8)
             } catch {
-                throw CloudL2DirectCodecError.oversizedContextSegment
+                throw CloudL2CodecError.oversizedContextSegment
             }
             values.append(.string(prepared.redacted))
         }
@@ -249,22 +249,22 @@ public enum CloudL2DirectCodec {
     }
 
     private static func encodeChatBody(userJSON: [String: JSONValue],
-                                       configuration: CloudL2DirectConfiguration) throws -> Data {
+                                       configuration: CloudL2Configuration) throws -> Data {
         let userContent = try JSONValue.object(userJSON).encodeJSONBytes()
         guard let userString = String(data: userContent, encoding: .utf8) else {
-            throw CloudL2DirectCodecError.encodingFailed
+            throw CloudL2CodecError.encodingFailed
         }
         let body = JSONValue.object([
             "model": .string(configuration.model),
             "stream": .bool(false),
             "response_format": .object(["type": .string("json_object")]),
             "messages": .array([
-                .object(["role": .string("system"), "content": .string(CloudL2DirectSystemPrompt.text)]),
+                .object(["role": .string("system"), "content": .string(CloudL2SystemPrompt.text)]),
                 .object(["role": .string("user"), "content": .string(userString)]),
             ]),
         ])
         let data = try body.encodeJSONBytes()
-        guard data.count <= CloudL2DirectLimit.maxBodyBytes else { throw CloudL2DirectCodecError.bodyTooLarge }
+        guard data.count <= CloudL2CodecLimit.maxBodyBytes else { throw CloudL2CodecError.bodyTooLarge }
         return data
     }
 
@@ -280,7 +280,7 @@ public enum CloudL2DirectCodec {
 
     public static func decodeRank(_ data: Data,
                                   request: OwnedRankRequestV2) throws -> RankWithCorrections {
-        guard let witness = request.witness else { throw CloudL2DirectCodecError.missingWitness }
+        guard let witness = request.witness else { throw CloudL2CodecError.missingWitness }
         let content = try extractOpenAIContent(data)
         let inner = try parseInner(content, allowedTopLevel: innerRankAllowed, operation: "rank")
 
@@ -291,29 +291,29 @@ public enum CloudL2DirectCodec {
         if let rankValue = inner["rank"] {
             switch rankValue {
             case .null, .array([]):
-                throw CloudL2DirectCodecError.innerRankNullOrEmpty
+                throw CloudL2CodecError.innerRankNullOrEmpty
             case .array(let items):
                 var temps: [UInt32] = []
                 temps.reserveCapacity(items.count)
                 for item in items {
                     guard let temp = exactUInt32(item) else {
-                        throw CloudL2DirectCodecError.innerRankNotPermutation
+                        throw CloudL2CodecError.innerRankNotPermutation
                     }
                     temps.append(temp)
                 }
                 guard temps.count == candidates.count else {
-                    throw CloudL2DirectCodecError.innerRankNotPermutation
+                    throw CloudL2CodecError.innerRankNotPermutation
                 }
                 var seen = Set<UInt32>()
                 seen.reserveCapacity(temps.count)
                 for temp in temps {
                     guard temp < candidates.count, seen.insert(temp).inserted else {
-                        throw CloudL2DirectCodecError.innerRankNotPermutation
+                        throw CloudL2CodecError.innerRankNotPermutation
                     }
                 }
                 rank = temps.map { frozen[Int($0)] }
             default:
-                throw CloudL2DirectCodecError.innerRankNotArray
+                throw CloudL2CodecError.innerRankNotArray
             }
         } else {
             // rank 缺省：保持本地冻结 L1 原序（nil = 冻结，见 RankWithCorrections 合同）。
@@ -330,10 +330,10 @@ public enum CloudL2DirectCodec {
                                    operation: "continuation")
         guard let suffixValue = inner["suffix"], case .string(let suffix) = suffixValue,
               !suffix.isEmpty else {
-            throw CloudL2DirectCodecError.innerContinuationSuffixMissing
+            throw CloudL2CodecError.innerContinuationSuffixMissing
         }
-        guard suffix.utf8.count <= CloudL2DirectLimit.maxSuffixBytes else {
-            throw CloudL2DirectCodecError.innerContinuationSuffixOversize
+        guard suffix.utf8.count <= CloudL2CodecLimit.maxSuffixBytes else {
+            throw CloudL2CodecError.innerContinuationSuffixOversize
         }
         return suffix
     }
@@ -361,34 +361,34 @@ public enum CloudL2DirectCodec {
     private static func parseInner(_ content: String, allowedTopLevel: Set<String>,
                                    operation: String) throws -> [String: JSONValue] {
         let innerData = Data(content.utf8)
-        guard innerData.count <= CloudL2DirectLimit.maxInnerBytes else {
-            throw CloudL2DirectCodecError.innerOversize
+        guard innerData.count <= CloudL2CodecLimit.maxInnerBytes else {
+            throw CloudL2CodecError.innerOversize
         }
         do {
-            try CloudL2DirectLexicalCheck.check(innerData, maxStringBytes: CloudL2DirectLimit.maxInnerStringBytes,
+            try CloudL2LexicalCheck.check(innerData, maxStringBytes: CloudL2CodecLimit.maxInnerStringBytes,
                                        allowedTopLevel: allowedTopLevel,
                                        nestedAllowed: innerNestedAllowed)
-        } catch let error as CloudL2DirectCodecError {
+        } catch let error as CloudL2CodecError {
             throw error
         } catch {
-            throw CloudL2DirectCodecError.innerLexical("lexical")
+            throw CloudL2CodecError.innerLexical("lexical")
         }
         let value = try parseJSONValue(innerData, mapError: {
-            CloudL2DirectCodecError.innerLexical($0)
+            CloudL2CodecError.innerLexical($0)
         })
-        guard case .object(let object) = value else { throw CloudL2DirectCodecError.innerNotObject }
+        guard case .object(let object) = value else { throw CloudL2CodecError.innerNotObject }
         for key in object.keys where !allowedTopLevel.contains(key) {
-            throw CloudL2DirectCodecError.innerUnexpectedField(key)
+            throw CloudL2CodecError.innerUnexpectedField(key)
         }
         guard let operationValue = object["operation"], case .string(let actual) = operationValue else {
-            throw CloudL2DirectCodecError.innerOperationMismatch(expected: operation, actual: "")
+            throw CloudL2CodecError.innerOperationMismatch(expected: operation, actual: "")
         }
         guard actual == operation else {
-            throw CloudL2DirectCodecError.innerOperationMismatch(expected: operation, actual: actual)
+            throw CloudL2CodecError.innerOperationMismatch(expected: operation, actual: actual)
         }
         guard let schemaValue = object["schema"], let schema = exactUInt32(schemaValue),
-              schema == CloudL2DirectLimit.innerSchema else {
-            throw CloudL2DirectCodecError.innerSchemaMismatch
+              schema == CloudL2CodecLimit.innerSchema else {
+            throw CloudL2CodecError.innerSchemaMismatch
         }
         return object
     }
@@ -399,16 +399,16 @@ public enum CloudL2DirectCodec {
         guard let value else { return [] }
         guard case .array(let items) = value else {
             // corrections:null / 非数组均整包拒绝。
-            throw CloudL2DirectCodecError.innerCorrectionsNotArray
+            throw CloudL2CodecError.innerCorrectionsNotArray
         }
-        guard items.count <= CloudL2DirectLimit.maxRawCorrections else {
-            throw CloudL2DirectCodecError.innerTooManyCorrections
+        guard items.count <= CloudL2CodecLimit.maxRawCorrections else {
+            throw CloudL2CodecError.innerTooManyCorrections
         }
         var out: [KeyboardCorrectionProposal] = []
         out.reserveCapacity(items.count)
         for item in items {
             guard case .object(let object) = item else {
-                throw CloudL2DirectCodecError.innerCorrectionNotObject
+                throw CloudL2CodecError.innerCorrectionNotObject
             }
             if let proposal = convertCorrection(object, witness: witness) {
                 out.append(proposal)
@@ -448,13 +448,13 @@ public enum CloudL2DirectCodec {
         syllables.reserveCapacity(syllableItems.count)
         for item in syllableItems {
             guard case .string(let canonical) = item,
-                  let id = CloudL2DirectPinyinTable.id(forCanonical: canonical) else {
+                  let id = CloudL2PinyinTable.id(forCanonical: canonical) else {
                 return nil
             }
             syllables.append(KeyboardSyllable(value: id))
         }
         guard let editsValue = object["edits"], case .array(let editItems) = editsValue,
-              !editItems.isEmpty, editItems.count <= CloudL2DirectLimit.maxRawCorrections else {
+              !editItems.isEmpty, editItems.count <= CloudL2CodecLimit.maxRawCorrections else {
             return nil
         }
         var edits: [(at: UInt32, from: UInt8?, to: UInt8?)] = []
@@ -574,34 +574,34 @@ public enum CloudL2DirectCodec {
     /// 只取单个 `choices[0].message.content` 字符串；`refusal:null` / `tool_calls:null` 视为无，
     /// 非 null 值拒绝；标准有界 metadata 允许但不解析。
     private static func extractOpenAIContent(_ data: Data) throws -> String {
-        guard !data.isEmpty, data.count <= CloudL2DirectLimit.maxWrapperBytes else {
-            throw CloudL2DirectCodecError.wrapperOversize
+        guard !data.isEmpty, data.count <= CloudL2CodecLimit.maxWrapperBytes else {
+            throw CloudL2CodecError.wrapperOversize
         }
         guard String(data: data, encoding: .utf8) != nil else {
-            throw CloudL2DirectCodecError.wrapperInvalidUTF8
+            throw CloudL2CodecError.wrapperInvalidUTF8
         }
         do {
-            try CloudL2DirectLexicalCheck.check(data, maxStringBytes: CloudL2DirectLimit.maxWrapperStringBytes,
+            try CloudL2LexicalCheck.check(data, maxStringBytes: CloudL2CodecLimit.maxWrapperStringBytes,
                                        allowedTopLevel: wrapperTopLevelAllowed,
                                        nestedAllowed: { _ in nil })
         } catch {
             // 包装层词法失败统一为固定类别；不携带 localizedDescription 或响应文本。
-            throw CloudL2DirectCodecError.wrapperLexical("lexical")
+            throw CloudL2CodecError.wrapperLexical("lexical")
         }
         let value = try parseJSONValue(data, mapError: {
-            CloudL2DirectCodecError.wrapperLexical($0)
+            CloudL2CodecError.wrapperLexical($0)
         })
-        guard case .object(let object) = value else { throw CloudL2DirectCodecError.wrapperNotObject }
+        guard case .object(let object) = value else { throw CloudL2CodecError.wrapperNotObject }
         guard let choicesValue = object["choices"], case .array(let choices) = choicesValue,
               !choices.isEmpty else {
-            throw CloudL2DirectCodecError.wrapperMissingChoices
+            throw CloudL2CodecError.wrapperMissingChoices
         }
-        guard choices.count == 1 else { throw CloudL2DirectCodecError.wrapperMultipleChoices }
+        guard choices.count == 1 else { throw CloudL2CodecError.wrapperMultipleChoices }
         guard case .object(let choice) = choices[0] else {
-            throw CloudL2DirectCodecError.wrapperNotObject
+            throw CloudL2CodecError.wrapperNotObject
         }
         for key in choice.keys where !wrapperChoiceAllowed.contains(key) {
-            throw CloudL2DirectCodecError.wrapperUnknownField(key)
+            throw CloudL2CodecError.wrapperUnknownField(key)
         }
         guard let finishValue = choice["finish_reason"], case .string(let finish) = finishValue,
               finish == "stop" else {
@@ -611,29 +611,29 @@ public enum CloudL2DirectCodec {
             } else {
                 actual = ""
             }
-            throw CloudL2DirectCodecError.wrapperNonStopFinish(actual)
+            throw CloudL2CodecError.wrapperNonStopFinish(actual)
         }
         guard let messageValue = choice["message"], case .object(let message) = messageValue else {
-            throw CloudL2DirectCodecError.wrapperNotObject
+            throw CloudL2CodecError.wrapperNotObject
         }
         for key in message.keys where !wrapperMessageAllowed.contains(key) {
-            throw CloudL2DirectCodecError.wrapperUnknownField(key)
+            throw CloudL2CodecError.wrapperUnknownField(key)
         }
         if let role = message["role"], role != .string("assistant") {
-            throw CloudL2DirectCodecError.wrapperUnexpectedRole
+            throw CloudL2CodecError.wrapperUnexpectedRole
         }
         if let refusal = message["refusal"], refusal != .null {
-            throw CloudL2DirectCodecError.wrapperRefusal
+            throw CloudL2CodecError.wrapperRefusal
         }
         if let toolCalls = message["tool_calls"], toolCalls != .null {
-            throw CloudL2DirectCodecError.wrapperToolCalls
+            throw CloudL2CodecError.wrapperToolCalls
         }
         guard let contentValue = message["content"], case .string(let content) = contentValue else {
-            throw CloudL2DirectCodecError.wrapperNonStringContent
+            throw CloudL2CodecError.wrapperNonStringContent
         }
-        guard !content.isEmpty else { throw CloudL2DirectCodecError.wrapperEmptyContent }
-        guard content.utf8.count <= CloudL2DirectLimit.maxInnerBytes else {
-            throw CloudL2DirectCodecError.wrapperInnerOversize
+        guard !content.isEmpty else { throw CloudL2CodecError.wrapperEmptyContent }
+        guard content.utf8.count <= CloudL2CodecLimit.maxInnerBytes else {
+            throw CloudL2CodecError.wrapperInnerOversize
         }
         return content
     }
@@ -652,9 +652,9 @@ public enum CloudL2DirectCodec {
     }
 
     private static func parseJSONValue(_ data: Data,
-                                       mapError: (String) -> CloudL2DirectCodecError) throws -> JSONValue {
+                                       mapError: (String) -> CloudL2CodecError) throws -> JSONValue {
         do {
-            return try JSONValue.parse(data, maxDepth: CloudL2DirectLimit.maxJSONDepth)
+            return try JSONValue.parse(data, maxDepth: CloudL2CodecLimit.maxJSONDepth)
         } catch let error as JSONValueError {
             switch error {
             case .malformed: throw mapError("parse")
@@ -666,7 +666,7 @@ public enum CloudL2DirectCodec {
 
 // MARK: - 系统提示
 
-private enum CloudL2DirectSystemPrompt {
+private enum CloudL2SystemPrompt {
     /// 协议版本：与内层 schema 绑定，进入 prompt 文本（plan §Step 1）。
     static let version = "cloud-l2-direct-v1"
 
@@ -695,14 +695,14 @@ private enum CloudL2DirectSystemPrompt {
 /// 尾随内容、严格 UTF-8 前置）。不用无界 `JSONSerialization` 提前读入。
 /// 与既有 `CloudL2LexicalJSONCheck` 同思路，但字符串上限按包装/内层分层（既有 4096 上限容不下
 /// 内层 4 KiB suffix + 转义，plan §Step 6 允许只复用确实合适的边界）。
-private enum CloudL2DirectLexicalCheck {
+private enum CloudL2LexicalCheck {
     static func check(_ data: Data, maxStringBytes: Int, allowedTopLevel: Set<String>,
                       nestedAllowed: @escaping (String) -> Set<String>?) throws {
         var lexer = Lexer(bytes: Array(data), maxStringBytes: maxStringBytes,
                           nestedAllowed: nestedAllowed)
         try lexer.parseValue(depth: 0, allowedKeys: allowedTopLevel)
         lexer.skipWhitespace()
-        guard lexer.isAtEnd else { throw CloudL2DirectCodecError.innerLexical("trailing") }
+        guard lexer.isAtEnd else { throw CloudL2CodecError.innerLexical("trailing") }
     }
 
     private struct Lexer {
@@ -721,11 +721,11 @@ private enum CloudL2DirectLexicalCheck {
         var current: UInt8? { isAtEnd ? nil : bytes[position] }
 
         mutating func parseValue(depth: Int, allowedKeys: Set<String>?) throws {
-            guard depth <= CloudL2DirectLimit.maxJSONDepth else {
-                throw CloudL2DirectCodecError.innerLexical("depth")
+            guard depth <= CloudL2CodecLimit.maxJSONDepth else {
+                throw CloudL2CodecError.innerLexical("depth")
             }
             skipWhitespace()
-            guard let byte = current else { throw CloudL2DirectCodecError.innerLexical("truncated") }
+            guard let byte = current else { throw CloudL2CodecError.innerLexical("truncated") }
             switch byte {
             case 0x7B: try parseObject(depth: depth + 1, allowedKeys: allowedKeys)
             case 0x5B: try parseArray(depth: depth + 1, elementAllowedKeys: allowedKeys)
@@ -733,13 +733,13 @@ private enum CloudL2DirectLexicalCheck {
             case 0x74, 0x66: try parseBool()
             case 0x6E: try parseNull()
             case 0x30...0x39, 0x2D: try parseNumber()
-            default: throw CloudL2DirectCodecError.innerLexical("value")
+            default: throw CloudL2CodecError.innerLexical("value")
             }
         }
 
         mutating func parseObject(depth: Int, allowedKeys: Set<String>?) throws {
-            guard depth <= CloudL2DirectLimit.maxJSONDepth else {
-                throw CloudL2DirectCodecError.innerLexical("depth")
+            guard depth <= CloudL2CodecLimit.maxJSONDepth else {
+                throw CloudL2CodecError.innerLexical("depth")
             }
             position += 1
             skipWhitespace()
@@ -749,33 +749,33 @@ private enum CloudL2DirectLexicalCheck {
             var keyCount = 0
             while true {
                 skipWhitespace()
-                guard current == 0x22 else { throw CloudL2DirectCodecError.innerLexical("field") }
+                guard current == 0x22 else { throw CloudL2CodecError.innerLexical("field") }
                 let key = try parseString()
                 keyCount += 1
-                if keyCount > CloudL2DirectLimit.maxObjectKeys {
-                    throw CloudL2DirectCodecError.innerLexical("object_keys")
+                if keyCount > CloudL2CodecLimit.maxObjectKeys {
+                    throw CloudL2CodecError.innerLexical("object_keys")
                 }
                 if let allowed = frames.last?.allowedKeys, !allowed.contains(key) {
-                    throw CloudL2DirectCodecError.innerLexical("unknown_field")
+                    throw CloudL2CodecError.innerLexical("unknown_field")
                 }
                 if frames.last?.seenKeys.contains(key) == true {
-                    throw CloudL2DirectCodecError.innerLexical("duplicate_field")
+                    throw CloudL2CodecError.innerLexical("duplicate_field")
                 }
                 frames[frames.count - 1].seenKeys.insert(key)
                 skipWhitespace()
-                guard current == 0x3A else { throw CloudL2DirectCodecError.innerLexical("field") }
+                guard current == 0x3A else { throw CloudL2CodecError.innerLexical("field") }
                 position += 1
                 try parseValue(depth: depth, allowedKeys: nestedAllowed(key))
                 skipWhitespace()
                 if current == 0x2C { position += 1; continue }
                 if current == 0x7D { position += 1; return }
-                throw CloudL2DirectCodecError.innerLexical("field")
+                throw CloudL2CodecError.innerLexical("field")
             }
         }
 
         mutating func parseArray(depth: Int, elementAllowedKeys: Set<String>?) throws {
-            guard depth <= CloudL2DirectLimit.maxJSONDepth else {
-                throw CloudL2DirectCodecError.innerLexical("depth")
+            guard depth <= CloudL2CodecLimit.maxJSONDepth else {
+                throw CloudL2CodecError.innerLexical("depth")
             }
             position += 1
             skipWhitespace()
@@ -783,14 +783,14 @@ private enum CloudL2DirectLexicalCheck {
             var count = 0
             while true {
                 count += 1
-                if count > CloudL2DirectLimit.maxArrayItems {
-                    throw CloudL2DirectCodecError.innerLexical("array_items")
+                if count > CloudL2CodecLimit.maxArrayItems {
+                    throw CloudL2CodecError.innerLexical("array_items")
                 }
                 try parseValue(depth: depth, allowedKeys: elementAllowedKeys)
                 skipWhitespace()
                 if current == 0x2C { position += 1; continue }
                 if current == 0x5D { position += 1; return }
-                throw CloudL2DirectCodecError.innerLexical("field")
+                throw CloudL2CodecError.innerLexical("field")
             }
         }
 
@@ -803,13 +803,13 @@ private enum CloudL2DirectLexicalCheck {
                 let byte = bytes[position]
                 if byte == 0x22 {
                     position += 1
-                    if sawHighSurrogate { throw CloudL2DirectCodecError.innerLexical("string") }
+                    if sawHighSurrogate { throw CloudL2CodecError.innerLexical("string") }
                     return String(decoding: decoded, as: UTF8.self)
                 }
                 if byte == 0x5C {
                     position += 1
                     guard position < bytes.count else {
-                        throw CloudL2DirectCodecError.innerLexical("truncated")
+                        throw CloudL2CodecError.innerLexical("truncated")
                     }
                     let escape = bytes[position]
                     position += 1
@@ -824,7 +824,7 @@ private enum CloudL2DirectLexicalCheck {
                     case 0x74: decoded.append(0x09)
                     case 0x75:
                         guard position + 4 <= bytes.count else {
-                            throw CloudL2DirectCodecError.innerLexical("truncated")
+                            throw CloudL2CodecError.innerLexical("truncated")
                         }
                         var scalar: UInt32 = 0
                         for _ in 0..<4 {
@@ -835,12 +835,12 @@ private enum CloudL2DirectLexicalCheck {
                             case 0x30...0x39: scalar |= UInt32(hex - 0x30)
                             case 0x61...0x66: scalar |= UInt32(hex - 0x61 + 10)
                             case 0x41...0x46: scalar |= UInt32(hex - 0x41 + 10)
-                            default: throw CloudL2DirectCodecError.innerLexical("string")
+                            default: throw CloudL2CodecError.innerLexical("string")
                             }
                         }
                         if sawHighSurrogate {
                             guard scalar >= 0xDC00, scalar <= 0xDFFF else {
-                                throw CloudL2DirectCodecError.innerLexical("string")
+                                throw CloudL2CodecError.innerLexical("string")
                             }
                             let combined = 0x10000 + (UInt32(highSurrogate - 0xD800) << 10)
                                 + UInt32(scalar - 0xDC00)
@@ -851,24 +851,24 @@ private enum CloudL2DirectLexicalCheck {
                             sawHighSurrogate = true
                             highSurrogate = UInt16(scalar)
                         } else if scalar >= 0xDC00, scalar <= 0xDFFF {
-                            throw CloudL2DirectCodecError.innerLexical("string")
+                            throw CloudL2CodecError.innerLexical("string")
                         } else {
                             encodeUTF8(scalar, into: &decoded)
                         }
                     default:
-                        throw CloudL2DirectCodecError.innerLexical("string")
+                        throw CloudL2CodecError.innerLexical("string")
                     }
                 } else if byte < 0x20 {
-                    throw CloudL2DirectCodecError.innerLexical("string")
+                    throw CloudL2CodecError.innerLexical("string")
                 } else {
                     decoded.append(byte)
                     position += 1
                 }
                 if decoded.count > maxStringBytes {
-                    throw CloudL2DirectCodecError.innerLexical("string_bytes")
+                    throw CloudL2CodecError.innerLexical("string_bytes")
                 }
             }
-            throw CloudL2DirectCodecError.innerLexical("truncated")
+            throw CloudL2CodecError.innerLexical("truncated")
         }
 
         mutating func parseBool() throws {
@@ -883,7 +883,7 @@ private enum CloudL2DirectLexicalCheck {
                 position += 5
                 return
             }
-            throw CloudL2DirectCodecError.innerLexical("bool")
+            throw CloudL2CodecError.innerLexical("bool")
         }
 
         mutating func parseNull() throws {
@@ -892,7 +892,7 @@ private enum CloudL2DirectLexicalCheck {
                 position += 4
                 return
             }
-            throw CloudL2DirectCodecError.innerLexical("null")
+            throw CloudL2CodecError.innerLexical("null")
         }
 
         mutating func parseNumber() throws {
@@ -902,7 +902,7 @@ private enum CloudL2DirectLexicalCheck {
                 position += 1
                 sawDigit = true
                 if let next = current, next >= 0x30, next <= 0x39 {
-                    throw CloudL2DirectCodecError.innerLexical("number")
+                    throw CloudL2CodecError.innerLexical("number")
                 }
             } else {
                 while let next = current, next >= 0x30, next <= 0x39 {
@@ -913,7 +913,7 @@ private enum CloudL2DirectLexicalCheck {
             if current == 0x2E {
                 position += 1
                 guard let next = current, next >= 0x30, next <= 0x39 else {
-                    throw CloudL2DirectCodecError.innerLexical("number")
+                    throw CloudL2CodecError.innerLexical("number")
                 }
                 while let next = current, next >= 0x30, next <= 0x39 {
                     position += 1
@@ -923,13 +923,13 @@ private enum CloudL2DirectLexicalCheck {
                 position += 1
                 if current == 0x2B || current == 0x2D { position += 1 }
                 guard let next = current, next >= 0x30, next <= 0x39 else {
-                    throw CloudL2DirectCodecError.innerLexical("number")
+                    throw CloudL2CodecError.innerLexical("number")
                 }
                 while let next = current, next >= 0x30, next <= 0x39 {
                     position += 1
                 }
             }
-            guard sawDigit else { throw CloudL2DirectCodecError.innerLexical("number") }
+            guard sawDigit else { throw CloudL2CodecError.innerLexical("number") }
         }
 
         mutating func skipWhitespace() {

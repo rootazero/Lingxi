@@ -90,7 +90,7 @@ public final class InputController: IMKInputController {
     var currentL2Consent: L2Consent?
     var lastSecureForTrackB = false
     /// 云端 L2 Direct（Task 3）：进程内唯一 gate（cloud slot 的准入点）；只在主线程访问。
-    var directGate: CloudL2DirectGatekeeper?
+    var directGate: CloudL2Gatekeeper?
     /// Cloud Endpoint/Model/Key 持久化接缝；测试经 `replaceCloudSettingsPersistence(_:)` 注入。
     var cloudSettingsPersistence: any CloudSettingsPersisting = SystemCloudSettingsPersistence()
     /// 最近一次成功保存的 Cloud 设置；`nil` 时按持久化读取。
@@ -1516,7 +1516,7 @@ public final class InputController: IMKInputController {
         case .local: return .disabled
         case .cloud:
             // Task 3：只有精确 Direct origin + scope 的新授权才算 Cloud；旧 granted 记录不升级。
-            if CloudL2DirectConsentPolicy.authorizes(consent) { return .cloud }
+            if CloudL2ConsentPolicy.authorizes(consent) { return .cloud }
             return .mockOnly
         }
     }
@@ -1537,7 +1537,7 @@ public final class InputController: IMKInputController {
             tailSlots: UInt32(settings.tailSlots),
             cloudPolicy: cloudPolicy(for: settings, consent: consent),
             consentRevision: consent?.policyRevision ?? 0,
-            cloudReady: CloudL2DirectConsentPolicy.authorizes(consent),
+            cloudReady: CloudL2ConsentPolicy.authorizes(consent),
             localModelIdentity: nil
         )
     }

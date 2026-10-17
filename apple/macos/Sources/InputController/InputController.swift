@@ -7,6 +7,7 @@ import CloudAI
 import Dispatch
 import HostSupport
 import InputMethodKit
+import os.log
 import KeyEventNormalizer
 import RustHostBridge
 import RustHostBridgeFFI
@@ -658,12 +659,20 @@ public final class InputController: IMKInputController {
     @MainActor
     func activateTrackB(session: UInt64, activation: UInt64, clientToken: UInt64, secure: Bool) {
         guard let coordinator = trackB else { return }
+        let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "InputController")
+        os_log(.info, log: logger, "[IC] activateTrackB called")
         closeDirectL2()
         currentClientToken = clientToken
         // Task 6：设置从 ``L2SettingsStore`` 取（默认 / 迁移 / 损坏回退均由 store 负责）。
         let loaded = l2SettingsStoreInternal.load()
         let consent = l2SettingsStoreInternal.loadConsent()
+        os_log(.info, log: logger, "[IC] loaded settings: aiEnabled=%{public}@ mode=%{public}d",
+               String(describing: loaded.aiEnabled), loaded.mode.rawValue)
+        os_log(.info, log: logger, "[IC] consent: granted=%{public}@",
+               String(describing: consent?.granted))
         let v2 = Self.makeL2ConfigV2(settings: loaded, consent: consent, configRevision: 1, capabilityRevision: 1)
+        os_log(.info, log: logger, "[IC] v2 config: aiEnabled=%{public}@ mode=%{public}@ cloudReady=%{public}@",
+               String(describing: v2.aiEnabled), String(describing: v2.mode), String(describing: v2.cloudReady))
         let config = TrackBConfig(
             localEnabled: loaded.aiEnabled,
             continuationEnabled: loaded.continuationEnabled,

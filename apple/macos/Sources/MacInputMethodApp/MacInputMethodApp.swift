@@ -1,5 +1,6 @@
 import AppKit
 import InputMethodServer
+import HostSupport
 
 /// 输入法可执行文件入口。
 ///
@@ -9,6 +10,9 @@ import InputMethodServer
 enum MacInputMethodApp {
     @MainActor
     static func main() {
+        // 执行配置迁移（如果需要）
+        ConfigurationMigration.migrateIfNeeded()
+        
         let server = InputMethodServer()
         withExtendedLifetime(server) {
             NSApplication.shared.run()

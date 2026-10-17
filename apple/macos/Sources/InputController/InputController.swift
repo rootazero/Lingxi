@@ -51,6 +51,11 @@ public final class InputController: IMKInputController {
     
     // MARK: - 输入模式状态
     
+    /// 配置管理器
+    private let configStore = LingxiConfigurationStore.shared
+    /// 当前加载的配置
+    private var config: LingxiConfiguration = .default
+    
     /// 当前输入模式（中文/英文）
     private var inputMode: InputMode = .chinese
     /// 中文模式的标点模式
@@ -78,6 +83,24 @@ public final class InputController: IMKInputController {
             englishPunctuationMode.toggle()
             os_log(.info, log: .default, "[InputMode] English punctuation mode: %{public}@",
                    englishPunctuationMode == .fullwidth ? "Fullwidth" : "Halfwidth")
+        }
+    }
+    
+    /// 加载配置（启动时调用）
+    private func loadConfiguration() {
+        do {
+            config = try configStore.load()
+            
+            // 应用配置
+            if let switchKey = InputModeSwitchKey(rawValue: config.inputModeSwitchKey) {
+                inputModeSwitchKey = switchKey
+            }
+            
+            os_log(.info, log: .default, "[Config] Loaded configuration: aiEnabled=%{public}d, switchKey=%{public}@",
+                   config.aiEnabled ? 1 : 0, config.inputModeSwitchKey)
+        } catch {
+            os_log(.error, log: .default, "[Config] Failed to load configuration: %{public}@", error.localizedDescription)
+            config = .default
         }
     }
     
@@ -171,6 +194,9 @@ public final class InputController: IMKInputController {
         self.navigation = bridge.map { CandidateNavigationCoordinator(bridge: $0) }
 
         super.init(server: server, delegate: delegate, client: client)
+        
+        // 加载配置
+        loadConfiguration()
 
         installPanelNotificationBridges()
         if let bridge, let navigation { installTrackB(bridge: bridge, handleEpoch: navigation.handleIdentity) }

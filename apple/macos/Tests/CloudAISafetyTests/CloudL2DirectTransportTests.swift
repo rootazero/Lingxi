@@ -6,7 +6,7 @@ import XCTest
 // MARK: - Transport 测试桩 URLProtocol
 
 /// 线程模型：URLProtocol 回调线程不确定；全部静态状态经 `lock` 保护。
-final class BYOKStubProtocol: URLProtocol, @unchecked Sendable {
+final class DirectStubProtocol: URLProtocol, @unchecked Sendable {
 
     struct Recorded {
         var url: String
@@ -141,46 +141,46 @@ final class BYOKStubProtocol: URLProtocol, @unchecked Sendable {
 // MARK: - Transport 测试
 
 @MainActor
-final class CloudL2BYOKTransportTests: XCTestCase {
+final class CloudL2DirectTransportTests: XCTestCase {
 
-    private var clock: BYOKTestClock!
-    private var gate: CloudL2BYOKGatekeeper!
-    private var transport: CloudL2BYOKTransport!
+    private var clock: DirectTestClock!
+    private var gate: CloudL2DirectGatekeeper!
+    private var transport: CloudL2DirectTransport!
 
     override func setUp() async throws {
-        clock = BYOKTestClock(1_000)
+        clock = DirectTestClock(1_000)
         let nowMs = { @MainActor [clock] in clock!.nowMs }
-        gate = CloudL2BYOKGatekeeper(
+        gate = CloudL2DirectGatekeeper(
             nowMs: nowMs,
-            initialFacts: makeBYOKFacts(),
-            initialConfiguration: try makeBYOKConfiguration())
+            initialFacts: makeDirectFacts(),
+            initialConfiguration: try makeDirectConfiguration())
         let sessionConfiguration = URLSessionConfiguration.ephemeral
-        sessionConfiguration.protocolClasses = [BYOKStubProtocol.self]
-        // plan §2 frozen signature: Transport 不再持 CloudL2BYOKConfiguration 字段；
-        // BYOK 配置在 send 时由 gatekeeper.configuration(for:) 取。
-        transport = CloudL2BYOKTransport(gatekeeper: gate,
+        sessionConfiguration.protocolClasses = [DirectStubProtocol.self]
+        // plan §2 frozen signature: Transport 不再持 CloudL2DirectConfiguration 字段；
+        // Direct 配置在 send 时由 gatekeeper.configuration(for:) 取。
+        transport = CloudL2DirectTransport(gatekeeper: gate,
                                          configuration: sessionConfiguration)
-        BYOKStubProtocol.reset(behavior: .respond(status: 200, headers: [:],
+        DirectStubProtocol.reset(behavior: .respond(status: 200, headers: [:],
                                                   body: Data("ok".utf8)))
     }
 
     @discardableResult
     private func register(requestID: UInt64, deadlineMs: UInt64 = 1_750) -> AIRequestStamp {
-        let facts = makeBYOKFacts()
-        let stamp = makeBYOKStamp(requestID: requestID, facts: facts)
+        let facts = makeDirectFacts()
+        let stamp = makeDirectStamp(requestID: requestID, facts: facts)
         XCTAssertTrue(gate.register(stamp: stamp,
-                                    config: makeBYOKRequestConfig(facts: facts),
+                                    config: makeDirectRequestConfig(facts: facts),
                                     deadlineMs: deadlineMs))
         return stamp
     }
 
-    private func expectError(_ expected: CloudL2BYOKTransportError,
+    private func expectError(_ expected: CloudL2DirectTransportError,
                              _ body: () async throws -> Data,
                              file: StaticString = #filePath, line: UInt = #line) async {
         do {
             _ = try await body()
             XCTFail("expected \(expected)", file: file, line: line)
-        } catch let error as CloudL2BYOKTransportError {
+        } catch let error as CloudL2DirectTransportError {
             XCTAssertEqual(error, expected, file: file, line: line)
         } catch {
             XCTFail("unexpected error \(error)", file: file, line: line)
@@ -194,7 +194,7 @@ final class CloudL2BYOKTransportTests: XCTestCase {
         let body = Data("{\"payload\":1}".utf8)
         let data = try await transport.send(stamp: stamp, body: body, apiKey: "fixture-secret-key")
         XCTAssertEqual(data, Data("ok".utf8))
-        let recorded = BYOKStubProtocol.recorded
+        let recorded = DirectStubProtocol.recorded
         XCTAssertEqual(recorded.count, 1)
         XCTAssertEqual(recorded[0].authorization, "Bearer fixture-secret-key")
         XCTAssertEqual(recorded[0].url, "https://api.wokey.ai/v1/chat/completions")
@@ -207,7 +207,7 @@ final class CloudL2BYOKTransportTests: XCTestCase {
     // MARK: redirect / 非 2xx
 
     func testRedirectRejected() async {
-        BYOKStubProtocol.reset(behavior: .respond(
+        DirectStubProtocol.reset(behavior: .respond(
             status: 302, headers: ["Location": "https://evil.example/"], body: Data()))
         let stamp = register(requestID: 2)
         await expectError(.redirectRejected) {
@@ -217,7 +217,7 @@ final class CloudL2BYOKTransportTests: XCTestCase {
     }
 
     func testNon2xxRejected() async {
-        BYOKStubProtocol.reset(behavior: .respond(status: 500, headers: [:], body: Data("boom".utf8)))
+        DirectStubProtocol.reset(behavior: .respond(status: 500, headers: [:], body: Data("boom".utf8)))
         let stamp = register(requestID: 3)
         await expectError(.httpStatus(500)) {
             try await transport.send(stamp: stamp, body: Data("x".utf8), apiKey: "k")
@@ -227,7 +227,7 @@ final class CloudL2BYOKTransportTests: XCTestCase {
     // MARK: 大小硬限
 
     func testContentLengthOversizeRejected() async {
-        BYOKStubProtocol.reset(behavior: .respond(
+        DirectStubProtocol.reset(behavior: .respond(
             status: 200, headers: ["Content-Length": "65537"], body: Data()))
         let stamp = register(requestID: 4)
         await expectError(.responseOversized) {
@@ -237,7 +237,7 @@ final class CloudL2BYOKTransportTests: XCTestCase {
 
     func testStreamingOversizeRejected() async {
         let big = Data(repeating: 0x61, count: 65_537)
-        BYOKStubProtocol.reset(behavior: .respond(status: 200, headers: [:], body: big))
+        DirectStubProtocol.reset(behavior: .respond(status: 200, headers: [:], body: big))
         let stamp = register(requestID: 5)
         await expectError(.responseOversized) {
             try await transport.send(stamp: stamp, body: Data("x".utf8), apiKey: "k")
@@ -246,7 +246,7 @@ final class CloudL2BYOKTransportTests: XCTestCase {
 
     func testUnknownContentLengthUnderCapSucceeds() async throws {
         // 无 Content-Length header → expectedContentLength == -1，按流式累计裁决
-        BYOKStubProtocol.reset(behavior: .respond(status: 200, headers: [:],
+        DirectStubProtocol.reset(behavior: .respond(status: 200, headers: [:],
                                                   body: Data("chunked-ok".utf8)))
         let stamp = register(requestID: 6)
         let data = try await transport.send(stamp: stamp, body: Data("x".utf8), apiKey: "k")
@@ -259,19 +259,19 @@ final class CloudL2BYOKTransportTests: XCTestCase {
         // 剩余 600ms → 物理超时 0.6s，绝不延长到 750ms
         let stamp = register(requestID: 7, deadlineMs: 1_600)
         _ = try await transport.send(stamp: stamp, body: Data("x".utf8), apiKey: "k")
-        let timeout = try XCTUnwrap(BYOKStubProtocol.recorded.first?.timeout)
+        let timeout = try XCTUnwrap(DirectStubProtocol.recorded.first?.timeout)
         XCTAssertEqual(timeout, 0.6, accuracy: 0.001)
     }
 
     func testPhysicalTimeoutNeverExceeds750ms() async throws {
         let stamp = register(requestID: 8, deadlineMs: 11_000)
         _ = try await transport.send(stamp: stamp, body: Data("x".utf8), apiKey: "k")
-        let timeout = try XCTUnwrap(BYOKStubProtocol.recorded.first?.timeout)
+        let timeout = try XCTUnwrap(DirectStubProtocol.recorded.first?.timeout)
         XCTAssertLessThanOrEqual(timeout, 0.75)
     }
 
     func testURLErrorTimedOutMapsToTimeout() async {
-        BYOKStubProtocol.reset(behavior: .fail(NSError(domain: NSURLErrorDomain,
+        DirectStubProtocol.reset(behavior: .fail(NSError(domain: NSURLErrorDomain,
                                                        code: NSURLErrorTimedOut)))
         let stamp = register(requestID: 9)
         await expectError(.timeout) {
@@ -282,8 +282,8 @@ final class CloudL2BYOKTransportTests: XCTestCase {
     // MARK: 取消
 
     func testSendWithoutRegistrationRejected() async {
-        let facts = makeBYOKFacts()
-        let stamp = makeBYOKStamp(requestID: 10, facts: facts)
+        let facts = makeDirectFacts()
+        let stamp = makeDirectStamp(requestID: 10, facts: facts)
         await expectError(.gateClosed) {
             try await transport.send(stamp: stamp, body: Data("x".utf8), apiKey: "k")
         }
@@ -295,18 +295,18 @@ final class CloudL2BYOKTransportTests: XCTestCase {
         await expectError(.gateClosed) {
             try await transport.send(stamp: stamp, body: Data("x".utf8), apiKey: "k")
         }
-        XCTAssertEqual(BYOKStubProtocol.recorded.count, 0)
+        XCTAssertEqual(DirectStubProtocol.recorded.count, 0)
         XCTAssertEqual(gate.pendingCount, 0)
     }
 
     func testCancelInFlightToleratesLateAndDuplicateCallbacks() async throws {
-        BYOKStubProtocol.reset(behavior: .delayedRespond(milliseconds: 120, status: 200,
+        DirectStubProtocol.reset(behavior: .delayedRespond(milliseconds: 120, status: 200,
                                                          body: Data("late".utf8)))
         // Swift 6 严格并发：Task/async let 闭包不得隐式捕获 @MainActor 测试实例
         // self（非 Sendable）。先捕获 transport/gate 为 Sendable actor 局部值，闭包
         // 体内只引用这些局部。
-        let transport: CloudL2BYOKTransport = self.transport
-        let gate: CloudL2BYOKGatekeeper = self.gate
+        let transport: CloudL2DirectTransport = self.transport
+        let gate: CloudL2DirectGatekeeper = self.gate
         let stamp = register(requestID: 12)
         let task = Task<Data, Error> {
             try await transport.send(stamp: stamp, body: Data("x".utf8), apiKey: "k")
@@ -346,7 +346,7 @@ final class CloudL2BYOKTransportTests: XCTestCase {
         await expectError(.gateClosed) {
             try await transport.send(stamp: emptyBody, body: Data("x".utf8), apiKey: "k")
         }
-        XCTAssertEqual(BYOKStubProtocol.recorded.count, 0)
+        XCTAssertEqual(DirectStubProtocol.recorded.count, 0)
         // 恰好 64 KiB 合法
         let exactStamp = register(requestID: 19)
         let exact = Data(repeating: 0x63, count: 65_536)
@@ -360,10 +360,10 @@ final class CloudL2BYOKTransportTests: XCTestCase {
     /// pre-cancelled 任务进入 send：入口即抛 .cancelled，零网络。
     /// 证明 Task.isCancelled 在 send 入口处生效。
     func testPreCancelledTaskSendsNothing() async throws {
-        BYOKStubProtocol.reset(behavior: .hang)
+        DirectStubProtocol.reset(behavior: .hang)
         // 捕获 transport / gate 为 Sendable 局部值，避免 Task 闭包隐式 self 捕获。
-        let transport: CloudL2BYOKTransport = self.transport
-        let gate: CloudL2BYOKGatekeeper = self.gate
+        let transport: CloudL2DirectTransport = self.transport
+        let gate: CloudL2DirectGatekeeper = self.gate
         let stamp = register(requestID: 14)
         let task = Task<Data, Error> { try await transport.send(stamp: stamp, body: Data("x".utf8), apiKey: "k") }
         task.cancel()
@@ -372,10 +372,10 @@ final class CloudL2BYOKTransportTests: XCTestCase {
             XCTFail("expected cancellation")
         } catch is CancellationError {
             // 取消传播正确。
-        } catch let error as CloudL2BYOKTransportError {
+        } catch let error as CloudL2DirectTransportError {
             XCTAssertEqual(error, .cancelled)
         }
-        XCTAssertEqual(BYOKStubProtocol.recorded.count, 0)
+        XCTAssertEqual(DirectStubProtocol.recorded.count, 0)
         // 早退结算：pre-cancelled send 入口抛 .cancelled 之前必须幂等终结
         // stamp 的 gate 登记，不留下 pending 泄漏。
         XCTAssertEqual(gate.pendingCount, 0)
@@ -385,13 +385,13 @@ final class CloudL2BYOKTransportTests: XCTestCase {
     /// 旧 sendTask 行为会把 pendings[stamp] 直接覆盖，导致第一个 A 的回调丢失。
     /// 现在第二个 send 立即被 requestRevoked 拒绝，第一个 stamp 仍可正常完成。
     func testDuplicateSendImmediatelyFails() async throws {
-        BYOKStubProtocol.reset(behavior: .delayedRespond(milliseconds: 80, status: 200,
+        DirectStubProtocol.reset(behavior: .delayedRespond(milliseconds: 80, status: 200,
                                                          body: Data("first".utf8)))
         // Swift 6 严格并发：async let 子任务不得隐式捕获 @MainActor 测试实例
         // self（非 Sendable）。先捕获 transport/gate 为 Sendable actor 局部值，
         // 子任务闭包体内只引用这些局部。
-        let transport: CloudL2BYOKTransport = self.transport
-        let gate: CloudL2BYOKGatekeeper = self.gate
+        let transport: CloudL2DirectTransport = self.transport
+        let gate: CloudL2DirectGatekeeper = self.gate
         let stamp = register(requestID: 15)
         // 用 Task + 显式 await 取代 async let：语义等价（同时启动两个请求），
         // 闭包体只读 transport / stamp，零 self 捕获。
@@ -400,10 +400,10 @@ final class CloudL2BYOKTransportTests: XCTestCase {
         }
         // 等第一个 send 真正到达 stub（delegate 已 register 且已 resume），
         // 避免两个 send 的调度次序竞争。
-        for _ in 0..<200 where BYOKStubProtocol.recorded.isEmpty {
+        for _ in 0..<200 where DirectStubProtocol.recorded.isEmpty {
             try await Task.sleep(nanoseconds: 1_000_000)
         }
-        XCTAssertEqual(BYOKStubProtocol.recorded.count, 1)
+        XCTAssertEqual(DirectStubProtocol.recorded.count, 1)
         // 立刻发起第二个 send：inFlight 所有权检查在任何 await 前拒绝 → requestRevoked。
         await expectError(.requestRevoked) {
             try await transport.send(stamp: stamp, body: Data("b".utf8), apiKey: "k")
@@ -420,7 +420,7 @@ final class CloudL2BYOKTransportTests: XCTestCase {
     /// 结果是 responseOversized 而不是成功数据。
     func testMultiChunkAccumulationOversizeRejectedBeforeAppend() async {
         let part = Data(repeating: 0x61, count: 40_000)
-        BYOKStubProtocol.reset(behavior: .chunks([part, part]))
+        DirectStubProtocol.reset(behavior: .chunks([part, part]))
         let stamp = register(requestID: 16)
         await expectError(.responseOversized) {
             try await transport.send(stamp: stamp, body: Data("x".utf8), apiKey: "k")
@@ -434,7 +434,7 @@ final class CloudL2BYOKTransportTests: XCTestCase {
         let (steppedGate, steppedTransport) = makeSteppingPair(stepMs: 100)
         let stamp = registerOn(steppedGate, requestID: 17, deadlineMs: 1_750)
         _ = try await steppedTransport.send(stamp: stamp, body: Data("x".utf8), apiKey: "k")
-        let timeout = try XCTUnwrap(BYOKStubProtocol.recorded.first?.timeout)
+        let timeout = try XCTUnwrap(DirectStubProtocol.recorded.first?.timeout)
         XCTAssertGreaterThan(timeout, 0)
         XCTAssertLessThan(timeout, 0.75)
         XCTAssertEqual(steppedGate.pendingCount, 0)
@@ -448,31 +448,31 @@ final class CloudL2BYOKTransportTests: XCTestCase {
         await expectError(.requestRevoked) {
             try await steppedTransport.send(stamp: stamp, body: Data("x".utf8), apiKey: "k")
         }
-        XCTAssertEqual(BYOKStubProtocol.recorded.count, 0)
+        XCTAssertEqual(DirectStubProtocol.recorded.count, 0)
         XCTAssertEqual(steppedGate.pendingCount, 0)
     }
 
     /// 每读一次注入时钟就前进 stepMs 的 gate + transport 对。
-    private func makeSteppingPair(stepMs: UInt64) -> (CloudL2BYOKGatekeeper, CloudL2BYOKTransport) {
-        let stepping = BYOKTestClock(1_000)
+    private func makeSteppingPair(stepMs: UInt64) -> (CloudL2DirectGatekeeper, CloudL2DirectTransport) {
+        let stepping = DirectTestClock(1_000)
         let nowMs = { @MainActor [stepping] in
             let value = stepping.nowMs
             stepping.nowMs += stepMs
             return value
         }
-        let steppedGate = CloudL2BYOKGatekeeper(nowMs: nowMs, initialFacts: makeBYOKFacts(),
-                                                initialConfiguration: try! makeBYOKConfiguration())
+        let steppedGate = CloudL2DirectGatekeeper(nowMs: nowMs, initialFacts: makeDirectFacts(),
+                                                initialConfiguration: try! makeDirectConfiguration())
         let sessionConfiguration = URLSessionConfiguration.ephemeral
-        sessionConfiguration.protocolClasses = [BYOKStubProtocol.self]
-        return (steppedGate, CloudL2BYOKTransport(gatekeeper: steppedGate,
+        sessionConfiguration.protocolClasses = [DirectStubProtocol.self]
+        return (steppedGate, CloudL2DirectTransport(gatekeeper: steppedGate,
                                                   configuration: sessionConfiguration))
     }
 
-    private func registerOn(_ target: CloudL2BYOKGatekeeper, requestID: UInt64,
+    private func registerOn(_ target: CloudL2DirectGatekeeper, requestID: UInt64,
                             deadlineMs: UInt64) -> AIRequestStamp {
-        let facts = makeBYOKFacts()
-        let stamp = makeBYOKStamp(requestID: requestID, facts: facts)
-        XCTAssertTrue(target.register(stamp: stamp, config: makeBYOKRequestConfig(facts: facts),
+        let facts = makeDirectFacts()
+        let stamp = makeDirectStamp(requestID: requestID, facts: facts)
+        XCTAssertTrue(target.register(stamp: stamp, config: makeDirectRequestConfig(facts: facts),
                                       deadlineMs: deadlineMs))
         return stamp
     }
@@ -489,7 +489,7 @@ final class CloudL2BYOKTransportTests: XCTestCase {
             try await transport.send(stamp: stamp, body: Data("x".utf8), apiKey: "k")
         }
         XCTAssertEqual(gate.pendingCount, 0)
-        XCTAssertEqual(BYOKStubProtocol.recorded.count, 0)
+        XCTAssertEqual(DirectStubProtocol.recorded.count, 0)
     }
 
     /// remainingWindowMs 在登记剩余窗口为负时返回 nil → transport.send 抛 .gateClosed。
@@ -498,14 +498,14 @@ final class CloudL2BYOKTransportTests: XCTestCase {
     /// 本测试聚焦 deadlineMs 已过的窗口缺失分支。）
     func testRemainingWindowMissingAtTransportSettlesGate() async {
         let stamp = register(requestID: 19, deadlineMs: 1_200)
-        // 把时钟推到 deadlineMs 之后：byokConfig 仍能取到（revalidate 通过
+        // 把时钟推到 deadlineMs 之后：directConfig 仍能取到（revalidate 通过
         // configuration 自身），但 remainingWindowMs 计算为负返回 nil。
         clock.nowMs = 1_500
         await expectError(.gateClosed) {
             try await transport.send(stamp: stamp, body: Data("x".utf8), apiKey: "k")
         }
         XCTAssertEqual(gate.pendingCount, 0)
-        XCTAssertEqual(BYOKStubProtocol.recorded.count, 0)
+        XCTAssertEqual(DirectStubProtocol.recorded.count, 0)
     }
 
     // MARK: 复审问题修复（2026-10-17）
@@ -513,17 +513,17 @@ final class CloudL2BYOKTransportTests: XCTestCase {
     /// 所有权：A 在途时，同 stamp 的 B（空 body / pre-cancelled）只抛 requestRevoked，
     /// 不结算 gate、不触碰 delegate；A 仍正常返回数据，最终零 pending、只发 1 个请求。
     func testDuplicateEarlyReturnNeverSettlesOwnersEntry() async throws {
-        BYOKStubProtocol.reset(behavior: .delayedRespond(milliseconds: 120, status: 200,
+        DirectStubProtocol.reset(behavior: .delayedRespond(milliseconds: 120, status: 200,
                                                          body: Data("owner".utf8)))
-        let transport: CloudL2BYOKTransport = self.transport
+        let transport: CloudL2DirectTransport = self.transport
         let stamp = register(requestID: 21)
         let owner = Task<Data, Error> {
             try await transport.send(stamp: stamp, body: Data("a".utf8), apiKey: "k")
         }
-        for _ in 0..<200 where BYOKStubProtocol.recorded.isEmpty {
+        for _ in 0..<200 where DirectStubProtocol.recorded.isEmpty {
             try await Task.sleep(nanoseconds: 1_000_000)
         }
-        XCTAssertEqual(BYOKStubProtocol.recorded.count, 1)
+        XCTAssertEqual(DirectStubProtocol.recorded.count, 1)
         // B1：空 body——若误结算会移除 A 的登记，A 的成功结果将被撤销。
         await expectError(.requestRevoked) {
             try await transport.send(stamp: stamp, body: Data(), apiKey: "k")
@@ -536,43 +536,43 @@ final class CloudL2BYOKTransportTests: XCTestCase {
         do {
             _ = try await duplicate.value
             XCTFail("expected requestRevoked")
-        } catch let error as CloudL2BYOKTransportError {
+        } catch let error as CloudL2DirectTransportError {
             XCTAssertEqual(error, .requestRevoked)
         }
         XCTAssertEqual(gate.pendingCount, 1, "A 的登记必须仍在")
         let data = try await owner.value
         XCTAssertEqual(data, Data("owner".utf8))
         XCTAssertEqual(gate.pendingCount, 0)
-        XCTAssertEqual(BYOKStubProtocol.recorded.count, 1)
+        XCTAssertEqual(DirectStubProtocol.recorded.count, 1)
     }
 
     /// Swift Task 在请求挂起期间被取消：send 立即抛 .cancelled，物理 task 被取消
     /// （stub stopLoading 被调用），gate 已结算。
     func testSwiftTaskCancellationCancelsPhysicalTask() async throws {
-        BYOKStubProtocol.reset(behavior: .hang)
-        let transport: CloudL2BYOKTransport = self.transport
+        DirectStubProtocol.reset(behavior: .hang)
+        let transport: CloudL2DirectTransport = self.transport
         let stamp = register(requestID: 22)
         let task = Task<Data, Error> {
             try await transport.send(stamp: stamp, body: Data("x".utf8), apiKey: "k")
         }
-        for _ in 0..<200 where BYOKStubProtocol.recorded.isEmpty {
+        for _ in 0..<200 where DirectStubProtocol.recorded.isEmpty {
             try await Task.sleep(nanoseconds: 1_000_000)
         }
-        XCTAssertEqual(BYOKStubProtocol.recorded.count, 1)
+        XCTAssertEqual(DirectStubProtocol.recorded.count, 1)
         let started = Date()
         task.cancel()
         do {
             _ = try await task.value
             XCTFail("expected cancelled")
-        } catch let error as CloudL2BYOKTransportError {
+        } catch let error as CloudL2DirectTransportError {
             XCTAssertEqual(error, .cancelled)
         }
         // 远小于 750ms 物理上界：证明不是等物理超时才返回。
         XCTAssertLessThan(Date().timeIntervalSince(started), 0.5)
-        for _ in 0..<500 where BYOKStubProtocol.stoppedCount == 0 {
+        for _ in 0..<500 where DirectStubProtocol.stoppedCount == 0 {
             try await Task.sleep(nanoseconds: 1_000_000)
         }
-        XCTAssertGreaterThanOrEqual(BYOKStubProtocol.stoppedCount, 1)
+        XCTAssertGreaterThanOrEqual(DirectStubProtocol.stoppedCount, 1)
         XCTAssertEqual(gate.pendingCount, 0)
     }
 
@@ -580,8 +580,8 @@ final class CloudL2BYOKTransportTests: XCTestCase {
     /// delegate 的强引用，delegate 随之销毁。
     func testDeinitInvalidatesSessionAndReleasesDelegate() async throws {
         let sessionConfiguration = URLSessionConfiguration.ephemeral
-        sessionConfiguration.protocolClasses = [BYOKStubProtocol.self]
-        var local: CloudL2BYOKTransport? = CloudL2BYOKTransport(gatekeeper: gate,
+        sessionConfiguration.protocolClasses = [DirectStubProtocol.self]
+        var local: CloudL2DirectTransport? = CloudL2DirectTransport(gatekeeper: gate,
                                                                 configuration: sessionConfiguration)
         weak var weakDelegate = local?.sessionDelegateForTesting
         XCTAssertNotNil(weakDelegate)

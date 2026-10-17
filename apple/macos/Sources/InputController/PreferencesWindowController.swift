@@ -311,11 +311,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         case .local:
             return "当前不可用原因：本地模式（不上云）。"
         case .cloud:
-            if CloudL2BYOKConsentPolicy.authorizes(consent) {
-                return "当前不可用原因：Cloud（BYOK）已授权。"
+            if CloudL2DirectConsentPolicy.authorizes(consent) {
+                return "当前不可用原因：Cloud（Direct）已授权。"
             }
             if let consent, consent.granted {
-                return "当前不可用原因：旧授权不适用于 BYOK 直连，需重新授权（不会上云）。"
+                return "当前不可用原因：旧授权不适用于 Direct 直连，需重新授权（不会上云）。"
             }
             return "当前不可用原因：缺 Cloud 授权（仅 mock 不会上云）。"
         }
@@ -407,15 +407,15 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
-    /// Task 3：BYOK 许可只由用户在确认说明后显式授予；不自动授权、不迁移旧记录。
+    /// Task 3：Direct 许可只由用户在确认说明后显式授予；不自动授权、不迁移旧记录。
     @objc private func grantConsent(_ sender: NSButton) {
         let alert = NSAlert()
-        alert.messageText = "授权云端 L2 直连（BYOK）"
-        alert.informativeText = CloudL2BYOKConsentPolicy.disclosure
+        alert.messageText = "授权云端 L2 直连（Direct）"
+        alert.informativeText = CloudL2DirectConsentPolicy.disclosure
         alert.addButton(withTitle: "授权")
         alert.addButton(withTitle: "取消")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        guard let newConsent = CloudL2BYOKConsentPolicy.grantedConsent(previous: loadedConsent) else {
+        guard let newConsent = CloudL2DirectConsentPolicy.grantedConsent(previous: loadedConsent) else {
             showL2Status("授权失败：policyRevision 已耗尽。", error: true)
             return
         }
@@ -433,7 +433,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 撤回总是同步关闭运行时 gate（不论 AI 开关），再落盘删除。
     @objc private func revokeConsent(_ sender: NSButton) {
         let store = activeStore()
-        InputController.active?.closeBYOK()
+        InputController.active?.closeDirectL2()
         do {
             try store.deleteConsent()
             loadedConsent = nil

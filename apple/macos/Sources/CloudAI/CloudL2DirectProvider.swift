@@ -1,8 +1,8 @@
 import AIHostBridge
 import Foundation
 
-/// BYOK 直发 L2 Provider（Task 2 / plan 2026-10-17-cloud-l2-direct-byok Task 2）。
-/// 只消费已通过 `CloudL2BYOKGatekeeper.register` 的登记：无登记直接 `gateRejected`，
+/// 云端 L2 直接接入 L2 Provider（Task 2 / plan 2026-10-17-cloud-l2-direct Task 2）。
+/// 只消费已通过 `CloudL2DirectGatekeeper.register` 的登记：无登记直接 `gateRejected`，
 /// 不补注册、不发请求。Keychain / JSON / 脱敏在 actor 异步准备段完成，最终放行
 /// 仍由 Gatekeeper 同步裁决。stamp 原样回显；失败输出为固定 AIErrorCode，
 /// 不携带原始错误文本、响应正文或密钥。
@@ -15,8 +15,8 @@ import Foundation
 ///   `gateRejected`，不进入 transport。
 /// - 入口与 Keychain 读取后各查一次 `Task.isCancelled`；pre-cancelled 任务
 ///   不读取密钥、不编码。
-/// - 编码器 / 解码器使用 Gatekeeper 返回的 BYOK 配置（即登记时 Entry 冻结的
-///   `CloudL2BYOKConfiguration`）；外部 `request.requestConfig` 仅用于精确匹配，
+/// - 编码器 / 解码器使用 Gatekeeper 返回的 Direct 配置（即登记时 Entry 冻结的
+///   `CloudL2DirectConfiguration`）；外部 `request.requestConfig` 仅用于精确匹配，
 ///   不直接用于构造请求。
 ///
 /// 2026-10-17 修订（复审问题修复）：
@@ -25,17 +25,17 @@ import Foundation
 ///   send 的 `.requestRevoked` 映射一致：status `.cancelled` + `AIErrorCode.cancelled`），
 ///   不调用 settle，因此永远不会移除首个调用的 gate 登记。只有所有者在早退时结算。
 /// - rank / continueText 收敛到同一私有流水线 `perform`，函数均 ≤ 50 行。
-public actor CloudL2BYOKProvider: L2LanguageModelProvider {
+public actor CloudL2DirectProvider: L2LanguageModelProvider {
 
     private let settingsStore: CloudAISettingsStore
-    private let gatekeeper: CloudL2BYOKGatekeeper
-    private let transport: CloudL2BYOKTransport
+    private let gatekeeper: CloudL2DirectGatekeeper
+    private let transport: CloudL2DirectTransport
     /// 当前在途调用拥有的 stamp；只在 actor 隔离内读写。
     private var inFlight: Set<AIRequestStamp> = []
 
     public init(settingsStore: CloudAISettingsStore,
-                gatekeeper: CloudL2BYOKGatekeeper,
-                transport: CloudL2BYOKTransport) {
+                gatekeeper: CloudL2DirectGatekeeper,
+                transport: CloudL2DirectTransport) {
         self.settingsStore = settingsStore
         self.gatekeeper = gatekeeper
         self.transport = transport
@@ -43,21 +43,21 @@ public actor CloudL2BYOKProvider: L2LanguageModelProvider {
 
     public func rank(_ request: OwnedRankRequestV2) async -> AIProviderResult {
         await perform(stamp: request.stamp, kind: .rank, requestConfig: request.requestConfig,
-                      encode: { try CloudL2BYOKCodec.encodeRank(request, configuration: $0) },
-                      decode: { .rankWithCorrections(try CloudL2BYOKCodec.decodeRank($0, request: request)) })
+                      encode: { try CloudL2DirectCodec.encodeRank(request, configuration: $0) },
+                      decode: { .rankWithCorrections(try CloudL2DirectCodec.decodeRank($0, request: request)) })
     }
 
     public func continueText(_ request: OwnedContinuationRequestV2) async -> AIProviderResult {
         await perform(stamp: request.stamp, kind: .continuation, requestConfig: request.requestConfig,
-                      encode: { try CloudL2BYOKCodec.encodeContinuation(request, configuration: $0) },
-                      decode: { .continuation(try CloudL2BYOKCodec.decodeContinuation($0)) })
+                      encode: { try CloudL2DirectCodec.encodeContinuation(request, configuration: $0) },
+                      decode: { .continuation(try CloudL2DirectCodec.decodeContinuation($0)) })
     }
 
     /// 共享流水线。所有权检查必须在任何 await 之前；之后的每个早退都由所有者
     /// 结算 gate 登记（未进入 transport 时由 provider 清账）。
     private func perform(stamp: AIRequestStamp, kind: AIRequestKind,
                          requestConfig: L2RequestConfigV2,
-                         encode: (CloudL2BYOKConfiguration) throws -> Data,
+                         encode: (CloudL2DirectConfiguration) throws -> Data,
                          decode: (Data) throws -> AIProviderOutput) async -> AIProviderResult {
         guard inFlight.insert(stamp).inserted else {
             // 重复调用：不结算、不触碰 transport。
@@ -81,7 +81,7 @@ public actor CloudL2BYOKProvider: L2LanguageModelProvider {
             let data = try await transport.send(stamp: stamp, body: body, apiKey: apiKey)
             return AIProviderResult(stamp: stamp, status: .success, kind: kind,
                                     error_code: AIErrorCode.none.rawValue, output: try decode(data))
-        } catch let error as CloudL2BYOKTransportError {
+        } catch let error as CloudL2DirectTransportError {
             return map(error, stamp: stamp, kind: kind)
         } catch {
             // 解码失败：登记已由 transport.send 成功路径结算（gate.complete 为 true）。
@@ -116,7 +116,7 @@ public actor CloudL2BYOKProvider: L2LanguageModelProvider {
                          error_code: code.rawValue, output: .none)
     }
 
-    private func map(_ error: CloudL2BYOKTransportError, stamp: AIRequestStamp,
+    private func map(_ error: CloudL2DirectTransportError, stamp: AIRequestStamp,
                      kind: AIRequestKind) -> AIProviderResult {
         switch error {
         case .gateClosed, .emptyBody, .bodyTooLarge, .emptyAPIKey:

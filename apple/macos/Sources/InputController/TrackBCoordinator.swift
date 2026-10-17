@@ -16,10 +16,10 @@ import RustHostBridge
 /// ``L2ConfigV2`` 取一次快照后写入；cancel / revoke 严格按原 stamp 查原 Provider，
 /// 绝不读当前模式去取消别的请求。
 public struct TrackBProviderPort: Sendable {
-    /// BYOK 同步准入：`(stamp, 冻结 requestConfig, deadlineMs)`；返回 `false` 时协调器不派发。
+    /// Direct 同步准入：`(stamp, 冻结 requestConfig, deadlineMs)`；返回 `false` 时协调器不派发。
     public typealias Admit = @MainActor @Sendable (AIRequestStamp, L2RequestConfigV2, UInt64) -> Bool
-    /// BYOK 事实镜像刷新：`(facts, 已校验 BYOK 配置)`；生产实现为 `gate.update`。
-    public typealias UpdateFacts = @MainActor @Sendable (CloudL2BYOKFacts, CloudL2BYOKConfiguration?) -> Void
+    /// Direct 事实镜像刷新：`(facts, 已校验 Direct 配置)`；生产实现为 `gate.update`。
+    public typealias UpdateFacts = @MainActor @Sendable (CloudL2DirectFacts, CloudL2DirectConfiguration?) -> Void
 
     public let rank: @MainActor @Sendable (OwnedRankRequestV2) -> Void
     public let continuation: @MainActor @Sendable (OwnedContinuationRequestV2) -> Void
@@ -30,7 +30,7 @@ public struct TrackBProviderPort: Sendable {
     /// 生命周期入口的同步失效（生产实现为 `gate.invalidateAll`）。
     public let invalidate: @MainActor @Sendable () -> Void
 
-    /// 后三个 BYOK 钩子默认放行/no-op：既有测试 fake 源码兼容；生产 BYOK 必须用
+    /// 后三个 Direct 钩子默认放行/no-op：既有测试 fake 源码兼容；生产 Direct 必须用
     /// ``dispatching(_:gate:)``，不得依赖默认 no-op 准入。
     public init(rank: @escaping @MainActor @Sendable (OwnedRankRequestV2) -> Void,
                 continuation: @escaping @MainActor @Sendable (OwnedContinuationRequestV2) -> Void,
@@ -48,7 +48,7 @@ public struct TrackBProviderPort: Sendable {
         self.invalidate = invalidate
     }
 
-    /// 生产端口（无 BYOK）：每次派发一个 Task 进入 dispatcher actor；取消先于占 slot 到达由 slot 墓碑兜底。
+    /// 生产端口（无 Direct）：每次派发一个 Task 进入 dispatcher actor；取消先于占 slot 到达由 slot 墓碑兜底。
     @MainActor
     public static func dispatching(_ dispatcher: AIProviderDispatcher) -> TrackBProviderPort {
         TrackBProviderPort(
@@ -59,12 +59,12 @@ public struct TrackBProviderPort: Sendable {
         )
     }
 
-    /// 生产 BYOK 端口（Task 3）：Cloud 请求在 MainActor 同步 `gate.register` 后才创建
+    /// 生产 Direct 端口（Task 3）：Cloud 请求在 MainActor 同步 `gate.register` 后才创建
     /// dispatcher Task；Local 保持原路径。cancel/revoke 先同步撤销 gate 登记（物理 task
     /// 由 gate 取消），再排队异步 dispatcher 清账。Task 继承 MainActor，不是 detached。
     @MainActor
     public static func dispatching(_ dispatcher: AIProviderDispatcher,
-                                   gate: CloudL2BYOKGatekeeper) -> TrackBProviderPort {
+                                   gate: CloudL2DirectGatekeeper) -> TrackBProviderPort {
         TrackBProviderPort(
             rank: { request in Task { await dispatcher.submitRankV2(request) } },
             continuation: { request in Task { await dispatcher.submitContinuationV2(request) } },
@@ -215,18 +215,18 @@ public final class TrackBCoordinator {
     /// 当前可接受的续写（Rust 校验后的 ContinuationReady）与其 retained stamp。
     public private(set) var ready: (record: AIContinuationRecord, stamp: AIRequestStamp)?
 
-    // MARK: - BYOK 事实镜像（Task 3；逻辑见 TrackBCoordinator+BYOK.swift）
+    // MARK: - Direct 事实镜像（Task 3；逻辑见 TrackBCoordinator+CloudL2.swift）
 
-    /// InputController+BYOK 写入的策略镜像；`nil` 表示无完整可信镜像 → gate 关闭。
-    var byokPolicy: TrackBBYOKPolicy?
+    /// InputController+CloudL2 写入的策略镜像；`nil` 表示无完整可信镜像 → gate 关闭。
+    var directPolicy: TrackBDirectPolicy?
     /// 当前 secure input 宿主事实（activate / secureChanged 同步维护）。
-    var byokSecure = false
+    var directSecure = false
     /// 本 generation 内可信同步 request effect 镜像的 context/candidate revision；advance 时归零。
-    var byokTrustedRevisions: (context: UInt64, candidate: UInt64) = (0, 0)
+    var directTrustedRevisions: (context: UInt64, candidate: UInt64) = (0, 0)
     /// 最近一次推给 gate 的事实；相同则不重复 update（gate.update 必然 invalidateAll）。
-    var byokPublished: (facts: CloudL2BYOKFacts, configuration: CloudL2BYOKConfiguration?)?
+    var directPublished: (facts: CloudL2DirectFacts, configuration: CloudL2DirectConfiguration?)?
     /// 每次写入策略镜像递增；异步回传令牌含此值，撤销/改配置后旧回传必然失配。
-    var byokPolicyEpoch: UInt64 = 0
+    var directPolicyEpoch: UInt64 = 0
 
     public init(bridge: any AIHostBridgeProtocol, handleEpoch: UInt64, provider: TrackBProviderPort,
                 timers: any TrackBTimerScheduling, clock: @escaping Clock) {
@@ -262,7 +262,7 @@ public final class TrackBCoordinator {
         provider.invalidate()
         host = (session, activation, client)
         currentL2Config = nil
-        byokSecure = secure
+        directSecure = secure
         let id = advance(frameGeneration: 0)
         let now = clock()
         run(.activate(identity: id, activation_token: activation, client_token: client, session_id: session), now)
@@ -282,7 +282,7 @@ public final class TrackBCoordinator {
                         reason: .deactivate), clock())
         timers.cancelAll()
         self.host = nil
-        refreshBYOKFacts()
+        refreshDirectFacts()
     }
 
     /// host 销毁：撤销全部回调并请求取消；物理 slot 仍待返回才释放。
@@ -292,7 +292,7 @@ public final class TrackBCoordinator {
         timers.cancelAll()
         provider.revoke(handleEpoch)
         host = nil
-        refreshBYOKFacts()
+        refreshDirectFacts()
     }
 
     // MARK: - 宿主事实
@@ -359,8 +359,8 @@ public final class TrackBCoordinator {
     public func secureChanged(_ secure: Bool) {
         guard host != nil else { return }
         provider.invalidate()
-        byokSecure = secure
-        refreshBYOKFacts()
+        directSecure = secure
+        refreshDirectFacts()
         if secure {
             clearContinuation()
             publisher?.clearV2Order(.secureInputEntered)
@@ -381,7 +381,7 @@ public final class TrackBCoordinator {
             let batch = try bridge.process(.configChangedV2(identity: id, config: config), now_ms: now_ms)
             configRevision = config.configRevision
             currentL2Config = config
-            refreshBYOKFacts()
+            refreshDirectFacts()
             publisher?.clearV2Order(.superseded)
             handle(batch, now: now_ms, trusted: true)
         } catch {
@@ -745,8 +745,8 @@ public final class TrackBCoordinator {
     private func advance(frameGeneration: UInt64) -> AIIdentity {
         generation &+= 1
         inputEpoch &+= 1
-        byokTrustedRevisions = (0, 0)
-        refreshBYOKFacts()
+        directTrustedRevisions = (0, 0)
+        refreshDirectFacts()
         return identity(frameGeneration: frameGeneration)
     }
 

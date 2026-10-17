@@ -1,15 +1,15 @@
 import Foundation
 
-// Cloud L2 BYOK 拼音静态表（Task 1）。
+// Cloud L2 Direct 拼音静态表（Task 1）。
 //
 //  - 与 Rust `core/crates/pinyin/src/syllable.rs::SYLLABLES` 1:1（414 条；ü 写 v：lv / nve / lve）。
 //  - 运行时不读 Rust 源；本表由本文件内静态数组提供，CI 时刻与 Rust 表头尾/索引一致。
 //  - 0 基索引；id = `UInt16` 范围 `0..<414`，越界返回 nil。
 //  - 不暴露 `(text, id)` 元组；只暴露 `entries: [String]` 数组本身，便于 Swift 严格下标访问。
-//  - L2 BYOK 服务端只能传「规范无调拼音」；本表负责把规范字符串映射为内部 `UInt16`，
-//    任何越界/非法读音由 ``CloudL2BYOKCodec`` 端到端拒绝。
+//  - L2 Direct 服务端只能传「规范无调拼音」；本表负责把规范字符串映射为内部 `UInt16`，
+//    任何越界/非法读音由 ``CloudL2DirectCodec`` 端到端拒绝。
 
-public enum CloudL2BYOKPinyinTable {
+public enum CloudL2DirectPinyinTable {
 
     /// 与 Rust `core/crates/pinyin/src/syllable.rs::SYLLABLES` 同步；运行时不读 Rust 源；0 基 id。
     static let raw: [String] = [

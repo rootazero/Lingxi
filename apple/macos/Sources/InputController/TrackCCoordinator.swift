@@ -159,7 +159,7 @@ public final class TrackCCoordinator {
         if wasSending { sending = nil }
         if wasSending, result.status != .success { host?.showRewriteFailure() }
         let batch: OwnedAIBatch
-        // 同一 now 既交给 bridge.deliver 也交给共享 route（BYOK deadline 起算点不另采样）。
+        // 同一 now 既交给 bridge.deliver 也交给共享 route（Direct deadline 起算点不另采样）。
         let now = clock()
         do {
             batch = try bridge.deliver(result, now_ms: now)

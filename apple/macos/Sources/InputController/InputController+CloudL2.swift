@@ -4,20 +4,20 @@ import CloudAI
 import Foundation
 import HostSupport
 
-// MARK: - BYOK 生产接线（Task 3，plan 2026-10-17-cloud-l2-direct-byok）
+// MARK: - 云端 L2 Direct 生产接线（Task 3，plan 2026-10-17-cloud-l2-direct）
 //
 // 本文件负责：
-// 1. 唯一 cloud slot 的 gate / transport / BYOKProvider 构造（`makeTrackBStack`）；
-// 2. MainActor 策略镜像（active / target / secure / AI 开关 / BYOK 许可 / 已校验配置）；
+// 1. 唯一 cloud slot 的 gate / transport / DirectProvider 构造（`makeTrackBStack`）；
+// 2. MainActor 策略镜像（active / target / secure / AI 开关 / Direct 许可 / 已校验配置）；
 // 3. Cloud 设置保存单入口 `applyCloudSettings(_:newAPIKey:)`。
 // 协调器只经 gate/port 收事实，永不接触 Keychain。
 
-/// BYOK 许可的唯一合法 origin（与 `CloudL2BYOKConfiguration.origin` 一致）。
-public enum CloudL2BYOKConsentPolicy {
-    public static let origin = "https://\(CloudL2BYOKConfiguration.allowedHost)"
-    public static let fieldScope = CloudL2BYOKGatekeeper.requiredScope
+/// Direct 许可的唯一合法 origin（与 `CloudL2DirectConfiguration.origin` 一致）。
+public enum CloudL2DirectConsentPolicy {
+    public static let origin = "https://\(CloudL2DirectConfiguration.allowedHost)"
+    public static let fieldScope = CloudL2DirectGatekeeper.requiredScope
 
-    /// 只有精确 origin + 精确 scope + granted 才构成 BYOK 许可；旧 granted 记录不升级。
+    /// 只有精确 origin + 精确 scope + granted 才构成 Direct 许可；旧 granted 记录不升级。
     /// TODO: 暂时放开 origin 检查，允许任意 API 供应商。未来将锁定供应商后需恢复：
     /// ```
     /// return consent.granted && consent.origin == origin && consent.fieldScope == fieldScope
@@ -50,7 +50,7 @@ public enum CloudL2BYOKConsentPolicy {
 /// Cloud 设置保存失败类别（只暴露类别，不含 key 或原始错误文本）。
 public enum CloudSettingsApplyError: Error, Equatable, Sendable {
     case invalidConfiguration
-    /// 2026-10-17（Task 3 跟进 C）：https 但非 BYOK 白名单 origin（`https://api.wokey.ai`，默认端口）。
+    /// 2026-10-17（Task 3 跟进 C）：https 但非 Direct 白名单 origin（`https://api.wokey.ai`，默认端口）。
     case unsupportedEndpoint
     case missingAPIKey
     case preferencesWriteFailed
@@ -72,34 +72,34 @@ public final class SystemCloudSettingsPersistence: CloudSettingsPersisting {
     public func saveSettings(_ settings: CloudAISettings) throws { try store.save(settings) }
 }
 
-/// 一次构造、进程内唯一的 Track B Provider 栈（gate + transport + BYOKProvider 在 cloud slot）。
+/// 一次构造、进程内唯一的 Track B Provider 栈（gate + transport + DirectProvider 在 cloud slot）。
 @MainActor
-public struct TrackBBYOKStack {
-    public let gate: CloudL2BYOKGatekeeper
+public struct TrackBDirectStack {
+    public let gate: CloudL2DirectGatekeeper
     public let dispatcher: AIProviderDispatcher
     public let coordinator: TrackBCoordinator
 }
 
 @MainActor
-private final class BYOKCoordinatorBox: Sendable {
+private final class DirectCoordinatorBox: Sendable {
     weak var value: TrackBCoordinator?
 }
 
 extension InputController {
-    /// 构造 Track B 栈：BYOKProvider 注入既有 router 的 cloud slot；gate 初始关闭，
+    /// 构造 Track B 栈：DirectProvider 注入既有 router 的 cloud slot；gate 初始关闭，
     /// 构造本身不发任何网络请求。生产与集成测试共用此入口。
     @MainActor
     public static func makeTrackBStack(ai: any AIHostBridgeProtocol, handleEpoch: UInt64,
                                        local: any L2LanguageModelProvider, settingsStore: CloudAISettingsStore,
                                        sessionConfiguration: URLSessionConfiguration,
                                        timers: any TrackBTimerScheduling,
-                                       clock: @escaping TrackBCoordinator.Clock) -> TrackBBYOKStack {
-        let gate = CloudL2BYOKGatekeeper(nowMs: clock, initialFacts: closedBYOKFacts(handleEpoch),
+                                       clock: @escaping TrackBCoordinator.Clock) -> TrackBDirectStack {
+        let gate = CloudL2DirectGatekeeper(nowMs: clock, initialFacts: closedDirectFacts(handleEpoch),
                                          initialConfiguration: nil)
-        let transport = CloudL2BYOKTransport(gatekeeper: gate, configuration: sessionConfiguration)
-        let cloud = CloudL2BYOKProvider(settingsStore: settingsStore, gatekeeper: gate, transport: transport)
+        let transport = CloudL2DirectTransport(gatekeeper: gate, configuration: sessionConfiguration)
+        let cloud = CloudL2DirectProvider(settingsStore: settingsStore, gatekeeper: gate, transport: transport)
         let router = L2ProviderRouter(local: local, cloud: cloud)
-        let box = BYOKCoordinatorBox()
+        let box = DirectCoordinatorBox()
         let dispatcher = AIProviderDispatcher(
             router: router,
             deliver: { result in await MainActor.run { box.value?.deliver(result) } })
@@ -107,12 +107,12 @@ extension InputController {
                                             provider: .dispatching(dispatcher, gate: gate),
                                             timers: timers, clock: clock)
         box.value = coordinator
-        coordinator.updateBYOKPolicy(nil)
-        return TrackBBYOKStack(gate: gate, dispatcher: dispatcher, coordinator: coordinator)
+        coordinator.updateDirectPolicy(nil)
+        return TrackBDirectStack(gate: gate, dispatcher: dispatcher, coordinator: coordinator)
     }
 
-    nonisolated static func closedBYOKFacts(_ handleEpoch: UInt64) -> CloudL2BYOKFacts {
-        CloudL2BYOKFacts(handleEpoch: handleEpoch, sessionID: 0, activationToken: 0, clientToken: 0,
+    nonisolated static func closedDirectFacts(_ handleEpoch: UInt64) -> CloudL2DirectFacts {
+        CloudL2DirectFacts(handleEpoch: handleEpoch, sessionID: 0, activationToken: 0, clientToken: 0,
                          generation: 0, inputEpoch: 0, compositionRevision: 0, contextRevision: 0,
                          candidateRevision: 0, configRevision: 0, capabilityRevision: 0, consentRevision: 0,
                          active: false, targetConfigured: false, secureInputActive: true, aiEnabled: false,
@@ -120,36 +120,36 @@ extension InputController {
     }
 
     /// 当前 MainActor 策略镜像；任何必要事实缺失或设置处于失败态 → `nil`（gate 关闭）。
-    func currentBYOKPolicy() -> TrackBBYOKPolicy? {
-        guard !byokSettingsFault, let config = currentL2Config, currentClientToken != 0 else { return nil }
+    func currentDirectPolicy() -> TrackBDirectPolicy? {
+        guard !directSettingsFault, let config = currentL2Config, currentClientToken != 0 else { return nil }
         let consent = currentL2Consent
         let cloud = currentCloudSettings ?? cloudSettingsPersistence.loadSettings()
-        // 先经 CloudAIConfiguration 补全 /v1，再传给 CloudL2BYOKConfiguration
+        // 先经 CloudAIConfiguration 补全 /v1，再传给 CloudL2DirectConfiguration
         let normalizedEndpoint: String
         if let config = try? CloudAIConfiguration(endpoint: cloud.endpoint, model: cloud.model) {
             normalizedEndpoint = config.endpoint
         } else {
             normalizedEndpoint = cloud.endpoint
         }
-        let configuration = try? CloudL2BYOKConfiguration(endpoint: normalizedEndpoint, model: cloud.model,
+        let configuration = try? CloudL2DirectConfiguration(endpoint: normalizedEndpoint, model: cloud.model,
                                                           epoch: max(l2ConfigRevision, 1))
-        return TrackBBYOKPolicy(
+        return TrackBDirectPolicy(
             targetConfigured: currentClientToken != 0, secureInputActive: lastSecureForTrackB,
             aiEnabled: config.aiEnabled, mode: config.mode, consentRevision: consent?.policyRevision ?? 0,
             origin: consent?.origin ?? "", fieldScope: consent?.fieldScope ?? "",
-            consentGranted: CloudL2BYOKConsentPolicy.authorizes(consent), configuration: configuration)
+            consentGranted: CloudL2DirectConsentPolicy.authorizes(consent), configuration: configuration)
     }
 
     /// 生命周期/配置/许可变化后刷新镜像（内部先同步失效旧登记）。
     @MainActor
-    func refreshBYOKPolicy() {
-        trackB?.updateBYOKPolicy(currentBYOKPolicy())
+    func refreshDirectL2Policy() {
+        trackB?.updateDirectPolicy(currentDirectPolicy())
     }
 
-    /// 同步关闭 BYOK（保存设置开始前）：先失效旧登记，再以 `nil` 镜像关闭 gate。
+    /// 同步关闭 Direct（保存设置开始前）：先失效旧登记，再以 `nil` 镜像关闭 gate。
     @MainActor
-    func closeBYOK() {
-        trackB?.updateBYOKPolicy(nil)
+    func closeDirectL2() {
+        trackB?.updateDirectPolicy(nil)
     }
 
     /// 测试入口：替换 Cloud 设置持久化（内存 Keychain/偏好）。
@@ -166,8 +166,8 @@ extension InputController {
     @MainActor
     public func applyCloudSettings(_ settings: CloudAISettings) throws {
         try Self.validateCloudSettings(settings)
-        closeBYOK()
-        byokSettingsFault = true
+        closeDirectL2()
+        directSettingsFault = true
         let (configRevision, configOverflow) = l2ConfigRevision.addingReportingOverflow(1)
         let (capabilityRevision, capabilityOverflow) = l2CapabilityRevision.addingReportingOverflow(1)
         guard !configOverflow, !capabilityOverflow else { throw CloudSettingsApplyError.revisionOverflow }
@@ -175,18 +175,18 @@ extension InputController {
         l2ConfigRevision = configRevision
         l2CapabilityRevision = capabilityRevision
         currentCloudSettings = settings
-        byokSettingsFault = false
+        directSettingsFault = false
         publishCloudSettingsChange()
     }
 
-    /// 保存前校验：通用 Cloud 配置有效（https + 非空 model），且 endpoint 落在 BYOK 白名单
+    /// 保存前校验：通用 Cloud 配置有效（https + 非空 model），且 endpoint 落在 Direct 白名单
     /// 保存前校验：通用 Cloud 配置有效（https + 非空 model + 非空 API key）。
     /// TODO: 未来将锁定供应商，只允许使用官方提供的 AI API。
     /// 届时需要恢复以下代码：
     /// ```
     /// do {
-    ///     _ = try CloudL2BYOKConfiguration(endpoint: settings.endpoint, model: settings.model, epoch: 1)
-    /// } catch CloudL2BYOKConfigurationError.emptyModel {
+    ///     _ = try CloudL2DirectConfiguration(endpoint: settings.endpoint, model: settings.model, epoch: 1)
+    /// } catch CloudL2DirectConfigurationError.emptyModel {
     ///     throw CloudSettingsApplyError.invalidConfiguration
     /// } catch {
     ///     throw CloudSettingsApplyError.unsupportedEndpoint
@@ -214,6 +214,6 @@ extension InputController {
                                          capabilityRevision: l2CapabilityRevision)
         currentL2Config = config
         coordinator.updateL2Config(config, now_ms: coordinator.clock())
-        refreshBYOKPolicy()
+        refreshDirectL2Policy()
     }
 }

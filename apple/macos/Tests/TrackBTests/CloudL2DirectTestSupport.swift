@@ -1,7 +1,7 @@
-// CloudL2BYOKTestSupport.swift
+// CloudL2DirectTestSupport.swift
 //
-// BYOK Task 3 集成夹具：真实 InputController + 真实 TrackBCoordinator + 真实 Rust AI 桥接
-// + 生产 `makeTrackBStack`（真实 gate / transport / BYOKProvider）。网络只经 URLProtocol 桩，
+// 云端 L2 Direct Task 3 集成夹具：真实 InputController + 真实 TrackBCoordinator + 真实 Rust AI 桥接
+// + 生产 `makeTrackBStack`（真实 gate / transport / DirectProvider）。网络只经 URLProtocol 桩，
 // Keychain 只是内存替身；不读取、不打印真实 key，不联网。
 
 import AIHostBridge
@@ -18,7 +18,7 @@ import RustHostBridgeFFI
 import XCTest
 
 /// 进程内 URLProtocol 桩：记录每个物理请求、`stopLoading` 次数；不出设备。
-final class BYOKHostStubProtocol: URLProtocol, @unchecked Sendable {
+final class DirectHostStubProtocol: URLProtocol, @unchecked Sendable {
     struct Recorded {
         var url: String
         var authorization: String?
@@ -76,7 +76,7 @@ final class BYOKHostStubProtocol: URLProtocol, @unchecked Sendable {
 
     static func sessionConfiguration() -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [BYOKHostStubProtocol.self]
+        configuration.protocolClasses = [DirectHostStubProtocol.self]
         return configuration
     }
 }
@@ -154,7 +154,7 @@ final class RecordingRealBridge: AIHostBridgeProtocol {
 
 /// 最小 IMK 客户端：模拟一段文档与插入点，供上屏回读核实（`selectedRange` + `attributedSubstring`）。
 /// marked text 不进文档（只记录）；可注入“不报告插入点”“丢弃写入”两类真实应用行为。
-final class BYOKClient: NSObject, IMKTextInput {
+final class DirectClient: NSObject, IMKTextInput {
     var insertions: [String] = []
     private(set) var document = ""
     private(set) var caret = 0
@@ -191,19 +191,19 @@ final class BYOKClient: NSObject, IMKTextInput {
     func overrideKeyboard(withKeyboardNamed keyboardUniqueName: String!) {}
     func selectMode(_ modeIdentifier: String!) {}
     func supportsUnicode() -> Bool { true }
-    func bundleIdentifier() -> String! { "com.lingxi.test.byok" }
+    func bundleIdentifier() -> String! { "com.lingxi.test.direct" }
     func windowLevel() -> CGWindowLevel { 0 }
     func supportsProperty(_ property: TSMDocumentPropertyTag) -> Bool { false }
-    func uniqueClientIdentifierString() -> String! { "byok-test" }
+    func uniqueClientIdentifierString() -> String! { "direct-test" }
     func string(from range: NSRange, actualRange: NSRangePointer!) -> String! { "" }
     func firstRect(forCharacterRange aRange: NSRange, actualRange: NSRangePointer!) -> NSRect { .zero }
 }
 
-enum BYOKFixtures {
-    static let key = "sk-byok-test-fixture"
-    static let consent = L2Consent(origin: CloudL2BYOKConsentPolicy.origin, policyRevision: 3,
-                                   fieldScope: CloudL2BYOKConsentPolicy.fieldScope, granted: true)
-    /// 旧版（Task 6）granted 记录：origin/scope 均非 BYOK。
+enum CloudL2DirectFixtures {
+    static let key = "sk-direct-test-fixture"
+    static let consent = L2Consent(origin: CloudL2DirectConsentPolicy.origin, policyRevision: 3,
+                                   fieldScope: CloudL2DirectConsentPolicy.fieldScope, granted: true)
+    /// 旧版（Task 6）granted 记录：origin/scope 均非 Direct。
     static let legacyConsent = L2Consent(origin: "com.lingxi.inputmethod.preferences", policyRevision: 2,
                                          fieldScope: "composition.preedit,composition.candidates", granted: true)
     static let cloud = L2Settings(aiEnabled: true, mode: .cloud, continuationEnabled: false, tailSlots: 1)
@@ -213,28 +213,28 @@ enum BYOKFixtures {
 
 /// 生产栈端到端夹具。
 @MainActor
-final class BYOKHostHarness {
+final class CloudL2DirectHostHarness {
     let host: RustHostBridge
     let bridge: RecordingRealBridge
     let clock = TestClock()
     let timers = ManualTimers()
     let local = RoutingSpyProvider(kind: .local)
     let persistence: MemoryCloudPersistence
-    let stack: TrackBBYOKStack
+    let stack: TrackBDirectStack
     let controller: InputController
-    let client = BYOKClient()
+    let client = DirectClient()
     let panel = CandidatePanelController()
     let store: L2SettingsStore
     var coordinator: TrackBCoordinator { stack.coordinator }
-    var gate: CloudL2BYOKGatekeeper { stack.gate }
+    var gate: CloudL2DirectGatekeeper { stack.gate }
 
-    init(test: XCTestCase, settings: L2Settings, consent: L2Consent?, key: String? = BYOKFixtures.key,
-         secure: Bool = false, behavior: BYOKHostStubProtocol.Behavior = .respond(status: 500),
+    init(test: XCTestCase, settings: L2Settings, consent: L2Consent?, key: String? = CloudL2DirectFixtures.key,
+         secure: Bool = false, behavior: DirectHostStubProtocol.Behavior = .respond(status: 500),
          seed: Bool = true) throws {
-        BYOKHostStubProtocol.reset(behavior)
+        DirectHostStubProtocol.reset(behavior)
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("lingxi-byok-\(UUID().uuidString)")
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("lingxi-direct-\(UUID().uuidString)")
         let learn = temp.appendingPathComponent("learn")
         try FileManager.default.createDirectory(at: learn, withIntermediateDirectories: true)
         test.addTeardownBlock { try? FileManager.default.removeItem(at: temp) }
@@ -256,7 +256,7 @@ final class BYOKHostHarness {
         persistence = MemoryCloudPersistence(store: settingsStore)
         stack = InputController.makeTrackBStack(ai: bridge, handleEpoch: epoch, local: local,
             settingsStore: settingsStore,
-            sessionConfiguration: BYOKHostStubProtocol.sessionConfiguration(), timers: timers,
+            sessionConfiguration: DirectHostStubProtocol.sessionConfiguration(), timers: timers,
             clock: { clock.now })
         store = L2SettingsStore(hostConfigDir: temp.appendingPathComponent("config"))
         try store.save(settings)
@@ -264,7 +264,7 @@ final class BYOKHostHarness {
         controller.replaceL2SettingsStore(store)
         controller.replaceCloudSettingsPersistence(persistence)
         controller.attachTrackBForTesting(stack.coordinator, clientToken: 3)
-        controller.byokGate = stack.gate
+        controller.directGate = stack.gate
         activate(secure: secure)
         if seed { seedOwnContext() }
         baselineInsertions = client.insertions.count

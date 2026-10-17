@@ -2,15 +2,15 @@ import AIHostBridge
 import Foundation
 import HostSupport
 
-// MARK: - CloudL2BYOKFacts
+// MARK: - CloudL2DirectFacts
 
-/// BYOK 直发门的冻结事实快照（Task 2 / plan 2026-10-17-cloud-l2-direct-byok Task 2）。
+/// 云端 L2 直接接入门的冻结事实快照（Task 2 / plan 2026-10-17-cloud-l2-direct Task 2）。
 /// 由宿主在主 actor 上构造并一次性注入；内部独立保存 consent revision、
 /// active、target、secure-input、开关与模式状态。构造公开以便宿主（其它 target）组装。
 ///
 /// 2026-10-17 修订：增加 `Equatable` 便于 plan §2 / review 明确"事实/配置变化失效旧条目"
 /// 时做精确比较，避免依赖弱 revision shortcut。
-public struct CloudL2BYOKFacts: Equatable, Sendable {
+public struct CloudL2DirectFacts: Equatable, Sendable {
     public var handleEpoch: UInt64
     public var sessionID: UInt64
     public var activationToken: UInt64
@@ -63,9 +63,9 @@ public struct CloudL2BYOKFacts: Equatable, Sendable {
     }
 }
 
-// MARK: - CloudL2BYOKGatekeeper
+// MARK: - CloudL2DirectGatekeeper
 
-/// BYOK 直发请求生命周期门：同步准入与仲裁（不含 Keychain / JSON / 脱敏，那些属于
+/// 云端 L2 直接接入请求生命周期门：同步准入与仲裁（不含 Keychain / JSON / 脱敏，那些属于
 /// actor 异步准备）。真实 URL 校验、task 绑定与 `resume()` 在同一个同步方法内完成，
 /// 零 await / I/O / JSON 窗口。绝对 deadline 由宿主在登记时传入；裁决全部基于注入
 /// 时钟（`nowMs`），不依赖 timer 是否已触发。
@@ -75,14 +75,14 @@ public struct CloudL2BYOKFacts: Equatable, Sendable {
 /// - 防重放以"每个 handle_epoch 下 request_id 单调高水位"为依据；不依赖有界 tombstone
 ///   环（16 窗口），旧 stamp 在其 request_id 仍 ≤ 已观察到的最高终结 request_id 时
 ///   永不复活。handle_epoch 切换（IME 重启）独立保存各自高水位，互不污染。
-/// - 登记 Entry 完整冻结 `L2RequestConfigV2`（config 身份）与 `CloudL2BYOKConfiguration`
+/// - 登记 Entry 完整冻结 `L2RequestConfigV2`（config 身份）与 `CloudL2DirectConfiguration`
 ///   （endpoint / model / epoch）；`configuration(for:)` / `resume` / `complete` 全部
 ///   只取并核对登记时快照；同 stamp 改 config / 改 endpoint / 改 model 不放行。
 @MainActor
-public final class CloudL2BYOKGatekeeper {
+public final class CloudL2DirectGatekeeper {
 
     /// 与 spec / plan 一致的精确字段范围。
-    public nonisolated static let requiredScope = "byok-l2-v1:composition.keys,composition.candidates,context"
+    public nonisolated static let requiredScope = "cloud-l2-direct-v1:composition.keys,composition.candidates,context"
 
     /// 硬并发上限（含尚未 attach task 的登记）。
     public static let maxPending = 8
@@ -90,14 +90,14 @@ public final class CloudL2BYOKGatekeeper {
     private struct Entry {
         let stamp: AIRequestStamp
         let config: L2RequestConfigV2
-        let configuration: CloudL2BYOKConfiguration
+        let configuration: CloudL2DirectConfiguration
         let deadlineMs: UInt64
         var task: URLSessionDataTask?
     }
 
     private let nowMs: @MainActor () -> UInt64
-    private var facts: CloudL2BYOKFacts
-    private var configuration: CloudL2BYOKConfiguration?
+    private var facts: CloudL2DirectFacts
+    private var configuration: CloudL2DirectConfiguration?
     private var entries: [AIRequestStamp: Entry] = [:]
     /// 每个 handle_epoch 下已观察到的最高已终结 request_id。None = 该 handle 尚无终结。
     /// key 数量受 handle_epoch 总数限制（每次 IME 重启推进一次），故有界；切换 handle 时
@@ -105,8 +105,8 @@ public final class CloudL2BYOKGatekeeper {
     private var requestIdHighWater: [UInt64: UInt64] = [:]
 
     public init(nowMs: @escaping @MainActor () -> UInt64,
-                initialFacts: CloudL2BYOKFacts,
-                initialConfiguration: CloudL2BYOKConfiguration?) {
+                initialFacts: CloudL2DirectFacts,
+                initialConfiguration: CloudL2DirectConfiguration?) {
         self.nowMs = nowMs
         self.facts = initialFacts
         self.configuration = initialConfiguration
@@ -126,8 +126,8 @@ public final class CloudL2BYOKGatekeeper {
     ///   `revalidate` 的登记（其结果本就会被丢弃），仍有效的在途请求保留。
     /// handle_epoch 切换不重置旧 handle 的高水位（旧生命周期终结仍拒绝以同 handle 旧
     /// request_id 复用）。
-    public func update(facts: CloudL2BYOKFacts,
-                       configuration: CloudL2BYOKConfiguration?) {
+    public func update(facts: CloudL2DirectFacts,
+                       configuration: CloudL2DirectConfiguration?) {
         let revisionsOnly = configuration == self.configuration
             && Self.securityFacts(facts) == Self.securityFacts(self.facts)
         self.facts = facts
@@ -136,7 +136,7 @@ public final class CloudL2BYOKGatekeeper {
     }
 
     /// 抹掉 context/candidate revision 后的事实：其余字段全部视为必须撤销的变化。
-    private static func securityFacts(_ facts: CloudL2BYOKFacts) -> CloudL2BYOKFacts {
+    private static func securityFacts(_ facts: CloudL2DirectFacts) -> CloudL2DirectFacts {
         var masked = facts
         masked.contextRevision = 0
         masked.candidateRevision = 0
@@ -190,7 +190,7 @@ public final class CloudL2BYOKGatekeeper {
 
     /// Provider actor 异步准备阶段（Keychain / JSON / 脱敏）消费的配置；
     /// 此时仍重检完整门状态与生命周期，过期即拒。不作为最终放行裁决。
-    public func configuration(for stamp: AIRequestStamp) -> CloudL2BYOKConfiguration? {
+    public func configuration(for stamp: AIRequestStamp) -> CloudL2DirectConfiguration? {
         guard let entry = entries[stamp] else { return nil }
         guard revalidate(entry) else { return nil }
         return entry.configuration
@@ -201,7 +201,7 @@ public final class CloudL2BYOKGatekeeper {
     /// 不等视为证据与已登记身份不一致，返回 nil；Provider 在编码前必须通过此门。
     public func configuration(for stamp: AIRequestStamp,
                              matching requestConfig: L2RequestConfigV2)
-        -> CloudL2BYOKConfiguration? {
+        -> CloudL2DirectConfiguration? {
         guard let entry = entries[stamp] else { return nil }
         guard revalidate(entry) else { return nil }
         guard entry.config == requestConfig else { return nil }

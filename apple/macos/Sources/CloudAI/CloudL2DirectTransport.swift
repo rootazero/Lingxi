@@ -2,8 +2,8 @@ import AIHostBridge
 import Foundation
 import os
 
-/// BYOK 直发传输错误（固定分类，不携带响应正文、URL 查询、密钥或原始系统错误文本）。
-public enum CloudL2BYOKTransportError: Error, Equatable {
+/// 云端 L2 直接接入传输错误（固定分类，不携带响应正文、URL 查询、密钥或原始系统错误文本）。
+public enum CloudL2DirectTransportError: Error, Equatable {
     case emptyBody
     case bodyTooLarge
     case emptyAPIKey
@@ -19,19 +19,19 @@ public enum CloudL2BYOKTransportError: Error, Equatable {
     case transport
 }
 
-/// BYOK 直发传输（Task 2 / plan 2026-10-17-cloud-l2-direct-byok Task 2）：
+/// 云端 L2 直接接入传输（Task 2 / plan 2026-10-17-cloud-l2-direct Task 2）：
 /// hardened ephemeral `URLSession`、无重试、无自定义 timer；密钥只出现在
-/// `Authorization` header；生命周期由 `CloudL2BYOKGatekeeper` 全权裁决。
+/// `Authorization` header；生命周期由 `CloudL2DirectGatekeeper` 全权裁决。
 ///
 /// 2026-10-17 修订（review Needs fixes）：
 /// - init 与 plan §2 对齐：`(gatekeeper:, configuration: URLSessionConfiguration)`；
-///   BYOK 配置（endpoint / model / epoch）从 Gatekeeper 在 send 时取，Transport
-///   不再持 `CloudL2BYOKConfiguration` 字段，避免双源。
+///   Direct 配置（endpoint / model / epoch）从 Gatekeeper 在 send 时取，Transport
+///   不再持 `CloudL2DirectConfiguration` 字段，避免双源。
 /// - `Task.isCancelled` 在 send 入口、每次 MainActor hop 之后、`resume` 前各查一次；
 ///   pre-cancelled task 永不发送。
 /// - `urlSession(_:dataTask:didReceive:)` 在 append 之前做 pre-append 边界检查：
 ///   `pending.data.count + data.count > maxBytes` 直接拒绝并取消 task。
-/// - 真实 URL 取自 Gatekeeper 在异步准备阶段返回的 BYOK 配置；Gatekeeper
+/// - 真实 URL 取自 Gatekeeper 在异步准备阶段返回的 Direct 配置；Gatekeeper
 ///   `resume` 内部再次校验 `entry.configuration.completionsURL` 与 task URL 相等。
 ///
 /// 2026-10-17 修订（复审问题修复）：
@@ -46,18 +46,18 @@ public enum CloudL2BYOKTransportError: Error, Equatable {
 ///   保证——越过 deadline 的结果一律 `.requestRevoked`，永不交付。
 /// - actor `deinit` 调用 `session.invalidateAndCancel()`，打破 session → delegate
 ///   强引用并取消残留 task。
-public actor CloudL2BYOKTransport {
+public actor CloudL2DirectTransport {
 
     public nonisolated static let maxBytes = 65_536
     nonisolated static let maxPhysicalTimeoutMs: UInt64 = 750
 
-    private let gatekeeper: CloudL2BYOKGatekeeper
+    private let gatekeeper: CloudL2DirectGatekeeper
     private let delegate = Delegate()
     private let session: URLSession
     /// 当前在途 send 拥有的 stamp；只在 actor 隔离内读写。
     private var inFlight: Set<AIRequestStamp> = []
 
-    public init(gatekeeper: CloudL2BYOKGatekeeper,
+    public init(gatekeeper: CloudL2DirectGatekeeper,
                 configuration: URLSessionConfiguration) {
         self.gatekeeper = gatekeeper
         // 即使调用方注入 configuration，也只取副本并强制 ephemeral 语义，
@@ -85,12 +85,12 @@ public actor CloudL2BYOKTransport {
     /// 测试钩子：暴露 delegate 以便以弱引用验证 deinit 后 session 释放 delegate。
     nonisolated var sessionDelegateForTesting: AnyObject { delegate }
 
-    /// 发送一次 BYOK 请求。同步窗口内的最终放行由 Gatekeeper 裁决；任何早退都只
+    /// 发送一次 云端 L2 直接请求。同步窗口内的最终放行由 Gatekeeper 裁决；任何早退都只
     /// 结算本调用拥有的 stamp。
     public func send(stamp: AIRequestStamp, body: Data, apiKey: String) async throws -> Data {
         // 所有权检查必须在任何 await 之前：重复调用不结算 gate、不触碰 delegate。
         guard inFlight.insert(stamp).inserted else {
-            throw CloudL2BYOKTransportError.requestRevoked
+            throw CloudL2DirectTransportError.requestRevoked
         }
         defer { inFlight.remove(stamp) }
         let request = try await prepare(stamp: stamp, body: body, apiKey: apiKey)
@@ -126,7 +126,7 @@ public actor CloudL2BYOKTransport {
         if body.isEmpty { try await fail(stamp, .emptyBody) }
         if body.count > Self.maxBytes { try await fail(stamp, .bodyTooLarge) }
         if apiKey.isEmpty { try await fail(stamp, .emptyAPIKey) }
-        guard let byokConfig = await gatekeeper.configuration(for: stamp) else {
+        guard let directConfig = await gatekeeper.configuration(for: stamp) else {
             try await fail(stamp, .gateClosed)
         }
         if Task.isCancelled { try await fail(stamp, .cancelled) }
@@ -136,7 +136,7 @@ public actor CloudL2BYOKTransport {
         if Task.isCancelled { try await fail(stamp, .cancelled) }
         // 物理上界 ≤ 750ms；逻辑 deadline 由 Gatekeeper resume / complete 再校验。
         let timeoutMs = min(remainingMs, Self.maxPhysicalTimeoutMs)
-        var request = URLRequest(url: byokConfig.completionsURL)
+        var request = URLRequest(url: directConfig.completionsURL)
         request.httpMethod = "POST"
         request.timeoutInterval = TimeInterval(timeoutMs) / 1_000.0
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -148,11 +148,11 @@ public actor CloudL2BYOKTransport {
     /// 终结：无论成功失败都经 Gatekeeper `complete` 结算；逻辑 deadline 已过或
     /// 登记已撤销时成功数据也不交付。
     private func settle(stamp: AIRequestStamp,
-                        result: Result<Data, CloudL2BYOKTransportError>) async throws -> Data {
+                        result: Result<Data, CloudL2DirectTransportError>) async throws -> Data {
         switch result {
         case .success(let data):
             guard await gatekeeper.complete(stamp) else {
-                throw CloudL2BYOKTransportError.requestRevoked
+                throw CloudL2DirectTransportError.requestRevoked
             }
             return data
         case .failure(let error):
@@ -163,7 +163,7 @@ public actor CloudL2BYOKTransport {
 
     /// 早退：结算本调用拥有的 gate 登记后抛出。
     private func fail(_ stamp: AIRequestStamp,
-                      _ error: CloudL2BYOKTransportError) async throws -> Never {
+                      _ error: CloudL2DirectTransportError) async throws -> Never {
         _ = await gatekeeper.complete(stamp)
         throw error
     }
@@ -177,7 +177,7 @@ public actor CloudL2BYOKTransport {
 /// 迟到 / 重复 / 乱序回调一律丢弃。
 private final class Delegate: NSObject, URLSessionDataDelegate, Sendable {
 
-    typealias Outcome = Result<Data, CloudL2BYOKTransportError>
+    typealias Outcome = Result<Data, CloudL2DirectTransportError>
 
     private struct Pending: Sendable {
         let task: URLSessionDataTask
@@ -248,7 +248,7 @@ private final class Delegate: NSObject, URLSessionDataDelegate, Sendable {
     func urlSession(_: URLSession, dataTask: URLSessionDataTask,
                     didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        let decision = state.withLock { state -> (AIRequestStamp?, CloudL2BYOKTransportError?) in
+        let decision = state.withLock { state -> (AIRequestStamp?, CloudL2DirectTransportError?) in
             // 已终结或未知 task：拒绝继续。
             guard let stamp = state.stampsByTaskID[dataTask.taskIdentifier],
                   var pending = state.pendings[stamp] else { return (nil, .invalidResponse) }
@@ -264,11 +264,11 @@ private final class Delegate: NSObject, URLSessionDataDelegate, Sendable {
     }
 
     /// 响应头分类：nil 表示放行。
-    private static func classify(_ response: URLResponse) -> CloudL2BYOKTransportError? {
+    private static func classify(_ response: URLResponse) -> CloudL2DirectTransportError? {
         guard let http = response as? HTTPURLResponse else { return .invalidResponse }
         if (300...399).contains(http.statusCode) { return .redirectRejected }
         if !(200...299).contains(http.statusCode) { return .httpStatus(http.statusCode) }
-        if response.expectedContentLength > Int64(CloudL2BYOKTransport.maxBytes) {
+        if response.expectedContentLength > Int64(CloudL2DirectTransport.maxBytes) {
             return .responseOversized
         }
         return nil
@@ -279,7 +279,7 @@ private final class Delegate: NSObject, URLSessionDataDelegate, Sendable {
             guard let stamp = state.stampsByTaskID[dataTask.taskIdentifier],
                   var pending = state.pendings[stamp] else { return nil }
             // pre-append 边界检查：append 前先比较当前 + 新增 vs maxBytes。
-            if pending.data.count + data.count > CloudL2BYOKTransport.maxBytes { return stamp }
+            if pending.data.count + data.count > CloudL2DirectTransport.maxBytes { return stamp }
             pending.data.append(data)
             state.pendings[stamp] = pending
             return nil
@@ -322,7 +322,7 @@ private final class Delegate: NSObject, URLSessionDataDelegate, Sendable {
         completionHandler(.cancelAuthenticationChallenge, nil)
     }
 
-    private static func map(_ error: any Error) -> CloudL2BYOKTransportError {
+    private static func map(_ error: any Error) -> CloudL2DirectTransportError {
         let nsError = error as NSError
         if nsError.domain == NSURLErrorDomain {
             switch nsError.code {

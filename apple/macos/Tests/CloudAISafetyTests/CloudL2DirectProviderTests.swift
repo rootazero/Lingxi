@@ -18,7 +18,7 @@ private func makeIsolatedSettingsStore(apiKey: String) -> CloudAISettingsStore {
 
 // MARK: - 请求 fixtures
 
-func makeBYOKRankRequest(stamp: AIRequestStamp) -> OwnedRankRequestV2 {
+func makeDirectRankRequest(stamp: AIRequestStamp) -> OwnedRankRequestV2 {
     let candidates = [
         AICandidate(stable_id: 101, base_index: 0, key_span: 5, kind: .word, text: "你好"),
         AICandidate(stable_id: 102, base_index: 1, key_span: 5, kind: .word, text: "拟好"),
@@ -27,11 +27,11 @@ func makeBYOKRankRequest(stamp: AIRequestStamp) -> OwnedRankRequestV2 {
         stamp: stamp,
         snapshot: AIFullSnapshot(phonetic: "nihao", candidates: candidates, anchor: nil),
         context: AIContextRecord(segments: [AIContextSegment(segment_id: 1, text: "上文")]),
-        requestConfig: makeBYOKRequestConfig(facts: makeBYOKFacts()),
+        requestConfig: makeDirectRequestConfig(facts: makeDirectFacts()),
         witness: KeyboardWitness(originalKeys: "nihao", scheme: .quanpin, selectedPrefix: ""))
 }
 
-func makeBYOKContinuationRequest(stamp: AIRequestStamp) -> OwnedContinuationRequestV2 {
+func makeDirectContinuationRequest(stamp: AIRequestStamp) -> OwnedContinuationRequestV2 {
     let anchorCandidate = AICandidate(stable_id: 101, base_index: 0, key_span: 5,
                                       kind: .word, text: "你好")
     let anchor = AIFullSpanAnchor(candidate: anchorCandidate, phonetic_len: 5,
@@ -41,11 +41,11 @@ func makeBYOKContinuationRequest(stamp: AIRequestStamp) -> OwnedContinuationRequ
         stamp: stamp,
         anchor: anchor,
         context: AIContextRecord(segments: [AIContextSegment(segment_id: 1, text: "上文")]),
-        requestConfig: makeBYOKRequestConfig(facts: makeBYOKFacts()))
+        requestConfig: makeDirectRequestConfig(facts: makeDirectFacts()))
 }
 
 /// Task1 codec 裁决的包装层：单 choice、finish_reason=="stop"、content 为内层 JSON 字符串。
-func makeBYOKWrapperBody(inner: String) -> Data {
+func makeDirectWrapperBody(inner: String) -> Data {
     let escaped = inner
         .replacingOccurrences(of: "\\", with: "\\\\")
         .replacingOccurrences(of: "\"", with: "\\\"")
@@ -55,50 +55,50 @@ func makeBYOKWrapperBody(inner: String) -> Data {
     return Data(wrapper.utf8)
 }
 
-let byokRankInnerOK = #"{"operation":"rank","schema":1,"rank":[1,0]}"#
-let byokRankInnerBadCorrection = """
+let directRankInnerOK = #"{"operation":"rank","schema":1,"rank":[1,0]}"#
+let directRankInnerBadCorrection = """
     {"operation":"rank","schema":1,"rank":[0,1],"corrections":[\
     {"original_keys":"xxxx","corrected_keys":"yyyy","text":"坏","syllables":["ni"],\
     "edits":[],"confidence_bps":1}]}
     """
-let byokContinuationInnerOK = #"{"operation":"continuation","schema":1,"suffix":"呀"}"#
+let directContinuationInnerOK = #"{"operation":"continuation","schema":1,"suffix":"呀"}"#
 
 // MARK: - Provider 测试
 
 @MainActor
-final class CloudL2BYOKProviderTests: XCTestCase {
+final class CloudL2DirectProviderTests: XCTestCase {
 
-    private var clock: BYOKTestClock!
-    private var gate: CloudL2BYOKGatekeeper!
-    private var transport: CloudL2BYOKTransport!
+    private var clock: DirectTestClock!
+    private var gate: CloudL2DirectGatekeeper!
+    private var transport: CloudL2DirectTransport!
     private var settingsStore: CloudAISettingsStore!
-    private var provider: CloudL2BYOKProvider!
+    private var provider: CloudL2DirectProvider!
 
     override func setUp() async throws {
-        clock = BYOKTestClock(1_000)
+        clock = DirectTestClock(1_000)
         let nowMs = { @MainActor [clock] in clock!.nowMs }
-        gate = CloudL2BYOKGatekeeper(
+        gate = CloudL2DirectGatekeeper(
             nowMs: nowMs,
-            initialFacts: makeBYOKFacts(),
-            initialConfiguration: try makeBYOKConfiguration())
+            initialFacts: makeDirectFacts(),
+            initialConfiguration: try makeDirectConfiguration())
         let sessionConfiguration = URLSessionConfiguration.ephemeral
-        sessionConfiguration.protocolClasses = [BYOKStubProtocol.self]
-        transport = CloudL2BYOKTransport(gatekeeper: gate,
+        sessionConfiguration.protocolClasses = [DirectStubProtocol.self]
+        transport = CloudL2DirectTransport(gatekeeper: gate,
                                          configuration: sessionConfiguration)
         settingsStore = makeIsolatedSettingsStore(apiKey: "fixture-key")
-        provider = CloudL2BYOKProvider(settingsStore: settingsStore,
+        provider = CloudL2DirectProvider(settingsStore: settingsStore,
                                        gatekeeper: gate,
                                        transport: transport)
-        BYOKStubProtocol.reset(behavior: .respond(status: 200, headers: [:],
-                                                  body: makeBYOKWrapperBody(inner: byokRankInnerOK)))
+        DirectStubProtocol.reset(behavior: .respond(status: 200, headers: [:],
+                                                  body: makeDirectWrapperBody(inner: directRankInnerOK)))
     }
 
     @discardableResult
     private func register(requestID: UInt64, deadlineMs: UInt64 = 1_750) -> AIRequestStamp {
-        let facts = makeBYOKFacts()
-        let stamp = makeBYOKStamp(requestID: requestID, facts: facts)
+        let facts = makeDirectFacts()
+        let stamp = makeDirectStamp(requestID: requestID, facts: facts)
         XCTAssertTrue(gate.register(stamp: stamp,
-                                    config: makeBYOKRequestConfig(facts: facts),
+                                    config: makeDirectRequestConfig(facts: facts),
                                     deadlineMs: deadlineMs))
         return stamp
     }
@@ -107,7 +107,7 @@ final class CloudL2BYOKProviderTests: XCTestCase {
 
     func testRankSuccessEchoesFullStamp() async {
         let stamp = register(requestID: 1)
-        let result = await provider.rank(makeBYOKRankRequest(stamp: stamp))
+        let result = await provider.rank(makeDirectRankRequest(stamp: stamp))
         XCTAssertEqual(result.stamp, stamp)
         XCTAssertEqual(result.status, .success)
         XCTAssertEqual(result.kind, .rank)
@@ -124,11 +124,11 @@ final class CloudL2BYOKProviderTests: XCTestCase {
     // MARK: continuation 成功
 
     func testContinuationSuccess() async {
-        BYOKStubProtocol.reset(behavior: .respond(
+        DirectStubProtocol.reset(behavior: .respond(
             status: 200, headers: [:],
-            body: makeBYOKWrapperBody(inner: byokContinuationInnerOK)))
+            body: makeDirectWrapperBody(inner: directContinuationInnerOK)))
         let stamp = register(requestID: 2)
-        let result = await provider.continueText(makeBYOKContinuationRequest(stamp: stamp))
+        let result = await provider.continueText(makeDirectContinuationRequest(stamp: stamp))
         XCTAssertEqual(result.stamp, stamp)
         XCTAssertEqual(result.status, .success)
         XCTAssertEqual(result.kind, .continuation)
@@ -138,11 +138,11 @@ final class CloudL2BYOKProviderTests: XCTestCase {
     // MARK: 合法 rank + 坏 proposal：坏 proposal 丢弃，rank 保留且仍成功
 
     func testLegalRankWithBadProposalDropsProposalKeepsRank() async {
-        BYOKStubProtocol.reset(behavior: .respond(
+        DirectStubProtocol.reset(behavior: .respond(
             status: 200, headers: [:],
-            body: makeBYOKWrapperBody(inner: byokRankInnerBadCorrection)))
+            body: makeDirectWrapperBody(inner: directRankInnerBadCorrection)))
         let stamp = register(requestID: 3)
-        let result = await provider.rank(makeBYOKRankRequest(stamp: stamp))
+        let result = await provider.rank(makeDirectRankRequest(stamp: stamp))
         XCTAssertEqual(result.status, .success)
         guard case .rankWithCorrections(let ranked) = result.output else {
             return XCTFail("expected rankWithCorrections, got \(result.output)")
@@ -154,12 +154,12 @@ final class CloudL2BYOKProviderTests: XCTestCase {
     // MARK: 未登记 stamp → gateRejected，零网络
 
     func testUnregisteredStampRejectedWithoutNetwork() async {
-        let stamp = makeBYOKStamp(requestID: 4, facts: makeBYOKFacts())
-        let result = await provider.rank(makeBYOKRankRequest(stamp: stamp))
+        let stamp = makeDirectStamp(requestID: 4, facts: makeDirectFacts())
+        let result = await provider.rank(makeDirectRankRequest(stamp: stamp))
         XCTAssertEqual(result.status, .failure)
         XCTAssertEqual(result.error_code, AIErrorCode.gateRejected.rawValue)
         XCTAssertEqual(result.output, .none)
-        XCTAssertEqual(BYOKStubProtocol.recorded.count, 0)
+        XCTAssertEqual(DirectStubProtocol.recorded.count, 0)
     }
 
     // MARK: API Key 缺失 → 无网络、无密钥外泄
@@ -167,14 +167,14 @@ final class CloudL2BYOKProviderTests: XCTestCase {
     func testMissingKeyRejectedWithoutNetwork() async {
         // 重新注入缺 key 的 provider
         let emptyStore = makeIsolatedSettingsStore(apiKey: "")
-        provider = CloudL2BYOKProvider(settingsStore: emptyStore,
+        provider = CloudL2DirectProvider(settingsStore: emptyStore,
                                        gatekeeper: gate, transport: transport)
         let stamp = register(requestID: 5)
-        let result = await provider.rank(makeBYOKRankRequest(stamp: stamp))
+        let result = await provider.rank(makeDirectRankRequest(stamp: stamp))
         XCTAssertEqual(result.status, .failure)
         XCTAssertEqual(result.error_code, AIErrorCode.gateRejected.rawValue)
         XCTAssertEqual(result.output, .none)
-        XCTAssertEqual(BYOKStubProtocol.recorded.count, 0)
+        XCTAssertEqual(DirectStubProtocol.recorded.count, 0)
         // 登记由 transport 未消费；provider 须结算登记，不泄漏 pending
         XCTAssertEqual(gate.pendingCount, 0)
     }
@@ -183,19 +183,19 @@ final class CloudL2BYOKProviderTests: XCTestCase {
     // MARK: 网络错误 / 超时映射
 
     func testHTTPErrorMapsTransport() async {
-        BYOKStubProtocol.reset(behavior: .respond(status: 500, headers: [:], body: Data("boom".utf8)))
+        DirectStubProtocol.reset(behavior: .respond(status: 500, headers: [:], body: Data("boom".utf8)))
         let stamp = register(requestID: 7)
-        let result = await provider.rank(makeBYOKRankRequest(stamp: stamp))
+        let result = await provider.rank(makeDirectRankRequest(stamp: stamp))
         XCTAssertEqual(result.status, .failure)
         XCTAssertEqual(result.error_code, AIErrorCode.transport.rawValue)
         XCTAssertEqual(result.output, .none)
     }
 
     func testTimeoutMapsTimeout() async {
-        BYOKStubProtocol.reset(behavior: .fail(NSError(domain: NSURLErrorDomain,
+        DirectStubProtocol.reset(behavior: .fail(NSError(domain: NSURLErrorDomain,
                                                        code: NSURLErrorTimedOut)))
         let stamp = register(requestID: 8)
-        let result = await provider.rank(makeBYOKRankRequest(stamp: stamp))
+        let result = await provider.rank(makeDirectRankRequest(stamp: stamp))
         XCTAssertEqual(result.status, .failure)
         XCTAssertEqual(result.error_code, AIErrorCode.timeout.rawValue)
         XCTAssertEqual(result.output, .none)
@@ -204,10 +204,10 @@ final class CloudL2BYOKProviderTests: XCTestCase {
     // MARK: 取消 → cancelled
 
     func testCancelInFlightMapsCancelled() async throws {
-        BYOKStubProtocol.reset(behavior: .delayedRespond(milliseconds: 120, status: 200,
-                                                         body: makeBYOKWrapperBody(inner: byokRankInnerOK)))
+        DirectStubProtocol.reset(behavior: .delayedRespond(milliseconds: 120, status: 200,
+                                                         body: makeDirectWrapperBody(inner: directRankInnerOK)))
         let stamp = register(requestID: 9)
-        let task = Task { await provider.rank(makeBYOKRankRequest(stamp: stamp)) }
+        let task = Task { await provider.rank(makeDirectRankRequest(stamp: stamp)) }
         try await Task.sleep(nanoseconds: 40_000_000)
         await provider.cancel(stamp)
         let result = await task.value
@@ -220,11 +220,11 @@ final class CloudL2BYOKProviderTests: XCTestCase {
     // MARK: continuation 独立登记
 
     func testContinuationUnregisteredRejected() async {
-        let stamp = makeBYOKStamp(requestID: 10, facts: makeBYOKFacts())
-        let result = await provider.continueText(makeBYOKContinuationRequest(stamp: stamp))
+        let stamp = makeDirectStamp(requestID: 10, facts: makeDirectFacts())
+        let result = await provider.continueText(makeDirectContinuationRequest(stamp: stamp))
         XCTAssertEqual(result.status, .failure)
         XCTAssertEqual(result.error_code, AIErrorCode.gateRejected.rawValue)
-        XCTAssertEqual(BYOKStubProtocol.recorded.count, 0)
+        XCTAssertEqual(DirectStubProtocol.recorded.count, 0)
     }
 
     // MARK: 第四轮：早退结算生命周期补全（2026-10-17）
@@ -234,17 +234,17 @@ final class CloudL2BYOKProviderTests: XCTestCase {
     func testPreCancelledProviderSettlesGate() async {
         let stamp = register(requestID: 12)
         // 捕获 provider / gate 为 Sendable 局部值，避免 Task 闭包隐式 self 捕获。
-        let provider: CloudL2BYOKProvider = self.provider
-        let gate: CloudL2BYOKGatekeeper = self.gate
+        let provider: CloudL2DirectProvider = self.provider
+        let gate: CloudL2DirectGatekeeper = self.gate
         let task = Task<AIProviderResult, Never> {
-            await provider.rank(makeBYOKRankRequest(stamp: stamp))
+            await provider.rank(makeDirectRankRequest(stamp: stamp))
         }
         task.cancel()
         let result = await task.value
         XCTAssertEqual(result.status, .cancelled)
         XCTAssertEqual(result.error_code, AIErrorCode.cancelled.rawValue)
         XCTAssertEqual(result.output, .none)
-        XCTAssertEqual(BYOKStubProtocol.recorded.count, 0)
+        XCTAssertEqual(DirectStubProtocol.recorded.count, 0)
         XCTAssertEqual(gate.pendingCount, 0)
     }
 
@@ -252,16 +252,16 @@ final class CloudL2BYOKProviderTests: XCTestCase {
     /// stamp 的 gate 登记由 provider 早退路径幂等终结，零 pending 泄漏。
     func testPreCancelledContinuationProviderSettlesGate() async {
         let stamp = register(requestID: 13)
-        let provider: CloudL2BYOKProvider = self.provider
-        let gate: CloudL2BYOKGatekeeper = self.gate
+        let provider: CloudL2DirectProvider = self.provider
+        let gate: CloudL2DirectGatekeeper = self.gate
         let task = Task<AIProviderResult, Never> {
-            await provider.continueText(makeBYOKContinuationRequest(stamp: stamp))
+            await provider.continueText(makeDirectContinuationRequest(stamp: stamp))
         }
         task.cancel()
         let result = await task.value
         XCTAssertEqual(result.status, .cancelled)
         XCTAssertEqual(result.error_code, AIErrorCode.cancelled.rawValue)
-        XCTAssertEqual(BYOKStubProtocol.recorded.count, 0)
+        XCTAssertEqual(DirectStubProtocol.recorded.count, 0)
         XCTAssertEqual(gate.pendingCount, 0)
     }
 
@@ -269,8 +269,8 @@ final class CloudL2BYOKProviderTests: XCTestCase {
     /// → gateRejected，零网络；stamp 的 gate 登记由 provider 早退路径幂等终结。
     func testConfigMismatchProviderSettlesGate() async {
         let stamp = register(requestID: 14)
-        let provider: CloudL2BYOKProvider = self.provider
-        let gate: CloudL2BYOKGatekeeper = self.gate
+        let provider: CloudL2DirectProvider = self.provider
+        let gate: CloudL2DirectGatekeeper = self.gate
         // 上行 requestConfig 的 configRevision 与登记时 Entry.config 不等。
         // 登记时 facts.configRevision == 10，requestConfig 走 facts.configRevision
         // == 999 → gatekeeper.configuration(for:matching:) 返回 nil。
@@ -280,17 +280,17 @@ final class CloudL2BYOKProviderTests: XCTestCase {
                 AICandidate(stable_id: 101, base_index: 0, key_span: 5, kind: .word, text: "你好"),
             ], anchor: nil),
             context: AIContextRecord(segments: [AIContextSegment(segment_id: 1, text: "上文")]),
-            requestConfig: makeBYOKRequestConfig(facts: makeBYOKFacts(configRevision: 999)),
+            requestConfig: makeDirectRequestConfig(facts: makeDirectFacts(configRevision: 999)),
             witness: KeyboardWitness(originalKeys: "nihao", scheme: .quanpin, selectedPrefix: ""))
         let result = await provider.rank(request)
         XCTAssertEqual(result.status, .failure)
         XCTAssertEqual(result.error_code, AIErrorCode.gateRejected.rawValue)
         XCTAssertEqual(result.output, .none)
-        XCTAssertEqual(BYOKStubProtocol.recorded.count, 0)
+        XCTAssertEqual(DirectStubProtocol.recorded.count, 0)
         XCTAssertEqual(gate.pendingCount, 0)
     }
 
-    // MARK: 官方 Cloud gate 默认 deny 回归（BYOK 不影响官方路径）
+    // MARK: 官方 Cloud gate 默认 deny 回归（Direct 不影响官方路径）
 
     func testOfficialCloudGateStillDeniesProductionWithoutEvidence() {
         let snapshot = CloudL2SendGate.Snapshot(
@@ -300,9 +300,9 @@ final class CloudL2BYOKProviderTests: XCTestCase {
         let official = CloudL2SendGate(initial: snapshot,
                                        allowedHosts: ["api.wokey.ai"],
                                        allowProductionEvidence: false)
-        let stamp = makeBYOKStamp(requestID: 11, facts: makeBYOKFacts())
+        let stamp = makeDirectStamp(requestID: 11, facts: makeDirectFacts())
         XCTAssertTrue(official.register(stamp: stamp))
-        let task = makeBYOKStubbedTask(url: URL(string: "https://api.wokey.ai/v1/chat/completions")!)
+        let task = makeDirectStubbedTask(url: URL(string: "https://api.wokey.ai/v1/chat/completions")!)
         let outcome = official.resume(task, stamp: stamp, consentRevision: 1)
         XCTAssertEqual(outcome, .stale(.evidenceMissing))
         XCTAssertNotEqual(outcome, .allowed)
@@ -313,21 +313,21 @@ final class CloudL2BYOKProviderTests: XCTestCase {
     /// 所有权：A rank 在途时，同 stamp 的重复调用（pre-cancelled rank、continueText）
     /// 只返回 cancelled，不结算 gate；A 仍成功，最终零 pending、只发 1 个请求。
     func testDuplicateCallNeverSettlesOwnersEntry() async throws {
-        BYOKStubProtocol.reset(behavior: .delayedRespond(
-            milliseconds: 120, status: 200, body: makeBYOKWrapperBody(inner: byokRankInnerOK)))
+        DirectStubProtocol.reset(behavior: .delayedRespond(
+            milliseconds: 120, status: 200, body: makeDirectWrapperBody(inner: directRankInnerOK)))
         let stamp = register(requestID: 15)
-        let owner = Task { await provider.rank(makeBYOKRankRequest(stamp: stamp)) }
-        for _ in 0..<200 where BYOKStubProtocol.recorded.isEmpty {
+        let owner = Task { await provider.rank(makeDirectRankRequest(stamp: stamp)) }
+        for _ in 0..<200 where DirectStubProtocol.recorded.isEmpty {
             try await Task.sleep(nanoseconds: 1_000_000)
         }
-        XCTAssertEqual(BYOKStubProtocol.recorded.count, 1)
-        let duplicate = Task { await provider.rank(makeBYOKRankRequest(stamp: stamp)) }
+        XCTAssertEqual(DirectStubProtocol.recorded.count, 1)
+        let duplicate = Task { await provider.rank(makeDirectRankRequest(stamp: stamp)) }
         duplicate.cancel()
         let duplicateResult = await duplicate.value
         XCTAssertEqual(duplicateResult.status, .cancelled)
         XCTAssertEqual(duplicateResult.error_code, AIErrorCode.cancelled.rawValue)
         XCTAssertEqual(duplicateResult.output, .none)
-        let continuation = await provider.continueText(makeBYOKContinuationRequest(stamp: stamp))
+        let continuation = await provider.continueText(makeDirectContinuationRequest(stamp: stamp))
         XCTAssertEqual(continuation.status, .cancelled)
         XCTAssertEqual(continuation.kind, .continuation)
         XCTAssertEqual(gate.pendingCount, 1, "A 的登记必须仍在")
@@ -337,6 +337,6 @@ final class CloudL2BYOKProviderTests: XCTestCase {
             return XCTFail("expected rankWithCorrections, got \(result.output)")
         }
         XCTAssertEqual(gate.pendingCount, 0)
-        XCTAssertEqual(BYOKStubProtocol.recorded.count, 1)
+        XCTAssertEqual(DirectStubProtocol.recorded.count, 1)
     }
 }

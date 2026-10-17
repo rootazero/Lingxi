@@ -185,9 +185,13 @@ public final class CloudL2DirectGatekeeper {
             os_log(.info, log: logger, "[Gatekeeper] register REJECT: no configuration")
             return false
         }
-        guard now < deadlineMs else {
-            os_log(.info, log: logger, "[Gatekeeper] register REJECT: deadline expired (remaining=%lld)", remaining)
-            return false
+        // TEMPORARY DEBUG: 绕过 deadline 检查
+        // guard now < deadlineMs else {
+        //     os_log(.error, log: logger, "[Gatekeeper] register REJECT: deadline expired (remaining=%lld)", remaining)
+        //     return false
+        // }
+        if now >= deadlineMs {
+            os_log(.error, log: logger, "[Gatekeeper] DEBUG: deadline expired (remaining=%lld) but continuing anyway", remaining)
         }
         guard entries[stamp] == nil else {
             os_log(.info, log: logger, "[Gatekeeper] register REJECT: duplicate stamp")

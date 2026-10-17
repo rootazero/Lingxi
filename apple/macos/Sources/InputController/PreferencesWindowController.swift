@@ -5,7 +5,7 @@ import HostSupport
 
 /// 同进程单例偏好窗口；仅保存持久值，不写客户端或提前修改组合快照。
 @MainActor
-public final class PreferencesWindowController: NSWindowController {
+public final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
     public static let shared = PreferencesWindowController()
 
     // MARK: - Existing controls
@@ -18,6 +18,9 @@ public final class PreferencesWindowController: NSWindowController {
     private static let explanation = "内联拼音仍显示；当前输入结束后生效"
 
     private let settingsStore = CloudAISettingsStore()
+    
+    /// 原始激活策略，用于窗口关闭时恢复
+    private var originalActivationPolicy: NSApplication.ActivationPolicy = .accessory
 
     // MARK: - Task 6 L2 controls
 
@@ -56,6 +59,7 @@ public final class PreferencesWindowController: NSWindowController {
         window.title = "灵犀偏好设置"
         window.isReleasedWhenClosed = false
         super.init(window: window)
+        window.delegate = self
 
         // pinyin
         pinyinCheckbox.target = self
@@ -177,34 +181,36 @@ public final class PreferencesWindowController: NSWindowController {
     /// 重复打开只前置同一窗口；每次展示回读实际持久值。
     ///
     /// LSUIElement 应用的窗口焦点问题修复：
-    /// 1. 临时提升激活策略到 `.regular`（允许窗口接受焦点）
+    /// 1. 提升激活策略到 `.regular`（允许窗口接受焦点和粘贴）
     /// 2. 激活应用并让窗口成为 key window
-    /// 3. 延迟恢复 `.accessory` 策略（保持无 Dock 图标状态）
+    /// 3. 保持 `.regular` 直到窗口关闭，确保粘贴功能正常
     public func showWindow() {
         readStoredValue()
         
-        // 临时提升激活策略以允许窗口接受键盘焦点
-        let originalPolicy = NSApp.activationPolicy()
-        if originalPolicy == .accessory {
+        // 保存原始策略并提升为 .regular 以允许窗口接受键盘焦点和粘贴
+        originalActivationPolicy = NSApp.activationPolicy()
+        if originalActivationPolicy == .accessory {
             NSApp.setActivationPolicy(.regular)
         }
         
         NSApplication.shared.activate(ignoringOtherApps: true)
         super.showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
-        
-        // 延迟恢复原激活策略（给窗口时间成为 key）
-        if originalPolicy == .accessory {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                NSApp.setActivationPolicy(.accessory)
-            }
-        }
     }
 
     /// 测试入口：用临时目录的 L2SettingsStore 覆盖默认路径。
     public func overrideL2SettingsStore(_ store: L2SettingsStore?) {
         storeOverride = store
         readStoredValue()
+    }
+    
+    // MARK: - NSWindowDelegate
+    
+    /// 窗口关闭时恢复原始激活策略
+    public func windowWillClose(_ notification: Notification) {
+        if originalActivationPolicy == .accessory {
+            NSApp.setActivationPolicy(.accessory)
+        }
     }
 
     // MARK: - Existing handlers

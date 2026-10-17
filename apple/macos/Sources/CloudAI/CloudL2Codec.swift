@@ -49,10 +49,19 @@ public struct CloudL2Configuration: Equatable, Sendable {
               !host.isEmpty else {
             throw CloudL2ConfigurationError.invalidEndpoint
         }
+        
+        // 自动补全 /v1 ：如果 URL 只有协议和主机名（无 path 或只有 /），自动添加 /v1
+        let finalEndpoint: URL
+        if url.path.isEmpty || url.path == "/" {
+            finalEndpoint = url.appendingPathComponent("v1")
+        } else {
+            finalEndpoint = url
+        }
+        
         let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw CloudL2ConfigurationError.emptyModel }
         guard epoch != 0 else { throw CloudL2ConfigurationError.invalidEpoch }
-        self.endpoint = url
+        self.endpoint = finalEndpoint
         self.model = model
         self.epoch = epoch
     }

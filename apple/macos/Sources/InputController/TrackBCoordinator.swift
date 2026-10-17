@@ -503,7 +503,13 @@ public final class TrackBCoordinator {
     }
 
     private func run(_ event: AIEvent, _ now: UInt64) {
-        guard host != nil else { return }
+        let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "TrackBCoordinator")
+        os_log(.info, log: logger, "[Coordinator] run: event type=%{public}@",
+               String(describing: type(of: event)))
+        guard host != nil else {
+            os_log(.error, log: logger, "[Coordinator] run: host is nil, skipping")
+            return
+        }
         do {
             handle(try bridge.process(event, now_ms: now), now: now, trusted: true)
         } catch {

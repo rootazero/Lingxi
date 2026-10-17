@@ -219,7 +219,7 @@ public final class PreferencesWindowController: NSWindowController {
 
     /// 无活动控制器时的落盘路径（不涉及运行时 gate/配置）。
     private static func persistWithoutRuntime(_ settings: CloudAISettings, newAPIKey: String?) throws {
-        guard (try? settings.configuration()) != nil else { throw CloudSettingsApplyError.invalidConfiguration }
+        try InputController.validateCloudSettings(settings)
         let persistence = SystemCloudSettingsPersistence()
         if let newAPIKey {
             do { try persistence.saveAPIKey(newAPIKey) } catch { throw CloudSettingsApplyError.keychainWriteFailed }
@@ -235,6 +235,8 @@ public final class PreferencesWindowController: NSWindowController {
     static func applyErrorMessage(_ error: CloudSettingsApplyError) -> String {
         switch error {
         case .invalidConfiguration: return "保存失败：Endpoint 必须是 https URL，Model 不能为空。"
+        case .unsupportedEndpoint:
+            return "保存失败：当前只支持 https://api.wokey.ai（默认端口）。未写入任何设置，原配置保持不变。"
         case .missingAPIKey: return "保存失败：API key 不能为空。"
         case .keychainUnavailable: return "保存失败：Keychain 不可用。云端已暂停，本地输入不受影响。"
         case .keychainWriteFailed: return "保存失败：API key 未写入 Keychain。云端已暂停，本地输入不受影响。"

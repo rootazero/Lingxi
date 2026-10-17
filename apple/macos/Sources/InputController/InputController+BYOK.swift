@@ -45,6 +45,8 @@ public enum CloudL2BYOKConsentPolicy {
 /// Cloud 设置保存失败类别（只暴露类别，不含 key 或原始错误文本）。
 public enum CloudSettingsApplyError: Error, Equatable, Sendable {
     case invalidConfiguration
+    /// 2026-10-17（Task 3 跟进 C）：https 但非 BYOK 白名单 origin（`https://api.wokey.ai`，默认端口）。
+    case unsupportedEndpoint
     case missingAPIKey
     case keychainUnavailable
     case keychainWriteFailed
@@ -155,24 +157,36 @@ extension InputController {
     /// 顺序：先关闭 gate → 校验 → 写 Keychain（仅新 key）→ 写偏好 → 全部成功后 checked 推进
     /// config/capability revision、更新运行快照并恰好发一次 ConfigChangedV2。失败保留旧运行配置、
     /// gate 保持关闭、L1 不受影响；已部分写入的存储不承诺回滚。不自动授权许可。
+    /// 输入校验（纯函数）在关闭 gate 之前：被拒的输入不改变任何存储与运行时状态。
     @MainActor
     public func applyCloudSettings(_ settings: CloudAISettings, newAPIKey: String?) throws {
+        try Self.validateCloudSettings(settings)
         closeBYOK()
         byokSettingsFault = true
         let (configRevision, configOverflow) = l2ConfigRevision.addingReportingOverflow(1)
         let (capabilityRevision, capabilityOverflow) = l2CapabilityRevision.addingReportingOverflow(1)
         guard !configOverflow, !capabilityOverflow else { throw CloudSettingsApplyError.revisionOverflow }
-        // 只要求通用 Cloud 配置有效（Track C 共用）；非 BYOK origin 的 endpoint 可保存，
-        // 但镜像构造 `CloudL2BYOKConfiguration` 失败 → BYOK gate 保持关闭（需改回并重新授权）。
-        guard (try? settings.configuration()) != nil else {
-            throw CloudSettingsApplyError.invalidConfiguration
-        }
         try persistCloudSettings(settings, newAPIKey: newAPIKey)
         l2ConfigRevision = configRevision
         l2CapabilityRevision = capabilityRevision
         currentCloudSettings = settings
         byokSettingsFault = false
         publishCloudSettingsChange()
+    }
+
+    /// 保存前校验：通用 Cloud 配置有效（https + 非空 model），且 endpoint 落在 BYOK 白名单
+    /// （spec：首版不扩大主机白名单）。非白名单 endpoint 不再“保存成功但 gate 静默关闭”。
+    static func validateCloudSettings(_ settings: CloudAISettings) throws {
+        guard (try? settings.configuration()) != nil else {
+            throw CloudSettingsApplyError.invalidConfiguration
+        }
+        do {
+            _ = try CloudL2BYOKConfiguration(endpoint: settings.endpoint, model: settings.model, epoch: 1)
+        } catch CloudL2BYOKConfigurationError.emptyModel {
+            throw CloudSettingsApplyError.invalidConfiguration
+        } catch {
+            throw CloudSettingsApplyError.unsupportedEndpoint
+        }
     }
 
     @MainActor

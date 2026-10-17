@@ -69,7 +69,8 @@ extension TrackBCoordinator {
         return true
     }
 
-    /// 组合自身生命周期计数与策略镜像推给 gate；与上次相同则不重复（gate.update 必然 invalidateAll）。
+    /// 组合自身生命周期计数与策略镜像推给 gate；与上次相同则不重复。gate.update 按变化类别失效：
+    /// 安全/生命周期/配置变化全部撤销；仅 context/candidate revision 推进只终结已不可放行的登记。
     func refreshBYOKFacts() {
         let facts = currentBYOKFacts()
         let configuration = facts.active ? byokPolicy?.configuration : nil

@@ -82,14 +82,36 @@ final class CloudL2BYOKSettingsTests: XCTestCase {
         h.controller.closeBYOK()
     }
 
-    func testOriginChangeRequiresReconsent() async throws {
+    /// 跟进 C：非白名单 https endpoint 在任何写入前以类别错误拒绝；旧运行配置与 gate 不变。
+    func testNonWokeyEndpointRejectedBeforeAnyWrite() async throws {
         let h = try BYOKHostHarness(test: self, settings: BYOKFixtures.cloud, consent: BYOKFixtures.consent)
-        try h.controller.applyCloudSettings(CloudAISettings(endpoint: "https://other.example.com/v1"), newAPIKey: nil)
+        let before = h.bridge.configChangedV2Count
+        let oldConfig = h.coordinator.currentL2Config
+        let oldSettings = h.persistence.settings
+        // 通用配置已拒的（userinfo/query）保持 invalidConfiguration；合法 https 但非白名单 origin → unsupportedEndpoint。
+        let rejected: [(String, CloudSettingsApplyError)] = [
+            ("https://other.example.com/v1", .unsupportedEndpoint), ("https://api.wokey.ai:8443/v1", .unsupportedEndpoint),
+            ("https://user@api.wokey.ai/v1", .invalidConfiguration), ("https://api.wokey.ai/v1?x=1", .invalidConfiguration)]
+        for (endpoint, expected) in rejected {
+            XCTAssertThrowsError(try h.controller.applyCloudSettings(CloudAISettings(endpoint: endpoint),
+                                                                     newAPIKey: "sk-new")) {
+                XCTAssertEqual($0 as? CloudSettingsApplyError, expected, endpoint)
+            }
+        }
+        XCTAssertEqual(h.persistence.keyWrites, 0, "拒绝前不写 Keychain")
+        XCTAssertEqual(h.persistence.settingsWrites, 0, "拒绝前不写偏好")
+        XCTAssertEqual(h.persistence.settings, oldSettings)
+        XCTAssertEqual(h.bridge.configChangedV2Count, before, "不发 ConfigChangedV2")
+        XCTAssertEqual(h.coordinator.currentL2Config, oldConfig, "保留旧运行配置")
+        XCTAssertEqual(h.coordinator.publishedBYOKFacts?.active, true, "纯校验拒绝不关闭原 gate")
         h.type("ni")
         h.wake()
-        await h.quiesce()
-        XCTAssertEqual(BYOKHostStubProtocol.recorded.count, 0, "换 origin 后旧许可不适用，零网络")
-        XCTAssertEqual(h.local.rankCalls, 0)
+        await h.settle { BYOKHostStubProtocol.recorded.count == 1 && h.gate.pendingCount == 0 }
+        XCTAssertEqual(BYOKHostStubProtocol.recorded.first?.url, "https://api.wokey.ai/v1/chat/completions")
+        XCTAssertTrue(PreferencesWindowController.applyErrorMessage(.unsupportedEndpoint).contains("api.wokey.ai"))
+    }
+
+    func testOtherOriginConsentNeverAuthorizes() {
         // 他源许可 / 扩大 scope 都不构成 BYOK 授权。
         XCTAssertFalse(CloudL2BYOKConsentPolicy.authorizes(L2Consent(origin: "https://other.example.com",
             policyRevision: 9, fieldScope: CloudL2BYOKConsentPolicy.fieldScope, granted: true)))

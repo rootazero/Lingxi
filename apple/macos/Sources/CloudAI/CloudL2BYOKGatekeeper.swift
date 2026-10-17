@@ -117,14 +117,39 @@ public final class CloudL2BYOKGatekeeper {
 
     // MARK: 事实 / 配置更新
 
-    /// 事实或配置变化（含 consent / active / secure / 开关 / 模式 / config revisions）时
-    /// 冻结新版本；任何变化都会物理取消并终结全部既有登记。handle_epoch 切换不重置旧
-    /// handle 的高水位（旧生命周期终结仍拒绝以同 handle 旧 request_id 复用）。
+    /// 冻结新版本事实与配置。2026-10-17 修订（Task 3 跟进 B）：按变化类别失效，不再无条件
+    /// `invalidateAll`：
+    /// - 配置或任一安全/生命周期字段（active/target/secure/开关/许可/模式/范围/origin/
+    ///   config/capability/consent revision/handle/session/activation/client/generation/
+    ///   input epoch/composition revision）变化 → 物理取消并终结全部既有登记；
+    /// - 仅 context/candidate revision 变化或完全相同 → 只终结在新事实下不再通过
+    ///   `revalidate` 的登记（其结果本就会被丢弃），仍有效的在途请求保留。
+    /// handle_epoch 切换不重置旧 handle 的高水位（旧生命周期终结仍拒绝以同 handle 旧
+    /// request_id 复用）。
     public func update(facts: CloudL2BYOKFacts,
                        configuration: CloudL2BYOKConfiguration?) {
+        let revisionsOnly = configuration == self.configuration
+            && Self.securityFacts(facts) == Self.securityFacts(self.facts)
         self.facts = facts
         self.configuration = configuration
-        invalidateAll()
+        if revisionsOnly { invalidateStale() } else { invalidateAll() }
+    }
+
+    /// 抹掉 context/candidate revision 后的事实：其余字段全部视为必须撤销的变化。
+    private static func securityFacts(_ facts: CloudL2BYOKFacts) -> CloudL2BYOKFacts {
+        var masked = facts
+        masked.contextRevision = 0
+        masked.candidateRevision = 0
+        return masked
+    }
+
+    /// 只取消在当前事实下已不可放行的登记（含已到期）；与 `invalidateAll` 同样记高水位。
+    private func invalidateStale() {
+        for (stamp, entry) in entries where !revalidate(entry) {
+            entries.removeValue(forKey: stamp)
+            entry.task?.cancel()
+            recordTermination(stamp)
+        }
     }
 
     // MARK: 登记

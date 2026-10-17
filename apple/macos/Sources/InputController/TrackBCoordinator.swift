@@ -313,16 +313,23 @@ public final class TrackBCoordinator {
         }
     }
 
+    /// 宿主上屏回执：回读核实成功 → Success + proof；否则 Unknown + nil（fail-closed）。
+    public func committed(frameGeneration: UInt64, receipt: OwnCommitReceipt?) {
+        committed(frameGeneration: frameGeneration, outcome: receipt == nil ? .unknown : .success, receipt: receipt)
+    }
+
     /// 普通 L1 上屏的平台回执（OwnCommit）；`outcome` 只能来自真实平台结果，不伪造 proof。
-    public func committed(frameGeneration: UInt64, outcome: AICommitOutcome) {
+    /// proof 只在 Success 且有核实回执时附带（Rust 拒绝 Failure/Unknown + proof）。
+    public func committed(frameGeneration: UInt64, outcome: AICommitOutcome, receipt: OwnCommitReceipt? = nil) {
         guard host != nil else { return }
         provider.invalidate()
         dismissContinuation()
         publisher?.clearV2Order(.commit)
         segmentCounter &+= 1
         let id = advance(frameGeneration: frameGeneration)
+        let proof = outcome == .success ? receipt?.proof(segmentID: segmentCounter) : nil
         ingestKeyMetadata(.l1Commit(identity: id, kind: .ownCommit, outcome: outcome,
-                                    segment_id: segmentCounter, proof: nil), now_ms: clock())
+                                    segment_id: segmentCounter, proof: proof), now_ms: clock())
     }
 
     /// 普通 L1 用户导航。V2 导航尚未接入时必须终结旧 publication；
@@ -453,7 +460,12 @@ public final class TrackBCoordinator {
 
     /// 续写上屏的真实平台回执；失败/未知不重做选择或插入。接受动作推进 generation（产品稿 §7），
     /// 回执仍携带已消费 nonce 的续写身份。
-    public func recordContinuationPublication(_ accepted: ContinuationAcceptResult, outcome: AICommitOutcome) {
+    public func recordContinuationPublication(_ accepted: ContinuationAcceptResult, receipt: OwnCommitReceipt?) {
+        recordContinuationPublication(accepted, outcome: receipt == nil ? .unknown : .success, receipt: receipt)
+    }
+
+    public func recordContinuationPublication(_ accepted: ContinuationAcceptResult, outcome: AICommitOutcome,
+                                              receipt: OwnCommitReceipt? = nil) {
         guard host != nil else { return }
         provider.invalidate()
         segmentCounter &+= 1
@@ -465,8 +477,9 @@ public final class TrackBCoordinator {
             context_revision: base.context_revision, candidate_revision: base.candidate_revision,
             publication_revision: base.publication_revision, anchor_revision: base.anchor_revision,
             frame_generation: base.frame_generation, transaction_id: base.transaction_id, apply_nonce: base.apply_nonce)
+        let proof = outcome == .success ? receipt?.proof(segmentID: segmentCounter) : nil
         ingestKeyMetadata(.l1Commit(identity: id, kind: .continuationPublication,
-                                    outcome: outcome, segment_id: segmentCounter, proof: nil), now_ms: clock())
+                                    outcome: outcome, segment_id: segmentCounter, proof: proof), now_ms: clock())
     }
 
     /// 独立关闭控件 / 继续输入：消费续写显示，不产生 commit。

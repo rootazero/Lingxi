@@ -539,8 +539,9 @@ public final class InputController: IMKInputController {
 
         // bridge != nil 已在入口确认 → 始终消费；有有效帧时才写客户端。
         if let (frame, client) = applyArgs {
-            apply(frame: frame, client: client)
-            notifyTrackB(.select(index: payload.absoluteIndex, nowMs: nowMs), frame: frame, navigation: .mouse)
+            let receipt = apply(frame: frame, client: client)
+            notifyTrackB(.select(index: payload.absoluteIndex, nowMs: nowMs), frame: frame, navigation: .mouse,
+                         receipt: receipt)
         }
         return true
     }
@@ -578,8 +579,9 @@ public final class InputController: IMKInputController {
             return true
         }
         if accepted {
-            apply(frame: frame, client: client)
-            notifyTrackB(.select(index: payload.absoluteIndex, nowMs: nowMs), frame: frame, navigation: .mouse)
+            let receipt = apply(frame: frame, client: client)
+            notifyTrackB(.select(index: payload.absoluteIndex, nowMs: nowMs), frame: frame, navigation: .mouse,
+                         receipt: receipt)
         }
         return true
     }
@@ -1042,14 +1044,15 @@ public final class InputController: IMKInputController {
                 navigation?.invalidateCandidates()
             }
         }
-        apply(frame: frame, client: client)
-        notifyTrackB(semantic, frame: frame, navigation: .keyboard)
+        let receipt = apply(frame: frame, client: client)
+        notifyTrackB(semantic, frame: frame, navigation: .keyboard, receipt: receipt)
         return true
     }
 
     /// L1 已处理并显示后，把宿主事实翻译为 Track B metadata（按键路径只 O(1)，不等 AI）。
     /// frame_generation 取显示后的最终 generation（导航 reconcile 可能推进），供 install 闸门比对。
-    private func notifyTrackB(_ semantic: SemanticEvent, frame: FrameSnapshot, navigation kind: AINavKind) {
+    private func notifyTrackB(_ semantic: SemanticEvent, frame: FrameSnapshot, navigation kind: AINavKind,
+                              receipt: OwnCommitReceipt? = nil) {
         guard let trackB else { return }
         let (generation, composing) = hostContext.sync { (lastAppliedGeneration, session?.hasComposition ?? false) }
         let secure = SecureInputState.isSecure()
@@ -1069,8 +1072,8 @@ public final class InputController: IMKInputController {
             case .backspace:
                 if continuing { trackB.compositionChanged(.delete, frameGeneration: generation) } else { trackB.reset() }
             case .space, .enter, .select:
-                // IMK insertText 不返回平台结果：如实报告 Unknown，不伪造自产 proof。
-                if committed { trackB.committed(frameGeneration: generation, outcome: .unknown) }
+                // IMK insertText 不返回平台结果：只有插入后回读核实一致才报 Success + proof，否则 Unknown。
+                if committed { trackB.committed(frameGeneration: generation, receipt: receipt) }
                 if continuing {
                     trackB.compositionChanged(.key(.otherMutation), frameGeneration: generation)
                 } else if !committed {
@@ -1125,13 +1128,14 @@ public final class InputController: IMKInputController {
         }
         let text = accepted.publication.anchor.expected_commit + accepted.publication.suffix
         client.insertText(text, replacementRange: marked)
+        let receipt = OwnCommitReceipt.capture(text: text, client: client, secure: SecureInputState.isSecure())
         hostContext.sync {
             session?.updateMarkedRange(NSRange(location: 0, length: 0))
             _ = frameGate.shouldConsume(accepted.frame)
             navigation?.invalidateCandidates()
         }
         apply(frame: accepted.frame, client: client)
-        MainActor.assumeIsolated { trackB.recordContinuationPublication(accepted, outcome: .unknown) }
+        MainActor.assumeIsolated { trackB.recordContinuationPublication(accepted, receipt: receipt) }
     }
 
     /// 拒绝/Mismatch 后只取当前帧清 UI（commit 恒空），绝不写客户端、不重选。
@@ -1282,11 +1286,15 @@ public final class InputController: IMKInputController {
     ///
     /// 顺序固定：commit → marked text → 面板 → persist_hint。安全输入下抑制面板与
     /// 组成文本（§7.3）。
-    private func apply(frame: FrameSnapshot, client: (any IMKTextInput)?) {
-        let policy = SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure())
+    /// 返回上屏回执：仅当本帧确有 commit 且插入后回读核实一致（见 `OwnCommitReceipt`）。
+    @discardableResult
+    private func apply(frame: FrameSnapshot, client: (any IMKTextInput)?) -> OwnCommitReceipt? {
+        let secure = SecureInputState.isSecure()
+        let policy = SecureInputPolicy(isSecureEventInput: secure)
         bridge?.setLearningEnabled(policy.learningEnabled)
 
-        guard let client else { return }
+        guard let client else { return nil }
+        var receipt: OwnCommitReceipt?
 
         hostContext.sync {
             hasAcceptedCandidates = policy.panelShowsCompositionText && !frame.candidates.isEmpty && session?.client === client
@@ -1295,6 +1303,8 @@ public final class InputController: IMKInputController {
         // 1) 提交是**唯一**写文档通道（§7.1）。Committed 预编辑段绝不走 setMarkedText。
         if let commit = frame.commit, !commit.isEmpty {
             client.insertText(commit, replacementRange: NSRange(location: NSNotFound, length: 0))
+            // 必须在 setMarkedText 之前采样：此时插入点紧跟刚写入的文本。
+            receipt = OwnCommitReceipt.capture(text: commit, client: client, secure: secure)
             hostContext.sync {
                 session?.updateMarkedRange(NSRange(location: 0, length: 0))
             }
@@ -1331,7 +1341,7 @@ public final class InputController: IMKInputController {
                 try? bridge?.persist()
             }
         }
-
+        return receipt
     }
 
     /// 候选入口统一建立真实布局；查询不触及文档，导航结果也不再次进入 apply。

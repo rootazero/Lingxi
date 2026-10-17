@@ -166,15 +166,36 @@ final class RecordingRealBridge: AIHostBridgeProtocol {
     }
 }
 
-/// 最小 IMK 客户端（只记录上屏 / marked text）。
+/// 最小 IMK 客户端：模拟一段文档与插入点，供上屏回读核实（`selectedRange` + `attributedSubstring`）。
+/// marked text 不进文档（只记录）；可注入“不报告插入点”“丢弃写入”两类真实应用行为。
 final class BYOKClient: NSObject, IMKTextInput {
     var insertions: [String] = []
-    func insertText(_ string: Any!, replacementRange: NSRange) { insertions.append(string as? String ?? "") }
+    private(set) var document = ""
+    private(set) var caret = 0
+    /// false：`selectedRange()` 返回 NSNotFound（应用不支持查询插入点）。
+    var reportsSelection = true
+    /// true：应用接收 insertText 但文档未变化（写入失败）。
+    var dropsInsertions = false
+    func insertText(_ string: Any!, replacementRange: NSRange) {
+        let text = string as? String ?? ""
+        insertions.append(text)
+        guard !dropsInsertions else { return }
+        let ns = NSMutableString(string: document)
+        ns.insert(text, at: caret)
+        document = ns as String
+        caret += (text as NSString).length
+    }
     func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {}
-    func selectedRange() -> NSRange { NSRange(location: 0, length: 0) }
+    func selectedRange() -> NSRange {
+        reportsSelection ? NSRange(location: caret, length: 0) : NSRange(location: NSNotFound, length: 0)
+    }
     func markedRange() -> NSRange { NSRange(location: 0, length: 2) }
-    func attributedSubstring(from range: NSRange) -> NSAttributedString! { NSAttributedString(string: "") }
-    func length() -> Int { 0 }
+    func attributedSubstring(from range: NSRange) -> NSAttributedString! {
+        let ns = document as NSString
+        guard range.location != NSNotFound, NSMaxRange(range) <= ns.length else { return nil }
+        return NSAttributedString(string: ns.substring(with: range))
+    }
+    func length() -> Int { (document as NSString).length }
     func characterIndex(for point: NSPoint, tracking mappingMode: IMKLocationToOffsetMappingMode,
                         inMarkedRange: UnsafeMutablePointer<ObjCBool>!) -> Int { NSNotFound }
     func attributes(forCharacterIndex index: Int, lineHeightRectangle lineRect: NSRectPointer!) -> [AnyHashable: Any]! {
@@ -222,7 +243,8 @@ final class BYOKHostHarness {
     var gate: CloudL2BYOKGatekeeper { stack.gate }
 
     init(test: XCTestCase, settings: L2Settings, consent: L2Consent?, key: String? = BYOKFixtures.key,
-         secure: Bool = false, behavior: BYOKHostStubProtocol.Behavior = .respond(status: 500)) throws {
+         secure: Bool = false, behavior: BYOKHostStubProtocol.Behavior = .respond(status: 500),
+         seed: Bool = true) throws {
         BYOKHostStubProtocol.reset(behavior)
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -250,7 +272,7 @@ final class BYOKHostHarness {
         controller.attachTrackBForTesting(stack.coordinator, clientToken: 3)
         controller.byokGate = stack.gate
         activate(secure: secure)
-        seedOwnContext()
+        if seed { seedOwnContext() }
         baselineInsertions = client.insertions.count
     }
 

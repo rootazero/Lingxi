@@ -61,6 +61,8 @@
 
 独立 BYOK transport 使用 ephemeral URLSession，无 cookies/cache、拒绝 redirect、无自动重试；以流式累计字节限额接收非流式 HTTP 响应，总量不超过 64 KiB。不能复用 Track C 的无 B 身份 gate，也不能只检查 Rust 结果阶段。
 
+2026-10-17 修订（复审问题修复）：transport 不设自定义 timer；物理时限 `timeoutInterval = min(登记剩余窗口, 750ms)`，只是物理上界（≤ 750ms，剩余窗口在 resume 前按注入时钟读取，可能略长于真实剩余）。正确性由 Gatekeeper `resume` / `complete` 对逻辑 deadline 的再校验保证：越过 deadline 的结果一律撤销，不交付。
+
 保留现有 `AIProviderDispatcher` 与 `L2ProviderRouter` 的冻结 mode 路由；新增的 BYOK provider 实现既有 `L2LanguageModelProvider`，不绕过 dispatcher，也不塞进本地 FM slot。异步 adapter 可 hop 到 MainActor，但必须在 hop **之后**的同一个无 await 闭包内部重检并 resume，不能先 check 再 await。
 
 Swift 新增 MainActor gatekeeper，维护最小门禁事实/请求登记；不是第二个 Scheduler。`TrackBProviderPort` 的生产调用与宿主事实/撤销入口明确为 MainActor 同步边界：先使旧登记失效并取消其 URLSession task，再将必要的取消送 dispatcher 清账。gatekeeper 的 host 事实来源为 coordinator/控制器的同步镜像，最终 gate 禁止跨线程直接读取 hostQueue 私有状态。在 `task.resume()` 同一 MainActor 同步段内最终核对：请求 stamp 和当前 handle/session/activation/client/generation/config/capability、AI 开关与 Cloud 模式、安全输入、实际目标仍可用、origin/授权范围及独立 consentRevision、配置/Keychain 读取有效。任何 await 之后重检；不以 consentRevision == configRevision 代替授权。

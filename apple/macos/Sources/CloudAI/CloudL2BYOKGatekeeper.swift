@@ -147,6 +147,11 @@ public final class CloudL2BYOKGatekeeper {
         // 高水位：同 handle_epoch 内若任一 stamp 的 request_id ≥ 当前 stamp 的 request_id
         // 已被终结（"终结"指 invalidate / complete / cancel 走过的 tombstone 路径），
         // 拒绝登记。None 表示该 handle 尚无终结，全部允许。
+        //
+        // 2026-10-17 修订（复审问题修复）：高水位依赖宿主按 Rust effect 发出顺序同步登记
+        // stamp（request_id 递增）。宿主若乱序登记——即较大 request_id 已终结后才登记
+        // 较小 request_id——后者会被高水位拒绝（fail closed：只丢失一次 L2 结果，L1
+        // 不受影响），绝不放行旧 stamp。因此登记只允许在同步 MainActor 端口按序进行。
         if let highWater = requestIdHighWater[stamp.handle_epoch],
            stamp.identity.request_id <= highWater {
             return false

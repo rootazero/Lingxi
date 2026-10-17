@@ -317,4 +317,36 @@ final class CloudL2BYOKProviderTests: XCTestCase {
         XCTAssertEqual(outcome, .stale(.evidenceMissing))
         XCTAssertNotEqual(outcome, .allowed)
     }
+
+    // MARK: 复审问题修复（2026-10-17）
+
+    /// 所有权：A rank 在途时，同 stamp 的重复调用（pre-cancelled rank、continueText）
+    /// 只返回 cancelled，不结算 gate；A 仍成功，最终零 pending、只发 1 个请求。
+    func testDuplicateCallNeverSettlesOwnersEntry() async throws {
+        BYOKStubProtocol.reset(behavior: .delayedRespond(
+            milliseconds: 120, status: 200, body: makeBYOKWrapperBody(inner: byokRankInnerOK)))
+        let stamp = register(requestID: 15)
+        let owner = Task { await provider.rank(makeBYOKRankRequest(stamp: stamp)) }
+        for _ in 0..<200 where BYOKStubProtocol.recorded.isEmpty {
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertEqual(BYOKStubProtocol.recorded.count, 1)
+        let duplicate = Task { await provider.rank(makeBYOKRankRequest(stamp: stamp)) }
+        duplicate.cancel()
+        let duplicateResult = await duplicate.value
+        XCTAssertEqual(duplicateResult.status, .cancelled)
+        XCTAssertEqual(duplicateResult.error_code, AIErrorCode.cancelled.rawValue)
+        XCTAssertEqual(duplicateResult.output, .none)
+        let continuation = await provider.continueText(makeBYOKContinuationRequest(stamp: stamp))
+        XCTAssertEqual(continuation.status, .cancelled)
+        XCTAssertEqual(continuation.kind, .continuation)
+        XCTAssertEqual(gate.pendingCount, 1, "A 的登记必须仍在")
+        let result = await owner.value
+        XCTAssertEqual(result.status, .success)
+        guard case .rankWithCorrections = result.output else {
+            return XCTFail("expected rankWithCorrections, got \(result.output)")
+        }
+        XCTAssertEqual(gate.pendingCount, 0)
+        XCTAssertEqual(BYOKStubProtocol.recorded.count, 1)
+    }
 }

@@ -21,12 +21,30 @@ final class BYOKStubProtocol: URLProtocol, @unchecked Sendable {
         /// 延迟投递（用于 in-flight 取消与迟到/重复回调），完成后故意重复 finish 一次。
         case delayedRespond(milliseconds: Int, status: Int, body: Data)
         case hang
+        /// 无 Content-Length，逐块投递（用于多 chunk 累计超限）。
+        case chunks([Data])
     }
 
     private static let lock = NSLock()
     nonisolated(unsafe) private static var behaviorStorage: Behavior =
         .respond(status: 200, headers: [:], body: Data())
     nonisolated(unsafe) private static var recordedStorage: [Recorded] = []
+    nonisolated(unsafe) private static var stoppedStorage = 0
+    nonisolated(unsafe) private static var deliveredChunksStorage = 0
+
+    /// `stopLoading` 被调用次数（物理 task 被取消 / 完成时 URLSession 调用）。
+    static var stoppedCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return stoppedStorage
+    }
+
+    /// `.chunks` 已投递块数。
+    static var deliveredChunks: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return deliveredChunksStorage
+    }
 
     static var recorded: [Recorded] {
         lock.lock()
@@ -37,6 +55,8 @@ final class BYOKStubProtocol: URLProtocol, @unchecked Sendable {
     static func reset(behavior: Behavior) {
         lock.lock()
         recordedStorage = []
+        stoppedStorage = 0
+        deliveredChunksStorage = 0
         behaviorStorage = behavior
         lock.unlock()
     }
@@ -80,10 +100,26 @@ final class BYOKStubProtocol: URLProtocol, @unchecked Sendable {
             }
         case .hang:
             break
+        case .chunks(let parts):
+            guard let response = HTTPURLResponse(url: request.url!, statusCode: 200,
+                                                 httpVersion: "HTTP/1.1",
+                                                 headerFields: [:]) else { return }
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            for part in parts {
+                Self.lock.lock()
+                Self.deliveredChunksStorage += 1
+                Self.lock.unlock()
+                client?.urlProtocol(self, didLoad: part)
+            }
+            client?.urlProtocolDidFinishLoading(self)
         }
     }
 
-    override func stopLoading() {}
+    override func stopLoading() {
+        Self.lock.lock()
+        Self.stoppedStorage += 1
+        Self.lock.unlock()
+    }
 
     private static func readBody(from request: URLRequest) -> Data {
         if let body = request.httpBody { return body }
@@ -368,7 +404,7 @@ final class CloudL2BYOKTransportTests: XCTestCase {
             try await Task.sleep(nanoseconds: 1_000_000)
         }
         XCTAssertEqual(BYOKStubProtocol.recorded.count, 1)
-        // 立刻发起第二个 send：Delegate.register 应当返回 false → 抛 requestRevoked。
+        // 立刻发起第二个 send：inFlight 所有权检查在任何 await 前拒绝 → requestRevoked。
         await expectError(.requestRevoked) {
             try await transport.send(stamp: stamp, body: Data("b".utf8), apiKey: "k")
         }
@@ -378,27 +414,67 @@ final class CloudL2BYOKTransportTests: XCTestCase {
         XCTAssertEqual(gate.pendingCount, 0)
     }
 
-    /// pre-append 边界检查：didReceive data 路径在 append 之前比较
-    /// `pending.data.count + data.count > maxBytes`，超出则拒为 responseOversized。
-    /// 与 "Content-Length" header 分支同源：两条路都过 maxBytes；本测试用
-    /// Content-Length 路径证明 maxBytes 上界，pre-append 分支由 review §P2 单独代码
-    /// 改动守（`pending.data.count + data.count > CloudL2BYOKTransport.maxBytes`）。
-    func testPreAppendSizeCheck() async {
-        BYOKStubProtocol.reset(behavior: .respond(
-            status: 200, headers: ["Content-Length": "65537"], body: Data()))
+    /// pre-append 边界检查（多 chunk 累计）：无 Content-Length，两块各 40_000 字节。
+    /// 第一块 append 后累计 40_000；第二块到达时 `40_000 + 40_000 > maxBytes`，
+    /// 在 append 前即拒为 responseOversized 并取消 task——第二块从未写入 pending，
+    /// 结果是 responseOversized 而不是成功数据。
+    func testMultiChunkAccumulationOversizeRejectedBeforeAppend() async {
+        let part = Data(repeating: 0x61, count: 40_000)
+        BYOKStubProtocol.reset(behavior: .chunks([part, part]))
         let stamp = register(requestID: 16)
         await expectError(.responseOversized) {
             try await transport.send(stamp: stamp, body: Data("x".utf8), apiKey: "k")
         }
+        XCTAssertEqual(gate.pendingCount, 0)
     }
 
-    /// 物理超时 = min(剩余窗口, 750ms)；剩余窗口 < 0.75s 时绝不延长。
-    /// deadlineMs = 1300 → 剩余 300ms → 物理超时 0.3s。
-    func testRemainingWindowRecheckedAtResume() async throws {
-        let stamp = register(requestID: 17, deadlineMs: 1_300)
-        _ = try await transport.send(stamp: stamp, body: Data("x".utf8), apiKey: "k")
+    /// 物理超时在 resume 前按注入时钟读取剩余窗口：时钟在配置读取与 resume 之间
+    /// 前进，`timeoutInterval` 随之收缩（< 750ms 且 < 登记时剩余 750ms）。
+    func testRemainingWindowShrinksAsClockAdvances() async throws {
+        let (steppedGate, steppedTransport) = makeSteppingPair(stepMs: 100)
+        let stamp = registerOn(steppedGate, requestID: 17, deadlineMs: 1_750)
+        _ = try await steppedTransport.send(stamp: stamp, body: Data("x".utf8), apiKey: "k")
         let timeout = try XCTUnwrap(BYOKStubProtocol.recorded.first?.timeout)
-        XCTAssertEqual(timeout, 0.3, accuracy: 0.001)
+        XCTAssertGreaterThan(timeout, 0)
+        XCTAssertLessThan(timeout, 0.75)
+        XCTAssertEqual(steppedGate.pendingCount, 0)
+    }
+
+    /// 时钟在 resume 前越过逻辑 deadline：Gatekeeper.resume 拒绝放行 →
+    /// 不发出任何请求，抛 requestRevoked，gate 已结算。
+    func testClockPastDeadlineBeforeResumeSendsNothing() async {
+        let (steppedGate, steppedTransport) = makeSteppingPair(stepMs: 300)
+        let stamp = registerOn(steppedGate, requestID: 20, deadlineMs: 1_750)
+        await expectError(.requestRevoked) {
+            try await steppedTransport.send(stamp: stamp, body: Data("x".utf8), apiKey: "k")
+        }
+        XCTAssertEqual(BYOKStubProtocol.recorded.count, 0)
+        XCTAssertEqual(steppedGate.pendingCount, 0)
+    }
+
+    /// 每读一次注入时钟就前进 stepMs 的 gate + transport 对。
+    private func makeSteppingPair(stepMs: UInt64) -> (CloudL2BYOKGatekeeper, CloudL2BYOKTransport) {
+        let stepping = BYOKTestClock(1_000)
+        let nowMs = { @MainActor [stepping] in
+            let value = stepping.nowMs
+            stepping.nowMs += stepMs
+            return value
+        }
+        let steppedGate = CloudL2BYOKGatekeeper(nowMs: nowMs, initialFacts: makeBYOKFacts(),
+                                                initialConfiguration: try! makeBYOKConfiguration())
+        let sessionConfiguration = URLSessionConfiguration.ephemeral
+        sessionConfiguration.protocolClasses = [BYOKStubProtocol.self]
+        return (steppedGate, CloudL2BYOKTransport(gatekeeper: steppedGate,
+                                                  configuration: sessionConfiguration))
+    }
+
+    private func registerOn(_ target: CloudL2BYOKGatekeeper, requestID: UInt64,
+                            deadlineMs: UInt64) -> AIRequestStamp {
+        let facts = makeBYOKFacts()
+        let stamp = makeBYOKStamp(requestID: requestID, facts: facts)
+        XCTAssertTrue(target.register(stamp: stamp, config: makeBYOKRequestConfig(facts: facts),
+                                      deadlineMs: deadlineMs))
+        return stamp
     }
 
     // MARK: 第四轮：早退结算生命周期补全（2026-10-17）
@@ -430,5 +506,89 @@ final class CloudL2BYOKTransportTests: XCTestCase {
         }
         XCTAssertEqual(gate.pendingCount, 0)
         XCTAssertEqual(BYOKStubProtocol.recorded.count, 0)
+    }
+
+    // MARK: 复审问题修复（2026-10-17）
+
+    /// 所有权：A 在途时，同 stamp 的 B（空 body / pre-cancelled）只抛 requestRevoked，
+    /// 不结算 gate、不触碰 delegate；A 仍正常返回数据，最终零 pending、只发 1 个请求。
+    func testDuplicateEarlyReturnNeverSettlesOwnersEntry() async throws {
+        BYOKStubProtocol.reset(behavior: .delayedRespond(milliseconds: 120, status: 200,
+                                                         body: Data("owner".utf8)))
+        let transport: CloudL2BYOKTransport = self.transport
+        let stamp = register(requestID: 21)
+        let owner = Task<Data, Error> {
+            try await transport.send(stamp: stamp, body: Data("a".utf8), apiKey: "k")
+        }
+        for _ in 0..<200 where BYOKStubProtocol.recorded.isEmpty {
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertEqual(BYOKStubProtocol.recorded.count, 1)
+        // B1：空 body——若误结算会移除 A 的登记，A 的成功结果将被撤销。
+        await expectError(.requestRevoked) {
+            try await transport.send(stamp: stamp, body: Data(), apiKey: "k")
+        }
+        // B2：pre-cancelled。
+        let duplicate = Task<Data, Error> {
+            try await transport.send(stamp: stamp, body: Data("b".utf8), apiKey: "k")
+        }
+        duplicate.cancel()
+        do {
+            _ = try await duplicate.value
+            XCTFail("expected requestRevoked")
+        } catch let error as CloudL2BYOKTransportError {
+            XCTAssertEqual(error, .requestRevoked)
+        }
+        XCTAssertEqual(gate.pendingCount, 1, "A 的登记必须仍在")
+        let data = try await owner.value
+        XCTAssertEqual(data, Data("owner".utf8))
+        XCTAssertEqual(gate.pendingCount, 0)
+        XCTAssertEqual(BYOKStubProtocol.recorded.count, 1)
+    }
+
+    /// Swift Task 在请求挂起期间被取消：send 立即抛 .cancelled，物理 task 被取消
+    /// （stub stopLoading 被调用），gate 已结算。
+    func testSwiftTaskCancellationCancelsPhysicalTask() async throws {
+        BYOKStubProtocol.reset(behavior: .hang)
+        let transport: CloudL2BYOKTransport = self.transport
+        let stamp = register(requestID: 22)
+        let task = Task<Data, Error> {
+            try await transport.send(stamp: stamp, body: Data("x".utf8), apiKey: "k")
+        }
+        for _ in 0..<200 where BYOKStubProtocol.recorded.isEmpty {
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertEqual(BYOKStubProtocol.recorded.count, 1)
+        let started = Date()
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("expected cancelled")
+        } catch let error as CloudL2BYOKTransportError {
+            XCTAssertEqual(error, .cancelled)
+        }
+        // 远小于 750ms 物理上界：证明不是等物理超时才返回。
+        XCTAssertLessThan(Date().timeIntervalSince(started), 0.5)
+        for _ in 0..<500 where BYOKStubProtocol.stoppedCount == 0 {
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertGreaterThanOrEqual(BYOKStubProtocol.stoppedCount, 1)
+        XCTAssertEqual(gate.pendingCount, 0)
+    }
+
+    /// actor deinit 调用 `session.invalidateAndCancel()`：session 失效后释放其对
+    /// delegate 的强引用，delegate 随之销毁。
+    func testDeinitInvalidatesSessionAndReleasesDelegate() async throws {
+        let sessionConfiguration = URLSessionConfiguration.ephemeral
+        sessionConfiguration.protocolClasses = [BYOKStubProtocol.self]
+        var local: CloudL2BYOKTransport? = CloudL2BYOKTransport(gatekeeper: gate,
+                                                                configuration: sessionConfiguration)
+        weak var weakDelegate = local?.sessionDelegateForTesting
+        XCTAssertNotNil(weakDelegate)
+        local = nil
+        for _ in 0..<1_000 where weakDelegate != nil {
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertNil(weakDelegate)
     }
 }

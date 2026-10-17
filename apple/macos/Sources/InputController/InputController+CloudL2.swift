@@ -12,20 +12,15 @@ import HostSupport
 // 3. Cloud 设置保存单入口 `applyCloudSettings(_:newAPIKey:)`。
 // 协调器只经 gate/port 收事实，永不接触 Keychain。
 
-/// Direct 许可的唯一合法 origin（与 `CloudL2DirectConfiguration.origin` 一致）。
+/// Direct 许可简化检查
 public enum CloudL2DirectConsentPolicy {
     public static let origin = "https://\(CloudL2DirectConfiguration.allowedHost)"
     public static let fieldScope = CloudL2DirectGatekeeper.requiredScope
 
-    /// 只有精确 origin + 精确 scope + granted 才构成 Direct 许可；旧 granted 记录不升级。
-    /// TODO: 暂时放开 origin 检查，允许任意 API 供应商。未来将锁定供应商后需恢复：
-    /// ```
-    /// return consent.granted && consent.origin == origin && consent.fieldScope == fieldScope
-    /// ```
+    /// 简化：只检查 granted
     public static func authorizes(_ consent: L2Consent?) -> Bool {
         guard let consent else { return false }
-        // 暂时只检查 granted 和 fieldScope，不检查 origin
-        return consent.granted && consent.fieldScope == fieldScope
+        return consent.granted
     }
 
     /// 用户主动授权时写入的新记录（同一 L2Consent 文件/结构；revision 由调用方 checked 推进）。

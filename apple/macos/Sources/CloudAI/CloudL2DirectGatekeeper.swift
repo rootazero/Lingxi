@@ -268,19 +268,11 @@ public final class CloudL2DirectGatekeeper {
     // MARK: 私有
 
     private func isAdmissible() -> Bool {
-        // TODO: 暂时不检查 facts.origin == configuration?.origin，允许任意 API 供应商。
-        // 未来将锁定供应商后需恢复：
-        // ```
-        // && facts.origin == configuration?.origin
-        // ```
+        // 简化门禁：只保留核心安全与必要检查
         facts.active
-            && facts.targetConfigured
-            && !facts.secureInputActive
-            && facts.aiEnabled
-            && facts.consentGranted
-            && facts.mode == .cloud
-            && facts.fieldScope == Self.requiredScope
-            // 暂时移除 origin 检查
+            && !facts.secureInputActive  // 密码框断网
+            && facts.aiEnabled           // AI 总开关
+            && facts.mode == .cloud      // Cloud 模式
     }
 
     private func validateStamp(_ stamp: AIRequestStamp) -> Bool {

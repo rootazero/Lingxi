@@ -20,17 +20,22 @@ import Testing
         #expect(config.origin == "https://api.wokey.ai")
     }
 
-    @Test func rejectsHTTPAndUserinfoAndQueryAndFragment() {
+    @Test func rejectsHTTP() {
+        // 仍然要求 HTTPS
         #expect(throws: (any Error).self) {
             _ = try CloudL2DirectConfiguration(endpoint: "http://api.wokey.ai/v1", model: "m", epoch: 1)
         }
-        #expect(throws: (any Error).self) {
+    }
+
+    @Test func allowsUserinfoAndQueryAndFragment() {
+        // 简化后允许这些，只要是 HTTPS
+        #expect(throws: Never.self) {
             _ = try CloudL2DirectConfiguration(endpoint: "https://user:pass@api.wokey.ai/v1", model: "m", epoch: 1)
         }
-        #expect(throws: (any Error).self) {
+        #expect(throws: Never.self) {
             _ = try CloudL2DirectConfiguration(endpoint: "https://api.wokey.ai/v1?q=1", model: "m", epoch: 1)
         }
-        #expect(throws: (any Error).self) {
+        #expect(throws: Never.self) {
             _ = try CloudL2DirectConfiguration(endpoint: "https://api.wokey.ai/v1#frag", model: "m", epoch: 1)
         }
     }

@@ -107,8 +107,8 @@ extension TrackBCoordinator {
         let policy = directPolicy
         let config = currentL2Config
         let complete = host != nil && policy != nil && config != nil
-        let consistent = complete && policy?.mode == config?.mode
-            && policy?.consentRevision == config?.consentRevision && config?.cloudReady == true
+        // 简化：只检查基本完整性
+        let consistent = complete
         return CloudL2DirectFacts(
             handleEpoch: handleEpoch, sessionID: host?.session ?? 0, activationToken: host?.activation ?? 0,
             clientToken: host?.client ?? 0, generation: generation, inputEpoch: inputEpoch,

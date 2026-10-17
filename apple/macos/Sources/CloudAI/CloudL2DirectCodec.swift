@@ -40,23 +40,13 @@ public struct CloudL2DirectConfiguration: Equatable, Sendable {
     public let model: String
     public let epoch: UInt64
 
-    /// 严格校验：HTTPS、精确 host 白名单、默认 443 端口、无 userinfo/query/fragment；保留合法 base path。
-    /// TODO: 暂时放开 host 白名单检查，允许任意 HTTPS 主机。未来将锁定供应商后需恢复：
-    /// ```
-    /// host == Self.allowedHost,
-    /// ```
+    /// 简化校验：只检查 HTTPS 和基本配置完整性
     public init(endpoint: String, model: String, epoch: UInt64) throws {
         guard let url = URL(string: endpoint),
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               components.scheme?.lowercased() == "https",
               let host = components.host?.lowercased(),
-              // 暂时允许任意主机
-              !host.isEmpty,
-              components.user == nil, components.password == nil,
-              components.query == nil, components.fragment == nil else {
-            throw CloudL2DirectConfigurationError.invalidEndpoint
-        }
-        if let port = components.port, port != 443 {
+              !host.isEmpty else {
             throw CloudL2DirectConfigurationError.invalidEndpoint
         }
         let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -4,6 +4,13 @@ use ai::track_bc::merge_calibrated_display_order;
 use ai::track_bc::merge_display_order;
 use ai::*;
 
+/// Cloud 模式预算（2026-10-18 修订：按 mode 区分，Local 仍为 100/750/1600）。
+const DEBOUNCE: u64 = 300;
+const REQUEST: u64 = 8000;
+const COHORT: u64 = 16000;
+const T1: u64 = DEBOUNCE + 1;
+const T2: u64 = DEBOUNCE + 2;
+
 fn l1() -> Vec<TrackCandidate> {
     (1..=4)
         .map(|id| TrackCandidate {
@@ -83,7 +90,7 @@ fn calibrated_high_confidence_moves_only_one_correction_to_front() {
 fn retired_version_is_bounded_and_released_only_at_maintenance() {
     let mut rt = setup();
     let stamp = start(&mut rt, "自")[0].0;
-    rt.deliver_track_bc(result(stamp), 101);
+    rt.deliver_track_bc(result(stamp), T1);
     rt.take_track_b_v2_effects();
     rt.process_track_bc(
         event(
@@ -91,10 +98,10 @@ fn retired_version_is_bounded_and_released_only_at_maintenance() {
                 generation: 2,
                 ..id()
             },
-            102,
+            T2,
             TrackBCEventPayload::SecureChanged { secure: true },
         ),
-        102,
+        T2,
     );
     let (registries, containers, bytes) = rt.track_b_v2_resource_usage();
     assert_eq!(registries, 0);
@@ -106,13 +113,13 @@ fn retired_version_is_bounded_and_released_only_at_maintenance() {
                 generation: 3,
                 ..id()
             },
-            103,
+            DEBOUNCE + 3,
             TrackBCEventPayload::KeyInput {
                 key: KeyMutationKind::PhoneticMutation,
                 metadata_generation: 3,
             },
         ),
-        103,
+        DEBOUNCE + 3,
     );
     assert_eq!(
         rt.track_b_v2_resource_usage(),
@@ -120,7 +127,7 @@ fn retired_version_is_bounded_and_released_only_at_maintenance() {
     );
     let mut cfg = config();
     cfg.config_revision = 2;
-    rt.process_track_b_v2(id(), TrackBEventV2::ConfigChanged(cfg), 104);
+    rt.process_track_b_v2(id(), TrackBEventV2::ConfigChanged(cfg), DEBOUNCE + 4);
     assert_eq!(rt.track_b_v2_resource_usage().1, 0);
 }
 #[test]
@@ -287,7 +294,7 @@ fn start_with(
                 scheme: 0,
             }),
         }),
-        now + 100,
+        now + DEBOUNCE,
     );
     rt.take_track_b_v2_effects()
 }
@@ -306,13 +313,13 @@ fn committed_prefix_dispatches_cloud_and_config_switch_drops_inflight() {
     let mut cfg = config();
     cfg.config_revision = 2;
     cfg.mode = L2ProviderMode::Local;
-    rt.process_track_b_v2(id(), TrackBEventV2::ConfigChanged(cfg), 101);
-    rt.deliver_track_bc(result(stamp), 102);
+    rt.process_track_b_v2(id(), TrackBEventV2::ConfigChanged(cfg), T1);
+    rt.deliver_track_bc(result(stamp), T2);
     assert!(rt.take_track_b_v2_effects().is_empty());
 }
 fn prepared_install(rt: &mut AiRuntime) -> (TrackBCIdentity, OrderInstallV2) {
     let stamp = start(rt, "自")[0].0;
-    rt.deliver_track_bc(result(stamp), 101);
+    rt.deliver_track_bc(result(stamp), T1);
     let TrackBEffectV2::RankPrepared(prepared) = rt.take_track_b_v2_effects()[0].1.clone() else {
         panic!()
     };
@@ -332,7 +339,7 @@ fn every_config_boundary_drops_prepared_and_inflight() {
     for boundary in 0..6 {
         let mut rt = setup();
         let (stamp, install) = prepared_install(&mut rt);
-        assert!(rt.track_b_v2_prepared(stamp, &install, 102));
+        assert!(rt.track_b_v2_prepared(stamp, &install, T2));
         let mut cfg = config();
         cfg.config_revision = 2;
         match boundary {
@@ -343,9 +350,9 @@ fn every_config_boundary_drops_prepared_and_inflight() {
             4 => cfg.capability_revision = 2,
             _ => cfg.cloud_ready = false,
         };
-        rt.process_track_b_v2(id(), TrackBEventV2::ConfigChanged(cfg), 102);
-        assert!(!rt.track_b_v2_prepared(stamp, &install, 103));
-        rt.deliver_track_bc(result(stamp), 103);
+        rt.process_track_b_v2(id(), TrackBEventV2::ConfigChanged(cfg), T2);
+        assert!(!rt.track_b_v2_prepared(stamp, &install, DEBOUNCE + 3));
+        rt.deliver_track_bc(result(stamp), DEBOUNCE + 3);
         assert!(rt.take_track_b_v2_effects().is_empty());
         let mut rt = setup();
         let stamp = start(&mut rt, "自")[0].0;
@@ -353,10 +360,10 @@ fn every_config_boundary_drops_prepared_and_inflight() {
         rt.process_track_b_v2(
             id(),
             TrackBEventV2::ConfigChanged(changed_config(boundary)),
-            101,
+            T1,
         );
         assert_eq!(rt.track_b_v2_resource_usage().0, 0);
-        rt.deliver_track_bc(result(stamp), 102);
+        rt.deliver_track_bc(result(stamp), T2);
         assert!(rt.take_track_b_v2_effects().is_empty());
     }
 }
@@ -377,7 +384,7 @@ fn changed_config(boundary: usize) -> L2ConfigV2 {
 fn large_versions_retire_without_growth_across_32_wakes() {
     let mut rt = setup();
     for cycle in 0..32 {
-        let now = cycle * 200;
+        let now = cycle * (COHORT + 1000);
         let generation = cycle + 2;
         let candidates = (1..=400)
             .map(|stable_id| TrackCandidate {
@@ -397,17 +404,17 @@ fn large_versions_retire_without_growth_across_32_wakes() {
         success.output = Some(TrackBCProviderOutput::SuccessRank {
             order: (1..=400).rev().collect(),
         });
-        rt.deliver_track_bc(success, now + 101);
+        rt.deliver_track_bc(success, now + T1);
         rt.take_track_b_v2_effects();
         rt.process_track_bc(
             event(
                 TrackBCIdentity { generation, ..id() },
-                now + 102,
+                now + T2,
                 TrackBCEventPayload::Reset {
                     reason: Reason::Reset,
                 },
             ),
-            now + 102,
+            now + T2,
         );
         let (registries, versions, bytes) = rt.track_b_v2_resource_usage();
         assert_eq!(registries, 0);
@@ -446,12 +453,12 @@ fn secure_deactivate_reset_and_context_change_revoke_prepared() {
                     context_revision,
                     ..id()
                 },
-                102,
+                T2,
                 boundary,
             ),
-            102,
+            T2,
         );
-        assert!(!rt.track_b_v2_prepared(stamp, &install, 103));
+        assert!(!rt.track_b_v2_prepared(stamp, &install, DEBOUNCE + 3));
         assert!(rt.track_b_v2_resource_usage().1 <= 2);
     }
 }
@@ -464,7 +471,7 @@ fn cloud_failure_never_switches_local_or_retries_rank() {
     failure.error_code = 1;
     failure.payload_error_code = 1;
     failure.output = None;
-    rt.deliver_track_bc(failure, 101);
+    rt.deliver_track_bc(failure, T1);
     assert!(rt.take_track_b_v2_effects().is_empty());
     assert_eq!(rt.track_b_v2_config().unwrap().mode, L2ProviderMode::Cloud);
 }
@@ -485,7 +492,7 @@ fn unavailable_local_stays_local_and_revision_overflow_disables_requests() {
     failure.error_code = 3;
     failure.payload_error_code = 3;
     failure.output = None;
-    rt.deliver_track_bc(failure, 101);
+    rt.deliver_track_bc(failure, T1);
     assert!(rt.take_track_b_v2_effects().is_empty());
     let mut rt = setup();
     let mut cfg = config();
@@ -532,8 +539,8 @@ fn input_wake(rt: &mut AiRuntime) -> TrackBCEffect {
     .unwrap()
 }
 #[test]
-fn exact_100ms_debounce_and_1600ms_late_timer_are_stale() {
-    for now in [99, 100, 1600] {
+fn exact_debounce_and_late_cohort_timer_are_stale() {
+    for now in [DEBOUNCE - 1, DEBOUNCE, COHORT] {
         let mut rt = setup();
         let wake = input_wake(&mut rt);
         let TrackBCEffectPayload::RankWake {
@@ -544,7 +551,7 @@ fn exact_100ms_debounce_and_1600ms_late_timer_are_stale() {
         else {
             panic!()
         };
-        assert_eq!(deadline_ms, 100);
+        assert_eq!(deadline_ms, DEBOUNCE);
         rt.process_track_bc(
             event(
                 wake.identity,
@@ -557,14 +564,14 @@ fn exact_100ms_debounce_and_1600ms_late_timer_are_stale() {
             ),
             now,
         );
-        assert_eq!(rt.track_bc_awaiting_snapshot().is_some(), now == 100);
+        assert_eq!(rt.track_bc_awaiting_snapshot().is_some(), now == DEBOUNCE);
     }
 }
 #[test]
 fn just_before_rank_deadline_prepares_but_cohort_deadline_blocks_install() {
     let mut rt = setup();
     let stamp = start(&mut rt, "自")[0].0;
-    rt.deliver_track_bc(result(stamp), 849);
+    rt.deliver_track_bc(result(stamp), DEBOUNCE + REQUEST - 1);
     let TrackBEffectV2::RankPrepared(prepared) = rt.take_track_b_v2_effects()[0].1.clone() else {
         panic!()
     };
@@ -575,8 +582,8 @@ fn just_before_rank_deadline_prepares_but_cohort_deadline_blocks_install() {
         first_page_count: 4,
         prepared,
     };
-    assert!(rt.track_b_v2_prepared(stamp, &install, 1599));
-    assert!(!rt.track_b_v2_prepared(stamp, &install, 1600));
+    assert!(rt.track_b_v2_prepared(stamp, &install, COHORT - 1));
+    assert!(!rt.track_b_v2_prepared(stamp, &install, COHORT));
 }
 #[test]
 fn verified_own_commit_grants_context_but_external_context_does_not() {
@@ -649,7 +656,7 @@ fn result(identity: TrackBCIdentity) -> TrackBCProviderResult {
 fn late_result_before_timer_still_expires() {
     let mut rt = setup();
     let stamp = start(&mut rt, "自")[0].0;
-    rt.deliver_track_bc(result(stamp), 850);
+    rt.deliver_track_bc(result(stamp), DEBOUNCE + REQUEST);
     assert!(rt.take_track_b_v2_effects().is_empty());
 }
 #[test]
@@ -668,7 +675,7 @@ fn invalid_correction_keeps_valid_permutation() {
         edits: vec![],
         confidence_bps: 10001,
     });
-    rt.deliver_track_bc(r, 101);
+    rt.deliver_track_bc(r, T1);
     let output = rt.take_track_b_v2_effects();
     let TrackBEffectV2::RankPrepared(prepared) = &output[0].1 else {
         panic!()
@@ -686,15 +693,26 @@ fn navigation_wins_over_ai() {
                 generation: 2,
                 ..id()
             },
-            101,
+            T1,
             TrackBCEventPayload::UserNavigate {
                 display_index: 1,
                 stable_id: None,
                 navigation_kind: NavKind::Keyboard,
             },
         ),
-        101,
+        T1,
     );
-    rt.deliver_track_bc(result(stamp), 102);
+    rt.deliver_track_bc(result(stamp), T2);
     assert!(rt.take_track_b_v2_effects().is_empty());
+}
+/// 2026-10-18 回归：真实云端往返约 3s，必须在 Cloud 预算内被接受（此前 750ms 下全部 StaleDropped）。
+#[test]
+fn cloud_result_after_three_seconds_is_prepared() {
+    let mut rt = setup();
+    let stamp = start(&mut rt, "自")[0].0;
+    rt.deliver_track_bc(result(stamp), DEBOUNCE + 3000);
+    assert!(matches!(
+        rt.take_track_b_v2_effects()[0].1,
+        TrackBEffectV2::RankPrepared(_)
+    ));
 }

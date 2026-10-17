@@ -529,8 +529,8 @@ public final class TrackBCoordinator {
         os_log(.info, log: logger, "[Coordinator] handle: batch.effects.count=%{public}d trusted=%{public}@",
                batch.effects.count, String(describing: trusted))
         for effect in batch.effects {
-            os_log(.info, log: logger, "[Coordinator] effect type: %{public}@",
-                   String(describing: type(of: effect)))
+            os_log(.info, log: logger, "[Coordinator] effect case: %{public}@",
+                   Mirror(reflecting: effect).children.first?.label ?? String(describing: effect))
             switch effect {
             case let .rankWake(id, kind, deadline, payload):
                 schedule(id, kind: kind, deadline: deadline, token: payload.timer_token)
@@ -574,7 +574,13 @@ public final class TrackBCoordinator {
             case .rankInstalledV2, .displayPreviewReadyV2:
                 // preview/finalize 的结果由同步桥接事务消费。
                 continue
-            case .rankInstalled, .localBusy, .localUnavailable, .staleDropped, .rewritePreview, .rewriteResult,
+            case let .staleDropped(id, _, _, stale):
+                os_log(.error, log: logger, "[Coordinator] staleDropped request_id=%{public}llu reason=%{public}@",
+                       id.request_id, String(describing: stale))
+            case let .localUnavailable(id, _, _, rec):
+                os_log(.error, log: logger, "[Coordinator] localUnavailable request_id=%{public}llu reason=%{public}@",
+                       id.request_id, String(describing: rec))
+            case .rankInstalled, .localBusy, .rewritePreview, .rewriteResult,
                  .applyContinuation, .applyRewrite, .rewriteRequest:
                 // 诊断或由专门入口消费的 effect：此处不产生 UI/学习/新请求副作用。
                 continue

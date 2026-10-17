@@ -71,7 +71,7 @@ Keychain 读取、脱敏与 JSON 编解码位于异步准备阶段；最终同�
 
 输入/删除/导航/上屏/reset/secure/deactivate/config/撤权导致的取消仍由原 Scheduler 与宿主状态驱动；物理 URLSession task 真正 cancel，迟到回调不交付旧 publication。每请求只终结一次，取消也清账；不能只打 revoked 标记却让网络继续。
 
-初版保持既有预算：debounce 100ms、rank 750ms、continuation 750ms、cohort 1600ms；不为通过测试偷偷加大 deadline。网络结果赶不上 deadline 就保持 L1。真实冒烟单独报告 HTTP/解析成功与是否在预算内；两者不能混称产品可用。
+初版曾保持既有预算：debounce 100ms、rank 750ms、continuation 750ms、cohort 1600ms。**2026-10-18 修订**：真实冒烟测得云端 LLM 往返约 3s，750ms 下 100% 结果被 `StaleDropped`，功能从未可见。预算改为按 `L2ProviderMode` 区分（`core/crates/ai/src/constants.rs`）：Local 保持 100 / 750 / 750 / 1600ms；Cloud 为 debounce 300ms（参考 qingjian，降低每键一请求的 token 成本）、rank 8000ms、continuation 8000ms、cohort 16000ms，与 Swift transport 10s 物理上界对齐。这是基于实测的显式修订，不是为通过测试加大 deadline；generation 门禁与「过期即弃」不变，网络结果赶不上 deadline 仍保持 L1。真实冒烟单独报告 HTTP/解析成功与是否在预算内；两者不能混称产品可用。
 
 只在 Swift 的异步 Provider/最终发送边界做必要工作，不把 JSON、Keychain、网络或大规模上下文扫描加入 Track A；引擎 p99 ≤5ms 与 host AI 增量 p99 ≤1ms 分开验收。owned AI Rust/Swift 各 ≤8 MiB，不能用响应限长代替总 owned 峰值证明。
 

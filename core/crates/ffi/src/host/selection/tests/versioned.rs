@@ -188,7 +188,7 @@ fn begin(host: *mut LxHost) -> (TrackBCIdentity, RankRequestV2) {
             deadline_ms,
             timer_token,
         },
-        100,
+        300,
     );
     let (id, TrackBEffectV2::RankRequest(request)) = output[0].clone() else {
         panic!()
@@ -248,7 +248,7 @@ fn prepare(host: *mut LxHost, valid: bool) -> (TrackBCIdentity, OrderInstallV2) 
     };
     let mut batch = core::ptr::null();
     assert_eq!(
-        unsafe { lx_host_ai_deliver(host, &result, 101, &mut batch) },
+        unsafe { lx_host_ai_deliver(host, &result, 301, &mut batch) },
         LxStatus::Ok
     );
     let TrackBEffectV2::RankPrepared(prepared) = v2_effects(batch)[0].1.clone() else {
@@ -275,7 +275,7 @@ fn install(
         id,
         23,
         &crate::ai_wire::encode_order_install_v2(install).unwrap(),
-        102,
+        302,
     )
 }
 #[test]
@@ -341,11 +341,11 @@ fn v2_retirement_keeps_bounded_frozen_and_batch_until_maintenance() {
     };
     let e = TrackBCEvent {
         identity: stamp,
-        now_ms: 103,
+        now_ms: 303,
         flags: 0,
         payload: TrackBCEventPayload::SecureChanged { secure: true },
     };
-    inner.ai.runtime.process_track_bc(e, 103);
+    inner.ai.runtime.process_track_bc(e, 303);
     inner.revoke_v2_view();
     let (registries, versions, runtime_bytes) = inner.ai.runtime.track_b_v2_resource_usage();
     assert_eq!(registries, 0);

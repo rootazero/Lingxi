@@ -163,7 +163,7 @@ fn mixed_navigation_accepts_real_stable_id_and_consumes_pending_once() {
     let navigation_id = navigation_identity(host, identity);
     let payload = navigate_wire(index, Some(stable_id), NavKind::Keyboard);
     assert_eq!(
-        navigate_status(host, navigation_id, &payload, 200),
+        navigate_status(host, navigation_id, &payload, 400),
         LxStatus::Ok
     );
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
@@ -180,7 +180,7 @@ fn mixed_navigation_accepts_real_stable_id_and_consumes_pending_once() {
     );
     assert!(log.commits().is_empty());
     assert_eq!(
-        navigate_status(host, navigation_id, &payload, 201),
+        navigate_status(host, navigation_id, &payload, 401),
         LxStatus::StaleResult
     );
     assert!(log.commits().is_empty());
@@ -211,7 +211,7 @@ fn mixed_navigation_rejects_missing_wrong_and_stale_identity_without_mutation() 
         let payload = navigate_wire(display_index, stable_id, NavKind::Keyboard);
         let navigation_id = navigation_identity(host, identity);
         assert_eq!(
-            navigate_status(host, navigation_id, &payload, 200),
+            navigate_status(host, navigation_id, &payload, 400),
             LxStatus::StaleResult,
             "{name}"
         );
@@ -237,26 +237,26 @@ fn mixed_navigation_rejects_window_identity_and_revision_replay() {
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
     inner.window_start = inner.window_start.saturating_add(1);
     assert_eq!(
-        navigate_status(host, navigation_id, &payload, 200),
+        navigate_status(host, navigation_id, &payload, 400),
         LxStatus::StaleResult
     );
     inner.window_start = index;
     inner.trusted_targets[0].display_revision += 1;
     assert_eq!(
-        navigate_status(host, navigation_id, &payload, 201),
+        navigate_status(host, navigation_id, &payload, 401),
         LxStatus::StaleResult
     );
     inner.trusted_targets[0].display_revision -= 1;
     inner.trusted_targets[0].geometry_revision += 1;
     assert_eq!(
-        navigate_status(host, navigation_id, &payload, 202),
+        navigate_status(host, navigation_id, &payload, 402),
         LxStatus::StaleResult
     );
     let mut wrong_identity = navigation_id;
     wrong_identity.generation += 1;
     inner.trusted_targets[0].geometry_revision -= 1;
     assert_eq!(
-        navigate_status(host, wrong_identity, &payload, 203),
+        navigate_status(host, wrong_identity, &payload, 403),
         LxStatus::StaleResult
     );
     assert_eq!(inner.generation, generation);
@@ -319,7 +319,7 @@ fn mixed_navigation_rejected_event_does_not_pollute_last_identity_or_snapshot() 
             index
         };
         let payload = navigate_wire(display_index, stable_id, NavKind::Keyboard);
-        let (status, batch) = navigate_with_batch(host, navigation_id, &payload, 200);
+        let (status, batch) = navigate_with_batch(host, navigation_id, &payload, 400);
         assert_eq!(
             status,
             LxStatus::StaleResult,
@@ -408,7 +408,7 @@ fn mixed_navigation_recovery_after_rejection_updates_last_identity() {
         Some(real_stable_id.wrapping_add(1)),
         NavKind::Keyboard,
     );
-    let (bad_status, bad_batch) = navigate_with_batch(host, navigation_id, &bad_payload, 200);
+    let (bad_status, bad_batch) = navigate_with_batch(host, navigation_id, &bad_payload, 400);
     assert_eq!(bad_status, LxStatus::StaleResult);
     assert!(bad_batch.is_null());
     let inner = unsafe { &*host.cast::<LxHostInner>() };
@@ -419,7 +419,7 @@ fn mixed_navigation_recovery_after_rejection_updates_last_identity() {
     // 第二次：合法 event，pending 消费、trusted_targets 推进、batch 非空、
     // last_identity 由 process_impl 使用 run_event 显式返回的完整 next 身份写入。
     let good_payload = navigate_wire(index, Some(real_stable_id), NavKind::Keyboard);
-    let (good_status, good_batch) = navigate_with_batch(host, navigation_id, &good_payload, 201);
+    let (good_status, good_batch) = navigate_with_batch(host, navigation_id, &good_payload, 401);
     assert_eq!(good_status, LxStatus::Ok);
     assert!(!good_batch.is_null());
     let inner = unsafe { &*host.cast::<LxHostInner>() };
@@ -507,7 +507,7 @@ fn mixed_navigation_retains_full_identity_when_last_identity_already_equals_next
     }
 
     let payload = navigate_wire(index, Some(stable_id), NavKind::Keyboard);
-    let (status, batch) = navigate_with_batch(host, navigation_id, &payload, 200);
+    let (status, batch) = navigate_with_batch(host, navigation_id, &payload, 400);
     assert_eq!(status, LxStatus::Ok);
     assert!(!batch.is_null());
     let inner = unsafe { &*host.cast::<LxHostInner>() };
@@ -551,7 +551,7 @@ fn mixed_navigation_valid_event_updates_last_identity_via_run_event_path() {
         (inner.ai.last_identity(), inner.trusted_targets[0].identity)
     };
     let payload = navigate_wire(index, Some(stable_id), NavKind::Keyboard);
-    let (status, batch) = navigate_with_batch(host, navigation_id, &payload, 200);
+    let (status, batch) = navigate_with_batch(host, navigation_id, &payload, 400);
     assert_eq!(status, LxStatus::Ok);
     assert!(!batch.is_null());
     let inner = unsafe { &*host.cast::<LxHostInner>() };

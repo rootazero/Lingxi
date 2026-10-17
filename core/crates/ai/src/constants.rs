@@ -30,8 +30,17 @@ pub(crate) const MAX_TRACK_C_PENDING: usize = 1;
 pub(crate) const DEFAULT_VOICE_DEBOUNCE_MS: u64 = 75;
 pub(crate) const DEFAULT_TRACK_B_DEBOUNCE_MS: u64 = 100;
 pub(crate) const DEFAULT_TRACK_C_DEBOUNCE_MS: u64 = 300;
+/// Local L2 单次 rank / continuation 时限。
 pub(crate) const TRACK_BC_REQUEST_TIMEOUT_MS: u64 = 750;
+/// Local L2 一次击键后整个 rank + continuation 周期上限。
 pub(crate) const TRACK_BC_COHORT_TIMEOUT_MS: u64 = 1600;
+/// Cloud L2 单次 rank / continuation 时限（2026-10-18 修订：云端 LLM 往返实测约 3s，
+/// 750ms 下所有结果均 StaleDropped；与 Swift transport 10s 物理上界对齐）。
+pub(crate) const TRACK_BC_CLOUD_REQUEST_TIMEOUT_MS: u64 = 8000;
+/// Cloud L2 击键防抖：每次请求有 token 成本，比 Local 的 100ms 更长（参考 qingjian 300ms）。
+pub(crate) const TRACK_BC_CLOUD_DEBOUNCE_MS: u64 = 300;
+/// Cloud L2 cohort 上限：debounce + rank + continuation。
+pub(crate) const TRACK_BC_CLOUD_COHORT_TIMEOUT_MS: u64 = 16000;
 pub(crate) const TRACK_BC_REWRITE_TIMEOUT_MS: u64 = 30000;
 
 pub const TRACK_BC_INPUT_BYTES: usize = 1_048_576;

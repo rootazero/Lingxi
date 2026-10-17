@@ -2,9 +2,11 @@
 #[path = "track_bc_v2.rs"]
 mod v2;
 use super::AiRuntime;
+use crate::L2ProviderMode;
 use crate::SchedulerEffect;
 use crate::constants::{
-    DEFAULT_TRACK_B_DEBOUNCE_MS, TRACK_BC_COHORT_TIMEOUT_MS, TRACK_BC_REQUEST_TIMEOUT_MS,
+    DEFAULT_TRACK_B_DEBOUNCE_MS, TRACK_BC_CLOUD_COHORT_TIMEOUT_MS, TRACK_BC_CLOUD_DEBOUNCE_MS,
+    TRACK_BC_CLOUD_REQUEST_TIMEOUT_MS, TRACK_BC_COHORT_TIMEOUT_MS, TRACK_BC_REQUEST_TIMEOUT_MS,
     TRACK_BC_REWRITE_SYSTEM, TRACK_BC_REWRITE_TIMEOUT_MS,
 };
 use crate::track_bc::*;
@@ -262,8 +264,8 @@ impl TrackBCState {
             return effects;
         }
         let (Some(cap), Some(wake)) = (
-            now.checked_add(TRACK_BC_COHORT_TIMEOUT_MS),
-            now.checked_add(DEFAULT_TRACK_B_DEBOUNCE_MS),
+            now.checked_add(self.cohort_timeout_ms()),
+            now.checked_add(self.debounce_ms()),
         ) else {
             return effects;
         };
@@ -421,7 +423,7 @@ impl TrackBCState {
         let timeout = if kind == TrackBCKind::Rewrite {
             TRACK_BC_REWRITE_TIMEOUT_MS
         } else {
-            TRACK_BC_REQUEST_TIMEOUT_MS
+            self.request_timeout_ms()
         };
         let deadline_ms = now.checked_add(timeout)?.min(cap);
         let identity = TrackBCIdentity {
@@ -435,6 +437,41 @@ impl TrackBCState {
             deadline_ms,
             timer_token: self.token()?,
         })
+    }
+
+    /// 当前 L2 模式是否为 Cloud（未推送 V2 配置时按 Local 预算）。
+    fn is_cloud_mode(&self) -> bool {
+        self.v2
+            .config
+            .as_ref()
+            .is_some_and(|c| c.mode == L2ProviderMode::Cloud)
+    }
+
+    /// 击键后到发请求的防抖：Cloud 每次请求有真实成本，防抖更长（参考 qingjian 300ms）。
+    fn debounce_ms(&self) -> u64 {
+        if self.is_cloud_mode() {
+            TRACK_BC_CLOUD_DEBOUNCE_MS
+        } else {
+            DEFAULT_TRACK_B_DEBOUNCE_MS
+        }
+    }
+
+    /// rank / continuation 单次时限：Cloud 与 Local 预算不同。
+    fn request_timeout_ms(&self) -> u64 {
+        if self.is_cloud_mode() {
+            TRACK_BC_CLOUD_REQUEST_TIMEOUT_MS
+        } else {
+            TRACK_BC_REQUEST_TIMEOUT_MS
+        }
+    }
+
+    /// cohort 上限：Cloud 与 Local 预算不同。
+    fn cohort_timeout_ms(&self) -> u64 {
+        if self.is_cloud_mode() {
+            TRACK_BC_CLOUD_COHORT_TIMEOUT_MS
+        } else {
+            TRACK_BC_COHORT_TIMEOUT_MS
+        }
     }
 
     fn issue(&mut self, pending: Pending, output: SchedulerEffect) -> Vec<SchedulerEffect> {

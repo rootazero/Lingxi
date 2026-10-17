@@ -85,7 +85,7 @@ fn public_preview_and_finalize_events_use_v2_dispatch_and_keep_preview_token_fre
         install: install.clone(),
     };
     let preview_bytes = crate::ai_wire::encode_display_preview_v2(&preview).unwrap();
-    let output = super::process(host, id, 25, &preview_bytes, 102);
+    let output = super::process(host, id, 25, &preview_bytes, 302);
     let (ready_id, TrackBEffectV2::DisplayPreviewReady(ready)) = &output[0] else {
         panic!()
     };
@@ -103,7 +103,7 @@ fn public_preview_and_finalize_events_use_v2_dispatch_and_keep_preview_token_fre
     assert_eq!(after_preview.targets, before.targets);
     assert_eq!(after_preview.identity, before.identity);
     assert_eq!(after_preview.geometry, before.geometry);
-    assert!(inner.ai.runtime.track_b_v2_prepared(id, &install, 102));
+    assert!(inner.ai.runtime.track_b_v2_prepared(id, &install, 302));
     let mut malformed_preview = super::super::event(super::to_lx_identity(id), &preview_bytes);
     malformed_preview.kind = 25;
     malformed_preview.version = 2;
@@ -132,7 +132,7 @@ fn public_preview_and_finalize_events_use_v2_dispatch_and_keep_preview_token_fre
         crate::LxStatus::InvalidArgument
     );
     assert!(invalid_batch.is_null());
-    let _output = super::process(host, id, 26, &finalize_bytes, 103);
+    let _output = super::process(host, id, 26, &finalize_bytes, 303);
     assert!(log.commits().is_empty());
     unsafe { lx_host_destroy(host) };
 }
@@ -150,7 +150,7 @@ fn public_preview_without_corrections_keeps_full_prepared_order_and_installs_onl
         id,
         25,
         &crate::ai_wire::encode_display_preview_v2(&preview).unwrap(),
-        102,
+        302,
     );
     let (ready_id, TrackBEffectV2::DisplayPreviewReady(ready)) = &output[0] else {
         panic!()
@@ -165,7 +165,7 @@ fn public_preview_without_corrections_keeps_full_prepared_order_and_installs_onl
     );
     assert_eq!(ready.candidates.len(), install.prepared.order.ids.len());
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
-    assert!(inner.ai.runtime.track_b_v2_prepared(id, &install, 102));
+    assert!(inner.ai.runtime.track_b_v2_prepared(id, &install, 302));
 
     let finalize = DisplayFinalizeV2 {
         preview_revision: ready.preview_revision,
@@ -179,7 +179,7 @@ fn public_preview_without_corrections_keeps_full_prepared_order_and_installs_onl
         id,
         26,
         &crate::ai_wire::encode_display_finalize_v2(&finalize).unwrap(),
-        103,
+        303,
     );
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
     assert!(
@@ -196,16 +196,16 @@ fn public_preview_without_corrections_keeps_full_prepared_order_and_installs_onl
 fn preview_keeps_engine_view_and_prepared_without_occupying_token_capacity() {
     with_prepared(|inner, id, install, log| {
         let before = view(inner);
-        let order = preview_v2(inner, id, &install, 102).unwrap();
+        let order = preview_v2(inner, id, &install, 302).unwrap();
         assert_eq!(view(inner), before);
-        assert!(inner.ai.runtime.track_b_v2_prepared(id, &install, 102));
+        assert!(inner.ai.runtime.track_b_v2_prepared(id, &install, 302));
         assert!(log.commits().is_empty());
         assert_l1_preserved(&install, &order);
         assert_full_capacity(inner);
         // 探针已占满容量，finalize 拒绝且保留旧 view/prepared。
-        assert!(finalize_v2(inner, id, &install, &order, 102).is_err());
+        assert!(finalize_v2(inner, id, &install, &order, 302).is_err());
         assert_eq!(view(inner), before);
-        assert!(inner.ai.runtime.track_b_v2_prepared(id, &install, 102));
+        assert!(inner.ai.runtime.track_b_v2_prepared(id, &install, 302));
     });
 }
 
@@ -218,7 +218,7 @@ fn three_different_p_remerges_keep_prepared_and_stable_ids_then_install_once() {
         let mut last = None;
         for p in [1, 2, 3] {
             install.first_page_count = p;
-            let order = preview_v2(inner, id, &install, 102).unwrap();
+            let order = preview_v2(inner, id, &install, 302).unwrap();
             assert_eq!(order.first_page_count, p);
             assert_l1_preserved(&install, &order);
             let stable_id = order
@@ -229,7 +229,7 @@ fn three_different_p_remerges_keep_prepared_and_stable_ids_then_install_once() {
                 .stable_id;
             assert_eq!(*correction.get_or_insert(stable_id), stable_id);
             assert_eq!(view(inner), before);
-            assert!(inner.ai.runtime.track_b_v2_prepared(id, &install, 102));
+            assert!(inner.ai.runtime.track_b_v2_prepared(id, &install, 302));
             last = Some(order);
         }
         assert_install_once(inner, id, &install, &last.unwrap(), log);
@@ -251,8 +251,8 @@ fn assert_install_once(
     preview: &DisplayOrderV2,
     log: &LearnLog,
 ) {
-    finalize_v2(inner, id, install, preview, 103).unwrap();
-    assert!(!inner.ai.runtime.track_b_v2_prepared(id, install, 103));
+    finalize_v2(inner, id, install, preview, 303).unwrap();
+    assert!(!inner.ai.runtime.track_b_v2_prepared(id, install, 303));
     assert!(log.commits().is_empty());
     let installed = view(inner);
     assert_eq!(installed.effects.len(), 1);
@@ -274,7 +274,7 @@ fn assert_install_once(
         panic!()
     };
     assert_ne!(token, item.stable_id);
-    assert!(finalize_v2(inner, id, install, preview, 103).is_err());
+    assert!(finalize_v2(inner, id, install, preview, 303).is_err());
     assert_eq!(view(inner), installed);
     let selection = SelectionRecordV2 {
         identity: *installed_id,
@@ -306,9 +306,9 @@ fn preview_rejects_forged_identity_p_geometry_and_order_source_without_installin
                 7 => bad.geometry_revision = 0,
                 _ => bad.prepared.order.ids.reverse(),
             }
-            assert!(preview_v2(inner, bad_id, &bad, 102).is_err(), "case {case}");
+            assert!(preview_v2(inner, bad_id, &bad, 302).is_err(), "case {case}");
             assert_eq!(view(inner), before);
-            assert!(inner.ai.runtime.track_b_v2_prepared(id, &install, 102));
+            assert!(inner.ai.runtime.track_b_v2_prepared(id, &install, 302));
             assert!(log.commits().is_empty());
             assert_full_capacity(inner);
         });
@@ -318,19 +318,19 @@ fn preview_rejects_forged_identity_p_geometry_and_order_source_without_installin
 #[test]
 fn same_numeric_identity_cannot_transfer_staging_between_hosts() {
     with_prepared(|source, source_id, source_install, _| {
-        let order = preview_v2(source, source_id, &source_install, 102).unwrap();
+        let order = preview_v2(source, source_id, &source_install, 302).unwrap();
         with_prepared(|target, target_id, target_install, _| {
             assert_eq!(source_id, target_id);
             assert_eq!(source_install, target_install);
             let before = view(target);
             crate::ai_host::versioned::move_preview_for_test(source, target);
-            assert!(finalize_v2(target, target_id, &target_install, &order, 103).is_err());
+            assert!(finalize_v2(target, target_id, &target_install, &order, 303).is_err());
             assert_eq!(view(target), before);
             assert!(
                 target
                     .ai
                     .runtime
-                    .track_b_v2_prepared(target_id, &target_install, 103)
+                    .track_b_v2_prepared(target_id, &target_install, 303)
             );
             assert_full_capacity(target);
         });
@@ -338,7 +338,7 @@ fn same_numeric_identity_cannot_transfer_staging_between_hosts() {
             source
                 .ai
                 .runtime
-                .track_b_v2_prepared(source_id, &source_install, 103)
+                .track_b_v2_prepared(source_id, &source_install, 303)
         );
         assert_full_capacity(source);
     });
@@ -348,15 +348,15 @@ fn same_numeric_identity_cannot_transfer_staging_between_hosts() {
 fn newer_geometry_invalidates_old_preview_and_backwards_geometry_is_rejected() {
     with_prepared(|inner, id, mut install, _| {
         let old_install = install.clone();
-        let old = preview_v2(inner, id, &install, 102).unwrap();
+        let old = preview_v2(inner, id, &install, 302).unwrap();
         install.geometry_revision += 1;
-        let new = preview_v2(inner, id, &install, 103).unwrap();
-        assert!(finalize_v2(inner, id, &old_install, &old, 103).is_err());
+        let new = preview_v2(inner, id, &install, 303).unwrap();
+        assert!(finalize_v2(inner, id, &old_install, &old, 303).is_err());
         // 失败显式清 staging；需重新 preview 才能 finalize。
-        assert!(finalize_v2(inner, id, &install, &new, 103).is_err());
-        preview_v2(inner, id, &install, 103).unwrap();
-        assert!(preview_v2(inner, id, &old_install, 104).is_err());
-        assert!(inner.ai.runtime.track_b_v2_prepared(id, &install, 104));
+        assert!(finalize_v2(inner, id, &install, &new, 303).is_err());
+        preview_v2(inner, id, &install, 303).unwrap();
+        assert!(preview_v2(inner, id, &old_install, 304).is_err());
+        assert!(inner.ai.runtime.track_b_v2_prepared(id, &install, 304));
         assert_full_capacity(inner);
     });
 }
@@ -366,7 +366,7 @@ fn finalize_rechecks_identity_p_geometry_order_and_source_before_registering() {
     for case in 0..8 {
         with_prepared(|inner, id, install, _| {
             let before = view(inner);
-            let mut order = preview_v2(inner, id, &install, 102).unwrap();
+            let mut order = preview_v2(inner, id, &install, 302).unwrap();
             let mut bad_id = id;
             let mut bad = install.clone();
             match case {
@@ -380,11 +380,11 @@ fn finalize_rechecks_identity_p_geometry_order_and_source_before_registering() {
                 _ => order.display_revision += 1,
             }
             assert!(
-                finalize_v2(inner, bad_id, &bad, &order, 103).is_err(),
+                finalize_v2(inner, bad_id, &bad, &order, 303).is_err(),
                 "case {case}"
             );
             assert_eq!(view(inner), before);
-            assert!(inner.ai.runtime.track_b_v2_prepared(id, &install, 103));
+            assert!(inner.ai.runtime.track_b_v2_prepared(id, &install, 303));
             assert_full_capacity(inner);
         });
     }
@@ -403,10 +403,10 @@ fn finalize_writer_failure_after_token_issuance_has_no_invisible_registered_toke
             TrustedTargetKind::L1(0),
         );
         let before = view(inner);
-        let order = preview_v2(inner, id, &install, 102).unwrap();
+        let order = preview_v2(inner, id, &install, 302).unwrap();
         let mut reached_encoder = false;
         let result =
-            finalize_v2_with_batch(inner, id, &install, &order, 103, |stamp, receipt, order| {
+            finalize_v2_with_batch(inner, id, &install, &order, 303, |stamp, receipt, order| {
                 reached_encoder = true;
                 assert!(order.candidates.iter().any(
                     |c| matches!(c.target, DisplayTarget::Correction { token } if token != u64::MAX)
@@ -416,11 +416,11 @@ fn finalize_writer_failure_after_token_issuance_has_no_invisible_registered_toke
         assert!(reached_encoder);
         assert!(result.is_err());
         assert_eq!(view(inner), before);
-        assert!(inner.ai.runtime.track_b_v2_prepared(id, &install, 103));
-        assert!(finalize_v2(inner, id, &install, &order, 103).is_err());
+        assert!(inner.ai.runtime.track_b_v2_prepared(id, &install, 303));
+        assert!(finalize_v2(inner, id, &install, &order, 303).is_err());
         // 未消费 prepared；重新预览/真实编码后可安装，且只能 commit 一次。
-        let order = preview_v2(inner, id, &install, 104).unwrap();
-        finalize_v2(inner, id, &install, &order, 104).unwrap();
+        let order = preview_v2(inner, id, &install, 304).unwrap();
+        finalize_v2(inner, id, &install, &order, 304).unwrap();
         // 若失败路径留下一个 invisible token，此时再装一个就会超过两槽容量。
         let evidence = inner
             .prepare_keyboard_correction(&super::super::proposal())
@@ -457,7 +457,7 @@ fn rejected_batch(
 fn finalize_rejects_runtime_config_host_revision_and_clock_changes() {
     for case in 0..6 {
         with_prepared(|inner, id, install, log| {
-            let order = preview_v2(inner, id, &install, 102).unwrap();
+            let order = preview_v2(inner, id, &install, 302).unwrap();
             match case {
                 0 => {
                     let mut config = inner.ai.runtime.track_b_v2_config().unwrap().clone();
@@ -465,7 +465,7 @@ fn finalize_rejects_runtime_config_host_revision_and_clock_changes() {
                     inner.ai.runtime.process_track_b_v2(
                         id,
                         TrackBEventV2::ConfigChanged(config),
-                        103,
+                        303,
                     );
                 }
                 1 => inner.ai.bump_candidate_revision(),
@@ -477,7 +477,7 @@ fn finalize_rejects_runtime_config_host_revision_and_clock_changes() {
                 _ => {}
             }
             let before = view(inner);
-            let now = if case == 5 { 101 } else { 103 };
+            let now = if case == 5 { 301 } else { 303 };
             assert!(
                 finalize_v2(inner, id, &install, &order, now).is_err(),
                 "case {case}"

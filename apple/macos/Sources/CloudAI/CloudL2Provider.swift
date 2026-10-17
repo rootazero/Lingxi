@@ -38,19 +38,6 @@ public actor CloudL2Provider: L2LanguageModelProvider {
             return failure(stamp: request.stamp, kind: .rank, code: .gateRejected)
         }
         
-        // 构造 URL
-        let endpoint = settings.endpoint.hasSuffix("/") 
-            ? String(settings.endpoint.dropLast()) 
-            : settings.endpoint
-        
-        guard let baseURL = URL(string: endpoint) else {
-            os_log(.error, log: logger, "[Provider] Invalid endpoint URL: %{public}@", endpoint)
-            return failure(stamp: request.stamp, kind: .rank, code: .providerFailure)
-        }
-        
-        let url = baseURL.appendingPathComponent("chat").appendingPathComponent("completions")
-        os_log(.info, log: logger, "[Provider] Request URL: %{public}@", url.absoluteString)
-        
         // 编码请求
         let configuration: CloudL2Configuration
         do {
@@ -64,6 +51,10 @@ public actor CloudL2Provider: L2LanguageModelProvider {
             os_log(.error, log: logger, "[Provider] Configuration error: %{public}@", String(describing: error))
             return failure(stamp: request.stamp, kind: .rank, code: .providerFailure)
         }
+        
+        // 使用 configuration.completionsURL 而不是自己拼接
+        let url = configuration.completionsURL
+        os_log(.info, log: logger, "[Provider] Request URL: %{public}@", url.absoluteString)
         
         let bodyData: Data
         do {
@@ -109,17 +100,6 @@ public actor CloudL2Provider: L2LanguageModelProvider {
             return failure(stamp: request.stamp, kind: .continuation, code: .gateRejected)
         }
         
-        // 构造 URL
-        let endpoint = settings.endpoint.hasSuffix("/") 
-            ? String(settings.endpoint.dropLast()) 
-            : settings.endpoint
-        
-        guard let baseURL = URL(string: endpoint) else {
-            return failure(stamp: request.stamp, kind: .continuation, code: .providerFailure)
-        }
-        
-        let url = baseURL.appendingPathComponent("chat").appendingPathComponent("completions")
-        
         // 编码请求
         let configuration: CloudL2Configuration
         do {
@@ -131,6 +111,9 @@ public actor CloudL2Provider: L2LanguageModelProvider {
         } catch {
             return failure(stamp: request.stamp, kind: .continuation, code: .providerFailure)
         }
+        
+        // 使用 configuration.completionsURL 而不是自己拼接
+        let url = configuration.completionsURL
         
         let bodyData: Data
         do {

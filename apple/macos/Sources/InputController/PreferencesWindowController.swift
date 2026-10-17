@@ -11,6 +11,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     // MARK: - Existing controls
 
     private let pinyinCheckbox = NSButton(checkboxWithTitle: "在候选窗显示拼音", target: nil, action: nil)
+    
+    // MARK: - Input mode controls
+    
+    /// 中英文切换快捷键配置
+    private let inputModeSwitchPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    
     private let endpointField = NSTextField(string: "")
     private let modelField = NSTextField(string: "")
     private let apiKeyField = NSSecureTextField(string: "")

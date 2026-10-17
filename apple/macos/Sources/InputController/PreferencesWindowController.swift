@@ -74,9 +74,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         cloudTitle.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
         let endpointRow = Self.formRow(label: "Endpoint", field: endpointField)
         let modelRow = Self.formRow(label: "Model", field: modelField)
-        apiKeyField.placeholderString = "留空则保留已保存的 key"
+        apiKeyField.placeholderString = "首次配置必须填写；更新时留空保留原 key"
         apiKeyField.setAccessibilityLabel("Wokey API key")
-        let keyRow = Self.formRow(label: "API key", field: apiKeyField)
+        let keyRow = Self.formRow(label: "API key *", field: apiKeyField)
+        
+        let apiKeyHint = NSTextField(labelWithString: "ℹ️ 首次配置必须填写 API Key，否则云端 AI 功能无法工作。")
+        apiKeyHint.textColor = .secondaryLabelColor
+        apiKeyHint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        
         let saveCloudButton = NSButton(title: "保存云端 AI 设置", target: self, action: #selector(saveCloudSettings(_:)))
         saveCloudButton.bezelStyle = .rounded
         cloudStatusLabel.textColor = .secondaryLabelColor
@@ -148,7 +153,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         pinyinStack.alignment = .leading
         pinyinStack.spacing = 8
 
-        let cloudStack = NSStackView(views: [cloudTitle, endpointRow, modelRow, keyRow, saveCloudButton, cloudStatusLabel])
+        let cloudStack = NSStackView(views: [cloudTitle, endpointRow, modelRow, keyRow, apiKeyHint, saveCloudButton, cloudStatusLabel])
         cloudStack.orientation = .vertical
         cloudStack.alignment = .leading
         cloudStack.spacing = 10

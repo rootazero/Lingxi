@@ -57,6 +57,8 @@ public final class InputController: IMKInputController {
     private var chinesePunctuationMode: PunctuationMode = .fullwidth
     /// 英文模式的标点模式
     private var englishPunctuationMode: PunctuationMode = .halfwidth
+    /// 中英文切换快捷键配置
+    private var inputModeSwitchKey: InputModeSwitchKey = .default
     
     /// 切换输入模式（中文 ↔ 英文）
     private func toggleInputMode() {
@@ -763,44 +765,76 @@ public final class InputController: IMKInputController {
         }
     }
     
-    // MARK: - CapsLock 事件处理
+    // MARK: - 修饰键事件处理（中英文切换）
     
-    /// 监听修饰键变化（CapsLock 切换中英文）
+    /// 监听修饰键变化（Shift / Control 单按切换中英文）
     public override func recognizedEvents(_ sender: Any!) -> Int {
         let events = super.recognizedEvents(sender)
         // 添加 flagsChanged 事件
         return events | Int(NSEvent.EventTypeMask.flagsChanged.rawValue)
     }
     
+    private var lastShiftState: Bool = false
+    private var lastControlState: Bool = false
     private var lastCapsLockState: Bool = false
-    private var capsLockPressTime: TimeInterval = 0
+    private var modifierPressTime: TimeInterval = 0
     
-    /// 处理 CapsLock 事件
-    private func handleCapsLock(_ event: NSEvent) {
-        let capsLockOn = event.modifierFlags.contains(.capsLock)
+    /// 处理修饰键事件（检测单按 Shift / Control / CapsLock）
+    private func handleModifierKeys(_ event: NSEvent) {
+        let flags = event.modifierFlags
+        let shiftOn = flags.contains(.shift)
+        let controlOn = flags.contains(.control)
+        let capsLockOn = flags.contains(.capsLock)
         
-        // 短按：检测从无到有的变化
-        if capsLockOn && !lastCapsLockState {
-            capsLockPressTime = event.timestamp
-        } else if !capsLockOn && lastCapsLockState {
-            let pressDuration = event.timestamp - capsLockPressTime
-            // 短按：< 0.5 秒，切换中英文
-            if pressDuration < 0.5 {
-                toggleInputMode()
+        switch inputModeSwitchKey {
+        case .shift:
+            // 单按 Shift：检测从有到无的变化，且按压时间 < 0.3 秒
+            if !shiftOn && lastShiftState {
+                let pressDuration = event.timestamp - modifierPressTime
+                if pressDuration < 0.3 && !flags.contains(.command) && !flags.contains(.option) {
+                    toggleInputMode()
+                }
+            } else if shiftOn && !lastShiftState {
+                modifierPressTime = event.timestamp
             }
-            // 长按：>= 2 秒，锁定/解锁大写（由系统处理）
+            lastShiftState = shiftOn
+            
+        case .control:
+            // 单按 Control
+            if !controlOn && lastControlState {
+                let pressDuration = event.timestamp - modifierPressTime
+                if pressDuration < 0.3 && !flags.contains(.command) && !flags.contains(.option) {
+                    toggleInputMode()
+                }
+            } else if controlOn && !lastControlState {
+                modifierPressTime = event.timestamp
+            }
+            lastControlState = controlOn
+            
+        case .capsLock:
+            // 短按 CapsLock（< 0.5 秒）
+            if capsLockOn && !lastCapsLockState {
+                modifierPressTime = event.timestamp
+            } else if !capsLockOn && lastCapsLockState {
+                let pressDuration = event.timestamp - modifierPressTime
+                if pressDuration < 0.5 {
+                    toggleInputMode()
+                }
+            }
+            lastCapsLockState = capsLockOn
+            
+        case .disabled:
+            break
         }
-        
-        lastCapsLockState = capsLockOn
     }
 
     public override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event else { return false }
         inputEpoch &+= 1
         
-        // 处理 CapsLock 事件
+        // 处理修饰键事件
         if event.type == .flagsChanged {
-            handleCapsLock(event)
+            handleModifierKeys(event)
             return false  // 不消费，让系统继续处理
         }
 

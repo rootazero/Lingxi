@@ -26,3 +26,13 @@ public enum PunctuationMode {
         self = (self == .fullwidth) ? .halfwidth : .fullwidth
     }
 }
+
+/// 中英文切换快捷键配置
+public enum InputModeSwitchKey: String, Codable, Sendable {
+    case shift      // 单按 Shift（默认）
+    case control    // 单按 Control
+    case capsLock   // 短按 CapsLock（可能与系统冲突）
+    case disabled   // 禁用快捷键切换
+    
+    public static let `default`: InputModeSwitchKey = .shift
+}

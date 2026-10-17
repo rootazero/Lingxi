@@ -559,7 +559,12 @@ public final class TrackBCoordinator {
             case let .rankPreparedV2(id, _, _, prepared):
                 installAndPublishV2(OwnedPreparedOrderV2(prepared_stamp: stamp(id), prepared: prepared))
             case let .rankRequestV2(id, _, _, payload, config, witness):
-                guard admitRequest(id, config: config, now: now, trusted: trusted) else { continue }
+                os_log(.info, log: logger, "[Coordinator] >>> rankRequestV2 case entered, calling admitRequest")
+                guard admitRequest(id, config: config, now: now, trusted: trusted) else {
+                    os_log(.error, log: logger, "[Coordinator] >>> admitRequest returned false, skipping")
+                    continue
+                }
+                os_log(.info, log: logger, "[Coordinator] >>> admitRequest returned true, calling provider.rank")
                 provider.rank(OwnedRankRequestV2(stamp: stamp(id), snapshot: payload.snapshot,
                     context: payload.context, requestConfig: config, witness: witness))
             case let .continuationRequestV2(id, _, _, payload, config):

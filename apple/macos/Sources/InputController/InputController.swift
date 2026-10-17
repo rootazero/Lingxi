@@ -48,6 +48,37 @@ public final class InputController: IMKInputController {
     var frameGate = FrameGate()
     /// 词库不可用提示是否已在本会话展示（避免每键重复弹出）。
     private var dictionaryUnavailableNotified = false
+    
+    // MARK: - 输入模式状态
+    
+    /// 当前输入模式（中文/英文）
+    private var inputMode: InputMode = .chinese
+    /// 中文模式的标点模式
+    private var chinesePunctuationMode: PunctuationMode = .fullwidth
+    /// 英文模式的标点模式
+    private var englishPunctuationMode: PunctuationMode = .halfwidth
+    
+    /// 切换输入模式（中文 ↔ 英文）
+    private func toggleInputMode() {
+        inputMode.toggle()
+        // TODO: 更新菜单栏图标
+        os_log(.info, log: .default, "[InputMode] Toggled to %{public}@", inputMode == .chinese ? "Chinese" : "English")
+    }
+    
+    /// 切换当前模式的标点模式（全角 ↔ 半角）
+    private func togglePunctuationMode() {
+        switch inputMode {
+        case .chinese:
+            chinesePunctuationMode.toggle()
+            os_log(.info, log: .default, "[InputMode] Chinese punctuation mode: %{public}@",
+                   chinesePunctuationMode == .fullwidth ? "Fullwidth" : "Halfwidth")
+        case .english:
+            englishPunctuationMode.toggle()
+            os_log(.info, log: .default, "[InputMode] English punctuation mode: %{public}@",
+                   englishPunctuationMode == .fullwidth ? "Fullwidth" : "Halfwidth")
+        }
+    }
+    
     /// 横排候选导航协调器（Task 8）；`bridge == nil` 时为 `nil`。
     let navigation: CandidateNavigationCoordinator?
     /// 当帧快照 generation（供协调器在 ``navigate`` / ``reconcile`` 校验）。
@@ -731,10 +762,47 @@ public final class InputController: IMKInputController {
             try? bridge?.persist()
         }
     }
+    
+    // MARK: - CapsLock 事件处理
+    
+    /// 监听修饰键变化（CapsLock 切换中英文）
+    public override func recognizedEvents(_ sender: Any!) -> Int {
+        let events = super.recognizedEvents(sender)
+        // 添加 flagsChanged 事件
+        return events | Int(NSEvent.EventTypeMask.flagsChanged.rawValue)
+    }
+    
+    private var lastCapsLockState: Bool = false
+    private var capsLockPressTime: TimeInterval = 0
+    
+    /// 处理 CapsLock 事件
+    private func handleCapsLock(_ event: NSEvent) {
+        let capsLockOn = event.modifierFlags.contains(.capsLock)
+        
+        // 短按：检测从无到有的变化
+        if capsLockOn && !lastCapsLockState {
+            capsLockPressTime = event.timestamp
+        } else if !capsLockOn && lastCapsLockState {
+            let pressDuration = event.timestamp - capsLockPressTime
+            // 短按：< 0.5 秒，切换中英文
+            if pressDuration < 0.5 {
+                toggleInputMode()
+            }
+            // 长按：>= 2 秒，锁定/解锁大写（由系统处理）
+        }
+        
+        lastCapsLockState = capsLockOn
+    }
 
     public override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event else { return false }
         inputEpoch &+= 1
+        
+        // 处理 CapsLock 事件
+        if event.type == .flagsChanged {
+            handleCapsLock(event)
+            return false  // 不消费，让系统继续处理
+        }
 
         // 词库不可用：不消费、不写 marked text，仅显示一次提示（§9.4）。
         guard bridge != nil else {
@@ -744,6 +812,18 @@ public final class InputController: IMKInputController {
 
         let nowMs = Self.monotonicMilliseconds()
         let senderClient = sender as? any IMKTextInput
+        
+        // 英文模式：所有可打印字符直接上屏，不进 Rust 引擎
+        if inputMode == .english {
+            if let characters = event.characters, !characters.isEmpty {
+                // 直接输出字符（半角）
+                senderClient?.insertText(characters, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+                return true
+            }
+            // 非字符键（如箭头、Esc 等）交还应用
+            return false
+        }
+        
         let (hasComposition, hasCandidates) = hostContext.sync {
             guard let senderClient, let currentClient = session?.client, currentClient === senderClient else {
                 return (false, false)

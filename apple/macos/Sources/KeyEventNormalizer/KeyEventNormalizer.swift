@@ -157,10 +157,11 @@ public enum KeyEventNormalizer {
             )
         }
 
-        // 6) 无 Shift/CapsLock 的可打印 ASCII 字符 → Char。
+        // 6) 可打印 ASCII 字符 → Char。
+        //    接受所有可打印 ASCII（0x21-0x7E），包括带 Shift 产生的标点（!@#$% 等）。
+        //    只排除 Cmd/Ctrl/Option/Fn（已在第 2 步交还）。
         //    无论是否有组成，普通可打印字符都进入 Track A（初始输入时 hasComposition = false）。
-        if stroke.modifiers.isDisjoint(with: textModifiers),
-           let characters = stroke.charactersIgnoringModifiers,
+        if let characters = stroke.charactersIgnoringModifiers,
            characters.count == 1,
            let scalar = characters.unicodeScalars.first,
            scalar.isASCII,

@@ -165,7 +165,13 @@ public final class CloudL2DirectGatekeeper {
                          deadlineMs: UInt64) -> Bool {
         let now = nowMs()
         let remaining = Int64(deadlineMs) - Int64(now)
-        os_log(.info, log: logger, "[Gatekeeper] register: now=%llu, deadline=%llu, remaining=%lld ms", now, deadlineMs, remaining)
+        
+        // FORCE LOG - 确保能看到
+        print("[Gatekeeper] ===== REGISTER CALLED =====")
+        print("[Gatekeeper] now=\(now), deadline=\(deadlineMs), remaining=\(remaining) ms")
+        
+        os_log(.error, log: logger, "[Gatekeeper] ===== REGISTER CALLED =====")
+        os_log(.error, log: logger, "[Gatekeeper] register: now=%llu, deadline=%llu, remaining=%lld ms", now, deadlineMs, remaining)
         
         guard isAdmissible() else {
             os_log(.info, log: logger, "[Gatekeeper] register REJECT: isAdmissible=false")

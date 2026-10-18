@@ -44,14 +44,18 @@ public enum KeyEventNormalizer {
         _ event: NSEvent,
         hasComposition: Bool,
         hasCandidates: Bool,
-        nowMs: UInt64
+        nowMs: UInt64,
+        hasValidAssociation: Bool = false,
+        tabBoundToCandidatePage: Bool = true
     ) -> SemanticEvent {
         let stroke = KeyStroke(
             keyCode: event.keyCode,
             modifiers: KeyModifiers(event.modifierFlags),
             charactersIgnoringModifiers: event.charactersIgnoringModifiers
         )
-        return normalize(stroke, hasComposition: hasComposition, hasCandidates: hasCandidates, nowMs: nowMs)
+        return normalize(stroke, hasComposition: hasComposition, hasCandidates: hasCandidates,
+                          nowMs: nowMs, hasValidAssociation: hasValidAssociation,
+                          tabBoundToCandidatePage: tabBoundToCandidatePage)
     }
 
     /// 纯决策核心。
@@ -62,11 +66,19 @@ public enum KeyEventNormalizer {
     /// - Parameter hasCandidates: 当前会话是否存在非空候选列表。
     ///   `[`/`]` 只在有候选时才映射为 `candidateCollapse`/`candidateExpand`；
     ///   无候选时必须交还，不得进入 Rust 组成路径（Task 2）。
+    /// - Parameter hasValidAssociation: 当前面板是否存在有效联想（spec §10.0 / plan Task 4 第 3 条）。
+    ///   仅影响 Tab 分支：有有效联想时 Tab → `.associationAccept`；否则走原 fallback。
+    ///   数字 / Space / Enter / 鼠标 / 翻页**绝不**走联想路径（plan Task 4 第 3 条硬约束）。
+    /// - Parameter tabBoundToCandidatePage: 宿主/设置是否把 Tab 绑定到候选翻页。
+    ///   缺省 `true`（保留旧行为：Tab 推进高亮）；为 `false` 时 Tab 直接 passthrough，
+    ///   **绝不**吞键。`hasValidAssociation == true` 时本参数被屏蔽（联想优先）。
     public static func normalize(
         _ stroke: KeyStroke,
         hasComposition: Bool,
         hasCandidates: Bool,
-        nowMs: UInt64
+        nowMs: UInt64,
+        hasValidAssociation: Bool = false,
+        tabBoundToCandidatePage: Bool = true
     ) -> SemanticEvent {
         // 1) 导航键优先于 handedBack 门处理。
         //    真实 AppKit 的 ↑/↓/PageUp/PageDown 常携带 `.function`（Fn 组）标志；
@@ -121,8 +133,20 @@ public enum KeyEventNormalizer {
         //      方向无关：本函数不接收布局方向，横/竖排取舍交给面板。
         switch stroke.keyCode {
         case KeyCode.tab:
+            // Tab 三路分流（spec §10.0 / plan Task 4 第 3 条）：
+            //   1) 有有效联想（hasValidAssociation）→ 联想优先，固定产生 .associationAccept；
+            //      不再受 hasComposition / tabBoundToCandidatePage 影响，数字 / Space / Enter
+            //      / 鼠标 / 翻页 / 普通导航**绝不**触发联想接受（plan Task 4 第 3 条）。
+            //   2) 无联想 + 宿主/设置把 Tab 绑定候选翻页 + 有组成 → .moveSelection(delta:1)
+            //      （保留旧行为；plan Task 4 强制三路 fallback 的「绑翻页」分支）。
+            //   3) 无联想 + 未绑翻页 → .passthrough（plan Task 4「否则透传 Tab，不能吞键」）。
+            // 严格无修饰：Shift+Tab / Cmd+Tab / Ctrl+Tab 一律 passthrough，不进联想。
             guard stroke.modifiers.isEmpty else { return .passthrough }
-            return hasComposition ? .moveSelection(delta: 1, nowMs: nowMs) : .passthrough
+            if hasValidAssociation { return .associationAccept(nowMs: nowMs) }
+            if hasComposition, tabBoundToCandidatePage {
+                return .moveSelection(delta: 1, nowMs: nowMs)
+            }
+            return .passthrough
         case KeyCode.leftBracket, KeyCode.rightBracket:
             // 有候选时 keyCode 优先，支持全角【/】快捷键（Shift+[/]）。
             guard hasCandidates else { return .passthrough }

@@ -290,6 +290,43 @@ public final class InputController: IMKInputController {
     /// 当前客户端的 opaque 身份（C 闸门比对用）。
     var currentClientToken: UInt64 = 0
     private let continuationPanel: ContinuationPanelController
+    /// 联想（Association）宿主接缝（spec §6.4 / §10.1 / plan Task 4 第 4 条）。
+    ///
+    /// 默认装填 ``NotConnectedAssociationBridge``，所有 `previewAssociationCommit` /
+    /// `atomicCommitCompositionAndAssociation` 调用都 fail-closed；本 Task 4 的 slice
+    /// 允许 UI / normalizer / 协议层在未接入真实 Rust FFI 时也保持编译通过 + 单测
+    /// 验证 Tab 失败时不写文本、不消费按键。生产接缝由后续 Task 5（Rust FFI 接线）
+    /// 装填 `RustAssociationHostBridge`，**禁止**在 InputController 内拼 proof、解析
+    /// provider JSON 或生成 token（plan Task 4 第 1 / 4 条）。
+    var associationHostBridge: any AssociationHostBridge = NotConnectedAssociationBridge()
+    /// 当前组合是否携带有效联想（spec §6.4 / plan Task 4 第 3 条）。
+    ///
+    /// 真相源是 `Locator.associations.first` 投影到 `AssociationDisplay`；`true` 时
+    /// `KeyEventNormalizer.normalize` 把 Tab 路由为 `.associationAccept`（优先级
+    /// 高于 Tab 翻页），其余输入（数字 / Space / Enter / 鼠标 / 翻页）维持原语义。
+    /// 测试可通过 `replaceAssociationDisplay(_:)` 注入；生产由 Engine 端 L2 overlay
+    /// 提交后回调装填。
+    private(set) var hasValidAssociation: Bool = false
+    /// Tab 键是否仍按历史行为绑定候选面板翻页（plan Task 4 第 3 条「三路 fallback」）。
+    ///
+    /// 默认 `true`（保留 2026-10-13 之前的旧行为）；宿主/用户设置把 Tab 解绑翻页后
+    /// `normalize` 把 Tab 透传，**绝不能**吞键。`hasValidAssociation == true` 时
+    /// 此标志被忽略（联想接受总是吃 Tab）。
+    var tabBoundToCandidatePage: Bool = true
+    /// 旧 Track B 续写面板（独立 NSPanel）是否对普通用户可达。
+    ///
+    /// 默认 `false`：在 approved L1/L2/L3 revision 下，旧独立续写面板的入口已
+    /// 关闭（spec §16 / plan Task 4 第 2 条）；续写结果改走联想（Association）
+    /// 走 Tab 接受。保留字段以备未来重新启用或 e2e 回归。
+    var userFacingTrackBEnabled: Bool = false
+    /// 当前 `AssociationDisplay` 投影：用于面板画「联想: <text>  (Tab 接受)」独立行。
+    /// `nil` 时面板折叠联想区（行高 0），不影响候选 cell hit rect、不与翻页混用。
+    /// 该字段由 L2 overlay 提交后回调（Task 5 接入）装填；本 Task 4 slice 保留接缝
+    /// + `setAssociation(_:)` 公共方法，供 `panel.setAssociation` / 测试注入使用。
+    private var currentAssociationDisplay: AssociationDisplay?
+    /// 当前正在消费的联想接受请求 id：用于「Tab 期间不允许再次进入」
+    /// 防止热键抖动。完成或失败后清零。
+    private var inFlightAssociationRequest: UInt64 = 0
     /// L2 用户偏好（Task 6）。生产环境由 `init` 装填默认 `L2SettingsStore()`；
     /// 测试可通过 `replaceL2SettingsStore(_:)` 注入临时目录。`applyL2Settings` 成功后才
     /// 更新 `currentL2Config` / `currentL2Consent`。
@@ -1138,7 +1175,9 @@ public final class InputController: IMKInputController {
             event,
             hasComposition: hasComposition,
             hasCandidates: hasCandidates,
-            nowMs: nowMs
+            nowMs: nowMs,
+            hasValidAssociation: hasValidAssociation,
+            tabBoundToCandidatePage: tabBoundToCandidatePage
         )
 
         // bridge 之前的路由分派（spec §5）：只有引擎事件允许进入 Rust。
@@ -1153,6 +1192,8 @@ public final class InputController: IMKInputController {
             return handlePanelDirective(directive)
         case .candidateAction(let action):
             return handleCandidateAction(action, nowMs: nowMs, client: sender as? any IMKTextInput)
+        case .hostAction(let hostEvent):
+            return handleHostAction(hostEvent, nowMs: nowMs, client: sender as? any IMKTextInput)
         case .engine(let engineEvent):
             return process(engineEvent, nowMs: nowMs, client: sender as? any IMKTextInput)
         }
@@ -1214,6 +1255,157 @@ public final class InputController: IMKInputController {
         return true
     }
 
+    /// 联想接受（Association Accept）的宿主路径（spec §6.4 / §10.1 / plan Task 4 第 3-5 条）。
+    ///
+    /// 由 `KeyEventNormalizer.normalize` 在 `hasValidAssociation == true` 时路由 Tab
+    /// 为 `.associationAccept`；本方法：
+    /// 1. 校验 `inFlightAssociationRequest == 0`、当前 `hasValidAssociation`、存在
+    ///    `currentAssociationDisplay`；任一缺失**不**消费 Tab，让宿主重发。
+    /// 2. 调 `bridge.previewAssociationCommit(l1, association)`（**只读**，
+    ///    preview_association_commit spec）：失败/拒绝时**不**消费 Tab、不写文本。
+    /// 3. 调 `bridge.atomicCommitCompositionAndAssociation(composition, association,
+    ///    proof, client)`：bridge 自己完成一次原子 `insertText` 并返回 receipt；返回 `nil`
+    ///    时不消费 Tab、不写部分文本。
+    /// 4. 接受后清空 `currentAssociationDisplay` / `hasValidAssociation`，避免旧联想
+    ///    被下一次 Tab 误吃；**不**调用 Learner（spec §10.1 `learner_event = None`）。
+    /// 5. 联想互斥：accept 期间不接受 `.select` / `.moveSelection` / `.movePage` /
+    ///    `.candidateRow` / `.candidateSlot`；这些事件在本路径里被本方法持有期间
+    ///    由 `KeyEventNormalizer` 不路由（`hasValidAssociation` 与候选事件互斥）。
+    ///
+    /// - Returns: 是否消费本次 Tab（仅当 `atomicCommitCompositionAndAssociation` 成功
+    ///   写入了 receipt 才返回 `true`，与 spec §17.3 验收一致）。
+    private func handleHostAction(
+        _ event: SemanticEvent,
+        nowMs: UInt64,
+        client: (any IMKTextInput)?
+    ) -> Bool {
+        switch event {
+        case .associationAccept:
+            return performAssociationAccept(nowMs: nowMs, client: client)
+        case .candidateCollapse, .candidateExpand, .passthrough,
+             .char, .backspace, .space, .enter, .escape, .select,
+             .moveSelection, .movePage, .reset, .candidateRow, .candidateSlot:
+            // hostAction 路由不接住其它事件，落到这里说明 normalizer 错发
+            // ——一律交还应用。
+            return false
+        }
+    }
+
+    private func performAssociationAccept(
+        nowMs: UInt64,
+        client: (any IMKTextInput)?
+    ) -> Bool {
+        // 1) 互斥 / 状态校验：in-flight 拒绝二次 Tab；缺 display 也拒绝。
+        guard inFlightAssociationRequest == 0,
+              hasValidAssociation,
+              let display = currentAssociationDisplay,
+              !display.text.isEmpty,
+              display.token.requestId != 0,
+              display.token.frameId != 0,
+              display.token.associationId != 0
+        else {
+            os_log(.debug, log: .default,
+                   "[Association] Tab rejected: in-flight=%{public}d hasValid=%{public}d hasDisplay=%{public}@",
+                   inFlightAssociationRequest, hasValidAssociation ? 1 : 0,
+                   currentAssociationDisplay == nil ? "nil" : "ok")
+            return false
+        }
+        // 2) 客户端锚：缺 IMKTextInput 不消费，让系统重发。
+        guard let client else {
+            return false
+        }
+
+        // 3) 构造 L1 PreparedCommit 镜像：真实值由 Rust 端 `preview_commit` 产生；
+        //    本 slice 内 Swift 仅占位 + 携带 opaque `display.token`，不解析 proof、
+        //    不拼 pinyin、不生成 token（plan Task 4 第 1 / 4 条）。
+        let requestId = nextAssociationRequestId()
+        inFlightAssociationRequest = requestId
+        defer { if inFlightAssociationRequest == requestId { inFlightAssociationRequest = 0 } }
+
+        let l1Placeholder = PreparedCommit(
+            selectedText: "",
+            composedText: "",
+            normalizedReading: "",
+            source: .l1,
+            l2TokenId: nil,
+            compositionRevision: display.frameGeneration,
+            preflightDigest: Array(repeating: 0, count: 32)
+        )
+        let associationIdentity = AssociationIdentity(
+            frameId: display.token.frameId,
+            associationId: display.token.associationId,
+            source: .association,
+            text: display.text,
+            anchorDigest: display.anchorDigest
+        )
+
+        // 4) 调 host bridge 拿 proof：**只读**，失败/拒绝不消费 Tab。
+        let bridge = associationHostBridge
+        let preview = bridge.previewAssociationCommit(l1: l1Placeholder, association: associationIdentity)
+        guard case let .success((prepared, proof)) = preview else {
+            if case let .failure(error) = preview {
+                os_log(.debug, log: .default,
+                       "[Association] preview failed: %{public}@",
+                       String(describing: error))
+            }
+            return false
+        }
+
+        guard bridge.atomicCommitCompositionAndAssociation(
+            composition: prepared.composedText,
+            association: prepared.selectedText,
+            proof: proof,
+            client: client
+        ) != nil else {
+            os_log(.debug, log: .default,
+                   "[Association] atomic commit returned nil; Tab NOT consumed")
+            return false
+        }
+
+        // 6) bridge 已在上一步完成唯一一次原子宿主写入；InputController 不再调用
+        //    `insertText`，避免把一次 Association commit 写成两次独立宿主操作。
+        // 7) 清空联想状态：避免旧 display 被下一次 Tab 误吃；learner_event 不下发
+        //    （spec §10.1），由 `setAssociation(nil)` 折叠面板联想区。
+        clearAssociationState()
+
+        return true
+    }
+
+    /// 分配下一个联想接受请求 id（单调递增，仅供去重与日志）。
+    private var associationRequestSequence: UInt64 = 0
+    private func nextAssociationRequestId() -> UInt64 {
+        associationRequestSequence &+= 1
+        return associationRequestSequence
+    }
+
+    /// 清空联想状态：面板联想区折叠、hasValidAssociation = false、不发 Learner。
+    func clearAssociationState() {
+        currentAssociationDisplay = nil
+        hasValidAssociation = false
+        let panel = self.panel
+        MainActor.assumeIsolated { panel.setAssociation(nil) }
+    }
+
+    /// 装填联想显示（公开接缝，plan Task 4 第 1 条）。
+    ///
+    /// 由 L2 overlay 提交后回调（Task 5 接入）调用；本 Task 4 slice 暴露公共方法
+    /// 以便面板画「联想: <text>  (Tab 接受)」独立行，**不**走「AI 续写」独立窗口。
+    /// 重复装填同一 `display.token` 不重复显示（幂等）；装填 `nil` 等价于
+    /// `clearAssociationState()`。
+    func setAssociation(_ display: AssociationDisplay?) {
+        currentAssociationDisplay = display
+        hasValidAssociation = (display != nil)
+        let panel = self.panel
+        MainActor.assumeIsolated { panel.setAssociation(display) }
+    }
+
+    /// 测试接缝：替换当前联想显示 + Tab 路由状态，不调面板。
+    /// 用于 `KeyEventNormalizerTests` / `TrackBTests` 直接灌入 `hasValidAssociation`。
+    func replaceAssociationDisplayForTests(_ display: AssociationDisplay?) {
+        currentAssociationDisplay = display
+        hasValidAssociation = (display != nil)
+    }
+
     /// 横排候选导航 / 选择键（Task 8）入口：`.candidateRow` / `.candidateSlot`。
     ///
     /// 在 bridge 之前截获，绝不调用 `RustHostBridge.process`（`isFFIEncodable == false`）。
@@ -1250,7 +1442,7 @@ public final class InputController: IMKInputController {
             return visible.selectSlot(slot) { selectCandidate(payload: $0) }
         case .candidateCollapse, .candidateExpand, .passthrough,
              .char, .backspace, .space, .enter, .escape, .select,
-             .moveSelection, .movePage, .reset:
+             .moveSelection, .movePage, .reset, .associationAccept:
             // 不应到达；其它分支由语义事件层排除。
             return false
         }
@@ -1474,7 +1666,8 @@ public final class InputController: IMKInputController {
                 trackB.navigated(displayIndex: frame.highlight, kind: kind, frameGeneration: generation)
             case .escape, .reset:
                 trackB.reset()
-            case .passthrough, .candidateCollapse, .candidateExpand, .candidateRow, .candidateSlot:
+            case .passthrough, .candidateCollapse, .candidateExpand, .candidateRow, .candidateSlot,
+                 .associationAccept:
                 break
             }
         }
@@ -1640,6 +1833,13 @@ public final class InputController: IMKInputController {
     }
 
     fileprivate func trackBShow(_ display: ContinuationDisplay) {
+        // 关闭旧独立 continuation window 的普通用户可达路径（spec §16 / plan Task 4 第 2 条）：
+        // 默认 `userFacingTrackBEnabled == false` 时直接吞键返回，旧面板的「AI 续写」
+        // 窗口不会再被普通用户看到；底层类型（ContinuationDisplay / ContinuationPanelAction
+        // / ContinuationPanelController.show/hide）保持兼容，避免 Track B 测试链路回归。
+        // 真要恢复旧入口，请显式把 `userFacingTrackBEnabled` 拨到 `true`，并配套提供
+        // 旧类型 → 新 association state 的迁移说明（plan Task 7 验收矩阵）。
+        guard userFacingTrackBEnabled else { return }
         guard let client = hostContext.sync({ session?.client }) else { return }
         let panel = self.panel
         let marked = MainActor.assumeIsolated { panel.currentFrame?.markedText ?? "" }
@@ -1651,6 +1851,9 @@ public final class InputController: IMKInputController {
     }
 
     fileprivate func trackBHide() {
+        // 关闭旧独立 continuation window 的普通用户可达路径：
+        // 与 `trackBShow` 配套，禁用时也吞 hide 防止旧面板残留。
+        guard userFacingTrackBEnabled else { return }
         let continuationPanel = self.continuationPanel
         MainActor.assumeIsolated { continuationPanel.hide() }
     }

@@ -46,6 +46,14 @@ public enum SemanticEvent: Equatable, Sendable {
     /// 选择路径走 ``VisibleCandidateSnapshot/payload(forSlot:)``，slot 越界按
     /// `staleSnapshot` 丢弃，绝不裸下标直送 Rust。
     case candidateSlot(slot: UInt8, nowMs: UInt64)
+    /// 联想接受（spec §10.0 / plan Task 4 第 3 条）。
+    ///
+    /// 仅在 `KeyEventNormalizer.normalize` 看到有效 association 时产生；普通候选 Tab /
+    /// 数字 / Space / Enter / 鼠标 / 翻页**绝不**走此路径。`associationAccept` 在路由层
+    /// 既不是引擎事件也不是面板指令，而是**专用**联想接受入口；UI 收到后必须经
+    /// `AssociationHostBridge.previewAssociationCommit` + 原子提交两步，失败不消费
+    /// 原 Tab 键、不写部分文本。宿主私有值，**不得**跨 FFI 编码。
+    case associationAccept(nowMs: UInt64)
 }
 
 /// 候选面板私有指令（spec §5）：只在 Swift 宿主本地面板路径消费。
@@ -68,6 +76,10 @@ public enum SemanticEventRoute: Equatable, Sendable {
     case panel(CandidatePanelDirective)
     /// 引擎事件：经 `RustHostBridge.process`。
     case engine
+    /// 宿主私有联想接受动作：仅由 InputController 的 `AssociationHostBridge` 消费；
+    /// 绝不跨 FFI，但需要触发原子写入和 receipt 落库，区别于纯本地面板指令
+    /// （spec §10.0 / plan Task 4 第 3-4 条）。
+    case hostAction(SemanticEvent)
 }
 
 public extension SemanticEvent {
@@ -84,6 +96,10 @@ public extension SemanticEvent {
             // 横排候选行/选择键是宿主私有动作，必须在 bridge 前截获，绝不跨 FFI。
             // InputController 在 .engine 分支外专设 .candidateAction 路径消费。
             return .passthrough
+        case .associationAccept:
+            // 联想接受由 InputController 的联想 host bridge 路径消费（不进 Rust 引擎），
+            // 但它也不是普通面板指令（需要触发原子提交 + 落 receipt），所以走专用 .hostAction。
+            return .hostAction(self)
         case .char, .backspace, .space, .enter, .escape, .select, .moveSelection, .movePage, .reset:
             return .engine
         }
@@ -104,6 +120,8 @@ public extension SemanticEvent {
             return .panelDirective(.expand)
         case .candidateRow, .candidateSlot:
             return .candidateAction(self)
+        case .associationAccept:
+            return .hostAction(self)
         case .char, .backspace, .space, .enter, .escape, .select, .moveSelection, .movePage, .reset:
             return .engine(self)
         }
@@ -118,8 +136,8 @@ public extension SemanticEvent {
     /// 该事件是否存在对应的 `LX_EV_*` 标签、可编码为有效 `LxEvent`。
     ///
     /// `passthrough` / `candidateCollapse` / `candidateExpand` / `candidateRow` /
-    /// `candidateSlot` 为宿主私有值，返回 `false`：它们**不可能**成为有效 FFI 事件
-    /// （编码器只会写出 `LX_EV_NONE`，Rust 侧以 `INVALID_EVENT` 拒绝）。
+    /// `candidateSlot` / `associationAccept` 为宿主私有值，返回 `false`：它们**不可能**
+    /// 成为有效 FFI 事件（编码器只会写出 `LX_EV_NONE`，Rust 侧以 `INVALID_EVENT` 拒绝）。
     var isFFIEncodable: Bool { route == .engine }
 }
 
@@ -139,6 +157,10 @@ public enum HostDispatch: Equatable, Sendable {
     case candidateAction(SemanticEvent)
     /// 引擎事件：唯一允许调用 `RustHostBridge.process` 的分支。
     case engine(SemanticEvent)
+    /// 宿主私有联想接受动作：仅由 InputController 的 `AssociationHostBridge` 消费；
+    /// 绝不调用 `RustHostBridge.process`，但它需要触发原子写入和 receipt 落库，
+    /// 不同于纯本地面板指令，所以单列一分支（spec §10.0 / plan Task 4 第 3-4 条）。
+    case hostAction(SemanticEvent)
 
     /// 该分派是否允许调用 `RustHostBridge.process`。
     public var invokesRustBridge: Bool {

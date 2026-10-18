@@ -1,3 +1,4 @@
+import AIHostBridge
 import AppKit
 import Foundation
 import HostSupport
@@ -85,6 +86,9 @@ public final class CandidatePanelController {
     /// 时写入。
     private var sessionContext: CandidatePanelContext?
     private var theme: CandidateTheme
+    /// 当前联想（Association）显示镜像：仅供 ``CandidatePanelController`` 把面板 association
+    /// 投影到 `listView.association`；`listView.association` 是唯一权威，面板只读不写。
+    private var associationMirror: AssociationDisplay?
     /// 最近一次定位使用的锚点（光标矩形 + 目标屏），供展开/收起后重新定位复用。
     private var lastAnchor: (cursorRect: NSRect, targetScreen: NSScreen?)?
     /// 每次「新组合开始」时重新读取配置的来源（spec §3）。默认读 `.standard`；
@@ -196,6 +200,14 @@ public final class CandidatePanelController {
     /// 最近一次收到的帧；供渲染与测试观察。
     public var currentFrame: FrameSnapshot? { lastFrame }
 
+    /// Injects the validated association display into the separate area above candidates.
+    /// The panel stores only the display value; acceptance remains owned by InputController.
+    public func setAssociation(_ display: AssociationDisplay?) {
+        associationMirror = display
+        listView.association = display
+        refreshIfVisible()
+    }
+
     /// 反查入口（Task 8）：AX element 通过此获取列表视图作为 parent。
     /// Swift 6 严格并发下候选面板整体 `@MainActor`，`listView` 内部访问也限主线程。
     var listView: CandidateListView { self.listViewStorage }
@@ -284,6 +296,8 @@ public final class CandidatePanelController {
     /// 仍使旧 click/AX 失效，但不提前读取下一组合的偏好。
     public func hide(preserveComposition: Bool = false) {
         clearVisibleLayout()
+        associationMirror = nil
+        listView.association = nil
         listView.snapshot = nil
         listView.message = nil
         isExpanded = false
@@ -507,6 +521,13 @@ final class CandidateListView: NSView {
     static let numberLabelSpacing: CGFloat = 4 // 2026-10-13 像素对照（spec §11.2-5）
     /// 正文相对行中线上移量：N3/N4 正文墨迹比几何居中高 0.5pt（2026-10-13 像素对照）。
     static let textBaselineLift: CGFloat = 0.5
+    /// 联想区独立行高（spec §6.4 / plan Task 4 第 1 条）。
+    ///
+    /// 与普通候选同字号（theme.candidateFont），不引入新字号；高度=行高以保持
+    /// **不**对候选 cell 的 hit rect 产生连锁影响：联想区占据 insets.top 之上独立空间，
+    /// 候选行 layout origin 整体下移，但 cell 之间的相对几何、hit rect 完全保留。
+    /// 不绘制云朵图标、不绘制复杂控件；仅一行「联想: <text> (Tab 接受)」单行文本。
+    static let associationHeight: CGFloat = 22
 
     var snapshot: FrameSnapshot? {
         didSet { needsDisplay = true }
@@ -538,6 +559,12 @@ final class CandidateListView: NSView {
     }
     /// 导航与绘制共享的行内 / 页内单数字编号度量。
     var numberMetrics: StableNumberMetrics? {
+        didSet { needsDisplay = true }
+    }
+    /// 当前联想（Association）显示；非 nil 时 `draw` 在候选区上方预留独立区域。
+    /// `nil` 时整个联想区折叠（行高 0），不影响 hit rect、不影响现有 cell layout。
+    /// **不**走 `setAssociation`/invalidate + 走 `panel.setAssociation(_:)`，避免闭包回环。
+    var association: AssociationDisplay? {
         didSet { needsDisplay = true }
     }
     /// 反向引用面板（Task 8）：AX element 重建与可见集合派生需要面板本身。
@@ -575,7 +602,12 @@ final class CandidateListView: NSView {
         let insets = theme.contentInsets
         let messageWidth = message?.isEmpty == false ? textWidth(message ?? "", font: theme.candidateFont) : 0
         let preeditWidth = preeditText.isEmpty ? 0 : textWidth(preeditText, font: theme.candidateFont)
-        var width = max(messageWidth, preeditWidth) + insets.left + insets.right
+        let associationWidth = association.map { display in
+            let prefix = "联想: "
+            let hint = "  (Tab 接受)"
+            return textWidth(prefix + display.text + hint, font: theme.candidateFont)
+        } ?? 0
+        var width = max(messageWidth, preeditWidth, associationWidth) + insets.left + insets.right
 
         let height: CGFloat
         if let layout = currentLayout() {
@@ -736,6 +768,17 @@ final class CandidateListView: NSView {
             y += Self.pinyinLineHeight
         }
 
+        // 联想区（spec §6.4 / plan Task 4 第 1 条）。
+        // 候选区上方独立区域；不与候选 cell 共用 hit rect、不在数字编号槽位上、不绘制
+        // 云朵图标、不绘制复杂控件；只一行「联想: <text>  (Tab 接受)」。
+        if let display = association {
+            let text = "联想: \(display.text)  (Tab 接受)"
+            let textY = y + (Self.associationHeight - theme.candidateFont.ascender + theme.candidateFont.descender) / 2
+            drawText(text, at: NSPoint(x: insets.left, y: textY),
+                     color: theme.annotationColor, font: theme.candidateFont)
+            y += Self.associationHeight
+        }
+
         guard let snapshot, !snapshot.candidates.isEmpty else { return }
         let column = resolveNumberColumn(for: snapshot)
         let layout = layout(for: snapshot, column: column)
@@ -883,12 +926,17 @@ final class CandidateListView: NSView {
 
     private static let pinyinLineHeight: CGFloat = 22
 
-    /// 单元格区域左上角的 y（消息 / 预编辑之下）。
+    /// 单元格区域左上角的 y（消息 / 预编辑 / 联想区之下）。
+    ///
+    /// 加入联想区后**整体下移** `associationHeight`，但候选行之间的相对几何、cell
+    /// hit rect 全部保留——本函数只挪 layout 起点，cell frame 仍由
+    /// ``CandidatePanelLayoutEngine/layout`` 决定。
     var contentTop: CGFloat {
         let insets = theme.contentInsets
         var top = insets.top
         if message?.isEmpty == false { top += theme.rowHeight }
         if !preeditText.isEmpty { top += Self.pinyinLineHeight }
+        if association != nil { top += Self.associationHeight }
         return top
     }
 

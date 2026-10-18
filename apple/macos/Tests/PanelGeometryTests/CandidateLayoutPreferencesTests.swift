@@ -1,4 +1,5 @@
 import AppKit
+import AIHostBridge
 import CoreFoundation
 import Foundation
 @testable import CandidatePanelController
@@ -177,6 +178,48 @@ final class CandidateLayoutPreferencesTests: XCTestCase {
         XCTAssertEqual(view.measuredSize(), hiddenSize)
     }
 
+    @MainActor
+    func testAssociationAreaAddsIndependentHeightWithoutChangingCellGeometry() throws {
+        let view = CandidateListView()
+        view.preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 398)
+        view.snapshot = FrameSnapshot(generation: 1, sessionId: 1,
+            preedit: [],
+            candidates: [.init(text: "你", keySpan: 2, kind: .word, source: .owned)],
+            commit: nil, hasMore: false, truncated: false, persistHint: 0, error: nil)
+
+        let withoutAssociation = view.measuredSize()
+        let withoutLayout = try XCTUnwrap(view.currentLayout())
+        let display = AssociationDisplay(
+            text: "继续",
+            token: AssociationAcceptToken(requestId: 1, frameId: 1, associationId: 1),
+            frameGeneration: 1,
+            anchorDigest: Array(repeating: 7, count: 32)
+        )
+        view.association = display
+
+        let withAssociation = view.measuredSize()
+        let withLayout = try XCTUnwrap(view.currentLayout())
+        XCTAssertEqual(withAssociation.height - withoutAssociation.height,
+                       CandidateListView.associationHeight, accuracy: 0.001)
+        XCTAssertEqual(withLayout.cells[0].frame.minY - withoutLayout.cells[0].frame.minY,
+                       CandidateListView.associationHeight, accuracy: 0.001)
+        XCTAssertEqual(withLayout.cells[0].frame.width, withoutLayout.cells[0].frame.width, accuracy: 0.001)
+
+        view.association = nil
+        XCTAssertEqual(view.measuredSize(), withoutAssociation)
+    }
+
+    func testAssociationDisplayRequiresFullAnchorDigest() {
+        XCTAssertEqual(
+            AssociationDisplay(
+                text: "继续",
+                token: AssociationAcceptToken(requestId: 1, frameId: 1, associationId: 1),
+                frameGeneration: 1,
+                anchorDigest: Array(repeating: 7, count: 32)
+            ).anchorDigest.count,
+            32
+        )
+    }
     func testDirectInitializerKeepsLegalValues() {
         let preferences = CandidateLayoutPreferences(orientation: .vertical, horizontalWidth: 500)
         XCTAssertEqual(preferences.orientation, .vertical)

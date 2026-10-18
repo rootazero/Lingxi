@@ -283,6 +283,14 @@ public final class RustFFIBackend: HostBackend {
             // 此处编码为 `LX_EV_NONE` 仅作显式防御，绕过路由调用将以 INVALID_EVENT
             // 触发 `BridgeError(status: invalidEvent)`，调用方按边界 no-op 处理。
             raw.kind = UInt32(LX_EV_NONE)
+        case .associationAccept:
+            // 联想接受（spec §10.0 / plan Task 4 第 3-4 条）：宿主私有值，由
+            // `InputController.handleHostAction` 走 `AssociationHostBridge` 消费，
+            // 绝不跨 FFI。`isFFIEncodable == false`；此处编码为 `LX_EV_NONE` 作
+            // 显式防御，绕过路由调用将以 INVALID_EVENT 触发 `BridgeError`，调用方
+            // 按边界 no-op 处理。联想接受的真正动作是原子提交 + receipt，与引擎事件
+            // 路径正交，绝不与 `LX_EV_*` 共享任何通道。
+            raw.kind = UInt32(LX_EV_NONE)
         }
         return raw
     }

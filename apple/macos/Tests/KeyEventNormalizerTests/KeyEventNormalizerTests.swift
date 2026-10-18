@@ -53,9 +53,18 @@ final class KeyEventNormalizerTests: XCTestCase {
     private func normalize(
         _ input: KeyStroke,
         composition: Bool = false,
-        candidates: Bool = false
+        candidates: Bool = false,
+        association: Bool = false,
+        tabBoundToPage: Bool = true
     ) -> SemanticEvent {
-        KeyEventNormalizer.normalize(input, hasComposition: composition, hasCandidates: candidates, nowMs: now)
+        KeyEventNormalizer.normalize(
+            input,
+            hasComposition: composition,
+            hasCandidates: candidates,
+            nowMs: now,
+            hasValidAssociation: association,
+            tabBoundToCandidatePage: tabBoundToPage
+        )
     }
 
     // MARK: - §6.2 行 3：无修饰普通可打印字符 → Char
@@ -281,6 +290,77 @@ final class KeyEventNormalizerTests: XCTestCase {
         XCTAssertEqual(normalize(stroke(KC.tab), composition: false), .passthrough)
         // 默认参数即无组成。
         XCTAssertEqual(normalize(stroke(KC.tab)), .passthrough)
+    }
+
+    // MARK: - 联想（Association）Tab 路由：spec §6.4 / plan Task 4 第 3 条
+    //
+    // 三路 fallback 严格保留：
+    //   1. `hasValidAssociation == true` → `.associationAccept`（联想优先，**不受**
+    //      `hasComposition` / `tabBoundToCandidatePage` 影响）；
+    //   2. `hasComposition == true && tabBoundToCandidatePage == true` → `.moveSelection(+1)`
+    //      保留 2026-10-13 之前的旧翻页行为；
+    //   3. 其它 → `.passthrough`（宿主/用户把 Tab 解绑翻页时不吞键）。
+
+    /// 联想存在时 Tab 优先走 `.associationAccept`，即使无 composition。
+    func testTabWithAssociationRoutesToAcceptEvenWithoutComposition() {
+        XCTAssertEqual(
+            normalize(stroke(KC.tab), composition: false, association: true),
+            .associationAccept(nowMs: now)
+        )
+    }
+
+    /// 联想存在时 Tab 优先走 `.associationAccept`，即使有 composition / 旧翻页绑定。
+    func testTabWithAssociationOverridesMoveSelectionFallback() {
+        XCTAssertEqual(
+            normalize(stroke(KC.tab, chars: "\t"), composition: true, candidates: true, association: true),
+            .associationAccept(nowMs: now)
+        )
+        // 即使宿主把 Tab 解绑翻页（tabBoundToPage = false），联想仍吃 Tab。
+        XCTAssertEqual(
+            normalize(stroke(KC.tab), composition: true, association: true, tabBoundToPage: false),
+            .associationAccept(nowMs: now)
+        )
+    }
+
+    /// 无联想 + 有 composition + Tab 仍绑翻页 → 旧 `.moveSelection(+1)` 行为。
+    func testTabWithoutAssociationFallsBackToMoveSelection() {
+        XCTAssertEqual(
+            normalize(stroke(KC.tab), composition: true, association: false),
+            .moveSelection(delta: 1, nowMs: now)
+        )
+    }
+
+    /// 无联想 + 宿主/设置把 Tab 解绑翻页 → 透传，**绝不吞键**。
+    func testTabWithoutAssociationAndUnboundToPagePassthroughs() {
+        XCTAssertEqual(
+            normalize(stroke(KC.tab), composition: true, association: false, tabBoundToPage: false),
+            .passthrough
+        )
+        // 无 composition 时也透传。
+        XCTAssertEqual(
+            normalize(stroke(KC.tab), composition: false, association: false, tabBoundToPage: false),
+            .passthrough
+        )
+    }
+
+    /// 带修饰键的 Tab 一律 passthrough：联想接受不接 Shift/Cmd/Ctrl+Tab。
+    func testModifiedTabPassthroughEvenWithAssociation() {
+        XCTAssertEqual(
+            normalize(stroke(KC.tab, modifiers: [.shift]), composition: true, association: true),
+            .passthrough
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.tab, modifiers: [.command]), composition: true, association: true),
+            .passthrough
+        )
+    }
+
+    /// 联想 + 普通候选互斥：联想存在时数字键仍走 `.candidateSlot`，不接联想。
+    func testDigitSlotDoesNotAcceptAssociation() {
+        XCTAssertEqual(
+            normalize(stroke(KC.digit1, chars: "1"), composition: true, candidates: true, association: true),
+            .candidateSlot(slot: 0, nowMs: now)
+        )
     }
 
     /// 有组成、有候选、无修饰的 `[` → 宿主私有 candidateCollapse。

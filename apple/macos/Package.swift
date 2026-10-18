@@ -77,7 +77,7 @@ let package = Package(
         ),
 
         // 候选主题与纯值几何/选择映射（不依赖 AppKit 的部分可纯测试）。
-        .target(name: "CandidatePanelController", dependencies: ["RustHostBridge", "HostSupport"]),
+        .target(name: "CandidatePanelController", dependencies: ["RustHostBridge", "HostSupport", "AIHostBridge"]),
 
         // 云端 AI 协议、配置与 Keychain 封装；不含 AppKit，不联网测试。
         // Task 7：依赖 AIHostBridge 以复用 AIRequestStamp / L2ModelIdentity / CloudL2WireLimit
@@ -163,7 +163,7 @@ let package = Package(
         .testTarget(name: "FFIBridgeTests", dependencies: ["RustHostBridgeFFI", "RustHostBridge", "CLingxiTrackA", "HostSupport"]),
 
         // Task 4：候选面板纯值几何、主题与点击→选择映射（Reduce Motion / 浅深色）。
-        .testTarget(name: "PanelGeometryTests", dependencies: ["CandidatePanelController", "HostSupport"]),
+        .testTarget(name: "PanelGeometryTests", dependencies: ["CandidatePanelController", "AIHostBridge", "HostSupport"]),
 
         // Task 8：候选导航协调器纯值测试（payload 身份、可见过滤、revision 递增、
         // 横排不做 45 对齐、stale 抛错等）；真实 IMK 客户端注入由 T9 补齐。

@@ -1,5 +1,7 @@
 # Foundation Models 续写诊断分层实施计划
 
+> **〔2026-10-18 执行约束（Task 0 文档同步）〕** 不得按旧 rank/reorder/Continuation 步骤执行；独立续写窗口/诊断产物不得定义当前联想区 UI/Tab 行为（`docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md` 已批准，§16）；仅 throw/parse 分层与 provider 可观测性经验可在重审后继续。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 在离线测试侧记录 Foundation Models 续写请求的 throw/parse 分层、可用性、解析终态、谓词标签与固定长度分桶，并以脱敏聚合产物解释现有失败标签边界。

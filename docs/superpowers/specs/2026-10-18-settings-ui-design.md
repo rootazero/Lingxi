@@ -1,5 +1,11 @@
 # 设置 UI 设计
 
+> **〔2026-10-18 覆盖声明（Task 0 文档同步）〕** 权威文本：`docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md`（已批准，下称「1018 spec」），清单见其 §16。
+>
+> - **已覆盖 / 失效**：AI 相关字段的「保留」语义与开关含义按 1018 spec 更新：持久化/wire key 为 `ai_master_enabled`、`ai_response_speed`、`l2_association_enabled`、`l2_provider`、`l2_replacement_slots`（默认 2，可为 1），并新增独立 `l3_auto_consent`（不得由 L2/BYOK/旧 Track C consent 迁移；iOS 键盘扩展 v1 固定关闭）；Swift 属性名可保留但不得改变上述语义。
+> - **继续有效**：已落地 settings UI 的 layout、保存设施、`lx_host_current_frame` 只读入口与现有验收记录；L2 槽位/联想区的具体布局以 1018 spec §9 为准。
+> - 本文历史身份与修订记录保留；与 1018 spec 冲突处以后者为准。
+
 - 日期：2026-10-18
 - 状态：builder-check 已完成；关键行为裁决已确认；已批准，实施中。
 - 起点：公开仓库 `main` @ `79e3c12`（设置 UI 与 `core/` 在独立 worktree `Lingxi-settings-ui`，分支 `feat/settings-ui-r1`）。

@@ -1,5 +1,11 @@
 # Foundation Models 续写失败诊断补充设计
 
+> **〔2026-10-18 覆盖声明（Task 0 文档同步）〕** 权威文本：`docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md`（已批准，下称「1018 spec」），清单见其 §16。
+>
+> - **已覆盖 / 失效**：独立续写（旧 Continuation）诊断结果不得再定义当前联想区（Association）的 UI/Tab 行为；旧「续写窗口」验收不再适用。
+> - **继续有效**：仅保留 Provider 可观测性与失败分类（throw/parse 分层）经验中与 1018 spec 不冲突的部分。
+> - 本文历史身份与修订记录保留；不得据此实现独立续写区域。
+
 状态：**草案，待用户批准**；2026-10-14 用户选择仅做 throw/parse 分层，不锁定 Apple SDK typed throw cause。
 日期：2026-10-14。
 范围：仅提出测试侧诊断设计；本文不构成实现、构建、测试或 native 测量授权。

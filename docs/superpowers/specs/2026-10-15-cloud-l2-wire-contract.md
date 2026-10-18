@@ -1,5 +1,11 @@
 # Cloud L2 wire contract v2（Task3 工程合同）
 
+> **〔2026-10-18 覆盖声明（Task 0 文档同步）〕** 权威文本：`docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md`（已批准，下称「1018 spec」），清单见其 §16；新 wire 以 1018 spec §8.4、§7.3、§12.1 为准。
+>
+> - **已覆盖 / 失效**：`Order` / `Change` / `RankPreparedV2` / `DisplayOrder` 与旧重排选择 wire 不再是 L2 产品契约，DTO 语义全部由 1018 spec 替换（L2 只登记尾槽候选 + 联想；L3 只有 `correction_kind = "typo_only"` 的整句复核）。本文仅保留作版本编码兼容性的历史资料。
+> - **继续有效**：通用 wire 编码原则（LE、显式 presence、size/align 校验、未知 tag/截断/fail-closed）、版本化机制与构建经验。
+> - 本文历史身份与修订记录保留；不得以本文 DTO 作为实现依据。
+
 2026-10-15 修订：固定以下 DTO 与独立黄金字节表。此文件是实现与 Swift codec 的工程真相。Task4 负责 Scheduler、host wake/install 正常流；Task3 只提供领域、codec、非公开可信映射与真实 Engine 选择入口。
 
 ## 基本编码

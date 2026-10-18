@@ -1,5 +1,11 @@
 # macOS Track B / C AI 设计：Intent-Aware 输入系统的 Text Entry 与显式改写切片
 
+> **〔2026-10-18 覆盖声明（Task 0 文档同步）〕** 权威文本：`docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md`（已批准，下称「1018 spec」），清单见其 §16。
+>
+> - **已覆盖 / 失效**：「本地双通道重排 + 独立 Continuation + C 显式选区」产品行为；§13–§14 不再作为当前键盘行为依据；默认首选、§12.1 首版范围中与重排/续写窗口有关的语义。L2 改为尾槽候选 + 联想区，L3 增加句界自动错别字纠正这一唯一自动入口（1018 spec §6、§11）。
+> - **继续有效**：Provider、Scheduler、Generation、隐私和平台边界中与 1018 spec 一致的部分。
+> - 本文历史身份与修订记录保留；不得以本文旧 §3/§6/§13–§14 作为新协议依据。
+
 > 2026-10-15 修订入口：Cloud L2 完整设计见 `docs/superpowers/specs/2026-10-15-cloud-l2-correction-candidates-design.md`（完整设计已确认；实施计划见 `docs/superpowers/plans/2026-10-15-cloud-l2-correction-candidates.md`）；本文 §13–§14 为已确认行为。旧 §3/§6 的完整 L1 排列仍有效，但不足以承载新增纠错身份；旧 §9.1 / G3 的“B 零网络”只用于 Local 或未获 Cloud 授权的分支，Cloud 分支须按新设计授权和验证。新一轮是根工作树文档修订，下面工作树信息记录原切片实施范围，不禁止本轮文档写作；不据此授权代码、真实调用、安装或合并。
 
 - 日期：2026-10-13。

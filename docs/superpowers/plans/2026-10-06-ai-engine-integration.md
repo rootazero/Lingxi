@@ -1,5 +1,7 @@
 # Lingxi AI 引擎集成实施计划
 
+> **〔2026-10-18 执行约束（Task 0 文档同步）〕** 不得按旧 rank/reorder/Continuation 步骤执行；相关步骤已被 `docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md`（已批准，§16）覆盖。继续执行的部分必须与 1018 spec 的尾槽候选 + 联想区 + Tab-only 接受语义一致。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 在不进入 Track A 的前提下，为 `ai` crate 建立 L1 候选快照、Track B 候选重排、有界输入上下文、无标点纠错建议和显式 Track C 的完整 Rust 契约。

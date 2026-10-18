@@ -8,6 +8,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 2026-10-06 修订（单仓库迁移与命名收口）：本文件自包含 Rust 工程规则，目录、Cargo / Rust crate、Python 模块与当前 spec / plan 文件名统一短名。以下路径与命令除特别标注外均相对 `core/`；当前文件名与链接同步更新，旧提交中的路径和历史记录身份不重写。
 
+2026-10-18 修订（L1/L2/L3 行为修订）：按已批准的 `../docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md`（「1018 spec」）替换本文件中「L2 重排」与 `CorrectionCandidate` / `Continuation` 的旧 UI 语义；`SentenceScorer` 不得再作为 L2 同步/异步重排入口。下文所有「Candidates/Continuation 双通道」「rank/reorder」描述均为历史条款，被 1018 spec 覆盖。
+
 - 设计（唯一真相）：`../docs/superpowers/specs/2026-09-19-core-engine-design.md`，状态行记录已合入的计划，修订处逐一标日期
 - 计划：`../docs/superpowers/plans/`（计划 1–4 与 3.5 = 分期 0–4 与 3.5 已合入 main；分期 5 性能收口未做）
 - Rust 库位于 `crates/{engine,ai,format,pinyin,dict,lm,learning}/`，离线 CLI 在 `crates/cli/`；未来唯一 C ABI 边界落在 `crates/ffi/`。平台宿主不成为 Cargo workspace member。
@@ -15,18 +17,20 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 系统边界与隐私红线
 
-- Lingxi 是意图感知输入系统：L1 确定性输入永不依赖 AI；L2 异步重排、受当前键入错误证据约束的纠错候选与独立续写，失败即弃；L3 改写、已提交文本纠错、翻译、回复、语音精炼和 Action 必须用户显式触发。
+- Lingxi 是意图感知输入系统：L1 确定性输入永不依赖 AI；**L2 不重排 L1**，只把经当前输入拼音一致性证明登记的 1–2 个词汇放入首行末尾替换槽位，并在候选区上方提供独立联想区，失败即弃；L3 包含**句界后对 Lingxi 自产句的自动错别字纠正**（`correction_kind = "typo_only"`，1–2 处单字替换），改写、翻译、回复、语音精炼和 Action 仍必须用户显式触发。（2026-10-18 修订：原写「L2 异步重排、受当前键入错误证据约束的纠错候选与独立续写……L3 改写、已提交文本纠错……必须用户显式触发」；rank/reorder、独立 Continuation 与「L3 仅手动」均被 1018 spec 覆盖。）
 - Track A 完全本地同步，单键 p99 ≤ 5ms，AI 永不进入其同步路径；Track B 异步预测，Track C 显式生成。断网、关闭 Full Access 或 Provider 失败仍保留完整 L1。
 - L1 每次合法键入先立即返回候选；AI 只能在其后异步工作，不得阻塞按键或候选窗。Generation 随输入状态变化递增；所有 AI 结果带 generation，过期结果永不渲染。Scheduler 是唯一 AI 调度点，禁止每击键启动 AI 请求。
-- L1 Candidate 与通过 Rust 校验的、绑定当前键入错误证据的 `CorrectionCandidate` 属于候选通道；Continuation 独立且空格永不接受。用户选择纠错候选按正常 Engine Select/commit 上屏，学习层可记录纠错后的词与有界上下文。Edit Transaction 只回退本输入法产生的文本段，并校验 generation 与光标；不读整篇文档做 diff 重写。
+- L1 Candidate 按引擎顺序独占基础序列；经 Rust 校验、绑定当前键入 key proof 的 L2 词汇只能占首行末尾 1–2 个槽位，不得改变 L1 顺序；联想（原 Continuation）在候选区上方独立区域且空格永不接受；只有 Tab 接受第一条联想，且不调 `Learner::on_commit`、不增加候选选择计数。用户选择 L2 尾槽候选按正常 Engine Select/commit 上屏，学习层可记录该词与有界上下文。Edit Transaction 只回退本输入法产生的文本段，并校验 generation 与光标；不读整篇文档做 diff 重写。（2026-10-18 修订：原写「L1 Candidate 与……`CorrectionCandidate` 属于候选通道；Continuation 独立……学习层可记录纠错后的词」；`CorrectionCandidate` 身份与整屏重排语义已废止，候选证据改为 1018 spec §7 的 key proof + 本地拼音/跨度校验。）
 - 键盘、语音听写文本、显式读取的剪贴板统一经 Intent；Rust 不采音、不识别音频、不实现模型。Provider 由宿主实现，不绑定 Apple 类型或模型版本。
 - 密码 / 安全输入场景禁止数据出设备；L2 云端模式仅在用户设置选择并通过本地脱敏、授权与 endpoint 门禁后可用，Track C 云端仍只允许显式意图。历史、画像、事务日志只在设备；剪贴板内容只由用户主动读取。Rust 不传输网络数据，不保存 token 或用户身份主键。
 
-## 2026-10-15 修订：L2 Provider 模式
+## 2026-10-15 修订：L2 Provider 模式〔2026-10-18 已覆盖部分条款〕
 
-L2 Provider 为用户可切换的 `Local` / `Cloud`，当前 `Cloud` 暂为默认实现；模式通过 `ConfigChanged` / config revision 进入 `ai::Scheduler`。该设置不改变 Track A 同步本地性，Cloud 失败只回退 L1，不自动切换 Local。Cloud Rank/Continuation 的 Swift 网络接线、临时 session token 与服务端无日志策略仍须单独实现和验收。
+L2 Provider 为用户可切换的 `Local` / `Cloud`，当前 `Cloud` 暂为默认实现；模式通过 `ConfigChanged` / config revision 进入 `ai::Scheduler`。该设置不改变 Track A 同步本地性，Cloud 失败只回退 L1，不自动切换 Local。~~Cloud Rank/Continuation 的 Swift 网络接线、临时 session token 与服务端无日志策略仍须单独实现和验收。~~（2026-10-18：该句的 `Rank`/`Continuation` 产品语义已被 1018 spec 覆盖——L2 只做尾槽候选与联想区，无 rank 响应、无独立续写通道；Swift 网络接线、临时 session token、服务端无日志策略这些**运维/隐私约束本身继续有效**，但对应请求体按 1018 spec §8 新 schema。）
 
 完整设计见 `../docs/superpowers/specs/2026-10-15-cloud-l2-correction-candidates-design.md`（完整设计已确认；实施计划见 `../docs/superpowers/plans/2026-10-15-cloud-l2-correction-candidates.md`）：新增纠错候选须扩展 Engine 的受控身份/选择入口，复用正常 commit/Learner 收尾；现有 L1 index/完整排列协议不能直接承载新增文本。学习仅使用纠正后的文本、经本地核验的规范读音与实际上下文，不能把原始错键作为该词读音。上述设计不等于已实施。
+
+〔2026-10-18 覆盖〕上方整段中「纠错候选」「完整排列」与「rank/reorder」语义已废止：`docs/superpowers/plans/2026-10-15-cloud-l2-correction-candidates.md` **整体失效、不得执行**。**继续有效**：受控 Engine 身份/选择入口与复用正常 commit/Learner 收尾、现有 L1 index 协议不能直接承载新增文本、学习只用纠正后文本与本地核验读音、失败只回 L1。新接口以 1018 spec §7（key proof、`register_l2_candidates` / `discard_l2_candidates`、尾槽上限 2）为准。
 
 ## 硬约束（spec §5.2，CI 检查）
 - 库 crate（format / pinyin / dict / lm / engine / learning，以及规划中的 ai / ffi）不调用系统 API、不联网；文件 I/O 只在加载与落盘入口。cli 与 tools/ 是离线开发工具：同样不联网、不调系统 API，文件 I/O 不受此限。判定：宿主从 macOS IMK 换成 iOS 扩展或 CLI，Rust 层一行不改（2026-09-23 修订：原只限引擎 crate；细则见 spec §5.2）。
@@ -52,7 +56,7 @@ format   .lx 容器：32 字节 header、分节表、零拷贝 Table<T>/Text（O
   ← engine   Engine 门面（见下）
   ← learning 用户词、选择计数、个人 n-gram 内存表与 TSV 加载 / 落盘；`FileLearner` 实现 `Learner`；依赖 engine
   ← cli      `lingxi query` / `lingxi eval` / `lingxi synth-learning`（`bench` 在分期 5）
-  ← ai       编排运行时领域类型与纯状态机：Scheduler、Generation、Intent 与 Context、Edit Transaction、脱敏策略、Provider trait；不含模型实现与网络；见 `../docs/superpowers/specs/2026-10-04-ai-design.md`
+  ← ai       编排运行时领域类型与纯状态机：Scheduler、Generation、Intent 与 Context、Edit Transaction、脱敏策略、Provider trait；不含模型实现与网络；见 `../docs/superpowers/specs/2026-10-04-ai-design.md`（2026-10-18：本文的键盘 L2/L3 产品语义由 1018 spec 覆盖，Scheduler/Generation/Provider/脱敏边界继续有效）
   ← ffi      （规划中）唯一 C ABI 边界（cbindgen）：粗粒度 process(event) → Frame，deliver(generation, bytes) 推回；另立 spec；依赖 engine、ai 与 learning（宿主经 ffi 构造 `FileLearner`；2026-09-24 修订（分期 4））
 ```
 
@@ -63,7 +67,7 @@ format   .lx 容器：32 字节 header、分节表、零拷贝 Table<T>/Text（O
 - **增量**：节点 j 只依赖前 j 个键与首词上下文；追加键只算新节点，退格弹节点，部分上屏 / 上下文变化 / `reset` 整体重放。`tests/lattice_prop.rs` 保证逐键结果等于整体重算。
 - **首词上下文**：本次已上屏段末词 > 引擎记住的上次上屏末词 > `<s>`（静态查 SSUC，个人 n-gram 查前文 `<s>`；学习层把 `Commit.context == None` 记成 `<s>` 起链）。`Escape` 不清记忆，`reset()` 清。
 - **无语言模型的 Base**（`assets/sample/sample.tsv`）退化为一元，只测状态机与排序规则，不测准确率；`eval` 对它只告警不报错。
-- **trait 接缝**（spec §5.3 / §8.1；`Learner` 由 learning 的 `FileLearner` 实现，`SentenceScorer` 的签名在 ai spec 定，不在按键同步路径上调用）：`Learner`（用户词、个人 n-gram、上屏回调；`on_commit` 在 `engine/learning.rs` 的 `finish_commit`）与 `SentenceScorer`（前 K=3 条整句重打分，AI 重排的落点）。
+- **trait 接缝**（spec §5.3 / §8.1；`Learner` 由 learning 的 `FileLearner` 实现，不在按键同步路径上调用）：`Learner`（用户词、个人 n-gram、上屏回调；`on_commit` 在 `engine/learning.rs` 的 `finish_commit`）与 `SentenceScorer`（引擎内部排序扩展点）。`SentenceScorer` 仍是引擎接缝，但**不得再作为 L2 同步/异步重排入口**（2026-10-18 修订：原写「`SentenceScorer`（前 K=3 条整句重打分，AI 重排的落点）」；L2 现在只经 `register_l2_candidates` 登记尾槽）。
 - `testkit` feature 把固定件构造暴露给 cli 的测试，不是引擎 API。
 - **数据生产**：`tools/corpus`（Python/uv，只产纯文本，版本钉在 `sources.toml`）→ `lx-build import-rime / import-seed → count → pack → keys`，串在根 `Makefile`；中间格式 `vocab.tsv` 五列（文本、音节、权重、读音先验、flags）；`--primary` 做主读音平局修正；`--max-successors 256` 是评测定下的剪枝（`../docs/eval/2026-09-20-pruning.md`）。
 

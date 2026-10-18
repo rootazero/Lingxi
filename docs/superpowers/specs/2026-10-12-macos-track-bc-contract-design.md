@@ -1,5 +1,11 @@
 # macOS Track B/C 工程契约（G0 提案）
 
+> **〔2026-10-18 覆盖声明（Task 0 文档同步）〕** 权威文本：`docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md`（已批准，下称「1018 spec」），清单见其 §16。
+>
+> - **已覆盖 / 失效**：B 的 L1 重排、独立 Continuation、Space/数字/Enter/Tab 旧接受规则；stable ID→base index 承载纠错候选的身份/选择/学习契约；旧 wire/ABI 中与 rank/reorder 有关的部分。它们由 1018 spec §6–§9 取代（L2 只登记首行末尾 1–2 个替换槽位，联想独立显示在上方且只有 Tab 接受第一条）。
+> - **继续有效**：Track B/C 的 generation、身份、失效、宿主事件与事务边界中与 1018 spec 不冲突的部分。
+> - 本文历史身份与修订记录保留；下文原 wire/ABI 提案仅作历史背景，不得作为实现依据。
+
 > 2026-10-15 修订入口：Cloud L2 完整设计见 `docs/superpowers/specs/2026-10-15-cloud-l2-correction-candidates-design.md`（完整设计已确认；实施计划见 `docs/superpowers/plans/2026-10-15-cloud-l2-correction-candidates.md`），已确认行为见本文 §14–§15。前文原 wire/ABI 和 stable ID→base index 仅能承载 L1 排列，不能视为已支持纠错候选；新增身份/选择/学习与版本契约以新实施计划为准。本轮授权为根工作树内的文档修订；下列旧工作树限制记录原切片范围，不限制本轮文档写作，代码仍须隔离实施。
 
 > 状态：G0 工程契约草案，待用户审阅。上位产品设计已获批准；本文件新增的 API、ABI、wire、容量、预算和验收门仍是工程提案，不能视为设计批准、生产实施或平台实测结果。

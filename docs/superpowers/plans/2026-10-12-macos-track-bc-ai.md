@@ -1,5 +1,7 @@
 # macOS Track B/C AI Implementation Plan
 
+> **〔2026-10-18 执行约束（Task 0 文档同步）〕** 不得按旧 rank/reorder/Continuation 步骤执行；B 的 L1 重排、独立续写区、C 显式选区中与重排有关的步骤已被 `docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md`（已批准，§16）覆盖；仅 generation/隐私/宿主事务等不冲突步骤可在重审后继续。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 在不改变 Track A ABI、Engine 选择/学习语义或隐私边界的前提下，实现可验证的 macOS Track B 本地重排/续写与 Track C 显式改写状态机。

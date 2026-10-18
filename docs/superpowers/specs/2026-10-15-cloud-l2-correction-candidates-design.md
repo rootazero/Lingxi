@@ -1,5 +1,11 @@
 # Cloud L2 与键入纠错候选设计
 
+> **〔2026-10-18 覆盖声明（Task 0 文档同步）〕** 权威文本：`docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md`（已批准，下称「1018 spec」），清单见其 §16。
+>
+> - **已覆盖 / 失效**：完整的 `rank`/`reorder` 结果不再作为 L2 产品输出（§1 「异步 AI 重排」失效）；「旧候选可高置信度抢首」失效；「旧 Continuation 区」改为 1018 spec §6.4 的独立联想区（仅 Tab 接受，最多 3 条）；旧 `CorrectionCandidate` 身份/整屏重排语义失效，L2 候选改用 1018 spec §6.3 的**首行末尾 1–2 个替换槽位** + §7 的 key proof + 可在词库中的词汇语义。配套实施计划 `docs/superpowers/plans/2026-10-15-cloud-l2-correction-candidates.md` **整体失效、不得执行**。
+> - **继续有效**：当前 key 证据不可伪造、本地拼音/读音核验、Engine 受控身份与正常选择/提交/学习、L1 首帧不被阻塞、过期结果零副作用、Cloud/Local 失败只回 L1（不自动回退、不重试）、脱敏与安全 gate、星光标识。
+> - 本文历史身份与修订记录保留；下文 §1–§4 中的 rank/reorder 目标描述仅作历史背景阅读，不得作为实现依据。
+
 - 日期：2026-10-15。
 - 状态：用户已确认完整设计；实施计划已编写，待审阅。工程参数与接口见 `docs/superpowers/plans/2026-10-15-cloud-l2-correction-candidates.md`。设计确认不代表已接通云端或通过质量、延迟、隐私验收。
 - 依据：`docs/decisions/2026-10-15-track-b-cloud-l2.md`、`docs/decisions/2026-10-15-track-b-correction-candidate.md`。

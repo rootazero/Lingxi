@@ -1,5 +1,11 @@
 # Rust Cloud L2 重构设计
 
+> **〔2026-10-18 整体失效声明（Task 0 文档同步）〕** 本文**整体历史失效，不得实施**。权威文本为 `docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md`（已批准，下称「1018 spec」），清单见其 §16。
+>
+> - 其中把网络请求、Provider、worker/thread、tokio/reqwest、缓存或 API key 放进 Rust 的架构，违反根 `CLAUDE.md` 与 `core/CLAUDE.md` 的 Rust 边界（不联网 / 不持有密钥 / 不起线程）及 1018 spec 的职责划分；不得作为捷径或重构依据。
+> - 其 L2 rank/continuation 类型也不再是本产品契约；仅可把 Provider 输出有界性、错误分类或迁移风险的观察当作历史背景。
+> - 本文历史文字保留，仅作失效记录。
+
 ## 动机
 
 当前架构将网络请求放在 Swift 端，导致：

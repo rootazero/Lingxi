@@ -1,5 +1,11 @@
 # Cloud L2 与键入纠错候选 Implementation Plan
 
+> **〔2026-10-18 整体失效声明（Task 0 文档同步）〕** 本 plan **整体为历史旧计划，不得执行**。权威文本为 `docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md`（已批准，下称「1018 spec」），清单见其 §16。
+>
+> - 其中全部 rank/reorder 步骤、独立 Continuation 步骤、旧纠错候选身份/选择/学习步骤与验收，均由 1018 spec §6–§9、§17 取代；不得按本 plan 的任何任务顺序或接口事实实施。
+> - 仅保留任务拆解格式作为历史经验；若需实施 L2/L3，必须先按 1018 spec 重新编制计划并获批准。
+> - 本文历史身份与修订记录保留。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 在 L1 即时可用的前提下，接通可切换的 Cloud/Local L2、受键入证据约束的纠错候选、星光与正常选择学习，并用离线测试证明完整控制流。

@@ -1,5 +1,7 @@
 # macOS Cloud AI Preview Prototype 实施计划
 
+> **〔2026-10-18 执行约束（Task 0 文档同步）〕** 不得按旧 rank/reorder/Continuation 步骤执行；原型预览的产品行为已被 `docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md`（已批准，§16）覆盖，仅 mock/diagnostic 设施可作为历史参考复用。
+
 **Spec**：`docs/superpowers/specs/2026-10-12-macos-cloud-ai-preview-prototype-design.md`  
 **状态**：回溯记录，代码已完成  
 **初版提交**：c510ce1 (2026-10-12 13:43)  

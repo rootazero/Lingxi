@@ -1,5 +1,7 @@
 # Cloud L2 Direct BYOK Implementation Plan
 
+> **〔2026-10-18 执行约束（Task 0 文档同步）〕** 不得按旧 rank/reorder/Continuation 步骤执行；相关 L2 步骤已被 `docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md`（已批准，§16）覆盖，L2 只登记尾槽候选 + 联想。BYOK 的官方 Cloud 分离、Keychain key、`fieldScope`、save-before-publish、物理取消与密钥不落日志等非冲突步骤可在重审后继续。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 接通本机既有 Keychain 凭据与 OpenAI 兼容接口，让 Cloud L2 在独立授权与现有延迟预算内可手测，失败保持完整 L1。

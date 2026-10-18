@@ -11,7 +11,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 2026-09-24 分期 4 设计定案：§6 新增「时间由宿主注入」条款，停放项 P3 按 `docs/decisions/2026-09-24-parked-for-later-specs.md` 裁决。
 
 2026-10-06 修订（单仓库迁移与命名收口）：按 `docs/superpowers/specs/2026-10-06-monorepo-unification-design.md` 统一仓库、`core/` 路径与短 crate / Python 模块名；当前子文件名与内部工程目录去除重复产品前缀，根产品文档与仓库名保留。取代旧 Open Core 目录边界，不改变算法、API、许可或隐私红线。
-2026-10-15 修订（Track B Provider 模式与键入纠错候选）：按 `docs/decisions/2026-10-15-track-b-cloud-l2.md` 与 `docs/decisions/2026-10-15-track-b-correction-candidate.md`，L2 暂以云端 Provider 为默认，本地/云端由用户设置切换；L1 即时显示，AI 异步重排或提供受键入证据约束的纠错候选。星光标识与正常选择后学习已确认；完整设计汇总见 `docs/superpowers/specs/2026-10-15-cloud-l2-correction-candidates-design.md`（完整设计已确认；实施计划见 `docs/superpowers/plans/2026-10-15-cloud-l2-correction-candidates.md`）。Track A、Candidate/Continuation 隔离与隐私门禁保持。
+2026-10-15 修订（Track B Provider 模式与键入纠错候选）：按 `docs/decisions/2026-10-15-track-b-cloud-l2.md` 与 `docs/decisions/2026-10-15-track-b-correction-candidate.md`，L2 暂以云端 Provider 为默认，本地/云端由用户设置切换；L1 即时显示，AI 异步重排或提供受键入证据约束的纠错候选。星光标识与正常选择后学习已确认；完整设计汇总见 `docs/superpowers/specs/2026-10-15-cloud-l2-correction-candidates-design.md`（完整设计已确认；实施计划见 `docs/superpowers/plans/2026-10-15-cloud-l2-correction-candidates.md`）。Track A、Candidate/Continuation 隔离与隐私门禁保持。〔2026-10-18 已覆盖：本段的「异步重排」「纠错候选」及配套 design/plan 的 rank/reorder 与独立 Continuation 语义，被 `docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md`（已批准）整体取代；该 plan 整体失效、不得执行。保留：Track A、身份隔离原则、隐私门禁。〕
+
+2026-10-18 修订（L1/L2/L3 行为修订，唯一当前事实源）：按已批准的 `docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md`（以下简称「1018 spec」）同步 §1 三层定义、§5 隐私窄例外与 §6a：**L2 不再重排 L1 候选**，只把经当前输入拼音一致性证明登记的 1–2 个词汇候选放入首行末尾替换槽位（`l2_replacement_slots`，默认 2，可为 1）；原「独立续写窗口」改为候选区上方的**独立联想区**，最多 3 条、只有 Tab 接受第一条；**L3 从「仅用户显式触发」改为句界后对 Lingxi 自产句的自动错别字纠正**（1–2 处单字替换，`correction_kind = "typo_only"`），受独立 `l3_auto_consent`、macOS probe/readback 平台能力、隐私门与 `ai_master_enabled` 约束，iOS 键盘扩展 v1 固定关闭。旧 L2 rank/reorder、`SentenceScorer` 作为重排入口、独立 Continuation、以及「L3 仅手动触发」语义一律由 1018 spec 覆盖；旧 plan 不得按 rank/reorder/Continuation 步骤执行。所有旧文档的同步与失效标记见 1018 spec §16。
 
 交流、文档、注释用中文；标识符、命令、提交类型用英文。
 
@@ -23,13 +25,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 三层（铁律）：
 - **L1 确定性输入引擎**（Rust）：拼音 / 双拼解析、切分、词库、候选生成、编辑、上屏、学习。永不依赖 AI。即现有 `engine` 及其依赖。
-- **L2 预测 AI**：在 L1 候选已即时显示后，异步做上下文重排、受当前键入错误证据约束的 `CorrectionCandidate` 与独立续写；当前暂以云端 Provider 为默认实现，本地 Provider 由用户设置切换；失败直接丢弃并回退 L1。
-- **L3 生成式 AI / Agent**：用户显式意图——改写、纠错、翻译、回复、语音精炼、Agent 操作。
+- **L2 预测 AI**：在 L1 候选已即时显示后异步工作，**不重排 L1**：只把经当前输入拼音一致性证明（key proof）登记的 1–2 个词汇候选放入首行末尾替换槽位，并在候选区上方显示独立联想区；当前暂以云端 Provider 为默认实现，本地 Provider 由用户设置切换；失败直接丢弃并回退 L1。（2026-10-18 修订：原写「异步做上下文重排、受当前键入错误证据约束的 `CorrectionCandidate` 与独立续写」；rank/reorder 与独立续写窗口均已废止，见 1018 spec §6、§16。）
+- **L3 生成式 AI / Agent**：改写、翻译、回复、语音精炼、Agent 操作由用户显式意图触发；**句界自动错别字纠正**是 L3 唯一的自动入口，仅针对 Lingxi 自产账本中的完整句子，单独受 `l3_auto_consent`、平台 probe/readback 能力、隐私门与 `ai_master_enabled` 约束。（2026-10-18 修订：原写「用户显式意图——改写、纠错、翻译、回复、语音精炼、Agent 操作」，即「L3 仅显式触发」；该语义已被 1018 spec 覆盖，见 §11、§16。）
 
 三轨延迟预算（铁律）：
 - **Track A 实时**：≤ 一个输入周期，引擎单键 p99 ≤ 5ms（引擎 spec §4），完全本地、同步。**AI 永不进入 Track A 的同步路径。**
 - **Track B 预测**：几十到几百毫秒，异步；结果过期即弃。
-- **Track C 生成**：只由用户显式触发；允许 0.5–2s 以上。
+- **Track C 生成**：由用户显式意图触发，或由句界自动错别字纠正触发（2026-10-18 修订：原写「只由用户显式触发」）；允许 0.5–2s 以上。自动路径按 1018 spec §14 使用 300ms debounce + 8000ms provider = 8300ms 硬上限，单次派发、不重试。
 
 为什么重做中文输入法：
 - rime：算法与架构极强且成熟，但体验割裂——各桌面各自分支（Windows 小狼毫、macOS 鼠须管），无手机端，无 AI。
@@ -38,14 +40,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 因此五条方向，每一条都是后续 spec 的验收视角：
 1. **算法参考 rime**：词级 bigram + 束搜索 Viterbi、音节 DAG、mmap 词库——只学设计，不封装 librime，不复制代码（许可见 §4）。
-2. **AI 编排引擎**：统计引擎是离线毫秒级的地板，永远可用；AI 的介入点是候选排序、受键入约束的纠错候选、续写、意图理解与表达，**不是自由候选生成**——`P(text | phonetic, context, user)` 中 phonetic 与实际键入由引擎/宿主约束；只有能证明对应当前键入错误的 `CorrectionCandidate` 才能进入候选窗。
+2. **AI 编排引擎**：统计引擎是离线毫秒级的地板，永远可用；AI 的介入点是候选区末尾的少量词汇补充、联想区、句界错别字纠正、意图理解与表达，**不是自由候选生成，也不重排 L1**（2026-10-18 修订：原写「候选排序、受键入约束的纠错候选、续写」——重排与独立续写已废止）；`P(text | phonetic, context, user)` 中 phonetic 与实际键入由引擎/宿主约束；只有能证明对应当前键入（同一 key proof、本地拼音/跨度校验通过）的词汇候选才能进入尾槽。
 3. **语音是一等输入源**：与键盘、剪贴板同为 Intent 的三个输入源；识别本身由平台提供方完成，Rust 负责听写文本之后的意图与表达。
 4. **苹果平台先行，macOS 是第一个宿主**：像素级复刻系统自带「简体拼音」的候选窗、内联 preedit 与快捷键。
 5. **跨端统一的边界**：品牌、视觉语言、配置、数据模型、Rust 核心统一；macOS IMK 与 iOS 键盘扩展是两个独立的平台适配器，不共享 UI 与事件层。禁止像 rime 那样按平台分叉成不同产品。
 
 三层的直接约束：
 - AI 编排运行时与语音文本侧是 Rust 层子项目（`ai`，公开，不联网）；模型与识别的实现是 Swift 提供方（§6）。
-- 引擎的 `Learner` 接缝（引擎 spec §8.1，分期 4 定义）是个性化的落点；`SentenceScorer` 接缝（引擎 spec §5.3）是 L2 重排的落点，签名在 ai spec 里定，引擎不在按键同步路径上调用它。两个接缝任何重构不得抹掉。
+- 引擎的 `Learner` 接缝（引擎 spec §8.1，分期 4 定义）是个性化的落点；`SentenceScorer` 接缝（引擎 spec §5.3）保留为引擎内部排序扩展点，**不再是 L2 重排入口**，引擎不在按键同步路径上调用它（2026-10-18 修订：原写「是 L2 重排的落点」）。两个接缝任何重构不得抹掉。
 - 引擎 spec §2 列为 v2 候选的「按键级下一字概率」是 AI 动态热区（架构笔记 §二）的数据源，属战略项而非可选项。
 - 设计任何新接口先问三件事：**AI 关闭时它是否仍完整可用？AI 结果是否带 generation？它属于哪一轨？**
 - `ai` 的具体设计（Scheduler、Intent 数据结构、Provider 接口、端侧模型选型）尚无 spec。先 brainstorm 再立 spec，不在代码里先斩后奏。
@@ -95,7 +97,12 @@ Lingxi/            唯一 Git 仓库；当前整体私有，未来整体公开
 - 剪贴板只嗅探状态（`hasStrings`），不读内容；读取只经用户主动点击（iOS 16+ 用 `UIPasteControl`）。
 - 云端请求用极短生命周期的 session token，不携带用户身份主键；L2 云端模式只有在用户设置选择且通过安全输入、脱敏、授权与 endpoint 门禁后才可请求。
 - 推理侧不落日志，数据随连接释放；账本只记 token 消耗等元数据。
-- **2026-10-17 修订（BYOK L2 直接接入）**：BYOK 路径用本机 Keychain 长期 API Key 直连 OpenAI 兼容 `/chat/completions`，**不能**继续声称"无身份关联/服务端不落日志"——请求会关联用户在该第三方服务的账户，由其服务政策决定是否保留。授权 UI 必须显式显示目的主机、`fieldScope` 字符串、用途与"请求会关联你的第三方账户"风险。其它红线（密码框断网、本地脱敏、剪贴板嗅探、endpoint 白名单、Authorization 不进日志/环境/正文/仓库/测试输出、不引入 userID 等额外身份标识）全部保留。官方 Cloud 短 token 路径仍默认拒绝；BYOK 不包装成假短 token、不放宽既有 `CloudL2Transport` / `CloudL2SendGate` 的 production gate。BYOK 配套设计与计划：`docs/superpowers/specs/2026-10-17-cloud-l2-direct-byok-design.md`、`docs/superpowers/plans/2026-10-17-cloud-l2-direct-byok.md`、`docs/decisions/2026-10-17-cloud-l2-direct-byok.md`。
+- **2026-10-17 修订（BYOK L2 直接接入）**：BYOK 路径用本机 Keychain 长期 API Key 直连 OpenAI 兼容 `/chat/completions`，**不能**继续声称"无身份关联/服务端不落日志"——请求会关联用户在该第三方服务的账户，由其服务政策决定是否保留。授权 UI 必须显式显示目的主机、`fieldScope` 字符串、用途与"请求会关联你的第三方账户"风险。其它红线（密码框断网、本地脱敏、剪贴板嗅探、endpoint 白名单、Authorization 不进日志/环境/正文/仓库/测试输出、不引入 userID 等额外身份标识）全部保留。官方 Cloud 短 token 路径仍默认拒绝；BYOK 不包装成假短 token、不放宽既有 `CloudL2Transport` / `CloudL2SendGate` 的 production gate。BYOK 配套设计与计划：`docs/superpowers/specs/2026-10-17-cloud-l2-direct-byok-design.md`、`docs/superpowers/plans/2026-10-17-cloud-l2-direct-byok.md`、`docs/decisions/2026-10-17-cloud-l2-direct-byok.md`。〔2026-10-18 已覆盖：本段及其配套文档中的 L2 rank/reorder 与「独立续写」产品语义已废止，L2 只做尾槽候选与联想区；BYOK 的官方 Cloud / BYOK 分离、Keychain key、`fieldScope` 精确授权、save-before-publish、物理取消与密钥不进 Rust/FFI/日志/正文均继续有效。L3 自动化入口需另过 1018 spec §11–§13 的 probe/readback 与自产句门，iOS v1 不启用 L3。〕
+- **2026-10-18 窄例外（L3 自产句自动纠正上云）**：本文件「Track C 上云只限用户显式意图」的唯一窄例外。当 `ai_master_enabled`、独立 `l3_auto_consent`、secure/sensitive-target gate、`l3_provider`、macOS `probeAtomicReplaceExactUTF16Range` 与 `attributedSubstring` 精确回读、自产范围/UTF-16/digest proof 全部通过时，可向 Provider 发送**一个已证明由 Lingxi 产生的完整自产句原文**，用途限定 `correction_kind = "typo_only"`。
+  - 该 span 必须先过脱敏判定；**不得在脱敏后再要求 exact-text 回显**——同一 span 的「可脱敏」与「需原文回显」互斥，判定结果不明确时 fail-closed 不发。
+  - 永不进入该路径：密码框/安全输入、iOS 键盘扩展 v1、非自产文本（其他输入法、系统听写、粘贴、宿主恢复历史、用户手工编辑）。
+  - 授权与 scope 独立于 L2、BYOK 与旧 Track C consent；旧 consent 不得迁移为 `l3_auto_consent`。
+  - 窄例外不改变本条其他红线：脱敏、短 token/官方 Cloud 默认拒绝、剪贴板嗅探限制、推理侧不落日志与账本只记元数据仍然全部适用。
 
 ## 6. Rust / Swift 边界（铁律，细则在 `core/CLAUDE.md`；2026-09-23 修订）
 
@@ -114,10 +121,10 @@ Lingxi/            唯一 Git 仓库；当前整体私有，未来整体公开
 
 1. **Generation**：每次输入状态变化递增 generation；所有 L2 / L3 结果带 generation，不等于当前值的一律丢弃、永不渲染。
 2. **Scheduler 是唯一的 AI 调度点**：负责 debounce（Track B 约 50–150ms、Track C 约 200–500ms 或显式触发）、取消、优先级、模型路由。禁止「每次击键起一个 AI 任务」。
-3. **Candidate 与 Continuation 是两种对象**：L1 Candidate 与通过 Rust 校验的 `CorrectionCandidate` 属于候选通道；Continuation 不进候选列表，UI 上有独立区域与明显的 AI 标识；空格永不接受 Continuation。纠错候选使用已确认的单色星光标识，不显示“纠错建议”文字。
+3. **候选与联想是两种对象**（2026-10-18 修订：原写「Candidate 与 Continuation 是两种对象」）：L1 Candidate 按引擎顺序独占基础序列 `L1[0..n)`；经当前 key proof 验证的 L2 词汇只能占用首行末尾 1–2 个替换槽位，不得改变 L1 顺序、不得因置信度高而抢首位、不得使 L1 项丢失（被挤出的项沿原顺序后移）。联想（原 Continuation）不进候选页，显示在候选区上方独立区域，最多 3 条；只有 Tab 接受第一条，Space / Enter / 数字 / 点击 / 普通翻页永不接受联想；接受联想不调 `Learner::on_commit`、不增加候选选择计数。L2 候选使用已确认的单色星光标识，不显示“纠错建议”文字。
 4. **Edit Transaction**：纠错与改写只回退本输入法产生的文本段，校验 generation 与光标后写回；禁止读整篇文档做 diff 重写。
 5. **Provider 抽象**：业务层只认 `LanguageModelProvider` 与 `SpeechProvider`；不写死 Apple FM，不依赖任何模型版本；Apple 系统模型随 OS 变化，prompt 带回归测试。
-6. **模型路由**：普通输入的异步重排、键入纠错候选与续写使用用户在设置中选择的 L2 Provider；当前暂以云端为默认，但必须通过安全输入、脱敏、授权、endpoint 与 generation 门禁，快速连续输入仍由 Scheduler 防抖且不阻塞 L1；L3 改写、纠错、翻译、回复、语音精炼、Agent 仍只在用户显式触发后才可上云。
+6. **模型路由**（2026-10-18 修订：原写「普通输入的异步重排、键入纠错候选与续写使用…；L3 改写、纠错、翻译、回复、语音精炼、Agent 仍只在用户显式触发后才可上云」——rank/reorder、独立续写与「L3 仅显式触发」均已被 1018 spec 覆盖）：L2 尾槽候选与联想使用用户在设置中选择的 L2 Provider；L3 自动错别字纠正使用 `l3_provider`，并**额外**要求独立 `l3_auto_consent`（不得由 L2/BYOK/旧 Track C consent 迁移）。当前暂以云端为默认，但必须通过安全输入、脱敏、授权、endpoint 与 generation 门禁，快速连续输入仍由 Scheduler 防抖且不阻塞 L1。改写、翻译、回复、语音精炼、Agent 仍只由用户显式触发后才可上云；L3 自动纠正只限 §5 窄例外与 1018 spec §11–§12 的自产句错别字范围。
 7. **退化**：iOS 关闭 Full Access 或任何平台断网时，至少仍是完整的 L1 输入法；端侧 L2 / L3 可用则照常。
 8. **Intent Bus**：键盘、语音、剪贴板统一为 Intent 的输入源，路由到 Text Entry / Rewrite / Action；AI 功能不做成按钮集合。`/润色` 类快捷指令保留为显式意图入口之一。
 9. **2026-10-17 修订（BYOK L2 专属授权与发送门）**：BYOK 沿用既有 `L2Consent` 文件与结构，以实际 HTTPS origin 和精确 `fieldScope = "byok-l2-v1:composition.keys,composition.candidates,context"` 区分许可；旧授权不自动迁移为 BYOK 授权。独立 MainActor `CloudL2BYOKGatekeeper` 守住发送门，保留既有 dispatcher/router 的唯一 cloud slot。Cloud Endpoint/Model/Key 保存前先关闭 admission 并物理取消在途，Keychain 与偏好全部成功后才推进配置/能力 revision 并重建运行快照；部分失败保持 gate 关闭与 L1，提示失败，不假称跨存储原子回滚。L2 设置/授权继续 save-before-publish，不因保存配置自动授权。改变 origin、扩大字段范围需重新授权；撤回许可、模型/endpoint/凭据变更均立即取消旧请求，但同 origin/同 scope 的模型或凭据更新不自动抹掉授权。不监视外部直接修改偏好/Keychain 的进程，不替用户自动开启 AI 或授权。
@@ -151,7 +158,7 @@ Lingxi/            唯一 Git 仓库；当前整体私有，未来整体公开
    交付：能日常使用、像素级复刻系统简体拼音候选窗 / 内联 preedit / 快捷键的离线输入法
    spec：Rust ffi spec（docs/superpowers/specs/）+ 平台宿主 spec（docs/superpowers/specs/）
 3. ai 编排运行时 + macOS 第一个 Provider（Apple Foundation Models）
-   交付：Track B 重排（SentenceScorer）、Continuation、Track C 改写 / 纠错（Edit Transaction）
+   交付：Track B 尾槽候选与联想区、句界 L3 自动错别字纠正、显式 Track C 改写（Edit Transaction）（2026-10-18 修订：原写「Track B 重排（SentenceScorer）、Continuation、Track C 改写 / 纠错」；重排与独立 Continuation 已废止，见 1018 spec）
    spec：Rust ai spec + 平台 provider spec
 4. 引擎分期 5 性能收口（SpanCache、bench、λ / backoff 调参）；可与 3 穿插；真机数字回填引擎 spec §4
 5. macOS 语音：SpeechProvider + 精炼流水线
@@ -186,7 +193,8 @@ Lingxi/            唯一 Git 仓库；当前整体私有，未来整体公开
 | `docs/superpowers/plans/` | Rust 与平台实施计划 |
 | `docs/eval/` | 评测基线与剪枝对比 |
 | `docs/data/` | `base.lx` 构建配方与构建报告 |
-| `docs/superpowers/specs/2026-10-15-cloud-l2-correction-candidates-design.md` | Cloud L2、即时 L1、受控纠错候选、星光、选择学习与五模块依赖的完整设计（已确认；实施计划见 `docs/superpowers/plans/2026-10-15-cloud-l2-correction-candidates.md`） |
+| `docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md` | **当前唯一行为事实源**（已批准）：L1/L2/L3 行为修订、L2 尾槽与联想区、句界 L3 自动纠正、设置迁移与旧规范失效清单（§16） |
+| `docs/superpowers/specs/2026-10-15-cloud-l2-correction-candidates-design.md` | 〔2026-10-18 部分失效〕Cloud L2、即时 L1、受控纠错候选、星光、选择学习与五模块依赖；其中 rank/reorder、高置信抢首与独立 Continuation 被 1018 spec 覆盖；保留当前 key 证据、本地读音核验、Engine 受控身份、失败回 L1、脱敏与安全 gate；配套 plan 整体失效不得执行 |
 | `docs/decisions/2026-10-15-track-b-cloud-l2.md` | L2 默认 Cloud、设置切换与失败只退 L1 的已确认决定 |
-| `docs/decisions/2026-10-15-track-b-correction-candidate.md` | 键入纠错边界、异步显示、星光与选择后学习的已确认决定 |
+| `docs/decisions/2026-10-15-track-b-correction-candidate.md` | 〔2026-10-18 部分失效〕键入纠错边界、异步显示、星光与选择后学习；「完整候选重排」「高置信抢首」「独立 Continuation」被 1018 spec 覆盖，仅保留候选证明/失效/测试事实 |
 | `screenshot/` | iPhone / iPad 原生键盘参考截图 |

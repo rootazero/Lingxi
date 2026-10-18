@@ -1,5 +1,11 @@
 # 2026-10-15 决定：Track B 允许受键入约束的 AI 纠错候选
 
+> **〔2026-10-18 覆盖声明（Task 0 文档同步）〕** 权威文本：`docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md`（已批准，下称「1018 spec」），清单见其 §16。
+>
+> - **已覆盖 / 失效**：原子更新候选顺序、高置信度候选进入第一位、旧纠错/重排调度与候选窗身份语义。L2 候选改为 1018 spec §6.3 首行末尾 1–2 个替换槽位 + §7 的 key proof；`correction_kind = "typo_only"` 属于 L3 句界自动纠正（§11），不属于 Track B。
+> - **继续有效**：候选必须绑定当前实际键入证据、经 Rust 校验、无证据不得进候选窗、不得修改或删除 L1 文本、不得绕过 Engine 直接写宿主；失效与测试事实中与 1018 spec 不冲突的部分。
+> - 本文历史身份与修订记录保留；配套 plan 中与上述冲突的步骤不得执行。
+
 ## 决定
 
 完整设计汇总见 `docs/superpowers/specs/2026-10-15-cloud-l2-correction-candidates-design.md`（完整设计已确认）。本文记录已确认的产品行为；首词资格、证据重放、读音核验、置信度标定与候选注册的工程边界由 `docs/superpowers/plans/2026-10-15-cloud-l2-correction-candidates.md` 冻结，不视为现有能力。

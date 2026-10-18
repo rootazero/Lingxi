@@ -1,5 +1,7 @@
 # Foundation Models Continuation 质量实施计划
 
+> **〔2026-10-18 执行约束（Task 0 文档同步）〕** 不得按旧 rank/reorder/Continuation 步骤执行：独立续写窗口、续写排序与「27/30 作为候选区验收」语义已被 `docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md`（已批准，§16）覆盖；仅 provider 输出清洁/解析/失败分类等不冲突步骤可在重审后继续，联想区必须遵守 1018 spec §6.4、§9（上方最多 3 条、只有 Tab 接受第一条、无上下文不发送）。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 保持原请求映射、严格解析和公共 API，诊断并改善本机 FM Continuation；真实冻结集连续三轮各 ≥27/30 且 fallback=0 才通过。

@@ -1,5 +1,11 @@
 # Apple Foundation Models Continuation 质量补充设计
 
+> **〔2026-10-18 覆盖声明（Task 0 文档同步）〕** 权威文本：`docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md`（已批准，下称「1018 spec」），清单见其 §16。
+>
+> - **已覆盖 / 失效**：独立 Continuation/续写质量路径不再作为候选区行为依据；27/30 等旧验收阈值不得直接用于新的联想区。任何复用必须按 1018 spec §6.4、§9 重审：联想显示在候选区上方、最多 3 条、只有 Tab 接受第一条、无上下文不发送 Association 任务。
+> - **继续有效**：Provider 输出清洁、严格解析、质量指标与失败回退经验中与 1018 spec 一致的部分。
+> - 本文历史身份与修订记录保留；不得按旧 Continuation 产品目标继续实施。
+
 - 日期：2026-10-14。
 - 状态：用户已批准完整设计与实施计划；进入隔离 worktree 实施。范围和合成评测原始回答暂存例外已获同意；native 测量尚未授权。
 - 关联设计：`docs/superpowers/specs/2026-10-12-macos-track-bc-contract-design.md`、`docs/superpowers/specs/2026-10-13-macos-track-bc-ai-design.md`。

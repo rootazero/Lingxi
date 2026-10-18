@@ -1,5 +1,11 @@
 # 2026-10-17 Cloud L2 直接 BYOK 决定
 
+> **〔2026-10-18 覆盖声明（Task 0 文档同步）〕** 权威文本：`docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md`（已批准，下称「1018 spec」），清单见其 §16。
+>
+> - **已覆盖 / 失效**：「L2 异步重排与续写」用途、对官方 `/v1/l2/rank`、`/v1/l2/continuation` 的假设，以及 byok L2 的 rank/continuation 字段语义。BYOK 的 L2 用途改为 1018 spec §8 的尾槽候选 + 联想；L3 自动纠正另需独立 `l3_auto_consent`、macOS `probeAtomicReplaceExactUTF16Range` / `attributedSubstring` 精确回读与自产句 proof（§11–§13），iOS 键盘扩展 v1 不启用。
+> - **继续有效**：官方 Cloud 与 BYOK 分离、本机 Keychain 长期 API Key、第三方账户关联风险披露、精确 `fieldScope = "byok-l2-v1:composition.keys,composition.candidates,context"`、不自动开启/授权/迁移旧 consent、endpoint 白名单、`CloudL2Transport`/`CloudL2SendGate` 生产 gate 不放宽、密钥不进 Rust/FFI/日志/环境/正文/仓库/测试输出。
+> - 本文历史身份与修订记录保留；L3 整句外发必须遵守根 `CLAUDE.md` §5 新窄例外与独立 scope。
+
 日期：2026-10-17。状态：用户已确认。配套设计：`docs/superpowers/specs/2026-10-17-cloud-l2-direct-byok-design.md`。配套实施计划：`docs/superpowers/plans/2026-10-17-cloud-l2-direct-byok.md`（已确认，进入实施）。
 
 ## 决定

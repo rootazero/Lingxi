@@ -10,6 +10,7 @@ description = "AI 编排运行时公共领域类型"
 workspace = true
 
 [dependencies]
+format.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

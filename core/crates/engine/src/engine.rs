@@ -1,7 +1,10 @@
 //! 引擎门面：事件 → 合成状态 → 词图 → 候选/preedit → `Frame`。按键路径永不 panic、永不
 //! 返回错误：非法键忽略，越界选择回显，上下文变化整体重放。学习接线（挂 learner、上屏回调、
 //! 落盘委托）在 `engine/learning.rs`。
+mod l2;
 mod learning;
+mod parse_proof;
+mod preview;
 
 use std::sync::Arc;
 
@@ -52,6 +55,7 @@ pub struct Engine {
     /// 纠错登记表（≤ `CORRECTION_MAX_PROPOSALS` 项）：状态变化只推进 revision 使登记项失效，
     /// 堆内存由 install / maintain 回收，键入路径不打批释放。
     corrections: Vec<RegisteredCorrection>,
+    pub(crate) ai_commits: crate::l2_token::CommitRegistry,
 }
 
 /// 一条已登记的纠错：token 一次性，select 消费或失效后回收。
@@ -111,6 +115,7 @@ impl Engine {
             revision: 0,
             correction_identity: Arc::new(()),
             corrections: Vec::new(),
+            ai_commits: crate::l2_token::CommitRegistry::new(),
         }
     }
 
@@ -324,6 +329,9 @@ impl Engine {
 
     pub fn reset(&mut self) {
         self.advance_revision();
+        self.ai_commits.entries.clear();
+        self.ai_commits.associations.clear();
+        self.ai_commits.target = None;
         self.composition.clear();
         self.last_commit = None;
         if self.dirty {

@@ -14,6 +14,7 @@ crate-type = ["lib", "staticlib"]
 workspace = true
 
 [dependencies]
+format.workspace = true
 ai.workspace = true
 # FrameStore 适配 engine::Frame；这是 Task 2c 的必需依赖。
 engine.workspace = true

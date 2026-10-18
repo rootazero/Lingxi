@@ -5,6 +5,7 @@
 pub mod base;
 pub mod candidates;
 pub mod commit;
+pub mod commit_preview;
 pub mod composition;
 pub mod config;
 pub mod constants;
@@ -13,6 +14,7 @@ pub mod dag;
 pub mod engine;
 pub mod error;
 pub mod explain;
+pub mod l2_token;
 pub mod lattice;
 pub mod learner;
 pub mod lexicon;
@@ -25,10 +27,16 @@ pub mod testkit;
 
 pub use base::Base;
 pub use commit::{LastWord, joined_word};
+pub use commit_preview::{
+    AssociationAcceptProof, CommitError, CommitOutcome, CommitPreviewError, CompositionSnapshot,
+    PreparedCommit,
+};
 pub use config::EngineConfig;
 pub use engine::Engine;
 pub use error::Error;
 pub use explain::{ArcTrace, Explain};
+pub use format::commit_contract::AtomicCommitReceipt;
+pub use l2_token::L2TokenError;
 pub use learner::{
     Commit, CommittedSegment, JoinedWord, LearnError, Learner, MaintainOutcome, NoLearner,
     SENTENCE_START, SegmentSource,

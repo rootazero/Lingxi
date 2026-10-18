@@ -6,6 +6,7 @@ version = 4
 name = "ai"
 version = "0.1.0"
 dependencies = [
+ "format",
  "proptest",
  "thiserror",
 ]
@@ -270,6 +271,7 @@ version = "0.1.0"
 dependencies = [
  "ai",
  "engine",
+ "format",
  "learning",
  "tempfile",
 ]

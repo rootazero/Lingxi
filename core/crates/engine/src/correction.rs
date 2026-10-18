@@ -267,7 +267,7 @@ fn verify_reading(
 
 /// 受限 DP：状态 (字节偏移, 已匹配音节数)，只走 `EdgeOptions::PLAIN` 下 `kind` 为 `Exact`
 /// 且 spec 为完整单音节的边；状态数 ≤ (4096+1)×(32+1)，不做指数枚举（spec §2.1）。
-fn exact_path_exists(
+pub(crate) fn exact_path_exists(
     engine: &Engine,
     keys: &[u8],
     syllables: &[u16],

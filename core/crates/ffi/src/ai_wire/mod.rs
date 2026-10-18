@@ -1,4 +1,5 @@
 //! Track B/C LE payload codec。安全 API 从不解引用 native 裸指针。
+pub mod contract;
 mod correction;
 mod effect;
 mod event;

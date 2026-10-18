@@ -85,6 +85,8 @@ pub enum SegmentSource {
     User(WordId),
     Sentence,
     Completion,
+    L2Candidate,
+    Association,
     Raw,
 }
 

@@ -1,0 +1,21 @@
+//! Cross-layer protocol bounds; not tuning parameters on Track A.
+pub const AI_CONTRACT_SCHEMA: u32 = 1;
+pub const L2_MAX_CANDIDATES: usize = 2;
+/// Hard evidence bounds, independent of the current Track A max_keys tuning.
+pub const KEY_PROOF_MAX_BYTES: u64 = 4096;
+pub const COMMIT_TEXT_SCALARS: usize = 4096;
+pub const COMMIT_TEXT_BYTES: usize = 16384;
+pub const COMMIT_READING_MAX_SYLLABLES: usize = 4096;
+pub const L2_TEXT_SCALARS: usize = 16;
+pub const L2_TEXT_BYTES: usize = 64;
+pub const SYLLABLE_BYTES: usize = 6;
+pub const ASSOCIATION_MAX_ITEMS: usize = 3;
+pub const ASSOCIATION_TEXT_SCALARS: usize = 32;
+pub const ASSOCIATION_TEXT_BYTES: usize = 128;
+pub const L1_PREVIEW_MAX_ITEMS: usize = 5;
+pub const L2_OWNED_BYTES: usize = 8192;
+pub const PROVIDER_RESPONSE_BYTES: usize = 65536;
+pub const L3_TEXT_SCALARS: usize = 1024;
+pub const L3_TEXT_BYTES: usize = 4096;
+pub const L3_MAX_EDITS: usize = 2;
+pub const LEDGER_MAX_SPANS: usize = 32;

@@ -4,16 +4,21 @@
 //! 每处 `unsafe` 都必须写明不变量。
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod ai_contract;
+pub mod commit_contract;
+pub mod constants;
 pub mod container;
 pub mod error;
 pub mod layout;
 pub mod le;
 pub mod meta;
+pub mod parse_proof;
 pub mod quant;
 pub mod symbols;
 pub mod view;
 pub mod writer;
 
+pub use ai_contract::{L2RegistrationStamp, RawL2Candidate, ValidatedL2Candidate};
 pub use container::Container;
 pub use error::{Error, Tag};
 pub use layout::header::{FORMAT_VERSION, HEADER_LEN, Header, MAGIC};

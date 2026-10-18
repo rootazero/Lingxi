@@ -14,6 +14,7 @@ pub mod abi;
 pub mod ai_abi;
 mod ai_host;
 pub mod ai_wire;
+pub use ai_host::contracts;
 pub mod decode;
 pub mod frame;
 pub mod host;

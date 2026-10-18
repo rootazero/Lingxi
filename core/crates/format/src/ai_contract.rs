@@ -1,0 +1,250 @@
+//! Shared AI value records. No runtime, platform, serialization or Engine ownership.
+use crate::constants::*;
+
+pub type EngineInstanceId = u64;
+pub type Digest = [u8; 32];
+pub type Syllable = String;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ByteSpan {
+    pub start: u64,
+    pub end: u64,
+}
+impl ByteSpan {
+    pub fn valid(self) -> bool {
+        self.start < self.end
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProofKind {
+    Exact,
+    DeterministicNormalized,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CandidateSource {
+    L1,
+    L2Candidate,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommitSource {
+    L1,
+    L2Candidate,
+    Association,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct L2RegistrationStamp {
+    pub composition_revision: u64,
+    pub generation: u64,
+    pub engine_instance: EngineInstanceId,
+    pub dictionary_epoch: u64,
+    pub scheme: String,
+    pub raw_key_digest: Digest,
+    pub normalized_key_digest: Digest,
+    pub remaining_key_span: ByteSpan,
+    pub context_revision: u64,
+}
+impl L2RegistrationStamp {
+    pub fn validate(&self) -> Result<(), ContractError> {
+        if self.engine_instance == 0
+            || !bounded_key_span(self.remaining_key_span)
+            || self.raw_key_digest == [0; 32]
+            || self.normalized_key_digest == [0; 32]
+            || !matches!(self.scheme.as_str(), "quanpin" | "xiaohe")
+        {
+            return Err(ContractError::Binding);
+        }
+        Ok(())
+    }
+}
+
+/// Untrusted candidate evidence claim, including when decoded from provider/FFI.
+/// Shape validation is NOT local reading validation and grants no selection authority.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawL2Candidate {
+    pub text: String,
+    pub normalized_syllables: Vec<Syllable>,
+    pub key_span: ByteSpan,
+    pub proof_digest: Digest,
+    pub proof_kind: ProofKind,
+    pub source: CandidateSource,
+}
+/// Compatibility name from the approved API. This alias confers no validation authority.
+/// The genuinely validated record is private to the Engine registry, never provider-returned.
+pub type ValidatedL2Candidate = RawL2Candidate;
+impl RawL2Candidate {
+    /// Structural validation is not a reading proof. Engine independently re-proves it.
+    pub fn validate(&self) -> Result<(), ContractError> {
+        clean_text(&self.text, L2_TEXT_SCALARS, L2_TEXT_BYTES)?;
+        if !self.text.chars().all(is_han)
+            || !bounded_key_span(self.key_span)
+            || self.proof_digest == [0; 32]
+            || self.text.chars().count() != self.normalized_syllables.len()
+            || self.source != CandidateSource::L2Candidate
+            || self.normalized_syllables.is_empty()
+            || self.normalized_syllables.len() > L2_TEXT_SCALARS
+            || self
+                .normalized_syllables
+                .iter()
+                .any(|s| !canonical_syllable(s))
+        {
+            return Err(ContractError::Proof);
+        }
+        Ok(())
+    }
+    pub fn digest_for(&self, stamp: &L2RegistrationStamp) -> Digest {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&stamp.raw_key_digest);
+        bytes.extend_from_slice(&stamp.normalized_key_digest);
+        for value in [
+            stamp.engine_instance,
+            stamp.dictionary_epoch,
+            stamp.composition_revision,
+            stamp.generation,
+            stamp.context_revision,
+            self.key_span.start,
+            self.key_span.end,
+        ] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        bytes.extend_from_slice(stamp.scheme.as_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(self.text.as_bytes());
+        for syllable in &self.normalized_syllables {
+            bytes.push(0);
+            bytes.extend_from_slice(syllable.as_bytes());
+        }
+        bytes.push(match self.proof_kind {
+            ProofKind::Exact => 0,
+            ProofKind::DeterministicNormalized => 1,
+        });
+        digest(&bytes)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CandidateIdentity {
+    pub frame_id: u64,
+    pub id: u64,
+    pub source: CandidateSource,
+    pub text: String,
+    pub key_span: ByteSpan,
+    pub l1_base_id: Option<u32>,
+    pub l2_token_id: Option<u64>,
+    pub proof_digest: Digest,
+}
+impl CandidateIdentity {
+    pub fn validate(&self) -> Result<(), ContractError> {
+        let (scalars, bytes) = match self.source {
+            CandidateSource::L1 => (COMMIT_TEXT_SCALARS, COMMIT_TEXT_BYTES),
+            CandidateSource::L2Candidate => (L2_TEXT_SCALARS, L2_TEXT_BYTES),
+        };
+        clean_text(&self.text, scalars, bytes)?;
+        if self.frame_id == 0
+            || self.id == 0
+            || !bounded_key_span(self.key_span)
+            || self.proof_digest == [0; 32]
+        {
+            return Err(ContractError::Binding);
+        }
+        match (self.source, self.l2_token_id) {
+            (CandidateSource::L1, None) => Ok(()),
+            (CandidateSource::L2Candidate, Some(id))
+                if id != 0 && self.l1_base_id.is_none() && self.text.chars().all(is_han) =>
+            {
+                Ok(())
+            }
+            _ => Err(ContractError::Binding),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssociationIdentity {
+    pub frame_id: u64,
+    pub id: u64,
+    pub source: CommitSource,
+    pub text: String,
+    pub anchor_digest: Digest,
+}
+impl AssociationIdentity {
+    pub fn validate(&self) -> Result<(), ContractError> {
+        clean_text(&self.text, ASSOCIATION_TEXT_SCALARS, ASSOCIATION_TEXT_BYTES)?;
+        if self.frame_id == 0
+            || self.id == 0
+            || self.source != CommitSource::Association
+            || self.anchor_digest == [0; 32]
+        {
+            return Err(ContractError::Binding);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ContractError {
+    #[error("contract capacity exceeded")]
+    Capacity,
+    #[error("invalid contract text")]
+    Text,
+    #[error("invalid contract binding")]
+    Binding,
+    #[error("invalid contract proof")]
+    Proof,
+}
+
+pub fn bounded_key_span(span: ByteSpan) -> bool {
+    span.end
+        .checked_sub(span.start)
+        .is_some_and(|len| len > 0 && len <= KEY_PROOF_MAX_BYTES)
+}
+
+/// Canonical key fingerprint, distinct from the raw audit digest. Current Engine keys
+/// are already lowercase ASCII; preserve apostrophes because they force DAG boundaries.
+/// Domain + scheme + byte length prevents interpreting another scheme/raw digest as proof.
+pub fn canonical_key_digest(scheme: &str, keys: &[u8]) -> Digest {
+    let mut canonical = b"lingxi:canonical-keys:v1\0".to_vec();
+    canonical.extend_from_slice(scheme.as_bytes());
+    canonical.push(0);
+    canonical.extend_from_slice(&(keys.len() as u64).to_le_bytes());
+    canonical.extend(keys.iter().map(u8::to_ascii_lowercase));
+    digest(&canonical)
+}
+
+pub fn canonical_syllable(text: &str) -> bool {
+    !text.is_empty() && text.len() <= SYLLABLE_BYTES && text.bytes().all(|b| b.is_ascii_lowercase())
+}
+pub fn is_han(c: char) -> bool {
+    matches!(c as u32, 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0x20000..=0x2fa1f | 0x30000..=0x323af)
+}
+pub fn clean_text(text: &str, scalars: usize, bytes: usize) -> Result<(), ContractError> {
+    if text.len() > bytes || text.chars().count() > scalars {
+        return Err(ContractError::Capacity);
+    }
+    if text.is_empty()
+        || text.trim() != text
+        || text.chars().any(|c| {
+            c.is_control()
+                || matches!(c as u32, 0x200b..=0x200f | 0x2028..=0x202e | 0x2060..=0x206f | 0xfeff)
+        })
+    {
+        return Err(ContractError::Text);
+    }
+    Ok(())
+}
+
+/// Version-1 deterministic 256-bit binding fingerprint, NOT an authentication MAC.
+/// Four domain-separated FNV-1a lanes; host success remains a trusted host assertion.
+/// Changing this algorithm requires a new contract schema.
+pub fn digest(bytes: &[u8]) -> Digest {
+    let mut out = [0; 32];
+    for (lane, chunk) in out.chunks_exact_mut(8).enumerate() {
+        let mut hash = 0xcbf29ce484222325u64 ^ (lane as u64).wrapping_mul(0x9e3779b97f4a7c15);
+        for byte in bytes {
+            hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3);
+        }
+        chunk.copy_from_slice(&hash.to_le_bytes());
+    }
+    out
+}

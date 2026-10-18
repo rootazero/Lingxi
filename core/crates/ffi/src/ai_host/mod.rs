@@ -8,6 +8,7 @@
 
 mod accept;
 mod batch;
+pub mod contracts;
 pub(crate) mod exports;
 mod install;
 pub(crate) mod versioned;

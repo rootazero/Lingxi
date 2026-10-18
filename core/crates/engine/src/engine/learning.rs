@@ -9,6 +9,8 @@ use crate::lexicon::is_user;
 impl Engine {
     /// 挂上学习层（spec §7.5）。不挂时引擎行为与分期 3.5 逐字节相同。
     pub fn with_learner(mut self, learner: Box<dyn Learner>) -> Engine {
+        // Replacement can change the dictionary even when the new numeric epoch matches.
+        self.advance_revision();
         self.user_epoch = learner.user_words_epoch();
         self.learner = Some(learner);
         self.relattice();

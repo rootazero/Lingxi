@@ -168,7 +168,7 @@ fn copy_tables(from: &Path) -> Result<tempfile::TempDir, Box<dyn std::error::Err
 
 fn trial(
     options: &Options,
-    scheme: InputScheme,
+    scheme: &InputScheme,
     config: LearnerConfig,
 ) -> Result<Trial, Box<dyn std::error::Error>> {
     let copy = copy_tables(&options.learner)?;
@@ -183,13 +183,15 @@ fn trial(
     let start = learner.table_sizes();
     let sizes = Rc::new(Cell::new(start));
     let capture_sizes = Rc::new(Cell::new(false));
-    let engine = Engine::new(Base::open(&options.dict)?, EngineConfig::new(scheme)).with_learner(
-        Box::new(MeasuredLearner {
-            inner: learner,
-            sizes: sizes.clone(),
-            capture_sizes: capture_sizes.clone(),
-        }),
-    );
+    let engine = Engine::new(
+        Base::open(&options.dict)?,
+        EngineConfig::new(scheme.clone()),
+    )
+    .with_learner(Box::new(MeasuredLearner {
+        inner: learner,
+        sizes: sizes.clone(),
+        capture_sizes: capture_sizes.clone(),
+    }));
     Ok(Trial {
         _copy: copy,
         engine,
@@ -200,7 +202,7 @@ fn trial(
     })
 }
 
-fn parts(base: &Base, scheme: InputScheme) -> Result<Vec<Part>, Box<dyn std::error::Error>> {
+fn parts(base: &Base, scheme: &InputScheme) -> Result<Vec<Part>, Box<dyn std::error::Error>> {
     let mut found = Vec::new();
     for entry in base.dict.entries() {
         if entry.text.chars().count() != 1 {
@@ -212,9 +214,9 @@ fn parts(base: &Base, scheme: InputScheme) -> Result<Vec<Part>, Box<dyn std::err
         let [id] = key.as_slice() else {
             continue;
         };
-        let keys = match scheme {
+        let keys = match &scheme {
             InputScheme::QuanPin => syllable(*id).map(|s| s.as_bytes().to_vec()),
-            InputScheme::ShuangPin(layout) => layout.encode(*id).map(|pair| pair.to_vec()),
+            InputScheme::DoublePinyin(layout) => layout.encode(*id).map(|pair| pair.to_vec()),
         };
         if let Some(keys) = keys {
             found.push(Part {
@@ -517,7 +519,7 @@ pub fn run(options: &Options) -> CommandResult {
     }
     let scheme = InputScheme::by_name(&options.scheme).ok_or("unknown scheme")?;
     let base = Base::open(&options.dict)?;
-    let symbols = parts(&base, scheme)?;
+    let symbols = parts(&base, &scheme)?;
     let baseline_copy = copy_tables(&options.learner)?;
     let baseline = FileLearner::open(baseline_copy.path(), LearnerConfig::default());
     if baseline.load_report() != &learning::LoadReport::default() {
@@ -566,7 +568,7 @@ pub fn run(options: &Options) -> CommandResult {
                 } else {
                     config
                 };
-                let mut state = trial(options, scheme, scenario_config)?;
+                let mut state = trial(options, &scheme, scenario_config)?;
                 if state.start != baseline_sizes {
                     return Err("trial start differs from baseline".into());
                 }
@@ -621,7 +623,7 @@ pub fn run(options: &Options) -> CommandResult {
         if options.churn_commits > RADIX.pow(5) {
             return Err("churn-commits exceeds the distinct-word range".into());
         }
-        let mut state = trial(options, scheme, config)?;
+        let mut state = trial(options, &scheme, config)?;
         let shift = (options.seed as usize) % RADIX.pow(4);
         let mut completed = 0;
         for ordinal in 0..RADIX.pow(5) {

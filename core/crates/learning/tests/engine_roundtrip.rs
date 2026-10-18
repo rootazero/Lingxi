@@ -13,12 +13,13 @@ use engine::{
 use learning::{FileLearner, LearnerConfig};
 
 fn engine_on(dir: &Path, config: LearnerConfig) -> Engine {
-    engine_on_scheme(dir, config, InputScheme::QuanPin)
+    engine_on_scheme(dir, config, &InputScheme::QuanPin)
 }
 
-fn engine_on_scheme(dir: &Path, config: LearnerConfig, scheme: InputScheme) -> Engine {
+fn engine_on_scheme(dir: &Path, config: LearnerConfig, scheme: &InputScheme) -> Engine {
     let learner = FileLearner::open(dir, config);
-    Engine::new(sample_base_with_lm(), EngineConfig::new(scheme)).with_learner(Box::new(learner))
+    Engine::new(sample_base_with_lm(), EngineConfig::new(scheme.clone()))
+        .with_learner(Box::new(learner))
 }
 
 fn type_keys(engine: &mut Engine, keys: &str) -> Frame {
@@ -73,11 +74,15 @@ fn both_schemes_reopen_a_new_word_with_the_same_user_identity() {
         (InputScheme::QuanPin, "haode"),
         (InputScheme::by_name("xiaohe").unwrap(), "hcde"),
     ] {
-        let dir = root.path().join(scheme.name());
-        let mut engine = engine_on_scheme(&dir, LearnerConfig::default(), scheme);
+        let dir = root.path().join(scheme.canonical_name().unwrap());
+        let mut engine = engine_on_scheme(&dir, LearnerConfig::default(), &scheme);
         build_haode_with_keys(&mut engine, keys);
         let frame = type_keys(&mut engine, keys);
-        assert!(offers_user_haode(&engine, &frame), "{}", scheme.name());
+        assert!(
+            offers_user_haode(&engine, &frame),
+            "{}",
+            scheme.canonical_name().unwrap()
+        );
         let index = texts(&engine, &frame)
             .iter()
             .position(|text| text == "豪的")
@@ -93,9 +98,13 @@ fn both_schemes_reopen_a_new_word_with_the_same_user_identity() {
             "{words}"
         );
 
-        let mut reopened = engine_on_scheme(&dir, LearnerConfig::default(), scheme);
+        let mut reopened = engine_on_scheme(&dir, LearnerConfig::default(), &scheme);
         let frame = type_keys(&mut reopened, keys);
-        assert!(offers_user_haode(&reopened, &frame), "{}", scheme.name());
+        assert!(
+            offers_user_haode(&reopened, &frame),
+            "{}",
+            scheme.canonical_name().unwrap()
+        );
         select_text(&mut reopened, "豪的");
         let last = reopened.last_commit().unwrap();
         assert!(is_user(last.id));
@@ -292,8 +301,8 @@ fn promoted_word_survives_persist_reopen() {
         (InputScheme::QuanPin, "haode"),
         (InputScheme::by_name("xiaohe").unwrap(), "hcde"),
     ] {
-        let dir = root.path().join(scheme.name());
-        let mut engine = engine_on_scheme(&dir, config, scheme);
+        let dir = root.path().join(scheme.canonical_name().unwrap());
+        let mut engine = engine_on_scheme(&dir, config, &scheme);
         for _ in 0..START_ROUNDS {
             engine.reset();
             build_haode_with_keys(&mut engine, keys);
@@ -309,7 +318,12 @@ fn promoted_word_survives_persist_reopen() {
         );
 
         let frame = type_keys(&mut engine, keys);
-        assert_eq!(texts(&engine, &frame)[0], "豪的", "{}", scheme.name());
+        assert_eq!(
+            texts(&engine, &frame)[0],
+            "豪的",
+            "{}",
+            scheme.canonical_name().unwrap()
+        );
         assert!(
             matches!(frame.candidates[0].text, TextRef::Static { word_id } if is_user(word_id))
         );
@@ -324,7 +338,7 @@ fn promoted_word_survives_persist_reopen() {
         let ngram = std::fs::read_to_string(dir.join("ngram.tsv")).unwrap();
         assert!(ngram.lines().any(|line| line == "<s>\t豪的\t1"), "{ngram}");
 
-        let mut reopened = engine_on_scheme(&dir, config, scheme);
+        let mut reopened = engine_on_scheme(&dir, config, &scheme);
         let frame = type_keys(&mut reopened, keys);
         assert_eq!(texts(&reopened, &frame)[0], "豪的");
         assert!(
@@ -380,8 +394,8 @@ fn maintain_preserves_promoted_identity_learning_and_last_word_in_both_schemes()
         (InputScheme::QuanPin, "haode"),
         (InputScheme::by_name("xiaohe").unwrap(), "hcde"),
     ] {
-        let dir = root.path().join(scheme.name());
-        let mut engine = engine_on_scheme(&dir, LearnerConfig::default(), scheme);
+        let dir = root.path().join(scheme.canonical_name().unwrap());
+        let mut engine = engine_on_scheme(&dir, LearnerConfig::default(), &scheme);
         build_haode_with_keys(&mut engine, keys);
         let frame = type_keys(&mut engine, keys);
         assert!(offers_user_haode(&engine, &frame), "next input sees delta");

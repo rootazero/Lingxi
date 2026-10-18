@@ -94,7 +94,7 @@ mod tests {
         // 末尾简拼：zhonghuar 的末弧含 Abbrev，没有全精确的全覆盖路径
         assert!(completed(&base, &config, b"zhonghuar").is_empty());
         // 下限调到 1：hao 以 hao 开头的更长键 好的 / 好好 / 好得
-        let mut one = config;
+        let mut one = config.clone();
         one.completion_min_syllables = 1;
         assert_eq!(completed(&base, &one, b"hao"), ["好的", "好好", "好得"]);
         one.completion_candidates = 1;

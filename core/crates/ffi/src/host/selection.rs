@@ -273,7 +273,7 @@ impl LxHostInner {
                 .filter(|s| s.kind == engine::PreeditKind::Committed)
                 .map(|s| s.text.as_str())
                 .collect(),
-            scheme: u32::from(self.engine.config().scheme.name() != "quanpin"),
+            scheme: u32::from(self.engine.config().scheme.protocol_key() != "quanpin"),
         }
     }
 

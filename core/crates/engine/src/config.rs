@@ -12,7 +12,7 @@ use crate::error::Error;
 /// `set` 接受的名字，报错时原样列出。开关项（`correction_enabled`、`fuzzy_*`）取 0 或 1。
 pub const TUNABLES: &str = "max_keys, max_candidates, max_paths_per_start, max_word_syllables, beam_width, span_candidates, abbrev_span_candidates, backoff_penalty, placeholder_score, user_unigram_floor, abbrev_penalty, partial_penalty, fuzzy_penalty, correction_penalty, completion_min_syllables, completion_candidates, correction_enabled, fuzzy_z_zh, fuzzy_c_ch, fuzzy_s_sh, fuzzy_n_l, fuzzy_f_h, fuzzy_r_l, fuzzy_an_ang, fuzzy_en_eng, fuzzy_in_ing, fuzzy_ian_iang, fuzzy_uan_uang";
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct EngineConfig {
     pub scheme: InputScheme,
     pub max_keys: usize,
@@ -183,7 +183,7 @@ mod tests {
         ] {
             let mut config = EngineConfig::default();
             for value in ["0.1", "NaN", "inf", "-inf"] {
-                let before = config;
+                let before = config.clone();
                 assert!(config.set(name, value).is_err(), "{name}={value}");
                 assert_eq!(config, before);
             }

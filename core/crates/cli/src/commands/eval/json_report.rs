@@ -92,7 +92,7 @@ fn totals(pass: &Pass) -> Value {
 
 fn engine_config(s: &Setup) -> Value {
     let c = &s.config;
-    json!({"scheme":c.scheme.name(),"max_keys":c.max_keys,"max_candidates":c.max_candidates,
+    json!({"scheme":c.scheme.protocol_key(),"max_keys":c.max_keys,"max_candidates":c.max_candidates,
         "max_paths_per_start":c.max_paths_per_start,"max_word_syllables":c.max_word_syllables,
         "beam_width":c.beam_width,"span_candidates":c.span_candidates,"abbrev_span_candidates":c.abbrev_span_candidates,
         "backoff_penalty":c.backoff_penalty,"placeholder_score":c.placeholder_score,"user_unigram_floor":c.user_unigram_floor,

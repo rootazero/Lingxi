@@ -251,10 +251,10 @@ mod tests {
         let base = sample_base_with_lm();
         let plain = EngineConfig::new(InputScheme::QuanPin);
         let cases = [
-            (plain, b"woaibeijing".as_slice(), "我爱北京", true),
-            (plain, b"woaibj".as_slice(), "我爱北京", false),
-            (plain, b"xia".as_slice(), "先", false),
-            (plain, b"iu".as_slice(), "iu", false),
+            (plain.clone(), b"woaibeijing".as_slice(), "我爱北京", true),
+            (plain.clone(), b"woaibj".as_slice(), "我爱北京", false),
+            (plain.clone(), b"xia".as_slice(), "先", false),
+            (plain.clone(), b"iu".as_slice(), "iu", false),
         ];
         for (config, keys, target, expected) in cases {
             let lattice = {
@@ -274,7 +274,7 @@ mod tests {
             assert_eq!(found.all_exact, expected, "{target} for {keys:?}");
         }
 
-        let mut fuzzy = plain;
+        let mut fuzzy = plain.clone();
         fuzzy.set("fuzzy_z_zh", "1").unwrap();
         let mut lattice = Lattice::new(Context::Start);
         lattice.rebuild(

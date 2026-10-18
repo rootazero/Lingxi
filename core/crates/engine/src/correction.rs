@@ -75,7 +75,7 @@ pub enum CorrectionError {
 #[derive(Clone, Debug)]
 pub struct PreparedCorrection {
     revision: u64,
-    scheme: &'static str,
+    scheme: String,
     user_epoch: u32,
     word_id: WordId,
     original_keys: Vec<u8>,
@@ -151,7 +151,7 @@ pub(crate) fn prepare(
     let word_id = verify_reading(engine, proposal)?;
     Ok(PreparedCorrection {
         revision: engine.revision(),
-        scheme: engine.config().scheme.name(),
+        scheme: engine.config().scheme.protocol_key().into_owned(),
         user_epoch: engine.user_epoch(),
         word_id,
         original_keys: proposal.original_keys.clone(),

@@ -192,7 +192,7 @@ fn pct(num: usize, den: usize) -> String {
 fn config_line(c: &EngineConfig) -> String {
     format!(
         "scheme {}, max_keys {}, max_candidates {}, max_paths_per_start {}, max_word_syllables {}, beam_width {}, span_candidates {}, abbrev_span_candidates {}, backoff_penalty {}, placeholder_score {}, user_unigram_floor {}, {}",
-        c.scheme.name(),
+        c.scheme.protocol_key(),
         c.max_keys,
         c.max_candidates,
         c.max_paths_per_start,

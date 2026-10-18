@@ -137,7 +137,7 @@ fn teach(
             &case.sentence,
             &case.keys,
             case.canonical.as_ref(),
-            setup.config.scheme,
+            setup.config.scheme.clone(),
         );
         let segments = outcome.segments;
         let joined = joined_word(&segments, &Lexicon::new(&base.dict, learner.user_words()));

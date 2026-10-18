@@ -87,7 +87,7 @@ impl<'a> Teacher<'a> {
                 .map(|ids| (Some(ids), TeachingCategory::Aligned))
                 .unwrap_or((None, TeachingCategory::Unmatched))
         } else {
-            let paths = self.input_paths(&pieces, typed_keys, scheme);
+            let paths = self.input_paths(&pieces, typed_keys, &scheme);
             match paths.len() {
                 1 => (paths.into_iter().next(), TeachingCategory::Aligned),
                 0 => (None, TeachingCategory::Unmatched),
@@ -164,7 +164,7 @@ impl<'a> Teacher<'a> {
         &self,
         pieces: &[Piece<'_>],
         keys: &str,
-        scheme: InputScheme,
+        scheme: &InputScheme,
     ) -> Vec<Vec<WordId>> {
         let mut states = BTreeMap::from([(0usize, vec![Vec::<WordId>::new()])]);
         for piece in pieces {
@@ -263,13 +263,17 @@ impl<'a> Teacher<'a> {
 #[path = "teaching/tests.rs"]
 mod tests;
 
-fn match_keys(keys: &str, mut offset: usize, ids: &[u16], scheme: InputScheme) -> Option<usize> {
+fn match_keys(keys: &str, mut offset: usize, ids: &[u16], scheme: &InputScheme) -> Option<usize> {
     for &id in ids {
         while keys.as_bytes().get(offset) == Some(&b'\'') {
             offset += 1;
         }
         let (q, x) = encode(&[id])?;
-        let spelling = if scheme == InputScheme::QuanPin { q } else { x };
+        let spelling = if *scheme == InputScheme::QuanPin {
+            q
+        } else {
+            x
+        };
         if !keys.get(offset..)?.starts_with(&spelling) {
             return None;
         }

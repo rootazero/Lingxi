@@ -34,7 +34,7 @@ pub fn rank(scorer: &Scorer<'_>, config: &EngineConfig, keys: &[u8], ctx: Contex
     let lexicon = scorer.lexicon();
     let mut ranked = Vec::new();
     for path in paths_from(
-        config.scheme,
+        config.scheme.clone(),
         &config.edge_options(),
         keys,
         0,

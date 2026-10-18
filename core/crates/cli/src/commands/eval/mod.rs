@@ -135,7 +135,7 @@ fn evaluate(
 ) -> Result<Pass, Box<dyn std::error::Error>> {
     let base = Base::open(&options.dict)?;
     let has_lm = base.lm.is_some();
-    let mut engine = Engine::new(base, setup.config);
+    let mut engine = Engine::new(base, setup.config.clone());
     if let Some((learner, learning)) = learner {
         engine = engine.with_learner(learner);
         engine.set_learning(learning);

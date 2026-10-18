@@ -102,7 +102,7 @@ fn each_rule_has_bidirectional_edges_in_both_schemes() {
             let encoded = XIAOHE.encode(id).unwrap();
             for (scheme, keys) in [
                 (InputScheme::QuanPin, from.as_bytes()),
-                (InputScheme::ShuangPin(&XIAOHE), encoded.as_slice()),
+                (InputScheme::by_name("xiaohe").unwrap(), encoded.as_slice()),
             ] {
                 let plain = scheme.edges_at(keys, 0, &EdgeOptions::PLAIN);
                 assert!(!plain.iter().any(|edge| edge.kind == SpellingKind::Fuzzy));
@@ -117,7 +117,7 @@ fn each_rule_has_bidirectional_edges_in_both_schemes() {
                         && usize::from(e.len) == keys.len()),
                     "{} {from}->{to} {}",
                     rule.name(),
-                    scheme.name()
+                    scheme.protocol_key()
                 );
             }
         }

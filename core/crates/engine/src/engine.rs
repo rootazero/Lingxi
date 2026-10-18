@@ -175,7 +175,11 @@ impl Engine {
             if !item.origin_matches(&self.correction_identity) {
                 return Err(CorrectionError::Binding);
             }
-            if !item.is_fresh(self.revision, self.config.scheme.name(), self.user_epoch) {
+            if !item.is_fresh(
+                self.revision,
+                self.config.scheme.protocol_key().as_ref(),
+                self.user_epoch,
+            ) {
                 return Err(CorrectionError::Stale);
             }
         }
@@ -214,7 +218,7 @@ impl Engine {
         };
         let fresh = self.corrections[index].prepared.is_fresh(
             self.revision,
-            self.config.scheme.name(),
+            self.config.scheme.protocol_key().as_ref(),
             self.user_epoch,
         );
         if !fresh {
@@ -235,9 +239,13 @@ impl Engine {
 
     /// 回收已失效的登记项（install / maintain 时调用；键入路径只推进 revision）。
     pub(crate) fn reclaim_corrections(&mut self) {
-        let (revision, scheme, epoch) = (self.revision, self.config.scheme.name(), self.user_epoch);
+        let (revision, scheme, epoch) = (
+            self.revision,
+            self.config.scheme.protocol_key().into_owned(),
+            self.user_epoch,
+        );
         self.corrections
-            .retain(|entry| entry.prepared.is_fresh(revision, scheme, epoch));
+            .retain(|entry| entry.prepared.is_fresh(revision, &scheme, epoch));
     }
 
     /// 本次合成里已上屏的段数。

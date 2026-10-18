@@ -53,7 +53,7 @@ pub fn arcs_into(
             continue;
         }
         let paths = paths_from(
-            config.scheme,
+            config.scheme.clone(),
             &config.edge_options(),
             keys,
             start,
@@ -61,7 +61,7 @@ pub fn arcs_into(
             config.max_paths_per_start,
         );
         for path in paths.into_iter().filter(|p| p.key_end() == end) {
-            let tail = is_tail_half(config.scheme, keys, &path, start);
+            let tail = is_tail_half(&config.scheme, keys, &path, start);
             let limit = span_limit(&path.spelling, config);
             for word in lexicon.lookup(&path.specs, limit) {
                 arcs.push(Arc {
@@ -107,7 +107,7 @@ pub fn span_limit(spelling: &SpellingStats, config: &EngineConfig) -> usize {
 /// 其余区间边（如 `xia`、`ha`）只有在正好结束于 `keys.len()` 时才由 `edges_at` 产出；双拼的
 /// 区间边只有末尾单键一种。`SpanPath` 不记录自己的起点，所以调用者（`arcs_into`）把它算过的
 /// `start` 传进来：`n >= 2` 时末音节起点是 `path.bounds[n - 2]`，`n == 1` 时就是 `start` 本身。
-pub fn is_tail_half(scheme: InputScheme, keys: &[u8], path: &SpanPath, start: usize) -> bool {
+pub fn is_tail_half(scheme: &InputScheme, keys: &[u8], path: &SpanPath, start: usize) -> bool {
     let Some(last) = path.specs.last() else {
         return false;
     };
@@ -115,7 +115,7 @@ pub fn is_tail_half(scheme: InputScheme, keys: &[u8], path: &SpanPath, start: us
         return false;
     }
     match scheme {
-        InputScheme::ShuangPin(_) => true,
+        InputScheme::DoublePinyin(_) => true,
         InputScheme::QuanPin => {
             let n = path.bounds.len();
             let start = if n >= 2 { path.bounds[n - 2] } else { start };

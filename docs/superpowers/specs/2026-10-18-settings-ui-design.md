@@ -127,12 +127,12 @@
 | 通用 | 在候选窗显示拼音 | 迁自 `UserDefaults` |
 | 中英文 | 中英切换键（Shift/Ctrl/CapsLock/禁用） | `InputModeSwitchKey` |
 | 中英文 | 中文标点全角/半角、英文标点全角/半角 | `PunctuationMode` 两份 |
-| AI（L2） | AI 总开关、续写开关、L2 模式（本地/云端）、纠错尾槽、响应速度 | 现有 L2 控件 |
-| AI（Cloud） | Endpoint / Model / API Key | 现有 Cloud 控件 |
+| AI（L2） | AI 总开关、续写开关、L2 模式（本地/云端）、纠错尾槽 | 现有 L2 控件 |
+| AI（Cloud） | Endpoint / Model / API Key / 响应速度 | 响应速度与 Cloud 设置共用保存入口，避免跨页保存语义不一致 |
 | 隐私与授权 | consent 状态行 + 授权/撤回（BYOK origin、fieldScope、风险提示） | 现有 consent 控件 |
 
 - **隐私与授权页**（对照宪法 §6a.9 / 2026-10-17 BYOK 修订）必须显式显示：目的主机（HTTPS origin）、精确 `fieldScope` 字符串、用途、以及「请求会关联你的第三方账户」风险；撤回许可、模型/endpoint/凭据变更立即取消旧请求。【已确认红线】
-- **交互约束**：每页改动先入「待应用」状态，提供统一「应用」或即时生效（纯 UI 项即时、引擎项点「应用」），避免逐控件各自保存。
+- **2026-10-18 实施修订**：响应速度控件归入 AI（Cloud）页，与现有 `saveCloudSettings` 共享同一持久化入口；AI（L2）页只保留 L2 路由与运行快照设置。
 - **LSUIElement 焦点**：沿用 `PreferencesWindow.canBecomeKey/canBecomeMain` 与激活策略切换逻辑（现有实现），侧栏化后不回归文本框焦点与粘贴。
 
 ## 11. 安全 / 隐私

@@ -222,7 +222,7 @@ import Testing
         }
     }
 
-    @Test func rejectsTooManyCandidatesAndContextSegments() {
+    @Test func truncatesCandidatesToRankWindowAndRejectsTooManyContextSegments() throws {
         let witness = KeyboardWitness(originalKeys: "nihap", scheme: .quanpin, selectedPrefix: "")
         let many = (0..<513).map {
             AICandidate(stable_id: UInt64($0), base_index: UInt32($0), key_span: 5,
@@ -233,9 +233,14 @@ import Testing
             snapshot: AIFullSnapshot(phonetic: "ni ha p", candidates: many, anchor: nil),
             context: AIContextRecord(segments: []),
             requestConfig: Self.requestConfig(), witness: witness)
-        #expect(throws: CloudL2CodecError.tooManyCandidates) {
-            _ = try CloudL2Codec.encodeRank(overCandidates, configuration: Self.directConfig)
-        }
+        // 云端只排序候选窗前部：超出 maxRankCandidates 的部分按前缀截断后正常编码，
+        // 不报 tooManyCandidates；截断后的候选保持 0 基序号连续。
+        let body = try CloudL2Codec.encodeRank(overCandidates, configuration: Self.directConfig)
+        let user = try Self.userJSON(from: body)
+        let sent = try #require(user["candidates"] as? [[String: Any]])
+        #expect(sent.count == CloudL2Limit.maxRankCandidates)
+        #expect(sent.count == 16)
+        #expect(sent.compactMap { $0["index"] as? Int } == Array(0..<16))
         let overContext = OwnedRankRequestV2(
             stamp: Self.stamp(), snapshot: Self.makeSnapshot(),
             context: AIContextRecord(segments: (0..<65).map {
@@ -268,16 +273,16 @@ import Testing
     }
 
     @Test func requestBodyTotalCapIsActuallyEnforced() {
-        // 每个单值都合法，但总量稳定超过 64 KiB：512 候选 × 255 字节正文（≤ maxCandidateTextUTF8=256）。
+        // 候选会被前 16 截断，无法撑爆总量；改用合法上限内的 context 堆总量：
+        // 64 段 × 682 个汉字（2046 UTF-8 字节 ≤ maxContextSegmentUTF8=2048）≈ 128 KiB > 64 KiB。
         let witness = KeyboardWitness(originalKeys: "ni", scheme: .quanpin, selectedPrefix: "")
-        let candidates = (0..<512).map {
-            AICandidate(stable_id: UInt64($0), base_index: UInt32($0), key_span: 2,
-                        kind: .word, text: String(repeating: "文", count: 85))
+        let segments = (0..<CloudL2Limit.maxContextSegments).map {
+            AIContextSegment(segment_id: UInt64($0), text: String(repeating: "文", count: 682))
         }
         let request = OwnedRankRequestV2(
             stamp: Self.stamp(),
-            snapshot: AIFullSnapshot(phonetic: "ni", candidates: candidates, anchor: nil),
-            context: AIContextRecord(segments: []),
+            snapshot: Self.makeSnapshot(phonetic: "ni"),
+            context: AIContextRecord(segments: segments),
             requestConfig: Self.requestConfig(), witness: witness)
         #expect(throws: CloudL2CodecError.bodyTooLarge) {
             _ = try CloudL2Codec.encodeRank(request, configuration: Self.directConfig)
@@ -520,15 +525,21 @@ import Testing
         }
     }
 
-    @Test func rejectsTrailingContentFenceAndUnknownField() {
+    @Test func rejectsTrailingContentAndUnknownFieldButAcceptsFencedJSON() throws {
         let base = #"{"operation":"rank","schema":1,"rank":[0,1,2]}"#
-        for content in [base + " trailing", "```json\n" + base + "\n```",
+        for content in [base + " trailing",
                         #"{"operation":"rank","schema":1,"extra":1}"#] {
             #expect(throws: (any Error).self) {
                 _ = try CloudL2Codec.decodeRank(Self.wrapOpenAI(content),
                                                     request: Self.makeRequest())
             }
         }
+        // 完整的 ```json 围栏会被 extractOpenAIContent 剥离，按合法响应正常解码。
+        let fenced = try CloudL2Codec.decodeRank(
+            Self.wrapOpenAI("```json\n" + base + "\n```"), request: Self.makeRequest())
+        #expect(fenced.rank == [100, 101, 102])
+        #expect(fenced.frozenRank == [100, 101, 102])
+        #expect(fenced.corrections.isEmpty)
     }
 
     @Test func acceptsStandardMetadataAndNullRefusalOrToolCalls() throws {

@@ -73,18 +73,61 @@ public final class InputController: IMKInputController {
         os_log(.info, log: .default, "[InputMode] Toggled to %{public}@", inputMode == .chinese ? "Chinese" : "English")
     }
     
-    /// 切换当前模式的标点模式（全角 ↔ 半角）
+    /// 切换当前模式的标点模式（全角 ↔ 半角），并落盘为持久设置。
+    ///
+    /// 只切当前输入模式对应的那一份：中文模式不动 `englishPunctuationMode`，反之亦然。
+    /// 落盘失败**不**回滚运行镜像，也不阻断按键（下一键仍按新宽度上屏）；只记错误日志。
     private func togglePunctuationMode() {
         switch inputMode {
         case .chinese:
             chinesePunctuationMode.toggle()
             os_log(.info, log: .default, "[InputMode] Chinese punctuation mode: %{public}@",
                    chinesePunctuationMode == .fullwidth ? "Fullwidth" : "Halfwidth")
+            persistPunctuationMode(chinesePunctuationMode)
         case .english:
             englishPunctuationMode.toggle()
             os_log(.info, log: .default, "[InputMode] English punctuation mode: %{public}@",
                    englishPunctuationMode == .fullwidth ? "Fullwidth" : "Halfwidth")
+            persistPunctuationMode(englishPunctuationMode)
         }
+    }
+
+    /// Ctrl+. 的持久化：把当前模式的标点宽度写回 `config.json`。
+    ///
+    /// 否则下一次 `activateServer` 的 ``refreshInputModeSettings()`` 会从磁盘回读旧值，
+    /// 把快捷键切换静默重置。只改写当前模式的一个字段，其它字段（方案/简拼/AI/Cloud）
+    /// 原样保留；写失败只记录，运行镜像保持已切换的状态。
+    private func persistPunctuationMode(_ mode: PunctuationMode) {
+        do {
+            let updated = Self.punctuationModeUpdate(
+                for: try configStore.load(),
+                inputMode: inputMode,
+                mode: mode
+            )
+            try configStore.save(updated)
+            config = updated
+        } catch {
+            os_log(.error, log: .default,
+                   "[InputMode] Failed to persist punctuation mode: %{public}@",
+                   String(describing: error))
+        }
+    }
+
+    /// 纯字段更新（不落盘）：只改当前输入模式对应的标点字段。
+    /// 抽成静态 helper 以便测试直接断言「其它字段不被覆盖」。
+    static func punctuationModeUpdate(
+        for config: LingxiConfiguration,
+        inputMode: InputMode,
+        mode: PunctuationMode
+    ) -> LingxiConfiguration {
+        var updated = config
+        switch inputMode {
+        case .chinese:
+            updated.chinesePunctuationMode = mode.rawValue
+        case .english:
+            updated.englishPunctuationMode = mode.rawValue
+        }
+        return updated
     }
     
     /// 首次创建 `RustHostBridge` 前解析输入设置。
@@ -1007,9 +1050,12 @@ public final class InputController: IMKInputController {
             return true
         }
         
-        // 英文模式：所有可打印字符直接上屏，不进 Rust 引擎
+        // 英文模式：所有可打印字符直接上屏，不进 Rust 引擎。
+        // Cmd/Ctrl/Option/Fn（含组合）一律交还应用，与 ``KeyEventNormalizer`` 的
+        // handedBackModifiers 对齐；否则英文模式会吞掉 Cmd+C / Cmd+V 等系统快捷键。
         if inputMode == .english {
-            if let characters = event.characters, !characters.isEmpty {
+            if let characters = event.characters, !characters.isEmpty,
+               event.modifierFlags.isDisjoint(with: Self.handedBackModifiers) {
                 // P4：只能走显式标点映射，禁止整串 `toHalfwidth`/`toFullwidth`——
                 // 那会把字母/数字/空格一并改宽，破坏英文输入。
                 let output = CharacterWidthConverter.punctuation(
@@ -1035,16 +1081,32 @@ public final class InputController: IMKInputController {
         // 边界：Rust 的 `char` 事件只承载单字节 ASCII（0x21-0x7E），无法表达全角标点；
         // 因此中文标点由宿主按 `chinesePunctuationMode` 转换后 `insertText`，
         // **不**把中文标点（或拼音字母）喂给 Rust 的单字节拼音接口。
-        // ASCII 字母/数字仍走原始 Rust 路径，保证拼音组成为唯一事实源。
-        // 限制条件：无组成（有组成时标点交给 Rust 走既有的提交后上屏路径）、
-        // 无 Cmd/Ctrl/Opt（已在上方或 normalizer 第 2 步交还）、
-        // 非 `[`/`]`（它们是有候选时的面板快捷键，必须留给 normalizer）。
-        if !hasComposition,
-           let characters = event.characters, !characters.isEmpty,
-           event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
-           event.keyCode != HostKeyCode.leftBracket,
-           event.keyCode != HostKeyCode.rightBracket,
-           characters.allSatisfy({ CharacterWidthConverter.isConvertiblePunctuation($0) }) {
+        // Rust 的 composition 路径也不接标点（push_key 对标点返回 Ignored），
+        // 所以**有组成时也不能**把标点原样交给 app / Rust。
+        //
+        // 有 composition 时先走与空格键相同的引擎提交路径
+        // `process(.space(...))`：选中/提交当前候选并清空 marked text，
+        // generation 随之推进，引擎组合状态与客户端 marked 内容保持一致；
+        // 只有这次提交被消费后才插入转换后的标点。若提交失败（帧级错误或
+        // generation 未推进），本键交还应用，绝不在旧组合之上直接 insertText。
+        //
+        // 边界条件：
+        // - Cmd/Ctrl/Option/Fn（含组合）交还应用（与 normalizer handedBackModifiers 对齐）；
+        // - 有候选时 `[`/`]`（keyCode 33/30）一律留给 candidate panel 快捷键：
+        //   normalizer 按 keyCode 优先映射为 collapse/expand，Shift 产生的
+        //   `{`/`}` 也不得抢走快捷键；
+        // - 无候选时 ASCII `[`/`]` 交还应用，Shift 产生的 `{`/`}` 仍按标点映射。
+        if let characters = event.characters, !characters.isEmpty,
+           Self.isChinesePunctuationKey(
+                characters: characters,
+                keyCode: event.keyCode,
+                modifiers: event.modifierFlags,
+                hasCandidates: hasCandidates
+           ) {
+            if hasComposition,
+               !process(.space(nowMs: nowMs), nowMs: nowMs, client: senderClient) {
+                return false
+            }
             let output = CharacterWidthConverter.punctuation(
                 characters,
                 mode: chinesePunctuationMode
@@ -1847,6 +1909,39 @@ public final class InputController: IMKInputController {
             cloudReady: CloudL2ConsentPolicy.authorizes(consent),
             localModelIdentity: nil
         )
+    }
+}
+
+/// 输入路径用到的宿主侧判定（标点宽度 P4）。
+extension InputController {
+    /// 与 ``KeyEventNormalizer`` 第 2 步对齐的 handedBack 修饰键集合。
+    ///
+    /// 输入控制器在 normalizer 之前就要判定标点/英文上屏，必须用同一集合，
+    /// 否则英文模式会吞掉 Cmd+C / Cmd+V、Fn+字母等系统快捷键。
+    fileprivate static let handedBackModifiers: NSEvent.ModifierFlags = [.command, .control, .option, .function]
+
+    /// 中文模式纯标点上屏路径的唯一判据。
+    ///
+    /// - 必须全部字符都是显式映射标点（字母/数字/空格不参与）；
+    /// - Cmd/Ctrl/Option/Fn（含组合）一律交给应用，不在这里吞键；
+    /// - 有候选时 `[`/`]`（keyCode 33/30）一律保留给候选面板快捷键：normalizer
+    ///   按 keyCode 优先映射 collapse/expand，Shift 产生的 `{`/`}` 也不得拦截；
+    /// - 无候选时 ASCII `[`/`]` 交还应用，Shift 产生的 `{`/`}` 仍按标点映射。
+    static func isChinesePunctuationKey(
+        characters: String,
+        keyCode: UInt16,
+        modifiers: NSEvent.ModifierFlags,
+        hasCandidates: Bool
+    ) -> Bool {
+        guard modifiers.isDisjoint(with: handedBackModifiers) else { return false }
+        if hasCandidates,
+           keyCode == HostKeyCode.leftBracket || keyCode == HostKeyCode.rightBracket {
+            return false
+        }
+        let isPanelBracket = (keyCode == HostKeyCode.leftBracket && characters == "[")
+            || (keyCode == HostKeyCode.rightBracket && characters == "]")
+        guard !isPanelBracket else { return false }
+        return characters.allSatisfy { CharacterWidthConverter.isConvertiblePunctuation($0) }
     }
 }
 

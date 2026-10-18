@@ -8,6 +8,9 @@
 // - 英文 `handle` 只按标点映射上屏，绝不对整串做 toFullwidth/toHalfwidth。
 // - 中文 `handle` 在 event 字符路径独立处理标点，不把 ASCII 字母送成全角，
 //   也不把中文标点喂给 Rust 的单字节拼音接口。
+// - 有候选时 `[`/`]`（keyCode 33/30）连同 Shift 的 `{`/`}` 都留给面板快捷键；
+//   无候选时 ASCII 括号交还应用，`{`/`}` 仍可转换。
+// - 有 composition 时先提交组合再插入标点；提交失败不得上屏标点。
 // - PunctuationMode / InputModeSwitchKey 的 rawValue、CaseIterable、displayName。
 // - config.json 临时 store roundtrip 与运行镜像刷新（不推进 L2 revision）。
 //
@@ -267,15 +270,98 @@ final class PunctuationWidthTests: XCTestCase {
         XCTAssertEqual(client.inserted, ["."])
     }
 
+    // MARK: - Panel bracket boundary
+
+    /// 有候选时 keyCode 优先：Shift 产生的 `{`/`}` 不能把 `[`/`]` 的
+    /// collapse/expand 语义抢回标点输入。
+    func testPanelBracketKeysWinOverShiftedCharactersWhenCandidatesVisible() {
+        XCTAssertFalse(InputController.isChinesePunctuationKey(
+            characters: "[", keyCode: 33, modifiers: [], hasCandidates: true
+        ))
+        XCTAssertFalse(InputController.isChinesePunctuationKey(
+            characters: "]", keyCode: 30, modifiers: [], hasCandidates: true
+        ))
+        XCTAssertFalse(InputController.isChinesePunctuationKey(
+            characters: "{", keyCode: 33, modifiers: [.shift], hasCandidates: true
+        ))
+        XCTAssertFalse(InputController.isChinesePunctuationKey(
+            characters: "}", keyCode: 30, modifiers: [.shift], hasCandidates: true
+        ))
+    }
+
+    /// 无候选时 ASCII 括号交还应用；Shift 产生的花括号仍按标点转换。
+    func testPanelBracketKeysFallBackToAppWithoutCandidates() {
+        XCTAssertFalse(InputController.isChinesePunctuationKey(
+            characters: "[", keyCode: 33, modifiers: [], hasCandidates: false
+        ))
+        XCTAssertFalse(InputController.isChinesePunctuationKey(
+            characters: "]", keyCode: 30, modifiers: [], hasCandidates: false
+        ))
+        XCTAssertTrue(InputController.isChinesePunctuationKey(
+            characters: "{", keyCode: 33, modifiers: [.shift], hasCandidates: false
+        ))
+        XCTAssertTrue(InputController.isChinesePunctuationKey(
+            characters: "}", keyCode: 30, modifiers: [.shift], hasCandidates: false
+        ))
+    }
+
+    // MARK: - Composition boundary
+
+    /// 有组成时先走 `.space` 提交，再插入转换后的标点：
+    /// 客户端只会看到「已提交的候选」+「标点」，不会在旧 marked text 上叠加标点。
+    func testChinesePunctuationCommitsCompositionBeforeInserting() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-punctuation-compose")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let client = RecordingInsertionClient()
+        let backend = ComposingPunctuationBackend()
+        let controller = makeController(store: store, client: client, backend: backend)
+        try controller.applyInputModeSettings(
+            switchKey: .shift,
+            chinesePunctuation: .fullwidth,
+            englishPunctuation: .halfwidth
+        )
+
+        // 建立 composition（marked text 镜像非空）。
+        XCTAssertTrue(controller.handle(keyEvent(characters: "n", keyCode: 45), client: client))
+        XCTAssertEqual(backend.commitCount, 0)
+
+        XCTAssertTrue(controller.handle(keyEvent(characters: ",", keyCode: 43), client: client))
+        // 先提交候选，再插入全角标点。
+        XCTAssertEqual(backend.commitCount, 1)
+        XCTAssertEqual(client.inserted, ["你", "，"])
+    }
+
+    /// 提交失败（generation 未推进）时不得上屏标点，按键交还应用。
+    func testChinesePunctuationReturnsFalseWhenCompositionCommitFails() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-punctuation-compose-fail")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let client = RecordingInsertionClient()
+        let backend = ComposingPunctuationBackend(commitSucceeds: false)
+        let controller = makeController(store: store, client: client, backend: backend)
+        try controller.applyInputModeSettings(
+            switchKey: .shift,
+            chinesePunctuation: .fullwidth,
+            englishPunctuation: .halfwidth
+        )
+
+        XCTAssertTrue(controller.handle(keyEvent(characters: "n", keyCode: 45), client: client))
+        XCTAssertFalse(controller.handle(keyEvent(characters: ",", keyCode: 43), client: client))
+        XCTAssertEqual(backend.commitCount, 1)
+        XCTAssertEqual(client.inserted, [])
+    }
+
     // MARK: - Harness
 
     private func makeController(store: LingxiConfigurationStore,
-                                client: RecordingInsertionClient) -> InputController {
+                                client: RecordingInsertionClient,
+                                backend: HostBackend = PunctuationBackend()) -> InputController {
         let bridge = RustHostBridge(
             config: HostConfig(dictPath: "/unused", learnDir: "", pageSize: 45,
                                scheme: HostConfig.schemeQuanpin),
             queue: HostExecutionContext.shared.queue,
-            backend: PunctuationBackend()
+            backend: backend
         )
         let controller = InputController(
             bridge: bridge,
@@ -287,11 +373,12 @@ final class PunctuationWidthTests: XCTestCase {
         return controller
     }
 
-    private func keyEvent(characters: String, keyCode: UInt16) -> NSEvent {
+    private func keyEvent(characters: String, keyCode: UInt16,
+                          modifiers: NSEvent.ModifierFlags = []) -> NSEvent {
         NSEvent.keyEvent(
             with: .keyDown,
             location: .zero,
-            modifierFlags: [],
+            modifierFlags: modifiers,
             timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: 0,
             context: nil,
@@ -326,6 +413,69 @@ private final class PunctuationBackend: HostBackend {
     func setJianpin(_ enabled: Bool) throws -> FrameSnapshot { frame() }
     func setLearningEnabled(_ enabled: Bool) {}
     func destroy() {}
+}
+
+/// 可组合的标点测试后端：`.char` 建立 composition，`.space` 提交候选。
+///
+/// `commitSucceeds == false` 时 `.space` 返回未推进的帧，模拟提交未被消费。
+private final class ComposingPunctuationBackend: HostBackend {
+    private var generation: UInt64 = 1
+    private var composing = false
+    private let commitSucceeds: Bool
+    private(set) var commitCount = 0
+
+    init(commitSucceeds: Bool = true) {
+        self.commitSucceeds = commitSucceeds
+    }
+
+    func frame() -> FrameSnapshot { snapshot(commit: nil) }
+
+    func process(_ event: SemanticEvent) throws -> FrameSnapshot {
+        switch event {
+        case .char:
+            generation &+= 1
+            composing = true
+            return snapshot(commit: nil)
+        case .space:
+            guard composing else { return snapshot(commit: nil) }
+            commitCount += 1
+            guard commitSucceeds else { return snapshot(commit: nil) }
+            generation &+= 1
+            composing = false
+            return snapshot(commit: "你")
+        default:
+            return snapshot(commit: nil)
+        }
+    }
+
+    func persist() throws {}
+    func maintain(nowMs: UInt64) throws -> FrameSnapshot { frame() }
+    func querySlice(expectedGeneration: UInt64, start: UInt32,
+                    limit: UInt32) throws -> CandidateSliceSnapshot {
+        CandidateSliceSnapshot(generation: generation, sessionId: 1, total: 0, actualStart: 0,
+                               items: [], hasMore: false)
+    }
+    func setView(expectedGeneration: UInt64, start: UInt32, highlight: UInt32) throws -> FrameSnapshot {
+        frame()
+    }
+    func setScheme(_ scheme: UInt32) throws -> FrameSnapshot { frame() }
+    func setJianpin(_ enabled: Bool) throws -> FrameSnapshot { frame() }
+    func setLearningEnabled(_ enabled: Bool) {}
+    func destroy() {}
+
+    private func snapshot(commit: String?) -> FrameSnapshot {
+        FrameSnapshot(
+            generation: generation,
+            sessionId: 1,
+            preedit: composing ? [PreeditSegment(text: "ni", kind: .pending)] : [],
+            candidates: [],
+            commit: commit,
+            hasMore: false,
+            truncated: false,
+            persistHint: 0,
+            error: nil
+        )
+    }
 }
 
 /// 只记录 `insertText`；不接触真实客户端。

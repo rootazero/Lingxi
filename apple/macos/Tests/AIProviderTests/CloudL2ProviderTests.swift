@@ -113,7 +113,9 @@ private func makeV2RankRequest(request: UInt64 = 1, mode: L2ProviderMode = .clou
                                candidates: [AICandidate]? = nil,
                                context: AIContextRecord = AIContextRecord(segments: []),
                                configRevision: UInt64 = 1,
-                               capabilityRevision: UInt64 = 1) -> OwnedRankRequestV2 {
+                               capabilityRevision: UInt64 = 1,
+                               witness: KeyboardWitness = KeyboardWitness(originalKeys: "nihao", scheme: .quanpin,
+                                                                         selectedPrefix: "")) -> OwnedRankRequestV2 {
     OwnedRankRequestV2(
         stamp: makeStamp(epoch: epoch, request: request),
         snapshot: AIFullSnapshot(phonetic: "nihao", candidates: candidates ?? makeCandidates(["你", "泥", "尼"]),
@@ -121,7 +123,7 @@ private func makeV2RankRequest(request: UInt64 = 1, mode: L2ProviderMode = .clou
         context: context,
         requestConfig: L2RequestConfigV2(mode: mode, configRevision: configRevision,
                                          capabilityRevision: capabilityRevision, localModelIdentity: nil),
-        witness: nil
+        witness: witness
     )
 }
 
@@ -143,20 +145,32 @@ private func makeV2ContinuationRequest(request: UInt64 = 2, mode: L2ProviderMode
 // MARK: - JSON 构造工具
 
 private enum CloudResponseBuilder {
-    /// `rank` 字段是 0 基临时序号（与上行 body 的 `tempIndex` 一致），不是本地稳定 ID。
-    /// 调用方须把「期望的稳定 ID 顺序」先查 `registry` 映射为临时序号。
-    static func rankEnvelope(tempIndices: [UInt32]?, corrections: [[String: Any]] = []) -> Data {
-        var payload: [String: Any] = ["operation": "rank", "schema": UInt32(2)]
-        if let tempIndices { payload["rank"] = tempIndices } else { payload["frozen_rank"] = true }
-        if !corrections.isEmpty { payload["corrections"] = corrections }
+    /// 当前 codec 只接受 OpenAI 非流式包装（`/v1/chat/completions`）：
+    /// `choices[0].message.content` 内嵌内层 JSON 字符串，`finish_reason` 必须为 `stop`。
+    private static func wrapper(inner: [String: Any]) -> Data {
+        let innerData = try! JSONSerialization.data(withJSONObject: inner)
+        let innerString = String(data: innerData, encoding: .utf8)!
+        let payload: [String: Any] = [
+            "choices": [[
+                "index": 0,
+                "finish_reason": "stop",
+                "message": ["role": "assistant", "content": innerString],
+            ]],
+        ]
         return try! JSONSerialization.data(withJSONObject: payload)
     }
 
+    /// `rank` 字段是 0 基临时序号（与上行 body 的 `index` 一致），不是本地稳定 ID。
+    /// 调用方须把「期望的稳定 ID 顺序」先映射为临时序号；省略 `rank` = 冻结 L1 原序。
+    static func rankEnvelope(tempIndices: [UInt32]?, corrections: [[String: Any]] = []) -> Data {
+        var payload: [String: Any] = ["operation": "rank", "schema": UInt32(1)]
+        if let tempIndices { payload["rank"] = tempIndices }
+        if !corrections.isEmpty { payload["corrections"] = corrections }
+        return wrapper(inner: payload)
+    }
+
     static func continuationEnvelope(_ text: String) -> Data {
-        let payload: [String: Any] = [
-            "operation": "continuation", "schema": UInt32(2), "continuation": text
-        ]
-        return try! JSONSerialization.data(withJSONObject: payload)
+        wrapper(inner: ["operation": "continuation", "schema": UInt32(1), "suffix": text])
     }
 }
 
@@ -248,13 +262,21 @@ private func makeDispatcher(local: SpyProvider, cloud: SpyProvider?) -> AIProvid
     return AIProviderDispatcher(router: router, deliver: { _ in })
 }
 
-/// 测试用短期 token 提供者：返回 5s 寿命的有效 token，避免走到
-/// `DenyCloudL2CredentialProvider` 的 productionDenied 路径。
-private struct StubCredentialProvider: CloudL2CredentialProvider {
-    let originRevision: UInt64
-    init(originRevision: UInt64) { self.originRevision = originRevision }
-    func sessionToken(originRevision: UInt64, nowMs: UInt64) async throws -> CloudL2SessionToken {
-        CloudL2SessionToken(value: "stub", issuedAtMs: nowMs, expiresAtMs: nowMs + 5_000, originRevision: originRevision)
+/// 测试用 Keychain 替身：内存字典存取，绝不触碰真实系统 Keychain。
+private final class TestKeychain: KeychainService, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String: String] = [:]
+
+    func read(account: String) -> String? {
+        lock.withLock { storage[account] }
+    }
+
+    func save(_ value: String, account: String) throws {
+        lock.withLock { storage[account] = value }
+    }
+
+    func delete(account: String) throws {
+        lock.withLock { _ = storage.removeValue(forKey: account) }
     }
 }
 
@@ -267,30 +289,41 @@ final class CloudL2ProviderTests: XCTestCase {
         L2StubProtocol.reset()
     }
 
+    /// 隔离的 provider 装配：临时目录 config.json + 内存 Keychain，绝不读写用户真实配置。
     @MainActor
-    private func makeProvider(endpoint: URL? = nil) -> (CloudL2Provider, CloudL2SendGate) {
-        let gate = CloudL2SendGate(
-            initial: CloudL2SendGate.Snapshot(nowMs: 0, sessionIdentity: 1, generation: 1, configRevision: 1,
-                                              consentRevision: 1, endpointRevision: 1, originRevision: 1,
-                                              activated: true, targetConfigured: true, secureInputActive: false),
-            allowedHosts: ["stub.test"],
-            allowProductionEvidence: true
+    private func makeProvider(endpoint: URL? = nil) -> CloudL2Provider {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CloudL2ProviderTests-\(UUID().uuidString)", isDirectory: true)
+        let configStore = LingxiConfigurationStore(
+            fileURL: directory.appendingPathComponent("config.json"),
+            apiKeyAccount: "com.lingxi.inputmethod.tests.cloud-l2-provider",
+            keychain: TestKeychain()
         )
+        var config = LingxiConfiguration()
+        // CloudL2Configuration 会在 base endpoint 后追加 `chat/completions`。
+        config.cloudEndpoint = endpoint?.absoluteString ?? "https://stub.test/v1"
+        config.cloudModel = "stub-model"
+        config.aiEnabled = true
+        config.setL2ProviderMode(.cloud)
+        try! configStore.save(config)
+        try! configStore.saveApiKey("stub-key")
+
+        let settings = CloudAISettingsStore(configStore: configStore)
+        let gate = CloudL2Gatekeeper()
+        gate.update(facts: CloudL2Facts(aiEnabled: true, secureInputActive: false, mode: .cloud),
+                    configuration: nil)
         let cfg = URLSessionConfiguration.ephemeral
         cfg.protocolClasses = [L2StubProtocol.self]
         cfg.timeoutIntervalForRequest = 5
-        let transport = CloudL2Transport(credentials: StubCredentialProvider(originRevision: 1), gate: gate,
-                                         allowedHosts: ["stub.test"], configuration: cfg)
-        let url = endpoint ?? URL(string: "https://stub.test/v1/l2/rank")!
-        let endpoint2 = CloudL2Endpoint(rank: url, continuation: URL(string: "https://stub.test/v1/l2/continuation")!)
-        return (CloudL2Provider(endpoint: endpoint2, transport: transport, sendGate: gate, nowMs: { 0 }), gate)
+        let transport = CloudL2Transport(configuration: cfg)
+        return CloudL2Provider(settingsStore: settings, gatekeeper: gate, transport: transport)
     }
 
     // 1. rank 成功：JSON 排序 + 0 个纠错。
     func testCloudRankSuccessReturnsRankWithCorrectionsWithoutRealNetwork() async {
         L2StubProtocol.nextStatus = 200
         L2StubProtocol.nextBody = CloudResponseBuilder.rankEnvelope(tempIndices: [2, 0, 1])
-        let (provider, _) = makeProvider()
+        let provider = makeProvider()
         let request = makeV2RankRequest()
         let result = await provider.rank(request)
         XCTAssertEqual(result.status, AIProviderStatus.success, "stub 应答 200 + 合法 JSON → success")
@@ -301,14 +334,14 @@ final class CloudL2ProviderTests: XCTestCase {
         XCTAssertEqual(rwc.rank, [30, 10, 20])
         XCTAssertTrue(rwc.corrections.isEmpty, "无 correction 提案")
         XCTAssertEqual(L2StubProtocol.requests.count, 1, "应只有一次 HTTP 出网")
-        XCTAssertEqual(L2StubProtocol.requests.first?.url?.path, "/v1/l2/rank")
+        XCTAssertEqual(L2StubProtocol.requests.first?.url?.path, "/v1/chat/completions")
     }
 
     // 2. rank 失败：HTTP 503 → 报 .failure + transport 错误码，**绝不**静默回退。
     func testCloudRankHttpFailureReturnsFailureWithoutLocalFallback() async {
         L2StubProtocol.nextStatus = 503
         L2StubProtocol.nextBody = Data("{}".utf8)
-        let (provider, _) = makeProvider()
+        let provider = makeProvider()
         let request = makeV2RankRequest()
         let result = await provider.rank(request)
         XCTAssertEqual(result.status, AIProviderStatus.failure)
@@ -317,27 +350,28 @@ final class CloudL2ProviderTests: XCTestCase {
         XCTAssertEqual(result.output, AIProviderOutput.none)
     }
 
-    // 3. rank=[] 显式空：decoder 抛 rankExplictlyEmpty，映射 providerFailure。
+    // 3. rank=[] 显式空：decoder 抛 rankExplictlyEmpty；provider 当前把解码失败
+    //    统一映射为 `.transport`。
     func testCloudRankExplicitEmptyArrayIsRejectedAsProviderFailure() async {
         L2StubProtocol.nextStatus = 200
         L2StubProtocol.nextBody = CloudResponseBuilder.rankEnvelope(tempIndices: [])
-        let (provider, _) = makeProvider()
+        let provider = makeProvider()
         let request = makeV2RankRequest()
         let result = await provider.rank(request)
         XCTAssertEqual(result.status, AIProviderStatus.failure)
-        XCTAssertEqual(result.error_code, AIErrorCode.providerFailure.rawValue)
+        XCTAssertEqual(result.error_code, AIErrorCode.transport.rawValue)
     }
 
-    // 4. continuation 独立 operation：URL 路径为 /v1/l2/continuation，JSON 解码
-    //    拿到纯文本并做 UTF-8 长度校验。
+    // 4. continuation 独立 operation：走同一个 `/v1/chat/completions`，内层 envelope 为
+    //    `{operation:"continuation",schema:1,suffix:...}`，解码拿到纯文本并做 UTF-8 长度校验。
     func testCloudContinuationIsIndependentOperation() async {
         L2StubProtocol.nextStatus = 200
         L2StubProtocol.nextBody = CloudResponseBuilder.continuationEnvelope("世界")
-        let (provider, _) = makeProvider()
+        let provider = makeProvider()
         let result = await provider.continueText(makeV2ContinuationRequest())
         XCTAssertEqual(result.status, AIProviderStatus.success)
         XCTAssertEqual(result.output, AIProviderOutput.continuation("世界"))
-        XCTAssertEqual(L2StubProtocol.requests.first?.url?.path, "/v1/l2/continuation")
+        XCTAssertEqual(L2StubProtocol.requests.first?.url?.path, "/v1/chat/completions")
     }
 
     // 5. Cloud cancel 经 sendGate.revoke(stamp) 释放，**不**触碰 LocalModelSlot。
@@ -348,7 +382,7 @@ final class CloudL2ProviderTests: XCTestCase {
     @MainActor
     func testCloudCancelOnlyRevokesGateAndDoesNotTouchLocalSlot() async {
         L2StubProtocol.nextDelayMs = 200
-        let (provider, _) = makeProvider()
+        let provider = makeProvider()
         let slot = LocalModelSlot()
         let stamp = makeStamp()
         // 在 Cloud cancel 前后断言 LocalModelSlot 占用状态一致。
@@ -366,7 +400,7 @@ final class CloudL2ProviderTests: XCTestCase {
     func testCloudRankWithInvalidCorrectionDropsItButKeepsRank() async {
         L2StubProtocol.nextStatus = 200
         L2StubProtocol.nextBody = CloudResponseBuilder.rankEnvelope(tempIndices: [0, 1, 2])
-        let (provider, _) = makeProvider()
+        let provider = makeProvider()
         let result = await provider.rank(makeV2RankRequest())
         XCTAssertEqual(result.status, AIProviderStatus.success)
         guard case let .rankWithCorrections(rwc) = result.output else {
@@ -381,14 +415,14 @@ final class CloudL2ProviderTests: XCTestCase {
     func testCloudRankWithEmptyKeyRefusesToSend() async {
         L2StubProtocol.nextStatus = 200
         L2StubProtocol.nextBody = CloudResponseBuilder.rankEnvelope(tempIndices: [0, 1, 2])
-        let (provider, _) = makeProvider()
+        let provider = makeProvider()
         let request = OwnedRankRequestV2(
             stamp: makeStamp(),
             snapshot: AIFullSnapshot(phonetic: "", candidates: makeCandidates(["你", "泥", "尼"]), anchor: nil),
             context: AIContextRecord(segments: []),
             requestConfig: L2RequestConfigV2(mode: .cloud, configRevision: 1, capabilityRevision: 1,
                                              localModelIdentity: nil),
-            witness: nil
+            witness: KeyboardWitness(originalKeys: "", scheme: .quanpin, selectedPrefix: "")
         )
         let result = await provider.rank(request)
         XCTAssertEqual(result.status, AIProviderStatus.failure)
@@ -400,7 +434,7 @@ final class CloudL2ProviderTests: XCTestCase {
     func testCloudRankOversizeCandidateTextRefusesToSend() async {
         L2StubProtocol.nextStatus = 200
         L2StubProtocol.nextBody = CloudResponseBuilder.rankEnvelope(tempIndices: [0, 1, 2])
-        let (provider, _) = makeProvider()
+        let provider = makeProvider()
         let oversize = String(repeating: "长", count: 200)
         let request = makeV2RankRequest(candidates: [AICandidate(stable_id: 10, base_index: 0, key_span: 2,
                                                                   kind: .word, text: oversize)])

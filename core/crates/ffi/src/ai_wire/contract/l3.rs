@@ -3,38 +3,28 @@ use ai::l3_contract::*;
 use format::constants::*;
 
 fn correction_kind(r: &mut Reader<'_>) -> Result<CorrectionKind, WireError> {
-    match r.u32()? {
-        1 => Ok(CorrectionKind::TypoOnly),
-        _ => Err(WireError::Tag),
-    }
+    CorrectionKind::from_wire(&r.string(16)?).map_err(|_| WireError::Tag)
 }
 pub fn encode_l3_provider_request(value: &L3ProviderRequest) -> Result<Vec<u8>, WireError> {
     value.validate()?;
-    encode(L3_REQUEST, |w| {
+    encode(ContractTag::L3ProviderRequest, |w| {
         w.u32(value.schema_version)?;
-        w.u32(1)?;
+        w.string(value.correction_kind.wire_value())?;
         w.string(&value.expected_text)?;
         w.bytes(&value.expected_utf8_digest)?;
         w.u32(value.sentence_length_scalars)?;
-        w.u32(match value.provider_scope {
-            L3ProviderScope::CloudAuto => 1,
-            L3ProviderScope::ByokAuto => 2,
-        })
+        w.string(value.provider_scope.wire_value())
     })
 }
 pub fn decode_l3_provider_request(bytes: &[u8]) -> Result<L3ProviderRequest, WireError> {
-    let mut r = reader(bytes, L3_REQUEST)?;
+    let mut r = reader(bytes, ContractTag::L3ProviderRequest)?;
     let value = L3ProviderRequest {
-        schema_version: r.u32()?,
+        schema_version: schema(&mut r)?,
         correction_kind: correction_kind(&mut r)?,
         expected_text: r.string(L3_TEXT_BYTES)?,
         expected_utf8_digest: digest(&mut r)?,
         sentence_length_scalars: r.u32()?,
-        provider_scope: match r.u32()? {
-            1 => L3ProviderScope::CloudAuto,
-            2 => L3ProviderScope::ByokAuto,
-            _ => return Err(WireError::Tag),
-        },
+        provider_scope: L3ProviderScope::from_wire(&r.string(64)?).map_err(|_| WireError::Tag)?,
     };
     r.finish()?;
     value.validate()?;
@@ -42,9 +32,9 @@ pub fn decode_l3_provider_request(bytes: &[u8]) -> Result<L3ProviderRequest, Wir
 }
 pub fn encode_l3_provider_response(value: &L3ProviderResponse) -> Result<Vec<u8>, WireError> {
     value.validate_shape()?;
-    encode(L3_RESPONSE, |w| {
+    encode(ContractTag::L3ProviderResponse, |w| {
         w.u32(value.schema_version)?;
-        w.u32(1)?;
+        w.string(value.correction_kind.wire_value())?;
         w.bytes(&value.expected_utf8_digest)?;
         w.string(&value.replacement_text)?;
         w.count(value.edits.len())?;
@@ -58,8 +48,8 @@ pub fn encode_l3_provider_response(value: &L3ProviderResponse) -> Result<Vec<u8>
     })
 }
 pub fn decode_l3_provider_response(bytes: &[u8]) -> Result<L3ProviderResponse, WireError> {
-    let mut r = reader(bytes, L3_RESPONSE)?;
-    let schema_version = r.u32()?;
+    let mut r = reader(bytes, ContractTag::L3ProviderResponse)?;
+    let schema_version = schema(&mut r)?;
     let correction_kind = correction_kind(&mut r)?;
     let expected_utf8_digest = digest(&mut r)?;
     let replacement_text = r.string(L3_TEXT_BYTES)?;
@@ -82,5 +72,16 @@ pub fn decode_l3_provider_response(bytes: &[u8]) -> Result<L3ProviderResponse, W
         edits,
     };
     value.validate_shape()?;
+    Ok(value)
+}
+/// Transport shape alone cannot prove a replacement. Bind to the retained local
+/// request before constructing an L3CorrectionResult; no network range is used.
+pub fn decode_l3_provider_response_for_request(
+    bytes: &[u8],
+    request: &L3ProviderRequest,
+) -> Result<L3ProviderResponse, WireError> {
+    request.validate()?;
+    let value = decode_l3_provider_response(bytes)?;
+    value.validate_against(&request.expected_text)?;
     Ok(value)
 }

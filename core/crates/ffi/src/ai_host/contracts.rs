@@ -28,14 +28,18 @@ pub fn publish_l2(
         .register_l2_candidates(&result.replacement_candidates, &stamp)
         .map_err(|_| PublicationError::Engine)?;
     let outcome = install(&ids).and_then(|()| publish()).and_then(|()| {
-        engine
-            .publish_l2_candidates(&stamp, &ids)
-            .map_err(|_| PublicationError::Engine)
+        if ids.is_empty() {
+            Ok(())
+        } else {
+            engine
+                .publish_l2_candidates(&stamp, &ids)
+                .map_err(|_| PublicationError::Engine)
+        }
     });
     if let Err(error) = outcome {
-        engine
-            .discard_l2_candidates(&stamp)
-            .map_err(|_| PublicationError::Engine)?;
+        if !ids.is_empty() {
+            let _ = engine.discard_l2_candidates(&stamp);
+        }
         return Err(error);
     }
     Ok(ids)

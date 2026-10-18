@@ -65,10 +65,10 @@ fn write_cursor(w: &mut Writer, a: &CursorAnchor) -> Result<(), WireError> {
 }
 pub fn encode_candidate_identity(value: &CandidateIdentity) -> Result<Vec<u8>, WireError> {
     value.validate()?;
-    if value.text.len() > ai::MAX_CONTEXT_BYTES {
+    if value.text.len() > format::constants::COMMIT_TEXT_BYTES {
         return Err(WireError::Capacity);
     }
-    encode(CANDIDATE_ID, |w| {
+    encode(ContractTag::CandidateIdentity, |w| {
         w.u64(value.frame_id)?;
         w.u64(value.id)?;
         write_source(
@@ -86,7 +86,7 @@ pub fn encode_candidate_identity(value: &CandidateIdentity) -> Result<Vec<u8>, W
     })
 }
 pub fn decode_candidate_identity(bytes: &[u8]) -> Result<CandidateIdentity, WireError> {
-    let mut r = reader(bytes, CANDIDATE_ID)?;
+    let mut r = reader(bytes, ContractTag::CandidateIdentity)?;
     let frame_id = r.u64()?;
     let id = r.u64()?;
     let source = match source(&mut r)? {
@@ -98,7 +98,7 @@ pub fn decode_candidate_identity(bytes: &[u8]) -> Result<CandidateIdentity, Wire
         frame_id,
         id,
         source,
-        text: r.string(ai::MAX_CONTEXT_BYTES)?,
+        text: r.string(format::constants::COMMIT_TEXT_BYTES)?,
         key_span: span(&mut r)?,
         l1_base_id: r.optional_v2(Reader::u32)?,
         l2_token_id: r.optional_v2(Reader::u64)?,
@@ -110,7 +110,7 @@ pub fn decode_candidate_identity(bytes: &[u8]) -> Result<CandidateIdentity, Wire
 }
 pub fn encode_association_identity(value: &AssociationIdentity) -> Result<Vec<u8>, WireError> {
     value.validate()?;
-    encode(ASSOCIATION_ID, |w| {
+    encode(ContractTag::AssociationIdentity, |w| {
         w.u64(value.frame_id)?;
         w.u64(value.id)?;
         write_source(w, value.source)?;
@@ -119,7 +119,7 @@ pub fn encode_association_identity(value: &AssociationIdentity) -> Result<Vec<u8
     })
 }
 pub fn decode_association_identity(bytes: &[u8]) -> Result<AssociationIdentity, WireError> {
-    let mut r = reader(bytes, ASSOCIATION_ID)?;
+    let mut r = reader(bytes, ContractTag::AssociationIdentity)?;
     let value = AssociationIdentity {
         frame_id: r.u64()?,
         id: r.u64()?,
@@ -132,7 +132,8 @@ pub fn decode_association_identity(bytes: &[u8]) -> Result<AssociationIdentity, 
     Ok(value)
 }
 pub fn encode_atomic_commit_receipt(value: &AtomicCommitReceipt) -> Result<Vec<u8>, WireError> {
-    encode(COMMIT_RECEIPT, |w| {
+    validate_receipt(value)?;
+    encode(ContractTag::CommitReceipt, |w| {
         w.u64(value.prepared_id)?;
         write_source(w, value.source)?;
         w.bytes(&value.preflight_digest)?;
@@ -147,7 +148,7 @@ pub fn encode_atomic_commit_receipt(value: &AtomicCommitReceipt) -> Result<Vec<u
     })
 }
 pub fn decode_atomic_commit_receipt(bytes: &[u8]) -> Result<AtomicCommitReceipt, WireError> {
-    let mut r = reader(bytes, COMMIT_RECEIPT)?;
+    let mut r = reader(bytes, ContractTag::CommitReceipt)?;
     let value = AtomicCommitReceipt {
         prepared_id: r.u64()?,
         source: source(&mut r)?,
@@ -166,11 +167,74 @@ pub fn decode_atomic_commit_receipt(bytes: &[u8]) -> Result<AtomicCommitReceipt,
         },
     };
     r.finish()?;
+    validate_receipt(&value)?;
     Ok(value)
+}
+/// Only successful receipts can assert committed effects. Failed host operations
+/// are errors, never a success-shaped receipt with a false flag.
+fn validate_receipt(r: &AtomicCommitReceipt) -> Result<(), WireError> {
+    if !r.host_succeeded
+        || r.prepared_id == 0
+        || r.commit_sequence == 0
+        || r.preflight_digest == [0; 32]
+        || r.committed_text_digest == [0; 32]
+        || !r.cursor_anchor.valid_for(&r.document_anchor)
+        || r.committed_utf16_range.start != r.cursor_anchor.utf16_offset
+        || r.committed_utf16_range.length().is_none_or(|n| n == 0)
+        || r.l1_segment_range.start != r.committed_utf16_range.start
+        || r.l1_segment_range.length().is_none_or(|n| n == 0)
+        || r.l1_segment_range.end > r.committed_utf16_range.end
+    {
+        return Err(ContractError::Binding.into());
+    }
+    match (r.source, r.association_segment_range) {
+        (CommitSource::Association, Some(a))
+            if a.start == r.l1_segment_range.end
+                && a.end == r.committed_utf16_range.end
+                && a.length().is_some_and(|n| n > 0) =>
+        {
+            Ok(())
+        }
+        (CommitSource::L1 | CommitSource::L2Candidate, None)
+            if r.l1_segment_range == r.committed_utf16_range =>
+        {
+            Ok(())
+        }
+        _ => Err(ContractError::Binding.into()),
+    }
+}
+/// Cross-record checks require the retained opaque Engine value, not wire ids.
+/// Sequence consumption and staleness remain Engine::confirm_commit's authority.
+pub fn decode_atomic_commit_receipt_for_prepared(
+    bytes: &[u8],
+    p: &engine::PreparedCommit,
+) -> Result<AtomicCommitReceipt, WireError> {
+    let r = decode_atomic_commit_receipt(bytes)?;
+    let start = p.cursor_anchor().utf16_offset;
+    let end = start
+        .checked_add(p.selected_text().encode_utf16().count() as u64)
+        .ok_or(WireError::Capacity)?;
+    let split = start
+        .checked_add(p.l1_utf16_length())
+        .ok_or(WireError::Capacity)?;
+    if r.prepared_id != p.id()
+        || r.source != p.source()
+        || r.preflight_digest != p.preflight_digest()
+        || r.committed_text_digest != format::ai_contract::digest(p.selected_text().as_bytes())
+        || r.document_anchor != *p.document_anchor()
+        || r.cursor_anchor != *p.cursor_anchor()
+        || r.committed_utf16_range != (Utf16Range { start, end })
+        || r.l1_segment_range != (Utf16Range { start, end: split })
+        || r.association_segment_range
+            != (p.source() == CommitSource::Association).then_some(Utf16Range { start: split, end })
+    {
+        return Err(ContractError::Binding.into());
+    }
+    Ok(r)
 }
 /// Encode-only borrowed projection. No decoder can manufacture an Engine PreparedCommit.
 pub fn encode_prepared_commit(value: &engine::PreparedCommit) -> Result<Vec<u8>, WireError> {
-    encode(PREPARED_COMMIT, |w| {
+    encode(ContractTag::PreparedCommit, |w| {
         w.u64(value.id())?;
         w.u64(value.composition_revision())?;
         w.u64(value.generation())?;

@@ -1,8 +1,8 @@
 //! New L2 protocol primitives. No Scheduler or publication policy is installed here.
 use crate::{ContextRecord, TrackBCError};
 use format::ai_contract::{
-    AssociationIdentity, ByteSpan, CandidateSource, CommitSource, Digest, L2CandidateClaim,
-    L2RegistrationStamp, ProofKind, ValidatedL2Candidate, canonical_syllable, clean_text, digest,
+    canonical_syllable, clean_text, digest, AssociationIdentity, ByteSpan, CandidateSource,
+    CommitSource, Digest, L2CandidateClaim, L2RegistrationStamp, ProofKind, ValidatedL2Candidate,
 };
 use format::constants::*;
 
@@ -348,18 +348,25 @@ impl L2ProviderResponse {
         }
         self.validate_budget()?;
         let stamp = request.registration_stamp();
-        let mut candidates = Vec::new();
-        for word in self.words.iter().take(L2_MAX_CANDIDATES) {
+        let mut pending = Vec::new();
+        for word in &self.words {
             let Some(candidate) = word.local_claim(&stamp) else {
                 continue;
             };
             if current_page.contains(&candidate.text)
-                || candidates
+                || pending
                     .iter()
-                    .any(|old: &ValidatedL2Candidate| old.text == candidate.text)
+                    .any(|old: &L2CandidateClaim| old.text == candidate.text)
             {
                 continue;
             }
+            pending.push(candidate);
+            if pending.len() == L2_MAX_CANDIDATES {
+                break;
+            }
+        }
+        let mut candidates = Vec::new();
+        for candidate in pending {
             let Some(proof) = prove_reading(&candidate, &stamp) else {
                 continue;
             };

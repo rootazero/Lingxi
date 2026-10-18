@@ -1,63 +1,67 @@
-//! Behavior-revision records: schema=1, magic=LXR1, closed tag, exact length.
-//! This namespace is deliberately disjoint from old schema1/schema2 rank/continuation.
+//! LXR1 behavior contracts, separate from legacy schema1/schema2 rank/continuation.
+//! Provider records never contain local stamps, selectable ids or host ranges.
 mod commit;
+mod dispatch;
 mod l2;
+mod l2_local;
 mod l3;
 pub use commit::*;
+pub use dispatch::*;
 pub use l2::*;
+pub use l2_local::*;
 pub use l3::*;
 
 use super::{
-    WireError,
     reader::Reader,
     writer::{self, Writer},
+    WireError,
 };
 use format::ai_contract::{ByteSpan, ContractError, Digest};
-use format::constants::{AI_CONTRACT_SCHEMA, L2_OWNED_BYTES};
-const MAGIC: u32 = 0x3152584c; // LE "LXR1"
-const STAMP: u32 = 101;
-const CANDIDATE: u32 = 102;
-const L2_RESULT: u32 = 103;
-const L2_REQUEST: u32 = 104;
-const L3_RESPONSE: u32 = 105;
-const L3_REQUEST: u32 = 106;
-const CANDIDATE_ID: u32 = 107;
-const ASSOCIATION_ID: u32 = 108;
-const COMMIT_RECEIPT: u32 = 109;
-const PREPARED_COMMIT: u32 = 110;
+use format::constants::AI_CONTRACT_SCHEMA;
 
 impl From<ContractError> for WireError {
-    fn from(_: ContractError) -> Self {
-        Self::Domain(ai::TrackBCError::Proof)
+    fn from(error: ContractError) -> Self {
+        match error {
+            ContractError::Capacity => Self::Capacity,
+            ContractError::Text => Self::Domain(ai::TrackBCError::Field),
+            ContractError::Binding => Self::Domain(ai::TrackBCError::Identity),
+            ContractError::Proof => Self::Domain(ai::TrackBCError::Proof),
+        }
     }
 }
-fn reader(bytes: &[u8], tag: u32) -> Result<Reader<'_>, WireError> {
-    if bytes.len() > L2_OWNED_BYTES {
-        return Err(WireError::Capacity);
-    }
-    let mut r = Reader::new(bytes)?;
-    if r.u32()? != MAGIC || r.u32()? != tag {
+fn reader(bytes: &[u8], tag: ContractTag) -> Result<Reader<'_>, WireError> {
+    if contract_tag(bytes)? != tag {
         return Err(WireError::Tag);
     }
+    let mut r = Reader::new(bytes)?;
+    r.u32()?; // LXR1 magic, already checked by dispatch.
+    r.u32()?; // Closed record tag, already checked by dispatch.
     Ok(r)
 }
 fn encode(
-    tag: u32,
+    tag: ContractTag,
     f: impl Fn(&mut Writer) -> Result<(), WireError>,
 ) -> Result<Vec<u8>, WireError> {
     debug_assert_eq!(AI_CONTRACT_SCHEMA, 1);
-    writer::encode(L2_OWNED_BYTES, |w| {
-        w.u32(MAGIC)?;
-        w.u32(tag)?;
+    writer::encode(tag.byte_cap(), |w| {
+        w.u32(CONTRACT_MAGIC)?;
+        w.u32(tag as u32)?;
         f(w)
     })
+}
+fn schema(r: &mut Reader<'_>) -> Result<u32, WireError> {
+    let value = r.u32()?;
+    if value != AI_CONTRACT_SCHEMA {
+        return Err(WireError::Schema);
+    }
+    Ok(value)
 }
 fn span(r: &mut Reader<'_>) -> Result<ByteSpan, WireError> {
     let span = ByteSpan {
         start: r.u64()?,
         end: r.u64()?,
     };
-    if !span.valid() {
+    if !format::ai_contract::bounded_key_span(span) {
         return Err(WireError::Domain(ai::TrackBCError::Span));
     }
     Ok(span)

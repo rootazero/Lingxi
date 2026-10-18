@@ -1,173 +1,17 @@
+//! Provider codecs only. No request/session/generation, local proof or accept token.
 use super::*;
 use ai::l2_contract::*;
-use format::ai_contract::{CandidateSource, ProofKind, ValidatedL2Candidate};
 use format::constants::*;
 
-fn mode(r: &mut Reader<'_>) -> Result<AssociationMode, WireError> {
-    match r.u32()? {
-        0 => Ok(AssociationMode::DisabledWithoutContext),
-        1 => Ok(AssociationMode::Enabled),
-        _ => Err(WireError::Tag),
-    }
+pub(super) fn mode(r: &mut Reader<'_>) -> Result<AssociationMode, WireError> {
+    AssociationMode::from_wire(&r.string(32)?).map_err(|_| WireError::Tag)
 }
-fn write_mode(w: &mut Writer, m: AssociationMode) -> Result<(), WireError> {
-    w.u32(match m {
-        AssociationMode::DisabledWithoutContext => 0,
-        AssociationMode::Enabled => 1,
-    })
-}
-fn stamp(r: &mut Reader<'_>) -> Result<L2RequestStamp, WireError> {
-    let value = L2RequestStamp {
-        schema_version: r.u32()?,
-        request_id: r.u64()?,
-        session_id: r.u64()?,
-        activation_id: r.u64()?,
-        generation: r.u64()?,
-        config_revision: r.u64()?,
-        privacy_revision: r.u64()?,
-        composition_revision: r.u64()?,
-        raw_key_digest: digest(r)?,
-        normalized_key_digest: digest(r)?,
-        remaining_key_span: span(r)?,
-        selected_prefix_digest: digest(r)?,
-        l1_revision: r.u64()?,
-        l1_candidate_digest: digest(r)?,
-        engine_instance: r.u64()?,
-        dictionary_epoch: r.u64()?,
-        scheme: r.string(16)?,
-        association_mode: mode(r)?,
-        context_revision: r.u64()?,
-    };
-    value.validate()?;
-    Ok(value)
-}
-fn write_stamp(w: &mut Writer, s: &L2RequestStamp) -> Result<(), WireError> {
-    w.u32(s.schema_version)?;
-    for n in [
-        s.request_id,
-        s.session_id,
-        s.activation_id,
-        s.generation,
-        s.config_revision,
-        s.privacy_revision,
-        s.composition_revision,
-    ] {
-        w.u64(n)?;
-    }
-    w.bytes(&s.raw_key_digest)?;
-    w.bytes(&s.normalized_key_digest)?;
-    write_span(w, s.remaining_key_span)?;
-    w.bytes(&s.selected_prefix_digest)?;
-    w.u64(s.l1_revision)?;
-    w.bytes(&s.l1_candidate_digest)?;
-    w.u64(s.engine_instance)?;
-    w.u64(s.dictionary_epoch)?;
-    w.string(&s.scheme)?;
-    write_mode(w, s.association_mode)?;
-    w.u64(s.context_revision)
-}
-fn candidate(r: &mut Reader<'_>) -> Result<ValidatedL2Candidate, WireError> {
-    let c = ValidatedL2Candidate {
-        text: r.string(L2_TEXT_BYTES)?,
-        normalized_syllables: strings(r)?,
-        key_span: span(r)?,
-        proof_digest: digest(r)?,
-        proof_kind: match r.u32()? {
-            0 => ProofKind::Exact,
-            1 => ProofKind::DeterministicNormalized,
-            _ => return Err(WireError::Tag),
-        },
-        source: match r.u32()? {
-            2 => CandidateSource::L2Candidate,
-            _ => return Err(WireError::Tag),
-        },
-    };
-    c.validate()?;
-    Ok(c)
-}
-fn write_candidate(w: &mut Writer, c: &ValidatedL2Candidate) -> Result<(), WireError> {
-    w.string(&c.text)?;
-    write_strings(w, &c.normalized_syllables)?;
-    write_span(w, c.key_span)?;
-    w.bytes(&c.proof_digest)?;
-    w.u32(match c.proof_kind {
-        ProofKind::Exact => 0,
-        ProofKind::DeterministicNormalized => 1,
-    })?;
-    w.u32(2)
-}
-pub fn encode_l2_request_stamp(s: &L2RequestStamp) -> Result<Vec<u8>, WireError> {
-    s.validate()?;
-    encode(STAMP, |w| write_stamp(w, s))
-}
-pub fn decode_l2_request_stamp(bytes: &[u8]) -> Result<L2RequestStamp, WireError> {
-    let mut r = reader(bytes, STAMP)?;
-    let s = stamp(&mut r)?;
-    r.finish()?;
-    Ok(s)
-}
-pub fn encode_l2_candidate(c: &ValidatedL2Candidate) -> Result<Vec<u8>, WireError> {
-    c.validate()?;
-    encode(CANDIDATE, |w| write_candidate(w, c))
-}
-pub fn decode_l2_candidate(bytes: &[u8]) -> Result<ValidatedL2Candidate, WireError> {
-    let mut r = reader(bytes, CANDIDATE)?;
-    let c = candidate(&mut r)?;
-    r.finish()?;
-    Ok(c)
-}
-pub fn encode_l2_result(result: &L2Result) -> Result<Vec<u8>, WireError> {
-    result.validate_against(&result.request)?;
-    encode(L2_RESULT, |w| {
-        w.u32(result.schema_version)?;
-        write_stamp(w, &result.request)?;
-        w.count(result.replacement_candidates.len())?;
-        for c in &result.replacement_candidates {
-            write_candidate(w, c)?;
-        }
-        w.count(result.associations.len())?;
-        for a in &result.associations {
-            w.string(&a.text)?;
-            w.u64(a.anchor.composition_revision)?;
-            w.bytes(&a.anchor.remaining_key_digest)?;
-            w.u64(a.anchor.context_revision)?;
-        }
-        Ok(())
-    })
-}
-pub fn decode_l2_result(bytes: &[u8]) -> Result<L2Result, WireError> {
-    let mut r = reader(bytes, L2_RESULT)?;
-    let schema_version = r.u32()?;
-    let request = stamp(&mut r)?;
-    let count = r.count(L2_MAX_CANDIDATES, 4)?;
-    let replacement_candidates = (0..count)
-        .map(|_| candidate(&mut r))
-        .collect::<Result<_, _>>()?;
-    let count = r.count(ASSOCIATION_MAX_ITEMS, 4)?;
-    let mut associations = Vec::with_capacity(count);
-    for _ in 0..count {
-        associations.push(Association {
-            text: r.string(ASSOCIATION_TEXT_BYTES)?,
-            anchor: AssociationAnchor {
-                composition_revision: r.u64()?,
-                remaining_key_digest: digest(&mut r)?,
-                context_revision: r.u64()?,
-            },
-        });
-    }
-    r.finish()?;
-    let value = L2Result {
-        schema_version,
-        request,
-        replacement_candidates,
-        associations,
-    };
-    value.validate_against(&value.request)?;
-    Ok(value)
+pub(super) fn write_mode(w: &mut Writer, m: AssociationMode) -> Result<(), WireError> {
+    w.string(m.wire_value())
 }
 pub fn encode_l2_provider_request(request: &L2ProviderRequest) -> Result<Vec<u8>, WireError> {
     request.validate()?;
-    encode(L2_REQUEST, |w| {
+    encode(ContractTag::L2ProviderRequest, |w| {
         w.u32(request.schema_version)?;
         w.string(&request.scheme)?;
         w.string(&request.normalized_pinyin)?;
@@ -186,8 +30,8 @@ pub fn encode_l2_provider_request(request: &L2ProviderRequest) -> Result<Vec<u8>
     })
 }
 pub fn decode_l2_provider_request(bytes: &[u8]) -> Result<L2ProviderRequest, WireError> {
-    let mut r = reader(bytes, L2_REQUEST)?;
-    let schema_version = r.u32()?;
+    let mut r = reader(bytes, ContractTag::L2ProviderRequest)?;
+    let schema_version = schema(&mut r)?;
     let scheme = r.string(16)?;
     let normalized_pinyin = r.string(L2_TEXT_SCALARS * (SYLLABLE_BYTES + 1))?;
     let selected_prefix = r.string(ai::MAX_CONTEXT_BYTES)?;
@@ -217,4 +61,94 @@ pub fn decode_l2_provider_request(bytes: &[u8]) -> Result<L2ProviderRequest, Wir
     };
     request.validate()?;
     Ok(request)
+}
+/// Raw strings are bounded by the response/owned budget, NOT cleaned/truncated
+/// here. AI owns per-item cleaning/drop and ordered 2/3 truncation semantics.
+/// Association anchors are local-only: AI derives them from its retained stamp.
+pub fn encode_l2_provider_response(value: &L2ProviderResponse) -> Result<Vec<u8>, WireError> {
+    raw_budget(value)?;
+    encode(ContractTag::L2ProviderResponse, |w| {
+        w.u32(AI_CONTRACT_SCHEMA)?;
+        w.count(value.words.len())?;
+        for word in &value.words {
+            w.string(&word.text)?;
+            w.string(&word.pinyin)?;
+            w.optional_v2(&word.evidence, |w, e| {
+                w.bytes(&e.raw_key_digest)?;
+                w.bytes(&e.normalized_key_digest)
+            })?;
+        }
+        w.count(value.associations.len())?;
+        for a in &value.associations {
+            w.string(&a.text)?;
+            w.string(a.kind.wire_value())?;
+        }
+        Ok(())
+    })
+}
+pub fn decode_l2_provider_response(bytes: &[u8]) -> Result<L2ProviderResponse, WireError> {
+    let mut r = reader(bytes, ContractTag::L2ProviderResponse)?;
+    schema(&mut r)?;
+    let count = r.count(
+        PROVIDER_RESPONSE_BYTES / std::mem::size_of::<L2ProviderWord>(),
+        12,
+    )?;
+    let mut words = Vec::with_capacity(count);
+    for _ in 0..count {
+        words.push(L2ProviderWord {
+            text: r.string(PROVIDER_RESPONSE_BYTES)?,
+            pinyin: r.string(PROVIDER_RESPONSE_BYTES)?,
+            evidence: r.optional_v2(|r| {
+                Ok(ProviderL2Evidence {
+                    raw_key_digest: digest(r)?,
+                    normalized_key_digest: digest(r)?,
+                })
+            })?,
+        });
+    }
+    let count = r.count(
+        PROVIDER_RESPONSE_BYTES / std::mem::size_of::<L2ProviderAssociation>(),
+        8,
+    )?;
+    let mut associations = Vec::with_capacity(count);
+    for _ in 0..count {
+        associations.push(L2ProviderAssociation {
+            text: r.string(PROVIDER_RESPONSE_BYTES)?,
+            kind: AssociationKind::from_wire(&r.string(16)?).map_err(|_| WireError::Tag)?,
+        });
+    }
+    r.finish()?;
+    let result = L2ProviderResponse {
+        words,
+        associations,
+    };
+    raw_budget(&result)?;
+    Ok(result)
+}
+fn raw_budget(value: &L2ProviderResponse) -> Result<(), WireError> {
+    let mut size = std::mem::size_of_val(value)
+        .saturating_add(
+            value
+                .words
+                .capacity()
+                .saturating_mul(std::mem::size_of::<L2ProviderWord>()),
+        )
+        .saturating_add(
+            value
+                .associations
+                .capacity()
+                .saturating_mul(std::mem::size_of::<L2ProviderAssociation>()),
+        );
+    for w in &value.words {
+        size = size
+            .saturating_add(w.text.capacity())
+            .saturating_add(w.pinyin.capacity());
+    }
+    for a in &value.associations {
+        size = size.saturating_add(a.text.capacity());
+    }
+    if size > PROVIDER_RESPONSE_BYTES {
+        return Err(WireError::Capacity);
+    }
+    Ok(())
 }

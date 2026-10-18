@@ -3,7 +3,7 @@
 use ai::l2_contract::*;
 use ai::{ContextRecord, TrackBCContextSegment};
 use engine::{Base, Engine, EngineConfig, InputScheme, KeyEvent};
-use format::ai_contract::{CommitSource, digest};
+use format::ai_contract::{digest, CommitSource};
 
 fn local_context() -> ContextRecord {
     ContextRecord {
@@ -27,16 +27,14 @@ fn engine_initial_context_epoch_zero_and_same_revision_content_binding() {
     let r = response(vec![]);
     let mut changed = local_context();
     changed.segments[0].text = "另文".into();
-    assert!(
-        r.validate_locally(&s, &s, Some(&changed), &[], |_, _| None)
-            .is_err()
-    );
+    assert!(r
+        .validate_locally(&s, &s, Some(&changed), &[], |_, _| None)
+        .is_err());
     changed = local_context();
     changed.segments[0].segment_id += 1;
-    assert!(
-        r.validate_locally(&s, &s, Some(&changed), &[], |_, _| None)
-            .is_err()
-    );
+    assert!(r
+        .validate_locally(&s, &s, Some(&changed), &[], |_, _| None)
+        .is_err());
     let out = validate(&r, &e, &s);
     assert_eq!(
         out.associations()[0].anchor.context_digest,
@@ -178,7 +176,7 @@ fn raw_claim_does_not_supply_reading_authority_or_selectable_token() {
     );
 }
 #[test]
-fn provider_limit_precedes_cleanup_and_invalid_item_does_not_poison_sibling() {
+fn cleanup_precedes_provider_limit_and_invalid_item_does_not_poison_sibling() {
     let (e, s) = setup();
     let out = validate(
         &response(vec![
@@ -195,7 +193,7 @@ fn provider_limit_precedes_cleanup_and_invalid_item_does_not_poison_sibling() {
             .iter()
             .map(|c| c.text.as_str())
             .collect::<Vec<_>>(),
-        vec!["你好"]
+        vec!["你好", "拟好"]
     );
     let out = validate(
         &response(vec![
@@ -206,9 +204,13 @@ fn provider_limit_precedes_cleanup_and_invalid_item_does_not_poison_sibling() {
         &e,
         &s,
     );
-    assert!(
-        out.as_result().replacement_candidates.is_empty(),
-        "third item cannot replace rejected first two"
+    assert_eq!(
+        out.as_result()
+            .replacement_candidates
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["拟好"]
     );
 }
 #[test]
@@ -227,12 +229,10 @@ fn dedupe_local_page_filter_and_missing_or_noncanonical_pinyin() {
         })
         .unwrap();
     assert!(out.as_result().replacement_candidates.is_empty());
-    assert!(
-        validate(&response(vec![word("你好", "")]), &e, &s)
-            .as_result()
-            .replacement_candidates
-            .is_empty()
-    );
+    assert!(validate(&response(vec![word("你好", "")]), &e, &s)
+        .as_result()
+        .replacement_candidates
+        .is_empty());
 }
 #[test]
 fn enabled_association_only_requires_bounded_context_and_keeps_distinct_identity() {
@@ -261,10 +261,9 @@ fn enabled_association_only_requires_bounded_context_and_keeps_distinct_identity
             text: "a".repeat(4097),
         }],
     };
-    assert!(
-        r.validate_locally(&s, &s, Some(&context), &[], |_, _| None)
-            .is_err()
-    );
+    assert!(r
+        .validate_locally(&s, &s, Some(&context), &[], |_, _| None)
+        .is_err());
 }
 #[test]
 fn stale_or_forged_evidence_and_locally_mismatched_proofs_are_not_trusted() {
@@ -286,10 +285,9 @@ fn stale_or_forged_evidence_and_locally_mismatched_proofs_are_not_trusted() {
     assert!(out.registration_input().0.is_empty());
     let mut current = s.clone();
     current.generation += 1;
-    assert!(
-        r.validate_locally(&s, &current, None, &[], |_, _| None)
-            .is_err()
-    );
+    assert!(r
+        .validate_locally(&s, &current, None, &[], |_, _| None)
+        .is_err());
 }
 #[test]
 fn request_zero_fields_and_owned_budgets_fail_closed() {
@@ -314,10 +312,9 @@ fn request_zero_fields_and_owned_budgets_fail_closed() {
         assert!(bad.validate().is_err());
     }
     let huge = response(vec![word(&"你".repeat(30000), "ni")]);
-    assert!(
-        huge.validate_locally(&s, &s, None, &[], |_, _| None)
-            .is_err()
-    );
+    assert!(huge
+        .validate_locally(&s, &s, None, &[], |_, _| None)
+        .is_err());
 }
 #[test]
 fn association_dedupe_is_source_scoped_and_stops_at_three() {

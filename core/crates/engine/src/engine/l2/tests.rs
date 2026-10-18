@@ -1,6 +1,6 @@
 //! Inspect physical cleanup as well as the public stale-selection gate.
 use super::*;
-use crate::{KeyEvent, testkit::correction_engine};
+use crate::{testkit::correction_engine, KeyEvent};
 
 fn registered() -> (Engine, L2RegistrationStamp, u64) {
     let mut engine = correction_engine("quanpin");
@@ -8,15 +8,17 @@ fn registered() -> (Engine, L2RegistrationStamp, u64) {
         engine.handle(KeyEvent::Char(*key));
     }
     let stamp = engine.l2_registration_stamp();
-    let mut candidate = ValidatedL2Candidate {
+    let mut claim = format::ai_contract::L2CandidateClaim {
         text: "你好".into(),
         normalized_syllables: vec!["ni".into(), "hao".into()],
         key_span: stamp.remaining_key_span,
         proof_digest: [0; 32],
-        proof_kind: ProofKind::Exact,
+        proof_kind: format::ai_contract::ProofKind::Exact,
         source: format::ai_contract::CandidateSource::L2Candidate,
     };
-    candidate.proof_digest = candidate.digest_for(&stamp);
+    claim.proof_digest = claim.digest_for(&stamp);
+    let proof = engine.prove_l2_candidate(&claim, &stamp).unwrap();
+    let candidate = format::ValidatedL2Candidate::from_local_proof(claim, &stamp, &proof).unwrap();
     let ids = engine.register_l2_candidates(&[candidate], &stamp).unwrap();
     engine.publish_l2_candidates(&stamp, &ids).unwrap();
     (engine, stamp, ids[0])

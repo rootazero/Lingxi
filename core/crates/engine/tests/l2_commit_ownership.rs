@@ -1,10 +1,12 @@
 //! Task 1 ownership regressions: real reading proof, publication and receipt effects.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use engine::testkit::{FakeLearner, LearnLog, user_dictionary};
+use engine::testkit::{user_dictionary, FakeLearner, LearnLog};
 use engine::{
     Base, CommitError, Engine, EngineConfig, InputScheme, KeyEvent, PreparedCommit, SegmentSource,
 };
-use format::ai_contract::{AssociationIdentity, CandidateSource, CommitSource, ProofKind, digest};
+use format::ai_contract::{
+    digest, AssociationIdentity, CandidateSource, CommitSource, L2CandidateClaim, ProofKind,
+};
 use format::commit_contract::{AtomicCommitReceipt, CursorAnchor, DocumentAnchor, Utf16Range};
 use format::{L2RegistrationStamp, ValidatedL2Candidate};
 
@@ -49,8 +51,8 @@ fn type_keys(engine: &mut Engine, keys: &[u8]) {
         engine.handle(KeyEvent::Char(key));
     }
 }
-fn candidate(text: &str, stamp: &L2RegistrationStamp) -> ValidatedL2Candidate {
-    let mut c = ValidatedL2Candidate {
+fn candidate(text: &str, stamp: &L2RegistrationStamp) -> L2CandidateClaim {
+    let mut claim = L2CandidateClaim {
         text: text.into(),
         normalized_syllables: vec!["ni".into(), "hao".into()],
         key_span: stamp.remaining_key_span,
@@ -58,12 +60,17 @@ fn candidate(text: &str, stamp: &L2RegistrationStamp) -> ValidatedL2Candidate {
         proof_kind: ProofKind::Exact,
         source: CandidateSource::L2Candidate,
     };
-    c.proof_digest = c.digest_for(stamp);
-    c
+    claim.proof_digest = claim.digest_for(stamp);
+    claim
+}
+fn validated(engine: &Engine, text: &str, stamp: &L2RegistrationStamp) -> ValidatedL2Candidate {
+    let claim = candidate(text, stamp);
+    let proof = engine.prove_l2_candidate(&claim, stamp).unwrap();
+    ValidatedL2Candidate::from_local_proof(claim, stamp, &proof).unwrap()
 }
 fn register(engine: &mut Engine, texts: &[&str]) -> (L2RegistrationStamp, Vec<u64>) {
     let stamp = engine.l2_registration_stamp();
-    let candidates: Vec<_> = texts.iter().map(|t| candidate(t, &stamp)).collect();
+    let candidates: Vec<_> = texts.iter().map(|t| validated(engine, t, &stamp)).collect();
     let ids = engine.register_l2_candidates(&candidates, &stamp).unwrap();
     (stamp, ids)
 }
@@ -112,21 +119,20 @@ fn registration_replaces_subset_atomically_and_never_selects_removed_token() {
     e.publish_l2_candidates(&stamp, &ids).unwrap();
     let removed_prepared = e.preview_l2_candidate(ids[1]).unwrap();
     let again = e
-        .register_l2_candidates(&[candidate("你好", &stamp)], &stamp)
+        .register_l2_candidates(&[validated(&e, "你好", &stamp)], &stamp)
         .unwrap();
     assert_eq!(again, vec![ids[0]], "retained identity is idempotent");
     assert!(e.preview_l2_candidate(ids[1]).is_err());
-    assert!(
-        e.confirm_commit(removed_prepared.clone(), receipt(&removed_prepared, 1))
-            .is_err()
-    );
+    assert!(e
+        .confirm_commit(removed_prepared.clone(), receipt(&removed_prepared, 1))
+        .is_err());
     assert!(log.commits().is_empty());
     e.publish_l2_candidates(&stamp, &again).unwrap();
     assert!(e.preview_l2_candidate(ids[0]).is_ok());
     let mut invalid = candidate("你好", &stamp);
-    invalid.normalized_syllables = vec!["hao".into(), "ni".into()];
+    invalid.source = CandidateSource::L1;
     invalid.proof_digest = invalid.digest_for(&stamp);
-    assert!(e.register_l2_candidates(&[invalid], &stamp).is_err());
+    assert!(invalid.validate().is_err());
     assert!(
         e.preview_l2_candidate(ids[0]).is_ok(),
         "failed validation leaves current batch intact"
@@ -170,20 +176,16 @@ fn edits_and_scheme_change_reject_even_a_numerically_similar_registration() {
     e.handle(KeyEvent::Char(b'o'));
     assert_eq!(e.keys(), b"nihao");
     assert!(e.preview_l2_candidate(ids[0]).is_err());
-    assert!(
-        e.register_l2_candidates(&[candidate("你好", &stamp)], &stamp)
-            .is_err()
-    );
+    let stale_claim = candidate("你好", &stamp);
+    assert!(e.prove_l2_candidate(&stale_claim, &stamp).is_err());
     let (stamp, ids) = register(&mut e, &["你好"]);
     e.publish_l2_candidates(&stamp, &ids).unwrap();
     e.set_scheme(InputScheme::by_name("xiaohe").unwrap());
     assert!(e.preview_l2_candidate(ids[0]).is_err());
     let mut current = e.l2_registration_stamp();
     current.dictionary_epoch += 1;
-    assert!(
-        e.register_l2_candidates(&[candidate("你好", &current)], &current)
-            .is_err()
-    );
+    let stale_claim = candidate("你好", &current);
+    assert!(e.prove_l2_candidate(&stale_claim, &current).is_err());
 }
 
 #[test]
@@ -236,19 +238,23 @@ fn key_fingerprints_distinguish_raw_audit_from_canonical_key_binding() {
 
 #[test]
 fn local_reading_and_source_cannot_be_forged_by_provider_shape_validation() {
-    let (mut e, log) = setup(b"nihao");
+    let (e, log) = setup(b"nihao");
     let s = e.l2_registration_stamp();
     for mut c in [candidate("好你", &s), candidate("你好", &s)] {
         if c.text == "你好" {
             c.source = CandidateSource::L1;
         }
         c.proof_digest = c.digest_for(&s);
-        assert!(e.register_l2_candidates(&[c], &s).is_err());
+        if c.source == CandidateSource::L1 {
+            assert!(c.validate().is_err());
+        } else {
+            assert!(e.prove_l2_candidate(&c, &s).is_err());
+        }
     }
     let mut c = candidate("你好", &s);
-    c.normalized_syllables[0] = "abc".into();
+    c.normalized_syllables[0] = "ni1".into();
     c.proof_digest = c.digest_for(&s);
-    assert!(e.register_l2_candidates(&[c], &s).is_err());
+    assert!(c.validate().is_err());
     assert!(log.commits().is_empty());
 }
 
@@ -261,12 +267,10 @@ fn raw_l1_fallback_remains_usable_without_fabricating_pinyin() {
     e.confirm_commit(p.clone(), receipt(&p, 1)).unwrap();
     let commits = log.commits();
     assert_eq!(commits.len(), 1);
-    assert!(
-        commits[0]
-            .segments
-            .iter()
-            .all(|s| s.source == SegmentSource::Raw && s.syllables.is_empty())
-    );
+    assert!(commits[0]
+        .segments
+        .iter()
+        .all(|s| s.source == SegmentSource::Raw && s.syllables.is_empty()));
 }
 
 #[test]
@@ -422,10 +426,9 @@ fn changed_target_and_foreign_prepared_have_no_confirmation_side_effects() {
     let (mut e, log) = setup(b"nihao");
     let (other, _) = setup(b"nihao");
     let foreign = default(&other);
-    assert!(
-        e.confirm_commit(foreign.clone(), receipt(&foreign, 1))
-            .is_err()
-    );
+    assert!(e
+        .confirm_commit(foreign.clone(), receipt(&foreign, 1))
+        .is_err());
     let p = default(&e);
     e.set_l2_context_revision(1);
     let before = e.l2_registration_stamp();

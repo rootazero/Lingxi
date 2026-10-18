@@ -5,6 +5,8 @@
 > **文档性质：面向后续实现者的行为契约，不是实现代码**
 > **批准记录：用户已确认本文行为与安全边界；实现必须遵守本文，并在冲突时先修订本文。**
 
+> **2026-10-18 非行为性执行同步修订（Task 0）**：本次只把 §16 的历史文档覆盖/失效清单与已插入的文档声明对齐，不改变 L1/L2/L3 行为、安全边界、接口契约或验收条件。
+
 ## 0. 读取方式与修订范围
 
 本文定义 Lingxi 键盘输入路径中 L1、L2、L3 的用户可见行为、状态、输入输出边界、身份、学习、隐私和验收条件。本文是本次行为修订的唯一产品契约；旧规范的同步、覆盖和失效清单见第 16 节，实施计划必须先完成相应文档同步再宣称迁移完成。
@@ -1019,6 +1021,17 @@ ai_response_speed: "fast" | "balanced" | "deep"  // 默认 fast
 | `docs/superpowers/specs/2026-09-23-direction-revision-design.md` | 其中与旧 AI 方向、重排、独立续写或手动 L3 触发有关的产品决策整体由本文覆盖 | 与本文不冲突的产品边界、隐私和输入法职责记录 |
 | `docs/superpowers/plans/2026-10-15-cloud-l2-correction-candidates.md` | **整体标记为历史旧计划，不得执行**：其中的 rank/reorder、独立 Continuation 和旧纠错候选步骤由本文替换 | 仅保留任务拆解格式经验，不保留任何实现顺序或接口事实 |
 | `docs/superpowers/specs/2026-10-17-rust-cloud-l2-design.md`（文件存在） | **整体标记失效，不得实施**：其中把网络、Provider、worker/thread、tokio/reqwest、缓存或 API key 放进 Rust 的架构违反根宪法和本文职责边界；其 L2 rank/continuation 类型也不再是本产品契约 | 仅可把其中与 Provider 输出有界性、错误分类或迁移风险相容的观察作为历史背景，不能作为架构依据 |
+
+| `Lingxi_Architecture_Notes.md` | 三层/三轨中的 L2 重排、独立 Continuation、L3 仅显式触发语义由本文覆盖 | Rust/Swift 边界、隐私和输入法职责中不冲突的部分 |
+| `docs/decisions/2026-10-12-macos-track-bc-design-approval.md` | 旧 Track B/C 批准中的本地重排、独立 Continuation、手动 Track C 行为由本文覆盖 | 历史批准记录及不冲突的权限、事务和 Scheduler 边界 |
+| `docs/decisions/2026-10-14-track-b-integrity-hardening.md` | 旧候选排序和独立生成式续写语义由本文覆盖 | latest-wins、失败回退、资源上限和安全审计事实 |
+| `docs/superpowers/plans/2026-10-04-ai-implementation.md` | 历史实现计划中的 Continuation、旧 rank/reorder 和旧 L3 手动步骤不得执行 | 仅保留历史任务组织和不冲突的 Rust/Scheduler 参考 |
+| `docs/superpowers/plans/2026-10-06-ai-engine-integration.md` | 旧 AI 接线中的重排/Continuation 步骤不得执行 | 不冲突的 Engine/FFI 分层和测试经验 |
+| `docs/superpowers/plans/2026-10-12-macos-cloud-ai-preview-prototype.md` | 原型中的旧预览/续写产品语义不得作为当前行为 | 可复用的 mock/诊断设施 |
+| `docs/superpowers/plans/2026-10-12-macos-track-bc-ai.md` | 旧 Track B/C 重排、独立 Continuation 和手动 L3 步骤不得执行 | 不冲突的任务组织和边界记录 |
+| `docs/superpowers/plans/2026-10-14-fm-continuation-diagnostics.md` | 旧独立 Continuation 诊断路径不得作为当前 UI 契约 | provider 可观测性和失败分类经验 |
+| `docs/superpowers/plans/2026-10-14-fm-continuation-quality.md` | 旧独立 Continuation/重排步骤不得执行 | 输出清洁、质量指标和失败回退经验 |
+| `docs/superpowers/plans/2026-10-17-cloud-l2-direct-byok.md` | 旧 L2 重排/续写步骤不得执行；BYOK scope 按本文重新核验 | 不冲突的 Keychain、fieldScope 和 save-before-publish 约束 |
 
 同步时必须保留旧文档的历史身份和修订记录，不得把“标记失效”改写成旧文档从未存在。任何实施计划若与本文冲突，必须先修订并重新批准本文或明确的后续 spec。
 

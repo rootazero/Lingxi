@@ -1,5 +1,7 @@
 # 灵犀 (Lingxi) 中文输入法架构笔记
 
+> **〔2026-10-18 覆盖声明（Task 0 文档同步）〕** 本笔记保留历史架构背景；其中 L2 重排/独立 Continuation 与 L3 仅显式触发的旧三层语义已被 `docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md` 覆盖。当前实现以该 spec 为准；不冲突的 Rust/Swift 边界、隐私和输入法职责继续有效。
+
 2026-09-23 修订 §一、§二、§三、§四、§五，依据 `docs/superpowers/specs/2026-09-23-direction-revision-design.md`；铁律以 `CLAUDE.md` 为准，本文是展开说明。
 
 2026-10-06 修订（单仓库迁移）：当前整体私有、未来整体公开；Rust workspace 在 `core/`，内部 crate 采用短名，平台目录不再是公开边界。
@@ -29,8 +31,8 @@ Swift 掌握平台，Rust 掌握语言引擎与 AI 编排运行时；两者之�
 
 ## 四、 AI 编排与隐私合规架构
 AI 不取代输入引擎，而是编排输入引擎；Rust 编排、Swift 传输。
-*   **三层**：L1 确定性输入引擎（Rust，永不依赖 AI）；L2 本地预测 AI（重排与续写，落点 `SentenceScorer` 与 `Continuation`，失败即弃）；L3 生成式 AI / Agent（用户显式意图：改写、纠错、翻译、回复、语音精炼、Agent）。
-*   **三轨**：Track A 实时（同步本地，AI 永不进入）；Track B 预测（异步几十到几百毫秒，结果带 generation，过期即弃）；Track C 生成（显式触发，允许秒级）。`ai` 的 Scheduler 是唯一调度点，负责 debounce、取消、优先级与模型路由。
+*   **三层**：L1 确定性输入引擎（Rust，永不依赖 AI）；L2 只在当前拼音和有界上屏上下文证明通过后，把准确词汇放入首行尾槽并在候选区上方提供独立联想；L3 在 macOS 句界后对 Lingxi 自产句执行严格错别字替换，iOS 键盘扩展 v1 关闭 L3 自动纠错。
+*   **三轨**：Track A 实时（同步本地，AI 永不进入）；Track B 候选/联想预测（异步，结果带 generation，过期即弃）；Track C 句界后自动纠错（独立 correction generation 和自产句 proof）。`ai` 的 Scheduler 是唯一调度点，负责 debounce、取消、预算与模型路由。
 *   **Intent Bus**：键盘、语音、剪贴板三个输入源统一为 Intent，路由到 Text Entry / Rewrite / Action；AI 功能不做成按钮集合。纠错与改写只经 Edit Transaction 回退本输入法产生的文本段，不 diff 整篇文档。
 *   **Provider 抽象**：业务层只认 `LanguageModelProvider` / `SpeechProvider`；Apple Foundation Models、Core ML、云端 LLM 都是 Swift 侧的实现，经 FFI 回调进 Rust；不锁定任何模型版本。
 *   **零弹窗上下文回复**：利用 `UIPasteboard.general.hasStrings` 仅嗅探剪贴板状态，不读取内容，从而避免触发系统警告。UI 呈现微小的「帮我回复」提示，诱导用户主动点击（iOS 16+ 采用 `UIPasteControl` 按钮实现无弹窗安全读取）。

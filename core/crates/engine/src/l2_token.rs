@@ -1,5 +1,5 @@
 //! Engine-only registry. AI and FFI carry opaque ids, never a token schema.
-use format::{L2RegistrationStamp, RawL2Candidate};
+use format::{L2RegistrationStamp, ValidatedL2Candidate};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -18,11 +18,11 @@ pub enum L2TokenError {
 
 /// Locally validated full token. Only Engine registration constructs this record
 /// after proving the raw claim against the current scheme, keys and local lexicon.
-/// RawL2Candidate (including its legacy alias) alone is never selection authority.
+/// Even a ValidatedL2Candidate alone is never selection authority.
 pub(crate) struct RegisteredL2 {
     pub id: u64,
     pub stamp: L2RegistrationStamp,
-    pub candidate: RawL2Candidate,
+    pub candidate: ValidatedL2Candidate,
     pub syllables: Vec<u16>,
     pub published: bool,
 }

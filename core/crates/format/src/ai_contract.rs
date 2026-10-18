@@ -47,7 +47,14 @@ pub struct L2RegistrationStamp {
 }
 impl L2RegistrationStamp {
     pub fn validate(&self) -> Result<(), ContractError> {
-        if self.engine_instance == 0
+        // Dictionary/context are epochs: zero is the Engine's initial epoch,
+        // not a missing identity. They must still match the current local proof.
+        if [
+            self.engine_instance,
+            self.composition_revision,
+            self.generation,
+        ]
+        .contains(&0)
             || !bounded_key_span(self.remaining_key_span)
             || self.raw_key_digest == [0; 32]
             || self.normalized_key_digest == [0; 32]
@@ -59,10 +66,21 @@ impl L2RegistrationStamp {
     }
 }
 
-/// Untrusted candidate evidence claim, including when decoded from provider/FFI.
-/// Shape validation is NOT local reading validation and grants no selection authority.
+/// Provider fields only. No local source, span or proof can be decoded here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RawL2Candidate {
+    pub text: String,
+    pub pinyin: String,
+    pub evidence: Option<ProviderL2Evidence>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderL2Evidence {
+    pub raw_key_digest: Digest,
+    pub normalized_key_digest: Digest,
+}
+/// Untrusted local claim for the Engine's read-only reading prover.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct L2CandidateClaim {
     pub text: String,
     pub normalized_syllables: Vec<Syllable>,
     pub key_span: ByteSpan,
@@ -70,10 +88,41 @@ pub struct RawL2Candidate {
     pub proof_kind: ProofKind,
     pub source: CandidateSource,
 }
-/// Compatibility name from the approved API. This alias confers no validation authority.
-/// The genuinely validated record is private to the Engine registry, never provider-returned.
-pub type ValidatedL2Candidate = RawL2Candidate;
-impl RawL2Candidate {
+/// Constructed only after checking a local ParseProof. Immutable field access
+/// preserves the registration API; no DerefMut or public struct literal exists.
+/// The proof is an equality record, not authentication: Engine registration still
+/// independently checks its current keys/lexicon before issuing selectable tokens.
+///
+/// ```compile_fail
+/// use format::ai_contract::{RawL2Candidate, ValidatedL2Candidate};
+/// let raw = RawL2Candidate { text: "你".into(), pinyin: "ni".into(), evidence: None };
+/// let forged: ValidatedL2Candidate = raw;
+/// ```
+/// ```compile_fail
+/// use format::ai_contract::ValidatedL2Candidate;
+/// fn forge(c: &mut ValidatedL2Candidate) { c.proof_digest = [1; 32]; }
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValidatedL2Candidate {
+    claim: L2CandidateClaim,
+}
+impl std::ops::Deref for ValidatedL2Candidate {
+    type Target = L2CandidateClaim;
+    fn deref(&self) -> &Self::Target {
+        &self.claim
+    }
+}
+impl ValidatedL2Candidate {
+    pub fn from_local_proof(
+        claim: L2CandidateClaim,
+        stamp: &L2RegistrationStamp,
+        proof: &crate::parse_proof::ParseProof,
+    ) -> Result<Self, ContractError> {
+        proof.validate_candidate(stamp, &claim)?;
+        Ok(Self { claim })
+    }
+}
+impl L2CandidateClaim {
     /// Structural validation is not a reading proof. Engine independently re-proves it.
     pub fn validate(&self) -> Result<(), ContractError> {
         clean_text(&self.text, L2_TEXT_SCALARS, L2_TEXT_BYTES)?;
@@ -82,6 +131,8 @@ impl RawL2Candidate {
             || self.proof_digest == [0; 32]
             || self.text.chars().count() != self.normalized_syllables.len()
             || self.source != CandidateSource::L2Candidate
+            // The normalized path is not implemented; fail closed rather than label it proven.
+            || self.proof_kind != ProofKind::Exact
             || self.normalized_syllables.is_empty()
             || self.normalized_syllables.len() > L2_TEXT_SCALARS
             || self
@@ -202,7 +253,8 @@ pub fn bounded_key_span(span: ByteSpan) -> bool {
 
 /// Canonical key fingerprint, distinct from the raw audit digest. Current Engine keys
 /// are already lowercase ASCII; preserve apostrophes because they force DAG boundaries.
-/// Domain + scheme + byte length prevents interpreting another scheme/raw digest as proof.
+/// Domain + scheme + byte length distinguishes normalized/raw equality bindings.
+/// This fingerprint is not authentication or a cryptographic reading proof.
 pub fn canonical_key_digest(scheme: &str, keys: &[u8]) -> Digest {
     let mut canonical = b"lingxi:canonical-keys:v1\0".to_vec();
     canonical.extend_from_slice(scheme.as_bytes());

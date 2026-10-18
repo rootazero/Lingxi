@@ -1,7 +1,8 @@
 //! New L2 protocol primitives. No Scheduler or publication policy is installed here.
 use crate::{ContextRecord, TrackBCError};
 use format::ai_contract::{
-    ByteSpan, Digest, L2RegistrationStamp, ValidatedL2Candidate, canonical_syllable, clean_text,
+    AssociationIdentity, ByteSpan, CandidateSource, CommitSource, Digest, L2CandidateClaim,
+    L2RegistrationStamp, ProofKind, ValidatedL2Candidate, canonical_syllable, clean_text, digest,
 };
 use format::constants::*;
 
@@ -31,6 +32,8 @@ pub struct L2RequestStamp {
     pub scheme: String,
     pub association_mode: AssociationMode,
     pub context_revision: u64,
+    /// Fingerprint of bounded context, including segment identities.
+    pub context_digest: Digest,
 }
 impl L2RequestStamp {
     pub fn validate(&self) -> Result<(), TrackBCError> {
@@ -44,6 +47,9 @@ impl L2RequestStamp {
                 self.l1_revision,
             ]
             .contains(&0)
+            || self.selected_prefix_digest == [0; 32]
+            || self.l1_candidate_digest == [0; 32]
+            || self.context_digest == [0; 32]
         {
             return Err(TrackBCError::Identity);
         }
@@ -51,6 +57,7 @@ impl L2RequestStamp {
             .validate()
             .map_err(|_| TrackBCError::Proof)
     }
+    /// Equality binding only. The receiver must validate before registration.
     pub fn registration_stamp(&self) -> L2RegistrationStamp {
         L2RegistrationStamp {
             composition_revision: self.composition_revision,
@@ -75,7 +82,10 @@ pub struct BoundedLocalCandidate {
 impl BoundedLocalCandidate {
     pub fn validate(&self) -> Result<(), TrackBCError> {
         clean_text(&self.text, L2_TEXT_SCALARS, L2_TEXT_BYTES).map_err(|_| TrackBCError::Field)?;
-        if !self.key_span.valid() || !syllables_valid(&self.normalized_syllables) {
+        if !format::ai_contract::bounded_key_span(self.key_span)
+            || self.source_digest == [0; 32]
+            || !syllables_valid(&self.normalized_syllables)
+        {
             return Err(TrackBCError::Proof);
         }
         Ok(())
@@ -95,6 +105,7 @@ pub struct L2ProviderRequest {
 impl L2ProviderRequest {
     pub fn validate(&self) -> Result<(), TrackBCError> {
         if self.schema_version != AI_CONTRACT_SCHEMA
+            || self.remaining_key_digest == [0; 32]
             || !matches!(self.scheme.as_str(), "quanpin" | "xiaohe")
             || !syllables_valid(
                 &self
@@ -106,16 +117,13 @@ impl L2ProviderRequest {
         {
             return Err(TrackBCError::Field);
         }
-        if self.selected_prefix.len() > crate::MAX_CONTEXT_BYTES
+        if self.selected_prefix.chars().any(char::is_control)
+            || self.selected_prefix.len() > crate::MAX_CONTEXT_BYTES
             || self.l1_preview.len() > L1_PREVIEW_MAX_ITEMS
         {
             return Err(TrackBCError::Budget);
         }
-        match (self.association_mode, &self.context) {
-            (AssociationMode::Enabled, Some(c)) if !c.segments.is_empty() => c.validate()?,
-            (AssociationMode::DisabledWithoutContext, None) => (),
-            _ => return Err(TrackBCError::Field),
-        }
+        validate_context(self.association_mode, self.context.as_ref())?;
         for candidate in &self.l1_preview {
             candidate.validate()?;
         }
@@ -151,6 +159,7 @@ pub struct AssociationAnchor {
     pub composition_revision: u64,
     pub remaining_key_digest: Digest,
     pub context_revision: u64,
+    pub context_digest: Digest,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Association {
@@ -163,6 +172,9 @@ impl Association {
             .map_err(|_| TrackBCError::Field)
     }
 }
+/// Compatibility/FFI carrier only. Public fields and `validate_against` check
+/// shape/equality, NOT local key/reading provenance. Use `validate_locally` on
+/// raw Provider output for new consumers; Engine independently revalidates it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct L2Result {
     pub schema_version: u32,
@@ -174,6 +186,7 @@ impl L2Result {
     /// Stale comparison uses the FULL local stamp, not only the numeric generation.
     pub fn validate_against(&self, current: &L2RequestStamp) -> Result<(), TrackBCError> {
         self.request.validate()?;
+        current.validate()?;
         if self.schema_version != AI_CONTRACT_SCHEMA || self.request != *current {
             return Err(TrackBCError::Identity);
         }
@@ -207,8 +220,9 @@ impl L2Result {
             a.validate()?;
             if self.request.association_mode != AssociationMode::Enabled
                 || a.anchor.composition_revision != stamp.composition_revision
-                || a.anchor.remaining_key_digest != stamp.raw_key_digest
+                || a.anchor.remaining_key_digest != stamp.normalized_key_digest
                 || a.anchor.context_revision != stamp.context_revision
+                || a.anchor.context_digest != self.request.context_digest
             {
                 return Err(TrackBCError::Anchor);
             }
@@ -226,6 +240,306 @@ impl L2Result {
         }
         Ok(())
     }
+}
+/// Enumerated Provider value. Unknown wire strings must be rejected by adapters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssociationKind {
+    Association,
+}
+impl AssociationKind {
+    pub fn wire_value(self) -> &'static str {
+        "association"
+    }
+    pub fn from_wire(value: &str) -> Result<Self, TrackBCError> {
+        match value {
+            "association" => Ok(Self::Association),
+            _ => Err(TrackBCError::Field),
+        }
+    }
+}
+impl AssociationMode {
+    pub fn wire_value(self) -> &'static str {
+        match self {
+            Self::DisabledWithoutContext => "disabled_without_context",
+            Self::Enabled => "enabled",
+        }
+    }
+    pub fn from_wire(value: &str) -> Result<Self, TrackBCError> {
+        match value {
+            "disabled_without_context" => Ok(Self::DisabledWithoutContext),
+            "enabled" => Ok(Self::Enabled),
+            _ => Err(TrackBCError::Field),
+        }
+    }
+}
+pub use format::ai_contract::{ProviderL2Evidence, RawL2Candidate as L2ProviderWord};
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct L2ProviderAssociation {
+    pub text: String,
+    pub kind: AssociationKind,
+}
+/// No local stamp, source, selectable token or trusted proof can arrive here.
+/// The decoder must cap HTTP accumulation at PROVIDER_RESPONSE_BYTES, reject
+/// unknown/missing fields and allocate strings only within that byte budget.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct L2ProviderResponse {
+    pub words: Vec<L2ProviderWord>,
+    pub associations: Vec<L2ProviderAssociation>,
+}
+/// A consume-once identity, not authority by itself. The future accept owner must
+/// atomically consume this tuple; clones do NOT grant another acceptance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssociationAcceptToken {
+    pub request_id: u64,
+    pub frame_id: u64,
+    pub association_id: u64,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValidatedAssociation {
+    pub kind: AssociationKind,
+    pub identity: AssociationIdentity,
+    pub anchor: AssociationAnchor,
+    pub accept_token: AssociationAcceptToken,
+}
+/// Only the local validation boundary constructs this wrapper. Its compatibility
+/// records still grant no Engine selection authority; registration re-proves them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocallyValidatedL2Result {
+    result: L2Result,
+    associations: Vec<ValidatedAssociation>,
+}
+impl LocallyValidatedL2Result {
+    pub fn as_result(&self) -> &L2Result {
+        &self.result
+    }
+    pub fn registration_input(&self) -> (&[ValidatedL2Candidate], L2RegistrationStamp) {
+        (
+            &self.result.replacement_candidates,
+            self.result.request.registration_stamp(),
+        )
+    }
+    pub fn associations(&self) -> &[ValidatedAssociation] {
+        &self.associations
+    }
+}
+impl L2ProviderResponse {
+    /// `prove_reading` MUST call the local Engine reading/key prover for this
+    /// text, not decode a Provider-supplied ParseProof. Equality fingerprints
+    /// are deliberately not authentication. `current_page` is the local L1 view.
+    pub fn validate_locally(
+        &self,
+        request: &L2RequestStamp,
+        current: &L2RequestStamp,
+        context: Option<&ContextRecord>,
+        current_page: &[String],
+        mut prove_reading: impl FnMut(
+            &L2CandidateClaim,
+            &L2RegistrationStamp,
+        ) -> Option<format::parse_proof::ParseProof>,
+    ) -> Result<LocallyValidatedL2Result, TrackBCError> {
+        request.validate()?;
+        current.validate()?;
+        if request != current {
+            return Err(TrackBCError::Identity);
+        }
+        validate_context(request.association_mode, context)?;
+        if request.context_digest != context_digest(context)? {
+            return Err(TrackBCError::Identity);
+        }
+        self.validate_budget()?;
+        let stamp = request.registration_stamp();
+        let mut candidates = Vec::new();
+        for word in self.words.iter().take(L2_MAX_CANDIDATES) {
+            let Some(candidate) = word.local_claim(&stamp) else {
+                continue;
+            };
+            if current_page.contains(&candidate.text)
+                || candidates
+                    .iter()
+                    .any(|old: &ValidatedL2Candidate| old.text == candidate.text)
+            {
+                continue;
+            }
+            let Some(proof) = prove_reading(&candidate, &stamp) else {
+                continue;
+            };
+            if let Ok(validated) = ValidatedL2Candidate::from_local_proof(candidate, &stamp, &proof)
+            {
+                candidates.push(validated);
+            }
+        }
+        let associations = self.clean_associations(request);
+        let result = L2Result {
+            schema_version: AI_CONTRACT_SCHEMA,
+            request: request.clone(),
+            replacement_candidates: candidates,
+            associations: associations
+                .iter()
+                .map(|a| Association {
+                    text: a.identity.text.clone(),
+                    anchor: a.anchor.clone(),
+                })
+                .collect(),
+        };
+        result.validate_against(current)?;
+        Ok(LocallyValidatedL2Result {
+            result,
+            associations,
+        })
+    }
+    fn validate_budget(&self) -> Result<(), TrackBCError> {
+        // Account for all decoded records, including those dropped by truncation.
+        let mut bytes = std::mem::size_of::<Self>()
+            .saturating_add(
+                self.words
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<L2ProviderWord>()),
+            )
+            .saturating_add(
+                self.associations
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<L2ProviderAssociation>()),
+            );
+        for word in &self.words {
+            bytes = bytes
+                .saturating_add(word.text.capacity())
+                .saturating_add(word.pinyin.capacity());
+        }
+        for association in &self.associations {
+            bytes = bytes.saturating_add(association.text.capacity());
+        }
+        if bytes > PROVIDER_RESPONSE_BYTES {
+            return Err(TrackBCError::Budget);
+        }
+        Ok(())
+    }
+    fn clean_associations(&self, request: &L2RequestStamp) -> Vec<ValidatedAssociation> {
+        if request.association_mode == AssociationMode::DisabledWithoutContext {
+            return Vec::new();
+        }
+        let mut out: Vec<ValidatedAssociation> = Vec::new();
+        for raw in &self.associations {
+            if raw.text.len() > ASSOCIATION_TEXT_BYTES {
+                continue;
+            }
+            let text = cleaned(&raw.text);
+            if clean_text(&text, ASSOCIATION_TEXT_SCALARS, ASSOCIATION_TEXT_BYTES).is_err()
+                || out.iter().any(|a| a.identity.text == text)
+            {
+                continue;
+            }
+            let anchor = AssociationAnchor {
+                composition_revision: request.composition_revision,
+                remaining_key_digest: request.normalized_key_digest,
+                context_revision: request.context_revision,
+                context_digest: request.context_digest,
+            };
+            let id = out.len() as u64 + 1;
+            out.push(ValidatedAssociation {
+                kind: AssociationKind::Association,
+                // Provisional request-scoped frame namespace. Publication binds
+                // the rendered frame; source is part of identity, never text alone.
+                identity: AssociationIdentity {
+                    frame_id: request.request_id,
+                    id,
+                    source: CommitSource::Association,
+                    text,
+                    anchor_digest: anchor.binding_digest(),
+                },
+                anchor,
+                accept_token: AssociationAcceptToken {
+                    request_id: request.request_id,
+                    frame_id: request.request_id,
+                    association_id: id,
+                },
+            });
+            if out.len() == ASSOCIATION_MAX_ITEMS {
+                break;
+            }
+        }
+        out
+    }
+}
+trait LocalClaim {
+    fn local_claim(&self, stamp: &L2RegistrationStamp) -> Option<L2CandidateClaim>;
+}
+impl LocalClaim for L2ProviderWord {
+    fn local_claim(&self, stamp: &L2RegistrationStamp) -> Option<L2CandidateClaim> {
+        if self.text.len() > L2_TEXT_BYTES
+            || self.pinyin.len() > L2_TEXT_SCALARS * (SYLLABLE_BYTES + 1)
+            || self.evidence.as_ref().is_some_and(|e| {
+                e.raw_key_digest != stamp.raw_key_digest
+                    || e.normalized_key_digest != stamp.normalized_key_digest
+            })
+        {
+            return None;
+        }
+        let text = cleaned(&self.text);
+        let pinyin = self.pinyin.trim();
+        let syllables: Vec<String> = pinyin.split(' ').map(str::to_owned).collect();
+        if !syllables_valid(&syllables) {
+            return None;
+        }
+        let mut candidate = L2CandidateClaim {
+            text,
+            normalized_syllables: syllables,
+            key_span: stamp.remaining_key_span,
+            proof_digest: [1; 32],
+            proof_kind: ProofKind::Exact,
+            source: CandidateSource::L2Candidate,
+        };
+        candidate.proof_digest = candidate.digest_for(stamp);
+        candidate.validate().ok()?;
+        Some(candidate)
+    }
+}
+impl AssociationAnchor {
+    /// Binding/equality fingerprint only; a host cannot mint acceptance authority.
+    pub fn binding_digest(&self) -> Digest {
+        let mut bytes = b"lingxi:association:v1".to_vec();
+        bytes.extend_from_slice(&self.composition_revision.to_le_bytes());
+        bytes.extend_from_slice(&self.remaining_key_digest);
+        bytes.extend_from_slice(&self.context_revision.to_le_bytes());
+        bytes.extend_from_slice(&self.context_digest);
+        format::ai_contract::digest(&bytes)
+    }
+}
+/// Stable bounded context binding. Numeric revision alone cannot detect a
+/// changed snapshot. Absence is a domain-separated empty-context digest.
+pub fn context_digest(context: Option<&ContextRecord>) -> Result<Digest, TrackBCError> {
+    let mut bytes = b"lingxi:l2-context:v1\0".to_vec();
+    if let Some(context) = context {
+        context.validate()?;
+        bytes.push(1);
+        for segment in &context.segments {
+            bytes.extend_from_slice(&segment.segment_id.to_le_bytes());
+            bytes.extend_from_slice(&(segment.text.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(segment.text.as_bytes());
+        }
+    } else {
+        bytes.push(0);
+    }
+    Ok(digest(&bytes))
+}
+fn validate_context(
+    mode: AssociationMode,
+    context: Option<&ContextRecord>,
+) -> Result<(), TrackBCError> {
+    match (mode, context) {
+        (AssociationMode::Enabled, Some(c))
+            if c.segments.iter().any(|s| !s.text.trim().is_empty()) =>
+        {
+            c.validate()
+        }
+        (AssociationMode::DisabledWithoutContext, None) => Ok(()),
+        _ => Err(TrackBCError::Field),
+    }
+}
+fn cleaned(text: &str) -> String {
+    text.trim()
+        .chars()
+        .filter(|c| !matches!(c, '\n' | '\r'))
+        .collect()
 }
 fn syllables_valid(syllables: &[String]) -> bool {
     !syllables.is_empty()

@@ -1,15 +1,15 @@
 //! Read-only exact parse evidence for a locally verified L2 candidate.
 use super::Engine;
 use crate::l2_token::L2TokenError;
-use format::ai_contract::ByteSpan;
+use format::ai_contract::{ByteSpan, L2CandidateClaim};
 use format::parse_proof::{ParseProof, ReadingSpan, SyllableSpan};
-use format::{L2RegistrationStamp, ValidatedL2Candidate};
+use format::L2RegistrationStamp;
 use pinyin::{EdgeOptions, SpellingKind};
 
 impl Engine {
     pub fn prove_l2_candidate(
         &self,
-        candidate: &ValidatedL2Candidate,
+        candidate: &L2CandidateClaim,
         stamp: &L2RegistrationStamp,
     ) -> Result<ParseProof, L2TokenError> {
         self.validate_l2_stamp(stamp)?;

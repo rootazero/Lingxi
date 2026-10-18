@@ -21,6 +21,32 @@ pub struct L3ProviderRequest {
     pub sentence_length_scalars: u32,
     pub provider_scope: L3ProviderScope,
 }
+impl CorrectionKind {
+    pub fn wire_value(self) -> &'static str {
+        "typo_only"
+    }
+    pub fn from_wire(value: &str) -> Result<Self, TrackBCError> {
+        match value {
+            "typo_only" => Ok(Self::TypoOnly),
+            _ => Err(TrackBCError::Field),
+        }
+    }
+}
+impl L3ProviderScope {
+    pub fn wire_value(self) -> &'static str {
+        match self {
+            Self::CloudAuto => "cloud-l3-auto-v1:produced-sentence",
+            Self::ByokAuto => "byok-l3-auto-v1:produced-sentence",
+        }
+    }
+    pub fn from_wire(value: &str) -> Result<Self, TrackBCError> {
+        match value {
+            "cloud-l3-auto-v1:produced-sentence" => Ok(Self::CloudAuto),
+            "byok-l3-auto-v1:produced-sentence" => Ok(Self::ByokAuto),
+            _ => Err(TrackBCError::Field),
+        }
+    }
+}
 impl L3ProviderRequest {
     pub fn validate(&self) -> Result<(), TrackBCError> {
         validate_sentence(&self.expected_text)?;
@@ -68,6 +94,7 @@ impl L3ProviderResponse {
     pub fn validate_shape(&self) -> Result<(), TrackBCError> {
         validate_sentence(&self.replacement_text)?;
         if self.schema_version != AI_CONTRACT_SCHEMA
+            || self.expected_utf8_digest == [0; 32]
             || self.edits.is_empty()
             || self.edits.len() > L3_MAX_EDITS
         {
@@ -75,10 +102,11 @@ impl L3ProviderResponse {
         }
         for (index, edit) in self.edits.iter().enumerate() {
             edit.validate()?;
-            if self
-                .edits
-                .get(index.wrapping_sub(1))
-                .is_some_and(|p| p.relative_utf16_end > edit.relative_utf16_start)
+            if index > 0
+                && self
+                    .edits
+                    .get(index - 1)
+                    .is_some_and(|p| p.relative_utf16_end > edit.relative_utf16_start)
             {
                 return Err(TrackBCError::Span);
             }
@@ -121,7 +149,10 @@ pub(crate) fn validate_sentence(text: &str) -> Result<(), TrackBCError> {
     if text.is_empty()
         || text.len() > L3_TEXT_BYTES
         || text.chars().count() > L3_TEXT_SCALARS
-        || text.contains('\0')
+        || text.chars().any(|c| {
+            c.is_control()
+                || matches!(c as u32, 0x200b..=0x200f | 0x2028..=0x202e | 0x2060..=0x206f | 0xfeff)
+        })
     {
         return Err(TrackBCError::Budget);
     }

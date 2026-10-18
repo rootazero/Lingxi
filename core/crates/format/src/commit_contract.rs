@@ -19,6 +19,15 @@ pub struct DocumentAnchor {
     pub target_suffix_utf8_digest: Digest,
 }
 impl DocumentAnchor {
+    /// Revisions are diagnostic only. Equality of the target binding never
+    /// authenticates a host and never includes unrelated later document edits.
+    pub fn same_target(&self, other: &Self) -> bool {
+        self.valid()
+            && other.valid()
+            && self.document_id == other.document_id
+            && self.target_prefix_utf8_digest == other.target_prefix_utf8_digest
+            && self.target_suffix_utf8_digest == other.target_suffix_utf8_digest
+    }
     pub fn valid(&self) -> bool {
         self.document_id != [0; 32]
             && self.target_prefix_utf8_digest != [0; 32]

@@ -1,6 +1,7 @@
 //! Value-only reading evidence. Constructors validate shape; Engine re-proves current keys/readings.
 use crate::ai_contract::{
-    ByteSpan, ContractError, Digest, ValidatedL2Candidate, bounded_key_span, canonical_syllable,
+    ByteSpan, ContractError, Digest, L2CandidateClaim, L2RegistrationStamp, bounded_key_span,
+    canonical_syllable,
 };
 use crate::constants::L2_TEXT_SCALARS;
 
@@ -63,7 +64,7 @@ impl ParseProof {
         {
             return Err(ContractError::Proof);
         }
-        let c = ValidatedL2Candidate {
+        let c = L2CandidateClaim {
             text: reading.text.clone(),
             normalized_syllables: reading.normalized_syllables.clone(),
             key_span: reading.key_span,
@@ -72,5 +73,33 @@ impl ParseProof {
             source: crate::ai_contract::CandidateSource::L2Candidate,
         };
         c.validate()
+    }
+
+    /// Compare locally produced reading evidence with the frozen request. This
+    /// checks bindings, not provenance: only the local Engine may supply this proof.
+    pub fn validate_candidate(
+        &self,
+        stamp: &L2RegistrationStamp,
+        candidate: &L2CandidateClaim,
+    ) -> Result<(), ContractError> {
+        self.validate()?;
+        stamp.validate()?;
+        candidate.validate()?;
+        if self.engine_instance != stamp.engine_instance
+            || self.dictionary_epoch != stamp.dictionary_epoch
+            || self.scheme != stamp.scheme
+            || self.raw_digest != stamp.raw_key_digest
+            || self.normalized_digest != stamp.normalized_key_digest
+            || self.remaining_key_span != stamp.remaining_key_span
+            || candidate.key_span != self.remaining_key_span
+            || candidate.proof_digest != candidate.digest_for(stamp)
+            || self.candidate_readings.first().is_none_or(|reading| {
+                reading.text != candidate.text
+                    || reading.normalized_syllables != candidate.normalized_syllables
+            })
+        {
+            return Err(ContractError::Binding);
+        }
+        Ok(())
     }
 }

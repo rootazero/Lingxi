@@ -1,0 +1,342 @@
+//! Provider claims are checked against a real Engine, not a mirrored validator.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+use ai::l2_contract::*;
+use ai::{ContextRecord, TrackBCContextSegment};
+use engine::{Base, Engine, EngineConfig, InputScheme, KeyEvent};
+use format::ai_contract::{CommitSource, digest};
+
+fn local_context() -> ContextRecord {
+    ContextRecord {
+        segments: vec![TrackBCContextSegment {
+            segment_id: 1,
+            text: "前文".into(),
+        }],
+    }
+}
+fn enable_associations(stamp: &mut L2RequestStamp) {
+    stamp.association_mode = AssociationMode::Enabled;
+    stamp.context_digest = context_digest(Some(&local_context())).unwrap();
+}
+
+#[test]
+fn engine_initial_context_epoch_zero_and_same_revision_content_binding() {
+    let (e, mut s) = setup();
+    assert_eq!(s.context_revision, 0);
+    s.validate().unwrap();
+    enable_associations(&mut s);
+    let r = response(vec![]);
+    let mut changed = local_context();
+    changed.segments[0].text = "另文".into();
+    assert!(
+        r.validate_locally(&s, &s, Some(&changed), &[], |_, _| None)
+            .is_err()
+    );
+    changed = local_context();
+    changed.segments[0].segment_id += 1;
+    assert!(
+        r.validate_locally(&s, &s, Some(&changed), &[], |_, _| None)
+            .is_err()
+    );
+    let out = validate(&r, &e, &s);
+    assert_eq!(
+        out.associations()[0].anchor.context_digest,
+        s.context_digest
+    );
+    let mut next = s.clone();
+    next.context_digest = context_digest(Some(&changed)).unwrap();
+    assert!(out.as_result().validate_against(&next).is_err());
+}
+
+#[test]
+fn equal_candidate_and_association_text_keep_source_specific_identities() {
+    let (mut e, mut s) = setup();
+    enable_associations(&mut s);
+    let mut r = response(vec![word("你好", "ni hao")]);
+    r.associations[0].text = "你好".into();
+    let out = validate(&r, &e, &s);
+    let (candidates, stamp) = out.registration_input();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(out.associations().len(), 1);
+    assert_eq!(candidates[0].text, out.associations()[0].identity.text);
+    let ids = e.register_l2_candidates(candidates, &stamp).unwrap();
+    e.publish_l2_candidates(&stamp, &ids).unwrap();
+    let prepared = e.preview_l2_candidate(ids[0]).unwrap();
+    assert_eq!(prepared.source(), CommitSource::L2Candidate);
+    assert_eq!(
+        out.associations()[0].identity.source,
+        CommitSource::Association
+    );
+}
+
+fn setup() -> (Engine, L2RequestStamp) {
+    let dictionary = engine::testkit::user_dictionary(&[
+        ("你", "ni"),
+        ("好", "hao"),
+        ("拟", "ni"),
+        ("你好", "ni hao"),
+    ]);
+    let mut e = Engine::new(
+        Base::from_dictionary(dictionary),
+        EngineConfig::new(InputScheme::QuanPin),
+    );
+    e.set_commit_target(
+        format::commit_contract::DocumentAnchor {
+            document_id: digest(b"document"),
+            document_revision: 1,
+            target_prefix_utf8_digest: digest(b"prefix"),
+            target_suffix_utf8_digest: digest(b"suffix"),
+        },
+        format::commit_contract::CursorAnchor {
+            document_id: digest(b"document"),
+            utf16_offset: 0,
+            selection_empty: true,
+            surrounding_utf8_digest: digest(b"cursor"),
+        },
+    );
+    for key in b"nihao" {
+        e.handle(KeyEvent::Char(*key));
+    }
+    let s = e.l2_registration_stamp();
+    let request = L2RequestStamp {
+        schema_version: 1,
+        request_id: 1,
+        session_id: 2,
+        activation_id: 3,
+        generation: s.generation,
+        config_revision: 1,
+        privacy_revision: 1,
+        composition_revision: s.composition_revision,
+        raw_key_digest: s.raw_key_digest,
+        normalized_key_digest: s.normalized_key_digest,
+        remaining_key_span: s.remaining_key_span,
+        selected_prefix_digest: digest(b""),
+        l1_revision: 1,
+        l1_candidate_digest: digest(b"L1"),
+        engine_instance: s.engine_instance,
+        dictionary_epoch: s.dictionary_epoch,
+        scheme: s.scheme,
+        association_mode: AssociationMode::DisabledWithoutContext,
+        context_revision: s.context_revision,
+        context_digest: context_digest(None).unwrap(),
+    };
+    (e, request)
+}
+fn word(text: &str, pinyin: &str) -> L2ProviderWord {
+    L2ProviderWord {
+        text: text.into(),
+        pinyin: pinyin.into(),
+        evidence: None,
+    }
+}
+fn response(words: Vec<L2ProviderWord>) -> L2ProviderResponse {
+    L2ProviderResponse {
+        words,
+        associations: vec![L2ProviderAssociation {
+            text: "继续".into(),
+            kind: AssociationKind::Association,
+        }],
+    }
+}
+fn validate(
+    r: &L2ProviderResponse,
+    e: &Engine,
+    stamp: &L2RequestStamp,
+) -> LocallyValidatedL2Result {
+    let context = local_context();
+    r.validate_locally(
+        stamp,
+        stamp,
+        (stamp.association_mode == AssociationMode::Enabled).then_some(&context),
+        &[],
+        |c, s| e.prove_l2_candidate(c, s).ok(),
+    )
+    .unwrap()
+}
+#[test]
+fn raw_claim_does_not_supply_reading_authority_or_selectable_token() {
+    let (mut e, s) = setup();
+    // Correctly-shaped text/pinyin with wrong local reading cannot become a candidate.
+    let out = validate(
+        &response(vec![word("好你", "ni hao"), word("拟好", "ni hao")]),
+        &e,
+        &s,
+    );
+    let (candidates, registration) = out.registration_input();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(
+        candidates[0].text, "拟好",
+        "per-character proof permits an out-of-lexicon word"
+    );
+    let ids = e.register_l2_candidates(candidates, &registration).unwrap();
+    assert!(
+        e.preview_l2_candidate(ids[0]).is_err(),
+        "registration is not publication"
+    );
+    assert!(
+        out.associations().is_empty(),
+        "disabled mode drops unsolicited associations"
+    );
+}
+#[test]
+fn provider_limit_precedes_cleanup_and_invalid_item_does_not_poison_sibling() {
+    let (e, s) = setup();
+    let out = validate(
+        &response(vec![
+            word("bad!", "ni hao"),
+            word(" \n你好\r ", "ni hao"),
+            word("拟好", "ni hao"),
+        ]),
+        &e,
+        &s,
+    );
+    assert_eq!(
+        out.as_result()
+            .replacement_candidates
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["你好"]
+    );
+    let out = validate(
+        &response(vec![
+            word("bad!", "ni hao"),
+            word("", ""),
+            word("拟好", "ni hao"),
+        ]),
+        &e,
+        &s,
+    );
+    assert!(
+        out.as_result().replacement_candidates.is_empty(),
+        "third item cannot replace rejected first two"
+    );
+}
+#[test]
+fn dedupe_local_page_filter_and_missing_or_noncanonical_pinyin() {
+    let (e, s) = setup();
+    let out = validate(
+        &response(vec![word("你好", "ni hao"), word(" 你好 ", "ni hao")]),
+        &e,
+        &s,
+    );
+    assert_eq!(out.as_result().replacement_candidates.len(), 1);
+    let r = response(vec![word("你好", "ni hao"), word("拟好", "NI HAO")]);
+    let out = r
+        .validate_locally(&s, &s, None, &["你好".into()], |c, s| {
+            e.prove_l2_candidate(c, s).ok()
+        })
+        .unwrap();
+    assert!(out.as_result().replacement_candidates.is_empty());
+    assert!(
+        validate(&response(vec![word("你好", "")]), &e, &s)
+            .as_result()
+            .replacement_candidates
+            .is_empty()
+    );
+}
+#[test]
+fn enabled_association_only_requires_bounded_context_and_keeps_distinct_identity() {
+    let (e, mut s) = setup();
+    enable_associations(&mut s);
+    let r = response(vec![]);
+    assert!(r.validate_locally(&s, &s, None, &[], |_, _| None).is_err());
+    let out = validate(&r, &e, &s);
+    assert!(out.registration_input().0.is_empty());
+    let a = &out.associations()[0];
+    assert_eq!(a.kind.wire_value(), "association");
+    assert_eq!(a.identity.source, CommitSource::Association);
+    a.identity.validate().unwrap();
+    assert_eq!(a.anchor.remaining_key_digest, s.normalized_key_digest);
+    assert_ne!(a.anchor.remaining_key_digest, s.raw_key_digest);
+    assert_eq!(a.accept_token.request_id, s.request_id);
+    let mut next = s.clone();
+    next.request_id += 1;
+    assert_ne!(
+        a.accept_token,
+        validate(&r, &e, &next).associations()[0].accept_token
+    );
+    let context = ContextRecord {
+        segments: vec![TrackBCContextSegment {
+            segment_id: 1,
+            text: "a".repeat(4097),
+        }],
+    };
+    assert!(
+        r.validate_locally(&s, &s, Some(&context), &[], |_, _| None)
+            .is_err()
+    );
+}
+#[test]
+fn stale_or_forged_evidence_and_locally_mismatched_proofs_are_not_trusted() {
+    let (e, s) = setup();
+    let mut r = response(vec![word("你好", "ni hao")]);
+    r.words[0].evidence = Some(ProviderL2Evidence {
+        raw_key_digest: s.normalized_key_digest,
+        normalized_key_digest: s.raw_key_digest,
+    });
+    assert!(validate(&r, &e, &s).registration_input().0.is_empty());
+    r.words[0].evidence = None;
+    let out = r
+        .validate_locally(&s, &s, None, &[], |c, stamp| {
+            let mut proof = e.prove_l2_candidate(c, stamp).ok()?;
+            proof.dictionary_epoch += 1;
+            Some(proof)
+        })
+        .unwrap();
+    assert!(out.registration_input().0.is_empty());
+    let mut current = s.clone();
+    current.generation += 1;
+    assert!(
+        r.validate_locally(&s, &current, None, &[], |_, _| None)
+            .is_err()
+    );
+}
+#[test]
+fn request_zero_fields_and_owned_budgets_fail_closed() {
+    let (_, s) = setup();
+    let mutations: Vec<fn(&mut L2RequestStamp)> = vec![
+        |s| s.generation = 0,
+        |s| s.composition_revision = 0,
+        |s| s.engine_instance = 0,
+        |s| s.request_id = 0,
+        |s| s.session_id = 0,
+        |s| s.context_digest = [0; 32],
+        |s| s.selected_prefix_digest = [0; 32],
+        |s| s.l1_candidate_digest = [0; 32],
+        |s| s.raw_key_digest = [0; 32],
+        |s| s.normalized_key_digest = [0; 32],
+        |s| s.remaining_key_span.end = s.remaining_key_span.start,
+        |s| s.scheme = "unknown".into(),
+    ];
+    for mutate in mutations {
+        let mut bad = s.clone();
+        mutate(&mut bad);
+        assert!(bad.validate().is_err());
+    }
+    let huge = response(vec![word(&"你".repeat(30000), "ni")]);
+    assert!(
+        huge.validate_locally(&s, &s, None, &[], |_, _| None)
+            .is_err()
+    );
+}
+#[test]
+fn association_dedupe_is_source_scoped_and_stops_at_three() {
+    let (e, mut s) = setup();
+    enable_associations(&mut s);
+    let mut r = response(vec![word("你好", "ni hao")]);
+    r.associations = ["你好", "继续", "继续", "再来", "前进", "最后"]
+        .iter()
+        .map(|t| L2ProviderAssociation {
+            text: (*t).into(),
+            kind: AssociationKind::Association,
+        })
+        .collect();
+    let out = validate(&r, &e, &s);
+    assert_eq!(
+        out.associations()
+            .iter()
+            .map(|a| a.identity.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["你好", "继续", "再来"]
+    );
+}

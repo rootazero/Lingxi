@@ -3,7 +3,7 @@
 mod tests;
 use super::Engine;
 use crate::l2_token::{L2TokenError, RegisteredL2, issue_id};
-use format::ai_contract::{ByteSpan, ProofKind, canonical_key_digest, digest};
+use format::ai_contract::{ByteSpan, L2CandidateClaim, ProofKind, canonical_key_digest, digest};
 use format::constants::L2_MAX_CANDIDATES;
 use format::{L2RegistrationStamp, ValidatedL2Candidate};
 
@@ -124,7 +124,7 @@ impl Engine {
 
     pub(super) fn validate_l2_reading(
         &self,
-        candidate: &ValidatedL2Candidate,
+        candidate: &L2CandidateClaim,
         stamp: &L2RegistrationStamp,
     ) -> Result<Vec<u16>, L2TokenError> {
         candidate.validate().map_err(|_| L2TokenError::Reading)?;

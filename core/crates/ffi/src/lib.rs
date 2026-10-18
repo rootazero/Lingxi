@@ -35,8 +35,8 @@ pub use ai_abi::{
 };
 pub use decode::{DecodedEvent, FfiError, decode_event, decode_slice_request, decode_view_request};
 pub use host::{
-    LxHost, lx_host_create, lx_host_destroy, lx_host_maintain, lx_host_persist, lx_host_process,
-    lx_host_current_frame, lx_host_query_slice, lx_host_set_jianpin, lx_host_set_scheme,
+    LxHost, lx_host_create, lx_host_current_frame, lx_host_destroy, lx_host_maintain,
+    lx_host_persist, lx_host_process, lx_host_query_slice, lx_host_set_jianpin, lx_host_set_scheme,
     lx_host_set_view,
 };
 pub use slice::SliceStore;

@@ -4,7 +4,8 @@
 //
 // 覆盖两件事，且全部在隔离存储上完成：
 // 1. 默认 `config.json` → `InputController.applySettings(scheme: "xiaohe", jianpin: false)`：
-//    磁盘字段、FFI setter 顺序/值（先落盘后下发）、运行镜像、下一次激活的 HostConfig。
+//    磁盘字段、FFI setter 顺序/值（先落盘后下发）、运行镜像（setter 期间仍是旧值、返回后才发布）、
+//    下一次 HostConfig 初始化/激活读取路径。
 // 2. `CandidateLayoutPreferences.showPinyinInPanel` 的旧 UserDefaults → config.json 迁移，
 //    以及写入后只从注入的临时 store 读取（不读 `.standard`、不碰生产 config.json）。
 //
@@ -77,17 +78,25 @@ final class SettingsEndToEndTests: XCTestCase {
         XCTAssertEqual(backend.configAtFirstSetter?.inputScheme, "xiaohe")
         XCTAssertEqual(backend.configAtFirstSetter?.jianpinEnabled, false)
 
-        // 3) 运行镜像（同一 controller 立即读到新值）。
+        // 3) 运行镜像的发布时机：第一个 setter 被调用时仍是旧值（quanpin/true），
+        //    证明 `applySettings` 在校验与两个 setter 都成功之后才发布 `config`。
+        //    只断言返回后的新值无法证伪「提前发布」，因此这里必须取 setter 期间的快照。
+        let mirrorAtFirstSetter = try XCTUnwrap(backend.runtimeMirrorAtFirstSetter,
+                                                "runtime mirror observer 未被注入或未被调用")
+        XCTAssertEqual(mirrorAtFirstSetter.inputScheme, "quanpin")
+        XCTAssertTrue(mirrorAtFirstSetter.jianpinEnabled)
+
+        // 4) 运行镜像（`applySettings` 返回后同一 controller 读到新值）。
         XCTAssertEqual(controller.config.inputScheme, "xiaohe")
         XCTAssertFalse(controller.config.jianpinEnabled)
         XCTAssertEqual(controller.l2ConfigRevision, 1)
 
-        // 4) 下一次激活从磁盘解析 HostConfig（新 controller / 重启后的读路径）。
+        // 5) 下一次 HostConfig 初始化/激活读取路径从磁盘解析（不是本次 controller 的运行镜像）。
         let nextHostConfig = InputController.initialHostConfig(store: store)
         XCTAssertEqual(nextHostConfig.scheme, HostConfig.schemeXiaohe)
         XCTAssertFalse(nextHostConfig.jianpinEnabled)
 
-        // 5) 设置应用不写文档：没有客户端文本插入。
+        // 6) 设置应用不写文档：没有客户端文本插入。
         XCTAssertTrue(client.insertedTexts.isEmpty)
     }
 
@@ -160,6 +169,13 @@ final class SettingsEndToEndTests: XCTestCase {
             client: client,
             configStore: store
         )
+        // 仅测试用：第一个设置 setter 被调用时反读 controller 的运行镜像（`config`）。
+        // `weak` 捕获避免 backend↔controller 相互持有；backend 由本用例独占，不进生产代码。
+        // 调用点位于 `applySettings`（`@MainActor`）内的同步 setter，故沿用本仓库既有的
+        // `MainActor.assumeIsolated` idiom 读取主 actor 隔离的 `config`。
+        backend.runtimeMirrorObserver = { [weak controller] in
+            MainActor.assumeIsolated { controller?.config }
+        }
         return (controller, client)
     }
 }
@@ -176,6 +192,11 @@ private final class EndToEndBackend: HostBackend {
     private(set) var calls: [Call] = []
     /// 第一个设置 setter 被调用时的磁盘快照；用于验证「先落盘、后下发」。
     private(set) var configAtFirstSetter: LingxiConfiguration?
+    /// 仅测试用：第一个 setter 时读取 controller 运行镜像（`config`）的观察者；装配方注入。
+    var runtimeMirrorObserver: (() -> LingxiConfiguration?)?
+    /// 第一个 setter 被调用时的运行镜像快照；`nil` 表示未注入观察者或 controller 已释放。
+    private(set) var runtimeMirrorAtFirstSetter: LingxiConfiguration?
+    private var hasObservedFirstSetter = false
     private let store: LingxiConfigurationStore
 
     init(store: LingxiConfigurationStore) {
@@ -195,8 +216,10 @@ private final class EndToEndBackend: HostBackend {
     }
 
     private func observe() {
-        guard configAtFirstSetter == nil else { return }
+        guard !hasObservedFirstSetter else { return }
+        hasObservedFirstSetter = true
         configAtFirstSetter = try? store.load()
+        runtimeMirrorAtFirstSetter = runtimeMirrorObserver?()
     }
 
     func process(_ event: SemanticEvent) throws -> FrameSnapshot { frame() }

@@ -226,7 +226,7 @@ final class CloudL2DirectHostHarness {
     let panel = CandidatePanelController()
     let store: L2SettingsStore
     var coordinator: TrackBCoordinator { stack.coordinator }
-    var gate: CloudL2DirectGatekeeper { stack.gate }
+    var gate: CloudL2Gatekeeper { stack.gate }
 
     init(test: XCTestCase, settings: L2Settings, consent: L2Consent?, key: String? = CloudL2DirectFixtures.key,
          secure: Bool = false, behavior: DirectHostStubProtocol.Behavior = .respond(status: 500),

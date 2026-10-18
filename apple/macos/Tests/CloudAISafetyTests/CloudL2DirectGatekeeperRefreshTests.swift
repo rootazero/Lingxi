@@ -1,4 +1,4 @@
-// CloudL2DirectGatekeeperRefreshTests.swift
+// CloudL2GatekeeperRefreshTests.swift
 //
 // Task 3 跟进 B：`update` 只在安全/生命周期/配置变化时全部撤销；相同事实刷新不误杀在途请求，
 // 仅 revision 推进时只终结已不可放行的登记。
@@ -9,18 +9,18 @@ import Foundation
 import XCTest
 
 @MainActor
-final class CloudL2DirectGatekeeperRefreshTests: XCTestCase {
+final class CloudL2GatekeeperRefreshTests: XCTestCase {
 
     private let deadlineMs: UInt64 = 1_750
 
-    private func makeGate(facts: CloudL2DirectFacts) throws -> CloudL2DirectGatekeeper {
+    private func makeGate(facts: CloudL2DirectFacts) throws -> CloudL2Gatekeeper {
         let clock = DirectTestClock(1_000)
-        return CloudL2DirectGatekeeper(nowMs: { @MainActor in clock.nowMs }, initialFacts: facts,
+        return CloudL2Gatekeeper(nowMs: { @MainActor in clock.nowMs }, initialFacts: facts,
                                      initialConfiguration: try makeDirectConfiguration())
     }
 
     /// 登记并 resume 一个在途请求（桩永不回调）。
-    private func inFlight(_ gate: CloudL2DirectGatekeeper, facts: CloudL2DirectFacts,
+    private func inFlight(_ gate: CloudL2Gatekeeper, facts: CloudL2DirectFacts,
                           requestID: UInt64 = 1) throws -> (AIRequestStamp, URLSessionDataTask) {
         let stamp = makeDirectStamp(requestID: requestID, facts: facts)
         XCTAssertTrue(gate.register(stamp: stamp, config: makeDirectRequestConfig(facts: facts),

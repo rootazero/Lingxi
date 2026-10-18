@@ -69,7 +69,7 @@ let directContinuationInnerOK = #"{"operation":"continuation","schema":1,"suffix
 final class CloudL2DirectProviderTests: XCTestCase {
 
     private var clock: DirectTestClock!
-    private var gate: CloudL2DirectGatekeeper!
+    private var gate: CloudL2Gatekeeper!
     private var transport: CloudL2DirectTransport!
     private var settingsStore: CloudAISettingsStore!
     private var provider: CloudL2DirectProvider!
@@ -77,7 +77,7 @@ final class CloudL2DirectProviderTests: XCTestCase {
     override func setUp() async throws {
         clock = DirectTestClock(1_000)
         let nowMs = { @MainActor [clock] in clock!.nowMs }
-        gate = CloudL2DirectGatekeeper(
+        gate = CloudL2Gatekeeper(
             nowMs: nowMs,
             initialFacts: makeDirectFacts(),
             initialConfiguration: try makeDirectConfiguration())
@@ -235,7 +235,7 @@ final class CloudL2DirectProviderTests: XCTestCase {
         let stamp = register(requestID: 12)
         // 捕获 provider / gate 为 Sendable 局部值，避免 Task 闭包隐式 self 捕获。
         let provider: CloudL2DirectProvider = self.provider
-        let gate: CloudL2DirectGatekeeper = self.gate
+        let gate: CloudL2Gatekeeper = self.gate
         let task = Task<AIProviderResult, Never> {
             await provider.rank(makeDirectRankRequest(stamp: stamp))
         }
@@ -253,7 +253,7 @@ final class CloudL2DirectProviderTests: XCTestCase {
     func testPreCancelledContinuationProviderSettlesGate() async {
         let stamp = register(requestID: 13)
         let provider: CloudL2DirectProvider = self.provider
-        let gate: CloudL2DirectGatekeeper = self.gate
+        let gate: CloudL2Gatekeeper = self.gate
         let task = Task<AIProviderResult, Never> {
             await provider.continueText(makeDirectContinuationRequest(stamp: stamp))
         }
@@ -270,7 +270,7 @@ final class CloudL2DirectProviderTests: XCTestCase {
     func testConfigMismatchProviderSettlesGate() async {
         let stamp = register(requestID: 14)
         let provider: CloudL2DirectProvider = self.provider
-        let gate: CloudL2DirectGatekeeper = self.gate
+        let gate: CloudL2Gatekeeper = self.gate
         // 上行 requestConfig 的 configRevision 与登记时 Entry.config 不等。
         // 登记时 facts.configRevision == 10，requestConfig 走 facts.configRevision
         // == 999 → gatekeeper.configuration(for:matching:) 返回 nil。

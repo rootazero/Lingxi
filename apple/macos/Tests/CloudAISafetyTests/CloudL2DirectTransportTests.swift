@@ -144,13 +144,13 @@ final class DirectStubProtocol: URLProtocol, @unchecked Sendable {
 final class CloudL2DirectTransportTests: XCTestCase {
 
     private var clock: DirectTestClock!
-    private var gate: CloudL2DirectGatekeeper!
+    private var gate: CloudL2Gatekeeper!
     private var transport: CloudL2DirectTransport!
 
     override func setUp() async throws {
         clock = DirectTestClock(1_000)
         let nowMs = { @MainActor [clock] in clock!.nowMs }
-        gate = CloudL2DirectGatekeeper(
+        gate = CloudL2Gatekeeper(
             nowMs: nowMs,
             initialFacts: makeDirectFacts(),
             initialConfiguration: try makeDirectConfiguration())
@@ -306,7 +306,7 @@ final class CloudL2DirectTransportTests: XCTestCase {
         // self（非 Sendable）。先捕获 transport/gate 为 Sendable actor 局部值，闭包
         // 体内只引用这些局部。
         let transport: CloudL2DirectTransport = self.transport
-        let gate: CloudL2DirectGatekeeper = self.gate
+        let gate: CloudL2Gatekeeper = self.gate
         let stamp = register(requestID: 12)
         let task = Task<Data, Error> {
             try await transport.send(stamp: stamp, body: Data("x".utf8), apiKey: "k")
@@ -363,7 +363,7 @@ final class CloudL2DirectTransportTests: XCTestCase {
         DirectStubProtocol.reset(behavior: .hang)
         // 捕获 transport / gate 为 Sendable 局部值，避免 Task 闭包隐式 self 捕获。
         let transport: CloudL2DirectTransport = self.transport
-        let gate: CloudL2DirectGatekeeper = self.gate
+        let gate: CloudL2Gatekeeper = self.gate
         let stamp = register(requestID: 14)
         let task = Task<Data, Error> { try await transport.send(stamp: stamp, body: Data("x".utf8), apiKey: "k") }
         task.cancel()
@@ -391,7 +391,7 @@ final class CloudL2DirectTransportTests: XCTestCase {
         // self（非 Sendable）。先捕获 transport/gate 为 Sendable actor 局部值，
         // 子任务闭包体内只引用这些局部。
         let transport: CloudL2DirectTransport = self.transport
-        let gate: CloudL2DirectGatekeeper = self.gate
+        let gate: CloudL2Gatekeeper = self.gate
         let stamp = register(requestID: 15)
         // 用 Task + 显式 await 取代 async let：语义等价（同时启动两个请求），
         // 闭包体只读 transport / stamp，零 self 捕获。
@@ -453,14 +453,14 @@ final class CloudL2DirectTransportTests: XCTestCase {
     }
 
     /// 每读一次注入时钟就前进 stepMs 的 gate + transport 对。
-    private func makeSteppingPair(stepMs: UInt64) -> (CloudL2DirectGatekeeper, CloudL2DirectTransport) {
+    private func makeSteppingPair(stepMs: UInt64) -> (CloudL2Gatekeeper, CloudL2DirectTransport) {
         let stepping = DirectTestClock(1_000)
         let nowMs = { @MainActor [stepping] in
             let value = stepping.nowMs
             stepping.nowMs += stepMs
             return value
         }
-        let steppedGate = CloudL2DirectGatekeeper(nowMs: nowMs, initialFacts: makeDirectFacts(),
+        let steppedGate = CloudL2Gatekeeper(nowMs: nowMs, initialFacts: makeDirectFacts(),
                                                 initialConfiguration: try! makeDirectConfiguration())
         let sessionConfiguration = URLSessionConfiguration.ephemeral
         sessionConfiguration.protocolClasses = [DirectStubProtocol.self]
@@ -468,7 +468,7 @@ final class CloudL2DirectTransportTests: XCTestCase {
                                                   configuration: sessionConfiguration))
     }
 
-    private func registerOn(_ target: CloudL2DirectGatekeeper, requestID: UInt64,
+    private func registerOn(_ target: CloudL2Gatekeeper, requestID: UInt64,
                             deadlineMs: UInt64) -> AIRequestStamp {
         let facts = makeDirectFacts()
         let stamp = makeDirectStamp(requestID: requestID, facts: facts)

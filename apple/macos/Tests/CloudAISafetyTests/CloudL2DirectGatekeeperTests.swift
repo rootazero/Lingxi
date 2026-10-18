@@ -32,7 +32,7 @@ func makeDirectFacts(
     aiEnabled: Bool = true,
     mode: L2ProviderMode = .cloud,
     origin: String = "https://api.wokey.ai",
-    fieldScope: String = CloudL2DirectGatekeeper.requiredScope,
+    fieldScope: String = CloudL2Gatekeeper.requiredScope,
     consentGranted: Bool = true
 ) -> CloudL2DirectFacts {
     CloudL2DirectFacts(
@@ -96,13 +96,13 @@ func makeDirectStubbedTask(url: URL) -> URLSessionDataTask {
 // MARK: - Gatekeeper 测试
 
 @MainActor
-final class CloudL2DirectGatekeeperTests: XCTestCase {
+final class CloudL2GatekeeperTests: XCTestCase {
 
     private func makeGate(clock: DirectTestClock = DirectTestClock(1_000),
                           facts: CloudL2DirectFacts = makeDirectFacts()) throws
-        -> CloudL2DirectGatekeeper {
+        -> CloudL2Gatekeeper {
         let nowMs = { @MainActor in clock.nowMs }
-        return CloudL2DirectGatekeeper(
+        return CloudL2Gatekeeper(
             nowMs: nowMs,
             initialFacts: facts,
             initialConfiguration: try makeDirectConfiguration())
@@ -144,7 +144,7 @@ final class CloudL2DirectGatekeeperTests: XCTestCase {
         // 无 Direct 配置：整个门关闭
         let emptyClock = DirectTestClock(1_000)
         let facts2 = makeDirectFacts(targetConfigured: false)
-        let emptyGate = CloudL2DirectGatekeeper(
+        let emptyGate = CloudL2Gatekeeper(
             nowMs: { @MainActor in emptyClock.nowMs },
             initialFacts: facts2,
             initialConfiguration: nil)

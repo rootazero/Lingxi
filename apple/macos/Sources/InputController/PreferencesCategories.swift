@@ -36,7 +36,10 @@ public enum PreferencesCategory: String, CaseIterable, Sendable {
             return [
                 "inputScheme.quanpin",
                 "inputScheme.xiaohe",
-                "inputScheme.ziranma"
+                "inputScheme.ziranma",
+                "inputModeSwitchKey",
+                "chinesePunctuationMode",
+                "englishPunctuationMode"
             ]
         case .ai:
             return [

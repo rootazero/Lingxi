@@ -56,8 +56,9 @@ public final class InputController: IMKInputController {
     /// 当前加载的配置（运行镜像；`applySettings` 成功后同步）。
     var config: LingxiConfiguration = .default
     
-    /// 当前输入模式（中文/英文）
-    private var inputMode: InputMode = .chinese
+    /// 当前输入模式（中文/英文）。`internal` 仅供同模块测试驱动英文路径；生产只经
+    /// ``toggleInputMode()`` 修改。
+    var inputMode: InputMode = .chinese
     /// 中文模式的标点模式
     private var chinesePunctuationMode: PunctuationMode = .fullwidth
     /// 英文模式的标点模式
@@ -119,6 +120,67 @@ public final class InputController: IMKInputController {
         return updated
     }
 
+    /// 无活动控制器时的输入模式持久化入口（偏好窗口 inactive branch 专用）。
+    ///
+    /// 只写 `config.json` 的输入模式三个字段，不触碰 FFI、不推进 L2 revision；
+    /// 下一次 `activateServer` 回读配置后生效。
+    @MainActor
+    @discardableResult
+    static func persistInputModeSettingsForNextActivation(
+        switchKey: InputModeSwitchKey,
+        chinesePunctuation: PunctuationMode,
+        englishPunctuation: PunctuationMode,
+        configStore: LingxiConfigurationStore
+    ) throws -> LingxiConfiguration {
+        var updated = try configStore.load()
+        updated.inputModeSwitchKey = switchKey.rawValue
+        updated.chinesePunctuationMode = chinesePunctuation.rawValue
+        updated.englishPunctuationMode = englishPunctuation.rawValue
+        try configStore.save(updated)
+        return updated
+    }
+
+    /// 输入模式的唯一应用入口（偏好窗口控件即时调用）。
+    ///
+    /// 只做两件事：写 `config.json`、刷新本实例的运行镜像。
+    /// **不**推进 L2 config/capability revision、不触碰 FFI、不改变 gate；
+    /// 已激活会话的下一次按键/激活即按新镜像工作。写入失败时抛出且不改镜像。
+    @MainActor
+    public func applyInputModeSettings(
+        switchKey: InputModeSwitchKey,
+        chinesePunctuation: PunctuationMode,
+        englishPunctuation: PunctuationMode
+    ) throws {
+        var updated = try configStore.load()
+        updated.inputModeSwitchKey = switchKey.rawValue
+        updated.chinesePunctuationMode = chinesePunctuation.rawValue
+        updated.englishPunctuationMode = englishPunctuation.rawValue
+        try configStore.save(updated)
+        config = updated
+        applyInputModeMirror(from: updated)
+    }
+
+    /// 把配置值映射到输入模式运行镜像；未知历史值一律保留当前值（不伪造切换）。
+    private func applyInputModeMirror(from config: LingxiConfiguration) {
+        if let switchKey = InputModeSwitchKey(rawValue: config.inputModeSwitchKey) {
+            inputModeSwitchKey = switchKey
+        }
+        if let mode = PunctuationMode(rawValue: config.chinesePunctuationMode) {
+            chinesePunctuationMode = mode
+        }
+        if let mode = PunctuationMode(rawValue: config.englishPunctuationMode) {
+            englishPunctuationMode = mode
+        }
+    }
+
+    /// 激活时回读输入模式配置（多 controller / 偏好窗口 inactive 保存后生效）。
+    /// 只读配置与刷新镜像，不触碰 FFI；读取失败保留当前镜像。
+    private func refreshInputModeSettings() {
+        guard let stored = try? configStore.load() else { return }
+        config = stored
+        applyInputModeMirror(from: stored)
+    }
+
     /// 多 controller 场景：IMK 会为不同 client 保留/新建 controller 实例，而偏好窗口只拿到
     /// 最近激活者。每次激活前把磁盘上最新的方案/简拼推给**本实例**的 bridge，未激活实例也能在
     /// 下次 `activateServer` 同步持久化设置。
@@ -143,18 +205,10 @@ public final class InputController: IMKInputController {
     private func loadConfiguration() {
         do {
             config = try configStore.load()
-            
-            // 应用配置
-            if let switchKey = InputModeSwitchKey(rawValue: config.inputModeSwitchKey) {
-                inputModeSwitchKey = switchKey
-            }
-            if let mode = PunctuationMode(rawValue: config.chinesePunctuationMode) {
-                chinesePunctuationMode = mode
-            }
-            if let mode = PunctuationMode(rawValue: config.englishPunctuationMode) {
-                englishPunctuationMode = mode
-            }
-            
+
+            // 应用输入模式配置（切换键 / 中文标点 / 英文标点）。
+            applyInputModeMirror(from: config)
+
             os_log(.info, log: .default, "[Config] Loaded configuration: aiEnabled=%{public}d, switchKey=%{public}@, scheme=%{public}@, jianpin=%{public}d",
                    config.aiEnabled ? 1 : 0, config.inputModeSwitchKey, config.inputScheme,
                    config.jianpinEnabled ? 1 : 0)
@@ -743,6 +797,8 @@ public final class InputController: IMKInputController {
         Self.active = self
         guard let client = sender as? any IMKTextInput else { return }
         dictionaryUnavailableNotified = false
+        // 先回读输入模式配置（切换键/标点）：偏好窗口在别的实例上保存后，本实例下次激活生效。
+        refreshInputModeSettings()
         // 先同步持久化方案/简拼：必须在 `resetEngine` 之前，让新引擎以新设置建状态。
         syncPersistedInputSettingsToBridge()
         hostContext.sync {
@@ -954,23 +1010,53 @@ public final class InputController: IMKInputController {
         // 英文模式：所有可打印字符直接上屏，不进 Rust 引擎
         if inputMode == .english {
             if let characters = event.characters, !characters.isEmpty {
-                // 根据英文模式的标点设置转换
-                let output = englishPunctuationMode == .halfwidth
-                    ? CharacterWidthConverter.toHalfwidth(characters)
-                    : CharacterWidthConverter.toFullwidth(characters)
+                // P4：只能走显式标点映射，禁止整串 `toHalfwidth`/`toFullwidth`——
+                // 那会把字母/数字/空格一并改宽，破坏英文输入。
+                let output = CharacterWidthConverter.punctuation(
+                    characters,
+                    mode: englishPunctuationMode
+                )
                 senderClient?.insertText(output, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
                 return true
             }
             // 非字符键（如箭头、Esc 等）交还应用
             return false
         }
-        
+
         let (hasComposition, hasCandidates) = hostContext.sync {
             guard let senderClient, let currentClient = session?.client, currentClient === senderClient else {
                 return (false, false)
             }
             return (session?.hasComposition ?? false, hasAcceptedCandidates)
         }
+
+        // 中文模式：纯标点 event 走独立上屏路径（P4）。
+        //
+        // 边界：Rust 的 `char` 事件只承载单字节 ASCII（0x21-0x7E），无法表达全角标点；
+        // 因此中文标点由宿主按 `chinesePunctuationMode` 转换后 `insertText`，
+        // **不**把中文标点（或拼音字母）喂给 Rust 的单字节拼音接口。
+        // ASCII 字母/数字仍走原始 Rust 路径，保证拼音组成为唯一事实源。
+        // 限制条件：无组成（有组成时标点交给 Rust 走既有的提交后上屏路径）、
+        // 无 Cmd/Ctrl/Opt（已在上方或 normalizer 第 2 步交还）、
+        // 非 `[`/`]`（它们是有候选时的面板快捷键，必须留给 normalizer）。
+        if !hasComposition,
+           let characters = event.characters, !characters.isEmpty,
+           event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
+           event.keyCode != HostKeyCode.leftBracket,
+           event.keyCode != HostKeyCode.rightBracket,
+           characters.allSatisfy({ CharacterWidthConverter.isConvertiblePunctuation($0) }) {
+            let output = CharacterWidthConverter.punctuation(
+                characters,
+                mode: chinesePunctuationMode
+            )
+            senderClient?.insertText(output, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+            if output != characters {
+                os_log(.debug, log: .default, "[Punctuation] Chinese mode: %{public}@ -> %{public}@",
+                       characters, output)
+            }
+            return true
+        }
+
         let semantic = KeyEventNormalizer.normalize(
             event,
             hasComposition: hasComposition,
@@ -1830,4 +1916,13 @@ private final class TrackCInputHost: TrackCHosting {
     func copy(_ text: String) -> Bool { controller?.trackCCopy(text) ?? false }
     func showRewriteResult(_ result: RewriteResult) { controller?.trackCShow(result) }
     func showRewriteFailure() { controller?.trackCShowFailure() }
+}
+
+/// 输入路径用到的虚拟键码（ANSI / US 布局）。
+///
+/// `KeyEventNormalizer` 的键码表是模块私有；这里只保留宿主避让 `[`/`]`
+/// 面板快捷键所需的两项，数值必须与 normalizer 保持一致（33 / 30）。
+private enum HostKeyCode {
+    static let leftBracket: UInt16 = 33
+    static let rightBracket: UInt16 = 30
 }

@@ -16,6 +16,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     
     /// 中英文切换快捷键配置
     private let inputModeSwitchPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    /// 中文标点宽度（全角 / 半角）
+    private let chinesePunctuationPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    /// 英文标点宽度（半角 / 全角）
+    private let englishPunctuationPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     
     private let endpointField = NSTextField(string: "")
     private let modelField = NSTextField(string: "")
@@ -171,6 +175,24 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             schemePopup.lastItem?.representedObject = item.id
             schemePopup.lastItem?.isEnabled = item.isSelectable
         }
+        // P4：中英文切换键与中英文标点。三项共用一个即时应用 action，
+        // 在用户选择后调用输入模式的唯一入口；填充/回填均不触发 action。
+        inputModeSwitchPopup.removeAllItems()
+        inputModeSwitchPopup.addItems(withTitles: Self.inputModeSwitchPopupItems().map(\.displayName))
+        inputModeSwitchPopup.target = self
+        inputModeSwitchPopup.action = #selector(inputModeSettingsChanged(_:))
+        inputModeSwitchPopup.setAccessibilityIdentifier("Preferences.inputModeSwitchKey")
+        chinesePunctuationPopup.removeAllItems()
+        chinesePunctuationPopup.addItems(withTitles: Self.punctuationPopupItems().map(\.displayName))
+        chinesePunctuationPopup.target = self
+        chinesePunctuationPopup.action = #selector(inputModeSettingsChanged(_:))
+        chinesePunctuationPopup.setAccessibilityIdentifier("Preferences.chinesePunctuationMode")
+        englishPunctuationPopup.removeAllItems()
+        englishPunctuationPopup.addItems(withTitles: Self.punctuationPopupItems().map(\.displayName))
+        englishPunctuationPopup.target = self
+        englishPunctuationPopup.action = #selector(inputModeSettingsChanged(_:))
+        englishPunctuationPopup.setAccessibilityIdentifier("Preferences.englishPunctuationMode")
+
         schemePopup.setAccessibilityIdentifier("Preferences.scheme")
         jianpinCheckbox.setAccessibilityIdentifier("Preferences.scheme.jianpin")
         applyInputSettingsButton.setAccessibilityIdentifier("Preferences.scheme.apply")
@@ -364,11 +386,19 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         hint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         hint.textColor = .secondaryLabelColor
 
+        // P4：输入模式三项独立即时生效，与方案/简拼的「应用输入设置」按钮无关。
+        let switchKeyRow = Self.formRow(label: "中英文切换", field: inputModeSwitchPopup)
+        let chinesePunctuationRow = Self.formRow(label: "中文标点", field: chinesePunctuationPopup)
+        let englishPunctuationRow = Self.formRow(label: "英文标点", field: englishPunctuationPopup)
+
         let stack = NSStackView(views: [
             title,
             schemeRow,
             jianpinCheckbox,
             hint,
+            switchKeyRow,
+            chinesePunctuationRow,
+            englishPunctuationRow,
             applyInputSettingsButton,
             inputSettingsStatusLabel
         ])
@@ -392,6 +422,71 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let index = items.firstIndex { $0.isSelectable && $0.id == config.inputScheme } ?? 0
         schemePopup.selectItem(at: index)
         jianpinCheckbox.state = config.jianpinEnabled ? .on : .off
+
+        // P4：未知历史值只影响显示，回落默认值且不改写配置。
+        let switchKey = InputModeSwitchKey(rawValue: config.inputModeSwitchKey) ?? .default
+        inputModeSwitchPopup.selectItem(at: Self.inputModeSwitchPopupItems().firstIndex(of: switchKey) ?? 0)
+        let chineseMode = PunctuationMode(rawValue: config.chinesePunctuationMode) ?? .fullwidth
+        chinesePunctuationPopup.selectItem(at: Self.punctuationPopupItems().firstIndex(of: chineseMode) ?? 0)
+        let englishMode = PunctuationMode(rawValue: config.englishPunctuationMode) ?? .halfwidth
+        englishPunctuationPopup.selectItem(at: Self.punctuationPopupItems().firstIndex(of: englishMode) ?? 0)
+    }
+
+    /// P4 下拉目录（与 `CaseIterable` 顺序一致）；抽为静态函数供不实例化窗口的测试校验。
+    static func inputModeSwitchPopupItems() -> [InputModeSwitchKey] {
+        InputModeSwitchKey.allCases
+    }
+
+    static func punctuationPopupItems() -> [PunctuationMode] {
+        PunctuationMode.allCases
+    }
+
+    /// P4：中英文切换键与中英文标点的唯一应用入口，用户选择后即时生效。
+    ///
+    /// 有活动控制器时经 `applyInputModeSettings`（落盘 + 刷新镜像，不触碰 FFI/L2 gate）；
+    /// 无活动控制器时只落盘（静态 helper），下次激活生效。
+    /// 任一失败都回填磁盘值并复用输入设置状态行，避免界面显示未保存的值。
+    @objc private func inputModeSettingsChanged(_ sender: NSPopUpButton) {
+        let switchKeyIndex = inputModeSwitchPopup.indexOfSelectedItem
+        let switchKey = Self.inputModeSwitchPopupItems().indices.contains(switchKeyIndex)
+            ? Self.inputModeSwitchPopupItems()[switchKeyIndex]
+            : .default
+        let chinesePunctuation = selectedPunctuationMode(from: chinesePunctuationPopup, fallback: .fullwidth)
+        let englishPunctuation = selectedPunctuationMode(from: englishPunctuationPopup, fallback: .halfwidth)
+
+        do {
+            if let controller = InputController.active {
+                try controller.applyInputModeSettings(
+                    switchKey: switchKey,
+                    chinesePunctuation: chinesePunctuation,
+                    englishPunctuation: englishPunctuation
+                )
+                showInputSettingsStatus("输入设置已应用。", isError: false)
+            } else {
+                try InputController.persistInputModeSettingsForNextActivation(
+                    switchKey: switchKey,
+                    chinesePunctuation: chinesePunctuation,
+                    englishPunctuation: englishPunctuation,
+                    configStore: configStore
+                )
+                showInputSettingsStatus("已保存，下次宿主激活生效。", isError: false)
+            }
+            refreshInputSettingsControls()
+        } catch let error as CloudSettingsApplyError {
+            refreshInputSettingsControls()
+            showInputSettingsStatus(Self.inputSettingsErrorMessage(error), isError: true)
+        } catch {
+            refreshInputSettingsControls()
+            showInputSettingsStatus("保存失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    private func selectedPunctuationMode(from popup: NSPopUpButton,
+                                         fallback: PunctuationMode) -> PunctuationMode {
+        let index = popup.indexOfSelectedItem
+        let items = Self.punctuationPopupItems()
+        guard items.indices.contains(index) else { return fallback }
+        return items[index]
     }
 
     private func selectedInputScheme() -> String {

@@ -55,6 +55,8 @@ pub struct Candidate {
 pub struct Frame {
     pub preedit: Vec<PreeditSegment>,
     pub candidates: Vec<Candidate>,
+    /// `Some` means this event emitted a host commit; `None` preserves the
+    /// prepared candidate state for an explicit confirmation path.
     pub commit: Option<String>,
     pub has_more: bool,
     /// 按键数已达上限，后续字符被丢弃。

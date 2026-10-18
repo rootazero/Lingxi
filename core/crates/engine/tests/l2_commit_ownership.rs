@@ -334,6 +334,16 @@ fn out_of_dictionary_l2_uses_character_readings_without_forging_a_word_id() {
     assert_eq!(commits[0].segments[0].text, "你号");
     assert_eq!(commits[0].segments[0].source, SegmentSource::L2Candidate);
     assert_eq!(commits[0].segments[0].syllables, p.normalized_reading());
+    assert!(commits[0].segments[0].selected);
+    assert!(
+        e.last_commit().is_none(),
+        "an OOV word must not acquire a dictionary-backed LastWord/WordId"
+    );
+    assert!(
+        e.confirm_commit(p.clone(), receipt(&p, 2)).is_err(),
+        "OOV confirmations are also one-shot"
+    );
+    assert_eq!(log.commits().len(), 1);
 }
 
 #[test]
@@ -375,6 +385,150 @@ fn association_uses_two_ranges_but_never_calls_the_candidate_learner() {
     assert!(outcome.learner_event.is_none());
     assert!(log.commits().is_empty());
     assert!(e.keys().is_empty());
+    assert!(!e.persist_hint());
+    assert!(e.confirm_commit(p.clone(), receipt(&p, 2)).is_err());
+    assert!(log.commits().is_empty());
+}
+
+#[test]
+fn l2_lifecycle_never_changes_synchronous_l1_order_or_default_identity() {
+    let (mut e, log) = setup(b"nihao");
+    let frame = e.frame();
+    let all = e.candidates(0, usize::MAX);
+    let identities: Vec<_> = (0..all.len())
+        .map(|index| e.l1_candidate_identity(index as u32).unwrap())
+        .collect();
+    let before = default(&e);
+    let (stamp, ids) = register(&mut e, &["你号", "拟好"]);
+    for publish in [false, true] {
+        if publish {
+            e.publish_l2_candidates(&stamp, &ids).unwrap();
+        }
+        assert_eq!(e.frame(), frame);
+        assert_eq!(e.candidates(0, usize::MAX), all);
+        let paged: Vec<_> = (0..all.len())
+            .flat_map(|offset| e.candidates(offset, 1))
+            .collect();
+        assert_eq!(paged, all, "L2 cannot enter ordinary pagination");
+        for (index, identity) in identities.iter().enumerate() {
+            assert_eq!(
+                e.l1_candidate_identity(index as u32).as_ref(),
+                Some(identity)
+            );
+        }
+        let current = default(&e);
+        assert_eq!(current.selected_text(), before.selected_text());
+        assert_eq!(current.normalized_reading(), before.normalized_reading());
+        assert_eq!(current.source(), CommitSource::L1);
+        assert!(current.l2_token_id().is_none());
+        assert!(log.commits().is_empty(), "publication is not a selection");
+    }
+    e.discard_l2_candidates(&stamp).unwrap();
+    assert_eq!(e.frame(), frame);
+    let outcome = e
+        .confirm_commit(before.clone(), receipt(&before, 1))
+        .unwrap();
+    assert_eq!(outcome.source, CommitSource::L1);
+    assert!(log.commits()[0].segments.iter().all(|s| {
+        !matches!(
+            s.source,
+            SegmentSource::L2Candidate | SegmentSource::Association
+        )
+    }));
+}
+
+#[test]
+fn failed_l2_host_commit_retains_l1_and_does_not_consume_the_preview() {
+    let (mut e, log) = setup(b"nihao");
+    let (stamp, ids) = register(&mut e, &["你号"]);
+    e.publish_l2_candidates(&stamp, &ids).unwrap();
+    let frame = e.frame();
+    let p = e.preview_l2_candidate(ids[0]).unwrap();
+    let mut failed = receipt(&p, 1);
+    failed.host_succeeded = false;
+    assert_eq!(
+        e.confirm_commit(p.clone(), failed),
+        Err(CommitError::HostFailure)
+    );
+    assert_eq!(e.l2_registration_stamp(), stamp);
+    assert_eq!(e.frame(), frame);
+    assert!(e.last_commit().is_none());
+    assert!(log.commits().is_empty());
+    assert!(e.preview_l2_candidate(ids[0]).is_ok());
+    let l1 = default(&e);
+    e.confirm_commit(l1.clone(), receipt(&l1, 1)).unwrap();
+    assert!(e.confirm_commit(p.clone(), receipt(&p, 2)).is_err());
+    assert_eq!(log.commits().len(), 1);
+    assert!(log.commits()[0]
+        .segments
+        .iter()
+        .all(|s| s.source != SegmentSource::L2Candidate));
+}
+
+#[test]
+fn l2_learning_preserves_selected_prefix_context_and_verified_reading() {
+    let (mut e, log) = setup(b"ni");
+    let previous = default(&e);
+    assert_eq!(previous.selected_text(), "你");
+    e.confirm_commit(previous.clone(), receipt(&previous, 1))
+        .unwrap();
+    type_keys(&mut e, b"ninihao");
+    let prefix = e
+        .candidates(0, usize::MAX)
+        .iter()
+        .position(|c| c.key_span == 2 && e.resolve(&c.text) == "你")
+        .unwrap();
+    assert!(e.handle(KeyEvent::Select(prefix as u32)).commit.is_none());
+    assert_eq!(e.keys(), b"nihao");
+    let (stamp, ids) = register(&mut e, &["你号"]);
+    assert_eq!(stamp.remaining_key_span.start, 2);
+    assert_eq!(stamp.raw_key_digest, digest(b"nihao"));
+    e.publish_l2_candidates(&stamp, &ids).unwrap();
+    let p = e.preview_l2_candidate(ids[0]).unwrap();
+    assert_eq!(p.selected_text(), "你你号");
+    let outcome = e.confirm_commit(p.clone(), receipt(&p, 2)).unwrap();
+    let event = outcome.learner_event.unwrap();
+    assert_eq!(event, log.commits()[1]);
+    assert_eq!(event.context.as_deref(), Some("你"));
+    assert_eq!(event.segments.len(), 2);
+    assert!(matches!(event.segments[0].source, SegmentSource::Static(_)));
+    assert_eq!(event.segments[1].source, SegmentSource::L2Candidate);
+    assert_eq!(event.segments[1].text, "你号");
+    assert!(event.segments.iter().all(|s| s.selected));
+    let syllables = ["ni", "ni", "hao"].map(|s| engine::syllable_id(s).unwrap());
+    assert_eq!(p.normalized_reading(), syllables);
+    let joined = event.joined.unwrap();
+    assert_eq!(joined.text, "你你号");
+    assert_eq!(joined.syllables, syllables);
+    assert!(!joined.exists);
+    assert!(e.last_commit().is_none(), "no invented OOV WordId");
+}
+
+#[test]
+fn identical_static_text_keeps_l2_source_and_learning_disabled_is_respected() {
+    for enabled in [false, true] {
+        let (mut e, log) = setup(b"nihao");
+        e.set_learning(enabled);
+        let l1 = default(&e);
+        let text = l1.selected_text().to_owned();
+        let (stamp, ids) = register(&mut e, &[&text]);
+        e.publish_l2_candidates(&stamp, &ids).unwrap();
+        let p = e.preview_l2_candidate(ids[0]).unwrap();
+        assert_eq!(p.selected_text(), l1.selected_text());
+        assert_eq!(p.source(), CommitSource::L2Candidate);
+        let outcome = e.confirm_commit(p.clone(), receipt(&p, 1)).unwrap();
+        assert_eq!(outcome.source, CommitSource::L2Candidate);
+        assert_eq!(outcome.learner_event.is_some(), enabled);
+        assert_eq!(log.commits().len(), usize::from(enabled));
+        if enabled {
+            assert_eq!(
+                log.commits()[0].segments[0].source,
+                SegmentSource::L2Candidate
+            );
+        }
+        assert_eq!(e.last_commit().unwrap().text, text);
+        assert!(e.confirm_commit(l1.clone(), receipt(&l1, 2)).is_err());
+    }
 }
 
 #[test]

@@ -56,7 +56,11 @@
 - Task 1: completed (`762133b`, `597808c`, `2c608f0`; shared format/AI/Engine/FFI contracts frozen; reviewers APPROVED)
   - Verification: `cargo test -p format` 50 passed; `cargo test -p ai -p format` passed after cleanup-order correction; `cargo test -p ai --test l2_provider_contract` 9 passed; `cargo test -p engine` 136 unit + 16 ownership tests and other integration tests passed; `cargo check -p ffi` passed; `cargo test -p ffi --test ai_wire --test cloud_l2_wire` 54 + 12 passed; `cargo clippy -p ai -p ffi --lib -- -D warnings` passed; `git diff --check` passed.
   - Known validation boundary: full `cargo test -p ffi` was blocked once by the repository memory gate at 3.8 GiB (<4.0 GiB); `cargo clippy -p ai -p ffi --tests -- -D warnings` remains blocked by pre-existing unused imports/dead code in `core/crates/ffi/tests/cloud_l2_end_to_end.rs`, the documented baseline file.
-- Task 2: pending
+- Task 2: partial (`e69d4ff`; Engine L1/L2 ownership regression coverage and Track A p99 fixture)
+  - Reviewer APPROVED the Engine slice: 20 ownership tests pass; p99 fixture uses 30 independent full-capacity starts × 3 rounds, provider/scheduler absent, with debug p99 measurements ~0.24–0.25 ms and reset-independence checks.
+  - Remaining blocker before Task 2 can be marked complete: Scheduler/runtime still expose legacy TrackBC cohort caps `TRACK_BC_COHORT_TIMEOUT_MS=1600` and `TRACK_BC_CLOUD_COHORT_TIMEOUT_MS=16000`; approved plan requires the new L2 request-family total deadlines Local 750ms / Cloud 8000ms and one canonical L2 request owner. Existing legacy scheduler tests derive behavior from 1600/16000, so this requires a deliberate Task 2/3 scheduler migration, not a constant-only edit.
+  - Release p99 rerun was attempted but blocked by the repository memory gate at 3.7 GiB (<4.0 GiB); debug p99 passed. Do not claim release validation.
+- Task 3: pending
 - Task 3: pending
 - Task 4: pending
 - Task 5: pending

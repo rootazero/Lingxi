@@ -272,15 +272,28 @@ public enum CloudL2Codec {
         guard let userString = String(data: userContent, encoding: .utf8) else {
             throw CloudL2CodecError.encodingFailed
         }
-        let body = JSONValue.object([
+        let outputTokenBudget: Int = {
+            guard case let .array(candidates) = userJSON["candidates"] else { return 512 }
+            return min(4_096, max(512, candidates.count * 4))
+        }()
+        var fields: [String: JSONValue] = [
             "model": .string(configuration.model),
             "stream": .bool(false),
             "response_format": .object(["type": .string("json_object")]),
+            // Rank/continuation 只需短 JSON；没有上限时 MiniMax 会先生成很长的 reasoning，
+            // 甚至在 20s 后才返回最终 JSON。按候选数给足排列空间，同时限制无界输出。
+            "max_tokens": .number(Double(outputTokenBudget)),
+            "temperature": .number(0.3),
             "messages": .array([
                 .object(["role": .string("system"), "content": .string(CloudL2SystemPrompt.text)]),
                 .object(["role": .string("user"), "content": .string(userString)]),
             ]),
-        ])
+        ]
+        // MiniMax Flash 等模型支持该 OpenAI 兼容开关；M2.x 会忽略它，但不会拒绝请求。
+        if configuration.model.lowercased().hasPrefix("minimax") {
+            fields["enable_thinking"] = .bool(false)
+        }
+        let body = JSONValue.object(fields)
         let data = try body.encodeJSONBytes()
         guard data.count <= CloudL2CodecLimit.maxBodyBytes else { throw CloudL2CodecError.bodyTooLarge }
         return data

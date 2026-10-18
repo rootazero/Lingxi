@@ -325,7 +325,7 @@ import Testing
         let body = try CloudL2DirectCodec.encodeRank(Self.makeRequest(witness: witness),
                                                    configuration: Self.directConfig)
         let outer = try Self.outerJSONObject(from: body)
-        #expect(Set(outer.keys) == ["model", "stream", "response_format", "messages"])
+        #expect(Set(outer.keys) == ["model", "stream", "response_format", "max_tokens", "temperature", "messages"])
         let format = try #require(outer["response_format"] as? [String: Any])
         #expect(Set(format.keys) == ["type"])
         let messages = try #require(outer["messages"] as? [[String: Any]])

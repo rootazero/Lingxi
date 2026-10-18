@@ -28,6 +28,22 @@ impl<'a> Reader<'a> {
         Ok(reader)
     }
 
+    /// L2 envelope reader — header `[u32(L2_SCHEMA=3), u32(L2_TAG)]`. Distinct from
+    /// V2 so a stale V2 producer cannot accidentally decode as L2 (or vice versa).
+    pub(super) fn l2(bytes: &'a [u8], tag: u32, cap: usize) -> Result<Self, WireError> {
+        if bytes.len() > cap {
+            return Err(WireError::Capacity);
+        }
+        let mut reader = Self { bytes, position: 0 };
+        if reader.u32()? != super::l2_codec::L2_SCHEMA {
+            return Err(WireError::Schema);
+        }
+        if reader.u32()? != tag {
+            return Err(WireError::Tag);
+        }
+        Ok(reader)
+    }
+
     pub(super) fn optional_v2<T>(
         &mut self,
         decode: impl FnOnce(&mut Self) -> Result<T, WireError>,
@@ -103,6 +119,41 @@ impl<'a> Reader<'a> {
         } else {
             Ok(None)
         }
+    }
+    /// UTF-8 string with explicit per-call byte cap (alias of `string` for clarity).
+    pub(super) fn string_bounded(&mut self, cap: usize) -> Result<String, WireError> {
+        self.string(cap)
+    }
+    /// 32-byte digest reader.
+    pub(super) fn digest(&mut self) -> Result<[u8; 32], WireError> {
+        let bytes = self.take(32)?;
+        let mut out = [0u8; 32];
+        out.copy_from_slice(bytes);
+        Ok(out)
+    }
+    /// 16-byte (start:u64, end:u64) reader.
+    pub(super) fn byte_span(&mut self) -> Result<format::ai_contract::ByteSpan, WireError> {
+        let start = self.u64()?;
+        let end = self.u64()?;
+        Ok(format::ai_contract::ByteSpan { start, end })
+    }
+    /// `u32(len) + items + 0-pad`. Fails closed on `len > cap`, or padded bytes != 0.
+    pub(super) fn list_bounded<T>(
+        &mut self,
+        cap: usize,
+        decode: impl FnMut(&mut Self) -> Result<T, WireError>,
+    ) -> Result<Vec<T>, WireError> {
+        let length = self.count(cap, 1)?;
+        let mut decode = decode;
+        let mut out = Vec::with_capacity(length);
+        for _ in 0..length {
+            out.push(decode(self)?);
+        }
+        let padding = (ALIGNMENT - length % ALIGNMENT) % ALIGNMENT;
+        if self.take(padding)?.iter().any(|byte| *byte != 0) {
+            return Err(WireError::Padding);
+        }
+        Ok(out)
     }
 
     pub(super) fn string(&mut self, cap: usize) -> Result<String, WireError> {

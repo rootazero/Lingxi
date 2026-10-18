@@ -47,7 +47,10 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         try FileManager.default.createDirectory(at: goodDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: goodDir) }
         let goodStore = L2SettingsStore(configStore: ConfigTestSupport.makeStore(in: goodDir))
-        let original = L2Settings(aiEnabled: true, mode: .cloud, continuationEnabled: true, tailSlots: 2)
+        let original = L2Settings(
+            aiMasterEnabled: true, l2Enabled: true,
+            l2Provider: .byok, l2AssociationEnabled: true, l2ReplacementSlots: 2
+        )
         try goodStore.save(original)
 
         // 构造「坏」store：config 的父路径是普通文件，createDirectory 会抛错。
@@ -61,7 +64,10 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         let initialConfig = controller.currentL2Configuration
 
         // 尝试 apply 一次新设置：必须抛错。
-        let newSettings = L2Settings(aiEnabled: false, mode: .local, continuationEnabled: false, tailSlots: 1)
+        let newSettings = L2Settings(
+            aiMasterEnabled: false, l2Enabled: false,
+            l2Provider: .local, l2AssociationEnabled: false, l2ReplacementSlots: 1
+        )
         XCTAssertThrowsError(
             try controller.applyL2Settings(newSettings, consent: nil),
             "save 失败时 applyL2Settings 必须抛错"
@@ -97,7 +103,10 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         try FileManager.default.createDirectory(at: goodDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: goodDir) }
         let goodStore = L2SettingsStore(configStore: ConfigTestSupport.makeStore(in: goodDir))
-        let first = L2Settings(aiEnabled: true, mode: .cloud, continuationEnabled: true, tailSlots: 1)
+        let first = L2Settings(
+            aiMasterEnabled: true, l2Enabled: true,
+            l2Provider: .byok, l2AssociationEnabled: true, l2ReplacementSlots: 1
+        )
         try goodStore.save(first)
 
         // 控制器用好 store。
@@ -114,7 +123,10 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
             L2SettingsStore(configStore: try ConfigTestSupport.makeUnwritableStore(in: goodDir)))
 
         // 第二次 apply（坏路径）必须抛错。
-        let second = L2Settings(aiEnabled: false, mode: .local, continuationEnabled: false, tailSlots: 1)
+        let second = L2Settings(
+            aiMasterEnabled: false, l2Enabled: false,
+            l2Provider: .local, l2AssociationEnabled: false, l2ReplacementSlots: 1
+        )
         XCTAssertThrowsError(try controller.applyL2Settings(second, consent: nil))
 
         // 验证：RecordingBridge 没有收到新的 V2（计数不变）。

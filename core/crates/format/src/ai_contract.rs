@@ -121,6 +121,14 @@ impl ValidatedL2Candidate {
         proof.validate_candidate(stamp, &claim)?;
         Ok(Self { claim })
     }
+    /// FFI boundary constructor. The host has already produced a locally-proven
+    /// candidate; the FFI trusts this single boundary and re-validates it on
+    /// `L2Result::validate_against`. Engine re-proves it during registration.
+    /// Must NOT be exposed outside the FFI boundary without the same auditing.
+    pub fn from_wire(claim: L2CandidateClaim) -> Result<Self, ContractError> {
+        claim.validate()?;
+        Ok(Self { claim })
+    }
 }
 impl L2CandidateClaim {
     /// Structural validation is not a reading proof. Engine independently re-proves it.

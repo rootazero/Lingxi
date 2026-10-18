@@ -22,13 +22,14 @@ use ai::{
     TrackBEventV2,
 };
 
-use crate::LxBytes;
-use crate::LxHost;
-use crate::LxStatus;
 use crate::ai_abi::{LxAiBatch, LxAiEvent, LxAiResult};
+use crate::ai_host::batch::{L2BatchEffect, L2ResultBatchEffect};
 use crate::ai_host::{accept, install, wake};
 use crate::ai_wire::{decode_selection_event, decode_track_bc_event, decode_track_bc_result};
 use crate::host::LxHostInner;
+use crate::LxBytes;
+use crate::LxHost;
+use crate::LxStatus;
 
 /// 新选择入口只消费 host 内部 trusted mapping，不把 stable ID 当作 L1 index。
 pub(crate) unsafe fn select_candidate_v2_impl(
@@ -93,11 +94,21 @@ pub(crate) unsafe fn process_impl(
     }
     // SAFETY: event 非 NULL；caller 保证它指向本调用期间有效的 `LxAiEvent`。
     let event_ref = unsafe { &*event };
-    // SAFETY: NULL/超 cap 已在 payload_slice 内排除；其余由 caller 保证本调用期间可读；寿命绑定 event_ref。
+    // SAFETY: host 由 lx_host_create 返回且未 destroy；non-null 已校验；同 handle 串行。
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    if event_ref.kind == crate::ai_wire::L2_DISPATCH_KIND {
+        let payload = unsafe {
+            payload_slice(
+                event_ref,
+                event_ref.payload,
+                crate::ai_wire::l2_codec::L2_OWNED_WIRE_BYTES,
+            )
+        };
+        return process_l2_dispatch(inner, event_ref, payload, out_batch);
+    }
+    // SAFETY: NULL/超 cap 已在 payload_slice 内排除；其余由 caller 保证本调用期间可读。
     let payload = unsafe { payload_slice(event_ref, event_ref.payload, ai::TRACK_BC_INPUT_BYTES) };
     if (21..=26).contains(&event_ref.kind) {
-        // SAFETY: host 已校验非空；同 handle 串行。
-        let inner = unsafe { &mut *host.cast::<LxHostInner>() };
         return process_versioned(inner, event_ref, payload, out_batch);
     }
     let Ok(decoded) = decode_track_bc_event(event_ref, payload) else {
@@ -105,7 +116,6 @@ pub(crate) unsafe fn process_impl(
     };
 
     // SAFETY: host 由 lx_host_create 返回且未 destroy；non-null 已校验；同 handle 串行。
-    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
     let decoded = match inner.ai.stamp_ingest(decoded) {
         Ok(event) => event,
         Err(status) => return status,
@@ -123,6 +133,30 @@ pub(crate) unsafe fn process_impl(
         }
         Err(status) => status,
     }
+}
+
+fn process_l2_dispatch(
+    inner: &mut LxHostInner,
+    event: &LxAiEvent,
+    payload: &[u8],
+    out_batch: *mut *const LxAiBatch,
+) -> LxStatus {
+    let Ok(envelope) = crate::ai_wire::decode_l2_dispatch(payload) else {
+        return LxStatus::InvalidArgument;
+    };
+    let privacy = match envelope.privacy {
+        crate::ai_wire::l2_codec::PRIVACY_LOCAL => ai::L2Privacy::Local,
+        crate::ai_wire::l2_codec::PRIVACY_CLOUD => ai::L2Privacy::Cloud,
+        _ => return LxStatus::InvalidArgument,
+    };
+    let generation = ai::Generation::new(envelope.stamp.generation);
+    let input = ai::L2RankingInput::new(envelope.stamp, envelope.payload);
+    inner.ai.set_last_identity(event.identity);
+    let effects = inner
+        .ai
+        .runtime
+        .dispatch_l2(generation, event.now_ms, input, privacy);
+    publish_to_batch(inner, effects, out_batch)
 }
 
 fn process_versioned(
@@ -275,7 +309,28 @@ pub(crate) unsafe fn deliver_impl(
     }
     // SAFETY: result 非 NULL；caller 保证它指向本调用期间有效的 `LxAiResult`。
     let result_ref = unsafe { &*result };
-    // SAFETY: NULL/超 cap 已在 payload_slice 内排除；其余由 caller 保证本调用期间可读；寿命绑定 result_ref。
+    if result_ref.kind == crate::ai_wire::L2_RESULT_KIND {
+        let payload = unsafe {
+            payload_slice(
+                result_ref,
+                result_ref.payload,
+                crate::ai_wire::l2_codec::L2_OWNED_WIRE_BYTES,
+            )
+        };
+        let Ok(decoded) = crate::ai_wire::decode_l2_result(payload) else {
+            return LxStatus::InvalidArgument;
+        };
+        let request_id = ai::RequestId::new(decoded.request.request_id);
+        let generation = ai::Generation::new(decoded.request.generation);
+        let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+        inner.ai.set_last_identity(result_ref.identity);
+        let effects = match inner.ai.runtime.deliver_l2(request_id, generation, decoded) {
+            Ok(effects) => effects,
+            Err(_) => return LxStatus::StaleResult,
+        };
+        return publish_to_batch(inner, effects, out_batch);
+    }
+    // SAFETY: NULL/超 cap 已在 payload_slice 内排除；其余由 caller 保证本调用期间可读。
     let payload =
         unsafe { payload_slice(result_ref, result_ref.payload, ai::TRACK_BC_RESULT_BYTES) };
 
@@ -333,16 +388,17 @@ fn publish_to_batch(
 ) -> LxStatus {
     let identity = inner.ai.last_identity();
     let versioned = inner.ai.runtime.take_track_b_v2_effects();
+    let (legacy, l2, l2_results) = split_effects(effects);
     let result = if inner.ai.prebuilt_v2 {
         inner.ai.prebuilt_v2 = false;
         Ok(())
-    } else if versioned.is_empty() {
-        inner.ai.batch.publish(filter_track_bc(effects), identity)
+    } else if versioned.is_empty() && l2.is_empty() && l2_results.is_empty() {
+        inner.ai.batch.publish(legacy, identity)
     } else {
         inner
             .ai
             .batch
-            .publish_mixed(filter_track_bc(effects), versioned, identity)
+            .publish_mixed_with_l2(legacy, versioned, l2, l2_results, identity)
     };
     match result {
         Ok(()) => {
@@ -359,15 +415,40 @@ fn publish_to_batch(
     }
 }
 
-/// 从 `Vec<SchedulerEffect>` 提取 `TrackBC(e)` 变体；旧 Scheduler 变体不属于本 ABI。
-fn filter_track_bc(effects: Vec<SchedulerEffect>) -> Vec<TrackBCEffect> {
-    let mut out = Vec::new();
+/// 从 runtime effect 提取 legacy TrackBC 和独立 L2 请求；其它内部效果不进入 ABI。
+fn split_effects(
+    effects: Vec<SchedulerEffect>,
+) -> (
+    Vec<TrackBCEffect>,
+    Vec<L2BatchEffect>,
+    Vec<L2ResultBatchEffect>,
+) {
+    let mut legacy = Vec::new();
+    let mut l2 = Vec::new();
+    let mut l2_results = Vec::new();
     for effect in effects {
-        if let SchedulerEffect::TrackBC(t) = effect {
-            out.push(t);
+        match effect {
+            SchedulerEffect::TrackBC(value) => legacy.push(value),
+            SchedulerEffect::L2Request {
+                request_id,
+                generation,
+                deadline_ms,
+                payload,
+                privacy,
+            } => l2.push(L2BatchEffect {
+                request_id: request_id.get(),
+                generation: generation.get(),
+                deadline_ms,
+                payload,
+                privacy,
+            }),
+            SchedulerEffect::L2Result { result, .. } => {
+                l2_results.push(L2ResultBatchEffect { result });
+            }
+            _ => {}
         }
     }
-    out
+    (legacy, l2, l2_results)
 }
 
 /// 把 `LxBytes` 读为只读 slice。空、NULL 或超过 `cap` 的 payload 一律返回 `&[]`，

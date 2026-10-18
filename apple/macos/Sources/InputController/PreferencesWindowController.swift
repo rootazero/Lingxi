@@ -58,6 +58,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     /// AI 总开关（默认关闭，与 L1 兼容）。
     private let aiEnabledCheckbox = NSButton(checkboxWithTitle: "启用 AI 改写（Track B / Track C）", target: nil, action: nil)
+    /// L2 是否启用（默认关闭，L1 不受影响）。
+    private let l2EnabledCheckbox = NSButton(checkboxWithTitle: "启用 L2 尾槽与联想", target: nil, action: nil)
+    /// L3 自动句界纠错开关（仍受 consent/capability 门控）。
+    private let l3AutoCheckbox = NSButton(checkboxWithTitle: "启用 L3 自动句界纠错", target: nil, action: nil)
     /// 续写（continuation）开关。
     private let continuationCheckbox = NSButton(checkboxWithTitle: "启用续写（仅在 AI 启用时生效）", target: nil, action: nil)
     /// L2 provider 模式：本地（不上云）/ 云端。
@@ -133,11 +137,15 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         aiEnabledCheckbox.target = self
         aiEnabledCheckbox.action = #selector(aiEnabledChanged(_:))
+        l2EnabledCheckbox.target = self
+        l2EnabledCheckbox.action = #selector(l2EnabledChanged(_:))
+        l3AutoCheckbox.target = self
+        l3AutoCheckbox.action = #selector(l3AutoChanged(_:))
         continuationCheckbox.target = self
         continuationCheckbox.action = #selector(continuationChanged(_:))
 
         modePopup.removeAllItems()
-        modePopup.addItems(withTitles: ["本地（不上云）", "云端（需 policy_revision 授权）"])
+        modePopup.addItems(withTitles: ["本地（不上云）", "BYOK（需重新授权）", "官方云端（需 token）"])
         modePopup.target = self
         modePopup.action = #selector(modeChanged(_:))
 
@@ -226,6 +234,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let l2Stack = NSStackView(views: [
             l2Title,
             aiEnabledCheckbox,
+            l2EnabledCheckbox,
+            l3AutoCheckbox,
             continuationCheckbox,
             modeRow,
             tailRow,
@@ -697,11 +707,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let consent = store.loadConsent()
         loadedL2 = loaded
         loadedConsent = consent
-        aiEnabledCheckbox.state = loaded.aiEnabled ? .on : .off
-        continuationCheckbox.state = loaded.continuationEnabled ? .on : .off
-        modePopup.selectItem(at: loaded.mode == .local ? 0 : 1)
-        let tailIndex = loaded.tailSlots == 2 ? 1 : 0
+        aiEnabledCheckbox.state = loaded.aiMasterEnabled ? .on : .off
+        l2EnabledCheckbox.state = loaded.l2Enabled ? .on : .off
+        continuationCheckbox.state = loaded.l2AssociationEnabled ? .on : .off
+        modePopup.selectItem(at: loaded.l2Provider == .local ? 0 : (loaded.l2Provider == .byok ? 1 : 2))
+        let tailIndex = loaded.l2ReplacementSlots == 2 ? 1 : 0
         tailSlotsPopup.selectItem(at: tailIndex)
+        l3AutoCheckbox.state = loaded.l3AutoSentenceCorrection ? .on : .off
         updateConsentSummary(consent)
         updateL2Status(settings: loaded, consent: consent)
     }
@@ -716,20 +728,28 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 计算当前 L2 状态的可见原因。契约：`InputController.cloudPolicy(for:consent:)` 是
     /// 同一映射的权威来源；本函数只把 enum 翻译为中文 UI 文案。
     internal static func l2UnavailableReason(settings: L2Settings, consent: L2Consent?) -> String {
-        if !settings.aiEnabled {
+        if !settings.aiMasterEnabled {
             return "当前不可用原因：AI 未启用（Track A 仍可用）。"
         }
-        switch settings.mode {
+        if !settings.l2Enabled {
+            return "当前不可用原因：L2 未启用。"
+        }
+        if settings.byokReauthRequired {
+            return "当前不可用原因：旧 Cloud 授权不再接受，需重新走 BYOK 授权（不会上云）。"
+        }
+        switch settings.l2Provider {
         case .local:
             return "当前不可用原因：本地模式（不上云）。"
-        case .cloud:
+        case .byok:
             if CloudL2ConsentPolicy.authorizes(consent) {
-                return "当前不可用原因：Cloud（Direct）已授权。"
+                return "当前不可用原因：BYOK（Direct）已授权。"
             }
             if let consent, consent.granted {
-                return "当前不可用原因：旧授权不适用于 Direct 直连，需重新授权（不会上云）。"
+                return "当前不可用原因：旧授权不适用于 BYOK Direct 直连，需重新授权（不会上云）。"
             }
-            return "当前不可用原因：缺 Cloud 授权（仅 mock 不会上云）。"
+            return "当前不可用原因：缺 BYOK 授权（仅 mock 不会上云）。"
+        case .officialCloud:
+            return "当前不可用原因：官方云端（仅在有可证明 token 时可用）。"
         }
     }
 
@@ -773,45 +793,41 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     @objc private func aiEnabledChanged(_ sender: NSButton) {
-        loadedL2 = L2Settings(
-            schemaVersion: loadedL2.schemaVersion,
-            aiEnabled: sender.state == .on,
-            mode: loadedL2.mode,
-            continuationEnabled: loadedL2.continuationEnabled,
-            tailSlots: loadedL2.tailSlots
-        )
+        loadedL2.aiMasterEnabled = sender.state == .on
+    }
+
+    @objc private func l2EnabledChanged(_ sender: NSButton) {
+        loadedL2.l2Enabled = sender.state == .on
+        // Task 5：l2AssociationEnabled 在 l2Enabled 关闭时强制回 false；打开时跟随 checkbox。
+        if !loadedL2.l2Enabled { loadedL2.l2AssociationEnabled = false }
+        continuationCheckbox.state = loadedL2.l2AssociationEnabled ? .on : .off
     }
 
     @objc private func continuationChanged(_ sender: NSButton) {
-        loadedL2 = L2Settings(
-            schemaVersion: loadedL2.schemaVersion,
-            aiEnabled: loadedL2.aiEnabled,
-            mode: loadedL2.mode,
-            continuationEnabled: sender.state == .on,
-            tailSlots: loadedL2.tailSlots
-        )
+        loadedL2.l2AssociationEnabled = sender.state == .on
     }
 
     @objc private func modeChanged(_ sender: NSPopUpButton) {
-        let mode: L2ProviderMode = sender.indexOfSelectedItem == 0 ? .local : .cloud
-        loadedL2 = L2Settings(
-            schemaVersion: loadedL2.schemaVersion,
-            aiEnabled: loadedL2.aiEnabled,
-            mode: mode,
-            continuationEnabled: loadedL2.continuationEnabled,
-            tailSlots: loadedL2.tailSlots
-        )
+        let provider: L2ProviderPolicy
+        switch sender.indexOfSelectedItem {
+        case 0: provider = .local
+        case 1: provider = .byok
+        default: provider = .officialCloud
+        }
+        loadedL2.l2Provider = provider
+        // 切换 provider 时取消旧授权（BYOK 强绑新 scope；官方云端走 token 流程）。
+        if loadedL2.byokReauthRequired {
+            loadedL2.byokReauthRequired = false
+        }
     }
 
     @objc private func tailSlotsChanged(_ sender: NSPopUpButton) {
         let slots = sender.indexOfSelectedItem == 1 ? 2 : 1
-        loadedL2 = L2Settings(
-            schemaVersion: loadedL2.schemaVersion,
-            aiEnabled: loadedL2.aiEnabled,
-            mode: loadedL2.mode,
-            continuationEnabled: loadedL2.continuationEnabled,
-            tailSlots: slots
-        )
+        loadedL2.l2ReplacementSlots = slots
+    }
+
+    @objc private func l3AutoChanged(_ sender: NSButton) {
+        loadedL2.l3AutoSentenceCorrection = sender.state == .on
     }
 
     @objc private func saveL2(_ sender: NSButton) {

@@ -87,6 +87,15 @@ public actor AIProviderDispatcher {
         // 映射保留至物理返回；cancel 不等于物理完成。
     }
 
+    /// 取消某 handle 上的全部在途物理请求，但保留 handle 可用于后续新请求。
+    /// 配置/key 轮换使用此入口；生命周期销毁才使用 `revoke(handleEpoch:)`。
+    public func cancelAll(handleEpoch: UInt64) async {
+        let cancelled = await router.revoke(handleEpoch: handleEpoch)
+        for (stamp, provider) in cancelled {
+            await provider.cancel(stamp)
+        }
+    }
+
     /// 撤销某 handle 的全部回调并请求取消其在途请求。物理 Task 仍跑到返回，slot
     /// 由 Provider 物理完成时释放。
     public func revoke(handleEpoch: UInt64) async {

@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// AI 请求响应速度。L2 默认极速；具体参数由 CloudAI 按模型能力映射。
 public enum AIResponseSpeed: String, Codable, CaseIterable, Sendable {
@@ -45,21 +46,68 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     public var englishPunctuationMode: String = "halfwidth"
     
     // MARK: - AI 设置
-    
-    /// AI 总开关（Track B / Track C）
+
+    // Task 5（plan 2026-10-18-l1-l2-l3）：新字段全部以 snake_case 持久化；
+    // 旧 camelCase 键只做一次性读兼容，不再写出。L2ProviderPolicy 取代
+    // 旧 `l2ProviderMode: UInt32`（rawValue=1=cloud 仍可读，但落盘时映射为
+    // 新 `l2_provider: String`，且 `byokReauthRequired` 强制置 true）。
+
+    /// AI 总开关（Task 5：等价于 `ai_master_enabled`，缺省 false）。
     public var aiEnabled: Bool = false
-    
-    /// AI 响应速度；缺失时兼容旧配置并默认为极速。
+
+    /// AI 响应速度；缺省 `.fast`。
     public var aiResponseSpeed: AIResponseSpeed = .fast
 
-    /// 续写开关
-    public var continuationEnabled: Bool = true
-    
-    /// L2 Provider 模式（存为 rawValue: 0=local, 1=cloud）
-    public var l2ProviderMode: UInt32 = 0
-    
-    /// 纠错尾槽数
-    public var correctionTailSlots: Int = 2
+    /// L2 总闸（缺省 false；与 aiEnabled 解耦，aiEnabled 是 Track A 之外的快捷开关）。
+    public var l2Enabled: Bool = false
+
+    /// L2 Provider 策略（`local` / `byok` / `officialCloud`）。
+    public var l2Provider: L2ProviderPolicy = .local
+
+    /// L2 关联改写（取代旧 `continuationEnabled`；缺省遵循 L2 总闸）。
+    public var l2AssociationEnabled: Bool = false
+
+    /// L2 纠错尾槽数（1 或 2；缺失/非法 → 2）。
+    public var l2ReplacementSlots: Int = 2
+
+    /// L3 Provider 策略（缺省 `.followsL2`）。
+    public var l3Provider: L3ProviderPolicy = .followsL2
+
+    /// L3 自动句内纠错（缺省 true，但需其它闸通过才生效）。
+    public var l3AutoSentenceCorrection: Bool = true
+
+    /// L3 用户授权（缺省 nil = 未授权；不允许 L3 任何路由）。
+    public var l3AutoConsent: L3AutoConsent? = nil
+
+    /// 行为 schema 版本（Task 5 引入；旧值缺省 = 0；用于 migration gate）。
+    public var behaviorRevision: UInt64 = 0
+
+    // MARK: - 旧字段（一次性读兼容；不再由 UI/Store 主动写出）
+
+    /// 旧 AI 总开关（camelCase 读兼容键 `aiEnabled`）。
+    private var legacyAIEnabled: Bool? = nil
+
+    /// 旧续写（`continuationEnabled`，camelCase 读兼容）。
+    /// 计划要求：旧 `continuationEnabled` 不得复活成独立窗口，仅映射到
+    /// `l2AssociationEnabled`。
+    private var legacyContinuationEnabled: Bool? = nil
+
+    /// 旧 L2ProviderMode rawValue（camelCase 读兼容键 `l2ProviderMode`）。
+    /// `1 = .cloud` → Task 5 迁移：映射为 `l2Provider = .byok` + `byokReauthRequired = true`。
+    private var legacyL2ProviderMode: UInt32? = nil
+
+    /// 旧纠错尾槽数（`correctionTailSlots`，camelCase 读兼容）。
+    /// 缺失/非法 → 2（计划 2026-10-18 修复了原 L2Settings 1 的错误回退）。
+    private var legacyCorrectionTailSlots: Int? = nil
+
+    /// 旧 `l2_reorder` 读兼容键（旧 reorder 已被撤销；读取时强制视为 false）。
+    private var legacyL2Reorder: Bool? = nil
+
+    /// 旧 `behaviorRevision` 旧名（旧 camelCase 读兼容；新值为 `behavior_revision`）。
+    private var legacyBehaviorRevision: UInt64? = nil
+
+    /// 旧 `byokReauthRequired` 旧名（一次性读；不在编码路径写出）。
+    private var legacyByokReauthRequired: Bool? = nil
     
     // MARK: - Cloud 配置
     
@@ -78,14 +126,30 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     /// L2 Consent（可选，未授权时为 nil）
     public var l2Consent: L2ConsentRecord?
     
+    // 编码：Task 5 只用 snake_case；旧 camelCase 字段已不再写出。
     private enum CodingKeys: String, CodingKey {
         case version, showPinyinInCandidates, inputModeSwitchKey
         case inputScheme, jianpinEnabled, chinesePunctuationMode, englishPunctuationMode
-        case aiEnabled, continuationEnabled, aiResponseSpeed, l2ProviderMode, correctionTailSlots
         case cloudEndpoint, cloudModel, l2Consent
+        // Task 5 snake_case 键
+        case ai_master_enabled
+        case ai_response_speed
+        case l2_enabled
+        case l2_provider
+        case l2_association_enabled
+        case l2_replacement_slots
+        case l3_provider
+        case l3_auto_sentence_correction
+        case l3_auto_consent
+        case behavior_revision
+        // 旧 camelCase 键（仅 init(from:) 一次性读）
+        case aiEnabled, continuationEnabled, l2ProviderMode, correctionTailSlots
+        case l2_reorder, byok_reauth_required
     }
 
     public init(from decoder: Decoder) throws {
+        // Task 5：snake_case 是规范写法，camelCase 是迁移读兼容；JSONDecoder 默认按
+        // key 名匹配，所以新 CodingKeys + 旧字段名同时声明即可让两类键都被接受。
         let container = try decoder.container(keyedBy: CodingKeys.self)
         version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
         showPinyinInCandidates = try container.decodeIfPresent(Bool.self, forKey: .showPinyinInCandidates) ?? false
@@ -98,14 +162,108 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         englishPunctuationMode = Self.normalizedPunctuationMode(
             try container.decodeIfPresent(String.self, forKey: .englishPunctuationMode),
             fallback: "halfwidth")
-        aiEnabled = try container.decodeIfPresent(Bool.self, forKey: .aiEnabled) ?? false
-        continuationEnabled = try container.decodeIfPresent(Bool.self, forKey: .continuationEnabled) ?? true
-        aiResponseSpeed = try container.decodeIfPresent(AIResponseSpeed.self, forKey: .aiResponseSpeed) ?? .fast
-        l2ProviderMode = try container.decodeIfPresent(UInt32.self, forKey: .l2ProviderMode) ?? 0
-        correctionTailSlots = try container.decodeIfPresent(Int.self, forKey: .correctionTailSlots) ?? 2
         cloudEndpoint = try container.decodeIfPresent(String.self, forKey: .cloudEndpoint) ?? "https://api.wokey.ai/v1/chat/completions"
         cloudModel = try container.decodeIfPresent(String.self, forKey: .cloudModel) ?? "grok-3-uncensored"
         l2Consent = try container.decodeIfPresent(L2ConsentRecord.self, forKey: .l2Consent)
+
+        // ---- 新字段：snake_case 优先，camelCase 读兼容仅作为一次回退 ----
+        // ai_master_enabled / aiEnabled
+        if let v = try container.decodeIfPresent(Bool.self, forKey: .ai_master_enabled) {
+            aiEnabled = v
+        } else if let legacy = try container.decodeIfPresent(Bool.self, forKey: .aiEnabled) {
+            aiEnabled = legacy
+        } // else: default false
+        // ai_response_speed
+        aiResponseSpeed = try container.decodeIfPresent(AIResponseSpeed.self, forKey: .ai_response_speed) ?? .fast
+        // l2_enabled（缺省 false）
+        l2Enabled = try container.decodeIfPresent(Bool.self, forKey: .l2_enabled) ?? false
+        // l2_provider
+        if let rawProvider = try container.decodeIfPresent(String.self, forKey: .l2_provider) {
+            switch rawProvider {
+            case L2ProviderPolicy.local.rawValue: l2Provider = .local
+            case L2ProviderPolicy.byok.rawValue: l2Provider = .byok
+            case L2ProviderPolicy.officialCloud.rawValue: l2Provider = .officialCloud
+            default: l2Provider = .local
+            }
+        } else if let legacyRaw = try container.decodeIfPresent(UInt32.self, forKey: .l2ProviderMode) {
+            // 旧 l2ProviderMode=1 → .byok（强制重授权）
+            switch legacyRaw {
+            case 0: l2Provider = .local
+            case 1:
+                l2Provider = L2ProviderMode.migrateLegacyCloudToPolicy()
+                l2Enabled = true
+                byokReauthRequired = true
+            default: l2Provider = .local // 未知 raw → 安全侧 Local
+            }
+        } // else: default .local
+        // l2_association_enabled（缺省遵循 l2_enabled）
+        if let v = try container.decodeIfPresent(Bool.self, forKey: .l2_association_enabled) {
+            l2AssociationEnabled = v
+        } else if let legacy = try container.decodeIfPresent(Bool.self, forKey: .continuationEnabled) {
+            // 旧 continuationEnabled 不得复活成独立窗口；只映射到关联改写。
+            l2AssociationEnabled = legacy
+        } else {
+            l2AssociationEnabled = l2Enabled
+        }
+        // l2_replacement_slots（缺失/非法 → 2）
+        if let v = try container.decodeIfPresent(Int.self, forKey: .l2_replacement_slots),
+           v == 1 || v == 2 {
+            l2ReplacementSlots = v
+        } else if let legacy = try container.decodeIfPresent(Int.self, forKey: .correctionTailSlots),
+                  legacy == 1 || legacy == 2 {
+            l2ReplacementSlots = legacy
+        } // else: default 2
+        // l3_provider（缺省 .followsL2；未知值安全回退）
+        if let rawProvider = try container.decodeIfPresent(String.self, forKey: .l3_provider) {
+            switch rawProvider {
+            case L3ProviderPolicy.local.rawValue: l3Provider = .local
+            case L3ProviderPolicy.followsL2.rawValue: l3Provider = .followsL2
+            case L3ProviderPolicy.byok.rawValue: l3Provider = .byok
+            case L3ProviderPolicy.officialCloud.rawValue: l3Provider = .officialCloud
+            default: l3Provider = .local
+            }
+        }
+        // byok_reauth_required is canonical and survives migration; legacy camelCase is read only.
+        if let canonicalReauth = try container.decodeIfPresent(Bool.self, forKey: .byok_reauth_required) {
+            byokReauthRequired = canonicalReauth
+        }
+        // l3_auto_sentence_correction（缺省 true；其它门另判）
+        l3AutoSentenceCorrection = try container.decodeIfPresent(Bool.self, forKey: .l3_auto_sentence_correction) ?? true
+        // l3_auto_consent（缺省 nil = 未授权）
+        l3AutoConsent = try container.decodeIfPresent(L3AutoConsent.self, forKey: .l3_auto_consent)
+        // behavior_revision（snake_case 优先，旧 camelCase `behaviorRevision` 不再存在）
+        behaviorRevision = try container.decodeIfPresent(UInt64.self, forKey: .behavior_revision) ?? 0
+        // 旧 l2_reorder：读取但强制视为 false（已废止，不复活）。
+        if (try container.decodeIfPresent(Bool.self, forKey: .l2_reorder)) ?? false {
+            // 旧值若为 true，按 plan 要求保持 false；仅日志，不修改运行时。
+            os_log(.info, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "Config"),
+                   "Discarded legacy l2_reorder=true (repealed by 2026-10-18 plan).")
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(version, forKey: .version)
+        try container.encode(showPinyinInCandidates, forKey: .showPinyinInCandidates)
+        try container.encode(inputModeSwitchKey, forKey: .inputModeSwitchKey)
+        try container.encode(inputScheme, forKey: .inputScheme)
+        try container.encode(jianpinEnabled, forKey: .jianpinEnabled)
+        try container.encode(chinesePunctuationMode, forKey: .chinesePunctuationMode)
+        try container.encode(englishPunctuationMode, forKey: .englishPunctuationMode)
+        try container.encode(cloudEndpoint, forKey: .cloudEndpoint)
+        try container.encode(cloudModel, forKey: .cloudModel)
+        try container.encodeIfPresent(l2Consent, forKey: .l2Consent)
+        try container.encode(aiEnabled, forKey: .ai_master_enabled)
+        try container.encode(aiResponseSpeed, forKey: .ai_response_speed)
+        try container.encode(l2Enabled, forKey: .l2_enabled)
+        try container.encode(l2Provider, forKey: .l2_provider)
+        try container.encode(l2AssociationEnabled, forKey: .l2_association_enabled)
+        try container.encode(l2ReplacementSlots, forKey: .l2_replacement_slots)
+        try container.encode(l3Provider, forKey: .l3_provider)
+        try container.encode(l3AutoSentenceCorrection, forKey: .l3_auto_sentence_correction)
+        try container.encodeIfPresent(l3AutoConsent, forKey: .l3_auto_consent)
+        try container.encode(behaviorRevision, forKey: .behavior_revision)
+        try container.encode(byokReauthRequired, forKey: .byok_reauth_required)
     }
 
     public init() {}
@@ -119,18 +277,58 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         guard let raw, raw == "fullwidth" || raw == "halfwidth" else { return fallback }
         return raw
     }
-    
+
     public static let `default` = LingxiConfiguration()
-    
-    /// 从配置获取 L2ProviderMode 枚举
+
+    /// Task 5：旧 `getL2ProviderMode` / `setL2ProviderMode` 桥到新 `l2Provider` 策略。
+    /// 仅在「已知合法」时返回；旧 rawValue 1 的语义由 `byokReauthRequired` 表达。
     public func getL2ProviderMode() -> L2ProviderMode? {
-        try? L2ProviderMode(wireValue: l2ProviderMode)
+        try? L2ProviderMode(wireValue: l2Provider.wireMode.rawValue)
     }
-    
-    /// 设置 L2ProviderMode
+
     public mutating func setL2ProviderMode(_ mode: L2ProviderMode) {
-        l2ProviderMode = mode.rawValue
+        switch mode {
+        case .local: l2Provider = .local
+        case .cloud:
+            // 旧 .cloud 桥接到新 BYOK 策略，强制重授权。
+            l2Provider = .byok
+            byokReauthRequired = true
+        }
     }
+
+    // MARK: - L2 wire 桥（Task 5 内部使用）
+
+    /// 给 `L2RequestConfigV2.mode` 用的 wire 视图；与 `L2Settings.wireMode` 一致。
+    public var wireL2ProviderMode: L2ProviderMode { l2Provider.wireMode }
+
+    /// 给 `L2ConfigV2.tailSlots` 用的 wire 视图（UInt32）。
+    public var wireL2ReplacementSlots: UInt32 { UInt32(l2ReplacementSlots) }
+
+    /// Legacy compatibility view; canonical persistence uses `l2_provider`.
+    public var l2ProviderMode: UInt32 {
+        get { l2Provider.wireMode.rawValue }
+        set {
+            l2Provider = newValue == L2ProviderMode.local.rawValue ? .local : .byok
+        }
+    }
+
+    /// Legacy compatibility view; canonical persistence uses `l2_replacement_slots`.
+    public var correctionTailSlots: Int {
+        get { l2ReplacementSlots }
+        set { l2ReplacementSlots = newValue }
+    }
+
+    /// Legacy compatibility view; it never reopens the continuation window.
+    public var continuationEnabled: Bool {
+        get { l2AssociationEnabled }
+        set { l2AssociationEnabled = newValue }
+    }
+
+    /// Task 5：旧 BYOK 授权是否需要重新执行（migration 标记）。
+    /// - true 时 Gatekeeper 不接受 `cloud-l2-direct-v1` 老 scope，必须用户
+    ///   重新授权 `byok-l2-v1:composition.keys,composition.candidates,context`。
+    /// - 仅在迁移/重置时由配置层写入；UI 看到为 true 时显示「请重新授权」提示。
+    public var byokReauthRequired: Bool = false
 }
 
 /// Consent 记录（简化版，不包含敏感信息）

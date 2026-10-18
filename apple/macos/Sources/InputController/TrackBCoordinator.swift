@@ -64,7 +64,8 @@ public struct TrackBProviderPort: Sendable {
     /// 由 gate 取消），再排队异步 dispatcher 清账。Task 继承 MainActor，不是 detached。
     @MainActor
     public static func dispatching(_ dispatcher: AIProviderDispatcher,
-                                   gate: CloudL2Gatekeeper) -> TrackBProviderPort {
+                                   gate: CloudL2Gatekeeper,
+                                   handleEpoch: UInt64) -> TrackBProviderPort {
         TrackBProviderPort(
             rank: { request in Task { await dispatcher.submitRankV2(request) } },
             continuation: { request in Task { await dispatcher.submitContinuationV2(request) } },
@@ -81,7 +82,10 @@ public struct TrackBProviderPort: Sendable {
                 return gate.register(stamp: stamp, config: config, deadlineMs: deadlineMs)
             },
             updateFacts: { facts, configuration in gate.update(facts: facts, configuration: configuration) },
-            invalidate: { gate.invalidateAll() }
+            invalidate: {
+                gate.invalidateAll()
+                Task { await dispatcher.cancelAll(handleEpoch: handleEpoch) }
+            }
         )
     }
 }
@@ -583,6 +587,17 @@ public final class TrackBCoordinator {
             case .rankInstalled, .localBusy, .rewritePreview, .rewriteResult,
                  .applyContinuation, .applyRewrite, .rewriteRequest:
                 // 诊断或由专门入口消费的 effect：此处不产生 UI/学习/新请求副作用。
+                continue
+            case let .l2Request(id, _, _, payload):
+                // Task 5：L2 dedicated envelope（schema=3, kind=27）。
+                // L2 dispatch 不在 Swift coordinator 中产生 UI / learning /
+                // 新请求副作用：l2 request envelope 由 host 走 Rust 侧
+                // `process_l2_dispatch`（core/crates/ffi/src/ai_host/exports.rs
+                // L2_DISPATCH_KIND 分支）回投递到 runtime；Swift 解码该 effect
+                // 仅做 wire 完整性校验，不消费 provider。fail-closed seam
+                // 见 `AIL2ProviderSeam`（未接 UI 入口；本 slice 为最小生产 decoder）。
+                os_log(.info, log: logger, "[Coordinator] l2Request request_id=%{public}llu privacy=%{public}u ignored-by-coordinator",
+                       id.request_id, payload.privacy == .local ? UInt32(0) : UInt32(1))
                 continue
             }
         }

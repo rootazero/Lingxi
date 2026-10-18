@@ -56,6 +56,8 @@ extension TrackBCoordinator {
 
     /// 写入策略镜像：先同步失效旧登记，再刷新事实。`nil` = 无完整镜像 → gate 关闭。
     public func updateDirectPolicy(_ policy: TrackBDirectPolicy?) {
+        // Invalidate the gate and physically cancel current requests while preserving this
+        // handle for the next request under the new policy.
         provider.invalidate()
         directPolicyEpoch &+= 1
         directPolicy = policy
@@ -113,12 +115,21 @@ extension TrackBCoordinator {
         let policy = directPolicy
         let config = currentL2Config
         let complete = host != nil && policy != nil && config != nil
-        let consistent = complete
-        
+        let aiMasterEnabled = complete && (policy?.aiEnabled ?? false) && (config?.aiEnabled ?? false)
+        let cloudAdmissible = aiMasterEnabled && (config?.mode == .cloud) && (policy?.consentGranted ?? false)
+        let provider: L2ProviderPolicy = cloudAdmissible ? .byok : .local
+
         return CloudL2Facts(
-            aiEnabled: complete && (policy?.aiEnabled ?? false) && (config?.aiEnabled ?? false),
-            secureInputActive: directSecure || (policy?.secureInputActive ?? true),
-            mode: config?.mode ?? .local
+            aiMasterEnabled: aiMasterEnabled,
+            l2Enabled: complete && (config?.aiEnabled ?? false),
+            l2Provider: provider,
+            l2AssociationEnabled: config?.continuationEnabled ?? false,
+            l2ReplacementSlots: Int(config?.tailSlots ?? 2),
+            l3Provider: .followsL2,
+            l3AutoSentenceCorrection: true,
+            l3AutoConsent: nil,
+            byokReauthRequired: false,
+            secureInputActive: directSecure || (policy?.secureInputActive ?? true)
         )
     }
 }

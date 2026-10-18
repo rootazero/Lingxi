@@ -1,0 +1,569 @@
+//! L2 dedicated wire codec (Task 5 bridge).
+//!
+//! Three envelopes are encoded here, each prefixed with `[u32(L2_SCHEMA=3), u32(KIND)]`:
+//! - `L2_REQUEST_KIND = 27` (LxAiEffect.kind, L2Request runtime → host):
+//!     `request_id:u64, generation:u64, deadline_ms:u64, privacy:u32, L2RequestStamp, L2ProviderRequest`.
+//! - `L2_DISPATCH_KIND = 27` (LxAiEvent.kind, L2Dispatch host → runtime):
+//!     `privacy:u32, L2RequestStamp, L2ProviderRequest`. `generation`/`now_ms` come from
+//!     `LxAiEvent.identity` / `LxAiEvent.now_ms`.
+//! - `L2_RESULT_KIND = 5` (LxAiResult.kind, L2Result host → runtime):
+//!     `L2RequestStamp, replacement_candidates:Vec<ValidatedL2Candidate>, associations:Vec<Association>`.
+//!
+//! All multi-byte integers are LE; strings are `u32(len) + utf8 + 0-pad to 4`; arrays are
+//! `u32(len) + items + 0-pad to 4`; optionals are `u8(0|1)`; digests are 32 fixed bytes.
+//!
+//! Wire byte budget for each envelope is `L2_OWNED_WIRE_BYTES = 16384` — strictly above the
+//! in-memory `L2_OWNED_BYTES = 8192` cap to leave headroom for length prefixes + padding, while
+//! still rejecting oversized buffers. Decoders fail closed (`WireError::Capacity`) when the
+//! payload length, nested count, or accumulated bytes exceed the cap.
+
+use ai::l2_contract::{
+    Association, AssociationAnchor, AssociationMode, BoundedLocalCandidate, L2ProviderRequest,
+    L2RequestStamp, L2Result,
+};
+use ai::{ContextRecord, TrackBCContextSegment as ContextSegment};
+use format::ai_contract::{L2CandidateClaim, ProofKind, ValidatedL2Candidate};
+
+use super::reader::Reader;
+use super::writer::Writer;
+use super::WireError;
+
+/// FFI L2 wire schema. Distinct from TrackBC (`SCHEMA=1`) and V2 (`V2_SCHEMA=2`).
+pub const L2_SCHEMA: u32 = 3;
+
+/// L2 effect kind — emitted by `SchedulerEffect::L2Request`.
+pub const L2_REQUEST_KIND: u32 = 27;
+/// L2 dispatch event kind — accepted by `process_impl` to drive `AiRuntime::dispatch_l2`.
+pub const L2_DISPATCH_KIND: u32 = 27;
+/// L2 result kind — accepted by `deliver_impl` to drive `AiRuntime::deliver_l2`.
+pub const L2_RESULT_KIND: u32 = 5;
+
+/// Privacy discriminator. Matches `ai::L2Privacy` (Local=0, Cloud=1).
+pub const PRIVACY_LOCAL: u32 = 0;
+pub const PRIVACY_CLOUD: u32 = 1;
+
+/// Hard cap on L2 wire bytes. Doubles the in-memory 8 KiB budget to absorb length prefixes.
+pub const L2_OWNED_WIRE_BYTES: usize = 16 * 1024;
+/// Hard cap on `u32(len)` field for any single string/array inside the L2 envelope.
+pub const L2_LEN_FIELD_CAP: usize = L2_OWNED_WIRE_BYTES;
+
+// MARK: - L2 envelope types (FFI carrier; no Engine selection authority)
+
+/// Full L2 wire request envelope — emitted by runtime, consumed by host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct L2RequestEnvelope {
+    pub request_id: u64,
+    pub generation: u64,
+    pub deadline_ms: u64,
+    pub privacy: u32,
+    pub stamp: L2RequestStamp,
+    pub payload: L2ProviderRequest,
+}
+
+/// Full L2 wire dispatch envelope — sent by host, consumed by runtime.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct L2DispatchEnvelope {
+    pub privacy: u32,
+    pub stamp: L2RequestStamp,
+    pub payload: L2ProviderRequest,
+}
+
+// MARK: - Encode
+
+pub fn encode_l2_request(envelope: &L2RequestEnvelope) -> Result<Vec<u8>, WireError> {
+    envelope.privacy_check()?;
+    envelope.stamp.validate().map_err(domain)?;
+    envelope.payload.validate().map_err(domain)?;
+    encode_v2_l2(L2_REQUEST_KIND, L2_OWNED_WIRE_BYTES, |w| {
+        w.u64(envelope.request_id)?;
+        w.u64(envelope.generation)?;
+        w.u64(envelope.deadline_ms)?;
+        w.u32(envelope.privacy)?;
+        write_stamp(w, &envelope.stamp)?;
+        write_provider_request(w, &envelope.payload)?;
+        Ok(())
+    })
+}
+
+pub fn encode_l2_dispatch(envelope: &L2DispatchEnvelope) -> Result<Vec<u8>, WireError> {
+    envelope.privacy_check()?;
+    envelope.stamp.validate().map_err(domain)?;
+    envelope.payload.validate().map_err(domain)?;
+    encode_v2_l2(L2_DISPATCH_KIND, L2_OWNED_WIRE_BYTES, |w| {
+        w.u32(envelope.privacy)?;
+        write_stamp(w, &envelope.stamp)?;
+        write_provider_request(w, &envelope.payload)?;
+        Ok(())
+    })
+}
+
+pub fn encode_l2_result(result: &L2Result) -> Result<Vec<u8>, WireError> {
+    result.request.validate().map_err(domain)?;
+    if result.replacement_candidates.len() > L2_MAX_CANDIDATES
+        || result.associations.len() > ASSOCIATION_MAX_ITEMS
+    {
+        return Err(WireError::Capacity);
+    }
+    encode_v2_l2(L2_RESULT_KIND, L2_OWNED_WIRE_BYTES, |w| {
+        write_stamp(w, &result.request)?;
+        write_candidate_list(w, &result.replacement_candidates)?;
+        write_association_list(w, &result.associations)?;
+        Ok(())
+    })
+}
+
+// MARK: - Decode
+
+pub fn decode_l2_request(bytes: &[u8]) -> Result<L2RequestEnvelope, WireError> {
+    let mut reader = Reader::l2(bytes, L2_REQUEST_KIND, L2_OWNED_WIRE_BYTES)?;
+    let request_id = reader.u64()?;
+    let generation = reader.u64()?;
+    let deadline_ms = reader.u64()?;
+    let privacy = reader.u32()?;
+    let stamp = read_stamp(&mut reader)?;
+    let payload = read_provider_request(&mut reader)?;
+    reader.finish()?;
+    let envelope = L2RequestEnvelope {
+        request_id,
+        generation,
+        deadline_ms,
+        privacy,
+        stamp,
+        payload,
+    };
+    envelope.privacy_check()?;
+    envelope.stamp.validate().map_err(domain)?;
+    envelope.payload.validate().map_err(domain)?;
+    Ok(envelope)
+}
+
+pub fn decode_l2_dispatch(bytes: &[u8]) -> Result<L2DispatchEnvelope, WireError> {
+    let mut reader = Reader::l2(bytes, L2_DISPATCH_KIND, L2_OWNED_WIRE_BYTES)?;
+    let privacy = reader.u32()?;
+    let stamp = read_stamp(&mut reader)?;
+    let payload = read_provider_request(&mut reader)?;
+    reader.finish()?;
+    let envelope = L2DispatchEnvelope {
+        privacy,
+        stamp,
+        payload,
+    };
+    envelope.privacy_check()?;
+    envelope.stamp.validate().map_err(domain)?;
+    envelope.payload.validate().map_err(domain)?;
+    Ok(envelope)
+}
+
+pub fn decode_l2_result(bytes: &[u8]) -> Result<L2Result, WireError> {
+    let mut reader = Reader::l2(bytes, L2_RESULT_KIND, L2_OWNED_WIRE_BYTES)?;
+    let stamp = read_stamp(&mut reader)?;
+    stamp.validate().map_err(domain)?;
+    let candidates = read_candidate_list(&mut reader)?;
+    let associations = read_association_list(&mut reader)?;
+    reader.finish()?;
+    Ok(L2Result {
+        schema_version: AI_CONTRACT_SCHEMA,
+        request: stamp,
+        replacement_candidates: candidates,
+        associations,
+    })
+}
+
+// MARK: - Shared write helpers
+
+fn encode_v2_l2(
+    kind: u32,
+    cap: usize,
+    record: impl Fn(&mut Writer) -> Result<(), WireError>,
+) -> Result<Vec<u8>, WireError> {
+    // Local two-pass encode to keep Reader/Writer::v2 readers used for V2 unchanged.
+    let mut measure = Writer::new_measure(cap);
+    measure.u32(L2_SCHEMA)?;
+    measure.u32(kind)?;
+    record(&mut measure)?;
+    let measured = measure.length();
+    let mut writer = Writer::new_alloc(cap, measured);
+    writer.u32(L2_SCHEMA)?;
+    writer.u32(kind)?;
+    record(&mut writer)?;
+    writer.into_bytes()
+}
+
+fn write_stamp(w: &mut Writer, s: &L2RequestStamp) -> Result<(), WireError> {
+    w.u32(s.schema_version)?;
+    w.u64(s.request_id)?;
+    w.u64(s.session_id)?;
+    w.u64(s.activation_id)?;
+    w.u64(s.generation)?;
+    w.u64(s.config_revision)?;
+    w.u64(s.privacy_revision)?;
+    w.u64(s.composition_revision)?;
+    w.digest(&s.raw_key_digest)?;
+    w.digest(&s.normalized_key_digest)?;
+    w.byte_span(&s.remaining_key_span)?;
+    w.digest(&s.selected_prefix_digest)?;
+    w.u64(s.l1_revision)?;
+    w.digest(&s.l1_candidate_digest)?;
+    w.u64(s.engine_instance)?;
+    w.u64(s.dictionary_epoch)?;
+    w.string_bounded(&s.scheme, MAX_SCHEME_BYTES)?;
+    w.u32(association_mode_wire(s.association_mode))?;
+    w.u64(s.context_revision)?;
+    w.digest(&s.context_digest)?;
+    Ok(())
+}
+
+fn write_provider_request(w: &mut Writer, r: &L2ProviderRequest) -> Result<(), WireError> {
+    w.u32(r.schema_version)?;
+    w.string_bounded(&r.scheme, MAX_SCHEME_BYTES)?;
+    w.string_bounded(&r.normalized_pinyin, L2_TEXT_BYTES)?;
+    w.string_bounded(&r.selected_prefix, MAX_CONTEXT_BYTES)?;
+    w.digest(&r.remaining_key_digest)?;
+    w.u32(association_mode_wire(r.association_mode))?;
+    w.optional(&r.context, |w, c| write_context(w, c))?;
+    w.list_bounded(&r.l1_preview, L1_PREVIEW_MAX_ITEMS, |w, c| {
+        write_bounded_candidate(w, c)
+    })?;
+    Ok(())
+}
+
+fn write_context(w: &mut Writer, c: &ContextRecord) -> Result<(), WireError> {
+    w.list_bounded(&c.segments, MAX_CONTEXT_SEGMENTS, |w, s| {
+        w.u64(s.segment_id)?;
+        w.string_bounded(&s.text, MAX_CONTEXT_SEGMENT_BYTES)
+    })?;
+    Ok(())
+}
+
+fn write_bounded_candidate(w: &mut Writer, c: &BoundedLocalCandidate) -> Result<(), WireError> {
+    w.string_bounded(&c.text, L2_TEXT_BYTES)?;
+    w.list_bounded(&c.normalized_syllables, L2_TEXT_SCALARS, |w, s| {
+        w.string_bounded(s, SYLLABLE_BYTES)
+    })?;
+    w.byte_span(&c.key_span)?;
+    w.digest(&c.source_digest)?;
+    Ok(())
+}
+
+fn write_candidate_list(w: &mut Writer, list: &[ValidatedL2Candidate]) -> Result<(), WireError> {
+    w.list_bounded(list, L2_MAX_CANDIDATES, |w, c| {
+        w.string_bounded(&c.text, L2_TEXT_BYTES)?;
+        w.list_bounded(&c.normalized_syllables, L2_TEXT_SCALARS, |w, s| {
+            w.string_bounded(s, SYLLABLE_BYTES)
+        })?;
+        w.byte_span(&c.key_span)?;
+        w.digest(&c.proof_digest)?;
+        w.u32(proof_kind_wire(c.proof_kind))?;
+        w.u32(candidate_source_wire(c.source))?;
+        Ok(())
+    })?;
+    Ok(())
+}
+
+fn write_association_list(w: &mut Writer, list: &[Association]) -> Result<(), WireError> {
+    w.list_bounded(list, ASSOCIATION_MAX_ITEMS, |w, a| {
+        w.string_bounded(&a.text, ASSOCIATION_TEXT_BYTES)?;
+        w.u64(a.anchor.composition_revision)?;
+        w.digest(&a.anchor.remaining_key_digest)?;
+        w.u64(a.anchor.context_revision)?;
+        w.digest(&a.anchor.context_digest)?;
+        Ok(())
+    })?;
+    Ok(())
+}
+
+// MARK: - Shared read helpers
+
+fn read_stamp(r: &mut Reader<'_>) -> Result<L2RequestStamp, WireError> {
+    let schema_version = r.u32()?;
+    let request_id = r.u64()?;
+    let session_id = r.u64()?;
+    let activation_id = r.u64()?;
+    let generation = r.u64()?;
+    let config_revision = r.u64()?;
+    let privacy_revision = r.u64()?;
+    let composition_revision = r.u64()?;
+    let raw_key_digest = r.digest()?;
+    let normalized_key_digest = r.digest()?;
+    let remaining_key_span = r.byte_span()?;
+    let selected_prefix_digest = r.digest()?;
+    let l1_revision = r.u64()?;
+    let l1_candidate_digest = r.digest()?;
+    let engine_instance = r.u64()?;
+    let dictionary_epoch = r.u64()?;
+    let scheme = r.string_bounded(MAX_SCHEME_BYTES)?;
+    let association_mode = association_mode_wire_to(r.u32()?)?;
+    let context_revision = r.u64()?;
+    let context_digest = r.digest()?;
+    Ok(L2RequestStamp {
+        schema_version,
+        request_id,
+        session_id,
+        activation_id,
+        generation,
+        config_revision,
+        privacy_revision,
+        composition_revision,
+        raw_key_digest,
+        normalized_key_digest,
+        remaining_key_span,
+        selected_prefix_digest,
+        l1_revision,
+        l1_candidate_digest,
+        engine_instance,
+        dictionary_epoch,
+        scheme,
+        association_mode,
+        context_revision,
+        context_digest,
+    })
+}
+
+fn read_provider_request(r: &mut Reader<'_>) -> Result<L2ProviderRequest, WireError> {
+    let schema_version = r.u32()?;
+    let scheme = r.string_bounded(MAX_SCHEME_BYTES)?;
+    let normalized_pinyin = r.string_bounded(L2_TEXT_BYTES)?;
+    let selected_prefix = r.string_bounded(MAX_CONTEXT_BYTES)?;
+    let remaining_key_digest = r.digest()?;
+    let association_mode = association_mode_wire_to(r.u32()?)?;
+    let context = r.optional(|r| read_context(r))?;
+    let l1_preview = r.list_bounded(L1_PREVIEW_MAX_ITEMS, |r| read_bounded_candidate(r))?;
+    Ok(L2ProviderRequest {
+        schema_version,
+        scheme,
+        normalized_pinyin,
+        selected_prefix,
+        remaining_key_digest,
+        association_mode,
+        context,
+        l1_preview,
+    })
+}
+
+fn read_context(r: &mut Reader<'_>) -> Result<ContextRecord, WireError> {
+    let segments = r.list_bounded(MAX_CONTEXT_SEGMENTS, |r| read_context_segment(r))?;
+    Ok(ContextRecord { segments })
+}
+
+fn read_context_segment(r: &mut Reader<'_>) -> Result<ContextSegment, WireError> {
+    let segment_id = r.u64()?;
+    let text = r.string_bounded(MAX_CONTEXT_SEGMENT_BYTES)?;
+    Ok(ContextSegment { segment_id, text })
+}
+
+fn read_bounded_candidate(r: &mut Reader<'_>) -> Result<BoundedLocalCandidate, WireError> {
+    let text = r.string_bounded(L2_TEXT_BYTES)?;
+    let normalized_syllables =
+        r.list_bounded(L2_TEXT_SCALARS, |r| r.string_bounded(SYLLABLE_BYTES))?;
+    let key_span = r.byte_span()?;
+    let source_digest = r.digest()?;
+    Ok(BoundedLocalCandidate {
+        text,
+        normalized_syllables,
+        key_span,
+        source_digest,
+    })
+}
+
+fn read_candidate_list(r: &mut Reader<'_>) -> Result<Vec<ValidatedL2Candidate>, WireError> {
+    r.list_bounded(L2_MAX_CANDIDATES, |r| {
+        let text = r.string_bounded(L2_TEXT_BYTES)?;
+        let normalized_syllables =
+            r.list_bounded(L2_TEXT_SCALARS, |r| r.string_bounded(SYLLABLE_BYTES))?;
+        let key_span = r.byte_span()?;
+        let proof_digest = r.digest()?;
+        let proof_kind = proof_kind_wire_to(r.u32()?)?;
+        let source = candidate_source_wire_to(r.u32()?)?;
+        let claim = L2CandidateClaim {
+            text,
+            normalized_syllables,
+            key_span,
+            proof_digest,
+            proof_kind,
+            source,
+        };
+        ValidatedL2Candidate::from_wire(claim).map_err(|_| WireError::Header)
+    })
+}
+
+fn read_association_list(r: &mut Reader<'_>) -> Result<Vec<Association>, WireError> {
+    r.list_bounded(ASSOCIATION_MAX_ITEMS, |r| {
+        let text = r.string_bounded(ASSOCIATION_TEXT_BYTES)?;
+        let composition_revision = r.u64()?;
+        let remaining_key_digest = r.digest()?;
+        let context_revision = r.u64()?;
+        let context_digest = r.digest()?;
+        Ok(Association {
+            text,
+            anchor: AssociationAnchor {
+                composition_revision,
+                remaining_key_digest,
+                context_revision,
+                context_digest,
+            },
+        })
+    })
+}
+
+// MARK: - Wire enums
+
+fn association_mode_wire(mode: AssociationMode) -> u32 {
+    match mode {
+        AssociationMode::DisabledWithoutContext => 0,
+        AssociationMode::Enabled => 1,
+    }
+}
+
+fn association_mode_wire_to(wire: u32) -> Result<AssociationMode, WireError> {
+    match wire {
+        0 => Ok(AssociationMode::DisabledWithoutContext),
+        1 => Ok(AssociationMode::Enabled),
+        _ => Err(WireError::Tag),
+    }
+}
+
+fn proof_kind_wire(kind: ProofKind) -> u32 {
+    match kind {
+        ProofKind::Exact => 0,
+        ProofKind::DeterministicNormalized => 1,
+    }
+}
+
+fn proof_kind_wire_to(wire: u32) -> Result<ProofKind, WireError> {
+    match wire {
+        0 => Ok(ProofKind::Exact),
+        1 => Ok(ProofKind::DeterministicNormalized),
+        _ => Err(WireError::Tag),
+    }
+}
+
+fn candidate_source_wire(source: format::ai_contract::CandidateSource) -> u32 {
+    use format::ai_contract::CandidateSource;
+    match source {
+        CandidateSource::L1 => 0,
+        CandidateSource::L2Candidate => 1,
+    }
+}
+
+fn candidate_source_wire_to(wire: u32) -> Result<format::ai_contract::CandidateSource, WireError> {
+    use format::ai_contract::CandidateSource;
+    match wire {
+        0 => Ok(CandidateSource::L1),
+        1 => Ok(CandidateSource::L2Candidate),
+        _ => Err(WireError::Tag),
+    }
+}
+
+// MARK: - Error helpers
+
+impl L2RequestEnvelope {
+    fn privacy_check(&self) -> Result<(), WireError> {
+        match self.privacy {
+            PRIVACY_LOCAL | PRIVACY_CLOUD => Ok(()),
+            _ => Err(WireError::Tag),
+        }
+    }
+}
+
+impl L2DispatchEnvelope {
+    fn privacy_check(&self) -> Result<(), WireError> {
+        match self.privacy {
+            PRIVACY_LOCAL | PRIVACY_CLOUD => Ok(()),
+            _ => Err(WireError::Tag),
+        }
+    }
+}
+
+fn domain(_: ai::TrackBCError) -> WireError {
+    // We deliberately do not propagate the inner domain tag through the FFI — callers
+    // can re-run `validate()` to introspect, but the wire layer is binary.
+    WireError::Header
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stamp() -> L2RequestStamp {
+        L2RequestStamp {
+            schema_version: format::constants::AI_CONTRACT_SCHEMA,
+            request_id: 7,
+            session_id: 1,
+            activation_id: 2,
+            generation: 3,
+            config_revision: 4,
+            privacy_revision: 5,
+            composition_revision: 6,
+            raw_key_digest: [1; 32],
+            normalized_key_digest: [2; 32],
+            remaining_key_span: format::ai_contract::ByteSpan { start: 0, end: 2 },
+            selected_prefix_digest: [3; 32],
+            l1_revision: 8,
+            l1_candidate_digest: [4; 32],
+            engine_instance: 9,
+            dictionary_epoch: 10,
+            scheme: "quanpin".to_owned(),
+            association_mode: AssociationMode::DisabledWithoutContext,
+            context_revision: 11,
+            context_digest: [5; 32],
+        }
+    }
+
+    fn envelope() -> L2RequestEnvelope {
+        let stamp = stamp();
+        L2RequestEnvelope {
+            request_id: stamp.request_id,
+            generation: stamp.generation,
+            deadline_ms: 753,
+            privacy: PRIVACY_LOCAL,
+            stamp: stamp.clone(),
+            payload: L2ProviderRequest {
+                schema_version: format::constants::AI_CONTRACT_SCHEMA,
+                scheme: "quanpin".to_owned(),
+                normalized_pinyin: "ni".to_owned(),
+                selected_prefix: String::new(),
+                remaining_key_digest: stamp.normalized_key_digest,
+                association_mode: AssociationMode::DisabledWithoutContext,
+                context: None,
+                l1_preview: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn l2_request_round_trip_keeps_schema_three_and_full_stamp() {
+        let expected = envelope();
+        let bytes = encode_l2_request(&expected).expect("valid L2 request");
+        assert_eq!(
+            u32::from_le_bytes(bytes[..4].try_into().unwrap()),
+            L2_SCHEMA
+        );
+        assert_eq!(decode_l2_request(&bytes).expect("round trip"), expected);
+    }
+
+    #[test]
+    fn l2_reader_rejects_v2_schema_and_trailing_bytes() {
+        let bytes = encode_l2_request(&envelope()).expect("valid L2 request");
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        assert_eq!(decode_l2_request(&trailing), Err(WireError::Trailing));
+        let mut stale = bytes;
+        stale[..4].copy_from_slice(&ai::V2_SCHEMA.to_le_bytes());
+        assert_eq!(decode_l2_request(&stale), Err(WireError::Schema));
+    }
+}
+
+// MARK: - Constants mirrored from `format::constants`
+
+const AI_CONTRACT_SCHEMA: u32 = 1;
+const L2_MAX_CANDIDATES: usize = 2;
+const L2_TEXT_SCALARS: usize = 16;
+const L2_TEXT_BYTES: usize = 64;
+const L1_PREVIEW_MAX_ITEMS: usize = 5;
+const ASSOCIATION_MAX_ITEMS: usize = 3;
+const ASSOCIATION_TEXT_BYTES: usize = 128;
+const SYLLABLE_BYTES: usize = 16;
+const MAX_SCHEME_BYTES: usize = 16;
+const MAX_CONTEXT_SEGMENTS: usize = 64;
+const MAX_CONTEXT_SEGMENT_BYTES: usize = 4096;
+const MAX_CONTEXT_BYTES: usize = 4096;

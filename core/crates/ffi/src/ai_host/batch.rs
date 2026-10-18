@@ -6,10 +6,24 @@
 //! 返回错误且不部分发布。
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+use crate::ai_abi::{LxAiBatch, LxAiEffect, LxAiIdentity};
 use crate::LxBytes;
 use crate::LxStatus;
-use crate::ai_abi::{LxAiBatch, LxAiEffect, LxAiIdentity};
-use ai::TrackBCEffect;
+use ai::l2_contract::L2Result;
+use ai::{L2Privacy, L2RankingInput, TrackBCEffect};
+
+/// Runtime L2 request carried independently from legacy Track B/C effects.
+pub(crate) struct L2BatchEffect {
+    pub(crate) request_id: u64,
+    pub(crate) generation: u64,
+    pub(crate) deadline_ms: u64,
+    pub(crate) payload: L2RankingInput,
+    pub(crate) privacy: L2Privacy,
+}
+
+pub(crate) struct L2ResultBatchEffect {
+    pub(crate) result: L2Result,
+}
 
 /// 门禁常量统一来自 `ai::constants`（contract §5.4）。
 pub(super) const MAX_EFFECT_BYTES: usize = ai::TRACK_BC_EFFECT_BYTES;
@@ -49,6 +63,98 @@ fn encode_effect(effect: &TrackBCEffect) -> Result<(LxAiEffect, Vec<u8>), LxStat
         },
     };
     Ok((lx_effect, payload))
+}
+
+fn encode_l2_effect(effect: &L2BatchEffect) -> Result<(LxAiEffect, Vec<u8>), LxStatus> {
+    let privacy = match effect.privacy {
+        L2Privacy::Local => crate::ai_wire::l2_codec::PRIVACY_LOCAL,
+        L2Privacy::Cloud => crate::ai_wire::l2_codec::PRIVACY_CLOUD,
+    };
+    let envelope = crate::ai_wire::L2RequestEnvelope {
+        request_id: effect.request_id,
+        generation: effect.generation,
+        deadline_ms: effect.deadline_ms,
+        privacy,
+        stamp: effect.payload.request().clone(),
+        payload: effect.payload.payload().clone(),
+    };
+    let payload =
+        crate::ai_wire::encode_l2_request(&envelope).map_err(|_| LxStatus::InvalidArgument)?;
+    check_effect_len(payload.len())?;
+    let stamp = &envelope.stamp;
+    let identity = LxAiIdentity {
+        session_id: stamp.session_id,
+        generation: envelope.generation,
+        request_id: envelope.request_id,
+        cohort_id: 0,
+        client_token: 1,
+        activation_token: stamp.activation_id,
+        input_epoch: 1,
+        composition_revision: stamp.composition_revision,
+        context_revision: stamp.context_revision,
+        candidate_revision: stamp.l1_revision,
+        publication_revision: stamp.config_revision,
+        anchor_revision: 0,
+        frame_generation: envelope.generation,
+        transaction_id: 0,
+        apply_nonce: 0,
+    };
+    let lx_effect = LxAiEffect {
+        size: EFFECT_STRUCT_BYTES as u32,
+        version: 1,
+        identity,
+        kind: crate::ai_wire::L2_REQUEST_KIND,
+        arg0: u32::try_from(envelope.request_id).map_err(|_| LxStatus::InvalidArgument)?,
+        arg1: envelope.generation,
+        payload: LxBytes {
+            ptr: payload.as_ptr(),
+            len: u32::try_from(payload.len()).map_err(|_| LxStatus::Internal)?,
+            _pad: 0,
+        },
+    };
+    Ok((lx_effect, payload))
+}
+
+fn encode_l2_result_effect(
+    effect: &L2ResultBatchEffect,
+) -> Result<(LxAiEffect, Vec<u8>), LxStatus> {
+    let payload =
+        crate::ai_wire::encode_l2_result(&effect.result).map_err(|_| LxStatus::InvalidArgument)?;
+    check_effect_len(payload.len())?;
+    let stamp = &effect.result.request;
+    let identity = LxAiIdentity {
+        session_id: stamp.session_id,
+        generation: stamp.generation,
+        request_id: stamp.request_id,
+        cohort_id: 0,
+        client_token: 1,
+        activation_token: stamp.activation_id,
+        input_epoch: 1,
+        composition_revision: stamp.composition_revision,
+        context_revision: stamp.context_revision,
+        candidate_revision: stamp.l1_revision,
+        publication_revision: stamp.config_revision,
+        anchor_revision: 0,
+        frame_generation: stamp.generation,
+        transaction_id: 0,
+        apply_nonce: 0,
+    };
+    Ok((
+        LxAiEffect {
+            size: EFFECT_STRUCT_BYTES as u32,
+            version: 1,
+            identity,
+            kind: crate::ai_wire::L2_RESULT_KIND,
+            arg0: u32::try_from(stamp.request_id).map_err(|_| LxStatus::InvalidArgument)?,
+            arg1: stamp.generation,
+            payload: LxBytes {
+                ptr: payload.as_ptr(),
+                len: u32::try_from(payload.len()).map_err(|_| LxStatus::Internal)?,
+                _pad: 0,
+            },
+        },
+        payload,
+    ))
 }
 
 /// 门禁 2：单 effect payload ≤ 1 MiB。
@@ -151,13 +257,15 @@ impl AiBatchStore {
     }
 
     /// V2 与旧 effects 共用同一容量门；只在完整编码成功后替换 store。
-    pub(crate) fn publish_mixed(
+    pub(crate) fn publish_mixed_with_l2(
         &mut self,
         legacy: Vec<TrackBCEffect>,
         versioned: Vec<(ai::TrackBCIdentity, ai::TrackBEffectV2)>,
+        l2: Vec<L2BatchEffect>,
+        l2_results: Vec<L2ResultBatchEffect>,
         identity: LxAiIdentity,
     ) -> Result<(), LxStatus> {
-        if legacy.len() + versioned.len() > MAX_EFFECTS {
+        if legacy.len() + versioned.len() + l2.len() > MAX_EFFECTS {
             return Err(LxStatus::Internal);
         }
         let mut effects = Vec::new();
@@ -190,7 +298,29 @@ impl AiBatchStore {
             });
             payloads.push(payload);
         }
+        for effect in l2 {
+            let (native, payload) = encode_l2_effect(&effect)?;
+            total = add_to_total(total, payload.len())?;
+            effects.push(native);
+            payloads.push(payload);
+        }
+        for effect in l2_results {
+            let (native, payload) = encode_l2_result_effect(&effect)?;
+            total = add_to_total(total, payload.len())?;
+            effects.push(native);
+            payloads.push(payload);
+        }
         self.commit(effects, payloads, identity)
+    }
+
+    /// V2 与旧 effects 共用同一容量门；不携带新 L2 effect 的兼容入口。
+    pub(crate) fn publish_mixed(
+        &mut self,
+        legacy: Vec<TrackBCEffect>,
+        versioned: Vec<(ai::TrackBCIdentity, ai::TrackBEffectV2)>,
+        identity: LxAiIdentity,
+    ) -> Result<(), LxStatus> {
+        self.publish_mixed_with_l2(legacy, versioned, Vec::new(), Vec::new(), identity)
     }
 
     /// 提交 store：先移动 Vec，再以新 `effects.as_ptr()` 构造 header（payload 指针指向

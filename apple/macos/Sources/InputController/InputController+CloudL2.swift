@@ -18,10 +18,10 @@ public enum CloudL2ConsentPolicy {
     public static let origin = "https://\(CloudL2Configuration.allowedHost)"
     public static let fieldScope = CloudL2Gatekeeper.requiredScope
 
-    /// 简化：只检查 granted
+    /// Direct 许可只在 granted、canonical origin 和 canonical field scope 同时匹配时有效。
     public static func authorizes(_ consent: L2Consent?) -> Bool {
         guard let consent else { return false }
-        return consent.granted
+        return consent.granted && consent.origin == origin && consent.fieldScope == fieldScope
     }
 
     /// 用户主动授权时写入的新记录（同一 L2Consent 文件/结构；revision 由调用方 checked 推进）。
@@ -100,7 +100,7 @@ extension InputController {
             router: router,
             deliver: { result in await MainActor.run { box.value?.deliver(result) } })
         let coordinator = TrackBCoordinator(bridge: ai, handleEpoch: handleEpoch,
-                                            provider: .dispatching(dispatcher, gate: gate),
+                                            provider: .dispatching(dispatcher, gate: gate, handleEpoch: handleEpoch),
                                             timers: timers, clock: clock)
         box.value = coordinator
         coordinator.updateDirectPolicy(nil)

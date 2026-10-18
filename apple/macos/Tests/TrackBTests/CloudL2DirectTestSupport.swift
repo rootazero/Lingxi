@@ -206,9 +206,22 @@ enum CloudL2DirectFixtures {
     /// 旧版（Task 6）granted 记录：origin/scope 均非 Direct。
     static let legacyConsent = L2Consent(origin: "com.lingxi.inputmethod.preferences", policyRevision: 2,
                                          fieldScope: "composition.preedit,composition.candidates", granted: true)
-    static let cloud = L2Settings(aiEnabled: true, mode: .cloud, continuationEnabled: false, tailSlots: 1)
-    static let local = L2Settings(aiEnabled: true, mode: .local, continuationEnabled: false, tailSlots: 1)
-    static let aiOff = L2Settings(aiEnabled: false, mode: .cloud, continuationEnabled: false, tailSlots: 1)
+    // Task 5 (plan 2026-10-18)：L2Settings 字段重命名。
+    // 旧 `cloud` 语义（BYOK with reauth）= 新 `aiMasterEnabled + l2Enabled + l2Provider=.byok`，
+    // 因为 migration 时旧 `l2ProviderMode.cloud` 必须设 byokReauthRequired=true。
+    static let cloud = L2Settings(
+        aiMasterEnabled: true, l2Enabled: true,
+        l2Provider: .byok, l2AssociationEnabled: false, l2ReplacementSlots: 1,
+        byokReauthRequired: false
+    )
+    static let local = L2Settings(
+        aiMasterEnabled: true, l2Enabled: true,
+        l2Provider: .local, l2AssociationEnabled: false, l2ReplacementSlots: 1
+    )
+    static let aiOff = L2Settings(
+        aiMasterEnabled: false, l2Enabled: false,
+        l2Provider: .byok, l2AssociationEnabled: false, l2ReplacementSlots: 1
+    )
 }
 
 /// 生产栈端到端夹具。

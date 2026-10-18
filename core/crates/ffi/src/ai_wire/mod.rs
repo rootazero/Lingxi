@@ -3,6 +3,7 @@ pub mod contract;
 mod correction;
 mod effect;
 mod event;
+pub mod l2_codec;
 mod reader;
 mod records;
 mod result;
@@ -14,6 +15,11 @@ mod writer;
 pub use correction::*;
 pub use effect::{encode_candidate_changed, encode_track_bc_effect};
 pub use event::decode_track_bc_event;
+pub use l2_codec::{
+    L2DispatchEnvelope, L2RequestEnvelope, L2_DISPATCH_KIND, L2_REQUEST_KIND, L2_RESULT_KIND,
+    L2_SCHEMA, decode_l2_dispatch, decode_l2_request, decode_l2_result, encode_l2_dispatch,
+    encode_l2_request, encode_l2_result,
+};
 pub use result::decode_track_bc_result;
 pub use v2_dispatch::*;
 

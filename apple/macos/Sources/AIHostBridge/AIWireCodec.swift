@@ -153,10 +153,24 @@ public enum AIWireCodec {
         if (16...20).contains(effect.kind) {
             return try decodeV2Effects(effect, id)
         }
+        // Task 5：L2 dedicated envelope (schema=3, kind=27)。
+        // 独立 reader：与 V1 `AIWireReader` (schema=1) 和 V2 envelope
+        // (`CloudL2EffectDecoder`, schema=2) 严格不互通；任何错误都
+        // 抛 `AIL2WireError`，不向上冒泡成 V1/V2 error 之一。
+        if effect.kind == AIL2WireTag.effectRequest {
+            return try decodeL2Request(effect, id)
+        }
         var r = try AIWireReader(effect.payload)
         let decoded = try decode(effect, &r)
         try r.finish()
         return decoded
+    }
+
+    // Task 5：解码 L2 request envelope（schema=3 prefix + body）。
+    // AIL2WireReader 自带 finish()，body 任意 trailing 字节会抛 `.trailing`。
+    private static func decodeL2Request(_ effect: AITransportEffect, _ id: AIIdentity) throws -> OwnedAIEffect {
+        let envelope = try AIL2WireCodec.decodeL2Request(effect.payload)
+        return .l2Request(identity: id, arg0: effect.arg0, arg1: effect.arg1, payload: envelope)
     }
 
     private static func decode(_ e: AITransportEffect, _ r: inout AIWireReader) throws -> OwnedAIEffect {

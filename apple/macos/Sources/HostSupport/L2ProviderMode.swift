@@ -41,3 +41,15 @@ public enum L2CloudPolicy: UInt32, Sendable, Equatable, CaseIterable {
 public enum L2ProviderModeError: Error, Equatable, Sendable {
     case unknownWireValue(UInt32)
 }
+
+// MARK: - Task 5 迁移（plan 2026-10-18-l1-l2-l3-behavior-revision.md）
+
+extension L2ProviderMode {
+    /// 旧 `l2ProviderMode.cloud`（rawValue=1）的迁移入口：
+    /// Task 5 计划：旧 cloud → BYOK（保留 endpoint/model/key 展示），并强制
+    /// 重新授权（不接受 `cloud-l2-direct-v1` 老 scope 迁移到 `byok-l2-v1`）。
+    /// 调用方负责把 L2Settings 的 `byokReauthRequired` 置 true。
+    public static func migrateLegacyCloudToPolicy() -> L2ProviderPolicy {
+        .byok
+    }
+}

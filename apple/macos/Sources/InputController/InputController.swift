@@ -926,16 +926,20 @@ public final class InputController: IMKInputController {
         // Task 6：设置从 ``L2SettingsStore`` 取（默认 / 迁移 / 损坏回退均由 store 负责）。
         let loaded = l2SettingsStoreInternal.load()
         let consent = l2SettingsStoreInternal.loadConsent()
-        os_log(.info, log: logger, "[IC] loaded settings: aiEnabled=%{public}@ mode=%{public}d",
-               String(describing: loaded.aiEnabled), loaded.mode.rawValue)
+        os_log(.info, log: logger, "[IC] loaded settings: aiMaster=%{public}@ l2=%{public}@ l2Prov=%{public}@ l2Assoc=%{public}@ slots=%{public}d",
+               String(describing: loaded.aiMasterEnabled),
+               String(describing: loaded.l2Enabled),
+               String(describing: loaded.l2Provider),
+               String(describing: loaded.l2AssociationEnabled),
+               loaded.l2ReplacementSlots)
         os_log(.info, log: logger, "[IC] consent: granted=%{public}@",
                String(describing: consent?.granted))
         let v2 = Self.makeL2ConfigV2(settings: loaded, consent: consent, configRevision: 1, capabilityRevision: 1)
         os_log(.info, log: logger, "[IC] v2 config: aiEnabled=%{public}@ mode=%{public}@ cloudReady=%{public}@",
                String(describing: v2.aiEnabled), String(describing: v2.mode), String(describing: v2.cloudReady))
         let config = TrackBConfig(
-            localEnabled: loaded.aiEnabled,
-            continuationEnabled: loaded.continuationEnabled,
+            localEnabled: loaded.aiMasterEnabled,
+            continuationEnabled: loaded.l2AssociationEnabled,
             cloudPolicy: v2.cloudPolicy.asAICloudPolicy
         )
         currentL2Config = v2
@@ -2063,6 +2067,9 @@ public final class InputController: IMKInputController {
 
     /// 切换 L2 设置：先 atomic 落盘，失败抛错保留旧文件/旧运行值；成功才推 V2。
     /// - 若 `consent == nil`：**不**改动现有 consent 文件（独立保存）。
+    /// - 若 `settings.l3AutoConsent == nil`：**不**改动现有 L3 consent 文件（独立保存）。
+    /// - 任一落盘失败（config / L2 consent / L3 consent）抛错，revision 不递增，
+    ///   gate 保持关闭，旧运行快照保留（plan 2026-10-18 Task 5 save-before-publish）。
     public func applyL2Settings(_ settings: L2Settings, consent: L2Consent?) throws {
         // 云端 L2 Direct：先同步失效旧登记并关闭 gate；失败时保持关闭（fail-closed），成功后按新快照重开。
         nonisolated(unsafe) let controller = self
@@ -2071,6 +2078,10 @@ public final class InputController: IMKInputController {
         try l2SettingsStoreInternal.save(settings)
         if let consent {
             try l2SettingsStoreInternal.saveConsent(consent)
+        }
+        // L3 auto consent：与 L2 consent 独立文件（plan Task 5 强制独立）。
+        if let l3Consent = settings.l3AutoConsent {
+            try l2SettingsStoreInternal.saveL3AutoConsent(l3Consent)
         }
         // 全部落盘成功后才递增 revision 并推 V2。
         l2ConfigRevision &+= 1
@@ -2095,20 +2106,23 @@ public final class InputController: IMKInputController {
     public var currentL2Configuration: L2ConfigV2? { currentL2Config }
 
     /// 由 L2Settings + L2Consent 推导 `cloudPolicy`：
-    /// aiEnabled=false → disabled；mode=local → disabled；
-    /// mode=cloud + 有有效 consent → cloud；mode=cloud + 缺 consent → mockOnly。
+    /// aiMasterEnabled=false → disabled；l2Provider=.local → disabled；
+    /// l2Provider=byok/officialCloud + 有有效 consent → cloud；+ 缺 consent → mockOnly。
+    /// Task 5：l2Provider=.local 永远 disabled；byokReauthRequired 时即便有旧 consent 也回 mockOnly。
     public static func cloudPolicy(for settings: L2Settings, consent: L2Consent?) -> L2CloudPolicy {
-        if !settings.aiEnabled { return .disabled }
-        switch settings.mode {
+        if !settings.aiMasterEnabled || !settings.l2Enabled { return .disabled }
+        if settings.byokReauthRequired { return .mockOnly }
+        switch settings.l2Provider {
         case .local: return .disabled
-        case .cloud:
-            // Task 3：只有精确 Direct origin + scope 的新授权才算 Cloud；旧 granted 记录不升级。
+        case .byok, .officialCloud:
             if CloudL2ConsentPolicy.authorizes(consent) { return .cloud }
             return .mockOnly
         }
     }
 
     /// 构造 V2 配置：consent 缺失时 `consentRevision=0`、`cloudReady=false`。
+    /// Task 5：把 L2Settings 新字段映射到 wire V2 旧字段；新字段（l3_* / behaviorRevision /
+    /// aiResponseSpeed）由 gatekeeper/projection 层处理，不通过 V2 wire。
     public static func makeL2ConfigV2(
         settings: L2Settings,
         consent: L2Consent?,
@@ -2118,13 +2132,13 @@ public final class InputController: IMKInputController {
         L2ConfigV2(
             configRevision: configRevision,
             capabilityRevision: capabilityRevision,
-            aiEnabled: settings.aiEnabled,
-            mode: settings.mode,
-            continuationEnabled: settings.continuationEnabled,
-            tailSlots: UInt32(settings.tailSlots),
+            aiEnabled: settings.aiMasterEnabled,
+            mode: settings.l2Provider.wireMode,
+            continuationEnabled: settings.l2AssociationEnabled,
+            tailSlots: UInt32(settings.l2ReplacementSlots),
             cloudPolicy: cloudPolicy(for: settings, consent: consent),
             consentRevision: consent?.policyRevision ?? 0,
-            cloudReady: CloudL2ConsentPolicy.authorizes(consent),
+            cloudReady: CloudL2ConsentPolicy.authorizes(consent) && !settings.byokReauthRequired,
             localModelIdentity: nil
         )
     }

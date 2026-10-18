@@ -76,6 +76,71 @@ impl Writer {
             None => self.u8(0),
         }
     }
+    /// UTF-8 string with explicit per-call byte cap (rejects > cap before writing).
+    pub(super) fn string_bounded(&mut self, value: &str, cap: usize) -> Result<(), WireError> {
+        if value.len() > cap {
+            return Err(WireError::Capacity);
+        }
+        self.string(value)
+    }
+    /// 32-byte digest writer; length is fixed so no count prefix.
+    pub(super) fn digest(&mut self, value: &[u8; 32]) -> Result<(), WireError> {
+        self.bytes(value)
+    }
+    /// 16-byte (start:u64, end:u64) writer.
+    pub(super) fn byte_span(
+        &mut self,
+        span: &format::ai_contract::ByteSpan,
+    ) -> Result<(), WireError> {
+        self.u64(span.start)?;
+        self.u64(span.end)
+    }
+    /// `u32(len) + items + 0-pad to ALIGNMENT`. Fails closed on `len > cap`.
+    pub(super) fn list_bounded<T>(
+        &mut self,
+        items: &[T],
+        cap: usize,
+        encode: impl FnMut(&mut Self, &T) -> Result<(), WireError>,
+    ) -> Result<(), WireError> {
+        if items.len() > cap {
+            return Err(WireError::Capacity);
+        }
+        self.count(items.len())?;
+        let mut encode = encode;
+        for item in items {
+            encode(self, item)?;
+        }
+        let padding = (ALIGNMENT - items.len() % ALIGNMENT) % ALIGNMENT;
+        for _ in 0..padding {
+            self.u8(0)?;
+        }
+        Ok(())
+    }
+}
+
+impl Writer {
+    /// Construct a measure-only writer (no allocation). Use to compute wire size first.
+    pub(super) fn new_measure(cap: usize) -> Self {
+        Self {
+            output: None,
+            length: 0,
+            cap,
+        }
+    }
+    /// Construct a writer that allocates a buffer of exactly `expected` bytes.
+    pub(super) fn new_alloc(cap: usize, expected: usize) -> Self {
+        Self {
+            output: Some(Vec::with_capacity(expected)),
+            length: 0,
+            cap,
+        }
+    }
+    pub(super) fn length(&self) -> usize {
+        self.length
+    }
+    pub(super) fn into_bytes(self) -> Result<Vec<u8>, WireError> {
+        self.output.ok_or(WireError::Header)
+    }
 }
 
 pub(super) fn encode(

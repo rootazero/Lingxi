@@ -99,6 +99,46 @@ public final class InputController: IMKInputController {
         )
     }
 
+    /// 无活动控制器时的持久化入口（偏好窗口 inactive branch 专用）。
+    ///
+    /// 先复用写路径的 `schemeCodeThrowing` 校验方案（未知方案抛
+    /// `.invalidConfiguration`，**不**静默回落全拼），再写 `config.json`；不触碰 FFI。
+    /// 与 `applySettings` 共享同一校验与字段，避免 UI 重复实现一套方案语义。
+    @MainActor
+    @discardableResult
+    static func persistInputSettingsForNextActivation(
+        scheme: String,
+        jianpin: Bool,
+        configStore: LingxiConfigurationStore
+    ) throws -> LingxiConfiguration {
+        _ = try schemeCodeThrowing(for: scheme)
+        var updated = try configStore.load()
+        updated.inputScheme = scheme
+        updated.jianpinEnabled = jianpin
+        try configStore.save(updated)
+        return updated
+    }
+
+    /// 多 controller 场景：IMK 会为不同 client 保留/新建 controller 实例，而偏好窗口只拿到
+    /// 最近激活者。每次激活前把磁盘上最新的方案/简拼推给**本实例**的 bridge，未激活实例也能在
+    /// 下次 `activateServer` 同步持久化设置。
+    ///
+    /// 读路径宽松：未知历史值回落全拼（与 `initialHostConfig` 一致）；下发失败只记日志，
+    /// 绝不阻断激活（L1 仍可输入，下一次「应用」或激活会再试）。
+    private func syncPersistedInputSettingsToBridge() {
+        guard let bridge else { return }
+        let stored = (try? configStore.load()) ?? .default
+        let schemeCode = Self.schemeCode(for: stored.inputScheme) ?? HostConfig.schemeQuanpin
+        do {
+            _ = try bridge.setScheme(schemeCode)
+            _ = try bridge.setJianpin(stored.jianpinEnabled)
+        } catch {
+            os_log(.error, log: .default,
+                   "[Config] Failed to push persisted input settings on activation: %{public}@",
+                   String(describing: error))
+        }
+    }
+
     /// 加载配置（启动时调用）
     private func loadConfiguration() {
         do {
@@ -703,6 +743,8 @@ public final class InputController: IMKInputController {
         Self.active = self
         guard let client = sender as? any IMKTextInput else { return }
         dictionaryUnavailableNotified = false
+        // 先同步持久化方案/简拼：必须在 `resetEngine` 之前，让新引擎以新设置建状态。
+        syncPersistedInputSettingsToBridge()
         hostContext.sync {
             // 新会话开始前复位 Rust 侧状态；用 Reset 返回帧的 generation 建基线（I1）。
             resetEngine(nowMs: nowMs)

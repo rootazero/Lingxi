@@ -22,6 +22,15 @@ final class PreferencesSidebarTests: XCTestCase {
         XCTAssertTrue(SchemeCatalogItem.xiaohe.isSelectable)
     }
 
+    /// 回归保护：下拉必须保留自然码占位项（灰显不可选），不得被过滤掉。
+    @MainActor
+    func testSchemePopupKeepsDisabledZiranmaPlaceholder() {
+        let items = PreferencesWindowController.schemePopupItems()
+        XCTAssertEqual(items.map(\.id), ["quanpin", "xiaohe", "ziranma"])
+        XCTAssertEqual(items.filter(\.isSelectable).map(\.id), ["quanpin", "xiaohe"],
+                       "只有全拼与小鹤可选；自然码仅是占位项")
+    }
+
     func testSchemeCatalogIDsAreUniqueAndNeverNumeric() {
         let ids = SchemeCatalogItem.allCases.map(\.id)
         XCTAssertEqual(Set(ids).count, ids.count)

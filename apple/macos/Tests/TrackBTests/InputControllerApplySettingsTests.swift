@@ -33,6 +33,44 @@ final class InputControllerApplySettingsTests: XCTestCase {
         XCTAssertEqual(try InputController.schemeCodeThrowing(for: "xiaohe"), HostConfig.schemeXiaohe)
     }
 
+    // MARK: - Initial host config
+
+    /// 首次建 bridge 时的读路径：`config.json` 的 xiaohe / jianpin=false 必须落到 HostConfig。
+    func testInitialHostConfigMapsXiaoheWithJianpinOff() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-initial-host-config")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        var config = try store.load()
+        config.inputScheme = "xiaohe"
+        config.jianpinEnabled = false
+        try store.save(config)
+
+        let hostConfig = InputController.initialHostConfig(store: store)
+        XCTAssertEqual(hostConfig.scheme, HostConfig.schemeXiaohe)
+        XCTAssertFalse(hostConfig.jianpinEnabled)
+    }
+
+    // MARK: - Activation sync (multi-controller)
+
+    /// 其他 controller 实例在下一次 `activateServer` 时必须把磁盘上的最新设置推给本实例 bridge。
+    func testActivationPushesPersistedSettingsToBridge() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-activation-sync")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        var config = try store.load()
+        config.inputScheme = "xiaohe"
+        config.jianpinEnabled = false
+        try store.save(config)
+
+        let backend = ApplySettingsBackend()
+        let (controller, _) = makeController(store: store, backend: backend)
+        controller.activateServer(ApplySettingsClient())
+
+        XCTAssertEqual(Array(backend.calls.prefix(2)),
+                       [.scheme(HostConfig.schemeXiaohe), .jianpin(false)],
+                       "激活前必须按持久化值下发 scheme/jianpin")
+    }
+
     // MARK: - Save before publish
 
     func testApplySettingsSavesBeforeCallingBridgeSetters() throws {
@@ -126,6 +164,44 @@ final class InputControllerApplySettingsTests: XCTestCase {
         XCTAssertEqual(reloaded.jianpinEnabled, true)
     }
 
+    /// setScheme 成功、setJianpin 失败：partial publish。gate 关闭、revision 与运行镜像不变，
+    /// 已落盘配置保留（下次激活生效）。
+    func testJianpinFailureAfterSchemeKeepsGateClosedAndDoesNotPublish() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-apply-settings-jianpin-failure")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        var initial = try store.load()
+        initial.inputScheme = "quanpin"
+        initial.jianpinEnabled = true
+        try store.save(initial)
+
+        let backend = ApplySettingsBackend()
+        backend.failOnJianpin = true
+        let (controller, coordinator) = makeController(store: store, backend: backend)
+        coordinator.updateDirectPolicy(openPolicy())
+        XCTAssertNotNil(coordinator.directPolicy)
+
+        let configRevisionBefore = controller.l2ConfigRevision
+        let capabilityRevisionBefore = controller.l2CapabilityRevision
+        XCTAssertThrowsError(try controller.applySettings(scheme: "xiaohe", jianpin: false)) { error in
+            XCTAssertEqual(error as? BridgeError, BridgeError(
+                status: BridgeStatus.internalError, stage: BridgeStage.abi, detail: "setJianpin failed"))
+        }
+
+        XCTAssertEqual(backend.calls, [.scheme(HostConfig.schemeXiaohe)],
+                       "scheme 已下发、jianpin 失败：不得补发或重试")
+        XCTAssertNil(coordinator.directPolicy, "partial publish 后 gate 必须保持关闭")
+        XCTAssertEqual(controller.l2ConfigRevision, configRevisionBefore)
+        XCTAssertEqual(controller.l2CapabilityRevision, capabilityRevisionBefore)
+        XCTAssertEqual(controller.config.inputScheme, "quanpin", "运行镜像不得伪称已切换")
+        XCTAssertEqual(controller.config.jianpinEnabled, true)
+
+        // 落盘不回滚（下次宿主激活生效）。
+        let reloaded = try store.load()
+        XCTAssertEqual(reloaded.inputScheme, "xiaohe")
+        XCTAssertEqual(reloaded.jianpinEnabled, false)
+    }
+
     // MARK: - Harness
 
     private func makeController(
@@ -144,6 +220,8 @@ final class InputControllerApplySettingsTests: XCTestCase {
             client: ApplySettingsClient(),
             configStore: store
         )
+        // 硬约束：L2 store 必须指向同一个临时 config.json，禁止读真实用户配置。
+        controller.replaceL2SettingsStore(L2SettingsStore(configStore: store))
         let coordinator = TrackBCoordinator(
             bridge: RecordingBridgeForL2(), handleEpoch: 1,
             provider: RecordingProvider().port,

@@ -164,11 +164,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         saveL2Button.action = #selector(saveL2(_:))
         saveL2Button.bezelStyle = .rounded
 
-        // 输入方案 / 简拼：只列已实现方案；自然码不可选。
+        // 输入方案 / 简拼：三项全部进入列表；自然码是占位项，灰显不可选（不隐藏）。
         schemePopup.removeAllItems()
-        for item in SchemeCatalogItem.allCases where item.isSelectable {
+        for item in Self.schemePopupItems() {
             schemePopup.addItem(withTitle: item.displayName)
             schemePopup.lastItem?.representedObject = item.id
+            schemePopup.lastItem?.isEnabled = item.isSelectable
         }
         schemePopup.setAccessibilityIdentifier("Preferences.scheme")
         jianpinCheckbox.setAccessibilityIdentifier("Preferences.scheme.jianpin")
@@ -377,11 +378,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         return stack
     }
 
+    /// 方案下拉的条目（含灰显占位项）；顺序与 `SchemeCatalogItem.allCases` 一致。
+    /// 抽为纯函数，方便不实例化 AppKit 窗口即可测试「占位项没被过滤掉」。
+    static func schemePopupItems() -> [SchemeCatalogItem] {
+        SchemeCatalogItem.allCases
+    }
+
     /// 从 `config.json` 回填输入方案 / 简拼控件；未知历史值回落到全拼显示，但不改写配置。
     private func refreshInputSettingsControls() {
         let config = (try? configStore.load()) ?? .default
-        let selectable = SchemeCatalogItem.allCases.filter(\.isSelectable)
-        let index = selectable.firstIndex { $0.id == config.inputScheme } ?? 0
+        let items = Self.schemePopupItems()
+        // 只允许选中可选且匹配的项；占位项（自然码）永不成为当前值。
+        let index = items.firstIndex { $0.isSelectable && $0.id == config.inputScheme } ?? 0
         schemePopup.selectItem(at: index)
         jianpinCheckbox.state = config.jianpinEnabled ? .on : .off
     }
@@ -392,19 +400,20 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     /// 唯一的应用入口：有活动控制器时交由其 `applySettings`（落盘 + FFI + gate）；
-    /// 无活动控制器时只落盘这两个非敏感字段，下次宿主激活生效，不触碰 FFI。
+    /// 无活动控制器时只落盘这两个非敏感字段（经 `InputController` 的静态 helper，与写路径同一
+    /// 方案校验），下次宿主激活生效，不触碰 FFI。
     @objc private func applyInputSettings(_ sender: NSButton) {
         let scheme = selectedInputScheme()
         let jianpin = jianpinCheckbox.state == .on
 
         guard let controller = InputController.active else {
             do {
-                var config = try configStore.load()
-                config.inputScheme = scheme
-                config.jianpinEnabled = jianpin
-                try configStore.save(config)
+                try InputController.persistInputSettingsForNextActivation(
+                    scheme: scheme, jianpin: jianpin, configStore: configStore)
                 refreshInputSettingsControls()
                 showInputSettingsStatus("已保存，下次宿主激活生效。", isError: false)
+            } catch let error as CloudSettingsApplyError {
+                showInputSettingsStatus(Self.inputSettingsErrorMessage(error), isError: true)
             } catch {
                 showInputSettingsStatus("保存失败：\(error.localizedDescription)", isError: true)
             }

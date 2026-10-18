@@ -130,7 +130,9 @@ impl InputScheme {
 
 impl PartialEq for InputScheme {
     fn eq(&self, other: &Self) -> bool {
-        self.canonical_name() == other.canonical_name()
+        // 身份比较与 `same_behavior` 同源，不得退回 `canonical_name()` 比较：
+        // 否则未来两个 canonical_name 都为 None 的方案会错误相等。
+        self.same_behavior(other)
     }
 }
 
@@ -165,6 +167,23 @@ mod tests {
         assert_ne!(q, x);
         assert!(q.same_behavior(&q));
         assert!(!q.same_behavior(&x));
+    }
+
+    #[test]
+    fn partial_eq_matches_identity_not_name() {
+        // 两个本任务尚无表的内建方案：canonical_name 都为 None，但身份必须不同。
+        // PartialEq 若退回 name 比较，None == None 会错误相等。
+        let a = InputScheme::DoublePinyin(DoublePinyinScheme(Repr::Builtin(
+            BuiltinDoublePinyin::Ziranma,
+        )));
+        let b = InputScheme::DoublePinyin(DoublePinyinScheme(Repr::Builtin(
+            BuiltinDoublePinyin::Microsoft,
+        )));
+        assert_eq!(a.canonical_name(), None);
+        assert_eq!(b.canonical_name(), None);
+        assert_ne!(a, b);
+        assert!(!a.same_behavior(&b));
+        assert_eq!(a, a.clone());
     }
 
     #[test]

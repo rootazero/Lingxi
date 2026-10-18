@@ -6,6 +6,7 @@ mod learning;
 use std::sync::Arc;
 
 use dict::WordId;
+use pinyin::InputScheme;
 
 use crate::base::Base;
 use crate::candidates::assemble::assemble;
@@ -115,6 +116,24 @@ impl Engine {
 
     pub fn config(&self) -> &EngineConfig {
         &self.config
+    }
+
+    /// 切换输入方案（settings UI Task 2，2026-10-18）：`same_behavior` 为真时丢弃入参、保留
+    /// `config.scheme` 原句柄与全部状态，返回当前帧（真 no-op）。否则安装新方案、清空未提交合成
+    /// （复用 `Escape` 的「清 composition、不清 `last_commit`」路径），保留 `last_commit`、`base`、
+    /// `learner`、`dirty`、`reset_pending` 与 tick；重建空词图，返回空帧。不调 `reset`（会清
+    /// `last_commit`）、不调 `on_commit`、不推进 tick、不自动上屏、不把旧按键按新方案重解释。
+    pub fn set_scheme(&mut self, scheme: InputScheme) -> Frame {
+        if self.config.scheme.same_behavior(&scheme) {
+            return self.frame();
+        }
+        self.config.scheme = scheme;
+        if !self.composition.is_empty() {
+            self.advance_revision();
+        }
+        self.composition.clear();
+        self.settle();
+        self.frame()
     }
 
     /// 剩余（未上屏）按键。
@@ -510,13 +529,20 @@ fn checked_index(index: u32, total: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testkit::sample_dictionary;
+    use crate::testkit::{FakeLearner, sample_dictionary};
     use pinyin::InputScheme;
 
     fn engine() -> Engine {
         Engine::new(
             Base::from_dictionary(sample_dictionary()),
             EngineConfig::new(InputScheme::by_name("xiaohe").unwrap()),
+        )
+    }
+
+    fn engine_with_base() -> Engine {
+        Engine::new(
+            Base::from_dictionary(sample_dictionary()),
+            EngineConfig::new(InputScheme::QuanPin),
         )
     }
 
@@ -625,5 +651,51 @@ mod tests {
     #[test]
     fn config_is_exposed() {
         assert_eq!(engine().config().max_keys, 48);
+    }
+
+    #[test]
+    fn set_scheme_noop_same_scheme() {
+        let mut e = engine_with_base();
+        // 进入 composition，证明同行为切换是「真 no-op」：不丢按键、不改方案身份
+        e.handle(KeyEvent::Char(b'w'));
+        e.handle(KeyEvent::Char(b'o'));
+        let before = e.config().scheme.clone();
+        let f1 = e.frame();
+        let f2 = e.set_scheme(InputScheme::QuanPin); // 同行为
+        assert_eq!(f1.preedit, f2.preedit);
+        assert_eq!(f1.candidates, f2.candidates);
+        assert_eq!(e.config().scheme, before); // 身份不变
+        assert_eq!(e.keys(), b"wo"); // 按键保留
+    }
+
+    #[test]
+    fn set_scheme_clears_composition_keeps_context() {
+        let learner = FakeLearner::default();
+        let log = learner.log.clone();
+        let mut e = engine_with_base().with_learner(Box::new(learner));
+        // 上屏「我」置 last_commit，也推进一次 tick（on_commit）
+        for &k in b"wo" {
+            e.handle(KeyEvent::Char(k));
+        }
+        let commit = e.handle(KeyEvent::Space);
+        assert_eq!(commit.commit.as_deref(), Some("我"));
+        assert_eq!(log.commits().len(), 1);
+        let last_before = e.last_commit().cloned();
+        assert!(last_before.is_some());
+        // 继续输入进入 composition
+        e.handle(KeyEvent::Char(b'n'));
+        assert_eq!(e.keys(), b"n");
+        // 切换到不同方案（xiaohe）
+        let frame = e.set_scheme(InputScheme::by_name("xiaohe").unwrap());
+        // 未提交合成清空，派生空帧
+        assert!(e.composition.is_empty());
+        assert!(frame.preedit.is_empty());
+        assert!(frame.candidates.is_empty());
+        assert!(frame.commit.is_none());
+        assert_eq!(frame.persist_hint, e.persist_hint());
+        // last_commit 保留、tick 不变（无新增 on_commit）、方案已安装
+        assert_eq!(e.last_commit().cloned(), last_before);
+        assert_eq!(log.commits().len(), 1);
+        assert_eq!(e.config().scheme, InputScheme::by_name("xiaohe").unwrap());
     }
 }

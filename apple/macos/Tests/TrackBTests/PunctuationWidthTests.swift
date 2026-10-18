@@ -352,6 +352,28 @@ final class PunctuationWidthTests: XCTestCase {
         XCTAssertEqual(client.inserted, [])
     }
 
+    /// `process` 返回 `true` 不等于组合已清空（V2 Space no-op / AI 无可见选择）：
+    /// generation 推进但 marked text 仍在时，同样不得上屏标点，按键交还应用。
+    func testChinesePunctuationReturnsFalseWhenCompositionSurvivesCommit() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-punctuation-compose-stale")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let client = RecordingInsertionClient()
+        let backend = ComposingPunctuationBackend(clearsCompositionOnCommit: false)
+        let controller = makeController(store: store, client: client, backend: backend)
+        try controller.applyInputModeSettings(
+            switchKey: .shift,
+            chinesePunctuation: .fullwidth,
+            englishPunctuation: .halfwidth
+        )
+
+        XCTAssertTrue(controller.handle(keyEvent(characters: "n", keyCode: 45), client: client))
+        // process(.space) 消费并为 generation 推进一帧，但没有提交文本、组合仍在。
+        XCTAssertFalse(controller.handle(keyEvent(characters: ",", keyCode: 43), client: client))
+        XCTAssertEqual(backend.commitCount, 1)
+        XCTAssertEqual(client.inserted, [], "组合未清空时不得 insertText（包括标点与候选）")
+    }
+
     // MARK: - Harness
 
     private func makeController(store: LingxiConfigurationStore,
@@ -417,15 +439,20 @@ private final class PunctuationBackend: HostBackend {
 
 /// 可组合的标点测试后端：`.char` 建立 composition，`.space` 提交候选。
 ///
-/// `commitSucceeds == false` 时 `.space` 返回未推进的帧，模拟提交未被消费。
+/// - `commitSucceeds == false`：`.space` 返回未推进的帧，模拟提交未被消费（帧级 no-op）。
+/// - `clearsCompositionOnCommit == false`：`.space` **推进** generation 但保留 composition
+///   且不返回 commit，模拟 V2 已安装时的 Space no-op / AI 无可见选择路径——
+///   即 `process` 返回 `true` 但 marked text 未清空。
 private final class ComposingPunctuationBackend: HostBackend {
     private var generation: UInt64 = 1
     private var composing = false
     private let commitSucceeds: Bool
+    private let clearsCompositionOnCommit: Bool
     private(set) var commitCount = 0
 
-    init(commitSucceeds: Bool = true) {
+    init(commitSucceeds: Bool = true, clearsCompositionOnCommit: Bool = true) {
         self.commitSucceeds = commitSucceeds
+        self.clearsCompositionOnCommit = clearsCompositionOnCommit
     }
 
     func frame() -> FrameSnapshot { snapshot(commit: nil) }
@@ -441,6 +468,10 @@ private final class ComposingPunctuationBackend: HostBackend {
             commitCount += 1
             guard commitSucceeds else { return snapshot(commit: nil) }
             generation &+= 1
+            guard clearsCompositionOnCommit else {
+                // 按键被消费、generation 推进，但 marked text 仍在、没有提交文本。
+                return snapshot(commit: nil)
+            }
             composing = false
             return snapshot(commit: "你")
         default:

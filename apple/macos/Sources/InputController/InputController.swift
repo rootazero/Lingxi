@@ -1087,8 +1087,14 @@ public final class InputController: IMKInputController {
         // 有 composition 时先走与空格键相同的引擎提交路径
         // `process(.space(...))`：选中/提交当前候选并清空 marked text，
         // generation 随之推进，引擎组合状态与客户端 marked 内容保持一致；
-        // 只有这次提交被消费后才插入转换后的标点。若提交失败（帧级错误或
-        // generation 未推进），本键交还应用，绝不在旧组合之上直接 insertText。
+        // 只有这次提交被消费后才插入转换后的标点。
+        //
+        // `process` 返回 `true` **不足以**证明提交发生：V2 已安装且无可见候选时
+        // Space 走 `if hasV2 { return true }`、AI 可见但取不到 payload 时也直接返回
+        // `true`，二者都只消费按键、不触碰 marked text。因此 process 之后必须回读
+        // 宿主 marked text 镜像（`session.hasComposition`）确认组合真的结束；
+        // 提交失败（帧级错误 / generation 未推进）或组合仍在时，本键一律交还应用，
+        // 绝不在旧组合之上直接 insertText。
         //
         // 边界条件：
         // - Cmd/Ctrl/Option/Fn（含组合）交还应用（与 normalizer handedBackModifiers 对齐）；
@@ -1103,9 +1109,18 @@ public final class InputController: IMKInputController {
                 modifiers: event.modifierFlags,
                 hasCandidates: hasCandidates
            ) {
-            if hasComposition,
-               !process(.space(nowMs: nowMs), nowMs: nowMs, client: senderClient) {
-                return false
+            if hasComposition {
+                guard process(.space(nowMs: nowMs), nowMs: nowMs, client: senderClient) else {
+                    return false
+                }
+                // 提交证据：只有 marked text 镜像确实清空才允许写标点。
+                // V2 no-op / AI 无可见选择会让 process 返回 true 而 composition 仍在。
+                let stillComposing = hostContext.sync { session?.hasComposition ?? false }
+                guard !stillComposing else {
+                    os_log(.debug, log: .default,
+                           "[Punctuation] composition survived commit; handing key back")
+                    return false
+                }
             }
             let output = CharacterWidthConverter.punctuation(
                 characters,

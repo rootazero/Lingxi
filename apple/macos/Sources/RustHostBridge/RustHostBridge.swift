@@ -24,6 +24,10 @@ public protocol HostBackend: AnyObject {
     func querySlice(expectedGeneration: UInt64, start: UInt32, limit: UInt32) throws -> CandidateSliceSnapshot
     /// 设置候选视图；返回值已经复制全部 Rust borrowed memory。
     func setView(expectedGeneration: UInt64, start: UInt32, highlight: UInt32) throws -> FrameSnapshot
+    /// 切换输入方案（settings UI Task 6）。成功时返回刚发布的帧（已深拷贝）。
+    func setScheme(_ scheme: UInt32) throws -> FrameSnapshot
+    /// 切换简拼（settings UI Task 6）。成功时返回刚发布的帧（已深拷贝）。
+    func setJianpin(_ enabled: Bool) throws -> FrameSnapshot
     /// 安全输入下关闭学习（ABI v1 无对应入口，由后端在 `persist` 层抑制写盘）。
     func setLearningEnabled(_ enabled: Bool)
     /// 释放句柄。
@@ -59,6 +63,19 @@ public extension HostBackend {
     /// 在 `RustFFIBackend` 内直接调用静态导入的 C 符号 `lx_host_select_candidate_v2`
     ///（cbindgen 在 `lingxi_track_b_ai.h` 中声明），无运行时 dlsym fallback。
     func aiSelectDisplayCandidate(_ event: AITransportEvent, nowMs: UInt64) throws -> FrameSnapshot {
+        throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
+    }
+
+    /// Task 6：旧 fake 与任何未接入 v2 配置的后端均 fail-closed。
+    ///
+    /// 设置变更是写操作，不允许伪造成功——没有真实 `lx_host_set_scheme` 实现时
+    /// 默认抛 `internalError` + `abi`，调用方保留旧帧与旧 UI 状态。
+    func setScheme(_ scheme: UInt32) throws -> FrameSnapshot {
+        throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
+    }
+
+    /// Task 6：与 ``setScheme(_:)`` 相同的 fail-closed 默认实现（见其文档）。
+    func setJianpin(_ enabled: Bool) throws -> FrameSnapshot {
         throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
     }
 }
@@ -124,6 +141,16 @@ public final class RustHostBridge {
     /// 设置候选视图。
     public func setView(expectedGeneration: UInt64, start: UInt32, highlight: UInt32) throws -> FrameSnapshot {
         try performOnQueue { try backend.setView(expectedGeneration: expectedGeneration, start: start, highlight: highlight) }
+    }
+
+    /// 切换输入方案（settings UI Task 6）；失败抛 ``BridgeError``，调用方保留旧帧。
+    public func setScheme(_ scheme: UInt32) throws -> FrameSnapshot {
+        try performOnQueue { try backend.setScheme(scheme) }
+    }
+
+    /// 切换简拼（settings UI Task 6）；失败抛 ``BridgeError``，调用方保留旧帧。
+    public func setJianpin(_ enabled: Bool) throws -> FrameSnapshot {
+        try performOnQueue { try backend.setJianpin(enabled) }
     }
 
     /// 查询候选切片。

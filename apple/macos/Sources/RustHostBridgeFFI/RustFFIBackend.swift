@@ -40,7 +40,7 @@ public final class RustFFIBackend: HostBackend {
             learn.withUnsafeBufferPointer { learnBuffer in
                 var raw = LxHostConfig(
                     size: UInt32(MemoryLayout<LxHostConfig>.size),
-                    version: UInt32(LX_ABI_VERSION),
+                    version: UInt32(LX_HOST_CONFIG_VERSION),
                     dict_path: LxBytes(
                         ptr: dictBuffer.baseAddress,
                         len: UInt32(dictBuffer.count),
@@ -52,7 +52,8 @@ public final class RustFFIBackend: HostBackend {
                         _pad: 0
                     ),
                     page_size: config.pageSize,
-                    scheme: config.scheme
+                    scheme: config.scheme,
+                    jianpin_enabled: config.jianpinEnabled ? 1 : 0
                 )
                 return UInt32(lx_host_create(&raw, &handle))
             }
@@ -174,6 +175,30 @@ public final class RustFFIBackend: HostBackend {
         }
         guard let frame else { throw Self.malformedABI() }
         return Self.decode(frame)
+    }
+
+    /// 切换输入方案（settings UI Task 6）。成功后立即只读取回新帧并深拷贝。
+    ///
+    /// `lx_host_set_scheme` 只返回状态码，帧由随后的纯读取入口
+    /// `lx_host_current_frame` 提供；两次调用之间不插入任何其它 `lx_host_*` 调用，
+    /// 借用在其间保持有效。读取本身不推进 generation、不触发维护。
+    public func setScheme(_ scheme: UInt32) throws -> FrameSnapshot {
+        guard let handle else { throw Self.destroyed() }
+        let status = UInt32(lx_host_set_scheme(handle, scheme))
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.config)
+        }
+        return try Self.currentFrame(handle)
+    }
+
+    /// 切换简拼（settings UI Task 6）。取值语义与 ``setScheme(_:)`` 相同。
+    public func setJianpin(_ enabled: Bool) throws -> FrameSnapshot {
+        guard let handle else { throw Self.destroyed() }
+        let status = UInt32(lx_host_set_jianpin(handle, enabled ? 1 : 0))
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.config)
+        }
+        return try Self.currentFrame(handle)
     }
 
     public func setLearningEnabled(_ enabled: Bool) {
@@ -323,6 +348,20 @@ public final class RustFFIBackend: HostBackend {
         case LXStatusCode.invalidArgument: return BridgeStage.config
         default: return BridgeStage.dict
         }
+    }
+
+    /// 只读取当前帧并在下一次 `lx_host_*` 调用前完成深拷贝。
+    ///
+    /// `lx_host_current_frame` 不推进 generation、不物化候选、不运行维护逻辑；
+    /// 返回值只在下一次同一 handle 调用前有效，故本方法立即解码为 ``FrameSnapshot``。
+    private static func currentFrame(_ handle: OpaquePointer) throws -> FrameSnapshot {
+        var frame: UnsafePointer<LxFrame>?
+        let status = UInt32(lx_host_current_frame(handle, &frame))
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.frame)
+        }
+        guard let frame else { throw malformedABI() }
+        return decode(frame)
     }
 
     private static func malformedABI() -> BridgeError {

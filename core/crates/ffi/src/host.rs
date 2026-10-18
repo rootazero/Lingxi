@@ -1179,6 +1179,54 @@ pub unsafe extern "C" fn lx_host_set_jianpin(host: *mut LxHost, enabled: u32) ->
     )
 }
 
+/// `current_frame` 实现体：只读返回当前已发布帧指针。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；可为 null（返回参数错误）。
+unsafe fn current_frame_impl(host: *mut LxHost) -> Result<*const LxFrame, LxStatus> {
+    if host.is_null() {
+        return Err(LxStatus::InvalidArgument);
+    }
+    let inner = unsafe { &*host.cast::<LxHostInner>() };
+    Ok(inner.store.current())
+}
+
+/// 只读当前帧（settings UI Task 6）：把 `FrameStore` 当前帧指针写入 `*out_frame`。
+///
+/// 不推进 `generation`、不物化候选、不运行维护逻辑，也不改写已发布帧内容，因此
+/// [`lx_host_set_scheme`] / [`lx_host_set_jianpin`] 成功后宿主可立即取回刚发布的帧并渲染。
+/// 返回值仍遵守同一 handle 的借用契约：只在下一次同一 handle 调用前有效，跨调用必须
+/// 复制字节（包括 `LxBytes` 指向的文本）。
+///
+/// 与其他入口一致，开始时无条件终止上一帧的 slice / AI 借用（`clear_slice_borrow` /
+/// `clear_ai_borrow`）；`host` / `out_frame` 为 null 时返回 [`LxStatus::InvalidArgument`]
+/// 且不改写 `*out_frame`。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；`out_frame` 指向可写的
+/// `*const LxFrame`。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_current_frame(
+    host: *mut LxHost,
+    out_frame: *mut *const LxFrame,
+) -> LxStatus {
+    unsafe { clear_slice_borrow(host) };
+    unsafe { clear_ai_borrow(host) };
+    if out_frame.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    ffi_guard(
+        || match unsafe { current_frame_impl(host) } {
+            Ok(frame) => {
+                unsafe { *out_frame = frame };
+                LxStatus::Ok
+            }
+            Err(status) => status,
+        },
+        LxStatus::Internal,
+    )
+}
+
 /// `persist` 实现体：落盘学习层。失败返回 [`LxStatus::Internal`]（内存表照旧、脏标记
 /// 保留，spec §8.3）。
 ///
@@ -2182,6 +2230,61 @@ mod tests {
             generation
         );
         assert!(unsafe { engine_config(host) }.jianpin_enabled);
+        unsafe { lx_host_destroy(host) };
+    }
+
+    /// `lx_host_current_frame`：只读返回当前已发布帧；不推进 generation、不重发布、
+    /// 不触发维护，且对 null 参数 fail-closed 且不改写 `*out_frame`。
+    #[test]
+    fn current_frame_is_read_only_snapshot() {
+        let (_dir, dict) = sample_dict();
+        let host = unsafe { create_host(&config(&dict, None)) };
+        let frame = unsafe { feed(host, "nh") };
+        let published_generation = unsafe { (*frame).generation };
+        let expected_texts = unsafe { published_texts(frame) };
+        let generation = unsafe { (*host.cast::<LxHostInner>()).generation };
+
+        let mut current: *const LxFrame = ptr::null();
+        assert_eq!(
+            unsafe { lx_host_current_frame(host, &mut current) },
+            LxStatus::Ok
+        );
+        assert!(!current.is_null());
+        assert_eq!(unsafe { (*current).generation }, published_generation);
+        assert_eq!(unsafe { (*current).session_id }, unsafe {
+            (*frame).session_id
+        });
+        assert_eq!(unsafe { published_texts(current) }, expected_texts);
+        assert_eq!(
+            unsafe { (*host.cast::<LxHostInner>()).generation },
+            generation,
+            "只读入口不得推进 generation"
+        );
+
+        // 再次读取返回同一指针：入口不发布、不复位、不重新物化候选。
+        let mut again: *const LxFrame = ptr::null();
+        assert_eq!(
+            unsafe { lx_host_current_frame(host, &mut again) },
+            LxStatus::Ok
+        );
+        assert_eq!(again, current);
+        assert_eq!(
+            unsafe { (*host.cast::<LxHostInner>()).generation },
+            generation
+        );
+
+        // null 参数：fail-closed 且不改写 `*out_frame`。
+        let sentinel = current;
+        let mut untouched: *const LxFrame = sentinel;
+        assert_eq!(
+            unsafe { lx_host_current_frame(ptr::null_mut(), &mut untouched) },
+            LxStatus::InvalidArgument
+        );
+        assert_eq!(untouched, sentinel);
+        assert_eq!(
+            unsafe { lx_host_current_frame(host, ptr::null_mut()) },
+            LxStatus::InvalidArgument
+        );
         unsafe { lx_host_destroy(host) };
     }
 }

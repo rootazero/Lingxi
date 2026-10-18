@@ -140,6 +140,15 @@ impl FrameStore {
         }
     }
 
+    /// 当前帧指针（只读）。
+    ///
+    /// 不改变 `FrameStore` 任何状态（不重排、不发布、不复位）；返回值遵循与
+    /// [`Self::publish`] 相同的有效期——下一次同一 `store` 的发布/复位前有效，跨调用
+    /// 保存必须复制字节。
+    pub fn current(&self) -> *const LxFrame {
+        ptr::addr_of!(self.frame)
+    }
+
     /// 空存储是否处于 `OK` 状态（供测试区分「正常空帧」与「内部错误帧」）。
     #[cfg(test)]
     fn is_ok(&self) -> bool {

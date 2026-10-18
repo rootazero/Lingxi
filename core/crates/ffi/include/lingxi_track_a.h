@@ -703,21 +703,48 @@ LxStatus lx_host_set_view(struct lx_host *host,
  * 切换输入方案（settings UI Task 4）。成功时把新帧写入 `FrameStore`。
  *
  * `scheme` 编码：`0 = quanpin`、`1 = xiaohe`；其余值返回 [`LxStatus::InvalidArgument`]。
- * 失败不改写 `FrameStore`，也不触碰 engine / 候选 / 帧存储。
+ * 失败不改写 `FrameStore`，也不改变 engine 已安装方案、候选与展示层状态；但本入口与其他
+ * 入口一致，在参数校验**之前**无条件终止上一帧的 slice / AI 借用（`clear_slice_borrow` /
+ * `clear_ai_borrow`），所以失败返回后之前取得的帧指针同样不再有效。
  *
  * # Safety
  * `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]。
  */
-LxStatus lx_host_set_scheme(struct lx_host *host, uint32_t scheme);
+LxStatus lx_host_set_scheme(struct lx_host *host,
+                            uint32_t scheme);
 
 /**
  * 切换简拼（settings UI Task 4）。`enabled` 只接受 `0` / `1`；其余值返回
  * [`LxStatus::InvalidArgument`]。成功时把新帧写入 `FrameStore`。
  *
+ * 失败不改变 engine 开关、候选与展示层状态，也不改写 `FrameStore`；但与其他入口一致，
+ * 借用终止（`clear_slice_borrow` / `clear_ai_borrow`）发生在参数校验之前且无条件执行，
+ * 因此失败返回后此前取得的帧指针不再有效。
+ *
  * # Safety
  * `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]。
  */
-LxStatus lx_host_set_jianpin(struct lx_host *host, uint32_t enabled);
+LxStatus lx_host_set_jianpin(struct lx_host *host,
+                             uint32_t enabled);
+
+/**
+ * 只读当前帧（settings UI Task 6）：把 `FrameStore` 当前帧指针写入 `*out_frame`。
+ *
+ * 不推进 `generation`、不物化候选、不运行维护逻辑，也不改写已发布帧内容，因此
+ * [`lx_host_set_scheme`] / [`lx_host_set_jianpin`] 成功后宿主可立即取回刚发布的帧并渲染。
+ * 返回值仍遵守同一 handle 的借用契约：只在下一次同一 handle 调用前有效，跨调用必须
+ * 复制字节（包括 `LxBytes` 指向的文本）。
+ *
+ * 与其他入口一致，开始时无条件终止上一帧的 slice / AI 借用（`clear_slice_borrow` /
+ * `clear_ai_borrow`）；`host` / `out_frame` 为 null 时返回 [`LxStatus::InvalidArgument`]
+ * 且不改写 `*out_frame`。
+ *
+ * # Safety
+ * `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；`out_frame` 指向可写的
+ * `*const LxFrame`。
+ */
+LxStatus lx_host_current_frame(struct lx_host *host,
+                               const struct LxFrame **out_frame);
 
 /**
  * 落盘学习层。panic containment（Task 2e）：受控 panic 返回 [`LxStatus::Internal`]。

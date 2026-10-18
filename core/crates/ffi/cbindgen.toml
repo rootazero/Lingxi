@@ -114,6 +114,7 @@ include = [
     "lx_host_set_view",
     "lx_host_set_scheme",
     "lx_host_set_jianpin",
+    "lx_host_current_frame",
 ]
 
 # Rust 侧 `LxHost` 在 C 侧取小写下划线名 `lx_host`（与函数命名空间一致）。

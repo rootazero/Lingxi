@@ -18,12 +18,21 @@ public struct HostConfig: Equatable, Sendable {
     public var pageSize: UInt32
     /// 拼音方案。
     public var scheme: UInt32
+    /// 简拼开关（v2 `LxHostConfig.jianpin_enabled`）。
+    public var jianpinEnabled: Bool
 
-    public init(dictPath: String, learnDir: String, pageSize: UInt32, scheme: UInt32) {
+    public init(
+        dictPath: String,
+        learnDir: String,
+        pageSize: UInt32,
+        scheme: UInt32,
+        jianpinEnabled: Bool = true
+    ) {
         self.dictPath = dictPath
         self.learnDir = learnDir
         self.pageSize = pageSize
         self.scheme = scheme
+        self.jianpinEnabled = jianpinEnabled
     }
 
     public static func dictionaryPath(
@@ -73,7 +82,8 @@ public struct HostConfig: Equatable, Sendable {
             dictPath: dictPath,
             learnDir: base?.appendingPathComponent("learn", isDirectory: true).path ?? "",
             pageSize: 45,
-            scheme: HostConfig.schemeQuanpin
+            scheme: HostConfig.schemeQuanpin,
+            jianpinEnabled: true
         )
     }
 }

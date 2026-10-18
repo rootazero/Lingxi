@@ -21,6 +21,8 @@ public enum CloudL2Limit {
     public static let maxContextSegmentUTF8: Int = 2_048
     public static let maxContextSegments: Int = 64
     public static let maxCandidates: Int = 512
+    /// 云端只排序候选窗前部；后面的 L1 候选保持原序，解码时扩展回完整序列。
+    public static let maxRankCandidates: Int = 64
     /// 服务端响应总量上限，与契约 §4.2 / `CloudRewriteTransport.maxResponseBytes` 同口径。
     public static let maxResponseBytes: Int = 64 * 1024
     /// 词法检查：JSON 嵌套深度。

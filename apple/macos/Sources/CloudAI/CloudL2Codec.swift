@@ -192,7 +192,7 @@ public enum CloudL2Codec {
             throw CloudL2CodecError.evidenceChanged
         }
 
-        let candidates = request.snapshot.candidates
+        let candidates = Array(request.snapshot.candidates.prefix(CloudL2Limit.maxRankCandidates))
         guard !candidates.isEmpty else { throw CloudL2CodecError.emptyCandidateList }
         guard candidates.count <= CloudL2Limit.maxCandidates else {
             throw CloudL2CodecError.tooManyCandidates
@@ -316,6 +316,7 @@ public enum CloudL2Codec {
         let inner = try parseInner(content, allowedTopLevel: innerRankAllowed, operation: "rank")
 
         let candidates = request.snapshot.candidates
+        let rankableCount = min(candidates.count, CloudL2Limit.maxRankCandidates)
         let frozen = candidates.map(\.stable_id)
 
         let rank: [UInt64]?
@@ -332,17 +333,21 @@ public enum CloudL2Codec {
                     }
                     temps.append(temp)
                 }
-                guard temps.count == candidates.count else {
+                guard temps.count == rankableCount else {
                     throw CloudL2CodecError.innerRankNotPermutation
                 }
                 var seen = Set<UInt32>()
                 seen.reserveCapacity(temps.count)
                 for temp in temps {
-                    guard temp < candidates.count, seen.insert(temp).inserted else {
+                    guard temp < rankableCount, seen.insert(temp).inserted else {
                         throw CloudL2CodecError.innerRankNotPermutation
                     }
                 }
-                rank = temps.map { frozen[Int($0)] }
+                var expanded = temps.map { frozen[Int($0)] }
+                if rankableCount < frozen.count {
+                    expanded.append(contentsOf: frozen.dropFirst(rankableCount))
+                }
+                rank = expanded
             default:
                 throw CloudL2CodecError.innerRankNotArray
             }

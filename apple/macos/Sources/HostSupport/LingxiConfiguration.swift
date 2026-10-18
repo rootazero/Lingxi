@@ -1,5 +1,20 @@
 import Foundation
 
+/// AI 请求响应速度。L2 默认极速；具体参数由 CloudAI 按模型能力映射。
+public enum AIResponseSpeed: String, Codable, CaseIterable, Sendable {
+    case fast
+    case balanced
+    case deep
+
+    public var displayName: String {
+        switch self {
+        case .fast: return "极速"
+        case .balanced: return "平衡"
+        case .deep: return "深度"
+        }
+    }
+}
+
 /// 灵犀统一配置文件结构
 /// 
 /// 位置：~/Library/Application Support/Lingxi/config.json
@@ -22,6 +37,9 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     /// AI 总开关（Track B / Track C）
     public var aiEnabled: Bool = false
     
+    /// AI 响应速度；缺失时兼容旧配置并默认为极速。
+    public var aiResponseSpeed: AIResponseSpeed = .fast
+
     /// 续写开关
     public var continuationEnabled: Bool = true
     
@@ -52,6 +70,28 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     /// L2 Consent（可选，未授权时为 nil）
     public var l2Consent: L2ConsentRecord?
     
+    private enum CodingKeys: String, CodingKey {
+        case version, showPinyinInCandidates, inputModeSwitchKey
+        case aiEnabled, continuationEnabled, aiResponseSpeed, l2ProviderMode, correctionTailSlots
+        case cloudEndpoint, cloudModel, cloudApiKey, l2Consent
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        showPinyinInCandidates = try container.decodeIfPresent(Bool.self, forKey: .showPinyinInCandidates) ?? false
+        inputModeSwitchKey = try container.decodeIfPresent(String.self, forKey: .inputModeSwitchKey) ?? "shift"
+        aiEnabled = try container.decodeIfPresent(Bool.self, forKey: .aiEnabled) ?? false
+        continuationEnabled = try container.decodeIfPresent(Bool.self, forKey: .continuationEnabled) ?? true
+        aiResponseSpeed = try container.decodeIfPresent(AIResponseSpeed.self, forKey: .aiResponseSpeed) ?? .fast
+        l2ProviderMode = try container.decodeIfPresent(UInt32.self, forKey: .l2ProviderMode) ?? 0
+        correctionTailSlots = try container.decodeIfPresent(Int.self, forKey: .correctionTailSlots) ?? 2
+        cloudEndpoint = try container.decodeIfPresent(String.self, forKey: .cloudEndpoint) ?? "https://api.wokey.ai/v1/chat/completions"
+        cloudModel = try container.decodeIfPresent(String.self, forKey: .cloudModel) ?? "grok-3-uncensored"
+        cloudApiKey = try container.decodeIfPresent(String.self, forKey: .cloudApiKey)
+        l2Consent = try container.decodeIfPresent(L2ConsentRecord.self, forKey: .l2Consent)
+    }
+
     public init() {}
     
     public static let `default` = LingxiConfiguration()

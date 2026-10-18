@@ -20,6 +20,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let endpointField = NSTextField(string: "")
     private let modelField = NSTextField(string: "")
     private let apiKeyField = NSSecureTextField(string: "")
+    private let responseSpeedPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let responseSpeedHint = NSTextField(labelWithString: "")
     private let cloudStatusLabel = NSTextField(labelWithString: "")
     private static let explanation = "内联拼音仍显示；当前输入结束后生效"
 
@@ -83,7 +85,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         apiKeyField.placeholderString = "首次配置必须填写；更新时留空保留原 key"
         apiKeyField.setAccessibilityLabel("Wokey API key")
         let keyRow = Self.formRow(label: "API key *", field: apiKeyField)
-        
+        responseSpeedPopup.removeAllItems()
+        responseSpeedPopup.addItems(withTitles: AIResponseSpeed.allCases.map(\.displayName))
+        responseSpeedPopup.selectItem(at: 0)
+        let responseSpeedRow = Self.formRow(label: "AI 响应速度", field: responseSpeedPopup)
+        responseSpeedHint.stringValue = "极速默认关闭可关闭的思考；不支持该能力的模型仍按服务端行为执行。"
+        responseSpeedHint.textColor = .secondaryLabelColor
+        responseSpeedHint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+
         let apiKeyHint = NSTextField(labelWithString: "ℹ️ 首次配置必须填写 API Key，否则云端 AI 功能无法工作。")
         apiKeyHint.textColor = .secondaryLabelColor
         apiKeyHint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
@@ -159,7 +168,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         pinyinStack.alignment = .leading
         pinyinStack.spacing = 8
 
-        let cloudStack = NSStackView(views: [cloudTitle, endpointRow, modelRow, keyRow, apiKeyHint, saveCloudButton, cloudStatusLabel])
+        let cloudStack = NSStackView(views: [cloudTitle, endpointRow, modelRow, keyRow, responseSpeedRow, responseSpeedHint, apiKeyHint, saveCloudButton, cloudStatusLabel])
         cloudStack.orientation = .vertical
         cloudStack.alignment = .leading
         cloudStack.spacing = 10
@@ -179,6 +188,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 endpointField.widthAnchor.constraint(equalToConstant: 390),
                 modelField.widthAnchor.constraint(equalTo: endpointField.widthAnchor),
                 apiKeyField.widthAnchor.constraint(equalTo: endpointField.widthAnchor),
+                responseSpeedPopup.widthAnchor.constraint(equalToConstant: 200),
                 modePopup.widthAnchor.constraint(equalToConstant: 200),
                 tailSlotsPopup.widthAnchor.constraint(equalToConstant: 120)
             ])
@@ -234,14 +244,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// Task 3：Cloud 设置只经活动控制器的单入口 `applyCloudSettings` 保存（先关 gate，
     /// 成功后恰好一次 ConfigChangedV2）；无活动控制器时只落盘，下次激活生效。
     @objc private func saveCloudSettings(_ sender: NSButton) {
-        let key = apiKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let enteredKey = apiKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let existingSettings = settingsStore.load()
+        let key = enteredKey.isEmpty ? existingSettings.apiKey : enteredKey
         guard !key.isEmpty else {
             showCloudStatus("保存失败：API key 不能为空。", error: true)
             return
         }
-        let settings = CloudAISettings(endpoint: endpointField.stringValue, 
+        let settings = CloudAISettings(endpoint: endpointField.stringValue,
                                       model: modelField.stringValue,
-                                      apiKey: key)
+                                      apiKey: key,
+                                      responseSpeed: selectedResponseSpeed())
         do {
             if let controller = InputController.active {
                 try controller.applyCloudSettings(settings)
@@ -281,6 +294,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let settings = settingsStore.load()
         endpointField.stringValue = settings.endpoint
         modelField.stringValue = settings.model
+        responseSpeedPopup.selectItem(at: AIResponseSpeed.allCases.firstIndex(of: settings.responseSpeed) ?? 0)
+        responseSpeedHint.stringValue = Self.responseSpeedHint(for: settings)
         apiKeyField.stringValue = ""
         pinyinCheckbox.state = CandidateLayoutPreferences.strictBool(
             UserDefaults.standard.object(forKey: CandidateLayoutPreferences.showPinyinKey)
@@ -325,6 +340,23 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             }
             return "当前不可用原因：缺 Cloud 授权（仅 mock 不会上云）。"
         }
+    }
+
+    private static func responseSpeedHint(for settings: CloudAISettings) -> String {
+        guard settings.responseSpeed == .fast else {
+            return "当前为\(settings.responseSpeed.displayName)：允许模型使用更多输出预算，响应可能更慢。"
+        }
+        let model = settings.model.lowercased()
+        if model.contains("minimax-m2") && !model.contains("text-01") {
+            return "极速已选择；当前模型不能关闭思考，建议使用 MiniMax-Text-01 或快速模型。"
+        }
+        return "极速已选择：L2 优先使用最短输出和最低思考预算。"
+    }
+
+    private func selectedResponseSpeed() -> AIResponseSpeed {
+        let index = responseSpeedPopup.indexOfSelectedItem
+        guard AIResponseSpeed.allCases.indices.contains(index) else { return .fast }
+        return AIResponseSpeed.allCases[index]
     }
 
     private func showCloudStatus(_ text: String, error: Bool) {

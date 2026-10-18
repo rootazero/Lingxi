@@ -1,5 +1,6 @@
 import AIHostBridge
 import Foundation
+import HostSupport
 
 // Cloud L2 云端 L2 Direct 协议 codec（Task 1，spec `docs/superpowers/specs/2026-10-17-cloud-l2-direct-design.md` §4）。
 //
@@ -39,9 +40,11 @@ public struct CloudL2Configuration: Equatable, Sendable {
     public let endpoint: URL
     public let model: String
     public let epoch: UInt64
+    public let responseSpeed: AIResponseSpeed
 
     /// 简化校验：只检查 HTTPS 和基本配置完整性
-    public init(endpoint: String, model: String, epoch: UInt64) throws {
+    public init(endpoint: String, model: String, epoch: UInt64,
+                responseSpeed: AIResponseSpeed = .fast) throws {
         guard let url = URL(string: endpoint),
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let host = components.host?.lowercased(),
@@ -64,6 +67,7 @@ public struct CloudL2Configuration: Equatable, Sendable {
         self.endpoint = finalEndpoint
         self.model = model
         self.epoch = epoch
+        self.responseSpeed = responseSpeed
     }
 
     /// 实际请求 URL：保留 base path 追加 `chat/completions`；不自动补 `/v1`，不回退其它主机。
@@ -273,10 +277,25 @@ public enum CloudL2Codec {
             throw CloudL2CodecError.encodingFailed
         }
         let outputTokenBudget: Int = {
-            guard case let .array(candidates) = userJSON["candidates"] else { return 512 }
-            return min(4_096, max(512, candidates.count * 4))
+            let count: Int
+            if case let .array(candidates) = userJSON["candidates"] {
+                count = candidates.count
+            } else {
+                count = 0
+            }
+            switch configuration.responseSpeed {
+            case .fast:
+                return min(1_024, max(512, count * 4))
+            case .balanced:
+                return min(2_048, max(1_024, count * 8))
+            case .deep:
+                return min(4_096, max(2_048, count * 16))
+            }
         }()
         let isMiniMaxText01 = configuration.model.lowercased().contains("minimax-text-01")
+        let modelName = configuration.model.lowercased()
+        let isKnownOpenAIReasoningModel = modelName.hasPrefix("o1") || modelName.hasPrefix("o3") ||
+            modelName.hasPrefix("o4") || modelName.contains("reasoning")
         var fields: [String: JSONValue] = [
             "model": .string(configuration.model),
             "stream": .bool(false),
@@ -289,12 +308,21 @@ public enum CloudL2Codec {
                 .object(["role": .string("user"), "content": .string(userString)]),
             ]),
         ]
+        // MiniMax Text-01 不接受 OpenAI 的 json_object；它会返回普通 JSON，
+        // 由下面的严格内层校验负责约束。其它模型保留标准请求格式。
         if !isMiniMaxText01 {
             fields["response_format"] = .object(["type": .string("json_object")])
         }
-        // MiniMax Flash 等模型支持该 OpenAI 兼容开关；M2.x 会忽略它，但不会拒绝请求。
-        if configuration.model.lowercased().hasPrefix("minimax") && !isMiniMaxText01 {
-            fields["enable_thinking"] = .bool(false)
+        if modelName.hasPrefix("minimax") {
+            fields["enable_thinking"] = .bool(configuration.responseSpeed != .fast && !isMiniMaxText01)
+        } else if isKnownOpenAIReasoningModel {
+            let effort: String
+            switch configuration.responseSpeed {
+            case .fast: effort = "low"
+            case .balanced: effort = "medium"
+            case .deep: effort = "high"
+            }
+            fields["reasoning_effort"] = .string(effort)
         }
         let body = JSONValue.object(fields)
         let data = try body.encodeJSONBytes()

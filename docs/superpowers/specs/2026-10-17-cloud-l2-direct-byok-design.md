@@ -73,8 +73,7 @@ Keychain 读取、脱敏与 JSON 编解码位于异步准备阶段；最终同�
 
 初版曾保持既有预算：debounce 100ms、rank 750ms、continuation 750ms、cohort 1600ms。**2026-10-18 修订**：真实冒烟测得云端 LLM 往返约 3s，750ms 下 100% 结果被 `StaleDropped`，功能从未可见。预算改为按 `L2ProviderMode` 区分（`core/crates/ai/src/constants.rs`）：Local 保持 100 / 750 / 750 / 1600ms；Cloud 为 debounce 300ms（参考 qingjian，降低每键一请求的 token 成本）、rank 8000ms、continuation 8000ms、cohort 16000ms，与 Swift transport 10s 物理上界对齐。这是基于实测的显式修订，不是为通过测试加大 deadline；generation 门禁与「过期即弃」不变，网络结果赶不上 deadline 仍保持 L1。真实冒烟单独报告 HTTP/解析成功与是否在预算内；两者不能混称产品可用。
 
-**2026-10-18 性能/兼容性修订**：Cloud rank 请求只发送候选窗前 16 个候选，Swift 解码后将后续候选按原 L1 顺序拼回，避免把数百候选交给远端模型；完整候选序列的本地 stable ID 映射与完整排列校验仍保留。MiniMax 的响应 envelope 允许其已知 metadata；`MiniMax-Text-01` 不发送不兼容的 `response_format=json_object`，普通 JSON 仍经过严格内层解析。
-
+**2026-10-18 响应速度设置修订**：统一配置新增 `aiResponseSpeed`，默认 `fast`（极速）。极速将 L2 输出预算限制在短 JSON 范围，并仅对已知模型发送兼容的低思考参数；`balanced` / `deep` 逐步提高输出预算。未知 OpenAI 兼容供应商不发送未经确认的参数，MiniMax M2.x 即使收到关闭思考参数也可能忽略，设置页必须提示实际能力限制。
 只在 Swift 的异步 Provider/最终发送边界做必要工作，不把 JSON、Keychain、网络或大规模上下文扫描加入 Track A；引擎 p99 ≤5ms 与 host AI 增量 p99 ≤1ms 分开验收。owned AI Rust/Swift 各 ≤8 MiB，不能用响应限长代替总 owned 峰值证明。
 
 ## 6. 验证、发布与不做的事

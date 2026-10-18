@@ -105,13 +105,16 @@ public struct CloudAISettings: Codable, Equatable, Sendable {
     public let endpoint: String
     public let model: String
     public let apiKey: String
+    public let responseSpeed: AIResponseSpeed
 
     public init(endpoint: String = CloudAIConfiguration.defaultEndpoint,
                 model: String = CloudAIConfiguration.defaultModel,
-                apiKey: String = "") {
+                apiKey: String = "",
+                responseSpeed: AIResponseSpeed = .fast) {
         self.endpoint = endpoint
         self.model = model
         self.apiKey = apiKey
+        self.responseSpeed = responseSpeed
     }
 
     public func configuration() throws -> CloudAIConfiguration {
@@ -149,7 +152,8 @@ public final class CloudAISettingsStore: @unchecked Sendable {
             return CloudAISettings(
                 endpoint: config.cloudEndpoint,
                 model: config.cloudModel,
-                apiKey: config.cloudApiKey ?? ""
+                apiKey: config.cloudApiKey ?? "",
+                responseSpeed: config.aiResponseSpeed
             )
         } catch {
             // 加载失败，返回默认值
@@ -167,7 +171,10 @@ public final class CloudAISettingsStore: @unchecked Sendable {
         // 更新 Cloud 字段
         config.cloudEndpoint = settings.endpoint
         config.cloudModel = settings.model
-        config.cloudApiKey = settings.apiKey.isEmpty ? nil : settings.apiKey
+        if !settings.apiKey.isEmpty {
+            config.cloudApiKey = settings.apiKey
+        }
+        config.aiResponseSpeed = settings.responseSpeed
         
         // 保存配置
         try configStore.save(config)

@@ -201,8 +201,8 @@ final class DirectClient: NSObject, IMKTextInput {
 
 enum CloudL2DirectFixtures {
     static let key = "sk-direct-test-fixture"
-    static let consent = L2Consent(origin: CloudL2DirectConsentPolicy.origin, policyRevision: 3,
-                                   fieldScope: CloudL2DirectConsentPolicy.fieldScope, granted: true)
+    static let consent = L2Consent(origin: CloudL2ConsentPolicy.origin, policyRevision: 3,
+                                   fieldScope: CloudL2ConsentPolicy.fieldScope, granted: true)
     /// 旧版（Task 6）granted 记录：origin/scope 均非 Direct。
     static let legacyConsent = L2Consent(origin: "com.lingxi.inputmethod.preferences", policyRevision: 2,
                                          fieldScope: "composition.preedit,composition.candidates", granted: true)

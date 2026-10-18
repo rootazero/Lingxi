@@ -237,8 +237,8 @@ final class L2ConfigIntegrationTests: XCTestCase {
         h.bridge.clearEvents()
 
         // mode=cloud + aiEnabled=true + 有 consent → cloudPolicy 必须是 .cloud。
-        let consent = L2Consent(origin: CloudL2DirectConsentPolicy.origin, policyRevision: 1,
-                                fieldScope: CloudL2DirectConsentPolicy.fieldScope, granted: true)
+        let consent = L2Consent(origin: CloudL2ConsentPolicy.origin, policyRevision: 1,
+                                fieldScope: CloudL2ConsentPolicy.fieldScope, granted: true)
         let settings = L2Settings(aiEnabled: true, mode: .cloud, continuationEnabled: false, tailSlots: 1)
         XCTAssertEqual(
             InputController.cloudPolicy(for: settings, consent: consent), .cloud,
@@ -272,8 +272,8 @@ final class L2ConfigIntegrationTests: XCTestCase {
         XCTAssertEqual(
             InputController.cloudPolicy(
                 for: L2Settings(aiEnabled: false, mode: .local, continuationEnabled: false, tailSlots: 1),
-                consent: L2Consent(origin: CloudL2DirectConsentPolicy.origin, policyRevision: 1,
-                                   fieldScope: CloudL2DirectConsentPolicy.fieldScope, granted: true)
+                consent: L2Consent(origin: CloudL2ConsentPolicy.origin, policyRevision: 1,
+                                   fieldScope: CloudL2ConsentPolicy.fieldScope, granted: true)
             ),
             .disabled
         )

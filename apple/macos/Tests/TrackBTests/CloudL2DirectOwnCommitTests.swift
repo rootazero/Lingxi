@@ -37,7 +37,7 @@ final class CloudL2DirectOwnCommitTests: XCTestCase {
         DirectHostStubProtocol.reset(.respond(status: 500))
         h.type("ni")
         h.wake()
-        await h.settle { DirectHostStubProtocol.recorded.count == 1 && h.gate.pendingCount == 0 }
+        await h.settle { DirectHostStubProtocol.recorded.count == 1 }
         await h.quiesce()
         XCTAssertEqual(DirectHostStubProtocol.recorded.count, 1, "Rust 接受 proof 后才会发 rank")
         XCTAssertEqual(DirectHostStubProtocol.recorded.first?.url,

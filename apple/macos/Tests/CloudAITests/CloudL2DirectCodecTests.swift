@@ -6,16 +6,16 @@ import Testing
 
 @Suite struct CloudL2DirectCodecConfigurationTests {
     @Test func acceptsAllowedDefaultEndpoint() throws {
-        let config = try CloudL2DirectConfiguration(endpoint: "https://api.wokey.ai", model: "m", epoch: 1)
-        // 根 base 不自动补 /v1；仅追加 chat/completions。
-        #expect(config.completionsURL.absoluteString == "https://api.wokey.ai/chat/completions")
+        let config = try CloudL2Configuration(endpoint: "https://api.wokey.ai", model: "m", epoch: 1)
+        // 当前 CloudL2Configuration 对根 base 自动补 /v1，再追加 chat/completions。
+        #expect(config.completionsURL.absoluteString == "https://api.wokey.ai/v1/chat/completions")
         #expect(config.origin == "https://api.wokey.ai")
         #expect(config.model == "m")
         #expect(config.epoch == 1)
     }
 
     @Test func preservesBasePath() throws {
-        let config = try CloudL2DirectConfiguration(endpoint: "https://api.wokey.ai/v1", model: "m", epoch: 1)
+        let config = try CloudL2Configuration(endpoint: "https://api.wokey.ai/v1", model: "m", epoch: 1)
         #expect(config.completionsURL.absoluteString == "https://api.wokey.ai/v1/chat/completions")
         #expect(config.origin == "https://api.wokey.ai")
     }
@@ -23,20 +23,20 @@ import Testing
     @Test func rejectsHTTP() {
         // 仍然要求 HTTPS
         #expect(throws: (any Error).self) {
-            _ = try CloudL2DirectConfiguration(endpoint: "http://api.wokey.ai/v1", model: "m", epoch: 1)
+            _ = try CloudL2Configuration(endpoint: "http://api.wokey.ai/v1", model: "m", epoch: 1)
         }
     }
 
     @Test func allowsUserinfoAndQueryAndFragment() {
         // 简化后允许这些，只要是 HTTPS
         #expect(throws: Never.self) {
-            _ = try CloudL2DirectConfiguration(endpoint: "https://user:pass@api.wokey.ai/v1", model: "m", epoch: 1)
+            _ = try CloudL2Configuration(endpoint: "https://user:pass@api.wokey.ai/v1", model: "m", epoch: 1)
         }
         #expect(throws: Never.self) {
-            _ = try CloudL2DirectConfiguration(endpoint: "https://api.wokey.ai/v1?q=1", model: "m", epoch: 1)
+            _ = try CloudL2Configuration(endpoint: "https://api.wokey.ai/v1?q=1", model: "m", epoch: 1)
         }
         #expect(throws: Never.self) {
-            _ = try CloudL2DirectConfiguration(endpoint: "https://api.wokey.ai/v1#frag", model: "m", epoch: 1)
+            _ = try CloudL2Configuration(endpoint: "https://api.wokey.ai/v1#frag", model: "m", epoch: 1)
         }
     }
 
@@ -44,24 +44,24 @@ import Testing
     @Test(.disabled("Temporarily allow any HTTPS host"))
     func rejectsWrongHostAndNonDefaultPort() {
         #expect(throws: (any Error).self) {
-            _ = try CloudL2DirectConfiguration(endpoint: "https://api.wokey.ai.evil.example/v1", model: "m", epoch: 1)
+            _ = try CloudL2Configuration(endpoint: "https://api.wokey.ai.evil.example/v1", model: "m", epoch: 1)
         }
         #expect(throws: (any Error).self) {
-            _ = try CloudL2DirectConfiguration(endpoint: "https://api.wokey.ai:8443/v1", model: "m", epoch: 1)
+            _ = try CloudL2Configuration(endpoint: "https://api.wokey.ai:8443/v1", model: "m", epoch: 1)
         }
     }
 
     @Test func rejectsEmptyModelAndZeroEpoch() {
         #expect(throws: (any Error).self) {
-            _ = try CloudL2DirectConfiguration(endpoint: "https://api.wokey.ai/v1", model: " ", epoch: 1)
+            _ = try CloudL2Configuration(endpoint: "https://api.wokey.ai/v1", model: " ", epoch: 1)
         }
         #expect(throws: (any Error).self) {
-            _ = try CloudL2DirectConfiguration(endpoint: "https://api.wokey.ai/v1", model: "m", epoch: 0)
+            _ = try CloudL2Configuration(endpoint: "https://api.wokey.ai/v1", model: "m", epoch: 0)
         }
     }
 
     @Test func configurationContainsNoKeyOrSecret() throws {
-        let config = try CloudL2DirectConfiguration(endpoint: "https://api.wokey.ai/v1", model: "m", epoch: 7)
+        let config = try CloudL2Configuration(endpoint: "https://api.wokey.ai/v1", model: "m", epoch: 7)
         let mirror = String(reflecting: config)
         #expect(!mirror.lowercased().contains("api_key"))
         #expect(!mirror.lowercased().contains("token"))
@@ -70,7 +70,7 @@ import Testing
 }
 
 @Suite struct CloudL2DirectCodecEncodeRankTests {
-    private static let directConfig = try! CloudL2DirectConfiguration(
+    private static let directConfig = try! CloudL2Configuration(
         endpoint: "https://api.wokey.ai/v1", model: "moonshot-v1-8k", epoch: 42)
 
     private static func stamp(request: UInt64 = 1) -> AIRequestStamp {
@@ -346,7 +346,7 @@ import Testing
 }
 
 @Suite struct CloudL2DirectCodecEncodeContinuationTests {
-    private static let directConfig = try! CloudL2DirectConfiguration(
+    private static let directConfig = try! CloudL2Configuration(
         endpoint: "https://api.wokey.ai/v1", model: "moonshot-v1-8k", epoch: 42)
 
     private static func makeRequest(anchor: String, contextText: String = "") -> OwnedContinuationRequestV2 {

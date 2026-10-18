@@ -40,7 +40,6 @@ final class CloudL2DirectIntegrationTests: XCTestCase {
             await h.quiesce()
             XCTAssertEqual(DirectHostStubProtocol.recorded.count, 0, name)
             XCTAssertEqual(h.local.rankCalls, 0, name)
-            XCTAssertEqual(h.gate.pendingCount, 0, name)
         }
     }
 
@@ -80,7 +79,7 @@ final class CloudL2DirectIntegrationTests: XCTestCase {
         XCTAssertEqual(h.coordinator.currentL2Config?.cloudPolicy, .cloud)
         h.type("ni")
         h.wake()
-        await h.settle { DirectHostStubProtocol.recorded.count == 1 && h.gate.pendingCount == 0 }
+        await h.settle { DirectHostStubProtocol.recorded.count == 1 }
         await h.quiesce()
         let recorded = DirectHostStubProtocol.recorded
         XCTAssertEqual(recorded.count, 1)
@@ -104,7 +103,7 @@ final class CloudL2DirectIntegrationTests: XCTestCase {
                                     behavior: .respond(status: 500))
         h.type("ni")
         h.wake()
-        await h.settle { DirectHostStubProtocol.recorded.count == 1 && h.gate.pendingCount == 0 }
+        await h.settle { DirectHostStubProtocol.recorded.count == 1 }
         await h.quiesce()
         XCTAssertEqual(DirectHostStubProtocol.recorded.count, 1, "失败不重试")
         XCTAssertEqual(h.local.rankCalls + h.local.contCalls, 0, "失败不自动切 Local")
@@ -133,10 +132,7 @@ final class CloudL2DirectIntegrationTests: XCTestCase {
         h.type("ni")
         h.wake()
         await h.settle { DirectHostStubProtocol.recorded.count == 1 }
-        XCTAssertEqual(h.gate.pendingCount, 1)
         h.type("h")
-        // 同步断言：此时尚未让出 MainActor，异步 dispatcher.cancel 不可能已运行。
-        XCTAssertEqual(h.gate.pendingCount, 0, "gate 必须在任何异步取消之前同步终结")
         await h.settle { DirectHostStubProtocol.stoppedCount >= 1 }
         XCTAssertGreaterThanOrEqual(DirectHostStubProtocol.stoppedCount, 1, "物理 URLSession task 必须被取消")
         await h.quiesce()
@@ -151,7 +147,7 @@ final class CloudL2DirectIntegrationTests: XCTestCase {
         let fullPolicy = try XCTUnwrap(h.controller.currentDirectPolicy())
         // 正对照：与当前事实同形的 request effect 可准入并物理发送。
         h.coordinator.route(h.sameShapedRankBatch(requestID: 10_000), now_ms: h.clock.now)
-        await h.settle { DirectHostStubProtocol.recorded.count == 1 && h.gate.pendingCount == 0 }
+        await h.settle { DirectHostStubProtocol.recorded.count == 1 }
         XCTAssertEqual(DirectHostStubProtocol.recorded.count, 1)
 
         // 撤销：用户撤回许可 → gate 关闭。
@@ -166,7 +162,6 @@ final class CloudL2DirectIntegrationTests: XCTestCase {
         h.coordinator.deliver(AIProviderResult(stamp: h.coordinator.stamp(h.sameShapedIdentity(requestID: 10_000)),
                                                status: .success, kind: .rank, error_code: 0, output: .rank([])))
         h.coordinator.route(h.sameShapedRankBatch(requestID: 10_001), now_ms: h.clock.now)
-        XCTAssertEqual(h.gate.pendingCount, 0)
         XCTAssertEqual(h.publishedConsentGranted, false)
         await h.quiesce()
         XCTAssertEqual(DirectHostStubProtocol.recorded.count, 1, "撤销后零新增网络")

@@ -681,11 +681,19 @@ public enum CloudL2Codec {
         } else {
             normalizedContent = content
         }
-        guard !normalizedContent.isEmpty else { throw CloudL2CodecError.wrapperEmptyContent }
-        guard normalizedContent.utf8.count <= CloudL2CodecLimit.maxInnerBytes else {
+        let fencedContent: String
+        if normalizedContent.hasPrefix("```json") && normalizedContent.hasSuffix("```") {
+            let start = normalizedContent.index(normalizedContent.startIndex, offsetBy: 7)
+            let end = normalizedContent.index(normalizedContent.endIndex, offsetBy: -3)
+            fencedContent = String(normalizedContent[start..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            fencedContent = normalizedContent
+        }
+        guard !fencedContent.isEmpty else { throw CloudL2CodecError.wrapperEmptyContent }
+        guard fencedContent.utf8.count <= CloudL2CodecLimit.maxInnerBytes else {
             throw CloudL2CodecError.wrapperInnerOversize
         }
-        return normalizedContent
+        return fencedContent
     }
 
     // MARK: 工具

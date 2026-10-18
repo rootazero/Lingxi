@@ -48,7 +48,7 @@
 
 2026-10-17 修订（静态审查后的包装澄清）：标准包装中的 `refusal:null`、`tool_calls:null` 表示无拒绝/调用，可与字段缺席等价处理；非 null 值仍拒绝。§4.1 的请求 user JSON 承载 witness/候选/context，§4.2 的响应 envelope 才适用 rank/continuation 输出字段白名单；两者不是同一个对象。
 
-内层协议沿用 rank/continuation 的严格有界 JSON：无重复/未知字段、非法 UTF-8、尾随内容、Markdown 代码围栏或隐式修复。operation/schema 必须匹配本请求。
+内层协议沿用 rank/continuation 的严格有界 JSON：无重复/未知字段、非法 UTF-8、尾随内容；operation/schema 必须匹配本请求。对于 MiniMax 这类已知兼容层，adapter 只剥离完整的前置 `<think>...</think>` 或整段 ```json 围栏，剥离后仍执行同一套严格校验，夹杂/截断输出仍拒绝。
 
 - Rank：`rank` 缺省保持冻结 L1 原序；提供时必须为完整、唯一且范围内的 0 基序号排列；显式空数组拒绝。网络不能提供 `frozen_rank` 或本地 stable ID。本地映射后才构成现有 `RankWithCorrections`。
 - Correction：最多两条候选，模型返回 original_keys、corrected_keys、text、规范无调拼音 `syllables: [String]`、原始 ASCII 字节坐标的编辑（from/to 为单个小写 ASCII 字符或 null）、confidence_bps。使用与 Rust `pinyin::SYLLABLES` 一致的本地静态表将规范拼音映射为内部编号；不让模型猜内部 syllable ID。该表必须有自动一致性测试，运行时不读 Rust 源文件。
@@ -72,6 +72,8 @@ Keychain 读取、脱敏与 JSON 编解码位于异步准备阶段；最终同�
 输入/删除/导航/上屏/reset/secure/deactivate/config/撤权导致的取消仍由原 Scheduler 与宿主状态驱动；物理 URLSession task 真正 cancel，迟到回调不交付旧 publication。每请求只终结一次，取消也清账；不能只打 revoked 标记却让网络继续。
 
 初版曾保持既有预算：debounce 100ms、rank 750ms、continuation 750ms、cohort 1600ms。**2026-10-18 修订**：真实冒烟测得云端 LLM 往返约 3s，750ms 下 100% 结果被 `StaleDropped`，功能从未可见。预算改为按 `L2ProviderMode` 区分（`core/crates/ai/src/constants.rs`）：Local 保持 100 / 750 / 750 / 1600ms；Cloud 为 debounce 300ms（参考 qingjian，降低每键一请求的 token 成本）、rank 8000ms、continuation 8000ms、cohort 16000ms，与 Swift transport 10s 物理上界对齐。这是基于实测的显式修订，不是为通过测试加大 deadline；generation 门禁与「过期即弃」不变，网络结果赶不上 deadline 仍保持 L1。真实冒烟单独报告 HTTP/解析成功与是否在预算内；两者不能混称产品可用。
+
+**2026-10-18 性能/兼容性修订**：Cloud rank 请求只发送候选窗前 16 个候选，Swift 解码后将后续候选按原 L1 顺序拼回，避免把数百候选交给远端模型；完整候选序列的本地 stable ID 映射与完整排列校验仍保留。MiniMax 的响应 envelope 允许其已知 metadata；`MiniMax-Text-01` 不发送不兼容的 `response_format=json_object`，普通 JSON 仍经过严格内层解析。
 
 只在 Swift 的异步 Provider/最终发送边界做必要工作，不把 JSON、Keychain、网络或大规模上下文扫描加入 Track A；引擎 p99 ≤5ms 与 host AI 增量 p99 ≤1ms 分开验收。owned AI Rust/Swift 各 ≤8 MiB，不能用响应限长代替总 owned 峰值证明。
 

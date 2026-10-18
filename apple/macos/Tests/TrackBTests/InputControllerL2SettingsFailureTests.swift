@@ -16,15 +16,14 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
 
     /// 构造最小可运行 InputController：
     /// - IMKServer/Delegate/Client 全部传 nil（init 是 IUO，nil 不会触发构造失败）。
-    /// - 用临时目录 store 覆盖默认 l2SettingsStoreInternal。
+    /// - 用隔离 config.json（临时目录 + 内存 Keychain）的 store 覆盖默认 l2SettingsStoreInternal。
     /// - bridge 初始化会失败（无 FFI），控制器进入「bridgeError」态但仍可承载 L2 路径。
-    private func makeController(hostConfigDir: URL) -> (InputController, RecordingBridgeForL2, ManualTimers) {
+    private func makeController(store: L2SettingsStore) -> (InputController, RecordingBridgeForL2, ManualTimers) {
         guard let controller = InputController(server: nil, delegate: nil, client: nil) else {
             XCTFail("InputController init returned nil"); fatalError()
         }
-        // 1) 注入临时目录 store。
-        let testStore = L2SettingsStore(hostConfigDir: hostConfigDir)
-        controller.replaceL2SettingsStore(testStore)
+        // 1) 注入隔离 store。
+        controller.replaceL2SettingsStore(store)
         // 2) 注入真实协调器（RecordingBridge 是协议替身，process 只记录事件）。
         let bridge = RecordingBridgeForL2()
         let timers = ManualTimers()
@@ -42,19 +41,20 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
     }
 
     func testSaveFailureThrowsAndDoesNotPushV2() throws {
-        // 准备：可写的「好」store 先写一个已知值。
+        // 准备：可写的「好」store 先写一个已知值（临时 config.json + 内存 Keychain）。
         let goodDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("lingxi-l2save-good-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: goodDir, withIntermediateDirectories: true)
-        let goodStore = L2SettingsStore(hostConfigDir: goodDir)
+        defer { try? FileManager.default.removeItem(at: goodDir) }
+        let goodStore = L2SettingsStore(configStore: ConfigTestSupport.makeStore(in: goodDir))
         let original = L2Settings(aiEnabled: true, mode: .cloud, continuationEnabled: true, tailSlots: 2)
         try goodStore.save(original)
 
-        // 构造「坏」store：父目录不存在，ensureHostConfigDir 会抛错。
-        let badDir = goodDir.appendingPathComponent("missing-parent/x")
+        // 构造「坏」store：config 的父路径是普通文件，createDirectory 会抛错。
+        let badStore = L2SettingsStore(configStore: try ConfigTestSupport.makeUnwritableStore(in: goodDir))
 
         // 用坏 store 构造控制器。
-        let (controller, bridge, _) = makeController(hostConfigDir: badDir)
+        let (controller, bridge, _) = makeController(store: badStore)
 
         // 记录初始 revision / currentL2Config / RecordingBridge 事件数。
         let initialV2Count = bridge.v2Configs.count
@@ -82,10 +82,11 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         let reloaded = goodStore.load()
         XCTAssertEqual(reloaded, original, "好 store 的旧文件必须未变")
 
-        // 验证：坏 store 没有创建出 l2-settings.plist（save 在 ensureHostConfigDir 阶段就抛错）。
+        // 验证：坏 store 没有创建出 config.json（save 在 createDirectory 阶段就抛错）。
         XCTAssertFalse(
-            FileManager.default.fileExists(atPath: badDir.appendingPathComponent("l2-settings.plist").path),
-            "坏 store 的父目录不存在时不得创建 l2-settings.plist"
+            FileManager.default.fileExists(
+                atPath: goodDir.appendingPathComponent("config-blocker/config.json").path),
+            "坏 store 的父路径不是目录时不得创建 config.json"
         )
     }
 
@@ -94,12 +95,13 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         let goodDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("lingxi-l2save-good2-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: goodDir, withIntermediateDirectories: true)
-        let goodStore = L2SettingsStore(hostConfigDir: goodDir)
+        defer { try? FileManager.default.removeItem(at: goodDir) }
+        let goodStore = L2SettingsStore(configStore: ConfigTestSupport.makeStore(in: goodDir))
         let first = L2Settings(aiEnabled: true, mode: .cloud, continuationEnabled: true, tailSlots: 1)
         try goodStore.save(first)
 
         // 控制器用好 store。
-        let (controller, bridge, _) = makeController(hostConfigDir: goodDir)
+        let (controller, bridge, _) = makeController(store: goodStore)
         // 第一次成功 apply：触发一次 V2，currentL2Config 被设置。
         let v2Before = bridge.v2Configs.count
         XCTAssertNoThrow(try controller.applyL2Settings(first, consent: nil))
@@ -107,9 +109,9 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         let configBefore = controller.currentL2Configuration
         XCTAssertNotNil(configBefore, "第一次成功 apply 后 currentL2Configuration 必须非 nil")
 
-        // 切到坏 store。
-        let badDir = goodDir.appendingPathComponent("now-missing/x")
-        controller.replaceL2SettingsStore(L2SettingsStore(hostConfigDir: badDir))
+        // 切到坏 store（父路径是普通文件）。
+        controller.replaceL2SettingsStore(
+            L2SettingsStore(configStore: try ConfigTestSupport.makeUnwritableStore(in: goodDir)))
 
         // 第二次 apply（坏路径）必须抛错。
         let second = L2Settings(aiEnabled: false, mode: .local, continuationEnabled: false, tailSlots: 1)

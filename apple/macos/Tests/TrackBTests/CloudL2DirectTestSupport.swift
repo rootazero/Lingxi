@@ -246,7 +246,8 @@ final class CloudL2DirectHostHarness {
         let epoch = controller.navigation!.handleIdentity
         let clock = self.clock
         bridge = RecordingRealBridge(RustAIHostBridge(host: host, handleEpoch: epoch, clock: { clock.now }))
-        let settingsStore = CloudAISettingsStore(defaults: UserDefaults(suiteName: "test-\(UUID().uuidString)")!)
+        // 隔离 config.json + 内存 Keychain（不读写生产配置 / 生产 Keychain account）。
+        let settingsStore = CloudAISettingsStore(configStore: ConfigTestSupport.makeStore(in: temp))
         let initialSettings = CloudAISettings(
             endpoint: "https://api.wokey.ai",
             model: "test-model",
@@ -258,7 +259,7 @@ final class CloudL2DirectHostHarness {
             settingsStore: settingsStore,
             sessionConfiguration: DirectHostStubProtocol.sessionConfiguration(), timers: timers,
             clock: { clock.now })
-        store = L2SettingsStore(hostConfigDir: temp.appendingPathComponent("config"))
+        store = L2SettingsStore(configStore: ConfigTestSupport.makeStore(in: temp))
         try store.save(settings)
         if let consent { try store.saveConsent(consent) }
         controller.replaceL2SettingsStore(store)

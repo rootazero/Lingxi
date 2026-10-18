@@ -110,7 +110,8 @@ final class L2ConfigHarness {
         tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("lingxi-l2config-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        store = L2SettingsStore(hostConfigDir: tempDir)
+        // 隔离 config.json + 内存 Keychain（不读写生产配置）。
+        store = L2SettingsStore(configStore: ConfigTestSupport.makeStore(in: tempDir))
         let clock: @MainActor () -> UInt64 = { 10 }
         coordinator = TrackBCoordinator(
             bridge: bridge, handleEpoch: 7,

@@ -1,9 +1,14 @@
 // L2SettingsStoreTests.swift
 //
-// Task 6 RED/GREEN：L2 持久化层的语义契约测试。
-// 覆盖：默认值、往返、旧 UserDefaults 一次性迁移、未知 / 损坏 schema 回退、
-// atomic replace、save 失败保留旧文件、consent 独立持久化、旧 trackCPolicy 不生成 consent、
-// schemaVersion / tailSlots 校验。
+// L2SettingsStore 适配器契约测试（config.json 单一事实源）。
+// 覆盖：默认值、往返、consent 独立字段、损坏 / 未知 provider_mode 回退、
+// atomic replace、save 失败保留旧文件、schemaVersion / tailSlots 校验。
+//
+// 迁移说明（2026-10-18）：旧实现是 `hostConfigDir` + `l2-settings.plist`，
+// 适配器重写后唯一事实源是 `LingxiConfiguration`（config.json），
+// 故 `settingsURL` / `consentURL` 收敛为同一个 config 文件，
+// 旧 UserDefaults → plist 的一次性迁移（`LingxiL2SettingsMigratedV1`）已不存在，
+// 相关测试随该语义一并删除；所有用例注入临时 config 文件与内存 Keychain。
 
 import Foundation
 import HostSupport
@@ -11,37 +16,32 @@ import XCTest
 
 final class L2SettingsStoreTests: XCTestCase {
     private var tempDir: URL!
-    private let defaults = UserDefaults.standard
-    private let legacyKeys = [
-        "LingxiAITrackBLocalEnabled",
-        "LingxiAITrackBContinuationEnabled",
-        "LingxiAITrackCPolicy",
-        "LingxiL2SettingsMigratedV1"
-    ]
+    private var keychain: InMemoryKeychain!
+    private var configStore: LingxiConfigurationStore!
 
-    override func setUp() {
-        super.setUp()
-        // 隔离每个测试的临时目录 + 清掉残留 UserDefaults。
-        tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("L2SettingsStoreTests-\(UUID().uuidString)", isDirectory: true)
-        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        for key in legacyKeys {
-            defaults.removeObject(forKey: key)
-        }
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        tempDir = try ConfigTestSupport.makeTemporaryDirectory("L2SettingsStoreTests")
+        keychain = InMemoryKeychain()
+        configStore = ConfigTestSupport.makeStore(in: tempDir, keychain: keychain)
     }
 
     override func tearDown() {
         try? FileManager.default.removeItem(at: tempDir)
-        for key in legacyKeys {
-            defaults.removeObject(forKey: key)
-        }
         super.tearDown()
+    }
+
+    /// 适配器后的唯一落盘文件。
+    private var settingsURL: URL { ConfigTestSupport.configURL(in: tempDir) }
+
+    private func makeStore() -> L2SettingsStore {
+        L2SettingsStore(configStore: configStore)
     }
 
     // MARK: 默认值
 
     func testDefaultsWhenNoFileExists() {
-        let store = L2SettingsStore(hostConfigDir: tempDir)
+        let store = makeStore()
         let loaded = store.load()
         XCTAssertEqual(loaded, .defaults, "无文件时必须返回 L2Settings.defaults（aiEnabled=false, mode=cloud, tailSlots=1）")
         XCTAssertEqual(loaded.aiEnabled, false)
@@ -52,14 +52,14 @@ final class L2SettingsStoreTests: XCTestCase {
     }
 
     func testDefaultsConsentIsNil() {
-        let store = L2SettingsStore(hostConfigDir: tempDir)
-        XCTAssertNil(store.loadConsent(), "无 consent 文件时 loadConsent 返回 nil（不抛错）")
+        let store = makeStore()
+        XCTAssertNil(store.loadConsent(), "无 consent 时 loadConsent 返回 nil（不抛错）")
     }
 
     // MARK: 往返
 
     func testRoundTripValidSettings() throws {
-        let store = L2SettingsStore(hostConfigDir: tempDir)
+        let store = makeStore()
         let value = L2Settings(
             schemaVersion: 1,
             aiEnabled: true,
@@ -70,11 +70,11 @@ final class L2SettingsStoreTests: XCTestCase {
         try store.save(value)
         let loaded = store.load()
         XCTAssertEqual(loaded, value)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: store.settingsURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: settingsURL.path))
     }
 
     func testRoundTripConsent() throws {
-        let store = L2SettingsStore(hostConfigDir: tempDir)
+        let store = makeStore()
         let value = L2Consent(
             origin: "com.lingxi.inputmethod.preferences",
             policyRevision: 7,
@@ -84,151 +84,78 @@ final class L2SettingsStoreTests: XCTestCase {
         try store.saveConsent(value)
         let loaded = store.loadConsent()
         XCTAssertEqual(loaded, value)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: store.consentURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: settingsURL.path))
     }
 
-    func testDeleteConsentRemovesFile() throws {
-        let store = L2SettingsStore(hostConfigDir: tempDir)
+    func testDeleteConsentClearsStoredConsent() throws {
+        let store = makeStore()
         try store.saveConsent(L2Consent(origin: "x", policyRevision: 1, fieldScope: "y", granted: true))
         XCTAssertNotNil(store.loadConsent())
         try store.deleteConsent()
         XCTAssertNil(store.loadConsent())
-        XCTAssertFalse(FileManager.default.fileExists(atPath: store.consentURL.path))
+        // config.json 是唯一文件，删除 consent 只清字段，不删整个配置。
+        XCTAssertFalse(configStore.hasStoredValue(forKey: "l2Consent"), "删除后 config.json 不得再存 l2Consent")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: settingsURL.path), "config.json 本体必须保留")
     }
 
-    // MARK: 旧 UserDefaults 一次性迁移
-
-    func testMigrationOldLocalEnabledTrueMapsToAiEnabledTrue() {
-        defaults.set(true, forKey: "LingxiAITrackBLocalEnabled")
-        defaults.set(false, forKey: "LingxiAITrackBContinuationEnabled")
-        let store = L2SettingsStore(hostConfigDir: tempDir)
-        let loaded = store.load()
-        XCTAssertEqual(loaded.aiEnabled, true, "旧 localEnabled=true 必须映射到 aiEnabled=true")
-        XCTAssertEqual(loaded.continuationEnabled, false)
-        XCTAssertEqual(loaded.mode, .cloud, "未指定 mode 时保持默认 cloud")
-        XCTAssertEqual(loaded.tailSlots, 1, "未指定 tailSlots 时保持默认 1")
-    }
-
-    func testMigrationOldLocalEnabledFalseStaysFalse() {
-        defaults.set(false, forKey: "LingxiAITrackBLocalEnabled")
-        let store = L2SettingsStore(hostConfigDir: tempDir)
-        let loaded = store.load()
-        XCTAssertEqual(loaded.aiEnabled, false, "旧 localEnabled=false 必须保持 aiEnabled=false，不被默认值覆盖")
-    }
-
-    func testMigrationOldContinuationEnabledIsPreserved() {
-        defaults.set(true, forKey: "LingxiAITrackBLocalEnabled")
-        defaults.set(true, forKey: "LingxiAITrackBContinuationEnabled")
-        let store = L2SettingsStore(hostConfigDir: tempDir)
-        let loaded = store.load()
-        XCTAssertEqual(loaded.continuationEnabled, true, "旧 continuationEnabled 必须被保留到 aiEnabled=true 时")
-    }
-
-    func testMigrationWritesPlistAndClearsLegacyKeys() throws {
-        defaults.set(true, forKey: "LingxiAITrackBLocalEnabled")
-        let store = L2SettingsStore(hostConfigDir: tempDir)
-        _ = store.load()  // 触发迁移
-        XCTAssertTrue(FileManager.default.fileExists(atPath: store.settingsURL.path), "迁移后必须落盘 l2-settings.plist")
-        XCTAssertNil(defaults.object(forKey: "LingxiAITrackBLocalEnabled"), "迁移后旧 UserDefaults key 必须清空")
-        XCTAssertNotNil(defaults.object(forKey: "LingxiL2SettingsMigratedV1"), "迁移完成必须置位 LingxiL2SettingsMigratedV1")
-    }
-
-    func testMigrationDoesNotRunTwice() {
-        defaults.set(true, forKey: "LingxiAITrackBLocalEnabled")
-        let store = L2SettingsStore(hostConfigDir: tempDir)
-        let first = store.load()
-        XCTAssertEqual(first.aiEnabled, true)
-        // 把 UserDefaults 复位成 false，模拟用户在迁移标志之外「理论上」改变
-        // （实际不可能因为 key 已删）；load 仍然返回迁移结果。
-        defaults.set(false, forKey: "LingxiAITrackBLocalEnabled")
-        let second = store.load()
-        XCTAssertEqual(second.aiEnabled, true, "第二次 load 不应再读旧 UserDefaults")
-    }
-
-    func testOldTrackCPolicyDoesNotGenerateCloudConsent() {
-        // 旧 trackCPolicy 是 Track C 显式策略，与 L2 Cloud 上行授权不同。
-        defaults.set("cloud", forKey: "LingxiAITrackCPolicy")
-        let store = L2SettingsStore(hostConfigDir: tempDir)
-        _ = store.load()
-        XCTAssertNil(store.loadConsent(), "旧 LingxiAITrackCPolicy=cloud 不应生成 L2 consent")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: store.consentURL.path))
+    func testConsentAndSettingsShareOneFile() throws {
+        let store = makeStore()
+        try store.save(L2Settings(aiEnabled: true, mode: .cloud, continuationEnabled: true, tailSlots: 2))
+        try store.saveConsent(L2Consent(origin: "x", policyRevision: 1, fieldScope: "y", granted: true))
+        // 写 consent 不得覆盖 L2 设置（同一文件的不同字段）。
+        XCTAssertEqual(store.load().aiEnabled, true)
+        XCTAssertEqual(store.load().tailSlots, 2)
+        XCTAssertNotNil(store.loadConsent())
     }
 
     // MARK: 未知 / 损坏 schema
 
-    func testUnknownSchemaVersionFallsBackToDefaults() throws {
-        let store = L2SettingsStore(hostConfigDir: tempDir)
-        let payload: [String: Any] = [
-            "schema_version": 999,  // 未知版本
-            "ai_enabled": true,
-            "provider_mode": 1,
-            "continuation_enabled": true,
-            "correction_tail_slots": 2
-        ]
-        try writePlist(payload, to: store.settingsURL)
-        let loaded = store.load()
-        XCTAssertEqual(loaded, .defaults, "未知 schema_version 必须回退默认值，不抛错")
-    }
-
     func testCorruptedBinaryFallsBackToDefaults() {
-        let store = L2SettingsStore(hostConfigDir: tempDir)
-        try? Data([0x00, 0x01, 0x02, 0xFF]).write(to: store.settingsURL)
+        let store = makeStore()
+        try? Data([0x00, 0x01, 0x02, 0xFF]).write(to: settingsURL)
         let loaded = store.load()
-        XCTAssertEqual(loaded, .defaults, "损坏 plist 必须回退默认值，不抛错")
+        XCTAssertEqual(loaded, .defaults, "损坏 JSON 必须回退默认值，不抛错")
     }
 
     func testUnknownProviderModeFallsBackToDefaults() throws {
-        let store = L2SettingsStore(hostConfigDir: tempDir)
-        let payload: [String: Any] = [
-            "schema_version": 1,
-            "ai_enabled": false,
-            "provider_mode": 7,  // 未知 wire value
-            "continuation_enabled": false,
-            "correction_tail_slots": 1
-        ]
-        try writePlist(payload, to: store.settingsURL)
+        let store = makeStore()
+        try writeJSON(["l2ProviderMode": 7])
         let loaded = store.load()
         XCTAssertEqual(loaded, .defaults, "未知 provider_mode 必须回退默认值")
     }
 
-    func testInvalidTailSlotsFallsBackToDefaults() throws {
-        let store = L2SettingsStore(hostConfigDir: tempDir)
-        let payload: [String: Any] = [
-            "schema_version": 1,
-            "ai_enabled": false,
-            "provider_mode": 1,
-            "continuation_enabled": false,
-            "correction_tail_slots": 5  // 非法
-        ]
-        try writePlist(payload, to: store.settingsURL)
+    func testUnknownSchemaVersionIsIgnored() throws {
+        let store = makeStore()
+        // config.json 无 plist schema 概念：未知 version 不阻止读取已知字段。
+        try writeJSON(["version": 999, "aiEnabled": true, "l2ProviderMode": 1])
         let loaded = store.load()
-        XCTAssertEqual(loaded, .defaults)
+        XCTAssertEqual(loaded.aiEnabled, true)
+        XCTAssertEqual(loaded.mode, .cloud)
     }
 
     // MARK: atomic replace + save 失败保留
 
     func testSaveReplacesFileAtomically() throws {
-        let store = L2SettingsStore(hostConfigDir: tempDir)
+        let store = makeStore()
         try store.save(L2Settings(aiEnabled: false, mode: .local, continuationEnabled: false, tailSlots: 1))
-        let firstData = try Data(contentsOf: store.settingsURL)
+        let firstData = try Data(contentsOf: settingsURL)
         XCTAssertFalse(firstData.isEmpty)
         try store.save(L2Settings(aiEnabled: true, mode: .cloud, continuationEnabled: true, tailSlots: 2))
-        let secondData = try Data(contentsOf: store.settingsURL)
-        XCTAssertNotEqual(firstData, secondData, "第二次 save 必须替换整份 plist")
+        let secondData = try Data(contentsOf: settingsURL)
+        XCTAssertNotEqual(firstData, secondData, "第二次 save 必须替换整份配置")
     }
 
     func testSaveFailurePreservesOldFileAndThrows() throws {
-        let store = L2SettingsStore(hostConfigDir: tempDir)
+        let store = makeStore()
         // 先写一个已知值。
         let original = L2Settings(aiEnabled: true, mode: .cloud, continuationEnabled: true, tailSlots: 2)
         try store.save(original)
-        let originalData = try Data(contentsOf: store.settingsURL)
-        // 构造 save 失败：让 ensureHostConfigDir 抛错（hostConfigDir 是只读目录）。
-        // Swift 临时目录在 macOS 默认可写；改用一个「无法 mkdir 的路径」做子目录来强制失败。
-        let broken = L2SettingsStore(hostConfigDir: tempDir.appendingPathComponent("missing-parent/x"))
-        XCTAssertThrowsError(try broken.save(original), "无法创建目录时 save 必须抛错")
+        let originalData = try Data(contentsOf: settingsURL)
+        // 构造 save 失败：config 的父路径是普通文件，`createDirectory` 必抛错。
+        let unwritable = L2SettingsStore(configStore: try ConfigTestSupport.makeUnwritableStore(in: tempDir))
+        XCTAssertThrowsError(try unwritable.save(original), "无法创建目录时 save 必须抛错")
         // 原始 store 的文件必须未变。
-        let stillThere = try Data(contentsOf: store.settingsURL)
+        let stillThere = try Data(contentsOf: settingsURL)
         XCTAssertEqual(originalData, stillThere, "save 失败时旧文件必须保留")
         let reloaded = store.load()
         XCTAssertEqual(reloaded, original, "重启后必须能读回旧值（不丢失）")
@@ -259,6 +186,13 @@ final class L2SettingsStoreTests: XCTestCase {
         }
     }
 
+    func testSaveRejectsInvalidTailSlots() throws {
+        let store = makeStore()
+        let invalid = L2Settings(aiEnabled: true, mode: .cloud, continuationEnabled: true, tailSlots: 5)
+        XCTAssertThrowsError(try store.save(invalid), "save 必须先校验 tailSlots")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: settingsURL.path), "校验失败不得落盘")
+    }
+
     // MARK: L2ProviderMode wire ↔ host
 
     func testProviderModeWireRoundTrip() {
@@ -273,12 +207,8 @@ final class L2SettingsStoreTests: XCTestCase {
 
     // MARK: 辅助
 
-    private func writePlist(_ dict: [String: Any], to url: URL) throws {
-        let data = try PropertyListSerialization.data(fromPropertyList: dict, format: .binary, options: 0)
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try data.write(to: url)
+    private func writeJSON(_ dict: [String: Any]) throws {
+        let data = try JSONSerialization.data(withJSONObject: dict, options: [])
+        try data.write(to: settingsURL)
     }
 }

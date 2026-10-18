@@ -28,7 +28,22 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let settingsStore = CloudAISettingsStore()
     /// 非敏感配置的唯一事实源（config.json）。
     private let configStore = LingxiConfigurationStore.shared
-    
+
+    // MARK: - Sidebar
+
+    /// 左侧分类侧栏（source list 风格表格）。
+    private let sidebarTable = NSTableView()
+    /// 左右分栏：左分类、右内容页；分隔条不可拖动（与系统设置一致的固定侧栏）。
+    private let splitView = NSSplitView()
+    /// 右侧内容页容器。
+    private let pageContainer = NSView()
+    /// 分类 → 内容页；初始化时一次创建，切换只改可见性。
+    private var pageViews: [PreferencesCategory: NSView] = [:]
+    /// 侧栏选中状态（纯值模型，测试可独立驱动）。
+    private var sidebarSelection = PreferencesSidebarSelection()
+    /// 输入方案目录行（按目录项索引，`readStoredValue()` 时刷新只读展示）。
+    private var schemeRowLabels: [SchemeCatalogItem: NSTextField] = [:]
+
     /// 原始激活策略，用于窗口关闭时恢复
     private var originalActivationPolicy: NSApplication.ActivationPolicy = .accessory
 
@@ -61,7 +76,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     private init() {
         let window = PreferencesWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 600, height: 560),
+            contentRect: NSRect(x: 0, y: 0, width: 820, height: 600),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -106,7 +121,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         cloudStatusLabel.maximumNumberOfLines = 2
 
         // L2 controls
-        let l2Title = NSTextField(labelWithString: "L2（Track B）路由与上行授权")
+        let l2Title = NSTextField(labelWithString: "L2（Track B）路由与保存")
         l2Title.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
 
         aiEnabledCheckbox.target = self
@@ -146,20 +161,33 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         saveL2Button.action = #selector(saveL2(_:))
         saveL2Button.bezelStyle = .rounded
 
+        // 隐私与授权页：说明必须显式包含目的主机、fieldScope 与第三方账户关联风险（spec §10）。
+        let privacyTitle = NSTextField(labelWithString: "云端 L2 直连授权")
+        privacyTitle.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+        let disclosureLabel = NSTextField(wrappingLabelWithString: CloudL2ConsentPolicy.disclosure)
+        disclosureLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        disclosureLabel.textColor = .secondaryLabelColor
+        disclosureLabel.preferredMaxLayoutWidth = 480
         let consentStack = NSStackView(views: [consentSummaryLabel, grantConsentButton, revokeConsentButton])
         consentStack.orientation = .vertical
         consentStack.alignment = .leading
         consentStack.spacing = 6
+        let privacyStack = NSStackView(views: [privacyTitle, disclosureLabel, consentStack])
+        privacyStack.orientation = .vertical
+        privacyStack.alignment = .leading
+        privacyStack.spacing = 10
 
+        // AI 页：L2 开关 / 路由 / 尾槽 / 响应速度与保存入口。
         let l2Stack = NSStackView(views: [
             l2Title,
             aiEnabledCheckbox,
             continuationCheckbox,
             modeRow,
             tailRow,
+            responseSpeedRow,
+            responseSpeedHint,
             saveL2Button,
-            l2StatusLabel,
-            consentStack
+            l2StatusLabel
         ])
         l2Stack.orientation = .vertical
         l2Stack.alignment = .leading
@@ -170,23 +198,33 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         pinyinStack.alignment = .leading
         pinyinStack.spacing = 8
 
-        let cloudStack = NSStackView(views: [cloudTitle, endpointRow, modelRow, keyRow, responseSpeedRow, responseSpeedHint, apiKeyHint, saveCloudButton, cloudStatusLabel])
+        let schemeStack = makeSchemeCatalogStack()
+
+        let cloudStack = NSStackView(views: [cloudTitle, endpointRow, modelRow, keyRow, apiKeyHint, saveCloudButton, cloudStatusLabel])
         cloudStack.orientation = .vertical
         cloudStack.alignment = .leading
         cloudStack.spacing = 10
 
-        let stack = NSStackView(views: [pinyinStack, l2Stack, cloudStack])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 22
-        stack.translatesAutoresizingMaskIntoConstraints = false
+        // 现有控件按分类装入页面；控件实例与保存/门禁逻辑保持不变。
+        let pages: [PreferencesCategory: NSView] = [
+            .general: Self.makePage(category: .general, sections: [pinyinStack]),
+            .chineseEnglish: Self.makePage(category: .chineseEnglish, sections: [schemeStack]),
+            .ai: Self.makePage(category: .ai, sections: [l2Stack]),
+            .cloud: Self.makePage(category: .cloud, sections: [cloudStack]),
+            .privacy: Self.makePage(category: .privacy, sections: [privacyStack])
+        ]
+
+        configureSplitView()
+        installPages(pages, in: pageContainer)
+        configureSidebar()
+
         if let content = window.contentView {
-            content.addSubview(stack)
+            content.addSubview(splitView)
             NSLayoutConstraint.activate([
-                stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
-                stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
-                stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 24),
-                stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -24),
+                splitView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+                splitView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+                splitView.topAnchor.constraint(equalTo: content.topAnchor),
+                splitView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
                 endpointField.widthAnchor.constraint(equalToConstant: 390),
                 modelField.widthAnchor.constraint(equalTo: endpointField.widthAnchor),
                 apiKeyField.widthAnchor.constraint(equalTo: endpointField.widthAnchor),
@@ -195,11 +233,186 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 tailSlotsPopup.widthAnchor.constraint(equalToConstant: 120)
             ])
         }
+        // 侧栏宽度固定，窗口最小宽度须保证内容页的 Endpoint 行不被压缩。
+        window.minSize = NSSize(width: 780, height: 540)
         window.center()
         readStoredValue()
     }
 
     required init?(coder: NSCoder) { nil }
+
+    // MARK: - Sidebar layout
+
+    /// 构造左右分栏：左侧固定 200pt 的 source list，右侧为内容页容器。
+    private func configureSplitView() {
+        splitView.isVertical = true
+        splitView.dividerStyle = .thin
+        // 系统设置的侧栏不提供分隔条拖动；固定侧栏也让自动布局约束保持确定。
+        splitView.delegate = self
+        splitView.translatesAutoresizingMaskIntoConstraints = false
+
+        let sidebarScroll = NSScrollView()
+        sidebarScroll.translatesAutoresizingMaskIntoConstraints = false
+        sidebarScroll.drawsBackground = false
+        sidebarScroll.hasVerticalScroller = true
+        sidebarScroll.autohidesScrollers = true
+        sidebarScroll.documentView = sidebarTable
+        sidebarScroll.widthAnchor.constraint(equalToConstant: 200).isActive = true
+        sidebarScroll.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+
+        pageContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        splitView.addArrangedSubview(sidebarScroll)
+        splitView.addArrangedSubview(pageContainer)
+        splitView.setHoldingPriority(.defaultHigh, forSubviewAt: 0)
+        splitView.setHoldingPriority(.defaultLow, forSubviewAt: 1)
+    }
+
+    /// 安装全部内容页并只显示当前分类页；页面视图预先创建，切换不重建控件。
+    private func installPages(_ pages: [PreferencesCategory: NSView], in container: NSView) {
+        for category in PreferencesCategory.allCases {
+            guard let page = pages[category] else { continue }
+            page.isHidden = category != sidebarSelection.currentCategory
+            container.addSubview(page)
+            NSLayoutConstraint.activate([
+                page.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                page.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                page.topAnchor.constraint(equalTo: container.topAnchor),
+                page.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+            ])
+            pageViews[category] = page
+        }
+    }
+
+    /// 配置侧栏表格并选中当前分类。
+    private func configureSidebar() {
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("PreferencesCategoryColumn"))
+        column.title = "设置"
+        sidebarTable.addTableColumn(column)
+        sidebarTable.headerView = nil
+        sidebarTable.style = .sourceList
+        sidebarTable.rowHeight = 30
+        sidebarTable.selectionHighlightStyle = .sourceList
+        sidebarTable.allowsEmptySelection = false
+        sidebarTable.allowsMultipleSelection = false
+        sidebarTable.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+        sidebarTable.dataSource = self
+        sidebarTable.delegate = self
+        sidebarTable.reloadData()
+        // 表格作为 scroll view 的 documentView 时需要明确的初始尺寸；宽度随侧栏自动缩放。
+        sidebarTable.frame = NSRect(x: 0, y: 0, width: 200,
+                                    height: max(1, CGFloat(PreferencesCategory.allCases.count) * sidebarTable.rowHeight))
+        sidebarTable.autoresizingMask = [.width]
+        sidebarTable.selectRowIndexes(IndexSet(integer: categoryIndex(of: sidebarSelection.currentCategory)),
+                                     byExtendingSelection: false)
+    }
+
+    /// 切换右侧内容页并推进选中模型。
+    private func showPage(for category: PreferencesCategory) {
+        sidebarSelection.select(category)
+        for (candidate, page) in pageViews {
+            page.isHidden = candidate != category
+        }
+    }
+
+    private func categoryIndex(of category: PreferencesCategory) -> Int {
+        PreferencesCategory.allCases.firstIndex(of: category) ?? 0
+    }
+
+    // MARK: - Scheme catalog
+
+    /// 输入方案目录（Task 7 只读展示）。切换接线留给 Task 8，本页不写配置、不下发。
+    private func makeSchemeCatalogStack() -> NSStackView {
+        let title = NSTextField(labelWithString: "输入方案")
+        title.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+
+        var rows: [NSView] = []
+        for item in SchemeCatalogItem.allCases {
+            let label = NSTextField(labelWithString: "")
+            label.setAccessibilityIdentifier("Preferences.scheme.\(item.id)")
+            schemeRowLabels[item] = label
+            rows.append(label)
+        }
+        let hint = NSTextField(labelWithString: "方案切换将在后续版本接线；自然码尚未实现，灰显且不会下发。")
+        hint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        hint.textColor = .secondaryLabelColor
+        hint.lineBreakMode = .byWordWrapping
+        hint.maximumNumberOfLines = 2
+
+        var views: [NSView] = [title]
+        views.append(contentsOf: rows)
+        views.append(hint)
+        let stack = NSStackView(views: views)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        updateSchemeCatalog()
+        return stack
+    }
+
+    /// 刷新目录行的选中标记与灰显状态；占位项永不可选。
+    private func updateSchemeCatalog() {
+        let configuredScheme = (try? configStore.load())?.inputScheme ?? "quanpin"
+        for item in SchemeCatalogItem.allCases {
+            guard let label = schemeRowLabels[item] else { continue }
+            let isCurrent = item.id == configuredScheme
+            let marker = isCurrent ? "●" : "○"
+            let suffix = item.isPlaceholder ? "（即将支持）" : ""
+            label.stringValue = "\(marker) \(item.displayName)\(suffix)"
+            label.textColor = item.isPlaceholder || !isCurrent ? .secondaryLabelColor : .labelColor
+            label.toolTip = item.isPlaceholder ? "自然码双拼尚未实现，当前不可选择。" : nil
+        }
+    }
+
+    /// 内容页：标题 + 区块，放进可滚动容器（窗口最小高度下也能看到全部项）。
+    private static func makePage(category: PreferencesCategory, sections: [NSView]) -> NSView {
+        let title = NSTextField(labelWithString: category.displayName)
+        title.font = .boldSystemFont(ofSize: 15)
+
+        let content = NSStackView()
+        content.orientation = .vertical
+        content.alignment = .leading
+        content.spacing = 18
+        content.translatesAutoresizingMaskIntoConstraints = false
+        content.addArrangedSubview(title)
+        for section in sections {
+            content.addArrangedSubview(section)
+        }
+
+        let page = NSView()
+        page.translatesAutoresizingMaskIntoConstraints = false
+        page.setAccessibilityIdentifier(category.pageIdentifier)
+
+        let scroll = NSScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+
+        let document = NSView()
+        document.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(content)
+        scroll.documentView = document
+        page.addSubview(scroll)
+
+        NSLayoutConstraint.activate([
+            scroll.leadingAnchor.constraint(equalTo: page.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: page.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: page.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: page.bottomAnchor),
+
+            document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            document.heightAnchor.constraint(greaterThanOrEqualTo: scroll.contentView.heightAnchor),
+
+            content.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 24),
+            content.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -24),
+            content.topAnchor.constraint(equalTo: document.topAnchor, constant: 20),
+            content.bottomAnchor.constraint(lessThanOrEqualTo: document.bottomAnchor, constant: -24)
+        ])
+        return page
+    }
 
     /// 重复打开只前置同一窗口；每次展示回读实际持久值。
     ///
@@ -300,6 +513,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         responseSpeedHint.stringValue = Self.responseSpeedHint(for: settings)
         apiKeyField.stringValue = ""
         pinyinCheckbox.state = CandidateLayoutPreferences(configStore: configStore).showPinyinInPanel ? .on : .off
+        updateSchemeCatalog()
         // L2：回填
         let store = activeStore()
         let loaded = store.load()
@@ -507,5 +721,58 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             return "设置无效：\(String(describing: validation))"
         }
         return error.localizedDescription
+    }
+}
+
+// MARK: - Sidebar data source / delegate
+
+/// 侧栏只展示一级分类；每行一个 `PreferencesCategory`，选择变化驱动右侧页面切换。
+extension PreferencesWindowController: NSTableViewDataSource, NSTableViewDelegate {
+    public func numberOfRows(in tableView: NSTableView) -> Int {
+        PreferencesCategory.allCases.count
+    }
+
+    public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let categories = PreferencesCategory.allCases
+        guard categories.indices.contains(row) else { return nil }
+        let category = categories[row]
+
+        let identifier = NSUserInterfaceItemIdentifier("PreferencesCategoryCell")
+        if let reused = tableView.makeView(withIdentifier: identifier, owner: self) as? NSTableCellView {
+            reused.textField?.stringValue = category.displayName
+            return reused
+        }
+
+        let cell = NSTableCellView()
+        cell.identifier = identifier
+        let label = NSTextField(labelWithString: category.displayName)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.lineBreakMode = .byTruncatingTail
+        cell.textField = label
+        cell.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -4),
+            label.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+        ])
+        return cell
+    }
+
+    public func tableViewSelectionDidChange(_ notification: Notification) {
+        let row = sidebarTable.selectedRow
+        let categories = PreferencesCategory.allCases
+        guard categories.indices.contains(row) else { return }
+        showPage(for: categories[row])
+    }
+}
+
+// MARK: - Split view delegate
+
+/// 固定侧栏宽度：无论拖动还是窗口缩放，分隔条位置都保持 200pt。
+extension PreferencesWindowController: NSSplitViewDelegate {
+    public func splitView(_ splitView: NSSplitView,
+                           constrainSplitPosition proposedPosition: CGFloat,
+                           ofSubviewAt dividerIndex: Int) -> CGFloat {
+        200
     }
 }

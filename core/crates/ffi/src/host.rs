@@ -615,7 +615,12 @@ const _: () = assert!(V2_SIZE == 56);
 /// - 其余 `size`，或 `size` / `version` 不匹配 ⇒ `Err(InvalidArgument)`。
 ///
 /// 任何路径都只按声明 `size` 读取，绝不读边界外内存；`size` 是调用方声明，本函数不据此
-/// 推断缓冲区真实长度（调用方仍须保证可读）。返回归一化的 v2 视图。
+/// 推断缓冲区真实长度（调用方仍须保证可读）。
+///
+/// 返回值只是 Rust 侧的解码载体，**不是**归一化的 v2 视图：`size` / `version` 原样保留
+/// 调用方声明的值（v1 返回 `48` / `LX_ABI_VERSION`），唯一被补齐的是 v1 缺失的
+/// `jianpin_enabled = 1`。下游不得把返回值当作 56 字节的 v2 布局回写缓冲区，也不得越过
+/// 声明 `size` 推断缓冲区真实长度。
 ///
 /// # Safety
 /// `config` 非空时必须指向一个 `LxHostConfig`（至少 `size` 字段可读）。
@@ -1104,7 +1109,9 @@ unsafe fn set_scheme_impl(host: *mut LxHost, code: u32) -> Result<(), LxStatus> 
 /// 切换输入方案（settings UI Task 4）。成功时把新帧写入 `FrameStore`。
 ///
 /// `scheme` 编码：`0 = quanpin`、`1 = xiaohe`；其余值返回 [`LxStatus::InvalidArgument`]。
-/// 失败不改写 `FrameStore`，也不触碰 engine / 候选 / 帧存储。
+/// 失败不改写 `FrameStore`，也不改变 engine 已安装方案、候选与展示层状态；但本入口与其他
+/// 入口一致，在参数校验**之前**无条件终止上一帧的 slice / AI 借用（`clear_slice_borrow` /
+/// `clear_ai_borrow`），所以失败返回后之前取得的帧指针同样不再有效。
 ///
 /// # Safety
 /// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]。
@@ -1152,6 +1159,10 @@ unsafe fn set_jianpin_impl(host: *mut LxHost, enabled: u32) -> Result<(), LxStat
 
 /// 切换简拼（settings UI Task 4）。`enabled` 只接受 `0` / `1`；其余值返回
 /// [`LxStatus::InvalidArgument`]。成功时把新帧写入 `FrameStore`。
+///
+/// 失败不改变 engine 开关、候选与展示层状态，也不改写 `FrameStore`；但与其他入口一致，
+/// 借用终止（`clear_slice_borrow` / `clear_ai_borrow`）发生在参数校验之前且无条件执行，
+/// 因此失败返回后此前取得的帧指针不再有效。
 ///
 /// # Safety
 /// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]。
@@ -2083,6 +2094,11 @@ mod tests {
 
         assert_eq!(unsafe { lx_host_set_scheme(host, 1) }, LxStatus::Ok);
         assert_eq!(
+            unsafe { (*host.cast::<LxHostInner>()).generation },
+            generation.wrapping_add(1),
+            "方案真实变化必须恰好推进一次 generation"
+        );
+        assert_eq!(
             unsafe { engine_config(host) }.scheme.canonical_name(),
             Some("xiaohe")
         );
@@ -2117,8 +2133,14 @@ mod tests {
         let (_dir, dict) = sample_dict();
         let host = unsafe { create_host(&config(&dict, None)) };
         assert!(unsafe { engine_config(host) }.jianpin_enabled);
+        let gen_before_disable = unsafe { (*host.cast::<LxHostInner>()).generation };
 
         assert_eq!(unsafe { lx_host_set_jianpin(host, 0) }, LxStatus::Ok);
+        assert_eq!(
+            unsafe { (*host.cast::<LxHostInner>()).generation },
+            gen_before_disable.wrapping_add(1),
+            "简拼真实翻转必须恰好推进一次 generation"
+        );
         assert!(!unsafe { engine_config(host) }.jianpin_enabled);
         let frame = unsafe { feed(host, "nh") };
         assert!(
@@ -2130,7 +2152,13 @@ mod tests {
 
         // 值不变的 no-op 仍成功。
         assert_eq!(unsafe { lx_host_set_jianpin(host, 0) }, LxStatus::Ok);
+        let gen_before_enable = unsafe { (*host.cast::<LxHostInner>()).generation };
         assert_eq!(unsafe { lx_host_set_jianpin(host, 1) }, LxStatus::Ok);
+        assert_eq!(
+            unsafe { (*host.cast::<LxHostInner>()).generation },
+            gen_before_enable.wrapping_add(1),
+            "重新开启简拼同样必须推进 generation"
+        );
         assert!(unsafe { engine_config(host) }.jianpin_enabled);
         let frame = unsafe { feed(host, "nh") };
         assert!(

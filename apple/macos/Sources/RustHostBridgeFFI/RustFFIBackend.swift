@@ -182,6 +182,13 @@ public final class RustFFIBackend: HostBackend {
     /// `lx_host_set_scheme` 只返回状态码，帧由随后的纯读取入口
     /// `lx_host_current_frame` 提供；两次调用之间不插入任何其它 `lx_host_*` 调用，
     /// 借用在其间保持有效。读取本身不推进 generation、不触发维护。
+    ///
+    /// ## 调用契约
+    /// C ABI 要求 setter 与 `lx_host_current_frame` 是同一 handle 上**连续**的两次
+    /// `lx_host_*` 调用（见 `lingxi_track_a.h` 的取帧约定）。该连续性由
+    /// ``RustHostBridge`` 的串行 queue 提供；本类型自身不加锁，外部不得绕过 bridge
+    /// 在其它线程/队列上并发操作同一 handle，否则两步之间可能插入另一个调用，
+    /// 取到的就不是本次 setter 发布的帧。
     public func setScheme(_ scheme: UInt32) throws -> FrameSnapshot {
         guard let handle else { throw Self.destroyed() }
         let status = UInt32(lx_host_set_scheme(handle, scheme))
@@ -192,6 +199,10 @@ public final class RustFFIBackend: HostBackend {
     }
 
     /// 切换简拼（settings UI Task 6）。取值语义与 ``setScheme(_:)`` 相同。
+    ///
+    /// 调用契约同 ``setScheme(_:)``：setter → `lx_host_current_frame` 必须是同一
+    /// handle 上连续的两次调用，连续性由 ``RustHostBridge`` 的串行 queue 提供，
+    /// 外部不得绕过 bridge 并发操作同一 handle。
     public func setJianpin(_ enabled: Bool) throws -> FrameSnapshot {
         guard let handle else { throw Self.destroyed() }
         let status = UInt32(lx_host_set_jianpin(handle, enabled ? 1 : 0))

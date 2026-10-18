@@ -707,6 +707,13 @@ LxStatus lx_host_set_view(struct lx_host *host,
  * 入口一致，在参数校验**之前**无条件终止上一帧的 slice / AI 借用（`clear_slice_borrow` /
  * `clear_ai_borrow`），所以失败返回后之前取得的帧指针同样不再有效。
  *
+ * 取帧约定（调用方义务）：本入口只返回状态码，不发帧。需要渲染 setter 结果的宿主必须
+ * 紧接着调用 [`lx_host_current_frame`]，且两次调用必须是同一 handle 上**连续**的
+ * `lx_host_*` 调用：期间不得插入 `process` / `maintain` / 另一个 setter 或任何其它
+ * `lx_host_*` 入口。违反该约定不会破坏内存安全（帧仍由 `FrameStore` 持有），但
+ * [`lx_host_current_frame`] 返回的是插入调用之后的最新已发布帧，而不是本入口刚发布的
+ * 那一帧。
+ *
  * # Safety
  * `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]。
  */
@@ -721,6 +728,9 @@ LxStatus lx_host_set_scheme(struct lx_host *host,
  * 借用终止（`clear_slice_borrow` / `clear_ai_borrow`）发生在参数校验之前且无条件执行，
  * 因此失败返回后此前取得的帧指针不再有效。
  *
+ * 取帧约定与 [`lx_host_set_scheme`] 相同：成功后宿主必须在同一 handle 上连续调用
+ * [`lx_host_current_frame`] 取回刚发布的帧，两次调用之间不得插入任何其它 `lx_host_*`。
+ *
  * # Safety
  * `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]。
  */
@@ -734,6 +744,12 @@ LxStatus lx_host_set_jianpin(struct lx_host *host,
  * [`lx_host_set_scheme`] / [`lx_host_set_jianpin`] 成功后宿主可立即取回刚发布的帧并渲染。
  * 返回值仍遵守同一 handle 的借用契约：只在下一次同一 handle 调用前有效，跨调用必须
  * 复制字节（包括 `LxBytes` 指向的文本）。
+ *
+ * 调用方义务（与 setter 成对使用）：取 setter 刚发布的帧时，本入口必须紧接在
+ * [`lx_host_set_scheme`] / [`lx_host_set_jianpin`] 之后、作为同一 handle 上连续的第二次
+ * 调用；期间插入任何其它 `lx_host_*`（`process` / `maintain` / 另一个 setter 等）后，
+ * 返回的就是插入调用之后的最新已发布帧。该违反不造成内存不安全，但 setter 结果会被
+ * 静默替换。
  *
  * 与其他入口一致，开始时无条件终止上一帧的 slice / AI 借用（`clear_slice_borrow` /
  * `clear_ai_borrow`）；`host` / `out_frame` 为 null 时返回 [`LxStatus::InvalidArgument`]

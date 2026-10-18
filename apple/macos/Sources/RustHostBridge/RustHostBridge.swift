@@ -144,11 +144,16 @@ public final class RustHostBridge {
     }
 
     /// 切换输入方案（settings UI Task 6）；失败抛 ``BridgeError``，调用方保留旧帧。
+    ///
+    /// 整个 setter → `lx_host_current_frame` 序列在本 bridge 的串行 queue 上完成，
+    /// 因此满足 ABI 的「同一 handle 连续调用」契约；不要绕过本类型直接持有后端并发调用。
     public func setScheme(_ scheme: UInt32) throws -> FrameSnapshot {
         try performOnQueue { try backend.setScheme(scheme) }
     }
 
     /// 切换简拼（settings UI Task 6）；失败抛 ``BridgeError``，调用方保留旧帧。
+    ///
+    /// 与 ``setScheme(_:)`` 一样在串行 queue 上完成 setter + 取帧的连续两步。
     public func setJianpin(_ enabled: Bool) throws -> FrameSnapshot {
         try performOnQueue { try backend.setJianpin(enabled) }
     }

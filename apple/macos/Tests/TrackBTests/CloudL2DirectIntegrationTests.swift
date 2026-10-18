@@ -65,7 +65,7 @@ final class CloudL2DirectIntegrationTests: XCTestCase {
         XCTAssertEqual(h.publishedConsentGranted, true)
         h.controller.currentClientToken = 0
         h.controller.refreshDirectL2Policy()
-        XCTAssertEqual(h.coordinator.publishedDirectFacts?.active, false, "无目标 → 无完整镜像 → gate 关闭")
+        XCTAssertEqual(h.coordinator.publishedDirectFacts?.aiEnabled, false, "无目标 → 无完整镜像 → gate 关闭")
         h.type("ni")
         h.wake()
         await h.quiesce()
@@ -169,15 +169,16 @@ final class CloudL2DirectIntegrationTests: XCTestCase {
 }
 
 extension CloudL2DirectHostHarness {
-    var publishedConsentGranted: Bool? { coordinator.publishedDirectFacts?.consentGranted }
+    var publishedConsentGranted: Bool? { coordinator.directPolicy?.consentGranted }
 
-    /// 与 gate 当前事实逐字段一致的 identity（模拟迟到回调携带“看似当前”的身份）。
+    /// 与 gate 当前生命周期事实逐字段一致的 identity（模拟迟到回调携带“看似当前”的身份）。
     func sameShapedIdentity(requestID: UInt64) -> AIIdentity {
-        let facts = coordinator.publishedDirectFacts!
-        return AIIdentity(session_id: facts.sessionID, generation: facts.generation, request_id: requestID,
-            cohort_id: 0, client_token: facts.clientToken, activation_token: facts.activationToken,
-            input_epoch: facts.inputEpoch, composition_revision: facts.compositionRevision,
-            context_revision: facts.contextRevision, candidate_revision: facts.candidateRevision,
+        guard let host = coordinator.host else { preconditionFailure("sameShapedIdentity 需要已激活的宿主生命周期") }
+        let trusted = coordinator.directTrustedRevisions
+        return AIIdentity(session_id: host.session, generation: coordinator.generation, request_id: requestID,
+            cohort_id: 0, client_token: host.client, activation_token: host.activation,
+            input_epoch: coordinator.inputEpoch, composition_revision: coordinator.compositionRevision,
+            context_revision: trusted.context, candidate_revision: trusted.candidate,
             publication_revision: 0, anchor_revision: 0, frame_generation: 0, transaction_id: 0, apply_nonce: 0)
     }
 

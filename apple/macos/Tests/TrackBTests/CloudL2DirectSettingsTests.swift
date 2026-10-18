@@ -24,7 +24,7 @@ final class CloudL2DirectSettingsTests: XCTestCase {
         XCTAssertEqual(h.bridge.lastConfigV2?.configRevision, oldRevision + 1)
         XCTAssertEqual(h.persistence.settings.model, "gpt-6-sol")
         XCTAssertEqual(h.persistence.settings.apiKey, "test-key")
-        XCTAssertEqual(h.coordinator.publishedDirectFacts?.configRevision, oldRevision + 1)
+        XCTAssertEqual(h.coordinator.currentL2Config?.configRevision, oldRevision + 1)
         XCTAssertEqual(h.publishedConsentGranted, true, "同 origin 同 scope 的许可保留")
     }
 
@@ -40,7 +40,7 @@ final class CloudL2DirectSettingsTests: XCTestCase {
         }
         XCTAssertEqual(h.bridge.configChangedV2Count, before, "失败不发新 ConfigChangedV2")
         XCTAssertEqual(h.coordinator.currentL2Config, oldConfig, "失败保留旧运行配置")
-        XCTAssertEqual(h.coordinator.publishedDirectFacts?.active, false, "失败后 gate 保持关闭")
+        XCTAssertEqual(h.coordinator.publishedDirectFacts?.aiEnabled, false, "失败后 gate 保持关闭")
         h.type("ni")
         h.wake()
         await h.quiesce()
@@ -110,7 +110,8 @@ final class CloudL2DirectSettingsTests: XCTestCase {
         XCTAssertEqual(h.persistence.settings, oldSettings)
         XCTAssertEqual(h.bridge.configChangedV2Count, before, "不发 ConfigChangedV2")
         XCTAssertEqual(h.coordinator.currentL2Config, oldConfig, "保留旧运行配置")
-        XCTAssertEqual(h.coordinator.publishedDirectFacts?.active, true, "纯校验拒绝不关闭原 gate")
+        XCTAssertEqual(h.coordinator.publishedDirectFacts?.aiEnabled, true, "纯校验拒绝不关闭原 gate")
+        XCTAssertEqual(h.coordinator.publishedDirectFacts?.mode, .cloud)
         h.type("ni")
         h.wake()
         await h.settle { DirectHostStubProtocol.recorded.count == 1 }

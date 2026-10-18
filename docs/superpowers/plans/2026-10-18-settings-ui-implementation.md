@@ -41,20 +41,23 @@
 - Modify: `apple/macos/Tests/TrackBTests/CloudL2DirectTestSupport.swift`（`CloudL2DirectConsentPolicy` → `CloudL2ConsentPolicy`）
 - Modify: `apple/macos/Tests/TrackBTests/CloudL2DirectSettingsTests.swift`（同上）
 - Modify: `apple/macos/Tests/TrackBTests/L2ConfigIntegrationTests.swift`（同上）
+- Modify: `apple/macos/Tests/CloudAITests/CloudL2DirectCodecTests.swift`（`CloudL2DirectConfiguration` → 当前 `CloudL2Configuration`）
+- Modify: `apple/macos/Tests/TrackBTests/CloudL2DirectIntegrationTests.swift`（移除已删除的 `pendingCount` 断言，保留请求/取消的可观察断言）
+- Modify: `apple/macos/Tests/TrackBTests/CloudL2DirectOwnCommitTests.swift`（同上）
 
 **Interfaces:**
 - 当前生产 gate 只有 `CloudL2Facts(aiEnabled:secureInputActive:mode:)`、`CloudL2Gatekeeper()`、`update(facts:configuration:)`、`isAdmissible()`、`register(stamp:config:deadlineMs:)`、`invalidateAll()`；不得恢复或假设 `nowMs`、`initialFacts`、`pendingCount`、`complete`、`resume` 等已删除富 API。
-- 将测试中已不存在的 `CloudL2DirectGatekeeper`、`CloudL2DirectFacts`、`CloudL2DirectConfiguration`、`CloudL2DirectTransport`、`CloudL2DirectProvider`、`CloudL2DirectConsentPolicy` 及其旧构造/方法引用移除；不创建别名或新 gate。
+- 将测试中已不存在的 `CloudL2DirectGatekeeper`、`CloudL2DirectFacts`、`CloudL2DirectConfiguration`、`CloudL2DirectTransport`、`CloudL2DirectProvider`、`CloudL2DirectConsentPolicy` 及其旧构造/方法引用移除；codec 测试使用现有 `CloudL2Configuration`；集成测试不再读取已删除的 gate pending registry。
 - 本任务只清理过时测试和测试符号，不改变 Cloud L2 生产逻辑；保留现有 `CloudL2ProviderTests`、`CloudL2TransportTests` 的生产覆盖。
 
 - [ ] **Step 1: 写/更新基线检查**：`rg -n "CloudL2DirectGatekeeper|CloudL2DirectFacts|CloudL2DirectConfiguration|CloudL2DirectTransport|CloudL2DirectProvider|CloudL2DirectConsentPolicy|pendingCount|resume\(task:|complete\(" apple/macos/Tests` 只允许命中文件名/注释，不得剩旧 Swift 类型或旧富 API 引用；`CloudL2Direct` 文件名可保留历史命名。
 - [ ] **Step 2: 写失败测试**：在 `CloudL2DirectGatekeeperTests.swift` 使用当前三字段 facts，覆盖默认关闭、cloud + AI enabled + 非安全输入开启、secure/local/AI off 关闭，并断言 `register` 与 `isAdmissible`。
-- [ ] **Step 3: 实现** 重写当前 gate 测试、删除仅测移除 API 的文件、替换现有 consent policy 名称；不触碰 Sources。
+- [ ] **Step 3: 实现** 重写当前 gate 测试、删除仅测移除 API 的文件、替换现有 consent policy 名称、更新 codec/config/integration 测试对当前类型和可观察行为的断言；不触碰 Sources。
 - [ ] **Step 4: 运行确认**：`cd apple/macos && swift build` 必须 PASS；执行 `swift test --filter CloudL2GatekeeperTests`，若被 `L2SettingsStoreTests` 的 Task 5 前置失败阻塞，记录精确错误并由 Task 5/10 重跑全量；不得访问真实 API endpoint。
 - [ ] **Step 5: 提交**
 
 ```bash
-git add -A apple/macos/Tests/CloudAISafetyTests apple/macos/Tests/TrackBTests/CloudL2DirectTestSupport.swift apple/macos/Tests/TrackBTests/CloudL2DirectSettingsTests.swift apple/macos/Tests/TrackBTests/L2ConfigIntegrationTests.swift
+git add -A apple/macos/Tests/CloudAISafetyTests apple/macos/Tests/CloudAITests/CloudL2DirectCodecTests.swift apple/macos/Tests/TrackBTests/CloudL2DirectTestSupport.swift apple/macos/Tests/TrackBTests/CloudL2DirectSettingsTests.swift apple/macos/Tests/TrackBTests/CloudL2DirectIntegrationTests.swift apple/macos/Tests/TrackBTests/CloudL2DirectOwnCommitTests.swift apple/macos/Tests/TrackBTests/L2ConfigIntegrationTests.swift
 git commit -m "fix(test): align Cloud L2 safety tests with current gate"
 ```
 

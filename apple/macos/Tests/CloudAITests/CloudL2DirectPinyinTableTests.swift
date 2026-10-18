@@ -12,59 +12,59 @@ import Testing
 struct CloudL2DirectPinyinTableTests {
 
     @Test func tableHasFourteenOneFourEntries() {
-        #expect(CloudL2DirectPinyinTable.entries.count == 414)
+        #expect(CloudL2PinyinTable.entries.count == 414)
     }
 
     @Test func firstAndLastMatchRustHeadAndTail() {
         // Rust 表头是 "a"、表尾是 "zuo"；一旦漂移说明与 Rust 不同步。
-        #expect(CloudL2DirectPinyinTable.entries.first == "a")
-        #expect(CloudL2DirectPinyinTable.entries.last == "zuo")
+        #expect(CloudL2PinyinTable.entries.first == "a")
+        #expect(CloudL2PinyinTable.entries.last == "zuo")
     }
 
     @Test func idForKnownSyllablesIsZeroBasedIndex() {
-        #expect(CloudL2DirectPinyinTable.id(forCanonical: "a") == 0)
-        #expect(CloudL2DirectPinyinTable.id(forCanonical: "ai") == 1)
-        #expect(CloudL2DirectPinyinTable.id(forCanonical: "de") == 63)
-        #expect(CloudL2DirectPinyinTable.id(forCanonical: "hao") == 119)
-        #expect(CloudL2DirectPinyinTable.id(forCanonical: "ni") == 221)
-        #expect(CloudL2DirectPinyinTable.id(forCanonical: "lve") == 192)
-        #expect(CloudL2DirectPinyinTable.id(forCanonical: "zuo") == 413)
+        #expect(CloudL2PinyinTable.id(forCanonical: "a") == 0)
+        #expect(CloudL2PinyinTable.id(forCanonical: "ai") == 1)
+        #expect(CloudL2PinyinTable.id(forCanonical: "de") == 63)
+        #expect(CloudL2PinyinTable.id(forCanonical: "hao") == 119)
+        #expect(CloudL2PinyinTable.id(forCanonical: "ni") == 221)
+        #expect(CloudL2PinyinTable.id(forCanonical: "lve") == 192)
+        #expect(CloudL2PinyinTable.id(forCanonical: "zuo") == 413)
     }
 
     @Test func idForUnknownOrEmptyReturnsNil() {
-        #expect(CloudL2DirectPinyinTable.id(forCanonical: "") == nil)
-        #expect(CloudL2DirectPinyinTable.id(forCanonical: "lue") == nil)  // ü 不写 u
-        #expect(CloudL2DirectPinyinTable.id(forCanonical: "Z") == nil)
-        #expect(CloudL2DirectPinyinTable.id(forCanonical: "啊") == nil)
+        #expect(CloudL2PinyinTable.id(forCanonical: "") == nil)
+        #expect(CloudL2PinyinTable.id(forCanonical: "lue") == nil)  // ü 不写 u
+        #expect(CloudL2PinyinTable.id(forCanonical: "Z") == nil)
+        #expect(CloudL2PinyinTable.id(forCanonical: "啊") == nil)
     }
 
     @Test func textForKnownIDReturnsCanonical() {
-        #expect(CloudL2DirectPinyinTable.text(forID: 0) == "a")
-        #expect(CloudL2DirectPinyinTable.text(forID: 63) == "de")
-        #expect(CloudL2DirectPinyinTable.text(forID: 119) == "hao")
-        #expect(CloudL2DirectPinyinTable.text(forID: 192) == "lve")
-        #expect(CloudL2DirectPinyinTable.text(forID: 413) == "zuo")
+        #expect(CloudL2PinyinTable.text(forID: 0) == "a")
+        #expect(CloudL2PinyinTable.text(forID: 63) == "de")
+        #expect(CloudL2PinyinTable.text(forID: 119) == "hao")
+        #expect(CloudL2PinyinTable.text(forID: 192) == "lve")
+        #expect(CloudL2PinyinTable.text(forID: 413) == "zuo")
     }
 
     @Test func textForOutOfRangeIDReturnsNil() {
-        #expect(CloudL2DirectPinyinTable.text(forID: 414) == nil)
-        #expect(CloudL2DirectPinyinTable.text(forID: 9999) == nil)
+        #expect(CloudL2PinyinTable.text(forID: 414) == nil)
+        #expect(CloudL2PinyinTable.text(forID: 9999) == nil)
     }
 
     @Test func roundTripIsTotalOverCanonicalEntries() {
-        for (index, value) in CloudL2DirectPinyinTable.entries.enumerated() {
+        for (index, value) in CloudL2PinyinTable.entries.enumerated() {
             // id 反查必须得到自身；正文反查必须得到自身。
-            let id = CloudL2DirectPinyinTable.id(forCanonical: value)
+            let id = CloudL2PinyinTable.id(forCanonical: value)
             #expect(id == UInt16(index), "id(forCanonical: \(value)) = \(id.map(String.init) ?? "nil"), expected \(index)")
-            #expect(CloudL2DirectPinyinTable.text(forID: UInt16(index)) == value)
+            #expect(CloudL2PinyinTable.text(forID: UInt16(index)) == value)
         }
     }
 
     @Test func entriesAreStrictlyAscendingAndUnique() {
         // 与 Rust 测试 `table_is_sorted_and_unique` 等价：升序且互异。
-        for pair in CloudL2DirectPinyinTable.entries.indices.dropFirst() {
-            let prev = CloudL2DirectPinyinTable.entries[pair - 1]
-            let curr = CloudL2DirectPinyinTable.entries[pair]
+        for pair in CloudL2PinyinTable.entries.indices.dropFirst() {
+            let prev = CloudL2PinyinTable.entries[pair - 1]
+            let curr = CloudL2PinyinTable.entries[pair]
             #expect(prev < curr, "\(prev) >= \(curr) at index \(pair)")
         }
     }
@@ -83,6 +83,6 @@ struct CloudL2DirectPinyinTableTests {
         let body = source[open.upperBound..<close.lowerBound]
         let rustEntries = body.matches(of: /"([a-z]+)"/).map { String($0.1) }
         #expect(rustEntries.count == 414)
-        #expect(rustEntries == CloudL2DirectPinyinTable.entries)
+        #expect(rustEntries == CloudL2PinyinTable.entries)
     }
 }

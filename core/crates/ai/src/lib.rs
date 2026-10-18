@@ -24,6 +24,7 @@ mod correction;
 mod error;
 mod keyboard_correction;
 mod keyboard_records;
+mod l2_overlay;
 pub mod l2_contract;
 pub mod l3_contract;
 pub mod l3_host_records;
@@ -70,6 +71,10 @@ pub use keyboard_records::{
     CandidateChangedV2, ContinuationRequestV2, DisplayFinalizeV2, DisplayPreviewCandidateV2,
     DisplayPreviewReadyV2, DisplayPreviewV2, OrderInstallV2, RankInstalledV2, RankPreparedV2,
     RankRequestV2, RequestConfigV2, TrackBEffectV2, TrackBEventV2,
+};
+pub use l2_overlay::{
+    L2Overlay, L2OverlayAnchor, L2OverlayAssociation, L2OverlayCandidate, L2OverlayConfig,
+    L2OverlayError, L2OverlayHighlight,
 };
 pub use privacy::{PrivacyPolicy, RejectReason, RouteDecision, sanitize_for_cloud};
 pub use provider::{LanguageModelProvider, MockProvider, OperationKind, ProviderCapabilities};

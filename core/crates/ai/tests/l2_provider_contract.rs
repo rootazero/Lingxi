@@ -3,7 +3,7 @@
 use ai::l2_contract::*;
 use ai::{ContextRecord, TrackBCContextSegment};
 use engine::{Base, Engine, EngineConfig, InputScheme, KeyEvent};
-use format::ai_contract::{digest, CommitSource};
+use format::ai_contract::{CommitSource, digest};
 
 fn local_context() -> ContextRecord {
     ContextRecord {
@@ -27,14 +27,16 @@ fn engine_initial_context_epoch_zero_and_same_revision_content_binding() {
     let r = response(vec![]);
     let mut changed = local_context();
     changed.segments[0].text = "另文".into();
-    assert!(r
-        .validate_locally(&s, &s, Some(&changed), &[], |_, _| None)
-        .is_err());
+    assert!(
+        r.validate_locally(&s, &s, Some(&changed), &[], |_, _| None)
+            .is_err()
+    );
     changed = local_context();
     changed.segments[0].segment_id += 1;
-    assert!(r
-        .validate_locally(&s, &s, Some(&changed), &[], |_, _| None)
-        .is_err());
+    assert!(
+        r.validate_locally(&s, &s, Some(&changed), &[], |_, _| None)
+            .is_err()
+    );
     let out = validate(&r, &e, &s);
     assert_eq!(
         out.associations()[0].anchor.context_digest,
@@ -135,6 +137,131 @@ fn response(words: Vec<L2ProviderWord>) -> L2ProviderResponse {
         }],
     }
 }
+
+fn request_for_stamp(
+    s: &format::L2RegistrationStamp,
+    association_mode: AssociationMode,
+    context_digest: [u8; 32],
+) -> L2RequestStamp {
+    L2RequestStamp {
+        schema_version: 1,
+        request_id: 1,
+        session_id: 2,
+        activation_id: 3,
+        generation: s.generation,
+        config_revision: 1,
+        privacy_revision: 1,
+        composition_revision: s.composition_revision,
+        raw_key_digest: s.raw_key_digest,
+        normalized_key_digest: s.normalized_key_digest,
+        remaining_key_span: s.remaining_key_span,
+        selected_prefix_digest: digest(b""),
+        l1_revision: 1,
+        l1_candidate_digest: digest(b"L1"),
+        engine_instance: s.engine_instance,
+        dictionary_epoch: s.dictionary_epoch,
+        scheme: s.scheme.clone(),
+        association_mode,
+        context_revision: s.context_revision,
+        context_digest,
+    }
+}
+
+fn example_engine(entries: &[(&str, &str)], keys: &[u8]) -> (Engine, format::L2RegistrationStamp) {
+    let mut e = Engine::new(
+        Base::from_dictionary(engine::testkit::user_dictionary(entries)),
+        EngineConfig::new(InputScheme::QuanPin),
+    );
+    e.set_commit_target(
+        format::commit_contract::DocumentAnchor {
+            document_id: digest(b"document"),
+            document_revision: 1,
+            target_prefix_utf8_digest: digest(b"prefix"),
+            target_suffix_utf8_digest: digest(b"suffix"),
+        },
+        format::commit_contract::CursorAnchor {
+            document_id: digest(b"document"),
+            utf16_offset: 0,
+            selection_empty: true,
+            surrounding_utf8_digest: digest(b"cursor"),
+        },
+    );
+    for key in keys {
+        e.handle(KeyEvent::Char(*key));
+    }
+    let stamp = e.l2_registration_stamp();
+    (e, stamp)
+}
+
+#[test]
+fn tishici_can_produce_prompt_word_after_local_reading_proof() {
+    let (e, engine_stamp) =
+        example_engine(&[("提", "ti"), ("示", "shi"), ("词", "ci")], b"tishici");
+    let request = request_for_stamp(
+        &engine_stamp,
+        AssociationMode::DisabledWithoutContext,
+        context_digest(None).unwrap(),
+    );
+    let response = L2ProviderResponse {
+        words: vec![word("提示此", "ti shi ci"), word("提示词", "ti shi ci")],
+        associations: Vec::new(),
+    };
+    let validated = response
+        .validate_locally(&request, &request, None, &[], |claim, stamp| {
+            e.prove_l2_candidate(claim, stamp).ok()
+        })
+        .unwrap();
+    assert_eq!(
+        validated
+            .registration_input()
+            .0
+            .iter()
+            .map(|candidate| candidate.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["提示词"]
+    );
+}
+
+#[test]
+fn bird_context_reaches_feixiang_request_and_keeps_candidates_proven() {
+    let (e, engine_stamp) = example_engine(
+        &[("飞", "fei"), ("向", "xiang"), ("翔", "xiang")],
+        b"feixiang",
+    );
+    let context = ContextRecord {
+        segments: vec![TrackBCContextSegment {
+            segment_id: 7,
+            text: "鸟儿".into(),
+        }],
+    };
+    let context_digest = context_digest(Some(&context)).unwrap();
+    let request = request_for_stamp(&engine_stamp, AssociationMode::Enabled, context_digest);
+    let provider = L2ProviderRequest {
+        schema_version: 1,
+        scheme: request.scheme.clone(),
+        normalized_pinyin: "fei xiang".into(),
+        selected_prefix: String::new(),
+        remaining_key_digest: request.normalized_key_digest,
+        association_mode: AssociationMode::Enabled,
+        context: Some(context.clone()),
+        l1_preview: Vec::new(),
+    };
+    assert_eq!(context_digest, request.context_digest);
+    let response = L2ProviderResponse {
+        words: vec![word("飞向", "fei xiang"), word("飞翔", "fei xiang")],
+        associations: Vec::new(),
+    };
+    let validated = response
+        .validate_locally(&request, &request, Some(&context), &[], |claim, stamp| {
+            e.prove_l2_candidate(claim, stamp).ok()
+        })
+        .unwrap();
+    assert_eq!(provider.context, Some(context));
+    assert_eq!(validated.registration_input().0.len(), 2);
+    assert_eq!(validated.registration_input().0[0].text, "飞向");
+    assert_eq!(validated.registration_input().0[1].text, "飞翔");
+}
+
 fn validate(
     r: &L2ProviderResponse,
     e: &Engine,
@@ -229,10 +356,12 @@ fn dedupe_local_page_filter_and_missing_or_noncanonical_pinyin() {
         })
         .unwrap();
     assert!(out.as_result().replacement_candidates.is_empty());
-    assert!(validate(&response(vec![word("你好", "")]), &e, &s)
-        .as_result()
-        .replacement_candidates
-        .is_empty());
+    assert!(
+        validate(&response(vec![word("你好", "")]), &e, &s)
+            .as_result()
+            .replacement_candidates
+            .is_empty()
+    );
 }
 #[test]
 fn enabled_association_only_requires_bounded_context_and_keeps_distinct_identity() {
@@ -261,9 +390,10 @@ fn enabled_association_only_requires_bounded_context_and_keeps_distinct_identity
             text: "a".repeat(4097),
         }],
     };
-    assert!(r
-        .validate_locally(&s, &s, Some(&context), &[], |_, _| None)
-        .is_err());
+    assert!(
+        r.validate_locally(&s, &s, Some(&context), &[], |_, _| None)
+            .is_err()
+    );
 }
 #[test]
 fn stale_or_forged_evidence_and_locally_mismatched_proofs_are_not_trusted() {
@@ -285,9 +415,10 @@ fn stale_or_forged_evidence_and_locally_mismatched_proofs_are_not_trusted() {
     assert!(out.registration_input().0.is_empty());
     let mut current = s.clone();
     current.generation += 1;
-    assert!(r
-        .validate_locally(&s, &current, None, &[], |_, _| None)
-        .is_err());
+    assert!(
+        r.validate_locally(&s, &current, None, &[], |_, _| None)
+            .is_err()
+    );
 }
 #[test]
 fn request_zero_fields_and_owned_budgets_fail_closed() {
@@ -312,9 +443,10 @@ fn request_zero_fields_and_owned_budgets_fail_closed() {
         assert!(bad.validate().is_err());
     }
     let huge = response(vec![word(&"你".repeat(30000), "ni")]);
-    assert!(huge
-        .validate_locally(&s, &s, None, &[], |_, _| None)
-        .is_err());
+    assert!(
+        huge.validate_locally(&s, &s, None, &[], |_, _| None)
+            .is_err()
+    );
 }
 #[test]
 fn association_dedupe_is_source_scoped_and_stops_at_three() {

@@ -133,6 +133,7 @@ mod tests {
         let options = EdgeOptions {
             fuzzy: FuzzyMask::NONE.with(FuzzyRule::ZZh, true),
             correction: false,
+            abbrev: true,
         };
         assert_eq!(
             edges_at(&XIAOHE, b"zi", 0, &options),
@@ -145,6 +146,7 @@ mod tests {
         let options = EdgeOptions {
             fuzzy: FuzzyMask::NONE,
             correction: true,
+            abbrev: true,
         };
         assert_eq!(
             edges_at(&XIAOHE, b"hc", 0, &options),

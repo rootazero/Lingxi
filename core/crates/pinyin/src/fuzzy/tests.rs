@@ -109,6 +109,7 @@ fn each_rule_has_bidirectional_edges_in_both_schemes() {
                 let options = EdgeOptions {
                     fuzzy: FuzzyMask::NONE.with(rule, true),
                     correction: false,
+                    abbrev: true,
                 };
                 let edges = scheme.edges_at(keys, 0, &options);
                 assert!(

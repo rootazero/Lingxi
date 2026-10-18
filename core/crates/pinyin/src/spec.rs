@@ -69,11 +69,13 @@ pub struct Edge {
     pub kind: SpellingKind,
 }
 
-/// 取边时的拼写扩展开关（spec §7.1）：模糊音规则掩码与邻键纠错。引擎由 `EngineConfig` 生成。
+/// 取边时的拼写扩展开关（spec §7.1）：模糊音规则掩码、邻键纠错与声母简拼。引擎由 `EngineConfig` 生成。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EdgeOptions {
     pub fuzzy: FuzzyMask,
     pub correction: bool,
+    /// 是否允许全拼生成 `Abbrev`（声母简拼）边；`Partial` 与双拼末尾单键不受它控制。
+    pub abbrev: bool,
 }
 
 impl EdgeOptions {
@@ -81,6 +83,7 @@ impl EdgeOptions {
     pub const PLAIN: EdgeOptions = EdgeOptions {
         fuzzy: FuzzyMask::NONE,
         correction: false,
+        abbrev: true,
     };
 }
 

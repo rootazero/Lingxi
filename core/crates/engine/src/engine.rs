@@ -136,6 +136,24 @@ impl Engine {
         self.frame()
     }
 
+    /// 简拼开关（settings UI Task 3，2026-10-18）：只禁止之后新生成的全拼 `Abbrev`（声母简拼）
+    /// 边，`Partial`（末尾半音节）与双拼末尾单键照常；不改变 `abbrev_penalty` /
+    /// `abbrev_span_candidates`（仍作 `--tune` 调参项）。值不变为真 no-op，返回当前帧；
+    /// 值变化时沿用 `set_scheme` 的「清 composition、保 context」路径（清空未提交合成并推进
+    /// revision，保留 `last_commit`、`base`、`learner`、`dirty`、`reset_pending` 与 tick）。
+    pub fn set_jianpin_enabled(&mut self, enabled: bool) -> Frame {
+        if self.config.jianpin_enabled == enabled {
+            return self.frame();
+        }
+        self.config.jianpin_enabled = enabled;
+        if !self.composition.is_empty() {
+            self.advance_revision();
+        }
+        self.composition.clear();
+        self.settle();
+        self.frame()
+    }
+
     /// 剩余（未上屏）按键。
     pub fn keys(&self) -> &[u8] {
         &self.composition.keys
@@ -697,5 +715,43 @@ mod tests {
         assert_eq!(e.last_commit().cloned(), last_before);
         assert_eq!(log.commits().len(), 1);
         assert_eq!(e.config().scheme, InputScheme::by_name("xiaohe").unwrap());
+    }
+
+    #[test]
+    fn set_jianpin_enabled_is_noop_when_unchanged() {
+        let mut e = engine_with_base();
+        e.handle(KeyEvent::Char(b'w'));
+        e.handle(KeyEvent::Char(b'o'));
+        let before = e.frame();
+        let frame = e.set_jianpin_enabled(true); // 默认即为 true
+        assert_eq!(frame, before);
+        assert_eq!(e.keys(), b"wo");
+        assert!(e.config().jianpin_enabled);
+    }
+
+    #[test]
+    fn set_jianpin_enabled_clears_composition_keeps_context() {
+        let mut e = engine_with_base();
+        for &k in b"wo" {
+            e.handle(KeyEvent::Char(k));
+        }
+        assert_eq!(e.handle(KeyEvent::Space).commit.as_deref(), Some("我"));
+        let last_before = e.last_commit().cloned();
+        e.handle(KeyEvent::Char(b'n'));
+        assert_eq!(e.keys(), b"n");
+        let frame = e.set_jianpin_enabled(false);
+        // 未提交合成清空，派生空帧；last_commit 保留
+        assert!(e.composition.is_empty());
+        assert!(frame.preedit.is_empty());
+        assert!(frame.candidates.is_empty());
+        assert!(frame.commit.is_none());
+        assert_eq!(frame.persist_hint, e.persist_hint());
+        assert_eq!(e.last_commit().cloned(), last_before);
+        assert!(!e.config().jianpin_enabled);
+        // 可逆：再打开是同一条“清 composition”路径
+        e.handle(KeyEvent::Char(b'n'));
+        e.set_jianpin_enabled(true);
+        assert!(e.composition.is_empty());
+        assert!(e.config().jianpin_enabled);
     }
 }

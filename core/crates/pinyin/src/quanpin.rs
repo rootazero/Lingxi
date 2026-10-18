@@ -24,7 +24,7 @@ pub fn edges_at(keys: &[u8], at: usize, options: &EdgeOptions) -> Vec<Edge> {
     let mut edges = Vec::new();
     for (slice, consumed, at_end) in slices(keys, at) {
         if let Ok(text) = std::str::from_utf8(slice) {
-            push_edges(&mut edges, text, consumed, at_end);
+            push_edges(&mut edges, text, consumed, at_end, options);
         }
     }
     let fuzzy = fuzzy_edges(&edges, options.fuzzy);
@@ -78,8 +78,9 @@ fn substituted(slice: &[u8], pos: usize, key: u8) -> Option<u16> {
 }
 
 /// 完整音节总是一条 `Exact` 边；比完整音节更宽的前缀区间只在「声母简拼」（`Abbrev`，任何位置）
-/// 或「末尾半音节」（`Partial`，只在末尾）时成边。
-fn push_edges(edges: &mut Vec<Edge>, text: &str, len: u8, at_end: bool) {
+/// 或「末尾半音节」（`Partial`，只在末尾）时成边。`options.abbrev` 为假时全拼不生成 `Abbrev`
+/// （简拼开关），`Partial` 与其他边不受影响。
+fn push_edges(edges: &mut Vec<Edge>, text: &str, len: u8, at_end: bool, options: &EdgeOptions) {
     let exact = syllable_id(text);
     if let Some(id) = exact {
         edges.push(Edge {
@@ -97,6 +98,9 @@ fn push_edges(edges: &mut Vec<Edge>, text: &str, len: u8, at_end: bool) {
     } else {
         SpellingKind::Partial
     };
+    if kind == SpellingKind::Abbrev && !options.abbrev {
+        return;
+    }
     if wider_than_exact && (at_end || kind == SpellingKind::Abbrev) {
         edges.push(Edge {
             len,
@@ -116,6 +120,7 @@ mod tests {
     const CORRECTION: EdgeOptions = EdgeOptions {
         fuzzy: FuzzyMask::NONE,
         correction: true,
+        abbrev: true,
     };
 
     fn exact(text: &str, len: u8) -> Edge {
@@ -182,6 +187,26 @@ mod tests {
     }
 
     #[test]
+    fn jianpin_disabled_suppresses_abbrev_keeps_partial() {
+        let off = EdgeOptions {
+            abbrev: false,
+            ..EdgeOptions::PLAIN
+        };
+        // "hao": Exact(hao)+Exact(ha)+Abbrev(h)；关闭后 Abbrev(h) 消失，Exact 保留
+        assert_eq!(
+            edges_at(b"hao", 0, &off),
+            vec![exact("hao", 3), exact("ha", 2)]
+        );
+        // 末尾半音节 Partial 仍保留（"xia" 作 "xiang" 前缀）
+        let partial_edges = edges_at(b"xia", 0, &off);
+        assert!(
+            partial_edges
+                .iter()
+                .any(|e| e.kind == SpellingKind::Partial)
+        );
+    }
+
+    #[test]
     fn initial_abbreviation_anywhere() {
         assert_eq!(edges_at(b"nh", 0, &PLAIN), vec![abbrev("n", 1)]);
         assert_eq!(edges_at(b"nh", 1, &PLAIN), vec![abbrev("h", 1)]);
@@ -236,6 +261,7 @@ mod tests {
         EdgeOptions {
             fuzzy: FuzzyMask::NONE.with(rule, true),
             correction: false,
+            abbrev: true,
         }
     }
 

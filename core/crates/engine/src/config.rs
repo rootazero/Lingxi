@@ -31,6 +31,8 @@ pub struct EngineConfig {
     pub fuzzy_penalty: f32,
     pub correction_penalty: f32,
     pub correction_enabled: bool,
+    /// 简拼开关（默认开）：关时全拼 DAG 不生成 `Abbrev`（声母简拼）边；`Partial` 与双拼末尾单键不受影响。
+    pub jianpin_enabled: bool,
     /// 11 个 `fuzzy_*` 开关合成的掩码。
     pub fuzzy: FuzzyMask,
     pub completion_min_syllables: usize,
@@ -56,6 +58,7 @@ impl EngineConfig {
             fuzzy_penalty: FUZZY_PENALTY,
             correction_penalty: CORRECTION_PENALTY,
             correction_enabled: CORRECTION_ENABLED,
+            jianpin_enabled: true,
             fuzzy: FuzzyMask::NONE,
             completion_min_syllables: COMPLETION_MIN_SYLLABLES,
             completion_candidates: COMPLETION_CANDIDATES,
@@ -67,6 +70,7 @@ impl EngineConfig {
         EdgeOptions {
             fuzzy: self.fuzzy,
             correction: self.correction_enabled,
+            abbrev: self.jianpin_enabled,
         }
     }
 
@@ -280,6 +284,14 @@ mod tests {
             config.set("fuzzy_zh_z", "1"),
             Err(Error::UnknownTunable { .. })
         ));
+    }
+
+    #[test]
+    fn jianpin_flag_controls_edge_options() {
+        let mut c = EngineConfig::new(InputScheme::QuanPin);
+        assert!(c.edge_options().abbrev); // 默认开
+        c.jianpin_enabled = false;
+        assert!(!c.edge_options().abbrev);
     }
 
     #[test]

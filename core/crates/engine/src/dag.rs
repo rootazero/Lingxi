@@ -315,6 +315,7 @@ mod tests {
     const CORRECTION: EdgeOptions = EdgeOptions {
         fuzzy: pinyin::FuzzyMask::NONE,
         correction: true,
+        abbrev: true,
     };
 
     #[test]

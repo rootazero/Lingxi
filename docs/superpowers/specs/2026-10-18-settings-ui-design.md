@@ -4,6 +4,7 @@
 - 状态：builder-check 已完成；关键行为裁决已确认；已批准，实施中。
 - 起点：公开仓库 `main` @ `79e3c12`（设置 UI 与 `core/` 在独立 worktree `Lingxi-settings-ui`，分支 `feat/settings-ui-r1`）。
 - 2026-10-18 实施修订：`lx_host_set_scheme` / `lx_host_set_jianpin` 保持已定的 `(host, value) -> LxStatus` 签名；为让设置页在成功变更后立即取得并渲染新帧，Task 6 增加只读 `lx_host_current_frame(host, out_frame)` 入口。该入口只返回当前 `FrameStore` 指针、不会推进 generation、不会运行维护逻辑；仍遵守下一次同一 handle 调用前复制帧内容的借用契约。
+- 2026-10-18 实施修订（Task 10 验收）：§13 回填 2026-10-18 实测结果；新增 E2E `apple/macos/Tests/TrackBTests/SettingsEndToEndTests.swift`（2/2 通过），不修改生产代码。全量结果中 `cargo fmt`/`clippy` 的失败与 Swift 测试的 29 个失败方法均为本工作树既存问题，已在基线上逐一复核（见 §13）。
 - 主规范关系：本文是 macOS Track A 宿主与配置系统的专题规范，是「灵犀 macOS 薄宿主」子项目的设置面设计；不放松 [灵犀项目宪法](../../../../CLAUDE.md) 与 [core 硬约束](../../../../core/CLAUDE.md) 的任何一条。`core/` 内的方案目录语义以 [多双拼方案与自定义映射设计](2026-10-02-multiple-double-pinyin-custom-mapping-design.md) 为准，本文只定义「设置 UI 如何呈现与下发方案/简拼等项」，不为引擎内部语义另立新规。
 
 > 标注约定：每条关键结论后标【已确认】（用户已拍板，实现不得偏离）、【实现者可裁决】（本 spec 给出默认方案，实现者可自选等价实现）、【需用户决定】（列为未决，等用户拍板）。
@@ -168,6 +169,18 @@
   3. 非敏感设置只存 config.json：`defaults read` / 各旧 store 文件不再出现设置值；API Key 只存在 Keychain，日志/测试输出不出现秘密；候选窗显示拼音设置在迁移后仍然生效。
   4. `cargo fmt --check` / `clippy -D warnings` / `test` 全绿；Swift 编译通过、既有 Track B/C 测试不回归。
   5. AI 关闭 / 断网时 L1 候选与设置 UI 均完整可用。
+
+### 2026-10-18 实施实测结果（Task 10）
+
+实施产物：新增 `apple/macos/Tests/TrackBTests/SettingsEndToEndTests.swift`，全部使用 `ConfigTestSupport` 临时 `config.json` + 内存 Keychain + 隔离 `UserDefaults` suite；面板 `readPreferences` 也显式注入隔离来源。`swift test --filter SettingsEndToEndTests`：2 passed / 0 failed。
+
+1. **简拼关闭（指标 1）——通过（Rust 自动化）**：`cargo test --workspace` 全绿，其中 `quanpin::tests::jianpin_disabled_suppresses_abbrev_keeps_partial`、`engine::tests::jianpin_disabled_suppresses_abbrev_edges_through_the_engine`、`engine::tests::jianpin_disabled_keeps_full_pinyin_and_partial_edges`、`shuangpin::tests::trailing_key_stays_abbrev_when_quanpin_jianpin_is_off` 通过；`host::tests::host_config_v1_default_jianpin_on` 与 `set_jianpin_ffi_roundtrip` 通过。真实候选窗人工观察未做。
+2. **全拼↔小鹤（指标 2）——通过（Rust 自动化）**：`engine::tests::set_scheme_clears_composition_keeps_context`、`engine::tests::set_scheme_noop_same_scheme`、`host::tests::set_scheme_ffi_roundtrip` 通过。E2E 另验证默认配置 → `applySettings(scheme: "xiaohe", jianpin: false)` 的磁盘字段、setter 顺序 `[setScheme(xiaohe), setJianpin(false)]`、先落盘后下发、运行镜像与下一次激活的 `HostConfig`。
+3. **单一事实源（指标 3）——部分通过**：E2E 证明 `showPinyinInCandidates` 的旧 `UserDefaults` 键只从注入 suite 迁移、迁移后删除旧键、之后读写只经临时 `config.json`，且不改其它字段；`HostSupportTests` 覆盖 API Key 只在 Keychain 的编码/迁移路径。未执行真实机器的 `defaults read` 与安装副本检查。
+4. **工程门禁（指标 4）——部分通过**：`cargo test --workspace` 1258 passed / 0 failed / 3 ignored；`swift build --build-tests` 通过（0 warning）。`cargo fmt --all --check` 失败，12 个 diff 全部在既存文件 `core/crates/ffi/src/lib.rs:35` 与 `core/crates/ffi/tests/cloud_l2_end_to_end.rs`；`cargo clippy --all-targets --all-features -- -D warnings` 失败于既存 `core/crates/engine/tests/navigation_perf.rs:420/421/424/428/432`（5 处 `needless_borrow`）。`swift test` 共 692 tests、6 skipped、29 个失败方法（55 个断言失败）；移除新增 E2E 文件后基线为 690 tests、同样 29 个失败方法（TrackB 124 vs 126 tests，同为 35 个断言失败），失败集合完全一致：`AIHostBridgeFFITests`（5）、`CloudL2DirectIntegrationTests`（6）、`CloudL2DirectOwnCommitTests`（1）、`CloudL2DirectSettingsTests`（2）、`InputControllerV2UITests`（10）、`CloudL2SafetyTests`（1）、`L2SettingsStoreTests`（1）、`KeyEventNormalizerTests`（4）。
+5. **AI 关闭 / 断网（指标 5）——未验证（GUI/真机）**：本环境无 IMK/GUI 运行夹具，未做真实输入法进程、断网与安全输入场景的手工验收。
+
+导航 bundle 门禁：brief 中的 `bash apple/macos/Scripts/verify-navigation-bundle.sh --require-signature` 缺必填 `--bundle`，实测退出码 2（`用法错误: 缺少 --bundle`）；本 worktree 无 `Lingxi.app`，且 `core/data/out/seed.lx` 与 `NOTICE-seed.txt` 缺失，无法构建 bundle。可独立执行的子检查均通过：`--check-executable apple/macos/.build/debug/LingxiHost` PASS（含头文件声明的全部 `lx_*` 符号）；`--check-archive --archive core/target/release/libffi.a` PASS。完整 bundle/签名验收**未运行**。
 
 ## 14. 阶段拆分与未决事项
 

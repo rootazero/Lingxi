@@ -1,0 +1,255 @@
+// SettingsEndToEndTests.swift
+//
+// Task 10：设置 UI 的端到端验收。
+//
+// 覆盖两件事，且全部在隔离存储上完成：
+// 1. 默认 `config.json` → `InputController.applySettings(scheme: "xiaohe", jianpin: false)`：
+//    磁盘字段、FFI setter 顺序/值（先落盘后下发）、运行镜像、下一次激活的 HostConfig。
+// 2. `CandidateLayoutPreferences.showPinyinInPanel` 的旧 UserDefaults → config.json 迁移，
+//    以及写入后只从注入的临时 store 读取（不读 `.standard`、不碰生产 config.json）。
+//
+// 硬约束：不读写生产 `config.json` / 生产 Keychain / 生产 UserDefaults。面板的
+// `readPreferences` 也显式注入隔离来源，避免 `CandidatePanelController()` 默认构造
+// 触发生产配置读取或迁移写入。
+
+import AIHostBridge
+import AppKit
+@testable import CandidatePanelController
+import Foundation
+import HostSupport
+@testable import InputController
+import InputMethodKit
+import RustHostBridge
+import XCTest
+
+@MainActor
+final class SettingsEndToEndTests: XCTestCase {
+
+    private var defaultsSuiteName: String!
+    private var defaults: UserDefaults!
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        defaultsSuiteName = "SettingsEndToEndTests.\(UUID().uuidString)"
+        defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsSuiteName))
+    }
+
+    override func tearDown() {
+        if let defaultsSuiteName {
+            defaults.removePersistentDomain(forName: defaultsSuiteName)
+        }
+        defaults = nil
+        defaultsSuiteName = nil
+        super.tearDown()
+    }
+
+    // MARK: - 默认配置 → 应用小鹤 + 关简拼
+
+    func testDefaultConfigApplySettingsEndToEnd() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-settings-e2e")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        // 明确把默认配置写到临时文件：E2E 的起点是「磁盘上的默认配置」，不是内存默认值。
+        try store.save(.default)
+        XCTAssertEqual(try store.load(), .default)
+
+        let backend = EndToEndBackend(store: store)
+        let (controller, client) = makeController(store: store, backend: backend)
+
+        XCTAssertEqual(controller.config.inputScheme, "quanpin")
+        XCTAssertTrue(controller.config.jianpinEnabled)
+
+        try controller.applySettings(scheme: "xiaohe", jianpin: false)
+
+        // 1) 磁盘字段：只有方案/简拼变化，其它非敏感字段原样保留。
+        let disk = try store.load()
+        XCTAssertEqual(disk.inputScheme, "xiaohe")
+        XCTAssertFalse(disk.jianpinEnabled)
+        XCTAssertEqual(disk.version, LingxiConfiguration.default.version)
+        XCTAssertEqual(disk.inputModeSwitchKey, LingxiConfiguration.default.inputModeSwitchKey)
+        XCTAssertEqual(disk.chinesePunctuationMode, LingxiConfiguration.default.chinesePunctuationMode)
+        XCTAssertEqual(disk.englishPunctuationMode, LingxiConfiguration.default.englishPunctuationMode)
+        XCTAssertEqual(disk.cloudEndpoint, LingxiConfiguration.default.cloudEndpoint)
+        XCTAssertEqual(disk.showPinyinInCandidates, LingxiConfiguration.default.showPinyinInCandidates)
+
+        // 2) FFI setter 顺序与值：scheme 先、jianpin 后；且第一个 setter 被调用时磁盘已是新值。
+        XCTAssertEqual(backend.calls, [.scheme(HostConfig.schemeXiaohe), .jianpin(false)])
+        XCTAssertEqual(backend.configAtFirstSetter?.inputScheme, "xiaohe")
+        XCTAssertEqual(backend.configAtFirstSetter?.jianpinEnabled, false)
+
+        // 3) 运行镜像（同一 controller 立即读到新值）。
+        XCTAssertEqual(controller.config.inputScheme, "xiaohe")
+        XCTAssertFalse(controller.config.jianpinEnabled)
+        XCTAssertEqual(controller.l2ConfigRevision, 1)
+
+        // 4) 下一次激活从磁盘解析 HostConfig（新 controller / 重启后的读路径）。
+        let nextHostConfig = InputController.initialHostConfig(store: store)
+        XCTAssertEqual(nextHostConfig.scheme, HostConfig.schemeXiaohe)
+        XCTAssertFalse(nextHostConfig.jianpinEnabled)
+
+        // 5) 设置应用不写文档：没有客户端文本插入。
+        XCTAssertTrue(client.insertedTexts.isEmpty)
+    }
+
+    // MARK: - 候选窗拼音行的迁移与读写隔离
+
+    func testCandidateLayoutPinyinUsesTemporaryConfigStore() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-settings-e2e-pinyin")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        // 迁移前提：config 存在但从未落过 `showPinyinInCandidates` 字段
+        // （完整 `save` 会写出该键，无法模拟旧版本留下的文件）。
+        try Data(#"{"version":1}"#.utf8)
+            .write(to: ConfigTestSupport.configURL(in: directory), options: .atomic)
+        XCTAssertFalse(store.hasStoredValue(forKey: CandidateLayoutPreferences.showPinyinConfigKey))
+
+        // 旧键只存在于隔离 suite：迁移必须读它，而不是生产 `.standard`。
+        defaults.set(true, forKey: CandidateLayoutPreferences.showPinyinKey)
+
+        let migrated = CandidateLayoutPreferences(defaults: defaults, configStore: store)
+        XCTAssertTrue(migrated.showPinyinInPanel)
+        XCTAssertTrue(try store.load().showPinyinInCandidates)
+        XCTAssertNil(defaults.object(forKey: CandidateLayoutPreferences.showPinyinKey),
+                     "迁移成功后必须删除旧键")
+
+        // 写入走注入 store，且不改动同一文件里的其它设置。
+        CandidateLayoutPreferences.setShowPinyinInPanel(false, configStore: store)
+        XCTAssertFalse(try store.load().showPinyinInCandidates)
+
+        // 读路径以 config.json 为准：换一个空 suite 也读到 false。
+        let emptySuiteName = "SettingsEndToEndTests.empty.\(UUID().uuidString)"
+        let emptyDefaults = try XCTUnwrap(UserDefaults(suiteName: emptySuiteName))
+        defer { emptyDefaults.removePersistentDomain(forName: emptySuiteName) }
+        XCTAssertFalse(CandidateLayoutPreferences(defaults: emptyDefaults, configStore: store).showPinyinInPanel)
+
+        // 再次写入 true 后，方案/简拼等既有字段保持不被覆盖。
+        var applied = try store.load()
+        applied.inputScheme = "xiaohe"
+        applied.jianpinEnabled = false
+        try store.save(applied)
+
+        CandidateLayoutPreferences.setShowPinyinInPanel(true, configStore: store)
+        let final = try store.load()
+        XCTAssertTrue(final.showPinyinInCandidates)
+        XCTAssertEqual(final.inputScheme, "xiaohe")
+        XCTAssertFalse(final.jianpinEnabled)
+        XCTAssertTrue(CandidateLayoutPreferences(defaults: emptyDefaults, configStore: store).showPinyinInPanel)
+    }
+
+    // MARK: - Harness
+
+    private func makeController(
+        store: LingxiConfigurationStore,
+        backend: EndToEndBackend
+    ) -> (InputController, EndToEndClient) {
+        let bridge = RustHostBridge(
+            config: HostConfig(dictPath: "/unused", learnDir: "", pageSize: 45,
+                               scheme: HostConfig.schemeQuanpin),
+            queue: HostExecutionContext.shared.queue,
+            backend: backend
+        )
+        let client = EndToEndClient()
+        let isolatedDefaults = defaults!
+        let panel = CandidatePanelController(
+            preferences: CandidateLayoutPreferences(defaults: isolatedDefaults, configStore: store),
+            readPreferences: { CandidateLayoutPreferences(defaults: isolatedDefaults, configStore: store) }
+        )
+        let controller = InputController(
+            bridge: bridge,
+            panel: panel,
+            client: client,
+            configStore: store
+        )
+        return (controller, client)
+    }
+}
+
+// MARK: - Backend
+
+/// 只记录设置 setter 的最小 HostBackend；不支持帧查询（与 Task 8 夹具语义一致）。
+private final class EndToEndBackend: HostBackend {
+    enum Call: Equatable {
+        case scheme(UInt32)
+        case jianpin(Bool)
+    }
+
+    private(set) var calls: [Call] = []
+    /// 第一个设置 setter 被调用时的磁盘快照；用于验证「先落盘、后下发」。
+    private(set) var configAtFirstSetter: LingxiConfiguration?
+    private let store: LingxiConfigurationStore
+
+    init(store: LingxiConfigurationStore) {
+        self.store = store
+    }
+
+    func setScheme(_ scheme: UInt32) throws -> FrameSnapshot {
+        observe()
+        calls.append(.scheme(scheme))
+        return frame()
+    }
+
+    func setJianpin(_ enabled: Bool) throws -> FrameSnapshot {
+        observe()
+        calls.append(.jianpin(enabled))
+        return frame()
+    }
+
+    private func observe() {
+        guard configAtFirstSetter == nil else { return }
+        configAtFirstSetter = try? store.load()
+    }
+
+    func process(_ event: SemanticEvent) throws -> FrameSnapshot { frame() }
+    func persist() throws {}
+    func maintain(nowMs: UInt64) throws -> FrameSnapshot { frame() }
+
+    func querySlice(expectedGeneration: UInt64, start: UInt32,
+                    limit: UInt32) throws -> CandidateSliceSnapshot {
+        throw BridgeError(status: BridgeStatus.staleResult, stage: BridgeStage.abi, detail: "no slice")
+    }
+
+    func setView(expectedGeneration: UInt64, start: UInt32, highlight: UInt32) throws -> FrameSnapshot {
+        frame()
+    }
+
+    func setLearningEnabled(_ enabled: Bool) {}
+    func destroy() {}
+
+    private func frame() -> FrameSnapshot {
+        FrameSnapshot(generation: 1, sessionId: 1, preedit: [], candidates: [],
+                      windowStart: 0, highlight: 0, commit: nil, hasMore: false,
+                      truncated: false, persistHint: 0, error: nil)
+    }
+}
+
+// MARK: - Client
+
+private final class EndToEndClient: NSObject, IMKTextInput {
+    private(set) var insertedTexts: [String] = []
+
+    func insertText(_ string: Any!, replacementRange: NSRange) {
+        if let text = string as? String { insertedTexts.append(text) }
+    }
+
+    func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {}
+    func selectedRange() -> NSRange { NSRange(location: 0, length: 0) }
+    func markedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
+    func attributedSubstring(from range: NSRange) -> NSAttributedString! { NSAttributedString(string: "") }
+    func length() -> Int { 0 }
+    func characterIndex(for point: NSPoint, tracking mappingMode: IMKLocationToOffsetMappingMode,
+                        inMarkedRange: UnsafeMutablePointer<ObjCBool>!) -> Int { NSNotFound }
+    func attributes(forCharacterIndex index: Int, lineHeightRectangle lineRect: NSRectPointer!) -> [AnyHashable: Any]! {
+        lineRect?.pointee = NSRect(x: 0, y: 0, width: 1, height: 1)
+        return [:]
+    }
+    func validAttributesForMarkedText() -> [Any]! { [] }
+    func overrideKeyboard(withKeyboardNamed keyboardUniqueName: String!) {}
+    func selectMode(_ modeIdentifier: String!) {}
+    func supportsUnicode() -> Bool { true }
+    func bundleIdentifier() -> String! { "com.lingxi.test.settings-e2e" }
+    func windowLevel() -> CGWindowLevel { 0 }
+    func supportsProperty(_ property: TSMDocumentPropertyTag) -> Bool { false }
+    func uniqueClientIdentifierString() -> String! { "settings-e2e-test" }
+    func string(from range: NSRange, actualRange: NSRangePointer!) -> String! { "" }
+    func firstRect(forCharacterRange aRange: NSRange, actualRange: NSRangePointer!) -> NSRect { .zero }
+}

@@ -597,13 +597,15 @@ public enum CloudL2Codec {
 
     private static let wrapperTopLevelAllowed: Set<String> = [
         "id", "object", "created", "model", "choices", "usage",
-        "system_fingerprint", "service_tier",
+        "system_fingerprint", "service_tier", "base_resp", "total_characters",
+        "input_sensitive", "output_sensitive", "input_sensitive_type", "output_sensitive_type",
+        "output_sensitive_int",
     ]
     private static let wrapperChoiceAllowed: Set<String> = [
         "index", "message", "finish_reason", "logprobs",
     ]
     private static let wrapperMessageAllowed: Set<String> = [
-        "role", "content", "refusal", "tool_calls",
+        "role", "content", "refusal", "tool_calls", "name", "audio_content", "reasoning_content",
     ]
 
     /// 标准 OpenAI 非流式包装：严格 UTF-8 全量预检（不容错修复）+ 有界词法 + 白名单。
@@ -671,7 +673,19 @@ public enum CloudL2Codec {
         guard content.utf8.count <= CloudL2CodecLimit.maxInnerBytes else {
             throw CloudL2CodecError.wrapperInnerOversize
         }
-        return content
+        // MiniMax M2.x 可能把思考过程包在 content 的 `<think>` 标签中；
+        // 只剥离完整的前置思考段，截断或夹杂式输出仍交给严格内层解析拒绝。
+        let normalizedContent: String
+        if content.hasPrefix("<think>"), let end = content.range(of: "</think>") {
+            normalizedContent = String(content[end.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            normalizedContent = content
+        }
+        guard !normalizedContent.isEmpty else { throw CloudL2CodecError.wrapperEmptyContent }
+        guard normalizedContent.utf8.count <= CloudL2CodecLimit.maxInnerBytes else {
+            throw CloudL2CodecError.wrapperInnerOversize
+        }
+        return normalizedContent
     }
 
     // MARK: 工具

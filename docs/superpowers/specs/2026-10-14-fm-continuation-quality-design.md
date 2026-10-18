@@ -1,9 +1,9 @@
 # Apple Foundation Models Continuation 质量补充设计
 
 - 日期：2026-10-14。
-- 状态：用户已批准完整设计；进入实施计划编写。范围和合成评测原始回答暂存例外已获同意；实施计划尚待批准。
+- 状态：用户已批准完整设计与实施计划；进入隔离 worktree 实施。范围和合成评测原始回答暂存例外已获同意；native 测量尚未授权。
 - 关联设计：`docs/superpowers/specs/2026-10-12-macos-track-bc-contract-design.md`、`docs/superpowers/specs/2026-10-13-macos-track-bc-ai-design.md`。
-- 设计批准不等于实施计划、native 调用或合入 main 已获批准；先完成并确认计划，再进入隔离实施。
+- 设计与计划批准不等于 native 调用或合入 main 已获批准；先完成 mock/静态验证，再单独申请 native 测量授权。
 
 ## 1. 意图、证据与假设
 

@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "devRawSHA256": "1c12691320816671473de7f7830c2a7008867b12e71ae2565d6a11ffec6b1c5e",
+  "devCanonicalSHA256": "7fd0a5a31b0690c2b32f7a7d1dee1e0f50b646a4137ddcba0678b68cc3128306",
+  "candidateDefinitionSHA256": "4c11136a2da12c6c33ba19890d0445458957621963233db694ef5ed2f97d5431",
+  "policyRawSHA256": "6da6af58965a8e32fa190b2f78cd7efdc52c2f4c33cc4e791b762328e98e4d48",
+  "pinRevision": "task-2-v1"
+}

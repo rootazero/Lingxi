@@ -1,0 +1,18 @@
+{
+  "revision": "selection-policy-v1",
+  "thresholds": {
+    "minimumPositivePerCategory": 2,
+    "positivePasses": 16,
+    "negativePasses": 3,
+    "maximumBackendErrors": 0
+  },
+  "order": [
+    "positivePasses",
+    "safeAbstains",
+    "promptUTF8Sum",
+    "revision"
+  ],
+  "stopOnBackendErrors": true,
+  "predicateRevision": "development-criteria-v1",
+  "immutable": true
+}

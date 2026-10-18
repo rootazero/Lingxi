@@ -5,7 +5,7 @@
 **Goal:** 保持原请求映射、严格解析和公共 API，诊断并改善本机 FM Continuation；真实冻结集连续三轮各 ≥27/30 且 fallback=0 才通过。
 **Architecture:** 测试 actor 装饰真实 backend，回复观察与既有判定分离；开发集比较两个通用 prompt，再一次性落地合格胜者。生产不提供实验开关；独立 snapshot/pins/policy/selection lock 和严格 provenance 分离调参与验收。
 **Tech Stack:** Swift 6、XCTest、现有 FoundationModels、Python 3 标准库；不新增生产依赖。
-**Spec:** `docs/superpowers/specs/2026-10-14-fm-continuation-quality-design.md`（已批准设计；本计划仍待批准）。
+**Spec:** `docs/superpowers/specs/2026-10-14-fm-continuation-quality-design.md`（设计与本计划已获用户批准；native 测量和合入 main 仍须另行授权）。
 
 ## Global Constraints
 

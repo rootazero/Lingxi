@@ -177,15 +177,15 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         privacyStack.alignment = .leading
         privacyStack.spacing = 10
 
-        // AI 页：L2 开关 / 路由 / 尾槽 / 响应速度与保存入口。
+        // AI 页：L2 开关 / 路由 / 尾槽与 L2 保存入口。
+        // 「AI 响应速度」属于 CloudAISettings，唯一持久化入口是 Cloud 页的
+        // saveCloudSettings(_:)，因此它随 cloudStack 一起放在 Cloud 页。
         let l2Stack = NSStackView(views: [
             l2Title,
             aiEnabledCheckbox,
             continuationCheckbox,
             modeRow,
             tailRow,
-            responseSpeedRow,
-            responseSpeedHint,
             saveL2Button,
             l2StatusLabel
         ])
@@ -200,7 +200,19 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         let schemeStack = makeSchemeCatalogStack()
 
-        let cloudStack = NSStackView(views: [cloudTitle, endpointRow, modelRow, keyRow, apiKeyHint, saveCloudButton, cloudStatusLabel])
+        // Cloud 页：endpoint / model / key 与「AI 响应速度」共用同一个保存入口
+        // saveCloudSettings(_:)，避免控件与其持久化按钮分处两页造成“改了不生效”。
+        let cloudStack = NSStackView(views: [
+            cloudTitle,
+            endpointRow,
+            modelRow,
+            keyRow,
+            apiKeyHint,
+            responseSpeedRow,
+            responseSpeedHint,
+            saveCloudButton,
+            cloudStatusLabel
+        ])
         cloudStack.orientation = .vertical
         cloudStack.alignment = .leading
         cloudStack.spacing = 10

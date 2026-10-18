@@ -54,6 +54,17 @@ final class PreferencesSidebarTests: XCTestCase {
         XCTAssertEqual(PreferencesCategory.allCases.count, categories.count)
     }
 
+    /// 回归保护：响应速度的持久化入口 `saveCloudSettings(_:)` 只在 Cloud 页，
+    /// 控件必须与保存按钮同页，否则用户在 AI 页改了速度却无法落盘。
+    func testResponseSpeedBelongsToCloudPage() {
+        XCTAssertTrue(PreferencesCategory.cloud.itemIdentifiers.contains("cloudResponseSpeed"),
+                      "AI 响应速度必须归属 Cloud 页（与 saveCloudSettings 同页）")
+        XCTAssertFalse(PreferencesCategory.ai.itemIdentifiers.contains("cloudResponseSpeed"),
+                       "AI 页的保存入口 saveL2 不持久化 responseSpeed")
+        XCTAssertFalse(PreferencesCategory.ai.itemIdentifiers.contains("aiResponseSpeed"),
+                       "旧的 aiResponseSpeed 归属已被纠正，不得回流")
+    }
+
     func testEveryCategoryHasDistinctPageIdentifier() {
         let pageIdentifiers = PreferencesCategory.allCases.map(\.pageIdentifier)
         XCTAssertEqual(Set(pageIdentifiers).count, pageIdentifiers.count)

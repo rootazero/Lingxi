@@ -43,14 +43,15 @@ public enum PreferencesCategory: String, CaseIterable, Sendable {
                 "aiEnabled",
                 "continuationEnabled",
                 "l2ProviderMode",
-                "correctionTailSlots",
-                "aiResponseSpeed"
+                "correctionTailSlots"
             ]
         case .cloud:
             return [
                 "cloudEndpoint",
                 "cloudModel",
-                "cloudAPIKey"
+                "cloudAPIKey",
+                // 响应速度属于 CloudAISettings，且只能由 saveCloudSettings 落盘。
+                "cloudResponseSpeed"
             ]
         case .privacy:
             return [

@@ -1,8 +1,9 @@
 # 设置 UI 设计
 
 - 日期：2026-10-18
-- 状态：builder-check 已完成；关键行为裁决已确认；待用户最终审核；未实施。
+- 状态：builder-check 已完成；关键行为裁决已确认；已批准，实施中。
 - 起点：公开仓库 `main` @ `79e3c12`（设置 UI 与 `core/` 在独立 worktree `Lingxi-settings-ui`，分支 `feat/settings-ui-r1`）。
+- 2026-10-18 实施修订：`lx_host_set_scheme` / `lx_host_set_jianpin` 保持已定的 `(host, value) -> LxStatus` 签名；为让设置页在成功变更后立即取得并渲染新帧，Task 6 增加只读 `lx_host_current_frame(host, out_frame)` 入口。该入口只返回当前 `FrameStore` 指针、不会推进 generation、不会运行维护逻辑；仍遵守下一次同一 handle 调用前复制帧内容的借用契约。
 - 主规范关系：本文是 macOS Track A 宿主与配置系统的专题规范，是「灵犀 macOS 薄宿主」子项目的设置面设计；不放松 [灵犀项目宪法](../../../../CLAUDE.md) 与 [core 硬约束](../../../../core/CLAUDE.md) 的任何一条。`core/` 内的方案目录语义以 [多双拼方案与自定义映射设计](2026-10-02-multiple-double-pinyin-custom-mapping-design.md) 为准，本文只定义「设置 UI 如何呈现与下发方案/简拼等项」，不为引擎内部语义另立新规。
 
 > 标注约定：每条关键结论后标【已确认】（用户已拍板，实现不得偏离）、【实现者可裁决】（本 spec 给出默认方案，实现者可自选等价实现）、【需用户决定】（列为未决，等用户拍板）。
@@ -90,7 +91,7 @@
 
 分层不变：Swift 掌握平台与 UI，Rust 掌握引擎与编排；唯一 C ABI 边界在 `core/crates/ffi`，`cbindgen` 导出。设置相关的落点：
 
-- **Swift → Rust 下发与方案切换**：初次创建 host 时仍通过 `LxHostConfig.scheme` 传入方案；运行中的方案切换必须新增宿主控制入口（例如 `lx_host_set_scheme(handle, scheme)`），由 Rust 调用 2026-10-02 规范 §8 定义的 `Engine::set_scheme(&mut self, scheme: InputScheme) -> Frame` API。该 API 当前尚未在 `main` 实现，P2 必须先完成其核心实现及测试，再接入 Swift。切换保留 `last_commit`、Learner、学习数据和词典，只清空未上屏 composition 及其派生 lattice/preedit/candidates；同一行为方案必须是真正 no-op。方案切换不得通过销毁/重建 host 实现，也不得丢失首词上下文。
+- **Swift → Rust 下发与方案切换**：初次创建 host 时仍通过 `LxHostConfig.scheme` 传入方案；运行中的方案切换必须新增宿主控制入口（例如 `lx_host_set_scheme(handle, scheme)`），由 Rust 调用 2026-10-02 规范 §8 定义的 `Engine::set_scheme(&mut self, scheme: InputScheme) -> Frame` API。该 API 当前尚未在 `main` 实现，P2 必须先完成其核心实现及测试，再接入 Swift。切换保留 `last_commit`、Learner、学习数据和词典，只清空未上屏 composition 及其派生 lattice/preedit/candidates；同一行为方案必须是真正 no-op。方案切换不得通过销毁/重建 host 实现，也不得丢失首词上下文。成功变更入口只返回状态码时，Swift 随后调用只读 `lx_host_current_frame(host, out_frame)` 获取已发布帧；该读取不推进 generation、不调用 `maintain`，Swift 在同一 handle 的下一次调用前完成深拷贝。
 - **简拼开关下发机制固定为独立语义**：`EngineConfig` 持有 `jianpin_enabled`（或同义命名），`EdgeOptions` 增加 `abbrev` 位；二者由 FFI 的版本化尾部字段传入。不得复用 `abbrev_span_candidates` 或 `abbrev_penalty` 表达关闭简拼，因为它们会影响 `Partial` 候选或只改变排序而不移除 `Abbrev` 边。
 - **ABI 演进规则**：`LX_ABI_VERSION` 继续服务于现有 `LxEvent`、`LxFrame`、`LxSliceRequest` 等公共结构；新增 `LxHostConfig` 专属的 `LX_HOST_CONFIG_VERSION`，旧 version 1/size 48 调用方仍可用，新 version 2/size 56 在尾部增加 `jianpin_enabled: u32`（偏移 48，0/1）。`read_config` 必须按声明 size 逐字段读取，接受 48 或 56，禁止读取声明边界外的字段；未知版本、过小 size、字段未完整包含时返回结构化错误。Swift `HostConfig` 与 Rust 镜像同步升级，但旧宿主缺字段时默认简拼开启。方案数字编码只在 Rust `scheme_from` 一处定义。
 - **Rust 不读时钟、不起线程、不联网**：设置本身不含任何网络或定时语义；debounce/取消/重试属于 AI Scheduler 与 Swift 提供方，不在本文。

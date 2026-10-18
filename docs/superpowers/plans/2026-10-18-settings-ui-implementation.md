@@ -393,7 +393,7 @@ git commit -m "refactor(config): unify non-sensitive config in config.json and m
 - Produces:
   - `public struct HostConfig { ..., public var jianpinEnabled: Bool }`（`init` 默认 `true`；`installedBundle()` 保持 `scheme: HostConfig.schemeQuanpin`、`pageSize: 45`）
   - `protocol HostBackend { ..., func setScheme(_ scheme: UInt32) throws -> FrameSnapshot; func setJianpin(_ enabled: Bool) throws -> FrameSnapshot }`；同时在 `public extension HostBackend` 中提供默认 fail-closed 实现：两方法均抛 `BridgeError.from(status: .internalError, stage: .abi)`，避免现有 fake backend 全部同时破坏。
-  - `RustFFIBackend.setScheme` 调 `lx_host_set_scheme(handle, scheme)`；`setJianpin` 调 `lx_host_set_jianpin(handle, enabled ? 1 : 0)`；`RustHostBridge` 加同签名包装（`performOnQueue`）。
+  - `RustFFIBackend.setScheme` 调 `lx_host_set_scheme(handle, scheme)`，成功后调新增的只读 `lx_host_current_frame(handle, &frame)` 并立即深拷贝；`setJianpin` 同理。纯读取入口不推进 generation 或维护逻辑，避免用 `lx_host_maintain` 取得帧而引入额外状态变化；`RustHostBridge` 加同签名包装（`performOnQueue`）。
 
 - [ ] **Step 1: 写失败测试**（`HostConfigSchemeTests.swift`）
 

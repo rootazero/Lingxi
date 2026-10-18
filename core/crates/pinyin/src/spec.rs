@@ -70,7 +70,10 @@ pub struct Edge {
 }
 
 /// 取边时的拼写扩展开关（spec §7.1）：模糊音规则掩码、邻键纠错与声母简拼。引擎由 `EngineConfig` 生成。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+///
+/// 不实现 `Default` 派生：`abbrev` 为 `bool`，派生会静默得到 `false`，与「默认行为 = `PLAIN`」的
+/// 约定相反。需要默认值时用 `EdgeOptions::default()`（等价 `PLAIN`）或显式 `..EdgeOptions::PLAIN`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EdgeOptions {
     pub fuzzy: FuzzyMask,
     pub correction: bool,
@@ -85,6 +88,13 @@ impl EdgeOptions {
         correction: false,
         abbrev: true,
     };
+}
+
+impl Default for EdgeOptions {
+    /// 默认行为与 `PLAIN` 完全一致（声母简拼开），不因新增 `abbrev` 字段而默认关闭。
+    fn default() -> Self {
+        EdgeOptions::PLAIN
+    }
 }
 
 /// 为每条 `Exact` 边按掩码追加同长度的 `Fuzzy` 边；`Abbrev` / `Partial` / `Correction` 边不展开。
@@ -108,6 +118,12 @@ pub(crate) fn fuzzy_edges(edges: &[Edge], mask: FuzzyMask) -> Vec<Edge> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_matches_plain_so_jianpin_stays_on() {
+        assert_eq!(EdgeOptions::default(), EdgeOptions::PLAIN);
+        assert!(EdgeOptions::default().abbrev);
+    }
 
     #[test]
     fn spec_predicates() {

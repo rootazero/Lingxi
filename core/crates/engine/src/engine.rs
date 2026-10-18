@@ -717,6 +717,75 @@ mod tests {
         assert_eq!(e.config().scheme, InputScheme::by_name("xiaohe").unwrap());
     }
 
+    fn type_keys(engine: &mut Engine, keys: &[u8]) -> Frame {
+        let mut frame = Frame::default();
+        for &key in keys {
+            frame = engine.handle(KeyEvent::Char(key));
+        }
+        frame
+    }
+
+    fn has_candidate(engine: &Engine, frame: &Frame, text: &str) -> bool {
+        frame
+            .candidates
+            .iter()
+            .any(|candidate| engine.resolve(&candidate.text) == text)
+    }
+
+    #[test]
+    fn jianpin_disabled_suppresses_abbrev_edges_through_the_engine() {
+        // `nh` 不是任何完整拼音串，只能靠全拼声母简拼（`Abbrev`）边命中「你好」。
+        let mut on = engine_with_base();
+        assert!(on.config().jianpin_enabled);
+        let frame = type_keys(&mut on, b"nh");
+        assert!(
+            has_candidate(&on, &frame, "你好"),
+            "默认开启简拼时应命中 你好：{:?}",
+            frame
+                .candidates
+                .iter()
+                .map(|c| on.resolve(&c.text))
+                .collect::<Vec<_>>()
+        );
+
+        let mut off = engine_with_base();
+        off.set_jianpin_enabled(false);
+        assert!(!off.config().jianpin_enabled);
+        let frame = type_keys(&mut off, b"nh");
+        assert!(
+            !has_candidate(&off, &frame, "你好"),
+            "关闭简拼后不应再命中 你好",
+        );
+        // 剩下只有 Partial/Raw 路径：不应出现任何词库词（否则说明 Abbrev 边仍在生成）。
+        assert!(
+            frame
+                .candidates
+                .iter()
+                .all(|candidate| candidate.kind == CandidateKind::Raw),
+            "关闭简拼后 `nh` 只应回显原始按键：{:?}",
+            frame
+                .candidates
+                .iter()
+                .map(|c| (off.resolve(&c.text), c.key_span, c.kind))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn jianpin_disabled_keeps_full_pinyin_and_partial_edges() {
+        // 完整拼音路径不受开关影响
+        let mut full = engine_with_base();
+        full.set_jianpin_enabled(false);
+        let frame = type_keys(&mut full, b"nihao");
+        assert!(has_candidate(&full, &frame, "你好"));
+
+        // 末尾半音节 `Partial`（`xia` → `xiang`）仍保留
+        let mut partial = engine_with_base();
+        partial.set_jianpin_enabled(false);
+        let frame = type_keys(&mut partial, b"xia");
+        assert!(has_candidate(&partial, &frame, "想"));
+    }
+
     #[test]
     fn set_jianpin_enabled_is_noop_when_unchanged() {
         let mut e = engine_with_base();

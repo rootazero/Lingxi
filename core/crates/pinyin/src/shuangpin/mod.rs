@@ -109,6 +109,26 @@ mod tests {
     }
 
     #[test]
+    fn trailing_key_stays_abbrev_when_quanpin_jianpin_is_off() {
+        // 简拼开关只作用于全拼 DAG；双拼末尾单键仍是一条 `Abbrev` 边。
+        let off = EdgeOptions {
+            abbrev: false,
+            ..EdgeOptions::PLAIN
+        };
+        let (lo, hi) = prefix_range("d").unwrap();
+        assert_eq!(
+            edges_at(&XIAOHE, b"hcd", 2, &off),
+            vec![Edge {
+                len: 1,
+                spec: SyllableSpec::range(lo, hi),
+                kind: SpellingKind::Abbrev,
+            }]
+        );
+        // 成对键同样不受影响
+        assert_eq!(edges_at(&XIAOHE, b"hcde", 0, &off), vec![exact("hao")]);
+    }
+
+    #[test]
     fn invalid_pair_has_no_edge() {
         assert!(edges_at(&XIAOHE, b"iq", 0, &EdgeOptions::PLAIN).is_empty());
         assert!(edges_at(&XIAOHE, b"1a", 0, &EdgeOptions::PLAIN).is_empty());

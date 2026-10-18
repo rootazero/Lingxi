@@ -7,6 +7,7 @@ use crate::constants::{MAX_CONTEXT_BYTES, MAX_CONTEXT_SEGMENTS};
 use crate::context::{ContextBuffer, ContextWindow};
 use crate::continuation::Continuation;
 use crate::correction::{CorrectionInput, CorrectionSuggestion};
+use crate::l2_contract::{L2ProviderRequest, L2RequestStamp};
 use crate::voice::FinalText;
 use thiserror::Error;
 
@@ -586,6 +587,52 @@ pub enum ApplyDecision {
     Rewrite(crate::ApplyPermit),
 }
 pub use crate::provider_result::{TrackBCProviderOutput, TrackBCProviderResult};
+
+/// L2 (Task 2) 排程输入：host 提交的最新按键/选择/L1 视图。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct L2RankingInput {
+    request: L2RequestStamp,
+    payload: L2ProviderRequest,
+}
+
+impl L2RankingInput {
+    #[must_use]
+    pub const fn new(request: L2RequestStamp, payload: L2ProviderRequest) -> Self {
+        Self { request, payload }
+    }
+
+    #[must_use]
+    pub const fn request(&self) -> &L2RequestStamp {
+        &self.request
+    }
+
+    #[must_use]
+    pub const fn payload(&self) -> &L2ProviderRequest {
+        &self.payload
+    }
+
+    /// 双重 fail-closed 校验：stamp + provider request 任一不通过都拒绝入队。
+    pub fn validate(&self) -> Result<(), TrackBCError> {
+        self.request.validate()?;
+        self.payload.validate()?;
+        if self.request.association_mode != self.payload.association_mode
+            || self.payload.scheme != self.request.scheme
+            || self.payload.remaining_key_digest != self.request.normalized_key_digest
+            || crate::l2_contract::context_digest(self.payload.context.as_ref())?
+                != self.request.context_digest
+        {
+            return Err(TrackBCError::Identity);
+        }
+        Ok(())
+    }
+}
+
+/// L2 请求使用的隐私模式：Local 永远 LocalOnly；Cloud 需 host 授权才能在 timer 阶段 fire。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum L2Privacy {
+    Local,
+    Cloud,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum TrackBCError {

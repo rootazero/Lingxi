@@ -30,6 +30,12 @@ pub(crate) const MAX_TRACK_C_PENDING: usize = 1;
 pub(crate) const DEFAULT_VOICE_DEBOUNCE_MS: u64 = 75;
 pub(crate) const DEFAULT_TRACK_B_DEBOUNCE_MS: u64 = 100;
 pub(crate) const DEFAULT_TRACK_C_DEBOUNCE_MS: u64 = 300;
+// L2 (Task 2, 2026-10-18 修订) — 与旧语音 Track B/C 1600/16000 路径完全分离。
+// 击键后到发请求的 debounce；总预算 = debounce + provider_roundtrip。
+pub(crate) const L2_LOCAL_DEBOUNCE_MS: u64 = 100;
+pub(crate) const L2_LOCAL_REQUEST_DEADLINE_MS: u64 = 650;
+pub(crate) const L2_CLOUD_DEBOUNCE_MS: u64 = 300;
+pub(crate) const L2_CLOUD_REQUEST_DEADLINE_MS: u64 = 7700;
 /// Local L2 单次 rank / continuation 时限。
 pub(crate) const TRACK_BC_REQUEST_TIMEOUT_MS: u64 = 750;
 /// Local L2 一次击键后整个 rank + continuation 周期上限。

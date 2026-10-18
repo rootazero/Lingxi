@@ -1,8 +1,8 @@
 //! New L2 protocol primitives. No Scheduler or publication policy is installed here.
 use crate::{ContextRecord, TrackBCError};
 use format::ai_contract::{
-    canonical_syllable, clean_text, digest, AssociationIdentity, ByteSpan, CandidateSource,
-    CommitSource, Digest, L2CandidateClaim, L2RegistrationStamp, ProofKind, ValidatedL2Candidate,
+    AssociationIdentity, ByteSpan, CandidateSource, CommitSource, Digest, L2CandidateClaim,
+    L2RegistrationStamp, ProofKind, ValidatedL2Candidate, canonical_syllable, clean_text, digest,
 };
 use format::constants::*;
 

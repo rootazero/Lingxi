@@ -27,6 +27,7 @@ mod keyboard_records;
 pub mod l2_contract;
 pub mod l3_contract;
 pub mod l3_host_records;
+pub use l2_contract::L2Result;
 mod privacy;
 mod provider;
 mod provider_result;
@@ -95,9 +96,9 @@ pub use transaction::{
 };
 pub use types::{
     CandidateDigest, CandidateId, CandidateRankingInput, CompositionRevision, Confidence,
-    ConfidenceError, Generation, Intent, IntentKind, PrivacyContext, ProviderOperation,
-    ProviderOutput, ProviderRequest, ProviderResult, ProviderStatus, ProviderUsage, RequestId,
-    RequestPrivacy, Sequence, SessionId, Source, TextDigest, Track,
+    ConfidenceError, Generation, Intent, IntentKind, L2Privacy, L2RankingInput, PrivacyContext,
+    ProviderOperation, ProviderOutput, ProviderRequest, ProviderResult, ProviderStatus,
+    ProviderUsage, RequestId, RequestPrivacy, Sequence, SessionId, Source, TextDigest, Track,
 };
 
 // voice module — public types

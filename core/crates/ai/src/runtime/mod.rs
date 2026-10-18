@@ -14,9 +14,9 @@ use crate::voice::session::SessionStore;
 use crate::{
     AiError, BoundaryKind, BoundarySignal, CandidateRankingInput, CandidateSnapshot, ContextWindow,
     Continuation, CorrectionInput, CorrectionSuggestion, DropReason, FinalOrigin, FinalText,
-    Generation, Intent, PrivacyContext, ProviderOperation, ProviderOutput, ProviderRequest,
-    ProviderResult, ProviderStatus, RequestPrivacy, SchedulerConfig, SchedulerEffect, Source,
-    Track, VoiceStats,
+    Generation, Intent, L2Privacy, L2RankingInput, L2Result, PrivacyContext, ProviderOperation,
+    ProviderOutput, ProviderRequest, ProviderResult, ProviderStatus, RequestPrivacy,
+    SchedulerConfig, SchedulerEffect, Source, Track, VoiceStats,
 };
 
 /// Scheduler、Provider request 记录与单活动语音会话的组合门面。
@@ -271,6 +271,80 @@ impl AiRuntime {
         let input = CandidateRankingInput::new(snapshot, context, RequestPrivacy::LocalOnly);
         let effects = self.scheduler.schedule_candidate(generation, now_ms, input);
         self.finish_scheduler_step(effects, previous, None, None)
+    }
+
+    /// L2 (Task 2) 入口：host 推送一次新的按键/L1 视图。
+    /// 双重 fail-closed 校验 (stamp + provider request)；新 dispatch 取消旧槽位。
+    /// 唯一 timer 事件：`WakeAt { generation, deadline_ms }`，绝对 deadline = now + budget。
+    #[must_use]
+    pub fn dispatch_l2(
+        &mut self,
+        generation: Generation,
+        now_ms: u64,
+        input: L2RankingInput,
+        privacy: L2Privacy,
+    ) -> Vec<SchedulerEffect> {
+        if input.validate().is_err() {
+            return Vec::new();
+        }
+        // Cloud 模式不越过隐私门禁：拒绝 enqueue，host 应先 update_privacy。
+        if privacy == L2Privacy::Cloud && !self.cloud_requests_allowed() {
+            return Vec::new();
+        }
+        let previous = self.scheduler.current_generation();
+        let effects = self
+            .scheduler
+            .schedule_l2(generation, now_ms, input, privacy);
+        self.finish_scheduler_step(effects, previous, None, None)
+    }
+
+    /// L2 取消：发出 Cancel effect 当且仅当旧槽位已 issued。
+    #[must_use]
+    pub fn cancel_l2(&mut self) -> Option<SchedulerEffect> {
+        self.scheduler.cancel_l2()
+    }
+
+    /// L2 投递：fail-closed，校验失败返回 Stale；不伪造候选文本。
+    /// 仅在 generation 匹配、request_id 对应当前槽位且 result.validate_against 通过时 emit。
+    #[must_use = "handle the L2 result or stale error"]
+    pub fn deliver_l2(
+        &mut self,
+        request_id: crate::RequestId,
+        generation: Generation,
+        result: L2Result,
+    ) -> Result<Vec<SchedulerEffect>, AiError> {
+        let slot = self
+            .scheduler
+            .l2_slot()
+            .ok_or(AiError::ProviderRequestNotFound {
+                request_id: request_id.get(),
+            })?;
+        if slot.request_id() != request_id || slot.generation() != generation || !slot.issued() {
+            // 身份/代际/未发出 全部按 Stale 处理 — spec §14.2 列表。
+            self.scheduler.reclaim_request(request_id);
+            return Err(AiError::ProviderResultStale {
+                request_id: request_id.get(),
+            });
+        }
+        let Some(current) = self.scheduler.l2_input().map(L2RankingInput::request) else {
+            self.scheduler.reclaim_request(request_id);
+            return Err(AiError::ProviderRequestNotFound {
+                request_id: request_id.get(),
+            });
+        };
+        if result.validate_against(current).is_err() {
+            self.scheduler.reclaim_request(request_id);
+            return Err(AiError::ProviderResultStale {
+                request_id: request_id.get(),
+            });
+        }
+        // 成功 — 释放槽位并 emit L2Result effect。
+        self.scheduler.reclaim_request(request_id);
+        Ok(vec![SchedulerEffect::L2Result {
+            generation,
+            request_id,
+            result,
+        }])
     }
 
     /// 显式请求语音终稿精炼；普通 `Final` 生命周期不会调用此入口。

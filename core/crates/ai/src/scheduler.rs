@@ -2,13 +2,17 @@
 
 use crate::constants::{
     DEFAULT_TRACK_B_DEBOUNCE_MS, DEFAULT_TRACK_C_DEBOUNCE_MS, DEFAULT_VOICE_DEBOUNCE_MS,
+    L2_CLOUD_DEBOUNCE_MS, L2_CLOUD_REQUEST_DEADLINE_MS, L2_LOCAL_DEBOUNCE_MS,
+    L2_LOCAL_REQUEST_DEADLINE_MS,
 };
 use crate::correction::CorrectionInput;
+use crate::l2_contract::L2Result;
 use crate::route::{Route, route};
 use crate::voice::FinalText;
 use crate::{
     CandidateRankingInput, CompositionRevision, ContextRevision, Continuation, Generation, Intent,
-    IntentKind, ProviderOperation, ProviderRequest, RequestId, RequestPrivacy, Source, Track,
+    IntentKind, L2Privacy, L2RankingInput, ProviderOperation, ProviderRequest, RequestId,
+    RequestPrivacy, Source, Track,
 };
 
 /// Scheduler 的固定初始预算。
@@ -17,6 +21,14 @@ pub struct SchedulerConfig {
     voice_debounce_ms: u64,
     track_b_debounce_ms: u64,
     track_c_debounce_ms: u64,
+    /// L2 击键防抖 (Local): 击键后到发请求的最短等待。
+    l2_local_debounce_ms: u64,
+    /// L2 一次 provider 往返窗口 (Local): 包含 debounce。
+    l2_local_request_deadline_ms: u64,
+    /// L2 击键防抖 (Cloud): 每次请求有真实 token 成本。
+    l2_cloud_debounce_ms: u64,
+    /// L2 一次 provider 往返窗口 (Cloud): 包含 debounce。
+    l2_cloud_request_deadline_ms: u64,
 }
 
 impl Default for SchedulerConfig {
@@ -25,6 +37,10 @@ impl Default for SchedulerConfig {
             voice_debounce_ms: DEFAULT_VOICE_DEBOUNCE_MS,
             track_b_debounce_ms: DEFAULT_TRACK_B_DEBOUNCE_MS,
             track_c_debounce_ms: DEFAULT_TRACK_C_DEBOUNCE_MS,
+            l2_local_debounce_ms: L2_LOCAL_DEBOUNCE_MS,
+            l2_local_request_deadline_ms: L2_LOCAL_REQUEST_DEADLINE_MS,
+            l2_cloud_debounce_ms: L2_CLOUD_DEBOUNCE_MS,
+            l2_cloud_request_deadline_ms: L2_CLOUD_REQUEST_DEADLINE_MS,
         }
     }
 }
@@ -43,6 +59,26 @@ impl SchedulerConfig {
     #[must_use]
     pub const fn track_c_debounce_ms(self) -> u64 {
         self.track_c_debounce_ms
+    }
+
+    #[must_use]
+    pub const fn l2_local_debounce_ms(self) -> u64 {
+        self.l2_local_debounce_ms
+    }
+
+    #[must_use]
+    pub const fn l2_local_request_deadline_ms(self) -> u64 {
+        self.l2_local_request_deadline_ms
+    }
+
+    #[must_use]
+    pub const fn l2_cloud_debounce_ms(self) -> u64 {
+        self.l2_cloud_debounce_ms
+    }
+
+    #[must_use]
+    pub const fn l2_cloud_request_deadline_ms(self) -> u64 {
+        self.l2_cloud_request_deadline_ms
     }
 }
 
@@ -75,6 +111,21 @@ pub enum SchedulerEffect {
     CorrectionSuggestion(crate::CorrectionSuggestion),
     /// Track B/C 领域效果；不进入旧语音效果或统计通道。
     TrackBC(crate::TrackBCEffect),
+    /// L2 (Task 2) 异步 overlay 请求 effect：单一时刻只允许一个 L2 request；host 收到后
+    /// 调用 `AiRuntime::deliver_l2` 关闭。生成时已校验 stamp + provider request。
+    L2Request {
+        request_id: RequestId,
+        generation: Generation,
+        deadline_ms: u64,
+        payload: L2RankingInput,
+        privacy: L2Privacy,
+    },
+    /// L2 通过本地 stamp/shape binding 的结果投递 effect；Engine 仍独立重验候选 proof。
+    L2Result {
+        generation: Generation,
+        request_id: RequestId,
+        result: L2Result,
+    },
     Noop {
         generation: Generation,
     },
@@ -93,6 +144,8 @@ pub(crate) struct Scheduler {
     /// 候选重排专用 Track B 槽位；同一时刻最多一个候选请求。
     candidate: Option<ScheduledCandidate>,
     correction: Option<ScheduledCorrection>,
+    /// L2 (Task 2) 单一槽位：一次 debounce + 一次 provider 往返；deadline 从 enqueue 绝对计算。
+    l2: Option<ScheduledL2>,
 }
 
 impl Scheduler {
@@ -107,6 +160,7 @@ impl Scheduler {
             voice_track_b: None,
             candidate: None,
             correction: None,
+            l2: None,
         }
     }
 
@@ -224,6 +278,88 @@ impl Scheduler {
         effects
     }
 
+    /// L2 (Task 2) 调度：单一槽位；新 dispatch 替换旧槽位并取消已发出的旧请求。
+    /// 沿用既有 `WakeAt` ABI；总 deadline = enqueue + budget (Local 750, Cloud 8000)。
+    /// `cloud_allowed=false` 且 mode=Cloud 时，wake 仍发出但 fire 阶段 fail-closed。
+    pub(crate) fn schedule_l2(
+        &mut self,
+        generation: Generation,
+        now_ms: u64,
+        input: L2RankingInput,
+        privacy: L2Privacy,
+    ) -> Vec<SchedulerEffect> {
+        if input.validate().is_err() || input.request().generation != generation.get() {
+            return vec![self.noop()];
+        }
+        let mut effects: Vec<SchedulerEffect> = Vec::new();
+        if let Some(cancel) = self.cancel_l2() {
+            effects.push(cancel);
+        }
+        let budget = match privacy {
+            L2Privacy::Local => self
+                .config
+                .l2_local_debounce_ms()
+                .saturating_add(self.config.l2_local_request_deadline_ms()),
+            L2Privacy::Cloud => self
+                .config
+                .l2_cloud_debounce_ms()
+                .saturating_add(self.config.l2_cloud_request_deadline_ms()),
+        };
+        let deadline_ms = now_ms.saturating_add(budget);
+        let scheduled = ScheduledL2 {
+            request_id: self.take_request_id(),
+            generation,
+            privacy,
+            deadline_ms,
+            issued: false,
+            input,
+        };
+        effects.push(scheduled.wake_effect());
+        self.l2 = Some(scheduled);
+        if generation > self.generation {
+            self.generation = generation;
+        }
+        effects
+    }
+
+    /// L2 fire：宿主 timer 到达 deadline 时调用；旧 generation/已发出/过 deadline
+    /// 或 mode=Cloud 但 cloud_allowed=false 均不产生 effect。
+    /// 一次 dispatch 只发出一次 L2Request（one-shot）；`issued` 守卫后续 timer。
+    pub(crate) fn fire_l2(
+        &mut self,
+        generation: Generation,
+        now_ms: u64,
+        cloud_allowed: bool,
+    ) -> Vec<SchedulerEffect> {
+        let Some(scheduled) = self.l2.as_mut() else {
+            return Vec::new();
+        };
+        if scheduled.generation != generation
+            || scheduled.issued
+            || now_ms < scheduled.deadline_ms
+            || (scheduled.privacy == L2Privacy::Cloud && !cloud_allowed)
+        {
+            return Vec::new();
+        }
+        scheduled.issued = true;
+        vec![scheduled.request_effect()]
+    }
+
+    /// L2 取消：仅当已 issued 时返回 Cancel effect；否则只是丢弃槽位。
+    pub(crate) fn cancel_l2(&mut self) -> Option<SchedulerEffect> {
+        self.l2.take().and_then(ScheduledL2::cancel_effect)
+    }
+
+    /// 当前 L2 槽位 (仅供 runtime `deliver_l2` 验证身份/过期使用)。
+    pub(crate) fn l2_slot(&self) -> Option<ScheduledL2View<'_>> {
+        self.l2.as_ref().map(ScheduledL2View::new)
+    }
+
+    /// 当前 L2 槽位中的输入；与 `l2_slot` 一一对应。
+    pub(crate) fn l2_input(&self) -> Option<&L2RankingInput> {
+        self.l2.as_ref().map(|s| &s.input)
+    }
+
     /// 若 Track C 已占用，则先取消旧请求再以最新请求替换。
     pub(crate) fn issue_voice_track_c(
         &mut self,
@@ -319,6 +455,17 @@ impl Scheduler {
             && scheduled.generation == generation
         {
             return scheduled.fire(now_ms, self.generation);
+        }
+
+        if let Some(scheduled) = self.l2.as_ref()
+            && scheduled.generation == generation
+        {
+            let effects = self.fire_l2(generation, now_ms, cloud_allowed);
+            if !effects.is_empty() {
+                return effects;
+            }
+            // An early or already-consumed L2 timer must not swallow an L1
+            // candidate wake scheduled for the same generation.
         }
 
         if self.voice_track_b.is_some() {
@@ -420,6 +567,9 @@ impl Scheduler {
         {
             effects.push(cancel);
         }
+        if let Some(cancel) = self.cancel_l2() {
+            effects.push(cancel);
+        }
         effects
     }
 
@@ -459,6 +609,13 @@ impl Scheduler {
         discard_cloud_slot(&mut self.track_b);
         discard_cloud_slot(&mut self.voice_track_b);
         discard_cloud_slot(&mut self.track_c);
+        if self
+            .l2
+            .as_ref()
+            .is_some_and(|scheduled| scheduled.privacy == L2Privacy::Cloud)
+        {
+            self.l2 = None;
+        }
     }
 
     /// 回收与已发请求 identity 匹配的调度槽位；未匹配时幂等无操作。
@@ -482,6 +639,11 @@ impl Scheduler {
             && req.request_id == request_id
         {
             self.correction = None;
+        }
+        if let Some(ref req) = self.l2
+            && req.request_id == request_id
+        {
+            self.l2 = None;
         }
     }
 
@@ -652,6 +814,66 @@ fn slot_is_blocked(
             && scheduled.privacy == RequestPrivacy::CloudAllowed
             && !cloud_allowed
     })
+}
+
+/// L2 (Task 2) 槽位：单一 owner；deadline 从 enqueue 绝对计算。
+#[derive(Debug)]
+struct ScheduledL2 {
+    request_id: RequestId,
+    generation: Generation,
+    privacy: L2Privacy,
+    deadline_ms: u64,
+    issued: bool,
+    input: L2RankingInput,
+}
+
+/// 只读视图：仅暴露 deliver_l2 需要的字段；不可绕过 `issued` 守卫。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ScheduledL2View<'a> {
+    inner: &'a ScheduledL2,
+}
+impl<'a> ScheduledL2View<'a> {
+    const fn new(inner: &'a ScheduledL2) -> Self {
+        Self { inner }
+    }
+    #[must_use]
+    pub(crate) fn request_id(&self) -> RequestId {
+        self.inner.request_id
+    }
+    #[must_use]
+    pub(crate) fn generation(&self) -> Generation {
+        self.inner.generation
+    }
+    #[must_use]
+    pub(crate) fn issued(&self) -> bool {
+        self.inner.issued
+    }
+}
+
+impl ScheduledL2 {
+    fn wake_effect(&self) -> SchedulerEffect {
+        SchedulerEffect::WakeAt {
+            generation: self.generation,
+            deadline_ms: self.deadline_ms,
+        }
+    }
+
+    fn request_effect(&self) -> SchedulerEffect {
+        SchedulerEffect::L2Request {
+            request_id: self.request_id,
+            generation: self.generation,
+            deadline_ms: self.deadline_ms,
+            payload: self.input.clone(),
+            privacy: self.privacy,
+        }
+    }
+
+    fn cancel_effect(self) -> Option<SchedulerEffect> {
+        self.issued.then_some(SchedulerEffect::Cancel {
+            request_id: self.request_id,
+            generation: self.generation,
+        })
+    }
 }
 
 fn discard_cloud_slot(slot: &mut Option<ScheduledRequest>) {

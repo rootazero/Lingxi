@@ -26,6 +26,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private static let explanation = "内联拼音仍显示；当前输入结束后生效"
 
     private let settingsStore = CloudAISettingsStore()
+    /// 非敏感配置的唯一事实源（config.json）。
+    private let configStore = LingxiConfigurationStore.shared
     
     /// 原始激活策略，用于窗口关闭时恢复
     private var originalActivationPolicy: NSApplication.ActivationPolicy = .accessory
@@ -237,7 +239,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     // MARK: - Existing handlers
 
     @objc private func togglePinyin(_ sender: NSButton) {
-        UserDefaults.standard.set(sender.state == .on, forKey: CandidateLayoutPreferences.showPinyinKey)
+        CandidateLayoutPreferences.setShowPinyinInPanel(sender.state == .on, configStore: configStore)
         readStoredValue()
     }
 
@@ -297,9 +299,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         responseSpeedPopup.selectItem(at: AIResponseSpeed.allCases.firstIndex(of: settings.responseSpeed) ?? 0)
         responseSpeedHint.stringValue = Self.responseSpeedHint(for: settings)
         apiKeyField.stringValue = ""
-        pinyinCheckbox.state = CandidateLayoutPreferences.strictBool(
-            UserDefaults.standard.object(forKey: CandidateLayoutPreferences.showPinyinKey)
-        ) ? .on : .off
+        pinyinCheckbox.state = CandidateLayoutPreferences(configStore: configStore).showPinyinInPanel ? .on : .off
         // L2：回填
         let store = activeStore()
         let loaded = store.load()

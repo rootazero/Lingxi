@@ -95,9 +95,16 @@ public final class InputController: IMKInputController {
             if let switchKey = InputModeSwitchKey(rawValue: config.inputModeSwitchKey) {
                 inputModeSwitchKey = switchKey
             }
+            if let mode = PunctuationMode(rawValue: config.chinesePunctuationMode) {
+                chinesePunctuationMode = mode
+            }
+            if let mode = PunctuationMode(rawValue: config.englishPunctuationMode) {
+                englishPunctuationMode = mode
+            }
             
-            os_log(.info, log: .default, "[Config] Loaded configuration: aiEnabled=%{public}d, switchKey=%{public}@",
-                   config.aiEnabled ? 1 : 0, config.inputModeSwitchKey)
+            os_log(.info, log: .default, "[Config] Loaded configuration: aiEnabled=%{public}d, switchKey=%{public}@, scheme=%{public}@, jianpin=%{public}d",
+                   config.aiEnabled ? 1 : 0, config.inputModeSwitchKey, config.inputScheme,
+                   config.jianpinEnabled ? 1 : 0)
         } catch {
             os_log(.error, log: .default, "[Config] Failed to load configuration: %{public}@", error.localizedDescription)
             config = .default

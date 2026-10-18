@@ -16,8 +16,10 @@ public enum InputMode {
 
 /// 标点模式：全角/半角。
 ///
-/// 中文模式和英文模式各有一份独立的标点设置。
-public enum PunctuationMode {
+/// 中文模式和英文模式各有一份独立的标点设置。`rawValue` 是对外契约：
+/// 它作为 `LingxiConfiguration` 中 `chinesePunctuationMode` /
+/// `englishPunctuationMode` 的存储值，必须保持稳定。
+public enum PunctuationMode: String, Codable, Sendable {
     case fullwidth  // 全角
     case halfwidth  // 半角
     

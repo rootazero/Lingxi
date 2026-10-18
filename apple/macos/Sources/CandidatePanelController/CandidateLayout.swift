@@ -1,5 +1,6 @@
 import CoreFoundation
 import Foundation
+import HostSupport
 
 /// 候选布局方向（spec §3）。
 ///
@@ -14,16 +15,20 @@ public enum CandidateOrientation: String, Sendable {
 
 /// 候选布局配置的**纯值**快照（spec §3）。
 ///
-/// 设计约束：`UserDefaults` 只在初始化器里读取一次，随后所有布局代码只消费
-/// 这里归一化后的值类型属性，**绘制期间不再触碰全局 `defaults`**。读取配置永不
-/// 写入 `UserDefaults`，也不触及 Rust FFI（不影响引擎状态）。
+/// 设计约束：持久化配置只在初始化器里读取一次，随后所有布局代码只消费
+/// 这里归一化后的值类型属性，**绘制期间不再触碰全局 `defaults` / `config.json`**。
+/// 方向与宽度读 `UserDefaults`，拼音行读 `config.json`（旧键只在首次迁移时读取）。
+/// 读取配置永不触及 Rust FFI（不影响引擎状态）。
 public struct CandidateLayoutPreferences: Equatable, Sendable {
     /// `UserDefaults` key：候选方向（`horizontal` / `vertical`）。
     public static let orientationKey = "com.lingxi.inputmethod.candidateOrientation"
     /// `UserDefaults` key：横排固定宽度（logical point）。
     public static let horizontalWidthKey = "com.lingxi.inputmethod.candidateHorizontalWidth"
     /// `UserDefaults` key：面板拼音辅助行（严格 Bool）。
+    /// 自 2026-10-18 起仅为旧值迁移来源；事实源是 `config.json` 的 `showPinyinInCandidates`。
     public static let showPinyinKey = "com.lingxi.inputmethod.showPinyinInCandidatePanel"
+    /// `config.json` 中的字段名（与 `LingxiConfiguration.showPinyinInCandidates` 一致）。
+    public static let showPinyinConfigKey = "showPinyinInCandidates"
 
     /// 缺失宽度 key 时的默认横排宽度（logical point）。
     public static let defaultHorizontalWidth: Double = 398
@@ -48,12 +53,14 @@ public struct CandidateLayoutPreferences: Equatable, Sendable {
         self.showPinyinInPanel = showPinyinInPanel
     }
 
-    /// 从 `UserDefaults` 读取；缺失/非法值使用安全默认值。
+    /// 从 `UserDefaults`（方向/宽度）与 `config.json`（拼音行）读取；缺失/非法值使用安全默认值。
     ///
     /// - 方向：缺失或非 `horizontal`/`vertical` 字符串 ⇒ `.horizontal`。
     /// - 宽度：仅缺失 key ⇒ `398`；已存非数值、NaN 或 ±无穷沿用 `420` 回退；有限值钳制到 `280...800`。
-    /// - 拼音：仅 CFBoolean 读取真值，缺失或任何其他类型 ⇒ `false`。
-    public init(defaults: UserDefaults = .standard) {
+    /// - 拼音：只读 `config.json`。首次迁移：config 无该键而 `UserDefaults` 有旧键时读一次、
+    ///   写入 config.json、删除旧键；写入失败则保留旧键，下次重试。
+    public init(defaults: UserDefaults = .standard,
+                configStore: LingxiConfigurationStore = .shared) {
         let orientation = defaults.string(forKey: Self.orientationKey)
             .flatMap(CandidateOrientation.init(rawValue:))
             ?? .horizontal
@@ -62,8 +69,38 @@ public struct CandidateLayoutPreferences: Equatable, Sendable {
         self.init(
             orientation: orientation,
             horizontalWidth: widthObject == nil ? Self.defaultHorizontalWidth : (storedWidth ?? Self.invalidHorizontalWidth),
-            showPinyinInPanel: Self.strictBool(defaults.object(forKey: Self.showPinyinKey))
+            showPinyinInPanel: Self.resolvedShowPinyinInPanel(defaults: defaults, configStore: configStore)
         )
+    }
+
+    /// 写入面板拼音行到 `config.json`（唯一事实源）。
+    public static func setShowPinyinInPanel(_ value: Bool,
+                                            configStore: LingxiConfigurationStore = .shared) {
+        var config = (try? configStore.load()) ?? .default
+        config.showPinyinInCandidates = value
+        try? configStore.save(config)
+    }
+
+    /// 读取 config 值；仅在 config 从未存过该键时，从旧 `UserDefaults` 键迁移一次。
+    private static func resolvedShowPinyinInPanel(defaults: UserDefaults,
+                                                  configStore: LingxiConfigurationStore) -> Bool {
+        let config = (try? configStore.load()) ?? .default
+        guard !configStore.hasStoredValue(forKey: showPinyinConfigKey) else {
+            return config.showPinyinInCandidates
+        }
+        guard let legacyObject = defaults.object(forKey: showPinyinKey) else {
+            return config.showPinyinInCandidates
+        }
+        let migrated = strictBool(legacyObject)
+        var next = config
+        next.showPinyinInCandidates = migrated
+        do {
+            try configStore.save(next)
+            defaults.removeObject(forKey: showPinyinKey)
+        } catch {
+            // 写入失败保留旧键，下次读取重试；本次仍按迁移值显示。
+        }
+        return migrated
     }
 
     /// Swift `as? Bool` 会接受 NSNumber(1)；先核对 CF 类型身份才能严格区分。

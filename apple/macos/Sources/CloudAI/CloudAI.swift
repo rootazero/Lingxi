@@ -138,7 +138,7 @@ public struct CloudAISettingsCodec: Sendable {
 }
 
 public final class CloudAISettingsStore: @unchecked Sendable {
-    // 适配器：内部使用 LingxiConfigurationStore
+    // 适配器：非敏感字段走 config.json，API Key 只走统一 Keychain 凭据服务。
     private let configStore: LingxiConfigurationStore
 
     public init(configStore: LingxiConfigurationStore = .shared) {
@@ -152,7 +152,7 @@ public final class CloudAISettingsStore: @unchecked Sendable {
             return CloudAISettings(
                 endpoint: config.cloudEndpoint,
                 model: config.cloudModel,
-                apiKey: config.cloudApiKey ?? "",
+                apiKey: configStore.loadApiKey() ?? "",
                 responseSpeed: config.aiResponseSpeed
             )
         } catch {
@@ -168,16 +168,18 @@ public final class CloudAISettingsStore: @unchecked Sendable {
         // 加载当前配置
         var config = (try? configStore.load()) ?? .default
         
-        // 更新 Cloud 字段
+        // 更新 Cloud 非敏感字段
         config.cloudEndpoint = settings.endpoint
         config.cloudModel = settings.model
-        if !settings.apiKey.isEmpty {
-            config.cloudApiKey = settings.apiKey
-        }
         config.aiResponseSpeed = settings.responseSpeed
         
-        // 保存配置
+        // 先落非敏感配置，再处理凭据；任一失败都向上抛，由调用方保持 gate 关闭。
         try configStore.save(config)
+        if settings.apiKey.isEmpty {
+            try configStore.deleteApiKey()
+        } else {
+            try configStore.saveApiKey(settings.apiKey)
+        }
     }
 }
 

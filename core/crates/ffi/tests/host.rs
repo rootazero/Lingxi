@@ -10,7 +10,7 @@ use engine::testkit::SAMPLE_TSV;
 use engine::{Base, Engine, EngineConfig, InputScheme, KeyEvent};
 use ffi::abi::{
     LX_ABI_VERSION, LX_EV_CHAR, LX_EV_ESCAPE, LX_EV_MOVE_PAGE, LX_EV_MOVE_SELECTION, LX_EV_RESET,
-    LX_EV_SPACE, LxBytes, LxEvent, LxFrame, LxHostConfig, LxStatus,
+    LX_EV_SPACE, LX_HOST_CONFIG_VERSION, LxBytes, LxEvent, LxFrame, LxHostConfig, LxStatus,
 };
 use ffi::host::{
     LxHost, lx_host_create, lx_host_destroy, lx_host_maintain, lx_host_persist, lx_host_process,
@@ -44,7 +44,7 @@ fn config(dict: &Path, learn: Option<&Path>, page_size: u32, scheme: u32) -> LxH
     let dict = dict.to_str().unwrap();
     LxHostConfig {
         size: size_of::<LxHostConfig>() as u32,
-        version: LX_ABI_VERSION,
+        version: LX_HOST_CONFIG_VERSION,
         dict_path: lx_bytes(dict),
         learn_dir: match learn {
             Some(dir) => lx_bytes(dir.to_str().unwrap()),
@@ -52,6 +52,7 @@ fn config(dict: &Path, learn: Option<&Path>, page_size: u32, scheme: u32) -> LxH
         },
         page_size,
         scheme,
+        jianpin_enabled: 1,
     }
 }
 
@@ -493,9 +494,19 @@ fn create_rejects_bad_config_without_writing_handle() {
     cfg.size = size_of::<LxHostConfig>() as u32 - 1;
     assert_eq!(attempt(&cfg), LxStatus::InvalidArgument);
 
-    // version 不匹配。
+    // version 不匹配（v2 size 配未知 version）。
     let mut cfg = config(&dict, None, 9, 0);
-    cfg.version = LX_ABI_VERSION + 1;
+    cfg.version = LX_HOST_CONFIG_VERSION + 1;
+    assert_eq!(attempt(&cfg), LxStatus::InvalidArgument);
+
+    // v2 size 配 v1 version：交叉不匹配同样拒绝。
+    let mut cfg = config(&dict, None, 9, 0);
+    cfg.version = LX_ABI_VERSION;
+    assert_eq!(attempt(&cfg), LxStatus::InvalidArgument);
+
+    // v2 尾部 jianpin_enabled 只接受 0 / 1。
+    let mut cfg = config(&dict, None, 9, 0);
+    cfg.jianpin_enabled = 2;
     assert_eq!(attempt(&cfg), LxStatus::InvalidArgument);
 
     // page_size 越界。

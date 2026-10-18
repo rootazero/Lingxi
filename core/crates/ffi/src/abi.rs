@@ -14,7 +14,17 @@
 //! - Track A 不含 Provider / AI / callbacks / `User` 来源字段。
 
 /// ABI 版本。每次调用严格校验 `version == LX_ABI_VERSION`（校验实现见后续任务）。
+///
+/// 该常量服务 `LxEvent` / `LxFrame` / `LxSliceRequest` / `LxViewRequest` 等固定布局类型；
+/// [`LxHostConfig`] 自 2026-10-18 起改用独立版本号 [`LX_HOST_CONFIG_VERSION`]，二者互不影响。
 pub const LX_ABI_VERSION: u32 = 1;
+
+/// 宿主配置版本（`LxHostConfig.version`）。
+///
+/// 与 [`LX_ABI_VERSION`] **独立**：`LxHostConfig` 是唯一带尾部可选字段的结构，v1（48 字节、
+/// 无 `jianpin_enabled`）继续用 `version == LX_ABI_VERSION` 读取；v2（56 字节，新增尾部
+/// `jianpin_enabled`）要求 `version == LX_HOST_CONFIG_VERSION`。不得用它改写其它类型的版本语义。
+pub const LX_HOST_CONFIG_VERSION: u32 = 2;
 
 // === 事件 tag 全表（`lx_event.kind`）===
 /// 空事件 / 占位。
@@ -248,17 +258,23 @@ pub struct LxFrame {
 
 /// 宿主创建配置。
 ///
-/// `size` 必须等于 `sizeof(LxHostConfig)`；`version` 必须等于 [`LX_ABI_VERSION`]。
-/// `dict_path` / `learn_dir` 为绝对路径、UTF-8、非 NUL 的 [`LxBytes`]；
+/// 版本化读取（2026-10-18 修订）：解码器先只读偏移 0 的 `size`，再按声明 `size` 分支：
+/// - `size == 48`（v1）：要求 `version == `[`LX_ABI_VERSION`]，结构在偏移 48 结束，
+///   `jianpin_enabled` 默认 1（旧宿主语义：简拼开）。
+/// - `size == 56`（v2，当前）：要求 `version == `[`LX_HOST_CONFIG_VERSION`]，读取偏移 48 的
+///   `jianpin_enabled`。
+///
+/// 其余 `size`、或 `size` / `version` 组合不匹配返回 `INVALID_ARGUMENT`；解码只按声明 `size`
+/// 读取，绝不读边界外内存。`dict_path` / `learn_dir` 为绝对路径、UTF-8、非 NUL 的 [`LxBytes`]；
 /// `learn_dir` 为空（`len == 0`）表示不启用 learner。Track A 不含 Provider / AI 字段。
 ///
-/// size = 48，align = 8。
+/// size = 56，align = 8。
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct LxHostConfig {
-    /// 偏移 0：`sizeof(LxHostConfig)`。
+    /// 偏移 0：`sizeof(LxHostConfig)`（56）。
     pub size: u32,
-    /// 偏移 4：`LX_ABI_VERSION`。
+    /// 偏移 4：[`LX_HOST_CONFIG_VERSION`]（v2）；v1 为 [`LX_ABI_VERSION`]。
     pub version: u32,
     /// 偏移 8：词典绝对路径。
     pub dict_path: LxBytes,
@@ -268,6 +284,8 @@ pub struct LxHostConfig {
     pub page_size: u32,
     /// 偏移 44：scheme，`0 = quanpin`、`1 = xiaohe`。
     pub scheme: u32,
+    /// 偏移 48：简拼开关，`0 = 关`、`1 = 开`（仅 v2）。v1 不读取该字段，按 1 处理。
+    pub jianpin_enabled: u32,
 }
 
 /// 候选切片查询请求（`lx_host_query_slice` 的只读输入）。

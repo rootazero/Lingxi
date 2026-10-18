@@ -19,7 +19,8 @@ use std::path::{Path, PathBuf};
 
 use engine::testkit::SAMPLE_TSV;
 use ffi::abi::{
-    LX_ABI_VERSION, LX_EV_CHAR, LX_EV_SPACE, LxBytes, LxEvent, LxFrame, LxHostConfig, LxStatus,
+    LX_ABI_VERSION, LX_EV_CHAR, LX_EV_SPACE, LX_HOST_CONFIG_VERSION, LxBytes, LxEvent, LxFrame,
+    LxHostConfig, LxStatus,
 };
 use ffi::host::{
     LxHost, lx_host_create, lx_host_destroy, lx_host_maintain, lx_host_persist, lx_host_process,
@@ -51,7 +52,7 @@ fn empty_bytes() -> LxBytes {
 fn config(dict: &Path, learn: Option<&Path>) -> LxHostConfig {
     LxHostConfig {
         size: size_of::<LxHostConfig>() as u32,
-        version: LX_ABI_VERSION,
+        version: LX_HOST_CONFIG_VERSION,
         dict_path: lx_bytes(dict.to_str().unwrap()),
         learn_dir: match learn {
             Some(dir) => lx_bytes(dir.to_str().unwrap()),
@@ -59,6 +60,7 @@ fn config(dict: &Path, learn: Option<&Path>) -> LxHostConfig {
         },
         page_size: 9,
         scheme: 0,
+        jianpin_enabled: 1,
     }
 }
 

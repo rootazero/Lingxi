@@ -31,8 +31,20 @@
 
 /**
  * ABI 版本。每次调用严格校验 `version == LX_ABI_VERSION`（校验实现见后续任务）。
+ *
+ * 该常量服务 `LxEvent` / `LxFrame` / `LxSliceRequest` / `LxViewRequest` 等固定布局类型；
+ * [`LxHostConfig`] 自 2026-10-18 起改用独立版本号 [`LX_HOST_CONFIG_VERSION`]，二者互不影响。
  */
 #define LX_ABI_VERSION 1
+
+/**
+ * 宿主配置版本（`LxHostConfig.version`）。
+ *
+ * 与 [`LX_ABI_VERSION`] **独立**：`LxHostConfig` 是唯一带尾部可选字段的结构，v1（48 字节、
+ * 无 `jianpin_enabled`）继续用 `version == LX_ABI_VERSION` 读取；v2（56 字节，新增尾部
+ * `jianpin_enabled`）要求 `version == LX_HOST_CONFIG_VERSION`。不得用它改写其它类型的版本语义。
+ */
+#define LX_HOST_CONFIG_VERSION 2
 
 /**
  * 空事件 / 占位。
@@ -276,19 +288,25 @@ typedef struct LxBytes {
 /**
  * 宿主创建配置。
  *
- * `size` 必须等于 `sizeof(LxHostConfig)`；`version` 必须等于 [`LX_ABI_VERSION`]。
- * `dict_path` / `learn_dir` 为绝对路径、UTF-8、非 NUL 的 [`LxBytes`]；
+ * 版本化读取（2026-10-18 修订）：解码器先只读偏移 0 的 `size`，再按声明 `size` 分支：
+ * - `size == 48`（v1）：要求 `version == `[`LX_ABI_VERSION`]，结构在偏移 48 结束，
+ *   `jianpin_enabled` 默认 1（旧宿主语义：简拼开）。
+ * - `size == 56`（v2，当前）：要求 `version == `[`LX_HOST_CONFIG_VERSION`]，读取偏移 48 的
+ *   `jianpin_enabled`。
+ *
+ * 其余 `size`、或 `size` / `version` 组合不匹配返回 `INVALID_ARGUMENT`；解码只按声明 `size`
+ * 读取，绝不读边界外内存。`dict_path` / `learn_dir` 为绝对路径、UTF-8、非 NUL 的 [`LxBytes`]；
  * `learn_dir` 为空（`len == 0`）表示不启用 learner。Track A 不含 Provider / AI 字段。
  *
- * size = 48，align = 8。
+ * size = 56，align = 8。
  */
 typedef struct LxHostConfig {
     /**
-     * 偏移 0：`sizeof(LxHostConfig)`。
+     * 偏移 0：`sizeof(LxHostConfig)`（56）。
      */
     uint32_t size;
     /**
-     * 偏移 4：`LX_ABI_VERSION`。
+     * 偏移 4：[`LX_HOST_CONFIG_VERSION`]（v2）；v1 为 [`LX_ABI_VERSION`]。
      */
     uint32_t version;
     /**
@@ -307,6 +325,10 @@ typedef struct LxHostConfig {
      * 偏移 44：scheme，`0 = quanpin`、`1 = xiaohe`。
      */
     uint32_t scheme;
+    /**
+     * 偏移 48：简拼开关，`0 = 关`、`1 = 开`（仅 v2）。v1 不读取该字段，按 1 处理。
+     */
+    uint32_t jianpin_enabled;
 } LxHostConfig;
 
 /**
@@ -676,6 +698,26 @@ LxStatus lx_host_query_slice(struct lx_host *host,
 LxStatus lx_host_set_view(struct lx_host *host,
                           const struct LxViewRequest *request,
                           const struct LxFrame **out_frame);
+
+/**
+ * 切换输入方案（settings UI Task 4）。成功时把新帧写入 `FrameStore`。
+ *
+ * `scheme` 编码：`0 = quanpin`、`1 = xiaohe`；其余值返回 [`LxStatus::InvalidArgument`]。
+ * 失败不改写 `FrameStore`，也不触碰 engine / 候选 / 帧存储。
+ *
+ * # Safety
+ * `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]。
+ */
+LxStatus lx_host_set_scheme(struct lx_host *host, uint32_t scheme);
+
+/**
+ * 切换简拼（settings UI Task 4）。`enabled` 只接受 `0` / `1`；其余值返回
+ * [`LxStatus::InvalidArgument`]。成功时把新帧写入 `FrameStore`。
+ *
+ * # Safety
+ * `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]。
+ */
+LxStatus lx_host_set_jianpin(struct lx_host *host, uint32_t enabled);
 
 /**
  * 落盘学习层。panic containment（Task 2e）：受控 panic 返回 [`LxStatus::Internal`]。

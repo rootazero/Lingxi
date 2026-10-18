@@ -61,7 +61,10 @@ mod tests {
 
     use super::*;
     use crate::abi::LxHostConfig;
-    use crate::abi::{LX_ABI_VERSION, LX_EV_CHAR, LX_EV_MOVE_SELECTION, LxBytes, LxEvent, LxFrame};
+    use crate::abi::{
+        LX_ABI_VERSION, LX_EV_CHAR, LX_EV_MOVE_SELECTION, LX_HOST_CONFIG_VERSION, LxBytes, LxEvent,
+        LxFrame,
+    };
     use crate::ai_host::wake;
     use crate::host::{LxHost, lx_host_create, lx_host_destroy, lx_host_process};
     use ai::{
@@ -81,7 +84,7 @@ mod tests {
     fn create(dict: &str) -> *mut LxHost {
         let config = LxHostConfig {
             size: u32::try_from(core::mem::size_of::<LxHostConfig>()).unwrap(),
-            version: LX_ABI_VERSION,
+            version: LX_HOST_CONFIG_VERSION,
             dict_path: bytes(dict),
             learn_dir: LxBytes {
                 ptr: core::ptr::null(),
@@ -90,6 +93,7 @@ mod tests {
             },
             page_size: 5,
             scheme: 0,
+            jianpin_enabled: 1,
         };
         let mut host = core::ptr::null_mut();
         assert_eq!(unsafe { lx_host_create(&config, &mut host) }, LxStatus::Ok);

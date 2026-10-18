@@ -62,6 +62,7 @@ exclude = [
 ]
 include = [
     "LX_ABI_VERSION",
+    "LX_HOST_CONFIG_VERSION",
     "LX_EV_NONE",
     "LX_EV_CHAR",
     "LX_EV_BACKSPACE",
@@ -111,6 +112,8 @@ include = [
     "lx_host_destroy",
     "lx_host_query_slice",
     "lx_host_set_view",
+    "lx_host_set_scheme",
+    "lx_host_set_jianpin",
 ]
 
 # Rust 侧 `LxHost` 在 C 侧取小写下划线名 `lx_host`（与函数命名空间一致）。

@@ -15,8 +15,8 @@ use std::time::Instant;
 
 use engine::testkit::SAMPLE_TSV;
 use ffi::abi::{
-    LX_ABI_VERSION, LX_EV_BACKSPACE, LX_EV_CHAR, LX_EV_MOVE_PAGE, LX_EV_RESET, LxBytes,
-    LxCandidate, LxEvent, LxFrame, LxHostConfig, LxStatus,
+    LX_ABI_VERSION, LX_EV_BACKSPACE, LX_EV_CHAR, LX_EV_MOVE_PAGE, LX_EV_RESET,
+    LX_HOST_CONFIG_VERSION, LxBytes, LxCandidate, LxEvent, LxFrame, LxHostConfig, LxStatus,
 };
 use ffi::host::{LxHost, lx_host_create, lx_host_destroy, lx_host_process};
 
@@ -122,7 +122,7 @@ impl Host {
     fn new(dict: &Path) -> Self {
         let config = LxHostConfig {
             size: size_of::<LxHostConfig>() as u32,
-            version: LX_ABI_VERSION,
+            version: LX_HOST_CONFIG_VERSION,
             dict_path: bytes(dict.to_str().unwrap()),
             learn_dir: LxBytes {
                 ptr: ptr::null(),
@@ -131,6 +131,7 @@ impl Host {
             },
             page_size: 1,
             scheme: 0,
+            jianpin_enabled: 1,
         };
         let mut out = ptr::null_mut();
         // SAFETY：config / path 活到调用结束；out 可写且句柄随后由 Drop 唯一释放。

@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 use engine::testkit::SAMPLE_TSV;
 use engine::{Base, Engine, EngineConfig, InputScheme, KeyEvent};
 use ffi::abi::{
-    LX_ABI_VERSION, LX_EV_CHAR, LX_EV_ESCAPE, LX_EV_MOVE_SELECTION, LX_EV_SELECT, LxBytes, LxEvent,
-    LxFrame, LxHostConfig, LxSliceRequest, LxSliceResult, LxStatus, LxViewRequest,
+    LX_ABI_VERSION, LX_EV_CHAR, LX_EV_ESCAPE, LX_EV_MOVE_SELECTION, LX_EV_SELECT,
+    LX_HOST_CONFIG_VERSION, LxBytes, LxEvent, LxFrame, LxHostConfig, LxSliceRequest, LxSliceResult,
+    LxStatus, LxViewRequest,
 };
 use ffi::host::{
     LxHost, lx_host_create, lx_host_destroy, lx_host_process, lx_host_query_slice, lx_host_set_view,
@@ -29,7 +30,7 @@ fn config(dict: &Path) -> LxHostConfig {
     let dict = dict.to_str().unwrap();
     LxHostConfig {
         size: size_of::<LxHostConfig>() as u32,
-        version: LX_ABI_VERSION,
+        version: LX_HOST_CONFIG_VERSION,
         dict_path: LxBytes {
             ptr: dict.as_ptr(),
             len: dict.len() as u32,
@@ -42,6 +43,7 @@ fn config(dict: &Path) -> LxHostConfig {
         },
         page_size: 9,
         scheme: 0,
+        jianpin_enabled: 1,
     }
 }
 

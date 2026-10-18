@@ -27,8 +27,8 @@ use engine::{Base, Candidate, Engine, EngineConfig, Error, Frame, InputScheme, K
 use learning::{FileLearner, LearnerConfig};
 
 use crate::abi::{
-    LX_ABI_VERSION, LxBytes, LxEvent, LxFrame, LxHostConfig, LxSliceRequest, LxSliceResult,
-    LxStatus, LxViewRequest,
+    LX_ABI_VERSION, LX_HOST_CONFIG_VERSION, LxBytes, LxEvent, LxFrame, LxHostConfig,
+    LxSliceRequest, LxSliceResult, LxStatus, LxViewRequest,
 };
 use crate::decode::{DecodedEvent, decode_event, decode_slice_request, decode_view_request};
 use crate::frame::FrameStore;
@@ -583,7 +583,39 @@ unsafe fn read_optional_path(bytes: LxBytes) -> Result<Option<PathBuf>, LxStatus
     Ok(Some(path.to_path_buf()))
 }
 
-/// 读取并校验 `lx_host_config`（`size` / `version` / `page_size`）。
+/// v1 `LxHostConfig` 视图（48 字节）：尾部没有 `jianpin_enabled`。
+///
+/// 只在 `size == 48` 时使用；**不得**把 48 字节的指针直接当 v2 读取尾部字段（会越界）。
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct LxHostConfigV1 {
+    size: u32,
+    version: u32,
+    dict_path: LxBytes,
+    learn_dir: LxBytes,
+    page_size: u32,
+    scheme: u32,
+}
+
+const V1_SIZE: u32 = core::mem::size_of::<LxHostConfigV1>() as u32;
+const V2_SIZE: u32 = core::mem::size_of::<LxHostConfig>() as u32;
+
+// 布局冻结：v1 = 48、v2 = 56（`jianpin_enabled` 在偏移 48）。
+const _: () = assert!(V1_SIZE == 48);
+const _: () = assert!(V2_SIZE == 56);
+
+/// 读取并校验 `lx_host_config`（`size` / `version` / `page_size` / `jianpin_enabled`）。
+///
+/// 版本化读取（settings UI Task 4，2026-10-18）：先只读偏移 0 的 `size`，再按**声明长度**
+/// 选择视图：
+/// - `size == 48` 读取 [`LxHostConfigV1`]（尾部没有 `jianpin_enabled`），要求
+///   `version == LX_ABI_VERSION`；`jianpin_enabled` 取旧宿主语义 1（简拼开）。
+/// - `size == 56` 读取公开 [`LxHostConfig`]，要求 `version == LX_HOST_CONFIG_VERSION`，
+///   并校验偏移 48 的 `jianpin_enabled` 只取 0 / 1。
+/// - 其余 `size`，或 `size` / `version` 不匹配 ⇒ `Err(InvalidArgument)`。
+///
+/// 任何路径都只按声明 `size` 读取，绝不读边界外内存；`size` 是调用方声明，本函数不据此
+/// 推断缓冲区真实长度（调用方仍须保证可读）。返回归一化的 v2 视图。
 ///
 /// # Safety
 /// `config` 非空时必须指向一个 `LxHostConfig`（至少 `size` 字段可读）。
@@ -593,13 +625,37 @@ unsafe fn read_config(config: *const LxHostConfig) -> Result<LxHostConfig, LxSta
     }
     // 先只读 declared size，避免从可能更短的缓冲区整块读取。
     let declared = unsafe { ptr::read_unaligned(config.cast::<u32>()) };
-    if declared != core::mem::size_of::<LxHostConfig>() as u32 {
-        return Err(LxStatus::InvalidArgument);
-    }
-    let cfg = unsafe { ptr::read_unaligned(config) };
-    if cfg.version != LX_ABI_VERSION {
-        return Err(LxStatus::InvalidArgument);
-    }
+    let cfg = match declared {
+        size if size == V1_SIZE => {
+            let version = unsafe { ptr::read_unaligned(config.cast::<u32>().add(1)) };
+            if version != LX_ABI_VERSION {
+                return Err(LxStatus::InvalidArgument);
+            }
+            let v1 = unsafe { ptr::read_unaligned(config.cast::<LxHostConfigV1>()) };
+            LxHostConfig {
+                size: v1.size,
+                version: v1.version,
+                dict_path: v1.dict_path,
+                learn_dir: v1.learn_dir,
+                page_size: v1.page_size,
+                scheme: v1.scheme,
+                // v1 没有尾部字段：旧宿主语义为简拼开。
+                jianpin_enabled: 1,
+            }
+        }
+        size if size == V2_SIZE => {
+            let version = unsafe { ptr::read_unaligned(config.cast::<u32>().add(1)) };
+            if version != LX_HOST_CONFIG_VERSION {
+                return Err(LxStatus::InvalidArgument);
+            }
+            let v2 = unsafe { ptr::read_unaligned(config) };
+            if v2.jianpin_enabled > 1 {
+                return Err(LxStatus::InvalidArgument);
+            }
+            v2
+        }
+        _ => return Err(LxStatus::InvalidArgument),
+    };
     if !(1..=64).contains(&cfg.page_size) {
         return Err(LxStatus::InvalidArgument);
     }
@@ -655,7 +711,10 @@ unsafe fn create_impl(config: *const LxHostConfig) -> Result<*mut LxHost, LxStat
         Err(Error::Io(_)) => return Err(LxStatus::NotFound),
         Err(_) => return Err(LxStatus::Internal),
     };
-    let mut engine = Engine::new(base, EngineConfig::new(scheme));
+    let mut engine_config = EngineConfig::new(scheme);
+    // settings UI Task 4：解码后的开关直接写入 EngineConfig，不在 `LxHostInner` 留镜像字段。
+    engine_config.jianpin_enabled = cfg.jianpin_enabled != 0;
+    let mut engine = Engine::new(base, engine_config);
     if let Some(dir) = learn_dir {
         engine = engine.with_learner(Box::new(FileLearner::open(&dir, LearnerConfig::default())));
     }
@@ -1009,6 +1068,106 @@ pub unsafe extern "C" fn lx_host_set_view(
     )
 }
 
+/// `set_scheme` 实现体：安装新输入方案并发布新帧。
+///
+/// 与 [`Engine::set_scheme`] 同语义：同行为方案是真 no-op（保留 composition / 候选 /
+/// generation，只把当前帧写入 FrameStore）；方案不同时清空未提交合成、保留 `last_commit` 与
+/// 学习状态，并复位展示层导航（window / highlight / 精确 view）。
+///
+/// 返回值只用于区分成功 / 失败；帧已写入 `FrameStore`，但本入口不写 `out_frame`（ABI 约定
+/// 为 `(host, scheme)` 两参，宿主在后续 `process` / `maintain` 取最新帧）。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；可为 null（参数错误）。
+unsafe fn set_scheme_impl(host: *mut LxHost, code: u32) -> Result<(), LxStatus> {
+    if host.is_null() {
+        return Err(LxStatus::InvalidArgument);
+    }
+    let scheme = scheme_from(code)?;
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    if inner.engine.config().scheme.same_behavior(&scheme) {
+        inner.publish()?;
+        return Ok(());
+    }
+    inner.invalidate_candidates();
+    inner.generation = inner.generation.wrapping_add(1);
+    let engine_frame = inner.engine.set_scheme(scheme);
+    inner.preedit.clone_from(&engine_frame.preedit);
+    inner.truncated = engine_frame.truncated;
+    inner.window_start = 0;
+    inner.highlight = 0;
+    inner.view_limit = 0;
+    inner.publish_frame(&engine_frame, inner.window_limit())?;
+    Ok(())
+}
+
+/// 切换输入方案（settings UI Task 4）。成功时把新帧写入 `FrameStore`。
+///
+/// `scheme` 编码：`0 = quanpin`、`1 = xiaohe`；其余值返回 [`LxStatus::InvalidArgument`]。
+/// 失败不改写 `FrameStore`，也不触碰 engine / 候选 / 帧存储。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_set_scheme(host: *mut LxHost, scheme: u32) -> LxStatus {
+    unsafe { clear_slice_borrow(host) };
+    unsafe { clear_ai_borrow(host) };
+    ffi_guard(
+        || match unsafe { set_scheme_impl(host, scheme) } {
+            Ok(()) => LxStatus::Ok,
+            Err(status) => status,
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// `set_jianpin` 实现体：切换简拼开关并把新帧写入 `FrameStore`。
+///
+/// 与 [`Engine::set_jianpin_enabled`] 同语义：值不变是真 no-op；值变化时清空未提交合成、
+/// 保留 `last_commit` 与学习状态，并复位展示层导航。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；可为 null（参数错误）。
+unsafe fn set_jianpin_impl(host: *mut LxHost, enabled: u32) -> Result<(), LxStatus> {
+    if host.is_null() || enabled > 1 {
+        return Err(LxStatus::InvalidArgument);
+    }
+    let enabled = enabled == 1;
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    if inner.engine.config().jianpin_enabled == enabled {
+        inner.publish()?;
+        return Ok(());
+    }
+    inner.invalidate_candidates();
+    inner.generation = inner.generation.wrapping_add(1);
+    let engine_frame = inner.engine.set_jianpin_enabled(enabled);
+    inner.preedit.clone_from(&engine_frame.preedit);
+    inner.truncated = engine_frame.truncated;
+    inner.window_start = 0;
+    inner.highlight = 0;
+    inner.view_limit = 0;
+    inner.publish_frame(&engine_frame, inner.window_limit())?;
+    Ok(())
+}
+
+/// 切换简拼（settings UI Task 4）。`enabled` 只接受 `0` / `1`；其余值返回
+/// [`LxStatus::InvalidArgument`]。成功时把新帧写入 `FrameStore`。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_set_jianpin(host: *mut LxHost, enabled: u32) -> LxStatus {
+    unsafe { clear_slice_borrow(host) };
+    unsafe { clear_ai_borrow(host) };
+    ffi_guard(
+        || match unsafe { set_jianpin_impl(host, enabled) } {
+            Ok(()) => LxStatus::Ok,
+            Err(status) => status,
+        },
+        LxStatus::Internal,
+    )
+}
+
 /// `persist` 实现体：落盘学习层。失败返回 [`LxStatus::Internal`]（内存表照旧、脏标记
 /// 保留，spec §8.3）。
 ///
@@ -1164,7 +1323,7 @@ mod tests {
     fn config(dict: &Path, learn: Option<&Path>) -> LxHostConfig {
         LxHostConfig {
             size: core::mem::size_of::<LxHostConfig>() as u32,
-            version: LX_ABI_VERSION,
+            version: LX_HOST_CONFIG_VERSION,
             dict_path: lx_bytes(dict.to_str().unwrap()),
             learn_dir: match learn {
                 Some(dir) => lx_bytes(dir.to_str().unwrap()),
@@ -1172,6 +1331,7 @@ mod tests {
             },
             page_size: 9,
             scheme: 0,
+            jianpin_enabled: 1,
         }
     }
 
@@ -1209,6 +1369,34 @@ mod tests {
             last = unsafe { process(host, &event(LX_EV_CHAR, u64::from(b))) };
         }
         last
+    }
+
+    /// 构造 v1（48 字节）config 视图；`dict` 的生命期必须覆盖创建调用。
+    fn config_v1(dict: &Path, scheme: u32) -> LxHostConfigV1 {
+        LxHostConfigV1 {
+            size: V1_SIZE,
+            version: LX_ABI_VERSION,
+            dict_path: lx_bytes(dict.to_str().unwrap()),
+            learn_dir: empty_bytes(),
+            page_size: 9,
+            scheme,
+        }
+    }
+
+    /// 用 v1 指针创建宿主：ABI 只按声明 `size` 读取，`*const LxHostConfigV1 → *const
+    /// LxHostConfig` 的 cast 不会诱导解码器读取偏移 48。
+    unsafe fn create_host_v1(cfg: &LxHostConfigV1) -> *mut LxHost {
+        let mut out: *mut LxHost = ptr::null_mut();
+        let ptr = (cfg as *const LxHostConfigV1).cast::<LxHostConfig>();
+        let status = unsafe { lx_host_create(ptr, &mut out) };
+        assert_eq!(status, LxStatus::Ok);
+        assert!(!out.is_null());
+        out
+    }
+
+    /// 测试专用：读取宿主内 engine 的配置副本。
+    unsafe fn engine_config(host: *mut LxHost) -> EngineConfig {
+        unsafe { (*host.cast::<LxHostInner>()).engine.config().clone() }
     }
 
     /// `create` 的 panic 被隔离：返回 INTERNAL 且不改写 `out_host`。
@@ -1756,6 +1944,216 @@ mod tests {
             "maintain 即使 Unchanged 也必须恰好推进一次 generation"
         );
 
+        unsafe { lx_host_destroy(host) };
+    }
+
+    // === settings UI Task 4：版本化 host config 与运行时开关 ===
+
+    /// v1（48 字节、`version == LX_ABI_VERSION`）继续可用：只读声明前缀，尾部按旧语义
+    /// 视为简拼开；创建出的引擎确实打开简拼。
+    #[test]
+    fn host_config_v1_default_jianpin_on() {
+        let (_dir, dict) = sample_dict();
+        let v1 = config_v1(&dict, 0);
+        let decoded =
+            unsafe { read_config((&v1 as *const LxHostConfigV1).cast::<LxHostConfig>()) }.unwrap();
+        assert_eq!(decoded.size, V1_SIZE);
+        assert_eq!(decoded.version, LX_ABI_VERSION);
+        assert_eq!(decoded.jianpin_enabled, 1);
+
+        let host = unsafe { create_host_v1(&v1) };
+        assert!(unsafe { engine_config(host) }.jianpin_enabled);
+        // 旧宿主语义可直接命中简拼：`nh` → 你好。
+        let frame = unsafe { feed(host, "nh") };
+        assert!(
+            unsafe { published_texts(frame) }
+                .iter()
+                .any(|text| text == "你好"),
+            "v1 配置必须保留简拼默认开"
+        );
+        unsafe { lx_host_destroy(host) };
+    }
+
+    /// v2（56 字节、`version == LX_HOST_CONFIG_VERSION`）读取偏移 48 的 `jianpin_enabled`，
+    /// 并直接写入 `EngineConfig`（宿主不保存第二份状态）。
+    #[test]
+    fn host_config_v2_tail_field() {
+        let (_dir, dict) = sample_dict();
+        let mut cfg = config(&dict, None);
+        cfg.jianpin_enabled = 0;
+        let decoded = unsafe { read_config(&cfg) }.unwrap();
+        assert_eq!(decoded.size, V2_SIZE);
+        assert_eq!(decoded.version, LX_HOST_CONFIG_VERSION);
+        assert_eq!(decoded.jianpin_enabled, 0);
+
+        let host = unsafe { create_host(&cfg) };
+        assert!(!unsafe { engine_config(host) }.jianpin_enabled);
+        let frame = unsafe { feed(host, "nh") };
+        assert!(
+            !unsafe { published_texts(frame) }
+                .iter()
+                .any(|text| text == "你好"),
+            "v2 关闭简拼后 `nh` 不得命中简拼词"
+        );
+        unsafe { lx_host_destroy(host) };
+    }
+
+    /// 未知 / 过短 `size`、`size` 与 `version` 交叉不匹配、尾部字段非 0/1 全部拒绝；
+    /// 拒绝发生在读取尾部之前。
+    #[test]
+    fn host_config_size_or_version_mismatch_rejected() {
+        let (_dir, dict) = sample_dict();
+
+        for size in [0u32, 4, 40, 47, 55, 64] {
+            let mut cfg = config(&dict, None);
+            cfg.size = size;
+            assert_eq!(
+                unsafe { read_config(&cfg) }.unwrap_err(),
+                LxStatus::InvalidArgument,
+                "size {size} 必须拒绝"
+            );
+        }
+
+        // v2 size（56）配 v1 version（1）。
+        let mut v1_version = config(&dict, None);
+        v1_version.version = LX_ABI_VERSION;
+        assert_eq!(
+            unsafe { read_config(&v1_version) }.unwrap_err(),
+            LxStatus::InvalidArgument
+        );
+
+        // v1 size（48）配 v2 version（2）。
+        let v1 = LxHostConfigV1 {
+            version: LX_HOST_CONFIG_VERSION,
+            ..config_v1(&dict, 0)
+        };
+        assert_eq!(
+            unsafe { read_config((&v1 as *const LxHostConfigV1).cast::<LxHostConfig>()) }
+                .unwrap_err(),
+            LxStatus::InvalidArgument
+        );
+
+        // 空指针。
+        assert_eq!(
+            unsafe { read_config(ptr::null()) }.unwrap_err(),
+            LxStatus::InvalidArgument
+        );
+
+        // v2 尾部字段只接受 0 / 1。
+        let mut bad_tail = config(&dict, None);
+        bad_tail.jianpin_enabled = 2;
+        assert_eq!(
+            unsafe { read_config(&bad_tail) }.unwrap_err(),
+            LxStatus::InvalidArgument
+        );
+    }
+
+    /// v1 声明 48 字节时绝不读取偏移 48：用恰好 48 字节的缓冲区（无尾部槽位）解码，
+    /// 只验证结果，不触碰缓冲区外内存（越界读属 UB，无法在安全测试里断言）。
+    #[test]
+    fn host_config_v1_declared_size_48_has_no_tail_slot() {
+        let mut raw = [0u32; 12];
+        raw[0] = V1_SIZE;
+        raw[1] = LX_ABI_VERSION;
+        raw[10] = 9; // page_size（偏移 40），过 read_config 的范围校验。
+        let decoded = unsafe { read_config(raw.as_ptr().cast::<LxHostConfig>()) }.unwrap();
+        assert_eq!(decoded.size, 48);
+        assert_eq!(decoded.version, LX_ABI_VERSION);
+        assert_eq!(decoded.jianpin_enabled, 1);
+    }
+
+    /// `lx_host_set_scheme`：同方案真 no-op；切换后走小鹤 edges；非法编码 / null 句柄
+    /// 返回 `InvalidArgument` 且不改状态。
+    #[test]
+    fn set_scheme_ffi_roundtrip() {
+        let (_dir, dict) = sample_dict();
+        let host = unsafe { create_host(&config(&dict, None)) };
+        assert_eq!(
+            unsafe { engine_config(host) }.scheme.canonical_name(),
+            Some("quanpin")
+        );
+
+        // 同方案：成功但不推进 generation。
+        let generation = unsafe { (*host.cast::<LxHostInner>()).generation };
+        assert_eq!(unsafe { lx_host_set_scheme(host, 0) }, LxStatus::Ok);
+        assert_eq!(
+            unsafe { (*host.cast::<LxHostInner>()).generation },
+            generation
+        );
+
+        assert_eq!(unsafe { lx_host_set_scheme(host, 1) }, LxStatus::Ok);
+        assert_eq!(
+            unsafe { engine_config(host) }.scheme.canonical_name(),
+            Some("xiaohe")
+        );
+        // 小鹤 `hc` → hao；全拼串 `hc` 无候选。
+        let frame = unsafe { feed(host, "hc") };
+        let texts = unsafe { published_texts(frame) };
+        assert!(
+            texts.iter().any(|text| text == "好"),
+            "切换小鹤后 `hc` 应命中「好」：{texts:?}"
+        );
+
+        assert_eq!(
+            unsafe { lx_host_set_scheme(host, 2) },
+            LxStatus::InvalidArgument
+        );
+        assert_eq!(
+            unsafe { lx_host_set_scheme(ptr::null_mut(), 1) },
+            LxStatus::InvalidArgument
+        );
+        assert_eq!(
+            unsafe { engine_config(host) }.scheme.canonical_name(),
+            Some("xiaohe"),
+            "失败调用不得改变已安装方案"
+        );
+        unsafe { lx_host_destroy(host) };
+    }
+
+    /// `lx_host_set_jianpin`：0/1 成功并实际影响 Abbrev 边；值不变为 no-op；其余值、
+    /// null 句柄返回 `InvalidArgument` 且不改状态。
+    #[test]
+    fn set_jianpin_ffi_roundtrip() {
+        let (_dir, dict) = sample_dict();
+        let host = unsafe { create_host(&config(&dict, None)) };
+        assert!(unsafe { engine_config(host) }.jianpin_enabled);
+
+        assert_eq!(unsafe { lx_host_set_jianpin(host, 0) }, LxStatus::Ok);
+        assert!(!unsafe { engine_config(host) }.jianpin_enabled);
+        let frame = unsafe { feed(host, "nh") };
+        assert!(
+            !unsafe { published_texts(frame) }
+                .iter()
+                .any(|text| text == "你好"),
+            "关闭简拼后 `nh` 不得命中「你好」"
+        );
+
+        // 值不变的 no-op 仍成功。
+        assert_eq!(unsafe { lx_host_set_jianpin(host, 0) }, LxStatus::Ok);
+        assert_eq!(unsafe { lx_host_set_jianpin(host, 1) }, LxStatus::Ok);
+        assert!(unsafe { engine_config(host) }.jianpin_enabled);
+        let frame = unsafe { feed(host, "nh") };
+        assert!(
+            unsafe { published_texts(frame) }
+                .iter()
+                .any(|text| text == "你好"),
+            "重新开启简拼后 `nh` 应命中「你好」"
+        );
+
+        assert_eq!(
+            unsafe { lx_host_set_jianpin(ptr::null_mut(), 0) },
+            LxStatus::InvalidArgument
+        );
+        let generation = unsafe { (*host.cast::<LxHostInner>()).generation };
+        assert_eq!(
+            unsafe { lx_host_set_jianpin(host, 2) },
+            LxStatus::InvalidArgument
+        );
+        assert_eq!(
+            unsafe { (*host.cast::<LxHostInner>()).generation },
+            generation
+        );
+        assert!(unsafe { engine_config(host) }.jianpin_enabled);
         unsafe { lx_host_destroy(host) };
     }
 }

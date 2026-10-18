@@ -88,7 +88,7 @@ fn lx_frame_layout() {
 
 #[test]
 fn lx_host_config_layout() {
-    assert_eq!(size_of::<LxHostConfig>(), 48);
+    assert_eq!(size_of::<LxHostConfig>(), 56);
     assert_eq!(align_of::<LxHostConfig>(), 8);
     assert_eq!(offset_of!(LxHostConfig, size), 0);
     assert_eq!(offset_of!(LxHostConfig, version), 4);
@@ -96,11 +96,14 @@ fn lx_host_config_layout() {
     assert_eq!(offset_of!(LxHostConfig, learn_dir), 24);
     assert_eq!(offset_of!(LxHostConfig, page_size), 40);
     assert_eq!(offset_of!(LxHostConfig, scheme), 44);
+    assert_eq!(offset_of!(LxHostConfig, jianpin_enabled), 48);
 }
 
 #[test]
 fn abi_version_and_event_tags() {
     assert_eq!(LX_ABI_VERSION, 1);
+    // host config 版本与 `LX_ABI_VERSION` 独立演进。
+    assert_eq!(LX_HOST_CONFIG_VERSION, 2);
     assert_eq!(LX_EV_NONE, 0);
     assert_eq!(LX_EV_CHAR, 1);
     assert_eq!(LX_EV_BACKSPACE, 2);

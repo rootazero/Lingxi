@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::*;
 mod versioned;
-use crate::abi::{LX_ABI_VERSION, LxBytes, LxHostConfig};
+use crate::abi::{LX_HOST_CONFIG_VERSION, LxBytes, LxHostConfig};
 use crate::ai_abi::{LxAiEvent, LxAiIdentity, lx_host_select_candidate_v2};
 use crate::host::{LxHost, lx_host_create, lx_host_destroy};
 use ai::{KeyboardCorrectionProposal, KeyboardEditV2};
@@ -21,11 +21,12 @@ pub(super) fn setup() -> (*mut LxHost, LearnLog) {
     std::fs::write(&path, CORRECTION_TSV).unwrap();
     let cfg = LxHostConfig {
         size: size_of::<LxHostConfig>() as u32,
-        version: LX_ABI_VERSION,
+        version: LX_HOST_CONFIG_VERSION,
         dict_path: bytes(path.to_str().unwrap()),
         learn_dir: bytes(""),
         page_size: 9,
         scheme: 0,
+        jianpin_enabled: 1,
     };
     let mut host = core::ptr::null_mut();
     assert_eq!(unsafe { lx_host_create(&cfg, &mut host) }, LxStatus::Ok);

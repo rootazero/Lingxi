@@ -24,11 +24,11 @@ pub use abi::{
     LX_CAND_KIND_SENTENCE, LX_CAND_KIND_WORD, LX_CAND_SOURCE_OWNED, LX_CAND_SOURCE_STATIC,
     LX_ERROR_FLAG_RECOVERABLE, LX_ERROR_FLAG_USER_VISIBLE, LX_EV_BACKSPACE, LX_EV_CHAR,
     LX_EV_ENTER, LX_EV_ESCAPE, LX_EV_MOVE_PAGE, LX_EV_MOVE_SELECTION, LX_EV_NONE, LX_EV_RESET,
-    LX_EV_SELECT, LX_EV_SPACE, LX_PREEDIT_KIND_COMMITTED, LX_PREEDIT_KIND_PENDING,
-    LX_PREEDIT_KIND_RAW, LX_STAGE_ABI, LX_STAGE_CONFIG, LX_STAGE_DICT, LX_STAGE_EVENT,
-    LX_STAGE_FRAME, LX_STAGE_LEARN, LX_STAGE_MAINTAIN, LX_STAGE_NONE, LX_STAGE_PERSIST, LxBytes,
-    LxCandidate, LxEvent, LxFrame, LxHostConfig, LxPreedit, LxSliceRequest, LxSliceResult,
-    LxStatus, LxViewRequest,
+    LX_EV_SELECT, LX_EV_SPACE, LX_HOST_CONFIG_VERSION, LX_PREEDIT_KIND_COMMITTED,
+    LX_PREEDIT_KIND_PENDING, LX_PREEDIT_KIND_RAW, LX_STAGE_ABI, LX_STAGE_CONFIG, LX_STAGE_DICT,
+    LX_STAGE_EVENT, LX_STAGE_FRAME, LX_STAGE_LEARN, LX_STAGE_MAINTAIN, LX_STAGE_NONE,
+    LX_STAGE_PERSIST, LxBytes, LxCandidate, LxEvent, LxFrame, LxHostConfig, LxPreedit,
+    LxSliceRequest, LxSliceResult, LxStatus, LxViewRequest,
 };
 pub use ai_abi::{
     lx_host_ai_deliver, lx_host_ai_process, lx_host_ai_snapshot, lx_host_select_candidate_v2,
@@ -36,6 +36,6 @@ pub use ai_abi::{
 pub use decode::{DecodedEvent, FfiError, decode_event, decode_slice_request, decode_view_request};
 pub use host::{
     LxHost, lx_host_create, lx_host_destroy, lx_host_maintain, lx_host_persist, lx_host_process,
-    lx_host_query_slice, lx_host_set_view,
+    lx_host_query_slice, lx_host_set_jianpin, lx_host_set_scheme, lx_host_set_view,
 };
 pub use slice::SliceStore;

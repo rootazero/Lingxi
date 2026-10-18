@@ -10,7 +10,7 @@ use core::ptr;
 use std::path::{Path, PathBuf};
 
 use engine::testkit::SAMPLE_TSV;
-use ffi::abi::{LX_ABI_VERSION, LxBytes, LxHostConfig, LxStatus};
+use ffi::abi::{LX_HOST_CONFIG_VERSION, LxBytes, LxHostConfig, LxStatus};
 use ffi::ai_abi::{LxAiBatch, LxAiEffect, LxAiEvent, LxAiIdentity, LxAiResult};
 use ffi::host::{LxHost, lx_host_create};
 
@@ -47,11 +47,12 @@ pub fn config(dict: &Path) -> LxHostConfig {
     let dict = dict.to_str().unwrap();
     LxHostConfig {
         size: size_of::<LxHostConfig>() as u32,
-        version: LX_ABI_VERSION,
+        version: LX_HOST_CONFIG_VERSION,
         dict_path: lx_bytes(dict),
         learn_dir: empty_bytes(),
         page_size: 5,
         scheme: 0,
+        jianpin_enabled: 1,
     }
 }
 

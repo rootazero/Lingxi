@@ -183,15 +183,24 @@ public struct SystemKeychainService: KeychainService {
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccount as String: account
         ]
+        let data = Data(value.utf8)
 
-        // 先删除旧的同名项，再写入，保持与既有实现相同的覆盖语义。
-        SecItemDelete(query as CFDictionary)
-
-        var attributes = query
-        attributes[kSecValueData as String] = Data(value.utf8)
-        let status = SecItemAdd(attributes as CFDictionary, nil)
-        guard status == errSecSuccess else {
-            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        // 先原地更新：`SecItemUpdate` 失败时旧凭据保持不变。
+        // 绝不能 delete-then-add——`SecItemAdd` 失败（锁定、权限、磁盘）会永久销毁可用凭据。
+        let updateStatus = SecItemUpdate(query as CFDictionary,
+                                         [kSecValueData as String: data] as CFDictionary)
+        switch updateStatus {
+        case errSecSuccess:
+            return
+        case errSecItemNotFound:
+            var attributes = query
+            attributes[kSecValueData as String] = data
+            let addStatus = SecItemAdd(attributes as CFDictionary, nil)
+            guard addStatus == errSecSuccess else {
+                throw NSError(domain: NSOSStatusErrorDomain, code: Int(addStatus))
+            }
+        default:
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(updateStatus))
         }
     }
 
@@ -249,9 +258,25 @@ public final class LingxiConfigurationStore: @unchecked Sendable {
         }
         
         let data = try Data(contentsOf: fileURL)
-        let config = try JSONDecoder().decode(LingxiConfiguration.self, from: data)
-        migrateLegacyAPIKeyIfNeeded(rawData: data, config: config)
-        return config
+
+        // 迁移判定只看原始 JSON，不依赖完整 decode：即使其它字段损坏，也不能把明文 Key 永远留在文件里。
+        let rawObject = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let legacyKey = rawObject?["cloudApiKey"] as? String
+
+        do {
+            let config = try JSONDecoder().decode(LingxiConfiguration.self, from: data)
+            if let legacyKey {
+                migrateLegacyAPIKeyLocked(legacyKey: legacyKey, decodedConfig: config)
+            }
+            return config
+        } catch {
+            // decode 失败：仍尽力把 Key 搬进 Keychain，并从原始 JSON 中删掉明文字段后原子写回；
+            // 其余字段（哪怕非法）原样保留，便于人工修复。Keychain 写失败则原 JSON 一字不改。
+            if let legacyKey, let rawObject {
+                scrubLegacyAPIKeyLocked(legacyKey: legacyKey, rawObject: rawObject)
+            }
+            throw error
+        }
     }
     
     /// 保存配置
@@ -314,16 +339,39 @@ public final class LingxiConfigurationStore: @unchecked Sendable {
 
     /// 旧 JSON 曾把 API Key 写在 `cloudApiKey`：一次性搬到 Keychain，再把该字段从文件里移除。
     /// Keychain 写入失败时保留原文件，下次加载重试，避免秘密丢失。
-    private func migrateLegacyAPIKeyIfNeeded(rawData: Data, config: LingxiConfiguration) {
-        guard let object = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any],
-              let legacyKey = object["cloudApiKey"] as? String else { return }
+    private func migrateLegacyAPIKeyLocked(legacyKey: String, decodedConfig: LingxiConfiguration) {
         do {
-            if !legacyKey.isEmpty, keychain.read(account: apiKeyAccount) == nil {
-                try saveApiKeyLocked(legacyKey)
-            }
-            try saveLocked(config)
+            try installLegacyAPIKeyLocked(legacyKey)
         } catch {
             // 保留旧文件，下一次 load 重试；不因迁移失败而让配置不可加载。
+            return
         }
+        // 只有 decode 成功（拿到完整 config）才写正常配置；写失败同样留到下次重试。
+        try? saveLocked(decodedConfig)
+    }
+
+    /// 把旧明文 Key 写进 Keychain；写入失败向上抛，由调用方决定是否保留原 JSON。
+    /// 已有更新的 Keychain 凭据时不覆盖（旧明文不能复活成当前凭据）。
+    private func installLegacyAPIKeyLocked(_ legacyKey: String) throws {
+        guard !legacyKey.isEmpty else { return }
+        guard keychain.read(account: apiKeyAccount) == nil else { return }
+        try saveApiKeyLocked(legacyKey)
+    }
+
+    /// decode 失败路径的兜底：Keychain 成功后才从原始 JSON 删除明文字段并原子写回。
+    private func scrubLegacyAPIKeyLocked(legacyKey: String, rawObject: [String: Any]) {
+        do {
+            try installLegacyAPIKeyLocked(legacyKey)
+        } catch {
+            // Keychain 写失败：保留原 JSON（含 secret），绝不先删后失败导致秘密永久丢失。
+            return
+        }
+        var scrubbed = rawObject
+        scrubbed.removeValue(forKey: "cloudApiKey")
+        guard let data = try? JSONSerialization.data(
+            withJSONObject: scrubbed,
+            options: [.prettyPrinted, .sortedKeys]
+        ) else { return }
+        try? data.write(to: fileURL, options: .atomic)
     }
 }

@@ -117,11 +117,36 @@ final class L2SettingsStoreTests: XCTestCase {
         XCTAssertEqual(loaded, .defaults, "损坏 JSON 必须回退默认值，不抛错")
     }
 
-    func testUnknownProviderModeFallsBackToDefaults() throws {
+    func testUnknownProviderModeFallsBackToLocalAndKeepsOtherFields() throws {
         let store = makeStore()
-        try writeJSON(["l2ProviderMode": 7])
+        try writeJSON([
+            "l2ProviderMode": 7,
+            "aiEnabled": true,
+            "continuationEnabled": true,
+            "correctionTailSlots": 2
+        ])
         let loaded = store.load()
-        XCTAssertEqual(loaded, .defaults, "未知 provider_mode 必须回退默认值")
+        // 未知 mode 只回落 mode（安全侧：不回到 cloud），同文件其它合法字段必须保留，
+        // 以免用户下一次保存时把默认值写回、覆盖真实设置。
+        XCTAssertEqual(loaded.mode, .local)
+        XCTAssertEqual(loaded.aiEnabled, true)
+        XCTAssertEqual(loaded.continuationEnabled, true)
+        XCTAssertEqual(loaded.tailSlots, 2)
+        XCTAssertEqual(loaded.schemaVersion, L2Settings.currentSchemaVersion)
+    }
+
+    func testInvalidTailSlotsFallsBackToSafeOne() throws {
+        let store = makeStore()
+        try writeJSON([
+            "l2ProviderMode": 1,
+            "aiEnabled": true,
+            "continuationEnabled": false,
+            "correctionTailSlots": 5
+        ])
+        let loaded = store.load()
+        XCTAssertEqual(loaded.tailSlots, 1, "非法 tailSlots 必须用安全值 1")
+        XCTAssertEqual(loaded.mode, .cloud)
+        XCTAssertEqual(loaded.aiEnabled, true)
     }
 
     func testUnknownSchemaVersionIsIgnored() throws {

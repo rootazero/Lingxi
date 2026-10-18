@@ -364,15 +364,32 @@ final class CandidatePanelLayoutTests: XCTestCase {
 final class CandidatePanelControllerLifecycleTests: XCTestCase {
     private var suiteName: String!
     private var defaults: UserDefaults!
+    private var configDirectory: URL!
+    private var configStore: LingxiConfigurationStore!
 
-    override func setUp() {
-        super.setUp()
+    override func setUpWithError() throws {
+        try super.setUpWithError()
         suiteName = "CandidatePanelControllerLifecycleTests.\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suiteName)
+        // Task 5：`CandidateLayoutPreferences` 会读 config.json（并可能迁移拼音行），
+        // 必须注入临时文件 + 内存 Keychain，绝不碰 `.shared` 生产 config / 生产 Keychain。
+        configDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CandidatePanelControllerLifecycleTests.\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: configDirectory, withIntermediateDirectories: true)
+        configStore = LingxiConfigurationStore(
+            fileURL: configDirectory.appendingPathComponent("config.json"),
+            apiKeyAccount: "test.lingxi.\(UUID().uuidString)",
+            keychain: InMemoryTestKeychain()
+        )
     }
 
     override func tearDown() {
         defaults.removePersistentDomain(forName: suiteName)
+        configStore = nil
+        if let configDirectory {
+            try? FileManager.default.removeItem(at: configDirectory)
+        }
+        configDirectory = nil
         defaults = nil
         suiteName = nil
         super.tearDown()
@@ -473,7 +490,7 @@ final class CandidatePanelControllerLifecycleTests: XCTestCase {
     func testCompositionBoundaryRereadsPreferencesButNotWithinComposition() {
         defaults.set(CandidateOrientation.horizontal.rawValue, forKey: CandidateLayoutPreferences.orientationKey)
         defaults.set(420.0, forKey: CandidateLayoutPreferences.horizontalWidthKey)
-        let controller = CandidatePanelController(readPreferences: { CandidateLayoutPreferences(defaults: self.defaults) })
+        let controller = CandidatePanelController(readPreferences: { CandidateLayoutPreferences(defaults: self.defaults, configStore: self.configStore) })
         XCTAssertEqual(controller.layoutPreferences.orientation, .horizontal)
 
         // 组合开始：读取当前配置。
@@ -497,7 +514,7 @@ final class CandidatePanelControllerLifecycleTests: XCTestCase {
     /// `hide` 之后的下一次 `show` 重读。
     func testShowRereadsPreferencesOnlyAtNewComposition() {
         defaults.set(CandidateOrientation.horizontal.rawValue, forKey: CandidateLayoutPreferences.orientationKey)
-        let controller = CandidatePanelController(readPreferences: { CandidateLayoutPreferences(defaults: self.defaults) })
+        let controller = CandidatePanelController(readPreferences: { CandidateLayoutPreferences(defaults: self.defaults, configStore: self.configStore) })
         let rect = NSRect(x: 0, y: 0, width: 0, height: 20)
 
         controller.show(frame: Self.frame(), cursorRect: rect, targetScreen: nil)

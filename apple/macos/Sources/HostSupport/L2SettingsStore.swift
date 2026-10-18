@@ -96,19 +96,26 @@ public final class L2SettingsStore: @unchecked Sendable {
     public func load(defaults: UserDefaults = .standard) -> L2Settings {
         do {
             let config = try configStore.load()
-            
-            // 从 config.json 转换为 L2Settings
-            guard let mode = try? L2ProviderMode(wireValue: config.l2ProviderMode) else {
-                logger.error("Invalid L2ProviderMode: \(config.l2ProviderMode) — using defaults")
-                return .defaults
+
+            // 逐字段回落：单个 mode 非法不得丢掉同文件里合法的 aiEnabled / continuation / tailSlots。
+            let mode: L2ProviderMode
+            if let stored = try? L2ProviderMode(wireValue: config.l2ProviderMode) {
+                mode = stored
+            } else {
+                logger.error("Invalid L2ProviderMode: \(config.l2ProviderMode) — falling back to .local")
+                mode = .local
             }
-            
+            // tailSlots 非法时用安全值 1，而不是把整份设置退回默认值。
+            let tailSlots = (config.correctionTailSlots == 1 || config.correctionTailSlots == 2)
+                ? config.correctionTailSlots
+                : 1
+
             return L2Settings(
                 schemaVersion: L2Settings.currentSchemaVersion,
                 aiEnabled: config.aiEnabled,
                 mode: mode,
                 continuationEnabled: config.continuationEnabled,
-                tailSlots: config.correctionTailSlots
+                tailSlots: tailSlots
             )
         } catch {
             logger.error("Failed to load config: \(error.localizedDescription) — using defaults")

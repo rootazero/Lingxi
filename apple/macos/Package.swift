@@ -123,7 +123,7 @@ let package = Package(
             exclude: ["Info.plist", "Localization"]
         ),
 
-        .testTarget(name: "CloudAITests", dependencies: ["CloudAI"]),
+        .testTarget(name: "CloudAITests", dependencies: ["CloudAI", "HostSupport"]),
 
         // Track B/C（Task 5 一次性注册；后四个 target 在 Task 5 只含 bootstrap smoke）。
         .testTarget(

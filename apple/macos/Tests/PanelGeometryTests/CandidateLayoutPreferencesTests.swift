@@ -302,7 +302,8 @@ final class CandidateLayoutPreferencesTests: XCTestCase {
 }
 
 /// 内存 Keychain 替身：不落系统 Keychain，随用例销毁。
-private final class InMemoryTestKeychain: KeychainService, @unchecked Sendable {
+/// 同 target（PanelGeometryTests）内的其它文件可直接复用以保证隔离。
+final class InMemoryTestKeychain: KeychainService, @unchecked Sendable {
     private let lock = NSLock()
     private var values: [String: String] = [:]
 

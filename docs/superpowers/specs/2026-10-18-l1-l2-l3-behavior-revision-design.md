@@ -1030,6 +1030,7 @@ ai_response_speed: "fast" | "balanced" | "deep"  // 默认 fast
 | `docs/superpowers/plans/2026-10-12-macos-track-bc-ai.md` | 旧 Track B/C 重排、独立 Continuation 和手动 L3 步骤不得执行 | 不冲突的任务组织和边界记录 |
 | `docs/superpowers/plans/2026-10-14-fm-continuation-diagnostics.md` | 旧独立 Continuation 诊断路径不得作为当前 UI 契约 | provider 可观测性和失败分类经验 |
 | `docs/superpowers/plans/2026-10-14-fm-continuation-quality.md` | 旧独立 Continuation/重排步骤不得执行 | 输出清洁、质量指标和失败回退经验 |
+| `docs/superpowers/plans/2026-10-17-cloud-l2-direct-byok.md` | 旧 L2 重排/续写步骤不得执行；BYOK scope 按本文重新核验 | 不冲突的 Keychain、fieldScope 和 save-before-publish 约束 |
 | `docs/superpowers/plans/2026-09-23-core-phase-3-5.md` | 旧计划中与 AI 重排/候选补全相关的步骤不得作为当前行为依据 | 本地拼音可信度、词库、性能和测试原则中不冲突的部分 |
 | `docs/decisions/2026-10-12-macos-track-bc-t4-scope-exception.md` | 旧 Track B/C 候选/Continuation 语义由本文覆盖 | 文件拆分、ABI 稳定性和测试范围裁决中不冲突的部分 |
 

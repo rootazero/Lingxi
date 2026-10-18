@@ -25,7 +25,7 @@ L2 预测能力暂时由云端 AI 提供，直到本地 AI Provider 达到产品
 - `Local`：本地 Apple Foundation Models 或其他经批准的本地 Provider；
 - 设置变化经 `ConfigChanged` 进入 Rust Scheduler，并递增配置 revision，使旧请求和旧结果失效。
 
-这里的“默认云端”是产品默认 Provider 选择，不等于绕过隐私门禁自动上传。安全输入、缺少授权或凭据、PII 脱敏失败、endpoint 不在白名单、断网和其他策略拒绝时，Cloud 请求不得发出；失败只回退 L1，不自动切换 Local。只有用户在设置中选择 Local 才切换本地 Provider。
+旧版本曾把“默认云端”作为产品默认 Provider 选择；当前默认按 1018 spec §15 fail-closed 为 Local，`l2_enabled` 缺失为 false，用户显式开启 L2 后才可选择 Cloud。安全输入、缺少授权或凭据、PII 脱敏失败、endpoint 不在白名单、断网和其他策略拒绝时，Cloud 请求不得发出；失败只回退 L1，不自动切换 Local。
 
 ## 不变的架构约束
 

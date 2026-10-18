@@ -195,6 +195,6 @@ Lingxi/            唯一 Git 仓库；当前整体私有，未来整体公开
 | `docs/data/` | `base.lx` 构建配方与构建报告 |
 | `docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md` | **当前唯一行为事实源**（已批准）：L1/L2/L3 行为修订、L2 尾槽与联想区、句界 L3 自动纠正、设置迁移与旧规范失效清单（§16） |
 | `docs/superpowers/specs/2026-10-15-cloud-l2-correction-candidates-design.md` | 〔2026-10-18 部分失效〕Cloud L2、即时 L1、受控纠错候选、星光、选择学习与五模块依赖；其中 rank/reorder、高置信抢首与独立 Continuation 被 1018 spec 覆盖；保留当前 key 证据、本地读音核验、Engine 受控身份、失败回 L1、脱敏与安全 gate；配套 plan 整体失效不得执行 |
-| `docs/decisions/2026-10-15-track-b-cloud-l2.md` | L2 默认 Cloud、设置切换与失败只退 L1 的已确认决定 |
+| `docs/decisions/2026-10-15-track-b-cloud-l2.md` | 〔2026-10-18 部分失效〕历史决定曾把 Cloud 写为默认；当前 provider 缺失/未知/读取失败取 Local，`l2_enabled` 缺失取 false，用户显式开启后才可选 Local/BYOK/Cloud；重排/续写语义由本文覆盖，仅保留设置切换、失败只退 L1 和隐私门禁 |
 | `docs/decisions/2026-10-15-track-b-correction-candidate.md` | 〔2026-10-18 部分失效〕键入纠错边界、异步显示、星光与选择后学习；「完整候选重排」「高置信抢首」「独立 Continuation」被 1018 spec 覆盖，仅保留候选证明/失效/测试事实 |
 | `screenshot/` | iPhone / iPad 原生键盘参考截图 |

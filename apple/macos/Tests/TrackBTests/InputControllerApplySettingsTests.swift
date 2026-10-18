@@ -1,0 +1,251 @@
+// InputControllerApplySettingsTests.swift
+//
+// Task 8：输入方案 / 简拼的单一应用入口。
+// 覆盖：协议名 → FFI 编码、未知方案拒绝、save-before-publish 顺序、
+// FFI setter 失败时 gate 保持关闭且运行镜像不伪造切换、revision 溢出先于落盘拒绝。
+//
+// 硬约束：不写生产 config / Keychain；全部使用 ConfigTestSupport 的临时 store。
+
+import AIHostBridge
+import AppKit
+@testable import CandidatePanelController
+import Foundation
+import HostSupport
+@testable import InputController
+import InputMethodKit
+import RustHostBridge
+import XCTest
+
+@MainActor
+final class InputControllerApplySettingsTests: XCTestCase {
+
+    // MARK: - Mapping
+
+    func testSchemeCodeMappingAndUnknownRejection() {
+        XCTAssertEqual(InputController.schemeCode(for: "quanpin"), HostConfig.schemeQuanpin)
+        XCTAssertEqual(InputController.schemeCode(for: "xiaohe"), HostConfig.schemeXiaohe)
+        XCTAssertNil(InputController.schemeCode(for: "ziranma"))
+        XCTAssertNil(InputController.schemeCode(for: "unknown"))
+
+        XCTAssertThrowsError(try InputController.schemeCodeThrowing(for: "ziranma")) { error in
+            XCTAssertEqual(error as? CloudSettingsApplyError, .invalidConfiguration)
+        }
+        XCTAssertEqual(try InputController.schemeCodeThrowing(for: "xiaohe"), HostConfig.schemeXiaohe)
+    }
+
+    // MARK: - Save before publish
+
+    func testApplySettingsSavesBeforeCallingBridgeSetters() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-apply-settings")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        var initial = try store.load()
+        initial.inputScheme = "quanpin"
+        initial.jianpinEnabled = true
+        try store.save(initial)
+
+        let backend = ApplySettingsBackend()
+        backend.store = store
+        let (controller, _) = makeController(store: store, backend: backend)
+
+        try controller.applySettings(scheme: "xiaohe", jianpin: false)
+
+        // 1) 先落盘：第一个 setter 被调用时，磁盘上已经是新值。
+        let observed = try XCTUnwrap(backend.observedAtFirstSetter)
+        XCTAssertEqual(observed.inputScheme, "xiaohe")
+        XCTAssertEqual(observed.jianpinEnabled, false)
+
+        // 2) 下发顺序：scheme 再 jianpin，值为映射后的编码。
+        XCTAssertEqual(backend.calls, [.scheme(HostConfig.schemeXiaohe), .jianpin(false)])
+
+        // 3) 运行镜像同步更新。
+        XCTAssertEqual(controller.config.inputScheme, "xiaohe")
+        XCTAssertEqual(controller.config.jianpinEnabled, false)
+    }
+
+    // MARK: - Failure gates
+
+    func testBridgeSetterFailureKeepsGateClosedAndDoesNotPublishRuntimeMirror() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-apply-settings-failure")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        var initial = try store.load()
+        initial.inputScheme = "quanpin"
+        initial.jianpinEnabled = true
+        try store.save(initial)
+
+        let backend = ApplySettingsBackend()
+        backend.failOnScheme = true
+        let (controller, coordinator) = makeController(store: store, backend: backend)
+
+        // 先放一个可信策略，证明失败路径确实把 gate 关掉了（而不是本来就没开）。
+        coordinator.updateDirectPolicy(openPolicy())
+        XCTAssertNotNil(coordinator.directPolicy)
+
+        let revisionBefore = controller.l2ConfigRevision
+        XCTAssertThrowsError(try controller.applySettings(scheme: "xiaohe", jianpin: false)) { error in
+            XCTAssertEqual(error as? BridgeError, BridgeError(
+                status: BridgeStatus.internalError, stage: BridgeStage.abi, detail: "setScheme failed"))
+        }
+
+        // gate 关闭；失败后不刷新镜像，也不推进 revision。
+        XCTAssertNil(coordinator.directPolicy, "FFI 失败后 gate 必须保持关闭")
+        XCTAssertEqual(controller.l2ConfigRevision, revisionBefore)
+        XCTAssertEqual(controller.config.inputScheme, "quanpin", "运行镜像不得伪称已切换")
+        XCTAssertEqual(controller.config.jianpinEnabled, true)
+
+        // 落盘已发生且不回滚（下次宿主激活生效），这是显式记录的非原子行为。
+        let reloaded = try store.load()
+        XCTAssertEqual(reloaded.inputScheme, "xiaohe")
+        XCTAssertEqual(reloaded.jianpinEnabled, false)
+    }
+
+    func testRevisionOverflowIsRejectedBeforeSaving() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-apply-settings-overflow")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        var initial = try store.load()
+        initial.inputScheme = "quanpin"
+        initial.jianpinEnabled = true
+        try store.save(initial)
+
+        let backend = ApplySettingsBackend()
+        let (controller, coordinator) = makeController(store: store, backend: backend)
+        coordinator.updateDirectPolicy(openPolicy())
+        controller.l2ConfigRevision = .max
+
+        XCTAssertThrowsError(try controller.applySettings(scheme: "xiaohe", jianpin: false)) { error in
+            XCTAssertEqual(error as? CloudSettingsApplyError, .revisionOverflow)
+        }
+
+        // 溢出在 closeDirectL2 / save / FFI 之前拒绝：gate 仍开、磁盘未写、setter 未调。
+        XCTAssertNotNil(coordinator.directPolicy)
+        XCTAssertTrue(backend.calls.isEmpty)
+        let reloaded = try store.load()
+        XCTAssertEqual(reloaded.inputScheme, "quanpin")
+        XCTAssertEqual(reloaded.jianpinEnabled, true)
+    }
+
+    // MARK: - Harness
+
+    private func makeController(
+        store: LingxiConfigurationStore,
+        backend: ApplySettingsBackend
+    ) -> (InputController, TrackBCoordinator) {
+        let bridge = RustHostBridge(
+            config: HostConfig(dictPath: "/unused", learnDir: "", pageSize: 45,
+                               scheme: HostConfig.schemeQuanpin),
+            queue: HostExecutionContext.shared.queue,
+            backend: backend
+        )
+        let controller = InputController(
+            bridge: bridge,
+            panel: CandidatePanelController(),
+            client: ApplySettingsClient(),
+            configStore: store
+        )
+        let coordinator = TrackBCoordinator(
+            bridge: RecordingBridgeForL2(), handleEpoch: 1,
+            provider: RecordingProvider().port,
+            timers: ManualTimers(), clock: { 1 }
+        )
+        coordinator.activate(session: 1, activation: 1, client: 1, config: .disabled, secure: false)
+        controller.attachTrackBCoordinatorForTests(coordinator)
+        return (controller, coordinator)
+    }
+
+    private func openPolicy() -> TrackBDirectPolicy {
+        TrackBDirectPolicy(
+            targetConfigured: true, secureInputActive: false, aiEnabled: true, mode: .cloud,
+            consentRevision: 1, origin: "https://api.wokey.ai", fieldScope: "test", consentGranted: true,
+            configuration: nil
+        )
+    }
+}
+
+// MARK: - Backend
+
+private final class ApplySettingsBackend: HostBackend {
+    enum Call: Equatable {
+        case scheme(UInt32)
+        case jianpin(Bool)
+    }
+
+    var calls: [Call] = []
+    var failOnScheme = false
+    var failOnJianpin = false
+    /// 第一个 setter 被调用时读取的配置快照；用于证明「先落盘、后下发」。
+    var store: LingxiConfigurationStore?
+    private(set) var observedAtFirstSetter: LingxiConfiguration?
+
+    private func observe() {
+        guard observedAtFirstSetter == nil, let store else { return }
+        observedAtFirstSetter = try? store.load()
+    }
+
+    func setScheme(_ scheme: UInt32) throws -> FrameSnapshot {
+        observe()
+        if failOnScheme {
+            throw BridgeError(status: BridgeStatus.internalError, stage: BridgeStage.abi,
+                              detail: "setScheme failed")
+        }
+        calls.append(.scheme(scheme))
+        return frame()
+    }
+
+    func setJianpin(_ enabled: Bool) throws -> FrameSnapshot {
+        observe()
+        if failOnJianpin {
+            throw BridgeError(status: BridgeStatus.internalError, stage: BridgeStage.abi,
+                              detail: "setJianpin failed")
+        }
+        calls.append(.jianpin(enabled))
+        return frame()
+    }
+
+    func frame() -> FrameSnapshot {
+        FrameSnapshot(generation: 1, sessionId: 1, preedit: [], candidates: [],
+                      windowStart: 0, highlight: 0, commit: nil, hasMore: false,
+                      truncated: false, persistHint: 0, error: nil)
+    }
+
+    func process(_ event: SemanticEvent) throws -> FrameSnapshot { frame() }
+    func persist() throws {}
+    func maintain(nowMs: UInt64) throws -> FrameSnapshot { frame() }
+    func querySlice(expectedGeneration: UInt64, start: UInt32,
+                    limit: UInt32) throws -> CandidateSliceSnapshot {
+        throw BridgeError(status: BridgeStatus.staleResult, stage: BridgeStage.abi, detail: "no slice")
+    }
+    func setView(expectedGeneration: UInt64, start: UInt32, highlight: UInt32) throws -> FrameSnapshot {
+        frame()
+    }
+    func setLearningEnabled(_ enabled: Bool) {}
+    func destroy() {}
+}
+
+// MARK: - Client
+
+private final class ApplySettingsClient: NSObject, IMKTextInput {
+    func insertText(_ string: Any!, replacementRange: NSRange) {}
+    func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {}
+    func selectedRange() -> NSRange { NSRange(location: 0, length: 0) }
+    func markedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
+    func attributedSubstring(from range: NSRange) -> NSAttributedString! { NSAttributedString(string: "") }
+    func length() -> Int { 0 }
+    func characterIndex(for point: NSPoint, tracking mappingMode: IMKLocationToOffsetMappingMode,
+                        inMarkedRange: UnsafeMutablePointer<ObjCBool>!) -> Int { NSNotFound }
+    func attributes(forCharacterIndex index: Int, lineHeightRectangle lineRect: NSRectPointer!) -> [AnyHashable: Any]! {
+        lineRect?.pointee = NSRect(x: 0, y: 0, width: 1, height: 1)
+        return [:]
+    }
+    func validAttributesForMarkedText() -> [Any]! { [] }
+    func overrideKeyboard(withKeyboardNamed keyboardUniqueName: String!) {}
+    func selectMode(_ modeIdentifier: String!) {}
+    func supportsUnicode() -> Bool { true }
+    func bundleIdentifier() -> String! { "com.lingxi.test.apply-settings" }
+    func windowLevel() -> CGWindowLevel { 0 }
+    func supportsProperty(_ property: TSMDocumentPropertyTag) -> Bool { false }
+    func uniqueClientIdentifierString() -> String! { "apply-settings-test" }
+    func string(from range: NSRange, actualRange: NSRangePointer!) -> String! { "" }
+    func firstRect(forCharacterRange aRange: NSRange, actualRange: NSRangePointer!) -> NSRect { .zero }
+}

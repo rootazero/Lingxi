@@ -41,8 +41,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var pageViews: [PreferencesCategory: NSView] = [:]
     /// 侧栏选中状态（纯值模型，测试可独立驱动）。
     private var sidebarSelection = PreferencesSidebarSelection()
-    /// 输入方案目录行（按目录项索引，`readStoredValue()` 时刷新只读展示）。
-    private var schemeRowLabels: [SchemeCatalogItem: NSTextField] = [:]
+    /// 输入方案 / 简拼控件（Task 8）；自然码不进入可选列表。
+    private let schemePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let jianpinCheckbox = NSButton(checkboxWithTitle: "启用简拼（声母缩写）", target: nil, action: nil)
+    private let applyInputSettingsButton = NSButton(title: "应用输入设置", target: nil, action: nil)
+    private let inputSettingsStatusLabel = NSTextField(labelWithString: "")
 
     /// 原始激活策略，用于窗口关闭时恢复
     private var originalActivationPolicy: NSApplication.ActivationPolicy = .accessory
@@ -161,6 +164,23 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         saveL2Button.action = #selector(saveL2(_:))
         saveL2Button.bezelStyle = .rounded
 
+        // 输入方案 / 简拼：只列已实现方案；自然码不可选。
+        schemePopup.removeAllItems()
+        for item in SchemeCatalogItem.allCases where item.isSelectable {
+            schemePopup.addItem(withTitle: item.displayName)
+            schemePopup.lastItem?.representedObject = item.id
+        }
+        schemePopup.setAccessibilityIdentifier("Preferences.scheme")
+        jianpinCheckbox.setAccessibilityIdentifier("Preferences.scheme.jianpin")
+        applyInputSettingsButton.setAccessibilityIdentifier("Preferences.scheme.apply")
+        applyInputSettingsButton.target = self
+        applyInputSettingsButton.action = #selector(applyInputSettings(_:))
+        applyInputSettingsButton.bezelStyle = .rounded
+        inputSettingsStatusLabel.setAccessibilityIdentifier("Preferences.scheme.status")
+        inputSettingsStatusLabel.textColor = .secondaryLabelColor
+        inputSettingsStatusLabel.lineBreakMode = .byWordWrapping
+        inputSettingsStatusLabel.maximumNumberOfLines = 3
+
         // 隐私与授权页：说明必须显式包含目的主机、fieldScope 与第三方账户关联风险（spec §10）。
         let privacyTitle = NSTextField(labelWithString: "云端 L2 直连授权")
         privacyTitle.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
@@ -198,7 +218,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         pinyinStack.alignment = .leading
         pinyinStack.spacing = 8
 
-        let schemeStack = makeSchemeCatalogStack()
+        let schemeStack = makeInputSettingsStack()
 
         // Cloud 页：endpoint / model / key 与「AI 响应速度」共用同一个保存入口
         // saveCloudSettings(_:)，避免控件与其持久化按钮分处两页造成“改了不生效”。
@@ -331,48 +351,89 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         PreferencesCategory.allCases.firstIndex(of: category) ?? 0
     }
 
-    // MARK: - Scheme catalog
+    // MARK: - Input scheme / jianpin
 
-    /// 输入方案目录（Task 7 只读展示）。切换接线留给 Task 8，本页不写配置、不下发。
-    private func makeSchemeCatalogStack() -> NSStackView {
+    /// 输入方案与简拼（Task 8）：真实可编辑控件；自然码只能出现在说明文字中。
+    private func makeInputSettingsStack() -> NSStackView {
         let title = NSTextField(labelWithString: "输入方案")
         title.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
 
-        var rows: [NSView] = []
-        for item in SchemeCatalogItem.allCases {
-            let label = NSTextField(labelWithString: "")
-            label.setAccessibilityIdentifier("Preferences.scheme.\(item.id)")
-            schemeRowLabels[item] = label
-            rows.append(label)
-        }
-        let hint = NSTextField(labelWithString: "方案切换将在后续版本接线；自然码尚未实现，灰显且不会下发。")
+        let schemeRow = Self.formRow(label: "方案", field: schemePopup)
+        let hint = NSTextField(labelWithString: "自然码双拼尚未实现，暂不可选。")
         hint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         hint.textColor = .secondaryLabelColor
-        hint.lineBreakMode = .byWordWrapping
-        hint.maximumNumberOfLines = 2
 
-        var views: [NSView] = [title]
-        views.append(contentsOf: rows)
-        views.append(hint)
-        let stack = NSStackView(views: views)
+        let stack = NSStackView(views: [
+            title,
+            schemeRow,
+            jianpinCheckbox,
+            hint,
+            applyInputSettingsButton,
+            inputSettingsStatusLabel
+        ])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
-        updateSchemeCatalog()
         return stack
     }
 
-    /// 刷新目录行的选中标记与灰显状态；占位项永不可选。
-    private func updateSchemeCatalog() {
-        let configuredScheme = (try? configStore.load())?.inputScheme ?? "quanpin"
-        for item in SchemeCatalogItem.allCases {
-            guard let label = schemeRowLabels[item] else { continue }
-            let isCurrent = item.id == configuredScheme
-            let marker = isCurrent ? "●" : "○"
-            let suffix = item.isPlaceholder ? "（即将支持）" : ""
-            label.stringValue = "\(marker) \(item.displayName)\(suffix)"
-            label.textColor = item.isPlaceholder || !isCurrent ? .secondaryLabelColor : .labelColor
-            label.toolTip = item.isPlaceholder ? "自然码双拼尚未实现，当前不可选择。" : nil
+    /// 从 `config.json` 回填输入方案 / 简拼控件；未知历史值回落到全拼显示，但不改写配置。
+    private func refreshInputSettingsControls() {
+        let config = (try? configStore.load()) ?? .default
+        let selectable = SchemeCatalogItem.allCases.filter(\.isSelectable)
+        let index = selectable.firstIndex { $0.id == config.inputScheme } ?? 0
+        schemePopup.selectItem(at: index)
+        jianpinCheckbox.state = config.jianpinEnabled ? .on : .off
+    }
+
+    private func selectedInputScheme() -> String {
+        schemePopup.selectedItem?.representedObject as? String
+            ?? SchemeCatalogItem.quanpin.id
+    }
+
+    /// 唯一的应用入口：有活动控制器时交由其 `applySettings`（落盘 + FFI + gate）；
+    /// 无活动控制器时只落盘这两个非敏感字段，下次宿主激活生效，不触碰 FFI。
+    @objc private func applyInputSettings(_ sender: NSButton) {
+        let scheme = selectedInputScheme()
+        let jianpin = jianpinCheckbox.state == .on
+
+        guard let controller = InputController.active else {
+            do {
+                var config = try configStore.load()
+                config.inputScheme = scheme
+                config.jianpinEnabled = jianpin
+                try configStore.save(config)
+                refreshInputSettingsControls()
+                showInputSettingsStatus("已保存，下次宿主激活生效。", isError: false)
+            } catch {
+                showInputSettingsStatus("保存失败：\(error.localizedDescription)", isError: true)
+            }
+            return
+        }
+
+        do {
+            try controller.applySettings(scheme: scheme, jianpin: jianpin)
+            refreshInputSettingsControls()
+            showInputSettingsStatus("输入设置已应用。", isError: false)
+        } catch let error as CloudSettingsApplyError {
+            showInputSettingsStatus(Self.inputSettingsErrorMessage(error), isError: true)
+        } catch {
+            showInputSettingsStatus("应用失败：\(error.localizedDescription)", isError: true)
+        }
+    }
+
+    private func showInputSettingsStatus(_ message: String, isError: Bool) {
+        inputSettingsStatusLabel.stringValue = message
+        inputSettingsStatusLabel.textColor = isError ? .systemRed : .secondaryLabelColor
+    }
+
+    static func inputSettingsErrorMessage(_ error: CloudSettingsApplyError) -> String {
+        switch error {
+        case .invalidConfiguration: return "应用失败：未知输入方案。"
+        case .revisionOverflow: return "应用失败：配置版本已耗尽，请重启输入法。"
+        case .preferencesWriteFailed: return "保存失败：偏好未写入。"
+        case .unsupportedEndpoint, .missingAPIKey:
+            return "应用失败：设置无效（\(error)）。"
         }
     }
 
@@ -525,7 +586,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         responseSpeedHint.stringValue = Self.responseSpeedHint(for: settings)
         apiKeyField.stringValue = ""
         pinyinCheckbox.state = CandidateLayoutPreferences(configStore: configStore).showPinyinInPanel ? .on : .off
-        updateSchemeCatalog()
+        refreshInputSettingsControls()
         // L2：回填
         let store = activeStore()
         let loaded = store.load()

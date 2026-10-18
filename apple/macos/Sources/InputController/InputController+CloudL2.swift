@@ -3,6 +3,7 @@ import AIProvider
 import CloudAI
 import Foundation
 import HostSupport
+import RustHostBridge
 
 // MARK: - 云端 L2 Direct 生产接线（Task 3，plan 2026-10-17-cloud-l2-direct）
 //
@@ -141,6 +142,69 @@ extension InputController {
     @MainActor
     func closeDirectL2() {
         trackB?.updateDirectPolicy(nil)
+    }
+
+    // MARK: - 输入方案 / 简拼（Task 8）
+
+    /// 输入方案协议名 → FFI 数字编码；未知方案返回 `nil`，不静默回落全拼。
+    public static func schemeCode(for scheme: String) -> UInt32? {
+        switch scheme {
+        case "quanpin": return HostConfig.schemeQuanpin
+        case "xiaohe": return HostConfig.schemeXiaohe
+        default: return nil
+        }
+    }
+
+    /// 写路径的唯一方案解码入口：未知方案抛 `.invalidConfiguration`。
+    public static func schemeCodeThrowing(for scheme: String) throws -> UInt32 {
+        guard let code = schemeCode(for: scheme) else {
+            throw CloudSettingsApplyError.invalidConfiguration
+        }
+        return code
+    }
+
+    /// 输入方案 / 简拼的唯一应用入口（仅由用户点「应用」调用）。
+    ///
+    /// 顺序：校验方案与 revision 溢出 → 关闭 Direct gate → 写 `config.json` →
+    /// 下发 FFI setter → 全部成功后才推进运行配置/revision 并刷新 gate 镜像。
+    /// 写入或 setter 任一失败即抛错，gate 保持关闭；已落盘的配置不回滚（下次宿主激活生效），
+    /// 也不伪造运行时已切换。`bridge == nil` 时只落盘，不重建 Host/词库。
+    @MainActor
+    public func applySettings(scheme: String, jianpin: Bool) throws {
+        let schemeCode = try Self.schemeCodeThrowing(for: scheme)
+        let (configRevision, configOverflow) = l2ConfigRevision.addingReportingOverflow(1)
+        let (capabilityRevision, capabilityOverflow) = l2CapabilityRevision.addingReportingOverflow(1)
+        guard !configOverflow, !capabilityOverflow else {
+            throw CloudSettingsApplyError.revisionOverflow
+        }
+
+        closeDirectL2()
+        var updated = try configStore.load()
+        updated.inputScheme = scheme
+        updated.jianpinEnabled = jianpin
+        try configStore.save(updated)
+
+        if let bridge {
+            // setter 发布的帧（清空未提交合成）不在此渲染：prefs 前台时没有可保证的
+            // 活动 client；若强行 apply 会写另一会话的文档。下一次按键会取新帧。
+            _ = try bridge.setScheme(schemeCode)
+            _ = try bridge.setJianpin(jianpin)
+        }
+
+        config = updated
+        l2ConfigRevision = configRevision
+        l2CapabilityRevision = capabilityRevision
+        if let coordinator = trackB {
+            let snapshot = Self.makeL2ConfigV2(
+                settings: l2SettingsStoreInternal.load(),
+                consent: currentL2Consent,
+                configRevision: configRevision,
+                capabilityRevision: capabilityRevision
+            )
+            currentL2Config = snapshot
+            coordinator.updateL2Config(snapshot, now_ms: coordinator.clock())
+        }
+        refreshDirectL2Policy()
     }
 
     /// 测试入口：替换 Cloud 设置持久化（内存 Keychain/偏好）。

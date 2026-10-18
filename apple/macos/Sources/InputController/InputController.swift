@@ -51,10 +51,10 @@ public final class InputController: IMKInputController {
     
     // MARK: - 输入模式状态
     
-    /// 配置管理器
-    private let configStore = LingxiConfigurationStore.shared
-    /// 当前加载的配置
-    private var config: LingxiConfiguration = .default
+    /// 非敏感配置（`config.json`）的唯一读取/写入入口；测试可注入临时 store。
+    let configStore: LingxiConfigurationStore
+    /// 当前加载的配置（运行镜像；`applySettings` 成功后同步）。
+    var config: LingxiConfiguration = .default
     
     /// 当前输入模式（中文/英文）
     private var inputMode: InputMode = .chinese
@@ -86,6 +86,19 @@ public final class InputController: IMKInputController {
         }
     }
     
+    /// 首次创建 `RustHostBridge` 前解析输入设置。
+    ///
+    /// 读 `config.json`（失败用默认，不阻断宿主启动）；只有已实现方案才映射到 FFI 编码，
+    /// 未知历史值回落到全拼——写路径（`applySettings`）仍对未知方案抛错，不回退。
+    /// 本函数只读配置，不读 Keychain。
+    static func initialHostConfig(store: LingxiConfigurationStore) -> HostConfig {
+        let stored = (try? store.load()) ?? .default
+        return HostConfig.installedBundle(
+            scheme: schemeCode(for: stored.inputScheme) ?? HostConfig.schemeQuanpin,
+            jianpinEnabled: stored.jianpinEnabled
+        )
+    }
+
     /// 加载配置（启动时调用）
     private func loadConfiguration() {
         do {
@@ -181,12 +194,13 @@ public final class InputController: IMKInputController {
         self.continuationPanel = MainActor.assumeIsolated { ContinuationPanelController() }
         // Task 6：L2 用户偏好持久化器。`l2SettingsStore` 公开属性供 UI / 测试覆盖。
         self.l2SettingsStoreInternal = L2SettingsStore()
+        self.configStore = .shared
 
         // 创建失败**不得**吞掉：保留结构化错误，稍后向用户显示「词库不可用」。
         var bridge: RustHostBridge?
         var bridgeError: BridgeError?
         do {
-            bridge = try RustHostBridge(config: HostConfig.installedBundle())
+            bridge = try RustHostBridge(config: Self.initialHostConfig(store: configStore))
         } catch let error as BridgeError {
             bridgeError = error
         } catch {
@@ -210,13 +224,15 @@ public final class InputController: IMKInputController {
     }
 
     /// 内部注入入口：测试保留真实控制器、面板与门禁，仅替换平台引擎/提供方。
-    init(bridge: RustHostBridge, panel: CandidatePanelController, client: any IMKTextInput) {
+    init(bridge: RustHostBridge, panel: CandidatePanelController, client: any IMKTextInput,
+         configStore: LingxiConfigurationStore = .shared) {
         self.panel = panel
         self.bridge = bridge
         self.bridgeError = nil
         self.navigation = CandidateNavigationCoordinator(bridge: bridge)
         self.continuationPanel = MainActor.assumeIsolated { ContinuationPanelController() }
         self.l2SettingsStoreInternal = L2SettingsStore()
+        self.configStore = configStore
         super.init(server: nil, delegate: nil, client: nil)
         hostContext.sync {
             session = ClientSession(client: client, sessionId: 1)

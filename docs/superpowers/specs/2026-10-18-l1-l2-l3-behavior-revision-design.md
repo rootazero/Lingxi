@@ -1020,8 +1020,7 @@ ai_response_speed: "fast" | "balanced" | "deep"  // 默认 fast
 | `docs/superpowers/specs/2026-10-14-fm-continuation-quality-design.md` | 独立 Continuation/续写质量路径不再作为候选区行为依据；其结果必须按本文 Association 上方区域、Tab 原子提交和无上下文不发送规则重审 | Provider 输出清洁、质量指标和失败回退经验中与本文一致的部分 |
 | `docs/superpowers/specs/2026-09-23-direction-revision-design.md` | 其中与旧 AI 方向、重排、独立续写或手动 L3 触发有关的产品决策整体由本文覆盖 | 与本文不冲突的产品边界、隐私和输入法职责记录 |
 | `docs/superpowers/plans/2026-10-15-cloud-l2-correction-candidates.md` | **整体标记为历史旧计划，不得执行**：其中的 rank/reorder、独立 Continuation 和旧纠错候选步骤由本文替换 | 仅保留任务拆解格式经验，不保留任何实现顺序或接口事实 |
-| `docs/superpowers/specs/2026-10-17-rust-cloud-l2-design.md`（文件存在） | **整体标记失效，不得实施**：其中把网络、Provider、worker/thread、tokio/reqwest、缓存或 API key 放进 Rust 的架构违反根宪法和本文职责边界；其 L2 rank/continuation 类型也不再是本产品契约 | 仅可把其中与 Provider 输出有界性、错误分类或迁移风险相容的观察作为历史背景，不能作为架构依据 |
-
+| `docs/superpowers/specs/2026-10-17-rust-cloud-l2-design.md` | **整体标记失效，不得实施**：其中把网络、Provider、worker/thread、tokio/reqwest、缓存或 API key 放进 Rust 的架构违反根宪法和本文职责边界；其 L2 rank/continuation 类型也不再是本产品契约 | 仅可把其中与 Provider 输出有界性、错误分类或迁移风险相容的观察作为历史背景，不能作为架构依据 |
 | `Lingxi_Architecture_Notes.md` | 三层/三轨中的 L2 重排、独立 Continuation、L3 仅显式触发语义由本文覆盖 | Rust/Swift 边界、隐私和输入法职责中不冲突的部分 |
 | `docs/decisions/2026-10-12-macos-track-bc-design-approval.md` | 旧 Track B/C 批准中的本地重排、独立 Continuation、手动 Track C 行为由本文覆盖 | 历史批准记录及不冲突的权限、事务和 Scheduler 边界 |
 | `docs/decisions/2026-10-14-track-b-integrity-hardening.md` | 旧候选排序和独立生成式续写语义由本文覆盖 | latest-wins、失败回退、资源上限和安全审计事实 |
@@ -1031,7 +1030,8 @@ ai_response_speed: "fast" | "balanced" | "deep"  // 默认 fast
 | `docs/superpowers/plans/2026-10-12-macos-track-bc-ai.md` | 旧 Track B/C 重排、独立 Continuation 和手动 L3 步骤不得执行 | 不冲突的任务组织和边界记录 |
 | `docs/superpowers/plans/2026-10-14-fm-continuation-diagnostics.md` | 旧独立 Continuation 诊断路径不得作为当前 UI 契约 | provider 可观测性和失败分类经验 |
 | `docs/superpowers/plans/2026-10-14-fm-continuation-quality.md` | 旧独立 Continuation/重排步骤不得执行 | 输出清洁、质量指标和失败回退经验 |
-| `docs/superpowers/plans/2026-10-17-cloud-l2-direct-byok.md` | 旧 L2 重排/续写步骤不得执行；BYOK scope 按本文重新核验 | 不冲突的 Keychain、fieldScope 和 save-before-publish 约束 |
+| `docs/superpowers/plans/2026-09-23-core-phase-3-5.md` | 旧计划中与 AI 重排/候选补全相关的步骤不得作为当前行为依据 | 本地拼音可信度、词库、性能和测试原则中不冲突的部分 |
+| `docs/decisions/2026-10-12-macos-track-bc-t4-scope-exception.md` | 旧 Track B/C 候选/Continuation 语义由本文覆盖 | 文件拆分、ABI 稳定性和测试范围裁决中不冲突的部分 |
 
 同步时必须保留旧文档的历史身份和修订记录，不得把“标记失效”改写成旧文档从未存在。任何实施计划若与本文冲突，必须先修订并重新批准本文或明确的后续 spec。
 

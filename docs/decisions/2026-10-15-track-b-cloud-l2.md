@@ -3,7 +3,7 @@
 > **〔2026-10-18 覆盖声明（Task 0 文档同步）〕** 权威文本：`docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md`（已批准，下称「1018 spec」），清单见其 §16。
 >
 > - **已覆盖 / 失效**：「对 L1 已生成的完整、合法候选做重排」「生成独立的 Continuation」「`CorrectionCandidate` 加入候选快照」这三项 L2 产品语义，由 1018 spec §6 的尾槽候选 + 独立联想区取代；L2 不得再改变 L1 顺序。
-> - **继续有效**：云端 Provider 暂为默认、L1 先显示且 L2 不阻塞、失败/超时/断网/隐私门禁拒绝/结果过期即丢弃并回退 L1 的调度与退化背景。
+> - **继续有效**：用户显式开启 L2 后选择云端 Provider 的能力、L1 先显示且 L2 不阻塞、失败/超时/断网/隐私门禁拒绝/结果过期即丢弃并回退 L1 的调度与退化背景；新配置缺失/未知 provider 和 `l2_enabled` 缺失按 1018 spec §15 fail-closed 为 Local/false。
 > - 本文历史身份与修订记录保留；上述被覆盖条款仅作历史背景。
 
 ## 决定
@@ -21,7 +21,7 @@ L2 预测能力暂时由云端 AI 提供，直到本地 AI Provider 达到产品
 
 本地 AI 与云端 AI 统一为 L2 Provider 模式，由用户在设置中切换：
 
-- `Cloud`：当前暂时默认模式；由 Swift 持有 URLSession、Keychain、网络与云端配置；
+- `Cloud`：用户显式选择后的云端模式；由 Swift 持有 URLSession、Keychain、网络与云端配置；新配置缺失/未知 provider 按 1018 spec §15 fail-closed 为 Local；
 - `Local`：本地 Apple Foundation Models 或其他经批准的本地 Provider；
 - 设置变化经 `ConfigChanged` 进入 Rust Scheduler，并递增配置 revision，使旧请求和旧结果失效。
 

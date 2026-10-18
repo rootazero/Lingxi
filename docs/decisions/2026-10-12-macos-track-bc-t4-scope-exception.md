@@ -1,5 +1,8 @@
 # 2026-10-12 Track B/C Task 4 范围例外（Lead 裁决，未询问用户，记为假设）
 
+> **〔2026-10-18 覆盖声明（Task 0 文档同步）〕** 本历史裁决保留供审计；其中旧 Track B/C 的候选/Continuation 产品语义已被 `docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md` §16 覆盖，当前接口以新 spec 为准。仅不冲突的文件拆分、ABI 稳定性和测试范围约束继续有效。
+
+
 背景：`core/crates/ffi/src/host.rs` 在 T4 前已 1545 行（生产约 915 行 + `#[cfg(test)] mod tests`），超过 core/CLAUDE.md 800 行上限，为既有基线。plan Task 4 要求修改 host.rs 并新建 `ai_host.rs`。
 
 裁决：

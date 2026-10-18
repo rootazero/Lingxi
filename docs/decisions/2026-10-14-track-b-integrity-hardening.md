@@ -1,5 +1,8 @@
 # Track B 候选闭环完整性复核
 
+> **〔2026-10-18 覆盖声明（Task 0 文档同步）〕** 本复核保留历史审计事实；其中“生成式续写仍是独立对象”、旧候选排序和旧 Track B 语义已被 `docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md` §16 覆盖。当前实现必须遵守新 spec；不冲突的 latest-wins、失败回退、资源上限和安全约束继续有效。
+
+
 日期：2026-10-14
 
 ## 目标与边界

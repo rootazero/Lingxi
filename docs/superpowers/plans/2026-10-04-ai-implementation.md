@@ -1,5 +1,7 @@
 # Lingxi AI Implementation Plan
 
+> **〔2026-10-18 覆盖声明（Task 0 文档同步）〕** 本文件保留为历史记录；其 Continuation、旧 rank/reorder 和旧 L3 手动路径不得作为当前实现步骤执行。当前唯一行为契约是 `docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md` §16；不冲突的 Rust/Swift 边界、Scheduler、Generation、Provider 和事务原则继续作为历史参考。
+
 > 2026-10-06 修订（单仓库迁移）：当前路径与 crate 名统一为 `core/` workspace 和短名；Rust 命令默认先从仓库根 `cd core`。算法 / API、原始提交与测量身份不变，历史文档文件名保留。
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

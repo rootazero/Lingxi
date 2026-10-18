@@ -26,7 +26,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 2026-10-15 修订：L2 Provider 模式〔2026-10-18 已覆盖部分条款〕
 
-L2 Provider 为用户可切换的 `Local` / `Cloud`，当前 `Cloud` 暂为默认实现；模式通过 `ConfigChanged` / config revision 进入 `ai::Scheduler`。该设置不改变 Track A 同步本地性，Cloud 失败只回退 L1，不自动切换 Local。~~Cloud Rank/Continuation 的 Swift 网络接线、临时 session token 与服务端无日志策略仍须单独实现和验收。~~（2026-10-18：该句的 `Rank`/`Continuation` 产品语义已被 1018 spec 覆盖——L2 只做尾槽候选与联想区，无 rank 响应、无独立续写通道；Swift 网络接线、临时 session token、服务端无日志策略这些**运维/隐私约束本身继续有效**，但对应请求体按 1018 spec §8 新 schema。）
+L2 Provider 为用户可切换的 `Local` / `Cloud`，当前 `Cloud` 暂为默认实现；模式通过 `ConfigChanged` / config revision 进入 `ai::Scheduler`。该设置不改变 Track A 同步本地性，Cloud 失败只回退 L1，不自动切换 Local。2026-10-18 修订：原有 Cloud Rank/Continuation 网络接线和对应产品语义已被 1018 spec 覆盖；L2 只做尾槽候选与联想区，无 rank 响应、无独立续写通道。Swift 网络接线、临时 session token、服务端无日志策略这些运维/隐私约束继续有效，但请求体按 1018 spec §8 新 schema。
 
 完整设计见 `../docs/superpowers/specs/2026-10-15-cloud-l2-correction-candidates-design.md`（完整设计已确认；实施计划见 `../docs/superpowers/plans/2026-10-15-cloud-l2-correction-candidates.md`）：新增纠错候选须扩展 Engine 的受控身份/选择入口，复用正常 commit/Learner 收尾；现有 L1 index/完整排列协议不能直接承载新增文本。学习仅使用纠正后的文本、经本地核验的规范读音与实际上下文，不能把原始错键作为该词读音。上述设计不等于已实施。
 

@@ -932,7 +932,11 @@ public final class InputController: IMKInputController {
     /// `updateL2Config` 的 `now_ms` 取协调器同一时钟（Direct 截止时间以此为发起时刻）。
     @MainActor
     func activateTrackB(session: UInt64, activation: UInt64, clientToken: UInt64, secure: Bool) {
-        guard let coordinator = trackB else { return }
+        NSLog("[Lingxi DEBUG] activateTrackB called - session:%llu activation:%llu client:%llu secure:%d", session, activation, clientToken, secure)
+        guard let coordinator = trackB else { 
+            NSLog("[Lingxi DEBUG] trackB is nil, returning")
+            return 
+        }
         let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "InputController")
         os_log(.info, log: logger, "[IC] activateTrackB called")
         closeDirectL2()
@@ -940,6 +944,8 @@ public final class InputController: IMKInputController {
         // Task 6：设置从 ``L2SettingsStore`` 取（默认 / 迁移 / 损坏回退均由 store 负责）。
         let loaded = l2SettingsStoreInternal.load()
         let consent = l2SettingsStoreInternal.loadConsent()
+        NSLog("[Lingxi DEBUG] loaded settings: aiMaster=%d l2=%d l2Prov=%@ slots=%d", loaded.aiMasterEnabled, loaded.l2Enabled, String(describing: loaded.l2Provider), loaded.l2ReplacementSlots)
+        NSLog("[Lingxi DEBUG] consent: granted=%d origin=%@ fieldScope=%@", consent?.granted ?? false, consent?.origin ?? "nil", consent?.fieldScope ?? "nil")
         os_log(.info, log: logger, "[IC] loaded settings: aiMaster=%{public}@ l2=%{public}@ l2Prov=%{public}@ l2Assoc=%{public}@ slots=%{public}d",
                String(describing: loaded.aiMasterEnabled),
                String(describing: loaded.l2Enabled),

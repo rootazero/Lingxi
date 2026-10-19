@@ -1,6 +1,5 @@
 import Foundation
 import AIHostBridge
-import CryptoKit
 import InputMethodKit
 
 /// 只读能力与 atomic/undo 能力分离。IMK 可以精确回读，但不能因此获得替换权限。
@@ -9,6 +8,8 @@ protocol L3CommitReadbackClient {
     func markedRange() -> NSRange
     func documentLength() -> Int
     func exactAttributedSubstring(_ range: NSRange) -> NSAttributedString?
+    /// 仅真实宿主可提供；session/client token 或本地序号不得伪装成文档事实。
+    func verifiedDocumentFacts() -> (documentID: Data, revision: UInt64)?
 }
 struct IMKProducedSpanReadback: L3CommitReadbackClient {
     let client: any IMKTextInput
@@ -16,6 +17,7 @@ struct IMKProducedSpanReadback: L3CommitReadbackClient {
     func markedRange() -> NSRange { client.markedRange() }
     func documentLength() -> Int { Int(client.length()) }
     func exactAttributedSubstring(_ range: NSRange) -> NSAttributedString? { client.attributedSubstring(from: range) }
+    func verifiedDocumentFacts() -> (documentID: Data, revision: UInt64)? { nil }
 }
 
 /// 只有序号和传输闭包，无 spans/sentences/proofs、无 timer/provider/scheduler。
@@ -84,12 +86,14 @@ final class L3CommitObserver {
         }
         guard windowRange.location <= range.location, !text.isEmpty,
               text.utf8.count <= 2048 else { invalidate(reason: 1); return }
+        guard let facts = client.verifiedDocumentFacts(), facts.documentID.count == 32, facts.revision > 0 else {
+            invalidate(reason: 1)
+            return
+        }
         sequence += 1
-        let id = owner.identity
-        let documentID = Data(SHA256.hash(data: Data("lingxi-observed:\(id.session_id):\(id.activation_token):\(id.client_token)".utf8)))
         let observation = AIL3CommitObservation(owner: owner, generation: generation, sequence: sequence,
             source: source, text: receipt.text, range: range, l1UTF16Length: l1UTF16Length ?? range.length,
-            windowRange: windowRange, windowText: text, documentID: documentID, suffixText: suffix, enterConfirmation: enter)
+            windowRange: windowRange, windowText: text, documentID: facts.documentID, suffixText: suffix, enterConfirmation: enter)
         do { try send(observation) } catch { invalidate(reason: 1) }
     }
 }

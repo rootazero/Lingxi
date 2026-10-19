@@ -885,6 +885,7 @@ public final class InputController: IMKInputController {
     }
 
     public override func activateServer(_ sender: Any!) {
+        NSLog("[Lingxi DEBUG] activateServer called with sender: %@", String(describing: sender))
         inputEpoch &+= 1
         let nowMs = Self.monotonicMilliseconds()
         // Task 6：供偏好窗口推送设置的最近控制器。IMK 回调在主线程。

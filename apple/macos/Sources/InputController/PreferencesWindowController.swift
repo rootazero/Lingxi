@@ -57,9 +57,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     // MARK: - Task 6 L2 controls
 
     /// AI 总开关（默认关闭，与 L1 兼容）。
-    private let aiEnabledCheckbox = NSButton(checkboxWithTitle: "启用 AI 改写（Track B / Track C）", target: nil, action: nil)
+    private let aiEnabledCheckbox = NSButton(checkboxWithTitle: "启用 AI 功能（重排与续写）", target: nil, action: nil)
     /// L2 是否启用（默认关闭，L1 不受影响）。
-    private let l2EnabledCheckbox = NSButton(checkboxWithTitle: "启用 L2 尾槽与联想", target: nil, action: nil)
+    private let l2EnabledCheckbox = NSButton(checkboxWithTitle: "启用 AI 候选增强", target: nil, action: nil)
     /// L3 自动句界纠错开关（仍受 consent/capability 门控）。
     private let l3AutoCheckbox = NSButton(checkboxWithTitle: "启用 L3 自动句界纠错", target: nil, action: nil)
     /// 续写（continuation）开关。
@@ -73,11 +73,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 当前 consent 摘要。
     private let consentSummaryLabel = NSTextField(labelWithString: "")
     /// consent grant 按钮。
-    private let grantConsentButton = NSButton(title: "授权云端 L2（写入 policy_revision）", target: nil, action: nil)
+    private let grantConsentButton = NSButton(title: "授权云端 AI（写入 policy_revision）", target: nil, action: nil)
     /// consent revoke 按钮。
-    private let revokeConsentButton = NSButton(title: "撤回云端 L2 授权", target: nil, action: nil)
+    private let revokeConsentButton = NSButton(title: "撤回云端 AI 授权", target: nil, action: nil)
     /// L2 持久化保存按钮。
-    private let saveL2Button = NSButton(title: "保存 L2 设置", target: nil, action: nil)
+    private let saveL2Button = NSButton(title: "保存 AI 设置", target: nil, action: nil)
     /// 当前加载的 L2 设置（仅在主线程读写）。
     private var loadedL2: L2Settings = .defaults
     /// 当前加载的 consent（仅在主线程读写）。
@@ -132,7 +132,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         cloudStatusLabel.maximumNumberOfLines = 2
 
         // L2 controls
-        let l2Title = NSTextField(labelWithString: "L2（Track B）路由与保存")
+        let l2Title = NSTextField(labelWithString: "AI 候选路由与保存")
         l2Title.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
 
         aiEnabledCheckbox.target = self
@@ -154,7 +154,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         tailSlotsPopup.target = self
         tailSlotsPopup.action = #selector(tailSlotsChanged(_:))
 
-        let modeRow = Self.formRow(label: "L2 模式", field: modePopup)
+        let modeRow = Self.formRow(label: "AI 模式", field: modePopup)
         let tailRow = Self.formRow(label: "尾槽", field: tailSlotsPopup)
 
         l2StatusLabel.textColor = .secondaryLabelColor

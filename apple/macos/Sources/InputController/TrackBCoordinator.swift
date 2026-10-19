@@ -674,16 +674,77 @@ public final class TrackBCoordinator {
                 // 诊断或由专门入口消费的 effect：此处不产生 UI/学习/新请求副作用。
                 continue
             case let .l2Request(id, _, _, payload):
-                guard trusted, let config = currentL2Config, config.aiEnabled, !directSecure,
-                      payload.privacy == (config.mode == .cloud ? .cloud : .local),
-                      id.request_id == payload.request_id,
-                      let host, id.session_id == host.session,
-                      id.activation_token == host.activation, id.client_token == host.client,
-                      id.generation == generation, id.input_epoch == inputEpoch,
-                      id.composition_revision == compositionRevision,
-                      payload.stamp.config_revision == configRevision,
-                      payload.stamp.privacy_revision == (directPolicy?.consentRevision ?? 0),
-                      payload.deadline_ms > clock() else { continue }
+                os_log(.info, log: logger, "[Coordinator] >>> l2Request case entered")
+                os_log(.info, log: logger, "[Coordinator] >>> trusted=%{public}@ currentL2Config=%{public}@",
+                       String(describing: trusted), String(describing: currentL2Config != nil))
+                guard trusted else {
+                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: not trusted")
+                    continue
+                }
+                guard let config = currentL2Config else {
+                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: currentL2Config is nil")
+                    continue
+                }
+                os_log(.info, log: logger, "[Coordinator] >>> config.aiEnabled=%{public}@ directSecure=%{public}@",
+                       String(describing: config.aiEnabled), String(describing: directSecure))
+                guard config.aiEnabled else {
+                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: aiEnabled=false")
+                    continue
+                }
+                guard !directSecure else {
+                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: directSecure=true")
+                    continue
+                }
+                os_log(.info, log: logger, "[Coordinator] >>> payload.privacy=%{public}@ config.mode=%{public}@",
+                       String(describing: payload.privacy), String(describing: config.mode))
+                guard payload.privacy == (config.mode == .cloud ? .cloud : .local) else {
+                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: privacy mismatch")
+                    continue
+                }
+                guard id.request_id == payload.request_id else {
+                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: request_id mismatch")
+                    continue
+                }
+                guard let host else {
+                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: host is nil")
+                    continue
+                }
+                guard id.session_id == host.session,
+                      id.activation_token == host.activation,
+                      id.client_token == host.client else {
+                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: identity mismatch")
+                    continue
+                }
+                guard id.generation == generation else {
+                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: generation mismatch (id=%{public}llu current=%{public}llu)",
+                           id.generation, generation)
+                    continue
+                }
+                guard id.input_epoch == inputEpoch else {
+                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: inputEpoch mismatch")
+                    continue
+                }
+                guard id.composition_revision == compositionRevision else {
+                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: compositionRevision mismatch")
+                    continue
+                }
+                guard payload.stamp.config_revision == configRevision else {
+                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: configRevision mismatch")
+                    continue
+                }
+                let expectedPrivacyRev = directPolicy?.consentRevision ?? 0
+                guard payload.stamp.privacy_revision == expectedPrivacyRev else {
+                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: privacy_revision mismatch (payload=%{public}llu expected=%{public}llu)",
+                           payload.stamp.privacy_revision, expectedPrivacyRev)
+                    continue
+                }
+                let now = clock()
+                guard payload.deadline_ms > now else {
+                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: deadline expired (deadline=%{public}llu now=%{public}llu)",
+                           payload.deadline_ms, now)
+                    continue
+                }
+                os_log(.info, log: logger, "[Coordinator] >>> l2Request passed all checks, calling provider.l2")
                 let owner = stamp(id)
                 pendingL2 = (owner, payload.stamp)
                 provider.l2(payload, owner)

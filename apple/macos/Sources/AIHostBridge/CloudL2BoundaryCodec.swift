@@ -104,8 +104,10 @@ extension CloudL2WireWriter {
         // V1 inline change body: u64 + u32 + optionalV1(snapshot) + optionalV1(anchor)
         w.writeU64(value.candidate_revision)
         w.writeU32(value.total_count)
-        try w.append(try V1InlineBytes.snapshotOrEmpty(value.snapshot))
-        try w.append(try V1InlineBytes.anchorOrEmpty(value.anchor))
+        let snapshotBytes = try V1InlineBytes.snapshotOrEmpty(value.snapshot)
+        w.append(snapshotBytes)
+        let anchorBytes = try V1InlineBytes.anchorOrEmpty(value.anchor)
+        w.append(anchorBytes)
         // V2 optional witness
         try w.writeOptionalV2(value.witness) { w, witness in
             try w.encodeWitnessV2(witness)

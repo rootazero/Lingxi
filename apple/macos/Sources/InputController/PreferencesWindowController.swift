@@ -359,7 +359,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         sidebarTable.headerView = nil
         sidebarTable.style = .sourceList
         sidebarTable.rowHeight = 30
-        sidebarTable.selectionHighlightStyle = .sourceList
+        sidebarTable.selectionHighlightStyle = .regular
         sidebarTable.allowsEmptySelection = false
         sidebarTable.allowsMultipleSelection = false
         sidebarTable.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle

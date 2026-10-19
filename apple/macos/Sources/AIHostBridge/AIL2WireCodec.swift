@@ -60,19 +60,19 @@ struct AIL2WireReader {
 
     /// 构造即消费 8 字节 header：`[u32(L2_SCHEMA=3), u32(L2_REQUEST_KIND=27)]`。
     /// payload > cap → `.capacity`；prefix 不符 → `.schema` / `.tag`。
-    init(_ data: Data, cap: Int = AIL2WireLimit.ownedBytes) throws {
+    init(_ data: Data, cap: Int = AIL2WireLimit.ownedBytes, kind: UInt32 = AIL2WireTag.effectRequest) throws {
         guard data.count <= cap else { throw AIL2WireReader.InitError.capacity }
         self.bytes = Array(data)
         self.position = 0
         // schema 校验
         guard try u32() == AIL2WireTag.schema else { throw AIL2WireReader.InitError.schema }
         // tag 校验（effect / dispatch 均为 27；result 走独立解码器）
-        guard try u32() == AIL2WireTag.effectRequest else { throw AIL2WireReader.InitError.tag }
+        guard try u32() == kind else { throw AIL2WireReader.InitError.tag }
     }
 
     // MARK: 基础原语
 
-    private mutating func take(_ count: Int) throws -> ArraySlice<UInt8> {
+    mutating func take(_ count: Int) throws -> ArraySlice<UInt8> {
         let (end, overflow) = position.addingReportingOverflow(count)
         guard !overflow else { throw AIL2WireError.overflow }
         guard end <= bytes.count else { throw AIL2WireError.truncated }
@@ -304,10 +304,7 @@ extension AIL2WireReader {
         // 8: l1_preview: Vec<BoundedLocalCandidate> ≤ 5
         let l1_preview = try list(
             cap: AIL2WireLimit.l1PreviewMaxItems,
-            minimum: AIL2WireLimit.textBytes
-                + AIL2WireLimit.syllableBytes
-                + AIL2WireLimit.byteSpanBytes
-                + AIL2WireLimit.digestBytes
+            minimum: 56
         ) { (r) -> AIL2BoundedLocalCandidate in
             try r.boundedLocalCandidate()
         }
@@ -340,7 +337,7 @@ extension AIL2WireReader {
         let text = try string(cap: AIL2WireLimit.textBytes)
         let normalized_syllables = try list(
             cap: AIL2WireLimit.textScalars,
-            minimum: AIL2WireLimit.syllableBytes
+            minimum: 4
         ) { (r) -> String in
             try r.string(cap: AIL2WireLimit.syllableBytes)
         }

@@ -193,7 +193,7 @@ final class AIHostBridgeFFITests: XCTestCase {
     func testV2FrozenRequestPreviewFinalizeAndReplayUseRealFFI() throws {
         var phase = "activate/config"
         do {
-        let (host, ai) = try makeBridge(clock: { 201 })
+        let (host, ai) = try makeBridge(clock: { 1_000 })
         _ = try ai.process(.activate(identity: base, activation_token: 4, client_token: 3, session_id: 1), now_ms: 0)
         let config = L2ConfigV2(configRevision: 41, capabilityRevision: 17, aiEnabled: true,
             mode: .cloud, continuationEnabled: false, tailSlots: 1, cloudPolicy: .mockOnly,
@@ -243,7 +243,7 @@ final class AIHostBridgeFFITests: XCTestCase {
         XCTAssertEqual(Array(transport.payload), [2, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
         XCTAssertEqual(transport.kind, 4, "V2 result 使用冻结的 kind 4")
         phase = "deliver"
-        let delivered = try ai.deliver(result, now_ms: 200)
+        let delivered = try ai.deliver(result, now_ms: wake.1 + 1)
         let prepared = try XCTUnwrap(delivered.effects.compactMap { effect -> OwnedPreparedOrderV2? in
             if case let .rankPreparedV2(id, _, _, value) = effect {
                 return OwnedPreparedOrderV2(prepared_stamp: AIRequestStamp(handle_epoch: 7, identity: id), prepared: value)
@@ -383,7 +383,7 @@ extension AIHostBridgeFFITests {
     }
 
     private func installNavigationV2() throws -> (RustHostBridge, RustAIHostBridge, DisplayInstallResultV2) {
-        let (host, ai) = try makeBridge(clock: { 201 })
+        let (host, ai) = try makeBridge(clock: { 1_000 })
         try configureNavigationV2Context(host, ai)
         let prepared = try prepareNavigationV2(host, ai)
         XCTAssertEqual(prepared.prepared.corrections.count, 1, "必须真实安装 mixed correction")
@@ -438,7 +438,7 @@ extension AIHostBridgeFFITests {
         let result = AIProviderResult(stamp: AIRequestStamp(handle_epoch: 7, identity: request.0),
             status: .success, kind: .rank, error_code: 0, output: .rankWithCorrections(RankWithCorrections(
                 rank: nil, corrections: [correction], frozenRank: request.1.snapshot.candidates.map(\.stable_id))))
-        let delivered = try ai.deliver(result, now_ms: 200)
+        let delivered = try ai.deliver(result, now_ms: wake.1 + 1)
         return try XCTUnwrap(delivered.effects.compactMap { effect -> OwnedPreparedOrderV2? in
             if case let .rankPreparedV2(id, _, _, value) = effect {
                 return OwnedPreparedOrderV2(prepared_stamp: AIRequestStamp(handle_epoch: 7, identity: id), prepared: value)

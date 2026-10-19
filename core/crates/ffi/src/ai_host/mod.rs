@@ -14,7 +14,7 @@ mod install;
 pub(crate) mod versioned;
 pub(crate) mod wake;
 
-pub(crate) use batch::AiBatchStore;
+pub(crate) use batch::{AiBatchStore, L2ResultBatchEffect};
 
 use crate::LxStatus;
 use crate::ai_abi::LxAiIdentity;

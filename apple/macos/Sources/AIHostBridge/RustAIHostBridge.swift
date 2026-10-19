@@ -5,6 +5,7 @@ import RustHostBridge
 /// 错误：结果/请求的 handle 代际不属于本桥接（例如 host 已销毁重建），在进入 FFI 前拒绝。
 public enum AIHostBridgeError: Error, Equatable, Sendable {
     case foreignHandleEpoch
+    case l2Unsupported
     case missingEffect
     /// Task 35：V2 preview / finalize / select 路径在 backend 未实现时抛错。
     /// 旧 fake backend 与未实现 V2 路径的 adapter 走协议扩展默认实现。
@@ -51,6 +52,27 @@ public final class RustAIHostBridge: AIHostBridgeProtocol {
         let transport = try AIWireCodec.encode(result)
         let batch = try host.withBackendTransaction { try $0.aiDeliver(transport, nowMs: now_ms) }
         return try AIWireCodec.decode(batch)
+    }
+
+    public func deliverL2(_ result: AIL2ResultDelivery, now_ms: UInt64) throws -> OwnedAIBatch {
+        guard result.owner.handle_epoch == handleEpoch else { throw AIHostBridgeError.foreignHandleEpoch }
+        var writer = AIL2WireResultWriter()
+        writer.appendTopLevelPrefix()
+        let payload = Data(writer.bytes) + result.body
+        guard payload.count <= AIL2WireResultLimit.ownedBytes else { throw AIL2WireResultError.oversizedPayload }
+        let transport = AITransportResult(status: AIProviderStatus.success.rawValue,
+            kind: AIL2WireTag.resultDelivery, flags: 0, identity: result.owner.identity.transport,
+            error_code: 0, payload: payload, proof: Data())
+        let batch = try host.withBackendTransaction { try $0.aiDeliver(transport, nowMs: now_ms) }
+        return try AIWireCodec.decode(batch)
+    }
+
+    public func l2Timer(owner: AIRequestStamp, generation: UInt64, deadline: UInt64, now_ms: UInt64) throws -> OwnedAIBatch {
+        guard owner.handle_epoch == handleEpoch else { throw AIHostBridgeError.foreignHandleEpoch }
+        var w = AIL2WireResultWriter()
+        w.appendU32(3); w.appendU32(29); w.appendU64(generation); w.appendU64(deadline)
+        let event = AITransportEvent(tag: 28, flags: 0, identity: owner.identity.transport, payload: Data(w.bytes))
+        return try AIWireCodec.decode(try host.withBackendTransaction { try $0.aiProcess(event, nowMs: now_ms) })
     }
 
     public func snapshot() throws -> OwnedAIBatch {

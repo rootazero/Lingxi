@@ -160,6 +160,16 @@ public enum AIWireCodec {
         if effect.kind == AIL2WireTag.effectRequest {
             return try decodeL2Request(effect, id)
         }
+        if effect.kind == 28 {
+            return .l2Overlay(identity: id, payload: try AIL2WireCodec.decodeOverlay(effect.payload))
+        }
+        if effect.kind == 29 {
+            var r = try AIL2WireReader(effect.payload, kind: 29)
+            let generation = try r.u64()
+            let deadline = try r.u64()
+            try r.finish()
+            return .l2Wake(identity: id, generation: generation, deadline: deadline)
+        }
         var r = try AIWireReader(effect.payload)
         let decoded = try decode(effect, &r)
         try r.finish()

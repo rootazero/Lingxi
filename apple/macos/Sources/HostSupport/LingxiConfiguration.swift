@@ -186,12 +186,14 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
             default: l2Provider = .local
             }
         } else if let legacyRaw = try container.decodeIfPresent(UInt32.self, forKey: .l2ProviderMode) {
-            // 旧 l2ProviderMode=1 → .byok（强制重授权）
+            // 旧 l2ProviderMode=1 → .byok（强制重授权）。
+            // 只映射 provider 与重授权标记：旧 `.cloud` 不代表用户启用了新独立 L2 开关，
+            // `l2_enabled` 保持上方 decode 到的显式值（缺省 false），不得在此覆盖
+            // （spec §15.2：显式 false 必须保持 false；旧 provider 类型不证明 L2 意愿）。
             switch legacyRaw {
             case 0: l2Provider = .local
             case 1:
                 l2Provider = L2ProviderMode.migrateLegacyCloudToPolicy()
-                l2Enabled = true
                 byokReauthRequired = true
             default: l2Provider = .local // 未知 raw → 安全侧 Local
             }

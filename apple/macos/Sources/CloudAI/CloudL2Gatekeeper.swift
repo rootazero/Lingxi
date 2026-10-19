@@ -20,6 +20,10 @@ public struct CloudL2Facts: Equatable, Sendable {
     public var l3AutoConsent: L3AutoConsent?
     public var byokReauthRequired: Bool
     public var secureInputActive: Bool
+    /// Dedicated admission requires the actual policy record, never an inferred grant.
+    public var targetConfigured: Bool = false
+    public var l2Consent: L2Consent?
+    public var configRevision: UInt64 = 0
 
     /// 旧 L2ProviderMode wire 视图（仅供 `L2RequestConfigV2.mode` 路由使用）。
     public var wireL2Mode: L2ProviderMode {
@@ -115,6 +119,9 @@ public final class CloudL2Gatekeeper {
         l3AutoSentenceCorrection: true, l3AutoConsent: nil,
         byokReauthRequired: false, secureInputActive: true
     )
+    private var configuration: CloudL2Configuration?
+    private var dedicatedEpoch: UInt64 = 0
+    private var dedicatedTasks: [UUID: Task<Data, Error>] = [:]
     private let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "CloudL2Gate")
 
     public init() {
@@ -123,7 +130,9 @@ public final class CloudL2Gatekeeper {
 
     /// 更新事实快照。
     public func update(facts: CloudL2Facts, configuration: CloudL2Configuration?) {
+        if self.facts != facts || self.configuration != configuration { invalidateAll() }
         self.facts = facts
+        self.configuration = configuration
         os_log(.info, log: logger, "[Gate] facts: l2=%{public}@ l2Prov=%{public}@ tail=%{public}d l3Auto=%{public}@ reauth=%{public}@",
                String(describing: facts.l2Enabled),
                String(describing: facts.l2Provider),
@@ -204,6 +213,48 @@ public final class CloudL2Gatekeeper {
         }
     }
 
+    /// Admission and physical task ownership share the MainActor cancellation boundary.
+    public func startDedicated(configuration requested: CloudL2Configuration,
+                               request: AIL2Request, body: Data, apiKey: String,
+                               transport: CloudL2Transport) throws -> (UUID, Task<Data, Error>) {
+        try Task.checkCancellation()
+        let associations = request.payload.association_mode == .enabled
+        guard l2Admissible(providerOverride: .byok, requireAssociation: associations),
+              facts.targetConfigured,
+              let consent = facts.l2Consent, consent.granted, consent.policyRevision != 0,
+              consent.origin == requested.origin, consent.fieldScope == canonicalScope(for: .byok),
+              request.stamp.privacy_revision == consent.policyRevision,
+              request.stamp.config_revision == facts.configRevision,
+              let configuration, configuration.endpoint == requested.endpoint,
+              configuration.model == requested.model, configuration.epoch == requested.epoch,
+              requested.origin == "https://" + CloudL2Configuration.allowedHost,
+              let parts = URLComponents(url: requested.endpoint, resolvingAgainstBaseURL: false),
+              parts.scheme == "https", parts.user == nil, parts.password == nil,
+              parts.query == nil, parts.fragment == nil,
+              parts.port == nil || parts.port == 443 else {
+            throw CloudL2CodecError.evidenceChanged
+        }
+        let id = UUID()
+        let epoch = dedicatedEpoch
+        let task = Task<Data, Error> { @MainActor in
+            guard epoch == self.dedicatedEpoch,
+                  self.l2Admissible(providerOverride: .byok, requireAssociation: associations) else {
+                throw CancellationError()
+            }
+            try Task.checkCancellation()
+            return try await transport.send(url: requested.completionsURL, body: body,
+                                            apiKey: apiKey, rejectRedirects: true)
+        }
+        dedicatedTasks[id] = task
+        return (id, task)
+    }
+
+    @discardableResult
+    public func finishDedicated(_ id: UUID) -> Bool {
+        guard let task = dedicatedTasks.removeValue(forKey: id) else { return false }
+        return !task.isCancelled
+    }
+
     /// 注册请求（兼容旧 V2 接口）：仅判定 L2 上行。
     public func register(stamp: AIRequestStamp, config: L2RequestConfigV2, deadlineMs: UInt64) -> Bool {
         let result = l2Admissible(providerOverride: nil, requireAssociation: false)
@@ -220,6 +271,9 @@ public final class CloudL2Gatekeeper {
 
     /// 失效所有请求（用于切换输入源、关闭 AI 等）。
     public func invalidateAll() {
+        dedicatedEpoch &+= 1
+        for task in dedicatedTasks.values { task.cancel() }
+        dedicatedTasks.removeAll()
         os_log(.info, log: logger, "[Gate] invalidateAll")
     }
 }

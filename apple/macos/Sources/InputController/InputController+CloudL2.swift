@@ -37,7 +37,7 @@ public enum CloudL2ConsentPolicy {
       · 当前拼音键入（composition.keys）
       · 当前候选列表（composition.candidates）
       · 脱敏后的有限上下文（context）
-    用途：候选重排、键入纠错候选与续写。
+    用途：拼音一致的尾槽词汇候选和独立联想；不重排本地候选。
     请求与你在该服务的账户关联，服务方可能按其政策保留数据；灵犀无法控制或删除第三方留存。
     安全输入、关闭 AI、撤回授权后不再发送。
     """
@@ -99,8 +99,14 @@ extension InputController {
         let dispatcher = AIProviderDispatcher(
             router: router,
             deliver: { result in await MainActor.run { box.value?.deliver(result) } })
+        let dedicated = DedicatedCloudL2Provider(settings: settingsStore, gate: gate, transport: transport)
+        let localL2 = DedicatedLocalL2Provider(backend: SystemFoundationModelBackend())
+        let l2Dispatcher = AIL2ProviderDispatcher(handleEpoch: handleEpoch, local: localL2, cloud: dedicated,
+            clock: clock, deliver: { result in box.value?.deliverL2(result) },
+            failed: { owner in box.value?.rejectL2(owner) })
         let coordinator = TrackBCoordinator(bridge: ai, handleEpoch: handleEpoch,
-                                            provider: .dispatching(dispatcher, gate: gate, handleEpoch: handleEpoch),
+                                            provider: .dispatching(dispatcher, gate: gate, handleEpoch: handleEpoch,
+                                                                   l2Dispatcher: l2Dispatcher),
                                             timers: timers, clock: clock)
         box.value = coordinator
         coordinator.updateDirectPolicy(nil)
@@ -125,11 +131,13 @@ extension InputController {
         }
         let configuration = try? CloudL2Configuration(endpoint: normalizedEndpoint, model: cloud.model,
                                                           epoch: max(l2ConfigRevision, 1))
-        return TrackBDirectPolicy(
+        var policy = TrackBDirectPolicy(
             targetConfigured: currentClientToken != 0, secureInputActive: lastSecureForTrackB,
             aiEnabled: config.aiEnabled, mode: config.mode, consentRevision: consent?.policyRevision ?? 0,
             origin: consent?.origin ?? "", fieldScope: consent?.fieldScope ?? "",
             consentGranted: CloudL2ConsentPolicy.authorizes(consent), configuration: configuration)
+        policy.configuredProvider = currentL2ProviderPolicy
+        return policy
     }
 
     /// 生命周期/配置/许可变化后刷新镜像（内部先同步失效旧登记）。

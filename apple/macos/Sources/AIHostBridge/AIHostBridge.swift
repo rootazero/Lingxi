@@ -413,6 +413,8 @@ public enum OwnedAIEffect: Equatable, Sendable {
     // 见 `AIL2WireCodec`。`arg0/arg1` 原样保留 native 值：
     // arg0 = `u32(request_id)`、arg1 = `u64(generation)`。
     case l2Request(identity: AIIdentity, arg0: UInt32, arg1: UInt64, payload: AIL2Request)
+    case l2Overlay(identity: AIIdentity, payload: AIL2ValidatedOverlay)
+    case l2Wake(identity: AIIdentity, generation: UInt64, deadline: UInt64)
 }
 
 /// 一次桥接调用返回的 owned batch。
@@ -600,6 +602,8 @@ public struct ApplyResult: Equatable, Sendable {
 public protocol AIHostBridgeProtocol: AnyObject {
     func process(_ event: AIEvent, now_ms: UInt64) throws -> OwnedAIBatch
     func deliver(_ result: AIProviderResult, now_ms: UInt64) throws -> OwnedAIBatch
+    func deliverL2(_ result: AIL2ResultDelivery, now_ms: UInt64) throws -> OwnedAIBatch
+    func l2Timer(owner: AIRequestStamp, generation: UInt64, deadline: UInt64, now_ms: UInt64) throws -> OwnedAIBatch
     func snapshot() throws -> OwnedAIBatch
     func install(_ prepared: OwnedPreparedOrder) throws -> InstallResult
     func acceptContinuation(_ ready: AIContinuationRecord, stamp: AIRequestStamp) throws -> ContinuationAcceptResult
@@ -641,6 +645,14 @@ public protocol AIHostBridgeProtocol: AnyObject {
 /// 旧 fake backend / 未实现 V2 路径的 adapter 一律走 fail-closed 抛错；
 /// 既不假装成功，也不暴露任何 host side state。
 public extension AIHostBridgeProtocol {
+    func l2Timer(owner: AIRequestStamp, generation: UInt64, deadline: UInt64, now_ms: UInt64) throws -> OwnedAIBatch {
+        throw AIHostBridgeError.l2Unsupported
+    }
+
+    func deliverL2(_ result: AIL2ResultDelivery, now_ms: UInt64) throws -> OwnedAIBatch {
+        throw AIHostBridgeError.l2Unsupported
+    }
+
     func previewDisplay(_ prepared: OwnedPreparedOrderV2,
                         firstPageCount: UInt32,
                         geometryRevision: UInt64,

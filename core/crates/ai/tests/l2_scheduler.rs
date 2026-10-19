@@ -13,6 +13,8 @@ use format::ai_contract::ByteSpan;
 
 /// Local budget = L2_LOCAL_DEBOUNCE_MS (100) + L2_LOCAL_REQUEST_DEADLINE_MS (650).
 const LOCAL_BUDGET_MS: u64 = 750;
+const LOCAL_DEBOUNCE_MS: u64 = 100;
+const CLOUD_DEBOUNCE_MS: u64 = 300;
 /// Cloud budget = L2_CLOUD_DEBOUNCE_MS (300) + L2_CLOUD_REQUEST_DEADLINE_MS (7700).
 const CLOUD_BUDGET_MS: u64 = 8_000;
 
@@ -120,7 +122,7 @@ fn pending_l2_timer_does_not_swallow_l1_candidate_timer() {
     )));
 
     let l2 = runtime.dispatch_l2(Generation::new(1), 0, input(), L2Privacy::Local);
-    assert_eq!(wake(&l2), (Generation::new(1), LOCAL_BUDGET_MS));
+    assert_eq!(wake(&l2), (Generation::new(1), LOCAL_DEBOUNCE_MS));
 
     let effects = runtime.timer_fired(Generation::new(1), 100);
     assert!(
@@ -168,17 +170,17 @@ fn single_l2_request(effects: &[SchedulerEffect]) -> (RequestId, Generation, u64
 }
 
 #[test]
-fn local_schedule_wakes_at_750_and_fires_exactly_one_request() {
+fn local_schedule_wakes_at_100_and_fires_exactly_one_request() {
     let mut runtime = AiRuntime::default();
     let generation = Generation::new(1);
 
     let scheduled = runtime.dispatch_l2(generation, 0, input(), L2Privacy::Local);
-    assert_eq!(wake(&scheduled), (generation, LOCAL_BUDGET_MS));
+    assert_eq!(wake(&scheduled), (generation, LOCAL_DEBOUNCE_MS));
 
     // Before the deadline the timer must not produce a request.
-    assert!(l2_requests(&runtime.timer_fired(generation, 749)).is_empty());
+    assert!(l2_requests(&runtime.timer_fired(generation, 99)).is_empty());
 
-    let fired = runtime.timer_fired(generation, LOCAL_BUDGET_MS);
+    let fired = runtime.timer_fired(generation, LOCAL_DEBOUNCE_MS);
     let (request_id, fired_generation, deadline_ms, privacy) = single_l2_request(&fired);
     assert_eq!(fired_generation, generation);
     assert_eq!(deadline_ms, LOCAL_BUDGET_MS);
@@ -186,21 +188,21 @@ fn local_schedule_wakes_at_750_and_fires_exactly_one_request() {
     assert_eq!(request_id.get(), 1);
 
     // One dispatch = one request: later timers on the same slot stay silent.
-    assert!(l2_requests(&runtime.timer_fired(generation, LOCAL_BUDGET_MS)).is_empty());
+    assert!(l2_requests(&runtime.timer_fired(generation, LOCAL_DEBOUNCE_MS)).is_empty());
     assert!(l2_requests(&runtime.timer_fired(generation, LOCAL_BUDGET_MS + 1_000)).is_empty());
 }
 
 #[test]
-fn cloud_schedule_wakes_at_8000_when_privacy_gate_is_open() {
+fn cloud_schedule_wakes_at_300_when_privacy_gate_is_open() {
     let mut runtime = AiRuntime::default().with_privacy_context(cloud_gate_open());
     let generation = Generation::new(1);
 
     let scheduled = runtime.dispatch_l2(generation, 0, input(), L2Privacy::Cloud);
-    assert_eq!(wake(&scheduled), (generation, CLOUD_BUDGET_MS));
+    assert_eq!(wake(&scheduled), (generation, CLOUD_DEBOUNCE_MS));
 
-    assert!(l2_requests(&runtime.timer_fired(generation, CLOUD_BUDGET_MS - 1)).is_empty());
+    assert!(l2_requests(&runtime.timer_fired(generation, CLOUD_DEBOUNCE_MS - 1)).is_empty());
 
-    let fired = runtime.timer_fired(generation, CLOUD_BUDGET_MS);
+    let fired = runtime.timer_fired(generation, CLOUD_DEBOUNCE_MS);
     let (_, fired_generation, deadline_ms, privacy) = single_l2_request(&fired);
     assert_eq!(fired_generation, generation);
     assert_eq!(deadline_ms, CLOUD_BUDGET_MS);
@@ -234,7 +236,7 @@ fn cloud_dispatch_fails_closed_without_privacy_gate() {
             "cloud dispatch must be a no-op while the gate is closed: {context:?}"
         );
         // Nothing was enqueued, so no timer can resurrect the request.
-        assert!(l2_requests(&runtime.timer_fired(generation, CLOUD_BUDGET_MS)).is_empty());
+        assert!(l2_requests(&runtime.timer_fired(generation, CLOUD_DEBOUNCE_MS)).is_empty());
     }
 }
 
@@ -244,10 +246,10 @@ fn new_generation_dispatch_cancels_issued_slot_and_replaces_it() {
     let first_generation = Generation::new(1);
 
     let scheduled = runtime.dispatch_l2(first_generation, 0, input(), L2Privacy::Local);
-    assert_eq!(wake(&scheduled), (first_generation, LOCAL_BUDGET_MS));
+    assert_eq!(wake(&scheduled), (first_generation, LOCAL_DEBOUNCE_MS));
 
     let (first_request_id, ..) =
-        single_l2_request(&runtime.timer_fired(first_generation, LOCAL_BUDGET_MS));
+        single_l2_request(&runtime.timer_fired(first_generation, LOCAL_DEBOUNCE_MS));
 
     let second_generation = Generation::new(2);
     let second_input = input_with_generation(2);
@@ -259,10 +261,10 @@ fn new_generation_dispatch_cancels_issued_slot_and_replaces_it() {
         }),
         "an issued slot must be cancelled explicitly: {replaced:?}"
     );
-    assert_eq!(wake(&replaced), (second_generation, 800 + LOCAL_BUDGET_MS));
+    assert_eq!(wake(&replaced), (second_generation, 800 + LOCAL_DEBOUNCE_MS));
 
     // The replaced generation can no longer fire, even at its own deadline.
-    assert!(l2_requests(&runtime.timer_fired(first_generation, LOCAL_BUDGET_MS)).is_empty());
+    assert!(l2_requests(&runtime.timer_fired(first_generation, LOCAL_DEBOUNCE_MS)).is_empty());
 
     // The old identity is rejected as stale and must not disturb the new slot.
     let stale = runtime
@@ -270,9 +272,19 @@ fn new_generation_dispatch_cancels_issued_slot_and_replaces_it() {
         .unwrap_err();
     assert!(matches!(stale, AiError::ProviderResultStale { .. }));
 
-    let (second_request_id, fired_generation, deadline_ms, _) =
-        single_l2_request(&runtime.timer_fired(second_generation, 800 + LOCAL_BUDGET_MS));
+    let second_effects = runtime.timer_fired(second_generation, 800 + LOCAL_DEBOUNCE_MS);
+    let (second_request_id, fired_generation, deadline_ms, privacy) =
+        single_l2_request(&second_effects);
     assert_ne!(second_request_id, first_request_id);
+    assert_eq!(privacy, L2Privacy::Local);
+    let second_stamp = second_effects
+        .iter()
+        .find_map(|effect| match effect {
+            SchedulerEffect::L2Request { payload, .. } => Some(payload.request().clone()),
+            _ => None,
+        })
+        .expect("the live slot emitted its stamped request");
+    assert_eq!(second_stamp.request_id, second_request_id.get());
     assert_eq!(fired_generation, second_generation);
     assert_eq!(deadline_ms, 800 + LOCAL_BUDGET_MS);
 
@@ -280,7 +292,7 @@ fn new_generation_dispatch_cancels_issued_slot_and_replaces_it() {
         .deliver_l2(
             second_request_id,
             second_generation,
-            result_for(input_with_generation(2).request().clone()),
+            result_for(second_stamp),
         )
         .expect("live slot accepts a matching result");
     assert_eq!(delivered.len(), 1);
@@ -299,7 +311,7 @@ fn replacing_unissued_slot_emits_no_cancel() {
     let mut runtime = AiRuntime::default();
 
     let first = runtime.dispatch_l2(Generation::new(1), 0, input(), L2Privacy::Local);
-    assert_eq!(wake(&first), (Generation::new(1), LOCAL_BUDGET_MS));
+    assert_eq!(wake(&first), (Generation::new(1), LOCAL_DEBOUNCE_MS));
 
     let replaced = runtime.dispatch_l2(
         Generation::new(2),
@@ -313,7 +325,7 @@ fn replacing_unissued_slot_emits_no_cancel() {
             .any(|effect| matches!(effect, SchedulerEffect::Cancel { .. })),
         "a never-issued slot has nothing to cancel: {replaced:?}"
     );
-    assert_eq!(wake(&replaced), (Generation::new(2), 10 + LOCAL_BUDGET_MS));
+    assert_eq!(wake(&replaced), (Generation::new(2), 10 + LOCAL_DEBOUNCE_MS));
 }
 
 #[test]
@@ -322,8 +334,8 @@ fn delivery_with_stale_generation_fails_closed_and_reclaims_the_slot() {
     let generation = Generation::new(1);
 
     let scheduled = runtime.dispatch_l2(generation, 0, input(), L2Privacy::Local);
-    assert_eq!(wake(&scheduled), (generation, LOCAL_BUDGET_MS));
-    let (request_id, ..) = single_l2_request(&runtime.timer_fired(generation, LOCAL_BUDGET_MS));
+    assert_eq!(wake(&scheduled), (generation, LOCAL_DEBOUNCE_MS));
+    let (request_id, ..) = single_l2_request(&runtime.timer_fired(generation, LOCAL_DEBOUNCE_MS));
 
     let stale = runtime
         .deliver_l2(request_id, Generation::new(2), result_for(stamp()))
@@ -345,8 +357,8 @@ fn invalid_result_for_same_request_and_generation_fails_closed() {
     let generation = Generation::new(1);
 
     let scheduled = runtime.dispatch_l2(generation, 0, input(), L2Privacy::Local);
-    assert_eq!(wake(&scheduled), (generation, LOCAL_BUDGET_MS));
-    let (request_id, ..) = single_l2_request(&runtime.timer_fired(generation, LOCAL_BUDGET_MS));
+    assert_eq!(wake(&scheduled), (generation, LOCAL_DEBOUNCE_MS));
+    let (request_id, ..) = single_l2_request(&runtime.timer_fired(generation, LOCAL_DEBOUNCE_MS));
 
     // Same request id and generation, wrong schema: validate_against rejects it.
     let mut wrong_schema = result_for(stamp());
@@ -372,8 +384,8 @@ fn result_with_mismatched_stamp_fails_closed() {
     let generation = Generation::new(1);
 
     let scheduled = runtime.dispatch_l2(generation, 0, input(), L2Privacy::Local);
-    assert_eq!(wake(&scheduled), (generation, LOCAL_BUDGET_MS));
-    let (request_id, ..) = single_l2_request(&runtime.timer_fired(generation, LOCAL_BUDGET_MS));
+    assert_eq!(wake(&scheduled), (generation, LOCAL_DEBOUNCE_MS));
+    let (request_id, ..) = single_l2_request(&runtime.timer_fired(generation, LOCAL_DEBOUNCE_MS));
 
     let mut other = stamp();
     other.composition_revision = 2;
@@ -447,7 +459,7 @@ fn malformed_input_returns_no_effect() {
                 .is_empty()
         );
         assert!(
-            l2_requests(&runtime.timer_fired(generation, LOCAL_BUDGET_MS)).is_empty(),
+            l2_requests(&runtime.timer_fired(generation, LOCAL_DEBOUNCE_MS)).is_empty(),
             "nothing was enqueued, so no timer may fire"
         );
     }

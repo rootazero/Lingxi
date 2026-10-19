@@ -36,6 +36,8 @@ pub(super) fn process(
                     .runtime
                     .process_track_b_v2(id, TrackBEventV2::ConfigChanged(config), now);
             if changed {
+                // Revoking an installed view invalidates L2 through candidate geometry.
+                // Unrelated legacy V2 config changes must not cancel a dedicated L2 slot.
                 inner.revoke_v2_view();
                 inner.ai.published_v2 = None;
                 inner.ai.frozen_v2 = None;

@@ -7,21 +7,23 @@ public final class CloudL2Transport: Sendable {
     private let session: URLSession
     
     public init(configuration: URLSessionConfiguration = .ephemeral) {
-        var config = configuration
+        let config = configuration
         config.timeoutIntervalForRequest = 10
         config.timeoutIntervalForResource = 10
         self.session = URLSession(configuration: config)
     }
     
     /// 发送请求并返回响应数据
-    public func send(url: URL, body: Data, apiKey: String) async throws -> Data {
+    public func send(url: URL, body: Data, apiKey: String,
+                     rejectRedirects: Bool = false) async throws -> Data {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.httpBody = body
         
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request,
+            delegate: rejectRedirects ? NoRedirects() : nil)
         
         guard let httpResponse = response as? HTTPURLResponse else {
             throw TransportError.invalidResponse
@@ -34,6 +36,15 @@ public final class CloudL2Transport: Sendable {
         return data
     }
     
+    private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest,
+                        completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
     public enum TransportError: Error {
         case invalidResponse
         case httpError(Int)

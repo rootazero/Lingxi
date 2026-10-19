@@ -320,11 +320,27 @@ final class L2SettingsStoreTests: XCTestCase {
             "aiResponseSpeed": "fast"
         ])
         let loaded = store.load()
-        // 计划 Task 5：旧 `.cloud` → byok + byokReauthRequired=true + l2Enabled=true。
+        // 计划 Task 5：旧 `.cloud` → byok + byokReauthRequired=true；
+        // 但旧 provider 类型不证明用户启用了新独立 L2 开关，`l2_enabled` 保持缺省 false。
         XCTAssertEqual(loaded.l2Provider, .byok, "旧 cloud 必须映射 byok")
         XCTAssertTrue(loaded.byokReauthRequired, "旧 cloud 必须置 reauth 标记")
-        XCTAssertTrue(loaded.l2Enabled, "旧 cloud 用户视为 l2 已开")
+        XCTAssertFalse(loaded.l2Enabled, "旧 cloud 不证明 L2 开关，缺省必须保持 false（spec §15.2）")
         XCTAssertTrue(loaded.l2AssociationEnabled, "旧 continuation=true 映射 l2_association_enabled=true")
+    }
+
+    func testLegacyCloudDoesNotOverrideExplicitL2EnabledFalse() throws {
+        let store = makeStore()
+        // 同时存在新键 `l2_enabled=false` 与旧 `l2ProviderMode=1`：显式 false 必须优先。
+        try writeJSON([
+            "version": 1,
+            "ai_master_enabled": true,
+            "l2_enabled": false,
+            "l2ProviderMode": 1
+        ])
+        let loaded = store.load()
+        XCTAssertEqual(loaded.l2Provider, .byok, "旧 cloud 仍映射 byok")
+        XCTAssertTrue(loaded.byokReauthRequired, "旧 cloud 仍置 reauth 标记")
+        XCTAssertFalse(loaded.l2Enabled, "显式 l2_enabled=false 必须优先，不得被旧 cloud 覆盖（spec §15.2）")
     }
 
     func testLegacyCloudWithRejectionStaysClosed() throws {

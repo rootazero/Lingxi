@@ -138,7 +138,8 @@ final class LingxiConfigurationTests: XCTestCase {
         XCTAssertFalse(raw.contains("cloudApiKey"), "迁移成功后明文 Key 必须从文件删除")
         XCTAssertFalse(raw.contains("sk-legacy-secret"))
         let object = try readRawObject()
-        XCTAssertTrue(object["aiEnabled"] as? Bool ?? false)
+        XCTAssertTrue(object["ai_master_enabled"] as? Bool ?? false)
+        XCTAssertNil(object["aiEnabled"], "迁移保存后必须只保留 canonical snake_case 键")
     }
 
     func testLegacyPlaintextKeyDoesNotOverwriteExistingKeychainValue() throws {

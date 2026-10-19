@@ -133,6 +133,8 @@ pub struct LxHost {
 /// 因此这里**不再**单独保存 learner 字段。
 pub(crate) struct LxHostInner {
     engine: Engine,
+    l2_input: Option<l2::L2Input>,
+    l2_overlay: Option<crate::ai_wire::l2_overlay::L2OverlayView>,
     store: FrameStore,
     session_id: u64,
     generation: u64,
@@ -172,6 +174,7 @@ pub(crate) struct LxHostInner {
     candidate_materialization_count: usize,
 }
 
+mod l2;
 mod mixed_navigation;
 mod selection;
 pub(crate) use selection::PreparedV2View;
@@ -181,6 +184,7 @@ impl LxHostInner {
     /// 丢弃当前候选快照。调用任何会触碰 engine / learner 的 mutator 前必须执行。
     /// 同时推进 host 所有的完整候选集身份（Task 4 切片 4b）。
     fn invalidate_candidates(&mut self) {
+        self.invalidate_l2();
         self.cached_candidate_snapshot = None;
         // 同步丢弃上次切片查询的内部状态，避免旧 `*const LxSliceResult` 与新候选
         // 表的 generation 不一致；下一次 query 会按全量重填。
@@ -726,6 +730,8 @@ unsafe fn create_impl(config: *const LxHostConfig) -> Result<*mut LxHost, LxStat
 
     let inner = LxHostInner {
         engine,
+        l2_input: None,
+        l2_overlay: None,
         store: FrameStore::new(),
         session_id: 0,
         generation: 0,
@@ -819,12 +825,14 @@ unsafe fn process_impl(
                 return inner.publish();
             }
             if inner.move_selection(delta)? {
+                inner.invalidate_l2();
                 inner.generation = inner.generation.wrapping_add(1);
             }
             inner.publish()
         }
         DecodedEvent::MovePage { delta, .. } => {
             if inner.move_page(delta)? {
+                inner.invalidate_l2();
                 inner.generation = inner.generation.wrapping_add(1);
             }
             inner.publish()
@@ -1027,6 +1035,7 @@ unsafe fn set_view_impl(
     let pending = inner.mixed_pending_for_view(&req)?;
     let tuple_changed = (inner.window_start, inner.highlight) != (req.start, req.highlight);
     if tuple_changed {
+        inner.invalidate_l2();
         inner.generation = inner.generation.wrapping_add(1);
         // 精确 view 激活；组成归零时（Escape / Reset / 输入后按键为空）由 process_impl 复位。
         // 同 tuple 不推进 generation、也不动 view_limit，调用方拿到的展示层与请求前一致。

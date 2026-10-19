@@ -21,6 +21,7 @@ public struct TrackBProviderPort: Sendable {
     /// Direct 事实镜像刷新：`(facts, 已校验 Direct 配置)`；生产实现为 `gate.update`。
     public typealias UpdateFacts = @MainActor @Sendable (CloudL2Facts, CloudL2Configuration?) -> Void
 
+    public let l2: @MainActor @Sendable (AIL2Request, AIRequestStamp) -> Void
     public let rank: @MainActor @Sendable (OwnedRankRequestV2) -> Void
     public let continuation: @MainActor @Sendable (OwnedContinuationRequestV2) -> Void
     public let cancel: @MainActor @Sendable (AIRequestStamp) -> Void
@@ -38,7 +39,9 @@ public struct TrackBProviderPort: Sendable {
                 revoke: @escaping @MainActor @Sendable (UInt64) -> Void,
                 admit: @escaping Admit = { _, _, _ in true },
                 updateFacts: @escaping UpdateFacts = { _, _ in },
-                invalidate: @escaping @MainActor @Sendable () -> Void = {}) {
+                invalidate: @escaping @MainActor @Sendable () -> Void = {},
+                l2: @escaping @MainActor @Sendable (AIL2Request, AIRequestStamp) -> Void = { _, _ in }) {
+        self.l2 = l2
         self.rank = rank
         self.continuation = continuation
         self.cancel = cancel
@@ -65,16 +68,19 @@ public struct TrackBProviderPort: Sendable {
     @MainActor
     public static func dispatching(_ dispatcher: AIProviderDispatcher,
                                    gate: CloudL2Gatekeeper,
-                                   handleEpoch: UInt64) -> TrackBProviderPort {
+                                   handleEpoch: UInt64,
+                                   l2Dispatcher: AIL2ProviderDispatcher? = nil) -> TrackBProviderPort {
         TrackBProviderPort(
             rank: { request in Task { await dispatcher.submitRankV2(request) } },
             continuation: { request in Task { await dispatcher.submitContinuationV2(request) } },
             cancel: { stamp in
                 gate.cancel(stamp)
+                l2Dispatcher?.cancel(stamp)
                 Task { await dispatcher.cancel(stamp) }
             },
             revoke: { epoch in
                 gate.invalidateAll()
+                l2Dispatcher?.revoke()
                 Task { await dispatcher.revoke(handleEpoch: epoch) }
             },
             admit: { stamp, config, deadlineMs in
@@ -84,8 +90,10 @@ public struct TrackBProviderPort: Sendable {
             updateFacts: { facts, configuration in gate.update(facts: facts, configuration: configuration) },
             invalidate: {
                 gate.invalidateAll()
+                l2Dispatcher?.invalidate()
                 Task { await dispatcher.cancelAll(handleEpoch: handleEpoch) }
-            }
+            },
+            l2: { request, owner in l2Dispatcher?.submit(request, owner: owner) }
         )
     }
 }
@@ -159,6 +167,14 @@ public protocol TrackBPublishing: AnyObject {
     /// 纯 UI 测量；不安装、不发布 preview，也不授予选择权限。
     func initialV2PageCount() -> UInt32?
     func measureV2Preview(_ preview: OwnedDisplayPreviewV2) -> UInt32?
+    /// 独立 L2 已验证投影；不得转成旧 V2/Rank publication。
+    func publishL2Overlay(_ overlay: AIL2ValidatedOverlay) -> Bool
+    func clearL2Overlay()
+}
+
+public extension TrackBPublishing {
+    func publishL2Overlay(_ overlay: AIL2ValidatedOverlay) -> Bool { false }
+    func clearL2Overlay() {}
 }
 
 /// AI 能力配置；默认全关（真实端侧模型运行需用户单独授权后再开启）。
@@ -214,6 +230,8 @@ public final class TrackBCoordinator {
     private var displayToken: UInt64 = 0
     private var geometryRevision: UInt64 = 0
     private var shown: UInt64?
+    private var pendingL2: (owner: AIRequestStamp, stamp: AIL2RequestStamp)?
+    public private(set) var l2Overlay: AIL2ValidatedOverlay?
     /// Rust/codec 拒收的事件数（诊断用；只计数，不记录用户文本）。
     public private(set) var rejectedEvents = 0
     /// 当前可接受的续写（Rust 校验后的 ContinuationReady）与其 retained stamp。
@@ -263,7 +281,7 @@ public final class TrackBCoordinator {
     // MARK: - 生命周期
 
     public func activate(session: UInt64, activation: UInt64, client: UInt64, config: TrackBConfig, secure: Bool) {
-        provider.invalidate()
+        invalidateDedicatedL2()
         host = (session, activation, client)
         currentL2Config = nil
         directSecure = secure
@@ -279,7 +297,7 @@ public final class TrackBCoordinator {
 
     public func deactivate() {
         guard let host else { return }
-        provider.invalidate()
+        invalidateDedicatedL2()
         clearContinuation()
         publisher?.clearV2Order(.deactivated)
         run(.deactivate(identity: identity(frameGeneration: 0), activation_token: host.activation,
@@ -291,6 +309,7 @@ public final class TrackBCoordinator {
 
     /// host 销毁：撤销全部回调并请求取消；物理 slot 仍待返回才释放。
     public func revoke() {
+        invalidateDedicatedL2()
         clearContinuation()
         publisher?.clearV2Order(.deactivated)
         timers.cancelAll()
@@ -304,7 +323,7 @@ public final class TrackBCoordinator {
     /// L1 已处理的组成变化（键入/删除）：撤销可见续写，推进 generation，发 O(1) metadata。
     public func compositionChanged(_ input: TrackBInput, frameGeneration: UInt64) {
         guard host != nil else { return }
-        provider.invalidate()
+        invalidateDedicatedL2()
         dismissContinuation()
         publisher?.clearV2Order(.compositionChange)
         compositionRevision &+= 1
@@ -326,7 +345,7 @@ public final class TrackBCoordinator {
     /// proof 只在 Success 且有核实回执时附带（Rust 拒绝 Failure/Unknown + proof）。
     public func committed(frameGeneration: UInt64, outcome: AICommitOutcome, receipt: OwnCommitReceipt? = nil) {
         guard host != nil else { return }
-        provider.invalidate()
+        invalidateDedicatedL2()
         dismissContinuation()
         publisher?.clearV2Order(.commit)
         segmentCounter &+= 1
@@ -340,7 +359,7 @@ public final class TrackBCoordinator {
     /// 不能用会清空 cohort/request 的 idle identity 重绑 mixed 表。
     public func navigated(displayIndex: UInt32, kind: AINavKind, frameGeneration: UInt64) {
         guard host != nil else { return }
-        provider.invalidate()
+        invalidateDedicatedL2()
         if publisher?.currentV2Publication() != nil {
             failV2Publication()
             return
@@ -354,7 +373,7 @@ public final class TrackBCoordinator {
     /// Escape / 组成结束 / 错误复位：清 AI 临时状态，保留 L1 reset 语义。
     public func reset(reason: AIReason = .reset) {
         guard host != nil else { return }
-        provider.invalidate()
+        invalidateDedicatedL2()
         clearContinuation()
         publisher?.clearV2Order(.reset)
         ingestKeyMetadata(.reset(identity: identity(frameGeneration: 0), reason: reason), now_ms: clock())
@@ -362,7 +381,7 @@ public final class TrackBCoordinator {
 
     public func secureChanged(_ secure: Bool) {
         guard host != nil else { return }
-        provider.invalidate()
+        invalidateDedicatedL2()
         directSecure = secure
         refreshDirectFacts()
         if secure {
@@ -379,7 +398,7 @@ public final class TrackBCoordinator {
     /// `host == nil` 时直接返回（未激活不发送），已拒绝事件计入 `rejectedEvents`。
     public func updateL2Config(_ config: L2ConfigV2, now_ms: UInt64) {
         guard host != nil else { return }
-        provider.invalidate()
+        invalidateDedicatedL2()
         let id = identity(frameGeneration: 0)
         do {
             let batch = try bridge.process(.configChangedV2(identity: id, config: config), now_ms: now_ms)
@@ -409,6 +428,28 @@ public final class TrackBCoordinator {
             // 迟到结果的 batch 头可能是旧身份：不可信，永不据此刷新事实或重开 gate。
             handle(try bridge.deliver(result, now_ms: now), now: now, trusted: false)
         } catch {
+            reject(error)
+        }
+    }
+
+    /// Typed dedicated delivery. No stale callback may refresh facts or re-open a gate.
+    public func deliverL2(_ result: AIL2ResultDelivery) {
+        let s = result.stamp
+        guard let host, result.owner.handle_epoch == handleEpoch,
+              pendingL2?.owner == result.owner, pendingL2?.stamp == s,
+              result.owner.identity.generation == generation,
+              result.owner.identity.composition_revision == compositionRevision,
+              s.session_id == host.session, s.activation_id == host.activation,
+              s.config_revision == configRevision,
+              s.privacy_revision == (directPolicy?.consentRevision ?? 0) else {
+            provider.cancel(result.owner)
+            return
+        }
+        let now = clock()
+        do {
+            handle(try bridge.deliverL2(result, now_ms: now), now: now, trusted: false)
+        } catch {
+            rejectL2(result.owner)
             reject(error)
         }
     }
@@ -471,7 +512,7 @@ public final class TrackBCoordinator {
     public func recordContinuationPublication(_ accepted: ContinuationAcceptResult, outcome: AICommitOutcome,
                                               receipt: OwnCommitReceipt? = nil) {
         guard host != nil else { return }
-        provider.invalidate()
+        invalidateDedicatedL2()
         segmentCounter &+= 1
         let advanced = advance(frameGeneration: accepted.frame.generation)
         let base = accepted.stamp.identity
@@ -589,18 +630,58 @@ public final class TrackBCoordinator {
                 // 诊断或由专门入口消费的 effect：此处不产生 UI/学习/新请求副作用。
                 continue
             case let .l2Request(id, _, _, payload):
-                // Task 5：L2 dedicated envelope（schema=3, kind=27）。
-                // L2 dispatch 不在 Swift coordinator 中产生 UI / learning /
-                // 新请求副作用：l2 request envelope 由 host 走 Rust 侧
-                // `process_l2_dispatch`（core/crates/ffi/src/ai_host/exports.rs
-                // L2_DISPATCH_KIND 分支）回投递到 runtime；Swift 解码该 effect
-                // 仅做 wire 完整性校验，不消费 provider。fail-closed seam
-                // 见 `AIL2ProviderSeam`（未接 UI 入口；本 slice 为最小生产 decoder）。
-                os_log(.info, log: logger, "[Coordinator] l2Request request_id=%{public}llu privacy=%{public}u ignored-by-coordinator",
-                       id.request_id, payload.privacy == .local ? UInt32(0) : UInt32(1))
-                continue
+                guard trusted, let config = currentL2Config, config.aiEnabled, !directSecure,
+                      payload.privacy == (config.mode == .cloud ? .cloud : .local),
+                      id.request_id == payload.request_id,
+                      let host, id.session_id == host.session,
+                      id.activation_token == host.activation, id.client_token == host.client,
+                      id.generation == generation, id.input_epoch == inputEpoch,
+                      id.composition_revision == compositionRevision,
+                      payload.stamp.config_revision == configRevision,
+                      payload.stamp.privacy_revision == (directPolicy?.consentRevision ?? 0),
+                      payload.deadline_ms > clock() else { continue }
+                let owner = stamp(id)
+                pendingL2 = (owner, payload.stamp)
+                provider.l2(payload, owner)
+            case let .l2Overlay(id, overlay):
+                guard let pending = pendingL2, pending.owner == stamp(id),
+                      pending.stamp == overlay.stamp,
+                      id.generation == generation, overlay.stamp.config_revision == configRevision,
+                      overlay.stamp.privacy_revision == (directPolicy?.consentRevision ?? 0) else { continue }
+                l2Overlay = overlay
+                if publisher?.publishL2Overlay(overlay) != true { rejectL2(pending.owner) }
+            case let .l2Wake(id, l2Generation, deadline):
+                guard trusted else { continue }
+                let owner = stamp(id)
+                timers.schedule(after: deadline > clock() ? deadline - clock() : 0) { [weak self] in
+                    guard let self, let current = self.idleStamp(),
+                          current.identity.generation == owner.identity.generation,
+                          current.identity.activation_token == owner.identity.activation_token else { return }
+                    let now = self.clock()
+                    do {
+                        self.handle(try self.bridge.l2Timer(owner: owner, generation: l2Generation,
+                            deadline: deadline, now_ms: now), now: now, trusted: true)
+                    } catch { self.reject(error) }
+                }
             }
         }
+    }
+
+    func invalidateDedicatedL2() {
+        provider.invalidate()
+        pendingL2 = nil
+        l2Overlay = nil
+        publisher?.clearL2Overlay()
+    }
+
+    /// Provider 失败/超时只关闭本次请求和 overlay，不触发重试或切换 Provider。
+    public func rejectL2(_ owner: AIRequestStamp) {
+        guard pendingL2?.owner == owner else { return }
+        provider.cancel(owner)
+        pendingL2 = nil
+        l2Overlay = nil
+        publisher?.clearL2Overlay()
+        reset(reason: .providerFailure)
     }
 
     /// 从最近一次 `L2ConfigV2` 取出冻结的 `L2RequestConfigV2`；未推送配置时按

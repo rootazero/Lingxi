@@ -321,6 +321,40 @@ final class L2ConfigIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testL2DisabledClosesLocalAndCloudWireGate() {
+        let local = L2Settings(
+            aiMasterEnabled: true, l2Enabled: false, l2Provider: .local,
+            l2AssociationEnabled: true, l2ReplacementSlots: 2
+        )
+        let cloud = L2Settings(
+            aiMasterEnabled: true, l2Enabled: false, l2Provider: .byok,
+            l2AssociationEnabled: true, l2ReplacementSlots: 2
+        )
+
+        for settings in [local, cloud] {
+            let config = InputController.makeL2ConfigV2(
+                settings: settings, consent: CloudL2DirectFixtures.consent,
+                configRevision: 1, capabilityRevision: 1
+            )
+            XCTAssertFalse(config.aiEnabled, "l2_enabled=false 必须关闭 Rust L2 admission")
+            XCTAssertEqual(config.cloudPolicy, .disabled, "L2 关闭时 cloud policy 必须 fail-closed")
+            XCTAssertFalse(config.cloudReady, "L2 关闭时不得发布 cloud readiness")
+        }
+    }
+
+    @MainActor
+    func testL2EnabledRequiresMasterSwitchToo() {
+        let settings = L2Settings(
+            aiMasterEnabled: false, l2Enabled: true, l2Provider: .local,
+            l2AssociationEnabled: true, l2ReplacementSlots: 2
+        )
+        let config = InputController.makeL2ConfigV2(
+            settings: settings, consent: nil, configRevision: 1, capabilityRevision: 1
+        )
+        XCTAssertFalse(config.aiEnabled, "AI master 关闭时 L2 也必须关闭")
+    }
+
+    @MainActor
     func testUpdateL2ConfigBeforeActivateIsNoOp() throws {
         // 未激活时 updateL2Config 必须不发送任何事件（host == nil 早返）。
         let h = try L2ConfigHarness()

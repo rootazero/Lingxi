@@ -4,6 +4,8 @@ mod correction;
 mod effect;
 mod event;
 pub mod l2_codec;
+pub mod l2_overlay;
+pub mod l2_timer;
 mod reader;
 mod records;
 mod result;
@@ -16,8 +18,8 @@ pub use correction::*;
 pub use effect::{encode_candidate_changed, encode_track_bc_effect};
 pub use event::decode_track_bc_event;
 pub use l2_codec::{
-    L2DispatchEnvelope, L2RequestEnvelope, L2_DISPATCH_KIND, L2_REQUEST_KIND, L2_RESULT_KIND,
-    L2_SCHEMA, decode_l2_dispatch, decode_l2_request, decode_l2_result, encode_l2_dispatch,
+    L2_DISPATCH_KIND, L2_REQUEST_KIND, L2_RESULT_KIND, L2_SCHEMA, L2DispatchEnvelope,
+    L2RequestEnvelope, decode_l2_dispatch, decode_l2_request, decode_l2_result, encode_l2_dispatch,
     encode_l2_request, encode_l2_result,
 };
 pub use result::decode_track_bc_result;

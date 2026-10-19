@@ -324,6 +324,8 @@ public final class InputController: IMKInputController {
     /// 该字段由 L2 overlay 提交后回调（Task 5 接入）装填；本 Task 4 slice 保留接缝
     /// + `setAssociation(_:)` 公共方法，供 `panel.setAssociation` / 测试注入使用。
     private var currentAssociationDisplay: AssociationDisplay?
+    /// 唯一已验证 L2 投影源；不转成旧 rank/correction 身份。
+    public private(set) var validatedL2Overlay: AIL2ValidatedOverlay?
     /// 当前正在消费的联想接受请求 id：用于「Tab 期间不允许再次进入」
     /// 防止热键抖动。完成或失败后清零。
     private var inFlightAssociationRequest: UInt64 = 0
@@ -333,6 +335,8 @@ public final class InputController: IMKInputController {
     var l2SettingsStoreInternal: L2SettingsStore
     /// 最近一次成功下推的 V2 配置（仅在主线程读写）；首次激活时由 store 装填。
     var currentL2Config: L2ConfigV2?
+    /// Frozen policy identity; V2 wire mode cannot distinguish BYOK from official cloud.
+    var currentL2ProviderPolicy: L2ProviderPolicy = .local
     /// V2 config/capability revision 计数器；每次成功 `applyL2Settings` 递增。
     var l2ConfigRevision: UInt64 = 0
     var l2CapabilityRevision: UInt64 = 0
@@ -943,6 +947,7 @@ public final class InputController: IMKInputController {
             cloudPolicy: v2.cloudPolicy.asAICloudPolicy
         )
         currentL2Config = v2
+        currentL2ProviderPolicy = loaded.l2Provider
         currentL2Consent = consent
         l2ConfigRevision = 1
         l2CapabilityRevision = 1
@@ -1765,6 +1770,21 @@ public final class InputController: IMKInputController {
         return MainActor.assumeIsolated { panel.navigationMeasurement(total: total) } == measurement
     }
 
+    /// 独立 L2 投影只在当前真实 L1 帧上消费，不改写宿主文档。
+    fileprivate func trackBPublishL2(_ overlay: AIL2ValidatedOverlay) -> Bool {
+        guard SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure()).panelShowsCompositionText,
+              hostContext.sync({ session?.client != nil && (session?.hasComposition ?? false)
+                  && lastAppliedGeneration == overlay.frameGeneration }) else { return false }
+        validatedL2Overlay = overlay
+        setAssociation(overlay.associations.first)
+        return true
+    }
+
+    fileprivate func trackBClearL2() {
+        validatedL2Overlay = nil
+        clearAssociationState()
+    }
+
     /// 展示 install 后同 tuple 帧：只刷新候选显示，不调用 setMarkedText/insertText。
     fileprivate func trackBPublish(_ frame: FrameSnapshot) -> TrackBPublication? {
         // Provider 返回期间安全输入可独立变化；恢复路径也必须重新读策略，不能绕过预检。
@@ -2093,6 +2113,7 @@ public final class InputController: IMKInputController {
             capabilityRevision: l2CapabilityRevision
         )
         currentL2Config = config
+        currentL2ProviderPolicy = settings.l2Provider
         currentL2Consent = consent ?? l2SettingsStoreInternal.loadConsent()
         let coordinator = trackB
         let snapshot = config
@@ -2132,13 +2153,14 @@ public final class InputController: IMKInputController {
         L2ConfigV2(
             configRevision: configRevision,
             capabilityRevision: capabilityRevision,
-            aiEnabled: settings.aiMasterEnabled,
+            aiEnabled: settings.aiMasterEnabled && settings.l2Enabled,
             mode: settings.l2Provider.wireMode,
             continuationEnabled: settings.l2AssociationEnabled,
             tailSlots: UInt32(settings.l2ReplacementSlots),
             cloudPolicy: cloudPolicy(for: settings, consent: consent),
             consentRevision: consent?.policyRevision ?? 0,
-            cloudReady: CloudL2ConsentPolicy.authorizes(consent) && !settings.byokReauthRequired,
+            cloudReady: settings.aiMasterEnabled && settings.l2Enabled
+                && CloudL2ConsentPolicy.authorizes(consent) && !settings.byokReauthRequired,
             localModelIdentity: nil
         )
     }
@@ -2203,6 +2225,8 @@ private final class TrackBInputPublisher: TrackBPublishing {
 
     func canPublishInstalledOrder(_ prepared: OwnedPreparedOrder) -> Bool { controller?.trackBCanPublish() ?? false }
     func publishInstalledFrame(_ frame: FrameSnapshot) -> TrackBPublication? { controller?.trackBPublish(frame) }
+    func publishL2Overlay(_ overlay: AIL2ValidatedOverlay) -> Bool { controller?.trackBPublishL2(overlay) ?? false }
+    func clearL2Overlay() { controller?.trackBClearL2() }
     func resetAfterPublicationFailure() { controller?.trackBRecoverPublicationFailure() }
     func showContinuation(_ display: ContinuationDisplay) { controller?.trackBShow(display) }
     func hideContinuation() { controller?.trackBHide() }

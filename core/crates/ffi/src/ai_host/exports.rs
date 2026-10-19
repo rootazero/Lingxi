@@ -22,14 +22,14 @@ use ai::{
     TrackBEventV2,
 };
 
-use crate::ai_abi::{LxAiBatch, LxAiEvent, LxAiResult};
-use crate::ai_host::batch::{L2BatchEffect, L2ResultBatchEffect};
-use crate::ai_host::{accept, install, wake};
-use crate::ai_wire::{decode_selection_event, decode_track_bc_event, decode_track_bc_result};
-use crate::host::LxHostInner;
 use crate::LxBytes;
 use crate::LxHost;
 use crate::LxStatus;
+use crate::ai_abi::{LxAiBatch, LxAiEvent, LxAiResult};
+use crate::ai_host::batch::L2BatchEffect;
+use crate::ai_host::{accept, install, wake};
+use crate::ai_wire::{decode_selection_event, decode_track_bc_event, decode_track_bc_result};
+use crate::host::LxHostInner;
 
 /// 新选择入口只消费 host 内部 trusted mapping，不把 stable ID 当作 L1 index。
 pub(crate) unsafe fn select_candidate_v2_impl(
@@ -96,7 +96,18 @@ pub(crate) unsafe fn process_impl(
     let event_ref = unsafe { &*event };
     // SAFETY: host 由 lx_host_create 返回且未 destroy；non-null 已校验；同 handle 串行。
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
-    if event_ref.kind == crate::ai_wire::L2_DISPATCH_KIND {
+    if event_ref.kind == crate::ai_wire::L2_DISPATCH_KIND
+        || event_ref.kind == crate::ai_wire::l2_timer::L2_TIMER_KIND
+    {
+        if event_ref.size as usize != core::mem::size_of::<LxAiEvent>()
+            || event_ref.version != 1
+            || event_ref.flags != 0
+            || event_ref.payload._pad != 0
+            || event_ref.reserved0 != 0
+            || event_ref.reserved1 != 0
+        {
+            return LxStatus::InvalidArgument;
+        }
         let payload = unsafe {
             payload_slice(
                 event_ref,
@@ -104,6 +115,24 @@ pub(crate) unsafe fn process_impl(
                 crate::ai_wire::l2_codec::L2_OWNED_WIRE_BYTES,
             )
         };
+        if event_ref.kind == crate::ai_wire::l2_timer::L2_TIMER_KIND {
+            let Ok(wake) = crate::ai_wire::l2_timer::decode_l2_wake(payload) else {
+                return LxStatus::InvalidArgument;
+            };
+            if inner.l2_pending_generation() != Some(wake.generation)
+                || event_ref.identity.session_id != inner.ai.last_identity().session_id
+                || event_ref.identity.activation_token != inner.ai.last_identity().activation_token
+                || event_ref.now_ms < wake.deadline_ms
+            {
+                return LxStatus::StaleResult;
+            }
+            inner.ai.set_last_identity(event_ref.identity);
+            let effects = inner
+                .ai
+                .runtime
+                .timer_fired(ai::Generation::new(wake.generation), event_ref.now_ms);
+            return publish_to_batch(inner, effects, out_batch);
+        }
         return process_l2_dispatch(inner, event_ref, payload, out_batch);
     }
     // SAFETY: NULL/超 cap 已在 payload_slice 内排除；其余由 caller 保证本调用期间可读。
@@ -149,8 +178,11 @@ fn process_l2_dispatch(
         crate::ai_wire::l2_codec::PRIVACY_CLOUD => ai::L2Privacy::Cloud,
         _ => return LxStatus::InvalidArgument,
     };
-    let generation = ai::Generation::new(envelope.stamp.generation);
-    let input = ai::L2RankingInput::new(envelope.stamp, envelope.payload);
+    let input = match inner.bind_l2_dispatch(envelope) {
+        Ok(input) => input,
+        Err(status) => return status,
+    };
+    let generation = ai::Generation::new(input.request().generation);
     inner.ai.set_last_identity(event.identity);
     let effects = inner
         .ai
@@ -242,6 +274,12 @@ fn run_event(
         _ => {}
     }
     let now_ms = event.now_ms;
+    if !matches!(event.payload, TrackBCEventPayload::Timer { .. })
+        && inner.ai.runtime.accepts_track_bc_event(&event, now_ms)
+    {
+        // Context, config, target, reset and user navigation invalidate the entire L2 stamp.
+        inner.invalidate_l2();
+    }
     // 空 effect 不代表 Reset 被接收。复用 runtime 的完整 guard；外来 host 或倒退时间
     // 不得撤销当前合法安装映射。仅该终态需要 host 与 AI 状态同步退回 L1。
     let mixed_navigation = match &event.payload {
@@ -310,6 +348,18 @@ pub(crate) unsafe fn deliver_impl(
     // SAFETY: result 非 NULL；caller 保证它指向本调用期间有效的 `LxAiResult`。
     let result_ref = unsafe { &*result };
     if result_ref.kind == crate::ai_wire::L2_RESULT_KIND {
+        if result_ref.size as usize != core::mem::size_of::<LxAiResult>()
+            || result_ref.version != 1
+            || result_ref.status != 1
+            || result_ref.error_code != 0
+            || result_ref.payload._pad != 0
+            || result_ref.proof.len != 0
+            || result_ref.proof._pad != 0
+            || result_ref.reserved0 != 0
+            || result_ref.reserved1 != 0
+        {
+            return LxStatus::InvalidArgument;
+        }
         let payload = unsafe {
             payload_slice(
                 result_ref,
@@ -323,10 +373,17 @@ pub(crate) unsafe fn deliver_impl(
         let request_id = ai::RequestId::new(decoded.request.request_id);
         let generation = ai::Generation::new(decoded.request.generation);
         let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+        if !inner.accepts_l2_delivery(result_ref.identity, &decoded.request, now_ms) {
+            inner.reject_current_l2_delivery(&decoded.request);
+            return LxStatus::StaleResult;
+        }
         inner.ai.set_last_identity(result_ref.identity);
         let effects = match inner.ai.runtime.deliver_l2(request_id, generation, decoded) {
             Ok(effects) => effects,
-            Err(_) => return LxStatus::StaleResult,
+            Err(_) => {
+                inner.invalidate_l2();
+                return LxStatus::StaleResult;
+            }
         };
         return publish_to_batch(inner, effects, out_batch);
     }
@@ -388,20 +445,45 @@ fn publish_to_batch(
 ) -> LxStatus {
     let identity = inner.ai.last_identity();
     let versioned = inner.ai.runtime.take_track_b_v2_effects();
+    let wake = effects.iter().find_map(|effect| match effect {
+        SchedulerEffect::WakeAt {
+            generation,
+            deadline_ms,
+        } if inner.l2_pending_generation() == Some(generation.get()) => {
+            Some(crate::ai_wire::l2_timer::L2Wake {
+                generation: generation.get(),
+                deadline_ms: *deadline_ms,
+            })
+        }
+        _ => None,
+    });
     let (legacy, l2, l2_results) = split_effects(effects);
+    for request in &l2 {
+        inner.record_l2_request(&request.payload, request.deadline_ms);
+    }
     let result = if inner.ai.prebuilt_v2 {
         inner.ai.prebuilt_v2 = false;
         Ok(())
-    } else if versioned.is_empty() && l2.is_empty() && l2_results.is_empty() {
+    } else if versioned.is_empty() && l2.is_empty() {
         inner.ai.batch.publish(legacy, identity)
     } else {
         inner
             .ai
             .batch
-            .publish_mixed_with_l2(legacy, versioned, l2, l2_results, identity)
+            .publish_mixed_with_l2(legacy, versioned, l2, vec![], identity)
     };
+    let result = result.and_then(|()| {
+        if let Some(wake) = wake {
+            inner.ai.batch = inner.ai.batch.with_l2_wake(wake, identity)?;
+        }
+        Ok(())
+    });
     match result {
         Ok(()) => {
+            for result in l2_results {
+                // L2 failures revoke their tokens/state, but must not hide the L1 batch.
+                let _ = inner.publish_l2_result(result);
+            }
             let batch_ptr = inner.ai.batch.snapshot(identity);
             // SAFETY: out_batch 非 NULL、对齐可写；batch_ptr 有效至下次同 handle 调用。
             unsafe { out_batch.write(batch_ptr) };
@@ -410,6 +492,7 @@ fn publish_to_batch(
         Err(status) => {
             // 失败不部分发布：清空 store 防止失败状态外泄。
             inner.ai.batch.invalidate();
+            inner.invalidate_l2();
             status
         }
     }
@@ -421,7 +504,7 @@ fn split_effects(
 ) -> (
     Vec<TrackBCEffect>,
     Vec<L2BatchEffect>,
-    Vec<L2ResultBatchEffect>,
+    Vec<ai::l2_contract::L2Result>,
 ) {
     let mut legacy = Vec::new();
     let mut l2 = Vec::new();
@@ -443,7 +526,7 @@ fn split_effects(
                 privacy,
             }),
             SchedulerEffect::L2Result { result, .. } => {
-                l2_results.push(L2ResultBatchEffect { result });
+                l2_results.push(result);
             }
             _ => {}
         }

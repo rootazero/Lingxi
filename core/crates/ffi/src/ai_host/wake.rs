@@ -325,19 +325,13 @@ pub(crate) fn wake(
     if revision != cohort.candidate_revision {
         return Ok(Vec::new());
     }
+    if inner.ai.runtime.track_b_v2_config().is_some() {
+        // 新 L2 不再走 rank/correction/Continuation 的 prepared/install 通道。
+        // 快照仅在 Rust debounce 之后构造；失败保留已经显示的 L1。
+        return Ok(inner.start_dedicated_l2(cohort, now_ms).unwrap_or_default());
+    }
     let change = inner.wake_change(revision)?;
     inner.ai.record_wake(&change);
-    if inner.ai.runtime.track_b_v2_config().is_some() {
-        let witness = inner.keyboard_witness();
-        return Ok(inner.ai.runtime.process_track_b_v2(
-            cohort,
-            ai::TrackBEventV2::CandidateChanged(ai::CandidateChangedV2 {
-                change,
-                witness: Some(witness),
-            }),
-            now_ms,
-        ));
-    }
     let event = TrackBCEvent {
         identity: cohort,
         now_ms,

@@ -306,10 +306,19 @@ impl Scheduler {
                 .saturating_add(self.config.l2_cloud_request_deadline_ms()),
         };
         let deadline_ms = now_ms.saturating_add(budget);
+        let request_id = self.take_request_id();
+        let mut stamp = input.request().clone();
+        stamp.request_id = request_id.get();
+        let input = L2RankingInput::new(stamp, input.payload().clone());
+        let debounce = match privacy {
+            L2Privacy::Local => self.config.l2_local_debounce_ms(),
+            L2Privacy::Cloud => self.config.l2_cloud_debounce_ms(),
+        };
         let scheduled = ScheduledL2 {
-            request_id: self.take_request_id(),
+            request_id,
             generation,
             privacy,
+            wake_ms: now_ms.saturating_add(debounce),
             deadline_ms,
             issued: false,
             input,
@@ -336,13 +345,26 @@ impl Scheduler {
         };
         if scheduled.generation != generation
             || scheduled.issued
-            || now_ms < scheduled.deadline_ms
+            || now_ms < scheduled.wake_ms
+            || now_ms >= scheduled.deadline_ms
             || (scheduled.privacy == L2Privacy::Cloud && !cloud_allowed)
         {
             return Vec::new();
         }
         scheduled.issued = true;
         vec![scheduled.request_effect()]
+    }
+
+    pub(crate) fn issue_l2_ready(&mut self, now_ms: u64, input: L2RankingInput, privacy: L2Privacy) -> Vec<SchedulerEffect> {
+        let debounce = match privacy {
+            L2Privacy::Local => self.config.l2_local_debounce_ms(),
+            L2Privacy::Cloud => self.config.l2_cloud_debounce_ms(),
+        };
+        let generation = Generation::new(input.request().generation);
+        let mut effects = self.schedule_l2(generation, now_ms.saturating_sub(debounce), input, privacy);
+        effects.retain(|e| !matches!(e, SchedulerEffect::WakeAt { .. }));
+        effects.extend(self.fire_l2(generation, now_ms, true));
+        effects
     }
 
     /// L2 取消：仅当已 issued 时返回 Cancel effect；否则只是丢弃槽位。
@@ -457,16 +479,8 @@ impl Scheduler {
             return scheduled.fire(now_ms, self.generation);
         }
 
-        if let Some(scheduled) = self.l2.as_ref()
-            && scheduled.generation == generation
-        {
-            let effects = self.fire_l2(generation, now_ms, cloud_allowed);
-            if !effects.is_empty() {
-                return effects;
-            }
-            // An early or already-consumed L2 timer must not swallow an L1
-            // candidate wake scheduled for the same generation.
-        }
+        // 同代际可同时唤醒 L2 与既有候选槽，任一不能吞掉另一条 timer。
+        let mut l2_effects = self.fire_l2(generation, now_ms, cloud_allowed);
 
         if self.voice_track_b.is_some() {
             if self
@@ -479,8 +493,9 @@ impl Scheduler {
         } else if let Some(scheduled) = self.candidate.as_mut()
             && scheduled.generation == generation
         {
-            return scheduled.fire(now_ms, self.generation);
+            l2_effects.extend(scheduled.fire(now_ms, self.generation));
         }
+        if !l2_effects.is_empty() { return l2_effects; }
 
         if cloud_allowed {
             vec![self.noop()]
@@ -822,6 +837,7 @@ struct ScheduledL2 {
     request_id: RequestId,
     generation: Generation,
     privacy: L2Privacy,
+    wake_ms: u64,
     deadline_ms: u64,
     issued: bool,
     input: L2RankingInput,
@@ -854,7 +870,7 @@ impl ScheduledL2 {
     fn wake_effect(&self) -> SchedulerEffect {
         SchedulerEffect::WakeAt {
             generation: self.generation,
-            deadline_ms: self.deadline_ms,
+            deadline_ms: self.wake_ms,
         }
     }
 

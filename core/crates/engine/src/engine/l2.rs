@@ -8,6 +8,28 @@ use format::constants::L2_MAX_CANDIDATES;
 use format::{L2RegistrationStamp, ValidatedL2Candidate};
 
 impl Engine {
+    /// L2 请求提示只从当前 L1 音节边界推导；不完整/原始键不猜读音。
+    /// 这是请求提示，不授予任何候选身份；返回词仍须经过 prove_l2_candidate。
+    pub fn l2_request_pinyin(&self) -> Option<String> {
+        use crate::types::PreeditKind;
+        let frame = self.frame();
+        let mut syllables = Vec::new();
+        for segment in frame.preedit {
+            match segment.kind {
+                PreeditKind::Committed => continue,
+                PreeditKind::Raw => return None,
+                PreeditKind::Pending => {}
+            }
+            let keys = segment.text.as_bytes();
+            let edge = self.config.scheme.edges_at(keys, 0, &pinyin::EdgeOptions::PLAIN)
+                .into_iter().find(|edge| usize::from(edge.len) == keys.len()
+                    && edge.kind == pinyin::SpellingKind::Exact
+                    && edge.spec.is_exact() && !edge.spec.is_separator())?;
+            syllables.push(pinyin::syllable(edge.spec.lo)?.to_owned());
+        }
+        if syllables.is_empty() { None } else { Some(syllables.join(" ")) }
+    }
+
     /// Engine's composition epoch is the primitive generation. Runtime mapping belongs to FFI.
     pub fn l2_registration_stamp(&self) -> L2RegistrationStamp {
         let start = self.composition.total_keys() - self.keys().len();

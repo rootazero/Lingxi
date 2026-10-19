@@ -298,6 +298,23 @@ impl AiRuntime {
         self.finish_scheduler_step(effects, previous, None, None)
     }
 
+    /// 宿主已按 Rust 的 Track B debounce 唤醒；不再开启第二个 debounce。
+    /// 只读脱敏上下文，绝不读取宿主文档。
+    pub fn l2_request_context(&self) -> Option<crate::ContextRecord> {
+        (!self.track_bc.context.segments.is_empty()).then(|| self.track_bc.context.clone())
+    }
+
+    pub fn dispatch_l2_ready(
+        &mut self, now_ms: u64, input: L2RankingInput, privacy: L2Privacy,
+    ) -> Vec<SchedulerEffect> {
+        let Some(config) = self.track_b_v2_config() else { return Vec::new(); };
+        if !config.ai_enabled || self.track_bc.secure || input.validate().is_err()
+            || (privacy == L2Privacy::Cloud && (!config.cloud_ready || config.cloud_policy != 2)) {
+            return Vec::new();
+        }
+        self.scheduler.issue_l2_ready(now_ms, input, privacy)
+    }
+
     /// L2 取消：发出 Cancel effect 当且仅当旧槽位已 issued。
     #[must_use]
     pub fn cancel_l2(&mut self) -> Option<SchedulerEffect> {

@@ -15,6 +15,7 @@ public struct TrackBDirectPolicy: Equatable, Sendable {
     public var fieldScope: String
     public var consentGranted: Bool
     public var configuration: CloudL2Configuration?
+    public var configuredProvider: L2ProviderPolicy?
 
     public init(targetConfigured: Bool, secureInputActive: Bool, aiEnabled: Bool, mode: L2ProviderMode,
                 consentRevision: UInt64, origin: String, fieldScope: String, consentGranted: Bool,
@@ -58,7 +59,7 @@ extension TrackBCoordinator {
     public func updateDirectPolicy(_ policy: TrackBDirectPolicy?) {
         // Invalidate the gate and physically cancel current requests while preserving this
         // handle for the next request under the new policy.
-        provider.invalidate()
+        if host != nil { reset(reason: .config) } else { invalidateDedicatedL2() }
         directPolicyEpoch &+= 1
         directPolicy = policy
         refreshDirectFacts()
@@ -116,10 +117,12 @@ extension TrackBCoordinator {
         let config = currentL2Config
         let complete = host != nil && policy != nil && config != nil
         let aiMasterEnabled = complete && (policy?.aiEnabled ?? false) && (config?.aiEnabled ?? false)
-        let cloudAdmissible = aiMasterEnabled && (config?.mode == .cloud) && (policy?.consentGranted ?? false)
-        let provider: L2ProviderPolicy = cloudAdmissible ? .byok : .local
+        let cloudAdmissible = aiMasterEnabled && (config?.mode == .cloud)
+            && (config?.cloudPolicy == .cloud) && (config?.cloudReady ?? false)
+            && (policy?.consentGranted ?? false)
+        let provider: L2ProviderPolicy = cloudAdmissible ? (policy?.configuredProvider ?? .byok) : .local
 
-        return CloudL2Facts(
+        var facts = CloudL2Facts(
             aiMasterEnabled: aiMasterEnabled,
             l2Enabled: complete && (config?.aiEnabled ?? false),
             l2Provider: provider,
@@ -131,5 +134,12 @@ extension TrackBCoordinator {
             byokReauthRequired: false,
             secureInputActive: directSecure || (policy?.secureInputActive ?? true)
         )
+        facts.targetConfigured = complete && (policy?.targetConfigured ?? false)
+        facts.configRevision = configRevision
+        if let policy {
+            facts.l2Consent = L2Consent(origin: policy.origin, policyRevision: policy.consentRevision,
+                                       fieldScope: policy.fieldScope, granted: policy.consentGranted)
+        }
+        return facts
     }
 }

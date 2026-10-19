@@ -6,10 +6,9 @@
 //! 返回错误且不部分发布。
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
-use crate::ai_abi::{LxAiBatch, LxAiEffect, LxAiIdentity};
 use crate::LxBytes;
 use crate::LxStatus;
-use ai::l2_contract::L2Result;
+use crate::ai_abi::{LxAiBatch, LxAiEffect, LxAiIdentity};
 use ai::{L2Privacy, L2RankingInput, TrackBCEffect};
 
 /// Runtime L2 request carried independently from legacy Track B/C effects.
@@ -22,7 +21,7 @@ pub(crate) struct L2BatchEffect {
 }
 
 pub(crate) struct L2ResultBatchEffect {
-    pub(crate) result: L2Result,
+    pub(crate) view: crate::ai_wire::l2_overlay::L2OverlayView,
 }
 
 /// 门禁常量统一来自 `ai::constants`（contract §5.4）。
@@ -118,10 +117,10 @@ fn encode_l2_effect(effect: &L2BatchEffect) -> Result<(LxAiEffect, Vec<u8>), LxS
 fn encode_l2_result_effect(
     effect: &L2ResultBatchEffect,
 ) -> Result<(LxAiEffect, Vec<u8>), LxStatus> {
-    let payload =
-        crate::ai_wire::encode_l2_result(&effect.result).map_err(|_| LxStatus::InvalidArgument)?;
+    let payload = crate::ai_wire::l2_overlay::encode_l2_overlay(&effect.view)
+        .map_err(|_| LxStatus::InvalidArgument)?;
     check_effect_len(payload.len())?;
-    let stamp = &effect.result.request;
+    let stamp = &effect.view.result.request;
     let identity = LxAiIdentity {
         session_id: stamp.session_id,
         generation: stamp.generation,
@@ -144,7 +143,7 @@ fn encode_l2_result_effect(
             size: EFFECT_STRUCT_BYTES as u32,
             version: 1,
             identity,
-            kind: crate::ai_wire::L2_RESULT_KIND,
+            kind: crate::ai_wire::l2_overlay::L2_OVERLAY_KIND,
             arg0: u32::try_from(stamp.request_id).map_err(|_| LxStatus::InvalidArgument)?,
             arg1: stamp.generation,
             payload: LxBytes {
@@ -265,7 +264,7 @@ impl AiBatchStore {
         l2_results: Vec<L2ResultBatchEffect>,
         identity: LxAiIdentity,
     ) -> Result<(), LxStatus> {
-        if legacy.len() + versioned.len() + l2.len() > MAX_EFFECTS {
+        if legacy.len() + versioned.len() + l2.len() + l2_results.len() > MAX_EFFECTS {
             return Err(LxStatus::Internal);
         }
         let mut effects = Vec::new();
@@ -299,18 +298,84 @@ impl AiBatchStore {
             payloads.push(payload);
         }
         for effect in l2 {
-            let (native, payload) = encode_l2_effect(&effect)?;
+            let (mut native, payload) = encode_l2_effect(&effect)?;
+            native.identity = LxAiIdentity { request_id: effect.request_id, ..identity };
             total = add_to_total(total, payload.len())?;
             effects.push(native);
             payloads.push(payload);
         }
         for effect in l2_results {
-            let (native, payload) = encode_l2_result_effect(&effect)?;
+            let (mut native, payload) = encode_l2_result_effect(&effect)?;
+            native.identity = LxAiIdentity { request_id: effect.view.result.request.request_id, ..identity };
             total = add_to_total(total, payload.len())?;
             effects.push(native);
             payloads.push(payload);
         }
         self.commit(effects, payloads, identity)
+    }
+
+    /// Prepare an overlay append without changing the currently publishable L1 batch.
+    pub(crate) fn with_l2_overlay(
+        &self,
+        effect: L2ResultBatchEffect,
+        identity: LxAiIdentity,
+    ) -> Result<Self, LxStatus> {
+        let (mut native, payload) = encode_l2_result_effect(&effect)?;
+        native.identity = LxAiIdentity { request_id: effect.view.result.request.request_id, ..identity };
+        self.with_encoded_effect((native, payload), identity)
+    }
+
+    pub(crate) fn with_l2_wake(
+        &self,
+        wake: crate::ai_wire::l2_timer::L2Wake,
+        identity: LxAiIdentity,
+    ) -> Result<Self, LxStatus> {
+        let payload = crate::ai_wire::l2_timer::encode_l2_wake(wake);
+        let effect = LxAiEffect {
+            size: EFFECT_STRUCT_BYTES as u32,
+            version: 1,
+            identity: LxAiIdentity {
+                generation: wake.generation,
+                ..identity
+            },
+            kind: crate::ai_wire::l2_timer::L2_WAKE_KIND,
+            arg0: 0,
+            arg1: wake.deadline_ms,
+            payload: LxBytes {
+                ptr: payload.as_ptr(),
+                len: payload.len() as u32,
+                _pad: 0,
+            },
+        };
+        self.with_encoded_effect((effect, payload), identity)
+    }
+
+    fn with_encoded_effect(
+        &self,
+        (effect, payload): (LxAiEffect, Vec<u8>),
+        identity: LxAiIdentity,
+    ) -> Result<Self, LxStatus> {
+        if self.effects.len() >= MAX_EFFECTS {
+            return Err(LxStatus::Internal);
+        }
+        let mut effects = self.effects.clone();
+        let mut payloads: Vec<Vec<u8>> =
+            self.payloads.iter().take(effects.len()).cloned().collect();
+        let mut total = 0;
+        for (effect, payload) in effects.iter_mut().zip(&payloads) {
+            total = add_to_total(total, payload.len())?;
+            effect.payload.ptr = if payload.is_empty() {
+                core::ptr::null()
+            } else {
+                payload.as_ptr()
+            };
+        }
+        add_to_total(total, payload.len())?;
+        effects.push(effect);
+        payloads.push(payload);
+        let mut staged = Self::new();
+        staged.commit(effects, payloads, identity)?;
+        Ok(staged)
     }
 
     /// V2 与旧 effects 共用同一容量门；不携带新 L2 effect 的兼容入口。

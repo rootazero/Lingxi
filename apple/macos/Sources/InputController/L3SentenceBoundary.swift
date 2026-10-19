@@ -20,6 +20,7 @@ struct L3SuccessfulCommitReceipt {
     let commitID: UInt64
     let generation: UInt64
     let text: String
+    /// 成功 commit 的 Rust v1 wire/binding fingerprint，不是 host-only SHA256。
     let digest: Data
     let snapshot: L3HostSnapshot
 }
@@ -48,7 +49,7 @@ enum SentenceBoundaryClassifier {
                                       rawASCIIContext: String, enterCompleted: Bool = false) -> SentenceBoundary? {
         guard receipt.hostSucceeded, receipt.commitID > 0, boundaryID > 0, receipt.generation > 0,
               receipt.snapshot.session > 0, receipt.snapshot.activation > 0,
-              L3AtomicHostAdapter.digest(receipt.text) == receipt.digest,
+              L3AtomicHostAdapter.bindingDigest(receipt.text) == receipt.digest,
               let last = receipt.text.last,
               let kind = enterCompleted ? .enter : classify(last, rawASCIIContext: rawASCIIContext)
         else { return nil }

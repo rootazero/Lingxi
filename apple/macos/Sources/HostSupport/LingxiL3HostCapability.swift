@@ -10,7 +10,9 @@ import Foundation
 // 硬约束（宿主必须遵守，否则能力被判为 unavailable）：
 //   1. 每次外部编辑（非灵犀写入）都必须推进 `LingxiL3DocumentAnchor.revision`，
 //      并相应更新 prefix/suffix digest；否则快照判过期。
-//   2. 所有 digest 字段为 32 字节（SHA-256）。非 32 字节或全零视为无效。
+//   2. 本契约的 prefix/suffix/surrounding 是 host-only 32 字节 SHA256 锚点，
+//      Rust 仅保留/比对；不是 frozen expected_utf8_digest（v1 四 lane FNV-1a）。
+//      documentID 是宿主持有的 32 字节身份；非 32 字节或全零视为无效。
 //   3. `exactText(in:)` 必须返回该 range 的精确 UTF-16 内容；任何截断、折叠、
 //      规范化、近似都直接判失败（零写入）。
 //   4. `replaceOneSentence` 必须：先复核 expectedText/expectedSnapshot 完全一致，
@@ -28,9 +30,9 @@ public struct LingxiL3DocumentAnchor: Equatable, Sendable {
     public let documentID: Data
     /// 单调递增 revision；每次外部编辑必须推进。
     public let revision: UInt64
-    /// 目标句前文的 32 字节摘要。
+    /// 目标句前文的 host-only SHA256 锚点，不是 Rust wire/binding digest。
     public let prefixDigest: Data
-    /// 目标句后文的 32 字节摘要。
+    /// 目标句后文的 host-only SHA256 锚点，不是 Rust wire/binding digest。
     public let suffixDigest: Data
 
     public init(documentID: Data, revision: UInt64, prefixDigest: Data, suffixDigest: Data) {
@@ -49,7 +51,7 @@ public struct LingxiL3CursorAnchor: Equatable, Sendable {
     public let utf16Offset: Int
     /// 选区是否为空。
     public let selectionEmpty: Bool
-    /// 光标周边的 32 字节摘要。
+    /// 光标周边的 host-only SHA256 锚点，不是 Rust wire/binding digest。
     public let surroundingDigest: Data
 
     public init(documentID: Data, utf16Offset: Int, selectionEmpty: Bool, surroundingDigest: Data) {

@@ -95,9 +95,9 @@ public final class AppKitL3TextViewCapability: NSObject, LingxiL3HostCapability 
         let surrounding = String(decoding: units[left..<right], as: UTF16.self)
         return LingxiL3HostSnapshot(session: session, activation: activation,
             document: LingxiL3DocumentAnchor(documentID: documentID, revision: revision,
-                prefixDigest: Self.digest(prefix), suffixDigest: Self.digest(suffix)),
+                prefixDigest: Self.hostOnlyAnchorSHA256(prefix), suffixDigest: Self.hostOnlyAnchorSHA256(suffix)),
             cursor: LingxiL3CursorAnchor(documentID: documentID, utf16Offset: selection.location,
-                selectionEmpty: selection.length == 0, surroundingDigest: Self.digest(surrounding)))
+                selectionEmpty: selection.length == 0, surroundingDigest: Self.hostOnlyAnchorSHA256(surrounding)))
     }
 
     public func replaceOneSentence(range: NSRange, expectedText: String, replacementText: String,
@@ -111,11 +111,11 @@ public final class AppKitL3TextViewCapability: NSObject, LingxiL3HostCapability 
               expectedSnapshot.cursor.utf16Offset >= NSMaxRange(range),
               snapshot(for: range) == expectedSnapshot,
               let original = exactText(in: range), original.utf16.elementsEqual(expectedText.utf16),
-              Self.digest(original) == Self.digest(expectedText),
+              Self.hostOnlyAnchorSHA256(original) == Self.hostOnlyAnchorSHA256(expectedText),
               let before = exactText(in: NSRange(location: 0, length: view.string.utf16.count)) else { return nil }
         let beforeUnits = Array(before.utf16)
         let beforeLength = beforeUnits.count
-        let beforeDigest = Self.digest(before)
+        let beforeHostOnlySHA256 = Self.hostOnlyAnchorSHA256(before)
         let newLength = replacementText.utf16.count
         guard newLength <= Int.max - (beforeUnits.count - range.length) else { return nil }
         let newRange = NSRange(location: range.location, length: newLength)
@@ -140,7 +140,7 @@ public final class AppKitL3TextViewCapability: NSObject, LingxiL3HostCapability 
         let witness = NativeUndoWitness { [weak self, weak manager] in
             guard let self, let manager, manager.isUndoing,
                   let restored = self.exactText(in: NSRange(location: 0, length: beforeLength)),
-                  Self.digest(restored) == beforeDigest, self.textView?.string.utf16.count == beforeLength
+                  Self.hostOnlyAnchorSHA256(restored) == beforeHostOnlySHA256, self.textView?.string.utf16.count == beforeLength
             else { return }
             nativeUndo()
         }
@@ -178,7 +178,11 @@ public final class AppKitL3TextViewCapability: NSObject, LingxiL3HostCapability 
         return LingxiL3AtomicWriteConfirmation(newRange: newRange, postWrite: post)
     }
 
-    private static func digest(_ value: String) -> Data { Data(SHA256.hash(data: Data(value.utf8))) }
+    /// 宿主自有锚点及原生 undo 全文见证；Rust 仅保留/比对这些不透明值。
+    /// 不是 `expected_utf8_digest` 等 frozen wire/binding fingerprint，不能用于其校验。
+    private static func hostOnlyAnchorSHA256(_ value: String) -> Data {
+        Data(SHA256.hash(data: Data(value.utf8)))
+    }
 
     private static func valid(_ range: NSRange, in units: [UInt16]) -> Bool {
         range.location != NSNotFound && range.location >= 0 && range.length >= 0

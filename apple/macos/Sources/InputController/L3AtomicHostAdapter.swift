@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 import HostSupport
 
 // Task 6 的宿主能力接缝；不是 provider API，也不构造 Rust ledger proof。
@@ -7,6 +6,7 @@ import HostSupport
 struct L3DocumentAnchor: Equatable {
     let documentID: Data
     let revision: UInt64
+    // host-only SHA256 锚点，原样透传；不是 frozen wire/binding digest。
     let prefixDigest: Data
     let suffixDigest: Data
 }
@@ -14,6 +14,7 @@ struct L3CursorAnchor: Equatable {
     let documentID: Data
     let utf16Offset: Int
     let selectionEmpty: Bool
+    // host-only SHA256 锚点，原样透传；不是 frozen wire/binding digest。
     let surroundingDigest: Data
 }
 struct L3HostSnapshot: Equatable {
@@ -46,6 +47,7 @@ struct AtomicReplaceRequest {
     let correctionGeneration: UInt64
     let range: NSRange
     let expectedText: String
+    /// Rust frozen schema v1 UTF-8 binding fingerprint（不是 host-only SHA256）。
     let expectedDigest: Data
     let replacementText: String
     let preWrite: L3HostSnapshot
@@ -62,6 +64,7 @@ struct AtomicReplaceReceipt {
     let newRange: NSRange?
     let oldText: String
     let newText: String
+    /// Rust frozen schema v1 UTF-8 binding fingerprint；失败时 newDigest 可为空。
     let oldDigest: Data
     let newDigest: Data
     let preWrite: L3HostSnapshot?
@@ -166,7 +169,7 @@ final class LingxiL3HostCapabilityAdapter: L3AtomicTextClient {
 struct L3AtomicHostAdapter {
     let admission: @MainActor () -> L3AutoAdmission
 
-    static func digest(_ text: String) -> Data { Data(SHA256.hash(data: Data(text.utf8))) }
+    static func bindingDigest(_ text: String) -> Data? { L3WireBindingDigestV1.digestUTF8(text) }
 
     func probeAtomicReplaceExactUTF16Range(_ request: AtomicReplaceRequest, client: Any)
         -> AtomicReplaceCapability {
@@ -201,14 +204,16 @@ struct L3AtomicHostAdapter {
               r.range.location <= Int.max - r.range.length,
               r.range.length == r.expectedText.utf16.count,
               r.expectedText.utf16.count == r.replacementText.utf16.count,
-              Self.digest(r.expectedText) == r.expectedDigest,
+              Self.bindingDigest(r.expectedText) == r.expectedDigest,
+              Self.bindingDigest(r.replacementText) != nil,
               r.preWrite.session > 0, r.preWrite.activation > 0,
               r.preWrite.cursor.selectionEmpty, r.preWrite.cursor.utf16Offset >= NSMaxRange(r.range),
               valid(r.preWrite),
               client.l3Snapshot(for: r.range) == r.preWrite,
               let exact = client.attributedSubstring(from: r.range),
-              exact.length == r.range.length, exact.string == r.expectedText,
-              Self.digest(exact.string) == r.expectedDigest,
+              exact.length == r.range.length,
+              exact.string.utf8.elementsEqual(r.expectedText.utf8),
+              Self.bindingDigest(exact.string) == r.expectedDigest,
               client.l3Snapshot(for: r.range) == r.preWrite,
               admission() == gate else { return nil }
         return r.preWrite
@@ -226,7 +231,7 @@ struct L3AtomicHostAdapter {
         AtomicReplaceReceipt(sourceSentenceID: r.sourceSentenceID, transactionID: r.transactionID,
             correctionGeneration: r.correctionGeneration, hostSucceeded: succeeded, oldRange: r.range,
             newRange: confirmation?.newRange, oldText: r.expectedText, newText: r.replacementText,
-            oldDigest: r.expectedDigest, newDigest: Self.digest(r.replacementText),
+            oldDigest: r.expectedDigest, newDigest: Self.bindingDigest(r.replacementText) ?? Data(),
             preWrite: pre, postWrite: confirmation?.postWrite)
     }
 }

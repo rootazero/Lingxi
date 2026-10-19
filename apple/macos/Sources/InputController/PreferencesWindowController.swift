@@ -111,7 +111,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let endpointRow = Self.formRow(label: "Endpoint", field: endpointField)
         let modelRow = Self.formRow(label: "Model", field: modelField)
         apiKeyField.placeholderString = "首次配置必须填写；更新时留空保留原 key"
-        apiKeyField.setAccessibilityLabel("Wokey API key")
+        apiKeyField.setAccessibilityLabel("DeepSeek API key")
         let keyRow = Self.formRow(label: "API key *", field: apiKeyField)
         responseSpeedPopup.removeAllItems()
         responseSpeedPopup.addItems(withTitles: AIResponseSpeed.allCases.map(\.displayName))
@@ -684,7 +684,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         switch error {
         case .invalidConfiguration: return "保存失败：Endpoint 必须是 https URL，Model 不能为空。"
         case .unsupportedEndpoint:
-            return "保存失败：当前只支持 https://api.wokey.ai（默认端口）。未写入任何设置，原配置保持不变。"
+            return "保存失败：当前只支持 https://api.deepseek.com（默认端口）。未写入任何设置，原配置保持不变。"
         case .missingAPIKey: return "保存失败：API key 不能为空。"
         case .preferencesWriteFailed:
             return "保存失败：偏好未写入。云端已暂停，本地输入不受影响。"

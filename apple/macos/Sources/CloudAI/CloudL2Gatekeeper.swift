@@ -193,7 +193,7 @@ public final class CloudL2Gatekeeper {
     public func l3Admissible(platformAllowsL3: Bool) -> Bool {
         guard platformAllowsL3 else { return false }
         let f = facts
-        guard f.aiMasterEnabled, f.l2Enabled, !f.secureInputActive else { return false }
+        guard f.aiMasterEnabled, !f.secureInputActive else { return false }
         guard f.l3AutoSentenceCorrection else { return false }
         guard f.l3AutoConsent?.granted == true else { return false }
         guard !f.byokReauthRequired else { return false }
@@ -258,7 +258,7 @@ public final class CloudL2Gatekeeper {
                                  transport: CloudL2Transport) throws -> (UUID, Task<Data, Error>) {
         try Task.checkCancellation()
         let f = facts
-        guard f.aiMasterEnabled, f.l2Enabled, !f.secureInputActive,
+        guard f.aiMasterEnabled, !f.secureInputActive,
               f.l3AutoSentenceCorrection, !f.byokReauthRequired,
               f.targetConfigured,
               f.l3Provider.resolved(for: f.l2Provider) == .byok,

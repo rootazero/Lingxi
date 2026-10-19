@@ -89,18 +89,18 @@ final class DedicatedL2Tests: XCTestCase {
             secureInputActive: false)
         f.targetConfigured = true
         f.configRevision = 7
-        f.l2Consent = .init(origin: "https://api.wokey.ai", policyRevision: 9,
+        f.l2Consent = .init(origin: "https://api.deepseek.com", policyRevision: 9,
                            fieldScope: CloudL2Gatekeeper.byokL2Scope, granted: true)
         return f
     }
 
     private func stack(_ f: CloudL2Facts) throws -> (DedicatedCloudL2Provider, CloudL2Gatekeeper) {
         let gate = CloudL2Gatekeeper()
-        gate.update(facts: f, configuration: try .init(endpoint: "https://api.wokey.ai/v1", model: "test", epoch: 7))
+        gate.update(facts: f, configuration: try .init(endpoint: "https://api.deepseek.com/v1", model: "test", epoch: 7))
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [DedicatedL2URLProtocol.self]
         let provider = DedicatedCloudL2Provider(loadSettings: {
-            .init(endpoint: "https://api.wokey.ai/v1", model: "test", apiKey: "test-only")
+            .init(endpoint: "https://api.deepseek.com/v1", model: "test", apiKey: "test-only")
         }, gate: gate, transport: .init(configuration: config))
         return (provider, gate)
     }

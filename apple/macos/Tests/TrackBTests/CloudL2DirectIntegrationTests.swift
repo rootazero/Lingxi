@@ -83,7 +83,7 @@ final class CloudL2DirectIntegrationTests: XCTestCase {
         await h.quiesce()
         let recorded = DirectHostStubProtocol.recorded
         XCTAssertEqual(recorded.count, 1)
-        XCTAssertEqual(recorded.first?.url, "https://api.wokey.ai/v1/chat/completions")
+        XCTAssertEqual(recorded.first?.url, "https://api.deepseek.com/v1/chat/completions")
         XCTAssertEqual(recorded.first?.authorization, "Bearer \(CloudL2DirectFixtures.key)")
         XCTAssertEqual(h.local.rankCalls, 0, "Cloud 请求只走 Direct slot")
     }

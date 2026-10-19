@@ -35,7 +35,7 @@ public enum CloudL2ConfigurationError: Error, Equatable, Sendable {
 
 public struct CloudL2Configuration: Equatable, Sendable {
     /// 初版仅允许的主机（spec §3：不扩大主机白名单）。
-    public static let allowedHost = "api.wokey.ai"
+    public static let allowedHost = "api.deepseek.com"
 
     public let endpoint: URL
     public let model: String
@@ -161,6 +161,7 @@ public enum CloudL2CodecError: Error, Equatable, Sendable {
     case innerL3EditsNotArray
     case innerL3EditNotObject
     case innerL3EditBadField
+    case innerL3EditOversize
     case innerL3TooManyEdits
 }
 
@@ -282,7 +283,8 @@ public enum CloudL2Codec {
     // MARK: L3 自动纠错（相对句，绝无绝对范围 / 宿主身份 / generation / provider proof）
 
     /// L3 请求：只发送刚由 Lingxi 产生的完整自产句原文（spec §13.1/§13.4 窄例外，不做脱敏）与
-    /// 其 SHA-256 摘要。不发送 source_sentence_id / utf16_range / session / document identity。
+    /// 其 256-bit FNV-1a binding fingerprint（四路域分离 FNV-1a，非 MAC、非 SHA-256）。
+    /// 不发送 source_sentence_id / utf16_range / session / document identity。
     public static func encodeL3(_ request: AIL3Request,
                                 configuration: CloudL2Configuration) throws -> Data {
         guard request.requestID != 0,
@@ -343,6 +345,10 @@ public enum CloudL2Codec {
                   let expected = stringField(e, "expected_text"),
                   let editReplacement = stringField(e, "replacement_text") else {
                 throw CloudL2CodecError.innerL3EditBadField
+            }
+            guard expected.utf8.count <= AIL3ProviderLimit.editTextBytes,
+                  editReplacement.utf8.count <= AIL3ProviderLimit.editTextBytes else {
+                throw CloudL2CodecError.innerL3EditOversize
             }
             return AIL3LocalEdit(relativeUTF16Start: start, relativeUTF16End: end,
                                  expectedText: expected, replacementText: editReplacement)
@@ -970,7 +976,8 @@ private enum CloudL3SystemPrompt {
     static let text = """
     你是中文输入法引擎的句界自动错别字纠正助手（协议版本 \(version)）。
     用户消息是一段 JSON：schema_version=1、correction_kind="typo_only"、\
-    expected_text（用户刚输入的完整句子原文）与 expected_utf8_digest（该句的 SHA-256 十六进制摘要）。
+    expected_text（用户刚输入的完整句子原文）与 expected_utf8_digest（该句的 256-bit FNV-1a
+    binding fingerprint 十六进制表示，非 SHA-256）。
     你只做单字级错别字纠正：把 expected_text 中的 1–2 个错字替换为正确汉字，其余文字保持原样。
     你必须只返回一个 JSON 对象（不得使用 Markdown 代码围栏或任何额外文字），形状为：\
     {"schema_version":1,"correction_kind":"typo_only","replacement_text":"纠正后的完整句子",\

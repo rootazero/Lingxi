@@ -19,7 +19,7 @@ public actor DedicatedLocalL2Provider: AIL2LanguageModelProvider {
         active = request.request_id
         defer { active = nil; cancelled.remove(request.request_id) }
         // 复用有界 schema/prompt，不复用旧 Rank/Continuation，也不创建网络 transport。
-        let config = try CloudL2Configuration(endpoint: "https://api.wokey.ai/v1", model: "local",
+        let config = try CloudL2Configuration(endpoint: "https://api.deepseek.com/v1", model: "local",
                                                epoch: request.stamp.config_revision)
         let body = try CloudL2Codec.encodeL2(request, configuration: config)
         guard let json = try JSONSerialization.jsonObject(with: body) as? [String: Any],

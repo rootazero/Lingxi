@@ -112,10 +112,10 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     // MARK: - Cloud 配置
     
     /// Cloud endpoint（完整 URL）
-    public var cloudEndpoint: String = "https://api.wokey.ai/v1/chat/completions"
+    public var cloudEndpoint: String = "https://api.deepseek.com/v1/chat/completions"
     
     /// Cloud model
-    public var cloudModel: String = "grok-3-uncensored"
+    public var cloudModel: String = "deepseek-chat"
 
     // API Key 不属于本文件：唯一落点是 Keychain，经 `LingxiConfigurationStore` 的
     // `saveApiKey` / `loadApiKey` / `deleteApiKey` 读写。旧 JSON 中的 `cloudApiKey`
@@ -162,8 +162,8 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         englishPunctuationMode = Self.normalizedPunctuationMode(
             try container.decodeIfPresent(String.self, forKey: .englishPunctuationMode),
             fallback: "halfwidth")
-        cloudEndpoint = try container.decodeIfPresent(String.self, forKey: .cloudEndpoint) ?? "https://api.wokey.ai/v1/chat/completions"
-        cloudModel = try container.decodeIfPresent(String.self, forKey: .cloudModel) ?? "grok-3-uncensored"
+        cloudEndpoint = try container.decodeIfPresent(String.self, forKey: .cloudEndpoint) ?? "https://api.deepseek.com/v1/chat/completions"
+        cloudModel = try container.decodeIfPresent(String.self, forKey: .cloudModel) ?? "deepseek-chat"
         l2Consent = try container.decodeIfPresent(L2ConsentRecord.self, forKey: .l2Consent)
 
         // ---- 新字段：snake_case 优先，camelCase 读兼容仅作为一次回退 ----

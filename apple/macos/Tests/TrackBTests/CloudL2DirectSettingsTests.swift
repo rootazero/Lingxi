@@ -17,7 +17,7 @@ final class CloudL2DirectSettingsTests: XCTestCase {
         let h = try CloudL2DirectHostHarness(test: self, settings: CloudL2DirectFixtures.cloud, consent: CloudL2DirectFixtures.consent)
         let before = h.bridge.configChangedV2Count
         let oldRevision = try XCTUnwrap(h.coordinator.currentL2Config?.configRevision)
-        try h.controller.applyCloudSettings(CloudAISettings(endpoint: "https://api.wokey.ai", 
+        try h.controller.applyCloudSettings(CloudAISettings(endpoint: "https://api.deepseek.com",
                                                             model: "gpt-6-sol",
                                                             apiKey: "test-key"))
         XCTAssertEqual(h.bridge.configChangedV2Count - before, 1, "成功保存恰好一次 ConfigChangedV2")
@@ -33,7 +33,7 @@ final class CloudL2DirectSettingsTests: XCTestCase {
         let before = h.bridge.configChangedV2Count
         let oldConfig = h.coordinator.currentL2Config
         h.persistence.failSettingsWrite = true
-        XCTAssertThrowsError(try h.controller.applyCloudSettings(CloudAISettings(endpoint: "https://api.wokey.ai",
+        XCTAssertThrowsError(try h.controller.applyCloudSettings(CloudAISettings(endpoint: "https://api.deepseek.com",
                                                                                  model: "gpt-6-sol",
                                                                                  apiKey: "test-key"))) { error in
             XCTAssertEqual(error as? CloudSettingsApplyError, .preferencesWriteFailed)
@@ -53,12 +53,12 @@ final class CloudL2DirectSettingsTests: XCTestCase {
         let h = try CloudL2DirectHostHarness(test: self, settings: CloudL2DirectFixtures.cloud, consent: CloudL2DirectFixtures.consent,
                                     key: nil)
         let before = h.bridge.configChangedV2Count
-        XCTAssertThrowsError(try h.controller.applyCloudSettings(CloudAISettings(endpoint: "https://api.wokey.ai",
+        XCTAssertThrowsError(try h.controller.applyCloudSettings(CloudAISettings(endpoint: "https://api.deepseek.com",
                                                                                  model: "test-model",
                                                                                  apiKey: ""))) {
             XCTAssertEqual($0 as? CloudSettingsApplyError, .missingAPIKey)
         }
-        XCTAssertThrowsError(try h.controller.applyCloudSettings(CloudAISettings(endpoint: "http://api.wokey.ai/v1",
+        XCTAssertThrowsError(try h.controller.applyCloudSettings(CloudAISettings(endpoint: "http://api.deepseek.com/v1",
                                                                                  model: "test-model",
                                                                                  apiKey: "sk-x"))) {
             XCTAssertEqual($0 as? CloudSettingsApplyError, .invalidConfiguration)
@@ -72,7 +72,7 @@ final class CloudL2DirectSettingsTests: XCTestCase {
         h.type("ni")
         h.wake()
         await h.settle { DirectHostStubProtocol.recorded.count == 1 }
-        try h.controller.applyCloudSettings(CloudAISettings(endpoint: "https://api.wokey.ai",
+        try h.controller.applyCloudSettings(CloudAISettings(endpoint: "https://api.deepseek.com",
                                                             model: "test-model",
                                                             apiKey: "sk-direct-rotated"))
         await h.settle { DirectHostStubProtocol.stoppedCount >= 1 }
@@ -90,15 +90,15 @@ final class CloudL2DirectSettingsTests: XCTestCase {
     /// 跟进 C：非白名单 https endpoint 在任何写入前以类别错误拒绝；旧运行配置与 gate 不变。
     /// TODO: 暂时禁用此测试。未来将锁定供应商，只允许使用官方提供的 AI API。
     /// 届时需要恢复 validateCloudSettings 中的 CloudL2Configuration 白名单检查。
-    func skip_testNonWokeyEndpointRejectedBeforeAnyWrite() async throws {
+    func skip_testNonDeepSeekEndpointRejectedBeforeAnyWrite() async throws {
         let h = try CloudL2DirectHostHarness(test: self, settings: CloudL2DirectFixtures.cloud, consent: CloudL2DirectFixtures.consent)
         let before = h.bridge.configChangedV2Count
         let oldConfig = h.coordinator.currentL2Config
         let oldSettings = h.persistence.settings
         // 通用配置已拒的（userinfo/query）保持 invalidConfiguration；合法 https 但非白名单 origin → unsupportedEndpoint。
         let rejected: [(String, CloudSettingsApplyError)] = [
-            ("https://other.example.com/v1", .unsupportedEndpoint), ("https://api.wokey.ai:8443/v1", .unsupportedEndpoint),
-            ("https://user@api.wokey.ai/v1", .invalidConfiguration), ("https://api.wokey.ai/v1?x=1", .invalidConfiguration)]
+            ("https://other.example.com/v1", .unsupportedEndpoint), ("https://api.deepseek.com:8443/v1", .unsupportedEndpoint),
+            ("https://user@api.deepseek.com/v1", .invalidConfiguration), ("https://api.deepseek.com/v1?x=1", .invalidConfiguration)]
         for (endpoint, expected) in rejected {
             XCTAssertThrowsError(try h.controller.applyCloudSettings(CloudAISettings(endpoint: endpoint,
                                                                                      model: "test-model",
@@ -115,8 +115,8 @@ final class CloudL2DirectSettingsTests: XCTestCase {
         h.type("ni")
         h.wake()
         await h.settle { DirectHostStubProtocol.recorded.count == 1 }
-        XCTAssertEqual(DirectHostStubProtocol.recorded.first?.url, "https://api.wokey.ai/v1/chat/completions")
-        XCTAssertTrue(PreferencesWindowController.applyErrorMessage(.unsupportedEndpoint).contains("api.wokey.ai"))
+        XCTAssertEqual(DirectHostStubProtocol.recorded.first?.url, "https://api.deepseek.com/v1/chat/completions")
+        XCTAssertTrue(PreferencesWindowController.applyErrorMessage(.unsupportedEndpoint).contains("api.deepseek.com"))
     }
 
     func skip_testOtherOriginConsentNeverAuthorizes() {
@@ -137,7 +137,7 @@ final class CloudL2DirectSettingsTests: XCTestCase {
         XCTAssertNil(CloudL2ConsentPolicy.grantedConsent(previous: L2Consent(origin: "x",
             policyRevision: .max, fieldScope: "y", granted: false)), "revision checked，不回绕")
         let text = CloudL2ConsentPolicy.disclosure
-        for needle in ["https://api.wokey.ai", "composition.keys", "composition.candidates", "context", "保留"] {
+        for needle in ["https://api.deepseek.com", "composition.keys", "composition.candidates", "context", "保留"] {
             XCTAssertTrue(text.contains(needle), needle)
         }
         XCTAssertEqual(InputController.cloudPolicy(for: CloudL2DirectFixtures.cloud, consent: CloudL2DirectFixtures.legacyConsent),

@@ -235,7 +235,7 @@ final class InputControllerApplySettingsTests: XCTestCase {
     private func openPolicy() -> TrackBDirectPolicy {
         TrackBDirectPolicy(
             targetConfigured: true, secureInputActive: false, aiEnabled: true, mode: .cloud,
-            consentRevision: 1, origin: "https://api.wokey.ai", fieldScope: "test", consentGranted: true,
+            consentRevision: 1, origin: "https://api.deepseek.com", fieldScope: "test", consentGranted: true,
             configuration: nil
         )
     }

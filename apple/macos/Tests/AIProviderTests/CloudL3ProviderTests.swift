@@ -46,7 +46,7 @@ private func byokFacts(secureInput: Bool = false) -> CloudL2Facts {
     var f = CloudL2Facts(aiMasterEnabled: true, l2Enabled: true, l2Provider: .byok,
                          l2AssociationEnabled: false, l2ReplacementSlots: 2, l3Provider: .byok,
                          l3AutoSentenceCorrection: true,
-                         l3AutoConsent: L3AutoConsent(origin: "https://api.wokey.ai",
+                         l3AutoConsent: L3AutoConsent(origin: "https://api.deepseek.com",
                                                       policyRevision: 1,
                                                       fieldScope: CloudL2Gatekeeper.byokL3Scope,
                                                       granted: true),
@@ -98,10 +98,10 @@ final class CloudL3ProviderTests: XCTestCase {
         // consent origin 与 saved endpoint origin 不一致。
         f.l3AutoConsent = L3AutoConsent(origin: "https://evil.example", policyRevision: 1,
                                         fieldScope: CloudL2Gatekeeper.byokL3Scope, granted: true)
-        let config = try! CloudL2Configuration(endpoint: "https://api.wokey.ai", model: "m", epoch: 1)
+        let config = try! CloudL2Configuration(endpoint: "https://api.deepseek.com", model: "m", epoch: 1)
         gate.update(facts: f, configuration: config)
         let provider = DedicatedCloudL3Provider(
-            loadSettings: { CloudAISettings(endpoint: "https://api.wokey.ai", model: "m",
+            loadSettings: { CloudAISettings(endpoint: "https://api.deepseek.com", model: "m",
                                             apiKey: "k", responseSpeed: .fast) },
             gate: gate, transport: CloudL2Transport())
         do {
@@ -165,7 +165,7 @@ final class CloudL3DispatcherTests: XCTestCase {
     ) -> AIL3ProviderDispatcher {
         let gate = CloudL2Gatekeeper()
         gate.update(facts: byokFacts(),
-                    configuration: try! CloudL2Configuration(endpoint: "https://api.wokey.ai",
+                    configuration: try! CloudL2Configuration(endpoint: "https://api.deepseek.com",
                                                              model: "m", epoch: 1))
         return AIL3ProviderDispatcher(handleEpoch: 5, provider: provider, gate: gate,
                                       platformAllowsL3: platformAllowsL3,
@@ -200,7 +200,7 @@ final class CloudL3DispatcherTests: XCTestCase {
         // secure input gate 关闭 → 拒绝。
         let gate = CloudL2Gatekeeper()
         gate.update(facts: byokFacts(secureInput: true),
-                    configuration: try! CloudL2Configuration(endpoint: "https://api.wokey.ai",
+                    configuration: try! CloudL2Configuration(endpoint: "https://api.deepseek.com",
                                                              model: "m", epoch: 1))
         let d = AIL3ProviderDispatcher(handleEpoch: 5, provider: StubL3Provider(), gate: gate,
                                        platformAllowsL3: { true },

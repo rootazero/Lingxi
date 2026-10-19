@@ -59,8 +59,8 @@ public enum CloudAIConfigurationError: Error, Equatable, Sendable, LocalizedErro
 }
 
 public struct CloudAIConfiguration: Codable, Equatable, Sendable {
-    public static let defaultEndpoint = "https://api.wokey.ai/v1"
-    public static let defaultModel = "gpt-6-luna"
+    public static let defaultEndpoint = "https://api.deepseek.com/v1"
+    public static let defaultModel = "deepseek-chat"
 
     public let endpoint: String
     public let model: String
@@ -81,7 +81,7 @@ public struct CloudAIConfiguration: Codable, Equatable, Sendable {
             throw CloudAIConfigurationError.emptyModel
         }
         
-        // URL 自动补齐：用户只需输入基础 URL（如 https://api.wokey.ai），
+        // URL 自动补齐：用户只需输入基础 URL（如 https://api.deepseek.com），
         // 系统自动补齐 /v1（OpenAI 兼容 API 的标准路径）。
         var finalEndpoint = normalizedEndpoint.hasSuffix("/")
             ? String(normalizedEndpoint.dropLast())
@@ -389,8 +389,8 @@ public final class CloudRewriteTransport {
     public static let maxUTF16Units = 4000
     /// 响应 JSON 的硬上限；足以容纳协议包装与合法改写结果，避免服务端无界占用输入法内存。
     public nonisolated static let maxResponseBytes = 64 * 1024
-    /// 产品稿：初版只允许已确认的 Wokey HTTPS origin（避免把 key 发到任意新主机）。
-    public nonisolated static let defaultAllowedHosts: Set<String> = ["api.wokey.ai"]
+    /// 产品稿：初版只允许已确认的 DeepSeek HTTPS origin（避免把 key 发到任意新主机）。
+    public nonisolated static let defaultAllowedHosts: Set<String> = ["api.deepseek.com"]
     /// 单次请求总时长上限（秒），与 C 逻辑 deadline 一致。
     public nonisolated static let resourceTimeout: TimeInterval = 30
 

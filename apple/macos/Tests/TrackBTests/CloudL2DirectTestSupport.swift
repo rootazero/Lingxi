@@ -262,7 +262,7 @@ final class CloudL2DirectHostHarness {
         // 隔离 config.json + 内存 Keychain（不读写生产配置 / 生产 Keychain account）。
         let settingsStore = CloudAISettingsStore(configStore: ConfigTestSupport.makeStore(in: temp))
         let initialSettings = CloudAISettings(
-            endpoint: "https://api.wokey.ai",
+            endpoint: "https://api.deepseek.com",
             model: "test-model",
             apiKey: key ?? ""
         )

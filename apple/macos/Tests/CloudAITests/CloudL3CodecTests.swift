@@ -40,7 +40,7 @@ private func byokFacts(secureInput: Bool = false) -> CloudL2Facts {
     var f = CloudL2Facts(aiMasterEnabled: true, l2Enabled: true, l2Provider: .byok,
                          l2AssociationEnabled: false, l2ReplacementSlots: 2, l3Provider: .byok,
                          l3AutoSentenceCorrection: true,
-                         l3AutoConsent: L3AutoConsent(origin: "https://api.wokey.ai",
+                         l3AutoConsent: L3AutoConsent(origin: "https://api.deepseek.com",
                                                       policyRevision: 1,
                                                       fieldScope: CloudL2Gatekeeper.byokL3Scope,
                                                       granted: true),
@@ -53,7 +53,7 @@ private func byokFacts(secureInput: Bool = false) -> CloudL2Facts {
 
 @Suite struct CloudL3CodecTests {
     @Test func encodeL3BodyIsRelativeAndOmitsIdentity() throws {
-        let config = try CloudL2Configuration(endpoint: "https://api.wokey.ai", model: "m", epoch: 1)
+        let config = try CloudL2Configuration(endpoint: "https://api.deepseek.com", model: "m", epoch: 1)
         let body = try CloudL2Codec.encodeL3(l3Request(), configuration: config)
         let text = String(data: body, encoding: .utf8)!
         #expect(text.contains("correction_kind"))
@@ -67,7 +67,7 @@ private func byokFacts(secureInput: Bool = false) -> CloudL2Facts {
     }
 
     @Test func encodeL3RejectsEmptyTextAndBadDigest() throws {
-        let config = try CloudL2Configuration(endpoint: "https://api.wokey.ai", model: "m", epoch: 1)
+        let config = try CloudL2Configuration(endpoint: "https://api.deepseek.com", model: "m", epoch: 1)
         #expect(throws: CloudL2CodecError.encodingFailed) {
             _ = try CloudL2Codec.encodeL3(
                 AIL3Request(requestID: 1, deadline: 1000, mode: 3, schemaVersion: 1,
@@ -116,6 +116,17 @@ private func byokFacts(secureInput: Bool = false) -> CloudL2Facts {
         // 1025 个汉字 = 3075 bytes ≤ 4096，但 1025 scalars > 1024 → 触发 innerL3ReplacementOversize。
         inner["replacement_text"] = String(repeating: "好", count: 1025)
         #expect(throws: CloudL2CodecError.innerL3ReplacementOversize) {
+            _ = try CloudL2Codec.decodeL3(openAIWrapper(inner: inner), request: request)
+        }
+    }
+
+    @Test func decodeL3RejectsOversizeEditText() {
+        let request = l3Request()
+        var inner = validRelativeInner()
+        // nested edit 的 expected_text/replacement_text 各上限 4 bytes（单字）；"你好" 6 bytes → 拒绝。
+        inner["edits"] = [["relative_utf16_start": 0, "relative_utf16_end": 2,
+                           "expected_text": "你好", "replacement_text": "尼"]]
+        #expect(throws: CloudL2CodecError.innerL3EditOversize) {
             _ = try CloudL2Codec.decodeL3(openAIWrapper(inner: inner), request: request)
         }
     }
@@ -175,10 +186,10 @@ private func byokFacts(secureInput: Bool = false) -> CloudL2Facts {
 
     @Test func startL3DedicatedRejectsL2ScopeConsent() throws {
         let gate = CloudL2Gatekeeper()
-        let config = try CloudL2Configuration(endpoint: "https://api.wokey.ai", model: "m", epoch: 1)
+        let config = try CloudL2Configuration(endpoint: "https://api.deepseek.com", model: "m", epoch: 1)
         var f = byokFacts()
         // 授权记录 fieldScope 错误地用了 L2 scope —— 不得复用。
-        f.l3AutoConsent = L3AutoConsent(origin: "https://api.wokey.ai", policyRevision: 1,
+        f.l3AutoConsent = L3AutoConsent(origin: "https://api.deepseek.com", policyRevision: 1,
                                         fieldScope: CloudL2Gatekeeper.byokL2Scope, granted: true)
         gate.update(facts: f, configuration: config)
         #expect(throws: CloudL2CodecError.evidenceChanged) {
@@ -190,7 +201,7 @@ private func byokFacts(secureInput: Bool = false) -> CloudL2Facts {
 
     @Test func startL3DedicatedRejectsOriginMismatch() throws {
         let gate = CloudL2Gatekeeper()
-        let config = try CloudL2Configuration(endpoint: "https://api.wokey.ai", model: "m", epoch: 1)
+        let config = try CloudL2Configuration(endpoint: "https://api.deepseek.com", model: "m", epoch: 1)
         var f = byokFacts()
         f.l3AutoConsent = L3AutoConsent(origin: "https://evil.example", policyRevision: 1,
                                         fieldScope: CloudL2Gatekeeper.byokL3Scope, granted: true)
@@ -204,7 +215,7 @@ private func byokFacts(secureInput: Bool = false) -> CloudL2Facts {
 
     @Test func startL3DedicatedRejectsSecureInput() throws {
         let gate = CloudL2Gatekeeper()
-        let config = try CloudL2Configuration(endpoint: "https://api.wokey.ai", model: "m", epoch: 1)
+        let config = try CloudL2Configuration(endpoint: "https://api.deepseek.com", model: "m", epoch: 1)
         gate.update(facts: byokFacts(secureInput: true), configuration: config)
         #expect(throws: CloudL2CodecError.evidenceChanged) {
             _ = try gate.startL3Dedicated(configuration: config, request: l3Request(),
@@ -215,9 +226,9 @@ private func byokFacts(secureInput: Bool = false) -> CloudL2Facts {
 
     @Test func startL3DedicatedRejectsDeniedConsent() throws {
         let gate = CloudL2Gatekeeper()
-        let config = try CloudL2Configuration(endpoint: "https://api.wokey.ai", model: "m", epoch: 1)
+        let config = try CloudL2Configuration(endpoint: "https://api.deepseek.com", model: "m", epoch: 1)
         var f = byokFacts()
-        f.l3AutoConsent = L3AutoConsent(origin: "https://api.wokey.ai", policyRevision: 1,
+        f.l3AutoConsent = L3AutoConsent(origin: "https://api.deepseek.com", policyRevision: 1,
                                         fieldScope: CloudL2Gatekeeper.byokL3Scope, granted: false)
         gate.update(facts: f, configuration: config)
         #expect(throws: CloudL2CodecError.evidenceChanged) {
@@ -225,5 +236,18 @@ private func byokFacts(secureInput: Bool = false) -> CloudL2Facts {
                                           body: Data([1]), apiKey: "k",
                                           transport: CloudL2Transport())
         }
+    }
+
+    @Test func startL3DedicatedAllowsL2DisabledWhenL3Authorized() throws {
+        let gate = CloudL2Gatekeeper()
+        let config = try CloudL2Configuration(endpoint: "https://api.deepseek.com", model: "m", epoch: 1)
+        var f = byokFacts()
+        f.l2Enabled = false
+        gate.update(facts: f, configuration: config)
+        let (id, task) = try gate.startL3Dedicated(configuration: config, request: l3Request(),
+                                                   body: Data([1]), apiKey: "k",
+                                                   transport: CloudL2Transport())
+        #expect(!id.uuidString.isEmpty)
+        task.cancel()
     }
 }

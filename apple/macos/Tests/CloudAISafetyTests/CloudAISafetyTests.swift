@@ -123,7 +123,7 @@ final class CloudAISafetyTests: XCTestCase {
             XCTAssertEqual($0 as? CloudRewriteStartFailure, .hostNotAllowed)
         }
         XCTAssertTrue(StubProtocol.requests.isEmpty)
-        XCTAssertEqual(CloudRewriteTransport.defaultAllowedHosts, ["api.wokey.ai"])
+        XCTAssertEqual(CloudRewriteTransport.defaultAllowedHosts, ["api.deepseek.com"])
     }
 
     func testBodyCarriesOnlyModelFixedSystemAndConfirmedRedactedTextAndTheKeyOnlyInTheHeader() async throws {
@@ -190,7 +190,7 @@ final class CloudAISafetyTests: XCTestCase {
         XCTAssertFalse(String(describing: error).contains(secret))
     }
 
-    // MARK: - 云端发送端（Track C 出口接 Wokey 传输；仍只走 stub）
+    // MARK: - 云端发送端（Track C 出口接 DeepSeek 传输；仍只走 stub）
 
     private func request() -> OwnedRewriteRequest {
         let identity = AIIdentity(session_id: 1, generation: 1, request_id: 5, cohort_id: 0, client_token: 3,

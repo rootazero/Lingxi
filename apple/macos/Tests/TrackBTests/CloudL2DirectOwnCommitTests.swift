@@ -41,7 +41,7 @@ final class CloudL2DirectOwnCommitTests: XCTestCase {
         await h.quiesce()
         XCTAssertEqual(DirectHostStubProtocol.recorded.count, 1, "Rust 接受 proof 后才会发 rank")
         XCTAssertEqual(DirectHostStubProtocol.recorded.first?.url,
-                       "https://api.wokey.ai/v1/chat/completions")
+                       "https://api.deepseek.com/v1/chat/completions")
     }
 
     /// 应用不报告插入点：不可核实 → Unknown + nil → 不发 rank。

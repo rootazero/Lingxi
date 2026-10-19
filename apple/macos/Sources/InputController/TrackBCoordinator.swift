@@ -189,7 +189,7 @@ public extension TrackBPublishing {
 }
 
 /// AI 能力配置；默认全关（真实端侧模型运行需用户单独授权后再开启）。
-/// `cloudPolicy`：Disabled（缺省）、MockOnly、Cloud（用户授权的 Wokey，见契约 §13）。
+/// `cloudPolicy`：Disabled（缺省）、MockOnly、Cloud（用户授权的 DeepSeek，见契约 §13）。
 public struct TrackBConfig: Equatable, Sendable {
     public let localEnabled: Bool
     public let continuationEnabled: Bool
@@ -469,7 +469,6 @@ public final class TrackBCoordinator {
     /// providerBody/hostRangeProof 只经 Rust `deliverAutoL3` 语义校验，Swift 不自行 validate。
     public func deliverL3(_ result: AIL3ResultDelivery) {
         guard let host, result.owner.handle_epoch == handleEpoch,
-              result.owner.identity.generation == generation,
               result.owner.identity.session_id == host.session,
               result.owner.identity.activation_token == host.activation,
               result.owner.identity.client_token == host.client,

@@ -46,7 +46,7 @@ public enum CloudL2ConsentPolicy {
 /// Cloud 设置保存失败类别（只暴露类别，不含 key 或原始错误文本）。
 public enum CloudSettingsApplyError: Error, Equatable, Sendable {
     case invalidConfiguration
-    /// 2026-10-17（Task 3 跟进 C）：https 但非 Direct 白名单 origin（`https://api.wokey.ai`，默认端口）。
+    /// 2026-10-17（Task 3 跟进 C）：https 但非 Direct 白名单 origin（`https://api.deepseek.com`，默认端口）。
     case unsupportedEndpoint
     case missingAPIKey
     case preferencesWriteFailed

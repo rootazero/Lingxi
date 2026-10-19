@@ -251,31 +251,31 @@ final class CloudL2SafetyTests: XCTestCase {
 
     func testConfigurationValidatesEndpointModelAndEpoch() throws {
         let configuration = try CloudL2Configuration(
-            endpoint: "https://api.wokey.ai", model: "gpt-test", epoch: 1)
+            endpoint: "https://api.deepseek.com", model: "deepseek-chat", epoch: 1)
         XCTAssertEqual(configuration.completionsURL.absoluteString,
-                       "https://api.wokey.ai/v1/chat/completions")
-        XCTAssertEqual(configuration.origin, "https://api.wokey.ai")
-        XCTAssertEqual(configuration.model, "gpt-test")
+                       "https://api.deepseek.com/v1/chat/completions")
+        XCTAssertEqual(configuration.origin, "https://api.deepseek.com")
+        XCTAssertEqual(configuration.model, "deepseek-chat")
 
         // 非 https / 非 loopback 明文必须拒绝。
         XCTAssertThrowsError(try CloudL2Configuration(
-            endpoint: "ftp://api.wokey.ai", model: "gpt-test", epoch: 1)) { error in
+            endpoint: "ftp://api.deepseek.com", model: "deepseek-chat", epoch: 1)) { error in
             XCTAssertEqual(error as? CloudL2ConfigurationError, .invalidEndpoint)
         }
         XCTAssertThrowsError(try CloudL2Configuration(
-            endpoint: "http://api.wokey.ai", model: "gpt-test", epoch: 1)) { error in
+            endpoint: "http://api.deepseek.com", model: "deepseek-chat", epoch: 1)) { error in
             XCTAssertEqual(error as? CloudL2ConfigurationError, .invalidEndpoint)
         }
         // loopback 明文仅用于本机联调。
         XCTAssertNoThrow(try CloudL2Configuration(
-            endpoint: "http://127.0.0.1:8080", model: "gpt-test", epoch: 1))
+            endpoint: "http://127.0.0.1:8080", model: "deepseek-chat", epoch: 1))
 
         XCTAssertThrowsError(try CloudL2Configuration(
-            endpoint: "https://api.wokey.ai", model: "   ", epoch: 1)) { error in
+            endpoint: "https://api.deepseek.com", model: "   ", epoch: 1)) { error in
             XCTAssertEqual(error as? CloudL2ConfigurationError, .emptyModel)
         }
         XCTAssertThrowsError(try CloudL2Configuration(
-            endpoint: "https://api.wokey.ai", model: "gpt-test", epoch: 0)) { error in
+            endpoint: "https://api.deepseek.com", model: "deepseek-chat", epoch: 0)) { error in
             XCTAssertEqual(error as? CloudL2ConfigurationError, .invalidEpoch)
         }
     }

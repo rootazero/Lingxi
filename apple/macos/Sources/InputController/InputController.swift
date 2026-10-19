@@ -357,7 +357,7 @@ public final class InputController: IMKInputController {
     /// AI 默认关闭：真实端侧模型运行需用户单独授权后以 `defaults write` 开启。
     private static let trackBLocalKey = "LingxiAITrackBLocalEnabled"
     private static let trackBContinuationKey = "LingxiAITrackBContinuationEnabled"
-    /// C 云端策略：`mock`（MockOnly，本地确定性改写、不触网）、`cloud`（用户授权的 Wokey 正式云端，
+    /// C 云端策略：`mock`（MockOnly，本地确定性改写、不触网）、`cloud`（用户授权的 DeepSeek 正式云端，
     /// key 只从 Keychain 读取）；缺省 Disabled。
     private static let trackCPolicyKey = "LingxiAITrackCPolicy"
 
@@ -608,7 +608,7 @@ public final class InputController: IMKInputController {
         guard let configuration else { return "偏好设置中的 Endpoint 或 Model 无效。" }
         guard let host = configuration.completionsURL.host?.lowercased(),
               CloudRewriteTransport.defaultAllowedHosts.contains(host) else {
-            return "Endpoint 主机不在允许列表（仅 api.wokey.ai）。"
+            return "Endpoint 主机不在允许列表（仅 api.deepseek.com）。"
         }
         let key = CloudAISettingsStore().load().apiKey
         guard !key.isEmpty else {

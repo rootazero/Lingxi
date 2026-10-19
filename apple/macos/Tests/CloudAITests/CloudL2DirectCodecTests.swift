@@ -6,62 +6,62 @@ import Testing
 
 @Suite struct CloudL2DirectCodecConfigurationTests {
     @Test func acceptsAllowedDefaultEndpoint() throws {
-        let config = try CloudL2Configuration(endpoint: "https://api.wokey.ai", model: "m", epoch: 1)
+        let config = try CloudL2Configuration(endpoint: "https://api.deepseek.com", model: "m", epoch: 1)
         // 当前 CloudL2Configuration 对根 base 自动补 /v1，再追加 chat/completions。
-        #expect(config.completionsURL.absoluteString == "https://api.wokey.ai/v1/chat/completions")
-        #expect(config.origin == "https://api.wokey.ai")
+        #expect(config.completionsURL.absoluteString == "https://api.deepseek.com/v1/chat/completions")
+        #expect(config.origin == "https://api.deepseek.com")
         #expect(config.model == "m")
         #expect(config.epoch == 1)
     }
 
     @Test func preservesBasePath() throws {
-        let config = try CloudL2Configuration(endpoint: "https://api.wokey.ai/v1", model: "m", epoch: 1)
-        #expect(config.completionsURL.absoluteString == "https://api.wokey.ai/v1/chat/completions")
-        #expect(config.origin == "https://api.wokey.ai")
+        let config = try CloudL2Configuration(endpoint: "https://api.deepseek.com/v1", model: "m", epoch: 1)
+        #expect(config.completionsURL.absoluteString == "https://api.deepseek.com/v1/chat/completions")
+        #expect(config.origin == "https://api.deepseek.com")
     }
 
     @Test func rejectsHTTP() {
         // 仍然要求 HTTPS
         #expect(throws: (any Error).self) {
-            _ = try CloudL2Configuration(endpoint: "http://api.wokey.ai/v1", model: "m", epoch: 1)
+            _ = try CloudL2Configuration(endpoint: "http://api.deepseek.com/v1", model: "m", epoch: 1)
         }
     }
 
     @Test func allowsUserinfoAndQueryAndFragment() {
         // 简化后允许这些，只要是 HTTPS
         #expect(throws: Never.self) {
-            _ = try CloudL2Configuration(endpoint: "https://user:pass@api.wokey.ai/v1", model: "m", epoch: 1)
+            _ = try CloudL2Configuration(endpoint: "https://user:pass@api.deepseek.com/v1", model: "m", epoch: 1)
         }
         #expect(throws: Never.self) {
-            _ = try CloudL2Configuration(endpoint: "https://api.wokey.ai/v1?q=1", model: "m", epoch: 1)
+            _ = try CloudL2Configuration(endpoint: "https://api.deepseek.com/v1?q=1", model: "m", epoch: 1)
         }
         #expect(throws: Never.self) {
-            _ = try CloudL2Configuration(endpoint: "https://api.wokey.ai/v1#frag", model: "m", epoch: 1)
+            _ = try CloudL2Configuration(endpoint: "https://api.deepseek.com/v1#frag", model: "m", epoch: 1)
         }
     }
 
-    /// TODO: 暂时禁用此测试。未来将锁定供应商，只允许 api.wokey.ai，届时恢复此测试。
+    /// TODO: 暂时禁用此测试。未来将锁定供应商，只允许 api.deepseek.com，届时恢复此测试。
     @Test(.disabled("Temporarily allow any HTTPS host"))
     func rejectsWrongHostAndNonDefaultPort() {
         #expect(throws: (any Error).self) {
-            _ = try CloudL2Configuration(endpoint: "https://api.wokey.ai.evil.example/v1", model: "m", epoch: 1)
+            _ = try CloudL2Configuration(endpoint: "https://api.deepseek.com.evil.example/v1", model: "m", epoch: 1)
         }
         #expect(throws: (any Error).self) {
-            _ = try CloudL2Configuration(endpoint: "https://api.wokey.ai:8443/v1", model: "m", epoch: 1)
+            _ = try CloudL2Configuration(endpoint: "https://api.deepseek.com:8443/v1", model: "m", epoch: 1)
         }
     }
 
     @Test func rejectsEmptyModelAndZeroEpoch() {
         #expect(throws: (any Error).self) {
-            _ = try CloudL2Configuration(endpoint: "https://api.wokey.ai/v1", model: " ", epoch: 1)
+            _ = try CloudL2Configuration(endpoint: "https://api.deepseek.com/v1", model: " ", epoch: 1)
         }
         #expect(throws: (any Error).self) {
-            _ = try CloudL2Configuration(endpoint: "https://api.wokey.ai/v1", model: "m", epoch: 0)
+            _ = try CloudL2Configuration(endpoint: "https://api.deepseek.com/v1", model: "m", epoch: 0)
         }
     }
 
     @Test func configurationContainsNoKeyOrSecret() throws {
-        let config = try CloudL2Configuration(endpoint: "https://api.wokey.ai/v1", model: "m", epoch: 7)
+        let config = try CloudL2Configuration(endpoint: "https://api.deepseek.com/v1", model: "m", epoch: 7)
         let mirror = String(reflecting: config)
         #expect(!mirror.lowercased().contains("api_key"))
         #expect(!mirror.lowercased().contains("token"))
@@ -72,7 +72,7 @@ import Testing
 
 @Suite struct CloudL2DirectCodecRawResponseTests {
     private static let configuration = try! CloudL2Configuration(
-        endpoint: "https://api.wokey.ai/v1", model: "m", epoch: 1)
+        endpoint: "https://api.deepseek.com/v1", model: "m", epoch: 1)
 
     private static func request(context: AIL2ContextRecord? = nil) -> AIL2Request {
         let digest = [UInt8](repeating: 1, count: 32)
@@ -146,7 +146,7 @@ import Testing
 
 @Suite struct CloudL2DirectCodecEncodeRankTests {
     private static let directConfig = try! CloudL2Configuration(
-        endpoint: "https://api.wokey.ai/v1", model: "moonshot-v1-8k", epoch: 42)
+        endpoint: "https://api.deepseek.com/v1", model: "deepseek-chat", epoch: 42)
 
     private static func stamp(request: UInt64 = 1) -> AIRequestStamp {
         AIRequestStamp(handle_epoch: 9, identity: AIIdentity(
@@ -387,7 +387,7 @@ import Testing
         let body = try CloudL2Codec.encodeRank(Self.makeRequest(witness: witness),
                                                    configuration: Self.directConfig)
         let outer = try Self.outerJSONObject(from: body)
-        #expect(outer["model"] as? String == "moonshot-v1-8k")
+        #expect(outer["model"] as? String == "deepseek-chat")
         #expect(outer["stream"] as? Bool == false)
         let format = try #require(outer["response_format"] as? [String: Any])
         #expect(format["type"] as? String == "json_object")
@@ -427,7 +427,7 @@ import Testing
 
 @Suite struct CloudL2DirectCodecEncodeContinuationTests {
     private static let directConfig = try! CloudL2Configuration(
-        endpoint: "https://api.wokey.ai/v1", model: "moonshot-v1-8k", epoch: 42)
+        endpoint: "https://api.deepseek.com/v1", model: "deepseek-chat", epoch: 42)
 
     private static func makeRequest(anchor: String, contextText: String = "") -> OwnedContinuationRequestV2 {
         OwnedContinuationRequestV2(
@@ -536,7 +536,7 @@ import Testing
             .replacingOccurrences(of: "\"", with: "\\\"")
             .replacingOccurrences(of: "\n", with: "\\n")
         let payload = """
-        {"id":"chatcmpl-test","object":"chat.completion","created":1739000000,"model":"moonshot-v1-8k","choices":[{"index":0,"message":{"role":"assistant","content":"\(escaped)"},"finish_reason":"\(finish)"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}
+        {"id":"chatcmpl-test","object":"chat.completion","created":1739000000,"model":"deepseek-chat","choices":[{"index":0,"message":{"role":"assistant","content":"\(escaped)"},"finish_reason":"\(finish)"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}
         """
         return Data(payload.utf8)
     }

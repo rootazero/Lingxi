@@ -21,7 +21,7 @@ public enum L2ProviderMode: UInt32, Sendable, Equatable, CaseIterable {
 
 /// 云端策略（契约 §5.6 / Rust `CloudPolicy` 1:1）。
 ///
-/// `disabled` = 缺省；`mockOnly` = 仅 mock；`cloud` = 真实云端（Wokey）。
+/// `disabled` = 缺省；`mockOnly` = 仅 mock；`cloud` = 真实云端（DeepSeek）。
 public enum L2CloudPolicy: UInt32, Sendable, Equatable, CaseIterable {
     case disabled = 0
     case mockOnly = 1

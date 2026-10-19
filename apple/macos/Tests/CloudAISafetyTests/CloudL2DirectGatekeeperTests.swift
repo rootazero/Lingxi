@@ -48,6 +48,18 @@ final class CloudL2GatekeeperTests: XCTestCase {
         XCTAssertFalse(gate.l3Admissible(platformAllowsL3: false))
     }
 
+    func testL3AdmissibleIndependentOfL2Enabled() {
+        let gate = CloudL2Gatekeeper()
+        var f = facts()
+        f.l3Provider = .byok
+        f.l3AutoConsent = L3AutoConsent(origin: "https://api.deepseek.com", policyRevision: 1,
+                                        fieldScope: CloudL2Gatekeeper.byokL3Scope, granted: true)
+        f.l2Enabled = false
+        gate.update(facts: f, configuration: nil)
+        XCTAssertTrue(gate.l3Admissible(platformAllowsL3: true), "L2 可关闭但已授权 L3 仍可独立运行")
+        XCTAssertFalse(gate.l2Admissible(), "L2 上行仍受 l2Enabled 闸")
+    }
+
     func testInvalidateDoesNotInventOrEraseConsent() {
         let gate = CloudL2Gatekeeper()
         gate.update(facts: facts(), configuration: nil)

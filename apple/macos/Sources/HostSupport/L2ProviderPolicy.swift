@@ -26,7 +26,7 @@ extension L2ProviderPolicy {
     public var displayName: String {
         switch self {
         case .local: return "本地（不上云）"
-        case .byok: return "BYOK（自带 API Key）"
+        case .byok: return "自带 API 密钥"
         case .officialCloud: return "官方云端"
         }
     }

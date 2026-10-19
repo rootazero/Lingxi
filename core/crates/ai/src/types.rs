@@ -499,7 +499,7 @@ wire_enum!(NavKind { Keyboard = 1, Mouse = 2, Accessibility = 3 });
 wire_enum!(OrderIntent { Apply = 1, Copy = 2 });
 wire_enum!(RewriteApplyMode { OwnedApply = 1, CopyOnly = 2 });
 wire_enum!(PublicationMode { Continuation = 1, Rewrite = 2 });
-// 2026-10-13 修订：Cloud = 用户授权的正式云端（Wokey）；默认仍 Disabled。
+// 2026-10-13 修订：Cloud = 用户授权的正式云端（自带 API 密钥，默认 DeepSeek）；默认仍 Disabled。
 wire_enum!(CloudPolicy { Disabled = 0, MockOnly = 1, Cloud = 2 });
 wire_enum!(TrackBCKind { Rank = 1, Continuation = 2, Rewrite = 3 });
 wire_enum!(TrackBCPhysicalStatus { Success = 0, Failure = 1, Cancelled = 2 });

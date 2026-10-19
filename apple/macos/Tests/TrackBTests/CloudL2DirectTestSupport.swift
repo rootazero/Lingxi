@@ -322,8 +322,9 @@ final class CloudL2DirectHostHarness {
     }
 
     /// 推进到 debounce 到期并触发 wake（同步：Rust 发 request effect → admit → 派发 Task）。
+    /// 云端 L2 防抖 300ms（`TRACK_BC_CLOUD_DEBOUNCE_MS`），本地 100ms；推进量须覆盖两者。
     func wake() {
-        clock.now += 150
+        clock.now += 350
         timers.fireAll()
     }
 

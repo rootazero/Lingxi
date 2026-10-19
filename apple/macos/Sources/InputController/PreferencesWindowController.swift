@@ -145,7 +145,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         continuationCheckbox.action = #selector(continuationChanged(_:))
 
         modePopup.removeAllItems()
-        modePopup.addItems(withTitles: ["本地（不上云）", "BYOK（需重新授权）", "官方云端（需 token）"])
+        modePopup.addItems(withTitles: ["本地（不上云）", "自带 API 密钥（需重新授权）", "官方云端（需 token）"])
         modePopup.target = self
         modePopup.action = #selector(modeChanged(_:))
 
@@ -735,19 +735,19 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             return "当前不可用原因：L2 未启用。"
         }
         if settings.byokReauthRequired {
-            return "当前不可用原因：旧 Cloud 授权不再接受，需重新走 BYOK 授权（不会上云）。"
+            return "当前不可用原因：旧 Cloud 授权不再接受，需重新走自带 API 密钥授权（不会上云）。"
         }
         switch settings.l2Provider {
         case .local:
             return "当前不可用原因：本地模式（不上云）。"
         case .byok:
             if CloudL2ConsentPolicy.authorizes(consent) {
-                return "当前不可用原因：BYOK（Direct）已授权。"
+                return "当前不可用原因：自带 API 密钥（直连）已授权。"
             }
             if let consent, consent.granted {
-                return "当前不可用原因：旧授权不适用于 BYOK Direct 直连，需重新授权（不会上云）。"
+                return "当前不可用原因：旧授权不适用于自带 API 密钥直连，需重新授权（不会上云）。"
             }
-            return "当前不可用原因：缺 BYOK 授权（仅 mock 不会上云）。"
+            return "当前不可用原因：缺自带 API 密钥授权（仅 mock 不会上云）。"
         case .officialCloud:
             return "当前不可用原因：官方云端（仅在有可证明 token 时可用）。"
         }

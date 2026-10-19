@@ -60,30 +60,33 @@ final class CloudL2SafetyTests: XCTestCase {
         let gate = CloudL2Gatekeeper()
         XCTAssertFalse(gate.isAdmissible(), "未注入 facts 时必须默认拒绝")
         XCTAssertEqual(CloudL2Gatekeeper.requiredScope,
-                       "cloud-l2-direct-v1:composition.keys,composition.candidates,context")
+                       "byok-l2-v1:composition.keys,composition.candidates,context")
     }
 
     // MARK: - 2. 门禁只有「AI 开 + 非安全输入 + cloud」才放行
 
     func testGatekeeperAdmitsOnlyCloudWithAIEnabledAndNoSecureInput() {
         let gate = CloudL2Gatekeeper()
+        // 已授权的自带 API 密钥云端：完整 facts 表达 provider=.byok 且无 reauth。
+        func facts(ai: Bool, secure: Bool, provider: L2ProviderPolicy = .byok) -> CloudL2Facts {
+            CloudL2Facts(aiMasterEnabled: ai, l2Enabled: ai, l2Provider: provider,
+                         l2AssociationEnabled: ai, l2ReplacementSlots: 2,
+                         l3Provider: .followsL2, l3AutoSentenceCorrection: true,
+                         l3AutoConsent: nil, byokReauthRequired: false, secureInputActive: secure)
+        }
 
-        gate.update(facts: CloudL2Facts(aiEnabled: true, secureInputActive: false, mode: .cloud),
-                    configuration: nil)
+        gate.update(facts: facts(ai: true, secure: false), configuration: nil)
         XCTAssertTrue(gate.isAdmissible())
         XCTAssertTrue(gate.register(stamp: makeStamp(), config: makeRequestConfig(), deadlineMs: 1_750),
                       "register 必须与 isAdmissible 一致")
 
-        gate.update(facts: CloudL2Facts(aiEnabled: true, secureInputActive: true, mode: .cloud),
-                    configuration: nil)
+        gate.update(facts: facts(ai: true, secure: true), configuration: nil)
         XCTAssertFalse(gate.isAdmissible(), "安全输入必须拒绝")
 
-        gate.update(facts: CloudL2Facts(aiEnabled: false, secureInputActive: false, mode: .cloud),
-                    configuration: nil)
+        gate.update(facts: facts(ai: false, secure: false), configuration: nil)
         XCTAssertFalse(gate.isAdmissible(), "AI 关闭必须拒绝")
 
-        gate.update(facts: CloudL2Facts(aiEnabled: true, secureInputActive: false, mode: .local),
-                    configuration: nil)
+        gate.update(facts: facts(ai: true, secure: false, provider: .local), configuration: nil)
         XCTAssertFalse(gate.isAdmissible(), "本地模式不得走云端")
         XCTAssertFalse(gate.register(stamp: makeStamp(), config: makeRequestConfig(mode: .local),
                                      deadlineMs: 1_750))
@@ -194,7 +197,11 @@ final class CloudL2SafetyTests: XCTestCase {
         XCTAssertFalse(text.contains("202"))
         XCTAssertFalse(text.contains("303"))
         XCTAssertFalse(text.contains("stable_id"))
-        XCTAssertFalse(text.contains("identity"))
+        // 真正的身份字段（session/cohort/request/client/activation token）一律不上行；
+        // 合法顶层键 `model_identity`（provider/model/prompt revision）必须被允许。
+        for forbidden in ["session_id", "cohort_id", "request_id", "client_token", "activation_token"] {
+            XCTAssertFalse(text.contains(forbidden), "身份字段 \(forbidden) 不得出现在上行 body")
+        }
         XCTAssertFalse(text.contains("Authorization"))
         XCTAssertFalse(text.contains("Bearer"))
     }

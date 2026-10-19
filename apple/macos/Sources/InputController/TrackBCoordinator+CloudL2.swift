@@ -99,7 +99,7 @@ extension TrackBCoordinator {
             return config.mode != .cloud && provider.admit(stamp(id), config, .max)
         }
         let result = provider.admit(stamp(id), config, deadline)
-        NSLog("[Lingxi DEBUG] admitRequest: provider.admit returned %d", result)
+        os_log(.info, log: logger, "[Coordinator] admitRequest: provider.admit returned %{public}@", String(describing: result))
         os_log(.debug, log: logger, "[Coordinator] provider.admit result: %{public}@", String(describing: result))
         return result
     }

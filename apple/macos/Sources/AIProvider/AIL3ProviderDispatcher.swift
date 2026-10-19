@@ -9,9 +9,11 @@ import Foundation
 @MainActor
 public final class AIL3ProviderDispatcher {
     public typealias Clock = @MainActor () -> UInt64
-    /// 宿主只读回读：给定请求，产出 LXR1/123 HostRangeProof + atomic-ready 标志。
-    /// 必须来自真实宿主（attributedSubstring 回读 + produced-span ledger）；nil 即 fail-closed。
-    public typealias HostReadback = @MainActor (AIL3Request) -> AIL3HostRangeProof?
+    /// 宿主只读回读：给定请求与 Rust 铸发的 LXR1/123 HostRangeProof，产出回显的
+    /// `AIL3HostRangeProof` + atomic-ready 标志。必须来自真实宿主（attributedSubstring
+    /// 回读 + produced-span ledger）；nil 即 fail-closed。rustProof 仅供回显校验，绝不改
+    /// 造或自行生成。
+    public typealias HostReadback = @MainActor (AIL3Request, Data) -> AIL3HostRangeProof?
 
     private struct Entry {
         let token: UUID
@@ -56,7 +58,7 @@ public final class AIL3ProviderDispatcher {
     /// （协调器据此 `revokeAutoL3`）。`.wake` / `.cancel` / `.atomicReplace` 不由本派发器处理。
     @discardableResult
     public func submit(_ effect: AIL3AutoEffect, owner: AIRequestStamp) -> Bool {
-        guard case let .request(requestID, deadline, mode, providerBody) = effect else { return false }
+        guard case let .request(requestID, deadline, mode, providerBody, hostRangeProof) = effect else { return false }
         guard !revoked, owner.handle_epoch == handleEpoch, !cancelled.contains(owner),
               entries[requestID] == nil else { return false }
         // 独立 L3 gate 与宿主能力 admission 同时通过才提交；两者任一缺失 → fail-closed。
@@ -86,7 +88,7 @@ public final class AIL3ProviderDispatcher {
                     return
                 }
                 // 宿主只读回读 proof：nil → fail-closed，绝不伪造 HostRangeProof。
-                guard let proof = self.hostReadback?(decoded) else {
+                guard let proof = self.hostReadback?(decoded, hostRangeProof) else {
                     self.cancelEntry(requestID)
                     self.failed(owner)
                     return

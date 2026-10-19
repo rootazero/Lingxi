@@ -5,7 +5,7 @@ import HostSupport
 /// 宿主控制面，不是 Provider JSON；只有 nested providerBody (106) 可以交给提供方。
 public enum AIL3AutoEffect: Equatable, Sendable {
     case wake(requestID: UInt64, due: UInt64, deadline: UInt64)
-    case request(requestID: UInt64, deadline: UInt64, mode: UInt32, providerBody: Data)
+    case request(requestID: UInt64, deadline: UInt64, mode: UInt32, providerBody: Data, hostRangeProof: Data)
     case cancel(requestID: UInt64)
     /// 仅来自 Rust 唯一 validator 的 LXR1/127，不接受 Provider 原始 response 充当写命令。
     case atomicReplace(requestID: UInt64, rustRequest: Data)
@@ -46,10 +46,14 @@ extension AIL3AutoEffect {
         case 71:
             var r = try L3Reader(effect.payload, tag: 137)
             let id = try r.u64(), deadline = try r.u64(), mode = try r.u32()
-            let body = try r.blob(); try r.finish()
+            let body = try r.blob()
+            let hostRangeProof = try r.blob()
+            try r.finish()
             _ = try L3Reader(body, tag: 106)
+            _ = try L3Reader(hostRangeProof, tag: 123)
             guard id > 0, (1...3).contains(mode), mode == effect.arg0 else { throw AIWireError.tag }
-            return .request(requestID: id, deadline: deadline, mode: mode, providerBody: body)
+            return .request(requestID: id, deadline: deadline, mode: mode, providerBody: body,
+                            hostRangeProof: hostRangeProof)
         case 73:
             _ = try L3Reader(effect.payload, tag: 127)
             return .atomicReplace(requestID: effect.arg1, rustRequest: effect.payload)

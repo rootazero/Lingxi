@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import HostSupport
 
 // Task 6 的宿主能力接缝；不是 provider API，也不构造 Rust ledger proof。
 // LXR1 122–128 尚未接通，故这些值只在模块内部使用，不向 provider 暴露构造入口。
@@ -87,6 +88,79 @@ protocol L3AtomicTextClient: AnyObject {
         expectedSnapshot: L3HostSnapshot, transactionID: UInt64,
         nativeUndo: @escaping @MainActor () -> Void) -> L3AtomicWriteConfirmation?
 }
+// 公开 cooperating-host capability ↔ 内部类型的 1:1 映射（字段布局完全一致，仅可见性不同）。
+extension L3DocumentAnchor {
+    init(_ value: LingxiL3DocumentAnchor) {
+        self.init(documentID: value.documentID, revision: value.revision,
+                  prefixDigest: value.prefixDigest, suffixDigest: value.suffixDigest)
+    }
+}
+extension LingxiL3DocumentAnchor {
+    init(_ value: L3DocumentAnchor) {
+        self.init(documentID: value.documentID, revision: value.revision,
+                  prefixDigest: value.prefixDigest, suffixDigest: value.suffixDigest)
+    }
+}
+extension L3CursorAnchor {
+    init(_ value: LingxiL3CursorAnchor) {
+        self.init(documentID: value.documentID, utf16Offset: value.utf16Offset,
+                  selectionEmpty: value.selectionEmpty, surroundingDigest: value.surroundingDigest)
+    }
+}
+extension LingxiL3CursorAnchor {
+    init(_ value: L3CursorAnchor) {
+        self.init(documentID: value.documentID, utf16Offset: value.utf16Offset,
+                  selectionEmpty: value.selectionEmpty, surroundingDigest: value.surroundingDigest)
+    }
+}
+extension L3HostSnapshot {
+    init(_ value: LingxiL3HostSnapshot) {
+        self.init(session: value.session, activation: value.activation,
+                  document: L3DocumentAnchor(value.document), cursor: L3CursorAnchor(value.cursor))
+    }
+}
+extension LingxiL3HostSnapshot {
+    init(_ value: L3HostSnapshot) {
+        self.init(session: value.session, activation: value.activation,
+                  document: LingxiL3DocumentAnchor(value.document), cursor: LingxiL3CursorAnchor(value.cursor))
+    }
+}
+
+/// 公开 cooperating-host capability → 内部 `L3AtomicTextClient` 的 1:1 适配器。
+/// 不引入任何伪造或 fallback；能力不足（方法返回 nil）即 fail-closed。
+@MainActor
+final class LingxiL3HostCapabilityAdapter: L3AtomicTextClient {
+    let capability: any LingxiL3HostCapability
+
+    init(_ capability: any LingxiL3HostCapability) {
+        self.capability = capability
+    }
+
+    var supportsAtomicReplacementAndNativeUndo: Bool {
+        capability.supportsAtomicReplacementAndNativeUndo
+    }
+
+    func l3Snapshot(for range: NSRange) -> L3HostSnapshot? {
+        capability.snapshot(for: range).map(L3HostSnapshot.init(_:))
+    }
+
+    func attributedSubstring(from range: NSRange) -> NSAttributedString? {
+        guard let text = capability.exactText(in: range), text.utf16.count == range.length else { return nil }
+        return NSAttributedString(string: text)
+    }
+
+    func replaceOneAtomicSentence(range: NSRange, expectedText: String, replacementText: String,
+        expectedSnapshot: L3HostSnapshot, transactionID: UInt64,
+        nativeUndo: @escaping @MainActor () -> Void) -> L3AtomicWriteConfirmation? {
+        guard let confirmation = capability.replaceOneSentence(range: range,
+            expectedText: expectedText, replacementText: replacementText,
+            expectedSnapshot: LingxiL3HostSnapshot(expectedSnapshot), transactionID: transactionID,
+            nativeUndo: nativeUndo) else { return nil }
+        return L3AtomicWriteConfirmation(newRange: confirmation.newRange,
+            postWrite: L3HostSnapshot(confirmation.postWrite))
+    }
+}
+
 /// MainActor 的读回与写入必须在同一同步段，不读全文、不使用 AX、不建立调度/ledger。
 @MainActor
 struct L3AtomicHostAdapter {

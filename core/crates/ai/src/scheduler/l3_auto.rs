@@ -10,7 +10,7 @@ pub enum L3AutoProviderMode {
     Cloud = 2,
     Byok = 3,
 }
-use crate::l3_host_records::{AtomicReplaceRequest, L3RequestBinding};
+use crate::l3_host_records::{AtomicReplaceRequest, HostRangeProof, L3RequestBinding};
 use crate::produced_span_ledger::L3Admission;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +25,10 @@ pub enum L3AutoEffect {
         deadline_ms: u64,
         mode: L3AutoProviderMode,
         request: L3ProviderRequest,
+        /// Rust-minted host-range proof (tag 123), separate from the Provider
+        /// body. Swift only echoes it after a real host readback; it never
+        /// regenerates digest/identity/revision.
+        host_range_proof: HostRangeProof,
     },
     Cancel {
         request_id: u64,
@@ -101,11 +105,21 @@ impl Scheduler {
             return vec![];
         }
         p.issued = true;
+        let host_range_proof = HostRangeProof {
+            source_sentence_id: p.binding.source_sentence_id,
+            utf16_range: p.binding.utf16_range,
+            expected_text: p.binding.expected_text.clone(),
+            expected_utf8_digest: p.binding.expected_utf8_digest,
+            pre_write_cursor_anchor: p.binding.cursor_anchor.clone(),
+            pre_write_document_anchor: p.binding.document_anchor.clone(),
+            capability_revision: p.admission.capability_revision,
+        };
         vec![SchedulerEffect::L3Auto(L3AutoEffect::Request {
             request_id: id,
             deadline_ms: p.deadline_ms,
             mode: p.mode,
             request: p.request.clone(),
+            host_range_proof,
         })]
     }
     pub(crate) fn consume_l3_auto(&mut self, id: u64) {

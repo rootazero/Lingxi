@@ -197,6 +197,10 @@ pub struct L3RequestBinding {
     pub correction_generation: u64,
     pub config_revision: u64,
     pub privacy_revision: u64,
+    /// Frozen sentence range, ledger-assigned at observe time; carried so the
+    /// Swift host can prove the exact sentence without re-deriving absolute
+    /// offsets. Never serialized into the Provider request.
+    pub utf16_range: Utf16Range,
     pub expected_text: String,
     pub expected_utf8_digest: Digest,
     pub cursor_anchor: CursorAnchor,

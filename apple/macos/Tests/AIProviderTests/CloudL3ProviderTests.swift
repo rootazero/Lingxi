@@ -157,7 +157,7 @@ final class CloudL3DispatcherTests: XCTestCase {
         provider: StubL3Provider,
         clock: @escaping @MainActor () -> UInt64,
         platformAllowsL3: @escaping @MainActor () -> Bool = { true },
-        hostReadback: AIL3ProviderDispatcher.HostReadback? = { _ in
+        hostReadback: AIL3ProviderDispatcher.HostReadback? = { _, _ in
             AIL3HostRangeProof(bytes: Data([1, 2, 3]), atomicReady: false)
         },
         deliver: @escaping @MainActor (AIL3ResultDelivery) -> Void = { _ in },
@@ -176,7 +176,7 @@ final class CloudL3DispatcherTests: XCTestCase {
     private func requestEffect(requestID: UInt64 = 1, deadline: UInt64 = 1000,
                                body: Data? = nil) -> AIL3AutoEffect {
         .request(requestID: requestID, deadline: deadline, mode: 3,
-                 providerBody: body ?? l3RequestBody(requestID: requestID))
+                 providerBody: body ?? l3RequestBody(requestID: requestID), hostRangeProof: Data())
     }
 
     func testSubmitRejectsWhenPlatformDisallowsL3() {
@@ -204,7 +204,7 @@ final class CloudL3DispatcherTests: XCTestCase {
                                                              model: "m", epoch: 1))
         let d = AIL3ProviderDispatcher(handleEpoch: 5, provider: StubL3Provider(), gate: gate,
                                        platformAllowsL3: { true },
-                                       hostReadback: { _ in
+                                       hostReadback: { _, _ in
                                            AIL3HostRangeProof(bytes: Data([1]), atomicReady: false)
                                        },
                                        clock: { 0 }, deliver: { _ in })

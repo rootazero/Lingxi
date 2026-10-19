@@ -105,9 +105,8 @@ extension InputController {
             clock: clock, deliver: { result in box.value?.deliverL2(result) },
             failed: { owner in box.value?.rejectL2(owner) })
         // BYOK L3 自动纠错：独立 scope/consent，复用同一 gate/transport。宿主能力 admission
-        // 尚未落地（Task 6 的 IMK attributedSubstring 回读 + native undo 不可用），故
-        // `platformAllowsL3` 恒 false 且 `hostReadback` 为 nil：dispatcher 保持 fail-closed/no-op，
-        // 绝不把 fake/mocked L3 宿主当生产 backend。真实宿主能力接上后替换这两处即可。
+        // 尚未完成真实 AppKit adapter 与端到端接线；公开 capability/proof seam 不代表
+        // 已具备生产宿主能力。普通 IMK 与当前生产入口统一保持 fail-closed。
         let l3Dedicated = DedicatedCloudL3Provider(settings: settingsStore, gate: gate, transport: transport)
         let l3Dispatcher = AIL3ProviderDispatcher(handleEpoch: handleEpoch, provider: l3Dedicated,
             gate: gate, platformAllowsL3: { false }, hostReadback: nil,

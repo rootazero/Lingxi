@@ -62,6 +62,7 @@ impl AiRuntime {
             correction_generation: s.correction_generation,
             config_revision: admission.config_revision,
             privacy_revision: admission.privacy_revision,
+            utf16_range: s.utf16_range,
             expected_text: s.expected_text,
             expected_utf8_digest: s.expected_utf8_digest,
             cursor_anchor: s.cursor_anchor,

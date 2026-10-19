@@ -166,13 +166,16 @@ pub fn encode_l3_auto_effect(e: &L3AutoEffect) -> Result<(u32, u32, u64, Vec<u8>
             deadline_ms,
             mode,
             request,
+            host_range_proof,
         } => {
             let body = encode_l3_provider_request(request)?;
+            let proof = encode_l3_host_range(host_range_proof)?;
             let payload = encode(ContractTag::L3AutoDispatch, |w| {
                 w.u64(*request_id)?;
                 w.u64(*deadline_ms)?;
                 w.u32(*mode as u32)?;
-                w.bytes(&body)
+                w.bytes_v2(&body)?;
+                w.bytes_v2(&proof)
             })?;
             (71, *mode as u32, *deadline_ms, payload)
         }

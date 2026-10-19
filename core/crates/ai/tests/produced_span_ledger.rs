@@ -191,6 +191,7 @@ fn result(s: &ProducedSentence) -> L3CorrectionResult {
             correction_generation: s.correction_generation,
             config_revision: 1,
             privacy_revision: 1,
+            utf16_range: s.utf16_range,
             expected_text: s.expected_text.clone(),
             expected_utf8_digest: s.expected_utf8_digest,
             cursor_anchor: s.cursor_anchor.clone(),

@@ -1102,3 +1102,11 @@ ai_response_speed: "fast" | "balanced" | "deep"  // 默认 fast
 7. 按第 17 节验证，未通过任何一项时保持 L1 可用并停止扩展范围。
 
 本文已批准。不得按“旧 L2 重排”继续扩展实现，也不得把 `2026-10-17-rust-cloud-l2-design.md` 的 Rust 网络架构作为捷径。
+
+### 18.1 2026-10-19 修订：合作宿主能力边界
+
+公开 macOS `IMKTextInput` 没有目标应用文档 revision、atomic success/failure 或目标应用 `NSUndoManager` 的公开契约。输入法不得用 client token 哈希、本地序号或输入法自有 UndoManager 填充 `document identity`、`revision`、成功回执或 native undo 事实；不得把 `insertText(replacementRange:)` 后回读称为 atomic replacement。
+
+因此 L3 只在目标应用显式提供并通过验证的 `Cooperating Host Capability` 上启用。合作宿主必须提供可信 document identity/revision 与 cursor/document anchors、UTF-16 精确回读、expected text/digest/anchors 匹配时的一次整句替换、失败零 mutation 结果，以及原生 undo group 和 undo callback。Swift/provider 只能传递这些宿主事实；Rust `ProducedSpanLedger`、`ProducedSpanProof`、`validate_l3_result` 和 `mark_replaced` 仍是唯一 proof authority。
+
+普通 IMK 客户端继续提供 L1 与已授权 BYOK L2；能力 probe、回读、替换确认或 undo callback 任一缺失时，L3 admission 关闭且原文保持不变。iOS 键盘扩展 v1 不创建 L3 request。机构自有应用可实现 Host Capability SDK/协议，由宿主适配器把真实事实传入；该协议不引入 AX、不引入第二 scheduler/provider/ledger。验收必须包含至少一个真实 AppKit text system adapter 集成测试，以及无能力普通 IMK 的 fail-closed 测试。

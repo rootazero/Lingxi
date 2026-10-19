@@ -201,13 +201,8 @@ impl TrackBCState {
             return Vec::new();
         }
         self.v2.witness = change.witness;
-        let eligible = self.v2.own_context
-            || self
-                .v2
-                .witness
-                .as_ref()
-                .is_some_and(|w| !w.selected_prefix.is_empty());
-        if !eligible || !self.local_enabled || self.secure {
+        // 键入 witness 只证明组字，不能替代宿主 selection/readback/commit proof。
+        if !self.v2.own_context || !self.local_enabled || self.secure {
             if let Some(c) = self.cohort.as_mut() {
                 c.started = true;
                 c.continued = true;
@@ -235,9 +230,17 @@ impl TrackBCState {
             TrackBCEventPayload::ContextChanged { context, .. } if context.segments.is_empty() => {
                 self.v2.own_context = false;
             }
-            TrackBCEventPayload::L1Commit { outcome, proof, .. } => {
-                self.v2.own_context = *outcome == CommitOutcome::Success
-                    && proof.as_ref().is_some_and(|p| !p.original.is_empty());
+            TrackBCEventPayload::L1Commit {
+                kind,
+                outcome,
+                proof,
+                ..
+            } => {
+                self.v2.own_context = *kind == CommitKind::OwnCommit
+                    && *outcome == CommitOutcome::Success
+                    && proof
+                        .as_ref()
+                        .is_some_and(|p| p.validate().is_ok() && !p.original.is_empty());
             }
             _ => {}
         }
@@ -253,14 +256,8 @@ impl TrackBCState {
             self.last_now_ms = now;
         }
     }
-    pub(super) fn version_context_eligible(&self) -> bool {
-        self.v2.config.is_none()
-            || self.v2.own_context
-            || self
-                .v2
-                .witness
-                .as_ref()
-                .is_some_and(|w| !w.selected_prefix.is_empty())
+    pub(in crate::runtime) fn version_context_eligible(&self) -> bool {
+        self.v2.config.is_none() || self.v2.own_context
     }
     pub(super) fn version_context_change(
         &mut self,

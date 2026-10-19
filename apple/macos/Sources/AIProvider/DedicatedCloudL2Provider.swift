@@ -7,18 +7,23 @@ public actor DedicatedCloudL2Provider: AIL2LanguageModelProvider {
     private let loadSettings: @Sendable () -> CloudAISettings
     private let gate: CloudL2Gatekeeper
     private let transport: CloudL2Transport
+    private let clock: @MainActor @Sendable () -> UInt64
     private var inflight: [UInt64: Task<Data, Error>] = [:]
     private var cancelled: Set<UInt64> = []
     private var active: Set<UInt64> = []
 
-    public init(settings: CloudAISettingsStore, gate: CloudL2Gatekeeper, transport: CloudL2Transport) {
+    public init(settings: CloudAISettingsStore, gate: CloudL2Gatekeeper, transport: CloudL2Transport,
+                clock: @escaping @MainActor @Sendable () -> UInt64) {
+        self.clock = clock
         self.loadSettings = { settings.load() }
         self.gate = gate
         self.transport = transport
     }
 
     public init(loadSettings: @escaping @Sendable () -> CloudAISettings,
-                gate: CloudL2Gatekeeper, transport: CloudL2Transport) {
+                gate: CloudL2Gatekeeper, transport: CloudL2Transport,
+                clock: @escaping @MainActor @Sendable () -> UInt64) {
+        self.clock = clock
         self.loadSettings = loadSettings
         self.gate = gate
         self.transport = transport
@@ -39,7 +44,7 @@ public actor DedicatedCloudL2Provider: AIL2LanguageModelProvider {
         let body = try CloudL2Codec.encodeL2(request, configuration: configuration)
         let (ticket, task) = try await gate.startDedicated(configuration: configuration,
             request: request,
-            body: body, apiKey: saved.apiKey, transport: transport)
+            body: body, apiKey: saved.apiKey, transport: transport, clock: clock)
         inflight[id] = task
         if cancelled.contains(id) || Task.isCancelled { task.cancel() }
         do {

@@ -89,7 +89,8 @@ extension InputController {
                                        local: any L2LanguageModelProvider, settingsStore: CloudAISettingsStore,
                                        sessionConfiguration: URLSessionConfiguration,
                                        timers: any TrackBTimerScheduling,
-                                       clock: @escaping TrackBCoordinator.Clock) -> TrackBDirectStack {
+                                       clock: @escaping TrackBCoordinator.Clock,
+                                       localL2: (any AIL2LanguageModelProvider)? = nil) -> TrackBDirectStack {
         // 极简版本：移除复杂的 facts/configuration，只保留基本检查
         let gate = CloudL2Gatekeeper()
         let transport = CloudL2Transport(configuration: sessionConfiguration)
@@ -99,8 +100,9 @@ extension InputController {
         let dispatcher = AIProviderDispatcher(
             router: router,
             deliver: { result in await MainActor.run { box.value?.deliver(result) } })
-        let dedicated = DedicatedCloudL2Provider(settings: settingsStore, gate: gate, transport: transport)
-        let localL2 = DedicatedLocalL2Provider(backend: SystemFoundationModelBackend())
+        let dedicated = DedicatedCloudL2Provider(settings: settingsStore, gate: gate, transport: transport,
+                                                  clock: clock)
+        let localL2 = localL2 ?? DedicatedLocalL2Provider(backend: SystemFoundationModelBackend())
         let l2Dispatcher = AIL2ProviderDispatcher(handleEpoch: handleEpoch, local: localL2, cloud: dedicated,
             clock: clock, deliver: { result in box.value?.deliverL2(result) },
             failed: { owner in box.value?.rejectL2(owner) })

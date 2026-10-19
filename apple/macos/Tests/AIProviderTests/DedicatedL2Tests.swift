@@ -101,7 +101,7 @@ final class DedicatedL2Tests: XCTestCase {
         config.protocolClasses = [DedicatedL2URLProtocol.self]
         let provider = DedicatedCloudL2Provider(loadSettings: {
             .init(endpoint: "https://api.deepseek.com/v1", model: "test", apiKey: "test-only")
-        }, gate: gate, transport: .init(configuration: config))
+        }, gate: gate, transport: .init(configuration: config), clock: { 0 })
         return (provider, gate)
     }
 

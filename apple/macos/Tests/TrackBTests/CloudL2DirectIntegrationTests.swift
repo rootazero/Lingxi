@@ -92,9 +92,14 @@ final class CloudL2DirectIntegrationTests: XCTestCase {
         let h = try CloudL2DirectHostHarness(test: self, settings: CloudL2DirectFixtures.local, consent: CloudL2DirectFixtures.consent)
         h.type("ni")
         h.wake()
-        await h.settle { h.local.rankCalls >= 1 }
+        await h.settle { h.localL2.requests.count == 1 }
         await h.quiesce()
-        XCTAssertGreaterThanOrEqual(h.local.rankCalls, 1)
+        XCTAssertEqual(h.localL2.requests.count, 1, "必须调用独立 Local L2 provider")
+        XCTAssertEqual(h.localL2.requests.first?.privacy, .local)
+        XCTAssertEqual(h.local.rankCalls, 0, "不得走已废止的 Rank adapter")
+        XCTAssertTrue(h.bridge.batches.flatMap(\.effects).contains {
+            if case .l2Request = $0 { return true }; return false
+        }, "必须经当前 Rust 独立 L2 接缝派发")
         XCTAssertEqual(DirectHostStubProtocol.recorded.count, 0, "Local 模式零网络")
     }
 
@@ -113,17 +118,28 @@ final class CloudL2DirectIntegrationTests: XCTestCase {
 
     // MARK: - 时限与取消
 
-    func testDeadlineIsIssuingNowPlus750() async throws {
+    func testDeadlineUsesRust7700msRemainingWindow() async throws {
         let h = try CloudL2DirectHostHarness(test: self, settings: CloudL2DirectFixtures.cloud, consent: CloudL2DirectFixtures.consent,
                                     behavior: .hang)
         h.type("ni")
         h.wake()
-        // 发起后、物理发送前时钟前进 100ms：剩余窗口必须按发起时刻 +750 计算（650ms），不得重采样。
+        // Rust 发出 7700ms 请求窗口，物理发送前经过 100ms，仅余 7600ms；不得重新起算。
         h.clock.now += 100
         await h.settle { DirectHostStubProtocol.recorded.count == 1 }
         let timeout = try XCTUnwrap(DirectHostStubProtocol.recorded.first?.timeout)
-        XCTAssertEqual(timeout, 0.65, accuracy: 0.0005)
+        XCTAssertEqual(timeout, 7.6, accuracy: 0.0005)
         h.controller.closeDirectL2()
+    }
+
+    func testExpiredDeadlineNeverReachesTransport() async throws {
+        let h = try CloudL2DirectHostHarness(test: self, settings: CloudL2DirectFixtures.cloud,
+            consent: CloudL2DirectFixtures.consent)
+        h.type("ni")
+        h.wake()
+        h.clock.now += 7_700
+        await h.quiesce()
+        XCTAssertEqual(DirectHostStubProtocol.recorded.count, 0)
+        XCTAssertEqual(h.localL2.requests.count, 0)
     }
 
     func testCancelClosesGateSynchronouslyAndStopsPhysicalTask() async throws {

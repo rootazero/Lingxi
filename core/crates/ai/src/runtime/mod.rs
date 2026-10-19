@@ -330,6 +330,7 @@ impl AiRuntime {
             return Vec::new();
         };
         if !config.ai_enabled
+            || !self.track_bc.version_context_eligible()
             || self.track_bc.secure
             || input.validate().is_err()
             || (privacy == L2Privacy::Cloud && (!config.cloud_ready || config.cloud_policy != 2))

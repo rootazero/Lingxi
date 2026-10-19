@@ -15,8 +15,14 @@ public final class CloudL2Transport: Sendable {
     
     /// 发送请求并返回响应数据
     public func send(url: URL, body: Data, apiKey: String,
-                     rejectRedirects: Bool = false) async throws -> Data {
+                     rejectRedirects: Bool = false,
+                     timeoutInterval: TimeInterval? = nil) async throws -> Data {
+        try Task.checkCancellation()
         var request = URLRequest(url: url)
+        if let timeoutInterval {
+            guard timeoutInterval.isFinite, timeoutInterval > 0 else { throw CancellationError() }
+            request.timeoutInterval = min(timeoutInterval, session.configuration.timeoutIntervalForResource)
+        }
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")

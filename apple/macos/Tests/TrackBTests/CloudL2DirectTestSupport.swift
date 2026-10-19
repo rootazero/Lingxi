@@ -127,6 +127,12 @@ final class RecordingRealBridge: AIHostBridgeProtocol {
     func deliver(_ result: AIProviderResult, now_ms: UInt64) throws -> OwnedAIBatch {
         try inner.deliver(result, now_ms: now_ms)
     }
+    func l2Timer(owner: AIRequestStamp, generation: UInt64, deadline: UInt64, now_ms: UInt64) throws -> OwnedAIBatch {
+        try inner.l2Timer(owner: owner, generation: generation, deadline: deadline, now_ms: now_ms)
+    }
+    func deliverL2(_ result: AIL2ResultDelivery, now_ms: UInt64) throws -> OwnedAIBatch {
+        try inner.deliverL2(result, now_ms: now_ms)
+    }
     func snapshot() throws -> OwnedAIBatch { try inner.snapshot() }
     func install(_ prepared: OwnedPreparedOrder) throws -> InstallResult { try inner.install(prepared) }
     func acceptContinuation(_ ready: AIContinuationRecord, stamp: AIRequestStamp) throws -> ContinuationAcceptResult {
@@ -224,6 +230,19 @@ enum CloudL2DirectFixtures {
     )
 }
 
+/// 独立 L2 接缝替身，不把新请求转换成旧 Rank/Continuation。
+final class DirectLocalL2Spy: AIL2LanguageModelProvider, @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [AIL2Request] = []
+    var requests: [AIL2Request] { lock.withLock { recorded } }
+    func run(_ request: AIL2Request) async throws -> AIL2ProviderRawResult {
+        lock.withLock { recorded.append(request) }
+        return .init(stamp: request.stamp, words: [], associations: [])
+    }
+    func cancel(request_id: UInt64) async {}
+    func cancelAll() async {}
+}
+
 /// 生产栈端到端夹具。
 @MainActor
 final class CloudL2DirectHostHarness {
@@ -232,6 +251,7 @@ final class CloudL2DirectHostHarness {
     let clock = TestClock()
     let timers = ManualTimers()
     let local = RoutingSpyProvider(kind: .local)
+    let localL2 = DirectLocalL2Spy()
     let persistence: MemoryCloudPersistence
     let stack: TrackBDirectStack
     let controller: InputController
@@ -271,7 +291,7 @@ final class CloudL2DirectHostHarness {
         stack = InputController.makeTrackBStack(ai: bridge, handleEpoch: epoch, local: local,
             settingsStore: settingsStore,
             sessionConfiguration: DirectHostStubProtocol.sessionConfiguration(), timers: timers,
-            clock: { clock.now })
+            clock: { clock.now }, localL2: localL2)
         store = L2SettingsStore(configStore: ConfigTestSupport.makeStore(in: temp))
         try store.save(settings)
         if let consent { try store.saveConsent(consent) }
@@ -287,19 +307,13 @@ final class CloudL2DirectHostHarness {
     /// 上屏前已存在的 L1 上屏条数（`seedOwnContext` 产生）。
     private(set) var baselineInsertions = 0
 
-    /// V2 只在“自有上下文”存在时发 rank：经真实 L1 提交一段，再补一条带 proof 的 l1Commit。
-    /// 生产 `committed(frameGeneration:outcome:)` 目前传 `proof: nil`（Task 3 范围外，见报告）。
+    /// 经真实 L1 提交与回读建立自有上下文；不额外注入伪造 proof。
     func seedOwnContext() {
         type("ni ")
-        let commitID = bridge.events.reversed().compactMap { event -> AIIdentity? in
-            if case let .l1Commit(id, _, _, _, _) = event { return id }
-            return nil
-        }.first
-        guard let commitID, let text = client.insertions.last else { return }
-        let range = AIUtf16Span(location: 0, length: UInt64(text.utf16.count))
-        coordinator.ingestKeyMetadata(.l1Commit(identity: commitID, kind: .ownCommit, outcome: .success,
-            segment_id: 99, proof: AICommitProof(segment_id: 99, source: .ownCommit, range: range, original: text,
-                                                 expected_replacement_range: range)), now_ms: clock.now)
+        precondition(bridge.events.contains {
+            if case .l1Commit(_, .ownCommit, .success, _, .some) = $0 { return true }
+            return false
+        }, "夹具必须经生产回读建立 proof")
     }
 
     func activate(secure: Bool = false) {

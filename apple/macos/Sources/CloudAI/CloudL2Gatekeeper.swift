@@ -216,7 +216,8 @@ public final class CloudL2Gatekeeper {
     /// Admission and physical task ownership share the MainActor cancellation boundary.
     public func startDedicated(configuration requested: CloudL2Configuration,
                                request: AIL2Request, body: Data, apiKey: String,
-                               transport: CloudL2Transport) throws -> (UUID, Task<Data, Error>) {
+                               transport: CloudL2Transport,
+                               clock: @escaping @MainActor @Sendable () -> UInt64) throws -> (UUID, Task<Data, Error>) {
         try Task.checkCancellation()
         let associations = request.payload.association_mode == .enabled
         guard l2Admissible(providerOverride: .byok, requireAssociation: associations),
@@ -242,8 +243,13 @@ public final class CloudL2Gatekeeper {
                 throw CancellationError()
             }
             try Task.checkCancellation()
+            let now = clock()
+            guard request.deadline_ms > now else { throw CancellationError() }
+            // 沿用 Rust 已冻结的绝对时限；不得按物理发送时刻重新起算。
+            let remaining = TimeInterval(request.deadline_ms - now) / 1_000
             return try await transport.send(url: requested.completionsURL, body: body,
-                                            apiKey: apiKey, rejectRedirects: true)
+                                            apiKey: apiKey, rejectRedirects: true,
+                                            timeoutInterval: remaining)
         }
         dedicatedTasks[id] = task
         return (id, task)

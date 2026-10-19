@@ -205,6 +205,36 @@ fn event(identity: TrackBCIdentity, now_ms: u64, payload: TrackBCEventPayload) -
     }
 }
 fn setup() -> AiRuntime {
+    let mut rt = setup_without_commit();
+    verify_commit(&mut rt, id(), 0);
+    rt
+}
+fn verify_commit(rt: &mut AiRuntime, identity: TrackBCIdentity, now: u64) {
+    let span = Utf16Span {
+        location: 0,
+        length: 1,
+    };
+    rt.process_track_bc(
+        event(
+            identity,
+            now,
+            TrackBCEventPayload::L1Commit {
+                kind: CommitKind::OwnCommit,
+                outcome: CommitOutcome::Success,
+                segment_id: 1,
+                proof: Some(CommitProof {
+                    segment_id: 1,
+                    source: ProofSource::OwnCommit,
+                    range: span,
+                    expected_replacement_range: span,
+                    original: "自".into(),
+                }),
+            },
+        ),
+        now,
+    );
+}
+fn setup_without_commit() -> AiRuntime {
     let mut rt = AiRuntime::default();
     rt.process_track_bc(
         event(
@@ -300,7 +330,35 @@ fn start_with(
 }
 #[test]
 fn no_own_context_means_zero_b_requests() {
-    assert!(start(&mut setup(), "").is_empty());
+    assert!(start(&mut setup_without_commit(), "").is_empty());
+}
+#[test]
+fn selected_prefix_cannot_bypass_missing_or_unverified_commit() {
+    for outcome in [
+        CommitOutcome::Unknown,
+        CommitOutcome::Failure,
+        CommitOutcome::Success,
+    ] {
+        let mut rt = setup();
+        rt.process_track_bc(
+            event(
+                id(),
+                0,
+                TrackBCEventPayload::L1Commit {
+                    kind: CommitKind::OwnCommit,
+                    outcome,
+                    segment_id: 2,
+                    proof: None,
+                },
+            ),
+            0,
+        );
+        assert!(
+            start(&mut rt, "自").is_empty(),
+            "{outcome:?} without proof must revoke ownership"
+        );
+    }
+    assert!(start(&mut setup_without_commit(), "自").is_empty());
 }
 #[test]
 fn committed_prefix_dispatches_cloud_and_config_switch_drops_inflight() {
@@ -386,6 +444,17 @@ fn large_versions_retire_without_growth_across_32_wakes() {
     for cycle in 0..32 {
         let now = cycle * (COHORT + 1000);
         let generation = cycle + 2;
+        // Reset 撤销 ownership；下一轮必须由宿主重新证明真实上屏。
+        if cycle > 0 {
+            verify_commit(
+                &mut rt,
+                TrackBCIdentity {
+                    generation: generation - 1,
+                    ..id()
+                },
+                now,
+            );
+        }
         let candidates = (1..=400)
             .map(|stable_id| TrackCandidate {
                 stable_id,
@@ -587,7 +656,7 @@ fn just_before_rank_deadline_prepares_but_cohort_deadline_blocks_install() {
 }
 #[test]
 fn verified_own_commit_grants_context_but_external_context_does_not() {
-    let mut rt = setup();
+    let mut rt = setup_without_commit();
     rt.process_track_bc(
         event(
             id(),

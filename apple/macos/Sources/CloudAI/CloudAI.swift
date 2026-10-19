@@ -152,7 +152,7 @@ public final class CloudAISettingsStore: @unchecked Sendable {
             return CloudAISettings(
                 endpoint: config.cloudEndpoint,
                 model: config.cloudModel,
-                apiKey: configStore.loadApiKey() ?? "",
+                apiKey: config.cloudApiKey ?? "",
                 responseSpeed: config.aiResponseSpeed
             )
         } catch {
@@ -168,37 +168,14 @@ public final class CloudAISettingsStore: @unchecked Sendable {
         // 加载当前配置
         var config = (try? configStore.load()) ?? .default
         
-        // 更新 Cloud 非敏感字段
+        // 更新 Cloud 字段（包括 API key）
         config.cloudEndpoint = settings.endpoint
         config.cloudModel = settings.model
+        config.cloudApiKey = settings.apiKey.isEmpty ? nil : settings.apiKey
         config.aiResponseSpeed = settings.responseSpeed
 
-        // 先写凭据再写 config：若 config 落盘失败，endpoint/model 不变，旧凭据仍在。
-        // 反过来（config 先落盘）会在 Keychain 失败后留下「新 endpoint + 旧 key」的持久组合。
-        // 注意：config.json 与 Keychain 是两个存储，这里只做 best effort 补偿，不声称跨存储原子。
-        let previousKey = configStore.loadApiKey()
-        if settings.apiKey.isEmpty {
-            try configStore.deleteApiKey()
-        } else {
-            try configStore.saveApiKey(settings.apiKey)
-        }
-
-        do {
-            try configStore.save(config)
-        } catch {
-            restoreCredential(previousKey)
-            throw error
-        }
-    }
-
-    /// config 写入失败时把凭据恢复成旧值，避免「新 endpoint + 新/缺失 key」的不一致残留。
-    /// 恢复自身失败也无法再补偿，只能向上抛原始错误（调用方保持 gate 关闭）。
-    private func restoreCredential(_ previousKey: String?) {
-        if let previousKey, !previousKey.isEmpty {
-            try? configStore.saveApiKey(previousKey)
-        } else {
-            try? configStore.deleteApiKey()
-        }
+        // 保存配置（API key 现在也在 config.json 中）
+        try configStore.save(config)
     }
 }
 

@@ -46,7 +46,9 @@ let package = Package(
         .macOS("26.0")
     ],
     products: [
-        .executable(name: "LingxiHost", targets: ["MacInputMethodApp"])
+        .executable(name: "LingxiHost", targets: ["MacInputMethodApp"]),
+        // 合作 AppKit 宿主的进程内 SDK；不导出 InputController / IMK 目标。
+        .library(name: "LingxiHostSupport", targets: ["HostSupport"])
     ],
     targets: [
         // 平台无关的宿主基础设施：专用串行执行上下文、语义事件值类型、安全输入策略。

@@ -75,7 +75,8 @@ public struct TrackBProviderPort: Sendable {
     public static func dispatching(_ dispatcher: AIProviderDispatcher,
                                    gate: CloudL2Gatekeeper,
                                    handleEpoch: UInt64,
-                                   l2Dispatcher: AIL2ProviderDispatcher? = nil) -> TrackBProviderPort {
+                                   l2Dispatcher: AIL2ProviderDispatcher? = nil,
+                                   l3Dispatcher: AIL3ProviderDispatcher? = nil) -> TrackBProviderPort {
         TrackBProviderPort(
             rank: { request in Task { await dispatcher.submitRankV2(request) } },
             continuation: { request in Task { await dispatcher.submitContinuationV2(request) } },
@@ -87,6 +88,7 @@ public struct TrackBProviderPort: Sendable {
             revoke: { epoch in
                 gate.invalidateAll()
                 l2Dispatcher?.revoke()
+                l3Dispatcher?.revoke()
                 Task { await dispatcher.revoke(handleEpoch: epoch) }
             },
             admit: { stamp, config, deadlineMs in
@@ -97,9 +99,12 @@ public struct TrackBProviderPort: Sendable {
             invalidate: {
                 gate.invalidateAll()
                 l2Dispatcher?.invalidate()
+                l3Dispatcher?.invalidate()
                 Task { await dispatcher.cancelAll(handleEpoch: handleEpoch) }
             },
-            l2: { request, owner in l2Dispatcher?.submit(request, owner: owner) }
+            l2: { request, owner in l2Dispatcher?.submit(request, owner: owner) },
+            l3: { effect, owner in l3Dispatcher?.submit(effect, owner: owner) ?? false },
+            cancelL3: { requestID, owner in l3Dispatcher?.cancel(requestID: requestID, owner: owner) }
         )
     }
 }
@@ -458,6 +463,40 @@ public final class TrackBCoordinator {
             rejectL2(result.owner)
             reject(error)
         }
+    }
+
+    /// Typed L3 auto-correction delivery。stale/foreign/secure 结果零副作用丢弃。
+    /// providerBody/hostRangeProof 只经 Rust `deliverAutoL3` 语义校验，Swift 不自行 validate。
+    public func deliverL3(_ result: AIL3ResultDelivery) {
+        guard let host, result.owner.handle_epoch == handleEpoch,
+              result.owner.identity.generation == generation,
+              result.owner.identity.session_id == host.session,
+              result.owner.identity.activation_token == host.activation,
+              result.owner.identity.client_token == host.client,
+              !directSecure else {
+            provider.cancelL3(result.requestID, result.owner)
+            return
+        }
+        guard let bridge = bridge as? RustAIHostBridge else {
+            provider.cancelL3(result.requestID, result.owner)
+            return
+        }
+        let now = clock()
+        do {
+            handle(try bridge.deliverAutoL3(owner: result.owner, requestID: result.requestID,
+                                            providerBody: result.providerBody,
+                                            hostRangeProof: result.hostRangeProof,
+                                            atomicReady: result.atomicReady), now: now, trusted: false)
+        } catch {
+            rejectL3(result.owner)
+            reject(error)
+        }
+    }
+
+    /// L3 异步失败/超时：只作废本次 produced-span 登记，不重试、不二次派发。
+    public func rejectL3(_ owner: AIRequestStamp) {
+        guard let bridge = bridge as? RustAIHostBridge else { return }
+        revokeAutoL3(bridge, owner: owner)
     }
 
     // MARK: - 安装与续写

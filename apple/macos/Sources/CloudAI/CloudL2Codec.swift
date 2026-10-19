@@ -155,6 +155,13 @@ public enum CloudL2CodecError: Error, Equatable, Sendable {
     case innerCorrectionNotObject
     case innerContinuationSuffixMissing
     case innerContinuationSuffixOversize
+    // L3 自动纠错（byok-l3-auto-v1 / cloud-l3-auto-v1）
+    case innerL3ReplacementMissing
+    case innerL3ReplacementOversize
+    case innerL3EditsNotArray
+    case innerL3EditNotObject
+    case innerL3EditBadField
+    case innerL3TooManyEdits
 }
 
 // MARK: - 限额
@@ -270,6 +277,81 @@ public enum CloudL2Codec {
         // valid replacement carriers. Enabled mode retains the validated values.
         return .init(words: rawWords,
                      associations: request.payload.association_mode == .enabled ? rawAssociations : [])
+    }
+
+    // MARK: L3 自动纠错（相对句，绝无绝对范围 / 宿主身份 / generation / provider proof）
+
+    /// L3 请求：只发送刚由 Lingxi 产生的完整自产句原文（spec §13.1/§13.4 窄例外，不做脱敏）与
+    /// 其 SHA-256 摘要。不发送 source_sentence_id / utf16_range / session / document identity。
+    public static func encodeL3(_ request: AIL3Request,
+                                configuration: CloudL2Configuration) throws -> Data {
+        guard request.requestID != 0,
+              request.schemaVersion == AIL3ProviderLimit.schemaVersion,
+              request.correctionKind == AIL3ProviderLimit.correctionKind,
+              request.expectedUTF8Digest.count == AIL3ProviderLimit.digestBytes,
+              !request.expectedText.isEmpty,
+              request.expectedText.utf8.count <= AIL3ProviderLimit.textBytes,
+              request.expectedText.unicodeScalars.count <= AIL3ProviderLimit.textScalars else {
+            throw CloudL2CodecError.encodingFailed
+        }
+        let fields: [String: JSONValue] = [
+            "schema_version": .number(1),
+            "correction_kind": .string(AIL3ProviderLimit.correctionKind),
+            "expected_text": .string(request.expectedText),
+            "expected_utf8_digest": .string(AIL3Digest.hex(request.expectedUTF8Digest)),
+        ]
+        return try encodeChatBody(userJSON: fields, configuration: configuration,
+                                  prompt: CloudL3SystemPrompt.text)
+    }
+
+    /// L3 响应：有界严格解析相对纠正。`expected_utf8_digest` 由 retained request 绑定（不信任
+    /// 模型回显），replacement/edits 的语义校验全部交给 Rust `deliverAutoL3`。
+    public static func decodeL3(_ data: Data, request: AIL3Request) throws -> AIL3ProviderRawResult {
+        let content = try extractOpenAIContent(data)
+        let bytes = Data(content.utf8)
+        try CloudL2LexicalCheck.check(bytes, maxStringBytes: AIL3ProviderLimit.textBytes,
+            allowedTopLevel: ["schema_version", "correction_kind", "replacement_text", "edits"],
+            nestedAllowed: { key in
+                key == "edits"
+                    ? ["relative_utf16_start", "relative_utf16_end", "expected_text", "replacement_text"]
+                    : nil
+            })
+        let value = try parseJSONValue(bytes, mapError: { CloudL2CodecError.innerLexical($0) })
+        guard case let .object(o) = value else { throw CloudL2CodecError.innerNotObject }
+        guard o["schema_version"] == .number(1) else { throw CloudL2CodecError.innerSchemaMismatch }
+        guard o["correction_kind"] == .string(AIL3ProviderLimit.correctionKind) else {
+            throw CloudL2CodecError.innerOperationMismatch(
+                expected: AIL3ProviderLimit.correctionKind, actual: "")
+        }
+        guard let replacement = stringField(o, "replacement_text"), !replacement.isEmpty else {
+            throw CloudL2CodecError.innerL3ReplacementMissing
+        }
+        guard replacement.utf8.count <= AIL3ProviderLimit.textBytes,
+              replacement.unicodeScalars.count <= AIL3ProviderLimit.textScalars else {
+            throw CloudL2CodecError.innerL3ReplacementOversize
+        }
+        guard let editsValue = o["edits"], case let .array(edits) = editsValue else {
+            throw CloudL2CodecError.innerL3EditsNotArray
+        }
+        guard (1...AIL3ProviderLimit.maxEdits).contains(edits.count) else {
+            throw CloudL2CodecError.innerL3TooManyEdits
+        }
+        let parsedEdits: [AIL3LocalEdit] = try edits.map { value in
+            guard case let .object(e) = value else { throw CloudL2CodecError.innerL3EditNotObject }
+            guard let startValue = e["relative_utf16_start"], let start = exactUInt64(startValue),
+                  let endValue = e["relative_utf16_end"], let end = exactUInt64(endValue),
+                  let expected = stringField(e, "expected_text"),
+                  let editReplacement = stringField(e, "replacement_text") else {
+                throw CloudL2CodecError.innerL3EditBadField
+            }
+            return AIL3LocalEdit(relativeUTF16Start: start, relativeUTF16End: end,
+                                 expectedText: expected, replacementText: editReplacement)
+        }
+        return AIL3ProviderRawResult(schemaVersion: AIL3ProviderLimit.schemaVersion,
+                                     correctionKind: AIL3ProviderLimit.correctionKind,
+                                     expectedUTF8Digest: request.expectedUTF8Digest,
+                                     replacementText: replacement,
+                                     edits: parsedEdits)
     }
 
     // MARK: 请求编码
@@ -835,6 +917,12 @@ public enum CloudL2Codec {
         return UInt32(exactly: number)
     }
 
+    /// 精确非负 UInt64：L3 相对 UTF-16 偏移（相对 expected_text，绝不作为绝对文档范围）。
+    private static func exactUInt64(_ value: JSONValue) -> UInt64? {
+        guard case .number(let number) = value else { return nil }
+        return UInt64(exactly: number)
+    }
+
     private static func parseJSONValue(_ data: Data,
                                        mapError: (String) -> CloudL2CodecError) throws -> JSONValue {
         do {
@@ -870,6 +958,29 @@ private enum CloudL2SystemPrompt {
     to=null 表示删除 at 处字节；at 是原始键串的字节偏移，不随编辑前移。
     continuation 响应形状：{"operation":"continuation","schema":1,"suffix":"非空续写文字"}。
     不确定时省略 rank 或返回空 corrections，不要编造候选、读音或编辑坐标，不要改写已选前缀。
+    """
+}
+
+// MARK: - L3 系统提示
+
+private enum CloudL3SystemPrompt {
+    /// 协议版本：与 L3 内层 schema 绑定，进入 prompt 文本。
+    static let version = "byok-l3-auto-v1"
+
+    static let text = """
+    你是中文输入法引擎的句界自动错别字纠正助手（协议版本 \(version)）。
+    用户消息是一段 JSON：schema_version=1、correction_kind="typo_only"、\
+    expected_text（用户刚输入的完整句子原文）与 expected_utf8_digest（该句的 SHA-256 十六进制摘要）。
+    你只做单字级错别字纠正：把 expected_text 中的 1–2 个错字替换为正确汉字，其余文字保持原样。
+    你必须只返回一个 JSON 对象（不得使用 Markdown 代码围栏或任何额外文字），形状为：\
+    {"schema_version":1,"correction_kind":"typo_only","replacement_text":"纠正后的完整句子",\
+    "edits":[{"relative_utf16_start":整数,"relative_utf16_end":整数,"expected_text":"单个汉字",\
+    "replacement_text":"单个汉字"}]}。
+    - replacement_text 必须与 expected_text 的 UTF-16 码元长度一致，且只改 1–2 处单字。
+    - edits 必须 1–2 条，每条 expected_text / replacement_text 各为单个汉字（不得相同）；\
+    relative_utf16_start 是该字在 expected_text 内的 UTF-16 起始偏移，end 等于 start 加该字 UTF-16 长度。
+    - 若句子没有错别字或你无法确定，返回 edits:[]（引擎会丢弃该响应，不做任何改动）；\
+    绝不要改写句子含义、不要增删标点、不要编造替换。
     """
 }
 

@@ -104,9 +104,19 @@ extension InputController {
         let l2Dispatcher = AIL2ProviderDispatcher(handleEpoch: handleEpoch, local: localL2, cloud: dedicated,
             clock: clock, deliver: { result in box.value?.deliverL2(result) },
             failed: { owner in box.value?.rejectL2(owner) })
+        // BYOK L3 自动纠错：独立 scope/consent，复用同一 gate/transport。宿主能力 admission
+        // 尚未落地（Task 6 的 IMK attributedSubstring 回读 + native undo 不可用），故
+        // `platformAllowsL3` 恒 false 且 `hostReadback` 为 nil：dispatcher 保持 fail-closed/no-op，
+        // 绝不把 fake/mocked L3 宿主当生产 backend。真实宿主能力接上后替换这两处即可。
+        let l3Dedicated = DedicatedCloudL3Provider(settings: settingsStore, gate: gate, transport: transport)
+        let l3Dispatcher = AIL3ProviderDispatcher(handleEpoch: handleEpoch, provider: l3Dedicated,
+            gate: gate, platformAllowsL3: { false }, hostReadback: nil,
+            clock: clock, deliver: { result in box.value?.deliverL3(result) },
+            failed: { owner in box.value?.rejectL3(owner) })
         let coordinator = TrackBCoordinator(bridge: ai, handleEpoch: handleEpoch,
                                             provider: .dispatching(dispatcher, gate: gate, handleEpoch: handleEpoch,
-                                                                   l2Dispatcher: l2Dispatcher),
+                                                                   l2Dispatcher: l2Dispatcher,
+                                                                   l3Dispatcher: l3Dispatcher),
                                             timers: timers, clock: clock)
         box.value = coordinator
         coordinator.updateDirectPolicy(nil)

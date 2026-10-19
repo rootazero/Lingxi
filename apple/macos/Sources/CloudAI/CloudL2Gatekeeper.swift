@@ -249,6 +249,45 @@ public final class CloudL2Gatekeeper {
         return (id, task)
     }
 
+    /// L3 自动纠错发送门（BYOK）：consent/origin/scope/endpoint/secure input 在发送时刻再次校验。
+    /// platform capability 由 dispatcher 在 admission 阶段用 `l3Admissible(platformAllowsL3:)` 校验，
+    /// iOS v1 永不创建 L3 请求。不校验 epoch（L3 请求无 stamp config_revision），改由
+    /// `dedicatedEpoch` 在配置变更时物理取消。复用 `dedicatedTasks`，`invalidateAll` 一并取消。
+    public func startL3Dedicated(configuration requested: CloudL2Configuration,
+                                 request: AIL3Request, body: Data, apiKey: String,
+                                 transport: CloudL2Transport) throws -> (UUID, Task<Data, Error>) {
+        try Task.checkCancellation()
+        let f = facts
+        guard f.aiMasterEnabled, f.l2Enabled, !f.secureInputActive,
+              f.l3AutoSentenceCorrection, !f.byokReauthRequired,
+              f.targetConfigured,
+              f.l3Provider.resolved(for: f.l2Provider) == .byok,
+              let consent = f.l3AutoConsent, consent.granted, consent.policyRevision != 0,
+              consent.origin == requested.origin, consent.fieldScope == Self.byokL3Scope,
+              request.providerScope == Self.byokL3Scope,
+              let configuration, configuration.endpoint == requested.endpoint,
+              configuration.model == requested.model,
+              requested.origin == "https://" + CloudL2Configuration.allowedHost,
+              let parts = URLComponents(url: requested.endpoint, resolvingAgainstBaseURL: false),
+              parts.scheme == "https", parts.user == nil, parts.password == nil,
+              parts.query == nil, parts.fragment == nil,
+              parts.port == nil || parts.port == 443 else {
+            throw CloudL2CodecError.evidenceChanged
+        }
+        let id = UUID()
+        let epoch = dedicatedEpoch
+        let task = Task<Data, Error> { @MainActor in
+            guard epoch == self.dedicatedEpoch, !self.facts.secureInputActive else {
+                throw CancellationError()
+            }
+            try Task.checkCancellation()
+            return try await transport.send(url: requested.completionsURL, body: body,
+                                            apiKey: apiKey, rejectRedirects: true)
+        }
+        dedicatedTasks[id] = task
+        return (id, task)
+    }
+
     @discardableResult
     public func finishDedicated(_ id: UUID) -> Bool {
         guard let task = dedicatedTasks.removeValue(forKey: id) else { return false }

@@ -82,7 +82,86 @@ if let legacyKey = UserDefaults.standard.string(forKey: "com.lingxi.inputmethod.
 
 ---
 
-## 2. 其他开发规则
+## 2. 商业授权开发禁令（2026-10-20 制定）
+
+**在核心功能（L2 重排、L3 纠错、语音输入等）稳定并完成测试之前，禁止开发任何商业授权、许可证验证、付费墙或访问控制相关代码。**
+
+### 当前状态
+
+本项目定位为开源软件，尚处于早期开发阶段。所有核心功能应该在开发和测试阶段完全可用，不应被商业授权逻辑阻挡。
+
+### 禁止行为
+
+在产品负责人明确要求之前，**禁止**：
+
+1. **授权检查代码**
+   - `targetConfigured`、`currentClientToken`、`byokReauthRequired` 等商业授权标志的检查
+   - 许可证验证、试用期限制、功能解锁逻辑
+   - "Professional"、"Enterprise"、"Trial" 等 SKU/tier 检查
+
+2. **付费墙 UI**
+   - "升级到 Pro" 按钮
+   - "试用已过期" 警告
+   - 功能禁用提示（"此功能需要 Pro 版本"）
+
+3. **授权服务端点**
+   - 许可证激活/验证 API
+   - 订阅状态检查接口
+   - DRM 或反盗版机制
+
+4. **授权相关配置字段**
+   - `licenseKey`、`activationToken`、`subscriptionId` 等字段
+   - 授权服务器 URL 配置
+
+### 允许的必要检查
+
+以下**基础配置检查**是允许的（这些是功能正常工作的前提，不是商业限制）：
+
+```swift
+// ✅ 允许：功能开关检查
+guard config.aiMasterEnabled else { return }
+guard config.l2Enabled else { return }
+
+// ✅ 允许：API key 存在性检查
+guard !config.cloudApiKey.isEmpty else { return }
+
+// ✅ 允许：用户隐私同意检查
+guard config.l3AutoConsent?.granted == true else { return }
+
+// ✅ 允许：安全输入检查（系统安全要求）
+guard !secureInputActive else { return }
+
+// ❌ 禁止：商业授权检查
+guard !byokReauthRequired else { return }  // 删除
+guard targetConfigured else { return }      // 删除
+guard hasValidLicense else { return }       // 禁止添加
+```
+
+### 例外情况
+
+唯一可以开始商业授权开发的条件：
+
+- 产品负责人在当前会话中**明确要求**开发商业授权功能
+- 并且已经确认核心功能（L2/L3/语音）已经稳定、测试通过、可以正常使用
+
+### 理由
+
+在功能尚未完成的情况下，过早引入商业授权逻辑会：
+
+1. **阻碍开发和测试** - 开发者无法测试 L2/L3 功能，因为被授权检查拦住
+2. **浪费开发时间** - 功能都没做好，先做授权系统是本末倒置
+3. **增加架构复杂度** - 授权逻辑与业务逻辑耦合，后期难以调整
+4. **限制开源贡献** - 商业授权代码与开源定位冲突
+
+**正确的开发顺序**：
+1. 先把功能做好（L2 重排、L3 纠错、语音输入、UI 体验）
+2. 测试验证功能正常工作
+3. 在用户真实场景中验证产品价值
+4. **然后**（且仅在产品负责人要求时）再考虑商业化策略和授权系统
+
+---
+
+## 3. 其他开发规则
 
 （待补充：引擎约束、AI 铁律、测试要求等）
 

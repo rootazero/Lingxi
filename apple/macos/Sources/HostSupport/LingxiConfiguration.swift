@@ -176,17 +176,8 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         // ai_response_speed
         aiResponseSpeed = try container.decodeIfPresent(AIResponseSpeed.self, forKey: .ai_response_speed) ?? .fast
         
-        // l2_enabled（缺省 false；v0→v1 迁移：旧 aiEnabled=true 且无显式 l2_enabled 时自动开启，
-        // 保持老用户的 AI 功能。provider mode 的存在不影响此迁移——它只表示用户选过 endpoint，
-        // 不代表用户不想用 L2）
-        if let explicitL2 = try container.decodeIfPresent(Bool.self, forKey: .l2_enabled) {
-            l2Enabled = explicitL2
-        } else if aiEnabled {
-            // v0 迁移：旧 aiEnabled=true 且未设置 l2_enabled 时，自动开启 L2
-            l2Enabled = true
-            os_log(.info, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "Config"),
-                   "v0→v1 migration: aiEnabled=true without explicit l2_enabled, enabling L2")
-        } // else: default false
+        // l2_enabled（缺省 false）
+        l2Enabled = try container.decodeIfPresent(Bool.self, forKey: .l2_enabled) ?? false
         // l2_provider
         if let rawProvider = try container.decodeIfPresent(String.self, forKey: .l2_provider) {
             switch rawProvider {
@@ -250,36 +241,6 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
             // 旧值若为 true，按 plan 要求保持 false；仅日志，不修改运行时。
             os_log(.info, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "Config"),
                    "Discarded legacy l2_reorder=true (repealed by 2026-10-18 plan).")
-        }
-
-        // MARK: - v0 UserDefaults 迁移路径（一次性，读取后立即删除明文）
-        // 旧 v0 版本将 API key、endpoint、model 存在 UserDefaults 明文；新版本存在 config.json。
-        let defaults = UserDefaults.standard
-        // 只在 JSON 中没有 cloudApiKey 时才从 UserDefaults 迁移
-        if cloudApiKey == nil,
-           let legacyKey = defaults.string(forKey: "com.lingxi.inputmethod.cloud-ai.apikey"),
-           !legacyKey.isEmpty {
-            // 发现旧明文 API key；迁移到 config.json 的 cloudApiKey 字段
-            self.cloudApiKey = legacyKey
-            os_log(.info, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "Config"),
-                   "Migrated legacy UserDefaults API key to config.json")
-            // 立即删除 UserDefaults 明文
-            defaults.removeObject(forKey: "com.lingxi.inputmethod.cloud-ai.apikey")
-        }
-        // 旧 endpoint/model 也在 UserDefaults；新版本只读 config.json。
-        if cloudEndpoint.isEmpty, let legacyEndpoint = defaults.string(forKey: "com.lingxi.inputmethod.cloud-ai.endpoint"),
-           !legacyEndpoint.isEmpty {
-            cloudEndpoint = legacyEndpoint
-            os_log(.info, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "Config"),
-                   "Migrated legacy UserDefaults endpoint=%{public}@ to config.json", legacyEndpoint)
-            defaults.removeObject(forKey: "com.lingxi.inputmethod.cloud-ai.endpoint")
-        }
-        if cloudModel.isEmpty, let legacyModel = defaults.string(forKey: "com.lingxi.inputmethod.cloud-ai.model"),
-           !legacyModel.isEmpty {
-            cloudModel = legacyModel
-            os_log(.info, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "Config"),
-                   "Migrated legacy UserDefaults model=%{public}@ to config.json", legacyModel)
-            defaults.removeObject(forKey: "com.lingxi.inputmethod.cloud-ai.model")
         }
     }
 
@@ -419,17 +380,7 @@ public final class LingxiConfigurationStore: @unchecked Sendable {
         }
         
         let data = try Data(contentsOf: fileURL)
-        let decoder = JSONDecoder()
-        let config = try decoder.decode(LingxiConfiguration.self, from: data)
-        
-        // UserDefaults 迁移在 init(from:) 中完成；如果发生了迁移（cloudApiKey 被设置了），
-        // 立即保存以持久化迁移结果
-        let needsSave = config.cloudApiKey != nil && !data.contains("cloudApiKey".utf8)
-        if needsSave {
-            try? saveLocked(config)
-        }
-        
-        return config
+        return try JSONDecoder().decode(LingxiConfiguration.self, from: data)
     }
     
     /// 保存配置

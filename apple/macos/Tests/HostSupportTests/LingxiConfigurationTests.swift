@@ -112,44 +112,6 @@ final class LingxiConfigurationTests: XCTestCase {
         XCTAssertEqual(loaded, config)
     }
 
-    // MARK: - UserDefaults 迁移
-
-    func testUserDefaultsAPIKeyMigratedToConfig() throws {
-        // 模拟旧的 UserDefaults 存储
-        let defaults = UserDefaults.standard
-        let legacyKey = "com.lingxi.inputmethod.cloud-ai.apikey"
-        defaults.set("sk-from-userdefaults", forKey: legacyKey)
-        defer { defaults.removeObject(forKey: legacyKey) }
-
-        try writeRawJSON("""
-        {
-          "version": 1,
-          "aiEnabled": true
-        }
-        """)
-
-        let config = try store.load()
-        XCTAssertTrue(config.aiEnabled)
-        XCTAssertEqual(config.cloudApiKey, "sk-from-userdefaults", "UserDefaults 中的 API key 应迁移到 config")
-        XCTAssertNil(defaults.string(forKey: legacyKey), "迁移后应删除 UserDefaults 中的旧值")
-    }
-
-    func testConfigAPIKeyTakesPrecedenceOverUserDefaults() throws {
-        let defaults = UserDefaults.standard
-        let legacyKey = "com.lingxi.inputmethod.cloud-ai.apikey"
-        defaults.set("sk-from-userdefaults", forKey: legacyKey)
-        defer { defaults.removeObject(forKey: legacyKey) }
-
-        try writeRawJSON("""
-        {
-          "cloudApiKey": "sk-from-config"
-        }
-        """)
-
-        let config = try store.load()
-        XCTAssertEqual(config.cloudApiKey, "sk-from-config", "config 中的 API key 应优先于 UserDefaults")
-    }
-
     // MARK: - decode 失败处理
 
     func testMalformedNonSecretFieldFailsDecode() throws {

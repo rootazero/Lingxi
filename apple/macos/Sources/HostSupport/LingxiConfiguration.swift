@@ -494,12 +494,65 @@ public final class LingxiConfigurationStore: @unchecked Sendable {
         self.keychain = keychain
     }
     
-    /// 加载配置（如果文件不存在，返回默认配置）
+    /// 加载配置（如果文件不存在，返回默认配置；但首先检查 UserDefaults 迁移）
     public func load() throws -> LingxiConfiguration {
         lock.lock()
         defer { lock.unlock() }
         
-        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+        // 如果文件不存在，先检查是否需要从 UserDefaults 迁移
+        if !FileManager.default.fileExists(atPath: fileURL.path) {
+            // 检查旧 v0 UserDefaults
+            let defaults = UserDefaults.standard
+            let hasLegacyData = defaults.string(forKey: "com.lingxi.inputmethod.cloud-ai.apikey") != nil ||
+                                defaults.string(forKey: "com.lingxi.inputmethod.cloud-ai.endpoint") != nil ||
+                                defaults.string(forKey: "com.lingxi.inputmethod.cloud-ai.model") != nil
+            
+            if hasLegacyData {
+                // 创建默认配置，但包含 UserDefaults 的值
+                var config = LingxiConfiguration.default
+                
+                // 迁移 endpoint/model
+                if let endpoint = defaults.string(forKey: "com.lingxi.inputmethod.cloud-ai.endpoint"), !endpoint.isEmpty {
+                    config.cloudEndpoint = endpoint
+                }
+                if let model = defaults.string(forKey: "com.lingxi.inputmethod.cloud-ai.model"), !model.isEmpty {
+                    config.cloudModel = model
+                }
+                
+                // 迁移 API key 到 Keychain
+                if let apiKey = defaults.string(forKey: "com.lingxi.inputmethod.cloud-ai.apikey"), !apiKey.isEmpty {
+                    if keychain.read(account: apiKeyAccount) == nil {
+                        do {
+                            try keychain.save(apiKey, account: apiKeyAccount)
+                            os_log(.info, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "Config"),
+                                   "Migrated UserDefaults API key to Keychain (first-time setup)")
+                        } catch {
+                            os_log(.error, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "Config"),
+                                   "Failed to migrate UserDefaults API key: %{public}@", String(describing: error))
+                        }
+                    }
+                }
+                
+                // 删除 UserDefaults 明文
+                defaults.removeObject(forKey: "com.lingxi.inputmethod.cloud-ai.apikey")
+                defaults.removeObject(forKey: "com.lingxi.inputmethod.cloud-ai.endpoint")
+                defaults.removeObject(forKey: "com.lingxi.inputmethod.cloud-ai.model")
+                
+                // 如果有任何 AI 相关的旧配置，假设用户之前开启了 AI
+                config.aiEnabled = true
+                config.l2Enabled = true
+                config.l2Provider = .byok  // 旧版本默认都是 BYOK
+                config.byokReauthRequired = true  // 需要重新授权
+                
+                os_log(.info, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "Config"),
+                       "v0→v1 first-time migration: created config with UserDefaults data and enabled L2")
+                
+                // 保存迁移后的配置
+                try saveLocked(config)
+                return config
+            }
+            
+            // 没有旧数据，返回默认配置
             return .default
         }
         

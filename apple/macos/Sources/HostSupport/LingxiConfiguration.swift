@@ -109,6 +109,9 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     /// 旧 `byokReauthRequired` 旧名（一次性读；不在编码路径写出）。
     private var legacyByokReauthRequired: Bool? = nil
     
+    /// v0 UserDefaults 明文 API key 待迁移标记（内部字段，不序列化；仅在 load() 一次性处理）。
+    internal var pendingUserDefaultsAPIKeyMigration: String? = nil
+    
     // MARK: - Cloud 配置
     
     /// Cloud endpoint（完整 URL）
@@ -175,8 +178,18 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         } // else: default false
         // ai_response_speed
         aiResponseSpeed = try container.decodeIfPresent(AIResponseSpeed.self, forKey: .ai_response_speed) ?? .fast
-        // l2_enabled（缺省 false）
-        l2Enabled = try container.decodeIfPresent(Bool.self, forKey: .l2_enabled) ?? false
+        
+        // l2_enabled（缺省 false；但 v0→v1 迁移：如果 config.json 没有这个字段且旧 aiEnabled 为 true，
+        // 且也没有旧 l2ProviderMode（说明是简单 v0 配置），则自动开启 l2_enabled，让老用户保持 AI 功能）
+        let hasLegacyProviderMode = (try? container.decodeIfPresent(UInt32.self, forKey: .l2ProviderMode)) != nil
+        if let explicitL2 = try container.decodeIfPresent(Bool.self, forKey: .l2_enabled) {
+            l2Enabled = explicitL2
+        } else if aiEnabled && !hasLegacyProviderMode {
+            // v0 迁移：旧 aiEnabled=true 且未设置 l2_enabled 且无 l2ProviderMode 时，自动开启 L2
+            l2Enabled = true
+            os_log(.info, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "Config"),
+                   "v0→v1 migration: simple aiEnabled=true without explicit l2_enabled or provider mode, enabling L2")
+        } // else: default false
         // l2_provider
         if let rawProvider = try container.decodeIfPresent(String.self, forKey: .l2_provider) {
             switch rawProvider {
@@ -240,6 +253,35 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
             // 旧值若为 true，按 plan 要求保持 false；仅日志，不修改运行时。
             os_log(.info, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "Config"),
                    "Discarded legacy l2_reorder=true (repealed by 2026-10-18 plan).")
+        }
+
+        // MARK: - v0 UserDefaults 迁移路径（一次性，读取后立即删除明文）
+        // 旧 v0 版本将 API key、endpoint、model 存在 UserDefaults 明文；新版本只读 Keychain。
+        // 在首次 decode 后读取旧 defaults，迁移到新位置，然后从 defaults 删除明文字段。
+        // 此迁移只在 config.json decode 成功后触发一次，避免重复。
+        let defaults = UserDefaults.standard
+        if let legacyKey = defaults.string(forKey: "com.lingxi.inputmethod.cloud-ai.apikey"),
+           !legacyKey.isEmpty {
+            // 发现旧明文 API key；已有 Keychain 实例的 configStore 会在 init(from:) 后调用
+            // installLegacyAPIKeyLocked，但该方法只看 JSON cloudApiKey 字段，不看 UserDefaults。
+            // 在此标记一个迁移待办；由 LingxiConfigurationStore.load() 完成真实 Keychain 写入。
+            self.pendingUserDefaultsAPIKeyMigration = legacyKey
+            os_log(.info, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "Config"),
+                   "Found legacy UserDefaults API key; will migrate to Keychain and scrub UserDefaults.")
+        }
+        // 旧 endpoint/model 也在 UserDefaults；新版本只读 config.json。
+        // 如果 config.json 没有 cloudEndpoint/cloudModel，且 UserDefaults 有，迁移到 config.json。
+        if cloudEndpoint.isEmpty, let legacyEndpoint = defaults.string(forKey: "com.lingxi.inputmethod.cloud-ai.endpoint"),
+           !legacyEndpoint.isEmpty {
+            cloudEndpoint = legacyEndpoint
+            os_log(.info, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "Config"),
+                   "Migrated legacy UserDefaults endpoint=%{public}@ to config.json", legacyEndpoint)
+        }
+        if cloudModel.isEmpty, let legacyModel = defaults.string(forKey: "com.lingxi.inputmethod.cloud-ai.model"),
+           !legacyModel.isEmpty {
+            cloudModel = legacyModel
+            os_log(.info, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "Config"),
+                   "Migrated legacy UserDefaults model=%{public}@ to config.json", legacyModel)
         }
     }
 
@@ -434,6 +476,10 @@ public final class LingxiConfigurationStore: @unchecked Sendable {
     /// 本实例使用的 Keychain account；测试可注入隔离 account。
     public let apiKeyAccount: String
     
+    /// v0 UserDefaults 明文 API key 待迁移标记（仅迁移一次）。
+    private var pendingUserDefaultsMigrationKey: String?
+    private let userDefaultsMigrationLock = NSLock()
+    
     public init(fileURL: URL? = nil,
                 apiKeyAccount: String = LingxiConfigurationStore.apiKeyKeychainAccount,
                 keychain: KeychainService = SystemKeychainService()) {
@@ -464,10 +510,39 @@ public final class LingxiConfigurationStore: @unchecked Sendable {
         let legacyKey = rawObject?["cloudApiKey"] as? String
 
         do {
-            let config = try JSONDecoder().decode(LingxiConfiguration.self, from: data)
+            var config = try JSONDecoder().decode(LingxiConfiguration.self, from: data)
             if let legacyKey {
                 migrateLegacyAPIKeyLocked(legacyKey: legacyKey, decodedConfig: config)
             }
+            
+            // v0 UserDefaults API key 迁移（新增）
+            if let pendingKey = config.pendingUserDefaultsAPIKeyMigration, !pendingKey.isEmpty {
+                // 只在 Keychain 无值时迁移，避免覆盖新值
+                if keychain.read(account: apiKeyAccount) == nil {
+                    do {
+                        try keychain.save(pendingKey, account: apiKeyAccount)
+                        os_log(.info, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "Config"),
+                               "Migrated UserDefaults API key to Keychain")
+                        // 成功后从 UserDefaults 删除明文
+                        UserDefaults.standard.removeObject(forKey: "com.lingxi.inputmethod.cloud-ai.apikey")
+                        UserDefaults.standard.removeObject(forKey: "com.lingxi.inputmethod.cloud-ai.endpoint")
+                        UserDefaults.standard.removeObject(forKey: "com.lingxi.inputmethod.cloud-ai.model")
+                        // 写回 config.json 包含迁移的 endpoint/model
+                        config.pendingUserDefaultsAPIKeyMigration = nil
+                        try saveLocked(config)
+                    } catch {
+                        os_log(.error, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "Config"),
+                               "Failed to migrate UserDefaults API key: %{public}@", String(describing: error))
+                    }
+                } else {
+                    // Keychain 已有值，只删除 UserDefaults 明文
+                    UserDefaults.standard.removeObject(forKey: "com.lingxi.inputmethod.cloud-ai.apikey")
+                    UserDefaults.standard.removeObject(forKey: "com.lingxi.inputmethod.cloud-ai.endpoint")
+                    UserDefaults.standard.removeObject(forKey: "com.lingxi.inputmethod.cloud-ai.model")
+                    config.pendingUserDefaultsAPIKeyMigration = nil
+                }
+            }
+            
             return config
         } catch {
             // decode 失败：仍尽力把 Key 搬进 Keychain，并从原始 JSON 中删掉明文字段后原子写回；

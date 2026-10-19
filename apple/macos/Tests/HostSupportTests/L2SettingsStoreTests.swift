@@ -16,14 +16,12 @@ import XCTest
 
 final class L2SettingsStoreTests: XCTestCase {
     private var tempDir: URL!
-    private var keychain: InMemoryKeychain!
     private var configStore: LingxiConfigurationStore!
 
     override func setUpWithError() throws {
         try super.setUpWithError()
         tempDir = try ConfigTestSupport.makeTemporaryDirectory("L2SettingsStoreTests")
-        keychain = InMemoryKeychain()
-        configStore = ConfigTestSupport.makeStore(in: tempDir, keychain: keychain)
+        configStore = ConfigTestSupport.makeStore(in: tempDir)
     }
 
     override func tearDown() {

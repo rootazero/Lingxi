@@ -26,14 +26,12 @@ final class CandidateLayoutPreferencesTests: XCTestCase {
         // 每个用例用独立 suite，避免污染 `.standard` 与并行其他用例。
         suiteName = "CandidateLayoutPreferencesTests.\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suiteName)
-        // 独立临时 config.json + 一次性 keychain account，绝不触碰生产配置。
+        // 独立临时 config.json，绝不触碰生产配置。
         configDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("CandidateLayoutPreferencesTests.\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: configDirectory, withIntermediateDirectories: true)
         configStore = LingxiConfigurationStore(
-            fileURL: configDirectory.appendingPathComponent("config.json"),
-            apiKeyAccount: "test.lingxi.\(UUID().uuidString)",
-            keychain: InMemoryTestKeychain()
+            fileURL: configDirectory.appendingPathComponent("config.json")
         )
         try configStore.save(LingxiConfiguration())
     }
@@ -344,27 +342,4 @@ final class CandidateLayoutPreferencesTests: XCTestCase {
     }
 }
 
-/// 内存 Keychain 替身：不落系统 Keychain，随用例销毁。
-/// 同 target（PanelGeometryTests）内的其它文件可直接复用以保证隔离。
-final class InMemoryTestKeychain: KeychainService, @unchecked Sendable {
-    private let lock = NSLock()
-    private var values: [String: String] = [:]
 
-    func read(account: String) -> String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return values[account]
-    }
-
-    func save(_ value: String, account: String) throws {
-        lock.lock()
-        defer { lock.unlock() }
-        values[account] = value
-    }
-
-    func delete(account: String) throws {
-        lock.lock()
-        defer { lock.unlock() }
-        values.removeValue(forKey: account)
-    }
-}

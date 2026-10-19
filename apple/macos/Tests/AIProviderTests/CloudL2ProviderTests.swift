@@ -262,25 +262,7 @@ private func makeDispatcher(local: SpyProvider, cloud: SpyProvider?) -> AIProvid
     return AIProviderDispatcher(router: router, deliver: { _ in })
 }
 
-/// 测试用 Keychain 替身：内存字典存取，绝不触碰真实系统 Keychain。
-private final class TestKeychain: KeychainService, @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: [String: String] = [:]
 
-    func read(account: String) -> String? {
-        lock.withLock { storage[account] }
-    }
-
-    func save(_ value: String, account: String) throws {
-        lock.withLock { storage[account] = value }
-    }
-
-    func delete(account: String) throws {
-        lock.withLock { _ = storage.removeValue(forKey: account) }
-    }
-}
-
-// MARK: - CloudL2Provider 测试
 
 @MainActor
 final class CloudL2ProviderTests: XCTestCase {
@@ -289,15 +271,13 @@ final class CloudL2ProviderTests: XCTestCase {
         L2StubProtocol.reset()
     }
 
-    /// 隔离的 provider 装配：临时目录 config.json + 内存 Keychain，绝不读写用户真实配置。
+    /// 隔离的 provider 装配：临时目录 config.json，绝不读写用户真实配置。
     @MainActor
     private func makeProvider(endpoint: URL? = nil) -> CloudL2Provider {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("CloudL2ProviderTests-\(UUID().uuidString)", isDirectory: true)
         let configStore = LingxiConfigurationStore(
-            fileURL: directory.appendingPathComponent("config.json"),
-            apiKeyAccount: "com.lingxi.inputmethod.tests.cloud-l2-provider",
-            keychain: TestKeychain()
+            fileURL: directory.appendingPathComponent("config.json")
         )
         var config = LingxiConfiguration()
         // CloudL2Configuration 会在 base endpoint 后追加 `chat/completions`。
@@ -305,8 +285,8 @@ final class CloudL2ProviderTests: XCTestCase {
         config.cloudModel = "stub-model"
         config.aiEnabled = true
         config.setL2ProviderMode(.cloud)
+        config.cloudApiKey = "stub-key"
         try! configStore.save(config)
-        try! configStore.saveApiKey("stub-key")
 
         let settings = CloudAISettingsStore(configStore: configStore)
         let gate = CloudL2Gatekeeper()

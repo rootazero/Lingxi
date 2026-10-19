@@ -1,13 +1,11 @@
 // CloudAISettingsStoreTests.swift
 //
-// `CloudAISettingsStore` 契约测试（Task 5 review 修复）：
-// - 非敏感字段（endpoint / model / speed）只写 config.json；
-// - API Key 只走注入的 Keychain 替身，绝不进入 config.json；
-// - 空 Key 等价于删除已有凭据；
-// - config 落盘失败时回滚到旧凭据（best effort，不声称跨存储原子）。
+// `CloudAISettingsStore` 契约测试：
+// - 非敏感字段（endpoint / model / speed）写 config.json；
+// - API Key 存储在 config.cloudApiKey 字段；
+// - 空 Key 等价于删除已有凭据。
 //
-// 隔离：临时 config 文件 + 内存 Keychain + 唯一测试 account，
-// 不读生产 config，不触碰生产 Keychain account。
+// 隔离：临时 config 文件，不读生产 config。
 
 import Foundation
 import HostSupport
@@ -17,8 +15,6 @@ import XCTest
 final class CloudAISettingsStoreTests: XCTestCase {
     private var tempDir: URL!
     private var configURL: URL!
-    private var account: String!
-    private var keychain: InMemoryCloudAIKeychain!
     private var configStore: LingxiConfigurationStore!
     private var settingsStore: CloudAISettingsStore!
 
@@ -28,9 +24,7 @@ final class CloudAISettingsStoreTests: XCTestCase {
             .appendingPathComponent("CloudAISettingsStoreTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         configURL = tempDir.appendingPathComponent("config.json")
-        account = "test.lingxi.\(UUID().uuidString)"
-        keychain = InMemoryCloudAIKeychain()
-        configStore = LingxiConfigurationStore(fileURL: configURL, apiKeyAccount: account, keychain: keychain)
+        configStore = LingxiConfigurationStore(fileURL: configURL)
         settingsStore = CloudAISettingsStore(configStore: configStore)
     }
 
@@ -77,7 +71,8 @@ final class CloudAISettingsStoreTests: XCTestCase {
         XCTAssertEqual(loaded.apiKey, "sk-test-secret")
         XCTAssertEqual(loaded.responseSpeed, .balanced)
 
-        XCTAssertEqual(keychain.read(account: account), "sk-test-secret", "凭据必须落到注入的 Keychain")
+        let stored = try configStore.load()
+        XCTAssertEqual(stored.cloudApiKey, "sk-test-secret", "凭据必须存储在 config.cloudApiKey")
     }
 
     func testSaveWritesNonSecretFieldsToConfigWithoutSecret() throws {
@@ -92,21 +87,23 @@ final class CloudAISettingsStoreTests: XCTestCase {
         XCTAssertEqual(object["cloudEndpoint"] as? String, "https://api.example.invalid/v1")
         XCTAssertEqual(object["cloudModel"] as? String, "example-model")
         XCTAssertEqual(object["aiResponseSpeed"] as? String, "deep")
+        XCTAssertEqual(object["cloudApiKey"] as? String, "sk-test-secret", "API key 必须存储在 config.json")
 
         let raw = try rawConfigText()
-        XCTAssertFalse(raw.contains("sk-test-secret"), "secret 绝不能出现在 config.json")
-        XCTAssertFalse(raw.contains("cloudApiKey"))
-        XCTAssertFalse(raw.contains("apiKey"))
+        XCTAssertTrue(raw.contains("sk-test-secret"))
+        XCTAssertTrue(raw.contains("cloudApiKey"))
     }
 
     func testSaveEmptyKeyDeletesStoredCredential() throws {
         try settingsStore.save(CloudAISettings(
             endpoint: "https://api.example.invalid/v1", model: "example-model", apiKey: "sk-test-secret"))
-        XCTAssertEqual(keychain.read(account: account), "sk-test-secret")
+        let stored = try configStore.load()
+        XCTAssertEqual(stored.cloudApiKey, "sk-test-secret")
 
         try settingsStore.save(CloudAISettings(
             endpoint: "https://api.example.invalid/v1", model: "example-model", apiKey: ""))
-        XCTAssertNil(keychain.read(account: account), "空 Key 必须删除已有凭据")
+        let updated = try configStore.load()
+        XCTAssertNil(updated.cloudApiKey, "空 Key 必须删除已有凭据")
         XCTAssertEqual(settingsStore.load().apiKey, "")
     }
 
@@ -115,19 +112,19 @@ final class CloudAISettingsStoreTests: XCTestCase {
     func testSaveRejectsInvalidConfigurationWithoutTouchingStorage() {
         let invalid = CloudAISettings(endpoint: "http://plain-http.invalid/v1", model: "m", apiKey: "sk-test-secret")
         XCTAssertThrowsError(try settingsStore.save(invalid))
-        XCTAssertNil(keychain.read(account: account))
         XCTAssertFalse(FileManager.default.fileExists(atPath: configURL.path), "校验失败不得落盘")
     }
 
-    func testSaveRollsBackCredentialWhenConfigWriteFails() throws {
-        try keychain.save("sk-previous", account: account)
+    func testSaveFailsWhenConfigWriteFails() throws {
+        var config = LingxiConfiguration()
+        config.cloudApiKey = "sk-previous"
+        try configStore.save(config)
+
         // config 父路径是普通文件：`createDirectory` 必然抛错，模拟落盘失败。
         let blocker = tempDir.appendingPathComponent("config-blocker")
         try Data("not-a-directory".utf8).write(to: blocker)
         let unwritableStore = LingxiConfigurationStore(
-            fileURL: blocker.appendingPathComponent("config.json"),
-            apiKeyAccount: account,
-            keychain: keychain
+            fileURL: blocker.appendingPathComponent("config.json")
         )
         let failingSettingsStore = CloudAISettingsStore(configStore: unwritableStore)
 
@@ -137,46 +134,8 @@ final class CloudAISettingsStoreTests: XCTestCase {
             apiKey: "sk-next"
         )))
 
-        XCTAssertEqual(keychain.read(account: account), "sk-previous",
-                       "config 写失败时必须恢复旧凭据，避免新 endpoint 配旧/缺失 Key")
-    }
-
-    func testSaveRollsBackToEmptyWhenThereWasNoCredential() throws {
-        let blocker = tempDir.appendingPathComponent("config-blocker-2")
-        try Data("not-a-directory".utf8).write(to: blocker)
-        let unwritableStore = LingxiConfigurationStore(
-            fileURL: blocker.appendingPathComponent("config.json"),
-            apiKeyAccount: account,
-            keychain: keychain
-        )
-        let failingSettingsStore = CloudAISettingsStore(configStore: unwritableStore)
-
-        XCTAssertThrowsError(try failingSettingsStore.save(CloudAISettings(
-            endpoint: "https://api.example.invalid/v1", model: "example-model", apiKey: "sk-next")))
-        XCTAssertNil(keychain.read(account: account), "原本没有凭据时，回滚后必须仍然没有")
-    }
-}
-
-/// 内存 Keychain 替身：不落系统 Keychain，随用例销毁。
-private final class InMemoryCloudAIKeychain: KeychainService, @unchecked Sendable {
-    private let lock = NSLock()
-    private var values: [String: String] = [:]
-
-    func read(account: String) -> String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return values[account]
-    }
-
-    func save(_ value: String, account: String) throws {
-        lock.lock()
-        defer { lock.unlock() }
-        values[account] = value
-    }
-
-    func delete(account: String) throws {
-        lock.lock()
-        defer { lock.unlock() }
-        values.removeValue(forKey: account)
+        // 原 config 未被修改
+        let original = try configStore.load()
+        XCTAssertEqual(original.cloudApiKey, "sk-previous")
     }
 }

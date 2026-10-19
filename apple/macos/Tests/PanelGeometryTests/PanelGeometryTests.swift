@@ -372,14 +372,12 @@ final class CandidatePanelControllerLifecycleTests: XCTestCase {
         suiteName = "CandidatePanelControllerLifecycleTests.\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suiteName)
         // Task 5：`CandidateLayoutPreferences` 会读 config.json（并可能迁移拼音行），
-        // 必须注入临时文件 + 内存 Keychain，绝不碰 `.shared` 生产 config / 生产 Keychain。
+        // 必须注入临时文件，绝不碰 `.shared` 生产 config。
         configDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("CandidatePanelControllerLifecycleTests.\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: configDirectory, withIntermediateDirectories: true)
         configStore = LingxiConfigurationStore(
-            fileURL: configDirectory.appendingPathComponent("config.json"),
-            apiKeyAccount: "test.lingxi.\(UUID().uuidString)",
-            keychain: InMemoryTestKeychain()
+            fileURL: configDirectory.appendingPathComponent("config.json")
         )
     }
 

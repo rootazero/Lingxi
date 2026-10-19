@@ -1,15 +1,13 @@
 // LingxiConfigurationTests.swift
 //
-// `LingxiConfiguration` / `LingxiConfigurationStore` 契约测试（Task 5 review 修复）。
+// `LingxiConfiguration` / `LingxiConfigurationStore` 契约测试。
 // 覆盖：
 // - 新字段默认值；未知 `inputScheme` / punctuation rawValue 的归一化回落；
-// - API Key 永不进入 `JSONEncoder` 输出（新写入路径）；
-// - 旧 JSON 明文 `cloudApiKey` 一次性迁入 Keychain 后从文件删除；
-// - Keychain 写失败时绝不丢旧 JSON 里的秘密；
-// - 非敏感字段解码失败时仍完成迁移（decode 失败兜底路径）。
+// - API Key 存储在 config.cloudApiKey 字段；
+// - 配置存取往返一致性。
 //
-// 隔离：所有用例使用临时 config 文件 + 内存 Keychain + 唯一测试 account，
-// 不读写 `~/Library/Application Support/Lingxi/config.json`，不触碰生产 Keychain。
+// 隔离：所有用例使用临时 config 文件，
+// 不读写 `~/Library/Application Support/Lingxi/config.json`。
 
 import Foundation
 import HostSupport
@@ -18,17 +16,13 @@ import XCTest
 final class LingxiConfigurationTests: XCTestCase {
     private var tempDir: URL!
     private var configURL: URL!
-    private var account: String!
-    private var keychain: InMemoryKeychain!
     private var store: LingxiConfigurationStore!
 
     override func setUpWithError() throws {
         try super.setUpWithError()
         tempDir = try ConfigTestSupport.makeTemporaryDirectory("LingxiConfigurationTests")
         configURL = ConfigTestSupport.configURL(in: tempDir)
-        account = ConfigTestSupport.account()
-        keychain = InMemoryKeychain()
-        store = LingxiConfigurationStore(fileURL: configURL, apiKeyAccount: account, keychain: keychain)
+        store = LingxiConfigurationStore(fileURL: configURL)
     }
 
     override func tearDown() {
@@ -89,21 +83,20 @@ final class LingxiConfigurationTests: XCTestCase {
         XCTAssertEqual(config.englishPunctuationMode, "fullwidth")
     }
 
-    // MARK: - 秘密永不编码
+    // MARK: - API Key 存储
 
-    func testEncodedConfigurationNeverContainsAPIKey() throws {
+    func testAPIKeyStoredInConfigFile() throws {
         var config = LingxiConfiguration()
         config.aiEnabled = true
+        config.cloudApiKey = "sk-test-secret"
         try store.save(config)
 
         let raw = try String(contentsOf: configURL, encoding: .utf8)
-        XCTAssertFalse(raw.contains("cloudApiKey"))
-        XCTAssertFalse(raw.contains("apiKey"))
-        XCTAssertFalse(raw.contains("secret"))
+        XCTAssertTrue(raw.contains("cloudApiKey"), "API key 必须存储在 config.json")
+        XCTAssertTrue(raw.contains("sk-test-secret"))
 
-        let encoded = try JSONEncoder().encode(config)
-        let encodedText = try XCTUnwrap(String(data: encoded, encoding: .utf8))
-        XCTAssertFalse(encodedText.contains("cloudApiKey"))
+        let loaded = try store.load()
+        XCTAssertEqual(loaded.cloudApiKey, "sk-test-secret")
     }
 
     func testStoreRoundTripPreservesNonSecretFields() throws {
@@ -119,124 +112,55 @@ final class LingxiConfigurationTests: XCTestCase {
         XCTAssertEqual(loaded, config)
     }
 
-    // MARK: - 旧明文 Key 迁移
+    // MARK: - UserDefaults 迁移
 
-    func testLegacyPlaintextKeyMovesToKeychainAndLeavesFile() throws {
+    func testUserDefaultsAPIKeyMigratedToConfig() throws {
+        // 模拟旧的 UserDefaults 存储
+        let defaults = UserDefaults.standard
+        let legacyKey = "com.lingxi.inputmethod.cloud-ai.apikey"
+        defaults.set("sk-from-userdefaults", forKey: legacyKey)
+        defer { defaults.removeObject(forKey: legacyKey) }
+
         try writeRawJSON("""
         {
           "version": 1,
-          "aiEnabled": true,
-          "cloudApiKey": "sk-legacy-secret"
+          "aiEnabled": true
         }
         """)
 
         let config = try store.load()
-        XCTAssertTrue(config.aiEnabled, "迁移不得丢失其它字段")
-        XCTAssertEqual(keychain.read(account: account), "sk-legacy-secret")
-
-        let raw = try String(contentsOf: configURL, encoding: .utf8)
-        XCTAssertFalse(raw.contains("cloudApiKey"), "迁移成功后明文 Key 必须从文件删除")
-        XCTAssertFalse(raw.contains("sk-legacy-secret"))
-        let object = try readRawObject()
-        XCTAssertTrue(object["ai_master_enabled"] as? Bool ?? false)
-        XCTAssertNil(object["aiEnabled"], "迁移保存后必须只保留 canonical snake_case 键")
+        XCTAssertTrue(config.aiEnabled)
+        XCTAssertEqual(config.cloudApiKey, "sk-from-userdefaults", "UserDefaults 中的 API key 应迁移到 config")
+        XCTAssertNil(defaults.string(forKey: legacyKey), "迁移后应删除 UserDefaults 中的旧值")
     }
 
-    func testLegacyPlaintextKeyDoesNotOverwriteExistingKeychainValue() throws {
-        try keychain.save("sk-current", account: account)
+    func testConfigAPIKeyTakesPrecedenceOverUserDefaults() throws {
+        let defaults = UserDefaults.standard
+        let legacyKey = "com.lingxi.inputmethod.cloud-ai.apikey"
+        defaults.set("sk-from-userdefaults", forKey: legacyKey)
+        defer { defaults.removeObject(forKey: legacyKey) }
+
         try writeRawJSON("""
-        { "cloudApiKey": "sk-stale" }
+        {
+          "cloudApiKey": "sk-from-config"
+        }
         """)
 
-        _ = try store.load()
-        XCTAssertEqual(keychain.read(account: account), "sk-current", "旧明文不得复活覆盖当前凭据")
-        XCTAssertFalse(try String(contentsOf: configURL, encoding: .utf8).contains("cloudApiKey"))
+        let config = try store.load()
+        XCTAssertEqual(config.cloudApiKey, "sk-from-config", "config 中的 API key 应优先于 UserDefaults")
     }
 
-    func testKeychainFailureKeepsLegacyPlaintextJSON() throws {
-        let failing = FailingKeychain()
-        let failingStore = LingxiConfigurationStore(fileURL: configURL, apiKeyAccount: account, keychain: failing)
-        let original = """
-        {
-          "version" : 1,
-          "aiEnabled" : true,
-          "cloudApiKey" : "sk-legacy-secret"
-        }
-        """
-        try writeRawJSON(original)
+    // MARK: - decode 失败处理
 
-        let config = try failingStore.load()
-        XCTAssertTrue(config.aiEnabled, "Keychain 写失败不得影响配置可用性")
-        let raw = try String(contentsOf: configURL, encoding: .utf8)
-        XCTAssertTrue(raw.contains("cloudApiKey"), "Keychain 写失败必须保留原 JSON，不能先删秘密")
-        XCTAssertNil(keychain.read(account: account))
-    }
-
-    // MARK: - decode 失败兜底
-
-    func testMalformedNonSecretFieldStillMigratesAndScrubsLegacyKey() throws {
+    func testMalformedNonSecretFieldFailsDecode() throws {
         try writeRawJSON("""
         {
           "aiEnabled": true,
-          "cloudApiKey": "sk-legacy-secret",
+          "cloudApiKey": "sk-test",
           "correctionTailSlots": "not-an-int"
         }
         """)
 
-        XCTAssertThrowsError(try store.load(), "非法字段仍应让 decode 失败（调用方走回落）")
-        XCTAssertEqual(keychain.read(account: account), "sk-legacy-secret", "decode 失败也必须尽力迁移")
-
-        let object = try readRawObject()
-        XCTAssertNil(object["cloudApiKey"], "Keychain 成功后必须从原始 JSON 删除明文")
-        XCTAssertEqual(object["correctionTailSlots"] as? String, "not-an-int", "其它字段原样保留，便于人工修复")
-        XCTAssertEqual(object["aiEnabled"] as? Bool, true)
-    }
-
-    func testMalformedNonSecretFieldWithKeychainFailureKeepsJSON() throws {
-        let failing = FailingKeychain()
-        let failingStore = LingxiConfigurationStore(fileURL: configURL, apiKeyAccount: account, keychain: failing)
-        try writeRawJSON("""
-        {
-          "cloudApiKey": "sk-legacy-secret",
-          "correctionTailSlots": { "broken": true }
-        }
-        """)
-
-        XCTAssertThrowsError(try failingStore.load())
-        let object = try readRawObject()
-        XCTAssertEqual(object["cloudApiKey"] as? String, "sk-legacy-secret",
-                       "Keychain 写失败时宁可在文件里留着，也不能把唯一副本删掉")
-    }
-
-    // MARK: - Keychain 入口
-
-    func testSaveLoadDeleteAPIKeyRoundTrip() throws {
-        try store.saveApiKey("sk-live")
-        XCTAssertEqual(store.loadApiKey(), "sk-live")
-        XCTAssertEqual(keychain.read(account: account), "sk-live")
-        try store.deleteApiKey()
-        XCTAssertNil(store.loadApiKey())
-    }
-}
-
-/// 每次写入都失败的 Keychain：用于验证「迁移失败不丢秘密」。
-private final class FailingKeychain: KeychainService, @unchecked Sendable {
-    struct SaveFailed: Error {}
-
-    private let lock = NSLock()
-    private var values: [String: String] = [:]
-
-    func read(account: String) -> String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return values[account]
-    }
-
-    func save(_ value: String, account: String) throws {
-        throw SaveFailed()
-    }
-
-    func delete(account: String) throws {
-        throw SaveFailed()
+        XCTAssertThrowsError(try store.load(), "非法字段应让 decode 失败")
     }
 }

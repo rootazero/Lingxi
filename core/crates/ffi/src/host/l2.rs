@@ -228,11 +228,9 @@ impl LxHostInner {
         {
             return Err(LxStatus::StaleResult);
         }
-        result
-            .validate_against(current)
-            .map_err(|_| LxStatus::StaleResult)?;
-        // Wire compatibility values are not local provenance. Re-run the AI local
-        // validator with Engine's read-only prover before crossing registration.
+        // The compatibility carrier has no trusted proof-bearing fields. The
+        // request identity was checked above; reconstruct candidates and
+        // association anchors through the raw validator and Engine prover.
         let raw = L2ProviderResponse {
             words: result
                 .replacement_candidates

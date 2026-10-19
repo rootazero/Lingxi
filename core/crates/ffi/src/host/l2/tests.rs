@@ -249,7 +249,7 @@ fn stale_highlight_and_capacity_fail_closed_but_l1_remains_publishable() {
             }
         }
         let (status, _) = host.deliver(&result);
-        assert_eq!(status, if failure == 0 { LxStatus::StaleResult } else { LxStatus::Ok }, "L2 failure falls back to L1");
+        assert_eq!(status, LxStatus::StaleResult, "L2 failure falls back to L1");
         assert!(host.inner().l2_overlay.is_none());
         assert!(host.inner().l2_input.is_none());
         host.inner().page_size = 2;
@@ -272,7 +272,9 @@ fn forged_wire_value_cannot_cross_local_validation() {
         result.validate_against(&stamp).is_ok(),
         "wire equality is not provenance"
     );
-    assert_eq!(host.deliver(&result).0, LxStatus::Ok);
+    // The compatibility writer strips proof fields; Engine rejects the forged
+    // raw word after local reading validation and the ABI reports stale.
+    assert_eq!(host.deliver(&result).0, LxStatus::StaleResult);
     assert!(host.inner().l2_overlay.is_none());
     assert!(host.inner().publish().is_ok());
 }

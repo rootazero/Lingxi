@@ -370,22 +370,22 @@ pub(crate) unsafe fn deliver_impl(
         let Ok(decoded) = crate::ai_wire::decode_l2_result(payload) else {
             return LxStatus::InvalidArgument;
         };
-        let request_id = ai::RequestId::new(decoded.request.request_id);
-        let generation = ai::Generation::new(decoded.request.generation);
         let inner = unsafe { &mut *host.cast::<LxHostInner>() };
         if !inner.accepts_l2_delivery(result_ref.identity, &decoded.request, now_ms) {
             inner.reject_current_l2_delivery(&decoded.request);
             return LxStatus::StaleResult;
         }
         inner.ai.set_last_identity(result_ref.identity);
-        let effects = match inner.ai.runtime.deliver_l2(request_id, generation, decoded) {
-            Ok(effects) => effects,
-            Err(_) => {
-                inner.invalidate_l2();
-                return LxStatus::StaleResult;
-            }
-        };
-        return publish_to_batch(inner, effects, out_batch);
+        // The decoded result is only a raw provider carrier. Rebuild the
+        // proof-bearing overlay and Engine tokens before exposing any batch.
+        if inner.publish_l2_result(decoded).is_err() {
+            return LxStatus::StaleResult;
+        }
+        let batch_ptr = inner.ai.batch.snapshot(result_ref.identity);
+        // SAFETY: out_batch is non-null and batch_ptr remains valid until the
+        // next call on this handle.
+        unsafe { out_batch.write(batch_ptr) };
+        return LxStatus::Ok;
     }
     // SAFETY: NULL/超 cap 已在 payload_slice 内排除；其余由 caller 保证本调用期间可读。
     let payload =

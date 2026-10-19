@@ -241,8 +241,7 @@ public enum CloudL2Codec {
         let value = try parseJSONValue(bytes, mapError: { CloudL2CodecError.innerLexical($0) })
         guard case let .object(o) = value, o["schema_version"] == .number(1),
               case let .array(words) = o["words"], words.count <= 2,
-              case let .array(associations) = o["associations"], associations.count <= 3,
-              request.payload.association_mode == .enabled || associations.isEmpty else {
+              case let .array(associations) = o["associations"], associations.count <= 3 else {
             throw CloudL2CodecError.innerSchemaMismatch
         }
         let rawWords: [L2RawResponse.Word] = try words.map { value in
@@ -266,7 +265,11 @@ public enum CloudL2Codec {
             }
             return text
         }
-        return .init(words: rawWords, associations: rawAssociations)
+        // No-context responses may contain a bounded association payload from a
+        // provider, but it has no authority and must be ignored. Words remain
+        // valid replacement carriers. Enabled mode retains the validated values.
+        return .init(words: rawWords,
+                     associations: request.payload.association_mode == .enabled ? rawAssociations : [])
     }
 
     // MARK: 请求编码

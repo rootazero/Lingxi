@@ -69,6 +69,81 @@ import Testing
     }
 }
 
+
+@Suite struct CloudL2DirectCodecRawResponseTests {
+    private static let configuration = try! CloudL2Configuration(
+        endpoint: "https://api.wokey.ai/v1", model: "m", epoch: 1)
+
+    private static func request(context: AIL2ContextRecord? = nil) -> AIL2Request {
+        let digest = [UInt8](repeating: 1, count: 32)
+        let stamp = AIL2RequestStamp(
+            schema_version: 1, request_id: 9, session_id: 1, activation_id: 4,
+            generation: 2, config_revision: 1, privacy_revision: 1,
+            composition_revision: 1, raw_key_digest: digest, normalized_key_digest: digest,
+            remaining_key_span: .init(start: 0, end: 2), selected_prefix_digest: digest,
+            l1_revision: 1, l1_candidate_digest: digest, engine_instance: 1,
+            dictionary_epoch: 1, scheme: "quanpin",
+            association_mode: context == nil ? .disabledWithoutContext : .enabled,
+            context_revision: context == nil ? 0 : 1,
+            context_digest: digest)
+        let payload = AIL2ProviderRequest(
+            schema_version: 1, scheme: "quanpin", normalized_pinyin: "ni",
+            selected_prefix: "", remaining_key_digest: digest,
+            association_mode: stamp.association_mode, context: context, l1_preview: [])
+        return AIL2Request(request_id: 9, generation: 2, deadline_ms: 1000,
+                           privacy: .cloud, stamp: stamp, payload: payload)
+    }
+
+    private static func response(_ content: String) throws -> Data {
+        let object: [String: Any] = [
+            "choices": [[
+                "index": 0,
+                "message": ["role": "assistant", "content": content],
+                "finish_reason": "stop"
+            ]]
+        ]
+        return try JSONSerialization.data(withJSONObject: object)
+    }
+
+    @Test func disabledResponseDropsAssociationsAndKeepsWords() throws {
+        let body = try Self.response(#"{"schema_version":1,"words":[{"text":"你","pinyin":"ni"}],"associations":[{"text":"好","kind":"association"}]}"#)
+        let request = Self.request()
+        let decoded = try CloudL2Codec.decodeL2(body, request: request)
+        #expect(decoded.words.map { $0.text } == ["你"])
+        #expect(decoded.associations.isEmpty)
+
+        let raw = AIL2ProviderRawResult(
+            stamp: request.stamp,
+            words: decoded.words.map { .init(text: $0.text, normalized_syllables: $0.syllables) },
+            associations: [])
+        _ = try AIL2WireResultEncoder.encodeRaw(raw)
+    }
+
+    @Test func disabledRequestNeverSendsContext() throws {
+        let request = Self.request(context: nil)
+        _ = try CloudL2Codec.encodeL2(request, configuration: Self.configuration)
+
+        let withContext = Self.request(context: AIL2ContextRecord(
+            segments: [.init(segment_id: 1, text: "上下文")]))
+        // A disabled request with context cannot cross the provider boundary.
+        var invalidPayload = withContext.payload
+        invalidPayload = AIL2ProviderRequest(
+            schema_version: invalidPayload.schema_version, scheme: invalidPayload.scheme,
+            normalized_pinyin: invalidPayload.normalized_pinyin,
+            selected_prefix: invalidPayload.selected_prefix,
+            remaining_key_digest: invalidPayload.remaining_key_digest,
+            association_mode: .disabledWithoutContext, context: withContext.payload.context,
+            l1_preview: invalidPayload.l1_preview)
+        let invalid = AIL2Request(request_id: withContext.request_id,
+                                  generation: withContext.generation,
+                                  deadline_ms: withContext.deadline_ms, privacy: withContext.privacy,
+                                  stamp: withContext.stamp, payload: invalidPayload)
+        #expect(throws: CloudL2CodecError.encodingFailed) {
+            _ = try CloudL2Codec.encodeL2(invalid, configuration: Self.configuration)
+        }
+    }
+}
+
 @Suite struct CloudL2DirectCodecEncodeRankTests {
     private static let directConfig = try! CloudL2Configuration(
         endpoint: "https://api.wokey.ai/v1", model: "moonshot-v1-8k", epoch: 42)

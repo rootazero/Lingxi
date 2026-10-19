@@ -1,25 +1,14 @@
 import Foundation
 import HostSupport
 
-// Task 5 L2 切片：Swift 镜像的 L2 wire result encoder（Rust
-// `core/crates/ffi/src/ai_wire/l2_codec.rs::encode_l2_result`）。
+// Task 5 L2 raw-result carrier encoder. The field order and padding mirror the
+// Rust `core/crates/ffi/src/ai_wire/l2_codec.rs` ABI. Provider output crosses
+// this boundary as bounded text and syllables; Rust owns proof, registration,
+// and selectable identity.
 //
-// 字段顺序、4 字节对齐填充、digest 字节数必须 1:1 与 Rust 对齐；本模块
-// 的输出经 `AIHostBridgeProtocol.deliverL2` → `lx_host_ai_deliver` 进入
-// `deliver_impl`（`exports.rs:312`），后者按 `L2_RESULT_KIND=5` 分支路由
-// 到 `AiRuntime::deliver_l2`，并由 `L2Result::validate_against` 完成最终的
-// shape / digest / anchor 校验。
-//
-// 关键不变量（与 Rust 严格对齐）：
-// 1. **FNV-1a 4-lane**（256-bit）作为 proof_digest；不是 SHA-256，也不是
-//    Engine reading proof。任何能产出可复现字节能枚举的输入都可算。
-// 2. candidate `key_span` 必须**逐字段等于** `stamp.remaining_key_span`，
-//    否则 Rust 侧 `validate_against` 拒为 `TrackBCError::Proof`。
-// 3. `proof_kind = Exact`（0）：`DeterministicNormalized` 当前未实现，
-//    Rust 侧 fail-closed（`ai_contract.rs:138`）；Swift 同样禁止出口。
-// 4. `source = L2Candidate`（1）：L1 候选在 L2 result 中不出现，l1_preview
-//    只在 request 中携带，result 内都是 L2 候选。
-// 5. 整体字节数 ≤ `L2_OWNED_WIRE_BYTES = 16_384`。
+// Legacy proof and anchor fields remain in the ABI for layout compatibility,
+// but every Swift -> Rust result writes them as zero. Rust rejects non-zero
+// compatibility claims and rebuilds canonical values from current state.
 
 // MARK: - Errors
 
@@ -152,6 +141,9 @@ public struct AIL2WireResultPayload: Equatable, Sendable {
     }
 }
 
+// Provider raw carrier fields are kept bounded. Proof, key span, source, and
+// selectable identity are Rust-owned; the legacy fields below are compatibility
+// slots and must be zero on the Swift -> Rust result path.
 public struct AIL2WireResultCandidate: Equatable, Sendable {
     public let text: String
     public let normalized_syllables: [String]
@@ -208,25 +200,22 @@ public enum AIL2WireResultEncoder {
         return AIL2ResultDelivery(owner: owner, stamp: s, body: try encodeRaw(raw))
     }
 
-    /// 把 raw 候选/关联绑到 stamp 上并编码为 L2 wire result payload（不含顶层
-    /// `[u32(L2_SCHEMA=3), u32(L2_RESULT_KIND=5)]`，由 `deliverL2` 加）。
-    ///
-    /// 候选的 `key_span` 来自 stamp.remaining_key_span（`L2Result::validate_against`
-    /// 强制相等）；`proof_digest` 由 FNV-1a 4-lane 算出（`AIL2Fingerprint.digestForCandidate`）。
+    /// Encode a raw provider carrier. The compatibility slots are zeroed and
+    /// are never derived from the request stamp.
     public static func encode(_ payload: AIL2WireResultPayload) throws -> Data {
         try validate(payload: payload)
         var w = AIL2WireResultWriter()
         try w.appendStamp(payload.stamp)
         try appendCandidateList(&w, list: payload.candidates)
-        try appendAssociationList(&w, list: payload.associations, stamp: payload.stamp)
+        try appendAssociationList(&w, list: payload.associations)
         let data = Data(w.bytes)
         guard data.count <= AIL2WireResultLimit.ownedBytes else { throw AIL2WireResultError.oversizedPayload }
         return data
     }
 
-    /// 把 `AIL2ProviderRawResult`（provider 输出）与 stamp 拼成 L2 wire payload。
-    /// `proof_digest` 由 `AIL2Fingerprint.digestForCandidate` 计算，`key_span` 来自 stamp。
-    /// 不允许 raw output 改变 stamp 任何字段。
+    /// The result ABI retains legacy proof slots for layout compatibility. They
+    /// are deliberately zeroed here; Rust reconstructs the canonical candidate
+    /// and Engine proof from the current request and reading state.
     public static func encodeRaw(_ raw: AIL2ProviderRawResult) throws -> Data {
         guard raw.words.count <= AIL2WireResultLimit.maxCandidates else {
             throw AIL2WireResultError.tooManyCandidates
@@ -234,18 +223,15 @@ public enum AIL2WireResultEncoder {
         guard raw.associations.count <= AIL2WireResultLimit.associationMaxItems else {
             throw AIL2WireResultError.tooManyAssociations
         }
+        let zeroSpan = AIL2ByteSpan(start: 0, end: 0)
+        let zeroDigest = [UInt8](repeating: 0, count: AIL2WireResultLimit.digestBytes)
         let candidates: [AIL2WireResultCandidate] = raw.words.map { word in
-            let digest = AIL2Fingerprint.digestForCandidate(
+            AIL2WireResultCandidate(
                 text: word.text,
                 normalized_syllables: word.normalized_syllables,
-                key_span: raw.stamp.remaining_key_span,
-                stamp: raw.stamp)
-            return AIL2WireResultCandidate(
-                text: word.text,
-                normalized_syllables: word.normalized_syllables,
-                key_span: raw.stamp.remaining_key_span,
-                proof_digest: digest,
-                source: .l2Candidate,
+                key_span: zeroSpan,
+                proof_digest: zeroDigest,
+                source: .l1,
                 proof_kind: .exact
             )
         }
@@ -269,7 +255,7 @@ private func validate(payload: AIL2WireResultPayload) throws {
     }
     var seenTexts: Set<String> = []
     for c in payload.candidates {
-        try validateCandidate(c, stamp: payload.stamp)
+        try validateCandidate(c)
         if !seenTexts.insert(c.text).inserted {
             throw AIL2WireResultError.emptyText // 重复 → 整包拒绝
         }
@@ -301,7 +287,7 @@ private func validateStamp(_ s: AIL2RequestStamp) throws {
     }
 }
 
-private func validateCandidate(_ c: AIL2WireResultCandidate, stamp: AIL2RequestStamp) throws {
+private func validateCandidate(_ c: AIL2WireResultCandidate) throws {
     guard !c.text.isEmpty, c.text.utf8.count <= AIL2WireResultLimit.textBytes else {
         throw AIL2WireResultError.oversizedText
     }
@@ -322,18 +308,10 @@ private func validateCandidate(_ c: AIL2WireResultCandidate, stamp: AIL2RequestS
             throw AIL2WireResultError.nonCanonicalSyllable
         }
     }
-    guard c.key_span == stamp.remaining_key_span else {
-        throw AIL2WireResultError.keySpanMismatch
-    }
-    guard c.source == .l2Candidate else {
-        throw AIL2WireResultError.invalidStamp
-    }
-    guard c.proof_kind == .exact else {
-        // 规范化路径尚未实现，Swift 侧禁止出口。
-        throw AIL2WireResultError.invalidStamp
-    }
-    guard c.proof_digest.count == AIL2WireResultLimit.digestBytes,
-          c.proof_digest != [UInt8](repeating: 0, count: AIL2WireResultLimit.digestBytes) else {
+    guard c.key_span.start == 0, c.key_span.end == 0,
+          c.proof_digest == [UInt8](repeating: 0, count: AIL2WireResultLimit.digestBytes),
+          c.source == .l1, c.proof_kind == .exact else {
+        // Swift may carry only raw provider data across this boundary.
         throw AIL2WireResultError.invalidStamp
     }
 }
@@ -367,16 +345,16 @@ private func appendCandidateList(_ w: inout AIL2WireResultWriter,
 }
 
 private func appendAssociationList(_ w: inout AIL2WireResultWriter,
-                                   list: [AIL2WireResultAssociation],
-                                   stamp: AIL2RequestStamp) throws {
+                                   list: [AIL2WireResultAssociation]) throws {
     try w.appendCount(list.count)
     for a in list {
         try w.appendString(a.text, cap: AIL2WireResultLimit.associationTextBytes)
-        // AssociationAnchor fields（与 stamp 对齐）
-        w.appendU64(stamp.composition_revision)
-        w.appendDigest(stamp.normalized_key_digest)
-        w.appendU64(stamp.context_revision)
-        w.appendDigest(stamp.context_digest)
+        // Compatibility anchor slots are intentionally zero. Rust rebuilds the
+        // association anchor from the current request/context state.
+        w.appendU64(0)
+        w.appendDigest([UInt8](repeating: 0, count: AIL2WireResultLimit.digestBytes))
+        w.appendU64(0)
+        w.appendDigest([UInt8](repeating: 0, count: AIL2WireResultLimit.digestBytes))
     }
     w.appendListPadding(list.count)
 }

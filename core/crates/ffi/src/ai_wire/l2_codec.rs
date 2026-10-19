@@ -158,7 +158,7 @@ pub fn decode_l2_result(bytes: &[u8]) -> Result<L2Result, WireError> {
     let mut reader = Reader::l2(bytes, L2_RESULT_KIND, L2_OWNED_WIRE_BYTES)?;
     let stamp = read_stamp(&mut reader)?;
     stamp.validate().map_err(domain)?;
-    let candidates = read_candidate_list(&mut reader)?;
+    let candidates = read_candidate_list(&mut reader, &stamp)?;
     let associations = read_association_list(&mut reader)?;
     reader.finish()?;
     Ok(L2Result {
@@ -251,10 +251,12 @@ fn write_candidate_list(w: &mut Writer, list: &[ValidatedL2Candidate]) -> Result
         w.list_bounded(&c.normalized_syllables, L2_TEXT_SCALARS, |w, s| {
             w.string_bounded(s, SYLLABLE_BYTES)
         })?;
-        w.byte_span(&c.key_span)?;
-        w.digest(&c.proof_digest)?;
-        w.u32(proof_kind_wire(c.proof_kind))?;
-        w.u32(candidate_source_wire(c.source))?;
+        // Compatibility slots carry no provider authority. The host rebuilds
+        // key span, proof and source from the current Engine state.
+        w.byte_span(&format::ai_contract::ByteSpan { start: 0, end: 0 })?;
+        w.digest(&[0; 32])?;
+        w.u32(0)?;
+        w.u32(0)?;
         Ok(())
     })?;
     Ok(())
@@ -263,10 +265,11 @@ fn write_candidate_list(w: &mut Writer, list: &[ValidatedL2Candidate]) -> Result
 fn write_association_list(w: &mut Writer, list: &[Association]) -> Result<(), WireError> {
     w.list_bounded(list, ASSOCIATION_MAX_ITEMS, |w, a| {
         w.string_bounded(&a.text, ASSOCIATION_TEXT_BYTES)?;
-        w.u64(a.anchor.composition_revision)?;
-        w.digest(&a.anchor.remaining_key_digest)?;
-        w.u64(a.anchor.context_revision)?;
-        w.digest(&a.anchor.context_digest)?;
+        // Association anchors are rebuilt by the Rust local validator too.
+        w.u64(0)?;
+        w.digest(&[0; 32])?;
+        w.u64(0)?;
+        w.digest(&[0; 32])?;
         Ok(())
     })?;
     Ok(())
@@ -365,23 +368,38 @@ fn read_bounded_candidate(r: &mut Reader<'_>) -> Result<BoundedLocalCandidate, W
     })
 }
 
-fn read_candidate_list(r: &mut Reader<'_>) -> Result<Vec<ValidatedL2Candidate>, WireError> {
+fn read_candidate_list(
+    r: &mut Reader<'_>,
+    stamp: &L2RequestStamp,
+) -> Result<Vec<ValidatedL2Candidate>, WireError> {
     r.list_bounded(L2_MAX_CANDIDATES, |r| {
         let text = r.string_bounded(L2_TEXT_BYTES)?;
         let normalized_syllables =
             r.list_bounded(L2_TEXT_SCALARS, |r| r.string_bounded(SYLLABLE_BYTES))?;
+        // These fields remain in the ABI for layout compatibility only. Swift
+        // provider results must leave them empty/zero; accepting a provider
+        // supplied proof or identity would make the raw boundary authoritative.
         let key_span = r.byte_span()?;
         let proof_digest = r.digest()?;
-        let proof_kind = proof_kind_wire_to(r.u32()?)?;
-        let source = candidate_source_wire_to(r.u32()?)?;
-        let claim = L2CandidateClaim {
+        let proof_kind = r.u32()?;
+        let source = r.u32()?;
+        if key_span.start != 0
+            || key_span.end != 0
+            || proof_digest != [0; 32]
+            || proof_kind != 0
+            || source != 0
+        {
+            return Err(WireError::Header);
+        }
+        let mut claim = L2CandidateClaim {
             text,
             normalized_syllables,
-            key_span,
-            proof_digest,
-            proof_kind,
-            source,
+            key_span: stamp.remaining_key_span,
+            proof_digest: [0; 32],
+            proof_kind: ProofKind::Exact,
+            source: format::ai_contract::CandidateSource::L2Candidate,
         };
+        claim.proof_digest = claim.digest_for(&stamp.registration_stamp());
         ValidatedL2Candidate::from_wire(claim).map_err(|_| WireError::Header)
     })
 }
@@ -393,6 +411,13 @@ fn read_association_list(r: &mut Reader<'_>) -> Result<Vec<Association>, WireErr
         let remaining_key_digest = r.digest()?;
         let context_revision = r.u64()?;
         let context_digest = r.digest()?;
+        if composition_revision != 0
+            || remaining_key_digest != [0; 32]
+            || context_revision != 0
+            || context_digest != [0; 32]
+        {
+            return Err(WireError::Header);
+        }
         Ok(Association {
             text,
             anchor: AssociationAnchor {
@@ -422,37 +447,6 @@ fn association_mode_wire_to(wire: u32) -> Result<AssociationMode, WireError> {
     }
 }
 
-fn proof_kind_wire(kind: ProofKind) -> u32 {
-    match kind {
-        ProofKind::Exact => 0,
-        ProofKind::DeterministicNormalized => 1,
-    }
-}
-
-fn proof_kind_wire_to(wire: u32) -> Result<ProofKind, WireError> {
-    match wire {
-        0 => Ok(ProofKind::Exact),
-        1 => Ok(ProofKind::DeterministicNormalized),
-        _ => Err(WireError::Tag),
-    }
-}
-
-fn candidate_source_wire(source: format::ai_contract::CandidateSource) -> u32 {
-    use format::ai_contract::CandidateSource;
-    match source {
-        CandidateSource::L1 => 0,
-        CandidateSource::L2Candidate => 1,
-    }
-}
-
-fn candidate_source_wire_to(wire: u32) -> Result<format::ai_contract::CandidateSource, WireError> {
-    use format::ai_contract::CandidateSource;
-    match wire {
-        0 => Ok(CandidateSource::L1),
-        1 => Ok(CandidateSource::L2Candidate),
-        _ => Err(WireError::Tag),
-    }
-}
 
 // MARK: - Error helpers
 

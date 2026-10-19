@@ -47,6 +47,17 @@ final class AIL2TypedDeliveryTests: XCTestCase {
         XCTAssertLessThanOrEqual(transport.payload.count, AIL2WireResultLimit.ownedBytes)
     }
 
+    func testTypedDeliveryUsesZeroCompatibilityProofFields() throws {
+        let encoded = Array(try AIL2WireResultEncoder.encodeRaw(raw()))
+        let word = Array("你".utf8)
+        let wordStart = try XCTUnwrap(encoded.firstRange(of: word)?.lowerBound)
+        // text string: length + UTF-8 + padding; syllable list: count + "ni" + padding.
+        let compatibilityStart = wordStart + 4 + word.count + 1 + 4 + 2 + 2
+        let compatibilityEnd = compatibilityStart + 16 + 32 + 4 + 4
+        XCTAssertLessThanOrEqual(compatibilityEnd, encoded.count)
+        XCTAssertEqual(Array(encoded[compatibilityStart..<compatibilityEnd]),
+                       [UInt8](repeating: 0, count: compatibilityEnd - compatibilityStart))
+    }
     func testForeignHandleAndMutatedOwnerFailBeforeBackend() throws {
         let backend = L2DeliveryBackend()
         let host = RustHostBridge(config: .init(dictPath: "/tmp/l2-test.tsv", learnDir: "/tmp/l2-test",

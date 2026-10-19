@@ -100,6 +100,13 @@ impl L3ProviderResponse {
         {
             return Err(TrackBCError::Field);
         }
+        // 两个局部 edit 不能伪装成交换词序。
+        if let [a, b] = self.edits.as_slice()
+            && a.expected_text == b.replacement_text
+            && b.expected_text == a.replacement_text
+        {
+            return Err(TrackBCError::Span);
+        }
         for (index, edit) in self.edits.iter().enumerate() {
             edit.validate()?;
             if index > 0

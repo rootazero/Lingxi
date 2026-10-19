@@ -33,6 +33,7 @@ pub struct AiRuntime {
     privacy_context: PrivacyContext,
     stats: VoiceStats,
     track_bc: track_bc::TrackBCState,
+    produced_spans: crate::produced_span_ledger::ProducedSpanLedger,
 }
 
 impl Default for AiRuntime {
@@ -56,6 +57,7 @@ impl AiRuntime {
             privacy_context: PrivacyContext::local_only(),
             stats: VoiceStats::default(),
             track_bc: track_bc::TrackBCState::default(),
+            produced_spans: crate::produced_span_ledger::ProducedSpanLedger::default(),
         }
     }
 
@@ -71,7 +73,15 @@ impl AiRuntime {
         self.update_privacy_inner(context).0
     }
 
+    /// canonical ledger 与现有 Scheduler 共用 runtime owner，不建立第二个调度器。
+    pub fn produced_spans(&mut self) -> &mut crate::produced_span_ledger::ProducedSpanLedger {
+        &mut self.produced_spans
+    }
+
     fn update_privacy_inner(&mut self, context: PrivacyContext) -> (Vec<SchedulerEffect>, bool) {
+        if context != self.privacy_context {
+            self.produced_spans.invalidate_all();
+        }
         if !is_stricter(&self.privacy_context, &context) {
             self.privacy_context = context;
             return (Vec::new(), false);

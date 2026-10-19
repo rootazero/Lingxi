@@ -1,4 +1,4 @@
-//! Frozen host carriers only; no ledger/scheduler/automatic replacement implementation.
+//! L3 宿主只读证据和唯一 typo-only 校验；自产权限只由 Rust ledger 生成。
 use crate::TrackBCError;
 use crate::l3_contract::{CorrectionKind, L3ProviderResponse, LocalEdit, validate_sentence};
 use format::ai_contract::{Digest, digest};
@@ -33,7 +33,7 @@ pub struct L3HostSnapshot {
     pub range_proof: HostRangeProof,
     pub platform_atomic_replace_ready: bool,
 }
-/// Only the future Rust ledger constructs the merged validation context.
+/// 仅 Rust canonical ledger 构造合并后的校验上下文。
 /// ```compile_fail
 /// use ai::l3_host_records::L3ValidationContext;
 /// fn forge(c: &mut L3ValidationContext) { c.ledger_state = ai::l3_host_records::L3TransactionState::Pending; }
@@ -54,7 +54,7 @@ pub struct L3ValidationContext {
     pub(crate) privacy_revision: u64,
     pub(crate) host: L3HostSnapshot,
 }
-/// Deliberately opaque: only the Rust ledger (Task 6) will get a constructor.
+/// 不透明只读证明：仅 Rust canonical ledger 构造。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProducedSpanProof {
     pub(crate) sentence_id: u64,
@@ -305,8 +305,8 @@ impl ProducedSpanProof {
         )
     }
 }
-/// Pure validator only: no ledger construction, state transition, host call or
-/// automatic trigger. Only the future Rust ledger can supply ProducedSpanProof.
+/// 唯一纯结果校验器，不调用平台、不授予状态修改权限。
+/// ledger.validate_result 合并当前状态并保存其输出，mark_replaced 才能消费回执。
 pub fn validate_l3_result(
     result: L3CorrectionResult,
     proof: &ProducedSpanProof,
@@ -484,9 +484,7 @@ impl AtomicReplaceReceipt {
             || self.old_utf16_range != request.utf16_range
             || self.new_utf16_range != request.utf16_range
             || self.pre_write_cursor_anchor != request.pre_write_cursor_anchor
-            || !self
-                .pre_write_document_anchor
-                .same_target(&request.pre_write_document_anchor)
+            || self.pre_write_document_anchor != request.pre_write_document_anchor
         {
             return Err(TrackBCError::Proof);
         }
@@ -646,7 +644,11 @@ fn cursor_outside(cursor: &CursorAnchor, range: Utf16Range) -> bool {
         && cursor.selection_empty
         && (cursor.utf16_offset <= range.start || cursor.utf16_offset >= range.end)
 }
-fn compatible_cursor_move(from: &CursorAnchor, to: &CursorAnchor, range: Utf16Range) -> bool {
+pub(crate) fn compatible_cursor_move(
+    from: &CursorAnchor,
+    to: &CursorAnchor,
+    range: Utf16Range,
+) -> bool {
     cursor_outside(from, range)
         && cursor_outside(to, range)
         && from.document_id == to.document_id

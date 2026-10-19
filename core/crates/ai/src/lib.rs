@@ -28,6 +28,8 @@ mod l2_overlay;
 pub mod l2_contract;
 pub mod l3_contract;
 pub mod l3_host_records;
+pub mod produced_span_ledger;
+mod sentence_boundary;
 pub use l2_contract::L2Result;
 mod privacy;
 mod provider;

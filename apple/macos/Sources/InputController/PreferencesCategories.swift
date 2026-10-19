@@ -8,17 +8,13 @@ public enum PreferencesCategory: String, CaseIterable, Sendable {
     case general
     case chineseEnglish
     case ai
-    case cloud
-    case privacy
 
     /// 侧栏展示名（中文，与 UI 文案一致）。
     public var displayName: String {
         switch self {
         case .general: return "通用"
         case .chineseEnglish: return "中文输入"
-        case .ai: return "AI（L2）"
-        case .cloud: return "AI（Cloud）"
-        case .privacy: return "隐私与授权"
+        case .ai: return "AI"
         }
     }
 
@@ -43,21 +39,14 @@ public enum PreferencesCategory: String, CaseIterable, Sendable {
             ]
         case .ai:
             return [
+                "l2ProviderMode",
                 "aiEnabled",
                 "continuationEnabled",
-                "l2ProviderMode",
-                "correctionTailSlots"
-            ]
-        case .cloud:
-            return [
+                "correctionTailSlots",
                 "cloudEndpoint",
                 "cloudModel",
                 "cloudAPIKey",
-                // 响应速度属于 CloudAISettings，且只能由 saveCloudSettings 落盘。
-                "cloudResponseSpeed"
-            ]
-        case .privacy:
-            return [
+                "cloudResponseSpeed",
                 "cloudL2ConsentSummary",
                 "cloudL2ConsentGrant",
                 "cloudL2ConsentRevoke"

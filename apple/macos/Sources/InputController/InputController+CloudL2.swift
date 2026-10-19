@@ -4,6 +4,7 @@ import CloudAI
 import Foundation
 import HostSupport
 import RustHostBridge
+import os.log
 
 // MARK: - 云端 L2 Direct 生产接线（Task 3，plan 2026-10-17-cloud-l2-direct）
 //
@@ -147,7 +148,19 @@ extension InputController {
             aiEnabled: config.aiEnabled, mode: config.mode, consentRevision: consent?.policyRevision ?? 0,
             origin: consent?.origin ?? "", fieldScope: consent?.fieldScope ?? "",
             consentGranted: CloudL2ConsentPolicy.authorizes(consent), configuration: configuration)
-        policy.configuredProvider = currentL2ProviderPolicy
+        
+        // 简化逻辑：用户配置了 API key → 使用云端，否则使用本地
+        do {
+            let storedConfig = try configStore.load()
+            if storedConfig.cloudApiKey != nil {
+                policy.configuredProvider = .byok
+            } else {
+                policy.configuredProvider = .local
+            }
+        } catch {
+            policy.configuredProvider = .local
+        }
+        
         return policy
     }
 

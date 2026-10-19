@@ -212,7 +212,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         inputSettingsStatusLabel.lineBreakMode = .byWordWrapping
         inputSettingsStatusLabel.maximumNumberOfLines = 3
 
-        // 隐私与授权页：说明必须显式包含目的主机、fieldScope 与第三方账户关联风险（spec §10）。
+        // 隐私授权控件定义
         let privacyTitle = NSTextField(labelWithString: "云端 L2 直连授权")
         privacyTitle.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
         let disclosureLabel = NSTextField(wrappingLabelWithString: CloudL2ConsentPolicy.disclosure)
@@ -223,28 +223,49 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         consentStack.orientation = .vertical
         consentStack.alignment = .leading
         consentStack.spacing = 6
-        let privacyStack = NSStackView(views: [privacyTitle, disclosureLabel, consentStack])
-        privacyStack.orientation = .vertical
-        privacyStack.alignment = .leading
-        privacyStack.spacing = 10
 
-        // AI 页：L2 开关 / 路由 / 尾槽与 L2 保存入口。
-        // 「AI 响应速度」属于 CloudAISettings，唯一持久化入口是 Cloud 页的
-        // saveCloudSettings(_:)，因此它随 cloudStack 一起放在 Cloud 页。
-        let l2Stack = NSStackView(views: [
-            l2Title,
-            aiEnabledCheckbox,
-            l2EnabledCheckbox,
-            l3AutoCheckbox,
-            continuationCheckbox,
-            modeRow,
-            tailRow,
-            saveL2Button,
-            l2StatusLabel
-        ])
-        l2Stack.orientation = .vertical
-        l2Stack.alignment = .leading
-        l2Stack.spacing = 8
+        // AI 页：合并所有 AI 相关配置（L2、云端 API、隐私授权）
+        let aiStack = NSStackView()
+        aiStack.orientation = .vertical
+        aiStack.alignment = .leading
+        aiStack.spacing = 10
+        
+        // L2 基础设置
+        aiStack.addArrangedSubview(l2Title)
+        aiStack.addArrangedSubview(aiEnabledCheckbox)
+        aiStack.addArrangedSubview(l2EnabledCheckbox)
+        aiStack.addArrangedSubview(l3AutoCheckbox)
+        aiStack.addArrangedSubview(continuationCheckbox)
+        aiStack.addArrangedSubview(modeRow)
+        aiStack.addArrangedSubview(tailRow)
+        aiStack.addArrangedSubview(saveL2Button)
+        aiStack.addArrangedSubview(l2StatusLabel)
+        
+        // 分隔线
+        let separator1 = NSBox()
+        separator1.boxType = .separator
+        aiStack.addArrangedSubview(separator1)
+        
+        // 云端 API 配置
+        aiStack.addArrangedSubview(cloudTitle)
+        aiStack.addArrangedSubview(endpointRow)
+        aiStack.addArrangedSubview(modelRow)
+        aiStack.addArrangedSubview(keyRow)
+        aiStack.addArrangedSubview(apiKeyHint)
+        aiStack.addArrangedSubview(responseSpeedRow)
+        aiStack.addArrangedSubview(responseSpeedHint)
+        aiStack.addArrangedSubview(saveCloudButton)
+        aiStack.addArrangedSubview(cloudStatusLabel)
+        
+        // 分隔线
+        let separator2 = NSBox()
+        separator2.boxType = .separator
+        aiStack.addArrangedSubview(separator2)
+        
+        // 隐私授权
+        aiStack.addArrangedSubview(privacyTitle)
+        aiStack.addArrangedSubview(disclosureLabel)
+        aiStack.addArrangedSubview(consentStack)
 
         let pinyinStack = NSStackView(views: [pinyinCheckbox, explanationLabel])
         pinyinStack.orientation = .vertical
@@ -253,30 +274,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         let schemeStack = makeInputSettingsStack()
 
-        // Cloud 页：endpoint / model / key 与「AI 响应速度」共用同一个保存入口
-        // saveCloudSettings(_:)，避免控件与其持久化按钮分处两页造成“改了不生效”。
-        let cloudStack = NSStackView(views: [
-            cloudTitle,
-            endpointRow,
-            modelRow,
-            keyRow,
-            apiKeyHint,
-            responseSpeedRow,
-            responseSpeedHint,
-            saveCloudButton,
-            cloudStatusLabel
-        ])
-        cloudStack.orientation = .vertical
-        cloudStack.alignment = .leading
-        cloudStack.spacing = 10
-
         // 现有控件按分类装入页面；控件实例与保存/门禁逻辑保持不变。
         let pages: [PreferencesCategory: NSView] = [
             .general: Self.makePage(category: .general, sections: [pinyinStack]),
             .chineseEnglish: Self.makePage(category: .chineseEnglish, sections: [schemeStack]),
-            .ai: Self.makePage(category: .ai, sections: [l2Stack]),
-            .cloud: Self.makePage(category: .cloud, sections: [cloudStack]),
-            .privacy: Self.makePage(category: .privacy, sections: [privacyStack])
+            .ai: Self.makePage(category: .ai, sections: [aiStack])
         ]
 
         configureSplitView()

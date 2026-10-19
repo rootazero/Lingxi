@@ -117,10 +117,9 @@ extension TrackBCoordinator {
         let config = currentL2Config
         let complete = host != nil && policy != nil && config != nil
         let aiMasterEnabled = complete && (policy?.aiEnabled ?? false) && (config?.aiEnabled ?? false)
-        let cloudAdmissible = aiMasterEnabled && (config?.mode == .cloud)
-            && (config?.cloudPolicy == .cloud) && (config?.cloudReady ?? false)
-            && (policy?.consentGranted ?? false)
-        let provider: L2ProviderPolicy = cloudAdmissible ? (policy?.configuredProvider ?? .byok) : .local
+        
+        // 简化逻辑：policy 里已经决定好了用本地还是云端
+        let provider: L2ProviderPolicy = policy?.configuredProvider ?? .local
 
         var facts = CloudL2Facts(
             aiMasterEnabled: aiMasterEnabled,

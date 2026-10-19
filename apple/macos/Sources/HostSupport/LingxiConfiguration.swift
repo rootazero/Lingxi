@@ -163,6 +163,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
             fallback: "halfwidth")
         cloudEndpoint = try container.decodeIfPresent(String.self, forKey: .cloudEndpoint) ?? "https://api.deepseek.com/v1/chat/completions"
         cloudModel = try container.decodeIfPresent(String.self, forKey: .cloudModel) ?? "deepseek-chat"
+        cloudApiKey = try container.decodeIfPresent(String.self, forKey: .cloudApiKey)
         l2Consent = try container.decodeIfPresent(L2ConsentRecord.self, forKey: .l2Consent)
 
         // ---- 新字段：snake_case 优先，camelCase 读兼容仅作为一次回退 ----
@@ -254,7 +255,9 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         // MARK: - v0 UserDefaults 迁移路径（一次性，读取后立即删除明文）
         // 旧 v0 版本将 API key、endpoint、model 存在 UserDefaults 明文；新版本存在 config.json。
         let defaults = UserDefaults.standard
-        if let legacyKey = defaults.string(forKey: "com.lingxi.inputmethod.cloud-ai.apikey"),
+        // 只在 JSON 中没有 cloudApiKey 时才从 UserDefaults 迁移
+        if cloudApiKey == nil,
+           let legacyKey = defaults.string(forKey: "com.lingxi.inputmethod.cloud-ai.apikey"),
            !legacyKey.isEmpty {
             // 发现旧明文 API key；迁移到 config.json 的 cloudApiKey 字段
             self.cloudApiKey = legacyKey
@@ -416,11 +419,13 @@ public final class LingxiConfigurationStore: @unchecked Sendable {
         }
         
         let data = try Data(contentsOf: fileURL)
-        let config = try JSONDecoder().decode(LingxiConfiguration.self, from: data)
+        let decoder = JSONDecoder()
+        let config = try decoder.decode(LingxiConfiguration.self, from: data)
         
-        // UserDefaults 迁移在 init(from:) 中已完成，这里只需要保存更新后的配置
-        if config.cloudApiKey != nil || !config.cloudEndpoint.isEmpty || !config.cloudModel.isEmpty {
-            // 如果迁移发生过，保存一次以持久化迁移结果
+        // UserDefaults 迁移在 init(from:) 中完成；如果发生了迁移（cloudApiKey 被设置了），
+        // 立即保存以持久化迁移结果
+        let needsSave = config.cloudApiKey != nil && !data.contains("cloudApiKey".utf8)
+        if needsSave {
             try? saveLocked(config)
         }
         

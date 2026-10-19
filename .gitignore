@@ -24,6 +24,5 @@
 /apple/macos/.build/
 /apple/macos/dist/
 
-# Xcode 用户状态
-/apple/macos/.swiftpm/xcode/package.xcworkspace/xcuserdata/
-/apple/macos/.swiftpm/xcode/xcuserdata/
+# Xcode 用户状态（SwiftPM 自动生成的 Xcode workspace）
+/apple/macos/.swiftpm/

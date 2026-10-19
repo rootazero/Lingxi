@@ -179,16 +179,16 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         // ai_response_speed
         aiResponseSpeed = try container.decodeIfPresent(AIResponseSpeed.self, forKey: .ai_response_speed) ?? .fast
         
-        // l2_enabled（缺省 false；但 v0→v1 迁移：如果 config.json 没有这个字段且旧 aiEnabled 为 true，
-        // 且也没有旧 l2ProviderMode（说明是简单 v0 配置），则自动开启 l2_enabled，让老用户保持 AI 功能）
-        let hasLegacyProviderMode = (try? container.decodeIfPresent(UInt32.self, forKey: .l2ProviderMode)) != nil
+        // l2_enabled（缺省 false；v0→v1 迁移：旧 aiEnabled=true 且无显式 l2_enabled 时自动开启，
+        // 保持老用户的 AI 功能。provider mode 的存在不影响此迁移——它只表示用户选过 endpoint，
+        // 不代表用户不想用 L2）
         if let explicitL2 = try container.decodeIfPresent(Bool.self, forKey: .l2_enabled) {
             l2Enabled = explicitL2
-        } else if aiEnabled && !hasLegacyProviderMode {
-            // v0 迁移：旧 aiEnabled=true 且未设置 l2_enabled 且无 l2ProviderMode 时，自动开启 L2
+        } else if aiEnabled {
+            // v0 迁移：旧 aiEnabled=true 且未设置 l2_enabled 时，自动开启 L2
             l2Enabled = true
             os_log(.info, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "Config"),
-                   "v0→v1 migration: simple aiEnabled=true without explicit l2_enabled or provider mode, enabling L2")
+                   "v0→v1 migration: aiEnabled=true without explicit l2_enabled, enabling L2")
         } // else: default false
         // l2_provider
         if let rawProvider = try container.decodeIfPresent(String.self, forKey: .l2_provider) {

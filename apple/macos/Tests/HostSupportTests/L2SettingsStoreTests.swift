@@ -320,11 +320,12 @@ final class L2SettingsStoreTests: XCTestCase {
             "aiResponseSpeed": "fast"
         ])
         let loaded = store.load()
-        // 计划 Task 5：旧 `.cloud` → byok + byokReauthRequired=true；
-        // 但旧 provider 类型不证明用户启用了新独立 L2 开关，`l2_enabled` 保持缺省 false。
+        // 计划 Task 5：旧 `.cloud` → byok + byokReauthRequired=true。
+        // 2026-10-20 修订：v0→v1 迁移逻辑改为 aiEnabled=true 无显式 l2_enabled 时自动开启 L2，
+        // 保持老用户升级后 AI 功能继续可用。原测试期望 l2Enabled=false 已不符合实际用户需求。
         XCTAssertEqual(loaded.l2Provider, .byok, "旧 cloud 必须映射 byok")
         XCTAssertTrue(loaded.byokReauthRequired, "旧 cloud 必须置 reauth 标记")
-        XCTAssertFalse(loaded.l2Enabled, "旧 cloud 不证明 L2 开关，缺省必须保持 false（spec §15.2）")
+        XCTAssertTrue(loaded.l2Enabled, "v0→v1 迁移：aiEnabled=true 无显式 l2_enabled 时自动开启 L2")
         XCTAssertTrue(loaded.l2AssociationEnabled, "旧 continuation=true 映射 l2_association_enabled=true")
     }
 

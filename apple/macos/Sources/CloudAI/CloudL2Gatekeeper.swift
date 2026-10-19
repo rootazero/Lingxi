@@ -146,22 +146,24 @@ public final class CloudL2Gatekeeper {
         l2Admissible(providerOverride: nil, requireAssociation: false)
     }
 
-    /// L2 上行判定（Task 5 完整判据）。
+    /// L2 上行判定（开源简化版）。
     ///
-    /// 全部条件：
+    /// 条件：
     /// - `aiMasterEnabled`（总闸）
     /// - `l2Enabled`（L2 总闸）
     /// - `!secureInputActive`
     /// - `l2Provider != .local`
-    /// - `!byokReauthRequired`（旧 cloud 必须重授权）
     /// - `requireAssociation` 时 `l2AssociationEnabled`
     /// - `providerOverride` 时 policy 必须匹配
+    ///
+    /// 已移除商业授权检查：
+    /// - 不再检查 `byokReauthRequired`（开源版本不需要重新授权）
     public func l2Admissible(providerOverride: L2ProviderPolicy? = nil,
                               requireAssociation: Bool = false) -> Bool {
         let f = facts
         guard f.aiMasterEnabled, f.l2Enabled, !f.secureInputActive else { return false }
         guard f.l2Provider != .local else { return false }
-        guard !f.byokReauthRequired else { return false }
+        // 移除商业授权检查：guard !f.byokReauthRequired else { return false }
         if let providerOverride, f.l2Provider != providerOverride { return false }
         if requireAssociation, !f.l2AssociationEnabled { return false }
         return true
@@ -180,23 +182,25 @@ public final class CloudL2Gatekeeper {
         }
     }
 
-    /// L3 上行是否允许：plan §L3 能力边界。
+    /// L3 上行是否允许：plan §L3 能力边界（开源简化版）。
     ///
     /// 必要条件：
     /// - `aiMasterEnabled` && `l2Enabled`（L3 在 L2 之上）
     /// - `!secureInputActive`
     /// - `l3AutoSentenceCorrection`（用户主开关）
     /// - `l3AutoConsent != nil && .granted`
-    /// - `!byokReauthRequired`（旧 cloud 配置下 L3 也不接受）
     /// - `l3Provider.resolved(for: l2Provider) != .local`
     /// - iOS v1：永远 false（由 `PlatformCapabilities` 决定）
+    ///
+    /// 已移除商业授权检查：
+    /// - 不再检查 `byokReauthRequired`（开源版本不需要重新授权）
     public func l3Admissible(platformAllowsL3: Bool) -> Bool {
         guard platformAllowsL3 else { return false }
         let f = facts
         guard f.aiMasterEnabled, !f.secureInputActive else { return false }
         guard f.l3AutoSentenceCorrection else { return false }
         guard f.l3AutoConsent?.granted == true else { return false }
-        guard !f.byokReauthRequired else { return false }
+        // 移除商业授权检查：guard !f.byokReauthRequired else { return false }
         let resolved = f.l3Provider.resolved(for: f.l2Provider)
         return resolved != .local
     }

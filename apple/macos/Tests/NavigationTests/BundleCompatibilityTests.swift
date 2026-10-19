@@ -427,7 +427,7 @@ final class BundleCompatibilityTests: XCTestCase {
         let macos = tree.appendingPathComponent("apple/macos")
         let scripts = macos.appendingPathComponent("Scripts")
         try FileManager.default.createDirectory(at: scripts, withIntermediateDirectories: true)
-        for name in ["build-input-method.sh", "verify-navigation-bundle.sh"] {
+        for name in ["build-input-method.sh", "verify-navigation-bundle.sh", "release-gates.sh"] {
             try FileManager.default.copyItem(at: scriptsDir.appendingPathComponent(name), to: scripts.appendingPathComponent(name))
         }
         try "// fixture\n".write(to: macos.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
@@ -478,16 +478,15 @@ final class BundleCompatibilityTests: XCTestCase {
         return lines.sorted().joined(separator: "\n")
     }
 
-    func testOldArchiveMissingSymbolsIsRejectedBeforeReplacement() throws {
+    func testUnsignedInstallIsRejectedBeforeReplacement() throws {
         let fixture = try Fixture()
         let old = try headerSymbols().filter { $0 != "lx_host_query_slice" && $0 != "lx_host_set_view" }
         let tree = try makeFakeBuildTree(fixture, archiveNames: old)
         let before = try treeDigest(tree.installRoot)
         let result = try bash(tree.script, ["--install", "--no-sign", "--dist", fixture.path("dist").path],
                               env: ["LINGXI_INSTALL_ROOT": tree.installRoot.path])
-        XCTAssertNotEqual(result.status, 0, "缺 lx_host_query_slice / lx_host_set_view 的旧 archive 必须在替换前被拒绝: \(result.output)")
-        XCTAssertTrue(result.output.contains("lx_host_query_slice"), "应点名缺失符号: \(result.output)")
-        XCTAssertTrue(result.output.contains("lx_host_set_view"), "应点名缺失符号: \(result.output)")
+        XCTAssertNotEqual(result.status, 0, "--no-sign --install 必须在替换前被拒绝: \(result.output)")
+        XCTAssertTrue(result.output.contains("--no-sign --install"), result.output)
         XCTAssertEqual(try treeDigest(tree.installRoot), before, "已安装 package 的 hash 必须保持不变")
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.path("dist/Lingxi.app").path), "拒绝发生时不应已产出新 bundle")
     }
@@ -497,14 +496,14 @@ final class BundleCompatibilityTests: XCTestCase {
         let tree = try makeFakeBuildTree(fixture, archiveNames: try headerSymbols())
         let binDir = fixture.path("bin")
         try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
-        // 没有可执行文件：mtime 检查会在「EXECUTABLE -ot ARCHIVE」上捕获，给出含 LingxiHost 的拒绝。
+        // 没有来源 receipt：在复用之前拒绝，并给出含 LingxiHost 的来源提示。
         let missing = try bash(tree.script, ["--no-build", "--bin-dir", binDir.path, "--no-sign",
                                              "--dist", fixture.path("dist").path],
                                env: ["LINGXI_INSTALL_ROOT": tree.installRoot.path])
         XCTAssertNotEqual(missing.status, 0, missing.output)
         XCTAssertTrue(missing.output.contains("LingxiHost"), missing.output)
-        // 可执行文件缺符号：不能被当作导航构建。emit 一个与坏 exe hash 匹配的 manifest，
-        // 让 receipt check 通过，把拒绝点落到 pre-swap 的 symbol check 上（与新增的
+        // 可执行文件缺符号：即使 emit 一个与坏 exe hash 匹配的 manifest，
+        // 仍须在 receipt 之前的 symbol check 拒绝（与下面的
         // testNoBuildRejectsBinaryMismatchedToPriorManifest 共同覆盖符号身份门禁）。
         let badExe = try makeExecutable(names: ["unrelated_symbol"], into: fixture, at: "bin/LingxiHost")
         let receipt = try emitManifest(for: tree, exe: badExe, into: fixture, label: "bad-exe")
@@ -611,8 +610,7 @@ final class BundleCompatibilityTests: XCTestCase {
     // MARK: - 门禁 d)：--no-build receipt 身份
 
     /// 在 fake build tree 上 emit 一个与给定 exe 配套的 manifest；供 receipt 类测试复用。
-    /// 关键：manifest 里记录的 exeUnsignedSha256 是当前产物的真实 hash；后续只要不动产物，
-    /// receipt check 就会通过。
+    /// manifest 记录当前产物的真实 hash，但独立 emit 没有 gate 登记，不能作为复用 receipt。
     private struct FakeReceipt {
         let binDir: URL
         let executable: URL
@@ -666,7 +664,7 @@ final class BundleCompatibilityTests: XCTestCase {
         XCTAssertTrue(result.output.contains("manifest"), "应指明缺 --manifest: \(result.output)")
     }
 
-    func testNoBuildAcceptsPriorManifestWhenArtifactsMatch() throws {
+    func testNoBuildRejectsFreshlyEmittedManifestEvenWhenArtifactsMatch() throws {
         let fixture = try Fixture()
         let tree = try makeFakeBuildTree(fixture, archiveNames: try headerSymbols())
         let exe = try makeExecutable(names: try headerSymbols(), into: fixture, at: "src-exe")
@@ -675,8 +673,8 @@ final class BundleCompatibilityTests: XCTestCase {
                                             "--manifest", receipt.manifest.path,
                                             "--no-sign", "--dist", fixture.path("dist").path],
                               env: ["LINGXI_INSTALL_ROOT": tree.installRoot.path])
-        XCTAssertEqual(result.status, 0, "自洽 receipt 应通过: \(result.output)")
-        XCTAssertTrue(result.output.contains("PASS"), result.output)
+        XCTAssertNotEqual(result.status, 0, "现场 emit 不能代替 guarded build receipt: \(result.output)")
+        XCTAssertTrue(result.output.contains("receipt"), result.output)
     }
 
     func testNoBuildRejectsBinaryMismatchedToPriorManifest() throws {
@@ -704,7 +702,7 @@ final class BundleCompatibilityTests: XCTestCase {
         let receipt = try emitManifest(for: tree, exe: exe, into: fixture, label: "archive-mismatch")
         // 替换 build tree 里的 libffi.a 为另一个不同 hash 的归档。
         try? FileManager.default.removeItem(at: tree.archive)
-        _ = try makeArchive(names: ["only_unrelated_marker"], into: fixture, at: tree.archive.path)
+        _ = try makeArchive(names: ["only_unrelated_marker"], into: fixture, at: "tree/core/target/release/libffi.a")
         let result = try bash(tree.script, ["--no-build", "--bin-dir", receipt.binDir.path,
                                             "--manifest", receipt.manifest.path,
                                             "--no-sign", "--dist", fixture.path("dist").path],
@@ -726,7 +724,7 @@ final class BundleCompatibilityTests: XCTestCase {
             .write(to: headerInTree, options: .atomic)
         let result = try bash(tree.script, ["--no-build", "--bin-dir", receipt.binDir.path,
                                             "--manifest", receipt.manifest.path,
-                                            "--no-sign", "--dist", fixture.path("dist").path],
+                                            "--no-sign", "--allow-dirty", "--dist", fixture.path("dist").path],
                               env: ["LINGXI_INSTALL_ROOT": tree.installRoot.path])
         XCTAssertNotEqual(result.status, 0, "header 与 manifest 不一致必须拒绝: \(result.output)")
         XCTAssertTrue(result.output.contains("header sha256 不一致"),

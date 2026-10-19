@@ -10,7 +10,7 @@
 #   按固定布局组装 `.app`、写入 Info.plist、ad-hoc 签名。这是当前唯一可行的确定性做法。
 #
 # 本脚本做的事（全部离线、可重复）：
-#   1) `swift build -c <config>` 产出 `LingxiHost`（已静态链接 `core/target/release/libffi.a`）；
+#   1) 经固定 dual-wrap/lock/guard 重建 release libffi.a，再 `swift build` 链接；
 #   2) 按固定布局组装 `<dist>/Lingxi.app`：
 #        Lingxi.app/Contents/MacOS/LingxiHost      ← 可执行文件
 #        Lingxi.app/Contents/Info.plist            ← Sources/MacInputMethodApp/Info.plist（IMK 契约）
@@ -47,7 +47,7 @@ usage() {
   --dist DIR     产物目录（默认 apple/macos/dist）
   --install      构建后复制到 ~/Library/Input Methods/（默认不安装）
   --no-sign      跳过 codesign（默认 ad-hoc 签名）
-  --no-build     跳过 swift build，复用已有可执行文件；仍须通过符号与 manifest 核对
+  --no-build     跳过 Rust/Swift build，只复用本工作树 gate 已登记的 receipt 与匹配产物
   --bin-dir DIR  指定可执行文件所在目录（默认取 swift build --show-bin-path；供测试隔离）
   --manifest     --no-build 时提供先前正常 build 产出的 manifest（receipt），可核对 commit / tree /
                  header / archive / binary 全部真实匹配
@@ -55,7 +55,8 @@ usage() {
   -h, --help     显示本帮助
 
 始终以 release 归档 core/target/release/libffi.a 链接（Package.swift 内固定路径）；
-若该归档缺失，脚本会明确报错并提示先跑 `cargo build -p ffi --release`。
+正常构建必须经 /tmp/lingxi-cargo-dual-wrap.sh（双锁与 4 GiB guard），无旁路。
+--install 不接受 --no-sign；--allow-dirty 只允许非安装调试。
 USAGE
 }
 
@@ -82,7 +83,11 @@ BUNDLE_NAME="Lingxi.app"
 CONNECTION_NAME="com.lingxi.inputmethod.TrackA_Connection"
 MANIFEST_PATH=""
 SNAP_DIR=""
-STAGED_BUNDLE=""
+STAGED_DIR=""
+INSTALL_LOCK=""
+INSTALL_COMMITTED=0
+INSTALL_ATTEMPTED=0
+BUILD_TEMP=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -102,6 +107,56 @@ done
 fail() { echo "error: $*" >&2; exit 1; }
 step() { echo "==> $*"; }
 
+# shellcheck source=release-gates.sh
+source "${SCRIPT_DIR}/release-gates.sh"
+[[ "${DO_INSTALL}" -eq 0 || "${DO_SIGN}" -eq 1 ]] || fail "--no-sign --install 禁止：生产安装必须签名并验证"
+[[ "${DO_BUILD}" -eq 0 || -z "${BIN_DIR_OVERRIDE}" ]] || fail "--bin-dir 只用于 --no-build"
+
+# EXIT 与信号共用回滚：只有 post-swap verify 成功后才能删除旧安装。
+cleanup() {
+  local rc=$?
+  trap - EXIT
+  trap '' INT TERM  # 回滚不再被第二个可捕获信号打断
+  if [[ "${INSTALL_COMMITTED}" -eq 0 ]]; then
+    if [[ -n "${SNAP_DIR}" && ( -e "${SNAP_DIR}/${BUNDLE_NAME}" || -L "${SNAP_DIR}/${BUNDLE_NAME}" ) ]]; then
+      rm -rf "${TARGET}"
+      if ! mv "${SNAP_DIR}/${BUNDLE_NAME}" "${TARGET}"; then
+        echo "error: 恢复旧安装失败；保留唯一备份 ${SNAP_DIR}，请手动恢复" >&2
+        SNAP_DIR=""
+        rc=1
+      fi
+    elif [[ "${INSTALL_ATTEMPTED}" -eq 1 ]]; then
+      rm -rf "${TARGET}"
+    fi
+  fi
+  [[ -z "${SNAP_DIR}" ]] || rm -rf "${SNAP_DIR}"
+  [[ -z "${STAGED_DIR}" ]] || rm -rf "${STAGED_DIR}"
+  [[ -z "${INSTALL_LOCK}" ]] || rmdir "${INSTALL_LOCK}"
+  [[ -z "${BUILD_TEMP}" ]] || rm -rf "${BUILD_TEMP}"
+  exit "${rc}"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+# --dist 不得指向安装路径或其祖先/后代（包括软链别名），否则组装的 rm -rf 会提前毁掉旧包。
+python3 - "${DIST_DIR}/${BUNDLE_NAME}" "${LINGXI_INSTALL_ROOT:-${HOME}/Library/Input Methods}/${BUNDLE_NAME}" <<'PY'
+import os, sys
+app, target = map(os.path.realpath, sys.argv[1:])
+if os.path.commonpath([app, target]) in [app, target]:
+    raise SystemExit('error: --dist 与安装路径重叠，禁止直接组装到安装目录')
+PY
+SOURCE_BEFORE="$(release_source_fingerprint "${REPO_ROOT}")" || fail "无法读取源码身份"
+if [[ -n "$(release_dirty_status "${REPO_ROOT}")" ]]; then
+  [[ "${ALLOW_DIRTY}" -eq 1 && "${DO_INSTALL}" -eq 0 ]] || fail "dirty 工作树禁止发布/安装（包括 Scripts、docs 与未跟踪文件）"
+fi
+BUILD_TEMP="$(mktemp -d "${TMPDIR:-/tmp}/lingxi-release.XXXXXX")"
+# 提前拷贝 receipt：--manifest 可以指向稍后会重组的 dist bundle 内部。
+if [[ "${DO_BUILD}" -eq 0 ]]; then
+  [[ -n "${MANIFEST_PATH}" && -f "${MANIFEST_PATH}" ]] || fail "--no-build 必须提供 --manifest PATH（已登记的 receipt）；LingxiHost 来源不可现场补造"
+  cp "${MANIFEST_PATH}" "${BUILD_TEMP}/receipt.json"
+  MANIFEST_PATH="${BUILD_TEMP}/receipt.json"
+fi
+
 # ---------------------------------------------------------------------------
 # 0) 前置检查：所有输入必须在场，否则明确失败（不静默降级）。
 # ---------------------------------------------------------------------------
@@ -109,20 +164,32 @@ step() { echo "==> $*"; }
 [[ -f "${SEED_DICT}" ]] || fail "缺少 seed.lx: ${SEED_DICT}。请先在 core/ 运行 make seed"
 [[ -f "${SEED_NOTICE}" ]] || fail "缺少 NOTICE-seed.txt: ${SEED_NOTICE}。请先在 core/ 运行 make seed"
 [[ -f "${PACKAGE_DIR}/Package.swift" ]] || fail "缺少 Package.swift: ${PACKAGE_DIR}/Package.swift"
-[[ -f "${RUST_STATICLIB}" ]] || fail "缺少 Rust staticlib: ${RUST_STATICLIB}
-   Package.swift 以 archive 全路径链接该归档。请先构建（shell 中）:
-     cargo build -p ffi --release --manifest-path ${REPO_ROOT}/core/Cargo.toml"
 
 [[ -f "${FFI_HEADER}" ]] || fail "缺少 Rust ABI 头文件: ${FFI_HEADER}"
 [[ -f "${VERIFIER}" ]] || fail "缺少验证器: ${VERIFIER}"
 
-# 导航门禁 a)：archive 必须含头文件声明的全部符号。在编译、组装、安装之前拒绝旧归档。
+# 来源门禁：不能把已有归档的 hash/符号当作当前源码构建证据。
+if [[ "${DO_BUILD}" -eq 1 ]]; then
+  [[ -x "${RELEASE_WRAPPER}" && -x "${RELEASE_GUARD}" ]] || fail "缺少固定 dual-wrap/guard，禁止绕过 Rust 构建门禁"
+  step "${RELEASE_WRAPPER} ${RELEASE_CARGO_COMMAND}（cwd=core）"
+  # 删除单个忽略产物，确保 target/config/env 指向别处时不会误用旧归档。
+  # Cargo 发现最终输出缺失会重新产出；不清理 target 或任何用户数据。
+  rm -f "${RUST_STATICLIB}"
+  (cd "${REPO_ROOT}/core" && "${RELEASE_WRAPPER}" cargo build -p ffi --release --locked --offline \
+    --target-dir "${REPO_ROOT}/core/target") || fail "guarded Rust release build 失败；未运行 Swift 链接"
+fi
+[[ -f "${RUST_STATICLIB}" ]] || fail "缺少 Rust release staticlib: ${RUST_STATICLIB}"
+ARCHIVE_BEFORE="$(release_sha256 "${RUST_STATICLIB}")"
+HEADER_BEFORE="$(release_sha256 "${FFI_HEADER}")"
+[[ "$(release_source_fingerprint "${REPO_ROOT}")" == "${SOURCE_BEFORE}" ]] || fail "Rust build 期间源码/HEAD/tree 变化"
+
+# 导航门禁 a)：archive 必须含头文件声明的全部符号。在 Swift 链接之前拒绝旧归档。
 step "校验 libffi.a 符号（旧归档会在此被拒绝）"
 bash "${VERIFIER}" --check-archive --archive "${RUST_STATICLIB}" --header "${FFI_HEADER}" \
   || fail "libffi.a 缺少头文件声明的符号，拒绝继续（未替换任何已安装的 bundle）。请重建: cargo build -p ffi --release"
 
 # ---------------------------------------------------------------------------
-# 1) 编译（SwiftPM 负责编译/链接；Rust staticlib 由上面的前置检查保证存在）。
+# 1) 编译（SwiftPM 负责编译/链接；Rust staticlib 已经 guarded build）。
 # ---------------------------------------------------------------------------
 if [[ -n "${BIN_DIR_OVERRIDE}" ]]; then
   BIN_DIR="${BIN_DIR_OVERRIDE}"
@@ -136,7 +203,11 @@ if [[ "${DO_BUILD}" -eq 1 ]]; then
     fail "--bin-dir 只用于 --no-build（复用既有可执行文件），不能与构建同用"
   fi
   step "swift build -c ${CONFIGURATION} (${PACKAGE_DIR})"
+  # SwiftPM 不保证感知 Package.swift 外部 archive 的内容变化，强制重新链接最终产品。
+  rm -f "${EXECUTABLE}"
   swift build -c "${CONFIGURATION}" --package-path "${PACKAGE_DIR}"
+  [[ "$(release_sha256 "${RUST_STATICLIB}")" == "${ARCHIVE_BEFORE}" ]] || fail "Swift 链接期间 archive 变化，拒绝生成 receipt"
+  [[ "$(release_source_fingerprint "${REPO_ROOT}")" == "${SOURCE_BEFORE}" ]] || fail "Swift build 期间源码/HEAD/tree 变化，拒绝生成 receipt"
 else
   step "跳过构建（--no-build），复用 ${EXECUTABLE}；仍校验符号与 manifest"
 fi
@@ -228,11 +299,31 @@ plist_repertoire="$(/usr/libexec/PlistBuddy -c "Print :tsInputMethodCharacterRep
 
 # 导航门禁 c)：manifest（提交树 / 生成物 / producer）。签名会改写 Mach-O 并密封 Resources，
 # 所以在签名前写入，验证器按「去签名」口径核对可执行文件。
-step "生成 ${MANIFEST_RELATIVE}"
-bash "${VERIFIER}" --emit-manifest --bundle "${APP_DIR}" --manifest "${APP_DIR}/${MANIFEST_RELATIVE}" \
-  --repo-root "${REPO_ROOT}" --archive "${RUST_STATICLIB}" --header "${FFI_HEADER}" \
-  --configuration "${CONFIGURATION}" \
-  || fail "生成 navigation-build.json 失败"
+if [[ "${DO_BUILD}" -eq 1 ]]; then
+  PROVENANCE="${BUILD_TEMP}/provenance.plist"
+  plutil -create xml1 "${PROVENANCE}"
+  provenance_field() { plutil -insert "$1" -string "$2" "${PROVENANCE}"; }
+  provenance_field gateVersion "${RELEASE_GATE_VERSION}"
+  provenance_field commit "$(git -C "${REPO_ROOT}" rev-parse HEAD)"
+  provenance_field tree "$(git -C "${REPO_ROOT}" rev-parse 'HEAD^{tree}')"
+  provenance_field sourceFingerprint "${SOURCE_BEFORE}"
+  provenance_field cargoCommand "${RELEASE_CARGO_COMMAND}"
+  provenance_field cargoCwd "core"
+  provenance_field rustProfile "release"
+  provenance_field rustToolchain "$(rustc -vV)"
+  provenance_field wrapperSha256 "$(release_sha256 "${RELEASE_WRAPPER}")"
+  provenance_field guardSha256 "$(release_sha256 "${RELEASE_GUARD}")"
+  provenance_field archiveSha256 "${ARCHIVE_BEFORE}"
+  provenance_field headerSha256 "${HEADER_BEFORE}"
+  step "生成 ${MANIFEST_RELATIVE}（尚未登记为可复用 receipt）"
+  bash "${VERIFIER}" --emit-manifest --bundle "${APP_DIR}" --manifest "${APP_DIR}/${MANIFEST_RELATIVE}" \
+    --repo-root "${REPO_ROOT}" --archive "${RUST_STATICLIB}" --header "${FFI_HEADER}" \
+    --configuration "${CONFIGURATION}" --provenance "${PROVENANCE}" \
+    || fail "生成 navigation-build.json 失败"
+else
+  # 不重 emit / 不重新登记：旧 receipt 的 source/build 事实必须原样保留。
+  cp "${MANIFEST_PATH}" "${APP_DIR}/${MANIFEST_RELATIVE}"
+fi
 
 # ---------------------------------------------------------------------------
 # 3) ad-hoc 签名（TIS 只会加载已签名的 bundle）。
@@ -259,6 +350,16 @@ VERIFY_ARGS=(--bundle "${APP_DIR}" --manifest "${APP_DIR}/${MANIFEST_RELATIVE}"
 if [[ "${ALLOW_DIRTY}" -eq 1 && "${DO_INSTALL}" -eq 0 ]]; then VERIFY_ARGS+=(--allow-dirty); fi
 step "核对 bundle 身份（verify-navigation-bundle.sh）"
 bash "${VERIFIER}" "${VERIFY_ARGS[@]}" || fail "bundle 身份核对未通过，终止（未安装）"
+[[ "$(release_source_fingerprint "${REPO_ROOT}")" == "${SOURCE_BEFORE}" ]] || fail "组装期间源码/HEAD/tree 变化"
+[[ "$(release_sha256 "${RUST_STATICLIB}")" == "${ARCHIVE_BEFORE}" ]] || fail "组装期间 archive 变化"
+if [[ "${DO_BUILD}" -eq 1 && -z "$(release_dirty_status "${REPO_ROOT}")" ]]; then
+  # 只有本入口成功执行 Rust+Swift+bundle verify 后才登记。独立 emit 不会产生此记录。
+  RECEIPTS="$(release_receipt_dir "${REPO_ROOT}")"
+  mkdir -p "${RECEIPTS}"
+  RECEIPT_HASH="$(release_sha256 "${APP_DIR}/${MANIFEST_RELATIVE}")"
+  cp "${APP_DIR}/${MANIFEST_RELATIVE}" "${BUILD_TEMP}/registered.json"
+  mv "${BUILD_TEMP}/registered.json" "${RECEIPTS}/${RECEIPT_HASH}.json"
+fi
 
 # ---------------------------------------------------------------------------
 # 4) 可选安装到 ~/Library/Input Methods/。
@@ -270,81 +371,41 @@ if [[ "${DO_INSTALL}" -eq 1 ]]; then
   step "安装到 ${INSTALL_ROOT}/${BUNDLE_NAME}"
   mkdir -p "${INSTALL_ROOT}"
   TARGET="${INSTALL_ROOT}/${BUNDLE_NAME}"
-  cleanup_install() {
-    if [[ -n "${SNAP_DIR}" && -d "${SNAP_DIR}" ]]; then
-      rm -rf "${SNAP_DIR}" || true
-    fi
-    if [[ -n "${STAGED_BUNDLE}" && -d "${STAGED_BUNDLE}" ]]; then
-      rm -rf "${STAGED_BUNDLE}" || true
-    fi
-  }
-  trap cleanup_install EXIT
-
+  # 同根并发安装直接失败，不等待，不让两个事务互相清理/覆盖。
+  if mkdir "${INSTALL_ROOT}/.${BUNDLE_NAME}.install-lock"; then
+    INSTALL_LOCK="${INSTALL_ROOT}/.${BUNDLE_NAME}.install-lock"
+  else
+    fail "安装目录正被另一事务使用；请检查 install-lock"
+  fi
   install_one_step() { echo "    install: $*"; }
 
-  # 1) snapshot 现有副本（若存在）。SNAP_DIR 与 STAGED_BUNDLE 都建在 INSTALL_ROOT 下，
-  # 这样 mv 走的是同一文件系统的 rename（原子）；bundle 改名前先把它搬走留出位置。
-  if [[ -e "${TARGET}" ]]; then
-    SNAP_DIR="$(mktemp -d "${INSTALL_ROOT}/.${BUNDLE_NAME}.snapshot.XXXXXX")" \
-      || fail "无法创建 snapshot 目录: ${INSTALL_ROOT}/.${BUNDLE_NAME}.snapshot.*"
-    mv "${TARGET}" "${SNAP_DIR}/${BUNDLE_NAME}" \
-      || { rm -rf "${SNAP_DIR}"; fail "snapshot 已安装副本失败（${TARGET} 未被改动）"; }
-    install_one_step "snapshot 旧副本 → ${SNAP_DIR##*/}/"
-  fi
-
-  # 2) staged copy：先复制到隐藏目录，验证通过再原子替换。
-  STAGED_DIR="$(mktemp -d "${INSTALL_ROOT}/.${BUNDLE_NAME}.staged.XXXXXX")" \
-    || { [[ -n "${SNAP_DIR}" ]] && mv "${SNAP_DIR}/${BUNDLE_NAME}" "${TARGET}"; fail "无法创建 staged 目录"; }
+  # 1) 旧路径完全不动，先完成复制和签名/身份验证。
+  STAGED_DIR="$(mktemp -d "${INSTALL_ROOT}/.${BUNDLE_NAME}.staged.XXXXXX")"
   STAGED_BUNDLE="${STAGED_DIR}/${BUNDLE_NAME}"
-  install_one_step "staged cp -R → ${STAGED_DIR##*/}/"
-  cp -R "${APP_DIR}" "${STAGED_BUNDLE}" \
-    || { [[ -n "${SNAP_DIR}" ]] && mv "${SNAP_DIR}/${BUNDLE_NAME}" "${TARGET}"; rm -rf "${STAGED_DIR}"; fail "staged 复制失败（${APP_DIR} → ${STAGED_BUNDLE}）"; }
-
-  # 3) pre-swap verify：在替换前先核对 staged 副本。
+  cp -R "${APP_DIR}" "${STAGED_BUNDLE}" || fail "staged 复制失败：旧包保持不变"
   install_one_step "staged verify（pre-swap）"
-  STAGED_VERIFY=(--bundle "${STAGED_BUNDLE}" --manifest "${STAGED_BUNDLE}/${MANIFEST_RELATIVE}"
-                 --repo-root "${REPO_ROOT}" --archive "${RUST_STATICLIB}" --header "${FFI_HEADER}")
-  [[ "${DO_SIGN}" -eq 1 ]] && STAGED_VERIFY+=(--require-signature)
-  if ! bash "${VERIFIER}" "${STAGED_VERIFY[@]}"; then
-    [[ -n "${SNAP_DIR}" ]] && mv "${SNAP_DIR}/${BUNDLE_NAME}" "${TARGET}"
-    rm -rf "${STAGED_DIR}"
-    fail "staged 副本核对未通过：旧包保持不变"
+  bash "${VERIFIER}" --bundle "${STAGED_BUNDLE}" --manifest "${STAGED_BUNDLE}/${MANIFEST_RELATIVE}" \
+    --repo-root "${REPO_ROOT}" --archive "${RUST_STATICLIB}" --header "${FFI_HEADER}" --require-signature \
+    || fail "staged 副本核对未通过：旧包保持不变"
+  [[ -z "$(release_dirty_status "${REPO_ROOT}")" && "$(release_source_fingerprint "${REPO_ROOT}")" == "${SOURCE_BEFORE}" ]] \
+    || fail "安装前源码/HEAD/tree 变化"
+
+  # 2) 两次同文件系统 rename 不是单个原子 swap；中间窗口由 EXIT/INT/TERM 回滚。
+  # snapshot 只在全部核对成功后清理；任何恢复失败都保留唯一旧副本。
+  if [[ -e "${TARGET}" || -L "${TARGET}" ]]; then
+    SNAP_DIR="$(mktemp -d "${INSTALL_ROOT}/.${BUNDLE_NAME}.snapshot.XXXXXX")"
+    mv "${TARGET}" "${SNAP_DIR}/${BUNDLE_NAME}" || fail "snapshot 失败"
   fi
-
-  # 4) 原子替换：mv staged → 正式位置。rm -rf TARGET 不再调用，mv 本身是原子 rename。
-  mv "${STAGED_BUNDLE}" "${TARGET}" \
-    || { [[ -n "${SNAP_DIR}" ]] && mv "${SNAP_DIR}/${BUNDLE_NAME}" "${TARGET}"; rm -rf "${STAGED_DIR}"; fail "staged → 正式路径原子 mv 失败：旧包保持不变"; }
-  STAGED_BUNDLE=""
-  install_one_step "atomic swap → ${TARGET##*/}"
-
-  # 5) post-swap verify：核对已安装副本。若失败从 snapshot 恢复旧包。
+  INSTALL_ATTEMPTED=1
+  mv "${STAGED_BUNDLE}" "${TARGET}" || fail "切换安装路径失败：将恢复旧包"
   install_one_step "installed verify（post-swap）"
-  INSTALLED_VERIFY=(--bundle "${TARGET}" --manifest "${TARGET}/${MANIFEST_RELATIVE}"
-                    --repo-root "${REPO_ROOT}" --archive "${RUST_STATICLIB}" --header "${FFI_HEADER}")
-  [[ "${DO_SIGN}" -eq 1 ]] && INSTALLED_VERIFY+=(--require-signature)
-  if ! bash "${VERIFIER}" "${INSTALLED_VERIFY[@]}"; then
-    if [[ -n "${SNAP_DIR}" && -d "${SNAP_DIR}/${BUNDLE_NAME}" ]]; then
-      rm -rf "${TARGET}"
-      mv "${SNAP_DIR}/${BUNDLE_NAME}" "${TARGET}"
-      SNAP_DIR=""
-      fail "已安装副本核对未通过：已从 snapshot 恢复旧包"
-    else
-      fail "已安装副本核对未通过：无 snapshot 可恢复（旧包不存在），请手动检查 ${TARGET}"
-    fi
-  fi
-
-  # 6) 清理 snapshot。
-  if [[ -n "${SNAP_DIR}" ]]; then
-    rm -rf "${SNAP_DIR}"
-    SNAP_DIR=""
-    install_one_step "清理 snapshot"
-  fi
+  bash "${VERIFIER}" --bundle "${TARGET}" --manifest "${TARGET}/${MANIFEST_RELATIVE}" \
+    --repo-root "${REPO_ROOT}" --archive "${RUST_STATICLIB}" --header "${FFI_HEADER}" --require-signature \
+    || fail "已安装副本核对未通过：将恢复旧包"
+  INSTALL_COMMITTED=1
 
   echo "已安装。在「系统设置 → 键盘 → 文字输入 → 输入法」中添加「Lingxi」，"
   echo "或注销/重新登录后由 TIS 重新扫描。"
 else
-  echo "未安装。安装方式（任选其一）:"
-  echo "  （a）bash Scripts/build-input-method.sh --install"
-  echo "  （b）cp -R '${APP_DIR}' \"\$HOME/Library/Input Methods/\""
-  echo "      然后注销/重新登录，并在「系统设置 → 键盘 → 文字输入 → 输入法」中添加「Lingxi」。"
+  echo "未安装。生产安装请运行 bash Scripts/build-input-method.sh --install（不可绕过签名/来源门禁）。"
 fi

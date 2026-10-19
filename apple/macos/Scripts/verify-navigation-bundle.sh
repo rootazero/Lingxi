@@ -49,6 +49,9 @@ ALLOW_DIRTY=0
 REQUIRE_SIGNATURE=0
 CHECK_TARGET=""
 RECEIPT_EXECUTABLE=""
+PROVENANCE=""
+# shellcheck source=release-gates.sh
+source "${SCRIPT_DIR}/release-gates.sh"
 
 usage() {
   sed -n '2,/^set -uo pipefail/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'
@@ -65,6 +68,7 @@ while [[ $# -gt 0 ]]; do
     --archive)            [[ $# -ge 2 ]] || usage_error "--archive 需要参数"; ARCHIVE="$2"; shift 2 ;;
     --header)             [[ $# -ge 2 ]] || usage_error "--header 需要参数"; HEADER="$2"; shift 2 ;;
     --configuration)      [[ $# -ge 2 ]] || usage_error "--configuration 需要参数"; CONFIGURATION="$2"; shift 2 ;;
+    --provenance)         [[ $# -ge 2 ]] || usage_error "--provenance 需要参数"; PROVENANCE="$2"; shift 2 ;;
     --emit-manifest)      MODE="emit"; shift ;;
     --check-archive)      MODE="check-archive"; shift ;;
     --check-executable)   MODE="check-executable"; [[ $# -ge 2 ]] || usage_error "--check-executable 需要文件"; CHECK_TARGET="$2"; shift 2 ;;
@@ -195,7 +199,18 @@ check_receipt() {
     [[ "${committed_header}" == "${m_header}" ]] \
       || fail_check "header sha256 与 commit ${m_commit} 里提交的头文件不一致: 提交 ${committed_header}，manifest ${m_header}"
   fi
-  [[ "${m_dirty}" == "true" ]] && fail_check "manifest 来自 dirty 工作树；rebuild 后重发 receipt"
+  [[ "${m_commit}" == "$(git -C "${REPO_ROOT}" rev-parse HEAD)" ]] || fail_check "receipt commit 不是当前 HEAD"
+  [[ "${m_tree}" == "$(git -C "${REPO_ROOT}" rev-parse 'HEAD^{tree}')" ]] || fail_check "receipt tree 不是当前 tree"
+  [[ "${m_dirty}" == "false" ]] || fail_check "receipt 必须来自 clean 工作树"
+  [[ -z "$(release_dirty_status "${REPO_ROOT}")" ]] || fail_check "当前工作树 dirty，禁止复用 receipt"
+  [[ -f "${ARCHIVE}" ]] || fail_check "receipt archive 不存在: ${ARCHIVE}"
+  [[ -n "${receipt_exe}" ]] || fail_check "receipt 必须指定 --receipt-executable"
+  [[ "$(jget provenance.gateVersion)" == "${RELEASE_GATE_VERSION}" ]] || fail_check "receipt 不是 release provenance gate 产物"
+  check_provenance
+  local registered
+  registered="$(release_receipt_dir "${REPO_ROOT}")/$(sha256_of "${MANIFEST}").json"
+  [[ -f "${registered}" ]] && cmp -s "${MANIFEST}" "${registered}" \
+    || fail_check "receipt 未由本工作树 guarded build 登记；拒绝现场 emit/改写"
   if [[ -n "${ARCHIVE}" && -f "${ARCHIVE}" ]]; then
     m_archive="$(jget generated.ffiArchiveSha256 || true)"
     [[ -n "${m_archive}" ]] || fail_check "manifest 缺少 generated.ffiArchiveSha256"
@@ -213,6 +228,18 @@ check_receipt() {
     [[ "${m_exe}" == "${actual_exe}" ]] \
       || fail_check "executable sha256 与 manifest 不一致: manifest '${m_exe}'，实际 ${actual_exe}"
   fi
+}
+
+# provenance 的产生与登记分离：emit 可供夹具/审计使用，但不能颁发 release receipt。
+check_provenance() {
+  [[ "$(jget provenance.gateVersion)" == "${RELEASE_GATE_VERSION}" ]] || fail_check "provenance gateVersion 不匹配"
+  [[ "$(jget provenance.commit)" == "$(git -C "${REPO_ROOT}" rev-parse HEAD)" ]] || fail_check "provenance HEAD 不匹配"
+  [[ "$(jget provenance.tree)" == "$(git -C "${REPO_ROOT}" rev-parse 'HEAD^{tree}')" ]] || fail_check "provenance tree 不匹配"
+  [[ "$(jget provenance.sourceFingerprint)" == "$(release_source_fingerprint "${REPO_ROOT}")" ]] || fail_check "provenance 源码指纹不匹配"
+  [[ "$(jget provenance.cargoCommand)" == "${RELEASE_CARGO_COMMAND}" ]] || fail_check "provenance Cargo command 不匹配"
+  [[ "$(jget provenance.rustProfile)" == release && -n "$(jget provenance.rustToolchain)" ]] || fail_check "provenance 缺少 release profile/toolchain"
+  [[ "$(jget provenance.archiveSha256)" == "$(jget generated.ffiArchiveSha256)" ]] || fail_check "provenance archive hash 不匹配"
+  [[ "$(jget provenance.headerSha256)" == "$(jget committedTree.ffiHeaderSha256)" ]] || fail_check "provenance header hash 不匹配"
 }
 
 # 检查 archive 含全部头文件符号；缺失的逐个点名。
@@ -272,7 +299,7 @@ if [[ "${MODE}" == "emit" ]]; then
   commit="$(git -C "${REPO_ROOT}" rev-parse HEAD)" || blocked "无法读取 HEAD"
   tree="$(git -C "${REPO_ROOT}" rev-parse 'HEAD^{tree}')" || blocked "无法读取 HEAD tree"
   dirty=false
-  if [[ -n "$(git -C "${REPO_ROOT}" status --porcelain --untracked-files=normal -- core apple/macos/Sources apple/macos/Package.swift 2>/dev/null)" ]]; then
+  if [[ -n "$(release_dirty_status "${REPO_ROOT}")" ]]; then
     dirty=true
   fi
   mkdir -p "$(dirname "${MANIFEST}")"
@@ -305,6 +332,10 @@ if [[ "${MODE}" == "emit" ]]; then
   put_string generated.seedSha256 "$(sha256_of "${res}/seed.lx")"
   put_string generated.noticeSha256 "$(sha256_of "${res}/NOTICE-seed.txt")"
   put_string generated.infoPlistSha256 "$(sha256_of "${contents}/Info.plist")"
+  if [[ -n "${PROVENANCE}" ]]; then
+    [[ -f "${PROVENANCE}" ]] || blocked "缺少 provenance 文件"
+    plutil -insert provenance -xml "$(plutil -convert xml1 -o - "${PROVENANCE}")" "${MANIFEST}" || blocked "无法写入 provenance"
+  fi
 
   put_dict producer
   put_string producer.script "apple/macos/Scripts/build-input-method.sh"
@@ -434,6 +465,10 @@ if [[ "${m_dirty}" == "true" ]]; then
   else
     fail_check "bundle 来自 dirty 工作树（committedTree.dirty=true），提交树事实不可复现；提交后重建，或显式 --allow-dirty"
   fi
+fi
+
+if [[ -n "$(jget provenance.gateVersion)" ]]; then
+  check_provenance
 fi
 
 # 5) libffi.a：hash 与符号。archive 不在场只告警（bundle 可能在别处验证），在场则必须一致。

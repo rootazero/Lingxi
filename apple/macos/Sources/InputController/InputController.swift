@@ -940,7 +940,7 @@ public final class InputController: IMKInputController {
         }
         let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "InputController")
         os_log(.info, log: logger, "[IC] activateTrackB called")
-        closeDirectL2()
+        // 延迟 closeDirectL2() 直到配置完成，避免中间状态产生错误的 facts
         currentClientToken = clientToken
         // Task 6：设置从 ``L2SettingsStore`` 取（默认 / 迁移 / 损坏回退均由 store 负责）。
         let loaded = l2SettingsStoreInternal.load()
@@ -973,6 +973,7 @@ public final class InputController: IMKInputController {
                              config: config, secure: secure)
         // 随后下推 V2 L2ConfigV2（AI 总闸 / 模式 / 尾槽 / 上行授权状态）。
         coordinator.updateL2Config(v2, now_ms: coordinator.clock())
+        // 必须在 activate 和 updateL2Config 之后再刷新 Direct 镜像，确保 currentL2Config 已设置
         refreshDirectL2Policy()
     }
 

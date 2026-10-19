@@ -6,7 +6,7 @@
 
 ## 1. 凭据存储铁律（2026-10-20 制定）
 
-**API key / token 等所有凭据必须存储在 config.json 明文字段中，禁止使用 macOS Keychain 或任何系统凭据管理服务。**
+**API key / token 等所有凭据必须存储在 config.json 明文字段中，禁止使用 macOS Keychain 或任何系统凭据管理服务。config.json 全平台通用，不得分平台存储、不得依赖平台特有 API。**
 
 ### 规则
 

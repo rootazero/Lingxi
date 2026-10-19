@@ -96,6 +96,31 @@ pub(crate) unsafe fn process_impl(
     let event_ref = unsafe { &*event };
     // SAFETY: host 由 lx_host_create 返回且未 destroy；non-null 已校验；同 handle 串行。
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    if matches!(
+        event_ref.kind,
+        crate::ai_wire::contract::L3_OBSERVE_EVENT
+            | crate::ai_wire::contract::L3_INVALIDATE_EVENT
+            | crate::ai_wire::contract::L3_CONFIG_EVENT
+            | crate::ai_wire::contract::L3_TIMER_EVENT
+            | crate::ai_wire::contract::L3_DELIVERY_EVENT
+    ) {
+        if event_ref.size as usize != core::mem::size_of::<LxAiEvent>()
+            || event_ref.version != 1
+            || event_ref.flags != 0
+            || event_ref.payload._pad != 0
+            || event_ref.reserved0 != 0
+            || event_ref.reserved1 != 0
+        {
+            return LxStatus::InvalidArgument;
+        }
+        // SAFETY: 同既有 event 入口，宿主保证非空 payload 在本次同步调用有效。
+        let payload =
+            unsafe { payload_slice(event_ref, event_ref.payload, ai::TRACK_BC_INPUT_BYTES) };
+        return match super::l3_observation::process(inner, event_ref, payload) {
+            Ok(effects) => publish_to_batch(inner, effects, out_batch),
+            Err(status) => status,
+        };
+    }
     if event_ref.kind == crate::ai_wire::L2_DISPATCH_KIND
         || event_ref.kind == crate::ai_wire::l2_timer::L2_TIMER_KIND
     {
@@ -457,6 +482,13 @@ fn publish_to_batch(
         }
         _ => None,
     });
+    let l3: Vec<_> = effects
+        .iter()
+        .filter_map(|e| match e {
+            SchedulerEffect::L3Auto(e) => Some(e.clone()),
+            _ => None,
+        })
+        .collect();
     let (legacy, l2, l2_results) = split_effects(effects);
     for request in &l2 {
         inner.record_l2_request(&request.payload, request.deadline_ms);
@@ -475,6 +507,12 @@ fn publish_to_batch(
     let result = result.and_then(|()| {
         if let Some(wake) = wake {
             inner.ai.batch = inner.ai.batch.with_l2_wake(wake, identity)?;
+        }
+        Ok(())
+    });
+    let result = result.and_then(|()| {
+        for effect in l3 {
+            inner.ai.batch = inner.ai.batch.with_l3_auto(effect, identity)?;
         }
         Ok(())
     });

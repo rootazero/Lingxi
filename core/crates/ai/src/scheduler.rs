@@ -15,6 +15,11 @@ use crate::{
     RequestPrivacy, Source, Track,
 };
 
+#[path = "scheduler/l3_auto.rs"]
+mod l3_auto;
+use l3_auto::L3AutoSlot;
+pub use l3_auto::{L3AutoEffect, L3AutoProviderMode};
+
 /// Scheduler 的固定初始预算。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SchedulerConfig {
@@ -126,6 +131,8 @@ pub enum SchedulerEffect {
         request_id: RequestId,
         result: L2Result,
     },
+    /// 自动整句 typo-only 请求族；不进入旧 explicit Rewrite 管线。
+    L3Auto(L3AutoEffect),
     Noop {
         generation: Generation,
     },
@@ -146,6 +153,7 @@ pub(crate) struct Scheduler {
     correction: Option<ScheduledCorrection>,
     /// L2 (Task 2) 单一槽位：一次 debounce + 一次 provider 往返；deadline 从 enqueue 绝对计算。
     l2: Option<ScheduledL2>,
+    l3_auto: Option<L3AutoSlot>,
 }
 
 impl Scheduler {
@@ -161,6 +169,7 @@ impl Scheduler {
             candidate: None,
             correction: None,
             l2: None,
+            l3_auto: None,
         }
     }
 
@@ -355,13 +364,19 @@ impl Scheduler {
         vec![scheduled.request_effect()]
     }
 
-    pub(crate) fn issue_l2_ready(&mut self, now_ms: u64, input: L2RankingInput, privacy: L2Privacy) -> Vec<SchedulerEffect> {
+    pub(crate) fn issue_l2_ready(
+        &mut self,
+        now_ms: u64,
+        input: L2RankingInput,
+        privacy: L2Privacy,
+    ) -> Vec<SchedulerEffect> {
         let debounce = match privacy {
             L2Privacy::Local => self.config.l2_local_debounce_ms(),
             L2Privacy::Cloud => self.config.l2_cloud_debounce_ms(),
         };
         let generation = Generation::new(input.request().generation);
-        let mut effects = self.schedule_l2(generation, now_ms.saturating_sub(debounce), input, privacy);
+        let mut effects =
+            self.schedule_l2(generation, now_ms.saturating_sub(debounce), input, privacy);
         effects.retain(|e| !matches!(e, SchedulerEffect::WakeAt { .. }));
         effects.extend(self.fire_l2(generation, now_ms, true));
         effects
@@ -495,7 +510,9 @@ impl Scheduler {
         {
             l2_effects.extend(scheduled.fire(now_ms, self.generation));
         }
-        if !l2_effects.is_empty() { return l2_effects; }
+        if !l2_effects.is_empty() {
+            return l2_effects;
+        }
 
         if cloud_allowed {
             vec![self.noop()]

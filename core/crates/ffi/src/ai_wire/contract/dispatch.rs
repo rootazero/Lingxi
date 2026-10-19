@@ -1,8 +1,8 @@
 //! Frozen LXR1 namespace. Legacy ABI stays intact; never sniff a legacy body as
 //! a tail-candidate/association. Header is [schema=1, LE "LXR1", closed tag].
 use super::*;
-use format::constants::*;
 use ContractTag::*;
+use format::constants::*;
 
 pub const CONTRACT_MAGIC: u32 = 0x3152584c;
 /// Record overhead budgets are distinct from domain text/owned limits.
@@ -45,6 +45,13 @@ pub enum ContractTag {
     L3TransactionReceipt = 129,
     L3UndoContext = 130,
     UndoReceipt = 131,
+    // 唯一 canonical ledger 的宿主成功后事实；不属于 Provider namespace。
+    ObservedSuccessfulCommit = 132,
+    ProducedSpanInvalidation = 133,
+    L3AutoConfig = 134,
+    L3AutoTimer = 135,
+    L3AutoDelivery = 136,
+    L3AutoDispatch = 137,
 }
 impl ContractTag {
     pub fn byte_cap(self) -> usize {
@@ -72,7 +79,7 @@ impl ContractTag {
         )
     }
     pub fn is_deferred(self) -> bool {
-        (self as u32) >= 120
+        matches!(self as u32, 120..=131)
     }
 }
 /// Classify only; successful classification does NOT validate or trust a body.
@@ -107,6 +114,12 @@ pub fn contract_tag(bytes: &[u8]) -> Result<ContractTag, WireError> {
         129 => L3TransactionReceipt,
         130 => L3UndoContext,
         131 => UndoReceipt,
+        132 => ObservedSuccessfulCommit,
+        133 => ProducedSpanInvalidation,
+        134 => L3AutoConfig,
+        135 => L3AutoTimer,
+        136 => L3AutoDelivery,
+        137 => L3AutoDispatch,
         _ => return Err(WireError::Tag),
     };
     if bytes.len() > tag.byte_cap() {

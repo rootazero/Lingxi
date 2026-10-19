@@ -5,16 +5,20 @@ mod dispatch;
 mod l2;
 mod l2_local;
 mod l3;
+mod l3_auto;
+mod l3_observation;
 pub use commit::*;
 pub use dispatch::*;
 pub use l2::*;
 pub use l2_local::*;
 pub use l3::*;
+pub use l3_auto::*;
+pub use l3_observation::*;
 
 use super::{
+    WireError,
     reader::Reader,
     writer::{self, Writer},
-    WireError,
 };
 use format::ai_contract::{ByteSpan, ContractError, Digest};
 use format::constants::AI_CONTRACT_SCHEMA;

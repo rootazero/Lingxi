@@ -653,7 +653,8 @@ fn append_scheduler_effects(frame: &mut VoiceFrame, effects: Vec<SchedulerEffect
             | SchedulerEffect::CorrectionSuggestion(_)
             | SchedulerEffect::TrackBC(_)
             | SchedulerEffect::L2Request { .. }
-            | SchedulerEffect::L2Result { .. } => continue,
+            | SchedulerEffect::L2Result { .. }
+            | SchedulerEffect::L3Auto(_) => continue,
         };
         if frame.effects.len() < crate::constants::MAX_VOICE_EFFECTS {
             frame.effects.push(voice_effect);

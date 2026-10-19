@@ -51,6 +51,12 @@ impl AiRuntime {
         {
             return Vec::new();
         }
+        let mut l3_effects = if matches!(&payload, TrackBEventV2::ConfigChanged(c) if self.track_bc.v2.config.as_ref() != Some(c))
+        {
+            self.invalidate_l3_auto()
+        } else {
+            vec![]
+        };
         self.track_bc.last_now_ms = now;
         self.track_bc.maintain_version();
         let effects = match payload {
@@ -59,7 +65,8 @@ impl AiRuntime {
             // Engine 安装和选择归 host；不能在纯调度层接收未经核验的 token。
             _ => Vec::new(),
         };
-        self.track_bc.version_effects(effects)
+        l3_effects.extend(self.track_bc.version_effects(effects));
+        l3_effects
     }
     /// 提取拥有型 V2 effects；host 统一写入现有 borrowed batch。
     pub fn take_track_b_v2_effects(&mut self) -> Vec<(TrackBCIdentity, TrackBEffectV2)> {

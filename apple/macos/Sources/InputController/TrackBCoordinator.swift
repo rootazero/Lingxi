@@ -21,6 +21,9 @@ public struct TrackBProviderPort: Sendable {
     /// Direct 事实镜像刷新：`(facts, 已校验 Direct 配置)`；生产实现为 `gate.update`。
     public typealias UpdateFacts = @MainActor @Sendable (CloudL2Facts, CloudL2Configuration?) -> Void
 
+    /// 自动 L3 提供方独立授权/能力尚未实现时必须返回 false；不落回 explicit rewrite。
+    public let l3: @MainActor @Sendable (AIL3AutoEffect, AIRequestStamp) -> Bool
+    public let cancelL3: @MainActor @Sendable (UInt64, AIRequestStamp) -> Void
     public let l2: @MainActor @Sendable (AIL2Request, AIRequestStamp) -> Void
     public let rank: @MainActor @Sendable (OwnedRankRequestV2) -> Void
     public let continuation: @MainActor @Sendable (OwnedContinuationRequestV2) -> Void
@@ -40,7 +43,10 @@ public struct TrackBProviderPort: Sendable {
                 admit: @escaping Admit = { _, _, _ in true },
                 updateFacts: @escaping UpdateFacts = { _, _ in },
                 invalidate: @escaping @MainActor @Sendable () -> Void = {},
-                l2: @escaping @MainActor @Sendable (AIL2Request, AIRequestStamp) -> Void = { _, _ in }) {
+                l2: @escaping @MainActor @Sendable (AIL2Request, AIRequestStamp) -> Void = { _, _ in },
+                l3: @escaping @MainActor @Sendable (AIL3AutoEffect, AIRequestStamp) -> Bool = { _, _ in false },
+                cancelL3: @escaping @MainActor @Sendable (UInt64, AIRequestStamp) -> Void = { _, _ in }) {
+        self.l3 = l3; self.cancelL3 = cancelL3
         self.l2 = l2
         self.rank = rank
         self.continuation = continuation
@@ -650,6 +656,10 @@ public final class TrackBCoordinator {
                       overlay.stamp.privacy_revision == (directPolicy?.consentRevision ?? 0) else { continue }
                 l2Overlay = overlay
                 if publisher?.publishL2Overlay(overlay) != true { rejectL2(pending.owner) }
+            case let .l3Auto(id, effect):
+                guard let host, id.session_id == host.session, id.activation_token == host.activation,
+                      id.client_token == host.client else { continue }
+                handleAutoL3(effect, owner: stamp(id))
             case let .l2Wake(id, l2Generation, deadline):
                 guard trusted else { continue }
                 let owner = stamp(id)
@@ -665,6 +675,34 @@ public final class TrackBCoordinator {
                 }
             }
         }
+    }
+
+    private func handleAutoL3(_ effect: AIL3AutoEffect, owner: AIRequestStamp) {
+        guard let bridge = bridge as? RustAIHostBridge else { return }
+        switch effect {
+        case let .wake(id, due, deadline):
+            for time in [due, deadline] {
+                timers.schedule(after: time > clock() ? time - clock() : 0) { [weak self] in
+                    guard let self, let current = self.idleStamp(),
+                          current.identity.session_id == owner.identity.session_id,
+                          current.identity.activation_token == owner.identity.activation_token else { return }
+                    do { self.handle(try bridge.l3AutoTimer(owner: owner, requestID: id, due: due,
+                        deadline: deadline), now: self.clock(), trusted: true) }
+                    catch { self.reject(error) }
+                }
+            }
+        case .request:
+            // 当前生产端口无可用自动 L3 backend；拒绝即取消，不能落回旧 rewrite。
+            if directSecure || !provider.l3(effect, owner) { revokeAutoL3(bridge, owner: owner) }
+        case let .cancel(id): provider.cancelL3(id, owner)
+        case .atomicReplace:
+            // IMK 能力 unavailable，禁止 decode 后直接 insertText。未来真实 adapter 才能消费 127。
+            revokeAutoL3(bridge, owner: owner)
+        }
+    }
+    private func revokeAutoL3(_ bridge: RustAIHostBridge, owner: AIRequestStamp) {
+        do { handle(try bridge.invalidateProducedSpans(owner: owner, reason: 8), now: clock(), trusted: true) }
+        catch { reject(error) }
     }
 
     func invalidateDedicatedL2() {

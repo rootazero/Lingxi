@@ -415,6 +415,7 @@ public enum OwnedAIEffect: Equatable, Sendable {
     case l2Request(identity: AIIdentity, arg0: UInt32, arg1: UInt64, payload: AIL2Request)
     case l2Overlay(identity: AIIdentity, payload: AIL2ValidatedOverlay)
     case l2Wake(identity: AIIdentity, generation: UInt64, deadline: UInt64)
+    case l3Auto(identity: AIIdentity, effect: AIL3AutoEffect)
 }
 
 /// 一次桥接调用返回的 owned batch。

@@ -24,8 +24,8 @@ mod correction;
 mod error;
 mod keyboard_correction;
 mod keyboard_records;
-mod l2_overlay;
 pub mod l2_contract;
+mod l2_overlay;
 pub mod l3_contract;
 pub mod l3_host_records;
 pub mod produced_span_ledger;
@@ -85,7 +85,7 @@ pub use runtime::AiRuntime;
 pub use runtime::deliver::{
     CandidateDeliveryOutcome, CorrectionDeliveryOutcome, Delivery, DeliveryOutcome,
 };
-pub use scheduler::{SchedulerConfig, SchedulerEffect};
+pub use scheduler::{L3AutoEffect, L3AutoProviderMode, SchedulerConfig, SchedulerEffect};
 pub use track_bc::{
     ApplyDecision, ApplyPermit, BusyRecord, CPreviewTarget, CancelKind, CancelRecord, Candidate,
     CandidateChanged, CandidateChangedRecord, CandidateOrder, CloudPolicy, CommitKind,

@@ -7,8 +7,11 @@ use format::ai_contract::{CommitSource, Digest, digest, is_han};
 use format::commit_contract::{AtomicCommitReceipt, CursorAnchor, DocumentAnchor, Utf16Range};
 use format::constants::LEDGER_MAX_SPANS;
 use std::collections::{BTreeMap, VecDeque};
+#[path = "produced_span_ledger/observations.rs"]
+mod observations;
 #[path = "produced_span_ledger/transactions.rs"]
 mod transactions;
+pub use observations::ObservedSuccessfulCommit;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LedgerError {
@@ -70,6 +73,16 @@ impl L3Admission {
             && self.capability_revision != 0
     }
 }
+/// 两条成功事实入口共用的内部规范化值；不构造假的 preflight/receipt。
+struct VerifiedCommitFacts {
+    session_id: u64,
+    activation_id: u64,
+    generation: u64,
+    commit_id: u64,
+    commit_sequence: u64,
+    committed_range: Utf16Range,
+    document_anchor: DocumentAnchor,
+}
 #[derive(Debug)]
 struct Entry {
     sentence: ProducedSentence,
@@ -98,6 +111,9 @@ impl ProducedSpanLedger {
         }
         self.admission = admission;
     }
+    pub fn admission(&self) -> L3Admission {
+        self.admission.clone()
+    }
     pub fn span_count(&self) -> usize {
         self.spans.len()
     }
@@ -116,6 +132,24 @@ impl ProducedSpanLedger {
     pub fn record_success(&mut self, commit: SuccessfulCommitReceipt) -> Result<u64, LedgerError> {
         validate_commit(&commit)?;
         let pieces = commit_pieces(&commit)?;
+        self.record_verified_parts(
+            &VerifiedCommitFacts {
+                session_id: commit.session_id,
+                activation_id: commit.activation_id,
+                generation: commit.generation,
+                commit_id: commit.receipt.prepared_id,
+                commit_sequence: commit.receipt.commit_sequence,
+                committed_range: commit.receipt.committed_utf16_range,
+                document_anchor: commit.post_write.document_anchor,
+            },
+            pieces,
+        )
+    }
+    fn record_verified_parts(
+        &mut self,
+        commit: &VerifiedCommitFacts,
+        pieces: Vec<(String, Utf16Range, ProducedSpanSource)>,
+    ) -> Result<u64, LedgerError> {
         let key = (commit.session_id, commit.activation_id);
         if self.activation != Some(key) {
             self.invalidate_all();
@@ -125,33 +159,31 @@ impl ProducedSpanLedger {
             self.last_sequence = 0;
             self.last_boundary_id = 0;
         }
-        let r = &commit.receipt;
-        if r.commit_sequence <= self.last_sequence || r.prepared_id == self.last_commit_id {
+        if commit.commit_sequence <= self.last_sequence || commit.commit_id == self.last_commit_id {
             return Err(LedgerError::Receipt);
         }
         // 保留全部有界组件之前先检查 id 空间，不能写到一半溢出。
         if self.next_id.checked_add(pieces.len() as u64 + 1).is_none() {
             return Err(LedgerError::Receipt);
         }
-        self.external_edit(r.committed_utf16_range);
+        self.external_edit(commit.committed_range);
         let mut last = 0;
         for (text, range, source) in pieces {
-            last = self.append_component(&commit, text, range, source);
+            last = self.append_component(commit, text, range, source);
         }
-        self.last_sequence = r.commit_sequence;
-        self.last_commit_id = r.prepared_id;
+        self.last_sequence = commit.commit_sequence;
+        self.last_commit_id = commit.commit_id;
         self.last_generation = commit.generation;
         Ok(last)
     }
     fn append_component(
         &mut self,
-        commit: &SuccessfulCommitReceipt,
+        commit: &VerifiedCommitFacts,
         text: String,
         range: Utf16Range,
         source: ProducedSpanSource,
     ) -> u64 {
         self.next_id += 1;
-        let r = &commit.receipt;
         let previous_span = self
             .spans
             .back()
@@ -161,11 +193,10 @@ impl ProducedSpanLedger {
                         .entries
                         .values()
                         .any(|e| e.sentence.component_span_ids.contains(&p.span_id))
-                    && p.document_anchor.document_id
-                        == commit.post_write.document_anchor.document_id
+                    && p.document_anchor.document_id == commit.document_anchor.document_id
                     && p.utf16_range.end == range.start
-                    && (p.commit_sequence.checked_add(1) == Some(r.commit_sequence)
-                        || p.commit_sequence == r.commit_sequence)
+                    && (p.commit_sequence.checked_add(1) == Some(commit.commit_sequence)
+                        || p.commit_sequence == commit.commit_sequence)
             })
             .map(|p| p.span_id);
         self.spans.push_back(ProducedSpan {
@@ -174,8 +205,8 @@ impl ProducedSpanLedger {
             activation_id: commit.activation_id,
             generation_start: commit.generation,
             generation_end: commit.generation,
-            commit_sequence: r.commit_sequence,
-            document_anchor: commit.post_write.document_anchor.clone(),
+            commit_sequence: commit.commit_sequence,
+            document_anchor: commit.document_anchor.clone(),
             utf16_range: range,
             utf8_digest: digest(text.as_bytes()),
             exact_text: text,

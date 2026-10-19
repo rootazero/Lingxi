@@ -100,8 +100,24 @@ fn base(mut id: TrackBCIdentity) -> TrackBCIdentity {
 impl AiRuntime {
     /// 处理宿主事件；时间仅来自调用参数，不读取时钟。
     pub fn process_track_bc(&mut self, event: TrackBCEvent, now_ms: u64) -> Vec<SchedulerEffect> {
+        let invalidate_l3 = self.track_bc.accepts_event(&event, now_ms)
+            && matches!(
+                event.payload,
+                TrackBCEventPayload::Activate { .. }
+                    | TrackBCEventPayload::Deactivate { .. }
+                    | TrackBCEventPayload::SecureChanged { .. }
+                    | TrackBCEventPayload::ContextChanged { .. }
+                    | TrackBCEventPayload::ConfigChanged { .. }
+                    | TrackBCEventPayload::Reset { .. }
+            );
+        let mut l3_effects = if invalidate_l3 {
+            self.invalidate_l3_auto()
+        } else {
+            vec![]
+        };
         let effects = self.track_bc.process(event, now_ms);
-        self.track_bc.version_effects(effects)
+        l3_effects.extend(self.track_bc.version_effects(effects));
+        l3_effects
     }
 
     /// 与处理入口共用的接收闸门；供宿主在事件被接收时同步撤销安装状态。

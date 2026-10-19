@@ -4,6 +4,10 @@ use ai::produced_span_ledger::*;
 use format::ai_contract::{CommitSource, digest};
 use format::commit_contract::*;
 
+#[path = "produced_span_ledger/auto_route.rs"]
+mod auto_route;
+#[path = "produced_span_ledger/observations.rs"]
+mod observations;
 #[path = "produced_span_ledger/regressions.rs"]
 mod regressions;
 

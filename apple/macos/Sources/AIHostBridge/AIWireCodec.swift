@@ -170,6 +170,7 @@ public enum AIWireCodec {
             try r.finish()
             return .l2Wake(identity: id, generation: generation, deadline: deadline)
         }
+        if (70...73).contains(effect.kind) { return .l3Auto(identity: id, effect: try AIL3AutoEffect.decode(effect)) }
         var r = try AIWireReader(effect.payload)
         let decoded = try decode(effect, &r)
         try r.finish()

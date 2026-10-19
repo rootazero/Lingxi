@@ -11,6 +11,7 @@ mod batch;
 pub mod contracts;
 pub(crate) mod exports;
 mod install;
+mod l3_observation;
 pub(crate) mod versioned;
 pub(crate) mod wake;
 

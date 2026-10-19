@@ -299,14 +299,20 @@ impl AiBatchStore {
         }
         for effect in l2 {
             let (mut native, payload) = encode_l2_effect(&effect)?;
-            native.identity = LxAiIdentity { request_id: effect.request_id, ..identity };
+            native.identity = LxAiIdentity {
+                request_id: effect.request_id,
+                ..identity
+            };
             total = add_to_total(total, payload.len())?;
             effects.push(native);
             payloads.push(payload);
         }
         for effect in l2_results {
             let (mut native, payload) = encode_l2_result_effect(&effect)?;
-            native.identity = LxAiIdentity { request_id: effect.view.result.request.request_id, ..identity };
+            native.identity = LxAiIdentity {
+                request_id: effect.view.result.request.request_id,
+                ..identity
+            };
             total = add_to_total(total, payload.len())?;
             effects.push(native);
             payloads.push(payload);
@@ -321,7 +327,10 @@ impl AiBatchStore {
         identity: LxAiIdentity,
     ) -> Result<Self, LxStatus> {
         let (mut native, payload) = encode_l2_result_effect(&effect)?;
-        native.identity = LxAiIdentity { request_id: effect.view.result.request.request_id, ..identity };
+        native.identity = LxAiIdentity {
+            request_id: effect.view.result.request.request_id,
+            ..identity
+        };
         self.with_encoded_effect((native, payload), identity)
     }
 
@@ -348,6 +357,30 @@ impl AiBatchStore {
             },
         };
         self.with_encoded_effect((effect, payload), identity)
+    }
+
+    pub(crate) fn with_l3_auto(
+        &self,
+        effect: ai::L3AutoEffect,
+        identity: LxAiIdentity,
+    ) -> Result<Self, LxStatus> {
+        let (kind, arg0, arg1, payload) = crate::ai_wire::contract::encode_l3_auto_effect(&effect)
+            .map_err(|_| LxStatus::InvalidArgument)?;
+        check_effect_len(payload.len())?;
+        let native = LxAiEffect {
+            size: EFFECT_STRUCT_BYTES as u32,
+            version: 1,
+            identity,
+            kind,
+            arg0,
+            arg1,
+            payload: LxBytes {
+                ptr: payload.as_ptr(),
+                len: payload.len() as u32,
+                _pad: 0,
+            },
+        };
+        self.with_encoded_effect((native, payload), identity)
     }
 
     fn with_encoded_effect(

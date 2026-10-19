@@ -283,6 +283,7 @@ public final class InputController: IMKInputController {
     var installedV2Publication: V2Publication?
     var v2Geometry: V2UIGeometry?
     /// Track C（Task 7）：Scheduler 拥有的显式改写；与 Track B 共用同一 AI 桥接与身份。
+    @MainActor private var l3CommitObserver: L3CommitObserver?
     private var trackC: TrackCCoordinator?
     private var trackCHost: TrackCInputHost?
     /// 正式云端发送端（确认时冻结目的地）；路由也强持有它。
@@ -472,6 +473,11 @@ public final class InputController: IMKInputController {
             let publisher = TrackBInputPublisher(controller: controller)
             coordinator.publisher = publisher
             controller.trackB = coordinator
+            controller.l3CommitObserver = L3CommitObserver(bridge: ai,
+                owner: { [weak coordinator] in coordinator?.idleStamp() },
+                route: { [weak coordinator] batch in
+                    guard let coordinator else { return }; coordinator.route(batch, now_ms: coordinator.clock())
+                })
             controller.trackBPublisher = publisher
             let cBox = MainActorWeakBox<TrackCCoordinator>()
             let cloud = TrackCCloudSender(makeTransport: { frozen in
@@ -514,7 +520,8 @@ public final class InputController: IMKInputController {
             keyEquivalent: ""
         )
         aiAdjustment.target = self
-        aiAdjustment.isEnabled = trackC != nil
+        // 旧 Generic rewrite 不得冒充 Task 6 自动 typo-only 回路。
+        aiAdjustment.isEnabled = false
         menu.addItem(aiAdjustment)
         menu.addItem(.separator())
         let preferences = NSMenuItem(title: "偏好设置…", action: #selector(openPreferences(_:)), keyEquivalent: "")
@@ -526,6 +533,8 @@ public final class InputController: IMKInputController {
     /// 显式改写入口（Track C）：有界读取选区 → 结构证明 → 本地脱敏 → Rust 预览 → 用户确认 → 授权发送。
     /// 原文与 IMK client 只留在此 MainActor 段；异步发送只携带 Scheduler 产生的脱敏请求。
     @objc private func adjustSelectedText(_ sender: Any?) {
+        let atomicClient = hostContext.sync { session?.client }
+        guard IMKL3AtomicCapabilityProbe.probe(client: atomicClient) != .unavailable else { return }
         guard let trackC, let trackB else { return }
         guard !SecureInputState.isSecure() else {
             showCloudAIAlert(title: "无法改写", message: "安全输入场景禁止使用 AI 改写。", style: .warning)
@@ -838,7 +847,8 @@ public final class InputController: IMKInputController {
             return true
         }
         if accepted {
-            let receipt = apply(frame: frame, client: client)
+            let source: AIL3CommitSource = publication.entry(forAbsolute: payload.absoluteIndex)?.isCorrection == true ? .l2Candidate : .l1
+            let receipt = apply(frame: frame, client: client, source: source)
             notifyTrackB(.select(index: payload.absoluteIndex, nowMs: nowMs), frame: frame, navigation: .mouse,
                          receipt: receipt)
         }
@@ -1007,7 +1017,8 @@ public final class InputController: IMKInputController {
     public override func recognizedEvents(_ sender: Any!) -> Int {
         let events = super.recognizedEvents(sender)
         // 添加 flagsChanged 事件
-        return events | Int(NSEvent.EventTypeMask.flagsChanged.rawValue)
+        return events | Int(NSEvent.EventTypeMask.flagsChanged.rawValue
+            | NSEvent.EventTypeMask.leftMouseDown.rawValue | NSEvent.EventTypeMask.rightMouseDown.rawValue)
     }
     
     private var lastShiftState: Bool = false
@@ -1072,6 +1083,14 @@ public final class InputController: IMKInputController {
     public override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event else { return false }
         inputEpoch &+= 1
+        if event.type == .leftMouseDown || event.type == .rightMouseDown {
+            invalidateL3ProducedSpans(reason: 3)
+            return false
+        }
+        if !event.modifierFlags.isDisjoint(with: Self.handedBackModifiers) {
+            // 包括应用 undo/paste/cut；不碰宿主 undo 栈，也不读正文。
+            invalidateL3ProducedSpans(reason: 4)
+        }
         
         // 处理修饰键事件
         if event.type == .flagsChanged {
@@ -1108,7 +1127,7 @@ public final class InputController: IMKInputController {
                     characters,
                     mode: englishPunctuationMode
                 )
-                senderClient?.insertText(output, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+                commitDirectText(output, client: senderClient)
                 return true
             }
             // 非字符键（如箭头、Esc 等）交还应用
@@ -1172,7 +1191,7 @@ public final class InputController: IMKInputController {
                 characters,
                 mode: chinesePunctuationMode
             )
-            senderClient?.insertText(output, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+            commitDirectText(output, client: senderClient)
             if output != characters {
                 os_log(.debug, log: .default, "[Punctuation] Chinese mode: %{public}@ -> %{public}@",
                        characters, output)
@@ -1195,7 +1214,9 @@ public final class InputController: IMKInputController {
         // `RustHostBridge.process`，只有 `.engine` 允许跨 FFI。
         switch semantic.dispatch {
         case .passToClient:
-            // 交还应用：不发 Rust、不消费。
+            // 应用处理后的光标/文本无法再证明；本地 ledger 保守失效。
+            invalidateL3ProducedSpans(reason: 2)
+            // 不发引擎事件、不消费。
             return false
         case .panelDirective(let directive):
             return handlePanelDirective(directive)
@@ -1360,16 +1381,30 @@ public final class InputController: IMKInputController {
             return false
         }
 
-        guard bridge.atomicCommitCompositionAndAssociation(
+        let expectedStart = L3CommitObserver.insertionStart(IMKProducedSpanReadback(client: client))
+        guard let atomicReceipt = bridge.atomicCommitCompositionAndAssociation(
             composition: prepared.composedText,
             association: prepared.selectedText,
             proof: proof,
             client: client
-        ) != nil else {
+        ) else {
             os_log(.debug, log: .default,
                    "[Association] atomic commit returned nil; Tab NOT consumed")
             return false
         }
+
+        let secure = SecureInputState.isSecure()
+        let observed = OwnCommitReceipt.capture(text: atomicReceipt.text, client: client, secure: secure)
+        let fullText = prepared.composedText + prepared.selectedText
+        if atomicReceipt.text == fullText, observed?.range == atomicReceipt.range,
+           let tail = atomicReceipt.associationSegmentRange,
+           tail.location >= atomicReceipt.range.location,
+           tail.location - atomicReceipt.range.location == UInt64(prepared.composedText.utf16.count),
+           tail.length == UInt64(prepared.selectedText.utf16.count) {
+            recordL3Commit(observed, expectedStart: expectedStart, generation: atomicReceipt.frameGeneration,
+                           source: .association, l1UTF16Length: prepared.composedText.utf16.count,
+                           client: client, secure: secure)
+        } else { invalidateL3ProducedSpans(reason: 1) }
 
         // 6) bridge 已在上一步完成唯一一次原子宿主写入；InputController 不再调用
         //    `insertText`，避免把一次 Association commit 写成两次独立宿主操作。
@@ -1636,7 +1671,9 @@ public final class InputController: IMKInputController {
                 navigation?.invalidateCandidates()
             }
         }
-        let receipt = apply(frame: frame, client: client)
+        let isEnter: Bool
+        if case .enter = semantic { isEnter = true } else { isEnter = false }
+        let receipt = apply(frame: frame, client: client, enterConfirmed: isEnter)
         notifyTrackB(semantic, frame: frame, navigation: .keyboard, receipt: receipt)
         return true
     }
@@ -1902,11 +1939,38 @@ public final class InputController: IMKInputController {
 
     /// 应用一个有效帧（§7.1：先 commit，再把 Pending/Raw 写为 marked text）。
     ///
+    /// 事实只进入 Rust ledger；不创建第二个 Scheduler/Provider。
+    private func recordL3Commit(_ receipt: OwnCommitReceipt?, expectedStart: Int?, generation: UInt64,
+                                source: AIL3CommitSource = .l1, l1UTF16Length: Int? = nil,
+                                enter: Bool = false, client: any IMKTextInput, secure: Bool) {
+        nonisolated(unsafe) let controller = self
+        nonisolated(unsafe) let client = client
+        MainActor.assumeIsolated {
+            controller.l3CommitObserver?.committed(receipt, expectedStart: expectedStart, generation: generation,
+                source: source, l1UTF16Length: l1UTF16Length, enter: enter, secure: secure,
+                client: IMKProducedSpanReadback(client: client))
+        }
+    }
+    private func invalidateL3ProducedSpans(reason: UInt32) {
+        nonisolated(unsafe) let controller = self
+        MainActor.assumeIsolated { controller.l3CommitObserver?.invalidate(reason: reason) }
+    }
+    private func commitDirectText(_ text: String, client: (any IMKTextInput)?) {
+        guard let client else { invalidateL3ProducedSpans(reason: 1); return }
+        let secure = SecureInputState.isSecure()
+        let expectedStart = L3CommitObserver.insertionStart(IMKProducedSpanReadback(client: client))
+        client.insertText(text, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+        let receipt = OwnCommitReceipt.capture(text: text, client: client, secure: secure)
+        let generation = max(hostContext.sync { lastAppliedGeneration }, 1)
+        recordL3Commit(receipt, expectedStart: expectedStart, generation: generation, client: client, secure: secure)
+    }
+
     /// 顺序固定：commit → marked text → 面板 → persist_hint。安全输入下抑制面板与
     /// 组成文本（§7.3）。
     /// 返回上屏回执：仅当本帧确有 commit 且插入后回读核实一致（见 `OwnCommitReceipt`）。
     @discardableResult
-    private func apply(frame: FrameSnapshot, client: (any IMKTextInput)?) -> OwnCommitReceipt? {
+    private func apply(frame: FrameSnapshot, client: (any IMKTextInput)?,
+                       source: AIL3CommitSource = .l1, enterConfirmed: Bool = false) -> OwnCommitReceipt? {
         let secure = SecureInputState.isSecure()
         let policy = SecureInputPolicy(isSecureEventInput: secure)
         bridge?.setLearningEnabled(policy.learningEnabled)
@@ -1920,9 +1984,12 @@ public final class InputController: IMKInputController {
 
         // 1) 提交是**唯一**写文档通道（§7.1）。Committed 预编辑段绝不走 setMarkedText。
         if let commit = frame.commit, !commit.isEmpty {
+            let expectedStart = L3CommitObserver.insertionStart(IMKProducedSpanReadback(client: client))
             client.insertText(commit, replacementRange: NSRange(location: NSNotFound, length: 0))
             // 必须在 setMarkedText 之前采样：此时插入点紧跟刚写入的文本。
             receipt = OwnCommitReceipt.capture(text: commit, client: client, secure: secure)
+            recordL3Commit(receipt, expectedStart: expectedStart, generation: frame.generation,
+                           source: source, enter: enterConfirmed, client: client, secure: secure)
             hostContext.sync {
                 session?.updateMarkedRange(NSRange(location: 0, length: 0))
             }

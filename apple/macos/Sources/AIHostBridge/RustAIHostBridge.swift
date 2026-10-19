@@ -75,6 +75,13 @@ public final class RustAIHostBridge: AIHostBridgeProtocol {
         return try AIWireCodec.decode(try host.withBackendTransaction { try $0.aiProcess(event, nowMs: now_ms) })
     }
 
+    /// 纯宿主事实 ingress 复用同一个 handle/队列，不创建 Provider owner。
+    func sendProducedSpanFact(owner: AIRequestStamp, kind: UInt32, body: Data) throws -> OwnedAIBatch {
+        guard owner.handle_epoch == handleEpoch else { throw AIHostBridgeError.foreignHandleEpoch }
+        let event = AITransportEvent(tag: kind, flags: 0, identity: owner.identity.transport, payload: body)
+        return try AIWireCodec.decode(try host.withBackendTransaction { try $0.aiProcess(event, nowMs: clock()) })
+    }
+
     public func snapshot() throws -> OwnedAIBatch {
         try AIWireCodec.decode(try host.withBackendTransaction { try $0.aiSnapshot() })
     }

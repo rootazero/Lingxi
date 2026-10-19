@@ -2,7 +2,7 @@ use super::*;
 use format::ai_contract::{AssociationIdentity, CandidateIdentity, CandidateSource, CommitSource};
 use format::commit_contract::{AtomicCommitReceipt, CursorAnchor, DocumentAnchor, Utf16Range};
 
-fn source(r: &mut Reader<'_>) -> Result<CommitSource, WireError> {
+pub(super) fn source(r: &mut Reader<'_>) -> Result<CommitSource, WireError> {
     match r.u32()? {
         1 => Ok(CommitSource::L1),
         2 => Ok(CommitSource::L2Candidate),
@@ -10,14 +10,14 @@ fn source(r: &mut Reader<'_>) -> Result<CommitSource, WireError> {
         _ => Err(WireError::Tag),
     }
 }
-fn write_source(w: &mut Writer, s: CommitSource) -> Result<(), WireError> {
+pub(super) fn write_source(w: &mut Writer, s: CommitSource) -> Result<(), WireError> {
     w.u32(match s {
         CommitSource::L1 => 1,
         CommitSource::L2Candidate => 2,
         CommitSource::Association => 3,
     })
 }
-fn range(r: &mut Reader<'_>) -> Result<Utf16Range, WireError> {
+pub(super) fn range(r: &mut Reader<'_>) -> Result<Utf16Range, WireError> {
     let value = Utf16Range {
         start: r.u64()?,
         end: r.u64()?,
@@ -27,11 +27,11 @@ fn range(r: &mut Reader<'_>) -> Result<Utf16Range, WireError> {
     }
     Ok(value)
 }
-fn write_range(w: &mut Writer, r: Utf16Range) -> Result<(), WireError> {
+pub(super) fn write_range(w: &mut Writer, r: Utf16Range) -> Result<(), WireError> {
     w.u64(r.start)?;
     w.u64(r.end)
 }
-fn document(r: &mut Reader<'_>) -> Result<DocumentAnchor, WireError> {
+pub(super) fn document(r: &mut Reader<'_>) -> Result<DocumentAnchor, WireError> {
     Ok(DocumentAnchor {
         document_id: digest(r)?,
         document_revision: r.u64()?,
@@ -39,13 +39,13 @@ fn document(r: &mut Reader<'_>) -> Result<DocumentAnchor, WireError> {
         target_suffix_utf8_digest: digest(r)?,
     })
 }
-fn write_document(w: &mut Writer, a: &DocumentAnchor) -> Result<(), WireError> {
+pub(super) fn write_document(w: &mut Writer, a: &DocumentAnchor) -> Result<(), WireError> {
     w.bytes(&a.document_id)?;
     w.u64(a.document_revision)?;
     w.bytes(&a.target_prefix_utf8_digest)?;
     w.bytes(&a.target_suffix_utf8_digest)
 }
-fn cursor(r: &mut Reader<'_>) -> Result<CursorAnchor, WireError> {
+pub(super) fn cursor(r: &mut Reader<'_>) -> Result<CursorAnchor, WireError> {
     Ok(CursorAnchor {
         document_id: digest(r)?,
         utf16_offset: r.u64()?,
@@ -57,7 +57,7 @@ fn cursor(r: &mut Reader<'_>) -> Result<CursorAnchor, WireError> {
         surrounding_utf8_digest: digest(r)?,
     })
 }
-fn write_cursor(w: &mut Writer, a: &CursorAnchor) -> Result<(), WireError> {
+pub(super) fn write_cursor(w: &mut Writer, a: &CursorAnchor) -> Result<(), WireError> {
     w.bytes(&a.document_id)?;
     w.u64(a.utf16_offset)?;
     w.u32(u32::from(a.selection_empty))?;

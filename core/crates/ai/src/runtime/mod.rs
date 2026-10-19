@@ -1,6 +1,7 @@
 //! 键盘/剪贴板 Scheduler 与语音会话的单线程组合运行时。
 
 pub(crate) mod deliver;
+mod l3_auto;
 mod stats;
 mod track_bc;
 mod track_bc_deliver;
@@ -34,6 +35,7 @@ pub struct AiRuntime {
     stats: VoiceStats,
     track_bc: track_bc::TrackBCState,
     produced_spans: crate::produced_span_ledger::ProducedSpanLedger,
+    l3_auto_mode: crate::scheduler::L3AutoProviderMode,
 }
 
 impl Default for AiRuntime {
@@ -58,6 +60,7 @@ impl AiRuntime {
             stats: VoiceStats::default(),
             track_bc: track_bc::TrackBCState::default(),
             produced_spans: crate::produced_span_ledger::ProducedSpanLedger::default(),
+            l3_auto_mode: crate::scheduler::L3AutoProviderMode::Local,
         }
     }
 
@@ -79,12 +82,14 @@ impl AiRuntime {
     }
 
     fn update_privacy_inner(&mut self, context: PrivacyContext) -> (Vec<SchedulerEffect>, bool) {
-        if context != self.privacy_context {
-            self.produced_spans.invalidate_all();
-        }
+        let l3_cancel = if context != self.privacy_context {
+            self.invalidate_l3_auto()
+        } else {
+            vec![]
+        };
         if !is_stricter(&self.privacy_context, &context) {
             self.privacy_context = context;
-            return (Vec::new(), false);
+            return (l3_cancel, false);
         }
 
         let voice_will_terminate = context.secure_input
@@ -113,6 +118,7 @@ impl AiRuntime {
             });
         }
         effects.extend(cloud_effects);
+        effects.extend(l3_cancel);
 
         let unissued = self.registry.drain_where(|record| {
             !record.issued && record.request.privacy() == RequestPrivacy::CloudAllowed
@@ -315,11 +321,19 @@ impl AiRuntime {
     }
 
     pub fn dispatch_l2_ready(
-        &mut self, now_ms: u64, input: L2RankingInput, privacy: L2Privacy,
+        &mut self,
+        now_ms: u64,
+        input: L2RankingInput,
+        privacy: L2Privacy,
     ) -> Vec<SchedulerEffect> {
-        let Some(config) = self.track_b_v2_config() else { return Vec::new(); };
-        if !config.ai_enabled || self.track_bc.secure || input.validate().is_err()
-            || (privacy == L2Privacy::Cloud && (!config.cloud_ready || config.cloud_policy != 2)) {
+        let Some(config) = self.track_b_v2_config() else {
+            return Vec::new();
+        };
+        if !config.ai_enabled
+            || self.track_bc.secure
+            || input.validate().is_err()
+            || (privacy == L2Privacy::Cloud && (!config.cloud_ready || config.cloud_policy != 2))
+        {
             return Vec::new();
         }
         self.scheduler.issue_l2_ready(now_ms, input, privacy)

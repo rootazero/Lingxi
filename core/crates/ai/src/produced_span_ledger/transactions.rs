@@ -60,7 +60,7 @@ impl ProducedSpanLedger {
         expected_pre_write_document_anchor: DocumentAnchor,
         receipt: &AtomicReplaceReceipt,
     ) -> Result<L3TransactionReceipt, LedgerError> {
-        let outcome = self.mark_replaced_inner(
+        self.mark_replaced_inner(
             sentence_id,
             correction_generation,
             expected_digest,
@@ -68,11 +68,7 @@ impl ProducedSpanLedger {
             expected_pre_write_cursor_anchor,
             expected_pre_write_document_anchor,
             receipt,
-        );
-        if outcome.is_err() && self.status(sentence_id) == L3TransactionState::Pending {
-            self.invalidate_sentence(sentence_id);
-        }
-        outcome
+        )
     }
     #[allow(clippy::too_many_arguments)]
     fn mark_replaced_inner(
@@ -174,21 +170,8 @@ impl ProducedSpanLedger {
         transaction_id: u64,
         receipt: &AtomicReplaceReceipt,
     ) -> Result<UndoReceipt, L3UndoError> {
-        let outcome = self.confirm_undo_inner(transaction_id, receipt);
-        if outcome.is_err() {
-            let id = self.entries.iter().find_map(|(id, entry)| {
-                (entry.sentence.state == L3TransactionState::Applied
-                    && entry
-                        .transaction
-                        .as_ref()
-                        .is_some_and(|t| t.transaction_id == transaction_id))
-                .then_some(*id)
-            });
-            if let Some(id) = id {
-                self.invalidate_sentence(id);
-            }
-        }
-        outcome
+        // 乱序/重复回执只丢弃当前回调；宿主失败/超时由 missing_replace_receipt 独立报告。
+        self.confirm_undo_inner(transaction_id, receipt)
     }
     fn confirm_undo_inner(
         &mut self,

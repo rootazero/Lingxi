@@ -4,6 +4,9 @@ use ai::produced_span_ledger::*;
 use format::ai_contract::{CommitSource, digest};
 use format::commit_contract::*;
 
+#[path = "produced_span_ledger/regressions.rs"]
+mod regressions;
+
 fn document(text: &str, revision: u64) -> DocumentAnchor {
     DocumentAnchor {
         document_id: digest(b"document"),
@@ -39,9 +42,13 @@ fn commit(text: &str, start: u64, sequence: u64) -> SuccessfulCommitReceipt {
             l1_segment_range: range,
             association_segment_range: None,
             document_anchor: document(text, sequence),
-            cursor_anchor: cursor(range.end),
+            cursor_anchor: cursor(range.start),
             commit_sequence: sequence,
             host_succeeded: true,
+        },
+        post_write: CommitPostWriteSnapshot {
+            document_anchor: document(text, sequence + 1),
+            cursor_anchor: cursor(range.end),
         },
     }
 }
@@ -66,6 +73,7 @@ fn boundary(
     let event = SentenceBoundary {
         boundary_id: sequence,
         kind: SentenceBoundaryKind::Period,
+        source: SentenceBoundarySource::CommittedCharacter('。'),
         commit_id: sequence,
         session_id: 1,
         activation_id: 1,
@@ -287,14 +295,20 @@ fn all_result_stamps_and_exact_host_evidence_are_rechecked() {
             11 => h.range_proof.capability_revision += 1,
             _ => h.platform_atomic_replace_ready = false,
         }
-        assert!(ledger.validate_result(r, h).is_err(), "field {field}");
         assert_eq!(
-            ledger.status(s.sentence_id),
-            if field == 0 {
-                L3TransactionState::Pending
-            } else {
-                L3TransactionState::Invalid
-            }
+            ledger.validate_result(r, h),
+            Err(LedgerError::StaleDropped),
+            "field {field}"
+        );
+        assert_eq!(ledger.status(s.sentence_id), L3TransactionState::Pending);
+        assert_eq!(ledger.correction_generation_for(s.sentence_id), Some(1));
+        let valid = ledger
+            .validate_result(result(&s), host(&s))
+            .unwrap()
+            .atomic_request();
+        assert!(
+            mark(&mut ledger, &valid, &replaced(&valid, 9)).is_ok(),
+            "field {field}"
         );
     }
 }
@@ -484,10 +498,11 @@ fn only_latest_transaction_can_undo_and_later_overlap_blocks_its_inverse() {
 #[test]
 fn boundaries_are_deduplicated_and_cannot_exist_without_successful_commit() {
     let mut ledger = ProducedSpanLedger::default();
-    let w = window("飞祥。", 0);
+    let w = window("飞祥.", 0);
     let mut event = SentenceBoundary {
         boundary_id: 1,
         kind: SentenceBoundaryKind::Period,
+        source: SentenceBoundarySource::CommittedCharacter('.'),
         commit_id: 1,
         session_id: 1,
         activation_id: 1,
@@ -497,7 +512,7 @@ fn boundaries_are_deduplicated_and_cannot_exist_without_successful_commit() {
         raw_ascii_context: ".".into(),
     };
     assert!(ledger.on_sentence_boundary(&event, &w).is_none());
-    ledger.record_success(commit("飞祥。", 0, 1)).unwrap();
+    ledger.record_success(commit("飞祥.", 0, 1)).unwrap();
     event.generation = 2;
     assert!(ledger.on_sentence_boundary(&event, &w).is_none());
     event.generation = 1;

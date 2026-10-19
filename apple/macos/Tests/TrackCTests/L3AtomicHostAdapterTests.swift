@@ -132,10 +132,22 @@ final class L3AtomicHostAdapterTests: XCTestCase {
             XCTAssertNil(SentenceBoundaryClassifier.classify(".", rawASCIIContext: context))
         }
         XCTAssertNotNil(SentenceBoundaryClassifier.classify(".", rawASCIIContext: " . "))
+        for context in ["3.14", "v1.2.3", "example.com", "host.local", "https://a.b/"] {
+            let text = "版本" + context + "。"
+            let receipt = L3SuccessfulCommitReceipt(hostSucceeded: true, commitID: 3, generation: 11,
+                text: text, digest: L3AtomicHostAdapter.digest(text), snapshot: c.snapshot)
+            let event = SentenceBoundaryClassifier.afterSuccessfulCommit(receipt, boundaryID: 6,
+                rawASCIIContext: context)
+            XCTAssertEqual(event?.kind, .period)
+            XCTAssertEqual(event?.source, .committedCharacter("。"))
+            XCTAssertNil(SentenceBoundaryClassifier.classify(".", rawASCIIContext: context))
+        }
         let enter = L3SuccessfulCommitReceipt(hostSucceeded: true, commitID: 2, generation: 10,
             text: "飞祥", digest: L3AtomicHostAdapter.digest("飞祥"), snapshot: c.snapshot)
         XCTAssertEqual(SentenceBoundaryClassifier.afterSuccessfulCommit(enter, boundaryID: 5,
             rawASCIIContext: "", enterCompleted: true)?.kind, .enter)
+        XCTAssertEqual(SentenceBoundaryClassifier.afterSuccessfulCommit(enter, boundaryID: 5,
+            rawASCIIContext: "", enterCompleted: true)?.source, .enterConfirmation)
         XCTAssertNil(SentenceBoundaryClassifier.afterSuccessfulCommit(enter, boundaryID: 5, rawASCIIContext: ""))
         let failed = L3SuccessfulCommitReceipt(hostSucceeded: false, commitID: 1, generation: 9,
             text: "。", digest: L3AtomicHostAdapter.digest("。"), snapshot: c.snapshot)

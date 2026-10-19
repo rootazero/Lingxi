@@ -2,9 +2,11 @@ import Foundation
 
 /// Swift 只分类已成功写入的文字；去重、合句、generation 与自产证明由 Rust ledger 负责。
 enum SentenceBoundaryKind: Equatable { case period, question, exclamation, enter }
+enum SentenceBoundarySource: Equatable { case committedCharacter(Character), enterConfirmation }
 struct SentenceBoundary: Equatable {
     let boundaryID: UInt64
     let kind: SentenceBoundaryKind
+    let source: SentenceBoundarySource
     let commitID: UInt64
     let sessionID: UInt64
     let activationID: UInt64
@@ -51,7 +53,8 @@ enum SentenceBoundaryClassifier {
               let kind = enterCompleted ? .enter : classify(last, rawASCIIContext: rawASCIIContext)
         else { return nil }
         // Enter 确认 composition 不一定把换行写入文档，不能把换行塞进 canonical sentence。
-        return SentenceBoundary(boundaryID: boundaryID, kind: kind, commitID: receipt.commitID,
+        return SentenceBoundary(boundaryID: boundaryID, kind: kind,
+            source: enterCompleted ? .enterConfirmation : .committedCharacter(last), commitID: receipt.commitID,
             sessionID: receipt.snapshot.session, activationID: receipt.snapshot.activation,
             generation: receipt.generation, documentAnchor: receipt.snapshot.document,
             cursorAnchor: receipt.snapshot.cursor, rawASCIIContext: rawASCIIContext)

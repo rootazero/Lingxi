@@ -16,10 +16,18 @@ pub enum LedgerError {
     Receipt,
     #[error("stale or finalized sentence")]
     Stale,
+    #[error("callback dropped without changing canonical state")]
+    StaleDropped,
     #[error("host readback does not match canonical sentence")]
     Proof,
     #[error("automatic correction admission closed")]
     Disabled,
+}
+/// 成功写入后的独立宿主快照；不得用它覆盖旧 receipt 的 preflight anchors。
+#[derive(Clone, Debug)]
+pub struct CommitPostWriteSnapshot {
+    pub document_anchor: DocumentAnchor,
+    pub cursor_anchor: CursorAnchor,
 }
 /// 仅供已成功的宿主 commit adapter；网络 Provider 不得接入该入口。
 #[derive(Clone, Debug)]
@@ -28,7 +36,9 @@ pub struct SuccessfulCommitReceipt {
     pub activation_id: u64,
     pub generation: u64,
     pub text: String,
+    /// 保持 Engine/FFI ABI：这里的 anchors 绑定 preflight，cursor 位于提交起点。
     pub receipt: AtomicCommitReceipt,
+    pub post_write: CommitPostWriteSnapshot,
 }
 /// 平台/配置事实，不是自产证明。任一变化先使已有目标失效，再允许接收新句界。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -151,7 +161,8 @@ impl ProducedSpanLedger {
                         .entries
                         .values()
                         .any(|e| e.sentence.component_span_ids.contains(&p.span_id))
-                    && p.document_anchor.document_id == r.document_anchor.document_id
+                    && p.document_anchor.document_id
+                        == commit.post_write.document_anchor.document_id
                     && p.utf16_range.end == range.start
                     && (p.commit_sequence.checked_add(1) == Some(r.commit_sequence)
                         || p.commit_sequence == r.commit_sequence)
@@ -164,7 +175,7 @@ impl ProducedSpanLedger {
             generation_start: commit.generation,
             generation_end: commit.generation,
             commit_sequence: r.commit_sequence,
-            document_anchor: r.document_anchor.clone(),
+            document_anchor: commit.post_write.document_anchor.clone(),
             utf16_range: range,
             utf8_digest: digest(text.as_bytes()),
             exact_text: text,
@@ -204,8 +215,7 @@ impl ProducedSpanLedger {
             || event.generation != self.last_generation
             || event.cursor_anchor != window.cursor_anchor
             || !event.document_anchor.same_target(&window.document_anchor)
-            || (event.kind == SentenceBoundaryKind::Period
-                && classify_sentence_boundary('.', &event.raw_ascii_context).is_none())
+            || !event.matches_committed_boundary(self.spans.back().map(|s| s.exact_text.as_str()))
         {
             return None;
         }
@@ -362,29 +372,37 @@ impl ProducedSpanLedger {
             .ok_or(LedgerError::Stale)
     }
     /// 合并当前 ledger view 与宿主只读证据；保存唯一 validated request 供 receipt 消费。
+    /// 回调失败只返回 StaleDropped，不消费授权或推进 generation；失效只由独立事件触发。
     pub fn validate_result(
         &mut self,
         result: L3CorrectionResult,
         host: L3HostSnapshot,
     ) -> Result<ValidatedL3Correction, LedgerError> {
-        let id = result.source_sentence_id;
-        let outcome = self.validate_result_inner(result, host);
-        if outcome.is_err() && self.status(id) == L3TransactionState::Pending {
-            self.invalidate_sentence(id);
-        }
-        outcome
+        self.validate_result_inner(result, host).map_err(|error| {
+            if error == LedgerError::Disabled {
+                error
+            } else {
+                LedgerError::StaleDropped
+            }
+        })
     }
     fn validate_result_inner(
         &mut self,
         result: L3CorrectionResult,
         host: L3HostSnapshot,
     ) -> Result<ValidatedL3Correction, LedgerError> {
-        if !self.admission.allowed()
-            || host.range_proof.capability_revision != self.admission.capability_revision
-        {
+        if !self.admission.allowed() {
             return Err(LedgerError::Disabled);
         }
         let id = result.source_sentence_id;
+        if host.range_proof.capability_revision != self.admission.capability_revision
+            || self
+                .entries
+                .get(&id)
+                .is_some_and(|e| e.authorized.is_some())
+        {
+            return Err(LedgerError::Stale);
+        }
         let proof = self.prove_exact(id, result.expected_utf8_digest, &host.range_proof)?;
         let current = L3ValidationContext {
             source_sentence_id: id,
@@ -507,7 +525,13 @@ fn validate_commit(c: &SuccessfulCommitReceipt) -> Result<(), LedgerError> {
         || r.committed_utf16_range.length() != Some(c.text.encode_utf16().count() as u64)
         || r.l1_segment_range.start != r.committed_utf16_range.start
         || !r.cursor_anchor.valid_for(&r.document_anchor)
-        || r.cursor_anchor.utf16_offset != r.committed_utf16_range.end
+        || r.cursor_anchor.utf16_offset != r.committed_utf16_range.start
+        || !c
+            .post_write
+            .cursor_anchor
+            .valid_for(&c.post_write.document_anchor)
+        || c.post_write.document_anchor.document_id != r.document_anchor.document_id
+        || c.post_write.cursor_anchor.utf16_offset != r.committed_utf16_range.end
         || validate_sentence(&c.text).is_err()
     {
         return Err(LedgerError::Receipt);

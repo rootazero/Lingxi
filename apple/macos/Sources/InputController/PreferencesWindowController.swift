@@ -48,6 +48,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 输入方案 / 简拼控件（Task 8）；八套方案全部可选（含自然码与其余双拼）。
     private let schemePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let jianpinCheckbox = NSButton(checkboxWithTitle: "启用简拼（声母缩写）", target: nil, action: nil)
+    /// v2 智能结构标点：URL / email / IP / 日期 / 数字 / 路径保持半角直通。
+    private let smartPunctuationCheckbox = NSButton(
+        checkboxWithTitle: "智能结构标点（URL / 邮箱 / 数字保持半角直通）", target: nil, action: nil)
     private let applyInputSettingsButton = NSButton(title: "应用输入设置", target: nil, action: nil)
     private let inputSettingsStatusLabel = NSTextField(labelWithString: "")
 
@@ -135,13 +138,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let explanationLabel = NSTextField(labelWithString: Self.explanation)
         explanationLabel.textColor = .secondaryLabelColor
 
-        // cloud AI rewrite
-        let cloudTitle = NSTextField(labelWithString: "云端 AI 改写（第三方服务）")
-        cloudTitle.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+        // cloud AI rewrite：字段本身与保存路径不变，只换成统一的 qingjian 风格表单行。
+        endpointField.setAccessibilityIdentifier("Preferences.cloudEndpoint")
+        modelField.setAccessibilityIdentifier("Preferences.cloudModel")
+        apiKeyField.setAccessibilityIdentifier("Preferences.cloudAPIKey")
+        responseSpeedPopup.setAccessibilityIdentifier("Preferences.cloudResponseSpeed")
         let endpointRow = Self.formRow(label: "Endpoint", field: endpointField)
         let modelRow = Self.formRow(label: "Model", field: modelField)
-        apiKeyField.placeholderString = "首次配置必须填写；更新时留空保留原 key"
+        apiKeyField.placeholderString = PreferencesFieldSnapshot.cloudAPIKeyPlaceholder(isSet: false)
         apiKeyField.setAccessibilityLabel("DeepSeek API key")
+        // 不回显：输入框始终为空，只由 placeholder 说明是否已设置。
+        apiKeyField.setAccessibilityHelp("出于安全考虑不回显已保存的 key；留空保持不变。")
         let keyRow = Self.formRow(label: "API key *", field: apiKeyField)
         responseSpeedPopup.removeAllItems()
         responseSpeedPopup.addItems(withTitles: AIResponseSpeed.allCases.map(\.displayName))
@@ -162,9 +169,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         cloudStatusLabel.maximumNumberOfLines = 2
 
         // L2 controls
-        let l2Title = NSTextField(labelWithString: "AI 候选路由与保存")
-        l2Title.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
-
         aiEnabledCheckbox.target = self
         aiEnabledCheckbox.action = #selector(aiEnabledChanged(_:))
         l2EnabledCheckbox.target = self
@@ -260,85 +264,76 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         applyInputSettingsButton.target = self
         applyInputSettingsButton.action = #selector(applyInputSettings(_:))
         applyInputSettingsButton.bezelStyle = .rounded
+        smartPunctuationCheckbox.setAccessibilityIdentifier("Preferences.smartPunctuationEnabled")
+        smartPunctuationCheckbox.target = self
+        smartPunctuationCheckbox.action = #selector(smartPunctuationChanged(_:))
         inputSettingsStatusLabel.setAccessibilityIdentifier("Preferences.scheme.status")
         inputSettingsStatusLabel.textColor = .secondaryLabelColor
         inputSettingsStatusLabel.lineBreakMode = .byWordWrapping
         inputSettingsStatusLabel.maximumNumberOfLines = 3
 
-        // 隐私授权控件定义
-        let privacyTitle = NSTextField(labelWithString: "云端 AI 授权")
-        privacyTitle.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+        // 隐私授权控件：云端披露文案 + 授予 / 撤回（字段与保存路径不变）。
         let disclosureLabel = NSTextField(wrappingLabelWithString: CloudL2ConsentPolicy.disclosure)
         disclosureLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         disclosureLabel.textColor = .secondaryLabelColor
-        disclosureLabel.preferredMaxLayoutWidth = 480
+        disclosureLabel.preferredMaxLayoutWidth = PreferencesLayout.pageWidth
         let consentStack = NSStackView(views: [consentSummaryLabel, grantConsentButton, revokeConsentButton])
         consentStack.orientation = .vertical
         consentStack.alignment = .leading
-        consentStack.spacing = 6
+        consentStack.spacing = PreferencesLayout.rowGap
 
-        // AI 页：合并所有 AI 相关配置（L2、云端 API、隐私授权）
-        let aiStack = NSStackView()
+        // AI 页：AI 总开关 / L2 / L3 / 云端 API / 授权，组内分区。
+        // AI、L2、L3 是三个独立开关：这里只做可见化，不改语义。
+        let aiMasterSection = PreferencesRowFactory.section(title: "AI", rows: [
+            aiEnabledCheckbox,
+            responseSpeedRow,
+            responseSpeedHint
+        ])
+        let l2Section = PreferencesRowFactory.section(title: "候选增强（L2）", rows: [
+            l2EnabledCheckbox,
+            modeRow,
+            tailRow,
+            saveL2Button,
+            l2StatusLabel
+        ])
+        let l3Section = PreferencesRowFactory.section(title: "自动句界纠错（L3）", rows: [
+            l3AutoCheckbox,
+            l3AutoStatusLabel
+        ])
+        let cloudSection = PreferencesRowFactory.section(title: "云端 AI（第三方服务）", rows: [
+            endpointRow,
+            modelRow,
+            keyRow,
+            apiKeyHint,
+            saveCloudButton,
+            cloudStatusLabel
+        ])
+        let consentSection = PreferencesRowFactory.section(title: "云端 AI 授权", rows: [
+            disclosureLabel,
+            consentStack
+        ])
+        let aiStack = NSStackView(views: [aiMasterSection, l2Section, l3Section, cloudSection, consentSection])
         aiStack.orientation = .vertical
         aiStack.alignment = .leading
-        aiStack.spacing = 10
-        
-        // L2 基础设置
-        aiStack.addArrangedSubview(l2Title)
-        aiStack.addArrangedSubview(aiEnabledCheckbox)
-        aiStack.addArrangedSubview(l2EnabledCheckbox)
-        aiStack.addArrangedSubview(l3AutoCheckbox)
-        aiStack.addArrangedSubview(l3AutoStatusLabel)
-        aiStack.addArrangedSubview(modeRow)
-        aiStack.addArrangedSubview(tailRow)
-        aiStack.addArrangedSubview(saveL2Button)
-        aiStack.addArrangedSubview(l2StatusLabel)
-        
-        // 分隔线
-        let separator1 = NSBox()
-        separator1.boxType = .separator
-        aiStack.addArrangedSubview(separator1)
-        
-        // 云端 API 配置
-        aiStack.addArrangedSubview(cloudTitle)
-        aiStack.addArrangedSubview(endpointRow)
-        aiStack.addArrangedSubview(modelRow)
-        aiStack.addArrangedSubview(keyRow)
-        aiStack.addArrangedSubview(apiKeyHint)
-        aiStack.addArrangedSubview(responseSpeedRow)
-        aiStack.addArrangedSubview(responseSpeedHint)
-        aiStack.addArrangedSubview(saveCloudButton)
-        aiStack.addArrangedSubview(cloudStatusLabel)
-        
-        // 分隔线
-        let separator2 = NSBox()
-        separator2.boxType = .separator
-        aiStack.addArrangedSubview(separator2)
-        
-        // 隐私授权
-        aiStack.addArrangedSubview(privacyTitle)
-        aiStack.addArrangedSubview(disclosureLabel)
-        aiStack.addArrangedSubview(consentStack)
+        aiStack.spacing = PreferencesLayout.sectionSpacing
 
         // 隐私 / 按应用控制（v2）：即时开关 + 三个 Bundle ID 列表。
         // 历史清除：走已落地的 `lx_host_clear_learning_statistics`（经活动控制器的
         // `clearLearningStatistics`），只清统计 / 短期上下文并保留用户词条；
         // 因此提供真实按钮 + 二次确认，绝不按路径猜删文件。
-        let privacySectionTitle = NSTextField(labelWithString: "隐私与按应用控制")
-        privacySectionTitle.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
         let privacyExplanation = NSTextField(wrappingLabelWithString:
             "无法识别当前应用时不会启用 AI。系统不提供可靠的浏览器私密模式识别接口："
             + "私密浏览请手动开启「隐私模式」。敏感上下文（密码 / 验证码 / 银行卡号）"
             + "只在本地识别，不会上传。")
         privacyExplanation.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         privacyExplanation.textColor = .secondaryLabelColor
-        privacyExplanation.preferredMaxLayoutWidth = 480
+        privacyExplanation.preferredMaxLayoutWidth = PreferencesLayout.pageWidth
 
-        let aiDisabledRow = Self.formRow(label: "禁用 AI 的 Bundle ID\n（每行一个，可留空）",
+        let aiDisabledRow = Self.formRow(label: PreferencesLabels.disableAIBundleIDs,
                                          field: Self.makeBundleListEditor(aiDisabledListTextView))
-        let learningDisabledRow = Self.formRow(label: "禁用学习的 Bundle ID",
+        let learningDisabledRow = Self.formRow(label: PreferencesLabels.disableLearningBundleIDs,
                                                field: Self.makeBundleListEditor(learningDisabledListTextView))
-        let historyDisabledRow = Self.formRow(label: "禁用历史记录的 Bundle ID",
+        let historyDisabledRow = Self.formRow(label: PreferencesLabels.disableHistoryBundleIDs,
                                               field: Self.makeBundleListEditor(historyDisabledListTextView))
 
         clearLearningStatisticsButton.target = self
@@ -354,13 +349,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             Self.learningStatisticsClearHelpText)
         historyClearExplanation.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         historyClearExplanation.textColor = .secondaryLabelColor
-        historyClearExplanation.preferredMaxLayoutWidth = 480
+        historyClearExplanation.preferredMaxLayoutWidth = PreferencesLayout.pageWidth
 
-        let privacyStack = NSStackView(views: [
-            privacySectionTitle,
+        let privacyStack = PreferencesRowFactory.section(title: "隐私与按应用控制", rows: [
             privacyExplanation,
             privacyModeCheckbox,
             learningPausedCheckbox,
+            PreferencesRowFactory.hint(PreferencesLabels.bundleIDRowHint),
             aiDisabledRow,
             learningDisabledRow,
             historyDisabledRow,
@@ -370,22 +365,20 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             historyClearExplanation,
             historyClearStatusLabel
         ])
-        privacyStack.orientation = .vertical
-        privacyStack.alignment = .leading
-        privacyStack.spacing = 8
 
-        let pinyinStack = NSStackView(views: [pinyinCheckbox, explanationLabel])
-        pinyinStack.orientation = .vertical
-        pinyinStack.alignment = .leading
-        pinyinStack.spacing = 8
+        let pinyinSection = PreferencesRowFactory.section(title: "候选窗", rows: [
+            pinyinCheckbox,
+            explanationLabel
+        ])
 
         let schemeStack = makeInputSettingsStack()
 
         // 现有控件按分类装入页面；控件实例与保存/门禁逻辑保持不变。
+        // 隐私 / 按应用控制是应用级通用设置，放在「通用」页。
         let pages: [PreferencesCategory: NSView] = [
-            .general: Self.makePage(category: .general, sections: [pinyinStack]),
+            .general: Self.makePage(category: .general, sections: [pinyinSection, privacyStack]),
             .chineseEnglish: Self.makePage(category: .chineseEnglish, sections: [schemeStack]),
-            .ai: Self.makePage(category: .ai, sections: [aiStack, privacyStack])
+            .ai: Self.makePage(category: .ai, sections: [aiStack])
         ]
 
         configureSplitView()
@@ -399,7 +392,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 splitView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
                 splitView.topAnchor.constraint(equalTo: content.topAnchor),
                 splitView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-                endpointField.widthAnchor.constraint(equalToConstant: 390),
+                endpointField.widthAnchor.constraint(equalToConstant: PreferencesLayout.controlWidth),
                 modelField.widthAnchor.constraint(equalTo: endpointField.widthAnchor),
                 apiKeyField.widthAnchor.constraint(equalTo: endpointField.widthAnchor),
                 responseSpeedPopup.widthAnchor.constraint(equalToConstant: 200),
@@ -498,34 +491,35 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     /// 输入方案与简拼（Task 8）：真实可编辑控件；八套方案均可选。
     private func makeInputSettingsStack() -> NSStackView {
-        let title = NSTextField(labelWithString: "输入方案")
-        title.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
-
         let schemeRow = Self.formRow(label: "方案", field: schemePopup)
-        let hint = NSTextField(labelWithString:
+        let hint = PreferencesRowFactory.hint(
             "双拼方案中，分号只在引擎确认的合法第二键位置进入编码，其余情况仍输入中文标点；Enter 直接上屏原始拼音。")
-        hint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        hint.textColor = .secondaryLabelColor
 
         // P4：输入模式三项独立即时生效，与方案/简拼的「应用输入设置」按钮无关。
         let switchKeyRow = Self.formRow(label: "中英文切换", field: inputModeSwitchPopup)
         let chinesePunctuationRow = Self.formRow(label: "中文标点", field: chinesePunctuationPopup)
         let englishPunctuationRow = Self.formRow(label: "英文标点", field: englishPunctuationPopup)
 
-        let stack = NSStackView(views: [
-            title,
+        let schemeSection = PreferencesRowFactory.section(title: "输入方案", rows: [
             schemeRow,
             jianpinCheckbox,
-            hint,
+            hint
+        ])
+        let punctuationSection = PreferencesRowFactory.section(title: "标点", rows: [
             switchKeyRow,
             chinesePunctuationRow,
             englishPunctuationRow,
+            smartPunctuationCheckbox
+        ])
+        let applySection = PreferencesRowFactory.section(title: "应用", rows: [
             applyInputSettingsButton,
             inputSettingsStatusLabel
         ])
+
+        let stack = NSStackView(views: [schemeSection, punctuationSection, applySection])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 8
+        stack.spacing = PreferencesLayout.sectionSpacing
         return stack
     }
 
@@ -535,22 +529,24 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         SchemeCatalogItem.allCases
     }
 
-    /// 从 `config.json` 回填输入方案 / 简拼控件；未知历史值回落到全拼显示，但不改写配置。
+    /// 从 `config.json` 回填输入方案 / 简拼 / 切换键 / 标点控件。
+    /// 全部值来自同一份 `PreferencesFieldSnapshot`，未知历史值在快照层回落，但不改写配置。
     private func refreshInputSettingsControls() {
-        let config = (try? configStore.load()) ?? .default
+        let fieldValues = PreferencesFieldSnapshot(configuration: (try? configStore.load()) ?? .default)
         let items = Self.schemePopupItems()
         // 全部项都可选；未知历史值回落到全拼显示。
-        let index = items.firstIndex { $0.isSelectable && $0.id == config.inputScheme } ?? 0
+        let index = items.firstIndex { $0.isSelectable && $0.id == fieldValues.inputScheme.id } ?? 0
         schemePopup.selectItem(at: index)
-        jianpinCheckbox.state = config.jianpinEnabled ? .on : .off
+        jianpinCheckbox.state = fieldValues.jianpinEnabled ? .on : .off
 
         // P4：未知历史值只影响显示，回落默认值且不改写配置。
-        let switchKey = InputModeSwitchKey(rawValue: config.inputModeSwitchKey) ?? .default
-        inputModeSwitchPopup.selectItem(at: Self.inputModeSwitchPopupItems().firstIndex(of: switchKey) ?? 0)
-        let chineseMode = PunctuationMode(rawValue: config.chinesePunctuationMode) ?? .fullwidth
-        chinesePunctuationPopup.selectItem(at: Self.punctuationPopupItems().firstIndex(of: chineseMode) ?? 0)
-        let englishMode = PunctuationMode(rawValue: config.englishPunctuationMode) ?? .halfwidth
-        englishPunctuationPopup.selectItem(at: Self.punctuationPopupItems().firstIndex(of: englishMode) ?? 0)
+        inputModeSwitchPopup.selectItem(
+            at: Self.inputModeSwitchPopupItems().firstIndex(of: fieldValues.inputModeSwitchKey) ?? 0)
+        chinesePunctuationPopup.selectItem(
+            at: Self.punctuationPopupItems().firstIndex(of: fieldValues.chinesePunctuationMode) ?? 0)
+        englishPunctuationPopup.selectItem(
+            at: Self.punctuationPopupItems().firstIndex(of: fieldValues.englishPunctuationMode) ?? 0)
+        smartPunctuationCheckbox.state = fieldValues.smartPunctuationEnabled ? .on : .off
     }
 
     /// P4 下拉目录（与 `CaseIterable` 顺序一致）；抽为静态函数供不实例化窗口的测试校验。
@@ -665,12 +661,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 内容页：标题 + 区块，放进可滚动容器（窗口最小高度下也能看到全部项）。
     private static func makePage(category: PreferencesCategory, sections: [NSView]) -> NSView {
         let title = NSTextField(labelWithString: category.displayName)
-        title.font = .boldSystemFont(ofSize: 15)
+        title.font = .boldSystemFont(ofSize: PreferencesLayout.pageTitleSize)
 
         let content = NSStackView()
         content.orientation = .vertical
         content.alignment = .leading
-        content.spacing = 18
+        content.spacing = PreferencesLayout.sectionSpacing
         content.translatesAutoresizingMaskIntoConstraints = false
         content.addArrangedSubview(title)
         for section in sections {
@@ -704,10 +700,15 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
             document.heightAnchor.constraint(greaterThanOrEqualTo: scroll.contentView.heightAnchor),
 
-            content.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 24),
-            content.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -24),
-            content.topAnchor.constraint(equalTo: document.topAnchor, constant: 20),
-            content.bottomAnchor.constraint(lessThanOrEqualTo: document.bottomAnchor, constant: -24)
+            content.leadingAnchor.constraint(greaterThanOrEqualTo: document.leadingAnchor,
+                                             constant: PreferencesLayout.pagePadding),
+            content.trailingAnchor.constraint(lessThanOrEqualTo: document.trailingAnchor,
+                                              constant: -PreferencesLayout.pagePadding),
+            content.centerXAnchor.constraint(equalTo: document.centerXAnchor),
+            content.widthAnchor.constraint(lessThanOrEqualToConstant: PreferencesLayout.pageWidth),
+            content.topAnchor.constraint(equalTo: document.topAnchor, constant: PreferencesLayout.pagePadding),
+            content.bottomAnchor.constraint(lessThanOrEqualTo: document.bottomAnchor,
+                                            constant: -PreferencesLayout.pagePadding)
         ])
         return page
     }
@@ -810,7 +811,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         responseSpeedPopup.selectItem(at: AIResponseSpeed.allCases.firstIndex(of: settings.responseSpeed) ?? 0)
         responseSpeedHint.stringValue = Self.responseSpeedHint(for: settings)
         apiKeyField.stringValue = ""
-        pinyinCheckbox.state = CandidateLayoutPreferences(configStore: configStore).showPinyinInPanel ? .on : .off
+        // 单向绑定：字段值全部来自同一快照，控件不各自推导规则。
+        let config = (try? configStore.load()) ?? .default
+        let fieldValues = PreferencesFieldSnapshot(configuration: config)
+        apiKeyField.placeholderString = fieldValues.cloudAPIKeyPlaceholder
+        pinyinCheckbox.state = fieldValues.showPinyinInCandidates ? .on : .off
         refreshInputSettingsControls()
         // L2：回填
         let store = activeStore()
@@ -821,8 +826,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         aiEnabledCheckbox.state = loaded.aiMasterEnabled ? .on : .off
         l2EnabledCheckbox.state = loaded.l2Enabled ? .on : .off
         modePopup.selectItem(at: loaded.provider == .local ? 0 : 1)
-        let tailIndex = loaded.l2ReplacementSlots == 2 ? 1 : 0
-        tailSlotsPopup.selectItem(at: tailIndex)
+        // 尾槽展示与 `L2SettingsStore.load` 共用同一归一化规则（非法历史值 → 2 槽）。
+        tailSlotsPopup.selectItem(
+            at: PreferencesValidation.popupIndex(forReplacementSlots: fieldValues.l2ReplacementSlots))
         l3AutoCheckbox.state = loaded.l3AutoSentenceCorrection ? .on : .off
         loadedL3Consent = store.loadL3AutoConsent()
         refreshL3Status()
@@ -851,47 +857,52 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         scroll.autohidesScrollers = true
         scroll.borderType = .bezelBorder
         scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.widthAnchor.constraint(equalToConstant: 390).isActive = true
-        scroll.heightAnchor.constraint(equalToConstant: 52).isActive = true
+        scroll.widthAnchor.constraint(equalToConstant: PreferencesLayout.controlWidth).isActive = true
+        scroll.heightAnchor.constraint(equalToConstant: PreferencesLayout.rowHeight * 2 + 4).isActive = true
         return scroll
     }
 
     /// 文本列表解析：换行 / 逗号 / 分号均可，trim 后去重（大小写不敏感，保留首个写法）。
     static func parseBundleIDList(_ raw: String) -> [String] {
-        var seen: Set<String> = []
-        var result: [String] = []
-        for piece in raw.split(whereSeparator: { $0 == "\n" || $0 == "\r" || $0 == "," || $0 == ";" }) {
-            let trimmed = piece.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            if seen.insert(trimmed.lowercased()).inserted { result.append(trimmed) }
-        }
-        return result
+        PreferencesValidation.bundleIDs(from: raw)
     }
 
     /// 从 `config.json` 回填隐私控件；旧配置缺键时等价于全关 + 空列表。
     private func refreshPrivacyControls() {
-        let config = (try? configStore.load()) ?? .default
-        privacyModeCheckbox.state = config.privacyMode ? .on : .off
-        learningPausedCheckbox.state = config.learningPaused ? .on : .off
-        aiDisabledListTextView.string = config.aiDisabledBundleIDs.joined(separator: "\n")
-        learningDisabledListTextView.string = config.learningDisabledBundleIDs.joined(separator: "\n")
-        historyDisabledListTextView.string = config.historyDisabledBundleIDs.joined(separator: "\n")
+        let fieldValues = PreferencesFieldSnapshot(configuration: (try? configStore.load()) ?? .default)
+        privacyModeCheckbox.state = fieldValues.privacyMode ? .on : .off
+        learningPausedCheckbox.state = fieldValues.learningPaused ? .on : .off
+        aiDisabledListTextView.string = fieldValues.aiDisabledBundleIDs.joined(separator: "\n")
+        learningDisabledListTextView.string = fieldValues.learningDisabledBundleIDs.joined(separator: "\n")
+        historyDisabledListTextView.string = fieldValues.historyDisabledBundleIDs.joined(separator: "\n")
         privacyStatusLabel.textColor = .secondaryLabelColor
-        privacyStatusLabel.stringValue = config.privacyMode
+        privacyStatusLabel.stringValue = fieldValues.privacyMode
             ? "隐私模式已开启：所有云端 AI 与学习记录均被禁止。"
             : "隐私模式关闭；未识别应用不会启用 AI。"
     }
 
+    /// 唯一配置落盘入口：读 → 改 → 写，成功后刷新内存镜像（即时生效）。
+    /// 隐私开关、智能结构标点等「整份 config.json」写入都走这里。
+    @discardableResult
+    private func updateConfiguration(_ mutate: (inout LingxiConfiguration) -> Void) throws -> LingxiConfiguration {
+        var config = try configStore.load()
+        mutate(&config)
+        try configStore.save(config)
+        // 设置保存后的唯一 cold boundary。
+        //
+        // `reloadConfigurationMirrorFromStore()` 的契约边界（InputController.swift:302-310）：
+        // 只做「重读 config 镜像 + 按新镜像重算隐私策略（含学习开关 / 云端登记失效）」；
+        // **不**重置 L2 / cloud 设置与 consent —— 那些只由 `applyL2Settings` /
+        // `applyCloudSettings` 改写。因此隐私、智能标点这类开关的即时生效路径不会
+        // 把用户已保存的 L2 尾槽 / provider / 云端 key 打回默认值。
+        InputController.active?.reloadConfigurationMirrorFromStore()
+        return config
+    }
+
     /// 唯一落盘路径：读 → 改 → 写 config.json（不触碰 cloud key 等其他字段）。
     private func persistPrivacyConfig(_ mutate: (inout LingxiConfiguration) -> Void) {
-        var config = (try? configStore.load()) ?? .default
-        mutate(&config)
         do {
-            try configStore.save(config)
-            // 设置保存后的唯一 cold boundary：把内存镜像刷新为新配置，并立即重算
-            // 隐私判定（隐私模式 / 暂停学习 / 按应用列表在同一会话内立即生效）。
-            // 热路径不再读盘，因此这行通知是“立即生效”的唯一保证。
-            InputController.active?.reloadConfigurationMirrorFromStore()
+            _ = try updateConfiguration(mutate)
             refreshPrivacyControls()
             privacyStatusLabel.textColor = .secondaryLabelColor
             privacyStatusLabel.stringValue = "已保存隐私设置，立即生效。"
@@ -899,6 +910,19 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             refreshPrivacyControls()
             privacyStatusLabel.textColor = .systemRed
             privacyStatusLabel.stringValue = "保存失败：\(error.localizedDescription)。隐私设置未改变。"
+        }
+    }
+
+    /// 智能结构标点：即时写入 config.json，失败回退控件状态并显示错误。
+    @objc private func smartPunctuationChanged(_ sender: NSButton) {
+        let enabled = sender.state == .on
+        do {
+            _ = try updateConfiguration { $0.smartPunctuationEnabled = enabled }
+            showInputSettingsStatus(enabled ? "智能结构标点已开启，立即生效。" : "智能结构标点已关闭，立即生效。",
+                                    isError: false)
+        } catch {
+            refreshInputSettingsControls()
+            showInputSettingsStatus("保存失败：\(error.localizedDescription)。设置未改变。", isError: true)
         }
     }
 
@@ -1020,15 +1044,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         cloudStatusLabel.textColor = error ? .systemRed : .secondaryLabelColor
     }
 
+    /// 统一表单行：度量全部来自 `PreferencesLayout`，保证各行对齐。
     private static func formRow(label: String, field: NSView) -> NSStackView {
-        let labelField = NSTextField(labelWithString: label)
-        labelField.alignment = .right
-        labelField.widthAnchor.constraint(equalToConstant: 88).isActive = true
-        let row = NSStackView(views: [labelField, field])
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 10
-        return row
+        PreferencesRowFactory.formRow(label: label, field: field)
     }
 
     // MARK: - Task 6 handlers
@@ -1057,7 +1075,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     @objc private func tailSlotsChanged(_ sender: NSPopUpButton) {
-        let slots = sender.indexOfSelectedItem == 1 ? 2 : 1
+        guard let slots = PreferencesValidation.replacementSlots(forPopupIndex: sender.indexOfSelectedItem) else {
+            // 非法选择不进内存模型：回退到已加载值并提示。
+            sender.selectItem(at: PreferencesValidation.popupIndex(forReplacementSlots: loadedL2.l2ReplacementSlots))
+            showAIStatus("无效的尾槽数量：只允许 1 或 2 个槽。未修改任何设置。", error: true)
+            return
+        }
         loadedL2.l2ReplacementSlots = slots
     }
 
@@ -1158,11 +1181,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     /// 状态标签：默认关闭 / 本地不支持 / 缺授权受限 / 能力未证实受限 / 已启用。
     private func refreshL3Status() {
-        l3AutoStatusLabel.stringValue = L3AutoConsentPolicy.status(
+        let status = L3AutoConsentPolicy.status(
             enabled: loadedL2.l3AutoSentenceCorrection,
             provider: loadedL2.provider,
             consent: loadedL3Consent,
             hostAvailability: L3AutoConsentPolicy.currentHostAvailability())
+        // 展示态统一使用 `l3AutoCorrectionEffective` 口径（开关且有效 consent），
+        // 与配置层 / 门禁层的判定保持同一语义。
+        let effective = PreferencesFieldSnapshot.l3AutoCorrectionEffective(
+            enabled: loadedL2.l3AutoSentenceCorrection, consent: loadedL3Consent)
+        l3AutoStatusLabel.stringValue = status + "\n当前生效：" + (effective ? "是" : "否")
+        l3AutoStatusLabel.textColor = .secondaryLabelColor
     }
 
     private func showL3StatusText(_ text: String, error: Bool) {
@@ -1172,7 +1201,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     @objc private func saveL2(_ sender: NSButton) {
         let store = activeStore()
-        // 先 atomic 写 settings；失败 → 显示错误，**不动**当前 L2 / consent。
+        // 尾槽只允许 1 / 2：内存值与下拉一致才允许写盘，否则一个字节都不写。
+        guard let selectedSlots = PreferencesValidation.replacementSlots(
+                forPopupIndex: tailSlotsPopup.indexOfSelectedItem),
+              selectedSlots == loadedL2.l2ReplacementSlots else {
+            showAIStatus("保存失败：尾槽数量只允许 1 或 2。未写入任何设置。", error: true)
+            return
+        }
         do {
             try store.save(loadedL2)
         } catch {
@@ -1232,17 +1267,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private func updateConsentSummary(_ consent: L2Consent?) {
-        if let consent {
-            consentSummaryLabel.stringValue = """
-            当前 consent：
-              origin = \(consent.origin)
-              policyRevision = \(consent.policyRevision)
-              fieldScope = \(consent.fieldScope)
-              granted = \(consent.granted ? "true" : "false")
-            """
-        } else {
-            consentSummaryLabel.stringValue = "当前授权：未授权（未授权时不会发送云端请求）"
-        }
+        // 与快照共用同一份文案（避免两处格式漂移）。
+        consentSummaryLabel.stringValue = PreferencesFieldSnapshot.l2ConsentSummary(consent)
     }
 
     private func showAIStatus(_ text: String, error: Bool) {

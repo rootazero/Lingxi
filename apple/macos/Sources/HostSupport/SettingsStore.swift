@@ -80,6 +80,15 @@ public struct L2Settings: Equatable, Sendable {
         case invalidTailSlots(Int)
     }
 
+    /// 尾槽读路径的唯一归一化规则：真实契约只允许 1 / 2 槽，非法历史值按 2 槽展示。
+    ///
+    /// 读路径宽松（不改写磁盘），写路径仍然严格（``validate()`` 抛出
+    /// ``ValidationError/invalidTailSlots(_:)``）。偏好窗口、回读适配器与纯值快照
+    /// 都必须复用本函数，避免两处各写一份 `== 1 || == 2` 判定。
+    public static func normalizedReplacementSlots(_ slots: Int) -> Int {
+        slots == 1 ? 1 : 2
+    }
+
     public func validate() throws {
         guard schemaVersion == Self.currentSchemaVersion else {
             throw ValidationError.unknownSchema(schemaVersion)
@@ -115,8 +124,7 @@ public final class L2SettingsStore: @unchecked Sendable {
     public func load(defaults: UserDefaults = .standard) -> L2Settings {
         do {
             let config = try configStore.load()
-            let slots = (config.l2ReplacementSlots == 1 || config.l2ReplacementSlots == 2)
-                ? config.l2ReplacementSlots : 2
+            let slots = L2Settings.normalizedReplacementSlots(config.l2ReplacementSlots)
             return L2Settings(
                 schemaVersion: L2Settings.currentSchemaVersion,
                 aiMasterEnabled: config.aiEnabled,

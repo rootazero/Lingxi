@@ -24,11 +24,21 @@ public enum PreferencesCategory: String, CaseIterable, Sendable {
     /// 全部分类之间必须唯一，便于 UI 测试与后续可访问性定位。
     /// 2026-10-20：`continuationEnabled`（旧「联想」开关）已随功能下线移除，
     /// 页面不再有对应控件；L2 补充槽位（`correctionTailSlots`）与 AI 总开关保留。
+    /// 2026-10-21：偏好页改为 qingjian 风格的「三分类 + 组内分区」，
+    /// 这里同步登记页面上真实存在的可编辑字段（不是占位项）。
+    /// 隐私 / 学习开关属于应用级通用设置，归入「通用」页；AI / L2 / L3 与云端
+    /// API、授权一起归入「AI」页；输入方案、标点归入「中文输入」页。
     public var itemIdentifiers: [String] {
         switch self {
         case .general:
             return [
-                "showPinyinInCandidates"
+                "showPinyinInCandidates",
+                "privacyMode",
+                "learningPaused",
+                "aiDisabledBundleIDs",
+                "learningDisabledBundleIDs",
+                "historyDisabledBundleIDs",
+                "learningStatisticsClear"
             ]
         case .chineseEnglish:
             return [
@@ -42,17 +52,22 @@ public enum PreferencesCategory: String, CaseIterable, Sendable {
                 "inputScheme.ziguang",
                 "inputModeSwitchKey",
                 "chinesePunctuationMode",
-                "englishPunctuationMode"
+                "englishPunctuationMode",
+                "jianpinEnabled",
+                "smartPunctuationEnabled"
             ]
         case .ai:
             return [
-                "provider",
                 "aiEnabled",
+                "cloudResponseSpeed",
+                "l2Enabled",
                 "correctionTailSlots",
+                "provider",
+                "l3AutoSentenceCorrection",
+                "l3AutoCorrectionStatus",
                 "cloudEndpoint",
                 "cloudModel",
                 "cloudAPIKey",
-                "cloudResponseSpeed",
                 "cloudL2ConsentSummary",
                 "cloudL2ConsentGrant",
                 "cloudL2ConsentRevoke"

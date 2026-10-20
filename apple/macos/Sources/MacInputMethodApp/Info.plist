@@ -76,7 +76,7 @@
 			<key>com.lingxi.inputmethod.TrackA.Hans</key>
 			<dict>
 				<key>tsInputModeLocalizedNameKey</key>
-				<string>灵犀</string>
+				<string>com.lingxi.inputmethod.TrackA.Hans</string>
 				<key>TISInputSourceID</key>
 				<string>com.lingxi.inputmethod.TrackA.Hans</string>
 				<key>TISIntendedLanguage</key>

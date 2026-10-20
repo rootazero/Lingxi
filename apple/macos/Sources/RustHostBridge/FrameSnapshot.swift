@@ -92,8 +92,18 @@ public struct FrameSnapshot: Equatable, Sendable {
 
     /// 送入 `setMarkedText` 的文本：**只**含 Pending / Raw。
     /// Committed 段只能用于面板内联回显，绝不能作为 marked text（§7.1）。
+    ///
+    /// 双拼下原始 `preedit` 是按键序列（`hcde`），但 v2.0 §5.2 / §5.3 要求显示
+    /// `display_pinyin`（小鹤方案下 `hcde → haode`）。回车 / 选词仍是 raw_input；
+    /// 本 getter 只影响宿主 preedit，绝不会被上屏路径读到。
+    ///
+    /// getter 不可用（`displayPinyin == nil`，旧后端）时回退到原始 preedit 拼接，
+    /// 保持回归期兼容。
     public var markedText: String {
-        preedit.filter { $0.kind != .committed }.map(\.text).joined()
+        if let displayPinyin {
+            return displayPinyin
+        }
+        return preedit.filter { $0.kind != .committed }.map(\.text).joined()
     }
 
     /// 面板内联回显文本。

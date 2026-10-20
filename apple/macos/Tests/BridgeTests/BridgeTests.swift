@@ -426,6 +426,32 @@ final class FrameSnapshotContractTests: XCTestCase {
         XCTAssertNil(FrameSnapshot.fixture().displayPinyin)
         XCTAssertEqual(FrameSnapshot.fixture(displayPinyin: "").displayPinyin, "")
     }
+
+    /// v2.0 §5.2 / §5.3：双拼下系统 preedit 必须显示 `display_pinyin`，绝不显示
+    /// 原始双拼按键。小鹤方案按 `hcde → haode`，按理帧里 `displayPinyin == "haode"`、
+    /// preedit.raw == `"hcde"`，`setMarkedText` 拿到的应是 `"haode"`，不是 `"hcde"`。
+    /// raw_input 只在回车 / 选词原样上屏时使用（与本 getter 无关）。
+    func testMarkedTextPrefersDisplayPinyinOverRawShuangpinKeys() {
+        let frame = FrameSnapshot.fixture(
+            preedit: [
+                PreeditSegment(text: "好的", kind: .committed),
+                PreeditSegment(text: "hcde", kind: .pending),
+            ],
+            displayPinyin: "haode"
+        )
+        XCTAssertEqual(frame.markedText, "haode", "双拼 preedit 必须使用 display_pinyin（小鹤 hcde → haode），不是原始键 hcde")
+        // raw preedit 仍按原样保留，供回车 / 选词时读 `composition.keys` 用。
+        XCTAssertEqual(frame.preedit.map(\.text), ["好的", "hcde"])
+    }
+
+    /// 同样在 getter 存在、但无已上屏 Committed 的起始状态下，新输入也应直接走 display_pinyin。
+    func testMarkedTextUsesDisplayPinyinWhenNoCommittedSegment() {
+        let frame = FrameSnapshot.fixture(
+            preedit: [PreeditSegment(text: "hcde", kind: .pending)],
+            displayPinyin: "haode"
+        )
+        XCTAssertEqual(frame.markedText, "haode")
+    }
 }
 
 /// 生产默认：installedBundle 请求 45 项窗口，同时保留词库优先级与 seed 回退。

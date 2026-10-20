@@ -1,5 +1,6 @@
 //! Cloud L2 的纯状态机与完整 L1 合并回归；不调用真实 Provider。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+use ai::l2_contract::{AssociationMode, L2ProviderRequest, L2RequestStamp, context_digest};
 use ai::track_bc::merge_calibrated_display_order;
 use ai::track_bc::merge_display_order;
 use ai::*;
@@ -328,6 +329,106 @@ fn start_with(
     );
     rt.take_track_b_v2_effects()
 }
+fn contextless_l2_input() -> L2RankingInput {
+    let input = L2RankingInput::new(
+        L2RequestStamp {
+            schema_version: 1,
+            request_id: 1,
+            session_id: 1,
+            activation_id: 1,
+            generation: 1,
+            config_revision: 1,
+            privacy_revision: 1,
+            composition_revision: 1,
+            raw_key_digest: [1; 32],
+            normalized_key_digest: [2; 32],
+            remaining_key_span: format::ai_contract::ByteSpan { start: 0, end: 1 },
+            selected_prefix_digest: [3; 32],
+            l1_revision: 1,
+            l1_candidate_digest: [4; 32],
+            engine_instance: 1,
+            dictionary_epoch: 0,
+            scheme: "quanpin".to_owned(),
+            association_mode: AssociationMode::DisabledWithoutContext,
+            context_revision: 0,
+            context_digest: context_digest(None).unwrap(),
+        },
+        L2ProviderRequest {
+            schema_version: 1,
+            scheme: "quanpin".to_owned(),
+            normalized_pinyin: "ni".to_owned(),
+            selected_prefix: String::new(),
+            remaining_key_digest: [2; 32],
+            association_mode: AssociationMode::DisabledWithoutContext,
+            context: None,
+            l1_preview: Vec::new(),
+        },
+    );
+    input
+        .validate()
+        .expect("contextless L2 fixture must be valid");
+    input
+}
+
+fn context_l2_input() -> L2RankingInput {
+    let context = ContextRecord {
+        segments: vec![TrackBCContextSegment {
+            segment_id: 1,
+            text: "你好".to_owned(),
+        }],
+    };
+    let input = L2RankingInput::new(
+        L2RequestStamp {
+            association_mode: AssociationMode::Enabled,
+            context_revision: 1,
+            context_digest: context_digest(Some(&context)).unwrap(),
+            ..contextless_l2_input().request().clone()
+        },
+        L2ProviderRequest {
+            association_mode: AssociationMode::Enabled,
+            context: Some(context),
+            ..contextless_l2_input().payload().clone()
+        },
+    );
+    input.validate().expect("context L2 fixture must be valid");
+    input
+}
+
+fn enable_production_cloud(rt: &mut AiRuntime) {
+    let mut config = config();
+    config.config_revision = 2;
+    config.cloud_policy = CloudPolicy::Cloud.wire_value();
+    rt.process_track_b_v2(id(), TrackBEventV2::ConfigChanged(config), 1_000);
+}
+
+#[test]
+fn dispatch_l2_ready_allows_contextless_but_requires_owned_context() {
+    let mut without_context = setup_without_commit();
+    enable_production_cloud(&mut without_context);
+    let effects =
+        without_context.dispatch_l2_ready(1_000, contextless_l2_input(), L2Privacy::Cloud);
+    let [SchedulerEffect::L2Request { payload, .. }] = effects.as_slice() else {
+        panic!("contextless L2 should emit one request: {effects:?}");
+    };
+    assert!(payload.payload().context.is_none());
+
+    let mut unauthorized_context = setup_without_commit();
+    enable_production_cloud(&mut unauthorized_context);
+    assert!(
+        unauthorized_context
+            .dispatch_l2_ready(1_000, context_l2_input(), L2Privacy::Cloud)
+            .is_empty()
+    );
+
+    let mut owned_context = setup();
+    enable_production_cloud(&mut owned_context);
+    let effects = owned_context.dispatch_l2_ready(1_000, context_l2_input(), L2Privacy::Cloud);
+    assert!(matches!(
+        effects.as_slice(),
+        [SchedulerEffect::L2Request { .. }]
+    ));
+}
+
 #[test]
 fn no_own_context_means_zero_b_requests() {
     assert!(start(&mut setup_without_commit(), "").is_empty());

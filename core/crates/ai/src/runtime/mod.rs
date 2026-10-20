@@ -320,6 +320,9 @@ impl AiRuntime {
         (!self.track_bc.context.segments.is_empty()).then(|| self.track_bc.context.clone())
     }
 
+    /// 上下文可选：无上下文的 L2 请求不要求已校验的自有 L1 commit（产品契约允许
+    /// 仅凭当前拼音发起的 L2）；但只要请求携带上下文，就必须仍有 `own_context`，
+    /// 未校验 commit 的上下文一律 fail-closed。
     pub fn dispatch_l2_ready(
         &mut self,
         now_ms: u64,
@@ -329,8 +332,9 @@ impl AiRuntime {
         let Some(config) = self.track_b_v2_config() else {
             return Vec::new();
         };
+        let carries_context = input.payload().context.is_some();
         if !config.ai_enabled
-            || !self.track_bc.version_context_eligible()
+            || (carries_context && !self.track_bc.version_context_eligible())
             || self.track_bc.secure
             || input.validate().is_err()
             || (privacy == L2Privacy::Cloud && (!config.cloud_ready || config.cloud_policy != 2))

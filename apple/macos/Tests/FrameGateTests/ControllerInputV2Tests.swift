@@ -285,7 +285,7 @@ final class ControllerInputV2Tests: XCTestCase {
             ),
             "Shift+{ 是标点输入，必须被消费"
         )
-        XCTAssertEqual(h.client.inserted.last, "｛", "中文全角模式下 Shift+{ 应上屏全角上符号")
+        XCTAssertEqual(h.client.inserted.last, "「", "中文全角模式下 Shift+{ 应上屏全角左角括号")
         XCTAssertFalse(MainActor.assumeIsolated { h.panel.isExpanded },
                        "Shift+{ 不得抢走候选面板展开快捷键")
     }

@@ -91,6 +91,49 @@ public final class InputController: IMKInputController {
     /// 普通拼音 / 单个英文字母不会让它进入任何「模式」。
     var asciiStructure = AsciiStructureTracker()
 
+    // MARK: - 中文标点状态（成对引号 / 数字后小数点）
+
+    /// 标点的跨按键状态：成对 `“”`/`‘’` 与「数字后 `.` 保持半角」。
+    ///
+    /// 只由 ``commitGeneratedText`` 与 ``apply(frame:client:source:enterConfirmed:)``
+    /// 在**确实上屏后**推进，因此失败路径不会让状态漂移；会话边界
+    /// （``resetEngineOnHostQueue(nowMs:)``）复位。
+    ///
+    /// ## 访问上下文（D1：宿主可变状态只允许在 `hostContext` 串行队列上访问）
+    ///
+    /// - 主线程入口（`handle` / `commitGeneratedText` / `apply`）一律经
+    ///   ``withPunctuation(_:)``，内部 `hostContext.sync`；
+    /// - **已在队列上**的代码（``resetEngineOnHostQueue(nowMs:)``）直接读写并 `assertCurrent`，
+    ///   绝不能再 `sync`（同队列同步重入会死锁）。
+    ///
+    /// 这样做是因为 `resetEngineOnHostQueue` 是在 `hostContext.sync { … }` 里调的，而
+    /// `handle` 在**主线程**跑：两边直接摸着同一个 struct 就是无保护的并发读写。
+    var punctuation = PunctuationTransformer()
+
+    /// 在宿主串行队列上访问标点状态（主线程入口；D1 契约）。
+    ///
+    /// **绝不能在宿主队列上调用**：`hostContext.sync` 是同队列同步重入 = 死锁。
+    /// 全部调用点都在主线程（`handle` / `commitGeneratedText` / `apply`，均为
+    /// IMK 回调或 `hostContext.sync` 返回后执行），与队列侧
+    /// ``resetEngineOnHostQueue(nowMs:)`` 的「直接访问」互不重叠。
+    private func withPunctuation<T>(_ body: (inout PunctuationTransformer) -> T) -> T {
+        hostContext.sync { body(&punctuation) }
+    }
+
+    /// L1 标点状态只由 **L1 自己的提交**推进。
+    ///
+    /// L2 关联 / AI 插入的文本属于别的层，它的引号或数字不得改写 L1 输入状态：
+    /// 否则一次 L3 插入就能把下一个中文引号从 `“` 翻成 `”`，或让小数点判定错位。
+    /// `internal` 以便 Track B 直接锁住这个契约（`@testable import`）。
+    func advancePunctuationState(committed text: String, source: AIL3CommitSource) {
+        guard source == .l1 else { return }
+        withPunctuation { $0.didCommit(text) }
+    }
+
+    /// 上一次 `'` 分隔符上屏后的 generation（用于拒绝重复分隔符）。
+    /// 同样只在宿主队列 / 经 `hostContext.sync` 访问。
+    private var separatorGeneration: UInt64?
+
     /// 只读快照（测试用）：当前中文标点模式。生产路径经 ``togglePunctuationMode()``。
     var chinesePunctuationModeForTesting: PunctuationMode { chinesePunctuationMode }
 
@@ -897,7 +940,7 @@ public final class InputController: IMKInputController {
             }
             // 错误帧：复位引擎，消费但不写客户端。
             guard frame.error == nil else {
-                resetEngine(nowMs: nowMs)
+                resetEngineOnHostQueue(nowMs: nowMs)
                 return nil
             }
             // generation 未推进（边界 no-op）：消费但不写客户端。
@@ -951,7 +994,7 @@ public final class InputController: IMKInputController {
                 return nil
             }
             guard frame.error == nil else {
-                resetEngine(nowMs: nowMs)
+                resetEngineOnHostQueue(nowMs: nowMs)
                 return nil
             }
             guard frameGate.shouldConsume(frame) else { return nil }
@@ -1002,7 +1045,7 @@ public final class InputController: IMKInputController {
                 return nil
             }
             guard frame.error == nil else {
-                resetEngine(nowMs: nowMs)
+                resetEngineOnHostQueue(nowMs: nowMs)
                 return nil
             }
             guard frameGate.shouldConsume(frame) else { return nil }
@@ -1163,11 +1206,11 @@ public final class InputController: IMKInputController {
         dictionaryUnavailableNotified = false
         // 先回读输入模式配置（切换键/标点）：偏好窗口在别的实例上保存后，本实例下次激活生效。
         refreshInputModeSettings()
-        // 先同步持久化方案/简拼：必须在 `resetEngine` 之前，让新引擎以新设置建状态。
+        // 先同步持久化方案/简拼：必须在 `resetEngineOnHostQueue` 之前，让新引擎以新设置建状态。
         syncPersistedInputSettingsToBridge()
         hostContext.sync {
             // 新会话开始前复位 Rust 侧状态；用 Reset 返回帧的 generation 建基线（I1）。
-            resetEngine(nowMs: nowMs)
+            resetEngineOnHostQueue(nowMs: nowMs)
             if let session {
                 session.activate(client: client)
             } else {
@@ -1261,7 +1304,7 @@ public final class InputController: IMKInputController {
         let client = hostContext.sync { () -> (any IMKTextInput)? in
             // 1) 发 Reset，忽略返回帧内容，但用其 generation 作为 gate 基线（I1）；
             //    2) 失效宿主侧状态镜像。
-            resetEngine(nowMs: nowMs)
+            resetEngineOnHostQueue(nowMs: nowMs)
             session?.deactivate()
             return session?.client
         }
@@ -1417,10 +1460,8 @@ public final class InputController: IMKInputController {
                event.modifierFlags.isDisjoint(with: Self.handedBackModifiers) {
                 // P4：只能走显式标点映射，禁止整串 `toHalfwidth`/`toFullwidth`——
                 // 那会把字母/数字/空格一并改宽，破坏英文输入。
-                let output = CharacterWidthConverter.punctuation(
-                    characters,
-                    mode: englishPunctuationMode
-                )
+                // 成对引号 / 数字后小数点由同一个 ``PunctuationTransformer`` 保证与中文模式一致。
+                let output = withPunctuation { $0.convert(characters, mode: englishPunctuationMode) }
                 commitGeneratedText(output, client: senderClient)
                 return true
             }
@@ -1433,6 +1474,42 @@ public final class InputController: IMKInputController {
                 return (false, false)
             }
             return (session?.hasComposition ?? false, hasAcceptedCandidates)
+        }
+
+        // 拼音/双拼分隔符：**有 composition** 时 `'`（`SEPARATOR_KEY`）属于引擎编码。
+        //
+        // 两道门闩：
+        // 1. 宿主 marked text 镜像 `hasComposition`：无组合时 `'` 是中文引号 `‘`/`’`，
+        //    绝不能送给只接受 `a-z` / `'` 的 Rust 组成接口；
+        // 2. 引擎权威 `bridge.canAcceptInputKey(0x27)`：门闩失败不吞键，继续走下方标点路径。
+        //    （`can_accept_input_key` 对组成层键现阶恒为 true；这里仍以引擎为准，
+        //    引擎若收回该键（如改成方案相关），宿主自动跟随，不需要改宿主。）
+        //
+        // 双拼/全拼的 raw_input、decoded_pinyin、display_pinyin 不受影响：`'` 仍以
+        // `.char(0x27)` 进同一条引擎路径，宿主只决定「这个键要不要进引擎」。
+        if let characters = event.characters, characters == "'",
+           !event.modifierFlags.contains(.shift),
+           event.modifierFlags.isDisjoint(with: Self.handedBackModifiers),
+           hasComposition,
+           let bridge, bridge.canAcceptInputKey(0x27) {
+            // 重复分隔符（`ni''`）：引擎会把第二个 `'` 追成一个空音节，界面看不出变化，
+            // 等于静默吞键。判据是「上一帧之后引擎推进了没有」：字母键都会推进 generation，
+            // 因此 `lastAppliedGeneration` 仍等于上次分隔符所在帧，就说明中间没有编码输入。
+            // 此时本键不是分隔符 → 落到下方标点路径（提交当前候选后上屏 `‘`/`’`，
+            // 与传统拼音输入法「非分隔位置的 `'` 是指号」一致），不吞键。
+            //
+            // 只有**确实被引擎消费**（`process` 返回 true）才能 return：否则本键既没进引擎
+            // 也没上屏，就是吞键。false 时一律继续走下方标点路径（组合按既有流程先提交，
+            // 再按引号开关上屏 `‘`/`’`）。
+            let duplicateSeparator = hostContext.sync { separatorGeneration == lastAppliedGeneration }
+            if !duplicateSeparator,
+               process(.char(0x27, nowMs: nowMs), nowMs: nowMs, client: senderClient) {
+                let generation = hostContext.sync { lastAppliedGeneration }
+                hostContext.sync { separatorGeneration = generation }
+                return true
+            }
+            os_log(.debug, log: .default,
+                   "[Punctuation] separator not consumed; falling through to punctuation path")
         }
 
         // 中文模式：纯标点 event 走独立上屏路径（P4）。
@@ -1459,9 +1536,10 @@ public final class InputController: IMKInputController {
         // - Cmd/Ctrl/Option/Fn（含组合）交还应用（与 normalizer handedBackModifiers 对齐）；
         // - 有候选且**无 Shift**时 `[`/`]`（keyCode 33/30）留给 candidate panel 快捷键：
         //   normalizer 按 keyCode 优先映射为 expand/collapse；
-        // - Shift 产生的 `{`/`}` 是用户要输入的标点（上方全角 ｛/｝），不得抢走
+        // - 无候选时 `[`/`]` 是用户要输入的中文方括号 `【】`（不再交还应用）；
+        // - Shift 产生的 `{`/`}` 是用户要输入的标点（`「」`），不得抢走
         //   面板快捷键，仍按标点映射上屏；
-        // - 无候选时 ASCII `[`/`]` 交还应用，Shift 产生的 `{`/`}` 仍按标点映射。
+        // - 引号 `"`/`'` 也走本路径：`"` 永远不是引擎键，`'` 仅在无 composition 时才到这里。
         //
         // 双拼分号：合法第二键必须作为 `.char(0x3B)` 进入 Rust 编码，而不是全角标点。
         //
@@ -1525,10 +1603,7 @@ public final class InputController: IMKInputController {
                     return false
                 }
             }
-            let output = CharacterWidthConverter.punctuation(
-                characters,
-                mode: chinesePunctuationMode
-            )
+            let output = withPunctuation { $0.convert(characters, mode: chinesePunctuationMode) }
             commitGeneratedText(output, client: senderClient)
             // 中文标点（含全角）本身即 token 边界：本次连续 ASCII 结构到此结束。
             asciiStructure.reset()
@@ -1987,7 +2062,7 @@ public final class InputController: IMKInputController {
             guard let frame = bridge?.process(semantic) else { return nil }
             if frame.error != nil {
                 // 非 OK 帧一律不消费；损坏的引擎状态按其既有语义复位后继续。
-                resetEngine(nowMs: nowMs)
+                resetEngineOnHostQueue(nowMs: nowMs)
                 return nil
             }
             return frame
@@ -2313,7 +2388,7 @@ public final class InputController: IMKInputController {
         return TrackBPublication(frameGeneration: generation)
     }
 
-    /// 发布失败后恢复当前 L1 候选；不走 apply / resetEngine，保留 marked text 与组成。
+    /// 发布失败后恢复当前 L1 候选；不走 apply / resetEngineOnHostQueue，保留 marked text 与组成。
     fileprivate func trackBRecoverPublicationFailure() {
         let nowMs = Self.monotonicMilliseconds()
         let frame = hostContext.sync { () -> FrameSnapshot? in
@@ -2498,7 +2573,15 @@ public final class InputController: IMKInputController {
     /// 测试可观测：最近一次隐私判定（只读；不得用于生产路由）。
     var privacyDecisionForTesting: InputPrivacyDecision? { lastPrivacyDecision }
 
-    private func resetEngine(nowMs: UInt64) {
+    private func resetEngineOnHostQueue(nowMs: UInt64) {
+        // 名字里的 `OnHostQueue` 就是契约：**只能在宿主串行队列上调用**。
+        //
+        // 队列上下文已逐个核对（全部在 `hostContext.sync { … }` 闭包内）：
+        // L1 选中 / L2 候选选择 / L2 提升目标选择 的错误帧、`activateServer`、
+        // `deactivateServer`、`handle` 的 process 错误帧。因此这里可以直接读写
+        // 宿主状态，不再 `hostContext.sync`：同队列同步重入是**死锁**（`queue.sync`）
+        // 而不是断言，所以不能用「先 assert 再说」的凑合方案。
+        hostContext.assertCurrent()
         let frame = bridge?.process(.reset(nowMs: nowMs))
         frameGate.reset(to: frame)
         // 显示闸门与提交闸门相互独立（FrameGate.reset 不碰显示基线），
@@ -2509,6 +2592,11 @@ public final class InputController: IMKInputController {
         // v2：引擎复位 = 会话边界（activate / deactivate / 错误帧）。
         // 结构化 ASCII token 只在「当前连续输入」内存活，绝不跨会话残留。
         asciiStructure.resetSession()
+        // 标点状态同样是会话级：成对引号与「数字后小数点」不跨会话残留。
+        // 本函数只在宿主串行队列上执行（D1，上面已 assertCurrent），因此直接访问，
+        // 不再 `hostContext.sync`（同队列同步重入会死锁）。
+        punctuation.reset()
+        separatorGeneration = nil
         // 隐私本地上下文同样是会话级：绝不跨 activate / deactivate / reset 残留。
         resetPrivacyContext()
     }
@@ -2536,6 +2624,9 @@ public final class InputController: IMKInputController {
         let secure = SecureInputState.isSecure()
         let expectedStart = L3CommitObserver.insertionStart(IMKProducedSpanReadback(client: client))
         client.insertText(text, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+        // 标点状态只从上屏结果推进（成对引号 / 数字后小数点）。
+        // 本入口是宿主自己的 L1 直写上屏（中文标点 / 直输数字 / 大写字母），固定按 `.l1`。
+        advancePunctuationState(committed: text, source: .l1)
         let receipt = OwnCommitReceipt.capture(text: text, client: client, secure: secure)
         let generation = max(hostContext.sync { lastAppliedGeneration }, 1)
         recordL3Commit(receipt, expectedStart: expectedStart, generation: generation, client: client, secure: secure)
@@ -2580,6 +2671,10 @@ public final class InputController: IMKInputController {
             hostContext.sync {
                 session?.updateMarkedRange(NSRange(location: 0, length: 0))
             }
+            // 引擎提交（L1 中文候选 / 英文原文 / 直输数字）也是 L1 标点状态的事实来源：
+            // 例如候选 `“你好”` 或直输数字都必须让引号开关与小数点判定对齐。
+            // 只接受 `.l1`：L2 关联 / AI 插入的文本不得污染 L1 输入状态。
+            advancePunctuationState(committed: commit, source: source)
         }
 
         // 2) marked text 只允许 Pending / Raw。
@@ -2863,11 +2958,16 @@ extension InputController {
             || keyCode == HostKeyCode.minus || keyCode == HostKeyCode.equal {
             return false
         }
-        guard characters != "[", characters != "]" else { return false }
+        // `[` / `]` 不再交还应用：候选面板的 `[`/`]` 快捷键已在上方按 keyCode 排除，
+        // 剩下的都是用户要输入的方括号（全角 → `【】`）。
+        // 旧行为 `guard characters != "[", characters != "]"` 是「打不出 `[]`」的根因。
+        //
         // `-` / `=` 已进入 `asciiPunctuationToFullwidth`，因此也在此通过：
         // 无 composition 的日期/算式得以走 smartASCII 原文直通或宽度映射，
         // 而不是作为非法 `.char` 被 Rust 静默丢弃。
-        return characters.allSatisfy { CharacterWidthConverter.isConvertiblePunctuation($0) }
+        // 成对引号 `"` / `'` 由 ``PunctuationTransformer`` 提供配对（`'` 有 composition 时
+        // 已作为分隔符在调用方拦截，不会到达这里）。
+        return characters.allSatisfy { PunctuationTransformer.isConvertible($0) }
     }
 
     // MARK: - v2 结构化 ASCII 标点

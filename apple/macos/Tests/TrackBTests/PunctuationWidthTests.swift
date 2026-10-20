@@ -5,12 +5,15 @@
 // 覆盖：
 // - `CharacterWidthConverter.punctuation(_:mode:)` 只转换显式映射的 ASCII 标点，
 //   字母/数字/空格永不转换；中文专有标点（、 “ ” ‘ ’）两种模式都保留。
+// - `PunctuationTransformer` 的成对引号与「数字后小数点保持半角」（纯函数 + 上屏状态）。
 // - 英文 `handle` 只按标点映射上屏，绝不对整串做 toFullwidth/toHalfwidth。
 // - 中文 `handle` 在 event 字符路径独立处理标点，不把 ASCII 字母送成全角，
 //   也不把中文标点喂给 Rust 的单字节拼音接口。
+// - 行为矩阵：中文 / 双拼 / 英文 / 直输 × 引号 / 方括号 / 常用标点 / 数字后句点。
 // - 有候选时 `[`/`]`（keyCode 33/30）连同 Shift 的 `{`/`}` 都留给面板快捷键；
-//   无候选时 ASCII 括号交还应用，`{`/`}` 仍可转换。
+//   无候选时 `[`/`]` 是用户要输入的方括号 `【】`。
 // - 有 composition 时先提交组合再插入标点；提交失败不得上屏标点。
+// - `'` 在有 composition 时是拼音分隔符（进引擎），不得被当成中文引号。
 // - PunctuationMode / InputModeSwitchKey 的 rawValue、CaseIterable、displayName。
 // - config.json 临时 store roundtrip 与运行镜像刷新（不推进 L2 revision）。
 //
@@ -66,6 +69,89 @@ final class PunctuationWidthTests: XCTestCase {
         let text = "、。“”‘’"
         XCTAssertEqual(CharacterWidthConverter.punctuation(text, mode: .fullwidth), text)
         XCTAssertEqual(CharacterWidthConverter.punctuation(text, mode: .halfwidth), "、.“”‘’")
+    }
+
+    /// 括号按中文输入法约定映射：`[]` → `【】`、`{}` → `「」`、`<>` → `《》`，
+    /// `()` → `（）`；半角模式反向还原。
+    func testBracketsMapToChineseBracketForms() {
+        XCTAssertEqual(
+            CharacterWidthConverter.punctuation("[]{}()<>", mode: .fullwidth),
+            "【】「」（）《》"
+        )
+        XCTAssertEqual(
+            CharacterWidthConverter.punctuation("【】「」（）《》", mode: .halfwidth),
+            "[]{}()<>"
+        )
+        for character in "[]{}()<>" {
+            XCTAssertTrue(
+                CharacterWidthConverter.isConvertiblePunctuation(character),
+                "`\(character)` 属于标点映射，中文模式必须能独立上屏"
+            )
+        }
+    }
+
+    // MARK: - PunctuationTransformer（成对引号 / 数字后小数点）
+
+    /// 成对双引号：`“` / `”` 交替，第三次重新是左引号。
+    func testDoubleQuotesAlternateWhenCommitted() {
+        var transformer = PunctuationTransformer()
+        var output = ""
+        for _ in 0..<4 {
+            let converted = transformer.convert("\"", mode: .fullwidth)
+            output += converted
+            transformer.didCommit(converted)
+        }
+        XCTAssertEqual(output, "“”\u{201C}\u{201D}", "双引号必须成对上屏：开/关交替")
+    }
+
+    /// 成对单引号：`‘` / `’` 交替。
+    func testSingleQuotesAlternateWhenCommitted() {
+        var transformer = PunctuationTransformer()
+        var output = ""
+        for _ in 0..<3 {
+            let converted = transformer.convert("'", mode: .fullwidth)
+            output += converted
+            transformer.didCommit(converted)
+        }
+        XCTAssertEqual(output, "\u{2018}\u{2019}\u{2018}")
+    }
+
+    /// 状态只从上屏结果推进：未提交的预览不得让引号开关漂移。
+    func testQuoteStateOnlyAdvancesOnCommit() {
+        var transformer = PunctuationTransformer()
+        XCTAssertEqual(transformer.convert("\"", mode: .fullwidth), "“")
+        XCTAssertEqual(transformer.convert("\"", mode: .fullwidth), "“", "未上屏的转换不得推进配对状态")
+        transformer.didCommit("“")
+        XCTAssertEqual(transformer.convert("\"", mode: .fullwidth), "”")
+    }
+
+    /// 数字后的 `.` 保持半角小数点；非数字后的 `.` 是 `。`。
+    func testPeriodAfterDigitStaysHalfwidth() {
+        var transformer = PunctuationTransformer()
+        transformer.didCommit("3")
+        XCTAssertEqual(transformer.convert(".", mode: .fullwidth), ".", "`3.14` 的小数点不得变成 `。`")
+        transformer.didCommit(".")
+        XCTAssertEqual(transformer.convert(".", mode: .fullwidth), "。", "小数点之后的句点仍应是 `。`")
+    }
+
+    /// 候选/直输文本上屏也会推进状态（`“你好”` 之后下一引号重新是 `“`）。
+    func testCommitDerivesQuoteStateFromInsertedText() {
+        var transformer = PunctuationTransformer()
+        transformer.didCommit("“你好”")
+        XCTAssertFalse(transformer.doubleQuoteOpen)
+        XCTAssertEqual(transformer.convert("\"", mode: .fullwidth), "“")
+        transformer.didCommit("12")
+        XCTAssertTrue(transformer.afterDigit)
+    }
+
+    /// 半角模式不碰引号与中文专有标点，也不做配对。
+    func testHalfwidthModeKeepsQuotesAndBracketsAscii() {
+        let transformer = PunctuationTransformer()
+        XCTAssertEqual(transformer.convert("\"", mode: .halfwidth), "\"")
+        XCTAssertEqual(transformer.convert("[", mode: .halfwidth), "[")
+        XCTAssertEqual(transformer.convert("【", mode: .halfwidth), "[")
+        XCTAssertEqual(transformer.convert("。", mode: .halfwidth), ".")
+        XCTAssertEqual(transformer.convert("、", mode: .halfwidth), "、")
     }
 
     // MARK: - Catalogs
@@ -273,6 +359,393 @@ final class PunctuationWidthTests: XCTestCase {
         XCTAssertEqual(client.inserted, ["."])
     }
 
+    // MARK: - 行为矩阵（中文 / 双拼 / 英文 / 直输）
+
+    /// 中文模式全角：`[]` `{}` `<>` `()` 与 `,` `.` `;` `:` `?` `!` 全部经
+    /// **唯一上屏入口**转换（旧行为的 `［］` 与「`[]` 打不出」同时被修正）。
+    func testChineseFullwidthPunctuationMatrix() throws {
+        let cases: [(String, UInt16, NSEvent.ModifierFlags, String)] = [
+            ("[", 33, [], "【"),
+            ("]", 30, [], "】"),
+            ("{", 33, [.shift], "「"),
+            ("}", 30, [.shift], "」"),
+            ("<", 43, [.shift], "《"),
+            (">", 47, [.shift], "》"),
+            ("(", 25, [.shift], "（"),
+            (")", 29, [.shift], "）"),
+            (",", 43, [], "，"),
+            (".", 47, [], "。"),
+            (";", 41, [], "；"),
+            (":", 41, [.shift], "："),
+            ("?", 44, [.shift], "？"),
+            ("!", 18, [.shift], "！"),
+        ]
+        for (characters, keyCode, modifiers, expected) in cases {
+            let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-matrix-\(keyCode)-\(expected)")
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let store = ConfigTestSupport.makeStore(in: directory)
+            let client = RecordingInsertionClient()
+            let controller = makeController(store: store, client: client)
+            try controller.applyInputModeSettings(
+                switchKey: .shift,
+                chinesePunctuation: .fullwidth,
+                englishPunctuation: .halfwidth
+            )
+
+            XCTAssertTrue(
+                controller.handle(keyEvent(characters: characters, keyCode: keyCode, modifiers: modifiers),
+                                  client: client),
+                "中文模式下 `\(characters)` 必须被标点路径消费"
+            )
+            XCTAssertEqual(client.inserted, [expected], "中文全角：`\(characters)` → `\(expected)`")
+        }
+    }
+
+    /// 中文模式：`“”` 必须成对可达（旧行为下 `"` 被 Rust 丢弃，中文引号根本打不出）。
+    func testChineseDoubleQuotePairIsTypeable() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-quote-pair")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let client = RecordingInsertionClient()
+        let controller = makeController(store: store, client: client)
+        try controller.applyInputModeSettings(
+            switchKey: .shift,
+            chinesePunctuation: .fullwidth,
+            englishPunctuation: .halfwidth
+        )
+
+        for _ in 0..<3 {
+            XCTAssertTrue(
+                controller.handle(keyEvent(characters: "\"", keyCode: 39, modifiers: [.shift]), client: client)
+            )
+        }
+        XCTAssertEqual(client.inserted, ["“", "”", "“"], "双引号逐次开/关交替")
+    }
+
+    /// 中文模式：`‘’` 同样成对；且不会与拼音分隔符混为一谈（无 composition 时才是指号）。
+    func testChineseSingleQuotePairIsTypeableWithoutComposition() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-quote-single")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let client = RecordingInsertionClient()
+        let controller = makeController(store: store, client: client)
+        try controller.applyInputModeSettings(
+            switchKey: .shift,
+            chinesePunctuation: .fullwidth,
+            englishPunctuation: .halfwidth
+        )
+
+        for _ in 0..<2 {
+            XCTAssertTrue(
+                controller.handle(keyEvent(characters: "'", keyCode: 39), client: client)
+            )
+        }
+        XCTAssertEqual(client.inserted, ["‘", "’"])
+    }
+
+    /// 双拼/全拼分隔符：有 composition 时 `'` 必须进引擎（`raw` 追加），不得变成 `‘`。
+    ///
+    /// 这是「双拼 raw_input / decoded_pinyin / display_pinyin 不被引号路径抢走」的回归锁。
+    func testSingleQuoteWhileComposingIsEngineSeparator() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-quote-separator")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let client = RecordingInsertionClient()
+        let backend = ComposingPunctuationBackend()
+        let controller = makeController(store: store, client: client, backend: backend)
+        try controller.applyInputModeSettings(
+            switchKey: .shift,
+            chinesePunctuation: .fullwidth,
+            englishPunctuation: .halfwidth
+        )
+
+        XCTAssertTrue(controller.handle(keyEvent(characters: "n", keyCode: 45), client: client))
+        XCTAssertTrue(controller.handle(keyEvent(characters: "i", keyCode: 34), client: client))
+        XCTAssertTrue(controller.handle(keyEvent(characters: "'", keyCode: 39), client: client))
+        XCTAssertEqual(backend.raw, "ni'", "分隔符必须以 `.char(0x27)` 进入引擎")
+        XCTAssertTrue(client.inserted.isEmpty, "分隔符不得直接上屏指号")
+
+        XCTAssertTrue(controller.handle(keyEvent(characters: ",", keyCode: 43), client: client))
+        XCTAssertEqual(client.inserted, ["你", "，"], "词库候选先上屏，再接全角逗号")
+    }
+
+    /// 直输数字 + `.`：即使关掉智能结构直通，小数点也必须保持半角（标点状态层负责）。
+    func testDigitThenPeriodStaysDecimalWithoutSmartStructure() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-decimal-no-smart")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let client = RecordingInsertionClient()
+        let controller = makeController(store: store, client: client)
+        try controller.applyInputModeSettings(
+            switchKey: .shift,
+            chinesePunctuation: .fullwidth,
+            englishPunctuation: .halfwidth
+        )
+        controller.config.smartPunctuationEnabled = false
+
+        XCTAssertTrue(controller.handle(keyEvent(characters: "3", keyCode: 20), client: client))
+        XCTAssertTrue(controller.handle(keyEvent(characters: ".", keyCode: 47), client: client))
+        XCTAssertTrue(controller.handle(keyEvent(characters: ".", keyCode: 47), client: client))
+        XCTAssertEqual(client.inserted, ["3", ".", "。"], "`3.` 的小数点保持半角；后续句点仍为 `。`")
+    }
+
+    /// 英文模式（全角标点）：括号与成对引号与中文模式一致，字母数字绝不变宽。
+    func testEnglishFullwidthModeConvertsBracketsAndPairsQuotes() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-english-full")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let client = RecordingInsertionClient()
+        let controller = makeController(store: store, client: client)
+        try controller.applyInputModeSettings(
+            switchKey: .shift,
+            chinesePunctuation: .halfwidth,
+            englishPunctuation: .fullwidth
+        )
+        controller.inputMode = .english
+
+        XCTAssertTrue(controller.handle(keyEvent(characters: "a", keyCode: 0), client: client))
+        XCTAssertTrue(controller.handle(keyEvent(characters: "[", keyCode: 33), client: client))
+        XCTAssertTrue(controller.handle(keyEvent(characters: "]", keyCode: 30), client: client))
+        XCTAssertTrue(controller.handle(keyEvent(characters: "\"", keyCode: 39, modifiers: [.shift]), client: client))
+        XCTAssertTrue(controller.handle(keyEvent(characters: "\"", keyCode: 39, modifiers: [.shift]), client: client))
+        XCTAssertEqual(client.inserted, ["a", "【", "】", "“", "”"])
+    }
+
+    /// 英文半角直输：ASCII 原样上屏，引号不配对、方括号不变宽、数字后句点不变。
+    func testEnglishHalfwidthDirectTypingKeepsAscii() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-english-direct")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let client = RecordingInsertionClient()
+        let controller = makeController(store: store, client: client)
+        try controller.applyInputModeSettings(
+            switchKey: .shift,
+            chinesePunctuation: .halfwidth,
+            englishPunctuation: .halfwidth
+        )
+        controller.inputMode = .english
+
+        let cases: [(String, UInt16)] = [("a", 0), ("[", 33), ("]", 30), ("\"", 39), (".", 47), ("1", 18)]
+        for (characters, keyCode) in cases {
+            XCTAssertTrue(controller.handle(keyEvent(characters: characters, keyCode: keyCode), client: client))
+        }
+        XCTAssertEqual(client.inserted, ["a", "[", "]", "\"", ".", "1"])
+    }
+
+    /// 英文半角模式直输的 ASCII 引号不得被当成中文左引号。
+    ///
+    /// 旧实现的 `didCommit` 把任意 ASCII `"` / `'` 当作「已开」，于是英文模式打过一个
+    /// 半角引号再切回中文全角，第一个引号会错成 `”` / `’`。现在只有本层产出的弯引号
+    /// 才推进配对状态。
+    func testEnglishHalfwidthQuoteDoesNotPolluteChinesePairing() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-quote-halfwidth")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let client = RecordingInsertionClient()
+        let controller = makeController(store: store, client: client)
+        try controller.applyInputModeSettings(
+            switchKey: .shift,
+            chinesePunctuation: .fullwidth,
+            englishPunctuation: .halfwidth
+        )
+
+        controller.inputMode = .english
+        XCTAssertTrue(
+            controller.handle(keyEvent(characters: "\"", keyCode: 39, modifiers: [.shift]), client: client)
+        )
+        XCTAssertTrue(controller.handle(keyEvent(characters: "'", keyCode: 39), client: client))
+        XCTAssertEqual(client.inserted, ["\"", "'"], "英文半角模式直输 ASCII 引号")
+
+        controller.inputMode = .chinese
+        for _ in 0..<2 {
+            XCTAssertTrue(
+                controller.handle(keyEvent(characters: "\"", keyCode: 39, modifiers: [.shift]), client: client)
+            )
+        }
+        for _ in 0..<2 {
+            XCTAssertTrue(controller.handle(keyEvent(characters: "'", keyCode: 39), client: client))
+        }
+        XCTAssertEqual(
+            Array(client.inserted.suffix(4)), ["“", "”", "‘", "’"],
+            "切回中文后仍从左引号开始：半角 ASCII 引号不进配对状态"
+        )
+    }
+
+    /// L1 标点状态只由 `.l1` 提交推进；L2 关联 / L3 AI 提交不得污染。
+    func testOnlyL1CommitsAdvancePunctuationState() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-state-l1-only")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let client = RecordingInsertionClient()
+        let controller = makeController(store: store, client: client)
+        try controller.applyInputModeSettings(
+            switchKey: .shift,
+            chinesePunctuation: .fullwidth,
+            englishPunctuation: .halfwidth
+        )
+        let doubleQuote = keyEvent(characters: "\"", keyCode: 39, modifiers: [.shift])
+        let period = keyEvent(characters: ".", keyCode: 47)
+
+        // L2 / 关联层提交了一个已经上屏的左引号：L1 配对状态不得跳成「已开」。
+        controller.advancePunctuationState(committed: "“", source: .l2Candidate)
+        XCTAssertTrue(controller.handle(doubleQuote, client: client))
+        XCTAssertEqual(client.inserted, ["“"], "L2 提交不推进引号配对")
+
+        // 同理：非 L1 提交的数字不得让小数点保持半角。
+        controller.advancePunctuationState(committed: "3", source: .association)
+        XCTAssertTrue(controller.handle(period, client: client))
+        XCTAssertEqual(client.inserted, ["“", "。"], "L3 提交不推进「数字后小数点」判定")
+
+        // 同一批提交按 `.l1` 标记时才推进。
+        controller.advancePunctuationState(committed: "“", source: .l1)
+        XCTAssertTrue(controller.handle(doubleQuote, client: client))
+        XCTAssertEqual(client.inserted, ["“", "。", "”"], "L1 提交推进引号配对")
+
+        controller.advancePunctuationState(committed: "7", source: .l1)
+        XCTAssertTrue(controller.handle(period, client: client))
+        XCTAssertEqual(client.inserted, ["“", "。", "”", "."], "L1 数字后的 `.` 保持半角")
+    }
+
+    /// 重复分隔符（`ni''`）不得静默吞键：第二个 `'` 落到标点路径（先上屏候选再出 `‘`）。
+    /// 分隔符之后继续编码时，`'` 必须重新被当作引擎分隔符。
+    func testRepeatedSeparatorFallsBackToPunctuation() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-quote-repeated")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let client = RecordingInsertionClient()
+        let backend = ComposingPunctuationBackend()
+        let controller = makeController(store: store, client: client, backend: backend)
+        try controller.applyInputModeSettings(
+            switchKey: .shift,
+            chinesePunctuation: .fullwidth,
+            englishPunctuation: .halfwidth
+        )
+        let separator = keyEvent(characters: "'", keyCode: 39)
+
+        XCTAssertTrue(controller.handle(keyEvent(characters: "n", keyCode: 45), client: client))
+        XCTAssertTrue(controller.handle(keyEvent(characters: "i", keyCode: 34), client: client))
+        XCTAssertTrue(controller.handle(separator, client: client))
+        XCTAssertEqual(backend.raw, "ni'", "第一个 `'` 是分隔符")
+
+        // 重复分隔符：没有新的编码输入，引擎不接这个键。
+        XCTAssertTrue(controller.handle(separator, client: client))
+        XCTAssertEqual(backend.raw, "", "重复分隔符不得进引擎追加空音节（编码已被提交清空）")
+        XCTAssertEqual(client.inserted, ["你", "‘"], "重复分隔符落到标点路径，不吞键")
+
+        // 继续编码后，`'` 恢复分隔符语义（上一帧之后 generation 推进了）。
+        XCTAssertTrue(controller.handle(keyEvent(characters: "n", keyCode: 45), client: client))
+        XCTAssertTrue(controller.handle(keyEvent(characters: "i", keyCode: 34), client: client))
+        XCTAssertTrue(controller.handle(separator, client: client))
+        XCTAssertEqual(backend.raw, "ni'", "新组合从空串重新开始，分隔符照旧进引擎")
+        XCTAssertEqual(client.inserted.count, 2, "分隔符不直接上屏")
+    }
+
+    /// 门闩失败不吞键：引擎拒收 `'` 时它落到标点路径（先提交候选，再上屏 `‘`）。
+    func testSeparatorFallsBackToPunctuationWhenEngineRejectsKey() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-quote-gate")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let client = RecordingInsertionClient()
+        let backend = ComposingPunctuationBackend(acceptsSeparator: false)
+        let controller = makeController(store: store, client: client, backend: backend)
+        try controller.applyInputModeSettings(
+            switchKey: .shift,
+            chinesePunctuation: .fullwidth,
+            englishPunctuation: .halfwidth
+        )
+
+        XCTAssertTrue(controller.handle(keyEvent(characters: "n", keyCode: 45), client: client))
+        XCTAssertTrue(controller.handle(keyEvent(characters: "i", keyCode: 34), client: client))
+        XCTAssertTrue(controller.handle(keyEvent(characters: "'", keyCode: 39), client: client))
+        XCTAssertEqual(backend.raw, "", "引擎拒收时不得把 `'` 塞进编码（编码已被提交清空）")
+        XCTAssertEqual(client.inserted, ["你", "‘"], "拒收 → 标点路径，按键仍被消费")
+    }
+
+    // MARK: - Separator / punctuation transformer
+
+    /// 反向表的不变量（审查项 4）：值唯一 → 双向转换可逆。
+    /// 旧实现用 `Dictionary(uniqueKeysWithValues:)`，值重复时会在静态初始化阶段**直接崩溃**；
+    /// 现在改用循环构造，这个测试把重复变成可读的失败。
+    func testPunctuationMapValuesAreUniqueAndRoundTrippable() {
+        let map = CharacterWidthConverter.asciiPunctuationToFullwidth
+        XCTAssertEqual(Set(map.values).count, map.count, "全角侧不得重复，否则反向映射丢字符")
+        for (ascii, fullwidth) in map {
+            XCTAssertEqual(CharacterWidthConverter.punctuation(String(ascii), mode: .fullwidth),
+                           String(fullwidth), "`\(ascii)` 应转成 `\(fullwidth)`")
+            XCTAssertEqual(CharacterWidthConverter.punctuation(String(fullwidth), mode: .halfwidth),
+                           String(ascii), "`\(fullwidth)` 应还原成 `\(ascii)`")
+            XCTAssertTrue(CharacterWidthConverter.isConvertiblePunctuation(ascii))
+            XCTAssertTrue(CharacterWidthConverter.isConvertiblePunctuation(fullwidth))
+        }
+    }
+
+    /// 回归（审查项 1）：门闩 `canAcceptInputKey` 通过、但 `process` 不消费时，
+    /// 旧代码 `return forwarded` 会把手键**吞掉**（既没进引擎也没上屏）。
+    /// 现在必须落到标点路径：组合按既有流程提交，再上屏 `‘`。
+    func testSeparatorNotConsumedByProcessFallsBackToPunctuation() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-quote-process-noop")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let client = RecordingInsertionClient()
+        let backend = ComposingPunctuationBackend(acceptsSeparator: true, processesSeparator: false)
+        let controller = makeController(store: store, client: client, backend: backend)
+        try controller.applyInputModeSettings(
+            switchKey: .shift,
+            chinesePunctuation: .fullwidth,
+            englishPunctuation: .halfwidth
+        )
+
+        XCTAssertTrue(controller.handle(keyEvent(characters: "n", keyCode: 45), client: client))
+        XCTAssertTrue(controller.handle(keyEvent(characters: "i", keyCode: 34), client: client))
+        XCTAssertTrue(controller.handle(keyEvent(characters: "'", keyCode: 39), client: client))
+        XCTAssertEqual(backend.raw, "", "`process` 不消费时不得把 `'` 留在编码里")
+        XCTAssertEqual(client.inserted, ["你", "‘"], "未消费 → 标点路径，不吞键")
+    }
+
+    /// 一个 event 里出现多个引号：逐字符推进配对，而不是整串共用一个开关。
+    /// （输入法切换、手写笔、粘贴式事件都可能在 `characters` 里给多个字符。）
+    func testMultiCharacterEventPairsQuotesPerCharacter() {
+        var transformer = PunctuationTransformer()
+        XCTAssertEqual(transformer.convert("\"\"", mode: .fullwidth), "“”")
+        XCTAssertEqual(transformer.convert("\"'", mode: .fullwidth), "“‘")
+        XCTAssertEqual(transformer.convert("3.5", mode: .fullwidth), "3.5",
+                       "同一 event 内的数字后的 `.` 也是小数点")
+        XCTAssertEqual(transformer.convert("a.b", mode: .fullwidth), "a。b")
+        XCTAssertEqual(transformer.convert("\"\"", mode: .halfwidth), "\"\"",
+                       "半角模式不做配对，原样保留")
+        XCTAssertFalse(transformer.doubleQuoteOpen, "纯函数不改变自身状态")
+    }
+
+    /// 跨 event 的配对靠 `didCommit` 推进，这里验证开关语义与 `convert` 完全一致。
+    func testQuoteStateRoundTripThroughDidCommit() {
+        var transformer = PunctuationTransformer()
+        XCTAssertEqual(transformer.convert("\"", mode: .fullwidth), "“")
+        transformer.didCommit("“")
+        XCTAssertTrue(transformer.doubleQuoteOpen, "已上屏左引号 → 开")
+        XCTAssertEqual(transformer.convert("\"", mode: .fullwidth), "”",
+                       "开关打开时下一个 `\"` 是右引号")
+        transformer.didCommit("”")
+        XCTAssertFalse(transformer.doubleQuoteOpen, "已上屏右引号 → 关")
+        XCTAssertEqual(transformer.convert("\"", mode: .fullwidth), "“")
+    }
+
+    /// 多字符标点 event 经宿主整串上屏（不拆包、不交给 Rust）。
+    func testMultiCharacterQuoteEventCommitsPairedQuotes() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-quote-multi-event")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let client = RecordingInsertionClient()
+        let controller = makeController(store: store, client: client)
+        try controller.applyInputModeSettings(
+            switchKey: .shift,
+            chinesePunctuation: .fullwidth,
+            englishPunctuation: .halfwidth
+        )
+
+        XCTAssertTrue(controller.handle(keyEvent(characters: "\"\"", keyCode: 39), client: client))
+        XCTAssertEqual(client.inserted, ["“”"])
+    }
+
     // MARK: - Panel bracket boundary
 
     /// 有候选时 `[`/`]`（无 Shift）不再抢导航；而 Shift 产生的 `{`/`}` 是真实标点，
@@ -292,12 +765,13 @@ final class PunctuationWidthTests: XCTestCase {
         ))
     }
 
-    /// 无候选时 ASCII 括号交还应用；Shift 产生的花括号仍按标点转换。
-    func testPanelBracketKeysFallBackToAppWithoutCandidates() {
-        XCTAssertFalse(InputController.isChinesePunctuationKey(
+    /// 无候选时 `[`/`]` 是用户要输入的中文方括号（旧行为把它们交还应用，导致
+    /// 中文模式根本打不出 `[]`）；Shift 产生的花括号仍按标点转换。
+    func testPlainBracketsArePunctuationWithoutCandidates() {
+        XCTAssertTrue(InputController.isChinesePunctuationKey(
             characters: "[", keyCode: 33, modifiers: [], hasCandidates: false
         ))
-        XCTAssertFalse(InputController.isChinesePunctuationKey(
+        XCTAssertTrue(InputController.isChinesePunctuationKey(
             characters: "]", keyCode: 30, modifiers: [], hasCandidates: false
         ))
         XCTAssertTrue(InputController.isChinesePunctuationKey(
@@ -305,6 +779,13 @@ final class PunctuationWidthTests: XCTestCase {
         ))
         XCTAssertTrue(InputController.isChinesePunctuationKey(
             characters: "}", keyCode: 30, modifiers: [.shift], hasCandidates: false
+        ))
+        // 引号此前不在标点映射表里，`"` 被当作非法 `.char` 交给 Rust 后静默丢弃。
+        XCTAssertTrue(InputController.isChinesePunctuationKey(
+            characters: "\"", keyCode: 39, modifiers: [.shift], hasCandidates: false
+        ))
+        XCTAssertTrue(InputController.isChinesePunctuationKey(
+            characters: "'", keyCode: 39, modifiers: [], hasCandidates: false
         ))
     }
 
@@ -645,14 +1126,25 @@ private final class ComposingPunctuationBackend: HostBackend {
     private var generation: UInt64 = 1
     private var composing = false
     /// `.char` 累积的原始 ASCII（模拟「Enter 按原文提交」的引擎语义）。
-    private var raw = ""
+    private(set) var raw = ""
     private let commitSucceeds: Bool
     private let clearsCompositionOnCommit: Bool
+    /// 模拟引擎 `can_accept_input_key`：默认接受 `'`（分隔符），可关闭以覆盖门闩失败路径。
+    private let acceptsSeparator: Bool
+    /// 模拟「门闩说行，`process` 却不消费」的引擎（帧不推进）。
+    private let processesSeparator: Bool
     private(set) var commitCount = 0
 
-    init(commitSucceeds: Bool = true, clearsCompositionOnCommit: Bool = true) {
+    init(commitSucceeds: Bool = true, clearsCompositionOnCommit: Bool = true,
+         acceptsSeparator: Bool = true, processesSeparator: Bool = true) {
         self.commitSucceeds = commitSucceeds
         self.clearsCompositionOnCommit = clearsCompositionOnCommit
+        self.acceptsSeparator = acceptsSeparator
+        self.processesSeparator = processesSeparator
+    }
+
+    func canAcceptInputKey(_ key: UInt8) -> Bool {
+        key == 0x27 ? acceptsSeparator : (key >= 0x61 && key <= 0x7A)
     }
 
     func frame() -> FrameSnapshot { snapshot(commit: nil) }
@@ -660,6 +1152,8 @@ private final class ComposingPunctuationBackend: HostBackend {
     func process(_ event: SemanticEvent) throws -> FrameSnapshot {
         switch event {
         case let .char(byte, _):
+            // 分隔符被引擎拒收：帧不推进、编码不变，模拟「门闩通过但 process 返回 false」。
+            if byte == 0x27, !processesSeparator { return snapshot(commit: nil) }
             generation &+= 1
             composing = true
             raw.append(Character(UnicodeScalar(byte)))

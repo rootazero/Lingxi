@@ -147,9 +147,17 @@ public enum AsciiStructureContext {
     }
 
     private static func isIPv6Like(_ lower: String) -> Bool {
-        if lower.hasPrefix("[") || lower.hasSuffix("]") { return true }
-        guard lower.filter({ $0 == ":" }).count >= 2 else { return false }
         let allowed = Set("0123456789abcdef:.")
+        // 方括号形式只在**方括号内确实是 IPv6 字面量**时成立：内容非空、至少两个冒号
+        // （`::1` 压缩形式也满足）、且只含十六进制数字 / `:` / `.`（IPv4 尾段）。
+        // 裸 `[` / `]` / `[]` 与 `[12:30]`（时间/区间）都不是 IPv6，而是用户要输入的
+        // 中文方括号 `【】`：结构判定抢走它们会让中文模式永远打不出括号。
+        if lower.hasPrefix("[") || lower.hasSuffix("]") {
+            guard lower.hasPrefix("["), lower.hasSuffix("]"), lower.count > 2 else { return false }
+            let inner = lower.dropFirst().dropLast()
+            return inner.filter({ $0 == ":" }).count >= 2 && inner.allSatisfy { allowed.contains($0) }
+        }
+        guard lower.filter({ $0 == ":" }).count >= 2 else { return false }
         return lower.allSatisfy { allowed.contains($0) } && lower.contains(":")
     }
 

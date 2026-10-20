@@ -13,10 +13,15 @@ public enum CharacterWidthConverter {
     /// **Shift + 数字/符号键位**真实产出的 ASCII 符号（`@#$%^&*_+|~<>-=/\\`），
     /// 使中文全角模式下这些键位按全角映射上屏，而不是被送给只接受 `a-z` 的 Rust 组成接口。
     ///
-    /// 刻意**不**收录 `"` / `'` / `` ` ``：引号需要无状态配对（智能引号），
-    /// 本转换器是无状态码位映射，收录后会产出孤立的全角/弯引号，反而破坏配对；
-    /// 现行引号行为保持不变（由 Rust / 输入路径原有逻辑处理）。
+    /// 刻意**不**收录 `"` / `'` / `` ` ``：引号需要跨按键配对（智能引号），
+    /// 本转换器是无状态码位映射，收录后会产出孤立的全角/弯引号，反而破坏配对。
+    /// 成对引号与「数字后 `.` 保持半角」由 ``PunctuationTransformer`` 负责。
     /// 数字与字母不在此表内，永不被宽度转换。
+    ///
+    /// 【2026-10-21 修正】括号按中文输入法的实际约定映射：
+    /// `[` `]` → `【】`、`{` `}` → `「」`、`<` `>` → `《》`。
+    /// 旧值 `［］` `｛｝` `＜＞` 既不是中文标点也不是系统拼音的行为，
+    /// 且 `[`/`]` 此前被输入路径硬性排除，普通用户根本打不出方括号。
     public static let asciiPunctuationToFullwidth: [Character: Character] = [
         ",": "，",
         ".": "。",
@@ -26,10 +31,10 @@ public enum CharacterWidthConverter {
         ":": "：",
         "(": "（",
         ")": "）",
-        "[": "［",
-        "]": "］",
-        "{": "｛",
-        "}": "｝",
+        "[": "【",
+        "]": "】",
+        "{": "「",
+        "}": "」",
         // Shift + 数字/符号键位（US 布局）的 ASCII 产出。
         "@": "＠",
         "#": "＃",
@@ -42,8 +47,8 @@ public enum CharacterWidthConverter {
         "+": "＋",
         "|": "｜",
         "~": "～",
-        "<": "＜",
-        ">": "＞",
+        "<": "《",
+        ">": "》",
         "-": "－",
         "=": "＝",
         "/": "／",
@@ -51,8 +56,19 @@ public enum CharacterWidthConverter {
     ]
 
     /// 全角标点 → ASCII 标点的反向映射（由 ``asciiPunctuationToFullwidth`` 派生，避免两份表漂移）。
-    private static let fullwidthPunctuationToAscii: [Character: Character] =
-        Dictionary(uniqueKeysWithValues: asciiPunctuationToFullwidth.map { ($1, $0) })
+    /// 用循环构造而不是 `Dictionary(uniqueKeysWithValues:)`：后者在值重复时会**直接崩溃**
+    /// （静态初始化阶段，Release 也一样）。这里退化为后写覆盖 + 断言，
+    /// 并配合单测断言「值唯一 + 往返可逆」，把未来改表引入的重复变成测试失败而不是偶发崩溃。
+    private static let fullwidthPunctuationToAscii: [Character: Character] = {
+        var reverse: [Character: Character] = [:]
+        reverse.reserveCapacity(asciiPunctuationToFullwidth.count)
+        for (ascii, fullwidth) in asciiPunctuationToFullwidth {
+            reverse[fullwidth] = ascii
+        }
+        assert(reverse.count == asciiPunctuationToFullwidth.count,
+               "asciiPunctuationToFullwidth 的值必须唯一，否则反向映射会丢字符")
+        return reverse
+    }()
 
     /// 该字符是否属于标点宽度映射（ASCII 侧或全角侧）。
     ///

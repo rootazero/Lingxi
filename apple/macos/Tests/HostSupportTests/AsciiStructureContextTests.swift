@@ -43,6 +43,14 @@ final class AsciiStructureContextTests: XCTestCase {
         XCTAssertEqual(AsciiStructureContext.classify("1.2.3"), .none)
         XCTAssertEqual(AsciiStructureContext.classify("2001:db8::1"), .ipv6)
         XCTAssertEqual(AsciiStructureContext.classify("[::1]"), .ipv6)
+        XCTAssertEqual(AsciiStructureContext.classify("[2001:db8::1]"), .ipv6)
+        // 方括号形式只在内容真是 IPv6 时成立：裸 `[]` 与时间区间 `[12:30]` 都不是，
+        // 否则中文模式下的 `[` / `]` 会被结构直通抢走，永远打不出 `【】`。
+        XCTAssertNotEqual(AsciiStructureContext.classify("["), .ipv6)
+        XCTAssertNotEqual(AsciiStructureContext.classify("]"), .ipv6)
+        XCTAssertNotEqual(AsciiStructureContext.classify("[]"), .ipv6)
+        XCTAssertNotEqual(AsciiStructureContext.classify("[12:30]"), .ipv6)
+        XCTAssertNotEqual(AsciiStructureContext.classify("[::z]"), .ipv6, "非十六进制字符不算 IPv6")
     }
 
     func testDateAndTimeStructures() {

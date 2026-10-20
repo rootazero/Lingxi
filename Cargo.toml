@@ -1,21 +1,21 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "tools/lx-build"]
+members = ["core/crates/*", "core/tools/lx-build"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.96"
+rust-version = "1.99.1"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-format = { path = "crates/format" }
-pinyin = { path = "crates/pinyin" }
-dict = { path = "crates/dict" }
-engine = { path = "crates/engine" }
-lm = { path = "crates/lm" }
-learning = { path = "crates/learning" }
-ai = { path = "crates/ai" }
+format = { path = "core/crates/format" }
+pinyin = { path = "core/crates/pinyin" }
+dict = { path = "core/crates/dict" }
+engine = { path = "core/crates/engine" }
+lm = { path = "core/crates/lm" }
+learning = { path = "core/crates/learning" }
+ai = { path = "core/crates/ai" }
 thiserror = "2.0"
 zerocopy = { version = "0.8", features = ["derive"] }
 memmap2 = "0.9"

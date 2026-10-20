@@ -62,6 +62,7 @@ impl Host {
         inner.ensure_candidates().unwrap();
         host
     }
+    #[allow(clippy::mut_from_ref)]
     fn inner(&self) -> &mut LxHostInner {
         // Test fixture exclusively owns the handle and never retains this borrow across ABI calls.
         unsafe { &mut *self.0.cast::<LxHostInner>() }

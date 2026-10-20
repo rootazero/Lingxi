@@ -133,7 +133,7 @@ static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn issue_correction_token() -> Option<CorrectionToken> {
     NEXT_TOKEN
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
             next.checked_add(1)
         })
         .ok()

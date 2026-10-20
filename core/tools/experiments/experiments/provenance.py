@@ -28,8 +28,9 @@ def source_identity(repo):
     status = _capture(["git", "status", "--porcelain", "--untracked-files=all"], root)
     if status:
         raise ValueError("dirty source: tracked changes or untracked files")
+    lockfile = root / "Cargo.lock"
     return {"source_commit": _capture(["git", "rev-parse", "HEAD"], repo),
-            "cargo_lock_sha256": sha256(repo/"Cargo.lock")}
+            "cargo_lock_sha256": sha256(lockfile)}
 
 
 def _environment():

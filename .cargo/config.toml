@@ -1,0 +1,5 @@
+# Cargo workspace manifest 在仓库根（`Cargo.toml`）；构建输出仍固定在 `core/target`，
+# 与 SwiftPM（`apple/macos/Package.swift`）及 `apple/macos/Scripts/` 的既有静态库路径契约一致。
+# 相对路径以本文件所在目录（仓库根）为基准解析，从 `core/` 内执行命令也是同一输出目录。
+[build]
+target-dir = "core/target"

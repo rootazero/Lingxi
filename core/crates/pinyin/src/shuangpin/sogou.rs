@@ -48,7 +48,7 @@ pub static SOGOU: Scheme = Scheme {
         (b'n', &["in"]),
         (b'm', &["ian"]),
     ],
-    extra_keys: &[b';'],
+    extra_keys: b";",
     zero_initial: &[
         (*b"oa", "a"),
         (*b"aa", "a"),

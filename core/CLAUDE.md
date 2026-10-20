@@ -75,7 +75,7 @@ format   .lx 容器：32 字节 header、分节表、零拷贝 Table<T>/Text（O
 每条本地 Cargo 命令（包括 fmt）均经共同排他锁 `/tmp/lingxi-cargo.lock` 和 guard `/tmp/lingxi-cargo-guard.sh` 串行执行。macOS 在锁内逐条以 `(free + inactive + speculative) × page_size` 估算内存，≥ 4 GiB 才运行；这不是 Linux MemAvailable 或立即可回收保证。不足时只清系统页缓存（`purge`，必要时非交互 `sudo -n purge`）再复查，失败则记录并停止；不删除项目 / 词库 / 构建文件，不关闭应用，不收密码。
 
 ```bash
-# 从单仓库根进入 Rust workspace；不要在根创建第二个 Cargo workspace
+# Cargo workspace manifest 位于单仓库根；以下带 core-relative 数据路径的命令从 core 执行
 cd core
 
 # 门禁（与 CI 一致；下文 Cargo 示例均须加上述锁和 guard）

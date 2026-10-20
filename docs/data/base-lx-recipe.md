@@ -3,7 +3,7 @@
 本文是 spec §9.4 要求的合规包：任何人按这里的步骤能从钉死的输入复现同一个 `build_id`。
 
 ## 前置
-- Rust 1.96.0（`rust-toolchain.toml`），`cargo build --release -p lx-build`
+- Rust 1.99.1（`rust-toolchain.toml`），`cargo build --release -p lx-build`
 - uv ≥ 0.12，Python ≥ 3.12（uv 自动装）
 - 网络：huggingface.co 与 github.com；约 2.1GB 下载
 - 磁盘约 15GB，内存 16GB 以上（`count` 峰值见 report）

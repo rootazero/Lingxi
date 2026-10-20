@@ -15,7 +15,7 @@ class ProvenanceTests(unittest.TestCase):
             repo = repository(Path(tmp))
             core = repo/"core"
             core.mkdir()
-            (repo/"Cargo.lock").rename(core/"Cargo.lock")
+            (core/"README.md").write_text("fixture workspace\n")
             git(repo, "add", ".")
             git(repo, "commit", "-qm", "move workspace")
             identity = source_identity(core)

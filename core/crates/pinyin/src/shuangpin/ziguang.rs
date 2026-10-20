@@ -52,7 +52,7 @@ pub static ZIGUANG: Scheme = Scheme {
         (b'n', &["ve", "ue", "ui"]),
         (b'm', &["un"]),
     ],
-    extra_keys: &[b';'],
+    extra_keys: b";",
     zero_initial: &[
         (*b"oa", "a"),
         (*b"op", "ai"),

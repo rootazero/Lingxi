@@ -12,7 +12,7 @@ Lingxi 是一个完整产品。当前父仓库 `Lingxi/` 与独立 Rust 仓库 `
 本次迁移解决历史仓库边界与产品边界不一致的问题：
 
 - 只保留一个 Git 仓库，根仓库命名为 `Lingxi`。
-- Rust workspace 作为根仓库中的 `core/` 子目录。
+- Rust workspace manifest 与锁文件位于根仓库，crate、工具和数据作为 `core/` 子目录保留。
 - 内部目录、Cargo package 名和 Rust crate 名不再重复 `lingxi-` 前缀。
 - 保留已完成 Rust 代码和两仓库的可追溯历史。
 - 当前仍只做本地迁移，不 push、不公开、不删除旧远端。
@@ -21,30 +21,22 @@ Lingxi 是一个完整产品。当前父仓库 `Lingxi/` 与独立 Rust 仓库 `
 
 ```text
 Lingxi/
+├── Cargo.toml
+├── Cargo.lock
 ├── .git/
 ├── CLAUDE.md
 ├── README.md
 ├── docs/
 ├── core/
-│   ├── Cargo.toml
 │   ├── crates/
-│   │   ├── engine/
-│   │   ├── ai/
-│   │   ├── format/
-│   │   ├── pinyin/
-│   │   ├── dict/
-│   │   ├── lm/
-│   │   ├── learning/
-│   │   └── ffi/
 │   ├── tools/
-│   ├── docs/
 │   ├── assets/
 │   └── CLAUDE.md
 ├── apple/
 └── ...
 ```
 
-`apple/` 只作为未来 Swift 宿主的预留边界，本次不创建空目录，也不把 Swift 伪装成 Cargo workspace member。Cargo workspace 继续由 `core/Cargo.toml` 管理。
+`apple/` 只作为未来 Swift 宿主的预留边界，本次不创建空目录，也不把 Swift 伪装成 Cargo workspace member。Cargo workspace manifest 位于根目录，crate 与工具继续位于 `core/`。
 
 命名映射：
 
@@ -88,7 +80,7 @@ Cargo package 名和 Rust crate 名同步采用短名，例如 `engine` 与 `use
 - `lingxi-core/...` 文件路径改为 `core/...`。
 - `lingxi-engine`、`lingxi-ai` 等包路径改为短名。
 - 概念名称使用“Lingxi Rust core”或“Rust core”，不把旧目录名当作仓库名。
-- 删除本机绝对路径；命令从仓库根通过 `--manifest-path core/Cargo.toml` 或在 `core/` 内执行。
+- 删除本机绝对路径；Cargo 命令从仓库根运行，带 `core/` 内数据相对路径的工具可在 `core/` 内执行。
 
 未来公开前，整个 Git 历史、分支、tag、生成物、外部数据和敏感资料都必须按公开发布清单复核。当前私有阶段仍不得提交密钥、用户数据、token 或不可公开的运行记录。
 
@@ -106,8 +98,8 @@ Cargo package 名和 Rust crate 名同步采用短名，例如 `engine` 与 `use
 迁移完成后必须满足：
 
 1. 目标 worktree 只有一个顶层 `.git`，不存在嵌套 `core/.git`。
-2. `core/Cargo.toml` 的 workspace members、package 路径、依赖和 Rust import 全部指向新短名。
-3. `cargo metadata --manifest-path core/Cargo.toml --no-deps` 成功，且 workspace package 名不再以 `lingxi-` 开头。
+1. `Cargo.toml` 与 `Cargo.lock` 位于仓库根；workspace members 与依赖路径指向 `core/` 下的 crate。
+2. `cargo metadata --no-deps` 成功，且 workspace package 名不再以 `lingxi-` 开头。
 4. 文档、脚本、Makefile 和 CI 不再引用旧的独立仓库路径或本机绝对路径。
 5. `git diff --check`、格式检查、workspace 测试、clippy 和适用的 iOS target check 通过；所有 Cargo 命令遵守项目资源门禁并串行执行。
 6. Git 历史能够追溯父仓库和 Rust 仓库的原始提交，迁移不是无历史复制。
@@ -117,8 +109,7 @@ Cargo package 名和 Rust crate 名同步采用短名，例如 `engine` 与 `use
 ## 7. 不在本次范围内的后续工作
 
 - 不在本次迁移中实现 Swift 宿主或云端 AI。
-- 不提升 Cargo workspace 到仓库根。
-- 不改变 Rust crate 的算法、运行时边界或 FFI 契约。
+- 保留 `core/target` 作为构建输出路径以兼容 SwiftPM 与现有 bundle gate；不改变 Rust crate 的算法、运行时边界或 FFI 契约。
 - 不删除旧远端、旧分支或旧 worktree 的历史，清理在迁移验收后另行执行；旧 `rootazero/lingxi-core` 远端的删除是本次用户已批准的迁移收尾动作。
 - 不在本次本地提交中公开 GitHub 仓库或推送远端。
 

@@ -1,8 +1,8 @@
 # cbindgen 配置：由 `core/crates/ffi` 的公开 ABI 类型生成 `include/lingxi_track_a.h`。
 #
-# 生成命令（在 `core/` 下执行）：
-#   cbindgen --config crates/ffi/cbindgen.toml --crate ffi \
-#     --output crates/ffi/include/lingxi_track_a.h
+# 生成命令（在仓库根目录执行）：
+#   cbindgen --config core/crates/ffi/cbindgen.toml --crate ffi \
+#     --output core/crates/ffi/include/lingxi_track_a.h
 # CI 以 `git diff --exit-code` 校验 committed 头文件与源一致（spec §14 (7)）。
 
 language = "C"

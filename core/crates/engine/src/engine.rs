@@ -626,7 +626,7 @@ mod tests {
     #[test]
     fn ignores_keys_outside_the_alphabet() {
         let mut engine = engine();
-        for key in [b'h', b'1', b'H', b' '] {
+        for key in *b"h1H " {
             engine.handle(KeyEvent::Char(key));
         }
         assert_eq!(engine.keys(), b"h");

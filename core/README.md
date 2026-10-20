@@ -1,6 +1,6 @@
 # Lingxi Rust core
 
-单仓库的 `core/` Rust workspace，当前整体私有、未来整体公开；本目录不是独立仓库。内部 Cargo package / Rust crate 采用短名，CLI 二进制继续叫 `lingxi`。以下命令从单仓库根先执行 `cd core`（或在已有 `core/` 工作目录中直接运行）。
+单仓库的根目录是 Rust workspace，`core/` 保存 crates、工具和相对路径数据；本目录不是独立仓库。内部 Cargo package / Rust crate 采用短名，CLI 二进制继续叫 `lingxi`。以下命令从 `core/` 执行，Cargo 会向上发现仓库根的 workspace manifest。
 
 2026-10-06 修订（单仓库迁移）：仅路径与命名变更，不改变算法 / API；文档文件名和历史评测保持原始身份。
 
@@ -10,6 +10,8 @@
 - 计划：`../docs/superpowers/plans/`
 
 ```bash
+# Cargo workspace manifest 位于单仓库根；以下带 core-relative 数据路径的命令从 core 执行
+cd core
 cargo test --workspace
 cargo run -p cli -- query hcde --scheme xiaohe --dict assets/sample/sample.tsv
 # 以下两条需要先 make all 生成 data/out/base.lx

@@ -176,7 +176,7 @@ def verify(manifest, *, phase, manifest_path, output_root, root=ROOT, environmen
         record.get("header_sha256") == actual["headerSHA"]
     if not matches: raise Blocked("build-record")
     if actual["buildcommit"] != actual["source_commit"]:
-        if probe(["git", "diff", actual["buildcommit"], actual["source_commit"], "--", "core/Cargo.toml", "core/Cargo.lock", "core/crates"]):
+        if probe(["git", "diff", actual["buildcommit"], actual["source_commit"], "--", "Cargo.toml", "Cargo.lock", "core/crates"]):
             raise Blocked("build-source-changed")
     if identity_files is None:
         if phase == "dev-candidate":

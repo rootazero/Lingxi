@@ -757,9 +757,11 @@ fn sha256_hex(input: &[u8]) -> String {
     }
     message.extend_from_slice(&bit_len.to_be_bytes());
 
-    for chunk in message.chunks_exact(64) {
+    let (chunks, _) = message.as_chunks::<64>();
+    for chunk in chunks {
         let mut schedule = [0u32; 64];
-        for (index, word) in chunk.chunks_exact(4).enumerate() {
+        let (words, _) = chunk.as_chunks::<4>();
+        for (index, word) in words.iter().enumerate() {
             schedule[index] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
         }
         for index in 16..64 {

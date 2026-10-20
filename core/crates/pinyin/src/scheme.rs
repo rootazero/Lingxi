@@ -138,14 +138,13 @@ impl DoublePinyinScheme {
 /// 的键同样原样保留。只影响显示，上屏仍走 [`crate::Engine::enter`] 的原始按键。
 fn display_pinyin(table: &shuangpin::Scheme, keys: &[u8]) -> String {
     let mut out = String::with_capacity(keys.len() * 2);
-    let mut pairs = keys.chunks_exact(2);
-    for pair in pairs.by_ref() {
+    let (pairs, rest) = keys.as_chunks::<2>();
+    for pair in pairs {
         match table.decode_pair(pair[0], pair[1]).and_then(syllable) {
             Some(text) => out.push_str(text),
             None => out.push_str(&String::from_utf8_lossy(pair)),
         }
     }
-    let rest = pairs.remainder();
     if !rest.is_empty() {
         out.push_str(&String::from_utf8_lossy(rest));
     }

@@ -1,5 +1,5 @@
-// swift-tools-version: 6.0
-// Lingxi macOS Track A 宿主（Swift 6 严格并发）。
+// swift-tools-version: 6.4.0
+// Lingxi macOS Track A 宿主（Swift 6.4.0 严格并发）。
 //
 // 依赖方向（Rust 侧永远不出现 Apple 类型；本包不依赖 core/）：
 //   MacInputMethodApp → InputMethodServer → InputController

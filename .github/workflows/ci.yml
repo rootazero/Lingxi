@@ -6,26 +6,23 @@ on:
 jobs:
   check:
     runs-on: macos-latest
-    defaults:
-      run:
-        working-directory: core
     steps:
       - uses: actions/checkout@v4
       - name: Install toolchain from rust-toolchain.toml
-        run: rustup toolchain install 1.96.0 --profile minimal --component rustfmt,clippy,llvm-tools-preview --target aarch64-apple-ios
+        run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy,llvm-tools-preview --target aarch64-apple-ios
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov,cargo-audit,cbindgen@0.29.4
       - run: cargo fmt --all --check
       - name: cbindgen header is up to date
         run: |
-          cbindgen --config crates/ffi/cbindgen.toml --crate ffi --output crates/ffi/include/lingxi_track_a.h
-          git diff --exit-code -- crates/ffi/include/lingxi_track_a.h
+          cbindgen --config core/crates/ffi/cbindgen.toml --crate ffi --output core/crates/ffi/include/lingxi_track_a.h
+          git diff --exit-code -- core/crates/ffi/include/lingxi_track_a.h
       - run: cargo clippy --all-targets --all-features -- -D warnings
       - run: cargo test --workspace
       - run: cargo llvm-cov --workspace --fail-under-lines 80
       - run: cargo audit
       - run: cargo check -p engine --target aarch64-apple-ios
       - uses: astral-sh/setup-uv@v6
-      - run: uv sync --locked --directory tools/corpus
-      - run: uv run --directory tools/corpus pytest -q
+      - run: uv sync --locked --directory core/tools/corpus
+      - run: uv run --directory core/tools/corpus pytest -q

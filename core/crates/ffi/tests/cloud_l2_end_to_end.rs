@@ -24,11 +24,10 @@ use ffi::ai_abi::{LxAiEvent, lx_host_ai_process};
 
 use ai_host_support::{
     HostHandle, KEY_INPUT_KIND, OwnedEffect, RANK_PREPARED_KIND, RANK_REQUEST_KIND, RESULT_RANK,
-    STATUS_FAILURE, STATUS_SUCCESS, activate_payload, ai_process, base_identity, config_with_learn,
-    create_host, deliver, empty_bytes, fire, frame_commit, frame_texts, input_identity, join,
-    key_input_wake, only, order_install_payload, order_published_payload, rank_requests,
-    rank_snapshot, rank_success, schema, select_event, set_view, space_event, track_a, type_keys,
-    u32le, u64le,
+    STATUS_SUCCESS, activate_payload, ai_process, base_identity, config_with_learn, create_host,
+    deliver, fire, frame_commit, input_identity, join, key_input_wake, only, order_install_payload,
+    order_published_payload, rank_requests, rank_snapshot, rank_success, schema, select_event,
+    space_event, track_a, type_keys, u32le, u64le,
 };
 
 // ===== 共享 setup =====
@@ -168,10 +167,6 @@ fn typed_cloud_with(h: LearnHost, keys: &[u8]) -> (LearnHost, u64) {
     let frame = type_keys(ptr, keys);
     let generation = unsafe { (*frame).generation };
     (h, generation)
-}
-
-fn has_rank_request(effects: &[OwnedEffect]) -> bool {
-    rank_requests(effects).len() == 1
 }
 
 fn rank_request_count(effects: &[OwnedEffect]) -> usize {

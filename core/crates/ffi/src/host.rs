@@ -2749,7 +2749,7 @@ mod tests {
 
         // 参数校验：null 句柄 / null 输出都拒绝；输出先置 null。
         let host = unsafe { create_host(&config(&dict, Some(learn.path()))) };
-        let mut frame: *const LxFrame = 1 as *const LxFrame;
+        let mut frame: *const LxFrame = ptr::dangling();
         assert_eq!(
             unsafe { lx_host_clear_learning_statistics(ptr::null_mut(), &mut frame) },
             LxStatus::InvalidArgument
@@ -2763,7 +2763,7 @@ mod tests {
         // 组合进行中：Deferred ⇒ InvalidArgument，且 generation / 组合 / 缓存全不动。
         let _ = unsafe { feed(host, "hao") };
         let before = unsafe { (*host.cast::<LxHostInner>()).generation };
-        let mut frame: *const LxFrame = 1 as *const LxFrame;
+        let mut frame: *const LxFrame = ptr::dangling();
         assert_eq!(
             unsafe { lx_host_clear_learning_statistics(host, &mut frame) },
             LxStatus::InvalidArgument
@@ -2772,7 +2772,7 @@ mod tests {
         let inner = unsafe { &*host.cast::<LxHostInner>() };
         assert_eq!(inner.generation, before, "被拒绝时不得推进 generation");
         assert!(!inner.preedit.is_empty(), "活跃组合必须原样保留");
-        drop(inner);
+        let _ = inner;
 
         // 提交一个词并落盘，得到真实的词条 / 统计文件。
         let _ = unsafe { process(host, &event(LX_EV_SPACE, 0)) };

@@ -299,7 +299,8 @@ pub fn clean_text(text: &str, scalars: usize, bytes: usize) -> Result<(), Contra
 /// Changing this algorithm requires a new contract schema.
 pub fn digest(bytes: &[u8]) -> Digest {
     let mut out = [0; 32];
-    for (lane, chunk) in out.chunks_exact_mut(8).enumerate() {
+    let (lanes, _) = out.as_chunks_mut::<8>();
+    for (lane, chunk) in lanes.iter_mut().enumerate() {
         let mut hash = 0xcbf29ce484222325u64 ^ (lane as u64).wrapping_mul(0x9e3779b97f4a7c15);
         for byte in bytes {
             hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3);

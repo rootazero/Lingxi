@@ -98,8 +98,8 @@ fn source_identity(root: &Path) -> (String, String) {
         &[
             "ls-files",
             "--",
-            "core/Cargo.toml",
-            "core/Cargo.lock",
+            "Cargo.toml",
+            "Cargo.lock",
             "core/crates/engine",
             "core/crates/dict",
             "core/crates/format",
@@ -417,19 +417,19 @@ fn parse_peak(stderr: &str) -> u64 {
 
 fn tool_metadata(root: &Path) -> [(&'static str, String); 5] {
     [
-        ("NAV_RUST", output("rustc", &["--version"], &root)),
-        ("NAV_SWIFT", output("swift", &["--version"], &root)),
+        ("NAV_RUST", output("rustc", &["--version"], root)),
+        ("NAV_SWIFT", output("swift", &["--version"], root)),
         (
             "NAV_OS",
-            output("/usr/bin/sw_vers", &["-productVersion"], &root),
+            output("/usr/bin/sw_vers", &["-productVersion"], root),
         ),
         (
             "NAV_BUILD",
-            output("/usr/bin/sw_vers", &["-buildVersion"], &root),
+            output("/usr/bin/sw_vers", &["-buildVersion"], root),
         ),
         (
             "NAV_MACHINE",
-            output("/usr/sbin/sysctl", &["-n", "hw.model"], &root),
+            output("/usr/sbin/sysctl", &["-n", "hw.model"], root),
         ),
     ]
 }

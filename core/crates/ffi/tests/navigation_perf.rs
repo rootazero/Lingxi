@@ -429,7 +429,18 @@ impl Identity {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let root_arg = root.to_str().unwrap();
         let commit = command("git", &["-C", root_arg, "rev-parse", "HEAD"]);
-        let list = command("git", &["-C", root_arg, "ls-files", "core"]);
+        let list = command(
+            "git",
+            &[
+                "-C",
+                root_arg,
+                "ls-files",
+                "--",
+                "Cargo.toml",
+                "Cargo.lock",
+                "core",
+            ],
+        );
         let mut paths: Vec<&str> = list
             .lines()
             .filter(|p| {
@@ -507,7 +518,7 @@ fn peak_rss() -> Option<u64> {
         };
         // SAFETY：完整 Darwin rusage 布局的可写存储；RUSAGE_SELF = 0。
         assert_eq!(unsafe { getrusage(0, &mut usage) }, 0);
-        return Some(u64::try_from(usage.counters[0]).unwrap());
+        Some(u64::try_from(usage.counters[0]).unwrap())
     }
     #[cfg(not(target_os = "macos"))]
     None
@@ -530,7 +541,7 @@ fn prepare(host: &mut Host, keys: &str, op: &str) {
 fn operation(host: &mut Host, keys: &str, op: &str, i: usize, _total: usize) -> usize {
     match op {
         "warm_navigation" => {
-            let delta = if i % 2 == 0 { 1 } else { -1 };
+            let delta = if i.is_multiple_of(2) { 1 } else { -1 };
             let frame = black_box(host.page(delta));
             assert_eq!(frame.window_start, if delta == 1 { 1 } else { 0 });
             frame.retained_bytes()
@@ -599,6 +610,7 @@ fn observe(host: &mut Host, keys: &str, op: &str, total: usize) -> Observation {
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit(
     case: &str,
     op: &str,
@@ -647,6 +659,7 @@ fn emit(
 
 #[test]
 #[ignore = "完整 release 实测：每 case/operation 100 warmups + 10000 samples，五轮；由 shared guard 运行"]
+#[allow(clippy::assertions_on_constants)]
 fn real_ffi_navigation_measurement() {
     assert!(
         !cfg!(debug_assertions),

@@ -716,28 +716,26 @@ impl LxHostInner {
         // 空 overlay = token_ids 为空、l1_prefix 为完整原 L1、append_index = len，
         // 因此它不新增任何候选、不挪动 L1；host 侧 `l2_overlay` 仍然是 `None`
         // （没有 token 可被选择，promotion 目标只能是既有 L1 候选）。
-        if !overlay.has_l2() {
-            if self.promotion_pending() {
-                let view = L2OverlayView::from_installed(
-                    &overlay,
-                    validated.as_result().clone(),
-                    Vec::new(),
-                    pending.frame_generation,
-                )
-                .map_err(|_| LxStatus::StaleResult)?;
-                let staged = self
-                    .ai
-                    .batch
-                    .with_l2_overlay(crate::ai_host::L2ResultBatchEffect { view }, identity)
-                    .map_err(|_| {
-                        // 无法把 pending 告知宿主 = 不可执行：失败闭合，一起丢弃。
-                        self.clear_l2_projection();
-                        LxStatus::StaleResult
-                    })?;
-                self.ai.batch = staged;
-            }
-            // 合法 none / 零候选：不造 token、不发 effect，L1 批次原样保留。
+        if !overlay.has_l2() && self.promotion_pending() {
+            let view = L2OverlayView::from_installed(
+                &overlay,
+                validated.as_result().clone(),
+                Vec::new(),
+                pending.frame_generation,
+            )
+            .map_err(|_| LxStatus::StaleResult)?;
+            let staged = self
+                .ai
+                .batch
+                .with_l2_overlay(crate::ai_host::L2ResultBatchEffect { view }, identity)
+                .map_err(|_| {
+                    // 无法把 pending 告知宿主 = 不可执行：失败闭合，一起丢弃。
+                    self.clear_l2_projection();
+                    LxStatus::StaleResult
+                })?;
+            self.ai.batch = staged;
         }
+        // 合法 none / 零候选：不造 token、不发 effect，L1 批次原样保留。
         self.l2_input = None;
         Ok(())
     }

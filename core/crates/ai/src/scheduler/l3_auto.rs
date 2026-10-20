@@ -12,6 +12,8 @@ pub enum L3AutoProviderMode {
 use crate::l3_host_records::{AtomicReplaceRequest, HostRangeProof, L3RequestBinding};
 use crate::produced_span_ledger::L3Admission;
 
+/// Request carries the bounded host proof inline so scheduler effects stay allocation-free.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum L3AutoEffect {
     Wake {

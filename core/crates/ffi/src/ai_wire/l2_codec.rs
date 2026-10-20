@@ -2,12 +2,12 @@
 //!
 //! Three envelopes are encoded here, each prefixed with `[u32(L2_SCHEMA=3), u32(KIND)]`:
 //! - `L2_REQUEST_KIND = 27` (LxAiEffect.kind, L2Request runtime → host):
-//!     `request_id:u64, generation:u64, deadline_ms:u64, privacy:u32, L2RequestStamp, L2ProviderRequest`.
+//!   `request_id:u64, generation:u64, deadline_ms:u64, privacy:u32, L2RequestStamp, L2ProviderRequest`.
 //! - `L2_DISPATCH_KIND = 27` (LxAiEvent.kind, L2Dispatch host → runtime):
-//!     `privacy:u32, L2RequestStamp, L2ProviderRequest`. `generation`/`now_ms` come from
-//!     `LxAiEvent.identity` / `LxAiEvent.now_ms`.
+//!   `privacy:u32, L2RequestStamp, L2ProviderRequest`. `generation`/`now_ms` come from
+//!   `LxAiEvent.identity` / `LxAiEvent.now_ms`.
 //! - `L2_RESULT_KIND = 5` (LxAiResult.kind, L2Result host → runtime):
-//!     `L2RequestStamp, replacement_candidates:Vec<ValidatedL2Candidate>, associations:Vec<Association>`.
+//!   `L2RequestStamp, replacement_candidates:Vec<ValidatedL2Candidate>, associations:Vec<Association>`.
 //!
 //! All multi-byte integers are LE; strings are `u32(len) + utf8 + 0-pad to 4`; arrays are
 //! `u32(len) + items + 0-pad to 4`; optionals are `u8(0|1)`; digests are 32 fixed bytes.
@@ -48,6 +48,21 @@ pub const PRIVACY_CLOUD: u32 = 1;
 pub const L2_OWNED_WIRE_BYTES: usize = 16 * 1024;
 /// Hard cap on `u32(len)` field for any single string/array inside the L2 envelope.
 pub const L2_LEN_FIELD_CAP: usize = L2_OWNED_WIRE_BYTES;
+
+// MARK: - Constants mirrored from `format::constants`
+
+const AI_CONTRACT_SCHEMA: u32 = 1;
+const L2_MAX_CANDIDATES: usize = 2;
+const L2_TEXT_SCALARS: usize = 16;
+const L2_TEXT_BYTES: usize = 64;
+const L1_PREVIEW_MAX_ITEMS: usize = 5;
+const ASSOCIATION_MAX_ITEMS: usize = 3;
+const ASSOCIATION_TEXT_BYTES: usize = 128;
+const SYLLABLE_BYTES: usize = 16;
+const MAX_SCHEME_BYTES: usize = 16;
+const MAX_CONTEXT_SEGMENTS: usize = 64;
+const MAX_CONTEXT_SEGMENT_BYTES: usize = 4096;
+const MAX_CONTEXT_BYTES: usize = 4096;
 
 // MARK: - L2 envelope types (FFI carrier; no Engine selection authority)
 
@@ -291,7 +306,7 @@ fn write_provider_request(w: &mut Writer, r: &L2ProviderRequest) -> Result<(), W
     w.string_bounded(&r.selected_prefix, MAX_CONTEXT_BYTES)?;
     w.digest(&r.remaining_key_digest)?;
     w.u32(association_mode_wire(r.association_mode))?;
-    w.optional(&r.context, |w, c| write_context(w, c))?;
+    w.optional(&r.context, write_context)?;
     w.list_bounded(&r.l1_preview, L1_PREVIEW_MAX_ITEMS, |w, c| {
         write_bounded_candidate(w, c)
     })?;
@@ -674,18 +689,3 @@ mod tests {
         assert_eq!(decode_l2_request(&stale), Err(WireError::Schema));
     }
 }
-
-// MARK: - Constants mirrored from `format::constants`
-
-const AI_CONTRACT_SCHEMA: u32 = 1;
-const L2_MAX_CANDIDATES: usize = 2;
-const L2_TEXT_SCALARS: usize = 16;
-const L2_TEXT_BYTES: usize = 64;
-const L1_PREVIEW_MAX_ITEMS: usize = 5;
-const ASSOCIATION_MAX_ITEMS: usize = 3;
-const ASSOCIATION_TEXT_BYTES: usize = 128;
-const SYLLABLE_BYTES: usize = 16;
-const MAX_SCHEME_BYTES: usize = 16;
-const MAX_CONTEXT_SEGMENTS: usize = 64;
-const MAX_CONTEXT_SEGMENT_BYTES: usize = 4096;
-const MAX_CONTEXT_BYTES: usize = 4096;

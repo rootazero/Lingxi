@@ -18,6 +18,14 @@ use pinyin::{EdgeOptions, InputScheme, SYLLABLE_COUNT, SYLLABLES, syllable_id};
 /// 消除的 bug；若要区分只能改方案（例如给 `lo` 单独开零声母式写法），本阶段不做。
 const SHARED_KEY_PAIRS: &[(&str, &str)] = &[("lo", "luo")];
 
+fn must_syllable(text: &str) -> u16 {
+    syllable_id(text).unwrap_or_else(|| panic!("missing syllable fixture: {text}"))
+}
+
+fn must_scheme(name: &str) -> InputScheme {
+    InputScheme::by_name(name).unwrap_or_else(|| panic!("missing scheme fixture: {name}"))
+}
+
 #[test]
 fn every_syllable_round_trips_or_is_a_declared_key_share() {
     assert_eq!(SYLLABLES.len(), SYLLABLE_COUNT);
@@ -76,7 +84,7 @@ fn zero_initial_spellings_are_unique_per_syllable() {
             pairs.push(*keys);
             if !texts.contains(text) {
                 texts.push(*text);
-                let id = syllable_id(text).unwrap();
+                let id = must_syllable(text);
                 assert_eq!(
                     table.encode(id),
                     Some(*keys),
@@ -112,7 +120,7 @@ fn distinguishing_keys_differ_by_scheme() {
         ("lv", ["lv", "lv", "ly", "ly", "lv", "lv", "lv"]),
     ];
     for (text, per_scheme) in cases {
-        let id = syllable_id(text).unwrap();
+        let id = must_syllable(text);
         for ((name, table), keys) in BUILTIN_TABLES.iter().zip(per_scheme) {
             assert_eq!(
                 table
@@ -131,7 +139,7 @@ fn odd_and_unreachable_keys_fall_back_without_guessing() {
         // 单键：不是完整音节，只给声母范围（`decode_single`），不成对解码。
         assert!(table.decode_single(b'h').is_some(), "{name}");
         // 空白 / 数字 / 未登记标点一律非法，不管方案是否用分号。
-        for bad in [b' ', b'1', b'A', b'\'', b',', b'.'] {
+        for bad in *b" 1A',." {
             assert!(!table.is_legal_key(bad), "{name}: {bad:?} 不该是合法键");
             assert_eq!(table.decode_pair(bad, b'a'), None, "{name}");
             assert_eq!(table.decode_pair(b'a', bad), None, "{name}");
@@ -187,14 +195,16 @@ fn input_scheme_by_name_covers_all_tables_and_unknown_is_none() {
 fn edges_are_produced_for_every_scheme_without_panicking() {
     let plain = EdgeOptions::PLAIN;
     for (name, table) in BUILTIN_TABLES {
-        let scheme = InputScheme::by_name(name).unwrap();
-        let keys = table.encode(syllable_id("hao").unwrap()).unwrap();
+        let scheme = must_scheme(name);
+        let keys = table
+            .encode(must_syllable("hao"))
+            .unwrap_or_else(|| panic!("{name}: hao has no encoding"));
         let edges = scheme.edges_at(&keys, 0, &plain);
         assert_eq!(edges.len(), 1, "{name}");
         assert_eq!(edges[0].len, 2);
         assert_eq!(
             edges[0].spec,
-            pinyin::SyllableSpec::exact(syllable_id("hao").unwrap())
+            pinyin::SyllableSpec::exact(must_syllable("hao"))
         );
         // 末尾单键：简拼边，不是音节。
         let single = scheme.edges_at(&keys[..1], 0, &plain);
@@ -211,7 +221,7 @@ fn edges_are_produced_for_every_scheme_without_panicking() {
 fn display_decoding_keeps_raw_keys_for_odd_and_invalid_input() {
     // 显示只做解码展示；不合法 / 落单的按键原样保留，且不改变上屏用的原始按键语义。
     for (name, _) in BUILTIN_TABLES {
-        let scheme = InputScheme::by_name(name).unwrap();
+        let scheme = must_scheme(name);
         assert_eq!(scheme.display_pinyin(b""), "", "{name}");
         assert_eq!(scheme.display_pinyin(b"h"), "h", "{name}");
         assert_eq!(scheme.display_pinyin(b"1"), "1", "{name}");
@@ -223,7 +233,7 @@ fn display_decoding_keeps_raw_keys_for_odd_and_invalid_input() {
         assert_eq!(InputScheme::QuanPin.display_pinyin(b"ni'hao"), "ni'hao");
     }
     // 小鹤保持历史行为：uu = shu。
-    let xiaohe = InputScheme::by_name("xiaohe").unwrap();
+    let xiaohe = must_scheme("xiaohe");
     assert_eq!(xiaohe.display_pinyin(b"uurufa"), "shurufa");
     assert_eq!(xiaohe.display_pinyin(b"uuruf"), "shuruf");
 }

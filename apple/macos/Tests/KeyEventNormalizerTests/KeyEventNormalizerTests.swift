@@ -32,6 +32,8 @@ final class KeyEventNormalizerTests: XCTestCase {
         static let backspace: UInt16 = 51
         static let up: UInt16 = 126
         static let down: UInt16 = 125
+        static let left: UInt16 = 123
+        static let right: UInt16 = 124
         static let pageUp: UInt16 = 116
         static let pageDown: UInt16 = 121
         static let f5: UInt16 = 96
@@ -45,16 +47,21 @@ final class KeyEventNormalizerTests: XCTestCase {
     private func stroke(
         _ keyCode: UInt16,
         modifiers: KeyModifiers = [],
-        chars: String? = nil
+        chars: String? = nil,
+        characters: String? = nil
     ) -> KeyStroke {
-        KeyStroke(keyCode: keyCode, modifiers: modifiers, charactersIgnoringModifiers: chars)
+        KeyStroke(
+            keyCode: keyCode,
+            modifiers: modifiers,
+            charactersIgnoringModifiers: chars,
+            characters: characters
+        )
     }
 
     private func normalize(
         _ input: KeyStroke,
         composition: Bool = false,
         candidates: Bool = false,
-        association: Bool = false,
         tabBoundToPage: Bool = true
     ) -> SemanticEvent {
         KeyEventNormalizer.normalize(
@@ -62,7 +69,6 @@ final class KeyEventNormalizerTests: XCTestCase {
             hasComposition: composition,
             hasCandidates: candidates,
             nowMs: now,
-            hasValidAssociation: association,
             tabBoundToCandidatePage: tabBoundToPage
         )
     }
@@ -179,6 +185,114 @@ final class KeyEventNormalizerTests: XCTestCase {
         )
     }
 
+    // MARK: - keyboard v2：←/→ 高亮移动，↑/↓ 候选面板收起/展开
+
+    /// ←/→ 承接旧 ↑/↓ 的「上一下」语义。
+    func testLeftRightMoveSelection() {
+        XCTAssertEqual(normalize(stroke(KC.left)), .moveSelection(delta: -1, nowMs: now))
+        XCTAssertEqual(normalize(stroke(KC.right)), .moveSelection(delta: 1, nowMs: now))
+        // 真实方向键会带 `.function` / `.numericPad` 分类标志，仍算导航。
+        XCTAssertEqual(
+            normalize(stroke(KC.left, modifiers: [.function, .numericPad])),
+            .moveSelection(delta: -1, nowMs: now)
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.right, modifiers: [.numericPad])),
+            .moveSelection(delta: 1, nowMs: now)
+        )
+    }
+
+    /// 真实修饰叠加 ←/→ 一律交还目标应用。
+    func testLeftRightWithRealModifiersAreHandedBack() {
+        XCTAssertEqual(normalize(stroke(KC.left, modifiers: [.shift])), .passthrough)
+        XCTAssertEqual(normalize(stroke(KC.right, modifiers: [.command])), .passthrough)
+        XCTAssertEqual(normalize(stroke(KC.right, modifiers: [.option])), .passthrough)
+    }
+
+    /// 有候选时 ↑/↓ → candidateCollapse / candidateExpand（横竖排状态由 controller 处理）。
+    func testVerticalKeysExpandCollapseWithCandidates() {
+        XCTAssertEqual(normalize(stroke(KC.up), candidates: true), .candidateCollapse)
+        XCTAssertEqual(normalize(stroke(KC.down), candidates: true), .candidateExpand)
+        // 有 composition 但无候选：回退为旧的高亮移动。
+        XCTAssertEqual(
+            normalize(stroke(KC.up), composition: true, candidates: false),
+            .moveSelection(delta: -1, nowMs: now)
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.down), composition: true, candidates: false),
+            .moveSelection(delta: 1, nowMs: now)
+        )
+        // `[` = 展开、`]` = 收起（v2 与旧 spec 相反）。
+        XCTAssertEqual(normalize(stroke(KC.leftBracket), candidates: true), .candidateExpand)
+        XCTAssertEqual(normalize(stroke(KC.rightBracket), candidates: true), .candidateCollapse)
+    }
+
+    /// F1–F12 等系统功能键（常带 `.function`）保持透传，不被吞键。
+    func testFunctionKeyRowStaysPassthrough() {
+        let functionKeys: [UInt16] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111]
+        for keyCode in functionKeys {
+            XCTAssertEqual(
+                normalize(stroke(keyCode, modifiers: [.function], chars: nil), composition: true, candidates: true),
+                .passthrough,
+                "F 键（keyCode \(keyCode)）必须透传"
+            )
+        }
+    }
+
+    // MARK: - keyboard v2：真实 `characters` 优先
+
+    /// 真实 `characters` 与忽略修饰後的字符不同时，可打印字符按真实字符进 `.char`。
+    func testRealCharactersWinOverCharactersIgnoringModifiers() {
+        // Shift+1 → `!`（有组成）：不能误做 candidateSlot。
+        XCTAssertEqual(
+            normalize(
+                stroke(KC.digit1, modifiers: [.shift], chars: "1", characters: "!"),
+                composition: true,
+                candidates: true
+            ),
+            .char(0x21, nowMs: now)
+        )
+        // Shift+- → `_`（有组成）：不能误做 candidateRow。
+        XCTAssertEqual(
+            normalize(stroke(KC.minus, modifiers: [.shift], chars: "-", characters: "_"), composition: true),
+            .char(0x5F, nowMs: now)
+        )
+        // Shift+= → `+`。
+        XCTAssertEqual(
+            normalize(stroke(KC.equal, modifiers: [.shift], chars: "=", characters: "+"), composition: true),
+            .char(0x2B, nowMs: now)
+        )
+        // Shift+a → `A`。
+        XCTAssertEqual(
+            normalize(stroke(KC.a, modifiers: [.shift], chars: "a", characters: "A")),
+            .char(0x41, nowMs: now)
+        )
+        // 非 US 布局：真实键位优先（keyCode a 位实际打出 `q`）。
+        XCTAssertEqual(
+            normalize(stroke(KC.a, chars: "a", characters: "q")),
+            .char(0x71, nowMs: now)
+        )
+    }
+
+    /// 无真实 `characters` 时保持向后兼容：回退 `charactersIgnoringModifiers`。
+    func testFallsBackToCharactersIgnoringModifiers() {
+        XCTAssertEqual(
+            normalize(stroke(KC.a, chars: "a")),
+            .char(0x61, nowMs: now)
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.digit1, chars: "1"), composition: true),
+            .candidateSlot(slot: 0, nowMs: now)
+        )
+    }
+
+    /// 三参数 init 源码兼容（`characters` 有默认值）。
+    func testKeyStrokeInitIsSourceCompatible() {
+        let legacy = KeyStroke(keyCode: KC.a, modifiers: [], charactersIgnoringModifiers: "a")
+        XCTAssertNil(legacy.characters)
+        XCTAssertEqual(normalize(legacy), .char(0x61, nowMs: now))
+    }
+
     // MARK: - §6.2 行 7：Page Up / Page Down → MovePage
 
     func testPageKeysMovePage() {
@@ -292,90 +406,73 @@ final class KeyEventNormalizerTests: XCTestCase {
         XCTAssertEqual(normalize(stroke(KC.tab)), .passthrough)
     }
 
-    // MARK: - 联想（Association）Tab 路由：spec §6.4 / plan Task 4 第 3 条
+    // MARK: - Tab 路由：候选逐个向后移动（2026-10-20 L2 追加契约）
     //
-    // 三路 fallback 严格保留：
-    //   1. `hasValidAssociation == true` → `.associationAccept`（联想优先，**不受**
-    //      `hasComposition` / `tabBoundToCandidatePage` 影响）；
-    //   2. `hasComposition == true && tabBoundToCandidatePage == true` → `.moveSelection(+1)`
-    //      保留 2026-10-13 之前的旧翻页行为；
-    //   3. 其它 → `.passthrough`（宿主/用户把 Tab 解绑翻页时不吞键）。
+    // 旧 association/联想 Tab 接受通道已删除，Tab 只剩二路：
+    //   1. `hasComposition == true && tabBoundToCandidatePage == true` →
+    //      `.moveSelection(delta: 1)`：逐个向后移动高亮，不选择、不提交、不上屏；
+    //   2. 其它 → `.passthrough`（绝不吞键）。
 
-    /// 联想存在时 Tab 优先走 `.associationAccept`，即使无 composition。
-    func testTabWithAssociationRoutesToAcceptEvenWithoutComposition() {
+    /// 有 composition + Tab 绑候选 → `.moveSelection(+1)`（没有任何提交语义）。
+    func testTabMovesSelectionForwardWithComposition() {
         XCTAssertEqual(
-            normalize(stroke(KC.tab), composition: false, association: true),
-            .associationAccept(nowMs: now)
+            normalize(stroke(KC.tab), composition: true),
+            .moveSelection(delta: 1, nowMs: now)
         )
-    }
-
-    /// 联想存在时 Tab 优先走 `.associationAccept`，即使有 composition / 旧翻页绑定。
-    func testTabWithAssociationOverridesMoveSelectionFallback() {
+        // 有候选 / 无候选都一样：Tab 只移动高亮。
         XCTAssertEqual(
-            normalize(stroke(KC.tab, chars: "\t"), composition: true, candidates: true, association: true),
-            .associationAccept(nowMs: now)
-        )
-        // 即使宿主把 Tab 解绑翻页（tabBoundToPage = false），联想仍吃 Tab。
-        XCTAssertEqual(
-            normalize(stroke(KC.tab), composition: true, association: true, tabBoundToPage: false),
-            .associationAccept(nowMs: now)
-        )
-    }
-
-    /// 无联想 + 有 composition + Tab 仍绑翻页 → 旧 `.moveSelection(+1)` 行为。
-    func testTabWithoutAssociationFallsBackToMoveSelection() {
-        XCTAssertEqual(
-            normalize(stroke(KC.tab), composition: true, association: false),
+            normalize(stroke(KC.tab, chars: "\t"), composition: true, candidates: true),
             .moveSelection(delta: 1, nowMs: now)
         )
     }
 
-    /// 无联想 + 宿主/设置把 Tab 解绑翻页 → 透传，**绝不吞键**。
-    func testTabWithoutAssociationAndUnboundToPagePassthroughs() {
+    /// 宿主/设置把 Tab 解绑候选移动 → 透传，**绝不吞键**。
+    func testTabUnboundToCandidatesPassthroughs() {
         XCTAssertEqual(
-            normalize(stroke(KC.tab), composition: true, association: false, tabBoundToPage: false),
+            normalize(stroke(KC.tab), composition: true, tabBoundToPage: false),
             .passthrough
         )
         // 无 composition 时也透传。
         XCTAssertEqual(
-            normalize(stroke(KC.tab), composition: false, association: false, tabBoundToPage: false),
+            normalize(stroke(KC.tab), composition: false, tabBoundToPage: false),
             .passthrough
         )
     }
 
-    /// 带修饰键的 Tab 一律 passthrough：联想接受不接 Shift/Cmd/Ctrl+Tab。
-    func testModifiedTabPassthroughEvenWithAssociation() {
+    /// 带修饰键的 Tab 一律 passthrough：Shift+Tab 不是「向后移动」。
+    /// Tab 带 Cmd 一律 passthrough；Shift+Tab 在 v2 中承担「上一个候选」。
+    func testModifiedTabPassthrough() {
         XCTAssertEqual(
-            normalize(stroke(KC.tab, modifiers: [.shift]), composition: true, association: true),
-            .passthrough
+            normalize(stroke(KC.tab, modifiers: [.shift]), composition: true, candidates: true),
+            .moveSelection(delta: -1, nowMs: now)
         )
         XCTAssertEqual(
-            normalize(stroke(KC.tab, modifiers: [.command]), composition: true, association: true),
+            normalize(stroke(KC.tab, modifiers: [.command]), composition: true, candidates: true),
             .passthrough
         )
     }
 
-    /// 联想 + 普通候选互斥：联想存在时数字键仍走 `.candidateSlot`，不接联想。
-    func testDigitSlotDoesNotAcceptAssociation() {
+    /// Tab 不抢数字键语义：有 composition 时数字仍走 `.candidateSlot`。
+    func testDigitSlotStillRoutesWithCandidates() {
         XCTAssertEqual(
-            normalize(stroke(KC.digit1, chars: "1"), composition: true, candidates: true, association: true),
+            normalize(stroke(KC.digit1, chars: "1"), composition: true, candidates: true),
             .candidateSlot(slot: 0, nowMs: now)
         )
     }
 
-    /// 有组成、有候选、无修饰的 `[` → 宿主私有 candidateCollapse。
-    func testLeftBracketCollapsesWithComposition() {
+    /// 有组成、有候选、无修饰的 `[` → 宿主私有 candidateExpand（keyboard v2：`[` 展开）。
+    func testLeftBracketExpandsWithComposition() {
         XCTAssertEqual(
             normalize(stroke(KC.leftBracket, chars: "["), composition: true, candidates: true),
-            .candidateCollapse
+            .candidateExpand
         )
     }
 
-    /// 有组成、有候选、无修饰的 `]` → 宿主私有 candidateExpand。
-    func testRightBracketExpandsWithComposition() {
+    /// 有组成、有候选、无修饰的 `]` → 宿主私有 candidateCollapse。
+    func testRightBracketCollapsesWithComposition() {
         XCTAssertEqual(
             normalize(stroke(KC.rightBracket, chars: "]"), composition: true, candidates: true),
-            .candidateExpand
+            .candidateCollapse
         )
     }
 
@@ -395,10 +492,10 @@ final class KeyEventNormalizerTests: XCTestCase {
 
     /// 方向无关性：归一化器没有方向输入，横/竖排下私有事件取值完全一致。
     func testBracketShortcutsAreOrientationIndependent() {
-        let collapse = normalize(stroke(KC.leftBracket, chars: "["), composition: true, candidates: true)
-        let expand = normalize(stroke(KC.rightBracket, chars: "]"), composition: true, candidates: true)
-        XCTAssertEqual(collapse, .candidateCollapse)
+        let expand = normalize(stroke(KC.leftBracket, chars: "["), composition: true, candidates: true)
+        let collapse = normalize(stroke(KC.rightBracket, chars: "]"), composition: true, candidates: true)
         XCTAssertEqual(expand, .candidateExpand)
+        XCTAssertEqual(collapse, .candidateCollapse)
         // 竖排中面板忽略这两个事件并交还；归一化层不因此改变输出。
         XCTAssertEqual(
             KeyEventNormalizer.normalize(
@@ -407,13 +504,14 @@ final class KeyEventNormalizerTests: XCTestCase {
                 hasCandidates: true,
                 nowMs: now
             ),
-            .candidateExpand
+            .candidateCollapse
         )
     }
 
     /// Tab 带真实修饰 / Shift / CapsLock / Fn 一律交还；Shift+Tab 不得移动高亮。
+    /// Tab 带 Cmd/Ctrl/Option/Fn/CapsLock 一律交还；只有 Shift 是合法修饰
+    /// （keyboard v2：Shift+Tab = 上一个候选）。
     func testTabWithModifiersIsHandedBack() {
-        XCTAssertEqual(normalize(stroke(KC.tab, modifiers: [.shift]), composition: true), .passthrough)
         XCTAssertEqual(normalize(stroke(KC.tab, modifiers: [.capsLock]), composition: true), .passthrough)
         XCTAssertEqual(normalize(stroke(KC.tab, modifiers: [.command]), composition: true), .passthrough)
         XCTAssertEqual(normalize(stroke(KC.tab, modifiers: [.control]), composition: true), .passthrough)
@@ -421,6 +519,28 @@ final class KeyEventNormalizerTests: XCTestCase {
         XCTAssertEqual(normalize(stroke(KC.tab, modifiers: [.function]), composition: true), .passthrough)
         // 无组成时带修饰同样交还。
         XCTAssertEqual(normalize(stroke(KC.tab, modifiers: [.shift]), composition: false), .passthrough)
+    }
+
+    // MARK: - keyboard v2：Shift+Tab = 上一个候选
+
+    /// 有 composition + Tab 绑定候选时，Shift+Tab → `.moveSelection(-1)`（上一个）。
+    func testShiftTabMovesSelectionBackwardWithComposition() {
+        XCTAssertEqual(
+            normalize(stroke(KC.tab, modifiers: [.shift]), composition: true, candidates: true),
+            .moveSelection(delta: -1, nowMs: now)
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.tab, modifiers: [.shift]), composition: true),
+            .moveSelection(delta: -1, nowMs: now)
+        )
+    }
+
+    /// Tab 解绑候选移动时，Shift+Tab 同样透传。
+    func testShiftTabPassthroughWhenTabUnbound() {
+        XCTAssertEqual(
+            normalize(stroke(KC.tab, modifiers: [.shift]), composition: true, tabBoundToPage: false),
+            .passthrough
+        )
     }
 
     /// `[`/`]` 带 Cmd / Ctrl / Option / Fn 一律交还（第 2 步早期交还）。
@@ -442,27 +562,49 @@ final class KeyEventNormalizerTests: XCTestCase {
         }
     }
 
-    /// 有候选时，`[`/`]` 按 keyCode 优先映射快捷键，即使带 Shift/CapsLock（全角【/】）。
-    func testBracketShortcutsWithShiftOrCapsLockStillMapWhenHasCandidates() {
-        // Shift+[ → 全角【，但用户意图是候选窗收起快捷键。
+    /// 有候选时，只有**无 Shift** 的 `[`/`]` 才映射面板快捷键。
+    ///
+    /// Shift+`[` / Shift+`]` 产生真实上符号 `{` / `}`：这是用户要输入的标点
+    /// （中文模式下方全角 `｛`/`｝`，宽度转换由 controller 负责），必须走第 6 步
+    /// 字符路径进入 `.char`，不得被候选面板抢走。
+    func testBracketShortcutsOnlyWithoutShiftWhenHasCandidates() {
         XCTAssertEqual(
-            normalize(stroke(KC.leftBracket, modifiers: [.shift], chars: "【"), composition: true, candidates: true),
-            .candidateCollapse,
-            "有候选时 Shift+[ 应映射 collapse，支持全角【快捷键"
-        )
-        XCTAssertEqual(
-            normalize(stroke(KC.rightBracket, modifiers: [.shift], chars: "】"), composition: true, candidates: true),
+            normalize(stroke(KC.leftBracket, chars: "["), composition: true, candidates: true),
             .candidateExpand,
-            "有候选时 Shift+] 应映射 expand，支持全角】快捷键"
+            "有候选时无 Shift 的 `[` 应映射 expand"
         )
-        // CapsLock 同理。
+        XCTAssertEqual(
+            normalize(stroke(KC.rightBracket, chars: "]"), composition: true, candidates: true),
+            .candidateCollapse,
+            "有候选时无 Shift 的 `]` 应映射 collapse"
+        )
+        // 真实 Shift 事件：`characters` 是 `{` / `}`（不是全角【/】，也不做快捷键）。
+        XCTAssertEqual(
+            normalize(
+                stroke(KC.leftBracket, modifiers: [.shift], chars: "[", characters: "{"),
+                composition: true,
+                candidates: true
+            ),
+            .char(0x7B, nowMs: now),
+            "有候选时 Shift+{ 是真实上符号输入，应进入 .char 而不是 expand"
+        )
+        XCTAssertEqual(
+            normalize(
+                stroke(KC.rightBracket, modifiers: [.shift], chars: "]", characters: "}"),
+                composition: true,
+                candidates: true
+            ),
+            .char(0x7D, nowMs: now),
+            "有候选时 Shift+} 是真实上符号输入，应进入 .char 而不是 collapse"
+        )
+        // CapsLock 不产生上符号，仍是面板快捷键。
         XCTAssertEqual(
             normalize(stroke(KC.leftBracket, modifiers: [.capsLock], chars: "["), composition: true, candidates: true),
-            .candidateCollapse
+            .candidateExpand
         )
         XCTAssertEqual(
             normalize(stroke(KC.rightBracket, modifiers: [.capsLock], chars: "]"), composition: true, candidates: true),
-            .candidateExpand
+            .candidateCollapse
         )
     }
 
@@ -501,9 +643,22 @@ final class KeyEventNormalizerTests: XCTestCase {
         )
     }
 
-    func testMinusAndEqualPassthroughWithoutComposition() {
-        XCTAssertEqual(normalize(stroke(KC.minus, chars: "-"), composition: false), .passthrough)
-        XCTAssertEqual(normalize(stroke(KC.equal, chars: "="), composition: false), .passthrough)
+    /// 无组成时 `-` / `=` 不是翻页键，而是用户想输入的半角符号 → `.char`。
+    ///
+    /// 中文输入法在**尚未开始组成**时按 `-`/`=`，用户意图是输入半角 `-`/`=`（例如写
+    /// `e-mail`、`a=b`），不是翻候选页。因此这里必须走 Track A 的 `.char`，而不是透传给
+    /// 目标应用——透传会让用户在中文状态下的临时符号输入直接丢失。
+    func testMinusAndEqualEnterCharWithoutComposition() {
+        XCTAssertEqual(
+            normalize(stroke(KC.minus, chars: "-"), composition: false),
+            .char(0x2D, nowMs: now),
+            "无组成时半角 `-` 应作为符号输入进入 .char"
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.equal, chars: "="), composition: false),
+            .char(0x3D, nowMs: now),
+            "无组成时半角 `=` 应作为符号输入进入 .char"
+        )
     }
 
     // MARK: - §6.2 行 1：Cmd / Ctrl / Option / Fn（含组合）一律交还
@@ -531,27 +686,58 @@ final class KeyEventNormalizerTests: XCTestCase {
         )
     }
 
-    // MARK: - §6.2 行 2：Shift / CapsLock 可打印字符一律交还
+    // MARK: - 中文状态下的临时英文 / 符号输入：Shift / CapsLock 可打印字符 → Char
+    //
+    // Shift / CapsLock 不是「交还目标应用」的信号，而是用户在中文输入状态里**临时输入
+    // 英文/符号**的意图（`A`、`<`、`:`、`?`、`_`、`+` …）。这类字符必须原样进入 Track A
+    // 的 `.char`，由 Rust 组成路径上屏；交还目标应用等于把这一次临时英文输入丢掉。
+    //
+    // 与之相对，与候选导航快捷键**冲突**的键（Shift+数字、Shift+`-`/`=`）在有组成时仍
+    // 交还——见下方「回归：候选快捷键冲突」小节。
 
-    func testShiftPrintableIsHandedBack() {
-        XCTAssertEqual(normalize(stroke(KC.a, modifiers: [.shift], chars: "A")), .passthrough)
-        // 仅有 Shift 位（charactersIgnoringModifiers 仍是小写）也必须交还。
-        XCTAssertEqual(normalize(stroke(KC.a, modifiers: [.shift], chars: "a")), .passthrough)
-    }
-
-    func testCapsLockPrintableIsHandedBack() {
-        XCTAssertEqual(normalize(stroke(KC.a, modifiers: [.capsLock], chars: "a")), .passthrough)
+    /// Shift+字母 → 大写英文临时输入，进入 `.char`（不是 passthrough）。
+    func testShiftedLetterEntersCharAsTemporaryEnglishInput() {
         XCTAssertEqual(
-            normalize(stroke(KC.a, modifiers: [.shift, .capsLock], chars: "A")),
-            .passthrough
+            normalize(stroke(KC.a, modifiers: [.shift], chars: "A")),
+            .char(0x41, nowMs: now),
+            "Shift+a 是中文状态下的临时大写英文输入，应进入 .char"
+        )
+        // 仅有 Shift 位（charactersIgnoringModifiers 仍是小写）同样按实际字符进入 Char。
+        XCTAssertEqual(
+            normalize(stroke(KC.a, modifiers: [.shift], chars: "a")),
+            .char(0x61, nowMs: now),
+            "仅置 Shift 位时也按 charactersIgnoringModifiers 进入 .char"
+        )
+        // 有组成时同样进入 Char：临时英文输入不因已开始的拼音组成而失效。
+        XCTAssertEqual(
+            normalize(stroke(KC.a, modifiers: [.shift], chars: "A"), composition: true),
+            .char(0x41, nowMs: now),
+            "有组成时 Shift+a 仍应作为临时英文输入进入 .char"
         )
     }
 
-    // MARK: - 回归：Shift / CapsLock 参与的候选快捷键必须交还（spec §6.2）
+    /// CapsLock 开启时字母是用户显式选择的英文大小写状态，同属临时英文输入 → `.char`。
+    func testCapsLockLetterEntersCharAsTemporaryEnglishInput() {
+        XCTAssertEqual(
+            normalize(stroke(KC.a, modifiers: [.capsLock], chars: "a")),
+            .char(0x61, nowMs: now),
+            "CapsLock 开启时的字母是显式英文输入，应进入 .char"
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.a, modifiers: [.shift, .capsLock], chars: "A")),
+            .char(0x41, nowMs: now),
+            "Shift+CapsLock 组合同样是临时英文输入，应进入 .char"
+        )
+    }
+
+    // MARK: - 回归：与候选导航快捷键冲突的 Shift / CapsLock 键必须交还
     //
+    // Shift / CapsLock 一般代表临时英文/符号输入（见上一节，进 `.char`），但当该按键**同时**
+    // 是候选导航快捷键（数字 = 选槽位，`-`/`=` = 换行）时，归一化器无法判断用户想「选候选」
+    // 还是「输入 `!`/`_`/`+`」。此时以「不吞键」为准：交还目标应用，让符号正常上屏。
     // 修复前数字分支与 `-`/`=` 分支在 textModifiers 门之前，导致 Shift+1 / CapsLock+1 /
-    // Shift+- / Shift+= 在有组成时被错误消费为 Select / MovePage。按 §6.2，Shift / CapsLock
-    // 参与的可打印键一律 passthrough；以下为锁定该行为的回归用例（均带组成，确保覆盖旧的错误路径）。
+    // Shift+- / Shift+= 在有组成时被错误消费为 Select / MovePage / Row；以下为锁定该行为的回归用例
+    // （均带组成，确保覆盖旧的错误路径）。
 
     /// Shift+数字是可打印字符（`!`…），不得消费为 Select。
     func testShiftedDigitIsHandedBack() {
@@ -655,31 +841,39 @@ final class KeyEventNormalizerTests: XCTestCase {
         )
     }
 
-    /// Shift/CapsLock 标点（全角或其他变体）必须 passthrough。
-    func testShiftedPunctuationIsHandedBack() {
+    /// 中文状态下 Shift+标点 = 临时符号输入，应作为 `.char` 进入 Track A。
+    ///
+    /// 这些按键不与任何候选导航快捷键冲突，因此不存在歧义：用户按下 Shift+逗号就是想要 `<`。
+    func testShiftedPunctuationEntersCharAsTemporarySymbolInput() {
         // Shift+逗号 → `<`
         XCTAssertEqual(
             normalize(stroke(KC.comma, modifiers: [.shift], chars: "<"), composition: true),
-            .passthrough,
-            "Shift+逗号产生的 `<` 必须交还"
+            .char(0x3C, nowMs: now),
+            "Shift+逗号产生的 `<` 是临时符号输入，应进入 .char"
         )
         // Shift+句号 → `>`
         XCTAssertEqual(
             normalize(stroke(47, modifiers: [.shift], chars: ">"), composition: true),
-            .passthrough,
-            "Shift+句号产生的 `>` 必须交还"
+            .char(0x3E, nowMs: now),
+            "Shift+句号产生的 `>` 是临时符号输入，应进入 .char"
         )
         // Shift+分号 → `:`
         XCTAssertEqual(
             normalize(stroke(41, modifiers: [.shift], chars: ":"), composition: true),
-            .passthrough,
-            "Shift+分号产生的 `:` 必须交还"
+            .char(0x3A, nowMs: now),
+            "Shift+分号产生的 `:` 是临时符号输入，应进入 .char"
         )
         // Shift+斜杠 → `?`
         XCTAssertEqual(
             normalize(stroke(44, modifiers: [.shift], chars: "?"), composition: true),
-            .passthrough,
-            "Shift+斜杠产生的 `?` 必须交还"
+            .char(0x3F, nowMs: now),
+            "Shift+斜杠产生的 `?` 是临时符号输入，应进入 .char"
+        )
+        // 无组成时行为一致：临时符号输入与是否已开始组成无关。
+        XCTAssertEqual(
+            normalize(stroke(KC.comma, modifiers: [.shift], chars: "<"), composition: false),
+            .char(0x3C, nowMs: now),
+            "无组成时 Shift+逗号的 `<` 同样进入 .char"
         )
     }
 
@@ -746,46 +940,46 @@ final class KeyEventNormalizerTests: XCTestCase {
 
     /// Bracket keyCode (33/30) wins over characters when hasCandidates=true.
     func testBracketKeyCodeWinsOverCharacters() {
-        // keyCode 33 (leftBracket) with various chars → candidateCollapse when hasCandidates
+        // keyCode 33 (leftBracket) with various chars → candidateExpand when hasCandidates
         XCTAssertEqual(
             normalize(stroke(KC.leftBracket, chars: "["), candidates: true),
-            .candidateCollapse
-        )
-        XCTAssertEqual(
-            normalize(stroke(KC.leftBracket, chars: "【"), candidates: true),
-            .candidateCollapse,
-            "keyCode 33 with full-width char should still map to collapse"
-        )
-        XCTAssertEqual(
-            normalize(stroke(KC.leftBracket, chars: "】"), candidates: true),
-            .candidateCollapse,
-            "keyCode 33 with mismatched full-width char should still map to collapse"
-        )
-        XCTAssertEqual(
-            normalize(stroke(KC.leftBracket, chars: nil), candidates: true),
-            .candidateCollapse,
-            "keyCode 33 with nil chars should still map to collapse"
-        )
-
-        // keyCode 30 (rightBracket) with various chars → candidateExpand when hasCandidates
-        XCTAssertEqual(
-            normalize(stroke(KC.rightBracket, chars: "]"), candidates: true),
             .candidateExpand
         )
         XCTAssertEqual(
-            normalize(stroke(KC.rightBracket, chars: "【"), candidates: true),
+            normalize(stroke(KC.leftBracket, chars: "【"), candidates: true),
             .candidateExpand,
-            "keyCode 30 with full-width char should still map to expand"
+            "keyCode 33 with full-width char should still map to expand"
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.leftBracket, chars: "】"), candidates: true),
+            .candidateExpand,
+            "keyCode 33 with mismatched full-width char should still map to expand"
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.leftBracket, chars: nil), candidates: true),
+            .candidateExpand,
+            "keyCode 33 with nil chars should still map to expand"
+        )
+
+        // keyCode 30 (rightBracket) with various chars → candidateCollapse when hasCandidates
+        XCTAssertEqual(
+            normalize(stroke(KC.rightBracket, chars: "]"), candidates: true),
+            .candidateCollapse
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.rightBracket, chars: "【"), candidates: true),
+            .candidateCollapse,
+            "keyCode 30 with full-width char should still map to collapse"
         )
         XCTAssertEqual(
             normalize(stroke(KC.rightBracket, chars: "】"), candidates: true),
-            .candidateExpand,
-            "keyCode 30 with mismatched full-width char should still map to expand"
+            .candidateCollapse,
+            "keyCode 30 with mismatched full-width char should still map to collapse"
         )
         XCTAssertEqual(
             normalize(stroke(KC.rightBracket, chars: nil), candidates: true),
-            .candidateExpand,
-            "keyCode 30 with nil chars should still map to expand"
+            .candidateCollapse,
+            "keyCode 30 with nil chars should still map to collapse"
         )
     }
 

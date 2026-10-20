@@ -7,7 +7,8 @@ pub use super::load_report::{LoadBlock, LoadBlockReason, LoadReport};
 use super::quarantine::quarantine;
 use super::validation::{context_word_ok, word_ok};
 use super::{
-    COUNTS_FILE, CountRow, HEADER_PREFIX, NGRAM_FILE, NgramRow, Rows, WORDS_FILE, WordRow,
+    COUNTS_FILE, CountRow, HEADER_PREFIX, NGRAM_FILE, NgramRow, Rows, STATISTICS_CLEAR_FILE,
+    WORDS_FILE, WordRow,
 };
 use crate::constants::{MAX_COUNTS, MAX_TRANSITIONS, MAX_USER_WORDS};
 use engine::{MAX_SYLLABLES, MAX_TEXT_BYTES, syllable_id};
@@ -25,16 +26,26 @@ pub(crate) enum LoadRow {
 }
 
 pub(crate) fn load_into(dir: &Path, mut accept: impl FnMut(LoadRow) -> bool) -> LoadReport {
-    let mut report = LoadReport::default();
+    load_into_with(dir, &mut |p| std::fs::read(p), &mut quarantine, &mut accept)
+}
+
+fn load_into_with(
+    dir: &Path,
+    read: &mut dyn FnMut(&Path) -> io::Result<Vec<u8>>,
+    isolate: &mut dyn FnMut(&Path, &str) -> io::Result<()>,
+    accept: &mut impl FnMut(LoadRow) -> bool,
+) -> LoadReport {
+    let mut report = LoadReport {
+        statistics_clear_pending: statistics_clear_pending(dir, read),
+        ..LoadReport::default()
+    };
     // 旧 `from_rows` 先建计数，再建用户词；驻留 id 会参与并列热度的淘汰顺序。
+    // 清理标记存在时只读用户词：计数与 n-gram 视为空，不读、不隔离、不阻止保存。
     for name in [COUNTS_FILE, WORDS_FILE, NGRAM_FILE] {
-        let Some((tick, body)) = read_table(
-            dir,
-            name,
-            &mut report,
-            &mut |p| std::fs::read(p),
-            &mut quarantine,
-        ) else {
+        if report.statistics_clear_pending && name != WORDS_FILE {
+            continue;
+        }
+        let Some((tick, body)) = read_table(dir, name, &mut report, read, isolate) else {
             continue;
         };
         accept(LoadRow::Tick(tick));
@@ -69,9 +80,15 @@ pub(crate) fn load_with(
     read: &mut dyn FnMut(&Path) -> io::Result<Vec<u8>>,
     isolate: &mut dyn FnMut(&Path, &str) -> io::Result<()>,
 ) -> (Rows, LoadReport) {
-    let mut report = LoadReport::default();
+    let mut report = LoadReport {
+        statistics_clear_pending: statistics_clear_pending(dir, read),
+        ..LoadReport::default()
+    };
     let mut rows = Rows::default();
     for name in [WORDS_FILE, COUNTS_FILE, NGRAM_FILE] {
+        if report.statistics_clear_pending && name != WORDS_FILE {
+            continue;
+        }
         let Some((tick, body)) = read_table(dir, name, &mut report, read, isolate) else {
             continue;
         };
@@ -93,6 +110,22 @@ pub fn parse_header(content: &str) -> Option<u32> {
         .strip_prefix(HEADER_PREFIX)?
         .parse()
         .ok()
+}
+
+/// 「清理学习统计进行中」标记是否存在。未找到 = 没有；其它读错误按存在处理（保守：宁可本次把统计
+/// 读成空，也不把上一轮清理留下的旧统计读回来）。
+///
+/// `NotADirectory` 等于「目录不存在」：learner 路径本身是普通文件时，`<file>/statistics.clear`
+/// 必然报这个错，不能据此认定清理进行中（否则会白白丢掉可读的计数表与 n-gram），也不做真实文件系统
+/// 预检——加载是注入式读取，预检会绕过测试替身。未知错误与 `PermissionDenied` 仍按保守方向处理。
+fn statistics_clear_pending(
+    dir: &Path,
+    read: &mut dyn FnMut(&Path) -> io::Result<Vec<u8>>,
+) -> bool {
+    match read(&dir.join(STATISTICS_CLEAR_FILE)) {
+        Ok(_) => true,
+        Err(err) => !matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
+    }
 }
 
 /// 版本 token 原样保留，不以整数解析；未知格式不能按 v1 的 tick 规则判损坏。

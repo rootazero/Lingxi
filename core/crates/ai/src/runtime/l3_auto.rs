@@ -39,18 +39,20 @@ impl AiRuntime {
         if !admission.allowed() || self.privacy_context.secure_input {
             return vec![];
         }
+        // 本地模式没有对应的 `LocalAuto` provider 契约：既不得借用
+        // `cloud-l3-auto-v1:produced-sentence` 的 wire 许可，也不得静默升级为云端请求。
+        // fail-closed：不排程、不形成任何 Request；L3 自动替换只在 Cloud 契约下成立。
+        let L3AutoProviderMode::Cloud = self.l3_auto_mode else {
+            return vec![];
+        };
         let request = L3ProviderRequest {
             schema_version: 1,
             correction_kind: CorrectionKind::TypoOnly,
             expected_text: s.expected_text.clone(),
             expected_utf8_digest: s.expected_utf8_digest,
             sentence_length_scalars: s.expected_text.chars().count() as u32,
-            // scope 只描述冻结的网络 wire；Local mode 永不形成云发送许可。
-            provider_scope: if self.l3_auto_mode == L3AutoProviderMode::Cloud {
-                L3ProviderScope::CloudAuto
-            } else {
-                L3ProviderScope::CloudAuto
-            },
+            // scope 只描述冻结的网络 wire；只有 Cloud 分支能到达此处。
+            provider_scope: L3ProviderScope::CloudAuto,
         };
         if request.validate().is_err() {
             return vec![];

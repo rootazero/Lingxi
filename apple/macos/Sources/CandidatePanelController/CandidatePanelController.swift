@@ -40,6 +40,58 @@ struct CandidatePanelToggleToken: Equatable, Sendable {
     let expanded: Bool
 }
 
+/// L2 补充候选（2026-10-20 L2 追加/可选契约）。
+///
+/// Rust L2 只做**追加**：结果候选项排在完整 L1 序列之后，面板把它们画在收起横排
+/// 首行 L1 候选的右侧并随内容扩展宽度（竖排 / 展开态另起补充行），**不**替换 /
+/// 不挤出任何 L1 cell。
+///
+/// - L2 有独立选择域：身份只有不透明 `tokenID` + 发布时 `generation` + 请求
+///   ``L2SelectionStamp``；**绝不**按文本反查或借 L1 绝对下标提交。
+/// - 三者缺一（旧 fixture 只带 `text`/`tokenID`）即 ``isSelectable == false``：
+///   仍可绘制，但鼠标 / AX / 键盘都拿不到 payload。
+/// - 只由 ``CandidatePanelController/setL2Supplements(_:)`` 注入；L2 clear、hide、
+///   新组合 / 新帧 generation 都会丢弃它们，``CandidatePanelController/l2Supplements``
+///   始终等于「当前实际可能绘制」的集合。
+public struct L2SupplementCandidate: Equatable, Sendable {
+    /// 面板展示文本。
+    public let text: String
+    /// L2 结果候选的不透明 token id。
+    public let tokenID: UInt64
+    /// 发布该候选时的帧 generation；`nil` 表示旧 fixture，不可选择。
+    public let generation: UInt64?
+    /// L2 请求身份快照；`nil` 表示旧 fixture，不可选择。
+    public let stamp: L2SelectionStamp?
+
+    public init(text: String, tokenID: UInt64, generation: UInt64? = nil,
+                stamp: L2SelectionStamp? = nil) {
+        self.text = text
+        self.tokenID = tokenID
+        self.generation = generation
+        self.stamp = stamp
+    }
+
+    /// 是否具备完整可提交身份：token、发布 generation 与请求 stamp 缺一不可。
+    public var isSelectable: Bool {
+        guard tokenID > 0, let generation, generation > 0, let stamp else { return false }
+        return stamp.requestID > 0
+    }
+}
+
+/// 一次真实布局完成后的首行度量（Track B `lx_host_set_first_row_count` 的入参）。
+///
+/// 只在面板有可见布局、且首行 count > 0 时产生；`generation` 是产出该布局的帧
+/// generation，宿主据此拒绝陈旧上报。
+public struct CandidateLayoutReport: Equatable, Sendable {
+    public let generation: UInt64
+    public let firstRowCount: UInt32
+
+    public init(generation: UInt64, firstRowCount: UInt32) {
+        self.generation = generation
+        self.firstRowCount = firstRowCount
+    }
+}
+
 /// 候选窗口控制器（Task 4：真实现；Task 8：可见快照 + payload 派发）。
 ///
 /// ## 范围
@@ -70,6 +122,16 @@ public final class CandidatePanelController {
         didSet { listView.onToggleRequest = onToggleRequest }
     }
 
+    /// 真实布局完成后的首行度量回调（2026-10-20，Track B）。
+    ///
+    /// 只在 `show` / `update` 触发（以及展开/收起/偏好变更引起的可见刷新）并且布局
+    /// 真正应用之后触发，同一 `(generation, firstRowCount)` 不重复上报，避免
+    /// 「布局 → 上报 → 布局」无休止循环。回调**不**要求调用方重算布局：
+    /// 面板总是先更新自己的去重记录再回调，回调内清 L2 补充候选不会反过来重报。
+    public var onLayoutApplied: (@MainActor (CandidateLayoutReport) -> Void)?
+
+    /// 最近一次已上报的首行度量（去重键）；每次上报前更新。
+    private var lastLayoutReport: CandidateLayoutReport?
     private var panel: CandidatePanel?
     private let listViewStorage = CandidateListView()
     private var lastFrame: FrameSnapshot?
@@ -86,9 +148,14 @@ public final class CandidatePanelController {
     /// 时写入。
     private var sessionContext: CandidatePanelContext?
     private var theme: CandidateTheme
-    /// 当前联想（Association）显示镜像：仅供 ``CandidatePanelController`` 把面板 association
-    /// 投影到 `listView.association`；`listView.association` 是唯一权威，面板只读不写。
-    private var associationMirror: AssociationDisplay?
+    /// 当前 L2 只读补充候选镜像：仅供 ``CandidatePanelController`` 投影到
+    /// `listView.supplements`；`listView.supplements` 是唯一权威，面板只读不写。
+    private var supplementMirror: [L2SupplementCandidate] = []
+    /// 注入 ``supplementMirror`` 时的帧 generation：换帧/换组合即失效，
+    /// 不依赖 ``PredictionCoordinator`` 的 clear 回调（L2 过期不能留在新组合上）。
+    private var supplementFrameGeneration: UInt64?
+    /// 当前 L2 高亮槽（`supplementMirror` 下标）；`nil` 表示高亮仍在 L1。
+    private var supplementHighlightIndex: Int?
     /// 最近一次定位使用的锚点（光标矩形 + 目标屏），供展开/收起后重新定位复用。
     private var lastAnchor: (cursorRect: NSRect, targetScreen: NSScreen?)?
     /// 每次「新组合开始」时重新读取配置的来源（spec §3）。默认读 `.standard`；
@@ -106,6 +173,7 @@ public final class CandidatePanelController {
     public var layoutPreferences: CandidateLayoutPreferences {
         didSet {
             if oldValue != layoutPreferences { clearVisibleLayout() }
+            // 切竖排 / 横排都不丢弃合法 L2 候选：竖排与展开态另起补充行绘制。
             listView.preferences = layoutPreferences
             refreshIfVisible()
         }
@@ -118,6 +186,35 @@ public final class CandidatePanelController {
             listView.expanded = isExpanded
             refreshIfVisible()
         }
+    }
+
+    /// 光标所在屏幕的可用宽度（logical point）——本次展示的硬上限。
+    ///
+    /// 只作为几何约束参与测量 / 布局 / 绘制 / 导航视口；**绝不**写回
+    /// ``layoutPreferences``（用户配置）或 `UserDefaults`。
+    public private(set) var screenAvailableWidth: CGFloat?
+
+    /// 在屏幕约束下实际生效的配置；屏幕过窄（无法有效布局）时返回 `nil`。
+    public var effectiveLayoutPreferences: CandidateLayoutPreferences? {
+        layoutPreferences.constrained(toAvailableWidth: screenAvailableWidth.map(Double.init))
+    }
+
+    /// 设置本次展示的屏幕宽度约束（光标所在屏幕的 `visibleFrame.width`）。
+    ///
+    /// 必须在本帧的导航测量与首次绘制**之前**调用，否则导航视口宽度与真实绘制
+    /// 宽度不一致（hit / 绘制 / AX 三套几何分叉）。
+    ///
+    /// - Returns: `false` 表示该屏幕过窄（< ``CandidateScreenConstraint/minimumUsableWidth``）、
+    ///   无法产生合法几何：调用方必须 fail-closed（隐藏面板），不得强行布局。
+    @discardableResult
+    public func prepareScreenConstraint(availableWidth: CGFloat?) -> Bool {
+        let usable = availableWidth.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        screenAvailableWidth = usable
+        listView.screenWidthLimit = usable
+        guard let usable else { return true }
+        return CandidateScreenConstraint.effectiveHorizontalWidth(
+            userWidth: layoutPreferences.horizontalWidth, availableWidth: Double(usable)
+        ) != nil
     }
 
     /// 创建控制器。
@@ -178,6 +275,9 @@ public final class CandidatePanelController {
         return visible.bindingNumberedRows(layout.numberedRows)
     }
 
+    /// 当前真实绘制首行候选的显示绝对下标（首行去重口径；只读，不改变选择域）。
+    public var firstRowAbsoluteIndices: [UInt32] { listView.firstRowAbsoluteIndices }
+
     /// 只把字体与几何的纯值送到宿主队列；AppKit 对象不进入测量闭包。
     public func navigationMeasurement(total: UInt32) -> CandidateNavigationMeasurement? {
         beginCompositionIfNeeded()
@@ -200,12 +300,102 @@ public final class CandidatePanelController {
     /// 最近一次收到的帧；供渲染与测试观察。
     public var currentFrame: FrameSnapshot? { lastFrame }
 
-    /// Injects the validated association display into the separate area above candidates.
-    /// The panel stores only the display value; acceptance remains owned by InputController.
-    public func setAssociation(_ display: AssociationDisplay?) {
-        associationMirror = display
-        listView.association = display
+    /// 注入当前 L2 只读补充候选（追加到收起横排首行右侧，并按需扩展面板宽度）。
+    ///
+    /// 面板只保存展示值：没有编号、没有 hit rect、不会产生 ``CandidateSelectionPayload``，
+    /// 也不改写 L1 的 cell / 编号 / 宽度约束；空数组等价于清除（L2 clear）。
+    ///
+    /// 只有「收起横排」能画补充候选：竖排 / 展开态下注入会被丢弃（保持
+    /// ``l2Supplements`` 与画面一致，不静默存着却不画）。
+    public func setL2Supplements(_ supplements: [L2SupplementCandidate]) {
+        // 注入即闭合：空文本、非正 token、重复 token 与第 3 项之后一律丢弃；
+        // 缺 generation/stamp 的旧 fixture 保留展示但不可选择。
+        var accepted: [L2SupplementCandidate] = []
+        var seenTokens: Set<UInt64> = []
+        for supplement in supplements where accepted.count < 2 {
+            guard !supplement.text.isEmpty, supplement.tokenID > 0,
+                  seenTokens.insert(supplement.tokenID).inserted else { continue }
+            accepted.append(supplement)
+        }
+        guard !accepted.isEmpty else {
+            discardSupplements()
+            refreshIfVisible()
+            return
+        }
+        supplementMirror = accepted
+        supplementHighlightIndex = supplementHighlightIndex.flatMap { accepted.indices.contains($0) ? $0 : nil }
+        supplementFrameGeneration = lastFrame?.generation
+        listView.supplements = accepted
+        listView.l2Highlight = supplementHighlightIndex
         refreshIfVisible()
+    }
+
+    /// 丢弃已注入的补充候选（不触发重绘；调用方负责刷新）。
+    private func discardSupplements() {
+        supplementFrameGeneration = nil
+        supplementHighlightIndex = nil
+        listView.l2Highlight = nil
+        guard !supplementMirror.isEmpty || !listView.supplements.isEmpty else { return }
+        supplementMirror = []
+        listView.supplements = []
+    }
+
+    /// 新组合或新帧 generation 到来时丢弃旧补充候选。
+    ///
+    /// 同一组合、同一 generation 的普通 frame 更新（重复 `show` / `update`）保留它们。
+    private func dropStaleSupplements(for generation: UInt64, newComposition: Bool) {
+        guard !supplementMirror.isEmpty else { return }
+        guard newComposition || supplementFrameGeneration != generation else { return }
+        discardSupplements()
+    }
+
+    /// 当前已注入的 L2 补充候选（测试与诊断用）。
+    public var l2Supplements: [L2SupplementCandidate] { supplementMirror }
+
+    /// 当前 L2 高亮槽下标；`nil` 表示键盘高亮仍在 L1。
+    public var l2Highlight: Int? { supplementHighlightIndex }
+
+    /// 设置 / 清除 L2 补充槽高亮（InputController 用 Tab 跨域时调用）。
+    ///
+    /// 只影响补充槽的选中胶囊与 AX 选中态，**不**改动 L1 的 `highlight`、cell 几何、
+    /// 编号或 payload。越界下标被忽略（不制造不可见高亮）。
+    public func setL2Highlight(_ index: Int?) {
+        if let index {
+            guard supplementMirror.indices.contains(index) else { return }
+        }
+        supplementHighlightIndex = index
+        listView.l2Highlight = index
+        refreshIfVisible()
+    }
+
+    /// 取 L2 补充槽的选择载荷（InputController 的 Space 提交入口）。
+    ///
+    /// 身份全部来自 L2 域：`tokenID` + 注入时 `generation` + 请求 ``L2SelectionStamp``；
+    /// `absoluteIndex` 固定为 `UInt32.max`，绝不混入 L1 下标、绝不按文本反查。
+    /// 以下任一不成立即返回 `nil`（不可选择）：
+    /// - 槽位下标越界 / 该槽缺 generation 或 stamp；
+    /// - 当前布局没有真的画出该补充槽（未显示、被宽度裁掉）；
+    /// - 注入 generation 与当前可见帧 generation 不一致（跨帧 / 换组合旧槽）。
+    public func l2SelectionPayload(at index: Int) -> CandidateSelectionPayload? {
+        guard supplementMirror.indices.contains(index),
+              supplementMirror[index].isSelectable else { return nil }
+        let supplement = supplementMirror[index]
+        guard let generation = supplement.generation,
+              let stamp = supplement.stamp,
+              let visible = lastVisible,
+              visible.generation == generation,
+              let layout = listView.currentLayout(),
+              layout.supplementCells.contains(where: { $0.index == index }) else { return nil }
+        return CandidateSelectionPayload(
+            activation: visible.activation,
+            handleIdentity: visible.handleIdentity,
+            generation: visible.generation,
+            candidateRevision: visible.candidateRevision,
+            layoutRevision: visible.layoutRevision,
+            tokenID: supplement.tokenID,
+            tokenGeneration: generation,
+            stamp: stamp
+        )
     }
 
     /// 反查入口（Task 8）：AX element 通过此获取列表视图作为 parent。
@@ -240,7 +430,8 @@ public final class CandidatePanelController {
         cursorRect: NSRect,
         targetScreen: NSScreen?
     ) {
-        beginCompositionIfNeeded()
+        let newComposition = beginCompositionIfNeeded()
+        dropStaleSupplements(for: frame.generation, newComposition: newComposition)
         lastFrame = frame
         lastViewport = viewport
         lastVisible = visible
@@ -257,7 +448,8 @@ public final class CandidatePanelController {
     ///
     /// 竖排与旧测试入口；未显式提供 visible 时清除旧选择快照。
     public func show(frame: FrameSnapshot, cursorRect: NSRect, targetScreen: NSScreen?, visible: VisibleCandidateSnapshot? = nil) {
-        beginCompositionIfNeeded()
+        let newComposition = beginCompositionIfNeeded()
+        dropStaleSupplements(for: frame.generation, newComposition: newComposition)
         lastFrame = frame
         listView.message = nil
         listView.snapshot = frame
@@ -274,6 +466,7 @@ public final class CandidatePanelController {
     /// 用新帧更新已显示的面板内容；若面板尚未显示则不做任何事。
     public func update(frame: FrameSnapshot) {
         clearVisibleLayout()
+        dropStaleSupplements(for: frame.generation, newComposition: false)
         lastFrame = frame
         listView.message = nil
         listView.snapshot = frame
@@ -285,6 +478,8 @@ public final class CandidatePanelController {
     /// 不写 marked text、不消费按键。
     public func showMessage(_ message: String, cursorRect: NSRect, targetScreen: NSScreen?) {
         clearVisibleLayout()
+        // 提示态不画候选，补充候选也不保留，避免「存着不画」。
+        discardSupplements()
         listView.snapshot = nil
         listView.message = message
         present(cursorRect: cursorRect, targetScreen: targetScreen)
@@ -296,8 +491,7 @@ public final class CandidatePanelController {
     /// 仍使旧 click/AX 失效，但不提前读取下一组合的偏好。
     public func hide(preserveComposition: Bool = false) {
         clearVisibleLayout()
-        associationMirror = nil
-        listView.association = nil
+        discardSupplements()
         listView.snapshot = nil
         listView.message = nil
         isExpanded = false
@@ -385,6 +579,7 @@ public final class CandidatePanelController {
     @discardableResult
     public func expandCandidates() -> Bool {
         guard layoutPreferences.orientation == .horizontal, !isExpanded else { return false }
+        // 展开态在网格下方另起补充行；当前合法 L2 候选不因切换布局丢失。
         isExpanded = true
         return true
     }
@@ -405,6 +600,9 @@ public final class CandidatePanelController {
         refresh(panel: panel, cursorRect: cursorRect, targetScreen: targetScreen)
         // 非激活面板：不抢焦点，直接前置。
         panel.orderFrontRegardless()
+        // 首次展示时 `refresh` 早于 orderFront（此时 panel 尚不可见），布局完成后
+        // 在这里补一次真实首行上报；同一 `(generation, count)` 不会重复回调。
+        reportLayoutApplied()
     }
 
     /// 在面板可见时按最新状态重算尺寸并重绘。
@@ -418,13 +616,20 @@ public final class CandidatePanelController {
     }
 
     private func refresh(panel: NSPanel, cursorRect: NSRect?, targetScreen: NSScreen?) {
+        let screen = targetScreen ?? NSScreen.main
+        // 补充候选的宽度扩展不得超过屏幕可用宽度：布局测量与 NSPanel 尺寸共用同一上限。
+        listView.maximumPanelWidth = screen?.visibleFrame.width
+        // 直接展示 / 换屏刷新同样钳入目标屏幕宽度；无目标屏幕时保留调用方已准备的约束。
+        if let width = targetScreen?.visibleFrame.width {
+            screenAvailableWidth = width
+            listView.screenWidthLimit = width
+        }
         let size = listView.measuredSize()
         panel.setContentSize(size)
         listView.frame = NSRect(origin: .zero, size: size)
         listView.needsDisplay = true
 
         if let cursorRect, !cursorRect.isEmpty {
-            let screen = targetScreen ?? NSScreen.main
             let visible = screen?.visibleFrame ?? NSRect(x: cursorRect.minX, y: 0, width: 1, height: 1)
             let placement = CandidateGeometry.placement(
                 anchor: cursorRect,
@@ -434,6 +639,23 @@ public final class CandidatePanelController {
             )
             panel.setFrame(placement.frame, display: false)
         }
+        reportLayoutApplied()
+    }
+
+    /// 布局已应用后上报真实首行 L1 条数（Track B 度量）。
+    ///
+    /// 只在面板可见、当前帧有候选且布局非空时上报；`(generation, count)` 未变化则
+    /// 不重复回调（Rust 侧本来就幂等，这里再去重以免每次重绘都跨桥）。
+    private func reportLayoutApplied() {
+        guard let panel, panel.isVisible,
+              let snapshot = listView.snapshot,
+              let layout = listView.currentLayout() else { return }
+        let count = layout.firstRowCount
+        guard count > 0 else { return }
+        let report = CandidateLayoutReport(generation: snapshot.generation, firstRowCount: count)
+        guard report != lastLayoutReport else { return }
+        lastLayoutReport = report
+        onLayoutApplied?(report)
     }
 
     private func makePanel() -> CandidatePanel {
@@ -461,6 +683,13 @@ public final class CandidatePanelController {
     /// （AX press 路径）。仅主线程调用。
     @discardableResult
     func dispatchSelection(_ payload: CandidateSelectionPayload) -> Bool {
+        if payload.isL2 {
+            guard let layout = listView.currentLayout(),
+                  layout.supplementCells.contains(where: { l2SelectionPayload(at: $0.index) == payload })
+            else { return false }
+            onSelect?(payload)
+            return true
+        }
         guard lastVisible?.accepts(payload) == true else { return false }
         onSelect?(payload)
         return true
@@ -521,13 +750,19 @@ final class CandidateListView: NSView {
     static let numberLabelSpacing: CGFloat = 4 // 2026-10-13 像素对照（spec §11.2-5）
     /// 正文相对行中线上移量：N3/N4 正文墨迹比几何居中高 0.5pt（2026-10-13 像素对照）。
     static let textBaselineLift: CGFloat = 0.5
-    /// 联想区独立行高（spec §6.4 / plan Task 4 第 1 条）。
+    /// L2 补充候选星标与文本之间的间距。
+    static let supplementStarSpacing: CGFloat = 4
+    /// 单个补充槽的最大绘制宽度。
     ///
-    /// 与普通候选同字号（theme.candidateFont），不引入新字号；高度=行高以保持
-    /// **不**对候选 cell 的 hit rect 产生连锁影响：联想区占据 insets.top 之上独立空间，
-    /// 候选行 layout origin 整体下移，但 cell 之间的相对几何、hit rect 完全保留。
-    /// 不绘制云朵图标、不绘制复杂控件；仅一行「联想: <text> (Tab 接受)」单行文本。
-    static let associationHeight: CGFloat = 22
+    /// 补充候选是长句续写提示，理想宽度可能远超面板；给每个槽设上限并在槽内
+    /// 尾部截断（``drawSupplement(_:)``），单个补充项就不会吞掉整行宽度。
+    static let maximumSupplementSlotWidth: CGFloat = 200
+    /// 补充槽允许为面板带来的宽度增量上限（两个满宽补充槽 + 一个间距）。
+    ///
+    /// 超过的部分整项丢弃，绝不继续撑宽面板（2026-10-20 L2 追加契约）。
+    static var maximumSupplementGrowth: CGFloat {
+        2 * maximumSupplementSlotWidth + horizontalSpacing
+    }
 
     var snapshot: FrameSnapshot? {
         didSet { needsDisplay = true }
@@ -537,6 +772,21 @@ final class CandidateListView: NSView {
     }
     var preferences = CandidateLayoutPreferences() {
         didSet { needsDisplay = true }
+    }
+    /// 光标所在屏幕可用宽度上限（logical point）；由面板
+    /// ``CandidatePanelController/prepareScreenConstraint(availableWidth:)`` 注入。
+    ///
+    /// 只在本次几何内把 ``preferences`` 的横排宽度钳入屏幕范围，绝不改写用户配置。
+    var screenWidthLimit: CGFloat? {
+        didSet { if oldValue != screenWidthLimit { needsDisplay = true } }
+    }
+    /// 参与布局 / 测量 / 绘制的**有效**配置（用户配置在屏幕宽度内钳制后的值）。
+    ///
+    /// 屏幕过窄（< ``CandidateScreenConstraint/minimumUsableWidth``）时回退用户配置；
+    /// 这种情况由面板 fail-closed 处理（不展示），不在此产生越界几何。
+    var effectivePreferences: CandidateLayoutPreferences {
+        guard let screenWidthLimit, screenWidthLimit.isFinite, screenWidthLimit > 0 else { return preferences }
+        return preferences.constrained(toAvailableWidth: Double(screenWidthLimit)) ?? preferences
     }
     var expanded = false {
         didSet { needsDisplay = true }
@@ -561,12 +811,30 @@ final class CandidateListView: NSView {
     var numberMetrics: StableNumberMetrics? {
         didSet { needsDisplay = true }
     }
-    /// 当前联想（Association）显示；非 nil 时 `draw` 在候选区上方预留独立区域。
-    /// `nil` 时整个联想区折叠（行高 0），不影响 hit rect、不影响现有 cell layout。
-    /// **不**走 `setAssociation`/invalidate + 走 `panel.setAssociation(_:)`，避免闭包回环。
-    var association: AssociationDisplay? {
-        didSet { needsDisplay = true }
+    /// 当前 L2 只读补充候选（2026-10-20 L2 追加契约）。
+    ///
+    /// 非空且收起横排时，`layout` 把它们追加在首行 L1 cell 右侧，并让**面板宽度随
+    /// 补充槽扩展**（首行 L1 满行时补充项仍然可见）；它们不进入 `cells`，因此没有
+    /// 编号、hit rect、AX 可选项或 payload。
+    /// **不**走 property observer 回调面板，只由 `panel.setL2Supplements(_:)` 写入。
+    var supplements: [L2SupplementCandidate] = [] {
+        didSet {
+            if let l2Highlight, !supplements.indices.contains(l2Highlight) { self.l2Highlight = nil }
+            needsDisplay = true
+        }
     }
+    /// 当前高亮的 L2 补充槽下标（`supplements` 下标）；`nil` 表示高亮在 L1。
+    ///
+    /// 只影响补充槽的选中胶囊与 AX 选中态，绝不改动 L1 `cells` / 编号 / payload。
+    var l2Highlight: Int? {
+        didSet { if oldValue != l2Highlight { needsDisplay = true } }
+    }
+    /// 面板宽度的外部上限（通常为光标所在屏幕的 `visibleFrame.width`）。
+    ///
+    /// 补充候选只能在 `measuredSize()` / `currentLayout()` 的同一上限内扩展面板宽度，
+    /// 因此 `NSPanel` 的 frame 不会因为 L2 文本越长越宽而越出屏幕。`nil` 表示只受
+    /// ``maximumSupplementGrowth`` 约束（纯测试场景）。
+    var maximumPanelWidth: CGFloat?
     /// 反向引用面板（Task 8）：AX element 重建与可见集合派生需要面板本身。
     weak var panel: CandidatePanelController?
 
@@ -587,6 +855,23 @@ final class CandidateListView: NSView {
         reservesCorrectionLeading && visibleSnapshot?.isCorrection(absoluteIndex: absolute) == true
     }
 
+    /// promoted（AI 推荐）星标：只读投影快照的元数据，与 correction 注册表完全分离。
+    ///
+    /// 不改变候选文本、编号、学习输入或长度语义；也不把 stableID 放进 correction 集合。
+    func showsPromotionStar(for absolute: UInt32) -> Bool {
+        guard let visibleSnapshot, let snapshot,
+              visibleSnapshot.generation == snapshot.generation else { return false }
+        return visibleSnapshot.isAIPromoted(absoluteIndex: absolute)
+    }
+
+    /// promoted 星标绘制区（单元格右缘），与正文分离；无星标时为 `nil`。
+    func promotionStarRect(for cell: CandidateCell) -> CGRect? {
+        guard showsPromotionStar(for: cell.absoluteIndex) else { return nil }
+        let side = CorrectionAccent.sideLength(for: theme.candidateFont.pointSize)
+        guard side > 0 else { return nil }
+        return CGRect(x: cell.frame.maxX - side, y: cell.frame.midY - side / 2, width: side, height: side)
+    }
+
     func correctionGeometry(for cell: CandidateCell, column: NumberColumn? = nil) -> CorrectionAccent.Geometry {
         let width = column?.width ?? snapshot.map { resolveNumberColumn(for: $0).width } ?? 0
         return CorrectionAccent.geometry(cell: cell.frame, numberColumn: CGFloat(width),
@@ -598,16 +883,14 @@ final class CandidateListView: NSView {
     // MARK: 尺寸
 
     /// 面板期望尺寸。
+    ///
+    /// 宽度不越过屏幕可用宽度：消息 / 预编辑行超长时只裁展示宽度（文本本身不改），
+    /// 面板 frame 永远留在 ``screenWidthLimit`` 内。
     func measuredSize() -> NSSize {
         let insets = theme.contentInsets
         let messageWidth = message?.isEmpty == false ? textWidth(message ?? "", font: theme.candidateFont) : 0
         let preeditWidth = preeditText.isEmpty ? 0 : textWidth(preeditText, font: theme.candidateFont)
-        let associationWidth = association.map { display in
-            let prefix = "联想: "
-            let hint = "  (Tab 接受)"
-            return textWidth(prefix + display.text + hint, font: theme.candidateFont)
-        } ?? 0
-        var width = max(messageWidth, preeditWidth, associationWidth) + insets.left + insets.right
+        var width = max(messageWidth, preeditWidth) + insets.left + insets.right
 
         let height: CGFloat
         if let layout = currentLayout() {
@@ -615,6 +898,9 @@ final class CandidateListView: NSView {
             height = layout.size.height
         } else {
             height = contentTop + insets.bottom
+        }
+        if let screenWidthLimit, screenWidthLimit.isFinite, screenWidthLimit > 0 {
+            width = min(width, screenWidthLimit)
         }
 
         let minimumHeight = insets.top + theme.rowHeight + insets.bottom
@@ -630,7 +916,11 @@ final class CandidateListView: NSView {
     }
 
     /// 以**一次**解析出的编号列生成布局；测量与绘制共用同一 ``NumberColumn``。
+    ///
+    /// 全部几何（含视口匹配、补充槽上限与 chevron 位置）都使用 ``effectivePreferences``：
+    /// 用户配置只在屏幕可用宽度内生效，绘制宽度与导航测量宽度因此必然一致。
     func layout(for snapshot: FrameSnapshot, column: NumberColumn) -> CandidatePanelLayout {
+        let preferences = effectivePreferences
         let insets = theme.contentInsets
         let metrics = CandidateLayoutMetrics(
             baseLine: Double(theme.rowHeight),
@@ -653,16 +943,208 @@ final class CandidateListView: NSView {
                 origin: CGPoint(x: insets.left, y: contentTop)
             )
         }
+        // L2 补充候选：只追加到收起横排首行右侧并按需扩展面板宽度，L1 cell 原样保留。
+        let layout = appendingSupplements(to: baseLayout, insets: insets)
         // 展开网格自带 AX 收起帧与分隔/底栏几何（2026-10-13），不得用收起态 chevron 覆盖。
-        guard baseLayout.footer == nil, preferences.orientation == .horizontal, !baseLayout.cells.isEmpty,
-              baseLayout.size.width > Self.controlWidth else { return baseLayout }
-        // chevron 固定在顶行（收起态即整行高），不随展开行数增长。
-        let controlHeight = min(baseLayout.size.height, contentTop + theme.rowHeight + insets.bottom)
-        let frame = CGRect(x: baseLayout.size.width - Self.controlWidth, y: 0,
-                           width: Self.controlWidth, height: controlHeight)
-        return CandidatePanelLayout(orientation: baseLayout.orientation, expanded: baseLayout.expanded,
-            highlight: baseLayout.highlight, size: baseLayout.size, cells: baseLayout.cells,
-            controlFrame: frame)
+        let resolved: CandidatePanelLayout
+        if layout.footer == nil, preferences.orientation == .horizontal, !layout.cells.isEmpty,
+           layout.size.width > Self.controlWidth {
+            // chevron 固定在顶行（收起态即整行高），左缘贴当前面板右缘——
+            // 补充候选扩展宽度后 chevron / controlFrame 随之右移，始终不与其重叠。
+            let controlHeight = min(layout.size.height, contentTop + theme.rowHeight + insets.bottom)
+            let frame = CGRect(x: layout.size.width - Self.controlWidth, y: 0,
+                               width: Self.controlWidth, height: controlHeight)
+            resolved = CandidatePanelLayout(orientation: layout.orientation, expanded: layout.expanded,
+                highlight: layout.highlight, size: layout.size, cells: layout.cells,
+                controlFrame: frame, dividers: layout.dividers, footer: layout.footer,
+                supplementCells: layout.supplementCells, supplementHighlight: layout.supplementHighlight)
+        } else {
+            resolved = layout
+        }
+        // 竖排 / 展开网格的宽度来自文本长度：屏幕窄于用户配置时只裁右缘。
+        guard let screenWidthLimit, screenWidthLimit.isFinite, screenWidthLimit > 0 else { return resolved }
+        return resolved.clampedToMaximumWidth(Double(screenWidthLimit))
+    }
+
+    /// 当前实际绘制首行候选的显示绝对下标（首行去重口径，与 ``CandidatePanelLayout/firstRowCount`` 一致）。
+    ///
+    /// 只读布局：不改变编号 / 选择域 / 测量。
+    var firstRowAbsoluteIndices: [UInt32] {
+        guard let layout = currentLayout(), let topRow = layout.cells.map(\.row).min() else { return [] }
+        return layout.cells.filter { $0.row == topRow }.map(\.absoluteIndex)
+    }
+
+    // MARK: L2 补充候选（可选的独立 token 槽）
+
+    /// 星标 + 间距占用的前导宽度（测量与绘制共用同一口径）。
+    func supplementLeadingWidth() -> CGFloat {
+        CorrectionAccent.sideLength(for: theme.candidateFont.pointSize) + Self.supplementStarSpacing
+    }
+
+    /// 单个补充候选的绘制宽度：星标 + 间距 + 文本。
+    func supplementWidth(_ text: String) -> CGFloat {
+        supplementLeadingWidth() + textWidth(text, font: theme.candidateFont)
+    }
+
+    /// 单个补充候选的最小可绘宽度：星标 + 间距 + 一个全角字宽。
+    /// 剩余宽度不足时**整项不画**（宁可空，也不画半颗星 / 只剩省略号）。
+    func supplementMinimumWidth() -> CGFloat {
+        supplementLeadingWidth() + theme.candidateFont.pointSize
+    }
+
+    /// 把补充候选追加到首行 L1 cell 右侧（收起横排），或在 L1 内容下方另起一行
+    /// （竖排 / 展开态），并按补充槽宽度**扩展面板**。
+    ///
+    /// 契约（2026-10-20 L2 追加 / 可选）：
+    /// - L1 的 `cells` / 编号 / hit rect / 视口约束**完全不变**：补充项只写入
+    ///   `supplementCells`，绝不替换、位移或挤出任何 L1 cell；
+    /// - 收起横排：从首行 L1 右缘之后开始，面板宽度 = `max(L1 宽度, 末个补充槽右缘
+    ///   + insets.right + controlWidth)`，首行被 L1 占满时补充候选仍然可见，
+    ///   chevron / `controlFrame` 始终贴新右缘；
+    /// - 竖排 / 展开：在现有内容的下一行追加补充行并增加面板高度；展开态底栏
+    ///   （footer）几何保持原位，补充行画在其下方；
+    /// - 单个槽不超过 ``maximumSupplementSlotWidth``，超宽文本在槽内尾部截断；
+    /// - 总增量受 ``maximumSupplementGrowth`` 与 ``maximumPanelWidth``（屏幕可用宽度）
+    ///   约束：放不下 ``supplementMinimumWidth()`` 的槽整项丢弃（宁可空，也不画半颗星
+    ///   / 只剩省略号），面板 frame 永不越界。
+    private func appendingSupplements(to base: CandidatePanelLayout,
+                                      insets: NSEdgeInsets) -> CandidatePanelLayout {
+        guard !supplements.isEmpty else { return base }
+        let horizontalCollapsed = preferences.orientation == .horizontal && !expanded && base.footer == nil
+        if horizontalCollapsed, let first = base.cells.first {
+            return appendingSupplementsToFirstRow(to: base, anchor: first, insets: insets)
+        }
+        return appendingSupplementRow(to: base, insets: insets)
+    }
+
+    /// 收起横排：追加到首行右侧，只加宽不收窄。
+    private func appendingSupplementsToFirstRow(to base: CandidatePanelLayout,
+                                                anchor: CandidateCell,
+                                                insets: NSEdgeInsets) -> CandidatePanelLayout {
+        let rowCells = base.cells.filter { $0.row == anchor.row }
+        guard let rightEdge = rowCells.map(\.frame.maxX).max() else { return base }
+        // 扩展后内容右缘 = 面板右缘 - insets.right - chevron 控制区。
+        // 屏幕硬约束下右缘同样不得越过屏幕宽度：放不下时剩余项另起 AI 行。
+        let contentLimit = supplementContentRightEdge(l1Width: base.size.width) - insets.right - Self.controlWidth
+        let minimum = supplementMinimumWidth()
+        var x = rightEdge + Self.horizontalSpacing
+        var cells: [CandidateSupplementCell] = []
+        cells.reserveCapacity(supplements.count)
+        for (offset, item) in supplements.enumerated() {
+            let available = contentLimit - x
+            guard available >= minimum else { break }
+            let ideal = min(supplementWidth(item.text), Self.maximumSupplementSlotWidth)
+            let width = min(ideal, available)
+            guard width > 0 else { break }
+            cells.append(CandidateSupplementCell(
+                index: offset,
+                text: item.text,
+                frame: CGRect(x: x, y: anchor.frame.minY, width: width, height: anchor.frame.height)
+            ))
+            x += width + Self.horizontalSpacing
+        }
+        // L1 宽度是下界：补充候选只会让面板变宽，绝不缩窄 L1 布局。
+        let lastMaxX = cells.map(\.frame.maxX).max() ?? rightEdge
+        let width = max(base.size.width, lastMaxX + insets.right + Self.controlWidth)
+        let firstRow = CandidatePanelLayout(
+            orientation: base.orientation,
+            expanded: base.expanded,
+            highlight: base.highlight,
+            size: CGSize(width: width, height: base.size.height),
+            cells: base.cells,
+            controlFrame: base.controlFrame,
+            dividers: base.dividers,
+            footer: base.footer,
+            supplementCells: cells,
+            supplementHighlight: l2Highlight
+        )
+        // 屏幕硬约束下首行已满：剩余补充候选另起一行 AI 专属行（L1 cell 不动、不重编号）。
+        guard screenWidthLimit != nil, cells.count < supplements.count else { return firstRow }
+        let remaining = supplements.enumerated().dropFirst(cells.count).map { (index: $0.offset, text: $0.element.text) }
+        guard !remaining.isEmpty else { return firstRow }
+        let row = appendingSupplementRow(to: firstRow, insets: insets, items: remaining)
+        guard !row.supplementCells.isEmpty else { return firstRow }
+        return CandidatePanelLayout(
+            orientation: row.orientation,
+            expanded: row.expanded,
+            highlight: row.highlight,
+            size: row.size,
+            cells: row.cells,
+            controlFrame: row.controlFrame,
+            dividers: row.dividers,
+            footer: row.footer,
+            supplementCells: firstRow.supplementCells + row.supplementCells,
+            supplementHighlight: row.supplementHighlight
+        )
+    }
+
+    /// 竖排 / 展开：在现有内容下方追加一条独立补充行，并增加面板高度。
+    ///
+    /// L1 cells、底栏与分隔线几何完全不变；补充行从内容左下角起排，允许面板加宽
+    /// （不移动任何 L1 cell）。放不下最小宽度的槽整项丢弃。
+    /// - Parameter items: 要排进本行的补充项（`index` 为该投影内的原序号，用于保持
+    ///   绘制顺序）；`nil` 表示全部补充项。
+    private func appendingSupplementRow(to base: CandidatePanelLayout,
+                                        insets: NSEdgeInsets,
+                                        items: [(index: Int, text: String)]? = nil) -> CandidatePanelLayout {
+        let rowHeight = base.cells.map(\.frame.height).max() ?? theme.rowHeight
+        let gap = theme.itemSpacing
+        // 展开态底栏贴原内容底缘：补充行画在底栏之下；竖排直接在内容底缘之下。
+        let rowTop = base.size.height + gap
+        let contentRight = supplementContentRightEdge(l1Width: base.size.width) - insets.right
+        let minimum = supplementMinimumWidth()
+        var x = insets.left
+        var cells: [CandidateSupplementCell] = []
+        let pending = items ?? supplements.enumerated().map { (index: $0.offset, text: $0.element.text) }
+        cells.reserveCapacity(pending.count)
+        for item in pending {
+            let available = max(contentRight - x, 0)
+            guard available >= minimum else { break }
+            let ideal = min(supplementWidth(item.text), Self.maximumSupplementSlotWidth)
+            let width = min(ideal, available)
+            guard width > 0 else { break }
+            cells.append(CandidateSupplementCell(
+                index: item.index,
+                text: item.text,
+                frame: CGRect(x: x, y: rowTop, width: width, height: rowHeight)
+            ))
+            x += width + Self.horizontalSpacing
+        }
+        guard !cells.isEmpty, let lastMaxX = cells.map(\.frame.maxX).max() else { return base }
+        let width = max(base.size.width, lastMaxX + insets.right)
+        let height = max(base.size.height, rowTop + rowHeight + insets.bottom)
+        return CandidatePanelLayout(
+            orientation: base.orientation,
+            expanded: base.expanded,
+            highlight: base.highlight,
+            size: CGSize(width: width, height: height),
+            cells: base.cells,
+            controlFrame: base.controlFrame,
+            dividers: base.dividers,
+            footer: base.footer,
+            supplementCells: cells,
+            supplementHighlight: l2Highlight
+        )
+    }
+
+    /// 补充候选实际可用的右缘：补充增长上限与屏幕硬约束取较小值。
+    private func supplementContentRightEdge(l1Width: CGFloat) -> CGFloat {
+        let cap = supplementWidthCap(l1Width: l1Width)
+        guard let screenWidthLimit, screenWidthLimit.isFinite, screenWidthLimit > 0 else { return cap }
+        return min(cap, screenWidthLimit)
+    }
+
+    /// 补充候选允许把面板撑到的最大宽度。
+    ///
+    /// `l1Width + maximumSupplementGrowth` 是绝对上限；``maximumPanelWidth``
+    /// （屏幕可用宽度）存在时取两者较小值，并保证不低于 L1 自身宽度——不能靠
+    /// 缩窄面板来容纳补充项。
+    private func supplementWidthCap(l1Width: CGFloat) -> CGFloat {
+        var cap = l1Width + Self.maximumSupplementGrowth
+        if let maximumPanelWidth, maximumPanelWidth.isFinite, maximumPanelWidth > 0 {
+            cap = min(cap, maximumPanelWidth)
+        }
+        return max(cap, l1Width)
     }
 
     /// 一次解析出的编号列：`width` 是测量 cellWidth 与绘制正文扣减共用的唯一 W；
@@ -768,16 +1250,6 @@ final class CandidateListView: NSView {
             y += Self.pinyinLineHeight
         }
 
-        // 联想区（spec §6.4 / plan Task 4 第 1 条）。
-        // 候选区上方独立区域；不与候选 cell 共用 hit rect、不在数字编号槽位上、不绘制
-        // 云朵图标、不绘制复杂控件；只一行「联想: <text>  (Tab 接受)」。
-        if let display = association {
-            let text = "联想: \(display.text)  (Tab 接受)"
-            let textY = y + (Self.associationHeight - theme.candidateFont.ascender + theme.candidateFont.descender) / 2
-            drawText(text, at: NSPoint(x: insets.left, y: textY),
-                     color: theme.annotationColor, font: theme.candidateFont)
-            y += Self.associationHeight
-        }
 
         guard let snapshot, !snapshot.candidates.isEmpty else { return }
         let column = resolveNumberColumn(for: snapshot)
@@ -807,8 +1279,21 @@ final class CandidateListView: NSView {
             if showsCorrectionAccent(for: cell.absoluteIndex), let rect = geometry.symbolRect {
                 CorrectionAccent.draw(in: rect, isSelected: selected, selectedForeground: theme.selectedTextColor)
             }
-            drawTruncated(text(for: cell.absoluteIndex), in: geometry.textRect,
+            let star = promotionStarRect(for: cell)
+            if let star {
+                CorrectionAccent.draw(in: star, isSelected: selected, selectedForeground: theme.selectedTextColor)
+            }
+            // 星标只占右侧留白：正文宽度相应缩短，绝不把标记写进候选文本。
+            var textRect = geometry.textRect
+            if let star {
+                textRect.size.width = max(star.minX - textRect.minX - CorrectionAccent.textLeading, 0)
+            }
+            drawTruncated(text(for: cell.absoluteIndex), in: textRect,
                           color: selected ? theme.selectedTextColor : theme.textColor)
+        }
+        // L2 补充候选：星标 + 文本；可选时支持独立高亮胶囊（不占 L1 编号 / payload）。
+        for supplement in layout.supplementCells {
+            drawSupplement(supplement, selected: supplement.index == layout.supplementHighlight)
         }
         // 收起态：竖分隔 + chevron；展开态没有可见收起控件（N4 观测），control 帧只服务 AX。
         if !grid, let controlFrame = layout.controlFrame {
@@ -860,6 +1345,8 @@ final class CandidateListView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     private var pressedCandidate: CandidateSelectionPayload?
+    /// L2 按下时捕获的 payload；mouse-up 必须仍是同一槽、同一身份才提交。
+    private var pressedSupplement: CandidateSelectionPayload?
 
     override func mouseDown(with event: NSEvent) {
         beginPointerSelection(at: convert(event.locationInWindow, from: nil))
@@ -872,10 +1359,13 @@ final class CandidateListView: NSView {
     /// 按下只捕获当帧 identity；替换后相同位置的 mouse-up 不能选择新词。
     func beginPointerSelection(at point: CGPoint) {
         pressedCandidate = nil
+        pressedSupplement = nil
         guard let layout = currentLayout() else { return }
         switch layout.hit(at: point) {
         case let .candidate(cell):
             pressedCandidate = visibleSnapshot?.payload(forAbsolute: cell.absoluteIndex)
+        case let .supplement(index):
+            pressedSupplement = panel?.l2SelectionPayload(at: index)
         case .toggle:
             handleClick(at: point)
         case .footer, .none:
@@ -885,13 +1375,22 @@ final class CandidateListView: NSView {
 
     @discardableResult
     func endPointerSelection(at point: CGPoint) -> Bool {
-        defer { pressedCandidate = nil }
-        guard let payload = pressedCandidate, let visible = visibleSnapshot, visible.accepts(payload),
-              let layout = currentLayout(), case let .candidate(cell) = layout.hit(at: point),
-              visible.payload(forAbsolute: cell.absoluteIndex) == payload else { return false }
-        if let panel { return panel.dispatchSelection(payload) }
-        onSelect?(payload)
-        return true
+        defer { pressedCandidate = nil; pressedSupplement = nil }
+        guard let layout = currentLayout() else { return false }
+        switch layout.hit(at: point) {
+        case let .candidate(cell):
+            guard let payload = pressedCandidate, let visible = visibleSnapshot, visible.accepts(payload),
+                  visible.payload(forAbsolute: cell.absoluteIndex) == payload else { return false }
+            if let panel { return panel.dispatchSelection(payload) }
+            onSelect?(payload)
+            return true
+        case let .supplement(index):
+            guard let payload = pressedSupplement, let panel,
+                  panel.l2SelectionPayload(at: index) == payload else { return false }
+            return panel.dispatchSelection(payload)
+        case .toggle, .footer, .none:
+            return false
+        }
     }
 
     /// 完整点击的兼容测试入口：候选 → onSelect；chevron → toggle；其它忽略。
@@ -903,6 +1402,11 @@ final class CandidateListView: NSView {
             if let visible = visibleSnapshot,
                let payload = visible.payload(forAbsolute: cell.absoluteIndex) {
                 if let panel { _ = panel.dispatchSelection(payload) } else { onSelect?(payload) }
+            }
+        case let .supplement(index):
+            // L2 槽：payload 只由面板按「当前布局 + 当前帧 + 完整身份」派生。
+            if let panel, let payload = panel.l2SelectionPayload(at: index) {
+                _ = panel.dispatchSelection(payload)
             }
         case .toggle:
             // toggle 永不发布候选；有控制器时经同一 token 闸门，与 AX press 共用。
@@ -926,17 +1430,14 @@ final class CandidateListView: NSView {
 
     private static let pinyinLineHeight: CGFloat = 22
 
-    /// 单元格区域左上角的 y（消息 / 预编辑 / 联想区之下）。
+    /// 单元格区域左上角的 y（消息 / 预编辑之下）。
     ///
-    /// 加入联想区后**整体下移** `associationHeight`，但候选行之间的相对几何、cell
-    /// hit rect 全部保留——本函数只挪 layout 起点，cell frame 仍由
-    /// ``CandidatePanelLayoutEngine/layout`` 决定。
+    /// L2 补充候选不占用独立行：它们与 L1 首行共用同一行基线，只是追加在右侧。
     var contentTop: CGFloat {
         let insets = theme.contentInsets
         var top = insets.top
         if message?.isEmpty == false { top += theme.rowHeight }
         if !preeditText.isEmpty { top += Self.pinyinLineHeight }
-        if association != nil { top += Self.associationHeight }
         return top
     }
 
@@ -963,9 +1464,43 @@ final class CandidateListView: NSView {
         [.font: theme.numberFont, .foregroundColor: color, .kern: 0, .ligature: 0]
     }
 
+    /// 预编辑 / 消息行绘制：宽度钳入面板（= 屏幕）宽度，超出部分尾部省略。
+    ///
+    /// 只裁**展示**，`FrameSnapshot` 的 raw 文本与提交流完全不变。
     private func drawText(_ text: String, at point: NSPoint, color: NSColor, font: NSFont) {
-        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
-        (text as NSString).draw(at: point, withAttributes: attributes)
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: font, .foregroundColor: color, .paragraphStyle: style,
+        ]
+        let height = ceil(font.ascender - font.descender)
+        let width = max(bounds.width - point.x - theme.contentInsets.right, 0)
+        (text as NSString).draw(in: NSRect(x: point.x, y: point.y, width: width, height: height),
+                               withAttributes: attributes)
+    }
+
+    /// 绘制一个 L2 补充候选：原生 vector 星标（不依赖 SF Symbols）+ 尾部截断文本。
+    private func drawSupplement(_ supplement: CandidateSupplementCell, selected: Bool) {
+        if selected {
+            let pill = Self.pillRect(for: supplement.frame, pillHeight: theme.pillHeight)
+            theme.selectionFill.setFill()
+            NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2).fill()
+        }
+        let foreground = selected ? theme.selectedTextColor : theme.textColor
+        let side = CorrectionAccent.sideLength(for: theme.candidateFont.pointSize)
+        if side > 0 {
+            let star = CGRect(x: supplement.frame.minX, y: supplement.frame.midY - side / 2,
+                              width: side, height: side)
+            (selected ? theme.selectedTextColor : theme.annotationColor).setFill()
+            CorrectionAccent.starPath(center: CGPoint(x: star.midX, y: star.midY), side: side).fill()
+        }
+        let leading = supplementLeadingWidth()
+        let textHeight = ceil(theme.candidateFont.ascender - theme.candidateFont.descender)
+        let rect = CGRect(x: supplement.frame.minX + leading,
+                          y: supplement.frame.midY - textHeight / 2 - Self.textBaselineLift,
+                          width: max(supplement.frame.width - leading, 0),
+                          height: textHeight)
+        drawTruncated(supplement.text, in: rect, color: foreground)
     }
 
     /// 在给定矩形内尾部截断绘制（§4：超宽候选保留绝对下标与命中区域）。
@@ -1003,15 +1538,41 @@ final class CandidateListView: NSView {
             if let footer = layout.footer {
                 elements.append(contentsOf: footerAccessibilityElements(footer))
             }
+            elements.append(contentsOf: supplementAccessibilityElements(for: layout))
             return elements
         }
         guard let snapshot, let layout = currentLayout() else { return [] }
-        return layout.cells.map { cell in
+        let cells: [NSAccessibilityElement] = layout.cells.map { cell in
             let element = NSAccessibilityElement()
             element.setAccessibilityRole(.staticText)
             element.setAccessibilityLabel(accessibilityLabel(for: cell.absoluteIndex, layout: layout))
             element.setAccessibilitySelected(cell.absoluteIndex == snapshot.highlight)
             element.setAccessibilityFrame(screenRect(for: cell.frame))
+            element.setAccessibilityParent(self)
+            return element
+        }
+        return cells + supplementAccessibilityElements(for: layout)
+    }
+
+    /// L2 补充候选的 AX 元素：有完整身份时为可 press button（与鼠标共用
+    /// ``CandidatePanelController/dispatchSelection(_:)``）；旧 fixture 缺 stamp 时
+    /// 退化为只读 `staticText`。与绘制同源于 `layout.supplementCells`（没画就不出现）。
+    private func supplementAccessibilityElements(for layout: CandidatePanelLayout) -> [NSAccessibilityElement] {
+        layout.supplementCells.map { supplement in
+            let selected = supplement.index == layout.supplementHighlight
+            if let panel, let payload = panel.l2SelectionPayload(at: supplement.index) {
+                let element = CandidateSupplementAccessibilityElement(panel: panel, payload: payload)
+                element.setAccessibilityLabel("补充候选 \(supplement.text)")
+                element.setAccessibilitySelected(selected)
+                element.setAccessibilityFrame(screenRect(for: supplement.frame))
+                return element
+            }
+            let element = NSAccessibilityElement()
+            element.setAccessibilityRole(.staticText)
+            element.setAccessibilityLabel("补充候选 \(supplement.text)")
+            element.setAccessibilityHelp("L2 补充候选缺少完整身份，只读，不可提交")
+            element.setAccessibilitySelected(selected)
+            element.setAccessibilityFrame(screenRect(for: supplement.frame))
             element.setAccessibilityParent(self)
             return element
         }
@@ -1021,7 +1582,9 @@ final class CandidateListView: NSView {
     private func accessibilityLabel(for absolute: UInt32, layout: CandidatePanelLayout) -> String {
         let text = text(for: absolute)
         let label = layout.numberLabel(forAbsolute: absolute).map { "\($0) \(text)" } ?? text
-        return showsCorrectionAccent(for: absolute) ? "\(label) AI 纠错候选" : label
+        if showsCorrectionAccent(for: absolute) { return "\(label) AI 纠错候选" }
+        if showsPromotionStar(for: absolute) { return "\(label) AI 推荐候选" }
+        return label
     }
 
     func screenRect(for rect: CGRect) -> CGRect {
@@ -1060,6 +1623,28 @@ final class CandidateAccessibilityElement: NSAccessibilityElement {
     /// AX press：VoiceOver / 自动化测试触发；与 `mouseDown` 共用同一条 `onSelect` 通道。
     override func accessibilityPerformPress() -> Bool {
         // AppKit 的 AX override 为 nonisolated；非主线程请求不能同步进入 UI。
+        guard Thread.isMainThread else { return false }
+        return MainActor.assumeIsolated { [press] in press() }
+    }
+}
+
+/// L2 补充候选 AX 按钮：press 与 mouse-up 共用同一条 ``CandidatePanelController/dispatchSelection(_:)``，
+/// payload 在创建时已由面板按 L2 身份（tokenID + generation + stamp）派生。
+@MainActor
+final class CandidateSupplementAccessibilityElement: NSAccessibilityElement {
+    private nonisolated let press: @MainActor @Sendable () -> Bool
+
+    init(panel: CandidatePanelController, payload: CandidateSelectionPayload) {
+        self.press = { [weak panel] in
+            panel?.dispatchSelection(payload) ?? false
+        }
+        super.init()
+        self.setAccessibilityRole(.button)
+        self.setAccessibilityLabel("补充候选")
+        self.setAccessibilityParent(panel.listView)
+    }
+
+    override func accessibilityPerformPress() -> Bool {
         guard Thread.isMainThread else { return false }
         return MainActor.assumeIsolated { [press] in press() }
     }

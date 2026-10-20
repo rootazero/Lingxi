@@ -201,6 +201,70 @@
  */
 #define LX_STAGE_MAINTAIN 8
 
+#define CONTRACT_MAGIC 827480140
+
+#define L3_CONFIG_EVENT 72
+
+#define L3_TIMER_EVENT 73
+
+#define L3_DELIVERY_EVENT 74
+
+#define L3_OBSERVE_EVENT 70
+
+#define L3_INVALIDATE_EVENT 71
+
+/**
+ * FFI L2 wire schema. Distinct from TrackBC (`SCHEMA=1`) and V2 (`V2_SCHEMA=2`).
+ */
+#define L2_SCHEMA 3
+
+/**
+ * L2 effect kind — emitted by `SchedulerEffect::L2Request`.
+ */
+#define L2_REQUEST_KIND 27
+
+/**
+ * L2 dispatch event kind — accepted by `process_impl` to drive `AiRuntime::dispatch_l2`.
+ */
+#define L2_DISPATCH_KIND 27
+
+/**
+ * L2 result kind — accepted by `deliver_impl` to drive `AiRuntime::deliver_l2`.
+ */
+#define L2_RESULT_KIND 5
+
+/**
+ * Privacy discriminator. Matches `ai::L2Privacy` (Local=0, Cloud=1).
+ */
+#define PRIVACY_LOCAL 0
+
+#define PRIVACY_CLOUD 1
+
+/**
+ * Hard cap on L2 wire bytes. Doubles the in-memory 8 KiB budget to absorb length prefixes.
+ */
+#define L2_OWNED_WIRE_BYTES (16 * 1024)
+
+/**
+ * Hard cap on `u32(len)` field for any single string/array inside the L2 envelope.
+ */
+#define L2_LEN_FIELD_CAP L2_OWNED_WIRE_BYTES
+
+/**
+ * Section tag for the appended structured decision. Frozen: it is the only
+ * section the reader accepts in the trailing position today; a different value
+ * is a wire error (never silently ignored).
+ */
+#define L2_DECISION_SECTION 1
+
+#define L2_OVERLAY_KIND 28
+
+#define L2_WAKE_KIND 29
+
+#define L2_TIMER_KIND 28
+
+#define L2_TIMER_BYTES 24
+
 /**
  * `lx_host_create` / 各入口的统一返回码。
  *
@@ -284,99 +348,6 @@ typedef struct LxBytes {
      */
     uint32_t _pad;
 } LxBytes;
-
-/**
- * 宿主创建配置。
- *
- * 版本化读取（2026-10-18 修订）：解码器先只读偏移 0 的 `size`，再按声明 `size` 分支：
- * - `size == 48`（v1）：要求 `version == `[`LX_ABI_VERSION`]，结构在偏移 48 结束，
- *   `jianpin_enabled` 默认 1（旧宿主语义：简拼开）。
- * - `size == 56`（v2，当前）：要求 `version == `[`LX_HOST_CONFIG_VERSION`]，读取偏移 48 的
- *   `jianpin_enabled`。
- *
- * 其余 `size`、或 `size` / `version` 组合不匹配返回 `INVALID_ARGUMENT`；解码只按声明 `size`
- * 读取，绝不读边界外内存。`dict_path` / `learn_dir` 为绝对路径、UTF-8、非 NUL 的 [`LxBytes`]；
- * `learn_dir` 为空（`len == 0`）表示不启用 learner。Track A 不含 Provider / AI 字段。
- *
- * size = 56，align = 8。
- */
-typedef struct LxHostConfig {
-    /**
-     * 偏移 0：`sizeof(LxHostConfig)`（56）。
-     */
-    uint32_t size;
-    /**
-     * 偏移 4：[`LX_HOST_CONFIG_VERSION`]（v2）；v1 为 [`LX_ABI_VERSION`]。
-     */
-    uint32_t version;
-    /**
-     * 偏移 8：词典绝对路径。
-     */
-    struct LxBytes dict_path;
-    /**
-     * 偏移 24：学习目录绝对路径；空表示无 learner。
-     */
-    struct LxBytes learn_dir;
-    /**
-     * 偏移 40：分页大小，默认 9，有效范围 1..=64。
-     */
-    uint32_t page_size;
-    /**
-     * 偏移 44：scheme，`0 = quanpin`、`1 = xiaohe`。
-     */
-    uint32_t scheme;
-    /**
-     * 偏移 48：简拼开关，`0 = 关`、`1 = 开`（仅 v2）。v1 不读取该字段，按 1 处理。
-     */
-    uint32_t jianpin_enabled;
-} LxHostConfig;
-
-/**
- * 单次输入事件。
- *
- * `size` 必须等于 `sizeof(LxEvent)`；`version` 必须等于 [`LX_ABI_VERSION`]；
- * `flags` Track A 未用，必须为 0。三项校验不匹配返回 `INVALID_ARGUMENT`；
- * 未知 `kind`、或 kind 相关 payload 非法返回 `INVALID_EVENT`。校验实现见后续任务。
- *
- * `arg0` / `arg1` 按 `kind` 解释；Track A **未使用的字段必须为 0**，非零 reserved
- * payload 返回 `INVALID_EVENT`：
- * - `CHAR`：`arg0` 为可打印 ASCII 码点（`0x20..=0x7e`），`arg1 == 0`。
- * - `BACKSPACE` / `SPACE` / `ENTER` / `ESCAPE` / `RESET`：`arg0 == 0 && arg1 == 0`。
- * - `SELECT`：`arg0` 为绝对候选下标（`<= u32::MAX`），`arg1 == 0`。
- * - `MOVE_SELECTION` / `MOVE_PAGE`：`arg1` 为有符号增量（二补码，`i16` 范围），`arg0 == 0`。
- *
- * size = 40，align = 8。
- */
-typedef struct LxEvent {
-    /**
-     * 偏移 0：`sizeof(LxEvent)`。
-     */
-    uint32_t size;
-    /**
-     * 偏移 4：`LX_ABI_VERSION`。
-     */
-    uint32_t version;
-    /**
-     * 偏移 8：`LX_EV_*` tag。
-     */
-    uint32_t kind;
-    /**
-     * 偏移 12：标志位，Track A 必须为 0。
-     */
-    uint32_t flags;
-    /**
-     * 偏移 16：宿主注入的单调时间。
-     */
-    uint64_t now_ms;
-    /**
-     * 偏移 24：kind 相关（`CHAR`：字符；`SELECT`：绝对下标）。
-     */
-    uint64_t arg0;
-    /**
-     * 偏移 32：kind 相关（`MOVE_SELECTION` / `MOVE_PAGE`：有符号增量）。
-     */
-    uint64_t arg1;
-} LxEvent;
 
 /**
  * 帧内的 preedit 项。
@@ -508,6 +479,100 @@ typedef struct LxFrame {
      */
     struct LxBytes error_detail;
 } LxFrame;
+
+/**
+ * 宿主创建配置。
+ *
+ * 版本化读取（2026-10-18 修订）：解码器先只读偏移 0 的 `size`，再按声明 `size` 分支：
+ * - `size == 48`（v1）：要求 `version == `[`LX_ABI_VERSION`]，结构在偏移 48 结束，
+ *   `jianpin_enabled` 默认 1（旧宿主语义：简拼开）。
+ * - `size == 56`（v2，当前）：要求 `version == `[`LX_HOST_CONFIG_VERSION`]，读取偏移 48 的
+ *   `jianpin_enabled`。
+ *
+ * 其余 `size`、或 `size` / `version` 组合不匹配返回 `INVALID_ARGUMENT`；解码只按声明 `size`
+ * 读取，绝不读边界外内存。`dict_path` / `learn_dir` 为绝对路径、UTF-8、非 NUL 的 [`LxBytes`]；
+ * `learn_dir` 为空（`len == 0`）表示不启用 learner。Track A 不含 Provider / AI 字段。
+ *
+ * size = 56，align = 8。
+ */
+typedef struct LxHostConfig {
+    /**
+     * 偏移 0：`sizeof(LxHostConfig)`（56）。
+     */
+    uint32_t size;
+    /**
+     * 偏移 4：[`LX_HOST_CONFIG_VERSION`]（v2）；v1 为 [`LX_ABI_VERSION`]。
+     */
+    uint32_t version;
+    /**
+     * 偏移 8：词典绝对路径。
+     */
+    struct LxBytes dict_path;
+    /**
+     * 偏移 24：学习目录绝对路径；空表示无 learner。
+     */
+    struct LxBytes learn_dir;
+    /**
+     * 偏移 40：分页大小，默认 9，有效范围 1..=64。
+     */
+    uint32_t page_size;
+    /**
+     * 偏移 44：scheme，`0 = quanpin`、`1 = xiaohe`、`2 = ziranma`、`3 = microsoft`、
+     * `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`；其余值非法。
+     */
+    uint32_t scheme;
+    /**
+     * 偏移 48：简拼开关，`0 = 关`、`1 = 开`（仅 v2）。v1 不读取该字段，按 1 处理。
+     */
+    uint32_t jianpin_enabled;
+} LxHostConfig;
+
+/**
+ * 单次输入事件。
+ *
+ * `size` 必须等于 `sizeof(LxEvent)`；`version` 必须等于 [`LX_ABI_VERSION`]；
+ * `flags` Track A 未用，必须为 0。三项校验不匹配返回 `INVALID_ARGUMENT`；
+ * 未知 `kind`、或 kind 相关 payload 非法返回 `INVALID_EVENT`。校验实现见后续任务。
+ *
+ * `arg0` / `arg1` 按 `kind` 解释；Track A **未使用的字段必须为 0**，非零 reserved
+ * payload 返回 `INVALID_EVENT`：
+ * - `CHAR`：`arg0` 为可打印 ASCII 码点（`0x20..=0x7e`），`arg1 == 0`。
+ * - `BACKSPACE` / `SPACE` / `ENTER` / `ESCAPE` / `RESET`：`arg0 == 0 && arg1 == 0`。
+ * - `SELECT`：`arg0` 为绝对候选下标（`<= u32::MAX`），`arg1 == 0`。
+ * - `MOVE_SELECTION` / `MOVE_PAGE`：`arg1` 为有符号增量（二补码，`i16` 范围），`arg0 == 0`。
+ *
+ * size = 40，align = 8。
+ */
+typedef struct LxEvent {
+    /**
+     * 偏移 0：`sizeof(LxEvent)`。
+     */
+    uint32_t size;
+    /**
+     * 偏移 4：`LX_ABI_VERSION`。
+     */
+    uint32_t version;
+    /**
+     * 偏移 8：`LX_EV_*` tag。
+     */
+    uint32_t kind;
+    /**
+     * 偏移 12：标志位，Track A 必须为 0。
+     */
+    uint32_t flags;
+    /**
+     * 偏移 16：宿主注入的单调时间。
+     */
+    uint64_t now_ms;
+    /**
+     * 偏移 24：kind 相关（`CHAR`：字符；`SELECT`：绝对下标）。
+     */
+    uint64_t arg0;
+    /**
+     * 偏移 32：kind 相关（`MOVE_SELECTION` / `MOVE_PAGE`：有符号增量）。
+     */
+    uint64_t arg1;
+} LxEvent;
 
 /**
  * 候选切片查询请求（`lx_host_query_slice` 的只读输入）。
@@ -643,6 +708,122 @@ extern "C" {
 #endif // __cplusplus
 
 /**
+ * `lx_host_select_l2_candidate`：选择一枚已发布 L2 token 并上屏（普通候选提交，
+ * 不要求 L3 原子替换回执，不伪造 receipt）。
+ *
+ * 失败语义：`expected_generation` 不是当前 generation、或 L2 与 mixed_v2/已安装
+ * 展示排序互斥、或 overlay 不持有该 token（未知/过期/已消费）→ `STALE_RESULT`，
+ * 不提交、不学习、不改变任何状态。成功时 `*out_frame` 指向 host 借用的正常帧，
+ * 其 `commit` 即实际上屏字节，有效期与既有帧借用规范一致。
+ * # Safety
+ * `host` 由 `lx_host_create` 返回且未销毁；`out` 指向可写 `*const LxFrame`。
+ */
+LxStatus lx_host_select_l2_candidate(struct lx_host *host,
+                                     uint64_t token_id,
+                                     uint64_t expected_generation,
+                                     const struct LxFrame **out);
+
+/**
+ * `lx_host_promoted_l2`：读取当前 generation 的 promoted 视图。
+ *
+ * 失败闭合语义：promotion 只在本地策略放行时才存在（见 `ai::l2_promotion`）。
+ * `*out_token_id == 0` 表示没有 L2 token（promotion 移动的是**既有 L1 候选**）；
+ * `*out_l1_index == u32::MAX` 表示目标不是既有 L1 候选（而是 L2 追加词，
+ * 由 `out_token_id` 经既有 token/选择流程上屏）。`expected_generation` 陈旧 →
+ * `STALE_RESULT` 且两个出参都写成 `0`/`u32::MAX`。
+ * # Safety
+ * `host` 由 `lx_host_create` 返回且未销毁；两个出参指向可写的 `u64`/`u32`。
+ */
+LxStatus lx_host_promoted_l2(struct lx_host *host,
+                             uint64_t expected_generation,
+                             uint64_t *out_token_id,
+                             uint32_t *out_l1_index);
+
+/**
+ * `lx_host_set_first_row_count`：上报 UI 首行候选条数（纯展示度量）。
+ *
+ * 语义（冻结）：`expected_generation` 不匹配 → `STALE_RESULT`；`first_row_count==0`
+ * 或超过当前 L1 可见候选总数 → `INVALID_ARGUMENT`。成功时只在**本 generation**
+ * 记录该值：不改 generation、不重排/不修改候选、不清组合与上屏状态。若已有用
+ * 旧度量算出的 L2 overlay/token/decision，会被安全丢弃（不取消尚未返回的 L2 请求）。
+ * 未上报时内部保守退化为 `page_size` 并视为未校验。
+ * # Safety
+ * `host` 由 `lx_host_create` 返回且未销毁。
+ */
+LxStatus lx_host_set_first_row_count(struct lx_host *host,
+                                     uint64_t expected_generation,
+                                     uint32_t first_row_count);
+
+/**
+ * `lx_host_display_pinyin`：取当前 generation 的展示拼音（remaining keys 的标准
+ * 拼音，UTF-8、无空格）。owned 借用缓冲，`LxPreedit` 与所有既有结构体布局不变。
+ *
+ * `expected_generation` 陈旧 → `STALE_RESULT` 且不返回旧文本；空串返回 `len=0`、
+ * `ptr=null` 的 `Ok`。`out->ptr` 有效期与既有借用规范一致（下一次同 host 调用前）。
+ * # Safety
+ * `host` 由 `lx_host_create` 返回且未销毁；`out` 指向可写 `LxBytes`。
+ */
+LxStatus lx_host_display_pinyin(struct lx_host *host,
+                                uint64_t expected_generation,
+                                struct LxBytes *out);
+
+/**
+ * 读取 L2 promotion readiness：写一段**冻结** wire 到 `*out`（kind = 29）。
+ *
+ * 只有 `rejection == 0` 的 pending 才能被 `lx_host_apply_l2_promotion` 应用；
+ * `rejection` 是 `ai::PromotionRejection::code()`，`risk_dimension` 是
+ * `ai::RiskDimension::code()`（0 = 无）。`display_revision` / `stable_id` 是**即将
+ * 生效**（pending）或**已安装**的标识，直接回传给 apply / select。
+ *
+ * 只读：不改候选、不改 generation、不授予执行权。失败时 `*out` 保持空。
+ * # Safety
+ * `host` 由 `lx_host_create` 返回且未销毁；`out` 指向可写 `LxBytes`。
+ */
+LxStatus lx_host_l2_promotion_readiness(struct lx_host *host,
+                                        uint64_t expected_generation,
+                                        struct LxBytes *out);
+
+/**
+ * 应用一个已授予的 promotion：安装统一投影表并发布投影后的帧。
+ *
+ * 每输入**最多一次**；apply 不推进 input generation，因此同一 generation 的旧
+ * payload 由 `display_revision` + `stable_id` 拒绝。任何校验失败 → `STALE_RESULT`
+ * 且零副作用（不安装、不消费、不发布）。
+ * # Safety
+ * `host` 由 `lx_host_create` 返回且未销毁；`out_frame` 指向可写 `*const LxFrame`。
+ */
+LxStatus lx_host_apply_l2_promotion(struct lx_host *host,
+                                    uint64_t expected_generation,
+                                    uint64_t display_revision,
+                                    uint64_t stable_id,
+                                    const struct LxFrame **out_frame);
+
+/**
+ * 读取已安装投影的 owned snapshot（冻结 wire，kind = 30）：完整槽位映射 +
+ * `display_revision` + 完整原 L2 stamp 身份。只读，不授予执行权。
+ * # Safety
+ * `host` 由 `lx_host_create` 返回且未销毁；`out` 指向可写 `LxBytes`。
+ */
+LxStatus lx_host_l2_promotion_snapshot(struct lx_host *host,
+                                       uint64_t expected_generation,
+                                       struct LxBytes *out);
+
+/**
+ * 按 `(display_revision, stable_id)` 选择投影槽位并上屏。
+ *
+ * 与 `lx_host_select_l2_candidate` 的区别：这里选择的是**统一投影表**里的槽位，
+ * 首槽可能是 L1 既有候选（正常 Select，学习层照常）或已注册的 L2 token（一次性
+ * 提交、不学习）。只读 snapshot 不授予执行权：所有校验在本次调用内重跑。
+ * # Safety
+ * `host` 由 `lx_host_create` 返回且未销毁；`out_frame` 指向可写 `*const LxFrame`。
+ */
+LxStatus lx_host_select_l2_promotion_target(struct lx_host *host,
+                                            uint64_t expected_generation,
+                                            uint64_t display_revision,
+                                            uint64_t stable_id,
+                                            const struct LxFrame **out_frame);
+
+/**
  * 建立宿主。成功时写入 `*out_host`（唯一写入点）并返回 [`LxStatus::Ok`]。
  *
  * panic containment（Task 2e）：入口经 [`ffi_guard`] 包裹；受控 panic 返回
@@ -702,7 +883,9 @@ LxStatus lx_host_set_view(struct lx_host *host,
 /**
  * 切换输入方案（settings UI Task 4）。成功时把新帧写入 `FrameStore`。
  *
- * `scheme` 编码：`0 = quanpin`、`1 = xiaohe`；其余值返回 [`LxStatus::InvalidArgument`]。
+ * `scheme` 编码：`0 = quanpin`、`1 = xiaohe`、`2 = ziranma`、`3 = microsoft`、
+ * `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`；其余值返回
+ * [`LxStatus::InvalidArgument`]。
  * 失败不改写 `FrameStore`，也不改变 engine 已安装方案、候选与展示层状态；但本入口与其他
  * 入口一致，在参数校验**之前**无条件终止上一帧的 slice / AI 借用（`clear_slice_borrow` /
  * `clear_ai_borrow`），所以失败返回后之前取得的帧指针同样不再有效。
@@ -736,6 +919,49 @@ LxStatus lx_host_set_scheme(struct lx_host *host,
  */
 LxStatus lx_host_set_jianpin(struct lx_host *host,
                              uint32_t enabled);
+
+/**
+ * 只读询问「这个键当前能否进入合成」（Track A host 入口，键路由的唯一判据）。
+ *
+ * Track A 自身不排队按键：宿主在把可打印字符交给 [`lx_host_process`] **之前**先调用本
+ * 入口，只有 `*out == 1` 时才投递。典型场景是 `;`：它只在用到它的双拼方案里、且正落在
+ * 一个未配对的首键之后时才属于输入法，否则宿主必须按普通中文标点处理。
+ *
+ * 语义固定：
+ * * 返回 [`LxStatus::Ok`] 时 `*out` 为 `0` 或 `1`（`1` = 该键现在可进入合成）；
+ * * `*out` 在**任何**返回值下都先被清零，失败后不残留旧值；
+ * * `host` 或 `out` 为 null ⇒ [`LxStatus::InvalidArgument`]；
+ * * **只读**：不推进 `generation`、不改合成 / 词图 / 候选 / 展示层，也不写 `FrameStore`；
+ *   与其它入口一致，仍会无条件终止上一帧的 slice / AI 借用。
+ *
+ * # Safety
+ * `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；`out` 指向可写的 `uint8_t`
+ * （或 null）。
+ */
+LxStatus lx_host_can_accept_input_key(struct lx_host *host,
+                                      uint8_t key,
+                                      uint8_t *out);
+
+/**
+ * 清除学习统计与上下文（键盘 v2）：只清统计 / 末词 / 短期上下文，**保留用户词条**。
+ *
+ * 语义固定：
+ * * 组合进行中 ⇒ [`LxStatus::InvalidArgument`]，且不改任何状态（不是“延迟执行”）；
+ * * 成功 ⇒ 清掉最后上屏记忆、学习器的 counts / ngram 统计与 AI 的短期上下文 /
+ *   待应用状态，用户词条（words）与 L1 / 学习开关配置保持不变；
+ * * 成功时把新帧写入 `FrameStore` 并返回该帧（取帧约定与其它发帧入口一致：只在同一
+ *   handle 的下一次调用前有效）；
+ * * `*out_frame` 在**任何**返回值下都先被置为 null，失败后不残留旧指针；
+ * * learner IO 失败 ⇒ 如实返回 [`LxStatus::Internal`]（此时统计可能已在盘上生效），
+ *   内部缓存同步失效但不发布新帧，绝不把旧热度视图复活后当作成功；
+ * * `host` / `out_frame` 为 null ⇒ [`LxStatus::InvalidArgument`]。
+ *
+ * # Safety
+ * `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；`out_frame` 指向可写的
+ * `*const LxFrame`（或 null）。
+ */
+LxStatus lx_host_clear_learning_statistics(struct lx_host *host,
+                                           const struct LxFrame **out_frame);
 
 /**
  * 只读当前帧（settings UI Task 6）：把 `FrameStore` 当前帧指针写入 `*out_frame`。

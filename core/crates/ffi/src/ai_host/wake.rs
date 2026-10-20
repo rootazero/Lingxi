@@ -325,10 +325,32 @@ pub(crate) fn wake(
     if revision != cohort.candidate_revision {
         return Ok(Vec::new());
     }
-    if inner.ai.runtime.track_b_v2_config().is_some() {
-        // 新 L2 不再走 rank/correction/Continuation 的 prepared/install 通道。
-        // 快照仅在 Rust debounce 之后构造；失败保留已经显示的 L1。
-        return Ok(inner.start_cloud_l2(cohort, now_ms).unwrap_or_default());
+    // v2 Cloud 与“生产 Local”（未携带 local model identity）都走 `start_cloud_l2`：快照仍在
+    // Rust debounce 之后构造，失败保留 L1。`start_cloud_l2` 名字是历史遗留，实际按
+    // `config.mode` 选择 `L2Privacy`，Local 绝不会出网。
+    // 只有仍携带 `local_model_identity` 的 versioned 客户端保留旧 typed
+    // CandidateChanged(witness)→RankRequest/versioned correction 链；无 v2 配置时退回旧
+    // Track B/C 事件。所有这些进程内路径都只产生 LocalOnly 请求，本地 transport 不得转云。
+    match inner
+        .ai
+        .runtime
+        .track_b_v2_config()
+        .map(|config| (config.mode, config.local_model_identity.is_some()))
+    {
+        Some((ai::L2ProviderMode::Cloud, _)) | Some((ai::L2ProviderMode::Local, false)) => {
+            return Ok(inner.start_cloud_l2(cohort, now_ms).unwrap_or_default());
+        }
+        Some((ai::L2ProviderMode::Local, true)) => {
+            let change = inner.wake_change(revision)?;
+            inner.ai.record_wake(&change);
+            let witness = inner.keyboard_witness();
+            let event = ai::TrackBEventV2::CandidateChanged(ai::CandidateChangedV2 {
+                change,
+                witness: Some(witness),
+            });
+            return Ok(inner.ai.runtime.process_track_b_v2(cohort, event, now_ms));
+        }
+        None => {}
     }
     let change = inner.wake_change(revision)?;
     inner.ai.record_wake(&change);

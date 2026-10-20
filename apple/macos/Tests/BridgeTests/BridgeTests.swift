@@ -21,6 +21,7 @@ private final class FakeBackend: HostBackend {
     var persistError: Error?
     var sliceResult: Result<CandidateSliceSnapshot, Error> = .success(CandidateSliceSnapshot.fixture())
     var viewResult: Result<FrameSnapshot, Error> = .success(FrameSnapshot.fixture())
+    var selectL2Result: Result<FrameSnapshot, Error> = .success(FrameSnapshot.fixture())
     var trace: [String] = []
 
     var destroyed: Bool { lock.withLock { _destroyed } }
@@ -62,6 +63,12 @@ private final class FakeBackend: HostBackend {
 
     func setLearningEnabled(_ enabled: Bool) {
         lock.withLock { _learningEnabled = enabled }
+    }
+
+    /// L2 选词记录 token/generation 并回放配置结果；用于验证门面转发。
+    func selectL2Candidate(tokenID: UInt64, generation: UInt64) throws -> FrameSnapshot {
+        lock.withLock { trace.append("selectL2:\(tokenID):\(generation)") }
+        return try selectL2Result.get()
     }
 
     func destroy() {
@@ -109,6 +116,7 @@ extension FrameSnapshot {
         candidates: [CandidateItem] = [],
         windowStart: UInt32 = 0,
         highlight: UInt32 = 0,
+        displayPinyin: String? = nil,
         commit: String? = nil,
         persistHint: UInt32 = 0,
         error: FrameError? = nil
@@ -120,6 +128,7 @@ extension FrameSnapshot {
             candidates: candidates,
             windowStart: windowStart,
             highlight: highlight,
+            displayPinyin: displayPinyin,
             commit: commit,
             hasMore: false,
             truncated: false,
@@ -199,6 +208,63 @@ final class RustHostBridgeTests: XCTestCase {
     private func config() -> HostConfig {
         HostConfig(dictPath: "/tmp/dict", learnDir: "", pageSize: 9, scheme: HostConfig.schemeQuanpin)
     }
+}
+
+/// 门面转发 L2 选词：参数原样到达 backend，失败向上抛。
+final class RustHostBridgeL2SelectionTests: XCTestCase {
+    private let queue = DispatchQueue(label: "test.bridge.l2.queue")
+
+    func testSelectL2CandidateForwardsTokenAndGeneration() throws {
+        let backend = FakeBackend()
+        backend.selectL2Result = .success(.fixture(generation: 9, commit: "你"))
+        let bridge = RustHostBridge(config: config(), queue: queue, backend: backend)
+
+        let frame = try bridge.selectL2Candidate(tokenID: 0xDEAD_BEEF, generation: 8)
+
+        XCTAssertEqual(frame.generation, 9)
+        XCTAssertEqual(frame.commit, "你")
+        XCTAssertEqual(backend.trace, ["selectL2:3735928559:8"])
+    }
+
+    func testSelectL2CandidatePropagatesStale() {
+        let backend = FakeBackend()
+        backend.selectL2Result = .failure(
+            BridgeError.from(status: BridgeStatus.staleResult, stage: BridgeStage.frame)
+        )
+        let bridge = RustHostBridge(config: config(), queue: queue, backend: backend)
+
+        XCTAssertThrowsError(try bridge.selectL2Candidate(tokenID: 1, generation: 1)) { error in
+            XCTAssertEqual((error as? BridgeError)?.status, BridgeStatus.staleResult)
+        }
+    }
+
+    /// 未实现该入口的 backend ⇒ 默认实现 fail-closed（internalError + abi）。
+    func testDefaultSelectL2CandidateFailsClosed() {
+        let backend = DefaultL2Backend()
+        XCTAssertThrowsError(try backend.selectL2Candidate(tokenID: 1, generation: 1)) { error in
+            XCTAssertEqual((error as? BridgeError)?.status, BridgeStatus.internalError)
+            XCTAssertEqual((error as? BridgeError)?.stage, BridgeStage.abi)
+        }
+    }
+
+    private func config() -> HostConfig {
+        HostConfig(dictPath: "/tmp/dict", learnDir: "", pageSize: 9, scheme: HostConfig.schemeQuanpin)
+    }
+}
+
+/// 只实现协议必需项的最小 backend：验证 `selectL2Candidate` 的默认实现。
+private final class DefaultL2Backend: HostBackend {
+    func process(_ event: SemanticEvent) throws -> FrameSnapshot { FrameSnapshot.fixture() }
+    func persist() throws {}
+    func maintain(nowMs: UInt64) throws -> FrameSnapshot { FrameSnapshot.fixture() }
+    func querySlice(expectedGeneration: UInt64, start: UInt32, limit: UInt32) throws -> CandidateSliceSnapshot {
+        CandidateSliceSnapshot.fixture()
+    }
+    func setView(expectedGeneration: UInt64, start: UInt32, highlight: UInt32) throws -> FrameSnapshot {
+        FrameSnapshot.fixture()
+    }
+    func setLearningEnabled(_ enabled: Bool) {}
+    func destroy() {}
 }
 
 /// 纯消费闸门（boundary no-op / stale / recoverable error）。
@@ -319,6 +385,46 @@ final class FrameSnapshotContractTests: XCTestCase {
             PreeditSegment(text: "已上屏", kind: .committed)
         ])
         XCTAssertEqual(frame.panelEchoText, "ni已上屏")
+    }
+
+    /// 旧后端没有 getter ⇒ `displayPinyin == nil` ⇒ 回退到全部 preedit 段。
+    func testPanelEchoFallsBackToRawPreeditWithoutGetter() {
+        let frame = FrameSnapshot.fixture(preedit: [
+            PreeditSegment(text: "ni", kind: .raw),
+            PreeditSegment(text: "你", kind: .committed)
+        ])
+        XCTAssertNil(frame.displayPinyin)
+        XCTAssertEqual(frame.panelEchoText, "ni你")
+    }
+
+    /// 部分选词：Committed 段原文 + getter 返回的剩余键展示拼音。
+    func testPanelEchoConcatenatesCommittedWithDisplayPinyin() {
+        let frame = FrameSnapshot.fixture(
+            preedit: [
+                PreeditSegment(text: "你", kind: .committed),
+                PreeditSegment(text: "niha", kind: .raw)
+            ],
+            displayPinyin: "niha"
+        )
+        XCTAssertEqual(frame.panelEchoText, "你niha")
+        // marked text / raw preedit 仍只来自未提交段。
+        XCTAssertEqual(frame.markedText, "niha")
+        XCTAssertEqual(frame.preedit.map(\.text), ["你", "niha"])
+    }
+
+    /// getter 成功但剩余键为空 ⇒ 只显示 Committed 段（不回退到 raw）。
+    func testPanelEchoEmptyDisplayPinyinKeepsOnlyCommitted() {
+        let frame = FrameSnapshot.fixture(
+            preedit: [PreeditSegment(text: "你", kind: .committed)],
+            displayPinyin: ""
+        )
+        XCTAssertEqual(frame.panelEchoText, "你")
+    }
+
+    /// nil 与 "" 语义不同：nil 是「无 getter」，"" 是「getter 成功且已空」。
+    func testDisplayPinyinDefaultIsNil() {
+        XCTAssertNil(FrameSnapshot.fixture().displayPinyin)
+        XCTAssertEqual(FrameSnapshot.fixture(displayPinyin: "").displayPinyin, "")
     }
 }
 

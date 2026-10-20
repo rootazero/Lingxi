@@ -268,6 +268,13 @@ impl UserWords {
         self.epoch = self.epoch.wrapping_add(1);
     }
 
+    /// 学习统计被清除后调用：源表（词、读音、建词 tick）与墓碑都未变，但热度视图已失效，
+    /// 引擎缓存的用户词解析必须重读，所以推进 epoch。可见性与词 id 都不动。
+    /// （trait 本阶段不加新方法；用现有 `user_words_epoch` 语义表达失效。）
+    pub(crate) fn invalidate_for_statistics_clear(&mut self) {
+        self.bump_epoch();
+    }
+
     fn hide(&mut self, id: u32, interner: &mut Interner) {
         self.bump_epoch();
         if id & DELTA_USER_TAG != 0 {

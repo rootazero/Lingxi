@@ -1,4 +1,9 @@
 //! 表驱动的双拼方案。加一个方案只是加一张表。
+//!
+//! 所有方案共用同一套解码 / 编码实现（本文件的 `decode_pair` / `decode_single` /
+//! `encode`）：方案之间的差别**只**是数据（声母键、韵母键、零声母两键写法、额外键），
+//! 不存在按方案分支的输入逻辑。新增方案 = 加一张 [`Scheme`] 表 + 在
+//! `crate::scheme::BuiltinDoublePinyin` 登记身份。
 use crate::spec::SyllableSpec;
 use crate::syllable::{is_initial, prefix_range, syllable, syllable_id};
 
@@ -9,12 +14,29 @@ pub struct Scheme {
     pub initial_keys: &'static [(u8, &'static str)],
     /// 韵母键：一键可对应多个韵母，按优先级排列，用音节表过滤出唯一合法的。
     pub final_keys: &'static [(u8, &'static [&'static str])],
-    /// 零声母音节：两键直接对应音节。
+    /// 零声母音节：两键直接对应音节。同一音节有多种写法时，排在前面的为主写法
+    /// （`encode` 反查取第一条），其余是方案公开接受的兼容写法。
     pub zero_initial: &'static [([u8; 2], &'static str)],
+    /// 方案额外使用的非字母键：微软 / 搜狗 / 紫光的 `;`（ing）。空 = 只用 `a`–`z`。
+    /// 只用于键位合法性检查；解码本身仍是数据驱动，不按键位分支。
+    pub extra_keys: &'static [u8],
 }
 
 impl Scheme {
+    /// 该键是否属于本方案的键位空间。空白、数字、标点（`extra_keys` 里登记者除外）一律不合法。
+    pub fn is_legal_key(&self, key: u8) -> bool {
+        key.is_ascii_lowercase() || self.extra_keys.contains(&key)
+    }
+
+    /// 方案是否用到 `;`（宿主分号键接入的前置事实；本库不负责宿主键路由）。
+    pub fn uses_semicolon(&self) -> bool {
+        self.extra_keys.contains(&b';')
+    }
+
     pub fn initial_for(&self, key: u8) -> Option<&'static str> {
+        if !self.is_legal_key(key) {
+            return None;
+        }
         if let Some((_, initial)) = self.initial_keys.iter().find(|(k, _)| *k == key) {
             return Some(*initial);
         }
@@ -30,7 +52,11 @@ impl Scheme {
     }
 
     /// 两键 → 音节 id。先查零声母表，再按声母 + 韵母候选顺序取第一个合法音节。
+    /// 键位空间外的键（空白 / 数字 / 未登记的标点）不解码，不猜。
     pub fn decode_pair(&self, first: u8, second: u8) -> Option<u16> {
+        if !self.is_legal_key(first) || !self.is_legal_key(second) {
+            return None;
+        }
         if let Some((_, text)) = self
             .zero_initial
             .iter()
@@ -46,6 +72,9 @@ impl Scheme {
 
     /// 末尾单键：声母（或零声母元音）对应的音节 id 区间。
     pub fn decode_single(&self, key: u8) -> Option<SyllableSpec> {
+        if !self.is_legal_key(key) {
+            return None;
+        }
         let prefix = match key {
             b'a' | b'o' | b'e' => ascii_str(key)?,
             _ => self.initial_for(key)?,

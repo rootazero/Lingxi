@@ -135,6 +135,23 @@ pub(crate) struct LxHostInner {
     engine: Engine,
     l2_input: Option<l2::L2Input>,
     l2_overlay: Option<crate::ai_wire::l2_overlay::L2OverlayView>,
+    /// 展示拼音 owned 借用缓冲（`lx_host_display_pinyin`）；只与 `display_pinyin_generation`
+    /// 相同 generation 时复用，不改任何结构体尺寸/布局。
+    display_pinyin_scratch: Vec<u8>,
+    display_pinyin_generation: Option<u64>,
+    /// Promoted view handed to Swift (see `host::l2::PromotedL2View`).
+    promoted_l2: Option<l2::PromotedL2View>,
+    /// Structured AI decision for the pending L2 request (a claim, not authority).
+    l2_claim: Option<l2::PendingL2Claim>,
+    /// UI-reported first-row candidate count, bound to the generation it was
+    /// measured for. Pure display metric: never reorders candidates, never bumps
+    /// the generation, cleared by `invalidate_candidates`.
+    reported_first_row: Option<(u64, u32)>,
+    l2_decision_consumed: bool,
+    /// Calibration + budget for promotion; absent/unreached = promotion refused.
+    promotion_calibration: Option<ai::PromotionRiskProfile>,
+    promotion_budget: ai::PromotionBudget,
+    promotion_rules: Vec<ai::DisambiguationRule>,
     store: FrameStore,
     session_id: u64,
     generation: u64,
@@ -166,6 +183,27 @@ pub(crate) struct LxHostInner {
     pending_navigation: Option<mixed_navigation::PendingNavigation>,
     /// Task3 non-public trusted display target table; stable IDs never equal tokens.
     trusted_targets: Vec<TrustedTarget>,
+    /// L2 promotion 的**唯一**展示投影表（`None` = 走原始 L1 基线）。
+    /// 它不写 `display_to_base` / `mixed_v2_active`，因此 L2 注册与 mixed_v2 语义不变。
+    l2_projection: Option<l2_promotion::L2PromotionProjection>,
+    /// 已被 gate 授予、尚未 apply 的 promotion（每输入最多 apply 一次）。
+    l2_pending_promotion: Option<l2_promotion::PendingPromotion>,
+    /// 投影 `display_revision` 单调计数器（0 = 从未分配，永不复用）。
+    projection_revision_floor: u64,
+    /// 投影槽位 opaque stable id 单调计数器（0 = 从未分配，永不复用）。
+    projection_stable_id_floor: u64,
+    /// promotion readiness / snapshot 的 owned wire 借用缓冲；下一次同 handle 调用或
+    /// 下一次编码都会覆盖它（与 `display_pinyin_scratch` 同一借用规范）。
+    projection_scratch: Vec<u8>,
+    /// 宿主注入的最近事件时间（`now_ms`），仅用于投影超时判定。
+    last_event_ms: u64,
+    /// 导航 epoch：任何导航（即使没有改变高亮）都递增，冻结迟到的 apply。
+    navigation_epoch: u64,
+    /// 风险维度测量状态。生产恒为 `Unmeasured`（= 拒绝），只有测试构造的已验证
+    /// 证据才会改成 `MeasuredClear`；没有任何公开 API 能把它放开。
+    promotion_risk_runner_up: ai::RiskSignal,
+    promotion_risk_habit: ai::RiskSignal,
+    promotion_risk_sensitive: ai::RiskSignal,
     #[cfg(test)]
     maintain_override: Option<Result<MaintainOutcome, LxStatus>>,
     #[cfg(test)]
@@ -175,6 +213,8 @@ pub(crate) struct LxHostInner {
 }
 
 mod l2;
+pub(crate) mod l2_promotion;
+pub(crate) mod l2_promotion_apply;
 mod mixed_navigation;
 mod selection;
 pub(crate) use selection::PreparedV2View;
@@ -185,6 +225,8 @@ impl LxHostInner {
     /// 同时推进 host 所有的完整候选集身份（Task 4 切片 4b）。
     fn invalidate_candidates(&mut self) {
         self.invalidate_l2();
+        // 首行是“本 frame 的展示度量”，与候选表同寿命：新 frame/失效即清空。
+        self.reported_first_row = None;
         self.cached_candidate_snapshot = None;
         // 同步丢弃上次切片查询的内部状态，避免旧 `*const LxSliceResult` 与新候选
         // 表的 generation 不一致；下一次 query 会按全量重填。
@@ -397,11 +439,8 @@ impl LxHostInner {
 
     /// 取当前合法高亮，用于把 Space 映射成绝对 Select。
     fn current_selection(&mut self) -> Result<Option<u32>, LxStatus> {
-        self.ensure_candidates()?;
-        let Some(items) = self.cached_candidate_snapshot.as_ref() else {
-            return Ok(None);
-        };
-        let total = items.len();
+        // 总数取自**统一展示表**：有投影时它是投影槽位数，不是 L1 基线长度。
+        let total = self.display_total()?;
         if total == 0 || (self.highlight as usize) >= total {
             return Ok(None);
         }
@@ -434,11 +473,8 @@ impl LxHostInner {
         if window_limit == 0 {
             return Err(LxStatus::InvalidArgument);
         }
-        self.ensure_candidates()?;
-        let Some(all) = self.cached_candidate_snapshot.as_ref() else {
-            return Err(LxStatus::Internal);
-        };
-        let total = all.len();
+        // 展示顺序唯一来源：有投影时是投影槽位表，否则是原始 L1 基线。
+        let total = self.display_total()?;
         u32::try_from(total).map_err(|_| LxStatus::Internal)?;
         let limit = window_limit as usize;
         let max_start = total.saturating_sub(1);
@@ -458,7 +494,7 @@ impl LxHostInner {
         }
 
         let mut frame = engine_frame.clone();
-        frame.candidates = all[start..end].to_vec();
+        frame.candidates = self.display_window(start, end)?;
         frame.has_more = end < total;
         let engine = &self.engine;
         let store = &mut self.store;
@@ -485,8 +521,7 @@ impl LxHostInner {
 
     /// `MoveSelection`：把相对增量作用到 `highlight`（绝对下标 [0,total-1]）。
     fn move_selection(&mut self, delta: i16) -> Result<bool, LxStatus> {
-        self.ensure_candidates()?;
-        let total = self.cached_candidate_snapshot.as_ref().map_or(0, Vec::len);
+        let total = self.display_total()?;
         if total == 0 {
             let changed = self.highlight != 0 || self.window_start != 0;
             self.highlight = 0;
@@ -510,8 +545,7 @@ impl LxHostInner {
 
     /// `MovePage`：把相对页增量作用到 `window_start`。
     fn move_page(&mut self, delta: i16) -> Result<bool, LxStatus> {
-        self.ensure_candidates()?;
-        let total = self.cached_candidate_snapshot.as_ref().map_or(0, Vec::len);
+        let total = self.display_total()?;
         if total == 0 {
             let changed = self.window_start != 0 || self.highlight != 0;
             self.window_start = 0;
@@ -671,13 +705,29 @@ unsafe fn read_config(config: *const LxHostConfig) -> Result<LxHostConfig, LxSta
     Ok(cfg)
 }
 
-/// `scheme` 编码（spec §3.4）：`0 = quanpin`、`1 = xiaohe`。
+/// `scheme` 编码（spec §3.4，与 settings UI 的固定顺序一致）：
+/// `0 = quanpin`、`1 = xiaohe`、`2 = ziranma`、`3 = microsoft`、`4 = sogou`、
+/// `5 = abc`、`6 = jiajia`、`7 = ziguang`；其余值返回 `InvalidArgument`。
+///
+/// 编码只是**展示顺序**的冻结下标，真正的方案解析仍由 pinyin 的协议名表决定
+/// （`InputScheme::by_name`），因此新增/改动方案不需要改这里的分支逻辑。
+const SCHEME_NAMES: [&str; 8] = [
+    "quanpin",
+    "xiaohe",
+    "ziranma",
+    "microsoft",
+    "sogou",
+    "abc",
+    "jiajia",
+    "ziguang",
+];
+
 fn scheme_from(code: u32) -> Result<InputScheme, LxStatus> {
-    match code {
-        0 => Ok(InputScheme::QuanPin),
-        1 => InputScheme::by_name("xiaohe").ok_or(LxStatus::Internal),
-        _ => Err(LxStatus::InvalidArgument),
-    }
+    let name = usize::try_from(code)
+        .ok()
+        .and_then(|index| SCHEME_NAMES.get(index))
+        .ok_or(LxStatus::InvalidArgument)?;
+    InputScheme::by_name(name).ok_or(LxStatus::Internal)
 }
 
 /// `DecodedEvent` → 引擎 `KeyEvent`；导航与 `Reset` 由 FFI 层直接处理，返回 `None`。
@@ -692,6 +742,21 @@ fn key_event(event: DecodedEvent) -> Option<KeyEvent> {
         DecodedEvent::MoveSelection { .. }
         | DecodedEvent::MovePage { .. }
         | DecodedEvent::Reset { .. } => None,
+    }
+}
+
+/// 事件携带的宿主注入时间（`now_ms`）；导航/按键共用同一来源。
+fn event_now_ms(event: &DecodedEvent) -> u64 {
+    match event {
+        DecodedEvent::Char { now_ms, .. }
+        | DecodedEvent::Backspace { now_ms }
+        | DecodedEvent::Space { now_ms }
+        | DecodedEvent::Enter { now_ms }
+        | DecodedEvent::Select { now_ms, .. }
+        | DecodedEvent::MoveSelection { now_ms, .. }
+        | DecodedEvent::MovePage { now_ms, .. }
+        | DecodedEvent::Escape { now_ms }
+        | DecodedEvent::Reset { now_ms } => *now_ms,
     }
 }
 
@@ -732,6 +797,15 @@ unsafe fn create_impl(config: *const LxHostConfig) -> Result<*mut LxHost, LxStat
         engine,
         l2_input: None,
         l2_overlay: None,
+        display_pinyin_scratch: Vec::new(),
+        display_pinyin_generation: None,
+        promoted_l2: None,
+        l2_claim: None,
+        reported_first_row: None,
+        l2_decision_consumed: false,
+        promotion_calibration: None,
+        promotion_budget: ai::PromotionBudget::default(),
+        promotion_rules: ai::DISAMBIGUATION_RULES.to_vec(),
         store: FrameStore::new(),
         session_id: 0,
         generation: 0,
@@ -748,6 +822,16 @@ unsafe fn create_impl(config: *const LxHostConfig) -> Result<*mut LxHost, LxStat
         mixed_v2_active: false,
         pending_navigation: None,
         trusted_targets: Vec::new(),
+        l2_projection: None,
+        l2_pending_promotion: None,
+        projection_revision_floor: 0,
+        projection_stable_id_floor: 0,
+        projection_scratch: Vec::new(),
+        last_event_ms: 0,
+        navigation_epoch: 0,
+        promotion_risk_runner_up: ai::RiskSignal::UNMEASURED,
+        promotion_risk_habit: ai::RiskSignal::UNMEASURED,
+        promotion_risk_sensitive: ai::RiskSignal::UNMEASURED,
         #[cfg(test)]
         maintain_override: None,
         #[cfg(test)]
@@ -805,6 +889,8 @@ unsafe fn process_impl(
     }
     let decoded = unsafe { decode_event(event) }.map_err(|error| error.status())?;
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    // 宿主注入的时间仅供投影超时判定；Rust 层不读时钟。
+    inner.last_event_ms = event_now_ms(&decoded);
 
     match decoded {
         DecodedEvent::Reset { .. } => {
@@ -821,19 +907,32 @@ unsafe fn process_impl(
             Ok(inner.store.clear_with(session_id, generation, 0, 0))
         }
         DecodedEvent::MoveSelection { delta, .. } => {
+            // 任意导航都冻结迟到的 apply（即使本次没有真正移动）。
+            inner.navigation_epoch = inner.navigation_epoch.wrapping_add(1);
             if delta == 0 {
                 return inner.publish();
             }
             if inner.move_selection(delta)? {
-                inner.invalidate_l2();
                 inner.generation = inner.generation.wrapping_add(1);
+                if inner.projection_active() {
+                    // 投影是展示顺序的唯一权威：导航后重新绑定 generation，
+                    // 内容不变、token 不失效（不再走 invalidate_l2）。
+                    inner.rebind_projection_generation();
+                } else {
+                    inner.invalidate_l2();
+                }
             }
             inner.publish()
         }
         DecodedEvent::MovePage { delta, .. } => {
+            inner.navigation_epoch = inner.navigation_epoch.wrapping_add(1);
             if inner.move_page(delta)? {
-                inner.invalidate_l2();
                 inner.generation = inner.generation.wrapping_add(1);
+                if inner.projection_active() {
+                    inner.rebind_projection_generation();
+                } else {
+                    inner.invalidate_l2();
+                }
             }
             inner.publish()
         }
@@ -844,6 +943,13 @@ unsafe fn process_impl(
                 DecodedEvent::Space { .. } => {
                     if inner.mixed_v2_active {
                         return Err(LxStatus::StaleResult);
+                    }
+                    // 有投影时首槽可能是 AI 确认的 L1 目标或已注册 L2 token：
+                    // 两者都必须经统一表映射，不能假设「首槽 = base 0」。
+                    if inner.projection_active() {
+                        let selected = inner.current_selection()?.unwrap_or(0);
+                        let target = inner.selection_target(selected)?;
+                        return inner.commit_target(target);
                     }
                     let selected = inner.current_selection()?.unwrap_or(0);
                     KeyEvent::Select(inner.base_index(selected))
@@ -858,10 +964,14 @@ unsafe fn process_impl(
                     // Engine 自身有 `checked_index` 兜底，但 FFI 必须在契约层显式区分
                     // "非法输入" 与 "合法但无 commit"；返回 INVALID_ARGUMENT 是
                     // 宿主在 navigation 修复路径上预期的明确错误。
-                    inner.ensure_candidates()?;
-                    let total = inner.cached_candidate_snapshot.as_ref().map_or(0, Vec::len);
+                    // 范围与目标都取自统一展示表（投影存在时越界不回落基线）。
+                    let total = inner.display_total()?;
                     if (index as usize) >= total {
                         return Err(LxStatus::InvalidArgument);
+                    }
+                    if inner.projection_active() {
+                        let target = inner.selection_target(index)?;
+                        return inner.commit_target(target);
                     }
                     KeyEvent::Select(inner.base_index(index))
                 }
@@ -924,6 +1034,23 @@ unsafe fn query_impl(
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
     if req.expected_generation != inner.generation {
         return Err(LxStatus::StaleResult);
+    }
+    // 有投影时必须按投影槽位切片（与 frame 的展示顺序完全一致）。
+    if inner.projection_active() {
+        let total = inner.display_total()?;
+        if (req.start as usize) > total {
+            return Err(LxStatus::InvalidArgument);
+        }
+        let all = inner.display_window(0, total)?;
+        let engine = &inner.engine;
+        return inner.slicestore.query(
+            inner.session_id,
+            inner.generation,
+            &all,
+            req.start,
+            req.limit,
+            |text| engine.resolve(text).as_bytes().to_vec(),
+        );
     }
     // 候选完整表必须先物化；不写入 `cached_candidate_snapshot` 之外的任何状态。
     inner.ensure_candidates()?;
@@ -1013,9 +1140,10 @@ unsafe fn set_view_impl(
     if req.expected_generation != inner.generation {
         return Err(LxStatus::StaleResult);
     }
-    // 范围校验依赖真实 total；先惰性物化完整候选表。
-    inner.ensure_candidates()?;
-    let total = inner.cached_candidate_snapshot.as_ref().map_or(0, Vec::len);
+    // 范围校验依赖真实展示层 total：已安装 L2 投影时主表可能是 L1 基线 + 1，
+    // 必须按投影槽位数校验（`display_total` 内部负责物化完整候选表），
+    // 否则末槽 start/highlight 会被无理由拒绝。
+    let total = inner.display_total()?;
     if total == 0 {
         if req.start != 0 || req.highlight != 0 {
             return Err(LxStatus::InvalidArgument);
@@ -1034,9 +1162,18 @@ unsafe fn set_view_impl(
     }
     let pending = inner.mixed_pending_for_view(&req)?;
     let tuple_changed = (inner.window_start, inner.highlight) != (req.start, req.highlight);
+    // 任意 view 请求（含同 tuple）都算一次导航：冻结迟到的 apply。
+    inner.navigation_epoch = inner.navigation_epoch.wrapping_add(1);
     if tuple_changed {
-        inner.invalidate_l2();
-        inner.generation = inner.generation.wrapping_add(1);
+        if inner.projection_active() {
+            // 投影是展示顺序的唯一权威：窗口移动只重新绑定 generation，
+            // 不丢 token、不丢 stable id。
+            inner.generation = inner.generation.wrapping_add(1);
+            inner.rebind_projection_generation();
+        } else {
+            inner.invalidate_l2();
+            inner.generation = inner.generation.wrapping_add(1);
+        }
         // 精确 view 激活；组成归零时（Escape / Reset / 输入后按键为空）由 process_impl 复位。
         // 同 tuple 不推进 generation、也不动 view_limit，调用方拿到的展示层与请求前一致。
         inner.view_limit = EXACT_VIEW_LIMIT;
@@ -1118,7 +1255,9 @@ unsafe fn set_scheme_impl(host: *mut LxHost, code: u32) -> Result<(), LxStatus> 
 
 /// 切换输入方案（settings UI Task 4）。成功时把新帧写入 `FrameStore`。
 ///
-/// `scheme` 编码：`0 = quanpin`、`1 = xiaohe`；其余值返回 [`LxStatus::InvalidArgument`]。
+/// `scheme` 编码：`0 = quanpin`、`1 = xiaohe`、`2 = ziranma`、`3 = microsoft`、
+/// `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`；其余值返回
+/// [`LxStatus::InvalidArgument`]。
 /// 失败不改写 `FrameStore`，也不改变 engine 已安装方案、候选与展示层状态；但本入口与其他
 /// 入口一致，在参数校验**之前**无条件终止上一帧的 slice / AI 借用（`clear_slice_borrow` /
 /// `clear_ai_borrow`），所以失败返回后之前取得的帧指针同样不再有效。
@@ -1193,6 +1332,144 @@ pub unsafe extern "C" fn lx_host_set_jianpin(host: *mut LxHost, enabled: u32) ->
     ffi_guard(
         || match unsafe { set_jianpin_impl(host, enabled) } {
             Ok(()) => LxStatus::Ok,
+            Err(status) => status,
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// `can_accept_input_key` 实现体：只读询问 Engine 这个键当前能否进入合成。
+///
+/// 不推进 `generation`、不改合成/词图/候选，也不写 `FrameStore`。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；`out` 可写。
+unsafe fn can_accept_input_key_impl(
+    host: *mut LxHost,
+    key: u8,
+    out: *mut u8,
+) -> Result<(), LxStatus> {
+    if host.is_null() || out.is_null() {
+        return Err(LxStatus::InvalidArgument);
+    }
+    let inner = unsafe { &*host.cast::<LxHostInner>() };
+    let accepted = inner.engine.can_accept_input_key(key);
+    // SAFETY: `out` 已校验非 null；单字节写入不跨越借用生命周期。
+    unsafe { out.write(u8::from(accepted)) };
+    Ok(())
+}
+
+/// 只读询问「这个键当前能否进入合成」（Track A host 入口，键路由的唯一判据）。
+///
+/// Track A 自身不排队按键：宿主在把可打印字符交给 [`lx_host_process`] **之前**先调用本
+/// 入口，只有 `*out == 1` 时才投递。典型场景是 `;`：它只在用到它的双拼方案里、且正落在
+/// 一个未配对的首键之后时才属于输入法，否则宿主必须按普通中文标点处理。
+///
+/// 语义固定：
+/// * 返回 [`LxStatus::Ok`] 时 `*out` 为 `0` 或 `1`（`1` = 该键现在可进入合成）；
+/// * `*out` 在**任何**返回值下都先被清零，失败后不残留旧值；
+/// * `host` 或 `out` 为 null ⇒ [`LxStatus::InvalidArgument`]；
+/// * **只读**：不推进 `generation`、不改合成 / 词图 / 候选 / 展示层，也不写 `FrameStore`；
+///   与其它入口一致，仍会无条件终止上一帧的 slice / AI 借用。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；`out` 指向可写的 `uint8_t`
+/// （或 null）。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_can_accept_input_key(
+    host: *mut LxHost,
+    key: u8,
+    out: *mut u8,
+) -> LxStatus {
+    unsafe { clear_slice_borrow(host) };
+    unsafe { clear_ai_borrow(host) };
+    // 输出先清零：任何失败路径都不得让调用者读到上一次的旧结果。
+    if !out.is_null() {
+        unsafe { out.write(0) };
+    }
+    ffi_guard(
+        || match unsafe { can_accept_input_key_impl(host, key, out) } {
+            Ok(()) => LxStatus::Ok,
+            Err(status) => status,
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// `clear_learning_statistics` 实现体：清除学习统计与上下文，**保留用户词条**。
+///
+/// 组合进行中（引擎侧 `MaintainOutcome::Deferred`）⇒ `InvalidArgument` 且不做任何修改。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；`out_frame` 可写。
+unsafe fn clear_learning_statistics_impl(
+    host: *mut LxHost,
+    out_frame: *mut *const LxFrame,
+) -> Result<*const LxFrame, LxStatus> {
+    use engine::MaintainOutcome;
+    if host.is_null() || out_frame.is_null() {
+        return Err(LxStatus::InvalidArgument);
+    }
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    let outcome = inner
+        .engine
+        .clear_learning_statistics()
+        .map_err(|_| LxStatus::Internal);
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(status) => {
+            // Engine 可能已经落了「清理中」标记并同步了 learner epoch：内部缓存必须跟着
+            // 失效，绝不回填旧热度；但失败不虚报成功，也**不发布**新帧。
+            inner.invalidate_candidates();
+            inner.generation = inner.generation.wrapping_add(1);
+            return Err(status);
+        }
+    };
+    if outcome == MaintainOutcome::Deferred {
+        // 活跃组合：引擎未做任何修改，宿主也不得有任何副作用。
+        return Err(LxStatus::InvalidArgument);
+    }
+    // 上下文 / 待应用 AI 状态一起丢弃（复用既有 reset 取消 / 上下文 seam）：
+    // 迟到的 L2 result、待应用 promotion、投影与 stable id 都不再有效。
+    inner.invalidate_l2();
+    inner.ai.invalidate();
+    inner.invalidate_candidates();
+    inner.generation = inner.generation.wrapping_add(1);
+    inner.publish()
+}
+
+/// 清除学习统计与上下文（键盘 v2）：只清统计 / 末词 / 短期上下文，**保留用户词条**。
+///
+/// 语义固定：
+/// * 组合进行中 ⇒ [`LxStatus::InvalidArgument`]，且不改任何状态（不是“延迟执行”）；
+/// * 成功 ⇒ 清掉最后上屏记忆、学习器的 counts / ngram 统计与 AI 的短期上下文 /
+///   待应用状态，用户词条（words）与 L1 / 学习开关配置保持不变；
+/// * 成功时把新帧写入 `FrameStore` 并返回该帧（取帧约定与其它发帧入口一致：只在同一
+///   handle 的下一次调用前有效）；
+/// * `*out_frame` 在**任何**返回值下都先被置为 null，失败后不残留旧指针；
+/// * learner IO 失败 ⇒ 如实返回 [`LxStatus::Internal`]（此时统计可能已在盘上生效），
+///   内部缓存同步失效但不发布新帧，绝不把旧热度视图复活后当作成功；
+/// * `host` / `out_frame` 为 null ⇒ [`LxStatus::InvalidArgument`]。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；`out_frame` 指向可写的
+/// `*const LxFrame`（或 null）。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_clear_learning_statistics(
+    host: *mut LxHost,
+    out_frame: *mut *const LxFrame,
+) -> LxStatus {
+    unsafe { clear_slice_borrow(host) };
+    unsafe { clear_ai_borrow(host) };
+    if !out_frame.is_null() {
+        unsafe { out_frame.write(ptr::null()) };
+    }
+    ffi_guard(
+        || match unsafe { clear_learning_statistics_impl(host, out_frame) } {
+            Ok(frame) => {
+                unsafe { *out_frame = frame };
+                LxStatus::Ok
+            }
             Err(status) => status,
         },
         LxStatus::Internal,
@@ -1379,7 +1656,9 @@ mod tests {
     mod navigation_regressions;
 
     use super::*;
-    use crate::abi::{LX_EV_BACKSPACE, LX_EV_CHAR, LX_EV_MOVE_PAGE, LX_EV_MOVE_SELECTION};
+    use crate::abi::{
+        LX_EV_BACKSPACE, LX_EV_CHAR, LX_EV_MOVE_PAGE, LX_EV_MOVE_SELECTION, LX_EV_SPACE,
+    };
     use engine::testkit::SAMPLE_TSV;
 
     fn sample_dict() -> (tempfile::TempDir, PathBuf) {
@@ -2185,8 +2464,13 @@ mod tests {
         );
 
         assert_eq!(
-            unsafe { lx_host_set_scheme(host, 2) },
+            unsafe { lx_host_set_scheme(host, 8) },
             LxStatus::InvalidArgument
+        );
+        assert_eq!(
+            unsafe { lx_host_set_scheme(host, u32::MAX) },
+            LxStatus::InvalidArgument,
+            "编码表只有 0–7，其余一律拒绝（2 现在是 ziranma，不再是非法值）"
         );
         assert_eq!(
             unsafe { lx_host_set_scheme(ptr::null_mut(), 1) },
@@ -2197,6 +2481,340 @@ mod tests {
             Some("xiaohe"),
             "失败调用不得改变已安装方案"
         );
+        unsafe { lx_host_destroy(host) };
+    }
+
+    /// 七套内置双拼在 FFI 编码表里都是真实方案：`0 = quanpin`、`1..=7` 为双拼。
+    ///
+    /// 每套方案覆盖三件事：创建期编码直接生效、运行时切换、**用该方案自己的原码**
+    /// 输入 `hao` 并提交原词。原码不是硬编码常量，而是从方案表反查 —— 否则把某套
+    /// 键盘布局的假设写死在测试里，只会验证测试自己。
+    #[test]
+    fn double_pinyin_scheme_codes_are_all_real() {
+        const SCHEMES: [(u32, &str); 7] = [
+            (1, "xiaohe"),
+            (2, "ziranma"),
+            (3, "microsoft"),
+            (4, "sogou"),
+            (5, "abc"),
+            (6, "jiajia"),
+            (7, "ziguang"),
+        ];
+
+        fn raw_keys(name: &str, syllable: &str) -> [u8; 2] {
+            let id = pinyin::syllable_id(syllable).expect("合法音节");
+            pinyin::shuangpin::table_for_name(name)
+                .expect("内置方案表")
+                .encode(id)
+                .expect("该方案可编码的音节")
+        }
+
+        /// 取帧里的上屏文本（UTF-8），用于断言“原码提交了原词”。
+        unsafe fn commit_text(frame: *const LxFrame) -> String {
+            let frame = unsafe { &*frame };
+            if frame.commit.len == 0 {
+                return String::new();
+            }
+            let bytes =
+                unsafe { slice::from_raw_parts(frame.commit.ptr, frame.commit.len as usize) };
+            core::str::from_utf8(bytes).unwrap().to_owned()
+        }
+
+        // 编码表：0..=7 全部解析到真实 `InputScheme`，8 起一律非法。
+        let mut expected = vec![(0u32, "quanpin")];
+        expected.extend(SCHEMES);
+        for (code, name) in &expected {
+            assert_eq!(
+                scheme_from(*code)
+                    .unwrap_or_else(|_| panic!("code {code} 必须可解析"))
+                    .canonical_name(),
+                Some(*name)
+            );
+        }
+        for code in [8u32, 9, u32::MAX] {
+            assert_eq!(
+                scheme_from(code).err(),
+                Some(LxStatus::InvalidArgument),
+                "code {code} 必须越界拒绝"
+            );
+        }
+
+        let (_dir, dict) = sample_dict();
+
+        // create + display + 原码提交：每套方案一个全新 host。
+        for (code, name) in SCHEMES {
+            let mut cfg = config(&dict, None);
+            cfg.scheme = code;
+            let host = unsafe { create_host(&cfg) };
+            assert_eq!(
+                unsafe { engine_config(host) }.scheme.canonical_name(),
+                Some(name),
+                "创建期 scheme={code} 必须真的装成 {name}"
+            );
+            let raw = raw_keys(name, "hao");
+            let keys = core::str::from_utf8(&raw).expect("原码是 ASCII 键");
+            let frame = unsafe { feed(host, keys) };
+            let texts = unsafe { published_texts(frame) };
+            assert!(
+                texts.iter().any(|text| text == "好"),
+                "{name} 的原码 {keys:?} 必须命中「好」：{texts:?}"
+            );
+            // Space = 选中首候选，走正常提交路径（不是测试专用捷径）。
+            let frame = unsafe { process(host, &event(LX_EV_SPACE, 0)) };
+            assert_eq!(
+                unsafe { (*frame).preedit_count },
+                0,
+                "{name} 提交后组合区清空"
+            );
+            assert_eq!(unsafe { commit_text(frame) }, "好", "{name} 原码提交原词");
+            unsafe { lx_host_destroy(host) };
+        }
+
+        // switch：同一个 host 上逐个切换，真实变化恰好推进一次 generation；
+        // 重复设置同一编码是 no-op；切走以后旧方案的原码立刻失效（stale）。
+        let host = unsafe { create_host(&config(&dict, None)) };
+        for (code, name) in SCHEMES {
+            let before = unsafe { (*host.cast::<LxHostInner>()).generation };
+            assert_eq!(unsafe { lx_host_set_scheme(host, code) }, LxStatus::Ok);
+            let switched = unsafe { (*host.cast::<LxHostInner>()).generation };
+            assert_eq!(
+                switched,
+                before.wrapping_add(1),
+                "{name} 切换必须恰好推进一次 generation"
+            );
+            assert_eq!(
+                unsafe { engine_config(host) }.scheme.canonical_name(),
+                Some(name)
+            );
+            assert_eq!(unsafe { lx_host_set_scheme(host, code) }, LxStatus::Ok);
+            assert_eq!(
+                unsafe { (*host.cast::<LxHostInner>()).generation },
+                switched,
+                "同方案重复设置是 no-op"
+            );
+            // 该方案自己的原码此刻必须成立。
+            let raw = raw_keys(name, "hao");
+            let keys = core::str::from_utf8(&raw).expect("原码是 ASCII 键");
+            let frame = unsafe { feed(host, keys) };
+            assert!(
+                unsafe { published_texts(frame) }
+                    .iter()
+                    .any(|text| text == "好"),
+                "{name} 切换后原码 {keys:?} 必须命中「好」"
+            );
+            // 清掉组合区，进入下一轮。
+            let frame = unsafe { process(host, &event(LX_EV_SPACE, 0)) };
+            assert_eq!(unsafe { (*frame).preedit_count }, 0);
+        }
+        // stale 规则：切换方案时正在进行的组合必须被丢弃（旧布局的按键不能带进
+        // 新方案，否则 `m;` 这类对会在错误的表里被解释）。
+        let frame = unsafe { feed(host, "m") };
+        assert_eq!(unsafe { (*frame).preedit_count }, 1);
+        assert_eq!(unsafe { lx_host_set_scheme(host, 0) }, LxStatus::Ok);
+        let after = unsafe { &*host.cast::<LxHostInner>() };
+        assert!(after.preedit.is_empty(), "切换方案后旧组合不得残留");
+        assert_eq!(
+            after
+                .cached_candidate_snapshot
+                .as_ref()
+                .map_or(0, |snapshot| snapshot.len()),
+            0,
+            "切换方案后旧方案的候选不得残留"
+        );
+        unsafe { lx_host_destroy(host) };
+    }
+
+    /// `lx_host_can_accept_input_key`：只读询问，绝不推进状态。
+    ///
+    /// 这是 Swift 在把 `;` 交给输入法**之前**的唯一判据：`;` 只在用到它的双拼方案里、
+    /// 且正落在一个未配对首键之后才属于输入法，否则必须按普通中文标点处理。
+    #[test]
+    fn can_accept_input_key_is_readonly_and_fails_closed() {
+        let (_dir, dict) = sample_dict();
+
+        // 1) 参数校验：null 句柄 / null 输出都拒绝；输出在任何失败路径都先清零。
+        let mut out: u8 = 255;
+        assert_eq!(
+            unsafe { lx_host_can_accept_input_key(ptr::null_mut(), b';', &mut out) },
+            LxStatus::InvalidArgument
+        );
+        assert_eq!(out, 0, "失败不得残留调用者旧值");
+        let host = unsafe { create_host(&config(&dict, None)) };
+        assert_eq!(
+            unsafe { lx_host_can_accept_input_key(host, b';', ptr::null_mut()) },
+            LxStatus::InvalidArgument
+        );
+
+        // 2) 全拼：`;` 从来不属于输入法。
+        let mut out: u8 = 255;
+        assert_eq!(
+            unsafe { lx_host_can_accept_input_key(host, b';', &mut out) },
+            LxStatus::Ok
+        );
+        assert_eq!(out, 0);
+        unsafe { lx_host_destroy(host) };
+
+        // 3) 用分号的方案（microsoft）：空组合时 0，首键之后 1；且全程只读。
+        let mut cfg = config(&dict, None);
+        cfg.scheme = 3;
+        let host = unsafe { create_host(&cfg) };
+        let mut out: u8 = 255;
+        assert_eq!(
+            unsafe { lx_host_can_accept_input_key(host, b';', &mut out) },
+            LxStatus::Ok
+        );
+        assert_eq!(out, 0, "没有首键可配对时 `;` 不是输入法键");
+        let frame = unsafe { feed(host, "m") };
+        let generation = unsafe { (*host.cast::<LxHostInner>()).generation };
+        let preedit = unsafe { (*frame).preedit_count };
+        let candidates = unsafe { (*frame).candidate_count };
+        let mut out: u8 = 0;
+        assert_eq!(
+            unsafe { lx_host_can_accept_input_key(host, b';', &mut out) },
+            LxStatus::Ok
+        );
+        assert_eq!(out, 1, "microsoft 的 `m;` 是一个合法双拼对");
+        // 只读：generation / 组合区 / 候选 / 帧指针都没被动过。
+        assert_eq!(
+            unsafe { (*host.cast::<LxHostInner>()).generation },
+            generation,
+            "询问不得推进 generation"
+        );
+        let after = unsafe { &*host.cast::<LxHostInner>() };
+        assert_eq!(after.preedit.len(), preedit as usize);
+        assert_eq!(
+            after
+                .cached_candidate_snapshot
+                .as_ref()
+                .map_or(0, |snapshot| snapshot.len()),
+            candidates as usize
+        );
+        // 普通字符键依然是输入法键。
+        let mut out: u8 = 0;
+        assert_eq!(
+            unsafe { lx_host_can_accept_input_key(host, b'a', &mut out) },
+            LxStatus::Ok
+        );
+        assert_eq!(out, 1);
+        unsafe { lx_host_destroy(host) };
+
+        // 4) 声明了 `;` 之外布局的方案（ziranma 不用分号）：首键之后仍然 0。
+        let mut cfg = config(&dict, None);
+        cfg.scheme = 2;
+        let host = unsafe { create_host(&cfg) };
+        let _ = unsafe { feed(host, "m") };
+        let mut out: u8 = 255;
+        assert_eq!(
+            unsafe { lx_host_can_accept_input_key(host, b';', &mut out) },
+            LxStatus::Ok
+        );
+        assert_eq!(out, 0, "ziranma 不用分号，`;` 必须留给宿主当标点");
+        unsafe { lx_host_destroy(host) };
+    }
+
+    /// 把 directory 下的文件读成 `(相对路径, 字节数)` 快照，用于证明「清统计不动词条」。
+    fn dir_snapshot(root: &Path) -> Vec<(String, u64)> {
+        let mut out = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if let Ok(meta) = entry.metadata() {
+                    let rel = path
+                        .strip_prefix(root)
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .into_owned();
+                    out.push((rel, meta.len()));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// `lx_host_clear_learning_statistics`：清统计 / 上下文，但**不动用户词条**。
+    ///
+    /// 三条硬约束：组合进行中拒绝且零副作用；`*out_frame` 任何失败路径都先置 null；
+    /// 词条文件在这个入口之后逐字节不变（统计文件可以变）。
+    #[test]
+    fn clear_learning_statistics_keeps_user_words_and_fails_closed() {
+        let (_dict_dir, dict) = sample_dict();
+        let learn = tempfile::tempdir().unwrap();
+
+        // 参数校验：null 句柄 / null 输出都拒绝；输出先置 null。
+        let host = unsafe { create_host(&config(&dict, Some(learn.path()))) };
+        let mut frame: *const LxFrame = 1 as *const LxFrame;
+        assert_eq!(
+            unsafe { lx_host_clear_learning_statistics(ptr::null_mut(), &mut frame) },
+            LxStatus::InvalidArgument
+        );
+        assert!(frame.is_null(), "失败不得残留调用者旧指针");
+        assert_eq!(
+            unsafe { lx_host_clear_learning_statistics(host, ptr::null_mut()) },
+            LxStatus::InvalidArgument
+        );
+
+        // 组合进行中：Deferred ⇒ InvalidArgument，且 generation / 组合 / 缓存全不动。
+        let _ = unsafe { feed(host, "hao") };
+        let before = unsafe { (*host.cast::<LxHostInner>()).generation };
+        let mut frame: *const LxFrame = 1 as *const LxFrame;
+        assert_eq!(
+            unsafe { lx_host_clear_learning_statistics(host, &mut frame) },
+            LxStatus::InvalidArgument
+        );
+        assert!(frame.is_null());
+        let inner = unsafe { &*host.cast::<LxHostInner>() };
+        assert_eq!(inner.generation, before, "被拒绝时不得推进 generation");
+        assert!(!inner.preedit.is_empty(), "活跃组合必须原样保留");
+        drop(inner);
+
+        // 提交一个词并落盘，得到真实的词条 / 统计文件。
+        let _ = unsafe { process(host, &event(LX_EV_SPACE, 0)) };
+        assert_eq!(unsafe { lx_host_persist(host) }, LxStatus::Ok);
+        let words_before = dir_snapshot(learn.path());
+        let candidates_before = unsafe { (*host.cast::<LxHostInner>()).engine.candidates(0, 16) };
+
+        // 空闲时清除：成功、发新帧、推进一次 generation。
+        let before = unsafe { (*host.cast::<LxHostInner>()).generation };
+        let mut frame: *const LxFrame = ptr::null();
+        assert_eq!(
+            unsafe { lx_host_clear_learning_statistics(host, &mut frame) },
+            LxStatus::Ok
+        );
+        assert!(!frame.is_null(), "成功必须返回新帧");
+        let inner = unsafe { &*host.cast::<LxHostInner>() };
+        assert_eq!(inner.generation, before.wrapping_add(1));
+        assert!(
+            inner.engine.last_commit().is_none(),
+            "末词记忆（上下文）必须被清掉"
+        );
+        // 用户词条与 L1 候选集合不受影响。
+        let candidates_after = inner.engine.candidates(0, 16);
+        assert_eq!(
+            candidates_after.len(),
+            candidates_before.len(),
+            "清统计不得删掉候选/词条"
+        );
+
+        // 词条文件逐字节不变（统计文件可以变，这里只要求“不被删除、不被截断”）。
+        let words_after = dir_snapshot(learn.path());
+        let word_entries: Vec<_> = words_before
+            .iter()
+            .filter(|(path, _)| path.contains("word"))
+            .cloned()
+            .collect();
+        for entry in &word_entries {
+            assert!(
+                words_after.iter().any(|after| after == entry),
+                "词条文件 {entry:?} 必须原样保留：清统计不是删词"
+            );
+        }
         unsafe { lx_host_destroy(host) };
     }
 

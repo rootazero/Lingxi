@@ -195,9 +195,16 @@ final class AIHostBridgeFFITests: XCTestCase {
         do {
         let (host, ai) = try makeBridge(clock: { 1_000 })
         _ = try ai.process(.activate(identity: base, activation_token: 4, client_token: 3, session_id: 1), now_ms: 0)
+        // legacy V2 compat（与 core `versioned.rs` / TrackB InputControllerV2UITests 同一组合法 fixture）：
+        // 只有显式合法的 Local model identity 才会让 Rust 产出旧 typed CandidateChanged(witness)
+        // → RankRequestV2 链。生产 Local 新 L2 走 `localModelIdentity == nil`，**不是**这条旧 Rank 路径；
+        // 生产 Cloud 走独立 L2Request seam（CloudL2IntegrationTests 覆盖），因此 Cloud + mockOnly
+        // 绝不能产生旧 Rank，此处不得模拟。cloudPolicy 保持 .mockOnly（不放宽 Cloud 策略）。
         let config = L2ConfigV2(configRevision: 41, capabilityRevision: 17, aiEnabled: true,
-            mode: .cloud, continuationEnabled: false, tailSlots: 1, cloudPolicy: .mockOnly,
-            consentRevision: 3, cloudReady: true, localModelIdentity: nil)
+            mode: .local, continuationEnabled: false, tailSlots: 1, cloudPolicy: .mockOnly,
+            consentRevision: 3, cloudReady: true,
+            localModelIdentity: L2ModelIdentity(providerRevision: "local-test-provider",
+                modelRevision: "local-test-model", promptRevision: "local-test-prompt"))
         _ = try ai.process(.configChangedV2(identity: base, config: config), now_ms: 0)
 
         _ = try type(host, "ni")
@@ -230,9 +237,13 @@ final class AIHostBridgeFFITests: XCTestCase {
             if case let .rankRequestV2(id, _, _, payload, frozen, _) = effect { return (id, payload, frozen) }
             return nil
         }.first)
-        XCTAssertEqual(request.2.mode, .cloud)
+        XCTAssertEqual(request.2.mode, .local)
         XCTAssertEqual(request.2.configRevision, 41)
         XCTAssertEqual(request.2.capabilityRevision, 17)
+        XCTAssertEqual(request.2.localModelIdentity,
+                       L2ModelIdentity(providerRevision: "local-test-provider",
+                           modelRevision: "local-test-model", promptRevision: "local-test-prompt"),
+                       "phase=timer: 冻结的 request config 必须携带同一个 Local model identity")
         XCTAssertEqual(request.1.context.segments.map(\.text), [text])
         let ids = request.1.snapshot.candidates.map(\.stable_id)
         XCTAssertGreaterThan(ids.count, 0, "phase=timer: rankRequestV2 必须包含至少一个候选")
@@ -396,9 +407,15 @@ extension AIHostBridgeFFITests {
 
     private func configureNavigationV2Context(_ host: RustHostBridge, _ ai: RustAIHostBridge) throws {
         _ = try ai.process(.activate(identity: base, activation_token: 4, client_token: 3, session_id: 1), now_ms: 0)
+        // legacy V2 compat：与 `configureNavigationV2Context` 相同的合法 Local fixture。
+        // Local + 显式 model identity 才走旧 typed CandidateChanged→RankRequestV2 链；
+        // 生产 Cloud（独立 L2Request seam）与生产 Local（identity == nil）都不走这条旧 Rank。
+        // cloudPolicy 保持 .mockOnly，不放宽 Cloud 策略。
         let config = L2ConfigV2(configRevision: 41, capabilityRevision: 17, aiEnabled: true,
-            mode: .cloud, continuationEnabled: false, tailSlots: 1, cloudPolicy: .mockOnly,
-            consentRevision: 3, cloudReady: true, localModelIdentity: nil)
+            mode: .local, continuationEnabled: false, tailSlots: 1, cloudPolicy: .mockOnly,
+            consentRevision: 3, cloudReady: true,
+            localModelIdentity: L2ModelIdentity(providerRevision: "local-test-provider",
+                modelRevision: "local-test-model", promptRevision: "local-test-prompt"))
         _ = try ai.process(.configChangedV2(identity: base, config: config), now_ms: 0)
         _ = try type(host, "ni")
         let committed = host.process(.select(index: 0, nowMs: 1))

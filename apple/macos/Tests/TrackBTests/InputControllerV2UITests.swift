@@ -144,7 +144,8 @@ final class InputControllerV2UITests: XCTestCase {
         let visible = try XCTUnwrap(h.panel.visibleSnapshot)
         let old = try XCTUnwrap(visible.payload(forHighlight: visible.highlight))
         let marks = h.client.marks
-        XCTAssertTrue(h.press(30, characters: "]"))
+        // keyboard v2：无 Shift 时 `[`(33) = 展开候选面板。
+        XCTAssertTrue(h.press(33, characters: "["))
         try assertRevokedWithoutWrite(h, old: old, marks: marks)
     }
 
@@ -158,7 +159,8 @@ final class InputControllerV2UITests: XCTestCase {
         let old = try XCTUnwrap(visible.payload(forHighlight: visible.highlight))
         XCTAssertTrue(h.panel.isExpanded)
         let marks = h.client.marks
-        XCTAssertTrue(h.press(33, characters: "["))
+        // keyboard v2：无 Shift 时 `]`(30) = 收起候选面板。
+        XCTAssertTrue(h.press(30, characters: "]"))
         try assertRevokedWithoutWrite(h, old: old, marks: marks)
     }
 
@@ -312,9 +314,15 @@ private final class RealUIHarness {
 
     func prepare() throws {
         _ = try ai.process(.activate(identity: base, activation_token: activation, client_token: 3, session_id: 1), now_ms: 0)
-        let config = L2ConfigV2(configRevision: 41, capabilityRevision: 17, aiEnabled: true, mode: .cloud,
+        // legacy V2 compat：显式合法 Local model identity 才会让 Rust 走旧 typed
+        // CandidateChanged(witness)→RankRequestV2 链（与 versioned.rs 同一组合法 identity）。
+        // 生产 Cloud 走的是独立 L2Request seam，由 CloudL2IntegrationTests 覆盖，此处不得伪造成
+        // Cloud→Rank。
+        let config = L2ConfigV2(configRevision: 41, capabilityRevision: 17, aiEnabled: true, mode: .local,
             continuationEnabled: false, tailSlots: 1, cloudPolicy: .mockOnly, consentRevision: 3,
-            cloudReady: true, localModelIdentity: nil)
+            cloudReady: true,
+            localModelIdentity: L2ModelIdentity(providerRevision: "local-test-provider",
+                modelRevision: "local-test-model", promptRevision: "local-test-prompt"))
         _ = try ai.process(.configChangedV2(identity: base, config: config), now_ms: 0)
         _ = try type("ni")
         let text = try XCTUnwrap(host.process(.select(index: 0, nowMs: 1))?.commit)

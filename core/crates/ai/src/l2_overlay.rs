@@ -12,13 +12,15 @@
 //! Fail-closed: any identity / anchor / page / capacity / highlight violation
 //! drops the whole batch — no partial overlay, no empty gray placeholders.
 //!
-//! Layout model (spec §6.3): `L1[0..n)` is the base sequence and page 0 has
-//! `page_capacity` slots. L2 candidates are appended only at the tail of page 0:
-//! - when `l1_count < page_capacity`, the L2 tail fills the empty slots right
-//!   after the last L1 item (no displacement, no placeholder gap);
-//! - when `l1_count >= page_capacity`, the L2 tail displaces the last
-//!   `published_l2_count` L1 items, which paginate into page 1+ in original
-//!   order (never lost, never re-shown with L2).
+//! Layout model (current product contract): `L1[0..n)` is the complete base
+//! sequence and is always kept in full, in original order. L2 candidates are
+//! strictly appended after the last L1 item — never displacing, never evicting,
+//! and never interleaving with L1. `displaced_l1` is therefore always empty.
+//!
+//! The tail cap is the configured replacement-slot count (1 or 2), independent of
+//! `page_capacity`; page geometry is validated but does not truncate L1. The
+//! overlay never publishes associations: association types remain only for wire
+//! compatibility, and `associations()` is always empty.
 
 use crate::candidate::{CandidateItem, CandidateSnapshot};
 use crate::constants::MAX_CANDIDATE_ITEMS;
@@ -26,8 +28,18 @@ use crate::l2_contract::{L2RequestStamp, LocallyValidatedL2Result, ValidatedAsso
 use crate::types::CandidateId;
 use format::L2RegistrationStamp;
 use format::ai_contract::{ByteSpan, CandidateSource, Digest, ValidatedL2Candidate};
-use format::constants::ASSOCIATION_MAX_ITEMS;
 use thiserror::Error;
+
+/// 首屏几何：校验门限的页容、**显式上报的 L1 首行条数**（去重范围），以及当前页序号。
+///
+/// `window_limit`/展示窗宽都不等于 UI 首行，因此首行条数必须由调用方显式给出；
+/// 将来宿主可用 `firstRowCount` 上报真实值。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct L2OverlayWindow {
+    pub page_capacity: usize,
+    pub first_row_count: usize,
+    pub page_index: usize,
+}
 
 /// Replacement-slot bound: only 1 or 2 tail slots are permitted; the default is 2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,10 +147,6 @@ pub struct L2OverlayAssociation {
 }
 
 impl L2OverlayAssociation {
-    fn from_validated(association: ValidatedAssociation) -> Self {
-        Self { association }
-    }
-
     #[must_use]
     pub fn association(&self) -> &ValidatedAssociation {
         &self.association
@@ -201,6 +209,13 @@ impl L2Overlay {
     /// `result` must have been produced by [`L2ProviderResponse::validate_locally`]
     /// against exactly `anchor`'s stamp; the overlay never re-runs the provider
     /// parser or reading prover.
+    ///
+    /// `page_capacity` is a **validation gate only**: it must lie in
+    /// `1..=MAX_CANDIDATE_ITEMS`, and nothing else. Under the append-only
+    /// contract it never truncates L1 and never caps the L2 tail, so page 0
+    /// holds `l1_prefix.len() + published_l2_count()` items — which may exceed
+    /// `page_capacity` by up to the configured slot count. No caller may treat
+    /// [`L2Overlay::first_page_len`] as a capacity or a truncation bound.
     pub fn install(
         snapshot: &CandidateSnapshot,
         result: &LocallyValidatedL2Result,
@@ -210,6 +225,39 @@ impl L2Overlay {
         highlight: L2OverlayHighlight,
         config: L2OverlayConfig,
     ) -> Result<Self, L2OverlayError> {
+        // 兼容简写：整页候选视为“当前首行”。生产入口（FFI）必须显式传首行条数，
+        // 因为展示窗宽不等于 UI 首行。
+        Self::install_with_first_row(
+            snapshot,
+            result,
+            anchor,
+            L2OverlayWindow {
+                page_capacity,
+                first_row_count: page_capacity,
+                page_index: current_page_index,
+            },
+            highlight,
+            config,
+        )
+    }
+
+    /// 同 [`Self::install`]，但去重范围改为**显式首行** `first_row_count`（L1 前 N 个候选）。
+    ///
+    /// L1 完整 baseline 不截断；只有首行内同文词不再作为 L2 补充，首行之外的 L1 词允许
+    /// 在后页由 L2 补充（不是全表去重）。
+    pub fn install_with_first_row(
+        snapshot: &CandidateSnapshot,
+        result: &LocallyValidatedL2Result,
+        anchor: L2OverlayAnchor,
+        window: L2OverlayWindow,
+        highlight: L2OverlayHighlight,
+        config: L2OverlayConfig,
+    ) -> Result<Self, L2OverlayError> {
+        let L2OverlayWindow {
+            page_capacity,
+            first_row_count,
+            page_index: current_page_index,
+        } = window;
         let stamp = anchor.stamp().clone();
         stamp
             .validate()
@@ -218,7 +266,7 @@ impl L2Overlay {
         if current_page_index != 0 {
             return Err(L2OverlayError::NotFirstPage);
         }
-        if page_capacity == 0 || page_capacity > MAX_CANDIDATE_ITEMS {
+        if page_capacity == 0 || page_capacity > MAX_CANDIDATE_ITEMS || first_row_count == 0 {
             return Err(L2OverlayError::Capacity);
         }
 
@@ -235,23 +283,16 @@ impl L2Overlay {
         }
 
         let l1 = snapshot.candidates();
-        let l1_count = l1.len();
-        let l1_on_first_page = l1_count.min(page_capacity);
 
-        // Text is used only for the same-text dedup filter against the visible
-        // first page; L1/L2 identity is never reduced to text.
-        let first_page_texts: Vec<&str> = l1[..l1_on_first_page].iter().map(|c| c.text()).collect();
+        // 去重只限当前 L1 首行（显式条数，越界钳到 L1 长度）；不是全表去重。
+        let first_row = first_row_count.min(l1.len());
+        let l1_texts: Vec<&str> = l1[..first_row].iter().map(|c| c.text()).collect();
 
-        // Empty slots after L1 (regime A) or the fully displaceable page (regime B).
-        let available_tail = if l1_count < page_capacity {
-            page_capacity - l1_count
-        } else {
-            page_capacity
-        };
-        let cap = (config.replacement_slots() as usize).min(available_tail);
+        // Append-only tail: the cap is the configured slot count (1 or 2), never
+        // bounded by page capacity and never displacing L1.
+        let cap = config.replacement_slots() as usize;
 
-        // Provider/validation order is preserved; only dedup + truncation reorder
-        // nothing. Both regimes guarantee `cap >= 1` when slots are valid.
+        // Provider/validation order is preserved; only dedup + truncation apply.
         let mut published: Vec<ValidatedL2Candidate> = Vec::new();
         for candidate in &result.as_result().replacement_candidates {
             if published.len() == cap {
@@ -260,47 +301,45 @@ impl L2Overlay {
             if published.iter().any(|old| old.text == candidate.text) {
                 continue;
             }
-            if first_page_texts.iter().any(|t| *t == candidate.text) {
+            if l1_texts.iter().any(|t| *t == candidate.text) {
                 continue;
             }
             published.push(candidate.clone());
         }
-        let published_l2_count = published.len();
 
-        // Displaced L1 tail (only when the first page is already full of L1).
-        let displaced_l1: Vec<CandidateItem> = if l1_count >= page_capacity {
-            l1[page_capacity - published_l2_count..page_capacity].to_vec()
-        } else {
-            Vec::new()
-        };
+        // L1 is never displaced or evicted under the current product contract.
+        let displaced_l1: Vec<CandidateItem> = Vec::new();
 
-        // Highlight protection: a highlight sitting on a displaced L1 slot or on
-        // an L2 candidate that would be re-appended drops the whole batch.
+        // Highlight protection: re-appending an L2 candidate that is currently
+        // highlighted would move its identity, so the whole batch fails closed.
+        // L1 can never be affected because nothing is displaced.
         let affected = match &highlight {
-            L2OverlayHighlight::None => false,
-            L2OverlayHighlight::L1(id) => displaced_l1.iter().any(|c| c.id() == *id),
+            L2OverlayHighlight::None | L2OverlayHighlight::L1(_) => false,
             L2OverlayHighlight::L2(candidate) => published.iter().any(|c| c == candidate),
         };
         if affected {
             return Err(L2OverlayError::HighlightAffected);
         }
 
-        let l1_prefix: Vec<CandidateItem> = if l1_count < page_capacity {
-            l1.to_vec()
-        } else {
-            l1[..page_capacity - published_l2_count].to_vec()
-        };
+        // Full L1, original order; L2 simply follows it.
+        let l1_prefix: Vec<CandidateItem> = l1.to_vec();
         let append_index = l1_prefix.len();
 
-        // Associations stay separate and bounded; `validate_locally` already
-        // dropped them when there was no context.
-        let associations: Vec<L2OverlayAssociation> = result
-            .associations()
-            .iter()
-            .take(ASSOCIATION_MAX_ITEMS)
-            .cloned()
-            .map(L2OverlayAssociation::from_validated)
-            .collect();
+        // Structural invariants of the append-only projection. These are
+        // asserted, never repaired by truncation: page 0 carries the complete L1
+        // base (already bounded by `CandidateSnapshot::new`'s
+        // `MAX_CANDIDATE_ITEMS` check) plus at most `cap` appended L2 items, so
+        // `first_page_len()` is bounded by `MAX_CANDIDATE_ITEMS +
+        // L2OverlayConfig::MAX_SLOTS` and may exceed `page_capacity`.
+        debug_assert!(l1_prefix.len() <= MAX_CANDIDATE_ITEMS);
+        debug_assert_eq!(append_index, l1_prefix.len());
+        debug_assert!(published.len() <= cap);
+        debug_assert!(published.len() <= L2OverlayConfig::MAX_SLOTS as usize);
+        debug_assert!(displaced_l1.is_empty());
+
+        // Associations are not part of the publication path anymore. Types stay
+        // for wire compatibility only, so `associations()` is always empty.
+        let associations: Vec<L2OverlayAssociation> = Vec::new();
 
         Ok(Self {
             anchor,
@@ -320,7 +359,9 @@ impl L2Overlay {
         &self.anchor
     }
 
-    /// First-page L1 items in unchanged original order (the prefix kept visible).
+    /// The complete L1 base in unchanged original order. Despite the `prefix`
+    /// name (kept for wire compatibility with the `l1_prefix` overlay field) this
+    /// is never truncated: it always holds every snapshot candidate.
     #[must_use]
     pub fn l1_prefix(&self) -> &[CandidateItem] {
         &self.l1_prefix
@@ -336,13 +377,18 @@ impl L2Overlay {
         &self.associations
     }
 
-    /// Index into the first page where the L2 tail begins (`== l1_prefix.len()`).
+    /// Index into the first page where the L2 tail begins
+    /// (`== l1_prefix.len()` and `== first_page_len() - published_l2_count()`).
     #[must_use]
     pub const fn append_index(&self) -> usize {
         self.append_index
     }
 
-    /// L1 candidates displaced to page 1+, in original order (regime B only).
+    /// L1 candidates displaced to page 1+, in original order.
+    ///
+    /// Always empty under the current append-only contract (nothing is ever
+    /// displaced or evicted); the accessor and its wire field are retained for
+    /// compatibility, and a non-empty value would indicate a contract break.
     #[must_use]
     pub fn displaced_l1(&self) -> &[CandidateItem] {
         &self.displaced_l1
@@ -353,7 +399,13 @@ impl L2Overlay {
         self.l2_candidates.len()
     }
 
-    /// Total items on the visible first page: L1 prefix followed by the L2 tail.
+    /// Total items on page 0: the complete L1 base followed by the L2 tail.
+    ///
+    /// This is **not** a capacity and **not** a truncation bound. Because L1 is
+    /// never truncated, it can exceed the `page_capacity` passed to
+    /// [`L2Overlay::install`] by up to the configured slot count; its range is
+    /// `0..=MAX_CANDIDATE_ITEMS + L2OverlayConfig::MAX_SLOTS`. Callers must
+    /// paginate/scroll, never slice by capacity, when rendering page 0.
     #[must_use]
     pub fn first_page_len(&self) -> usize {
         self.l1_prefix.len() + self.l2_candidates.len()

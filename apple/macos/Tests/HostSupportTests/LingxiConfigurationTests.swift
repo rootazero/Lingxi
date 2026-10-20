@@ -55,6 +55,58 @@ final class LingxiConfigurationTests: XCTestCase {
         XCTAssertEqual(config.getProviderMode()?.rawValue, L2ProviderMode.local.rawValue)
         XCTAssertEqual(config.l2ReplacementSlots, 2)
         XCTAssertNil(config.l2Consent)
+        // L3 opt-in：缺字段（旧配置迁移）= false，不能因未写过该键而默认获得自动替换。
+        XCTAssertFalse(config.l3AutoSentenceCorrection)
+        XCTAssertNil(config.l3AutoConsent)
+        XCTAssertFalse(config.l3AutoConsentIsValid)
+        XCTAssertFalse(config.l3AutoCorrectionEffective)
+    }
+
+    /// 缺失 `l3_auto_sentence_correction` 但其它字段存在的旧配置：仍为 false。
+    func testLegacyConfigWithoutL3KeyDefaultsToFalse() throws {
+        try writeRawJSON("""
+        { "version": 1, "aiEnabled": true, "ai_master_enabled": true }
+        """)
+        let config = try store.load()
+        XCTAssertTrue(config.aiEnabled)
+        XCTAssertFalse(config.l3AutoSentenceCorrection)
+        XCTAssertFalse(config.l3AutoCorrectionEffective)
+    }
+
+    /// 旧用户显式 true：读回保留（JSON 兼容），但无有效 consent 不获自动权限。
+    func testExplicitTrueWithoutConsentKeepsIntentButIsNotEffective() throws {
+        try writeRawJSON("""
+        { "version": 1, "l3_auto_sentence_correction": true }
+        """)
+        let config = try store.load()
+        XCTAssertTrue(config.l3AutoSentenceCorrection, "显式 true 必须保留，不能静默改写用户意图")
+        XCTAssertFalse(config.l3AutoCorrectionEffective, "没有有效 consent 时不得获得自动权限")
+
+        // 再落盘不改变该值（JSON key 兼容）。
+        try store.save(config)
+        let raw = try readRawObject()
+        XCTAssertEqual(raw["l3_auto_sentence_correction"] as? Bool, true)
+        XCTAssertEqual(try store.load().l3AutoSentenceCorrection, true)
+    }
+
+    func testConsentValidityRequiresCanonicalOriginScopeAndRevision() throws {
+        var config = LingxiConfiguration()
+        config.l3AutoSentenceCorrection = true
+        config.l3AutoConsent = L3AutoConsent(origin: L3AutoConsentPolicy.origin, policyRevision: 1,
+                                            fieldScope: L3AutoConsent.defaultScopeCloud, granted: true)
+        XCTAssertTrue(config.l3AutoConsentIsValid)
+        XCTAssertTrue(config.l3AutoCorrectionEffective)
+
+        config.l3AutoConsent?.policyRevision = 0
+        XCTAssertFalse(config.l3AutoCorrectionEffective, "revision 0 不是有效授权")
+        config.l3AutoConsent?.policyRevision = 1
+        config.l3AutoConsent?.fieldScope = "cloud-l2-v1:composition"
+        XCTAssertFalse(config.l3AutoCorrectionEffective, "L2 旧 scope 不得授权 L3")
+        config.l3AutoConsent?.fieldScope = L3AutoConsent.defaultScopeCloud
+        config.l3AutoConsent?.origin = "https://evil.example"
+        XCTAssertFalse(config.l3AutoCorrectionEffective, "非 canonical origin 不得授权")
+        config.l3AutoConsent?.granted = false
+        XCTAssertFalse(config.l3AutoCorrectionEffective, "granted=false 是撤回")
     }
 
     func testUnknownInputSchemeAndPunctuationFallBackButValidValuesSurvive() throws {
@@ -81,6 +133,33 @@ final class LingxiConfigurationTests: XCTestCase {
         XCTAssertEqual(config.inputScheme, "xiaohe")
         XCTAssertEqual(config.chinesePunctuationMode, "halfwidth")
         XCTAssertEqual(config.englishPunctuationMode, "fullwidth")
+    }
+
+    /// 八套方案（全拼 + 七套双拼）必须原样往返；未知值回落全拼，且不得丢 API key / 其他设置。
+    func testAllEightInputSchemesRoundTripAndPreserveOtherSettings() throws {
+        for scheme in LingxiConfiguration.supportedInputSchemes {
+            var config = LingxiConfiguration()
+            config.inputScheme = scheme
+            config.cloudApiKey = "sk-test-\(scheme)"
+            config.jianpinEnabled = false
+            config.aiEnabled = true
+            try store.save(config)
+
+            let loaded = try store.load()
+            XCTAssertEqual(loaded.inputScheme, scheme, "\(scheme) 必须原样往返")
+            XCTAssertEqual(loaded.cloudApiKey, "sk-test-\(scheme)")
+            XCTAssertEqual(loaded, config)
+        }
+
+        // 未知 / 已下线旧方案名：回落全拼，但保留 API key 与其余设置。
+        try writeRawJSON("""
+        {"inputScheme": "guobiao", "cloudApiKey": "sk-legacy", "aiEnabled": true, "jianpinEnabled": false}
+        """)
+        let fallback = try store.load()
+        XCTAssertEqual(fallback.inputScheme, "quanpin")
+        XCTAssertEqual(fallback.cloudApiKey, "sk-legacy")
+        XCTAssertTrue(fallback.aiEnabled)
+        XCTAssertFalse(fallback.jianpinEnabled)
     }
 
     // MARK: - API Key 存储
@@ -110,6 +189,35 @@ final class LingxiConfigurationTests: XCTestCase {
 
         let loaded = try store.load()
         XCTAssertEqual(loaded, config)
+    }
+
+    // MARK: - 联想 / continuation 下线
+
+    /// 旧键 `l2_association_enabled` / `continuationEnabled` 的 true 只能迁移，不可复活。
+    func testLegacyAssociationKeysDecodeToFalse() throws {
+        for legacyJSON in [
+            #"{"version": 1, "l2_enabled": true, "l2_association_enabled": true}"#,
+            #"{"version": 1, "l2_enabled": true, "continuationEnabled": true}"#
+        ] {
+            try writeRawJSON(legacyJSON)
+            let config = try store.load()
+            XCTAssertFalse(config.l2AssociationEnabled, "旧 true 必须迁移为 false")
+            XCTAssertTrue(config.l2Enabled, "L2 开关必须保留（不因下线而削弱）")
+        }
+    }
+
+    /// 保存时不再写出该弃用键，也不会因为属性为 true 而落盘／复活。
+    func testDeprecatedAssociationKeyIsNotEncoded() throws {
+        var config = LingxiConfiguration()
+        config.aiEnabled = true
+        config.l2Enabled = true
+        config.l2AssociationEnabled = true // 直接赋值也必须在落盘时固定为 false。
+        try store.save(config)
+
+        let raw = try String(contentsOf: configURL, encoding: .utf8)
+        XCTAssertFalse(raw.contains("l2_association_enabled"), "弃用键不得写出，实际: \(raw)")
+        XCTAssertFalse(raw.contains("continuationEnabled"), "旧 camelCase 键不得写出，实际: \(raw)")
+        XCTAssertEqual(try store.load().l2AssociationEnabled, false)
     }
 
     // MARK: - decode 失败处理

@@ -1,0 +1,698 @@
+// ControllerInputV2Tests.swift
+//
+// v2 输入链路端到端契约（真实 `InputController.handle` + 伪 IMK 客户端写入）。
+//
+// 覆盖：
+// - `SupplementSpaceDisposition`：focus nil → passThrough；focus 有效但 payload 缺失
+//   → consumeAndClear；focus 有效 + stamped payload → submit 同一 payload。
+// - 中文模式无 composition 的连续 ASCII 数字 / 千分位 / 日期必须原样上屏，
+//   不得丢字，也不得把结构（`,` `-`）转成全角。
+// - `Shift+A` 无 composition 直通大写 `A`，`inputMode` 仍为 `.chinese`；
+//   有 composition 时先 `.enter` 原文 flush（不选 L1 候选），再上屏 `A`。
+// - 有 composition 时无 Shift 数字仍然是候选槽位选择（不是上屏数字）。
+// - 有候选时 `Shift+[`（真实 `characters == "{"`）输入全角上符号，不展开面板；
+//   无 Shift 的 `[` 仍是 expand。
+//
+// 硬约束：不读写生产 config / 凭据存储；全部使用临时目录里的
+// `LingxiConfigurationStore`。
+
+import AppKit
+
+@testable import CandidatePanelController
+import Foundation
+import HostSupport
+@testable import InputController
+import InputMethodKit
+import RustHostBridge
+import XCTest
+
+@MainActor
+final class ControllerInputV2Tests: XCTestCase {
+
+    // MARK: - SupplementSpaceDisposition
+
+    func testSupplementSpaceDispositionPassesThroughWithoutFocus() {
+        XCTAssertEqual(
+            InputController.supplementSpaceDisposition(focus: nil, payload: nil),
+            .passThrough
+        )
+        // focus 为 nil 时即使有 payload 也不属于 L2 域。
+        XCTAssertEqual(
+            InputController.supplementSpaceDisposition(focus: nil, payload: Self.stampedPayload()),
+            .passThrough
+        )
+    }
+
+    func testSupplementSpaceDispositionConsumesAndClearsStalePayload() {
+        XCTAssertEqual(
+            InputController.supplementSpaceDisposition(focus: 3, payload: nil),
+            .consumeAndClear
+        )
+        XCTAssertEqual(
+            InputController.supplementSpaceDisposition(focus: 0, payload: nil),
+            .consumeAndClear,
+            "focus == 0 也是有效槽位，不能当成 nil"
+        )
+    }
+
+    func testSupplementSpaceDispositionSubmitsExactStampedPayload() {
+        let payload = Self.stampedPayload()
+        XCTAssertEqual(
+            InputController.supplementSpaceDisposition(focus: 2, payload: payload),
+            .submit(payload)
+        )
+    }
+
+    // MARK: - 连续数字 / 结构化 ASCII
+
+    func testPlainDigitRunWithoutCompositionIsInsertedVerbatim() throws {
+        let h = try makeHarness()
+        for (character, keyCode) in zip("1234", [18, 19, 20, 21] as [UInt16]) {
+            XCTAssertTrue(
+                h.controller.handle(keyEvent(String(character), keyCode: keyCode), client: h.client),
+                "无 composition 的数字 \(character) 必须由控制器消费并上屏"
+            )
+        }
+        XCTAssertEqual(h.client.inserted, ["1", "2", "3", "4"])
+        XCTAssertTrue(h.backend.rejected.isEmpty, "数字不得被送进只支持 a-z 的 Rust 组成接口")
+        XCTAssertTrue(h.client.inserted.joined() == "1234")
+    }
+
+    func testThousandsSeparatedNumberKeepsAsciiStructure() throws {
+        let h = try makeHarness()
+        let keys: [(String, UInt16)] = [
+            ("1", 18), ("2", 19), ("3", 20), ("4", 21),
+            (",", 43),
+            ("5", 23), ("6", 22), ("7", 26),
+            (".", 47),
+            ("8", 28), ("0", 29),
+        ]
+        for (character, keyCode) in keys {
+            XCTAssertTrue(
+                h.controller.handle(keyEvent(String(character), keyCode: keyCode), client: h.client),
+                "结构化数字片段中的 `\(character)` 必须被消费"
+            )
+        }
+        let output = h.client.inserted.joined()
+        XCTAssertEqual(output, "1234,567.80", "千分位 / 小数必须保持半角 ASCII，不能变全角")
+        XCTAssertFalse(output.contains("，"))
+        XCTAssertFalse(output.contains("。"))
+        XCTAssertTrue(h.backend.rejected.isEmpty)
+    }
+
+    /// 日期结构不得被拆成全角或丢数字。
+    ///
+    /// 2026-10-20 修复后的契约：`-` 已列入 `CharacterWidthConverter.asciiPunctuationToFullwidth`，
+    /// 无 composition 时走 smartASCII 结构化直通（`"2026-"` 是结构边界），
+    /// 以**原文半角**上屏，不再作为非法 `.char` 被 Rust 静默丢弃。
+    func testIsoDateKeepsAsciiHyphens() throws {
+        let h = try makeHarness()
+        let keys: [(String, UInt16)] = [
+            ("2", 19), ("0", 29), ("2", 19), ("6", 22),
+            ("-", 27),
+            ("1", 18), ("0", 29),
+            ("-", 27),
+            ("2", 19), ("0", 29),
+        ]
+        for (character, keyCode) in keys {
+            XCTAssertTrue(
+                h.controller.handle(keyEvent(String(character), keyCode: keyCode), client: h.client),
+                "日期片段中的 `\(character)` 必须被消费"
+            )
+        }
+        let output = h.client.inserted.joined()
+        XCTAssertEqual(output, "2026-10-20", "日期结构（含连字符）必须保持半角 ASCII 原文")
+        XCTAssertEqual(output.filter(\.isNumber), "20261020")
+        XCTAssertFalse(output.contains("２"), "数字不得变全角")
+        XCTAssertFalse(output.contains("ｰ") || output.contains("－"), "标点不得变全角")
+        XCTAssertTrue(h.backend.rejected.isEmpty, "`-` 不得再作为非法字符送给 Rust 组成接口")
+    }
+
+    // MARK: - `-` / `=` 与 Shift 符号
+
+    /// 无 composition 的 `=`：全角模式上屏 `＝`，显式半角模式原样 `=`。
+    func testEqualsWithoutCompositionIsInserted() throws {
+        let fullwidth = try makeHarness()
+        XCTAssertTrue(
+            fullwidth.controller.handle(
+                keyEvent("=", charactersIgnoringModifiers: "=", keyCode: 24),
+                client: fullwidth.client
+            )
+        )
+        XCTAssertEqual(fullwidth.client.inserted, ["＝"], "中文全角模式下 `=` 应上屏全角等号")
+        XCTAssertTrue(fullwidth.backend.rejected.isEmpty, "`=` 不得被送进只支持 a-z 的组成接口")
+
+        let halfwidth = try makeHarness()
+        let switchKey = InputModeSwitchKey(rawValue: halfwidth.controller.config.inputModeSwitchKey)
+            ?? InputModeSwitchKey.shift
+        try halfwidth.controller.applyInputModeSettings(
+            switchKey: switchKey,
+            chinesePunctuation: .halfwidth,
+            englishPunctuation: .halfwidth
+        )
+        XCTAssertEqual(halfwidth.controller.chinesePunctuationModeForTesting, .halfwidth)
+        XCTAssertTrue(
+            halfwidth.controller.handle(
+                keyEvent("=", charactersIgnoringModifiers: "=", keyCode: 24),
+                client: halfwidth.client
+            )
+        )
+        XCTAssertEqual(halfwidth.client.inserted, ["="], "显式半角模式必须原样 `=`")
+        XCTAssertTrue(halfwidth.backend.rejected.isEmpty)
+    }
+
+    /// 有 composition（有候选）时，无 Shift 的 `-`/`=` 仍是面板翻页，不上屏任何文本。
+    func testMinusAndEqualsDuringCompositionStayPanelNavigation() throws {
+        for (character, keyCode) in [("-", 27), ("=", 24)] as [(String, UInt16)] {
+            let h = try makeHarness(backendCandidates: ["你", "你"])
+            XCTAssertTrue(h.controller.handle(keyEvent("n", keyCode: 45), client: h.client))
+            XCTAssertTrue(h.controller.handle(keyEvent("i", keyCode: 34), client: h.client))
+            XCTAssertEqual(h.backend.raw, "ni")
+
+            XCTAssertTrue(
+                h.controller.handle(
+                    keyEvent(character, charactersIgnoringModifiers: character, keyCode: keyCode),
+                    client: h.client
+                ),
+                "有候选时 `\(character)` 是面板翻页，必须被候选路径消费"
+            )
+            XCTAssertTrue(h.client.inserted.isEmpty, "面板翻页不得上屏 `\(character)`")
+            XCTAssertEqual(h.backend.raw, "ni", "面板翻页不得改变 composition 原文")
+            XCTAssertTrue(h.backend.rejected.isEmpty)
+        }
+    }
+
+    /// Shift + 数字/符号键位按真实 `event.characters` 映射成全角；数字键位本身不转换。
+    func testShiftSymbolsMapToFullwidth() throws {
+        let cases: [(String, String, UInt16, String)] = [
+            ("@", "2", 19, "＠"),  // Shift+2
+            ("#", "3", 20, "＃"),  // Shift+3
+            ("&", "7", 26, "＆"),  // Shift+7
+            ("^", "6", 22, "＾"),  // Shift+6
+        ]
+        for (characters, ignoring, keyCode, expected) in cases {
+            let h = try makeHarness()
+            XCTAssertTrue(
+                h.controller.handle(
+                    keyEvent(characters, charactersIgnoringModifiers: ignoring,
+                             keyCode: keyCode, modifiers: [.shift]),
+                    client: h.client
+                ),
+                "Shift 符号 `\(characters)` 必须被标点路径消费"
+            )
+            XCTAssertEqual(h.client.inserted, [expected], "`\(characters)` 应上屏全角 `\(expected)`")
+            XCTAssertTrue(h.backend.rejected.isEmpty, "符号不得喂给只接受 a-z 的组成接口")
+        }
+    }
+
+    // MARK: - Shift + 字母
+
+    func testShiftLetterWithoutCompositionTypesUppercaseInChineseMode() throws {
+        let h = try makeHarness()
+        XCTAssertTrue(
+            h.controller.handle(
+                keyEvent("A", charactersIgnoringModifiers: "a", keyCode: 0, modifiers: [.shift]),
+                client: h.client
+            )
+        )
+        XCTAssertEqual(h.client.inserted, ["A"])
+        XCTAssertEqual(h.controller.inputMode, .chinese, "临时英文/大写直通不得切走中文模式")
+        XCTAssertTrue(h.backend.rejected.isEmpty, "大写字母不得喂给只接受 a-z 的组成接口")
+    }
+
+    func testShiftLetterWithCompositionFlushesRawBeforeUppercase() throws {
+        let h = try makeHarness()
+        XCTAssertTrue(h.controller.handle(keyEvent("n", keyCode: 45), client: h.client))
+        XCTAssertTrue(h.controller.handle(keyEvent("i", keyCode: 34), client: h.client))
+        XCTAssertEqual(h.backend.raw, "ni", "fixture 必须确认 composition 已建立")
+
+        XCTAssertTrue(
+            h.controller.handle(
+                keyEvent("A", charactersIgnoringModifiers: "a", keyCode: 0, modifiers: [.shift]),
+                client: h.client
+            )
+        )
+        // 原文 flush + 大写：绝不是「妮」/「你」。
+        XCTAssertEqual(h.client.inserted, ["ni", "A"])
+        XCTAssertTrue(h.client.inserted.allSatisfy { !$0.contains("你") && !$0.contains("妮") })
+        XCTAssertEqual(h.controller.inputMode, .chinese)
+        XCTAssertNil(h.backend.lastSelectedIndex, "Shift 大写路径不得选任何 L1 候选")
+
+        // 后续字母组合仍正常进入中文候选路径。
+        for (character, keyCode) in [("h", 4), ("a", 0), ("o", 31)] as [(String, UInt16)] {
+            XCTAssertTrue(h.controller.handle(keyEvent(String(character), keyCode: keyCode), client: h.client))
+        }
+        XCTAssertEqual(h.backend.raw, "hao")
+        XCTAssertTrue(h.controller.handle(keyEvent(" ", keyCode: 49), client: h.client))
+        XCTAssertEqual(h.client.inserted, ["ni", "A", "你"])
+    }
+
+    // MARK: - composition 中的数字仍是候选槽位
+
+    /// composition 中无 Shift 的数字仍是候选槽位（不得当普通字符上屏）。
+    ///
+    /// 面板没有真实窗口/可见快照时（headless XCTest，`panel.visibleSnapshot == nil`），
+    /// controller 无法真正派发选择，因此这里断言可观察的路由结果：按键被候选路径消费、
+    /// 数字没有上屏、没有以普通字符送进组成接口。真正的 `lastSelectedIndex` 断言需要
+    /// 真实 UI harness（见 TrackBTests/InputControllerV2UITests）。
+    func testDigitDuringCompositionRoutesToCandidatePathNotText() throws {
+        let h = try makeHarness(backendCandidates: ["你", "你"])
+        XCTAssertTrue(h.controller.handle(keyEvent("n", keyCode: 45), client: h.client))
+        XCTAssertTrue(h.controller.handle(keyEvent("i", keyCode: 34), client: h.client))
+        XCTAssertEqual(h.backend.raw, "ni")
+
+        XCTAssertTrue(
+            h.controller.handle(keyEvent("1", keyCode: 18), client: h.client),
+            "有 composition 时数字 1 必须被消费"
+        )
+        XCTAssertTrue(h.client.inserted.isEmpty, "数字不得在 composition 中当普通字符上屏")
+        XCTAssertTrue(h.backend.rejected.isEmpty, "数字不得作为普通字符送进只支持 a-z 的组成接口")
+        XCTAssertEqual(h.backend.raw, "ni", "数字不是组成字符，raw 不得变化")
+        XCTAssertEqual(h.controller.inputMode, .chinese)
+    }
+
+    // MARK: - 括号：Shift 是真实上符号
+
+    func testShiftedLeftBracketWithCandidatesInsertsFullwidthBrace() throws {
+        let h = try makeHarness(backendCandidates: ["你"])
+        XCTAssertTrue(h.controller.handle(keyEvent("n", keyCode: 45), client: h.client))
+        XCTAssertTrue(h.controller.handle(keyEvent("i", keyCode: 34), client: h.client))
+
+        XCTAssertTrue(
+            h.controller.handle(
+                keyEvent("{", charactersIgnoringModifiers: "[", keyCode: 33, modifiers: [.shift]),
+                client: h.client
+            ),
+            "Shift+{ 是标点输入，必须被消费"
+        )
+        XCTAssertEqual(h.client.inserted.last, "｛", "中文全角模式下 Shift+{ 应上屏全角上符号")
+        XCTAssertFalse(MainActor.assumeIsolated { h.panel.isExpanded },
+                       "Shift+{ 不得抢走候选面板展开快捷键")
+    }
+
+    func testPlainLeftBracketWithCandidatesIsConsumedAsPanelDirective() throws {
+        let h = try makeHarness(backendCandidates: ["你"])
+        XCTAssertTrue(h.controller.handle(keyEvent("n", keyCode: 45), client: h.client))
+        XCTAssertTrue(h.controller.handle(keyEvent("i", keyCode: 34), client: h.client))
+
+        XCTAssertTrue(
+            h.controller.handle(
+                keyEvent("[", charactersIgnoringModifiers: "[", keyCode: 33),
+                client: h.client
+            ),
+            "无 Shift 的 `[` 在有候选时是面板快捷键，必须被消费"
+        )
+        // headless 下没有可见快照，`isExpanded` 无法变真；可观察的契约是：
+        // 按键被面板路径吃掉、不上屏、也不进组成接口（expand/collapse 的映射本身
+        // 由 KeyEventNormalizerTests 断言）。
+        XCTAssertTrue(h.client.inserted.isEmpty, "快捷键不得上屏任何文本")
+        XCTAssertTrue(h.backend.rejected.isEmpty)
+        XCTAssertEqual(h.backend.raw, "ni", "面板快捷键不得改变 raw")
+    }
+
+    // MARK: - 隐私 / 学习闩门（P2）
+
+    /// 真实 Shift 大写路径逐字走 `commitGeneratedText` 输出 `PASSWORD`：
+    /// 自产敏感文本必须把 learning 关掉，且**在 Rust process 之前**。
+    func testSensitiveOwnCommittedTextDisablesLearningBeforeNextRustProcess() throws {
+        let h = try makeHarness()
+        for character in ["P", "A", "S", "S", "W", "O", "R", "D"] {
+            XCTAssertTrue(
+                h.controller.handle(
+                    keyEvent(character, charactersIgnoringModifiers: character.lowercased(),
+                             keyCode: 0, modifiers: [.shift]),
+                    client: h.client
+                ),
+                "Shift 大写 `\(character)` 必须被消费并直写上屏"
+            )
+        }
+        XCTAssertEqual(h.client.inserted.joined(), "PASSWORD")
+        XCTAssertEqual(h.controller.privacyOwnCommittedContextForTesting, "PASSWORD")
+        XCTAssertEqual(h.backend.learningFlags.last, false, "自产敏感文本必须关学习")
+
+        // 紧接的普通拼音：setLearning(false) 必须在 Rust process 之前发生。
+        let start = h.backend.events.count
+        XCTAssertTrue(h.controller.handle(keyEvent("n", keyCode: 45), client: h.client))
+        XCTAssertTrue(h.controller.handle(keyEvent("i", keyCode: 34), client: h.client))
+        let slice = Array(h.backend.events[start...])
+        guard let processIndex = slice.firstIndex(of: "process") else {
+            return XCTFail("拼音字母必须进 Rust process；实际事件：\(slice)")
+        }
+        guard let learnIndex = slice[..<processIndex].lastIndex(of: "setLearning(false)") else {
+            return XCTFail("process 之前必须 setLearning(false)；实际事件：\(slice)")
+        }
+        XCTAssertLessThan(learnIndex, processIndex)
+        XCTAssertEqual(h.backend.learningFlags.last, false)
+        XCTAssertTrue(h.backend.rejected.isEmpty)
+    }
+
+    /// 普通输入不得误关学习（fake 客户端有真实 bundle id，不命中 unknownBundle）。
+    func testOrdinaryInputKeepsLearningEnabled() throws {
+        let h = try makeHarness()
+        XCTAssertTrue(h.controller.handle(keyEvent("n", keyCode: 45), client: h.client))
+        XCTAssertTrue(h.controller.handle(keyEvent("i", keyCode: 34), client: h.client))
+        XCTAssertEqual(h.backend.learningFlags.last, true, "普通拼音不得关学习")
+        XCTAssertFalse(h.backend.learningFlags.contains(false), "本次会话不应出现 setLearning(false)")
+    }
+
+    /// 会话边界（activate / deactivate / reset）必须丢弃自产上下文。
+    func testSessionBoundaryClearsOwnCommittedPrivacyContext() throws {
+        let h = try makeHarness()
+        for character in ["P", "A", "S", "S"] {
+            XCTAssertTrue(
+                h.controller.handle(
+                    keyEvent(character, charactersIgnoringModifiers: character.lowercased(),
+                             keyCode: 0, modifiers: [.shift]),
+                    client: h.client
+                )
+            )
+        }
+        XCTAssertEqual(h.controller.privacyOwnCommittedContextForTesting, "PASS")
+        h.controller.activateServer(h.client)
+        XCTAssertEqual(h.controller.privacyOwnCommittedContextForTesting, "",
+                       "新会话不得继承上一会话的自产敏感文本")
+        XCTAssertEqual(h.backend.learningFlags.last, true, "清空后普通上下文不应继续关学习")
+    }
+
+    /// 敏感上下文下的 L1 payload 选择入口：bridge.select 之前即已收紧策略。
+    func testSensitivePayloadSelectionRefreshesPolicyBeforeSelect() throws {
+        let h = try makeHarness()
+        for character in ["P", "A", "S", "S", "W", "O", "R", "D"] {
+            XCTAssertTrue(
+                h.controller.handle(
+                    keyEvent(character, charactersIgnoringModifiers: character.lowercased(),
+                             keyCode: 0, modifiers: [.shift]),
+                    client: h.client
+                )
+            )
+        }
+        let start = h.backend.events.count
+        let payload = CandidateSelectionPayload(
+            activation: 0, handleIdentity: 0, generation: 0,
+            candidateRevision: 0, layoutRevision: 0, absoluteIndex: 0
+        )
+        XCTAssertTrue(h.controller.selectCandidate(payload: payload), "stale 载荷仍然消费")
+        let slice = Array(h.backend.events[start...])
+        XCTAssertTrue(slice.contains("setLearning(false)"),
+                      "payload 入口必须在 select 之前刷新策略；实际事件：\(slice)")
+        XCTAssertEqual(h.backend.learningFlags.last, false)
+    }
+
+    // MARK: - 隐私热路径：内存镜像 vs 磁盘
+
+    /// 源码契约：`refreshPrivacyPolicy`（每 key / selection / apply 都走）不得读盘。
+    ///
+    /// `LingxiConfigurationStore` 是 final 且直连文件，无法在测试里逐次计数；
+    /// 这里直接锁住源码不变量：热路径函数体内不得出现 `configStore.load()`，
+    /// 且必须按内存镜像（`configMirrorLoaded` / `config`）判定。
+    func testPrivacyHotPathUsesMemoryMirrorOnly() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()   // FrameGateTests
+            .deletingLastPathComponent()   // Tests
+            .deletingLastPathComponent()   // macos
+        let source = try String(contentsOf: root.appendingPathComponent("Sources/InputController/InputController.swift"),
+                                encoding: .utf8)
+        guard let start = source.range(of: "private func refreshPrivacyPolicy(") else {
+            return XCTFail("找不到 refreshPrivacyPolicy 定义")
+        }
+        // 函数体到下一个 `\n    // MARK:` 或下一个 `\n    private func ` 之前（首个闭合足够判定）。
+        let tail = source[start.lowerBound...]
+        guard let end = tail.range(of: "\n    // MARK: -") ?? tail.range(of: "\n    private func ") else {
+            return XCTFail("找不到 refreshPrivacyPolicy 的结束边界")
+        }
+        let body = String(tail[..<end.lowerBound])
+        // 只看代码：注释里可以提到 `configStore.load()`（说明为什么不能调）。
+        let code = body.split(separator: "\n")
+            .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+            .joined(separator: "\n")
+        XCTAssertFalse(code.contains("configStore.load"),
+                       "隐私热路径不得逐键读盘；实际函数体：\(code)")
+        XCTAssertTrue(code.contains("configMirrorLoaded"),
+                      "热路径必须按镜像装载状态判定")
+        XCTAssertTrue(code.contains("configuration: config"),
+                      "热路径必须用内存镜像 `config` 做判定")
+        XCTAssertTrue(code.contains("InputPrivacyPolicy.evaluate"),
+                      "判定必须仍走统一隐私策略入口")
+    }
+
+    /// 镜像从未成功装载（读盘失败）⇒ 保守禁止 AI 与学习，但 L1 输入照常。
+    func testUnloadedConfigMirrorFailsClosedForAIAndLearningButKeepsL1() throws {
+        let h = try makeHarness(storeIsUnreadable: true)
+        XCTAssertFalse(h.controller.configMirrorLoaded,
+                       "读盘失败必须保持「未装载」，否则会按默认配置放行 AI")
+        XCTAssertTrue(h.controller.handle(keyEvent("n", keyCode: 45), client: h.client))
+        XCTAssertTrue(h.controller.handle(keyEvent("i", keyCode: 34), client: h.client))
+
+        let decision = try XCTUnwrap(h.controller.privacyDecisionForTesting)
+        XCTAssertFalse(decision.aiAllowed, "无配置时必须禁止 AI")
+        XCTAssertFalse(decision.learningAllowed, "无配置时必须禁止学习")
+        XCTAssertEqual(h.backend.learningFlags.last, false, "无配置时 Rust 学习闩门必须关")
+        // L1 照常：字母仍进 Rust process，raw 照常累积。
+        XCTAssertTrue(h.backend.events.contains("process"), "L1 输入不得被配置缺失阻断")
+        XCTAssertEqual(h.backend.raw, "ni", "L1 组合必须照常工作")
+        XCTAssertTrue(h.backend.rejected.isEmpty)
+    }
+
+    /// 设置保存后的 cold boundary（`reloadConfigurationMirrorFromStore`）
+    /// 必须让新隐私设置在同一会话内立即生效，且按键仍不读盘。
+    func testReloadConfigurationMirrorAppliesPrivacySettingsImmediately() throws {
+        let h = try makeHarness()
+        XCTAssertTrue(h.controller.handle(keyEvent("n", keyCode: 45), client: h.client))
+        XCTAssertEqual(h.backend.learningFlags.last, true, "默认配置下学习开启")
+
+        // 模拟偏好窗口关掉「暂停学习」再打开：写盘 + 唯一 cold boundary 通知。
+        var config = try h.store.load()
+        config.learningPaused = true
+        try h.store.save(config)
+        h.controller.reloadConfigurationMirrorFromStore()
+        XCTAssertTrue(h.controller.configMirrorLoaded)
+        XCTAssertEqual(h.controller.config.learningPaused, true, "镜像必须已同步新配置")
+
+        XCTAssertTrue(h.controller.handle(keyEvent("i", keyCode: 34), client: h.client))
+        XCTAssertEqual(h.backend.learningFlags.last, false, "暂停学习必须在同一会话立即生效")
+        XCTAssertEqual(h.controller.privacyDecisionForTesting?.learningAllowed, false)
+        XCTAssertEqual(h.backend.raw, "ni", "L1 照常，不受学习闩门影响")
+
+        // 反向：恢复学习后同样立即生效（不得残留上一次收紧）。
+        config.learningPaused = false
+        config.privacyMode = true
+        try h.store.save(config)
+        h.controller.reloadConfigurationMirrorFromStore()
+        XCTAssertEqual(h.controller.privacyDecisionForTesting?.aiAllowed, false,
+                       "隐私模式必须在同一会话立即禁止 AI")
+        config.privacyMode = false
+        try h.store.save(config)
+        h.controller.reloadConfigurationMirrorFromStore()
+        XCTAssertEqual(h.controller.privacyDecisionForTesting?.aiAllowed, true)
+        XCTAssertEqual(h.controller.privacyDecisionForTesting?.learningAllowed, true)
+        XCTAssertTrue(h.backend.rejected.isEmpty)
+    }
+
+    // MARK: - Harness
+
+    private struct Harness {
+        let controller: InputController
+        let client: RecordingInsertionClient
+        let backend: ASCIIOnlyComposingBackend
+        let panel: CandidatePanelController
+        let store: LingxiConfigurationStore
+    }
+
+    private func makeHarness(backendCandidates: [String] = [],
+                             storeIsUnreadable: Bool = false) throws -> Harness {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lingxi-controller-v2-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let store = LingxiConfigurationStore(
+            fileURL: directory.appendingPathComponent("config.json")
+        )
+        if storeIsUnreadable {
+            // 让 `configStore.load()` 真实抛错（目录不能被当成文件解码）。
+            try FileManager.default.createDirectory(at: directory.appendingPathComponent("config.json"),
+                                                    withIntermediateDirectories: true)
+        }
+        let client = RecordingInsertionClient()
+        let backend = ASCIIOnlyComposingBackend(candidateTexts: backendCandidates)
+        let panel = CandidatePanelController()
+        let bridge = RustHostBridge(
+            config: HostConfig(dictPath: "/unused", learnDir: "", pageSize: 45,
+                               scheme: HostConfig.schemeQuanpin),
+            queue: HostExecutionContext.shared.queue,
+            backend: backend
+        )
+        let controller = InputController(
+            bridge: bridge,
+            panel: panel,
+            client: client,
+            configStore: store
+        )
+        controller.replaceL2SettingsStore(L2SettingsStore(configStore: store))
+        // 契约显式化：中文全角 + 智能结构标点开启（默认值同样如此）。
+        XCTAssertEqual(controller.config.chinesePunctuationMode, PunctuationMode.fullwidth.rawValue)
+        XCTAssertTrue(controller.config.smartPunctuationEnabled)
+        return Harness(controller: controller, client: client, backend: backend, panel: panel,
+                       store: store)
+    }
+
+    private func keyEvent(_ characters: String,
+                          charactersIgnoringModifiers: String? = nil,
+                          keyCode: UInt16,
+                          modifiers: NSEvent.ModifierFlags = []) -> NSEvent {
+        NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: modifiers,
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: 0,
+            context: nil,
+            characters: characters,
+            charactersIgnoringModifiers: charactersIgnoringModifiers ?? characters,
+            isARepeat: false,
+            keyCode: keyCode
+        )!
+    }
+
+    private static func stampedPayload() -> CandidateSelectionPayload {
+        CandidateSelectionPayload(
+            activation: 11,
+            handleIdentity: 22,
+            generation: 33,
+            candidateRevision: 44,
+            layoutRevision: 55,
+            absoluteIndex: UInt32.max
+        )
+    }
+}
+
+// MARK: - Backend / client
+
+/// 只接受 Rust 真实支持的组成字符（`a-z` 与 `'`）的伪后端。
+///
+/// 其它字符**明确记录为 reject** 且不推进 generation：不允许「假装支持」，
+/// 否则控制器把数字 / 大写字母喂给引擎的 bug 会被掩盖。
+private final class ASCIIOnlyComposingBackend: HostBackend {
+    private var generation: UInt64 = 1
+    private var composing = false
+    private var rawBytes = ""
+    private let candidateTexts: [String]
+    private(set) var rejected: [Character] = []
+    private(set) var lastSelectedIndex: Int?
+
+    init(candidateTexts: [String] = []) {
+        self.candidateTexts = candidateTexts
+    }
+
+    var raw: String { rawBytes }
+
+    func frame() -> FrameSnapshot { snapshot(commit: nil) }
+
+    func process(_ event: SemanticEvent) throws -> FrameSnapshot {
+        events.append("process")
+        switch event {
+        case let .char(byte, _):
+            let character = Character(UnicodeScalar(byte))
+            guard ("a"..."z").contains(character) || character == "'" else {
+                // 引擎真实能力：core/crates/engine/src/composition.rs 只接受 a-z 与 '。
+                rejected.append(character)
+                return frame()
+            }
+            rawBytes.append(character)
+            composing = true
+            generation &+= 1
+            return frame()
+        case .enter:
+            guard composing else { return frame() }
+            let committed = rawBytes
+            rawBytes = ""
+            composing = false
+            generation &+= 1
+            return snapshot(commit: committed.isEmpty ? nil : committed)
+        case .space:
+            guard composing else { return frame() }
+            rawBytes = ""
+            composing = false
+            generation &+= 1
+            return snapshot(commit: candidateTexts.first ?? "你")
+        case let .select(index, _):
+            lastSelectedIndex = Int(index)
+            guard composing else { return frame() }
+            rawBytes = ""
+            composing = false
+            generation &+= 1
+            let text = Int(index) < candidateTexts.count ? candidateTexts[Int(index)] : "你"
+            return snapshot(commit: text)
+        default:
+            return frame()
+        }
+    }
+
+    func persist() throws {}
+    func maintain(nowMs: UInt64) throws -> FrameSnapshot { frame() }
+    func querySlice(expectedGeneration: UInt64, start: UInt32,
+                    limit: UInt32) throws -> CandidateSliceSnapshot {
+        CandidateSliceSnapshot(generation: generation, sessionId: 1, total: 0, actualStart: 0,
+                               items: [], hasMore: false)
+    }
+    func setView(expectedGeneration: UInt64, start: UInt32, highlight: UInt32) throws -> FrameSnapshot {
+        frame()
+    }
+    func setScheme(_ scheme: UInt32) throws -> FrameSnapshot { frame() }
+    func setJianpin(_ enabled: Bool) throws -> FrameSnapshot { frame() }
+    private(set) var learningFlags: [Bool] = []
+    private(set) var events: [String] = []
+    func setLearningEnabled(_ enabled: Bool) {
+        learningFlags.append(enabled)
+        events.append("setLearning(\(enabled))")
+    }
+    func destroy() {}
+
+    private func snapshot(commit: String?) -> FrameSnapshot {
+        let candidates = composing
+            ? candidateTexts.map { CandidateItem(text: $0, keySpan: 1, kind: .word, source: .static) }
+            : []
+        return FrameSnapshot(
+            generation: generation,
+            sessionId: 1,
+            preedit: composing ? [PreeditSegment(text: rawBytes, kind: .pending)] : [],
+            candidates: candidates,
+            windowStart: 0,
+            highlight: 0,
+            commit: commit,
+            hasMore: false,
+            truncated: false,
+            persistHint: 0,
+            error: nil
+        )
+    }
+}
+
+/// 只记录 `insertText`；不接触真实客户端。
+private final class RecordingInsertionClient: NSObject, IMKTextInput {
+    private(set) var inserted: [String] = []
+
+    func insertText(_ string: Any!, replacementRange: NSRange) {
+        guard let text = string as? String else { return }
+        inserted.append(text)
+    }
+    func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {}
+    func selectedRange() -> NSRange { NSRange(location: 0, length: 0) }
+    func markedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
+    func attributedSubstring(from range: NSRange) -> NSAttributedString! { NSAttributedString(string: "") }
+    func length() -> Int { 0 }
+    func characterIndex(for point: NSPoint, tracking mappingMode: IMKLocationToOffsetMappingMode,
+                        inMarkedRange: UnsafeMutablePointer<ObjCBool>!) -> Int { NSNotFound }
+    func attributes(forCharacterIndex index: Int, lineHeightRectangle lineRect: NSRectPointer!) -> [AnyHashable: Any]! {
+        lineRect?.pointee = NSRect(x: 0, y: 0, width: 1, height: 1)
+        return [:]
+    }
+    func validAttributesForMarkedText() -> [Any]! { [] }
+    func overrideKeyboard(withKeyboardNamed keyboardUniqueName: String!) {}
+    func selectMode(_ modeIdentifier: String!) {}
+    func supportsUnicode() -> Bool { true }
+    func bundleIdentifier() -> String! { "com.lingxi.test.controllerv2" }
+    func windowLevel() -> CGWindowLevel { 0 }
+    func supportsProperty(_ property: TSMDocumentPropertyTag) -> Bool { false }
+    func uniqueClientIdentifierString() -> String! { "controllerv2-test" }
+    func string(from range: NSRange, actualRange: NSRangePointer!) -> String! { "" }
+    func firstRect(forCharacterRange aRange: NSRange, actualRange: NSRangePointer!) -> NSRect { .zero }
+}

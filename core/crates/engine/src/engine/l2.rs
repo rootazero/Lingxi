@@ -3,6 +3,8 @@
 mod tests;
 use super::Engine;
 use crate::l2_token::{L2TokenError, RegisteredL2, issue_id};
+use crate::types::Frame;
+use crate::{CommittedSegment, LastWord, SegmentSource};
 use format::ai_contract::{ByteSpan, L2CandidateClaim, ProofKind, canonical_key_digest, digest};
 use format::constants::L2_MAX_CANDIDATES;
 use format::{L2RegistrationStamp, ValidatedL2Candidate};
@@ -179,6 +181,62 @@ impl Engine {
             return Err(L2TokenError::Reading);
         }
         Ok(syllables)
+    }
+
+    /// 选择一枚已发布的 L2 token 并提交（普通候选上屏，不要求 L3 原子替换回执）。
+    ///
+    /// 默认**不学习**：AI 词不写入 L1 学习层，除非宿主显式上报用户学习开关并通过
+    /// [`Self::select_l2_candidate_with_learning`] 传入 `true`，且引擎学习本身开启。
+    /// 失败（未知 / 过期 / 已消费 / 本地读音或全 span 不符）不提交、不学习、不清注册表。
+    pub fn select_l2_candidate(&mut self, token_id: u64) -> Result<Frame, L2TokenError> {
+        self.select_l2_candidate_with_learning(token_id, false)
+    }
+
+    /// 显式用户学习开关的唯一入口。`learn` 只是许可，不与引擎 `learning` 取反。
+    pub fn select_l2_candidate_with_learning(
+        &mut self,
+        token_id: u64,
+        learn: bool,
+    ) -> Result<Frame, L2TokenError> {
+        // 1. published token + 完整 stamp。注册表按 batch 整体替换，因此旧 token 只会
+        //    在这里返回 Unknown，绝不会命中新 stamp 的条目。
+        let entry = self
+            .ai_commits
+            .entries
+            .iter()
+            .find(|entry| entry.id == token_id && entry.published)
+            .ok_or(L2TokenError::Unknown)?;
+        let stamp = entry.stamp.clone();
+        let candidate = entry.candidate.clone();
+        let syllables = entry.syllables.clone();
+        // 2. 过期（合成/上下文/词表 epoch 变化）与本地重证明：exact 全 span + 本地读音。
+        self.validate_l2_stamp(&stamp)?;
+        self.validate_l2_reading(&candidate, &stamp)?;
+        if syllables.is_empty() {
+            return Err(L2TokenError::Reading);
+        }
+        let last = {
+            let lexicon = self.lexicon();
+            lexicon
+                .find(&syllables, &candidate.text)
+                .and_then(|id| LastWord::of(id, &lexicon))
+        };
+        // 3. 与 L1 选择同一条 finish_commit 路径（Frame.commit、末词、settle 一致）。
+        self.advance_revision();
+        let commit = self.composition.committed_text() + &candidate.text;
+        let mut segments = self.composition.committed_segments();
+        segments.push(CommittedSegment {
+            text: candidate.text.clone(),
+            syllables,
+            source: SegmentSource::L2Candidate,
+            selected: true,
+        });
+        self.finish_commit_gated(segments, last, learn && self.learning);
+        // token 消费一次性：提交成功后整批注册表失效（重复选择即 Unknown）。
+        self.ai_commits.entries.clear();
+        let mut frame = self.frame();
+        frame.commit = Some(commit);
+        Ok(frame)
     }
 
     /// Prefer whole-word proof, then per-character proof. Never trust provider pinyin.

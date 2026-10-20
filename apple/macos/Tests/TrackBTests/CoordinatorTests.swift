@@ -6,16 +6,123 @@ import XCTest
 
 @MainActor
 final class CloudCoordinatorTests: XCTestCase {
+    /// kind 27 派发 + kind 28 回传：成功只经 bridge 一次，重复/迟到只能取消且必须携带完整 owner。
     func testKind27DispatchesAndTypedResultCallsProviderBridgeOnly() throws {
-        let bridge = ProviderCoordinatorBridge()
-        var requests: [(AIL2Request, AIRequestStamp)] = []
-        var cancels: [AIRequestStamp] = []
+        let f = try CoordinatorFixture(acceptsL2: true, withCandidate: false)
+        // 外部/Track C batch（未 trusted）不得开启 L2。
+        XCTAssertFalse(f.externalBatchOpenedL2, "外部/Track C batch 不得开启 L2")
+        XCTAssertEqual(f.recorder.requests.count, 1)
+        let result = try AIL2WireResultEncoder.delivery(f.raw, owner: f.owner)
+        f.coordinator.deliverL2(result)
+        XCTAssertEqual(f.bridge.l2.count, 1)
+        XCTAssertEqual(f.bridge.legacy, 0)
+        // 成功落地后 pending 已被原子终结：重复回传不得第二次生效。
+        f.coordinator.deliverL2(result)
+        XCTAssertEqual(f.bridge.l2.count, 1, "duplicate delivery after success must not re-enter the bridge")
+        // 导航/组合推进后迟到的旧结果同样只能取消，不能覆盖新的 pending。
+        f.coordinator.compositionChanged(.key(.phoneticMutation), frameGeneration: 2)
+        f.coordinator.deliverL2(result)
+        XCTAssertEqual(f.bridge.l2.count, 1, "old generation must not re-enter the bridge")
+        XCTAssertEqual(f.recorder.cancels.count, 2, "duplicate/stale deliveries are cancelled, never re-entered")
+        // 取消必须携带完整原始 owner（session/generation/request/各 revision），不能只比 generation。
+        XCTAssertTrue(f.recorder.cancels.allSatisfy { $0 == f.owner },
+                      "cancellations must preserve the full original owner, not only its generation")
+        XCTAssertEqual(f.recorder.cancels.map(\.identity.request_id), [9, 9])
+        XCTAssertEqual(f.recorder.cancels.map(\.identity.generation),
+                       [f.owner.identity.generation, f.owner.identity.generation])
+        XCTAssertEqual(f.recorder.cancels.map(\.handle_epoch), [5, 5])
+        XCTAssertEqual(f.recorder.cancels.map(\.identity.composition_revision),
+                       [f.owner.identity.composition_revision, f.owner.identity.composition_revision])
+    }
+
+    /// 合法空 overlay（本地证明后无可追加候选）只终结本次 pending：清一次 overlay，
+    /// 不发布任何候选；随后重复回传是迟到结果，只能取消。
+    func testValidEmptyOverlayClearsPendingOnceAndLateDuplicateIsCancelledNeverPublished() throws {
+        let f = try CoordinatorFixture(acceptsL2: true, withCandidate: false)
+        f.coordinator.deliverL2(try AIL2WireResultEncoder.delivery(f.raw, owner: f.owner))
+        XCTAssertEqual(f.clears, 1, "合法空结果只清本次 overlay")
+        XCTAssertTrue(f.publisher.publishedL2.isEmpty, "空结果不得发布候选")
+        XCTAssertNil(f.coordinator.l2Overlay)
+
+        // pending 已原子终结：第二次同样的回传是迟到结果，不得第二次清理或发布。
+        f.coordinator.deliverL2(try AIL2WireResultEncoder.delivery(f.raw, owner: f.owner))
+        XCTAssertEqual(f.clears, 1, "迟到回传不得再次清理 overlay")
+        XCTAssertTrue(f.publisher.publishedL2.isEmpty)
+        XCTAssertEqual(f.recorder.cancels, [f.owner], "迟到回传必须取消完整原始 owner")
+        XCTAssertEqual(f.recorder.requests.count, 1, "迟到回传不得重开 L2 派发")
+        XCTAssertEqual(f.bridge.l2.count, 1)
+    }
+
+    /// 导航冻结只取消在途 L2：迟到 overlay 不发布、不清已展示内容。
+    func testNavigationFreezeDropsLateOverlayWithoutPublishing() throws {
+        let f = try CoordinatorFixture(acceptsL2: true, withCandidate: true)
+        f.coordinator.freezePendingL2()
+        XCTAssertNil(f.coordinator.l2Overlay)
+        f.coordinator.deliverL2(try AIL2WireResultEncoder.delivery(f.raw, owner: f.owner))
+        XCTAssertTrue(f.publisher.publishedL2.isEmpty, "导航冻结后的迟到 overlay 不得发布")
+        XCTAssertEqual(f.clears, 0, "冻结本身不清已发布的 overlay")
+        XCTAssertNil(f.coordinator.l2Overlay)
+        XCTAssertEqual(f.recorder.cancels, [f.owner])
+        XCTAssertEqual(f.bridge.l2.count, 0, "冻结后仍不得回传入桥接")
+    }
+
+    /// 发布面显式拒绝（`acceptsL2 == false`）只终结本次 L2；接受时必须真的发布该 overlay。
+    func testOverlayPublicationNeedsExplicitPublisherAcceptance() throws {
+        let rejecting = try CoordinatorFixture(acceptsL2: false, withCandidate: true)
+        rejecting.coordinator.deliverL2(try AIL2WireResultEncoder.delivery(rejecting.raw, owner: rejecting.owner))
+        XCTAssertTrue(rejecting.publisher.publishedL2.isEmpty)
+        XCTAssertNil(rejecting.coordinator.l2Overlay)
+        // 发布失败只清本次 overlay；随后的 providerFailure reset 再清一次已发布面。
+        XCTAssertEqual(rejecting.clears, 2, "发布失败不得留下 overlay，也不得降级成 L1")
+        XCTAssertTrue(rejecting.recorder.cancels.isEmpty, "发布失败不是取消")
+
+        let accepting = try CoordinatorFixture(acceptsL2: true, withCandidate: true)
+        accepting.coordinator.deliverL2(try AIL2WireResultEncoder.delivery(accepting.raw, owner: accepting.owner))
+        XCTAssertEqual(accepting.publisher.publishedL2.count, 1, "显式接受时必须发布")
+        XCTAssertEqual(accepting.publisher.publishedL2.first?.stamp, accepting.stamp)
+        XCTAssertEqual(accepting.coordinator.l2Overlay?.stamp, accepting.stamp)
+        XCTAssertEqual(accepting.clears, 0)
+    }
+}
+
+// MARK: - 真实协调器 L2 夹具
+
+/// Provider 派发记录（取消/派发都记录完整 owner）。
+private final class L2Recorder: @unchecked Sendable {
+    var requests: [(AIL2Request, AIRequestStamp)] = []
+    var cancels: [AIRequestStamp] = []
+}
+
+/// 打开一次真实 L2 派发（kind 27 → coordinator.pendingL2），并预先准备与本次 stamp
+/// 匹配的 kind 28 overlay 字节，供桥接回传时使用。
+@MainActor
+private final class CoordinatorFixture {
+    let bridge = ProviderCoordinatorBridge()
+    let publisher = FakePublisher()
+    let timers = ManualTimers()
+    let recorder = L2Recorder()
+    let coordinator: TrackBCoordinator
+    let stamp: AIL2RequestStamp
+    let owner: AIRequestStamp
+    let raw: AIL2ProviderRawResult
+    /// 未 trusted 的外部 batch（`route`）是否错误地开出了 L2 派发。
+    let externalBatchOpenedL2: Bool
+    /// 夹具建立阶段（activate/updateL2Config）自身已产生的 overlay 清理次数。
+    private let baselineClears: Int
+    var clears: Int { publisher.l2Clears - baselineClears }
+
+    init(acceptsL2: Bool, withCandidate: Bool) throws {
+        let recorder = self.recorder
+        let timers = self.timers
+        let publisher = self.publisher
+        publisher.acceptsL2 = acceptsL2
         let port = TrackBProviderPort(rank: { _ in XCTFail("must not use Rank") },
             continuation: { _ in XCTFail("must not use Continuation") },
-            cancel: { cancels.append($0) }, revoke: { _ in },
-            l2: { requests.append(($0, $1)) })
+            cancel: { recorder.cancels.append($0) }, revoke: { _ in },
+            l2: { recorder.requests.append(($0, $1)) })
         let coordinator = TrackBCoordinator(bridge: bridge, handleEpoch: 5, provider: port,
-            timers: ManualTimers(), clock: { 100 })
+            timers: timers, clock: { 100 })
+        coordinator.publisher = publisher
         coordinator.activate(session: 1, activation: 4, client: 3,
             config: TrackBConfig(localEnabled: false, continuationEnabled: false), secure: false)
         coordinator.updateL2Config(L2ConfigV2(configRevision: 2, capabilityRevision: 1, aiEnabled: true,
@@ -44,23 +151,68 @@ final class CloudCoordinatorTests: XCTestCase {
         let batch = OwnedAIBatch(identity: identity, effects: [
             .l2Request(identity: identity, arg0: 9, arg1: identity.generation, payload: request)
         ])
+        // 外部/Track C batch 不得开启 L2（trusted == false）。
         coordinator.route(batch, now_ms: 100)
-        XCTAssertTrue(requests.isEmpty, "外部/Track C batch 不得开启 L2")
+        self.externalBatchOpenedL2 = !recorder.requests.isEmpty
         bridge.next = batch
         coordinator.ingestKeyMetadata(.timer(identity: idle, timer_kind: .debounce,
             deadline_ms: 100, timer_token: 1), now_ms: 100)
-        XCTAssertEqual(requests.count, 1)
-        let (_, owner) = try XCTUnwrap(requests.first)
-        let raw = AIL2ProviderRawResult(stamp: stamp,
+        let dispatched = try XCTUnwrap(recorder.requests.first, "L2 请求必须先真实派发")
+        self.coordinator = coordinator
+        self.baselineClears = publisher.l2Clears
+        self.stamp = dispatched.0.stamp
+        self.owner = dispatched.1
+        self.raw = AIL2ProviderRawResult(stamp: self.stamp,
             words: [.init(text: "你", normalized_syllables: ["ni"])], associations: [])
-        let result = try AIL2WireResultEncoder.delivery(raw, owner: owner)
-        coordinator.deliverL2(result)
-        XCTAssertEqual(bridge.l2.count, 1)
-        XCTAssertEqual(bridge.legacy, 0)
-        coordinator.compositionChanged(.key(.phoneticMutation), frameGeneration: 2)
-        coordinator.deliverL2(result)
-        XCTAssertEqual(bridge.l2.count, 1, "old generation must not re-enter the bridge")
-        XCTAssertEqual(cancels, [owner])
+        // 与本次 pending stamp 完全匹配的 kind 28 overlay（生产 schema；空/单候选两态）。
+        bridge.overlay = try AIL2WireCodec.decodeOverlay(
+            Self.overlayPayload(stamp: self.stamp, withCandidate: withCandidate))
+    }
+
+    /// kind 28 生产 overlay 字节（布局与 AIOverlayTests 夹具一致，不改 wire）。
+    private static func overlayPayload(stamp: AIL2RequestStamp, withCandidate: Bool) throws -> Data {
+        var body = AIL2WireResultWriter()
+        body.appendTopLevelPrefix()
+        try body.appendStamp(stamp)
+        if withCandidate {
+            try body.appendCount(1)
+            try body.appendString("浩", cap: AIL2WireResultLimit.textBytes)
+            try body.appendCount(1)
+            try body.appendString("hao", cap: AIL2WireResultLimit.syllableBytes)
+            body.appendListPadding(1)
+            body.appendByteSpan(.init(start: 2, end: 3))
+            body.appendDigest([UInt8](repeating: 1, count: 32))
+            body.appendU32(0) // proof kind: exact
+            body.appendU32(1) // source: l2Candidate
+            body.appendListPadding(1)
+        } else {
+            try body.appendCount(0)
+        }
+        try body.appendCount(0) // association texts（生产 L2 交付恒为空）
+        let nested = Data(body.bytes)
+        var header = AIL2WireResultWriter()
+        header.appendU32(AIL2WireTag.schema)
+        header.appendU32(28)
+        header.appendU32(UInt32(nested.count))
+        var bytes = Data(header.bytes) + nested
+        bytes += Data(repeating: 0, count: (4 - nested.count % 4) % 4)
+
+        var w = AIL2WireResultWriter()
+        if withCandidate {
+            try w.appendCount(1); w.appendU64(41); w.appendListPadding(1)
+        } else {
+            try w.appendCount(0)
+        }
+        let prefix: [UInt32] = [0, 1, 2]
+        try w.appendCount(prefix.count)
+        for index in prefix { w.appendU32(index) }
+        w.appendListPadding(prefix.count)
+        try w.appendCount(0) // displacedL1
+        w.appendU32(UInt32(prefix.count)) // appendIndex == L1 完整长度
+        w.appendU64(7) // frameGeneration（宿主 frame，与 Engine generation 无关）
+        try w.appendCount(0) // associations
+        bytes += Data(w.bytes)
+        return bytes
     }
 }
 
@@ -69,13 +221,17 @@ private final class ProviderCoordinatorBridge: AIHostBridgeProtocol {
     var l2: [AIL2ResultDelivery] = []
     var legacy = 0
     var next: OwnedAIBatch?
+    /// 非 nil 时 `deliverL2` 返回一个真实的 kind 28 overlay effect（模拟 Rust 已校验的投影）。
+    var overlay: AIL2ValidatedOverlay?
     func process(_ event: AIEvent, now_ms: UInt64) throws -> OwnedAIBatch {
         defer { next = nil }
         return next ?? .init(identity: .zero, effects: [])
     }
     func deliverL2(_ result: AIL2ResultDelivery, now_ms: UInt64) throws -> OwnedAIBatch {
         l2.append(result)
-        return .init(identity: result.owner.identity, effects: [])
+        guard let overlay else { return .init(identity: result.owner.identity, effects: []) }
+        return .init(identity: result.owner.identity,
+                     effects: [.l2Overlay(identity: result.owner.identity, payload: overlay)])
     }
     func deliver(_ result: AIProviderResult, now_ms: UInt64) throws -> OwnedAIBatch {
         legacy += 1

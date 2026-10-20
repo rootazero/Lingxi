@@ -1,8 +1,37 @@
 //! 双拼：两键一音节，表驱动。解码结果与全拼同为 `Edge`，下游不知道双拼存在。
+//!
+//! 每个方案只提供一张 [`Scheme`] 数据表（键位 → 声母 / 韵母 / 零声母），解码、编码、合法性
+//! 检查全部由 [`scheme`] 里的共享实现完成，本模块不按方案分支任何输入逻辑。新增方案只需
+//! 加一个数据模块，并把 `(canonical name, 表)` 登记进 [`BUILTIN_TABLES`]。
+pub mod abc;
+pub mod jiajia;
+pub mod microsoft;
 pub mod scheme;
+pub mod sogou;
 pub mod xiaohe;
+pub mod ziguang;
+pub mod ziranma;
 
 pub use scheme::Scheme;
+
+/// 内建双拼方案表：(协议名, 表)。顺序即 `registry` 中的展示顺序基线。
+pub const BUILTIN_TABLES: &[(&str, &Scheme)] = &[
+    ("xiaohe", &xiaohe::XIAOHE),
+    ("ziranma", &ziranma::ZIRANMA),
+    ("microsoft", &microsoft::MICROSOFT),
+    ("sogou", &sogou::SOGOU),
+    ("abc", &abc::ABC),
+    ("jiajia", &jiajia::JIAJIA),
+    ("ziguang", &ziguang::ZIGUANG),
+];
+
+/// 按协议名取内建表；未知名返回 `None`（不 panic、不猜测）。
+pub fn table_for_name(name: &str) -> Option<&'static Scheme> {
+    BUILTIN_TABLES
+        .iter()
+        .find(|(candidate, _)| *candidate == name)
+        .map(|(_, table)| *table)
+}
 
 use crate::keyboard::neighbors;
 use crate::spec::{Edge, EdgeOptions, SpellingKind, SyllableSpec, fuzzy_edges};
@@ -80,6 +109,22 @@ mod tests {
             spec: SyllableSpec::exact(syllable_id(text).unwrap()),
             kind: SpellingKind::Exact,
         }
+    }
+
+    #[test]
+    fn every_builtin_table_is_registered_once_with_a_matching_name() {
+        let names: Vec<&str> = BUILTIN_TABLES.iter().map(|(name, _)| *name).collect();
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), names.len(), "重名方案：{names:?}");
+        for (name, table) in BUILTIN_TABLES {
+            assert_eq!(table.name, *name, "表内 name 与注册名不一致");
+            assert_eq!(table_for_name(name).map(|t| t.name), Some(*name));
+        }
+        assert!(table_for_name("nope").is_none());
+        assert!(table_for_name("").is_none());
+        assert_eq!(BUILTIN_TABLES.len(), 7);
     }
 
     #[test]

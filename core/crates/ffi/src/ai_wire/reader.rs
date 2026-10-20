@@ -186,6 +186,13 @@ impl<'a> Reader<'a> {
         Ok(count)
     }
 
+    /// True when every byte of the envelope has been consumed. Used by codecs
+    /// whose newest revision appends an optional trailing section: a V1 producer
+    /// simply stops early and yields `None`.
+    pub(super) fn is_empty(&self) -> bool {
+        self.position == self.bytes.len()
+    }
+
     pub(super) fn finish(self) -> Result<(), WireError> {
         if self.position == self.bytes.len() {
             Ok(())

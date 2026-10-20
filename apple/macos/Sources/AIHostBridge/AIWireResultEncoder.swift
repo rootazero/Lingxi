@@ -26,6 +26,9 @@ public enum AIL2WireResultError: Error, Equatable, Sendable {
     case syllableCountMismatch
     case missingSyllables
     case invalidStamp
+    case oversizedDecisionText
+    case emptyDecisionTarget
+    case nonFiniteConfidence
 }
 
 // MARK: - Limits mirror
@@ -40,6 +43,8 @@ public enum AIL2WireResultLimit {
     public static let associationTextBytes: Int = 128
     public static let schemeBytes: Int = 16
     public static let digestBytes: Int = 32
+    /// `L2_DECISION_SECTION` in `core/crates/ffi/src/ai_wire/l2_codec.rs`.
+    public static let decisionSection: UInt32 = 1
 }
 
 // MARK: - L2 wire result writer (Swift mirror of Rust `Writer`)
@@ -131,13 +136,45 @@ public struct AIL2WireResultPayload: Equatable, Sendable {
     public let stamp: AIL2RequestStamp
     public let candidates: [AIL2WireResultCandidate]
     public let associations: [AIL2WireResultAssociation]
+    /// Optional appended decision section. `nil` reproduces the legacy bytes exactly.
+    public let decision: AIL2WireResultDecision?
 
     public init(stamp: AIL2RequestStamp,
                 candidates: [AIL2WireResultCandidate],
-                associations: [AIL2WireResultAssociation]) {
+                associations: [AIL2WireResultAssociation],
+                decision: AIL2WireResultDecision? = nil) {
         self.stamp = stamp
         self.candidates = candidates
         self.associations = associations
+        self.decision = decision
+    }
+}
+
+/// Mirror of Rust `DecisionClaim`; the span is always taken from the request
+/// stamp, never from the provider.
+public struct AIL2WireResultDecision: Equatable, Sendable {
+    /// `DECISION_CLAIM_TEXT_BYTES` in `core/crates/ai/src/constants.rs`.
+    public static let textBytes: Int = 96
+
+    public let action: AIL2ProviderRawDecision.Action
+    public let target: String
+    public let pinyin: String
+    public let quote: String
+    /// `Float.bitPattern`, observability only.
+    public let modelConfidenceBits: UInt32
+
+    public init(action: AIL2ProviderRawDecision.Action, target: String, pinyin: String,
+                quote: String, modelConfidenceBits: UInt32) {
+        self.action = action
+        self.target = target
+        self.pinyin = pinyin
+        self.quote = quote
+        self.modelConfidenceBits = modelConfidenceBits
+    }
+
+    public init(_ raw: AIL2ProviderRawDecision) {
+        self.init(action: raw.action, target: raw.target, pinyin: raw.pinyin,
+                  quote: raw.contextQuote, modelConfidenceBits: raw.modelConfidence.bitPattern)
     }
 }
 
@@ -208,6 +245,7 @@ public enum AIL2WireResultEncoder {
         try w.appendStamp(payload.stamp)
         try appendCandidateList(&w, list: payload.candidates)
         try appendAssociationList(&w, list: payload.associations)
+        try appendDecision(&w, decision: payload.decision, stamp: payload.stamp)
         let data = Data(w.bytes)
         guard data.count <= AIL2WireResultLimit.ownedBytes else { throw AIL2WireResultError.oversizedPayload }
         return data
@@ -238,7 +276,8 @@ public enum AIL2WireResultEncoder {
         return try encode(AIL2WireResultPayload(
             stamp: raw.stamp,
             candidates: candidates,
-            associations: raw.associations.map { AIL2WireResultAssociation(text: $0.text) }
+            associations: raw.associations.map { AIL2WireResultAssociation(text: $0.text) },
+            decision: raw.decision.map(AIL2WireResultDecision.init)
         ))
     }
 }
@@ -266,6 +305,38 @@ private func validate(payload: AIL2WireResultPayload) throws {
         if !seenAssoc.insert(a.text).inserted {
             throw AIL2WireResultError.emptyText
         }
+    }
+    if let decision = payload.decision { try validateDecision(decision) }
+}
+
+/// The frozen trailing section is written **only** when a decision exists, so a
+/// `nil` decision keeps the legacy bytes bit-identical.
+private func appendDecision(_ w: inout AIL2WireResultWriter,
+                            decision: AIL2WireResultDecision?,
+                            stamp: AIL2RequestStamp) throws {
+    guard let decision else { return }
+    w.appendU32(AIL2WireResultLimit.decisionSection)
+    w.appendU32(decision.action.wireValue)
+    // The span is local: it always mirrors the request stamp's remaining span.
+    w.appendU32(1)
+    w.appendByteSpan(stamp.remaining_key_span)
+    try w.appendString(decision.target, cap: AIL2WireResultDecision.textBytes)
+    try w.appendString(decision.pinyin, cap: AIL2WireResultDecision.textBytes)
+    try w.appendString(decision.quote, cap: AIL2WireResultDecision.textBytes)
+    w.appendU32(decision.modelConfidenceBits)
+}
+
+/// Mirrors Rust `DecisionClaim::resolve` refusals that are expressible without
+/// local state: unknown actions, oversized fields, empty supplement/promote
+/// targets and non-finite confidence.
+private func validateDecision(_ d: AIL2WireResultDecision) throws {
+    func bounded(_ value: String) -> Bool { value.utf8.count <= AIL2WireResultDecision.textBytes }
+    guard bounded(d.target), bounded(d.pinyin), bounded(d.quote) else {
+        throw AIL2WireResultError.oversizedDecisionText
+    }
+    if d.action != .none, d.target.isEmpty { throw AIL2WireResultError.emptyDecisionTarget }
+    guard Float(bitPattern: d.modelConfidenceBits).isFinite else {
+        throw AIL2WireResultError.nonFiniteConfidence
     }
 }
 

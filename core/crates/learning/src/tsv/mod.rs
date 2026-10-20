@@ -11,6 +11,16 @@ pub const COUNTS_FILE: &str = "counts.tsv";
 pub const NGRAM_FILE: &str = "ngram.tsv";
 pub const HEADER_PREFIX: &str = "# learning v1 tick=";
 
+/// 「清理学习统计进行中」标记。存在时读取方必须把 `counts.tsv` / `ngram.tsv` 当作空表：三个文件
+/// 各自原子、整体不原子，只有这个单文件标记能让「清到一半」的状态对读取方仍是一份完整结果。
+/// 写入与删除顺序见 `crate::learner::FileLearner::clear_statistics`。
+pub const STATISTICS_CLEAR_FILE: &str = "statistics.clear";
+
+/// 标记文件的内容（读取方只看文件是否存在；tick 只为排障留痕）。
+pub fn statistics_clear_marker(tick: u32) -> String {
+    format!("# learning statistics-clear v1 tick={tick}\n")
+}
+
 /// `words.tsv` 一行：规范音节（写出为音节名以空格连）、文本、建词 tick。
 #[derive(Clone, Debug, PartialEq)]
 pub struct WordRow {

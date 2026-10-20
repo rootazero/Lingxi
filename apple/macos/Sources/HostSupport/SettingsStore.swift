@@ -13,6 +13,8 @@ public struct L2Settings: Equatable, Sendable {
     public var l2Enabled: Bool
     /// 统一模型 Provider 策略，L2/L3 共用。
     public var provider: ProviderPolicy
+    /// 已下线：旧「联想 / continuation」开关。保留字段仅为源码兼容，
+    /// 在任何加载 / 保存路径上都固定为 `false`（旧配置的 `true` 不可复活）。
     public var l2AssociationEnabled: Bool
     public var l2ReplacementSlots: Int
     public var l3AutoSentenceCorrection: Bool
@@ -27,7 +29,7 @@ public struct L2Settings: Equatable, Sendable {
         provider: ProviderPolicy = .local,
         l2AssociationEnabled: Bool = false,
         l2ReplacementSlots: Int = 2,
-        l3AutoSentenceCorrection: Bool = true,
+        l3AutoSentenceCorrection: Bool = false,
         l3AutoConsent: L3AutoConsent? = nil,
         behaviorRevision: UInt64 = 0,
         aiResponseSpeed: AIResponseSpeed = .fast
@@ -45,11 +47,19 @@ public struct L2Settings: Equatable, Sendable {
     }
 
     /// 旧适配器构造，仅用于迁移旧调用者，不产生独立的层级 Provider 状态。
+    /// `continuationEnabled` 仅为源码兼容保留：联想浮层已下线，参数值被丢弃，
+    /// 结果中的 `l2AssociationEnabled` 恒为 `false`。
     public init(aiEnabled: Bool, mode: L2ProviderMode, continuationEnabled: Bool, tailSlots: Int) {
         self.init(aiMasterEnabled: aiEnabled, l2Enabled: aiEnabled,
                   provider: mode == .local ? .local : .cloud,
-                  l2AssociationEnabled: continuationEnabled,
+                  l2AssociationEnabled: false,
                   l2ReplacementSlots: tailSlots)
+    }
+
+    /// 自动替换的唯一判定：用户开关 **且** 有效独立 consent（与
+    /// `LingxiConfiguration.l3AutoCorrectionEffective` 同义，供运行时/测试使用）。
+    public var l3AutoCorrectionEffective: Bool {
+        l3AutoSentenceCorrection && L3AutoConsentPolicy.authorizes(l3AutoConsent)
     }
 
     public static let defaults = L2Settings(
@@ -59,7 +69,7 @@ public struct L2Settings: Equatable, Sendable {
         provider: .local,
         l2AssociationEnabled: false,
         l2ReplacementSlots: 2,
-        l3AutoSentenceCorrection: true,
+        l3AutoSentenceCorrection: false,
         l3AutoConsent: nil,
         behaviorRevision: 0,
         aiResponseSpeed: .fast
@@ -112,7 +122,8 @@ public final class L2SettingsStore: @unchecked Sendable {
                 aiMasterEnabled: config.aiEnabled,
                 l2Enabled: config.l2Enabled,
                 provider: config.provider,
-                l2AssociationEnabled: config.l2AssociationEnabled,
+                // 联想入口已下线：旧配置里的 true 不得回流。
+                l2AssociationEnabled: false,
                 l2ReplacementSlots: slots,
                 l3AutoSentenceCorrection: config.l3AutoSentenceCorrection,
                 l3AutoConsent: config.l3AutoConsent,
@@ -131,7 +142,8 @@ public final class L2SettingsStore: @unchecked Sendable {
         config.aiEnabled = value.aiMasterEnabled
         config.l2Enabled = value.l2Enabled
         config.provider = value.provider
-        config.l2AssociationEnabled = value.l2AssociationEnabled
+        // 不再保存该弃用开关；旧 true 值不会被重新写入或重新启用。
+        config.l2AssociationEnabled = false
         config.l2ReplacementSlots = value.l2ReplacementSlots
         config.l3AutoSentenceCorrection = value.l3AutoSentenceCorrection
         config.l3AutoConsent = value.l3AutoConsent

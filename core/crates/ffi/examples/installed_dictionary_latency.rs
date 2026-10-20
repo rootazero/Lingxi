@@ -1,0 +1,813 @@
+//! 安装词库（真实 `base.lx`）上的 FFI 调用延迟探针。
+//!
+//! 口径（读数字前先读这里）：
+//!
+//! - 只测 **Rust FFI 入口的调用耗时**：`lx_host_create` / `lx_host_process`
+//!   （char / backspace / move_page）/ `lx_host_query_slice`。
+//! - **不含** AppKit 事件分发 → 候选面板可见的完整 IME 路径，不含 Swift 宿主、
+//!   输入法进程启动、系统按键事件注入、云网络、本地模型推理。
+//! - 不使用用户配置、不启用 learner（`learn_dir` 为空）、不启用 AI / 网络：
+//!   探针自建独立 `LxHost`，只读打开词库文件。
+//! - 每个样本前先 `LX_EV_RESET` 回到同一初始状态（组成清空、窗口/高亮归零），
+//!   使样本之间可比；准备动作（reset + 前缀键入）**不计入**被测区间。
+//! - 分位数用 nearest-rank（每个样本都参与排序，不近似、不丢离群点），warmup 与
+//!   采样分离。
+//!
+//! 用法：
+//!
+//! ```text
+//! LINGXI_INSTALLED_DICT=/path/to/base.lx \
+//!   cargo run --release -p ffi --example installed_dictionary_latency -- \
+//!   [--dict PATH] [--warmup 200] [--samples 2000] [--init-rounds 5] [--page-size 9]
+//! ```
+//!
+//! 输出为 `INSTDICT_LATENCY_*` 前缀的 JSON 行，可直接重跑对比。任一步失败打印
+//! `INSTDICT_LATENCY_ERROR` 并以退出码 1 结束，不输出假数字。
+
+use core::mem::size_of;
+use core::ptr;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use ffi::abi::{
+    LX_ABI_VERSION, LX_EV_BACKSPACE, LX_EV_CHAR, LX_EV_MOVE_PAGE, LX_EV_RESET,
+    LX_HOST_CONFIG_VERSION, LxBytes, LxEvent, LxFrame, LxHostConfig, LxSliceRequest, LxSliceResult,
+    LxStatus,
+};
+use ffi::host::{LxHost, lx_host_create, lx_host_destroy, lx_host_process, lx_host_query_slice};
+use pinyin::{BuiltinDoublePinyin, DoublePinyinScheme, syllable};
+
+const WARMUP_DEFAULT: usize = 200;
+const SAMPLES_DEFAULT: usize = 2000;
+const INIT_ROUNDS_DEFAULT: usize = 5;
+const PAGE_SIZE_DEFAULT: u32 = 9;
+
+/// 被测词条：中文文本 + 音节序列（音节序列用于按方案编码成按键）。
+const WORDS: [(&str, [&str; 2]); 3] = [
+    ("你好", ["ni", "hao"]),
+    ("飞翔", ["fei", "xiang"]),
+    ("组织", ["zu", "zhi"]),
+];
+
+fn main() {
+    let args = match Args::parse(std::env::args().skip(1)) {
+        Ok(args) => args,
+        Err(message) => fail(&message),
+    };
+    let dict_meta = match DictMeta::read(&args.dict) {
+        Ok(meta) => meta,
+        Err(message) => fail(&message),
+    };
+
+    println!(
+        "INSTDICT_LATENCY_PROTOCOL {{\"probe\":\"installed_dictionary_latency\",\"version\":1,\
+\"abi_version\":{LX_ABI_VERSION},\"host_config_version\":{LX_HOST_CONFIG_VERSION},\
+\"quantile\":\"nearest-rank\",\"units\":\"ns\",\"page_size\":{},\"warmup\":{},\
+\"samples\":{},\"init_rounds\":{}}}",
+        args.page_size, args.warmup, args.samples, args.init_rounds
+    );
+    println!("INSTDICT_LATENCY_ENV {}", env_json());
+    println!(
+        "INSTDICT_LATENCY_SCOPE {{\
+\"measures\":\"Rust FFI calls on this process's calling thread\",\
+\"includes\":[\"lx_host_create\",\"lx_host_process(LX_EV_CHAR|LX_EV_BACKSPACE|LX_EV_MOVE_PAGE)\",\"lx_host_query_slice\"],\
+\"excludes\":[\"AppKit/Swift host\",\"IME key event delivery\",\"candidate panel render\",\"IME process launch\",\
+\"cloud network\",\"local AI model\",\"end-to-end visible latency\",\"keyboard hardware\"],\
+\"state_reset_per_sample\":\"LX_EV_RESET + prefix typing, untimed\",\
+\"l2\":\"not measured: no public FFI entry for L2 prepare/install; it needs the AI wire proposal path, which this probe must not enable\",\
+\"learner\":\"disabled (learn_dir empty)\",\
+\"ai\":\"disabled (no AiHost state touched, no network)\",\
+\"config\":\"independent LxHost, no user settings/credentials read\"}}"
+    );
+    println!(
+        "INSTDICT_LATENCY_FIXTURE {{\"dict_path\":{},\"size_bytes\":{},\"sha256\":{},\"mtime_unix\":{},\
+\"format\":\"lx container (mmap)\",\"read_only\":true,\"learn_dir\":null,\"jianpin_enabled\":1,\
+\"page_size\":{},\"scheme_matrix\":[\"quanpin\",\"ziranma\",\"sogou\"]}}",
+        json_string(&dict_meta.path),
+        dict_meta.size_bytes,
+        json_string(&dict_meta.sha256),
+        dict_meta.mtime_unix,
+        args.page_size
+    );
+
+    measure_cold_init(&args, &dict_meta);
+
+    let cases = build_cases();
+    for case in &cases {
+        let host = match create_host(&args, case.scheme_code) {
+            Ok(host) => host,
+            Err(message) => fail(&message),
+        };
+        let primary = case.scheme_code == 0;
+        if let Err(message) = run_case(host, &args, case, primary) {
+            unsafe { lx_host_destroy(host) };
+            fail(&message);
+        }
+        unsafe { lx_host_destroy(host) };
+    }
+
+    println!("INSTDICT_LATENCY_DONE {{\"status\":\"ok\"}}");
+}
+
+// ---------------------------------------------------------------- arguments --
+
+struct Args {
+    dict: PathBuf,
+    warmup: usize,
+    samples: usize,
+    init_rounds: usize,
+    page_size: u32,
+}
+
+impl Args {
+    fn parse(mut argv: impl Iterator<Item = String>) -> Result<Args, String> {
+        let env_dict = std::env::var("LINGXI_INSTALLED_DICT").ok();
+        let mut dict = env_dict.map(PathBuf::from);
+        let mut warmup = WARMUP_DEFAULT;
+        let mut samples = SAMPLES_DEFAULT;
+        let mut init_rounds = INIT_ROUNDS_DEFAULT;
+        let mut page_size = PAGE_SIZE_DEFAULT;
+        while let Some(flag) = argv.next() {
+            let mut value = || argv.next().ok_or_else(|| format!("{flag} 缺少取值"));
+            match flag.as_str() {
+                "--dict" => dict = Some(PathBuf::from(value()?)),
+                "--warmup" => warmup = parse_usize(&value()?, flag.as_str())?,
+                "--samples" => samples = parse_usize(&value()?, flag.as_str())?,
+                "--init-rounds" => init_rounds = parse_usize(&value()?, flag.as_str())?,
+                "--page-size" => {
+                    let raw = parse_usize(&value()?, flag.as_str())?;
+                    page_size = u32::try_from(raw)
+                        .ok()
+                        .filter(|size| (1..=64).contains(size))
+                        .ok_or_else(|| "--page-size 必须在 1..=64".to_string())?;
+                }
+                other => return Err(format!("未知参数 {other}")),
+            }
+        }
+        Ok(Args {
+            dict: dict.ok_or_else(|| {
+                "缺少词库路径：用 --dict PATH 或环境变量 LINGXI_INSTALLED_DICT".to_string()
+            })?,
+            warmup,
+            samples,
+            init_rounds,
+            page_size,
+        })
+    }
+}
+
+fn parse_usize(raw: &str, flag: &str) -> Result<usize, String> {
+    raw.parse::<usize>()
+        .map_err(|error| format!("{flag} 取值非法（{raw}）：{error}"))
+}
+
+// ------------------------------------------------------------------ fixture --
+
+struct DictMeta {
+    path: String,
+    size_bytes: u64,
+    sha256: String,
+    mtime_unix: u64,
+}
+
+impl DictMeta {
+    fn read(path: &Path) -> Result<DictMeta, String> {
+        let metadata = std::fs::metadata(path)
+            .map_err(|error| format!("读不到词库 {}：{error}", path.display()))?;
+        if !metadata.is_file() {
+            return Err(format!("词库路径不是普通文件：{}", path.display()));
+        }
+        let bytes = std::fs::read(path)
+            .map_err(|error| format!("读词库失败 {}：{error}", path.display()))?;
+        let mtime_unix = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |delta| delta.as_secs());
+        Ok(DictMeta {
+            path: path.display().to_string(),
+            size_bytes: metadata.len(),
+            sha256: sha256_hex(&bytes),
+            mtime_unix,
+        })
+    }
+}
+
+/// 冷启动：独立建宿主（打开 + mmap + 解析 + 构造引擎），逐轮列出毫秒，**不做分位数外推**。
+fn measure_cold_init(args: &Args, meta: &DictMeta) {
+    let mut each_ms = Vec::with_capacity(args.init_rounds);
+    for _ in 0..args.init_rounds {
+        let started = Instant::now();
+        let host = match create_host(args, 0) {
+            Ok(host) => host,
+            Err(message) => fail(&message),
+        };
+        let elapsed_ns = dur_ns(started);
+        unsafe { lx_host_destroy(host) };
+        each_ms.push(round_ms(elapsed_ns));
+    }
+    println!(
+        "INSTDICT_LATENCY_INIT {{\"op\":\"lx_host_create\",\"dict_size_bytes\":{},\"rounds\":{},\
+\"each_ms\":{},\"note\":\"cold open+mmap+parse+Engine::new per round; first round may include page-cache misses; not a quantile claim\"}}",
+        meta.size_bytes,
+        args.init_rounds,
+        f64_list(&each_ms)
+    );
+}
+
+// ------------------------------------------------------------------- cases --
+
+struct Case {
+    scheme_code: u32,
+    scheme_name: &'static str,
+    word: &'static str,
+    keys: Vec<u8>,
+    encode_note: &'static str,
+}
+
+fn build_cases() -> Vec<Case> {
+    let mut cases = Vec::new();
+    let schemes: [(&'static str, u32); 3] = [("quanpin", 0), ("ziranma", 2), ("sogou", 4)];
+    for (scheme_name, scheme_code) in schemes {
+        for (word, syllables) in WORDS {
+            let keys = match encode_keys(scheme_name, &syllables) {
+                Ok(keys) => keys,
+                Err(message) => fail(&message),
+            };
+            cases.push(Case {
+                scheme_code,
+                scheme_name,
+                word,
+                keys,
+                encode_note: if scheme_code == 0 {
+                    "full-pinyin letters"
+                } else {
+                    "shuangpin two-key encoding from pinyin tables"
+                },
+            });
+        }
+    }
+    cases
+}
+
+/// 按方案把音节序列编码成按键串：全拼直接拼音节，双拼按引擎同一张键位表编码。
+fn encode_keys(scheme_name: &str, syllables: &[&str; 2]) -> Result<Vec<u8>, String> {
+    if scheme_name == "quanpin" {
+        let mut keys = String::new();
+        for syllable_text in syllables {
+            keys.push_str(syllable_text);
+        }
+        return Ok(keys.into_bytes());
+    }
+    let which = BuiltinDoublePinyin::from_name(scheme_name)
+        .ok_or_else(|| format!("未知双拼方案 {scheme_name}"))?;
+    let table = DoublePinyinScheme::builtin(which)
+        .ok_or_else(|| format!("方案 {scheme_name} 没有内建键位表"))?;
+    let mut keys = Vec::with_capacity(syllables.len() * 2);
+    for syllable_text in syllables {
+        let id = syllable::syllable_id(syllable_text)
+            .ok_or_else(|| format!("音节 {syllable_text} 不在音节表内"))?;
+        let pair = table
+            .encode(id)
+            .ok_or_else(|| format!("方案 {scheme_name} 编码不出音节 {syllable_text}"))?;
+        keys.extend_from_slice(&pair);
+    }
+    Ok(keys)
+}
+
+// --------------------------------------------------------------------- run --
+
+/// 一个用例：先探命中（候选总数），再无命中则跳过；命中则跑该用例的算子。
+fn run_case(host: *mut LxHost, args: &Args, case: &Case, primary: bool) -> Result<(), String> {
+    let probe = probe_case(host, args.page_size, &case.keys)?;
+    if probe.total == 0 {
+        println!(
+            "INSTDICT_LATENCY_SKIP {{\"scheme\":\"{}\",\"scheme_code\":{},\"word\":{},\"keys\":{},\
+\"reason\":\"zero_candidates_at_full_key\",\"candidates\":0}}",
+            case.scheme_name,
+            case.scheme_code,
+            json_string(case.word),
+            json_string(&key_text(&case.keys))
+        );
+        return Ok(());
+    }
+    let keys_text = key_text(&case.keys);
+
+    let ops: &[&str] = if primary {
+        &[
+            "key_tail_char",
+            "typing_full",
+            "key_backspace",
+            "l1_first_page_query",
+            "l1_next_page_nav",
+        ]
+    } else {
+        &["key_tail_char", "l1_first_page_query"]
+    };
+
+    for op in ops {
+        let outcome = match *op {
+            "key_tail_char" => measure_key_tail(host, &case.keys, args),
+            "typing_full" => measure_typing_full(host, &case.keys, args),
+            "key_backspace" => measure_backspace(host, &case.keys, args),
+            "l1_first_page_query" => measure_first_page_query(host, &case.keys, args),
+            "l1_next_page_nav" => measure_next_page_nav(host, &case.keys, args),
+            other => Err(format!("未实现的算子 {other}")),
+        }?;
+        println!(
+            "INSTDICT_LATENCY_OP {{\"op\":{},\"scheme\":\"{}\",\"scheme_code\":{},\"word\":{},\
+\"keys\":{},\"encode\":{},\"warmup\":{},\"samples\":{},\"quantile\":\"nearest-rank\",\
+\"total_candidates\":{},\"page_candidates\":{},\"has_more\":{}{}}}",
+            json_string(op),
+            case.scheme_name,
+            case.scheme_code,
+            json_string(case.word),
+            json_string(&keys_text),
+            json_string(case.encode_note),
+            args.warmup,
+            args.samples,
+            probe.total,
+            outcome.page_candidates,
+            outcome.has_more,
+            outcome.quantile_json()
+        );
+    }
+    Ok(())
+}
+
+struct Measured {
+    ns: Vec<u64>,
+    page_candidates: u32,
+    has_more: u32,
+}
+
+impl Measured {
+    /// nearest-rank 分位数 + 极值 + 均值，拼成 JSON 片段（不含外层花括号）。
+    fn quantile_json(&self) -> String {
+        let mut sorted = self.ns.clone();
+        sorted.sort_unstable();
+        if sorted.is_empty() {
+            return ",\"p50_ns\":null".to_string();
+        }
+        let sum: u128 = sorted.iter().map(|ns| u128::from(*ns)).sum();
+        let count = u128::try_from(sorted.len()).unwrap_or(1);
+        let mean = sum / count;
+        format!(
+            ",\"p50_ns\":{},\"p95_ns\":{},\"p99_ns\":{},\"min_ns\":{},\"max_ns\":{},\"mean_ns\":{}",
+            nearest_rank(&sorted, 50),
+            nearest_rank(&sorted, 95),
+            nearest_rank(&sorted, 99),
+            sorted.first().copied().unwrap_or(0),
+            sorted.last().copied().unwrap_or(0),
+            mean
+        )
+    }
+}
+
+fn nearest_rank(sorted: &[u64], percentile: u64) -> u64 {
+    let count = u64::try_from(sorted.len()).unwrap_or(0);
+    if count == 0 {
+        return 0;
+    }
+    // ceil(percentile / 100 * count)，至少 1，1-based rank。
+    let rank = (percentile * count).div_ceil(100).max(1);
+    let index = usize::try_from(rank - 1).unwrap_or(0).min(sorted.len() - 1);
+    sorted[index]
+}
+
+// -------------------------------------------------------------- operations --
+
+fn measure_key_tail(host: *mut LxHost, keys: &[u8], args: &Args) -> Result<Measured, String> {
+    let (prefix, tail) = keys.split_at(keys.len().saturating_sub(1));
+    let tail = *tail.first().ok_or_else(|| "按键串为空".to_string())?;
+    let mut ns = Vec::with_capacity(args.samples);
+    let mut observed = None;
+    for index in 0..args.warmup + args.samples {
+        reset(host)?;
+        type_keys(host, prefix)?;
+        let started = Instant::now();
+        let frame = process(host, &char_event(tail))?;
+        let elapsed = dur_ns(started);
+        if index >= args.warmup {
+            ns.push(elapsed);
+        }
+        observed = Some(read_frame(frame));
+    }
+    let frame = observed.ok_or_else(|| "没有采样".to_string())?;
+    Ok(Measured {
+        ns,
+        page_candidates: frame.candidate_count,
+        has_more: frame.has_more,
+    })
+}
+
+fn measure_typing_full(host: *mut LxHost, keys: &[u8], args: &Args) -> Result<Measured, String> {
+    let mut ns = Vec::with_capacity(args.samples);
+    let mut observed = None;
+    for index in 0..args.warmup + args.samples {
+        reset(host)?;
+        let started = Instant::now();
+        let frame = type_keys(host, keys)?;
+        let elapsed = dur_ns(started);
+        if index >= args.warmup {
+            ns.push(elapsed);
+        }
+        observed = Some(read_frame(frame));
+    }
+    let frame = observed.ok_or_else(|| "没有采样".to_string())?;
+    Ok(Measured {
+        ns,
+        page_candidates: frame.candidate_count,
+        has_more: frame.has_more,
+    })
+}
+
+fn measure_backspace(host: *mut LxHost, keys: &[u8], args: &Args) -> Result<Measured, String> {
+    let mut ns = Vec::with_capacity(args.samples);
+    let mut observed = None;
+    for index in 0..args.warmup + args.samples {
+        reset(host)?;
+        type_keys(host, keys)?;
+        let started = Instant::now();
+        let frame = process(host, &event(LX_EV_BACKSPACE, 0, 0))?;
+        let elapsed = dur_ns(started);
+        if index >= args.warmup {
+            ns.push(elapsed);
+        }
+        observed = Some(read_frame(frame));
+    }
+    let frame = observed.ok_or_else(|| "没有采样".to_string())?;
+    Ok(Measured {
+        ns,
+        page_candidates: frame.candidate_count,
+        has_more: frame.has_more,
+    })
+}
+
+/// 首页切片查询：宿主取当前组成的第一页候选（`start=0`，`limit=page_size`）。
+fn measure_first_page_query(
+    host: *mut LxHost,
+    keys: &[u8],
+    args: &Args,
+) -> Result<Measured, String> {
+    let mut ns = Vec::with_capacity(args.samples);
+    let mut observed = None;
+    for index in 0..args.warmup + args.samples {
+        reset(host)?;
+        let frame = read_frame(type_keys(host, keys)?);
+        let started = Instant::now();
+        let slice = query_slice(host, frame.generation, 0, args.page_size)?;
+        let elapsed = dur_ns(started);
+        if index >= args.warmup {
+            ns.push(elapsed);
+        }
+        observed = Some(slice);
+    }
+    let slice = observed.ok_or_else(|| "没有采样".to_string())?;
+    Ok(Measured {
+        ns,
+        page_candidates: slice.count,
+        has_more: slice.has_more,
+    })
+}
+
+/// 翻页：缓存候选表上的窗口位移（验证分页是否仍走全量重算）。
+fn measure_next_page_nav(host: *mut LxHost, keys: &[u8], args: &Args) -> Result<Measured, String> {
+    let mut ns = Vec::with_capacity(args.samples);
+    let mut observed = None;
+    for index in 0..args.warmup + args.samples {
+        reset(host)?;
+        type_keys(host, keys)?;
+        let started = Instant::now();
+        let frame = process(host, &event(LX_EV_MOVE_PAGE, 0, 1))?;
+        let elapsed = dur_ns(started);
+        if index >= args.warmup {
+            ns.push(elapsed);
+        }
+        observed = Some(read_frame(frame));
+    }
+    let frame = observed.ok_or_else(|| "没有采样".to_string())?;
+    Ok(Measured {
+        ns,
+        page_candidates: frame.candidate_count,
+        has_more: frame.has_more,
+    })
+}
+
+// ----------------------------------------------------------------- plumbing --
+
+fn create_host(args: &Args, scheme_code: u32) -> Result<*mut LxHost, String> {
+    let dict = args
+        .dict
+        .to_str()
+        .ok_or_else(|| "词库路径不是合法 UTF-8".to_string())?;
+    let config = LxHostConfig {
+        size: size_of::<LxHostConfig>() as u32,
+        version: LX_HOST_CONFIG_VERSION,
+        dict_path: lx_bytes(dict),
+        learn_dir: empty_bytes(),
+        page_size: args.page_size,
+        scheme: scheme_code,
+        jianpin_enabled: 1,
+    };
+    let mut host: *mut LxHost = ptr::null_mut();
+    let status = unsafe { lx_host_create(&config, &mut host) };
+    if status != LxStatus::Ok {
+        return Err(format!("lx_host_create 失败：{status:?}"));
+    }
+    if host.is_null() {
+        return Err("lx_host_create 返回 Ok 但没有句柄".to_string());
+    }
+    Ok(host)
+}
+
+fn reset(host: *mut LxHost) -> Result<(), String> {
+    process(host, &event(LX_EV_RESET, 0, 0)).map(|_| ())
+}
+
+fn type_keys(host: *mut LxHost, keys: &[u8]) -> Result<*const LxFrame, String> {
+    let mut last: *const LxFrame = ptr::null();
+    for byte in keys {
+        last = process(host, &char_event(*byte))?;
+    }
+    if last.is_null() {
+        return Err("键入后没有帧".to_string());
+    }
+    Ok(last)
+}
+
+fn probe_case(host: *mut LxHost, page_size: u32, keys: &[u8]) -> Result<SliceObs, String> {
+    reset(host)?;
+    let frame = read_frame(type_keys(host, keys)?);
+    query_slice(host, frame.generation, 0, page_size)
+}
+
+fn process(host: *mut LxHost, event: &LxEvent) -> Result<*const LxFrame, String> {
+    let mut frame: *const LxFrame = ptr::null();
+    let status = unsafe { lx_host_process(host, event, &mut frame) };
+    if status != LxStatus::Ok {
+        return Err(format!("lx_host_process({}) 失败：{status:?}", event.kind));
+    }
+    if frame.is_null() {
+        return Err("lx_host_process 返回 Ok 但没有帧".to_string());
+    }
+    Ok(frame)
+}
+
+fn query_slice(
+    host: *mut LxHost,
+    generation: u64,
+    start: u32,
+    limit: u32,
+) -> Result<SliceObs, String> {
+    let request = LxSliceRequest {
+        size: size_of::<LxSliceRequest>() as u32,
+        version: LX_ABI_VERSION,
+        expected_generation: generation,
+        start,
+        limit,
+        flags: 0,
+        reserved0: 0,
+    };
+    let mut result: *const LxSliceResult = ptr::null();
+    let status = unsafe { lx_host_query_slice(host, &request, &mut result) };
+    if status != LxStatus::Ok {
+        return Err(format!("lx_host_query_slice 失败：{status:?}"));
+    }
+    if result.is_null() {
+        return Err("lx_host_query_slice 返回 Ok 但没有结果".to_string());
+    }
+    let result = unsafe { &*result };
+    Ok(SliceObs {
+        total: result.total,
+        count: result.count,
+        has_more: result.has_more,
+    })
+}
+
+struct SliceObs {
+    total: u32,
+    count: u32,
+    has_more: u32,
+}
+
+struct FrameObs {
+    generation: u64,
+    candidate_count: u32,
+    has_more: u32,
+}
+
+fn read_frame(frame: *const LxFrame) -> FrameObs {
+    // 帧借用在下一次同 handle 调用前有效；这里立刻把字段复制出来。
+    let frame = unsafe { &*frame };
+    FrameObs {
+        generation: frame.generation,
+        candidate_count: frame.candidate_count,
+        has_more: frame.has_more,
+    }
+}
+
+fn event(kind: u32, arg0: u64, arg1: u64) -> LxEvent {
+    LxEvent {
+        size: size_of::<LxEvent>() as u32,
+        version: LX_ABI_VERSION,
+        kind,
+        flags: 0,
+        now_ms: 0,
+        arg0,
+        arg1,
+    }
+}
+
+fn char_event(byte: u8) -> LxEvent {
+    event(LX_EV_CHAR, u64::from(byte), 0)
+}
+
+fn lx_bytes(text: &str) -> LxBytes {
+    LxBytes {
+        ptr: text.as_ptr(),
+        len: text.len() as u32,
+        _pad: 0,
+    }
+}
+
+fn empty_bytes() -> LxBytes {
+    LxBytes {
+        ptr: ptr::null(),
+        len: 0,
+        _pad: 0,
+    }
+}
+
+fn key_text(keys: &[u8]) -> String {
+    String::from_utf8_lossy(keys).into_owned()
+}
+
+fn dur_ns(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX)
+}
+
+fn round_ms(ns: u64) -> f64 {
+    (ns as f64 / 1_000_000.0 * 1000.0).round() / 1000.0
+}
+
+fn f64_list(values: &[f64]) -> String {
+    let mut out = String::from("[");
+    for (index, value) in values.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!("{value}"));
+    }
+    out.push(']');
+    out
+}
+
+fn env_json() -> String {
+    let os = std::env::consts::OS;
+    let arch = std::env::consts::ARCH;
+    let cpus = std::thread::available_parallelism().map_or(0, |count| count.get());
+    format!(
+        "{{\"os\":{},\"arch\":{},\"macos_version\":{},\"macos_build\":{},\"hw_model\":{},\
+\"cpu_brand\":{},\"logical_cpus\":{},\"rustc\":{},\"profile\":{},\"debug_assertions\":{}}}",
+        json_string(os),
+        json_string(arch),
+        json_string(&command_output("sw_vers", &["-productVersion"])),
+        json_string(&command_output("sw_vers", &["-buildVersion"])),
+        json_string(&command_output("sysctl", &["-n", "hw.model"])),
+        json_string(&command_output(
+            "sysctl",
+            &["-n", "machdep.cpu.brand_string"]
+        )),
+        cpus,
+        json_string(&command_output("rustc", &["--version"])),
+        json_string(if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        }),
+        cfg!(debug_assertions)
+    )
+}
+
+fn command_output(binary: &str, args: &[&str]) -> String {
+    std::process::Command::new(binary)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+// ------------------------------------------------------------------- JSON --
+
+fn fail(message: &str) -> ! {
+    println!(
+        "INSTDICT_LATENCY_ERROR {{\"message\":{}}}",
+        json_string(message)
+    );
+    std::process::exit(1);
+}
+
+fn json_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if (ch as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", ch as u32)),
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
+// ------------------------------------------------------------- SHA-256 --
+
+/// 词库文件指纹（只输出元数据，不输出内容）。内联实现避免为探针新增依赖。
+fn sha256_hex(input: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut state: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+
+    let mut message = input.to_vec();
+    let bit_len = (input.len() as u64).wrapping_mul(8);
+    message.push(0x80);
+    while message.len() % 64 != 56 {
+        message.push(0);
+    }
+    message.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in message.chunks_exact(64) {
+        let mut schedule = [0u32; 64];
+        for (index, word) in chunk.chunks_exact(4).enumerate() {
+            schedule[index] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        }
+        for index in 16..64 {
+            let s0 = schedule[index - 15].rotate_right(7)
+                ^ schedule[index - 15].rotate_right(18)
+                ^ (schedule[index - 15] >> 3);
+            let s1 = schedule[index - 2].rotate_right(17)
+                ^ schedule[index - 2].rotate_right(19)
+                ^ (schedule[index - 2] >> 10);
+            schedule[index] = schedule[index - 16]
+                .wrapping_add(s0)
+                .wrapping_add(schedule[index - 7])
+                .wrapping_add(s1);
+        }
+        let mut working = state;
+        for index in 0..64 {
+            let s1 = working[4].rotate_right(6)
+                ^ working[4].rotate_right(11)
+                ^ working[4].rotate_right(25);
+            let ch = (working[4] & working[5]) ^ (!working[4] & working[6]);
+            let temp1 = working[7]
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[index])
+                .wrapping_add(schedule[index]);
+            let s0 = working[0].rotate_right(2)
+                ^ working[0].rotate_right(13)
+                ^ working[0].rotate_right(22);
+            let maj =
+                (working[0] & working[1]) ^ (working[0] & working[2]) ^ (working[1] & working[2]);
+            let temp2 = s0.wrapping_add(maj);
+            working[7] = working[6];
+            working[6] = working[5];
+            working[5] = working[4];
+            working[4] = working[3].wrapping_add(temp1);
+            working[3] = working[2];
+            working[2] = working[1];
+            working[1] = working[0];
+            working[0] = temp1.wrapping_add(temp2);
+        }
+        for index in 0..8 {
+            state[index] = state[index].wrapping_add(working[index]);
+        }
+    }
+
+    let mut hex = String::with_capacity(64);
+    for word in state {
+        hex.push_str(&format!("{word:08x}"));
+    }
+    hex
+}

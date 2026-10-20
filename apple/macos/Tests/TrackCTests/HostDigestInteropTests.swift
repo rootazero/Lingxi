@@ -31,19 +31,23 @@ private final class DigestCooperatingTextHost: NSObject, NSTextViewDelegate {
 @MainActor
 final class L3HostDigestInteropTests: XCTestCase {
     /// 与 core/crates/ffi/tests/l3_host_digest_interop.rs 的 Rust encoder 输出完全相同。
+    /// 这是 **Cloud** 自动 L3 排程（`L3AutoProviderMode::Cloud`，wire mode = 2），
+    /// nested tag 106 的 provider_scope 是 `cloud-l3-auto-v1:produced-sentence`；
+    /// 早期 byok 时期的 mode = 3 golden 已退役，Swift 只镜像 Rust 字节，不改协议。
     /// tag137 中嵌套 tag106 与 tag123；此处不使用 Swift writer 自证互操作。
     private let rustDispatchHex = [
-        "010000004c585231890000000800000000000000e8030000000000000300000080000000",
-        "010000004c5852316a00000001000000090000007479706f5f6f6e6c790000000d000000",
-        "f09f9880e9a39ee7a5a5e380820000000887643a93fee04e7343284f1c8b58d4161c44a88cdc1d73a1d03d530169aa05",
-        "040000002100000062796f6b2d6c332d6175746f2d76313a70726f64756365642d73656e74656e636500000014010000",
-        "010000004c5852317b0000000700000000000000010000000000000006000000000000000d000000",
-        "f09f9880e9a39ee7a5a5e380820000000887643a93fee04e7343284f1c8b58d4161c44a88cdc1d73a1d03d530169aa05",
-        "0101010101010101010101010101010101010101010101010101010101010101060000000000000001000000",
-        "1a0a2824264ff1ed84d57b6ce6374605bb58a01f19ae5a23d1d806dc6fa12445",
-        "01010101010101010101010101010101010101010101010101010101010101010400000000000000",
-        "6044e9f095e0b5e4d6282d554aa63a8d4954cade4afec314ad035baf8cccbc52",
-        "9f92e82000d5c13a49a834049ac1bcd157e1911d192c93c1704d1fa759da7adc0300000000000000"
+        "010000004c585231890000000800000000000000e8030000000000000200000080000000010000",
+        "004c5852316a00000001000000090000007479706f5f6f6e6c790000000d000000f09f9880e9a3",
+        "9ee7a5a5e380820000000887643a93fee04e7343284f1c8b58d4161c44a88cdc1d73a1d03d5301",
+        "69aa050400000022000000636c6f75642d6c332d6175746f2d76313a70726f64756365642d7365",
+        "6e74656e6365000014010000010000004c5852317b000000070000000000000001000000000000",
+        "0006000000000000000d000000f09f9880e9a39ee7a5a5e380820000000887643a93fee04e7343",
+        "284f1c8b58d4161c44a88cdc1d73a1d03d530169aa050101010101010101010101010101010101",
+        "0101010101010101010101010101010600000000000000010000001a0a2824264ff1ed84d57b6c",
+        "e6374605bb58a01f19ae5a23d1d806dc6fa1244501010101010101010101010101010101010101",
+        "0101010101010101010101010104000000000000006044e9f095e0b5e4d6282d554aa63a8d4954",
+        "cade4afec314ad035baf8cccbc529f92e82000d5c13a49a834049ac1bcd157e1911d192c93c170",
+        "4d1fa759da7adc0300000000000000"
     ].joined()
 
     private func hex(_ value: String) throws -> Data {
@@ -58,14 +62,14 @@ final class L3HostDigestInteropTests: XCTestCase {
             client_token: 3, activation_token: 2, input_epoch: 1, composition_revision: 1, context_revision: 0,
             candidate_revision: 1, publication_revision: 1, anchor_revision: 1, frame_generation: 1,
             transaction_id: 0, apply_nonce: 0)
-        let effect = AITransportEffect(kind: 71, identity: identity, arg0: 3, arg1: 1000,
+        let effect = AITransportEffect(kind: 71, identity: identity, arg0: 2, arg1: 1000,
                                        payload: try hex(rustDispatchHex))
         guard case .l3Auto(_, let auto) = try AIWireCodec.decode(effect),
               case .request(let id, let deadline, let mode, let body, let proof) = auto else {
             throw L3HostRangeProofError.tag
         }
         let request = try AIL3WireCodec.decodeProviderRequest(body, requestID: id, deadline: deadline, mode: mode)
-        XCTAssertEqual(id, 8); XCTAssertEqual(deadline, 1000); XCTAssertEqual(mode, 3)
+        XCTAssertEqual(id, 8); XCTAssertEqual(deadline, 1000); XCTAssertEqual(mode, 2)
         XCTAssertEqual(request.expectedText, "😀飞祥。")
         XCTAssertEqual(request.sentenceLengthScalars, 4)
         return (request, proof)

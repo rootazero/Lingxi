@@ -1,16 +1,20 @@
 //! 输入方案：全拼或某个双拼方案。引擎只通过这里取边。
 //!
-//! 边界（2026-10-18，Task 1）：本模块只落地 `quanpin` / `xiaohe` 两个内建方案的元数据与身份；
-//! `by_name` / `canonical_name` / `protocol_key` 只覆盖这两个值。`ziranma` / `microsoft` / `sogou`
-//! 的编译表、编译器、`SchemeFingerprint`、`Custom` 变体与 readings/generation JSON v2
-//! 属 2026-10-02 专属计划，不在此实现。
+//! 边界（2026-10-20，阶段 B）：内建双拼覆盖小鹤 / 自然码 / 微软 / 搜狗 / 智能 ABC / 拼音加加 /
+//! 紫光共 7 个方案；键位表与通用解码在 [`crate::shuangpin`]，本模块只做方案身份、名字解析与
+//! 委托。`SchemeFingerprint`、`Custom` 变体与 readings/generation JSON v2 仍属 2026-10-02
+//! 专属计划，不在此实现。
+//!
+//! 含 `;` 键的方案（微软 / 搜狗 / 紫光）在库内只是**合法键位**：能否真的收到 `;` 按键由宿主
+//! 决定，本 crate 不断言端到端可用。
 use std::borrow::Cow;
 
 use crate::quanpin;
-use crate::shuangpin::{self, xiaohe::XIAOHE};
+use crate::shuangpin::{self, abc, jiajia, microsoft, sogou, xiaohe, ziguang, ziranma};
 use crate::spec::{Edge, EdgeOptions};
+use crate::syllable::syllable;
 
-/// 内建双拼方案（仅元数据 / 身份；本任务只有 `Xiaohe` 有表）。
+/// 内建双拼方案。每个值都对应 [`crate::shuangpin::BUILTIN_TABLES`] 里的一张表。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum BuiltinDoublePinyin {
@@ -18,6 +22,55 @@ pub enum BuiltinDoublePinyin {
     Ziranma,
     Microsoft,
     Sogou,
+    Abc,
+    Jiajia,
+    Ziguang,
+}
+
+impl BuiltinDoublePinyin {
+    /// 全部内建方案，顺序与 [`crate::shuangpin::BUILTIN_TABLES`] 一致。
+    pub const ALL: [Self; 7] = [
+        Self::Xiaohe,
+        Self::Ziranma,
+        Self::Microsoft,
+        Self::Sogou,
+        Self::Abc,
+        Self::Jiajia,
+        Self::Ziguang,
+    ];
+
+    /// 协议名，与 [`crate::shuangpin::BUILTIN_TABLES`] 的注册名一致。
+    pub fn canonical_name(self) -> &'static str {
+        match self {
+            Self::Xiaohe => "xiaohe",
+            Self::Ziranma => "ziranma",
+            Self::Microsoft => "microsoft",
+            Self::Sogou => "sogou",
+            Self::Abc => "abc",
+            Self::Jiajia => "jiajia",
+            Self::Ziguang => "ziguang",
+        }
+    }
+
+    /// 协议名 → 内建方案；未知名返回 `None`。
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|which| which.canonical_name() == name)
+    }
+
+    /// 该方案的键位表。穷尽匹配，不留「表和名字对不上」的运行期分支。
+    pub fn table(self) -> &'static shuangpin::Scheme {
+        match self {
+            Self::Xiaohe => &xiaohe::XIAOHE,
+            Self::Ziranma => &ziranma::ZIRANMA,
+            Self::Microsoft => &microsoft::MICROSOFT,
+            Self::Sogou => &sogou::SOGOU,
+            Self::Abc => &abc::ABC,
+            Self::Jiajia => &jiajia::JIAJIA,
+            Self::Ziguang => &ziguang::ZIGUANG,
+        }
+    }
 }
 
 /// 双拼方案的内部表示。`Custom` 变体留待 2026-10-02 专属计划。
@@ -26,17 +79,15 @@ enum Repr {
     Builtin(BuiltinDoublePinyin),
 }
 
-/// 双拼方案句柄：本任务只有 `Builtin(Xiaohe)` 可构造（`builtin` 对其余返回 `None`）。
+/// 双拼方案句柄。
 #[derive(Clone, Debug)]
 pub struct DoublePinyinScheme(Repr);
 
 impl DoublePinyinScheme {
-    /// 内建方案句柄；本任务只有 `Xiaohe` 有表，其余三值为 `None`。
+    /// 内建方案句柄。所有内建方案都有表，故恒为 `Some`；返回值类型保留 `Option` 以便将来
+    /// 引入需要外部资源的 `Custom` 方案时不破坏调用方。
     pub fn builtin(which: BuiltinDoublePinyin) -> Option<Self> {
-        match which {
-            BuiltinDoublePinyin::Xiaohe => Some(DoublePinyinScheme(Repr::Builtin(which))),
-            _ => None,
-        }
+        Some(DoublePinyinScheme(Repr::Builtin(which)))
     }
 
     /// 两份句柄是否等价（同一内建方案）。
@@ -44,38 +95,61 @@ impl DoublePinyinScheme {
         self.0 == other.0
     }
 
-    /// 协议名（有表才返回 `Some`）；其余内建与 custom 返回 `None`。
-    fn canonical_name(&self) -> Option<&'static str> {
+    fn table(&self) -> &'static shuangpin::Scheme {
         match self.0 {
-            Repr::Builtin(BuiltinDoublePinyin::Xiaohe) => Some("xiaohe"),
-            Repr::Builtin(_) => None,
+            Repr::Builtin(which) => which.table(),
         }
     }
 
-    /// 协议标识（传给宿主 / wire 的字符串）。有表的内建返回借用；其余（本任务不可达）为空串。
+    /// 协议名，即 [`crate::shuangpin::BUILTIN_TABLES`] 的注册名。
+    fn canonical_name(&self) -> Option<&'static str> {
+        Some(match self.0 {
+            Repr::Builtin(which) => which.canonical_name(),
+        })
+    }
+
+    /// 协议标识（传给宿主 / wire 的字符串）。
     fn protocol_key(&self) -> Cow<'static, str> {
-        match self.0 {
-            Repr::Builtin(BuiltinDoublePinyin::Xiaohe) => Cow::Borrowed("xiaohe"),
-            Repr::Builtin(_) => Cow::Borrowed(""),
-        }
+        Cow::Borrowed(self.canonical_name().unwrap_or(""))
+    }
+
+    /// 该方案是否用到 `;` 键（宿主需要据此决定是否把分号交给输入法）。
+    pub fn uses_semicolon(&self) -> bool {
+        self.table().uses_semicolon()
     }
 
     fn edges_at(&self, keys: &[u8], at: usize, options: &EdgeOptions) -> Vec<Edge> {
-        match self.0 {
-            Repr::Builtin(BuiltinDoublePinyin::Xiaohe) => {
-                shuangpin::edges_at(&XIAOHE, keys, at, options)
-            }
-            Repr::Builtin(_) => Vec::new(),
-        }
+        shuangpin::edges_at(self.table(), keys, at, options)
     }
 
-    /// 音节 id → 两键（供 bench-learning 等离线工具编码）。有表的内建委托给 `XIAOHE`。
+    /// 音节 id → 两键（供 bench-learning 等离线工具编码）。
     pub fn encode(&self, id: u16) -> Option<[u8; 2]> {
-        match self.0 {
-            Repr::Builtin(BuiltinDoublePinyin::Xiaohe) => XIAOHE.encode(id),
-            Repr::Builtin(_) => None,
+        self.table().encode(id)
+    }
+
+    /// 原始按键 → 显示拼音（仅供显示，**不参与上屏**）。完整的一对键解码成标准拼音后
+    /// 无空格拼接；末尾落单的键与无法解码的键对一律保留原始字母，不猜测、不伪造。
+    fn display_pinyin(&self, keys: &[u8]) -> String {
+        display_pinyin(self.table(), keys)
+    }
+}
+
+/// 显示用的按键解码：两个键一组，能解出音节就写标准拼音，否则原样保留这对键；末尾落单
+/// 的键同样原样保留。只影响显示，上屏仍走 [`crate::Engine::enter`] 的原始按键。
+fn display_pinyin(table: &shuangpin::Scheme, keys: &[u8]) -> String {
+    let mut out = String::with_capacity(keys.len() * 2);
+    let mut pairs = keys.chunks_exact(2);
+    for pair in pairs.by_ref() {
+        match table.decode_pair(pair[0], pair[1]).and_then(syllable) {
+            Some(text) => out.push_str(text),
+            None => out.push_str(&String::from_utf8_lossy(pair)),
         }
     }
+    let rest = pairs.remainder();
+    if !rest.is_empty() {
+        out.push_str(&String::from_utf8_lossy(rest));
+    }
+    out
 }
 
 #[derive(Clone, Debug, Default)]
@@ -86,16 +160,17 @@ pub enum InputScheme {
 }
 
 impl InputScheme {
+    /// 协议名 → 方案。`quanpin` 与全部内建双拼；未知名返回 `None`（不 panic）。
     pub fn by_name(name: &str) -> Option<InputScheme> {
-        match name {
-            "quanpin" => Some(InputScheme::QuanPin),
-            "xiaohe" => DoublePinyinScheme::builtin(BuiltinDoublePinyin::Xiaohe)
-                .map(InputScheme::DoublePinyin),
-            _ => None,
+        if name == "quanpin" {
+            return Some(InputScheme::QuanPin);
         }
+        BuiltinDoublePinyin::from_name(name)
+            .and_then(DoublePinyinScheme::builtin)
+            .map(InputScheme::DoublePinyin)
     }
 
-    /// 协议名（有表才返回 `Some`）；本任务只覆盖 `quanpin` / `xiaohe`。
+    /// 协议名。
     pub fn canonical_name(&self) -> Option<&'static str> {
         match self {
             InputScheme::QuanPin => Some("quanpin"),
@@ -126,6 +201,15 @@ impl InputScheme {
             InputScheme::DoublePinyin(scheme) => scheme.edges_at(keys, at, options),
         }
     }
+
+    /// 原始按键 → 显示拼音：只影响显示，上屏仍用原始按键（`Engine::enter` 不读它）。
+    /// 全拼原样返回（输入即拼音）；双拼按 [`DoublePinyinScheme::display_pinyin`] 解码。
+    pub fn display_pinyin(&self, keys: &[u8]) -> String {
+        match self {
+            InputScheme::QuanPin => String::from_utf8_lossy(keys).into_owned(),
+            InputScheme::DoublePinyin(scheme) => scheme.display_pinyin(keys),
+        }
+    }
 }
 
 impl PartialEq for InputScheme {
@@ -145,12 +229,20 @@ mod tests {
     #[test]
     fn resolves_names() {
         assert_eq!(InputScheme::by_name("quanpin"), Some(InputScheme::QuanPin));
-        assert_eq!(
-            InputScheme::by_name("xiaohe").and_then(|s| s.canonical_name()),
-            Some("xiaohe")
-        );
+        for which in BuiltinDoublePinyin::ALL {
+            let name = which.canonical_name();
+            let scheme =
+                InputScheme::by_name(name).unwrap_or_else(|| panic!("{name} 未注册到 by_name"));
+            assert_eq!(scheme.canonical_name(), Some(name));
+            assert_eq!(scheme.protocol_key(), name);
+            // 注册名与键位表自带的名字必须一致，否则 host 侧会按错表解码。
+            assert_eq!(which.table().name, name);
+            assert_eq!(BuiltinDoublePinyin::from_name(name), Some(which));
+        }
+        assert_eq!(BuiltinDoublePinyin::from_name("quanpin"), None);
         assert_eq!(InputScheme::by_name("nope"), None);
-        assert_eq!(InputScheme::by_name("ziranma"), None);
+        assert_eq!(InputScheme::by_name(""), None);
+        assert_eq!(InputScheme::by_name("Xiaohe"), None); // 名字大小写敏感
         assert_eq!(InputScheme::default(), InputScheme::QuanPin);
         assert_eq!(InputScheme::QuanPin.canonical_name(), Some("quanpin"));
     }
@@ -163,7 +255,6 @@ mod tests {
         assert_eq!(q.protocol_key(), "quanpin");
         assert_eq!(x.canonical_name(), Some("xiaohe"));
         assert_eq!(x.protocol_key(), "xiaohe");
-        assert_eq!(InputScheme::by_name("ziranma"), None);
         assert_ne!(q, x);
         assert!(q.same_behavior(&q));
         assert!(!q.same_behavior(&x));
@@ -171,19 +262,78 @@ mod tests {
 
     #[test]
     fn partial_eq_matches_identity_not_name() {
-        // 两个本任务尚无表的内建方案：canonical_name 都为 None，但身份必须不同。
-        // PartialEq 若退回 name 比较，None == None 会错误相等。
-        let a = InputScheme::DoublePinyin(DoublePinyinScheme(Repr::Builtin(
-            BuiltinDoublePinyin::Ziranma,
-        )));
-        let b = InputScheme::DoublePinyin(DoublePinyinScheme(Repr::Builtin(
-            BuiltinDoublePinyin::Microsoft,
-        )));
-        assert_eq!(a.canonical_name(), None);
-        assert_eq!(b.canonical_name(), None);
-        assert_ne!(a, b);
-        assert!(!a.same_behavior(&b));
-        assert_eq!(a, a.clone());
+        // 身份比较必须区分不同方案，且不能因两者共享某个字符串而错误相等。
+        let all: Vec<InputScheme> = BuiltinDoublePinyin::ALL
+            .iter()
+            .map(|which| InputScheme::DoublePinyin(DoublePinyinScheme::builtin(*which).unwrap()))
+            .collect();
+        for (i, a) in all.iter().enumerate() {
+            assert_eq!(a, &a.clone());
+            assert!(a.same_behavior(a));
+            for b in all.iter().skip(i + 1) {
+                assert_ne!(a, b, "{:?} == {:?}", a.canonical_name(), b.canonical_name());
+                assert!(!a.same_behavior(b));
+            }
+        }
+    }
+
+    #[test]
+    fn only_semicolon_schemes_declare_the_semicolon_key() {
+        let semicolon: Vec<&str> = BuiltinDoublePinyin::ALL
+            .iter()
+            .filter(|which| which.table().uses_semicolon())
+            .map(|which| which.canonical_name())
+            .collect();
+        assert_eq!(semicolon, vec!["microsoft", "sogou", "ziguang"]);
+        for which in BuiltinDoublePinyin::ALL {
+            let scheme = InputScheme::by_name(which.canonical_name()).unwrap();
+            let InputScheme::DoublePinyin(handle) = &scheme else {
+                unreachable!()
+            };
+            assert_eq!(handle.uses_semicolon(), which.table().uses_semicolon());
+        }
+    }
+
+    #[test]
+    fn display_pinyin_decodes_only_complete_pairs() {
+        let xiaohe = InputScheme::by_name("xiaohe").unwrap();
+        // 官方小鹤：uu = shu、ru = ru、fa = fa，故 uurufa 显示 shurufa。
+        assert_eq!(xiaohe.display_pinyin(b"uurufa"), "shurufa");
+        assert_eq!(xiaohe.display_pinyin(b"hcde"), "haode");
+        // 奇数末尾保留原字母，不补全。
+        assert_eq!(xiaohe.display_pinyin(b"uuruf"), "shuruf");
+        assert_eq!(xiaohe.display_pinyin(b"u"), "u");
+        // 无法解码的键对保留原始按键，不伪造。
+        assert_eq!(xiaohe.display_pinyin(b"uuaq"), "shuaq");
+        assert_eq!(xiaohe.display_pinyin(b""), "");
+        // 全拼：输入即拼音。
+        assert_eq!(InputScheme::QuanPin.display_pinyin(b"shurufa"), "shurufa");
+        assert_eq!(InputScheme::QuanPin.display_pinyin(b"ni'hao"), "ni'hao");
+    }
+
+    #[test]
+    fn display_pinyin_covers_every_builtin_scheme() {
+        let cases = [
+            ("xiaohe", "hcde", "haode"),
+            ("ziranma", "hkde", "haode"),
+            ("microsoft", "hkm;", "haoming"),
+            ("sogou", "hkm;", "haoming"),
+            ("abc", "hkni", "haoni"),
+            ("jiajia", "hdni", "haoni"),
+            ("ziguang", "hqni", "haoni"),
+        ];
+        for (name, keys, expected) in cases {
+            let scheme = InputScheme::by_name(name).unwrap();
+            assert_eq!(scheme.display_pinyin(keys.as_bytes()), expected, "{name}");
+        }
+        // 未登记 `;` 的方案把分号当普通按键原样显示，不猜测。
+        let xiaohe = InputScheme::by_name("xiaohe").unwrap();
+        assert_eq!(xiaohe.display_pinyin(b";;"), ";;");
+        assert_eq!(xiaohe.display_pinyin(b"h;"), "h;");
+        // 登记了 `;` 只是键位合法；非法的 `;;` 仍原样保留。
+        let microsoft = InputScheme::by_name("microsoft").unwrap();
+        assert_eq!(microsoft.display_pinyin(b";;"), ";;");
+        assert_eq!(microsoft.display_pinyin(b"m;"), "ming");
     }
 
     #[test]

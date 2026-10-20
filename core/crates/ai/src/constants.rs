@@ -87,3 +87,12 @@ pub const MIN_CORRECTION_CONFIDENCE_BPS: u16 = 5000;
 // FNV-1a 64 位摘要参数：仅用于确定性身份校验，不宣称密码学安全。
 pub(crate) const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 pub(crate) const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+/// `DecisionClaim.action`: 无建议（V1 生产者等价于“不发送 decision 段”）。
+pub const DECISION_ACTION_NONE: u32 = 0;
+/// `DecisionClaim.action`: 建议把该词补充到 L2 尾部（不改写已上屏文本）。
+pub const DECISION_ACTION_SUPPLEMENT: u32 = 1;
+/// `DecisionClaim.action`: 建议把该词提升到首位（仍须通过本地 promotion 风险门）。
+pub const DECISION_ACTION_PROMOTE: u32 = 2;
+/// 单个决策文本字段（target / pinyin / quote）的 UTF-8 字节上限。
+pub const DECISION_CLAIM_TEXT_BYTES: usize = 96;

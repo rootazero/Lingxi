@@ -83,15 +83,28 @@ public struct FrameSnapshot: Equatable, Sendable {
     /// 当前高亮候选的**绝对**候选下标（§7.4 / §8）。
     /// 展示时必须转成窗口内相对行号（``highlightedRow``）；不能与相对行号直接比较。
     public let highlight: UInt32
+    /// `lx_host_display_pinyin` 的 owned 副本（remaining keys 的标准拼音，无空格）。
+    ///
+    /// `nil` 表示本帧没有可用的展示拼音（例如不提供 getter 的旧后端）：此时
+    /// ``panelEchoText`` 回退到 `preedit` 原始段，行为与此前一致。真实后端总是
+    /// 在深拷贝帧之后立即复制 getter 字节；`""` 表示 getter 成功且剩余键为空。
+    public let displayPinyin: String?
+
     /// 送入 `setMarkedText` 的文本：**只**含 Pending / Raw。
     /// Committed 段只能用于面板内联回显，绝不能作为 marked text（§7.1）。
     public var markedText: String {
         preedit.filter { $0.kind != .committed }.map(\.text).joined()
     }
 
-    /// 面板内联回显文本：包含全部段（含 Committed）。
+    /// 面板内联回显文本。
+    ///
+    /// 优先使用「Committed 段原文 + 剩余键展示拼音」：已上屏的部分只在 `preedit`
+    /// 的 committed 段里，剩余键由 `displayPinyin` 提供规范化拼音。getter 不可用
+    /// （`displayPinyin == nil`，旧后端）时回退到全部 `preedit` 段拼接，保持旧行为。
     public var panelEchoText: String {
-        preedit.map(\.text).joined()
+        let committed = preedit.filter { $0.kind == .committed }.map(\.text).joined()
+        guard let displayPinyin else { return preedit.map(\.text).joined() }
+        return committed + displayPinyin
     }
 
     /// 高亮候选在 `candidates` 内的相对行号（§7.4 / §8）。
@@ -118,6 +131,16 @@ public struct FrameSnapshot: Equatable, Sendable {
     public let persistHint: UInt32
     public let error: FrameError?
 
+    /// 本帧已安装的 L2 promotion 投影快照（`lx_host_l2_promotion_snapshot`）。
+    ///
+    /// `nil` 表示本帧**没有**已安装投影（Rust 返回 stale / 无 projection），此时
+    /// 候选表就是纯 L1 基线。后端只有在 getter 成功且严格解码通过后才填充此字段；
+    /// stale / malformed 一律抛错，绝不把 L2 token 帧降级伪装成普通 L1 可选帧。
+    ///
+    /// 只读：持有本字段**不**授予执行权；每次 select 都由 Rust 重跑
+    /// `(displayRevision, stableID)` 与完整 stamp 校验。
+    public let promotionSnapshot: L2PromotionSnapshot?
+
     public init(
         generation: UInt64,
         sessionId: UInt64,
@@ -125,11 +148,13 @@ public struct FrameSnapshot: Equatable, Sendable {
         candidates: [CandidateItem],
         windowStart: UInt32 = 0,
         highlight: UInt32 = 0,
+        displayPinyin: String? = nil,
         commit: String?,
         hasMore: Bool,
         truncated: Bool,
         persistHint: UInt32,
-        error: FrameError?
+        error: FrameError?,
+        promotionSnapshot: L2PromotionSnapshot? = nil
     ) {
         self.generation = generation
         self.sessionId = sessionId
@@ -137,10 +162,50 @@ public struct FrameSnapshot: Equatable, Sendable {
         self.candidates = candidates
         self.windowStart = windowStart
         self.highlight = highlight
+        self.displayPinyin = displayPinyin
         self.commit = commit
         self.hasMore = hasMore
         self.truncated = truncated
         self.persistHint = persistHint
         self.error = error
+        self.promotionSnapshot = promotionSnapshot
+    }
+
+    /// 把深拷贝完成的帧补上展示拼音（getter 字节已由后端复制）。
+    public func withDisplayPinyin(_ value: String?) -> FrameSnapshot {
+        FrameSnapshot(
+            generation: generation,
+            sessionId: sessionId,
+            preedit: preedit,
+            candidates: candidates,
+            windowStart: windowStart,
+            highlight: highlight,
+            displayPinyin: value,
+            commit: commit,
+            hasMore: hasMore,
+            truncated: truncated,
+            persistHint: persistHint,
+            error: error,
+            promotionSnapshot: promotionSnapshot
+        )
+    }
+
+    /// 把深拷贝完成的帧补上已安装投影快照（其余字段不变）。
+    public func withPromotionSnapshot(_ value: L2PromotionSnapshot?) -> FrameSnapshot {
+        FrameSnapshot(
+            generation: generation,
+            sessionId: sessionId,
+            preedit: preedit,
+            candidates: candidates,
+            windowStart: windowStart,
+            highlight: highlight,
+            displayPinyin: displayPinyin,
+            commit: commit,
+            hasMore: hasMore,
+            truncated: truncated,
+            persistHint: persistHint,
+            error: error,
+            promotionSnapshot: value
+        )
     }
 }

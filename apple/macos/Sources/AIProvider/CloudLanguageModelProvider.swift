@@ -230,6 +230,12 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
         guard !cancelledRequestIDs.contains(id), !Task.isCancelled else {
             throw AIL2ProviderError.cancelled
         }
+        // 发送前本地敏感筛查：只读本次真实待发送的有限 content（context /
+        // candidates / raw），不读宿主、不落盘；命中则零 transport 请求并 fail-closed。
+        guard CloudGatekeeper.sensitiveKinds(in: request).isEmpty else {
+            os_log(.info, log: logger, "[Provider] L2 blocked by local privacy screen")
+            throw AIL2ProviderError.consentDenied
+        }
         let saved = loadSettings()
         guard !saved.apiKey.isEmpty else { throw AIL2ProviderError.settingsMissing }
         let configuration = try CloudL2Configuration(endpoint: saved.endpoint, model: saved.model,
@@ -253,7 +259,12 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
             let raw = try CloudL2Codec.decodeL2(data, request: request)
             return AIL2ProviderRawResult(stamp: request.stamp,
                 words: raw.words.map { .init(text: $0.text, normalized_syllables: $0.syllables) },
-                associations: raw.associations.map { .init(text: $0, kind: .association) })
+                associations: [],
+                decision: raw.decision.map {
+                    .init(action: AIL2ProviderRawDecision.Action(rawValue: $0.action.rawValue) ?? .none,
+                          target: $0.target, pinyin: $0.pinyin,
+                          contextQuote: $0.contextQuote, modelConfidence: $0.modelConfidence)
+                })
         } catch {
             _ = await gatekeeper.finishCloud(ticket)
             throw error

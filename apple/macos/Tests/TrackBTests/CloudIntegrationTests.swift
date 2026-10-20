@@ -157,6 +157,33 @@ final class CloudL2IntegrationTests: XCTestCase {
 
     // MARK: - 迟到回传
 
+    /// 主开关 true → false 后，关闭前冻结的 cloud rank 迟到到达：不得准入、不得新增网络、
+    /// 不得回退 Local。正对照用真实 Rust L2 请求（URLProtocol 桩记录）证明关闭前确实会发送。
+    func testMasterSwitchOffRejectsDelayedCloudRank() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
+        h.type("ni")
+        h.wake()
+        await h.settle { cloudHostStubProtocol.recorded.count == 1 }
+        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 1, "主开关开启时真实请求到达 provider")
+
+        // 关闭前冻结的 cloud rank（沿用当时的身份与 revision）。
+        let delayed = h.sameShapedRankBatch(requestID: 10_000)
+        h.clock.now += 1
+
+        // 用户在请求在途时关闭 AI 主开关：endpoint/key/许可原文保持不变。
+        try h.controller.applyL2Settings(CloudL2Fixtures.aiOff, consent: CloudL2Fixtures.consent)
+        XCTAssertEqual(h.coordinator.currentL2Config?.aiEnabled, false)
+        XCTAssertEqual(h.coordinator.cloudPolicy?.aiEnabled, false)
+        XCTAssertEqual(h.coordinator.publishedCloudFacts?.aiMasterEnabled, false)
+        XCTAssertEqual(h.coordinator.cloudPolicy?.consentGranted, true, "只关主开关，许可原文仍在")
+
+        // 迟到 rank 不得准入；零新增网络、零 Local 回落。
+        h.coordinator.route(delayed, now_ms: h.clock.now)
+        await h.quiesce()
+        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 1, "主开关关闭后迟到 cloud rank 零新增网络")
+        XCTAssertEqual(h.localL2.requests.count, 0, "主开关关闭不得回退 Local")
+    }
+
     func testStaleCallbacksCannotReopenRevokedGate() async throws {
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
         let token = try XCTUnwrap(h.coordinator.cloudLifecycleToken())

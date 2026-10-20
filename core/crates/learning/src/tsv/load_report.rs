@@ -5,6 +5,9 @@ use std::io::ErrorKind;
 pub struct LoadReport {
     pub skipped_lines: u32,
     pub dropped_entries: u32,
+    /// 发现「清理学习统计进行中」标记：本次计数表与个人 n-gram 一律按空表加载，
+    /// 下一次成功落盘会重写这两张表并删除标记。
+    pub statistics_clear_pending: bool,
     /// 已成功改名隔离的原文件名。
     pub corrupt_files: Vec<String>,
     /// 任一条存在时，本次 learner 生命周期内禁止保存所有表。

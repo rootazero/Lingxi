@@ -31,6 +31,17 @@ pub trait Learner {
     }
     /// 合成为空时由引擎调用，只应用 `persist` 推迟的轻量可见性变更，不得构建快照。
     fn rebuild_if_pending(&mut self) {}
+    /// 清除学习统计（个人热度与个人 n-gram），返回是否真的清掉了统计；必须保留用户词条、墓碑与
+    /// 逻辑 tick，不回拨 tick，不清 `words.tsv`、base、model、config。
+    ///
+    /// 默认实现返回 `Unsupported`：没真正实现这个能力的 learner 不得默不作声地“清成功”。
+    /// 失败时实现可能已经落盘「清理中」标记并清掉了内存统计，调用方须按「统计已不可信」处理
+    /// （引擎会照旧同步 epoch）。
+    fn clear_statistics(&mut self) -> Result<bool, LearnError> {
+        Err(LearnError::Io(std::io::Error::from(
+            std::io::ErrorKind::Unsupported,
+        )))
+    }
     /// 显式合并用户词快照，返回是否完成合并；调用者必须保证合成为空。
     /// 不读时钟、不做 I/O；构建失败保留视图和 epoch，允许重试。
     fn maintain(&mut self) -> Result<bool, LearnError> {
@@ -136,6 +147,11 @@ impl Learner for NoLearner {
     fn persist_hint(&self) -> bool {
         false
     }
+
+    /// 什么都不学，没有统计可清。
+    fn clear_statistics(&mut self) -> Result<bool, LearnError> {
+        Ok(false)
+    }
 }
 
 #[cfg(test)]
@@ -170,6 +186,7 @@ mod tests {
         assert!(learner.persist().is_ok());
         learner.rebuild_if_pending();
         assert!(!learner.maintain().unwrap());
+        assert!(!learner.clear_statistics().unwrap());
     }
 
     #[test]

@@ -2,6 +2,33 @@ import Dispatch
 import Foundation
 import HostSupport
 
+/// Rust 侧 promoted L2 视图（`lx_host_promoted_l2` 的 Swift 投影）。
+///
+/// 语义与 C ABI 一致：
+/// - `tokenID == 0` ⇒ 无 L2 token（promotion 只是把既有 L1 候选移到目标位置）；
+/// - `l1Index == UInt32.max` ⇒ 目标不是既有 L1 候选；
+/// - 无 promotion（或 generation 陈旧）由 getter 返回 `nil` 表达。
+///
+/// 本类型只描述「Rust 认为的 promote 结果」，**不**代表 Swift 已执行重排：
+/// 安全展示/提交路径尚未实现，调用方必须显式拒绝而非把 view 当作已置换。
+public struct PromotionView: Equatable, Sendable {
+    /// 目标 L2 token；`0` 表示无 L2 token。
+    public let tokenID: UInt64
+    /// 目标 L1 下标；`UInt32.max` 表示非既有 L1 候选。
+    public let l1Index: UInt32
+
+    public init(tokenID: UInt64, l1Index: UInt32) {
+        self.tokenID = tokenID
+        self.l1Index = l1Index
+    }
+
+    /// 是否携带已发布的 L2 token。
+    public var isL2Token: Bool { tokenID != 0 }
+
+    /// 是否指向既有 L1 候选。
+    public var isExistingL1Candidate: Bool { l1Index != UInt32.max }
+}
+
 /// Rust 宿主的后端抽象。
 ///
 /// 这是**唯一**允许接触 `lx_host_*` 的能力边界。真实实现
@@ -30,6 +57,12 @@ public protocol HostBackend: AnyObject {
     func setJianpin(_ enabled: Bool) throws -> FrameSnapshot
     /// 安全输入下关闭学习（ABI v1 无对应入口，由后端在 `persist` 层抑制写盘）。
     func setLearningEnabled(_ enabled: Bool)
+    /// 选择一枚已发布 L2 token 并上屏（普通候选提交，不要求 L3 原子替换回执）。
+    ///
+    /// `generation` 是调用方持有的期望 generation；与 current 不一致、L2 与
+    /// mixed_v2 / 已安装展示排序互斥、或 overlay 不持该 token 时后端必须失败
+    /// （`STALE_RESULT`），零提交、零学习、零状态变更。成功返回的帧已完成深拷贝。
+    func selectL2Candidate(tokenID: UInt64, generation: UInt64) throws -> FrameSnapshot
     /// 释放句柄。
     func destroy()
     /// Track B/C（契约 §11.2）：处理一条 AI 事件；`nowMs` 写入 native event.now_ms。
@@ -43,6 +76,64 @@ public protocol HostBackend: AnyObject {
     /// 真实 backend 调 `lx_host_select_candidate_v2` 一次并立即 owned-copy 帧。
     /// 失败零写入零学习，由调用方按 stale 处理。
     func aiSelectDisplayCandidate(_ event: AITransportEvent, nowMs: UInt64) throws -> FrameSnapshot
+    /// 上报 UI 真实首行 L1 条数（`lx_host_set_first_row_count`）。
+    ///
+    /// 纯展示度量：成功不会改变 generation、不重排候选；generation 陈旧或 count
+    /// 非法由 Rust 拒绝（返回 `false`），调用方**不**重置引擎、不重试。
+    /// 返回 `true` 表示本次包含的度量已被 Rust 接受。
+    func setFirstRowCount(generation: UInt64, firstRowCount: UInt32) -> Bool
+    /// 读取当前 generation 的 promoted L2 视图（`lx_host_promoted_l2`）。
+    ///
+    /// 无 promotion 或 generation 陈旧 ⇒ `nil`。读取**不**执行重排、不激活配置。
+    func promotionView(generation: UInt64) -> PromotionView?
+
+    // MARK: - L2 promotion（统一展示投影，Track A/B 冻结 wire）
+
+    /// 读取 `generation` 的 promotion readiness（`lx_host_l2_promotion_readiness`）。
+    ///
+    /// `nil` ⇒ 无 readiness（generation 陈旧 / 无 gate / 后端不支持）。只读：不应用、
+    /// 不重排、不激活配置。生产链路在 risk 未测量时返回 `canApply == false` 的 pending。
+    func l2PromotionReadiness(generation: UInt64) -> L2PromotionReadiness?
+
+    /// 应用 pending promotion 并返回安装投影后的帧（`lx_host_apply_l2_promotion`）。
+    ///
+    /// 这是写操作：stale generation / 无 pending / `(displayRevision, stableID)` 不匹配 /
+    /// 拒绝（risk 未测量、calibration = None）时 Rust 零副作用地返回 `STALE_RESULT`，
+    /// 后端必须抛错——Swift 侧没有任何绕过入口。
+    func applyL2Promotion(
+        generation: UInt64,
+        displayRevision: UInt64,
+        stableID: UInt64
+    ) throws -> FrameSnapshot
+
+    /// 读取已安装投影快照（`lx_host_l2_promotion_snapshot`）。
+    ///
+    /// `nil` ⇒ 本 generation 无已安装投影。只读：不执行重排、不授予执行权。
+    func l2PromotionSnapshot(generation: UInt64) -> L2PromotionSnapshot?
+
+    /// 按 `(displayRevision, stableID)` 选择投影槽位并返回新帧
+    /// （`lx_host_select_l2_promotion_target`）。
+    ///
+    /// 写操作（可能上屏）；Rust 侧重跑完整 stamp / 过期 / 域校验，失败零副作用并抛错。
+    func selectL2PromotionTarget(
+        generation: UInt64,
+        displayRevision: UInt64,
+        stableID: UInt64
+    ) throws -> FrameSnapshot
+
+    /// 宿主是否应消费该按键（Track A `lx_host_can_accept_input_key`）。
+    ///
+    /// fail-closed：未接入该 ABI 的后端一律返回 `false`（调用方**不**消费按键）。
+    func canAcceptInputKey(_ key: UInt8) -> Bool
+
+    /// 清除学习统计与上下文（`lx_host_clear_learning_statistics`）。
+    ///
+    /// 语义（冻结）：保留用户词条；只清 counts / ngram 与 short-context 统计。
+    /// 组合进行中（active composition）时 Rust 返回 `INVALID_ARGUMENT` 且零副作用
+    ///（不丢已上屏上下文、不改 generation、不发布新帧）。成功返回已深拷贝的帧。
+    ///
+    /// UI 文案必须写“清除学习统计与上下文，保留用户词条”，不得宣称已抹除全部文本。
+    func clearLearningStatistics() throws -> FrameSnapshot
 }
 
 /// 旧 fake backend 无需实现 AI 方法：默认一律抛 `internalError` + `abi`。
@@ -76,6 +167,56 @@ public extension HostBackend {
 
     /// Task 6：与 ``setScheme(_:)`` 相同的 fail-closed 默认实现（见其文档）。
     func setJianpin(_ enabled: Bool) throws -> FrameSnapshot {
+        throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
+    }
+
+    /// L2 选词：旧 fake / 未接入新导出的后端一律 fail-closed。
+    ///
+    /// 这是写操作（会上屏），绝不返回伪造帧；调用方据此按 stale/失败处理并保留旧状态。
+    func selectL2Candidate(tokenID: UInt64, generation: UInt64) throws -> FrameSnapshot {
+        throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
+    }
+
+    /// 首行度量默认 no-op：旧 fake 没有 Rust 度量状态，不谎报「已接受」。
+    func setFirstRowCount(generation: UInt64, firstRowCount: UInt32) -> Bool { false }
+
+    /// promotion 视图默认无（默认无校准的生产路径也恒为 `nil`）。
+    func promotionView(generation: UInt64) -> PromotionView? { nil }
+
+    // MARK: - L2 promotion 的 fail-closed 默认实现
+    //
+    // 旧 fake 与未接入新导出的后端一律「没有 readiness / 没有投影 / 写操作抛错 /
+    // 不消费按键」。绝不伪造 success：伪造一个空投影或假的 `true` 会让调用方以为
+    // 展示层已按 promotion 重排，从而把 L2 token 帧当成普通 L1 候选。
+
+    func l2PromotionReadiness(generation: UInt64) -> L2PromotionReadiness? { nil }
+
+    func applyL2Promotion(
+        generation: UInt64,
+        displayRevision: UInt64,
+        stableID: UInt64
+    ) throws -> FrameSnapshot {
+        throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
+    }
+
+    func l2PromotionSnapshot(generation: UInt64) -> L2PromotionSnapshot? { nil }
+
+    func selectL2PromotionTarget(
+        generation: UInt64,
+        displayRevision: UInt64,
+        stableID: UInt64
+    ) throws -> FrameSnapshot {
+        throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
+    }
+
+    /// `lx_host_can_accept_input_key` 已由 `lingxi_track_a.h` 静态声明并在 release 归档
+    /// 导出，真实 backend 直接调用；本默认实现仅保留给没有该能力的 fake。
+    func canAcceptInputKey(_ key: UInt8) -> Bool { false }
+
+    /// 清除学习统计：未接入该导出的后端一律 fail-closed。
+    ///
+    /// 这是写操作（会清 counts / ngram），绝不返回伪造帧；调用方保留旧帧与旧 UI。
+    func clearLearningStatistics() throws -> FrameSnapshot {
         throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
     }
 }
@@ -163,6 +304,16 @@ public final class RustHostBridge {
         try performOnQueue { try backend.querySlice(expectedGeneration: expectedGeneration, start: start, limit: limit) }
     }
 
+    /// 选择一枚已发布 L2 token 并上屏（普通候选提交）。
+    ///
+    /// 与其它帧入口一样在宿主串行 queue 上完成；失败抛 ``BridgeError``
+    ///（stale 由调用方判定并保留旧帧）。成功返回已深拷贝的帧。
+    public func selectL2Candidate(tokenID: UInt64, generation: UInt64) throws -> FrameSnapshot {
+        try performOnQueue {
+            try backend.selectL2Candidate(tokenID: tokenID, generation: generation)
+        }
+    }
+
     /// 在同一宿主队列上连续执行一个后端事务。
     ///
     /// body 内部的后端调用不会被另一个 bridge 操作插入；已在队列上时复用
@@ -174,6 +325,73 @@ public final class RustHostBridge {
     /// 安全输入下关闭学习（spec §7.3）。
     public func setLearningEnabled(_ enabled: Bool) {
         performOnQueue { backend.setLearningEnabled(enabled) }
+    }
+
+    /// 上报真实首行 L1 条数；整个调用在宿主串行 queue 上完成。
+    ///
+    /// 返回 `false` 表示 Rust 拒绝（generation 陈旧 / count 非法 / 后端不支持）。
+    /// 拒绝是正常结果：不改 generation、不清引擎状态，调用方不得据此自愈或重试循环。
+    public func setFirstRowCount(generation: UInt64, firstRowCount: UInt32) -> Bool {
+        performOnQueue { backend.setFirstRowCount(generation: generation, firstRowCount: firstRowCount) }
+    }
+
+    /// 读取 promoted L2 视图（`nil` = 无 promotion / generation 陈旧 / 后端不支持）。
+    /// 只读 getter：不执行重排、不改 generation、不激活任何配置。
+    public func promotionView(generation: UInt64) -> PromotionView? {
+        performOnQueue { backend.promotionView(generation: generation) }
+    }
+
+    // MARK: - L2 promotion
+
+    /// 读取 promotion readiness；`nil` = 无 readiness / generation 陈旧 / 后端不支持。
+    public func l2PromotionReadiness(generation: UInt64) -> L2PromotionReadiness? {
+        performOnQueue { backend.l2PromotionReadiness(generation: generation) }
+    }
+
+    /// 应用 pending promotion；Rust 拒绝时零副作用并抛 ``BridgeError``。
+    public func applyL2Promotion(
+        generation: UInt64,
+        displayRevision: UInt64,
+        stableID: UInt64
+    ) throws -> FrameSnapshot {
+        try performOnQueue {
+            try backend.applyL2Promotion(
+                generation: generation,
+                displayRevision: displayRevision,
+                stableID: stableID
+            )
+        }
+    }
+
+    /// 读取已安装投影快照；`nil` = 本 generation 无已安装投影。只读。
+    public func l2PromotionSnapshot(generation: UInt64) -> L2PromotionSnapshot? {
+        performOnQueue { backend.l2PromotionSnapshot(generation: generation) }
+    }
+
+    /// 按 `(displayRevision, stableID)` 选择投影槽位；Rust 侧校验失败零副作用并抛错。
+    public func selectL2PromotionTarget(
+        generation: UInt64,
+        displayRevision: UInt64,
+        stableID: UInt64
+    ) throws -> FrameSnapshot {
+        try performOnQueue {
+            try backend.selectL2PromotionTarget(
+                generation: generation,
+                displayRevision: displayRevision,
+                stableID: stableID
+            )
+        }
+    }
+
+    /// 该按键是否应被宿主消费（Track A `lx_host_can_accept_input_key`）。
+    /// fail-closed：后端未接入该 ABI 时恒为 `false`。
+    public func canAcceptInputKey(_ key: UInt8) -> Bool {
+        performOnQueue { backend.canAcceptInputKey(key) }
+    }
+
+    /// 清除学习统计与上下文（保留用户词条）；失败抛 ``BridgeError``，旧帧不变。
+    public func clearLearningStatistics() throws -> FrameSnapshot {
+        try performOnQueue { try backend.clearLearningStatistics() }
     }
 
     /// 在宿主队列上同步执行；若已在队列上则直接执行（避免死锁）。

@@ -238,7 +238,8 @@ final class PunctuationWidthTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = ConfigTestSupport.makeStore(in: directory)
         let client = RecordingInsertionClient()
-        let controller = makeController(store: store, client: client)
+        // 组合态由引擎维护：字母/数字进去组词，不得以全角字母或全角数字直接上屏。
+        let controller = makeController(store: store, client: client, backend: ComposingPunctuationBackend())
         try controller.applyInputModeSettings(
             switchKey: .shift,
             chinesePunctuation: .fullwidth,
@@ -247,11 +248,13 @@ final class PunctuationWidthTests: XCTestCase {
         XCTAssertEqual(controller.inputMode, .chinese)
 
         XCTAssertTrue(controller.handle(keyEvent(characters: ",", keyCode: 43), client: client))
-        // ASCII 字母走原始 Rust 路径：不得以全角字母直接上屏。
-        _ = controller.handle(keyEvent(characters: "a", keyCode: 0), client: client)
+        // 先组成 “ni”，再按数字选词；字母不进 composition 之外的插入通道。
+        _ = controller.handle(keyEvent(characters: "n", keyCode: 45), client: client)
+        _ = controller.handle(keyEvent(characters: "i", keyCode: 34), client: client)
         _ = controller.handle(keyEvent(characters: "1", keyCode: 18), client: client)
+        _ = controller.handle(keyEvent(characters: "a", keyCode: 0), client: client)
 
-        XCTAssertEqual(client.inserted, ["，"])
+        XCTAssertEqual(client.inserted, ["，"], "只有全角标点上屏；字母/数字交给引擎，不得转全角或直插")
     }
 
     func testChineseHalfwidthHandleOutputsAsciiPunctuation() throws {
@@ -272,19 +275,19 @@ final class PunctuationWidthTests: XCTestCase {
 
     // MARK: - Panel bracket boundary
 
-    /// 有候选时 keyCode 优先：Shift 产生的 `{`/`}` 不能把 `[`/`]` 的
-    /// collapse/expand 语义抢回标点输入。
-    func testPanelBracketKeysWinOverShiftedCharactersWhenCandidatesVisible() {
+    /// 有候选时 `[`/`]`（无 Shift）不再抢导航；而 Shift 产生的 `{`/`}` 是真实标点，
+    /// 必须按中文全角标点转换，不得被当成括号导航。
+    func testShiftedBracesAreRealPunctuationEvenWithCandidates() {
         XCTAssertFalse(InputController.isChinesePunctuationKey(
             characters: "[", keyCode: 33, modifiers: [], hasCandidates: true
         ))
         XCTAssertFalse(InputController.isChinesePunctuationKey(
             characters: "]", keyCode: 30, modifiers: [], hasCandidates: true
         ))
-        XCTAssertFalse(InputController.isChinesePunctuationKey(
+        XCTAssertTrue(InputController.isChinesePunctuationKey(
             characters: "{", keyCode: 33, modifiers: [.shift], hasCandidates: true
         ))
-        XCTAssertFalse(InputController.isChinesePunctuationKey(
+        XCTAssertTrue(InputController.isChinesePunctuationKey(
             characters: "}", keyCode: 30, modifiers: [.shift], hasCandidates: true
         ))
     }
@@ -374,6 +377,201 @@ final class PunctuationWidthTests: XCTestCase {
         XCTAssertEqual(client.inserted, [], "组合未清空时不得 insertText（包括标点与候选）")
     }
 
+    // MARK: - v2 结构化 ASCII（smart punctuation）
+
+    /// 转换器层：结构化 token ⇒ 原文；非结构 ⇒ 原 P4 映射；kill switch / 半角模式不改行为。
+    func testSmartPunctuationConverterRespectsStructuresAndKillSwitch() {
+        XCTAssertEqual(
+            CharacterWidthConverter.smartPunctuation(",", mode: .fullwidth,
+                                                     token: "1000,", smartEnabled: true),
+            ","
+        )
+        XCTAssertEqual(
+            CharacterWidthConverter.smartPunctuation(",", mode: .fullwidth,
+                                                     token: "hao,", smartEnabled: true),
+            "，"
+        )
+        XCTAssertEqual(
+            CharacterWidthConverter.smartPunctuation(",", mode: .fullwidth,
+                                                     token: "1000,", smartEnabled: false),
+            "，"
+        )
+        XCTAssertEqual(
+            CharacterWidthConverter.smartPunctuation(":", mode: .halfwidth,
+                                                     token: "1000:", smartEnabled: true),
+            ":"
+        )
+        XCTAssertEqual(
+            CharacterWidthConverter.smartPunctuation(":", mode: .fullwidth,
+                                                     token: "https:", smartEnabled: true),
+            ":"
+        )
+        XCTAssertEqual(
+            CharacterWidthConverter.smartPunctuation(":", mode: .fullwidth,
+                                                     token: "12:30", smartEnabled: true),
+            ":"
+        )
+    }
+
+    /// 配置默认开启；旧配置（缺键）也是 true；显式 false 可关闭。
+    func testSmartPunctuationConfigurationDefaultsAndRoundtrip() throws {
+        XCTAssertTrue(LingxiConfiguration.default.smartPunctuationEnabled)
+
+        let legacy = Data(#"{"version":1,"chinesePunctuationMode":"fullwidth"}"#.utf8)
+        let decodedLegacy = try JSONDecoder().decode(LingxiConfiguration.self, from: legacy)
+        XCTAssertTrue(decodedLegacy.smartPunctuationEnabled)
+
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-smart-punctuation")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        var config = try store.load()
+        config.smartPunctuationEnabled = false
+        try store.save(config)
+        XCTAssertFalse(try store.load().smartPunctuationEnabled)
+    }
+
+    /// 小数进行中：数字开头的 token 里的 `.` 保持 ASCII（组合按原文提交）。
+    ///
+    /// 说明：中文模式下**有组成时**数字键被归一化器映射为 `candidateSlot`（候选槽位），
+    /// 所以「1000,」这种多数字结构在 controller 层不可靠地复现；千分位规则由
+    /// converter（`smartPunctuation`）与 `AsciiStructureContext` 的边界单测覆盖。
+    /// 这里用单数字 + `.` 覆盖 controller 的「结构直通 + 原文提交」路径。
+    func testDecimalPeriodStaysAsciiInChineseMode() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-smart-decimal")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let client = RecordingInsertionClient()
+        let backend = ComposingPunctuationBackend()
+        let controller = makeController(store: store, client: client, backend: backend)
+        try controller.applyInputModeSettings(
+            switchKey: .shift,
+            chinesePunctuation: .fullwidth,
+            englishPunctuation: .halfwidth
+        )
+
+        XCTAssertTrue(controller.handle(keyEvent(characters: "3", keyCode: 20), client: client))
+        XCTAssertTrue(controller.handle(keyEvent(characters: ".", keyCode: 47), client: client))
+
+        XCTAssertEqual(client.inserted, ["3", "."], "小数点的点必须保持半角，组合按原文提交")
+    }
+
+    /// URL：首个 `:` 出现时先按原文提交组合（`.enter`），再直通 ASCII 分隔符。
+    func testURLLikePrefixCommitsRawBeforeDelimiter() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-smart-url")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let client = RecordingInsertionClient()
+        let backend = ComposingPunctuationBackend()
+        let controller = makeController(store: store, client: client, backend: backend)
+        try controller.applyInputModeSettings(
+            switchKey: .shift,
+            chinesePunctuation: .fullwidth,
+            englishPunctuation: .halfwidth
+        )
+
+        for character in "https" {
+            XCTAssertTrue(controller.handle(keyEvent(characters: String(character), keyCode: 1), client: client))
+        }
+        XCTAssertEqual(backend.commitCount, 0, "前缀阶段不得提交")
+
+        XCTAssertTrue(controller.handle(keyEvent(characters: ":", keyCode: 41), client: client))
+        XCTAssertEqual(client.inserted, ["https", ":"])
+        XCTAssertFalse(client.inserted.contains { $0.contains("：") })
+    }
+
+    /// 普通拼音仍走中文标点：单个英文字母 / 拼音不会让输入进入结构模式。
+    func testPlainPinyinStillCommitsChinesePunctuation() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-smart-pinyin")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let client = RecordingInsertionClient()
+        let backend = ComposingPunctuationBackend()
+        let controller = makeController(store: store, client: client, backend: backend)
+        try controller.applyInputModeSettings(
+            switchKey: .shift,
+            chinesePunctuation: .fullwidth,
+            englishPunctuation: .halfwidth
+        )
+
+        for character in "hao" {
+            XCTAssertTrue(controller.handle(keyEvent(characters: String(character), keyCode: 4), client: client))
+        }
+        XCTAssertTrue(controller.handle(keyEvent(characters: ",", keyCode: 43), client: client))
+        XCTAssertEqual(client.inserted, ["你", "，"])
+    }
+
+    /// 显式 Ctrl+. 切换后，本会话不再智能直通：用户这次选的宽度优先。
+    func testCtrlDotOverrideDisablesSmartStructureForSession() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-smart-override")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let client = RecordingInsertionClient()
+        let backend = ComposingPunctuationBackend()
+        let controller = makeController(store: store, client: client, backend: backend)
+        try controller.applyInputModeSettings(
+            switchKey: .shift,
+            chinesePunctuation: .halfwidth,
+            englishPunctuation: .halfwidth
+        )
+
+        // halfwidth → 显式切换为 fullwidth，并置本会话 override。
+        XCTAssertTrue(controller.handle(
+            keyEvent(characters: ".", keyCode: 47, modifiers: [.control]), client: client
+        ))
+        XCTAssertEqual(controller.chinesePunctuationModeForTesting, .fullwidth)
+
+        for character in "https" {
+            XCTAssertTrue(controller.handle(keyEvent(characters: String(character), keyCode: 4), client: client))
+        }
+        XCTAssertTrue(controller.handle(keyEvent(characters: ":", keyCode: 41), client: client))
+        XCTAssertEqual(client.inserted.last, "：", "显式选择的宽度必须优先于智能直通")
+    }
+
+    /// 配置 kill switch：smartPunctuationEnabled = false 时完全回到 P4 行为。
+    func testSmartPunctuationConfigDisabledKeepsFullwidth() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-smart-disabled")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let client = RecordingInsertionClient()
+        let backend = ComposingPunctuationBackend()
+        let controller = makeController(store: store, client: client, backend: backend)
+        try controller.applyInputModeSettings(
+            switchKey: .shift,
+            chinesePunctuation: .fullwidth,
+            englishPunctuation: .halfwidth
+        )
+        controller.config.smartPunctuationEnabled = false
+
+        for character in "https" {
+            XCTAssertTrue(controller.handle(keyEvent(characters: String(character), keyCode: 4), client: client))
+        }
+        XCTAssertTrue(controller.handle(keyEvent(characters: ":", keyCode: 41), client: client))
+        XCTAssertEqual(client.inserted.last, "：")
+    }
+
+    /// 已上屏内容绝不回改：结构化直通只影响本次上屏字符。
+    func testStructuredPassthroughNeverRewritesInsertedText() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-smart-no-rewrite")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let client = RecordingInsertionClient()
+        let backend = ComposingPunctuationBackend()
+        let controller = makeController(store: store, client: client, backend: backend)
+        try controller.applyInputModeSettings(
+            switchKey: .shift,
+            chinesePunctuation: .fullwidth,
+            englishPunctuation: .halfwidth
+        )
+
+        XCTAssertTrue(controller.handle(keyEvent(characters: ",", keyCode: 43), client: client))
+        XCTAssertEqual(client.inserted, ["，"])
+        for character in "12:30" {
+            XCTAssertTrue(controller.handle(keyEvent(characters: String(character), keyCode: 18), client: client))
+        }
+        XCTAssertEqual(client.inserted.first, "，", "早期上屏内容不得被重写")
+        XCTAssertFalse(client.inserted.contains { $0.contains("：") })
+    }
+
     // MARK: - Harness
 
     private func makeController(store: LingxiConfigurationStore,
@@ -446,6 +644,8 @@ private final class PunctuationBackend: HostBackend {
 private final class ComposingPunctuationBackend: HostBackend {
     private var generation: UInt64 = 1
     private var composing = false
+    /// `.char` 累积的原始 ASCII（模拟「Enter 按原文提交」的引擎语义）。
+    private var raw = ""
     private let commitSucceeds: Bool
     private let clearsCompositionOnCommit: Bool
     private(set) var commitCount = 0
@@ -459,13 +659,24 @@ private final class ComposingPunctuationBackend: HostBackend {
 
     func process(_ event: SemanticEvent) throws -> FrameSnapshot {
         switch event {
-        case .char:
+        case let .char(byte, _):
             generation &+= 1
             composing = true
+            raw.append(Character(UnicodeScalar(byte)))
             return snapshot(commit: nil)
+        case .enter:
+            // 原文提交：`.enter` 把已键入的原始 ASCII 直接上屏（不做中文候选）。
+            guard composing else { return snapshot(commit: nil) }
+            commitCount += 1
+            let committed = raw
+            raw = ""
+            composing = false
+            generation &+= 1
+            return snapshot(commit: committed.isEmpty ? nil : committed)
         case .space:
             guard composing else { return snapshot(commit: nil) }
             commitCount += 1
+            raw = ""
             guard commitSucceeds else { return snapshot(commit: nil) }
             generation &+= 1
             guard clearsCompositionOnCommit else {

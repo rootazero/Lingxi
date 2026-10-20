@@ -1,4 +1,5 @@
 //! New L2 protocol primitives. No Scheduler or publication policy is installed here.
+use crate::l2_promotion::DecisionClaim;
 use crate::{ContextRecord, TrackBCError};
 use format::ai_contract::{
     AssociationIdentity, ByteSpan, CandidateSource, CommitSource, Digest, L2CandidateClaim,
@@ -181,6 +182,9 @@ pub struct L2Result {
     pub request: L2RequestStamp,
     pub replacement_candidates: Vec<ValidatedL2Candidate>,
     pub associations: Vec<Association>,
+    /// Optional provider decision riding the same wire as the result (see
+    /// `DecisionClaim`). Absent for every V1 producer.
+    pub decision: Option<DecisionClaim>,
 }
 impl L2Result {
     /// Stale comparison uses the FULL local stamp, not only the numeric generation.
@@ -281,10 +285,13 @@ pub struct L2ProviderAssociation {
 /// No local stamp, source, selectable token or trusted proof can arrive here.
 /// The decoder must cap HTTP accumulation at PROVIDER_RESPONSE_BYTES, reject
 /// unknown/missing fields and allocate strings only within that byte budget.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct L2ProviderResponse {
     pub words: Vec<L2ProviderWord>,
     pub associations: Vec<L2ProviderAssociation>,
+    /// Optional structured decision. It is a *claim* only: the host re-derives
+    /// every clue and gate input locally (`DecisionClaim::resolve`).
+    pub decision: Option<DecisionClaim>,
 }
 /// A consume-once identity, not authority by itself. The future accept owner must
 /// atomically consume this tuple; clones do NOT grant another acceptance.
@@ -387,6 +394,7 @@ impl L2ProviderResponse {
                     anchor: a.anchor.clone(),
                 })
                 .collect(),
+            decision: self.decision.clone(),
         };
         result.validate_against(current)?;
         Ok(LocallyValidatedL2Result {

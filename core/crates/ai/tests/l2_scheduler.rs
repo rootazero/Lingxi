@@ -76,6 +76,7 @@ fn result_for(request: L2RequestStamp) -> L2Result {
         schema_version: 1,
         request,
         replacement_candidates: Vec::new(),
+        decision: None,
         associations: Vec::new(),
     }
 }
@@ -426,7 +427,9 @@ fn malformed_input_returns_no_effect() {
     zero_span.remaining_key_span = ByteSpan { start: 0, end: 0 };
 
     let mut unknown_scheme = payload();
-    unknown_scheme.scheme = "ziranma".to_owned();
+    // 必须是**真正未知**的方案名：`ziranma` 现在是受支持的内置双拼方案，
+    // 拿它当非法值只会让这条断言悄悄失去意义。
+    unknown_scheme.scheme = "unsupported-test-scheme".to_owned();
 
     let mut enabled_without_context = payload();
     enabled_without_context.association_mode = AssociationMode::Enabled;

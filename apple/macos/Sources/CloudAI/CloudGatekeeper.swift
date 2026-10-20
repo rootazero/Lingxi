@@ -57,14 +57,15 @@ public struct CloudFacts: Equatable, Sendable {
     /// 计划 2026-10-18：旧 `mode = .cloud` → `provider = .cloud`（cloud 优先默认，
     /// 旧用户输入的 endpoint/model/key 仍展示但不重授权就不能用）。
     /// `aiEnabled` 同时填 `aiMasterEnabled` 与 `l2Enabled`（旧总闸语义）。
-    /// 其余 L2/L3 字段取 Task 5 安全默认。
+    /// 其余 L2/L3 字段取 Task 5 安全默认；L3 自动纠错必须显式 true 且持有有效
+    /// `l3AutoConsent` 才能进入发送门，兼容 init 绝不隐式开启。
     public init(aiEnabled: Bool, secureInputActive: Bool, mode: L2ProviderMode) {
         self.aiMasterEnabled = aiEnabled
         self.l2Enabled = aiEnabled
         self.provider = mode == .cloud ? .cloud : .local
         self.l2AssociationEnabled = aiEnabled
         self.l2ReplacementSlots = 2
-        self.l3AutoSentenceCorrection = true
+        self.l3AutoSentenceCorrection = false
         self.l3AutoConsent = nil
         self.secureInputActive = secureInputActive
     }
@@ -95,7 +96,7 @@ public final class CloudGatekeeper {
         aiMasterEnabled: false, l2Enabled: false,
         provider: .local, l2AssociationEnabled: false,
         l2ReplacementSlots: 2,
-        l3AutoSentenceCorrection: true, l3AutoConsent: nil, secureInputActive: true
+        l3AutoSentenceCorrection: false, l3AutoConsent: nil, secureInputActive: true
     )
     private var configuration: CloudL2Configuration?
     private var cloudEpoch: UInt64 = 0
@@ -129,7 +130,8 @@ public final class CloudGatekeeper {
     /// - `aiMasterEnabled`（总闸）
     /// - `l2Enabled`（L2 总闸）
     /// - `!secureInputActive`
-    /// - `provider != .local`
+    /// - `provider == .cloud`（严格白名单：只有明确授权的云端策略才允许外发；
+    ///   任何非 cloud 策略——包括 mock-only / 未知策略——一律拒绝，绝不 fail-open）
     /// - `requireAssociation` 时 `l2AssociationEnabled`
     /// - `providerOverride` 时 policy 必须匹配
     ///
@@ -138,7 +140,7 @@ public final class CloudGatekeeper {
                               requireAssociation: Bool = false) -> Bool {
         let f = facts
         guard f.aiMasterEnabled, f.l2Enabled, !f.secureInputActive else { return false }
-        guard f.provider != .local else { return false }
+        guard f.provider == .cloud else { return false }
         if let providerOverride, f.provider != providerOverride { return false }
         if requireAssociation, !f.l2AssociationEnabled { return false }
         return true
@@ -161,7 +163,7 @@ public final class CloudGatekeeper {
     /// - `!secureInputActive`
     /// - `l3AutoSentenceCorrection`（用户主开关）
     /// - `l3AutoConsent != nil && .granted`
-    /// - `provider.resolved(for: provider) != .local`
+    /// - `provider == .cloud`（严格白名单，非 cloud 策略一律拒绝）
     /// - iOS v1：永远 false（由 `PlatformCapabilities` 决定）
     ///
     /// provider 迁移不再引入额外授权状态。
@@ -171,8 +173,7 @@ public final class CloudGatekeeper {
         guard f.aiMasterEnabled, !f.secureInputActive else { return false }
         guard f.l3AutoSentenceCorrection else { return false }
         guard f.l3AutoConsent?.granted == true else { return false }
-        let resolved = f.provider
-        return resolved != .local
+        return f.provider == .cloud
     }
 
     /// L3 canonical scope。
@@ -185,14 +186,33 @@ public final class CloudGatekeeper {
         }
     }
 
+    /// 本次待发送 L2 内容的本地敏感筛查（纯本地、不读宿主、不落盘、不联网）。
+    ///
+    /// 只采样真实 `AIL2Request.payload` 中已被上游限长的字段：context 段文本、
+    /// `l1_preview` 候选文本、`normalized_pinyin`、`selected_prefix`，交给
+    /// `InputPrivacyPolicy.sensitiveKinds` 匹配。命中即零 transport 请求。
+    public nonisolated static func sensitiveKinds(in request: AIL2Request) -> Set<InputSensitiveKind> {
+        var parts: [String] = []
+        if let context = request.payload.context {
+            parts.append(contentsOf: context.segments.map(\.text))
+        }
+        parts.append(contentsOf: request.payload.l1_preview.map(\.text))
+        parts.append(request.payload.normalized_pinyin)
+        parts.append(request.payload.selected_prefix)
+        return InputPrivacyPolicy.sensitiveKinds(in: parts.joined(separator: " "))
+    }
+
     /// Admission and physical task ownership share the MainActor cancellation boundary.
     public func startCloud(configuration requested: CloudL2Configuration,
                                request: AIL2Request, body: Data, apiKey: String,
                                transport: CloudL2Transport,
                                clock: @escaping @MainActor @Sendable () -> UInt64) throws -> (UUID, Task<Data, Error>) {
         try Task.checkCancellation()
-        let associations = request.payload.association_mode == .enabled
+        // wire 兼容模式：`association_mode == .enabled` 现在只表示“本请求携带 context”，
+        // 不授予联想 UI，也不产生任何 association 结果。生产不要求 association capability。
+        let associations = false
         guard l2Admissible(providerOverride: .cloud, requireAssociation: associations),
+              Self.sensitiveKinds(in: request).isEmpty,
               facts.targetConfigured,
               let consent = facts.l2Consent, consent.granted, consent.policyRevision != 0,
               consent.origin == requested.origin, consent.fieldScope == canonicalScope(for: .cloud),
@@ -236,7 +256,10 @@ public final class CloudGatekeeper {
                                  transport: CloudL2Transport) throws -> (UUID, Task<Data, Error>) {
         try Task.checkCancellation()
         let f = facts
-        guard f.aiMasterEnabled, !f.secureInputActive,
+        // L3 显式 opt-in 也不得把敏感口令送出：`expectedText` 是本请求唯一携带的
+        // 用户文本，本地规则命中即零 transport 拒绝（不额外读文档、不记录文本）。
+        guard InputPrivacyPolicy.sensitiveKinds(in: request.expectedText).isEmpty,
+              f.aiMasterEnabled, !f.secureInputActive,
               f.l3AutoSentenceCorrection,
               f.targetConfigured,
               f.provider == .cloud,
@@ -255,6 +278,11 @@ public final class CloudGatekeeper {
         let id = UUID()
         let epoch = cloudEpoch
         let task = Task<Data, Error> { @MainActor in
+            // 实际发送时刻再查一次不可变请求文本（`expectedText` 在请求生命周期内不变），
+            // 与 admission 首项同源规则；命中即零 transport。
+            guard InputPrivacyPolicy.sensitiveKinds(in: request.expectedText).isEmpty else {
+                throw CloudL2CodecError.evidenceChanged
+            }
             guard epoch == self.cloudEpoch, !self.facts.secureInputActive else {
                 throw CancellationError()
             }

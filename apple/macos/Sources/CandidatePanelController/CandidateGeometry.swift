@@ -88,6 +88,45 @@ public struct CandidateGeometry: Equatable, Sendable {
     }
 }
 
+/// 屏幕可用宽度对候选面板几何的约束（2026-10-20 越界修复）。
+///
+/// 面板宽度永远以**光标所在屏幕**的 `visibleFrame.width` 为上限：用户配置的
+/// `horizontalWidth` 只在屏幕足够宽时原样生效，屏幕变窄时只在本次几何内钳制，
+/// 绝不写回用户配置。
+public enum CandidateScreenConstraint {
+    /// 面板能被有效布局的最小宽度（左右内边距 + chevron 控制区）。
+    ///
+    /// 与用户配置的最小横排宽度同值：小于它连一次有效布局都不成立。
+    public static let minimumUsableWidth: Double = CandidateLayoutPreferences.minimumHorizontalWidth
+
+    /// 用户横排宽度在屏幕可用宽度内的有效值。
+    ///
+    /// - `availableWidth` 为 `nil` / 非有限 / 非正 ⇒ 不约束，返回用户宽度；
+    /// - 屏幕宽于用户宽度 ⇒ 用户宽度；
+    /// - 屏幕窄于用户宽度但 ≥ ``minimumUsableWidth`` ⇒ 屏幕宽度；
+    /// - 屏幕窄于 ``minimumUsableWidth`` ⇒ `nil`：无法有效布局，调用方必须
+    ///   fail-closed（隐藏面板），绝不产生负宽或越界几何。
+    public static func effectiveHorizontalWidth(userWidth: Double, availableWidth: Double?) -> Double? {
+        guard let availableWidth, availableWidth.isFinite, availableWidth > 0 else { return userWidth }
+        guard availableWidth >= minimumUsableWidth else { return nil }
+        return min(userWidth, availableWidth)
+    }
+}
+
+public extension CandidateLayoutPreferences {
+    /// 屏幕约束后的有效配置；`nil` 表示该屏幕过窄、无法有效布局（fail-closed）。
+    ///
+    /// 只替换 `horizontalWidth`，方向与拼音行等语义保持不变；不写回配置。
+    func constrained(toAvailableWidth availableWidth: Double?) -> CandidateLayoutPreferences? {
+        guard let width = CandidateScreenConstraint.effectiveHorizontalWidth(
+            userWidth: horizontalWidth, availableWidth: availableWidth
+        ) else { return nil }
+        guard width != horizontalWidth else { return self }
+        return CandidateLayoutPreferences(orientation: orientation, horizontalWidth: width,
+                                          showPinyinInPanel: showPinyinInPanel)
+    }
+}
+
 /// 候选点击 → 选择事件的**纯值**映射（不依赖 AppKit，可纯测试）。
 ///
 /// 面板内命中的是**窗口内相对行**，而 Rust 引擎消费的是**绝对**候选下标；
@@ -155,6 +194,26 @@ public struct CandidateCell: Equatable, Sendable {
     }
 }
 
+/// L2 补充候选项的绘制几何（append-only）。
+///
+/// 与 ``CandidateCell`` 分离：补充候选没有绝对下标与编号，因此不进入
+/// ``CandidatePanelLayout/cells``（编号与 L1 payload 永远只看到 L1）。补充槽可被
+/// 鼠标 / AX 选中，但选中结果落在 L2 域，不借用任何 L1 下标。
+public struct CandidateSupplementCell: Equatable, Sendable {
+    /// 补充候选在本次投影内的序号（仅用于绘制顺序与测试断言）。
+    public let index: Int
+    /// 面板展示文本。
+    public let text: String
+    /// 与 L1 首行同高的绘制帧。
+    public let frame: CGRect
+
+    public init(index: Int, text: String, frame: CGRect) {
+        self.index = index
+        self.text = text
+        self.frame = frame
+    }
+}
+
 /// 一次布局的结果：面板尺寸 + 可见单元格 + 高亮可见性。
 /// 2026-10-11：增加 controlFrame（右侧 chevron 区）与 hit 测试（spec §10.2）。
 public struct CandidatePanelLayout: Equatable, Sendable {
@@ -172,6 +231,12 @@ public struct CandidatePanelLayout: Equatable, Sendable {
     public let dividers: [CGFloat]
     /// 展开态底栏；收起态为 nil。
     public let footer: CandidateFooterLayout?
+    /// L2 补充候选：收起横排追加在首行 L1 右侧；竖排 / 展开态绘制在 L1 之下的
+    /// 独立补充行。它们**永不进入** `cells` / 编号 / L1 payload；选中时生成独立 L2 payload。
+    public let supplementCells: [CandidateSupplementCell]
+    /// 当前高亮的 L2 补充槽下标（`supplementCells.index`）；`nil` 表示 L1 高亮。
+    /// 只影响补充槽的选中胶囊，不改变 L1 的 `highlight` / cell / 编号。
+    public let supplementHighlight: Int?
 
     public init(
         orientation: CandidateOrientation,
@@ -181,7 +246,9 @@ public struct CandidatePanelLayout: Equatable, Sendable {
         cells: [CandidateCell],
         controlFrame: CGRect? = nil,
         dividers: [CGFloat] = [],
-        footer: CandidateFooterLayout? = nil
+        footer: CandidateFooterLayout? = nil,
+        supplementCells: [CandidateSupplementCell] = [],
+        supplementHighlight: Int? = nil
     ) {
         self.orientation = orientation
         self.expanded = expanded
@@ -191,6 +258,8 @@ public struct CandidatePanelLayout: Equatable, Sendable {
         self.controlFrame = controlFrame
         self.dividers = dividers
         self.footer = footer
+        self.supplementCells = supplementCells
+        self.supplementHighlight = supplementHighlight
     }
 
     /// 编号与数字键共同消费实际绘制的分组；竖排九项视口视作一页。
@@ -203,6 +272,24 @@ public struct CandidatePanelLayout: Equatable, Sendable {
             rows[rows.count - 1].append(cell.absoluteIndex)
         }
         return rows
+    }
+
+    /// 真实绘制的**首行 L1 条数**（2026-10-20 Track B 度量上报）。
+    ///
+    /// 口径（与 Rust `lx_host_set_first_row_count` 的「首行去重 / promotion 定位」一致）：
+    /// - 只数 L1：`cells` 本身不含 L2 补充槽与 chevron 控制区，二者永不参与；
+    /// - 横排：`frame.minY` 最小的那一行（即 `row` 最小的一行）；展开态同样是当前
+    ///   最顶可见行，不是全部网格；
+    /// - 竖排：单列即第一展示组，返回当前可见窗口内的 L1 cell 数。
+    public var firstRowCount: UInt32 {
+        guard let topRow = cells.map(\.row).min() else { return 0 }
+        switch orientation {
+        case .horizontal:
+            // 顶行即 `frame.minY` 最小的一行；展开态同样只看当前最顶可见行。
+            return UInt32(cells.lazy.filter { $0.row == topRow }.count)
+        case .vertical:
+            return UInt32(cells.count)
+        }
     }
 
     /// 标签按行内（竖排页内）位置生成，绝对下标仅用于候选身份。
@@ -244,7 +331,15 @@ public struct CandidatePanelLayout: Equatable, Sendable {
         if let cell = cell(at: point) {
             return .candidate(cell)
         }
+        if let index = supplementCellIndex(at: point) {
+            return .supplement(index)
+        }
         return .none
+    }
+
+    /// 命中 L2 补充槽（行高上同样加 1pt 容差）。
+    public func supplementCellIndex(at point: CGPoint) -> Int? {
+        supplementCells.first { $0.frame.insetBy(dx: 0, dy: -1).contains(point) }?.index
     }
 }
 
@@ -253,6 +348,8 @@ public enum CandidatePanelHit: Equatable, Sendable {
     case candidate(CandidateCell)
     case toggle
     case footer(Int)
+    /// L2 补充槽：参数是补充槽下标（`CandidateSupplementCell.index`），不是 L1 下标。
+    case supplement(Int)
     case none
 }
 
@@ -523,6 +620,43 @@ public enum CandidateNumberColumn {
         let text = textWidth.isFinite ? max(textWidth, 0) : 0
         let column = numberColumn.isFinite ? max(numberColumn, 0) : 0
         return column + text
+    }
+}
+
+public extension CandidatePanelLayout {
+    /// 把布局整体裁到 `maximumWidth` 内：只截右缘，不重排、不重编号、不丢弃任何 L1 cell。
+    ///
+    /// 横排宽度已由 ``CandidateLayoutPreferences`` 钳制；竖排 / 展开网格的宽度来自
+    /// 候选文本长度，屏幕窄于用户配置时必须再裁一次，保证 cell / hit / AX 帧都不越出
+    /// 可见区域。裁切只改变右缘，编号与绝对下标完全保持。
+    func clampedToMaximumWidth(_ maximumWidth: Double) -> CandidatePanelLayout {
+        guard maximumWidth.isFinite, maximumWidth > 0,
+              Double(size.width) > maximumWidth else { return self }
+        let limit = CGFloat(maximumWidth)
+        func fit(_ rect: CGRect) -> CGRect {
+            var next = rect
+            next.size.width = max(min(next.width, limit - rect.minX), 0)
+            return next
+        }
+        var control = controlFrame
+        if let frame = control, frame.maxX > limit {
+            control = CGRect(x: max(limit - frame.width, 0), y: frame.minY,
+                             width: frame.width, height: frame.height)
+        }
+        return CandidatePanelLayout(
+            orientation: orientation,
+            expanded: expanded,
+            highlight: highlight,
+            size: CGSize(width: limit, height: size.height),
+            cells: cells.map { CandidateCell(absoluteIndex: $0.absoluteIndex, row: $0.row, frame: fit($0.frame)) },
+            controlFrame: control,
+            dividers: dividers,
+            footer: footer,
+            supplementCells: supplementCells.map {
+                CandidateSupplementCell(index: $0.index, text: $0.text, frame: fit($0.frame))
+            },
+            supplementHighlight: supplementHighlight
+        )
     }
 }
 

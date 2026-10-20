@@ -32,6 +32,13 @@ pub enum Push {
     Ignored,
 }
 
+/// 组合层的键位字符类：小写字母与分隔符。`;` 不是组合层的键——它是否可用取决于输入方案，
+/// 由 `Engine::can_accept_input_key` 判定后再经 [`Composition::push_validated_key`] 进入本层。
+/// 本层刻意不做方案判断：同一组原始按键在不同方案下有不同的合法位置。
+pub fn is_composition_key(key: u8) -> bool {
+    key.is_ascii_lowercase() || key == SEPARATOR_KEY
+}
+
 impl Composition {
     pub fn total_keys(&self) -> usize {
         self.segments.iter().map(|s| s.keys.len()).sum::<usize>() + self.keys.len()
@@ -67,10 +74,19 @@ impl Composition {
     }
 
     /// 非法键忽略；键总数（含段内）达到上限时丢弃并标记。
+    ///
+    /// 只接受 [`is_composition_key`] 的字符类：`;` 在这里**总是** `Ignored`，即便输入方案用到它
+    /// ——方案相关的合法性只有引擎能判（见 [`Composition::push_validated_key`]）。
     pub fn push_key(&mut self, key: u8, max_keys: usize) -> Push {
-        if !(key.is_ascii_lowercase() || key == SEPARATOR_KEY) {
+        if !is_composition_key(key) {
             return Push::Ignored;
         }
+        self.push_validated_key(key, max_keys)
+    }
+
+    /// 已经由引擎（`Engine::can_accept_input_key`）按方案核对过的键：只做键数上限检查并追加，
+    /// 不再重复字符类判断。调用方有责任先核对，否则会写进本层不认识的状态。
+    pub(crate) fn push_validated_key(&mut self, key: u8, max_keys: usize) -> Push {
         if self.total_keys() >= max_keys {
             self.truncated = true;
             return Push::Truncated;
@@ -156,6 +172,19 @@ mod tests {
         assert_eq!(c.push_key(b'c', 2), Push::Truncated);
         assert!(c.truncated && c.keys == b"ab");
         assert!(c.pop_key() && !c.truncated);
+    }
+
+    #[test]
+    fn semicolon_is_only_reachable_through_engine_validation() {
+        // 本层不认 `;`：字符类里没有它，`push_key` 一律 `Ignored`，不看输入方案。
+        let mut c = Composition::default();
+        assert_eq!(c.push_key(b';', 48), Push::Ignored);
+        assert!(c.keys.is_empty() && !c.truncated);
+        // 引擎核对过位置与方案后用 `push_validated_key` 放行，本层照原样存原始键。
+        assert_eq!(c.push_validated_key(b';', 48), Push::Pushed);
+        assert_eq!(c.keys, b";");
+        assert_eq!(c.push_key(b';', 48), Push::Ignored);
+        assert_eq!(c.keys, b";");
     }
 
     #[test]

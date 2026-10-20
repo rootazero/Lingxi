@@ -43,6 +43,37 @@ impl Tables {
         self.tick
     }
 
+    /// 清除全部学习统计：计数表与个人 n-gram。用户词源表（文本、读音、建词 tick）、墓碑与逻辑 tick
+    /// 都保留 —— tick 不回退，否则留下的建词 tick 的年龄会失真（热度折算按 tick 差值算）。
+    ///
+    /// 只动内存，落盘由 `FileLearner` 负责；返回是否真的清掉了统计（幂等：无统计时 false，
+    /// 此时 epoch 也不动）。清空后 `weight` 均为 0、`personal_log_prob` 均为 None；用户词源表照旧，
+    /// 但它们不再满足隐藏阈，下一次可见性维护会把它们从用户词典里隐藏（源条目本身不删）。
+    /// epoch 推进一次：热度视图已失效，引擎缓存的用户词解析要重读。
+    pub fn clear_statistics(&mut self) -> bool {
+        if self.counts.is_empty() && self.ngram.is_empty() {
+            return false;
+        }
+        // 一处表引用对应一次 `retain`：计数每个文本一次；n-gram 每个键的每个位置一次。
+        for (id, _) in self.counts.iter() {
+            self.interner.release(id);
+        }
+        for ((v, w), _) in self.ngram.bigrams() {
+            self.interner.release(v);
+            self.interner.release(w);
+        }
+        for ((u, v, w), _) in self.ngram.trigrams() {
+            for id in [u, v, w] {
+                self.interner.release(id);
+            }
+        }
+        self.counts = Counts::default();
+        self.ngram = Ngram::default();
+        self.words.invalidate_for_statistics_clear();
+        self.interner.reclaim();
+        true
+    }
+
     pub fn sizes(&self) -> TableSizes {
         TableSizes {
             user_words: self.words.len(),

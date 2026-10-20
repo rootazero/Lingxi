@@ -27,6 +27,8 @@ use format::ai_contract::{L2CandidateClaim, ProofKind, ValidatedL2Candidate};
 use super::WireError;
 use super::reader::Reader;
 use super::writer::Writer;
+use ai::{DECISION_CLAIM_TEXT_BYTES, DecisionClaim};
+use format::ai_contract::ByteSpan;
 
 /// FFI L2 wire schema. Distinct from TrackBC (`SCHEMA=1`) and V2 (`V2_SCHEMA=2`).
 pub const L2_SCHEMA: u32 = 3;
@@ -108,6 +110,11 @@ pub fn encode_l2_result(result: &L2Result) -> Result<Vec<u8>, WireError> {
         write_stamp(w, &result.request)?;
         write_candidate_list(w, &result.replacement_candidates)?;
         write_association_list(w, &result.associations)?;
+        // Appended optional section: V1 producers write nothing here at all, so
+        // their bytes stay byte-identical and still decode (`decision == None`).
+        if let Some(claim) = &result.decision {
+            write_decision(w, claim)?;
+        }
         Ok(())
     })
 }
@@ -160,12 +167,76 @@ pub fn decode_l2_result(bytes: &[u8]) -> Result<L2Result, WireError> {
     stamp.validate().map_err(domain)?;
     let candidates = read_candidate_list(&mut reader, &stamp)?;
     let associations = read_association_list(&mut reader)?;
+    let decision = if reader.is_empty() {
+        None
+    } else {
+        Some(read_decision(&mut reader)?)
+    };
     reader.finish()?;
     Ok(L2Result {
         schema_version: AI_CONTRACT_SCHEMA,
         request: stamp,
         replacement_candidates: candidates,
         associations,
+        decision,
+    })
+}
+
+// MARK: - Appended decision section
+
+/// Section tag for the appended structured decision. Frozen: it is the only
+/// section the reader accepts in the trailing position today; a different value
+/// is a wire error (never silently ignored).
+pub const L2_DECISION_SECTION: u32 = 1;
+
+/// Frozen trailing layout, little-endian, written **only** when a decision exists:
+///
+/// ```text
+/// u32 section_tag          == L2_DECISION_SECTION (1)
+/// u32 action               1 = supplement, 2 = promote (0 = none is meaningless here)
+/// u32 has_span             0 | 1
+/// u64 span_start           present only when has_span == 1
+/// u64 span_end             present only when has_span == 1
+/// string target            u32 len + bytes + zero pad to 4
+/// string pinyin            idem
+/// string quote             idem (byte-verbatim local source excerpt)
+/// u32 model_confidence     f32::to_bits, observability only
+/// ```
+pub(super) fn write_decision(w: &mut Writer, claim: &DecisionClaim) -> Result<(), WireError> {
+    w.u32(L2_DECISION_SECTION)?;
+    w.u32(claim.action)?;
+    w.u32(u32::from(claim.span.is_some()))?;
+    if let Some(span) = claim.span {
+        w.u64(span.start)?;
+        w.u64(span.end)?;
+    }
+    w.string(&claim.target)?;
+    w.string(&claim.pinyin)?;
+    w.string(&claim.quote)?;
+    w.u32(claim.model_confidence_bits)?;
+    Ok(())
+}
+
+pub(super) fn read_decision(r: &mut Reader<'_>) -> Result<DecisionClaim, WireError> {
+    if r.u32()? != L2_DECISION_SECTION {
+        return Err(WireError::Tag);
+    }
+    let action = r.u32()?;
+    let span = match r.u32()? {
+        0 => None,
+        1 => Some(ByteSpan {
+            start: r.u64()?,
+            end: r.u64()?,
+        }),
+        _ => return Err(WireError::Tag),
+    };
+    Ok(DecisionClaim {
+        action,
+        target: r.string(DECISION_CLAIM_TEXT_BYTES)?,
+        pinyin: r.string(DECISION_CLAIM_TEXT_BYTES)?,
+        quote: r.string(DECISION_CLAIM_TEXT_BYTES)?,
+        span,
+        model_confidence_bits: r.u32()?,
     })
 }
 
@@ -532,6 +603,64 @@ mod tests {
             L2_SCHEMA
         );
         assert_eq!(decode_l2_request(&bytes).expect("round trip"), expected);
+    }
+
+    fn plain_result(decision: Option<DecisionClaim>) -> L2Result {
+        L2Result {
+            schema_version: AI_CONTRACT_SCHEMA,
+            request: stamp(),
+            replacement_candidates: Vec::new(),
+            associations: Vec::new(),
+            decision,
+        }
+    }
+
+    fn promote_claim() -> DecisionClaim {
+        DecisionClaim {
+            action: ai::DECISION_ACTION_PROMOTE,
+            target: "阻止".to_owned(),
+            pinyin: "zu zhi".to_owned(),
+            span: Some(format::ai_contract::ByteSpan { start: 0, end: 5 }),
+            quote: "我赶紧".to_owned(),
+            model_confidence_bits: 0.5f32.to_bits(),
+        }
+    }
+
+    /// 冻结的向后兼容性：V1 base 布局逐字节不变，decision 只能追加在末尾。
+    #[test]
+    fn l2_result_decision_section_is_appended_after_an_unchanged_v1_base() {
+        let v1 = encode_l2_result(&plain_result(None)).expect("v1 result");
+        let with_decision =
+            encode_l2_result(&plain_result(Some(promote_claim()))).expect("result + decision");
+        assert!(
+            with_decision.starts_with(&v1),
+            "base layout must not move when a decision is appended"
+        );
+        let appended = &with_decision[v1.len()..];
+        assert_eq!(
+            u32::from_le_bytes(appended[..4].try_into().unwrap()),
+            L2_DECISION_SECTION
+        );
+        assert_eq!(
+            decode_l2_result(&with_decision)
+                .expect("round trip")
+                .decision,
+            Some(promote_claim())
+        );
+        // V1 生产者不写任何字节 → 解码为 None（不是默认决策）。
+        assert_eq!(decode_l2_result(&v1).expect("v1 decode").decision, None);
+    }
+
+    #[test]
+    fn l2_result_decoder_rejects_unknown_sections_and_trailing_junk() {
+        let v1 = encode_l2_result(&plain_result(None)).expect("v1 result");
+        let mut unknown = v1.clone();
+        unknown.extend_from_slice(&2u32.to_le_bytes());
+        assert_eq!(decode_l2_result(&unknown), Err(WireError::Tag));
+
+        let mut junk = encode_l2_result(&plain_result(Some(promote_claim()))).expect("result");
+        junk.push(0);
+        assert_eq!(decode_l2_result(&junk), Err(WireError::Trailing));
     }
 
     #[test]

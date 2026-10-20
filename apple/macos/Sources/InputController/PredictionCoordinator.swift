@@ -238,7 +238,6 @@ public final class TrackBCoordinator {
     /// capabilityRevision / localModelIdentity 写入 `L2RequestConfigV2`。
     private(set) var currentL2Config: L2ConfigV2?
     private var segmentCounter: UInt64 = 0
-    private var displayToken: UInt64 = 0
     private var geometryRevision: UInt64 = 0
     private var shown: UInt64?
     private var pendingL2: (owner: AIRequestStamp, stamp: AIL2RequestStamp)?
@@ -370,7 +369,9 @@ public final class TrackBCoordinator {
     /// 不能用会清空 cohort/request 的 idle identity 重绑 mixed 表。
     public func navigated(displayIndex: UInt32, kind: AINavKind, frameGeneration: UInt64) {
         guard host != nil else { return }
-        invalidateCloudRequests()
+        // 导航只冻结**迟到**的 AI 回传：取消未落地请求，但保留当前已发布且仍合法的
+        // overlay，否则用户回到候选后无法再用 Space 提交补充候选。
+        freezePendingForNavigation()
         if publisher?.currentV2Publication() != nil {
             failV2Publication()
             return
@@ -628,11 +629,11 @@ public final class TrackBCoordinator {
                 guard admitRequest(id, config: config, now: now, trusted: trusted) else { continue }
                 provider.rank(OwnedRankRequestV2(stamp: stamp(id), snapshot: payload.snapshot,
                     context: payload.context, requestConfig: config, witness: nil))
-            case let .continuationRequest(id, _, _, payload):
-                let config = frozenRequestConfig()
-                guard admitRequest(id, config: config, now: now, trusted: trusted) else { continue }
-                provider.continuation(OwnedContinuationRequestV2(stamp: stamp(id), anchor: payload.anchor,
-                    context: payload.context, requestConfig: config))
+            case .continuationRequest, .continuationRequestV2:
+                // 独立联想（association / continuation）生产入口已下线：compat decoder 仍保留
+                // 该 effect，但协调器不再把它转成任何 provider 请求。
+                clearContinuation()
+                continue
             case let .cancelRequest(id, _, _, payload):
                 if id.transaction_id != 0 {
                     rewriteCancelled?(stamp(id), payload.reason)
@@ -641,25 +642,16 @@ public final class TrackBCoordinator {
                 }
             case let .rankPrepared(id, _, _, order):
                 installAndPublish(OwnedPreparedOrder(prepared_stamp: stamp(id), order: order))
-            case let .continuationReady(id, _, _, record):
-                show(record, stamp: stamp(id))
-            case .hideContinuation:
+            case .continuationReady, .hideContinuation:
                 clearContinuation()
             case let .rankPreparedV2(id, _, _, prepared):
                 installAndPublishV2(OwnedPreparedOrderV2(prepared_stamp: stamp(id), prepared: prepared))
             case let .rankRequestV2(id, _, _, payload, config, witness):
-                os_log(.info, log: logger, "[Coordinator] >>> rankRequestV2 case entered, calling admitRequest")
                 guard admitRequest(id, config: config, now: now, trusted: trusted) else {
-                    os_log(.error, log: logger, "[Coordinator] >>> admitRequest returned false, skipping")
                     continue
                 }
-                os_log(.info, log: logger, "[Coordinator] >>> admitRequest returned true, calling provider.rank")
                 provider.rank(OwnedRankRequestV2(stamp: stamp(id), snapshot: payload.snapshot,
                     context: payload.context, requestConfig: config, witness: witness))
-            case let .continuationRequestV2(id, _, _, payload, config):
-                guard admitRequest(id, config: config, now: now, trusted: trusted) else { continue }
-                provider.continuation(OwnedContinuationRequestV2(stamp: stamp(id), anchor: payload.anchor,
-                    context: payload.context, requestConfig: config))
             case .rankInstalledV2, .displayPreviewReadyV2:
                 // preview/finalize 的结果由同步桥接事务消费。
                 continue
@@ -674,77 +666,52 @@ public final class TrackBCoordinator {
                 // 诊断或由专门入口消费的 effect：此处不产生 UI/学习/新请求副作用。
                 continue
             case let .l2Request(id, _, _, payload):
-                os_log(.info, log: logger, "[Coordinator] >>> l2Request case entered")
-                os_log(.info, log: logger, "[Coordinator] >>> trusted=%{public}@ currentL2Config=%{public}@",
-                       String(describing: trusted), String(describing: currentL2Config != nil))
                 guard trusted else {
-                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: not trusted")
                     continue
                 }
                 guard let config = currentL2Config else {
-                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: currentL2Config is nil")
                     continue
                 }
-                os_log(.info, log: logger, "[Coordinator] >>> config.aiEnabled=%{public}@ cloudSecure=%{public}@",
-                       String(describing: config.aiEnabled), String(describing: cloudSecure))
                 guard config.aiEnabled else {
-                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: aiEnabled=false")
                     continue
                 }
                 guard !cloudSecure else {
-                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: cloudSecure=true")
                     continue
                 }
-                os_log(.info, log: logger, "[Coordinator] >>> payload.privacy=%{public}@ config.mode=%{public}@",
-                       String(describing: payload.privacy), String(describing: config.mode))
                 guard payload.privacy == (config.mode == .cloud ? .cloud : .local) else {
-                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: privacy mismatch")
                     continue
                 }
                 guard id.request_id == payload.request_id else {
-                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: request_id mismatch")
                     continue
                 }
                 guard let host else {
-                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: host is nil")
                     continue
                 }
                 guard id.session_id == host.session,
                       id.activation_token == host.activation,
                       id.client_token == host.client else {
-                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: identity mismatch")
                     continue
                 }
                 guard id.generation == generation else {
-                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: generation mismatch (id=%{public}llu current=%{public}llu)",
-                           id.generation, generation)
                     continue
                 }
                 guard id.input_epoch == inputEpoch else {
-                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: inputEpoch mismatch")
                     continue
                 }
                 guard id.composition_revision == compositionRevision else {
-                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: compositionRevision mismatch")
                     continue
                 }
                 guard payload.stamp.config_revision == configRevision else {
-                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: configRevision mismatch")
                     continue
                 }
                 let expectedPrivacyRev = cloudPolicy?.consentRevision ?? 0
                 guard payload.stamp.privacy_revision == expectedPrivacyRev else {
-                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: privacy_revision mismatch (payload=%{public}llu expected=%{public}llu)",
-                           payload.stamp.privacy_revision, expectedPrivacyRev)
                     continue
                 }
                 let now = clock()
                 guard payload.deadline_ms > now else {
-                    os_log(.error, log: logger, "[Coordinator] >>> l2Request rejected: deadline expired (deadline=%{public}llu now=%{public}llu)",
-                           payload.deadline_ms, now)
                     continue
                 }
-                os_log(.info, log: logger, "[Coordinator] >>> l2Request passed all checks, calling provider.l2")
                 let owner = stamp(id)
                 pendingL2 = (owner, payload.stamp)
                 provider.l2(payload, owner)
@@ -752,9 +719,26 @@ public final class TrackBCoordinator {
                 guard let pending = pendingL2, pending.owner == stamp(id),
                       pending.stamp == overlay.stamp,
                       id.generation == generation, overlay.stamp.config_revision == configRevision,
-                      overlay.stamp.privacy_revision == (cloudPolicy?.consentRevision ?? 0) else { continue }
+                      overlay.stamp.privacy_revision == (cloudPolicy?.consentRevision ?? 0) else {
+                    // stale / 乱序 / 未知回传：不得触碰当前（可能更新的）pending。
+                    os_log(.debug, log: logger, "[Coordinator] stale l2Overlay ignored")
+                    continue
+                }
+                // 原子终结：同一个 L2 请求只允许生效一次，重复/迟到结果不再匹配。
+                pendingL2 = nil
+                guard !overlay.candidates.isEmpty || !overlay.tokenIDs.isEmpty else {
+                    // 合法空结果（本地证明后无可追加候选）：只清本次 overlay，不 reset L1。
+                    l2Overlay = nil
+                    publisher?.clearL2Overlay()
+                    continue
+                }
                 l2Overlay = overlay
-                if publisher?.publishL2Overlay(overlay) != true { rejectL2(pending.owner) }
+                if publisher?.publishL2Overlay(overlay) != true {
+                    // 发布失败只终结本次 L2；不得降级成 L1 下标选择或重置 L1。
+                    l2Overlay = nil
+                    publisher?.clearL2Overlay()
+                    reset(reason: .providerFailure)
+                }
             case let .l3Auto(id, effect):
                 guard let host, id.session_id == host.session, id.activation_token == host.activation,
                       id.client_token == host.client else { continue }
@@ -809,6 +793,17 @@ public final class TrackBCoordinator {
         pendingL2 = nil
         l2Overlay = nil
         publisher?.clearL2Overlay()
+    }
+
+    /// 导航冻结迟到 AI：取消在途请求并丢弃其回传，但**不**清已发布 overlay，
+    /// 保证当前合法 L2 补充候选仍可用 Space 提交。
+    public func freezePendingL2() {
+        freezePendingForNavigation()
+    }
+
+    private func freezePendingForNavigation() {
+        provider.invalidate()
+        pendingL2 = nil
     }
 
     /// Provider 失败/超时只关闭本次请求和 overlay，不触发重试或切换 Provider。
@@ -895,15 +890,6 @@ public final class TrackBCoordinator {
                             publication_revision: result.receipt.publication_revision,
                             frame_generation: publication.frameGeneration,
                             geometry_revision: geometryRevision), clock())
-    }
-
-    private func show(_ record: AIContinuationRecord, stamp: AIRequestStamp) {
-        clearContinuation()
-        displayToken &+= 1
-        ready = (record, stamp)
-        shown = displayToken
-        publisher?.showContinuation(ContinuationDisplay(prefix: record.anchor.expected_commit,
-                                                        suffix: record.suffix, token: displayToken))
     }
 
     // MARK: - Task 31：V2 owned publication 安装与发布

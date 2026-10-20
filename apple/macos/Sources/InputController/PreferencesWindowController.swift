@@ -45,7 +45,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var pageViews: [PreferencesCategory: NSView] = [:]
     /// 侧栏选中状态（纯值模型，测试可独立驱动）。
     private var sidebarSelection = PreferencesSidebarSelection()
-    /// 输入方案 / 简拼控件（Task 8）；自然码不进入可选列表。
+    /// 输入方案 / 简拼控件（Task 8）；八套方案全部可选（含自然码与其余双拼）。
     private let schemePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let jianpinCheckbox = NSButton(checkboxWithTitle: "启用简拼（声母缩写）", target: nil, action: nil)
     private let applyInputSettingsButton = NSButton(title: "应用输入设置", target: nil, action: nil)
@@ -60,10 +60,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let aiEnabledCheckbox = NSButton(checkboxWithTitle: "启用 AI 功能", target: nil, action: nil)
     /// L2 是否启用（默认关闭，L1 不受影响）。
     private let l2EnabledCheckbox = NSButton(checkboxWithTitle: "启用 AI 候选增强", target: nil, action: nil)
-    /// L3 自动句界纠错开关（仍受 consent/capability 门控）。
+    /// L3 自动句界纠错开关（默认关闭；真实生效还需独立 consent + 已证实宿主能力）。
     private let l3AutoCheckbox = NSButton(checkboxWithTitle: "启用自动句界纠错", target: nil, action: nil)
-    /// 续写（continuation）开关。
-    private let continuationCheckbox = NSButton(checkboxWithTitle: "启用联想（仅在 AI 启用时生效）", target: nil, action: nil)
+    /// L3 状态：授权情况 / 能力限制 / 明确不支持（本地模式）。
+    private let l3AutoStatusLabel = NSTextField(labelWithString: "")
+    // 旧「联想 / continuation」设置行已删除（用户明确下线）：不再提供 UI、
+    // 不再保存该开关；L2 候选补充槽位由 tailSlotsPopup 独立控制。
     /// L2 provider 模式：本地（不上云）/ 云端。
     private let modePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     /// 纠错尾槽数：1 或 2。
@@ -82,8 +84,36 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private var loadedL2: L2Settings = .defaults
     /// 当前加载的 consent（仅在主线程读写）。
     private var loadedConsent: L2Consent?
+    /// 已加载的独立 L3 consent（与 L2 consent 分离，不自动迁移）。
+    private var loadedL3Consent: L3AutoConsent?
     /// 测试覆盖点：默认走 `InputController.active?.l2SettingsStore`，测试可注入临时目录 store。
     private var storeOverride: L2SettingsStore?
+
+    // MARK: - 隐私 / 按应用 gating（v2）
+
+    /// 全局隐私模式：禁止所有云端 AI 与学习 / 历史落盘。
+    private let privacyModeCheckbox = NSButton(checkboxWithTitle: "隐私模式（禁止所有云端 AI 与学习记录）", target: nil, action: nil)
+    /// 暂停学习（不删除已有数据）。
+    private let learningPausedCheckbox = NSButton(checkboxWithTitle: "暂停学习（不记录新词，不删除已有数据）", target: nil, action: nil)
+    /// 按应用禁用 AI / 学习 / 历史的 Bundle ID 文本列表（换行分割）。
+    private let aiDisabledListTextView = NSTextView()
+    private let learningDisabledListTextView = NSTextView()
+    private let historyDisabledListTextView = NSTextView()
+    private let savePrivacyButton = NSButton(title: "保存隐私设置", target: nil, action: nil)
+    private let privacyStatusLabel = NSTextField(labelWithString: "")
+    /// 清除学习统计与近期上下文（保留用户自建词条 / 词典与模型配置）。
+    private let clearLearningStatisticsButton = NSButton(
+        title: PreferencesWindowController.learningStatisticsClearTitle, target: nil, action: nil)
+    /// 该清除操作的结果 / 取消 / 失败提示（只在本页显示，不写任何配置）。
+    private let historyClearStatusLabel = NSTextField(labelWithString: "")
+
+    /// 「清除学习统计与近期上下文」按钮标题；UI 与测试共用同一文案，避免漂移。
+    static let learningStatisticsClearTitle = "清除学习统计与近期上下文"
+    /// 该操作的准确说明：只清统计与短期上下文，保留用户词条 / 词典与模型配置。
+    /// 不得写成“抹除全部文本”；聊天记忆由「一键回复记忆管理」单独删除。
+    static let learningStatisticsClearHelpText =
+        "只清除学习统计（词频 / 词对）与近期输入上下文；用户自建词条、词典和模型配置均保留。"
+        + "聊天记忆请在「一键回复记忆管理」中删除。"
 
     private init() {
         let window = PreferencesWindow(
@@ -141,8 +171,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         l2EnabledCheckbox.action = #selector(l2EnabledChanged(_:))
         l3AutoCheckbox.target = self
         l3AutoCheckbox.action = #selector(l3AutoChanged(_:))
-        continuationCheckbox.target = self
-        continuationCheckbox.action = #selector(continuationChanged(_:))
+
+        l3AutoStatusLabel.textColor = .secondaryLabelColor
+        l3AutoStatusLabel.lineBreakMode = .byWordWrapping
+        l3AutoStatusLabel.maximumNumberOfLines = 3
 
         modePopup.removeAllItems()
         modePopup.addItems(withTitles: ["本地（不上云）", "云端 API 密钥"])
@@ -176,7 +208,28 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         saveL2Button.action = #selector(saveL2(_:))
         saveL2Button.bezelStyle = .rounded
 
-        // 输入方案 / 简拼：三项全部进入列表；自然码是占位项，灰显不可选（不隐藏）。
+        // 隐私 / 按应用 gating（v2）。开关即时落盘（安全语义即时收紧），
+        // 文本列表由「保存隐私设置」一次性写入。
+        privacyModeCheckbox.setAccessibilityIdentifier("Preferences.privacy.mode")
+        privacyModeCheckbox.target = self
+        privacyModeCheckbox.action = #selector(privacyModeChanged(_:))
+        learningPausedCheckbox.setAccessibilityIdentifier("Preferences.privacy.learningPaused")
+        learningPausedCheckbox.target = self
+        learningPausedCheckbox.action = #selector(learningPausedChanged(_:))
+        aiDisabledListTextView.setAccessibilityIdentifier("Preferences.privacy.aiDisabledBundleIDs")
+        learningDisabledListTextView.setAccessibilityIdentifier("Preferences.privacy.learningDisabledBundleIDs")
+        historyDisabledListTextView.setAccessibilityIdentifier("Preferences.privacy.historyDisabledBundleIDs")
+        savePrivacyButton.setAccessibilityIdentifier("Preferences.privacy.save")
+        savePrivacyButton.target = self
+        savePrivacyButton.action = #selector(savePrivacySettings(_:))
+        savePrivacyButton.bezelStyle = .rounded
+        privacyStatusLabel.setAccessibilityIdentifier("Preferences.privacy.status")
+        privacyStatusLabel.textColor = .secondaryLabelColor
+        privacyStatusLabel.lineBreakMode = .byWordWrapping
+        privacyStatusLabel.maximumNumberOfLines = 3
+
+        // 输入方案 / 简拼：七套双拼 + 全拼全部进入列表并可选择。
+        // 未核实的旧方案（国标 / 首道 / 小浪）不出现，避免伪装支持。
         schemePopup.removeAllItems()
         for item in Self.schemePopupItems() {
             schemePopup.addItem(withTitle: item.displayName)
@@ -235,7 +288,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         aiStack.addArrangedSubview(aiEnabledCheckbox)
         aiStack.addArrangedSubview(l2EnabledCheckbox)
         aiStack.addArrangedSubview(l3AutoCheckbox)
-        aiStack.addArrangedSubview(continuationCheckbox)
+        aiStack.addArrangedSubview(l3AutoStatusLabel)
         aiStack.addArrangedSubview(modeRow)
         aiStack.addArrangedSubview(tailRow)
         aiStack.addArrangedSubview(saveL2Button)
@@ -267,6 +320,60 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         aiStack.addArrangedSubview(disclosureLabel)
         aiStack.addArrangedSubview(consentStack)
 
+        // 隐私 / 按应用控制（v2）：即时开关 + 三个 Bundle ID 列表。
+        // 历史清除：走已落地的 `lx_host_clear_learning_statistics`（经活动控制器的
+        // `clearLearningStatistics`），只清统计 / 短期上下文并保留用户词条；
+        // 因此提供真实按钮 + 二次确认，绝不按路径猜删文件。
+        let privacySectionTitle = NSTextField(labelWithString: "隐私与按应用控制")
+        privacySectionTitle.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+        let privacyExplanation = NSTextField(wrappingLabelWithString:
+            "无法识别当前应用时不会启用 AI。系统不提供可靠的浏览器私密模式识别接口："
+            + "私密浏览请手动开启「隐私模式」。敏感上下文（密码 / 验证码 / 银行卡号）"
+            + "只在本地识别，不会上传。")
+        privacyExplanation.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        privacyExplanation.textColor = .secondaryLabelColor
+        privacyExplanation.preferredMaxLayoutWidth = 480
+
+        let aiDisabledRow = Self.formRow(label: "禁用 AI 的 Bundle ID\n（每行一个，可留空）",
+                                         field: Self.makeBundleListEditor(aiDisabledListTextView))
+        let learningDisabledRow = Self.formRow(label: "禁用学习的 Bundle ID",
+                                               field: Self.makeBundleListEditor(learningDisabledListTextView))
+        let historyDisabledRow = Self.formRow(label: "禁用历史记录的 Bundle ID",
+                                              field: Self.makeBundleListEditor(historyDisabledListTextView))
+
+        clearLearningStatisticsButton.target = self
+        clearLearningStatisticsButton.action = #selector(clearLearningStatistics(_:))
+        clearLearningStatisticsButton.bezelStyle = .rounded
+        clearLearningStatisticsButton.setAccessibilityIdentifier("Preferences.learningStatistics.clear")
+        historyClearStatusLabel.setAccessibilityIdentifier("Preferences.learningStatistics.clearStatus")
+        historyClearStatusLabel.textColor = .secondaryLabelColor
+        historyClearStatusLabel.lineBreakMode = .byWordWrapping
+        historyClearStatusLabel.maximumNumberOfLines = 3
+
+        let historyClearExplanation = NSTextField(wrappingLabelWithString:
+            Self.learningStatisticsClearHelpText)
+        historyClearExplanation.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        historyClearExplanation.textColor = .secondaryLabelColor
+        historyClearExplanation.preferredMaxLayoutWidth = 480
+
+        let privacyStack = NSStackView(views: [
+            privacySectionTitle,
+            privacyExplanation,
+            privacyModeCheckbox,
+            learningPausedCheckbox,
+            aiDisabledRow,
+            learningDisabledRow,
+            historyDisabledRow,
+            savePrivacyButton,
+            privacyStatusLabel,
+            clearLearningStatisticsButton,
+            historyClearExplanation,
+            historyClearStatusLabel
+        ])
+        privacyStack.orientation = .vertical
+        privacyStack.alignment = .leading
+        privacyStack.spacing = 8
+
         let pinyinStack = NSStackView(views: [pinyinCheckbox, explanationLabel])
         pinyinStack.orientation = .vertical
         pinyinStack.alignment = .leading
@@ -278,7 +385,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let pages: [PreferencesCategory: NSView] = [
             .general: Self.makePage(category: .general, sections: [pinyinStack]),
             .chineseEnglish: Self.makePage(category: .chineseEnglish, sections: [schemeStack]),
-            .ai: Self.makePage(category: .ai, sections: [aiStack])
+            .ai: Self.makePage(category: .ai, sections: [aiStack, privacyStack])
         ]
 
         configureSplitView()
@@ -304,6 +411,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         window.minSize = NSSize(width: 780, height: 540)
         window.center()
         readStoredValue()
+        refreshPrivacyControls()
     }
 
     required init?(coder: NSCoder) { nil }
@@ -388,13 +496,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     // MARK: - Input scheme / jianpin
 
-    /// 输入方案与简拼（Task 8）：真实可编辑控件；自然码只能出现在说明文字中。
+    /// 输入方案与简拼（Task 8）：真实可编辑控件；八套方案均可选。
     private func makeInputSettingsStack() -> NSStackView {
         let title = NSTextField(labelWithString: "输入方案")
         title.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
 
         let schemeRow = Self.formRow(label: "方案", field: schemePopup)
-        let hint = NSTextField(labelWithString: "自然码双拼尚未实现，暂不可选。")
+        let hint = NSTextField(labelWithString:
+            "双拼方案中，分号只在引擎确认的合法第二键位置进入编码，其余情况仍输入中文标点；Enter 直接上屏原始拼音。")
         hint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         hint.textColor = .secondaryLabelColor
 
@@ -420,8 +529,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         return stack
     }
 
-    /// 方案下拉的条目（含灰显占位项）；顺序与 `SchemeCatalogItem.allCases` 一致。
-    /// 抽为纯函数，方便不实例化 AppKit 窗口即可测试「占位项没被过滤掉」。
+    /// 方案下拉的条目；顺序与 `SchemeCatalogItem.allCases` 一致（八套均可选）。
+    /// 抽为纯函数，方便不实例化 AppKit 窗口即可测试目录与选择语义。
     static func schemePopupItems() -> [SchemeCatalogItem] {
         SchemeCatalogItem.allCases
     }
@@ -430,7 +539,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private func refreshInputSettingsControls() {
         let config = (try? configStore.load()) ?? .default
         let items = Self.schemePopupItems()
-        // 只允许选中可选且匹配的项；占位项（自然码）永不成为当前值。
+        // 全部项都可选；未知历史值回落到全拼显示。
         let index = items.firstIndex { $0.isSelectable && $0.id == config.inputScheme } ?? 0
         schemePopup.selectItem(at: index)
         jianpinCheckbox.state = config.jianpinEnabled ? .on : .off
@@ -711,13 +820,152 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         loadedConsent = consent
         aiEnabledCheckbox.state = loaded.aiMasterEnabled ? .on : .off
         l2EnabledCheckbox.state = loaded.l2Enabled ? .on : .off
-        continuationCheckbox.state = loaded.l2AssociationEnabled ? .on : .off
         modePopup.selectItem(at: loaded.provider == .local ? 0 : 1)
         let tailIndex = loaded.l2ReplacementSlots == 2 ? 1 : 0
         tailSlotsPopup.selectItem(at: tailIndex)
         l3AutoCheckbox.state = loaded.l3AutoSentenceCorrection ? .on : .off
+        loadedL3Consent = store.loadL3AutoConsent()
+        refreshL3Status()
         updateConsentSummary(consent)
         updateL2Status(settings: loaded, consent: consent)
+        refreshPrivacyControls()
+    }
+
+    // MARK: - 隐私 / 按应用 gating（v2）
+
+    /// Bundle ID 文本列表编辑框：等宽小字号、固定高度、自带滚动。
+    private static func makeBundleListEditor(_ textView: NSTextView) -> NSScrollView {
+        textView.font = .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        textView.isRichText = false
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.minSize = NSSize(width: 0, height: 0)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        textView.textContainer?.widthTracksTextView = true
+        let scroll = NSScrollView()
+        scroll.documentView = textView
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .bezelBorder
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.widthAnchor.constraint(equalToConstant: 390).isActive = true
+        scroll.heightAnchor.constraint(equalToConstant: 52).isActive = true
+        return scroll
+    }
+
+    /// 文本列表解析：换行 / 逗号 / 分号均可，trim 后去重（大小写不敏感，保留首个写法）。
+    static func parseBundleIDList(_ raw: String) -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        for piece in raw.split(whereSeparator: { $0 == "\n" || $0 == "\r" || $0 == "," || $0 == ";" }) {
+            let trimmed = piece.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if seen.insert(trimmed.lowercased()).inserted { result.append(trimmed) }
+        }
+        return result
+    }
+
+    /// 从 `config.json` 回填隐私控件；旧配置缺键时等价于全关 + 空列表。
+    private func refreshPrivacyControls() {
+        let config = (try? configStore.load()) ?? .default
+        privacyModeCheckbox.state = config.privacyMode ? .on : .off
+        learningPausedCheckbox.state = config.learningPaused ? .on : .off
+        aiDisabledListTextView.string = config.aiDisabledBundleIDs.joined(separator: "\n")
+        learningDisabledListTextView.string = config.learningDisabledBundleIDs.joined(separator: "\n")
+        historyDisabledListTextView.string = config.historyDisabledBundleIDs.joined(separator: "\n")
+        privacyStatusLabel.textColor = .secondaryLabelColor
+        privacyStatusLabel.stringValue = config.privacyMode
+            ? "隐私模式已开启：所有云端 AI 与学习记录均被禁止。"
+            : "隐私模式关闭；未识别应用不会启用 AI。"
+    }
+
+    /// 唯一落盘路径：读 → 改 → 写 config.json（不触碰 cloud key 等其他字段）。
+    private func persistPrivacyConfig(_ mutate: (inout LingxiConfiguration) -> Void) {
+        var config = (try? configStore.load()) ?? .default
+        mutate(&config)
+        do {
+            try configStore.save(config)
+            // 设置保存后的唯一 cold boundary：把内存镜像刷新为新配置，并立即重算
+            // 隐私判定（隐私模式 / 暂停学习 / 按应用列表在同一会话内立即生效）。
+            // 热路径不再读盘，因此这行通知是“立即生效”的唯一保证。
+            InputController.active?.reloadConfigurationMirrorFromStore()
+            refreshPrivacyControls()
+            privacyStatusLabel.textColor = .secondaryLabelColor
+            privacyStatusLabel.stringValue = "已保存隐私设置，立即生效。"
+        } catch {
+            refreshPrivacyControls()
+            privacyStatusLabel.textColor = .systemRed
+            privacyStatusLabel.stringValue = "保存失败：\(error.localizedDescription)。隐私设置未改变。"
+        }
+    }
+
+    @objc private func privacyModeChanged(_ sender: NSButton) {
+        let enabled = sender.state == .on
+        persistPrivacyConfig { $0.privacyMode = enabled }
+    }
+
+    @objc private func learningPausedChanged(_ sender: NSButton) {
+        let paused = sender.state == .on
+        persistPrivacyConfig { $0.learningPaused = paused }
+    }
+
+    @objc private func savePrivacySettings(_ sender: NSButton) {
+        let aiList = Self.parseBundleIDList(aiDisabledListTextView.string)
+        let learningList = Self.parseBundleIDList(learningDisabledListTextView.string)
+        let historyList = Self.parseBundleIDList(historyDisabledListTextView.string)
+        let privacyMode = privacyModeCheckbox.state == .on
+        let learningPaused = learningPausedCheckbox.state == .on
+        persistPrivacyConfig {
+            $0.privacyMode = privacyMode
+            $0.learningPaused = learningPaused
+            $0.aiDisabledBundleIDs = aiList
+            $0.learningDisabledBundleIDs = learningList
+            $0.historyDisabledBundleIDs = historyList
+        }
+    }
+
+    // MARK: - 清除学习统计与近期上下文
+
+    /// 唯一的清理入口：二次确认后调用活动控制器的 `clearLearningStatistics`。
+    ///
+    /// 语义（与 Rust `lx_host_clear_learning_statistics` 一致）：只清学习统计与短期
+    /// 上下文，保留用户自建词条 / 词典与模型配置；不删任何文件、不猜目录。
+    /// 空组合允许；组合进行中由 Rust 返回 INVALID_ARGUMENT（零副作用），此时必须把
+    /// 错误展示给用户，绝不 catch 成成功。无活动控制器时提示先激活灵犀。
+    @objc private func clearLearningStatistics(_ sender: NSButton) {
+        guard let controller = InputController.active else {
+            showHistoryClearStatus("未检测到活动的灵犀会话，没有清除任何数据。"
+                                   + "请先激活灵犀（开始一次输入）后再试。", isError: true)
+            return
+        }
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "\(Self.learningStatisticsClearTitle)？"
+        alert.informativeText = Self.learningStatisticsClearHelpText
+        alert.addButton(withTitle: "清除")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else {
+            showHistoryClearStatus("已取消，没有清除任何数据。", isError: false)
+            return
+        }
+
+        do {
+            _ = try controller.clearLearningStatistics()
+            showHistoryClearStatus("已清除学习统计与近期上下文；用户自建词条、词典和模型配置均保留。",
+                                   isError: false)
+        } catch {
+            showHistoryClearStatus("清除失败：\(error.localizedDescription)"
+                                   + "（若正在输入中，请结束后再试；数据未被修改。）", isError: true)
+        }
+    }
+
+    private func showHistoryClearStatus(_ message: String, isError: Bool) {
+        historyClearStatusLabel.stringValue = message
+        historyClearStatusLabel.textColor = isError ? .systemRed : .secondaryLabelColor
     }
 
     /// 根据当前加载的 L2 设置 + consent 推导「当前不可用原因」。
@@ -772,7 +1020,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         cloudStatusLabel.textColor = error ? .systemRed : .secondaryLabelColor
     }
 
-    private static func formRow(label: String, field: NSControl) -> NSStackView {
+    private static func formRow(label: String, field: NSView) -> NSStackView {
         let labelField = NSTextField(labelWithString: label)
         labelField.alignment = .right
         labelField.widthAnchor.constraint(equalToConstant: 88).isActive = true
@@ -795,13 +1043,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     @objc private func l2EnabledChanged(_ sender: NSButton) {
         loadedL2.l2Enabled = sender.state == .on
-        // Task 5：l2AssociationEnabled 在 l2Enabled 关闭时强制回 false；打开时跟随 checkbox。
-        if !loadedL2.l2Enabled { loadedL2.l2AssociationEnabled = false }
-        continuationCheckbox.state = loadedL2.l2AssociationEnabled ? .on : .off
-    }
-
-    @objc private func continuationChanged(_ sender: NSButton) {
-        loadedL2.l2AssociationEnabled = sender.state == .on
+        // 旧联想开关已下线：不再有任何 UI / 存储路径把它重新拨回 true。
+        loadedL2.l2AssociationEnabled = false
     }
 
     @objc private func modeChanged(_ sender: NSPopUpButton) {
@@ -809,6 +1052,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         case 0: loadedL2.provider = .local
         default: loadedL2.provider = .cloud
         }
+        // 能力/模式变化后立即重算 L3 状态，避免沿用旧结论。
+        refreshL3Status()
     }
 
     @objc private func tailSlotsChanged(_ sender: NSPopUpButton) {
@@ -816,8 +1061,113 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         loadedL2.l2ReplacementSlots = slots
     }
 
+    /// L3：勾选 = 展示说明并取显式同意后写入独立 consent；取消 = 保持关闭。
+    /// 取消勾选 = 立即撤销（删除）consent 并落盘 false。本地模式明确不支持，不静默上云。
     @objc private func l3AutoChanged(_ sender: NSButton) {
-        loadedL2.l3AutoSentenceCorrection = sender.state == .on
+        guard sender.state == .on else {
+            disableL3Auto()
+            return
+        }
+        // 本地模式没有 LocalAuto 契约：显式不支持，既不写 cloud consent 也不上云。
+        guard loadedL2.provider == .cloud else {
+            loadedL2.l3AutoSentenceCorrection = false
+            sender.state = .off
+            // 取消/拒绝不留任何历史授权。
+            if loadedL3Consent != nil { persistL3Auto(enable: false) } else { refreshL3Status() }
+            showL3StatusText("不支持：本地模式没有自动纠错能力，也不会改用云端。", error: true)
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "启用 L3 自动句界纠错"
+        alert.informativeText = L3AutoConsentPolicy.disclosure
+        alert.addButton(withTitle: "同意并启用")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else {
+            // 取消：不启用、不写 consent。
+            loadedL2.l3AutoSentenceCorrection = false
+            sender.state = .off
+            refreshL3Status()
+            showL3StatusText("已取消：未启用自动句界纠错。", error: false)
+            return
+        }
+        loadedL2.l3AutoSentenceCorrection = true
+        persistL3Auto(enable: true)
+    }
+
+    private func disableL3Auto() {
+        loadedL2.l3AutoSentenceCorrection = false
+        persistL3Auto(enable: false)
+    }
+
+    /// 落盘顺序：撤回时先删 consent（fail-closed），启用时先写 settings + consent 再下推。
+    private func persistL3Auto(enable: Bool) {
+        let store = activeStore()
+        if !enable {
+            loadedL2.l3AutoSentenceCorrection = false
+            loadedL2.l3AutoConsent = nil
+            do {
+                // 先删除授权文件，再落 false：中途失败也不会留下「开关关 + 授权在」之外的窗口。
+                try store.deleteL3AutoConsent()
+                loadedL3Consent = nil
+                if let controller = InputController.active {
+                    try controller.applyL2Settings(loadedL2, consent: nil)
+                } else {
+                    try store.save(loadedL2)
+                }
+                l3AutoCheckbox.state = .off
+                refreshL3Status()
+                showL3StatusText("自动句界纠错已关闭，授权已撤销。", error: false)
+            } catch {
+                // 删除失败就保持关闭意图可见，但状态标注为受限。
+                l3AutoCheckbox.state = .off
+                refreshL3Status()
+                showL3StatusText("关闭失败：授权未删除。\(Self.describe(error))", error: true)
+            }
+            return
+        }
+        guard let consent = L3AutoConsentPolicy.grantedConsent(previous: loadedL3Consent) else {
+            loadedL2.l3AutoSentenceCorrection = false
+            l3AutoCheckbox.state = .off
+            refreshL3Status()
+            showL3StatusText("启用失败：授权版本已耗尽。", error: true)
+            return
+        }
+        loadedL3Consent = consent
+        loadedL2.l3AutoConsent = consent
+        do {
+            if let controller = InputController.active {
+                // applyL2Settings 同时落盘 settings 与独立 L3 consent。
+                try controller.applyL2Settings(loadedL2, consent: nil)
+            } else {
+                try store.save(loadedL2)
+                try store.saveL3AutoConsent(consent)
+            }
+            l3AutoCheckbox.state = .on
+            refreshL3Status()
+            showL3StatusText("自动句界纠错已启用（可随时关闭并撤回授权）。", error: false)
+        } catch {
+            // 未落盘就不宣称已启用。
+            loadedL2.l3AutoSentenceCorrection = false
+            loadedL2.l3AutoConsent = nil
+            loadedL3Consent = nil
+            l3AutoCheckbox.state = .off
+            refreshL3Status()
+            showL3StatusText("保存失败：L3 设置未落盘，保持关闭。\(Self.describe(error))", error: true)
+        }
+    }
+
+    /// 状态标签：默认关闭 / 本地不支持 / 缺授权受限 / 能力未证实受限 / 已启用。
+    private func refreshL3Status() {
+        l3AutoStatusLabel.stringValue = L3AutoConsentPolicy.status(
+            enabled: loadedL2.l3AutoSentenceCorrection,
+            provider: loadedL2.provider,
+            consent: loadedL3Consent,
+            hostAvailability: L3AutoConsentPolicy.currentHostAvailability())
+    }
+
+    private func showL3StatusText(_ text: String, error: Bool) {
+        l3AutoStatusLabel.stringValue = text
+        l3AutoStatusLabel.textColor = error ? .systemRed : .secondaryLabelColor
     }
 
     @objc private func saveL2(_ sender: NSButton) {
@@ -840,6 +1190,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         } else {
             showAIStatus("AI 设置已保存。控制器未激活，下次激活时生效。", error: false)
         }
+        refreshL3Status()
     }
 
     /// Task 3：Cloud 许可只由用户在确认说明后显式授予；不自动授权、不迁移旧记录。

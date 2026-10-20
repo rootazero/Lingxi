@@ -45,17 +45,17 @@ public enum KeyEventNormalizer {
         hasComposition: Bool,
         hasCandidates: Bool,
         nowMs: UInt64,
-        hasValidAssociation: Bool = false,
         tabBoundToCandidatePage: Bool = true
     ) -> SemanticEvent {
         let stroke = KeyStroke(
             keyCode: event.keyCode,
             modifiers: KeyModifiers(event.modifierFlags),
-            charactersIgnoringModifiers: event.charactersIgnoringModifiers
+            charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+            // 真实字符：保留 Shift+a→A、Shift+1→!、非 US 布局与死键组合的结果。
+            characters: event.characters
         )
         return normalize(stroke, hasComposition: hasComposition, hasCandidates: hasCandidates,
-                          nowMs: nowMs, hasValidAssociation: hasValidAssociation,
-                          tabBoundToCandidatePage: tabBoundToCandidatePage)
+                          nowMs: nowMs, tabBoundToCandidatePage: tabBoundToCandidatePage)
     }
 
     /// 纯决策核心。
@@ -64,34 +64,50 @@ public enum KeyEventNormalizer {
     ///   数字与 `-`/`=` 只在有组成时才映射为 `Select`/`MovePage`；
     ///   越界与否由 Rust 判定，宿主的「未消费则交还」规则见 §6.3。
     /// - Parameter hasCandidates: 当前会话是否存在非空候选列表。
-    ///   `[`/`]` 只在有候选时才映射为 `candidateCollapse`/`candidateExpand`；
-    ///   无候选时必须交还，不得进入 Rust 组成路径（Task 2）。
-    /// - Parameter hasValidAssociation: 当前面板是否存在有效联想（spec §10.0 / plan Task 4 第 3 条）。
-    ///   仅影响 Tab 分支：有有效联想时 Tab → `.associationAccept`；否则走原 fallback。
-    ///   数字 / Space / Enter / 鼠标 / 翻页**绝不**走联想路径（plan Task 4 第 3 条硬约束）。
-    /// - Parameter tabBoundToCandidatePage: 宿主/设置是否把 Tab 绑定到候选翻页。
-    ///   缺省 `true`（保留旧行为：Tab 推进高亮）；为 `false` 时 Tab 直接 passthrough，
-    ///   **绝不**吞键。`hasValidAssociation == true` 时本参数被屏蔽（联想优先）。
+    ///   `[`/`]` 只在有候选时才映射为 `candidateExpand`/`candidateCollapse`；
+    ///   ↑/↓ 在有候选时映射为 `candidateCollapse`/`candidateExpand`；
+    ///   无候选时必须交还（或回退为高亮移动），不得进入 Rust 组成路径。
+    /// - Parameter tabBoundToCandidatePage: 宿主/设置是否把 Tab 绑定到候选移动。
+    ///   缺省 `true`（Tab 下一个候选、Shift+Tab 上一个候选）；为 `false` 时 Tab
+    ///   直接 passthrough，**绝不**吞键。旧 association/联想 Tab 接受路径已删除
+    ///   （2026-10-20 L2 契约改造：Rust 侧 L2 只做追加，联想不再有 UI 上屏路径），
+    ///   Tab 恒为候选移动或透传。
     public static func normalize(
         _ stroke: KeyStroke,
         hasComposition: Bool,
         hasCandidates: Bool,
         nowMs: UInt64,
-        hasValidAssociation: Bool = false,
         tabBoundToCandidatePage: Bool = true
     ) -> SemanticEvent {
         // 1) 导航键优先于 handedBack 门处理。
-        //    真实 AppKit 的 ↑/↓/PageUp/PageDown 常携带 `.function`（Fn 组）标志；
+        //    真实 AppKit 的 ↑/↓/←/→/PageUp/PageDown 常携带 `.function`（Fn 组）标志；
         //    若先走含 `.function` 的 handedBack 门，导航会被整体吞成 passthrough，
         //    候选高亮/翻页在真实键盘上直接失效（review C1）。因此这里先判导航键：
         //    仅当修饰键 ⊆ {`.function`, `.numericPad`} 时映射，其余真实修饰一律交还。
-        if let navigation = Self.navigationDelta(for: stroke.keyCode) {
+        //
+        //    keyboard v2（覆盖旧 spec）：
+        //    - ←/→ 承接原先 ↑/↓ 的「上一下一个候选」语义（`.moveSelection(∓1)`）；
+        //    - ↑/↓ 在有候选时表达面板「收起/展开」（`.candidateCollapse` /
+        //      `.candidateExpand`），横/竖排的具体状态由 `InputController` 处理，
+        //      归一化器只给固定事件；无候选时回退为旧的 `moveSelection`；
+        //    - PageUp/PageDown 维持 `movePage`。
+        if let navigation = Self.navigationAction(for: stroke.keyCode) {
             guard navigationModifierAllowlist.isSuperset(of: stroke.modifiers) else {
                 return .passthrough
             }
-            return navigation.isSelection
-                ? .moveSelection(delta: navigation.delta, nowMs: nowMs)
-                : .movePage(delta: navigation.delta, nowMs: nowMs)
+            switch navigation {
+            case .selectPrevious:
+                return .moveSelection(delta: -1, nowMs: nowMs)
+            case .selectNext:
+                return .moveSelection(delta: 1, nowMs: nowMs)
+            case .vertical(let delta):
+                if hasCandidates {
+                    return delta < 0 ? .candidateCollapse : .candidateExpand
+                }
+                return .moveSelection(delta: delta, nowMs: nowMs)
+            case .page(let delta):
+                return .movePage(delta: delta, nowMs: nowMs)
+            }
         }
 
         // 2) Cmd / Ctrl / Option / Fn（含组合）一律交还应用；Fn+Backspace、Fn+可打印字符
@@ -115,16 +131,17 @@ public enum KeyEventNormalizer {
             break
         }
 
-        // 3.5) 候选窗私有快捷键（spec §5 / Task 2）。
-        //      Tab 只移动高亮（复用既有 `moveSelection` 路径，不选择、不提交）；
-        //      `[` / `]` 只在有**候选**时收起/展开面板（Task 2：keyCode 优先于 chars）。
+        // 3.5) 候选窗私有快捷键（spec §5 / keyboard v2）。
+        //      Tab = 下一个候选、Shift+Tab = 上一个候选（复用既有 `moveSelection` 路径，
+        //      不选择、不提交）；`[` = 展开面板，`]` = 收起面板，只在有**候选**时生效
+        //      （keyCode 优先于 chars）。
         //
-        //      修饰策略：Cmd/Ctrl/Option/Fn 已在第 2 步交还；Tab 要求**严格无修饰**
-        //      （Shift+Tab 即交还，不得移动高亮）。
+        //      修饰策略：Cmd/Ctrl/Option/Fn 已在第 2 步交还；Tab **仅允许 Shift**
+        //      （Shift+Tab 是「上一个候选」），CapsLock 等其它修饰一律交还。
         //
-        //      `[` / `]` 按 keyCode 优先：中文输入/全角标点状态下，Shift+[ / Shift+]
-        //      产生全角【/】，但用户意图仍是候选窗快捷键而非输入全角标点。因此当有
-        //      候选时，keyCode 33/30 优先映射 collapse/expand，即使带 Shift 或 CapsLock。
+        //      `[` / `]` 按 keyCode 优先，但**仅限无 Shift**：无修饰时是面板
+        //      快捷键（expand/collapse）；Shift 产生 `{`/`}` 是真实上符号，按用户
+        //      规范属于标点输入（中文模式 → 全角 ｛/｝），必须交给第 6 步字符路径。
         //      Cmd/Ctrl/Option/Fn 仍早期交还（第 2 步），无候选必须 passthrough。
         //
         //      `[` / `]` 必须在此先于第 6 步 Char 处理：它们是可打印 ASCII，若无候选
@@ -133,26 +150,30 @@ public enum KeyEventNormalizer {
         //      方向无关：本函数不接收布局方向，横/竖排取舍交给面板。
         switch stroke.keyCode {
         case KeyCode.tab:
-            // Tab 三路分流（spec §10.0 / plan Task 4 第 3 条）：
-            //   1) 有有效联想（hasValidAssociation）→ 联想优先，固定产生 .associationAccept；
-            //      不再受 hasComposition / tabBoundToCandidatePage 影响，数字 / Space / Enter
-            //      / 鼠标 / 翻页 / 普通导航**绝不**触发联想接受（plan Task 4 第 3 条）。
-            //   2) 无联想 + 宿主/设置把 Tab 绑定候选翻页 + 有组成 → .moveSelection(delta:1)
-            //      （保留旧行为；plan Task 4 强制三路 fallback 的「绑翻页」分支）。
-            //   3) 无联想 + 未绑翻页 → .passthrough（plan Task 4「否则透传 Tab，不能吞键」）。
-            // 严格无修饰：Shift+Tab / Cmd+Tab / Ctrl+Tab 一律 passthrough，不进联想。
-            guard stroke.modifiers.isEmpty else { return .passthrough }
-            if hasValidAssociation { return .associationAccept(nowMs: nowMs) }
-            if hasComposition, tabBoundToCandidatePage {
-                return .moveSelection(delta: 1, nowMs: nowMs)
-            }
-            return .passthrough
+            // Tab 二路分流（keyboard v2）：
+            //   1) 有 composition + Tab 绑定候选 → .moveSelection(±1)：
+            //      Tab 下一个候选、Shift+Tab 上一个候选（不选择、不提交、不上屏）。
+            //   2) 无 composition / 未绑定 → .passthrough（「否则透传 Tab，不能吞键」）。
+            // 旧的 association 接受分支已删除：L2 只追加候选，联想没有独立的
+            // Tab 上屏通道，Tab 永不吃键去提交文本。
+            // 修饰策略：**只有 Shift 允许**（Shift+Tab = 上一个候选）；Cmd/Ctrl/Option/Fn
+            // 已在第 2 步交还，CapsLock / numericPad 等在此一律透传。
+            guard stroke.modifiers.subtracting([.shift]).isEmpty else { return .passthrough }
+            guard hasComposition, tabBoundToCandidatePage else { return .passthrough }
+            return .moveSelection(
+                delta: stroke.modifiers.contains(.shift) ? -1 : 1,
+                nowMs: nowMs
+            )
         case KeyCode.leftBracket, KeyCode.rightBracket:
-            // 有候选时 keyCode 优先，支持全角【/】快捷键（Shift+[/]）。
+            // 有候选时 keyCode 优先，`[` = 展开候选面板，`]` = 收起（与旧 spec 相反）。
+            // 但**只有无 Shift** 才是面板快捷键：Shift+[ / Shift+] 产生 `{` / `}`，
+            // 那是用户要输入的标点（中文模式下方全角 ｛/｝），必须继续走到第 6 步
+            // 字符路径，不得抢占面板展开/收起。
             guard hasCandidates else { return .passthrough }
+            guard !stroke.modifiers.contains(.shift) else { break }
             return stroke.keyCode == KeyCode.leftBracket
-                ? .candidateCollapse
-                : .candidateExpand
+                ? .candidateExpand
+                : .candidateCollapse
         default:
             break
         }
@@ -164,16 +185,24 @@ public enum KeyEventNormalizer {
         //    `.function` / `.numericPad` 已在第 2 步/第 3 步之外保留：它们不是用户意图修饰，
         //    不参与 textModifiers 判定，故仅带这两者的无修饰数字仍映射为 slot。
         //    横竖排都由实际可见快照派生选择 payload；归一化器不接收布局方向。
-        if hasComposition, let index = KeyCode.candidateIndex(for: stroke.keyCode) {
+        //    keyboard v2：当事件带来**真实上符号**（`characters` 与
+        //    `charactersIgnoringModifiers` 不同，如 Shift+1 → `!`）时，用户意图是输入
+        //    符号而不是选槽位，因此跳过 slot 映射，交给第 6 步 `.char`（宽度转换由
+        //    controller 后续处理）。
+        if hasComposition, !Self.hasShiftedTextSymbol(stroke),
+           let index = KeyCode.candidateIndex(for: stroke.keyCode) {
             guard stroke.modifiers.isDisjoint(with: textModifiers) else { return .passthrough }
             return .candidateSlot(slot: UInt8(index), nowMs: nowMs)
         }
 
         // 5) `-` / `=` 在有候选时映射为 `candidateRow(delta:)` 私有行动作，由协调器
         //    在横排下推到下一/上一行首；竖排由控制器转回旧 movePage。归一化器不
-        //    接收布局方向，无组成时继续到第 6 步作为普通字符，Shift / CapsLock 参与的可打印
-        //    `_`/`+` 一律交还（按 §6.2）。
-        if hasComposition, (stroke.keyCode == KeyCode.minus || stroke.keyCode == KeyCode.equal) {
+        //    接收布局方向。
+        //    仅在**有组成**时生效：无组成时继续到第 6 步作为普通字符输入
+        //    （与 HEAD 一致：用户可直接输入 `-` / `=`）。
+        //    Shift / CapsLock 参与的 `_`/`+` 是可打印字符，一律交还。
+        if hasComposition, !Self.hasShiftedTextSymbol(stroke),
+           stroke.keyCode == KeyCode.minus || stroke.keyCode == KeyCode.equal {
             guard stroke.modifiers.isDisjoint(with: textModifiers) else { return .passthrough }
             return .candidateRow(
                 delta: stroke.keyCode == KeyCode.minus ? -1 : 1,
@@ -182,10 +211,15 @@ public enum KeyEventNormalizer {
         }
 
         // 6) 可打印 ASCII 字符 → Char。
-        //    接受所有可打印 ASCII（0x21-0x7E），包括带 Shift 产生的标点（!@#$% 等）。
-        //    只排除 Cmd/Ctrl/Option/Fn（已在第 2 步交还）。
+        //    接受所有可打印 ASCII（0x21-0x7E），**包括 Shift / CapsLock 参与的字符**：
+        //    Shift/CapsLock 是用户临时输入英文 / 符号的意图（`A`、`<`、`:`、`?` …），
+        //    必须原样送入 Track A，而不是交还目标应用（交还即丢失临时符号输入）。
+        //    Cmd/Ctrl/Option/Fn 已在第 2 步交还；`.function` / `.numericPad` 不是
+        //    用户意图修饰键。
         //    无论是否有组成，普通可打印字符都进入 Track A（初始输入时 hasComposition = false）。
-        if let characters = stroke.charactersIgnoringModifiers,
+        //    keyboard v2：优先用真实 `characters`（Shift+a→`A`、Shift+1→`!`、非 US
+        //    布局），无真实字符时回退 `charactersIgnoringModifiers`。
+        if let characters = stroke.characters ?? stroke.charactersIgnoringModifiers,
            characters.count == 1,
            let scalar = characters.unicodeScalars.first,
            scalar.isASCII,
@@ -197,17 +231,39 @@ public enum KeyEventNormalizer {
         return .passthrough
     }
 
-    /// 导航键 → (是否为候选高亮移动, 有符号增量)；非导航键返回 `nil`。
-    private static func navigationDelta(
-        for keyCode: UInt16
-    ) -> (isSelection: Bool, delta: Int16)? {
+    /// 导航键的语义动作；非导航键返回 `nil`。
+    private enum NavigationAction {
+        /// ←：上一个候选。
+        case selectPrevious
+        /// →：下一个候选。
+        case selectNext
+        /// ↑/↓：有候选时为面板收起/展开，无候选时回退为高亮移动。
+        case vertical(Int16)
+        /// PageUp/PageDown。
+        case page(Int16)
+    }
+
+    /// 导航键 → 语义动作（keyboard v2：←/→ 承担旧 ↑/↓ 的上一下语义）。
+    private static func navigationAction(for keyCode: UInt16) -> NavigationAction? {
         switch keyCode {
-        case KeyCode.up: return (true, -1)
-        case KeyCode.down: return (true, 1)
-        case KeyCode.pageUp: return (false, -1)
-        case KeyCode.pageDown: return (false, 1)
+        case KeyCode.left: return .selectPrevious
+        case KeyCode.right: return .selectNext
+        case KeyCode.up: return .vertical(-1)
+        case KeyCode.down: return .vertical(1)
+        case KeyCode.pageUp: return .page(-1)
+        case KeyCode.pageDown: return .page(1)
         default: return nil
         }
+    }
+
+    /// 事件是否产生了「真实上符号」：`characters` 与忽略修饰后的字符不同。
+    ///
+    /// 只有这种情况下，Shift/CapsLock 的数字键与 `-`/`=` 才确定是符号输入
+    /// （`!`、`_`、`+` …），不能当作候选槽位 / 翻行快捷键消费。
+    private static func hasShiftedTextSymbol(_ stroke: KeyStroke) -> Bool {
+        guard let typed = stroke.characters, !typed.isEmpty,
+              let plain = stroke.charactersIgnoringModifiers else { return false }
+        return typed != plain
     }
 }
 
@@ -220,6 +276,8 @@ private enum KeyCode {
     static let delete: UInt16 = 51
     static let up: UInt16 = 126
     static let down: UInt16 = 125
+    static let left: UInt16 = 123
+    static let right: UInt16 = 124
     static let pageUp: UInt16 = 116
     static let pageDown: UInt16 = 121
     static let minus: UInt16 = 27

@@ -7,7 +7,7 @@ use ai::{
     L2OverlayError, L2OverlayHighlight, TrackBCContextSegment,
 };
 use engine::{Base, Engine, EngineConfig, InputScheme, KeyEvent};
-use format::ai_contract::{CandidateSource, CommitSource, digest};
+use format::ai_contract::{CandidateSource, digest};
 
 fn local_context() -> ContextRecord {
     ContextRecord {
@@ -88,6 +88,7 @@ fn word(text: &str, pinyin: &str) -> L2ProviderWord {
 fn response(words: Vec<L2ProviderWord>) -> L2ProviderResponse {
     L2ProviderResponse {
         words,
+        decision: None,
         associations: vec![L2ProviderAssociation {
             text: "继续".into(),
             kind: AssociationKind::Association,
@@ -299,51 +300,44 @@ fn provider_order_preserved_and_invalid_sibling_dropped() {
 fn highlight_displaced_l1_fails_and_safe_preserves() {
     let (e, stamp) = setup();
     let out = validate(&response(vec![word("你好", "ni hao")]), &e, &stamp);
-    // Regime B: 5 L1, capacity 3, slots 1 → published 1, displaced L1[2], prefix L1[0..2].
+    // Append-only: 5 L1 with capacity 3 and slots 1 keeps every L1 candidate.
     let snapshot = snapshot_for(&stamp, &["甲", "乙", "丙", "丁", "戊"]);
     let config = L2OverlayConfig::new(1).unwrap();
     let anchor = || L2OverlayAnchor::new(stamp.clone());
 
-    // Highlight on displaced index 2 (CandidateId 3) → fail closed.
+    // Highlight on L1 index 2 (CandidateId 3) is safe: nothing is displaced.
+    let highlighted = L2Overlay::install(
+        &snapshot,
+        &out,
+        anchor(),
+        3,
+        0,
+        L2OverlayHighlight::L1(CandidateId::new(3)),
+        config,
+    )
+    .unwrap();
     assert_eq!(
-        L2Overlay::install(
-            &snapshot,
-            &out,
-            anchor(),
-            3,
-            0,
-            L2OverlayHighlight::L1(CandidateId::new(3)),
-            config,
-        )
-        .unwrap_err(),
-        L2OverlayError::HighlightAffected
+        texts_of(highlighted.l1_prefix()),
+        vec!["甲", "乙", "丙", "丁", "戊"]
     );
-    // Highlight on prefix index 0 (CandidateId 1) → safe.
+    assert!(highlighted.displaced_l1().is_empty());
+    assert_eq!(highlighted.append_index(), 5);
+    assert_eq!(highlighted.first_page_len(), 6);
+
+    // No highlight → safe too.
     let ok = L2Overlay::install(
         &snapshot,
         &out,
         anchor(),
         3,
         0,
-        L2OverlayHighlight::L1(CandidateId::new(1)),
+        L2OverlayHighlight::None,
         config,
     )
     .unwrap();
-    assert_eq!(texts_of(ok.l1_prefix()), vec!["甲", "乙"]);
-    assert_eq!(texts_of(ok.displaced_l1()), vec!["丙"]);
-    // No highlight → safe too.
-    assert!(
-        L2Overlay::install(
-            &snapshot,
-            &out,
-            anchor(),
-            3,
-            0,
-            L2OverlayHighlight::None,
-            config,
-        )
-        .is_ok()
-    );
+    assert_eq!(texts_of(ok.l1_prefix()), vec!["甲", "乙", "丙", "丁", "戊"]);
+    assert!(ok.displaced_l1().is_empty());
+    assert_eq!(ok.first_page_len(), 6);
 }
 
 #[test]
@@ -368,11 +362,16 @@ fn highlight_on_appended_l2_fails_closed() {
 }
 
 #[test]
-fn association_only_result_is_valid_and_separate() {
+fn association_only_result_never_publishes_associations() {
     let (e, mut stamp) = setup();
     enable_associations(&mut stamp);
     let out = validate(&response(vec![]), &e, &stamp);
     assert!(out.registration_input().0.is_empty());
+    assert_eq!(
+        out.associations().len(),
+        1,
+        "validator still sees the raw association"
+    );
     let snapshot = snapshot_for(&stamp, &["甲", "乙"]);
     let overlay = L2Overlay::install(
         &snapshot,
@@ -385,13 +384,13 @@ fn association_only_result_is_valid_and_separate() {
     )
     .unwrap();
     assert!(!overlay.has_l2());
-    assert!(overlay.has_associations());
-    assert_eq!(overlay.associations().len(), 1);
-    assert_eq!(
-        overlay.associations()[0].association().identity.source,
-        CommitSource::Association
+    assert!(
+        !overlay.has_associations(),
+        "association publication is detached"
     );
-    assert_eq!(overlay.associations()[0].text(), "继续");
+    assert!(overlay.associations().is_empty());
+    assert_eq!(texts_of(overlay.l1_prefix()), vec!["甲", "乙"]);
+    assert!(overlay.displaced_l1().is_empty());
 }
 
 #[test]
@@ -454,14 +453,14 @@ fn stale_generation_context_and_l1_digest_fail_closed() {
 }
 
 #[test]
-fn no_empty_placeholders_and_available_tail_bound() {
+fn l2_tail_cap_is_config_bound_and_independent_of_page_capacity() {
     let (e, stamp) = setup();
     let out = validate(
         &response(vec![word("你好", "ni hao"), word("拟好", "ni hao")]),
         &e,
         &stamp,
     );
-    // Regime A with one empty slot: 4 L1, capacity 5, slots 2 → available 1 → published 1.
+    // 4 L1, capacity 5, slots 2 → both candidates append after the full L1.
     let snapshot = snapshot_for(&stamp, &["甲", "乙", "丙", "丁"]);
     let overlay = L2Overlay::install(
         &snapshot,
@@ -473,11 +472,149 @@ fn no_empty_placeholders_and_available_tail_bound() {
         L2OverlayConfig::default(),
     )
     .unwrap();
-    assert_eq!(overlay.l2_candidates().len(), 1);
+    assert_eq!(overlay.l2_candidates().len(), 2);
     assert_eq!(overlay.append_index(), 4);
-    assert_eq!(overlay.first_page_len(), 5); // 4 L1 + 1 L2, no placeholder gap
+    assert_eq!(overlay.first_page_len(), 6);
     assert!(overlay.displaced_l1().is_empty());
     assert_eq!(texts_of(overlay.l1_prefix()), vec!["甲", "乙", "丙", "丁"]);
+}
+
+/// 补充（supplement）契约：去重只限当前 L1 首行，不是全表。首行之外的 L1 同文词
+/// 允许作为 L2 补充追加，L1 baseline 不截断、不挤出。
+#[test]
+fn same_text_dedup_is_limited_to_the_first_row_not_the_whole_l1() {
+    let (e, stamp) = setup();
+    let out = validate(
+        &response(vec![word("你好", "ni hao"), word("拟好", "ni hao")]),
+        &e,
+        &stamp,
+    );
+    // 首行按显式条数 2 上报：「你好」只出现在第 4 位（后页），因此允许补充。
+    let snapshot = snapshot_for(&stamp, &["甲", "乙", "丙", "你好"]);
+    let overlay = L2Overlay::install_with_first_row(
+        &snapshot,
+        &out,
+        L2OverlayAnchor::new(stamp.clone()),
+        ai::L2OverlayWindow {
+            page_capacity: 2,
+            first_row_count: 2,
+            page_index: 0,
+        },
+        L2OverlayHighlight::None,
+        L2OverlayConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        overlay
+            .l2_candidates()
+            .iter()
+            .map(|c| c.text())
+            .collect::<Vec<_>>(),
+        vec!["你好", "拟好"]
+    );
+    assert_eq!(overlay.l1_prefix().len(), 4);
+    assert_eq!(overlay.append_index(), 4);
+
+    // 同一份 L1，但首行上报 4 条（含「你好」）→ 首行内同文词被去重。
+    let overlay = L2Overlay::install_with_first_row(
+        &snapshot,
+        &out,
+        L2OverlayAnchor::new(stamp),
+        ai::L2OverlayWindow {
+            page_capacity: 2,
+            first_row_count: 4,
+            page_index: 0,
+        },
+        L2OverlayHighlight::None,
+        L2OverlayConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        overlay
+            .l2_candidates()
+            .iter()
+            .map(|c| c.text())
+            .collect::<Vec<_>>(),
+        vec!["拟好"]
+    );
+}
+
+#[test]
+fn page_capacity_is_a_validation_gate_never_a_truncation_bound() {
+    let (e, stamp) = setup();
+    let out = validate(&response(vec![word("你好", "ni hao")]), &e, &stamp);
+    let snapshot = snapshot_for(&stamp, &["甲", "乙"]);
+    for capacity in [0, ai::MAX_CANDIDATE_ITEMS + 1] {
+        assert_eq!(
+            L2Overlay::install(
+                &snapshot,
+                &out,
+                L2OverlayAnchor::new(stamp.clone()),
+                capacity,
+                0,
+                L2OverlayHighlight::None,
+                L2OverlayConfig::default(),
+            )
+            .unwrap_err(),
+            L2OverlayError::Capacity
+        );
+    }
+    // A tiny but valid capacity truncates nothing: page 0 still carries the full
+    // L1 base plus the tail, so its length exceeds `page_capacity` —
+    // `first_page_len()` is a length, never a capacity.
+    let overlay = L2Overlay::install(
+        &snapshot,
+        &out,
+        L2OverlayAnchor::new(stamp),
+        1,
+        0,
+        L2OverlayHighlight::None,
+        L2OverlayConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(overlay.l1_prefix().len(), 2);
+    assert_eq!(overlay.published_l2_count(), 1);
+    assert_eq!(overlay.first_page_len(), 3);
+    assert_eq!(
+        overlay.first_page_len(),
+        overlay.l1_prefix().len() + overlay.published_l2_count()
+    );
+    assert!(overlay.first_page_len() > 1);
+}
+
+#[test]
+fn first_page_len_is_bounded_by_items_plus_slots_not_by_page_capacity() {
+    let (e, stamp) = setup();
+    let out = validate(
+        &response(vec![word("你好", "ni hao"), word("拟好", "ni hao")]),
+        &e,
+        &stamp,
+    );
+    // A full L1 base, each text distinct from the L2 tail so nothing is deduped.
+    let texts: Vec<String> = (0..ai::MAX_CANDIDATE_ITEMS)
+        .map(|i| format!("候选{i}"))
+        .collect();
+    let l1: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let snapshot = snapshot_for(&stamp, &l1);
+    assert_eq!(snapshot.candidates().len(), ai::MAX_CANDIDATE_ITEMS);
+    for capacity in [1, ai::MAX_CANDIDATE_ITEMS] {
+        let overlay = L2Overlay::install(
+            &snapshot,
+            &out,
+            L2OverlayAnchor::new(stamp.clone()),
+            capacity,
+            0,
+            L2OverlayHighlight::None,
+            L2OverlayConfig::default(),
+        )
+        .unwrap();
+        assert_eq!(overlay.l1_prefix().len(), ai::MAX_CANDIDATE_ITEMS);
+        assert_eq!(overlay.published_l2_count(), 2);
+        assert_eq!(overlay.append_index(), ai::MAX_CANDIDATE_ITEMS);
+        assert_eq!(overlay.first_page_len(), ai::MAX_CANDIDATE_ITEMS + 2);
+        assert!(overlay.first_page_len() >= capacity);
+        assert!(overlay.displaced_l1().is_empty());
+    }
 }
 
 #[test]
@@ -511,4 +648,74 @@ fn source_identity_preserved_for_l2_and_registration_input() {
     assert_eq!(reg.normalized_key_digest, stamp.normalized_key_digest);
     assert_eq!(reg.remaining_key_span, stamp.remaining_key_span);
     assert_eq!(reg.context_revision, stamp.context_revision);
+}
+
+/// 去重范围只限显式上报的 L1 首行：首行同文词不再重复补充，首行之外的 L1 词允许由 L2
+/// 在后页补充（不是全表去重），且 L1 baseline 始终完整保留。
+#[test]
+fn dedupe_is_scoped_to_the_reported_first_row_only() {
+    let (e, stamp) = setup();
+    let out = validate(&response(vec![word("你好", "ni hao")]), &e, &stamp);
+
+    // 首行（第 1 个）就是「你好」→ 去重，不追加。
+    let first_row_has_it = snapshot_for(&stamp, &["你好", "乙", "丙", "丁"]);
+    let overlay = L2Overlay::install_with_first_row(
+        &first_row_has_it,
+        &out,
+        L2OverlayAnchor::new(stamp.clone()),
+        ai::L2OverlayWindow {
+            page_capacity: 5,
+            first_row_count: 1,
+            page_index: 0,
+        },
+        L2OverlayHighlight::None,
+        L2OverlayConfig::default(),
+    )
+    .unwrap();
+    assert!(!overlay.has_l2());
+    assert!(overlay.displaced_l1().is_empty());
+
+    // 「你好」只出现在首行之后 → 允许补充，L1 三条完整保留在尾部追加。
+    let later_page_has_it = snapshot_for(&stamp, &["甲", "你好", "丙"]);
+    let overlay = L2Overlay::install_with_first_row(
+        &later_page_has_it,
+        &out,
+        L2OverlayAnchor::new(stamp.clone()),
+        ai::L2OverlayWindow {
+            page_capacity: 5,
+            first_row_count: 1,
+            page_index: 0,
+        },
+        L2OverlayHighlight::None,
+        L2OverlayConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(texts_of(overlay.l1_prefix()), vec!["甲", "你好", "丙"]);
+    assert_eq!(overlay.append_index(), 3);
+    assert_eq!(
+        overlay
+            .l2_candidates()
+            .iter()
+            .map(|c| c.text())
+            .collect::<Vec<_>>(),
+        vec!["你好"]
+    );
+
+    // 显式首行条数为 0 是无效输入，失败闭合。
+    assert_eq!(
+        L2Overlay::install_with_first_row(
+            &later_page_has_it,
+            &out,
+            L2OverlayAnchor::new(stamp),
+            ai::L2OverlayWindow {
+                page_capacity: 5,
+                first_row_count: 0,
+                page_index: 0,
+            },
+            L2OverlayHighlight::None,
+            L2OverlayConfig::default(),
+        )
+        .unwrap_err(),
+        L2OverlayError::Capacity
+    );
 }

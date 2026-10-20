@@ -131,6 +131,7 @@ fn word(text: &str, pinyin: &str) -> L2ProviderWord {
 fn response(words: Vec<L2ProviderWord>) -> L2ProviderResponse {
     L2ProviderResponse {
         words,
+        decision: None,
         associations: vec![L2ProviderAssociation {
             text: "继续".into(),
             kind: AssociationKind::Association,
@@ -204,6 +205,7 @@ fn tishici_can_produce_prompt_word_after_local_reading_proof() {
     );
     let response = L2ProviderResponse {
         words: vec![word("提示此", "ti shi ci"), word("提示词", "ti shi ci")],
+        decision: None,
         associations: Vec::new(),
     };
     let validated = response
@@ -249,6 +251,7 @@ fn bird_context_reaches_feixiang_request_and_keeps_candidates_proven() {
     assert_eq!(context_digest, request.context_digest);
     let response = L2ProviderResponse {
         words: vec![word("飞向", "fei xiang"), word("飞翔", "fei xiang")],
+        decision: None,
         associations: Vec::new(),
     };
     let validated = response

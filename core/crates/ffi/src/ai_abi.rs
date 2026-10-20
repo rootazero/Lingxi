@@ -166,3 +166,401 @@ pub unsafe extern "C" fn lx_host_ai_snapshot(
         LxStatus::Internal,
     )
 }
+
+/// `lx_host_select_l2_candidate`：选择一枚已发布 L2 token 并上屏（普通候选提交，
+/// 不要求 L3 原子替换回执，不伪造 receipt）。
+///
+/// 失败语义：`expected_generation` 不是当前 generation、或 L2 与 mixed_v2/已安装
+/// 展示排序互斥、或 overlay 不持有该 token（未知/过期/已消费）→ `STALE_RESULT`，
+/// 不提交、不学习、不改变任何状态。成功时 `*out_frame` 指向 host 借用的正常帧，
+/// 其 `commit` 即实际上屏字节，有效期与既有帧借用规范一致。
+/// # Safety
+/// `host` 由 `lx_host_create` 返回且未销毁；`out` 指向可写 `*const LxFrame`。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_select_l2_candidate(
+    host: *mut LxHost,
+    token_id: u64,
+    expected_generation: u64,
+    out: *mut *const LxFrame,
+) -> LxStatus {
+    if out.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    // SAFETY: 上面已排除 NULL，指针可写；进入即清空，失败不残留旧帧指针。
+    unsafe { out.write(core::ptr::null()) };
+    if host.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    // SAFETY: 句柄由 create 返回且未销毁；与其他入口一致，调用开始即结束旧借用。
+    unsafe {
+        crate::host::clear_slice_borrow(host);
+        crate::host::clear_ai_borrow(host);
+    }
+    ffi_guard(
+        || {
+            // SAFETY: host 非 NULL 且由 create 返回未销毁；同 handle 串行调用。
+            let inner = unsafe { &mut *host.cast::<crate::host::LxHostInner>() };
+            match inner.select_l2_candidate(token_id, expected_generation) {
+                Ok(frame) => {
+                    // SAFETY: out 非 NULL 可写；frame 由 host FrameStore 借用持有。
+                    unsafe { out.write(frame) };
+                    LxStatus::Ok
+                }
+                Err(status) => status,
+            }
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// `lx_host_promoted_l2`：读取当前 generation 的 promoted 视图。
+///
+/// 失败闭合语义：promotion 只在本地策略放行时才存在（见 `ai::l2_promotion`）。
+/// `*out_token_id == 0` 表示没有 L2 token（promotion 移动的是**既有 L1 候选**）；
+/// `*out_l1_index == u32::MAX` 表示目标不是既有 L1 候选（而是 L2 追加词，
+/// 由 `out_token_id` 经既有 token/选择流程上屏）。`expected_generation` 陈旧 →
+/// `STALE_RESULT` 且两个出参都写成 `0`/`u32::MAX`。
+/// # Safety
+/// `host` 由 `lx_host_create` 返回且未销毁；两个出参指向可写的 `u64`/`u32`。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_promoted_l2(
+    host: *mut LxHost,
+    expected_generation: u64,
+    out_token_id: *mut u64,
+    out_l1_index: *mut u32,
+) -> LxStatus {
+    if out_token_id.is_null() || out_l1_index.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    // SAFETY: 出参非 NULL 可写；进入即写哨兵值，失败不残留旧状态。
+    unsafe {
+        out_token_id.write(0);
+        out_l1_index.write(u32::MAX);
+    }
+    if host.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    // SAFETY: 句柄由 create 返回且未销毁；调用开始即结束旧借用。
+    unsafe {
+        crate::host::clear_slice_borrow(host);
+        crate::host::clear_ai_borrow(host);
+    }
+    ffi_guard(
+        || {
+            // SAFETY: host 非 NULL 且由 create 返回未销毁；同 handle 串行调用。
+            let inner = unsafe { &mut *host.cast::<crate::host::LxHostInner>() };
+            match inner.promoted_l2(expected_generation) {
+                Ok(view) => {
+                    // SAFETY: 出参非 NULL 可写。
+                    unsafe {
+                        out_token_id.write(view.token_id.unwrap_or(0));
+                        out_l1_index.write(view.l1_index.unwrap_or(u32::MAX));
+                    }
+                    LxStatus::Ok
+                }
+                Err(status) => status,
+            }
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// `lx_host_set_first_row_count`：上报 UI 首行候选条数（纯展示度量）。
+///
+/// 语义（冻结）：`expected_generation` 不匹配 → `STALE_RESULT`；`first_row_count==0`
+/// 或超过当前 L1 可见候选总数 → `INVALID_ARGUMENT`。成功时只在**本 generation**
+/// 记录该值：不改 generation、不重排/不修改候选、不清组合与上屏状态。若已有用
+/// 旧度量算出的 L2 overlay/token/decision，会被安全丢弃（不取消尚未返回的 L2 请求）。
+/// 未上报时内部保守退化为 `page_size` 并视为未校验。
+/// # Safety
+/// `host` 由 `lx_host_create` 返回且未销毁。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_set_first_row_count(
+    host: *mut LxHost,
+    expected_generation: u64,
+    first_row_count: u32,
+) -> LxStatus {
+    if host.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    // SAFETY: 句柄由 create 返回且未销毁；调用开始即结束旧借用。
+    unsafe {
+        crate::host::clear_slice_borrow(host);
+        crate::host::clear_ai_borrow(host);
+    }
+    ffi_guard(
+        || {
+            // SAFETY: host 非 NULL 且由 create 返回未销毁；同 handle 串行调用。
+            let inner = unsafe { &mut *host.cast::<crate::host::LxHostInner>() };
+            match inner.set_first_row_count(expected_generation, first_row_count) {
+                Ok(()) => LxStatus::Ok,
+                Err(status) => status,
+            }
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// `lx_host_display_pinyin`：取当前 generation 的展示拼音（remaining keys 的标准
+/// 拼音，UTF-8、无空格）。owned 借用缓冲，`LxPreedit` 与所有既有结构体布局不变。
+///
+/// `expected_generation` 陈旧 → `STALE_RESULT` 且不返回旧文本；空串返回 `len=0`、
+/// `ptr=null` 的 `Ok`。`out->ptr` 有效期与既有借用规范一致（下一次同 host 调用前）。
+/// # Safety
+/// `host` 由 `lx_host_create` 返回且未销毁；`out` 指向可写 `LxBytes`。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_display_pinyin(
+    host: *mut LxHost,
+    expected_generation: u64,
+    out: *mut LxBytes,
+) -> LxStatus {
+    if out.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    // SAFETY: out 非 NULL 可写；进入即清零，失败不残留旧借用。
+    unsafe { out.write(empty_bytes()) };
+    if host.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    // SAFETY: 句柄由 create 返回且未销毁；调用开始即结束旧借用。
+    unsafe {
+        crate::host::clear_slice_borrow(host);
+        crate::host::clear_ai_borrow(host);
+    }
+    ffi_guard(
+        || {
+            // SAFETY: host 非 NULL 且由 create 返回未销毁；同 handle 串行调用。
+            let inner = unsafe { &mut *host.cast::<crate::host::LxHostInner>() };
+            match inner.display_pinyin(expected_generation) {
+                Ok(bytes) => {
+                    let view = if bytes.is_empty() {
+                        empty_bytes()
+                    } else {
+                        let Ok(len) = u32::try_from(bytes.len()) else {
+                            return LxStatus::Internal;
+                        };
+                        LxBytes {
+                            ptr: bytes.as_ptr(),
+                            len,
+                            _pad: 0,
+                        }
+                    };
+                    // SAFETY: out 非 NULL 可写；bytes 借用自 host scratch，本次调用有效。
+                    unsafe { out.write(view) };
+                    LxStatus::Ok
+                }
+                Err(status) => status,
+            }
+        },
+        LxStatus::Internal,
+    )
+}
+
+fn empty_bytes() -> LxBytes {
+    LxBytes {
+        ptr: core::ptr::null(),
+        len: 0,
+        _pad: 0,
+    }
+}
+
+// MARK: - L2 promotion 执行链（additive；旧结构体布局不变）
+
+/// 读取 L2 promotion readiness：写一段**冻结** wire 到 `*out`（kind = 29）。
+///
+/// 只有 `rejection == 0` 的 pending 才能被 `lx_host_apply_l2_promotion` 应用；
+/// `rejection` 是 `ai::PromotionRejection::code()`，`risk_dimension` 是
+/// `ai::RiskDimension::code()`（0 = 无）。`display_revision` / `stable_id` 是**即将
+/// 生效**（pending）或**已安装**的标识，直接回传给 apply / select。
+///
+/// 只读：不改候选、不改 generation、不授予执行权。失败时 `*out` 保持空。
+/// # Safety
+/// `host` 由 `lx_host_create` 返回且未销毁；`out` 指向可写 `LxBytes`。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_l2_promotion_readiness(
+    host: *mut crate::LxHost,
+    expected_generation: u64,
+    out: *mut LxBytes,
+) -> LxStatus {
+    unsafe { promotion_wire_entry(host, expected_generation, out) }
+}
+
+/// 应用一个已授予的 promotion：安装统一投影表并发布投影后的帧。
+///
+/// 每输入**最多一次**；apply 不推进 input generation，因此同一 generation 的旧
+/// payload 由 `display_revision` + `stable_id` 拒绝。任何校验失败 → `STALE_RESULT`
+/// 且零副作用（不安装、不消费、不发布）。
+/// # Safety
+/// `host` 由 `lx_host_create` 返回且未销毁；`out_frame` 指向可写 `*const LxFrame`。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_apply_l2_promotion(
+    host: *mut crate::LxHost,
+    expected_generation: u64,
+    display_revision: u64,
+    stable_id: u64,
+    out_frame: *mut *const LxFrame,
+) -> LxStatus {
+    unsafe {
+        promotion_frame_entry(host, out_frame, |inner| {
+            inner.apply_l2_promotion(expected_generation, display_revision, stable_id)
+        })
+    }
+}
+
+/// 读取已安装投影的 owned snapshot（冻结 wire，kind = 30）：完整槽位映射 +
+/// `display_revision` + 完整原 L2 stamp 身份。只读，不授予执行权。
+/// # Safety
+/// `host` 由 `lx_host_create` 返回且未销毁；`out` 指向可写 `LxBytes`。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_l2_promotion_snapshot(
+    host: *mut crate::LxHost,
+    expected_generation: u64,
+    out: *mut LxBytes,
+) -> LxStatus {
+    unsafe { snapshot_wire_entry(host, expected_generation, out) }
+}
+
+/// 按 `(display_revision, stable_id)` 选择投影槽位并上屏。
+///
+/// 与 `lx_host_select_l2_candidate` 的区别：这里选择的是**统一投影表**里的槽位，
+/// 首槽可能是 L1 既有候选（正常 Select，学习层照常）或已注册的 L2 token（一次性
+/// 提交、不学习）。只读 snapshot 不授予执行权：所有校验在本次调用内重跑。
+/// # Safety
+/// `host` 由 `lx_host_create` 返回且未销毁；`out_frame` 指向可写 `*const LxFrame`。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_select_l2_promotion_target(
+    host: *mut crate::LxHost,
+    expected_generation: u64,
+    display_revision: u64,
+    stable_id: u64,
+    out_frame: *mut *const LxFrame,
+) -> LxStatus {
+    unsafe {
+        promotion_frame_entry(host, out_frame, |inner| {
+            inner.select_projection_target(expected_generation, display_revision, stable_id)
+        })
+    }
+}
+
+/// readiness 入口的公共前置（`*out` 先清零，失败不残留旧借用）。
+///
+/// # Safety
+/// 与 [`lx_host_l2_promotion_readiness`] 相同。
+unsafe fn promotion_wire_entry(
+    host: *mut crate::LxHost,
+    expected_generation: u64,
+    out: *mut LxBytes,
+) -> LxStatus {
+    let Some(out_ref) = (unsafe { out.as_mut() }) else {
+        return LxStatus::InvalidArgument;
+    };
+    *out_ref = empty_bytes();
+    if host.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    unsafe { clear_host_borrows(host) };
+    ffi_guard(
+        || {
+            let inner = unsafe { &mut *host.cast::<crate::host::LxHostInner>() };
+            let readiness = match inner.l2_promotion_readiness(expected_generation) {
+                Ok(readiness) => readiness,
+                Err(status) => return status,
+            };
+            let wire = match crate::ai_wire::l2_promotion_wire::encode_readiness(&readiness) {
+                Ok(wire) => wire,
+                Err(_) => return LxStatus::Internal,
+            };
+            match inner.stage_projection_wire(wire) {
+                Ok(bytes) => {
+                    unsafe { out.write(bytes) };
+                    LxStatus::Ok
+                }
+                Err(status) => status,
+            }
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// snapshot 入口：写已安装投影的 frozen wire（kind = 30）。
+///
+/// # Safety
+/// `host` 由 `lx_host_create` 返回且未销毁；`out` 指向可写 `LxBytes`。
+unsafe fn snapshot_wire_entry(
+    host: *mut crate::LxHost,
+    expected_generation: u64,
+    out: *mut LxBytes,
+) -> LxStatus {
+    let Some(out_ref) = (unsafe { out.as_mut() }) else {
+        return LxStatus::InvalidArgument;
+    };
+    *out_ref = empty_bytes();
+    if host.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    unsafe { clear_host_borrows(host) };
+    ffi_guard(
+        || {
+            let inner = unsafe { &mut *host.cast::<crate::host::LxHostInner>() };
+            let view = match inner.l2_promotion_snapshot(expected_generation) {
+                Ok(view) => view,
+                Err(status) => return status,
+            };
+            let wire = match crate::ai_wire::l2_promotion_wire::encode_snapshot(&view) {
+                Ok(wire) => wire,
+                Err(_) => return LxStatus::Internal,
+            };
+            match inner.stage_projection_wire(wire) {
+                Ok(bytes) => {
+                    unsafe { out.write(bytes) };
+                    LxStatus::Ok
+                }
+                Err(status) => status,
+            }
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// apply / select 的公共前置：`*out_frame` 先置空，失败不残留旧帧。
+///
+/// # Safety
+/// `out_frame` 可写；`host` 由 create 返回且未销毁（可为 null）。
+unsafe fn promotion_frame_entry(
+    host: *mut crate::LxHost,
+    out_frame: *mut *const LxFrame,
+    run: impl FnOnce(&mut crate::host::LxHostInner) -> Result<*const LxFrame, LxStatus>,
+) -> LxStatus {
+    if out_frame.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    unsafe { out_frame.write(core::ptr::null()) };
+    if host.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    unsafe { clear_host_borrows(host) };
+    ffi_guard(
+        || {
+            let inner = unsafe { &mut *host.cast::<crate::host::LxHostInner>() };
+            match run(inner) {
+                Ok(frame) => {
+                    unsafe { out_frame.write(frame) };
+                    LxStatus::Ok
+                }
+                Err(status) => status,
+            }
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// 结束上一次同 handle 的借用（切片 + AI batch + 投影 wire）。
+///
+/// # Safety
+/// `host` 由 `lx_host_create` 返回且未销毁（non-null）。
+unsafe fn clear_host_borrows(host: *mut crate::LxHost) {
+    unsafe {
+        crate::host::clear_slice_borrow(host);
+        crate::host::clear_ai_borrow(host);
+    }
+}

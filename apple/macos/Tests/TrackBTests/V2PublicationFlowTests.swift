@@ -159,7 +159,9 @@ final class V2PublicationFlowTests: XCTestCase {
     func testV2ProviderEffectsKeepFrozenConfigContextAndWitness() {
         let h = V2FlowHarness()
         h.coordinator.updateL2Config(h.config(revision: 99), now_ms: 101)
-        let frozen = L2RequestConfigV2(mode: .cloud, configRevision: 41, capabilityRevision: 17,
+        // live config 为 local；frozen 只验证「冻结 config/context/witness 原样透传到 provider」。
+        // 撤权后 Cloud 冻结请求必须被拦下的语义由 CloudL2IntegrationTests 覆盖。
+        let frozen = L2RequestConfigV2(mode: .local, configRevision: 41, capabilityRevision: 17,
                                       localModelIdentity: nil)
         let context = AIContextRecord(segments: [AIContextSegment(segment_id: 1, text: "冻结上下文")])
         let snapshot = AIFullSnapshot(phonetic: "ni", candidates: [], anchor: nil)
@@ -176,9 +178,8 @@ final class V2PublicationFlowTests: XCTestCase {
             expected_preedit: "ni", expected_commit: "本地甲")
         h.emit(.continuationRequestV2(identity: h.bridge.id, arg0: 0, arg1: 0,
             payload: AIContinuationProviderRequest(anchor: anchor, context: context), requestConfig: frozen))
-        XCTAssertEqual(h.provider.continuations.last?.requestConfig, frozen)
-        XCTAssertEqual(h.provider.continuations.last?.context, context)
-        XCTAssertEqual(h.provider.continuations.last?.anchor, anchor)
+        // 续写生产入口退役：兼容 decoder 仍解出 effect，但协调器不得再派发 continuation。
+        XCTAssertTrue(h.provider.continuations.isEmpty, "continuationRequestV2 已退役")
     }
 }
 

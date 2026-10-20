@@ -51,7 +51,7 @@ extension CandidatePanelController {
             items.append(CandidateLayoutItem(absoluteIndex: UInt32(index), text: text, width: cellWidth))
         }
 
-        if layoutPreferences.orientation == .vertical {
+        if (effectiveLayoutPreferences?.orientation ?? layoutPreferences.orientation) == .vertical {
             return UInt32(CandidateLayoutEngine.verticalWindow(items: items, start: 0,
                 limit: CandidateLayoutEngine.verticalVisibleRows).count)
         }
@@ -69,19 +69,22 @@ extension CandidatePanelController {
     }
 
     /// 与 navigationMeasurement 共用的只读度量提取；不得调用 beginCompositionIfNeeded / show。
+    /// 导航视口宽度与真实绘制宽度必须同源：两者都走 ``effectiveLayoutPreferences``
+    /// （用户宽度在光标所在屏幕宽度内钳制后的值），否则 hit / 绘制 / AX 会分叉。
     func makeNavigationMeasurement(hasCorrections: Bool) -> CandidateNavigationMeasurement? {
+        guard let preferences = effectiveLayoutPreferences else { return nil }
         let theme = listView.theme
         let scale = navigationScale
         guard let metrics = StableNumberMetrics.measureCandidateNumbers(font: theme.numberFont, scale: scale) else { return nil }
-        let control = layoutPreferences.orientation == .horizontal ? Double(CandidateListView.controlWidth) : 0
-        let packing: CandidateRowPacking = layoutPreferences.orientation == .horizontal && isExpanded
+        let control = preferences.orientation == .horizontal ? Double(CandidateListView.controlWidth) : 0
+        let packing: CandidateRowPacking = preferences.orientation == .horizontal && isExpanded
             ? .spanGrid(columns: CandidateExpandedGrid.columns,
-                        columnWidth: CandidateExpandedGrid.columnWidth(panelWidth: layoutPreferences.horizontalWidth))
+                        columnWidth: CandidateExpandedGrid.columnWidth(panelWidth: preferences.horizontalWidth))
             : .greedy
         let leading = hasCorrections ? Double(CorrectionAccent.textLeadingOffset(for: theme.candidateFont.pointSize)) : 0
         return CandidateNavigationMeasurement(fontName: theme.candidateFont.fontName,
             fontSize: Double(theme.candidateFont.pointSize), numberMetrics: metrics,
-            availableWidth: layoutPreferences.horizontalWidth - Double(theme.contentInsets.left + theme.contentInsets.right) - control,
+            availableWidth: preferences.horizontalWidth - Double(theme.contentInsets.left + theme.contentInsets.right) - control,
             spacing: Double(CandidateListView.horizontalSpacing), scale: scale, packing: packing, textLeading: leading)
     }
 }

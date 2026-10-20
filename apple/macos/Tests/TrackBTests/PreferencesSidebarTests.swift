@@ -11,24 +11,31 @@ final class PreferencesSidebarTests: XCTestCase {
     func testSchemeCatalogItemIDsFollowProtocolKeys() {
         XCTAssertEqual(SchemeCatalogItem.quanpin.id, "quanpin")
         XCTAssertEqual(SchemeCatalogItem.xiaohe.id, "xiaohe")
-        XCTAssertEqual(SchemeCatalogItem.ziranmaPlaceholder.id, "ziranma")
+        XCTAssertEqual(SchemeCatalogItem.ziranma.id, "ziranma")
+        XCTAssertEqual(SchemeCatalogItem.allCases.map(\.id), [
+            "quanpin", "xiaohe", "ziranma", "microsoft", "sogou", "abc", "jiajia", "ziguang"
+        ])
     }
 
-    func testSchemeCatalogPlaceholderIsNotSelectable() {
-        XCTAssertTrue(SchemeCatalogItem.ziranmaPlaceholder.isPlaceholder)
-        XCTAssertFalse(SchemeCatalogItem.ziranmaPlaceholder.isSelectable)
-        XCTAssertFalse(SchemeCatalogItem.quanpin.isPlaceholder)
+    /// 自然码不再是占位项：七套双拼表已落地，八项均可选。
+    func testSchemeCatalogAllItemsAreSelectable() {
+        XCTAssertTrue(SchemeCatalogItem.ziranma.isSelectable)
         XCTAssertTrue(SchemeCatalogItem.quanpin.isSelectable)
         XCTAssertTrue(SchemeCatalogItem.xiaohe.isSelectable)
+        XCTAssertTrue(SchemeCatalogItem.allCases.allSatisfy(\.isSelectable),
+                      "八套方案均为正式可选项")
+        XCTAssertTrue(SchemeCatalogItem.allCases.allSatisfy { !$0.displayName.isEmpty })
     }
 
-    /// 回归保护：下拉必须保留自然码占位项（灰显不可选），不得被过滤掉。
+    /// 下拉必须包含全部八套方案且没有灰显项。
     @MainActor
-    func testSchemePopupKeepsDisabledZiranmaPlaceholder() {
+    func testSchemePopupOffersAllEightSelectableSchemes() {
         let items = PreferencesWindowController.schemePopupItems()
-        XCTAssertEqual(items.map(\.id), ["quanpin", "xiaohe", "ziranma"])
-        XCTAssertEqual(items.filter(\.isSelectable).map(\.id), ["quanpin", "xiaohe"],
-                       "只有全拼与小鹤可选；自然码仅是占位项")
+        XCTAssertEqual(items.map(\.id), [
+            "quanpin", "xiaohe", "ziranma", "microsoft", "sogou", "abc", "jiajia", "ziguang"
+        ])
+        XCTAssertEqual(items.filter(\.isSelectable).map(\.id), items.map(\.id),
+                       "全部方案都可选；不再有占位项")
     }
 
     func testSchemeCatalogIDsAreUniqueAndNeverNumeric() {
@@ -100,6 +107,36 @@ final class PreferencesSidebarTests: XCTestCase {
             XCTAssertEqual(selection.currentCategory, category)
             XCTAssertEqual(selection.currentPageIdentifier, category.pageIdentifier)
             XCTAssertEqual(selection.currentItemIdentifiers, category.itemIdentifiers)
+        }
+    }
+
+    // MARK: - 清除学习统计与近期上下文（真实按钮）
+
+    /// 旧文案「当前没有 API，只能走词库管理」已过时：本页必须有真实清除按钮，
+    /// 且标题明确是“学习统计与近期上下文”，不是含糊的“清除历史”。
+    @MainActor
+    func testLearningStatisticsClearTitleNamesStatisticsAndContext() {
+        let title = PreferencesWindowController.learningStatisticsClearTitle
+        XCTAssertFalse(title.isEmpty)
+        XCTAssertTrue(title.contains("清除学习统计"), "按钮必须明确清除对象：\(title)")
+        XCTAssertTrue(title.contains("上下文"), "近期上下文属于清除范围：\(title)")
+        XCTAssertFalse(title.contains("词库管理"), "不再引导用户去词库管理：\(title)")
+        XCTAssertFalse(title.contains("全部"), "不得暗示抹除全部文本：\(title)")
+    }
+
+    /// 说明文案的硬约束：保留用户词条 / 词典与模型配置，聊天记忆另有入口。
+    @MainActor
+    func testLearningStatisticsClearHelpTextKeepsUserWordsAndPointsToMemoryManagement() {
+        let help = PreferencesWindowController.learningStatisticsClearHelpText
+        XCTAssertFalse(help.isEmpty)
+        XCTAssertTrue(help.contains("保留"), "必须写明保留范围：\(help)")
+        XCTAssertTrue(help.contains("用户自建词条"), "必须声明用户词条保留：\(help)")
+        XCTAssertTrue(help.contains("词典"), "必须声明词典保留：\(help)")
+        XCTAssertTrue(help.contains("模型配置"), "必须声明模型配置保留：\(help)")
+        XCTAssertTrue(help.contains("一键回复记忆管理"), "聊天记忆的删除入口必须可发现：\(help)")
+
+        for misleading in ["抹除", "全部文本", "所有数据", "彻底删除"] {
+            XCTAssertFalse(help.contains(misleading), "不得宣称已抹除全部文本（\(misleading)）：\(help)")
         }
     }
 }

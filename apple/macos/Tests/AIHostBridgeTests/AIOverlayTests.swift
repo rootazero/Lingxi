@@ -2,61 +2,153 @@ import AIHostBridge
 import Foundation
 import XCTest
 
+/// 生产 overlay（schema 3 / kind 28）解码契约：
+/// - `l1Prefix` 保留**完整** L1（`0..<L1 count`），`displacedL1` 恒为空，
+///   `appendIndex` 等于 L1 长度（Rust `core/crates/ffi/src/host/l2.rs`：
+///   `overlay.l1_prefix().len() != snapshot.candidates().len()
+///    || !overlay.displaced_l1().is_empty()` → `Internal`）。
+/// - L2 交付**不发布** association：Rust 侧把 result 的 association 列表忽略
+///   （`associations: Vec::new()`），overlay 的 association 列表长度为 0。
+///   下面的 `publishAssociation` 分支只服务于解码器 wire-compatibility 覆盖，
+///   不代表任何生产成功行为。
 final class AIL2OverlayTests: XCTestCase {
-    private func payload(association: Bool = false, token: UInt64 = 41) throws -> Data {
-        let d = [UInt8](repeating: 1, count: 32)
+    private let digest = [UInt8](repeating: 1, count: 32)
+
+    /// 生产形态 payload：完整 L1 前缀 + 空 displaced + 无 association 发布。
+    /// `displacedL1` / `publishAssociation` 只为负例与兼容性解码保留。
+    private func payload(l1Prefix: [UInt32] = [0, 1, 2],
+                         displacedL1: [UInt32] = [],
+                         associationMode: AIL2AssociationMode = .disabledWithoutContext,
+                         publishAssociation: Bool = false,
+                         token: UInt64 = 41) throws -> Data {
         let stamp = AIL2RequestStamp(schema_version: 1, request_id: 9, session_id: 1,
             activation_id: 4, generation: 3, config_revision: 2, privacy_revision: 1,
-            composition_revision: 3, raw_key_digest: d, normalized_key_digest: d,
-            remaining_key_span: .init(start: 0, end: 3), selected_prefix_digest: d,
-            l1_revision: 1, l1_candidate_digest: d, engine_instance: 1, dictionary_epoch: 1,
-            scheme: "quanpin", association_mode: association ? .enabled : .disabledWithoutContext,
-            context_revision: 1, context_digest: d)
-        let raw = AIL2ProviderRawResult(stamp: stamp,
-            words: [.init(text: "浩", normalized_syllables: ["hao"])],
-            associations: association ? [.init(text: "继续", kind: .association)] : [])
-        let body = try AIL2WireResultEncoder.encodeRaw(raw)
-        var result = AIL2WireResultWriter(); result.appendTopLevelPrefix()
-        let nested = Data(result.bytes) + body
-        var w = AIL2WireResultWriter()
-        w.appendU32(3); w.appendU32(28); w.appendU32(UInt32(nested.count))
-        var bytes = Data(w.bytes); bytes += nested
+            composition_revision: 3, raw_key_digest: digest, normalized_key_digest: digest,
+            remaining_key_span: .init(start: 0, end: 3), selected_prefix_digest: digest,
+            l1_revision: 1, l1_candidate_digest: digest, engine_instance: 1, dictionary_epoch: 1,
+            scheme: "quanpin", association_mode: associationMode,
+            context_revision: 1, context_digest: digest)
+        let nested = try resultBody(stamp: stamp, publishAssociation: publishAssociation)
+        // kind 28 = `L2_OVERLAY_KIND`（`core/crates/ffi/src/ai_wire/l2_overlay.rs`）。
+        var header = AIL2WireResultWriter()
+        header.appendU32(AIL2WireTag.schema)
+        header.appendU32(28)
+        header.appendU32(UInt32(nested.count))
+        var bytes = Data(header.bytes) + nested
         bytes += Data(repeating: 0, count: (4 - nested.count % 4) % 4)
-        w = AIL2WireResultWriter()
-        w.appendU32(1); w.appendU64(token); w.appendU8(0); w.appendU8(0); w.appendU8(0)
-        w.appendU32(1); w.appendU32(0); w.appendU8(0); w.appendU8(0); w.appendU8(0)
-        w.appendU32(1); w.appendU32(1); w.appendU8(0); w.appendU8(0); w.appendU8(0)
-        w.appendU32(1); w.appendU64(7)
-        w.appendU32(association ? 1 : 0)
-        if association {
-            w.appendU64(9); w.appendU64(1); w.appendDigest(d)
-            w.appendU64(9); w.appendU64(9); w.appendU64(1)
-            w.appendU8(0); w.appendU8(0); w.appendU8(0)
+
+        var w = AIL2WireResultWriter()
+        try w.appendCount(1); w.appendU64(token); w.appendListPadding(1)
+        try w.appendCount(l1Prefix.count)
+        for index in l1Prefix { w.appendU32(index) }
+        w.appendListPadding(l1Prefix.count)
+        try w.appendCount(displacedL1.count)
+        for index in displacedL1 { w.appendU32(index) }
+        w.appendListPadding(displacedL1.count)
+        // appendIndex 必须等于完整 L1 长度（L2 候选整体追加在 L1 之后）。
+        w.appendU32(UInt32(l1Prefix.count))
+        w.appendU64(7)
+        try w.appendCount(publishAssociation ? 1 : 0)
+        if publishAssociation {
+            // 解码器声明的 association 记录布局（identity + accept token）。
+            w.appendU64(stamp.request_id); w.appendU64(1); w.appendDigest(digest)
+            w.appendU64(stamp.request_id); w.appendU64(stamp.request_id); w.appendU64(1)
+            w.appendListPadding(1)
         }
         bytes += Data(w.bytes)
         return bytes
     }
 
-    func testProviderOverlayKeepsEngineTokensAndL1Order() throws {
+    /// 嵌套 result body：`schema + kind(5)` + stamp + candidates + associations。
+    private func resultBody(stamp: AIL2RequestStamp,
+                            publishAssociation: Bool) throws -> Data {
+        var body = AIL2WireResultWriter()
+        body.appendTopLevelPrefix()
+        try body.appendStamp(stamp)
+        // 单个已注册 L2 candidate：proof 由 Rust 重建，此处只验证解码路径。
+        try body.appendCount(1)
+        try body.appendString("浩", cap: AIL2WireResultLimit.textBytes)
+        try body.appendCount(1)
+        try body.appendString("hao", cap: AIL2WireResultLimit.syllableBytes)
+        body.appendListPadding(1)
+        body.appendByteSpan(.init(start: 2, end: 3))
+        body.appendDigest(digest)
+        body.appendU32(0) // AIL2ProofKind.exact
+        body.appendU32(1) // AIL2CandidateSource.l2Candidate
+        body.appendListPadding(1)
+        try body.appendCount(publishAssociation ? 1 : 0)
+        if publishAssociation {
+            try body.appendString("继续", cap: AIL2WireResultLimit.associationTextBytes)
+            body.appendU64(stamp.composition_revision)
+            body.appendDigest(stamp.normalized_key_digest)
+            body.appendU64(stamp.context_revision)
+            body.appendDigest(stamp.context_digest)
+            body.appendListPadding(1)
+        }
+        return Data(body.bytes)
+    }
+
+    func testProviderOverlayKeepsEngineTokensAndFullL1Order() throws {
         let data = try payload()
         let overlay = try AIL2WireCodec.decodeOverlay(data)
         XCTAssertEqual(overlay.tokenIDs, [41])
         XCTAssertEqual(overlay.candidates.map(\.text), ["浩"])
-        XCTAssertEqual(overlay.l1Prefix, [0]); XCTAssertEqual(overlay.displacedL1, [1])
+        // 完整 L1 保留：前缀是 0..<L1 count，无 displaced 尾部。
+        XCTAssertEqual(overlay.l1Prefix, [0, 1, 2])
+        XCTAssertEqual(overlay.displacedL1, [])
+        XCTAssertEqual(overlay.appendIndex, 3, "L2 候选整体追加在完整 L1 之后")
         XCTAssertTrue(overlay.associations.isEmpty)
         XCTAssertEqual(overlay.frameGeneration, 7, "宿主 frame 与 Engine generation 不混同")
-        XCTAssertThrowsError(try AIL2WireCodec.decodeOverlay(data + Data([0])))
-        XCTAssertThrowsError(try AIL2WireCodec.decodeOverlay(data.dropLast()))
-        XCTAssertThrowsError(try AIL2WireCodec.decodeOverlay(payload(token: 0)))
     }
 
-    func testAssociationIdentityAndTokenAreReadFromRustPayloadNotText() throws {
-        let overlay = try AIL2WireCodec.decodeOverlay(payload(association: true))
+    func testOverlayDecodeRejectsMalformedEnvelopeAndZeroToken() throws {
+        let data = try payload()
+        XCTAssertThrowsError(try AIL2WireCodec.decodeOverlay(data + Data([0]))) {
+            XCTAssertEqual($0 as? AIL2WireError, .trailing)
+        }
+        XCTAssertThrowsError(try AIL2WireCodec.decodeOverlay(data.dropLast())) {
+            XCTAssertEqual($0 as? AIL2WireError, .truncated)
+        }
+        XCTAssertThrowsError(try AIL2WireCodec.decodeOverlay(payload(token: 0))) {
+            XCTAssertEqual($0 as? AIL2WireError, .field)
+        }
+    }
+
+    func testOverlayRejectsNonContiguousL1Prefix() throws {
+        // 前缀必须是完整连续 L1 集合；任何位移尾部都会破坏 `p₀=0 … pₙ=n` 不变式。
+        XCTAssertThrowsError(try AIL2WireCodec.decodeOverlay(payload(l1Prefix: [0, 1], displacedL1: [4]))) {
+            XCTAssertEqual($0 as? AIL2WireError, .field)
+        }
+    }
+
+    /// association mode 已启用 ≠ 发布 association：生产 L2 交付的 association
+    /// 列表始终为空（Rust 丢弃 result association）。
+    func testOverlayWithEnabledAssociationModePublishesNoAssociation() throws {
+        let overlay = try AIL2WireCodec.decodeOverlay(payload(associationMode: .enabled))
+        XCTAssertTrue(overlay.associations.isEmpty)
+        XCTAssertEqual(overlay.stamp.association_mode, .enabled)
+        XCTAssertEqual(overlay.l1Prefix, [0, 1, 2])
+        XCTAssertEqual(overlay.displacedL1, [])
+    }
+
+    /// 解码器仍保留 association wire 布局的兼容解码能力；这只证明解码路径，
+    /// 不证明产品发布 association（生产路径已剥离 association）。
+    func testAssociationPayloadDecodeRemainsWireCompatibilityOnly() throws {
+        let data = try payload(associationMode: .enabled, publishAssociation: true)
+        let overlay = try AIL2WireCodec.decodeOverlay(data)
         let association = try XCTUnwrap(overlay.associations.first)
         XCTAssertEqual(association.text, "继续")
         XCTAssertEqual(association.token.requestId, 9)
         XCTAssertEqual(association.token.associationId, 1)
         XCTAssertEqual(association.frameGeneration, 7)
-        XCTAssertEqual(association.anchorDigest, [UInt8](repeating: 1, count: 32))
+        XCTAssertEqual(association.anchorDigest, digest)
+        XCTAssertEqual(overlay.l1Prefix, [0, 1, 2])
+        XCTAssertEqual(overlay.displacedL1, [])
+
+        // association 文本在 mode 未启用时必须被拒（解码校验，不降级放行）。
+        XCTAssertThrowsError(try AIL2WireCodec.decodeOverlay(
+            payload(associationMode: .disabledWithoutContext, publishAssociation: true))) {
+            XCTAssertEqual($0 as? AIL2WireError, .field)
+        }
     }
 }

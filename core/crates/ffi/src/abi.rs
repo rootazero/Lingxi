@@ -282,7 +282,8 @@ pub struct LxHostConfig {
     pub learn_dir: LxBytes,
     /// 偏移 40：分页大小，默认 9，有效范围 1..=64。
     pub page_size: u32,
-    /// 偏移 44：scheme，`0 = quanpin`、`1 = xiaohe`。
+    /// 偏移 44：scheme，`0 = quanpin`、`1 = xiaohe`、`2 = ziranma`、`3 = microsoft`、
+    /// `4 = sogou`、`5 = abc`、`6 = jiajia`、`7 = ziguang`；其余值非法。
     pub scheme: u32,
     /// 偏移 48：简拼开关，`0 = 关`、`1 = 开`（仅 v2）。v1 不读取该字段，按 1 处理。
     pub jianpin_enabled: u32,

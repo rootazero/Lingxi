@@ -1,5 +1,5 @@
 use super::*;
-use crate::tsv::{CountRow, Rows};
+use crate::tsv::{CountRow, Rows, WORDS_FILE};
 use engine::{CommittedSegment, JoinedWord, SegmentSource, syllable_id};
 
 fn haode() -> Commit {
@@ -454,4 +454,313 @@ fn missing_or_safely_quarantined_tables_can_be_saved() {
     assert_eq!(lines.load_report().skipped_lines, 1);
     assert!(lines.load_report().blocked_files.is_empty());
     lines.persist().unwrap();
+}
+
+// ---- clear_statistics ----
+
+/// 学习目录的同级「词库 / 模型 / 配置」：清统计不许碰它们。
+fn sibling_assets(root: &Path) -> Vec<(&'static str, Vec<u8>)> {
+    ["base.tsv", "model.bin", "config.json"]
+        .into_iter()
+        .map(|name| {
+            let bytes = format!("{name} payload").into_bytes();
+            std::fs::write(root.join(name), &bytes).unwrap();
+            (name, bytes)
+        })
+        .collect()
+}
+
+/// 两次 `haode` 上屏后落盘：counts = 豪/的/豪的 各 4，ngram = 3 行，tick = 2。
+fn learner_with_statistics(dir: &Path) -> FileLearner {
+    let mut learner = FileLearner::open(dir, LearnerConfig::default());
+    learner.on_commit(&haode());
+    learner.on_commit(&haode());
+    learner.persist().unwrap();
+    learner
+}
+
+const COUNTED_TEXTS: [&str; 3] = ["的", "豪", "豪的"];
+
+#[test]
+fn clear_statistics_keeps_user_words_on_disk_and_in_memory() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("learn");
+    let assets = sibling_assets(root.path());
+    let mut learner = learner_with_statistics(&dir);
+    let tick = learner.tick();
+    let sizes = learner.table_sizes();
+    let epoch = learner.user_words_epoch();
+    let words_before = std::fs::read(dir.join(WORDS_FILE)).unwrap();
+    let word_rows = learner.tables.to_rows().words;
+    assert!(sizes.counts > 0 && sizes.ngrams > 0, "{sizes:?}");
+    assert_eq!(sizes.user_words, 1);
+
+    assert!(learner.clear_statistics().unwrap());
+
+    assert_eq!(
+        learner.table_sizes(),
+        TableSizes {
+            user_words: sizes.user_words,
+            counts: 0,
+            ngrams: 0,
+        }
+    );
+    assert_eq!(
+        learner.tick(),
+        tick,
+        "tick 不回退，保留词条的建词 tick 年龄才不失真"
+    );
+    assert_eq!(learner.user_words_epoch(), epoch + 1, "热度视图要失效");
+    for text in COUNTED_TEXTS {
+        assert_eq!(learner.weight(text), 0.0, "{text}");
+    }
+    assert!(learner.personal_log_prob(&["我"], "豪").is_none());
+    assert_eq!(
+        learner.tables.to_rows().words,
+        word_rows,
+        "词条、读音、建词 tick 原样"
+    );
+    assert_eq!(std::fs::read(dir.join(WORDS_FILE)).unwrap(), words_before);
+    let empty = format!("# learning v1 tick={tick}\n");
+    assert_eq!(
+        std::fs::read_to_string(dir.join(COUNTS_FILE)).unwrap(),
+        empty
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join(NGRAM_FILE)).unwrap(),
+        empty
+    );
+    assert!(!dir.join(STATISTICS_CLEAR_FILE).exists(), "收尾后标记删除");
+    for (name, bytes) in &assets {
+        assert_eq!(
+            &std::fs::read(root.path().join(name)).unwrap(),
+            bytes,
+            "{name}"
+        );
+    }
+
+    assert!(!learner.clear_statistics().unwrap(), "重复调用幂等");
+    assert_eq!(
+        learner.user_words_epoch(),
+        epoch + 1,
+        "没统计可清时不动 epoch"
+    );
+    assert_eq!(learner.tick(), tick);
+    assert!(!dir.join(STATISTICS_CLEAR_FILE).exists());
+}
+
+#[test]
+fn cleared_statistics_stay_empty_after_reopen() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("learn");
+    let config = LearnerConfig::default();
+    let mut learner = FileLearner::open(&dir, config);
+    learner.on_commit(&haode());
+    learner.on_commit(&haode());
+    learner.persist().unwrap();
+    let tick = learner.tick();
+    let user_words = learner.table_sizes().user_words;
+    let word_rows = learner.tables.to_rows().words;
+    assert!(learner.clear_statistics().unwrap());
+
+    let reopened = FileLearner::open(&dir, config);
+    assert_eq!(
+        reopened.table_sizes(),
+        TableSizes {
+            user_words,
+            counts: 0,
+            ngrams: 0,
+        }
+    );
+    assert_eq!(reopened.tick(), tick);
+    assert_eq!(
+        reopened.load_report(),
+        &LoadReport::default(),
+        "标记已收尾，不是加载异常"
+    );
+    assert_eq!(
+        reopened.tables.to_rows().words,
+        word_rows,
+        "词条与建词 tick 保留"
+    );
+    for text in COUNTED_TEXTS {
+        assert_eq!(reopened.weight(text), 0.0, "{text}");
+    }
+    assert!(reopened.personal_log_prob(&["我"], "豪").is_none());
+}
+
+#[test]
+fn learning_after_a_clear_restarts_from_empty_statistics() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("learn");
+    let config = LearnerConfig::default();
+    let mut learner = learner_with_statistics(&dir);
+    assert!(learner.clear_statistics().unwrap());
+    learner.on_commit(&haode());
+    learner.persist().unwrap();
+    let tick = learner.tick();
+    assert_eq!(tick, 3, "tick 接着走，不归零");
+
+    let counts = std::fs::read_to_string(dir.join(COUNTS_FILE)).unwrap();
+    let mut lines: Vec<&str> = counts.lines().skip(1).collect();
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        ["的\t2\t3", "豪\t2\t3", "豪的\t2\t3"],
+        "只算清空后的这一次上屏"
+    );
+    let ngrams = std::fs::read_to_string(dir.join(NGRAM_FILE)).unwrap();
+    assert!(ngrams.contains("我\t豪\t1"), "{ngrams}");
+    assert!(ngrams.contains("豪\t的\t1"), "{ngrams}");
+    assert!(
+        ngrams.lines().skip(1).all(|line| !line.ends_with("\t2")),
+        "旧统计没被复活：{ngrams}"
+    );
+    let reopened = FileLearner::open(&dir, config);
+    assert_eq!(reopened.tick(), tick);
+    assert!(reopened.weight("豪") > 0.0, "新统计照常生效");
+    assert!(
+        reopened.personal_log_prob(&["我"], "豪").is_some(),
+        "清空后重新学到的 n-gram 照常生效"
+    );
+    assert!(
+        reopened.personal_log_prob(&["的"], "我").is_none(),
+        "没学过的前文仍没有个人分布"
+    );
+    assert_eq!(reopened.table_sizes().user_words, 1, "用户词条仍是那一份");
+}
+
+#[test]
+fn an_interrupted_clear_reads_as_empty_and_heals_on_the_next_persist() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("learn");
+    let config = LearnerConfig::default();
+    let learner = learner_with_statistics(&dir);
+    let tick = learner.tick();
+    let words_before = std::fs::read(dir.join(WORDS_FILE)).unwrap();
+    assert!(
+        std::fs::read_to_string(dir.join(NGRAM_FILE))
+            .unwrap()
+            .lines()
+            .count()
+            > 1
+    );
+    // 模拟清理中途断电：标记已落盘、counts.tsv 已清空、ngram.tsv 还是旧内容。
+    std::fs::write(
+        dir.join(STATISTICS_CLEAR_FILE),
+        statistics_clear_marker(tick),
+    )
+    .unwrap();
+    std::fs::write(dir.join(COUNTS_FILE), header(tick)).unwrap();
+
+    let mut reopened = FileLearner::open(&dir, config);
+    assert!(reopened.load_report().statistics_clear_pending);
+    assert_eq!(
+        reopened.table_sizes(),
+        TableSizes {
+            user_words: 1,
+            counts: 0,
+            ngrams: 0,
+        }
+    );
+    assert!(
+        reopened.personal_log_prob(&["我"], "豪").is_none(),
+        "旧 ngram.tsv 必须被忽略"
+    );
+    assert_eq!(std::fs::read(dir.join(WORDS_FILE)).unwrap(), words_before);
+
+    reopened.persist().unwrap();
+    assert!(!dir.join(STATISTICS_CLEAR_FILE).exists());
+    assert_eq!(
+        std::fs::read_to_string(dir.join(NGRAM_FILE)).unwrap(),
+        format!("# learning v1 tick={tick}\n")
+    );
+    let healed = FileLearner::open(&dir, config);
+    assert_eq!(
+        healed.table_sizes(),
+        TableSizes {
+            user_words: 1,
+            counts: 0,
+            ngrams: 0,
+        }
+    );
+    assert_eq!(healed.load_report(), &LoadReport::default());
+}
+
+#[test]
+fn a_failed_clear_leaves_a_marker_so_readers_never_see_half_cleared_statistics() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("learn");
+    let config = LearnerConfig::default();
+    let mut learner = learner_with_statistics(&dir);
+    let tick = learner.tick();
+    let user_words = learner.table_sizes().user_words;
+    // counts.tsv 的原子写必然失败：目标名被非空目录占住
+    std::fs::remove_file(dir.join(COUNTS_FILE)).unwrap();
+    std::fs::create_dir_all(dir.join(COUNTS_FILE).join("inner")).unwrap();
+
+    let err = learner.clear_statistics().unwrap_err();
+    assert!(matches!(err, LearnError::Persist { .. }), "{err}");
+    assert!(err.to_string().contains(COUNTS_FILE), "{err}");
+    assert!(dir.join(STATISTICS_CLEAR_FILE).exists(), "标记必须留下");
+    assert_eq!(
+        learner.table_sizes().counts,
+        0,
+        "内存已清，不会把旧统计写回"
+    );
+
+    // 读取方一致：统计读成空，词条还在
+    let reopened = FileLearner::open(&dir, config);
+    assert_eq!(
+        reopened.table_sizes(),
+        TableSizes {
+            user_words,
+            counts: 0,
+            ngrams: 0,
+        }
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join(WORDS_FILE))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+
+    // 故障修好后一次调用收尾
+    std::fs::remove_dir_all(dir.join(COUNTS_FILE)).unwrap();
+    assert!(!learner.clear_statistics().unwrap(), "内存里已经没有统计");
+    assert!(!dir.join(STATISTICS_CLEAR_FILE).exists());
+    assert_eq!(
+        std::fs::read_to_string(dir.join(COUNTS_FILE)).unwrap(),
+        format!("# learning v1 tick={tick}\n")
+    );
+}
+
+#[test]
+fn clear_is_refused_when_a_table_could_not_be_loaded() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::testkit::write_sample_tables(dir.path());
+    std::fs::write(
+        dir.path().join(COUNTS_FILE),
+        "# learning v2 tick=99\n未来\n",
+    )
+    .unwrap();
+    let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    assert_eq!(learner.load_report().blocked_files.len(), 1);
+    let before = snapshot(dir.path());
+    match learner.clear_statistics().unwrap_err() {
+        LearnError::LoadBlocked { files } => assert_eq!(files, [COUNTS_FILE]),
+        other => panic!("{other}"),
+    }
+    assert_eq!(snapshot(dir.path()), before, "没有写标记也没有动任何表");
+}
+
+#[test]
+fn clearing_an_empty_learner_writes_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("learn");
+    let mut learner = FileLearner::open(&dir, LearnerConfig::default());
+    assert!(!learner.clear_statistics().unwrap());
+    assert!(!dir.exists(), "没统计可清就不建目录、不写标记");
 }

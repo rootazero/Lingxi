@@ -26,6 +26,7 @@ mod keyboard_correction;
 mod keyboard_records;
 pub mod l2_contract;
 mod l2_overlay;
+pub mod l2_promotion;
 pub mod l3_contract;
 pub mod l3_host_records;
 pub mod produced_span_ledger;
@@ -48,12 +49,13 @@ pub use candidate::{
     CandidateSnapshotError,
 };
 pub use constants::{
-    MAX_ANCHOR_BYTES, MAX_CANDIDATE_ITEMS, MAX_CANDIDATE_TEXT_BYTES, MAX_CONFIDENCE_BPS,
-    MAX_CONTEXT_BYTES, MAX_CONTEXT_SEGMENTS, MAX_CONTINUATION_BYTES, MAX_DELETE_COUNT,
-    MAX_FAILURE_CODE_BYTES, MAX_PHONETIC_BYTES, MAX_REORDER_IDS, MAX_REWRITE_BYTES,
-    MAX_UTF16_UNITS, MAX_VOICE_EFFECTS, MAX_VOICE_TEXT_BYTES, TRACK_BC_BATCH_BYTES,
-    TRACK_BC_EFFECT_BYTES, TRACK_BC_EFFECT_COUNT, TRACK_BC_INPUT_BYTES, TRACK_BC_OWNED_BYTES,
-    TRACK_BC_RESULT_BYTES, VOICE_FINAL_TIMEOUT_MS,
+    DECISION_ACTION_NONE, DECISION_ACTION_PROMOTE, DECISION_ACTION_SUPPLEMENT,
+    DECISION_CLAIM_TEXT_BYTES, MAX_ANCHOR_BYTES, MAX_CANDIDATE_ITEMS, MAX_CANDIDATE_TEXT_BYTES,
+    MAX_CONFIDENCE_BPS, MAX_CONTEXT_BYTES, MAX_CONTEXT_SEGMENTS, MAX_CONTINUATION_BYTES,
+    MAX_DELETE_COUNT, MAX_FAILURE_CODE_BYTES, MAX_PHONETIC_BYTES, MAX_REORDER_IDS,
+    MAX_REWRITE_BYTES, MAX_UTF16_UNITS, MAX_VOICE_EFFECTS, MAX_VOICE_TEXT_BYTES,
+    TRACK_BC_BATCH_BYTES, TRACK_BC_EFFECT_BYTES, TRACK_BC_EFFECT_COUNT, TRACK_BC_INPUT_BYTES,
+    TRACK_BC_OWNED_BYTES, TRACK_BC_RESULT_BYTES, VOICE_FINAL_TIMEOUT_MS,
 };
 pub use context::{
     BoundaryKind, BoundarySignal, ContextBuffer, ContextClearReason, ContextError, ContextRevision,
@@ -76,7 +78,13 @@ pub use keyboard_records::{
 };
 pub use l2_overlay::{
     L2Overlay, L2OverlayAnchor, L2OverlayAssociation, L2OverlayCandidate, L2OverlayConfig,
-    L2OverlayError, L2OverlayHighlight,
+    L2OverlayError, L2OverlayHighlight, L2OverlayWindow,
+};
+pub use l2_promotion::{
+    AiDecision, AiDecisionAction, DISAMBIGUATION_RULES, DecisionClaim, DisambiguationRule,
+    L2Resolution, LocalClueContext, PromotionBudget, PromotionClue, PromotionGateInput,
+    PromotionGrant, PromotionOutcome, PromotionRejection, PromotionRiskProfile, RiskDimension,
+    RiskSignal, evaluate as evaluate_promotion, promoted_first_order,
 };
 pub use privacy::{PrivacyPolicy, RejectReason, RouteDecision, sanitize_for_cloud};
 pub use provider::{LanguageModelProvider, MockProvider, OperationKind, ProviderCapabilities};

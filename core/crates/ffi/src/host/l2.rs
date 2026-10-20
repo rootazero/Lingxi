@@ -1,17 +1,33 @@
 //! Bounded kind=27 input seam and atomic L2 publication. Never reads host documents.
 use super::LxHostInner;
-use crate::LxStatus;
 use crate::ai_host::contracts::{PublicationError, publish_l2};
 use crate::ai_wire::l2_overlay::L2OverlayView;
-use ai::l2_contract::{
-    BoundedLocalCandidate, L2ProviderAssociation, L2ProviderResponse, L2ProviderWord, L2Result,
-};
+use crate::{LxFrame, LxStatus};
+use ai::l2_contract::{BoundedLocalCandidate, L2ProviderResponse, L2ProviderWord, L2Result};
 use ai::{
     CandidateId, CandidateItem, CandidateKind, CandidateSnapshot, CompositionRevision,
     ContextRevision, Generation, L2Overlay, L2OverlayAnchor, L2OverlayConfig, L2OverlayHighlight,
     L2RankingInput,
 };
 use format::ai_contract::digest;
+
+/// Host-side promoted view handed to Swift so it can place the promoted word in
+/// the first slot and commit it with Space. `token_id = 0` means "no L2 token"
+/// (the promotion moves an existing L1 candidate); `l1_index = u32::MAX` means
+/// "not an existing L1 candidate". Promotions are only present when the local
+/// fail-closed policy granted them; see `ai::l2_promotion`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PendingL2Claim {
+    /// The exact stamp the claim arrived with; promotions need it to still be current.
+    pub stamp: ai::l2_contract::L2RequestStamp,
+    pub claim: ai::DecisionClaim,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PromotedL2View {
+    pub token_id: Option<u64>,
+    pub l1_index: Option<u32>,
+}
 
 #[derive(Clone)]
 pub(crate) struct L2Input {
@@ -42,12 +58,13 @@ impl LxHostInner {
             .l2_request_pinyin()
             .ok_or(LxStatus::StaleResult)?;
         let local = self.engine.l2_registration_stamp();
-        let context = if config.continuation_enabled {
-            self.ai.runtime.l2_request_context()
-        } else {
-            None
-        };
-        let mode = if config.continuation_enabled && context.is_some() {
+        // 生产不再有 `continuation_enabled` feature 开关：该 flag 恒为 false，会丢掉已授权的
+        // L2 语义上下文。`l2_request_context()` 只返回经授权、有界的 overlay 上下文，
+        // 不读文档、不落盘。
+        let context = self.ai.runtime.l2_request_context();
+        // 冻结 wire 语义：`Enabled` 仅表示“本次请求携带 context”，不再表示“联想 UI 可用”，
+        // 也不授予任何返回结果；生产 associations 恒为 `[]`。
+        let mode = if context.is_some() {
             AssociationMode::Enabled
         } else {
             AssociationMode::DisabledWithoutContext
@@ -117,7 +134,290 @@ impl LxHostInner {
                 .discard_l2_candidates(&view.result.request.registration_stamp());
         }
         self.l2_input = None;
+        self.l2_claim = None;
+        self.l2_decision_consumed = false;
+        self.promoted_l2 = None;
+        // 投影与待应用 promotion 同寿命：输入/隐私/焦点/排序任何变化都整体丢弃，
+        // stable id 与 display revision 只增不减，旧 payload 不会命中新表。
+        self.clear_l2_projection();
         let _ = self.ai.runtime.cancel_l2();
+    }
+
+    /// Record a provider decision claim **bound to the exact result stamp** it
+    /// arrived with. A claim that is not bound to the current pending request and
+    /// the current registration stamp is refused, so no decision can ever be
+    /// acted on without a stamp.
+    pub(crate) fn record_l2_claim(
+        &mut self,
+        stamp: &ai::l2_contract::L2RequestStamp,
+        claim: ai::DecisionClaim,
+    ) -> Result<(), LxStatus> {
+        if self.l2_decision_consumed {
+            return Err(LxStatus::StaleResult);
+        }
+        let pending_ok = self
+            .l2_input
+            .as_ref()
+            .is_some_and(|pending| pending.input.request() == stamp);
+        if !pending_ok || self.engine.l2_registration_stamp() != stamp.registration_stamp() {
+            return Err(LxStatus::StaleResult);
+        }
+        self.l2_claim = Some(PendingL2Claim {
+            stamp: stamp.clone(),
+            claim,
+        });
+        Ok(())
+    }
+
+    /// Inject a calibrated promotion risk profile (model version, category, raw
+    /// outcome totals) and its error budget. Without this the default budget is
+    /// unreachable, so promotions stay off.
+    /// 测试专用：在已注入 calibration 的前提下，显式构造「三个风险维度都已真实
+    /// 测量且结论无冲突」的证据。
+    ///
+    /// 生产代码**没有任何**路径调用它（`cfg(test)`），所以生产恒为 `Unmeasured`
+    /// = 拒绝；也不存在公开 ABI 能把风险维度放开。
+    #[cfg(test)]
+    pub(crate) fn set_promotion_risk_measured(&mut self) {
+        self.promotion_risk_runner_up = ai::RiskSignal::MeasuredClear;
+        self.promotion_risk_habit = ai::RiskSignal::MeasuredClear;
+        self.promotion_risk_sensitive = ai::RiskSignal::MeasuredClear;
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn set_l2_promotion_calibration(
+        &mut self,
+        profile: ai::PromotionRiskProfile,
+        budget: ai::PromotionBudget,
+        rules: Vec<ai::DisambiguationRule>,
+    ) {
+        self.promotion_calibration = Some(profile);
+        self.promotion_budget = budget;
+        self.promotion_rules = rules;
+    }
+
+    /// 首行条数的**有效值**：UI 显式上报（且仍属于当前 generation）就用它；
+    /// 未上报时保守地退化为 `page_size`，并且这只是“上界猜测”而非真实排版测量。
+    pub(crate) fn effective_first_row_count(&self) -> usize {
+        match self.reported_first_row {
+            Some((generation, count)) if generation == self.generation => count as usize,
+            _ => self.page_size as usize,
+        }
+    }
+
+    /// 当前首行度量是否真的来自 UI 上报（false = 保守退化，未校验）。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn first_row_count_is_reported(&self) -> bool {
+        matches!(self.reported_first_row, Some((g, _)) if g == self.generation)
+    }
+
+    /// 上报 UI 首行候选数（纯展示度量）。
+    ///
+    /// 语义固定：
+    /// * `expected_generation` 不匹配 → `StaleResult`；
+    /// * `0` 或超过当前 L1 可见基线总数 → `InvalidArgument`；
+    /// * 只记录“本 generation 的首行条数”，**不改 generation、不重排候选、不碰
+    ///   组合/上屏状态**；
+    /// * 已安装的 promotion 投影是完整的稳定表、不依赖几何：合法校验（stale / 0 /
+    ///   越界）通过后只更新本度量，**不丢弃**已冻结的投影与 token，避免 Swift 在
+    ///   apply 后的首次 render 回调里把刚安装的首词又清掉（违反一次置换/防闪烁）；
+    /// * 只有未 installed 的 overlay/token/decision 是用旧度量算的过期产物，才安全
+    ///   丢弃（不清掉即将发出的 L2 请求，也不取消 runtime）。
+    pub(crate) fn set_first_row_count(
+        &mut self,
+        expected_generation: u64,
+        first_row_count: u32,
+    ) -> Result<(), LxStatus> {
+        if expected_generation != self.generation {
+            return Err(LxStatus::StaleResult);
+        }
+        // 首行是**展示**度量：已安装投影时它的上界是投影槽位数，不是 L1 基线长度。
+        let total = self.display_total()?;
+        // 只有“当前可见基线里确实没有候选”时才允许上报 0；否则 0 条首行没有意义。
+        if first_row_count as usize > total || (first_row_count == 0 && total > 0) {
+            return Err(LxStatus::InvalidArgument);
+        }
+        // 同一 (generation, count) 的重复上报是幂等的：Swift 每次 render 都可能重报，
+        // 不能让“没变”的度量把刚发布的 overlay 丢掉。
+        if self.reported_first_row == Some((expected_generation, first_row_count)) {
+            return Ok(());
+        }
+        // 已安装投影是完整稳定表，首行度量不参与它的内容/顺序。这里必须在
+        // stale/publication 丢弃之前返回：合法校验已全部完成，度量更新是纯展示状态。
+        if self.l2_projection.is_some() {
+            self.reported_first_row = Some((expected_generation, first_row_count));
+            return Ok(());
+        }
+        let stale_publication = self.l2_overlay.is_some()
+            || self.l2_claim.is_some()
+            || self.promoted_l2.is_some()
+            || self.promotion_pending();
+        if stale_publication {
+            self.discard_l2_publication();
+        }
+        self.reported_first_row = Some((expected_generation, first_row_count));
+        Ok(())
+    }
+
+    /// 丢弃用旧首行度量算出的 overlay/token/decision/promoted，但保留尚未返回的
+    /// L2 请求与 runtime 调度（那是“即将发出的 input”，不能因度量更新被取消）。
+    fn discard_l2_publication(&mut self) {
+        if let Some(view) = self.l2_overlay.take() {
+            let _ = self
+                .engine
+                .discard_l2_candidates(&view.result.request.registration_stamp());
+        }
+        self.l2_claim = None;
+        self.l2_decision_consumed = false;
+        self.promoted_l2 = None;
+        self.clear_l2_projection();
+        self.ai.batch.invalidate();
+    }
+
+    /// Read-only accessor for the promoted view of the current generation.
+    pub(crate) fn promoted_l2(&self, expected_generation: u64) -> Result<PromotedL2View, LxStatus> {
+        if expected_generation != self.generation {
+            return Err(LxStatus::StaleResult);
+        }
+        Ok(self.promoted_l2.clone().unwrap_or_default())
+    }
+
+    /// Resolve the recorded decision against local state. Fail-closed: any refusal
+    /// clears the promoted view; the overlay/dedup path is unaffected.
+    fn resolve_l2_promotion(
+        &mut self,
+        current: &ai::l2_contract::L2RequestStamp,
+        snapshot: &CandidateSnapshot,
+        overlay: &L2Overlay,
+    ) {
+        let Some(pending_claim) = self.l2_claim.clone() else {
+            return;
+        };
+        // Stamp binding: the claim is only meaningful for the exact stamp it
+        // arrived with. Anything else is dropped without a commit.
+        if self.l2_decision_consumed || pending_claim.stamp != *current {
+            self.l2_claim = None;
+            return;
+        }
+        // Promotion 的 `l1_index` 是**完整 L1 基线**里的稳定下标（任意位置，不只是
+        // 首行）。基线取本次发布实际使用的快照；快照为空（测试直接驱动 Engine）
+        // 时回落到 Engine 候选，二者在生产中是同一序列。
+        let mut l1: Vec<String> = snapshot
+            .candidates()
+            .iter()
+            .map(|c| c.text().to_owned())
+            .collect();
+        let mut l1_key_spans: Vec<u16> = snapshot
+            .candidates()
+            .iter()
+            .map(CandidateItem::key_span)
+            .collect();
+        if l1.is_empty() {
+            let candidates = self.engine.candidates(0, usize::MAX);
+            l1 = candidates
+                .iter()
+                .map(|c| self.engine.resolve(&c.text).to_owned())
+                .collect();
+            l1_key_spans = candidates.iter().map(|c| c.key_span).collect();
+        }
+        // The quote must come from the local source text, never from the model.
+        let source_text = self.engine.last_commit().map(|w| w.text.clone());
+        let local_pinyin = self.engine.display_pinyin();
+        // Clues are derived *locally* from the claim's text; the wire never
+        // supplies evidence families. An unsupported/over-reaching action
+        // (e.g. a provider-side `correct`) refuses promotion here.
+        let local = ai::LocalClueContext {
+            source_text: source_text.as_deref(),
+            l1: &l1,
+            rules: &self.promotion_rules,
+        };
+        let Ok(decision) = pending_claim.claim.resolve(&local) else {
+            self.l2_claim = None;
+            return;
+        };
+        let input = ai::PromotionGateInput {
+            decision: &decision,
+            stamp: current,
+            current,
+            source_text: source_text.as_deref(),
+            l1: &l1,
+            // L1 目标必须覆盖**完整剩余 raw span**：只覆盖部分前缀的同文候选不能当
+            // promotion 目标（它会被降级为“无 L1 index”，host 只能走 L2 token 路径）。
+            l1_key_spans: &l1_key_spans,
+            first_row_count: self.effective_first_row_count(),
+            local_pinyin: Some(local_pinyin.as_str()),
+            // 导航后冻结：待处理导航存在即冻结（一次输入只允许一次）。
+            navigation_frozen: self.pending_navigation.is_some(),
+            already_acted: self.l2_decision_consumed,
+            // 超时在 delivery 入口（`accepts_l2_delivery(now_ms)`）已经强制；
+            // 这里没有可信时间戳，故不重复裁决，只对“已过期”保持不可达。
+            elapsed_ms: 0,
+            deadline_ms: u64::MAX,
+            // 这些风险维度**尚未在本管线里真实测量**（没有 runner-up 打分、没有
+            // 用户习惯冲突检测、没有敏感上下文分类器），所以固定为 `false` =
+            // “没有发现冲突”，绝不等于“已完成风险校验”。生产环境 promotion 仍然
+            // 关闭：`promotion_calibration` 默认 `None`，且 `PromotionBudget::default()`
+            // 不可达（`min_samples = u64::MAX`），因此这里不会产生 promote。
+            // 这些风险维度在当前管线里**尚未真实测量**（没有 runner-up 打分、没有
+            // 用户习惯冲突检测、没有敏感上下文分类器）。必须显式传 `Unmeasured`：
+            // 它是“未测量”，不是“无冲突”，gate 会因此拒绝 promote（fail-closed）。
+            // 生产默认的 `promotion_calibration = None` + 不可达 `PromotionBudget`
+            // 仍然让 promotion 整体不可达。
+            runner_up: self.promotion_risk_runner_up,
+            habit: self.promotion_risk_habit,
+            sensitive: self.promotion_risk_sensitive,
+            profile: self.promotion_calibration.as_ref(),
+            budget: self.promotion_budget,
+            rules: &self.promotion_rules,
+        };
+        let resolution = ai::evaluate_promotion(&input);
+        self.l2_decision_consumed = true;
+        self.l2_claim = None;
+        self.finish_l2_promotion(resolution, current, overlay);
+    }
+
+    /// 把 gate 的结论落成「只读 legacy 视图 + 待应用 projection」。
+    ///
+    /// * legacy `promoted_l2` 保持旧语义（只读信息，不授予执行权）；
+    /// * `Promote` 同时登记一个待应用项，真正的展示顺序由
+    ///   [`LxHostInner::apply_l2_promotion`] 安装的投影表决定。
+    fn finish_l2_promotion(
+        &mut self,
+        resolution: ai::L2Resolution,
+        current: &ai::l2_contract::L2RequestStamp,
+        overlay: &L2Overlay,
+    ) {
+        let ai::L2Resolution::Promote(grant) = resolution else {
+            #[cfg(test)]
+            if let ai::L2Resolution::Refused { reason, .. } = &resolution {
+                eprintln!("L2_PROMOTION_REFUSED: {reason:?}");
+            }
+            self.promoted_l2 = None;
+            return;
+        };
+        self.promoted_l2 = Some(match grant.l1_index {
+            Some(index) => PromotedL2View {
+                token_id: None,
+                l1_index: u32::try_from(index).ok(),
+            },
+            None => PromotedL2View {
+                token_id: overlay
+                    .l2_candidates()
+                    .iter()
+                    .position(|c| c.text() == grant.target)
+                    .and_then(|position| {
+                        self.l2_overlay
+                            .as_ref()
+                            .and_then(|view| view.token_ids.get(position).copied())
+                    }),
+                l1_index: None,
+            },
+        });
+        // 超时窗口沿用本次 L2 投递的 deadline（`0` = 无约束）。
+        let expires_at_ms = self.l2_input.as_ref().map_or(0, |p| p.deadline_ms);
+        if !self.stage_promotion(grant, current, expires_at_ms) {
+            self.promoted_l2 = None;
+        }
     }
 
     fn l2_snapshot(&mut self) -> Result<CandidateSnapshot, LxStatus> {
@@ -281,6 +581,13 @@ impl LxHostInner {
     /// Prepare the full bounded batch before making Engine tokens selectable.
     /// Failure clears L2 state while preserving the original publishable L1 batch.
     pub(crate) fn publish_l2_result(&mut self, result: L2Result) -> Result<(), LxStatus> {
+        // The decision is transported on the result wire. It is accepted only when
+        // it is bound to this result's stamp (pending request + registration
+        // stamp); an unbound/mismatched claim simply yields no promotion.
+        self.l2_claim = None;
+        if let Some(claim) = result.decision.clone() {
+            let _ = self.record_l2_claim(&result.request, claim);
+        }
         let outcome = self.prepare_l2_publication(result);
         if outcome.is_err() {
             self.invalidate_l2();
@@ -301,8 +608,10 @@ impl LxHostInner {
             return Err(LxStatus::StaleResult);
         }
         // The compatibility carrier has no trusted proof-bearing fields. The
-        // request identity was checked above; reconstruct candidates and
-        // association anchors through the raw validator and Engine prover.
+        // request identity was checked above; reconstruct candidates through the
+        // raw validator and Engine prover. Associations are detached from the
+        // publication path: the result's association list is ignored so an L2
+        // delivery can never publish an association payload.
         let raw = L2ProviderResponse {
             words: result
                 .replacement_candidates
@@ -313,14 +622,8 @@ impl LxHostInner {
                     evidence: None,
                 })
                 .collect(),
-            associations: result
-                .associations
-                .iter()
-                .map(|a| L2ProviderAssociation {
-                    text: a.text.clone(),
-                    kind: ai::l2_contract::AssociationKind::Association,
-                })
-                .collect(),
+            associations: Vec::new(),
+            decision: None,
         };
         let validated = raw
             .validate_locally(
@@ -335,12 +638,18 @@ impl LxHostInner {
             .candidates()
             .get(self.highlight as usize)
             .map_or(L2OverlayHighlight::None, |c| L2OverlayHighlight::L1(c.id()));
-        let overlay = L2Overlay::install(
+        let overlay = L2Overlay::install_with_first_row(
             &snapshot,
             &validated,
             L2OverlayAnchor::new(current.clone()),
-            self.page_size as usize,
-            0,
+            ai::L2OverlayWindow {
+                page_capacity: self.page_size as usize,
+                // 去重只限当前 L1 首行：`window_limit` 是展示窗宽，不等于 UI 首行。
+                // 优先用 UI 通过 `lx_host_set_first_row_count` 上报的真实首行条数；
+                // 未上报时保守退化为 `page_size`（上界猜测，未校验）。
+                first_row_count: self.effective_first_row_count(),
+                page_index: 0,
+            },
             highlight,
             L2OverlayConfig::new(
                 self.ai
@@ -351,53 +660,170 @@ impl LxHostInner {
             .map_err(|_| LxStatus::InvalidArgument)?,
         )
         .map_err(|_| LxStatus::StaleResult)?;
-        if !overlay.has_l2() && !overlay.has_associations() {
-            return Err(LxStatus::StaleResult);
+        if overlay.l1_prefix().len() != snapshot.candidates().len()
+            || !overlay.displaced_l1().is_empty()
+        {
+            return Err(LxStatus::Internal);
         }
-        let (candidates, _) = overlay.registration_input();
-        let mut publication = validated.as_result().clone();
-        publication.replacement_candidates = candidates;
         let identity = self.ai.last_identity();
-        let mut prepared = None;
-        let mut staged = None;
-        publish_l2(
-            &mut self.engine,
-            &publication,
-            current,
-            |ids| {
+        // 发布 L2 批次与解析 promotion 是**两件独立**的事（A/B 独立）：
+        // provider 没有给出任何 supplement（合法零候选）**不能**让 promote-only 的
+        // claim 被提前丢弃。所以 `has_l2()` 只决定“要不要注册 token/发 overlay effect”，
+        // 绝不短路后面的 gate。
+        if overlay.has_l2() {
+            let (candidates, _) = overlay.registration_input();
+            let mut publication = validated.as_result().clone();
+            publication.replacement_candidates = candidates;
+            let mut prepared = None;
+            let mut staged = None;
+            publish_l2(
+                &mut self.engine,
+                &publication,
+                current,
+                |ids| {
+                    let view = L2OverlayView::from_installed(
+                        &overlay,
+                        publication.clone(),
+                        ids.to_vec(),
+                        pending.frame_generation,
+                    )
+                    .map_err(|_| PublicationError::Install)?;
+                    staged = Some(
+                        self.ai
+                            .batch
+                            .with_l2_overlay(
+                                crate::ai_host::L2ResultBatchEffect { view: view.clone() },
+                                identity,
+                            )
+                            .map_err(|_| PublicationError::Publish)?,
+                    );
+                    prepared = Some(view);
+                    Ok(())
+                },
+                || Ok(()),
+            )
+            .map_err(|_| LxStatus::StaleResult)?;
+            self.l2_overlay = prepared;
+            if let Some(staged) = staged {
+                self.ai.batch = staged;
+            }
+        }
+        // 无论批次是否为空，都真实解析一次 decision（claim 已在 `record_l2_claim`
+        // 里与本 result 的完整 stamp 绑定）。
+        self.resolve_l2_promotion(current, &snapshot, &overlay);
+        // 零 supplement 但有 pending promotion：用**现成的** kind=28 空 overlay effect
+        // 终止本次 L2 投递，让宿主拿到一个正常 payload 后再读 readiness。
+        // 空 overlay = token_ids 为空、l1_prefix 为完整原 L1、append_index = len，
+        // 因此它不新增任何候选、不挪动 L1；host 侧 `l2_overlay` 仍然是 `None`
+        // （没有 token 可被选择，promotion 目标只能是既有 L1 候选）。
+        if !overlay.has_l2() {
+            if self.promotion_pending() {
                 let view = L2OverlayView::from_installed(
                     &overlay,
-                    publication.clone(),
-                    ids.to_vec(),
+                    validated.as_result().clone(),
+                    Vec::new(),
                     pending.frame_generation,
                 )
-                .map_err(|_| PublicationError::Install)?;
-                staged = Some(
-                    self.ai
-                        .batch
-                        .with_l2_overlay(
-                            crate::ai_host::L2ResultBatchEffect { view: view.clone() },
-                            identity,
-                        )
-                        .map_err(|_| PublicationError::Publish)?,
-                );
-                prepared = Some(view);
-                Ok(())
-            },
-            || Ok(()),
-        )
-        .map_err(|_| LxStatus::StaleResult)?;
-        self.l2_overlay = prepared;
-        if let Some(staged) = staged {
-            self.ai.batch = staged;
+                .map_err(|_| LxStatus::StaleResult)?;
+                let staged = self
+                    .ai
+                    .batch
+                    .with_l2_overlay(crate::ai_host::L2ResultBatchEffect { view }, identity)
+                    .map_err(|_| {
+                        // 无法把 pending 告知宿主 = 不可执行：失败闭合，一起丢弃。
+                        self.clear_l2_projection();
+                        LxStatus::StaleResult
+                    })?;
+                self.ai.batch = staged;
+            }
+            // 合法 none / 零候选：不造 token、不发 effect，L1 批次原样保留。
         }
         self.l2_input = None;
         Ok(())
+    }
+
+    /// 选择一枚已发布 L2 token 上屏。
+    ///
+    /// 顺序固定：generation → 与 mixed_v2/已安装排序互斥 → overlay 持有 token →
+    /// Engine 本地重证明并选择（消费 token）。**只有 Engine 成功之后**才于失效
+    /// host 侧 registry/overlay 并发布新帧，禁止先 invalidate 导致 token 失效。
+    pub(crate) fn select_l2_candidate(
+        &mut self,
+        token_id: u64,
+        expected_generation: u64,
+    ) -> Result<*const LxFrame, LxStatus> {
+        if expected_generation != self.generation {
+            return Err(LxStatus::StaleResult);
+        }
+        // 与 mixed_v2 活动/已安装展示排序互斥：那时 L2 token 映射不可解析，失败闭合。
+        if self.has_installed_order() {
+            return Err(LxStatus::StaleResult);
+        }
+        let view = self.l2_overlay.as_ref().ok_or(LxStatus::StaleResult)?;
+        if view.frame_generation != self.generation || !view.token_ids.contains(&token_id) {
+            return Err(LxStatus::StaleResult);
+        }
+        self.commit_published_token(token_id)
+    }
+
+    /// 上屏一枚已注册并 published 的 L2 token（Engine 侧一次性消费，不学习）。
+    ///
+    /// 调用者必须先完成自己的语义校验；本函数只负责「Engine 成功之后」的宿主收尾，
+    /// 因此 Engine 失败时 host 侧 registry/overlay 保持不变（不会先 invalidate 再说）。
+    pub(crate) fn commit_published_token(
+        &mut self,
+        token_id: u64,
+    ) -> Result<*const LxFrame, LxStatus> {
+        let engine_frame = self
+            .engine
+            .select_l2_candidate(token_id)
+            .map_err(|_| LxStatus::StaleResult)?;
+        // Engine 已消费 token；此后才失效 host 侧 registry/overlay 并推进 generation。
+        self.invalidate_candidates();
+        self.generation = self.generation.wrapping_add(1);
+        self.preedit.clone_from(&engine_frame.preedit);
+        self.truncated = engine_frame.truncated;
+        self.window_start = 0;
+        self.highlight = 0;
+        self.view_limit = 0;
+        self.publish_frame(&engine_frame, self.window_limit())
+    }
+
+    /// 展示拼音（remaining keys 标准拼音，无空格）的 owned 借用缓冲。
+    ///
+    /// 只在 `expected_generation` 与当前 generation 相等时返回；同一 generation 复用
+    /// scratch（不重复计算），generation 进位则重算。不改 `LxPreedit` 也不改任何 ABI 尺寸。
+    pub(crate) fn display_pinyin(&mut self, expected_generation: u64) -> Result<&[u8], LxStatus> {
+        if expected_generation != self.generation {
+            return Err(LxStatus::StaleResult);
+        }
+        if self.display_pinyin_generation != Some(self.generation) {
+            self.display_pinyin_scratch = self.engine.display_pinyin().into_bytes();
+            self.display_pinyin_generation = Some(self.generation);
+        }
+        Ok(&self.display_pinyin_scratch)
     }
 }
 
 fn snapshot_digest(snapshot: &CandidateSnapshot) -> [u8; 32] {
     digest(&snapshot.digest().get().to_le_bytes())
+}
+
+#[cfg(test)]
+impl LxHostInner {
+    /// 测试专用：注入 calibration **并且**声明三个风险维度已真实测量且无冲突。
+    ///
+    /// 生产代码没有等价路径（`set_promotion_risk_measured` 是 `cfg(test)`），
+    /// 因此生产的风险维度恒为 `Unmeasured` ⇒ promotion 一律被 gate 拒绝。
+    pub(crate) fn set_l2_promotion_calibration_measured(
+        &mut self,
+        profile: ai::PromotionRiskProfile,
+        budget: ai::PromotionBudget,
+        rules: Vec<ai::DisambiguationRule>,
+    ) {
+        self.set_l2_promotion_calibration(profile, budget, rules);
+        self.set_promotion_risk_measured();
+    }
 }
 
 #[cfg(test)]

@@ -58,6 +58,87 @@ final class CloudGatekeeperTests: XCTestCase {
         XCTAssertFalse(gate.l2Admissible(), "L2 上行仍受 l2Enabled 闸")
     }
 
+    func testLegacyInitNeverEnablesL3EvenWithConsent() {
+        let gate = CloudGatekeeper()
+        XCTAssertFalse(gate.l3Admissible(platformAllowsL3: true), "默认事实不得开启 L3")
+        var f = CloudFacts(aiEnabled: true, secureInputActive: false, mode: .cloud)
+        f.l3AutoConsent = L3AutoConsent(origin: "https://api.deepseek.com", policyRevision: 1,
+                                        fieldScope: CloudGatekeeper.cloudL3Scope, granted: true)
+        gate.update(facts: f, configuration: nil)
+        XCTAssertFalse(gate.l3Admissible(platformAllowsL3: true),
+                       "兼容 init 的 l3AutoSentenceCorrection 默认 false：必须显式开关 + 有效 consent")
+        f.l3AutoSentenceCorrection = true
+        gate.update(facts: f, configuration: nil)
+        XCTAssertTrue(gate.l3Admissible(platformAllowsL3: true), "显式开关 + consent 才放行")
+    }
+
+    /// 生产 L2 语义上下文：`association_mode == .enabled` 只表示「携带 context」，
+    /// 在 `l2AssociationEnabled == false` 的正常生产事实下也必须可上行。
+    func testContextOnlyRequestAdmitsWithoutAssociationCapability() throws {
+        let gate = CloudGatekeeper()
+        var f = facts()
+        f.l2AssociationEnabled = false
+        f.targetConfigured = true
+        f.configRevision = 1
+        f.l2Consent = L2Consent(origin: "https://api.deepseek.com", policyRevision: 1,
+                                fieldScope: CloudGatekeeper.cloudL2Scope, granted: true)
+        let config = try CloudL2Configuration(endpoint: "https://api.deepseek.com/v1",
+                                              model: "deepseek-chat", epoch: 1)
+        gate.update(facts: f, configuration: config)
+
+        let request = Self.contextRequest(["明天开会"])
+        XCTAssertEqual(request.payload.association_mode, .enabled)
+        XCTAssertNotNil(request.payload.context, "context-present 请求必须携带已授权上下文")
+        XCTAssertTrue(gate.l2Admissible(providerOverride: .cloud, requireAssociation: false),
+                      "生产不再要求 association capability")
+        XCTAssertFalse(gate.l2Admissible(providerOverride: .cloud, requireAssociation: true),
+                       "旧 capability 语义仍可查询，但生产不要求")
+        XCTAssertTrue(CloudGatekeeper.sensitiveKinds(in: request).isEmpty,
+                      "正常聊天上下文不触发敏感拦截")
+    }
+
+    /// 敏感上下文不得进入 L2 传输：guard 在创建 Task 之前就拒绝。
+    func testSensitiveContextIsRejectedBeforeTransport() throws {
+        let gate = CloudGatekeeper()
+        var f = facts()
+        f.targetConfigured = true
+        f.configRevision = 1
+        f.l2Consent = L2Consent(origin: "https://api.deepseek.com", policyRevision: 1,
+                                fieldScope: CloudGatekeeper.cloudL2Scope, granted: true)
+        let config = try CloudL2Configuration(endpoint: "https://api.deepseek.com/v1",
+                                              model: "deepseek-chat", epoch: 1)
+        gate.update(facts: f, configuration: config)
+
+        for text in ["Bearer sk-abc123", "密码 hunter2", "4111 1111 1111 1111"] {
+            let request = Self.contextRequest([text])
+            XCTAssertFalse(CloudGatekeeper.sensitiveKinds(in: request).isEmpty,
+                           "敏感上下文必须被 L2 发送前筛选命中: \(text)")
+        }
+        XCTAssertTrue(CloudGatekeeper.sensitiveKinds(in: Self.contextRequest(["明天开会"])).isEmpty)
+    }
+
+    /// 与 Rust `L2RequestStamp` 同形的 context-present 请求。
+    private static func contextRequest(_ segments: [String]) -> AIL2Request {
+        let digest = [UInt8](repeating: 1, count: 32)
+        let stamp = AIL2RequestStamp(
+            schema_version: 1, request_id: 9, session_id: 1, activation_id: 4,
+            generation: 2, config_revision: 1, privacy_revision: 1,
+            composition_revision: 1, raw_key_digest: digest, normalized_key_digest: digest,
+            remaining_key_span: .init(start: 0, end: 2), selected_prefix_digest: digest,
+            l1_revision: 1, l1_candidate_digest: digest, engine_instance: 1,
+            dictionary_epoch: 1, scheme: "quanpin",
+            association_mode: .enabled, context_revision: 1, context_digest: digest)
+        let context = AIL2ContextRecord(segments: segments.enumerated().map {
+            AIL2ContextSegment(segment_id: UInt64($0.offset + 1), text: $0.element)
+        })
+        let payload = AIL2ProviderRequest(
+            schema_version: 1, scheme: "quanpin", normalized_pinyin: "ni",
+            selected_prefix: "", remaining_key_digest: digest,
+            association_mode: .enabled, context: context, l1_preview: [])
+        return AIL2Request(request_id: 9, generation: 2, deadline_ms: 1000,
+                           privacy: .cloud, stamp: stamp, payload: payload)
+    }
+
     func testInvalidateDoesNotInventOrEraseConsent() {
         let gate = CloudGatekeeper()
         gate.update(facts: facts(), configuration: nil)

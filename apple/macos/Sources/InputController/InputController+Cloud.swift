@@ -141,23 +141,24 @@ extension InputController {
         }
         let configuration = try? CloudL2Configuration(endpoint: normalizedEndpoint, model: cloud.model,
                                                           epoch: max(l2ConfigRevision, 1))
+        // 设置事实（同一 `l2SettingsStoreInternal` 源）：L3 产品开关 + 独立 consent 原文。
+        // 有效自动纠错 = 用户开关 && L3AutoConsentPolicy.authorizes(consent)，由 HostSupport 统一判定；
+        // consent 整份传给 gate，不能只传布尔推断或硬编码 true。
+        let l3Settings = l2SettingsStoreInternal.load()
         var policy = CloudPolicy(
             targetConfigured: currentClientToken != 0, secureInputActive: lastSecureForTrackB,
             aiEnabled: config.aiEnabled, mode: config.mode, consentRevision: consent?.policyRevision ?? 0,
             origin: consent?.origin ?? "", fieldScope: consent?.fieldScope ?? "",
-            consentGranted: CloudL2ConsentPolicy.authorizes(consent), configuration: configuration)
+            consentGranted: CloudL2ConsentPolicy.authorizes(consent), configuration: configuration,
+            l3AutoSentenceCorrection: l3Settings.l3AutoCorrectionEffective,
+            l3AutoConsent: l3Settings.l3AutoConsent,
+            // 缺隐私判定时必须 fail-closed：没有可信的主机判定就不能声称允许 AI。
+            privacyAllowsAI: lastPrivacyDecision?.aiAllowed ?? false)
 
-        // 简化逻辑：用户配置了 API key → 使用云端，否则使用本地
-        do {
-            let storedConfig = try configStore.load()
-            if storedConfig.cloudApiKey != nil {
-                policy.provider = .cloud
-            } else {
-                policy.provider = .local
-            }
-        } catch {
-            policy.provider = .local
-        }
+        // Provider 策略以用户 L2 设置为唯一事实源（`L2ConfigV2.mode` 由
+        // `L2Settings.provider` 派生）。曾经按 config.json 是否有 apiKey 推断，既与用户的
+        // 显式 local/cloud 选择无关，也会被未隔离的宿主 config 污染测试。
+        policy.provider = config.mode == .cloud ? .cloud : .local
 
         return policy
     }
@@ -177,10 +178,21 @@ extension InputController {
     // MARK: - 输入方案 / 简拼（Task 8）
 
     /// 输入方案协议名 → FFI 数字编码；未知方案返回 `nil`，不静默回落全拼。
+    ///
+    /// 数值是冻结的 ABI 表（与 Rust `scheme_from` 一致）：
+    /// 0 全拼 / 1 小鹤 / 2 自然码 / 3 微软 / 4 搜狗 / 5 智能 ABC / 6 加加 / 7 紫光。
+    /// 这里直接写字面量而不依赖 `HostConfig` 常量：常量由 bridge writer 统一维护，
+    /// 编码本身是跨语言契约，不能因 Swift 侧常量缺失而无法映射。
     public static func schemeCode(for scheme: String) -> UInt32? {
         switch scheme {
-        case "quanpin": return HostConfig.schemeQuanpin
-        case "xiaohe": return HostConfig.schemeXiaohe
+        case "quanpin": return 0
+        case "xiaohe": return 1
+        case "ziranma": return 2
+        case "microsoft": return 3
+        case "sogou": return 4
+        case "abc": return 5
+        case "jiajia": return 6
+        case "ziguang": return 7
         default: return nil
         }
     }

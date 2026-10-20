@@ -233,7 +233,16 @@ final class CandidateNavigationTests: XCTestCase {
         for modifier: KeyModifiers in [.shift, .command, .control, .option, .function] {
             XCTAssertEqual(normalize(24, modifier, "="), .passthrough)
         }
-        XCTAssertEqual(normalize(126, [.function, .numericPad]), .moveSelection(delta: -1, nowMs: 9))
+        // keyboard v2（覆盖旧 spec）：有候选时 ↑/↓ 是面板「收起/展开」
+        // （`.candidateCollapse` / `.candidateExpand`），不再映射为高亮移动；
+        // ←/→ 承接原 ↑/↓ 的「上/下一个候选」语义（`.moveSelection(∓1)`）。
+        // 真实 AppKit 给方向键附带 `.function` / `.numericPad`，这两个不是用户
+        // 意图修饰，必须放行；其余真实修饰（Cmd/Ctrl/Opt/Shift）仍整体交还应用。
+        XCTAssertEqual(normalize(126, [.function, .numericPad]), .candidateCollapse)
+        XCTAssertEqual(normalize(125, [.function, .numericPad]), .candidateExpand)
+        XCTAssertEqual(normalize(123, [.function, .numericPad]), .moveSelection(delta: -1, nowMs: 9))
+        XCTAssertEqual(normalize(124, [.function, .numericPad]), .moveSelection(delta: 1, nowMs: 9))
+        XCTAssertEqual(normalize(126, [.function, .numericPad, .command]), .passthrough)
         XCTAssertEqual(normalize(121, [.function, .numericPad]), .movePage(delta: 1, nowMs: 9))
         XCTAssertEqual(normalize(48), .moveSelection(delta: 1, nowMs: 9))
         XCTAssertFalse(normalize(24, [], "=").isFFIEncodable)

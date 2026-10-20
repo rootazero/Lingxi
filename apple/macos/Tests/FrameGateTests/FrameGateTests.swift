@@ -47,52 +47,50 @@ final class FrameGateTests: XCTestCase {
         XCTAssertEqual(committed.commit, h.texts(request).first)
     }
 
-    func testAcceptAfterAPartialCommitPublishesTheActualCommitPlusSuffixExactlyOnce() throws {
+    /// 部分选词 → L1 排序请求 → 失败 → **退役续写不得出现** → Space 仍按 L1 提交剩余候选。
+    /// 夹具刻意保留 `continuation: true`（旧兼容开关）：它不再能复活续写派发/展示/接受。
+    func testRetiredContinuationAfterAPartialCommitKeepsL1FrameAndSpaceCommit() throws {
         let h = try TrackBHarness(test: self, continuation: true)
         for byte in "nihao".utf8 { _ = h.host.process(.char(byte, nowMs: 1)) }
         let all = try XCTUnwrap(h.host.process(.moveSelection(delta: 0, nowMs: 2)))
         let ni = try XCTUnwrap(all.candidates.firstIndex { $0.text == "你" }, "夹具前提：nihao 含「你」")
         let partial = try XCTUnwrap(h.host.process(.select(index: UInt32(all.windowStart) + UInt32(ni), nowMs: 3)))
+        XCTAssertNil(partial.commit, "部分选词本身不上屏")
+        XCTAssertEqual(partial.preedit.filter { $0.kind == .committed }.map(\.text).joined(), "你",
+                       "已选片段必须写入 committed 段")
+        XCTAssertFalse(partial.markedText.contains("你"), "已上屏片段不得进入 marked text")
         XCTAssertFalse(partial.candidates.isEmpty, "夹具前提：部分选词后仍在组成")
         h.coordinator.compositionChanged(.key(.otherMutation), frameGeneration: partial.generation)
         let request = try h.wakeRank()
         let top = try XCTUnwrap(h.texts(request).first)
         h.fail(request)
-        try h.continueWith("原创后缀")
-        let (record, stamp) = try XCTUnwrap(h.coordinator.ready)
-        XCTAssertEqual(record.anchor.expected_commit, "你" + top, "Provider 前缀是完整 expected_commit")
-        let accepted = try h.coordinator.acceptContinuation(record, stamp: stamp)
-        XCTAssertEqual(accepted.publication.anchor.expected_commit, "你" + top, "publisher 只用核对过的实际 commit")
-        XCTAssertEqual(accepted.publication.suffix, "原创后缀")
-        XCTAssertTrue(accepted.frame.preedit.isEmpty)
-        XCTAssertNil(accepted.frame.commit, "接受后的 Frame 只清 UI，不再携带 commit")
-        XCTAssertNil(h.coordinator.ready, "nonce 一次性")
-        let generation = accepted.frame.generation
-        XCTAssertThrowsError(try h.coordinator.acceptContinuation(record, stamp: stamp), "重复接受必须拒绝")
-        let after = try XCTUnwrap(h.host.process(.moveSelection(delta: 0, nowMs: 9)))
-        XCTAssertEqual(after.generation, generation, "重复接受不得再次选择")
+        h.assertNoContinuationDispatched()
+        let committed = try h.press { .space(nowMs: $0) }
+        XCTAssertEqual(committed.commit, "你" + top, "Space 只提交 L1 候选，不接受续写")
+        h.coordinator.committed(frameGeneration: committed.generation, outcome: .unknown)
+        h.assertNoContinuationDispatched()
     }
 
-    func testSpaceWithAVisibleContinuationCommitsTheCandidateAndNeverTheSuffix() throws {
+    func testSpaceWithRetiredContinuationCommitsTheCandidateAndNeverTheSuffix() throws {
         let h = try TrackBHarness(test: self, continuation: true)
         try h.type("ni")
         let request = try h.wakeRank()
         let top = try XCTUnwrap(h.texts(request).first)
         h.fail(request)
-        try h.continueWith("原创后缀")
+        h.assertNoContinuationDispatched()
         let committed = try h.press { .space(nowMs: $0) }
         XCTAssertEqual(committed.commit, top, "Space 只提交候选，永不接受续写")
         h.coordinator.committed(frameGeneration: committed.generation, outcome: .unknown)
-        XCTAssertNil(h.coordinator.ready, "上屏后续写失效")
+        h.assertNoContinuationDispatched()
     }
 
-    func testNumberWithAVisibleContinuationSelectsTheCandidateNotTheSuffix() throws {
+    func testNumberWithRetiredContinuationSelectsTheCandidateNotTheSuffix() throws {
         let h = try TrackBHarness(test: self, continuation: true)
         try h.type("ni")
         let request = try h.wakeRank()
         let second = h.texts(request)[1]
         h.fail(request)
-        try h.continueWith("原创后缀")
+        h.assertNoContinuationDispatched()
         let committed = try h.press { .select(index: 1, nowMs: $0) }
         XCTAssertEqual(committed.commit, second)
     }

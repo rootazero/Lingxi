@@ -176,48 +176,256 @@ final class CandidateLayoutPreferencesTests: XCTestCase {
         XCTAssertEqual(view.measuredSize(), hiddenSize)
     }
 
+    /// L2 补充候选追加在首行 L1 右侧，并让面板宽度按补充槽扩展：L1 cell / 编号 /
+    /// hit rect 完全不变，补充项自身不可编号，命中只落在独立 `.supplement` 域。
     @MainActor
-    func testAssociationAreaAddsIndependentHeightWithoutChangingCellGeometry() throws {
+    func testL2SupplementsAppendAfterFirstRowAndExpandPanelWidth() throws {
+        let view = CandidateListView()
+        view.preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 280)
+        view.snapshot = FrameSnapshot(generation: 1, sessionId: 1,
+            preedit: [],
+            candidates: [
+                .init(text: "你", keySpan: 2, kind: .word, source: .owned),
+                .init(text: "拟", keySpan: 2, kind: .word, source: .owned),
+            ],
+            commit: nil, hasMore: false, truncated: false, persistHint: 0, error: nil)
+
+        let baseSize = view.measuredSize()
+        let baseLayout = try XCTUnwrap(view.currentLayout())
+        XCTAssertEqual(baseLayout.supplementCells, [])
+        XCTAssertEqual(baseLayout.size.width, 280, accuracy: 0.001)
+
+        let texts = ["继续", "完成整句"]
+        view.supplements = texts.enumerated().map {
+            L2SupplementCandidate(text: $1, tokenID: UInt64($0 + 7))
+        }
+
+        let size = view.measuredSize()
+        let layout = try XCTUnwrap(view.currentLayout())
+        // L1 几何与编号完全不变（不位移、不缩窄、不重编号）。
+        XCTAssertEqual(layout.cells, baseLayout.cells)
+        XCTAssertEqual(layout.numberedRows, baseLayout.numberedRows)
+        XCTAssertEqual(layout.numberLabel(forAbsolute: 0), "1")
+        XCTAssertEqual(layout.numberLabel(forAbsolute: 1), "2")
+        // 面板宽度 = max(L1 宽度, 末个补充槽右缘 + 右侧内边距 + chevron)：
+        // 本 fixture 的剩余宽度足够时补充区不被切，宽度保持 horizontalWidth；
+        // 满行场景的扩展由 `testL2SupplementsRemainVisibleWhenFirstRowIsFullyPackedByL1` 覆盖。
+        XCTAssertGreaterThanOrEqual(layout.size.width, baseLayout.size.width)
+        XCTAssertEqual(size.width, layout.size.width, accuracy: 0.001)
+        XCTAssertEqual(size.height, baseSize.height, accuracy: 0.001)
+        // 补充项紧跟首行 L1 右缘、同高同行，且全部止于 chevron 左侧。
+        XCTAssertEqual(layout.supplementCells.map(\.text), texts)
+        let lastL1Right = try XCTUnwrap(baseLayout.cells.map(\.frame.maxX).max())
+        let controlFrame = try XCTUnwrap(layout.controlFrame)
+        XCTAssertEqual(controlFrame.maxX, layout.size.width, accuracy: 0.001)
+        var previousMaxX = lastL1Right
+        for (offset, supplement) in layout.supplementCells.enumerated() {
+            XCTAssertEqual(supplement.frame.minY, baseLayout.cells[0].frame.minY, accuracy: 0.001)
+            XCTAssertEqual(supplement.frame.height, baseLayout.cells[0].frame.height, accuracy: 0.001)
+            XCTAssertEqual(supplement.frame.minX, previousMaxX + CandidateListView.horizontalSpacing,
+                           accuracy: 0.001)
+            // 短文本未被截断：拿到完整理想宽度。
+            XCTAssertEqual(supplement.frame.width, view.supplementWidth(texts[offset]), accuracy: 0.001)
+            XCTAssertLessThanOrEqual(supplement.frame.maxX, controlFrame.minX + 0.001)
+            XCTAssertEqual(supplement.index, offset)
+            previousMaxX = supplement.frame.maxX
+        }
+        // 面板宽度正好由末个补充槽 + 右侧内边距 + chevron 决定（不窄于 L1 宽度）。
+        let insets = view.theme.contentInsets
+        XCTAssertEqual(layout.size.width,
+                       max(baseLayout.size.width,
+                           previousMaxX + insets.right + CandidateListView.controlWidth),
+                       accuracy: 0.001)
+        // 补充项不进入 L1 命中域：命中必须是独立的 `.supplement(slot)`。
+        for supplement in layout.supplementCells {
+            let hit = layout.hit(at: CGPoint(x: supplement.frame.midX, y: supplement.frame.midY))
+            XCTAssertEqual(hit, .supplement(supplement.index))
+        }
+
+        // L2 clear：尺寸与几何回到原样。
+        view.supplements = []
+        XCTAssertEqual(view.measuredSize(), baseSize)
+        XCTAssertEqual(try XCTUnwrap(view.currentLayout()), baseLayout)
+    }
+
+    /// 首行 L1 已占满内容宽度时补充候选**仍然可见**（P1：旧实现因此丢弃全部补充项）。
+    ///
+    /// fixture 让首行 L1 就是「贴满内容右缘」的那一格：单个超长候选被 clip 到
+    /// `contentWidth`，于是首行右缘 = 内容右缘，剩余宽度为 0（≤ 0）。
+    @MainActor
+    func testL2SupplementsRemainVisibleWhenFirstRowIsFullyPackedByL1() throws {
+        let view = CandidateListView()
+        view.preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 280)
+        view.snapshot = FrameSnapshot(generation: 1, sessionId: 1, preedit: [],
+            candidates: [CandidateItem(text: "继续完成整个句子的剩余部分以免宽度不足",
+                                       keySpan: 18, kind: .word, source: .owned)],
+            windowStart: 0,
+            commit: nil, hasMore: false, truncated: false, persistHint: 0, error: nil)
+        let baseSize = view.measuredSize()
+        let baseLayout = try XCTUnwrap(view.currentLayout())
+        let firstRowRight = try XCTUnwrap(baseLayout.cells.filter { $0.row == 0 }.map(\.frame.maxX).max())
+        let l1Limit = baseLayout.size.width - view.theme.contentInsets.right - CandidateListView.controlWidth
+        // 前置条件：本 fixture 的首行 L1 确实占满内容宽度（旧实现因此整项丢弃）。
+        XCTAssertGreaterThanOrEqual(firstRowRight, l1Limit - 0.001)
+
+        view.supplements = [L2SupplementCandidate(text: "继续完成整个句子", tokenID: 7)]
+        let layout = try XCTUnwrap(view.currentLayout())
+        // L1 完全不变，补充项在满行后仍然可见。
+        XCTAssertEqual(layout.cells, baseLayout.cells)
+        XCTAssertEqual(layout.numberedRows, baseLayout.numberedRows)
+        XCTAssertEqual(layout.supplementCells.count, 1)
+        XCTAssertGreaterThan(layout.size.width, baseLayout.size.width)
+        XCTAssertEqual(view.measuredSize().width, layout.size.width, accuracy: 0.001)
+        XCTAssertEqual(view.measuredSize().height, baseSize.height, accuracy: 0.001)
+        let supplement = try XCTUnwrap(layout.supplementCells.first)
+        let controlFrame = try XCTUnwrap(layout.controlFrame)
+        XCTAssertEqual(controlFrame.maxX, layout.size.width, accuracy: 0.001)
+        XCTAssertGreaterThanOrEqual(supplement.frame.minX, firstRowRight)
+        XCTAssertGreaterThan(supplement.frame.width, 0)
+        XCTAssertEqual(supplement.frame.minY, baseLayout.cells[0].frame.minY, accuracy: 0.001)
+        XCTAssertLessThanOrEqual(supplement.frame.maxX, controlFrame.minX + 0.001)
+        // 长补充文本在槽内尾部截断，不超过单槽上限。
+        XCTAssertLessThanOrEqual(supplement.frame.width,
+                                 CandidateListView.maximumSupplementSlotWidth + 0.001)
+        XCTAssertEqual(layout.hit(at: CGPoint(x: supplement.frame.midX, y: supplement.frame.midY)),
+                       .supplement(0))
+    }
+
+    /// 补充区总增量受 `maximumSupplementGrowth` 约束：多个 / 超长补充项不会无限撑宽面板。
+    @MainActor
+    func testL2SupplementGrowthIsBounded() throws {
+        let view = CandidateListView()
+        view.preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 280)
+        view.snapshot = FrameSnapshot(generation: 1, sessionId: 1, preedit: [],
+            candidates: [
+                .init(text: "你", keySpan: 2, kind: .word, source: .owned),
+                .init(text: "拟", keySpan: 2, kind: .word, source: .owned),
+            ],
+            commit: nil, hasMore: false, truncated: false, persistHint: 0, error: nil)
+        let baseLayout = try XCTUnwrap(view.currentLayout())
+        view.supplements = (0..<5).map {
+            L2SupplementCandidate(text: "继续完成整个句子的剩余部分第\($0)项", tokenID: UInt64($0))
+        }
+        let layout = try XCTUnwrap(view.currentLayout())
+        XCTAssertEqual(layout.cells, baseLayout.cells)
+        XCTAssertFalse(layout.supplementCells.isEmpty)
+        XCTAssertLessThanOrEqual(layout.size.width,
+                                 baseLayout.size.width + CandidateListView.maximumSupplementGrowth + 0.001)
+        let controlFrame = try XCTUnwrap(layout.controlFrame)
+        for supplement in layout.supplementCells {
+            XCTAssertLessThanOrEqual(supplement.frame.maxX, controlFrame.minX + 0.001)
+            XCTAssertLessThanOrEqual(supplement.frame.maxX, layout.size.width + 0.001)
+        }
+    }
+
+    /// 屏幕可用宽度比补充区更小时安全裁剪 / 不显示：面板 frame 与 chevron 都不越界。
+    @MainActor
+    func testL2SupplementsAreClippedToMaximumPanelWidth() throws {
+        let view = CandidateListView()
+        view.preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 280)
+        view.snapshot = FrameSnapshot(generation: 1, sessionId: 1, preedit: [],
+            candidates: [CandidateItem(text: "继续完成整个句子的剩余部分以免宽度不足",
+                                       keySpan: 18, kind: .word, source: .owned)],
+            windowStart: 0,
+            commit: nil, hasMore: false, truncated: false, persistHint: 0, error: nil)
+        let baseLayout = try XCTUnwrap(view.currentLayout())
+        view.maximumPanelWidth = 320
+        view.supplements = [L2SupplementCandidate(text: "继续完成整个句子的剩余部分", tokenID: 7)]
+        let layout = try XCTUnwrap(view.currentLayout())
+        XCTAssertEqual(layout.cells, baseLayout.cells)
+        XCTAssertLessThanOrEqual(layout.size.width, 320 + 0.001)
+        XCTAssertEqual(view.measuredSize().width, layout.size.width, accuracy: 0.001)
+        let controlFrame = try XCTUnwrap(layout.controlFrame)
+        XCTAssertEqual(controlFrame.maxX, layout.size.width, accuracy: 0.001)
+        if let supplement = layout.supplementCells.first {
+            XCTAssertGreaterThanOrEqual(supplement.frame.width, view.supplementMinimumWidth() - 0.001)
+            XCTAssertLessThanOrEqual(supplement.frame.maxX, controlFrame.minX + 0.001)
+        }
+        // 极端窄屏（连最小槽都放不下）：整项不画，面板宽度不越界。
+        view.maximumPanelWidth = 280
+        let narrow = try XCTUnwrap(view.currentLayout())
+        XCTAssertEqual(narrow.cells, baseLayout.cells)
+        XCTAssertEqual(narrow.size.width, 280, accuracy: 0.001)
+        XCTAssertEqual(narrow.supplementCells, [])
+    }
+
+    /// 展开网格仍保留合法 L2 候选：补充项另起一行画在网格下方，L1 cell 几何不变。
+    @MainActor
+    func testExpandedGridAppendsSupplementRowWithoutMovingL1() throws {
         let view = CandidateListView()
         view.preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 398)
         view.snapshot = FrameSnapshot(generation: 1, sessionId: 1,
             preedit: [],
+            candidates: [
+                .init(text: "你", keySpan: 2, kind: .word, source: .owned),
+                .init(text: "拟", keySpan: 2, kind: .word, source: .owned),
+            ],
+            commit: nil, hasMore: false, truncated: false, persistHint: 0, error: nil)
+        view.supplements = [L2SupplementCandidate(text: "继续", tokenID: 7)]
+        let collapsed = try XCTUnwrap(view.currentLayout())
+        XCTAssertEqual(collapsed.supplementCells.map(\.text), ["继续"])
+        view.expanded = true
+        let expanded = try XCTUnwrap(view.currentLayout())
+        // L1 网格几何不被补充行改变。
+        let plain = CandidateListView()
+        plain.preferences = view.preferences
+        plain.snapshot = view.snapshot
+        plain.expanded = true
+        let plainLayout = try XCTUnwrap(plain.currentLayout())
+        XCTAssertEqual(expanded.cells, plainLayout.cells)
+        let supplement = try XCTUnwrap(expanded.supplementCells.first)
+        XCTAssertEqual(supplement.text, "继续")
+        XCTAssertEqual(supplement.frame.minY, expanded.size.height - supplement.frame.height
+            - view.theme.contentInsets.bottom, accuracy: 0.01)
+        XCTAssertGreaterThan(expanded.size.height, collapsed.size.height)
+        XCTAssertEqual(expanded.hit(at: CGPoint(x: supplement.frame.midX, y: supplement.frame.midY)),
+                       .supplement(0))
+    }
+
+    /// 竖排同样保留可绘/可点的补充行，且不移动任何 L1 cell。
+    @MainActor
+    func testVerticalAppendsSupplementRowWithoutMovingL1() throws {
+        let view = CandidateListView()
+        view.preferences = CandidateLayoutPreferences(orientation: .vertical, horizontalWidth: 398)
+        view.snapshot = FrameSnapshot(generation: 1, sessionId: 1, preedit: [],
+            candidates: [
+                .init(text: "你", keySpan: 2, kind: .word, source: .owned),
+                .init(text: "拟", keySpan: 2, kind: .word, source: .owned),
+            ],
+            commit: nil, hasMore: false, truncated: false, persistHint: 0, error: nil)
+        let base = try XCTUnwrap(view.currentLayout())
+        view.supplements = [L2SupplementCandidate(text: "继续", tokenID: 7)]
+        let layout = try XCTUnwrap(view.currentLayout())
+        XCTAssertEqual(layout.cells, base.cells)
+        XCTAssertEqual(layout.numberedRows, base.numberedRows)
+        let supplement = try XCTUnwrap(layout.supplementCells.first)
+        XCTAssertEqual(supplement.text, "继续")
+        XCTAssertGreaterThanOrEqual(supplement.frame.minY, base.size.height)
+        XCTAssertGreaterThan(layout.size.height, base.size.height)
+        XCTAssertEqual(layout.hit(at: CGPoint(x: supplement.frame.midX, y: supplement.frame.midY)),
+                       .supplement(0))
+    }
+
+    /// 高亮只作用于补充槽：L1 的 highlight / cells 不变。
+    @MainActor
+    func testL2HighlightDoesNotTouchL1HighlightOrCells() throws {
+        let view = CandidateListView()
+        view.preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 398)
+        view.snapshot = FrameSnapshot(generation: 1, sessionId: 1, preedit: [],
             candidates: [.init(text: "你", keySpan: 2, kind: .word, source: .owned)],
             commit: nil, hasMore: false, truncated: false, persistHint: 0, error: nil)
-
-        let withoutAssociation = view.measuredSize()
-        let withoutLayout = try XCTUnwrap(view.currentLayout())
-        let display = AssociationDisplay(
-            text: "继续",
-            token: AssociationAcceptToken(requestId: 1, frameId: 1, associationId: 1),
-            frameGeneration: 1,
-            anchorDigest: Array(repeating: 7, count: 32)
-        )
-        view.association = display
-
-        let withAssociation = view.measuredSize()
-        let withLayout = try XCTUnwrap(view.currentLayout())
-        XCTAssertEqual(withAssociation.height - withoutAssociation.height,
-                       CandidateListView.associationHeight, accuracy: 0.001)
-        XCTAssertEqual(withLayout.cells[0].frame.minY - withoutLayout.cells[0].frame.minY,
-                       CandidateListView.associationHeight, accuracy: 0.001)
-        XCTAssertEqual(withLayout.cells[0].frame.width, withoutLayout.cells[0].frame.width, accuracy: 0.001)
-
-        view.association = nil
-        XCTAssertEqual(view.measuredSize(), withoutAssociation)
+        view.supplements = [L2SupplementCandidate(text: "继续", tokenID: 7)]
+        let base = try XCTUnwrap(view.currentLayout())
+        view.l2Highlight = 0
+        let layout = try XCTUnwrap(view.currentLayout())
+        XCTAssertEqual(layout.highlight, base.highlight)
+        XCTAssertEqual(layout.cells, base.cells)
+        XCTAssertEqual(layout.supplementHighlight, 0)
+        // 越界高亮不产生不可见槽。
+        view.supplements = []
+        XCTAssertNil(view.l2Highlight)
     }
 
-    func testAssociationDisplayRequiresFullAnchorDigest() {
-        XCTAssertEqual(
-            AssociationDisplay(
-                text: "继续",
-                token: AssociationAcceptToken(requestId: 1, frameId: 1, associationId: 1),
-                frameGeneration: 1,
-                anchorDigest: Array(repeating: 7, count: 32)
-            ).anchorDigest.count,
-            32
-        )
-    }
     func testDirectInitializerKeepsLegalValues() {
         let preferences = CandidateLayoutPreferences(orientation: .vertical, horizontalWidth: 500)
         XCTAssertEqual(preferences.orientation, .vertical)

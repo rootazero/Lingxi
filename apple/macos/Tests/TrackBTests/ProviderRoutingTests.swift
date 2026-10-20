@@ -190,9 +190,13 @@ final class CloudL2RoutingTests: XCTestCase {
         coordinator.activate(session: 1, activation: 4, client: 3, config: .disabled, secure: false)
         let model = L2ModelIdentity(providerRevision: "provider", modelRevision: "model", promptRevision: "prompt")
         let cloud = L2ConfigV2(configRevision: 5, capabilityRevision: 9, aiEnabled: true, mode: .cloud,
-            continuationEnabled: false, tailSlots: 1, cloudPolicy: .mockOnly, consentRevision: 0,
-            cloudReady: false, localModelIdentity: model)
+            continuationEnabled: false, tailSlots: 1, cloudPolicy: .cloud, consentRevision: 0,
+            cloudReady: true, localModelIdentity: model)
         coordinator.updateL2Config(cloud, now_ms: 101)
+        // 当前 facts 必须真正允许 Cloud：撤权/未就绪时 legacy V2Rank 不再准入（见 CloudL2IntegrationTests）。
+        coordinator.updateCloudPolicy(CloudPolicy(targetConfigured: true, secureInputActive: false, aiEnabled: true,
+            mode: .cloud, consentRevision: 1, origin: "https://api.deepseek.com", fieldScope: "test",
+            consentGranted: true, configuration: nil))
         let request = v2RankRequest(epoch: 7, request: 1, mode: .cloud)
         let payload = AIRankProviderRequest(snapshot: request.snapshot, context: request.context)
         let batch = OwnedAIBatch(identity: request.stamp.identity, effects: [

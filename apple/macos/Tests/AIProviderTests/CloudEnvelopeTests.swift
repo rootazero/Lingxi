@@ -94,13 +94,13 @@ final class CloudL2EnvelopeTests: XCTestCase {
         return f
     }
 
-    private func stack(_ f: CloudFacts) throws -> (CloudLanguageModelProvider, CloudGatekeeper) {
+    private func stack(_ f: CloudFacts, apiKey: String = "test-only") throws -> (CloudLanguageModelProvider, CloudGatekeeper) {
         let gate = CloudGatekeeper()
         gate.update(facts: f, configuration: try .init(endpoint: "https://api.deepseek.com/v1", model: "test", epoch: 7))
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [CloudURLProtocol.self]
         let provider = CloudLanguageModelProvider(loadSettings: {
-            .init(endpoint: "https://api.deepseek.com/v1", model: "test", apiKey: "test-only")
+            .init(endpoint: "https://api.deepseek.com/v1", model: "test", apiKey: apiKey)
         }, gate: gate, transport: .init(configuration: config), clock: { 0 })
         return (provider, gate)
     }
@@ -126,7 +126,7 @@ final class CloudL2EnvelopeTests: XCTestCase {
     }
 
     func testMissingConsentSensitiveTargetOriginScopeAndRevisionNeverRequest() async throws {
-        for variant in 0..<9 {
+        for variant in 0..<11 {
             CloudURLProtocol.reset()
             var f = facts()
             switch variant {
@@ -138,13 +138,56 @@ final class CloudL2EnvelopeTests: XCTestCase {
             case 5: f.l2Consent?.granted = false
             case 6: f.configRevision = 8
             case 7: f.l2Consent?.policyRevision = 10
-            default: f.provider = .cloud
+            case 8: f.aiMasterEnabled = false
+            case 9: f.l2Enabled = false
+            // 统一 ProviderPolicy 只有 local/cloud；mock-only（非云端）策略即 .local，
+            // 必须 fail-closed。此前的 `.cloud` 与基线相同，无法构成拒绝用例。
+            default: f.provider = .local
             }
             let (provider, _) = try stack(f)
             do { _ = try await provider.run(request()); XCTFail("must deny variant \(variant)") }
             catch { }
             XCTAssertEqual(CloudURLProtocol.counts.0, 0, "variant \(variant)")
         }
+    }
+
+    /// 空 API key：门禁仍通过（配置完整、许可齐备），拒绝来自 provider 的 key 检查，
+    /// 因此零 transport 请求是“key 检查先于发送”的真实证明，而不是接口被门禁挡住。
+    func testMissingAPIKeyNeverReachesTransport() async throws {
+        CloudURLProtocol.reset()
+        let (provider, gate) = try stack(facts(), apiKey: "")
+        XCTAssertTrue(gate.isAdmissible(), "gate 必须通过，才能证明拒绝来自 key 检查")
+        XCTAssertTrue(gate.l2Admissible(providerOverride: .cloud))
+        do {
+            _ = try await provider.run(request())
+            XCTFail("empty api key must fail closed")
+        } catch {
+            XCTAssertEqual(error as? AIL2ProviderError, .settingsMissing,
+                           "空 key 必须以 settingsMissing 失败，而不是 network/consent 错误")
+        }
+        XCTAssertEqual(CloudURLProtocol.counts.0, 0, "缺 key 时绝不允许发出任何网络请求")
+    }
+
+    func testGateAdmitsOnlyExplicitCloudPolicy() throws {
+        // mock-only / 非云端策略在统一 ProviderPolicy 中只能是 .local；门禁必须严格白名单。
+        func l3Facts(_ provider: ProviderPolicy) -> CloudFacts {
+            var f = facts()
+            f.provider = provider
+            f.l3AutoSentenceCorrection = true
+            f.l3AutoConsent = .init(origin: "https://api.deepseek.com",
+                                    policyRevision: 9, fieldScope: CloudGatekeeper.cloudL3Scope,
+                                    granted: true)
+            return f
+        }
+        let (_, localGate) = try stack(l3Facts(.local))
+        XCTAssertFalse(localGate.isAdmissible())
+        XCTAssertFalse(localGate.l2Admissible(providerOverride: .cloud))
+        XCTAssertFalse(localGate.l3Admissible(platformAllowsL3: true))
+
+        let (_, cloudGate) = try stack(l3Facts(.cloud))
+        XCTAssertTrue(cloudGate.isAdmissible())
+        XCTAssertTrue(cloudGate.l2Admissible(providerOverride: .cloud))
+        XCTAssertTrue(cloudGate.l3Admissible(platformAllowsL3: true))
     }
 
     func testProviderCancelPhysicallyStopsURLSessionTask() async throws {

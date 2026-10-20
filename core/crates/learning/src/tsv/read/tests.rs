@@ -383,3 +383,141 @@ fn reserved_marker_read_matrix_roundtrips() {
     crate::tsv::write::write_all(dir.path(), &rendered).unwrap();
     assert_eq!(load(dir.path()), (rows, LoadReport::default()));
 }
+
+#[test]
+fn a_clear_marker_hides_both_statistics_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    put(
+        dir.path(),
+        WORDS_FILE,
+        "# learning v1 tick=9\nhao da\t好哒\t3\n",
+    );
+    put(
+        dir.path(),
+        COUNTS_FILE,
+        "# learning v1 tick=9\n好哒\t2\t9\n",
+    );
+    put(
+        dir.path(),
+        NGRAM_FILE,
+        "# learning v1 tick=9\n你好\t得\t10\n",
+    );
+    put(
+        dir.path(),
+        STATISTICS_CLEAR_FILE,
+        "# learning statistics-clear v1 tick=9\n",
+    );
+    let (rows, report) = load(dir.path());
+    assert!(report.statistics_clear_pending);
+    assert!(report.blocked_files.is_empty() && report.corrupt_files.is_empty());
+    assert_eq!(rows.tick, 9);
+    assert_eq!(rows.words.len(), 1, "词条照常读出");
+    assert!(rows.counts.is_empty(), "counts 一律按空表");
+    assert!(rows.ngrams.is_empty(), "ngram 一律按空表");
+}
+
+#[test]
+fn an_unreadable_clear_marker_is_treated_as_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    put(
+        dir.path(),
+        COUNTS_FILE,
+        "# learning v1 tick=3\n好哒\t2\t3\n",
+    );
+    let (rows, report) = load_with(
+        dir.path(),
+        &mut |path| {
+            if path.file_name().and_then(|n| n.to_str()) == Some(STATISTICS_CLEAR_FILE) {
+                Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            } else {
+                std::fs::read(path)
+            }
+        },
+        &mut |_, _| panic!("not corrupt"),
+    );
+    assert!(
+        report.statistics_clear_pending,
+        "读不了标记按最保守的「清理中」处理"
+    );
+    assert!(report.blocked_files.is_empty());
+    assert!(rows.counts.is_empty());
+}
+
+#[test]
+fn the_clear_marker_keeps_its_v1_format() {
+    assert_eq!(
+        crate::tsv::statistics_clear_marker(42),
+        "# learning statistics-clear v1 tick=42\n"
+    );
+}
+
+#[test]
+fn a_not_a_directory_marker_is_not_taken_as_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    put(
+        dir.path(),
+        WORDS_FILE,
+        "# learning v1 tick=9\nhao da\t好哒\t3\n",
+    );
+    put(
+        dir.path(),
+        COUNTS_FILE,
+        "# learning v1 tick=9\n好哒\t2\t9\n",
+    );
+    put(
+        dir.path(),
+        NGRAM_FILE,
+        "# learning v1 tick=9\n你好\t得\t10\n",
+    );
+    let (rows, report) = load_with(
+        dir.path(),
+        &mut |path| {
+            if path.file_name().and_then(|n| n.to_str()) == Some(STATISTICS_CLEAR_FILE) {
+                Err(std::io::Error::from(ErrorKind::NotADirectory))
+            } else {
+                std::fs::read(path)
+            }
+        },
+        &mut |_, _| panic!("not corrupt"),
+    );
+    assert!(
+        !report.statistics_clear_pending,
+        "父路径不是目录不代表清理进行中"
+    );
+    assert!(report.blocked_files.is_empty() && report.corrupt_files.is_empty());
+    assert_eq!(rows.words.len(), 1);
+    assert_eq!(rows.counts.len(), 1);
+    assert_eq!(rows.ngrams.len(), 1);
+}
+
+#[test]
+fn a_learner_path_that_is_a_file_blocks_all_tables_and_keeps_the_file() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("learning");
+    let bytes = b"not a learner directory\n";
+    std::fs::write(&path, bytes).unwrap();
+    let (rows, report) = load(&path);
+    assert!(
+        !report.statistics_clear_pending,
+        "learner 路径是普通文件时不是清理进行中"
+    );
+    assert_eq!(rows, Rows::default());
+    let files: Vec<&str> = report
+        .blocked_files
+        .iter()
+        .map(|block| block.file.as_str())
+        .collect();
+    assert_eq!(
+        files,
+        [WORDS_FILE, COUNTS_FILE, NGRAM_FILE],
+        "三张表独立诊断"
+    );
+    for block in &report.blocked_files {
+        assert_eq!(
+            block.reason,
+            LoadBlockReason::Read(ErrorKind::NotADirectory)
+        );
+    }
+    assert!(report.corrupt_files.is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes, "原文件原样保留");
+}

@@ -12,9 +12,22 @@ public struct KeyStroke: Equatable, Sendable {
     /// 忽略（除 Shift 外的）修饰键后产生的字符；非字符键为 `nil`。
     public var charactersIgnoringModifiers: String?
 
-    public init(keyCode: UInt16, modifiers: KeyModifiers, charactersIgnoringModifiers: String?) {
+    /// 真实字符（`NSEvent.characters`）：已叠加 Shift / CapsLock / 当前键盘布局。
+    ///
+    /// 可打印字符优先用它，才能保留 `Shift+a → A`、`Shift+1 → !`、`Shift+- → _`
+    /// 以及非 US 布局下的真实键位；为 `nil`（旧调用点 / 纯单测）时回退到
+    /// ``charactersIgnoringModifiers``。
+    public var characters: String?
+
+    public init(
+        keyCode: UInt16,
+        modifiers: KeyModifiers,
+        charactersIgnoringModifiers: String?,
+        characters: String? = nil
+    ) {
         self.keyCode = keyCode
         self.modifiers = modifiers
         self.charactersIgnoringModifiers = charactersIgnoringModifiers
+        self.characters = characters
     }
 }

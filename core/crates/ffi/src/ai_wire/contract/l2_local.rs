@@ -194,6 +194,8 @@ impl L2HostEnvelope {
                     kind: a.kind,
                 })
                 .collect(),
+            // Re-proved through the local validator; decision stays on the result wire.
+            decision: None,
         };
         let result =
             raw.validate_locally(&self.request, current, context, current_page, prove_reading)?;

@@ -95,6 +95,21 @@ final class FakePublisher: TrackBPublishing {
     func initialV2PageCount() -> UInt32? { nil }
     func measureV2Preview(_ preview: OwnedDisplayPreviewV2) -> UInt32? { nil }
 
+    // MARK: - L2 overlay 发布面（选择/一次性语义回归用）
+    private(set) var publishedL2: [AIL2ValidatedOverlay] = []
+    private(set) var l2Clears = 0
+    /// 发布面默认**拒绝** L2 overlay：只有显式打开 `acceptsL2` 的用例才声称能发布，
+    /// 避免“默认接受”掩盖协调器发布失败路径。
+    var acceptsL2 = false
+
+    func publishL2Overlay(_ overlay: AIL2ValidatedOverlay) -> Bool {
+        guard acceptsL2 else { return false }
+        publishedL2.append(overlay)
+        return true
+    }
+
+    func clearL2Overlay() { l2Clears += 1 }
+
     func showContinuation(_ display: ContinuationDisplay) { displays.append(display) }
     func hideContinuation() { hides += 1 }
 }

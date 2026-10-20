@@ -25,3 +25,5 @@ learning.workspace = true
 # 宿主测试用引擎 testkit 写样例词库，用 tempfile 建临时目录。
 engine = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
+# 方案编码表的回归测试从方案表本身反查原码，而不是把某套键盘布局写死在测试里。
+pinyin.workspace = true

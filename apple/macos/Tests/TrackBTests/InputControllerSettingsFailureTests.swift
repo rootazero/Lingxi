@@ -49,7 +49,8 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         let goodStore = L2SettingsStore(configStore: ConfigTestSupport.makeStore(in: goodDir))
         let original = L2Settings(
             aiMasterEnabled: true, l2Enabled: true,
-            provider: .cloud, l2AssociationEnabled: true, l2ReplacementSlots: 2
+            // 独立联想已退役：生产不再支持 association，存储层迁移为 false。
+            provider: .cloud, l2AssociationEnabled: false, l2ReplacementSlots: 2
         )
         try goodStore.save(original)
 
@@ -105,7 +106,7 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         let goodStore = L2SettingsStore(configStore: ConfigTestSupport.makeStore(in: goodDir))
         let first = L2Settings(
             aiMasterEnabled: true, l2Enabled: true,
-            provider: .cloud, l2AssociationEnabled: true, l2ReplacementSlots: 1
+            provider: .cloud, l2AssociationEnabled: false, l2ReplacementSlots: 1
         )
         try goodStore.save(first)
 

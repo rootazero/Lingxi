@@ -24,13 +24,20 @@ final class InputControllerApplySettingsTests: XCTestCase {
     func testSchemeCodeMappingAndUnknownRejection() {
         XCTAssertEqual(InputController.schemeCode(for: "quanpin"), HostConfig.schemeQuanpin)
         XCTAssertEqual(InputController.schemeCode(for: "xiaohe"), HostConfig.schemeXiaohe)
-        XCTAssertNil(InputController.schemeCode(for: "ziranma"))
+        // 冻结 ABI：0 全拼 / 1 小鹤 / 2 自然码 / 3 微软 / 4 搜狗 / 5 智能 ABC / 6 加加 / 7 紫光。
+        XCTAssertEqual(InputController.schemeCode(for: "ziranma"), 2)
+        XCTAssertEqual(InputController.schemeCode(for: "microsoft"), 3)
+        XCTAssertEqual(InputController.schemeCode(for: "sogou"), 4)
+        XCTAssertEqual(InputController.schemeCode(for: "abc"), 5)
+        XCTAssertEqual(InputController.schemeCode(for: "jiajia"), 6)
+        XCTAssertEqual(InputController.schemeCode(for: "ziguang"), 7)
         XCTAssertNil(InputController.schemeCode(for: "unknown"))
 
-        XCTAssertThrowsError(try InputController.schemeCodeThrowing(for: "ziranma")) { error in
+        XCTAssertThrowsError(try InputController.schemeCodeThrowing(for: "unknown")) { error in
             XCTAssertEqual(error as? CloudSettingsApplyError, .invalidConfiguration)
         }
         XCTAssertEqual(try InputController.schemeCodeThrowing(for: "xiaohe"), HostConfig.schemeXiaohe)
+        XCTAssertEqual(try InputController.schemeCodeThrowing(for: "ziguang"), 7)
     }
 
     // MARK: - Initial host config

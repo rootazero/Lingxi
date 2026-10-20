@@ -95,6 +95,80 @@ fn v2_effects(batch: *const LxAiBatch) -> Vec<(TrackBCIdentity, TrackBEffectV2)>
         })
         .collect()
 }
+/// 这些用例验证 selection / staging，不验证 egress：显式 Local 模式下 wake 走进程内
+/// typed CandidateChanged(witness)→RankRequest/versioned correction 链；cloud_policy
+/// 保持 MockOnly，任何转云路径都必须被拒绝。
+fn config() -> L2ConfigV2 {
+    L2ConfigV2 {
+        config_revision: 1,
+        capability_revision: 1,
+        ai_enabled: true,
+        mode: L2ProviderMode::Local,
+        continuation_enabled: false,
+        tail_slots: 1,
+        cloud_policy: CloudPolicy::MockOnly.wire_value(),
+        consent_revision: 1,
+        cloud_ready: true,
+        local_model_identity: Some(ModelIdentity {
+            provider_revision: "local-test-provider".into(),
+            model_revision: "local-test-model".into(),
+            prompt_revision: "local-test-prompt".into(),
+        }),
+    }
+}
+/// 读取本轮 debounce 已发布的真实 wake（不猜 token），按其真实 kind/deadline/token 送
+/// Timer，返回 Timer 之后新发布的 v2 effects。
+fn debounce_wake(host: *mut LxHost, now: u64) -> Vec<(TrackBCIdentity, TrackBEffectV2)> {
+    // wake token 为 runtime 的首个单调 token；仍取真实已发布 effect，不猜测 request ID。
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    let batch = inner.ai.batch.snapshot(inner.ai.last_identity());
+    let batch = unsafe { &*batch };
+    let effects = unsafe {
+        core::slice::from_raw_parts(
+            batch.effects.ptr.cast::<LxAiEffect>(),
+            batch.effect_count as usize,
+        )
+    };
+    let wake = effects.iter().find(|e| e.kind == 1).unwrap();
+    let bytes = unsafe { core::slice::from_raw_parts(wake.payload.ptr, wake.payload.len as usize) };
+    let timer_kind = TimerKind::from_wire(wake.arg0).unwrap();
+    let deadline_ms = wake.arg1;
+    let timer_token = u64::from_le_bytes(bytes[4..12].try_into().unwrap());
+    // Timer 必须不早于 deadline 送达（TrackBCEvent::validate_payload 要求 now >= deadline），
+    // 但也必须保持时间单调；二者取最大值即真实到期时刻。
+    send(
+        host,
+        from_lx_identity(wake.identity),
+        TrackBCEventPayload::Timer {
+            timer_kind,
+            deadline_ms,
+            timer_token,
+        },
+        deadline_ms.max(now),
+    )
+}
+/// 按 `stamp_ingest` / `idle_identity` 约定送一次按键：请求/事务字段必须清零，
+/// candidate_revision 必须为 0（由 host 注入当前候选集身份）。
+fn key_input(host: *mut LxHost, id: TrackBCIdentity, now: u64) {
+    let ingest = TrackBCIdentity {
+        generation: id.generation + 1,
+        request_id: 0,
+        cohort_id: 0,
+        transaction_id: 0,
+        apply_nonce: 0,
+        candidate_revision: 0,
+        ..id
+    };
+    send(
+        host,
+        ingest,
+        TrackBCEventPayload::KeyInput {
+            key: KeyMutationKind::PhoneticMutation,
+            metadata_generation: ingest.generation,
+        },
+        now,
+    );
+}
 fn begin(host: *mut LxHost) -> (TrackBCIdentity, RankRequestV2) {
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
     let mut id = from_lx_identity(super::identity(inner));
@@ -110,18 +184,10 @@ fn begin(host: *mut LxHost) -> (TrackBCIdentity, RankRequestV2) {
         },
         0,
     );
-    let cfg = L2ConfigV2 {
-        config_revision: 1,
-        capability_revision: 1,
-        ai_enabled: true,
-        mode: L2ProviderMode::Cloud,
-        continuation_enabled: false,
-        tail_slots: 1,
-        cloud_policy: CloudPolicy::MockOnly.wire_value(),
-        consent_revision: 1,
-        cloud_ready: true,
-        local_model_identity: None,
-    };
+    // 这些用例验证 selection / staging，不验证 egress：显式 Local 模式下 wake 走进程内
+    // typed RankRequest/versioned correction 链；cloud_policy 保持 MockOnly，任何
+    // 转云路径都必须被拒绝。
+    let cfg = config();
     process(
         host,
         id,
@@ -166,34 +232,75 @@ fn begin(host: *mut LxHost) -> (TrackBCIdentity, RankRequestV2) {
         0,
     );
     // wake token 为 runtime 的首个单调 token；仍取真实已发布 effect，不猜测 request ID。
-    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
-    let batch = inner.ai.batch.snapshot(inner.ai.last_identity());
-    let batch = unsafe { &*batch };
-    let effects = unsafe {
-        core::slice::from_raw_parts(
-            batch.effects.ptr.cast::<LxAiEffect>(),
-            batch.effect_count as usize,
-        )
-    };
-    let wake = effects.iter().find(|e| e.kind == 1).unwrap();
-    let bytes = unsafe { core::slice::from_raw_parts(wake.payload.ptr, wake.payload.len as usize) };
-    let timer_kind = TimerKind::from_wire(wake.arg0).unwrap();
-    let deadline_ms = wake.arg1;
-    let timer_token = u64::from_le_bytes(bytes[4..12].try_into().unwrap());
-    let output = send(
-        host,
-        from_lx_identity(wake.identity),
-        TrackBCEventPayload::Timer {
-            timer_kind,
-            deadline_ms,
-            timer_token,
-        },
-        300,
-    );
+    let output = debounce_wake(host, 300);
     let (id, TrackBEffectV2::RankRequest(request)) = output[0].clone() else {
         panic!()
     };
     (id, request)
+}
+
+/// 回归：Local 模式走进程内 typed 链 —— debounce wake 产生携带 Local config 与
+/// 键入 witness 的 RankRequest，而不是任何云 dispatch。
+#[test]
+fn local_config_wake_emits_typed_rank_request_without_cloud() {
+    let (host, _) = super::setup();
+    let (id, request) = begin(host);
+    assert_eq!(request.config.mode, L2ProviderMode::Local);
+    assert_eq!(
+        request
+            .config
+            .local_model_identity
+            .as_ref()
+            .map(|m| m.model_revision.as_str()),
+        Some("local-test-model")
+    );
+    assert!(
+        request.witness.is_some(),
+        "键入 witness 进入 typed RankRequest"
+    );
+    assert!(request.request.snapshot.candidates.len() > 1);
+    // 下一次按键仍走同一进程内链，不会因存在 v2 config 而改走云。
+    key_input(host, id, 400);
+    let output = debounce_wake(host, 401);
+    let [(_, TrackBEffectV2::RankRequest(second))] = output.as_slice() else {
+        panic!("expected one typed RankRequest, got {output:?}")
+    };
+    assert_eq!(second.config.mode, L2ProviderMode::Local);
+    unsafe { lx_host_destroy(host) };
+}
+
+/// 回归：Cloud + MockOnly 下 wake 必须零外发（既有 cloud gate 拒绝），且不回退成本地
+/// typed RankRequest —— 严格拒绝零外发是本轮保留的决策。
+#[test]
+fn cloud_mock_only_config_wake_emits_nothing() {
+    let (host, _) = super::setup();
+    let (id, _) = begin(host);
+    let mut cloud = config();
+    cloud.config_revision = 2;
+    cloud.mode = L2ProviderMode::Cloud;
+    // Config/Activate 等非输入事件必须使用 idle 身份（request/cohort 清零），否则
+    // `accepts_track_bc_event` 会静默忽略，配置不会生效。
+    let idle = TrackBCIdentity {
+        request_id: 0,
+        cohort_id: 0,
+        transaction_id: 0,
+        apply_nonce: 0,
+        ..id
+    };
+    process(
+        host,
+        idle,
+        21,
+        &crate::ai_wire::encode_config_changed_v2(&cloud).unwrap(),
+        350,
+    );
+    key_input(host, id, 400);
+    let output = debounce_wake(host, 401);
+    assert!(
+        output.is_empty(),
+        "Cloud+MockOnly 必须零 v2 effect: {output:?}"
+    );
+    unsafe { lx_host_destroy(host) };
 }
 fn prepare(host: *mut LxHost, valid: bool) -> (TrackBCIdentity, OrderInstallV2) {
     let (id, request) = begin(host);

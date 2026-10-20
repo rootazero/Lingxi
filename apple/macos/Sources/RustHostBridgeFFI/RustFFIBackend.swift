@@ -7,6 +7,8 @@ import RustHostBridge
 private enum LXStatusCode {
     static let ok: UInt32 = 0
     static let invalidArgument: UInt32 = 1
+    /// `LxStatus` 的 `STALE_RESULT`（4）：generation / revision / 身份不匹配。
+    static let staleResult: UInt32 = 4
     static let notFound: UInt32 = 5
 }
 
@@ -85,8 +87,8 @@ public final class RustFFIBackend: HostBackend {
             throw BridgeError.from(status: status, stage: BridgeStage.event)
         }
         guard let frame else { throw Self.destroyed() }
-        // 在此调用返回前完成深拷贝；下方不再有第二个 lx_host_* 调用。
-        return Self.decode(frame)
+        // 先深拷贝帧，再取展示拼音（getter 会终止上一帧借用，解码已完成）。
+        return try Self.snapshot(handle, frame)
     }
 
     public func persist() throws {
@@ -106,7 +108,7 @@ public final class RustFFIBackend: HostBackend {
             throw BridgeError.from(status: status, stage: BridgeStage.maintain)
         }
         guard let frame else { throw Self.destroyed() }
-        return Self.decode(frame)
+        return try Self.snapshot(handle, frame)
     }
 
     public func querySlice(expectedGeneration: UInt64, start: UInt32, limit: UInt32) throws -> CandidateSliceSnapshot {
@@ -174,7 +176,7 @@ public final class RustFFIBackend: HostBackend {
             throw BridgeError.from(status: status, stage: BridgeStage.frame)
         }
         guard let frame else { throw Self.malformedABI() }
-        return Self.decode(frame)
+        return try Self.snapshot(handle, frame)
     }
 
     /// 切换输入方案（settings UI Task 6）。成功后立即只读取回新帧并深拷贝。
@@ -214,6 +216,23 @@ public final class RustFFIBackend: HostBackend {
 
     public func setLearningEnabled(_ enabled: Bool) {
         learningEnabled = enabled
+    }
+
+    /// 选择一枚已发布 L2 token 上屏（普通候选提交）。
+    ///
+    /// 只调 `lx_host_select_l2_candidate` 一次，成功后立即深拷贝返回帧（随后取
+    /// 展示拼音）。符号由 `lingxi_track_b_ai.h` 静态声明、release archive 已导出；
+    /// 缺失即为链接失败，运行时不会伪造帧。stale 由 Rust 侧以 `STALE_RESULT`
+    /// 拒绝，调用方保留旧状态。
+    public func selectL2Candidate(tokenID: UInt64, generation: UInt64) throws -> FrameSnapshot {
+        guard let handle else { throw Self.destroyed() }
+        var frame: UnsafePointer<LxFrame>?
+        let status = UInt32(lx_host_select_l2_candidate(handle, tokenID, generation, &frame))
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.frame)
+        }
+        guard let frame else { throw Self.malformedABI() }
+        return try Self.snapshot(handle, frame)
     }
 
     public func destroy() {
@@ -283,21 +302,31 @@ public final class RustFFIBackend: HostBackend {
             // 此处编码为 `LX_EV_NONE` 仅作显式防御，绕过路由调用将以 INVALID_EVENT
             // 触发 `BridgeError(status: invalidEvent)`，调用方按边界 no-op 处理。
             raw.kind = UInt32(LX_EV_NONE)
-        case .associationAccept:
-            // 联想接受（spec §10.0 / plan Task 4 第 3-4 条）：宿主私有值，由
-            // `InputController.handleHostAction` 走 `AssociationHostBridge` 消费，
-            // 绝不跨 FFI。`isFFIEncodable == false`；此处编码为 `LX_EV_NONE` 作
-            // 显式防御，绕过路由调用将以 INVALID_EVENT 触发 `BridgeError`，调用方
-            // 按边界 no-op 处理。联想接受的真正动作是原子提交 + receipt，与引擎事件
-            // 路径正交，绝不与 `LX_EV_*` 共享任何通道。
-            raw.kind = UInt32(LX_EV_NONE)
         }
         return raw
     }
 
     // MARK: - 解码（深拷贝）
 
-    private static func decode(_ frame: UnsafePointer<LxFrame>) -> FrameSnapshot {
+    /// 深拷贝一帧为 Swift 值。
+    ///
+    /// 先只读取固定头部两个 `uint32_t`（偏移 0 的 `size`、偏移 4 的 `version`），
+    /// 校验通过后才 `frame.pointee` 读取其余字段：若对端给出的是更短/更旧的
+    /// struct，直接在头部拒绝，绝不按当前布局越界解引用 `preedit_ptr` /
+    /// `candidates_ptr` 等字段。`malformedABI` 之外不降级（不返回空的默认 L1 帧），
+    /// 与 `querySlice` / L2 投影解码的 fail-closed 语义一致。
+    ///
+    /// `internal`（非 public）仅为 `@testable` 的 ABI 头校验测试可见。
+    static func decode(_ frame: UnsafePointer<LxFrame>) throws -> FrameSnapshot {
+        // 头部偏移由 C 布局固定（`lingxi_track_a.h`）：size=0、version=4。
+        // 只读这 8 字节，短 struct 也不会越界。
+        let header = UnsafeRawPointer(frame).assumingMemoryBound(to: UInt32.self)
+        let declaredSize = header.pointee
+        let declaredVersion = header.advanced(by: 1).pointee
+        guard declaredSize == UInt32(MemoryLayout<LxFrame>.size),
+              declaredVersion == UInt32(LX_ABI_VERSION)
+        else { throw malformedABI() }
+
         let raw = frame.pointee
 
         var preedit: [PreeditSegment] = []
@@ -380,7 +409,78 @@ public final class RustFFIBackend: HostBackend {
             throw BridgeError.from(status: status, stage: BridgeStage.frame)
         }
         guard let frame else { throw malformedABI() }
-        return decode(frame)
+        return try snapshot(handle, frame)
+    }
+
+    /// 深拷贝帧，再以刚拿到的 generation 取展示拼音并一并深拷贝。
+    ///
+    /// 顺序不可交换：`lx_host_display_pinyin` 是同一 handle 的第二次 `lx_host_*`
+    /// 调用，会终止上一帧借用，所以必须在 ``decode(_:)`` 完成之后调用。getter
+    /// 返回 stale / 内部错误时向上抛（**不**绕过 stale 去用旧拼音）；帧的 raw
+    /// preedit 与 commit 不受影响。
+    private static func snapshot(
+        _ handle: OpaquePointer, _ frame: UnsafePointer<LxFrame>
+    ) throws -> FrameSnapshot {
+        let decoded = try decode(frame)
+        let pinyin = try displayPinyin(handle: handle, generation: decoded.generation)
+        // 顺序：帧字段 → 展示拼音 → 投影快照。前两步都已 owned-copy，第三次
+        // 调用（snapshot getter）终止前两次借用不会丢数据。
+        let promotion = try promotionSnapshot(handle: handle, generation: decoded.generation)
+        return decoded.withDisplayPinyin(pinyin).withPromotionSnapshot(promotion)
+    }
+
+    /// 读取已安装投影快照并做严格解码；无投影 ⇒ `nil`，其余异常一律抛错。
+    private static func promotionSnapshot(
+        handle: OpaquePointer, generation: UInt64
+    ) throws -> L2PromotionSnapshot? {
+        var out = LxBytes(ptr: nil, len: 0, _pad: 0)
+        let status = UInt32(lx_host_l2_promotion_snapshot(handle, generation, &out))
+        if status == LXStatusCode.staleResult { return nil }
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.frame)
+        }
+        guard let bytes = ownedBytes(out), !bytes.isEmpty else { throw malformedABI() }
+        do {
+            return try L2PromotionWire.decodeSnapshot(bytes, expectedGeneration: generation)
+        } catch let error as L2PromotionWireError {
+            // 坏投影快照绝不降级成 nil（那会把 L2 token 帧伪造成纯 L1 基线）。
+            throw BridgeError(
+                status: BridgeStatus.internalError,
+                stage: BridgeStage.frame,
+                detail: "promotion snapshot 解码失败: \(error)"
+            )
+        }
+    }
+
+    /// 立即复制一个 `LxBytes` 借用为 owned 字节（保留长度上限，防越界）。
+    ///
+    /// `nil` 表示 ABI 非法（保留字节非 0 / 无指针却有长度 / 超出信封预算）。
+    private static func ownedBytes(_ bytes: LxBytes) -> [UInt8]? {
+        guard bytes._pad == 0 else { return nil }
+        guard let pointer = bytes.ptr else {
+            return bytes.len == 0 ? [] : nil
+        }
+        guard bytes.len <= UInt32(L2PromotionWire.wireBudget) else { return nil }
+        let buffer = UnsafeBufferPointer(start: pointer, count: Int(bytes.len))
+        return Array(buffer)
+    }
+
+    /// 调用 `lx_host_display_pinyin` 并立即复制借用字节；空串返回 `""`。
+    /// 直接静态调用新 C 导出（release archive 已包含）；stale 向上抛。
+    private static func displayPinyin(handle: OpaquePointer, generation: UInt64) throws -> String {
+        var out = LxBytes(ptr: nil, len: 0, _pad: 0)
+        let status = UInt32(lx_host_display_pinyin(handle, generation, &out))
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.frame)
+        }
+        guard out._pad == 0 else { throw malformedABI() }
+        guard let pointer = out.ptr else {
+            guard out.len == 0 else { throw malformedABI() }
+            return ""
+        }
+        guard out.len > 0 else { throw malformedABI() }
+        let buffer = UnsafeBufferPointer(start: pointer, count: Int(out.len))
+        return String(decoding: buffer, as: UTF8.self)
     }
 
     private static func malformedABI() -> BridgeError {
@@ -513,8 +613,145 @@ extension RustFFIBackend {
         guard status == LXStatusCode.ok else {
             throw BridgeError.from(status: status, stage: BridgeStage.frame)
         }
-        // 在本次调用返回前以指针取并立即解码；下方不再有第二个 lx_host_* 调用。
-        return Self.decode(UnsafePointer(framePtr))
+        // 在本次调用返回前深拷贝帧，再取展示拼音（后者会终止帧借用）。
+        return try Self.snapshot(handle, UnsafePointer(framePtr))
+    }
+
+    // MARK: 度量 / promotion 视图（Track B 2026-10-20）
+
+    /// 真实 `lx_host_set_first_row_count`：成功不改变 generation，也不重排候选。
+    ///
+    /// generation 陈旧（`STALE_RESULT`）或 count 非法时返回 `false`；本方法不重置
+    /// 引擎、不自愈、不抛错——拒绝是契约允许的正常结果。
+    public func setFirstRowCount(generation: UInt64, firstRowCount: UInt32) -> Bool {
+        guard let handle else { return false }
+        return UInt32(lx_host_set_first_row_count(handle, generation, firstRowCount)) == LXStatusCode.ok
+    }
+
+    /// 真实 `lx_host_promoted_l2`：只读快照，不执行重排、不激活配置。
+    ///
+    /// 非 `OK`（陈旧 generation 写回哨兵值）或无 promotion（token==0 且
+    /// l1_index==UINT32_MAX）一律投影为 `nil`。
+    public func promotionView(generation: UInt64) -> PromotionView? {
+        guard let handle else { return nil }
+        var tokenID: UInt64 = 0
+        var l1Index: UInt32 = UInt32.max
+        let status = UInt32(lx_host_promoted_l2(handle, generation, &tokenID, &l1Index))
+        guard status == LXStatusCode.ok else { return nil }
+        guard tokenID != 0 || l1Index != UInt32.max else { return nil }
+        return PromotionView(tokenID: tokenID, l1Index: l1Index)
+    }
+
+    // MARK: L2 promotion 统一展示投影（冻结 wire，Track A/B）
+
+    /// 真实 `lx_host_l2_promotion_readiness`：只读，不应用、不重排。
+    ///
+    /// `nil` 表示无 readiness：generation 陈旧（`STALE_RESULT`）、gate 未配置、
+    /// 或返回字节不是合法信封。生产链路在 risk 未测量时返回的是
+    /// `canApply == false` 的 pending readiness，而不是 `nil`。
+    ///
+    /// 解码失败不抛错（没有 throw 通道）：直接放弃，调用方据此**不**发起 apply——
+    /// 这是 fail-closed，绝不会因为解析失败而凭空造一个可应用的 readiness。
+    public func l2PromotionReadiness(generation: UInt64) -> L2PromotionReadiness? {
+        guard let handle else { return nil }
+        var out = LxBytes(ptr: nil, len: 0, _pad: 0)
+        let status = UInt32(lx_host_l2_promotion_readiness(handle, generation, &out))
+        guard status == LXStatusCode.ok else { return nil }
+        guard let bytes = Self.ownedBytes(out) else { return nil }
+        return try? L2PromotionWire.decodeReadiness(bytes, expectedGeneration: generation)
+    }
+
+    /// 真实 `lx_host_apply_l2_promotion`：安装统一展示投影表并发布投影后的帧。
+    ///
+    /// 每输入最多一次。`(generation, displayRevision, stableID)` 任一不匹配、
+    /// 或 risk 未测量 / calibration 缺失（Rust 侧拒绝）→ Rust 零副作用返回
+    /// `STALE_RESULT`，本方法向上抛 ``BridgeError``；Swift 侧没有绕过入口。
+    public func applyL2Promotion(
+        generation: UInt64,
+        displayRevision: UInt64,
+        stableID: UInt64
+    ) throws -> FrameSnapshot {
+        guard let handle else { throw Self.destroyed() }
+        var frame: UnsafePointer<LxFrame>?
+        let status = UInt32(
+            lx_host_apply_l2_promotion(handle, generation, displayRevision, stableID, &frame)
+        )
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.frame)
+        }
+        guard let frame else { throw Self.malformedABI() }
+        return try Self.snapshot(handle, frame)
+    }
+
+    /// 真实 `lx_host_l2_promotion_snapshot`：只读，不授予执行权。
+    ///
+    /// `nil` 表示“本 generation 没有可用的已安装投影”（Rust `STALE_RESULT`），
+    /// 解码失败 / 其它非 `OK` 也同样归为 `nil`：本便捷 getter 是 fail-closed 的——
+    /// 绝不把坏字节“修”成一个看起来可用的投影表。
+    ///
+    /// 权威路径是帧上的 ``FrameSnapshot/promotionSnapshot``：那里 malformed / 非 stale
+    /// 的错误会向上抛（因为一帧若声称带投影就必须完整可解，不能静默降级成纯 L1）。
+    public func l2PromotionSnapshot(generation: UInt64) -> L2PromotionSnapshot? {
+        guard let handle else { return nil }
+        return try? Self.promotionSnapshot(handle: handle, generation: generation)
+    }
+
+    /// 真实 `lx_host_select_l2_promotion_target`：按 `(displayRevision, stableID)`
+    /// 选择投影槽位并上屏。
+    ///
+    /// 首槽可能是 L1 既有候选（普通 Select，学习层照常）或已注册 L2 token
+    /// （一次性提交、不学习）。stale / 已清投影 / 与 legacy 排序冲突 → Rust 零副作用
+    ///，本方法抛错。
+    public func selectL2PromotionTarget(
+        generation: UInt64,
+        displayRevision: UInt64,
+        stableID: UInt64
+    ) throws -> FrameSnapshot {
+        guard let handle else { throw Self.destroyed() }
+        var frame: UnsafePointer<LxFrame>?
+        let status = UInt32(
+            lx_host_select_l2_promotion_target(handle, generation, displayRevision, stableID, &frame)
+        )
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.frame)
+        }
+        guard let frame else { throw Self.malformedABI() }
+        return try Self.snapshot(handle, frame)
+    }
+
+    /// Track A `lx_host_can_accept_input_key`：该按键是否应被宿主消费。
+    ///
+    /// 静态调用 `lingxi_track_a.h` 声明的真实导出（`CLingxiTrackA` 模块已包含该头）；
+    /// 无 `dlsym`、无伪造 `true`。语义：`OK` 且 `*out ∈ {0,1}` 才采用，任何非 `OK`
+    /// 或异常值一律 `false`（调用方不消费按键），绝不假成功。
+    ///
+    /// 注意：该入口会终止上一帧的 slice / AI 借用，因此只能在帧已完成 owned-copy
+    /// 之后调用（宿主串行 queue 保证不与取帧交错）。
+    public func canAcceptInputKey(_ key: UInt8) -> Bool {
+        guard let handle else { return false }
+        var accepted: UInt8 = 0
+        let status = UInt32(lx_host_can_accept_input_key(handle, key, &accepted))
+        guard status == LXStatusCode.ok, accepted <= 1 else { return false }
+        return accepted == 1
+    }
+
+    /// 真实 `lx_host_clear_learning_statistics`：清统计 / 末词 / 短期上下文，
+    /// **保留用户词条**（words）与 L1 / 学习开关配置。
+    ///
+    /// 组合进行中（active composition）→ Rust 返回 `INVALID_ARGUMENT` 且**不延迟执行**、
+    /// 不改任何状态；learner IO 失败 → `INTERNAL`（统计可能已在盘上生效，但绝不发布
+    /// 新帧、绝不把旧热度视图复活当作成功）。两者都向上抛错，调用方保留旧帧。
+    ///
+    /// 成功返回的帧已完成 owned-copy（帧字段 → 展示拼音 → 投影快照，与其它发帧入口一致）。
+    public func clearLearningStatistics() throws -> FrameSnapshot {
+        guard let handle else { throw Self.destroyed() }
+        var frame: UnsafePointer<LxFrame>?
+        let status = UInt32(lx_host_clear_learning_statistics(handle, &frame))
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.learn)
+        }
+        guard let frame else { throw Self.malformedABI() }
+        return try Self.snapshot(handle, frame)
     }
 
     // MARK: AI 编解码（深拷贝）

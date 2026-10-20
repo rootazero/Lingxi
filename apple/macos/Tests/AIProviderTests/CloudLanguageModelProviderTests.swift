@@ -630,3 +630,124 @@ final class CloudL2CoordinatorQuotaTests: XCTestCase {
         XCTAssertEqual(local.handle.rankCalls, 1, "Local 仍被调用，但立即报 localUnavailable（L1 兜底）")
     }
 }
+
+// MARK: - L2 本地敏感筛查（发送前零请求）
+
+private func privacyDigest(_ byte: UInt8 = 0x22) -> [UInt8] {
+    [UInt8](repeating: byte, count: 32)
+}
+
+private func privacyL2Request(contextSegments: [String] = [],
+                              candidates: [String] = []) -> AIL2Request {
+    let digest = privacyDigest()
+    let context = contextSegments.isEmpty ? nil : AIL2ContextRecord(
+        segments: contextSegments.enumerated().map { index, text in
+            AIL2ContextSegment(segment_id: UInt64(index + 1), text: text)
+        })
+    let stamp = AIL2RequestStamp(
+        schema_version: 1, request_id: 77, session_id: 1, activation_id: 4,
+        generation: 2, config_revision: 1, privacy_revision: 1,
+        composition_revision: 1, raw_key_digest: digest, normalized_key_digest: digest,
+        remaining_key_span: .init(start: 0, end: 2), selected_prefix_digest: digest,
+        l1_revision: 1, l1_candidate_digest: digest, engine_instance: 1,
+        dictionary_epoch: 1, scheme: "quanpin",
+        association_mode: context == nil ? .disabledWithoutContext : .enabled,
+        context_revision: context == nil ? 0 : 1, context_digest: digest)
+    let payload = AIL2ProviderRequest(
+        schema_version: 1, scheme: "quanpin", normalized_pinyin: "nihao",
+        selected_prefix: "", remaining_key_digest: digest,
+        association_mode: stamp.association_mode, context: context,
+        l1_preview: candidates.map { text in
+            AIL2BoundedLocalCandidate(text: text, normalized_syllables: ["ni"],
+                                      key_span: .init(start: 0, end: 2),
+                                      source_digest: digest)
+        })
+    return AIL2Request(request_id: 77, generation: 2, deadline_ms: 1000,
+                       privacy: .cloud, stamp: stamp, payload: payload)
+}
+
+/// provider.run 的完整放行装配：合法 consent / target / configuration，仅差异在请求内容。
+@MainActor
+private func makePrivacyScreenedProvider(apiKey: String = "super-secret-key-material")
+    -> CloudLanguageModelProvider {
+    let endpoint = "https://api.deepseek.com/v1"
+    let settings = CloudAISettings(endpoint: endpoint, model: "m", apiKey: apiKey)
+    let configuration = try! CloudL2Configuration(endpoint: endpoint, model: "m", epoch: 1)
+    var facts = CloudFacts(aiMasterEnabled: true, l2Enabled: true, provider: .cloud,
+                           l2AssociationEnabled: true, l2ReplacementSlots: 2,
+                           l3AutoSentenceCorrection: false, l3AutoConsent: nil,
+                           secureInputActive: false)
+    facts.targetConfigured = true
+    facts.l2Consent = L2Consent(origin: "https://api.deepseek.com", policyRevision: 1,
+                                fieldScope: CloudGatekeeper.cloudL2Scope, granted: true)
+    facts.configRevision = 1
+    let gate = CloudGatekeeper()
+    gate.update(facts: facts, configuration: configuration)
+    let cfg = URLSessionConfiguration.ephemeral
+    cfg.protocolClasses = [L2StubProtocol.self]
+    cfg.timeoutIntervalForRequest = 5
+    return CloudLanguageModelProvider(loadSettings: { settings }, gate: gate,
+                                      transport: CloudL2Transport(configuration: cfg))
+}
+
+@MainActor
+final class CloudL2PrivacyScreenProviderTests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        L2StubProtocol.reset()
+        L2StubProtocol.nextStatus = 200
+        L2StubProtocol.nextBody = Data("{}".utf8)
+    }
+
+    private func assertBlocked(_ request: AIL2Request, file: StaticString = #filePath,
+                               line: UInt = #line) async {
+        let provider = makePrivacyScreenedProvider()
+        do {
+            _ = try await provider.run(request)
+            XCTFail("敏感内容必须 fail-closed", file: file, line: line)
+        } catch let error as AIL2ProviderError {
+            XCTAssertEqual(error, .consentDenied, file: file, line: line)
+            XCTAssertFalse(String(describing: error).contains("super-secret-key-material"),
+                           "错误文本不得泄漏 API key", file: file, line: line)
+        } catch {
+            XCTFail("unexpected \(error)", file: file, line: line)
+        }
+        XCTAssertEqual(L2StubProtocol.requests.count, 0,
+                       "敏感内容必须零 transport 请求", file: file, line: line)
+    }
+
+    func testBearerTokenBlockedBeforeTransport() async {
+        await assertBlocked(privacyL2Request(contextSegments: ["Authorization: Bearer abc123def456"]))
+    }
+
+    func testAPIKeyCandidateBlockedBeforeTransport() async {
+        await assertBlocked(privacyL2Request(candidates: ["sk-abcdefghijklmnop1234"]))
+    }
+
+    func testOneTimeCodeBlockedBeforeTransport() async {
+        await assertBlocked(privacyL2Request(contextSegments: ["验证码 483920"]))
+    }
+
+    func testPaymentCardBlockedBeforeTransport() async {
+        await assertBlocked(privacyL2Request(contextSegments: ["4111 1111 1111 1111"]))
+    }
+
+    /// 正常号码 / 普通文本不得误拒：请求确实到达 transport（响应体故意非法，只数请求）。
+    func testNormalPhoneNumberStillReachesTransport() async {
+        let provider = makePrivacyScreenedProvider()
+        let request = privacyL2Request(contextSegments: ["我的手机号是 13800138000", "明天见"],
+                                       candidates: ["你好"])
+        do {
+            _ = try await provider.run(request)
+            XCTFail("stub 响应体非法，应报错")
+        } catch let error as AIL2ProviderError {
+            if case .consentDenied = error {
+                XCTFail("普通内容不得被本地筛查误拒")
+            }
+            // 其余错误均表示已实际发送（stub 响应体不合法）。
+        } catch {
+            // 解码期的 CloudL2CodecError 同样说明请求已离开本地。
+        }
+        XCTAssertEqual(L2StubProtocol.requests.count, 1, "普通内容不得被本地筛查误拒")
+    }
+}

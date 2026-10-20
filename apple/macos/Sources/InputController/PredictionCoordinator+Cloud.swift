@@ -16,10 +16,21 @@ public struct CloudPolicy: Equatable, Sendable {
     public var consentGranted: Bool
     public var configuration: CloudL2Configuration?
     public var provider: ProviderPolicy? = nil
+    /// L3 自动句界纠错的产品开关 **且** 独立 consent 有效（`LingxiConfiguration.l3AutoCorrectionEffective`）。
+    /// 只在这里镜像设置事实，真正的发送门仍由 `CloudGatekeeper` 用完整 consent 复核。
+    public var l3AutoSentenceCorrection: Bool
+    /// 独立 L3 consent 原文：必须整份传给 gate（origin/scope/revision 逐字段校验），
+    /// 不能只传「已授权」的布尔推断。
+    public var l3AutoConsent: L3AutoConsent?
+    /// 当前输入端隐私判定（`InputPrivacyPolicy`）是否允许 AI；未知 bundle / 安全输入 /
+    /// 隐私模式 / 禁用列表 / 敏感上下文命中时关闭云端 L2/L3（L1 学习不受此开关影响）。
+    public var privacyAllowsAI: Bool
 
     public init(targetConfigured: Bool, secureInputActive: Bool, aiEnabled: Bool, mode: L2ProviderMode,
                 consentRevision: UInt64, origin: String, fieldScope: String, consentGranted: Bool,
-                configuration: CloudL2Configuration?) {
+                configuration: CloudL2Configuration?, provider: ProviderPolicy? = nil,
+                l3AutoSentenceCorrection: Bool = false, l3AutoConsent: L3AutoConsent? = nil,
+                privacyAllowsAI: Bool = true) {
         self.targetConfigured = targetConfigured
         self.secureInputActive = secureInputActive
         self.aiEnabled = aiEnabled
@@ -29,6 +40,10 @@ public struct CloudPolicy: Equatable, Sendable {
         self.fieldScope = fieldScope
         self.consentGranted = consentGranted
         self.configuration = configuration
+        self.provider = provider
+        self.l3AutoSentenceCorrection = l3AutoSentenceCorrection
+        self.l3AutoConsent = l3AutoConsent
+        self.privacyAllowsAI = privacyAllowsAI
     }
 }
 
@@ -86,23 +101,24 @@ extension TrackBCoordinator {
     }
 
     /// 同步准入：可信同步 batch 先镜像 context/candidate revision，再以同一 `now` 算 deadline。
+    ///
+    /// Cloud 请求还必须按**当前**策略事实复核：冻结的 `.cloud` 只说明请求发出时的模式，
+    /// 撤销许可 / 切回 Local / 安全输入后，迟到 batch 不得再准入（门本身不校验 consent）。
+    /// Local 请求不需要 cloud consent，保持原路径。
     func admitRequest(_ id: AIIdentity, config: L2RequestConfigV2, now: UInt64, trusted: Bool) -> Bool {
-        let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "TrackBCoordinator")
-        os_log(.info, log: logger, "[Coordinator] admitRequest called: mode=%{public}@ trusted=%{public}@",
-               String(describing: config.mode), String(describing: trusted))
-        os_log(.debug, log: logger, "[Coordinator] admitRequest: mode=%{public}@ trusted=%{public}@",
-               String(describing: config.mode), String(describing: trusted))
         if trusted { mirrorTrustedRevisions(from: id) }
-        let (deadline, overflow) = now.addingReportingOverflow(Self.cloudDeadlineWindowMs)
-        guard !overflow else {
-            os_log(.info, log: logger, "[Coordinator] admitRequest: overflow detected")
-            os_log(.debug, log: logger, "[Coordinator] overflow, falling back")
-            return config.mode != .cloud && provider.admit(stamp(id), config, .max)
+        if config.mode == .cloud {
+            // 冻结的 `.cloud` 只代表请求发出时的模式；准入前必须按**当前**快照与策略重新复核
+            // 主开关（AI 总开关）。关闭后迟到的 legacy rank / 旧 hostQueue 回传不得送 provider。
+            guard let live = currentL2Config, live.cloudReady, live.cloudPolicy == .cloud,
+                  live.aiEnabled,
+                  let policy = cloudPolicy, policy.aiEnabled, policy.consentGranted,
+                  policy.targetConfigured, policy.privacyAllowsAI,
+                  !cloudSecure, !policy.secureInputActive else { return false }
         }
-        let result = provider.admit(stamp(id), config, deadline)
-        os_log(.info, log: logger, "[Coordinator] admitRequest: provider.admit returned %{public}@", String(describing: result))
-        os_log(.debug, log: logger, "[Coordinator] provider.admit result: %{public}@", String(describing: result))
-        return result
+        let (deadline, overflow) = now.addingReportingOverflow(Self.cloudDeadlineWindowMs)
+        guard !overflow else { return config.mode != .cloud && provider.admit(stamp(id), config, .max) }
+        return provider.admit(stamp(id), config, deadline)
     }
 
     /// 只认与当前宿主生命周期逐字段一致的可信 request effect；其余（旧/外来）一律忽略。
@@ -121,6 +137,7 @@ extension TrackBCoordinator {
         let config = currentL2Config
         let complete = host != nil && policy != nil && config != nil
         let aiMasterEnabled = complete && (policy?.aiEnabled ?? false) && (config?.aiEnabled ?? false)
+            && (policy?.privacyAllowsAI ?? true)
 
         // 简化逻辑：policy 里已经决定好了用本地还是云端
         let provider: ProviderPolicy = policy?.provider ?? .local
@@ -129,10 +146,11 @@ extension TrackBCoordinator {
             aiMasterEnabled: aiMasterEnabled,
             l2Enabled: complete && (config?.aiEnabled ?? false),
             provider: provider,
-            l2AssociationEnabled: config?.continuationEnabled ?? false,
+            // 独立联想（association / continuation）生产入口已下线：wire 字段保留，事实固定 false。
+            l2AssociationEnabled: false,
             l2ReplacementSlots: Int(config?.tailSlots ?? 2),
-            l3AutoSentenceCorrection: true,
-            l3AutoConsent: nil,
+            l3AutoSentenceCorrection: complete && (policy?.l3AutoSentenceCorrection ?? false),
+            l3AutoConsent: policy?.l3AutoConsent,
             secureInputActive: cloudSecure || (policy?.secureInputActive ?? true)
         )
         facts.targetConfigured = complete && (policy?.targetConfigured ?? false)

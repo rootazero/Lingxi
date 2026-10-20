@@ -9,7 +9,8 @@ use crate::tables::{TableSizes, Tables};
 #[cfg(test)]
 use crate::tsv::Rows;
 use crate::tsv::read::{LoadReport, load_into};
-use crate::tsv::write::{render, write_all};
+use crate::tsv::write::{render, write_all, write_atomic};
+use crate::tsv::{COUNTS_FILE, NGRAM_FILE, STATISTICS_CLEAR_FILE, header, statistics_clear_marker};
 
 pub struct FileLearner {
     dir: PathBuf,
@@ -18,6 +19,9 @@ pub struct FileLearner {
     report: LoadReport,
     /// 自上次 `persist` 调用起的上屏数。
     since_persist: u32,
+    /// 磁盘上有未收尾的「清理学习统计」标记：本实例的内存统计已按空表加载，
+    /// 成功落盘后删标记。
+    clear_pending: bool,
 }
 
 impl FileLearner {
@@ -37,6 +41,7 @@ impl FileLearner {
             dir: dir.to_path_buf(),
             config,
             tables,
+            clear_pending: report.statistics_clear_pending,
             report,
             since_persist: 0,
         }
@@ -54,6 +59,7 @@ impl FileLearner {
             dir: dir.to_path_buf(),
             config,
             tables,
+            clear_pending: report.statistics_clear_pending,
             report,
             since_persist: 0,
         }
@@ -73,6 +79,60 @@ impl FileLearner {
     /// 逻辑 tick（每次 `on_commit` 加一，随数据落盘）。
     pub fn tick(&self) -> u32 {
         self.tables.tick()
+    }
+
+    /// 清除学习统计（个人热度与个人 n-gram），**不**删用户词条：`words.tsv`、词条文本、读音、建词
+    /// tick 与墓碑都保留，逻辑 tick 也不回退（否则留下词条的建词 tick 年龄会失真）。
+    ///
+    /// 三个 TSV 各自原子、整体不原子，所以要清两张统计表必须有个单文件仲裁：
+    /// 1. 原子写 `statistics.clear` 标记；这一步失败则内存与磁盘都不动。
+    /// 2. 清内存统计（不可失败）。标记已落盘，读到的统计一律按空表算，所以旧文件不会被读回来，
+    ///    下一次 `persist` 也只会从空统计重建。
+    /// 3. 原子写空的 `counts.tsv` 与 `ngram.tsv`。
+    /// 4. 删标记。
+    ///
+    /// 2–4 任何一步失败都留下标记并返回错误：磁盘上即使还有旧的统计文件，读取方按标记看到的是
+    /// 空表，不会出现「counts 已空、ngram 还是旧的」这种混合状态，也不会把旧统计复活；之后一次
+    /// `persist` 或再次 `clear_statistics` 会收尾。加载时被阻止保存（`LoadBlocked`）的实例直接
+    /// 拒绝清理，不覆盖读不了的数据。
+    ///
+    /// 返回值：这次是否真的清掉了内存里的统计（幂等：本来没有统计时 `Ok(false)`）。
+    pub fn clear_statistics(&mut self) -> Result<bool, LearnError> {
+        self.since_persist = 0;
+        self.refuse_when_load_blocked()?;
+        let sizes = self.tables.sizes();
+        let had_statistics = sizes.counts != 0 || sizes.ngrams != 0;
+        if !had_statistics && !self.clear_pending {
+            return Ok(false);
+        }
+        write_atomic(
+            &self.dir,
+            STATISTICS_CLEAR_FILE,
+            &statistics_clear_marker(self.tables.tick()),
+        )?;
+        self.clear_pending = true;
+        self.tables.clear_statistics();
+        let empty = header(self.tables.tick());
+        write_atomic(&self.dir, COUNTS_FILE, &empty)?;
+        write_atomic(&self.dir, NGRAM_FILE, &empty)?;
+        remove_clear_marker(&self.dir)?;
+        self.clear_pending = false;
+        Ok(had_statistics)
+    }
+
+    /// 加载没完成时不允许覆盖磁盘数据（与 `persist` 同一道闸）。
+    fn refuse_when_load_blocked(&self) -> Result<(), LearnError> {
+        if self.report.blocked_files.is_empty() {
+            return Ok(());
+        }
+        Err(LearnError::LoadBlocked {
+            files: self
+                .report
+                .blocked_files
+                .iter()
+                .map(|b| b.file.clone())
+                .collect(),
+        })
     }
 }
 
@@ -102,23 +162,25 @@ impl Learner for FileLearner {
         self.since_persist >= self.config.persist_every_commits
     }
 
+    /// 转给同名的固有方法（清理语义与失败保证见那里）。
+    fn clear_statistics(&mut self) -> Result<bool, LearnError> {
+        FileLearner::clear_statistics(self)
+    }
+
     /// 加载保护预检 → 标记待可见性变更（不合并快照）→ 渲染并原子写三个文件 → 写成功才累加写前丢弃数。失败只返回
     /// 错误，内存表照旧；上屏计数不论成败清零（spec §8.3）。
     fn persist(&mut self) -> Result<(), LearnError> {
         self.since_persist = 0;
-        if !self.report.blocked_files.is_empty() {
-            return Err(LearnError::LoadBlocked {
-                files: self
-                    .report
-                    .blocked_files
-                    .iter()
-                    .map(|b| b.file.clone())
-                    .collect(),
-            });
-        }
+        self.refuse_when_load_blocked()?;
         self.tables.mark_pending_rebuild(&self.config);
         let rendered = render(&self.tables.to_rows());
         write_all(&self.dir, &rendered)?;
+        // 两张统计表刚按内存（标记存在时是空表）重写完毕，现在才能删标记；删不掉就报错，
+        // 标记留着让读取方继续按空表看，不出现半清状态。
+        if self.clear_pending {
+            remove_clear_marker(&self.dir)?;
+            self.clear_pending = false;
+        }
         self.report.dropped_entries = self.report.dropped_entries.saturating_add(rendered.dropped);
         Ok(())
     }
@@ -137,3 +199,16 @@ impl Learner for FileLearner {
 
 #[cfg(test)]
 mod tests;
+
+/// 删除「清理进行中」标记；本来就不存在也算成功（收尾幂等）。
+fn remove_clear_marker(dir: &Path) -> Result<(), LearnError> {
+    let path = dir.join(STATISTICS_CLEAR_FILE);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(LearnError::Persist {
+            file: path.display().to_string(),
+            source,
+        }),
+    }
+}

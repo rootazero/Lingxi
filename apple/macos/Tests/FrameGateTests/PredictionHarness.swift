@@ -171,11 +171,13 @@ final class TrackBHarness {
                                              output: .none))
     }
 
-    func continueWith(_ suffix: String) throws {
-        let request = try XCTUnwrap(provider.continuations.last, "应派发 ContinuationRequestV2")
-        clock.now += 10
-        coordinator.deliver(AIProviderResult(stamp: request.stamp, status: .success, kind: .continuation,
-                                             error_code: 0, output: .continuation(suffix)))
+    /// 独立续写（association / continuation）生产入口已退役：`provider.continuations` 必须始终为空。
+    /// 保留一个显式断言入口，避免调用方误以为仍可注入续写结果。
+    func assertNoContinuationDispatched(file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(provider.continuations.isEmpty, "退役续写不得派发 ContinuationRequestV2",
+                      file: file, line: line)
+        XCTAssertTrue(publisher.displays.isEmpty, "退役续写不得展示", file: file, line: line)
+        XCTAssertNil(coordinator.ready, "退役续写不得产生可接受记录", file: file, line: line)
     }
 
     /// Track A 真实按键（提交或导航），返回帧。

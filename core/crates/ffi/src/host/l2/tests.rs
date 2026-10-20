@@ -7,6 +7,11 @@ use crate::host::{LxHost, create_impl};
 use ai::l2_contract::{AssociationMode, L2ProviderRequest, L2RequestStamp, context_digest};
 use core::{mem::size_of, ptr};
 
+/// Engine-provable `hao` reading that the fixture deliberately keeps out of L1.
+const L2_ONLY_WORD: &str = "浩";
+/// 第二个「L1 有界页里没有、但引擎能证明」的候选：overlay 的第二个额外槽。
+const SECOND_L2_ONLY_WORD: &str = "耗";
+
 struct Host(*mut LxHost);
 impl Host {
     fn new() -> Self {
@@ -42,6 +47,18 @@ impl Host {
         for key in b"hao" {
             inner.engine.handle(engine::KeyEvent::Char(*key));
         }
+        // The append-only L2 contract deduplicates published candidates against the
+        // L1 snapshot by text. Every full-span `hao` reading in sample.tsv is also an
+        // L1 candidate, so the fixture hides L2_ONLY_WORD from L1 (while the Engine can
+        // still prove it from the real dictionary) to model an L1 whose bounded page
+        // does not already contain the provider candidate.
+        let all = inner.engine.candidates(0, usize::MAX);
+        let l1: Vec<engine::Candidate> = all
+            .iter()
+            .filter(|candidate| inner.engine.resolve(&candidate.text) != L2_ONLY_WORD)
+            .cloned()
+            .collect();
+        inner.override_candidates_for_test(l1);
         inner.ensure_candidates().unwrap();
         host
     }
@@ -136,6 +153,15 @@ impl Host {
         crate::ai_wire::decode_l2_request(request).unwrap()
     }
     fn result(&self, stamp: &L2RequestStamp, word: &str) -> L2Result {
+        self.result_with(stamp, word, None)
+    }
+    /// Full production shape: the provider decision rides the same result wire.
+    fn result_with(
+        &self,
+        stamp: &L2RequestStamp,
+        word: &str,
+        decision: Option<ai::DecisionClaim>,
+    ) -> L2Result {
         let raw = L2ProviderResponse {
             words: vec![L2ProviderWord {
                 text: word.into(),
@@ -143,6 +169,54 @@ impl Host {
                 evidence: None,
             }],
             associations: vec![],
+            decision,
+        };
+        raw.validate_locally(stamp, stamp, None, &[], |c, s| {
+            self.inner().engine.prove_l2_candidate(c, s).ok()
+        })
+        .unwrap()
+        .as_result()
+        .clone()
+    }
+    /// 多候选 result：overlay 的 1–2 个额外槽都从这里来。
+    fn result_with_words(
+        &self,
+        stamp: &L2RequestStamp,
+        words: &[&str],
+        decision: Option<ai::DecisionClaim>,
+    ) -> L2Result {
+        let raw = L2ProviderResponse {
+            words: words
+                .iter()
+                .map(|word| L2ProviderWord {
+                    text: (*word).into(),
+                    pinyin: "hao".into(),
+                    evidence: None,
+                })
+                .collect(),
+            associations: vec![],
+            decision,
+        };
+        raw.validate_locally(stamp, stamp, None, &[], |c, s| {
+            self.inner().engine.prove_l2_candidate(c, s).ok()
+        })
+        .unwrap()
+        .as_result()
+        .clone()
+    }
+    /// 零 supplement 的 result：只有 provider decision，一个 replacement 候选都没有。
+    ///
+    /// 「给出补充候选」与「要求 promote 某个既有 L1 候选」是**两件独立的事**
+    /// （A/B 独立），所以这个形状是合法且必须被处理的。
+    fn empty_result_with(
+        &self,
+        stamp: &L2RequestStamp,
+        decision: Option<ai::DecisionClaim>,
+    ) -> L2Result {
+        let raw = L2ProviderResponse {
+            words: vec![],
+            associations: vec![],
+            decision,
         };
         raw.validate_locally(stamp, stamp, None, &[], |c, s| {
             self.inner().engine.prove_l2_candidate(c, s).ok()
@@ -195,7 +269,7 @@ fn bytes(value: &[u8]) -> LxBytes {
 fn valid_delivery_publishes_owned_overlay_and_selectable_engine_token() {
     let host = Host::new();
     let stamp = host.prepare();
-    let result = host.result(&stamp, "浩");
+    let result = host.result(&stamp, L2_ONLY_WORD);
     assert_eq!(result.replacement_candidates.len(), 1);
     let (status, batch) = host.deliver(&result);
     assert_eq!(status, LxStatus::Ok);
@@ -206,10 +280,15 @@ fn valid_delivery_publishes_owned_overlay_and_selectable_engine_token() {
     let payload =
         unsafe { core::slice::from_raw_parts(effect.payload.ptr, effect.payload.len as usize) };
     let view = crate::ai_wire::l2_overlay::decode_l2_overlay(payload).unwrap();
-    assert_eq!(view.l1_prefix, vec![0]);
-    assert_eq!(view.displaced_l1, vec![1]);
-    assert_eq!(view.append_index, 1);
-    assert_eq!(view.result.replacement_candidates[0].text, "浩");
+    let l1_len = host.inner().l2_snapshot().unwrap().candidates().len();
+    assert_eq!(view.l1_prefix, (0..l1_len as u32).collect::<Vec<_>>());
+    assert_eq!(
+        view.displaced_l1,
+        Vec::<u32>::new(),
+        "L1 is never displaced"
+    );
+    assert_eq!(view.append_index, l1_len as u32);
+    assert_eq!(view.result.replacement_candidates[0].text, L2_ONLY_WORD);
     assert_eq!(view.token_ids.len(), 1);
     assert!(
         host.inner()
@@ -234,17 +313,39 @@ fn valid_delivery_publishes_owned_overlay_and_selectable_engine_token() {
 }
 
 #[test]
-fn stale_highlight_and_capacity_fail_closed_but_l1_remains_publishable() {
+fn empty_l2_result_falls_back_to_l1_without_overlay_or_tokens() {
+    let host = Host::new();
+    let stamp = host.prepare();
+    let mut result = host.result(&stamp, L2_ONLY_WORD);
+    result.replacement_candidates.clear();
+    assert!(result.associations.is_empty());
+    let (status, _) = host.deliver(&result);
+    assert_eq!(status, LxStatus::Ok, "an empty L2 result is not an error");
+    assert!(host.inner().l2_overlay.is_none(), "no overlay is published");
+    assert!(
+        host.inner().l2_input.is_none(),
+        "pending request is cleared"
+    );
+    let frame = host.inner().publish().unwrap();
+    assert!(
+        unsafe { (*frame).candidate_count } > 0,
+        "L1 remains publishable"
+    );
+}
+
+#[test]
+fn stale_state_fails_closed_but_l1_remains_publishable() {
     for failure in 0..4 {
         let host = Host::new();
         let stamp = host.prepare();
-        let result = host.result(&stamp, "浩");
+        let result = host.result(&stamp, L2_ONLY_WORD);
         match failure {
             0 => {
                 host.inner().generation += 1;
             }
             1 => {
-                host.inner().highlight = 1;
+                // Delivery without a pending request is stale, not a highlight failure.
+                host.inner().l2_input = None;
             }
             2 => {
                 host.inner().page_size = 0;
@@ -265,10 +366,10 @@ fn stale_highlight_and_capacity_fail_closed_but_l1_remains_publishable() {
 }
 
 #[test]
-fn forged_wire_value_cannot_cross_local_validation() {
+fn forged_wire_value_cannot_cross_local_validation_and_falls_back_to_l1() {
     let host = Host::new();
     let stamp = host.prepare();
-    let mut result = host.result(&stamp, "浩");
+    let mut result = host.result(&stamp, L2_ONLY_WORD);
     let mut claim = (*result.replacement_candidates[0]).clone();
     claim.text = "猫".into();
     claim.proof_digest = claim.digest_for(&stamp.registration_stamp());
@@ -277,11 +378,21 @@ fn forged_wire_value_cannot_cross_local_validation() {
         result.validate_against(&stamp).is_ok(),
         "wire equality is not provenance"
     );
-    // The compatibility writer strips proof fields; Engine rejects the forged
-    // raw word after local reading validation and the ABI reports stale.
-    assert_eq!(host.deliver(&result).0, LxStatus::StaleResult);
-    assert!(host.inner().l2_overlay.is_none());
-    assert!(host.inner().publish().is_ok());
+    // The compatibility writer strips proof fields; the Engine cannot prove the
+    // forged raw word, so local validation drops it. Nothing appendable remains and
+    // the delivery degrades to the already published L1 batch: Ok, no overlay, no
+    // tokens, pending request cleared.
+    assert_eq!(host.deliver(&result).0, LxStatus::Ok);
+    assert!(host.inner().l2_overlay.is_none(), "no overlay is published");
+    assert!(
+        host.inner().l2_input.is_none(),
+        "pending request is cleared"
+    );
+    let frame = host.inner().publish().unwrap();
+    assert!(
+        unsafe { (*frame).candidate_count } > 0,
+        "L1 remains publishable"
+    );
 }
 
 #[test]
@@ -325,7 +436,7 @@ fn dispatch_rebuilds_preview_from_local_l1_not_wire_values() {
 fn bounded_batch_failure_discards_registration_and_keeps_l1_batch() {
     let host = Host::new();
     let stamp = host.prepare();
-    let result = host.result(&stamp, "浩");
+    let result = host.result(&stamp, L2_ONLY_WORD);
     let identity = host.inner().ai.last_identity();
     let mut effect_identity = crate::ai_host::from_lx_identity(identity);
     effect_identity.session_id = 1;
@@ -355,7 +466,7 @@ fn bounded_batch_failure_discards_registration_and_keeps_l1_batch() {
 
     // A later small batch retains owned L1 payloads when a valid overlay is appended.
     let stamp = host.prepare();
-    let result = host.result(&stamp, "浩");
+    let result = host.result(&stamp, L2_ONLY_WORD);
     let expected = crate::ai_wire::encode_track_bc_effect(&effect).unwrap();
     host.inner()
         .ai
@@ -378,7 +489,7 @@ fn install_and_publish_errors_discard_all_new_engine_tokens() {
     for fail_install in [true, false] {
         let host = Host::new();
         let stamp = host.prepare();
-        let result = host.result(&stamp, "浩");
+        let result = host.result(&stamp, L2_ONLY_WORD);
         let registered = std::cell::RefCell::new(Vec::new());
         let outcome = publish_l2(
             &mut host.inner().engine,
@@ -408,7 +519,10 @@ fn install_and_publish_errors_discard_all_new_engine_tokens() {
 fn overlay_codec_rejects_bad_tokens_indices_and_unbounded_or_trailing_data() {
     let host = Host::new();
     let stamp = host.prepare();
-    assert_eq!(host.deliver(&host.result(&stamp, "浩")).0, LxStatus::Ok);
+    assert_eq!(
+        host.deliver(&host.result(&stamp, L2_ONLY_WORD)).0,
+        LxStatus::Ok
+    );
     let view = host.inner().l2_overlay.clone().unwrap();
     use crate::ai_wire::l2_overlay::{decode_l2_overlay, encode_l2_overlay};
     let encoded = encode_l2_overlay(&view).unwrap();
@@ -421,7 +535,7 @@ fn overlay_codec_rejects_bad_tokens_indices_and_unbounded_or_trailing_data() {
         match failure {
             0 => invalid.token_ids[0] = 0,
             1 => invalid.token_ids = vec![1, 1, 2],
-            2 => invalid.displaced_l1[0] = 9,
+            2 => invalid.displaced_l1 = vec![1],
             3 => invalid.append_index = 0,
             _ => invalid.l1_prefix = vec![0; ai::MAX_CANDIDATE_ITEMS + 1],
         }
@@ -441,7 +555,10 @@ fn key_reset_navigation_and_view_changes_revoke_published_tokens() {
     ] {
         let host = Host::new();
         let stamp = host.prepare();
-        assert_eq!(host.deliver(&host.result(&stamp, "浩")).0, LxStatus::Ok);
+        assert_eq!(
+            host.deliver(&host.result(&stamp, L2_ONLY_WORD)).0,
+            LxStatus::Ok
+        );
         let token = host.inner().l2_overlay.as_ref().unwrap().token_ids[0];
         let mut frame = ptr::null();
         let status = if kind == 0 {
@@ -543,7 +660,10 @@ fn legacy_config_preserves_l2_until_installed_geometry_is_revoked() {
         host.inner().l2_input.as_ref().unwrap().input.request(),
         &stamp
     );
-    assert_eq!(host.deliver(&host.result(&stamp, "浩")).0, LxStatus::Ok);
+    assert_eq!(
+        host.deliver(&host.result(&stamp, L2_ONLY_WORD)).0,
+        LxStatus::Ok
+    );
     let token = host.inner().l2_overlay.as_ref().unwrap().token_ids[0];
     config.config_revision += 1;
     config.continuation_enabled = true;
@@ -571,9 +691,1984 @@ fn legacy_config_preserves_l2_until_installed_geometry_is_revoked() {
 fn normal_candidate_invalidation_discards_published_overlay_tokens() {
     let host = Host::new();
     let stamp = host.prepare();
-    assert_eq!(host.deliver(&host.result(&stamp, "浩")).0, LxStatus::Ok);
+    assert_eq!(
+        host.deliver(&host.result(&stamp, L2_ONLY_WORD)).0,
+        LxStatus::Ok
+    );
     let token = host.inner().l2_overlay.as_ref().unwrap().token_ids[0];
     host.inner().invalidate_candidates();
     assert!(host.inner().l2_overlay.is_none());
     assert!(host.inner().engine.preview_l2_candidate(token).is_err());
+}
+
+#[test]
+fn select_l2_candidate_commits_publishes_and_consumes_the_token() {
+    let host = Host::new();
+    let stamp = host.prepare();
+    let result = host.result(&stamp, L2_ONLY_WORD);
+    assert_eq!(host.deliver(&result).0, LxStatus::Ok);
+    let token = host.inner().l2_overlay.as_ref().unwrap().token_ids[0];
+    let generation = host.inner().generation;
+
+    // 陈旧 generation / 未知 token：失败闭合，不提交、不学习、不动状态。
+    let mut out: *const crate::abi::LxFrame = ptr::null();
+    assert_eq!(
+        unsafe {
+            crate::ai_abi::lx_host_select_l2_candidate(host.0, token, generation + 1, &mut out)
+        },
+        LxStatus::StaleResult
+    );
+    assert!(out.is_null(), "out is nulled on entry and on failure");
+    assert_eq!(
+        unsafe {
+            crate::ai_abi::lx_host_select_l2_candidate(host.0, token + 9_999, generation, &mut out)
+        },
+        LxStatus::StaleResult
+    );
+    assert!(out.is_null());
+    assert_eq!(host.inner().engine.keys(), b"hao");
+
+    // 正常选择：普通候选提交（非 L3 原子替换），帧携带实际 commit 字节。
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_select_l2_candidate(host.0, token, generation, &mut out) },
+        LxStatus::Ok
+    );
+    let frame = unsafe { &*out };
+    let commit =
+        unsafe { core::slice::from_raw_parts(frame.commit.ptr, frame.commit.len as usize) };
+    assert_eq!("浩", std::str::from_utf8(commit).unwrap());
+    assert_eq!(frame.generation, generation + 1);
+    assert_eq!(host.inner().engine.keys(), b"");
+    assert!(
+        host.inner().l2_overlay.is_none(),
+        "overlay revoked after commit"
+    );
+
+    // 重复选择同一 token：已消费 → 失败闭合，不再产生第二次提交。
+    let mut again: *const crate::abi::LxFrame = ptr::null();
+    assert_eq!(
+        unsafe {
+            crate::ai_abi::lx_host_select_l2_candidate(host.0, token, generation + 1, &mut again)
+        },
+        LxStatus::StaleResult
+    );
+    assert!(again.is_null());
+    assert_eq!(host.inner().engine.keys(), b"");
+}
+
+#[test]
+fn select_l2_candidate_rejects_a_stale_composition_without_committing() {
+    let host = Host::new();
+    let stamp = host.prepare();
+    let result = host.result(&stamp, L2_ONLY_WORD);
+    assert_eq!(host.deliver(&result).0, LxStatus::Ok);
+    let token = host.inner().l2_overlay.as_ref().unwrap().token_ids[0];
+    let generation = host.inner().generation;
+    // 组合变化（本地 stamp 失配）后 token 必须失效。
+    host.inner().engine.handle(engine::KeyEvent::Backspace);
+    let mut out: *const crate::abi::LxFrame = ptr::null();
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_select_l2_candidate(host.0, token, generation, &mut out) },
+        LxStatus::StaleResult
+    );
+    assert!(out.is_null());
+    assert_eq!(host.inner().engine.keys(), b"ha");
+}
+
+#[test]
+fn display_pinyin_getter_is_generation_scoped_and_space_free() {
+    let host = Host::new();
+    let generation = host.inner().generation;
+    let mut out = LxBytes {
+        ptr: ptr::null(),
+        len: 0,
+        _pad: 0,
+    };
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_display_pinyin(host.0, generation + 1, &mut out) },
+        LxStatus::StaleResult
+    );
+    assert!(out.ptr.is_null() && out.len == 0, "stale never leaks text");
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_display_pinyin(host.0, generation, &mut out) },
+        LxStatus::Ok
+    );
+    let text = unsafe {
+        std::str::from_utf8(core::slice::from_raw_parts(out.ptr, out.len as usize))
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(text, "hao");
+    assert!(!text.contains(' '));
+    // 生产路径按键即推进 generation；缓存按 generation 失效，不跨组合复用。
+    let inner = host.inner();
+    inner.engine.handle(engine::KeyEvent::Backspace);
+    inner.engine.handle(engine::KeyEvent::Backspace);
+    inner.engine.handle(engine::KeyEvent::Backspace);
+    inner.generation = generation + 1;
+    let mut empty = out;
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_display_pinyin(host.0, generation + 1, &mut empty) },
+        LxStatus::Ok
+    );
+    assert!(
+        empty.ptr.is_null() && empty.len == 0,
+        "display len={} keys={:?}",
+        empty.len,
+        String::from_utf8_lossy(inner.engine.keys())
+    );
+}
+
+// ---- promotion (structured decision + local fail-closed gate) ----
+
+/// Commit one L1 word and retype `hao`, so the local source text exists and the
+/// L2 stamp covers the same remaining span as production.
+fn committed_source(host: &Host) -> String {
+    let inner = host.inner();
+    inner.select_base(0).unwrap();
+    let text = inner.engine.last_commit().unwrap().text.clone();
+    for key in b"hao" {
+        inner.engine.handle(engine::KeyEvent::Char(*key));
+    }
+    // The candidate override is consumed by the first materialization, so re-apply
+    // it: the L1 baseline must keep hiding L2_ONLY_WORD from the bounded page.
+    hide_l2_only_word(host);
+    text
+}
+
+/// 把 `L2_ONLY_WORD` 从 L1 可见基线里隐藏（Engine 仍可证明它），模拟“有界页里
+/// 没有该 Provider 候选”的 L1。
+fn hide_l2_only_word(host: &Host) {
+    let inner = host.inner();
+    let all = inner.engine.candidates(0, usize::MAX);
+    let l1: Vec<engine::Candidate> = all
+        .iter()
+        .filter(|candidate| inner.engine.resolve(&candidate.text) != L2_ONLY_WORD)
+        .cloned()
+        .collect();
+    inner.override_candidates_for_test(l1);
+    inner.ensure_candidates().unwrap();
+}
+
+/// 恢复完整 L1 基线（含 `L2_ONLY_WORD`），用于“任意位置既有候选”的 promotion。
+fn restore_full_baseline(host: &Host) {
+    let inner = host.inner();
+    inner.invalidate_candidates();
+    inner.ensure_candidates().unwrap();
+}
+
+/// The provider-side claim exactly as it travels on the wire. Note it carries no
+/// clue set at all: clues are re-derived locally from the claim's text.
+fn promote_claim(
+    stamp: &L2RequestStamp,
+    target: &str,
+    pinyin: &str,
+    quote: &str,
+) -> ai::DecisionClaim {
+    ai::DecisionClaim {
+        action: ai::DECISION_ACTION_PROMOTE,
+        target: target.to_owned(),
+        pinyin: pinyin.to_owned(),
+        span: Some(stamp.remaining_key_span),
+        quote: quote.to_owned(),
+        // Deliberately absurd: confidence must never be a gate.
+        model_confidence_bits: 1.0_f32.to_bits(),
+    }
+}
+
+fn calibrated_profile() -> ai::PromotionRiskProfile {
+    let outcomes: Vec<ai::PromotionOutcome> = (0..400)
+        .map(|index| ai::PromotionOutcome {
+            promoted: true,
+            wrong_substitution: index < 2,
+            revoked: false,
+            keystrokes_saved: 2,
+        })
+        .collect();
+    ai::PromotionRiskProfile::from_outcomes("model-test@2026-10", "l2-disambiguation", &outcomes)
+}
+
+fn test_rule(anchor: &'static str, winner: &'static str) -> ai::DisambiguationRule {
+    let anchors: &'static [&'static str] = Box::leak(vec![anchor].into_boxed_slice());
+    ai::DisambiguationRule {
+        id: "fixture-rule",
+        anchors,
+        winner,
+        loser: "好",
+    }
+}
+
+#[test]
+fn promotion_without_calibration_is_refused_and_supplement_still_lands() {
+    let host = Host::new();
+    let source = committed_source(&host);
+    let stamp = host.prepare();
+    let result = host.result_with(
+        &stamp,
+        L2_ONLY_WORD,
+        Some(promote_claim(&stamp, L2_ONLY_WORD, "hao", &source)),
+    );
+    let anchor: &'static str = Box::leak(source.clone().into_boxed_str());
+    let inner = host.inner();
+    // Evidence is complete (rule + context anchor) but no calibration exists, so
+    // the unreachable default budget must still refuse.
+    inner.promotion_rules = vec![test_rule(anchor, L2_ONLY_WORD)];
+    let (status, _) = host.deliver(&result);
+    assert_eq!(status, crate::LxStatus::Ok);
+    let inner = host.inner();
+    let generation = inner.generation;
+    let view = inner.promoted_l2(generation).unwrap();
+    assert_eq!(view, Default::default());
+    // The word still lands as a supplement: refusal never drops the L2 batch.
+    let overlay = inner.l2_overlay.as_ref().unwrap();
+    assert_eq!(overlay.token_ids.len(), 1);
+    let _ = anchor;
+}
+
+#[test]
+fn calibrated_promotion_reports_the_promoted_l2_token_and_consumes_once() {
+    let host = Host::new();
+    let source = committed_source(&host);
+    let anchor: &'static str = Box::leak(source.clone().into_boxed_str());
+    let stamp = host.prepare();
+    let result = host.result_with(
+        &stamp,
+        L2_ONLY_WORD,
+        Some(promote_claim(&stamp, L2_ONLY_WORD, "hao", &source)),
+    );
+    let inner = host.inner();
+    inner.set_l2_promotion_calibration_measured(
+        calibrated_profile(),
+        ai::PromotionBudget::new(100, 0.05).unwrap(),
+        vec![test_rule(anchor, L2_ONLY_WORD)],
+    );
+    let (status, _) = host.deliver(&result);
+    assert_eq!(status, crate::LxStatus::Ok);
+    let inner = host.inner();
+    let generation = inner.generation;
+    let view = inner.promoted_l2(generation).unwrap();
+    let overlay = inner.l2_overlay.as_ref().unwrap().clone();
+    assert_eq!(view.token_id, Some(overlay.token_ids[0]));
+    assert_eq!(view.l1_index, None);
+    // The promoted token is the very token the engine can select and commit.
+    let mut out: *const crate::abi::LxFrame = ptr::null();
+    assert_eq!(
+        unsafe {
+            crate::ai_abi::lx_host_select_l2_candidate(
+                host.0,
+                overlay.token_ids[0],
+                generation,
+                &mut out,
+            )
+        },
+        crate::LxStatus::Ok
+    );
+    let frame = unsafe { &*out };
+    assert_eq!(frame.commit.len as usize, L2_ONLY_WORD.len());
+    // Committing the promoted token bumps the generation and drops the view.
+    assert_eq!(
+        inner.promoted_l2(generation + 1).unwrap(),
+        Default::default()
+    );
+    // A generation that never existed is refused outright.
+    assert_eq!(
+        inner.promoted_l2(generation + 9).unwrap_err(),
+        crate::LxStatus::StaleResult
+    );
+}
+
+#[test]
+fn promotion_of_an_existing_l1_candidate_reports_its_index() {
+    let host = Host::new();
+    let source = committed_source(&host);
+    let anchor: &'static str = Box::leak(source.clone().into_boxed_str());
+    let stamp = host.prepare();
+    let result = host.result_with(
+        &stamp,
+        L2_ONLY_WORD,
+        Some(promote_claim(&stamp, "好", "hao", &source)),
+    );
+    let inner = host.inner();
+    let candidates = inner.engine.candidates(0, usize::MAX);
+    let l1_first = inner.engine.resolve(&candidates[0].text).to_owned();
+    assert_eq!(l1_first, "好");
+    assert_eq!(inner.engine.display_pinyin(), "hao");
+    inner.set_l2_promotion_calibration_measured(
+        calibrated_profile(),
+        ai::PromotionBudget::new(100, 0.05).unwrap(),
+        vec![test_rule(anchor, "好")],
+    );
+    let (status, _) = host.deliver(&result);
+    assert_eq!(status, crate::LxStatus::Ok);
+    let inner = host.inner();
+    let view = inner.promoted_l2(inner.generation).unwrap();
+    assert_eq!(view.l1_index, Some(0));
+    assert_eq!(view.token_id, None);
+    // Stable move: the promoted word goes first, the rest keeps its order.
+    assert_eq!(ai::promoted_first_order(3, 0), None);
+}
+
+#[test]
+fn uncalibrated_or_weak_promotion_never_reports_a_view() {
+    let host = Host::new();
+    let source = committed_source(&host);
+    let anchor: &'static str = Box::leak(source.clone().into_boxed_str());
+    let stamp = host.prepare();
+    let result = host.result_with(
+        &stamp,
+        L2_ONLY_WORD,
+        Some(promote_claim(&stamp, L2_ONLY_WORD, "hao", &source)),
+    );
+    let inner = host.inner();
+    // The claim's quote only matches a rule for a *different* winner, so the
+    // locally derived evidence is the single context anchor. One strong clue is
+    // not enough, even with a calibrated profile and confidence 1.0.
+    inner.set_l2_promotion_calibration_measured(
+        calibrated_profile(),
+        ai::PromotionBudget::new(100, 0.05).unwrap(),
+        vec![test_rule(anchor, "阻止")],
+    );
+    let (status, _) = host.deliver(&result);
+    assert_eq!(status, crate::LxStatus::Ok);
+    let inner = host.inner();
+    assert_eq!(
+        inner.promoted_l2(inner.generation).unwrap(),
+        Default::default()
+    );
+    assert_eq!(inner.l2_overlay.as_ref().unwrap().token_ids.len(), 1);
+}
+
+#[test]
+fn promoted_l2_is_cleared_by_invalidation() {
+    let host = Host::new();
+    let source = committed_source(&host);
+    let anchor: &'static str = Box::leak(source.clone().into_boxed_str());
+    let stamp = host.prepare();
+    let result = host.result_with(
+        &stamp,
+        L2_ONLY_WORD,
+        Some(promote_claim(&stamp, L2_ONLY_WORD, "hao", &source)),
+    );
+    let inner = host.inner();
+    inner.set_l2_promotion_calibration_measured(
+        calibrated_profile(),
+        ai::PromotionBudget::new(100, 0.05).unwrap(),
+        vec![test_rule(anchor, L2_ONLY_WORD)],
+    );
+    let (status, _) = host.deliver(&result);
+    assert_eq!(status, crate::LxStatus::Ok);
+    let inner = host.inner();
+    assert!(
+        inner
+            .promoted_l2(inner.generation)
+            .unwrap()
+            .token_id
+            .is_some()
+    );
+    inner.invalidate_candidates();
+    let generation = inner.generation;
+    assert_eq!(inner.promoted_l2(generation).unwrap(), Default::default());
+}
+
+#[test]
+fn set_first_row_count_is_generation_bound_and_does_not_touch_composition() {
+    let host = Host::new();
+    let generation = host.inner().generation;
+    let keys = host.inner().engine.keys().to_vec();
+    let total = host
+        .inner()
+        .cached_candidate_snapshot
+        .as_ref()
+        .unwrap()
+        .len() as u32;
+    assert!(total >= 2);
+
+    // generation 不匹配 → Stale，不写任何状态。
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_set_first_row_count(host.0, generation + 1, 1) },
+        crate::LxStatus::StaleResult
+    );
+    // 0 条首行（有候选时）/ 超过可见基线 → 拒绝。
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_set_first_row_count(host.0, generation, 0) },
+        crate::LxStatus::InvalidArgument
+    );
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_set_first_row_count(host.0, generation, total + 1) },
+        crate::LxStatus::InvalidArgument
+    );
+    // NULL host → InvalidArgument（不 deref）。
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_set_first_row_count(ptr::null_mut(), generation, 1) },
+        crate::LxStatus::InvalidArgument
+    );
+
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_set_first_row_count(host.0, generation, 1) },
+        crate::LxStatus::Ok
+    );
+
+    let inner = host.inner();
+    // 纯展示度量：generation、组合与候选顺序都不动。
+    assert_eq!(inner.generation, generation);
+    assert_eq!(inner.engine.keys(), keys.as_slice());
+    assert!(inner.first_row_count_is_reported());
+    let order: Vec<String> = inner
+        .cached_candidate_snapshot
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|candidate| inner.engine.resolve(&candidate.text).to_owned())
+        .collect();
+    assert_eq!(order.first().map(String::as_str), Some("好"));
+
+    // 新 frame（按键触发的 invalidate_candidates）清空上报值。
+    inner
+        .handle_key(engine::KeyEvent::Char(b'a'), false)
+        .unwrap();
+    assert!(!host.inner().first_row_count_is_reported());
+}
+
+#[test]
+fn reported_first_row_count_scopes_dedupe_and_promotion_uses_the_full_baseline() {
+    let host = Host::new();
+    let source = committed_source(&host);
+    // 完整基线里 `L2_ONLY_WORD` 出现在首行之后的位置。
+    restore_full_baseline(&host);
+    let inner = host.inner();
+    let all: Vec<String> = inner
+        .cached_candidate_snapshot
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|candidate| inner.engine.resolve(&candidate.text).to_owned())
+        .collect();
+    let index = all
+        .iter()
+        .position(|text| text == L2_ONLY_WORD)
+        .expect("full baseline contains the L2-only word");
+    assert!(index > 0, "fixture requires a non-first-row position");
+    let generation = inner.generation;
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_set_first_row_count(host.0, generation, 1) },
+        crate::LxStatus::Ok
+    );
+
+    let anchor: &'static str = Box::leak(source.clone().into_boxed_str());
+    let stamp = host.prepare();
+    let result = host.result_with(
+        &stamp,
+        L2_ONLY_WORD,
+        Some(promote_claim(&stamp, L2_ONLY_WORD, "hao", &source)),
+    );
+    let inner = host.inner();
+    inner.set_l2_promotion_calibration_measured(
+        calibrated_profile(),
+        ai::PromotionBudget::new(100, 0.05).unwrap(),
+        vec![test_rule(anchor, L2_ONLY_WORD)],
+    );
+    let (status, _) = host.deliver(&result);
+    assert_eq!(status, crate::LxStatus::Ok);
+
+    let inner = host.inner();
+    let view = inner.l2_overlay.as_ref().expect("overlay published");
+    // 首行只有 index==0 的词：同文但位于后页的 L1 候选**不**被去重。
+    assert_eq!(view.result.replacement_candidates.len(), 1);
+    assert_eq!(view.l1_prefix.len(), all.len());
+    // promotion 目标在任意位置都有 index（不是仅首行内查找）。
+    let promoted = inner.promoted_l2(generation).unwrap();
+    assert_eq!(promoted.l1_index, Some(index as u32));
+}
+
+#[test]
+fn set_first_row_count_discards_a_stale_publication_but_keeps_the_pending_request() {
+    let host = Host::new();
+    committed_source(&host);
+    let _pending = host.prepare();
+    let inner = host.inner();
+    let generation = inner.generation;
+    assert!(inner.l2_input.is_some());
+    // 请求在飞：更新展示度量不能取消它。
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_set_first_row_count(host.0, generation, 2) },
+        crate::LxStatus::Ok
+    );
+    assert_eq!(host.inner().generation, generation);
+    assert!(host.inner().first_row_count_is_reported());
+
+    // 发布一次 overlay，然后改动首行度量：旧 token/decision 必须失效。
+    let stamp = host.prepare();
+    let result = host.result(&stamp, L2_ONLY_WORD);
+    let (status, _) = host.deliver(&result);
+    assert_eq!(status, crate::LxStatus::Ok);
+    let inner = host.inner();
+    let view = inner.l2_overlay.as_ref().expect("overlay published");
+    let token = view.token_ids[0];
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_set_first_row_count(host.0, generation, 1) },
+        crate::LxStatus::Ok
+    );
+
+    let inner = host.inner();
+    assert!(inner.l2_overlay.is_none());
+    assert_eq!(inner.promoted_l2(generation).unwrap(), Default::default());
+    let mut out: *const crate::abi::LxFrame = ptr::null();
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_select_l2_candidate(host.0, token, generation, &mut out) },
+        crate::LxStatus::StaleResult
+    );
+    assert!(out.is_null());
+}
+
+#[test]
+fn repeat_reporting_the_same_first_row_keeps_the_published_overlay_selectable() {
+    let host = Host::new();
+    committed_source(&host);
+    let generation = host.inner().generation;
+    // 首次上报（此刻还没有 overlay）：纯度量。
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_set_first_row_count(host.0, generation, 2) },
+        crate::LxStatus::Ok
+    );
+
+    let stamp = host.prepare();
+    let result = host.result(&stamp, L2_ONLY_WORD);
+    let (status, _) = host.deliver(&result);
+    assert_eq!(status, crate::LxStatus::Ok);
+    let inner = host.inner();
+    let view = inner.l2_overlay.as_ref().expect("overlay published");
+    let token = view.token_ids[0];
+
+    // 幂等重报：Swift 每次 render 都会上报同一个首行条数，不能清掉已发布 token。
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_set_first_row_count(host.0, generation, 2) },
+        crate::LxStatus::Ok
+    );
+    let inner = host.inner();
+    assert!(inner.l2_overlay.is_some());
+    assert_eq!(inner.l2_overlay.as_ref().unwrap().token_ids[0], token);
+
+    // token 仍然可选：报告重复不能把它变成失效 token。
+    let mut out: *const crate::abi::LxFrame = ptr::null();
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_select_l2_candidate(host.0, token, generation, &mut out) },
+        crate::LxStatus::Ok
+    );
+    let frame = unsafe { &*out };
+    let commit = unsafe {
+        std::str::from_utf8(core::slice::from_raw_parts(
+            frame.commit.ptr,
+            frame.commit.len as usize,
+        ))
+    }
+    .unwrap();
+    assert_eq!(commit, L2_ONLY_WORD);
+}
+
+// ---- 生产 L2 语义上下文（`continuation_enabled` 已退役）----
+
+/// 一个“空闲”宿主身份：revision 域全零，满足 `TrackBCEvent::validate` 的
+/// `idle_identity` 要求；session/activation/client token 用于 `same_host`。
+fn idle_track_bc_identity(generation: u64) -> ai::TrackBCIdentity {
+    ai::TrackBCIdentity {
+        session_id: 1,
+        generation,
+        request_id: 0,
+        cohort_id: 0,
+        client_token: 3,
+        activation_token: 1,
+        input_epoch: 1,
+        composition_revision: 0,
+        context_revision: 0,
+        candidate_revision: 0,
+        publication_revision: 0,
+        anchor_revision: 0,
+        frame_generation: 0,
+        transaction_id: 0,
+        apply_nonce: 0,
+    }
+}
+
+fn process_track_bc_event(
+    host: &Host,
+    identity: ai::TrackBCIdentity,
+    payload: ai::TrackBCEventPayload,
+    now_ms: u64,
+) {
+    let event = ai::TrackBCEvent {
+        identity,
+        now_ms,
+        flags: 0,
+        payload,
+    };
+    if let Err(error) = event.validate() {
+        panic!(
+            "track_bc event validate failed: {error:?} payload={:?}",
+            event.payload
+        );
+    }
+    host.inner().ai.runtime.process_track_bc(event, now_ms);
+}
+
+/// 以真实 `L1Commit{OwnCommit}` proof 建立 own-context 资格，再投一段有界短期 context。
+fn establish_owned_context(host: &Host, identity: ai::TrackBCIdentity, text: &str) {
+    process_track_bc_event(
+        host,
+        identity,
+        ai::TrackBCEventPayload::L1Commit {
+            kind: ai::CommitKind::OwnCommit,
+            outcome: ai::CommitOutcome::Success,
+            segment_id: 1,
+            proof: Some(ai::CommitProof {
+                segment_id: 1,
+                source: ai::ProofSource::OwnCommit,
+                range: ai::Utf16Span {
+                    location: 0,
+                    length: 1,
+                },
+                original: "好".into(),
+                expected_replacement_range: ai::Utf16Span {
+                    location: 0,
+                    length: 1,
+                },
+            }),
+        },
+        1_000,
+    );
+    let mut context_identity = identity;
+    context_identity.context_revision = 1;
+    process_track_bc_event(
+        host,
+        context_identity,
+        ai::TrackBCEventPayload::ContextChanged {
+            context_revision: 1,
+            context: ai::ContextRecord {
+                segments: vec![ai::TrackBCContextSegment {
+                    segment_id: 1,
+                    text: text.into(),
+                }],
+            },
+        },
+        1_000,
+    );
+}
+
+/// 配置 v2（`continuation_enabled` 恒为 false：该 flag 已退役）。
+fn configure_v2(host: &Host, identity: crate::ai_abi::LxAiIdentity, config: &ai::L2ConfigV2) {
+    let payload =
+        crate::ai_wire::encode_track_b_event_v2(&ai::TrackBEventV2::ConfigChanged(config.clone()))
+            .unwrap();
+    let event = LxAiEvent {
+        size: size_of::<LxAiEvent>() as u32,
+        version: 1,
+        identity,
+        kind: 21,
+        flags: 0,
+        now_ms: 750,
+        payload: bytes(&payload),
+        reserved0: 0,
+        reserved1: 0,
+    };
+    let mut batch = ptr::null();
+    assert_eq!(
+        unsafe { lx_host_ai_process(host.0, &event, &mut batch) },
+        LxStatus::Ok
+    );
+    assert_eq!(host.inner().ai.runtime.track_b_v2_config(), Some(config));
+}
+
+#[test]
+fn retired_continuation_flag_still_carries_owned_context() {
+    let host = Host::new();
+    let generation = host.inner().engine.l2_registration_stamp().generation;
+    let identity = idle_track_bc_identity(generation);
+    process_track_bc_event(
+        &host,
+        identity,
+        ai::TrackBCEventPayload::Activate {
+            activation_token: identity.activation_token,
+            client_token: identity.client_token,
+            session_id: identity.session_id,
+        },
+        0,
+    );
+
+    let mut lx_identity = host.inner().ai.last_identity();
+    lx_identity.session_id = identity.session_id;
+    lx_identity.generation = generation;
+    lx_identity.client_token = identity.client_token;
+    lx_identity.activation_token = identity.activation_token;
+    lx_identity.input_epoch = identity.input_epoch;
+    host.inner().ai.set_last_identity(lx_identity);
+
+    let config = ai::L2ConfigV2 {
+        config_revision: 1,
+        capability_revision: 1,
+        ai_enabled: true,
+        mode: ai::L2ProviderMode::Local,
+        continuation_enabled: false,
+        tail_slots: 2,
+        cloud_policy: 0,
+        consent_revision: 1,
+        cloud_ready: false,
+        local_model_identity: None,
+    };
+    configure_v2(&host, lx_identity, &config);
+
+    establish_owned_context(&host, identity, "明天开会");
+
+    let _ = host
+        .inner()
+        .start_cloud_l2(identity, 1_000)
+        .expect("start_cloud_l2");
+    let bound = host.inner().l2_input.as_ref().expect("bound input");
+    let request = &bound.input;
+    assert_eq!(
+        request.payload().association_mode,
+        AssociationMode::Enabled,
+        "context 存在 ⇒ 冻结 wire 上仍上报 Enabled（仅表示 context-present）"
+    );
+    assert_eq!(request.request().association_mode, AssociationMode::Enabled);
+    let context = request
+        .payload()
+        .context
+        .as_ref()
+        .expect("已授权的本会话 context 必须随请求上行");
+    assert_eq!(context.segments.len(), 1);
+    assert_eq!(context.segments[0].text, "明天开会");
+    assert_eq!(
+        request.request().context_revision,
+        host.inner().engine.l2_registration_stamp().context_revision
+    );
+
+    // 响应不变性（associations 恒空、L1 完整）由既有回归覆盖：本测试只钉住
+    // “context 已授权就上行、无需 continuation 开关”这一条。
+}
+
+#[test]
+fn absent_context_keeps_l1_without_requiring_context() {
+    let host = Host::new();
+    let request = host.dispatch(host.envelope());
+    assert!(request.payload.context.is_none());
+    assert_eq!(
+        request.payload.association_mode,
+        AssociationMode::DisabledWithoutContext
+    );
+    assert_eq!(
+        request.stamp.association_mode,
+        AssociationMode::DisabledWithoutContext
+    );
+    let result = host.result(&request.stamp, L2_ONLY_WORD);
+    assert!(result.associations.is_empty());
+    assert_eq!(host.deliver(&result).0, LxStatus::Ok);
+    let frame = host.inner().publish().unwrap();
+    assert!(
+        unsafe { (*frame).candidate_count } > 0,
+        "没有 context 也必须给出完整 L1"
+    );
+}
+
+// MARK: - L2 promotion 执行链（统一投影表：apply / select / nav / count）
+
+/// 跑完一次**真实** gate 流程：committed source → 投递请求 → 带 decision 的 result →
+/// 注入校准 + 明确声明的 measured 风险证据 → deliver。
+///
+/// 生产链路只少最后一步的「显式测量声明」（`set_l2_promotion_calibration_measured`
+/// 是 `cfg(test)`，生产的三个风险维度恒为 `Unmeasured`，因此 production promotion
+/// 整体不可达）。
+fn kick_promotion(host: &Host, target: &str) {
+    let target: &'static str = Box::leak(target.to_owned().into_boxed_str());
+    let source = committed_source(host);
+    let stamp = host.prepare();
+    let claim = promote_claim(&stamp, target, "hao", &source);
+    // 这里故意带一个 L1 里没有的补充词，好让 overlay 非空：本 helper 只用来测
+    // **带 supplement** 的形状。零 supplement 的 promote-only 路径由
+    // `promote_only_*` 系列用例覆盖（它们不依赖任何 dummy 词）。
+    let result = host.result_with(&stamp, L2_ONLY_WORD, Some(claim));
+    let anchor: &'static str = Box::leak(source.clone().into_boxed_str());
+    host.inner().set_l2_promotion_calibration_measured(
+        calibrated_profile(),
+        ai::PromotionBudget::new(100, 0.05).unwrap(),
+        vec![test_rule(anchor, target)],
+    );
+    assert_eq!(host.deliver(&result).0, LxStatus::Ok);
+}
+
+/// 待应用项的 `(display_revision, stable_id)`。
+fn pending_ids(host: &Host) -> (u64, u64) {
+    let inner = host.inner();
+    let pending = inner
+        .l2_pending_promotion
+        .as_ref()
+        .expect("a pending promotion");
+    (pending.display_revision, pending.stable_id)
+}
+
+/// 投影表口径的展示文本（frame 用的同一来源）。
+fn projected_texts(host: &Host) -> Vec<String> {
+    let inner = host.inner();
+    let total = inner.display_total().unwrap();
+    inner
+        .display_window(0, total)
+        .unwrap()
+        .iter()
+        .map(|candidate| inner.engine.resolve(&candidate.text).to_owned())
+        .collect()
+}
+
+/// 原始 L1 基线文本（candidateSnapshot / digest 的来源，永不重排）。
+fn baseline_texts(host: &Host) -> Vec<String> {
+    let inner = host.inner();
+    inner
+        .l2_snapshot()
+        .unwrap()
+        .candidates()
+        .iter()
+        .map(|candidate| candidate.text().to_owned())
+        .collect()
+}
+
+fn apply_pending(host: &Host) {
+    let inner = host.inner();
+    let generation = inner.generation;
+    let (revision, stable_id) = pending_ids(host);
+    assert!(
+        inner
+            .apply_l2_promotion(generation, revision, stable_id)
+            .is_ok(),
+        "apply must succeed on a fully verified pending promotion"
+    );
+}
+
+/// 第一个（非首位）既有候选文本，用于「任意位置 → 首槽」。
+fn second_l1_text(host: &Host) -> String {
+    let inner = host.inner();
+    let texts = baseline_texts(host);
+    assert!(texts.len() >= 2, "fixture needs at least two L1 candidates");
+    let _ = inner;
+    texts[1].clone()
+}
+
+#[test]
+fn l1_non_first_target_moves_to_front_and_keeps_relative_order() {
+    let host = Host::new();
+    let target = second_l1_text(&host);
+    let baseline = baseline_texts(&host);
+    kick_promotion(&host, &target);
+    let inner = host.inner();
+    assert_eq!(
+        inner.promoted_l2(inner.generation).unwrap().l1_index,
+        Some(1),
+        "the gate must report the真实 baseline index"
+    );
+    apply_pending(&host);
+    let texts = projected_texts(&host);
+    assert_eq!(texts[0], target, "target becomes the first slot");
+    // 完整原 L1：只搬走目标、其余相对次序不变、无复制。
+    let mut expected: Vec<String> = baseline.iter().filter(|t| **t != target).cloned().collect();
+    expected.insert(0, target.clone());
+    let l1_only: Vec<String> = texts
+        .iter()
+        .filter(|t| baseline.contains(t))
+        .cloned()
+        .collect();
+    assert_eq!(l1_only, expected, "完整原 L1 只搬走目标、其余相对次序不变");
+    assert!(
+        host.inner().l2_projection.as_ref().unwrap().slots[0].ai_promoted,
+        "首槽携带 AI 确认标记"
+    );
+}
+
+#[test]
+fn first_slot_target_has_no_duplicate_copy() {
+    let host = Host::new();
+    let baseline = baseline_texts(&host);
+    let target = baseline[0].clone();
+    kick_promotion(&host, &target);
+    apply_pending(&host);
+    let texts = projected_texts(&host);
+    assert_eq!(texts[0], target);
+    assert_eq!(
+        texts.iter().filter(|text| **text == target).count(),
+        1,
+        "目标已首时不得出现第二份副本"
+    );
+    // 主投影 == 完整的原 L1 基线（目标稳定去重移首），既不短也不长。
+    assert_eq!(texts, baseline, "L1 完整、稳定序、无 supplement、无重复");
+}
+
+/// 契约：L1 目标的 promotion **不把任何 L2 token 塞进主投影**，普通 L1 分页的条数
+/// 与页边界都不因 supplement 变化；未 promote 的 token 仍留在 overlay 专属域。
+#[test]
+fn supplement_token_stays_out_of_the_main_projection() {
+    let host = Host::new();
+    let baseline = baseline_texts(&host);
+    let target = baseline[0].clone();
+    kick_promotion(&host, &target);
+    let overlay_token = host.inner().overlay_token_ids()[0];
+    apply_pending(&host);
+    let inner = host.inner();
+    let projection = inner.l2_projection.as_ref().expect("installed").clone();
+    assert_eq!(
+        projection.slots.len(),
+        baseline.len(),
+        "主表长度恒等于原 L1 基线长度（追加契约，不是扩容）"
+    );
+    assert!(
+        projection.slots.iter().all(|slot| slot.target
+            != crate::host::l2_promotion::SlotTarget::L2Token {
+                token_id: overlay_token
+            }),
+        "L1 目标的主表里不得出现任何 L2 token"
+    );
+    let texts = projected_texts(&host);
+    assert_eq!(texts, baseline);
+    assert!(!texts.contains(&L2_ONLY_WORD.to_string()));
+    // 普通 L1 分页：page_size=2，第一页仍是原基线前两条。
+    assert_eq!(inner.display_total().unwrap(), baseline.len());
+    let page: Vec<String> = inner
+        .display_window(0, 2)
+        .unwrap()
+        .iter()
+        .map(|candidate| inner.engine.resolve(&candidate.text).to_owned())
+        .collect();
+    assert_eq!(page, baseline[..2].to_vec());
+    // 未 promote 的 token 仍可经 select_l2_candidate 独立提交（overlay 专属域还在）。
+    let generation = inner.generation;
+    let host_ptr = host.0;
+    let mut out: *const crate::abi::LxFrame = ptr::null();
+    assert_eq!(
+        unsafe {
+            crate::ai_abi::lx_host_select_l2_candidate(
+                host_ptr,
+                overlay_token,
+                generation,
+                &mut out,
+            )
+        },
+        crate::LxStatus::Ok
+    );
+    let frame = unsafe { &*out };
+    assert_eq!(frame.commit.len as usize, L2_ONLY_WORD.len());
+    // 默认不学习：这次提交不会把该词抬成 "hao" 的首选。
+    let inner = host.inner();
+    for key in b"hao" {
+        inner.engine.handle(engine::KeyEvent::Char(*key));
+    }
+    let order: Vec<String> = inner
+        .engine
+        .candidates(0, 5)
+        .iter()
+        .map(|candidate| inner.engine.resolve(&candidate.text).to_owned())
+        .collect();
+    assert_eq!(
+        order.first().map(String::as_str),
+        Some(baseline[0].as_str())
+    );
+}
+
+/// 两个真实 supplement（overlay 满 1–2 额外槽）+ 其中一个被 promote：主表只多出**它
+/// 自己**，另一个既不被塞进普通 slots、也不丢失，仍走 `select_l2_candidate` 独立提交。
+#[test]
+fn promoted_token_does_not_swallow_the_other_supplements() {
+    let host = Host::new();
+    let source = committed_source(&host);
+    // 两个 L2-only 候选都必须先离开 L1 有界页，否则 overlay 里的同词 token 会和 L1
+    // 候选撞文本（这不是本用例要测的东西）。
+    {
+        let inner = host.inner();
+        let kept: Vec<engine::Candidate> = inner
+            .engine
+            .candidates(0, usize::MAX)
+            .iter()
+            .filter(|candidate| {
+                let text = inner.engine.resolve(&candidate.text);
+                text != L2_ONLY_WORD && text != SECOND_L2_ONLY_WORD
+            })
+            .cloned()
+            .collect();
+        inner.override_candidates_for_test(kept);
+        inner.ensure_candidates().unwrap();
+    }
+    let baseline = baseline_texts(&host);
+    let anchor: &'static str = Box::leak(source.clone().into_boxed_str());
+    let stamp = host.prepare();
+    let result = host.result_with_words(
+        &stamp,
+        &[L2_ONLY_WORD, SECOND_L2_ONLY_WORD],
+        Some(promote_claim(&stamp, L2_ONLY_WORD, "hao", &source)),
+    );
+    let inner = host.inner();
+    inner.set_l2_promotion_calibration_measured(
+        calibrated_profile(),
+        ai::PromotionBudget::new(100, 0.05).unwrap(),
+        vec![test_rule(anchor, L2_ONLY_WORD)],
+    );
+    assert_eq!(host.deliver(&result).0, LxStatus::Ok);
+    let inner = host.inner();
+    let tokens = inner.overlay_token_ids();
+    assert_eq!(tokens.len(), 2, "overlay 的 1–2 个额外槽都在");
+    apply_pending(&host);
+    let inner = host.inner();
+    let projection = inner.l2_projection.as_ref().expect("installed").clone();
+    assert_eq!(
+        projection.slots.len(),
+        baseline.len() + 1,
+        "主表 = promoted token + 完整原 L1（追加契约）"
+    );
+    assert!(projection.slots[0].ai_promoted);
+    let l2_slots: Vec<u64> = projection
+        .slots
+        .iter()
+        .filter_map(|slot| match slot.target {
+            crate::host::l2_promotion::SlotTarget::L2Token { token_id } => Some(token_id),
+            crate::host::l2_promotion::SlotTarget::L1 { .. } => None,
+        })
+        .collect();
+    assert_eq!(
+        l2_slots,
+        vec![tokens[0]],
+        "主表只允许出现被 promote 的那一个 token"
+    );
+    let l1_order: Vec<u32> = projection
+        .slots
+        .iter()
+        .filter_map(|slot| match slot.target {
+            crate::host::l2_promotion::SlotTarget::L1 { base_index } => Some(base_index),
+            crate::host::l2_promotion::SlotTarget::L2Token { .. } => None,
+        })
+        .collect();
+    assert_eq!(
+        l1_order,
+        (0..u32::try_from(baseline.len()).unwrap()).collect::<Vec<u32>>(),
+        "L1 完整、稳定序、不丢不重复"
+    );
+    let texts = projected_texts(&host);
+    assert_eq!(texts[0], L2_ONLY_WORD);
+    assert_eq!(texts[1..], baseline[..]);
+    assert!(!texts.contains(&SECOND_L2_ONLY_WORD.to_string()));
+    // 普通 L1 分页不因 supplement 缩水：总数 = 基线 + 1，第二页仍连续。
+    assert_eq!(inner.display_total().unwrap(), baseline.len() + 1);
+    let page: Vec<String> = inner
+        .display_window(2, 4)
+        .unwrap()
+        .iter()
+        .map(|candidate| inner.engine.resolve(&candidate.text).to_owned())
+        .collect();
+    assert_eq!(page, baseline[1..3].to_vec());
+    // 另一个未 promote 的 token 仍然可提交，且与被 promote 的不冲突。
+    let generation = inner.generation;
+    let host_ptr = host.0;
+    let mut out: *const crate::abi::LxFrame = ptr::null();
+    assert_eq!(
+        unsafe {
+            crate::ai_abi::lx_host_select_l2_candidate(host_ptr, tokens[1], generation, &mut out)
+        },
+        crate::LxStatus::Ok
+    );
+    let frame = unsafe { &*out };
+    assert_eq!(frame.commit.len as usize, SECOND_L2_ONLY_WORD.len());
+    // 默认不学习：提交过的 supplement 不会成为 "hao" 的首选。
+    let inner = host.inner();
+    for key in b"hao" {
+        inner.engine.handle(engine::KeyEvent::Char(*key));
+    }
+    let order: Vec<String> = inner
+        .engine
+        .candidates(0, 5)
+        .iter()
+        .map(|candidate| inner.engine.resolve(&candidate.text).to_owned())
+        .collect();
+    assert_eq!(
+        order.first().map(String::as_str),
+        Some(baseline[0].as_str())
+    );
+}
+
+/// 真实 C ABI 边界回归：L2 token 目标的投影主表长度是 N+1，末槽（start = N）
+/// 必须经 `lx_host_set_view` / `lx_host_query_slice` 正常可达，N+1 越界必须拒绝且零
+/// mutation；最后用该槽的 stable id 走 `lx_host_select_l2_promotion_target` 提交原 L1
+/// 末候选，确认 stable id 映射正确。
+#[test]
+fn l2_token_projection_tail_is_addressable_via_real_abi() {
+    use crate::abi::*;
+    let host = Host::new();
+    let baseline = baseline_texts(&host);
+    let n = baseline.len();
+    kick_promotion(&host, L2_ONLY_WORD);
+    apply_pending(&host);
+    let inner = host.inner();
+    assert_eq!(inner.display_total().unwrap(), n + 1);
+    let generation = inner.generation;
+    let (revision, last_stable, last_target) = {
+        let projection = inner.l2_projection.as_ref().expect("installed");
+        assert!(matches!(
+            projection.slots[0].target,
+            crate::host::l2_promotion::SlotTarget::L2Token { .. }
+        ));
+        let last = projection.slots.last().expect("tail slot");
+        (projection.display_revision, last.stable_id, last.target)
+    };
+
+    // 末槽精确视窗：start/highlight 都是 N（原实现按 L1 基线 N 校验会误拒）。
+    let mut out: *const LxFrame = ptr::null();
+    let view = LxViewRequest {
+        size: size_of::<LxViewRequest>() as u32,
+        version: crate::abi::LX_ABI_VERSION,
+        expected_generation: generation,
+        start: n as u32,
+        highlight: n as u32,
+        flags: 0,
+        reserved0: 0,
+    };
+    assert_eq!(
+        unsafe { crate::host::lx_host_set_view(host.0, &view, &mut out) },
+        LxStatus::Ok
+    );
+    let frame = unsafe { &*out };
+    assert_eq!(frame.window_start as usize, n);
+    assert_eq!(frame.highlight as usize, n);
+    assert_eq!(frame.candidate_count, 1);
+    let candidate = unsafe { &*frame.candidates_ptr };
+    let text =
+        unsafe { core::slice::from_raw_parts(candidate.text.ptr, candidate.text.len as usize) };
+    assert_eq!(text, baseline[n - 1].as_bytes());
+
+    // slice 走同一展示表：total = N+1，末槽文本等于原 L1 最后一条。
+    let generation = host.inner().generation;
+    let mut slice_out: *const LxSliceResult = ptr::null();
+    let slice_req = LxSliceRequest {
+        size: size_of::<LxSliceRequest>() as u32,
+        version: crate::abi::LX_ABI_VERSION,
+        expected_generation: generation,
+        start: n as u32,
+        limit: 1,
+        flags: 0,
+        reserved0: 0,
+    };
+    assert_eq!(
+        unsafe { crate::host::lx_host_query_slice(host.0, &slice_req, &mut slice_out) },
+        LxStatus::Ok
+    );
+    let slice = unsafe { &*slice_out };
+    assert_eq!(slice.total as usize, n + 1);
+    assert_eq!(slice.actual_start as usize, n);
+    assert_eq!(slice.count, 1);
+    let item = unsafe { &*slice.items };
+    let text = unsafe { core::slice::from_raw_parts(item.text.ptr, item.text.len as usize) };
+    assert_eq!(text, baseline[n - 1].as_bytes());
+
+    // N+1 越界：拒绝且 window_start / highlight / generation / 投影全部不变。
+    let before = {
+        let inner = host.inner();
+        (
+            inner.generation,
+            inner.window_start,
+            inner.highlight,
+            inner.display_total().unwrap(),
+            inner
+                .l2_projection
+                .as_ref()
+                .map(|projection| projection.slots.len()),
+        )
+    };
+    let bad = LxViewRequest {
+        expected_generation: generation,
+        start: (n + 1) as u32,
+        highlight: (n + 1) as u32,
+        ..view
+    };
+    let mut bad_out: *const LxFrame = ptr::null();
+    assert_eq!(
+        unsafe { crate::host::lx_host_set_view(host.0, &bad, &mut bad_out) },
+        LxStatus::InvalidArgument
+    );
+    assert!(bad_out.is_null());
+    let after = {
+        let inner = host.inner();
+        (
+            inner.generation,
+            inner.window_start,
+            inner.highlight,
+            inner.display_total().unwrap(),
+            inner
+                .l2_projection
+                .as_ref()
+                .map(|projection| projection.slots.len()),
+        )
+    };
+    assert_eq!(after, before, "失败必须零 mutation");
+
+    // stable id 选择：末槽 unmodified 目标就是原 L1 最后一条；这里按该槽自己的
+    // base_index 从 Engine 取期望文本（fixture 的 candidate override 只约束展示基线，
+    // 不改变 Engine 自身下标空间）。
+    let expected_commit = {
+        let crate::host::l2_promotion::SlotTarget::L1 { base_index } = last_target else {
+            panic!("tail slot of an L2-token projection must be an L1 slot");
+        };
+        let inner = host.inner();
+        let all = inner.engine.candidates(0, usize::MAX);
+        let candidate = all.get(base_index as usize).expect("tail base candidate");
+        inner.engine.resolve(&candidate.text).to_owned()
+    };
+    let mut selected: *const LxFrame = ptr::null();
+    assert_eq!(
+        unsafe {
+            crate::ai_abi::lx_host_select_l2_promotion_target(
+                host.0,
+                generation,
+                revision,
+                last_stable,
+                &mut selected,
+            )
+        },
+        LxStatus::Ok
+    );
+    let frame = unsafe { &*selected };
+    let commit =
+        unsafe { core::slice::from_raw_parts(frame.commit.ptr, frame.commit.len as usize) };
+    assert_eq!(commit, expected_commit.as_bytes());
+}
+
+/// L1 目标的投影主表长度恒为 N：末位合法下标是 N-1，start = N 必须按越界拒绝，
+/// 同样零 mutation。
+#[test]
+fn l1_target_projection_total_stays_baseline_and_rejects_start_n() {
+    use crate::abi::*;
+    let host = Host::new();
+    let baseline = baseline_texts(&host);
+    let n = baseline.len();
+    let target = baseline[0].clone();
+    kick_promotion(&host, &target);
+    apply_pending(&host);
+    let inner = host.inner();
+    assert_eq!(inner.display_total().unwrap(), n);
+    let generation = inner.generation;
+    let before = (
+        inner.generation,
+        inner.window_start,
+        inner.highlight,
+        inner.display_total().unwrap(),
+        inner
+            .l2_projection
+            .as_ref()
+            .map(|projection| projection.slots.len()),
+    );
+    let view = LxViewRequest {
+        size: size_of::<LxViewRequest>() as u32,
+        version: crate::abi::LX_ABI_VERSION,
+        expected_generation: generation,
+        start: n as u32,
+        highlight: n as u32,
+        flags: 0,
+        reserved0: 0,
+    };
+    let mut out: *const LxFrame = ptr::null();
+    assert_eq!(
+        unsafe { crate::host::lx_host_set_view(host.0, &view, &mut out) },
+        LxStatus::InvalidArgument
+    );
+    assert!(out.is_null());
+    let inner = host.inner();
+    let after = (
+        inner.generation,
+        inner.window_start,
+        inner.highlight,
+        inner.display_total().unwrap(),
+        inner
+            .l2_projection
+            .as_ref()
+            .map(|projection| projection.slots.len()),
+    );
+    assert_eq!(after, before, "失败必须零 mutation");
+}
+
+/// installed promotion 投影在合法首行度量更新下必须原样保留：`apply` 之后的首次
+/// render 常会以新的 count 回调，不能把刚安装的首词/稳定 id 丢掉。合法校验（stale、
+/// 0、越界）仍然先执行。
+#[test]
+fn installed_projection_survives_a_different_first_row_count_report() {
+    use crate::abi::*;
+    let host = Host::new();
+    kick_promotion(&host, L2_ONLY_WORD);
+    apply_pending(&host);
+    let inner = host.inner();
+    let generation = inner.generation;
+    let total = inner.display_total().unwrap();
+    let before = inner.l2_promotion_snapshot(generation).unwrap();
+    assert!(before.slots[0].ai_promoted);
+    assert!(matches!(
+        before.slots[0].target,
+        crate::host::l2_promotion::SlotTarget::L2Token { .. }
+    ));
+    let stable_ids: Vec<u64> = before.slots.iter().map(|slot| slot.stable_id).collect();
+
+    // 合法校验不能被跳过：0 / 越界 / stale 全部拒绝，且投影不变。
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_set_first_row_count(host.0, generation, 0) },
+        LxStatus::InvalidArgument
+    );
+    assert_eq!(
+        unsafe {
+            crate::ai_abi::lx_host_set_first_row_count(
+                host.0,
+                generation,
+                u32::try_from(total).unwrap() + 1,
+            )
+        },
+        LxStatus::InvalidArgument
+    );
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_set_first_row_count(host.0, generation + 1, 1) },
+        LxStatus::StaleResult
+    );
+    let rejected = host.inner().l2_promotion_snapshot(generation).unwrap();
+    assert_eq!(rejected.display_revision, before.display_revision);
+    assert_eq!(
+        rejected
+            .slots
+            .iter()
+            .map(|slot| slot.stable_id)
+            .collect::<Vec<_>>(),
+        stable_ids
+    );
+
+    // apply 时记录的首行是 2；新的不同合法 count 只更新度量，不丢投影。
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_set_first_row_count(host.0, generation, 1) },
+        LxStatus::Ok
+    );
+    let inner = host.inner();
+    assert_eq!(inner.generation, generation, "首行度量不改 generation");
+    assert!(inner.first_row_count_is_reported());
+    let after = inner.l2_promotion_snapshot(generation).unwrap();
+    assert_eq!(after.display_revision, before.display_revision);
+    assert_eq!(after.promoted_stable_id, before.promoted_stable_id);
+    assert_eq!(
+        after
+            .slots
+            .iter()
+            .map(|slot| slot.stable_id)
+            .collect::<Vec<_>>(),
+        stable_ids,
+        "稳定 id 表不得因首行度量变化而重建"
+    );
+    assert!(after.slots[0].ai_promoted);
+    assert!(matches!(
+        after.slots[0].target,
+        crate::host::l2_promotion::SlotTarget::L2Token { .. }
+    ));
+
+    // promoted 首词仍可经统一投影选择上屏。
+    let mut out: *const LxFrame = ptr::null();
+    assert_eq!(
+        unsafe {
+            crate::ai_abi::lx_host_select_l2_promotion_target(
+                host.0,
+                generation,
+                after.display_revision,
+                after.promoted_stable_id,
+                &mut out,
+            )
+        },
+        LxStatus::Ok
+    );
+    let frame = unsafe { &*out };
+    let commit =
+        unsafe { core::slice::from_raw_parts(frame.commit.ptr, frame.commit.len as usize) };
+    assert_eq!(commit, L2_ONLY_WORD.as_bytes());
+}
+
+#[test]
+fn apply_is_at_most_once_and_stale_payloads_are_rejected() {
+    let host = Host::new();
+    let target = second_l1_text(&host);
+    kick_promotion(&host, &target);
+    let inner = host.inner();
+    let generation = inner.generation;
+    let (revision, stable_id) = pending_ids(&host);
+    // 旧 display revision / 旧 stable id：同 generation 也必须拒绝，且无副作用。
+    assert_eq!(
+        inner
+            .apply_l2_promotion(generation, revision + 1, stable_id)
+            .err(),
+        Some(LxStatus::StaleResult)
+    );
+    assert_eq!(
+        inner
+            .apply_l2_promotion(generation, revision, stable_id + 1)
+            .err(),
+        Some(LxStatus::StaleResult)
+    );
+    assert!(inner.l2_projection.is_none());
+    assert!(inner.l2_pending_promotion.is_some());
+    assert!(
+        inner
+            .apply_l2_promotion(generation, revision, stable_id)
+            .is_ok()
+    );
+    let slots = inner.l2_projection.as_ref().unwrap().slots.clone();
+    // 第二次 apply（同一 payload）必须被拒绝且不改状态。
+    assert_eq!(
+        inner
+            .apply_l2_promotion(generation, revision, stable_id)
+            .err(),
+        Some(LxStatus::StaleResult)
+    );
+    assert_eq!(
+        inner.l2_projection.as_ref().unwrap().slots,
+        slots,
+        "重复 apply 不得改动已安装的投影"
+    );
+}
+
+#[test]
+fn selecting_an_l1_slot_commits_through_the_normal_path() {
+    let host = Host::new();
+    let target = second_l1_text(&host);
+    kick_promotion(&host, &target);
+    apply_pending(&host);
+    let inner = host.inner();
+    let generation = inner.generation;
+    let revision = inner.l2_projection.as_ref().unwrap().display_revision;
+    let slot = inner.l2_projection.as_ref().unwrap().slots[0];
+    assert!(slot.ai_promoted);
+    assert!(
+        inner
+            .select_projection_target(generation, revision, slot.stable_id)
+            .is_ok()
+    );
+    assert_eq!(inner.engine.last_commit().unwrap().text, target);
+    assert_eq!(
+        inner.generation,
+        generation + 1,
+        "正常 Select 提交推进 generation"
+    );
+    assert!(
+        inner.l2_projection.is_none(),
+        "commit 后投影与 opaque id 一起被消费"
+    );
+}
+
+#[test]
+fn selecting_a_promoted_l2_token_commits_without_learning() {
+    let host = Host::new();
+    kick_promotion(&host, L2_ONLY_WORD);
+    apply_pending(&host);
+    let inner = host.inner();
+    let generation = inner.generation;
+    let revision = inner.l2_projection.as_ref().unwrap().display_revision;
+    let slot = inner
+        .l2_projection
+        .as_ref()
+        .unwrap()
+        .slots
+        .iter()
+        .find(|slot| slot.target.is_token_slot())
+        .copied()
+        .expect("promoted token slot");
+    assert!(slot.ai_promoted);
+    assert!(
+        inner
+            .select_projection_target(generation, revision, slot.stable_id)
+            .is_ok()
+    );
+    assert_eq!(inner.engine.last_commit().unwrap().text, L2_ONLY_WORD);
+    // Engine 侧 token 一次性消费：投影已清，重复选择失败。
+    assert!(inner.l2_projection.is_none());
+    assert_eq!(
+        inner
+            .select_projection_target(inner.generation, revision, slot.stable_id)
+            .err(),
+        Some(LxStatus::StaleResult)
+    );
+}
+
+#[test]
+fn navigation_keeps_projection_identity_and_token() {
+    let host = Host::new();
+    kick_promotion(&host, L2_ONLY_WORD);
+    apply_pending(&host);
+    let inner = host.inner();
+    let revision = inner.l2_projection.as_ref().unwrap().display_revision;
+    let slots = inner.l2_projection.as_ref().unwrap().slots.clone();
+    assert!(inner.move_selection(1).unwrap());
+    inner.navigation_epoch = inner.navigation_epoch.wrapping_add(1);
+    inner.generation = inner.generation.wrapping_add(1);
+    inner.rebind_projection_generation();
+    let inner = host.inner();
+    assert!(inner.projection_active(), "导航不丢弃投影");
+    assert_eq!(
+        inner.l2_projection.as_ref().unwrap().display_revision,
+        revision
+    );
+    assert_eq!(inner.l2_projection.as_ref().unwrap().slots, slots);
+    let generation = inner.generation;
+    assert!(
+        inner
+            .select_projection_target(generation, revision, slots[0].stable_id)
+            .is_ok()
+    );
+    assert_eq!(inner.engine.last_commit().unwrap().text, L2_ONLY_WORD);
+}
+
+#[test]
+fn late_apply_after_navigation_is_frozen() {
+    let host = Host::new();
+    kick_promotion(&host, L2_ONLY_WORD);
+    let inner = host.inner();
+    inner.navigation_epoch = inner.navigation_epoch.wrapping_add(1);
+    let generation = inner.generation;
+    let (revision, stable_id) = pending_ids(&host);
+    assert_eq!(
+        inner
+            .apply_l2_promotion(generation, revision, stable_id)
+            .err(),
+        Some(LxStatus::StaleResult),
+        "导航之后迟到的 apply 必须被冻结"
+    );
+    assert!(inner.l2_projection.is_none());
+}
+
+#[test]
+fn timeout_refuses_apply_and_reports_the_reason() {
+    let host = Host::new();
+    kick_promotion(&host, L2_ONLY_WORD);
+    let inner = host.inner();
+    inner.last_event_ms = 10_000;
+    if let Some(pending) = inner.l2_pending_promotion.as_mut() {
+        pending.expires_at_ms = 5_000;
+    }
+    let generation = inner.generation;
+    let readiness = inner.l2_promotion_readiness(generation).unwrap();
+    assert_eq!(readiness.rejection, ai::PromotionRejection::Timeout.code());
+    let (revision, stable_id) = pending_ids(&host);
+    assert_eq!(
+        inner
+            .apply_l2_promotion(generation, revision, stable_id)
+            .err(),
+        Some(LxStatus::StaleResult)
+    );
+    assert!(inner.l2_projection.is_none());
+}
+
+#[test]
+fn legacy_installed_order_conflicts_with_projection_apply() {
+    let host = Host::new();
+    kick_promotion(&host, L2_ONLY_WORD);
+    let inner = host.inner();
+    // legacy mixed/v2 展示排序仍然与 promotion 互斥（不别名、不放宽）。
+    inner.display_to_base = Some(vec![0]);
+    let generation = inner.generation;
+    let (revision, stable_id) = pending_ids(&host);
+    assert_eq!(
+        inner
+            .apply_l2_promotion(generation, revision, stable_id)
+            .err(),
+        Some(LxStatus::StaleResult)
+    );
+    assert!(inner.l2_projection.is_none());
+    inner.display_to_base = None;
+}
+
+#[test]
+fn input_change_clears_projection_and_opaque_ids() {
+    let host = Host::new();
+    kick_promotion(&host, L2_ONLY_WORD);
+    apply_pending(&host);
+    let inner = host.inner();
+    let revision = inner.l2_projection.as_ref().unwrap().display_revision;
+    let generation = inner.generation;
+    inner.invalidate_candidates();
+    let inner = host.inner();
+    assert!(inner.l2_projection.is_none());
+    assert!(inner.l2_pending_promotion.is_none());
+    assert_eq!(
+        inner.l2_promotion_snapshot(inner.generation).err(),
+        Some(LxStatus::StaleResult)
+    );
+    // 旧 revision 不会命中任何新表。
+    assert_eq!(
+        inner
+            .select_projection_target(generation, revision, 1)
+            .err(),
+        Some(LxStatus::StaleResult)
+    );
+}
+
+#[test]
+fn first_row_report_after_apply_is_idempotent() {
+    let host = Host::new();
+    kick_promotion(&host, L2_ONLY_WORD);
+    apply_pending(&host);
+    let inner = host.inner();
+    let generation = inner.generation;
+    let count = inner.reported_first_row.map_or(0, |(_, count)| count);
+    assert!(count > 0, "apply 会写入当前投影的首行度量");
+    assert!(
+        inner.set_first_row_count(generation, count).is_ok(),
+        "同 (generation, count) 上报必须幂等"
+    );
+    assert!(inner.projection_active(), "幂等上报不得清掉刚安装的投影");
+    // 已安装投影是完整稳定表：真正的行数变化也只更新度量，投影与 token 继续有效
+    // （Swift 在 apply 后首次 render 会以新 count 回调，不能造成首词闪烁）。
+    let changed = if count > 1 { count - 1 } else { count + 1 };
+    assert!((changed as usize) <= inner.display_total().unwrap());
+    assert!(inner.set_first_row_count(generation, changed).is_ok());
+    assert!(
+        inner.projection_active(),
+        "已安装投影必须在新行数上报后保留"
+    );
+}
+
+#[test]
+fn readiness_reports_pending_then_installed() {
+    let host = Host::new();
+    kick_promotion(&host, L2_ONLY_WORD);
+    let inner = host.inner();
+    let generation = inner.generation;
+    let pending = inner.l2_promotion_readiness(generation).unwrap();
+    assert_ne!(
+        pending.flags & crate::ai_wire::l2_promotion_wire::FLAG_PENDING,
+        0
+    );
+    assert_eq!(pending.rejection, 0, "可应用的 pending 不带拒绝原因");
+    assert_eq!(pending.display_revision, pending_ids(&host).0);
+    assert_eq!(pending.stable_id, pending_ids(&host).1);
+    assert!(pending.target.is_some_and(|t| t.is_token_slot()));
+    apply_pending(&host);
+    let installed = host.inner().l2_promotion_readiness(generation).unwrap();
+    assert_ne!(
+        installed.flags & crate::ai_wire::l2_promotion_wire::FLAG_INSTALLED,
+        0
+    );
+    assert_eq!(installed.display_revision, pending.display_revision);
+    assert_eq!(installed.stable_id, pending.stable_id);
+}
+
+#[test]
+fn space_and_digit_selection_use_the_same_table() {
+    let host = Host::new();
+    kick_promotion(&host, L2_ONLY_WORD);
+    apply_pending(&host);
+    let inner = host.inner();
+    // Space：首槽 = AI 确认的 L2 token，必须走统一表映射（不能假设 base 0）。
+    let target = inner.selection_target(0).unwrap();
+    assert!(target.is_token_slot());
+    assert!(inner.commit_target(target).is_ok());
+    assert_eq!(inner.engine.last_commit().unwrap().text, L2_ONLY_WORD);
+    assert!(inner.l2_projection.is_none());
+}
+
+#[test]
+fn digit_selection_uses_the_same_table() {
+    let host = Host::new();
+    kick_promotion(&host, L2_ONLY_WORD);
+    apply_pending(&host);
+    let inner = host.inner();
+    let second = inner.l2_projection.as_ref().unwrap().slots[1];
+    assert!(!second.target.is_token_slot());
+    let expected = {
+        let index = second.target.reference() as usize;
+        let baseline = inner.l2_snapshot().unwrap();
+        baseline.candidates()[index].text().to_owned()
+    };
+    let mapped = inner.selection_target(1).unwrap();
+    assert_eq!(mapped, second.target);
+    assert!(inner.commit_target(mapped).is_ok());
+    assert_eq!(inner.engine.last_commit().unwrap().text, expected);
+}
+
+#[test]
+fn enter_under_a_projection_stays_raw() {
+    let host = Host::new();
+    kick_promotion(&host, L2_ONLY_WORD);
+    apply_pending(&host);
+    let inner = host.inner();
+    let _ = inner.handle_key(engine::KeyEvent::Enter, false);
+    // 原始 Enter 走 Engine 自己的 raw 提交（可能为空），绝不会变成 promotion 目标。
+    assert!(
+        inner
+            .engine
+            .last_commit()
+            .is_none_or(|word| word.text != L2_ONLY_WORD),
+        "原始 Enter 不得被 promotion 改写"
+    );
+    assert!(inner.l2_projection.is_none());
+}
+
+#[test]
+fn l1_base_and_l2_token_domains_never_alias() {
+    let host = Host::new();
+    let target = second_l1_text(&host);
+    kick_promotion(&host, &target);
+    apply_pending(&host);
+    let inner = host.inner();
+    let baseline = inner.l2_snapshot().unwrap();
+    let slots = inner.l2_projection.as_ref().unwrap().slots.clone();
+    let token_ids = inner.overlay_token_ids();
+    let l1_slots: Vec<_> = slots.iter().filter(|s| !s.target.is_token_slot()).collect();
+    assert_eq!(
+        l1_slots.len(),
+        baseline.candidates().len(),
+        "完整 L1 都在表里"
+    );
+    for slot in &l1_slots {
+        assert_eq!(slot.target.kind_code(), 1);
+        assert!((slot.target.reference() as usize) < baseline.candidates().len());
+    }
+    // 主投影里**没有** token 槽：L1 目标只重排 L1，其余 L2 token 留在 overlay 专属域。
+    assert!(
+        slots.iter().all(|slot| !slot.target.is_token_slot()),
+        "L1 目标的追加契约主表不携带任何 L2 token"
+    );
+    assert!(
+        !token_ids.is_empty(),
+        "overlay 的额外槽依然存在，只是不在主投影里"
+    );
+    // opaque stable id 与任何 token id / base index 都不共用编号空间。
+    let ids: Vec<u64> = slots.iter().map(|s| s.stable_id).collect();
+    for id in &ids {
+        assert!(ids.iter().filter(|other| *other == id).count() == 1);
+    }
+}
+
+#[test]
+fn promotion_abi_is_additive_and_fails_closed_without_a_promotion() {
+    use crate::ai_wire::l2_promotion_wire::decode_readiness;
+    let host = Host::new();
+    let generation = host.inner().generation;
+    let mut out = LxBytes {
+        ptr: ptr::null(),
+        len: 0,
+        _pad: 0,
+    };
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_l2_promotion_readiness(host.0, generation, &mut out) },
+        LxStatus::Ok
+    );
+    let readiness = {
+        let bytes = unsafe { core::slice::from_raw_parts(out.ptr, out.len as usize) };
+        decode_readiness(bytes).unwrap()
+    };
+    assert_eq!(readiness.flags, 0, "没有 promotion 时一切为空");
+    assert_eq!(readiness.rejection, 0);
+    assert_eq!(readiness.display_revision, 0);
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_l2_promotion_readiness(host.0, generation + 1, &mut out) },
+        LxStatus::StaleResult
+    );
+    assert!(out.ptr.is_null(), "失败时不残留旧借用");
+
+    let mut frame: *const crate::LxFrame = ptr::null();
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_apply_l2_promotion(host.0, generation, 1, 1, &mut frame) },
+        LxStatus::StaleResult
+    );
+    assert!(frame.is_null());
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_l2_promotion_snapshot(host.0, generation, &mut out) },
+        LxStatus::StaleResult
+    );
+    assert!(out.ptr.is_null());
+    assert_eq!(
+        unsafe {
+            crate::ai_abi::lx_host_select_l2_promotion_target(host.0, generation, 1, 1, &mut frame)
+        },
+        LxStatus::StaleResult
+    );
+    assert!(frame.is_null());
+    assert_eq!(
+        unsafe {
+            crate::ai_abi::lx_host_l2_promotion_readiness(host.0, generation, core::ptr::null_mut())
+        },
+        LxStatus::InvalidArgument
+    );
+    assert_eq!(
+        unsafe {
+            crate::ai_abi::lx_host_apply_l2_promotion(
+                host.0,
+                generation,
+                1,
+                1,
+                core::ptr::null_mut(),
+            )
+        },
+        LxStatus::InvalidArgument
+    );
+}
+
+// ---- promote-only（零 supplement）：A/B 独立的核心回归 ----
+//
+// 生产 bug 回顾：旧 `prepare_l2_publication` 在 `if !overlay.has_l2() { return Ok(()) }`
+// 处提前返回，于是「provider 一个补充词都没给」会连同 decision 一起被丢掉 —— 合法的
+// promote-only claim 永远到不了 `ai::evaluate_promotion`。下面三个用例刻意**不**放任何
+// `L2_ONLY_WORD` 之类的补充词：如果必须靠 dummy 词凑出非空 overlay 才能通过，那 bug
+// 就还在。目标只能是既有 L1 候选。
+
+/// 生产默认（calibration 未配置 + `RiskSignal::Unmeasured`）：fail-closed。
+/// 零候选也**不能**变成“静默成功”或造出 token / pending。
+#[test]
+fn promote_only_without_calibration_is_refused_without_token_or_pending() {
+    let host = Host::new();
+    let source = committed_source(&host);
+    let target: &'static str = Box::leak(source.clone().into_boxed_str());
+    let baseline = baseline_texts(&host);
+    let stamp = host.prepare();
+    let claim = promote_claim(&stamp, target, "hao", &source);
+    let result = host.empty_result_with(&stamp, Some(claim));
+    assert!(
+        result.replacement_candidates.is_empty(),
+        "本用例必须零 supplement"
+    );
+
+    let (status, batch) = host.deliver(&result);
+    assert_eq!(status, LxStatus::Ok, "零候选是合法投递，不是错误");
+    let _ = batch;
+    let inner = host.inner();
+    assert!(inner.l2_overlay.is_none(), "零 supplement 不注册任何 token");
+    assert!(
+        inner.l2_pending_promotion.is_none(),
+        "默认 gate 未配置 + 风险维度 Unmeasured 必须继续阻断 promote"
+    );
+    assert!(inner.l2_projection.is_none());
+    let generation = inner.generation;
+    let readiness = inner.l2_promotion_readiness(generation).unwrap();
+    assert_eq!(
+        readiness.flags, 0,
+        "没有 gate 配置就没有 pending / installed"
+    );
+    assert_eq!(readiness.rejection, 0);
+    // 合法 none / 零候选正常终止：L1 完全不受影响，仍可直接提交。
+    assert_eq!(projected_texts(&host), baseline, "L1 展示与基线一致");
+    assert!(inner.select_base(0).is_ok(), "L1 仍走正常提交路径");
+}
+
+/// 无法在本地证明的 promote 目标：拒绝，且不注册 token / 不留 pending。
+#[test]
+fn promote_only_unprovable_target_is_refused() {
+    let host = Host::new();
+    let source = committed_source(&host);
+    let anchor: &'static str = Box::leak(source.clone().into_boxed_str());
+    let baseline = baseline_texts(&host);
+    let stamp = host.prepare();
+    // 目标既不在 L1 里、本地也证明不了（拼音对不上）。
+    let claim = promote_claim(&stamp, "鲟", "xun", &source);
+    let result = host.empty_result_with(&stamp, Some(claim));
+    host.inner().set_l2_promotion_calibration_measured(
+        calibrated_profile(),
+        ai::PromotionBudget::new(100, 0.05).unwrap(),
+        vec![test_rule(anchor, anchor)],
+    );
+    assert_eq!(host.deliver(&result).0, LxStatus::Ok);
+    let inner = host.inner();
+    assert!(inner.l2_overlay.is_none(), "失败不造 token");
+    assert!(
+        inner.l2_pending_promotion.is_none(),
+        "证明不过的 promote 不能被登记为待应用"
+    );
+    assert_eq!(projected_texts(&host), baseline);
+}
+
+/// 主回归：零 supplement + 合法 promote-only → 真实 gate → readiness PENDING →
+/// apply → 目标稳定在首槽（无重复）→ 原码 Space（Select）提交。
+///
+/// 同时固化给 Swift 的契约：空 overlay（kind 28、`token_ids` 为空）是“本次 L2 已终结，
+/// 去读 readiness”的终止 payload，而不是“没有 effect”。
+#[test]
+fn promote_only_l1_target_with_zero_supplement_reaches_readiness_then_applies() {
+    let host = Host::new();
+    let source = committed_source(&host);
+    let target: &'static str = Box::leak(source.clone().into_boxed_str());
+    let baseline = baseline_texts(&host);
+    let stamp = host.prepare();
+    let claim = promote_claim(&stamp, target, "hao", &source);
+    let result = host.empty_result_with(&stamp, Some(claim));
+    assert!(
+        result.replacement_candidates.is_empty(),
+        "本用例必须零 supplement（否则测不到原来的提前退出）"
+    );
+    host.inner().set_l2_promotion_calibration_measured(
+        calibrated_profile(),
+        ai::PromotionBudget::new(100, 0.05).unwrap(),
+        vec![test_rule(target, target)],
+    );
+
+    let (status, batch) = host.deliver(&result);
+    assert_eq!(status, LxStatus::Ok);
+    let inner = host.inner();
+    // 1) 零 supplement：没有 token、没有 overlay 借用，但 decision 被真实解析过。
+    assert!(inner.l2_overlay.is_none(), "零 supplement 不注册任何 token");
+    assert!(
+        inner.l2_pending_promotion.is_some(),
+        "promote-only 的 claim 必须真正走到 gate 并留下 pending"
+    );
+    // 2) 终止 effect：现成的 kind 28 空 overlay，token_ids 为空、L1 前缀是完整基线。
+    let batch = unsafe { &*batch };
+    assert_eq!(batch.effect_count, 1);
+    let effect = unsafe { &*batch.effects.ptr.cast::<crate::ai_abi::LxAiEffect>() };
+    assert_eq!(effect.kind, crate::ai_wire::l2_overlay::L2_OVERLAY_KIND);
+    let payload =
+        unsafe { core::slice::from_raw_parts(effect.payload.ptr, effect.payload.len as usize) };
+    let view = crate::ai_wire::l2_overlay::decode_l2_overlay(payload).unwrap();
+    assert!(view.token_ids.is_empty());
+    assert!(
+        view.result.replacement_candidates.is_empty(),
+        "空 overlay 不得凭空补出候选"
+    );
+    assert_eq!(
+        view.l1_prefix,
+        (0..baseline.len() as u32).collect::<Vec<_>>(),
+        "L1 前缀是完整基线且顺序不变"
+    );
+    assert!(view.displaced_l1.is_empty());
+    assert_eq!(view.append_index, baseline.len() as u32);
+
+    // 3) readiness：pending 可应用，无拒绝。
+    let generation = inner.generation;
+    let readiness = inner.l2_promotion_readiness(generation).unwrap();
+    assert_ne!(
+        readiness.flags & crate::ai_wire::l2_promotion_wire::FLAG_PENDING,
+        0,
+        "Swift 必须能从 readiness 读到 pending"
+    );
+    assert_eq!(
+        readiness.flags & crate::ai_wire::l2_promotion_wire::FLAG_INSTALLED,
+        0
+    );
+    assert_eq!(readiness.rejection, 0, "合法 claim 不该被拒绝");
+    assert!(readiness.display_revision != 0 && readiness.stable_id != 0);
+    assert!(
+        matches!(
+            readiness.target,
+            Some(crate::host::l2_promotion::SlotTarget::L1 { base_index: 0 })
+        ),
+        "目标只能是既有 L1 首候选，不能是 token"
+    );
+
+    // 4) apply：目标落到首槽，且没有重复副本，基线长度不变。
+    apply_pending(&host);
+    let texts = projected_texts(&host);
+    assert_eq!(texts.len(), baseline.len(), "没有 supplement 就不多出槽位");
+    assert_eq!(texts[0], target);
+    assert_eq!(
+        texts.iter().filter(|text| *text == target).count(),
+        1,
+        "首槽目标不得出现第二份"
+    );
+
+    // 5) 原码 Space（Select 首槽）走正常提交路径。
+    let inner = host.inner();
+    let generation = inner.generation;
+    let revision = inner.l2_projection.as_ref().unwrap().display_revision;
+    let slot = inner.l2_projection.as_ref().unwrap().slots[0];
+    assert!(slot.ai_promoted);
+    assert!(
+        inner
+            .select_projection_target(generation, revision, slot.stable_id)
+            .is_ok()
+    );
+    assert_eq!(inner.engine.last_commit().unwrap().text, target);
+    assert_eq!(inner.generation, generation + 1);
+    assert!(inner.l2_projection.is_none());
 }

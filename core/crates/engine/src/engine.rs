@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use dict::WordId;
 use pinyin::InputScheme;
+use pinyin::quanpin::SEPARATOR_KEY;
 
 use crate::base::Base;
 use crate::candidates::assemble::assemble;
@@ -17,7 +18,7 @@ use crate::candidates::completion::completions;
 use crate::candidates::prefix::{merge, rank};
 use crate::candidates::sentence::{Sentence, sentences};
 use crate::commit::{LastWord, candidate_segments, raw_segment};
-use crate::composition::{Composition, Push, Segment};
+use crate::composition::{Composition, Push, Segment, is_composition_key};
 use crate::config::EngineConfig;
 use crate::constants::{CORRECTION_MAX_PROPOSALS, EXPLAIN_LOSERS, SENTENCE_ALTERNATIVES};
 use crate::correction::{
@@ -340,6 +341,14 @@ impl Engine {
         self.settle();
     }
 
+    /// 当前组合键的显示拼音（仅供宿主显示，不参与上屏）。
+    ///
+    /// 全拼返回原始组合键；双拼按方案解码成标准拼音（如小鹤 `uurufa` → `shurufa`）。
+    /// 上屏仍走 `enter` / 选词，始终使用原始按键，**不**读这里的结果。
+    pub fn display_pinyin(&self) -> String {
+        self.config.scheme.display_pinyin(&self.composition.keys)
+    }
+
     pub fn frame(&self) -> Frame {
         let (sentences, candidates) = self.candidate_list();
         // preedit 跟候选首位的整句走（空格上屏的就是它）
@@ -445,12 +454,54 @@ impl Engine {
     }
 
     fn push_key(&mut self, key: u8) {
-        if self.composition.push_key(key, self.config.max_keys) == Push::Pushed {
+        if !self.can_accept_input_key(key) {
+            return;
+        }
+        if self
+            .composition
+            .push_validated_key(key, self.config.max_keys)
+            == Push::Pushed
+        {
             self.advance_revision();
             let scorer = engine_scorer(&self.base, &self.learner, &self.config);
             self.lattice
                 .push_key(&scorer, &self.config, &self.composition.keys);
         }
+    }
+
+    /// 这个键当前能否进入合成——宿主键路由（尤其是分号要不要交给输入法）的唯一判据。只读：
+    /// 不推 revision、不动词图、不改合成。
+    ///
+    /// 小写字母与分隔符（`'`）的规则不变，总是可接受。`;` 只在用到它的双拼方案（微软 / 搜狗 /
+    /// 紫光）里、且正落在一个**未配对的首键**之后（最后一个分隔符之后的段长为奇数）、并且这对
+    /// 键确实解得出音节时才可接受：起始位置、已成完整键对（`m;`）之后再按、`quanpin` 与不用
+    /// `;` 的方案（小鹤 / 自然码 / 智能 ABC / 拼音加加）一律 false。
+    pub fn can_accept_input_key(&self, key: u8) -> bool {
+        if is_composition_key(key) {
+            return true;
+        }
+        key == b';' && self.semicolon_completes_pair()
+    }
+
+    /// `;` 作第二键的位置与解码判据。方案表按协议名取（与 `config.scheme` 同源），因此本函数
+    /// 不随方案数量增长，也不复制任何输入流程。
+    fn semicolon_completes_pair(&self) -> bool {
+        let keys = &self.composition.keys;
+        let start = keys
+            .iter()
+            .rposition(|&key| key == SEPARATOR_KEY)
+            .map_or(0, |at| at + 1);
+        let segment = &keys[start..];
+        // 段长为奇数 = 末尾恰好一个未配对的首键；0（起始）/ 偶数（已成完整键对）都不接受。
+        if segment.len().is_multiple_of(2) {
+            return false;
+        }
+        let Some(&first) = segment.last() else {
+            return false;
+        };
+        let name = self.config.scheme.protocol_key();
+        pinyin::shuangpin::table_for_name(name.as_ref())
+            .is_some_and(|table| table.uses_semicolon() && table.decode_pair(first, b';').is_some())
     }
 
     fn backspace(&mut self) {

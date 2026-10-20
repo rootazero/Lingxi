@@ -24,6 +24,44 @@ public struct AIL2ProviderRawAssociation: Equatable, Sendable {
     }
 }
 
+/// Provider-stated structured decision. Transport only: it carries **no** local
+/// authority. Rust re-derives every clue and gate input from local state
+/// (`DecisionClaim::resolve` in `core/crates/ai/src/l2_promotion.rs`).
+public struct AIL2ProviderRawDecision: Equatable, Sendable {
+    public enum Action: String, Equatable, Sendable {
+        case none
+        case supplement
+        case promote
+
+        /// Frozen wire code mirror of `DECISION_ACTION_*` in
+        /// `core/crates/ai/src/constants.rs`.
+        public var wireValue: UInt32 {
+            switch self {
+            case .none: return 0
+            case .supplement: return 1
+            case .promote: return 2
+            }
+        }
+    }
+
+    public let action: Action
+    public let target: String
+    public let pinyin: String
+    /// Byte-verbatim excerpt of a locally committed context segment.
+    public let contextQuote: String
+    /// Observability only; never a gate input.
+    public let modelConfidence: Float
+
+    public init(action: Action, target: String, pinyin: String,
+                contextQuote: String, modelConfidence: Float) {
+        self.action = action
+        self.target = target
+        self.pinyin = pinyin
+        self.contextQuote = contextQuote
+        self.modelConfidence = modelConfidence
+    }
+}
+
 public struct AIL2ProviderRawResult: Equatable, Sendable {
     /// 触发本次响应的 L2 envelope 的 stamp。Dispatcher 用来：
     /// 1. 校验 `request_id` 与 in-flight 记录匹配（cancel race）；
@@ -32,11 +70,16 @@ public struct AIL2ProviderRawResult: Equatable, Sendable {
     public let stamp: AIL2RequestStamp
     public let words: [AIL2ProviderRawWord]
     public let associations: [AIL2ProviderRawAssociation]
+    /// Optional trailing decision section. `nil` keeps the legacy byte layout
+    /// (V1 producers write no trailing bytes at all).
+    public let decision: AIL2ProviderRawDecision?
 
     public init(stamp: AIL2RequestStamp, words: [AIL2ProviderRawWord],
-                associations: [AIL2ProviderRawAssociation]) {
+                associations: [AIL2ProviderRawAssociation],
+                decision: AIL2ProviderRawDecision? = nil) {
         self.stamp = stamp
         self.words = words
         self.associations = associations
+        self.decision = decision
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import HostSupport
 
 /// 全角/半角字符转换
 public enum CharacterWidthConverter {
@@ -8,6 +9,14 @@ public enum CharacterWidthConverter {
     /// 这是标点宽度的**唯一事实源**（P4）：只有本表内的字符参与转换。
     /// 字母、数字、空格以及中文专有标点（`、` `“` `”` `‘` `’`）永不转换，
     /// 因此对整串文本调用也不会破坏拼音/英文/数字输入。
+    /// 【2026-10-20 扩充】除了中文常用标点，显式映射表还覆盖 US 布局上
+    /// **Shift + 数字/符号键位**真实产出的 ASCII 符号（`@#$%^&*_+|~<>-=/\\`），
+    /// 使中文全角模式下这些键位按全角映射上屏，而不是被送给只接受 `a-z` 的 Rust 组成接口。
+    ///
+    /// 刻意**不**收录 `"` / `'` / `` ` ``：引号需要无状态配对（智能引号），
+    /// 本转换器是无状态码位映射，收录后会产出孤立的全角/弯引号，反而破坏配对；
+    /// 现行引号行为保持不变（由 Rust / 输入路径原有逻辑处理）。
+    /// 数字与字母不在此表内，永不被宽度转换。
     public static let asciiPunctuationToFullwidth: [Character: Character] = [
         ",": "，",
         ".": "。",
@@ -20,7 +29,25 @@ public enum CharacterWidthConverter {
         "[": "［",
         "]": "］",
         "{": "｛",
-        "}": "｝"
+        "}": "｝",
+        // Shift + 数字/符号键位（US 布局）的 ASCII 产出。
+        "@": "＠",
+        "#": "＃",
+        "$": "＄",
+        "%": "％",
+        "^": "＾",
+        "&": "＆",
+        "*": "＊",
+        "_": "＿",
+        "+": "＋",
+        "|": "｜",
+        "~": "～",
+        "<": "＜",
+        ">": "＞",
+        "-": "－",
+        "=": "＝",
+        "/": "／",
+        "\\": "＼"
     ]
 
     /// 全角标点 → ASCII 标点的反向映射（由 ``asciiPunctuationToFullwidth`` 派生，避免两份表漂移）。
@@ -45,6 +72,24 @@ public enum CharacterWidthConverter {
     public static func punctuation(_ text: String, mode: PunctuationMode) -> String {
         let map = mode == .fullwidth ? asciiPunctuationToFullwidth : fullwidthPunctuationToAscii
         return String(text.map { map[$0] ?? $0 })
+    }
+
+    /// 结构化 ASCII 感知的标点转换（v2）。
+    ///
+    /// 当当前连续 ASCII token（URL / email / IP / date / time / 数字 / 路径）已经形成结构，
+    /// 或本字符正好是结构边界（首个 `:` `@` `,` `.` `-` `/` 等）时，返回**原文**
+    /// （半角直通）；否则退回 ``punctuation(_:mode:)``。
+    ///
+    /// 只做「保持半角」这一件事：不改变其余字符、不回改已上屏内容、不落盘。
+    public static func smartPunctuation(_ text: String, mode: PunctuationMode,
+                                        token: String, smartEnabled: Bool) -> String {
+        guard smartEnabled, mode == .fullwidth else {
+            return punctuation(text, mode: mode)
+        }
+        let structured = AsciiStructureContext.isStructural(token)
+            || AsciiStructureContext.isEmailAtBoundary(token)
+            || AsciiStructureContext.isStructureBoundary(token)
+        return structured ? text : punctuation(text, mode: mode)
     }
 
     /// 全角 → 半角转换映射表

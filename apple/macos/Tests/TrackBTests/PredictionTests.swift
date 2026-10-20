@@ -70,15 +70,16 @@ final class TrackBTests: XCTestCase {
         XCTAssertEqual(committed.commit, base.first)
     }
 
-    func testPublishedOrderAcknowledgesThenRequestsContinuationOnTheNewTop() throws {
+    /// 独立联想（association / continuation）生产入口已退役：OrderPublished 后不再产生 provider
+    /// 续写请求，旧 typed 链路仅保留 decoder 兼容。
+    func testPublishedOrderAcknowledgesButNeverRequestsTheRetiredContinuation() throws {
         let h = try TrackBHarness(test: self, continuation: true)
         try h.type("ni")
         let request = try h.wakeRank()
-        let top = try XCTUnwrap(h.texts(request).last)
         h.succeed(request, order: h.reversedIds(request))
-        let continuation = try XCTUnwrap(h.provider.continuations.last, "OrderPublished ack 后才请求续写")
-        XCTAssertEqual(continuation.anchor.candidate.text, top)
-        XCTAssertEqual(continuation.anchor.expected_commit, top)
+        XCTAssertTrue(h.provider.continuations.isEmpty, "续写派发已退役")
+        XCTAssertNil(h.coordinator.ready)
+        XCTAssertNil(h.coordinator.visibleContinuationToken)
     }
 
     func testPublicationFailureClosesTheCohortWithoutAContinuation() throws {
@@ -176,37 +177,35 @@ final class TrackBTests: XCTestCase {
         XCTAssertNil(frame.commit)
     }
 
-    func testRankFailureContinuesOnTheL1AnchorAndShowsAnIndependentContinuation() throws {
+    func testRankFailureKeepsL1WithoutDispatchingTheRetiredContinuation() throws {
         let h = try TrackBHarness(test: self, continuation: true)
         try h.type("ni")
         let request = try h.wakeRank()
-        let top = try XCTUnwrap(h.texts(request).first)
+        let base = h.texts(request)
         h.fail(request)
-        try h.continueWith("原创后缀")
-        let display = try XCTUnwrap(h.publisher.displays.last)
-        XCTAssertEqual(display.prefix, top, "续写区保留完整 expected_commit 前缀")
-        XCTAssertEqual(display.suffix, "原创后缀")
-        XCTAssertEqual(h.coordinator.visibleContinuationToken, display.token)
-        XCTAssertNotNil(h.coordinator.ready)
+        XCTAssertTrue(h.provider.continuations.isEmpty, "续写派发已退役")
+        XCTAssertTrue(h.publisher.displays.isEmpty)
+        XCTAssertNil(h.coordinator.ready)
+        let committed = try h.press { .space(nowMs: $0) }
+        XCTAssertEqual(committed.commit, base.first, "续写退役后 L1 仍可直接上屏")
     }
 
-    func testFurtherInputHidesTheContinuationAndInvalidatesItsNonce() throws {
+    func testFurtherInputKeepsTheRetiredContinuationClosed() throws {
         let h = try TrackBHarness(test: self, continuation: true)
         try h.type("ni")
         h.fail(try h.wakeRank())
-        try h.continueWith("原创后缀")
+        XCTAssertTrue(h.provider.continuations.isEmpty)
         let hides = h.publisher.hides
         try h.type("h")
         XCTAssertNil(h.coordinator.ready)
         XCTAssertNil(h.coordinator.visibleContinuationToken)
-        XCTAssertGreaterThan(h.publisher.hides, hides)
+        XCTAssertEqual(h.publisher.hides, hides, "从未展示则无需隐藏")
     }
 
     func testCloseDismissesWithoutCommitting() throws {
         let h = try TrackBHarness(test: self, continuation: true)
         let typed = try h.type("ni")
         h.fail(try h.wakeRank())
-        try h.continueWith("原创后缀")
         h.coordinator.dismissContinuation()
         XCTAssertNil(h.coordinator.ready)
         let refreshed = try h.press { .moveSelection(delta: 0, nowMs: $0) }
@@ -227,7 +226,6 @@ final class TrackBTests: XCTestCase {
         let h = try TrackBHarness(test: self, continuation: true)
         try h.type("ni")
         h.fail(try h.wakeRank())
-        try h.continueWith("原创后缀")
         h.coordinator.dismissContinuation()
         let committed = try h.press { .space(nowMs: $0) }
         h.coordinator.committed(frameGeneration: committed.generation, outcome: .unknown)
@@ -238,15 +236,14 @@ final class TrackBTests: XCTestCase {
         XCTAssertEqual(h.coordinator.rejectedEvents, 0, "协调器发出的每个事件都必须通过 Rust 校验")
     }
 
-    func testContinuationPublicationReceiptIsAcceptedAfterAnAccept() throws {
+    /// 续写生产入口退役：没有请求也就没有可接受的 ready；只断言退役事实，不伪造 ready。
+    func testContinuationAcceptSeamHasNoProductionProducer() throws {
         let h = try TrackBHarness(test: self, continuation: true)
         try h.type("ni")
         h.fail(try h.wakeRank())
-        try h.continueWith("原创后缀")
-        let (record, stamp) = try XCTUnwrap(h.coordinator.ready)
-        let accepted = try h.coordinator.acceptContinuation(record, stamp: stamp)
-        h.coordinator.recordContinuationPublication(accepted, outcome: .unknown)
-        XCTAssertEqual(h.coordinator.rejectedEvents, 0, "ContinuationPublication 回执须被 Rust 接受")
+        XCTAssertTrue(h.provider.continuations.isEmpty, "续写派发已退役")
+        XCTAssertNil(h.coordinator.ready, "无生产 ready 可接受")
+        XCTAssertEqual(h.coordinator.rejectedEvents, 0)
     }
 
     func testAnEarlyPlatformTimerIsReArmedInsteadOfFiring() throws {
@@ -263,7 +260,6 @@ final class TrackBTests: XCTestCase {
         let h = try TrackBHarness(test: self, continuation: true)
         try h.type("ni")
         h.fail(try h.wakeRank())
-        try h.continueWith("原创后缀")
         h.coordinator.deactivate()
         XCTAssertNil(h.coordinator.ready)
         XCTAssertTrue(h.timers.pending.isEmpty)

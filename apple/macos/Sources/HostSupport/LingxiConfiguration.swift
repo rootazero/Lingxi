@@ -24,17 +24,40 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     public var jianpinEnabled: Bool = true
     public var chinesePunctuationMode: String = "fullwidth"
     public var englishPunctuationMode: String = "halfwidth"
+    /// v2 智能结构标点：URL / email / IP / 日期时间 / 数字 / 路径保持半角直通。
+    /// 默认 **开启**；关闭后完全回到 P4 的纯标点映射行为（显式 Ctrl+. 切换始终优先）。
+    public var smartPunctuationEnabled: Bool = true
 
     public var aiEnabled: Bool = false
     public var aiResponseSpeed: AIResponseSpeed = .fast
     public var l2Enabled: Bool = false
     /// L2 与 L3 共用的 Provider 路由。
     public var provider: ProviderPolicy = .local
+    /// 已下线：旧「联想 / continuation」独立浮层入口。
+    ///
+    /// 属性保留只为源码兼容；解码时丢弃 `l2_association_enabled` / `continuationEnabled`
+    /// 的旧值（即使旧配置写的是 `true` 也一律按 `false` 处理），编码时不再写出该键。
+    /// 该开关不得再驱动任何 UI 或运行时行为（L2 候选补充槽位由 `l2ReplacementSlots` 独立控制）。
     public var l2AssociationEnabled: Bool = false
     public var l2ReplacementSlots: Int = 2
-    public var l3AutoSentenceCorrection: Bool = true
+    /// L3 自动句界纠错的用户开关。默认 **关闭**（必须由用户显式 opt-in）。
+    /// 开关只表达用户意图；真实自动替换还需要独立、有效的 `l3AutoConsent`。
+    public var l3AutoSentenceCorrection: Bool = false
     public var l3AutoConsent: L3AutoConsent?
     public var behaviorRevision: UInt64 = 0
+
+    // MARK: - 隐私 / 按应用 gating（v2）
+    // 全部默认关闭 / 空列表：旧配置升级后行为不变，不需要用户重新选择。
+    /// 全局隐私模式：禁止任何云端 AI 与学习 / 历史落盘。
+    public var privacyMode: Bool = false
+    /// 暂停学习：不再记录新的学习数据（不删除已有数据）。
+    public var learningPaused: Bool = false
+    /// 按应用禁用 AI 的 Bundle ID 列表（未知应用本身默认禁止 AI）。
+    public var aiDisabledBundleIDs: [String] = []
+    /// 按应用禁用学习的 Bundle ID 列表。
+    public var learningDisabledBundleIDs: [String] = []
+    /// 按应用禁用历史记录的 Bundle ID 列表。
+    public var historyDisabledBundleIDs: [String] = []
 
     public var cloudEndpoint: String = "https://api.deepseek.com/v1/chat/completions"
     public var cloudModel: String = "deepseek-chat"
@@ -44,12 +67,17 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case version, showPinyinInCandidates, inputModeSwitchKey, inputScheme
         case jianpinEnabled, chinesePunctuationMode, englishPunctuationMode
+        case smartPunctuationEnabled
         case cloudEndpoint, cloudModel, cloudApiKey, l2Consent
         case ai_master_enabled, ai_response_speed, l2_enabled, provider
-        case l2_association_enabled, l2_replacement_slots
+        case l2_replacement_slots
         case l3_auto_sentence_correction, l3_auto_consent, behavior_revision
-        // 只读迁移键，永不写出。
+        case privacy_mode, learning_paused, ai_disabled_bundle_ids
+        case learning_disabled_bundle_ids, history_disabled_bundle_ids
+        // 只读迁移键，永不写出（只解码消费，值直接丢弃）。
         case aiEnabled, continuationEnabled, l2ProviderMode, correctionTailSlots
+        // 已下线键：只解码消费（旧 `true` 不得复活联想浮层），永不写出。
+        case l2_association_enabled
         case l2_provider, l3_provider, l2_reorder
     }
 
@@ -64,6 +92,8 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
             try c.decodeIfPresent(String.self, forKey: .chinesePunctuationMode), fallback: "fullwidth")
         englishPunctuationMode = Self.normalizedPunctuationMode(
             try c.decodeIfPresent(String.self, forKey: .englishPunctuationMode), fallback: "halfwidth")
+        // 缺字段（旧配置）= true：默认开启，但只有结构化 ASCII token 才生效。
+        smartPunctuationEnabled = try c.decodeIfPresent(Bool.self, forKey: .smartPunctuationEnabled) ?? true
         cloudEndpoint = try c.decodeIfPresent(String.self, forKey: .cloudEndpoint)
             ?? "https://api.deepseek.com/v1/chat/completions"
         cloudModel = try c.decodeIfPresent(String.self, forKey: .cloudModel) ?? "deepseek-chat"
@@ -87,9 +117,11 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
             provider = .local
         }
 
-        l2AssociationEnabled = try c.decodeIfPresent(Bool.self, forKey: .l2_association_enabled)
-            ?? c.decodeIfPresent(Bool.self, forKey: .continuationEnabled)
-            ?? l2Enabled
+        // 旧「联想 / continuation」开关已下线：两个旧键只做解码占位，值一律丢弃。
+        // 旧配置即使写 `true` 也迁移为 `false`，且不会因为 `l2_enabled` 而被隐式开启。
+        _ = try c.decodeIfPresent(Bool.self, forKey: .l2_association_enabled)
+        _ = try c.decodeIfPresent(Bool.self, forKey: .continuationEnabled)
+        l2AssociationEnabled = false
         if let slots = try c.decodeIfPresent(Int.self, forKey: .l2_replacement_slots), slots == 1 || slots == 2 {
             l2ReplacementSlots = slots
         } else if let slots = try c.decodeIfPresent(Int.self, forKey: .correctionTailSlots), slots == 1 || slots == 2 {
@@ -97,9 +129,17 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         } else {
             l2ReplacementSlots = 2
         }
-        l3AutoSentenceCorrection = try c.decodeIfPresent(Bool.self, forKey: .l3_auto_sentence_correction) ?? true
+        // 缺字段（旧配置迁移）= false：不因为未写过该键而默认获得自动替换。
+        // 已有显式 true 保留原值，但没有有效 consent 时仍不获自动权限（见 `l3AutoCorrectionEffective`）。
+        l3AutoSentenceCorrection = try c.decodeIfPresent(Bool.self, forKey: .l3_auto_sentence_correction) ?? false
         l3AutoConsent = try c.decodeIfPresent(L3AutoConsent.self, forKey: .l3_auto_consent)
         behaviorRevision = try c.decodeIfPresent(UInt64.self, forKey: .behavior_revision) ?? 0
+        // 旧配置缺这些键 → 全部保持关闭 / 空，行为与升级前一致。
+        privacyMode = try c.decodeIfPresent(Bool.self, forKey: .privacy_mode) ?? false
+        learningPaused = try c.decodeIfPresent(Bool.self, forKey: .learning_paused) ?? false
+        aiDisabledBundleIDs = try c.decodeIfPresent([String].self, forKey: .ai_disabled_bundle_ids) ?? []
+        learningDisabledBundleIDs = try c.decodeIfPresent([String].self, forKey: .learning_disabled_bundle_ids) ?? []
+        historyDisabledBundleIDs = try c.decodeIfPresent([String].self, forKey: .history_disabled_bundle_ids) ?? []
 
         if (try c.decodeIfPresent(Bool.self, forKey: .l2_reorder)) == true {
             os_log(.info, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "Config"),
@@ -116,6 +156,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         try c.encode(jianpinEnabled, forKey: .jianpinEnabled)
         try c.encode(chinesePunctuationMode, forKey: .chinesePunctuationMode)
         try c.encode(englishPunctuationMode, forKey: .englishPunctuationMode)
+        try c.encode(smartPunctuationEnabled, forKey: .smartPunctuationEnabled)
         try c.encode(cloudEndpoint, forKey: .cloudEndpoint)
         try c.encode(cloudModel, forKey: .cloudModel)
         try c.encodeIfPresent(cloudApiKey, forKey: .cloudApiKey)
@@ -124,17 +165,29 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         try c.encode(aiResponseSpeed, forKey: .ai_response_speed)
         try c.encode(l2Enabled, forKey: .l2_enabled)
         try c.encode(provider, forKey: .provider)
-        try c.encode(l2AssociationEnabled, forKey: .l2_association_enabled)
         try c.encode(l2ReplacementSlots, forKey: .l2_replacement_slots)
         try c.encode(l3AutoSentenceCorrection, forKey: .l3_auto_sentence_correction)
         try c.encodeIfPresent(l3AutoConsent, forKey: .l3_auto_consent)
         try c.encode(behaviorRevision, forKey: .behavior_revision)
+        try c.encode(privacyMode, forKey: .privacy_mode)
+        try c.encode(learningPaused, forKey: .learning_paused)
+        try c.encode(aiDisabledBundleIDs, forKey: .ai_disabled_bundle_ids)
+        try c.encode(learningDisabledBundleIDs, forKey: .learning_disabled_bundle_ids)
+        try c.encode(historyDisabledBundleIDs, forKey: .history_disabled_bundle_ids)
     }
 
     public init() {}
 
+    /// 可持久化的输入方案白名单（与 Rust `InputScheme::protocol_key()` 一致）。
+    ///
+    /// 冻结顺序（数值编码）：0 全拼 / 1 小鹤 / 2 自然码 / 3 微软 / 4 搜狗 /
+    /// 5 智能 ABC / 6 加加 / 7 紫光。未知历史值一律回落全拼；白名单外的值不会被写出。
+    public static let supportedInputSchemes: [String] = [
+        "quanpin", "xiaohe", "ziranma", "microsoft", "sogou", "abc", "jiajia", "ziguang"
+    ]
+
     private static func normalizedInputScheme(_ raw: String?) -> String {
-        guard let raw, raw == "xiaohe" || raw == "quanpin" else { return "quanpin" }
+        guard let raw, supportedInputSchemes.contains(raw) else { return "quanpin" }
         return raw
     }
 
@@ -144,6 +197,19 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     }
 
     public static let `default` = LingxiConfiguration()
+
+    /// 独立 L3 consent 是否有效（granted、revision 非零、canonical L3 scope 与 origin），
+    /// 判定与偏好 UI 共用 `L3AutoConsentPolicy`；origin/endpoint 的最终一致性仍由
+    /// `CloudGatekeeper` 在发送时刻复核。
+    public var l3AutoConsentIsValid: Bool {
+        L3AutoConsentPolicy.authorizes(l3AutoConsent)
+    }
+
+    /// 自动替换的唯一判定：用户开关 **且** 有效独立 consent。
+    /// 缺失/无效 consent 时，历史显式 `true` 只作为用户意图保留，不授权任何自动替换。
+    public var l3AutoCorrectionEffective: Bool {
+        l3AutoSentenceCorrection && l3AutoConsentIsValid
+    }
 
     public func getProviderMode() -> L2ProviderMode? {
         try? L2ProviderMode(wireValue: provider.wireMode.rawValue)

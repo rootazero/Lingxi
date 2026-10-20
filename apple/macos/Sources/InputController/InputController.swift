@@ -46,6 +46,9 @@ public final class InputController: IMKInputController {
     private var sessionCounter: UInt64 = 0
     /// 消费闸门：只有引擎状态实际改变（generation 推进、无帧级错误）才消费（§6.3）。
     var frameGate = FrameGate()
+    /// 当前聚焦的 L2 补充槽位索引（`panel.l2SelectionPayload(at:)` 的域）；
+    /// `nil` 表示焦点在 L1。L2 高亮是宿主 UI 状态，绝不写进 Rust `frame.highlight`。
+    var supplementFocus: Int?
     /// 词库不可用提示是否已在本会话展示（避免每键重复弹出）。
     private var dictionaryUnavailableNotified = false
     
@@ -54,7 +57,20 @@ public final class InputController: IMKInputController {
     /// 非敏感配置（`config.json`）的唯一读取/写入入口；测试可注入临时 store。
     let configStore: LingxiConfigurationStore
     /// 当前加载的配置（运行镜像；`applySettings` 成功后同步）。
-    var config: LingxiConfiguration = .default
+    ///
+    /// **按键 / 选择 / apply 热路径只读这个内存镜像**，绝不再逐键 `configStore.load()`
+    /// （全量 `Data` + JSON 解码同步阻塞输入）。每次赋值（含 `config.x = y` 的成员写入）
+    /// 都通过 `didSet` 把镜像标记为「已装载」，因此 `applySettings` / 输入模式 apply /
+    /// 激活回读等既有边界无需改动即自动生效。
+    var config: LingxiConfiguration = .default {
+        didSet { configMirrorLoaded = true }
+    }
+
+    /// `config` 是否已由某个边界成功装载（读盘成功后为真）。
+    ///
+    /// 仅用于隐私热路径的保守回落：从未成功装载时按“无配置”处理，
+    /// 禁止 AI 与学习，但 **L1 输入照常**。
+    private(set) var configMirrorLoaded: Bool = false
     
     /// 当前输入模式（中文/英文）。`internal` 仅供同模块测试驱动英文路径；生产只经
     /// ``toggleInputMode()`` 修改。
@@ -65,6 +81,22 @@ public final class InputController: IMKInputController {
     private var englishPunctuationMode: PunctuationMode = .halfwidth
     /// 中英文切换快捷键配置
     private var inputModeSwitchKey: InputModeSwitchKey = .default
+
+    // MARK: - v2 结构化 ASCII（纯值 tracker，有界 128 字符）
+
+    /// 当前连续 ASCII token 的结构识别器。
+    ///
+    /// 硬约束：只观察本次会话里经由本输入法按键可见的字符，**不读**宿主旧文档、
+    /// 不读剪贴板、不落盘、不进日志、不参与 AI；超过 128 字符即丢弃。
+    /// 普通拼音 / 单个英文字母不会让它进入任何「模式」。
+    var asciiStructure = AsciiStructureTracker()
+
+    /// 只读快照（测试用）：当前中文标点模式。生产路径经 ``togglePunctuationMode()``。
+    var chinesePunctuationModeForTesting: PunctuationMode { chinesePunctuationMode }
+
+    /// 用户显式 Ctrl+. 切换后，本会话的智能结构直通关闭（显式宽度优先）。
+    /// 只在 ``activateServer`` 重新开始时复位。
+    private var smartPunctuationOverrideDisabled = false
     
     /// 切换输入模式（中文 ↔ 英文）
     private func toggleInputMode() {
@@ -78,6 +110,9 @@ public final class InputController: IMKInputController {
     /// 只切当前输入模式对应的那一份：中文模式不动 `englishPunctuationMode`，反之亦然。
     /// 落盘失败**不**回滚运行镜像，也不阻断按键（下一键仍按新宽度上屏）；只记错误日志。
     private func togglePunctuationMode() {
+        // v2：显式宽度选择优先于智能结构直通——本会话内不再自动把结构化 ASCII
+        // 改成半角，用户按 Ctrl+. 的意图（全角或半角）完整生效。
+        smartPunctuationOverrideDisabled = true
         switch inputMode {
         case .chinese:
             chinesePunctuationMode.toggle()
@@ -258,7 +293,20 @@ public final class InputController: IMKInputController {
         } catch {
             os_log(.error, log: .default, "[Config] Failed to load configuration: %{public}@", error.localizedDescription)
             config = .default
+            // 读盘失败 ⇒ 镜像视为「未装载」（覆盖 `didSet`）：隐私热路径据此保守
+            // 禁止 AI 与学习，L1 输入不受影响；下次成功的边界会重新置真。
+            configMirrorLoaded = false
         }
+    }
+
+    /// 设置边界（偏好窗口保存成功 / 外部写入 `config.json` 后）刷新内存镜像。
+    ///
+    /// **只允许在 cold boundary 调用**（设置保存、激活回读），绝不在按键 / 选择 /
+    /// apply 热路径调用：热路径必须 0 次读盘。成功后立即按新镜像重算隐私判定，
+    /// 使隐私开关在同一会话内立即生效。
+    public func reloadConfigurationMirrorFromStore() {
+        loadConfiguration()
+        refreshPrivacyPolicy(client: hostContext.sync { session?.client })
     }
     
     /// 横排候选导航协调器（Task 8）；`bridge == nil` 时为 `nil`。
@@ -291,45 +339,36 @@ public final class InputController: IMKInputController {
     /// 当前客户端的 opaque 身份（C 闸门比对用）。
     var currentClientToken: UInt64 = 0
     private let continuationPanel: ContinuationPanelController
-    /// 联想（Association）宿主接缝（spec §6.4 / §10.1 / plan Task 4 第 4 条）。
+    /// Tab 键是否仍按历史行为绑定候选面板翻页（`true` = 逐个向后移动高亮）。
     ///
-    /// 默认装填 ``NotConnectedAssociationBridge``，所有 `previewAssociationCommit` /
-    /// `atomicCommitCompositionAndAssociation` 调用都 fail-closed；本 Task 4 的 slice
-    /// 允许 UI / normalizer / 协议层在未接入真实 Rust FFI 时也保持编译通过 + 单测
-    /// 验证 Tab 失败时不写文本、不消费按键。生产接缝由后续 Task 5（Rust FFI 接线）
-    /// 装填 `RustAssociationHostBridge`，**禁止**在 InputController 内拼 proof、解析
-    /// provider JSON 或生成 token（plan Task 4 第 1 / 4 条）。
-    var associationHostBridge: any AssociationHostBridge = NotConnectedAssociationBridge()
-    /// 当前组合是否携带有效联想（spec §6.4 / plan Task 4 第 3 条）。
-    ///
-    /// 真相源是 `Locator.associations.first` 投影到 `AssociationDisplay`；`true` 时
-    /// `KeyEventNormalizer.normalize` 把 Tab 路由为 `.associationAccept`（优先级
-    /// 高于 Tab 翻页），其余输入（数字 / Space / Enter / 鼠标 / 翻页）维持原语义。
-    /// 测试可通过 `replaceAssociationDisplay(_:)` 注入；生产由 Engine 端 L2 overlay
-    /// 提交后回调装填。
-    private(set) var hasValidAssociation: Bool = false
-    /// Tab 键是否仍按历史行为绑定候选面板翻页（plan Task 4 第 3 条「三路 fallback」）。
-    ///
-    /// 默认 `true`（保留 2026-10-13 之前的旧行为）；宿主/用户设置把 Tab 解绑翻页后
-    /// `normalize` 把 Tab 透传，**绝不能**吞键。`hasValidAssociation == true` 时
-    /// 此标志被忽略（联想接受总是吃 Tab）。
+    /// 默认 `true`（保留 2026-10-13 之前的旧行为）；宿主/用户设置把 Tab 解绑候选移动后
+    /// `normalize` 把 Tab 透传，**绝不能**吞键。旧 association/联想 Tab 接受通道已删除
+    /// （2026-10-20 L2 追加契约），Tab 不再有「提交文本」分支。
     var tabBoundToCandidatePage: Bool = true
-    /// 旧 Track B 续写面板（独立 NSPanel）是否对普通用户可达。
+    /// 旧 Track B 续写面板（独立 NSPanel）对普通用户永久不可达。
     ///
-    /// 默认 `false`：在 approved L1/L2/L3 revision 下，旧独立续写面板的入口已
-    /// 关闭（spec §16 / plan Task 4 第 2 条）；续写结果改走联想（Association）
-    /// 走 Tab 接受。保留字段以备未来重新启用或 e2e 回归。
-    var userFacingTrackBEnabled: Bool = false
-    /// 当前 `AssociationDisplay` 投影：用于面板画「联想: <text>  (Tab 接受)」独立行。
-    /// `nil` 时面板折叠联想区（行高 0），不影响候选 cell hit rect、不与翻页混用。
-    /// 该字段由 L2 overlay 提交后回调（Task 5 接入）装填；本 Task 4 slice 保留接缝
-    /// + `setAssociation(_:)` 公共方法，供 `panel.setAssociation` / 测试注入使用。
-    private var currentAssociationDisplay: AssociationDisplay?
-    /// 唯一已验证 L2 投影源；不转成旧 rank/correction 身份。
+    /// 用户明确下线旧「联想 / continuation」浮层：入口已撤回，`trackBShow`
+    /// 只做清除 / 隐藏，永不 `show`。底层类型（`ContinuationDisplay` /
+    /// `ContinuationPanelController`）保留以兼容旧 wire 与测试链路，但面板只能被构造，不能被展示。
+    /// L2 结果以**可选**补充槽追加在候选首行右侧（独立 token 域：编号 / 鼠标 / AX
+    /// 走 ``L2SupplementCandidate`` 的不透明 token，不进 L1 提交管线）。
     public private(set) var validatedL2Overlay: AIL2ValidatedOverlay?
-    /// 当前正在消费的联想接受请求 id：用于「Tab 期间不允许再次进入」
-    /// 防止热键抖动。完成或失败后清零。
-    private var inFlightAssociationRequest: UInt64 = 0
+    /// 最近一次显示帧携带的已安装 promotion 投影（宿主队列读写）。
+    ///
+    /// `nil` 表示本 generation 没有统一主投影：候选选择回到 legacy L1 / legacy AI 域。
+    /// 非 nil 时投影表是唯一权威，legacy L1 `Select` 一律拒绝（绝不按显示下标猜）。
+    private var promotionInstalled: L2PromotionSnapshot?
+    /// 最近一次已上报给 Rust 的首行 L1 度量（去重 + 「count 变化」判定用）。
+    private var reportedFirstRow: CandidateLayoutReport?
+    /// 最近一次从 Rust 读到、但**被拒绝**的 promotion 视图（诊断/测试观察）。
+    ///
+    /// 非 `nil` 表示 Rust 认为当前 generation 有 promote 结果，而 Swift 的安全展示/提交
+    /// （重排 + guard）尚未实现，因此明确拒绝该 promote，继续走已通过的 supplement 路径。
+    public private(set) var rejectedPromotion: PromotionView?
+    /// 最近一次隐私判定（纯本地、只读当前有限上下文；不新读整文档）。
+    /// `aiAllowed == false` → 不发起/取消云端 L2/L3 并清掉当前 L2 投影；
+    /// `learningAllowed == false` → `bridge.setLearningEnabled(false)`。L1 输入始终照常。
+    var lastPrivacyDecision: InputPrivacyDecision?
     /// L2 用户偏好（Task 6）。生产环境由 `init` 装填默认 `L2SettingsStore()`；
     /// 测试可通过 `replaceL2SettingsStore(_:)` 注入临时目录。`applyL2Settings` 成功后才
     /// 更新 `currentL2Config` / `currentL2Consent`。
@@ -413,6 +452,8 @@ public final class InputController: IMKInputController {
         self.l2SettingsStoreInternal = L2SettingsStore()
         self.configStore = configStore
         super.init(server: nil, delegate: nil, client: nil)
+        // 与前一个初始化器一致：构造即装入配置镜像（测试注入的 store 同样走这条边界）。
+        loadConfiguration()
         hostContext.sync {
             session = ClientSession(client: client, sessionId: 1)
             session?.activate(client: client)
@@ -424,9 +465,14 @@ public final class InputController: IMKInputController {
     /// 正式与注入初始化器共用通知链；闭包不捕获控制器，接收端按面板对象过滤。
     private func installPanelNotificationBridges() {
         let panel = panel
+        // 非 Sendable 的控制器经 Sendable 弱引用盒子进入 @MainActor 闭包，
+        // 避免在非隔离上下文里 capture self 触发 sending 诊断。
+        let controllerBox = WeakControllerBox(self)
         MainActor.assumeIsolated {
             panel.installSelectNotificationBridge()
             panel.installToggleNotificationBridge()
+            // 唯一布局回调入口：面板在 show/update 真正应用布局后报一次真实首行 L1 条数。
+            panel.onLayoutApplied = { report in controllerBox.value?.panelDidApplyLayout(report) }
         }
         NotificationCenter.default.addObserver(self, selector: #selector(candidatePanelDidSelect(_:)),
             name: CandidatePanelSelection.notificationName, object: nil)
@@ -436,8 +482,39 @@ public final class InputController: IMKInputController {
             name: ContinuationPanelAction.notificationName, object: nil)
     }
 
+    /// Track B：把面板真实布局的首行 L1 条数上报给 Rust（`lx_host_set_first_row_count`）。
+    ///
+    /// 约束（2026-10-20）：
+    /// - 只上报、不重排、不改 generation；generation 陈旧时 Rust 拒绝，这里同样不重置引擎；
+    /// - 同 `(generation, count)` 已由面板去重，回调本身不再重新触发布局，因此
+    ///   不存在「布局 → 上报 → 布局」无限环；
+    /// - 同 generation 内 count 真的变化 ⇒ Rust 丢弃旧 L2 publication，这里同步撤销
+    ///   overlay / 焦点并取消在途请求，避免面板继续展示或提交已作废 token；
+    /// - **例外**：已安装的 promotion 主投影是权威。Rust 在 `set_first_row_count` 里
+    ///   对 installed 投影只更新几何 count、不清冻结 stable 表；promoted 长词首次 render
+    ///   改变首行宽度时，这里也不得撤销 projection / token（否则首帧就丢身份）。
+    ///   只有投影尚未安装（pending）时才走原 invalidate / 冻结路径。
+    /// - 导航引起的冻结/重绘若 count 不变，什么也不做，不破坏用户已有选择。
+    // internal：测试需要直接驱动真实布局回调（与面板上报同一条路径）。
+    func panelDidApplyLayout(_ report: CandidateLayoutReport) {
+        guard let bridge else { return }
+        guard bridge.setFirstRowCount(generation: report.generation, firstRowCount: report.firstRowCount) else {
+            return
+        }
+        let previous = reportedFirstRow
+        reportedFirstRow = report
+        guard let previous, previous.generation == report.generation,
+              previous.firstRowCount != report.firstRowCount else { return }
+        // 已安装主投影不可回退：Rust 只为几何更新 count，不冻结 stable 表。
+        guard promotionInstalled == nil else { return }
+        trackBClearL2()
+        let coordinator = trackB
+        MainActor.assumeIsolated { coordinator?.freezePendingL2() }
+    }
+
     func seedDisplayForTesting(_ frame: FrameSnapshot) {
         apply(frame: frame, client: hostContext.sync { session?.client })
+
     }
 
     @MainActor
@@ -523,6 +600,11 @@ public final class InputController: IMKInputController {
         // 旧 Generic rewrite 不得冒充 Task 6 自动 typo-only 回路。
         aiAdjustment.isEnabled = false
         menu.addItem(aiAdjustment)
+        let quickReply = NSMenuItem(title: "一键回复（剪贴板）…",
+                                    action: #selector(quickReplyFromClipboard(_:)),
+                                    keyEquivalent: "")
+        quickReply.target = self
+        menu.addItem(quickReply)
         menu.addItem(.separator())
         let preferences = NSMenuItem(title: "偏好设置…", action: #selector(openPreferences(_:)), keyEquivalent: "")
         preferences.target = self
@@ -767,10 +849,27 @@ public final class InputController: IMKInputController {
     public func selectCandidate(payload: CandidateSelectionPayload) -> Bool {
         inputEpoch &+= 1
         guard bridge != nil else { return false }
+        // 选择即提交：在 bridge.select 之前刷新策略（L1 会学习；L2 不学习但继承策略无害）。
+        // 上下文来自本会话自产文本 + 当前 token + 候选文本，不读应用文档。
+        refreshPrivacyPolicy(client: hostContext.sync { session?.client })
 
         let panel = self.panel
         let visible = MainActor.assumeIsolated { panel.visibleSnapshot }
         let nowMs = Self.monotonicMilliseconds()
+
+        // L2 独立 token 域：绝不折算成 L1 下标，也不按文字反查。
+        if case let .l2(tokenID, tokenGeneration, stamp) = payload.target {
+            return selectL2Candidate(payload: payload, tokenID: tokenID,
+                                     tokenGeneration: tokenGeneration, stamp: stamp, nowMs: nowMs)
+        }
+        clearSupplementFocus()
+
+        // 已安装 promotion 投影：身份只有 (displayRevision, stableID)，唯一入口
+        // `selectL2PromotionTarget`。missing / stale 一律消费且不回落 L1。
+        if case let .promotion(displayRevision, stableID) = payload.target {
+            return selectPromotionCandidate(payload: payload, displayRevision: displayRevision,
+                                            stableID: stableID, nowMs: nowMs)
+        }
 
         // V2 owned publication must use its stable identity and the unique typed bridge path.
         if payload.stableID != nil || payload.displayRevision != 0 {
@@ -783,7 +882,9 @@ public final class InputController: IMKInputController {
                   payload.candidateRevision == lastAppliedCandidateRevision,
                   payload.layoutRevision == lastAppliedLayoutRevision,
                   let visible,
-                  visible.accepts(payload) else {
+                  visible.accepts(payload),
+                  // 投影已安装时 legacy L1 `Select` 无意义：拒绝而不是按显示下标猜。
+                  promotionInstalled == nil else {
                 // stale / 不可见 / 越界：消费但不写客户端。
                 return nil
             }
@@ -812,6 +913,174 @@ public final class InputController: IMKInputController {
                          receipt: receipt)
         }
         return true
+    }
+
+    /// L2 独立 token 域选择入口：token + 发布 generation + 冻结请求 stamp。
+    ///
+    /// 绝不把 L2 槽位折算成 L1 下标：失败按 stale 消费但不写文档；成功帧进入与 L1
+    /// 完全相同的 ``apply`` 提交管线（不直接 insertText）。
+    private func selectL2Candidate(payload: CandidateSelectionPayload,
+                                   tokenID: UInt64,
+                                   tokenGeneration: UInt64,
+                                   stamp: L2SelectionStamp,
+                                   nowMs: UInt64) -> Bool {
+        guard let overlay = validatedL2Overlay,
+              overlay.frameGeneration == tokenGeneration,
+              payload.generation == tokenGeneration,
+              Self.l2SelectionStamp(for: overlay) == stamp,
+              overlay.tokenIDs.contains(tokenID) else { return true }
+        let panel = self.panel
+        let visible = MainActor.assumeIsolated { panel.visibleSnapshot }
+        let applyArgs: (FrameSnapshot, (any IMKTextInput)?)? = hostContext.sync {
+            guard payload.activation == currentActivation,
+                  payload.handleIdentity == navigation?.handleIdentity,
+                  payload.generation == lastAppliedGeneration,
+                  payload.candidateRevision == lastAppliedCandidateRevision,
+                  payload.layoutRevision == lastAppliedLayoutRevision,
+                  let visible,
+                  visible.activation == payload.activation,
+                  visible.handleIdentity == payload.handleIdentity,
+                  visible.candidateRevision == payload.candidateRevision,
+                  visible.layoutRevision == payload.layoutRevision,
+                  let bridge else { return nil }
+            let frame: FrameSnapshot
+            do {
+                frame = try bridge.selectL2Candidate(tokenID: tokenID,
+                                                     generation: tokenGeneration)
+            } catch {
+                return nil
+            }
+            guard frame.error == nil else {
+                resetEngine(nowMs: nowMs)
+                return nil
+            }
+            guard frameGate.shouldConsume(frame) else { return nil }
+            navigation?.invalidateCandidates()
+            // L2 结果已被消费，旧 overlay/槽位不得再次提交。
+            validatedL2Overlay = nil
+            return (frame, session?.client)
+        }
+        MainActor.assumeIsolated { panel.setL2Highlight(nil) }
+        supplementFocus = nil
+        if let (frame, client) = applyArgs {
+            let receipt = apply(frame: frame, client: client)
+            notifyTrackB(.select(index: frame.highlight, nowMs: nowMs), frame: frame,
+                         navigation: .mouse, receipt: receipt)
+        }
+        return true
+    }
+
+    /// promotion 投影槽位选择入口：`(displayRevision, stableID)` → Rust 重跑校验。
+    ///
+    /// 成功后走与 L1 完全相同的 ``apply`` 提交管线；失败（stale / 过期 / 拒绝）**只**
+    /// 消费本次选择，绝不产生 L1 `Select`，也不改动已显示的候选。
+    private func selectPromotionCandidate(payload: CandidateSelectionPayload,
+                                          displayRevision: UInt64,
+                                          stableID: UInt64,
+                                          nowMs: UInt64) -> Bool {
+        let panel = self.panel
+        let visible = MainActor.assumeIsolated { panel.visibleSnapshot }
+        let applyArgs: (FrameSnapshot, (any IMKTextInput)?)? = hostContext.sync {
+            guard payload.activation == currentActivation,
+                  payload.handleIdentity == navigation?.handleIdentity,
+                  payload.generation == lastAppliedGeneration,
+                  payload.candidateRevision == lastAppliedCandidateRevision,
+                  payload.layoutRevision == lastAppliedLayoutRevision,
+                  let visible,
+                  visible.isPromotionProjection,
+                  visible.generation == payload.generation,
+                  visible.displayRevision == displayRevision,
+                  visible.stableID(forAbsolute: payload.absoluteIndex) == stableID,
+                  let bridge else { return nil }
+            let frame: FrameSnapshot
+            do {
+                frame = try bridge.selectL2PromotionTarget(generation: payload.generation,
+                                                           displayRevision: displayRevision,
+                                                           stableID: stableID)
+            } catch {
+                // missing / stale：消费，不回落 L1，不重放。
+                return nil
+            }
+            guard frame.error == nil else {
+                resetEngine(nowMs: nowMs)
+                return nil
+            }
+            guard frameGate.shouldConsume(frame) else { return nil }
+            navigation?.invalidateCandidates()
+            // 投影选择已提交，旧 overlay / 槽位不得再次提交。
+            validatedL2Overlay = nil
+            return (frame, session?.client)
+        }
+        if applyArgs == nil {
+            let panel = self.panel
+            MainActor.assumeIsolated { panel.setL2Highlight(nil) }
+            supplementFocus = nil
+        }
+        if let (frame, client) = applyArgs {
+            let receipt = apply(frame: frame, client: client)
+            notifyTrackB(.select(index: payload.absoluteIndex, nowMs: nowMs), frame: frame,
+                         navigation: .mouse, receipt: receipt)
+        }
+        return true
+    }
+
+    /// L2 结果的本地身份快照：面板构造的 payload stamp 必须与当前 overlay 逐字段一致。
+    static func l2SelectionStamp(for overlay: AIL2ValidatedOverlay) -> L2SelectionStamp {
+        L2SelectionStamp(
+            requestID: overlay.stamp.request_id,
+            compositionRevision: overlay.stamp.composition_revision,
+            configRevision: overlay.stamp.config_revision,
+            privacyRevision: overlay.stamp.privacy_revision
+        )
+    }
+
+    /// 清除 L2 焦点并复位面板高亮；焦点在 L1 时无副作用。
+    private func clearSupplementFocus() {
+        guard supplementFocus != nil else { return }
+        supplementFocus = nil
+        let panel = self.panel
+        MainActor.assumeIsolated { panel.setL2Highlight(nil) }
+    }
+
+    /// 当前可见 L2 槽位数（以面板可构造 payload 的槽位为准，最多 8 防越界）。
+    @MainActor private static func l2SlotCount(_ panel: CandidatePanelController) -> Int {
+        var count = 0
+        while count < 8, panel.l2SelectionPayload(at: count) != nil { count += 1 }
+        return count
+    }
+
+    /// Tab/ShiftTab（表现层为 moveSelection）：可见 L1 末项 → L2 首槽 → 下一槽。
+    /// 返回 `true` 表示本键已由 L2 焦点消费；`false` 时交回 L1 导航处理。
+    private func moveSupplementFocus(_ delta: Int16) -> Bool {
+        let panel = self.panel
+        let current = supplementFocus
+        let step = Int(delta)
+        // 面板高亮只在主线程触碰；结果以 (是否消费, 新焦点) 返回，避免 `self` 跨 actor。
+        let (consumed, nextFocus) = MainActor.assumeIsolated { () -> (Bool, Int?) in
+            let count = Self.l2SlotCount(panel)
+            guard count > 0 else { return (false, nil) }
+            if let focus = current {
+                let next = focus + step
+                if next < 0 {
+                    // ShiftTab 从 L2 首槽回到 L1：焦点清空，但**消费**本次按键，
+                    // 让 L1 高亮停在此前进入 L2 的末槽，不再多退一项。
+                    panel.setL2Highlight(nil)
+                    return (true, nil)
+                }
+                let clamped = min(next, count - 1)
+                panel.setL2Highlight(clamped)
+                return (true, clamped)
+            }
+            // 只有 delta == +1 且 L1 高亮停在可见末项时才进入 L2。
+            guard step > 0,
+                  let last = panel.visibleAbsoluteIndices.last,
+                  let highlight = panel.currentFrame?.highlight,
+                  highlight == last else { return (false, nil) }
+            panel.setL2Highlight(0)
+            return (true, 0)
+        }
+        if consumed { supplementFocus = nextFocus }
+        return consumed
     }
 
     private func selectV2Candidate(payload: CandidateSelectionPayload,
@@ -909,10 +1178,15 @@ public final class InputController: IMKInputController {
             }
         }
         resetNavigationContext()
+        // 上下文切换：取消上一窗口在途的「一键回复」（只取消，不读剪贴板）。
+        nonisolated(unsafe) let quickReplyController = self
+        MainActor.assumeIsolated { quickReplyController.cancelQuickReply() }
         // 2026-10-13（spec §11.3）：胶囊强调色跟随客户端 App（多色模式）；每次激活解析一次。
         let bundleIdentifier = client.bundleIdentifier()
         let panel = self.panel
         MainActor.assumeIsolated { panel.setClientBundleIdentifier(bundleIdentifier) }
+        // 未知 bundle / 隐私限制在这里先判定，AI 激活时 facts 已经是收紧后的结果。
+        refreshPrivacyPolicy(client: client)
         activatePrediction(client: client)
     }
 
@@ -960,7 +1234,8 @@ public final class InputController: IMKInputController {
                String(describing: v2.aiEnabled), String(describing: v2.mode), String(describing: v2.cloudReady))
         let config = TrackBConfig(
             localEnabled: loaded.aiMasterEnabled,
-            continuationEnabled: loaded.l2AssociationEnabled,
+            // 旧联想浮层已下线（用户明确删除）：无论配置残留什么值，固定 false。
+            continuationEnabled: false,
             cloudPolicy: v2.cloudPolicy.asAICloudPolicy
         )
         currentL2Config = v2
@@ -1006,10 +1281,13 @@ public final class InputController: IMKInputController {
         let panel = self.panel
         let continuationPanel = self.continuationPanel
         let trackB = self.trackB
+        nonisolated(unsafe) let controller = self
         MainActor.assumeIsolated {
             panel.hide()
             trackB?.deactivate()
             continuationPanel.hide()
+            // L4：停用即取消在途「一键回复」，窗口不跨会话残留；不读剪贴板。
+            controller.cancelQuickReply()
         }
 
         // 5) 持久化学习状态（安全输入下后端会跳过写盘，§7.3）。
@@ -1114,6 +1392,14 @@ public final class InputController: IMKInputController {
 
         let nowMs = Self.monotonicMilliseconds()
         let senderClient = sender as? any IMKTextInput
+
+        // v2 结构化 ASCII tracker hook：只喂本次按键的可见字符。
+        // 有界（128 字符）、无时间窗、不进日志；空白 / 中文 / 非 ASCII 立即清空 token。
+        let asciiTokenBeforeEvent = asciiStructure.token
+        if let characters = event.characters, !characters.isEmpty,
+           event.modifierFlags.isDisjoint(with: Self.handedBackModifiers) {
+            asciiStructure.feed(characters)
+        }
         
         // 快捷键：Ctrl + . 切换标点模式
         if event.modifierFlags.contains(.control),
@@ -1171,10 +1457,28 @@ public final class InputController: IMKInputController {
         //
         // 边界条件：
         // - Cmd/Ctrl/Option/Fn（含组合）交还应用（与 normalizer handedBackModifiers 对齐）；
-        // - 有候选时 `[`/`]`（keyCode 33/30）一律留给 candidate panel 快捷键：
-        //   normalizer 按 keyCode 优先映射为 collapse/expand，Shift 产生的
-        //   `{`/`}` 也不得抢走快捷键；
+        // - 有候选且**无 Shift**时 `[`/`]`（keyCode 33/30）留给 candidate panel 快捷键：
+        //   normalizer 按 keyCode 优先映射为 expand/collapse；
+        // - Shift 产生的 `{`/`}` 是用户要输入的标点（上方全角 ｛/｝），不得抢走
+        //   面板快捷键，仍按标点映射上屏；
         // - 无候选时 ASCII `[`/`]` 交还应用，Shift 产生的 `{`/`}` 仍按标点映射。
+        //
+        // 双拼分号：合法第二键必须作为 `.char(0x3B)` 进入 Rust 编码，而不是全角标点。
+        //
+        // 权威判定只有引擎：`RustHostBridge.canAcceptInputKey` 只读询问 Engine，
+        // 宿主不按方案名猜测（绝不能因为「方案是微软」就把所有分号吞进编码）。
+        // 因此起始位置 / 已成完整键对 / 全拼与小鹤等不用分号的方案 / 解不出音节的前键，
+        // 以及 Shift 产生的 `:`，都由 bridge 返回 false，继续走下方原有中文标点路径；
+        // Cmd/Ctrl/Option/Fn（含组合）仍优先交还应用。
+        if let characters = event.characters, characters == ";",
+           !event.modifierFlags.contains(.shift),
+           event.modifierFlags.isDisjoint(with: Self.handedBackModifiers),
+           let bridge, bridge.canAcceptInputKey(0x3B) {
+            // 与普通可打印字符同一条引擎路径（normalizer 对 `;` 也产出 `.char(0x3B)`），
+            // 不另建 applyFrame、不直写 marked text。
+            return process(.char(0x3B, nowMs: nowMs), nowMs: nowMs, client: senderClient)
+        }
+
         if let characters = event.characters, !characters.isEmpty,
            Self.isChinesePunctuationKey(
                 characters: characters,
@@ -1182,6 +1486,32 @@ public final class InputController: IMKInputController {
                 modifiers: event.modifierFlags,
                 hasCandidates: hasCandidates
            ) {
+            // v2：结构化 ASCII 直通（URL / email / IP / date / time / 数字 / 路径）。
+            // 判定只依赖本次连续 token；token 未成结构时保持原 P4（全角）行为。
+            let smartDecision = smartAsciiPunctuationDecision(
+                characters: characters,
+                priorToken: asciiTokenBeforeEvent,
+                hasComposition: hasComposition
+            )
+            if smartDecision != .none {
+                // 结构化 token 的组合内容就是用户键入的原始 ASCII：只能按原文提交
+                // （`.enter`），绝不提交中文候选；提交失败 / 组合仍在则交还应用。
+                if hasComposition {
+                    guard process(.enter(nowMs: nowMs), nowMs: nowMs, client: senderClient) else {
+                        return false
+                    }
+                    let stillComposing = hostContext.sync { session?.hasComposition ?? false }
+                    guard !stillComposing else {
+                        os_log(.debug, log: .default,
+                               "[Punctuation] composition survived raw commit; handing key back")
+                        return false
+                    }
+                }
+                // 原样 ASCII 上屏：不做宽度转换、不回改已上屏内容。
+                commitGeneratedText(characters, client: senderClient)
+                os_log(.debug, log: .default, "[Punctuation] structured ASCII passthrough")
+                return true
+            }
             if hasComposition {
                 guard process(.space(nowMs: nowMs), nowMs: nowMs, client: senderClient) else {
                     return false
@@ -1200,6 +1530,8 @@ public final class InputController: IMKInputController {
                 mode: chinesePunctuationMode
             )
             commitGeneratedText(output, client: senderClient)
+            // 中文标点（含全角）本身即 token 边界：本次连续 ASCII 结构到此结束。
+            asciiStructure.reset()
             if output != characters {
                 os_log(.debug, log: .default, "[Punctuation] Chinese mode: %{public}@ -> %{public}@",
                        characters, output)
@@ -1207,12 +1539,58 @@ public final class InputController: IMKInputController {
             return true
         }
 
+        // 中文模式：无 composition 的 ASCII 数字 / Shift+ASCII 大写字母直接上屏。
+        //
+        // 背景（2026-10-20 端到端核对）：Rust 的 char 事件只接受 `a-z` 与 `'`
+        // （core/crates/engine/src/composition.rs:70-72），其余单字节被静默忽略
+        // 但 generation 仍推进 —— 中文模式下 `1`（无组合）与 `Shift+A` 因此丢字。
+        // `KeyEventNormalizer` 单测只覆盖 `.char(...)`，覆盖不到这条真实链路，
+        // 所以必须在 handle 层、normalizer 产语义事件之前截获。
+        //
+        // 边界：
+        // - Cmd/Ctrl/Option/Fn 已在上方交还应用；
+        // - 数字只在**无** composition 时直通：有 composition 时数字仍是候选槽位
+        //   （导航优先），保持原语义；
+        // - 直通的数字不调用 Rust、不改 inputMode、不推进 generation，因此
+        //   URL / 千分位 / 日期等连续数字串不会产生 composition；
+        // - Shift/CapsLock 产生的 ASCII 大写字母直通；若已有 composition，先按
+        //   原文 flush（`.enter`，与结构化 ASCII 直通的选择一致：不选任何 L1 候选、
+        //   不把组合转成中文）并回读 marked text 确认真实结束，否则交还应用；
+        // - Shift+数字仍是符号：继续走上面的中文标点宽度映射。
+        if inputMode == .chinese,
+           event.modifierFlags.isDisjoint(with: Self.handedBackModifiers),
+           let characters = event.characters, characters.count == 1,
+           let scalar = characters.unicodeScalars.first, scalar.isASCII {
+            if CharacterSet.decimalDigits.contains(scalar) {
+                if !hasComposition {
+                    commitGeneratedText(characters, client: senderClient)
+                    return true
+                }
+            } else if CharacterSet.uppercaseLetters.contains(scalar),
+                      event.modifierFlags.contains(.shift)
+                        || event.modifierFlags.contains(.capsLock) {
+                if hasComposition {
+                    // 原始编码 flush：已通过 `.enter` 提交组合原文，绝不在此选 L1。
+                    guard process(.enter(nowMs: nowMs), nowMs: nowMs, client: senderClient) else {
+                        return false
+                    }
+                    let stillComposing = hostContext.sync { session?.hasComposition ?? false }
+                    guard !stillComposing else {
+                        os_log(.debug, log: .default,
+                               "[ASCII] composition survived raw flush; handing key back")
+                        return false
+                    }
+                }
+                commitGeneratedText(characters, client: senderClient)
+                return true
+            }
+        }
+
         let semantic = KeyEventNormalizer.normalize(
             event,
             hasComposition: hasComposition,
             hasCandidates: hasCandidates,
             nowMs: nowMs,
-            hasValidAssociation: hasValidAssociation,
             tabBoundToCandidatePage: tabBoundToCandidatePage
         )
 
@@ -1230,8 +1608,6 @@ public final class InputController: IMKInputController {
             return handlePanelDirective(directive)
         case .candidateAction(let action):
             return handleCandidateAction(action, nowMs: nowMs, client: sender as? any IMKTextInput)
-        case .hostAction(let hostEvent):
-            return handleHostAction(hostEvent, nowMs: nowMs, client: sender as? any IMKTextInput)
         case .engine(let engineEvent):
             return process(engineEvent, nowMs: nowMs, client: sender as? any IMKTextInput)
         }
@@ -1270,15 +1646,23 @@ public final class InputController: IMKInputController {
         )
         guard decision.consumed else { return false }
         guard decision.mayAct else { return true }
-        let horizontalExpanded = MainActor.assumeIsolated { panel.isExpanded }
-        if horizontalExpanded, let navigation, let visible {
-            let nowMs = Self.monotonicMilliseconds()
-            let client = hostContext.sync { session?.client }
-            var moved = false
-            _ = runNavigation(navigation, delta: directive == .expand ? 1 : -1, visible: visible,
-                              nowMs: nowMs, client: client, moved: { moved = $0 })
-            guard directive == .collapse, !moved else { return true }
-            // 首行再按 `[`：收起并让视口回到含高亮的行。
+        clearSupplementFocus()
+        let expanded = MainActor.assumeIsolated { panel.isExpanded }
+        let nowMs = Self.monotonicMilliseconds()
+        let client = hostContext.sync { session?.client }
+
+        // 竖排永不展开/收起：Up/Down（以及 `[`/`]`）按正常上/下一项移动。
+        if orientation == .vertical {
+            return process(.moveSelection(delta: directive == .expand ? 1 : -1, nowMs: nowMs),
+                           nowMs: nowMs, client: client)
+        }
+
+        // 横排：收起态 → 展开 / 上一页；展开态 → 下一页 / 收起。
+        if (expanded && directive == .expand) || (!expanded && directive == .collapse) {
+            guard let navigation, let visible else { return true }
+            _ = runNavigation(navigation, delta: directive == .expand ? 1 : -1,
+                              visible: visible, nowMs: nowMs, client: client)
+            return true
         }
         let actionChanged = MainActor.assumeIsolated {
             switch directive {
@@ -1287,175 +1671,10 @@ public final class InputController: IMKInputController {
             }
         }
         if actionChanged {
-            redisplayCurrentFrame(client: hostContext.sync { session?.client })
+            redisplayCurrentFrame(client: client)
         }
         // 有候选的 directive 无论 action 是否改变都已由上面的 decision 消费。
         return true
-    }
-
-    /// 联想接受（Association Accept）的宿主路径（spec §6.4 / §10.1 / plan Task 4 第 3-5 条）。
-    ///
-    /// 由 `KeyEventNormalizer.normalize` 在 `hasValidAssociation == true` 时路由 Tab
-    /// 为 `.associationAccept`；本方法：
-    /// 1. 校验 `inFlightAssociationRequest == 0`、当前 `hasValidAssociation`、存在
-    ///    `currentAssociationDisplay`；任一缺失**不**消费 Tab，让宿主重发。
-    /// 2. 调 `bridge.previewAssociationCommit(l1, association)`（**只读**，
-    ///    preview_association_commit spec）：失败/拒绝时**不**消费 Tab、不写文本。
-    /// 3. 调 `bridge.atomicCommitCompositionAndAssociation(composition, association,
-    ///    proof, client)`：bridge 自己完成一次原子 `insertText` 并返回 receipt；返回 `nil`
-    ///    时不消费 Tab、不写部分文本。
-    /// 4. 接受后清空 `currentAssociationDisplay` / `hasValidAssociation`，避免旧联想
-    ///    被下一次 Tab 误吃；**不**调用 Learner（spec §10.1 `learner_event = None`）。
-    /// 5. 联想互斥：accept 期间不接受 `.select` / `.moveSelection` / `.movePage` /
-    ///    `.candidateRow` / `.candidateSlot`；这些事件在本路径里被本方法持有期间
-    ///    由 `KeyEventNormalizer` 不路由（`hasValidAssociation` 与候选事件互斥）。
-    ///
-    /// - Returns: 是否消费本次 Tab（仅当 `atomicCommitCompositionAndAssociation` 成功
-    ///   写入了 receipt 才返回 `true`，与 spec §17.3 验收一致）。
-    private func handleHostAction(
-        _ event: SemanticEvent,
-        nowMs: UInt64,
-        client: (any IMKTextInput)?
-    ) -> Bool {
-        switch event {
-        case .associationAccept:
-            return performAssociationAccept(nowMs: nowMs, client: client)
-        case .candidateCollapse, .candidateExpand, .passthrough,
-             .char, .backspace, .space, .enter, .escape, .select,
-             .moveSelection, .movePage, .reset, .candidateRow, .candidateSlot:
-            // hostAction 路由不接住其它事件，落到这里说明 normalizer 错发
-            // ——一律交还应用。
-            return false
-        }
-    }
-
-    private func performAssociationAccept(
-        nowMs: UInt64,
-        client: (any IMKTextInput)?
-    ) -> Bool {
-        // 1) 互斥 / 状态校验：in-flight 拒绝二次 Tab；缺 display 也拒绝。
-        guard inFlightAssociationRequest == 0,
-              hasValidAssociation,
-              let display = currentAssociationDisplay,
-              !display.text.isEmpty,
-              display.token.requestId != 0,
-              display.token.frameId != 0,
-              display.token.associationId != 0
-        else {
-            os_log(.debug, log: .default,
-                   "[Association] Tab rejected: in-flight=%{public}d hasValid=%{public}d hasDisplay=%{public}@",
-                   inFlightAssociationRequest, hasValidAssociation ? 1 : 0,
-                   currentAssociationDisplay == nil ? "nil" : "ok")
-            return false
-        }
-        // 2) 客户端锚：缺 IMKTextInput 不消费，让系统重发。
-        guard let client else {
-            return false
-        }
-
-        // 3) 构造 L1 PreparedCommit 镜像：真实值由 Rust 端 `preview_commit` 产生；
-        //    本 slice 内 Swift 仅占位 + 携带 opaque `display.token`，不解析 proof、
-        //    不拼 pinyin、不生成 token（plan Task 4 第 1 / 4 条）。
-        let requestId = nextAssociationRequestId()
-        inFlightAssociationRequest = requestId
-        defer { if inFlightAssociationRequest == requestId { inFlightAssociationRequest = 0 } }
-
-        let l1Placeholder = PreparedCommit(
-            selectedText: "",
-            composedText: "",
-            normalizedReading: "",
-            source: .l1,
-            l2TokenId: nil,
-            compositionRevision: display.frameGeneration,
-            preflightDigest: Array(repeating: 0, count: 32)
-        )
-        let associationIdentity = AssociationIdentity(
-            frameId: display.token.frameId,
-            associationId: display.token.associationId,
-            source: .association,
-            text: display.text,
-            anchorDigest: display.anchorDigest
-        )
-
-        // 4) 调 host bridge 拿 proof：**只读**，失败/拒绝不消费 Tab。
-        let bridge = associationHostBridge
-        let preview = bridge.previewAssociationCommit(l1: l1Placeholder, association: associationIdentity)
-        guard case let .success((prepared, proof)) = preview else {
-            if case let .failure(error) = preview {
-                os_log(.debug, log: .default,
-                       "[Association] preview failed: %{public}@",
-                       String(describing: error))
-            }
-            return false
-        }
-
-        let expectedStart = L3CommitObserver.insertionStart(IMKProducedSpanReadback(client: client))
-        guard let atomicReceipt = bridge.atomicCommitCompositionAndAssociation(
-            composition: prepared.composedText,
-            association: prepared.selectedText,
-            proof: proof,
-            client: client
-        ) else {
-            os_log(.debug, log: .default,
-                   "[Association] atomic commit returned nil; Tab NOT consumed")
-            return false
-        }
-
-        let secure = SecureInputState.isSecure()
-        let observed = OwnCommitReceipt.capture(text: atomicReceipt.text, client: client, secure: secure)
-        let fullText = prepared.composedText + prepared.selectedText
-        if atomicReceipt.text == fullText, observed?.range == atomicReceipt.range,
-           let tail = atomicReceipt.associationSegmentRange,
-           tail.location >= atomicReceipt.range.location,
-           tail.location - atomicReceipt.range.location == UInt64(prepared.composedText.utf16.count),
-           tail.length == UInt64(prepared.selectedText.utf16.count) {
-            recordL3Commit(observed, expectedStart: expectedStart, generation: atomicReceipt.frameGeneration,
-                           source: .association, l1UTF16Length: prepared.composedText.utf16.count,
-                           client: client, secure: secure)
-        } else { invalidateL3ProducedSpans(reason: 1) }
-
-        // 6) bridge 已在上一步完成唯一一次原子宿主写入；InputController 不再调用
-        //    `insertText`，避免把一次 Association commit 写成两次独立宿主操作。
-        // 7) 清空联想状态：避免旧 display 被下一次 Tab 误吃；learner_event 不下发
-        //    （spec §10.1），由 `setAssociation(nil)` 折叠面板联想区。
-        clearAssociationState()
-
-        return true
-    }
-
-    /// 分配下一个联想接受请求 id（单调递增，仅供去重与日志）。
-    private var associationRequestSequence: UInt64 = 0
-    private func nextAssociationRequestId() -> UInt64 {
-        associationRequestSequence &+= 1
-        return associationRequestSequence
-    }
-
-    /// 清空联想状态：面板联想区折叠、hasValidAssociation = false、不发 Learner。
-    func clearAssociationState() {
-        currentAssociationDisplay = nil
-        hasValidAssociation = false
-        let panel = self.panel
-        MainActor.assumeIsolated { panel.setAssociation(nil) }
-    }
-
-    /// 装填联想显示（公开接缝，plan Task 4 第 1 条）。
-    ///
-    /// 由 L2 overlay 提交后回调（Task 5 接入）调用；本 Task 4 slice 暴露公共方法
-    /// 以便面板画「联想: <text>  (Tab 接受)」独立行，**不**走「AI 续写」独立窗口。
-    /// 重复装填同一 `display.token` 不重复显示（幂等）；装填 `nil` 等价于
-    /// `clearAssociationState()`。
-    func setAssociation(_ display: AssociationDisplay?) {
-        currentAssociationDisplay = display
-        hasValidAssociation = (display != nil)
-        let panel = self.panel
-        MainActor.assumeIsolated { panel.setAssociation(display) }
-    }
-
-    /// 测试接缝：替换当前联想显示 + Tab 路由状态，不调面板。
-    /// 用于 `KeyEventNormalizerTests` / `TrackBTests` 直接灌入 `hasValidAssociation`。
-    func replaceAssociationDisplayForTests(_ display: AssociationDisplay?) {
-        currentAssociationDisplay = display
-        hasValidAssociation = (display != nil)
     }
 
     /// 横排候选导航 / 选择键（Task 8）入口：`.candidateRow` / `.candidateSlot`。
@@ -1494,7 +1713,7 @@ public final class InputController: IMKInputController {
             return visible.selectSlot(slot) { selectCandidate(payload: $0) }
         case .candidateCollapse, .candidateExpand, .passthrough,
              .char, .backspace, .space, .enter, .escape, .select,
-             .moveSelection, .movePage, .reset, .associationAccept:
+             .moveSelection, .movePage, .reset:
             // 不应到达；其它分支由语义事件层排除。
             return false
         }
@@ -1509,6 +1728,8 @@ public final class InputController: IMKInputController {
         client: (any IMKTextInput)?,
         moved: ((Bool) -> Void)? = nil
     ) -> Bool {
+        let trackB = self.trackB
+        MainActor.assumeIsolated { trackB?.freezePendingL2() }
         if hostContext.sync({ installedV2Publication != nil }) { return navigateV2(.row(delta), moved: moved) }
         let panel = self.panel
         let expanded = MainActor.assumeIsolated { panel.isExpanded }
@@ -1596,9 +1817,53 @@ public final class InputController: IMKInputController {
 
     private func visibleSnapshot(frame: FrameSnapshot, indices: [UInt32]) -> VisibleCandidateSnapshot {
         hostContext.sync {
-            VisibleCandidateSnapshot(activation: currentActivation, handleIdentity: navigation?.handleIdentity ?? 0,
-                generation: frame.generation, candidateRevision: navigation?.candidateRevision ?? 0,
-                layoutRevision: navigation?.layoutRevision ?? 0, absoluteIndices: indices, highlight: frame.highlight)
+            let activation = currentActivation
+            let handleIdentity = navigation?.handleIdentity ?? 0
+            let candidateRevision = navigation?.candidateRevision ?? 0
+            let layoutRevision = navigation?.layoutRevision ?? 0
+            // 主投影是唯一权威：槽位下标 ↔ 显示绝对下标一一对应（Rust 发布 window_start = 0，
+            // 后续导航保持同一张投影表）。slot 缺失 / generation 不符时绝不猜身份。
+            let rawProjection = frame.promotionSnapshot
+            let projection = rawProjection.flatMap {
+                $0.frameGeneration == frame.generation ? $0 : nil
+            }
+            if let projection {
+                promotionInstalled = projection
+            } else if rawProjection == nil {
+                promotionInstalled = nil
+            } else {
+                // 有投影但 generation 不符：不依赖旧 installed 状态，一律 fail closed，
+                // 绝不回落 legacy L1 快照。
+                promotionInstalled = nil
+                return VisibleCandidateSnapshot(activation: activation, handleIdentity: handleIdentity,
+                    generation: frame.generation, candidateRevision: candidateRevision,
+                    layoutRevision: layoutRevision, absoluteIndices: [], highlight: 0)
+            }
+            if let projection, !indices.isEmpty {
+                var stableIDs: [UInt32: UInt64] = [:]
+                var promoted: Set<UInt32> = []
+                for index in indices where Int(index) < projection.slots.count {
+                    let slot = projection.slots[Int(index)]
+                    stableIDs[index] = slot.stableID
+                    if slot.aiPromoted { promoted.insert(index) }
+                }
+                if stableIDs.count == indices.count,
+                   let snapshot = VisibleCandidateSnapshot(
+                       activation: activation, handleIdentity: handleIdentity,
+                       generation: frame.generation, candidateRevision: candidateRevision,
+                       layoutRevision: layoutRevision, displayRevision: projection.displayRevision,
+                       absoluteIndices: indices, highlight: frame.highlight,
+                       promotionStableIDs: stableIDs, aiPromotedIndices: promoted) {
+                    return snapshot
+                }
+                // 映射不完整：fail closed（空可见集），绝不把投影下标当 L1 身份送 Select。
+                return VisibleCandidateSnapshot(activation: activation, handleIdentity: handleIdentity,
+                    generation: frame.generation, candidateRevision: candidateRevision,
+                    layoutRevision: layoutRevision, absoluteIndices: [], highlight: 0)
+            }
+            return VisibleCandidateSnapshot(activation: activation, handleIdentity: handleIdentity,
+                generation: frame.generation, candidateRevision: candidateRevision,
+                layoutRevision: layoutRevision, absoluteIndices: indices, highlight: frame.highlight)
         }
     }
 
@@ -1618,6 +1883,24 @@ public final class InputController: IMKInputController {
         return process(.select(index: index, nowMs: nowMs), nowMs: nowMs, client: client)
     }
 
+    /// L2 焦点存在时 Space 的归属（2026-10-20 P1 回归点）。
+    ///
+    /// 不变量：只要 ``supplementFocus`` 非 nil，本次 Space 就**由 L2 域消费**，
+    /// 绝不回落到 L1 的 Space（空格上屏）。payload 缺失（overlay 被作废 / 槽位已
+    /// 不可见 / generation 陈旧）时只清焦点。
+    enum SupplementSpaceDisposition: Equatable {
+        case submit(CandidateSelectionPayload)
+        case consumeAndClear
+        case passThrough
+    }
+
+    static func supplementSpaceDisposition(focus: Int?,
+                                           payload: CandidateSelectionPayload?) -> SupplementSpaceDisposition {
+        guard focus != nil else { return .passThrough }
+        guard let payload else { return .consumeAndClear }
+        return .submit(payload)
+    }
+
     /// 共用的消费管线（按键与候选点击都经此处）。
     ///
     /// 只有 `bridge.process` 返回非 nil 帧、帧级无错误、且 ``FrameGate`` 判定
@@ -1627,6 +1910,45 @@ public final class InputController: IMKInputController {
         nowMs: UInt64,
         client: (any IMKTextInput)?
     ) -> Bool {
+        let panel = self.panel
+        // L2 聚焦时 Space 提交当前补充候选（与 L1 共用 selectCandidate 验证管线）。
+        // 焦点存在即由 L2 域消费本次 Space：payload 为 nil（overlay 已作废 / 槽位
+        // 不再可见 / generation 陈旧）时只清焦点，**绝不**回落到 L1 的 Space 语义。
+        if case .space = semantic {
+            let payload = supplementFocus.flatMap { focus in
+                MainActor.assumeIsolated { panel.l2SelectionPayload(at: focus) }
+            }
+            switch Self.supplementSpaceDisposition(focus: supplementFocus, payload: payload) {
+            case let .submit(payload):
+                return selectCandidate(payload: payload)
+            case .consumeAndClear:
+                clearSupplementFocus()
+                return true
+            case .passThrough:
+                break
+            }
+        }
+        // Tab/ShiftTab：L1 末项 → L2 首槽 → 下一槽；反向对称。
+        if case let .moveSelection(delta, _) = semantic, moveSupplementFocus(delta) {
+            return true
+        }
+        // 翻页会重建视口，L2 焦点不再对应任何可见槽位。
+        if case .movePage = semantic { clearSupplementFocus() }
+        // 输入变化 / 显式选择 / 取消后旧 L2 焦点失效；Enter 保持原始语义不参与 L2。
+        switch semantic {
+        case .char, .backspace, .escape, .reset, .select, .enter, .space:
+            clearSupplementFocus()
+        default:
+            break
+        }
+        // 导航冻结迟到 AI：取消在途请求并丢弃其回传，但保留当前已发布、仍合法的
+        // overlay，用户导航回来仍可用 Space 提交 L2 补充候选。
+        switch semantic {
+        case .moveSelection, .movePage:
+            let trackB = self.trackB
+            MainActor.assumeIsolated { trackB?.freezePendingL2() }
+        default: break
+        }
         let hasV2 = hostContext.sync { installedV2Publication != nil }
         if hasV2 {
             switch semantic {
@@ -1641,6 +1963,8 @@ public final class InputController: IMKInputController {
             let panel = self.panel
             let visible = MainActor.assumeIsolated { panel.visibleSnapshot }
             if let visible, visible.isAIActive {
+                // Enter 永不消费投影身份：raw Enter 保持原始「提交 marked text / 换行」语义。
+                if case .enter = semantic, visible.isPromotionProjection { break }
                 let payload: CandidateSelectionPayload?
                 if case let .select(index, _) = semantic {
                     payload = visible.payload(forAbsolute: index)
@@ -1656,6 +1980,9 @@ public final class InputController: IMKInputController {
         }
         // 只有 status OK 且帧级无错误才可能消费（§6.3）。可恢复错误先复位，
         // 然后按「未消费」处理，把按键交还应用。
+        // 隐私闩门必须在 Rust process 之前完成：本会话自产文本 / 当前 token / 候选文本
+        // 命中敏感规则时先把 learning 关掉，否则这一笔输入会先被学习再说。
+        refreshPrivacyPolicy(client: hostContext.sync { session?.client })
         let frame = hostContext.sync { () -> FrameSnapshot? in
             guard let frame = bridge?.process(semantic) else { return nil }
             if frame.error != nil {
@@ -1720,8 +2047,7 @@ public final class InputController: IMKInputController {
                 trackB.navigated(displayIndex: frame.highlight, kind: kind, frameGeneration: generation)
             case .escape, .reset:
                 trackB.reset()
-            case .passthrough, .candidateCollapse, .candidateExpand, .candidateRow, .candidateSlot,
-                 .associationAccept:
+            case .passthrough, .candidateCollapse, .candidateExpand, .candidateRow, .candidateSlot:
                 break
             }
         }
@@ -1798,6 +2124,35 @@ public final class InputController: IMKInputController {
         return String(anchor.expected_preedit.dropFirst(prefix.count))
     }
 
+    // MARK: - 学习统计清理
+
+    /// 清除学习统计与短期上下文，**保留**用户词条、墓碑与配置。
+    ///
+    /// 只在空组合时允许：有活跃组合 / 无桥 / 桥返回错误时拒绝，且不产生任何本地或
+    /// 引擎侧变更（不动 marked text、不碰候选、不丢用户词库）。成功后才取消挂起的
+    /// AI / 预测派发、清本地短期隐私上下文，并以返回帧刷新候选显示。
+    @discardableResult
+    public func clearLearningStatistics() throws -> FrameSnapshot {
+        guard hostContext.sync({ !(session?.hasComposition ?? false) }) else {
+            throw BridgeError(status: BridgeStatus.invalidArgument, stage: BridgeStage.event,
+                              detail: "composition active")
+        }
+        guard let bridge else {
+            throw BridgeError(status: BridgeStatus.internalError, stage: BridgeStage.abi,
+                              detail: "bridge unavailable")
+        }
+        let frame = try hostContext.sync { try bridge.clearLearningStatistics() }
+        // 成功之后才做本地副作用：先失效在飞请求，再撤展示层，再清短期上下文。
+        inputEpoch &+= 1
+        let coordinator = trackB
+        MainActor.assumeIsolated { coordinator?.invalidateCloudRequests() }
+        trackBClearL2()
+        resetPrivacyContext()
+        let client = hostContext.sync { session?.client }
+        apply(frame: frame, client: client)
+        return frame
+    }
+
     // MARK: - Track B 发布面（由 ``TrackBInputPublisher`` 在主线程调用）
 
     /// install 前几何预检（契约 §11.3：几何失败须在 install 前退出）：有客户端、仍在组成、
@@ -1816,18 +2171,123 @@ public final class InputController: IMKInputController {
     }
 
     /// 独立 L2 投影只在当前真实 L1 帧上消费，不改写宿主文档。
+    ///
+    /// 先查 `l2PromotionReadiness`：只有 `canApply` 才尝试 `applyL2Promotion`，并用返回帧
+    /// 走现有 `apply(frame:)` 渲染（主投影：promoted 槽 + 完整 L1 稳定顺序）。拒绝/抛错
+    /// 一律不改 L1、不改高亮、不改候选顺序，也不掉合法额外槽。
+    ///
+    /// 剩余未 promote 的 L2 token 仍以独立补充槽展示（Rust 主表**不**拼接它们）；
+    /// 已进入主投影的 token / 同字不得双显。
     fileprivate func trackBPublishL2(_ overlay: AIL2ValidatedOverlay) -> Bool {
         guard SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure()).panelShowsCompositionText,
               hostContext.sync({ session?.client != nil && (session?.hasComposition ?? false)
                   && lastAppliedGeneration == overlay.frameGeneration }) else { return false }
+        let applied = applyPendingL2Promotion(generation: overlay.frameGeneration)
+        if applied == nil {
+            // 拒绝 / 未安装：保留已通过的 L1 帧，只记录被拒的 promote view。
+            rejectedPromotion = bridge?.promotionView(generation: overlay.frameGeneration)
+        }
         validatedL2Overlay = overlay
-        setAssociation(overlay.associations.first)
+        clearSupplementFocus()
+        let promoted = applied.flatMap(Self.promotionPromotedSlot(in:))
+        var supplements = Self.l2Supplements(for: overlay,
+                                            excludingPromotedToken: promoted?.tokenID,
+                                            promotedText: promoted?.text)
+        let panel = self.panel
+        if applied != nil {
+            // 主投影已安装：再按当前**已绘制首行**文字去重（只去重，不改普通 overlay 语义）。
+            let drawnFirstRow = MainActor.assumeIsolated { () -> Set<String> in
+                guard let frame = panel.currentFrame else { return [] }
+                return Set(panel.firstRowAbsoluteIndices.compactMap { absolute in
+                    guard absolute >= frame.windowStart else { return nil }
+                    let local = Int(absolute - frame.windowStart)
+                    return frame.candidates.indices.contains(local) ? frame.candidates[local].text : nil
+                })
+            }
+            supplements.removeAll { drawnFirstRow.contains($0.text) }
+        }
+        MainActor.assumeIsolated { panel.setL2Supplements(supplements) }
         return true
+    }
+
+    /// readiness → apply 的唯一生产入口（测试也经此路径，而不是绕过 trackB 直调 bridge）。
+    ///
+    /// 返回已应用成功的帧；未 pending / 无 gate / 拒绝 / 抛错时返回 `nil`，且**不**产生
+    /// 任何 L1 变更。调用方负责在成功后走现有 `apply(frame:)` 渲染。
+    func applyPendingL2Promotion(generation: UInt64) -> FrameSnapshot? {
+        let args: (FrameSnapshot, (any IMKTextInput)?)? = hostContext.sync {
+            guard lastAppliedGeneration == generation, let bridge,
+                  let readiness = bridge.l2PromotionReadiness(generation: generation),
+                  readiness.canApply else { return nil }
+            let frame: FrameSnapshot
+            do {
+                frame = try bridge.applyL2Promotion(generation: generation,
+                                                    displayRevision: readiness.displayRevision,
+                                                    stableID: readiness.stableID)
+            } catch { return nil }
+            guard frame.error == nil,
+                  let snapshot = frame.promotionSnapshot,
+                  snapshot.frameGeneration == frame.generation,
+                  snapshot.displayRevision == readiness.displayRevision,
+                  snapshot.slots.contains(where: { $0.aiPromoted }) else { return nil }
+            return (frame, session?.client)
+        }
+        guard let (frame, client) = args, client != nil else { return nil }
+        apply(frame: frame, client: client)
+        return frame
+    }
+
+    /// 主投影里的 promoted 槽位（显示绝对下标 + 文本 + 可选的 L2 token id）。
+    ///
+    /// 只读快照的 slots：绝不按文本或下标启发式推断 promoted 身份。
+    static func promotionPromotedSlot(in frame: FrameSnapshot)
+        -> (absoluteIndex: UInt32, text: String, tokenID: UInt64?)? {
+        guard let snapshot = frame.promotionSnapshot,
+              snapshot.frameGeneration == frame.generation,
+              let slotIndex = snapshot.slots.firstIndex(where: { $0.aiPromoted }) else { return nil }
+        let absolute = UInt32(slotIndex)
+        guard absolute >= frame.windowStart else { return nil }
+        let local = Int(absolute - frame.windowStart)
+        guard frame.candidates.indices.contains(local) else { return nil }
+        var tokenID: UInt64?
+        if case let .l2Token(id) = snapshot.slots[slotIndex].target { tokenID = id }
+        return (absolute, frame.candidates[local].text, tokenID)
     }
 
     fileprivate func trackBClearL2() {
         validatedL2Overlay = nil
-        clearAssociationState()
+        rejectedPromotion = nil
+        clearSupplementFocus()
+        let panel = self.panel
+        MainActor.assumeIsolated { panel.setL2Supplements([]) }
+    }
+
+    /// L2 候选 → 面板补充候选（文本 + 不透明 token + 发布 generation + 请求 stamp）。
+    ///
+    /// decoder 已保证 `tokenIDs.count == candidates.count`；这里仍按最短一侧安全取值，
+    /// 不让不变量被破坏时变成下标越界崩溃（丢展示优于崩溃）。
+    static func l2Supplements(for overlay: AIL2ValidatedOverlay,
+                              excludingPromotedToken promotedTokenID: UInt64? = nil,
+                              promotedText: String? = nil) -> [L2SupplementCandidate] {
+        let stamp = Self.l2SelectionStamp(for: overlay)
+        let all = overlay.candidates.enumerated().compactMap { offset, candidate -> L2SupplementCandidate? in
+            guard !candidate.text.isEmpty, overlay.tokenIDs.indices.contains(offset) else { return nil }
+            return L2SupplementCandidate(text: candidate.text, tokenID: overlay.tokenIDs[offset],
+                                         generation: overlay.frameGeneration, stamp: stamp)
+        }
+        return Self.filterL2Supplements(all, excludingPromotedToken: promotedTokenID,
+                                        promotedText: promotedText)
+    }
+
+    /// 滤掉已进入主投影的 token / 同字：剩余额外槽才展示，绝不双显。
+    static func filterL2Supplements(_ supplements: [L2SupplementCandidate],
+                                    excludingPromotedToken promotedTokenID: UInt64?,
+                                    promotedText: String?) -> [L2SupplementCandidate] {
+        supplements.filter { supplement in
+            if let promotedTokenID, promotedTokenID == supplement.tokenID { return false }
+            if let promotedText, promotedText == supplement.text { return false }
+            return true
+        }
     }
 
     /// 展示 install 后同 tuple 帧：只刷新候选显示，不调用 setMarkedText/insertText。
@@ -1902,27 +2362,19 @@ public final class InputController: IMKInputController {
     }
 
     fileprivate func trackBShow(_ display: ContinuationDisplay) {
-        // 关闭旧独立 continuation window 的普通用户可达路径（spec §16 / plan Task 4 第 2 条）：
-        // 默认 `userFacingTrackBEnabled == false` 时直接吞键返回，旧面板的「AI 续写」
-        // 窗口不会再被普通用户看到；底层类型（ContinuationDisplay / ContinuationPanelAction
-        // / ContinuationPanelController.show/hide）保持兼容，避免 Track B 测试链路回归。
-        // 真要恢复旧入口，请显式把 `userFacingTrackBEnabled` 拨到 `true`，并配套提供
-        // 旧类型 → 新 association state 的迁移说明（plan Task 7 验收矩阵）。
-        guard userFacingTrackBEnabled else { return }
-        guard let client = hostContext.sync({ session?.client }) else { return }
-        let panel = self.panel
-        let marked = MainActor.assumeIsolated { panel.currentFrame?.markedText ?? "" }
-        let cursor = cursorRect(for: client, markedLength: (marked as NSString).length)
+        // 旧独立 continuation window 的生产入口已明确删除（用户决定，不提供开关、
+        // 不依赖 `userFacingTrackBEnabled` 之类的内部 flag 复活）。
+        // `showContinuation(_:)` 仍保留为 internal 协议方法以兼容旧 wire / 测试链路，
+        // 但语义固定为「清除」：任何 try-show 都只隐藏旧面板，绝不展示。
+        // 底层类型（ContinuationDisplay / ContinuationPanelController.show/hide）保持兼容，
+        // 旧面板可以构造，但不会被 show。
+        _ = display
         let continuationPanel = self.continuationPanel
-        MainActor.assumeIsolated {
-            continuationPanel.show(display, cursorRect: cursor, targetScreen: Self.screen(containing: cursor))
-        }
+        MainActor.assumeIsolated { continuationPanel.hide() }
     }
 
     fileprivate func trackBHide() {
-        // 关闭旧独立 continuation window 的普通用户可达路径：
-        // 与 `trackBShow` 配套，禁用时也吞 hide 防止旧面板残留。
-        guard userFacingTrackBEnabled else { return }
+        // 与 `trackBShow` 配套：旧面板永远保持隐藏。
         let continuationPanel = self.continuationPanel
         MainActor.assumeIsolated { continuationPanel.hide() }
     }
@@ -1935,6 +2387,117 @@ public final class InputController: IMKInputController {
     ///
     /// 必须在宿主队列上调用（``HostExecutionContext/sync`` 内），本方法不再自行
     /// `sync`，以免串行队列重入死锁。
+    /// 隐私/安全策略统一入口（不新增任何读文档行为）。
+    ///
+    /// `context` 的回落顺序（2026-10-20 P2 修复）：
+    /// 1. 调用方给出显式 `context` ⇒ 用它（不做拼接）；
+    /// 2. 否则用本会话内存里的**有界本地上下文**：本输入法自己已提交的文本
+    ///    + 当前连续输入 token + 最近帧候选文本前缀。
+    ///
+    /// 历史上生产路径一律传 `nil`，导致「敏感上下文」学习闩门永远不会命中：
+    /// 用户刚输入过密码 / Bearer token，引擎仍然把后续输入入词库。现在只在进程内存
+    /// 里维护上述字符串（不持久化、不读应用文档、不联网），且每个长度都有上限。
+    ///
+    /// 同步三件事：
+    /// 1. 学习开关：`SecureInputPolicy.learningEnabled && decision.learningAllowed`；
+    /// 2. AI gate：判定收紧时刷新 Cloud 镜像（未知 bundle / 安全输入 / 隐私模式 /
+    ///    禁用列表），并取消在途请求、清当前 L2 投影；L1 输入不受影响；
+    /// 3. 记住判定结果，供 `currentCloudPolicy()` 直接投影到 facts。
+    private func refreshPrivacyPolicy(client: (any IMKTextInput)?, context: String? = nil) {
+        let secure = SecureInputState.isSecure()
+        let effectiveContext = context ?? privacyLocalContext()
+        // 热路径（key / selection / apply）只读内存镜像，**不**读盘：
+        // 逐键 `configStore.load()` 会把全量 Data + JSON 解码同步塞进输入延迟。
+        // 镜像装入边界：init/激活回读、`applySettings`、输入模式 apply、
+        // `reloadConfigurationMirrorFromStore()`（设置保存后立即生效）。
+        let decision: InputPrivacyDecision
+        if configMirrorLoaded {
+            decision = InputPrivacyPolicy.evaluate(bundleID: client?.bundleIdentifier(),
+                                                   isSecure: secure, context: effectiveContext,
+                                                   configuration: config)
+        } else {
+            // 镜像从未成功装载 ⇒ 保守回落：禁止 AI 与学习，L1 输入照常。
+            decision = InputPrivacyDecision(aiAllowed: false, learningAllowed: false)
+        }
+        let changed = lastPrivacyDecision != decision
+        lastPrivacyDecision = decision
+        bridge?.setLearningEnabled(decision.learningAllowed
+            && SecureInputPolicy(isSecureEventInput: secure).learningEnabled)
+        guard changed else { return }
+        // 判定变化才重建 gate 镜像；`updateCloudPolicy` 自身会失效旧登记（取消 AI）。
+        nonisolated(unsafe) let controller = self
+        MainActor.assumeIsolated { controller.refreshCloudPolicy() }
+        if !decision.aiAllowed {
+            let trackB = self.trackB
+            MainActor.assumeIsolated { trackB?.invalidateCloudRequests() }
+            hostContext.sync { validatedL2Overlay = nil }
+            clearSupplementFocus()
+        }
+    }
+
+    // MARK: - 隐私本地上下文（P2：敏感 learn gate）
+
+    /// 本会话内本输入法已提交的文本（只存进程内存；不持久化、不读应用文档、不联网）。
+    private var privacyOwnCommittedContext: String = ""
+
+    /// 最近一次可见帧的候选文本前缀合并（保守预判「可能被学习」的词）。
+    private var privacyCandidateContext: String = ""
+
+    /// 本地上下文总上限（字符数）。
+    private static let privacyContextCharacterLimit = 256
+
+    /// 候选上下文中最多合并的候选条数。
+    private static let privacyCandidateMaxCount = 8
+
+    /// 本地上下文（无显式调用方上下文时的回落值）：自己已提交的文本
+    /// + 当前连续输入 token + 候选文本前缀，有界截断。
+    private func privacyLocalContext() -> String? {
+        var parts: [String] = []
+        if !privacyOwnCommittedContext.isEmpty { parts.append(privacyOwnCommittedContext) }
+        let token = asciiStructure.token
+        if !token.isEmpty { parts.append(token) }
+        if !privacyCandidateContext.isEmpty { parts.append(privacyCandidateContext) }
+        guard !parts.isEmpty else { return nil }
+        let joined = parts.joined(separator: "\n")
+        return String(joined.suffix(Self.privacyContextCharacterLimit))
+    }
+
+    /// 记录本输入法自产的已提交文本（`commit` 与直写上屏两条通道）。
+    private func recordOwnCommittedText(_ text: String) {
+        guard !text.isEmpty else { return }
+        privacyOwnCommittedContext = String(
+            (privacyOwnCommittedContext + text).suffix(Self.privacyContextCharacterLimit)
+        )
+    }
+
+    /// 用当前帧的候选文本刷新候选上下文；空帧 / 无候选及时清空，不跨帧积累。
+    private func updatePrivacyCandidateContext(from frame: FrameSnapshot) {
+        guard !frame.candidates.isEmpty else {
+            privacyCandidateContext = ""
+            return
+        }
+        var merged = ""
+        for item in frame.candidates.prefix(Self.privacyCandidateMaxCount) {
+            if merged.count >= Self.privacyContextCharacterLimit { break }
+            merged += item.text
+        }
+        privacyCandidateContext = merged.isEmpty
+            ? ""
+            : String(merged.prefix(Self.privacyContextCharacterLimit))
+    }
+
+    /// 会话边界（activate / deactivate / reset）：自己的 buffer 一并丢弃。
+    private func resetPrivacyContext() {
+        privacyOwnCommittedContext = ""
+        privacyCandidateContext = ""
+    }
+
+    /// 测试可观测：当前自产上下文（只读，不暴露写入）。
+    var privacyOwnCommittedContextForTesting: String { privacyOwnCommittedContext }
+
+    /// 测试可观测：最近一次隐私判定（只读；不得用于生产路由）。
+    var privacyDecisionForTesting: InputPrivacyDecision? { lastPrivacyDecision }
+
     private func resetEngine(nowMs: UInt64) {
         let frame = bridge?.process(.reset(nowMs: nowMs))
         frameGate.reset(to: frame)
@@ -1943,6 +2506,11 @@ public final class InputController: IMKInputController {
         frameGate.resetDisplay()
         navigation?.invalidateCandidates()
         hasAcceptedCandidates = false
+        // v2：引擎复位 = 会话边界（activate / deactivate / 错误帧）。
+        // 结构化 ASCII token 只在「当前连续输入」内存活，绝不跨会话残留。
+        asciiStructure.resetSession()
+        // 隐私本地上下文同样是会话级：绝不跨 activate / deactivate / reset 残留。
+        resetPrivacyContext()
     }
 
     /// 应用一个有效帧（§7.1：先 commit，再把 Pending/Raw 写为 marked text）。
@@ -1971,6 +2539,10 @@ public final class InputController: IMKInputController {
         let receipt = OwnCommitReceipt.capture(text: text, client: client, secure: secure)
         let generation = max(hostContext.sync { lastAppliedGeneration }, 1)
         recordL3Commit(receipt, expectedStart: expectedStart, generation: generation, client: client, secure: secure)
+        // 直写上屏也是「自己提交的文本」：记入本地上下文并立即收紧策略，
+        // 使紧随其后的 Rust process（char / space …）在敏感上下文下不入词库。
+        recordOwnCommittedText(text)
+        refreshPrivacyPolicy(client: client)
     }
 
     /// 顺序固定：commit → marked text → 面板 → persist_hint。安全输入下抑制面板与
@@ -1981,7 +2553,14 @@ public final class InputController: IMKInputController {
                        source: AIL3CommitSource = .l1, enterConfirmed: Bool = false) -> OwnCommitReceipt? {
         let secure = SecureInputState.isSecure()
         let policy = SecureInputPolicy(isSecureEventInput: secure)
-        bridge?.setLearningEnabled(policy.learningEnabled)
+        // 本帧的候选文本与本帧即将提交的文本都属于「可能被学习」的自产上下文：
+        // 先更新内存，再刷新策略。本次刷新只为**后续**输入收紧学习闩门，
+        // 不改变本帧的提交行为（提交已在 frame 里定下）。
+        updatePrivacyCandidateContext(from: frame)
+        if let commit = frame.commit, !commit.isEmpty {
+            recordOwnCommittedText(commit)
+        }
+        refreshPrivacyPolicy(client: client)
 
         guard let client else { return nil }
         var receipt: OwnCommitReceipt?
@@ -2051,9 +2630,19 @@ public final class InputController: IMKInputController {
         }
         guard let navigation, let bridge else { return }
         let cursor = cursorRect(for: client, markedLength: (frame.markedText as NSString).length)
-        let horizontal = MainActor.assumeIsolated {
+        // 屏幕约束必须在组合入口与任何导航测量 / 首次绘制之前落定：导航视口宽度、
+        // 布局宽度、hit / AX 帧都由它派生，晚设会让三套几何分叉。
+        let (fits, horizontal) = MainActor.assumeIsolated {
             panel.beginCompositionIfNeeded()
-            return panel.layoutPreferences.orientation == .horizontal
+            let width = Self.screen(containing: cursor)?.visibleFrame.width
+            let fits = panel.prepareScreenConstraint(availableWidth: width)
+            return (fits, panel.layoutPreferences.orientation == .horizontal)
+        }
+        guard fits else {
+            // 屏幕过窄，无法产生合法（非负、不越界）几何：fail-closed 隐藏，保留组合。
+            MainActor.assumeIsolated { panel.hide(preserveComposition: true) }
+            hostContext.sync { navigation.hide() }
+            return
         }
         if !horizontal {
             // 竖排仍用旧窗口，但数字、鼠标、AX 绑定实际绘出的九项。
@@ -2226,7 +2815,8 @@ public final class InputController: IMKInputController {
             capabilityRevision: capabilityRevision,
             aiEnabled: settings.aiMasterEnabled && settings.l2Enabled,
             mode: settings.provider.wireMode,
-            continuationEnabled: settings.l2AssociationEnabled,
+            // 旧联想 / continuation 入口已下线：wire 字段保留，值固定 false。
+            continuationEnabled: false,
             tailSlots: UInt32(settings.l2ReplacementSlots),
             cloudPolicy: cloudPolicy(for: settings, consent: consent),
             consentRevision: consent?.policyRevision ?? 0,
@@ -2249,9 +2839,14 @@ extension InputController {
     ///
     /// - 必须全部字符都是显式映射标点（字母/数字/空格不参与）；
     /// - Cmd/Ctrl/Option/Fn（含组合）一律交给应用，不在这里吞键；
-    /// - 有候选时 `[`/`]`（keyCode 33/30）一律保留给候选面板快捷键：normalizer
-    ///   按 keyCode 优先映射 collapse/expand，Shift 产生的 `{`/`}` 也不得拦截；
-    /// - 无候选时 ASCII `[`/`]` 交还应用，Shift 产生的 `{`/`}` 仍按标点映射。
+    /// - 有候选时，**无 Shift** 的 `[`/`]` 与物理 `-`/`=` 保留给候选面板快捷键
+    ///   （normalizer 按 keyCode 优先映射 expand/collapse 与 prevPage/nextPage）；
+    ///   这里必须优先于字符映射返回 `false`，否则标点直通会抢走翻页；
+    /// - Shift 产生的 `{`/`}` / `_` / `+` 是用户要输入的标点（中文模式 → 全角），**不得**
+    ///   被面板快捷键抢走，这里按 `event.characters` 判定是否仍是原键字符；
+    /// - 无候选时原样 ASCII `[`/`]` 交还应用，Shift 产生的 `{`/`}` 仍按标点映射。
+    ///
+    /// 判定只看 `event.characters`（布局无关），不假定 US 物理键位。
     static func isChinesePunctuationKey(
         characters: String,
         keyCode: UInt16,
@@ -2259,14 +2854,88 @@ extension InputController {
         hasCandidates: Bool
     ) -> Bool {
         guard modifiers.isDisjoint(with: handedBackModifiers) else { return false }
-        if hasCandidates,
-           keyCode == HostKeyCode.leftBracket || keyCode == HostKeyCode.rightBracket {
+        // 物理 `[`/`]`/`-`/`=`（33/30/27/24）在候选面板里是 expand/collapse 与 prev/next page：
+        // 有候选且无 Shift 时必须在字符映射之前交还给候选路径，不得被标点 flush 抢走。
+        // Shift 产生的 `{`/`}`/`_`/`+` 是用户输入的标点（已提交规格，见
+        // `testShiftedLeftBracketWithCandidatesInsertsFullwidthBrace`），不在此交还。
+        if hasCandidates, !modifiers.contains(.shift),
+           keyCode == HostKeyCode.leftBracket || keyCode == HostKeyCode.rightBracket
+            || keyCode == HostKeyCode.minus || keyCode == HostKeyCode.equal {
             return false
         }
-        let isPanelBracket = (keyCode == HostKeyCode.leftBracket && characters == "[")
-            || (keyCode == HostKeyCode.rightBracket && characters == "]")
-        guard !isPanelBracket else { return false }
+        guard characters != "[", characters != "]" else { return false }
+        // `-` / `=` 已进入 `asciiPunctuationToFullwidth`，因此也在此通过：
+        // 无 composition 的日期/算式得以走 smartASCII 原文直通或宽度映射，
+        // 而不是作为非法 `.char` 被 Rust 静默丢弃。
         return characters.allSatisfy { CharacterWidthConverter.isConvertiblePunctuation($0) }
+    }
+
+    // MARK: - v2 结构化 ASCII 标点
+
+    /// 结构化 ASCII 的直通决策。
+    enum AsciiPunctuationDecision: Equatable {
+        /// 保持原 P4 行为（中文标点转换）。
+        case none
+        /// 原文 ASCII 直通（不转换宽度）。
+        case rawPassthrough
+    }
+
+    /// 判定本字符是否应保持半角直通。
+    ///
+    /// 保守原则（模糊即保持中文）：只有 token **已经**成结构、或本字符正好把
+    /// 结构边界（首个 `:` `@` `,` `.` `-` `/` 等）补齐时才直通；普通拼音 / 普通英文单词
+    /// 仍走原标点映射。
+    ///
+    /// - `priorToken`：喂入本字符**之前**的 token（用于识别 `https` + `:` 这类首分隔符）。
+    /// - 显式宽度优先：Ctrl+. 之后本会话内不再直通；`smartPunctuationEnabled = false` 同理。
+    func smartAsciiPunctuationDecision(characters: String, priorToken: String,
+                                       hasComposition: Bool) -> AsciiPunctuationDecision {
+        guard config.smartPunctuationEnabled, !smartPunctuationOverrideDisabled else {
+            return .none
+        }
+        // 只有全角模式才需要介入；半角模式本来就不转换。
+        guard chinesePunctuationMode == .fullwidth else { return .none }
+        let token = asciiStructure.token
+        guard token.count > priorToken.count, AsciiStructureContext.classify(token) != .none
+                || AsciiStructureContext.isEmailAtBoundary(token)
+                || AsciiStructureContext.isStructureBoundary(token)
+                || isAsciiStructureContinuation(token)
+                || hasComposition && isAsciiStructurePrefixBoundary(priorToken, characters: characters)
+        else { return .none }
+        return .rawPassthrough
+    }
+
+    /// 「已经进入结构、后续标点也必须保持 ASCII」的上下文判定。
+    ///
+    /// `classify` 只认**完整**结构（`name@example` 的域名还没 `.com` 时不算邮箱），
+    /// 但用户显然还在同一个 ASCII 片段里：此时把标点转成全角会立刻破坏片段
+    /// （`name@example。com`）。这里只做**有界、无状态**的前缀/字符集判定，
+    /// 不复用 L2、不读文档。
+    private func isAsciiStructureContinuation(_ token: String) -> Bool {
+        guard token.count >= 2 else { return false }
+        let lower = token.lowercased()
+        // 邮箱进行中（`@` 左侧已由本地部分边界确认）。
+        if token.contains("@") { return true }
+        // 路径 / URL 进行中。
+        if token.hasPrefix("/") || token.hasPrefix("~/")
+            || token.hasPrefix("./") || token.hasPrefix("../") { return true }
+        if lower.contains("://") || lower.hasPrefix("www.") { return true }
+        // IPv6 字面量进行中（`[2001:db8::`）。
+        if token.hasPrefix("[") && token.contains(":") { return true }
+        // 数字 / 时间 / 千分位进行中：以数字开头且只含数字与结构化符号，无字母。
+        if let first = token.first, ("0"..."9").contains(first),
+           token.allSatisfy({ "0123456789.,-+%:/".contains($0) }) {
+            return true
+        }
+        return false
+    }
+
+    /// URL / 邮箱前缀 + 首个分隔符的边界判定（`https` + `:` / `name` + `@`）。
+    private func isAsciiStructurePrefixBoundary(_ priorToken: String, characters: String) -> Bool {
+        guard !priorToken.isEmpty else { return false }
+        if characters == ":", AsciiStructureContext.isURLLikePrefix(priorToken) { return true }
+        if characters == "@", AsciiStructureContext.isEmailLocalPart(priorToken) { return true }
+        return false
     }
 }
 
@@ -2285,6 +2954,12 @@ extension L2CloudPolicy {
 @MainActor
 private final class MainActorWeakBox<T: AnyObject>: Sendable {
     weak var value: T?
+}
+
+/// 非隔离弱引用盒：让 `@MainActor` 逃逸回调捕获控制器而不触发 sending 诊断。
+private final class WeakControllerBox: @unchecked Sendable {
+    weak var value: InputController?
+    init(_ value: InputController) { self.value = value }
 }
 
 /// ``TrackBPublishing`` 的输入控制器适配：弱引用控制器，全部只显示、不写文档。
@@ -2347,4 +3022,8 @@ private final class TrackCInputHost: TrackCHosting {
 private enum HostKeyCode {
     static let leftBracket: UInt16 = 33
     static let rightBracket: UInt16 = 30
+    /// 物理 `-`（kVK_ANSI_Minus）：有候选且无 Shift 时是候选面板上一页。
+    static let minus: UInt16 = 27
+    /// 物理 `=`（kVK_ANSI_Equal）：有候选且无 Shift 时是候选面板下一页。
+    static let equal: UInt16 = 24
 }

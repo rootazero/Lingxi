@@ -36,7 +36,11 @@ public actor LocalAILanguageModelProvider: AIL2LanguageModelProvider {
         let raw = try CloudL2Codec.decodeL2(envelope, request: request)
         return .init(stamp: request.stamp, words: raw.words.map {
             .init(text: $0.text, normalized_syllables: $0.syllables)
-        }, associations: raw.associations.map { .init(text: $0, kind: .association) })
+        }, associations: [], decision: raw.decision.map {
+            .init(action: AIL2ProviderRawDecision.Action(rawValue: $0.action.rawValue) ?? .none,
+                  target: $0.target, pinyin: $0.pinyin,
+                  contextQuote: $0.contextQuote, modelConfidence: $0.modelConfidence)
+        })
     }
 
     public func cancel(request_id: UInt64) { cancelled.insert(request_id) }

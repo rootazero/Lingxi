@@ -121,6 +121,9 @@ pub fn decode_l2_provider_response(bytes: &[u8]) -> Result<L2ProviderResponse, W
     let result = L2ProviderResponse {
         words,
         associations,
+        // Provider-level codecs carry no decision; the typed claim rides the
+        // result wire (`ai_wire::l2_codec`) that actually reaches the host.
+        decision: None,
     };
     raw_budget(&result)?;
     Ok(result)

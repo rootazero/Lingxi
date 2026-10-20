@@ -22,6 +22,8 @@ public enum PreferencesCategory: String, CaseIterable, Sendable {
     ///
     /// 标识使用稳定语义名（与配置键 / 协议名同构），不使用控件序号；
     /// 全部分类之间必须唯一，便于 UI 测试与后续可访问性定位。
+    /// 2026-10-20：`continuationEnabled`（旧「联想」开关）已随功能下线移除，
+    /// 页面不再有对应控件；L2 补充槽位（`correctionTailSlots`）与 AI 总开关保留。
     public var itemIdentifiers: [String] {
         switch self {
         case .general:
@@ -33,6 +35,11 @@ public enum PreferencesCategory: String, CaseIterable, Sendable {
                 "inputScheme.quanpin",
                 "inputScheme.xiaohe",
                 "inputScheme.ziranma",
+                "inputScheme.microsoft",
+                "inputScheme.sogou",
+                "inputScheme.abc",
+                "inputScheme.jiajia",
+                "inputScheme.ziguang",
                 "inputModeSwitchKey",
                 "chinesePunctuationMode",
                 "englishPunctuationMode"
@@ -41,7 +48,6 @@ public enum PreferencesCategory: String, CaseIterable, Sendable {
             return [
                 "provider",
                 "aiEnabled",
-                "continuationEnabled",
                 "correctionTailSlots",
                 "cloudEndpoint",
                 "cloudModel",
@@ -63,43 +69,41 @@ public enum PreferencesCategory: String, CaseIterable, Sendable {
 /// 输入方案目录项。
 ///
 /// `id` 对应 Rust `InputScheme::protocol_key()` 的协议名（`quanpin` / `xiaohe` /
-/// `ziranma`），**不是** `LxHostConfig.scheme` 的数字编码；方案数字只在 Rust
-/// `scheme_from` 一处定义（spec §7）。
+/// `ziranma` / `microsoft` / `sogou` / `abc` / `jiajia` / `ziguang`），**不是**
+/// `LxHostConfig.scheme` 的数字编码；方案数字只在 Rust `scheme_from` 一处定义（spec §7）。
 ///
-/// 自然码当前只有元数据、没有编译表，因此以占位项呈现：灰显、不可选择、不下发。
+/// 2026-10-20：七套双拼表已随 pinyin 库落地（自然码 / 微软 / 搜狗 / 智能 ABC /
+/// 加加 / 紫光），原先的自然码占位项转为正式可选项；不再有不存在的“灰显占位”。
+/// 未核实的旧方案（国标 / 首道 / 小浪）不列入，避免伪造支持。
 public enum SchemeCatalogItem: String, CaseIterable, Sendable {
     case quanpin
     case xiaohe
-    case ziranmaPlaceholder
+    case ziranma
+    case microsoft
+    case sogou
+    case abc
+    case jiajia
+    case ziguang
 
-    /// 协议 id（wire / 配置语义）；占位项使用最终方案的正式 key。
-    public var id: String {
-        switch self {
-        case .quanpin: return "quanpin"
-        case .xiaohe: return "xiaohe"
-        case .ziranmaPlaceholder: return "ziranma"
-        }
-    }
+    /// 协议 id（wire / 配置语义）。
+    public var id: String { rawValue }
 
     /// 目录展示名。
     public var displayName: String {
         switch self {
         case .quanpin: return "全拼"
         case .xiaohe: return "小鹤双拼"
-        case .ziranmaPlaceholder: return "自然码双拼"
+        case .ziranma: return "自然码双拼"
+        case .microsoft: return "微软双拼"
+        case .sogou: return "搜狗双拼"
+        case .abc: return "智能 ABC 双拼"
+        case .jiajia: return "加加双拼"
+        case .ziguang: return "紫光双拼"
         }
     }
 
-    /// 是否为占位项（尚未落地，必须灰显且不可选）。
-    public var isPlaceholder: Bool {
-        self == .ziranmaPlaceholder
-    }
-
-    /// 用户是否可选择。Task 7 只做只读目录展示，控制器仍统一按只读渲染；
-    /// 该属性用于说明占位项本身不具备选择语义。
-    public var isSelectable: Bool {
-        !isPlaceholder
-    }
+    /// 用户是否可选择：八套方案全部已落地，均为可选项。
+    public var isSelectable: Bool { true }
 }
 
 /// 侧栏选中状态（纯值模型）。

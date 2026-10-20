@@ -8,6 +8,11 @@
 // 全部下线；新字段 aiMasterEnabled / l2Enabled / provider / l2AssociationEnabled /
 // l2ReplacementSlots / provider / l3AutoSentenceCorrection / l3AutoConsent /
 // behaviorRevision 上线；旧 `L2ProviderMode.cloud` 迁移为统一 cloud。
+//
+// 2026-10-20 追加：旧「联想 / continuation」入口已被用户明确删除。
+// `l2AssociationEnabled` 仅为源码兼容保留：`load` / `save` / 旧构造器均固定 `false`，
+// 旧配置里的 `l2_association_enabled` / `continuationEnabled = true` 只能解码迁移、不可复活；
+// L2 补充槽位（`l2ReplacementSlots`）与 AI 总闸 / L2 开关不受影响。
 
 import Foundation
 import HostSupport
@@ -38,14 +43,14 @@ final class L2SettingsStoreTests: XCTestCase {
     // MARK: - Helper
 
     /// 构造一个完整 L2Settings（避免每个测试列全字段）。
-    /// - `l3Auto` 语义 = `l3AutoSentenceCorrection`（L3 自动句内纠错开关）。
+    /// - `l3Auto` 语义 = `l3AutoSentenceCorrection`（L3 自动句内纠错开关，默认 false = 必须 opt-in）。
     private func buildL2Settings(
         aiMaster: Bool = false,
         l2On: Bool = false,
         provider: ProviderPolicy = .local,
         l2Assoc: Bool = false,
         slots: Int = 2,
-        l3Auto: Bool = true,
+        l3Auto: Bool = false,
         l3AutoConsent: L3AutoConsent? = nil,
         aiResponseSpeed: AIResponseSpeed = .fast,
         behaviorRevision: UInt64 = 0
@@ -68,9 +73,9 @@ final class L2SettingsStoreTests: XCTestCase {
     func testDefaultsWhenNoFileExists() {
         let store = makeStore()
         let loaded = store.load()
-        // 计划 Task 5：aiMaster=false, l2Enabled=false, provider=.local,
+        // 计划 Task 5 + L3 opt-in 修正：aiMaster=false, l2Enabled=false, provider=.local,
         // l2AssociationEnabled=false, l2ReplacementSlots=2,
-        // l3AutoSentenceCorrection=true, l3AutoConsent=nil, behaviorRevision=0,
+        // l3AutoSentenceCorrection=false（不再默认开）, l3AutoConsent=nil, behaviorRevision=0,
         // aiResponseSpeed=.fast
         XCTAssertEqual(loaded, .defaults, "无文件时必须返回 L2Settings.defaults")
         XCTAssertFalse(loaded.aiMasterEnabled)
@@ -78,7 +83,7 @@ final class L2SettingsStoreTests: XCTestCase {
         XCTAssertEqual(loaded.provider, .local)
         XCTAssertFalse(loaded.l2AssociationEnabled)
         XCTAssertEqual(loaded.l2ReplacementSlots, 2)
-        XCTAssertTrue(loaded.l3AutoSentenceCorrection)
+        XCTAssertFalse(loaded.l3AutoSentenceCorrection, "新装默认 l3_auto_sentence_correction=false（必须显式 opt-in）")
         XCTAssertNil(loaded.l3AutoConsent)
         XCTAssertEqual(loaded.behaviorRevision, 0)
         XCTAssertEqual(loaded.aiResponseSpeed, .fast)
@@ -97,7 +102,7 @@ final class L2SettingsStoreTests: XCTestCase {
         let store = makeStore()
         let value = buildL2Settings(
             aiMaster: true, l2On: true, provider: .cloud,
-            l2Assoc: true, slots: 2
+            l2Assoc: false, slots: 2
         )
         try store.save(value)
         let loaded = store.load()
@@ -131,7 +136,7 @@ final class L2SettingsStoreTests: XCTestCase {
 
     func testConsentAndSettingsShareOneFile() throws {
         let store = makeStore()
-        try store.save(buildL2Settings(aiMaster: true, l2On: true, provider: .cloud, l2Assoc: true, slots: 2))
+        try store.save(buildL2Settings(aiMaster: true, l2On: true, provider: .cloud, slots: 2))
         try store.saveConsent(L2Consent(origin: "x", policyRevision: 1, fieldScope: "y", granted: true))
         // 写 L2 consent 不得覆盖 L2 设置（同一文件的不同字段）。
         XCTAssertTrue(store.load().aiMasterEnabled)
@@ -173,7 +178,7 @@ final class L2SettingsStoreTests: XCTestCase {
         XCTAssertEqual(loaded.provider, .local)
         XCTAssertTrue(loaded.aiMasterEnabled)
         XCTAssertTrue(loaded.l2Enabled)
-        XCTAssertTrue(loaded.l2AssociationEnabled)
+        XCTAssertFalse(loaded.l2AssociationEnabled, "联想开关已下线：旧 true 不可复活")
         XCTAssertEqual(loaded.l2ReplacementSlots, 2)
     }
 
@@ -272,7 +277,7 @@ final class L2SettingsStoreTests: XCTestCase {
         let store = makeStore()
         let value = buildL2Settings(
             aiMaster: true, l2On: true, provider: .cloud,
-            l2Assoc: true, slots: 2,
+            l2Assoc: false, slots: 2,
             aiResponseSpeed: .fast, behaviorRevision: 3
         )
         try store.save(value)
@@ -280,12 +285,14 @@ final class L2SettingsStoreTests: XCTestCase {
         let text = String(data: raw, encoding: .utf8) ?? ""
         // 计划 Task 5：落盘 schema 完全 snake_case，旧 camelCase 不得出现。
         for key in [
-            "ai_master_enabled", "l2_enabled", "provider", "l2_association_enabled",
+            "ai_master_enabled", "l2_enabled", "provider",
             "l2_replacement_slots", "l3_auto_sentence_correction",
             "behavior_revision", "ai_response_speed"
         ] {
             XCTAssertTrue(text.contains("\"\(key)\""), "落盘必须含 snake_case key `\(key)`, 实际: \(text)")
         }
+        // 联想开关已下线：不写出该弃用键（旧值既不复活也不落盘）。
+        XCTAssertFalse(text.contains("\"l2_association_enabled\""), "弃用键 l2_association_enabled 不得写出，实际: \(text)")
         XCTAssertFalse(text.contains("\"l3_auto_consent\""), "未授权的 L3 consent 应保持 absent")
         for oldKey in [
             "\"aiEnabled\"", "\"continuationEnabled\"",
@@ -312,7 +319,9 @@ final class L2SettingsStoreTests: XCTestCase {
         // 旧 provider 值只迁移为统一 cloud，不改变显式的 L2 开关。
         XCTAssertEqual(loaded.provider, .cloud, "旧 cloud 必须映射 cloud")
         XCTAssertFalse(loaded.l2Enabled, "缺少显式 l2_enabled 时不得隐式开启 L2")
-        XCTAssertTrue(loaded.l2AssociationEnabled, "旧 continuation=true 映射 l2_association_enabled=true")
+        XCTAssertFalse(loaded.l2AssociationEnabled, "旧 continuation=true 已下线：必须迁移为 false")
+        // 仅迁移该弃用键，其它值不受影响。
+        XCTAssertEqual(loaded.aiMasterEnabled, true, "迁移不得削弱旧 aiEnabled=true")
     }
 
     func testLegacyCloudDoesNotOverrideExplicitL2EnabledFalse() throws {
@@ -376,10 +385,28 @@ final class L2SettingsStoreTests: XCTestCase {
         XCTAssertNil(loaded.l3AutoConsent, "新装默认 l3_auto_consent=nil=未授权")
     }
 
-    func testL3AutoSentenceCorrectionDefaultTrue() {
+    func testL3AutoSentenceCorrectionDefaultFalse() {
         let store = makeStore()
         let loaded = store.load()
-        XCTAssertTrue(loaded.l3AutoSentenceCorrection, "新装默认 l3_auto_sentence_correction=true")
+        XCTAssertFalse(loaded.l3AutoSentenceCorrection, "新装默认 l3_auto_sentence_correction=false：L3 必须由用户主动 opt-in")
+    }
+
+    /// 旧用户显式 true 的 JSON 兼容：读到 true 保留为意图，但没有有效 consent 不获自动权限。
+    func testExplicitTrueWithoutConsentIsNotEffective() throws {
+        let store = makeStore()
+        try store.save(buildL2Settings(l3Auto: true, l3AutoConsent: nil))
+        let loaded = store.load()
+        XCTAssertTrue(loaded.l3AutoSentenceCorrection, "显式 true 保留为意图")
+        XCTAssertFalse(loaded.l3AutoCorrectionEffective, "无 consent 时不得获得自动替换权限")
+    }
+
+    func testExplicitTrueWithValidConsentIsEffective() throws {
+        let store = makeStore()
+        let consent = L3AutoConsent(origin: L3AutoConsentPolicy.origin, policyRevision: 1,
+                                    fieldScope: L3AutoConsent.defaultScopeCloud, granted: true)
+        try store.save(buildL2Settings(l3Auto: true, l3AutoConsent: consent))
+        let loaded = store.load()
+        XCTAssertTrue(loaded.l3AutoCorrectionEffective)
     }
 
     // MARK: - Task 5 新增：字段独立读写
@@ -410,6 +437,59 @@ final class L2SettingsStoreTests: XCTestCase {
             "l2ProviderMode": 1
         ])
         XCTAssertEqual(store.load().provider, .cloud)
+    }
+
+    // MARK: - 联想 / continuation 下线
+
+    /// 两个旧键都写 `true`：解码迁移为 `false`，且 L2 / 总闸 / 槽位等其它设置不受影响。
+    func testLegacyAssociationTrueNeverResurrects() throws {
+        for legacyKey in ["l2_association_enabled", "continuationEnabled"] {
+            let store = makeStore()
+            try writeJSON([
+                "version": 1,
+                "ai_master_enabled": true,
+                "l2_enabled": true,
+                "provider": "cloud",
+                "l2_replacement_slots": 1,
+                legacyKey: true
+            ])
+            let loaded = store.load()
+            XCTAssertFalse(loaded.l2AssociationEnabled, "旧 \(legacyKey)=true 必须迁移为 false")
+            XCTAssertTrue(loaded.aiMasterEnabled, "AI 总闸必须保留")
+            XCTAssertTrue(loaded.l2Enabled, "L2 开关必须保留")
+            XCTAssertEqual(loaded.provider, .cloud, "Provider 必须保留")
+            XCTAssertEqual(loaded.l2ReplacementSlots, 1, "补充槽位必须保留")
+        }
+    }
+
+    /// 读取旧 true 后再保存：不得重新启用，也不得把该弃用键写回去。
+    func testSaveAfterLegacyTrueDoesNotReenableAssociation() throws {
+        let store = makeStore()
+        try writeJSON([
+            "version": 1,
+            "ai_master_enabled": true,
+            "l2_enabled": true,
+            "l2_association_enabled": true,
+            "l2_replacement_slots": 2
+        ])
+        var loaded = store.load()
+        XCTAssertFalse(loaded.l2AssociationEnabled)
+        // 直接用读回值保存（不应复活）。
+        try store.save(loaded)
+        loaded = store.load()
+        XCTAssertFalse(loaded.l2AssociationEnabled, "保存后仍必须为 false")
+        let text = String(data: try Data(contentsOf: settingsURL), encoding: .utf8) ?? ""
+        XCTAssertFalse(text.contains("l2_association_enabled"), "弃用键不得再写回，实际: \(text)")
+        XCTAssertTrue(text.contains("\"l2_replacement_slots\""), "其它设置必须照常落盘")
+    }
+
+    /// 旧适配器构造的 `continuationEnabled` 参数不再产生 true。
+    func testLegacyInitializerDropsContinuationFlag() {
+        let settings = L2Settings(aiEnabled: true, mode: .cloud, continuationEnabled: true, tailSlots: 2)
+        XCTAssertFalse(settings.l2AssociationEnabled, "旧构造器的 continuation=true 必须被丢弃")
+        XCTAssertTrue(settings.aiMasterEnabled)
+        XCTAssertEqual(settings.provider, .cloud)
+        XCTAssertEqual(settings.l2ReplacementSlots, 2)
     }
 
     private func writeJSON(_ dict: [String: Any]) throws {

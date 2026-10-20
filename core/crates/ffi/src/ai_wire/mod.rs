@@ -5,6 +5,7 @@ mod effect;
 mod event;
 pub mod l2_codec;
 pub mod l2_overlay;
+pub(crate) mod l2_promotion_wire;
 pub mod l2_timer;
 mod reader;
 mod records;

@@ -25,7 +25,7 @@ import Foundation
 // 所有字段为有界 Foundation 值类型；不依赖任何 Provider / Rust 类型。
 
 /// 宿主持有的文档锚点：身份 + 单调 revision + 前后文摘要。
-public struct LingxiL3DocumentAnchor: Equatable, Sendable {
+public struct LingxiL3DocumentAnchor: Equatable, Sendable, Codable {
     /// 32 字节文档身份摘要（宿主生成并持有，不得伪造为普通 IMK 的临时身份）。
     public let documentID: Data
     /// 单调递增 revision；每次外部编辑必须推进。
@@ -44,7 +44,7 @@ public struct LingxiL3DocumentAnchor: Equatable, Sendable {
 }
 
 /// 宿主持有的光标锚点：光标位置 + 空选区标记 + 周边摘要。
-public struct LingxiL3CursorAnchor: Equatable, Sendable {
+public struct LingxiL3CursorAnchor: Equatable, Sendable, Codable {
     /// 与文档锚点一致的 32 字节文档身份摘要。
     public let documentID: Data
     /// 光标 UTF-16 偏移（应位于整句之后）。
@@ -63,7 +63,7 @@ public struct LingxiL3CursorAnchor: Equatable, Sendable {
 }
 
 /// 宿主在某一时刻的完整快照：会话/激活 + 文档 + 光标。
-public struct LingxiL3HostSnapshot: Equatable, Sendable {
+public struct LingxiL3HostSnapshot: Equatable, Sendable, Codable {
     public let session: UInt64
     public let activation: UInt64
     public let document: LingxiL3DocumentAnchor
@@ -79,7 +79,7 @@ public struct LingxiL3HostSnapshot: Equatable, Sendable {
 }
 
 /// 一次成功原子写后的确认：新 range + 写后快照。
-public struct LingxiL3AtomicWriteConfirmation: Equatable, Sendable {
+public struct LingxiL3AtomicWriteConfirmation: Equatable, Sendable, Codable {
     public let newRange: NSRange
     public let postWrite: LingxiL3HostSnapshot
 

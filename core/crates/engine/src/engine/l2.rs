@@ -21,13 +21,24 @@ impl Engine {
                 PreeditKind::Pending => {}
             }
             let keys = segment.text.as_bytes();
-            let edge = self.config.scheme.edges_at(keys, 0, &pinyin::EdgeOptions::PLAIN)
-                .into_iter().find(|edge| usize::from(edge.len) == keys.len()
-                    && edge.kind == pinyin::SpellingKind::Exact
-                    && edge.spec.is_exact() && !edge.spec.is_separator())?;
+            let edge = self
+                .config
+                .scheme
+                .edges_at(keys, 0, &pinyin::EdgeOptions::PLAIN)
+                .into_iter()
+                .find(|edge| {
+                    usize::from(edge.len) == keys.len()
+                        && edge.kind == pinyin::SpellingKind::Exact
+                        && edge.spec.is_exact()
+                        && !edge.spec.is_separator()
+                })?;
             syllables.push(pinyin::syllable(edge.spec.lo)?.to_owned());
         }
-        if syllables.is_empty() { None } else { Some(syllables.join(" ")) }
+        if syllables.is_empty() {
+            None
+        } else {
+            Some(syllables.join(" "))
+        }
     }
 
     /// Engine's composition epoch is the primitive generation. Runtime mapping belongs to FFI.

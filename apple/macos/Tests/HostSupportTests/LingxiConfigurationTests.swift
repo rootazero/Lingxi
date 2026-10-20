@@ -52,8 +52,8 @@ final class LingxiConfigurationTests: XCTestCase {
         XCTAssertTrue(config.jianpinEnabled)
         XCTAssertEqual(config.chinesePunctuationMode, "fullwidth")
         XCTAssertEqual(config.englishPunctuationMode, "halfwidth")
-        XCTAssertEqual(config.l2ProviderMode, 0)
-        XCTAssertEqual(config.correctionTailSlots, 2)
+        XCTAssertEqual(config.getProviderMode()?.rawValue, L2ProviderMode.local.rawValue)
+        XCTAssertEqual(config.l2ReplacementSlots, 2)
         XCTAssertNil(config.l2Consent)
     }
 
@@ -104,7 +104,7 @@ final class LingxiConfigurationTests: XCTestCase {
         config.inputScheme = "xiaohe"
         config.jianpinEnabled = false
         config.aiEnabled = true
-        config.correctionTailSlots = 1
+        config.l2ReplacementSlots = 1
         config.cloudEndpoint = "https://example.invalid/v1"
         try store.save(config)
 

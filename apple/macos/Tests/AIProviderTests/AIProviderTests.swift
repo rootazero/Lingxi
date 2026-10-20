@@ -150,8 +150,8 @@ final class AIProviderTests: XCTestCase {
         let backend = GatedBackend()
         let slot = LocalModelSlot()
         let delivered = DeliveryLog()
-        let adapter = LocalL2ProviderAdapter(inner: AppleFoundationModelsProvider(backend: backend, slot: slot))
-        let dispatcher = AIProviderDispatcher(router: L2ProviderRouter(local: adapter),
+        let adapter = LocalProviderAdapter(inner: AppleFoundationModelsProvider(backend: backend, slot: slot))
+        let dispatcher = AIProviderDispatcher(router: ProviderRouter(local: adapter),
                                               deliver: { await delivered.append($0) })
         await dispatcher.submitRank(rankRequest(1, epoch: 5))
         await waitForPending(backend, 1)
@@ -169,9 +169,9 @@ final class AIProviderTests: XCTestCase {
     func testDispatcherDeliversLiveResultsOnce() async {
         let backend = GatedBackend()
         let delivered = DeliveryLog()
-        let adapter = LocalL2ProviderAdapter(inner: AppleFoundationModelsProvider(backend: backend,
+        let adapter = LocalProviderAdapter(inner: AppleFoundationModelsProvider(backend: backend,
             slot: LocalModelSlot()))
-        let dispatcher = AIProviderDispatcher(router: L2ProviderRouter(local: adapter),
+        let dispatcher = AIProviderDispatcher(router: ProviderRouter(local: adapter),
                                               deliver: { await delivered.append($0) })
         await dispatcher.submitRank(rankRequest(1, epoch: 5))
         await waitForPending(backend, 1)
@@ -184,7 +184,7 @@ final class AIProviderTests: XCTestCase {
 
     func testV2LocalAdapterKeepsInstallableRank() async {
         let backend = GatedBackend()
-        let adapter = LocalL2ProviderAdapter(inner: AppleFoundationModelsProvider(backend: backend,
+        let adapter = LocalProviderAdapter(inner: AppleFoundationModelsProvider(backend: backend,
             slot: LocalModelSlot()))
         let request = rankRequest(1, epoch: 5)
         async let result = adapter.rank(OwnedRankRequestV2(stamp: request.stamp,

@@ -40,7 +40,11 @@ impl L2OverlayView {
                 .collect(),
             append_index: overlay.append_index() as u32,
             frame_generation,
-            associations: overlay.associations().iter().map(|a| a.association().clone()).collect(),
+            associations: overlay
+                .associations()
+                .iter()
+                .map(|a| a.association().clone())
+                .collect(),
         };
         view.validate()?;
         Ok(view)
@@ -112,19 +116,48 @@ pub fn decode_l2_overlay(bytes: &[u8]) -> Result<L2OverlayView, WireError> {
         frame_generation: r.u64()?,
         associations: Vec::new(),
     };
-    let bindings = r.list_bounded(3, |r| Ok((r.u64()?, r.u64()?, r.digest()?, r.u64()?, r.u64()?, r.u64()?)))?;
-    if bindings.len() != view.result.associations.len() { return Err(WireError::Capacity); }
-    for (a, (frame_id, id, anchor_digest, request_id, token_frame, association_id)) in view.result.associations.iter().zip(bindings) {
-        if anchor_digest != a.anchor.binding_digest() || frame_id != view.result.request.request_id
-            || token_frame != frame_id || request_id != frame_id || association_id != id || id == 0 {
+    let bindings = r.list_bounded(3, |r| {
+        Ok((
+            r.u64()?,
+            r.u64()?,
+            r.digest()?,
+            r.u64()?,
+            r.u64()?,
+            r.u64()?,
+        ))
+    })?;
+    if bindings.len() != view.result.associations.len() {
+        return Err(WireError::Capacity);
+    }
+    for (a, (frame_id, id, anchor_digest, request_id, token_frame, association_id)) in
+        view.result.associations.iter().zip(bindings)
+    {
+        if anchor_digest != a.anchor.binding_digest()
+            || frame_id != view.result.request.request_id
+            || token_frame != frame_id
+            || request_id != frame_id
+            || association_id != id
+            || id == 0
+        {
             return Err(WireError::Tag);
         }
-        view.associations.push(ai::l2_contract::ValidatedAssociation {
-            kind: ai::l2_contract::AssociationKind::Association,
-            identity: format::ai_contract::AssociationIdentity { frame_id, id, source: format::ai_contract::CommitSource::Association, text: a.text.clone(), anchor_digest },
-            anchor: a.anchor.clone(),
-            accept_token: ai::l2_contract::AssociationAcceptToken { request_id, frame_id: token_frame, association_id },
-        });
+        view.associations
+            .push(ai::l2_contract::ValidatedAssociation {
+                kind: ai::l2_contract::AssociationKind::Association,
+                identity: format::ai_contract::AssociationIdentity {
+                    frame_id,
+                    id,
+                    source: format::ai_contract::CommitSource::Association,
+                    text: a.text.clone(),
+                    anchor_digest,
+                },
+                anchor: a.anchor.clone(),
+                accept_token: ai::l2_contract::AssociationAcceptToken {
+                    request_id,
+                    frame_id: token_frame,
+                    association_id,
+                },
+            });
     }
     r.finish()?;
     view.validate()?;

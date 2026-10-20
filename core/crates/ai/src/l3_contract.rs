@@ -10,7 +10,6 @@ pub enum CorrectionKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum L3ProviderScope {
     CloudAuto,
-    ByokAuto,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct L3ProviderRequest {
@@ -36,13 +35,11 @@ impl L3ProviderScope {
     pub fn wire_value(self) -> &'static str {
         match self {
             Self::CloudAuto => "cloud-l3-auto-v1:produced-sentence",
-            Self::ByokAuto => "byok-l3-auto-v1:produced-sentence",
         }
     }
     pub fn from_wire(value: &str) -> Result<Self, TrackBCError> {
         match value {
             "cloud-l3-auto-v1:produced-sentence" => Ok(Self::CloudAuto),
-            "byok-l3-auto-v1:produced-sentence" => Ok(Self::ByokAuto),
             _ => Err(TrackBCError::Field),
         }
     }

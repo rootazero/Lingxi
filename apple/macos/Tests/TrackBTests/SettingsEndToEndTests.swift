@@ -9,7 +9,7 @@
 // 2. `CandidateLayoutPreferences.showPinyinInPanel` 的旧 UserDefaults → config.json 迁移，
 //    以及写入后只从注入的临时 store 读取（不读 `.standard`、不碰生产 config.json）。
 //
-// 硬约束：不读写生产 `config.json` / 生产 Keychain / 生产 UserDefaults。面板的
+// 硬约束：不读写生产 `config.json` / 生产凭据存储 / 生产 UserDefaults。面板的
 // `readPreferences` 也显式注入隔离来源，避免 `CandidatePanelController()` 默认构造
 // 触发生产配置读取或迁移写入。
 

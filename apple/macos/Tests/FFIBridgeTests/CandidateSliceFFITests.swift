@@ -45,7 +45,7 @@ final class CandidateSliceFFITests: XCTestCase {
     /// 集成路径（Task 6 reviewer I1）。
     ///
     /// 配置只来自 `LINGXI_T7_DICT` 与本次新建的临时 learnDir，不读取用户
-    /// `config.json`、学习目录或 Keychain。
+    /// `config.json`、学习目录或 凭据存储。
     ///
     /// 覆盖点：v2 `LxHostConfig` 构造 → 真实 C 符号 → setter 后取回刚发布的帧 →
     /// 帧内文本立即深拷贝（后续使借用失效的调用之后仍可读）→ 后续输入照常推进。

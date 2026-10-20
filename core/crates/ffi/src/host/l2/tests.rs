@@ -225,7 +225,12 @@ fn valid_delivery_publishes_owned_overlay_and_selectable_engine_token() {
     );
     // 重放只丢弃回调，不得撤销已经发布的合法 L2。
     assert_eq!(host.inner().l2_overlay.as_ref(), Some(&view));
-    assert!(host.inner().engine.preview_l2_candidate(view.token_ids[0]).is_ok());
+    assert!(
+        host.inner()
+            .engine
+            .preview_l2_candidate(view.token_ids[0])
+            .is_ok()
+    );
 }
 
 #[test]

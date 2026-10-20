@@ -8,7 +8,6 @@ pub enum L3AutoProviderMode {
     #[default]
     Local = 1,
     Cloud = 2,
-    Byok = 3,
 }
 use crate::l3_host_records::{AtomicReplaceRequest, HostRangeProof, L3RequestBinding};
 use crate::produced_span_ledger::L3Admission;
@@ -61,7 +60,7 @@ impl Scheduler {
     ) -> Vec<SchedulerEffect> {
         let (debounce, total) = match mode {
             L3AutoProviderMode::Local => (100, 1600),
-            L3AutoProviderMode::Cloud | L3AutoProviderMode::Byok => (300, 8300),
+            L3AutoProviderMode::Cloud => (300, 8300),
         };
         let Some(deadline_ms) = now.checked_add(total) else {
             return vec![];

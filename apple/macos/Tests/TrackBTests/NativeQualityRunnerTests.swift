@@ -398,7 +398,7 @@ final class NativeQualityRunnerTests: XCTestCase {
 
     /// `replyLengthBucket` must be `.notObserved` when no trimmed reply was
     /// observed (thrown, unavailable, or cancel-before-respond). The check
-    /// decodes the `replyLengthBucket` field directly so the assertion is
+    /// decodes the `replyLengthBucket` field cloudly so the assertion is
     /// on the typed value, not a substring match against the encoded
     /// representation.
     func testPhaseRecordLengthBucketFieldEqualsNotObserved() async throws {

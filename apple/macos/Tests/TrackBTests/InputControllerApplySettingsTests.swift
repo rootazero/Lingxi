@@ -4,7 +4,7 @@
 // 覆盖：协议名 → FFI 编码、未知方案拒绝、save-before-publish 顺序、
 // FFI setter 失败时 gate 保持关闭且运行镜像不伪造切换、revision 溢出先于落盘拒绝。
 //
-// 硬约束：不写生产 config / Keychain；全部使用 ConfigTestSupport 的临时 store。
+// 硬约束：不写生产 config / 凭据存储；全部使用 ConfigTestSupport 的临时 store。
 
 import AIHostBridge
 import AppKit
@@ -117,8 +117,8 @@ final class InputControllerApplySettingsTests: XCTestCase {
         let (controller, coordinator) = makeController(store: store, backend: backend)
 
         // 先放一个可信策略，证明失败路径确实把 gate 关掉了（而不是本来就没开）。
-        coordinator.updateDirectPolicy(openPolicy())
-        XCTAssertNotNil(coordinator.directPolicy)
+        coordinator.updateCloudPolicy(openPolicy())
+        XCTAssertNotNil(coordinator.cloudPolicy)
 
         let revisionBefore = controller.l2ConfigRevision
         XCTAssertThrowsError(try controller.applySettings(scheme: "xiaohe", jianpin: false)) { error in
@@ -127,7 +127,7 @@ final class InputControllerApplySettingsTests: XCTestCase {
         }
 
         // gate 关闭；失败后不刷新镜像，也不推进 revision。
-        XCTAssertNil(coordinator.directPolicy, "FFI 失败后 gate 必须保持关闭")
+        XCTAssertNil(coordinator.cloudPolicy, "FFI 失败后 gate 必须保持关闭")
         XCTAssertEqual(controller.l2ConfigRevision, revisionBefore)
         XCTAssertEqual(controller.config.inputScheme, "quanpin", "运行镜像不得伪称已切换")
         XCTAssertEqual(controller.config.jianpinEnabled, true)
@@ -149,15 +149,15 @@ final class InputControllerApplySettingsTests: XCTestCase {
 
         let backend = ApplySettingsBackend()
         let (controller, coordinator) = makeController(store: store, backend: backend)
-        coordinator.updateDirectPolicy(openPolicy())
+        coordinator.updateCloudPolicy(openPolicy())
         controller.l2ConfigRevision = .max
 
         XCTAssertThrowsError(try controller.applySettings(scheme: "xiaohe", jianpin: false)) { error in
             XCTAssertEqual(error as? CloudSettingsApplyError, .revisionOverflow)
         }
 
-        // 溢出在 closeDirectL2 / save / FFI 之前拒绝：gate 仍开、磁盘未写、setter 未调。
-        XCTAssertNotNil(coordinator.directPolicy)
+        // 溢出在 closeCloud / save / FFI 之前拒绝：gate 仍开、磁盘未写、setter 未调。
+        XCTAssertNotNil(coordinator.cloudPolicy)
         XCTAssertTrue(backend.calls.isEmpty)
         let reloaded = try store.load()
         XCTAssertEqual(reloaded.inputScheme, "quanpin")
@@ -178,8 +178,8 @@ final class InputControllerApplySettingsTests: XCTestCase {
         let backend = ApplySettingsBackend()
         backend.failOnJianpin = true
         let (controller, coordinator) = makeController(store: store, backend: backend)
-        coordinator.updateDirectPolicy(openPolicy())
-        XCTAssertNotNil(coordinator.directPolicy)
+        coordinator.updateCloudPolicy(openPolicy())
+        XCTAssertNotNil(coordinator.cloudPolicy)
 
         let configRevisionBefore = controller.l2ConfigRevision
         let capabilityRevisionBefore = controller.l2CapabilityRevision
@@ -190,7 +190,7 @@ final class InputControllerApplySettingsTests: XCTestCase {
 
         XCTAssertEqual(backend.calls, [.scheme(HostConfig.schemeXiaohe)],
                        "scheme 已下发、jianpin 失败：不得补发或重试")
-        XCTAssertNil(coordinator.directPolicy, "partial publish 后 gate 必须保持关闭")
+        XCTAssertNil(coordinator.cloudPolicy, "partial publish 后 gate 必须保持关闭")
         XCTAssertEqual(controller.l2ConfigRevision, configRevisionBefore)
         XCTAssertEqual(controller.l2CapabilityRevision, capabilityRevisionBefore)
         XCTAssertEqual(controller.config.inputScheme, "quanpin", "运行镜像不得伪称已切换")
@@ -232,8 +232,8 @@ final class InputControllerApplySettingsTests: XCTestCase {
         return (controller, coordinator)
     }
 
-    private func openPolicy() -> TrackBDirectPolicy {
-        TrackBDirectPolicy(
+    private func openPolicy() -> CloudPolicy {
+        CloudPolicy(
             targetConfigured: true, secureInputActive: false, aiEnabled: true, mode: .cloud,
             consentRevision: 1, origin: "https://api.deepseek.com", fieldScope: "test", consentGranted: true,
             configuration: nil

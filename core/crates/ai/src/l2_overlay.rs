@@ -24,9 +24,9 @@ use crate::candidate::{CandidateItem, CandidateSnapshot};
 use crate::constants::MAX_CANDIDATE_ITEMS;
 use crate::l2_contract::{L2RequestStamp, LocallyValidatedL2Result, ValidatedAssociation};
 use crate::types::CandidateId;
+use format::L2RegistrationStamp;
 use format::ai_contract::{ByteSpan, CandidateSource, Digest, ValidatedL2Candidate};
 use format::constants::ASSOCIATION_MAX_ITEMS;
-use format::L2RegistrationStamp;
 use thiserror::Error;
 
 /// Replacement-slot bound: only 1 or 2 tail slots are permitted; the default is 2.
@@ -56,7 +56,9 @@ impl L2OverlayConfig {
 
 impl Default for L2OverlayConfig {
     fn default() -> Self {
-        Self { replacement_slots: 2 }
+        Self {
+            replacement_slots: 2,
+        }
     }
 }
 
@@ -238,10 +240,7 @@ impl L2Overlay {
 
         // Text is used only for the same-text dedup filter against the visible
         // first page; L1/L2 identity is never reduced to text.
-        let first_page_texts: Vec<&str> = l1[..l1_on_first_page]
-            .iter()
-            .map(|c| c.text())
-            .collect();
+        let first_page_texts: Vec<&str> = l1[..l1_on_first_page].iter().map(|c| c.text()).collect();
 
         // Empty slots after L1 (regime A) or the fully displaceable page (regime B).
         let available_tail = if l1_count < page_capacity {

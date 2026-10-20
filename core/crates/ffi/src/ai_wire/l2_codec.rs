@@ -1,4 +1,4 @@
-//! L2 dedicated wire codec (Task 5 bridge).
+//! L2 provider wire codec (Task 5 bridge).
 //!
 //! Three envelopes are encoded here, each prefixed with `[u32(L2_SCHEMA=3), u32(KIND)]`:
 //! - `L2_REQUEST_KIND = 27` (LxAiEffect.kind, L2Request runtime → host):
@@ -24,9 +24,9 @@ use ai::l2_contract::{
 use ai::{ContextRecord, TrackBCContextSegment as ContextSegment};
 use format::ai_contract::{L2CandidateClaim, ProofKind, ValidatedL2Candidate};
 
+use super::WireError;
 use super::reader::Reader;
 use super::writer::Writer;
-use super::WireError;
 
 /// FFI L2 wire schema. Distinct from TrackBC (`SCHEMA=1`) and V2 (`V2_SCHEMA=2`).
 pub const L2_SCHEMA: u32 = 3;
@@ -446,7 +446,6 @@ fn association_mode_wire_to(wire: u32) -> Result<AssociationMode, WireError> {
         _ => Err(WireError::Tag),
     }
 }
-
 
 // MARK: - Error helpers
 

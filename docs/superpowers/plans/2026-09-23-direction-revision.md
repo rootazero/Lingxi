@@ -172,7 +172,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 - 只支持现代苹果生态：macOS 与 iOS 16+；Swift 6 严格并发；不背历史包袱。
 - Open Core：Rust 核心开源（MIT OR Apache-2.0），自证隐私安全；Swift 原生 UI 闭源上 App Store，杜绝黑产套壳。
-- 三档：买断版（本地引擎 + 原生 UI + 端侧 AI）；Pro 订阅（云端意图预测、知识代理、云端语音）；BYOK（自带 API 密钥）。
+- 三档：买断版（本地引擎 + 原生 UI + 端侧 AI）；Pro 订阅（云端意图预测、知识代理、云端语音）；cloud（自带 API 密钥）。
 - 免费版端侧 L2 / L3 首选 Apple Foundation Models（macOS 26 / iOS 26+），经 `LanguageModelProvider` 抽象接入；不支持的设备退化为 L1。最低系统不因 AI 提高，AI 能力按设备可用性分层（2026-09-23 修订）。
 - 详见 `Lingxi_Architecture_Notes.md`。
 
@@ -339,7 +339,7 @@ cd /Volumes/TBU/Workspace/Lingxi && grep -c -E 'UniFFI|50MB|whisper\.cpp|SFSpeec
 ## 一、 核心定位与商业策略
 *   **现代系统锁定**：放弃历史包袱，仅支持现代苹果系统生态（如 iOS 16+），以全面释放 Swift 6 严格并发检查（Strict Concurrency）和现代内存管理的潜力。
 *   **Open Core 商业模式**：底层 Rust 核心引擎（数据处理、AI 编排）开源，自证隐私安全并建立技术声誉；上层 Swift 极致原生 UI 闭源，作为 App Store 上架创收的护城河，杜绝黑产套壳。
-*   **商业闭环与双模架构**：基础买断版提供极速本地引擎、原生 UI 与端侧 AI；Pro 订阅版提供云端意图预测与知识代理服务；同时提供 BYOK（自带 API 密钥）模式供极客选择。
+*   **商业闭环与双模架构**：基础买断版提供极速本地引擎、原生 UI 与端侧 AI；Pro 订阅版提供云端意图预测与知识代理服务；同时提供 cloud（自带 API 密钥）模式供极客选择。
 
 ## 二、 极致性能的前端渲染与触控引擎 (Swift 端)
 iOS 扩展内存上限因设备而异且苹果无固定承诺，以真机 `phys_footprint` profiling 控峰值；在此约束下放弃系统 UI 控件，采用纯数学计算与 GPU 加速。

@@ -328,7 +328,7 @@ pub(crate) fn wake(
     if inner.ai.runtime.track_b_v2_config().is_some() {
         // 新 L2 不再走 rank/correction/Continuation 的 prepared/install 通道。
         // 快照仅在 Rust debounce 之后构造；失败保留已经显示的 L1。
-        return Ok(inner.start_dedicated_l2(cohort, now_ms).unwrap_or_default());
+        return Ok(inner.start_cloud_l2(cohort, now_ms).unwrap_or_default());
     }
     let change = inner.wake_change(revision)?;
     inner.ai.record_wake(&change);

@@ -59,19 +59,16 @@ final class PreferencesSidebarTests: XCTestCase {
 
     func testRequiredCategoriesExist() {
         let categories = Set(PreferencesCategory.allCases)
-        XCTAssertEqual(categories, [.general, .chineseEnglish, .ai, .cloud, .privacy])
+        XCTAssertEqual(categories, [.general, .chineseEnglish, .ai])
         XCTAssertEqual(PreferencesCategory.allCases.count, categories.count)
     }
 
-    /// 回归保护：响应速度的持久化入口 `saveCloudSettings(_:)` 只在 Cloud 页，
-    /// 控件必须与保存按钮同页，否则用户在 AI 页改了速度却无法落盘。
-    func testResponseSpeedBelongsToCloudPage() {
-        XCTAssertTrue(PreferencesCategory.cloud.itemIdentifiers.contains("cloudResponseSpeed"),
-                      "AI 响应速度必须归属 Cloud 页（与 saveCloudSettings 同页）")
-        XCTAssertFalse(PreferencesCategory.ai.itemIdentifiers.contains("cloudResponseSpeed"),
-                       "AI 页的保存入口 saveL2 不持久化 responseSpeed")
-        XCTAssertFalse(PreferencesCategory.ai.itemIdentifiers.contains("aiResponseSpeed"),
-                       "旧的 aiResponseSpeed 归属已被纠正，不得回流")
+    /// 回归保护：响应速度和授权控件都归入统一 AI 页。
+    func testResponseSpeedBelongsToAIPage() {
+        XCTAssertTrue(PreferencesCategory.ai.itemIdentifiers.contains("cloudResponseSpeed"),
+                      "AI 响应速度必须归属统一 AI 页")
+        XCTAssertTrue(PreferencesCategory.ai.itemIdentifiers.contains("cloudL2ConsentSummary"),
+                      "云端授权摘要必须归属统一 AI 页")
     }
 
     func testEveryCategoryHasDistinctPageIdentifier() {
@@ -90,14 +87,10 @@ final class PreferencesSidebarTests: XCTestCase {
         XCTAssertEqual(selection.currentPageIdentifier, PreferencesCategory.general.pageIdentifier)
         XCTAssertEqual(selection.currentItemIdentifiers, PreferencesCategory.general.itemIdentifiers)
 
-        selection.select(.cloud)
-        XCTAssertEqual(selection.currentCategory, .cloud)
-        XCTAssertEqual(selection.currentPageIdentifier, "PreferencesPage.cloud")
-        XCTAssertEqual(selection.currentItemIdentifiers, PreferencesCategory.cloud.itemIdentifiers)
-
-        selection.select(.privacy)
-        XCTAssertEqual(selection.currentCategory, .privacy)
-        XCTAssertEqual(selection.currentPageIdentifier, "PreferencesPage.privacy")
+        selection.select(.ai)
+        XCTAssertEqual(selection.currentCategory, .ai)
+        XCTAssertEqual(selection.currentPageIdentifier, "PreferencesPage.ai")
+        XCTAssertEqual(selection.currentItemIdentifiers, PreferencesCategory.ai.itemIdentifiers)
     }
 
     func testSidebarSelectionVisitsEveryCategory() {

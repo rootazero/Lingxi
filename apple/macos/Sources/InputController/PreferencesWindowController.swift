@@ -57,13 +57,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     // MARK: - Task 6 L2 controls
 
     /// AI 总开关（默认关闭，与 L1 兼容）。
-    private let aiEnabledCheckbox = NSButton(checkboxWithTitle: "启用 AI 功能（重排与续写）", target: nil, action: nil)
+    private let aiEnabledCheckbox = NSButton(checkboxWithTitle: "启用 AI 功能", target: nil, action: nil)
     /// L2 是否启用（默认关闭，L1 不受影响）。
     private let l2EnabledCheckbox = NSButton(checkboxWithTitle: "启用 AI 候选增强", target: nil, action: nil)
     /// L3 自动句界纠错开关（仍受 consent/capability 门控）。
-    private let l3AutoCheckbox = NSButton(checkboxWithTitle: "启用 L3 自动句界纠错", target: nil, action: nil)
+    private let l3AutoCheckbox = NSButton(checkboxWithTitle: "启用自动句界纠错", target: nil, action: nil)
     /// 续写（continuation）开关。
-    private let continuationCheckbox = NSButton(checkboxWithTitle: "启用续写（仅在 AI 启用时生效）", target: nil, action: nil)
+    private let continuationCheckbox = NSButton(checkboxWithTitle: "启用联想（仅在 AI 启用时生效）", target: nil, action: nil)
     /// L2 provider 模式：本地（不上云）/ 云端。
     private let modePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     /// 纠错尾槽数：1 或 2。
@@ -73,7 +73,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 当前 consent 摘要。
     private let consentSummaryLabel = NSTextField(labelWithString: "")
     /// consent grant 按钮。
-    private let grantConsentButton = NSButton(title: "授权云端 AI（写入 policy_revision）", target: nil, action: nil)
+    private let grantConsentButton = NSButton(title: "授权云端 AI", target: nil, action: nil)
     /// consent revoke 按钮。
     private let revokeConsentButton = NSButton(title: "撤回云端 AI 授权", target: nil, action: nil)
     /// L2 持久化保存按钮。
@@ -106,7 +106,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         explanationLabel.textColor = .secondaryLabelColor
 
         // cloud AI rewrite
-        let cloudTitle = NSTextField(labelWithString: "云端 AI 改写（第三方服务；需开启本地 AI 并设 LingxiAITrackCPolicy=cloud）")
+        let cloudTitle = NSTextField(labelWithString: "云端 AI 改写（第三方服务）")
         cloudTitle.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
         let endpointRow = Self.formRow(label: "Endpoint", field: endpointField)
         let modelRow = Self.formRow(label: "Model", field: modelField)
@@ -145,7 +145,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         continuationCheckbox.action = #selector(continuationChanged(_:))
 
         modePopup.removeAllItems()
-        modePopup.addItems(withTitles: ["本地（不上云）", "自带 API 密钥（需重新授权）", "官方云端（需 token）"])
+        modePopup.addItems(withTitles: ["本地（不上云）", "云端 API 密钥"])
         modePopup.target = self
         modePopup.action = #selector(modeChanged(_:))
 
@@ -213,7 +213,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         inputSettingsStatusLabel.maximumNumberOfLines = 3
 
         // 隐私授权控件定义
-        let privacyTitle = NSTextField(labelWithString: "云端 L2 直连授权")
+        let privacyTitle = NSTextField(labelWithString: "云端 AI 授权")
         privacyTitle.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
         let disclosureLabel = NSTextField(wrappingLabelWithString: CloudL2ConsentPolicy.disclosure)
         disclosureLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
@@ -712,7 +712,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         aiEnabledCheckbox.state = loaded.aiMasterEnabled ? .on : .off
         l2EnabledCheckbox.state = loaded.l2Enabled ? .on : .off
         continuationCheckbox.state = loaded.l2AssociationEnabled ? .on : .off
-        modePopup.selectItem(at: loaded.l2Provider == .local ? 0 : (loaded.l2Provider == .byok ? 1 : 2))
+        modePopup.selectItem(at: loaded.provider == .local ? 0 : 1)
         let tailIndex = loaded.l2ReplacementSlots == 2 ? 1 : 0
         tailSlotsPopup.selectItem(at: tailIndex)
         l3AutoCheckbox.state = loaded.l3AutoSentenceCorrection ? .on : .off
@@ -724,34 +724,29 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 映射与 `InputController.cloudPolicy(for:consent:)` 一致：仅在主线程读写控件。
     private func updateL2Status(settings: L2Settings, consent: L2Consent?) {
         let reason = Self.l2UnavailableReason(settings: settings, consent: consent)
-        showL2Status(reason, error: false)
+        showAIStatus(reason, error: false)
     }
 
     /// 计算当前 L2 状态的可见原因。契约：`InputController.cloudPolicy(for:consent:)` 是
     /// 同一映射的权威来源；本函数只把 enum 翻译为中文 UI 文案。
     internal static func l2UnavailableReason(settings: L2Settings, consent: L2Consent?) -> String {
         if !settings.aiMasterEnabled {
-            return "当前不可用原因：AI 未启用（Track A 仍可用）。"
+            return "当前不可用原因：AI 未启用（基础输入仍可用）。"
         }
         if !settings.l2Enabled {
-            return "当前不可用原因：L2 未启用。"
+            return "当前不可用原因：候选增强未启用。"
         }
-        if settings.byokReauthRequired {
-            return "当前不可用原因：旧 Cloud 授权不再接受，需重新走自带 API 密钥授权（不会上云）。"
-        }
-        switch settings.l2Provider {
+        switch settings.provider {
         case .local:
             return "当前不可用原因：本地模式（不上云）。"
-        case .byok:
+        case .cloud:
             if CloudL2ConsentPolicy.authorizes(consent) {
-                return "当前不可用原因：自带 API 密钥（直连）已授权。"
+                return "当前可用：云端 API 密钥已授权。"
             }
             if let consent, consent.granted {
-                return "当前不可用原因：旧授权不适用于自带 API 密钥直连，需重新授权（不会上云）。"
+                return "当前不可用原因：授权范围已变化，需要重新授权。"
             }
-            return "当前不可用原因：缺自带 API 密钥授权（仅 mock 不会上云）。"
-        case .officialCloud:
-            return "当前不可用原因：官方云端（仅在有可证明 token 时可用）。"
+            return "当前不可用原因：尚未授权云端 API 密钥。"
         }
     }
 
@@ -763,7 +758,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         if model.contains("minimax-m2") && !model.contains("text-01") {
             return "极速已选择；当前模型不能关闭思考，建议使用 MiniMax-Text-01 或快速模型。"
         }
-        return "极速已选择：L2 优先使用最短输出和最低思考预算。"
+        return "极速已选择：优先使用最短输出和最低思考预算。"
     }
 
     private func selectedResponseSpeed() -> AIResponseSpeed {
@@ -810,16 +805,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     @objc private func modeChanged(_ sender: NSPopUpButton) {
-        let provider: L2ProviderPolicy
         switch sender.indexOfSelectedItem {
-        case 0: provider = .local
-        case 1: provider = .byok
-        default: provider = .officialCloud
-        }
-        loadedL2.l2Provider = provider
-        // 切换 provider 时取消旧授权（BYOK 强绑新 scope；官方云端走 token 流程）。
-        if loadedL2.byokReauthRequired {
-            loadedL2.byokReauthRequired = false
+        case 0: loadedL2.provider = .local
+        default: loadedL2.provider = .cloud
         }
     }
 
@@ -838,32 +826,32 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         do {
             try store.save(loadedL2)
         } catch {
-            showL2Status("保存失败：L2 设置未落盘。\(Self.describe(error))", error: true)
+            showAIStatus("保存失败：AI 设置未落盘。\(Self.describe(error))", error: true)
             return
         }
         // 落盘成功 → 推送到当前控制器，让 V2 立即生效。
         if let controller = InputController.active {
             do {
                 try controller.applyL2Settings(loadedL2, consent: nil)
-                showL2Status("L2 设置已保存并生效。", error: false)
+                showAIStatus("AI 设置已保存并生效。", error: false)
             } catch {
-                showL2Status("保存失败：L2 设置未下推。\(Self.describe(error))", error: true)
+                showAIStatus("保存失败：AI 设置未下推。\(Self.describe(error))", error: true)
             }
         } else {
-            showL2Status("L2 设置已保存。控制器未激活，下次激活时生效。", error: false)
+            showAIStatus("AI 设置已保存。控制器未激活，下次激活时生效。", error: false)
         }
     }
 
-    /// Task 3：Direct 许可只由用户在确认说明后显式授予；不自动授权、不迁移旧记录。
+    /// Task 3：Cloud 许可只由用户在确认说明后显式授予；不自动授权、不迁移旧记录。
     @objc private func grantConsent(_ sender: NSButton) {
         let alert = NSAlert()
-        alert.messageText = "授权云端 L2 直连（Direct）"
+        alert.messageText = "授权云端 AI"
         alert.informativeText = CloudL2ConsentPolicy.disclosure
         alert.addButton(withTitle: "授权")
         alert.addButton(withTitle: "取消")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         guard let newConsent = CloudL2ConsentPolicy.grantedConsent(previous: loadedConsent) else {
-            showL2Status("授权失败：policyRevision 已耗尽。", error: true)
+            showAIStatus("授权失败：授权次数已耗尽。", error: true)
             return
         }
         do {
@@ -871,24 +859,24 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             loadedConsent = newConsent
             try InputController.active?.applyL2Settings(loadedL2, consent: newConsent)
             updateConsentSummary(newConsent)
-            showL2Status("云端 L2 授权已写入（policyRevision=\(newConsent.policyRevision)）。", error: false)
+            showAIStatus("云端 AI 授权已写入。", error: false)
         } catch {
-            showL2Status("保存失败：consent 未落盘。\(Self.describe(error))", error: true)
+            showAIStatus("保存失败：授权未落盘。\(Self.describe(error))", error: true)
         }
     }
 
     /// 撤回总是同步关闭运行时 gate（不论 AI 开关），再落盘删除。
     @objc private func revokeConsent(_ sender: NSButton) {
         let store = activeStore()
-        InputController.active?.closeDirectL2()
+        InputController.active?.closeCloud()
         do {
             try store.deleteConsent()
             loadedConsent = nil
             try InputController.active?.applyL2Settings(loadedL2, consent: nil)
             updateConsentSummary(nil)
-            showL2Status("云端 L2 授权已撤回。", error: false)
+            showAIStatus("云端 AI 授权已撤回。", error: false)
         } catch {
-            showL2Status("撤回失败：\(Self.describe(error))", error: true)
+            showAIStatus("撤回失败：\(Self.describe(error))", error: true)
         }
     }
 
@@ -902,11 +890,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
               granted = \(consent.granted ? "true" : "false")
             """
         } else {
-            consentSummaryLabel.stringValue = "当前 consent：未授权（缺 consent → 不请求 Cloud L2）"
+            consentSummaryLabel.stringValue = "当前授权：未授权（未授权时不会发送云端请求）"
         }
     }
 
-    private func showL2Status(_ text: String, error: Bool) {
+    private func showAIStatus(_ text: String, error: Bool) {
         l2StatusLabel.stringValue = text
         l2StatusLabel.textColor = error ? .systemRed : .secondaryLabelColor
     }

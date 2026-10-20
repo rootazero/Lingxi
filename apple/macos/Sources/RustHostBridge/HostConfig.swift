@@ -61,7 +61,7 @@ public struct HostConfig: Equatable, Sendable {
     ///
     /// `scheme` / `jianpinEnabled` 由宿主从已持久化配置解析后传入：首次创建
     /// `RustHostBridge` 前必须生效，否则用户选中的方案要等到下次切换才被引擎看到。
-    /// 缺省保持全拼 + 简拼开，兼容既有调用点与测试。本函数不读配置、不碰 Keychain。
+    /// 缺省保持全拼 + 简拼开，兼容既有调用点与测试。本函数不读配置、不碰 凭据存储。
     public static func installedBundle(
         bundle: Bundle = .main,
         applicationSupportDirectory: URL? = nil,

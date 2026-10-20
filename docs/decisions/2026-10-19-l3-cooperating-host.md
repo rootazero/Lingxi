@@ -4,7 +4,7 @@
 
 ## 决定
 
-Lingxi 的 L3 自动纠错采用 **Cooperating Host Capability** 边界。输入法只在目标应用显式提供、可验证的宿主能力时开启 L3；普通 macOS IMK 客户端继续提供 L1 与已授权的 BYOK L2，L3 保持关闭。iOS 键盘扩展 v1 不提交 L3。
+Lingxi 的 L3 自动纠错采用 **Cooperating Host Capability** 边界。输入法只在目标应用显式提供、可验证的宿主能力时开启 L3；普通 macOS IMK 客户端继续提供 L1 与已授权的 cloud L2，L3 保持关闭。iOS 键盘扩展 v1 不提交 L3。
 
 合作宿主必须提供一组真实事实与操作：
 
@@ -14,7 +14,7 @@ Lingxi 的 L3 自动纠错采用 **Cooperating Host Capability** 边界。输入
 - 明确成功/失败结果，失败保证零 mutation；
 - 将本次 replacement 注册到目标应用原生 undo group，并在原生 undo callback 后向输入法回传事实。
 
-Rust `ProducedSpanLedger`、`ProducedSpanProof`、`validate_l3_result` 和 `mark_replaced` 继续是唯一权限与 proof authority。Swift/provider 不得制造 document identity、revision、absolute range、proof 或成功回执。BYOK L3 provider 只返回受限 `typo_only` 相对 edits。
+Rust `ProducedSpanLedger`、`ProducedSpanProof`、`validate_l3_result` 和 `mark_replaced` 继续是唯一权限与 proof authority。Swift/provider 不得制造 document identity、revision、absolute range、proof 或成功回执。cloud L3 provider 只返回受限 `typo_only` 相对 edits。
 
 ## 边界与理由
 
@@ -27,8 +27,8 @@ Rust `ProducedSpanLedger`、`ProducedSpanProof`、`validate_l3_result` 和 `mark
 本决定允许先交付：
 
 1. 任意受支持 IMK 客户端的完整 L1；
-2. 经过独立 BYOK scope、Keychain、origin、脱敏、隐私和取消门禁的 L2；
-3. 合作宿主中的 BYOK L3 完整回路：sentence ledger → unique scheduler/provider → Rust validator → host atomic receipt → `mark_replaced` → native undo callback。
+2. 经过独立 cloud scope、Keychain、origin、脱敏、隐私和取消门禁的 L2；
+3. 合作宿主中的 cloud L3 完整回路：sentence ledger → unique scheduler/provider → Rust validator → host atomic receipt → `mark_replaced` → native undo callback。
 
 它不允许把普通 IMK 的 `insertText(replacementRange:)` + 回读称为 atomic replacement，也不允许以测试 mock 作为生产宿主能力证明。
 
@@ -38,4 +38,4 @@ Rust `ProducedSpanLedger`、`ProducedSpanProof`、`validate_l3_result` 和 `mark
 - provider/FFI 测试确认 API key 不进入 Rust、wire、日志、测试输出；
 - 普通 IMK probe 明确返回 unavailable；
 - build script 生成并签名可安装 `Lingxi.app`，并在安装前通过 Rust archive、header、manifest、signature 和 clean-tree gates；
-- 真实机构宿主安装后才可开启 BYOK L3 admission。
+- 真实机构宿主安装后才可开启 cloud L3 admission。

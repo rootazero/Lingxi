@@ -1,11 +1,11 @@
 //! Task 1 ownership regressions: real reading proof, publication and receipt effects.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use engine::testkit::{user_dictionary, FakeLearner, LearnLog};
+use engine::testkit::{FakeLearner, LearnLog, user_dictionary};
 use engine::{
     Base, CommitError, Engine, EngineConfig, InputScheme, KeyEvent, PreparedCommit, SegmentSource,
 };
 use format::ai_contract::{
-    digest, AssociationIdentity, CandidateSource, CommitSource, L2CandidateClaim, ProofKind,
+    AssociationIdentity, CandidateSource, CommitSource, L2CandidateClaim, ProofKind, digest,
 };
 use format::commit_contract::{AtomicCommitReceipt, CursorAnchor, DocumentAnchor, Utf16Range};
 use format::{L2RegistrationStamp, ValidatedL2Candidate};
@@ -123,9 +123,10 @@ fn registration_replaces_subset_atomically_and_never_selects_removed_token() {
         .unwrap();
     assert_eq!(again, vec![ids[0]], "retained identity is idempotent");
     assert!(e.preview_l2_candidate(ids[1]).is_err());
-    assert!(e
-        .confirm_commit(removed_prepared.clone(), receipt(&removed_prepared, 1))
-        .is_err());
+    assert!(
+        e.confirm_commit(removed_prepared.clone(), receipt(&removed_prepared, 1))
+            .is_err()
+    );
     assert!(log.commits().is_empty());
     e.publish_l2_candidates(&stamp, &again).unwrap();
     assert!(e.preview_l2_candidate(ids[0]).is_ok());
@@ -267,10 +268,12 @@ fn raw_l1_fallback_remains_usable_without_fabricating_pinyin() {
     e.confirm_commit(p.clone(), receipt(&p, 1)).unwrap();
     let commits = log.commits();
     assert_eq!(commits.len(), 1);
-    assert!(commits[0]
-        .segments
-        .iter()
-        .all(|s| s.source == SegmentSource::Raw && s.syllables.is_empty()));
+    assert!(
+        commits[0]
+            .segments
+            .iter()
+            .all(|s| s.source == SegmentSource::Raw && s.syllables.is_empty())
+    );
 }
 
 #[test]
@@ -459,10 +462,12 @@ fn failed_l2_host_commit_retains_l1_and_does_not_consume_the_preview() {
     e.confirm_commit(l1.clone(), receipt(&l1, 1)).unwrap();
     assert!(e.confirm_commit(p.clone(), receipt(&p, 2)).is_err());
     assert_eq!(log.commits().len(), 1);
-    assert!(log.commits()[0]
-        .segments
-        .iter()
-        .all(|s| s.source != SegmentSource::L2Candidate));
+    assert!(
+        log.commits()[0]
+            .segments
+            .iter()
+            .all(|s| s.source != SegmentSource::L2Candidate)
+    );
 }
 
 #[test]
@@ -580,9 +585,10 @@ fn changed_target_and_foreign_prepared_have_no_confirmation_side_effects() {
     let (mut e, log) = setup(b"nihao");
     let (other, _) = setup(b"nihao");
     let foreign = default(&other);
-    assert!(e
-        .confirm_commit(foreign.clone(), receipt(&foreign, 1))
-        .is_err());
+    assert!(
+        e.confirm_commit(foreign.clone(), receipt(&foreign, 1))
+            .is_err()
+    );
     let p = default(&e);
     e.set_l2_context_revision(1);
     let before = e.l2_registration_stamp();

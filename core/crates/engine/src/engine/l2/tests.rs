@@ -1,6 +1,6 @@
 //! Inspect physical cleanup as well as the public stale-selection gate.
 use super::*;
-use crate::{testkit::correction_engine, KeyEvent};
+use crate::{KeyEvent, testkit::correction_engine};
 
 fn registered() -> (Engine, L2RegistrationStamp, u64) {
     let mut engine = correction_engine("quanpin");

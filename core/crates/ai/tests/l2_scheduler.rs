@@ -261,7 +261,10 @@ fn new_generation_dispatch_cancels_issued_slot_and_replaces_it() {
         }),
         "an issued slot must be cancelled explicitly: {replaced:?}"
     );
-    assert_eq!(wake(&replaced), (second_generation, 800 + LOCAL_DEBOUNCE_MS));
+    assert_eq!(
+        wake(&replaced),
+        (second_generation, 800 + LOCAL_DEBOUNCE_MS)
+    );
 
     // The replaced generation can no longer fire, even at its own deadline.
     assert!(l2_requests(&runtime.timer_fired(first_generation, LOCAL_DEBOUNCE_MS)).is_empty());
@@ -325,7 +328,10 @@ fn replacing_unissued_slot_emits_no_cancel() {
             .any(|effect| matches!(effect, SchedulerEffect::Cancel { .. })),
         "a never-issued slot has nothing to cancel: {replaced:?}"
     );
-    assert_eq!(wake(&replaced), (Generation::new(2), 10 + LOCAL_DEBOUNCE_MS));
+    assert_eq!(
+        wake(&replaced),
+        (Generation::new(2), 10 + LOCAL_DEBOUNCE_MS)
+    );
 }
 
 #[test]

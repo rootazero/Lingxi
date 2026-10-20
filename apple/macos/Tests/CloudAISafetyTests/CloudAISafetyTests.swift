@@ -4,8 +4,8 @@ import Foundation
 import InputController
 import XCTest
 
-/// 创建一个隔离的 config.json + 内存 Keychain 的 CloudAISettingsStore。
-/// 不写生产 config（Application Support/Lingxi/config.json），不碰生产 Keychain account。
+/// 创建一个隔离的 config.json + 隔离凭据存储 的 CloudAISettingsStore。
+/// 不写生产 config（Application Support/Lingxi/config.json），不碰生产 credential store。
 private func makeIsolatedSettingsStore(apiKey: String) -> CloudAISettingsStore {
     let directory = FileManager.default.temporaryDirectory
         .appendingPathComponent("lingxi-cloudai-safety-\(UUID().uuidString)", isDirectory: true)

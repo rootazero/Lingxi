@@ -7,7 +7,7 @@ import Foundation
 /// 两条自然语言指令；输入严格限定在请求里提供的 `snapshot.candidates` / `context`，
 /// 不允许自由联想、不使用模型自报 confidence 作本地证据。Cloud L2 不走
 /// `AIProviderPrompt`（其 prompt 已被 `CloudL2RequestBody` JSON 约束为
-/// 「仅操作给定候选 + 严格 JSON」），见 `CloudL2Provider.buildBody`。
+/// 「仅操作给定候选 + 严格 JSON」），见 `CloudLanguageModelProvider.buildBody`。
 enum AIProviderPrompt {
     struct Text: Sendable {
         let instructions: String

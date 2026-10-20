@@ -8,14 +8,14 @@ import HostSupport
 ///    跑到返回，slot 由 Provider 在物理返回时释放，且绝不向已撤销的 handle 投递；
 ///  - `deliver` 在回调时刻采样宿主物理 `now_ms` 后调用 bridge 的 deliver。
 ///
-/// Task 8：依赖 L2ProviderRouter（V2），通过 V1 入口（``submitRank(_:)`` /
+/// Task 8：依赖 ProviderRouter（V2），通过 V1 入口（``submitRank(_:)`` /
 /// ``submitContinuation(_:)``）走默认 local 路由以保留既有 AIProviderTests 11 个
 /// 用例；新 V2 入口（``submitRankV2`` / ``submitContinuationV2``）走请求里冻结的
 /// mode 路由，cancel / revoke 严格按原 stamp 找原 Provider，绝不读当前模式。
 public actor AIProviderDispatcher {
     public typealias Deliver = @Sendable (AIProviderResult) async -> Void
 
-    private let router: L2ProviderRouter
+    private let router: ProviderRouter
     private let deliver: Deliver
     private var revoked: Set<UInt64> = []
     /// 端口 Task 可能先 cancel 后 submit；只记撤销事实，不决定排序过期。
@@ -23,7 +23,7 @@ public actor AIProviderDispatcher {
     private var inflight: [UInt64: (stamp: AIRequestStamp, task: Task<Void, Never>)] = [:]
     private var nextSerial: UInt64 = 1
 
-    public init(router: L2ProviderRouter, deliver: @escaping Deliver) {
+    public init(router: ProviderRouter, deliver: @escaping Deliver) {
         self.router = router
         self.deliver = deliver
     }

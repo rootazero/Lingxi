@@ -56,7 +56,7 @@ final class CloudAISettingsStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: configURL.path))
     }
 
-    func testSaveRoundTripKeepsCredentialOnlyInKeychain() throws {
+    func testSaveRoundTripKeepsCredentialInConfig() throws {
         let value = CloudAISettings(
             endpoint: "https://api.example.invalid",
             model: "example-model",
@@ -86,7 +86,7 @@ final class CloudAISettingsStoreTests: XCTestCase {
         let object = try rawConfigObject()
         XCTAssertEqual(object["cloudEndpoint"] as? String, "https://api.example.invalid/v1")
         XCTAssertEqual(object["cloudModel"] as? String, "example-model")
-        XCTAssertEqual(object["aiResponseSpeed"] as? String, "deep")
+        XCTAssertEqual(object["ai_response_speed"] as? String, "deep")
         XCTAssertEqual(object["cloudApiKey"] as? String, "sk-test-secret", "API key 必须存储在 config.json")
 
         let raw = try rawConfigText()

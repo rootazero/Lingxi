@@ -1,0 +1,218 @@
+// CloudL2IntegrationTests.swift
+//
+// 云端 L2 Task 3：生产生命周期与唯一 cloud slot。全部经真实 InputController / TrackBCoordinator /
+// Rust AI 桥接与生产 `makePredictionStack`；网络只到 URLProtocol 桩，key 只在内存替身。
+
+import AIHostBridge
+import CloudAI
+import Foundation
+import HostSupport
+@testable import InputController
+import XCTest
+
+@MainActor
+final class CloudL2IntegrationTests: XCTestCase {
+
+    // MARK: - 零网络门禁
+
+    func testLegacyGrantedConsentSendsNothing() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.legacyConsent)
+        XCTAssertEqual(h.coordinator.currentL2Config?.cloudReady, false, "旧 granted 记录不授权 cloud")
+        XCTAssertNotEqual(h.coordinator.currentL2Config?.cloudPolicy, .cloud)
+        h.type("ni")
+        h.wake()
+        await h.quiesce()
+        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 0)
+        XCTAssertEqual(h.local.rankCalls, 0, "Cloud 未授权也不得回退 Local")
+        XCTAssertEqual(h.publishedConsentGranted, false)
+    }
+
+    func testMissingPrerequisitesSendNothing() async throws {
+        let scenarios: [(String, L2Settings, L2Consent?, String?)] = [
+            ("AI 关闭", CloudL2Fixtures.aiOff, CloudL2Fixtures.consent, CloudL2Fixtures.key),
+            ("缺许可", CloudL2Fixtures.cloud, nil, CloudL2Fixtures.key),
+            ("缺 key", CloudL2Fixtures.cloud, CloudL2Fixtures.consent, nil),
+        ]
+        for (name, settings, consent, key) in scenarios {
+            let h = try CloudL2HostHarness(test: self, settings: settings, consent: consent, key: key)
+            h.type("ni")
+            h.wake()
+            await h.quiesce()
+            XCTAssertEqual(cloudHostStubProtocol.recorded.count, 0, name)
+            XCTAssertEqual(h.local.rankCalls, 0, name)
+        }
+    }
+
+    /// 安全输入由宿主每键采样（`SecureInputState`）；这里直接注入宿主事实变化。
+    func testSecureInputClosesGate() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
+        h.type("ni")
+        h.coordinator.secureChanged(true)
+        XCTAssertEqual(h.coordinator.publishedCloudFacts?.secureInputActive, true)
+        let id = h.sameShapedIdentity(requestID: 10_000)
+        let config = try XCTUnwrap(h.coordinator.currentL2Config)
+        XCTAssertFalse(h.gate.register(stamp: h.coordinator.stamp(id), config: L2RequestConfigV2(mode: .cloud,
+            configRevision: config.configRevision, capabilityRevision: config.capabilityRevision,
+            localModelIdentity: nil), deadlineMs: h.clock.now + 750), "安全输入时 gate 拒绝登记")
+        h.wake()
+        await h.quiesce()
+        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 0)
+        XCTAssertEqual(h.local.rankCalls, 0)
+    }
+
+    func testNoTargetClosesGate() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
+        XCTAssertEqual(h.publishedConsentGranted, true)
+        h.controller.currentClientToken = 0
+        h.controller.refreshCloudPolicy()
+        XCTAssertEqual(h.coordinator.publishedCloudFacts?.aiEnabled, false, "无目标 → 无完整镜像 → gate 关闭")
+        h.type("ni")
+        h.wake()
+        await h.quiesce()
+        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 0)
+    }
+
+    // MARK: - 路由
+
+    func testAuthorizedCloudRoutesOnlyTocloud() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
+        XCTAssertEqual(h.coordinator.currentL2Config?.cloudPolicy, .cloud)
+        h.type("ni")
+        h.wake()
+        await h.settle { cloudHostStubProtocol.recorded.count == 1 }
+        await h.quiesce()
+        let recorded = cloudHostStubProtocol.recorded
+        XCTAssertEqual(recorded.count, 1)
+        XCTAssertEqual(recorded.first?.url, "https://api.deepseek.com/v1/chat/completions")
+        XCTAssertEqual(recorded.first?.authorization, "Bearer \(CloudL2Fixtures.key)")
+        XCTAssertEqual(h.local.rankCalls, 0, "Cloud 请求只走 cloud slot")
+    }
+
+    func testLocalModeStaysLocal() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local, consent: CloudL2Fixtures.consent)
+        h.type("ni")
+        h.wake()
+        await h.settle { h.localL2.requests.count == 1 }
+        await h.quiesce()
+        XCTAssertEqual(h.localL2.requests.count, 1, "必须调用独立 Local L2 provider")
+        XCTAssertEqual(h.localL2.requests.first?.privacy, .local)
+        XCTAssertEqual(h.local.rankCalls, 0, "不得走已废止的 Rank adapter")
+        XCTAssertTrue(h.bridge.batches.flatMap(\.effects).contains {
+            if case .l2Request = $0 { return true }; return false
+        }, "必须经当前 Rust 独立 L2 接缝派发")
+        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 0, "Local 模式零网络")
+    }
+
+    func testCloudFailureNeitherFallsBackToLocalNorTriggersTrackC() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent,
+                                    behavior: .respond(status: 500))
+        h.type("ni")
+        h.wake()
+        await h.settle { cloudHostStubProtocol.recorded.count == 1 }
+        await h.quiesce()
+        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 1, "失败不重试")
+        XCTAssertEqual(h.local.rankCalls + h.local.contCalls, 0, "失败不自动切 Local")
+        XCTAssertEqual(h.coordinator.currentL2Config?.mode, .cloud, "失败不改写用户模式")
+        XCTAssertEqual(h.client.insertions.count, h.baselineInsertions, "失败不触发 Track C 改写/上屏")
+    }
+
+    // MARK: - 时限与取消
+
+    func testDeadlineUsesRust7700msRemainingWindow() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent,
+                                    behavior: .hang)
+        h.type("ni")
+        h.wake()
+        // Rust 发出 7700ms 请求窗口，物理发送前经过 100ms，仅余 7600ms；不得重新起算。
+        h.clock.now += 100
+        await h.settle { cloudHostStubProtocol.recorded.count == 1 }
+        let timeout = try XCTUnwrap(cloudHostStubProtocol.recorded.first?.timeout)
+        XCTAssertEqual(timeout, 7.6, accuracy: 0.0005)
+        h.controller.closeCloud()
+    }
+
+    func testExpiredDeadlineNeverReachesTransport() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud,
+            consent: CloudL2Fixtures.consent)
+        h.type("ni")
+        h.wake()
+        h.clock.now += 7_700
+        await h.quiesce()
+        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 0)
+        XCTAssertEqual(h.localL2.requests.count, 0)
+    }
+
+    func testCancelClosesGateSynchronouslyAndStopsPhysicalTask() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent,
+                                    behavior: .hang)
+        h.type("ni")
+        h.wake()
+        await h.settle { cloudHostStubProtocol.recorded.count == 1 }
+        h.type("h")
+        await h.settle { cloudHostStubProtocol.stoppedCount >= 1 }
+        XCTAssertGreaterThanOrEqual(cloudHostStubProtocol.stoppedCount, 1, "物理 URLSession task 必须被取消")
+        await h.quiesce()
+        XCTAssertEqual(h.local.rankCalls, 0)
+    }
+
+    // MARK: - 迟到回传
+
+    func testStaleCallbacksCannotReopenRevokedGate() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
+        let token = try XCTUnwrap(h.coordinator.cloudLifecycleToken())
+        let fullPolicy = try XCTUnwrap(h.controller.currentCloudPolicy())
+        // 正对照：与当前事实同形的 request effect 可准入并物理发送。
+        h.coordinator.route(h.sameShapedRankBatch(requestID: 10_000), now_ms: h.clock.now)
+        await h.settle { cloudHostStubProtocol.recorded.count == 1 }
+        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 1)
+
+        // 撤销：用户撤回许可 → gate 关闭。
+        try h.store.deleteConsent()
+        try h.controller.applyL2Settings(CloudL2Fixtures.cloud, consent: nil)
+        XCTAssertEqual(h.publishedConsentGranted, false)
+
+        // 旧 hostQueue 回传（捕获撤销前身份 + 完整策略）不能重开。
+        XCTAssertFalse(h.coordinator.updateCloudPolicy(fullPolicy, ifCurrent: token))
+        XCTAssertEqual(h.publishedConsentGranted, false)
+        // 迟到 deliver / 同形 identity 的 batch 也不能重开或登记。
+        h.coordinator.deliver(AIProviderResult(stamp: h.coordinator.stamp(h.sameShapedIdentity(requestID: 10_000)),
+                                               status: .success, kind: .rank, error_code: 0, output: .rank([])))
+        h.coordinator.route(h.sameShapedRankBatch(requestID: 10_001), now_ms: h.clock.now)
+        XCTAssertEqual(h.publishedConsentGranted, false)
+        await h.quiesce()
+        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 1, "撤销后零新增网络")
+    }
+}
+
+extension CloudL2HostHarness {
+    var publishedConsentGranted: Bool? { coordinator.cloudPolicy?.consentGranted }
+
+    /// 与 gate 当前生命周期事实逐字段一致的 identity（模拟迟到回调携带“看似当前”的身份）。
+    func sameShapedIdentity(requestID: UInt64) -> AIIdentity {
+        guard let host = coordinator.host else { preconditionFailure("sameShapedIdentity 需要已激活的宿主生命周期") }
+        let trusted = coordinator.cloudTrustedRevisions
+        return AIIdentity(session_id: host.session, generation: coordinator.generation, request_id: requestID,
+            cohort_id: 0, client_token: host.client, activation_token: host.activation,
+            input_epoch: coordinator.inputEpoch, composition_revision: coordinator.compositionRevision,
+            context_revision: trusted.context, candidate_revision: trusted.candidate,
+            publication_revision: 0, anchor_revision: 0, frame_generation: 0, transaction_id: 0, apply_nonce: 0)
+    }
+
+    func sameShapedRankBatch(requestID: UInt64) -> OwnedAIBatch {
+        let id = sameShapedIdentity(requestID: requestID)
+        let config = coordinator.currentL2Config!
+        let candidates = ["你", "泥"].enumerated().map { index, text in
+            AICandidate(stable_id: UInt64(index + 1) * 10, base_index: UInt32(index), key_span: 2,
+                        kind: .word, text: text)
+        }
+        let payload = AIRankProviderRequest(snapshot: AIFullSnapshot(phonetic: "ni", candidates: candidates,
+                                                                     anchor: nil),
+                                            context: AIContextRecord(segments: []))
+        let request = L2RequestConfigV2(mode: .cloud, configRevision: config.configRevision,
+                                        capabilityRevision: config.capabilityRevision, localModelIdentity: nil)
+        return OwnedAIBatch(identity: id, effects: [
+            .rankRequestV2(identity: id, arg0: 0, arg1: requestID, payload: payload, requestConfig: request,
+                           witness: KeyboardWitness(originalKeys: "ni", scheme: .quanpin, selectedPrefix: ""))
+        ])
+    }
+}

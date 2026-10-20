@@ -11,7 +11,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 2026-09-24 分期 4 设计定案：§6 新增「时间由宿主注入」条款，停放项 P3 按 `docs/decisions/2026-09-24-parked-for-later-specs.md` 裁决。
 
 2026-10-06 修订（单仓库迁移与命名收口）：按 `docs/superpowers/specs/2026-10-06-monorepo-unification-design.md` 统一仓库、`core/` 路径与短 crate / Python 模块名；当前子文件名与内部工程目录去除重复产品前缀，根产品文档与仓库名保留。取代旧 Open Core 目录边界，不改变算法、API、许可或隐私红线。
-2026-10-15 修订（已被 2026-10-18 行为修订覆盖）：历史记录曾写 L2 暂以云端 Provider 为默认、本地/云端由用户设置切换；L1 即时显示、AI 异步和隐私门禁原则保留。当前 provider 缺失/未知/读取失败按 1018 spec §15 fail-closed 为 Local，`l2_enabled` 缺失为 false；用户显式开启 L2 后才按当前设置选择 Local/BYOK/Cloud。旧 design/plan 的 rank/reorder 与独立 Continuation 语义整体失效。
+2026-10-15 修订（已被 2026-10-18 行为修订覆盖）：历史记录曾写 L2 暂以云端 Provider 为默认、本地/云端由用户设置切换；L1 即时显示、AI 异步和隐私门禁原则保留。当前 provider 缺失/未知/读取失败按 1018 spec §15 fail-closed 为 Local，`l2_enabled` 缺失为 false；用户显式开启 L2 后才按当前设置选择 Local/cloud/Cloud。旧 design/plan 的 rank/reorder 与独立 Continuation 语义整体失效。
 
 2026-10-18 修订（L1/L2/L3 行为修订，唯一当前事实源）：按已批准的 `docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md`（以下简称「1018 spec」）同步 §1 三层定义、§5 隐私窄例外与 §6a：**L2 不再重排 L1 候选**，只把经当前输入拼音一致性证明登记的 1–2 个词汇候选放入首行末尾替换槽位（`l2_replacement_slots`，默认 2，可为 1）；原「独立续写窗口」改为候选区上方的**独立联想区**，最多 3 条、只有 Tab 接受第一条；**L3 从「仅用户显式触发」改为句界后对 Lingxi 自产句的自动错别字纠正**（1–2 处单字替换，`correction_kind = "typo_only"`），受独立 `l3_auto_consent`、macOS probe/readback 平台能力、隐私门与 `ai_master_enabled` 约束，iOS 键盘扩展 v1 固定关闭。旧 L2 rank/reorder、`SentenceScorer` 作为重排入口、独立 Continuation、以及「L3 仅手动触发」语义一律由 1018 spec 覆盖；旧 plan 不得按 rank/reorder/Continuation 步骤执行。所有旧文档的同步与失效标记见 1018 spec §16。
 
@@ -25,7 +25,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 三层（铁律）：
 - **L1 确定性输入引擎**（Rust）：拼音 / 双拼解析、切分、词库、候选生成、编辑、上屏、学习。永不依赖 AI。即现有 `engine` 及其依赖。
-- **L2 预测 AI**：在 L1 候选已即时显示后异步工作，**不重排 L1**：只把经当前输入拼音一致性证明（key proof）登记的 1–2 个词汇候选放入首行末尾替换槽位，并在候选区上方显示独立联想区；新配置中 `l2_enabled` 缺失为 false，provider 缺失/未知/读取失败按 1018 spec §15 fail-closed 为 Local；用户显式开启 L2 后由设置选择 Local/BYOK/Cloud；失败直接丢弃并回退 L1。
+- **L2 预测 AI**：在 L1 候选已即时显示后异步工作，**不重排 L1**：只把经当前输入拼音一致性证明（key proof）登记的 1–2 个词汇候选放入首行末尾替换槽位，并在候选区上方显示独立联想区；新配置中 `l2_enabled` 缺失为 false，provider 缺失/未知/读取失败按 1018 spec §15 fail-closed 为 Local；用户显式开启 L2 后由设置选择 Local/cloud/Cloud；失败直接丢弃并回退 L1。
 - **L3 生成式 AI / Agent**：改写、翻译、回复、语音精炼、Agent 操作由用户显式意图触发；**句界自动错别字纠正**是 L3 唯一的自动入口，仅针对 Lingxi 自产账本中的完整句子，单独受 `l3_auto_consent`、平台 probe/readback 能力、隐私门与 `ai_master_enabled` 约束。（2026-10-18 修订：原写「用户显式意图——改写、纠错、翻译、回复、语音精炼、Agent 操作」，即「L3 仅显式触发」；该语义已被 1018 spec 覆盖，见 §11、§16。）
 
 三轨延迟预算（铁律）：
@@ -56,7 +56,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 - 只支持现代苹果生态：macOS 与 iOS 16+；Swift 6 严格并发；不背历史包袱。
 - 单仓库，当前整体私有、未来整体开源；Rust 代码继续 MIT OR Apache-2.0。官方签名发行、更新支持和 Lingxi Cloud 负责商业化，不以闭源 UI 或目录分界作为商业边界。
-- 三档：买断版（本地引擎 + 原生 UI + 端侧 AI）；Pro 订阅（云端意图预测、知识代理、云端语音）；BYOK（自带 API 密钥）。
+- 三档：买断版（本地引擎 + 原生 UI + 端侧 AI）；Pro 订阅（云端意图预测、知识代理、云端语音）；cloud（自带 API 密钥）。
 - 买断版端侧 L2 / L3 首选 Apple Foundation Models（macOS 26 / iOS 26+），经 `LanguageModelProvider` 抽象接入；不支持的设备退化为 L1。最低系统不因 AI 提高，AI 能力按设备可用性分层（2026-09-23 修订）。
 - 详见 `Lingxi_Architecture_Notes.md`。
 
@@ -95,15 +95,15 @@ Lingxi/            唯一 Git 仓库；当前整体私有，未来整体公开
 - 上云前本地脱敏 PII；本地 VAD（在 Swift 采音侧）切除静音，不发无效请求。
 - 上下文引擎的历史、用户画像、事务日志只在设备；上下文提取只由 `ai` 的 Scheduler 进行，出设备前经脱敏（2026-09-23 修订）。
 - 剪贴板只嗅探状态（`hasStrings`），不读内容；读取只经用户主动点击（iOS 16+ 用 `UIPasteControl`）。
-- 云端请求用极短生命周期的 session token，不携带用户身份主键；L2 云端模式只有在用户设置选择且通过安全输入、脱敏、授权与 endpoint 门禁后才可请求。
+- 云端请求只有在用户选择 `provider = cloud`、通过安全输入、脱敏、授权与 endpoint 门禁后才可请求；`provider = local` 时所有 AI 请求留在设备内。
 - 推理侧不落日志，数据随连接释放；账本只记 token 消耗等元数据。
-- **2026-10-17 修订（BYOK L2 直接接入）**：BYOK 路径用本机 **config.json 明文 API Key** 直连 OpenAI 兼容 `/chat/completions`，**不能**继续声称"无身份关联/服务端不落日志"——请求会关联用户在该第三方服务的账户，由其服务政策决定是否保留。授权 UI 必须显式显示目的主机、`fieldScope` 字符串、用途与"请求会关联你的第三方账户"风险。其它红线（密码框断网、本地脱敏、剪贴板嗅探、endpoint 白名单、Authorization 不进日志/环境/正文/仓库/测试输出、不引入 userID 等额外身份标识）全部保留。官方 Cloud 短 token 路径仍默认拒绝；BYOK 不包装成假短 token、不放宽既有 `CloudL2Transport` / `CloudL2SendGate` 的 production gate。BYOK 配套设计与计划：`docs/superpowers/specs/2026-10-17-cloud-l2-direct-byok-design.md`、`docs/superpowers/plans/2026-10-17-cloud-l2-direct-byok.md`、`docs/decisions/2026-10-17-cloud-l2-direct-byok.md`。〔2026-10-18 已覆盖：本段及其配套文档中的 L2 rank/reorder 与「独立续写」产品语义已废止，L2 只做尾槽候选与联想区；BYOK 的官方 Cloud / BYOK 分离、**config.json 明文 key**、`fieldScope` 精确授权、save-before-publish、物理取消与密钥不进 Rust/FFI/日志/正文均继续有效。L3 自动化入口需另过 1018 spec §11–§13 的 probe/readback 与自产句门，iOS v1 不启用 L3。〕
+- **2026-10-17 修订（云端接入）**：cloud 路径用本机 **config.json 明文 API Key** 直连 OpenAI 兼容 `/chat/completions`，**不能**继续声称"无身份关联/服务端不落日志"——请求会关联用户在该第三方服务的账户，由其服务政策决定是否保留。授权 UI 必须显式显示目的主机、`fieldScope` 字符串和用途。其它红线（密码框断网、本地脱敏、剪贴板嗅探、endpoint 白名单、Authorization 不进日志/环境/正文/仓库/测试输出、不引入 userID 等额外身份标识）全部保留；cloud 不包装成假 token、不放宽 `CloudTransport` / `CloudGatekeeper` 的 production gate。云端配套设计与计划见 `docs/superpowers/specs/2026-10-17-cloud-provider-design.md`、`docs/superpowers/plans/2026-10-17-cloud-provider.md`、`docs/decisions/2026-10-17-cloud-provider.md`。〔2026-10-18 已覆盖旧的 L2 rank/reorder 与独立续写产品语义；当前 L2 只做尾槽候选与联想区，L3 自动化入口另受 probe/readback 与自产句门约束。〕
 - **2026-10-20 铁律（凭据存储禁令）**：**API key / token 等所有凭据必须存储在 config.json 明文字段中，禁止使用 macOS Keychain 或任何系统凭据管理服务**。**config.json 全平台通用，不得分平台存储、不得依赖平台特有 API**。理由：简化架构、跨平台一致、用户可直接编辑配置文件、开源项目透明性。config.json 的安全性由文件系统权限保护（`~/Library/Application Support/Lingxi/config.json` 仅当前用户可读写）。任何代码不得引入 `Security.framework`、`SecItemAdd`、`SecItemCopyMatching` 或类似 Keychain API；测试不得使用 `KeychainService` 协议或 `InMemoryKeychain`。历史上曾错误引入 Keychain 的代码必须完全移除。
-- **2026-10-18 窄例外（L3 自产句自动纠正上云）**：本文件「Track C 上云只限用户显式意图」的唯一窄例外。当 `ai_master_enabled`、独立 `l3_auto_consent`、secure/sensitive-target gate、`l3_provider`、macOS `probeAtomicReplaceExactUTF16Range` 与 `attributedSubstring` 精确回读、自产范围/UTF-16/digest proof 全部通过时，可向 Provider 发送**一个已证明由 Lingxi 产生的完整自产句原文**，用途限定 `correction_kind = "typo_only"`。
+- **2026-10-18 窄例外（L3 自产句自动纠正上云）**：当 `ai_master_enabled`、独立 `l3_auto_consent`、secure/sensitive-target gate、`provider = cloud`、macOS `probeAtomicReplaceExactUTF16Range` 与 `attributedSubstring` 精确回读、自产范围/UTF-16/digest proof 全部通过时，可向 Provider 发送一个已证明由 Lingxi 产生的完整自产句原文，用途限定 `correction_kind = "typo_only"`。
   - 该 span 必须先过脱敏判定；**不得在脱敏后再要求 exact-text 回显**——同一 span 的「可脱敏」与「需原文回显」互斥，判定结果不明确时 fail-closed 不发。
   - 永不进入该路径：密码框/安全输入、iOS 键盘扩展 v1、非自产文本（其他输入法、系统听写、粘贴、宿主恢复历史、用户手工编辑）。
-  - 授权与 scope 独立于 L2、BYOK 与旧 Track C consent；旧 consent 不得迁移为 `l3_auto_consent`。
-  - 窄例外不改变本条其他红线：脱敏、短 token/官方 Cloud 默认拒绝、剪贴板嗅探限制、推理侧不落日志与账本只记元数据仍然全部适用。
+  - 授权与 scope 独立于 L2 的请求层次；旧配置不会自动迁移为 `l3_auto_consent`。
+  - 窄例外不改变本条其他红线：脱敏、剪贴板嗅探限制、推理侧不落日志与账本只记元数据仍然全部适用。
 
 ## 6. Rust / Swift 边界（铁律，细则在 `core/CLAUDE.md`；2026-09-23 修订）
 
@@ -113,7 +113,7 @@ Lingxi/            唯一 Git 仓库；当前整体私有，未来整体公开
   - 库 crate：现有 format / pinyin / dict / lm / engine 加分期 4 的 `learning`，以及下面两个规划中的 crate；`cli` 与 `tools/` 是离线开发工具，同样不联网、不调系统 API，但文件 I/O 不受「只在加载与落盘入口」限制。
   - `ai`（规划中）：编排运行时——Scheduler（debounce、取消、优先级、路由决策）、Generation、Intent 与 Context 状态、Edit Transaction 日志、PII 脱敏与隐私策略、`LanguageModelProvider` / `SpeechProvider` trait。不含任何模型实现，不含网络。
   - `ffi`（规划中）：**唯一的 C ABI 边界**，cbindgen 导出；粗粒度（一次 `process(event)` 返回整帧；提供方结果 `deliver(generation, bytes)` 推回）、固定布局 struct、UTF-8 字节切片、opaque handle；词文本零拷贝从 mmap 基址直读（`TextRef::Static { word_id }`）。unsafe 只允许在 `format` 与 `ffi`。
-- **Swift 层**（未来平台宿主，与 Rust 同属单仓库）：IMKit / UIKit / AppKit、生命周期、权限、UI、音频采集、Core ML、Apple Foundation Models、网络传输、StoreKit、Keychain。Swift 实现 Provider 接口并经 FFI 回调；**Rust 不认识任何 Apple 类型**（不出现 `UITextDocumentProxy`、`IMKInputController` 之类）。
+- **Swift 层**（未来平台宿主，与 Rust 同属单仓库）：IMKit / UIKit / AppKit、生命周期、权限、UI、音频采集、Core ML、Apple Foundation Models、网络传输、StoreKit。Swift 实现 Provider 接口并经 FFI 回调；**Rust 不认识任何 Apple 类型**（不出现 `UITextDocumentProxy`、`IMKInputController` 之类）。
 - 引擎单线程；`ai` 同为单线程状态机，异步只发生在 Swift 提供方内部，结果经 `deliver` 推回。宿主按值拿 `Frame`；按键处理永不 panic、永不返回错误。
 - **时间由宿主注入**（2026-09-24 修订（分期 4））：Rust 层不读时钟、不起线程、不设定时器。引擎与学习层只认逻辑 tick（每次上屏加一）；落盘由宿主在看到 `Frame.persist_hint` 后调用唯一入口 `Engine::persist()`，停用与退出时必调。`ai` 的 Scheduler 需要毫秒级 debounce 时，由宿主把单调时间戳 `now_ms` 作为事件的一部分传入，Scheduler 是按注入时间推进的纯状态机，定时器由 Swift 持有。
 - 数据两层：只读 mmap 静态基座（`seed.lx` / `base.lx`）+ 内存动态学习层防抖落盘 TSV；用户永不手动导入词库。
@@ -125,10 +125,10 @@ Lingxi/            唯一 Git 仓库；当前整体私有，未来整体公开
 3. **候选与联想是两种对象**（2026-10-18 修订：原写「Candidate 与 Continuation 是两种对象」）：L1 Candidate 按引擎顺序独占基础序列 `L1[0..n)`；经当前 key proof 验证的 L2 词汇只能占用首行末尾 1–2 个替换槽位，不得改变 L1 顺序、不得因置信度高而抢首位、不得使 L1 项丢失（被挤出的项沿原顺序后移）。联想（原 Continuation）不进候选页，显示在候选区上方独立区域，最多 3 条；只有 Tab 接受第一条，Space / Enter / 数字 / 点击 / 普通翻页永不接受联想；接受联想不调 `Learner::on_commit`、不增加候选选择计数。L2 候选使用已确认的单色星光标识，不显示“纠错建议”文字。
 4. **Edit Transaction**：纠错与改写只回退本输入法产生的文本段，校验 generation 与光标后写回；禁止读整篇文档做 diff 重写。
 5. **Provider 抽象**：业务层只认 `LanguageModelProvider` 与 `SpeechProvider`；不写死 Apple FM，不依赖任何模型版本；Apple 系统模型随 OS 变化，prompt 带回归测试。
-6. **模型路由**（2026-10-18 修订：原写「普通输入的异步重排、键入纠错候选与续写使用…；L3 改写、纠错、翻译、回复、语音精炼、Agent 仍只在用户显式触发后才可上云」——rank/reorder、独立续写与「L3 仅显式触发」均已被 1018 spec 覆盖）：L2 尾槽候选与联想使用用户在设置中选择的 L2 Provider；L3 自动错别字纠正使用 `l3_provider`，并**额外**要求独立 `l3_auto_consent`（不得由 L2/BYOK/旧 Track C consent 迁移）。新配置缺失/未知 provider 按 1018 spec §15 fail-closed 为 Local，`l2_enabled` 缺失为 false；用户显式开启 L2 后才按设置选择 BYOK/Cloud。安全输入、脱敏、授权、endpoint 与 generation 门禁仍然适用，快速连续输入仍由 Scheduler 防抖且不阻塞 L1。改写、翻译、回复、语音精炼、Agent 仍只由用户显式触发后才可上云；L3 自动纠正只限 §5 窄例外与 1018 spec §11–§12 的自产句错别字范围。
+6. **模型路由**：L2 尾槽候选与联想、L3 自动错别字纠正都使用统一 `provider` 设置；`provider = local` 时留在设备内，`provider = cloud` 时共同通过安全输入、脱敏、授权、endpoint 与 generation 门禁。L3 另要求独立 `l3_auto_consent`，不得由旧配置迁移。新配置缺失/未知 provider 按 fail-closed 为 Local，`l2_enabled` 缺失为 false；用户显式开启 L2 后才允许云端请求。快速连续输入仍由 Scheduler 防抖且不阻塞 L1。改写、翻译、回复、语音精炼、Agent 仍只由用户显式触发。
 7. **退化**：iOS 关闭 Full Access 或任何平台断网时，至少仍是完整的 L1 输入法；端侧 L2 / L3 可用则照常。
 8. **Intent Bus**：键盘、语音、剪贴板统一为 Intent 的输入源，路由到 Text Entry / Rewrite / Action；AI 功能不做成按钮集合。`/润色` 类快捷指令保留为显式意图入口之一。
-9. **2026-10-17 修订（BYOK L2 专属授权与发送门）**：BYOK 沿用既有 `L2Consent` 文件与结构，以实际 HTTPS origin 和精确 `fieldScope = "byok-l2-v1:composition.keys,composition.candidates,context"` 区分许可；旧授权不自动迁移为 BYOK 授权。独立 MainActor `CloudL2BYOKGatekeeper` 守住发送门，保留既有 dispatcher/router 的唯一 cloud slot。Cloud Endpoint/Model/Key 保存前先关闭 admission 并物理取消在途，**config.json 与偏好全部成功后**才推进配置/能力 revision 并重建运行快照；部分失败保持 gate 关闭与 L1，提示失败，不假称跨存储原子回滚。L2 设置/授权继续 save-before-publish，不因保存配置自动授权。改变 origin、扩大字段范围需重新授权；撤回许可、模型/endpoint/凭据变更均立即取消旧请求，但同 origin/同 scope 的模型或凭据更新不自动抹掉授权。不监视外部直接修改偏好/config.json 的进程，不替用户自动开启 AI 或授权。
+9. **2026-10-17 修订（云端授权与发送门）**：统一 `provider = cloud` 使用既有 consent 文件与结构，以实际 HTTPS origin 和精确 `fieldScope = "cloud-l2-v1:composition.keys,composition.candidates,context"` 区分许可。独立 MainActor `CloudGatekeeper` 守住发送门，共享 Provider/dispatcher 的唯一 cloud slot。Cloud Endpoint/Model/Key 保存前先关闭 admission 并物理取消在途，config.json 与偏好全部成功后才推进配置/能力 revision 并重建运行快照；部分失败保持 gate 关闭与 L1。改变 origin、扩大字段范围需重新授权；不因保存配置自动授权。
 
 ## 7. 原生体验（铁律，来自架构笔记 §二、§六）
 
@@ -196,6 +196,25 @@ Lingxi/            唯一 Git 仓库；当前整体私有，未来整体公开
 | `docs/data/` | `base.lx` 构建配方与构建报告 |
 | `docs/superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md` | **当前唯一行为事实源**（已批准）：L1/L2/L3 行为修订、L2 尾槽与联想区、句界 L3 自动纠正、设置迁移与旧规范失效清单（§16） |
 | `docs/superpowers/specs/2026-10-15-cloud-l2-correction-candidates-design.md` | 〔2026-10-18 部分失效〕Cloud L2、即时 L1、受控纠错候选、星光、选择学习与五模块依赖；其中 rank/reorder、高置信抢首与独立 Continuation 被 1018 spec 覆盖；保留当前 key 证据、本地读音核验、Engine 受控身份、失败回 L1、脱敏与安全 gate；配套 plan 整体失效不得执行 |
-| `docs/decisions/2026-10-15-track-b-cloud-l2.md` | 〔2026-10-18 部分失效〕历史决定曾把 Cloud 写为默认；当前 provider 缺失/未知/读取失败取 Local，`l2_enabled` 缺失取 false，用户显式开启后才可选 Local/BYOK/Cloud；重排/续写语义由本文覆盖，仅保留设置切换、失败只退 L1 和隐私门禁 |
+| `docs/decisions/2026-10-15-track-b-cloud-l2.md` | 〔2026-10-18 部分失效〕历史决定曾把 Cloud 写为默认；当前 provider 缺失/未知/读取失败取 Local，`l2_enabled` 缺失取 false，用户显式开启后才可选 Local/cloud/Cloud；重排/续写语义由本文覆盖，仅保留设置切换、失败只退 L1 和隐私门禁 |
 | `docs/decisions/2026-10-15-track-b-correction-candidate.md` | 〔2026-10-18 部分失效〕键入纠错边界、异步显示、星光与选择后学习；「完整候选重排」「高置信抢首」「独立 Continuation」被 1018 spec 覆盖，仅保留候选证明/失效/测试事实 |
 | `screenshot/` | iPhone / iPad 原生键盘参考截图 |
+
+## Skill routing
+
+When the user's request matches an available skill, invoke it via the Skill tool. Route only to skills in the session's available-skills list; answer directly for quick questions or small scoped edits.
+
+Key routing rules:
+- Product ideas/brainstorming → invoke /office-hours
+- Strategy/scope → invoke /plan-ceo-review
+- Architecture → invoke /plan-eng-review
+- Design system/plan review → invoke /design-consultation or /plan-design-review
+- Full review pipeline → invoke /autoplan
+- Bugs/errors → invoke /investigate
+- QA/testing site behavior → invoke /qa or /qa-only
+- Code review/diff check → invoke /review
+- Visual polish → invoke /design-review
+- Ship/deploy/PR → invoke /ship or /land-and-deploy
+- Save progress → invoke /context-save
+- Resume context → invoke /context-restore
+- Author a backlog-ready spec/issue → invoke /spec

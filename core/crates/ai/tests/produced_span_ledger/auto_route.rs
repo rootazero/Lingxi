@@ -54,7 +54,7 @@ fn auto_same_scheduler_once_dispatch_both_budgets_and_exact_validator_atomic_eff
     for (mode, due, deadline) in [
         (L3AutoProviderMode::Local, 110, 1610),
         (L3AutoProviderMode::Cloud, 310, 8310),
-        (L3AutoProviderMode::Byok, 310, 8310),
+        (L3AutoProviderMode::Cloud, 310, 8310),
     ] {
         let (mut r, id, s) = enqueue(mode);
         assert!(r.fire_l3_auto(id, due - 1).is_empty());

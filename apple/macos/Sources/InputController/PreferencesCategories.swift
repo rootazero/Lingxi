@@ -39,7 +39,7 @@ public enum PreferencesCategory: String, CaseIterable, Sendable {
             ]
         case .ai:
             return [
-                "l2ProviderMode",
+                "provider",
                 "aiEnabled",
                 "continuationEnabled",
                 "correctionTailSlots",

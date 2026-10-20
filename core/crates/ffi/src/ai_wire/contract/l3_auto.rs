@@ -21,7 +21,7 @@ fn mode(raw: u32) -> Result<L3AutoProviderMode, WireError> {
     match raw {
         1 => Ok(L3AutoProviderMode::Local),
         2 => Ok(L3AutoProviderMode::Cloud),
-        3 => Ok(L3AutoProviderMode::Byok),
+        3 => Ok(L3AutoProviderMode::Cloud),
         _ => Err(WireError::Tag),
     }
 }

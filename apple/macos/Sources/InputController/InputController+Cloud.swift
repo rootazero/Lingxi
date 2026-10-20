@@ -1,0 +1,304 @@
+import AIHostBridge
+import AIProvider
+import CloudAI
+import Foundation
+import HostSupport
+import RustHostBridge
+import os.log
+
+// MARK: - 云端 L2 Cloud 生产接线（Task 3，plan 2026-10-17-cloud-provider）
+//
+// 本文件负责：
+// 1. 唯一 cloud slot 的 gate / transport / CloudProvider 构造（`makePredictionStack`）；
+// 2. MainActor 策略镜像（active / target / secure / AI 开关 / Cloud 许可 / 已校验配置）；
+// 3. Cloud 设置保存单入口 `applyCloudSettings(_:newAPIKey:)`。
+// 协调器只经 gate/port 收事实，永不接触 凭据存储。
+
+/// Cloud 许可简化检查
+public enum CloudL2ConsentPolicy {
+    public static let origin = "https://\(CloudL2Configuration.allowedHost)"
+    public static let fieldScope = CloudGatekeeper.requiredScope
+
+    /// Cloud 许可只在 granted、canonical origin 和 canonical field scope 同时匹配时有效。
+    public static func authorizes(_ consent: L2Consent?) -> Bool {
+        guard let consent else { return false }
+        return consent.granted && consent.origin == origin && consent.fieldScope == fieldScope
+    }
+
+    /// 用户主动授权时写入的新记录（同一 L2Consent 文件/结构；revision 由调用方 checked 推进）。
+    public static func grantedConsent(previous: L2Consent?) -> L2Consent? {
+        let (next, overflow) = (previous?.policyRevision ?? 0).addingReportingOverflow(1)
+        guard !overflow else { return nil }
+        return L2Consent(origin: origin, policyRevision: next, fieldScope: fieldScope, granted: true)
+    }
+
+    /// 授权界面必须展示的说明：主机、字段/用途、第三方账户关联与保留风险。
+    public static let disclosure = """
+    授权后，灵犀会在你输入时把以下内容直接发送到 \(origin)（使用你自己的 API key）：
+      · 当前拼音键入（composition.keys）
+      · 当前候选列表（composition.candidates）
+      · 脱敏后的有限上下文（context）
+    用途：拼音一致的尾槽词汇候选和独立联想；不重排本地候选。
+    请求与你在该服务的账户关联，服务方可能按其政策保留数据；灵犀无法控制或删除第三方留存。
+    安全输入、关闭 AI、撤回授权后不再发送。
+    """
+}
+
+/// Cloud 设置保存失败类别（只暴露类别，不含 key 或原始错误文本）。
+public enum CloudSettingsApplyError: Error, Equatable, Sendable {
+    case invalidConfiguration
+    /// 2026-10-17（Task 3 跟进 C）：https 但非 cloud 白名单 origin（`https://api.deepseek.com`，默认端口）。
+    case unsupportedEndpoint
+    case missingAPIKey
+    case preferencesWriteFailed
+    case revisionOverflow
+}
+
+// Cloud 设置持久化接缝：生产和测试都使用隔离的 config.json store。
+public protocol CloudSettingsPersisting: AnyObject {
+    func loadSettings() -> CloudAISettings
+    func saveSettings(_ settings: CloudAISettings) throws
+}
+
+public final class SystemCloudSettingsPersistence: CloudSettingsPersisting {
+    private let store = CloudAISettingsStore()
+
+    public init() {}
+
+    public func loadSettings() -> CloudAISettings { store.load() }
+    public func saveSettings(_ settings: CloudAISettings) throws { try store.save(settings) }
+}
+
+/// 一次构造、进程内唯一的 Track B Provider 栈（gate + transport + CloudProvider 在 cloud slot）。
+@MainActor
+public struct PredictionStack {
+    public let gate: CloudGatekeeper
+    public let dispatcher: AIProviderDispatcher
+    public let coordinator: TrackBCoordinator
+}
+
+@MainActor
+private final class CloudCoordinatorBox: Sendable {
+    weak var value: TrackBCoordinator?
+}
+
+extension InputController {
+    /// 构造 Track B 栈：CloudProvider 注入既有 router 的 cloud slot；gate 初始关闭，
+    /// 构造本身不发任何网络请求。生产与集成测试共用此入口。
+    @MainActor
+    public static func makePredictionStack(ai: any AIHostBridgeProtocol, handleEpoch: UInt64,
+                                       local: any L2LanguageModelProvider, settingsStore: CloudAISettingsStore,
+                                       sessionConfiguration: URLSessionConfiguration,
+                                       timers: any TrackBTimerScheduling,
+                                       clock: @escaping TrackBCoordinator.Clock,
+                                       localL2: (any AIL2LanguageModelProvider)? = nil) -> PredictionStack {
+        // 极简版本：移除复杂的 facts/configuration，只保留基本检查
+        let gate = CloudGatekeeper()
+        let transport = CloudL2Transport(configuration: sessionConfiguration)
+        let cloud = CloudLanguageModelProvider(settings: settingsStore, gate: gate, transport: transport,
+                                               clock: clock)
+        let router = ProviderRouter(local: local, cloud: cloud)
+        let box = CloudCoordinatorBox()
+        let dispatcher = AIProviderDispatcher(
+            router: router,
+            deliver: { result in await MainActor.run { box.value?.deliver(result) } })
+        let localL2 = localL2 ?? LocalAILanguageModelProvider(backend: SystemFoundationModelBackend())
+        let l2Dispatcher = AIL2ProviderDispatcher(handleEpoch: handleEpoch, local: localL2, cloud: cloud,
+            clock: clock, deliver: { result in box.value?.deliverL2(result) },
+            failed: { owner in box.value?.rejectL2(owner) })
+        // cloud L3 自动纠错：独立 scope/consent，复用同一 gate/transport。宿主能力 admission
+        // 尚未完成真实 AppKit adapter 与端到端接线；公开 capability/proof seam 不代表
+        // 已具备生产宿主能力。普通 IMK 与当前生产入口统一保持 fail-closed。
+        let l3Dispatcher = AIL3ProviderDispatcher(handleEpoch: handleEpoch, provider: cloud,
+            gate: gate, platformAllowsL3: { false }, hostReadback: nil,
+            clock: clock, deliver: { result in box.value?.deliverL3(result) },
+            failed: { owner in box.value?.rejectL3(owner) })
+        let coordinator = TrackBCoordinator(bridge: ai, handleEpoch: handleEpoch,
+                                            provider: .dispatching(dispatcher, gate: gate, handleEpoch: handleEpoch,
+                                                                   l2Dispatcher: l2Dispatcher,
+                                                                   l3Dispatcher: l3Dispatcher),
+                                            timers: timers, clock: clock)
+        box.value = coordinator
+        coordinator.updateCloudPolicy(nil)
+        return PredictionStack(gate: gate, dispatcher: dispatcher, coordinator: coordinator)
+    }
+
+    nonisolated static func closedCloudFacts(_ handleEpoch: UInt64) -> CloudFacts {
+        CloudFacts(aiEnabled: false, secureInputActive: true, mode: .local)
+    }
+
+    /// 当前 MainActor 策略镜像；任何必要事实缺失或设置处于失败态 → `nil`（gate 关闭）。
+    func currentCloudPolicy() -> CloudPolicy? {
+        guard !cloudSettingsFault, let config = currentL2Config, currentClientToken != 0 else { return nil }
+        let consent = currentL2Consent
+        let cloud = currentCloudSettings ?? cloudSettingsPersistence.loadSettings()
+        // 先经 CloudAIConfiguration 补全 /v1，再传给 CloudL2Configuration
+        let normalizedEndpoint: String
+        if let config = try? CloudAIConfiguration(endpoint: cloud.endpoint, model: cloud.model) {
+            normalizedEndpoint = config.endpoint
+        } else {
+            normalizedEndpoint = cloud.endpoint
+        }
+        let configuration = try? CloudL2Configuration(endpoint: normalizedEndpoint, model: cloud.model,
+                                                          epoch: max(l2ConfigRevision, 1))
+        var policy = CloudPolicy(
+            targetConfigured: currentClientToken != 0, secureInputActive: lastSecureForTrackB,
+            aiEnabled: config.aiEnabled, mode: config.mode, consentRevision: consent?.policyRevision ?? 0,
+            origin: consent?.origin ?? "", fieldScope: consent?.fieldScope ?? "",
+            consentGranted: CloudL2ConsentPolicy.authorizes(consent), configuration: configuration)
+
+        // 简化逻辑：用户配置了 API key → 使用云端，否则使用本地
+        do {
+            let storedConfig = try configStore.load()
+            if storedConfig.cloudApiKey != nil {
+                policy.provider = .cloud
+            } else {
+                policy.provider = .local
+            }
+        } catch {
+            policy.provider = .local
+        }
+
+        return policy
+    }
+
+    /// 生命周期/配置/许可变化后刷新镜像（内部先同步失效旧登记）。
+    @MainActor
+    func refreshCloudPolicy() {
+        trackB?.updateCloudPolicy(currentCloudPolicy())
+    }
+
+    /// 同步关闭 cloud（保存设置开始前）：先失效旧登记，再以 `nil` 镜像关闭 gate。
+    @MainActor
+    func closeCloud() {
+        trackB?.updateCloudPolicy(nil)
+    }
+
+    // MARK: - 输入方案 / 简拼（Task 8）
+
+    /// 输入方案协议名 → FFI 数字编码；未知方案返回 `nil`，不静默回落全拼。
+    public static func schemeCode(for scheme: String) -> UInt32? {
+        switch scheme {
+        case "quanpin": return HostConfig.schemeQuanpin
+        case "xiaohe": return HostConfig.schemeXiaohe
+        default: return nil
+        }
+    }
+
+    /// 写路径的唯一方案解码入口：未知方案抛 `.invalidConfiguration`。
+    public static func schemeCodeThrowing(for scheme: String) throws -> UInt32 {
+        guard let code = schemeCode(for: scheme) else {
+            throw CloudSettingsApplyError.invalidConfiguration
+        }
+        return code
+    }
+
+    /// 输入方案 / 简拼的唯一应用入口（仅由用户点「应用」调用）。
+    ///
+    /// 顺序：校验方案与 revision 溢出 → 关闭 cloud gate → 写 `config.json` →
+    /// 下发 FFI setter → 全部成功后才推进运行配置/revision 并刷新 gate 镜像。
+    /// 写入或 setter 任一失败即抛错，gate 保持关闭；已落盘的配置不回滚（下次宿主激活生效），
+    /// 也不伪造运行时已切换。`bridge == nil` 时只落盘，不重建 Host/词库。
+    @MainActor
+    public func applySettings(scheme: String, jianpin: Bool) throws {
+        let schemeCode = try Self.schemeCodeThrowing(for: scheme)
+        let (configRevision, configOverflow) = l2ConfigRevision.addingReportingOverflow(1)
+        let (capabilityRevision, capabilityOverflow) = l2CapabilityRevision.addingReportingOverflow(1)
+        guard !configOverflow, !capabilityOverflow else {
+            throw CloudSettingsApplyError.revisionOverflow
+        }
+
+        closeCloud()
+        var updated = try configStore.load()
+        updated.inputScheme = scheme
+        updated.jianpinEnabled = jianpin
+        try configStore.save(updated)
+
+        if let bridge {
+            // setter 发布的帧（清空未提交合成）不在此渲染：prefs 前台时没有可保证的
+            // 活动 client；若强行 apply 会写另一会话的文档。下一次按键会取新帧。
+            _ = try bridge.setScheme(schemeCode)
+            _ = try bridge.setJianpin(jianpin)
+        }
+
+        config = updated
+        l2ConfigRevision = configRevision
+        l2CapabilityRevision = capabilityRevision
+        if let coordinator = trackB {
+            let snapshot = Self.makeL2ConfigV2(
+                settings: l2SettingsStoreInternal.load(),
+                consent: currentL2Consent,
+                configRevision: configRevision,
+                capabilityRevision: capabilityRevision
+            )
+            currentL2Config = snapshot
+            coordinator.updateL2Config(snapshot, now_ms: coordinator.clock())
+        }
+        refreshCloudPolicy()
+    }
+
+    /// 测试入口：替换 Cloud 设置持久化（隔离 config.json store）。
+    public func replaceCloudSettingsPersistence(_ persistence: any CloudSettingsPersisting) {
+        cloudSettingsPersistence = persistence
+        currentCloudSettings = nil
+    }
+
+    /// Cloud Endpoint/Model/Key 保存的唯一入口（仅由用户保存动作调用）。
+    /// 顺序：先关闭 gate → 校验 → 写偏好 → 全部成功后 checked 推进
+    /// config/capability revision、更新运行快照并恰好发一次 ConfigChangedV2。失败保留旧运行配置、
+    /// gate 保持关闭、L1 不受影响。不自动授权许可。
+    /// 输入校验（纯函数）在关闭 gate 之前：被拒的输入不改变任何存储与运行时状态。
+    @MainActor
+    public func applyCloudSettings(_ settings: CloudAISettings) throws {
+        try Self.validateCloudSettings(settings)
+        closeCloud()
+        cloudSettingsFault = true
+        let (configRevision, configOverflow) = l2ConfigRevision.addingReportingOverflow(1)
+        let (capabilityRevision, capabilityOverflow) = l2CapabilityRevision.addingReportingOverflow(1)
+        guard !configOverflow, !capabilityOverflow else { throw CloudSettingsApplyError.revisionOverflow }
+        try persistCloudSettings(settings)
+        l2ConfigRevision = configRevision
+        l2CapabilityRevision = capabilityRevision
+        currentCloudSettings = settings
+        cloudSettingsFault = false
+        publishCloudSettingsChange()
+    }
+
+    /// 保存前校验：通用 Cloud 配置有效（https + 非空 model），且 endpoint 落在 cloud 白名单
+    /// 保存前校验：通用 Cloud 配置有效（https + 非空 model + 非空 API key）。
+    /// TODO: 未来将锁定供应商，只允许使用官方提供的 AI API。
+    /// 届时需要恢复以下代码：
+    /// ```
+    /// do {
+    ///     _ = try CloudL2Configuration(endpoint: settings.endpoint, model: settings.model, epoch: 1)
+    /// } catch CloudL2ConfigurationError.emptyModel {
+    ///     throw CloudSettingsApplyError.invalidConfiguration
+    /// } catch {
+    ///     throw CloudSettingsApplyError.unsupportedEndpoint
+    /// }
+    /// ```
+    static func validateCloudSettings(_ settings: CloudAISettings) throws {
+        guard (try? settings.configuration()) != nil else {
+            throw CloudSettingsApplyError.invalidConfiguration
+        }
+    }
+    @MainActor
+    private func persistCloudSettings(_ settings: CloudAISettings) throws {
+        guard !settings.apiKey.isEmpty else { throw CloudSettingsApplyError.missingAPIKey }
+        do { try cloudSettingsPersistence.saveSettings(settings) } catch {
+            throw CloudSettingsApplyError.preferencesWriteFailed
+        }
+    }
+
+    /// 成功保存后：以新 revision 重建 V2 配置（同 settings/consent），恰好一次 ConfigChangedV2，再刷新镜像。
+    @MainActor
+    private func publishCloudSettingsChange() {
+        guard let coordinator = trackB, currentL2Config != nil else { return }
+        let config = Self.makeL2ConfigV2(settings: l2SettingsStoreInternal.load(), consent: currentL2Consent,
+                                         configRevision: l2ConfigRevision,
+                                         capabilityRevision: l2CapabilityRevision)
+        currentL2Config = config
+        coordinator.updateL2Config(config, now_ms: coordinator.clock())
+        refreshCloudPolicy()
+    }
+}

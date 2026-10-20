@@ -306,10 +306,10 @@ func updateCloudConfig() {
 
 ## 删除的 Swift 代码
 
-1. `CloudL2DirectProvider.swift` - 完全删除
-2. `CloudL2DirectTransport.swift` - 完全删除
-3. `CloudL2DirectGatekeeper.swift` - 完全删除
-4. `CloudL2DirectCodec.swift` - 部分移到 Rust
+1. 旧专用云端 Provider 文件 - 完全删除
+2. 旧专用云端 transport 文件 - 完全删除
+3. 旧专用云端 gatekeeper 文件 - 完全删除
+4. 旧专用云端 codec 文件 - 按职责合并到现有实现
 5. `TrackBCoordinator+CloudL2.swift` - 大幅简化
 6. `InputController+CloudL2.swift` - 只保留配置读写
 

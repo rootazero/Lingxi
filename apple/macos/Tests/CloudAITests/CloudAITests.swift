@@ -135,7 +135,7 @@ struct CloudAITests {
         let decoded = try codec.decode(encoded)
         #expect(decoded == settings)
         #expect(decoded.apiKey == "test-key")
-        // API Key 现在直接存储在配置中，不再使用 Keychain
+        // API Key 现在直接存储在配置中，不再使用系统凭据服务
         #expect(String(data: encoded, encoding: .utf8)?.contains("apiKey") == true)
     }
 

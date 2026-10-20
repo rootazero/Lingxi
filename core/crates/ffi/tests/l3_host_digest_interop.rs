@@ -50,14 +50,14 @@ fn rust_encoded_dispatch_and_host_proof_match_swift_golden() {
     let effect = L3AutoEffect::Request {
         request_id: 8,
         deadline_ms: 1000,
-        mode: L3AutoProviderMode::Byok,
+        mode: L3AutoProviderMode::Cloud,
         request: L3ProviderRequest {
             schema_version: 1,
             correction_kind: CorrectionKind::TypoOnly,
             expected_text: text.into(),
             expected_utf8_digest: digest(text.as_bytes()),
             sentence_length_scalars: 4,
-            provider_scope: L3ProviderScope::ByokAuto,
+            provider_scope: L3ProviderScope::CloudAuto,
         },
         host_range_proof: HostRangeProof {
             source_sentence_id: 7,

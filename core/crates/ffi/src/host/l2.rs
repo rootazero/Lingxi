@@ -22,35 +22,90 @@ pub(crate) struct L2Input {
 
 impl LxHostInner {
     /// 唯一生产入口：Rust debounce 到期后取本地快照，不消费旧 Rank/Continuation。
-    pub(crate) fn start_dedicated_l2(&mut self, id: ai::TrackBCIdentity, now_ms: u64) -> Result<Vec<ai::SchedulerEffect>, LxStatus> {
+    pub(crate) fn start_cloud_l2(
+        &mut self,
+        id: ai::TrackBCIdentity,
+        now_ms: u64,
+    ) -> Result<Vec<ai::SchedulerEffect>, LxStatus> {
         use ai::l2_contract::{AssociationMode, L2ProviderRequest, L2RequestStamp, context_digest};
-        let config = self.ai.runtime.track_b_v2_config().cloned().ok_or(LxStatus::StaleResult)?;
-        if !config.ai_enabled { return Ok(Vec::new()); }
-        let normalized_pinyin = self.engine.l2_request_pinyin().ok_or(LxStatus::StaleResult)?;
+        let config = self
+            .ai
+            .runtime
+            .track_b_v2_config()
+            .cloned()
+            .ok_or(LxStatus::StaleResult)?;
+        if !config.ai_enabled {
+            return Ok(Vec::new());
+        }
+        let normalized_pinyin = self
+            .engine
+            .l2_request_pinyin()
+            .ok_or(LxStatus::StaleResult)?;
         let local = self.engine.l2_registration_stamp();
-        let context = if config.continuation_enabled { self.ai.runtime.l2_request_context() } else { None };
+        let context = if config.continuation_enabled {
+            self.ai.runtime.l2_request_context()
+        } else {
+            None
+        };
         let mode = if config.continuation_enabled && context.is_some() {
             AssociationMode::Enabled
-        } else { AssociationMode::DisabledWithoutContext };
-        let stamp = L2RequestStamp {
-            schema_version: 1, request_id: 1, session_id: id.session_id, activation_id: id.activation_token,
-            generation: local.generation, config_revision: config.config_revision,
-            privacy_revision: config.consent_revision, composition_revision: local.composition_revision,
-            raw_key_digest: local.raw_key_digest, normalized_key_digest: local.normalized_key_digest,
-            remaining_key_span: local.remaining_key_span, selected_prefix_digest: digest(b""),
-            l1_revision: id.candidate_revision, l1_candidate_digest: [1; 32],
-            engine_instance: local.engine_instance, dictionary_epoch: local.dictionary_epoch,
-            scheme: local.scheme.clone(), association_mode: mode, context_revision: local.context_revision,
-            context_digest: context_digest(context.as_ref()).map_err(|_| LxStatus::InvalidArgument)?,
+        } else {
+            AssociationMode::DisabledWithoutContext
         };
-        let selected_prefix = self.engine.frame().preedit.iter()
-            .filter(|s| s.kind == engine::PreeditKind::Committed).map(|s| s.text.as_str()).collect::<String>();
-        let payload = L2ProviderRequest { schema_version: 1, scheme: local.scheme,
-            normalized_pinyin, selected_prefix, remaining_key_digest: local.normalized_key_digest,
-            association_mode: mode, context, l1_preview: Vec::new() };
-        let privacy = if config.mode == ai::L2ProviderMode::Cloud { ai::L2Privacy::Cloud } else { ai::L2Privacy::Local };
+        let stamp = L2RequestStamp {
+            schema_version: 1,
+            request_id: 1,
+            session_id: id.session_id,
+            activation_id: id.activation_token,
+            generation: local.generation,
+            config_revision: config.config_revision,
+            privacy_revision: config.consent_revision,
+            composition_revision: local.composition_revision,
+            raw_key_digest: local.raw_key_digest,
+            normalized_key_digest: local.normalized_key_digest,
+            remaining_key_span: local.remaining_key_span,
+            selected_prefix_digest: digest(b""),
+            l1_revision: id.candidate_revision,
+            l1_candidate_digest: [1; 32],
+            engine_instance: local.engine_instance,
+            dictionary_epoch: local.dictionary_epoch,
+            scheme: local.scheme.clone(),
+            association_mode: mode,
+            context_revision: local.context_revision,
+            context_digest: context_digest(context.as_ref())
+                .map_err(|_| LxStatus::InvalidArgument)?,
+        };
+        let selected_prefix = self
+            .engine
+            .frame()
+            .preedit
+            .iter()
+            .filter(|s| s.kind == engine::PreeditKind::Committed)
+            .map(|s| s.text.as_str())
+            .collect::<String>();
+        let payload = L2ProviderRequest {
+            schema_version: 1,
+            scheme: local.scheme,
+            normalized_pinyin,
+            selected_prefix,
+            remaining_key_digest: local.normalized_key_digest,
+            association_mode: mode,
+            context,
+            l1_preview: Vec::new(),
+        };
+        let privacy = if config.mode == ai::L2ProviderMode::Cloud {
+            ai::L2Privacy::Cloud
+        } else {
+            ai::L2Privacy::Local
+        };
         let input = self.bind_l2_dispatch(crate::ai_wire::L2DispatchEnvelope {
-            privacy: if privacy == ai::L2Privacy::Cloud { 1 } else { 0 }, stamp, payload,
+            privacy: if privacy == ai::L2Privacy::Cloud {
+                1
+            } else {
+                0
+            },
+            stamp,
+            payload,
         })?;
         Ok(self.ai.runtime.dispatch_l2_ready(now_ms, input, privacy))
     }
@@ -192,18 +247,35 @@ impl LxHostInner {
         }
     }
 
-    pub(crate) fn accepts_l2_delivery(&self, id: crate::ai_abi::LxAiIdentity, stamp: &ai::l2_contract::L2RequestStamp, now_ms: u64) -> bool {
+    pub(crate) fn accepts_l2_delivery(
+        &self,
+        id: crate::ai_abi::LxAiIdentity,
+        stamp: &ai::l2_contract::L2RequestStamp,
+        now_ms: u64,
+    ) -> bool {
         let current = self.ai.last_identity();
-        self.l2_input.as_ref().is_some_and(|p| p.input.request() == stamp
-            && p.frame_generation == self.generation && now_ms < p.deadline_ms
-            && id.request_id == stamp.request_id && id.session_id == current.session_id
-            && id.activation_token == current.activation_token && id.client_token == current.client_token
-            && id.generation == current.generation && id.input_epoch == current.input_epoch
-            && id.composition_revision == current.composition_revision)
+        self.l2_input.as_ref().is_some_and(|p| {
+            p.input.request() == stamp
+                && p.frame_generation == self.generation
+                && now_ms < p.deadline_ms
+                && id.request_id == stamp.request_id
+                && id.session_id == current.session_id
+                && id.activation_token == current.activation_token
+                && id.client_token == current.client_token
+                && id.generation == current.generation
+                && id.input_epoch == current.input_epoch
+                && id.composition_revision == current.composition_revision
+        })
     }
 
     pub(crate) fn reject_current_l2_delivery(&mut self, stamp: &ai::l2_contract::L2RequestStamp) {
-        if self.l2_input.as_ref().is_some_and(|p| p.input.request() == stamp) { self.invalidate_l2(); }
+        if self
+            .l2_input
+            .as_ref()
+            .is_some_and(|p| p.input.request() == stamp)
+        {
+            self.invalidate_l2();
+        }
     }
 
     /// Prepare the full bounded batch before making Engine tokens selectable.
@@ -270,8 +342,13 @@ impl LxHostInner {
             self.page_size as usize,
             0,
             highlight,
-            L2OverlayConfig::new(self.ai.runtime.track_b_v2_config().map_or(2, |c| c.tail_slots) as u8)
-                .map_err(|_| LxStatus::InvalidArgument)?,
+            L2OverlayConfig::new(
+                self.ai
+                    .runtime
+                    .track_b_v2_config()
+                    .map_or(2, |c| c.tail_slots) as u8,
+            )
+            .map_err(|_| LxStatus::InvalidArgument)?,
         )
         .map_err(|_| LxStatus::StaleResult)?;
         if !overlay.has_l2() && !overlay.has_associations() {
@@ -288,9 +365,13 @@ impl LxHostInner {
             &publication,
             current,
             |ids| {
-                let view =
-                    L2OverlayView::from_installed(&overlay, publication.clone(), ids.to_vec(), pending.frame_generation)
-                        .map_err(|_| PublicationError::Install)?;
+                let view = L2OverlayView::from_installed(
+                    &overlay,
+                    publication.clone(),
+                    ids.to_vec(),
+                    pending.frame_generation,
+                )
+                .map_err(|_| PublicationError::Install)?;
                 staged = Some(
                     self.ai
                         .batch

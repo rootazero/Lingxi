@@ -14,7 +14,7 @@
 // - PunctuationMode / InputModeSwitchKey 的 rawValue、CaseIterable、displayName。
 // - config.json 临时 store roundtrip 与运行镜像刷新（不推进 L2 revision）。
 //
-// 硬约束：不读写生产 config / Keychain；全部使用 ConfigTestSupport 的临时 store。
+// 硬约束：不读写生产 config / 凭据存储；全部使用 ConfigTestSupport 的临时 store。
 
 import AppKit
 @testable import CandidatePanelController
@@ -191,7 +191,7 @@ final class PunctuationWidthTests: XCTestCase {
         // 只刷新输入模式镜像：不推进 L2 revision、不触碰 gate。
         XCTAssertEqual(controller.l2ConfigRevision, configRevision)
         XCTAssertEqual(controller.l2CapabilityRevision, capabilityRevision)
-        XCTAssertNil(controller.directGate, "输入模式设置不得打开或重建 L2 gate")
+        XCTAssertNil(controller.cloudGate, "输入模式设置不得打开或重建 L2 gate")
     }
 
     func testEnglishHandleUsesPunctuationMappingOnly() throws {

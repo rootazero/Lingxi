@@ -46,8 +46,8 @@ impl AiRuntime {
             expected_utf8_digest: s.expected_utf8_digest,
             sentence_length_scalars: s.expected_text.chars().count() as u32,
             // scope 只描述冻结的网络 wire；Local mode 永不形成云发送许可。
-            provider_scope: if self.l3_auto_mode == L3AutoProviderMode::Byok {
-                L3ProviderScope::ByokAuto
+            provider_scope: if self.l3_auto_mode == L3AutoProviderMode::Cloud {
+                L3ProviderScope::CloudAuto
             } else {
                 L3ProviderScope::CloudAuto
             },

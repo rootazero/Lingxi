@@ -45,7 +45,7 @@
 - L2 不读取宿主的全文、剪贴板内容、历史输入法文本或用户画像来凑上下文。
 - L3 不对整篇文档做 diff，不根据文档中相似文字猜测替换范围，不替换其他输入法、系统听写或用户手工输入产生的文本。
 - 本文不决定模型权重、网络协议实现、Swift UI 像素参数、FFI 最终 ABI 或词库数据构建方式；这些必须在本文批准后由相应实施计划冻结。
-- 本文不放宽密码框、安全输入、macOS 平台自动替换能力、endpoint、授权、Keychain 或第三方账户关联风险门禁；L2 仍受脱敏门约束。L3 完整自产句 exact-text 发送仅是 §13.1 和同步后的根 `CLAUDE.md` §5 明确规定的窄例外，必须同时通过独立 consent、provider/origin、平台能力、secure target 和字段范围门；iOS 键盘扩展 v1 不启用 L3 自动纠正。
+- 本文不放宽密码框、安全输入、macOS 平台自动替换能力、endpoint、授权、旧凭据存储 或第三方账户关联风险门禁；L2 仍受脱敏门约束。L3 完整自产句 exact-text 发送仅是 §13.1 和同步后的根 `CLAUDE.md` §5 明确规定的窄例外，必须同时通过独立 consent、provider/origin、平台能力、secure target 和字段范围门；iOS 键盘扩展 v1 不启用 L3 自动纠正。
 
 ## 2. 术语、层次和约束优先级
 
@@ -83,9 +83,9 @@ Provider 的自然语言解释、置信度或“建议重排”字段不能改�
 5. L2 不能修改 L1 候选的顺序、文本、跨度、L1 身份或学习归属。L2 只能在首行末尾预留槽位叠加显示。
 6. L2 联想不能进入普通候选列表，不能占用 L1/L2 候选的数字序号，不能被 Space、Enter 或普通候选选择路径接受。
 7. L3 只能操作自产句账本明确登记的范围。无法证明自产范围时，结果只能被丢弃，不得退化成全文 diff。
-8. Rust 全部 crate 不联网、不调用系统 API、不持有密钥、不读取系统时钟、不启动线程；Swift 负责平台 API、网络、Keychain、生命周期、Provider 实现和宿主 timer。
+8. Rust 全部 crate 不联网、不调用系统 API、不持有密钥、不读取系统时钟、不启动线程；Swift 负责平台 API、网络、旧凭据存储、生命周期、Provider 实现和宿主 timer。
 9. 密码框或安全输入状态强制禁止上云，并立即取消不符合隐私策略的在途请求。缺少 macOS 平台自动替换能力时仍必须保留完整 L1；iOS 键盘扩展 v1 固定保留 L1 但关闭 L3。
-10. L1 的同步单键 p99 必须保持不超过 5ms。L2/L3 的 JSON、网络、Keychain、完整快照构造和大规模文本处理不得进入该路径。
+10. L1 的同步单键 p99 必须保持不超过 5ms。L2/L3 的 JSON、网络、旧凭据存储、完整快照构造和大规模文本处理不得进入该路径。
 
 ## 4. 用户可见行为总表
 
@@ -362,7 +362,7 @@ BoundedLocalCandidate {
 
 `BoundedLingxiContext` 不是新的自由结构：它直接是经过 `ContextRecord::validate()` 的 `ContextRecord`，复用当前 Core 常量 `MAX_CONTEXT_SEGMENTS = 64`、`MAX_CONTEXT_SEGMENT_BYTES = 4096`、`MAX_CONTEXT_BYTES = 4096`，并额外受内部 owned 8 KiB/HTTP 64 KiB 总上限；`l1_preview` 固定最多 5 个当前 L1 候选（不足则全量），每项使用上述 `BoundedLocalCandidate` 的边界。L2 出站不含完整候选页、历史全文或剪贴板。
 
-L3 的出站请求形状也必须冻结为有界 `L3ProviderRequest { schema_version: 1, correction_kind: "typo_only", expected_text: String, expected_utf8_digest, sentence_length_scalars, provider_scope: "cloud-l3-auto-v1:produced-sentence" | "byok-l3-auto-v1:produced-sentence" }`。网络 wire 不携带内部 `request_id`、session、activation、handle 或 generation；这些只留在本地 request stamp，用于绑定返回结果。`expected_text` 是已证明的整句原文，长度受上表 1024 scalar/4096 UTF-8 限制；除该整句、digest、必要的 schema/request scope 外不得附加历史、剪贴板、其他 span、全文或 UI 解释。Provider 返回的 `L3ProviderResponse` 必须由本地 request stamp 绑定回同一 sentence/session/activation/generation，不能由网络字段自行指定宿主绝对范围。
+L3 的出站请求形状也必须冻结为有界 `L3ProviderRequest { schema_version: 1, correction_kind: "typo_only", expected_text: String, expected_utf8_digest, sentence_length_scalars, provider_scope: "cloud-l3-auto-v1:produced-sentence" | "cloud-l3-auto-v1:produced-sentence" }`。网络 wire 不携带内部 `request_id`、session、activation、handle 或 generation；这些只留在本地 request stamp，用于绑定返回结果。`expected_text` 是已证明的整句原文，长度受上表 1024 scalar/4096 UTF-8 限制；除该整句、digest、必要的 schema/request scope 外不得附加历史、剪贴板、其他 span、全文或 UI 解释。Provider 返回的 `L3ProviderResponse` 必须由本地 request stamp 绑定回同一 sentence/session/activation/generation，不能由网络字段自行指定宿主绝对范围。
 
 ### 8.2 默认上限
 
@@ -379,7 +379,7 @@ L3 的出站请求形状也必须冻结为有界 `L3ProviderRequest { schema_ver
 | ContextRecord 总文本 | 4096 UTF-8 字节 | 直接复用 `MAX_CONTEXT_BYTES`；另受 owned/HTTP 总上限 |
 | L3 exact sentence | 1024 Unicode scalar、4096 UTF-8 字节 | 只发送当前已证明的完整 ProducedSentence；超限整条不发送，不附加历史或其他 span |
 | 内部 L2 结果 | 8 KiB owned | 超限整条丢弃；不进入 Track A |
-| BYOK/HTTP 响应 | 64 KiB | 沿用既有流式累计上限，超限取消并回退 L1 |
+| cloud/HTTP 响应 | 64 KiB | 沿用既有流式累计上限，超限取消并回退 L1 |
 
 “短、干净”是行为约束：没有说明文字、前后空白、编号、引号、省略号包装或“建议使用”等前缀。UI 可根据平台排版截断显示，但不得截断实际提交文本；实际文本越界时结果在 Rust 校验阶段被拒绝。
 
@@ -887,35 +887,35 @@ L3 替换必须登记为独立事务，包含 `transaction_id`、source sentence
 - 保存配置不等于授权。保存 endpoint、模型或 Key 不能自动开启 AI、不能自动创建 consent、不能自动发送首个请求。
 - API Key、session token 和任何凭据不得进入 Rust、FFI、日志、环境变量、URL、请求正文、测试固定件、错误文本或仓库。
 
-### 13.2 官方 Cloud
+### 13.2 cloud
 
-官方 Cloud 仍是 Lingxi 托管服务路径：
+cloud 仍是 Lingxi 托管服务路径：
 
 - 使用短生命周期 session token；不得把用户身份主键放入请求。
-- L3 官方 Cloud 请求适用 §13.1 的自产句窄例外：为满足 exact-text 回显，发送已获独立授权且刚由 Lingxi 产生的完整 `ProducedSentence` 原文，不做 L2 请求那种掩码或替换；只发送单个有界句子，不发送全文、其他 span 或额外历史。官方 Cloud 的服务端不落日志/请求释放证据、目的 endpoint 白名单、安全输入、独立授权和最终发送门仍全部必须通过。
-- 没有服务端不落日志/请求释放的可验证证据时，官方 Cloud gate 保持关闭；不能用安装成功、mock、HTTP 探活或 BYOK 配置替代证据。
-- 官方 Cloud 失败只回退当前 L1，不自动切换 Local，不自动启动 L3。
+- L3 cloud 请求适用 §13.1 的自产句窄例外：为满足 exact-text 回显，发送已获独立授权且刚由 Lingxi 产生的完整 `ProducedSentence` 原文，不做 L2 请求那种掩码或替换；只发送单个有界句子，不发送全文、其他 span 或额外历史。cloud 的服务端不落日志/请求释放证据、目的 endpoint 白名单、安全输入、独立授权和最终发送门仍全部必须通过。
+- 没有服务端不落日志/请求释放的可验证证据时，cloud gate 保持关闭；不能用安装成功、mock、HTTP 探活或 cloud 配置替代证据。
+- cloud 失败只回退当前 L1，不自动切换 Local，不自动启动 L3。
 
-### 13.3 直接 BYOK
+### 13.3 直接 cloud
 
-BYOK 是独立的 Swift Provider adapter，不是官方 Cloud 的假 token 模式：
+cloud 是独立的 Swift Provider adapter，不是cloud 的假 token 模式：
 
-- 长期 API Key 只从本机 Keychain 由 Swift 读取，并只用于已批准的实际 HTTPS origin 的 Authorization header；Rust、FFI、日志和正文永远看不到它。
+- 长期 API Key 只从本机 旧凭据存储 由 Swift 读取，并只用于已批准的实际 HTTPS origin 的 Authorization header；Rust、FFI、日志和正文永远看不到它。
 - 请求会关联用户在第三方服务的账户。授权 UI 必须明确显示目的主机、发送字段、用途和第三方账户关联/数据保留风险；不能声称 Lingxi 能保证第三方不落日志。
-- L2 BYOK 专属 `fieldScope` 必须精确为：`byok-l2-v1:composition.keys,composition.candidates,context`。当前 macOS 旧实现中的 `cloud-l2-direct-v1:composition.keys,composition.candidates,context` 只作为旧 scope 识别；迁移不得把它当作新 scope 的授权，用户必须看到一次重新授权提示。
+- L2 cloud 专属 `fieldScope` 必须精确为：`cloud-l2-v1:composition.keys,composition.candidates,context`。当前 macOS 旧实现中的 `cloud-v1:composition.keys,composition.candidates,context` 只作为旧 scope 识别；迁移不得把它当作新 scope 的授权，用户必须看到一次重新授权提示。
 - 改变 origin、扩大 fieldScope、撤回许可、改变 endpoint 或失去隐私门时，立即关闭 admission、物理取消旧请求并要求相应重新授权。模型或 Key 更新也必须使旧在途配置失效，但同 origin/同 scope 的配置更新不自动抹掉已明确的授权。
-- 保存偏好和 Keychain 的流程必须 save-before-publish。部分写入失败保持 gate 关闭和 L1，不假称跨存储原子回滚成功。
-- BYOK 不能绕过唯一 dispatcher、唯一 Scheduler、Rust 候选校验或 L3 自产范围门。网络返回的 lifecycle id 不是本地真值。
+- 保存偏好和 旧凭据存储 的流程必须 save-before-publish。部分写入失败保持 gate 关闭和 L1，不假称跨存储原子回滚成功。
+- cloud 不能绕过唯一 dispatcher、唯一 Scheduler、Rust 候选校验或 L3 自产范围门。网络返回的 lifecycle id 不是本地真值。
 
 ### 13.4 自动 L3 的独立授权
 
-自动修改已上屏文本是独立的高影响行为，必须有独立的 `l3_auto_consent`；既有 Track C 显式改写/纠错授权、L2 授权、macOS 平台能力或 Keychain 中存在凭据都不能替代它。iOS 键盘扩展 v1 不启用该行为。用户必须在授权 UI 中看到“Lingxi 将在句界后检查并可能自动替换由 Lingxi 产生的句子”，并看到实际 provider、目的 origin、发送字段和撤回入口。
+自动修改已上屏文本是独立的高影响行为，必须有独立的 `l3_auto_consent`；既有 Track C 显式改写/纠错授权、L2 授权、macOS 平台能力或 旧凭据存储 中存在凭据都不能替代它。iOS 键盘扩展 v1 不启用该行为。用户必须在授权 UI 中看到“Lingxi 将在句界后检查并可能自动替换由 Lingxi 产生的句子”，并看到实际 provider、目的 origin、发送字段和撤回入口。
 
 默认授权策略如下：
 
 - Local Provider：仍需 `l3_auto_consent`，但授权范围只允许本机处理，不形成云发送许可。
-- 官方 Cloud L3 使用上述自产句窄例外，不做 L2 式脱敏；必须通过目的 endpoint 白名单、安全输入、用户授权、精确文本授权文案、服务端不落日志/请求释放证据和最终发送门。L2 仍按本节的脱敏规则处理。
-- BYOK：需独立的 `byok-l3-auto-v1:produced-sentence` scope，并同时显示实际 HTTPS origin、第三方账户关联和数据保留风险；不得用 L2 的 `byok-l2-v1:composition.keys,composition.candidates,context` scope 代替。
+- cloud L3 使用上述自产句窄例外，不做 L2 式脱敏；必须通过目的 endpoint 白名单、安全输入、用户授权、精确文本授权文案、服务端不落日志/请求释放证据和最终发送门。L2 仍按本节的脱敏规则处理。
+- cloud：需独立的 `cloud-l3-auto-v1:produced-sentence` scope，并同时显示实际 HTTPS origin、第三方账户关联和数据保留风险；不得用 L2 的 `cloud-l2-v1:composition.keys,composition.candidates,context` scope 代替。
 
 撤回 `l3_auto_consent`、改变 provider/origin、扩大发送字段、macOS 能力探测/回读失败或收紧隐私门时，立即取消在途 L3 请求并使旧结果失效。iOS 键盘扩展 v1 不创建 L3 请求。旧配置迁移不得自动创建该授权；没有该授权时，句界仍可完成普通上屏，但不创建 L3 发送请求。
 
@@ -969,16 +969,15 @@ ai_master_enabled: Bool                  // 既有 AI 总开关；默认保留�
 l2_enabled: Bool                         // L2 功能开关；新键缺失时安全默认 false
 l2_replacement_slots: 1 | 2               // 默认 2
 l2_association_enabled: Bool              // l2_enabled 为 true 时默认 true
-l3_auto_sentence_correction: Bool         // 默认 true，但必须过 ai_master_enabled、macOS 平台自动替换能力、consent/provider/privacy 门；iOS v1 固定 false-effective
+l3_auto_sentence_correction: Bool         // 默认 true，但必须过总开关、平台能力、consent/provider/privacy 门；iOS v1 固定 false-effective
 l3_auto_consent: ConsentState             // 默认 absent/denied，必须由用户明确授予
-l2_provider: "local" | "official_cloud" | "byok" // 缺失/未知/读取失败取 local
-l3_provider: "local" | "official_cloud" | "byok" // 缺失时跟随已确定的 l2_provider；目标平台不可用则显示不可用并保持 L1
+provider: "local" | "cloud"             // 统一 Provider 通道；缺失/未知/读取失败取 local
 ai_response_speed: "fast" | "balanced" | "deep"  // 默认 fast
 ```
 
-实现约定：Swift 属性名可以继续使用现有 `aiEnabled`、`aiResponseSpeed`、`continuationEnabled`、`l2ProviderMode`、`correctionTailSlots`，但持久化 JSON 和 Rust/FFI wire 统一使用上表 snake_case 键；迁移只读取旧 camelCase 一次，保存时写新键。映射为 `aiEnabled`→`ai_master_enabled`、`aiResponseSpeed`→`ai_response_speed`、`continuationEnabled`→`l2_association_enabled`、`l2ProviderMode`→`l2_provider`、`correctionTailSlots`→`l2_replacement_slots`。
+实现约定：Swift 属性名可以继续使用现有 `aiEnabled`、`aiResponseSpeed`、`continuationEnabled`、`correctionTailSlots`；持久化 JSON 和 Rust/FFI wire 使用批准的 snake_case 键。旧 `l2_provider`、`l3_provider` 和 `l2ProviderMode` 只作为一次性 decode 迁移输入，保存时统一写入 `provider`，不创建分层 Provider 状态。
 
-`ai_master_enabled` 是总 admission 门：为 false 时，L2 和 L3 都不调度、不发送、不接受异步结果；L1 不受影响。`l2_enabled` 只控制 L2 候选和联想，不控制 L3。`l3_auto_sentence_correction` 只控制 L3 自动行为；在 macOS 它必须同时满足总开关、独立 `l3_auto_consent`、probe/readback 平台能力、provider 和隐私门；iOS 键盘扩展 v1 固定关闭 L3。这样用户可以关闭 L2 而保留已明确授权的 macOS L3，也可以关闭所有 AI 而始终保留 L1。
+`ai_master_enabled` 是总 admission 门：为 false 时，L2 和 L3 都不调度、不发送、不接受异步结果；L1 不受影响。`l2_enabled` 只控制 L2 候选和联想，不控制 L3。`l3_auto_sentence_correction` 只控制 L3 自动行为；在 macOS 它必须同时满足总开关、独立 `l3_auto_consent`、probe/readback 平台能力、统一 provider 和隐私门；iOS 键盘扩展 v1 固定关闭 L3。这样用户可以关闭 L2 而保留已明确授权的 macOS L3，也可以关闭所有 AI 而始终保留 L1。
 
 默认选择的理由：两个 L2 尾槽与用户要求的“最后 1–2 个词汇”一致，也与 Qingjian 的默认槽位经验一致；用户仍可改为一个以保留更多本地候选。联想区默认随用户明确开启 L2 一起可用，但不会因此取得云端授权；L3 默认开启产品选项以表达本设计的自动纠错行为，但默认没有 consent，因此不会静默读取、上传或修改文本；没有既有明确 AI 总开关时采用关闭，避免静默上云。
 
@@ -986,12 +985,11 @@ ai_response_speed: "fast" | "balanced" | "deep"  // 默认 fast
 
 - 旧的全局 AI 开关迁移为 `ai_master_enabled`，保留其原值；缺少旧值时取 false。`ai_master_enabled = false` 时，L2 和 L3 均停用，但 L1 不受影响。
 - 旧的 L2 `rank`/`reorder`/`SentenceScorer` 选项不再驱动候选排序。迁移后强制 `l2_reorder = false`，不删除原字段时也不得继续读取其产品语义。
-- 新 `l2_enabled` 键缺失时安全默认 `false`：现有配置没有独立 L2 开关，适配器提供的 `correctionTailSlots` 默认值不能证明用户意愿；不引用代码库不存在的 rank/reorder 键。用户可以在设置中主动开启 L2；显式值 false 必须保持 false，不得被 `ai_master_enabled` 或旧 continuation 值覆盖。旧 continuation 只可迁移为联想历史偏好，不能恢复独立窗口或 Space 接受。旧的 Cloud consent、Track C consent 或 Keychain 存在状态不能迁移成 BYOK L2 consent；任何旧授权也不能迁移成 `l3_auto_consent`。
+- 新 `l2_enabled` 键缺失时安全默认 `false`；显式值 false 必须保持 false，不得被总开关或旧 continuation 值覆盖。旧 continuation 只可迁移为联想历史偏好，不能恢复独立窗口或 Space 接受。任何旧授权状态不能迁移成 cloud 请求授权或 `l3_auto_consent`。
 - 旧的 `continuation_enabled` 若存在，只作为 `l2_association_enabled` 的历史偏好候选；它不能恢复独立续写窗口、Space 接受或普通候选身份。
-- 旧的 `l2ProviderMode.cloud` 已知表示用户自填 endpoint、model 和 API Key，确定性迁移为 `l2_provider = "byok"`，保留 endpoint/model/key 以便设置页显示，但旧 scope/旧 consent 不迁移；新 `byok-l2-v1:composition.keys,composition.candidates,context` 授权必须由用户重新明确授予，迁移 UI 必须显示“需要重新授权”，未重新授权前保持 L1/Local，不静默发送。只有能证明是官方托管短 token 的配置才可迁移为 `official_cloud`，否则不做此映射。
-- 旧的 `l3_provider` 缺失时，若迁移已经确定了 `l2_provider` 为 `local`、`official_cloud` 或 `byok`，先让 `l3_provider` 跟随同一 provider 类型；这只选择 provider adapter，绝不迁移 `l3_auto_consent`、L2 scope 或 Track C consent。若该 provider 在目标平台不可用或无法通过独立 L3 发送门，设置页明确显示“L3 当前不可用”并保持 L1，不静默切换或发送。无法判断 provider 时取 `local`。
-- 任何配置读取失败、provider 数值未知或 provider 无法判断时，安全默认是 `l2_provider = "local"`；不得沿用现有 `L2SettingsStore.defaults.mode = .cloud` 的 fail-open 默认。`l2_replacement_slots` 缺失/非法仍取 2；`l3_provider` 缺失时跟随已确定的 `l2_provider`，若该 provider 在目标平台不可用则设置页明确显示不可用，不静默切换或发送。
-- 旧配置缺少 `l3_auto_sentence_correction` 时取 true，但没有 macOS probe/readback/宿主能力、provider 或授权时只显示关闭原因或静默保持 L1，不产生请求；iOS 键盘扩展 v1 固定保持 L3 关闭。
+- 旧的 `l2ProviderMode.cloud`、`l2_provider = "cloud"` 或 `l3_provider = "cloud"` 都确定性迁移为 `provider = "cloud"`，保留 endpoint/model/key 以便设置页显示，但旧 scope/consent 不迁移；新的云端授权必须由用户重新明确授予，迁移 UI 必须显示“需要重新授权”，未重新授权前保持 L1/Local，不静默发送。
+- 任何配置读取失败、provider 数值未知或 provider 无法判断时，安全默认是 `provider = "local"`；不得沿用旧设置的 fail-open 默认。`l2_replacement_slots` 缺失/非法仍取 2。
+- 旧配置缺少 `l3_auto_sentence_correction` 时取 true，但没有 macOS probe/readback/宿主能力、统一 provider 或授权时只显示关闭原因或静默保持 L1，不产生请求；iOS 键盘扩展 v1 固定保持 L3 关闭。
 - 迁移采用 save-before-publish。配置和授权保存成功后才递增 config/capability revision、取消旧请求并重建运行快照；保存失败保持旧运行快照和 L1。
 - 迁移不得修改学习文件、改写词库、回填历史自产账本或把外部文本认作 Lingxi 自产文本。
 
@@ -1001,19 +999,19 @@ ai_response_speed: "fast" | "balanced" | "deep"  // 默认 fast
 
 | 旧文档 | 被本草案覆盖/废止的条款 | 继续有效的条款 |
 |---|---|---|
-| 根 `CLAUDE.md` 三层定义与 §6a AI 铁律 | L2“异步重排”改为“不重排、尾槽候选”；Continuation 产品语义改为独立联想区；L3 从用户显式触发的已提交纠错改为句界后的自动纠正 | L1 永不依赖 AI、Track A、本地退化、Generation、唯一 Scheduler、Candidate/Continuation 身份隔离原则、Edit Transaction、Provider 抽象、隐私和 BYOK 门禁；§5 需增加一个窄例外：在 `l3_auto_consent`、secure/sensitive-target gate 和 platform capability 通过时，可发送一个已证明由 Lingxi 产生的完整自产句原文，不能对该 span 脱敏后再要求 exact-text 回显 |
+| 根 `CLAUDE.md` 三层定义与 §6a AI 铁律 | L2“异步重排”改为“不重排、尾槽候选”；Continuation 产品语义改为独立联想区；L3 从用户显式触发的已提交纠错改为句界后的自动纠正 | L1 永不依赖 AI、Track A、本地退化、Generation、唯一 Scheduler、Candidate/Continuation 身份隔离原则、Edit Transaction、Provider 抽象、隐私和 cloud 门禁；§5 需增加一个窄例外：在 `l3_auto_consent`、secure/sensitive-target gate 和 platform capability 通过时，可发送一个已证明由 Lingxi 产生的完整自产句原文，不能对该 span 脱敏后再要求 exact-text 回显 |
 | `core/CLAUDE.md` Rust 边界与 AI 概览 | “L2 重排”“CorrectionCandidate/Continuation 的旧 UI 语义”按本文替换；`SentenceScorer` 不得再作为 L2 同步/异步重排入口 | Rust 不联网/不调用系统 API/不持密钥/不读时钟/不起线程，Swift Provider 和宿主 timer，L1 先显示，学习与安全边界 |
 | `docs/superpowers/specs/2026-09-19-core-engine-design.md` | 任何把 L2 重排当作产品行为、或把 AI 结果当作普通 L1 排序的说明失效；L2 只能经当前 key proof 登记尾槽 | 拼音解析、词库、L1 候选、Engine Select/Commit、Learner、`SentenceScorer` 接缝的存在、Track A p99≤5ms、宿主注入时间和文件 I/O 边界 |
 | `docs/superpowers/specs/2026-10-04-ai-design.md` | 键盘 L2 的独立 Continuation 窗口和 L3 必须显式触发的旧产品语义由本文覆盖；键盘 L2 新 schema 以本文为准 | Scheduler、Generation、request/session 联合校验、Provider、脱敏、Edit Transaction、自产生文本范围、语音会话及 Rust 不联网边界 |
 | `docs/superpowers/specs/2026-10-15-cloud-l2-correction-candidates-design.md` | 完整 rank/reorder 结果不再作为 L2 产品输出；旧“候选可高置信度抢首”失效；旧 Continuation 区改为本文联想区；L2 候选改用本文替换槽位和可在词库中的词汇语义 | 当前 key 证据、本地读音核验、Engine 受控身份、正常选择/提交/学习、L1 首帧、过期零副作用、Cloud/Local 失败回 L1、脱敏和安全 gate |
-| `docs/superpowers/specs/2026-10-17-cloud-l2-direct-byok-design.md` | rank 响应与 L2 重排字段按本文 L2 schema 失效；BYOK 的 L2 候选用途改为尾槽；L3 自动化入口仍需另过本文 macOS probe/readback、自产句 gate；iOS v1 不启用 L3 | 官方 Cloud 与 BYOK 分离、长期 Keychain key、第三方账户关联风险、精确 `fieldScope = "byok-l2-v1:composition.keys,composition.candidates,context"`、save-before-publish、物理取消、最终 gate、密钥不进 Rust/FFI/日志/正文；L3 整句外发必须遵守新 root §5 窄例外和独立 scope |
+| `docs/superpowers/specs/2026-10-17-cloud-provider-design.md` | rank 响应与 L2 重排字段按本文 L2 schema 失效；cloud 的 L2 候选用途改为尾槽；L3 自动化入口仍需另过本文 macOS probe/readback、自产句 gate；iOS v1 不启用 L3 | 统一 cloud Provider、config.json 明文 API key、第三方账户关联风险、精确 `fieldScope = "cloud-l2-v1:composition.keys,composition.candidates,context"`、save-before-publish、物理取消、最终 gate、密钥不进 Rust/FFI/日志/正文；L3 整句外发必须遵守新 root §5 窄例外和独立 scope |
 | `docs/superpowers/specs/2026-10-15-cloud-l2-wire-contract.md` | `Order`/`Change`/`RankPreparedV2`/`DisplayOrder`/旧重排选择 wire 不再是 L2 产品契约；仅保留与版本编码兼容有关的历史资料，DTO 语义全部按本文替换 | 通用 wire 编码原则、版本化和 fail-closed 经验 |
 | `docs/superpowers/specs/2026-10-12-macos-track-bc-contract-design.md` | B 的 L1 重排、独立 Continuation、Space/数字/Enter/Tab 旧接受规则由本文覆盖 | Track B/C 的 generation、身份、失效、宿主事件和事务边界中与本文不冲突的部分 |
 | `docs/superpowers/specs/2026-10-13-macos-track-bc-ai-design.md` | 本文明确覆盖其“本地双通道重排 + 独立 Continuation + C 显式选区”产品行为；其 §13–§14 不再作为当前键盘行为依据 | Provider、Scheduler、Generation、隐私和平台边界中与本文一致的部分 |
 | `docs/superpowers/specs/2026-10-06-ai-engine-integration-design.md` | 其旧的 AI Engine 接线、Continuation 或重排展示语义按本文 L1/L2/L3 统一替换；不得以旧接线作为新协议事实源 | 与本文不冲突的 Engine/FFI 分层、generation、错误传播和测试经验 |
 | `docs/decisions/2026-10-15-track-b-cloud-l2.md` | “对 L1 完整候选重排”“独立 Continuation”整体由本文 L2 尾槽/Association 覆盖 | 仅保留与 scheduler/generation/失败回退不冲突的历史背景 |
 | `docs/decisions/2026-10-15-track-b-correction-candidate.md` | 原子更新候选顺序、高置信度候选进入第一位和旧纠错/重排调度由本文覆盖 | 仅保留与候选证明、失效和测试不冲突的事实 |
-| `docs/decisions/2026-10-17-cloud-l2-direct-byok.md` | L2 异步重排与独立续写由本文覆盖；BYOK L2/L3 scope 按本文重新核验 | 官方 Cloud/BYOK 分离和账户风险记录中不冲突部分 |
+| `docs/decisions/2026-10-17-cloud-provider.md` | L2 异步重排与独立续写由本文覆盖；cloud L2/L3 scope 按本文重新核验 | 统一 cloud Provider和账户风险记录中不冲突部分 |
 | `docs/superpowers/specs/2026-10-18-settings-ui-design.md` | 字段“保留”语义按本文 snake_case 配置映射、L2 槽位、Association 和 L3 consent 更新 | 已落地 settings UI 的 layout/保存设施继续复用 |
 | `docs/superpowers/specs/2026-10-12-macos-cloud-ai-preview-prototype-design.md` | 原型预览不再定义当前 L2/L3 产品行为 | 仅保留可复用的 mock/diagnostic 设施 |
 | `docs/superpowers/specs/2026-10-14-fm-continuation-diagnostics-design.md` | 独立续写诊断结果不再定义当前 Association UI/Tab 行为 | 仅保留 provider 可观测性和失败分类经验 |
@@ -1030,7 +1028,7 @@ ai_response_speed: "fast" | "balanced" | "deep"  // 默认 fast
 | `docs/superpowers/plans/2026-10-12-macos-track-bc-ai.md` | 旧 Track B/C 重排、独立 Continuation 和手动 L3 步骤不得执行 | 不冲突的任务组织和边界记录 |
 | `docs/superpowers/plans/2026-10-14-fm-continuation-diagnostics.md` | 旧独立 Continuation 诊断路径不得作为当前 UI 契约 | provider 可观测性和失败分类经验 |
 | `docs/superpowers/plans/2026-10-14-fm-continuation-quality.md` | 旧独立 Continuation/重排步骤不得执行 | 输出清洁、质量指标和失败回退经验 |
-| `docs/superpowers/plans/2026-10-17-cloud-l2-direct-byok.md` | 旧 L2 重排/续写步骤不得执行；BYOK scope 按本文重新核验 | 不冲突的 Keychain、fieldScope 和 save-before-publish 约束 |
+| `docs/superpowers/plans/2026-10-17-cloud-provider.md` | 旧 L2 重排/续写步骤不得执行；cloud scope 按本文重新核验 | 不冲突的 旧凭据存储、fieldScope 和 save-before-publish 约束 |
 | `docs/superpowers/plans/2026-09-23-core-phase-3-5.md` | 旧计划中与 AI 重排/候选补全相关的步骤不得作为当前行为依据 | 本地拼音可信度、词库、性能和测试原则中不冲突的部分 |
 | `docs/decisions/2026-10-12-macos-track-bc-t4-scope-exception.md` | 旧 Track B/C 候选/Continuation 语义由本文覆盖 | 文件拆分、ABI 稳定性和测试范围裁决中不冲突的部分 |
 
@@ -1072,10 +1070,10 @@ ai_response_speed: "fast" | "balanced" | "deep"  // 默认 fast
 ### 17.5 隐私、配置和 Provider
 
 20. 密码框、安全输入和隐私门收紧时，不产生云请求；在途请求物理取消，迟到结果零副作用，L1 仍可用。
-21. BYOK 请求中不存在 API Key、stable id、generation、session、用户身份主键或全文；Key 只在 Swift Keychain/Authorization header 生命周期内可见。
-22. UI 显示 BYOK 的实际 origin、精确 fieldScope、用途和第三方账户关联风险；保存 endpoint/model/key 不自动授权、不自动发请求。
-23. 官方 Cloud 缺少短 token或服务端不落日志证据时保持关闭；BYOK 的第三方策略不能替代官方 Cloud 证据，也不能反过来放宽 BYOK 的专属 consent。
-24. 配置部分保存失败时保持 gate 关闭和 L1，不显示“已启用”；旧授权不会被静默迁移成 BYOK 授权。
+21. cloud 请求中不存在 API Key、stable id、generation、session、用户身份主键或全文；Key 只在 Swift 旧凭据存储/Authorization header 生命周期内可见。
+22. UI 显示 cloud 的实际 origin、精确 fieldScope、用途和第三方账户关联风险；保存 endpoint/model/key 不自动授权、不自动发请求。
+23. cloud 缺少短 token或服务端不落日志证据时保持关闭；cloud 的第三方策略不能替代cloud 证据，也不能反过来放宽 cloud 的专属 consent。
+24. 配置部分保存失败时保持 gate 关闭和 L1，不显示“已启用”；旧授权不会被静默迁移成 cloud 授权。
 25. `ai_master_enabled = false` 时，L2 和 L3 均不发送、不接受异步结果，但 L1 仍然立即显示、可选择、可上屏和可学习；重新开启总开关不会恢复已经过期的结果。
 
 ### 17.6 测试层次
@@ -1087,7 +1085,7 @@ ai_response_speed: "fast" | "balanced" | "deep"  // 默认 fast
 | Engine 集成 | L2 token 登记、选择、Commit、Learner、Association commit | L2 学习正确音节；联想不污染普通学习；过期 token 不提交 |
 | Scheduler 集成 | 宿主 now_ms、WakeAt、debounce、deadline、stale result | 不读时钟、不起线程；过期结果零副作用 |
 | 宿主/FFI | UTF-16/UTF-8 映射、macOS probe/readback 能力、iOS L3 v1 disabled、cursor/document anchor、原子替换 | 任何验证失败文档不变；跨宿主 proof 不可用 |
-| Provider/隐私 | Official Cloud/BYOK 分支、origin、fieldScope、Keychain、脱敏和取消 | 密钥不进 Rust/FFI/日志/正文；安全态无网络发送 |
+| Provider/隐私 | cloud/cloud 分支、origin、fieldScope、旧凭据存储、脱敏和取消 | 密钥不进 Rust/FFI/日志/正文；安全态无网络发送 |
 | 属性测试 | 随机按键、删除、导航、provider 乱序、generation 和权限切换 | 不 panic、无重复提交、无 stale 副作用、账本有界 |
 | UI/E2E | L1 首帧、尾槽、分页、联想上方、Tab 优先级、句界自动纠正 | 按本文 17.1–17.5 的场景逐项通过 |
 
@@ -1098,7 +1096,7 @@ ai_response_speed: "fast" | "balanced" | "deep"  // 默认 fast
 3. 在不改变 Track A 的前提下实现 L2 尾槽验证、分页快照、选择和学习；先使用离线 Mock Provider。
 4. 实现独立联想区和 Tab 路由，完成与普通候选分页的宿主契约。
 5. 实现宿主自产账本、macOS probe/readback capability gate、iOS L3 v1 disabled gate、UTF-16/UTF-8 映射和原子 L3 transaction，再接本地 Provider。
-6. 最后接官方 Cloud/BYOK adapter 和授权 UI；真实网络/模型测量必须经过独立隐私与发布门禁。
+6. 最后接cloud/cloud adapter 和授权 UI；真实网络/模型测量必须经过独立隐私与发布门禁。
 7. 按第 17 节验证，未通过任何一项时保持 L1 可用并停止扩展范围。
 
 本文已批准。不得按“旧 L2 重排”继续扩展实现，也不得把 `2026-10-17-rust-cloud-l2-design.md` 的 Rust 网络架构作为捷径。
@@ -1109,4 +1107,4 @@ ai_response_speed: "fast" | "balanced" | "deep"  // 默认 fast
 
 因此 L3 只在目标应用显式提供并通过验证的 `Cooperating Host Capability` 上启用。合作宿主必须提供可信 document identity/revision 与 cursor/document anchors、UTF-16 精确回读、expected text/digest/anchors 匹配时的一次整句替换、失败零 mutation 结果，以及原生 undo group 和 undo callback。Swift/provider 只能传递这些宿主事实；Rust `ProducedSpanLedger`、`ProducedSpanProof`、`validate_l3_result` 和 `mark_replaced` 仍是唯一 proof authority。
 
-普通 IMK 客户端继续提供 L1 与已授权 BYOK L2；能力 probe、回读、替换确认或 undo callback 任一缺失时，L3 admission 关闭且原文保持不变。iOS 键盘扩展 v1 不创建 L3 request。机构自有应用可实现 Host Capability SDK/协议，由宿主适配器把真实事实传入；该协议不引入 AX、不引入第二 scheduler/provider/ledger。验收必须包含至少一个真实 AppKit text system adapter 集成测试，以及无能力普通 IMK 的 fail-closed 测试。
+普通 IMK 客户端继续提供 L1 与已授权 cloud L2；能力 probe、回读、替换确认或 undo callback 任一缺失时，L3 admission 关闭且原文保持不变。iOS 键盘扩展 v1 不创建 L3 request。机构自有应用可实现 Host Capability SDK/协议，由宿主适配器把真实事实传入；该协议不引入 AX、不引入第二 scheduler/provider/ledger。验收必须包含至少一个真实 AppKit text system adapter 集成测试，以及无能力普通 IMK 的 fail-closed 测试。

@@ -169,7 +169,7 @@ pub unsafe extern "C" fn lx_host_select_candidate_v2(
 | ffi 与 codec | 新 `core/crates/ffi/src/ai_wire/correction.rs`；现有 `ai_wire/{mod,event,result,effect,records,write_records}.rs`、`ai_abi.rs`、`ai_host.rs`、host选择层、`lib.rs`、`cbindgen-ai.toml`（必要时在 `cbindgen.toml` 增加对新导出的exclude，Track A生成输出仍必须逐字节不变） |
 | Swift 契约 | 新 `apple/macos/Sources/AIHostBridge/CloudL2Contract.swift`；现有 `AIHostBridge.swift`、`RustAIHostBridge.swift`、Swift wire codec、RustHostBridgeFFI 选择桥 |
 | 设置 | 新 `apple/macos/Sources/HostSupport/L2SettingsStore.swift`；现有 `InputController/PreferencesWindowController.swift`、`TrackBCoordinator.swift`、`InputController.swift` |
-| Cloud B | 新 `apple/macos/Sources/CloudAI/CloudL2{Privacy,Transport,ResponseDecoder}.swift`；新 `AIProvider/CloudL2Provider.swift`、`L2ProviderRouter.swift`；现有 `AIProviderDispatcher.swift`、`AIProviderPrompt.swift` |
+| Cloud B | 新 `apple/macos/Sources/CloudAI/CloudL2{Privacy,Transport,ResponseDecoder}.swift`；新 `AIProvider/CloudLanguageModelProvider.swift`、`L2ProviderRouter.swift`；现有 `AIProviderDispatcher.swift`、`AIProviderPrompt.swift` |
 | 显示 | 新 `apple/macos/Sources/CandidatePanelController/CorrectionAccent.swift`；现有 `CandidateLayout.swift`、`CandidatePanelController.swift`、`HostSupport/CandidateSelectionPayload.swift` 与导航协调器 |
 
 现有大文件只添加入口或分派，新增验证/解析代码进新文件，遵守每文件上限800行、函数50行内。测试文件在各任务明确列出；Swift 新文件归现有 SPM target，不新建 UI 框架。
@@ -264,7 +264,7 @@ Swift测试统一使用现有XCTest；下列反引号内为行为名，实现方
 
 **Interfaces:** `CloudL2CredentialProvider: Sendable` 提供 `sessionToken() async throws -> CloudL2SessionToken`（只在Swift；token最大有效期300秒、不含用户主键）；`CloudL2Transport.send(_ body: CloudL2HTTPBody, stamp: AIRequestStamp) async throws -> Data`。`@MainActor CloudL2SendGate.resume(_ task: URLSessionDataTask, stamp: AIRequestStamp, consentRevision: UInt64) -> Bool` 在同一同步段执行最终校验和resume。
 
-正式凭据来源与服务端无日志证据由外部交付：本任务只实现注入协议、测试token与**默认拒绝**的production实现。Keychain长期API key不当作session token，不直接用于B发送。真实token exchange/服务器改造不在本计划偷做；缺证据时production即使配置好BYOK也不resume。approval必须绑定origin/策略与证据记录，不能仅暴露一个可任意勾选的“隐私已通过”开关。
+正式凭据来源与服务端无日志证据由外部交付：本任务只实现注入协议、测试token与**默认拒绝**的production实现。Keychain长期API key不当作session token，不直接用于B发送。真实token exchange/服务器改造不在本计划偷做；缺证据时production即使配置好cloud也不resume。approval必须绑定origin/策略与证据记录，不能仅暴露一个可任意勾选的“隐私已通过”开关。
 
 - [ ] **Step 1: 写失败测试。** URLProtocol 全量拦截：secure/无授权/过期token/缺服务端证据/非法origin/redirect/脱敏变化破坏绑定 → resume计数0；`gateAndResumeHaveNoSuspension` 在最后门检查时改变session，断言不发。`secureAfterResumeDropsLateReply` 验证请求cancel但物理回调仍到时不发布/不学习。检测请求body/日志无token、identity、原始上下文；Authorization只为短期token。
 - [ ] **Step 2: RED。** `swift test --package-path apple/macos --filter CloudL2SafetyTests`、`--filter CloudL2TransportTests`；预期新传输/门缺失。
@@ -274,12 +274,12 @@ Swift测试统一使用现有XCTest；下列反引号内为行为名，实现方
 
 ### Task 8: Cloud/Local Provider 路由与协调器贯通
 
-**Files:** Create `apple/macos/Sources/AIProvider/{CloudL2Provider,L2ProviderRouter}.swift`、`apple/macos/Tests/AIProviderTests/CloudL2ProviderTests.swift`；Modify `AIProviderDispatcher.swift`、`AIProviderPrompt.swift`、`apple/macos/Sources/InputController/TrackBCoordinator.swift` 与生产bootstrap注入点；Create `apple/macos/Tests/TrackBTests/CloudL2RoutingTests.swift`。
+**Files:** Create `apple/macos/Sources/AIProvider/{CloudLanguageModelProvider,L2ProviderRouter}.swift`、`apple/macos/Tests/AIProviderTests/CloudLanguageModelProviderTests.swift`；Modify `AIProviderDispatcher.swift`、`AIProviderPrompt.swift`、`apple/macos/Sources/InputController/TrackBCoordinator.swift` 与生产bootstrap注入点；Create `apple/macos/Tests/TrackBTests/CloudL2RoutingTests.swift`。
 
-**Interfaces:** CloudL2Provider 与 L2ProviderRouter 实现 Task5 协议；router 依据请求冻结的mode派发，cancel按request stamp找到原Provider，不能读取“当前模式”去取消另一个Provider。本地adapter保留原 FM rank/continueText/LocalModelSlot，correction capability=false。
+**Interfaces:** CloudLanguageModelProvider 与 L2ProviderRouter 实现 Task5 协议；router 依据请求冻结的mode派发，cancel按request stamp找到原Provider，不能读取“当前模式”去取消另一个Provider。本地adapter保留原 FM rank/continueText/LocalModelSlot，correction capability=false。
 
 - [ ] **Step 1: 写失败测试。** `cloudModeNeverCallsLocalFallback`、`localModeNeverCreatesNetworkTask`、`modeSwitchCancelsOriginalProvider`、`rankAndContinuationShareCohortQuota`。在Provider暂停时断言已返回L1，首词所有B调用计数0；有自产前文后100ms触发rank一次，750ms过期后旧结果不可发布，1600ms cohort不能延长。
-- [ ] **Step 2: RED。** `swift test --package-path apple/macos --filter CloudL2ProviderTests`、`--filter CloudL2RoutingTests`。
+- [ ] **Step 2: RED。** `swift test --package-path apple/macos --filter CloudLanguageModelProviderTests`、`--filter CloudL2RoutingTests`。
 - [ ] **Step 3: 实现。** Cloud rank一次返回排序+纠错，Continuation独立operation。Prompt只陈述受键入约束的任务和严格JSON，不把模型置信度当本地校验证据。Dispatcher改依赖L2LanguageModelProvider，保留handle revoke与物理完成纪律；不在Swift创建debounce/retry/另一套stale决策。连接ConfigChangedV2、真实context/candidate revisions、动态provider capability；C bootstrap继续原权限。
 - [ ] **Step 4: GREEN。** 新测试及既有 `--filter AIProviderTests`、`--filter TrackBTests`、`--filter TrackCTests`。取消的Local仍等物理返回释放slot；Cloud终止不会释放或占用LocalModelSlot。
 - [ ] **Step 5: 提交。** `feat: connect cloud and local l2 provider routing`。
@@ -357,7 +357,7 @@ swift test --package-path apple/macos --filter CloudAISafetyTests
 | 质量profile通过 | 对绑定版本/分桶可激活抢首 | 所有输入都正确、未来模型版本自动通过 |
 | 短token与服务端证据齐备且授权后 | 可进入单独获准的真实Cloud测量 | 自动获准安装、合并或发布 |
 
-服务端证据或真实模型授权缺失时，继续完成可验证的离线任务；到相应外部验收门停下，附证据缺项和下一输入，不擅自以BYOK、mock或改成Local绕过。
+服务端证据或真实模型授权缺失时，继续完成可验证的离线任务；到相应外部验收门停下，附证据缺项和下一输入，不擅自以cloud、mock或改成Local绕过。
 
 ## 6. 计划自审与交付边界
 

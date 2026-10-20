@@ -82,7 +82,7 @@ fn all_unicode_control_characters_including_newline_tab_are_rejected() {
             expected_utf8_digest: digest(text.as_bytes()),
             sentence_length_scalars: 3,
             expected_text: text.clone(),
-            provider_scope: L3ProviderScope::ByokAuto,
+            provider_scope: L3ProviderScope::CloudAuto,
         };
         assert!(request.validate().is_err(), "accepted U+{:04X}", c as u32);
         let mut r = response();
@@ -92,7 +92,7 @@ fn all_unicode_control_characters_including_newline_tab_are_rejected() {
 }
 #[test]
 fn provider_scope_kind_and_mode_have_closed_explicit_wire_values() {
-    for scope in [L3ProviderScope::CloudAuto, L3ProviderScope::ByokAuto] {
+    for scope in [L3ProviderScope::CloudAuto, L3ProviderScope::CloudAuto] {
         assert_eq!(
             L3ProviderScope::from_wire(scope.wire_value()).unwrap(),
             scope
@@ -107,7 +107,7 @@ fn provider_scope_kind_and_mode_have_closed_explicit_wire_values() {
         assert!(L3ProviderScope::from_wire(value).is_err());
     }
     assert!(
-        L3ProviderScope::from_wire("byok-l2-v1:composition.keys,composition.candidates,context")
+        L3ProviderScope::from_wire("cloud-l2-v1:composition.keys,composition.candidates,context")
             .is_err()
     );
     assert!(ai::l2_contract::AssociationMode::from_wire("enabled ").is_err());

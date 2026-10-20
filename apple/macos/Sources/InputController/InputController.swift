@@ -134,7 +134,7 @@ public final class InputController: IMKInputController {
     ///
     /// 读 `config.json`（失败用默认，不阻断宿主启动）；只有已实现方案才映射到 FFI 编码，
     /// 未知历史值回落到全拼——写路径（`applySettings`）仍对未知方案抛错，不回退。
-    /// 本函数只读配置，不读 Keychain。
+    /// 本函数只读配置，不读 凭据存储。
     static func initialHostConfig(store: LingxiConfigurationStore) -> HostConfig {
         let stored = (try? store.load()) ?? .default
         return HostConfig.installedBundle(
@@ -336,29 +336,29 @@ public final class InputController: IMKInputController {
     var l2SettingsStoreInternal: L2SettingsStore
     /// 最近一次成功下推的 V2 配置（仅在主线程读写）；首次激活时由 store 装填。
     var currentL2Config: L2ConfigV2?
-    /// Frozen policy identity; V2 wire mode cannot distinguish BYOK from official cloud.
-    var currentL2ProviderPolicy: L2ProviderPolicy = .local
+    /// Frozen policy identity; V2 wire mode carries the shared cloud policy.
+    var currentProviderPolicy: ProviderPolicy = .local
     /// V2 config/capability revision 计数器；每次成功 `applyL2Settings` 递增。
     var l2ConfigRevision: UInt64 = 0
     var l2CapabilityRevision: UInt64 = 0
     /// 当前已加载的 consent（仅在主线程读写）；用于「缺 consent 不请求 Cloud」与 UI 展示。
     var currentL2Consent: L2Consent?
     var lastSecureForTrackB = false
-    /// 云端 L2 Direct（Task 3）：进程内唯一 gate（cloud slot 的准入点）；只在主线程访问。
-    var directGate: CloudL2Gatekeeper?
+    /// 云端 L2（Task 3）：进程内唯一 gate（cloud slot 的准入点）；只在主线程访问。
+    var cloudGate: CloudGatekeeper?
     /// Cloud Endpoint/Model/Key 持久化接缝；测试经 `replaceCloudSettingsPersistence(_:)` 注入。
     var cloudSettingsPersistence: any CloudSettingsPersisting = SystemCloudSettingsPersistence()
     /// 最近一次成功保存的 Cloud 设置；`nil` 时按持久化读取。
     var currentCloudSettings: CloudAISettings?
     /// Cloud 设置保存失败后置真：镜像不完整 → gate 保持关闭，直到下一次成功保存。
-    var directSettingsFault = false
+    var cloudSettingsFault = false
     /// 组成中收到的落盘提示（宿主队列上访问）；组成结束或停用时落盘。
     private var persistPending = false
     /// AI 默认关闭：真实端侧模型运行需用户单独授权后以 `defaults write` 开启。
     private static let trackBLocalKey = "LingxiAITrackBLocalEnabled"
     private static let trackBContinuationKey = "LingxiAITrackBContinuationEnabled"
     /// C 云端策略：`mock`（MockOnly，本地确定性改写、不触网）、`cloud`（用户授权的 DeepSeek 正式云端，
-    /// key 只从 Keychain 读取）；缺省 Disabled。
+    /// key 只从配置存储读取）；缺省 Disabled。
     private static let trackCPolicyKey = "LingxiAITrackCPolicy"
 
     /// 当前 C 策略（每次读取，配置变化即时生效于下一次闸门）。
@@ -458,18 +458,18 @@ public final class InputController: IMKInputController {
         nonisolated(unsafe) let controller = self
         MainActor.assumeIsolated {
             let ai = RustAIHostBridge(host: bridge, handleEpoch: epoch)
-            // Task 3（Direct）：本地 adapter 复用既有 FM slot；唯一 cloud slot 注入 DirectProvider。
-            // gate 初始关闭：无完整可信镜像（AI 开关 / Direct 许可 / 配置 / key）时构造不发任何请求。
-            let localAdapter = LocalL2ProviderAdapter(
+            // Task 3（cloud）：本地 adapter 复用既有 FM slot；唯一 cloud slot 注入 CloudProvider。
+            // gate 初始关闭：无完整可信镜像（AI 开关 / Cloud 许可 / 配置 / key）时构造不发任何请求。
+            let localAdapter = LocalProviderAdapter(
                 inner: AppleFoundationModelsProvider(backend: SystemFoundationModelBackend())
             )
             let settingsStore = CloudAISettingsStore()
-            let stack = Self.makeTrackBStack(
+            let stack = Self.makePredictionStack(
                 ai: ai, handleEpoch: epoch, local: localAdapter, settingsStore: settingsStore,
                 sessionConfiguration: .ephemeral, timers: TrackBDispatchTimers(),
                 clock: { DispatchTime.now().uptimeNanoseconds / 1_000_000 })
             let coordinator = stack.coordinator
-            controller.directGate = stack.gate
+            controller.cloudGate = stack.gate
             let publisher = TrackBInputPublisher(controller: controller)
             coordinator.publisher = publisher
             controller.trackB = coordinator
@@ -913,44 +913,44 @@ public final class InputController: IMKInputController {
         let bundleIdentifier = client.bundleIdentifier()
         let panel = self.panel
         MainActor.assumeIsolated { panel.setClientBundleIdentifier(bundleIdentifier) }
-        activateTrackB(client: client)
+        activatePrediction(client: client)
     }
 
     /// AI 激活：身份取自当前会话；配置默认关闭。
-    private func activateTrackB(client: any IMKTextInput) {
+    private func activatePrediction(client: any IMKTextInput) {
         guard trackB != nil else { return }
         let (sessionId, activation) = hostContext.sync { (session?.sessionId ?? 0, currentActivation) }
         let clientToken = UInt64(UInt(bitPattern: ObjectIdentifier(client as AnyObject).hashValue)) | 1
         let secure = SecureInputState.isSecure()
         nonisolated(unsafe) let controller = self
         MainActor.assumeIsolated {
-            controller.activateTrackB(session: max(sessionId, 1), activation: max(activation, 1),
+            controller.activatePrediction(session: max(sessionId, 1), activation: max(activation, 1),
                            clientToken: clientToken, secure: secure)
         }
     }
 
-    /// 激活 Track B 的可测入口：读 L2 设置/许可 → activate → 下推 V2 配置 → 刷新 Direct 镜像。
-    /// `updateL2Config` 的 `now_ms` 取协调器同一时钟（Direct 截止时间以此为发起时刻）。
+    /// 激活 Track B 的可测入口：读 L2 设置/许可 → activate → 下推 V2 配置 → 刷新 cloud 镜像。
+    /// `updateL2Config` 的 `now_ms` 取协调器同一时钟（cloud 截止时间以此为发起时刻）。
     @MainActor
-    func activateTrackB(session: UInt64, activation: UInt64, clientToken: UInt64, secure: Bool) {
-        NSLog("[Lingxi DEBUG] activateTrackB called - session:%llu activation:%llu client:%llu secure:%d", session, activation, clientToken, secure)
+    func activatePrediction(session: UInt64, activation: UInt64, clientToken: UInt64, secure: Bool) {
+        NSLog("[Lingxi DEBUG] activatePrediction called - session:%llu activation:%llu client:%llu secure:%d", session, activation, clientToken, secure)
         guard let coordinator = trackB else { 
             NSLog("[Lingxi DEBUG] trackB is nil, returning")
             return 
         }
         let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "InputController")
-        os_log(.info, log: logger, "[IC] activateTrackB called")
-        // 延迟 closeDirectL2() 直到配置完成，避免中间状态产生错误的 facts
+        os_log(.info, log: logger, "[IC] activatePrediction called")
+        // 延迟 closeCloud() 直到配置完成，避免中间状态产生错误的 facts
         currentClientToken = clientToken
         // Task 6：设置从 ``L2SettingsStore`` 取（默认 / 迁移 / 损坏回退均由 store 负责）。
         let loaded = l2SettingsStoreInternal.load()
         let consent = l2SettingsStoreInternal.loadConsent()
-        NSLog("[Lingxi DEBUG] loaded settings: aiMaster=%d l2=%d l2Prov=%@ slots=%d", loaded.aiMasterEnabled, loaded.l2Enabled, String(describing: loaded.l2Provider), loaded.l2ReplacementSlots)
+        NSLog("[Lingxi DEBUG] loaded settings: aiMaster=%d l2=%d l2Prov=%@ slots=%d", loaded.aiMasterEnabled, loaded.l2Enabled, String(describing: loaded.provider), loaded.l2ReplacementSlots)
         NSLog("[Lingxi DEBUG] consent: granted=%d origin=%@ fieldScope=%@", consent?.granted ?? false, consent?.origin ?? "nil", consent?.fieldScope ?? "nil")
         os_log(.info, log: logger, "[IC] loaded settings: aiMaster=%{public}@ l2=%{public}@ l2Prov=%{public}@ l2Assoc=%{public}@ slots=%{public}d",
                String(describing: loaded.aiMasterEnabled),
                String(describing: loaded.l2Enabled),
-               String(describing: loaded.l2Provider),
+               String(describing: loaded.provider),
                String(describing: loaded.l2AssociationEnabled),
                loaded.l2ReplacementSlots)
         os_log(.info, log: logger, "[IC] consent: granted=%{public}@",
@@ -964,7 +964,7 @@ public final class InputController: IMKInputController {
             cloudPolicy: v2.cloudPolicy.asAICloudPolicy
         )
         currentL2Config = v2
-        currentL2ProviderPolicy = loaded.l2Provider
+        currentProviderPolicy = loaded.provider
         currentL2Consent = consent
         l2ConfigRevision = 1
         l2CapabilityRevision = 1
@@ -973,8 +973,8 @@ public final class InputController: IMKInputController {
                              config: config, secure: secure)
         // 随后下推 V2 L2ConfigV2（AI 总闸 / 模式 / 尾槽 / 上行授权状态）。
         coordinator.updateL2Config(v2, now_ms: coordinator.clock())
-        // 必须在 activate 和 updateL2Config 之后再刷新 Direct 镜像，确保 currentL2Config 已设置
-        refreshDirectL2Policy()
+        // 必须在 activate 和 updateL2Config 之后再刷新 cloud 镜像，确保 currentL2Config 已设置
+        refreshCloudPolicy()
     }
 
     /// 固定顺序（§5）：发 Reset → 忽略返回帧 → 清 marked text → 隐藏面板 → 持久化。
@@ -1135,7 +1135,7 @@ public final class InputController: IMKInputController {
                     characters,
                     mode: englishPunctuationMode
                 )
-                commitDirectText(output, client: senderClient)
+                commitGeneratedText(output, client: senderClient)
                 return true
             }
             // 非字符键（如箭头、Esc 等）交还应用
@@ -1199,7 +1199,7 @@ public final class InputController: IMKInputController {
                 characters,
                 mode: chinesePunctuationMode
             )
-            commitDirectText(output, client: senderClient)
+            commitGeneratedText(output, client: senderClient)
             if output != characters {
                 os_log(.debug, log: .default, "[Punctuation] Chinese mode: %{public}@ -> %{public}@",
                        characters, output)
@@ -1701,7 +1701,7 @@ public final class InputController: IMKInputController {
         MainActor.assumeIsolated {
             if secureChanged {
                 trackB.secureChanged(secure)
-                controller.refreshDirectL2Policy()
+                controller.refreshCloudPolicy()
             }
             switch semantic {
             case .char:
@@ -1963,7 +1963,7 @@ public final class InputController: IMKInputController {
         nonisolated(unsafe) let controller = self
         MainActor.assumeIsolated { controller.l3CommitObserver?.invalidate(reason: reason) }
     }
-    private func commitDirectText(_ text: String, client: (any IMKTextInput)?) {
+    private func commitGeneratedText(_ text: String, client: (any IMKTextInput)?) {
         guard let client else { invalidateL3ProducedSpans(reason: 1); return }
         let secure = SecureInputState.isSecure()
         let expectedStart = L3CommitObserver.insertionStart(IMKProducedSpanReadback(client: client))
@@ -2166,9 +2166,9 @@ public final class InputController: IMKInputController {
     /// - 任一落盘失败（config / L2 consent / L3 consent）抛错，revision 不递增，
     ///   gate 保持关闭，旧运行快照保留（plan 2026-10-18 Task 5 save-before-publish）。
     public func applyL2Settings(_ settings: L2Settings, consent: L2Consent?) throws {
-        // 云端 L2 Direct：先同步失效旧登记并关闭 gate；失败时保持关闭（fail-closed），成功后按新快照重开。
+        // 云端 L2：先同步失效旧登记并关闭 gate；失败时保持关闭（fail-closed），成功后按新快照重开。
         nonisolated(unsafe) let controller = self
-        MainActor.assumeIsolated { controller.closeDirectL2() }
+        MainActor.assumeIsolated { controller.closeCloud() }
         try settings.validate()
         try l2SettingsStoreInternal.save(settings)
         if let consent {
@@ -2188,29 +2188,25 @@ public final class InputController: IMKInputController {
             capabilityRevision: l2CapabilityRevision
         )
         currentL2Config = config
-        currentL2ProviderPolicy = settings.l2Provider
+        currentProviderPolicy = settings.provider
         currentL2Consent = consent ?? l2SettingsStoreInternal.loadConsent()
         let coordinator = trackB
         let snapshot = config
         MainActor.assumeIsolated {
             if let coordinator { coordinator.updateL2Config(snapshot, now_ms: coordinator.clock()) }
-            controller.refreshDirectL2Policy()
+            controller.refreshCloudPolicy()
         }
     }
 
     /// L2 状态：仅 `currentL2Config` 不为 `nil` 时（首次激活后）返回。
     public var currentL2Configuration: L2ConfigV2? { currentL2Config }
 
-    /// 由 L2Settings + L2Consent 推导 `cloudPolicy`：
-    /// aiMasterEnabled=false → disabled；l2Provider=.local → disabled；
-    /// l2Provider=byok/officialCloud + 有有效 consent → cloud；+ 缺 consent → mockOnly。
-    /// Task 5：l2Provider=.local 永远 disabled；byokReauthRequired 时即便有旧 consent 也回 mockOnly。
+    /// cloud + 有效授权 → cloud；缺授权 → mockOnly。
     public static func cloudPolicy(for settings: L2Settings, consent: L2Consent?) -> L2CloudPolicy {
         if !settings.aiMasterEnabled || !settings.l2Enabled { return .disabled }
-        if settings.byokReauthRequired { return .mockOnly }
-        switch settings.l2Provider {
+        switch settings.provider {
         case .local: return .disabled
-        case .byok, .officialCloud:
+        case .cloud:
             if CloudL2ConsentPolicy.authorizes(consent) { return .cloud }
             return .mockOnly
         }
@@ -2229,13 +2225,13 @@ public final class InputController: IMKInputController {
             configRevision: configRevision,
             capabilityRevision: capabilityRevision,
             aiEnabled: settings.aiMasterEnabled && settings.l2Enabled,
-            mode: settings.l2Provider.wireMode,
+            mode: settings.provider.wireMode,
             continuationEnabled: settings.l2AssociationEnabled,
             tailSlots: UInt32(settings.l2ReplacementSlots),
             cloudPolicy: cloudPolicy(for: settings, consent: consent),
             consentRevision: consent?.policyRevision ?? 0,
             cloudReady: settings.aiMasterEnabled && settings.l2Enabled
-                && CloudL2ConsentPolicy.authorizes(consent) && !settings.byokReauthRequired,
+                && CloudL2ConsentPolicy.authorizes(consent),
             localModelIdentity: nil
         )
     }

@@ -24,11 +24,11 @@ use ffi::ai_abi::{LxAiEvent, lx_host_ai_process};
 
 use ai_host_support::{
     HostHandle, KEY_INPUT_KIND, OwnedEffect, RANK_PREPARED_KIND, RANK_REQUEST_KIND, RESULT_RANK,
-    STATUS_FAILURE, STATUS_SUCCESS, activate_payload, ai_process, base_identity,
-    config_with_learn, create_host, deliver, empty_bytes, fire, frame_commit, frame_texts,
-    input_identity, join, key_input_wake, only, order_install_payload, order_published_payload,
-    rank_requests, rank_snapshot, rank_success, schema, select_event, set_view, space_event,
-    track_a, type_keys, u32le, u64le,
+    STATUS_FAILURE, STATUS_SUCCESS, activate_payload, ai_process, base_identity, config_with_learn,
+    create_host, deliver, empty_bytes, fire, frame_commit, frame_texts, input_identity, join,
+    key_input_wake, only, order_install_payload, order_published_payload, rank_requests,
+    rank_snapshot, rank_success, schema, select_event, set_view, space_event, track_a, type_keys,
+    u32le, u64le,
 };
 
 // ===== 共享 setup =====
@@ -187,13 +187,7 @@ fn cloud_l2_key_input_registers_wake_without_dispatching_request() {
     // 激活用 generation=1，KeyInput 须 generation=2 才不被丢。
     let id = input_identity(2, frame_generation);
     let payload = ai_host_support::key_input_payload(2);
-    let (status, effects) = ai_host_support::ai_process(
-        h.host.0,
-        id,
-        KEY_INPUT_KIND,
-        10,
-        &payload,
-    );
+    let (status, effects) = ai_host_support::ai_process(h.host.0, id, KEY_INPUT_KIND, 10, &payload);
     assert_eq!(status, LxStatus::Ok);
     assert_eq!(
         rank_request_count(&effects),
@@ -202,7 +196,9 @@ fn cloud_l2_key_input_registers_wake_without_dispatching_request() {
     );
     let wakes: Vec<&OwnedEffect> = effects
         .iter()
-        .filter(|e| e.kind == ai_host_support::RANK_WAKE_KIND && e.arg0 == ai_host_support::DEBOUNCE_TIMER)
+        .filter(|e| {
+            e.kind == ai_host_support::RANK_WAKE_KIND && e.arg0 == ai_host_support::DEBOUNCE_TIMER
+        })
         .collect();
     assert_eq!(wakes.len(), 1, "Debounce wake 恰 1 个");
 }
@@ -216,20 +212,18 @@ fn cloud_l2_key_input_only_registers_wake_no_request_until_timer() {
     let (h, frame_generation) = typed_cloud(b"n");
     let id = input_identity(2, frame_generation);
     let payload = ai_host_support::key_input_payload(2);
-    let (status, effects) = ai_host_support::ai_process(
-        h.host.0,
-        id,
-        KEY_INPUT_KIND,
-        10,
-        &payload,
-    );
+    let (status, effects) = ai_host_support::ai_process(h.host.0, id, KEY_INPUT_KIND, 10, &payload);
     assert_eq!(status, LxStatus::Ok);
     assert_eq!(
         rank_request_count(&effects),
         0,
         "KeyInput 不应直接发 RankRequest: {effects:?}"
     );
-    assert_eq!(effects.len(), 1, "KeyInput 恰产生 1 个 Debounce wake effect");
+    assert_eq!(
+        effects.len(),
+        1,
+        "KeyInput 恰产生 1 个 Debounce wake effect"
+    );
     assert_eq!(effects[0].kind, ai_host_support::RANK_WAKE_KIND);
     assert_eq!(effects[0].arg0, ai_host_support::DEBOUNCE_TIMER);
 }
@@ -294,8 +288,8 @@ fn cloud_l2_valid_rank_full_lifecycle_commits_and_learns_once() {
     );
     assert_eq!(status, LxStatus::Ok);
     // 取一帖校验显示顺序被重排。
-    let frame = ai_host_support::set_view(h.host.0, receipt.frame_generation, 0, 0)
-        .expect("同 tuple 取帧");
+    let frame =
+        ai_host_support::set_view(h.host.0, receipt.frame_generation, 0, 0).expect("同 tuple 取帧");
     let texts = unsafe { ai_host_support::frame_texts(frame) };
     assert_eq!(texts[0], snapshot.candidates[0].text, "首选被安装为首");
     // Track A 选 0（首选，0 基 display 下标）：commit + learn 各 1。
@@ -350,7 +344,10 @@ fn cloud_l2_suspend_provider_keeps_track_a_complete() {
     assert!(!commit3.is_empty(), "鼠标点击应产生 commit");
     // 最终校验学习层至少有一次新增（允许学习层对多次 commit 去重）。
     let after = learn_entries_after_persist(&h);
-    assert!(after > before, "Secure 模式下 Track A commit 后学习应有增量");
+    assert!(
+        after > before,
+        "Secure 模式下 Track A commit 后学习应有增量"
+    );
     let _ = frame_generation;
 }
 
@@ -389,9 +386,18 @@ fn cloud_l2_secure_change_revokes_in_flight_rank() {
     assert_eq!(status, LxStatus::Ok);
     // deliver 合法 rank（被 secure 撤销后应被拒 → 零 RANK_PREPARED）。
     let (_status, effects) = ai_host_support::deliver(
-        h.host.0, &request, RESULT_RANK, STATUS_SUCCESS, 0, &payload, 200,
+        h.host.0,
+        &request,
+        RESULT_RANK,
+        STATUS_SUCCESS,
+        0,
+        &payload,
+        200,
     );
-    let preps: Vec<_> = effects.iter().filter(|e| e.kind == RANK_PREPARED_KIND).collect();
+    let preps: Vec<_> = effects
+        .iter()
+        .filter(|e| e.kind == RANK_PREPARED_KIND)
+        .collect();
     assert!(preps.is_empty(), "secure 拒绝交付：零 RANK_PREPARED");
 }
 
@@ -428,9 +434,18 @@ fn cloud_l2_mode_change_to_local_revokes_in_flight_rank() {
     assert_eq!(status, LxStatus::Ok);
     // deliver 合法 rank（被 mode 撤销后应被拒）。
     let (_status, effects) = ai_host_support::deliver(
-        h.host.0, &request, RESULT_RANK, STATUS_SUCCESS, 0, &payload, 200,
+        h.host.0,
+        &request,
+        RESULT_RANK,
+        STATUS_SUCCESS,
+        0,
+        &payload,
+        200,
     );
-    let preps: Vec<_> = effects.iter().filter(|e| e.kind == RANK_PREPARED_KIND).collect();
+    let preps: Vec<_> = effects
+        .iter()
+        .filter(|e| e.kind == RANK_PREPARED_KIND)
+        .collect();
     assert!(preps.is_empty(), "mode 改变拒绝交付：零 RANK_PREPARED");
 }
 
@@ -451,18 +466,22 @@ fn cloud_l2_next_key_rejects_old_cohort_deliver() {
     // 发送 KeyInput 事件通知 AI 层，触发 invalidate。
     let next_id = ai_host_support::input_identity(3, next_generation);
     let next_payload = ai_host_support::key_input_payload(3);
-    let (_status, _) = ai_host_support::ai_process(
-        h.host.0,
-        next_id,
-        KEY_INPUT_KIND,
-        131,
-        &next_payload,
-    );
+    let (_status, _) =
+        ai_host_support::ai_process(h.host.0, next_id, KEY_INPUT_KIND, 131, &next_payload);
     // 旧 identity deliver → 应被拒。
     let (_status, effects) = ai_host_support::deliver(
-        h.host.0, &request, RESULT_RANK, STATUS_SUCCESS, 0, &payload, 200,
+        h.host.0,
+        &request,
+        RESULT_RANK,
+        STATUS_SUCCESS,
+        0,
+        &payload,
+        200,
     );
-    let preps: Vec<_> = effects.iter().filter(|e| e.kind == RANK_PREPARED_KIND).collect();
+    let preps: Vec<_> = effects
+        .iter()
+        .filter(|e| e.kind == RANK_PREPARED_KIND)
+        .collect();
     assert!(preps.is_empty(), "下一键后旧 cohort 交付被拒");
 }
 
@@ -499,8 +518,17 @@ fn cloud_l2_delete_rejects_old_cohort_deliver() {
     let status = unsafe { lx_host_ai_process(h.host.0, &event, &mut out) };
     assert_eq!(status, LxStatus::Ok);
     let (_status, effects) = ai_host_support::deliver(
-        h.host.0, &request, RESULT_RANK, STATUS_SUCCESS, 0, &payload, 200,
+        h.host.0,
+        &request,
+        RESULT_RANK,
+        STATUS_SUCCESS,
+        0,
+        &payload,
+        200,
     );
-    let preps: Vec<_> = effects.iter().filter(|e| e.kind == RANK_PREPARED_KIND).collect();
+    let preps: Vec<_> = effects
+        .iter()
+        .filter(|e| e.kind == RANK_PREPARED_KIND)
+        .collect();
     assert!(preps.is_empty(), "delete 后旧 cohort 交付被拒");
 }

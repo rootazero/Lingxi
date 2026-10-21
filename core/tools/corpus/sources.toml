@@ -28,6 +28,17 @@ revision = "158d8a218b974383336d4e2e7c919affc570d410"
 files = []
 license = "GPL-3.0-only"
 
+[rime-wanxiang]
+kind = "git"
+url = "https://github.com/amzxyz/rime-wanxiang.git"
+# tag v18.1.4 = 242d79e8a04a4c42d348213bcb1ee6589dd4b8bf（2026-10-17）；
+# v18.1.4..HEAD 对 dicts/ 零差异，所以钉 commit 等价于钉 tag。
+# dicts/ 无逐文件许可声明，本层按仓库根的 CC-BY-4.0 履行署名义务；
+# 取用范围（三本词表）与许可风险见 core/assets/licenses/rime-wanxiang/SOURCE.md。
+revision = "242d79e8a04a4c42d348213bcb1ee6589dd4b8bf"
+files = []
+license = "CC-BY-4.0"
+
 [pinyin-data]
 kind = "git"
 url = "https://github.com/mozillazg/pinyin-data.git"

@@ -34,7 +34,7 @@ delivery = "bundled"
 build_target = "seed"
 sources = ["pinyin-data", "phrase-pinyin-data", "lccc"]
 notice = ["pinyin-data", "unicode", "phrase-pinyin-data", "lccc"]
-merged_into = ["category", "comprehensive"]
+merged_into = ["category", "comprehensive", "comprehensive-wanxiang"]
 vocab_file = "vocab-basic.tsv"
 min_count = 0
 size_limit = 8388608
@@ -74,6 +74,26 @@ vocab_file = "vocab-base.tsv"
 vocab_baseline = "basic"
 lexicon_words = "thuocl-words.tsv"
 min_count = 0
+size_limit = 62914560
+
+[[dictionary]]
+id = "comprehensive-wanxiang"
+display_name = "大而全词库（万象）"
+description = "万象拼音词库全量词 + 基础词库 + 全部类别词的完整词库；CC-BY-4.0 全宽松许可，首启下载，不进安装包"
+file = "base-wx.lx"
+license = "CC-BY-4.0 AND MIT AND Unicode-3.0"
+delivery = "download"
+build_target = "base-wx"
+sources = ["rime-wanxiang", "pinyin-data", "phrase-pinyin-data", "lccc", "thuocl"]
+notice = ["rime-wanxiang", "pinyin-data", "unicode", "phrase-pinyin-data", "lccc", "thuocl"]
+merged_into = []
+vocab_file = "vocab-base-wx.tsv"
+vocab_baseline = "basic"
+lexicon_words = "thuocl-words.tsv"
+min_count = 0
+# 与 comprehensive 同一个上限：词量与语料同构，防失控上限也同构。
+# 变体专用验收（不挂进默认 check，base-wx.lx 是旁路产物）：
+#   make base-wx && make check-nesting-wx && make check-wx
 size_limit = 62914560
 
 [[asset]]

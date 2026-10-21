@@ -11,7 +11,7 @@ from . import policy
 from .clean import clean, iter_lccc_texts, iter_wiki_texts, opencc_t2s
 from .download import download_all
 from .heldout import split
-from .lexicon import english, thuocl
+from .lexicon import english, thuocl, wanxiang
 from .sources import load_sources
 
 
@@ -72,6 +72,21 @@ def _run_lexicon_english(
     return 0
 
 
+def _run_lexicon_wanxiang(raw: Path, out: Path, report: Path | None) -> int:
+    """清洗 rime-wanxiang 的三本词表；缺文件则报错退出，不产出文件。"""
+    missing = wanxiang.missing_files(raw)
+    if missing:
+        directory = raw.joinpath(*wanxiang.DICT_DIR)
+        print(
+            f"error: missing {', '.join(missing)} under {directory} — run `download` first",
+            file=sys.stderr,
+        )
+        return 1
+    stats = wanxiang.convert(raw, out, report)
+    print(f"wanxiang: {stats}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="corpus")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -104,6 +119,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--raw", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--typos-out", type=Path, default=None)
+    p.add_argument("--report", type=Path, default=None)
+
+    p = lex.add_parser("wanxiang")
+    p.add_argument("--raw", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
     p.add_argument("--report", type=Path, default=None)
 
     p = sub.add_parser("check-policy")
@@ -146,6 +166,8 @@ def main(argv: list[str] | None = None) -> int:
             return _run_lexicon_thuocl(args.raw, args.out, args.report)
         if args.lexicon_command == "english":
             return _run_lexicon_english(args.raw, args.out, args.typos_out, args.report)
+        if args.lexicon_command == "wanxiang":
+            return _run_lexicon_wanxiang(args.raw, args.out, args.report)
         return 1  # 防御性分支：argparse 的子命令是 required 的，实际不可达
     if args.command == "check-policy":
         argv = ["--core-dir", str(args.core_dir)] if args.core_dir is not None else []

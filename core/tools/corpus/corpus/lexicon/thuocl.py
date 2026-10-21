@@ -13,34 +13,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .common import WordIndex, write_tsv
+from .common import MAX_SYLLABLES, WordIndex, is_han, write_tsv
 
 CATEGORY_PREFIX = "THUOCL_"
-
-#: 单个词条允许的最大音节数；与 lx-build `MAX_SYLLABLES = 8` 保持一致。
-MAX_SYLLABLES = 8
-
-#: 汉字（含扩展区）的码位区间。扩展 B 起步的字（如 𠮷）也算汉字。
-_HAN_RANGES = (
-    (0x3400, 0x4DBF),  # 扩展 A
-    (0x4E00, 0x9FFF),  # 基本区
-    (0xF900, 0xFAFF),  # 兼容表意文字
-    (0x20000, 0x2A6DF),  # 扩展 B
-    (0x2A700, 0x2EBEF),  # 扩展 C-F
-    (0x2F800, 0x2FA1F),  # 兼容补充
-    (0x30000, 0x3134F),  # 扩展 G
-)
 
 #: 不可编码的原因标签。
 REASON_NON_CHINESE = "non-chinese"
 REASON_WHITESPACE = "whitespace"
 REASON_TOO_LONG = "too-long"
-
-
-def is_han(ch: str) -> bool:
-    """判断单个字符是否是汉字（含扩展区）。"""
-    cp = ord(ch)
-    return any(lo <= cp <= hi for lo, hi in _HAN_RANGES)
 
 
 def reject_reason(word: str) -> str | None:

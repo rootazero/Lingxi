@@ -14,6 +14,7 @@ def test_pinned_sources_are_present():
         "wikipedia",
         "lccc",
         "rime-ice",
+        "rime-wanxiang",
         "pinyin-data",
         "phrase-pinyin-data",
         "thuocl",
@@ -27,6 +28,12 @@ def test_pinned_sources_are_present():
     assert sources["rime-ice"].revision == "158d8a218b974383336d4e2e7c919affc570d410"
     assert sources["rime-ice"].kind == "git"
     assert sources["rime-ice"].license == "GPL-3.0-only"
+    # 万象钉在 tag v18.1.4（v18.1.4..HEAD 对 dicts/ 零差异），与 core/Makefile 的 V_WX 一致。
+    assert sources["rime-wanxiang"].kind == "git"
+    assert sources["rime-wanxiang"].revision == "242d79e8a04a4c42d348213bcb1ee6589dd4b8bf"
+    assert sources["rime-wanxiang"].revision.startswith("242d79e8")
+    assert sources["rime-wanxiang"].license == "CC-BY-4.0"
+    assert tuple(sources["rime-wanxiang"].files) == ()
 
 
 def test_lexicon_sources_are_pinned_and_licensed():

@@ -36,12 +36,15 @@ RIME    := $(RAW)/rime-ice
 PYD     := $(RAW)/pinyin-data
 PHR     := $(RAW)/phrase-pinyin-data
 THUOCL  := $(RAW)/thuocl
+WX      := $(RAW)/rime-wanxiang
 
 # 与 sources.toml 一致；写进 META 与 NOTICE。
 V_RIME   := 158d8a21
 V_PYD    := 923b108d
 V_PHR    := cee0ed6e
 V_THUOCL := a30ce79d
+# 万象拼音词库钉在 tag v18.1.4（v18.1.4..HEAD 对 dicts/ 零差异）。
+V_WX     := 242d79e8
 V_WIKI   := 20231101.zh@b04c8d1c
 V_LCCC   := base@5bd582fa
 
@@ -71,6 +74,7 @@ LIC := assets/licenses
 NOTICE_SRCS_SEED     := pinyin-data unicode phrase-pinyin-data lccc
 NOTICE_SRCS_BASE     := rime-ice pinyin-data unicode phrase-pinyin-data lccc wikipedia thuocl
 NOTICE_SRCS_CATEGORY := thuocl pinyin-data unicode phrase-pinyin-data lccc
+NOTICE_SRCS_BASE_WX  := rime-wanxiang pinyin-data unicode phrase-pinyin-data lccc thuocl
 
 # lx-build pack --notice 只写来源列表，不含许可全文；这里在其后追加每个来源目录下
 # assets/licenses/<x>/LICENSE*（可能不止一个文件，如 wikipedia 的 LICENSE-CC-BY-SA-3.0.txt）
@@ -84,7 +88,19 @@ define append_licenses
 	done
 endef
 
-.PHONY: all download corpus lexicon lexicon-thuocl lexicon-english vocab counts seed category base keys eval hand-keys hand-typo hand-fuzzy check check-policy clean-data dirs
+# 万象变体（comprehensive-wanxiang → base-wx.lx）的四条命令与守卫开关。
+# 写成**单行变量**而不是在两个配方里各复制一遍：check-policy 的 check9/check10 只解析
+# `vocab` 与 `counts` 两个配方，命令必须出现在那两个配方里；变量只定义一次，不会漂移。
+# 变量值不能带行尾反斜杠续行：policy.Makefile.parse 只读 `NAME := ...` 那一行。
+# WX_GOALS 非空 = 本次命令行直接点了万象入口；否则那几行在默认流水线里是空操作，
+# `make all` 的成本不变。代价：这三个目标必须直接调用，聚合目标要自己加进 filter。
+WX_GOALS := $(if $(filter vocab-wx counts-wx base-wx,$(MAKECMDGOALS)),1)
+WX_IMPORT_RIME := $(LXB) import-rime --dict $(GEN)/wanxiang/zi.dict.yaml --dict $(GEN)/wanxiang/jichu.dict.yaml --dict $(GEN)/wanxiang/diming.dict.yaml --char-table $(GEN)/wanxiang/zi.dict.yaml --char-fallback $(PYD)/pinyin.txt --phrases $(PHR)/pinyin.txt --primary $(PYD)/kMandarin_8105.txt --out $(GEN)/vocab-rime-wx.tsv --report $(GEN)/report-import-rime-wx.md --samples $(GEN)/samples-import-rime-wx.md
+WX_MERGE_VOCAB := $(LXB) merge-vocab --base $(GEN)/vocab-rime-wx.tsv --add $(GEN)/vocab-basic.tsv --add-flag basic --out $(GEN)/vocab-comprehensive-wx.tsv --report $(GEN)/report-merge-wx.md
+WX_IMPORT_LEXICON := $(LXB) import-lexicon --vocab $(GEN)/vocab-comprehensive-wx.tsv --words $(GEN)/thuocl-words.tsv --primary $(PYD)/kMandarin_8105.txt --phrases $(PHR)/pinyin.txt --out $(GEN)/vocab-base-wx.tsv --report $(GEN)/report-import-lexicon-base-wx.md --samples $(GEN)/samples-base-wx.txt
+WX_COUNT := $(LXB) count --vocab $(GEN)/vocab-base-wx.tsv --corpus $(CORPUS)/lccc.txt --out $(GEN)/counts/base-wx
+
+.PHONY: all download corpus lexicon lexicon-thuocl lexicon-english lexicon-wanxiang vocab counts seed category base vocab-wx counts-wx base-wx keys eval hand-keys hand-typo hand-fuzzy check check-policy check-nesting check-nesting-wx check-wx clean-data dirs
 
 # 顺序固定：先基础（装机包内），再大而全（首启下载），最后类别（自有 counts/category）。
 all: seed base category keys check
@@ -92,7 +108,7 @@ all: seed base category keys check
 # data/ 是 gitignore 的，全新 checkout 上不存在；lx-build 的 Writer::write_to 不建父目录，
 # 所以每个会往 data/ 下写文件的目标都先依赖这个，保证目录链存在。
 dirs:
-	mkdir -p $(RAW) $(CORPUS) $(GEN) $(GEN)/counts/seed $(GEN)/counts/category $(GEN)/counts/base $(OUT)
+	mkdir -p $(RAW) $(CORPUS) $(GEN) $(GEN)/counts/seed $(GEN)/counts/category $(GEN)/counts/base $(GEN)/counts/base-wx $(GEN)/wanxiang $(OUT)
 
 download: dirs
 	$(PY) download --sources $(SOURCES) --raw ../../$(RAW)
@@ -116,6 +132,13 @@ lexicon-thuocl: dirs download
 lexicon-english: dirs download
 	$(PY) lexicon english --raw ../../$(RAW) --out ../../$(GEN)/english-words.tsv --typos-out ../../$(GEN)/english-typos.tsv --report ../../$(GEN)/report-lexicon-english.md
 
+# rime-wanxiang 上游词表不能直接喂 import-rime：权重列有 `6N` / `10s` 这类尾缀（Rust 侧重
+# weight.parse() 失败即中止整个文件），还有缺权重列、非汉字文本、> 8 音节的行政地名。
+# 清洗在 Python 侧做（corpus/lexicon/wanxiang.py），产物保持上游 YAML 头 + Tab 三列，
+# 没问题的行逐字节复制。它不挂进 lexicon 聚合目标：默认流水线不需要它，只有 vocab-wx 要。
+lexicon-wanxiang: dirs download
+	$(PY) lexicon wanxiang --raw ../../$(RAW) --out ../../$(GEN)/wanxiang --report ../../$(GEN)/report-lexicon-wanxiang.md
+
 # 聚合目标，保持旧名字可用（注册表里 english-words 的 build_target 是 lexicon-english）。
 lexicon: lexicon-thuocl lexicon-english
 
@@ -135,6 +158,10 @@ lexicon: lexicon-thuocl lexicon-english
 #
 # 关键语义：类别层的去重基准是**基础词库**（不是 rime-ice）——这是「其它词库都是基础词库
 # 的扩充」的直接后果；大而全层则先 merge 基础词库、再并类别词。
+#
+# 末尾三条 WX_* 是万象变体（base-wx.lx）的同样三步，由 WX_GOALS 守卫：只有命令行直接点
+# vocab-wx / counts-wx / base-wx 时才执行，默认 make all 一条都不跑。它们之所以写在这个
+# 配方里，是因为 check-policy 的 check9（分层接线）只解析本配方。
 vocab: dirs download lexicon
 	$(LXB) import-seed --tghz $(PYD)/kTGHZ2013.txt --primary $(PYD)/kMandarin_8105.txt \
 	  --phrases $(PHR)/pinyin.txt \
@@ -162,6 +189,9 @@ vocab: dirs download lexicon
 	  --primary $(PYD)/kMandarin_8105.txt --phrases $(PHR)/pinyin.txt --base-flag basic \
 	  --out $(GEN)/vocab-category.tsv --out-category $(GEN)/vocab-category-only.tsv \
 	  --report $(GEN)/report-import-lexicon-category.md --samples $(GEN)/samples-category.txt
+	@if [ -n "$(WX_GOALS)" ]; then $(WX_IMPORT_RIME) ; fi
+	@if [ -n "$(WX_GOALS)" ]; then $(WX_MERGE_VOCAB) ; fi
+	@if [ -n "$(WX_GOALS)" ]; then $(WX_IMPORT_LEXICON) ; fi
 
 # 三层各跑各的切词统计，口径按许可隔离：
 #   counts/base     = vocab-base.tsv     + wiki + LCCC → base.lx（GPL-3.0-only，可以用维基）
@@ -172,10 +202,16 @@ vocab: dirs download lexicon
 # 统计类别层必须用 vocab-category.tsv（基础 + 类别词），不能用 vocab-category-only.tsv：
 # segment 的规则是「单字不在词表里的字是边界、二元不跨越它」，只含类别词的词表覆盖不了
 # 日常语料的大部分汉字，单独切会让整段语料变成 Break、计数≈0。
+# counts/base-wx 是万象变体的计数，**只用 LCCC**：维基是 CC-BY-SA-3.0 AND
+# GFDL-1.3-or-later（share-alike），其派生语言模型不能进标称全宽松（CC-BY-4.0 AND MIT
+# AND Unicode-3.0）的 base-wx.lx——与 seed / category 同一口径。代价是大而全层少了维基
+# 语料的覆盖（base.lx 有），可接受性靠 eval 判断；收益是这层许可收敛后可随包分发。
+# 同样由 WX_GOALS 守卫。
 counts: dirs corpus vocab
 	$(LXB) count --vocab $(GEN)/vocab-base.tsv --corpus $(CORPUS)/wiki.txt --corpus $(CORPUS)/lccc.txt --out $(GEN)/counts/base
 	$(LXB) count --vocab $(GEN)/vocab-basic.tsv --corpus $(CORPUS)/lccc.txt --out $(GEN)/counts/seed
 	$(LXB) count --vocab $(GEN)/vocab-category.tsv --corpus $(CORPUS)/lccc.txt --out $(GEN)/counts/category
+	@if [ -n "$(WX_GOALS)" ]; then $(WX_COUNT) ; fi
 
 seed: dirs counts
 	$(LXB) pack --vocab $(GEN)/vocab-basic.tsv --counts $(GEN)/counts/seed --out $(OUT)/seed.lx \
@@ -214,6 +250,33 @@ base: dirs counts
 	  --max-successors $(BASE_SUCCESSORS) \
 	  --report $(GEN)/report-$(BASE_NAME).md --notice $(OUT)/NOTICE-$(BASE_NAME).txt --probe 我 --probe 你 --probe 好 --probe 的 $(PACK_FLAGS)
 	$(call append_licenses,$(OUT)/NOTICE-$(BASE_NAME).txt,$(NOTICE_SRCS_BASE))
+
+# 万象变体：大而全词库的 CC-BY-4.0 版本（comprehensive-wanxiang → base-wx.lx）。
+# 词表来自 rime-wanxiang 清洗后的三本词表，整条许可栈全宽松（CC-BY-4.0 AND MIT AND
+# Unicode-3.0），所以语言模型只用 LCCC（counts/base-wx）：维基是 CC-BY-SA-3.0 AND
+# GFDL-1.3-or-later，其派生语言模型不能进标称全宽松的产物，一旦引入整层就要跟着
+# share-alike——那与「这一层将来可随包分发」的目标直接矛盾。代价是本层失去维基语料
+# 的覆盖（base.lx 有），可接受性靠 eval 判断。
+# 必须先跑 vocab-wx / counts-wx（它们会把 WX_* 步骤真正执行）：
+#   make base-wx
+vocab-wx: dirs download vocab lexicon-wanxiang
+
+# 依赖 counts（而不是自己写一条 count）：check10 只认 `counts` 配方里的计数字典，所以 `$(WX_COUNT)`
+# 那一行必须写在那里；要让它真的跑，`counts` 目标就必须被执行。代价：make base-wx 会把
+# counts/{base,seed,category} 一并重算——幂等，但 counts/base 是整个流水线最重的那步。
+# 要省这笔只能改 policy 的 check10 解析范围，不要在 Makefile 里绕。
+counts-wx: dirs corpus vocab-wx counts
+
+base-wx: dirs counts-wx
+	$(LXB) pack --vocab $(GEN)/vocab-base-wx.tsv --counts $(GEN)/counts/base-wx --out $(OUT)/base-wx.lx \
+	  --name comprehensive-wanxiang --display-name 大而全词库（万象） --description "万象拼音词库全量词 + 基础词库 + 全部类别词的完整词库；CC-BY-4.0 全宽松许可，首启下载，不进安装包" \
+	  --license "CC-BY-4.0 AND MIT AND Unicode-3.0" \
+	  --attribution "lingxi 大而全词库（万象）(comprehensive-wanxiang, base-wx.lx): rime-wanxiang dictionaries (CC-BY-4.0, tag v18.1.4) plus the basic layer (pinyin-data / phrase-pinyin-data) and THUOCL domain terms (MIT), language model from LCCC-base" \
+	  --source "rime-wanxiang=$(V_WX)=CC-BY-4.0" --source "pinyin-data=$(V_PYD)=MIT" --source "phrase-pinyin-data=$(V_PHR)=MIT" --source "thuocl=$(V_THUOCL)=MIT" \
+	  --source "LCCC=$(V_LCCC)=MIT" \
+	  --min-category-count 0 --max-successors $(BASE_SUCCESSORS) \
+	  --report $(GEN)/report-base-wx.md --notice $(OUT)/NOTICE-base-wx.txt --probe 我 --probe 你 --probe 好 --probe 的 $(PACK_FLAGS)
+	$(call append_licenses,$(OUT)/NOTICE-base-wx.txt,$(NOTICE_SRCS_BASE_WX))
 
 keys: dirs counts
 	$(LXB) keys --vocab $(GEN)/vocab-base.tsv --unigram $(GEN)/counts/base/unigram.tsv --input $(CORPUS)/heldout-wiki.txt --out $(CORPUS)/heldout-wiki.tsv
@@ -273,6 +336,45 @@ check-nesting: dirs
 	    echo "FAIL: $$r 报告有基础词 $${pb:-0} / 类别词 $${pc:-0} 被名额溢出截断，嵌套已破"; exit 1; \
 	  fi; \
 	done
+
+# 万象变体专用断言，**故意不挂进默认 check**：base-wx.lx 是旁路产物，默认流水线不应
+# 要求它存在（它会连带重算 counts/base，代价十几分钟）。与 check-nesting 同构，只是上层
+# 换成 base-wx.lx，并额外读 report-base-wx.md 的名额溢出计数。
+#   make base-wx && make check-nesting-wx && make check-wx
+check-nesting-wx: dirs
+	@[ -f $(OUT)/base-wx.lx ] || { echo "FAIL: 缺少 $(OUT)/base-wx.lx，先跑 make base-wx"; exit 1; }
+	@for t in seed category base-wx; do \
+	  cargo run --release -q -p dict --example dump_words -- $(OUT)/$$t.lx | LC_ALL=C sort -u > $(GEN)/words-$$t.txt; \
+	done
+	@miss=$$(comm -23 $(GEN)/words-seed.txt $(GEN)/words-category.txt | wc -l | tr -d ' '); \
+	 echo "seed ⊄ category: $$miss"; test $$miss -eq 0 || { echo "FAIL: 基础词库有 $$miss 个词不在类别词库里"; exit 1; }
+	@miss=$$(comm -23 $(GEN)/words-category.txt $(GEN)/words-base-wx.txt | wc -l | tr -d ' '); \
+	 echo "category ⊄ base-wx: $$miss"; test $$miss -eq 0 || { echo "FAIL: 类别词库有 $$miss 个词不在万象大而全词库里"; exit 1; }
+	@miss=$$(comm -23 $(GEN)/words-seed.txt $(GEN)/words-base-wx.txt | wc -l | tr -d ' '); \
+	 echo "seed ⊄ base-wx: $$miss"; test $$miss -eq 0 || { echo "FAIL: 基础词库有 $$miss 个词不在万象大而全词库里"; exit 1; }
+	@r=$(GEN)/report-base-wx.md; \
+	 [ -f $$r ] || { echo "FAIL: 缺少 $$r"; exit 1; }; \
+	 pb=$$(sed -n 's/.*of which basic tier (reservation overflow): \([0-9][0-9]*\).*/\1/p' $$r); \
+	 pc=$$(sed -n 's/.*of which category tier (reservation overflow): \([0-9][0-9]*\).*/\1/p' $$r); \
+	 echo "report-base-wx 名额溢出: basic $${pb:-0} / category $${pc:-0}"; \
+	 if [ "$${pb:-0}" -gt 0 ] || [ "$${pc:-0}" -gt 0 ]; then \
+	   echo "FAIL: $$r 报告有基础词 $${pb:-0} / 类别词 $${pc:-0} 被名额溢出截断，嵌套已破"; exit 1; \
+	 fi
+
+# 万象变体体积门禁 + 查询冒烟。门禁与注册表 comprehensive-wanxiang 的 size_limit 一致
+# （62,914,560 B = 60 MiB），40 MiB 以上只 WARN；与 check 对 base.lx 的口径同构。
+check-wx:
+	@[ -f $(OUT)/base-wx.lx ] || { echo "FAIL: 缺少 $(OUT)/base-wx.lx，先跑 make base-wx"; exit 1; }
+	@size=$$(wc -c < $(OUT)/base-wx.lx); \
+	 echo "base-wx.lx $$size bytes"; \
+	 test $$size -le 41943040 || echo "WARN: base-wx.lx over 40MB (variant, spec allows up to 60MB pending eval)"; \
+	 test $$size -le 62914560 || { echo "FAIL: base-wx.lx over 60MB"; exit 1; }
+	@out=$$($(LINGXI) query wo --dict $(OUT)/base-wx.lx --limit 3) || exit 1; echo "$$out"; \
+	 echo "$$out" | grep -q '1\. 我' || { echo "FAIL: query wo 首选不是 我"; exit 1; }
+	@out=$$($(LINGXI) query zhongguo --dict $(OUT)/base-wx.lx --limit 3) || exit 1; echo "$$out"; \
+	 echo "$$out" | grep -q '1\. 中国' || { echo "FAIL: query zhongguo 首选不是 中国"; exit 1; }
+	@out=$$($(LINGXI) query fufangdanshen --dict $(OUT)/base-wx.lx --limit 3) || exit 1; echo "$$out"; \
+	 echo "$$out" | grep -q '1\. 复方丹参' || { echo "FAIL: query fufangdanshen 首选不是 复方丹参"; exit 1; }
 
 check: check-policy check-nesting
 	@seed=$$(wc -c < $(OUT)/seed.lx); base=$$(wc -c < $(OUT)/base.lx); category=$$(wc -c < $(OUT)/$(CATEGORY_NAME).lx); \

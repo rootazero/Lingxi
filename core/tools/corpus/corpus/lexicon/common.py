@@ -1,10 +1,38 @@
-"""词表公共结构：词到类别的索引、去重合并与按 UTF-8 字节序输出。"""
+"""词表公共结构：词到类别的索引、去重合并与按 UTF-8 字节序输出。
+
+外加两个词表来源共用的编码约束：`is_han`（汉字判定）与 `MAX_SYLLABLES`。
+"""
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
+
+#: 单个词条允许的最大音节数；与 `crates/dict/src/record.rs` 的 `MAX_SYLLABLES = 8` 一致
+#: （一个汉字一个音节）。超过它的词条 `import-*` 会以 `TooLong` 丢弃。
+MAX_SYLLABLES = 8
+
+#: 汉字（含扩展区）的码位区间。扩展 B 起步的字（如 𠮷）也算汉字。
+_HAN_RANGES = (
+    (0x3400, 0x4DBF),  # 扩展 A
+    (0x4E00, 0x9FFF),  # 基本区
+    (0xF900, 0xFAFF),  # 兼容表意文字
+    (0x20000, 0x2A6DF),  # 扩展 B
+    (0x2A700, 0x2EBEF),  # 扩展 C-F
+    (0x2F800, 0x2FA1F),  # 兼容补充
+    (0x30000, 0x3134F),  # 扩展 G
+)
+
+
+def is_han(ch: str) -> bool:
+    """判断单个字符是否是汉字（含扩展区）。
+
+    只收基本区会把扩展 B 起的真实用字（𠮷、𠼞）判成非汉字，所以区间表必须完整；
+    反过来 U+3007（〇）、U+00B7（·）这类「看着像汉字」的字符不在区间内，按非汉字处理。
+    """
+    cp = ord(ch)
+    return any(lo <= cp <= hi for lo, hi in _HAN_RANGES)
 
 
 @dataclass

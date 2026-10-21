@@ -418,7 +418,7 @@ pub(crate) unsafe fn deliver_impl(
     if result_ref.kind == crate::ai_wire::L2_RESULT_KIND {
         if result_ref.size as usize != core::mem::size_of::<LxAiResult>()
             || result_ref.version != 1
-            || result_ref.status != 1
+            || result_ref.status != 0
             || result_ref.error_code != 0
             || result_ref.payload._pad != 0
             || result_ref.proof.len != 0

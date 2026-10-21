@@ -239,7 +239,7 @@ impl Host {
             size: size_of::<LxAiResult>() as u32,
             version: 1,
             identity,
-            status: 1,
+            status: 0,
             kind: 5,
             error_code: 0,
             payload: bytes(&payload),

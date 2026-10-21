@@ -119,7 +119,8 @@ final class KeyEventNormalizerTests: XCTestCase {
     // MARK: - §6.2 行 4：无修饰功能键
 
     func testUnmodifiedBackspace() {
-        XCTAssertEqual(normalize(stroke(KC.backspace)), .backspace(nowMs: now))
+        XCTAssertEqual(normalize(stroke(KC.backspace), composition: true), .backspace(nowMs: now))
+        XCTAssertEqual(normalize(stroke(KC.backspace), composition: false), .passthrough)
     }
 
     func testUnmodifiedSpace() {
@@ -932,7 +933,7 @@ final class KeyEventNormalizerTests: XCTestCase {
         let other: UInt64 = 99
         let char = KeyEventNormalizer.normalize(stroke(KC.a, chars: "a"), hasComposition: true, hasCandidates: false, nowMs: other)
         XCTAssertEqual(char, .char(0x61, nowMs: other))
-        let backspace = KeyEventNormalizer.normalize(stroke(KC.backspace), hasComposition: false, hasCandidates: false, nowMs: other)
+        let backspace = KeyEventNormalizer.normalize(stroke(KC.backspace), hasComposition: true, hasCandidates: false, nowMs: other)
         XCTAssertEqual(backspace, .backspace(nowMs: other))
     }
 

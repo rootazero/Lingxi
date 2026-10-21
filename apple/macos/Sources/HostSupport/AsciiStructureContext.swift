@@ -106,9 +106,10 @@ public enum AsciiStructureContext {
     public static func isStructureBoundary(_ rawToken: String) -> Bool {
         guard !rawToken.isEmpty, rawToken.count <= maxTokenLength else { return false }
         guard let last = rawToken.last, ",.-:/\\%@".contains(last) else { return false }
-        // 单个 `/` 或 `\\`（或 `~/` 这种前缀）本身就是路径起点，没有「前缀 body」
-        // 可分类，必须单独放行；单个 `,` `:` 等仍按「无结构」处理。
-        if last == "/" || last == "\\" { return true }
+        // `/` 保留已有路径起点行为；反斜杠只有在明确路径中才直通，
+        // 否则孤立 `\\` / 普通拼音后的 `\\` 会抢走中文顿号输入。
+        if last == "/" { return true }
+        if last == "\\" { return isPathLike(rawToken) }
         let body = String(rawToken.dropLast())
         guard !body.isEmpty else { return false }
         if last == ":", isURLLikePrefix(body) { return true }
@@ -136,7 +137,7 @@ public enum AsciiStructureContext {
     private static func isPathLike(_ token: String) -> Bool {
         if token.hasPrefix("/") || token.hasPrefix("~/") { return true }
         if token.hasPrefix("./") || token.hasPrefix("../") { return true }
-        if token.hasPrefix("\\\\") || token == "\\" { return true }
+        if token.hasPrefix("\\\\") { return true }
         // Windows 盘符：`C:\...` / `C:/...`
         let chars = Array(token)
         if chars.count >= 3, chars[0].isASCIILetter, chars[1] == ":",

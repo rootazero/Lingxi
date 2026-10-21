@@ -1198,6 +1198,7 @@ public final class InputController: IMKInputController {
 
     public override func activateServer(_ sender: Any!) {
         NSLog("[Lingxi DEBUG] activateServer called with sender: %@", String(describing: sender))
+        resetModifierTap()
         inputEpoch &+= 1
         let nowMs = Self.monotonicMilliseconds()
         // Task 6：供偏好窗口推送设置的最近控制器。IMK 回调在主线程。
@@ -1298,6 +1299,7 @@ public final class InputController: IMKInputController {
     /// 固定顺序（§5）：发 Reset → 忽略返回帧 → 清 marked text → 隐藏面板 → 持久化。
     /// 全程**不做隐式提交**。
     public override func deactivateServer(_ sender: Any!) {
+        resetModifierTap()
         inputEpoch &+= 1
         let nowMs = Self.monotonicMilliseconds()
 
@@ -1354,6 +1356,15 @@ public final class InputController: IMKInputController {
     private var lastControlState: Bool = false
     private var lastCapsLockState: Bool = false
     private var modifierPressTime: TimeInterval = 0
+    private var modifierUsedInChord = false
+
+    private func resetModifierTap() {
+        lastShiftState = false
+        lastControlState = false
+        lastCapsLockState = false
+        modifierPressTime = 0
+        modifierUsedInChord = false
+    }
     
     /// 处理修饰键事件（检测单按 Shift / Control / CapsLock）
     private func handleModifierKeys(_ event: NSEvent) {
@@ -1367,11 +1378,16 @@ public final class InputController: IMKInputController {
         
         switch inputModeSwitchKey {
         case .shift:
-            // 单按 Shift：检测从有到无的变化，且按压时间 < 0.3 秒
+            // 只接受独立短按；组合中的其它修饰键即使先释放，也不能恢复为单按。
+            if shiftOn && !lastShiftState { modifierUsedInChord = false }
+            if (shiftOn || lastShiftState),
+               !flags.intersection([.command, .control, .option, .function, .capsLock]).isEmpty {
+                modifierUsedInChord = true
+            }
             if !shiftOn && lastShiftState {
                 let pressDuration = event.timestamp - modifierPressTime
                 os_log(.info, log: .default, "[InputMode] Shift released, duration=%.3f", pressDuration)
-                if pressDuration < 0.3 && !flags.contains(.command) && !flags.contains(.option) {
+                if (0..<0.3).contains(pressDuration) && !modifierUsedInChord {
                     toggleInputMode()
                 }
             } else if shiftOn && !lastShiftState {
@@ -1381,10 +1397,15 @@ public final class InputController: IMKInputController {
             lastShiftState = shiftOn
             
         case .control:
-            // 单按 Control
+            // 与 Shift 同样只接受真正单按，Ctrl+. 等组合不得在释放时切语言。
+            if controlOn && !lastControlState { modifierUsedInChord = false }
+            if (controlOn || lastControlState),
+               !flags.intersection([.command, .shift, .option, .function, .capsLock]).isEmpty {
+                modifierUsedInChord = true
+            }
             if !controlOn && lastControlState {
                 let pressDuration = event.timestamp - modifierPressTime
-                if pressDuration < 0.3 && !flags.contains(.command) && !flags.contains(.option) {
+                if (0..<0.3).contains(pressDuration) && !modifierUsedInChord {
                     toggleInputMode()
                 }
             } else if controlOn && !lastControlState {
@@ -1412,6 +1433,10 @@ public final class InputController: IMKInputController {
     public override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event else { return false }
         inputEpoch &+= 1
+        // 在任何提前返回之前记录组合：包括透传快捷键及重复按键。
+        if event.type == .keyDown || event.type == .leftMouseDown || event.type == .rightMouseDown {
+            modifierUsedInChord = true
+        }
         if event.type == .leftMouseDown || event.type == .rightMouseDown {
             invalidateL3ProducedSpans(reason: 3)
             return false
@@ -1426,6 +1451,7 @@ public final class InputController: IMKInputController {
             handleModifierKeys(event)
             return false  // 不消费，让系统继续处理
         }
+        guard event.type == .keyDown else { return false }
 
         // 词库不可用：不消费、不写 marked text，仅显示一次提示（§9.4）。
         guard bridge != nil else {
@@ -1435,6 +1461,19 @@ public final class InputController: IMKInputController {
 
         let nowMs = Self.monotonicMilliseconds()
         let senderClient = sender as? any IMKTextInput
+        let (hasComposition, hasCandidates) = hostContext.sync {
+            guard let senderClient, let currentClient = session?.client, currentClient === senderClient else {
+                return (false, false)
+            }
+            return (session?.hasComposition ?? false, hasAcceptedCandidates)
+        }
+        // 空组合退格属于客户端编辑。FFI 即使 no-op 也推进 generation，不能用世代
+        // 推进推断 Delete 被消费；返回 false 保留选区/emoji/长按删除的原生语义。
+        if event.keyCode == 51 && !hasComposition {
+            asciiStructure.reset()
+            invalidateL3ProducedSpans(reason: 2)
+            return false
+        }
 
         // v2 结构化 ASCII tracker hook：只喂本次按键的可见字符。
         // 有界（128 字符）、无时间窗、不进日志；空白 / 中文 / 非 ASCII 立即清空 token。
@@ -1457,6 +1496,14 @@ public final class InputController: IMKInputController {
         // handedBackModifiers 对齐；否则英文模式会吞掉 Cmd+C / Cmd+V 等系统快捷键。
         if inputMode == .english {
             if let characters = event.characters, !characters.isEmpty,
+               characters.unicodeScalars.allSatisfy({ scalar in
+                   // AppKit 功能键使用私用区，不是可插入文本；保留 ZWJ 等格式字符，
+                   // 以免破坏 emoji / 组合文本（不能直接用 CharacterSet.controlCharacters）。
+                   scalar.properties.generalCategory != .control
+                       && scalar.properties.generalCategory != .lineSeparator
+                       && scalar.properties.generalCategory != .paragraphSeparator
+                       && !(0xF700...0xF8FF).contains(scalar.value)
+               }),
                event.modifierFlags.isDisjoint(with: Self.handedBackModifiers) {
                 // P4：只能走显式标点映射，禁止整串 `toHalfwidth`/`toFullwidth`——
                 // 那会把字母/数字/空格一并改宽，破坏英文输入。
@@ -1465,15 +1512,9 @@ public final class InputController: IMKInputController {
                 commitGeneratedText(output, client: senderClient)
                 return true
             }
-            // 非字符键（如箭头、Esc 等）交还应用
+            // 非字符键（如箭头、Esc 等）交还应用；失效已无法证明的自产范围。
+            invalidateL3ProducedSpans(reason: 2)
             return false
-        }
-
-        let (hasComposition, hasCandidates) = hostContext.sync {
-            guard let senderClient, let currentClient = session?.client, currentClient === senderClient else {
-                return (false, false)
-            }
-            return (session?.hasComposition ?? false, hasAcceptedCandidates)
         }
 
         // 拼音/双拼分隔符：**有 composition** 时 `'`（`SEPARATOR_KEY`）属于引擎编码。

@@ -75,6 +75,17 @@ final class AsciiStructureContextTests: XCTestCase {
         XCTAssertEqual(AsciiStructureContext.classify("1.2.3"), .none)
     }
 
+    func testBackslashRequiresPathEvidence() {
+        for token in ["\\", "ni\\", "word\\", "123\\"] {
+            XCTAssertEqual(AsciiStructureContext.classify(token), .none)
+            XCTAssertFalse(AsciiStructureContext.isStructureBoundary(token))
+        }
+        for token in ["C:\\", "C:\\Windows\\", "\\\\server\\", "/tmp/a\\"] {
+            XCTAssertEqual(AsciiStructureContext.classify(token), .path)
+            XCTAssertTrue(AsciiStructureContext.isStructureBoundary(token))
+        }
+    }
+
     func testPathStructures() {
         XCTAssertEqual(AsciiStructureContext.classify("/usr/local/bin"), .path)
         XCTAssertEqual(AsciiStructureContext.classify("~/Documents"), .path)

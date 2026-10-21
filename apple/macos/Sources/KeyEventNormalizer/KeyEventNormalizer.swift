@@ -123,7 +123,8 @@ public enum KeyEventNormalizer {
         case KeyCode.returnKey, KeyCode.keypadEnter:
             return .enter(nowMs: nowMs)
         case KeyCode.delete:
-            return .backspace(nowMs: nowMs)
+            // 空组合必须交给客户端执行删除，不能用 FFI 的 generation 判断消费。
+            return hasComposition ? .backspace(nowMs: nowMs) : .passthrough
         case KeyCode.space:
             // Shift+Space 交还应用；其余空格进 Rust。
             return stroke.modifiers.contains(.shift) ? .passthrough : .space(nowMs: nowMs)

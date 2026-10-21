@@ -16,6 +16,7 @@
 
 use core::ptr;
 use core::slice;
+use std::io::Write;
 
 use ai::{
     SchedulerEffect, TimerKind, TrackBCEffect, TrackBCEvent, TrackBCEventPayload, TrackBEffectV2,
@@ -367,9 +368,20 @@ fn run_event(
     Ok((effects, mixed_navigation))
 }
 
-///
-/// # Safety
-/// 契约同 `lx_host_ai_deliver`。
+pub(crate) fn l2_probe(message: impl core::fmt::Display) {
+    let Ok(path) = std::env::var("LINGXI_AI_PROBE") else {
+        return;
+    };
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    else {
+        return;
+    };
+    let _ = writeln!(file, "[ffi l2] {message}");
+}
+
 pub(crate) unsafe fn deliver_impl(
     host: *mut LxHost,
     result: *const LxAiResult,
@@ -419,6 +431,7 @@ pub(crate) unsafe fn deliver_impl(
         // The decoded result is only a raw provider carrier. Rebuild the
         // proof-bearing overlay and Engine tokens before exposing any batch.
         if inner.publish_l2_result(decoded).is_err() {
+            l2_probe("publish_l2_result error=stale_or_publication".to_string());
             return LxStatus::StaleResult;
         }
         let batch_ptr = inner.ai.batch.snapshot(result_ref.identity);

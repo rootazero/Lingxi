@@ -596,7 +596,10 @@ impl LxHostInner {
     }
 
     fn prepare_l2_publication(&mut self, result: L2Result) -> Result<(), LxStatus> {
-        let pending = self.l2_input.clone().ok_or(LxStatus::StaleResult)?;
+        let pending = self.l2_input.clone().ok_or_else(|| {
+            crate::ai_host::exports::l2_probe("prepare pending=nil");
+            LxStatus::StaleResult
+        })?;
         let current = pending.input.request();
         let snapshot = self.l2_snapshot()?;
         if pending.frame_generation != self.generation
@@ -605,6 +608,14 @@ impl LxHostInner {
             || self.engine.l2_registration_stamp() != current.registration_stamp()
             || snapshot_digest(&snapshot) != current.l1_candidate_digest
         {
+            crate::ai_host::exports::l2_probe(format!(
+                "prepare stale frame={} window={} candrev={} stamp={} digest={}",
+                pending.frame_generation != self.generation,
+                self.window_start,
+                self.ai.candidate_revision() == Some(current.l1_revision),
+                self.engine.l2_registration_stamp() == current.registration_stamp(),
+                snapshot_digest(&snapshot) == current.l1_candidate_digest
+            ));
             return Err(LxStatus::StaleResult);
         }
         // The compatibility carrier has no trusted proof-bearing fields. The
@@ -631,9 +642,22 @@ impl LxHostInner {
                 current,
                 pending.input.payload().context.as_ref(),
                 &[],
-                |c, s| self.engine.prove_l2_candidate(c, s).ok(),
+                |c, s| match self.engine.prove_l2_candidate(c, s) {
+                    Ok(proof) => Some(proof),
+                    Err(error) => {
+                        crate::ai_host::exports::l2_probe(format!(
+                            "prove text={} pinyin={} error={error:?}",
+                            c.text,
+                            c.normalized_syllables.join(" ")
+                        ));
+                        None
+                    }
+                },
             )
-            .map_err(|_| LxStatus::StaleResult)?;
+            .map_err(|error| {
+                crate::ai_host::exports::l2_probe(format!("validate error={error:?}"));
+                LxStatus::StaleResult
+            })?;
         let highlight = snapshot
             .candidates()
             .get(self.highlight as usize)
@@ -659,10 +683,19 @@ impl LxHostInner {
             )
             .map_err(|_| LxStatus::InvalidArgument)?,
         )
-        .map_err(|_| LxStatus::StaleResult)?;
+        .map_err(|error| {
+            crate::ai_host::exports::l2_probe(format!("overlay install error={error:?}"));
+            LxStatus::StaleResult
+        })?;
         if overlay.l1_prefix().len() != snapshot.candidates().len()
             || !overlay.displaced_l1().is_empty()
         {
+            crate::ai_host::exports::l2_probe(format!(
+                "overlay invariant prefix={} snapshot={} displaced={}",
+                overlay.l1_prefix().len(),
+                snapshot.candidates().len(),
+                overlay.displaced_l1().len()
+            ));
             return Err(LxStatus::Internal);
         }
         let identity = self.ai.last_identity();

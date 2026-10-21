@@ -190,7 +190,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         // rightBracket=收起；`-`/`=` 是 `candidateRow`（横排上下行、竖排翻页）；
         // Tab/Shift-Tab 是 `moveSelection`（逐项移动高亮）。
         pageKeyMappingNote.stringValue = "当前固定键位：`-` / `=` 上一行 / 下一行（竖排为翻页），"
-            + "`[` 展开 / `]` 收起，Tab / Shift-Tab 逐项移动高亮。"
+            + "`]` 展开 / `[` 收起，Tab / Shift-Tab 逐项移动高亮。"
 
         // 词库：只读展示当前实际生效的词典路径与来源。
         let dictionary = Self.dictionaryStatus(configStore: configStore)

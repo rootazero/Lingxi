@@ -231,9 +231,9 @@ final class KeyEventNormalizerTests: XCTestCase {
             normalize(stroke(KC.down), composition: true, candidates: false),
             .moveSelection(delta: 1, nowMs: now)
         )
-        // `[` = 展开、`]` = 收起（v2 与旧 spec 相反）。
-        XCTAssertEqual(normalize(stroke(KC.leftBracket), candidates: true), .candidateExpand)
-        XCTAssertEqual(normalize(stroke(KC.rightBracket), candidates: true), .candidateCollapse)
+        // `]` = 展开、`[` = 收起（v2 与旧 spec 相反）。
+        XCTAssertEqual(normalize(stroke(KC.leftBracket), candidates: true), .candidateCollapse)
+        XCTAssertEqual(normalize(stroke(KC.rightBracket), candidates: true), .candidateExpand)
     }
 
     /// F1–F12 等系统功能键（常带 `.function`）保持透传，不被吞键。
@@ -469,18 +469,18 @@ final class KeyEventNormalizerTests: XCTestCase {
         )
     }
 
-    /// 有组成、有候选、无修饰的 `[` → 宿主私有 candidateExpand（keyboard v2：`[` 展开）。
-    func testLeftBracketExpandsWithComposition() {
+    /// 有组成、有候选、无修饰的 `]` → 宿主私有 candidateExpand（keyboard v2：`]` 展开）。
+    func testRightBracketExpandsWithComposition() {
         XCTAssertEqual(
-            normalize(stroke(KC.leftBracket, chars: "["), composition: true, candidates: true),
+            normalize(stroke(KC.rightBracket, chars: "]"), composition: true, candidates: true),
             .candidateExpand
         )
     }
 
-    /// 有组成、有候选、无修饰的 `]` → 宿主私有 candidateCollapse。
-    func testRightBracketCollapsesWithComposition() {
+    /// 有组成、有候选、无修饰的 `[` → 宿主私有 candidateCollapse。
+    func testLeftBracketCollapsesWithComposition() {
         XCTAssertEqual(
-            normalize(stroke(KC.rightBracket, chars: "]"), composition: true, candidates: true),
+            normalize(stroke(KC.leftBracket, chars: "["), composition: true, candidates: true),
             .candidateCollapse
         )
     }
@@ -501,14 +501,14 @@ final class KeyEventNormalizerTests: XCTestCase {
 
     /// 方向无关性：归一化器没有方向输入，横/竖排下私有事件取值完全一致。
     func testBracketShortcutsAreOrientationIndependent() {
-        let expand = normalize(stroke(KC.leftBracket, chars: "["), composition: true, candidates: true)
-        let collapse = normalize(stroke(KC.rightBracket, chars: "]"), composition: true, candidates: true)
+        let expand = normalize(stroke(KC.rightBracket, chars: "]"), composition: true, candidates: true)
+        let collapse = normalize(stroke(KC.leftBracket, chars: "["), composition: true, candidates: true)
         XCTAssertEqual(expand, .candidateExpand)
         XCTAssertEqual(collapse, .candidateCollapse)
         // 竖排中面板忽略这两个事件并交还；归一化层不因此改变输出。
         XCTAssertEqual(
             KeyEventNormalizer.normalize(
-                stroke(KC.rightBracket, chars: "]"),
+                stroke(KC.leftBracket, chars: "["),
                 hasComposition: true,
                 hasCandidates: true,
                 nowMs: now
@@ -579,13 +579,13 @@ final class KeyEventNormalizerTests: XCTestCase {
     func testBracketShortcutsOnlyWithoutShiftWhenHasCandidates() {
         XCTAssertEqual(
             normalize(stroke(KC.leftBracket, chars: "["), composition: true, candidates: true),
-            .candidateExpand,
-            "有候选时无 Shift 的 `[` 应映射 expand"
+            .candidateCollapse,
+            "有候选时无 Shift 的 `[` 应映射 collapse"
         )
         XCTAssertEqual(
             normalize(stroke(KC.rightBracket, chars: "]"), composition: true, candidates: true),
-            .candidateCollapse,
-            "有候选时无 Shift 的 `]` 应映射 collapse"
+            .candidateExpand,
+            "有候选时无 Shift 的 `]` 应映射 expand"
         )
         // 真实 Shift 事件：`characters` 是 `{` / `}`（不是全角【/】，也不做快捷键）。
         XCTAssertEqual(
@@ -609,11 +609,11 @@ final class KeyEventNormalizerTests: XCTestCase {
         // CapsLock 不产生上符号，仍是面板快捷键。
         XCTAssertEqual(
             normalize(stroke(KC.leftBracket, modifiers: [.capsLock], chars: "["), composition: true, candidates: true),
-            .candidateExpand
+            .candidateCollapse
         )
         XCTAssertEqual(
             normalize(stroke(KC.rightBracket, modifiers: [.capsLock], chars: "]"), composition: true, candidates: true),
-            .candidateCollapse
+            .candidateExpand
         )
     }
 
@@ -949,46 +949,46 @@ final class KeyEventNormalizerTests: XCTestCase {
 
     /// Bracket keyCode (33/30) wins over characters when hasCandidates=true.
     func testBracketKeyCodeWinsOverCharacters() {
-        // keyCode 33 (leftBracket) with various chars → candidateExpand when hasCandidates
+        // keyCode 33 (leftBracket) with various chars → candidateCollapse when hasCandidates
         XCTAssertEqual(
             normalize(stroke(KC.leftBracket, chars: "["), candidates: true),
-            .candidateExpand
-        )
-        XCTAssertEqual(
-            normalize(stroke(KC.leftBracket, chars: "【"), candidates: true),
-            .candidateExpand,
-            "keyCode 33 with full-width char should still map to expand"
-        )
-        XCTAssertEqual(
-            normalize(stroke(KC.leftBracket, chars: "】"), candidates: true),
-            .candidateExpand,
-            "keyCode 33 with mismatched full-width char should still map to expand"
-        )
-        XCTAssertEqual(
-            normalize(stroke(KC.leftBracket, chars: nil), candidates: true),
-            .candidateExpand,
-            "keyCode 33 with nil chars should still map to expand"
-        )
-
-        // keyCode 30 (rightBracket) with various chars → candidateCollapse when hasCandidates
-        XCTAssertEqual(
-            normalize(stroke(KC.rightBracket, chars: "]"), candidates: true),
             .candidateCollapse
         )
         XCTAssertEqual(
-            normalize(stroke(KC.rightBracket, chars: "【"), candidates: true),
+            normalize(stroke(KC.leftBracket, chars: "【"), candidates: true),
             .candidateCollapse,
-            "keyCode 30 with full-width char should still map to collapse"
+            "keyCode 33 with full-width char should still map to collapse"
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.leftBracket, chars: "】"), candidates: true),
+            .candidateCollapse,
+            "keyCode 33 with mismatched full-width char should still map to collapse"
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.leftBracket, chars: nil), candidates: true),
+            .candidateCollapse,
+            "keyCode 33 with nil chars should still map to collapse"
+        )
+
+        // keyCode 30 (rightBracket) with various chars → candidateExpand when hasCandidates
+        XCTAssertEqual(
+            normalize(stroke(KC.rightBracket, chars: "]"), candidates: true),
+            .candidateExpand
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.rightBracket, chars: "【"), candidates: true),
+            .candidateExpand,
+            "keyCode 30 with full-width char should still map to expand"
         )
         XCTAssertEqual(
             normalize(stroke(KC.rightBracket, chars: "】"), candidates: true),
-            .candidateCollapse,
-            "keyCode 30 with mismatched full-width char should still map to collapse"
+            .candidateExpand,
+            "keyCode 30 with mismatched full-width char should still map to expand"
         )
         XCTAssertEqual(
             normalize(stroke(KC.rightBracket, chars: nil), candidates: true),
-            .candidateCollapse,
-            "keyCode 30 with nil chars should still map to collapse"
+            .candidateExpand,
+            "keyCode 30 with nil chars should still map to expand"
         )
     }
 

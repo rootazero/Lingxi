@@ -144,7 +144,7 @@ final class InputControllerV2UITests: XCTestCase {
         let visible = try XCTUnwrap(h.panel.visibleSnapshot)
         let old = try XCTUnwrap(visible.payload(forHighlight: visible.highlight))
         let marks = h.client.marks
-        // keyboard v2：无 Shift 时 `[`(33) = 展开候选面板。
+        // keyboard v2：无 Shift 时 `]`(30) = 展开候选面板。
         XCTAssertTrue(h.press(33, characters: "["))
         try assertRevokedWithoutWrite(h, old: old, marks: marks)
     }

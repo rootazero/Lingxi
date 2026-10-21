@@ -147,13 +147,13 @@ public enum KeyEventNormalizer {
         }
 
         // 3.5) 候选窗私有快捷键（spec §5 / keyboard v2）。
-        //      Tab = 下一个候选、Shift+Tab = 上一个候选；`[` = 展开面板、`]` = 收拢面板，
+        //      Tab = 下一个候选、Shift+Tab = 上一个候选；`]` = 展开面板、`[` = 收拢面板，
         //      只在存在候选时生效；没有候选时交还应用，允许输入普通方括号。
         //
         //      修饰策略：Cmd/Ctrl/Option/Fn 已在第 2 步交还；Tab **仅允许 Shift**
         //      （Shift+Tab 是「上一个候选」），CapsLock 等其它修饰一律交还。
         //
-        //      `[` / `]` 按 keyCode 优先，但仅限无 Shift：`[` 展开面板、`]` 收拢面板；
+        //      `[` / `]` 按 keyCode 优先，但仅限无 Shift：`]` 展开面板、`[` 收拢面板；
         //      Shift 产生 `{`/`}` 是真实上符号，按用户规范属于标点输入（中文模式 → 全角
         //      ｛/｝），必须交给第 6 步字符路径。
         //      Cmd/Ctrl/Option/Fn 仍早期交还（第 2 步），无候选必须 passthrough。
@@ -179,11 +179,11 @@ public enum KeyEventNormalizer {
                 nowMs: nowMs
             )
         case KeyCode.leftBracket, KeyCode.rightBracket:
-            // 按用户键位约定：`[` 展开候选面板，`]` 收拢候选面板。
+            // 按用户键位约定：`]` 展开候选面板，`[` 收拢候选面板。
             // 只有无 Shift 才是面板快捷键：Shift+[ / Shift+] 继续输入 `{` / `}`。
             guard hasCandidates else { return .passthrough }
             guard !stroke.modifiers.contains(.shift) else { break }
-            return stroke.keyCode == KeyCode.leftBracket
+            return stroke.keyCode == KeyCode.rightBracket
                 ? .candidateExpand
                 : .candidateCollapse
         default:

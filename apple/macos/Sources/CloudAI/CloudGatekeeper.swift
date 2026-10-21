@@ -130,13 +130,21 @@ public final class CloudGatekeeper {
 
     /// 判断两组事实之间是否存在会影响「是否允许外发」的实质差异。
     private static func securityRelevantChanged(old: CloudFacts, new: CloudFacts) -> Bool {
-        old.aiMasterEnabled != new.aiMasterEnabled
-            || old.provider != new.provider
-            || old.secureInputActive != new.secureInputActive
-            || old.targetConfigured != new.targetConfigured
-            || old.l2AssociationEnabled != new.l2AssociationEnabled
-            || old.l2Consent != new.l2Consent
-            || old.l3AutoConsent != new.l3AutoConsent
+        let changed = [
+            ("aiMaster", old.aiMasterEnabled != new.aiMasterEnabled),
+            ("provider", old.provider != new.provider),
+            ("secureInput", old.secureInputActive != new.secureInputActive),
+            ("targetConfigured", old.targetConfigured != new.targetConfigured),
+            ("l2Assoc", old.l2AssociationEnabled != new.l2AssociationEnabled),
+            ("l2Consent", old.l2Consent != new.l2Consent),
+            ("l3AutoConsent", old.l3AutoConsent != new.l3AutoConsent),
+        ]
+        let any = changed.contains { $0.1 }
+        if any {
+            let names = changed.filter { $0.1 }.map { $0.0 }.joined(separator: ",")
+            os_log(.error, log: logger, "[Gate] securityChanged: %{public}@", names)
+        }
+        return any
     }
 
     /// L2 上行是否允许：旧接口（仅看 ai/secure/mode 三件套）。

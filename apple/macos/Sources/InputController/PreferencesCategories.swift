@@ -1,4 +1,5 @@
 import Foundation
+import HostSupport
 
 /// 偏好设置的一级分类（侧栏条目）。
 ///
@@ -6,33 +7,45 @@ import Foundation
 /// `rawValue` 同时用作内容页标识的一部分，必须保持稳定。
 public enum PreferencesCategory: String, CaseIterable, Sendable {
     case general
-    case chineseEnglish
-    case ai
+    case candidateWindow
+    case chineseInput
+    case fuzzy
+    case cloud
+    case dictionary
+    case statistics
+    case advanced
+    case about
 
     /// 侧栏展示名（中文，与 UI 文案一致）。
     public var displayName: String {
         switch self {
         case .general: return "通用"
-        case .chineseEnglish: return "中文输入"
-        case .ai: return "AI"
+        case .candidateWindow: return "候选窗口"
+        case .chineseInput: return "中文输入"
+        case .fuzzy: return "模糊音"
+        case .cloud: return "云服务"
+        case .dictionary: return "词库"
+        case .statistics: return "统计"
+        case .advanced: return "高级"
+        case .about: return "关于"
         }
     }
 
-    /// 该分类页承载的控件项标识。
+    /// 该分类页承载的控件项标识（页面上**真实存在**的行，不是占位项）。
     ///
     /// 标识使用稳定语义名（与配置键 / 协议名同构），不使用控件序号；
     /// 全部分类之间必须唯一，便于 UI 测试与后续可访问性定位。
-    /// 2026-10-20：`continuationEnabled`（旧「联想」开关）已随功能下线移除，
-    /// 页面不再有对应控件；L2 补充槽位（`correctionTailSlots`）与 AI 总开关保留。
-    /// 2026-10-21：偏好页改为 qingjian 风格的「三分类 + 组内分区」，
-    /// 这里同步登记页面上真实存在的可编辑字段（不是占位项）。
-    /// 隐私 / 学习开关属于应用级通用设置，归入「通用」页；AI / L2 / L3 与云端
-    /// API、授权一起归入「AI」页；输入方案、标点归入「中文输入」页。
+    ///
+    /// 2026-10-21（Task 7）：偏好页扩展为九页导航。页面只放两类行：
+    /// 1. 已有持久化字段 + 已有运行路径（真实可写，保存后立即可用或下次激活可用）；
+    /// 2. 真实只读状态 / 明确的「当前不可用」说明（不伪造开关）。
+    /// 未落地的能力（词库导入、主题、自动更新、运行时调优）一律以状态行披露原因，
+    /// 不出现可点击的假开关。
     public var itemIdentifiers: [String] {
         switch self {
         case .general:
             return [
-                "showPinyinInCandidates",
+                "pageSize",
                 "privacyMode",
                 "learningPaused",
                 "aiDisabledBundleIDs",
@@ -40,7 +53,13 @@ public enum PreferencesCategory: String, CaseIterable, Sendable {
                 "historyDisabledBundleIDs",
                 "learningStatisticsClear"
             ]
-        case .chineseEnglish:
+        case .candidateWindow:
+            return [
+                "showPinyinInCandidates",
+                "candidateWindowTheme",
+                "candidateWindowLayout"
+            ]
+        case .chineseInput:
             return [
                 "inputScheme.quanpin",
                 "inputScheme.xiaohe",
@@ -54,9 +73,14 @@ public enum PreferencesCategory: String, CaseIterable, Sendable {
                 "chinesePunctuationMode",
                 "englishPunctuationMode",
                 "jianpinEnabled",
-                "smartPunctuationEnabled"
+                "smartPunctuationEnabled",
+                "inputSettingsApply",
+                "pageKeyMapping"
             ]
-        case .ai:
+        case .fuzzy:
+            // 与 `FuzzyRule.rawValue`（Rust TUNABLES 名）同构：fuzzy.z_zh … fuzzy.uan_uang。
+            return FuzzyRule.allCases.map { "fuzzy.\($0.rawValue)" } + ["fuzzyRuntimeStatus"]
+        case .cloud:
             return [
                 "aiEnabled",
                 "cloudResponseSpeed",
@@ -71,6 +95,30 @@ public enum PreferencesCategory: String, CaseIterable, Sendable {
                 "cloudL2ConsentSummary",
                 "cloudL2ConsentGrant",
                 "cloudL2ConsentRevoke"
+            ]
+        case .dictionary:
+            return [
+                "dictionaryCurrentPath",
+                "dictionarySourceStatus",
+                "dictionaryManagementUnavailable"
+            ]
+        case .statistics:
+            return [
+                "learningDataDirectory",
+                "learningDataFootprint",
+                "statisticsUnavailable"
+            ]
+        case .advanced:
+            return [
+                "openConfigurationFile",
+                "openConfigurationDirectory",
+                "cloudTuningUnavailable"
+            ]
+        case .about:
+            return [
+                "aboutVersion",
+                "aboutLicense",
+                "aboutUpdateUnavailable"
             ]
         }
     }

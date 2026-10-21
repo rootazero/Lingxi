@@ -1,7 +1,26 @@
 import CLingxiTrackA
+import Darwin
 import Foundation
 import HostSupport
 import RustHostBridge
+
+/// `RTLD_DEFAULT` 在 Darwin 上是 `(void *)-2`；Swift 没有导入这个宏，这里显式给出。
+private func lingxiDefaultSymbolHandle() -> UnsafeMutableRawPointer? {
+    UnsafeMutableRawPointer(bitPattern: -2)
+}
+
+/// 静态能力探测：不创建宿主也能判断当前链接的 Rust 库是否导出 v3 运行时调优符号。
+///
+/// 偏好窗口用它区分「已保存且已生效」与「已保存，待运行时接入」；
+/// 探测只读符号表，不触碰任何 handle。
+public enum HostRuntimeTuningProbe {
+    public static var capabilities: HostRuntimeCapabilities {
+        HostRuntimeCapabilities(
+            pageSize: dlsym(lingxiDefaultSymbolHandle(), "lx_host_set_page_size") != nil,
+            fuzzyMask: dlsym(lingxiDefaultSymbolHandle(), "lx_host_set_fuzzy_mask") != nil
+        )
+    }
+}
 
 /// `LxStatus` 的本地数值镜像（纯目标里不依赖 C 符号）。
 private enum LXStatusCode {
@@ -10,6 +29,8 @@ private enum LXStatusCode {
     /// `LxStatus` 的 `STALE_RESULT`（4）：generation / revision / 身份不匹配。
     static let staleResult: UInt32 = 4
     static let notFound: UInt32 = 5
+    /// `LxStatus` 的 `INTERNAL_ERROR`（255）：未接入的能力一律按内部错误 fail-closed。
+    static let internalError: UInt32 = 255
 }
 
 /// 真实 FFI 后端：把 ``SemanticEvent`` 编码为 `LxEvent`，调用 `lx_host_*`，
@@ -208,6 +229,61 @@ public final class RustFFIBackend: HostBackend {
     public func setJianpin(_ enabled: Bool) throws -> FrameSnapshot {
         guard let handle else { throw Self.destroyed() }
         let status = UInt32(lx_host_set_jianpin(handle, enabled ? 1 : 0))
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.config)
+        }
+        return try Self.currentFrame(handle)
+    }
+
+    // MARK: - 运行时调优（settings UI Task 7）
+
+    /// `lx_host_set_page_size` 的 C 签名（冻结）：`(LxHost*, u32) -> LxStatus`。
+    private typealias SetPageSizeFn = @convention(c) (OpaquePointer, UInt32) -> UInt32
+    /// `lx_host_set_fuzzy_mask` 的 C 签名（冻结）：`(LxHost*, u32) -> LxStatus`。
+    private typealias SetFuzzyMaskFn = @convention(c) (OpaquePointer, UInt32) -> UInt32
+
+    private static let pageSizeSetter: SetPageSizeFn? = RustFFIBackend.lookup("lx_host_set_page_size")
+    private static let fuzzyMaskSetter: SetFuzzyMaskFn? = RustFFIBackend.lookup("lx_host_set_fuzzy_mask")
+
+    private static func lookup<T>(_ name: String) -> T? {
+        guard let symbol = dlsym(lingxiDefaultSymbolHandle(), name) else { return nil }
+        return unsafeBitCast(symbol, to: T.self)
+    }
+
+    /// 当前链接进来的 Rust 库是否导出运行时调优符号。
+    ///
+    /// core 尚未合入 v3 ABI 时两个符号都不存在，返回 `.none`；UI 只显示
+    /// 「已保存，待运行时接入」，不伪造生效。
+    public func runtimeCapabilities() -> HostRuntimeCapabilities {
+        HostRuntimeCapabilities(
+            pageSize: Self.pageSizeSetter != nil,
+            fuzzyMask: Self.fuzzyMaskSetter != nil
+        )
+    }
+
+    /// 运行时切换每页候选数；符号缺失即 fail-closed（抛 `internalError` + `abi`）。
+    ///
+    /// 调用契约与 ``setScheme(_:)`` 相同：setter → `lx_host_current_frame` 是同一
+    /// handle 上连续的两次调用，连续性由 ``RustHostBridge`` 的串行 queue 提供。
+    public func setPageSize(_ pageSize: UInt32) throws -> FrameSnapshot {
+        guard let handle else { throw Self.destroyed() }
+        guard let setter = Self.pageSizeSetter else {
+            throw BridgeError.from(status: LXStatusCode.internalError, stage: BridgeStage.abi)
+        }
+        let status = setter(handle, pageSize)
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.config)
+        }
+        return try Self.currentFrame(handle)
+    }
+
+    /// 运行时安装模糊音位掩码；符号缺失即 fail-closed。
+    public func setFuzzyMask(_ mask: UInt32) throws -> FrameSnapshot {
+        guard let handle else { throw Self.destroyed() }
+        guard let setter = Self.fuzzyMaskSetter else {
+            throw BridgeError.from(status: LXStatusCode.internalError, stage: BridgeStage.abi)
+        }
+        let status = setter(handle, mask)
         guard status == LXStatusCode.ok else {
             throw BridgeError.from(status: status, stage: BridgeStage.config)
         }

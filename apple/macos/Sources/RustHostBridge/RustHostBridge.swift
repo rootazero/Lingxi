@@ -33,6 +33,22 @@ public struct PromotionView: Equatable, Sendable {
 ///
 /// 这是**唯一**允许接触 `lx_host_*` 的能力边界。真实实现
 /// （``RustHostBridgeFFI/RustFFIBackend``）只在 macOS 上存在并引用 C 符号；
+/// 运行时调优能力（settings UI Task 7）。
+///
+/// 只有真实导出了对应 C 符号的后端才报告 `true`；其余一律 `false`。
+/// 未导出的能力由 UI 显示为「已保存，待运行时接入」，**不**伪造生效。
+public struct HostRuntimeCapabilities: Equatable, Sendable {
+    public var pageSize: Bool
+    public var fuzzyMask: Bool
+
+    public init(pageSize: Bool = false, fuzzyMask: Bool = false) {
+        self.pageSize = pageSize
+        self.fuzzyMask = fuzzyMask
+    }
+
+    public static let none = HostRuntimeCapabilities()
+}
+
 /// 纯测试可以注入一个 fake，从而在没有 Rust 静态库时也能验证桥接逻辑。
 ///
 /// 语义约定（与 C ABI 一致）：
@@ -126,6 +142,16 @@ public protocol HostBackend: AnyObject {
     /// fail-closed：未接入该 ABI 的后端一律返回 `false`（调用方**不**消费按键）。
     func canAcceptInputKey(_ key: UInt8) -> Bool
 
+    /// 当前后端导出的运行时调优能力（settings UI Task 7）。
+    ///
+    /// 未接入 v3 ABI 的后端返回 ``HostRuntimeCapabilities/none``，UI 据此把
+    /// 「已保存」与「已生效」分开显示，不谎报生效。
+    func runtimeCapabilities() -> HostRuntimeCapabilities
+    /// 运行时切换每页候选数（`lx_host_set_page_size`，冻结签名 `(host, u32) -> LxStatus`）。
+    func setPageSize(_ pageSize: UInt32) throws -> FrameSnapshot
+    /// 运行时安装模糊音位掩码（`lx_host_set_fuzzy_mask`，冻结签名 `(host, u32) -> LxStatus`）。
+    func setFuzzyMask(_ mask: UInt32) throws -> FrameSnapshot
+
     /// 清除学习统计与上下文（`lx_host_clear_learning_statistics`）。
     ///
     /// 语义（冻结）：保留用户词条；只清 counts / ngram 与 short-context 统计。
@@ -213,6 +239,19 @@ public extension HostBackend {
     /// 导出，真实 backend 直接调用；本默认实现仅保留给没有该能力的 fake。
     func canAcceptInputKey(_ key: UInt8) -> Bool { false }
 
+    /// Task 7：未接入 v3 ABI 的后端没有运行时调优能力。
+    func runtimeCapabilities() -> HostRuntimeCapabilities { .none }
+
+    /// Task 7：没有 `lx_host_set_page_size` 导出时 fail-closed（写操作不得伪造成功）。
+    func setPageSize(_ pageSize: UInt32) throws -> FrameSnapshot {
+        throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
+    }
+
+    /// Task 7：没有 `lx_host_set_fuzzy_mask` 导出时 fail-closed。
+    func setFuzzyMask(_ mask: UInt32) throws -> FrameSnapshot {
+        throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
+    }
+
     /// 清除学习统计：未接入该导出的后端一律 fail-closed。
     ///
     /// 这是写操作（会清 counts / ngram），绝不返回伪造帧；调用方保留旧帧与旧 UI。
@@ -297,6 +336,21 @@ public final class RustHostBridge {
     /// 与 ``setScheme(_:)`` 一样在串行 queue 上完成 setter + 取帧的连续两步。
     public func setJianpin(_ enabled: Bool) throws -> FrameSnapshot {
         try performOnQueue { try backend.setJianpin(enabled) }
+    }
+
+    /// 运行时调优能力（settings UI Task 7）：透传后端探测结果。
+    public var runtimeCapabilities: HostRuntimeCapabilities {
+        performOnQueue { backend.runtimeCapabilities() }
+    }
+
+    /// 运行时切换每页候选数（Task 7）；未导出该符号时抛 ``BridgeError``。
+    public func setPageSize(_ pageSize: UInt32) throws -> FrameSnapshot {
+        try performOnQueue { try backend.setPageSize(pageSize) }
+    }
+
+    /// 运行时安装模糊音掩码（Task 7）；未导出该符号时抛 ``BridgeError``。
+    public func setFuzzyMask(_ mask: UInt32) throws -> FrameSnapshot {
+        try performOnQueue { try backend.setFuzzyMask(mask) }
     }
 
     /// 查询候选切片。

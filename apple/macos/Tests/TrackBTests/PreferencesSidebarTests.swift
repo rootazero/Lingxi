@@ -1,4 +1,5 @@
 import XCTest
+import HostSupport
 @testable import InputController
 
 /// Task 7：偏好设置分类侧栏的纯值模型测试。
@@ -66,16 +67,55 @@ final class PreferencesSidebarTests: XCTestCase {
 
     func testRequiredCategoriesExist() {
         let categories = Set(PreferencesCategory.allCases)
-        XCTAssertEqual(categories, [.general, .chineseEnglish, .ai])
+        XCTAssertEqual(categories, [
+            .general, .candidateWindow, .chineseInput, .fuzzy,
+            .cloud, .dictionary, .statistics, .advanced, .about
+        ])
         XCTAssertEqual(PreferencesCategory.allCases.count, categories.count)
     }
 
-    /// 回归保护：响应速度和授权控件都归入统一 AI 页。
-    func testResponseSpeedBelongsToAIPage() {
-        XCTAssertTrue(PreferencesCategory.ai.itemIdentifiers.contains("cloudResponseSpeed"),
-                      "AI 响应速度必须归属统一 AI 页")
-        XCTAssertTrue(PreferencesCategory.ai.itemIdentifiers.contains("cloudL2ConsentSummary"),
-                      "云端授权摘要必须归属统一 AI 页")
+    /// 回归保护：响应速度和授权控件都归入统一云端页。
+    func testResponseSpeedBelongsToCloudPage() {
+        XCTAssertTrue(PreferencesCategory.cloud.itemIdentifiers.contains("cloudResponseSpeed"),
+                      "响应速度必须归属云端页")
+        XCTAssertTrue(PreferencesCategory.cloud.itemIdentifiers.contains("cloudL2ConsentSummary"),
+                      "云端授权摘要必须归属云端页")
+    }
+
+    /// Task 7：模糊音页的每一项必须与 `FuzzyRule` 一一对应（键名同构，便于 Rust 对齐）。
+    func testFuzzyPageIdentifiersMirrorFuzzyRules() {
+        let expected = FuzzyRule.allCases.map { "fuzzy.\($0.rawValue)" }
+        XCTAssertEqual(PreferencesCategory.fuzzy.itemIdentifiers, expected + ["fuzzyRuntimeStatus"])
+    }
+
+    /// Task 7：每页候选数必须留在通用页，并且只接受 1...45。
+    func testPageSizeLivesOnGeneralPageAndRangeIsBounded() {
+        XCTAssertTrue(PreferencesCategory.general.itemIdentifiers.contains("pageSize"))
+        XCTAssertEqual(LingxiConfiguration.pageSizeRange, 1...45)
+        XCTAssertEqual(LingxiConfiguration.normalizedPageSize(0), LingxiConfiguration.defaultPageSize)
+        XCTAssertEqual(LingxiConfiguration.normalizedPageSize(46), LingxiConfiguration.defaultPageSize)
+        XCTAssertEqual(LingxiConfiguration.normalizedPageSize(17), 17)
+    }
+
+    /// Task 7：词库 / 统计 / 高级 / 关于只放真实只读状态或明确的不可用说明。
+    func testReadOnlyPagesExposeStatusIdentifiers() {
+        XCTAssertTrue(PreferencesCategory.dictionary.itemIdentifiers.contains("dictionaryCurrentPath"))
+        XCTAssertTrue(PreferencesCategory.dictionary.itemIdentifiers.contains("dictionaryManagementUnavailable"))
+        XCTAssertTrue(PreferencesCategory.statistics.itemIdentifiers.contains("learningDataFootprint"))
+        XCTAssertTrue(PreferencesCategory.statistics.itemIdentifiers.contains("statisticsUnavailable"))
+        XCTAssertTrue(PreferencesCategory.advanced.itemIdentifiers.contains("openConfigurationFile"))
+        XCTAssertTrue(PreferencesCategory.advanced.itemIdentifiers.contains("cloudTuningUnavailable"))
+        XCTAssertTrue(PreferencesCategory.about.itemIdentifiers.contains("aboutVersion"))
+        XCTAssertTrue(PreferencesCategory.about.itemIdentifiers.contains("aboutUpdateUnavailable"))
+    }
+
+    /// 不可用的能力不得伪装成开关项：这些标识名必须以“不可用/状态”结尾或带 unavailable。
+    func testUnavailableCapabilitiesAreNeverPresentedAsToggles() {
+        for category in PreferencesCategory.allCases {
+            for identifier in category.itemIdentifiers {
+                XCTAssertFalse(identifier.hasPrefix("toggle"), "禁止伪造开关：\(identifier)")
+            }
+        }
     }
 
     func testEveryCategoryHasDistinctPageIdentifier() {
@@ -94,10 +134,10 @@ final class PreferencesSidebarTests: XCTestCase {
         XCTAssertEqual(selection.currentPageIdentifier, PreferencesCategory.general.pageIdentifier)
         XCTAssertEqual(selection.currentItemIdentifiers, PreferencesCategory.general.itemIdentifiers)
 
-        selection.select(.ai)
-        XCTAssertEqual(selection.currentCategory, .ai)
-        XCTAssertEqual(selection.currentPageIdentifier, "PreferencesPage.ai")
-        XCTAssertEqual(selection.currentItemIdentifiers, PreferencesCategory.ai.itemIdentifiers)
+        selection.select(.cloud)
+        XCTAssertEqual(selection.currentCategory, .cloud)
+        XCTAssertEqual(selection.currentPageIdentifier, "PreferencesPage.cloud")
+        XCTAssertEqual(selection.currentItemIdentifiers, PreferencesCategory.cloud.itemIdentifiers)
     }
 
     func testSidebarSelectionVisitsEveryCategory() {

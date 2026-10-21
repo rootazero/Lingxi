@@ -59,15 +59,17 @@ public struct HostConfig: Equatable, Sendable {
     /// `bundle` / `applicationSupportDirectory` 可注入以便测试；生产调用点
     /// 用默认值（`.main`、用户 Application Support）。
     ///
-    /// `scheme` / `jianpinEnabled` 由宿主从已持久化配置解析后传入：首次创建
+    /// `scheme` / `jianpinEnabled` / `pageSize` 由宿主从已持久化配置解析后传入：首次创建
     /// `RustHostBridge` 前必须生效，否则用户选中的方案要等到下次切换才被引擎看到。
-    /// 缺省保持全拼 + 简拼开，兼容既有调用点与测试。本函数不读配置、不碰 凭据存储。
+    /// 缺省保持全拼 + 简拼开 + 每页 45，兼容既有调用点与测试。本函数不读配置、不碰 凭据存储。
+    /// `pageSize` 的宿主合法范围是 1...45（由候选面板几何决定），越界值回落到 45。
     public static func installedBundle(
         bundle: Bundle = .main,
         applicationSupportDirectory: URL? = nil,
         fileManager: FileManager = .default,
         scheme: UInt32 = HostConfig.schemeQuanpin,
-        jianpinEnabled: Bool = true
+        jianpinEnabled: Bool = true,
+        pageSize: UInt32 = 45
     ) -> HostConfig {
         let supportRoot = applicationSupportDirectory
             ?? fileManager
@@ -87,7 +89,7 @@ public struct HostConfig: Equatable, Sendable {
         return HostConfig(
             dictPath: dictPath,
             learnDir: base?.appendingPathComponent("learn", isDirectory: true).path ?? "",
-            pageSize: 45,
+            pageSize: (1...45).contains(pageSize) ? pageSize : 45,
             scheme: scheme,
             jianpinEnabled: jianpinEnabled
         )

@@ -15,10 +15,82 @@ public enum AIResponseSpeed: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// 模糊音规则（与 Rust `FuzzyRule` 逐条一致，声明顺序即位序）。
+///
+/// `rawValue` 就是持久化键名 `fuzzy_<rawValue>` 的后半段，也是 Rust `EngineConfig`
+/// 的开关名（`core/crates/pinyin/src/fuzzy.rs`）。位序用于 `fuzzyMask`，与 Rust
+/// `FUZZY_RULES` 的 `bit()` 完全一致；不得重排，否则跨语言掩码会错位。
+public enum FuzzyRule: String, CaseIterable, Sendable {
+    case zZH = "z_zh"
+    case cCH = "c_ch"
+    case sSH = "s_sh"
+    case nL = "n_l"
+    case fH = "f_h"
+    case rL = "r_l"
+    case anAng = "an_ang"
+    case enEng = "en_eng"
+    case inIng = "in_ing"
+    case ianIang = "ian_iang"
+    case uanUang = "uan_uang"
+
+    /// 协议名（`z_zh` … `uan_uang`）。
+    public var id: String { rawValue }
+
+    /// 位序：与 `FUZZY_RULES` 的数组下标一致。
+    public var bitIndex: Int {
+        Self.allCases.firstIndex(of: self) ?? 0
+    }
+
+    /// 掩码位（1 << bitIndex）。
+    public var maskBit: UInt32 { 1 << UInt32(bitIndex) }
+
+    /// 展示名。
+    public var displayName: String {
+        switch self {
+        case .zZH: return "z / zh"
+        case .cCH: return "c / ch"
+        case .sSH: return "s / sh"
+        case .nL: return "n / l"
+        case .fH: return "f / h"
+        case .rL: return "r / l"
+        case .anAng: return "an / ang"
+        case .enEng: return "en / eng"
+        case .inIng: return "in / ing"
+        case .ianIang: return "ian / iang"
+        case .uanUang: return "uan / uang"
+        }
+    }
+
+    /// 是否声母规则（UI 分组用）。
+    public var isInitialRule: Bool { bitIndex < 6 }
+}
+
 /// 灵犀统一配置文件结构。Provider 是 L2/L3 共用的唯一模型路由设置。
 public struct LingxiConfiguration: Codable, Equatable, Sendable {
     public var version: Int = 1
     public var showPinyinInCandidates: Bool = false
+
+    /// 每页候选数。Swift 侧上限 45 由候选面板几何决定；Rust 侧接受 1...64。
+    /// 缺字段（旧配置）= 45，与 `HostConfig.installedBundle` 的历史默认一致。
+    public var pageSize: Int = LingxiConfiguration.defaultPageSize
+    public static let defaultPageSize = 45
+    /// 宿主可写入的候选数范围（含端点）。
+    public static let pageSizeRange = 1...45
+
+    // MARK: - 模糊音（11 条，位序见 `FuzzyRule`）
+    // 全部默认关闭：旧配置升级后行为不变。JSON 键是扁平的 `fuzzy_z_zh` 等，
+    // 不是嵌套对象（与 Rust `EngineConfig` 的 TUNABLES 名逐字一致）。
+    public var fuzzyZZH: Bool = false
+    public var fuzzyCCH: Bool = false
+    public var fuzzySSH: Bool = false
+    public var fuzzyNL: Bool = false
+    public var fuzzyFH: Bool = false
+    public var fuzzyRL: Bool = false
+    public var fuzzyAnAng: Bool = false
+    public var fuzzyEnEng: Bool = false
+    public var fuzzyInIng: Bool = false
+    public var fuzzyIanIang: Bool = false
+    public var fuzzyUanUang: Bool = false
     public var inputModeSwitchKey: String = "shift"
     public var inputScheme: String = "quanpin"
     public var jianpinEnabled: Bool = true
@@ -68,6 +140,9 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         case version, showPinyinInCandidates, inputModeSwitchKey, inputScheme
         case jianpinEnabled, chinesePunctuationMode, englishPunctuationMode
         case smartPunctuationEnabled
+        case page_size
+        case fuzzy_z_zh, fuzzy_c_ch, fuzzy_s_sh, fuzzy_n_l, fuzzy_f_h, fuzzy_r_l
+        case fuzzy_an_ang, fuzzy_en_eng, fuzzy_in_ing, fuzzy_ian_iang, fuzzy_uan_uang
         case cloudEndpoint, cloudModel, cloudApiKey, l2Consent
         case ai_master_enabled, ai_response_speed, l2_enabled, provider
         case l2_replacement_slots
@@ -94,6 +169,20 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
             try c.decodeIfPresent(String.self, forKey: .englishPunctuationMode), fallback: "halfwidth")
         // 缺字段（旧配置）= true：默认开启，但只有结构化 ASCII token 才生效。
         smartPunctuationEnabled = try c.decodeIfPresent(Bool.self, forKey: .smartPunctuationEnabled) ?? true
+        // 越界历史值在解码层归一化为默认 45（读路径不改写磁盘）。
+        let rawPageSize = try c.decodeIfPresent(Int.self, forKey: .page_size) ?? Self.defaultPageSize
+        pageSize = Self.normalizedPageSize(rawPageSize)
+        fuzzyZZH = try c.decodeIfPresent(Bool.self, forKey: .fuzzy_z_zh) ?? false
+        fuzzyCCH = try c.decodeIfPresent(Bool.self, forKey: .fuzzy_c_ch) ?? false
+        fuzzySSH = try c.decodeIfPresent(Bool.self, forKey: .fuzzy_s_sh) ?? false
+        fuzzyNL = try c.decodeIfPresent(Bool.self, forKey: .fuzzy_n_l) ?? false
+        fuzzyFH = try c.decodeIfPresent(Bool.self, forKey: .fuzzy_f_h) ?? false
+        fuzzyRL = try c.decodeIfPresent(Bool.self, forKey: .fuzzy_r_l) ?? false
+        fuzzyAnAng = try c.decodeIfPresent(Bool.self, forKey: .fuzzy_an_ang) ?? false
+        fuzzyEnEng = try c.decodeIfPresent(Bool.self, forKey: .fuzzy_en_eng) ?? false
+        fuzzyInIng = try c.decodeIfPresent(Bool.self, forKey: .fuzzy_in_ing) ?? false
+        fuzzyIanIang = try c.decodeIfPresent(Bool.self, forKey: .fuzzy_ian_iang) ?? false
+        fuzzyUanUang = try c.decodeIfPresent(Bool.self, forKey: .fuzzy_uan_uang) ?? false
         cloudEndpoint = try c.decodeIfPresent(String.self, forKey: .cloudEndpoint)
             ?? "https://api.deepseek.com/v1/chat/completions"
         cloudModel = try c.decodeIfPresent(String.self, forKey: .cloudModel) ?? "deepseek-chat"
@@ -157,6 +246,18 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         try c.encode(chinesePunctuationMode, forKey: .chinesePunctuationMode)
         try c.encode(englishPunctuationMode, forKey: .englishPunctuationMode)
         try c.encode(smartPunctuationEnabled, forKey: .smartPunctuationEnabled)
+        try c.encode(pageSize, forKey: .page_size)
+        try c.encode(fuzzyZZH, forKey: .fuzzy_z_zh)
+        try c.encode(fuzzyCCH, forKey: .fuzzy_c_ch)
+        try c.encode(fuzzySSH, forKey: .fuzzy_s_sh)
+        try c.encode(fuzzyNL, forKey: .fuzzy_n_l)
+        try c.encode(fuzzyFH, forKey: .fuzzy_f_h)
+        try c.encode(fuzzyRL, forKey: .fuzzy_r_l)
+        try c.encode(fuzzyAnAng, forKey: .fuzzy_an_ang)
+        try c.encode(fuzzyEnEng, forKey: .fuzzy_en_eng)
+        try c.encode(fuzzyInIng, forKey: .fuzzy_in_ing)
+        try c.encode(fuzzyIanIang, forKey: .fuzzy_ian_iang)
+        try c.encode(fuzzyUanUang, forKey: .fuzzy_uan_uang)
         try c.encode(cloudEndpoint, forKey: .cloudEndpoint)
         try c.encode(cloudModel, forKey: .cloudModel)
         try c.encodeIfPresent(cloudApiKey, forKey: .cloudApiKey)
@@ -194,6 +295,55 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     private static func normalizedPunctuationMode(_ raw: String?, fallback: String) -> String {
         guard let raw, raw == "fullwidth" || raw == "halfwidth" else { return fallback }
         return raw
+    }
+
+    /// 候选数归一化：范围外的值（含 0 / 负数）回落到默认 45。
+    public static func normalizedPageSize(_ raw: Int) -> Int {
+        pageSizeRange.contains(raw) ? raw : defaultPageSize
+    }
+
+    // MARK: - 模糊音读写
+
+    public func isFuzzyEnabled(_ rule: FuzzyRule) -> Bool {
+        switch rule {
+        case .zZH: return fuzzyZZH
+        case .cCH: return fuzzyCCH
+        case .sSH: return fuzzySSH
+        case .nL: return fuzzyNL
+        case .fH: return fuzzyFH
+        case .rL: return fuzzyRL
+        case .anAng: return fuzzyAnAng
+        case .enEng: return fuzzyEnEng
+        case .inIng: return fuzzyInIng
+        case .ianIang: return fuzzyIanIang
+        case .uanUang: return fuzzyUanUang
+        }
+    }
+
+    public mutating func setFuzzy(_ rule: FuzzyRule, enabled: Bool) {
+        switch rule {
+        case .zZH: fuzzyZZH = enabled
+        case .cCH: fuzzyCCH = enabled
+        case .sSH: fuzzySSH = enabled
+        case .nL: fuzzyNL = enabled
+        case .fH: fuzzyFH = enabled
+        case .rL: fuzzyRL = enabled
+        case .anAng: fuzzyAnAng = enabled
+        case .enEng: fuzzyEnEng = enabled
+        case .inIng: fuzzyInIng = enabled
+        case .ianIang: fuzzyIanIang = enabled
+        case .uanUang: fuzzyUanUang = enabled
+        }
+    }
+
+    /// 已启用的规则集合（顺序同 `FuzzyRule.allCases`）。
+    public var enabledFuzzyRules: Set<FuzzyRule> {
+        Set(FuzzyRule.allCases.filter(isFuzzyEnabled))
+    }
+
+    /// 跨 FFI 的掩码：位序与 Rust `FUZZY_RULES` 的 `bit()` 一致。
+    public var fuzzyMask: UInt32 {
+        enabledFuzzyRules.reduce(0) { $0 | $1.maskBit }
     }
 
     public static let `default` = LingxiConfiguration()
@@ -265,6 +415,13 @@ public final class LingxiConfigurationStore: @unchecked Sendable {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(config).write(to: fileURL, options: .atomic)
     }
+
+    /// 配置文件位置（只读暴露，供「高级」页的「打开配置文件」使用）。
+    /// 不提供 setter：路径只在 init 时确定。
+    public var configurationFileURL: URL { fileURL }
+
+    /// 配置文件所在目录（`~/Library/Application Support/Lingxi`）。
+    public var configurationDirectoryURL: URL { fileURL.deletingLastPathComponent() }
 
     public func hasStoredValue(forKey key: String) -> Bool {
         lock.lock(); defer { lock.unlock() }

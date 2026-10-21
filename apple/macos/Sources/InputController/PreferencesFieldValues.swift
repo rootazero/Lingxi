@@ -18,6 +18,8 @@ public struct PreferencesFieldSnapshot: Equatable, Sendable {
     public var aiDisabledBundleIDs: [String]
     public var learningDisabledBundleIDs: [String]
     public var historyDisabledBundleIDs: [String]
+    /// 每页候选数（已在 `LingxiConfiguration.pageSizeRange` 归一化）。
+    public var pageSize: Int
 
     // MARK: 中文输入
 
@@ -27,6 +29,13 @@ public struct PreferencesFieldSnapshot: Equatable, Sendable {
     public var chinesePunctuationMode: PunctuationMode
     public var englishPunctuationMode: PunctuationMode
     public var smartPunctuationEnabled: Bool
+
+    // MARK: 模糊音
+
+    /// 已启用的模糊音规则（顺序同 `FuzzyRule.allCases`）。
+    public var fuzzyRules: Set<FuzzyRule>
+    /// 跨 FFI 的位掩码（与 Rust `FUZZY_RULES` 的 `bit()` 一致）。
+    public var fuzzyMask: UInt32
 
     // MARK: AI（仅只读展示项）
 
@@ -43,6 +52,7 @@ public struct PreferencesFieldSnapshot: Equatable, Sendable {
         aiDisabledBundleIDs = configuration.aiDisabledBundleIDs
         learningDisabledBundleIDs = configuration.learningDisabledBundleIDs
         historyDisabledBundleIDs = configuration.historyDisabledBundleIDs
+        pageSize = LingxiConfiguration.normalizedPageSize(configuration.pageSize)
 
         inputScheme = SchemeCatalogItem(rawValue: configuration.inputScheme) ?? .quanpin
         jianpinEnabled = configuration.jianpinEnabled
@@ -50,6 +60,9 @@ public struct PreferencesFieldSnapshot: Equatable, Sendable {
         chinesePunctuationMode = PunctuationMode(rawValue: configuration.chinesePunctuationMode) ?? .fullwidth
         englishPunctuationMode = PunctuationMode(rawValue: configuration.englishPunctuationMode) ?? .halfwidth
         smartPunctuationEnabled = configuration.smartPunctuationEnabled
+
+        fuzzyRules = configuration.enabledFuzzyRules
+        fuzzyMask = configuration.fuzzyMask
 
         l2ReplacementSlots = L2Settings.normalizedReplacementSlots(configuration.l2ReplacementSlots)
         cloudAPIKeyPlaceholder = Self.cloudAPIKeyPlaceholder(

@@ -41,7 +41,7 @@ L2 Provider 为用户可切换的 `Local` / `Cloud`，历史实现曾把 `Cloud`
 - 引擎对外接口按值返回新对象；按键处理永不 panic、永不返回错误（切片一律 `get(..)`，来自磁盘或计算的索引不信任）。
 - Rust 层不读时钟、不起线程；时间一律由宿主注入，v1 是逻辑 tick（每次正向上屏加一）；落盘由宿主看 `Frame.persist_hint`（reset 后查 `Engine::persist_hint()`）调 `Engine::persist()` 驱动（spec §5.2、§8.3；2026-09-24 修订（分期 4））。
 - 覆盖率 ≥ 80%（计划 3 合入时 96.95%）。
-- 不引入 GPL 代码。rime-ice（GPL）数据只经 `lx-build import-rime` 运行时读取进可下载的 base.lx；测试固定件、样例、注释、`--report` 输出不得含 rime-ice 词条；`assets/eval/hand-200.tsv` 的句子必须原创。
+- 不引入 GPL 代码。大而全词源是 rime-wanxiang（CC-BY-4.0），因语料含维基（share-alike），整产物按 `CC-BY-SA-3.0 AND GFDL-1.3-or-later AND MIT AND Unicode-3.0` 传播；rime-ice 已于 2026-10-22 P4 移除，不再引用；测试固定件、样例、注释、`--report` 输出不得含受许可限制的词条（含 rime-wanxiang 原文）；`assets/eval/hand-200.tsv` 的句子必须原创。
 - `data/` 与 `*.lx` 不入库（`assets/**/*.lx` 例外，目前为空）；不提交二进制 `.lx` 固定件，整句用例用 `assets/sample/sample-bigram.tsv`。
 - 每个 crate 的可调常数集中在该 crate 的 `constants.rs`（spec 附录 B），魔数不散落别处；`--tune` 只覆盖引擎常数（附录 B 位置为 engine 的行），由 `EngineConfig::set(名, 值)` 承接；学习常数经 `LearnerConfig` 在 `FileLearner::open(dir, config)` 注入，v1 不接 `--tune`（2026-09-24 修订（分期 4）：原写「所有可调常数在 `crates/engine/src/constants.rs`」）。
 

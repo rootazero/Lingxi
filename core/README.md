@@ -113,7 +113,7 @@ cargo check -p engine --target aarch64-apple-ios
 
 三本的**词集合是嵌套的**（基础 ⊂ 类别 ⊂ 大而全，缺失 0 / 0 / 0，用
 `cargo run -p dict --example dump_words -- data/out/<tier>.lx` 导出后集合比对验证；`make check-nesting`
-是这条断言的自动化版本）。`base.lx` 的词条数没变，但成分变了：低频的 rime-ice 3 字以上词被基础层
+是这条断言的自动化版本）。`base.lx` 的词条数没变，但成分变了：低频的 rime-wanxiang 3 字以上词被基础层
 与类别层的词替换（`FLAG_BASIC` / `FLAG_CATEGORY` 预留名额），所以体积与二元对数与 2026-09-20 的基线不同。
 
 类别词库与词频门槛的关系（2026-10-21 实测）：类别层的词频门槛是「该词在 LCCC 里被切出来的次数
@@ -130,15 +130,15 @@ cargo check -p engine --target aarch64-apple-ios
 |---|---|---|---|---|---|
 | `basic` | `data/out/seed.lx` | 基础词库 | pinyin-data + phrase-pinyin-data（55,205 词形）；**允许用户替换** | MIT AND Unicode-3.0 | 随安装包分发 |
 | `category` | `data/out/category.lx` | 类别词库 | **基础词库 + THUOCL 领域类别词** | MIT AND Unicode-3.0 | 数据层，**当前引擎不加载** |
-| `comprehensive` | `data/out/base.lx` | 大而全词库 | **rime-ice 全量词 + 基础词库 + 类别词** | GPL-3.0-only | 不进包，宿主首启下载 |
+| `comprehensive` | `data/out/base.lx` | 大而全词库 | **rime-wanxiang 全量词 + 基础词库 + 类别词** | CC-BY-SA-3.0 AND GFDL-1.3-or-later AND MIT AND Unicode-3.0 | 不进包，宿主首启下载 |
 
 文件名 `seed.lx` / `category.lx` / `base.lx` 不变（宿主与下载契约依赖），层级只体现在 `.lx`
 META 的 `name` / `display-name` / `description` 里。**基础词库允许用户替换**：用户可以用自己的
 `seed.lx` 顶替随包分发的那本；其它层级是官方维护的扩充层，不开放替换。
 
 类别词库的词条来自 THUOCL 领域词（词频按灵犀自己的 wiki + LCCC 语料重算，`--min-category-count 2`
-过滤零/低频词），去重基准是**基础词库**（不是 rime-ice）；大而全词库 = rime-ice ∪ 基础词库（`merge-vocab`
-补入基础独有的 2,586 词形）∪ 类别词，与大而全共享同一批类别词（基准层优先、同一本词库里不重复添加，
+过滤零/低频词），去重基准是**基础词库**（不是 rime-wanxiang）；大而全词库 = rime-wanxiang ∪ 基础词库（`merge-vocab`
+补入基础独有的 9,030 词形）∪ 类别词，与大而全共享同一批类别词（基准层优先、同一本词库里不重复添加，
 语料频次复用 `counts/base`）；它目前只作为数据层存在，引擎不加载，供后续领域补全/纠错等能力使用。
 构建顺序：`make seed base category keys check`（`make all` 已按此顺序串好）。
 

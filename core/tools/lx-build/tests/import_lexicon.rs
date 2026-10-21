@@ -277,7 +277,7 @@ fn report_has_statistics_and_new_words_only() {
     // 新词可以写进报告。
     assert!(report.contains("- 计算机\n"), "{report}");
     assert!(report.contains("- 文\n"), "{report}");
-    // 基础词表的词不能进报告（GPL 红线）。
+    // 基础词表的词不能进报告（许可红线）。
     assert!(!report.contains("你好"), "{report}");
     assert!(!report.contains("中文"), "{report}");
     assert!(!report.contains("zhong wen"), "{report}");

@@ -81,7 +81,7 @@ pub fn score(
         let count = counts.get(&entry.text).copied().unwrap_or(0);
         // 预留层的词条（基础层 / 类别层）不受计数门槛裁剪：三层是嵌套的，基础词库的词必须
         // 在每一层都在，类别词是大而全层「必须包含」的部分。门槛的作用是给未分层的
-        // rime-ice 推音词瘦身，不能反过来把已经声明归属的词删掉。
+        // 上游词表（当前 rime-wanxiang）的推音词瘦身，不能反过来把已经声明归属的词删掉。
         let reserved = entry.flags & (FLAG_BASIC | FLAG_CATEGORY) != 0;
         if entry.flags & FLAG_AMBIGUOUS != 0 && count < params.ambiguous_min_count {
             if reserved {
@@ -124,8 +124,8 @@ pub fn score(
 /// 1–2 字词全留；`FLAG_BASIC` 词条预留名额；`FLAG_CATEGORY` 词条再预留名额；其余 ≥ 3 字词
 /// 按 c_eff 降序补到上限。
 ///
-/// 三层是嵌套的（基础 ⊂ 类别 ⊂ 大而全），但大而全层里基础层的词来自 rime-ice 行、flags 常为
-/// 0，纯按 c_eff 裁剪会把低频的 3+ 字基础词挤掉，「其它词库都是基础词库的扩充」就在产物上
+/// 三层是嵌套的（基础 ⊂ 类别 ⊂ 大而全），但大而全层里基础层的词来自上游词表（当前
+/// rime-wanxiang）行、flags 常为 0，纯按 c_eff 裁剪会把低频的 3+ 字基础词挤掉，「其它词库都是基础词库的扩充」就在产物上
 /// 塌了。类别词同理（c_eff 只有伪计数地板）。所以两层都不参与争抢：先给基础层留位置，再给
 /// 类别层留，剩下的名额按 c_eff 分给其它词条。一个词条同时带两位时由基础层先认领，
 /// 只占一份名额、只统计一次。

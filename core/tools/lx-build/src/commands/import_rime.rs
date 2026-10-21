@@ -72,7 +72,7 @@ pub struct Options {
     /// phrase-pinyin-data 格式的短语表，推音时优先于按字笛卡尔积
     #[arg(long)]
     pub phrases: Option<PathBuf>,
-    /// 掉行样例（原文可能含 rime-ice 的词条/注释）落盘到这个路径；不给就不落盘，
+    /// 掉行样例（原文可能含上游词表的词条/注释）落盘到这个路径；不给就不落盘，
     /// `--report` 的输出里也永远不出现样例
     #[arg(long)]
     pub samples: Option<PathBuf>,

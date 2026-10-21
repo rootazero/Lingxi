@@ -23,7 +23,7 @@
 - 未使用 GPL 代码或数据。`/Volumes/TBU4/Github/qingjian`（整体 GPL-3.0-or-later）与 Rime
   `rime-double-pinyin`（GPL-3.0-or-later）**只作为功能事实的交叉核对**：读的是「哪个键对应
   哪个韵母」这一层事实，未复制任何代码、YAML 片段、注释、命名或算法。
-  `core/assets/licenses/rime-ice/`（GPL-3.0-only）只用于运行时生成 `base.lx` 词表，与本目录
+  `core/assets/licenses/rime-ice/`（GPL-3.0-only，2026-10-22 P4 已移除；大而全词源换成 `core/assets/licenses/rime-wanxiang/`）与本目录
   无关。
 - 表内只包含「键位 → 拼音」这一层不可版权化的功能事实；解码、编码、合法键检查全部由
   `shuangpin/scheme.rs` 的共享实现完成，各表文件不含按方案分支的输入逻辑。

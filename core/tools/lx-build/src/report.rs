@@ -78,8 +78,9 @@ pub fn render_import_report(files: &[(String, FileStats)], ties: Option<&TieStat
 /// 没有「格式错误行数」这一项：类别词表有格式不对的行时 `parse_words` 直接报错退出，
 /// 根本走不到出报告这一步（不允许部分导入）。
 ///
-/// 合规红线：报告里绝不出现基础词表的文本、读音或权重（基础词表来自 GPL-3.0 的
-/// rime-ice），只有新增词（来自 MIT 许可的 THUOCL 类别词表）可以列出。
+/// 合规红线：报告里绝不出现基础词表的文本、读音或权重。基础词表当前来自 rime-wanxiang
+/// （CC-BY-4.0），但它上面叠着上游与语料的许可约束，报告一律只写统计数字；只有新增词
+/// （来自 MIT 许可的 THUOCL 类别词表）可以列出。
 pub fn render_lexicon_report(stats: &LexiconStats, new_words: &[String]) -> String {
     let mut out = String::from("# lx-build import-lexicon report\n\n");
     out.push_str("| metric | count |\n|---|---:|\n");
@@ -111,8 +112,9 @@ pub fn render_lexicon_report(stats: &LexiconStats, new_words: &[String]) -> Stri
 
 /// `merge-vocab` 的统计：只有数字。
 ///
-/// 合规红线：报告里绝不出现词条正文——两份输入里 base 可能是 rime-ice 派生（GPL-3.0-only），
-/// 所以这里只写计数与词形数，不贴任何词。
+/// 合规红线：报告里绝不出现词条正文——两份输入里 base 是上游词表派生（当前为
+/// rime-wanxiang，CC-BY-4.0，且可能叠加更严的上游/语料条款），所以这里只写计数与词形数，
+/// 不贴任何词。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MergeStats {
     /// base 的词条数（行）。
@@ -181,9 +183,9 @@ fn render_tie_break(t: &TieStats) -> String {
     out
 }
 
-/// `import-rime --samples` 落盘的内容：掉行样例（原文可能含 rime-ice 的词条/注释）与残余
+/// `import-rime --samples` 落盘的内容：掉行样例（原文可能含上游词表的词条/注释）与残余
 /// 平局样例，跟 `--report` 分开成独立文件，这样 `--report` 的输出永远可以直接提交，不受
-/// GPL 规则约束。
+/// 上游许可条款约束。
 pub fn render_dropped_samples(samples: &[String], kept_ties: &[String]) -> String {
     let mut out = String::from("# lx-build import-rime dropped samples\n\n");
     for sample in samples {

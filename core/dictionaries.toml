@@ -62,13 +62,13 @@ size_limit = 12582912
 [[dictionary]]
 id = "comprehensive"
 display_name = "大而全词库"
-description = "rime-ice 全量词 + 基础词库 + 全部类别词的完整词库；GPL-3.0-only，首启下载，不进安装包"
+description = "万象拼音词库全量词 + 基础词库 + 全部类别词的完整词库；语言模型派生自中文维基（share-alike）与 LCCC，整体按 CC-BY-SA-3.0 传播，首启下载，不进安装包"
 file = "base.lx"
-license = "GPL-3.0-only"
+license = "CC-BY-SA-3.0 AND GFDL-1.3-or-later AND MIT AND Unicode-3.0"
 delivery = "download"
 build_target = "base"
-sources = ["rime-ice", "pinyin-data", "phrase-pinyin-data", "lccc", "wikipedia", "thuocl"]
-notice = ["rime-ice", "pinyin-data", "unicode", "phrase-pinyin-data", "lccc", "wikipedia", "thuocl"]
+sources = ["rime-wanxiang", "wikipedia", "lccc", "pinyin-data", "phrase-pinyin-data", "thuocl"]
+notice = ["rime-wanxiang", "wikipedia", "unicode", "lccc", "pinyin-data", "phrase-pinyin-data", "thuocl"]
 merged_into = []
 vocab_file = "vocab-base.tsv"
 vocab_baseline = "basic"
@@ -79,7 +79,7 @@ size_limit = 62914560
 [[dictionary]]
 id = "comprehensive-wanxiang"
 display_name = "大而全词库（万象）"
-description = "万象拼音词库全量词 + 基础词库 + 全部类别词的完整词库；CC-BY-4.0 全宽松许可，首启下载，不进安装包"
+description = "与 comprehensive 共享同一份词表（万象拼音词库全量词 + 基础词库 + 全部类别词），仅语言模型只用 LCCC；CC-BY-4.0 全宽松许可，首启下载，不进安装包"
 file = "base-wx.lx"
 license = "CC-BY-4.0 AND MIT AND Unicode-3.0"
 delivery = "download"
@@ -87,11 +87,12 @@ build_target = "base-wx"
 sources = ["rime-wanxiang", "pinyin-data", "phrase-pinyin-data", "lccc", "thuocl"]
 notice = ["rime-wanxiang", "pinyin-data", "unicode", "phrase-pinyin-data", "lccc", "thuocl"]
 merged_into = []
-vocab_file = "vocab-base-wx.tsv"
+# 与 comprehensive 共用同一份词表（P4 起两者只差计数语料）。
+vocab_file = "vocab-base.tsv"
 vocab_baseline = "basic"
 lexicon_words = "thuocl-words.tsv"
 min_count = 0
-# 与 comprehensive 同一个上限：词量与语料同构，防失控上限也同构。
+# 与 comprehensive 同一个上限：词量相同，防失控上限也同构。
 # 变体专用验收（不挂进默认 check，base-wx.lx 是旁路产物）：
 #   make base-wx && make check-nesting-wx && make check-wx
 size_limit = 62914560

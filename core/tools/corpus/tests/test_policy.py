@@ -38,8 +38,8 @@ file = "base.lx"
 license = "GPL-3.0-only"
 delivery = "download"
 build_target = "base"
-sources = ["rime-ice", "pinyin-data"]
-notice = ["rime-ice", "pinyin-data"]
+sources = ["example-src", "pinyin-data"]
+notice = ["example-src", "pinyin-data"]
 merged_into = []
 vocab_file = "vocab-base.tsv"
 vocab_baseline = "basic"
@@ -69,7 +69,7 @@ OUT  := $(DATA)/out
 LIC  := assets/licenses
 
 NOTICE_SRCS_SEED := pinyin-data
-NOTICE_SRCS_BASE := rime-ice pinyin-data
+NOTICE_SRCS_BASE := example-src pinyin-data
 
 dirs:
 \tmkdir -p $(RAW)
@@ -100,6 +100,8 @@ check:
 \ttest $$base -le 62914560 || exit 1
 """
 
+# 假仓库的 sources.toml：`example-src` 只是一个「GPL 系上游」的合成样本，
+# 用来驱动 check2 / check8 的 copyleft 判定，不代表本仓库引用任何真实来源。
 SOURCES = """\
 [pinyin-data]
 kind = "git"
@@ -108,9 +110,9 @@ revision = "923b108d"
 files = []
 license = "MIT"
 
-[rime-ice]
+[example-src]
 kind = "git"
-url = "https://example.invalid/rime-ice.git"
+url = "https://example.invalid/example-src.git"
 revision = "158d8a21"
 files = []
 license = "GPL-3.0-only"
@@ -135,7 +137,7 @@ def make_repo(tmp_path: Path) -> Path:
     _write(core / "dictionaries.toml", REGISTRY)
     _write(core / "Makefile", MAKEFILE)
     _write(core / "tools/corpus/sources.toml", SOURCES)
-    for name in ("pinyin-data", "rime-ice", "esdb"):
+    for name in ("pinyin-data", "example-src", "esdb"):
         _write(core / "assets/licenses" / name / "LICENSE", "MIT License\n")
     # 只有 SOURCE.md、没有 LICENSE 的目录（本仓库的 shuangpin 就是这样）：
     # 不算孤立来源，也不该被 check3 追究（它不在任何 notice 里）。
@@ -211,14 +213,14 @@ def test_check2_source_missing_in_sources_toml(tmp_path):
 
 def test_check2_source_without_license(tmp_path):
     core = make_repo(tmp_path)
-    patch(core / "tools/corpus/sources.toml", 'license = "MIT"\n\n[rime-ice]', "license = \"\"\n\n[rime-ice]")
+    patch(core / "tools/corpus/sources.toml", 'license = "MIT"\n\n[example-src]', "license = \"\"\n\n[example-src]")
     assert_fails(problems_of(core), 2, "缺 license 声明")
 
 
 def test_check2_copyleft_source_needs_gpl_package(tmp_path):
     core = make_repo(tmp_path)
     # bundled 的 basic 收了一个 GPL 来源 → copyleft 来源与整包 MIT 不相容。
-    patch(core / "dictionaries.toml", 'sources = ["pinyin-data"]', 'sources = ["pinyin-data", "rime-ice"]')
+    patch(core / "dictionaries.toml", 'sources = ["pinyin-data"]', 'sources = ["pinyin-data", "example-src"]')
     assert_fails(problems_of(core), 2, "copyleft")
 
 
@@ -242,7 +244,7 @@ def test_check3_dir_without_license_file(tmp_path):
 
 def test_check4_notice_sets_differ(tmp_path):
     core = make_repo(tmp_path)
-    patch(core / "Makefile", "NOTICE_SRCS_BASE := rime-ice pinyin-data", "NOTICE_SRCS_BASE := rime-ice")
+    patch(core / "Makefile", "NOTICE_SRCS_BASE := example-src pinyin-data", "NOTICE_SRCS_BASE := example-src")
     assert_fails(problems_of(core), 4, "NOTICE_SRCS_BASE")
 
 
@@ -325,7 +327,7 @@ def test_check8_bundled_with_copyleft_license(tmp_path):
 
 def test_check8_bundled_with_copyleft_source(tmp_path):
     core = make_repo(tmp_path)
-    patch(core / "dictionaries.toml", 'sources = ["pinyin-data"]', 'sources = ["pinyin-data", "rime-ice"]')
+    patch(core / "dictionaries.toml", 'sources = ["pinyin-data"]', 'sources = ["pinyin-data", "example-src"]')
     assert_fails(problems_of(core), 8, "bundled")
 
 

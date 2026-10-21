@@ -1,5 +1,6 @@
 //! Rime `dict.yaml`：头是 `---` 与 `...` 之间的 YAML 子集（name / version / sort / columns /
-//! import_tables），正文按制表符分列。自写解析，不引 YAML 库；只认 rime-ice 用到的写法。
+//! import_tables），正文按制表符分列。自写解析，不引 YAML 库；只认 rime 生态（当前
+//! rime-wanxiang）dict.yaml 用到的写法。
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 

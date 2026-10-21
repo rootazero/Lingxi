@@ -20,7 +20,8 @@ pub const FLAG_AMBIGUOUS: u8 = 0b10;
 pub const FLAG_CATEGORY: u8 = 0b100;
 /// `Slot.flags` bit3：条目属于「基础词库」层。
 ///
-/// 三层是嵌套的（基础 ⊂ 类别 ⊂ 大而全），但大而全层的词多半来自 rime-ice 行、flags 为 0，
+/// 三层是嵌套的（基础 ⊂ 类别 ⊂ 大而全），但大而全层的词多半来自上游词表（当前
+/// rime-wanxiang）行、flags 为 0，
 /// 裁剪时无从区分。导入/合并工具给基础层的词打上这一位，`score::prune` 就能在压缩名额时
 /// 先把它们留下来，保证「其它词库都是基础词库的扩充」在 .lx 产物上也成立。
 ///

@@ -21,13 +21,6 @@ revision = "5bd582fa28cd7143f2f9c852e08e23089d677c44"
 files = ["lccc_base_train.jsonl.gz", "lccc_base_valid.jsonl.gz", "lccc_base_test.jsonl.gz"]
 license = "MIT"
 
-[rime-ice]
-kind = "git"
-url = "https://github.com/iDvel/rime-ice.git"
-revision = "158d8a218b974383336d4e2e7c919affc570d410"
-files = []
-license = "GPL-3.0-only"
-
 [rime-wanxiang]
 kind = "git"
 url = "https://github.com/amzxyz/rime-wanxiang.git"

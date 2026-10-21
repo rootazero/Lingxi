@@ -8,7 +8,7 @@
 //! 两种来源的条目都打 `FLAG_CATEGORY`，标明它属于类别层而不是综合层。
 //!
 //! 词表数据只进词表文件与 `--samples`；`--report` 只写统计数字与新增词，绝不写基础词表
-//! （GPL-3.0）的任何文本、读音或权重。
+//! 的任何文本、读音或权重（基础词表当前是 rime-wanxiang 派生，受其上游许可约束）。
 use std::collections::HashSet;
 use std::path::Path;
 

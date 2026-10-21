@@ -163,6 +163,32 @@ def test_convert_writes_three_files_and_report(tmp_path):
     assert f"音节数超过 {wanxiang.MAX_SYLLABLES}" in text
 
 
+def test_convert_ignores_non_whitelisted_dicts(tmp_path):
+    """取用范围是固定白名单：上游新增 en / mixed / cuoyin / duoyin 之类不会被静默纳入。"""
+    raw = tmp_path / "raw"
+    write_dicts(
+        raw,
+        {
+            "zi": "阿\ta\t1\n",
+            "jichu": "阿爸\tā bà\t1\n",
+            "diming": "阿坝\tā bà\t1\n",
+            "en": "hello\th e l l o\t1\n",
+            "mixed": "abc中文\tabc zhōng wén\t1\n",
+            "cuoyin": "阿爸\tā bà\t1\n",
+            "duoyin": "阿\tā\t1\n",
+        },
+    )
+    out_dir = tmp_path / "wanxiang"
+    stats = wanxiang.convert(raw, out_dir)
+    assert wanxiang.FILE_NAMES == ("zi", "jichu", "diming")
+    assert sorted(p.name for p in out_dir.iterdir()) == [
+        "diming.dict.yaml",
+        "jichu.dict.yaml",
+        "zi.dict.yaml",
+    ]
+    assert [stat.name for stat in stats.files] == ["zi", "jichu", "diming"]
+
+
 def test_convert_requires_all_three_dicts(tmp_path):
     raw = tmp_path / "raw"
     write_dicts(raw, {"zi": "阿\ta\t1\n"})

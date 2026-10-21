@@ -16,22 +16,22 @@
 |---|---|---|---|---|---|
 | `basic` | `seed.lx` | 基础词库 | pinyin-data（kTGHZ2013 / kMandarin_8105）+ phrase-pinyin-data，实测 55,679 条词条 / 55,205 词形 | MIT AND Unicode-3.0 | 随安装包内分发（允许用户替换） |
 | `category` | `category.lx` | 类别词库 | **基础词库 + THUOCL 领域类别词**（MIT）：基础 55,205 词形 + 约 140,901 个基础词库没有的类别词 | MIT AND Unicode-3.0 | 数据层，当前引擎不加载 |
-| `comprehensive` | `base.lx` | 大而全词库 | **rime-ice 全量词 + 基础词库 + 类别词** = 1,878,138 + 2,586 + 8,769 ≈ 1,889,493 条 | GPL-3.0-only | 不进包，宿主首启下载 |
+| `comprehensive` | `base.lx` | 大而全词库 | **rime-wanxiang 全量词 + 基础词库 + 类别词** = 1,630,244 + 9,030 + 84,986 ≈ 1,724,260 条 | CC-BY-SA-3.0 AND GFDL-1.3-or-later AND MIT AND Unicode-3.0 | 不进包，宿主首启下载 |
 
 文件名 `seed.lx` / `category.lx` / `base.lx` 是 macOS 宿主与下载契约的一部分，**不随层级改名**；层级只体现在 `.lx` META 的 `name`（以及 `display-name` / `description`）里。
 
 ### 为什么大而全要 merge 基础词库
 
-rime-ice 词表（1,878,138 条 / 1,863,402 词形）并不覆盖基础词库：基础词库 55,205 词形里**有 2,586 个 rime-ice 没有**。如果大而全只 = rime-ice ∪ 类别词，这 2,586 个基础词就会在大而全里消失——与「其它词库都是基础词库的扩充」直接矛盾。
+rime-wanxiang 词表（1,630,244 条 / 1,624,223 词形）并不覆盖基础词库：基础词库 55,205 词形里**有 9,030 个 rime-wanxiang 没有**。如果大而全只 = 万象词表 ∪ 类别词，这 9,030 个基础词就会在大而全里消失——与「其它词库都是基础词库的扩充」直接矛盾。
 
 所以大而全分两步建：
 
-1. `merge-vocab --base vocab-rime.tsv --add vocab-basic.tsv` → `vocab-comprehensive.tsv`：**base 赢**，base 的行逐字节不动，只追加 `add` 里 `text` 不在 `base` 的词条（同一 `text` 的多条读音整组追加/整组丢弃）。这一步补进那 2,586 个基础独有词。
+1. `merge-vocab --base vocab-rime.tsv --add vocab-basic.tsv` → `vocab-comprehensive.tsv`：**base 赢**，base 的行逐字节不动，只追加 `add` 里 `text` 不在 `base` 的词条（同一 `text` 的多条读音整组追加/整组丢弃）。这一步补进那 9,030 个基础独有词。
 2. `import-lexicon --vocab vocab-comprehensive.tsv --words thuocl-words.tsv` → `vocab-base.tsv`：再并入 THUOCL 类别词。
 
 ### 类别层的去重基准是基础词库
 
-类别层的去重基准是**基础词库**，不是 rime-ice：
+类别层的去重基准是**基础词库**，不是万象词表：
 
 ```
 import-lexicon --vocab vocab-basic.tsv --words thuocl-words.tsv \
@@ -42,7 +42,7 @@ import-lexicon --vocab vocab-basic.tsv --words thuocl-words.tsv \
 - `vocab-category-only.tsv` = **只含基础词库没有的类别词**（本次新增的那一批），仅作统计/审计用，**不打包**。
 - THUOCL 原始 156,289 个唯一词形中，拼音键空间不可编码的 8,259 条已在 `core/tools/corpus/corpus/lexicon/thuocl.py` 过滤掉（3,146 条含非汉字字符、5,111 条 > 8 音节、2 条含空白），剩 148,032；与基础词库交集 7,131，所以类别层新增 ≈ 140,901。
 
-大而全层的去重基准则是 `vocab-comprehensive.tsv`（rime-ice ∪ 基础词库），THUOCL 里已在那里的词跳过、保留原读音与权重。
+大而全层的去重基准则是 `vocab-comprehensive.tsv`（rime-wanxiang ∪ 基础词库），THUOCL 里已在那里的词跳过、保留原读音与权重。
 
 ## 外部来源（钉死版本）
 
@@ -52,11 +52,10 @@ import-lexicon --vocab vocab-basic.tsv --words thuocl-words.tsv \
 |---|---|---|---|
 | `wikipedia` | `20231101.zh@b04c8d1c` | CC-BY-SA-3.0 AND GFDL-1.3-or-later | 语料 |
 | `lccc` | `base@5bd582fa` | MIT | 语料 |
-| `rime-ice` | `158d8a21` | GPL-3.0-only | 大而全词表的全量词条 |
+| `rime-wanxiang` | `242d79e8`（tag `v18.1.4`） | CC-BY-4.0 | 大而全词表 `base.lx` 与全宽松变体 `base-wx.lx` 的全量词条（见「万象变体」一节） |
 | `pinyin-data` | `923b108d` | MIT | 逐字读音 |
 | `phrase-pinyin-data` | `cee0ed6e` | MIT | 整词读音 |
 | `thuocl` | `a30ce79d` | MIT | 类别词库与大而全词库的领域类别词（新增） |
-| `rime-wanxiang` | `242d79e8`（tag `v18.1.4`） | CC-BY-4.0 | 大而全的**替代变体** `base-wx.lx` 的全部词条（见「万象变体」一节） |
 
 英文词表来源（`esdb` / `typos` / `cspell-software-terms`，见 `sources.toml`）只产出数据资产
 `english-words.tsv` / `english-typos.tsv`，**不进任何 `.lx`**：`.lx` 的键空间只有 414 个
@@ -71,16 +70,17 @@ import-lexicon --vocab vocab-basic.tsv --words thuocl-words.tsv \
 ## 步骤
 1. `make download` —— 版本全部来自 `tools/corpus/sources.toml`
 2. `make corpus` —— 繁转简、切句、去重、留出 1%
-3. `make lexicon` —— 聚合目标，等价于依次跑 `make lexicon-thuocl` 与 `make lexicon-english`（两个都可单独调用）：
+3. `make lexicon` —— 聚合目标，等价于依次跑 `make lexicon-thuocl`、`make lexicon-english` 与 `make lexicon-wanxiang`（三个都可单独调用）：
    `lexicon-thuocl` → `thuocl-words.tsv`（两列 `text<TAB>categories`，已去重、已按 text 的 UTF-8 字节排序）；
-   `lexicon-english` → `english-words.tsv` + `english-typos.tsv`（只作数据资产，不进 `.lx`）。
+   `lexicon-english` → `english-words.tsv` + `english-typos.tsv`（只作数据资产，不进 `.lx`）；
+   `lexicon-wanxiang` → `wanxiang/{zi,jichu,diming}.dict.yaml`（`rime-wanxiang` 的清洗产物，见「万象变体」一节）。
    两个子命令的 `--raw` 口径一致，**都传 raw 根目录** `data/raw`：THUOCL 的文件实际落在
    `data/raw/thuocl/data/THUOCL_*.txt`，由转换器按 `<raw>/thuocl/data/` 定位；english 要同时读三个来源，同样需要根目录。
 4. `make vocab` —— 五步固定顺序（词表中间产物清单见「产物」一节）：
    1. `import-seed --tghz … --primary … --phrases … --out vocab-basic.tsv`（基础词库词表）；
-   2. `import-rime --dict … --out vocab-rime.tsv`（rime-ice 全量词表）；
+   2. `import-rime --dict … --out vocab-rime.tsv`（`rime-wanxiang` 清洗后的 zi / jichu / diming 三本词表）；
    3. `merge-vocab --base vocab-rime.tsv --add vocab-basic.tsv --out vocab-comprehensive.tsv --report report-merge.md`
-      （大而全第 1 步：rime-ice ∪ 基础词库，base 赢，只追加 `add` 里 `text` 不在 `base` 的词）；
+      （大而全第 1 步：rime-wanxiang ∪ 基础词库，base 赢，只追加 `add` 里 `text` 不在 `base` 的词）；
    4. `import-lexicon --vocab vocab-comprehensive.tsv --words thuocl-words.tsv --out vocab-base.tsv`
       （大而全第 2 步：+ THUOCL 类别词）；
    5. `import-lexicon --vocab vocab-basic.tsv --words thuocl-words.tsv --out vocab-category.tsv --out-category vocab-category-only.tsv`
@@ -93,7 +93,7 @@ import-lexicon --vocab vocab-basic.tsv --words thuocl-words.tsv \
 5. `make counts` —— 两遍一元最大概率切词统计，**三层各用各的计数字典**：
    - `counts/seed`：`vocab-basic.tsv` + 仅 LCCC → 供 `seed.lx`（宽松许可产物，不能沾维基）。
    - `counts/category`：`vocab-category.tsv` + 仅 LCCC → 供 `category.lx`。
-   - `counts/base`：`vocab-base.tsv` + wiki + LCCC → 供 `base.lx`（GPL-3.0-only，可以用维基语料）。
+   - `counts/base`：`vocab-base.tsv` + wiki + LCCC → 供 `base.lx`（CC-BY-SA-3.0 share-alike 层，可以用维基语料）。
    **为什么类别层不共用 `counts/base`**：维基语料的许可是 CC-BY-SA-3.0 AND GFDL-1.3-or-later
    （share-alike），维基派生的语言模型不能藏进标着 `MIT AND Unicode-3.0` 的类别词库里；
    基础层 `seed.lx` 从一开始就是只用 LCCC 的，类别层沿用同一口径。
@@ -116,7 +116,7 @@ import-lexicon --vocab vocab-basic.tsv --words thuocl-words.tsv \
 三层是嵌套的（`basic ⊂ category ⊂ comprehensive`），所以**每一层的去重基准都是它上一层**：
 
 - 类别层的基准是**基础词库**：`import-lexicon --vocab vocab-basic.tsv` 产出 `vocab-category.tsv`（基础词库 + 类别词）。基础词库已有的词保留基础那一条的读音与权重，不重复添加。
-- 大而全层的基准是**rime-ice ∪ 基础词库**（`merge-vocab` 的产物 `vocab-comprehensive.tsv`）：THUOCL 词若已在那张表里就只保留那一条，只有它没有的词才新增（`import-lexicon --vocab vocab-comprehensive.tsv` 产出 `vocab-base.tsv`）。
+- 大而全层的基准是**rime-wanxiang ∪ 基础词库**（`merge-vocab` 的产物 `vocab-comprehensive.tsv`）：THUOCL 词若已在那张表里就只保留那一条，只有它没有的词才新增（`import-lexicon --vocab vocab-comprehensive.tsv` 产出 `vocab-base.tsv`）。
 - 同一本词库内部不出现重复词条（导入层合并，不靠运行时去重）；一个词的多个领域标签取并集，不因为多源出现就写多条。
 - 去重基准是**词表文本集合**，不是频次：判断“上一层有没有”看那张词表的文本列。
 
@@ -145,7 +145,7 @@ import-lexicon --vocab vocab-basic.tsv --words thuocl-words.tsv \
 
 - **体积差异主要来自词条数与后继词数**，而不是层级本身。
 - **许可口径优先于体积口径**：基础层与类别层是宽松许可产物，只能用 LCCC（MIT）语料；大而全是
-  GPL-3.0-only，才引入维基语料。
+  含维基派生的 share-alike 层（CC-BY-SA-3.0 AND GFDL-1.3-or-later），才引入维基语料。
 - **体积门禁是防失控上限，不是层级标识**。`category.lx` 的门禁是 12 MiB（12,582,912 字节，
   `CATEGORY_SIZE_LIMIT`），注册表 `core/dictionaries.toml` 的 `size_limit` 与 `core/Makefile`
   必须一致（`make check-policy` 会校验）。全量实测 `category.lx` = 7,586,616 字节（7.24 MiB），
@@ -161,7 +161,7 @@ THUOCL 领域词），以及 `check-nesting` 里的「类别词库比基础词�
 
 `pack` 的 `--max-entries` 裁剪不是单纯按频次从高到低截断。类别词在语料里频次低（有效计数
 `c_eff` 只有伪计数地板），纯按 `c_eff` 裁剪会把它们全挤掉，「大而全词库内含类别词」就落空；
-基础层词同理（它们大多来自 rime-ice 行，`flags = 0`，不受任何保护）。`core/tools/lx-build/src/score.rs` 的裁剪顺序是：
+基础层词同理（它们大多来自 rime-wanxiang 行，`flags = 0`，不受任何保护）。`core/tools/lx-build/src/score.rs` 的裁剪顺序是：
 
 1. **≤ 2 字词全留**（不参与争抢名额）。
 2. **全部 `FLAG_BASIC` 词条预留名额**（基础层的词）：按 `c_eff` 降序（并列按文本升序，结果确定）占用剩余名额。
@@ -185,26 +185,46 @@ THUOCL 领域词），以及 `check-nesting` 里的「类别词库比基础词�
 
 ## 万象变体：`base-wx.lx`（`comprehensive-wanxiang`）
 
-大而全词库的**同许可证栈替代品**：词条换成 `rime-wanxiang`（CC-BY-4.0），整条许可栈收敛为
-`CC-BY-4.0 AND MIT AND Unicode-3.0`。
+`base.lx` 的**全宽松许可姊妹产物**：**词表与 `base.lx` 完全相同**（`vocab-base.tsv`：rime-wanxiang
+清洗后三本词表 + 基础词库 + THUOCL 类别词），整条许可栈收敛为 `CC-BY-4.0 AND MIT AND Unicode-3.0`。
+两者**只差计数语料**——这是 P4（2026-10-22）把万象从旁路改成默认词源之后的形态。
 
-**语言模型只用 LCCC**（`counts/base-wx`），与 `base.lx`（wiki + LCCC）不同口径。原因是维基的
+| | `base.lx`（`comprehensive`） | `base-wx.lx`（`comprehensive-wanxiang`） |
+|---|---|---|
+| 词表 | `vocab-base.tsv` | **同一份** `vocab-base.tsv` |
+| 计数语料 | wiki + LCCC（`counts/base`） | **仅 LCCC**（`counts/base-wx`） |
+| 许可 | CC-BY-SA-3.0 AND GFDL-1.3-or-later AND MIT AND Unicode-3.0 | CC-BY-4.0 AND MIT AND Unicode-3.0 |
+
+**语言模型只用 LCCC**，与 `base.lx`（wiki + LCCC）不同口径。原因是维基的
 许可是 `CC-BY-SA-3.0 AND GFDL-1.3-or-later`（share-alike），它派生的语言模型不能装在一个标称
 全宽松的产物里——一旦引入，整层就得跟着 share-alike，与本层「许可收敛、将来可随包分发」的目标
 直接矛盾。这与 `counts/seed` / `counts/category` 只用 LCCC 是同一条规则。
-代价：本层失去维基语料的覆盖面，词频分布会比 `base.lx` 更依赖 LCCC 的口语/新闻语域，可接受性
-需靠 eval 判断。因此它**不是**与 `base.lx` 的纯词表 A/B（语料口径同时变了），对比时必须把
-这两项因素分开看。
+代价：本变体失去维基语料的覆盖面，词频分布比 `base.lx` 更依赖 LCCC 的口语/新闻语域。
+
+因此「换词源」与「换语料」的代价是分开量化过的——但这两个数字的性质不同：
+
+- **一次性本地对照实验（未入库，不能由本仓库的 `Makefile` 复现）**：`data/experiments/base-wx-ctl.lx`
+  （53,928,528 字节）是手工 pack 的对照件，评测得 wiki-quanpin 85.89% / lccc-quanpin 88.38% /
+  hand-200 91.62%。它只回答一个问题：同一份万象词表配 **wiki+LCCC** 语料，准确率会不会掉。
+  **它既不是仓库产物，也不是默认 `base.lx` 的验收证据**；其报告在 `data/` 下（gitignore），
+  不在 `docs/eval/`。
+- **已入库的交付证据**：`docs/eval/2026-10-23-*.md`（新默认 `base.lx` 的六组评测，见§评测批次）。
+
+对照实验的结论是“语料不该跟着换”——这就是语料保持 wiki+LCCC 的依据。默认产物的实际数字一律
+以 `docs/eval/2026-10-23-*` 为准，不要把上面的 85.89 / 88.38 当作 `base.lx` 的评测值。
+而仅 LCCC 语料的 `base-wx.lx` 在 wiki 两组上掉到 65.21% / 68.75%（`docs/eval/2026-10-22-*.md`），
+所以它只能做全宽松变体，不能当默认。
 
 ```
-make base-wx   # 等价于 dirs → download → counts-wx → 打包
+make base-wx   # 等价于 dirs → counts（WX_GOALS 守卫触发 counts/base-wx）→ 打包
 ```
 
-它**不在 `make all` 的依赖图里**：`vocab` 与 `counts` 配方末尾各有一条 `WX_*` 步骤，由
-`WX_GOALS`（`$(filter vocab-wx counts-wx base-wx,$(MAKECMDGOALS))`）守卫，只有命令行直接点
-万象入口时才执行。`WX_GOALS` 的定义处写着为什么这样做（命令本体只有一份，`check-policy` 的
-check9/check10 只解析 `vocab` / `counts` 两个配方）；代价是这三个目标**必须直接调用**——将来
-加聚合目标时要自己把目标名加进那个 filter。
+它**不在 `make all` 的依赖图里**：`counts` 配方末尾有一条 `WX_*` 计数步骤，由
+`WX_GOALS`（`$(if $(filter base-wx,$(MAKECMDGOALS)),1)`）守卫，只有命令行直接点 `base-wx` 时才执行。
+这条计数**必须留在 `counts` 配方里**：`check-policy` 的 check9/check10 只解析 `vocab` / `counts`
+两个配方，写到别的目标里检查器就看不见。代价是 `make base-wx` 会把 `counts/{base,seed,category}`
+一并重算（幂等，但 `counts/base` 是流水线里最重的一步）；要省这笔只能改 policy 的 check10 解析
+范围，不要在 Makefile 里绕。
 
 ### 前置清洗：`make lexicon-wanxiang`
 
@@ -238,11 +258,11 @@ Tab 三列，**没有问题的行逐字节复制**，只重写被清洗的行。
 ## 产物
 - `data/out/seed.lx`（`basic`，基础词库，随 App 打包，MIT AND Unicode-3.0）与 `data/out/NOTICE-seed.txt`
 - `data/out/category.lx`（`category`，类别词库，MIT AND Unicode-3.0，**当前引擎不加载，只作数据层**）与 `data/out/NOTICE-category.txt`
-- `data/out/base.lx`（`comprehensive`，大而全词库，GPL-3.0-only，**不进 App Store 包**，宿主首启下载）与 `data/out/NOTICE-base.txt`
-- `data/out/base-wx.lx`（`comprehensive-wanxiang`，大而全的 CC-BY-4.0 替代变体，**不进包**，只在 `make base-wx` 时产出）与 `data/out/NOTICE-base-wx.txt`
+- `data/out/base.lx`（`comprehensive`，大而全词库，CC-BY-SA-3.0 AND GFDL-1.3-or-later AND MIT AND Unicode-3.0，**不进 App Store 包**，宿主首启下载）与 `data/out/NOTICE-base.txt`
+- `data/out/base-wx.lx`（`comprehensive-wanxiang`，与 `base.lx` 同一份词表的 CC-BY-4.0 全宽松变体，**不进包**，只在 `make base-wx` 时产出）与 `data/out/NOTICE-base-wx.txt`
 - `data/generated/report-{seed,category,base}.md`（副本入库到 `docs/data/reports/`）
-- `data/generated/vocab-basic.tsv`（基础词库词表）、`vocab-rime.tsv`（rime-ice 全量词表）、
-  `vocab-comprehensive.tsv`（rime-ice ∪ 基础词库，大而全第 1 步）、
+- `data/generated/vocab-basic.tsv`（基础词库词表）、`vocab-rime.tsv`（rime-wanxiang 清洗后全量词表）、
+  `vocab-comprehensive.tsv`（rime-wanxiang ∪ 基础词库，大而全第 1 步）、
   `vocab-base.tsv`（大而全最终词表）、`vocab-category.tsv`（基础词库 + 类别词）、
   `vocab-category-only.tsv`（仅基础词库没有的类别词，统计/审计用，不打包）
 - `data/generated/{thuocl-words,english-words,english-typos}.tsv`
@@ -252,17 +272,17 @@ Tab 三列，**没有问题的行逐字节复制**，只重写被清洗的行。
 三份 NOTICE 都是自包含的合规包：`lx-build pack --notice` 先写来源列表（名称/版本/许可
 id），`Makefile` 的 `seed`/`category`/`base` 目标随后各追加一份 `assets/licenses/<来源>/LICENSE*`
 的许可全文（seed：pinyin-data、unicode、phrase-pinyin-data、lccc；category：thuocl、
-pinyin-data、unicode、phrase-pinyin-data、lccc；base：rime-ice、pinyin-data、unicode、
+pinyin-data、unicode、phrase-pinyin-data、lccc；base：rime-wanxiang、pinyin-data、unicode、
 phrase-pinyin-data、lccc、wikipedia、thuocl）——下载页/分发包附上 NOTICE 即附上了全部
 许可原文，不必再单独链接每个上游仓库。
 
 ### 报告入库（副本进 `docs/data/reports/`）
 
-`import-rime` 的 dropped-row 样例（`dict.yaml` 的行号与词条原文，来自 rime-ice，
-GPL-3.0-only）不会写进 `--report` 生成的 markdown，而是由 `--samples` 单独落盘
+`import-rime` 的 dropped-row 样例（`dict.yaml` 的行号与词条原文，来自 rime-wanxiang，
+CC-BY-4.0）不会写进 `--report` 生成的 markdown，而是由 `--samples` 单独落盘
 （`Makefile` 的 `vocab` 目标传 `--samples $(GEN)/samples-import-rime.md`）；这个样例
 文件跟其余生成文件一样在 `data/` 下、被 `.gitignore` 排除，不会被提交。`--report` 产出
-的 `data/generated/report-import-rime.md` 本身不含 rime-ice 原文词条/注释/权重，可以原样拷贝：
+的 `data/generated/report-import-rime.md` 本身不含 rime-wanxiang 原文词条/注释/权重，可以原样拷贝：
 
 ```bash
 mkdir -p docs/data/reports
@@ -276,16 +296,47 @@ cp data/generated/report-import-lexicon-base.md docs/data/reports/$d-import-lexi
 cp data/generated/report-import-lexicon-category.md docs/data/reports/$d-import-lexicon-category.md
 ```
 
-`report-merge.md` 与两份 `report-import-lexicon-*.md` 只含统计数字与新词文本，不含 rime-ice
+`report-merge.md` 与两份 `report-import-lexicon-*.md` 只含统计数字与新词文本，不含 rime-wanxiang
 原文词条/注释/权重，可原样入库。注意两份 `import-lexicon` 报告的 “new words” 段会列出**全部**
 新增词（类别层实测 ~138,615 条、大而全层 ~8,703 条，都是 THUOCL 的 MIT 词，文件约 2.1MB / 96KB），
 入库前按体积与可读性取舍；被丢弃的词（无读音）走 `--samples`，落在 gitignore 内。
 
-提交前额外用 `git grep` 抽查一遍三份报告与 `README.md`，确认没有其它 rime-ice 原文词条/注释/权重混入（LM 探针的后继词与我们自己语料算出的概率值不受此限制，可以保留）。
+提交前额外用 `git grep` 抽查一遍三份报告与 `README.md`，确认没有其它 rime-wanxiang 原文词条/注释/权重混入（LM 探针的后继词与我们自己语料算出的概率值不受此限制，可以保留）。
+
+## 评测批次与复现凭据（2026-10-23）
+
+`2026-10-23` 是**本次词源迁移的评测批次标签**，不是文件生成时的系统日期（生成机上 `date` 与批次名
+无关）；六份报告由 `make eval DATE=2026-10-23` 一次跑出，全部基于同一份 `data/out/base.lx`。
+`docs/eval/2026-10-21-*`（旧 `base.lx`）与 `2026-10-22-*`（仅 LCCC 语料的全宽松变体）是历史记录，
+**不改名、不重跑、不覆盖**。
+
+复现凭据：本机 `make base` 强制重建后的实测值（`data/` 全部在 gitignore 内，哈希只用于对账）：
+
+| 文件 | 字节 | sha256 |
+|---|---:|---|
+| `data/generated/vocab-rime.tsv` | 65,690,731 | `184778a5e7e3ac92491d9b348e28b8c925592a1ab534dff5491bfb46c71f55a5` |
+| `data/generated/vocab-comprehensive.tsv` | 66,063,511 | `adf537680f064f07defcba6ee623f5e31d43ff4b3a3253b4c7ddb6bc7a649569` |
+| `data/generated/vocab-base.tsv` | 70,101,116 | `a7953e91ba9369ee32da88452ddb665ee31ba51e9276c7281946e6dc2c00ff12` |
+| `data/generated/counts/base/unigram.tsv` | 16,854,610 | `ca18cfd409f7cab8b207e13ad8ff0b1bd93ef2d70436f913f0037a209a18c8cd` |
+| `data/generated/counts/base/bigram.tsv` | 182,522,312 | `b8b9cfa4771442923f1980b0f2e29c5682de596f706009b6bc1433a4fbeb6f55` |
+| `data/out/base.lx` | 53,928,832 | `31d530c19534491850ae8ffe4d635bea3a13b57562f2986a8c549d942e51fe7a` |
+| `data/out/base-wx.lx` | 29,967,536 | `9940aa81e19f628d5bd78202c15710475754e83f8a7b66986c0aa71bb23af57f` |
+
+重建是确定性的：`make base` 重跑后 `vocab-*.tsv`、`counts/base/*.tsv` 与 `base.lx` 的 sha256 与上一轮
+逐字节相同，所以“`base.lx` 是不是由当前 vocab/counts 打出来的”可以只用时间戳+哈希核对：`base.lx`
+必须比 `counts/base/{unigram,bigram}.tsv` 新，否则它就不是这轮 pack 的产物。
+
+**跨批次 delta 只作方向性参考**：评测集的编码键（`heldout-*.tsv` 的后两列）由 `make keys` 用
+**当前**词表切分并编码，词表换代后同一句话会被切成不同的键。2026-10-23 批次实测：wiki 313 行
+（1.6%）、lccc 332 行的编码键与旧批次不同，被评估的分母也随之变（wiki-quanpin 141,870 字 vs
+旧批次 141,328 字）。因此跨日期对比是“同文本、近似同键”，不是严格 A/B；严格 A/B 只能靠“同一份
+词表、只换一个变量”的一次性控制实验（如上面那个 `base-wx-ctl`，未入库、不可复现）。
 
 ## 分发规则
-- base.lx 与 NOTICE-base.txt 必须一起分发；下载页要链接本仓库（含配方与 rime-ice 的 GPL 全文）。
-- category.lx 是纯数据层（引擎当前不加载），若随其它产物一起分发，也必须带上 NOTICE-category.txt（thuocl / pinyin-data / unicode / phrase-pinyin-data 的许可全文）；它不含任何 rime-ice 词条，因此不受 GPL-3.0-only 约束。
+- base.lx 与 NOTICE-base.txt 必须一起分发；因为语言模型含维基派生统计，整个产物按 CC-BY-SA-3.0 传播，
+  分发时必须保留署名（NOTICE 里已含 wikipedia / LCCC / rime-wanxiang 的来源与版本）并同样以 CC-BY-SA-3.0
+  公开衍生作品；下载页要链接本仓库（含配方与 NOTICE 里内嵌的许可全文）。
+- category.lx 是纯数据层（引擎当前不加载），若随其它产物一起分发，也必须带上 NOTICE-category.txt（thuocl / pinyin-data / unicode / phrase-pinyin-data 的许可全文）；它不含任何 rime-wanxiang 词条，因此不受 CC-BY-SA 约束。
 - seed.lx 随安装包分发时带上 NOTICE-seed.txt。
 - **基础词库允许用户替换**：用户可以用自己的 `seed.lx` 顶替随包分发的那本（词条、读音与语言模型都是用户自己的选择）；基础词库之外的层级不开放替换，只作为官方维护的扩充层。
 - 改 `sources.toml` 或 `Makefile` 的打包参数会改变 `build_id`：`build_id` 只对 vocab/counts

@@ -64,6 +64,8 @@ P3 未达标 → 停止 P4，保留 variant，报告实际数字与差距，由�
 5. 文档：`licensing-redlines.md`、`dictionary-management.md`、`base-lx-recipe.md`、`assets/licenses/rime-wanxiang/SOURCE.md`（「只用于 `base-wx.lx`」改为「用于 `base.lx` 与 `base-wx.lx`」）、`docs/eval/2026-10-21-*` 不动的说明。
 6. 验证：干净重建 `base.lx`（期望 ≈53,928,528 B、wiki 85.89% / lccc 88.38% / hand-200 91.62%），`make check`、`check-nesting`、`check-policy`、六份 eval、`cargo fmt/clippy/test`、pytest 全绿。
 
+**状态：P4 已实施（commit 待定）**——2026-10-22，词源已换万象、`WX_*` 旁路已收敛为 `counts` 里一条 `counts/base-wx`、rime-ice 依赖已删除，重建与验证结果见本轮交付报告。
+
 ## 记录的设计假设（本计划自行决定，不阻塞）
 
 - 钉 `v18.1.4`（或更新的稳定 tag）commit，不跟 branch head。

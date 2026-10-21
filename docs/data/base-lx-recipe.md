@@ -1,6 +1,65 @@
-# base.lx / seed.lx 构建配方
+# base.lx / seed.lx / category.lx 构建配方
 
 本文是 spec §9.4 要求的合规包：任何人按这里的步骤能从钉死的输入复现同一个 `build_id`。
+
+## 三本词库的层级（嵌套）
+
+三层是**嵌套**关系，不是并列的三本独立词库：
+
+```
+基础词库 basic ⊂ 类别词库 category ⊂ 大而全词库 comprehensive
+```
+
+架构口径（用户拍板）：**灵犀维护一个不断优化的基础词库，其它所有词库都是在此基础上的扩充**；基础词库**允许用户替换**。因此任何一层的词条集合都必须包含基础词库的全部词条。
+
+| 层级 id（META `name`） | 产物 | 中文名 | 词条构成 | 许可 | 分发 |
+|---|---|---|---|---|---|
+| `basic` | `seed.lx` | 基础词库 | pinyin-data（kTGHZ2013 / kMandarin_8105）+ phrase-pinyin-data，实测 55,679 条词条 / 55,205 词形 | MIT AND Unicode-3.0 | 随安装包内分发（允许用户替换） |
+| `category` | `category.lx` | 类别词库 | **基础词库 + THUOCL 领域类别词**（MIT）：基础 55,205 词形 + 约 140,901 个基础词库没有的类别词 | MIT AND Unicode-3.0 | 数据层，当前引擎不加载 |
+| `comprehensive` | `base.lx` | 大而全词库 | **rime-ice 全量词 + 基础词库 + 类别词** = 1,878,138 + 2,586 + 8,769 ≈ 1,889,493 条 | GPL-3.0-only | 不进包，宿主首启下载 |
+
+文件名 `seed.lx` / `category.lx` / `base.lx` 是 macOS 宿主与下载契约的一部分，**不随层级改名**；层级只体现在 `.lx` META 的 `name`（以及 `display-name` / `description`）里。
+
+### 为什么大而全要 merge 基础词库
+
+rime-ice 词表（1,878,138 条 / 1,863,402 词形）并不覆盖基础词库：基础词库 55,205 词形里**有 2,586 个 rime-ice 没有**。如果大而全只 = rime-ice ∪ 类别词，这 2,586 个基础词就会在大而全里消失——与「其它词库都是基础词库的扩充」直接矛盾。
+
+所以大而全分两步建：
+
+1. `merge-vocab --base vocab-rime.tsv --add vocab-basic.tsv` → `vocab-comprehensive.tsv`：**base 赢**，base 的行逐字节不动，只追加 `add` 里 `text` 不在 `base` 的词条（同一 `text` 的多条读音整组追加/整组丢弃）。这一步补进那 2,586 个基础独有词。
+2. `import-lexicon --vocab vocab-comprehensive.tsv --words thuocl-words.tsv` → `vocab-base.tsv`：再并入 THUOCL 类别词。
+
+### 类别层的去重基准是基础词库
+
+类别层的去重基准是**基础词库**，不是 rime-ice：
+
+```
+import-lexicon --vocab vocab-basic.tsv --words thuocl-words.tsv \
+  --out vocab-category.tsv --out-category vocab-category-only.tsv
+```
+
+- `vocab-category.tsv` = 基础词库 + THUOCL 类别词（基础词库已有的词保留基础那一条的读音与权重，不重复添加）。
+- `vocab-category-only.tsv` = **只含基础词库没有的类别词**（本次新增的那一批），仅作统计/审计用，**不打包**。
+- THUOCL 原始 156,289 个唯一词形中，拼音键空间不可编码的 8,259 条已在 `core/tools/corpus/corpus/lexicon/thuocl.py` 过滤掉（3,146 条含非汉字字符、5,111 条 > 8 音节、2 条含空白），剩 148,032；与基础词库交集 7,131，所以类别层新增 ≈ 140,901。
+
+大而全层的去重基准则是 `vocab-comprehensive.tsv`（rime-ice ∪ 基础词库），THUOCL 里已在那里的词跳过、保留原读音与权重。
+
+## 外部来源（钉死版本）
+
+全部版本以 `core/tools/corpus/sources.toml` 为准；改那里必须同步改本节（本文件开头的硬规则）。
+
+| 来源 | 版本 | 许可 | 用途 |
+|---|---|---|---|
+| `wikipedia` | `20231101.zh@b04c8d1c` | CC-BY-SA-3.0 AND GFDL-1.3-or-later | 语料 |
+| `lccc` | `base@5bd582fa` | MIT | 语料 |
+| `rime-ice` | `158d8a21` | GPL-3.0-only | 大而全词表的全量词条 |
+| `pinyin-data` | `923b108d` | MIT | 逐字读音 |
+| `phrase-pinyin-data` | `cee0ed6e` | MIT | 整词读音 |
+| `thuocl` | `a30ce79d` | MIT | 类别词库与大而全词库的领域类别词（新增） |
+
+英文词表来源（`esdb` / `typos` / `cspell-software-terms`，见 `sources.toml`）只产出数据资产
+`english-words.tsv` / `english-typos.tsv`，**不进任何 `.lx`**：`.lx` 的键空间只有 414 个
+无声调拼音音节，没有容纳英文词的键空间。
 
 ## 前置
 - Rust 1.99.1（`rust-toolchain.toml`），`cargo build --release -p lx-build`
@@ -11,55 +70,170 @@
 ## 步骤
 1. `make download` —— 版本全部来自 `tools/corpus/sources.toml`
 2. `make corpus` —— 繁转简、切句、去重、留出 1%
-3. `make vocab` —— rime-ice → `vocab-base.tsv`；pinyin-data + phrase-pinyin-data → `vocab-seed.tsv`；
-   `vocab-base.tsv` 这步额外传 `--primary data/raw/pinyin-data/kMandarin_8105.txt`（份额默认
+3. `make lexicon` —— 聚合目标，等价于依次跑 `make lexicon-thuocl` 与 `make lexicon-english`（两个都可单独调用）：
+   `lexicon-thuocl` → `thuocl-words.tsv`（两列 `text<TAB>categories`，已去重、已按 text 的 UTF-8 字节排序）；
+   `lexicon-english` → `english-words.tsv` + `english-typos.tsv`（只作数据资产，不进 `.lx`）。
+   两个子命令的 `--raw` 口径一致，**都传 raw 根目录** `data/raw`：THUOCL 的文件实际落在
+   `data/raw/thuocl/data/THUOCL_*.txt`，由转换器按 `<raw>/thuocl/data/` 定位；english 要同时读三个来源，同样需要根目录。
+4. `make vocab` —— 五步固定顺序（词表中间产物清单见「产物」一节）：
+   1. `import-seed --tghz … --primary … --phrases … --out vocab-basic.tsv`（基础词库词表）；
+   2. `import-rime --dict … --out vocab-rime.tsv`（rime-ice 全量词表）；
+   3. `merge-vocab --base vocab-rime.tsv --add vocab-basic.tsv --out vocab-comprehensive.tsv --report report-merge.md`
+      （大而全第 1 步：rime-ice ∪ 基础词库，base 赢，只追加 `add` 里 `text` 不在 `base` 的词）；
+   4. `import-lexicon --vocab vocab-comprehensive.tsv --words thuocl-words.tsv --out vocab-base.tsv`
+      （大而全第 2 步：+ THUOCL 类别词）；
+   5. `import-lexicon --vocab vocab-basic.tsv --words thuocl-words.tsv --out vocab-category.tsv --out-category vocab-category-only.tsv`
+      （类别层：基础词库 + THUOCL 类别词；去重基准是**基础词库**）。
+   `import-rime` 与 `import-lexicon` 都传 `--primary data/raw/pinyin-data/kMandarin_8105.txt`（份额默认
    0.8）：只对同一文本内并列最高先验的读音生效，按「音节与该位汉字主读音相同的位数」打分，唯一
    最高分者拿总质量的 0.8、其余并列读音均分剩下的 0.2，非并列读音不动，无唯一最高分则保留平局并
    计数（详见 `docs/data/reports/2026-09-20-base-primary.md`；`import-seed` 已带同一参数，不受
    本次改动影响）。
-4. `make counts` —— 两遍一元最大概率切词统计
-5. `make seed base keys` —— 打包与留出集按键
-6. `make check` —— 体积门禁与冒烟查询
+5. `make counts` —— 两遍一元最大概率切词统计，**三层各用各的计数字典**：
+   - `counts/seed`：`vocab-basic.tsv` + 仅 LCCC → 供 `seed.lx`（宽松许可产物，不能沾维基）。
+   - `counts/category`：`vocab-category.tsv` + 仅 LCCC → 供 `category.lx`。
+   - `counts/base`：`vocab-base.tsv` + wiki + LCCC → 供 `base.lx`（GPL-3.0-only，可以用维基语料）。
+   **为什么类别层不共用 `counts/base`**：维基语料的许可是 CC-BY-SA-3.0 AND GFDL-1.3-or-later
+   （share-alike），维基派生的语言模型不能藏进标着 `MIT AND Unicode-3.0` 的类别词库里；
+   基础层 `seed.lx` 从一开始就是只用 LCCC 的，类别层沿用同一口径。
+   `category` **不单独统计**：大而全词表 `vocab-base.tsv` 已包含全部类别词，用它切词得到的
+   另外，类别层**不能拿词表范围过窄的表去切词**：
+   `segment` 的规则是「单字不在词表里的字是边界、二元不跨越它」，类别词表覆盖不了日常语料的
+   大部分汉字，单独切会让整段语料变成 `Break`、计数≈ 0。
+6. `make seed base category keys` —— 打包与留出集按键
+7. `make check` —— 体积门禁与冒烟查询。`check` 的依赖链里已经挂了 `check-policy`（注册表 `core/dictionaries.toml` ↔ `core/Makefile` ↔ `core/tools/corpus/sources.toml` ↔ `core/assets/licenses/` 的 10 项一致性校验，判定口径见 `docs/governance/dictionary-management.md` §6），所以 `make check` 顺带做策略校验；校验不碰语料、不下载数据，也可以单独跑 `make check-policy`。
 
-`make all` 通过依赖图跑通全部步骤（1–6，不止 5 与 6）：`seed`/`base`/`keys` 都以 `dirs counts` 起，`counts` 又以 `dirs corpus vocab` 起，`vocab`/`corpus` 又都依赖 `download`——单次 `make all` 调用里 make 只会实际执行每个 `.PHONY` 目标一次，所以下载/清洗/建词表/统计各只跑一遍，`seed base keys check` 复用同一份结果。`make all LIMIT=3000` 只取前 3000 篇/段做流水线自检（产物不能分发）。
-`data/` 下所有目录都由 `dirs` 目标（`download`/`corpus`/`vocab`/`counts`/`seed`/`base`/`keys` 的公共前置）保证存在，全新 checkout 上任何单个目标都能独立跑。
+`make all` 通过依赖图跑通全部步骤（1–7，不止 6 与 7），目标顺序固定为 `seed base category keys check`（先基础，再大而全，最后类别；类别层用自己的 `counts/category`）：`seed`/`category`/`base`/`keys` 都以 `dirs counts` 起，`counts` 又以 `dirs corpus vocab` 起，`vocab`/`corpus`/`lexicon` 又都依赖 `download`——单次 `make all` 调用里 make 只会实际执行每个 `.PHONY` 目标一次，所以下载/清洗/建词表/统计各只跑一遍，后续目标复用同一份结果。`make all LIMIT=3000` 只取前 3000 篇/段做流水线自检（产物不能分发）。
+`data/` 下所有目录都由 `dirs` 目标（`download`/`corpus`/`lexicon`/`vocab`/`counts`/`seed`/`category`/`base`/`keys` 的公共前置）保证存在，全新 checkout 上任何单个目标都能独立跑。
 
 `make clean-data` 删除 `data/corpus`、`data/generated`、`data/out`（清洗结果、词表/统计中间产物与打包产物），但**保留 `data/raw`**（已下载的原始语料与词典），重新 `make all` 时不用重新下载。
 
 备忘：`corpus` 阶段的 `corpus.clean()` 在内存里维护一份句子哈希（`hash(sentence)`）集合做全语料去重，覆盖全量 Wikipedia + LCCC 的数千万句，规模随语料线性增长；在 ≥ 16GB 内存的机器上没问题，内存明显更小的机器上可能需要先用 `LIMIT` 分批或改造成分片/磁盘态去重。
 
+### 类别词的去重规则
+
+三层是嵌套的（`basic ⊂ category ⊂ comprehensive`），所以**每一层的去重基准都是它上一层**：
+
+- 类别层的基准是**基础词库**：`import-lexicon --vocab vocab-basic.tsv` 产出 `vocab-category.tsv`（基础词库 + 类别词）。基础词库已有的词保留基础那一条的读音与权重，不重复添加。
+- 大而全层的基准是**rime-ice ∪ 基础词库**（`merge-vocab` 的产物 `vocab-comprehensive.tsv`）：THUOCL 词若已在那张表里就只保留那一条，只有它没有的词才新增（`import-lexicon --vocab vocab-comprehensive.tsv` 产出 `vocab-base.tsv`）。
+- 同一本词库内部不出现重复词条（导入层合并，不靠运行时去重）；一个词的多个领域标签取并集，不因为多源出现就写多条。
+- 去重基准是**词表文本集合**，不是频次：判断“上一层有没有”看那张词表的文本列。
+
+`vocab-category-only.tsv` 是「基础词库没有的那批类别词」的独立副本，只作统计/审计用，**不打包**。`category` 的 `pack` 用自己的 `counts/category` 目录（仅 LCCC 统计），因此 `category.lx` 的语料频次只看 LCCC，与 `base.lx`（wiki + LCCC）的频次口径不同——这正是许可隔离的要求：维基是 share-alike，不能进纯宽松产物。
+
+### `--min-category-count`：语料频次门槛
+
+`pack --min-category-count N` 丢掉在语料里频次低于 `N` 的类别词（默认 `0` = 不设门槛）。
+`Makefile` 的 `category` 目标固定用 `2`，语义是：**该词在 LCCC 语料里被切分出来的次数 < 2 就丢弃**
+（统计来自 `counts/category`，见步骤 5）。THUOCL 里大量领域词在我们
+的语料里根本不会出现，保留它们只会给类别词库塞进一堆零频词条、白白占体积，而且对任何下游
+用途（纠错、领域补全）都没有统计支撑。代价是最生僻的领域词会被过滤掉——需要它们时用
+`make category CATEGORY_MIN_COUNT=0` 重建。
+
+**门槛的例外（2026-10-21，为保住嵌套而定的）**：门槛只砍“纯类别词”。同时带 `FLAG_BASIC` 的词条
+（即基础词库自己的词）免于语料频次门槛；`FLAG_BASIC` / `FLAG_CATEGORY` 词条也免于
+`--ambiguous-min-count` 的歧义推断过滤。原因是这两条门槛一旦砍掉保留层的词，“基础 ⊂ 类别 ⊂
+大而全”就会在产物上断开（实测会掉 438 个基础词、138 个类别词）。代价是保留层里有一千多条
+低频条目得以保留——它们的读音可能推断得不够准，但它们是底座与领域覆盖的一部分。
+
+### 三层各自的语言模型与体积门禁
+
+三层词库各有各的语料语言模型：`counts/seed`（仅 LCCC）供 `seed.lx`、`counts/category`
+（仅 LCCC）供 `category.lx`、`counts/base`（Wikipedia + LCCC）供 `base.lx`。语言模型是体积大头，
+词条只占其中一部分，所以：
+
+- **体积差异主要来自词条数与后继词数**，而不是层级本身。
+- **许可口径优先于体积口径**：基础层与类别层是宽松许可产物，只能用 LCCC（MIT）语料；大而全是
+  GPL-3.0-only，才引入维基语料。
+- **体积门禁是防失控上限，不是层级标识**。`category.lx` 的门禁是 12 MiB（12,582,912 字节，
+  `CATEGORY_SIZE_LIMIT`），注册表 `core/dictionaries.toml` 的 `size_limit` 与 `core/Makefile`
+  必须一致（`make check-policy` 会校验）。全量实测 `category.lx` = 7,586,616 字节（7.24 MiB），
+  门禁留了约 40% 余量。
+
+`make check` 的门禁现状：`seed.lx` > 8,388,608 字节 → FAIL；`category.lx` > 12,582,912 字节 → FAIL；
+`base.lx` > 41,943,040 字节 → WARN，> 62,914,560 字节 → FAIL。`check` 另有一条 `category.lx` 的最小冒烟
+查询（`lingxi query sanguo --dict data/out/category.lx`，`sanguo` → 「三国」，一个过了语料频次门槛的
+THUOCL 领域词），以及 `check-nesting` 里的「类别词库比基础词库至少多 1,000 个词」断言（类别层形同虚设时
+直接 FAIL），确认类别词库真的是可查询的容器而不是空壳。
+
+### 裁剪顺序（给基础层与类别层预留名额）
+
+`pack` 的 `--max-entries` 裁剪不是单纯按频次从高到低截断。类别词在语料里频次低（有效计数
+`c_eff` 只有伪计数地板），纯按 `c_eff` 裁剪会把它们全挤掉，「大而全词库内含类别词」就落空；
+基础层词同理（它们大多来自 rime-ice 行，`flags = 0`，不受任何保护）。`core/tools/lx-build/src/score.rs` 的裁剪顺序是：
+
+1. **≤ 2 字词全留**（不参与争抢名额）。
+2. **全部 `FLAG_BASIC` 词条预留名额**（基础层的词）：按 `c_eff` 降序（并列按文本升序，结果确定）占用剩余名额。
+3. **全部 `FLAG_CATEGORY` 词条预留名额**（类别层的词）：同上规则占用剩余名额；同一条词同时带基础位与类别位时由基础层先认领，只占一份名额。
+4. **其余词条按 `c_eff` 降序**补到 `--max-entries` 上限。
+
+名额连基础层与类别层都装不下时，从**类别层**开始按 `c_eff` 降序截断，再截基础层——基础层是底座，优先级最高。
+
+标记由工具负责，不是手工维护：`merge-vocab --add-flag basic` 给基础层词打 `FLAG_BASIC`（含
+"base 里已存在、add 里也有"的那部分行），`import-lexicon --base-flag basic` 给"基准就是基础层"
+的整表打标，`import-lexicon` 给类别词打 `FLAG_CATEGORY`（已存在于基准词表的词也打，保留基准的
+读音与权重）。打包报告里会打印 `reserved basic slots` / `reserved category slots` / 被截断的数量。
+
+**嵌套关系是可验证的**：三本 `.lx` 的词集合必须满足 `基础 ⊂ 类别 ⊂ 大而全`。用
+`cargo run -p dict --example dump_words -- data/out/<tier>.lx` 导出词条后集合比对即可验证。
+修复前（基础层与类别层的词没有标记）实测：大而全词库缺 17,495 个基础词、46,501 个类别词，
+全是被 `c_eff` 裁掉的 3 字以上低频词。
+
+实现位置：`core/tools/lx-build/src/score.rs` 的 `prune()`（配套统计字段 `reserved_category` /
+`pruned_category` / `pruned`）。
+
 ## 产物
-- `data/out/seed.lx`（随 App 打包，MIT AND Unicode-3.0）与 `data/out/NOTICE-seed.txt`
-- `data/out/base.lx`（GPL-3.0-only，**不进 App Store 包**，宿主首启下载）与 `data/out/NOTICE-base.txt`
-- `data/generated/report-{seed,base}.md`（副本入库到 `docs/data/reports/`）
+- `data/out/seed.lx`（`basic`，基础词库，随 App 打包，MIT AND Unicode-3.0）与 `data/out/NOTICE-seed.txt`
+- `data/out/category.lx`（`category`，类别词库，MIT AND Unicode-3.0，**当前引擎不加载，只作数据层**）与 `data/out/NOTICE-category.txt`
+- `data/out/base.lx`（`comprehensive`，大而全词库，GPL-3.0-only，**不进 App Store 包**，宿主首启下载）与 `data/out/NOTICE-base.txt`
+- `data/generated/report-{seed,category,base}.md`（副本入库到 `docs/data/reports/`）
+- `data/generated/vocab-basic.tsv`（基础词库词表）、`vocab-rime.tsv`（rime-ice 全量词表）、
+  `vocab-comprehensive.tsv`（rime-ice ∪ 基础词库，大而全第 1 步）、
+  `vocab-base.tsv`（大而全最终词表）、`vocab-category.tsv`（基础词库 + 类别词）、
+  `vocab-category-only.tsv`（仅基础词库没有的类别词，统计/审计用，不打包）
+- `data/generated/{thuocl-words,english-words,english-typos}.tsv`
+- `data/generated/counts/{seed,category,base}/{unigram,bigram}.tsv`（三层各自的语料统计）
 - `data/corpus/heldout-{wiki,lccc}.tsv`（评测集，分期 3 用）
 
-两份 NOTICE 都是自包含的合规包：`lx-build pack --notice` 先写来源列表（名称/版本/许可
-id），`Makefile` 的 `seed`/`base` 目标随后各追加一份 `assets/licenses/<来源>/LICENSE*`
-的许可全文（seed：pinyin-data、unicode、phrase-pinyin-data、lccc；base 在此基础上加
-rime-ice、wikipedia）——下载页/分发包附上 NOTICE 即附上了全部许可原文，不必再单独链接
-每个上游仓库。
+三份 NOTICE 都是自包含的合规包：`lx-build pack --notice` 先写来源列表（名称/版本/许可
+id），`Makefile` 的 `seed`/`category`/`base` 目标随后各追加一份 `assets/licenses/<来源>/LICENSE*`
+的许可全文（seed：pinyin-data、unicode、phrase-pinyin-data、lccc；category：thuocl、
+pinyin-data、unicode、phrase-pinyin-data、lccc；base：rime-ice、pinyin-data、unicode、
+phrase-pinyin-data、lccc、wikipedia、thuocl）——下载页/分发包附上 NOTICE 即附上了全部
+许可原文，不必再单独链接每个上游仓库。
 
 ### 报告入库（副本进 `docs/data/reports/`）
 
 `import-rime` 的 dropped-row 样例（`dict.yaml` 的行号与词条原文，来自 rime-ice，
 GPL-3.0-only）不会写进 `--report` 生成的 markdown，而是由 `--samples` 单独落盘
-（`Makefile` 的 `vocab` 目标传 `--samples $(GEN)/import-base-samples.md`）；这个样例
+（`Makefile` 的 `vocab` 目标传 `--samples $(GEN)/samples-import-rime.md`）；这个样例
 文件跟其余生成文件一样在 `data/` 下、被 `.gitignore` 排除，不会被提交。`--report` 产出
-的 `data/generated/import-base.md` 本身不含 rime-ice 原文词条/注释/权重，可以原样拷贝：
+的 `data/generated/report-import-rime.md` 本身不含 rime-ice 原文词条/注释/权重，可以原样拷贝：
 
 ```bash
 mkdir -p docs/data/reports
 d=$(date +%Y-%m-%d)
 cp data/generated/report-seed.md docs/data/reports/$d-seed.md
+cp data/generated/report-category.md docs/data/reports/$d-category.md
 cp data/generated/report-base.md docs/data/reports/$d-base.md
-cp data/generated/import-base.md docs/data/reports/$d-import-base.md
+cp data/generated/report-import-rime.md docs/data/reports/$d-import-base.md
+cp data/generated/report-merge.md docs/data/reports/$d-merge.md
+cp data/generated/report-import-lexicon-base.md docs/data/reports/$d-import-lexicon-base.md
+cp data/generated/report-import-lexicon-category.md docs/data/reports/$d-import-lexicon-category.md
 ```
+
+`report-merge.md` 与两份 `report-import-lexicon-*.md` 只含统计数字与新词文本，不含 rime-ice
+原文词条/注释/权重，可原样入库。注意两份 `import-lexicon` 报告的 “new words” 段会列出**全部**
+新增词（类别层实测 ~138,615 条、大而全层 ~8,703 条，都是 THUOCL 的 MIT 词，文件约 2.1MB / 96KB），
+入库前按体积与可读性取舍；被丢弃的词（无读音）走 `--samples`，落在 gitignore 内。
 
 提交前额外用 `git grep` 抽查一遍三份报告与 `README.md`，确认没有其它 rime-ice 原文词条/注释/权重混入（LM 探针的后继词与我们自己语料算出的概率值不受此限制，可以保留）。
 
 ## 分发规则
 - base.lx 与 NOTICE-base.txt 必须一起分发；下载页要链接本仓库（含配方与 rime-ice 的 GPL 全文）。
+- category.lx 是纯数据层（引擎当前不加载），若随其它产物一起分发，也必须带上 NOTICE-category.txt（thuocl / pinyin-data / unicode / phrase-pinyin-data 的许可全文）；它不含任何 rime-ice 词条，因此不受 GPL-3.0-only 约束。
+- seed.lx 随安装包分发时带上 NOTICE-seed.txt。
+- **基础词库允许用户替换**：用户可以用自己的 `seed.lx` 顶替随包分发的那本（词条、读音与语言模型都是用户自己的选择）；基础词库之外的层级不开放替换，只作为官方维护的扩充层。
 - 改 `sources.toml` 或 `Makefile` 的打包参数会改变 `build_id`：`build_id` 只对 vocab/counts
   三个输入文件的字节与打包参数（`Options::params()`：λ、κ、min_bigram、max_successors、
   max_entries、ambiguous_min_count、量化范围、拼音表哈希）敏感，不覆盖 `--source`/
@@ -68,7 +242,7 @@ cp data/generated/import-base.md docs/data/reports/$d-import-base.md
   `build_id`。报告里的 `build_id` 与 `.lx` Header 一致。
 
 ## 参数
-见 spec 附录 B；Makefile 的 `seed`/`base` 两个目标都在 lx-build 默认值基础上把 `--max-successors` 硬编码为 256（见下方两条例外，原因不同）；其余参数用默认值：λ 0.8、κ 1、二元最小次数 3、词条上限 60 万、多音字最小计数 5、切词 2 遍、留出每集 2 万句。
+见 spec 附录 B；Makefile 的 `seed`/`category`/`base` 三个目标都在 lx-build 默认值基础上把 `--max-successors` 硬编码为 256（`category` 另有 `--min-category-count 2`，见上文）（见下方两条例外，原因不同）；其余参数用默认值：λ 0.8、κ 1、二元最小次数 3、词条上限 60 万、多音字最小计数 5、切词 2 遍、留出每集 2 万句。
 
 **例外一（2026-09-20 真实构建记录，`seed`）**：`seed` 目标把 `--max-successors` 从默认 512 降到 256。原因：spec §6.5 估算 `seed.lx` 约 5MB，但该估算未考虑全量 LCCC（不加 `LIMIT`）会让仅 5.5 万词条的小词表二元对数暴涨到近 110 万对，导致 `seed.lx` 落到 8,440,672 字节，超过 8MB 硬门禁约 5 万字节。降到 256 后 `seed.lx` 为 6,814,344 字节，冒烟探针（我/你/好的前若干后继）与降级前一致，未见质量回退。详见 `docs/data/reports/2026-09-20-seed.md` 「验收」一节。
 

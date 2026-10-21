@@ -12,12 +12,28 @@
 |---|---|---|---|
 | qingjian | GPL-3.0-or-later | 学设计：crate 分层、词图、个人 n-gram、评测方法；**AI 引擎设计**（字级 LM 重打分、云联想序号与防抖、`Predictor` 接缝）（2026-09-23 修订） | 依赖、复制代码 |
 | rime-ice（雾凇拼音） | GPL-3.0-only | 数据经 `lx-build import-rime` 导入为可下载的 `base.lx`，以 GPL 分发 | 进安装包；进测试固定件、样例、注释、`--report` 输出 |
-| squirrel / librime | GPL-3.0 / BSD-3 | 学 schema 与 translator 设计；librime 另学拼写可信度、纠错、补全、n-best、用户词排序（2026-09-23 修订） | 封装、复制 |
+| squirrel / librime | squirrel **GPL-3.0**；librime 代码 **BSD-3-Clause**（2014-12-29 起由 GPL 改为 BSD） | 学 schema 与 translator 设计；librime 另学拼写可信度、纠错、补全、n-best、用户词排序（2026-09-23 修订；2026-10-21 订正 librime 许可） | 封装、复制（**项目政策，非法律障碍**：librime 的 BSD-3 允许 vendored，但本红线不放开） |
 | KeyboardKit | tag ≤ 8.9.0 为 MIT | 提取布局参数与色值 | 引入依赖（v11 二进制闭源） |
+| THUOCL（`thunlp/THUOCL`） | MIT | 11 类领域词进 `category.lx` 与 `base.lx`；须署名「使用了清华大学开放中文词库」；词频列丢弃、由灵犀自有语料重算 | 搬用上游 DF 词频；进 `seed.lx` 前不重新核对 `MIT AND Unicode-3.0` 表达式 |
+| ESDB / en-wl wordlist（`en-wl/wordlist`） | MIT-like（授权文本在根 `Copyright` 文件，不在 `LICENSE`） | 只作 `english-words` 数据资产（不进 `.lx`）；分发时保留 `Copyright` 声明 | 忽略 notice 义务；当作公有领域处理 |
+| CSpell software-terms（`streetsidesoftware/cspell-dicts`） | 子目录 `dictionaries/software-terms/LICENSE` 为 MIT；**仓库根 `LICENSE` 是 GPL-3.0，不可用** | 只取该子目录的五个词表文件，作 `english-words` 数据资产 | 取用子目录之外的任何词典；按仓库根许可理解；引入 CSpell 代码 |
+| crate-ci/typos | MIT（根 `LICENSE-MIT`） | 只取拼写数据（`words.csv` / `english.csv` / `allowed.csv`）作误拼对照 | 引入 typos 的任何代码 |
+| rime-wanxiang / 万象拼音数据（`amzxyz/rime-wanxiang-data`） | 仓库 CC BY 4.0，但词表由未具名 48G 语料生成 → **UNCLEAR** | 仅可作调研材料（`docs/research/`），不搬数据 | **不得进入任何产物**（含 `.lx`、中间词表、评测集），直到拿到作者书面确认（见 `docs/data/reports/2026-10-21-data-licensing-survey.md` §8.1）；其 `custom/jm_flypy.txt` 为商业输入法导出件，永久不可用 |
 
 - 不引入任何 GPL 代码；不引入任何第三方 UI 依赖。
 - 安装包只带宽松许可的 `seed.lx`；`base.lx` 首启从我方服务器下载。
 - `assets/licenses/` 每个来源带 LICENSE 与来源说明，`lx-build` 生成 `NOTICE`；对外分发前逐个核对（`wikipedia/` 目前缺 GFDL-1.3 全文）。
+
+---
+
+## 数据许可准入规则
+
+以下四条对所有数据集生效，与具体来源无关（配套流程见 `docs/governance/dictionary-management.md` §3）：
+
+1. **无许可声明即拒绝。** 判定以可引用的授权文本为准（`LICENSE` / `COPYING` / 根 `Copyright` / 子目录 `LICENSE`）；来源说明、数据集名称、上游作者自述、「是官方文件的转录」都不构成授权。
+2. **UNCLEAR 一律不入库。** 无声明、声明不足、语料来源未具名、含无法履行的限制（如 LDC 商业限制）——都属 UNCLEAR，未拿到作者书面确认前不得进入任何产物。
+3. **子目录 `LICENSE` 只覆盖该子目录。** 仓库根许可不自动覆盖逐文件声明，逐文件声明也不向上覆盖整个仓库；实际取用范围必须在 `core/assets/licenses/<id>/SOURCE.md` 里写明。
+4. **GPL 数据禁止进 `seed.lx` 与装机包。** 含测试固定件、样例、注释、`--report` 输出；受限来源的丢弃样例只能走 `--samples` 落 `data/`（gitignore）。
 
 ---
 

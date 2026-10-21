@@ -35,18 +35,42 @@ SOURCES := sources.toml
 RIME    := $(RAW)/rime-ice
 PYD     := $(RAW)/pinyin-data
 PHR     := $(RAW)/phrase-pinyin-data
+THUOCL  := $(RAW)/thuocl
 
 # 与 sources.toml 一致；写进 META 与 NOTICE。
-V_RIME  := 158d8a21
-V_PYD   := 923b108d
-V_PHR   := cee0ed6e
-V_WIKI  := 20231101.zh@b04c8d1c
-V_LCCC  := base@5bd582fa
+V_RIME   := 158d8a21
+V_PYD    := 923b108d
+V_PHR    := cee0ed6e
+V_THUOCL := a30ce79d
+V_WIKI   := 20231101.zh@b04c8d1c
+V_LCCC   := base@5bd582fa
+
+# 词库层级（嵌套）：basic ⊂ category ⊂ comprehensive。
+#   basic        = pinyin-data + phrase-pinyin-data（seed.lx）
+#   category     = basic + THUOCL 领域类别词（category.lx）
+#   comprehensive = rime-ice + basic + THUOCL 领域类别词（base.lx）
+# 「其它所有词库都是基础词库的扩充」：类别层与大而全层都必须包含基础词库的全部词条。
+# 文件名是宿主与下载契约的一部分，保持不变；层级 id 只写进 META 的 name。
+# category 当前只作数据层：引擎不加载它，但 base 与它共享同一批类别词。
+CATEGORY_NAME       ?= category
+CATEGORY_DISPLAY    ?= 类别词库
+CATEGORY_DESC       ?= 基础词库 + 领域类别词（THUOCL），按灵犀语料重算词频；当前只作数据层，引擎不加载
+CATEGORY_MIN_COUNT  ?= 2
+CATEGORY_SUCCESSORS ?= 256
+# 类别词库体积门禁 12 MiB：三层各有各的语料语言模型（基础层与类别层仅 LCCC，
+# 大而全层是维基 + LCCC），体积差异主要来自词条数；体积门禁是防失控上限，
+# 不是层级标识。真实体积由全量构建实测确定（全量实测 7.24 MiB），届时可再收紧。
+CATEGORY_SIZE_LIMIT ?= 12582912
+BASIC_DISPLAY       ?= 基础词库
+BASIC_DESC          ?= 高频基础词，随安装包分发；其它词库都在它之上扩充
+BASE_DISPLAY        ?= 大而全词库
+BASE_DESC           ?= rime-ice 全量词 + 基础词库 + 类别词，首启下载不进安装包
 
 LIC := assets/licenses
 # 各 .lx 涉及的许可来源目录（assets/licenses/<x>/），顺序对应 NOTICE 里追加许可全文的顺序。
-NOTICE_SRCS_SEED := pinyin-data unicode phrase-pinyin-data lccc
-NOTICE_SRCS_BASE := rime-ice pinyin-data unicode phrase-pinyin-data lccc wikipedia
+NOTICE_SRCS_SEED     := pinyin-data unicode phrase-pinyin-data lccc
+NOTICE_SRCS_BASE     := rime-ice pinyin-data unicode phrase-pinyin-data lccc wikipedia thuocl
+NOTICE_SRCS_CATEGORY := thuocl pinyin-data unicode phrase-pinyin-data lccc
 
 # lx-build pack --notice 只写来源列表，不含许可全文；这里在其后追加每个来源目录下
 # assets/licenses/<x>/LICENSE*（可能不止一个文件，如 wikipedia 的 LICENSE-CC-BY-SA-3.0.txt）
@@ -60,14 +84,15 @@ define append_licenses
 	done
 endef
 
-.PHONY: all download corpus vocab counts seed base keys eval hand-keys hand-typo hand-fuzzy check clean-data dirs
+.PHONY: all download corpus lexicon lexicon-thuocl lexicon-english vocab counts seed category base keys eval hand-keys hand-typo hand-fuzzy check check-policy clean-data dirs
 
-all: seed base keys check
+# 顺序固定：先基础（装机包内），再大而全（首启下载），最后类别（自有 counts/category）。
+all: seed base category keys check
 
 # data/ 是 gitignore 的，全新 checkout 上不存在；lx-build 的 Writer::write_to 不建父目录，
 # 所以每个会往 data/ 下写文件的目标都先依赖这个，保证目录链存在。
 dirs:
-	mkdir -p $(RAW) $(CORPUS) $(GEN) $(GEN)/counts/seed $(GEN)/counts/base $(OUT)
+	mkdir -p $(RAW) $(CORPUS) $(GEN) $(GEN)/counts/seed $(GEN)/counts/category $(GEN)/counts/base $(OUT)
 
 download: dirs
 	$(PY) download --sources $(SOURCES) --raw ../../$(RAW)
@@ -78,7 +103,42 @@ corpus: dirs download
 	$(PY) heldout --input ../../$(CORPUS)/wiki.all.txt --train ../../$(CORPUS)/wiki.txt --heldout ../../$(CORPUS)/heldout-wiki.txt
 	$(PY) heldout --input ../../$(CORPUS)/lccc.all.txt --train ../../$(CORPUS)/lccc.txt --heldout ../../$(CORPUS)/heldout-lccc.txt
 
-vocab: dirs download
+# 词表资产：类别词表进 .lx，英文词表只作数据资产。
+# 两个子命令的 --raw 口径相同：都是 raw 根目录（$(RAW)）。`thuocl` 自己在 raw 根下找
+# `thuocl/data/THUOCL_*.txt`，`english` 要同时读 esdb / typos / cspell-software-terms
+# 三个来源目录，同样以 raw 根为基准。若同事实现的参数名与此不同，以工具 --help 为准，
+# 改这里即可。
+# 英文词表（english-words.tsv / english-typos.tsv）不进任何 .lx：.lx 的键空间只有
+# 414 个无声调拼音音节，没有容纳英文词的键空间；这两个产物供纠错/资产实验单独取用。
+lexicon-thuocl: dirs download
+	$(PY) lexicon thuocl --raw ../../$(RAW) --out ../../$(GEN)/thuocl-words.tsv --report ../../$(GEN)/report-lexicon-thuocl.md
+
+lexicon-english: dirs download
+	$(PY) lexicon english --raw ../../$(RAW) --out ../../$(GEN)/english-words.tsv --typos-out ../../$(GEN)/english-typos.tsv --report ../../$(GEN)/report-lexicon-english.md
+
+# 聚合目标，保持旧名字可用（注册表里 english-words 的 build_target 是 lexicon-english）。
+lexicon: lexicon-thuocl lexicon-english
+
+# 词表构建（分层：basic ⊂ category ⊂ comprehensive）。五步固定顺序：
+#
+#   1. import-seed   基础词库词表        → vocab-basic.tsv
+#   2. import-rime   rime-ice 全量词表    → vocab-rime.tsv
+#   3. merge-vocab   大而全第 1 步：rime-ice ∪ 基础词库 → vocab-comprehensive.tsv
+#                   （base 赢：base 的行逐字节不动，只追加 add 里 text 不在 base 的词；
+#                     补进 rime-ice 没有的基础词，实测 2,586 个词形；
+#                     --add-flag basic 给基础层的词打 FLAG_BASIC，大而全层裁剪时不被挤掉）
+#   4. import-lexicon 大而全第 2 步：上一步 + THUOCL 类别词 → vocab-base.tsv
+#                   （不加 --base-flag：基础位已在第 3 步打好）
+#   5. import-lexicon 类别层：基础词库 + THUOCL 类别词 → vocab-category.tsv
+#                   （--base-flag basic：base 就是基础词库本身；
+#                     --out-category 只含基础词库没有的类别词，仅作统计/审计，不打包）
+#
+# 关键语义：类别层的去重基准是**基础词库**（不是 rime-ice）——这是「其它词库都是基础词库
+# 的扩充」的直接后果；大而全层则先 merge 基础词库、再并类别词。
+vocab: dirs download lexicon
+	$(LXB) import-seed --tghz $(PYD)/kTGHZ2013.txt --primary $(PYD)/kMandarin_8105.txt \
+	  --phrases $(PHR)/pinyin.txt \
+	  --out $(GEN)/vocab-basic.tsv
 	$(LXB) import-rime \
 	  --dict $(RIME)/cn_dicts/8105.dict.yaml \
 	  --dict $(RIME)/cn_dicts/base.dict.yaml \
@@ -89,29 +149,67 @@ vocab: dirs download
 	  --char-fallback $(PYD)/pinyin.txt \
 	  --phrases $(PHR)/pinyin.txt \
 	  --primary $(PYD)/kMandarin_8105.txt \
-	  --out $(GEN)/vocab-base.tsv --report $(GEN)/import-base.md \
-	  --samples $(GEN)/import-base-samples.md
-	$(LXB) import-seed --tghz $(PYD)/kTGHZ2013.txt --primary $(PYD)/kMandarin_8105.txt \
-	  --phrases $(PHR)/pinyin.txt --out $(GEN)/vocab-seed.tsv
+	  --out $(GEN)/vocab-rime.tsv --report $(GEN)/report-import-rime.md \
+	  --samples $(GEN)/samples-import-rime.md
+	$(LXB) merge-vocab --base $(GEN)/vocab-rime.tsv --add $(GEN)/vocab-basic.tsv \
+	  --add-flag basic \
+	  --out $(GEN)/vocab-comprehensive.tsv --report $(GEN)/report-merge.md
+	$(LXB) import-lexicon --vocab $(GEN)/vocab-comprehensive.tsv --words $(GEN)/thuocl-words.tsv \
+	  --primary $(PYD)/kMandarin_8105.txt --phrases $(PHR)/pinyin.txt \
+	  --out $(GEN)/vocab-base.tsv \
+	  --report $(GEN)/report-import-lexicon-base.md --samples $(GEN)/samples-base.txt
+	$(LXB) import-lexicon --vocab $(GEN)/vocab-basic.tsv --words $(GEN)/thuocl-words.tsv \
+	  --primary $(PYD)/kMandarin_8105.txt --phrases $(PHR)/pinyin.txt --base-flag basic \
+	  --out $(GEN)/vocab-category.tsv --out-category $(GEN)/vocab-category-only.tsv \
+	  --report $(GEN)/report-import-lexicon-category.md --samples $(GEN)/samples-category.txt
 
+# 三层各跑各的切词统计，口径按许可隔离：
+#   counts/base     = vocab-base.tsv     + wiki + LCCC → base.lx（GPL-3.0-only，可以用维基）
+#   counts/seed     = vocab-basic.tsv    + LCCC      → seed.lx（宽松许可，只用 MIT 语料）
+#   counts/category = vocab-category.tsv + LCCC      → category.lx（宽松许可，只用 MIT 语料）
+# 类别层不能用 counts/base：维基是 CC-BY-SA-3.0 AND GFDL-1.3-or-later（share-alike），
+# 维基派生的语言模型不能藏在标着 "MIT AND Unicode-3.0" 的产物里。
+# 统计类别层必须用 vocab-category.tsv（基础 + 类别词），不能用 vocab-category-only.tsv：
+# segment 的规则是「单字不在词表里的字是边界、二元不跨越它」，只含类别词的词表覆盖不了
+# 日常语料的大部分汉字，单独切会让整段语料变成 Break、计数≈0。
 counts: dirs corpus vocab
 	$(LXB) count --vocab $(GEN)/vocab-base.tsv --corpus $(CORPUS)/wiki.txt --corpus $(CORPUS)/lccc.txt --out $(GEN)/counts/base
-	$(LXB) count --vocab $(GEN)/vocab-seed.tsv --corpus $(CORPUS)/lccc.txt --out $(GEN)/counts/seed
+	$(LXB) count --vocab $(GEN)/vocab-basic.tsv --corpus $(CORPUS)/lccc.txt --out $(GEN)/counts/seed
+	$(LXB) count --vocab $(GEN)/vocab-category.tsv --corpus $(CORPUS)/lccc.txt --out $(GEN)/counts/category
 
 seed: dirs counts
-	$(LXB) pack --vocab $(GEN)/vocab-seed.tsv --counts $(GEN)/counts/seed --out $(OUT)/seed.lx \
-	  --name seed --license "MIT AND Unicode-3.0" \
-	  --attribution "lingxi seed.lx: pinyin-data (Unihan kTGHZ2013 / kMandarin_8105), phrase-pinyin-data, language model from LCCC-base" \
+	$(LXB) pack --vocab $(GEN)/vocab-basic.tsv --counts $(GEN)/counts/seed --out $(OUT)/seed.lx \
+	  --name basic --display-name $(BASIC_DISPLAY) --description "$(BASIC_DESC)" \
+	  --license "MIT AND Unicode-3.0" \
+	  --attribution "lingxi 基础词库 (basic, seed.lx): readings from pinyin-data (Unihan kTGHZ2013 / kMandarin_8105) and phrase-pinyin-data, language model from LCCC-base" \
 	  --source "pinyin-data=$(V_PYD)=MIT" --source "phrase-pinyin-data=$(V_PHR)=MIT" --source "LCCC=$(V_LCCC)=MIT" \
 	  --max-successors 256 \
 	  --report $(GEN)/report-seed.md --notice $(OUT)/NOTICE-seed.txt --probe 我 --probe 你 --probe 好
 	$(call append_licenses,$(OUT)/NOTICE-seed.txt,$(NOTICE_SRCS_SEED))
 
+# 类别词库：引擎当前不加载，只作数据层（同一批类别词也并进了 base.lx）。
+# --counts 用自己的 counts/category（vocab-category.tsv + LCCC），不共用 counts/base：
+# counts/base 里含维基语料（CC-BY-SA-3.0 AND GFDL-1.3-or-later），而类别层的许可表达式是
+# 纯宽松的 "MIT AND Unicode-3.0"，维基派生的语言模型不能进纯宽松产物。基础层 seed.lx
+# 早就用同样的理由只用 LCCC（counts/seed）。
+# --min-category-count 2：该词在灵犀自有语料（LCCC）里被切分出来的次数 < 2 就丢弃
+# （0 = 不设门槛）。
+category: dirs counts
+	$(LXB) pack --vocab $(GEN)/vocab-category.tsv --counts $(GEN)/counts/category --out $(OUT)/$(CATEGORY_NAME).lx \
+	  --name $(CATEGORY_NAME) --display-name $(CATEGORY_DISPLAY) --description "$(CATEGORY_DESC)" \
+	  --license "MIT AND Unicode-3.0" \
+	  --attribution "lingxi 类别词库 (category, category.lx): base layer (pinyin-data / phrase-pinyin-data) plus THUOCL domain terms (MIT) with counts recomputed on lingxi corpus, language model from LCCC-base; data layer only, not loaded by the engine" \
+	  --source "thuocl=$(V_THUOCL)=MIT" --source "pinyin-data=$(V_PYD)=MIT" --source "phrase-pinyin-data=$(V_PHR)=MIT" --source "LCCC=$(V_LCCC)=MIT" \
+	  --min-category-count $(CATEGORY_MIN_COUNT) --max-successors $(CATEGORY_SUCCESSORS) \
+	  --report $(GEN)/report-category.md --notice $(OUT)/NOTICE-category.txt --probe 三国 --probe 银行
+	$(call append_licenses,$(OUT)/NOTICE-category.txt,$(NOTICE_SRCS_CATEGORY))
+
 base: dirs counts
 	$(LXB) pack --vocab $(GEN)/vocab-base.tsv --counts $(GEN)/counts/base --out $(OUT)/$(BASE_NAME).lx \
-	  --name base --license GPL-3.0-only \
-	  --attribution "lingxi base.lx: rime-ice dictionaries (GPL-3.0-only), readings from pinyin-data / phrase-pinyin-data, language model from Chinese Wikipedia and LCCC-base" \
-	  --source "rime-ice=$(V_RIME)=GPL-3.0-only" --source "pinyin-data=$(V_PYD)=MIT" --source "phrase-pinyin-data=$(V_PHR)=MIT" \
+	  --name comprehensive --display-name $(BASE_DISPLAY) --description "$(BASE_DESC)" \
+	  --license GPL-3.0-only \
+	  --attribution "lingxi 大而全词库 (comprehensive, base.lx): rime-ice dictionaries (GPL-3.0-only) plus the basic layer (pinyin-data / phrase-pinyin-data) and THUOCL domain terms (MIT), language model from Chinese Wikipedia and LCCC-base" \
+	  --source "rime-ice=$(V_RIME)=GPL-3.0-only" --source "pinyin-data=$(V_PYD)=MIT" --source "phrase-pinyin-data=$(V_PHR)=MIT" --source "thuocl=$(V_THUOCL)=MIT" \
 	  --source "wikipedia-zh=$(V_WIKI)=CC-BY-SA-3.0 AND GFDL-1.3-or-later" --source "LCCC=$(V_LCCC)=MIT" \
 	  --max-successors $(BASE_SUCCESSORS) \
 	  --report $(GEN)/report-$(BASE_NAME).md --notice $(OUT)/NOTICE-$(BASE_NAME).txt --probe 我 --probe 你 --probe 好 --probe 的 $(PACK_FLAGS)
@@ -147,13 +245,44 @@ hand-typo:
 hand-fuzzy:
 	$(EXP) generate --config "$(EXPERIMENT_CONFIG)" --build-record "$(BUILD_RECORD)" --dataset hand-200 --vocab "$(GEN)/vocab-base.tsv" --unigram "$(GEN)/counts/base/unigram.tsv" --perturb fuzzy=$(FUZZY_RULES) --seed $(TYPO_SEED) --output "$(EXPERIMENTS)/hand-fuzzy"
 
-check:
-	@seed=$$(wc -c < $(OUT)/seed.lx); base=$$(wc -c < $(OUT)/base.lx); \
-	echo "seed.lx $$seed bytes, base.lx $$base bytes"; \
+# 策略校验：注册表 ↔ Makefile ↔ sources.toml ↔ 许可目录的一致性（10 项检查）。
+# 只读仓库里的静态文件，不联网、不读 data/ 下的产物，所以可以在 check 之前跑。
+check-policy:
+	$(PY) check-policy
+
+# 嵌套验证：基础 ⊂ 类别 ⊂ 大而全。导出三本词库的全部词条做集合差集；
+# 任何一个上层缺下层的词，就是层级塌了（当初没给基础/类别词预留名额时真实发生过：
+# 大而全缺 17,495 个基础词、46,501 个类别词）。同时检查打包报告里的名额溢出计数。
+check-nesting: dirs
+	@for t in seed category base; do \
+	  cargo run --release -q -p dict --example dump_words -- $(OUT)/$$t.lx | LC_ALL=C sort -u > $(GEN)/words-$$t.txt; \
+	done
+	@miss=$$(comm -23 $(GEN)/words-seed.txt $(GEN)/words-category.txt | wc -l | tr -d ' '); \
+	 echo "seed ⊄ category: $$miss"; test $$miss -eq 0 || { echo "FAIL: 基础词库有 $$miss 个词不在类别词库里"; exit 1; }
+	@miss=$$(comm -23 $(GEN)/words-category.txt $(GEN)/words-base.txt | wc -l | tr -d ' '); \
+	 echo "category ⊄ base: $$miss"; test $$miss -eq 0 || { echo "FAIL: 类别词库有 $$miss 个词不在大而全词库里"; exit 1; }
+	@miss=$$(comm -23 $(GEN)/words-seed.txt $(GEN)/words-base.txt | wc -l | tr -d ' '); \
+	 echo "seed ⊄ base: $$miss"; test $$miss -eq 0 || { echo "FAIL: 基础词库有 $$miss 个词不在大而全词库里"; exit 1; }
+	@extra=$$(comm -13 $(GEN)/words-seed.txt $(GEN)/words-category.txt | wc -l | tr -d ' '); \
+	 echo "category 独有词: $$extra"; test $$extra -ge 1000 || { echo "FAIL: 类别词库只比基础词库多 $$extra 个词，类别层形同虚设"; exit 1; }
+	@for r in $(GEN)/report-category.md $(GEN)/report-base.md; do \
+	  [ -f $$r ] || continue; \
+	  pb=$$(sed -n 's/.*of which basic tier (reservation overflow): \([0-9][0-9]*\).*/\1/p' $$r); \
+	  pc=$$(sed -n 's/.*of which category tier (reservation overflow): \([0-9][0-9]*\).*/\1/p' $$r); \
+	  if [ "$${pb:-0}" -gt 0 ] || [ "$${pc:-0}" -gt 0 ]; then \
+	    echo "FAIL: $$r 报告有基础词 $${pb:-0} / 类别词 $${pc:-0} 被名额溢出截断，嵌套已破"; exit 1; \
+	  fi; \
+	done
+
+check: check-policy check-nesting
+	@seed=$$(wc -c < $(OUT)/seed.lx); base=$$(wc -c < $(OUT)/base.lx); category=$$(wc -c < $(OUT)/$(CATEGORY_NAME).lx); \
+	echo "seed.lx $$seed bytes, category.lx $$category bytes, base.lx $$base bytes"; \
 	test $$seed -le 8388608 || { echo "FAIL: seed.lx over 8MB"; exit 1; }; \
+	test $$category -le $(CATEGORY_SIZE_LIMIT) || { echo "FAIL: category.lx over $(CATEGORY_SIZE_LIMIT) bytes"; exit 1; }; \
 	test $$base -le 41943040 || echo "WARN: base.lx over 40MB (spec allows up to 60MB pending eval)"; \
 	test $$base -le 62914560 || { echo "FAIL: base.lx over 60MB"; exit 1; }
 	$(LINGXI) query nihao --dict $(OUT)/base.lx --limit 3
+	$(LINGXI) query sanguo --dict $(OUT)/$(CATEGORY_NAME).lx --limit 3
 	$(LINGXI) query hcde --scheme xiaohe --dict $(OUT)/base.lx --limit 3
 	$(LXB) report $(OUT)/base.lx --word 我 --top 10
 

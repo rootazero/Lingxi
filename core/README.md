@@ -103,6 +103,45 @@ cargo check -p engine --target aarch64-apple-ios
 
 详见 `../docs/data/reports/2026-09-20-{seed,base,import-base}.md`（含耗时、`count` 峰值内存、冒烟查询与验收记录）。
 
+### 真实构建数字（2026-10-21，三层词库，全量语料，非 LIMIT 抽样）
+
+| | 词条数 | 二元对数 | 体积 | 门禁 |
+|---|---:|---:|---:|---:|
+| `seed.lx`（基础词库） | 55,679 | 826,493 | 6,814,528 字节（= 6.50 MiB） | ≤ 8 MiB |
+| `category.lx`（类别词库） | 71,573 | 856,070 | 7,586,616 字节（= 7.24 MiB） | ≤ 12 MiB |
+| `base.lx`（大而全词库） | 600,000 | 5,319,129 | 54,736,000 字节（= 52.21 MiB） | ≤ 60 MiB（> 40 MiB WARN） |
+
+三本的**词集合是嵌套的**（基础 ⊂ 类别 ⊂ 大而全，缺失 0 / 0 / 0，用
+`cargo run -p dict --example dump_words -- data/out/<tier>.lx` 导出后集合比对验证；`make check-nesting`
+是这条断言的自动化版本）。`base.lx` 的词条数没变，但成分变了：低频的 rime-ice 3 字以上词被基础层
+与类别层的词替换（`FLAG_BASIC` / `FLAG_CATEGORY` 预留名额），所以体积与二元对数与 2026-09-20 的基线不同。
+
+类别词库与词频门槛的关系（2026-10-21 实测）：类别层的词频门槛是「该词在 LCCC 里被切出来的次数
+≥ 2」，138,615 个 THUOCL 类别词里有 122,721 个没过门槛（它们在通用语料里太罕见），加上基础词库的
+55,679 个词，类别词库最终 71,573 个词条（其中 THUOCL 词 15,894 个）。**全量 THUOCL 类别词不受门槛
+限制地保留在大而全词库里**（`base.lx` 的 `--min-category-count` 为 0，预留 121,305 个类别词名额），
+所以要「宽松许可 + 常用领域词」用 `category.lx`，要「全量领域词」用 `base.lx`。
+
+### 三本词库（嵌套分层与中文名）
+
+三层是**嵌套**关系：**基础词库 ⊂ 类别词库 ⊂ 大而全词库**（“其它所有词库都是基础词库的扩充”）。
+
+| 层级 id（META `name`） | 产物 | 中文名 | 词条构成 | 许可 | 分发 |
+|---|---|---|---|---|---|
+| `basic` | `data/out/seed.lx` | 基础词库 | pinyin-data + phrase-pinyin-data（55,205 词形）；**允许用户替换** | MIT AND Unicode-3.0 | 随安装包分发 |
+| `category` | `data/out/category.lx` | 类别词库 | **基础词库 + THUOCL 领域类别词** | MIT AND Unicode-3.0 | 数据层，**当前引擎不加载** |
+| `comprehensive` | `data/out/base.lx` | 大而全词库 | **rime-ice 全量词 + 基础词库 + 类别词** | GPL-3.0-only | 不进包，宿主首启下载 |
+
+文件名 `seed.lx` / `category.lx` / `base.lx` 不变（宿主与下载契约依赖），层级只体现在 `.lx`
+META 的 `name` / `display-name` / `description` 里。**基础词库允许用户替换**：用户可以用自己的
+`seed.lx` 顶替随包分发的那本；其它层级是官方维护的扩充层，不开放替换。
+
+类别词库的词条来自 THUOCL 领域词（词频按灵犀自己的 wiki + LCCC 语料重算，`--min-category-count 2`
+过滤零/低频词），去重基准是**基础词库**（不是 rime-ice）；大而全词库 = rime-ice ∪ 基础词库（`merge-vocab`
+补入基础独有的 2,586 词形）∪ 类别词，与大而全共享同一批类别词（基准层优先、同一本词库里不重复添加，
+语料频次复用 `counts/base`）；它目前只作为数据层存在，引擎不加载，供后续领域补全/纠错等能力使用。
+构建顺序：`make seed base category keys check`（`make all` 已按此顺序串好）。
+
 ## 评测
 字准确率 top-1（`lingxi eval`，`--max-successors 256`）：heldout-wiki 全拼 82.62% / 小鹤 87.56%；heldout-lccc 全拼 84.84% / 小鹤 89.83%；hand-200 全拼 89.35% / 小鹤 92.09%。spec §4 的 ≥85% 门槛在 hand-200（两种方案）与 wiki 小鹤上达标；wiki 全拼差 2.38pp（spec §12：非分期 3 门禁）。
 

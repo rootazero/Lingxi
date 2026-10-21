@@ -1,0 +1,90 @@
+# 词库注册表：灵犀全部词库与数据资产的唯一事实源。
+#
+# 本表由 CI 的 `make check-policy`（core/tools/corpus/corpus/policy.py）机器校验，
+# 必须与 core/Makefile 的打包参数、core/assets/licenses/ 的许可材料、
+# core/tools/corpus/sources.toml 的钉死版本保持一致。改这里 = 换数据集，必须同步改三处。
+#
+# 字段：
+#   id            稳定标识。写进 .lx 的 META name、NOTICE、构建报告与本仓库文档。
+#                 三层词库是嵌套关系：basic ⊂ category ⊂ comprehensive，
+#                 「其它所有词库都是基础词库的扩充」；基础词库允许用户替换。
+#   display_name  中文显示名。仅用于工程与文档，不进入 App 界面。
+#   description   一句话说明这个词库里到底是什么。
+#   file          构建产物文件名。
+#   license       许可串；多个来源用 AND 连接。整体许可按最严格者收敛。
+#   delivery      bundled=随安装包分发 / download=首启从服务器下载 / artifact=构建产物但当前不加载 / asset=仅数据资产不打包。
+#   build_target  core/Makefile 里对应的 make 目标名。
+#   sources       参与本词库构建的来源 id，必须同时存在于 core/tools/corpus/sources.toml。
+#   notice        许可证文本要进 NOTICE 的来源 id，必须各自有 core/assets/licenses/<id>/ 目录。
+#                 与 sources 的差别：unicode 只有许可文本、没有独立下载源（Unihan 读音经 pinyin-data 携带）。
+#   merged_into   同一批词条还并入哪些词库（id 列表）。
+#   vocab_file    本层词表文件名（core/data/generated/ 下，由 Makefile 的 vocab 目标生成）。
+#   vocab_baseline 基线层 id：本层词表必须在基线层词表之上扩充（嵌套关系：基础 ⊂ 类别 ⊂ 大而全）。
+#   lexicon_words 本层并入的类别词表文件名（如 thuocl-words.tsv）；空 = 本层不并类别词。
+#   min_count     语料频次门槛：低于该次数的词条在打包时丢弃；0=不设门槛。
+#   size_limit    产物体积上限（字节），check 目标门禁；0=不设。
+
+[[dictionary]]
+id = "basic"
+display_name = "基础词库"
+description = "最小基础词表（通用规范汉字 8105 与常用词条），其它词库都在它之上扩充；随安装包分发，允许用户替换"
+file = "seed.lx"
+license = "MIT AND Unicode-3.0"
+delivery = "bundled"
+build_target = "seed"
+sources = ["pinyin-data", "phrase-pinyin-data", "lccc"]
+notice = ["pinyin-data", "unicode", "phrase-pinyin-data", "lccc"]
+merged_into = ["category", "comprehensive"]
+vocab_file = "vocab-basic.tsv"
+min_count = 0
+size_limit = 8388608
+
+[[dictionary]]
+id = "category"
+display_name = "类别词库"
+description = "基础词库 + THUOCL 领域类别词（信息技术、财经、成语、地名、历史人物、诗词、医疗、美食、法律、汽车、动物）；只做数据层，当前引擎不加载"
+file = "category.lx"
+license = "MIT AND Unicode-3.0"
+delivery = "artifact"
+build_target = "category"
+sources = ["thuocl", "pinyin-data", "phrase-pinyin-data", "lccc"]
+notice = ["thuocl", "pinyin-data", "unicode", "phrase-pinyin-data", "lccc"]
+merged_into = ["comprehensive"]
+vocab_file = "vocab-category.tsv"
+vocab_baseline = "basic"
+lexicon_words = "thuocl-words.tsv"
+min_count = 2
+# 类别层有自己的语言模型（counts/category = LCCC only）：counts/base 里含维基语料
+# （CC-BY-SA-3.0 AND GFDL-1.3-or-later），不能进纯宽松的产物。基础层 seed.lx 同理只用 LCCC。
+# 门禁是防失控上限，不是层级标识：全量实测 7.24 MiB（71,573 词条），取 12 MiB 留约 65% 余量。
+size_limit = 12582912
+
+[[dictionary]]
+id = "comprehensive"
+display_name = "大而全词库"
+description = "rime-ice 全量词 + 基础词库 + 全部类别词的完整词库；GPL-3.0-only，首启下载，不进安装包"
+file = "base.lx"
+license = "GPL-3.0-only"
+delivery = "download"
+build_target = "base"
+sources = ["rime-ice", "pinyin-data", "phrase-pinyin-data", "lccc", "wikipedia", "thuocl"]
+notice = ["rime-ice", "pinyin-data", "unicode", "phrase-pinyin-data", "lccc", "wikipedia", "thuocl"]
+merged_into = []
+vocab_file = "vocab-base.tsv"
+vocab_baseline = "basic"
+lexicon_words = "thuocl-words.tsv"
+min_count = 0
+size_limit = 62914560
+
+[[asset]]
+id = "english-words"
+display_name = "英文词表"
+description = "英文拼写与术语词表（ESDB 拼写词典、CSpell 软件术语、typos 常见错拼对照）；只作数据资产，不进 .lx——.lx 键空间只有无声调拼音音节"
+license = "MIT"
+delivery = "asset"
+build_target = "lexicon-english"
+sources = ["esdb", "cspell-software-terms", "typos"]
+notice = ["esdb", "cspell-software-terms", "typos"]
+merged_into = []
+min_count = 0
+size_limit = 0

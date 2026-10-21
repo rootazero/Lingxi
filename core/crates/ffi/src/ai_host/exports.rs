@@ -419,11 +419,22 @@ pub(crate) unsafe fn deliver_impl(
                 crate::ai_wire::l2_codec::L2_OWNED_WIRE_BYTES,
             )
         };
-        let Ok(decoded) = crate::ai_wire::decode_l2_result(payload) else {
-            return LxStatus::InvalidArgument;
+        let decoded = match crate::ai_wire::decode_l2_result(payload) {
+            Ok(d) => d,
+            Err(e) => {
+                l2_probe(format!("decode_l2_result failed: {e:?}"));
+                return LxStatus::InvalidArgument;
+            }
         };
         let inner = unsafe { &mut *host.cast::<LxHostInner>() };
         if !inner.accepts_l2_delivery(result_ref.identity, &decoded.request, now_ms) {
+            l2_probe(format!(
+                "accepts_l2_delivery=false now={now_ms} deadline={:?} req_id={} gen={} comp={}",
+                inner.l2_pending_deadline(),
+                result_ref.identity.request_id,
+                result_ref.identity.generation,
+                result_ref.identity.composition_revision,
+            ));
             inner.reject_current_l2_delivery(&decoded.request);
             return LxStatus::StaleResult;
         }

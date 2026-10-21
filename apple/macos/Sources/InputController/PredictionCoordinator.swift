@@ -627,7 +627,7 @@ public final class TrackBCoordinator {
     /// 拒收诊断：错误只含状态/阶段与静态说明，不含用户文本。
     func reject(_ error: any Error) {
         rejectedEvents &+= 1
-        Self.log.debug("track b event rejected: \(String(describing: error), privacy: .public)")
+        Self.log.error("track b event rejected: \(String(describing: error), privacy: .public)")
     }
 
     /// `now` = 取得 batch 的同一次 bridge 调用所用 now_ms；`trusted` 仅对本轮同步 Rust 事件为真。

@@ -547,6 +547,11 @@ impl LxHostInner {
         }
     }
 
+    /// 诊断用：当前挂起 L2 输入的 deadline（无挂起则 None）。
+    pub(crate) fn l2_pending_deadline(&self) -> Option<u64> {
+        self.l2_input.as_ref().map(|p| p.deadline_ms)
+    }
+
     pub(crate) fn accepts_l2_delivery(
         &self,
         id: crate::ai_abi::LxAiIdentity,

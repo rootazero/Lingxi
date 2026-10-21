@@ -2199,6 +2199,9 @@ public final class InputController: IMKInputController {
 
         // 边界 no-op：generation 未推进 ⇒ 引擎状态未变 ⇒ 不消费。
         let changed = hostContext.sync { frameGate.shouldConsume(frame) }
+        os_log(.error, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "TrackBEdge"),
+               "[Edge] process semantic=%{public}@ gen=%{public}llu changed=%d",
+               String(describing: semantic), frame.generation, changed ? 1 : 0)
         NSLog("[Lingxi DEBUG]   shouldConsume: %@", changed ? "true (will apply)" : "false (rejected)")
         guard changed else { return false }
 
@@ -2221,6 +2224,10 @@ public final class InputController: IMKInputController {
     /// frame_generation 取显示后的最终 generation（导航 reconcile 可能推进），供 install 闸门比对。
     private func notifyTrackB(_ semantic: SemanticEvent, frame: FrameSnapshot, navigation kind: AINavKind,
                               receipt: OwnCommitReceipt? = nil) {
+        let dbg = OSLog(subsystem: "com.lingxi.inputmethod", category: "TrackBEdge")
+        os_log(.error, log: dbg, "[Edge] notifyTrackB semantic=%{public}@ trackB=%@ composing=%d",
+               String(describing: semantic), trackB == nil ? "nil" : "ok",
+               hostContext.sync { session?.hasComposition ?? false } ? 1 : 0)
         guard let trackB else { return }
         let (generation, composing) = hostContext.sync { (lastAppliedGeneration, session?.hasComposition ?? false) }
         let secure = SecureInputState.isSecure()

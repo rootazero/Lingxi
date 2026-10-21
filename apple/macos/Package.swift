@@ -117,12 +117,14 @@ let package = Package(
         .target(name: "InputMethodServer", dependencies: ["InputController"]),
 
         // 输入法可执行文件入口。
-        // `Info.plist` 由 Xcode 工程经 `INFOPLIST_FILE` 使用，不是 SwiftPM 资源，
-        // 显式排除以避免「unhandled file」构建警告。
+        // `Info.plist` 由 Xcode 工程经 `INFOPLIST_FILE` 使用，不是 SwiftPM 资源；
+        // `Resources/`（AppIcon.icns / MenuBarIcon.tiff）由 build-input-method.sh 在组装 .app 时
+        // 逐字节拷进 Contents/Resources，也不该成为 SwiftPM 资源包。两者都显式排除，
+        // 避免「unhandled file」构建警告。
         .executableTarget(
             name: "MacInputMethodApp",
             dependencies: ["InputMethodServer"],
-            exclude: ["Info.plist", "Localization"]
+            exclude: ["Info.plist", "Localization", "Resources"]
         ),
 
         .testTarget(name: "CloudAITests", dependencies: ["CloudAI", "HostSupport"]),

@@ -24,6 +24,10 @@ wrapper/guard hash、archive/header hash。可执行文件使用去签名后的 
 仅 clean 构建通过完整验证后，才在当前 Git 工作树的 git-dir 下
 `lingxi-release-receipts/<manifest-sha256>.json` 登记 receipt（不入仓库）。
 
+## 图标资源
+
+在仓库根运行 `/bin/bash apple/macos/Scripts/make-app-icon.sh`，由 `design/logo-app-icon.svg` 生成彩色 App 图标，由 `design/logo-menubar.svg` 生成透明背景的黑白菜单栏模板图，写入 `Sources/MacInputMethodApp/Resources/`（相对 macOS 包目录）。生成需 macOS 的 `sips`、`iconutil`、`tiffutil` 和 Python 3，不修改原创 SVG；加 `--check` 可逐字节核对设计与产物。资源随源码提交，构建仅拷贝并校验，bundle manifest 记录两份图标的 hash；缺失或改写会阻断验证。
+
 ## 复用已构建产物
 
 ```sh

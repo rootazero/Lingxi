@@ -34,6 +34,7 @@ class ReleaseGates(unittest.TestCase):
         app = self.repo / 'apple/macos/Sources/MacInputMethodApp'
         shutil.copytree(SCRIPTS.parent / 'Sources/MacInputMethodApp/Localization', app / 'Localization')
         shutil.copy2(SCRIPTS.parent / 'Sources/MacInputMethodApp/Info.plist', app / 'Info.plist')
+        shutil.copytree(SCRIPTS.parent / 'Sources/MacInputMethodApp/Resources', app / 'Resources')
         (self.repo / 'apple/macos/Package.swift').write_text('// fixture\n')
         header = self.repo / 'core/crates/ffi/include/lingxi_track_a.h'
         header.parent.mkdir(parents=True)
@@ -148,6 +149,40 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
         self.assertTrue(gate['rustToolchain'])
         # 已有 Swift 产物不能使 SwiftPM 跳过外部 staticlib 的重新链接。
         self.good_build()
+
+    def test_missing_icon_blocks_build_before_compilation(self):
+        resources = self.repo / 'apple/macos/Sources/MacInputMethodApp/Resources'
+        for name in ['AppIcon.icns', 'MenuBarIcon.tiff']:
+            with self.subTest(icon=name):
+                path = resources / name
+                original = path.read_bytes()
+                path.unlink()
+                try:
+                    result = self.run_build('--no-sign', '--allow-dirty')
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn('缺少图标资源', result.stdout)
+                    self.assertIn(name, result.stdout)
+                    self.assertFalse((self.root / 'events').exists(), result.stdout)
+                finally:
+                    path.write_bytes(original)
+
+    def test_bundle_icon_hash_tampering_is_rejected(self):
+        self.good_build()
+        bundle = self.manifest.parents[2]
+        for name, label in [('AppIcon.icns', 'AppIcon'), ('MenuBarIcon.tiff', 'MenuBarIcon')]:
+            with self.subTest(icon=name):
+                path = self.manifest.parent / name
+                original = path.read_bytes()
+                path.write_bytes(original + b'tampered')
+                try:
+                    result = subprocess.run(['/bin/bash', str(self.verifier), '--bundle', str(bundle),
+                                             '--manifest', str(self.manifest), '--repo-root', str(self.repo),
+                                             '--archive', str(self.archive)],
+                                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn(label + ' sha256 不一致', result.stdout)
+                finally:
+                    path.write_bytes(original)
 
     def test_cargo_failure_never_links_or_installs(self):
         result = self.run_build('--install', TEST_CARGO_FAIL='1')

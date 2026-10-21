@@ -29,6 +29,11 @@
 	<string>0.1.0</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<!-- App 图标（Dock / Finder / 「添加输入法」列表里的应用图标）。
+	     彩色版本，由 design/logo-app-icon.svg 经 Scripts/make-app-icon.sh 生成并入库
+	     （10 个标准 iconset 表示，最大 1024）。构建期只拷贝，不渲染。 -->
+	<key>CFBundleIconFile</key>
+	<string>AppIcon.icns</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
 	<!-- 无 Dock / 无主菜单的后台 agent；候选窗用 NSPanel（非激活）。
@@ -65,6 +70,23 @@
 		<string>Hans</string>
 		<string>Latn</string>
 	</array>
+	<!-- 输入法菜单栏图标（TIS/TSM input source icon）。
+	     证据：SDK HIToolbox TextServices.h 定义 kTSInputMethodIconFileKey =
+	     "tsInputMethodIconFileKey"，注释写明「文件路径相对输入法 bundle 的 Resources 目录；
+	     当 bundle 没有 resource fork 图标时该键必需；未声明自身图标的输入模式也复用它」。
+	     本机 Apple 自带输入法（AinuIM / TamilIM / PluginIM）与第三方输入法
+	     （Qingjian.app）同样只用这一个键 + 多表示 TIFF。
+
+	     模板图契约：源图是黑色字形 + 透明背景（MenuBarIcon.tiff，16@72 + 32@144），
+	     TISIconIsTemplate=true 让系统在绘制时按菜单栏外观着色（浅色→黑，深色→白）。
+	     注意局限：TISIconIsTemplate 未出现在公开 SDK 头文件中，但 Apple 自带输入法一致使用；
+	     若将来失效，图标会退化为固定的黑色字形（深色菜单栏上对比度下降）。
+	     tsInputMethodAlternateIconFileKey 是「选中/高亮态」的备选图，不是深色外观图，
+	     所以不导出黑/白两套文件。 -->
+	<key>tsInputMethodIconFileKey</key>
+	<string>MenuBarIcon.tiff</string>
+	<key>TISIconIsTemplate</key>
+	<true/>
 	<key>TICapsLockLanguageSwitchCapable</key>
 	<true/>
 
@@ -93,6 +115,11 @@
 				<true/>
 				<key>tsInputModeScriptKey</key>
 				<string>smSimpChinese</string>
+				<!-- 模式级菜单图标（kTSInputModeMenuIconFileKey）。顶层
+				     tsInputMethodIconFileKey 已经覆盖未声明图标的模式，这里显式指向同一模板图
+				     与 Apple 自带 AinuIM/TamilIM 的写法一致：模式图标不随模式变化。 -->
+				<key>tsInputModeMenuIconFileKey</key>
+				<string>MenuBarIcon.tiff</string>
 			</dict>
 		</dict>
 		<key>tsVisibleInputModeOrderedArrayKey</key>

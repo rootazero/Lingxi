@@ -1,0 +1,144 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="100%" height="100%">
+  <defs>
+    <!-- 1. 深邃夜空背景与背光氛围 -->
+    <linearGradient id="bg-base" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0A1128" />
+      <stop offset="50%" stop-color="#101B3B" />
+      <stop offset="100%" stop-color="#050814" />
+    </linearGradient>
+
+    <radialGradient id="ambient-glow" cx="55%" cy="45%" r="50%">
+      <stop offset="0%" stop-color="#00F5D4" stop-opacity="0.28" />
+      <stop offset="50%" stop-color="#7209B7" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#050814" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- 2. 六大几何切面独立光泽渐变 -->
+    <!-- 切面 A：左后颈（高光冰青 -> 电光蓝 -> 幻彩紫） -->
+    <linearGradient id="facet-neck-left" x1="0%" y1="0%" x2="80%" y2="100%">
+      <stop offset="0%" stop-color="#67E8F9" />
+      <stop offset="35%" stop-color="#00BBF9" />
+      <stop offset="75%" stop-color="#6D28D9" />
+      <stop offset="100%" stop-color="#9333EA" />
+    </linearGradient>
+
+    <!-- 切面 B：单耳切面（亮青紫对比） -->
+    <linearGradient id="facet-ear" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#3B82F6" />
+      <stop offset="100%" stop-color="#A5F3FC" />
+    </linearGradient>
+
+    <!-- 切面 C：额头与鼻梁上迎光面（强光泽晶体白青 -> 亮蓝） -->
+    <linearGradient id="facet-forehead" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#E0F2FE" />
+      <stop offset="30%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#2563EB" />
+    </linearGradient>
+
+    <!-- 切面 D：次犀角（丰富背部层次） -->
+    <linearGradient id="facet-small-horn" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4338CA" />
+      <stop offset="60%" stop-color="#7C3AED" />
+      <stop offset="100%" stop-color="#67E8F9" />
+    </linearGradient>
+
+    <!-- 切面 E：主犀角左侧迎光面（极光青 -> 晶钻白） -->
+    <linearGradient id="facet-main-horn-light" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0284C7" />
+      <stop offset="45%" stop-color="#38BDF8" />
+      <stop offset="85%" stop-color="#BAE6FD" />
+      <stop offset="100%" stop-color="#FFFFFF" />
+    </linearGradient>
+
+    <!-- 切面 F：主犀角右侧与下颌棱面（深邃蓝紫 -> 霓虹紫红高反差） -->
+    <linearGradient id="facet-main-horn-prism" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7C3AED" />
+      <stop offset="50%" stop-color="#4F46E5" />
+      <stop offset="100%" stop-color="#C026D3" />
+    </linearGradient>
+
+    <!-- 切面 G：脸颊中心折面（暗部压重，凸显立体感） -->
+    <linearGradient id="facet-cheek-dark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E3A8A" />
+      <stop offset="100%" stop-color="#311068" />
+    </linearGradient>
+
+    <!-- 气泡框金属光泽渐变 -->
+    <linearGradient id="chat-frame" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#67E8F9" stop-opacity="0.9" />
+      <stop offset="50%" stop-color="#818CF8" stop-opacity="0.7" />
+      <stop offset="100%" stop-color="#C084FC" stop-opacity="0.4" />
+    </linearGradient>
+
+    <!-- 晶体边缘辉光滤镜 -->
+    <filter id="crystal-glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="6" result="blur" />
+      <feComposite in="SourceGraphic" in2="blur" operator="over" />
+    </filter>
+  </defs>
+
+  <!-- ================= 1. 背景层 ================= -->
+  <rect width="512" height="512" rx="115" fill="url(#bg-base)" />
+  <rect width="512" height="512" rx="115" fill="url(#ambient-glow)" />
+  <rect width="506" height="506" x="3" y="3" rx="112" fill="none" stroke="url(#chat-frame)" stroke-opacity="0.25" stroke-width="3" />
+
+  <!-- ================= 2. 后景：圆角弧形对话气泡（已改为圆润弧线） ================= -->
+  <g>
+    <!-- 气泡半透明毛玻璃内胆（带内圆角弧度） -->
+    <rect x="218" y="264" width="192" height="90" rx="22" fill="#334155" fill-opacity="0.45" />
+    <!-- 气泡外层圆角弧形流光框 -->
+    <path d="M 372 244 
+             H 398 
+             C 416.78 244 432 259.22 432 278 
+             V 340 
+             C 432 358.78 416.78 374 398 374 
+             H 392 
+             V 412 
+             L 350 374 
+             H 230 
+             C 211.22 374 196 358.78 196 340 
+             V 304" fill="none" stroke="url(#chat-frame)" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+
+  <!-- ================= 3. 前景：纯几何多边形「灵犀角」（保持不变） ================= -->
+  <g>
+    <!-- [晶面 1] 左后颈主支撑面 -->
+    <polygon points="104,232 184,180 216,296 104,404" fill="url(#facet-neck-left)" />
+
+    <!-- [晶面 2] 几何单耳 -->
+    <polygon points="184,180 212,116 238,168" fill="url(#facet-ear)" />
+
+    <!-- [晶面 3] 次犀角 -->
+    <polygon points="276,192 316,152 312,216" fill="url(#facet-small-horn)" />
+
+    <!-- [晶面 4] 额头与鼻梁迎光大斜面 -->
+    <polygon points="184,180 238,168 312,216 276,248" fill="url(#facet-forehead)" />
+
+    <!-- [晶面 5] 脸颊中心深色折面 -->
+    <polygon points="184,180 276,248 216,296" fill="url(#facet-cheek-dark)" />
+
+    <!-- [晶面 6] 主犀角：左迎光锋刃面 -->
+    <polygon points="312,216 424,104 336,268 276,248" fill="url(#facet-main-horn-light)" />
+
+    <!-- [晶面 7] 主犀角：右背光棱柱面与下颌收尾 -->
+    <polygon points="424,104 360,316 216,296 276,248 336,268" fill="url(#facet-main-horn-prism)" />
+
+    <!-- [晶面高光叠层] 局部镜面反光 -->
+    <polygon points="184,180 276,248 336,268 360,316 216,296" fill="#38BDF8" fill-opacity="0.12" />
+
+    <!-- ================= 4. 几何晶体脊线（保持不变） ================= -->
+    <polyline points="104,232 184,180 276,248 336,268 424,104" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="miter" opacity="0.9" filter="url(#crystal-glow)" />
+
+    <polyline points="212,116 238,168 312,216 424,104" fill="none" stroke="#E0F2FE" stroke-width="2.5" stroke-linejoin="miter" opacity="0.85" />
+
+    <line x1="184" y1="180" x2="216" y2="296" stroke="#A5F3FC" stroke-width="1.8" opacity="0.6" />
+    <line x1="276" y1="248" x2="312" y2="216" stroke="#FFFFFF" stroke-width="2" opacity="0.75" />
+    <line x1="276" y1="248" x2="216" y2="296" stroke="#67E8F9" stroke-width="1.8" opacity="0.5" />
+
+    <polygon points="104,232 184,180 212,116 238,168 276,192 316,152 312,216 424,104 360,316 216,296 104,404" fill="none" stroke="#BAE6FD" stroke-width="1.5" stroke-linejoin="miter" opacity="0.5" />
+  </g>
+
+  <!-- ================= 5. 点睛：几何四角星芒（保持不变） ================= -->
+  <polygon points="444,68 449,85 466,90 449,95 444,112 439,95 422,90 439,85" fill="#FFFFFF" filter="url(#crystal-glow)" />
+  <polygon points="384,72 387,82 397,85 387,88 384,98 381,88 371,85 381,82" fill="#67E8F9" opacity="0.9" />
+</svg>

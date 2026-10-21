@@ -15,7 +15,7 @@
 #        Lingxi.app/Contents/MacOS/LingxiHost      ← 可执行文件
 #        Lingxi.app/Contents/Info.plist            ← Sources/MacInputMethodApp/Info.plist（IMK 契约）
 #        Lingxi.app/Contents/PkgInfo               ← "APPL????"
-#        Lingxi.app/Contents/Resources/            ← 预留
+#        Lingxi.app/Contents/Resources/            ← seed.lx / NOTICE-seed.txt / AppIcon.icns / MenuBarIcon.tiff
 #   3) `plutil -lint` 校验 plist，`codesign` 做 ad-hoc 签名（TIS 要求已签名 bundle）；
 #   4) 可选 `--install` 复制到 `~/Library/Input Methods/`。
 #
@@ -26,6 +26,8 @@
 #   c) 组装后写 `Contents/Resources/navigation-build.json`（提交树 / 生成物 / producer 三类事实，
 #      不含用户路径），签名后再用 `verify-navigation-bundle.sh` 整体核对；
 #   d) 安装只在 dirty=false 的提交树上放行，且装完再核对一次已安装副本。
+#   e) 图标资源必须入库且可反解（AppIcon.icns 10 个表示、MenuBarIcon.tiff 16/32 透明模板图），
+#      构建期只拷贝不渲染；图标键、文件名与资源三方由本脚本核对。
 #   不使用 dlsym 兜底：符号缺失就是失败。
 #
 # 不修改 Rust、不新增第三方依赖、不联网。
@@ -70,6 +72,9 @@ MANIFEST_RELATIVE="Contents/Resources/navigation-build.json"
 SEED_DICT="${REPO_ROOT}/core/data/out/seed.lx"
 SEED_NOTICE="${REPO_ROOT}/core/data/out/NOTICE-seed.txt"
 INFOPLIST_SRC="${PACKAGE_DIR}/Sources/MacInputMethodApp/Info.plist"
+ICON_RESOURCES_DIR="${PACKAGE_DIR}/Sources/MacInputMethodApp/Resources"
+APP_ICON_NAME="AppIcon.icns"
+MENUBAR_ICON_NAME="MenuBarIcon.tiff"
 
 CONFIGURATION="release"
 DIST_DIR="${PACKAGE_DIR}/dist"
@@ -164,6 +169,15 @@ fi
 [[ -f "${SEED_DICT}" ]] || fail "缺少 seed.lx: ${SEED_DICT}。请先在 core/ 运行 make seed"
 [[ -f "${SEED_NOTICE}" ]] || fail "缺少 NOTICE-seed.txt: ${SEED_NOTICE}。请先在 core/ 运行 make seed"
 [[ -f "${PACKAGE_DIR}/Package.swift" ]] || fail "缺少 Package.swift: ${PACKAGE_DIR}/Package.swift"
+# 图标是入库资源：构建期只检查并拷贝，不渲染（渲染需 design/ 源与 sips，属生成期职责）。
+for icon in "${APP_ICON_NAME}" "${MENUBAR_ICON_NAME}"; do
+  icon_path="${ICON_RESOURCES_DIR}/${icon}"
+  [[ -f "${icon_path}" ]] \
+    || fail "缺少图标资源: ${icon_path}。请先运行 bash Scripts/make-app-icon.sh 生成并提交"
+  [[ -s "${icon_path}" ]] || fail "图标资源为空: ${icon}"
+done
+[[ "$(head -c 4 "${ICON_RESOURCES_DIR}/${APP_ICON_NAME}")" == "icns" ]] \
+  || fail "${APP_ICON_NAME} 不是 ICNS 文件（magic 不是 'icns'）"
 
 [[ -f "${FFI_HEADER}" ]] || fail "缺少 Rust ABI 头文件: ${FFI_HEADER}"
 [[ -f "${VERIFIER}" ]] || fail "缺少验证器: ${VERIFIER}"
@@ -249,6 +263,8 @@ cp "${EXECUTABLE}" "${APP_DIR}/Contents/MacOS/${EXECUTABLE_NAME}"
 chmod 0755 "${APP_DIR}/Contents/MacOS/${EXECUTABLE_NAME}"
 cp "${SEED_DICT}" "${APP_DIR}/Contents/Resources/seed.lx"
 cp "${SEED_NOTICE}" "${APP_DIR}/Contents/Resources/NOTICE-seed.txt"
+cp "${ICON_RESOURCES_DIR}/${APP_ICON_NAME}" "${APP_DIR}/Contents/Resources/${APP_ICON_NAME}"
+cp "${ICON_RESOURCES_DIR}/${MENUBAR_ICON_NAME}" "${APP_DIR}/Contents/Resources/${MENUBAR_ICON_NAME}"
 cp "${INFOPLIST_SRC}" "${APP_DIR}/Contents/Info.plist"
 for lproj in "${PACKAGE_DIR}/Sources/MacInputMethodApp/Localization/"*.lproj; do
   [[ -f "${lproj}/InfoPlist.strings" ]] || fail "本地化目录缺少 InfoPlist.strings: ${lproj}"
@@ -263,6 +279,26 @@ printf 'APPL????' > "${APP_DIR}/Contents/PkgInfo"
 [[ -f "${APP_DIR}/Contents/Resources/seed.lx" ]] || fail "bundle 缺少 Resources/seed.lx"
 [[ -s "${APP_DIR}/Contents/Resources/seed.lx" ]] || fail "bundle 内 seed.lx 为空"
 [[ -f "${APP_DIR}/Contents/Resources/NOTICE-seed.txt" ]] || fail "bundle 缺少 Resources/NOTICE-seed.txt"
+
+# 图标：拷进 bundle 后立即用系统工具反解，验证的是产物而不是源文件。
+[[ -f "${APP_DIR}/Contents/Resources/${APP_ICON_NAME}" ]] || fail "bundle 缺少 Resources/${APP_ICON_NAME}"
+[[ -f "${APP_DIR}/Contents/Resources/${MENUBAR_ICON_NAME}" ]] || fail "bundle 缺少 Resources/${MENUBAR_ICON_NAME}"
+step "校验图标资源"
+ICON_CHECK_DIR="${BUILD_TEMP}/icon-check.iconset"
+iconutil -c iconset -o "${ICON_CHECK_DIR}" "${APP_DIR}/Contents/Resources/${APP_ICON_NAME}" >/dev/null 2>&1 \
+  || fail "${APP_ICON_NAME} 无法解包（图标损坏）"
+ICON_REPS="$(find "${ICON_CHECK_DIR}" -type f -name '*.png' | wc -l | tr -d ' ')"
+[[ "${ICON_REPS}" == "10" ]] || fail "${APP_ICON_NAME} 期望 10 个表示，实际 ${ICON_REPS}"
+APP_ICON_PX="$(sips -g pixelWidth "${ICON_CHECK_DIR}/icon_512x512@2x.png" 2>/dev/null | awk '/pixelWidth/{print $2}')"
+[[ "${APP_ICON_PX}" == "1024" ]] || fail "${APP_ICON_NAME} 最大表示期望 1024，实际 '${APP_ICON_PX}'"
+MENUBAR_WIDTHS="$(tiffutil -info "${APP_DIR}/Contents/Resources/${MENUBAR_ICON_NAME}" 2>/dev/null \
+  | sed -n 's/.*Image Width: \([0-9][0-9]*\).*/\1/p' | tr '\n' ' ')"
+[[ "${MENUBAR_WIDTHS}" == "16 32 " ]] \
+  || fail "${MENUBAR_ICON_NAME} 期望 16/32 两个表示，实际 '${MENUBAR_WIDTHS}'"
+MENUBAR_ALPHA="$(sips -g hasAlpha "${APP_DIR}/Contents/Resources/${MENUBAR_ICON_NAME}" 2>/dev/null | awk '/hasAlpha/{print $2}')"
+[[ "${MENUBAR_ALPHA}" == "yes" ]] || fail "${MENUBAR_ICON_NAME} 必须保留透明背景（模板图）"
+echo "    ${APP_ICON_NAME}: ${ICON_REPS} 个表示，最大 ${APP_ICON_PX}px"
+echo "    ${MENUBAR_ICON_NAME}: ${MENUBAR_WIDTHS}(透明背景模板图)"
 
 # plist 必须是合法 XML plist，且关键 IMK 键在场。
 plutil -lint "${APP_DIR}/Contents/Info.plist" >/dev/null \
@@ -296,6 +332,24 @@ plist_type="$(/usr/libexec/PlistBuddy -c "Print :InputMethodType" "${APP_DIR}/Co
 plist_repertoire="$(/usr/libexec/PlistBuddy -c "Print :tsInputMethodCharacterRepertoireKey" "${APP_DIR}/Contents/Info.plist")"
 [[ "${plist_repertoire}" == *Hans* && "${plist_repertoire}" == *Latn* ]] \
   || fail "tsInputMethodCharacterRepertoireKey 期望含 Hans + Latn，实际 '${plist_repertoire}'"
+
+# 图标键契约：脚本常量、Info.plist、Resources 里的文件名三方必须一致（防漂移）。
+# tsInputMethodIconFileKey = TIS 输入法菜单栏图标（SDK TextServices.h kTSInputMethodIconFileKey，
+# 路径相对 Contents/Resources）；TISIconIsTemplate 让系统按菜单外观着色模板图；
+# tsInputModeMenuIconFileKey 是该输入模式的菜单图标（缺省时复用顶层图标，这里显式一致）。
+MODE_ID="com.lingxi.inputmethod.TrackA.Hans"
+icon_key_pairs=(
+  "CFBundleIconFile=${APP_ICON_NAME}"
+  "tsInputMethodIconFileKey=${MENUBAR_ICON_NAME}"
+  "TISIconIsTemplate=true"
+  "ComponentInputModeDict:tsInputModeListKey:${MODE_ID}:tsInputModeMenuIconFileKey=${MENUBAR_ICON_NAME}"
+)
+for pair in "${icon_key_pairs[@]}"; do
+  icon_key="${pair%%=*}"; icon_expected="${pair#*=}"
+  icon_actual="$(/usr/libexec/PlistBuddy -c "Print :${icon_key}" "${APP_DIR}/Contents/Info.plist" 2>/dev/null || true)"
+  [[ "${icon_actual}" == "${icon_expected}" ]] \
+    || fail "Info.plist ${icon_key} 期望 '${icon_expected}'，实际 '${icon_actual}'"
+done
 
 # 导航门禁 c)：manifest（提交树 / 生成物 / producer）。签名会改写 Mach-O 并密封 Resources，
 # 所以在签名前写入，验证器按「去签名」口径核对可执行文件。

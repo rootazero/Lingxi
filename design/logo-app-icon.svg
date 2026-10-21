@@ -1,0 +1,116 @@
+<!-- Lingxi Logo - App Icon High Resolution (1024x1024px) -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- 深邃夜空背景 -->
+    <linearGradient id="bg-base" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0A1128" />
+      <stop offset="50%" stop-color="#101B3B" />
+      <stop offset="100%" stop-color="#050814" />
+    </linearGradient>
+
+    <radialGradient id="ambient-glow" cx="55%" cy="45%" r="50%">
+      <stop offset="0%" stop-color="#00F5D4" stop-opacity="0.28" />
+      <stop offset="50%" stop-color="#7209B7" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#050814" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- 切面渐变 -->
+    <linearGradient id="facet-neck-left" x1="0%" y1="0%" x2="80%" y2="100%">
+      <stop offset="0%" stop-color="#67E8F9" />
+      <stop offset="35%" stop-color="#00BBF9" />
+      <stop offset="75%" stop-color="#6D28D9" />
+      <stop offset="100%" stop-color="#9333EA" />
+    </linearGradient>
+
+    <linearGradient id="facet-ear" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#3B82F6" />
+      <stop offset="100%" stop-color="#A5F3FC" />
+    </linearGradient>
+
+    <linearGradient id="facet-forehead" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#E0F2FE" />
+      <stop offset="30%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#2563EB" />
+    </linearGradient>
+
+    <linearGradient id="facet-small-horn" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4338CA" />
+      <stop offset="60%" stop-color="#7C3AED" />
+      <stop offset="100%" stop-color="#67E8F9" />
+    </linearGradient>
+
+    <linearGradient id="facet-main-horn-light" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0284C7" />
+      <stop offset="45%" stop-color="#38BDF8" />
+      <stop offset="85%" stop-color="#BAE6FD" />
+      <stop offset="100%" stop-color="#FFFFFF" />
+    </linearGradient>
+
+    <linearGradient id="facet-main-horn-prism" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7C3AED" />
+      <stop offset="50%" stop-color="#4F46E5" />
+      <stop offset="100%" stop-color="#C026D3" />
+    </linearGradient>
+
+    <linearGradient id="facet-cheek-dark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E3A8A" />
+      <stop offset="100%" stop-color="#311068" />
+    </linearGradient>
+
+    <linearGradient id="chat-frame" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#67E8F9" stop-opacity="0.9" />
+      <stop offset="50%" stop-color="#818CF8" stop-opacity="0.7" />
+      <stop offset="100%" stop-color="#C084FC" stop-opacity="0.4" />
+    </linearGradient>
+
+    <filter id="crystal-glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="12" result="blur" />
+      <feComposite in="SourceGraphic" in2="blur" operator="over" />
+    </filter>
+  </defs>
+
+  <!-- 背景层（2x 放大坐标） -->
+  <rect width="1024" height="1024" rx="230" fill="url(#bg-base)" />
+  <rect width="1024" height="1024" rx="230" fill="url(#ambient-glow)" />
+  <rect width="1012" height="1012" x="6" y="6" rx="224" fill="none" stroke="url(#chat-frame)" stroke-opacity="0.25" stroke-width="6" />
+
+  <!-- 对话气泡（2x 放大） -->
+  <g>
+    <rect x="436" y="528" width="384" height="180" rx="44" fill="#334155" fill-opacity="0.45" />
+    <path d="M 744 488 
+             H 796 
+             C 833.56 488 864 518.44 864 556 
+             V 680 
+             C 864 717.56 833.56 748 796 748 
+             H 784 
+             V 824 
+             L 700 748 
+             H 460 
+             C 422.44 748 392 717.56 392 680 
+             V 608" fill="none" stroke="url(#chat-frame)" stroke-width="22" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+
+  <!-- 几何灵犀角（2x 放大坐标） -->
+  <g>
+    <polygon points="208,464 368,360 432,592 208,808" fill="url(#facet-neck-left)" />
+    <polygon points="368,360 424,232 476,336" fill="url(#facet-ear)" />
+    <polygon points="552,384 632,304 624,432" fill="url(#facet-small-horn)" />
+    <polygon points="368,360 476,336 624,432 552,496" fill="url(#facet-forehead)" />
+    <polygon points="368,360 552,496 432,592" fill="url(#facet-cheek-dark)" />
+    <polygon points="624,432 848,208 672,536 552,496" fill="url(#facet-main-horn-light)" />
+    <polygon points="848,208 720,632 432,592 552,496 672,536" fill="url(#facet-main-horn-prism)" />
+    <polygon points="368,360 552,496 672,536 720,632 432,592" fill="#38BDF8" fill-opacity="0.12" />
+
+    <!-- 晶体脊线（加粗描边以适配高分辨率） -->
+    <polyline points="208,464 368,360 552,496 672,536 848,208" fill="none" stroke="#FFFFFF" stroke-width="6" stroke-linejoin="miter" opacity="0.9" filter="url(#crystal-glow)" />
+    <polyline points="424,232 476,336 624,432 848,208" fill="none" stroke="#E0F2FE" stroke-width="5" stroke-linejoin="miter" opacity="0.85" />
+    <line x1="368" y1="360" x2="432" y2="592" stroke="#A5F3FC" stroke-width="3.6" opacity="0.6" />
+    <line x1="552" y1="496" x2="624" y2="432" stroke="#FFFFFF" stroke-width="4" opacity="0.75" />
+    <line x1="552" y1="496" x2="432" y2="592" stroke="#67E8F9" stroke-width="3.6" opacity="0.5" />
+    <polygon points="208,464 368,360 424,232 476,336 552,384 632,304 624,432 848,208 720,632 432,592 208,808" fill="none" stroke="#BAE6FD" stroke-width="3" stroke-linejoin="miter" opacity="0.5" />
+  </g>
+
+  <!-- 星芒点缀（2x 放大） -->
+  <polygon points="888,136 898,170 932,180 898,190 888,224 878,190 844,180 878,170" fill="#FFFFFF" filter="url(#crystal-glow)" />
+  <polygon points="768,144 774,164 794,170 774,176 768,196 762,176 742,170 762,164" fill="#67E8F9" opacity="0.9" />
+</svg>

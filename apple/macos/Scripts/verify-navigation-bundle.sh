@@ -8,7 +8,7 @@
 #
 # 三类事实在 manifest 中分开记录（navigation-build.json）：
 #   committedTree     提交树事实：commit / tree / dirty / ABI 头文件 hash / 必需符号
-#   generated         生成物事实：libffi.a、可执行文件、seed、NOTICE、Info.plist 的 SHA-256
+#   generated         生成物事实：libffi.a、可执行文件、seed、NOTICE、Info.plist、AppIcon.icns、MenuBarIcon.tiff 的 SHA-256
 #   nonCodeArtifacts  不属于代码资源的本地报告（baseline.json、性能报告、截图）：只声明「不得入包」
 #
 # 用法：
@@ -293,7 +293,7 @@ if [[ "${MODE}" == "emit" ]]; then
   contents="${BUNDLE}/Contents"
   exe="${contents}/MacOS/${EXECUTABLE_NAME}"
   res="${contents}/Resources"
-  for file in "${exe}" "${res}/seed.lx" "${res}/NOTICE-seed.txt" "${contents}/Info.plist"; do
+  for file in "${exe}" "${res}/seed.lx" "${res}/NOTICE-seed.txt" "${res}/AppIcon.icns" "${res}/MenuBarIcon.tiff" "${contents}/Info.plist"; do
     [[ -f "${file}" ]] || blocked "bundle 缺少文件: ${file#"${BUNDLE}"/}"
   done
   commit="$(git -C "${REPO_ROOT}" rev-parse HEAD)" || blocked "无法读取 HEAD"
@@ -332,6 +332,8 @@ if [[ "${MODE}" == "emit" ]]; then
   put_string generated.seedSha256 "$(sha256_of "${res}/seed.lx")"
   put_string generated.noticeSha256 "$(sha256_of "${res}/NOTICE-seed.txt")"
   put_string generated.infoPlistSha256 "$(sha256_of "${contents}/Info.plist")"
+  put_string generated.appIconSha256 "$(sha256_of "${res}/AppIcon.icns")"
+  put_string generated.menuBarIconSha256 "$(sha256_of "${res}/MenuBarIcon.tiff")"
   if [[ -n "${PROVENANCE}" ]]; then
     [[ -f "${PROVENANCE}" ]] || blocked "缺少 provenance 文件"
     plutil -insert provenance -xml "$(plutil -convert xml1 -o - "${PROVENANCE}")" "${MANIFEST}" || blocked "无法写入 provenance"
@@ -374,7 +376,8 @@ exe="${contents}/MacOS/${EXECUTABLE_NAME}"
 res="${contents}/Resources"
 
 # 1) 布局与非代码资源。
-for rel in "MacOS/${EXECUTABLE_NAME}" "Info.plist" "PkgInfo" "Resources/seed.lx" "Resources/NOTICE-seed.txt"; do
+for rel in "MacOS/${EXECUTABLE_NAME}" "Info.plist" "PkgInfo" "Resources/seed.lx" "Resources/NOTICE-seed.txt" \
+           "Resources/AppIcon.icns" "Resources/MenuBarIcon.tiff"; do
   [[ -f "${contents}/${rel}" ]] || fail_check "bundle 缺少 Contents/${rel}"
 done
 [[ -x "${exe}" ]] || fail_check "executable 不可执行: Contents/MacOS/${EXECUTABLE_NAME}"
@@ -382,7 +385,7 @@ if [[ -d "${res}" ]]; then
   while IFS= read -r file; do
     base="$(basename "${file}")"
     case "${base}" in
-      seed.lx|NOTICE-seed.txt|navigation-build.json) ;;
+      seed.lx|NOTICE-seed.txt|navigation-build.json|AppIcon.icns|MenuBarIcon.tiff) ;;
       InfoPlist.strings)
         case "${file#"${res}"/}" in
           zh-Hans.lproj/InfoPlist.strings|en.lproj/InfoPlist.strings) ;;
@@ -408,6 +411,8 @@ if [[ -f "${exe}" ]]; then
 fi
 [[ -f "${res}/seed.lx" ]] && compare_hash "seed" generated.seedSha256 "$(sha256_of "${res}/seed.lx")"
 [[ -f "${res}/NOTICE-seed.txt" ]] && compare_hash "NOTICE" generated.noticeSha256 "$(sha256_of "${res}/NOTICE-seed.txt")"
+[[ -f "${res}/AppIcon.icns" ]] && compare_hash "AppIcon" generated.appIconSha256 "$(sha256_of "${res}/AppIcon.icns")"
+[[ -f "${res}/MenuBarIcon.tiff" ]] && compare_hash "MenuBarIcon" generated.menuBarIconSha256 "$(sha256_of "${res}/MenuBarIcon.tiff")"
 [[ -f "${contents}/Info.plist" ]] && compare_hash "Info.plist" generated.infoPlistSha256 "$(sha256_of "${contents}/Info.plist")"
 
 # 3) 架构与符号：必需符号来自 manifest，且必须与当前头文件声明一致。

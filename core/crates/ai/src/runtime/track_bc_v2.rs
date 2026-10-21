@@ -49,7 +49,7 @@ impl AiRuntime {
             || !self.track_bc.same_host(id)
             || now < self.track_bc.last_now_ms
         {
-            crate::probe::ai_probe!(
+            crate::ai_probe!(
                 "[probe] process_track_b_v2 REJECT id_valid={} payload_valid={} same_host={} monotonic={} now={} last_now={}",
                 id.validate().is_ok(),
                 payload.validate().is_ok(),
@@ -161,7 +161,7 @@ impl AiRuntime {
 impl TrackBCState {
     fn configure_v2(&mut self, config: L2ConfigV2) -> Vec<SchedulerEffect> {
         if self.v2.config.as_ref() == Some(&config) {
-            crate::probe::ai_probe!(
+            crate::ai_probe!(
                 "[probe] configure_v2 SKIP identical revision={} capability={}",
                 config.config_revision,
                 config.capability_revision,
@@ -194,7 +194,7 @@ impl TrackBCState {
         self.cloud_policy =
             CloudPolicy::from_wire(config.cloud_policy).unwrap_or(CloudPolicy::Disabled);
         self.v2.config = Some(config);
-        crate::probe::ai_probe!(
+        crate::ai_probe!(
             "[probe] configure_v2 APPLY monotonic={} enabled={} ai_enabled={} mode={:?} cloud_ready={} consent_revision={} cloud_policy={} old_revision={:?} old_capability={:?} new_revision={} new_capability={} local_enabled={} continuation_enabled={}",
             monotonic,
             enabled,

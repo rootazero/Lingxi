@@ -15,7 +15,7 @@ fn enabled_path() -> Option<std::ffi::OsString> {
     std::env::var_os("LINGXI_AI_PROBE")
 }
 
-pub(crate) fn probe(args: std::fmt::Arguments<'_>) {
+pub fn probe(args: std::fmt::Arguments<'_>) {
     let Some(path) = enabled_path() else {
         return;
     };
@@ -29,9 +29,9 @@ pub(crate) fn probe(args: std::fmt::Arguments<'_>) {
     let _ = writeln!(file, "{args}");
 }
 
+#[macro_export]
 macro_rules! ai_probe {
     ($($arg:tt)*) => {
         $crate::probe::probe(format_args!($($arg)*))
     };
 }
-pub(crate) use ai_probe;

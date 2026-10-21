@@ -34,7 +34,7 @@ mod sentence_boundary;
 pub use l2_contract::L2Result;
 mod privacy;
 // 临时诊断：设置 LINGXI_AI_PROBE=<文件路径> 后才写入，未设置时零开销。
-pub(crate) mod probe;
+pub mod probe;
 mod provider;
 mod provider_result;
 mod registry;

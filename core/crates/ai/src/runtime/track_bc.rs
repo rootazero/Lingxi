@@ -163,7 +163,7 @@ impl TrackBCState {
             || self.same_host(event.identity);
         let accepted = clock_ok && monotonic_ok && valid_ok && host_ok;
         if !accepted {
-            crate::probe::ai_probe!(
+            crate::ai_probe!(
                 "[probe] accepts_event REJECT kind={} clock_ok={} monotonic_ok={} valid_ok={} host_ok={} event_now={} now={} last_now={} gen={} cur_gen={:?} act={} cur_act={:?} client={} cur_client={:?} local_enabled={} secure={} config_revision={}",
                 event.wire_tag(),
                 clock_ok,
@@ -291,7 +291,7 @@ impl TrackBCState {
     }
 
     fn input(&mut self, id: TrackBCIdentity, now: u64) -> Vec<SchedulerEffect> {
-        crate::probe::ai_probe!(
+        crate::ai_probe!(
             "[probe] input ENTER gen={} cur_gen={:?} local_enabled={} secure={} config_revision={}",
             id.generation,
             self.current.map(|c| c.generation),
@@ -303,7 +303,7 @@ impl TrackBCState {
             .current
             .is_none_or(|current| id.generation <= current.generation)
         {
-            crate::probe::ai_probe!(
+            crate::ai_probe!(
                 "[probe] input BAIL generation-stale gen={} cur_gen={:?}",
                 id.generation,
                 self.current.map(|c| c.generation),
@@ -314,7 +314,7 @@ impl TrackBCState {
         self.current = Some(base(id));
         self.owned = None;
         if self.secure || !self.local_enabled {
-            crate::probe::ai_probe!(
+            crate::ai_probe!(
                 "[probe] input BAIL gate secure={} local_enabled={}",
                 self.secure,
                 self.local_enabled,
@@ -353,7 +353,7 @@ impl TrackBCState {
                 timer_token: wake_token,
             },
         ));
-        crate::probe::ai_probe!(
+        crate::ai_probe!(
             "[probe] input OK -> RankWake wake_ms={} cap_ms={} effects={}",
             wake,
             cap,

@@ -166,13 +166,29 @@ pub(crate) unsafe fn process_impl(
         return process_versioned(inner, event_ref, payload, out_batch);
     }
     let Ok(decoded) = decode_track_bc_event(event_ref, payload) else {
+        ai::ai_probe!(
+            "[probe] decode_track_bc_event FAILED kind={} payload_len={}",
+            event_ref.kind,
+            payload.len(),
+        );
         return LxStatus::InvalidArgument;
     };
+    ai::ai_probe!(
+        "[probe] decoded kind={} tag={:?} gen={} now={} last_identity_gen={}",
+        event_ref.kind,
+        decoded.payload.wire_tag(),
+        decoded.identity.generation,
+        decoded.now_ms,
+        inner.ai.last_identity().generation,
+    );
 
     // SAFETY: host 由 lx_host_create 返回且未 destroy；non-null 已校验；同 handle 串行。
     let decoded = match inner.ai.stamp_ingest(decoded) {
         Ok(event) => event,
-        Err(status) => return status,
+        Err(status) => {
+            ai::ai_probe!("[probe] stamp_ingest FAILED status={:?}", status);
+            return status;
+        }
     };
     // Err 不得污染 last_identity；成功 mixed 导航显式返回完整 next 身份，
     // 不能根据前后值是否相等推断身份归属（此前可能已有同值的过期 ack）。

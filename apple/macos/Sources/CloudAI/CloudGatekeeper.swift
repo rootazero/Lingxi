@@ -109,9 +109,14 @@ public final class CloudGatekeeper {
 
     /// 更新事实快照。
     public func update(facts: CloudFacts, configuration: CloudL2Configuration?) {
-        if self.facts != facts || self.configuration != configuration {
-            os_log(.error, log: logger, "[Gate] invalidateAll from update factsChanged=%{public}d cfgChanged=%{public}d",
-                   self.facts != facts ? 1 : 0, self.configuration != configuration ? 1 : 0)
+        // 只有「安全相关事实」变化才取消在途请求：总闸、provider、安全输入、授权、目标配置。
+        // 版本号、l2Enabled 这类派生/瞬时字段每键都会抖动（实测 l2 值在两次刷新间反复翻转），
+        // 若参与比较就会把正在进行中的云端 L2 请求每键取消一次，等于云端 L2 永不返回。
+        // 发送时刻的可变性由 `l2Admissible` + `cloudEpoch` 在 transport 前再次校验兜底。
+        let securityRelevantChanged = Self.securityRelevantChanged(old: self.facts, new: facts)
+        if securityRelevantChanged || self.configuration != configuration {
+            os_log(.error, log: logger, "[Gate] invalidateAll from update securityChanged=%{public}d cfgChanged=%{public}d",
+                   securityRelevantChanged ? 1 : 0, self.configuration != configuration ? 1 : 0)
             invalidateAll()
         }
         self.facts = facts
@@ -121,6 +126,17 @@ public final class CloudGatekeeper {
                String(describing: facts.provider),
                String(describing: facts.l2ReplacementSlots),
                String(describing: facts.l3AutoSentenceCorrection))
+    }
+
+    /// 判断两组事实之间是否存在会影响「是否允许外发」的实质差异。
+    private static func securityRelevantChanged(old: CloudFacts, new: CloudFacts) -> Bool {
+        old.aiMasterEnabled != new.aiMasterEnabled
+            || old.provider != new.provider
+            || old.secureInputActive != new.secureInputActive
+            || old.targetConfigured != new.targetConfigured
+            || old.l2AssociationEnabled != new.l2AssociationEnabled
+            || old.l2Consent != new.l2Consent
+            || old.l3AutoConsent != new.l3AutoConsent
     }
 
     /// L2 上行是否允许：旧接口（仅看 ai/secure/mode 三件套）。

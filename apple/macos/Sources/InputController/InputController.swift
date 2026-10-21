@@ -2827,7 +2827,12 @@ public final class InputController: IMKInputController {
         // Bug fix (2026-10-21): 只要有内容（候选词或拼音输入）就显示面板。
         // 参考 qingjian: 即使没有候选词，只要有 preedit 就应该显示面板，让用户看到自己输入的拼音。
         // Check three sources: candidates, markedText (displayPinyin or non-committed preedit), and panelEchoText (committed + displayPinyin)
-        let hasContent = !frame.candidates.isEmpty || !frame.markedText.isEmpty || !frame.panelEchoText.isEmpty
+        // Bug 4 修复：即使没有候选词，只要有 preedit 或文本内容就应该显示候选框
+        // 参考 qingjian: show panel if (!rows.empty || preedit.is_some || trailing.is_some)
+        let hasContent = !frame.candidates.isEmpty 
+            || !frame.preedit.isEmpty 
+            || !frame.markedText.isEmpty 
+            || !frame.panelEchoText.isEmpty
         guard showsComposition, hasContent else {
             MainActor.assumeIsolated { panel.hide() }
             hostContext.sync {

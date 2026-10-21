@@ -110,7 +110,8 @@ extension TrackBCoordinator {
         if config.mode == .cloud {
             // 冻结的 `.cloud` 只代表请求发出时的模式；准入前必须按**当前**快照与策略重新复核
             // 主开关（AI 总开关）。关闭后迟到的 legacy rank / 旧 hostQueue 回传不得送 provider。
-            guard let live = currentL2Config, live.cloudReady, live.cloudPolicy == .cloud,
+            guard cloudOwnCommitVerified,
+                  let live = currentL2Config, live.cloudReady, live.cloudPolicy == .cloud,
                   live.aiEnabled,
                   let policy = cloudPolicy, policy.aiEnabled, policy.consentGranted,
                   policy.targetConfigured, policy.privacyAllowsAI,

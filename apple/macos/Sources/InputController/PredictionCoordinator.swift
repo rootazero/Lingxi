@@ -253,6 +253,9 @@ public final class TrackBCoordinator {
     var cloudPolicy: CloudPolicy?
     /// 当前 secure input 宿主事实（activate / secureChanged 同步维护）。
     var cloudSecure = false
+    /// 只有平台插入点 + 精确回读核实的 OwnCommit 才能开放 cloud rank。
+    /// 独立于 Rust 的可选 context：无 context / 空 prefix 不能绕过插入证明门禁。
+    var cloudOwnCommitVerified = false
     /// 本 generation 内可信同步 request effect 镜像的 context/candidate revision；advance 时归零。
     var cloudTrustedRevisions: (context: UInt64, candidate: UInt64) = (0, 0)
     /// 最近一次推给 gate 的事实；相同则不重复 update（gate.update 必然 invalidateAll）。
@@ -292,6 +295,7 @@ public final class TrackBCoordinator {
 
     public func activate(session: UInt64, activation: UInt64, client: UInt64, config: TrackBConfig, secure: Bool) {
         invalidateCloudRequests()
+        cloudOwnCommitVerified = false
         host = (session, activation, client)
         currentL2Config = nil
         cloudSecure = secure
@@ -307,6 +311,7 @@ public final class TrackBCoordinator {
 
     public func deactivate() {
         guard let host else { return }
+        cloudOwnCommitVerified = false
         invalidateCloudRequests()
         clearContinuation()
         publisher?.clearV2Order(.deactivated)
@@ -319,6 +324,7 @@ public final class TrackBCoordinator {
 
     /// host 销毁：撤销全部回调并请求取消；物理 slot 仍待返回才释放。
     public func revoke() {
+        cloudOwnCommitVerified = false
         invalidateCloudRequests()
         clearContinuation()
         publisher?.clearV2Order(.deactivated)
@@ -361,6 +367,7 @@ public final class TrackBCoordinator {
         segmentCounter &+= 1
         let id = advance(frameGeneration: frameGeneration)
         let proof = outcome == .success ? receipt?.proof(segmentID: segmentCounter) : nil
+        cloudOwnCommitVerified = proof != nil && !cloudSecure
         ingestKeyMetadata(.l1Commit(identity: id, kind: .ownCommit, outcome: outcome,
                                     segment_id: segmentCounter, proof: proof), now_ms: clock())
     }
@@ -372,6 +379,7 @@ public final class TrackBCoordinator {
         // 导航只冻结**迟到**的 AI 回传：取消未落地请求，但保留当前已发布且仍合法的
         // overlay，否则用户回到候选后无法再用 Space 提交补充候选。
         freezePendingForNavigation()
+        cloudOwnCommitVerified = false
         if publisher?.currentV2Publication() != nil {
             failV2Publication()
             return
@@ -385,6 +393,7 @@ public final class TrackBCoordinator {
     /// Escape / 组成结束 / 错误复位：清 AI 临时状态，保留 L1 reset 语义。
     public func reset(reason: AIReason = .reset) {
         guard host != nil else { return }
+        cloudOwnCommitVerified = false
         invalidateCloudRequests()
         clearContinuation()
         publisher?.clearV2Order(.reset)
@@ -397,6 +406,7 @@ public final class TrackBCoordinator {
         cloudSecure = secure
         refreshCloudFacts()
         if secure {
+            cloudOwnCommitVerified = false
             clearContinuation()
             publisher?.clearV2Order(.secureInputEntered)
         }
@@ -410,6 +420,7 @@ public final class TrackBCoordinator {
     /// `host == nil` 时直接返回（未激活不发送），已拒绝事件计入 `rejectedEvents`。
     public func updateL2Config(_ config: L2ConfigV2, now_ms: UInt64) {
         guard host != nil else { return }
+        cloudOwnCommitVerified = false
         invalidateCloudRequests()
         let id = identity(frameGeneration: 0)
         do {
@@ -557,6 +568,7 @@ public final class TrackBCoordinator {
     public func recordContinuationPublication(_ accepted: ContinuationAcceptResult, outcome: AICommitOutcome,
                                               receipt: OwnCommitReceipt? = nil) {
         guard host != nil else { return }
+        cloudOwnCommitVerified = false
         invalidateCloudRequests()
         segmentCounter &+= 1
         let advanced = advance(frameGeneration: accepted.frame.generation)
@@ -673,6 +685,9 @@ public final class TrackBCoordinator {
                     continue
                 }
                 guard config.aiEnabled else {
+                    continue
+                }
+                guard config.mode != .cloud || cloudOwnCommitVerified else {
                     continue
                 }
                 guard !cloudSecure else {

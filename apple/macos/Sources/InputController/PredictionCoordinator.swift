@@ -339,7 +339,10 @@ public final class TrackBCoordinator {
     /// L1 已处理的组成变化（键入/删除）：撤销可见续写，推进 generation，发 O(1) metadata。
     public func compositionChanged(_ input: TrackBInput, frameGeneration: UInt64) {
         guard host != nil else { return }
-        invalidateCloudRequests()
+        // 已发出的云端请求**不**随击键取消：LLM 往返 1–3 s，而 compositionChanged 每键一次，
+        // 取消等于让云端 L2 永不返回（2026-10-22 实测：请求发出 19 ms 后即被 -999 取消）。
+        // 过期结果由 generation / request_id 身份校验在回传处丢弃；这里只清本地可见状态。
+        discardPendingL2Surface()
         dismissContinuation()
         publisher?.clearV2Order(.compositionChange)
         compositionRevision &+= 1
@@ -813,6 +816,12 @@ public final class TrackBCoordinator {
 
     func invalidateCloudRequests() {
         provider.invalidate()
+        discardPendingL2Surface()
+    }
+
+    /// 只丢弃本地可见的 L2 状态，不取消已在飞行中的网络请求。
+    /// 用于「输入继续推进」这类不应否决已发请求的场景；结果仍由身份校验拦截。
+    func discardPendingL2Surface() {
         pendingL2 = nil
         l2Overlay = nil
         publisher?.clearL2Overlay()

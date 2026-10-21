@@ -1951,7 +1951,13 @@ public final class InputController: IMKInputController {
         let showsComposition = policy.panelShowsCompositionText
         let panel = self.panel
         MainActor.assumeIsolated {
-            guard showsComposition, !(frame.preedit.isEmpty && frame.candidates.isEmpty) else {
+            // Bug 4 修复：检查所有可能的内容来源（preedit、candidates、markedText、panelEchoText）
+            // 参考 qingjian: show panel if (!rows.empty || preedit.is_some || trailing.is_some)
+            let hasContent = !frame.candidates.isEmpty 
+                || !frame.preedit.isEmpty 
+                || !frame.markedText.isEmpty 
+                || !frame.panelEchoText.isEmpty
+            guard showsComposition, hasContent else {
                 panel.hide()
                 return
             }

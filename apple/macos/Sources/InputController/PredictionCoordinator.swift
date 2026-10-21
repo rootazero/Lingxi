@@ -461,10 +461,7 @@ public final class TrackBCoordinator {
     /// Typed provider delivery. No stale callback may refresh facts or re-open a gate.
     public func deliverL2(_ result: AIL2ResultDelivery) {
         let s = result.stamp
-        os_log(.error, log: logger,
-               "[Coordinator] deliverL2 ENTER words=%{public}d gen=%{public}llu curGen=%{public}llu pending=%{public}d",
-               result.words.count, result.owner.identity.generation, generation,
-               pendingL2 != nil ? 1 : 0)
+        Self.log.error("[Coordinator] deliverL2 ENTER gen=\(result.owner.identity.generation, privacy: .public) curGen=\(self.generation, privacy: .public) pending=\(self.pendingL2 != nil ? 1 : 0, privacy: .public)")
         guard let host, result.owner.handle_epoch == handleEpoch,
               pendingL2?.owner == result.owner, pendingL2?.stamp == s,
               result.owner.identity.generation == generation,
@@ -472,17 +469,7 @@ public final class TrackBCoordinator {
               s.session_id == host.session, s.activation_id == host.activation,
               s.config_revision == configRevision,
               s.privacy_revision == (cloudPolicy?.consentRevision ?? 0) else {
-            os_log(.error, log: logger,
-                   "[Coordinator] deliverL2 REJECT guard epoch=%{public}d pendingOwner=%{public}d pendingStamp=%{public}d gen(%{public}llu vs %{public}llu) comp(%{public}llu vs %{public}llu) sess=%{public}d act=%{public}d cfg(%{public}llu vs %{public}llu) priv(%{public}llu vs %{public}llu)",
-                   result.owner.handle_epoch == handleEpoch ? 1 : 0,
-                   pendingL2?.owner == result.owner ? 1 : 0,
-                   pendingL2?.stamp == s ? 1 : 0,
-                   result.owner.identity.generation, generation,
-                   result.owner.identity.composition_revision, compositionRevision,
-                   (s.session_id == host.session && s.activation_id == host.activation) ? 1 : 0,
-                   s.activation_id == host.activation ? 1 : 0,
-                   s.config_revision, configRevision,
-                   s.privacy_revision, cloudPolicy?.consentRevision ?? 0)
+            Self.log.error("[Coordinator] deliverL2 REJECT epoch=\(result.owner.handle_epoch == self.handleEpoch ? 1 : 0, privacy: .public) pendingOwner=\(self.pendingL2?.owner == result.owner ? 1 : 0, privacy: .public) pendingStamp=\(self.pendingL2?.stamp == s ? 1 : 0, privacy: .public) gen=\(result.owner.identity.generation, privacy: .public)/\(self.generation, privacy: .public) comp=\(result.owner.identity.composition_revision, privacy: .public)/\(self.compositionRevision, privacy: .public) sess=\(s.session_id == host.session && s.activation_id == host.activation ? 1 : 0, privacy: .public) cfg=\(s.config_revision, privacy: .public)/\(self.configRevision, privacy: .public) priv=\(s.privacy_revision, privacy: .public)/\(self.cloudPolicy?.consentRevision ?? 0, privacy: .public)")
             provider.cancel(result.owner)
             return
         }
@@ -757,9 +744,7 @@ public final class TrackBCoordinator {
                 pendingL2 = (owner, payload.stamp)
                 provider.l2(payload, owner)
             case let .l2Overlay(id, overlay):
-                os_log(.error, log: logger,
-                       "[Coordinator] effect l2Overlay id=%{public}llu words=%{public}d gen=%{public}llu curGen=%{public}llu",
-                       id.rawValue, overlay.words.count, id.frameGeneration, generation)
+                Self.log.error("[Coordinator] effect l2Overlay cands=\(overlay.candidates.count, privacy: .public) gen=\(id.generation, privacy: .public) curGen=\(self.generation, privacy: .public)")
                 guard let pending = pendingL2, pending.owner == stamp(id),
                       pending.stamp == overlay.stamp,
                       id.generation == generation, overlay.stamp.config_revision == configRevision,

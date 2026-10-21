@@ -1,10 +1,12 @@
 import AIHostBridge
 import Foundation
+import os
 
 /// Cloud request lifecycle only; never routes through Rank/TrackBC adapters.
 /// Registration and revocation are synchronous on MainActor, before async provider work.
 @MainActor
 public final class AIL2ProviderDispatcher {
+    private static let log = OSLog(subsystem: "com.lingxi.inputmethod", category: "L2Dispatch")
     public typealias Clock = @MainActor () -> UInt64
     private struct Entry {
         let token: UUID
@@ -41,12 +43,43 @@ public final class AIL2ProviderDispatcher {
     public func submit(_ request: AIL2Request, owner: AIRequestStamp) {
         let s = request.stamp
         let id = owner.identity
+        if revoked { os_log(.error, log: Self.log, "[L2Dispatch] REJECT revoked") }
+        if owner.handle_epoch != handleEpoch {
+            os_log(.error, log: Self.log, "[L2Dispatch] REJECT epoch owner=%{public}llu cur=%{public}llu",
+                   owner.handle_epoch, handleEpoch)
+        }
+        if cancelled.contains(owner) { os_log(.error, log: Self.log, "[L2Dispatch] REJECT cancelled") }
+        if s.request_id == 0 { os_log(.error, log: Self.log, "[L2Dispatch] REJECT request-id-zero") }
+        if request.request_id != s.request_id {
+            os_log(.error, log: Self.log, "[L2Dispatch] REJECT req-id-mismatch a=%{public}llu b=%{public}llu",
+                   request.request_id, s.request_id)
+        }
+        if request.generation != s.generation {
+            os_log(.error, log: Self.log, "[L2Dispatch] REJECT gen-mismatch a=%{public}llu b=%{public}llu",
+                   request.generation, s.generation)
+        }
+        if s.generation < generation {
+            os_log(.error, log: Self.log, "[L2Dispatch] REJECT gen-stale s=%{public}llu cur=%{public}llu",
+                   s.generation, generation)
+        }
+        if id.request_id != s.request_id { os_log(.error, log: Self.log, "[L2Dispatch] REJECT id-req-mismatch") }
+        if id.session_id != s.session_id || id.activation_token != s.activation_id {
+            os_log(.error, log: Self.log, "[L2Dispatch] REJECT session-mismatch")
+        }
+        if !(request.deadline_ms > clock()) {
+            os_log(.error, log: Self.log, "[L2Dispatch] REJECT deadline deadline=%{public}llu now=%{public}llu",
+                   request.deadline_ms, clock())
+        }
+        if entries[s.request_id] != nil { os_log(.error, log: Self.log, "[L2Dispatch] REJECT duplicate") }
         guard !revoked, owner.handle_epoch == handleEpoch, !cancelled.contains(owner),
               s.request_id != 0, request.request_id == s.request_id,
               request.generation == s.generation, s.generation >= generation,
               id.request_id == s.request_id,
               id.session_id == s.session_id, id.activation_token == s.activation_id,
               request.deadline_ms > clock(), entries[s.request_id] == nil else { return }
+        os_log(.error, log: Self.log, "[L2Dispatch] ACCEPT request_id=%{public}llu privacy=%{public}@ provider=%{public}@",
+               s.request_id, String(describing: request.privacy),
+               request.privacy == .cloud ? "cloud" : "local")
         if s.generation > generation {
             invalidate()
             generation = s.generation

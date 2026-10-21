@@ -3,7 +3,7 @@
 use super::Engine;
 use crate::commit::{LastWord, joined_word};
 use crate::error::Error;
-use crate::learner::{Commit, CommittedSegment, Learner, MaintainOutcome};
+use crate::learner::{Commit, CommittedSegment, Learner, LearningStatistics, MaintainOutcome};
 use crate::lexicon::is_user;
 
 impl Engine {
@@ -21,6 +21,20 @@ impl Engine {
     /// 输入场景关闭，离开后恢复（spec §7.5 宿主契约）。
     pub fn set_learning(&mut self, enabled: bool) {
         self.learning = enabled;
+    }
+
+    /// 学习统计快照（settings UI Task 6，2026-10-21）：只读、无副作用、不落盘。
+    ///
+    /// `enabled` 始终来自引擎自己的学习开关；其余字段来自 `Learner::statistics`，
+    /// 没有 learner 或实现不提供统计时全为 0（不凭空造数）。
+    pub fn learning_statistics(&self) -> LearningStatistics {
+        let mut statistics = self
+            .learner
+            .as_ref()
+            .and_then(|learner| learner.statistics())
+            .unwrap_or_default();
+        statistics.enabled = self.learning;
+        statistics
     }
 
     /// `learner.persist_hint() || reset_pending`，与 `Frame.persist_hint` 同值。宿主切换上下文调

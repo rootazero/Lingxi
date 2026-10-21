@@ -207,9 +207,9 @@ final class PunctuationWidthTests: XCTestCase {
             ["全角", "半角"]
         )
         // P4 控件归属中文输入页，且不与既有项重复。
-        XCTAssertTrue(PreferencesCategory.chineseEnglish.itemIdentifiers.contains("inputModeSwitchKey"))
-        XCTAssertTrue(PreferencesCategory.chineseEnglish.itemIdentifiers.contains("chinesePunctuationMode"))
-        XCTAssertTrue(PreferencesCategory.chineseEnglish.itemIdentifiers.contains("englishPunctuationMode"))
+        XCTAssertTrue(PreferencesCategory.chineseInput.itemIdentifiers.contains("inputModeSwitchKey"))
+        XCTAssertTrue(PreferencesCategory.chineseInput.itemIdentifiers.contains("chinesePunctuationMode"))
+        XCTAssertTrue(PreferencesCategory.chineseInput.itemIdentifiers.contains("englishPunctuationMode"))
     }
 
     // MARK: - config.json roundtrip

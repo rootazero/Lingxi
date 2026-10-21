@@ -3,6 +3,17 @@ import Foundation
 import HostSupport
 import RustHostBridge
 
+/// 静态能力探测：不创建宿主也能判断当前链接的 Rust 库是否提供 v3 运行时调优符号。
+///
+/// v3 符号由 `lingxi_track_a.h` 静态声明、`libffi.a` 导出并在链接期解析，
+/// 缺失即为链接失败——运行期不存在「可能没有」的分支，因此能力恒为 `true`。
+/// 偏好窗口用它区分「已保存且已生效」与「已保存，待运行时接入」。
+public enum HostRuntimeTuningProbe {
+    public static var capabilities: HostRuntimeCapabilities {
+        HostRuntimeCapabilities(pageSize: true, fuzzyMask: true)
+    }
+}
+
 /// `LxStatus` 的本地数值镜像（纯目标里不依赖 C 符号）。
 private enum LXStatusCode {
     static let ok: UInt32 = 0
@@ -10,6 +21,8 @@ private enum LXStatusCode {
     /// `LxStatus` 的 `STALE_RESULT`（4）：generation / revision / 身份不匹配。
     static let staleResult: UInt32 = 4
     static let notFound: UInt32 = 5
+    /// `LxStatus` 的 `INTERNAL_ERROR`（255）：未接入的能力一律按内部错误 fail-closed。
+    static let internalError: UInt32 = 255
 }
 
 /// 真实 FFI 后端：把 ``SemanticEvent`` 编码为 `LxEvent`，调用 `lx_host_*`，
@@ -55,7 +68,14 @@ public final class RustFFIBackend: HostBackend {
                     ),
                     page_size: config.pageSize,
                     scheme: config.scheme,
-                    jianpin_enabled: config.jianpinEnabled ? 1 : 0
+                    jianpin_enabled: config.jianpinEnabled ? 1 : 0,
+                    // v3 尾部字段（偏移 52..=68）。创建时沿用 Rust 侧「v1/v2 缺失字段」
+                    // 的同一套默认值（`host.rs::DEFAULT_MAX_CANDIDATES` / `fuzzy_mask = 0`），
+                    // 因此旧宿主行为不变；模糊音随后经 `lx_host_set_fuzzy_mask` 安装。
+                    max_candidates: UInt32(LX_MAX_CANDIDATES_LIMIT),
+                    fuzzy_mask: 0,
+                    reserved0: 0,
+                    reserved1: 0
                 )
                 return UInt32(lx_host_create(&raw, &handle))
             }
@@ -208,6 +228,38 @@ public final class RustFFIBackend: HostBackend {
     public func setJianpin(_ enabled: Bool) throws -> FrameSnapshot {
         guard let handle else { throw Self.destroyed() }
         let status = UInt32(lx_host_set_jianpin(handle, enabled ? 1 : 0))
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.config)
+        }
+        return try Self.currentFrame(handle)
+    }
+
+    // MARK: - 运行时调优（settings UI Task 7）
+
+    /// 当前链接进来的 Rust 库是否提供运行时调优符号。
+    ///
+    /// 两个符号由头文件静态声明并随 `libffi.a` 链接，缺失即构建失败，故恒为 `true`。
+    public func runtimeCapabilities() -> HostRuntimeCapabilities {
+        HostRuntimeCapabilities(pageSize: true, fuzzyMask: true)
+    }
+
+    /// 运行时切换每页候选数：静态导入调用，状态错误原样映射（越界 → `invalidArgument`）。
+    ///
+    /// 调用契约与 ``setScheme(_:)`` 相同：setter → `lx_host_current_frame` 是同一
+    /// handle 上连续的两次调用，连续性由 ``RustHostBridge`` 的串行 queue 提供。
+    public func setPageSize(_ pageSize: UInt32) throws -> FrameSnapshot {
+        guard let handle else { throw Self.destroyed() }
+        let status = UInt32(lx_host_set_page_size(handle, pageSize))
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.config)
+        }
+        return try Self.currentFrame(handle)
+    }
+
+    /// 运行时安装模糊音位掩码：静态导入调用，状态错误原样映射（未定义位 → `invalidArgument`）。
+    public func setFuzzyMask(_ mask: UInt32) throws -> FrameSnapshot {
+        guard let handle else { throw Self.destroyed() }
+        let status = UInt32(lx_host_set_fuzzy_mask(handle, mask))
         guard status == LXStatusCode.ok else {
             throw BridgeError.from(status: status, stage: BridgeStage.config)
         }

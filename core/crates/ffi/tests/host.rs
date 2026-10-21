@@ -53,6 +53,10 @@ fn config(dict: &Path, learn: Option<&Path>, page_size: u32, scheme: u32) -> LxH
         page_size,
         scheme,
         jianpin_enabled: 1,
+        max_candidates: ffi::abi::LX_MAX_CANDIDATES_LIMIT,
+        fuzzy_mask: 0,
+        reserved0: 0,
+        reserved1: 0,
     }
 }
 
@@ -69,7 +73,7 @@ fn event(kind: u32, arg0: u64, arg1: u64) -> LxEvent {
 }
 
 /// 建立宿主；断言成功。返回裸句柄（调用方负责 destroy）。
-fn create_host(cfg: &LxHostConfig) -> *mut LxHost {
+fn create_host(cfg: *const LxHostConfig) -> *mut LxHost {
     let mut out: *mut LxHost = ptr::null_mut();
     let status = unsafe { lx_host_create(cfg, &mut out) };
     assert_eq!(status, LxStatus::Ok, "create should succeed");
@@ -659,5 +663,469 @@ fn empty_candidates_navigation_is_noop() {
     assert_eq!(page.window_start, 0, "空候选 MovePage 后 window_start 为 0");
     assert_eq!(page.highlight, 0, "空候选 MovePage 后 highlight 为 0");
 
+    unsafe { lx_host_destroy(host) };
+}
+
+// === settings UI Task 6：运行时设置 setter、只读快照、词库 / 方案信息（2026-10-21）===
+
+use ffi::abi::{
+    LX_DICTIONARY_INFO_VERSION, LX_FUZZY_IN_ING, LX_FUZZY_Z_ZH, LX_LEARNING_STATISTICS_VERSION,
+    LX_PAGE_SIZE_LIMIT, LX_SCHEME_INFO_VERSION, LX_SETTINGS_VERSION, LxDictionaryInfo,
+    LxHostSettings, LxLearningStatistics, LxSchemeInfo,
+};
+use ffi::host::{
+    lx_host_dictionary_info, lx_host_learning_statistics, lx_host_scheme_info,
+    lx_host_set_fuzzy_mask, lx_host_set_learning_enabled, lx_host_set_max_candidates,
+    lx_host_set_page_size, lx_host_settings,
+};
+
+/// 读一次设置快照；断言成功。
+fn read_settings(host: *mut LxHost) -> LxHostSettings {
+    let mut out = LxHostSettings {
+        size: size_of::<LxHostSettings>() as u32,
+        version: LX_SETTINGS_VERSION,
+        scheme: 0,
+        jianpin_enabled: 0,
+        page_size: 0,
+        max_candidates: 0,
+        fuzzy_mask: 0,
+        learning_enabled: 0,
+        runtime_mutable_mask: 0,
+        restart_required_mask: 0,
+        reserved0: 0,
+        reserved1: 0,
+    };
+    assert_eq!(unsafe { lx_host_settings(host, &mut out) }, LxStatus::Ok);
+    out
+}
+
+fn read_statistics(host: *mut LxHost) -> LxLearningStatistics {
+    let mut out = LxLearningStatistics {
+        size: size_of::<LxLearningStatistics>() as u32,
+        version: LX_LEARNING_STATISTICS_VERSION,
+        learning_enabled: 0,
+        statistics_clear_pending: 0,
+        user_words: 0,
+        counts: 0,
+        ngrams: 0,
+        tick: 0,
+        dropped_entries: 0,
+        skipped_lines: 0,
+        blocked_files: 0,
+        corrupt_files: 0,
+    };
+    assert_eq!(
+        unsafe { lx_host_learning_statistics(host, &mut out) },
+        LxStatus::Ok
+    );
+    out
+}
+
+fn read_dictionary_info(host: *mut LxHost) -> (LxDictionaryInfo, String) {
+    let mut out = LxDictionaryInfo {
+        size: size_of::<LxDictionaryInfo>() as u32,
+        version: LX_DICTIONARY_INFO_VERSION,
+        entry_count: 0,
+        key_count: 0,
+        has_language_model: 0,
+        has_learner: 0,
+        dict_path: empty_bytes(),
+    };
+    assert_eq!(
+        unsafe { lx_host_dictionary_info(host, &mut out) },
+        LxStatus::Ok
+    );
+    // 借用只在本次调用返回后、下一次调用开始前有效，必须立刻复制。
+    let path = String::from_utf8(unsafe { read_bytes(out.dict_path) }).unwrap();
+    (out, path)
+}
+
+fn read_scheme_info(host: *mut LxHost, code: u32) -> (LxStatus, Option<LxSchemeInfo>) {
+    let mut out = LxSchemeInfo {
+        size: size_of::<LxSchemeInfo>() as u32,
+        version: LX_SCHEME_INFO_VERSION,
+        code: 0,
+        reserved0: 0,
+        protocol_key: empty_bytes(),
+    };
+    let status = unsafe { lx_host_scheme_info(host, code, &mut out) };
+    (status, (status == LxStatus::Ok).then_some(out))
+}
+
+#[test]
+fn settings_snapshot_reflects_create_config() {
+    let (_dir, dict) = sample_dict();
+    let mut cfg = config(&dict, None, 7, 3);
+    cfg.fuzzy_mask = LX_FUZZY_Z_ZH;
+    cfg.jianpin_enabled = 0;
+    let host = create_host(&cfg);
+
+    let settings = read_settings(host);
+    assert_eq!(settings.size, size_of::<LxHostSettings>() as u32);
+    assert_eq!(settings.version, LX_SETTINGS_VERSION);
+    assert_eq!(settings.scheme, 3, "microsoft 方案的冻结编码");
+    assert_eq!(settings.jianpin_enabled, 0);
+    assert_eq!(settings.page_size, 7);
+    assert_eq!(settings.max_candidates, 64, "v3 默认候选上限");
+    assert_eq!(settings.fuzzy_mask, LX_FUZZY_Z_ZH);
+    assert_eq!(settings.learning_enabled, 1, "引擎默认开启学习");
+    assert_ne!(
+        settings.runtime_mutable_mask & ffi::abi::LX_SETTING_PAGE_SIZE,
+        0
+    );
+    assert_ne!(
+        settings.restart_required_mask & ffi::abi::LX_SETTING_DICT_PATH,
+        0
+    );
+    assert_eq!(
+        settings.runtime_mutable_mask & settings.restart_required_mask,
+        0,
+        "两组掩码不得重叠"
+    );
+
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn settings_snapshot_rejects_bad_out_header_without_writing() {
+    let (_dir, dict) = sample_dict();
+    let cfg = config(&dict, None, 9, 0);
+    let host = create_host(&cfg);
+
+    let mut out = LxHostSettings {
+        size: 8,
+        version: LX_SETTINGS_VERSION,
+        scheme: 9,
+        jianpin_enabled: 9,
+        page_size: 9,
+        max_candidates: 9,
+        fuzzy_mask: 9,
+        learning_enabled: 9,
+        runtime_mutable_mask: 9,
+        restart_required_mask: 9,
+        reserved0: 9,
+        reserved1: 9,
+    };
+    assert_eq!(
+        unsafe { lx_host_settings(host, &mut out) },
+        LxStatus::InvalidArgument,
+        "size 不符必须拒绝"
+    );
+    assert_eq!(out.page_size, 9, "失败时不得写入任何字段");
+
+    out.size = size_of::<LxHostSettings>() as u32;
+    out.version = 99;
+    assert_eq!(
+        unsafe { lx_host_settings(host, &mut out) },
+        LxStatus::InvalidArgument
+    );
+    assert_eq!(
+        unsafe { lx_host_settings(host, ptr::null_mut()) },
+        LxStatus::InvalidArgument
+    );
+
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn set_page_size_rewindows_and_rejects_out_of_range() {
+    let (_dir, dict) = sample_dict();
+    let cfg = config(&dict, None, 9, 0);
+    let host = create_host(&cfg);
+
+    assert_eq!(unsafe { lx_host_set_page_size(host, 2) }, LxStatus::Ok);
+    let frame = feed_chars(host, "hao");
+    assert_eq!(unsafe { (*frame).candidate_count }, 2, "新窗口立即生效");
+    assert_eq!(read_settings(host).page_size, 2);
+
+    // 越界（0、65）与 null 句柄都不改状态。
+    assert_eq!(
+        unsafe { lx_host_set_page_size(host, 0) },
+        LxStatus::InvalidArgument
+    );
+    assert_eq!(
+        unsafe { lx_host_set_page_size(host, LX_PAGE_SIZE_LIMIT + 1) },
+        LxStatus::InvalidArgument
+    );
+    assert_eq!(
+        unsafe { lx_host_set_page_size(ptr::null_mut(), 9) },
+        LxStatus::InvalidArgument
+    );
+    assert_eq!(read_settings(host).page_size, 2);
+
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn set_fuzzy_mask_enables_fuzzy_candidates_and_rejects_unknown_bits() {
+    let (_dir, dict) = sample_dict();
+    // 关闭简拼：`z` 是 `zhong` 的声母简拼，开着简拼时 `zong` 本来就能经简拼边出「中」，
+    // 那样就测不到模糊音。关掉后 `zong` 只剩精确音节「总」，命中「中」只可能来自模糊边。
+    let mut cfg = config(&dict, None, 9, 0);
+    cfg.jianpin_enabled = 0;
+    let host = create_host(&cfg);
+
+    // 基线：样例词库同时有 总（zong）与 中（zhong）；未开模糊音时 zong 只出「总」。
+    let baseline = feed_chars(host, "zong");
+    let baseline_texts = unsafe { candidate_texts(baseline) };
+    assert!(
+        baseline_texts.iter().any(|t| t == "总"),
+        "zong 必须命中精确词条「总」：{baseline_texts:?}"
+    );
+    assert!(
+        !baseline_texts.iter().any(|t| t == "中"),
+        "未开模糊音时 zong 不得命中 zhong 词条：{baseline_texts:?}"
+    );
+    process(host, &event(LX_EV_RESET, 0, 0));
+
+    assert_eq!(
+        unsafe { lx_host_set_fuzzy_mask(host, LX_FUZZY_Z_ZH) },
+        LxStatus::Ok
+    );
+    assert_eq!(read_settings(host).fuzzy_mask, LX_FUZZY_Z_ZH);
+    let fuzzy = feed_chars(host, "zong");
+    let fuzzy_texts = unsafe { candidate_texts(fuzzy) };
+    assert!(
+        fuzzy_texts.iter().any(|t| t == "中"),
+        "z_zh 模糊音必须让 zong 命中 zhong 词条：{fuzzy_texts:?}"
+    );
+    process(host, &event(LX_EV_RESET, 0, 0));
+
+    // 换成与 zong/zhong 无关的规则（in_ing）：同样关简拼，仍不得出「中」，
+    // 证明上一步的命中来自 z_zh 这条规则本身，而不是任何模糊位都会放行。
+    assert_eq!(
+        unsafe { lx_host_set_fuzzy_mask(host, LX_FUZZY_IN_ING) },
+        LxStatus::Ok
+    );
+    assert_eq!(read_settings(host).fuzzy_mask, LX_FUZZY_IN_ING);
+    let unrelated = feed_chars(host, "zong");
+    let unrelated_texts = unsafe { candidate_texts(unrelated) };
+    assert!(
+        !unrelated_texts.iter().any(|t| t == "中"),
+        "in_ing 不得让 zong 命中 zhong：{unrelated_texts:?}"
+    );
+    process(host, &event(LX_EV_RESET, 0, 0));
+
+    // 复位为 z_zh，供后面的未定义位断言使用。
+    assert_eq!(
+        unsafe { lx_host_set_fuzzy_mask(host, LX_FUZZY_Z_ZH) },
+        LxStatus::Ok
+    );
+    assert_eq!(read_settings(host).fuzzy_mask, LX_FUZZY_Z_ZH);
+
+    // 未定义位必须拒绝，且不改状态。
+    assert_eq!(
+        unsafe { lx_host_set_fuzzy_mask(host, LX_FUZZY_Z_ZH | (1 << 20)) },
+        LxStatus::InvalidArgument
+    );
+    assert_eq!(read_settings(host).fuzzy_mask, LX_FUZZY_Z_ZH);
+
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn set_max_candidates_updates_settings_and_validates_range() {
+    let (_dir, dict) = sample_dict();
+    let cfg = config(&dict, None, 9, 0);
+    let host = create_host(&cfg);
+
+    assert_eq!(unsafe { lx_host_set_max_candidates(host, 5) }, LxStatus::Ok);
+    assert_eq!(read_settings(host).max_candidates, 5);
+
+    assert_eq!(
+        unsafe { lx_host_set_max_candidates(host, 0) },
+        LxStatus::InvalidArgument
+    );
+    assert_eq!(
+        unsafe { lx_host_set_max_candidates(host, ffi::abi::LX_MAX_CANDIDATES_LIMIT + 1) },
+        LxStatus::InvalidArgument
+    );
+    assert_eq!(read_settings(host).max_candidates, 5);
+
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn set_learning_enabled_toggles_statistics_flag() {
+    let (_dir, dict) = sample_dict();
+    let learn = tempfile::tempdir().unwrap();
+    let cfg = config(&dict, Some(learn.path()), 9, 0);
+    let host = create_host(&cfg);
+
+    assert_eq!(read_statistics(host).learning_enabled, 1);
+    assert_eq!(
+        unsafe { lx_host_set_learning_enabled(host, 0) },
+        LxStatus::Ok
+    );
+    assert_eq!(read_settings(host).learning_enabled, 0);
+    assert_eq!(read_statistics(host).learning_enabled, 0);
+
+    assert_eq!(
+        unsafe { lx_host_set_learning_enabled(host, 2) },
+        LxStatus::InvalidArgument,
+        "只接受 0 / 1"
+    );
+    assert_eq!(
+        unsafe { lx_host_set_learning_enabled(ptr::null_mut(), 1) },
+        LxStatus::InvalidArgument
+    );
+
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn learning_statistics_are_read_only_and_count_commits() {
+    let (_dir, dict) = sample_dict();
+    let learn = tempfile::tempdir().unwrap();
+    let cfg = config(&dict, Some(learn.path()), 9, 0);
+    let host = create_host(&cfg);
+
+    let before = read_statistics(host);
+    assert_eq!(before.size, size_of::<LxLearningStatistics>() as u32);
+    assert_eq!(before.learning_enabled, 1);
+    assert_eq!(before.user_words, 0, "新 learner 没有用户词");
+    let _ = read_statistics(host);
+    assert_eq!(read_statistics(host).tick, before.tick, "查询不得推进 tick");
+
+    feed_chars(host, "hao");
+    process(host, &event(LX_EV_SPACE, 0, 0));
+    let after = read_statistics(host);
+    assert_eq!(after.tick, before.tick + 1, "一次正向上屏推进一个 tick");
+    assert!(after.counts >= 1, "上屏后热度表至少一条");
+
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn learning_statistics_without_learner_reports_zeros() {
+    let (_dir, dict) = sample_dict();
+    let cfg = config(&dict, None, 9, 0);
+    let host = create_host(&cfg);
+
+    let stats = read_statistics(host);
+    assert_eq!(stats.learning_enabled, 1, "引擎开关仍是开");
+    assert_eq!(
+        (stats.user_words, stats.counts, stats.ngrams, stats.tick),
+        (0, 0, 0, 0),
+        "没有 learner 时不得凭空造数"
+    );
+
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn dictionary_info_reports_created_bundle() {
+    let (_dir, dict) = sample_dict();
+    let learn = tempfile::tempdir().unwrap();
+    let cfg = config(&dict, Some(learn.path()), 9, 0);
+    let host = create_host(&cfg);
+
+    let (info, path) = read_dictionary_info(host);
+    assert_eq!(info.version, LX_DICTIONARY_INFO_VERSION);
+    assert_eq!(path, dict.to_str().unwrap(), "必须回传创建时的绝对路径");
+    assert!(info.entry_count > 0);
+    assert!(info.key_count > 0 && info.key_count <= info.entry_count);
+    assert_eq!(info.has_language_model, 0, "样例 TSV 词库无语言模型");
+    assert_eq!(info.has_learner, 1);
+
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn scheme_info_covers_every_frozen_code() {
+    let (_dir, dict) = sample_dict();
+    let cfg = config(&dict, None, 9, 0);
+    let host = create_host(&cfg);
+
+    let expected = [
+        "quanpin",
+        "xiaohe",
+        "ziranma",
+        "microsoft",
+        "sogou",
+        "abc",
+        "jiajia",
+        "ziguang",
+    ];
+    for (code, name) in expected.iter().enumerate() {
+        let (status, info) = read_scheme_info(host, code as u32);
+        assert_eq!(status, LxStatus::Ok, "code {code} 必须可读");
+        let info = info.unwrap();
+        assert_eq!(info.code, code as u32);
+        let key = String::from_utf8(unsafe { read_bytes(info.protocol_key) }).unwrap();
+        assert_eq!(&key, name);
+    }
+
+    for code in [8u32, 99] {
+        assert_eq!(
+            read_scheme_info(host, code).0,
+            LxStatus::InvalidArgument,
+            "越界 code {code} 必须拒绝"
+        );
+    }
+    assert_eq!(
+        read_scheme_info(ptr::null_mut(), 0).0,
+        LxStatus::InvalidArgument
+    );
+
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn create_accepts_legacy_v1_and_v2_configs() {
+    let (_dir, dict) = sample_dict();
+    let path = dict.to_str().unwrap();
+
+    // v1：48 字节，无尾部字段，version == LX_ABI_VERSION。
+    #[repr(C)]
+    struct ConfigV1 {
+        size: u32,
+        version: u32,
+        dict_path: LxBytes,
+        learn_dir: LxBytes,
+        page_size: u32,
+        scheme: u32,
+    }
+    let v1 = ConfigV1 {
+        size: size_of::<ConfigV1>() as u32,
+        version: LX_ABI_VERSION,
+        dict_path: lx_bytes(path),
+        learn_dir: empty_bytes(),
+        page_size: 9,
+        scheme: 0,
+    };
+    assert_eq!(size_of::<ConfigV1>(), 48);
+    let host = create_host(ptr::from_ref(&v1).cast::<LxHostConfig>());
+    let settings = read_settings(host);
+    assert_eq!(settings.jianpin_enabled, 1, "v1 旧语义：简拼开");
+    assert_eq!(settings.max_candidates, 64, "v1 缺省候选上限");
+    assert_eq!(settings.fuzzy_mask, 0, "v1 无模糊音");
+    unsafe { lx_host_destroy(host) };
+
+    // v2：56 字节，尾部只有 jianpin_enabled。
+    #[repr(C)]
+    struct ConfigV2 {
+        size: u32,
+        version: u32,
+        dict_path: LxBytes,
+        learn_dir: LxBytes,
+        page_size: u32,
+        scheme: u32,
+        jianpin_enabled: u32,
+    }
+    let v2 = ConfigV2 {
+        size: size_of::<ConfigV2>() as u32,
+        version: ffi::abi::LX_HOST_CONFIG_VERSION_V2,
+        dict_path: lx_bytes(path),
+        learn_dir: empty_bytes(),
+        page_size: 9,
+        scheme: 0,
+        jianpin_enabled: 0,
+    };
+    assert_eq!(size_of::<ConfigV2>(), 56);
+    let host = create_host(ptr::from_ref(&v2).cast::<LxHostConfig>());
+    let settings = read_settings(host);
+    assert_eq!(settings.jianpin_enabled, 0);
+    assert_eq!(settings.max_candidates, 64);
     unsafe { lx_host_destroy(host) };
 }

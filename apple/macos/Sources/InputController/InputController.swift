@@ -217,7 +217,10 @@ public final class InputController: IMKInputController {
         let stored = (try? store.load()) ?? .default
         return HostConfig.installedBundle(
             scheme: schemeCode(for: stored.inputScheme) ?? HostConfig.schemeQuanpin,
-            jianpinEnabled: stored.jianpinEnabled
+            jianpinEnabled: stored.jianpinEnabled,
+            // Task 7：每页候选数是 v1/v2 创建参数，必须在首次建宿主前生效。
+            // 写入路径已按 1...45 归一化，这里再夹一次，越界回落 45。
+            pageSize: UInt32(LingxiConfiguration.normalizedPageSize(stored.pageSize))
         )
     }
 

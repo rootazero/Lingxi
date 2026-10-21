@@ -20,10 +20,12 @@ ai.workspace = true
 engine.workspace = true
 # Task 2d：config 的 learn_dir 非空时用 FileLearner 建立学习器。
 learning.workspace = true
+# settings UI Task 6：模糊音掩码在 FFI 边界按 `pinyin::FuzzyMask` 位序校验。
+pinyin.workspace = true
 
 [dev-dependencies]
 # 宿主测试用引擎 testkit 写样例词库，用 tempfile 建临时目录。
 engine = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
 # 方案编码表的回归测试从方案表本身反查原码，而不是把某套键盘布局写死在测试里。
-pinyin.workspace = true
+# （`pinyin` 已是普通依赖，测试可直接使用。）

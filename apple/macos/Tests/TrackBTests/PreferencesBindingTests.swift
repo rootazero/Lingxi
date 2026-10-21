@@ -271,4 +271,62 @@ final class PreferencesBindingTests: XCTestCase {
         // 完整语义仍在，只是从 label 移到 hint，用户不会失去说明。
         XCTAssertTrue(PreferencesLabels.bundleIDRowHint.contains("Bundle ID"))
     }
+
+    // MARK: - Task 7：每页候选数与模糊音
+
+    /// 快照必须回填归一化后的每页候选数，模糊音按位组装掩码。
+    func testSnapshotReflectsPageSizeAndFuzzyMask() {
+        let snapshot = makeSnapshot {
+            $0.pageSize = 9
+            $0.setFuzzy(.zZH, enabled: true)
+            $0.setFuzzy(.anAng, enabled: true)
+        }
+        XCTAssertEqual(snapshot.pageSize, 9)
+        XCTAssertEqual(snapshot.fuzzyRules, [.zZH, .anAng])
+        XCTAssertEqual(snapshot.fuzzyMask, FuzzyRule.zZH.maskBit | FuzzyRule.anAng.maskBit)
+    }
+
+    /// 越界 page_size 在读取时归一化，不写回、不崩溃。
+    func testSnapshotNormalizesOutOfRangePageSize() {
+        XCTAssertEqual(makeSnapshot { $0.pageSize = 0 }.pageSize, LingxiConfiguration.defaultPageSize)
+        XCTAssertEqual(makeSnapshot { $0.pageSize = 99 }.pageSize, LingxiConfiguration.defaultPageSize)
+    }
+
+    /// 模糊音键名与 Rust TUNABLES 同构，位序固定：重排会破坏跨语言掩码。
+    func testFuzzyRuleBitsAreStable() {
+        XCTAssertEqual(FuzzyRule.allCases.map { $0.rawValue }, [
+            "z_zh", "c_ch", "s_sh", "n_l", "f_h", "r_l",
+            "an_ang", "en_eng", "in_ing", "ian_iang", "uan_uang"
+        ])
+        for (index, rule) in FuzzyRule.allCases.enumerated() {
+            XCTAssertEqual(rule.bitIndex, index)
+            XCTAssertEqual(rule.maskBit, 1 << UInt32(index))
+        }
+    }
+
+    /// 模糊音开关必须真实往返 JSON（键为 `fuzzy_<raw>`），并且关闭后掩码归零。
+    func testFuzzyTogglesRoundTripThroughConfigurationJSON() throws {
+        var configuration = LingxiConfiguration.default
+        configuration.setFuzzy(.cCH, enabled: true)
+        configuration.setFuzzy(.enEng, enabled: true)
+        let data = try JSONEncoder().encode(configuration)
+        let json = try XCTUnwrap(String(data: data, encoding: .utf8))
+        XCTAssertTrue(json.contains("\"fuzzy_c_ch\""))
+        XCTAssertTrue(json.contains("\"fuzzy_en_eng\""))
+
+        var reloaded = try JSONDecoder().decode(LingxiConfiguration.self, from: data)
+        XCTAssertEqual(reloaded.enabledFuzzyRules, [.cCH, .enEng])
+        reloaded.setFuzzy(.cCH, enabled: false)
+        XCTAssertEqual(reloaded.enabledFuzzyRules, [.enEng])
+        XCTAssertEqual(reloaded.fuzzyMask, FuzzyRule.enEng.maskBit)
+    }
+
+    /// 旧配置没有 fuzzy_* 键时全部关闭，行为不变。
+    func testLegacyConfigurationWithoutFuzzyKeysKeepsEverythingOff() throws {
+        let json = #"{"version":1,"page_size":7}"#.data(using: .utf8)!
+        let configuration = try JSONDecoder().decode(LingxiConfiguration.self, from: json)
+        XCTAssertEqual(configuration.pageSize, 7)
+        XCTAssertTrue(configuration.enabledFuzzyRules.isEmpty)
+        XCTAssertEqual(configuration.fuzzyMask, 0)
+    }
 }

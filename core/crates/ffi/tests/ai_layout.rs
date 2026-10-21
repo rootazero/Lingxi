@@ -64,8 +64,9 @@ fn ai_export_signatures() {
 #[test]
 fn track_a_sizes_unchanged() {
     assert_eq!(size_of::<LxFrame>(), 112);
-    // LxHostConfig v2：新增尾部 `jianpin_enabled`（48 → 56）。
-    assert_eq!(size_of::<LxHostConfig>(), 56);
+    // LxHostConfig v3：尾部新增 `max_candidates` / `fuzzy_mask` / 两个保留字段（56 → 72）。
+    // 历史尺寸：v1 = 48、v2 = 56；旧宿主仍按声明 `size` 走版本化读取。
+    assert_eq!(size_of::<LxHostConfig>(), 72);
     assert_eq!(size_of::<LxCandidate>(), 32);
     assert_eq!(size_of::<LxEvent>(), 40);
     assert_eq!(size_of::<LxSliceRequest>(), 32);

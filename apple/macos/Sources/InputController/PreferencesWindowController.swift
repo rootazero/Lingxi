@@ -2,6 +2,8 @@ import AppKit
 import CandidatePanelController
 import CloudAI
 import HostSupport
+import RustHostBridge
+import RustHostBridgeFFI
 
 /// 同进程单例偏好窗口；仅保存持久值，不写客户端或提前修改组合快照。
 @MainActor
@@ -92,6 +94,199 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 测试覆盖点：默认走 `InputController.active?.l2SettingsStore`，测试可注入临时目录 store。
     private var storeOverride: L2SettingsStore?
 
+    // MARK: - Task 7：九页控制器（通用 / 候选窗口 / 模糊音 / 词库 / 统计 / 高级 / 关于）
+
+    /// 通用页：每页候选数回填（快照已归一化到 1...45）。
+    private func refreshGeneralControls() {
+        let snapshot = PreferencesFieldSnapshot(configuration: (try? configStore.load()) ?? .default)
+        let index = snapshot.pageSize - 1
+        pageSizePopup.selectItem(at: max(0, min(LingxiConfiguration.pageSizeRange.count - 1, index)))
+        generalStatusLabel.textColor = .secondaryLabelColor
+        generalStatusLabel.stringValue = "当前每页 \(snapshot.pageSize) 个候选。"
+    }
+
+    /// 通用页：每页候选数保存 + 尽可能即时下发到活动宿主。
+    ///
+    /// `page_size` 是宿主创建参数；当前 core 未导出 `lx_host_set_page_size` 时，
+    /// 本次只落盘，下次新建宿主（下次激活）一定生效——文案必须如实说明。
+    @objc private func pageSizeChanged(_ sender: NSPopUpButton) {
+        let pageSize = sender.indexOfSelectedItem + 1
+        guard LingxiConfiguration.pageSizeRange.contains(pageSize) else {
+            refreshGeneralControls()
+            return
+        }
+        do {
+            _ = try updateConfiguration { $0.pageSize = pageSize }
+            var appliedNow = false
+            if let bridge = InputController.active?.bridge, bridge.runtimeCapabilities.pageSize {
+                _ = try bridge.setPageSize(UInt32(pageSize))
+                appliedNow = true
+            }
+            refreshGeneralControls()
+            generalStatusLabel.textColor = .secondaryLabelColor
+            generalStatusLabel.stringValue = appliedNow
+                ? "每页候选数已设为 \(pageSize)，立即生效。"
+                : "每页候选数已设为 \(pageSize)，下次激活输入法时生效。"
+        } catch {
+            refreshGeneralControls()
+            generalStatusLabel.textColor = .systemRed
+            generalStatusLabel.stringValue = "保存失败：\(error.localizedDescription)。设置未改变。"
+        }
+    }
+
+    /// 模糊音页：从同一份快照回填 11 个勾选框，并如实披露运行时是否已接入。
+    private func refreshFuzzyControls() {
+        let snapshot = PreferencesFieldSnapshot(configuration: (try? configStore.load()) ?? .default)
+        for rule in FuzzyRule.allCases {
+            fuzzyCheckboxes[rule]?.state = snapshot.fuzzyRules.contains(rule) ? .on : .off
+        }
+        let capabilities = InputController.active?.bridge?.runtimeCapabilities
+            ?? HostRuntimeTuningProbe.capabilities
+        fuzzyAvailabilityLabel.stringValue = capabilities.fuzzyMask
+            ? "运行时已接入模糊音开关：勾选后立即生效。"
+            : "运行时尚未接入模糊音（core v3 ABI 未合入）：勾选会写入 config.json，"
+              + "但当前词库排序不受影响；接入后下次激活生效。"
+        fuzzyStatusLabel.textColor = .secondaryLabelColor
+        fuzzyStatusLabel.stringValue = snapshot.fuzzyRules.isEmpty
+            ? "当前未启用任何模糊音规则。"
+            : "已启用 \(snapshot.fuzzyRules.count) 条规则。"
+    }
+
+    /// 模糊音勾选：即时落盘；运行时能力存在时立即安装掩码，否则只保存并说明。
+    @objc private func fuzzyRuleChanged(_ sender: NSButton) {
+        guard let rule = FuzzyRule.allCases.first(where: { fuzzyCheckboxes[$0] === sender }) else {
+            refreshFuzzyControls()
+            return
+        }
+        let enabled = sender.state == .on
+        do {
+            let config = try updateConfiguration { $0.setFuzzy(rule, enabled: enabled) }
+            var appliedNow = false
+            if let bridge = InputController.active?.bridge, bridge.runtimeCapabilities.fuzzyMask {
+                _ = try bridge.setFuzzyMask(config.fuzzyMask)
+                appliedNow = true
+            }
+            refreshFuzzyControls()
+            fuzzyStatusLabel.textColor = .secondaryLabelColor
+            fuzzyStatusLabel.stringValue = appliedNow
+                ? (enabled ? "已启用 \(rule.displayName)，立即生效。" : "已关闭 \(rule.displayName)，立即生效。")
+                : (enabled ? "已保存 \(rule.displayName)；运行时接入后生效。"
+                           : "已保存关闭 \(rule.displayName)。")
+        } catch {
+            refreshFuzzyControls()
+            fuzzyStatusLabel.textColor = .systemRed
+            fuzzyStatusLabel.stringValue = "保存失败：\(error.localizedDescription)。设置未改变。"
+        }
+    }
+
+    /// 词库 / 统计 / 高级 / 关于：只读真实状态；不提供伪造的导入、主题或更新开关。
+    private func refreshInformationPages() {
+        // 候选窗口：IMK 候选面板由系统绘制，主题 / 布局不是可配置项。
+        candidateThemeNote.stringValue = "未提供：候选面板使用系统外观，不支持自定义主题。"
+        candidateLayoutNote.stringValue = "未提供：候选行 / 字号由面板几何固定，当前版本不开放布局设置。"
+
+        // 翻页键：真实键位固定，避免伪造下拉。
+        // 键位取自 `KeyEventNormalizer`（第 3 步 keyCode 优先）：leftBracket=展开、
+        // rightBracket=收起；`-`/`=` 是 `candidateRow`（横排上下行、竖排翻页）；
+        // Tab/Shift-Tab 是 `moveSelection`（逐项移动高亮）。
+        pageKeyMappingNote.stringValue = "当前固定键位：`-` / `=` 上一行 / 下一行（竖排为翻页），"
+            + "`[` 展开 / `]` 收起，Tab / Shift-Tab 逐项移动高亮。"
+
+        // 词库：只读展示当前实际生效的词典路径与来源。
+        let dictionary = Self.dictionaryStatus(configStore: configStore)
+        dictionaryPathLabel.stringValue = dictionary.path
+        dictionarySourceLabel.stringValue = dictionary.source
+        dictionaryAvailabilityLabel.stringValue = dictionary.note
+
+        // 统计：只读展示学习目录真实占用；不虚构输入字数 / token 用量。
+        let statistics = Self.learningDataStatus(configStore: configStore)
+        statisticsDirectoryLabel.stringValue = statistics.directory
+        statisticsFootprintLabel.stringValue = statistics.footprint
+        statisticsAvailabilityLabel.stringValue =
+            "未提供：累计输入字数、云端耗时与 token 用量统计当前未实现，本页不显示虚构数值。"
+
+        // 高级：路径与不可用能力说明。
+        advancedStatusLabel.textColor = .secondaryLabelColor
+        advancedStatusLabel.stringValue = configStore.configurationFileURL.path
+        cloudTuningNote.stringValue =
+            "未提供：云端请求的防抖窗口、最小间隔与并发槽位由 core 固定策略执行，"
+            + "当前版本没有可写配置，因此不提供无效开关。"
+
+        // 关于：版本 / 构建号来自真实 bundle；更新检查未实现。
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "未知"
+        let build = info?["CFBundleVersion"] as? String ?? "未知"
+        aboutVersionLabel.stringValue = "\(version)（build \(build)）"
+        aboutLicenseLabel.stringValue =
+            "Rust 核心：MIT OR Apache-2.0；第三方词库按各来源独立许可（THUOCL / rime-wanxiang 等）。"
+        aboutUpdateNote.stringValue = "未提供：当前版本不包含自动更新或检查更新通道。"
+    }
+
+    /// 当前词库路径与来源（与 `HostConfig.installedBundle` 同一优先级：下载基础词库 > 内置 seed）。
+    static func dictionaryStatus(configStore: LingxiConfigurationStore,
+                                 bundle: Bundle = .main,
+                                 fileManager: FileManager = .default) -> (path: String, source: String, note: String) {
+        let downloaded = configStore.configurationDirectoryURL
+            .appendingPathComponent("dict", isDirectory: true)
+            .appendingPathComponent("base.lx", isDirectory: false)
+        if fileManager.isReadableFile(atPath: downloaded.path) {
+            return (downloaded.path, "已下载基础词库 base.lx",
+                    "词库管理（导入 / 切换 / 删除）当前未实现；此页只展示实际生效的路径。")
+        }
+        if let seed = bundle.resourceURL?.appendingPathComponent("seed.lx"),
+           fileManager.isReadableFile(atPath: seed.path) {
+            return (seed.path, "应用内置离线词库 seed.lx",
+                    "词库管理（导入 / 切换 / 删除）当前未实现；此页只展示实际生效的路径。")
+        }
+        return ("未找到", "无可用词库",
+                "词库路径缺失时引擎会返回结构化的「词库不可用」错误；本页不提供伪造的导入入口。")
+    }
+
+    /// 学习目录真实占用（只读；不读取或展示任何输入内容）。
+    static func learningDataStatus(configStore: LingxiConfigurationStore,
+                                   fileManager: FileManager = .default) -> (directory: String, footprint: String) {
+        let directory = configStore.configurationDirectoryURL.appendingPathComponent("learn", isDirectory: true)
+        guard fileManager.fileExists(atPath: directory.path) else {
+            return (directory.path, "尚未创建（还没有已上屏的学习记录）")
+        }
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileAllocatedSizeKey, .fileSizeKey]
+        guard let enumerator = fileManager.enumerator(at: directory,
+                                                      includingPropertiesForKeys: keys,
+                                                      options: [.skipsHiddenFiles]) else {
+            return (directory.path, "无法读取目录")
+        }
+        var fileCount = 0
+        var totalBytes = 0
+        for case let url as URL in enumerator {
+            guard let values = try? url.resourceValues(forKeys: Set(keys)),
+                  values.isRegularFile == true else { continue }
+            fileCount += 1
+            totalBytes += values.fileAllocatedSize ?? values.fileSize ?? 0
+        }
+        let formatted = ByteCountFormatter.string(fromByteCount: Int64(totalBytes), countStyle: .file)
+        return (directory.path, fileCount == 0 ? "目录为空" : "\(fileCount) 个文件，共 \(formatted)")
+    }
+
+    @objc private func openConfigurationFile(_ sender: NSButton) {
+        let url = configStore.configurationFileURL
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            advancedStatusLabel.textColor = .systemRed
+            advancedStatusLabel.stringValue = "配置文件尚未创建：修改任意设置后会自动生成。"
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+        advancedStatusLabel.textColor = .secondaryLabelColor
+        advancedStatusLabel.stringValue = url.path
+    }
+
+    @objc private func openConfigurationDirectory(_ sender: NSButton) {
+        let url = configStore.configurationDirectoryURL
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(url)
+        advancedStatusLabel.textColor = .secondaryLabelColor
+        advancedStatusLabel.stringValue = url.path
+    }
+
     // MARK: - 隐私 / 按应用 gating（v2）
 
     /// 全局隐私模式：禁止所有云端 AI 与学习 / 历史落盘。
@@ -109,6 +304,35 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         title: PreferencesWindowController.learningStatisticsClearTitle, target: nil, action: nil)
     /// 该清除操作的结果 / 取消 / 失败提示（只在本页显示，不写任何配置）。
     private let historyClearStatusLabel = NSTextField(labelWithString: "")
+
+    // MARK: - Task 7：九页导航新增控件
+
+    /// 每页候选数（1...45，写入 `config.json` 的 `page_size`，建宿主时生效）。
+    private let pageSizePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let generalStatusLabel = NSTextField(labelWithString: "")
+
+    /// 模糊音 11 条（与 `FuzzyRule` 一一对应，键名与 Rust TUNABLES 同构）。
+    private var fuzzyCheckboxes: [FuzzyRule: NSButton] = [:]
+    private let fuzzyStatusLabel = NSTextField(labelWithString: "")
+    private let fuzzyAvailabilityLabel = NSTextField(labelWithString: "")
+
+    // 只读信息行（真实数据，不提供假开关）。
+    private let candidateThemeNote = NSTextField(labelWithString: "")
+    private let candidateLayoutNote = NSTextField(labelWithString: "")
+    private let pageKeyMappingNote = NSTextField(labelWithString: "")
+    private let dictionaryPathLabel = NSTextField(labelWithString: "")
+    private let dictionarySourceLabel = NSTextField(labelWithString: "")
+    private let dictionaryAvailabilityLabel = NSTextField(labelWithString: "")
+    private let statisticsDirectoryLabel = NSTextField(labelWithString: "")
+    private let statisticsFootprintLabel = NSTextField(labelWithString: "")
+    private let statisticsAvailabilityLabel = NSTextField(labelWithString: "")
+    private let advancedStatusLabel = NSTextField(labelWithString: "")
+    private let cloudTuningNote = NSTextField(labelWithString: "")
+    private let aboutVersionLabel = NSTextField(labelWithString: "")
+    private let aboutLicenseLabel = NSTextField(labelWithString: "")
+    private let aboutUpdateNote = NSTextField(labelWithString: "")
+    private let openConfigurationButton = NSButton(title: "打开配置文件", target: nil, action: nil)
+    private let openConfigurationDirectoryButton = NSButton(title: "打开数据目录", target: nil, action: nil)
 
     /// 「清除学习统计与近期上下文」按钮标题；UI 与测试共用同一文案，避免漂移。
     static let learningStatisticsClearTitle = "清除学习统计与近期上下文"
@@ -371,14 +595,127 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             explanationLabel
         ])
 
+        // Task 7：九页导航的真实控件装配。
+        pageSizePopup.removeAllItems()
+        pageSizePopup.addItems(withTitles: (LingxiConfiguration.pageSizeRange).map(String.init))
+        pageSizePopup.target = self
+        pageSizePopup.action = #selector(pageSizeChanged(_:))
+        pageSizePopup.setAccessibilityIdentifier("Preferences.pageSize")
+        generalStatusLabel.textColor = .secondaryLabelColor
+        generalStatusLabel.lineBreakMode = .byWordWrapping
+        generalStatusLabel.maximumNumberOfLines = 2
+
+        for rule in FuzzyRule.allCases {
+            let box = NSButton(checkboxWithTitle: rule.displayName, target: self,
+                               action: #selector(fuzzyRuleChanged(_:)))
+            box.setAccessibilityIdentifier("Preferences.fuzzy.\(rule.rawValue)")
+            fuzzyCheckboxes[rule] = box
+        }
+        for label in [fuzzyStatusLabel, fuzzyAvailabilityLabel] {
+            label.textColor = .secondaryLabelColor
+            label.lineBreakMode = .byWordWrapping
+            label.maximumNumberOfLines = 2
+        }
+
+        // 只读行统一用 wrapping label，避免长路径撑破布局。
+        for label in [candidateThemeNote, candidateLayoutNote, pageKeyMappingNote,
+                      dictionaryPathLabel, dictionarySourceLabel, dictionaryAvailabilityLabel,
+                      statisticsDirectoryLabel, statisticsFootprintLabel, statisticsAvailabilityLabel,
+                      advancedStatusLabel, cloudTuningNote, aboutVersionLabel, aboutLicenseLabel,
+                      aboutUpdateNote] {
+            label.textColor = .secondaryLabelColor
+            label.lineBreakMode = .byWordWrapping
+            label.maximumNumberOfLines = 3
+            label.preferredMaxLayoutWidth = PreferencesLayout.controlWidth
+        }
+        advancedStatusLabel.setAccessibilityIdentifier("Preferences.advanced.status")
+
+        openConfigurationButton.target = self
+        openConfigurationButton.action = #selector(openConfigurationFile(_:))
+        openConfigurationButton.bezelStyle = .rounded
+        openConfigurationButton.setAccessibilityIdentifier("Preferences.openConfigurationFile")
+        openConfigurationDirectoryButton.target = self
+        openConfigurationDirectoryButton.action = #selector(openConfigurationDirectory(_:))
+        openConfigurationDirectoryButton.bezelStyle = .rounded
+        openConfigurationDirectoryButton.setAccessibilityIdentifier("Preferences.openConfigurationDirectory")
+
+        let pageSizeRow = Self.formRow(label: "每页候选数", field: pageSizePopup)
+        let pageSizeSection = PreferencesRowFactory.section(title: "候选", rows: [
+            pageSizeRow,
+            PreferencesRowFactory.hint(
+                "1–45 个；写入 config.json，新建输入宿主时生效。")
+        ])
+
+        let candidateAppearanceSection = PreferencesRowFactory.section(title: "外观（不可用）", rows: [
+            Self.formRow(label: "主题", field: candidateThemeNote),
+            Self.formRow(label: "布局", field: candidateLayoutNote)
+        ])
+
+        let fuzzyInitialSection = PreferencesRowFactory.section(title: "声母", rows: [
+            fuzzyCheckboxes[.zZH]!, fuzzyCheckboxes[.cCH]!, fuzzyCheckboxes[.sSH]!,
+            fuzzyCheckboxes[.nL]!, fuzzyCheckboxes[.fH]!, fuzzyCheckboxes[.rL]!
+        ])
+        let fuzzyFinalSection = PreferencesRowFactory.section(title: "韵母", rows: [
+            fuzzyCheckboxes[.anAng]!, fuzzyCheckboxes[.enEng]!, fuzzyCheckboxes[.inIng]!,
+            fuzzyCheckboxes[.ianIang]!, fuzzyCheckboxes[.uanUang]!
+        ])
+        let fuzzyStatusSection = PreferencesRowFactory.section(title: "生效状态", rows: [
+            fuzzyAvailabilityLabel,
+            fuzzyStatusLabel
+        ])
+        let fuzzyStack = NSStackView(views: [fuzzyInitialSection, fuzzyFinalSection, fuzzyStatusSection])
+        fuzzyStack.orientation = .vertical
+        fuzzyStack.alignment = .leading
+        fuzzyStack.spacing = PreferencesLayout.sectionSpacing
+
+        let dictionarySection = PreferencesRowFactory.section(title: "当前词库", rows: [
+            Self.formRow(label: "路径", field: dictionaryPathLabel),
+            Self.formRow(label: "来源", field: dictionarySourceLabel),
+            dictionaryAvailabilityLabel
+        ])
+
+        let statisticsSection = PreferencesRowFactory.section(title: "本机数据", rows: [
+            Self.formRow(label: "学习目录", field: statisticsDirectoryLabel),
+            Self.formRow(label: "占用", field: statisticsFootprintLabel),
+            statisticsAvailabilityLabel
+        ])
+
+        let advancedSection = PreferencesRowFactory.section(title: "文件位置", rows: [
+            openConfigurationButton,
+            openConfigurationDirectoryButton,
+            advancedStatusLabel,
+            PreferencesRowFactory.hint(
+                "手动编辑 config.json 后需重启输入法；未知键会被忽略，非法值按默认值读取。")
+        ])
+        let tuningSection = PreferencesRowFactory.section(title: "云端请求调优（不可用）", rows: [
+            cloudTuningNote
+        ])
+        let advancedStack = NSStackView(views: [advancedSection, tuningSection])
+        advancedStack.orientation = .vertical
+        advancedStack.alignment = .leading
+        advancedStack.spacing = PreferencesLayout.sectionSpacing
+
+        let aboutSection = PreferencesRowFactory.section(title: "灵犀输入法", rows: [
+            Self.formRow(label: "版本", field: aboutVersionLabel),
+            Self.formRow(label: "许可", field: aboutLicenseLabel),
+            Self.formRow(label: "更新", field: aboutUpdateNote)
+        ])
+
         let schemeStack = makeInputSettingsStack()
 
         // 现有控件按分类装入页面；控件实例与保存/门禁逻辑保持不变。
         // 隐私 / 按应用控制是应用级通用设置，放在「通用」页。
         let pages: [PreferencesCategory: NSView] = [
-            .general: Self.makePage(category: .general, sections: [pinyinSection, privacyStack]),
-            .chineseEnglish: Self.makePage(category: .chineseEnglish, sections: [schemeStack]),
-            .ai: Self.makePage(category: .ai, sections: [aiStack])
+            .general: Self.makePage(category: .general, sections: [pageSizeSection, privacyStack]),
+            .candidateWindow: Self.makePage(category: .candidateWindow,
+                                            sections: [pinyinSection, candidateAppearanceSection]),
+            .chineseInput: Self.makePage(category: .chineseInput, sections: [schemeStack]),
+            .fuzzy: Self.makePage(category: .fuzzy, sections: [fuzzyStack]),
+            .cloud: Self.makePage(category: .cloud, sections: [aiStack]),
+            .dictionary: Self.makePage(category: .dictionary, sections: [dictionarySection]),
+            .statistics: Self.makePage(category: .statistics, sections: [statisticsSection]),
+            .advanced: Self.makePage(category: .advanced, sections: [advancedStack]),
+            .about: Self.makePage(category: .about, sections: [aboutSection])
         ]
 
         configureSplitView()
@@ -405,6 +742,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         window.center()
         readStoredValue()
         refreshPrivacyControls()
+        refreshGeneralControls()
+        refreshFuzzyControls()
+        refreshInformationPages()
     }
 
     required init?(coder: NSCoder) { nil }
@@ -835,6 +1175,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         updateConsentSummary(consent)
         updateL2Status(settings: loaded, consent: consent)
         refreshPrivacyControls()
+        refreshGeneralControls()
+        refreshFuzzyControls()
+        refreshInformationPages()
     }
 
     // MARK: - 隐私 / 按应用 gating（v2）

@@ -39,6 +39,28 @@ let rustStaticLibrary: String = {
     return override
 }()
 
+// 头文件声明的全部 `lx_*` 入口（解析规则与 Scripts/verify-navigation-bundle.sh 的
+// `header_symbols` 一致：取行首声明的函数名）。用于给链接器发 `-u _符号`。
+//
+// 为什么需要：release 链接固定带 `-dead_strip`，而 Swift 当前只调用部分入口；
+// 即使 `-force_load` 把整份 archive 读进来，未被 Swift 引用的全局函数仍会被
+// 死代码删除，正式打包的 executable symbol gate（nm 看头文件声明的每个符号）就失败。
+// 由头文件推导而非写死名单，后续 ABI 新增入口无需再改本文件。
+let declaredFFISymbols: [String] = {
+    let header = packageDirectory
+        .appendingPathComponent("../../core/crates/ffi/include/lingxi_track_a.h")
+    guard let text = try? String(contentsOf: header, encoding: .utf8) else { return [] }
+    let regex = try? NSRegularExpression(
+        pattern: #"^(?:LxStatus|void|[A-Za-z_][A-Za-z0-9_ \*]*?)\s+\**(lx_[a-z0-9_]+)\("#,
+        options: [.anchorsMatchLines])
+    let range = NSRange(text.startIndex..<text.endIndex, in: text)
+    let matches = regex?.matches(in: text, range: range) ?? []
+    var seen = Set<String>()
+    return matches.compactMap { match in
+        Range(match.range(at: 1), in: text).map { String(text[$0]) }
+    }.filter { seen.insert($0).inserted }
+}()
+
 let package = Package(
     name: "LingxiHost",
     platforms: [
@@ -72,10 +94,24 @@ let package = Package(
         ),
 
         // 真实 FFI 后端：编码事件、深拷贝帧、管理句柄生命周期。链接 Rust staticlib。
+        //
+        // 不能用裸 archive 路径：ld64 只按需拉入被引用的目标文件，头文件声明但当前
+        // Swift 代码尚未调用的 `lx_host_*`（如设置/学习统计入口）就不会进入可执行文件，
+        // 正式打包的 executable symbol gate 会拒绝。这里两层保障：
+        //   1) `-force_load` 强制读入整份 archive（所有成员）；
+        //   2) 对头文件声明的每个入口 `-u _符号`，把它们标记为「必须保留」，
+        //      抵消 release 链接默认 `-dead_strip` 对未被 Swift 引用函数的剥离。
+        // 路径仍以 archive 全路径出现（Package identity 契约要求
+        // `../../core/target/release/libffi.a`，不走 dlsym / `-lffi`）。
         .target(
             name: "RustHostBridgeFFI",
             dependencies: ["RustHostBridge", "CLingxiTrackA", "HostSupport"],
-            linkerSettings: [.unsafeFlags([rustStaticLibrary])]
+            linkerSettings: [
+                .unsafeFlags(
+                    ["-Xlinker", "-force_load", "-Xlinker", rustStaticLibrary]
+                        + declaredFFISymbols.flatMap { ["-Xlinker", "-u", "-Xlinker", "_\($0)"] }
+                )
+            ]
         ),
 
         // 候选主题与纯值几何/选择映射（不依赖 AppKit 的部分可纯测试）。

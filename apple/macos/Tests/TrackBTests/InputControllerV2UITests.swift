@@ -137,31 +137,54 @@ final class InputControllerV2UITests: XCTestCase {
         XCTAssertEqual(try h.ai.snapshot().identity.frame_generation, after)
     }
 
+    /// 展开是宿主侧几何变化（`packing` → span 网格），不推进 Rust publication /
+    /// geometry revision，因此**保留** AI 高亮身份，也绝不写文档。
+    /// 2026-10-22 修正：旧断言要求“几何变化必须撤销 publication”，那会把
+    /// `isExpanded` 一起抹掉，导致首次按 `]` / `↓` 只出一行。
     @MainActor
-    func testExpansionGeometryChangeClearsRealPublicationWithoutDocumentWrite() throws {
+    func testExpansionGeometryChangeKeepsRealPublicationWithoutDocumentWrite() throws {
         let h = try RealUIHarness(test: self)
         try h.prepare(); h.publish()
         let visible = try XCTUnwrap(h.panel.visibleSnapshot)
         let old = try XCTUnwrap(visible.payload(forHighlight: visible.highlight))
         let marks = h.client.marks
-        // keyboard v2：无 Shift 时 `]`(30) = 展开候选面板。
-        XCTAssertTrue(h.press(33, characters: "["))
-        try assertRevokedWithoutWrite(h, old: old, marks: marks)
+        // keyboard v2：无 Shift 时 `]`(30) = 展开，`[`(33) = 收起。
+        XCTAssertTrue(h.press(30, characters: "]"))
+        try assertKeptWithoutWrite(h, payload: old, marks: marks)
+        XCTAssertTrue(h.panel.isExpanded)
+        XCTAssertGreaterThan(try XCTUnwrap(h.panel.currentViewport).rows.count, 1)
     }
 
+    /// 收起同样是宿主侧几何变化：保留 publication，视口回到单行，不写文档。
     @MainActor
-    func testCollapseGeometryChangeClearsRealPublicationWithoutDocumentWrite() throws {
+    func testCollapseGeometryChangeKeepsRealPublicationWithoutDocumentWrite() throws {
         let h = try RealUIHarness(test: self)
         try h.prepare()
         XCTAssertTrue(h.panel.expandCandidates())
         h.publish()
+        XCTAssertTrue(h.panel.isExpanded)
         let visible = try XCTUnwrap(h.panel.visibleSnapshot)
         let old = try XCTUnwrap(visible.payload(forHighlight: visible.highlight))
-        XCTAssertTrue(h.panel.isExpanded)
         let marks = h.client.marks
-        // keyboard v2：无 Shift 时 `]`(30) = 收起候选面板。
-        XCTAssertTrue(h.press(30, characters: "]"))
-        try assertRevokedWithoutWrite(h, old: old, marks: marks)
+        XCTAssertTrue(h.press(33, characters: "["))
+        try assertKeptWithoutWrite(h, payload: old, marks: marks)
+        XCTAssertFalse(h.panel.isExpanded)
+        XCTAssertEqual(try XCTUnwrap(h.panel.currentViewport).rows.count, 1)
+    }
+
+    /// 几何变化后 publication 仍在、面板仍认 AI 身份、且未写文档；旧 payload 必须仍可用。
+    @MainActor
+    private func assertKeptWithoutWrite(_ h: RealUIHarness, payload old: CandidateSelectionPayload,
+                                       marks: [String], file: StaticString = #filePath,
+                                       line: UInt = #line) throws {
+        XCTAssertNotNil(h.controller.installedV2Publication, file: file, line: line)
+        XCTAssertNotNil(h.controller.v2Geometry, file: file, line: line)
+        XCTAssertTrue(h.panel.visibleSnapshot?.isAIActive ?? false, file: file, line: line)
+        XCTAssertTrue(h.client.insertions.isEmpty, file: file, line: line)
+        XCTAssertEqual(h.client.marks, marks, file: file, line: line)
+        XCTAssertTrue(h.controller.selectCandidate(payload: old), file: file, line: line)
+        XCTAssertTrue(h.client.insertions.isEmpty, file: file, line: line)
+        XCTAssertEqual(h.client.marks, marks, file: file, line: line)
     }
 
     @MainActor
@@ -235,6 +258,62 @@ final class InputControllerV2UITests: XCTestCase {
         XCTAssertEqual(h.panel.currentFrame?.preedit.first { $0.kind == .committed }?.text, tail.text)
         XCTAssertTrue(h.client.insertions.isEmpty)
         XCTAssertNil(h.controller.installedV2Publication)
+    }
+
+    // MARK: - Bug 5（2026-10-22）：首次展开必须一次到 5 行
+
+    /// 收起态按 `]` / `↓`（同一条 `.candidateExpand` 分支）必须**一次**显示满
+    /// ``CandidateLayoutEngine/expandedRows`` 行，且高亮仍停在首行。
+    ///
+    /// 回归的是 `v2GeometryIsCurrent` 比较的两个冻结字段：`expanded` 与 `packing`（展开后
+    /// `makeNavigationMeasurement` 切到 `.spanGrid`）。切换后不刷新冻结快照时
+    /// `navigateV2(.reconcile)` 会判成失效并走 `failV2Navigation()` → reset →
+    /// `trackBRecoverPublicationFailure()` → `panel.hide(preserveComposition:)`，
+    /// 而 `hide` 把 `isExpanded` 归零：第一次按键只出一行，第二次才展开。
+    @MainActor
+    func testSingleExpandDirectiveShowsAllExpandedRowsOnFirstPress() throws {
+        // `]` = keyCode 30，`↓` = keyCode 125；两者在归一化后都是 `.candidateExpand`。
+        for (label, code, chars) in [("]", UInt16(30), "]"), ("↓", UInt16(125), "\u{F701}")] {
+            let h = try RealUIHarness(test: self)
+            try h.prepare(); h.publish()
+            let before = try XCTUnwrap(h.controller.installedV2Publication)
+            XCTAssertFalse(h.panel.isExpanded, "\(label)：前置条件应为收起态")
+            let collapsedRows = try XCTUnwrap(h.panel.currentViewport).rows.count
+            XCTAssertEqual(collapsedRows, 1, "\(label)：前置条件应为单行视口")
+
+            XCTAssertTrue(h.press(code, characters: chars), "\(label)：面板快捷键必须被消费")
+
+            XCTAssertTrue(h.panel.isExpanded, "\(label)：一次按键必须完成展开")
+            let viewport = try XCTUnwrap(h.panel.currentViewport, "\(label)：展开后必须已有视口")
+            // 真实行数受可见候选数限制（本 harness 只有 5 项）；关键是**一次按键**就跨过单行，
+            // 而不是等第二次按键才展开。
+            XCTAssertGreaterThan(viewport.rows.count, collapsedRows,
+                                 "\(label)：首次展开必须立即跨过单行视口，不能等第二次按键")
+            XCTAssertEqual(viewport.rows.first?.start, before.visibleEntries.first?.absoluteIndex,
+                           "\(label)：首行仍定位在第一行")
+            XCTAssertEqual(viewport.highlight, before.highlight, "\(label)：展开不移动高亮")
+            // 展开只改变宿主侧 packing（6 列 span 网格），不推进 Rust publication /
+            // geometry revision：用户不得因为展开而失去 AI 高亮身份。
+            XCTAssertNotNil(h.controller.installedV2Publication, "\(label)：展开后仍须保留 V2 publication")
+            XCTAssertNotNil(h.controller.v2Geometry, "\(label)：展开后仍须保留冻结几何")
+            XCTAssertTrue(h.panel.visibleSnapshot?.isAIActive ?? false, "\(label)：展开后仍须保留 AI 高亮身份")
+            XCTAssertEqual(h.controller.v2Geometry?.expanded, true, "\(label)：冻结几何须同步为展开态")
+            XCTAssertEqual(h.panel.currentViewport?.highlight, before.highlight,
+                           "\(label)：展开后仍停在高亮所在行")
+            XCTAssertTrue(h.client.insertions.isEmpty, "\(label)：展开不得上屏任何文本")
+        }
+    }
+
+    /// 收起态 `[` / `↑` 同样走一条分支：本已收起时只是消费，不得改变视口行数。
+    @MainActor
+    func testCollapseDirectiveWhileCollapsedKeepsSingleRow() throws {
+        let h = try RealUIHarness(test: self)
+        try h.prepare(); h.publish()
+        let before = try XCTUnwrap(h.panel.currentViewport)
+        XCTAssertTrue(h.press(33, characters: "["))
+        XCTAssertFalse(h.panel.isExpanded)
+        XCTAssertEqual(h.panel.currentViewport?.rows.count, before.rows.count)
+        XCTAssertTrue(h.client.insertions.isEmpty)
     }
 }
 

@@ -10,9 +10,11 @@ struct V2UIGeometry {
     let activation: UInt64
     let client: ObjectIdentifier
     let sourceGeneration: UInt64
-    let preferences: CandidateLayoutPreferences
-    let expanded: Bool
-    let measurement: CandidateNavigationMeasurement
+    /// 以下三项是宿主侧几何投影，不是 Rust publication 的一部分：展开 / 收起切换
+    /// 会让 `packing` 与可用行数改变但不推进任何 Rust revision，因此可安全就地改写。
+    var preferences: CandidateLayoutPreferences
+    var expanded: Bool
+    var measurement: CandidateNavigationMeasurement
     var revision: UInt64 = 0
     var hasCorrections = false
 }
@@ -35,6 +37,29 @@ extension InputController {
               v2Measurement(hasCorrections: false) == frozen.measurement else { return false }
         let panel = panel
         return MainActor.assumeIsolated { panel.layoutPreferences == frozen.preferences && panel.isExpanded == frozen.expanded }
+    }
+
+    /// 面板展开 / 收起后就地刷新冻结几何快照（保留 `revision`）。
+    ///
+    /// 展开只改变宿主侧 `packing`（`.greedy` → `.spanGrid`）与可用行数，不推进 Rust 的
+    /// publication / geometry revision。若不刷新，``v2GeometryIsCurrent`` 会在第一次切换
+    /// 就判定失效，`navigateV2(.reconcile)` 走 `failV2Navigation()` → reset →
+    /// ``trackBRecoverPublicationFailure()`` → `panel.hide(preserveComposition:)`，
+    /// 而 `hide` 会把 `isExpanded` 归零：用户看到的就是「第一次按 `]` / `↓` 只出一行，
+    /// 第二次才展开」。刷新后同一次 reconcile 即以 `expanded: true` 重排到整页。
+    func v2GeometrySyncPanelState() {
+        guard var frozen = v2Geometry else { return }
+        let panel = self.panel
+        let state = MainActor.assumeIsolated { (panel.layoutPreferences, panel.isExpanded) }
+        // 必须与 ``v2GeometryIsCurrent`` 的取法一致（`hasCorrections: false`）：
+        // 那里整份 `measurement` 做相等比较，`textLeading` 不同就会判成失效。
+        guard let measurement = v2Measurement(hasCorrections: false) else { return }
+        guard state.0 != frozen.preferences || state.1 != frozen.expanded
+                || measurement != frozen.measurement else { return }
+        frozen.preferences = state.0
+        frozen.expanded = state.1
+        frozen.measurement = measurement
+        v2Geometry = frozen
     }
 
     func trackBInitialV2PageCount() -> UInt32? {

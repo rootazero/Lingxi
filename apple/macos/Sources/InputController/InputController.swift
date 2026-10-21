@@ -1830,7 +1830,10 @@ public final class InputController: IMKInputController {
         if directive == .expand {
             if !expanded {
                 let actionChanged = MainActor.assumeIsolated { panel.expandCandidates() }
-                if actionChanged { redisplayCurrentFrame(client: client) }
+                if actionChanged {
+                    v2GeometrySyncPanelState()
+                    redisplayCurrentFrame(client: client)
+                }
                 return true
             }
             guard let navigation, let visible else { return true }
@@ -1845,14 +1848,20 @@ public final class InputController: IMKInputController {
             let moved = runNavigation(navigation, delta: -1, visible: visible, nowMs: nowMs, client: client) { [self] moved in
                 if moved { return }
                 let actionChanged = MainActor.assumeIsolated { panel.collapseCandidates() }
-                if actionChanged { self.redisplayCurrentFrame(client: client) }
+                if actionChanged {
+                    self.v2GeometrySyncPanelState()
+                    self.redisplayCurrentFrame(client: client)
+                }
             }
             _ = moved
             return true
         }
 
         let actionChanged = MainActor.assumeIsolated { panel.collapseCandidates() }
-        if actionChanged { redisplayCurrentFrame(client: client) }
+        if actionChanged {
+            v2GeometrySyncPanelState()
+            redisplayCurrentFrame(client: client)
+        }
         return true
     }
 

@@ -21,38 +21,6 @@ public struct FrameGate: Sendable, Equatable {
     public var trackedGeneration: UInt64? { lastGeneration }
 
     /// 判定该帧是否应被消费；会更新内部世代。
-    public mutating func shouldConsume(_ frame: FrameSnapshot) -> Bool {
-        if frame.error != nil {
-            reset()
-            return false
-        }
-        if frame.generation == lastGeneration {
-            return false
-        }
-        lastGeneration = frame.generation
-        return true
-    }
-
-    /// 以已知世代建立基线。
-    ///
-    /// 传入 Reset 返回的帧后，与该帧同世代的下一帧会被判定为未变化（不消费），
-    /// 只有世代真正推进才消费。传入 `nil` 或帧级错误帧 ⇒ 清空基线（无基线），
-    /// 此时后续**错误帧**仍由 ``shouldConsume`` 明确拒绝，不会静默吞掉。
-    public mutating func reset(to frame: FrameSnapshot?) {
-        guard let frame, frame.error == nil else {
-            lastGeneration = nil
-            return
-        }
-        lastGeneration = frame.generation
-    }
-
-    /// 复位：清除已记录的世代（下一个非错误帧视为新帧）。
-    public mutating func reset() {
-        lastGeneration = nil
-    }
-
-    /// 当前记录的世代（仅用于测试观察）。
-    public var trackedGeneration: UInt64? { lastGeneration }
 
     // MARK: - 显示专用闸门（T9）
 

@@ -16,6 +16,9 @@ public struct FrameGate: Sendable, Equatable {
     private var lastGeneration: UInt64?
 
     public init() {}
+    
+    /// 当前记录的世代（用于调试日志）
+    public var trackedGeneration: UInt64? { lastGeneration }
 
     /// 判定该帧是否应被消费；会更新内部世代。
     public mutating func shouldConsume(_ frame: FrameSnapshot) -> Bool {

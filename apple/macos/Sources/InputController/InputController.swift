@@ -2160,8 +2160,18 @@ public final class InputController: IMKInputController {
         }
         guard let frame else { return false }
 
+        // [DEBUG 2026-10-21] Bug 4 诊断: 记录frame信息
+        NSLog("[Lingxi DEBUG] process: semantic=%@, generation=%llu, lastGeneration=%@, candidates=%d, preedit.count=%d",
+              String(describing: semantic), frame.generation,
+              String(describing: hostContext.sync { frameGate.trackedGeneration }),
+              frame.candidates.count, frame.preedit.count)
+        NSLog("[Lingxi DEBUG]   markedText='%@', panelEchoText='%@', displayPinyin=%@",
+              frame.markedText, frame.panelEchoText,
+              frame.displayPinyin.map { "'\($0)'" } ?? "nil")
+
         // 边界 no-op：generation 未推进 ⇒ 引擎状态未变 ⇒ 不消费。
         let changed = hostContext.sync { frameGate.shouldConsume(frame) }
+        NSLog("[Lingxi DEBUG]   shouldConsume: %@", changed ? "true (will apply)" : "false (rejected)")
         guard changed else { return false }
 
         hostContext.sync {
@@ -2674,6 +2684,15 @@ public final class InputController: IMKInputController {
         // 而不是断言，所以不能用「先 assert 再说」的凑合方案。
         hostContext.assertCurrent()
         let frame = bridge?.process(.reset(nowMs: nowMs))
+        
+        // [DEBUG 2026-10-21] Bug 4 诊断: 记录reset frame
+        if let frame {
+            NSLog("[Lingxi DEBUG] resetEngineOnHostQueue: generation=%llu, error=%@",
+                  frame.generation, frame.error != nil ? "YES" : "NO")
+        } else {
+            NSLog("[Lingxi DEBUG] resetEngineOnHostQueue: frame=nil")
+        }
+        
         frameGate.reset(to: frame)
         // 显示闸门与提交闸门相互独立（FrameGate.reset 不碰显示基线），
         // 引擎复位（activate / deactivate / 错误帧）必须显式清显示基线，避免旧世代残留。
@@ -2805,7 +2824,11 @@ public final class InputController: IMKInputController {
     /// 候选入口统一建立真实布局；查询不触及文档，导航结果也不再次进入 apply。
     private func displayCandidates(frame: FrameSnapshot, client: any IMKTextInput, showsComposition: Bool) {
         let panel = self.panel
-        guard showsComposition, !frame.candidates.isEmpty else {
+        // Bug fix (2026-10-21): 只要有内容（候选词或拼音输入）就显示面板。
+        // 参考 qingjian: 即使没有候选词，只要有 preedit 就应该显示面板，让用户看到自己输入的拼音。
+        // Check three sources: candidates, markedText (displayPinyin or non-committed preedit), and panelEchoText (committed + displayPinyin)
+        let hasContent = !frame.candidates.isEmpty || !frame.markedText.isEmpty || !frame.panelEchoText.isEmpty
+        guard showsComposition, hasContent else {
             MainActor.assumeIsolated { panel.hide() }
             hostContext.sync {
                 navigation?.hide()

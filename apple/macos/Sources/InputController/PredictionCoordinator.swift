@@ -690,8 +690,12 @@ public final class TrackBCoordinator {
                 guard config.aiEnabled else {
                     dx("ai-disabled"); continue
                 }
-                guard config.mode != .cloud || cloudOwnCommitVerified else {
-                    dx("cloud-unverified"); continue
+                // 回读证明的唯一目的，是确认「请求要携带的上下文确实由我们自己上屏」。
+                // 不携带上下文的请求（多数击键的首个 L2）没有可污染的历史，不需要该证明；
+                // 否则新会话的第一次输入永远拿不到 AI 候选。
+                let carriesContext = payload.payload.context != nil
+                guard config.mode != .cloud || !carriesContext || cloudOwnCommitVerified else {
+                    dx("cloud-unverified-context"); continue
                 }
                 guard !cloudSecure else {
                     dx("cloud-secure"); continue

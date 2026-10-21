@@ -24,10 +24,190 @@ import HostSupport
 @testable import InputController
 import InputMethodKit
 import RustHostBridge
+import RustHostBridgeFFI
 import XCTest
 
 @MainActor
 final class ControllerInputV2Tests: XCTestCase {
+
+    // MARK: - Native editing / shifted punctuation regressions
+
+    func testEmptyCompositionDeletePassesThroughInBothModesWithoutWritesOrEngineCalls() throws {
+        for english in [false, true] {
+            let h = try makeHarness()
+            if english { tapShift(h) }
+            XCTAssertEqual(h.controller.inputMode, english ? .english : .chinese)
+            let calls = h.backend.events.count
+            let marks = h.client.marked.count
+            for _ in 0..<5 {
+                XCTAssertFalse(h.controller.handle(keyEvent("\u{7f}", keyCode: 51), client: h.client))
+            }
+            XCTAssertTrue(h.client.inserted.isEmpty, "Delete belongs to the app, including selections/emoji")
+            XCTAssertEqual(h.client.marked.count, marks)
+            XCTAssertEqual(h.backend.events.count, calls, "An empty Delete must not depend on FFI generation")
+        }
+    }
+
+    func testCompositionDeleteThenNativeDelete() throws {
+        let h = try makeHarness()
+        for (text, code) in [("n", 45), ("i", 34)] as [(String, UInt16)] {
+            XCTAssertTrue(h.controller.handle(keyEvent(text, keyCode: code), client: h.client))
+        }
+        for expected in ["n", ""] {
+            XCTAssertTrue(h.controller.handle(keyEvent("\u{7f}", keyCode: 51), client: h.client))
+            XCTAssertEqual(h.backend.raw, expected)
+            XCTAssertEqual(h.client.marked.last, expected)
+        }
+        let calls = h.backend.events.count
+        let marks = h.client.marked.count
+        XCTAssertFalse(h.controller.handle(keyEvent("\u{7f}", keyCode: 51), client: h.client))
+        XCTAssertEqual(h.backend.events.count, calls)
+        XCTAssertEqual(h.client.marked.count, marks)
+        XCTAssertTrue(h.client.inserted.isEmpty)
+    }
+
+    func testModifiedDeleteAndForwardDeletePassThrough() throws {
+        for english in [false, true] {
+            let h = try makeHarness()
+            if english { tapShift(h) }
+            for modifiers: NSEvent.ModifierFlags in [[.command], [.option], [.control], [.function]] {
+                XCTAssertFalse(h.controller.handle(keyEvent("\u{7f}", keyCode: 51, modifiers: modifiers), client: h.client))
+            }
+            XCTAssertFalse(h.controller.handle(keyEvent("\u{f728}", keyCode: 117), client: h.client))
+            XCTAssertTrue(h.client.inserted.isEmpty)
+        }
+    }
+
+    func testEnglishRejectsControlAndFunctionCharactersButAcceptsText() throws {
+        let h = try makeHarness()
+        tapShift(h)
+        for (text, code) in [("\u{7f}", 51), ("\r", 36), ("\t", 48), ("\u{1b}", 53),
+                             ("\u{f702}", 123), ("\u{f704}", 122), ("x\u{0}", 0)] as [(String, UInt16)] {
+            XCTAssertFalse(h.controller.handle(keyEvent(text, keyCode: code), client: h.client), text.debugDescription)
+        }
+        XCTAssertTrue(h.client.inserted.isEmpty)
+        for text in ["A", " ", "é", "👩🏽‍💻"] {
+            XCTAssertTrue(h.controller.handle(keyEvent(text, keyCode: 0), client: h.client))
+        }
+        XCTAssertEqual(h.client.inserted, ["A", " ", "é", "👩🏽‍💻"])
+    }
+
+    func testChineseBackslashAndCurrencyWithSmartPunctuationEnabledAndDisabled() throws {
+        for smart in [false, true] {
+            for (text, code, ignoring, flags, expected) in [
+                ("\\", UInt16(42), "\\", NSEvent.ModifierFlags(), "、"),
+                ("$", UInt16(21), "4", NSEvent.ModifierFlags.shift, "￥")
+            ] {
+                let h = try makeHarness()
+                var config = try h.store.load()
+                config.smartPunctuationEnabled = smart
+                try h.store.save(config)
+                h.controller.reloadConfigurationMirrorFromStore()
+                XCTAssertTrue(h.controller.handle(keyEvent(text, charactersIgnoringModifiers: ignoring,
+                                                          keyCode: code, modifiers: flags), client: h.client))
+                XCTAssertEqual(h.client.inserted, [expected])
+            }
+        }
+    }
+
+    func testBackslashAfterCompositionCommitsCandidateBeforeDunhao() throws {
+        let h = try makeHarness()
+        XCTAssertTrue(h.controller.handle(keyEvent("n", keyCode: 45), client: h.client))
+        XCTAssertTrue(h.controller.handle(keyEvent("i", keyCode: 34), client: h.client))
+        XCTAssertTrue(h.controller.handle(keyEvent("\\", keyCode: 42), client: h.client))
+        XCTAssertEqual(h.client.inserted, ["你", "、"], "Ordinary pinyin is not a filesystem path")
+        XCTAssertEqual(h.backend.raw, "")
+    }
+
+    func testCurrencyDuringCompositionCommitsCandidate() throws {
+        let h = try makeHarness()
+        XCTAssertTrue(h.controller.handle(keyEvent("n", keyCode: 45), client: h.client))
+        XCTAssertTrue(h.controller.handle(keyEvent("i", keyCode: 34), client: h.client))
+        XCTAssertTrue(h.controller.handle(keyEvent("$", charactersIgnoringModifiers: "4", keyCode: 21,
+                                                   modifiers: [.shift]), client: h.client))
+        XCTAssertEqual(h.client.inserted, ["你", "￥"])
+    }
+
+    func testBackslashAndCurrencyRemainAsciiInHalfwidthAndEnglish() throws {
+        for english in [false, true] {
+            let h = try makeHarness()
+            try h.controller.applyInputModeSettings(switchKey: .shift, chinesePunctuation: .halfwidth,
+                                                   englishPunctuation: .halfwidth)
+            if english { tapShift(h) }
+            XCTAssertTrue(h.controller.handle(keyEvent("\\", keyCode: 42), client: h.client))
+            XCTAssertTrue(h.controller.handle(keyEvent("$", charactersIgnoringModifiers: "4", keyCode: 21,
+                                                       modifiers: [.shift]), client: h.client))
+            XCTAssertEqual(h.client.inserted, ["\\", "$"])
+        }
+    }
+
+    func testBackslashInEstablishedPathStaysAscii() throws {
+        let h = try makeHarness()
+        for (text, code) in [("/", 44), ("a", 0), ("\\", 42)] as [(String, UInt16)] {
+            XCTAssertTrue(h.controller.handle(keyEvent(text, keyCode: code), client: h.client))
+        }
+        XCTAssertEqual(h.client.inserted.joined(), "/a\\")
+    }
+
+    func testShiftChordsDoNotSwitchModeOnRelease() throws {
+        for (text, code, ignoring, expected) in [("$", UInt16(21), "4", "￥"), ("A", 0, "a", "A")] {
+            let h = try makeHarness()
+            XCTAssertFalse(h.controller.handle(flagsEvent([.shift], timestamp: 100), client: h.client))
+            XCTAssertTrue(h.controller.handle(keyEvent(text, charactersIgnoringModifiers: ignoring,
+                                                       keyCode: code, modifiers: [.shift]), client: h.client))
+            XCTAssertFalse(h.controller.handle(flagsEvent([], timestamp: 100.1), client: h.client))
+            XCTAssertEqual(h.client.inserted, [expected])
+            XCTAssertEqual(h.controller.inputMode, .chinese)
+        }
+    }
+
+    func testModifierChordCannotBecomeTapWhenOtherModifierReleasedFirst() throws {
+        let h = try makeHarness()
+        for (flags, time) in [(NSEvent.ModifierFlags.shift, 100.0), ([.shift, .control], 100.02),
+                              ([.shift], 100.04), ([], 100.1)] {
+            _ = h.controller.handle(flagsEvent(flags, timestamp: time), client: h.client)
+        }
+        XCTAssertEqual(h.controller.inputMode, .chinese)
+        tapShift(h)
+        XCTAssertEqual(h.controller.inputMode, .english, "A genuine independent tap still switches")
+    }
+
+    func testActivationDiscardsUnfinishedShiftTap() throws {
+        let h = try makeHarness()
+        _ = h.controller.handle(flagsEvent([.shift], timestamp: 100), client: h.client)
+        h.controller.activateServer(h.client)
+        _ = h.controller.handle(flagsEvent([], timestamp: 100.1), client: h.client)
+        XCTAssertEqual(h.controller.inputMode, .chinese)
+    }
+
+    func testEmptyDeleteWithRealFFIStillPassesThroughWithoutWrites() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let config = HostConfig(dictPath: root.appendingPathComponent("core/assets/sample/sample.tsv").path,
+                                learnDir: directory.path, pageSize: 45, scheme: HostConfig.schemeQuanpin)
+        let bridge = RustHostBridge(config: config, queue: HostExecutionContext.shared.queue,
+                                    backend: try RustFFIBackend(config: config))
+        let client = RecordingInsertionClient()
+        let controller = InputController(bridge: bridge, panel: CandidatePanelController(), client: client,
+                                         configStore: LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json")))
+        XCTAssertFalse(controller.handle(keyEvent("\u{7f}", keyCode: 51), client: client))
+        XCTAssertTrue(client.inserted.isEmpty)
+        XCTAssertTrue(client.marked.isEmpty)
+    }
+
+    private func tapShift(_ h: Harness) {
+        _ = h.controller.handle(flagsEvent([.shift], timestamp: 200), client: h.client)
+        _ = h.controller.handle(flagsEvent([], timestamp: 200.1), client: h.client)
+    }
+
+    private func flagsEvent(_ modifiers: NSEvent.ModifierFlags, timestamp: TimeInterval) -> NSEvent {
+        NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: modifiers, timestamp: timestamp,
+                        windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+                        isARepeat: false, keyCode: 56)!
+    }
 
     // MARK: - SupplementSpaceDisposition
 
@@ -600,6 +780,12 @@ private final class ASCIIOnlyComposingBackend: HostBackend {
             composing = true
             generation &+= 1
             return frame()
+        case .backspace:
+            // Like the real FFI, even an empty/no-op key publishes a new generation.
+            generation &+= 1
+            if !rawBytes.isEmpty { rawBytes.removeLast() }
+            composing = !rawBytes.isEmpty
+            return frame()
         case .enter:
             guard composing else { return frame() }
             let committed = rawBytes
@@ -669,12 +855,15 @@ private final class ASCIIOnlyComposingBackend: HostBackend {
 /// 只记录 `insertText`；不接触真实客户端。
 private final class RecordingInsertionClient: NSObject, IMKTextInput {
     private(set) var inserted: [String] = []
+    private(set) var marked: [String] = []
 
     func insertText(_ string: Any!, replacementRange: NSRange) {
         guard let text = string as? String else { return }
         inserted.append(text)
     }
-    func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {}
+    func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {
+        marked.append((string as? String) ?? (string as? NSAttributedString)?.string ?? "")
+    }
     func selectedRange() -> NSRange { NSRange(location: 0, length: 0) }
     func markedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
     func attributedSubstring(from range: NSRange) -> NSAttributedString! { NSAttributedString(string: "") }

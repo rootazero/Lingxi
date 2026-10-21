@@ -7,7 +7,7 @@ public enum CharacterWidthConverter {
     /// 显式标点映射：ASCII 标点 → 全角标点。
     ///
     /// 这是标点宽度的**唯一事实源**（P4）：只有本表内的字符参与转换。
-    /// 字母、数字、空格以及中文专有标点（`、` `“` `”` `‘` `’`）永不转换，
+    /// 字母、数字、空格以及已有中文专有标点（`、` `“` `”` `‘` `’`）永不转换，
     /// 因此对整串文本调用也不会破坏拼音/英文/数字输入。
     /// 【2026-10-20 扩充】除了中文常用标点，显式映射表还覆盖 US 布局上
     /// **Shift + 数字/符号键位**真实产出的 ASCII 符号（`@#$%^&*_+|~<>-=/\\`），
@@ -38,7 +38,7 @@ public enum CharacterWidthConverter {
         // Shift + 数字/符号键位（US 布局）的 ASCII 产出。
         "@": "＠",
         "#": "＃",
-        "$": "＄",
+        "$": "￥",
         "%": "％",
         "^": "＾",
         "&": "＆",
@@ -52,10 +52,10 @@ public enum CharacterWidthConverter {
         "-": "－",
         "=": "＝",
         "/": "／",
-        "\\": "＼"
+        "\\": "、"
     ]
 
-    /// 全角标点 → ASCII 标点的反向映射（由 ``asciiPunctuationToFullwidth`` 派生，避免两份表漂移）。
+    /// 全角标点 → ASCII 标点的反向映射（从输入表派生；已有中文顿号不反转为反斜杠）。
     /// 用循环构造而不是 `Dictionary(uniqueKeysWithValues:)`：后者在值重复时会**直接崩溃**
     /// （静态初始化阶段，Release 也一样）。这里退化为后写覆盖 + 断言，
     /// 并配合单测断言「值唯一 + 往返可逆」，把未来改表引入的重复变成测试失败而不是偶发崩溃。
@@ -67,6 +67,8 @@ public enum CharacterWidthConverter {
         }
         assert(reverse.count == asciiPunctuationToFullwidth.count,
                "asciiPunctuationToFullwidth 的值必须唯一，否则反向映射会丢字符")
+        // `\\` → `、` 是中文输入语义，不是可逆的字符宽度变换。
+        reverse.removeValue(forKey: "、")
         return reverse
     }()
 

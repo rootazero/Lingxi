@@ -90,6 +90,15 @@ final class PunctuationWidthTests: XCTestCase {
         }
     }
 
+    func testDunhaoAndYuanInputMappingsAreSemanticNotMechanicalWidth() {
+        XCTAssertEqual(CharacterWidthConverter.punctuation("\\$", mode: .fullwidth), "、￥")
+        XCTAssertEqual(CharacterWidthConverter.punctuation("、￥", mode: .halfwidth), "、$")
+        XCTAssertEqual(CharacterWidthConverter.smartPunctuation("\\", mode: .fullwidth,
+                                                              token: "\\", smartEnabled: true), "、")
+        XCTAssertEqual(CharacterWidthConverter.smartPunctuation("\\", mode: .fullwidth,
+                                                              token: "C:\\", smartEnabled: true), "\\")
+    }
+
     // MARK: - PunctuationTransformer（成对引号 / 数字后小数点）
 
     /// 成对双引号：`“` / `”` 交替，第三次重新是左引号。
@@ -663,7 +672,7 @@ final class PunctuationWidthTests: XCTestCase {
 
     // MARK: - Separator / punctuation transformer
 
-    /// 反向表的不变量（审查项 4）：值唯一 → 双向转换可逆。
+    /// 反向表的不变量：值唯一；中文专有顿号保留，其余标点可逆。
     /// 旧实现用 `Dictionary(uniqueKeysWithValues:)`，值重复时会在静态初始化阶段**直接崩溃**；
     /// 现在改用循环构造，这个测试把重复变成可读的失败。
     func testPunctuationMapValuesAreUniqueAndRoundTrippable() {
@@ -673,9 +682,11 @@ final class PunctuationWidthTests: XCTestCase {
             XCTAssertEqual(CharacterWidthConverter.punctuation(String(ascii), mode: .fullwidth),
                            String(fullwidth), "`\(ascii)` 应转成 `\(fullwidth)`")
             XCTAssertEqual(CharacterWidthConverter.punctuation(String(fullwidth), mode: .halfwidth),
-                           String(ascii), "`\(fullwidth)` 应还原成 `\(ascii)`")
+                           fullwidth == "、" ? "、" : String(ascii), "中文顿号保留，其余映射可逆")
             XCTAssertTrue(CharacterWidthConverter.isConvertiblePunctuation(ascii))
-            XCTAssertTrue(CharacterWidthConverter.isConvertiblePunctuation(fullwidth))
+            if fullwidth != "、" {
+                XCTAssertTrue(CharacterWidthConverter.isConvertiblePunctuation(fullwidth))
+            }
         }
     }
 
@@ -831,8 +842,10 @@ final class PunctuationWidthTests: XCTestCase {
         )
 
         XCTAssertTrue(controller.handle(keyEvent(characters: "n", keyCode: 45), client: client))
-        XCTAssertFalse(controller.handle(keyEvent(characters: ",", keyCode: 43), client: client))
-        XCTAssertEqual(backend.commitCount, 1)
+        for (text, code) in [(",", UInt16(43)), ("\\", 42), ("$", 21)] {
+            XCTAssertFalse(controller.handle(keyEvent(characters: text, keyCode: code), client: client))
+        }
+        XCTAssertEqual(backend.commitCount, 3)
         XCTAssertEqual(client.inserted, [])
     }
 
@@ -853,8 +866,10 @@ final class PunctuationWidthTests: XCTestCase {
 
         XCTAssertTrue(controller.handle(keyEvent(characters: "n", keyCode: 45), client: client))
         // process(.space) 消费并为 generation 推进一帧，但没有提交文本、组合仍在。
-        XCTAssertFalse(controller.handle(keyEvent(characters: ",", keyCode: 43), client: client))
-        XCTAssertEqual(backend.commitCount, 1)
+        for (text, code) in [(",", UInt16(43)), ("\\", 42), ("$", 21)] {
+            XCTAssertFalse(controller.handle(keyEvent(characters: text, keyCode: code), client: client))
+        }
+        XCTAssertEqual(backend.commitCount, 3)
         XCTAssertEqual(client.inserted, [], "组合未清空时不得 insertText（包括标点与候选）")
     }
 

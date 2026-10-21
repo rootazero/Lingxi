@@ -18,7 +18,7 @@
 | ESDB / en-wl wordlist（`en-wl/wordlist`） | MIT-like（授权文本在根 `Copyright` 文件，不在 `LICENSE`） | 只作 `english-words` 数据资产（不进 `.lx`）；分发时保留 `Copyright` 声明 | 忽略 notice 义务；当作公有领域处理 |
 | CSpell software-terms（`streetsidesoftware/cspell-dicts`） | 子目录 `dictionaries/software-terms/LICENSE` 为 MIT；**仓库根 `LICENSE` 是 GPL-3.0，不可用** | 只取该子目录的五个词表文件，作 `english-words` 数据资产 | 取用子目录之外的任何词典；按仓库根许可理解；引入 CSpell 代码 |
 | crate-ci/typos | MIT（根 `LICENSE-MIT`） | 只取拼写数据（`words.csv` / `english.csv` / `allowed.csv`）作误拼对照 | 引入 typos 的任何代码 |
-| rime-wanxiang / 万象拼音数据（`amzxyz/rime-wanxiang-data`） | 仓库 CC BY 4.0，但词表由未具名 48G 语料生成 → **UNCLEAR** | 仅可作调研材料（`docs/research/`），不搬数据 | **不得进入任何产物**（含 `.lx`、中间词表、评测集），直到拿到作者书面确认（见 `docs/data/reports/2026-10-21-data-licensing-survey.md` §8.1）；其 `custom/jm_flypy.txt` 为商业输入法导出件，永久不可用 |
+| rime-wanxiang / 万象拼音（`amzxyz/rime-wanxiang`） | 仓库根一份 **CC BY 4.0**；`dicts/` 无逐文件声明；词表由未具名「32GB 多领域语料」生成（2026-10-21 复核后由 UNCLEAR 改为**有条件可用**） | 只取 `dicts/{zi,jichu,diming}.dict.yaml`，经 `corpus lexicon wanxiang` 清洗后进 `base-wx.lx`（`comprehensive-wanxiang`，首启下载，CC-BY-4.0 署名义务） | 进 `seed.lx` / 装机包；取用 `en.dict.yaml`（派生自 GPL-3.0 的雾凇英文词库）、`mixed`、`abbrev`、`t9_abbrev`、`cuoyin`（code 是错误读音）；`custom/jm_flypy.txt`（商业输入法导出件，永久不可用）。残余不确定性见 `core/assets/licenses/rime-wanxiang/SOURCE.md` |
 
 - 不引入任何 GPL 代码；不引入任何第三方 UI 依赖。
 - 安装包只带宽松许可的 `seed.lx`；`base.lx` 首启从我方服务器下载。

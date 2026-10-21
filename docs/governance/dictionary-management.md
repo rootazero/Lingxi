@@ -27,6 +27,8 @@
 | `comprehensive` | 大而全词库 | `base.lx` | **rime-ice 全量词 + 基础词库 + 类别词** | `GPL-3.0-only` | 首启从我方服务器下载，不进安装包（`download`） | `base` | 无（`min_count = 0`） | 60 MiB（62,914,560 字节）FAIL；40 MiB（41,943,040 字节）WARN |
 | `english-words`（`[[asset]]`） | 英文词表 | 无（只产出 `english-words.tsv` / `english-typos.tsv`） | ESDB + CSpell software-terms + typos | `MIT` | 仅数据资产，不打包（`asset`） | `lexicon-english` | 无 | 不设 |
 
+| `comprehensive-wanxiang` | 大而全词库（万象） | `base-wx.lx` | **rime-wanxiang 清洗后全量词 + 基础词库 + 类别词**（与 `comprehensive` 同词表结构，但语料只用 LCCC） | `CC-BY-4.0 AND MIT AND Unicode-3.0` | 首启下载，不进安装包（`download`） | `base-wx` | 无（`min_count = 0`） | 60 MiB（62,914,560 字节） |
+
 表内数值以 `core/dictionaries.toml` 为准，门禁实现见 `core/Makefile` 的 `check` 目标。注册表 `size_limit` 里只记录**硬失败**阈值，`base.lx` 的 40 MiB 警告线只存在于 `check` 目标里（见 §4.3）。
 
 **为什么类别词库是 12 MiB 而不是跟大而全同上限**：三层词库**各有各的语料语言模型**——
@@ -191,7 +193,7 @@ LCCC；大而全是 GPL-3.0-only，才引入维基语料。维基是 share-alike
 | THUOCL（`thunlp/THUOCL`） | **可用**（须署名） | 仓库根 `LICENSE` 为 MIT（`Copyright (c) 2018 THUNLP`），见 `core/assets/licenses/thuocl/SOURCE.md`；11 个领域词文件进 `category` 与 `comprehensive`，词频列丢弃、由灵犀语料重算 |
 | ESDB（`en-wl/wordlist`） | **可用但带 notice 义务** | 仓库根没有 `LICENSE`，授权文本在根 `Copyright` 文件（MIT-like，`Copyright 2000-2026 by Kevin Atkinson`），要求所有副本保留声明；见 `core/assets/licenses/esdb/SOURCE.md`。只作 `english-words` 数据资产 |
 | rime-ice（`iDvel/rime-ice`） | **仅 GPL 分发，不得进安装包** | 仓库 `README` 自述 `GPL-3.0 (only)`，且该许可覆盖数据文件；只能经 `import-rime` 进首启下载的 `base.lx`，**绝不能进 `seed.lx`**、测试固定件、样例、注释、`--report` 输出 |
-| rime-wanxiang（`amzxyz/rime-wanxiang-data`） | **UNCLEAR，不得入库** | 仓库 `LICENSE` 是 CC BY 4.0，但词表由未具名的 48G 语料生成，语料级再分发权不可核验（`docs/data/reports/2026-10-21-data-licensing-survey.md` §8.1）；未拿到作者书面确认前不得进入任何产物 |
+| rime-wanxiang（`amzxyz/rime-wanxiang`） | **有条件可用**（2026-10-21 决策，非 §9.1 默认路径） | 仅取 `dicts/{zi,jichu,diming}`，按上游声明的 CC BY 4.0 履行署名义务，产物只有首启下载的 `base-wx.lx`。裁定由 UNCLEAR 改动是**产品决策**而非取得作者确认：仓库仅一份根级 CC BY 4.0、`dicts/` 无逐文件声明、正文无具名上游、git 历史在 `274c2e8d` 被重置、jichu 与 rime-ice `cn_dicts` 纯文本重叠 60.19%（既不能证明派生也不能证明独立）——这些残余不确定性全部记录在 `core/assets/licenses/rime-wanxiang/SOURCE.md`。排除 `en.dict.yaml` 的决定性理由：CHANGELOG `6647` + commit `dde7bf35` 证明它派生自 GPL-3.0 的雾凇/rime-ice 英文词库，现存 20,170 条仍逐字节同源 |
 
 ---
 
@@ -225,6 +227,14 @@ import-lexicon --vocab vocab-basic.tsv --words thuocl-words.tsv
 产出大而全最终词表（基准 = `vocab-comprehensive.tsv`）与类别层词表（基准 = **基础词库**
 `vocab-basic.tsv`）。
 
+大而全另有一个**同许可证栈替代品** `base-wx.lx`（`comprehensive-wanxiang`，词表换成
+`rime-wanxiang`，**语言模型只用 LCCC**——维基是 share-alike，不能进标称全宽松的产物，这与
+`counts/seed` / `counts/category` 同一口径），它**不在 `make all` 的依赖图里**：`vocab` / `counts` 配方末尾的 `WX_*` 三步由
+`WX_GOALS := $(if $(filter vocab-wx counts-wx base-wx,$(MAKECMDGOALS)),1)` 守卫，只有命令行直接点
+`make base-wx` 时才真跑。这样做的原因：命令本体只能有一份（`check9`/`check10` 只解析 `vocab` 与
+`counts` 两个配方），而默认流水线不应为它付代价；代价是这三个目标必须直接调用，将来加聚合目标
+要自己把目标名加进那个 filter。完整口径见 `docs/data/base-lx-recipe.md`「万象变体」一节。
+
 | 目标 | 输入 | 输出 | 典型失败表现 |
 |---|---|---|---|
 | `dirs` | 无 | `data/{raw,corpus,generated,generated/counts/seed,generated/counts/category,generated/counts/base,out}` | 目录不存在时后续写入直接失败（`Writer::write_to` 不建父目录） |
@@ -235,7 +245,9 @@ import-lexicon --vocab vocab-basic.tsv --words thuocl-words.tsv
 | `counts` | `vocab-base.tsv` / `vocab-category.tsv` / `vocab-basic.tsv` + 语料 | `counts/{base,category,seed}/{unigram,bigram}.tsv` | 内存不足（`count` 峰值区间需 ≥16GB）、语料为空导致全零 |
 | `seed` / `category` / `base` | vocab + counts | `data/out/{seed,category,base}.lx` + `NOTICE-*.txt` + `report-*.md` | `--source` 格式错（必须是 `name=version=license`）、体积超限 |
 | `keys` | `vocab-base.tsv` + `counts/base/unigram.tsv` + 留出集 | `data/corpus/heldout-*.tsv` 加两列全拼/小鹤 | 读音缺失导致键为空 |
+| `lexicon-wanxiang` / `vocab-wx` / `counts-wx` / `base-wx` | `data/raw/rime-wanxiang/dicts/{zi,jichu,diming}.dict.yaml` + 基础词表 + THUOCL + 语料 | `data/generated/wanxiang/*.dict.yaml`、`vocab-base-wx.tsv`、`counts/base-wx/`、`base-wx.lx` | 上游词表没过 `lexicon wanxiang` 清洗（权重 `6N` / `10s` 会让 `import-rime` 报 `bad weight` 整文件中止）；或 `WX_GOALS` 没生效（没从命令行直接点这三个目标）导致 `WX_*` 步骤空跑 |
 | `check` | `data/out/*.lx` | 体积门禁 + 4 条冒烟查询 | 见 §4.3 |
+| `check-nesting-wx` / `check-wx` | `data/out/{seed,category,base-wx}.lx` | 万象变体的嵌套断言 + 体积门禁 + 3 条冒烟查询 | **不挂进默认 `check`**（变体旁路），见 §4.3 |
 
 ### 4.2 每一步的输入输出与失败
 
@@ -253,7 +265,13 @@ import-lexicon --vocab vocab-basic.tsv --words thuocl-words.tsv
 - `base.lx` > 41,943,040 字节 → WARN（spec 允许到 60 MiB，待评测结论）
 - `base.lx` > 62,914,560 字节 → FAIL
 
-三层各有各的语料语言模型（`counts/seed` / `counts/category` 都是仅 LCCC，`counts/base` 是 wiki + LCCC），体积差异主要来自词条数与后继词数；**体积门禁是防失控上限，不是层级标识**。真实体积由全量构建实测确定，届时可再收紧（`core/dictionaries.toml` 与 `core/Makefile` 同步改，`make check-policy` 校验两者一致）。
+万象变体（`base-wx.lx`）的验收在**独立目标**里，故意不挂进默认 `check`——它是旁路产物，默认流水线不应要求它存在（`make base-wx` 还会连带重算 `counts/base`，十几分钟）：
+
+- `check-wx`：`base-wx.lx` > 41,943,040 字节 → WARN；> 62,914,560 字节 → FAIL（与注册表 `comprehensive-wanxiang` 的 `size_limit` 一致）；外加 `wo` / `zhongguo` / `fufangdanshen` 三条首选词冒烟（`我` / `中国` / `复方丹参`）。
+- `check-nesting-wx`：`seed ⊂ category ⊂ base-wx.lx`、`seed ⊂ base-wx.lx`（`dump_words` + `comm -23`，与 `check-nesting` 同构），并要求 `report-base-wx.md` 的 `of which basic tier` / `of which category tier` 名额溢出均为 0。
+- 变体验收命令：`make base-wx && make check-nesting-wx && make check-wx`。
+
+三层各有各的语料语言模型（`counts/seed` / `counts/category` 都是仅 LCCC，`counts/base` 是 wiki + LCCC，万象变体的 `counts/base-wx` 仅 LCCC），体积差异主要来自词条数与后继词数；**体积门禁是防失控上限，不是层级标识**。真实体积由全量构建实测确定，届时可再收紧（`core/dictionaries.toml` 与 `core/Makefile` 同步改，`make check-policy` 校验两者一致）。
 
 频次门槛：`category` 目标固定 `CATEGORY_MIN_COUNT ?= 2`，语义是"该词在 LCCC 语料（`counts/category`）里被切分出来的次数 < 2 就丢弃"。理由：THUOCL 里大量领域词在我们的语料里根本不出现，保留它们只会塞进零频词条、白占体积，且对纠错/领域补全没有任何统计支撑。代价是最生僻的领域词会被过滤——需要时用 `make category CATEGORY_MIN_COUNT=0` 重建，并在报告里注明这次放宽了门槛。
 
@@ -450,7 +468,7 @@ import-lexicon --vocab vocab-basic.tsv --words thuocl-words.tsv
 1. 先向作者/维护者书面确认，索取：语料来源清单、再分发授权声明、派生数据的权重生成方法。保留往来记录（链接或截图路径写进 `SOURCE.md` 的「说明」段）。
 2. 拿到明确授权后，按 §3 的八步从头走一遍；裁定结论从 UNCLEAR 改成"可用"必须附证据。
 3. 未确认前，该来源**不进任何产物**：不进 `.lx`，不进 `data/generated/` 之外的中间件，也不进评测集。允许进 `docs/research/` 作为调研材料，并显式标注 UNCLEAR。
-4. 现有案例：`rime-wanxiang` 的中文词库（`docs/data/reports/2026-10-21-data-licensing-survey.md` §8.1）。
+4. 现有案例：`rime-wanxiang` 的中文词库（`docs/data/reports/2026-10-21-data-licensing-survey.md` §8.1）曾是 UNCLEAR 的典型；2026-10-21 经产品决策改为「有条件可用 + 署名义务 + 残余风险记录」（裁定与理由见 §3.1），**没有走本节的作者书面确认路径**——这是有意为之的例外，不是流程失效，复核时必须知道这一点。
 
 ### 9.2 引擎要支持多词库时要动的位置（本轮不做）
 

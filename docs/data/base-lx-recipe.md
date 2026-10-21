@@ -56,6 +56,7 @@ import-lexicon --vocab vocab-basic.tsv --words thuocl-words.tsv \
 | `pinyin-data` | `923b108d` | MIT | 逐字读音 |
 | `phrase-pinyin-data` | `cee0ed6e` | MIT | 整词读音 |
 | `thuocl` | `a30ce79d` | MIT | 类别词库与大而全词库的领域类别词（新增） |
+| `rime-wanxiang` | `242d79e8`（tag `v18.1.4`） | CC-BY-4.0 | 大而全的**替代变体** `base-wx.lx` 的全部词条（见「万象变体」一节） |
 
 英文词表来源（`esdb` / `typos` / `cspell-software-terms`，见 `sources.toml`）只产出数据资产
 `english-words.tsv` / `english-typos.tsv`，**不进任何 `.lx`**：`.lx` 的键空间只有 414 个
@@ -182,10 +183,63 @@ THUOCL 领域词），以及 `check-nesting` 里的「类别词库比基础词�
 实现位置：`core/tools/lx-build/src/score.rs` 的 `prune()`（配套统计字段 `reserved_category` /
 `pruned_category` / `pruned`）。
 
+## 万象变体：`base-wx.lx`（`comprehensive-wanxiang`）
+
+大而全词库的**同许可证栈替代品**：词条换成 `rime-wanxiang`（CC-BY-4.0），整条许可栈收敛为
+`CC-BY-4.0 AND MIT AND Unicode-3.0`。
+
+**语言模型只用 LCCC**（`counts/base-wx`），与 `base.lx`（wiki + LCCC）不同口径。原因是维基的
+许可是 `CC-BY-SA-3.0 AND GFDL-1.3-or-later`（share-alike），它派生的语言模型不能装在一个标称
+全宽松的产物里——一旦引入，整层就得跟着 share-alike，与本层「许可收敛、将来可随包分发」的目标
+直接矛盾。这与 `counts/seed` / `counts/category` 只用 LCCC 是同一条规则。
+代价：本层失去维基语料的覆盖面，词频分布会比 `base.lx` 更依赖 LCCC 的口语/新闻语域，可接受性
+需靠 eval 判断。因此它**不是**与 `base.lx` 的纯词表 A/B（语料口径同时变了），对比时必须把
+这两项因素分开看。
+
+```
+make base-wx   # 等价于 dirs → download → counts-wx → 打包
+```
+
+它**不在 `make all` 的依赖图里**：`vocab` 与 `counts` 配方末尾各有一条 `WX_*` 步骤，由
+`WX_GOALS`（`$(filter vocab-wx counts-wx base-wx,$(MAKECMDGOALS))`）守卫，只有命令行直接点
+万象入口时才执行。`WX_GOALS` 的定义处写着为什么这样做（命令本体只有一份，`check-policy` 的
+check9/check10 只解析 `vocab` / `counts` 两个配方）；代价是这三个目标**必须直接调用**——将来
+加聚合目标时要自己把目标名加进那个 filter。
+
+### 前置清洗：`make lexicon-wanxiang`
+
+上游 `dicts/{zi,jichu,diming}.dict.yaml` **不能直接喂 `import-rime`**：
+`core/tools/lx-build/src/rime.rs` 的 `parse_row` 对权重列做 `field.parse()`，失败即整个文件
+中止（`bad weight \`6N\``），而 jichu 有 15 行权重带 `N` / `s` 尾缀。异常行详情与实测计数见
+`docs/data/reports/2026-10-21-lexicon-wanxiang.md`。
+
+清洗在 Python 侧做（`core/tools/corpus/corpus/lexicon/wanxiang.py`，子命令
+`lexicon wanxiang --raw data/raw --out data/generated/wanxiang`），产物保持上游 YAML 头与
+Tab 三列，**没有问题的行逐字节复制**，只重写被清洗的行。规则：
+
+| 规则 | 处理 |
+|---|---|
+| 权重带 `N` / `s` 尾缀（`6N`、`10s`） | 只保留数字部分（保留该行） |
+| 缺权重列 | 补 `0`（上游权重在 `count` 阶段都会被自有语料重算，不需要抢救） |
+| 文本含非汉字（`·`、`〇`、阿拉伯数字） | 丢弃：`.lx` 的键空间无法编码 |
+| 音节数 > 8 | 丢弃，阈值与 `core/crates/dict/src/record.rs` 的 `MAX_SYLLABLES` 一致 |
+
+`zi.dict.yaml` 同时作为 `import-rime --char-table`（它是单字表）；`〇` 不在汉字集合里，靠
+`--char-fallback data/raw/pinyin-data/pinyin.txt` 补回读音，所以它被丢弃不影响单字表覆盖。
+
+### 取用范围与排除项
+
+只用 `zi` / `jichu` / `diming` 三本。`en.dict.yaml` 被排除的决定性理由是它派生自 GPL-3.0 的
+雾凇/rime-ice 英文词库（CHANGELOG 6647 + commit `dde7bf35`，现存 20,170 条仍逐字节同源）；
+`mixed` / `abbrev` / `t9_abbrev` 的键空间不是拼音音节；`cuoyin` 的 code 是**错误读音**
+（`饮鸩止渴 yǐn jiù zhǐ kě`，正确为 `zhèn`），进主词库等于教错读音。许可风险与完整排除表见
+`core/assets/licenses/rime-wanxiang/SOURCE.md`。
+
 ## 产物
 - `data/out/seed.lx`（`basic`，基础词库，随 App 打包，MIT AND Unicode-3.0）与 `data/out/NOTICE-seed.txt`
 - `data/out/category.lx`（`category`，类别词库，MIT AND Unicode-3.0，**当前引擎不加载，只作数据层**）与 `data/out/NOTICE-category.txt`
 - `data/out/base.lx`（`comprehensive`，大而全词库，GPL-3.0-only，**不进 App Store 包**，宿主首启下载）与 `data/out/NOTICE-base.txt`
+- `data/out/base-wx.lx`（`comprehensive-wanxiang`，大而全的 CC-BY-4.0 替代变体，**不进包**，只在 `make base-wx` 时产出）与 `data/out/NOTICE-base-wx.txt`
 - `data/generated/report-{seed,category,base}.md`（副本入库到 `docs/data/reports/`）
 - `data/generated/vocab-basic.tsv`（基础词库词表）、`vocab-rime.tsv`（rime-ice 全量词表）、
   `vocab-comprehensive.tsv`（rime-ice ∪ 基础词库，大而全第 1 步）、

@@ -576,6 +576,9 @@ public enum CloudL2Codec {
         let modelName = configuration.model.lowercased()
         let isKnownOpenAIReasoningModel = modelName.hasPrefix("o1") || modelName.hasPrefix("o3") ||
             modelName.hasPrefix("o4") || modelName.contains("reasoning")
+        // DeepSeek V4 系默认开启思考：不显式关掉会把 token 预算全花在思考上，正文为空或极慢。
+        // 参考 qingjian `crates/qingjian-predict/src/config.rs`（reasoning_effort 默认 "none"）。
+        let isDeepSeekThinkingDefault = modelName.contains("deepseek")
         var fields: [String: JSONValue] = [
             "model": .string(configuration.model),
             "stream": .bool(false),
@@ -601,6 +604,15 @@ public enum CloudL2Codec {
             case .fast: effort = "low"
             case .balanced: effort = "medium"
             case .deep: effort = "high"
+            }
+            fields["reasoning_effort"] = .string(effort)
+        } else if isDeepSeekThinkingDefault {
+            // 候选补充/置换要的是快，不是想。fast 直接关闭思考。
+            let effort: String
+            switch configuration.responseSpeed {
+            case .fast: effort = "none"
+            case .balanced: effort = "low"
+            case .deep: effort = "medium"
             }
             fields["reasoning_effort"] = .string(effort)
         }

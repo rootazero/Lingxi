@@ -34,7 +34,9 @@ pub(crate) const DEFAULT_TRACK_C_DEBOUNCE_MS: u64 = 300;
 // 击键后到发请求的 debounce；总预算 = debounce + provider_roundtrip。
 pub(crate) const L2_LOCAL_DEBOUNCE_MS: u64 = 100;
 pub(crate) const L2_LOCAL_REQUEST_DEADLINE_MS: u64 = 650;
-pub(crate) const L2_CLOUD_DEBOUNCE_MS: u64 = 300;
+/// Cloud L2 击键防抖（V2 路径实际使用）：2026-10-22 从 300ms 降到 150ms——300ms 在中文连续
+/// 输入下几乎不会落下，用户停手时云端结果往往已赶不上候选框生命周期。
+pub(crate) const L2_CLOUD_DEBOUNCE_MS: u64 = 150;
 pub(crate) const L2_CLOUD_REQUEST_DEADLINE_MS: u64 = 7700;
 /// Local L2 单次 rank / continuation 时限。
 pub(crate) const TRACK_BC_REQUEST_TIMEOUT_MS: u64 = 750;

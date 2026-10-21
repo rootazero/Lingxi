@@ -14,9 +14,9 @@ use format::ai_contract::ByteSpan;
 /// Local budget = L2_LOCAL_DEBOUNCE_MS (100) + L2_LOCAL_REQUEST_DEADLINE_MS (650).
 const LOCAL_BUDGET_MS: u64 = 750;
 const LOCAL_DEBOUNCE_MS: u64 = 100;
-const CLOUD_DEBOUNCE_MS: u64 = 300;
-/// Cloud budget = L2_CLOUD_DEBOUNCE_MS (300) + L2_CLOUD_REQUEST_DEADLINE_MS (7700).
-const CLOUD_BUDGET_MS: u64 = 8_000;
+const CLOUD_DEBOUNCE_MS: u64 = 150;
+/// Cloud budget = L2_CLOUD_DEBOUNCE_MS (150) + L2_CLOUD_REQUEST_DEADLINE_MS (7700).
+const CLOUD_BUDGET_MS: u64 = 7_850;
 
 /// Minimal stamp that satisfies every fail-closed check in
 /// `L2RequestStamp::validate` and `L2RegistrationStamp::validate`.
@@ -194,7 +194,7 @@ fn local_schedule_wakes_at_100_and_fires_exactly_one_request() {
 }
 
 #[test]
-fn cloud_schedule_wakes_at_300_when_privacy_gate_is_open() {
+fn cloud_schedule_wakes_at_150_when_privacy_gate_is_open() {
     let mut runtime = AiRuntime::default().with_privacy_context(cloud_gate_open());
     let generation = Generation::new(1);
 

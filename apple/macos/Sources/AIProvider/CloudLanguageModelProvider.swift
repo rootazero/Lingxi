@@ -283,6 +283,10 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
                 throw AIL2ProviderError.cancelled
             }
             let raw = try CloudL2Codec.decodeL2(data, request: request)
+            os_log(.error, log: logger,
+                   "[L2Run] decoded normalized=%{public}@ words=%{public}@",
+                   request.payload.normalized_pinyin,
+                   raw.words.map { "\($0.text):\($0.syllables.joined(separator: " "))" }.joined(separator: " | "))
             return AIL2ProviderRawResult(stamp: request.stamp,
                 words: raw.words.map { .init(text: $0.text, normalized_syllables: $0.syllables) },
                 associations: [],

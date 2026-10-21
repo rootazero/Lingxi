@@ -1793,10 +1793,12 @@ public final class InputController: IMKInputController {
     private func handlePanelDirective(_ directive: CandidatePanelDirective) -> Bool {
         let panel = self.panel
         let visible = MainActor.assumeIsolated { panel.visibleSnapshot }
-        let (hasCandidates, activation, handleIdentity, generation, candidateRevision, layoutRevision) = hostContext.sync {
-            (hasAcceptedCandidates, currentActivation, navigation?.handleIdentity,
+        let panelFrame = MainActor.assumeIsolated { panel.currentFrame }
+        let (activation, handleIdentity, generation, candidateRevision, layoutRevision) = hostContext.sync {
+            (currentActivation, navigation?.handleIdentity,
              lastAppliedGeneration, lastAppliedCandidateRevision, lastAppliedLayoutRevision)
         }
+        let hasCandidates = panelFrame?.candidates.isEmpty == false
         let visibleIsCurrent = visible.map {
             $0.activation == activation &&
             $0.handleIdentity == handleIdentity &&
@@ -1823,23 +1825,34 @@ public final class InputController: IMKInputController {
                            nowMs: nowMs, client: client)
         }
 
-        // 横排：收起态 → 展开 / 上一页；展开态 → 下一页 / 收起。
-        if (expanded && directive == .expand) || (!expanded && directive == .collapse) {
+        // 横排：`[` / `↓` 向下；`=`/`-` 的行链语义仍由 candidateRow 独立处理。
+        // 收起态先展开；展开态继续向下一行。
+        if directive == .expand {
+            if !expanded {
+                let actionChanged = MainActor.assumeIsolated { panel.expandCandidates() }
+                if actionChanged { redisplayCurrentFrame(client: client) }
+                return true
+            }
             guard let navigation, let visible else { return true }
-            _ = runNavigation(navigation, delta: directive == .expand ? 1 : -1,
-                              visible: visible, nowMs: nowMs, client: client)
+            _ = runNavigation(navigation, delta: 1, visible: visible, nowMs: nowMs, client: client)
             return true
         }
-        let actionChanged = MainActor.assumeIsolated {
-            switch directive {
-            case .collapse: return panel.collapseCandidates()
-            case .expand: return panel.expandCandidates()
+
+        // 横排：`]/↑` 向上；展开态先沿行链向上，直到已到首行才收拢。
+        // 这样与 `[`/`↓` 的“展开后继续导航”形成对称状态机。
+        if expanded {
+            guard let navigation, let visible else { return true }
+            let moved = runNavigation(navigation, delta: -1, visible: visible, nowMs: nowMs, client: client) { [self] moved in
+                if moved { return }
+                let actionChanged = MainActor.assumeIsolated { panel.collapseCandidates() }
+                if actionChanged { self.redisplayCurrentFrame(client: client) }
             }
+            _ = moved
+            return true
         }
-        if actionChanged {
-            redisplayCurrentFrame(client: client)
-        }
-        // 有候选的 directive 无论 action 是否改变都已由上面的 decision 消费。
+
+        let actionChanged = MainActor.assumeIsolated { panel.collapseCandidates() }
+        if actionChanged { redisplayCurrentFrame(client: client) }
         return true
     }
 
@@ -2848,8 +2861,33 @@ public final class InputController: IMKInputController {
             }
             return
         }
-        guard let navigation, let bridge else { return }
+        guard let bridge else { return }
         let cursor = cursorRect(for: client, markedLength: (frame.markedText as NSString).length)
+
+        // 没有候选时仍要显示当前输入的 preedit。不能进入横排导航的
+        // querySlice/reconcile：空候选没有可查询的 viewport，该路径会抛错并在
+        // catch 中隐藏面板，导致第一个字母或未完成双拼直到出现候选才可见。
+        if frame.candidates.isEmpty {
+            let fits = MainActor.assumeIsolated {
+                panel.beginCompositionIfNeeded()
+                return panel.prepareScreenConstraint(availableWidth: Self.screen(containing: cursor)?.visibleFrame.width)
+            }
+            guard fits else {
+                MainActor.assumeIsolated { panel.hide(preserveComposition: true) }
+                hostContext.sync { navigation?.hide() }
+                return
+            }
+            hostContext.sync {
+                navigation?.hide()
+                hasAcceptedCandidates = false
+            }
+            MainActor.assumeIsolated {
+                panel.show(frame: frame, cursorRect: cursor, targetScreen: Self.screen(containing: cursor))
+            }
+            return
+        }
+
+        guard let navigation else { return }
         // 屏幕约束必须在组合入口与任何导航测量 / 首次绘制之前落定：导航视口宽度、
         // 布局宽度、hit / AX 帧都由它派生，晚设会让三套几何分叉。
         let (fits, horizontal) = MainActor.assumeIsolated {

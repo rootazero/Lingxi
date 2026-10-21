@@ -11,12 +11,15 @@ extension InputController {
     /// 查询和行链规划只在 host queue；typed 事务与面板绑定只在 MainActor。
     @discardableResult
     func navigateV2(_ intent: V2NavigationIntent, moved: ((Bool) -> Void)? = nil) -> Bool {
-        moved?(false)
         let panel = panel
-        guard let publication = hostContext.sync({ installedV2Publication }) else { return true }
+        guard let publication = hostContext.sync({ installedV2Publication }) else {
+            moved?(false)
+            return true
+        }
         guard let frozen = v2Geometry, v2GeometryIsCurrent(frozen), let navigation,
               let visible = MainActor.assumeIsolated({ panel.visibleSnapshot }), visible.isAIActive,
               let measurement = navigationMeasurement else {
+            moved?(false)
             failV2Navigation(); return true
         }
         do {
@@ -61,8 +64,14 @@ extension InputController {
                 coordinator?.navigateV2(start: plan.start, highlight: plan.highlight, stableID: stableID, kind: .keyboard) == true
             }
             if success { moved?(plan.highlight != visible.highlight) }
-            else if hostContext.sync({ installedV2Publication != nil }) { failV2Navigation() }
-        } catch { failV2Navigation() }
+            else {
+                moved?(false)
+                if hostContext.sync({ installedV2Publication != nil }) { failV2Navigation() }
+            }
+        } catch {
+            moved?(false)
+            failV2Navigation()
+        }
         return true
     }
 

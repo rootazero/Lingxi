@@ -62,11 +62,10 @@ public enum KeyEventNormalizer {
     ///
     /// - Parameter hasComposition: 当前会话是否存在 marked text / 候选。
     ///   数字与 `-`/`=` 只在有组成时才映射为 `Select`/`MovePage`；
-    ///   越界与否由 Rust 判定，宿主的「未消费则交还」规则见 §6.3。
+    ///   方括号只在存在候选时保留为面板控制键；没有候选时交还应用。
     /// - Parameter hasCandidates: 当前会话是否存在非空候选列表。
-    ///   `[`/`]` 只在有候选时才映射为 `candidateExpand`/`candidateCollapse`；
     ///   ↑/↓ 在有候选时映射为 `candidateCollapse`/`candidateExpand`；
-    ///   无候选时必须交还（或回退为高亮移动），不得进入 Rust 组成路径。
+    ///   无候选时回退为高亮移动。方括号是否实际改变面板由面板层判断。
     /// - Parameter tabBoundToCandidatePage: 宿主/设置是否把 Tab 绑定到候选移动。
     ///   缺省 `true`（Tab 下一个候选、Shift+Tab 上一个候选）；为 `false` 时 Tab
     ///   直接 passthrough，**绝不**吞键。旧 association/联想 Tab 接受路径已删除
@@ -148,16 +147,15 @@ public enum KeyEventNormalizer {
         }
 
         // 3.5) 候选窗私有快捷键（spec §5 / keyboard v2）。
-        //      Tab = 下一个候选、Shift+Tab = 上一个候选（复用既有 `moveSelection` 路径，
-        //      不选择、不提交）；`[` = 展开面板，`]` = 收起面板，只在有**候选**时生效
-        //      （keyCode 优先于 chars）。
+        //      Tab = 下一个候选、Shift+Tab = 上一个候选；`[` = 展开面板、`]` = 收拢面板，
+        //      只在存在候选时生效；没有候选时交还应用，允许输入普通方括号。
         //
         //      修饰策略：Cmd/Ctrl/Option/Fn 已在第 2 步交还；Tab **仅允许 Shift**
         //      （Shift+Tab 是「上一个候选」），CapsLock 等其它修饰一律交还。
         //
-        //      `[` / `]` 按 keyCode 优先，但**仅限无 Shift**：无修饰时是面板
-        //      快捷键（expand/collapse）；Shift 产生 `{`/`}` 是真实上符号，按用户
-        //      规范属于标点输入（中文模式 → 全角 ｛/｝），必须交给第 6 步字符路径。
+        //      `[` / `]` 按 keyCode 优先，但仅限无 Shift：`[` 展开面板、`]` 收拢面板；
+        //      Shift 产生 `{`/`}` 是真实上符号，按用户规范属于标点输入（中文模式 → 全角
+        //      ｛/｝），必须交给第 6 步字符路径。
         //      Cmd/Ctrl/Option/Fn 仍早期交还（第 2 步），无候选必须 passthrough。
         //
         //      `[` / `]` 必须在此先于第 6 步 Char 处理：它们是可打印 ASCII，若无候选
@@ -181,10 +179,8 @@ public enum KeyEventNormalizer {
                 nowMs: nowMs
             )
         case KeyCode.leftBracket, KeyCode.rightBracket:
-            // 有候选时 keyCode 优先，`[` = 展开候选面板，`]` = 收起（与旧 spec 相反）。
-            // 但**只有无 Shift** 才是面板快捷键：Shift+[ / Shift+] 产生 `{` / `}`，
-            // 那是用户要输入的标点（中文模式下方全角 ｛/｝），必须继续走到第 6 步
-            // 字符路径，不得抢占面板展开/收起。
+            // 按用户键位约定：`[` 展开候选面板，`]` 收拢候选面板。
+            // 只有无 Shift 才是面板快捷键：Shift+[ / Shift+] 继续输入 `{` / `}`。
             guard hasCandidates else { return .passthrough }
             guard !stroke.modifiers.contains(.shift) else { break }
             return stroke.keyCode == KeyCode.leftBracket

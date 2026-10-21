@@ -536,7 +536,7 @@ public final class CandidatePanelController {
     // MARK: - 展开 / 收起（§4.1）
 
     /// 该指令在当前布局/状态下是否可被面板消费（§5）。
-    /// 只观察当前仍有可见候选的面板快照；程序化展开/收起不走此入口。
+    /// 组合态保留方括号的所有权；只有实际存在候选时才允许展开、收拢或翻页。
     public func directiveIsConsumable(_ directive: CandidatePanelDirective) -> Bool {
         CandidatePanelDirectiveRouting.consumes(
             directive,

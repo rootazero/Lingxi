@@ -475,11 +475,8 @@ public final class TrackBCoordinator {
         }
         let now = clock()
         do {
-            let batch = try bridge.deliverL2(result, now_ms: now)
-            Self.log.error("[Coordinator] deliverL2 bridge batch=\(batch.effects.count, privacy: .public)")
-            handle(batch, now: now, trusted: false)
+            handle(try bridge.deliverL2(result, now_ms: now), now: now, trusted: false)
         } catch {
-            Self.log.error("[Coordinator] deliverL2 bridge THROW \(String(describing: error), privacy: .public)")
             rejectL2(result.owner)
             reject(error)
         }

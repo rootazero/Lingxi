@@ -283,10 +283,6 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
                 throw AIL2ProviderError.cancelled
             }
             let raw = try CloudL2Codec.decodeL2(data, request: request)
-            os_log(.error, log: logger,
-                   "[L2Run] decoded words=%{public}d associations=%{public}d decision=%{public}d candidates=%{public}@",
-                   raw.words.count, 0, raw.decision == nil ? 0 : 1,
-                   raw.words.map { "\($0.text):\($0.syllables.joined(separator: " "))" }.joined(separator: " | "))
             return AIL2ProviderRawResult(stamp: request.stamp,
                 words: raw.words.map { .init(text: $0.text, normalized_syllables: $0.syllables) },
                 associations: [],

@@ -59,7 +59,8 @@ private actor SuspendedL2Provider: AIL2LanguageModelProvider {
 @MainActor
 final class CloudL2EnvelopeTests: XCTestCase {
     private func request(id: UInt64 = 1, generation: UInt64 = 2,
-                         privacy: AIL2Privacy = .cloud, deadline: UInt64 = 1000) -> AIL2Request {
+                         privacy: AIL2Privacy = .cloud, deadline: UInt64 = 1000,
+                         normalizedPinyin: String = "ni") -> AIL2Request {
         let d = [UInt8](repeating: 1, count: 32)
         let s = AIL2RequestStamp(schema_version: 1, request_id: id, session_id: 1,
             activation_id: 4, generation: generation, config_revision: 7, privacy_revision: 9,
@@ -69,7 +70,7 @@ final class CloudL2EnvelopeTests: XCTestCase {
             scheme: "quanpin", association_mode: .disabledWithoutContext,
             context_revision: 0, context_digest: [UInt8](repeating: 0, count: 32))
         return .init(request_id: id, generation: generation, deadline_ms: deadline, privacy: privacy,
-            stamp: s, payload: .init(schema_version: 1, scheme: "quanpin", normalized_pinyin: "ni",
+            stamp: s, payload: .init(schema_version: 1, scheme: "quanpin", normalized_pinyin: normalizedPinyin,
                 selected_prefix: "", remaining_key_digest: d, association_mode: .disabledWithoutContext,
                 context: nil, l1_preview: []))
     }
@@ -112,6 +113,18 @@ final class CloudL2EnvelopeTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(2))
         }
         XCTFail("condition timed out", file: file, line: line)
+    }
+
+    func testDecodeL2DropsPartialWordsBeforeRustProof() throws {
+        let r = request(normalizedPinyin: "ni hao")
+        let content = #"{"schema_version":1,"words":[{"text":"你","pinyin":"ni"},{"text":"你好","pinyin":"ni hao"}],"associations":[]}"#
+        let body = try JSONSerialization.data(withJSONObject: ["choices": [[
+            "finish_reason": "stop", "message": ["role": "assistant", "content": content]
+        ]]])
+        let result = try CloudL2Codec.decodeL2(body, request: r)
+        XCTAssertEqual(result.words.count, 1)
+        XCTAssertEqual(result.words.first?.text, "你好")
+        XCTAssertEqual(result.words.first?.syllables, ["ni", "hao"])
     }
 
     func testAuthorizedCloudActuallyRequestsAndDecodesRaw() async throws {

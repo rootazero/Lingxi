@@ -16,7 +16,6 @@
 
 use core::ptr;
 use core::slice;
-use std::io::Write;
 
 use ai::{
     SchedulerEffect, TimerKind, TrackBCEffect, TrackBCEvent, TrackBCEventPayload, TrackBEffectV2,
@@ -368,20 +367,6 @@ fn run_event(
     Ok((effects, mixed_navigation))
 }
 
-pub(crate) fn l2_probe(message: impl core::fmt::Display) {
-    let Ok(path) = std::env::var("LINGXI_AI_PROBE") else {
-        return;
-    };
-    let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    else {
-        return;
-    };
-    let _ = writeln!(file, "[ffi l2] {message}");
-}
-
 ///
 /// # Safety
 /// 契约同 `lx_host_ai_deliver`。
@@ -402,19 +387,6 @@ pub(crate) unsafe fn deliver_impl(
     }
     // SAFETY: result 非 NULL；caller 保证它指向本调用期间有效的 `LxAiResult`。
     let result_ref = unsafe { &*result };
-    l2_probe(format!(
-        "deliver kind={} size={} version={} status={} error={} payload_len={} payload_pad={} proof_len={} reserved={}/{}",
-        result_ref.kind,
-        result_ref.size,
-        result_ref.version,
-        result_ref.status,
-        result_ref.error_code,
-        result_ref.payload.len,
-        result_ref.payload._pad,
-        result_ref.proof.len,
-        result_ref.reserved0,
-        result_ref.reserved1
-    ));
     if result_ref.kind == crate::ai_wire::L2_RESULT_KIND {
         if result_ref.size as usize != core::mem::size_of::<LxAiResult>()
             || result_ref.version != 1
@@ -426,7 +398,6 @@ pub(crate) unsafe fn deliver_impl(
             || result_ref.reserved0 != 0
             || result_ref.reserved1 != 0
         {
-            l2_probe("l2 result header reject".to_string());
             return LxStatus::InvalidArgument;
         }
         let payload = unsafe {
@@ -436,12 +407,8 @@ pub(crate) unsafe fn deliver_impl(
                 crate::ai_wire::l2_codec::L2_OWNED_WIRE_BYTES,
             )
         };
-        let decoded = match crate::ai_wire::decode_l2_result(payload) {
-            Ok(r) => r,
-            Err(error) => {
-                l2_probe(format!("decode_l2_result error={error:?}"));
-                return LxStatus::InvalidArgument;
-            }
+        let Ok(decoded) = crate::ai_wire::decode_l2_result(payload) else {
+            return LxStatus::InvalidArgument;
         };
         let inner = unsafe { &mut *host.cast::<LxHostInner>() };
         if !inner.accepts_l2_delivery(result_ref.identity, &decoded.request, now_ms) {

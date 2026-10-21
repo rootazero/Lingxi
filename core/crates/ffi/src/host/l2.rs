@@ -625,29 +625,15 @@ impl LxHostInner {
             associations: Vec::new(),
             decision: None,
         };
-        let validated = match raw.validate_locally(
-            current,
-            current,
-            pending.input.payload().context.as_ref(),
-            &[],
-            |c, s| match self.engine.prove_l2_candidate(c, s) {
-                Ok(proof) => Some(proof),
-                Err(error) => {
-                    crate::ai_host::exports::l2_probe(format!("prove_l2 error={error:?}"));
-                    None
-                }
-            },
-        ) {
-            Ok(value) => value,
-            Err(error) => {
-                crate::ai_host::exports::l2_probe(format!("validate_l2 error={error:?}"));
-                return Err(LxStatus::StaleResult);
-            }
-        };
-        crate::ai_host::exports::l2_probe(format!(
-            "validated candidates={}",
-            validated.as_result().replacement_candidates.len()
-        ));
+        let validated = raw
+            .validate_locally(
+                current,
+                current,
+                pending.input.payload().context.as_ref(),
+                &[],
+                |c, s| self.engine.prove_l2_candidate(c, s).ok(),
+            )
+            .map_err(|_| LxStatus::StaleResult)?;
         let highlight = snapshot
             .candidates()
             .get(self.highlight as usize)

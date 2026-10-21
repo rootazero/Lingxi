@@ -156,11 +156,35 @@ impl TrackBCState {
     }
 
     fn accepts_event(&self, event: &TrackBCEvent, now: u64) -> bool {
-        event.now_ms == now
-            && now >= self.last_now_ms
-            && event.validate().is_ok()
-            && (matches!(event.payload, TrackBCEventPayload::Activate { .. })
-                || self.same_host(event.identity))
+        let clock_ok = event.now_ms == now;
+        let monotonic_ok = now >= self.last_now_ms;
+        let valid_ok = event.validate().is_ok();
+        let host_ok = matches!(event.payload, TrackBCEventPayload::Activate { .. })
+            || self.same_host(event.identity);
+        let accepted = clock_ok && monotonic_ok && valid_ok && host_ok;
+        if !accepted {
+            crate::probe::ai_probe!(
+                "[probe] accepts_event REJECT kind={} clock_ok={} monotonic_ok={} valid_ok={} host_ok={} event_now={} now={} last_now={} gen={} cur_gen={:?} act={} cur_act={:?} client={} cur_client={:?} local_enabled={} secure={} config_revision={}",
+                event.wire_tag(),
+                clock_ok,
+                monotonic_ok,
+                valid_ok,
+                host_ok,
+                event.now_ms,
+                now,
+                self.last_now_ms,
+                event.identity.generation,
+                self.current.map(|c| c.generation),
+                event.identity.activation_token,
+                self.current.map(|c| c.activation_token),
+                event.identity.client_token,
+                self.current.map(|c| c.client_token),
+                self.local_enabled,
+                self.secure,
+                self.config_revision,
+            );
+        }
+        accepted
     }
 
     fn process(&mut self, event: TrackBCEvent, now: u64) -> Vec<SchedulerEffect> {
@@ -267,16 +291,34 @@ impl TrackBCState {
     }
 
     fn input(&mut self, id: TrackBCIdentity, now: u64) -> Vec<SchedulerEffect> {
+        crate::probe::ai_probe!(
+            "[probe] input ENTER gen={} cur_gen={:?} local_enabled={} secure={} config_revision={}",
+            id.generation,
+            self.current.map(|c| c.generation),
+            self.local_enabled,
+            self.secure,
+            self.config_revision,
+        );
         if self
             .current
             .is_none_or(|current| id.generation <= current.generation)
         {
+            crate::probe::ai_probe!(
+                "[probe] input BAIL generation-stale gen={} cur_gen={:?}",
+                id.generation,
+                self.current.map(|c| c.generation),
+            );
             return Vec::new();
         }
         let mut effects = self.invalidate(CancelKind::Generation, Reason::Stale);
         self.current = Some(base(id));
         self.owned = None;
         if self.secure || !self.local_enabled {
+            crate::probe::ai_probe!(
+                "[probe] input BAIL gate secure={} local_enabled={}",
+                self.secure,
+                self.local_enabled,
+            );
             return effects;
         }
         let (Some(cap), Some(wake)) = (
@@ -311,6 +353,12 @@ impl TrackBCState {
                 timer_token: wake_token,
             },
         ));
+        crate::probe::ai_probe!(
+            "[probe] input OK -> RankWake wake_ms={} cap_ms={} effects={}",
+            wake,
+            cap,
+            effects.len(),
+        );
         effects
     }
 

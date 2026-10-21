@@ -330,6 +330,7 @@ impl AiRuntime {
         privacy: L2Privacy,
     ) -> Vec<SchedulerEffect> {
         let Some(config) = self.track_b_v2_config() else {
+            crate::probe::ai_probe!("[probe] dispatch_l2_ready BAIL no-v2-config");
             return Vec::new();
         };
         let carries_context = input.payload().context.is_some();
@@ -339,8 +340,24 @@ impl AiRuntime {
             || input.validate().is_err()
             || (privacy == L2Privacy::Cloud && (!config.cloud_ready || config.cloud_policy != 2))
         {
+            crate::probe::ai_probe!(
+                "[probe] dispatch_l2_ready BAIL ai_enabled={} carries_context={} ctx_eligible={} secure={} validate_err={} privacy={:?} cloud_ready={} cloud_policy={}",
+                config.ai_enabled,
+                carries_context,
+                self.track_bc.version_context_eligible(),
+                self.track_bc.secure,
+                input.validate().is_err(),
+                privacy,
+                config.cloud_ready,
+                config.cloud_policy,
+            );
             return Vec::new();
         }
+        crate::probe::ai_probe!(
+            "[probe] dispatch_l2_ready OK privacy={:?} carries_context={}",
+            privacy,
+            carries_context,
+        );
         self.scheduler.issue_l2_ready(now_ms, input, privacy)
     }
 

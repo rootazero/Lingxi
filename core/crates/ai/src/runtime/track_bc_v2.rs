@@ -49,6 +49,15 @@ impl AiRuntime {
             || !self.track_bc.same_host(id)
             || now < self.track_bc.last_now_ms
         {
+            crate::probe::ai_probe!(
+                "[probe] process_track_b_v2 REJECT id_valid={} payload_valid={} same_host={} monotonic={} now={} last_now={}",
+                id.validate().is_ok(),
+                payload.validate().is_ok(),
+                self.track_bc.same_host(id),
+                now >= self.track_bc.last_now_ms,
+                now,
+                self.track_bc.last_now_ms,
+            );
             return Vec::new();
         }
         let mut l3_effects = if matches!(&payload, TrackBEventV2::ConfigChanged(c) if self.track_bc.v2.config.as_ref() != Some(c))
@@ -152,8 +161,15 @@ impl AiRuntime {
 impl TrackBCState {
     fn configure_v2(&mut self, config: L2ConfigV2) -> Vec<SchedulerEffect> {
         if self.v2.config.as_ref() == Some(&config) {
+            crate::probe::ai_probe!(
+                "[probe] configure_v2 SKIP identical revision={} capability={}",
+                config.config_revision,
+                config.capability_revision,
+            );
             return Vec::new();
         }
+        let old_revision = self.v2.config.as_ref().map(|c| c.config_revision);
+        let old_capability = self.v2.config.as_ref().map(|c| c.capability_revision);
         let mut effects = self.invalidate(CancelKind::Config, Reason::Config);
         let monotonic = self.v2.config.as_ref().is_none_or(|old| {
             config.config_revision > old.config_revision
@@ -178,6 +194,22 @@ impl TrackBCState {
         self.cloud_policy =
             CloudPolicy::from_wire(config.cloud_policy).unwrap_or(CloudPolicy::Disabled);
         self.v2.config = Some(config);
+        crate::probe::ai_probe!(
+            "[probe] configure_v2 APPLY monotonic={} enabled={} ai_enabled={} mode={:?} cloud_ready={} consent_revision={} cloud_policy={} old_revision={:?} old_capability={:?} new_revision={} new_capability={} local_enabled={} continuation_enabled={}",
+            monotonic,
+            enabled,
+            self.v2.config.as_ref().is_some_and(|c| c.ai_enabled),
+            self.v2.config.as_ref().map(|c| c.mode),
+            self.v2.config.as_ref().is_some_and(|c| c.cloud_ready),
+            self.v2.config.as_ref().map(|c| c.consent_revision).unwrap_or(0),
+            self.v2.config.as_ref().map(|c| c.cloud_policy).unwrap_or(0),
+            old_revision,
+            old_capability,
+            self.config_revision,
+            self.capability_revision,
+            self.local_enabled,
+            self.continuation_enabled,
+        );
         // 已经过时的配置只能关闭，不能重新启动请求。
         if !monotonic {
             effects.extend(self.invalidate(CancelKind::Config, Reason::Config));

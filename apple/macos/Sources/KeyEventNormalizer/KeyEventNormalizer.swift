@@ -117,17 +117,32 @@ public enum KeyEventNormalizer {
         }
 
         // 3) 无修饰功能键。
+        //
+        // 空组合口径（与 Delete 同理）：引擎对空组合的 Enter / Space / Escape 都是
+        // no-op（不提交任何文本），但 FFI 的 `handle_key` 无条件推进 generation
+        // （core/crates/ffi/src/host.rs），宿主会因此把按键误判为「已消费」而吞掉。
+        // 空组合时这几个键必须交还客户端：有组合才归引擎。
+        //
+        // 口径与 qingjian 一致：`apps/macos/src/imk/controller/command.rs` 在
+        // `!composing` 时对 insertNewline / insertSpace / cancelOperation 一律
+        // `return false`（按键交还应用）。AI 浮层（L2 补充候选 / L2.B 置换投影）
+        // 生产上必然骑在活的组合上，因此不构成例外。
         switch stroke.keyCode {
         case KeyCode.escape:
-            return .escape(nowMs: nowMs)
+            // 空组合时 Esc 属于客户端（取消应用内对话框 / 撤销等）。
+            return hasComposition ? .escape(nowMs: nowMs) : .passthrough
         case KeyCode.returnKey, KeyCode.keypadEnter:
-            return .enter(nowMs: nowMs)
+            // 空组合时回车属于客户端：宿主必须插入换行。
+            return hasComposition ? .enter(nowMs: nowMs) : .passthrough
         case KeyCode.delete:
             // 空组合必须交给客户端执行删除，不能用 FFI 的 generation 判断消费。
             return hasComposition ? .backspace(nowMs: nowMs) : .passthrough
         case KeyCode.space:
             // Shift+Space 交还应用；其余空格进 Rust。
-            return stroke.modifiers.contains(.shift) ? .passthrough : .space(nowMs: nowMs)
+            // 空组合时空格属于客户端输入（引擎无候选时 `current_selection()` 返回 None，
+            // 但 FFI 仍推进 generation → 会吞键）。
+            if stroke.modifiers.contains(.shift) { return .passthrough }
+            return hasComposition ? .space(nowMs: nowMs) : .passthrough
         default:
             break
         }

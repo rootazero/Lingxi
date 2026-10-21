@@ -123,18 +123,26 @@ final class KeyEventNormalizerTests: XCTestCase {
         XCTAssertEqual(normalize(stroke(KC.backspace), composition: false), .passthrough)
     }
 
+    /// 空格：空组合时交还应用（引擎对空组合 Space 是 no-op，但 FFI 仍推进世代）；
+    /// 有组合时进引擎。
     func testUnmodifiedSpace() {
-        XCTAssertEqual(normalize(stroke(KC.space)), .space(nowMs: now))
+        XCTAssertEqual(normalize(stroke(KC.space), composition: true), .space(nowMs: now))
+        XCTAssertEqual(normalize(stroke(KC.space), composition: false), .passthrough)
     }
 
+    /// 回车：空组合时交还应用（宿主插入换行）；有组合时进引擎提交原始字母。
     func testUnmodifiedEnter() {
-        XCTAssertEqual(normalize(stroke(KC.enter)), .enter(nowMs: now))
+        XCTAssertEqual(normalize(stroke(KC.enter), composition: true), .enter(nowMs: now))
         // 数字键盘 Enter 也归一化为 Enter。
-        XCTAssertEqual(normalize(stroke(KC.keypadEnter)), .enter(nowMs: now))
+        XCTAssertEqual(normalize(stroke(KC.keypadEnter), composition: true), .enter(nowMs: now))
+        XCTAssertEqual(normalize(stroke(KC.enter), composition: false), .passthrough)
+        XCTAssertEqual(normalize(stroke(KC.keypadEnter), composition: false), .passthrough)
     }
 
+    /// Esc：空组合时交还应用；有组合时进引擎清空组合。
     func testUnmodifiedEscape() {
-        XCTAssertEqual(normalize(stroke(KC.escape)), .escape(nowMs: now))
+        XCTAssertEqual(normalize(stroke(KC.escape), composition: true), .escape(nowMs: now))
+        XCTAssertEqual(normalize(stroke(KC.escape), composition: false), .passthrough)
     }
 
     // MARK: - §6.2 行 5：数字键（无修饰）→ Select，仅在有组成时有意义

@@ -1478,6 +1478,23 @@ public final class InputController: IMKInputController {
             return false
         }
 
+        // 空组合的回车 / Esc 属于客户端编辑（与 Delete 同一修法）。
+        //
+        // FFI 即使 no-op 也推进 generation（core/crates/ffi/src/host.rs `handle_key`
+        // 无条件 `generation.wrapping_add(1)`），不能用世代推进推断「宿主已消费」：
+        // 引擎对空组合的 Enter / Escape 不提交任何内容，宿主却会把按键判为已消费
+        // 而吞掉 —— 回车无法换行、Esc 无法交还应用。
+        //
+        // keyCode：36 = return、76 = keypad enter、53 = escape。
+        if !hasComposition {
+            let keyCode = event.keyCode
+            if keyCode == 36 || keyCode == 76 || keyCode == 53 {
+                asciiStructure.reset()
+                invalidateL3ProducedSpans(reason: 2)
+                return false
+            }
+        }
+
         // v2 结构化 ASCII tracker hook：只喂本次按键的可见字符。
         // 有界（128 字符）、无时间窗、不进日志；空白 / 中文 / 非 ASCII 立即清空 token。
         let asciiTokenBeforeEvent = asciiStructure.token
@@ -1508,14 +1525,35 @@ public final class InputController: IMKInputController {
                        && !(0xF700...0xF8FF).contains(scalar.value)
                }),
                event.modifierFlags.isDisjoint(with: Self.handedBackModifiers) {
-                // P4：只能走显式标点映射，禁止整串 `toHalfwidth`/`toFullwidth`——
-                // 那会把字母/数字/空格一并改宽，破坏英文输入。
-                // 成对引号 / 数字后小数点由同一个 ``PunctuationTransformer`` 保证与中文模式一致。
-                let output = withPunctuation { $0.convert(characters, mode: englishPunctuationMode) }
+                let output: String
+                if event.keyCode == HostKeyCode.minus,
+                   event.modifierFlags.contains(.shift),
+                   characters == "_" {
+                    // 英文 Shift+- 的语义是 ASCII 下划线，不受英文标点全角设置影响。
+                    output = "_"
+                } else {
+                    // P4：只能走显式标点映射，禁止整串 `toHalfwidth`/`toFullwidth`——
+                    // 那会把字母/数字/空格一并改宽，破坏英文输入。
+                    // 成对引号 / 数字后小数点由同一个 ``PunctuationTransformer`` 保证与中文模式一致。
+                    output = withPunctuation { $0.convert(characters, mode: englishPunctuationMode) }
+                }
                 commitGeneratedText(output, client: senderClient)
                 return true
             }
             // 非字符键（如箭头、Esc 等）交还应用；失效已无法证明的自产范围。
+            invalidateL3ProducedSpans(reason: 2)
+            return false
+        }
+
+        // 中文模式：空组合时空格属于客户端输入。
+        //
+        // 引擎对空组合 Space 是 no-op（FFI `DecodedEvent::Space` → `current_selection()`
+        // 在无候选时返回 None），但 FFI 仍推进 generation → 宿主会误判「已消费」而吞掉
+        // 这个空格。与回车 / Delete 同一修法：空组合直接交还应用。
+        //
+        // 英文模式不在此拦截：英文模式把空格当可打印字符直接上屏（上面的英文分支）。
+        if event.keyCode == 49 && !hasComposition {
+            asciiStructure.reset()
             invalidateL3ProducedSpans(reason: 2)
             return false
         }
@@ -1647,7 +1685,16 @@ public final class InputController: IMKInputController {
                     return false
                 }
             }
-            let output = withPunctuation { $0.convert(characters, mode: chinesePunctuationMode) }
+            let output: String
+            if event.keyCode == HostKeyCode.minus,
+               event.modifierFlags.contains(.shift),
+               characters == "_" {
+                // 中文键盘约定：减号上方键输出一个居中的 Unicode 破折号（U+2014）。
+                // 它是单个字符 `—`，不是两个连续的减号 `——`。
+                output = "—"
+            } else {
+                output = withPunctuation { $0.convert(characters, mode: chinesePunctuationMode) }
+            }
             commitGeneratedText(output, client: senderClient)
             // 中文标点（含全角）本身即 token 边界：本次连续 ASCII 结构到此结束。
             asciiStructure.reset()

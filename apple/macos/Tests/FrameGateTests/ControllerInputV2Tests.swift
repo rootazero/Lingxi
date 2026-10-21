@@ -181,9 +181,95 @@ final class ControllerInputV2Tests: XCTestCase {
     }
 
     func testEmptyDeleteWithRealFFIStillPassesThroughWithoutWrites() throws {
+        let (controller, client, directory) = try makeRealFFIHarness()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        XCTAssertFalse(controller.handle(keyEvent("\u{7f}", keyCode: 51), client: client))
+        XCTAssertTrue(client.inserted.isEmpty)
+        XCTAssertTrue(client.marked.isEmpty)
+    }
+
+    // MARK: - 空组合的编辑键必须交还应用（回车换行 / 空格 / Esc）
+
+    /// 空组合回车（含小键盘回车）必须交还应用，让宿主插入换行。
+    ///
+    /// 回归：引擎对空组合的 Enter 不提交任何内容，但 FFI 的 `handle_key` 仍无条件推进
+    /// generation（core/crates/ffi/src/host.rs），宿主据此判定「按键已被消费」→ 回车
+    /// 被吞，应用里无法换行。与 Delete 键同源（a2e9227）。
+    func testEmptyReturnPassesThroughWithoutWritesAndWithoutReachingFFI() throws {
+        let h = try makeHarness()
+        for keyCode in [UInt16(36), UInt16(76)] {
+            let processes = h.backend.events.filter { $0 == "process" }.count
+            XCTAssertFalse(h.controller.handle(keyEvent("\r", keyCode: keyCode), client: h.client),
+                           "空组合回车必须交还应用（keyCode \(keyCode)）")
+            XCTAssertTrue(h.client.inserted.isEmpty)
+            XCTAssertTrue(h.client.marked.isEmpty)
+            XCTAssertEqual(h.backend.events.filter { $0 == "process" }.count, processes,
+                           "空组合回车不得进 FFI（keyCode \(keyCode)）")
+        }
+    }
+
+    /// 空组合空格必须交还应用：引擎对空组合 Space（`select(0)` 越界）是 no-op，
+    /// 但 FFI 仍推进 generation → 会被判为已消费而吞键。
+    func testEmptySpacePassesThroughWithoutWritesAndWithoutReachingFFI() throws {
+        let h = try makeHarness()
+        let processes = h.backend.events.filter { $0 == "process" }.count
+        XCTAssertFalse(h.controller.handle(keyEvent(" ", keyCode: 49), client: h.client))
+        XCTAssertTrue(h.client.inserted.isEmpty)
+        XCTAssertTrue(h.client.marked.isEmpty)
+        XCTAssertEqual(h.backend.events.filter { $0 == "process" }.count, processes,
+                       "空组合空格不得进 FFI")
+    }
+
+    /// 空组合 Esc 必须交还应用（取消应用内对话框 / 撤销等原生语义）。
+    func testEmptyEscapePassesThroughWithoutWritesAndWithoutReachingFFI() throws {
+        let h = try makeHarness()
+        let processes = h.backend.events.filter { $0 == "process" }.count
+        XCTAssertFalse(h.controller.handle(keyEvent("\u{1b}", keyCode: 53), client: h.client))
+        XCTAssertTrue(h.client.inserted.isEmpty)
+        XCTAssertTrue(h.client.marked.isEmpty)
+        XCTAssertEqual(h.backend.events.filter { $0 == "process" }.count, processes,
+                       "空组合 Esc 不得进 FFI")
+    }
+
+    /// 有组合时回车归引擎：上屏原始字母，**不**插入换行（spec §5.3 / §7.4）。
+    func testReturnWithCompositionCommitsRawInputWithoutNewline() throws {
+        let h = try makeHarness()
+        XCTAssertTrue(h.controller.handle(keyEvent("n", keyCode: 45), client: h.client))
+        XCTAssertTrue(h.controller.handle(keyEvent("i", keyCode: 34), client: h.client))
+        XCTAssertEqual(h.backend.raw, "ni")
+        XCTAssertTrue(h.controller.handle(keyEvent("\r", keyCode: 36), client: h.client))
+        XCTAssertEqual(h.client.inserted, ["ni"])
+        XCTAssertFalse(h.client.inserted.contains("\n"), "有组合的回车不得插入换行")
+    }
+
+    /// 真实 FFI：空组合回车 / 空格 / Esc 仍须交还应用（端到端，不只是 mock）。
+    func testEmptyEditingKeysWithRealFFIStillPassThroughWithoutWrites() throws {
+        let (controller, client, directory) = try makeRealFFIHarness()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for (characters, keyCode) in [("\r", UInt16(36)), ("\r", UInt16(76)), (" ", UInt16(49)),
+                                      ("\u{1b}", UInt16(53))] {
+            XCTAssertFalse(controller.handle(keyEvent(characters, keyCode: keyCode), client: client),
+                           "空组合编辑键必须交还应用（keyCode \(keyCode)）")
+        }
+        XCTAssertTrue(client.inserted.isEmpty)
+        XCTAssertTrue(client.marked.isEmpty)
+    }
+
+    /// 真实 FFI：有组合时回车上屏原始字母，不插入换行。
+    func testReturnWithCompositionAndRealFFICommitsRawInput() throws {
+        let (controller, client, directory) = try makeRealFFIHarness()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        XCTAssertTrue(controller.handle(keyEvent("n", keyCode: 45), client: client))
+        XCTAssertTrue(controller.handle(keyEvent("i", keyCode: 34), client: client))
+        XCTAssertTrue(controller.handle(keyEvent("\r", keyCode: 36), client: client))
+        XCTAssertEqual(client.inserted, ["ni"])
+        XCTAssertFalse(client.inserted.contains("\n"))
+    }
+
+    /// 真实 FFI harness：真实 `RustFFIBackend` + 真实 `RustHostBridge`。
+    private func makeRealFFIHarness() throws -> (InputController, RecordingInsertionClient, URL) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let config = HostConfig(dictPath: root.appendingPathComponent("core/assets/sample/sample.tsv").path,
@@ -193,9 +279,7 @@ final class ControllerInputV2Tests: XCTestCase {
         let client = RecordingInsertionClient()
         let controller = InputController(bridge: bridge, panel: CandidatePanelController(), client: client,
                                          configStore: LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json")))
-        XCTAssertFalse(controller.handle(keyEvent("\u{7f}", keyCode: 51), client: client))
-        XCTAssertTrue(client.inserted.isEmpty)
-        XCTAssertTrue(client.marked.isEmpty)
+        return (controller, client, directory)
     }
 
     private func tapShift(_ h: Harness) {
@@ -787,18 +871,26 @@ private final class ASCIIOnlyComposingBackend: HostBackend {
             composing = !rawBytes.isEmpty
             return frame()
         case .enter:
+            // Like the real FFI, even an empty/no-op key publishes a new generation.
+            // 引擎对空组合的 Enter 不提交任何内容，但 FFI 仍推进 generation。
+            generation &+= 1
             guard composing else { return frame() }
             let committed = rawBytes
             rawBytes = ""
             composing = false
-            generation &+= 1
             return snapshot(commit: committed.isEmpty ? nil : committed)
         case .space:
+            // Like the real FFI, even an empty/no-op key publishes a new generation.
+            // 引擎对空组合的 Space（`select(0)` 越界）不提交任何内容。
+            generation &+= 1
             guard composing else { return frame() }
             rawBytes = ""
             composing = false
-            generation &+= 1
             return snapshot(commit: candidateTexts.first ?? "你")
+        case .escape:
+            // Like the real FFI, even an empty/no-op key publishes a new generation.
+            generation &+= 1
+            return frame()
         case let .select(index, _):
             lastSelectedIndex = Int(index)
             guard composing else { return frame() }

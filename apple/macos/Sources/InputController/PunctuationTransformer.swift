@@ -31,6 +31,20 @@ public struct PunctuationTransformer: Equatable, Sendable {
     /// 需要成对判定的引号（不在 ``CharacterWidthConverter`` 的无状态表里）。
     public static let pairedQuotes: Set<Character> = ["\"", "'"]
 
+    /// 反引号键（`` ` ``）在中文状态下产出的间隔号。
+    ///
+    /// 间隔号 `·` 是中文专有字符，**不是**全角/半角的宽度变体，
+    /// 因此不进 ``CharacterWidthConverter`` 的宽度表（那里的反向映射是宽度语义）。
+    /// 它也不需要跨按键记忆，所以不进成对引号集合，只在本转换器的全角分支里替换。
+    ///
+    /// 背景：反引号此前既不在宽度表也不在成对引号里 ⇒ 中文模式下它落到
+    /// normalizer 的 `.char(0x60)`，而引擎的组成接口只收 `a-z` 与 `'`，
+    /// 于是按键既不上屏也不提交（静默吞键），中文状态下根本打不出间隔号。
+    public static let middleDotKey: Character = "`"
+
+    /// 间隔号（中文状态下的反引号产出）。
+    public static let middleDot: Character = "·"
+
     public init() {}
 
     /// 该字符是否由本类型成对处理。
@@ -38,12 +52,14 @@ public struct PunctuationTransformer: Equatable, Sendable {
         pairedQuotes.contains(character)
     }
 
-    /// 该字符是否属于中文标点路径（无状态映射 ∪ 成对引号）。
+    /// 该字符是否属于中文标点路径（无状态映射 ∪ 成对引号 ∪ 反引号）。
     ///
     /// 输入路径用它判定「这个 event 字符是标点」，从而走独立上屏路径，
     /// 不把标点交给只接受 `a-z` 的 Rust 组成接口。
     public static func isConvertible(_ character: Character) -> Bool {
-        CharacterWidthConverter.isConvertiblePunctuation(character) || isPairedQuote(character)
+        CharacterWidthConverter.isConvertiblePunctuation(character)
+            || isPairedQuote(character)
+            || character == middleDotKey
     }
 
     /// 整个字符串是否都由中文标点路径处理（空串返回 `false`）。
@@ -54,9 +70,10 @@ public struct PunctuationTransformer: Equatable, Sendable {
     /// 按标点模式转换（**纯函数**：不改变自身状态）。
     ///
     /// - `fullwidth`：ASCII 标点 → 中文标点；成对引号按当前开关取左/右；
-    ///   数字后的 `.` 保持半角。
+    ///   数字后的 `.` 保持半角；反引号键产出间隔号 `·`。
     /// - `halfwidth`：整串退回 ``CharacterWidthConverter/punctuation(_:mode:)`` ——
-    ///   只把已知全角标点还原成 ASCII，引号与中文专有标点原样保留（既有契约）。
+    ///   只把已知全角标点还原成 ASCII，引号与中文专有标点原样保留（既有契约），
+    ///   反引号保持 ASCII（代码里的反引号仍打得出）。
     ///
     /// 逐字符推进（局部副本，不改 `self`）：一个 `NSEvent.characters` 里出现多个引号
     /// 或「数字 + 句号」时（部分输入法 / 手写笔 / 粘贴式事件会这样），仍然正确配对、
@@ -82,6 +99,9 @@ public struct PunctuationTransformer: Equatable, Sendable {
             case ".":
                 // 数字后的小数点必须保持半角（`3.14`、`第1.5`）。
                 converted = previousWasDigit ? "." : "。"
+            case Self.middleDotKey:
+                // 反引号键 → 间隔号（中文状态下的通用约定）。
+                converted = Self.middleDot
             default:
                 converted = CharacterWidthConverter.asciiPunctuationToFullwidth[character] ?? character
             }

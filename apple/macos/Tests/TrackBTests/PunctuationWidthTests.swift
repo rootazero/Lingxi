@@ -328,6 +328,25 @@ final class PunctuationWidthTests: XCTestCase {
         XCTAssertEqual(client.inserted, [",", "A"])
     }
 
+    func testEnglishShiftMinusAlwaysProducesAsciiUnderscore() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-english-shift-minus")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let client = RecordingInsertionClient()
+        let controller = makeController(store: store, client: client)
+        try controller.applyInputModeSettings(
+            switchKey: .shift,
+            chinesePunctuation: .fullwidth,
+            englishPunctuation: .fullwidth
+        )
+        controller.inputMode = .english
+
+        XCTAssertTrue(
+            controller.handle(keyEvent(characters: "_", keyCode: 27, modifiers: [.shift]), client: client)
+        )
+        XCTAssertEqual(client.inserted, ["_"], "英文 Shift+- 必须上屏 ASCII 下划线")
+    }
+
     func testChineseFullwidthHandleConvertsPunctuationWithoutFullwidthLetters() throws {
         let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-punctuation-chinese")
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -388,6 +407,9 @@ final class PunctuationWidthTests: XCTestCase {
             (":", 41, [.shift], "："),
             ("?", 44, [.shift], "？"),
             ("!", 18, [.shift], "！"),
+            ("`", 50, [], "·"),
+            ("-", 27, [], "－"),
+            ("_", 27, [.shift], "—"),
         ]
         for (characters, keyCode, modifiers, expected) in cases {
             let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-matrix-\(keyCode)-\(expected)")
@@ -408,6 +430,50 @@ final class PunctuationWidthTests: XCTestCase {
             )
             XCTAssertEqual(client.inserted, [expected], "中文全角：`\(characters)` → `\(expected)`")
         }
+    }
+
+    /// 中文模式：反引号键必须能打出间隔号 `·`。
+    ///
+    /// 旧行为：反引号既不在宽度表也不在成对引号里 ⇒ 落到 `.char(0x60)`，
+    /// 而引擎组成接口只收 `a-z` / `'` ⇒ 按键既不上屏也不提交（静默吞键），
+    /// 中文状态下根本打不出这个键。
+    func testBacktickProducesMiddleDotInChineseMode() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-middle-dot")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let client = RecordingInsertionClient()
+        let controller = makeController(store: store, client: client)
+        try controller.applyInputModeSettings(
+            switchKey: .shift,
+            chinesePunctuation: .fullwidth,
+            englishPunctuation: .halfwidth
+        )
+
+        XCTAssertTrue(
+            controller.handle(keyEvent(characters: "`", keyCode: 50), client: client),
+            "中文模式下反引号必须被标点路径消费，不能静默吞键"
+        )
+        XCTAssertEqual(client.inserted, ["·"], "中文模式下反引号产出间隔号")
+    }
+
+    /// 半角标点模式：反引号保持 ASCII（代码里的反引号仍打得出）。
+    func testBacktickStaysAsciiInHalfwidthPunctuationMode() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-middle-dot-halfwidth")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let client = RecordingInsertionClient()
+        let controller = makeController(store: store, client: client)
+        try controller.applyInputModeSettings(
+            switchKey: .shift,
+            chinesePunctuation: .halfwidth,
+            englishPunctuation: .halfwidth
+        )
+
+        XCTAssertTrue(
+            controller.handle(keyEvent(characters: "`", keyCode: 50), client: client),
+            "半角标点模式下反引号也必须可上屏"
+        )
+        XCTAssertEqual(client.inserted, ["`"], "半角标点模式下反引号保持 ASCII")
     }
 
     /// 中文模式：`“”` 必须成对可达（旧行为下 `"` 被 Rust 丢弃，中文引号根本打不出）。

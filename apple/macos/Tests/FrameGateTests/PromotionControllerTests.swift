@@ -247,6 +247,10 @@ final class PromotionControllerTests: XCTestCase {
         h.backend.readiness = makeReadiness(displayRevision: 5, stableID: 9001,
                                             prediction: .l2Token(id: 77))
         h.backend.installed = makeSnapshot(displayRevision: 5)
+        // 生产上 L2.B 置换投影必然骑在活的组合上（没有组合就没有 L1 候选列表），
+        // 而空格 / 回车在「无组合」时属于客户端编辑。fixture 必须给出活组合，
+        // 否则空格会被交还客户端，测不到 AI 浮层的空格语义。
+        h.backend.preedit = "ni"
         h.controller.seedDisplayForTesting(h.backend.frame())
         XCTAssertNotNil(h.controller.applyPendingL2Promotion(generation: 10))
 
@@ -331,6 +335,8 @@ final class PromotionControllerTests: XCTestCase {
         h.backend.readiness = makeReadiness(displayRevision: 5, stableID: 9001,
                                             prediction: .l2Token(id: 77))
         h.backend.installed = makeSnapshot(displayRevision: 5)
+        // 同上：置换投影生产上必然骑在活组合上，回车才归 IME（提交原始编码）。
+        h.backend.preedit = "ni"
         h.controller.seedDisplayForTesting(h.backend.frame())
         XCTAssertNotNil(h.controller.applyPendingL2Promotion(generation: 10))
         XCTAssertEqual(h.panel.visibleSnapshot?.isPromotionProjection, true)

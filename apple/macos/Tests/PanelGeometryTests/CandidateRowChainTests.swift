@@ -263,4 +263,25 @@ final class CandidateRowChainTests: XCTestCase {
         XCTAssertNil(value.viewport(start: 0, highlight: 0, expanded: false,
                                     items: [CandidateLayoutItem(absoluteIndex: 1, text: "原创", width: 70)]))
     }
+
+    /// 回归（Bug 4，2026-10-22）：`set_view` 同 tuple 不激活精确 view 时，FFI 只发布
+    /// `min(page_size, 45)` 项；链的行边界来自 45 项批次。两者条数不一致时，末行必须
+    /// 按已发布条数裁短，而不是整个视口失败（否则候选多于 page_size 的前缀丢面板）。
+    func testPublishedFrameShorterThanConfirmedRowClipsLastRow() throws {
+        let source = items(Array(repeating: 40, count: 20)) // 280 宽正好七项一行。
+        var value = chain()
+        try append(source, to: &value)
+        XCTAssertEqual(value.row(containing: 0), ConfirmedCandidateRow(start: 0, end: 7))
+
+        let published = Array(source.prefix(6))
+        let view = try XCTUnwrap(value.viewport(start: 0, highlight: 0, expanded: false, items: published))
+        XCTAssertEqual(view.rows, [ConfirmedCandidateRow(start: 0, end: 6)])
+        XCTAssertEqual(view.items.map(\.absoluteIndex), [0, 1, 2, 3, 4, 5])
+        XCTAssertEqual(view.highlight, 0)
+
+        // 高亮落在被裁掉的区间时仍按边界处理，不伪造可见性。
+        XCTAssertNil(value.viewport(start: 0, highlight: 6, expanded: false, items: published))
+        // 一条都发不出来时也不能编造行。
+        XCTAssertNil(value.viewport(start: 0, highlight: 0, expanded: false, items: []))
+    }
 }

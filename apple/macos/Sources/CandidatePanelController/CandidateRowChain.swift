@@ -174,9 +174,20 @@ public struct CandidateRowChain: Equatable, Sendable {
         var rows: [ConfirmedCandidateRow] = []
         var count = 0
         for row in confirmed[position...].prefix(rowLimit) {
-            let nextCount = count + Int(row.end - row.start)
-            guard nextCount <= CandidateLayoutEngine.maximumCandidateWindow,
-                  nextCount <= items.count else { break }
+            let width = Int(row.end - row.start)
+            let nextCount = count + width
+            guard nextCount <= CandidateLayoutEngine.maximumCandidateWindow else { break }
+            if nextCount > items.count {
+                // 已发布帧可能短于一整行：`set_view` 同 tuple 不激活精确 view 时，
+                // FFI 只发布 `min(page_size, 45)` 项，而链的行边界是在 45 项批次上
+                // 测出来的。此时按已发布条数裁短末行，保持「帧内容 = 可见集合」；
+                // 直接整体失败会让候选多于 page_size 的输入（如单字母前缀）丢面板。
+                let clipped = items.count - count
+                guard clipped > 0 else { break }
+                rows.append(ConfirmedCandidateRow(start: row.start, end: row.start + UInt32(clipped)))
+                count = items.count
+                break
+            }
             rows.append(row)
             count = nextCount
         }

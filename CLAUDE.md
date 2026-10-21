@@ -213,12 +213,14 @@
 | `docs/decisions/2026-10-15-track-b-cloud-l2.md` | 〔2026-10-18 部分失效〕历史决定曾把 Cloud 写为默认；当前 provider 缺失/未知/读取失败取 Local，`l2_enabled` 缺失取 false，用户显式开启后才可选 Local/cloud/Cloud；重排/续写语义由 v2.0 覆盖，仅保留设置切换、失败只退 L1 和隐私门禁 |
 | `docs/decisions/2026-10-15-track-b-correction-candidate.md` | 〔2026-10-18 部分失效〕键入纠错边界、异步显示、星光与选择后学习；「完整候选重排」「高置信抢首」「独立 Continuation」被 v2.0 覆盖，仅保留候选证明/失效/测试事实 |
 | `docs/eval/` | 评测基线与剪枝对比 |
-| `docs/data/` | `base.lx` 构建配方与构建报告 |
+| `docs/data/` | 三本词库（基础 / 类别 / 大而全）构建配方、构建报告与数据许可调查（`reports/`） |
 | `docs/research/架构定位.md` | Rust / Swift 分工与 FFI 的外部分析 |
 | `docs/research/AI定位.md` | 三层三轨、Intent Bus、语音约束的外部分析 |
 | `docs/decisions/2026-09-23-direction-revision.md` | 四项决定与理由（短版） |
+| `docs/decisions/2026-10-21-dictionary-tier-architecture.md` | 〔2026-10-21〕词库分层与数据准入决定：基础 ⊂ 类别 ⊂ 大而全的嵌套架构、裁剪预留名额、宽松许可子集范围、词频/读音来源、注册表 + 策略检查器的治理方式（流程见 `docs/governance/dictionary-management.md`） |
 | `docs/decisions/2026-09-24-parked-for-later-specs.md` | 停放给后续 spec 的裁决项 P1–P3 |
 | `docs/decisions/2026-09-24-phase-4-open-items.md` | 引擎分期 4 合入 main 后的开放裁决 |
+| `docs/governance/` | 词库管理标准流程（`dictionary-management.md`）与数据许可红线（`licensing-redlines.md`） |
 | `screenshot/` | iPhone / iPad 原生键盘参考截图 |
 
 ---

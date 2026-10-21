@@ -16,5 +16,6 @@ pub use dictionary::{DictEntry, Dictionary, WordRef};
 pub use entry::{Entry, ScoredEntry};
 pub use error::Error;
 pub use record::{
-    FLAG_AMBIGUOUS, FLAG_INFERRED, KeyIndex, MAX_SYLLABLES, MAX_TEXT_BYTES, Slot, WordId,
+    FLAG_AMBIGUOUS, FLAG_BASIC, FLAG_CATEGORY, FLAG_INFERRED, KeyIndex, MAX_SYLLABLES,
+    MAX_TEXT_BYTES, Slot, WordId,
 };

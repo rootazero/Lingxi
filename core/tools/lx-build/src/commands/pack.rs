@@ -30,6 +30,12 @@ pub struct Options {
     pub out: PathBuf,
     #[arg(long)]
     pub name: String,
+    /// META 里的中文显示名（如「基础词库」「类别词库」「大而全词库」）。
+    #[arg(long)]
+    pub display_name: Option<String>,
+    /// META 里的一行中文描述。
+    #[arg(long)]
+    pub description: Option<String>,
     #[arg(long)]
     pub license: String,
     #[arg(long, default_value = "")]
@@ -52,10 +58,14 @@ pub struct Options {
     pub min_bigram: u32,
     #[arg(long, default_value_t = 512)]
     pub max_successors: usize,
+    /// 最大词条数；0 = 不裁剪（不设上限，≤2 字词 / 基础层词 / 类别词都不裁）
     #[arg(long, default_value_t = 600_000)]
     pub max_entries: usize,
     #[arg(long, default_value_t = 5)]
     pub ambiguous_min_count: u64,
+    /// 类别词（`FLAG_CATEGORY`）的原始语料单字计数门槛，低于它就从词库丢掉；0 = 关闭。
+    #[arg(long, default_value_t = 0)]
+    pub min_category_count: u64,
 }
 
 impl Options {
@@ -69,6 +79,10 @@ impl Options {
             (
                 "ambiguous_min_count".into(),
                 self.ambiguous_min_count.to_string(),
+            ),
+            (
+                "min_category_count".into(),
+                self.min_category_count.to_string(),
             ),
             ("quant_range_nats".into(), "[-20, 0]".into()),
             ("syllable_hash".into(), format!("{TABLE_HASH:#018x}")),
@@ -171,6 +185,7 @@ fn score_vocab(options: &Options, unigram_path: &Path) -> Result<Scored> {
             kappa: options.kappa,
             ambiguous_min_count: options.ambiguous_min_count,
             max_entries: options.max_entries,
+            min_category_count: options.min_category_count,
         },
     ))
 }
@@ -210,6 +225,8 @@ fn build_meta(
 ) -> Meta {
     Meta {
         name: options.name.clone(),
+        display_name: options.display_name.clone(),
+        description: options.description.clone(),
         license: options.license.clone(),
         attribution: options.attribution.clone(),
         entries,

@@ -1,6 +1,7 @@
 //! 报告渲染：`import-rime` 的导入报告，`pack` 的打包报告与 NOTICE。纯字符串拼接，不引模板库。
 use format::{Meta, Source};
 
+use crate::lexicon::LexiconStats;
 use crate::lm_build::LmStats;
 use crate::primary::TieStats;
 use crate::score::ScoreStats;
@@ -72,6 +73,104 @@ pub fn render_import_report(files: &[(String, FileStats)], ties: Option<&TieStat
     out
 }
 
+/// `import-lexicon` 的报告：只有统计数字与新增词。
+///
+/// 没有「格式错误行数」这一项：类别词表有格式不对的行时 `parse_words` 直接报错退出，
+/// 根本走不到出报告这一步（不允许部分导入）。
+///
+/// 合规红线：报告里绝不出现基础词表的文本、读音或权重（基础词表来自 GPL-3.0 的
+/// rime-ice），只有新增词（来自 MIT 许可的 THUOCL 类别词表）可以列出。
+pub fn render_lexicon_report(stats: &LexiconStats, new_words: &[String]) -> String {
+    let mut out = String::from("# lx-build import-lexicon report\n\n");
+    out.push_str("| metric | count |\n|---|---:|\n");
+    out.push_str(&format!("| input word lines | {} |\n", stats.input_lines));
+    out.push_str(&format!("| unique words | {} |\n", stats.unique_words));
+    out.push_str(&format!(
+        "| present in base dictionary (tagged as category) | {} |\n",
+        stats.tagged_in_base
+    ));
+    out.push_str(&format!(
+        "| added from phrase file | {} |\n",
+        stats.from_phrases
+    ));
+    out.push_str(&format!(
+        "| added char-by-char (inferred) | {} |\n",
+        stats.inferred
+    ));
+    out.push_str(&format!(
+        "| skipped without reading | {} |\n",
+        stats.no_reading
+    ));
+    out.push_str(&format!("| new entries written | {} |\n", stats.added));
+    out.push_str("\n## new words\n\n");
+    for word in new_words {
+        out.push_str(&format!("- {word}\n"));
+    }
+    out
+}
+
+/// `merge-vocab` 的统计：只有数字。
+///
+/// 合规红线：报告里绝不出现词条正文——两份输入里 base 可能是 rime-ice 派生（GPL-3.0-only），
+/// 所以这里只写计数与词形数，不贴任何词。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MergeStats {
+    /// base 的词条数（行）。
+    pub base_entries: usize,
+    /// base 的词形数（不同文本数）。
+    pub base_texts: usize,
+    /// add 的词条数（行）。
+    pub add_entries: usize,
+    /// add 的词形数（不同文本数）。
+    pub add_texts: usize,
+    /// 追加的词条数（行）。
+    pub added_entries: usize,
+    /// 追加的词形数（不同文本数）。
+    pub added_texts: usize,
+    /// 跳过的词条数（行）：text 在 base 里已经存在。
+    pub skipped_entries: usize,
+    /// 跳过的词形数（不同文本数）。
+    pub skipped_texts: usize,
+    /// 输出总词条数（行）。
+    pub out_entries: usize,
+    /// 输出总词形数（不同文本数）。
+    pub out_texts: usize,
+    /// 去重前的词形数（base 与 add 的文本并集）。
+    pub texts_before_dedup: usize,
+}
+
+/// `merge-vocab` 的报告：只有统计数字。
+pub fn render_merge_report(stats: &MergeStats) -> String {
+    let mut out = String::from("# lx-build merge-vocab report\n\n");
+    out.push_str("| metric | count |\n|---|---:|\n");
+    out.push_str(&format!("| base entries | {} |\n", stats.base_entries));
+    out.push_str(&format!("| base unique texts | {} |\n", stats.base_texts));
+    out.push_str(&format!("| add entries | {} |\n", stats.add_entries));
+    out.push_str(&format!("| add unique texts | {} |\n", stats.add_texts));
+    out.push_str(&format!(
+        "| unique texts before dedup | {} |\n",
+        stats.texts_before_dedup
+    ));
+    out.push_str(&format!(
+        "| unique texts after dedup | {} |\n",
+        stats.out_texts
+    ));
+    out.push_str(&format!("| added entries | {} |\n", stats.added_entries));
+    out.push_str(&format!("| added unique texts | {} |\n", stats.added_texts));
+    out.push_str(&format!(
+        "| skipped entries (text already in base) | {} |\n",
+        stats.skipped_entries
+    ));
+    out.push_str(&format!(
+        "| skipped unique texts | {} |\n",
+        stats.skipped_texts
+    ));
+    out.push_str(&format!("| output entries | {} |\n", stats.out_entries));
+    out.push_str(&format!("| output unique texts | {} |\n", stats.out_texts));
+    out.push_str("\n规则：base 赢且行逐字节不动；add 里 text 在 base 中已存在的整组丢弃，其余按 add 的原序追加。\n");
+    out
+}
+
 fn render_tie_break(t: &TieStats) -> String {
     let mut out = String::from("\n## primary tie-break\n\n");
     out.push_str("| tied texts | broken | kept |\n|---:|---:|---:|\n");
@@ -123,12 +222,31 @@ pub fn render_pack_report(r: &PackReport) -> String {
     }
     out.push_str("\n## dictionary\n\n");
     out.push_str(&format!(
-        "- input entries: {}\n- dropped ambiguous (count below threshold): {}\n- pruned long words: {}\n- kept entries: {}\n- kept with zero corpus count: {}\n- total c_eff: {:.1}\n",
+        "- input entries: {}\n\
+         - dropped ambiguous (count below threshold): {}\n\
+         - dropped category words (raw count below threshold): {}\n\
+         - reserved basic slots: {}\n\
+         - reserved category slots: {}\n\
+         - pruned total (every entry dropped from the dictionary): {}\n\
+         - of which basic tier (reservation overflow): {}\n\
+         - of which category tier (reservation overflow): {}\n\
+         - kept entries: {}\n\
+         - kept with zero corpus count: {}\n\
+         - exempt from min_category_count by tier protection: {}\n\
+         - exempt from ambiguous_min_count by tier protection: {}\n\
+         - total c_eff: {:.1}\n",
         r.score.input,
         r.score.dropped_ambiguous,
+        r.score.dropped_category,
+        r.score.reserved_basic,
+        r.score.reserved_category,
         r.score.pruned,
+        r.score.pruned_basic,
+        r.score.pruned_category,
         r.score.kept,
         r.score.zero_count,
+        r.score.exempt_min_category,
+        r.score.exempt_ambiguous,
         r.score.total_c_eff
     ));
     out.push_str("\n## language model\n\n");

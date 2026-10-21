@@ -1,7 +1,9 @@
 //! 五列 `vocab.tsv`：文本、音节名、权重、读音先验、flags。所有导入器写它，count/keys/pack 读它。
 use std::path::Path;
 
-use dict::{FLAG_AMBIGUOUS, FLAG_INFERRED, MAX_SYLLABLES, MAX_TEXT_BYTES};
+use dict::{
+    FLAG_AMBIGUOUS, FLAG_BASIC, FLAG_CATEGORY, FLAG_INFERRED, MAX_SYLLABLES, MAX_TEXT_BYTES,
+};
 use foldhash::HashMap;
 use format::SENTENCE_START;
 use pinyin::syllable;
@@ -12,6 +14,22 @@ use crate::error::{Result, parse_error, read_to_string, write_bytes};
 use crate::reading::syllable_ids;
 
 pub const HEADER: &str = "# lx-build vocab v1";
+
+/// 层级标记的名字 → 位。`merge-vocab --add-flag` / `import-lexicon --base-flag` 用它，
+/// 名字空间只有一个：叫 `basic` 就是基础层的位，叫 `category` 就是类别层的位。
+pub fn flag_bit(name: &str) -> Option<u8> {
+    match name {
+        "basic" => Some(FLAG_BASIC),
+        "category" => Some(FLAG_CATEGORY),
+        _ => None,
+    }
+}
+
+/// clap 的 `value_parser`：未知名字直接报错退出，不静默当成 0。
+pub fn parse_flag_name(name: &str) -> std::result::Result<u8, String> {
+    flag_bit(name)
+        .ok_or_else(|| format!("unknown layer flag `{name}` (expected `basic` or `category`)"))
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct VocabEntry {
@@ -84,6 +102,24 @@ pub fn assign_priors(entries: &mut [VocabEntry]) {
     }
 }
 
+/// 写盘前的不变量检查：每条条目过 `check_entry`，且同一文本各读音的先验之和为 1。
+/// 报错的行号按「文件里有表头」的词表算（第 1 行是表头，第 i 条条目在第 i+2 行）。
+pub fn check_entries(path: &Path, entries: &[VocabEntry]) -> Result<()> {
+    let refs: Vec<&VocabEntry> = entries.iter().collect();
+    check_entries_refs(path, &refs)
+}
+
+/// 同 `check_entries`，但条目由调用方以引用给出：合并百万级词表时不必克隆整份词表。
+pub fn check_entries_refs(path: &Path, entries: &[&VocabEntry]) -> Result<()> {
+    for (index, entry) in entries.iter().enumerate() {
+        if let Some(reason) = check_entry(&entry.text, &entry.syllables) {
+            return Err(parse_error(path, index + 2, reason.message()));
+        }
+    }
+    let lines: Vec<usize> = (0..entries.len()).map(|index| index + 2).collect();
+    check_priors(path, entries, &lines)
+}
+
 pub fn write_vocab(path: &Path, entries: &[VocabEntry]) -> Result<()> {
     // 全部预检后才能创建目录或覆盖输出；行号对应将写出的五列词表。
     for (index, entry) in entries.iter().enumerate() {
@@ -108,29 +144,80 @@ pub fn write_vocab(path: &Path, entries: &[VocabEntry]) -> Result<()> {
 }
 
 pub fn read_vocab(path: &Path) -> Result<Vec<VocabEntry>> {
+    Ok(read_vocab_rows(path)?
+        .into_iter()
+        .map(|row| row.entry)
+        .collect())
+}
+
+/// 词表条目 + 它在文件里的原始行（逐字节，不含行尾换行）。
+///
+/// 合并词表时要把 base 的行原样搬到输出里（base 赢、行不动），所以得留住「文件里那一行
+/// 到底长什么样」：`read_vocab` 只留解析后的字段，重新序列化会改写 prior 的小数位数
+/// （`1.0` → `1.000000`），那就不是「逐字节不动」了。
+#[derive(Clone, Debug, PartialEq)]
+pub struct VocabRow {
+    pub entry: VocabEntry,
+    pub line: String,
+}
+
+/// 读词表，逐条给出条目与它的原始行。解析、报错行号与校验跟 `read_vocab` 完全一致。
+///
+/// 只接受 LF 换行：`merge-vocab` 的「base 行逐字节不动」以「行文本 == 文件里的那一段字节」
+/// 为前提，而 `str::lines()` 会悄悄吃掉行尾的 `\r`，CRLF 文件读进来再写出去就被改写成了
+/// LF。所以行内含 `\r` 直接报错，绝不静默改写。
+pub fn read_vocab_rows(path: &Path) -> Result<Vec<VocabRow>> {
     let src = read_to_string(path)?;
+    if let Some(pos) = src.find('\r') {
+        let line = src[..pos].bytes().filter(|&b| b == b'\n').count() + 1;
+        return Err(parse_error(
+            path,
+            line,
+            "file has CRLF (or lone CR) line endings; lx-build vocab files must use LF",
+        ));
+    }
     let mut lines = src.lines().enumerate();
     match lines.next() {
         Some((_, first)) if first == HEADER => {}
         _ => return Err(parse_error(path, 1, format!("expected header `{HEADER}`"))),
     }
     let mut entries = Vec::new();
+    let mut raw = Vec::new();
     let mut entry_lines = Vec::new();
     for (index, line) in lines {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        entries.push(parse_row(line).map_err(|msg| parse_error(path, index + 1, msg))?);
+        entries.push(parse_row(line, index + 1).map_err(|msg| parse_error(path, index + 1, msg))?);
+        raw.push(line.to_string());
         entry_lines.push(index + 1);
     }
-    check_priors(path, &entries, &entry_lines)?;
-    Ok(entries)
+    let refs: Vec<&VocabEntry> = entries.iter().collect();
+    check_priors(path, &refs, &entry_lines)?;
+    Ok(entries
+        .into_iter()
+        .zip(raw)
+        .map(|(entry, line)| VocabRow { entry, line })
+        .collect())
+}
+
+/// 按已有的原始行写出词表（表头 + 行文本）。行文本逐字节保留，所以 base 的行搬过去就是
+/// 原来的样子。调用方负责先跑 `check_entries`（与 `write_vocab` 同款校验）。
+pub fn write_vocab_rows(path: &Path, rows: &[&VocabRow]) -> Result<()> {
+    let mut out = String::with_capacity(rows.len() * 24 + HEADER.len() + 1);
+    out.push_str(HEADER);
+    out.push('\n');
+    for row in rows {
+        out.push_str(&row.line);
+        out.push('\n');
+    }
+    write_bytes(path, out.as_bytes())
 }
 
 /// 词库文件的不变量：每个文本的读音先验都落在 `[0, 1]`，且同一文本各读音的先验之和为
 /// 1（±1e-3，浮点累加误差的容差）。是导入器（`assign_priors`）写下的约定，不是运行时才
 /// 产生的条件，所以这里检查得越早越好——否则后面的分数/切词计算会悄悄拿着错的先验跑。
-fn check_priors(path: &Path, entries: &[VocabEntry], lines: &[usize]) -> Result<()> {
+fn check_priors(path: &Path, entries: &[&VocabEntry], lines: &[usize]) -> Result<()> {
     let mut order: Vec<&str> = Vec::new();
     let mut sums: HashMap<&str, (f64, usize)> = HashMap::default();
     for (entry, &line) in entries.iter().zip(lines) {
@@ -163,7 +250,10 @@ fn check_priors(path: &Path, entries: &[VocabEntry], lines: &[usize]) -> Result<
     Ok(())
 }
 
-fn parse_row(line: &str) -> std::result::Result<VocabEntry, String> {
+/// 解析一行五列词表。列数必须**恰好** 5 列：多出来的列若被放过，`merge_vocab::with_flag`
+/// 就会用 `rfind('\t')` 把 flags 写到第 6 列、并丢掉真正的 flags 列（原 flags 变成孤儿
+/// 列留在行中间），产物被静默写坏。`line_no` 只用进错误信息。
+fn parse_row(line: &str, line_no: usize) -> std::result::Result<VocabEntry, String> {
     let mut cols = line.split('\t');
     let text = cols.next().ok_or("missing text")?.to_string();
     let syllables = syllable_ids(cols.next().ok_or("missing syllables")?)
@@ -183,7 +273,14 @@ fn parse_row(line: &str) -> std::result::Result<VocabEntry, String> {
         .ok_or("missing flags")?
         .parse()
         .map_err(|_| "bad flags".to_string())?;
-    if flags & !(FLAG_INFERRED | FLAG_AMBIGUOUS) != 0 {
+    if let Some(extra) = cols.next() {
+        let count = 5 + 1 + cols.count();
+        return Err(format!(
+            "第 {line_no} 行字段数为 {count}，期望 5 列（text/音节/weight/prior/flags），第 6 列起为 `{}`",
+            extra
+        ));
+    }
+    if flags & !(FLAG_INFERRED | FLAG_AMBIGUOUS | FLAG_CATEGORY | FLAG_BASIC) != 0 {
         return Err(format!("unknown flag bits in {flags}"));
     }
     if let Some(reason) = check_entry(&text, &syllables) {
@@ -297,6 +394,41 @@ mod tests {
             read_vocab(&path),
             Err(Error::Parse { line: 1, .. })
         ));
+    }
+
+    /// 多出来的列必须硬报错：否则 `merge-vocab` 的 flags 会被写进第 6 列，真 flags 丢失。
+    #[test]
+    fn extra_columns_are_rejected_with_line_and_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("extra.tsv");
+        std::fs::write(
+            &path,
+            "# lx-build vocab v1\n好\thao\t900\t1.000000\t0\textra\n",
+        )
+        .unwrap();
+        let err = read_vocab(&path).unwrap_err();
+        assert!(matches!(err, Error::Parse { line: 2, .. }), "{err}");
+        let msg = err.to_string();
+        assert!(msg.contains("第 2 行字段数为 6"), "{msg}");
+        assert!(msg.contains("期望 5 列"), "{msg}");
+        // 缺列同样报错（不会把缺失的列当成合法行）。
+        std::fs::write(&path, "# lx-build vocab v1\n好\thao\t900\t1.000000\n").unwrap();
+        assert!(read_vocab(&path).is_err());
+    }
+
+    /// CRLF 必须硬报错：`str::lines()` 会吃掉 `\r`，静默把文件改写成 LF 就不是「逐字节不动」了。
+    #[test]
+    fn crlf_vocab_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("crlf.tsv");
+        std::fs::write(
+            &path,
+            "# lx-build vocab v1\r\n好\thao\t900\t1.000000\t0\r\n",
+        )
+        .unwrap();
+        let err = read_vocab(&path).unwrap_err();
+        assert!(matches!(err, Error::Parse { line: 1, .. }), "{err}");
+        assert!(err.to_string().contains("must use LF"), "{err}");
     }
 
     #[test]

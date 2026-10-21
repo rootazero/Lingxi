@@ -1,8 +1,10 @@
 pub mod count;
+pub mod import_lexicon;
 pub mod import_rime;
 pub mod import_seed;
 pub mod import_tsv;
 pub mod keys;
+pub mod merge_vocab;
 pub mod pack;
 pub mod perturb;
 pub mod report;

@@ -678,55 +678,59 @@ public final class TrackBCoordinator {
                 // 诊断或由专门入口消费的 effect：此处不产生 UI/学习/新请求副作用。
                 continue
             case let .l2Request(id, _, _, payload):
+                let dx = { (why: String) in
+                    os_log(.error, log: logger, "[Coordinator] L2REJECT %{public}@", why)
+                }
                 guard trusted else {
-                    continue
+                    dx("untrusted"); continue
                 }
                 guard let config = currentL2Config else {
-                    continue
+                    dx("no-config"); continue
                 }
                 guard config.aiEnabled else {
-                    continue
+                    dx("ai-disabled"); continue
                 }
                 guard config.mode != .cloud || cloudOwnCommitVerified else {
-                    continue
+                    dx("cloud-unverified"); continue
                 }
                 guard !cloudSecure else {
-                    continue
+                    dx("cloud-secure"); continue
                 }
                 guard payload.privacy == (config.mode == .cloud ? .cloud : .local) else {
-                    continue
+                    dx("privacy-mismatch payload=\(payload.privacy)"); continue
                 }
                 guard id.request_id == payload.request_id else {
-                    continue
+                    dx("request-id-mismatch"); continue
                 }
                 guard let host else {
-                    continue
+                    dx("no-host"); continue
                 }
                 guard id.session_id == host.session,
                       id.activation_token == host.activation,
                       id.client_token == host.client else {
-                    continue
+                    dx("host-mismatch"); continue
                 }
                 guard id.generation == generation else {
-                    continue
+                    dx("generation-mismatch id=\(id.generation) cur=\(generation)"); continue
                 }
                 guard id.input_epoch == inputEpoch else {
-                    continue
+                    dx("epoch-mismatch id=\(id.input_epoch) cur=\(inputEpoch)"); continue
                 }
                 guard id.composition_revision == compositionRevision else {
-                    continue
+                    dx("composition-mismatch id=\(id.composition_revision) cur=\(compositionRevision)"); continue
                 }
                 guard payload.stamp.config_revision == configRevision else {
-                    continue
+                    dx("config-rev-mismatch id=\(payload.stamp.config_revision) cur=\(configRevision)"); continue
                 }
                 let expectedPrivacyRev = cloudPolicy?.consentRevision ?? 0
                 guard payload.stamp.privacy_revision == expectedPrivacyRev else {
-                    continue
+                    dx("privacy-rev-mismatch id=\(payload.stamp.privacy_revision) cur=\(expectedPrivacyRev)"); continue
                 }
                 let now = clock()
                 guard payload.deadline_ms > now else {
-                    continue
+                    dx("deadline-passed"); continue
                 }
+                os_log(.error, log: logger, "[Coordinator] L2ACCEPT -> provider.l2")
                 let owner = stamp(id)
                 pendingL2 = (owner, payload.stamp)
                 provider.l2(payload, owner)

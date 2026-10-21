@@ -20,7 +20,20 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
     /// 以可取消的子 Task 发送；完成或取消后从在途表移除。
     private func sendCancellable(requestID: UInt64, url: URL, body: Data, apiKey: String) async throws -> Data {
         let transport = self.transport
-        let task = Task<Data, Error> { try await transport.send(url: url, body: body, apiKey: apiKey) }
+        os_log(.error, log: logger, "[L2Send] begin request_id=%{public}llu url=%{public}@ keyLen=%{public}d",
+               requestID, url.absoluteString, apiKey.count)
+        let task = Task<Data, Error> {
+            do {
+                let data = try await transport.send(url: url, body: body, apiKey: apiKey)
+                os_log(.error, log: self.logger, "[L2Send] ok request_id=%{public}llu bytes=%{public}d",
+                       requestID, data.count)
+                return data
+            } catch {
+                os_log(.error, log: self.logger, "[L2Send] FAIL request_id=%{public}llu error=%{public}@",
+                       requestID, String(describing: error))
+                throw error
+            }
+        }
         inflight[requestID] = task
         defer {
             inflight[requestID] = nil

@@ -231,20 +231,34 @@ public final class CloudGatekeeper {
         // wire 兼容模式：`association_mode == .enabled` 现在只表示“本请求携带 context”，
         // 不授予联想 UI，也不产生任何 association 结果。生产不要求 association capability。
         let associations = false
-        guard l2Admissible(providerOverride: .cloud, requireAssociation: associations),
-              Self.sensitiveKinds(in: request).isEmpty,
-              facts.targetConfigured,
-              let consent = facts.l2Consent, consent.granted, consent.policyRevision != 0,
-              consent.origin == requested.origin, consent.fieldScope == canonicalScope(for: .cloud),
-              request.stamp.privacy_revision == consent.policyRevision,
-              request.stamp.config_revision == facts.configRevision,
-              let configuration, configuration.endpoint == requested.endpoint,
-              configuration.model == requested.model, configuration.epoch == requested.epoch,
-              requested.origin == "https://" + CloudL2Configuration.allowedHost,
-              let parts = URLComponents(url: requested.endpoint, resolvingAgainstBaseURL: false),
-              parts.scheme == "https", parts.user == nil, parts.password == nil,
-              parts.query == nil, parts.fragment == nil,
-              parts.port == nil || parts.port == 443 else {
+        // 逐条求值并打印失败原因：整条 guard 链统一抛 evidenceChanged，无法区分是哪一项。
+        let okAdmissible = l2Admissible(providerOverride: .cloud, requireAssociation: associations)
+        let okSensitive = Self.sensitiveKinds(in: request).isEmpty
+        let okTarget = facts.targetConfigured
+        let consent = facts.l2Consent
+        let okConsent = consent?.granted == true && consent?.policyRevision != 0
+        let okOrigin = consent?.origin == requested.origin
+        let okScope = consent?.fieldScope == canonicalScope(for: .cloud)
+        let okPrivacy = request.stamp.privacy_revision == (consent?.policyRevision ?? .max)
+        let okConfigRev = request.stamp.config_revision == facts.configRevision
+        let okCfg = configuration != nil
+            && configuration?.endpoint == requested.endpoint
+            && configuration?.model == requested.model
+            && configuration?.epoch == requested.epoch
+        let okHost = requested.origin == "https://" + CloudL2Configuration.allowedHost
+        let parts = URLComponents(url: requested.endpoint, resolvingAgainstBaseURL: false)
+        let okURL = parts?.scheme == "https" && parts?.user == nil && parts?.password == nil
+            && parts?.query == nil && parts?.fragment == nil
+            && (parts?.port == nil || parts?.port == 443)
+        if !(okAdmissible && okSensitive && okTarget && okConsent && okOrigin && okScope
+              && okPrivacy && okConfigRev && okCfg && okHost && okURL) {
+            os_log(.error, log: logger,
+                   "[Gate] startCloud REJECT admissible=%{public}d sensitive=%{public}d target=%{public}d consent=%{public}d origin=%{public}d scope=%{public}d privacy(rev %{public}llu vs %{public}llu)=%{public}d configRev(%{public}llu vs %{public}llu)=%{public}d cfg=%{public}d host=%{public}d url=%{public}d",
+                   okAdmissible ? 1 : 0, okSensitive ? 1 : 0, okTarget ? 1 : 0,
+                   okConsent ? 1 : 0, okOrigin ? 1 : 0, okScope ? 1 : 0,
+                   request.stamp.privacy_revision, consent?.policyRevision ?? 0, okPrivacy ? 1 : 0,
+                   request.stamp.config_revision, facts.configRevision, okConfigRev ? 1 : 0,
+                   okCfg ? 1 : 0, okHost ? 1 : 0, okURL ? 1 : 0)
             throw CloudL2CodecError.evidenceChanged
         }
         let id = UUID()

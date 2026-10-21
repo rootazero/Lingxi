@@ -261,9 +261,16 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
         let body = try CloudL2Codec.encodeL2(request, configuration: configuration)
         os_log(.error, log: logger, "[L2Run] startCloud endpoint=%{public}@ origin=%{public}@ epoch=%{public}llu bodyBytes=%{public}d",
                configuration.endpoint.absoluteString, configuration.origin, configuration.epoch, body.count)
-        let (ticket, task) = try await gatekeeper.startCloud(
-            configuration: configuration, request: request, body: body, apiKey: saved.apiKey,
-            transport: transport, clock: clock)
+        let ticket: UUID
+        let task: Task<Data, Error>
+        do {
+            (ticket, task) = try await gatekeeper.startCloud(
+                configuration: configuration, request: request, body: body, apiKey: saved.apiKey,
+                transport: transport, clock: clock)
+        } catch {
+            os_log(.error, log: logger, "[L2Run] startCloud THROW %{public}@", String(describing: error))
+            throw error
+        }
         inflight[id] = task
         defer { inflight[id] = nil; cancelledRequestIDs.remove(id) }
         if cancelledRequestIDs.contains(id) || Task.isCancelled { task.cancel() }

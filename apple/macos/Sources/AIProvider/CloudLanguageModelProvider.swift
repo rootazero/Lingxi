@@ -223,6 +223,8 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
 
     /// L2 envelope 请求与旧 V2 rank/continuation 共用同一云端 Provider、设置和发送门。
     public func run(_ request: AIL2Request) async throws -> AIL2ProviderRawResult {
+        os_log(.error, log: logger, "[L2Run] ENTER request_id=%{public}llu privacy=%{public}@",
+               request.request_id, String(describing: request.privacy))
         guard request.privacy == .cloud else {
             throw AIL2ProviderError.privacyUnsupported(privacy: request.privacy)
         }
@@ -238,10 +240,14 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
         }
         let saved = loadSettings()
         guard !saved.apiKey.isEmpty else { throw AIL2ProviderError.settingsMissing }
+        os_log(.error, log: logger, "[L2Run] settings endpoint=%{public}@ model=%{public}@ speed=%{public}@ epoch=%{public}llu",
+               saved.endpoint, saved.model, String(describing: saved.responseSpeed), request.stamp.config_revision)
         let configuration = try CloudL2Configuration(endpoint: saved.endpoint, model: saved.model,
                                                       epoch: request.stamp.config_revision,
                                                       responseSpeed: saved.responseSpeed)
         let body = try CloudL2Codec.encodeL2(request, configuration: configuration)
+        os_log(.error, log: logger, "[L2Run] startCloud endpoint=%{public}@ origin=%{public}@ epoch=%{public}llu bodyBytes=%{public}d",
+               configuration.endpoint.absoluteString, configuration.origin, configuration.epoch, body.count)
         let (ticket, task) = try await gatekeeper.startCloud(
             configuration: configuration, request: request, body: body, apiKey: saved.apiKey,
             transport: transport, clock: clock)
@@ -266,6 +272,7 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
                           contextQuote: $0.contextQuote, modelConfidence: $0.modelConfidence)
                 })
         } catch {
+            os_log(.error, log: logger, "[L2Run] FAILED %{public}@", String(describing: error))
             _ = await gatekeeper.finishCloud(ticket)
             throw error
         }

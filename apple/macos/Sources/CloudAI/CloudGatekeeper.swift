@@ -142,7 +142,7 @@ public final class CloudGatekeeper {
         let any = changed.contains { $0.1 }
         if any {
             let names = changed.filter { $0.1 }.map { $0.0 }.joined(separator: ",")
-            os_log(.error, log: logger, "[Gate] securityChanged: %{public}@", names)
+            os_log(.error, "[Gate] securityChanged: %{public}@", names)
         }
         return any
     }

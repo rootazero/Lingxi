@@ -658,6 +658,8 @@ impl LxHostInner {
                 crate::ai_host::exports::l2_probe(format!("validate error={error:?}"));
                 LxStatus::StaleResult
             })?;
+        let candidate_count = validated.as_result().replacement_candidates.len();
+        crate::ai_host::exports::l2_probe(format!("validated candidates={candidate_count}"));
         let highlight = snapshot
             .candidates()
             .get(self.highlight as usize)
@@ -698,6 +700,14 @@ impl LxHostInner {
             ));
             return Err(LxStatus::Internal);
         }
+        let has_l2 = overlay.has_l2();
+        crate::ai_host::exports::l2_probe(format!(
+            "overlay candidates={} has_l2={} first_row={} page_capacity={}",
+            candidate_count,
+            has_l2,
+            self.effective_first_row_count(),
+            self.page_size
+        ));
         let identity = self.ai.last_identity();
         // 发布 L2 批次与解析 promotion 是**两件独立**的事（A/B 独立）：
         // provider 没有给出任何 supplement（合法零候选）**不能**让 promote-only 的

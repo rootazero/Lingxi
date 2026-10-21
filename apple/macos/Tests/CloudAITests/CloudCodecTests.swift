@@ -119,6 +119,19 @@ import Testing
         _ = try AIL2WireResultEncoder.encodeRaw(raw)
     }
 
+    /// Internal proposal cap is 4 (published slots stay 1-2 via the overlay).
+    @Test func acceptsFourWordsAndRejectsFive() throws {
+        let four = try Self.response(#"{"schema_version":1,"words":[{"text":"你","pinyin":"ni"},{"text":"拟","pinyin":"ni"},{"text":"泥","pinyin":"ni"},{"text":"尼","pinyin":"ni"}]}"#)
+        let request = Self.request()
+        let decoded = try CloudL2Codec.decodeL2(four, request: request)
+        #expect(decoded.words.map { $0.text } == ["你", "拟", "泥", "尼"])
+
+        let five = try Self.response(#"{"schema_version":1,"words":[{"text":"你","pinyin":"ni"},{"text":"拟","pinyin":"ni"},{"text":"泥","pinyin":"ni"},{"text":"尼","pinyin":"ni"},{"text":"妮","pinyin":"ni"}]}"#)
+        #expect(throws: CloudL2CodecError.innerSchemaMismatch) {
+            _ = try CloudL2Codec.decodeL2(five, request: request)
+        }
+    }
+
     @Test func disabledRequestNeverSendsContext() throws {
         let request = Self.request(context: nil)
         _ = try CloudL2Codec.encodeL2(request, configuration: Self.configuration)

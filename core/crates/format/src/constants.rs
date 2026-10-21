@@ -1,6 +1,6 @@
 //! Cross-layer protocol bounds; not tuning parameters on Track A.
 pub const AI_CONTRACT_SCHEMA: u32 = 1;
-pub const L2_MAX_CANDIDATES: usize = 2;
+pub const L2_MAX_CANDIDATES: usize = 4;
 /// Hard evidence bounds, independent of the current Track A max_keys tuning.
 pub const KEY_PROOF_MAX_BYTES: u64 = 4096;
 pub const COMMIT_TEXT_SCALARS: usize = 4096;

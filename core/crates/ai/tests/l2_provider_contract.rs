@@ -472,3 +472,41 @@ fn association_dedupe_is_source_scoped_and_stops_at_three() {
         vec!["你好", "继续", "再来"]
     );
 }
+
+/// `L2_MAX_CANDIDATES` bounds the *proposal* pipeline only. The published slot
+/// count stays 1-2 and is decided later by the overlay, so the contract must
+/// accept four replacement candidates and reject a fifth.
+fn result_with_candidates(texts: &[&str], stamp: &L2RequestStamp) -> ai::L2Result {
+    let registration = stamp.registration_stamp();
+    let candidates = texts
+        .iter()
+        .map(|text| {
+            let mut claim = format::ai_contract::L2CandidateClaim {
+                text: (*text).into(),
+                normalized_syllables: vec!["ni".into(), "hao".into()],
+                key_span: stamp.remaining_key_span,
+                proof_digest: [0; 32],
+                proof_kind: format::ai_contract::ProofKind::Exact,
+                source: format::ai_contract::CandidateSource::L2Candidate,
+            };
+            claim.proof_digest = claim.digest_for(&registration);
+            format::ValidatedL2Candidate::from_wire(claim).unwrap()
+        })
+        .collect();
+    ai::L2Result {
+        schema_version: 1,
+        request: stamp.clone(),
+        replacement_candidates: candidates,
+        associations: Vec::new(),
+        decision: None,
+    }
+}
+
+#[test]
+fn l2_result_accepts_four_replacement_candidates_and_rejects_five() {
+    let (_e, s) = setup();
+    let four = result_with_candidates(&["你好", "拟好", "你号", "拟号"], &s);
+    assert_eq!(four.validate_against(&s), Ok(()));
+    let five = result_with_candidates(&["你好", "拟好", "你号", "拟号", "泥好"], &s);
+    assert_eq!(five.validate_against(&s), Err(ai::TrackBCError::Budget));
+}

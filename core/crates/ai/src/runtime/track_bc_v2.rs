@@ -201,7 +201,11 @@ impl TrackBCState {
             self.v2.config.as_ref().is_some_and(|c| c.ai_enabled),
             self.v2.config.as_ref().map(|c| c.mode),
             self.v2.config.as_ref().is_some_and(|c| c.cloud_ready),
-            self.v2.config.as_ref().map(|c| c.consent_revision).unwrap_or(0),
+            self.v2
+                .config
+                .as_ref()
+                .map(|c| c.consent_revision)
+                .unwrap_or(0),
             self.v2.config.as_ref().map(|c| c.cloud_policy).unwrap_or(0),
             old_revision,
             old_capability,

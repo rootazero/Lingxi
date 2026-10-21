@@ -62,8 +62,8 @@ mod tests {
     use super::*;
     use crate::abi::LxHostConfig;
     use crate::abi::{
-        LX_ABI_VERSION, LX_EV_CHAR, LX_EV_MOVE_SELECTION, LX_HOST_CONFIG_VERSION, LxBytes, LxEvent,
-        LxFrame,
+        LX_ABI_VERSION, LX_EV_CHAR, LX_EV_MOVE_SELECTION, LX_HOST_CONFIG_VERSION,
+        LX_MAX_CANDIDATES_LIMIT, LxBytes, LxEvent, LxFrame,
     };
     use crate::ai_host::wake;
     use crate::host::{LxHost, lx_host_create, lx_host_destroy, lx_host_process};
@@ -94,6 +94,10 @@ mod tests {
             page_size: 5,
             scheme: 0,
             jianpin_enabled: 1,
+            max_candidates: LX_MAX_CANDIDATES_LIMIT,
+            fuzzy_mask: 0,
+            reserved0: 0,
+            reserved1: 0,
         };
         let mut host = core::ptr::null_mut();
         assert_eq!(unsafe { lx_host_create(&config, &mut host) }, LxStatus::Ok);

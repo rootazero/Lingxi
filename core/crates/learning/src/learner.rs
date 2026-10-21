@@ -2,7 +2,7 @@
 //! `persist`（唯一落盘入口）。不读时钟、不起线程；何时落盘由宿主看 `persist_hint` 决定。
 use std::path::{Path, PathBuf};
 
-use engine::{Commit, LearnError, Learner};
+use engine::{Commit, LearnError, Learner, LearningStatistics};
 
 use crate::config::LearnerConfig;
 use crate::tables::{TableSizes, Tables};
@@ -162,6 +162,25 @@ impl Learner for FileLearner {
         self.since_persist >= self.config.persist_every_commits
     }
 
+    /// 学习统计只读快照（settings UI Task 6，2026-10-21）：直接投影内存表尺寸与加载
+    /// 报告，不做 I/O、不推进 tick、不改变任何表。`enabled` 由引擎填，这里恒为默认值。
+    fn statistics(&self) -> Option<LearningStatistics> {
+        let sizes = self.tables.sizes();
+        let report = &self.report;
+        Some(LearningStatistics {
+            enabled: false,
+            user_words: saturate(sizes.user_words),
+            counts: saturate(sizes.counts),
+            ngrams: saturate(sizes.ngrams),
+            tick: self.tables.tick(),
+            dropped_entries: report.dropped_entries,
+            skipped_lines: report.skipped_lines,
+            statistics_clear_pending: report.statistics_clear_pending,
+            blocked_files: saturate(report.blocked_files.len()),
+            corrupt_files: saturate(report.corrupt_files.len()),
+        })
+    }
+
     /// 转给同名的固有方法（清理语义与失败保证见那里）。
     fn clear_statistics(&mut self) -> Result<bool, LearnError> {
         FileLearner::clear_statistics(self)
@@ -199,6 +218,11 @@ impl Learner for FileLearner {
 
 #[cfg(test)]
 mod tests;
+
+/// 计数饱和到 `u32`：设置页度量不因超大表回绕。
+fn saturate(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
 
 /// 删除「清理进行中」标记；本来就不存在也算成功（收尾幂等）。
 fn remove_clear_marker(dir: &Path) -> Result<(), LearnError> {

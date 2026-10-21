@@ -132,6 +132,10 @@ impl Host {
             page_size: 1,
             scheme: 0,
             jianpin_enabled: 1,
+            max_candidates: ffi::abi::LX_MAX_CANDIDATES_LIMIT,
+            fuzzy_mask: 0,
+            reserved0: 0,
+            reserved1: 0,
         };
         let mut out = ptr::null_mut();
         // SAFETY：config / path 活到调用结束；out 可写且句柄随后由 Drop 唯一释放。

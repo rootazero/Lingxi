@@ -1,7 +1,7 @@
 //! Focused production delivery tests; no baseline Cloud tests are modified.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::*;
-use crate::abi::{LX_HOST_CONFIG_VERSION, LxBytes, LxHostConfig};
+use crate::abi::{LX_HOST_CONFIG_VERSION, LX_MAX_CANDIDATES_LIMIT, LxBytes, LxHostConfig};
 use crate::ai_abi::{LxAiBatch, LxAiEvent, LxAiResult, lx_host_ai_deliver, lx_host_ai_process};
 use crate::host::{LxHost, create_impl};
 use ai::l2_contract::{AssociationMode, L2ProviderRequest, L2RequestStamp, context_digest};
@@ -27,6 +27,10 @@ impl Host {
             page_size: 2,
             scheme: 0,
             jianpin_enabled: 1,
+            max_candidates: LX_MAX_CANDIDATES_LIMIT,
+            fuzzy_mask: 0,
+            reserved0: 0,
+            reserved1: 0,
         };
         let host = Self(unsafe { create_impl(&cfg).unwrap() });
         let inner = host.inner();

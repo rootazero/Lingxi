@@ -88,7 +88,9 @@ fn lx_frame_layout() {
 
 #[test]
 fn lx_host_config_layout() {
-    assert_eq!(size_of::<LxHostConfig>(), 56);
+    // v3（settings UI Task 6，2026-10-21）：尾部新增 `max_candidates` / `fuzzy_mask` /
+    // 两个保留字段；v1（48）/ v2（56）只是读取视图，不再是当前布局。
+    assert_eq!(size_of::<LxHostConfig>(), 72);
     assert_eq!(align_of::<LxHostConfig>(), 8);
     assert_eq!(offset_of!(LxHostConfig, size), 0);
     assert_eq!(offset_of!(LxHostConfig, version), 4);
@@ -97,13 +99,87 @@ fn lx_host_config_layout() {
     assert_eq!(offset_of!(LxHostConfig, page_size), 40);
     assert_eq!(offset_of!(LxHostConfig, scheme), 44);
     assert_eq!(offset_of!(LxHostConfig, jianpin_enabled), 48);
+    assert_eq!(offset_of!(LxHostConfig, max_candidates), 52);
+    assert_eq!(offset_of!(LxHostConfig, fuzzy_mask), 56);
+    assert_eq!(offset_of!(LxHostConfig, reserved0), 60);
+    assert_eq!(offset_of!(LxHostConfig, reserved1), 64);
+}
+
+/// settings UI Task 6：四个新增只读 / 快照类型的 size / align / 逐字段 offset。
+#[test]
+fn settings_snapshot_layout_exact() {
+    assert_eq!(
+        (size_of::<LxHostSettings>(), align_of::<LxHostSettings>()),
+        (48, 4)
+    );
+    assert_eq!(offset_of!(LxHostSettings, size), 0);
+    assert_eq!(offset_of!(LxHostSettings, version), 4);
+    assert_eq!(offset_of!(LxHostSettings, scheme), 8);
+    assert_eq!(offset_of!(LxHostSettings, jianpin_enabled), 12);
+    assert_eq!(offset_of!(LxHostSettings, page_size), 16);
+    assert_eq!(offset_of!(LxHostSettings, max_candidates), 20);
+    assert_eq!(offset_of!(LxHostSettings, fuzzy_mask), 24);
+    assert_eq!(offset_of!(LxHostSettings, learning_enabled), 28);
+    assert_eq!(offset_of!(LxHostSettings, runtime_mutable_mask), 32);
+    assert_eq!(offset_of!(LxHostSettings, restart_required_mask), 36);
+    assert_eq!(offset_of!(LxHostSettings, reserved0), 40);
+    assert_eq!(offset_of!(LxHostSettings, reserved1), 44);
+
+    assert_eq!(
+        (
+            size_of::<LxLearningStatistics>(),
+            align_of::<LxLearningStatistics>()
+        ),
+        (48, 4)
+    );
+    assert_eq!(offset_of!(LxLearningStatistics, size), 0);
+    assert_eq!(offset_of!(LxLearningStatistics, version), 4);
+    assert_eq!(offset_of!(LxLearningStatistics, learning_enabled), 8);
+    assert_eq!(
+        offset_of!(LxLearningStatistics, statistics_clear_pending),
+        12
+    );
+    assert_eq!(offset_of!(LxLearningStatistics, user_words), 16);
+    assert_eq!(offset_of!(LxLearningStatistics, counts), 20);
+    assert_eq!(offset_of!(LxLearningStatistics, ngrams), 24);
+    assert_eq!(offset_of!(LxLearningStatistics, tick), 28);
+    assert_eq!(offset_of!(LxLearningStatistics, dropped_entries), 32);
+    assert_eq!(offset_of!(LxLearningStatistics, skipped_lines), 36);
+    assert_eq!(offset_of!(LxLearningStatistics, blocked_files), 40);
+    assert_eq!(offset_of!(LxLearningStatistics, corrupt_files), 44);
+
+    assert_eq!(
+        (
+            size_of::<LxDictionaryInfo>(),
+            align_of::<LxDictionaryInfo>()
+        ),
+        (40, 8)
+    );
+    assert_eq!(offset_of!(LxDictionaryInfo, size), 0);
+    assert_eq!(offset_of!(LxDictionaryInfo, version), 4);
+    assert_eq!(offset_of!(LxDictionaryInfo, entry_count), 8);
+    assert_eq!(offset_of!(LxDictionaryInfo, key_count), 12);
+    assert_eq!(offset_of!(LxDictionaryInfo, has_language_model), 16);
+    assert_eq!(offset_of!(LxDictionaryInfo, has_learner), 20);
+    assert_eq!(offset_of!(LxDictionaryInfo, dict_path), 24);
+
+    assert_eq!(
+        (size_of::<LxSchemeInfo>(), align_of::<LxSchemeInfo>()),
+        (32, 8)
+    );
+    assert_eq!(offset_of!(LxSchemeInfo, size), 0);
+    assert_eq!(offset_of!(LxSchemeInfo, version), 4);
+    assert_eq!(offset_of!(LxSchemeInfo, code), 8);
+    assert_eq!(offset_of!(LxSchemeInfo, reserved0), 12);
+    assert_eq!(offset_of!(LxSchemeInfo, protocol_key), 16);
 }
 
 #[test]
 fn abi_version_and_event_tags() {
     assert_eq!(LX_ABI_VERSION, 1);
-    // host config 版本与 `LX_ABI_VERSION` 独立演进。
-    assert_eq!(LX_HOST_CONFIG_VERSION, 2);
+    // host config 版本与 `LX_ABI_VERSION` 独立演进；v2 是只读兼容视图。
+    assert_eq!(LX_HOST_CONFIG_VERSION, 3);
+    assert_eq!(LX_HOST_CONFIG_VERSION_V2, 2);
     assert_eq!(LX_EV_NONE, 0);
     assert_eq!(LX_EV_CHAR, 1);
     assert_eq!(LX_EV_BACKSPACE, 2);
@@ -213,4 +289,47 @@ fn slice_view_layout_exact() {
     assert_eq!(offset_of!(LxViewRequest, highlight), 20);
     assert_eq!(offset_of!(LxViewRequest, flags), 24);
     assert_eq!(offset_of!(LxViewRequest, reserved0), 28);
+}
+
+/// settings UI Task 6：模糊音位序 / 运行时可变掩码 / 版本号全部冻结。
+///
+/// 位序必须与 `pinyin::FUZZY_RULES` 的迭代顺序一致，宿主不得自行发明位序。
+#[test]
+fn settings_bitmaps_and_versions_frozen() {
+    assert_eq!(LX_FUZZY_Z_ZH, 1 << 0);
+    assert_eq!(LX_FUZZY_C_CH, 1 << 1);
+    assert_eq!(LX_FUZZY_S_SH, 1 << 2);
+    assert_eq!(LX_FUZZY_N_L, 1 << 3);
+    assert_eq!(LX_FUZZY_F_H, 1 << 4);
+    assert_eq!(LX_FUZZY_R_L, 1 << 5);
+    assert_eq!(LX_FUZZY_AN_ANG, 1 << 6);
+    assert_eq!(LX_FUZZY_EN_ENG, 1 << 7);
+    assert_eq!(LX_FUZZY_IN_ING, 1 << 8);
+    assert_eq!(LX_FUZZY_IAN_IANG, 1 << 9);
+    assert_eq!(LX_FUZZY_UAN_UANG, 1 << 10);
+    assert_eq!(LX_FUZZY_MASK_ALL, 0x7FF);
+
+    assert_eq!(LX_SETTINGS_VERSION, 1);
+    assert_eq!(LX_DICTIONARY_INFO_VERSION, 1);
+    assert_eq!(LX_LEARNING_STATISTICS_VERSION, 1);
+    assert_eq!(LX_SCHEME_INFO_VERSION, 1);
+    assert_eq!(LX_MAX_CANDIDATES_LIMIT, 64);
+    assert_eq!(LX_PAGE_SIZE_LIMIT, 64);
+
+    // 运行时可变与必须重建的两组互不相交，且并集覆盖全部已知设置位。
+    assert_eq!(
+        LX_SETTINGS_RUNTIME_MUTABLE & LX_SETTINGS_RESTART_REQUIRED,
+        0
+    );
+    assert_eq!(
+        LX_SETTINGS_RUNTIME_MUTABLE | LX_SETTINGS_RESTART_REQUIRED,
+        LX_SETTING_SCHEME
+            | LX_SETTING_JIANPIN
+            | LX_SETTING_PAGE_SIZE
+            | LX_SETTING_MAX_CANDIDATES
+            | LX_SETTING_FUZZY_MASK
+            | LX_SETTING_LEARNING_ENABLED
+            | LX_SETTING_DICT_PATH
+            | LX_SETTING_LEARN_DIR
+    );
 }

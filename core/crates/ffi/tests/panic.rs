@@ -61,6 +61,10 @@ fn config(dict: &Path, learn: Option<&Path>) -> LxHostConfig {
         page_size: 9,
         scheme: 0,
         jianpin_enabled: 1,
+        max_candidates: ffi::abi::LX_MAX_CANDIDATES_LIMIT,
+        fuzzy_mask: 0,
+        reserved0: 0,
+        reserved1: 0,
     }
 }
 

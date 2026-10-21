@@ -17,6 +17,7 @@
 
 use core::ptr;
 use core::slice;
+use std::ffi::CString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -25,10 +26,15 @@ use std::sync::Mutex;
 use engine::MaintainOutcome;
 use engine::{Base, Candidate, Engine, EngineConfig, Error, Frame, InputScheme, KeyEvent};
 use learning::{FileLearner, LearnerConfig};
+use pinyin::FuzzyMask;
 
 use crate::abi::{
-    LX_ABI_VERSION, LX_HOST_CONFIG_VERSION, LxBytes, LxEvent, LxFrame, LxHostConfig,
-    LxSliceRequest, LxSliceResult, LxStatus, LxViewRequest,
+    LX_ABI_VERSION, LX_DICTIONARY_INFO_VERSION, LX_FUZZY_MASK_ALL, LX_HOST_CONFIG_VERSION,
+    LX_HOST_CONFIG_VERSION_V2, LX_LEARNING_STATISTICS_VERSION, LX_MAX_CANDIDATES_LIMIT,
+    LX_PAGE_SIZE_LIMIT, LX_SCHEME_INFO_VERSION, LX_SETTINGS_RESTART_REQUIRED,
+    LX_SETTINGS_RUNTIME_MUTABLE, LX_SETTINGS_VERSION, LxBytes, LxDictionaryInfo, LxEvent, LxFrame,
+    LxHostConfig, LxHostSettings, LxLearningStatistics, LxSchemeInfo, LxSliceRequest,
+    LxSliceResult, LxStatus, LxViewRequest,
 };
 use crate::decode::{DecodedEvent, decode_event, decode_slice_request, decode_view_request};
 use crate::frame::FrameStore;
@@ -133,6 +139,10 @@ pub struct LxHost {
 /// 因此这里**不再**单独保存 learner 字段。
 pub(crate) struct LxHostInner {
     engine: Engine,
+    /// 创建时基础词库的绝对路径（CString 堆缓冲稳定，供 `lx_host_dictionary_info` 借用）。
+    dict_path: CString,
+    /// 创建时是否启用了 learner（只影响查询结果，学习器本身由 engine 持有）。
+    has_learner: bool,
     l2_input: Option<l2::L2Input>,
     l2_overlay: Option<crate::ai_wire::l2_overlay::L2OverlayView>,
     /// 展示拼音 owned 借用缓冲（`lx_host_display_pinyin`）；只与 `display_pinyin_generation`
@@ -623,7 +633,7 @@ unsafe fn read_optional_path(bytes: LxBytes) -> Result<Option<PathBuf>, LxStatus
 
 /// v1 `LxHostConfig` 视图（48 字节）：尾部没有 `jianpin_enabled`。
 ///
-/// 只在 `size == 48` 时使用；**不得**把 48 字节的指针直接当 v2 读取尾部字段（会越界）。
+/// 只在 `size == 48` 时使用；**不得**把 48 字节的指针直接当 v2/v3 读取尾部字段（会越界）。
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 struct LxHostConfigV1 {
@@ -635,30 +645,55 @@ struct LxHostConfigV1 {
     scheme: u32,
 }
 
-const V1_SIZE: u32 = core::mem::size_of::<LxHostConfigV1>() as u32;
-const V2_SIZE: u32 = core::mem::size_of::<LxHostConfig>() as u32;
+/// v2 `LxHostConfig` 视图（56 字节）：尾部到 `jianpin_enabled` 为止。
+///
+/// 只在 `size == 56` 时使用；**不得**把 56 字节的指针直接当 v3 读取偏移 52 之后的字段。
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct LxHostConfigV2 {
+    size: u32,
+    version: u32,
+    dict_path: LxBytes,
+    learn_dir: LxBytes,
+    page_size: u32,
+    scheme: u32,
+    jianpin_enabled: u32,
+}
 
-// 布局冻结：v1 = 48、v2 = 56（`jianpin_enabled` 在偏移 48）。
+const V1_SIZE: u32 = core::mem::size_of::<LxHostConfigV1>() as u32;
+const V2_SIZE: u32 = core::mem::size_of::<LxHostConfigV2>() as u32;
+const V3_SIZE: u32 = core::mem::size_of::<LxHostConfig>() as u32;
+
+// 布局冻结：v1 = 48、v2 = 56（`jianpin_enabled` 在偏移 48）、v3 = 72（`max_candidates`
+// 在偏移 52、`fuzzy_mask` 在 56、两个保留字段在 60 / 64）。
 const _: () = assert!(V1_SIZE == 48);
 const _: () = assert!(V2_SIZE == 56);
+const _: () = assert!(V3_SIZE == 72);
 
-/// 读取并校验 `lx_host_config`（`size` / `version` / `page_size` / `jianpin_enabled`）。
+/// v1 / v2 缺失字段的引擎默认值：与 `EngineConfig::new` 的 `max_candidates` 一致。
+const DEFAULT_MAX_CANDIDATES: u32 = LX_MAX_CANDIDATES_LIMIT;
+
+/// 读取并校验 `lx_host_config`（`size` / `version` / `page_size` / `scheme` /
+/// `jianpin_enabled` / `max_candidates` / `fuzzy_mask` / 保留位）。
 ///
-/// 版本化读取（settings UI Task 4，2026-10-18）：先只读偏移 0 的 `size`，再按**声明长度**
-/// 选择视图：
-/// - `size == 48` 读取 [`LxHostConfigV1`]（尾部没有 `jianpin_enabled`），要求
-///   `version == LX_ABI_VERSION`；`jianpin_enabled` 取旧宿主语义 1（简拼开）。
-/// - `size == 56` 读取公开 [`LxHostConfig`]，要求 `version == LX_HOST_CONFIG_VERSION`，
-///   并校验偏移 48 的 `jianpin_enabled` 只取 0 / 1。
+/// 版本化读取（settings UI Task 4，2026-10-18；Task 6 扩展 v3，2026-10-21）：先只读偏移 0
+/// 的 `size`，再按**声明长度**选择视图：
+/// - `size == 48` 读取 [`LxHostConfigV1`]，要求 `version == LX_ABI_VERSION`；
+///   `jianpin_enabled` 取旧宿主语义 1（简拼开），`max_candidates` 取引擎默认 64，
+///   `fuzzy_mask` 取 0。
+/// - `size == 56` 读取 [`LxHostConfigV2`]，要求 `version == LX_HOST_CONFIG_VERSION_V2`；
+///   `max_candidates` 取引擎默认 64，`fuzzy_mask` 取 0。
+/// - `size == 72` 读取公开 [`LxHostConfig`]，要求 `version == LX_HOST_CONFIG_VERSION`，
+///   并校验 `max_candidates ∈ 1..=64`、`fuzzy_mask & !LX_FUZZY_MASK_ALL == 0`、两个保留
+///   字段为 0。
 /// - 其余 `size`，或 `size` / `version` 不匹配 ⇒ `Err(InvalidArgument)`。
 ///
 /// 任何路径都只按声明 `size` 读取，绝不读边界外内存；`size` 是调用方声明，本函数不据此
 /// 推断缓冲区真实长度（调用方仍须保证可读）。
 ///
-/// 返回值只是 Rust 侧的解码载体，**不是**归一化的 v2 视图：`size` / `version` 原样保留
-/// 调用方声明的值（v1 返回 `48` / `LX_ABI_VERSION`），唯一被补齐的是 v1 缺失的
-/// `jianpin_enabled = 1`。下游不得把返回值当作 56 字节的 v2 布局回写缓冲区，也不得越过
-/// 声明 `size` 推断缓冲区真实长度。
+/// 返回值只是 Rust 侧的解码载体，**不是**归一化的 v3 视图：`size` / `version` 原样保留
+/// 调用方声明的值（v1 返回 `48` / `LX_ABI_VERSION`），被补齐的只有缺失字段。下游不得把
+/// 返回值当作 72 字节的 v3 布局回写缓冲区，也不得越过声明 `size` 推断缓冲区真实长度。
 ///
 /// # Safety
 /// `config` 非空时必须指向一个 `LxHostConfig`（至少 `size` 字段可读）。
@@ -684,25 +719,67 @@ unsafe fn read_config(config: *const LxHostConfig) -> Result<LxHostConfig, LxSta
                 scheme: v1.scheme,
                 // v1 没有尾部字段：旧宿主语义为简拼开。
                 jianpin_enabled: 1,
+                max_candidates: DEFAULT_MAX_CANDIDATES,
+                fuzzy_mask: 0,
+                reserved0: 0,
+                reserved1: 0,
             }
         }
         size if size == V2_SIZE => {
             let version = unsafe { ptr::read_unaligned(config.cast::<u32>().add(1)) };
+            if version != LX_HOST_CONFIG_VERSION_V2 {
+                return Err(LxStatus::InvalidArgument);
+            }
+            let v2 = unsafe { ptr::read_unaligned(config.cast::<LxHostConfigV2>()) };
+            LxHostConfig {
+                size: v2.size,
+                version: v2.version,
+                dict_path: v2.dict_path,
+                learn_dir: v2.learn_dir,
+                page_size: v2.page_size,
+                scheme: v2.scheme,
+                jianpin_enabled: v2.jianpin_enabled,
+                max_candidates: DEFAULT_MAX_CANDIDATES,
+                fuzzy_mask: 0,
+                reserved0: 0,
+                reserved1: 0,
+            }
+        }
+        size if size == V3_SIZE => {
+            let version = unsafe { ptr::read_unaligned(config.cast::<u32>().add(1)) };
             if version != LX_HOST_CONFIG_VERSION {
                 return Err(LxStatus::InvalidArgument);
             }
-            let v2 = unsafe { ptr::read_unaligned(config) };
-            if v2.jianpin_enabled > 1 {
-                return Err(LxStatus::InvalidArgument);
-            }
-            v2
+            unsafe { ptr::read_unaligned(config) }
         }
         _ => return Err(LxStatus::InvalidArgument),
     };
-    if !(1..=64).contains(&cfg.page_size) {
+    if !(1..=LX_PAGE_SIZE_LIMIT).contains(&cfg.page_size)
+        || cfg.jianpin_enabled > 1
+        || !(1..=LX_MAX_CANDIDATES_LIMIT).contains(&cfg.max_candidates)
+        || cfg.fuzzy_mask & !LX_FUZZY_MASK_ALL != 0
+        || cfg.reserved0 != 0
+        || cfg.reserved1 != 0
+    {
         return Err(LxStatus::InvalidArgument);
     }
     Ok(cfg)
+}
+
+/// `u32` 位图 → 引擎 [`FuzzyMask`]；调用方已保证未定义位为 0。
+fn fuzzy_mask_from_bits(bits: u32) -> FuzzyMask {
+    pinyin::FUZZY_RULES
+        .into_iter()
+        .fold(FuzzyMask::NONE, |mask, rule| {
+            mask.with(rule, bits & (1 << rule as u32) != 0)
+        })
+}
+
+/// 引擎 [`FuzzyMask`] → `u32` 位图（`LxHostSettings.fuzzy_mask` 的唯一编码）。
+fn fuzzy_mask_bits(mask: FuzzyMask) -> u32 {
+    pinyin::FUZZY_RULES.into_iter().fold(0, |bits, rule| {
+        bits | (u32::from(mask.contains(rule)) << rule as u32)
+    })
 }
 
 /// `scheme` 编码（spec §3.4，与 settings UI 的固定顺序一致）：
@@ -728,6 +805,19 @@ fn scheme_from(code: u32) -> Result<InputScheme, LxStatus> {
         .and_then(|index| SCHEME_NAMES.get(index))
         .ok_or(LxStatus::InvalidArgument)?;
     InputScheme::by_name(name).ok_or(LxStatus::Internal)
+}
+
+/// `InputScheme` → 冻结编码（[`scheme_from`] 的逆）。
+///
+/// `InputScheme` 的实现保证可返回自身协议名（`canonical_name`），而协议名一定在
+/// [`SCHEME_NAMES`] 里；仍以安全阀形式给出 `0`（quanpin）作为不可能路径的兜底，避免
+/// 在任何情况下 panic 穿过 ABI。
+fn scheme_code(scheme: InputScheme) -> u32 {
+    scheme
+        .canonical_name()
+        .and_then(|name| SCHEME_NAMES.iter().position(|known| *known == name))
+        .and_then(|index| u32::try_from(index).ok())
+        .unwrap_or(0)
 }
 
 /// `DecodedEvent` → 引擎 `KeyEvent`；导航与 `Reset` 由 FFI 层直接处理，返回 `None`。
@@ -778,6 +868,13 @@ unsafe fn create_impl(config: *const LxHostConfig) -> Result<*mut LxHost, LxStat
     };
     let learn_dir = unsafe { read_optional_path(cfg.learn_dir) }?;
     let scheme = scheme_from(cfg.scheme)?;
+    let has_learner = learn_dir.is_some();
+    // 词库路径在 v3 已通过 `read_optional_path` 校验为 UTF-8 且不含 NUL，故 `CString::new`
+    // 只会在内部布局异常时失败（保守返回参数错误）。
+    let dict_path_c = match CString::new(dict_path.to_string_lossy().as_bytes()) {
+        Ok(path) => path,
+        Err(_) => return Err(LxStatus::InvalidArgument),
+    };
 
     let base = match Base::open(&dict_path) {
         Ok(base) => base,
@@ -786,8 +883,11 @@ unsafe fn create_impl(config: *const LxHostConfig) -> Result<*mut LxHost, LxStat
         Err(_) => return Err(LxStatus::Internal),
     };
     let mut engine_config = EngineConfig::new(scheme);
-    // settings UI Task 4：解码后的开关直接写入 EngineConfig，不在 `LxHostInner` 留镜像字段。
+    // settings UI Task 4 / Task 6：解码后的开关直接写入 EngineConfig，不在 `LxHostInner`
+    // 留镜像字段；`max_candidates` / `fuzzy` 同理（默认值已由 `EngineConfig::new` 给出）。
     engine_config.jianpin_enabled = cfg.jianpin_enabled != 0;
+    engine_config.max_candidates = cfg.max_candidates as usize;
+    engine_config.fuzzy = fuzzy_mask_from_bits(cfg.fuzzy_mask);
     let mut engine = Engine::new(base, engine_config);
     if let Some(dir) = learn_dir {
         engine = engine.with_learner(Box::new(FileLearner::open(&dir, LearnerConfig::default())));
@@ -795,6 +895,8 @@ unsafe fn create_impl(config: *const LxHostConfig) -> Result<*mut LxHost, LxStat
 
     let inner = LxHostInner {
         engine,
+        dict_path: dict_path_c,
+        has_learner,
         l2_input: None,
         l2_overlay: None,
         display_pinyin_scratch: Vec::new(),
@@ -1338,6 +1440,402 @@ pub unsafe extern "C" fn lx_host_set_jianpin(host: *mut LxHost, enabled: u32) ->
     )
 }
 
+/// `set_page_size` 实现体：修改每页候选数并发布按新窗口切分的帧。
+///
+/// 只影响 FFI 展示层（[`LxHostInner::window_limit`]），不改 engine 配置、不重建候选，因此
+/// 不调用 `invalidate_candidates`；展示导航（window / highlight / 精确 view）复位到首屏。
+/// 值不变是真 no-op（仍重发当前帧）。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；可为 null。
+unsafe fn set_page_size_impl(host: *mut LxHost, page_size: u32) -> Result<(), LxStatus> {
+    if host.is_null() || !(1..=LX_PAGE_SIZE_LIMIT).contains(&page_size) {
+        return Err(LxStatus::InvalidArgument);
+    }
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    if inner.page_size == page_size {
+        inner.publish()?;
+        return Ok(());
+    }
+    inner.page_size = page_size;
+    inner.window_start = 0;
+    inner.highlight = 0;
+    inner.view_limit = 0;
+    inner.generation = inner.generation.wrapping_add(1);
+    inner.publish()?;
+    Ok(())
+}
+
+/// 修改每页候选数（settings UI Task 6，2026-10-21）。`page_size` 有效范围 `1..=64`；
+/// 超出范围或 `host` 为 null 返回 [`LxStatus::InvalidArgument`] 且不改状态。
+///
+/// 成功时把重切窗口后的帧写入 `FrameStore`，取帧约定与 [`lx_host_set_scheme`] 相同。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_set_page_size(host: *mut LxHost, page_size: u32) -> LxStatus {
+    unsafe { clear_slice_borrow(host) };
+    unsafe { clear_ai_borrow(host) };
+    ffi_guard(
+        || match unsafe { set_page_size_impl(host, page_size) } {
+            Ok(()) => LxStatus::Ok,
+            Err(status) => status,
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// `set_max_candidates` 实现体：修改候选总数上限并发布新帧。
+///
+/// 与 [`Engine::set_max_candidates`] 同语义：值不变是真 no-op；值变化时清空未提交合成、
+/// 保留 `last_commit` 与学习状态，并复位展示层导航。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；可为 null。
+unsafe fn set_max_candidates_impl(host: *mut LxHost, max: u32) -> Result<(), LxStatus> {
+    if host.is_null() || !(1..=LX_MAX_CANDIDATES_LIMIT).contains(&max) {
+        return Err(LxStatus::InvalidArgument);
+    }
+    let max = max as usize;
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    if inner.engine.config().max_candidates == max {
+        inner.publish()?;
+        return Ok(());
+    }
+    inner.invalidate_candidates();
+    inner.generation = inner.generation.wrapping_add(1);
+    let engine_frame = inner.engine.set_max_candidates(max);
+    inner.preedit.clone_from(&engine_frame.preedit);
+    inner.truncated = engine_frame.truncated;
+    inner.window_start = 0;
+    inner.highlight = 0;
+    inner.view_limit = 0;
+    inner.publish_frame(&engine_frame, inner.window_limit())?;
+    Ok(())
+}
+
+/// 修改候选总数上限（settings UI Task 6）。有效范围 `1..=64`；其余值、null 句柄返回
+/// [`LxStatus::InvalidArgument`]。成功时把新帧写入 `FrameStore`，取帧约定同
+/// [`lx_host_set_scheme`]。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_set_max_candidates(host: *mut LxHost, max: u32) -> LxStatus {
+    unsafe { clear_slice_borrow(host) };
+    unsafe { clear_ai_borrow(host) };
+    ffi_guard(
+        || match unsafe { set_max_candidates_impl(host, max) } {
+            Ok(()) => LxStatus::Ok,
+            Err(status) => status,
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// `set_fuzzy_mask` 实现体：安装模糊音位掩码并发布新帧。
+///
+/// 位序由 `pinyin::FUZZY_RULES` 定义（见 `LX_FUZZY_*`）；未定义位置为 1 视为参数错误。
+/// 与 [`Engine::set_fuzzy_mask`] 同语义：值不变是真 no-op；值变化时清空未提交合成。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；可为 null。
+unsafe fn set_fuzzy_mask_impl(host: *mut LxHost, mask: u32) -> Result<(), LxStatus> {
+    if host.is_null() || mask & !LX_FUZZY_MASK_ALL != 0 {
+        return Err(LxStatus::InvalidArgument);
+    }
+    let fuzzy = fuzzy_mask_from_bits(mask);
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    if inner.engine.config().fuzzy == fuzzy {
+        inner.publish()?;
+        return Ok(());
+    }
+    inner.invalidate_candidates();
+    inner.generation = inner.generation.wrapping_add(1);
+    let engine_frame = inner.engine.set_fuzzy_mask(fuzzy);
+    inner.preedit.clone_from(&engine_frame.preedit);
+    inner.truncated = engine_frame.truncated;
+    inner.window_start = 0;
+    inner.highlight = 0;
+    inner.view_limit = 0;
+    inner.publish_frame(&engine_frame, inner.window_limit())?;
+    Ok(())
+}
+
+/// 修改模糊音掩码（settings UI Task 6）。`mask` 只能包含 `LX_FUZZY_*` 定义的位；未定义位、
+/// null 句柄返回 [`LxStatus::InvalidArgument`]。成功时把新帧写入 `FrameStore`，取帧约定同
+/// [`lx_host_set_scheme`]。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_set_fuzzy_mask(host: *mut LxHost, mask: u32) -> LxStatus {
+    unsafe { clear_slice_borrow(host) };
+    unsafe { clear_ai_borrow(host) };
+    ffi_guard(
+        || match unsafe { set_fuzzy_mask_impl(host, mask) } {
+            Ok(()) => LxStatus::Ok,
+            Err(status) => status,
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// 学习开关（settings UI Task 6）。`enabled` 只接受 `0` / `1`。
+///
+/// 本入口**不**改变帧：学习开关不影响当前候选/合成，故不重发布、不推进 generation（与
+/// [`Engine::set_learning`] 一致）。值不变仍为成功 no-op。null 句柄或非法值返回
+/// [`LxStatus::InvalidArgument`] 且不改状态。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_set_learning_enabled(host: *mut LxHost, enabled: u32) -> LxStatus {
+    unsafe { clear_slice_borrow(host) };
+    unsafe { clear_ai_borrow(host) };
+    ffi_guard(
+        || {
+            if host.is_null() || enabled > 1 {
+                return LxStatus::InvalidArgument;
+            }
+            let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+            inner.engine.set_learning(enabled == 1);
+            LxStatus::Ok
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// 校验调用方提供的输出缓冲区头（`size` / `version`），成功返回 `()`。
+///
+/// 约定（F5）：调用方先写 `size = sizeof(T)`、`version = LX_*_VERSION`；不匹配即
+/// [`LxStatus::InvalidArgument`]，且**不写入任何字段**。
+unsafe fn check_out_header(
+    out: *const u32,
+    expected_size: u32,
+    expected_version: u32,
+) -> Result<(), LxStatus> {
+    if out.is_null() {
+        return Err(LxStatus::InvalidArgument);
+    }
+    let size = unsafe { ptr::read_unaligned(out) };
+    let version = unsafe { ptr::read_unaligned(out.add(1)) };
+    if size != expected_size || version != expected_version {
+        return Err(LxStatus::InvalidArgument);
+    }
+    Ok(())
+}
+
+/// 读当前运行时设置快照（settings UI Task 6）。只读、不推进 generation、不重发布帧。
+///
+/// `out_settings` 必须非空，且 `size == sizeof(LxHostSettings)`（48）、
+/// `version == LX_SETTINGS_VERSION`；否则返回 [`LxStatus::InvalidArgument`] 且不写入。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；`out_settings` 指向可写缓冲区。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_settings(
+    host: *mut LxHost,
+    out_settings: *mut LxHostSettings,
+) -> LxStatus {
+    unsafe { clear_slice_borrow(host) };
+    unsafe { clear_ai_borrow(host) };
+    ffi_guard(
+        || {
+            if host.is_null() {
+                return LxStatus::InvalidArgument;
+            }
+            let expected = core::mem::size_of::<LxHostSettings>() as u32;
+            if let Err(status) = unsafe {
+                check_out_header(out_settings.cast::<u32>(), expected, LX_SETTINGS_VERSION)
+            } {
+                return status;
+            }
+            let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+            let config = inner.engine.config();
+            let settings = LxHostSettings {
+                size: expected,
+                version: LX_SETTINGS_VERSION,
+                scheme: scheme_code(config.scheme.clone()),
+                jianpin_enabled: u32::from(config.jianpin_enabled),
+                page_size: inner.page_size,
+                max_candidates: u32::try_from(config.max_candidates)
+                    .unwrap_or(LX_MAX_CANDIDATES_LIMIT),
+                fuzzy_mask: fuzzy_mask_bits(config.fuzzy),
+                learning_enabled: u32::from(inner.engine.learning_enabled()),
+                runtime_mutable_mask: LX_SETTINGS_RUNTIME_MUTABLE,
+                restart_required_mask: LX_SETTINGS_RESTART_REQUIRED,
+                reserved0: 0,
+                reserved1: 0,
+            };
+            unsafe { ptr::write_unaligned(out_settings, settings) };
+            LxStatus::Ok
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// 读学习统计快照（settings UI Task 6）。只读、无副作用、不落盘、不推进 generation。
+///
+/// `out_statistics` 必须非空，且 `size == sizeof(LxLearningStatistics)`（48）、
+/// `version == LX_LEARNING_STATISTICS_VERSION`；否则返回 [`LxStatus::InvalidArgument`]
+/// 且不写入。计数字段饱和到 `u32::MAX`，不回绕。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；`out_statistics` 指向可写缓冲区。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_learning_statistics(
+    host: *mut LxHost,
+    out_statistics: *mut LxLearningStatistics,
+) -> LxStatus {
+    unsafe { clear_slice_borrow(host) };
+    unsafe { clear_ai_borrow(host) };
+    ffi_guard(
+        || {
+            if host.is_null() {
+                return LxStatus::InvalidArgument;
+            }
+            let expected = core::mem::size_of::<LxLearningStatistics>() as u32;
+            if let Err(status) = unsafe {
+                check_out_header(
+                    out_statistics.cast::<u32>(),
+                    expected,
+                    LX_LEARNING_STATISTICS_VERSION,
+                )
+            } {
+                return status;
+            }
+            let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+            let stats = inner.engine.learning_statistics();
+            let statistics = LxLearningStatistics {
+                size: expected,
+                version: LX_LEARNING_STATISTICS_VERSION,
+                learning_enabled: u32::from(stats.enabled),
+                statistics_clear_pending: u32::from(stats.statistics_clear_pending),
+                user_words: stats.user_words,
+                counts: stats.counts,
+                ngrams: stats.ngrams,
+                tick: stats.tick,
+                dropped_entries: stats.dropped_entries,
+                skipped_lines: stats.skipped_lines,
+                blocked_files: stats.blocked_files,
+                corrupt_files: stats.corrupt_files,
+            };
+            unsafe { ptr::write_unaligned(out_statistics, statistics) };
+            LxStatus::Ok
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// 读基础词库信息（settings UI Task 6）。只读、无副作用、不推进 generation。
+///
+/// `out_info.dict_path` 是**借用**：仅在当前调用返回后、同一 handle 下一次任意调用开始前
+/// 有效；宿主必须在此期间复制 `len` 字节。`out_info` 的 `size` / `version` 必须为
+/// `sizeof(LxDictionaryInfo)`（40）/ `LX_DICTIONARY_INFO_VERSION`。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；`out_info` 指向可写缓冲区。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_dictionary_info(
+    host: *mut LxHost,
+    out_info: *mut LxDictionaryInfo,
+) -> LxStatus {
+    unsafe { clear_slice_borrow(host) };
+    unsafe { clear_ai_borrow(host) };
+    ffi_guard(
+        || {
+            if host.is_null() {
+                return LxStatus::InvalidArgument;
+            }
+            let expected = core::mem::size_of::<LxDictionaryInfo>() as u32;
+            if let Err(status) = unsafe {
+                check_out_header(out_info.cast::<u32>(), expected, LX_DICTIONARY_INFO_VERSION)
+            } {
+                return status;
+            }
+            let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+            let bytes = inner.dict_path.as_bytes();
+            let info = LxDictionaryInfo {
+                size: expected,
+                version: LX_DICTIONARY_INFO_VERSION,
+                entry_count: u32::try_from(inner.engine.dictionary_entry_count())
+                    .unwrap_or(u32::MAX),
+                key_count: u32::try_from(inner.engine.dictionary_key_count()).unwrap_or(u32::MAX),
+                has_language_model: u32::from(inner.engine.has_language_model()),
+                has_learner: u32::from(inner.has_learner),
+                dict_path: LxBytes {
+                    ptr: bytes.as_ptr(),
+                    len: u32::try_from(bytes.len()).unwrap_or(u32::MAX),
+                    _pad: 0,
+                },
+            };
+            unsafe { ptr::write_unaligned(out_info, info) };
+            LxStatus::Ok
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// 读某个输入方案的静态元数据（settings UI Task 6 的多输入法支持）。只读、幂等。
+///
+/// `code` 必须是 `0..=7`（与 `LxHostConfig.scheme` 同一冻结顺序）；否则返回
+/// [`LxStatus::InvalidArgument`]。`out_info.protocol_key` 指向静态字节，存活期与进程一致，
+/// 宿主可长期保存；`size` / `version` 必须为 `sizeof(LxSchemeInfo)`（32）/
+/// `LX_SCHEME_INFO_VERSION`。
+///
+/// 注意：本入口不依赖 `host`，但保留 `host` 参数以便与其它入口共享借用终止语义；`host`
+/// 为 null 时返回 [`LxStatus::InvalidArgument`]。
+///
+/// # Safety
+/// `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；`out_info` 指向可写缓冲区。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_scheme_info(
+    host: *mut LxHost,
+    code: u32,
+    out_info: *mut LxSchemeInfo,
+) -> LxStatus {
+    unsafe { clear_slice_borrow(host) };
+    unsafe { clear_ai_borrow(host) };
+    ffi_guard(
+        || {
+            if host.is_null() {
+                return LxStatus::InvalidArgument;
+            }
+            let index = usize::try_from(code)
+                .ok()
+                .filter(|index| *index < SCHEME_NAMES.len())
+                .ok_or(LxStatus::InvalidArgument);
+            let index = match index {
+                Ok(index) => index,
+                Err(status) => return status,
+            };
+            let expected = core::mem::size_of::<LxSchemeInfo>() as u32;
+            if let Err(status) = unsafe {
+                check_out_header(out_info.cast::<u32>(), expected, LX_SCHEME_INFO_VERSION)
+            } {
+                return status;
+            }
+            let name = SCHEME_NAMES[index].as_bytes();
+            let info = LxSchemeInfo {
+                size: expected,
+                version: LX_SCHEME_INFO_VERSION,
+                code,
+                reserved0: 0,
+                protocol_key: LxBytes {
+                    ptr: name.as_ptr(),
+                    len: u32::try_from(name.len()).unwrap_or(u32::MAX),
+                    _pad: 0,
+                },
+            };
+            unsafe { ptr::write_unaligned(out_info, info) };
+            LxStatus::Ok
+        },
+        LxStatus::Internal,
+    )
+}
+
 /// `can_accept_input_key` 实现体：只读询问 Engine 这个键当前能否进入合成。
 ///
 /// 不推进 `generation`、不改合成/词图/候选，也不写 `FrameStore`。
@@ -1658,6 +2156,7 @@ mod tests {
     use super::*;
     use crate::abi::{
         LX_EV_BACKSPACE, LX_EV_CHAR, LX_EV_MOVE_PAGE, LX_EV_MOVE_SELECTION, LX_EV_SPACE,
+        LX_FUZZY_IN_ING, LX_FUZZY_Z_ZH,
     };
     use engine::testkit::SAMPLE_TSV;
 
@@ -1696,6 +2195,10 @@ mod tests {
             page_size: 9,
             scheme: 0,
             jianpin_enabled: 1,
+            max_candidates: LX_MAX_CANDIDATES_LIMIT,
+            fuzzy_mask: 0,
+            reserved0: 0,
+            reserved1: 0,
         }
     }
 
@@ -1744,6 +2247,18 @@ mod tests {
             learn_dir: empty_bytes(),
             page_size: 9,
             scheme,
+        }
+    }
+
+    fn config_v2(dict: &Path, jianpin_enabled: u32) -> LxHostConfigV2 {
+        LxHostConfigV2 {
+            size: V2_SIZE,
+            version: LX_HOST_CONFIG_VERSION_V2,
+            dict_path: lx_bytes(dict.to_str().unwrap()),
+            learn_dir: empty_bytes(),
+            page_size: 9,
+            scheme: 0,
+            jianpin_enabled,
         }
     }
 
@@ -2338,19 +2853,30 @@ mod tests {
         unsafe { lx_host_destroy(host) };
     }
 
-    /// v2（56 字节、`version == LX_HOST_CONFIG_VERSION`）读取偏移 48 的 `jianpin_enabled`，
-    /// 并直接写入 `EngineConfig`（宿主不保存第二份状态）。
+    /// v2（56 字节、`version == LX_HOST_CONFIG_VERSION_V2`）读取偏移 48 的
+    /// `jianpin_enabled`，并直接写入 `EngineConfig`（宿主不保存第二份状态）；v2 没有
+    /// `max_candidates` / `fuzzy_mask`，按引擎默认补齐。
     #[test]
     fn host_config_v2_tail_field() {
         let (_dir, dict) = sample_dict();
-        let mut cfg = config(&dict, None);
-        cfg.jianpin_enabled = 0;
-        let decoded = unsafe { read_config(&cfg) }.unwrap();
+        let v2 = config_v2(&dict, 0);
+        let decoded =
+            unsafe { read_config((&v2 as *const LxHostConfigV2).cast::<LxHostConfig>()) }.unwrap();
         assert_eq!(decoded.size, V2_SIZE);
-        assert_eq!(decoded.version, LX_HOST_CONFIG_VERSION);
+        assert_eq!(decoded.version, LX_HOST_CONFIG_VERSION_V2);
         assert_eq!(decoded.jianpin_enabled, 0);
+        assert_eq!(decoded.max_candidates, DEFAULT_MAX_CANDIDATES);
+        assert_eq!(decoded.fuzzy_mask, 0);
 
-        let host = unsafe { create_host(&cfg) };
+        let mut out: *mut LxHost = ptr::null_mut();
+        let status = unsafe {
+            lx_host_create(
+                (&v2 as *const LxHostConfigV2).cast::<LxHostConfig>(),
+                &mut out,
+            )
+        };
+        assert_eq!(status, LxStatus::Ok);
+        let host = out;
         assert!(!unsafe { engine_config(host) }.jianpin_enabled);
         let frame = unsafe { feed(host, "nh") };
         assert!(
@@ -2360,6 +2886,57 @@ mod tests {
             "v2 关闭简拼后 `nh` 不得命中简拼词"
         );
         unsafe { lx_host_destroy(host) };
+    }
+
+    /// v3（72 字节、`version == LX_HOST_CONFIG_VERSION`）尾部字段：`max_candidates` /
+    /// `fuzzy_mask` 落进 `EngineConfig`，保留字段必须为 0，越界 / 未定义模糊位必须拒绝。
+    #[test]
+    fn host_config_v3_tail_fields() {
+        let (_dir, dict) = sample_dict();
+        let mut cfg = config(&dict, None);
+        cfg.max_candidates = 17;
+        cfg.fuzzy_mask = LX_FUZZY_Z_ZH | LX_FUZZY_IN_ING;
+        let decoded = unsafe { read_config(&cfg) }.unwrap();
+        assert_eq!(decoded.size, V3_SIZE);
+        assert_eq!(decoded.max_candidates, 17);
+        assert_eq!(decoded.fuzzy_mask, LX_FUZZY_Z_ZH | LX_FUZZY_IN_ING);
+
+        // 保留字段必须为 0；非零值（含高位全 1）必须拒绝。
+        for reserved in [1u32, u32::MAX] {
+            let mut bad = cfg;
+            bad.reserved0 = reserved;
+            assert_eq!(
+                unsafe { read_config(&bad) }.unwrap_err(),
+                LxStatus::InvalidArgument,
+                "reserved0 = {reserved} 必须拒绝"
+            );
+            let mut bad = cfg;
+            bad.reserved1 = reserved;
+            assert_eq!(
+                unsafe { read_config(&bad) }.unwrap_err(),
+                LxStatus::InvalidArgument,
+                "reserved1 = {reserved} 必须拒绝"
+            );
+        }
+
+        // max_candidates 超出 1..=64。
+        for max in [0u32, LX_MAX_CANDIDATES_LIMIT + 1] {
+            let mut bad = cfg;
+            bad.max_candidates = max;
+            assert_eq!(
+                unsafe { read_config(&bad) }.unwrap_err(),
+                LxStatus::InvalidArgument,
+                "max_candidates = {max} 必须拒绝"
+            );
+        }
+
+        // fuzzy_mask 未定义位。
+        let mut bad = cfg;
+        bad.fuzzy_mask |= 1 << 20;
+        assert_eq!(
+            unsafe { read_config(&bad) }.unwrap_err(),
+            LxStatus::InvalidArgument
+        );
     }
 
     /// 未知 / 过短 `size`、`size` 与 `version` 交叉不匹配、尾部字段非 0/1 全部拒绝；
@@ -2378,7 +2955,7 @@ mod tests {
             );
         }
 
-        // v2 size（56）配 v1 version（1）。
+        // v3 size（72）配 v1 version（1）。
         let mut v1_version = config(&dict, None);
         v1_version.version = LX_ABI_VERSION;
         assert_eq!(
@@ -2386,13 +2963,35 @@ mod tests {
             LxStatus::InvalidArgument
         );
 
-        // v1 size（48）配 v2 version（2）。
+        // v1 size（48）配 v3 version（3）。
         let v1 = LxHostConfigV1 {
             version: LX_HOST_CONFIG_VERSION,
             ..config_v1(&dict, 0)
         };
         assert_eq!(
             unsafe { read_config((&v1 as *const LxHostConfigV1).cast::<LxHostConfig>()) }
+                .unwrap_err(),
+            LxStatus::InvalidArgument
+        );
+
+        // v2 size（56）配 v1 version（1）。
+        let v2 = LxHostConfigV2 {
+            version: LX_ABI_VERSION,
+            ..config_v2(&dict, 1)
+        };
+        assert_eq!(
+            unsafe { read_config((&v2 as *const LxHostConfigV2).cast::<LxHostConfig>()) }
+                .unwrap_err(),
+            LxStatus::InvalidArgument
+        );
+
+        // v2 size（56）配 v3 version（3）。
+        let v2 = LxHostConfigV2 {
+            version: LX_HOST_CONFIG_VERSION,
+            ..config_v2(&dict, 1)
+        };
+        assert_eq!(
+            unsafe { read_config((&v2 as *const LxHostConfigV2).cast::<LxHostConfig>()) }
                 .unwrap_err(),
             LxStatus::InvalidArgument
         );
@@ -2404,10 +3003,10 @@ mod tests {
         );
 
         // v2 尾部字段只接受 0 / 1。
-        let mut bad_tail = config(&dict, None);
-        bad_tail.jianpin_enabled = 2;
+        let bad_tail = config_v2(&dict, 2);
         assert_eq!(
-            unsafe { read_config(&bad_tail) }.unwrap_err(),
+            unsafe { read_config((&bad_tail as *const LxHostConfigV2).cast::<LxHostConfig>()) }
+                .unwrap_err(),
             LxStatus::InvalidArgument
         );
     }

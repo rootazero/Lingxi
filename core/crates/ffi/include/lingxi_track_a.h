@@ -38,13 +38,165 @@
 #define LX_ABI_VERSION 1
 
 /**
- * 宿主配置版本（`LxHostConfig.version`）。
+ * 宿主配置版本 2（56 字节，2026-10-18）：尾部新增 `jianpin_enabled`。
  *
- * 与 [`LX_ABI_VERSION`] **独立**：`LxHostConfig` 是唯一带尾部可选字段的结构，v1（48 字节、
- * 无 `jianpin_enabled`）继续用 `version == LX_ABI_VERSION` 读取；v2（56 字节，新增尾部
- * `jianpin_enabled`）要求 `version == LX_HOST_CONFIG_VERSION`。不得用它改写其它类型的版本语义。
+ * 仅用于**读取**旧宿主；新宿主必须写 [`LX_HOST_CONFIG_VERSION`]。
  */
-#define LX_HOST_CONFIG_VERSION 2
+#define LX_HOST_CONFIG_VERSION_V2 2
+
+/**
+ * 宿主配置版本（`LxHostConfig.version`），当前为 3（2026-10-21 settings UI Task 6）。
+ *
+ * 与 [`LX_ABI_VERSION`] **独立**：`LxHostConfig` 是唯一带尾部可选字段的结构。
+ * 版本化读取矩阵：
+ * - v1（48 字节）继续用 `version == LX_ABI_VERSION`，`jianpin_enabled` 取旧语义 1；
+ * - v2（56 字节）要求 `version == LX_HOST_CONFIG_VERSION_V2`；
+ * - v3（72 字节，当前）要求 `version == LX_HOST_CONFIG_VERSION`，尾部新增
+ *   `max_candidates` / `fuzzy_mask` / `reserved0` / `reserved1`。
+ *
+ * 不得用它改写其它类型的版本语义。
+ */
+#define LX_HOST_CONFIG_VERSION 3
+
+/**
+ * [`LxHostSettings`] 的版本。
+ */
+#define LX_SETTINGS_VERSION 1
+
+/**
+ * [`LxDictionaryInfo`] 的版本。
+ */
+#define LX_DICTIONARY_INFO_VERSION 1
+
+/**
+ * [`LxLearningStatistics`] 的版本。
+ */
+#define LX_LEARNING_STATISTICS_VERSION 1
+
+/**
+ * [`LxSchemeInfo`] 的版本。
+ */
+#define LX_SCHEME_INFO_VERSION 1
+
+/**
+ * `max_candidates` 的有效上限，与引擎 `MAX_CANDIDATES` 一致。
+ */
+#define LX_MAX_CANDIDATES_LIMIT 64
+
+/**
+ * `page_size` 的有效上限（与 `LxHostConfig.page_size` 校验一致）。
+ */
+#define LX_PAGE_SIZE_LIMIT 64
+
+/**
+ * `z/zh`。
+ */
+#define LX_FUZZY_Z_ZH (1 << 0)
+
+/**
+ * `c/ch`。
+ */
+#define LX_FUZZY_C_CH (1 << 1)
+
+/**
+ * `s/sh`。
+ */
+#define LX_FUZZY_S_SH (1 << 2)
+
+/**
+ * `n/l`。
+ */
+#define LX_FUZZY_N_L (1 << 3)
+
+/**
+ * `f/h`。
+ */
+#define LX_FUZZY_F_H (1 << 4)
+
+/**
+ * `r/l`。
+ */
+#define LX_FUZZY_R_L (1 << 5)
+
+/**
+ * `an/ang`。
+ */
+#define LX_FUZZY_AN_ANG (1 << 6)
+
+/**
+ * `en/eng`。
+ */
+#define LX_FUZZY_EN_ENG (1 << 7)
+
+/**
+ * `in/ing`。
+ */
+#define LX_FUZZY_IN_ING (1 << 8)
+
+/**
+ * `ian/iang`。
+ */
+#define LX_FUZZY_IAN_IANG (1 << 9)
+
+/**
+ * `uan/uang`。
+ */
+#define LX_FUZZY_UAN_UANG (1 << 10)
+
+/**
+ * 全部 11 条规则；`fuzzy_mask & !LX_FUZZY_MASK_ALL != 0` 为非法。
+ */
+#define LX_FUZZY_MASK_ALL ((1 << 11) - 1)
+
+/**
+ * 输入方案：运行时可切换（`lx_host_set_scheme`）。
+ */
+#define LX_SETTING_SCHEME (1 << 0)
+
+/**
+ * 简拼开关：运行时可切换（`lx_host_set_jianpin`）。
+ */
+#define LX_SETTING_JIANPIN (1 << 1)
+
+/**
+ * 每页候选数：运行时可切换（`lx_host_set_page_size`）。
+ */
+#define LX_SETTING_PAGE_SIZE (1 << 2)
+
+/**
+ * 候选总数上限：运行时可切换（`lx_host_set_max_candidates`）。
+ */
+#define LX_SETTING_MAX_CANDIDATES (1 << 3)
+
+/**
+ * 模糊音掩码：运行时可切换（`lx_host_set_fuzzy_mask`）。
+ */
+#define LX_SETTING_FUZZY_MASK (1 << 4)
+
+/**
+ * 学习开关：运行时可切换（`lx_host_set_learning_enabled`）。
+ */
+#define LX_SETTING_LEARNING_ENABLED (1 << 5)
+
+/**
+ * 基础词库路径：只在 `lx_host_create` 生效，换库必须重建宿主（restart required）。
+ */
+#define LX_SETTING_DICT_PATH (1 << 6)
+
+/**
+ * 学习目录：只在 `lx_host_create` 生效，换目录必须重建宿主（restart required）。
+ */
+#define LX_SETTING_LEARN_DIR (1 << 7)
+
+/**
+ * 可在运行中通过 setter 修改的设置全集。
+ */
+#define LX_SETTINGS_RUNTIME_MUTABLE (((((LX_SETTING_SCHEME | LX_SETTING_JIANPIN) | LX_SETTING_PAGE_SIZE) | LX_SETTING_MAX_CANDIDATES) | LX_SETTING_FUZZY_MASK) | LX_SETTING_LEARNING_ENABLED)
+
+/**
+ * 只能重建宿主才能修改的设置全集。
+ */
+#define LX_SETTINGS_RESTART_REQUIRED (LX_SETTING_DICT_PATH | LX_SETTING_LEARN_DIR)
 
 /**
  * 空事件 / 占位。
@@ -483,25 +635,29 @@ typedef struct LxFrame {
 /**
  * 宿主创建配置。
  *
- * 版本化读取（2026-10-18 修订）：解码器先只读偏移 0 的 `size`，再按声明 `size` 分支：
- * - `size == 48`（v1）：要求 `version == `[`LX_ABI_VERSION`]，结构在偏移 48 结束，
- *   `jianpin_enabled` 默认 1（旧宿主语义：简拼开）。
- * - `size == 56`（v2，当前）：要求 `version == `[`LX_HOST_CONFIG_VERSION`]，读取偏移 48 的
- *   `jianpin_enabled`。
+ * 版本化读取（2026-10-21 修订，settings UI Task 6）：解码器先只读偏移 0 的 `size`，再按声明
+ * `size` 分支：
+ * - `size == 48`（v1）：`version` 必须等于 [`LX_ABI_VERSION`]，结构在偏移 48 结束，
+ *   `jianpin_enabled` 默认 1（旧宿主语义：简拼开），`max_candidates` 取引擎默认，
+ *   `fuzzy_mask` 取 0。
+ * - `size == 56`（v2）：`version` 必须等于 [`LX_HOST_CONFIG_VERSION_V2`]，读取偏移 48 的
+ *   `jianpin_enabled`；`max_candidates` 取引擎默认，`fuzzy_mask` 取 0。
+ * - `size == 72`（v3，当前）：`version` 必须等于 [`LX_HOST_CONFIG_VERSION`]，读取尾部
+ *   `max_candidates` / `fuzzy_mask` / `reserved0` / `reserved1`。
  *
  * 其余 `size`、或 `size` / `version` 组合不匹配返回 `INVALID_ARGUMENT`；解码只按声明 `size`
  * 读取，绝不读边界外内存。`dict_path` / `learn_dir` 为绝对路径、UTF-8、非 NUL 的 [`LxBytes`]；
  * `learn_dir` 为空（`len == 0`）表示不启用 learner。Track A 不含 Provider / AI 字段。
  *
- * size = 56，align = 8。
+ * size = 72，align = 8。
  */
 typedef struct LxHostConfig {
     /**
-     * 偏移 0：`sizeof(LxHostConfig)`（56）。
+     * 偏移 0：`sizeof(LxHostConfig)`（72）。
      */
     uint32_t size;
     /**
-     * 偏移 4：[`LX_HOST_CONFIG_VERSION`]（v2）；v1 为 [`LX_ABI_VERSION`]。
+     * 偏移 4：[`LX_HOST_CONFIG_VERSION`]（v3）；v1/v2 为各自的版本号。
      */
     uint32_t version;
     /**
@@ -522,9 +678,25 @@ typedef struct LxHostConfig {
      */
     uint32_t scheme;
     /**
-     * 偏移 48：简拼开关，`0 = 关`、`1 = 开`（仅 v2）。v1 不读取该字段，按 1 处理。
+     * 偏移 48：简拼开关，`0 = 关`、`1 = 开`（v2 起）。v1 不读取该字段，按 1 处理。
      */
     uint32_t jianpin_enabled;
+    /**
+     * 偏移 52（v3）：候选总数上限，有效范围 1..=64；v1/v2 取引擎默认 64。
+     */
+    uint32_t max_candidates;
+    /**
+     * 偏移 56（v3）：模糊音位掩码，位序见 `LX_FUZZY_*`；未定义位必须为 0。
+     */
+    uint32_t fuzzy_mask;
+    /**
+     * 偏移 60（v3）：保留字段，必须为 0。
+     */
+    uint32_t reserved0;
+    /**
+     * 偏移 64（v3）：保留字段，必须为 0。
+     */
+    uint32_t reserved1;
 } LxHostConfig;
 
 /**
@@ -702,6 +874,201 @@ typedef struct LxViewRequest {
      */
     uint32_t reserved0;
 } LxViewRequest;
+
+/**
+ * 运行时设置快照（`lx_host_settings` 的只读输出，settings UI Task 6，2026-10-21）。
+ *
+ * 调用方必须先把 `size` 填成 `sizeof(LxHostSettings)`（48）、`version` 填成
+ * [`LX_SETTINGS_VERSION`]；其余字段由实现覆盖。失败时不写入任何字段。
+ *
+ * `runtime_mutable_mask` / `restart_required_mask` 是 [`LX_SETTING_*`] 位图：
+ * 前者列出可经 setter 在运行中修改的设置，后者列出只能重建宿主才能修改的设置。
+ * 布尔项一律 `0` / `1`。
+ *
+ * size = 48，align = 4。
+ */
+typedef struct LxHostSettings {
+    /**
+     * 偏移 0：`sizeof(LxHostSettings)`。
+     */
+    uint32_t size;
+    /**
+     * 偏移 4：[`LX_SETTINGS_VERSION`]。
+     */
+    uint32_t version;
+    /**
+     * 偏移 8：当前输入方案编码（0..=7）。
+     */
+    uint32_t scheme;
+    /**
+     * 偏移 12：简拼开关，0 / 1。
+     */
+    uint32_t jianpin_enabled;
+    /**
+     * 偏移 16：每页候选数（1..=64）。
+     */
+    uint32_t page_size;
+    /**
+     * 偏移 20：候选总数上限（1..=64）。
+     */
+    uint32_t max_candidates;
+    /**
+     * 偏移 24：模糊音位掩码（见 `LX_FUZZY_*`）。
+     */
+    uint32_t fuzzy_mask;
+    /**
+     * 偏移 28：学习开关，0 / 1。
+     */
+    uint32_t learning_enabled;
+    /**
+     * 偏移 32：可运行时修改的设置位图。
+     */
+    uint32_t runtime_mutable_mask;
+    /**
+     * 偏移 36：只能重建宿主才能修改的设置位图。
+     */
+    uint32_t restart_required_mask;
+    /**
+     * 偏移 40：保留字段，恒为 0。
+     */
+    uint32_t reserved0;
+    /**
+     * 偏移 44：保留字段，恒为 0。
+     */
+    uint32_t reserved1;
+} LxHostSettings;
+
+/**
+ * 学习统计快照（`lx_host_learning_statistics` 的只读输出，settings UI Task 6）。
+ *
+ * 只读、无副作用、不落盘；调用方必须先把 `size` 填成 `sizeof(LxLearningStatistics)`
+ * （48）、`version` 填成 [`LX_LEARNING_STATISTICS_VERSION`]。没有 learner 时除
+ * `learning_enabled` 外的计数全为 0。计数按饱和转换，绝不回绕。
+ *
+ * size = 48，align = 4。
+ */
+typedef struct LxLearningStatistics {
+    /**
+     * 偏移 0：`sizeof(LxLearningStatistics)`。
+     */
+    uint32_t size;
+    /**
+     * 偏移 4：[`LX_LEARNING_STATISTICS_VERSION`]。
+     */
+    uint32_t version;
+    /**
+     * 偏移 8：引擎学习开关，0 / 1。
+     */
+    uint32_t learning_enabled;
+    /**
+     * 偏移 12：磁盘上仍有「清理学习统计」标记，0 / 1。
+     */
+    uint32_t statistics_clear_pending;
+    /**
+     * 偏移 16：用户词条数。
+     */
+    uint32_t user_words;
+    /**
+     * 偏移 20：个人热度表条目数。
+     */
+    uint32_t counts;
+    /**
+     * 偏移 24：个人 n-gram 表条目数。
+     */
+    uint32_t ngrams;
+    /**
+     * 偏移 28：逻辑 tick。
+     */
+    uint32_t tick;
+    /**
+     * 偏移 32：加载 / 落盘累计丢弃条目数。
+     */
+    uint32_t dropped_entries;
+    /**
+     * 偏移 36：加载跳过的坏行数。
+     */
+    uint32_t skipped_lines;
+    /**
+     * 偏移 40：加载受阻的文件数（> 0 时本实例禁写）。
+     */
+    uint32_t blocked_files;
+    /**
+     * 偏移 44：已隔离的坏文件数。
+     */
+    uint32_t corrupt_files;
+} LxLearningStatistics;
+
+/**
+ * 基础词库信息（`lx_host_dictionary_info` 的只读输出，settings UI Task 6）。
+ *
+ * `dict_path` 是**借用**：只在当前调用返回后、同一 handle 下一次任意调用开始前有效，
+ * 宿主必须在此期间复制。调用方必须先把 `size` 填成 `sizeof(LxDictionaryInfo)`（40）、
+ * `version` 填成 [`LX_DICTIONARY_INFO_VERSION`]。
+ *
+ * size = 40，align = 8。
+ */
+typedef struct LxDictionaryInfo {
+    /**
+     * 偏移 0：`sizeof(LxDictionaryInfo)`。
+     */
+    uint32_t size;
+    /**
+     * 偏移 4：[`LX_DICTIONARY_INFO_VERSION`]。
+     */
+    uint32_t version;
+    /**
+     * 偏移 8：词条总数。
+     */
+    uint32_t entry_count;
+    /**
+     * 偏移 12：不同拼音键数。
+     */
+    uint32_t key_count;
+    /**
+     * 偏移 16：词库是否带语言模型，0 / 1。
+     */
+    uint32_t has_language_model;
+    /**
+     * 偏移 20：当前宿主是否启用了 learner，0 / 1。
+     */
+    uint32_t has_learner;
+    /**
+     * 偏移 24：创建宿主时使用的基础词库绝对路径（UTF-8，不含 NUL）。
+     */
+    struct LxBytes dict_path;
+} LxDictionaryInfo;
+
+/**
+ * 输入方案信息（`lx_host_scheme_info` 的只读输出，settings UI Task 6）。
+ *
+ * `protocol_key` 指向**静态**字节（生命周期与进程一致），不是借用，宿主可长期保存。
+ * 调用方必须先把 `size` 填成 `sizeof(LxSchemeInfo)`（32）、`version` 填成
+ * [`LX_SCHEME_INFO_VERSION`]。
+ *
+ * size = 32，align = 8。
+ */
+typedef struct LxSchemeInfo {
+    /**
+     * 偏移 0：`sizeof(LxSchemeInfo)`。
+     */
+    uint32_t size;
+    /**
+     * 偏移 4：[`LX_SCHEME_INFO_VERSION`]。
+     */
+    uint32_t version;
+    /**
+     * 偏移 8：方案编码（与 `LxHostConfig.scheme` 同一冻结顺序，0..=7）。
+     */
+    uint32_t code;
+    /**
+     * 偏移 12：保留字段，恒为 0。
+     */
+    uint32_t reserved0;
+    /**
+     * 偏移 16：协议名（ASCII 小写，如 `quanpin` / `xiaohe`）。
+     */
+    struct LxBytes protocol_key;
+} LxSchemeInfo;
 
 #ifdef __cplusplus
 extern "C" {
@@ -919,6 +1286,109 @@ LxStatus lx_host_set_scheme(struct lx_host *host,
  */
 LxStatus lx_host_set_jianpin(struct lx_host *host,
                              uint32_t enabled);
+
+/**
+ * 修改每页候选数（settings UI Task 6，2026-10-21）。`page_size` 有效范围 `1..=64`；
+ * 超出范围或 `host` 为 null 返回 [`LxStatus::InvalidArgument`] 且不改状态。
+ *
+ * 成功时把重切窗口后的帧写入 `FrameStore`，取帧约定与 [`lx_host_set_scheme`] 相同。
+ *
+ * # Safety
+ * `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]。
+ */
+LxStatus lx_host_set_page_size(struct lx_host *host,
+                               uint32_t page_size);
+
+/**
+ * 修改候选总数上限（settings UI Task 6）。有效范围 `1..=64`；其余值、null 句柄返回
+ * [`LxStatus::InvalidArgument`]。成功时把新帧写入 `FrameStore`，取帧约定同
+ * [`lx_host_set_scheme`]。
+ *
+ * # Safety
+ * `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]。
+ */
+LxStatus lx_host_set_max_candidates(struct lx_host *host,
+                                    uint32_t max);
+
+/**
+ * 修改模糊音掩码（settings UI Task 6）。`mask` 只能包含 `LX_FUZZY_*` 定义的位；未定义位、
+ * null 句柄返回 [`LxStatus::InvalidArgument`]。成功时把新帧写入 `FrameStore`，取帧约定同
+ * [`lx_host_set_scheme`]。
+ *
+ * # Safety
+ * `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]。
+ */
+LxStatus lx_host_set_fuzzy_mask(struct lx_host *host,
+                                uint32_t mask);
+
+/**
+ * 学习开关（settings UI Task 6）。`enabled` 只接受 `0` / `1`。
+ *
+ * 本入口**不**改变帧：学习开关不影响当前候选/合成，故不重发布、不推进 generation（与
+ * [`Engine::set_learning`] 一致）。值不变仍为成功 no-op。null 句柄或非法值返回
+ * [`LxStatus::InvalidArgument`] 且不改状态。
+ *
+ * # Safety
+ * `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]。
+ */
+LxStatus lx_host_set_learning_enabled(struct lx_host *host,
+                                      uint32_t enabled);
+
+/**
+ * 读当前运行时设置快照（settings UI Task 6）。只读、不推进 generation、不重发布帧。
+ *
+ * `out_settings` 必须非空，且 `size == sizeof(LxHostSettings)`（48）、
+ * `version == LX_SETTINGS_VERSION`；否则返回 [`LxStatus::InvalidArgument`] 且不写入。
+ *
+ * # Safety
+ * `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；`out_settings` 指向可写缓冲区。
+ */
+LxStatus lx_host_settings(struct lx_host *host,
+                          struct LxHostSettings *out_settings);
+
+/**
+ * 读学习统计快照（settings UI Task 6）。只读、无副作用、不落盘、不推进 generation。
+ *
+ * `out_statistics` 必须非空，且 `size == sizeof(LxLearningStatistics)`（48）、
+ * `version == LX_LEARNING_STATISTICS_VERSION`；否则返回 [`LxStatus::InvalidArgument`]
+ * 且不写入。计数字段饱和到 `u32::MAX`，不回绕。
+ *
+ * # Safety
+ * `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；`out_statistics` 指向可写缓冲区。
+ */
+LxStatus lx_host_learning_statistics(struct lx_host *host,
+                                     struct LxLearningStatistics *out_statistics);
+
+/**
+ * 读基础词库信息（settings UI Task 6）。只读、无副作用、不推进 generation。
+ *
+ * `out_info.dict_path` 是**借用**：仅在当前调用返回后、同一 handle 下一次任意调用开始前
+ * 有效；宿主必须在此期间复制 `len` 字节。`out_info` 的 `size` / `version` 必须为
+ * `sizeof(LxDictionaryInfo)`（40）/ `LX_DICTIONARY_INFO_VERSION`。
+ *
+ * # Safety
+ * `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；`out_info` 指向可写缓冲区。
+ */
+LxStatus lx_host_dictionary_info(struct lx_host *host,
+                                 struct LxDictionaryInfo *out_info);
+
+/**
+ * 读某个输入方案的静态元数据（settings UI Task 6 的多输入法支持）。只读、幂等。
+ *
+ * `code` 必须是 `0..=7`（与 `LxHostConfig.scheme` 同一冻结顺序）；否则返回
+ * [`LxStatus::InvalidArgument`]。`out_info.protocol_key` 指向静态字节，存活期与进程一致，
+ * 宿主可长期保存；`size` / `version` 必须为 `sizeof(LxSchemeInfo)`（32）/
+ * `LX_SCHEME_INFO_VERSION`。
+ *
+ * 注意：本入口不依赖 `host`，但保留 `host` 参数以便与其它入口共享借用终止语义；`host`
+ * 为 null 时返回 [`LxStatus::InvalidArgument`]。
+ *
+ * # Safety
+ * `host` 由 [`lx_host_create`] 返回且未 [`lx_host_destroy`]；`out_info` 指向可写缓冲区。
+ */
+LxStatus lx_host_scheme_info(struct lx_host *host,
+                             uint32_t code,
+                             struct LxSchemeInfo *out_info);
 
 /**
  * 只读询问「这个键当前能否进入合成」（Track A host 入口，键路由的唯一判据）。

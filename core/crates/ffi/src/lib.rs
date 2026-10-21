@@ -23,12 +23,20 @@ pub mod slice;
 pub use abi::{
     LX_ABI_VERSION, LX_CAND_KIND_CHAR, LX_CAND_KIND_COMPLETION, LX_CAND_KIND_RAW,
     LX_CAND_KIND_SENTENCE, LX_CAND_KIND_WORD, LX_CAND_SOURCE_OWNED, LX_CAND_SOURCE_STATIC,
-    LX_ERROR_FLAG_RECOVERABLE, LX_ERROR_FLAG_USER_VISIBLE, LX_EV_BACKSPACE, LX_EV_CHAR,
-    LX_EV_ENTER, LX_EV_ESCAPE, LX_EV_MOVE_PAGE, LX_EV_MOVE_SELECTION, LX_EV_NONE, LX_EV_RESET,
-    LX_EV_SELECT, LX_EV_SPACE, LX_HOST_CONFIG_VERSION, LX_PREEDIT_KIND_COMMITTED,
-    LX_PREEDIT_KIND_PENDING, LX_PREEDIT_KIND_RAW, LX_STAGE_ABI, LX_STAGE_CONFIG, LX_STAGE_DICT,
-    LX_STAGE_EVENT, LX_STAGE_FRAME, LX_STAGE_LEARN, LX_STAGE_MAINTAIN, LX_STAGE_NONE,
-    LX_STAGE_PERSIST, LxBytes, LxCandidate, LxEvent, LxFrame, LxHostConfig, LxPreedit,
+    LX_DICTIONARY_INFO_VERSION, LX_ERROR_FLAG_RECOVERABLE, LX_ERROR_FLAG_USER_VISIBLE,
+    LX_EV_BACKSPACE, LX_EV_CHAR, LX_EV_ENTER, LX_EV_ESCAPE, LX_EV_MOVE_PAGE, LX_EV_MOVE_SELECTION,
+    LX_EV_NONE, LX_EV_RESET, LX_EV_SELECT, LX_EV_SPACE, LX_FUZZY_AN_ANG, LX_FUZZY_C_CH,
+    LX_FUZZY_EN_ENG, LX_FUZZY_F_H, LX_FUZZY_IAN_IANG, LX_FUZZY_IN_ING, LX_FUZZY_MASK_ALL,
+    LX_FUZZY_N_L, LX_FUZZY_R_L, LX_FUZZY_S_SH, LX_FUZZY_UAN_UANG, LX_FUZZY_Z_ZH,
+    LX_HOST_CONFIG_VERSION, LX_HOST_CONFIG_VERSION_V2, LX_LEARNING_STATISTICS_VERSION,
+    LX_MAX_CANDIDATES_LIMIT, LX_PAGE_SIZE_LIMIT, LX_PREEDIT_KIND_COMMITTED,
+    LX_PREEDIT_KIND_PENDING, LX_PREEDIT_KIND_RAW, LX_SCHEME_INFO_VERSION, LX_SETTING_DICT_PATH,
+    LX_SETTING_FUZZY_MASK, LX_SETTING_JIANPIN, LX_SETTING_LEARN_DIR, LX_SETTING_LEARNING_ENABLED,
+    LX_SETTING_MAX_CANDIDATES, LX_SETTING_PAGE_SIZE, LX_SETTING_SCHEME,
+    LX_SETTINGS_RESTART_REQUIRED, LX_SETTINGS_RUNTIME_MUTABLE, LX_SETTINGS_VERSION, LX_STAGE_ABI,
+    LX_STAGE_CONFIG, LX_STAGE_DICT, LX_STAGE_EVENT, LX_STAGE_FRAME, LX_STAGE_LEARN,
+    LX_STAGE_MAINTAIN, LX_STAGE_NONE, LX_STAGE_PERSIST, LxBytes, LxCandidate, LxDictionaryInfo,
+    LxEvent, LxFrame, LxHostConfig, LxHostSettings, LxLearningStatistics, LxPreedit, LxSchemeInfo,
     LxSliceRequest, LxSliceResult, LxStatus, LxViewRequest,
 };
 pub use ai_abi::{
@@ -36,8 +44,10 @@ pub use ai_abi::{
 };
 pub use decode::{DecodedEvent, FfiError, decode_event, decode_slice_request, decode_view_request};
 pub use host::{
-    LxHost, lx_host_create, lx_host_current_frame, lx_host_destroy, lx_host_maintain,
-    lx_host_persist, lx_host_process, lx_host_query_slice, lx_host_set_jianpin, lx_host_set_scheme,
-    lx_host_set_view,
+    LxHost, lx_host_create, lx_host_current_frame, lx_host_destroy, lx_host_dictionary_info,
+    lx_host_learning_statistics, lx_host_maintain, lx_host_persist, lx_host_process,
+    lx_host_query_slice, lx_host_scheme_info, lx_host_set_fuzzy_mask, lx_host_set_jianpin,
+    lx_host_set_learning_enabled, lx_host_set_max_candidates, lx_host_set_page_size,
+    lx_host_set_scheme, lx_host_set_view, lx_host_settings,
 };
 pub use slice::SliceStore;

@@ -25,6 +25,11 @@ pub trait Learner {
     fn on_commit(&mut self, commit: &Commit);
     /// 自上次 `persist` 起累计上屏数达到阈值。
     fn persist_hint(&self) -> bool;
+    /// 学习统计的只读快照（settings UI Task 6）。默认实现返回 `None`：不认识统计的
+    /// learner 不得凭空造数，调用方按「无统计」处理。
+    fn statistics(&self) -> Option<LearningStatistics> {
+        None
+    }
     /// 唯一落盘入口的委托；只标记待可见性变更，不合并用户词快照。
     fn persist(&mut self) -> Result<(), LearnError> {
         Ok(())
@@ -47,6 +52,35 @@ pub trait Learner {
     fn maintain(&mut self) -> Result<bool, LearnError> {
         Ok(false)
     }
+}
+
+/// 学习统计快照（settings UI Task 6，2026-10-21）：只读、无副作用。
+///
+/// 引擎负责填 `enabled`（自己的学习开关），其余字段来自 `Learner::statistics`；没有
+/// learner 时全部为 0。计数一律用 `u32`，实现侧按饱和转换，绝不回绕。这是给设置页
+/// 展示的度量，**不是**落盘格式的一部分。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LearningStatistics {
+    /// 引擎学习开关（宿主可在密码框等场景临时关闭）。
+    pub enabled: bool,
+    /// 用户词条数（含不可见 / 墓碑之外的内存条目）。
+    pub user_words: u32,
+    /// 个人热度表条目数。
+    pub counts: u32,
+    /// 个人 n-gram 表条目数。
+    pub ngrams: u32,
+    /// 逻辑 tick（每次正向上屏加一）。
+    pub tick: u32,
+    /// 加载与落盘时被丢弃的条目数（累计，见 `FileLearner::load_report`）。
+    pub dropped_entries: u32,
+    /// 加载时跳过的坏行数。
+    pub skipped_lines: u32,
+    /// 磁盘上仍有「清理学习统计」标记（统计按空表读，等待下一次落盘收尾）。
+    pub statistics_clear_pending: bool,
+    /// 加载受阻的文件数（> 0 时本实例整个生命周期禁写）。
+    pub blocked_files: u32,
+    /// 已被隔离的坏文件数。
+    pub corrupt_files: u32,
 }
 
 /// 宿主显式维护用户词快照的结果。

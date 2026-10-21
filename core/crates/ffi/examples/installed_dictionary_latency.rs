@@ -509,6 +509,10 @@ fn create_host(args: &Args, scheme_code: u32) -> Result<*mut LxHost, String> {
         page_size: args.page_size,
         scheme: scheme_code,
         jianpin_enabled: 1,
+        max_candidates: ffi::abi::LX_MAX_CANDIDATES_LIMIT,
+        fuzzy_mask: 0,
+        reserved0: 0,
+        reserved1: 0,
     };
     let mut host: *mut LxHost = ptr::null_mut();
     let status = unsafe { lx_host_create(&config, &mut host) };

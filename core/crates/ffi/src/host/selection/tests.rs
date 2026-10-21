@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::*;
 mod versioned;
-use crate::abi::{LX_HOST_CONFIG_VERSION, LxBytes, LxHostConfig};
+use crate::abi::{LX_HOST_CONFIG_VERSION, LX_MAX_CANDIDATES_LIMIT, LxBytes, LxHostConfig};
 use crate::ai_abi::{LxAiEvent, LxAiIdentity, lx_host_select_candidate_v2};
 use crate::host::{LxHost, lx_host_create, lx_host_destroy};
 use ai::{KeyboardCorrectionProposal, KeyboardEditV2};
@@ -27,6 +27,10 @@ pub(super) fn setup() -> (*mut LxHost, LearnLog) {
         page_size: 9,
         scheme: 0,
         jianpin_enabled: 1,
+        max_candidates: LX_MAX_CANDIDATES_LIMIT,
+        fuzzy_mask: 0,
+        reserved0: 0,
+        reserved1: 0,
     };
     let mut host = core::ptr::null_mut();
     assert_eq!(unsafe { lx_host_create(&cfg, &mut host) }, LxStatus::Ok);

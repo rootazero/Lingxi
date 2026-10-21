@@ -9,8 +9,8 @@ mod preview;
 use std::sync::Arc;
 
 use dict::WordId;
-use pinyin::InputScheme;
 use pinyin::quanpin::SEPARATOR_KEY;
+use pinyin::{FuzzyMask, InputScheme};
 
 use crate::base::Base;
 use crate::candidates::assemble::assemble;
@@ -158,6 +158,58 @@ impl Engine {
         self.composition.clear();
         self.settle();
         self.frame()
+    }
+
+    /// 模糊音掩码（settings UI Task 6，2026-10-21）：位序与 `pinyin::FUZZY_RULES` 一致，
+    /// 一位一条规则。值不变为真 no-op，返回当前帧；值变化时沿用 `set_scheme` 的「清
+    /// composition、保 context」路径（清空未提交合成并推进 revision，保留 `last_commit`、
+    /// `base`、`learner`、`dirty`、`reset_pending` 与 tick），不把旧按键按新掩码重解释。
+    pub fn set_fuzzy_mask(&mut self, fuzzy: FuzzyMask) -> Frame {
+        if self.config.fuzzy == fuzzy {
+            return self.frame();
+        }
+        self.config.fuzzy = fuzzy;
+        if !self.composition.is_empty() {
+            self.advance_revision();
+        }
+        self.composition.clear();
+        self.settle();
+        self.frame()
+    }
+
+    /// 候选总数上限（settings UI Task 6）：由 FFI 层保证 `max >= 1`；与 `set_fuzzy_mask`
+    /// 同一条「清 composition、保 context」路径。值不变为真 no-op。
+    pub fn set_max_candidates(&mut self, max: usize) -> Frame {
+        let max = max.max(1);
+        if self.config.max_candidates == max {
+            return self.frame();
+        }
+        self.config.max_candidates = max;
+        if !self.composition.is_empty() {
+            self.advance_revision();
+        }
+        self.composition.clear();
+        self.settle();
+        self.frame()
+    }
+
+    /// 引擎学习开关的当前值（宿主恢复暂停状态时读取；不改变任何状态）。
+    pub fn learning_enabled(&self) -> bool {
+        self.learning
+    }
+
+    /// 基础词库是否带语言模型；供设置页展示词库能力（只读）。
+    pub fn has_language_model(&self) -> bool {
+        self.base.lm.is_some()
+    }
+
+    /// 基础词库词条数 / 键数（只读，供设置页展示）。
+    pub fn dictionary_entry_count(&self) -> usize {
+        self.base.dict.len()
+    }
+
+    pub fn dictionary_key_count(&self) -> usize {
+        self.base.dict.key_count()
     }
 
     /// 剩余（未上屏）按键。

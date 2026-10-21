@@ -162,6 +162,7 @@ final class BundleCompatibilityTests: XCTestCase {
         let exe = try makeExecutable(names: symbols, into: fixture, at: "dist/Lingxi.app/Contents/MacOS/LingxiHost")
         try Data("fixture-seed\n".utf8).write(to: resources.appendingPathComponent("seed.lx"))
         try Data("fixture-notice\n".utf8).write(to: resources.appendingPathComponent("NOTICE-seed.txt"))
+        try copyBundleIcons(to: resources)
         try FileManager.default.copyItem(
             at: repoRoot.appendingPathComponent("apple/macos/Sources/MacInputMethodApp/Info.plist"),
             to: contents.appendingPathComponent("Info.plist"))
@@ -173,6 +174,15 @@ final class BundleCompatibilityTests: XCTestCase {
                                        "--configuration", "fixture"])
         XCTAssertEqual(emit.status, 0, "夹具 manifest 生成失败: \(emit.output)")
         return Bundle(app: app, manifest: manifest, repo: repo, archive: archive, executable: exe)
+    }
+
+    /// 两类 bundle 夹具均使用构建脚本的真实资源，manifest hash 校验保持开启。
+    private func copyBundleIcons(to resources: URL) throws {
+        let source = repoRoot.appendingPathComponent("apple/macos/Sources/MacInputMethodApp/Resources")
+        for icon in ["AppIcon.icns", "MenuBarIcon.tiff"] {
+            try FileManager.default.copyItem(at: source.appendingPathComponent(icon),
+                                            to: resources.appendingPathComponent(icon))
+        }
     }
 
     private func verify(_ bundle: Bundle, extra: [String] = []) throws -> Run {
@@ -279,6 +289,12 @@ final class BundleCompatibilityTests: XCTestCase {
                        try sha256(bundle.app.appendingPathComponent("Contents/Resources/seed.lx")))
         XCTAssertEqual(generated["noticeSha256"] as? String,
                        try sha256(bundle.app.appendingPathComponent("Contents/Resources/NOTICE-seed.txt")))
+        for (icon, key) in [("AppIcon.icns", "appIconSha256"), ("MenuBarIcon.tiff", "menuBarIconSha256")] {
+            let resource = bundle.app.appendingPathComponent("Contents/Resources/\(icon)")
+            let source = repoRoot.appendingPathComponent("apple/macos/Sources/MacInputMethodApp/Resources/\(icon)")
+            XCTAssertEqual(try Data(contentsOf: resource), try Data(contentsOf: source))
+            XCTAssertEqual(generated[key] as? String, try sha256(resource))
+        }
         let committed = try XCTUnwrap(object["committedTree"] as? [String: Any])
         XCTAssertEqual(committed["ffiHeaderSha256"] as? String,
                        try sha256(bundle.repo.appendingPathComponent("core/crates/ffi/include/lingxi_track_a.h")))
@@ -292,6 +308,24 @@ final class BundleCompatibilityTests: XCTestCase {
         let text = try String(contentsOf: bundle.manifest, encoding: .utf8)
         XCTAssertFalse(text.contains("/Users/"), "manifest 含用户路径")
         XCTAssertFalse(text.contains(NSHomeDirectory()), "manifest 含 HOME 路径")
+    }
+
+    func testVerifierRejectsMissingOrTamperedIcons() throws {
+        for (icon, label) in [("AppIcon.icns", "AppIcon"), ("MenuBarIcon.tiff", "MenuBarIcon")] {
+            for missing in [true, false] {
+                let fixture = try Fixture()
+                let bundle = try makeMatchedBundle(fixture)
+                let resource = bundle.app.appendingPathComponent("Contents/Resources/\(icon)")
+                if missing {
+                    try FileManager.default.removeItem(at: resource)
+                } else {
+                    try Data("tampered-icon\n".utf8).write(to: resource)
+                }
+                let result = try verify(bundle)
+                XCTAssertNotEqual(result.status, 0, "\(icon) 缺失/篡改必须拒绝")
+                XCTAssertTrue(result.output.contains(label), result.output)
+            }
+        }
     }
 
     func testManifestRejectsMismatchedHeaderOrExecutable() throws {
@@ -440,6 +474,9 @@ final class BundleCompatibilityTests: XCTestCase {
         let localizationSrc = repoRoot.appendingPathComponent("apple/macos/Sources/MacInputMethodApp/Localization")
         let localizationDst = plistDir.appendingPathComponent("Localization")
         try FileManager.default.copyItem(at: localizationSrc, to: localizationDst)
+        let resources = plistDir.appendingPathComponent("Resources")
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        try copyBundleIcons(to: resources)
         let headerDir = tree.appendingPathComponent("core/crates/ffi/include")
         try FileManager.default.createDirectory(at: headerDir, withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: headerURL, to: headerDir.appendingPathComponent("lingxi_track_a.h"))
@@ -642,6 +679,7 @@ final class BundleCompatibilityTests: XCTestCase {
         try plist.write(to: contents.appendingPathComponent("Info.plist"))
         try Data("seed\n".utf8).write(to: resources.appendingPathComponent("seed.lx"))
         try Data("NOTICE\n".utf8).write(to: resources.appendingPathComponent("NOTICE-seed.txt"))
+        try copyBundleIcons(to: resources)
         try FileManager.default.copyItem(at: exe, to: macos.appendingPathComponent("LingxiHost"))
         let manifest = resources.appendingPathComponent("navigation-build.json")
         let emit = try bash(verifier, ["--emit-manifest", "--bundle", app.path, "--manifest", manifest.path,

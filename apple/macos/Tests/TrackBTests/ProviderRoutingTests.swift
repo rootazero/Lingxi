@@ -197,6 +197,12 @@ final class CloudL2RoutingTests: XCTestCase {
         coordinator.updateCloudPolicy(CloudPolicy(targetConfigured: true, secureInputActive: false, aiEnabled: true,
             mode: .cloud, consentRevision: 1, origin: "https://api.deepseek.com", fieldScope: "test",
             consentGranted: true, configuration: nil))
+        // Cloud rank 另有一道插入证明门禁（`cloudOwnCommitVerified`）：本用例只验证配置冻结与
+        // activation 重置，故经生产 `committed` 入口建立一次回读核实的 OwnCommit proof。
+        // 无 proof 时 Cloud 必须被拒的真实验证见 CloudL2OwnCommitTests。
+        let receipt = try XCTUnwrap(OwnCommitReceipt.verify(
+            text: "你好", postInsertSelection: NSRange(location: 2, length: 0), readback: { _ in "你好" }))
+        coordinator.committed(frameGeneration: 1, receipt: receipt)
         let request = v2RankRequest(epoch: 7, request: 1, mode: .cloud)
         let payload = AIRankProviderRequest(snapshot: request.snapshot, context: request.context)
         let batch = OwnedAIBatch(identity: request.stamp.identity, effects: [

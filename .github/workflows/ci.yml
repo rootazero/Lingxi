@@ -26,3 +26,5 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked --directory core/tools/corpus
       - run: uv run --directory core/tools/corpus pytest -q
+      - name: dictionary policy check
+        run: uv run --directory core/tools/corpus python -m corpus.cli check-policy

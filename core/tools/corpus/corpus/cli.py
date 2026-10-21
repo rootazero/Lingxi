@@ -1,4 +1,4 @@
-"""命令行入口：download / clean-wiki / clean-lccc / heldout。"""
+"""命令行入口：download / clean-wiki / clean-lccc / heldout / lexicon / check-policy。"""
 
 from __future__ import annotations
 
@@ -7,9 +7,11 @@ import sys
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
+from . import policy
 from .clean import clean, iter_lccc_texts, iter_wiki_texts, opencc_t2s
 from .download import download_all
 from .heldout import split
+from .lexicon import english, thuocl
 from .sources import load_sources
 
 
@@ -38,6 +40,38 @@ def _run_clean(
     return 0
 
 
+def _run_lexicon_thuocl(raw: Path, out: Path, report: Path | None) -> int:
+    """把 THUOCL 原始文件转成去重分类的 TSV；找不到输入文件则报错退出，不产出文件。"""
+    if not thuocl.find_files(raw):
+        directory = raw / "thuocl" / "data"
+        print(
+            f"error: no THUOCL_*.txt files under {directory} — run `download` first",
+            file=sys.stderr,
+        )
+        return 1
+    stats = thuocl.convert(raw, out, report)
+    print(f"thuocl: {stats}")
+    return 0
+
+
+def _run_lexicon_english(
+    raw: Path, out: Path, typos_out: Path | None, report: Path | None
+) -> int:
+    """把英文词表来源转成去重分类的 TSV；全部来源缺失则报错退出，不产出文件。"""
+    missing = english.missing_sources(raw)
+    if len(missing) == 3:
+        print(
+            f"error: no english word list sources under {raw} — run `download` first",
+            file=sys.stderr,
+        )
+        return 1
+    if missing:
+        print(f"warning: missing english sources: {', '.join(missing)}", file=sys.stderr)
+    stats = english.convert(raw, out, typos_out, report)
+    print(f"english: {stats}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="corpus")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -57,6 +91,23 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--train", type=Path, required=True)
     p.add_argument("--heldout", type=Path, required=True)
     p.add_argument("--cap", type=int, default=20000)
+
+    p = sub.add_parser("lexicon")
+    lex = p.add_subparsers(dest="lexicon_command", required=True)
+
+    p = lex.add_parser("thuocl")
+    p.add_argument("--raw", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--report", type=Path, default=None)
+
+    p = lex.add_parser("english")
+    p.add_argument("--raw", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--typos-out", type=Path, default=None)
+    p.add_argument("--report", type=Path, default=None)
+
+    p = sub.add_parser("check-policy")
+    p.add_argument("--core-dir", type=Path, default=None)
 
     args = parser.parse_args(argv)
     if args.command == "download":
@@ -90,6 +141,15 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(f"heldout: {split(args.input, args.train, args.heldout, args.cap)}")
         return 0
+    if args.command == "lexicon":
+        if args.lexicon_command == "thuocl":
+            return _run_lexicon_thuocl(args.raw, args.out, args.report)
+        if args.lexicon_command == "english":
+            return _run_lexicon_english(args.raw, args.out, args.typos_out, args.report)
+        return 1  # 防御性分支：argparse 的子命令是 required 的，实际不可达
+    if args.command == "check-policy":
+        argv = ["--core-dir", str(args.core_dir)] if args.core_dir is not None else []
+        return policy.main(argv)
     return 1  # 防御性分支：argparse 的子命令是 required 的，实际不可达
 
 

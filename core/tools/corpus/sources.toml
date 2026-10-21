@@ -41,3 +41,45 @@ url = "https://github.com/mozillazg/phrase-pinyin-data.git"
 revision = "cee0ed6e6e4898580cafd2bd5e3723e20b214aa0"
 files = []
 license = "MIT"
+
+# 词典来源：THUOCL 中文领域词表（MIT）。
+[thuocl]
+kind = "git"
+url = "https://github.com/thunlp/THUOCL.git"
+revision = "a30ce79d895d01ab5132a5c74c29703ff7efb4cc"
+license = "MIT"
+
+# ESDB（English Speller Database）的授权声明在仓库根目录的 Copyright 文件里
+# （MIT 类，允许使用但须在所有副本中保留声明），仓库没有 LICENSE 文件。
+[esdb]
+kind = "git"
+url = "https://github.com/en-wl/wordlist.git"
+revision = "1e5b7d3a72f47a71da5d28686c1dd4b397178485"
+license = "MIT"
+
+# typos 词典（MIT）。
+[typos]
+kind = "git"
+url = "https://github.com/crate-ci/typos.git"
+revision = "b41eb62e9a8096c9ba6636e2365d3f56018a203c"
+license = "MIT"
+
+# CSpell 软件术语词典（MIT），按 commit 固定版本的原始文件直取。
+[cspell-software-terms]
+kind = "raw"
+url = "https://raw.githubusercontent.com/streetsidesoftware/cspell-dicts/65f28f9681c3ad24947357769e7f593aea3bec12/dictionaries/software-terms/dict"
+files = [
+    "softwareTerms.txt",
+    "software-tools.txt",
+    "networkingTerms.txt",
+    "webServices.txt",
+    "computing-acronyms.txt",
+]
+license = "MIT"
+
+[cspell-software-terms.sha256]
+"softwareTerms.txt" = "b616ed2bc243ec526737c34478e1ccd6552527707398343ba40dd00ca81f5ffd"
+"software-tools.txt" = "7bde41e829aae803bc0ae3e9d51fd232e080c04837043f127e47b33594f82029"
+"networkingTerms.txt" = "ee74deb04d179b2baa79b0de7c39c1971cf80fde6551ab3c11151820b95cc6a1"
+"webServices.txt" = "c8662aad00c2ed7bd5d4af79ef78cb29f2d9ed7ea506c7f682f61a939cf5dc89"
+"computing-acronyms.txt" = "3654d7893d7803ec3682c9ffa19a0bff092e4cb6d4caef7d41804c37e3baf18a"

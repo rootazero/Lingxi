@@ -368,7 +368,7 @@ fn run_event(
     Ok((effects, mixed_navigation))
 }
 
-fn l2_probe(message: impl core::fmt::Display) {
+pub(crate) fn l2_probe(message: impl core::fmt::Display) {
     let Ok(path) = std::env::var("LINGXI_AI_PROBE") else {
         return;
     };

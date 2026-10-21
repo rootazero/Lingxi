@@ -109,7 +109,11 @@ public final class CloudGatekeeper {
 
     /// 更新事实快照。
     public func update(facts: CloudFacts, configuration: CloudL2Configuration?) {
-        if self.facts != facts || self.configuration != configuration { invalidateAll() }
+        if self.facts != facts || self.configuration != configuration {
+            os_log(.error, log: logger, "[Gate] invalidateAll from update factsChanged=%{public}d cfgChanged=%{public}d",
+                   self.facts != facts ? 1 : 0, self.configuration != configuration ? 1 : 0)
+            invalidateAll()
+        }
         self.facts = facts
         self.configuration = configuration
         os_log(.info, log: logger, "[Gate] facts: l2=%{public}@ l2Prov=%{public}@ tail=%{public}@ l3Auto=%{public}@",
@@ -316,6 +320,7 @@ public final class CloudGatekeeper {
 
     /// 失效所有请求（用于切换输入源、关闭 AI 等）。
     public func invalidateAll() {
+        os_log(.error, log: logger, "[Gate] invalidateAll tasks=%{public}d", cloudTasks.count)
         cloudEpoch &+= 1
         for task in cloudTasks.values { task.cancel() }
         cloudTasks.removeAll()

@@ -172,13 +172,17 @@ extension InputController {
         // 设置事实（同一 `l2SettingsStoreInternal` 源）：L3 产品开关 + 独立 consent 原文。
         // 有效自动纠错 = 用户开关 && consent 绑定当前供应商 canonical origin；
         // consent 整份传给 gate，不能只传布尔推断或硬编码 true。
+        // L2 不再有独立授权记录：白名单 endpoint 即授权边界，`consentRevision` 只用作
+        // 稳定的 request stamp revision（与 `makeL2ConfigV2` 同源）。
         let l3Settings = l2SettingsStoreInternal.load()
         let l3Origin = CloudL2Configuration.canonicalOrigin(forEndpoint: normalizedEndpoint)
+        let l2Policy = Self.cloudPolicy(for: l3Settings, consent: consent, endpoint: normalizedEndpoint)
         var policy = CloudPolicy(
             targetConfigured: currentClientToken != 0, secureInputActive: lastSecureForTrackB,
-            aiEnabled: config.aiEnabled, mode: config.mode, consentRevision: consent?.policyRevision ?? 0,
-            origin: consent?.origin ?? "", fieldScope: consent?.fieldScope ?? "",
-            consentGranted: CloudL2ConsentPolicy.authorizes(consent, endpoint: normalizedEndpoint),
+            aiEnabled: config.aiEnabled, mode: config.mode,
+            consentRevision: Self.cloudConsentRevision(for: l2ConfigRevision),
+            origin: l3Origin ?? "", fieldScope: CloudGatekeeper.requiredScope,
+            consentGranted: l2Policy == .cloud,
             configuration: configuration,
             l3AutoSentenceCorrection: l3Origin.map { l3Settings.l3AutoCorrectionEffective(forOrigin: $0) } ?? false,
             l3AutoConsent: l3Settings.l3AutoConsent,
@@ -188,7 +192,8 @@ extension InputController {
         // Provider 策略以用户 L2 设置为唯一事实源（`L2ConfigV2.mode` 由
         // `L2Settings.provider` 派生）。曾经按 config.json 是否有 apiKey 推断，既与用户的
         // 显式 local/cloud 选择无关，也会被未隔离的宿主 config 污染测试。
-        policy.provider = config.mode == .cloud ? .cloud : .local
+        // 云端只在官方白名单 endpoint 下成立：非白名单保存本来就会被拒绝，这里再兜底。
+        policy.provider = (config.mode == .cloud && l2Policy == .cloud) ? .cloud : .local
 
         return policy
     }

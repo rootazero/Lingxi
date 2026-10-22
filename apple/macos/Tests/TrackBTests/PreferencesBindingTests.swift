@@ -211,20 +211,16 @@ final class PreferencesBindingTests: XCTestCase {
         }
     }
 
-    // MARK: - consent 摘要
+    // MARK: - L2 不再有独立授权摘要
 
-    func testConsentSummaryShowsStateAndHidesNothing() {
-        let empty = PreferencesFieldSnapshot.l2ConsentSummary(nil)
-        XCTAssertTrue(empty.contains("未授权"))
-
-        let consent = L2Consent(origin: "https://api.deepseek.com",
-                                policyRevision: 3,
-                                fieldScope: "cloud-l2",
-                                granted: true)
-        let summary = PreferencesFieldSnapshot.l2ConsentSummary(consent)
-        XCTAssertTrue(summary.contains("https://api.deepseek.com"))
-        XCTAssertTrue(summary.contains("3"))
-        XCTAssertTrue(summary.contains("granted = true"))
+    /// 回归保护：设置 UI 不再提供 L2 授权摘要 / 授权 / 撤回控件。
+    func testCloudPageHasNoL2ConsentControls() {
+        let identifiers = PreferencesCategory.cloud.itemIdentifiers
+        XCTAssertFalse(identifiers.contains("cloudL2ConsentSummary"))
+        XCTAssertFalse(identifiers.contains("cloudL2ConsentGrant"))
+        XCTAssertFalse(identifiers.contains("cloudL2ConsentRevoke"))
+        XCTAssertTrue(identifiers.contains("cloudAPIKey"),
+                      "API key 仍是配置要求，必须留在云端页")
     }
 
     // MARK: - 写入路径不重置 L2 / cloud

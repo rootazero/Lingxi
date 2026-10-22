@@ -63,7 +63,7 @@ final class CloudL2EnvelopeTests: XCTestCase {
                          normalizedPinyin: String = "ni") -> AIL2Request {
         let d = [UInt8](repeating: 1, count: 32)
         let s = AIL2RequestStamp(schema_version: 1, request_id: id, session_id: 1,
-            activation_id: 4, generation: generation, config_revision: 7, privacy_revision: 9,
+            activation_id: 4, generation: generation, config_revision: 7, privacy_revision: 7,
             composition_revision: 1, raw_key_digest: d, normalized_key_digest: d,
             remaining_key_span: .init(start: 0, end: 2), selected_prefix_digest: d,
             l1_revision: 1, l1_candidate_digest: d, engine_instance: 1, dictionary_epoch: 1,
@@ -138,30 +138,42 @@ final class CloudL2EnvelopeTests: XCTestCase {
         _ = try AIL2WireResultEncoder.delivery(result, owner: owner(r))
     }
 
-    func testMissingConsentSensitiveTargetOriginScopeAndRevisionNeverRequest() async throws {
-        for variant in 0..<11 {
+    /// L2 已无独立授权：安全事实、目标、配置 revision、开关、provider 策略是唯一拒绝源。
+    func testSensitiveTargetRevisionAndSwitchesNeverRequest() async throws {
+        for variant in 0..<7 {
             CloudURLProtocol.reset()
             var f = facts()
             switch variant {
-            case 0: f.l2Consent = nil
-            case 1: f.secureInputActive = true
-            case 2: f.targetConfigured = false
-            case 3: f.l2Consent?.origin = "https://foreign.invalid"
-            case 4: f.l2Consent?.fieldScope = "cloud-l2-legacy-v1:composition.keys,composition.candidates,context"
-            case 5: f.l2Consent?.granted = false
-            case 6: f.configRevision = 8
-            case 7: f.l2Consent?.policyRevision = 10
-            case 8: f.aiMasterEnabled = false
-            case 9: f.l2Enabled = false
-            // 统一 ProviderPolicy 只有 local/cloud；mock-only（非云端）策略即 .local，
-            // 必须 fail-closed。此前的 `.cloud` 与基线相同，无法构成拒绝用例。
-            default: f.provider = .local
+            case 0: f.secureInputActive = true
+            case 1: f.targetConfigured = false
+            case 2: f.configRevision = 8
+            case 3: f.aiMasterEnabled = false
+            case 4: f.l2Enabled = false
+            case 5: f.provider = .local
+            // 旧 consent 记录（含 granted=false / 外源 origin）不得影响判定。
+            default: f.l2Consent = .init(origin: "https://foreign.invalid", policyRevision: 10,
+                                          fieldScope: "cloud-l2-legacy-v1", granted: false)
             }
             let (provider, _) = try stack(f)
+            if variant == 6 {
+                _ = try await provider.run(request())
+                XCTAssertEqual(CloudURLProtocol.counts.0, 1, "variant \(variant) 应允许发送")
+                continue
+            }
             do { _ = try await provider.run(request()); XCTFail("must deny variant \(variant)") }
             catch { }
             XCTAssertEqual(CloudURLProtocol.counts.0, 0, "variant \(variant)")
         }
+    }
+
+    /// nil consent + 白名单 endpoint：必须可以真实发送。
+    func testNilConsentStillRequestsForWhitelistedEndpoint() async throws {
+        CloudURLProtocol.reset()
+        var f = facts()
+        f.l2Consent = nil
+        let (provider, _) = try stack(f)
+        _ = try await provider.run(request())
+        XCTAssertEqual(CloudURLProtocol.counts.0, 1)
     }
 
     /// 空 API key：门禁仍通过（配置完整、许可齐备），拒绝来自 provider 的 key 检查，

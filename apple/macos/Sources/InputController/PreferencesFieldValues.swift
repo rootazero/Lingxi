@@ -87,19 +87,6 @@ public struct PreferencesFieldSnapshot: Equatable, Sendable {
     public static func l3AutoCorrectionEffective(enabled: Bool, consent: L3AutoConsent?, origin: String) -> Bool {
         enabled && L3AutoConsentPolicy.authorizes(consent, origin: origin)
     }
-
-    public static func l2ConsentSummary(_ consent: L2Consent?) -> String {
-        guard let consent else {
-            return "当前授权：未授权（未授权时不会发送云端请求）"
-        }
-        return """
-        当前 consent：
-          origin = \(consent.origin)
-          policyRevision = \(consent.policyRevision)
-          fieldScope = \(consent.fieldScope)
-          granted = \(consent.granted ? "true" : "false")
-        """
-    }
 }
 
 /// 表单行标签（单一来源）：控制器使用，测试据此校验不截断。

@@ -131,6 +131,21 @@ final class ControllerInputV2Tests: XCTestCase {
         XCTAssertEqual(h.backend.raw, "", "The mixed state resets the Rust composition before host overlay input")
     }
 
+    func testMixedASCIIEnterCommitsWithoutForwardingNewline() throws {
+        let h = try makeHarness(backendCandidates: ["Claude"])
+        for (text, code) in zip(Array("claude"), [8, 0, 2, 2, 1, 37]) {
+            XCTAssertTrue(h.controller.handle(keyEvent(String(text), keyCode: UInt16(code)), client: h.client))
+        }
+        XCTAssertTrue(h.controller.handle(keyEvent(".", keyCode: 47), client: h.client))
+        for (text, code) in [("m", 46), ("d", 2)] {
+            XCTAssertTrue(h.controller.handle(keyEvent(text, keyCode: UInt16(code)), client: h.client))
+        }
+
+        XCTAssertTrue(h.controller.handle(keyEvent("\r", keyCode: 36), client: h.client))
+        XCTAssertEqual(h.client.inserted, ["claude.md"])
+        XCTAssertEqual(h.client.marked.last, "claude.md")
+    }
+
     func testASCIIEnglishCandidatePeriodFallsBackToChinesePeriod() throws {
         let h = try makeHarness(backendCandidates: ["Claude"])
         for (text, code) in zip(Array("claude"), [8, 0, 2, 2, 1, 37]) {
@@ -142,14 +157,34 @@ final class ControllerInputV2Tests: XCTestCase {
         XCTAssertFalse(h.controller.handle(keyEvent(" ", keyCode: 49), client: h.client))
         XCTAssertEqual(h.client.inserted, ["claude。"])
     }
-    func testASCIIEnglishCandidatePeriodDoesNotChangeOrdinaryPinyin() throws {
+    func testAnyCompositionPeriodStaysMarkedAndContinuesAsASCII() throws {
         let h = try makeHarness(backendCandidates: ["好"])
         for (text, code) in [("h", 4), ("a", 0), ("o", 1)] {
             XCTAssertTrue(h.controller.handle(keyEvent(text, keyCode: UInt16(code)), client: h.client))
         }
         XCTAssertTrue(h.controller.handle(keyEvent(".", keyCode: 47), client: h.client))
-        XCTAssertEqual(h.client.inserted, ["好", "。"])
-        XCTAssertEqual(h.client.marked.last, "")
+        XCTAssertTrue(h.client.inserted.isEmpty, "Punctuation must remain marked while composition is active")
+        XCTAssertEqual(h.client.marked.last, "hao.")
+
+        XCTAssertTrue(h.controller.handle(keyEvent("m", keyCode: 46), client: h.client))
+        XCTAssertEqual(h.client.marked.last, "hao.m")
+        XCTAssertTrue(h.client.inserted.isEmpty)
+        XCTAssertEqual(h.backend.raw, "", "ASCII continuation must bypass Rust composition")
+    }
+
+    func testSlashAndApostropheAlsoStayMarkedDuringComposition() throws {
+        for (separator, keyCode) in [("/", UInt16(44)), ("'", UInt16(39))] {
+            let h = try makeHarness(backendCandidates: ["你"])
+            XCTAssertTrue(h.controller.handle(keyEvent("n", keyCode: 45), client: h.client))
+            XCTAssertTrue(h.controller.handle(keyEvent("i", keyCode: 34), client: h.client))
+            XCTAssertTrue(h.controller.handle(keyEvent(separator, keyCode: keyCode), client: h.client))
+            XCTAssertEqual(h.client.marked.last, "ni" + separator)
+            XCTAssertTrue(h.client.inserted.isEmpty)
+
+            XCTAssertTrue(h.controller.handle(keyEvent("x", keyCode: 7), client: h.client))
+            XCTAssertEqual(h.client.marked.last, "ni" + separator + "x")
+            XCTAssertTrue(h.client.inserted.isEmpty)
+        }
     }
 
     func testMixedASCIICompositionIsClearedAtSessionBoundary() throws {

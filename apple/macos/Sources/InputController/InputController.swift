@@ -32,15 +32,17 @@ import RustHostBridgeFFI
 private struct MixedASCIICompositionState: Equatable {
     let baseText: String
     let fallbackText: String
+    let separator: String
     var text: String
 
     init(baseText: String, fallbackText: String, separator: String) {
         self.baseText = baseText
         self.fallbackText = fallbackText
+        self.separator = separator
         self.text = baseText + separator
     }
 
-    var hasFilenameContinuation: Bool { text.count > baseText.count + 1 }
+    var hasContinuation: Bool { text.count > baseText.count + separator.count }
 }
 
 @objc(LingxiInputController)
@@ -147,10 +149,6 @@ public final class InputController: IMKInputController {
         guard source == .l1 else { return }
         withPunctuation { $0.didCommit(text) }
     }
-
-    /// 上一次 `'` 分隔符上屏后的 generation（用于拒绝重复分隔符）。
-    /// 同样只在宿主队列 / 经 `hostContext.sync` 访问。
-    private var separatorGeneration: UInt64?
 
     /// 只读快照（测试用）：当前中文标点模式。生产路径经 ``togglePunctuationMode()``。
     var chinesePunctuationModeForTesting: PunctuationMode { chinesePunctuationMode }
@@ -1538,6 +1536,19 @@ public final class InputController: IMKInputController {
             asciiStructure.feed(characters)
         }
         
+        // Native mixed input switches to ASCII marked text for any active composition.
+        // The trigger is the punctuation key itself, not whether the token is an English
+        // word or can be segmented as pinyin.
+        if hasComposition,
+           let characters = event.characters,
+           event.modifierFlags.isDisjoint(with: Self.handedBackModifiers),
+           Self.isMixedASCIISeparator(characters) {
+            beginMixedASCIIComposition(priorToken: asciiTokenBeforeEvent,
+                                       separator: characters,
+                                       client: senderClient)
+            return true
+        }
+
         // 快捷键：Ctrl + . 切换标点模式
         if event.modifierFlags.contains(.control),
            let characters = event.characters,
@@ -1593,42 +1604,6 @@ public final class InputController: IMKInputController {
             return false
         }
 
-        // 拼音/双拼分隔符：**有 composition** 时 `'`（`SEPARATOR_KEY`）属于引擎编码。
-        //
-        // 两道门闩：
-        // 1. 宿主 marked text 镜像 `hasComposition`：无组合时 `'` 是中文引号 `‘`/`’`，
-        //    绝不能送给只接受 `a-z` / `'` 的 Rust 组成接口；
-        // 2. 引擎权威 `bridge.canAcceptInputKey(0x27)`：门闩失败不吞键，继续走下方标点路径。
-        //    （`can_accept_input_key` 对组成层键现阶恒为 true；这里仍以引擎为准，
-        //    引擎若收回该键（如改成方案相关），宿主自动跟随，不需要改宿主。）
-        //
-        // 双拼/全拼的 raw_input、decoded_pinyin、display_pinyin 不受影响：`'` 仍以
-        // `.char(0x27)` 进同一条引擎路径，宿主只决定「这个键要不要进引擎」。
-        if let characters = event.characters, characters == "'",
-           !event.modifierFlags.contains(.shift),
-           event.modifierFlags.isDisjoint(with: Self.handedBackModifiers),
-           hasComposition,
-           let bridge, bridge.canAcceptInputKey(0x27) {
-            // 重复分隔符（`ni''`）：引擎会把第二个 `'` 追成一个空音节，界面看不出变化，
-            // 等于静默吞键。判据是「上一帧之后引擎推进了没有」：字母键都会推进 generation，
-            // 因此 `lastAppliedGeneration` 仍等于上次分隔符所在帧，就说明中间没有编码输入。
-            // 此时本键不是分隔符 → 落到下方标点路径（提交当前候选后上屏 `‘`/`’`，
-            // 与传统拼音输入法「非分隔位置的 `'` 是指号」一致），不吞键。
-            //
-            // 只有**确实被引擎消费**（`process` 返回 true）才能 return：否则本键既没进引擎
-            // 也没上屏，就是吞键。false 时一律继续走下方标点路径（组合按既有流程先提交，
-            // 再按引号开关上屏 `‘`/`’`）。
-            let duplicateSeparator = hostContext.sync { separatorGeneration == lastAppliedGeneration }
-            if !duplicateSeparator,
-               process(.char(0x27, nowMs: nowMs), nowMs: nowMs, client: senderClient) {
-                let generation = hostContext.sync { lastAppliedGeneration }
-                hostContext.sync { separatorGeneration = generation }
-                return true
-            }
-            os_log(.debug, log: .default,
-                   "[Punctuation] separator not consumed; falling through to punctuation path")
-        }
-
         // 中文模式：纯标点 event 走独立上屏路径（P4）。
         //
         // 边界：Rust 的 `char` 事件只承载单字节 ASCII（0x21-0x7E），无法表达全角标点；
@@ -1681,12 +1656,6 @@ public final class InputController: IMKInputController {
                 modifiers: event.modifierFlags,
                 hasCandidates: hasCandidates
            ) {
-            if characters == ".", hasComposition,
-               shouldBeginMixedASCIIComposition(priorToken: asciiTokenBeforeEvent) {
-                beginMixedASCIIComposition(priorToken: asciiTokenBeforeEvent, client: senderClient)
-                return true
-            }
-
             // v2：结构化 ASCII 直通（URL / email / IP / date / time / 数字 / 路径）。
             // 判定只依赖本次连续 token；token 未成结构时保持原 P4（全角）行为。
             let smartDecision = smartAsciiPunctuationDecision(
@@ -2782,7 +2751,6 @@ public final class InputController: IMKInputController {
         // 本函数只在宿主串行队列上执行（D1，上面已 assertCurrent），因此直接访问，
         // 不再 `hostContext.sync`（同队列同步重入会死锁）。
         punctuation.reset()
-        separatorGeneration = nil
         // 隐私本地上下文同样是会话级：绝不跨 activate / deactivate / reset 残留。
         resetPrivacyContext()
     }
@@ -3105,31 +3073,41 @@ public final class InputController: IMKInputController {
     /// L2 状态：仅 `currentL2Config` 不为 `nil` 时（首次激活后）返回。
     public var currentL2Configuration: L2ConfigV2? { currentL2Config }
 
-    /// cloud + 有效授权 → cloud；缺授权 → mockOnly。
-    /// `endpoint` 非空时授权记录必须绑定到该 endpoint 的 canonical origin（换供应商需重新授权）；
-    /// 为 nil 时只要求 origin 属于官方供应商白名单（调用方没有 endpoint 事实的保守形状）。
-    public static func cloudPolicy(for settings: L2Settings, consent: L2Consent?,
+    /// 官方供应商白名单是唯一的 endpoint 授权边界：`endpoint` 命中白名单即为可上云，
+    /// 不再要求额外的 L2 consent 记录。`endpoint` 为 nil（调用方没有 endpoint 事实）时
+    /// 沿用同一白名单语义但不做主机断言，只按开关判定。
+    public static func cloudPolicy(for settings: L2Settings, consent: L2Consent? = nil,
                                    endpoint: String? = nil) -> L2CloudPolicy {
         if !settings.aiMasterEnabled || !settings.l2Enabled { return .disabled }
         switch settings.provider {
         case .local: return .disabled
         case .cloud:
-            if CloudL2ConsentPolicy.authorizes(consent, endpoint: endpoint) { return .cloud }
-            return .mockOnly
+            if let endpoint {
+                return CloudL2Configuration.canonicalOrigin(forEndpoint: endpoint) != nil ? .cloud : .mockOnly
+            }
+            return .cloud
         }
     }
 
-    /// 构造 V2 配置：consent 缺失时 `consentRevision=0`、`cloudReady=false`。
+    /// 云端 L2 wire 需要一个稳定且非零的 revision（Rust 侧 `consent_revision > 0` 为 cloud 准入
+    /// 前置条件，且会回填到 request stamp 的 `privacy_revision` 供回传核对）。
+    /// 该值只由配置 revision 派生，不再依赖已废弃的手动 L2 授权记录。
+    public static func cloudConsentRevision(for configRevision: UInt64) -> UInt64 {
+        max(configRevision, 1)
+    }
+
+    /// 构造 V2 配置：是否可上云只看开关 + 官方白名单 endpoint，`consent` 参数仅保留源码兼容。
     /// Task 5：把 L2Settings 新字段映射到 wire V2 旧字段；新字段（l3_* / behaviorRevision /
     /// aiResponseSpeed）由 gatekeeper/projection 层处理，不通过 V2 wire。
     public static func makeL2ConfigV2(
         settings: L2Settings,
-        consent: L2Consent?,
+        consent: L2Consent? = nil,
         configRevision: UInt64,
         capabilityRevision: UInt64,
         endpoint: String? = nil
     ) -> L2ConfigV2 {
-        L2ConfigV2(
+        let policy = cloudPolicy(for: settings, consent: consent, endpoint: endpoint)
+        return L2ConfigV2(
             configRevision: configRevision,
             capabilityRevision: capabilityRevision,
             aiEnabled: settings.aiMasterEnabled && settings.l2Enabled,
@@ -3137,10 +3115,9 @@ public final class InputController: IMKInputController {
             // 旧联想 / continuation 入口已下线：wire 字段保留，值固定 false。
             continuationEnabled: false,
             tailSlots: UInt32(settings.l2ReplacementSlots),
-            cloudPolicy: cloudPolicy(for: settings, consent: consent, endpoint: endpoint),
-            consentRevision: consent?.policyRevision ?? 0,
-            cloudReady: settings.aiMasterEnabled && settings.l2Enabled
-                && CloudL2ConsentPolicy.authorizes(consent, endpoint: endpoint),
+            cloudPolicy: policy,
+            consentRevision: cloudConsentRevision(for: configRevision),
+            cloudReady: settings.aiMasterEnabled && settings.l2Enabled && policy == .cloud,
             localModelIdentity: nil
         )
     }
@@ -3189,52 +3166,19 @@ extension InputController {
         // `-` / `=` 已进入 `asciiPunctuationToFullwidth`，因此也在此通过：
         // 无 composition 的日期/算式得以走 smartASCII 原文直通或宽度映射，
         // 而不是作为非法 `.char` 被 Rust 静默丢弃。
-        // 成对引号 `"` / `'` 由 ``PunctuationTransformer`` 提供配对（`'` 有 composition 时
-        // 已作为分隔符在调用方拦截，不会到达这里）。
+        // 成对引号 `"` / `'` 由 ``PunctuationTransformer`` 提供配对；composition 中的
+        // `'` 已在 mixed ASCII 路径中保留为 marked text。
         return characters.allSatisfy { PunctuationTransformer.isConvertible($0) }
     }
 
-    // MARK: - Mixed ASCII filename composition
+    // MARK: - Mixed ASCII composition
 
-    /// A conservative ASCII stem enters this state when it is not segmentable as
-    /// known pinyin; an exact ASCII candidate from the visible frame is accepted too.
-    private func shouldBeginMixedASCIIComposition(priorToken: String) -> Bool {
-        guard !priorToken.isEmpty,
-              priorToken.unicodeScalars.allSatisfy({ $0.value >= 0x61 && $0.value <= 0x7A })
-        else { return false }
-        let candidatePanel = panel
-        let frame = MainActor.assumeIsolated { candidatePanel.currentFrame }
-        if let frame,
-           frame.markedText.lowercased() == priorToken,
-           let candidate = frame.candidates.first?.text,
-           !candidate.isEmpty,
-           candidate.unicodeScalars.allSatisfy({ $0.isASCII && $0.value >= 0x21 && $0.value <= 0x7E }),
-           candidate.lowercased() == priorToken {
-            return true
-        }
-        // Headless clients may not expose the panel frame. The same conservative
-        // fallback still rejects ordinary pinyin and accepts only an unsegmentable
-        // ASCII stem such as `claude`.
-        return !Self.isPinyinSequence(priorToken)
+    private static func isMixedASCIISeparator(_ characters: String) -> Bool {
+        characters == "." || characters == "/" || characters == "'"
     }
 
-    private static func isPinyinSequence(_ text: String) -> Bool {
-        guard !text.isEmpty else { return false }
-        let syllables = Set(CloudL2PinyinTable.entries)
-        var reachable = Array(repeating: false, count: text.count + 1)
-        reachable[0] = true
-        let chars = Array(text)
-        for index in chars.indices where reachable[index] {
-            for end in (index + 1)...chars.count {
-                if syllables.contains(String(chars[index..<end])) {
-                    reachable[end] = true
-                }
-            }
-        }
-        return reachable[text.count]
-    }
-
-    private func beginMixedASCIIComposition(priorToken: String, client: (any IMKTextInput)?) {
+    private func beginMixedASCIIComposition(priorToken: String, separator: String,
+                                            client: (any IMKTextInput)?) {
         guard let client else { return }
         let nowMs = Self.monotonicMilliseconds()
         let candidatePanel = panel
@@ -3244,16 +3188,14 @@ extension InputController {
         mixedASCIIComposition = MixedASCIICompositionState(
             baseText: priorToken,
             fallbackText: fallbackText,
-            separator: "."
+            separator: separator
         )
         asciiStructure.reset()
-        // The pinyin engine has already accumulated the ASCII stem. Move its state to
-        // the host overlay before accepting the next filename character.
         hostContext.sync {
             resetEngineOnHostQueue(nowMs: nowMs)
             session?.updateMarkedRange(NSRange(location: 0, length: 0))
         }
-        setMixedASCIIMarkedText(mixedASCIIComposition?.text ?? priorToken + ".", client: client)
+        setMixedASCIIMarkedText(mixedASCIIComposition?.text ?? priorToken + separator, client: client)
     }
 
     private func setMixedASCIIMarkedText(_ text: String, client: any IMKTextInput) {
@@ -3261,7 +3203,7 @@ extension InputController {
         client.setMarkedText(
             text,
             selectionRange: NSRange(location: length, length: 0),
-            replacementRange: NSRange(location: NSNotFound, length: 0)
+            replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
         )
         hostContext.sync {
             session?.updateMarkedRange(text.isEmpty
@@ -3275,24 +3217,21 @@ extension InputController {
         return (scalar.value >= 0x41 && scalar.value <= 0x5A)
             || (scalar.value >= 0x61 && scalar.value <= 0x7A)
             || (scalar.value >= 0x30 && scalar.value <= 0x39)
-            || "._-".unicodeScalars.contains(scalar)
+            || "._-/'".unicodeScalars.contains(scalar)
     }
 
     private func flushMixedASCIIComposition(nowMs: UInt64, client: any IMKTextInput) {
         guard let state = mixedASCIIComposition else { return }
         mixedASCIIComposition = nil
-        // Reset the real Rust composition before inserting the host overlay. The reset
-        // frame is intentionally not applied to the client; the overlay is replaced by
-        // this single insertion below.
         hostContext.sync {
             resetEngineOnHostQueue(nowMs: nowMs)
             session?.updateMarkedRange(NSRange(location: 0, length: 0))
         }
         let panel = self.panel
         MainActor.assumeIsolated { panel.hide() }
-        let output = state.hasFilenameContinuation
+        let output = state.hasContinuation
             ? state.text
-            : state.fallbackText + withPunctuation { $0.convert(".", mode: chinesePunctuationMode) }
+            : state.fallbackText + withPunctuation { $0.convert(state.separator, mode: chinesePunctuationMode) }
         commitGeneratedText(output, client: client)
     }
 
@@ -3305,7 +3244,7 @@ extension InputController {
         client.setMarkedText(
             "",
             selectionRange: NSRange(location: 0, length: 0),
-            replacementRange: NSRange(location: NSNotFound, length: 0)
+            replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
         )
         let panel = self.panel
         MainActor.assumeIsolated { panel.hide() }
@@ -3320,7 +3259,7 @@ extension InputController {
         }
 
         if event.keyCode == 51 {
-            if state.text.count > state.baseText.count + 1 {
+            if state.text.count > state.baseText.count + state.separator.count {
                 state.text.removeLast()
                 mixedASCIIComposition = state
                 setMixedASCIIMarkedText(state.text, client: client)
@@ -3340,14 +3279,19 @@ extension InputController {
             state.text.append(contentsOf: characters)
             mixedASCIIComposition = state
             setMixedASCIIMarkedText(state.text, client: client)
-            if state.hasFilenameContinuation {
+            if state.hasContinuation {
                 let panel = self.panel
                 MainActor.assumeIsolated { panel.hide(preserveComposition: true) }
             }
             return true
         }
 
-        if event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76 {
+        if event.keyCode == 36 || event.keyCode == 76 {
+            flushMixedASCIIComposition(nowMs: nowMs, client: client)
+            return true
+        }
+
+        if event.keyCode == 49 {
             flushMixedASCIIComposition(nowMs: nowMs, client: client)
             return false
         }
@@ -3362,7 +3306,6 @@ extension InputController {
             return true
         }
 
-        // An unrelated key ends the overlay. Let the same key be handled by the host.
         flushMixedASCIIComposition(nowMs: nowMs, client: client)
         return false
     }

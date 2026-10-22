@@ -89,6 +89,12 @@ public final class CloudGatekeeper {
     /// 当前请求必须匹配 canonical scope。
     public nonisolated static var requiredScope: String { cloudL2Scope }
 
+    /// L2 request stamp 的稳定 revision：与 Rust wire 的 `consent_revision` 同源（
+    /// `max(config_revision, 1)`），不再依赖已废弃的 L2 授权记录。
+    public nonisolated static func stampRevision(facts: CloudFacts) -> UInt64 {
+        max(facts.configRevision, 1)
+    }
+
     /// L3 自动纠错云端 scope。
     public nonisolated static let cloudL3Scope = "cloud-l3-auto-v1:produced-sentence"
 
@@ -131,11 +137,11 @@ public final class CloudGatekeeper {
     /// 判断两组事实之间是否存在会影响「是否允许外发」的实质差异。
     /// aiMasterEnabled / targetConfigured 是派生字段（从 complete 推导），每次 refresh 都会重算，
     /// 不代表用户设置或授权的真实变化，不应参与比较。
+    /// L2 已无独立授权记录：`l2Consent` 仅作为兼容镜像字段，不再参与失效判定。
     private static func securityRelevantChanged(old: CloudFacts, new: CloudFacts) -> Bool {
         old.provider != new.provider
             || old.secureInputActive != new.secureInputActive
             || old.l2AssociationEnabled != new.l2AssociationEnabled
-            || old.l2Consent != new.l2Consent
             || old.l3AutoConsent != new.l3AutoConsent
     }
 
@@ -235,11 +241,9 @@ public final class CloudGatekeeper {
         let okAdmissible = l2Admissible(providerOverride: .cloud, requireAssociation: associations)
         let okSensitive = Self.sensitiveKinds(in: request).isEmpty
         let okTarget = facts.targetConfigured
-        let consent = facts.l2Consent
-        let okConsent = consent?.granted == true && consent?.policyRevision != 0
-        let okOrigin = consent?.origin == requested.origin
-        let okScope = consent?.fieldScope == canonicalScope(for: .cloud)
-        let okPrivacy = request.stamp.privacy_revision == (consent?.policyRevision ?? .max)
+        // L2 不再要求独立 consent：官方供应商白名单是唯一 endpoint 授权边界。
+        // `privacy_revision` 仍按稳定配置 revision 核对（防止旧配置的迟到待发帧）。
+        let okPrivacy = request.stamp.privacy_revision == Self.stampRevision(facts: facts)
         let okConfigRev = request.stamp.config_revision == facts.configRevision
         let okCfg = configuration != nil
             && configuration?.endpoint == requested.endpoint
@@ -250,13 +254,12 @@ public final class CloudGatekeeper {
         let okURL = parts?.scheme == "https" && parts?.user == nil && parts?.password == nil
             && parts?.query == nil && parts?.fragment == nil
             && (parts?.port == nil || parts?.port == 443)
-        if !(okAdmissible && okSensitive && okTarget && okConsent && okOrigin && okScope
-              && okPrivacy && okConfigRev && okCfg && okHost && okURL) {
+        if !(okAdmissible && okSensitive && okTarget && okPrivacy && okConfigRev
+              && okCfg && okHost && okURL) {
             os_log(.error, log: logger,
-                   "[Gate] startCloud REJECT admissible=%{public}d sensitive=%{public}d target=%{public}d consent=%{public}d origin=%{public}d scope=%{public}d privacy(rev %{public}llu vs %{public}llu)=%{public}d configRev(%{public}llu vs %{public}llu)=%{public}d cfg=%{public}d host=%{public}d url=%{public}d",
+                   "[Gate] startCloud REJECT admissible=%{public}d sensitive=%{public}d target=%{public}d privacy(rev %{public}llu vs %{public}llu)=%{public}d configRev(%{public}llu vs %{public}llu)=%{public}d cfg=%{public}d host=%{public}d url=%{public}d",
                    okAdmissible ? 1 : 0, okSensitive ? 1 : 0, okTarget ? 1 : 0,
-                   okConsent ? 1 : 0, okOrigin ? 1 : 0, okScope ? 1 : 0,
-                   request.stamp.privacy_revision, consent?.policyRevision ?? 0, okPrivacy ? 1 : 0,
+                   request.stamp.privacy_revision, Self.stampRevision(facts: facts), okPrivacy ? 1 : 0,
                    request.stamp.config_revision, facts.configRevision, okConfigRev ? 1 : 0,
                    okCfg ? 1 : 0, okHost ? 1 : 0, okURL ? 1 : 0)
             throw CloudL2CodecError.evidenceChanged

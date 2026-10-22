@@ -133,22 +133,22 @@ final class CloudL2SettingsTests: XCTestCase {
         XCTAssertTrue(message.contains("api.minimaxi.com"), "错误文案必须列出全部受支持官方主机：\(message)")
     }
 
-    /// 第二个官方供应商（MiniMax）是合法保存目标：不写兼容性拦截，也不改动已有 DeepSeek 授权。
-    func testMiniMaxEndpointIsAccepted() async throws {
+    /// 第二个官方供应商（MiniMax）是合法保存目标：白名单内切换直接可用，无需额外授权。
+    func testMiniMaxEndpointIsAcceptedAndUsableWithoutL2Consent() async throws {
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
         try h.controller.applyCloudSettings(CloudAISettings(endpoint: "https://api.minimaxi.com/v1",
                                                             model: "minimax-chat",
                                                             apiKey: "sk-minimax"))
         XCTAssertEqual(h.persistence.settings.endpoint, "https://api.minimaxi.com/v1")
         XCTAssertEqual(h.persistence.settings.model, "minimax-chat")
-        // 旧授权绑定的是 DeepSeek，换 MiniMax 后当前配置不再声称 cloud ready。
         XCTAssertEqual(h.coordinator.publishedCloudFacts?.mode, .cloud)
-        XCTAssertEqual(h.coordinator.currentL2Config?.cloudReady, false,
-                       "换供应商后必须重新授权，不得沿用 DeepSeek 授权")
+        XCTAssertEqual(h.coordinator.currentL2Config?.cloudReady, true,
+                       "白名单 endpoint 不再需要额外 L2 授权")
         h.type("ni")
         h.wake()
-        await h.quiesce()
-        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 0, "缺新授权时不得把 key 发往新主机")
+        await h.settle { cloudHostStubProtocol.recorded.count == 1 }
+        XCTAssertEqual(cloudHostStubProtocol.recorded.first?.url,
+                       "https://api.minimaxi.com/v1/chat/completions")
     }
 
     func testOtherOriginConsentNeverAuthorizes() {
@@ -204,9 +204,19 @@ final class CloudL2SettingsTests: XCTestCase {
         XCTAssertTrue(miniMaxText.contains("https://api.minimaxi.com"), "披露文案必须写明当前主机")
         let unsupportedText = CloudL2ConsentPolicy.disclosure(forEndpoint: "https://other.example.com/v1")
         XCTAssertTrue(unsupportedText.contains("不是受支持的官方 HTTPS 主机"), unsupportedText)
-        XCTAssertEqual(InputController.cloudPolicy(for: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.legacyConsent),
+        // L2 不再读 consent：白名单 endpoint 直接可用，非白名单仍拒绝。
+        XCTAssertEqual(InputController.cloudPolicy(for: CloudL2Fixtures.cloud,
+                                                    consent: CloudL2Fixtures.legacyConsent,
+                                                    endpoint: "https://api.deepseek.com/v1"), .cloud)
+        XCTAssertTrue(InputController.makeL2ConfigV2(settings: CloudL2Fixtures.cloud,
+                                                     consent: CloudL2Fixtures.legacyConsent,
+                                                     configRevision: 1, capabilityRevision: 1,
+                                                     endpoint: "https://api.deepseek.com/v1").cloudReady)
+        XCTAssertEqual(InputController.cloudPolicy(for: CloudL2Fixtures.cloud, consent: nil,
+                                                    endpoint: "https://other.example.com/v1"), .mockOnly)
+        XCTAssertEqual(InputController.makeL2ConfigV2(settings: CloudL2Fixtures.cloud, consent: nil,
+                                                      configRevision: 1, capabilityRevision: 1,
+                                                      endpoint: "https://other.example.com/v1").cloudPolicy,
                        .mockOnly)
-        XCTAssertFalse(InputController.makeL2ConfigV2(settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.legacyConsent,
-                                                      configRevision: 1, capabilityRevision: 1).cloudReady)
     }
 }

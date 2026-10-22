@@ -209,26 +209,45 @@ final class L2ConfigIntegrationTests: XCTestCase {
     }
 
     @MainActor
-    func testMissingConsentYieldsMockOnlyNotCloud() throws {
+    func testMissingConsentStillYieldsCloudPolicyForWhitelistedEndpoint() throws {
         let h = try L2ConfigHarness()
         h.activate()
         h.bridge.clearEvents()
 
-        // mode=cloud + aiEnabled=true + 无 consent → cloudPolicy 必须是 .mockOnly（不请求 Cloud）。
+        // 官方白名单 endpoint 即授权边界：没有 L2 consent 记录也必须得到 .cloud。
         let settings = L2Settings(aiEnabled: true, mode: .cloud, continuationEnabled: true, tailSlots: 1)
         XCTAssertEqual(
-            InputController.cloudPolicy(for: settings, consent: nil), .mockOnly,
-            "缺 consent 时 cloudPolicy 必须为 .mockOnly"
+            InputController.cloudPolicy(for: settings, consent: nil,
+                                        endpoint: "https://api.deepseek.com/v1"), .cloud,
+            "白名单 endpoint 下即使没有 consent 也必须是 .cloud"
         )
-        let v2 = L2ConfigV2(
-            configRevision: 1, capabilityRevision: 1,
-            aiEnabled: true, mode: .cloud, continuationEnabled: true, tailSlots: 1,
-            cloudPolicy: .mockOnly, consentRevision: 0, cloudReady: false,
-            localModelIdentity: nil
+        let v2 = InputController.makeL2ConfigV2(
+            settings: settings, consent: nil, configRevision: 1, capabilityRevision: 1,
+            endpoint: "https://api.deepseek.com/v1"
         )
+        XCTAssertEqual(v2.cloudPolicy, .cloud)
+        XCTAssertTrue(v2.cloudReady)
+        XCTAssertEqual(v2.consentRevision, 1, "wire revision 必须稳定非零，供 Rust/ stamp 核对")
         h.coordinator.updateL2Config(v2, now_ms: 300)
-        XCTAssertEqual(h.bridge.v2Configs.last?.cloudPolicy, .mockOnly)
-        XCTAssertEqual(h.bridge.v2Configs.last?.cloudReady, false)
+        XCTAssertEqual(h.bridge.v2Configs.last?.cloudPolicy, .cloud)
+        XCTAssertEqual(h.bridge.v2Configs.last?.cloudReady, true)
+    }
+
+    @MainActor
+    func testNonWhitelistedEndpointYieldsMockOnly() throws {
+        let settings = L2Settings(aiEnabled: true, mode: .cloud, continuationEnabled: false, tailSlots: 1)
+        XCTAssertEqual(
+            InputController.cloudPolicy(for: settings, consent: nil,
+                                        endpoint: "https://api.example.com/v1"), .mockOnly,
+            "非白名单 endpoint 必须拒绝上云"
+        )
+        let v2 = InputController.makeL2ConfigV2(
+            settings: settings, configRevision: 2, capabilityRevision: 1,
+            endpoint: "https://api.example.com/v1"
+        )
+        XCTAssertEqual(v2.cloudPolicy, .mockOnly)
+        XCTAssertFalse(v2.cloudReady)
+        XCTAssertEqual(v2.consentRevision, 2)
     }
 
     @MainActor
@@ -237,13 +256,14 @@ final class L2ConfigIntegrationTests: XCTestCase {
         h.activate()
         h.bridge.clearEvents()
 
-        // mode=cloud + aiEnabled=true + 有 consent → cloudPolicy 必须是 .cloud。
+        // mode=cloud + aiEnabled=true + 白名单 endpoint → cloudPolicy 必须是 .cloud。
         let consent = L2Consent(origin: CloudL2ConsentPolicy.origin, policyRevision: 1,
                                 fieldScope: CloudL2ConsentPolicy.fieldScope, granted: true)
         let settings = L2Settings(aiEnabled: true, mode: .cloud, continuationEnabled: false, tailSlots: 1)
         XCTAssertEqual(
-            InputController.cloudPolicy(for: settings, consent: consent), .cloud,
-            "有 consent 时 cloudPolicy 必须为 .cloud"
+            InputController.cloudPolicy(for: settings, consent: consent,
+                                        endpoint: "https://api.deepseek.com/v1"), .cloud,
+            "白名单 endpoint 下 cloudPolicy 必须为 .cloud"
         )
         let v2 = L2ConfigV2(
             configRevision: 1, capabilityRevision: 1,

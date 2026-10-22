@@ -74,12 +74,13 @@ final class PreferencesSidebarTests: XCTestCase {
         XCTAssertEqual(PreferencesCategory.allCases.count, categories.count)
     }
 
-    /// 回归保护：响应速度和授权控件都归入统一云端页。
+    /// 回归保护：响应速度归入统一云端页；L2 不再有独立授权控件。
     func testResponseSpeedBelongsToCloudPage() {
         XCTAssertTrue(PreferencesCategory.cloud.itemIdentifiers.contains("cloudResponseSpeed"),
                       "响应速度必须归属云端页")
-        XCTAssertTrue(PreferencesCategory.cloud.itemIdentifiers.contains("cloudL2ConsentSummary"),
-                      "云端授权摘要必须归属云端页")
+        XCTAssertFalse(PreferencesCategory.cloud.itemIdentifiers.contains("cloudL2ConsentSummary"))
+        XCTAssertFalse(PreferencesCategory.cloud.itemIdentifiers.contains("cloudL2ConsentGrant"))
+        XCTAssertFalse(PreferencesCategory.cloud.itemIdentifiers.contains("cloudL2ConsentRevoke"))
     }
 
     /// Task 7：模糊音页的每一项必须与 `FuzzyRule` 一一对应（键名同构，便于 Rust 对齐）。

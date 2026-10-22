@@ -91,10 +91,7 @@ public enum PreferencesCategory: String, CaseIterable, Sendable {
                 "l3AutoCorrectionStatus",
                 "cloudEndpoint",
                 "cloudModel",
-                "cloudAPIKey",
-                "cloudL2ConsentSummary",
-                "cloudL2ConsentGrant",
-                "cloudL2ConsentRevoke"
+                "cloudAPIKey"
             ]
         case .dictionary:
             return [

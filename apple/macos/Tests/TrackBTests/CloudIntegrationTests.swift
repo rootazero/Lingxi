@@ -15,22 +15,22 @@ final class CloudL2IntegrationTests: XCTestCase {
 
     // MARK: - 零网络门禁
 
-    func testLegacyGrantedConsentSendsNothing() async throws {
+    /// L2 不再读独立授权记录：旧 legacy consent 既不阻塞也不额外授权，白名单 endpoint 直接可用。
+    func testLegacyConsentIsIgnoredButWhitelistedEndpointStillSends() async throws {
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.legacyConsent)
-        XCTAssertEqual(h.coordinator.currentL2Config?.cloudReady, false, "旧 granted 记录不授权 cloud")
-        XCTAssertNotEqual(h.coordinator.currentL2Config?.cloudPolicy, .cloud)
+        XCTAssertEqual(h.coordinator.currentL2Config?.cloudReady, true)
+        XCTAssertEqual(h.coordinator.currentL2Config?.cloudPolicy, .cloud)
         h.type("ni")
         h.wake()
-        await h.quiesce()
-        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 0)
-        XCTAssertEqual(h.local.rankCalls, 0, "Cloud 未授权也不得回退 Local")
-        XCTAssertEqual(h.publishedConsentGranted, false)
+        await h.settle { cloudHostStubProtocol.recorded.count == 1 }
+        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 1)
+        XCTAssertEqual(h.local.rankCalls, 0)
+        XCTAssertEqual(h.publishedConsentGranted, true)
     }
 
     func testMissingPrerequisitesSendNothing() async throws {
         let scenarios: [(String, L2Settings, L2Consent?, String?)] = [
             ("AI 关闭", CloudL2Fixtures.aiOff, CloudL2Fixtures.consent, CloudL2Fixtures.key),
-            ("缺许可", CloudL2Fixtures.cloud, nil, CloudL2Fixtures.key),
             ("缺 key", CloudL2Fixtures.cloud, CloudL2Fixtures.consent, nil),
         ]
         for (name, settings, consent, key) in scenarios {
@@ -142,16 +142,15 @@ final class CloudL2IntegrationTests: XCTestCase {
         XCTAssertEqual(h.localL2.requests.count, 0)
     }
 
-    func testCancelClosesGateSynchronouslyAndStopsPhysicalTask() async throws {
+    func testCompositionChangeDoesNotCancelInFlightCloudTask() async throws {
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent,
                                     behavior: .hang)
         h.type("ni")
         h.wake()
         await h.settle { cloudHostStubProtocol.recorded.count == 1 }
         h.type("h")
-        await h.settle { cloudHostStubProtocol.stoppedCount >= 1 }
-        XCTAssertGreaterThanOrEqual(cloudHostStubProtocol.stoppedCount, 1, "物理 URLSession task 必须被取消")
         await h.quiesce()
+        XCTAssertEqual(cloudHostStubProtocol.stoppedCount, 0, "普通输入刷新不应取消已发出的云端任务")
         XCTAssertEqual(h.local.rankCalls, 0)
     }
 
@@ -170,12 +169,12 @@ final class CloudL2IntegrationTests: XCTestCase {
         let delayed = h.sameShapedRankBatch(requestID: 10_000)
         h.clock.now += 1
 
-        // 用户在请求在途时关闭 AI 主开关：endpoint/key/许可原文保持不变。
+        // 关闭前冻结的 cloud rank；L2 没有独立授权状态，关闭主开关后策略整体关闭。
         try h.controller.applyL2Settings(CloudL2Fixtures.aiOff, consent: CloudL2Fixtures.consent)
         XCTAssertEqual(h.coordinator.currentL2Config?.aiEnabled, false)
         XCTAssertEqual(h.coordinator.cloudPolicy?.aiEnabled, false)
         XCTAssertEqual(h.coordinator.publishedCloudFacts?.aiMasterEnabled, false)
-        XCTAssertEqual(h.coordinator.cloudPolicy?.consentGranted, true, "只关主开关，许可原文仍在")
+        XCTAssertEqual(h.coordinator.cloudPolicy?.consentGranted, false, "L2 授权随 endpoint 白名单派生，主开关关闭后不再可用")
 
         // 迟到 rank 不得准入；零新增网络、零 Local 回落。
         h.coordinator.route(delayed, now_ms: h.clock.now)
@@ -193,9 +192,8 @@ final class CloudL2IntegrationTests: XCTestCase {
         await h.settle { cloudHostStubProtocol.recorded.count == 1 }
         XCTAssertEqual(cloudHostStubProtocol.recorded.count, 1)
 
-        // 撤销：用户撤回许可 → gate 关闭。
-        try h.store.deleteConsent()
-        try h.controller.applyL2Settings(CloudL2Fixtures.cloud, consent: nil)
+        // 撤销：用户关闭 AI 主开关（L2 已无独立授权可撤回）→ gate 关闭。
+        try h.controller.applyL2Settings(CloudL2Fixtures.aiOff, consent: nil)
         XCTAssertEqual(h.publishedConsentGranted, false)
 
         // 旧 hostQueue 回传（捕获撤销前身份 + 完整策略）不能重开。

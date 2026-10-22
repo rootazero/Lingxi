@@ -518,10 +518,8 @@ final class PunctuationWidthTests: XCTestCase {
         XCTAssertEqual(client.inserted, ["‘", "’"])
     }
 
-    /// 双拼/全拼分隔符：有 composition 时 `'` 必须进引擎（`raw` 追加），不得变成 `‘`。
-    ///
-    /// 这是「双拼 raw_input / decoded_pinyin / display_pinyin 不被引号路径抢走」的回归锁。
-    func testSingleQuoteWhileComposingIsEngineSeparator() throws {
+    /// 任意 composition 中的 `'` 都进入宿主侧 ASCII marked text，不能提前上屏。
+    func testSingleQuoteWhileComposingStaysMarkedASCII() throws {
         let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-quote-separator")
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = ConfigTestSupport.makeStore(in: directory)
@@ -537,11 +535,12 @@ final class PunctuationWidthTests: XCTestCase {
         XCTAssertTrue(controller.handle(keyEvent(characters: "n", keyCode: 45), client: client))
         XCTAssertTrue(controller.handle(keyEvent(characters: "i", keyCode: 34), client: client))
         XCTAssertTrue(controller.handle(keyEvent(characters: "'", keyCode: 39), client: client))
-        XCTAssertEqual(backend.raw, "ni'", "分隔符必须以 `.char(0x27)` 进入引擎")
-        XCTAssertTrue(client.inserted.isEmpty, "分隔符不得直接上屏指号")
+        XCTAssertEqual(backend.raw, "", "混合 ASCII 状态开始前必须清空 Rust composition")
+        XCTAssertTrue(client.marked.last == "ni'", "引号必须留在 marked text 中")
+        XCTAssertTrue(client.inserted.isEmpty, "引号不得直接上屏")
 
         XCTAssertTrue(controller.handle(keyEvent(characters: ",", keyCode: 43), client: client))
-        XCTAssertEqual(client.inserted, ["你", "，"], "词库候选先上屏，再接全角逗号")
+        XCTAssertEqual(client.inserted, ["ni‘", "，"], "边界提交待定 composition，并按中文标点模式转换引号")
     }
 
     /// 直输数字 + `.`：即使关掉智能结构直通，小数点也必须保持半角（标点状态层负责）。
@@ -681,9 +680,8 @@ final class PunctuationWidthTests: XCTestCase {
         XCTAssertEqual(client.inserted, ["“", "。", "”", "."], "L1 数字后的 `.` 保持半角")
     }
 
-    /// 重复分隔符（`ni''`）不得静默吞键：第二个 `'` 落到标点路径（先上屏候选再出 `‘`）。
-    /// 分隔符之后继续编码时，`'` 必须重新被当作引擎分隔符。
-    func testRepeatedSeparatorFallsBackToPunctuation() throws {
+    /// 混合 ASCII 状态允许继续输入重复的分隔符，不把它们送进 Rust。
+    func testRepeatedSeparatorStaysInMixedASCIIComposition() throws {
         let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-quote-repeated")
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = ConfigTestSupport.makeStore(in: directory)
@@ -700,23 +698,15 @@ final class PunctuationWidthTests: XCTestCase {
         XCTAssertTrue(controller.handle(keyEvent(characters: "n", keyCode: 45), client: client))
         XCTAssertTrue(controller.handle(keyEvent(characters: "i", keyCode: 34), client: client))
         XCTAssertTrue(controller.handle(separator, client: client))
-        XCTAssertEqual(backend.raw, "ni'", "第一个 `'` 是分隔符")
-
-        // 重复分隔符：没有新的编码输入，引擎不接这个键。
         XCTAssertTrue(controller.handle(separator, client: client))
-        XCTAssertEqual(backend.raw, "", "重复分隔符不得进引擎追加空音节（编码已被提交清空）")
-        XCTAssertEqual(client.inserted, ["你", "‘"], "重复分隔符落到标点路径，不吞键")
-
-        // 继续编码后，`'` 恢复分隔符语义（上一帧之后 generation 推进了）。
-        XCTAssertTrue(controller.handle(keyEvent(characters: "n", keyCode: 45), client: client))
-        XCTAssertTrue(controller.handle(keyEvent(characters: "i", keyCode: 34), client: client))
-        XCTAssertTrue(controller.handle(separator, client: client))
-        XCTAssertEqual(backend.raw, "ni'", "新组合从空串重新开始，分隔符照旧进引擎")
-        XCTAssertEqual(client.inserted.count, 2, "分隔符不直接上屏")
+        XCTAssertTrue(controller.handle(keyEvent(characters: "x", keyCode: 7), client: client))
+        XCTAssertEqual(client.marked.last, "ni''x")
+        XCTAssertTrue(client.inserted.isEmpty)
+        XCTAssertEqual(backend.raw, "")
     }
 
-    /// 门闩失败不吞键：引擎拒收 `'` 时它落到标点路径（先提交候选，再上屏 `‘`）。
-    func testSeparatorFallsBackToPunctuationWhenEngineRejectsKey() throws {
+    /// 引擎是否接受 `'` 不再改变混合 ASCII 触发条件。
+    func testSeparatorStaysMarkedWhenEngineRejectsKey() throws {
         let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-quote-gate")
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = ConfigTestSupport.makeStore(in: directory)
@@ -732,8 +722,31 @@ final class PunctuationWidthTests: XCTestCase {
         XCTAssertTrue(controller.handle(keyEvent(characters: "n", keyCode: 45), client: client))
         XCTAssertTrue(controller.handle(keyEvent(characters: "i", keyCode: 34), client: client))
         XCTAssertTrue(controller.handle(keyEvent(characters: "'", keyCode: 39), client: client))
-        XCTAssertEqual(backend.raw, "", "引擎拒收时不得把 `'` 塞进编码（编码已被提交清空）")
-        XCTAssertEqual(client.inserted, ["你", "‘"], "拒收 → 标点路径，按键仍被消费")
+        XCTAssertEqual(backend.raw, "")
+        XCTAssertEqual(client.marked.last, "ni'")
+        XCTAssertTrue(client.inserted.isEmpty)
+    }
+
+    /// `process` 不消费时也不应吞掉已进入混合 ASCII 状态的按键。
+    func testSeparatorStaysMarkedWhenEngineDoesNotConsumeKey() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-quote-process-noop")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let client = RecordingInsertionClient()
+        let backend = ComposingPunctuationBackend(acceptsSeparator: true, processesSeparator: false)
+        let controller = makeController(store: store, client: client, backend: backend)
+        try controller.applyInputModeSettings(
+            switchKey: .shift,
+            chinesePunctuation: .fullwidth,
+            englishPunctuation: .halfwidth
+        )
+
+        XCTAssertTrue(controller.handle(keyEvent(characters: "n", keyCode: 45), client: client))
+        XCTAssertTrue(controller.handle(keyEvent(characters: "i", keyCode: 34), client: client))
+        XCTAssertTrue(controller.handle(keyEvent(characters: "'", keyCode: 39), client: client))
+        XCTAssertEqual(backend.raw, "")
+        XCTAssertEqual(client.marked.last, "ni'")
+        XCTAssertTrue(client.inserted.isEmpty)
     }
 
     // MARK: - Separator / punctuation transformer
@@ -756,28 +769,8 @@ final class PunctuationWidthTests: XCTestCase {
         }
     }
 
-    /// 回归（审查项 1）：门闩 `canAcceptInputKey` 通过、但 `process` 不消费时，
-    /// 旧代码 `return forwarded` 会把手键**吞掉**（既没进引擎也没上屏）。
-    /// 现在必须落到标点路径：组合按既有流程提交，再上屏 `‘`。
-    func testSeparatorNotConsumedByProcessFallsBackToPunctuation() throws {
-        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-quote-process-noop")
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = ConfigTestSupport.makeStore(in: directory)
-        let client = RecordingInsertionClient()
-        let backend = ComposingPunctuationBackend(acceptsSeparator: true, processesSeparator: false)
-        let controller = makeController(store: store, client: client, backend: backend)
-        try controller.applyInputModeSettings(
-            switchKey: .shift,
-            chinesePunctuation: .fullwidth,
-            englishPunctuation: .halfwidth
-        )
-
-        XCTAssertTrue(controller.handle(keyEvent(characters: "n", keyCode: 45), client: client))
-        XCTAssertTrue(controller.handle(keyEvent(characters: "i", keyCode: 34), client: client))
-        XCTAssertTrue(controller.handle(keyEvent(characters: "'", keyCode: 39), client: client))
-        XCTAssertEqual(backend.raw, "", "`process` 不消费时不得把 `'` 留在编码里")
-        XCTAssertEqual(client.inserted, ["你", "‘"], "未消费 → 标点路径，不吞键")
-    }
+    // The punctuation-triggered mixed-mode behavior is covered by
+    // `testSeparatorStaysMarkedWhenEngineDoesNotConsumeKey` above.
 
     /// 一个 event 里出现多个引号：逐字符推进配对，而不是整串共用一个开关。
     /// （输入法切换、手写笔、粘贴式事件都可能在 `characters` 里给多个字符。）
@@ -1232,6 +1225,11 @@ private final class ComposingPunctuationBackend: HostBackend {
 
     func process(_ event: SemanticEvent) throws -> FrameSnapshot {
         switch event {
+        case .reset:
+            generation &+= 1
+            composing = false
+            raw = ""
+            return snapshot(commit: nil)
         case let .char(byte, _):
             // 分隔符被引擎拒收：帧不推进、编码不变，模拟「门闩通过但 process 返回 false」。
             if byte == 0x27, !processesSeparator { return snapshot(commit: nil) }
@@ -1298,12 +1296,15 @@ private final class ComposingPunctuationBackend: HostBackend {
 /// 只记录 `insertText`；不接触真实客户端。
 private final class RecordingInsertionClient: NSObject, IMKTextInput {
     private(set) var inserted: [String] = []
+    private(set) var marked: [String] = []
 
     func insertText(_ string: Any!, replacementRange: NSRange) {
         guard let text = string as? String else { return }
         inserted.append(text)
     }
-    func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {}
+    func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {
+        if let text = string as? String { marked.append(text) }
+    }
     func selectedRange() -> NSRange { NSRange(location: 0, length: 0) }
     func markedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
     func attributedSubstring(from range: NSRange) -> NSAttributedString! { NSAttributedString(string: "") }

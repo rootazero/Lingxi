@@ -110,6 +110,76 @@ final class ControllerInputV2Tests: XCTestCase {
         }
     }
 
+    func testASCIIEnglishCandidatePeriodStaysMarkedAndContinuesAsFilename() throws {
+        let h = try makeHarness(backendCandidates: ["Claude"])
+        for (text, code) in zip(Array("claude"), [8, 0, 2, 2, 1, 37]) {
+            XCTAssertTrue(h.controller.handle(keyEvent(String(text), keyCode: UInt16(code)), client: h.client))
+        }
+        XCTAssertTrue(h.controller.handle(keyEvent(".", keyCode: 47), client: h.client))
+        XCTAssertEqual(h.client.marked.last, "claude.")
+        XCTAssertTrue(h.client.inserted.isEmpty)
+
+        for (text, code) in [("m", 46), ("d", 2)] {
+            XCTAssertTrue(h.controller.handle(keyEvent(text, keyCode: UInt16(code)), client: h.client))
+        }
+        XCTAssertEqual(h.client.marked.last, "claude.md")
+        XCTAssertTrue(h.client.inserted.isEmpty)
+        XCTAssertEqual(h.backend.raw, "", "Filename continuation must bypass Rust composition")
+
+        XCTAssertFalse(h.controller.handle(keyEvent(" ", keyCode: 49), client: h.client))
+        XCTAssertEqual(h.client.inserted, ["claude.md"])
+        XCTAssertEqual(h.backend.raw, "", "The mixed state resets the Rust composition before host overlay input")
+    }
+
+    func testASCIIEnglishCandidatePeriodFallsBackToChinesePeriod() throws {
+        let h = try makeHarness(backendCandidates: ["Claude"])
+        for (text, code) in zip(Array("claude"), [8, 0, 2, 2, 1, 37]) {
+            XCTAssertTrue(h.controller.handle(keyEvent(String(text), keyCode: UInt16(code)), client: h.client))
+        }
+        XCTAssertTrue(h.controller.handle(keyEvent(".", keyCode: 47), client: h.client))
+        XCTAssertEqual(h.client.marked.last, "claude.")
+
+        XCTAssertFalse(h.controller.handle(keyEvent(" ", keyCode: 49), client: h.client))
+        XCTAssertEqual(h.client.inserted, ["claude。"])
+    }
+    func testASCIIEnglishCandidatePeriodDoesNotChangeOrdinaryPinyin() throws {
+        let h = try makeHarness(backendCandidates: ["好"])
+        for (text, code) in [("h", 4), ("a", 0), ("o", 1)] {
+            XCTAssertTrue(h.controller.handle(keyEvent(text, keyCode: UInt16(code)), client: h.client))
+        }
+        XCTAssertTrue(h.controller.handle(keyEvent(".", keyCode: 47), client: h.client))
+        XCTAssertEqual(h.client.inserted, ["好", "。"])
+        XCTAssertEqual(h.client.marked.last, "")
+    }
+
+    func testMixedASCIICompositionIsClearedAtSessionBoundary() throws {
+        let h = try makeHarness(backendCandidates: ["Claude"])
+        for (text, code) in zip(Array("claude"), [8, 0, 2, 2, 1, 37]) {
+            XCTAssertTrue(h.controller.handle(keyEvent(String(text), keyCode: UInt16(code)), client: h.client))
+        }
+        XCTAssertTrue(h.controller.handle(keyEvent(".", keyCode: 47), client: h.client))
+        XCTAssertEqual(h.client.marked.last, "claude.")
+
+        h.controller.deactivateServer(h.client)
+        h.controller.activateServer(h.client)
+        XCTAssertTrue(h.controller.handle(keyEvent("m", keyCode: 46), client: h.client))
+        XCTAssertEqual(h.client.marked.last, "m")
+        XCTAssertEqual(h.backend.raw, "m")
+    }
+    func testMixedASCIICompositionHandlesBackspaceAndEscape() throws {
+        let h = try makeHarness(backendCandidates: ["Claude"])
+        for (text, code) in zip(Array("claude"), [8, 0, 2, 2, 1, 37]) {
+            XCTAssertTrue(h.controller.handle(keyEvent(String(text), keyCode: UInt16(code)), client: h.client))
+        }
+        XCTAssertTrue(h.controller.handle(keyEvent(".", keyCode: 47), client: h.client))
+        XCTAssertTrue(h.controller.handle(keyEvent("m", keyCode: 46), client: h.client))
+        XCTAssertTrue(h.controller.handle(keyEvent("\u{7f}", keyCode: 51), client: h.client))
+        XCTAssertEqual(h.client.marked.last, "claude.")
+
+        XCTAssertTrue(h.controller.handle(keyEvent("\u{1b}", keyCode: 53), client: h.client))
+        XCTAssertEqual(h.client.marked.last, "")
+        XCTAssertTrue(h.client.inserted.isEmpty)
+    }
     func testBackslashAfterCompositionCommitsCandidateBeforeDunhao() throws {
         let h = try makeHarness()
         XCTAssertTrue(h.controller.handle(keyEvent("n", keyCode: 45), client: h.client))
@@ -899,6 +969,11 @@ private final class ASCIIOnlyComposingBackend: HostBackend {
             generation &+= 1
             let text = Int(index) < candidateTexts.count ? candidateTexts[Int(index)] : "你"
             return snapshot(commit: text)
+        case .reset:
+            generation &+= 1
+            rawBytes = ""
+            composing = false
+            return frame()
         default:
             return frame()
         }

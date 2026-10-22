@@ -33,12 +33,11 @@ final class L2SelectionPanelTests: XCTestCase {
         try await super.tearDown()
     }
 
-    private func frame(generation: UInt64) -> FrameSnapshot {
+    private func frame(generation: UInt64, count: Int = 2) -> FrameSnapshot {
         FrameSnapshot(generation: generation, sessionId: 1, preedit: [],
-            candidates: [
-                .init(text: "你", keySpan: 2, kind: .word, source: .owned),
-                .init(text: "拟", keySpan: 2, kind: .word, source: .owned),
-            ],
+            candidates: (0..<count).map { index in
+                .init(text: "候选\(index)", keySpan: 2, kind: .word, source: .owned)
+            },
             commit: nil, hasMore: false, truncated: false, persistHint: 0, error: nil)
     }
 
@@ -56,9 +55,9 @@ final class L2SelectionPanelTests: XCTestCase {
         L2SupplementCandidate(text: text, tokenID: token, generation: generation, stamp: stamp(request: request))
     }
 
-    private func show(generation: UInt64 = 1) {
-        panel.show(frame: frame(generation: generation), cursorRect: .zero, targetScreen: nil,
-                   visible: visible(generation: generation))
+    private func show(generation: UInt64 = 1, count: Int = 2) {
+        panel.show(frame: frame(generation: generation, count: count), cursorRect: .zero, targetScreen: nil,
+                   visible: visible(generation: generation, indices: Array(0..<UInt32(count))))
     }
 
     private func supplementPoint(_ index: Int = 0) throws -> CGPoint {
@@ -67,6 +66,31 @@ final class L2SelectionPanelTests: XCTestCase {
         return CGPoint(x: cell.frame.midX, y: cell.frame.midY)
     }
 
+    func testVisibleNumberSlotsSelectL1ThenL2IncludingZero() throws {
+        panel.hide()
+        let widePreferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 800)
+        panel = CandidatePanelController(preferences: widePreferences, readPreferences: { widePreferences })
+        show(count: 8)
+        panel.setL2Supplements([
+            selectable("继续", token: 77),
+            selectable("完成", token: 78),
+        ])
+        let layout = try XCTUnwrap(panel.listView.currentLayout())
+        XCTAssertEqual(layout.numberLabel(forSupplementIndex: 0), "9")
+        XCTAssertEqual(layout.numberLabel(forSupplementIndex: 1), "0")
+
+        let l1 = try XCTUnwrap(panel.visibleSelectionPayload(forSlot: 7))
+        XCTAssertFalse(l1.isL2)
+        XCTAssertEqual(l1.absoluteIndex, 7)
+
+        let firstAI = try XCTUnwrap(panel.visibleSelectionPayload(forSlot: 8))
+        let secondAI = try XCTUnwrap(panel.visibleSelectionPayload(forSlot: 9))
+        XCTAssertTrue(firstAI.isL2)
+        XCTAssertTrue(secondAI.isL2)
+        XCTAssertEqual(firstAI.target, .l2(tokenID: 77, generation: 1, stamp: stamp()))
+        XCTAssertEqual(secondAI.target, .l2(tokenID: 78, generation: 1, stamp: stamp()))
+        XCTAssertNil(panel.visibleSelectionPayload(forSlot: 10))
+    }
     // MARK: - 可选 payload
 
     func testSelectableL2ProducesIndependentPayloadAndDispatches() throws {

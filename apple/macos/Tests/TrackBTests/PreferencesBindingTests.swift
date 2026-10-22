@@ -303,19 +303,21 @@ final class PreferencesBindingTests: XCTestCase {
     /// 快照必须回填归一化后的每页候选数，模糊音按位组装掩码。
     func testSnapshotReflectsPageSizeAndFuzzyMask() {
         let snapshot = makeSnapshot {
-            $0.pageSize = 9
+            $0.pageSize = 8
             $0.setFuzzy(.zZH, enabled: true)
             $0.setFuzzy(.anAng, enabled: true)
         }
-        XCTAssertEqual(snapshot.pageSize, 9)
+        XCTAssertEqual(snapshot.pageSize, 8)
         XCTAssertEqual(snapshot.fuzzyRules, [.zZH, .anAng])
         XCTAssertEqual(snapshot.fuzzyMask, FuzzyRule.zZH.maskBit | FuzzyRule.anAng.maskBit)
     }
 
     /// 越界 page_size 在读取时归一化，不写回、不崩溃。
     func testSnapshotNormalizesOutOfRangePageSize() {
-        XCTAssertEqual(makeSnapshot { $0.pageSize = 0 }.pageSize, LingxiConfiguration.defaultPageSize)
-        XCTAssertEqual(makeSnapshot { $0.pageSize = 99 }.pageSize, LingxiConfiguration.defaultPageSize)
+        XCTAssertEqual(makeSnapshot { $0.pageSize = 0 }.pageSize, 5)
+        XCTAssertEqual(makeSnapshot { $0.pageSize = 4 }.pageSize, 5)
+        XCTAssertEqual(makeSnapshot { $0.pageSize = 9 }.pageSize, 8)
+        XCTAssertEqual(makeSnapshot { $0.pageSize = 99 }.pageSize, 8)
     }
 
     /// 模糊音键名与 Rust TUNABLES 同构，位序固定：重排会破坏跨语言掩码。
@@ -347,6 +349,13 @@ final class PreferencesBindingTests: XCTestCase {
         XCTAssertEqual(reloaded.fuzzyMask, FuzzyRule.enEng.maskBit)
     }
 
+    func testEncodingNormalizesOutOfRangePageSize() throws {
+        var configuration = LingxiConfiguration.default
+        configuration.pageSize = 45
+        let data = try JSONEncoder().encode(configuration)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(object["page_size"] as? Int, 8)
+    }
     /// 旧配置没有 fuzzy_* 键时全部关闭，行为不变。
     func testLegacyConfigurationWithoutFuzzyKeysKeepsEverythingOff() throws {
         let json = #"{"version":1,"page_size":7}"#.data(using: .utf8)!

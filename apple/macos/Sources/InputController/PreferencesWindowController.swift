@@ -88,11 +88,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     // MARK: - Task 7：九页控制器（通用 / 候选窗口 / 模糊音 / 词库 / 统计 / 高级 / 关于）
 
-    /// 通用页：每页候选数回填（快照已归一化到 1...45）。
+    /// 通用页：每页候选数回填（快照已归一化到 5...8）。
     private func refreshGeneralControls() {
         let snapshot = PreferencesFieldSnapshot(configuration: (try? configStore.load()) ?? .default)
-        let index = snapshot.pageSize - 1
-        pageSizePopup.selectItem(at: max(0, min(LingxiConfiguration.pageSizeRange.count - 1, index)))
+        let index = LingxiConfiguration.pageSizeOptions.firstIndex(of: snapshot.pageSize) ?? 0
+        pageSizePopup.selectItem(at: index)
         generalStatusLabel.textColor = .secondaryLabelColor
         generalStatusLabel.stringValue = "当前每页 \(snapshot.pageSize) 个候选。"
     }
@@ -102,11 +102,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// `page_size` 是宿主创建参数；当前 core 未导出 `lx_host_set_page_size` 时，
     /// 本次只落盘，下次新建宿主（下次激活）一定生效——文案必须如实说明。
     @objc private func pageSizeChanged(_ sender: NSPopUpButton) {
-        let pageSize = sender.indexOfSelectedItem + 1
-        guard LingxiConfiguration.pageSizeRange.contains(pageSize) else {
+        let index = sender.indexOfSelectedItem
+        guard LingxiConfiguration.pageSizeOptions.indices.contains(index) else {
             refreshGeneralControls()
             return
         }
+        let pageSize = LingxiConfiguration.pageSizeOptions[index]
         do {
             _ = try updateConfiguration { $0.pageSize = pageSize }
             var appliedNow = false
@@ -311,7 +312,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     // MARK: - Task 7：九页导航新增控件
 
-    /// 每页候选数（1...45，写入 `config.json` 的 `page_size`，建宿主时生效）。
+    /// 每页候选数（5...8，写入 `config.json` 的 `page_size`，建宿主时生效）。
     private let pageSizePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let generalStatusLabel = NSTextField(labelWithString: "")
 
@@ -579,7 +580,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         // Task 7：九页导航的真实控件装配。
         pageSizePopup.removeAllItems()
-        pageSizePopup.addItems(withTitles: (LingxiConfiguration.pageSizeRange).map(String.init))
+        pageSizePopup.addItems(withTitles: LingxiConfiguration.pageSizeOptions.map(String.init))
         pageSizePopup.target = self
         pageSizePopup.action = #selector(pageSizeChanged(_:))
         pageSizePopup.setAccessibilityIdentifier("Preferences.pageSize")
@@ -625,7 +626,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let pageSizeSection = PreferencesRowFactory.section(title: "候选", rows: [
             pageSizeRow,
             PreferencesRowFactory.hint(
-                "1–45 个；写入 config.json，新建输入宿主时生效。")
+                "5–8 个；写入 config.json，新建输入宿主时生效。")
         ])
 
         let candidateAppearanceSection = PreferencesRowFactory.section(title: "外观（不可用）", rows: [

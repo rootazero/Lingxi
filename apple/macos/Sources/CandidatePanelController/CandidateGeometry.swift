@@ -196,9 +196,8 @@ public struct CandidateCell: Equatable, Sendable {
 
 /// L2 补充候选项的绘制几何（append-only）。
 ///
-/// 与 ``CandidateCell`` 分离：补充候选没有绝对下标与编号，因此不进入
-/// ``CandidatePanelLayout/cells``（编号与 L1 payload 永远只看到 L1）。补充槽可被
-/// 鼠标 / AX 选中，但选中结果落在 L2 域，不借用任何 L1 下标。
+/// 与 ``CandidateCell`` 分离：补充候选没有绝对下标，但会进入统一的可见编号序列；
+/// 选中时仍落在独立 L2 域，不借用任何 L1 下标。
 public struct CandidateSupplementCell: Equatable, Sendable {
     /// 补充候选在本次投影内的序号（仅用于绘制顺序与测试断言）。
     public let index: Int
@@ -310,6 +309,14 @@ public struct CandidatePanelLayout: Equatable, Sendable {
     /// 当前高亮是否落在可见单元格中（用于断言局部视口确实把高亮带入可见区域）。
     public var highlightVisible: Bool {
         cells.contains { $0.absoluteIndex == highlight }
+    }
+
+    /// L2 补充候选在统一首行序列中的数字标签；`0` 表示第十个位置。
+    public func numberLabel(forSupplementIndex index: Int) -> String? {
+        guard supplementCells.contains(where: { $0.index == index }) else { return nil }
+        let slot = (numberedRows.first?.count ?? 0) + index
+        guard slot < 10 else { return nil }
+        return slot == 9 ? "0" : "\(slot + 1)"
     }
 
     /// 命中测试：返回点 `point` 命中的单元格（行高上加 1pt 容差）。

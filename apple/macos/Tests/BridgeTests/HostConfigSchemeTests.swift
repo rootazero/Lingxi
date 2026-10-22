@@ -65,7 +65,7 @@ final class HostConfigSchemeTests: XCTestCase {
         let config = HostConfig.installedBundle()
         XCTAssertTrue(config.jianpinEnabled)
         XCTAssertEqual(config.scheme, HostConfig.schemeQuanpin)
-        XCTAssertEqual(config.pageSize, 45)
+        XCTAssertEqual(config.pageSize, 8)
     }
 
     func testInitDefaultsJianpinOn() {

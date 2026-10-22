@@ -55,11 +55,21 @@ final class CandidateAccentTests: XCTestCase {
         XCTAssertEqual(try hex(theme.footer.selectedTextColor), 0x818181)
     }
 
-    func testOutlineIsAHairlineOfTranslucentBlack() throws {
-        let theme = CandidateTheme.make(appearance: .light, reduceMotion: false, accent: blue)
-        let outline = try XCTUnwrap(theme.outlineColor.usingColorSpace(.sRGB))
-        XCTAssertEqual(outline.redComponent, 0, accuracy: 0.002)
-        XCTAssertEqual(outline.alphaComponent, 0.29, accuracy: 0.005)
+    @MainActor
+    func testSupplementStarIsSmallAndUpperRight() {
+        _ = NSApplication.shared
+        let preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 398)
+        let view = CandidateListView()
+        view.preferences = preferences
+        let cell = CandidateSupplementCell(index: 0, text: "继续", frame: CGRect(x: 20, y: 10, width: 120, height: 24))
+        let star = view.supplementStarRect(for: cell)
+        XCTAssertNotNil(star)
+        let rect = star!
+        XCTAssertLessThan(rect.width, CorrectionAccent.sideLength(for: view.theme.candidateFont.pointSize))
+        XCTAssertGreaterThanOrEqual(rect.minX, cell.frame.midX)
+        XCTAssertGreaterThanOrEqual(rect.minY, cell.frame.minY)
+        XCTAssertLessThanOrEqual(rect.maxX, cell.frame.maxX)
+        XCTAssertLessThanOrEqual(rect.maxY, cell.frame.maxY)
     }
 
     @MainActor

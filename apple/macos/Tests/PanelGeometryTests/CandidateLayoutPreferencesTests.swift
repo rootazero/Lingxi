@@ -291,6 +291,32 @@ final class CandidateLayoutPreferencesTests: XCTestCase {
                        .supplement(0))
     }
 
+    /// 没有屏幕硬上限时，首行增长上限耗尽后剩余 AI 候选仍另起一行保留。
+    @MainActor
+    func testL2SupplementsRemainVisibleWithoutScreenLimitWhenFirstRowGrowthIsFull() throws {
+        let view = CandidateListView()
+        view.preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 398)
+        view.snapshot = FrameSnapshot(generation: 1, sessionId: 1, preedit: [],
+            candidates: [
+                .init(text: "你", keySpan: 2, kind: .word, source: .owned),
+                .init(text: "拟", keySpan: 2, kind: .word, source: .owned),
+            ],
+            commit: nil, hasMore: false, truncated: false, persistHint: 0, error: nil)
+        view.supplements = [
+            L2SupplementCandidate(text: String(repeating: "继续完成整个句子的剩余部分第一项", count: 4), tokenID: 7),
+            L2SupplementCandidate(text: String(repeating: "继续完成整个句子的剩余部分第二项", count: 4), tokenID: 8),
+            L2SupplementCandidate(text: String(repeating: "继续完成整个句子的剩余部分第三项", count: 4), tokenID: 9),
+            L2SupplementCandidate(text: String(repeating: "继续完成整个句子的剩余部分第四项", count: 4), tokenID: 10),
+            L2SupplementCandidate(text: String(repeating: "继续完成整个句子的剩余部分第五项", count: 4), tokenID: 11),
+        ]
+
+        let layout = try XCTUnwrap(view.currentLayout())
+        XCTAssertEqual(layout.supplementCells.count, 5)
+        XCTAssertEqual(layout.supplementCells.map(\.index), [0, 1, 2, 3, 4])
+        XCTAssertGreaterThan(layout.supplementCells[4].frame.minY, layout.supplementCells[0].frame.minY,
+                             "frames=\(layout.supplementCells.map(\.frame)) size=\(layout.size)")
+        XCTAssertGreaterThan(layout.size.height, view.theme.rowHeight)
+    }
     /// 补充区总增量受 `maximumSupplementGrowth` 约束：多个 / 超长补充项不会无限撑宽面板。
     @MainActor
     func testL2SupplementGrowthIsBounded() throws {
@@ -341,12 +367,14 @@ final class CandidateLayoutPreferencesTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(supplement.frame.width, view.supplementMinimumWidth() - 0.001)
             XCTAssertLessThanOrEqual(supplement.frame.maxX, controlFrame.minX + 0.001)
         }
-        // 极端窄屏（连最小槽都放不下）：整项不画，面板宽度不越界。
+        // 即使宽度上限为 280，合法的 AI 槽位仍通过补充行保留；只约束面板不越界。
         view.maximumPanelWidth = 280
         let narrow = try XCTUnwrap(view.currentLayout())
         XCTAssertEqual(narrow.cells, baseLayout.cells)
         XCTAssertEqual(narrow.size.width, 280, accuracy: 0.001)
-        XCTAssertEqual(narrow.supplementCells, [])
+        XCTAssertEqual(narrow.supplementCells.count, 1)
+        XCTAssertLessThanOrEqual(narrow.supplementCells[0].frame.maxX,
+                                 narrow.size.width - view.theme.contentInsets.right + 0.001)
     }
 
     /// 展开网格仍保留合法 L2 候选：补充项另起一行画在网格下方，L1 cell 几何不变。

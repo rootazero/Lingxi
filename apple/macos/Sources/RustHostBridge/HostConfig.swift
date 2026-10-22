@@ -2,8 +2,9 @@ import Foundation
 
 /// 宿主配置，镜像 `lx_host_config`（§14.1）。
 ///
-/// 冻结约束：`learnDir` 为空字符串表示不启用学习；`pageSize` 默认 45（Track A
-/// 候选面板窗口，范围 1...64）；
+/// 冻结约束：`learnDir` 为空字符串表示不启用学习；`pageSize` 默认 8，
+/// 为最多两个 L2 AI 补充候选预留数字键 9 与 0。
+/// 候选面板窗口最多显示 8 个 L1 候选；第 9、10 个数字槽位留给 L2 AI 补充候选。
 /// `scheme` 仅允许 ``schemeQuanpin`` / ``schemeXiaohe``。校验由 Rust 侧执行，
 /// 这里只保证宿主不会构造明显越界的值。
 public struct HostConfig: Equatable, Sendable {
@@ -85,15 +86,15 @@ public struct HostConfig: Equatable, Sendable {
     ///
     /// `scheme` / `jianpinEnabled` / `pageSize` 由宿主从已持久化配置解析后传入：首次创建
     /// `RustHostBridge` 前必须生效，否则用户选中的方案要等到下次切换才被引擎看到。
-    /// 缺省保持全拼 + 简拼开 + 每页 45，兼容既有调用点与测试。本函数不读配置、不碰 凭据存储。
-    /// `pageSize` 的宿主合法范围是 1...45（由候选面板几何决定），越界值回落到 45。
+    /// 缺省保持全拼 + 简拼开 + 每页 8，兼容既有调用点与测试。本函数不读配置、不碰 凭据存储。
+    /// `pageSize` 的宿主合法范围是 5...8；越界值钳制到该范围。
     public static func installedBundle(
         bundle: Bundle = .main,
         applicationSupportDirectory: URL? = nil,
         fileManager: FileManager = .default,
         scheme: UInt32 = HostConfig.schemeQuanpin,
         jianpinEnabled: Bool = true,
-        pageSize: UInt32 = 45
+        pageSize: UInt32 = 8
     ) -> HostConfig {
         let supportRoot = applicationSupportDirectory
             ?? fileManager
@@ -117,7 +118,7 @@ public struct HostConfig: Equatable, Sendable {
         return HostConfig(
             dictPath: dictPath,
             learnDir: base?.appendingPathComponent("learn", isDirectory: true).path ?? "",
-            pageSize: (1...45).contains(pageSize) ? pageSize : 45,
+            pageSize: min(max(pageSize, 5), 8),
             scheme: scheme,
             jianpinEnabled: jianpinEnabled,
             // 只有可读的普通文件才算领域词典：领域词是增强项，缺失不能让宿主启动失败。

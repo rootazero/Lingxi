@@ -454,10 +454,10 @@ final class FrameSnapshotContractTests: XCTestCase {
     }
 }
 
-/// 生产默认：installedBundle 请求 45 项窗口，同时保留词库优先级与 seed 回退。
+/// 生产默认：installedBundle 请求 8 项窗口，同时保留词库优先级与 seed 回退。
 final class HostConfigInstalledBundleTests: XCTestCase {
-    func testInstalledBundleRequestsFortyFiveItemWindow() {
-        XCTAssertEqual(HostConfig.installedBundle().pageSize, 45)
+    func testInstalledBundleRequestsEightItemWindow() {
+        XCTAssertEqual(HostConfig.installedBundle().pageSize, 8)
     }
 
     func testInstalledBundlePrefersDownloadedBaseOverBundledSeed() throws {
@@ -478,7 +478,7 @@ final class HostConfigInstalledBundleTests: XCTestCase {
             applicationSupportDirectory: support
         )
         XCTAssertEqual(config.dictPath, base.path)
-        XCTAssertEqual(config.pageSize, 45)
+        XCTAssertEqual(config.pageSize, 8)
     }
 
     func testInstalledBundleFallsBackToBundledSeed() throws {
@@ -495,7 +495,7 @@ final class HostConfigInstalledBundleTests: XCTestCase {
             applicationSupportDirectory: support
         )
         XCTAssertEqual(config.dictPath, seed.path)
-        XCTAssertEqual(config.pageSize, 45)
+        XCTAssertEqual(config.pageSize, 8)
     }
 
     private static func makeTemporaryDirectory() throws -> URL {

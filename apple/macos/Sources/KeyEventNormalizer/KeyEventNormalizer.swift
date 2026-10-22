@@ -298,8 +298,8 @@ private enum KeyCode {
     static let leftBracket: UInt16 = 33
     static let rightBracket: UInt16 = 30
 
-    /// 数字键 `1`...`9`，索引即候选序号 0...8。
-    private static let candidateKeys: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
+    /// 数字键 `1`...`9` 与 `0`，索引即候选序号 0...9；`0` 是第十个槽位。
+    private static let candidateKeys: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25, 29]
 
     static func candidateIndex(for keyCode: UInt16) -> Int? {
         candidateKeys.firstIndex(of: keyCode)

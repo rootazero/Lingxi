@@ -70,12 +70,14 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     public var version: Int = 1
     public var showPinyinInCandidates: Bool = false
 
-    /// 每页候选数。Swift 侧上限 45 由候选面板几何决定；Rust 侧接受 1...64。
-    /// 缺字段（旧配置）= 45，与 `HostConfig.installedBundle` 的历史默认一致。
+    /// 每页候选数。最大值 8，为最多两个 L2 AI 补充候选预留数字键 9 与 0。
+    /// 缺字段（旧配置）= 8；旧范围外的值在读取时钳制到 5...8。
     public var pageSize: Int = LingxiConfiguration.defaultPageSize
-    public static let defaultPageSize = 45
+    public static let defaultPageSize = 8
     /// 宿主可写入的候选数范围（含端点）。
-    public static let pageSizeRange = 1...45
+    public static let pageSizeRange = 5...8
+    /// 偏好设置弹窗使用的稳定有序值，避免把 page size 当作数组下标。
+    public static let pageSizeOptions = [5, 6, 7, 8]
 
     // MARK: - 模糊音（11 条，位序见 `FuzzyRule`）
     // 全部默认关闭：旧配置升级后行为不变。JSON 键是扁平的 `fuzzy_z_zh` 等，
@@ -169,7 +171,8 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
             try c.decodeIfPresent(String.self, forKey: .englishPunctuationMode), fallback: "halfwidth")
         // 缺字段（旧配置）= true：默认开启，但只有结构化 ASCII token 才生效。
         smartPunctuationEnabled = try c.decodeIfPresent(Bool.self, forKey: .smartPunctuationEnabled) ?? true
-        // 越界历史值在解码层归一化为默认 45（读路径不改写磁盘）。
+        // 旧配置的 page_size 在读取时钳制到 5...8，不改写磁盘，避免旧值让
+        // L2 补充候选没有 9 / 0 数字键槽位。
         let rawPageSize = try c.decodeIfPresent(Int.self, forKey: .page_size) ?? Self.defaultPageSize
         pageSize = Self.normalizedPageSize(rawPageSize)
         fuzzyZZH = try c.decodeIfPresent(Bool.self, forKey: .fuzzy_z_zh) ?? false
@@ -246,7 +249,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         try c.encode(chinesePunctuationMode, forKey: .chinesePunctuationMode)
         try c.encode(englishPunctuationMode, forKey: .englishPunctuationMode)
         try c.encode(smartPunctuationEnabled, forKey: .smartPunctuationEnabled)
-        try c.encode(pageSize, forKey: .page_size)
+        try c.encode(Self.normalizedPageSize(pageSize), forKey: .page_size)
         try c.encode(fuzzyZZH, forKey: .fuzzy_z_zh)
         try c.encode(fuzzyCCH, forKey: .fuzzy_c_ch)
         try c.encode(fuzzySSH, forKey: .fuzzy_s_sh)
@@ -297,9 +300,9 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         return raw
     }
 
-    /// 候选数归一化：范围外的值（含 0 / 负数）回落到默认 45。
+    /// 候选数归一化：旧值与未来越界值钳制到 5...8。
     public static func normalizedPageSize(_ raw: Int) -> Int {
-        pageSizeRange.contains(raw) ? raw : defaultPageSize
+        min(max(raw, pageSizeRange.lowerBound), pageSizeRange.upperBound)
     }
 
     // MARK: - 模糊音读写

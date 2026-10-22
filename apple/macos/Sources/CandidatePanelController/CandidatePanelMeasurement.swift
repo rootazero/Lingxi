@@ -40,7 +40,7 @@ extension CandidatePanelController {
               texts.allSatisfy({ !$0.isEmpty && !$0.utf8.contains(0) && $0.utf8.count <= 1024 }),
               let measurement = makeNavigationMeasurement(hasCorrections: hasCorrections) else { return nil }
 
-        // 首页最多 9 项，45 项已包含足够 lookahead；不把总表塞进单个有界 RowBatch。
+        // 首页最多 8 项 L1 候选；45 项仅作为 lookahead，不能把总表塞进单个有界 RowBatch。
         var items: [CandidateLayoutItem] = []
         for (index, text) in texts.prefix(CandidateLayoutEngine.maximumCandidateWindow).enumerated() {
             guard let width = StableNumberMetrics.cellWidth(text: text,

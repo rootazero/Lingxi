@@ -222,21 +222,33 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         aboutUpdateNote.stringValue = "未提供：当前版本不包含自动更新或检查更新通道。"
     }
 
-    /// 当前词库路径与来源（与 `HostConfig.installedBundle` 同一优先级：下载基础词库 > 内置 seed）。
+    /// 当前词库路径与来源（与 `HostConfig.installedBundle` 同一优先级：下载基础词库 > 内置 seed，另显示可选领域层）。
     static func dictionaryStatus(configStore: LingxiConfigurationStore,
                                  bundle: Bundle = .main,
                                  fileManager: FileManager = .default) -> (path: String, source: String, note: String) {
         let downloaded = configStore.configurationDirectoryURL
             .appendingPathComponent("dict", isDirectory: true)
             .appendingPathComponent("base.lx", isDirectory: false)
+        let domain = configStore.configurationDirectoryURL
+            .appendingPathComponent("dict", isDirectory: true)
+            .appendingPathComponent("domain.lx", isDirectory: false)
+        var domainIsDirectory = ObjCBool(false)
+        let domainAvailable = fileManager.isReadableFile(atPath: domain.path)
+            && fileManager.fileExists(atPath: domain.path, isDirectory: &domainIsDirectory)
+            && !domainIsDirectory.boolValue
         if fileManager.isReadableFile(atPath: downloaded.path) {
-            return (downloaded.path, "已下载基础词库 base.lx",
-                    "词库管理（导入 / 切换 / 删除）当前未实现；此页只展示实际生效的路径。")
+            let source = domainAvailable
+                ? "已下载基础词库 base.lx + 领域词库 domain.lx"
+                : "已下载基础词库 base.lx"
+            let note = domainAvailable
+                ? "领域词库已加载：\(domain.path)。词库管理（导入 / 切换 / 删除）当前未实现；此页展示实际生效的路径。"
+                : "词库管理（导入 / 切换 / 删除）当前未实现；此页只展示实际生效的路径。"
+            return (downloaded.path, source, note)
         }
         if let seed = bundle.resourceURL?.appendingPathComponent("seed.lx"),
            fileManager.isReadableFile(atPath: seed.path) {
             return (seed.path, "应用内置离线词库 seed.lx",
-                    "词库管理（导入 / 切换 / 删除）当前未实现；此页只展示实际生效的路径。")
+                    "领域词库需下载后才会加载；词库管理（导入 / 切换 / 删除）当前未实现。")
         }
         return ("未找到", "无可用词库",
                 "词库路径缺失时引擎会返回结构化的「词库不可用」错误；本页不提供伪造的导入入口。")

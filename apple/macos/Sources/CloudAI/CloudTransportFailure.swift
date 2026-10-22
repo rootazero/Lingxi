@@ -31,7 +31,7 @@ public enum CloudTransportFailure: Error, Equatable, Sendable {
     /// 应用不可见的路径故障：DNS / 连接 / TLS / 超时 / 连接重置等。
     ///
     /// 在 OpenClash Fake-IP/TUN 失败场景中，最常见的观测值是**超时**
-    /// （云端 L2 预算 750ms，远小于 transport 的 10s），所以超时是一等公民。
+    /// （云端 L2 预算约 7700ms，transport 的 10s 只是物理上限），所以超时是一等公民。
     case pathUnreachable(reason: PathReason, underlying: URLError.Code?)
 
     /// HTTP 429。计入「配额」语义，不计入路径故障冷却。

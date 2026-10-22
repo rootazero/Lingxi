@@ -57,8 +57,9 @@ public struct CloudLifecycleToken: Equatable, Sendable {
 }
 
 extension TrackBCoordinator {
-    /// Cloud 绝对时限窗口：`deadlineMs = requestIssuedAtMs + 750`（checked）。
-    static let cloudDeadlineWindowMs: UInt64 = 750
+    /// Cloud 绝对时限窗口：与 Rust `L2_CLOUD_REQUEST_DEADLINE_MS` 对齐，`deadlineMs = requestIssuedAtMs + 7700`（checked）。
+    /// Local L2 使用独立的 750ms 窗口；云端 MiniMax/DeepSeek 不能共用本地时限。
+    static let cloudDeadlineWindowMs: UInt64 = 7_700
 
     /// 最近一次推给 gate 的事实（诊断/测试只读）。
     public var publishedCloudFacts: CloudFacts? { publishedCloud?.facts }

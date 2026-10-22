@@ -235,7 +235,7 @@ public final class InputController: IMKInputController {
             scheme: schemeCode(for: stored.inputScheme) ?? HostConfig.schemeQuanpin,
             jianpinEnabled: stored.jianpinEnabled,
             // Task 7：每页候选数是 v1/v2 创建参数，必须在首次建宿主前生效。
-            // 写入路径已按 1...45 归一化，这里再夹一次，越界回落 45。
+            // 写入路径已按 5...8 归一化，这里再夹一次，保证旧配置不能占用 L2 数字槽位。
             pageSize: UInt32(LingxiConfiguration.normalizedPageSize(stored.pageSize))
         )
     }
@@ -1105,10 +1105,10 @@ public final class InputController: IMKInputController {
         MainActor.assumeIsolated { panel.setL2Highlight(nil) }
     }
 
-    /// 当前可见 L2 槽位数（以面板可构造 payload 的槽位为准，最多 8 防越界）。
+    /// 当前可见 L2 槽位数（以面板可构造 payload 的槽位为准，最多两个 AI 补充候选）。
     @MainActor private static func l2SlotCount(_ panel: CandidatePanelController) -> Int {
         var count = 0
-        while count < 8, panel.l2SelectionPayload(at: count) != nil { count += 1 }
+        while count < 2, panel.l2SelectionPayload(at: count) != nil { count += 1 }
         return count
     }
 
@@ -1908,7 +1908,11 @@ public final class InputController: IMKInputController {
             }
             return runNavigation(navigation, delta: delta, visible: visible, nowMs: nowMs, client: client)
         case let .candidateSlot(slot, _):
-            return visible.selectSlot(slot) { selectCandidate(payload: $0) }
+            if let payload = MainActor.assumeIsolated({ panel.visibleSelectionPayload(forSlot: slot) }) {
+                return selectCandidate(payload: payload)
+            }
+            // 没有对应的当前可见槽位时交还按键，让现有文本处理继续决定行为。
+            return false
         case .candidateCollapse, .candidateExpand, .passthrough,
              .char, .backspace, .space, .enter, .escape, .select,
              .moveSelection, .movePage, .reset:

@@ -89,13 +89,17 @@ final class PreferencesSidebarTests: XCTestCase {
         XCTAssertEqual(PreferencesCategory.fuzzy.itemIdentifiers, expected + ["fuzzyRuntimeStatus"])
     }
 
-    /// Task 7：每页候选数必须留在通用页，并且只接受 1...45。
+    /// Task 7：每页候选数必须留在通用页，并且只接受 5...8。
     func testPageSizeLivesOnGeneralPageAndRangeIsBounded() {
         XCTAssertTrue(PreferencesCategory.general.itemIdentifiers.contains("pageSize"))
-        XCTAssertEqual(LingxiConfiguration.pageSizeRange, 1...45)
-        XCTAssertEqual(LingxiConfiguration.normalizedPageSize(0), LingxiConfiguration.defaultPageSize)
-        XCTAssertEqual(LingxiConfiguration.normalizedPageSize(46), LingxiConfiguration.defaultPageSize)
-        XCTAssertEqual(LingxiConfiguration.normalizedPageSize(17), 17)
+        XCTAssertEqual(LingxiConfiguration.pageSizeRange, 5...8)
+        XCTAssertEqual(LingxiConfiguration.pageSizeOptions, [5, 6, 7, 8])
+        XCTAssertEqual(LingxiConfiguration.normalizedPageSize(0), 5)
+        XCTAssertEqual(LingxiConfiguration.normalizedPageSize(4), 5)
+        XCTAssertEqual(LingxiConfiguration.normalizedPageSize(9), 8)
+        XCTAssertEqual(LingxiConfiguration.normalizedPageSize(45), 8)
+        XCTAssertEqual(LingxiConfiguration.normalizedPageSize(5), 5)
+        XCTAssertEqual(LingxiConfiguration.normalizedPageSize(8), 8)
     }
 
     /// Task 7：词库 / 统计 / 高级 / 关于只放真实只读状态或明确的不可用说明。

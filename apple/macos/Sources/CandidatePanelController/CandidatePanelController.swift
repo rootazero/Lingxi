@@ -368,7 +368,7 @@ public final class CandidatePanelController {
         refreshIfVisible()
     }
 
-    /// 取 L2 补充槽的选择载荷（InputController 的 Space 提交入口）。
+    /// 取 L2 补充槽的选择载荷（InputController 的 Space / 数字键提交入口）。
     ///
     /// 身份全部来自 L2 域：`tokenID` + 注入时 `generation` + 请求 ``L2SelectionStamp``；
     /// `absoluteIndex` 固定为 `UInt32.max`，绝不混入 L1 下标、绝不按文本反查。
@@ -398,7 +398,26 @@ public final class CandidatePanelController {
         )
     }
 
-    /// 反查入口（Task 8）：AX element 通过此获取列表视图作为 parent。
+    /// 按当前实际绘制的首行 L1 + L2 补充候选组成统一数字槽位。
+    ///
+    /// L1 仍由可见快照按绝对下标生成 payload；L2 仍由独立 token / generation / stamp
+    /// 生成 payload。这个方法只统一可见顺序，不合并两套身份域。
+    public func visibleSelectionPayload(forSlot slot: UInt8) -> CandidateSelectionPayload? {
+        guard slot < 10,
+              let visible = visibleSnapshot,
+              let layout = listView.currentLayout() else { return nil }
+        let firstRow = layout.numberedRows.first ?? []
+        if Int(slot) < firstRow.count {
+            return visible.payload(forAbsolute: firstRow[Int(slot)])
+        }
+        let supplementOffset = Int(slot) - firstRow.count
+        guard supplementOffset >= 0 else { return nil }
+        let supplements = layout.supplementCells.sorted { $0.index < $1.index }
+        guard supplementOffset < supplements.count else { return nil }
+        return l2SelectionPayload(at: supplements[supplementOffset].index)
+    }
+
+
     /// Swift 6 严格并发下候选面板整体 `@MainActor`，`listView` 内部访问也限主线程。
     var listView: CandidateListView { self.listViewStorage }
 
@@ -811,6 +830,9 @@ final class CandidateListView: NSView {
     var numberMetrics: StableNumberMetrics? {
         didSet { needsDisplay = true }
     }
+    /// L2 补充候选当前使用的数字列宽；由本次布局的 L1 列宽注入，测量与绘制共用。
+    private var supplementNumberColumnWidth: CGFloat = 0
+
     /// 当前 L2 只读补充候选（2026-10-20 L2 追加契约）。
     ///
     /// 非空且收起横排时，`layout` 把它们追加在首行 L1 cell 右侧，并让**面板宽度随
@@ -943,7 +965,7 @@ final class CandidateListView: NSView {
                 origin: CGPoint(x: insets.left, y: contentTop)
             )
         }
-        // L2 补充候选：只追加到收起横排首行右侧并按需扩展面板宽度，L1 cell 原样保留。
+        supplementNumberColumnWidth = CGFloat(column.width)
         let layout = appendingSupplements(to: baseLayout, insets: insets)
         // 展开网格自带 AX 收起帧与分隔/底栏几何（2026-10-13），不得用收起态 chevron 覆盖。
         let resolved: CandidatePanelLayout
@@ -976,24 +998,35 @@ final class CandidateListView: NSView {
 
     // MARK: L2 补充候选（可选的独立 token 槽）
 
-    /// 星标 + 间距占用的前导宽度（测量与绘制共用同一口径）。
+    /// L2 补充候选的数字列与文本间距宽度（星标位于右上角，不占前导空间）。
     func supplementLeadingWidth() -> CGFloat {
-        CorrectionAccent.sideLength(for: theme.candidateFont.pointSize) + Self.supplementStarSpacing
+        supplementNumberColumnWidth + Self.numberLabelSpacing
     }
 
-    /// 单个补充候选的绘制宽度：星标 + 间距 + 文本。
+    /// 单个补充候选的绘制宽度：数字列 + 间距 + 文本。
     func supplementWidth(_ text: String) -> CGFloat {
         supplementLeadingWidth() + textWidth(text, font: theme.candidateFont)
     }
 
-    /// 单个补充候选的最小可绘宽度：星标 + 间距 + 一个全角字宽。
-    /// 剩余宽度不足时**整项不画**（宁可空，也不画半颗星 / 只剩省略号）。
+    /// 单个补充候选的最小可绘宽度：数字列 + 间距 + 一个全角字宽。
+    /// 剩余宽度不足时整项不画，避免只显示数字或星标。
     func supplementMinimumWidth() -> CGFloat {
         supplementLeadingWidth() + theme.candidateFont.pointSize
     }
 
+    /// L2 补充候选的低注意力右上角星标几何。
+    func supplementStarRect(for cell: CandidateSupplementCell) -> CGRect? {
+        let side = CorrectionAccent.sideLength(for: theme.candidateFont.pointSize) * 0.62
+        guard side > 0 else { return nil }
+        let inset = max(1, side * 0.18)
+        return CGRect(x: cell.frame.maxX - side - inset,
+                      y: cell.frame.minY + inset,
+                      width: side,
+                      height: side)
+    }
+
     /// 把补充候选追加到首行 L1 cell 右侧（收起横排），或在 L1 内容下方另起一行
-    /// （竖排 / 展开态），并按补充槽宽度**扩展面板**。
+    /// （竖排 / 展开态），并按补充槽宽度扩展面板。
     ///
     /// 契约（2026-10-20 L2 追加 / 可选）：
     /// - L1 的 `cells` / 编号 / hit rect / 视口约束**完全不变**：补充项只写入
@@ -1059,7 +1092,7 @@ final class CandidateListView: NSView {
             supplementHighlight: l2Highlight
         )
         // 屏幕硬约束下首行已满：剩余补充候选另起一行 AI 专属行（L1 cell 不动、不重编号）。
-        guard screenWidthLimit != nil, cells.count < supplements.count else { return firstRow }
+        guard cells.count < supplements.count else { return firstRow }
         let remaining = supplements.enumerated().dropFirst(cells.count).map { (index: $0.offset, text: $0.element.text) }
         guard !remaining.isEmpty else { return firstRow }
         let row = appendingSupplementRow(to: firstRow, insets: insets, items: remaining)
@@ -1293,7 +1326,10 @@ final class CandidateListView: NSView {
         }
         // L2 补充候选：星标 + 文本；可选时支持独立高亮胶囊（不占 L1 编号 / payload）。
         for supplement in layout.supplementCells {
-            drawSupplement(supplement, selected: supplement.index == layout.supplementHighlight)
+            drawSupplement(supplement,
+                           label: layout.numberLabel(forSupplementIndex: supplement.index),
+                           selected: supplement.index == layout.supplementHighlight,
+                           column: column)
         }
         // 收起态：竖分隔 + chevron；展开态没有可见收起控件（N4 观测），control 帧只服务 AX。
         if !grid, let controlFrame = layout.controlFrame {
@@ -1479,27 +1515,39 @@ final class CandidateListView: NSView {
                                withAttributes: attributes)
     }
 
-    /// 绘制一个 L2 补充候选：原生 vector 星标（不依赖 SF Symbols）+ 尾部截断文本。
-    private func drawSupplement(_ supplement: CandidateSupplementCell, selected: Bool) {
+    /// 绘制一个 L2 补充候选：数字标签 + 低注意力右上角星标 + 尾部截断文本。
+    private func drawSupplement(_ supplement: CandidateSupplementCell,
+                                label: String?,
+                                selected: Bool,
+                                column: NumberColumn) {
         if selected {
             let pill = Self.pillRect(for: supplement.frame, pillHeight: theme.pillHeight)
             theme.selectionFill.setFill()
             NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2).fill()
         }
         let foreground = selected ? theme.selectedTextColor : theme.textColor
-        let side = CorrectionAccent.sideLength(for: theme.candidateFont.pointSize)
-        if side > 0 {
-            let star = CGRect(x: supplement.frame.minX, y: supplement.frame.midY - side / 2,
-                              width: side, height: side)
-            (selected ? theme.selectedTextColor : theme.annotationColor).setFill()
-            CorrectionAccent.starPath(center: CGPoint(x: star.midX, y: star.midY), side: side).fill()
+        if let label {
+            let numberHeight = theme.numberFont.ascender - theme.numberFont.descender
+            drawNumberLabel(
+                label,
+                at: NSPoint(x: supplement.frame.minX,
+                            y: supplement.frame.midY - numberHeight / 2),
+                color: selected ? theme.selectedTextColor : theme.numberColor
+            )
         }
-        let leading = supplementLeadingWidth()
+        let leading = CGFloat(column.width) + Self.numberLabelSpacing
         let textHeight = ceil(theme.candidateFont.ascender - theme.candidateFont.descender)
-        let rect = CGRect(x: supplement.frame.minX + leading,
+        var rect = CGRect(x: supplement.frame.minX + leading,
                           y: supplement.frame.midY - textHeight / 2 - Self.textBaselineLift,
                           width: max(supplement.frame.width - leading, 0),
                           height: textHeight)
+        if let star = supplementStarRect(for: supplement),
+           star.minX - rect.minX - Self.numberLabelSpacing >= theme.candidateFont.pointSize {
+            (selected ? theme.selectedTextColor : theme.annotationColor).setFill()
+            CorrectionAccent.starPath(center: CGPoint(x: star.midX, y: star.midY),
+                                      side: star.width).fill()
+            rect.size.width = max(star.minX - rect.minX - Self.numberLabelSpacing, 0)
+        }
         drawTruncated(supplement.text, in: rect, color: foreground)
     }
 
@@ -1562,14 +1610,18 @@ final class CandidateListView: NSView {
             let selected = supplement.index == layout.supplementHighlight
             if let panel, let payload = panel.l2SelectionPayload(at: supplement.index) {
                 let element = CandidateSupplementAccessibilityElement(panel: panel, payload: payload)
-                element.setAccessibilityLabel("补充候选 \(supplement.text)")
+                let label = layout.numberLabel(forSupplementIndex: supplement.index)
+                    .map { "\($0) " } ?? ""
+                element.setAccessibilityLabel("\(label)补充候选 \(supplement.text)")
                 element.setAccessibilitySelected(selected)
                 element.setAccessibilityFrame(screenRect(for: supplement.frame))
                 return element
             }
             let element = NSAccessibilityElement()
             element.setAccessibilityRole(.staticText)
-            element.setAccessibilityLabel("补充候选 \(supplement.text)")
+            let label = layout.numberLabel(forSupplementIndex: supplement.index)
+                .map { "\($0) " } ?? ""
+            element.setAccessibilityLabel("\(label)补充候选 \(supplement.text)")
             element.setAccessibilityHelp("L2 补充候选缺少完整身份，只读，不可提交")
             element.setAccessibilitySelected(selected)
             element.setAccessibilityFrame(screenRect(for: supplement.frame))

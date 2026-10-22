@@ -148,13 +148,14 @@ final class KeyEventNormalizerTests: XCTestCase {
     // MARK: - §6.2 行 5：数字键（无修饰）→ Select，仅在有组成时有意义
 
     func testDigitsSelectWhenCompositionPresent() {
-        let table: [(UInt16, UInt32)] = [
-            (KC.digit1, 0), (KC.digit2, 1), (KC.digit3, 2), (KC.digit4, 3), (KC.digit5, 4),
-            (KC.digit6, 5), (KC.digit7, 6), (KC.digit8, 7), (KC.digit9, 8),
+        let table: [(UInt16, UInt32, String)] = [
+            (KC.digit1, 0, "1"), (KC.digit2, 1, "2"), (KC.digit3, 2, "3"), (KC.digit4, 3, "4"),
+            (KC.digit5, 4, "5"), (KC.digit6, 5, "6"), (KC.digit7, 6, "7"), (KC.digit8, 7, "8"),
+            (KC.digit9, 8, "9"), (29, 9, "0"),
         ]
-        for (keyCode, index) in table {
+        for (keyCode, index, character) in table {
             XCTAssertEqual(
-                normalize(stroke(keyCode, chars: "\(index + 1)"), composition: true),
+                normalize(stroke(keyCode, chars: character), composition: true),
                 .candidateSlot(slot: UInt8(index), nowMs: now),
                 "数字键 \(index + 1) 有组成时应归一化为可见槽位 \(index)"
             )
@@ -164,7 +165,7 @@ final class KeyEventNormalizerTests: XCTestCase {
     func testDigitsPassthroughWithoutComposition() {
         let table: [UInt16] = [
             KC.digit1, KC.digit2, KC.digit3, KC.digit4, KC.digit5,
-            KC.digit6, KC.digit7, KC.digit8, KC.digit9,
+            KC.digit6, KC.digit7, KC.digit8, KC.digit9, 29,
         ]
         for keyCode in table {
             XCTAssertEqual(
@@ -755,7 +756,7 @@ final class KeyEventNormalizerTests: XCTestCase {
             .passthrough
         )
         XCTAssertEqual(
-            normalize(stroke(KC.digit1, modifiers: [.shift], chars: "1"), composition: true),
+            normalize(stroke(29, modifiers: [.shift], chars: ")"), composition: true),
             .passthrough
         )
     }
@@ -764,6 +765,10 @@ final class KeyEventNormalizerTests: XCTestCase {
     func testCapsLockDigitIsHandedBack() {
         XCTAssertEqual(
             normalize(stroke(KC.digit1, modifiers: [.capsLock], chars: "1"), composition: true),
+            .passthrough
+        )
+        XCTAssertEqual(
+            normalize(stroke(29, modifiers: [.capsLock], chars: "0"), composition: true),
             .passthrough
         )
     }

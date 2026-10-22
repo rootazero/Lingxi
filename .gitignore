@@ -16,6 +16,9 @@
 
 # pi agent 会话与任务追踪数据，不进仓库
 .pi/
+
+# 本地 git worktree，不进仓库
+.worktrees/
 # .superpowers/brainstorm/ 持有会话 token/port（0600 权限），需忽略；
 # .superpowers/sdd/ 由自身 .gitignore (内容为 *) 管理，仅经 `git add -f` 显式纳入。
 .superpowers/brainstorm/

@@ -22,34 +22,56 @@ extension AIL2WireCodec {
         guard try r.take(padding).allSatisfy({ $0 == 0 }) else { throw AIL2WireError.padding }
         var result = try AIL2WireReader(body, kind: AIL2WireTag.resultDelivery)
         let stamp = try result.stamp()
-        let candidates = try result.list(cap: 2, minimum: 64) { r in
+        let candidates = try result.list(cap: AIL2WireLimit.overlayMaxCandidates, minimum: 64) { r in
             let text = try r.string(cap: 64)
             let syllables = try r.list(cap: 16, minimum: 4) { try $0.string(cap: 16) }
             let span = try r.byteSpan()
             let proof = try r.digest()
             let kind = try AIL2ProofKind(wireValue: r.u32())
             let source = try AIL2CandidateSource(wireValue: r.u32())
-            guard source == .l2Candidate, !text.isEmpty else { throw AIL2WireError.field }
+            // Rust overlay 复用 provider result 编码器：候选的 key span / proof /
+            // source 三个槽位是**占位**（全 0），真实身份由 host 依 request stamp
+            // 重建（`read_candidate_list`）。Swift 必须接受这一形态——历史上这里
+            // 强制 `source == .l2Candidate`（wire 1），而 Rust 从不写 1，导致云端
+            // L2 overlay 整体被拒（`AIL2WireError.field`）。
+            // 非占位形态一律拒绝：wire 侧不允许携带权威身份。
+            guard source == .l1, kind == .exact, span.start == 0, span.end == 0,
+                  proof == AIL2WireLimit.zeroDigest, !text.isEmpty else {
+                throw AIL2WireError.field
+            }
+            // 占位 source（0）按 overlay 语义归一为 L2 候选：overlay 里的候选按
+            // 定义就是 L2 候选，与 Rust `read_candidate_list` 的重建一致。
+            // key span / proof 保持 host 侧占位值：Swift 不重建 proof（host 持有
+            // 权威，面板文本不是 proof）。
             return AIL2WireResultCandidate(text: text, normalized_syllables: syllables,
-                key_span: span, proof_digest: proof, source: source, proof_kind: kind)
+                key_span: span, proof_digest: proof, source: .l2Candidate, proof_kind: kind)
         }
-        let texts = try result.list(cap: 3, minimum: 84) { r -> String in
-            let text = try r.string(cap: 128)
-            guard try r.u64() == stamp.composition_revision,
-                  try r.digest() == stamp.normalized_key_digest,
-                  try r.u64() == stamp.context_revision,
-                  try r.digest() == stamp.context_digest,
+        // association 契约：Rust 写入的是**占位锚点**（四个槽位全 0），真实锚点
+        // 由 host 依 request stamp 重建（`read_association_list`）。Swift 端必须
+        // 接受占位形态；非空列表还要求 `association_mode == .enabled`。
+        // 空列表是生产形态（Rust 丢弃 result association），不做 mode 限制。
+        let texts = try result.list(cap: AIL2WireLimit.associationMaxItems, minimum: 84) { r -> String in
+            let text = try r.string(cap: AIL2WireLimit.associationTextBytes)
+            guard try r.u64() == 0, try r.digest() == AIL2WireLimit.zeroDigest,
+                  try r.u64() == 0, try r.digest() == AIL2WireLimit.zeroDigest,
                   stamp.association_mode == .enabled, !text.isEmpty else { throw AIL2WireError.field }
             return text
         }
         try result.finish()
-        let ids = try r.list(cap: 2, minimum: 8) { try $0.u64() }
+        let ids = try r.list(cap: AIL2WireLimit.overlayMaxCandidates, minimum: 8) { try $0.u64() }
         let prefix = try r.list(cap: 512, minimum: 4) { try $0.u32() }
         let displaced = try r.list(cap: 2, minimum: 4) { try $0.u32() }
         let append = try r.u32()
         let frame = try r.u64()
+        // overlay 级 association 绑定：Rust 用 request stamp 派生的 anchor binding
+        // digest 复核（`decode_l2_overlay`），Swift 端按同一算法复核——不弱化身份校验。
+        let expectedAnchorDigest = AIL2RustDigest.associationBindingDigest(
+            compositionRevision: stamp.composition_revision,
+            remainingKeyDigest: stamp.normalized_key_digest,
+            contextRevision: stamp.context_revision,
+            contextDigest: stamp.context_digest)
         var index = 0
-        let associations = try r.list(cap: 3, minimum: 72) { r -> AssociationDisplay in
+        let associations = try r.list(cap: AIL2WireLimit.associationMaxItems, minimum: 72) { r -> AssociationDisplay in
             let identityFrame = try r.u64()
             let associationID = try r.u64()
             let digest = try r.digest()
@@ -58,7 +80,8 @@ extension AIL2WireCodec {
             let tokenAssociation = try r.u64()
             guard index < texts.count, identityFrame == stamp.request_id,
                   requestID == stamp.request_id, tokenFrame == identityFrame,
-                  associationID != 0, associationID == tokenAssociation else { throw AIL2WireError.field }
+                  associationID != 0, associationID == tokenAssociation,
+                  digest == expectedAnchorDigest else { throw AIL2WireError.field }
             defer { index += 1 }
             return AssociationDisplay(text: texts[index], token: .init(requestId: requestID,
                 frameId: tokenFrame, associationId: tokenAssociation), frameGeneration: frame,

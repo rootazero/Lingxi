@@ -181,7 +181,7 @@ pub fn decode_l2_result(bytes: &[u8]) -> Result<L2Result, WireError> {
     let stamp = read_stamp(&mut reader)?;
     stamp.validate().map_err(domain)?;
     let candidates = read_candidate_list(&mut reader, &stamp)?;
-    let associations = read_association_list(&mut reader)?;
+    let associations = read_association_list(&mut reader, &stamp)?;
     let decision = if reader.is_empty() {
         None
     } else {
@@ -490,13 +490,21 @@ fn read_candidate_list(
     })
 }
 
-fn read_association_list(r: &mut Reader<'_>) -> Result<Vec<Association>, WireError> {
+fn read_association_list(
+    r: &mut Reader<'_>,
+    stamp: &L2RequestStamp,
+) -> Result<Vec<Association>, WireError> {
     r.list_bounded(ASSOCIATION_MAX_ITEMS, |r| {
         let text = r.string_bounded(ASSOCIATION_TEXT_BYTES)?;
         let composition_revision = r.u64()?;
         let remaining_key_digest = r.digest()?;
         let context_revision = r.u64()?;
         let context_digest = r.digest()?;
+        // The anchor slots are layout placeholders only, exactly like the
+        // candidate key span / proof / source slots: the host rebuilds the
+        // anchor from the request stamp it owns (see `read_candidate_list`).
+        // A producer that carries its own anchor here is rejected, so the
+        // raw boundary stays non-authoritative.
         if composition_revision != 0
             || remaining_key_digest != [0; 32]
             || context_revision != 0
@@ -507,10 +515,10 @@ fn read_association_list(r: &mut Reader<'_>) -> Result<Vec<Association>, WireErr
         Ok(Association {
             text,
             anchor: AssociationAnchor {
-                composition_revision,
-                remaining_key_digest,
-                context_revision,
-                context_digest,
+                composition_revision: stamp.composition_revision,
+                remaining_key_digest: stamp.normalized_key_digest,
+                context_revision: stamp.context_revision,
+                context_digest: stamp.context_digest,
             },
         })
     })

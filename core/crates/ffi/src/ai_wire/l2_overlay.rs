@@ -163,3 +163,183 @@ pub fn decode_l2_overlay(bytes: &[u8]) -> Result<L2OverlayView, WireError> {
     view.validate()?;
     Ok(view)
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::*;
+    use ai::l2_contract::{
+        Association, AssociationAcceptToken, AssociationAnchor, AssociationKind, AssociationMode,
+        L2RequestStamp, L2Result, ValidatedAssociation,
+    };
+    use format::ai_contract::{
+        AssociationIdentity, ByteSpan, CandidateSource, CommitSource, L2CandidateClaim, ProofKind,
+        ValidatedL2Candidate,
+    };
+
+    /// Cross-language golden fixture: the exact kind=28 bytes the Rust encoder
+    /// produces for `view()` below, plus the association binding digest the host
+    /// derived from the request stamp. The Swift decoder test reads the same
+    /// file, so a wire drift on either side fails loudly on both.
+    const GOLDEN: &str = include_str!("../../tests/fixtures/l2_overlay_kind28.golden.hex");
+
+    fn golden_lines() -> (String, String) {
+        let mut lines = GOLDEN.trim().lines();
+        let overlay = lines.next().expect("overlay hex line").trim().to_owned();
+        let anchor = lines
+            .next()
+            .expect("anchor digest hex line")
+            .trim()
+            .to_owned();
+        (overlay, anchor)
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn stamp() -> L2RequestStamp {
+        L2RequestStamp {
+            schema_version: format::constants::AI_CONTRACT_SCHEMA,
+            request_id: 9,
+            session_id: 1,
+            activation_id: 4,
+            generation: 3,
+            config_revision: 2,
+            privacy_revision: 1,
+            composition_revision: 3,
+            raw_key_digest: [1; 32],
+            normalized_key_digest: [2; 32],
+            remaining_key_span: ByteSpan { start: 0, end: 3 },
+            selected_prefix_digest: [3; 32],
+            l1_revision: 1,
+            l1_candidate_digest: [4; 32],
+            engine_instance: 1,
+            dictionary_epoch: 1,
+            scheme: "quanpin".to_owned(),
+            association_mode: AssociationMode::Enabled,
+            context_revision: 1,
+            context_digest: [5; 32],
+        }
+    }
+
+    /// One L2 candidate, one association, one token: the smallest overlay that
+    /// exercises the candidate placeholder slots *and* the association anchor.
+    fn view() -> L2OverlayView {
+        let stamp = stamp();
+        let mut claim = L2CandidateClaim {
+            text: "浩".to_owned(),
+            normalized_syllables: vec!["hao".to_owned()],
+            key_span: stamp.remaining_key_span,
+            proof_digest: [0; 32],
+            proof_kind: ProofKind::Exact,
+            source: CandidateSource::L2Candidate,
+        };
+        claim.proof_digest = claim.digest_for(&stamp.registration_stamp());
+        let candidate = ValidatedL2Candidate::from_wire(claim).expect("claim is well formed");
+        let anchor = AssociationAnchor {
+            composition_revision: stamp.composition_revision,
+            remaining_key_digest: stamp.normalized_key_digest,
+            context_revision: stamp.context_revision,
+            context_digest: stamp.context_digest,
+        };
+        let association = Association {
+            text: "继续".to_owned(),
+            anchor: anchor.clone(),
+        };
+        let validated = ValidatedAssociation {
+            kind: AssociationKind::Association,
+            identity: AssociationIdentity {
+                frame_id: stamp.request_id,
+                id: 1,
+                source: CommitSource::Association,
+                text: "继续".to_owned(),
+                anchor_digest: anchor.binding_digest(),
+            },
+            anchor,
+            accept_token: AssociationAcceptToken {
+                request_id: stamp.request_id,
+                frame_id: stamp.request_id,
+                association_id: 1,
+            },
+        };
+        L2OverlayView {
+            result: L2Result {
+                schema_version: format::constants::AI_CONTRACT_SCHEMA,
+                request: stamp,
+                replacement_candidates: vec![candidate],
+                associations: vec![association],
+                decision: None,
+            },
+            token_ids: vec![41],
+            l1_prefix: vec![0, 1, 2],
+            displaced_l1: Vec::new(),
+            append_index: 3,
+            frame_generation: 7,
+            associations: vec![validated],
+        }
+    }
+
+    #[test]
+    fn golden_overlay_bytes_match_the_shared_cross_language_fixture() {
+        let (overlay_hex, anchor_hex) = golden_lines();
+        let encoded = encode_l2_overlay(&view()).expect("overlay encodes");
+        assert_eq!(hex(&encoded), overlay_hex);
+        let decoded = decode_l2_overlay(&encoded).expect("overlay decodes");
+        assert_eq!(
+            hex(&decoded.associations[0].identity.anchor_digest),
+            anchor_hex,
+            "the anchor binding digest is derived from the request stamp"
+        );
+    }
+
+    #[test]
+    fn overlay_round_trip_rebuilds_candidate_and_association_identity() {
+        let source = view();
+        let encoded = encode_l2_overlay(&source).expect("overlay encodes");
+        let decoded = decode_l2_overlay(&encoded).expect("overlay decodes");
+        assert_eq!(decoded.token_ids, source.token_ids);
+        assert_eq!(decoded.l1_prefix, source.l1_prefix);
+        assert_eq!(decoded.append_index, source.append_index);
+        assert_eq!(decoded.frame_generation, source.frame_generation);
+        let candidate = &decoded.result.replacement_candidates[0];
+        assert_eq!(candidate.text, "浩");
+        assert_eq!(
+            candidate.key_span, source.result.request.remaining_key_span,
+            "host rebuilds the key span from the request stamp"
+        );
+        assert_eq!(candidate.source, CandidateSource::L2Candidate);
+        assert_eq!(candidate.proof_kind, ProofKind::Exact);
+        assert_eq!(
+            candidate.proof_digest, source.result.replacement_candidates[0].proof_digest,
+            "host rebuilds the proof from the request stamp"
+        );
+        let association = &decoded.result.associations[0];
+        assert_eq!(association.text, "继续");
+        assert_eq!(
+            association.anchor.composition_revision,
+            source.result.request.composition_revision
+        );
+        assert_eq!(
+            association.anchor.remaining_key_digest,
+            source.result.request.normalized_key_digest
+        );
+        assert_eq!(
+            association.anchor.context_revision,
+            source.result.request.context_revision
+        );
+        assert_eq!(
+            association.anchor.context_digest,
+            source.result.request.context_digest
+        );
+        assert_eq!(decoded.associations.len(), 1);
+        assert_eq!(
+            decoded.associations[0].identity.anchor_digest,
+            source.associations[0].identity.anchor_digest
+        );
+        assert_eq!(
+            decoded.associations[0].accept_token,
+            source.associations[0].accept_token
+        );
+    }
+}

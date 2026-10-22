@@ -180,10 +180,10 @@ private final class CoordinatorFixture {
             try body.appendCount(1)
             try body.appendString("hao", cap: AIL2WireResultLimit.syllableBytes)
             body.appendListPadding(1)
-            body.appendByteSpan(.init(start: 2, end: 3))
-            body.appendDigest([UInt8](repeating: 1, count: 32))
+            body.appendByteSpan(.init(start: 0, end: 0))
+            body.appendDigest([UInt8](repeating: 0, count: 32))
             body.appendU32(0) // proof kind: exact
-            body.appendU32(1) // source: l2Candidate
+            body.appendU32(0) // source: 占位（Rust 依 request stamp 重建为 l2Candidate）
             body.appendListPadding(1)
         } else {
             try body.appendCount(0)

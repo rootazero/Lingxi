@@ -11,6 +11,10 @@ import XCTest
 ///   （`associations: Vec::new()`），overlay 的 association 列表长度为 0。
 ///   下面的 `publishAssociation` 分支只服务于解码器 wire-compatibility 覆盖，
 ///   不代表任何生产成功行为。
+/// - 候选身份槽位（key span / proof / source）与 association 锚点在 Rust 侧是
+///   **占位**（全 0）：真实身份由 host 依 request stamp 重建
+///   （`core/crates/ffi/src/ai_wire/l2_codec.rs::read_candidate_list` /
+///   `read_association_list`）。解码器必须接受占位形态并复核 overlay 级绑定。
 final class AIL2OverlayTests: XCTestCase {
     private let digest = [UInt8](repeating: 1, count: 32)
 
@@ -20,6 +24,7 @@ final class AIL2OverlayTests: XCTestCase {
                          displacedL1: [UInt32] = [],
                          associationMode: AIL2AssociationMode = .disabledWithoutContext,
                          publishAssociation: Bool = false,
+                         candidateSource: UInt32 = 0,
                          token: UInt64 = 41) throws -> Data {
         let stamp = AIL2RequestStamp(schema_version: 1, request_id: 9, session_id: 1,
             activation_id: 4, generation: 3, config_revision: 2, privacy_revision: 1,
@@ -28,7 +33,8 @@ final class AIL2OverlayTests: XCTestCase {
             l1_revision: 1, l1_candidate_digest: digest, engine_instance: 1, dictionary_epoch: 1,
             scheme: "quanpin", association_mode: associationMode,
             context_revision: 1, context_digest: digest)
-        let nested = try resultBody(stamp: stamp, publishAssociation: publishAssociation)
+        let nested = try resultBody(stamp: stamp, publishAssociation: publishAssociation,
+                                    candidateSource: candidateSource)
         // kind 28 = `L2_OVERLAY_KIND`（`core/crates/ffi/src/ai_wire/l2_overlay.rs`）。
         var header = AIL2WireResultWriter()
         header.appendU32(AIL2WireTag.schema)
@@ -51,7 +57,8 @@ final class AIL2OverlayTests: XCTestCase {
         try w.appendCount(publishAssociation ? 1 : 0)
         if publishAssociation {
             // 解码器声明的 association 记录布局（identity + accept token）。
-            w.appendU64(stamp.request_id); w.appendU64(1); w.appendDigest(digest)
+            w.appendU64(stamp.request_id); w.appendU64(1)
+            w.appendDigest(anchorDigest(for: stamp))
             w.appendU64(stamp.request_id); w.appendU64(stamp.request_id); w.appendU64(1)
             w.appendListPadding(1)
         }
@@ -61,31 +68,47 @@ final class AIL2OverlayTests: XCTestCase {
 
     /// 嵌套 result body：`schema + kind(5)` + stamp + candidates + associations。
     private func resultBody(stamp: AIL2RequestStamp,
-                            publishAssociation: Bool) throws -> Data {
+                            publishAssociation: Bool,
+                            candidateSource: UInt32 = 0) throws -> Data {
         var body = AIL2WireResultWriter()
         body.appendTopLevelPrefix()
         try body.appendStamp(stamp)
-        // 单个已注册 L2 candidate：proof 由 Rust 重建，此处只验证解码路径。
+        // 单个已注册 L2 candidate：身份槽位是 host 侧占位（全 0），真实身份由
+        // Rust 依 request stamp 重建，这里只验证解码路径接受占位形态。
         try body.appendCount(1)
         try body.appendString("浩", cap: AIL2WireResultLimit.textBytes)
         try body.appendCount(1)
         try body.appendString("hao", cap: AIL2WireResultLimit.syllableBytes)
         body.appendListPadding(1)
-        body.appendByteSpan(.init(start: 2, end: 3))
-        body.appendDigest(digest)
+        body.appendByteSpan(.init(start: 0, end: 0))
+        body.appendDigest([UInt8](repeating: 0, count: AIL2WireResultLimit.digestBytes))
         body.appendU32(0) // AIL2ProofKind.exact
-        body.appendU32(1) // AIL2CandidateSource.l2Candidate
+        body.appendU32(candidateSource) // 占位 source = 0（Rust 从不写 1）
         body.appendListPadding(1)
         try body.appendCount(publishAssociation ? 1 : 0)
         if publishAssociation {
             try body.appendString("继续", cap: AIL2WireResultLimit.associationTextBytes)
-            body.appendU64(stamp.composition_revision)
-            body.appendDigest(stamp.normalized_key_digest)
-            body.appendU64(stamp.context_revision)
-            body.appendDigest(stamp.context_digest)
+            // 占位锚点：四个槽位全 0（Rust 依 request stamp 重建真实锚点）。
+            body.appendU64(0)
+            body.appendDigest([UInt8](repeating: 0, count: AIL2WireResultLimit.digestBytes))
+            body.appendU64(0)
+            body.appendDigest([UInt8](repeating: 0, count: AIL2WireResultLimit.digestBytes))
             body.appendListPadding(1)
         }
         return Data(body.bytes)
+    }
+
+    /// Rust `AssociationAnchor::binding_digest()` 的 Swift 侧复刻值。
+    ///
+    /// 这里用 Swift 实现计算，**不**构成对该实现的独立校验——独立校验由
+    /// `testRustGoldenOverlayFixtureDecodesWithoutWireDrift`（对照 Rust 产出的
+    /// golden fixture）承担。
+    private func anchorDigest(for stamp: AIL2RequestStamp) -> [UInt8] {
+        AIL2RustDigest.associationBindingDigest(
+            compositionRevision: stamp.composition_revision,
+            remainingKeyDigest: stamp.normalized_key_digest,
+            contextRevision: stamp.context_revision,
+            contextDigest: stamp.context_digest)
     }
 
     func testProviderOverlayKeepsEngineTokensAndFullL1Order() throws {
@@ -99,6 +122,44 @@ final class AIL2OverlayTests: XCTestCase {
         XCTAssertEqual(overlay.appendIndex, 3, "L2 候选整体追加在完整 L1 之后")
         XCTAssertTrue(overlay.associations.isEmpty)
         XCTAssertEqual(overlay.frameGeneration, 7, "宿主 frame 与 Engine generation 不混同")
+        // 占位 source（wire 0）按 overlay 语义归一为 L2 候选（与 Rust 重建一致）。
+        XCTAssertEqual(overlay.candidates.map(\.source), [.l2Candidate])
+    }
+
+    /// Rust 真实产出的 kind=28 overlay 字节（共享 golden fixture）必须能被解码。
+    ///
+    /// fixture 由 `core/crates/ffi/src/ai_wire/l2_overlay.rs` 的
+    /// `golden_overlay_bytes_match_the_shared_cross_language_fixture` 产出：
+    /// 候选身份槽位是占位 source=0，association 锚点也是占位，overlay 级绑定
+    /// 携带 Rust 依 request stamp 派生的 anchor binding digest。
+    func testRustGoldenOverlayFixtureDecodesWithoutWireDrift() throws {
+        let (overlayBytes, anchorHex) = try goldenFixture()
+        let overlay = try AIL2WireCodec.decodeOverlay(overlayBytes)
+        XCTAssertEqual(overlay.tokenIDs, [41])
+        XCTAssertEqual(overlay.candidates.map(\.text), ["浩"])
+        XCTAssertEqual(overlay.candidates.map(\.source), [.l2Candidate])
+        XCTAssertEqual(overlay.l1Prefix, [0, 1, 2])
+        XCTAssertEqual(overlay.displacedL1, [])
+        XCTAssertEqual(overlay.appendIndex, 3)
+        XCTAssertEqual(overlay.frameGeneration, 7)
+        XCTAssertEqual(overlay.stamp.request_id, 9)
+        XCTAssertEqual(overlay.stamp.association_mode, .enabled)
+        let association = try XCTUnwrap(overlay.associations.first)
+        XCTAssertEqual(association.text, "继续")
+        XCTAssertEqual(association.anchorDigest, anchorHex,
+                       "Rust 派生的 anchor binding digest 必须与 Swift 复刻一致")
+    }
+
+    /// 非占位 source 必须被拒：wire 侧不允许携带权威候选身份。
+    func testOverlayRejectsNonPlaceholderCandidateSource() throws {
+        // source = 1（旧 Swift 私有假设，Rust 从不产出）→ 占位形态不成立。
+        XCTAssertThrowsError(try AIL2WireCodec.decodeOverlay(payload(candidateSource: 1))) {
+            XCTAssertEqual($0 as? AIL2WireError, .field)
+        }
+        // source = 2（未定义的 wire 值）→ 解码即拒。
+        XCTAssertThrowsError(try AIL2WireCodec.decodeOverlay(payload(candidateSource: 2))) {
+            XCTAssertEqual($0 as? AIL2WireError, .tag)
+        }
     }
 
     func testOverlayDecodeRejectsMalformedEnvelopeAndZeroToken() throws {
@@ -141,7 +202,7 @@ final class AIL2OverlayTests: XCTestCase {
         XCTAssertEqual(association.token.requestId, 9)
         XCTAssertEqual(association.token.associationId, 1)
         XCTAssertEqual(association.frameGeneration, 7)
-        XCTAssertEqual(association.anchorDigest, digest)
+        XCTAssertEqual(association.anchorDigest, anchorDigest(for: overlay.stamp))
         XCTAssertEqual(overlay.l1Prefix, [0, 1, 2])
         XCTAssertEqual(overlay.displacedL1, [])
 
@@ -150,5 +211,51 @@ final class AIL2OverlayTests: XCTestCase {
             payload(associationMode: .disabledWithoutContext, publishAssociation: true))) {
             XCTAssertEqual($0 as? AIL2WireError, .field)
         }
+    }
+
+    /// association 的 overlay 级绑定 digest 必须绑定当前 request/context：
+    /// 换掉 digest 即拒（否则 association 身份校验被削弱）。
+    func testOverlayRejectsAssociationWithForeignAnchorDigest() throws {
+        var data = try payload(associationMode: .enabled, publishAssociation: true)
+        // overlay 级 association 块的最后 32 字节是 anchor binding digest。
+        let digestOffset = data.count - 3 - 72 + 16
+        data.replaceSubrange(digestOffset..<(digestOffset + 32),
+                              with: [UInt8](repeating: 0xAB, count: 32))
+        XCTAssertThrowsError(try AIL2WireCodec.decodeOverlay(data)) {
+            XCTAssertEqual($0 as? AIL2WireError, .field)
+        }
+    }
+
+    // MARK: - 共享 golden fixture
+
+    /// 读取 `core/crates/ffi/tests/fixtures/l2_overlay_kind28.golden.hex`：
+    /// 第 1 行 = Rust 产出的 kind=28 overlay 字节（hex），第 2 行 = anchor digest（hex）。
+    private func goldenFixture() throws -> (Data, [UInt8]) {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { url.deleteLastPathComponent() }
+        let fixture = url.appendingPathComponent(
+            "core/crates/ffi/tests/fixtures/l2_overlay_kind28.golden.hex")
+        let text = try String(contentsOf: fixture, encoding: .utf8)
+        let lines = text.split(whereSeparator: \.isNewline).map(String.init)
+        XCTAssertEqual(lines.count, 2, "fixture 必须含 overlay 字节行与 anchor digest 行")
+        return (Data(try decodeHex(lines[0])), try decodeHex(lines[1]))
+    }
+
+    private func decodeHex(_ hex: String) throws -> [UInt8] {
+        let trimmed = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(trimmed.count % 2, 0, "hex 长度必须是偶数")
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(trimmed.count / 2)
+        var index = trimmed.startIndex
+        while index < trimmed.endIndex {
+            let next = trimmed.index(index, offsetBy: 2)
+            guard let byte = UInt8(trimmed[index..<next], radix: 16) else {
+                throw NSError(domain: "AIL2OverlayTests", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: "非法 hex 片段：\(trimmed[index..<next])"])
+            }
+            bytes.append(byte)
+            index = next
+        }
+        return bytes
     }
 }

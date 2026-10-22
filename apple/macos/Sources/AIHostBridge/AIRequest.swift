@@ -117,7 +117,13 @@ public enum AIL2WireLimit {
     /// 关联文本字节上限（result 才用，本 slice 仅消费 wire）。
     public static let associationTextBytes: Int = 128
     /// 替换候选数上限（result 才用）。
-    public static let maxCandidates: Int = 2
+    ///
+    /// 与 Rust `core/crates/ffi/src/ai_wire/l2_codec.rs::L2_MAX_CANDIDATES`
+    /// （镜像 `format::constants::L2_MAX_CANDIDATES`）1:1 = 4。
+    public static let maxCandidates: Int = 4
+    /// overlay（kind 28）内嵌候选数上限：Rust `L2OverlayView::validate` 的
+    /// token 上限 = 2（publication 只有 2 个补充槽位），与 `maxCandidates` 不同。
+    public static let overlayMaxCandidates: Int = 2
     /// 关联条目数上限（result 才用）。
     public static let associationMaxItems: Int = 3
     /// 4 字节对齐常量。
@@ -126,6 +132,8 @@ public enum AIL2WireLimit {
     public static let digestBytes: Int = 32
     /// ByteSpan 字节数（u64 + u64）。
     public static let byteSpanBytes: Int = 16
+    /// 全零 digest：占位槽位（host 依 request stamp 重建真实值）。
+    public static let zeroDigest: AIL2Digest = [UInt8](repeating: 0, count: 32)
 }
 
 // MARK: - 基础类型

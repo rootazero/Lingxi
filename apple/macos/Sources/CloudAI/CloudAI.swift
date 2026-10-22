@@ -366,8 +366,9 @@ public final class CloudRewriteTransport {
     public static let maxUTF16Units = 4000
     /// 响应 JSON 的硬上限；足以容纳协议包装与合法改写结果，避免服务端无界占用输入法内存。
     public nonisolated static let maxResponseBytes = 64 * 1024
-    /// 产品稿：初版只允许已确认的 DeepSeek HTTPS origin（避免把 key 发到任意新主机）。
-    public nonisolated static let defaultAllowedHosts: Set<String> = ["api.deepseek.com"]
+    /// 产品稿：只允许已确认的官方供应商 HTTPS origin（避免把 key 发到任意新主机）。
+    /// 与 ``CloudL2Configuration/allowedHosts`` 同源：新增官方供应商只改那里。
+    public nonisolated static let defaultAllowedHosts: Set<String> = CloudL2Configuration.allowedHosts
     /// 单次请求总时长上限（秒），与 C 逻辑 deadline 一致。
     public nonisolated static let resourceTimeout: TimeInterval = 30
 

@@ -56,10 +56,11 @@ public struct L2Settings: Equatable, Sendable {
                   l2ReplacementSlots: tailSlots)
     }
 
-    /// 自动替换的唯一判定：用户开关 **且** 有效独立 consent（与
-    /// `LingxiConfiguration.l3AutoCorrectionEffective` 同义，供运行时/测试使用）。
-    public var l3AutoCorrectionEffective: Bool {
-        l3AutoSentenceCorrection && L3AutoConsentPolicy.authorizes(l3AutoConsent)
+    /// 自动替换的唯一判定：用户开关 **且** 有效独立 consent，且 consent 绑定到传入的
+    /// canonical origin（即当前选中供应商）。`L2Settings` 不持有 endpoint，因此必须由调用方
+    /// 传入 `LingxiConfiguration.canonicalCloudOrigin` 同源的值。
+    public func l3AutoCorrectionEffective(forOrigin origin: String) -> Bool {
+        l3AutoSentenceCorrection && L3AutoConsentPolicy.authorizes(l3AutoConsent, origin: origin)
     }
 
     public static let defaults = L2Settings(

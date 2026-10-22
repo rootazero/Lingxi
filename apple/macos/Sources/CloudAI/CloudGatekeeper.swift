@@ -245,7 +245,7 @@ public final class CloudGatekeeper {
             && configuration?.endpoint == requested.endpoint
             && configuration?.model == requested.model
             && configuration?.epoch == requested.epoch
-        let okHost = requested.origin == "https://" + CloudL2Configuration.allowedHost
+        let okHost = CloudL2Configuration.isAllowedOrigin(requested.origin)
         let parts = URLComponents(url: requested.endpoint, resolvingAgainstBaseURL: false)
         let okURL = parts?.scheme == "https" && parts?.user == nil && parts?.password == nil
             && parts?.query == nil && parts?.fragment == nil
@@ -302,7 +302,7 @@ public final class CloudGatekeeper {
               request.providerScope == Self.cloudL3Scope,
               let configuration, configuration.endpoint == requested.endpoint,
               configuration.model == requested.model,
-              requested.origin == "https://" + CloudL2Configuration.allowedHost,
+              CloudL2Configuration.isAllowedOrigin(requested.origin),
               let parts = URLComponents(url: requested.endpoint, resolvingAgainstBaseURL: false),
               parts.scheme == "https", parts.user == nil, parts.password == nil,
               parts.query == nil, parts.fragment == nil,

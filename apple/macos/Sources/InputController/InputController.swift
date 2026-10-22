@@ -736,7 +736,8 @@ public final class InputController: IMKInputController {
         guard let configuration else { return "偏好设置中的 Endpoint 或 Model 无效。" }
         guard let host = configuration.completionsURL.host?.lowercased(),
               CloudRewriteTransport.defaultAllowedHosts.contains(host) else {
-            return "Endpoint 主机不在允许列表（仅 api.deepseek.com）。"
+            let allowed = CloudL2Configuration.allowedHosts.sorted().joined(separator: " / ")
+            return "Endpoint 主机不在允许列表（仅 \(allowed)）。"
         }
         let key = CloudAISettingsStore().load().apiKey
         guard !key.isEmpty else {
@@ -1276,7 +1277,8 @@ public final class InputController: IMKInputController {
                loaded.l2ReplacementSlots)
         os_log(.info, log: logger, "[IC] consent: granted=%{public}@",
                String(describing: consent?.granted))
-        let v2 = Self.makeL2ConfigV2(settings: loaded, consent: consent, configRevision: 1, capabilityRevision: 1)
+        let v2 = Self.makeL2ConfigV2(settings: loaded, consent: consent, configRevision: 1, capabilityRevision: 1,
+                                     endpoint: cloudSettingsPersistence.loadSettings().endpoint)
         os_log(.info, log: logger, "[IC] v2 config: aiEnabled=%{public}@ mode=%{public}@ cloudReady=%{public}@",
                String(describing: v2.aiEnabled), String(describing: v2.mode), String(describing: v2.cloudReady))
         let config = TrackBConfig(
@@ -3065,12 +3067,15 @@ public final class InputController: IMKInputController {
     public var currentL2Configuration: L2ConfigV2? { currentL2Config }
 
     /// cloud + 有效授权 → cloud；缺授权 → mockOnly。
-    public static func cloudPolicy(for settings: L2Settings, consent: L2Consent?) -> L2CloudPolicy {
+    /// `endpoint` 非空时授权记录必须绑定到该 endpoint 的 canonical origin（换供应商需重新授权）；
+    /// 为 nil 时只要求 origin 属于官方供应商白名单（调用方没有 endpoint 事实的保守形状）。
+    public static func cloudPolicy(for settings: L2Settings, consent: L2Consent?,
+                                   endpoint: String? = nil) -> L2CloudPolicy {
         if !settings.aiMasterEnabled || !settings.l2Enabled { return .disabled }
         switch settings.provider {
         case .local: return .disabled
         case .cloud:
-            if CloudL2ConsentPolicy.authorizes(consent) { return .cloud }
+            if CloudL2ConsentPolicy.authorizes(consent, endpoint: endpoint) { return .cloud }
             return .mockOnly
         }
     }
@@ -3082,7 +3087,8 @@ public final class InputController: IMKInputController {
         settings: L2Settings,
         consent: L2Consent?,
         configRevision: UInt64,
-        capabilityRevision: UInt64
+        capabilityRevision: UInt64,
+        endpoint: String? = nil
     ) -> L2ConfigV2 {
         L2ConfigV2(
             configRevision: configRevision,
@@ -3092,10 +3098,10 @@ public final class InputController: IMKInputController {
             // 旧联想 / continuation 入口已下线：wire 字段保留，值固定 false。
             continuationEnabled: false,
             tailSlots: UInt32(settings.l2ReplacementSlots),
-            cloudPolicy: cloudPolicy(for: settings, consent: consent),
+            cloudPolicy: cloudPolicy(for: settings, consent: consent, endpoint: endpoint),
             consentRevision: consent?.policyRevision ?? 0,
             cloudReady: settings.aiMasterEnabled && settings.l2Enabled
-                && CloudL2ConsentPolicy.authorizes(consent),
+                && CloudL2ConsentPolicy.authorizes(consent, endpoint: endpoint),
             localModelIdentity: nil
         )
     }

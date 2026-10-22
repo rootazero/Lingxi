@@ -16,38 +16,66 @@ import os.log
 
 /// Cloud 许可简化检查
 public enum CloudL2ConsentPolicy {
-    public static let origin = "https://\(CloudL2Configuration.allowedHost)"
+    /// 默认供应商 origin（DeepSeek）：仅用于未读到有效 endpoint 时的展示与测试 fixture。
+    /// 授权判定必须绑定当前选中的 canonical origin，不能回退到这里的全局常量。
+    public static let origin = CloudL2Configuration.defaultOrigin
     public static let fieldScope = CloudGatekeeper.requiredScope
 
-    /// Cloud 许可只在 granted、canonical origin 和 canonical field scope 同时匹配时有效。
-    public static func authorizes(_ consent: L2Consent?) -> Bool {
-        guard let consent else { return false }
-        return consent.granted && consent.origin == origin && consent.fieldScope == fieldScope
+    /// endpoint 对应的 canonical origin（官方供应商白名单 + 默认端口）；无效返回 `nil`。
+    public static func canonicalOrigin(for endpoint: String) -> String? {
+        CloudL2Configuration.canonicalOrigin(forEndpoint: endpoint)
+    }
+
+    /// 授权是否有效。
+    ///
+    /// - `endpoint` 非空：要求 granted + canonical scope + consent.origin **严格等于**当前
+    ///   选中供应商的 canonical origin（换供应商必须重新授权）；
+    /// - `endpoint` 为 nil（调用方没有 endpoint 事实）：只要求 origin 属于官方白名单，
+    ///   保证 MiniMax 授权不被 DeepSeek-only 常量拦截；发送时刻仍由 `CloudGatekeeper`
+    ///   复核 `consent.origin == requested.origin`。
+    public static func authorizes(_ consent: L2Consent?, endpoint: String? = nil) -> Bool {
+        guard let consent, consent.granted, consent.fieldScope == fieldScope else { return false }
+        if let endpoint {
+            guard let canonical = canonicalOrigin(for: endpoint) else { return false }
+            return consent.origin == canonical
+        }
+        return CloudL2Configuration.isAllowedOrigin(consent.origin)
     }
 
     /// 用户主动授权时写入的新记录（同一 L2Consent 文件/结构；revision 由调用方 checked 推进）。
-    public static func grantedConsent(previous: L2Consent?) -> L2Consent? {
+    /// origin 绑定到当前 endpoint 的 canonical origin；endpoint 不是官方 host → `nil`，不写入授权。
+    public static func grantedConsent(previous: L2Consent?, endpoint: String) -> L2Consent? {
+        guard let canonical = canonicalOrigin(for: endpoint) else { return nil }
         let (next, overflow) = (previous?.policyRevision ?? 0).addingReportingOverflow(1)
         guard !overflow else { return nil }
-        return L2Consent(origin: origin, policyRevision: next, fieldScope: fieldScope, granted: true)
+        return L2Consent(origin: canonical, policyRevision: next, fieldScope: fieldScope, granted: true)
     }
 
     /// 授权界面必须展示的说明：主机、字段/用途、第三方账户关联与保留风险。
-    public static let disclosure = """
-    授权后，灵犀会在你输入时把以下内容直接发送到 \(origin)（使用你自己的 API key）：
-      · 当前拼音键入（composition.keys）
-      · 当前候选列表（composition.candidates）
-      · 脱敏后的有限上下文（context）
-    用途：拼音一致的尾槽词汇候选和独立联想；不重排本地候选。
-    请求与你在该服务的账户关联，服务方可能按其政策保留数据；灵犀无法控制或删除第三方留存。
-    安全输入、关闭 AI、撤回授权后不再发送。
-    """
+    /// 主机取自当前配置的 endpoint；无效时为默认供应商，并明确提示不受支持。
+    public static func disclosure(forEndpoint endpoint: String) -> String {
+        let destination = canonicalOrigin(for: endpoint)
+            .map { "\($0)（官方供应商）" }
+            ?? "\(Self.origin)（当前 Endpoint 不是受支持的官方 HTTPS 主机；保存前不会发送任何请求）"
+        return """
+        授权后，灵犀会在你输入时把以下内容直接发送到 \(destination)（使用你自己的 API key）：
+          · 当前拼音键入（composition.keys）
+          · 当前候选列表（composition.candidates）
+          · 脱敏后的有限上下文（context）
+        用途：拼音一致的尾槽词汇候选和独立联想；不重排本地候选。
+        请求与你在该服务的账户关联，服务方可能按其政策保留数据；灵犀无法控制或删除第三方留存。
+        更换供应商主机后需要重新授权；安全输入、关闭 AI、撤回授权后不再发送。
+        """
+    }
+
+    /// 默认供应商的披露文案（未读到 endpoint 时的保守回退）。
+    public static var disclosure: String { disclosure(forEndpoint: origin) }
 }
 
 /// Cloud 设置保存失败类别（只暴露类别，不含 key 或原始错误文本）。
 public enum CloudSettingsApplyError: Error, Equatable, Sendable {
     case invalidConfiguration
-    /// 2026-10-17（Task 3 跟进 C）：https 但非 cloud 白名单 origin（`https://api.deepseek.com`，默认端口）。
+    /// 2026-10-17（Task 3 跟进 C）：https 但非官方供应商白名单 origin（默认端口）。
     case unsupportedEndpoint
     case missingAPIKey
     case preferencesWriteFailed
@@ -142,15 +170,17 @@ extension InputController {
         let configuration = try? CloudL2Configuration(endpoint: normalizedEndpoint, model: cloud.model,
                                                           epoch: max(l2ConfigRevision, 1))
         // 设置事实（同一 `l2SettingsStoreInternal` 源）：L3 产品开关 + 独立 consent 原文。
-        // 有效自动纠错 = 用户开关 && L3AutoConsentPolicy.authorizes(consent)，由 HostSupport 统一判定；
+        // 有效自动纠错 = 用户开关 && consent 绑定当前供应商 canonical origin；
         // consent 整份传给 gate，不能只传布尔推断或硬编码 true。
         let l3Settings = l2SettingsStoreInternal.load()
+        let l3Origin = CloudL2Configuration.canonicalOrigin(forEndpoint: normalizedEndpoint)
         var policy = CloudPolicy(
             targetConfigured: currentClientToken != 0, secureInputActive: lastSecureForTrackB,
             aiEnabled: config.aiEnabled, mode: config.mode, consentRevision: consent?.policyRevision ?? 0,
             origin: consent?.origin ?? "", fieldScope: consent?.fieldScope ?? "",
-            consentGranted: CloudL2ConsentPolicy.authorizes(consent), configuration: configuration,
-            l3AutoSentenceCorrection: l3Settings.l3AutoCorrectionEffective,
+            consentGranted: CloudL2ConsentPolicy.authorizes(consent, endpoint: normalizedEndpoint),
+            configuration: configuration,
+            l3AutoSentenceCorrection: l3Origin.map { l3Settings.l3AutoCorrectionEffective(forOrigin: $0) } ?? false,
             l3AutoConsent: l3Settings.l3AutoConsent,
             // 缺隐私判定时必须 fail-closed：没有可信的主机判定就不能声称允许 AI。
             privacyAllowsAI: lastPrivacyDecision?.aiAllowed ?? false)
@@ -241,7 +271,8 @@ extension InputController {
                 settings: l2SettingsStoreInternal.load(),
                 consent: currentL2Consent,
                 configRevision: configRevision,
-                capabilityRevision: capabilityRevision
+                capabilityRevision: capabilityRevision,
+                endpoint: cloudSettingsPersistence.loadSettings().endpoint
             )
             currentL2Config = snapshot
             coordinator.updateL2Config(snapshot, now_ms: coordinator.clock())
@@ -276,22 +307,15 @@ extension InputController {
         publishCloudSettingsChange()
     }
 
-    /// 保存前校验：通用 Cloud 配置有效（https + 非空 model），且 endpoint 落在 cloud 白名单
-    /// 保存前校验：通用 Cloud 配置有效（https + 非空 model + 非空 API key）。
-    /// TODO: 未来将锁定供应商，只允许使用官方提供的 AI API。
-    /// 届时需要恢复以下代码：
-    /// ```
-    /// do {
-    ///     _ = try CloudL2Configuration(endpoint: settings.endpoint, model: settings.model, epoch: 1)
-    /// } catch CloudL2ConfigurationError.emptyModel {
-    ///     throw CloudSettingsApplyError.invalidConfiguration
-    /// } catch {
-    ///     throw CloudSettingsApplyError.unsupportedEndpoint
-    /// }
-    /// ```
+    /// 保存前校验：通用 Cloud 配置形状有效（https + 非空 model + 无 userinfo/query），
+    /// 且 endpoint 的 canonical origin 落在官方供应商白名单（默认端口）。
+    /// 非白名单 https（包括近似域名、自定义端口）→ `unsupportedEndpoint`，写入前拒绝。
     static func validateCloudSettings(_ settings: CloudAISettings) throws {
         guard (try? settings.configuration()) != nil else {
             throw CloudSettingsApplyError.invalidConfiguration
+        }
+        guard CloudL2Configuration.canonicalOrigin(forEndpoint: settings.endpoint) != nil else {
+            throw CloudSettingsApplyError.unsupportedEndpoint
         }
     }
     @MainActor
@@ -308,7 +332,9 @@ extension InputController {
         guard let coordinator = trackB, currentL2Config != nil else { return }
         let config = Self.makeL2ConfigV2(settings: l2SettingsStoreInternal.load(), consent: currentL2Consent,
                                          configRevision: l2ConfigRevision,
-                                         capabilityRevision: l2CapabilityRevision)
+                                         capabilityRevision: l2CapabilityRevision,
+                                         endpoint: (currentCloudSettings
+                                                    ?? cloudSettingsPersistence.loadSettings()).endpoint)
         currentL2Config = config
         coordinator.updateL2Config(config, now_ms: coordinator.clock())
         refreshCloudPolicy()

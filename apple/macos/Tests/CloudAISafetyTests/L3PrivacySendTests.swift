@@ -27,7 +27,7 @@ final class L3PrivacySendTests: XCTestCase {
             l2AssociationEnabled: true, l2ReplacementSlots: 2,
             l3AutoSentenceCorrection: true,
             l3AutoConsent: L3AutoConsent(
-                origin: "https://" + CloudL2Configuration.allowedHost, policyRevision: 1,
+                origin: CloudL2Configuration.defaultOrigin, policyRevision: 1,
                 fieldScope: CloudGatekeeper.cloudL3Scope, granted: true),
             secureInputActive: false)
         facts.targetConfigured = true
@@ -35,7 +35,7 @@ final class L3PrivacySendTests: XCTestCase {
     }
 
     private func configuration() throws -> CloudL2Configuration {
-        try CloudL2Configuration(endpoint: "https://" + CloudL2Configuration.allowedHost,
+        try CloudL2Configuration(endpoint: CloudL2Configuration.defaultOrigin,
                                  model: "deepseek-chat", epoch: 1)
     }
 

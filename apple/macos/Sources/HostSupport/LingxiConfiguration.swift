@@ -348,11 +348,18 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
 
     public static let `default` = LingxiConfiguration()
 
-    /// 独立 L3 consent 是否有效（granted、revision 非零、canonical L3 scope 与 origin），
+    /// 当前 cloud endpoint 对应的 canonical origin（官方供应商白名单 + 默认端口）；
+    /// 未配置/未知/非 https 则为 `nil`，调用方必须 fail-closed。
+    public var canonicalCloudOrigin: String? {
+        OfficialCloudProvider.canonicalOrigin(forEndpoint: cloudEndpoint)
+    }
+
+    /// 独立 L3 consent 是否有效（granted、revision 非零、canonical L3 scope 与当前供应商 origin），
     /// 判定与偏好 UI 共用 `L3AutoConsentPolicy`；origin/endpoint 的最终一致性仍由
     /// `CloudGatekeeper` 在发送时刻复核。
     public var l3AutoConsentIsValid: Bool {
-        L3AutoConsentPolicy.authorizes(l3AutoConsent)
+        guard let origin = canonicalCloudOrigin else { return false }
+        return L3AutoConsentPolicy.authorizes(l3AutoConsent, origin: origin)
     }
 
     /// 自动替换的唯一判定：用户开关 **且** 有效独立 consent。

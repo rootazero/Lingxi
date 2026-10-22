@@ -123,32 +123,53 @@ final class PreferencesBindingTests: XCTestCase {
 
     // MARK: - L3 consent / effective
 
+    /// UI 生效判定必须与配置层同源：`origin` 取自当前 Endpoint 的 canonical origin。
+    private func effective(_ configuration: LingxiConfiguration) -> Bool {
+        PreferencesFieldSnapshot.l3AutoCorrectionEffective(
+            enabled: configuration.l3AutoSentenceCorrection,
+            consent: configuration.l3AutoConsent,
+            origin: configuration.canonicalCloudOrigin ?? "")
+    }
+
     func testL3EffectiveRequiresSwitchAndValidConsent() {
         var configuration = LingxiConfiguration.default
         configuration.l3AutoSentenceCorrection = true
         configuration.provider = .cloud
 
         // 开关打开但没有 consent：不生效。
-        XCTAssertFalse(PreferencesFieldSnapshot.l3AutoCorrectionEffective(
-            enabled: configuration.l3AutoSentenceCorrection, consent: configuration.l3AutoConsent))
+        XCTAssertFalse(effective(configuration))
         XCTAssertFalse(configuration.l3AutoCorrectionEffective)
 
         // 有效 consent：生效，且与配置层同一判定。
-        let consent = L3AutoConsentPolicy.grantedConsent(previous: nil)
+        let origin = OfficialCloudProvider.defaultOrigin
+        let consent = L3AutoConsentPolicy.grantedConsent(previous: nil, origin: origin)
         configuration.l3AutoConsent = consent
-        XCTAssertTrue(PreferencesFieldSnapshot.l3AutoCorrectionEffective(
-            enabled: configuration.l3AutoSentenceCorrection, consent: configuration.l3AutoConsent))
-        XCTAssertEqual(PreferencesFieldSnapshot.l3AutoCorrectionEffective(
-            enabled: configuration.l3AutoSentenceCorrection, consent: configuration.l3AutoConsent),
-            configuration.l3AutoCorrectionEffective)
+        XCTAssertTrue(effective(configuration))
+        XCTAssertEqual(effective(configuration), configuration.l3AutoCorrectionEffective)
 
         // 开关关闭但 consent 还在：不生效。
         configuration.l3AutoSentenceCorrection = false
-        XCTAssertFalse(PreferencesFieldSnapshot.l3AutoCorrectionEffective(
-            enabled: configuration.l3AutoSentenceCorrection, consent: configuration.l3AutoConsent))
-        XCTAssertEqual(PreferencesFieldSnapshot.l3AutoCorrectionEffective(
-            enabled: configuration.l3AutoSentenceCorrection, consent: configuration.l3AutoConsent),
-            configuration.l3AutoCorrectionEffective)
+        XCTAssertFalse(effective(configuration))
+        XCTAssertEqual(effective(configuration), configuration.l3AutoCorrectionEffective)
+    }
+
+    /// 换供应商主机后旧授权不再生效（UI 与配置层一致）。
+    func testL3EffectiveFollowsSelectedProviderOrigin() {
+        var configuration = LingxiConfiguration.default
+        configuration.l3AutoSentenceCorrection = true
+        configuration.provider = .cloud
+        configuration.l3AutoConsent = L3AutoConsentPolicy.grantedConsent(
+            previous: nil, origin: OfficialCloudProvider.defaultOrigin)
+        XCTAssertTrue(effective(configuration))
+
+        configuration.cloudEndpoint = "https://api.minimaxi.com/v1/chat/completions"
+        XCTAssertFalse(effective(configuration), "授权属于 DeepSeek，MiniMax 需要重新授权")
+        XCTAssertEqual(effective(configuration), configuration.l3AutoCorrectionEffective)
+
+        configuration.l3AutoConsent = L3AutoConsentPolicy.grantedConsent(
+            previous: configuration.l3AutoConsent, origin: "https://api.minimaxi.com")
+        XCTAssertTrue(effective(configuration), "在 MiniMax origin 下授权有效")
+        XCTAssertEqual(effective(configuration), configuration.l3AutoCorrectionEffective)
     }
 
     func testL3ConsentWithWrongOriginIsNotValid() {
@@ -156,8 +177,16 @@ final class PreferencesBindingTests: XCTestCase {
                                   policyRevision: 1,
                                   fieldScope: L3AutoConsent.defaultScopeCloud,
                                   granted: true)
-        XCTAssertFalse(PreferencesFieldSnapshot.l3AutoCorrectionEffective(enabled: true, consent: bogus))
-        XCTAssertFalse(PreferencesFieldSnapshot.l3AutoCorrectionEffective(enabled: false, consent: bogus))
+        let officialOrigin = OfficialCloudProvider.defaultOrigin
+        XCTAssertFalse(PreferencesFieldSnapshot.l3AutoCorrectionEffective(
+            enabled: true, consent: bogus, origin: officialOrigin))
+        XCTAssertFalse(PreferencesFieldSnapshot.l3AutoCorrectionEffective(
+            enabled: false, consent: bogus, origin: officialOrigin))
+        // 非官方 origin（近似域名 / 自定义端口不会 canonical 化）恒不授权。
+        XCTAssertFalse(PreferencesFieldSnapshot.l3AutoCorrectionEffective(
+            enabled: true, consent: bogus, origin: "https://evil.example"))
+        XCTAssertFalse(PreferencesFieldSnapshot.l3AutoCorrectionEffective(
+            enabled: true, consent: bogus, origin: ""))
     }
 
     // MARK: - cloudApiKey 永不回显
@@ -215,7 +244,8 @@ final class PreferencesBindingTests: XCTestCase {
         configuration.provider = .cloud
         configuration.l2ReplacementSlots = 1
         configuration.l3AutoSentenceCorrection = true
-        configuration.l3AutoConsent = L3AutoConsentPolicy.grantedConsent(previous: nil)
+        configuration.l3AutoConsent = L3AutoConsentPolicy.grantedConsent(
+            previous: nil, origin: OfficialCloudProvider.defaultOrigin)
         configuration.cloudEndpoint = "https://example.com/v1/chat/completions"
         configuration.cloudModel = "custom-model"
         configuration.cloudApiKey = "sk-test-key"

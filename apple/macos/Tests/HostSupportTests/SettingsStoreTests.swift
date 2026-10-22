@@ -397,16 +397,35 @@ final class L2SettingsStoreTests: XCTestCase {
         try store.save(buildL2Settings(l3Auto: true, l3AutoConsent: nil))
         let loaded = store.load()
         XCTAssertTrue(loaded.l3AutoSentenceCorrection, "显式 true 保留为意图")
-        XCTAssertFalse(loaded.l3AutoCorrectionEffective, "无 consent 时不得获得自动替换权限")
+        XCTAssertFalse(loaded.l3AutoCorrectionEffective(forOrigin: OfficialCloudProvider.defaultOrigin),
+                       "无 consent 时不得获得自动替换权限")
     }
 
     func testExplicitTrueWithValidConsentIsEffective() throws {
         let store = makeStore()
-        let consent = L3AutoConsent(origin: L3AutoConsentPolicy.origin, policyRevision: 1,
+        let consent = L3AutoConsent(origin: OfficialCloudProvider.defaultOrigin, policyRevision: 1,
                                     fieldScope: L3AutoConsent.defaultScopeCloud, granted: true)
         try store.save(buildL2Settings(l3Auto: true, l3AutoConsent: consent))
         let loaded = store.load()
-        XCTAssertTrue(loaded.l3AutoCorrectionEffective)
+        XCTAssertTrue(loaded.l3AutoCorrectionEffective(forOrigin: OfficialCloudProvider.defaultOrigin))
+    }
+
+    /// `L2Settings` 不持有 endpoint：有效性必须由调用方传入当前供应商 canonical origin。
+    /// 传入其它官方主机 / 非官方主机都不得授权；MiniMax 自身授权在 MiniMax origin 下有效。
+    func testExplicitTrueValidConsentIsScopedToTheCallerOrigin() throws {
+        let store = makeStore()
+        let miniMax = "https://api.minimaxi.com"
+        let consent = L3AutoConsent(origin: miniMax, policyRevision: 1,
+                                    fieldScope: L3AutoConsent.defaultScopeCloud, granted: true)
+        try store.save(buildL2Settings(l3Auto: true, l3AutoConsent: consent))
+        let loaded = store.load()
+        XCTAssertTrue(loaded.l3AutoCorrectionEffective(forOrigin: miniMax))
+        XCTAssertFalse(loaded.l3AutoCorrectionEffective(forOrigin: OfficialCloudProvider.defaultOrigin),
+                       "授权绑定 MiniMax，不得在 DeepSeek 下生效")
+        XCTAssertFalse(loaded.l3AutoCorrectionEffective(forOrigin: "https://evil.example"),
+                       "非官方 origin 永不授权")
+        XCTAssertFalse(loaded.l3AutoCorrectionEffective(forOrigin: ""),
+                       "空 origin（Endpoint 不可读）必须 fail-closed")
     }
 
     // MARK: - Task 5 新增：字段独立读写

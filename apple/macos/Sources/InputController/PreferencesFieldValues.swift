@@ -83,8 +83,9 @@ public struct PreferencesFieldSnapshot: Equatable, Sendable {
     }
 
     /// L3 有效性的唯一 UI 判定（与 `LingxiConfiguration.l3AutoCorrectionEffective` 同义）。
-    public static func l3AutoCorrectionEffective(enabled: Bool, consent: L3AutoConsent?) -> Bool {
-        enabled && L3AutoConsentPolicy.authorizes(consent)
+    /// `origin` 必须是当前选中供应商的 canonical origin。
+    public static func l3AutoCorrectionEffective(enabled: Bool, consent: L3AutoConsent?, origin: String) -> Bool {
+        enabled && L3AutoConsentPolicy.authorizes(consent, origin: origin)
     }
 
     public static func l2ConsentSummary(_ consent: L2Consent?) -> String {

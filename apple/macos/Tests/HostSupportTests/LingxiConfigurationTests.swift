@@ -92,9 +92,16 @@ final class LingxiConfigurationTests: XCTestCase {
     func testConsentValidityRequiresCanonicalOriginScopeAndRevision() throws {
         var config = LingxiConfiguration()
         config.l3AutoSentenceCorrection = true
-        config.l3AutoConsent = L3AutoConsent(origin: L3AutoConsentPolicy.origin, policyRevision: 1,
+        config.l3AutoConsent = L3AutoConsent(origin: OfficialCloudProvider.defaultOrigin, policyRevision: 1,
                                             fieldScope: L3AutoConsent.defaultScopeCloud, granted: true)
         XCTAssertTrue(config.l3AutoConsentIsValid)
+        XCTAssertTrue(config.l3AutoCorrectionEffective)
+
+        // 授权绑定到当前 Endpoint 的 canonical origin：换供应商后旧授权失效。
+        config.cloudEndpoint = "https://api.minimaxi.com/v1/chat/completions"
+        XCTAssertFalse(config.l3AutoConsentIsValid, "授权属于 DeepSeek，切到 MiniMax 后必须重新授权")
+        XCTAssertFalse(config.l3AutoCorrectionEffective)
+        config.cloudEndpoint = LingxiConfiguration.default.cloudEndpoint
         XCTAssertTrue(config.l3AutoCorrectionEffective)
 
         config.l3AutoConsent?.policyRevision = 0
@@ -105,8 +112,35 @@ final class LingxiConfigurationTests: XCTestCase {
         config.l3AutoConsent?.fieldScope = L3AutoConsent.defaultScopeCloud
         config.l3AutoConsent?.origin = "https://evil.example"
         XCTAssertFalse(config.l3AutoCorrectionEffective, "非 canonical origin 不得授权")
+        config.l3AutoConsent?.origin = OfficialCloudProvider.defaultOrigin
         config.l3AutoConsent?.granted = false
         XCTAssertFalse(config.l3AutoCorrectionEffective, "granted=false 是撤回")
+    }
+
+    /// `canonicalCloudOrigin` 是 L3 / L2 授权判定的唯一 origin 来源：
+    /// 官方主机规范化，非官方 / 近似域名 / 自定义端口一律 nil（fail-closed）。
+    func testCanonicalCloudOriginFollowsEndpointAllowlist() {
+        var config = LingxiConfiguration.default
+        XCTAssertEqual(config.canonicalCloudOrigin, OfficialCloudProvider.defaultOrigin)
+
+        config.cloudEndpoint = "https://api.minimaxi.com/v1/chat/completions"
+        XCTAssertEqual(config.canonicalCloudOrigin, "https://api.minimaxi.com")
+
+        for endpoint in ["https://api.deepseek.com.evil.example/v1",
+                         "https://api.deepseek.com:8443/v1",
+                         "http://api.deepseek.com/v1",
+                         "not a url"] {
+            config.cloudEndpoint = endpoint
+            XCTAssertNil(config.canonicalCloudOrigin, endpoint)
+            // Endpoint 不可信时即使 consent 形状完整也不得授权。
+            config.l3AutoConsent = L3AutoConsent(origin: OfficialCloudProvider.defaultOrigin,
+                                                 policyRevision: 1,
+                                                 fieldScope: L3AutoConsent.defaultScopeCloud,
+                                                 granted: true)
+            config.l3AutoSentenceCorrection = true
+            XCTAssertFalse(config.l3AutoConsentIsValid, endpoint)
+            XCTAssertFalse(config.l3AutoCorrectionEffective, endpoint)
+        }
     }
 
     func testUnknownInputSchemeAndPunctuationFallBackButValidValuesSurvive() throws {

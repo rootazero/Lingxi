@@ -2,6 +2,7 @@
 //
 // L3 自动句界纠错授权策略契约测试（纯值，不启动 AppKit）。
 // 覆盖：默认关闭、显式同意构造合法 consent、authorizes 的 fail-closed 判定、
+// 授权绑定官方供应商 origin（DeepSeek / MiniMax）、非官方 / 近似域名 / 自定义端口拒绝、
 // 状态文案区分「本地不支持 / 缺授权 / 能力未证实 / 已启用」。
 
 import Foundation
@@ -9,57 +10,96 @@ import HostSupport
 import XCTest
 
 final class L3AutoConsentPolicyTests: XCTestCase {
+    /// 默认供应商（DeepSeek）的 canonical origin。
+    private let deepSeek = OfficialCloudProvider.defaultOrigin
+    /// 第二个受支持供应商（MiniMax）的 canonical origin。
+    private let miniMax = "https://api.minimaxi.com"
+
     // MARK: - authorizes
 
     func testNilConsentIsNotAuthorized() {
-        XCTAssertFalse(L3AutoConsentPolicy.authorizes(nil))
+        XCTAssertFalse(L3AutoConsentPolicy.authorizes(nil, origin: deepSeek))
+        XCTAssertFalse(L3AutoConsentPolicy.authorizes(nil, origin: miniMax))
     }
 
-    func testGrantedConsentFromPolicyIsAuthorized() {
-        let consent = L3AutoConsentPolicy.grantedConsent(previous: nil)
-        XCTAssertNotNil(consent)
-        XCTAssertEqual(consent?.origin, L3AutoConsentPolicy.origin)
-        XCTAssertEqual(consent?.fieldScope, L3AutoConsent.defaultScopeCloud)
-        XCTAssertEqual(consent?.policyRevision, 1)
-        XCTAssertEqual(consent?.granted, true)
-        XCTAssertTrue(L3AutoConsentPolicy.authorizes(consent))
+    func testGrantedConsentFromPolicyIsAuthorized() throws {
+        let consent = try XCTUnwrap(L3AutoConsentPolicy.grantedConsent(previous: nil, origin: deepSeek))
+        XCTAssertEqual(consent.origin, deepSeek)
+        XCTAssertEqual(consent.fieldScope, L3AutoConsent.defaultScopeCloud)
+        XCTAssertEqual(consent.policyRevision, 1)
+        XCTAssertEqual(consent.granted, true)
+        XCTAssertTrue(L3AutoConsentPolicy.authorizes(consent, origin: deepSeek))
     }
 
-    func testRevisionIsMonotonicAndRejectsOverflow() {
-        let first = L3AutoConsentPolicy.grantedConsent(previous: nil)
-        let second = L3AutoConsentPolicy.grantedConsent(previous: first)
+    /// 第二个官方供应商同样可以构造并验证 consent（不是 DeepSeek-only 常量）。
+    func testGrantedConsentForMiniMaxOriginIsAuthorized() throws {
+        let consent = try XCTUnwrap(L3AutoConsentPolicy.grantedConsent(previous: nil, origin: miniMax))
+        XCTAssertEqual(consent.origin, miniMax)
+        XCTAssertTrue(L3AutoConsentPolicy.authorizes(consent, origin: miniMax))
+        XCTAssertFalse(L3AutoConsentPolicy.authorizes(consent, origin: deepSeek),
+                       "授权绑定到具体供应商：换主机必须重新授权")
+    }
+
+    /// 非官方 origin（近似域名 / 明文 / 自定义端口）不得产生授权记录。
+    func testGrantedConsentRejectsNonOfficialOrigins() {
+        for origin in ["https://evil.example", "https://api.deepseek.com.evil.example",
+                       "https://api.deepseek.com:8443", "http://api.deepseek.com"] {
+            XCTAssertNil(L3AutoConsentPolicy.grantedConsent(previous: nil, origin: origin),
+                         "非官方 origin 不得授权：\(origin)")
+        }
+    }
+
+    /// `canonicalOrigin` 只接受官方 HTTPS 默认端口；近似域名 / 自定义端口 / 明文一律 nil。
+    func testCanonicalOriginAcceptsOfficialHostsOnly() {
+        XCTAssertEqual(L3AutoConsentPolicy.canonicalOrigin(forEndpoint: "https://api.deepseek.com/v1"), deepSeek)
+        XCTAssertEqual(L3AutoConsentPolicy.canonicalOrigin(forEndpoint: "https://api.minimaxi.com/v1/chat/completions"),
+                       miniMax)
+        XCTAssertEqual(L3AutoConsentPolicy.canonicalOrigin(forEndpoint: "https://API.MINIMAXI.COM:443/v1"), miniMax,
+                       "主机大小写与显式 443 都规范化到同一 origin")
+        for endpoint in ["https://api.deepseek.com.evil.example/v1", "https://api.deepseek.com:8443/v1",
+                         "http://api.deepseek.com/v1", "https://user@api.deepseek.com/v1",
+                         "https://api.deepseek.com/v1?x=1"] {
+            XCTAssertNil(L3AutoConsentPolicy.canonicalOrigin(forEndpoint: endpoint), endpoint)
+        }
+    }
+
+    func testRevisionIsMonotonicAndRejectsOverflow() throws {
+        let first = try XCTUnwrap(L3AutoConsentPolicy.grantedConsent(previous: nil, origin: deepSeek))
+        let second = L3AutoConsentPolicy.grantedConsent(previous: first, origin: deepSeek)
         XCTAssertEqual(second?.policyRevision, 2)
-        let maxed = L3AutoConsent(origin: L3AutoConsentPolicy.origin,
-                                  policyRevision: .max,
-                                  fieldScope: L3AutoConsent.defaultScopeCloud,
-                                  granted: true)
-        XCTAssertNil(L3AutoConsentPolicy.grantedConsent(previous: maxed), "revision 溢出不得授权")
+        let maxed = L3AutoConsent(origin: deepSeek, policyRevision: .max,
+                                  fieldScope: L3AutoConsent.defaultScopeCloud, granted: true)
+        XCTAssertNil(L3AutoConsentPolicy.grantedConsent(previous: maxed, origin: deepSeek), "revision 溢出不得授权")
     }
 
-    func testAuthorizesRejectsEachInvalidDimension() {
+    func testAuthorizesRejectsEachInvalidDimension() throws {
         func make(revision: UInt64 = 1, scope: String = L3AutoConsent.defaultScopeCloud,
-                  origin: String = L3AutoConsentPolicy.origin, granted: Bool = true) -> L3AutoConsent {
+                  origin: String = OfficialCloudProvider.defaultOrigin,
+                  granted: Bool = true) -> L3AutoConsent {
             L3AutoConsent(origin: origin, policyRevision: revision, fieldScope: scope, granted: granted)
         }
-        XCTAssertFalse(L3AutoConsentPolicy.authorizes(make(revision: 0)), "revision 0 无效")
-        XCTAssertFalse(L3AutoConsentPolicy.authorizes(make(scope: "cloud-l2-v1:composition")), "L2 scope 不得授权 L3")
-        XCTAssertFalse(L3AutoConsentPolicy.authorizes(make(origin: "https://evil.example")), "非 canonical origin")
-        XCTAssertFalse(L3AutoConsentPolicy.authorizes(make(granted: false)), "granted=false 是撤回")
-        XCTAssertTrue(L3AutoConsentPolicy.authorizes(make()))
+        XCTAssertFalse(L3AutoConsentPolicy.authorizes(make(revision: 0), origin: deepSeek), "revision 0 无效")
+        XCTAssertFalse(L3AutoConsentPolicy.authorizes(make(scope: "cloud-l2-v1:composition"), origin: deepSeek),
+                       "L2 scope 不得授权 L3")
+        XCTAssertFalse(L3AutoConsentPolicy.authorizes(make(origin: "https://evil.example"), origin: "https://evil.example"),
+                       "非官方 origin 即使自我一致也不授权")
+        XCTAssertFalse(L3AutoConsentPolicy.authorizes(make(granted: false), origin: deepSeek), "granted=false 是撤回")
+        XCTAssertTrue(L3AutoConsentPolicy.authorizes(make(), origin: deepSeek))
     }
 
     // MARK: - status（不伪造能力）
 
     func testDisabledStatusMentionsDefault() {
         let text = L3AutoConsentPolicy.status(enabled: false, provider: .cloud,
-                                              consent: nil, hostAvailability: .unverified)
+                                              consent: nil, origin: deepSeek, hostAvailability: .unverified)
         XCTAssertTrue(text.contains("已关闭"))
     }
 
-    func testLocalProviderIsExplicitlyUnsupportedAndNeverCloud() {
+    func testLocalProviderIsExplicitlyUnsupportedAndNeverCloud() throws {
+        let consent = try XCTUnwrap(L3AutoConsentPolicy.grantedConsent(previous: nil, origin: deepSeek))
         for availability in [L3AutoHostAvailability.verified, .unverified, .unsupportedLocal] {
             let text = L3AutoConsentPolicy.status(enabled: true, provider: .local,
-                                                  consent: L3AutoConsentPolicy.grantedConsent(previous: nil),
+                                                  consent: consent, origin: deepSeek,
                                                   hostAvailability: availability)
             XCTAssertTrue(text.contains("受限"), "本地模式只能是受限状态：\(text)")
             XCTAssertTrue(text.contains("不会改用云端"), "不得静默升级到云端：\(text)")
@@ -68,24 +108,33 @@ final class L3AutoConsentPolicyTests: XCTestCase {
 
     func testCloudWithoutConsentIsRestricted() {
         let text = L3AutoConsentPolicy.status(enabled: true, provider: .cloud,
-                                              consent: nil, hostAvailability: .verified)
+                                              consent: nil, origin: deepSeek, hostAvailability: .verified)
         XCTAssertTrue(text.contains("受限"))
         XCTAssertTrue(text.contains("独立授权"))
     }
 
-    func testCloudWithConsentButUnverifiedHostIsRestricted() {
-        let consent = L3AutoConsentPolicy.grantedConsent(previous: nil)
+    /// 授权记录属于 DeepSeek，但当前 Endpoint 已切到 MiniMax：按缺授权处理。
+    func testCloudWithConsentForOtherOfficialHostIsRestricted() throws {
+        let consent = try XCTUnwrap(L3AutoConsentPolicy.grantedConsent(previous: nil, origin: deepSeek))
         let text = L3AutoConsentPolicy.status(enabled: true, provider: .cloud,
-                                              consent: consent, hostAvailability: .unverified)
+                                              consent: consent, origin: miniMax, hostAvailability: .verified)
+        XCTAssertTrue(text.contains("受限"))
+        XCTAssertTrue(text.contains("独立授权"))
+    }
+
+    func testCloudWithConsentButUnverifiedHostIsRestricted() throws {
+        let consent = try XCTUnwrap(L3AutoConsentPolicy.grantedConsent(previous: nil, origin: deepSeek))
+        let text = L3AutoConsentPolicy.status(enabled: true, provider: .cloud,
+                                              consent: consent, origin: deepSeek, hostAvailability: .unverified)
         XCTAssertTrue(text.contains("受限"))
         XCTAssertTrue(text.contains("未证实"))
         XCTAssertTrue(text.contains("不会写入"))
     }
 
-    func testCloudWithConsentAndVerifiedHostIsEnabledWithLimits() {
-        let consent = L3AutoConsentPolicy.grantedConsent(previous: nil)
+    func testCloudWithConsentAndVerifiedHostIsEnabledWithLimits() throws {
+        let consent = try XCTUnwrap(L3AutoConsentPolicy.grantedConsent(previous: nil, origin: deepSeek))
         let text = L3AutoConsentPolicy.status(enabled: true, provider: .cloud,
-                                              consent: consent, hostAvailability: .verified)
+                                              consent: consent, origin: deepSeek, hostAvailability: .verified)
         XCTAssertTrue(text.contains("已启用"))
         XCTAssertTrue(text.contains("可撤销"))
     }
@@ -98,11 +147,12 @@ final class L3AutoConsentPolicyTests: XCTestCase {
     }
 
     func testDisclosureStatesScopeAndRevocability() {
-        let text = L3AutoConsentPolicy.disclosure
+        let text = L3AutoConsentPolicy.disclosure(forOrigin: miniMax)
         XCTAssertTrue(text.contains("近期句子片段"))
         XCTAssertTrue(text.contains("可立即撤销"))
         XCTAssertTrue(text.contains("未证实"))
-        XCTAssertTrue(text.contains(L3AutoConsentPolicy.origin))
+        XCTAssertTrue(text.contains(miniMax), "披露文案必须写明实际发送主机")
+        XCTAssertFalse(text.contains("deepseek"), "文案不得写死默认供应商")
     }
 
     /// 授权版本与 SettingsStore 的独立文件读写兼容（UI 启用路径的落盘形状）。
@@ -113,7 +163,7 @@ final class L3AutoConsentPolicyTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = L2SettingsStore(configStore: LingxiConfigurationStore(fileURL: dir.appendingPathComponent("config.json")))
 
-        let consent = try XCTUnwrap(L3AutoConsentPolicy.grantedConsent(previous: nil))
+        let consent = try XCTUnwrap(L3AutoConsentPolicy.grantedConsent(previous: nil, origin: deepSeek))
         try store.saveL3AutoConsent(consent)
         XCTAssertEqual(store.loadL3AutoConsent(), consent)
         try store.deleteL3AutoConsent()

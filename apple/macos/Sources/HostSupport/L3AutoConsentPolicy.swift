@@ -23,14 +23,20 @@ public enum L3AutoHostAvailability: Equatable, Sendable {
 
 /// L3 自动句界纠错的授权策略。
 public enum L3AutoConsentPolicy {
-    /// canonical origin。与 `CloudL2Configuration.allowedHost`（`api.deepseek.com`）一致；
-    /// `HostSupport` 不依赖 `CloudAI`，故此处固化同一常量并在 `CloudGatekeeper` 发送时刻复核。
-    public static let origin = "https://api.deepseek.com"
     /// canonical L3 field scope（不接受 L2 旧 scope 迁移）。
     public static let fieldScope = L3AutoConsent.defaultScopeCloud
 
-    /// 用户在说明后明确同意时构造的新 consent：revision 单调 +1；溢出返回 nil（不授权）。
-    public static func grantedConsent(previous: L3AutoConsent?) -> L3AutoConsent? {
+    /// 端点对应的 canonical origin（官方供应商白名单 + 默认端口）；无效返回 `nil`。
+    ///
+    /// 授权记录必须绑定到用户当前选中的供应商 origin：白名单与 canonical 化只有一份
+    /// （``OfficialCloudProvider``），不再固化 DeepSeek-only 常量。
+    public static func canonicalOrigin(forEndpoint endpoint: String) -> String? {
+        OfficialCloudProvider.canonicalOrigin(forEndpoint: endpoint)
+    }
+
+    /// 用户在说明后明确同意时构造的新 consent：revision 单调 +1；溢出或 origin 非官方返回 `nil`（不授权）。
+    public static func grantedConsent(previous: L3AutoConsent?, origin: String) -> L3AutoConsent? {
+        guard OfficialCloudProvider.isAllowedOrigin(origin) else { return nil }
         let (next, overflow) = (previous?.policyRevision ?? 0).addingReportingOverflow(1)
         guard !overflow, next != 0 else { return nil }
         return L3AutoConsent(origin: origin,
@@ -39,9 +45,9 @@ public enum L3AutoConsentPolicy {
                              granted: true)
     }
 
-    /// consent 是否真正授权自动替换。
-    public static func authorizes(_ consent: L3AutoConsent?) -> Bool {
-        guard let consent else { return false }
+    /// consent 是否真正授权自动替换：必须与当前选中供应商的 canonical origin 一致。
+    public static func authorizes(_ consent: L3AutoConsent?, origin: String) -> Bool {
+        guard let consent, OfficialCloudProvider.isAllowedOrigin(origin) else { return false }
         return consent.granted
             && consent.policyRevision != 0
             && consent.fieldScope == fieldScope
@@ -55,25 +61,32 @@ public enum L3AutoConsentPolicy {
     public static func currentHostAvailability() -> L3AutoHostAvailability { .unverified }
 
     /// 启用前必须展示给用户的说明（范围 / 用途 / 可撤销 / 能力限制）。
-    public static let disclosure = """
-    启用后，灵犀只会在你自己上屏的句子中尝试修正**明显的输入错误**（如错别字）：
-      · 范围：只使用刚上屏的近期句子片段，不读取其它窗口、剪贴板或历史文档；
-      · 动作：只做 1–2 个字的最小替换，每次替换都会注册原生撤销，可立即撤销；
-      · 前提：需要宿主提供精确回读与原生撤销能力，未证实的宿主不会执行任何替换；
-      · 网络：仅在「云端 API 密钥」模式下把该句发往 \(origin)（使用你自己的 key）；
-      · 停止：安全输入、关闭 AI、关闭本开关或撤回授权后不再发送与替换。
-    """
+    /// `origin` 必须是当前选中供应商的 canonical origin（见 ``canonicalOrigin(forEndpoint:)``）。
+    public static func disclosure(forOrigin origin: String) -> String {
+        """
+        启用后，灵犀只会在你自己上屏的句子中尝试修正**明显的输入错误**（如错别字）：
+           · 范围：只使用刚上屏的近期句子片段，不读取其它窗口、剪贴板或历史文档；
+           · 动作：只做 1–2 个字的最小替换，每次替换都会注册原生撤销，可立即撤销；
+           · 前提：需要宿主提供精确回读与原生撤销能力，未证实的宿主不会执行任何替换；
+           · 网络：仅在「云端 API 密钥」模式下把该句发往 \(origin)（使用你自己的 key）；
+           · 停止：安全输入、关闭 AI、关闭本开关或撤回授权后不再发送与替换。
+        """
+    }
+
+    /// 默认供应商的披露文案（偏好窗口在尚未读到有效 endpoint 时的保守回退）。
+    public static var disclosure: String { disclosure(forOrigin: OfficialCloudProvider.defaultOrigin) }
 
     /// 当前状态的可读描述；`enabled` 是用户开关，`consent` 是独立授权记录。
     public static func status(enabled: Bool,
                               provider: ProviderPolicy,
                               consent: L3AutoConsent?,
+                              origin: String,
                               hostAvailability: L3AutoHostAvailability) -> String {
         guard enabled else { return "自动句界纠错：已关闭（默认）。" }
         if provider == .local || hostAvailability == .unsupportedLocal {
             return "受限：本地模式没有自动纠错能力，也不会改用云端。"
         }
-        guard authorizes(consent) else {
+        guard authorizes(consent, origin: origin) else {
             return "受限：尚未完成自动纠错的独立授权（缺少有效 consent）。"
         }
         switch hostAvailability {

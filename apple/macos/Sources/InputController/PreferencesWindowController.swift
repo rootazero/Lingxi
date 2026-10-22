@@ -79,6 +79,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let l2StatusLabel = NSTextField(labelWithString: "")
     /// 当前 consent 摘要。
     private let consentSummaryLabel = NSTextField(labelWithString: "")
+    /// 云端授权披露文案：随当前 Endpoint 的 canonical origin 刷新，避免写死 DeepSeek-only。
+    private let l2DisclosureLabel = NSTextField(wrappingLabelWithString: "")
     /// consent grant 按钮。
     private let grantConsentButton = NSButton(title: "授权云端 AI", target: nil, action: nil)
     /// consent revoke 按钮。
@@ -509,10 +511,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         inputSettingsStatusLabel.maximumNumberOfLines = 3
 
         // 隐私授权控件：云端披露文案 + 授予 / 撤回（字段与保存路径不变）。
-        let disclosureLabel = NSTextField(wrappingLabelWithString: CloudL2ConsentPolicy.disclosure)
-        disclosureLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        disclosureLabel.textColor = .secondaryLabelColor
-        disclosureLabel.preferredMaxLayoutWidth = PreferencesLayout.pageWidth
+        // 文案主机取自当前保存的 Endpoint；缺失时回退到默认供应商（无全局 DeepSeek-only 断言）。
+        l2DisclosureLabel.stringValue = CloudL2ConsentPolicy.disclosure(
+            forEndpoint: settingsStore.load().endpoint)
+        l2DisclosureLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        l2DisclosureLabel.textColor = .secondaryLabelColor
+        l2DisclosureLabel.preferredMaxLayoutWidth = PreferencesLayout.pageWidth
         let consentStack = NSStackView(views: [consentSummaryLabel, grantConsentButton, revokeConsentButton])
         consentStack.orientation = .vertical
         consentStack.alignment = .leading
@@ -545,7 +549,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             cloudStatusLabel
         ])
         let consentSection = PreferencesRowFactory.section(title: "云端 AI 授权", rows: [
-            disclosureLabel,
+            l2DisclosureLabel,
             consentStack
         ])
         let aiStack = NSStackView(views: [aiMasterSection, l2Section, l3Section, cloudSection, consentSection])
@@ -1128,6 +1132,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 try Self.persistWithoutRuntime(settings)
             }
             apiKeyField.stringValue = ""
+            l2DisclosureLabel.stringValue = CloudL2ConsentPolicy.disclosure(forEndpoint: settings.endpoint)
+            updateL2Status(settings: loadedL2, consent: loadedConsent, endpoint: settings.endpoint)
+            refreshL3Status()
             showCloudStatus("云端 AI 设置已保存。API key 已安全保存。", error: false)
         } catch let error as CloudSettingsApplyError {
             showCloudStatus(Self.applyErrorMessage(error), error: true)
@@ -1148,7 +1155,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         switch error {
         case .invalidConfiguration: return "保存失败：Endpoint 必须是 https URL，Model 不能为空。"
         case .unsupportedEndpoint:
-            return "保存失败：当前只支持 https://api.deepseek.com（默认端口）。未写入任何设置，原配置保持不变。"
+            let allowed = CloudL2Configuration.allowedHosts.sorted().joined(separator: " / ")
+            return "保存失败：当前只支持官方供应商的 https 主机（\(allowed)，默认端口）。"
+                + "未写入任何设置，原配置保持不变。"
         case .missingAPIKey: return "保存失败：API key 不能为空。"
         case .preferencesWriteFailed:
             return "保存失败：偏好未写入。云端已暂停，本地输入不受影响。"
@@ -1160,6 +1169,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let settings = settingsStore.load()
         endpointField.stringValue = settings.endpoint
         modelField.stringValue = settings.model
+        l2DisclosureLabel.stringValue = CloudL2ConsentPolicy.disclosure(forEndpoint: settings.endpoint)
         responseSpeedPopup.selectItem(at: AIResponseSpeed.allCases.firstIndex(of: settings.responseSpeed) ?? 0)
         responseSpeedHint.stringValue = Self.responseSpeedHint(for: settings)
         apiKeyField.stringValue = ""
@@ -1185,7 +1195,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         loadedL3Consent = store.loadL3AutoConsent()
         refreshL3Status()
         updateConsentSummary(consent)
-        updateL2Status(settings: loaded, consent: consent)
+        updateL2Status(settings: loaded, consent: consent, endpoint: settings.endpoint)
         refreshPrivacyControls()
         refreshGeneralControls()
         refreshFuzzyControls()
@@ -1349,14 +1359,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     /// 根据当前加载的 L2 设置 + consent 推导「当前不可用原因」。
     /// 映射与 `InputController.cloudPolicy(for:consent:)` 一致：仅在主线程读写控件。
-    private func updateL2Status(settings: L2Settings, consent: L2Consent?) {
-        let reason = Self.l2UnavailableReason(settings: settings, consent: consent)
+    private func updateL2Status(settings: L2Settings, consent: L2Consent?, endpoint: String) {
+        let reason = Self.l2UnavailableReason(settings: settings, consent: consent, endpoint: endpoint)
         showAIStatus(reason, error: false)
     }
 
     /// 计算当前 L2 状态的可见原因。契约：`InputController.cloudPolicy(for:consent:)` 是
     /// 同一映射的权威来源；本函数只把 enum 翻译为中文 UI 文案。
-    internal static func l2UnavailableReason(settings: L2Settings, consent: L2Consent?) -> String {
+    /// `endpoint` 是当前选中的云端 Endpoint：授权必须绑定它的 canonical origin。
+    internal static func l2UnavailableReason(settings: L2Settings, consent: L2Consent?,
+                                             endpoint: String) -> String {
         if !settings.aiMasterEnabled {
             return "当前不可用原因：AI 未启用（基础输入仍可用）。"
         }
@@ -1367,8 +1379,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         case .local:
             return "当前不可用原因：本地模式（不上云）。"
         case .cloud:
-            if CloudL2ConsentPolicy.authorizes(consent) {
+            if CloudL2ConsentPolicy.authorizes(consent, endpoint: endpoint) {
                 return "当前可用：云端 API 密钥已授权。"
+            }
+            if let consent, consent.granted, consent.fieldScope == CloudL2ConsentPolicy.fieldScope {
+                return "当前不可用原因：Endpoint 已更换，授权绑定的是 \(consent.origin)，需要重新授权。"
             }
             if let consent, consent.granted {
                 return "当前不可用原因：授权范围已变化，需要重新授权。"
@@ -1451,13 +1466,21 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             loadedL2.l3AutoSentenceCorrection = false
             sender.state = .off
             // 取消/拒绝不留任何历史授权。
-            if loadedL3Consent != nil { persistL3Auto(enable: false) } else { refreshL3Status() }
+            if loadedL3Consent != nil { persistL3Auto(enable: false, origin: nil) } else { refreshL3Status() }
             showL3StatusText("不支持：本地模式没有自动纠错能力，也不会改用云端。", error: true)
+            return
+        }
+        // 授权必须绑定当前选中供应商的 canonical origin；Endpoint 无效时不授予任何权限。
+        guard let origin = currentCloudOrigin else {
+            loadedL2.l3AutoSentenceCorrection = false
+            sender.state = .off
+            refreshL3Status()
+            showL3StatusText("启用失败：当前 Endpoint 不是受支持的官方 HTTPS 主机，无法绑定授权主机。", error: true)
             return
         }
         let alert = NSAlert()
         alert.messageText = "启用 L3 自动句界纠错"
-        alert.informativeText = L3AutoConsentPolicy.disclosure
+        alert.informativeText = L3AutoConsentPolicy.disclosure(forOrigin: origin)
         alert.addButton(withTitle: "同意并启用")
         alert.addButton(withTitle: "取消")
         guard alert.runModal() == .alertFirstButtonReturn else {
@@ -1469,16 +1492,21 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             return
         }
         loadedL2.l3AutoSentenceCorrection = true
-        persistL3Auto(enable: true)
+        persistL3Auto(enable: true, origin: origin)
     }
 
     private func disableL3Auto() {
         loadedL2.l3AutoSentenceCorrection = false
-        persistL3Auto(enable: false)
+        persistL3Auto(enable: false, origin: nil)
+    }
+
+    /// 当前选中 Endpoint 的 canonical origin；无效（未知 host / 非 https / 非默认端口）返回 nil。
+    private var currentCloudOrigin: String? {
+        CloudL2Configuration.canonicalOrigin(forEndpoint: settingsStore.load().endpoint)
     }
 
     /// 落盘顺序：撤回时先删 consent（fail-closed），启用时先写 settings + consent 再下推。
-    private func persistL3Auto(enable: Bool) {
+    private func persistL3Auto(enable: Bool, origin: String?) {
         let store = activeStore()
         if !enable {
             loadedL2.l3AutoSentenceCorrection = false
@@ -1503,7 +1531,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             }
             return
         }
-        guard let consent = L3AutoConsentPolicy.grantedConsent(previous: loadedL3Consent) else {
+        guard let origin, let consent = L3AutoConsentPolicy.grantedConsent(previous: loadedL3Consent,
+                                                                          origin: origin) else {
             loadedL2.l3AutoSentenceCorrection = false
             l3AutoCheckbox.state = .off
             refreshL3Status()
@@ -1536,15 +1565,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     /// 状态标签：默认关闭 / 本地不支持 / 缺授权受限 / 能力未证实受限 / 已启用。
     private func refreshL3Status() {
+        // consent 只对当前选中供应商 origin 有效；Endpoint 无效时为空串（恒不授权）。
+        let origin = currentCloudOrigin ?? ""
         let status = L3AutoConsentPolicy.status(
             enabled: loadedL2.l3AutoSentenceCorrection,
             provider: loadedL2.provider,
             consent: loadedL3Consent,
+            origin: origin,
             hostAvailability: L3AutoConsentPolicy.currentHostAvailability())
         // 展示态统一使用 `l3AutoCorrectionEffective` 口径（开关且有效 consent），
         // 与配置层 / 门禁层的判定保持同一语义。
         let effective = PreferencesFieldSnapshot.l3AutoCorrectionEffective(
-            enabled: loadedL2.l3AutoSentenceCorrection, consent: loadedL3Consent)
+            enabled: loadedL2.l3AutoSentenceCorrection, consent: loadedL3Consent, origin: origin)
         l3AutoStatusLabel.stringValue = status + "\n当前生效：" + (effective ? "是" : "否")
         l3AutoStatusLabel.textColor = .secondaryLabelColor
     }
@@ -1585,13 +1617,20 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     /// Task 3：Cloud 许可只由用户在确认说明后显式授予；不自动授权、不迁移旧记录。
     @objc private func grantConsent(_ sender: NSButton) {
+        // 授权记录绑定当前保存的 Endpoint：换供应商主机后必须重新授权。
+        let endpoint = settingsStore.load().endpoint
         let alert = NSAlert()
         alert.messageText = "授权云端 AI"
-        alert.informativeText = CloudL2ConsentPolicy.disclosure
+        alert.informativeText = CloudL2ConsentPolicy.disclosure(forEndpoint: endpoint)
         alert.addButton(withTitle: "授权")
         alert.addButton(withTitle: "取消")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        guard let newConsent = CloudL2ConsentPolicy.grantedConsent(previous: loadedConsent) else {
+        guard let newConsent = CloudL2ConsentPolicy.grantedConsent(previous: loadedConsent,
+                                                                   endpoint: endpoint) else {
+            guard CloudL2ConsentPolicy.canonicalOrigin(for: endpoint) != nil else {
+                showAIStatus("授权失败：当前 Endpoint 不是受支持的官方 HTTPS 主机，未写入授权。", error: true)
+                return
+            }
             showAIStatus("授权失败：授权次数已耗尽。", error: true)
             return
         }

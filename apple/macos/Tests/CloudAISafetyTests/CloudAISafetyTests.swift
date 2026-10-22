@@ -1,6 +1,7 @@
 import AIHostBridge
 import CloudAI
 import Foundation
+import HostSupport
 import InputController
 import XCTest
 
@@ -123,7 +124,14 @@ final class CloudAISafetyTests: XCTestCase {
             XCTAssertEqual($0 as? CloudRewriteStartFailure, .hostNotAllowed)
         }
         XCTAssertTrue(StubProtocol.requests.isEmpty)
-        XCTAssertEqual(CloudRewriteTransport.defaultAllowedHosts, ["api.deepseek.com"])
+        // transport 最终 allowlist 与 OfficialCloudProvider 单点同源（DeepSeek + MiniMax），
+        // 但仍按单一 endpoint 发请求，不做多供应商路由。
+        XCTAssertEqual(CloudRewriteTransport.defaultAllowedHosts, ["api.deepseek.com", "api.minimaxi.com"])
+        XCTAssertEqual(CloudRewriteTransport.defaultAllowedHosts, CloudL2Configuration.allowedHosts)
+        XCTAssertEqual(CloudRewriteTransport.defaultAllowedHosts, OfficialCloudProvider.allowedHosts)
+        for lookalike in ["api.deepseek.com.evil.example", "api.deepseek.com:8443", "evil.example"] {
+            XCTAssertFalse(CloudRewriteTransport.defaultAllowedHosts.contains(lookalike), lookalike)
+        }
     }
 
     func testBodyCarriesOnlyModelFixedSystemAndConfirmedRedactedTextAndTheKeyOnlyInTheHeader() async throws {

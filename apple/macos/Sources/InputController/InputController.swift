@@ -29,6 +29,20 @@ import RustHostBridgeFFI
 ///
 /// 边界 no-op（Select 越界、MoveSelection/MovePage 到头、无组合的数字）不会推进
 /// `generation`，因此按键被交还应用。
+private struct MixedASCIICompositionState: Equatable {
+    let baseText: String
+    let fallbackText: String
+    var text: String
+
+    init(baseText: String, fallbackText: String, separator: String) {
+        self.baseText = baseText
+        self.fallbackText = fallbackText
+        self.text = baseText + separator
+    }
+
+    var hasFilenameContinuation: Bool { text.count > baseText.count + 1 }
+}
+
 @objc(LingxiInputController)
 public final class InputController: IMKInputController {
     /// 词库不可用提示（spec §9.4）。
@@ -90,6 +104,10 @@ public final class InputController: IMKInputController {
     /// 不读剪贴板、不落盘、不进日志、不参与 AI；超过 128 字符即丢弃。
     /// 普通拼音 / 单个英文字母不会让它进入任何「模式」。
     var asciiStructure = AsciiStructureTracker()
+
+    /// 中文模式下由英文候选触发的文件名混合组合。句点先留在 marked text，
+    /// 后续 ASCII 文件名字符绕过拼音引擎追加；遇到边界时一次性提交。
+    private var mixedASCIIComposition: MixedASCIICompositionState?
 
     // MARK: - 中文标点状态（成对引号 / 数字后小数点）
 
@@ -1201,6 +1219,8 @@ public final class InputController: IMKInputController {
 
     public override func activateServer(_ sender: Any!) {
         NSLog("[Lingxi DEBUG] activateServer called with sender: %@", String(describing: sender))
+        // 混合 ASCII 组合是宿主侧状态，不能跨会话保留。
+        mixedASCIIComposition = nil
         resetModifierTap()
         inputEpoch &+= 1
         let nowMs = Self.monotonicMilliseconds()
@@ -1303,6 +1323,7 @@ public final class InputController: IMKInputController {
     /// 全程**不做隐式提交**。
     public override func deactivateServer(_ sender: Any!) {
         resetModifierTap()
+        mixedASCIIComposition = nil
         inputEpoch &+= 1
         let nowMs = Self.monotonicMilliseconds()
 
@@ -1442,6 +1463,9 @@ public final class InputController: IMKInputController {
         }
         if event.type == .leftMouseDown || event.type == .rightMouseDown {
             invalidateL3ProducedSpans(reason: 3)
+            if let client = sender as? any IMKTextInput, mixedASCIIComposition != nil {
+                flushMixedASCIIComposition(nowMs: Self.monotonicMilliseconds(), client: client)
+            }
             return false
         }
         if !event.modifierFlags.isDisjoint(with: Self.handedBackModifiers) {
@@ -1493,6 +1517,15 @@ public final class InputController: IMKInputController {
                 invalidateL3ProducedSpans(reason: 2)
                 return false
             }
+        }
+
+        // 混合 ASCII 组合是宿主侧状态，只有文件名字符继续输入时才拦截；
+        // 面板快捷键和编辑键仍保留给现有路由。
+        if mixedASCIIComposition != nil,
+           let characters = event.characters,
+           event.keyCode != 33 && event.keyCode != 30,
+           !characters.isEmpty {
+            return handleMixedASCIIComposition(event, nowMs: nowMs, client: senderClient)
         }
 
         // v2 结构化 ASCII tracker hook：只喂本次按键的可见字符。
@@ -1646,6 +1679,12 @@ public final class InputController: IMKInputController {
                 modifiers: event.modifierFlags,
                 hasCandidates: hasCandidates
            ) {
+            if characters == ".", hasComposition,
+               shouldBeginMixedASCIIComposition(priorToken: asciiTokenBeforeEvent) {
+                beginMixedASCIIComposition(priorToken: asciiTokenBeforeEvent, client: senderClient)
+                return true
+            }
+
             // v2：结构化 ASCII 直通（URL / email / IP / date / time / 数字 / 路径）。
             // 判定只依赖本次连续 token；token 未成结构时保持原 P4（全角）行为。
             let smartDecision = smartAsciiPunctuationDecision(
@@ -3147,6 +3186,179 @@ extension InputController {
         // 成对引号 `"` / `'` 由 ``PunctuationTransformer`` 提供配对（`'` 有 composition 时
         // 已作为分隔符在调用方拦截，不会到达这里）。
         return characters.allSatisfy { PunctuationTransformer.isConvertible($0) }
+    }
+
+    // MARK: - Mixed ASCII filename composition
+
+    /// A conservative ASCII stem enters this state when it is not segmentable as
+    /// known pinyin; an exact ASCII candidate from the visible frame is accepted too.
+    private func shouldBeginMixedASCIIComposition(priorToken: String) -> Bool {
+        guard !priorToken.isEmpty,
+              priorToken.unicodeScalars.allSatisfy({ $0.value >= 0x61 && $0.value <= 0x7A })
+        else { return false }
+        let candidatePanel = panel
+        let frame = MainActor.assumeIsolated { candidatePanel.currentFrame }
+        if let frame,
+           frame.markedText.lowercased() == priorToken,
+           let candidate = frame.candidates.first?.text,
+           !candidate.isEmpty,
+           candidate.unicodeScalars.allSatisfy({ $0.isASCII && $0.value >= 0x21 && $0.value <= 0x7E }),
+           candidate.lowercased() == priorToken {
+            return true
+        }
+        // Headless clients may not expose the panel frame. The same conservative
+        // fallback still rejects ordinary pinyin and accepts only an unsegmentable
+        // ASCII stem such as `claude`.
+        return !Self.isPinyinSequence(priorToken)
+    }
+
+    private static func isPinyinSequence(_ text: String) -> Bool {
+        guard !text.isEmpty else { return false }
+        let syllables = Set(CloudL2PinyinTable.entries)
+        var reachable = Array(repeating: false, count: text.count + 1)
+        reachable[0] = true
+        let chars = Array(text)
+        for index in chars.indices where reachable[index] {
+            for end in (index + 1)...chars.count {
+                if syllables.contains(String(chars[index..<end])) {
+                    reachable[end] = true
+                }
+            }
+        }
+        return reachable[text.count]
+    }
+
+    private func beginMixedASCIIComposition(priorToken: String, client: (any IMKTextInput)?) {
+        guard let client else { return }
+        let nowMs = Self.monotonicMilliseconds()
+        let candidatePanel = panel
+        let fallbackText = MainActor.assumeIsolated {
+            candidatePanel.currentFrame?.candidates.first?.text ?? priorToken
+        }
+        mixedASCIIComposition = MixedASCIICompositionState(
+            baseText: priorToken,
+            fallbackText: fallbackText,
+            separator: "."
+        )
+        asciiStructure.reset()
+        // The pinyin engine has already accumulated the ASCII stem. Move its state to
+        // the host overlay before accepting the next filename character.
+        hostContext.sync {
+            resetEngineOnHostQueue(nowMs: nowMs)
+            session?.updateMarkedRange(NSRange(location: 0, length: 0))
+        }
+        setMixedASCIIMarkedText(mixedASCIIComposition?.text ?? priorToken + ".", client: client)
+    }
+
+    private func setMixedASCIIMarkedText(_ text: String, client: any IMKTextInput) {
+        let length = (text as NSString).length
+        client.setMarkedText(
+            text,
+            selectionRange: NSRange(location: length, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        hostContext.sync {
+            session?.updateMarkedRange(text.isEmpty
+                ? NSRange(location: 0, length: 0)
+                : NSRange(location: 0, length: length))
+        }
+    }
+
+    private func isMixedASCIIContinuation(_ characters: String) -> Bool {
+        guard characters.count == 1, let scalar = characters.unicodeScalars.first else { return false }
+        return (scalar.value >= 0x41 && scalar.value <= 0x5A)
+            || (scalar.value >= 0x61 && scalar.value <= 0x7A)
+            || (scalar.value >= 0x30 && scalar.value <= 0x39)
+            || "._-".unicodeScalars.contains(scalar)
+    }
+
+    private func flushMixedASCIIComposition(nowMs: UInt64, client: any IMKTextInput) {
+        guard let state = mixedASCIIComposition else { return }
+        mixedASCIIComposition = nil
+        // Reset the real Rust composition before inserting the host overlay. The reset
+        // frame is intentionally not applied to the client; the overlay is replaced by
+        // this single insertion below.
+        hostContext.sync {
+            resetEngineOnHostQueue(nowMs: nowMs)
+            session?.updateMarkedRange(NSRange(location: 0, length: 0))
+        }
+        let panel = self.panel
+        MainActor.assumeIsolated { panel.hide() }
+        let output = state.hasFilenameContinuation
+            ? state.text
+            : state.fallbackText + withPunctuation { $0.convert(".", mode: chinesePunctuationMode) }
+        commitGeneratedText(output, client: client)
+    }
+
+    private func discardMixedASCIIComposition(nowMs: UInt64, client: any IMKTextInput) {
+        mixedASCIIComposition = nil
+        hostContext.sync {
+            resetEngineOnHostQueue(nowMs: nowMs)
+            session?.updateMarkedRange(NSRange(location: 0, length: 0))
+        }
+        client.setMarkedText(
+            "",
+            selectionRange: NSRange(location: 0, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        let panel = self.panel
+        MainActor.assumeIsolated { panel.hide() }
+    }
+
+    private func handleMixedASCIIComposition(_ event: NSEvent, nowMs: UInt64,
+                                             client: (any IMKTextInput)?) -> Bool {
+        guard let client, var state = mixedASCIIComposition else { return false }
+        guard event.modifierFlags.isDisjoint(with: Self.handedBackModifiers) else {
+            invalidateL3ProducedSpans(reason: 4)
+            return false
+        }
+
+        if event.keyCode == 51 {
+            if state.text.count > state.baseText.count + 1 {
+                state.text.removeLast()
+                mixedASCIIComposition = state
+                setMixedASCIIMarkedText(state.text, client: client)
+            } else {
+                mixedASCIIComposition = nil
+                setMixedASCIIMarkedText(state.baseText, client: client)
+            }
+            return true
+        }
+
+        if event.keyCode == 53 {
+            discardMixedASCIIComposition(nowMs: nowMs, client: client)
+            return true
+        }
+
+        if let characters = event.characters, isMixedASCIIContinuation(characters) {
+            state.text.append(contentsOf: characters)
+            mixedASCIIComposition = state
+            setMixedASCIIMarkedText(state.text, client: client)
+            if state.hasFilenameContinuation {
+                let panel = self.panel
+                MainActor.assumeIsolated { panel.hide(preserveComposition: true) }
+            }
+            return true
+        }
+
+        if event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76 {
+            flushMixedASCIIComposition(nowMs: nowMs, client: client)
+            return false
+        }
+
+        if let characters = event.characters,
+           Self.isChinesePunctuationKey(characters: characters, keyCode: event.keyCode,
+                                        modifiers: event.modifierFlags, hasCandidates: false) {
+            flushMixedASCIIComposition(nowMs: nowMs, client: client)
+            let output = withPunctuation { $0.convert(characters, mode: chinesePunctuationMode) }
+            commitGeneratedText(output, client: client)
+            asciiStructure.reset()
+            return true
+        }
+
+        // An unrelated key ends the overlay. Let the same key be handled by the host.
+        flushMixedASCIIComposition(nowMs: nowMs, client: client)
+        return false
     }
 
     // MARK: - v2 结构化 ASCII 标点

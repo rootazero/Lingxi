@@ -1,6 +1,9 @@
 //! Inspect physical cleanup as well as the public stale-selection gate.
 use super::*;
+use crate::base::Base;
+use crate::config::EngineConfig;
 use crate::{KeyEvent, testkit::correction_engine};
+use pinyin::InputScheme;
 
 fn registered() -> (Engine, L2RegistrationStamp, u64) {
     registered_engine(correction_engine("quanpin"))
@@ -137,4 +140,145 @@ fn select_l2_candidate_fails_closed_without_commit_or_learning() {
         1,
         "failed select keeps registry"
     );
+}
+
+// ---- 领域词典（独立 `domain.lx`）里才有的专名 ------------------------------------
+
+/// 只存在于领域词典的专名，以及它的规范读音。`correction_engine` 的 base 里既没有这个
+/// 词，也没有它的整条音节链候选。
+const DOMAIN_WORD: (&str, &str) = ("渊海子平", "yuan hai zi ping");
+const DOMAIN_KEYS: &[u8] = b"yuanhaiziping";
+const DOMAIN_SYLLABLES: &[&str] = &["yuan", "hai", "zi", "ping"];
+
+/// 与 `correction_engine` 相同的 base，额外挂上只含 [`DOMAIN_WORD`] 的领域词典。
+fn domain_engine() -> Engine {
+    let base = Base::from_tsv(crate::testkit::CORRECTION_TSV)
+        .expect("correction fixture parses")
+        .with_domain(crate::testkit::user_dictionary(&[DOMAIN_WORD]));
+    Engine::new(
+        base,
+        EngineConfig::new(InputScheme::by_name("quanpin").expect("known scheme")),
+    )
+}
+
+/// 键入领域词全拼后按当前 stamp 构造一份 exact 声明（摘要与 `key_span` 与 stamp 一致）。
+fn domain_claim(stamp: &L2RegistrationStamp, text: &str) -> format::ai_contract::L2CandidateClaim {
+    let mut claim = format::ai_contract::L2CandidateClaim {
+        text: text.into(),
+        normalized_syllables: DOMAIN_SYLLABLES.iter().map(|s| (*s).into()).collect(),
+        key_span: stamp.remaining_key_span,
+        proof_digest: [0; 32],
+        proof_kind: format::ai_contract::ProofKind::Exact,
+        source: format::ai_contract::CandidateSource::L2Candidate,
+    };
+    claim.proof_digest = claim.digest_for(stamp);
+    claim
+}
+
+fn type_domain_keys(engine: &mut Engine) -> L2RegistrationStamp {
+    for key in DOMAIN_KEYS {
+        engine.handle(KeyEvent::Char(*key));
+    }
+    engine.l2_registration_stamp()
+}
+
+/// 领域词典是本地读音证明的合法来源：exact 全 span + 领域词读音即可证明并上屏，
+/// 不需要该词同时出现在 base 里。
+#[test]
+fn domain_only_word_proves_publishes_and_commits() {
+    let mut engine = domain_engine();
+    let stamp = type_domain_keys(&mut engine);
+
+    // 词确实只在领域词典里：L1 候选已经能给出它。
+    let frame = engine.frame();
+    assert!(
+        frame
+            .candidates
+            .iter()
+            .any(|candidate| engine.resolve(&candidate.text) == DOMAIN_WORD.0),
+        "domain word should be an L1 candidate: {:?}",
+        frame
+            .candidates
+            .iter()
+            .map(|c| engine.resolve(&c.text))
+            .collect::<Vec<_>>()
+    );
+
+    let claim = domain_claim(&stamp, DOMAIN_WORD.0);
+    let proof = engine
+        .prove_l2_candidate(&claim, &stamp)
+        .expect("domain-only word has a local exact reading");
+    assert_eq!(proof.candidate_readings.len(), 1);
+    assert_eq!(proof.candidate_readings[0].text, DOMAIN_WORD.0);
+    assert_eq!(
+        proof
+            .syllable_path
+            .iter()
+            .map(|span| span.syllable.as_str())
+            .collect::<Vec<_>>(),
+        DOMAIN_SYLLABLES,
+        "proof must cover the whole remaining key span exactly"
+    );
+
+    let candidate = format::ValidatedL2Candidate::from_local_proof(claim, &stamp, &proof)
+        .expect("proof validates against the stamp");
+    let ids = engine
+        .register_l2_candidates(&[candidate], &stamp)
+        .expect("domain reading is accepted at registration");
+    engine
+        .publish_l2_candidates(&stamp, &ids)
+        .expect("published batch is selectable");
+
+    let frame = engine
+        .select_l2_candidate(ids[0])
+        .expect("published domain token commits");
+    assert_eq!(frame.commit.as_deref(), Some(DOMAIN_WORD.0));
+    assert!(frame.preedit.is_empty(), "composition is consumed");
+    assert!(engine.keys().is_empty(), "keys are consumed");
+    assert!(
+        engine.ai_commits.entries.is_empty(),
+        "token is consumed after commit"
+    );
+}
+
+/// 反向对照：同一份声明在没有领域词典的引擎上必须因为本地读音缺失而被拒绝，
+/// 证明上面的通过来自领域词典而不是任何宽松路径。
+#[test]
+fn same_claim_without_domain_dictionary_is_rejected() {
+    let mut engine = correction_engine("quanpin");
+    let stamp = type_domain_keys(&mut engine);
+    let claim = domain_claim(&stamp, DOMAIN_WORD.0);
+
+    assert_eq!(
+        engine.prove_l2_candidate(&claim, &stamp).err(),
+        Some(crate::L2TokenError::Reading)
+    );
+    let candidate = format::ValidatedL2Candidate::from_wire(claim)
+        .expect("structurally valid claim crosses the boundary");
+    assert_eq!(
+        engine.register_l2_candidates(&[candidate], &stamp).err(),
+        Some(crate::L2TokenError::Reading),
+        "registration re-proves locally and fails closed"
+    );
+    assert!(engine.ai_commits.entries.is_empty());
+}
+
+/// 领域词典不是免证明通行证：键与读音都对、但文本不在任何本地词典里时仍拒绝。
+#[test]
+fn unlisted_text_on_domain_reading_is_rejected() {
+    let mut engine = domain_engine();
+    let stamp = type_domain_keys(&mut engine);
+    let claim = domain_claim(&stamp, "渊海子坪");
+
+    assert_eq!(
+        engine.prove_l2_candidate(&claim, &stamp).err(),
+        Some(crate::L2TokenError::Reading)
+    );
+    let candidate = format::ValidatedL2Candidate::from_wire(claim)
+        .expect("structurally valid claim crosses the boundary");
+    assert_eq!(
+        engine.register_l2_candidates(&[candidate], &stamp).err(),
+        Some(crate::L2TokenError::Reading)
+    );
+    assert!(engine.ai_commits.entries.is_empty());
 }

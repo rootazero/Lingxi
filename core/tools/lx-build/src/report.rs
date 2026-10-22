@@ -173,6 +173,51 @@ pub fn render_merge_report(stats: &MergeStats) -> String {
     out
 }
 
+/// `filter-vocab` 的统计：只有数字。
+///
+/// 与 `MergeStats` 同一条合规红线：报告里绝不出现词条正文——输入是上游词表派生
+/// （当前为 rime-wanxiang，CC-BY-4.0）加上 THUOCL 类别词，所以这里只写计数与词形数。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FilterStats {
+    /// 字符数门槛（`--min-chars`）。
+    pub min_chars: usize,
+    /// 输入词条数（行）。
+    pub input_entries: usize,
+    /// 输入词形数（不同文本数）。
+    pub input_texts: usize,
+    /// 留下的词条数（行）。
+    pub kept_entries: usize,
+    /// 留下的词形数（不同文本数）。
+    pub kept_texts: usize,
+    /// 被筛掉的词条数（行）：文本字符数 < 门槛。
+    pub dropped_entries: usize,
+    /// 被筛掉的词形数（不同文本数）。
+    pub dropped_texts: usize,
+}
+
+/// `filter-vocab` 的报告：只有统计数字。
+pub fn render_filter_report(stats: &FilterStats) -> String {
+    let mut out = String::from("# lx-build filter-vocab report\n\n");
+    out.push_str("| metric | count |\n|---|---:|\n");
+    out.push_str(&format!("| min characters | {} |\n", stats.min_chars));
+    out.push_str(&format!("| input entries | {} |\n", stats.input_entries));
+    out.push_str(&format!("| input unique texts | {} |\n", stats.input_texts));
+    out.push_str(&format!("| kept entries | {} |\n", stats.kept_entries));
+    out.push_str(&format!("| kept unique texts | {} |\n", stats.kept_texts));
+    out.push_str(&format!(
+        "| dropped entries (text shorter than threshold) | {} |\n",
+        stats.dropped_entries
+    ));
+    out.push_str(&format!(
+        "| dropped unique texts | {} |\n",
+        stats.dropped_texts
+    ));
+    out.push_str(
+        "\n规则：按文本的 Unicode 字符数筛，留下的行逐字节原样写出；同一个文本的各读音整组保留。\n",
+    );
+    out
+}
+
 fn render_tie_break(t: &TieStats) -> String {
     let mut out = String::from("\n## primary tie-break\n\n");
     out.push_str("| tied texts | broken | kept |\n|---:|---:|---:|\n");

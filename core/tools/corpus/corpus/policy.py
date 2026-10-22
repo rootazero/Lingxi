@@ -39,7 +39,9 @@ MAX_EXPANSION_DEPTH = 5
 COPYLEFT_KEYWORDS = ("GPL", "AGPL", "LGPL", "SSPL")
 
 # 生成词表的子命令；`vocab` 配方里只有这些命令会产出 .tsv 词表。
-_VOCAB_COMMANDS = ("import-seed", "import-rime", "merge-vocab", "import-lexicon")
+# `filter-vocab` 是增量筛选（`--vocab` 进、`--out` 出，只删行不改行序），领域层
+# `vocab-domain.tsv` 就靠它从 `vocab-base.tsv` 派生，所以也算词表生成命令。
+_VOCAB_COMMANDS = ("import-seed", "import-rime", "merge-vocab", "import-lexicon", "filter-vocab")
 
 # 语料清洗产物 → sources.toml 里的来源 id。语言模型是语料的派生物，用了哪份语料
 # 就必须在产物里声明哪个来源。
@@ -72,6 +74,7 @@ NOTICE_VAR_BY_DICTIONARY = {
     "basic": "NOTICE_SRCS_SEED",
     "category": "NOTICE_SRCS_CATEGORY",
     "comprehensive": "NOTICE_SRCS_BASE",
+    "domain": "NOTICE_SRCS_DOMAIN",
 }
 
 # `NAME := value` / `NAME ?= value` / `NAME = value`；行首无空白。
@@ -266,8 +269,9 @@ def _logical_lines(recipe: str) -> list[str]:
 def _vocab_derivation(recipe: str) -> dict[str, dict[str, set[str]]]:
     """解析词表生成配方，得到「产物词表文件 → {输入词表文件, 类别词表文件}」。
 
-    只认 `import-seed` / `import-rime` / `merge-vocab` / `import-lexicon` 四条命令；
-    它们的 --out 是产物，--vocab / --base / --add 是输入，--words 是并入的类别词表。
+    只认 `import-seed` / `import-rime` / `merge-vocab` / `import-lexicon` / `filter-vocab`
+    五条命令；它们的 --out 是产物，--vocab / --base / --add 是输入，--words 是并入的类别词表。
+    `filter-vocab` 没有类别词表参数，只会贡献 inputs，这正是领域层「只从基线层筛词」的形状。
     """
     graph: dict[str, dict[str, set[str]]] = {}
     for line in _logical_lines(recipe):

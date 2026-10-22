@@ -66,6 +66,8 @@ enum Command {
     Pack(commands::pack::Options),
     /// 两份 vocab 合成一份：base 赢（行逐字节不动），add 里独有的 text 追加在后
     MergeVocab(commands::merge_vocab::Options),
+    /// 按文本的 Unicode 字符数筛 vocab：留下的行逐字节原样写出
+    FilterVocab(commands::filter_vocab::Options),
     /// 读回一个 .lx 打印 META、分节与某词的后继
     Report {
         path: PathBuf,
@@ -91,6 +93,7 @@ fn main() -> ExitCode {
         } => commands::import_seed::run(&tghz, &primary, &phrases, &out, primary_prior),
         Command::Count(options) => commands::count::run(&options),
         Command::MergeVocab(options) => commands::merge_vocab::run(&options),
+        Command::FilterVocab(options) => commands::filter_vocab::run(&options),
         Command::Keys(options) => commands::keys::run(&options),
         Command::SyllableTable => commands::syllable_table::run(),
         Command::Pack(options) => commands::pack::run(&options),

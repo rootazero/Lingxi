@@ -1,5 +1,7 @@
-//! base 与用户词只读视图的统一查询入口（spec §7.5）。用户词本地下标的次高位区分
-//! 打包快照与增量索引；引擎只负责包装和分派 id。
+//! base / 领域词 / 用户词只读视图的统一查询入口（spec §7.5）。用户词本地下标的次高位
+//! 区分打包快照与增量索引；领域词用自己的独立标记位；引擎只负责包装和分派 id。
+use std::collections::HashSet;
+
 use dict::{Dictionary, MAX_SYLLABLES, WordId};
 use pinyin::SyllableSpec;
 
@@ -7,6 +9,9 @@ use pinyin::SyllableSpec;
 pub const USER_WORD_TAG: u32 = 0x8000_0000;
 /// 用户词本地下标中的增量层标记。
 pub const DELTA_USER_TAG: u32 = 0x4000_0000;
+/// 领域词 id 的高位标记（可选的独立 `domain.lx`）。与用户词标记互斥：用户标记是
+/// bit31，这个标记是 bit29；base 词条数与用户下标都远小于 2²⁹，不会撞上。
+pub const DOMAIN_WORD_TAG: u32 = 0x2000_0000;
 
 /// 学习层提供的当前可见用户词视图。本地 id 不带 `USER_WORD_TAG`；快照下标小于
 /// `DELTA_USER_TAG`，增量下标加上 `DELTA_USER_TAG`。调用者统一包装 user 高位。
@@ -66,16 +71,46 @@ pub fn user_id(index: u32) -> WordId {
     USER_WORD_TAG | index
 }
 
-/// base 与统一用户词视图。
+pub fn is_domain(id: WordId) -> bool {
+    !is_user(id) && id & DOMAIN_WORD_TAG != 0
+}
+
+/// 领域词 id 在领域词典里的下标。
+pub fn domain_index(id: WordId) -> u32 {
+    id & !DOMAIN_WORD_TAG
+}
+
+/// 领域词典下标 → 领域词 id。
+pub fn domain_id(index: u32) -> WordId {
+    DOMAIN_WORD_TAG | index
+}
+
+/// base、可选领域词典与统一用户词视图。
 #[derive(Clone, Copy)]
 pub struct Lexicon<'a> {
     pub base: &'a Dictionary,
+    /// 可选领域词典：独立 `domain.lx`，词 id 一律带 [`DOMAIN_WORD_TAG`]。
+    pub domain: Option<&'a Dictionary>,
     pub user: Option<&'a dyn UserLexicon>,
 }
 
 impl<'a> Lexicon<'a> {
+    /// 只有 base + 用户词（没有领域词典）的视图；旧调用点保持原语义。
     pub fn new(base: &'a Dictionary, user: Option<&'a dyn UserLexicon>) -> Lexicon<'a> {
-        Lexicon { base, user }
+        Lexicon {
+            base,
+            domain: None,
+            user,
+        }
+    }
+
+    /// base + 可选领域词典 + 用户词的完整视图。
+    pub fn with_domain(
+        base: &'a Dictionary,
+        domain: Option<&'a Dictionary>,
+        user: Option<&'a dyn UserLexicon>,
+    ) -> Lexicon<'a> {
+        Lexicon { base, domain, user }
     }
 
     /// base 部分按 (一元降序, id 升序) 取前 `base_limit`（每格取词数，spec §7.2），user 部分全部
@@ -89,8 +124,33 @@ impl<'a> Lexicon<'a> {
             .filter_map(|id| self.base.logp(id).map(|logp| (id, logp)))
             .collect();
         base.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        // 去重基准取**截断前**的 base 结果：领域词与 base 的同形词只保留 base 那一个。
+        let mut seen: HashSet<&str> = base
+            .iter()
+            .filter_map(|&(id, _)| self.base.text(id))
+            .collect();
         base.truncate(base_limit);
         let mut out: Vec<WordId> = base.into_iter().map(|(id, _)| id).collect();
+        if let Some(domain) = self.domain {
+            let mut hits: Vec<(WordId, f32)> = domain
+                .lookup(specs)
+                .into_iter()
+                // 下标必须落在领域标记位之外，否则 `domain_id` 会与别的标记撞车。
+                .filter(|&index| index & DOMAIN_WORD_TAG == 0)
+                .filter_map(|index| {
+                    let text = domain.text(index)?;
+                    (!seen.contains(text)).then_some((domain_id(index), domain.logp(index)?))
+                })
+                .collect();
+            hits.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+            seen.extend(
+                hits.iter()
+                    .filter_map(|&(id, _)| domain.text(domain_index(id))),
+            );
+            out.extend(hits.into_iter().map(|(id, _)| id));
+            // 领域词只补 base 截断后剩余的槽位；没有剩余槽位时不改变既有排序。
+            out.truncate(base_limit);
+        }
         if let Some(user) = self.user {
             out.extend(
                 user.lookup(specs)
@@ -110,6 +170,8 @@ impl<'a> Lexicon<'a> {
     pub fn text(&self, id: WordId) -> Option<&'a str> {
         if is_user(id) {
             self.user?.text(user_index(id))
+        } else if is_domain(id) {
+            self.domain?.text(domain_index(id))
         } else {
             self.base.text(id)
         }
@@ -119,8 +181,21 @@ impl<'a> Lexicon<'a> {
     pub fn key_of(&self, id: WordId) -> Option<Vec<u16>> {
         if is_user(id) {
             self.user?.key_of(user_index(id))
+        } else if is_domain(id) {
+            self.domain?.key_of(domain_index(id))
         } else {
             self.base.key_of(id)
+        }
+    }
+
+    /// 词的一元对数概率：base / 领域词各自查自己的词典；用户词没有静态一元。
+    pub fn logp(&self, id: WordId) -> Option<f32> {
+        if is_user(id) {
+            None
+        } else if is_domain(id) {
+            self.domain?.logp(domain_index(id))
+        } else {
+            self.base.logp(id)
         }
     }
 
@@ -137,7 +212,20 @@ impl<'a> Lexicon<'a> {
             .lookup(&specs)
             .into_iter()
             .find(|&id| self.base.text(id) == Some(text));
-        in_base.or_else(|| self.find_user(syllables, text))
+        in_base
+            .or_else(|| self.find_domain(&specs, text))
+            .or_else(|| self.find_user(syllables, text))
+    }
+
+    /// 只在领域词典里按规范音节与文本查找；不回退到 base / 用户词典。
+    pub fn find_domain(&self, specs: &[SyllableSpec], text: &str) -> Option<WordId> {
+        let domain = self.domain?;
+        domain
+            .lookup(specs)
+            .into_iter()
+            .filter(|&index| index & DOMAIN_WORD_TAG == 0)
+            .find(|&index| domain.text(index) == Some(text))
+            .map(domain_id)
     }
 
     /// 只在当前可见用户词典中按规范音节与文本查找；不回退到 base。
@@ -311,5 +399,221 @@ mod tests {
         assert_eq!(lexicon.find_user(&key, "豪的"), None);
         assert_eq!(lexicon.find_user(&[], "好的"), None);
         assert_eq!(lexicon.find_user(&[1; 9], "好的"), None);
+    }
+
+    #[test]
+    fn domain_ids_use_bit29_and_never_look_like_user_ids() {
+        assert!(is_domain(domain_id(0)) && !is_domain(0));
+        assert_eq!(domain_id(0), 0x2000_0000);
+        assert_eq!(domain_index(domain_id(5)), 5);
+        assert!(!is_domain(user_id(5)), "user tag wins over domain tag");
+        assert!(!is_user(domain_id(5)));
+        assert!(!is_delta_user(domain_id(5)));
+        // 两个标记位不同，同一个下标不会生成相同的 id
+        assert_ne!(domain_id(5), user_id(5));
+        assert_ne!(domain_id(5), user_id(DELTA_USER_TAG | 5));
+    }
+
+    #[test]
+    fn new_and_with_domain_only_differ_by_the_domain_book() {
+        let base = sample_dictionary();
+        let domain = book(&[("蒿", "hao")]);
+        let legacy = Lexicon::new(&base, None);
+        assert!(legacy.domain.is_none());
+        assert!(Lexicon::with_domain(&base, None, None).domain.is_none());
+        assert!(
+            Lexicon::with_domain(&base, Some(&domain), None)
+                .domain
+                .is_some()
+        );
+        let full = Lexicon::with_domain(&base, Some(&domain), None);
+        assert_eq!(full.base.len(), legacy.base.len());
+        // 旧构造与显式传 None 的领域词典逐位等价
+        assert_eq!(
+            full.lookup(&exact("hao"), 3),
+            legacy.lookup(&exact("hao"), 3)
+        );
+        assert_eq!(
+            full.lookup_prefix(&exact("hao"), 4),
+            legacy.lookup_prefix(&exact("hao"), 4)
+        );
+    }
+
+    #[test]
+    fn lookup_appends_domain_words_only_into_remaining_slots() {
+        let base = sample_dictionary();
+        let domain = book(&[("蒿", "hao"), ("昊", "hao")]);
+        let lexicon = Lexicon::with_domain(&base, Some(&domain), None);
+        let domain_order: Vec<&str> = domain.entries().map(|e| e.text).collect();
+        assert_eq!(domain_order.len(), 2);
+
+        let base_texts: Vec<&str> = Lexicon::new(&base, None)
+            .lookup(&exact("hao"), usize::MAX)
+            .into_iter()
+            .map(|id| base.text(id).unwrap())
+            .collect();
+        assert_eq!(base_texts, ["好", "号", "豪", "浩", "耗"]);
+
+        // 不限槽位：base 全部在前，领域词按 (logp 降序, id 升序) 追加在后
+        let ids = lexicon.lookup(&exact("hao"), usize::MAX);
+        let texts: Vec<&str> = ids.iter().map(|&id| lexicon.text(id).unwrap()).collect();
+        assert_eq!(&texts[..base_texts.len()], &base_texts[..]);
+        assert_eq!(&texts[base_texts.len()..], &domain_order[..]);
+        assert!(ids[..base_texts.len()].iter().all(|&id| !is_domain(id)));
+        assert!(ids[base_texts.len()..].iter().all(|&id| is_domain(id)));
+        assert_eq!(ids[base_texts.len()], domain_id(0));
+
+        // 槽位刚好用完时，领域词一个也进不来
+        let no_room = lexicon.lookup(&exact("hao"), base_texts.len());
+        assert_eq!(no_room.len(), base_texts.len());
+        assert!(no_room.iter().all(|&id| !is_domain(id)));
+
+        // 只剩一个槽位：只补领域词里的第一个
+        let one_room = lexicon.lookup(&exact("hao"), base_texts.len() + 1);
+        assert_eq!(one_room.len(), base_texts.len() + 1);
+        assert_eq!(one_room.last(), Some(&domain_id(0)));
+
+        // 每格只取 base_limit 个词：base 自己就占满时与无领域词典完全一致
+        let plain = Lexicon::new(&base, None);
+        assert_eq!(
+            lexicon.lookup(&exact("hao"), 3),
+            plain.lookup(&exact("hao"), 3)
+        );
+    }
+
+    #[test]
+    fn lookup_drops_domain_words_that_base_already_has() {
+        let base = sample_dictionary();
+        // 单个词条的领域词典 logp 是 0.0，比 base 的一元都高；文本撞车仍要被丢掉
+        let domain = book(&[("耗", "hao"), ("蒿", "hao")]);
+        let lexicon = Lexicon::with_domain(&base, Some(&domain), None);
+        let ids = lexicon.lookup(&exact("hao"), usize::MAX);
+        let texts: Vec<&str> = ids.iter().map(|&id| lexicon.text(id).unwrap()).collect();
+        assert_eq!(texts, ["好", "号", "豪", "浩", "耗", "蒿"]);
+        // 撞车的 耗 只剩 base 那一个；蒿 在 base 里没有同形词，以领域 id 追加在后
+        let hao_domain: Vec<WordId> = ids.iter().copied().filter(|&id| is_domain(id)).collect();
+        assert_eq!(hao_domain.len(), 1, "{ids:?}");
+        assert_eq!(lexicon.text(hao_domain[0]), Some("蒿"));
+
+        // 领域词典里与 base 撞车的词即使排第一也不出现
+        let only_dup = book(&[("耗", "hao")]);
+        let lexicon = Lexicon::with_domain(&base, Some(&only_dup), None);
+        let ids = lexicon.lookup(&exact("hao"), usize::MAX);
+        assert!(ids.iter().all(|&id| !is_domain(id)), "{ids:?}");
+    }
+
+    #[test]
+    fn lookup_keeps_nothing_when_base_limit_is_zero() {
+        let base = sample_dictionary();
+        let domain = book(&[("蒿", "hao")]);
+        let lexicon = Lexicon::with_domain(&base, Some(&domain), None);
+        // base_limit 是整条结果的槽位上限：0 时领域词也没有位置
+        assert_eq!(lexicon.lookup(&exact("hao"), 0), []);
+    }
+
+    #[test]
+    fn lookup_orders_base_then_domain_then_user() {
+        let base = sample_dictionary();
+        let domain = book(&[("昊", "hao")]);
+        let user = book(&[("豪的", "hao de"), ("昊昊", "hao hao")]);
+        let lexicon = Lexicon::with_domain(&base, Some(&domain), Some(&user));
+        let ids = lexicon.lookup(&exact("hao"), usize::MAX);
+        let base_count = ids
+            .iter()
+            .filter(|&&id| !is_user(id) && !is_domain(id))
+            .count();
+        let domain_count = ids.iter().filter(|&&id| is_domain(id)).count();
+        assert_eq!(base_count, 5);
+        assert_eq!(domain_count, 1);
+        assert_eq!(ids[base_count], domain_id(0));
+        // 用户词只匹配 "hao" 的没有（"豪的"/"昊昊" 键更长），所以尾部没有用户词
+        assert_eq!(ids.len(), 6, "{ids:?}");
+        assert!(
+            lexicon
+                .lookup(&exact("hao"), 2)
+                .iter()
+                .all(|&id| !is_user(id))
+        );
+    }
+
+    #[test]
+    fn text_key_and_logp_dispatch_to_the_domain_book() {
+        let base = sample_dictionary();
+        let domain = book(&[("渊海子平", "yuan hai zi ping")]);
+        let lexicon = Lexicon::with_domain(&base, Some(&domain), None);
+        let id = domain_id(0);
+        assert_eq!(lexicon.text(id), Some("渊海子平"));
+        assert_eq!(lexicon.key_of(id), Some(syl("yuan hai zi ping")));
+        assert_eq!(lexicon.logp(id), domain.logp(0));
+        assert!(lexicon.logp(id).is_some());
+        // base 词仍走 base
+        let base_id = base.entries().find(|e| e.text == "好").unwrap().id;
+        assert_eq!(lexicon.text(base_id), Some("好"));
+        assert_eq!(lexicon.logp(base_id), base.logp(base_id));
+
+        // 越界与缺失的领域词典都返回 None，不回退到 base
+        assert_eq!(lexicon.text(domain_id(7)), None);
+        assert_eq!(lexicon.key_of(domain_id(7)), None);
+        assert_eq!(lexicon.logp(domain_id(7)), None);
+        let plain = Lexicon::new(&base, None);
+        assert_eq!(plain.text(id), None);
+        assert_eq!(plain.key_of(id), None);
+        assert_eq!(plain.logp(id), None);
+    }
+
+    #[test]
+    fn user_words_have_no_static_unigram_logp() {
+        let base = sample_dictionary();
+        let user = book(&[("豪的", "hao de")]);
+        let lexicon = Lexicon::with_domain(&base, None, Some(&user));
+        assert_eq!(lexicon.logp(user_id(0)), None);
+    }
+
+    #[test]
+    fn find_domain_only_searches_the_domain_book() {
+        let base = sample_dictionary();
+        let domain = book(&[("渊海子平", "yuan hai zi ping")]);
+        let lexicon = Lexicon::with_domain(&base, Some(&domain), None);
+        assert_eq!(
+            lexicon.find_domain(&exact("yuan hai zi ping"), "渊海子平"),
+            Some(domain_id(0))
+        );
+        // 音不对、字不对都不命中，也不回退到 base
+        assert_eq!(
+            lexicon.find_domain(&exact("yuan hai zi ping"), "渊海子"),
+            None
+        );
+        assert_eq!(
+            lexicon.find_domain(&exact("yuan hai zi ping"), "袁海子坪"),
+            None
+        );
+        assert_eq!(lexicon.find_domain(&exact("yuan hai"), "渊海子平"), None);
+        let base_only = base.entries().find(|e| e.text == "好的").unwrap().id;
+        assert_eq!(base.text(base_only), Some("好的"));
+        assert_eq!(lexicon.find_domain(&exact("hao de"), "好的"), None);
+        // 没有领域词典时恒为 None
+        assert_eq!(
+            Lexicon::new(&base, None).find_domain(&exact("yuan hai zi ping"), "渊海子平"),
+            None
+        );
+    }
+
+    #[test]
+    fn find_prefers_base_then_domain_then_user() {
+        let base = sample_dictionary();
+        let domain = book(&[("好的", "hao de"), ("豪的", "hao de")]);
+        let user = book(&[("豪的", "hao de")]);
+        let lexicon = Lexicon::with_domain(&base, Some(&domain), Some(&user));
+        let haode = base.entries().find(|e| e.text == "好的").unwrap().id;
+        // base 与领域词典同形，取 base
+        assert_eq!(lexicon.find(&syl("hao de"), "好的"), Some(haode));
+        // 领域词典优先于用户词典
+        let domain_haode = lexicon.find(&syl("hao de"), "豪的");
+        assert!(domain_haode.is_some_and(is_domain), "{domain_haode:?}");
+        assert_eq!(lexicon.find_user(&syl("hao de"), "豪的"), Some(user_id(0)));
+        // 边界与 base/user 一致
+        assert_eq!(lexicon.find(&[], "好的"), None);
+        assert_eq!(lexicon.find(&[1; MAX_SYLLABLES + 1], "好的"), None);
+        assert_eq!(lexicon.find(&syl("hao de"), "没有这个词"), None);
     }
 }

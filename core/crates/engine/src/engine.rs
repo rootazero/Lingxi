@@ -454,10 +454,10 @@ impl Engine {
         }
     }
 
-    /// base 与 learner 用户词典的统一视图。
+    /// base、可选领域词典与 learner 用户词典的统一视图。
     pub(crate) fn lexicon(&self) -> Lexicon<'_> {
         let user = self.learner.as_deref().and_then(|l| l.user_words());
-        Lexicon::new(&self.base.dict, user)
+        Lexicon::with_domain(&self.base.dict, self.base.domain.as_ref(), user)
     }
 
     /// 计分器：词图、前缀候选、补全与 explain 共用；带 learner 的用户词与个人分。

@@ -62,6 +62,16 @@ CATEGORY_SUCCESSORS ?= 256
 # 大而全层是维基 + LCCC），体积差异主要来自词条数；体积门禁是防失控上限，
 # 不是层级标识。真实体积由全量构建实测确定（全量实测 7.24 MiB），届时可再收紧。
 CATEGORY_SIZE_LIMIT ?= 12582912
+# 领域词库（domain.lx）：从大而全词表里筛出的 **≥4 字**长词条，独立产物、首启下载。
+# 1–3 字词已经由基础词库覆盖，领域层的价值在专名、成语与长术语（如「渊海子平」）。
+# 引擎只把它当**词条来源**：不装语言模型（pack 用 --max-successors 0），也不裁剪
+# （--max-entries 0，862,255 条一条不丢）。
+DOMAIN_MIN_CHARS    ?= 4
+DOMAIN_DISPLAY      ?= 领域词库
+DOMAIN_DESC         ?= 从大而全词库中筛出的 4 字及以上长词条（专名、成语、术语）；独立 domain.lx，只贡献词条与一元打分，不携带语言模型
+# 领域层体积门禁 40 MiB：全量实测 38,328,352 B（约 36.6 MiB），取 40 MiB 留约 9% 余量。
+# 与 base.lx 的门禁同构：防失控上限，不是层级标识。
+DOMAIN_SIZE_LIMIT   ?= 41943040
 BASIC_DISPLAY       ?= 基础词库
 BASIC_DESC          ?= 高频基础词，随安装包分发；其它词库都在它之上扩充
 BASE_DISPLAY        ?= 大而全词库
@@ -72,6 +82,8 @@ LIC := assets/licenses
 NOTICE_SRCS_SEED     := pinyin-data unicode phrase-pinyin-data lccc
 NOTICE_SRCS_BASE     := rime-wanxiang pinyin-data unicode phrase-pinyin-data lccc wikipedia thuocl
 NOTICE_SRCS_CATEGORY := thuocl pinyin-data unicode phrase-pinyin-data lccc
+# 领域层与 base 层同词源、同计数语料（counts/base 含维基），所以许可栈也完全相同。
+NOTICE_SRCS_DOMAIN   := rime-wanxiang pinyin-data unicode phrase-pinyin-data lccc thuocl wikipedia
 NOTICE_SRCS_BASE_WX  := rime-wanxiang pinyin-data unicode phrase-pinyin-data lccc thuocl
 
 # lx-build pack --notice 只写来源列表，不含许可全文；这里在其后追加每个来源目录下
@@ -97,10 +109,10 @@ endef
 WX_GOALS := $(if $(filter base-wx,$(MAKECMDGOALS)),1)
 WX_COUNT := $(LXB) count --vocab $(GEN)/vocab-base.tsv --corpus $(CORPUS)/lccc.txt --out $(GEN)/counts/base-wx
 
-.PHONY: all download corpus lexicon lexicon-thuocl lexicon-english lexicon-wanxiang vocab counts seed category base base-wx keys eval hand-keys hand-typo hand-fuzzy check check-policy check-nesting check-nesting-wx check-wx clean-data dirs
+.PHONY: all download corpus lexicon lexicon-thuocl lexicon-english lexicon-wanxiang vocab counts seed category domain base base-wx keys eval hand-keys hand-typo hand-fuzzy check check-policy check-nesting check-nesting-wx check-wx clean-data dirs
 
 # 顺序固定：先基础（装机包内），再大而全（首启下载），最后类别（自有 counts/category）。
-all: seed base category keys check
+all: seed base category domain keys check
 
 # data/ 是 gitignore 的，全新 checkout 上不存在；lx-build 的 Writer::write_to 不建父目录，
 # 所以每个会往 data/ 下写文件的目标都先依赖这个，保证目录链存在。
@@ -182,6 +194,11 @@ vocab: dirs download lexicon
 	  --primary $(PYD)/kMandarin_8105.txt --phrases $(PHR)/pinyin.txt --base-flag basic \
 	  --out $(GEN)/vocab-category.tsv --out-category $(GEN)/vocab-category-only.tsv \
 	  --report $(GEN)/report-import-lexicon-category.md --samples $(GEN)/samples-category.txt
+#   6. filter-vocab  领域层词表：vocab-base.tsv 里文本 ≥ $(DOMAIN_MIN_CHARS) 字的词条 → vocab-domain.tsv
+#                   （只筛不重排：留下的行逐字节原样搬运，行序与输入一致；
+#                     1–3 字词已由基础/大而全层覆盖，领域层只收长词条 → 专名、成语、长术语）
+	$(LXB) filter-vocab --vocab $(GEN)/vocab-base.tsv --min-chars $(DOMAIN_MIN_CHARS) \
+	  --out $(GEN)/vocab-domain.tsv --report $(GEN)/report-filter-domain.md
 
 # 三层各跑各的切词统计，口径按许可隔离：
 #   counts/base     = vocab-base.tsv     + wiki + LCCC → base.lx（CC-BY-SA-3.0 share-alike 层，可以用维基）
@@ -229,6 +246,25 @@ category: dirs counts
 	  --min-category-count $(CATEGORY_MIN_COUNT) --max-successors $(CATEGORY_SUCCESSORS) \
 	  --report $(GEN)/report-category.md --notice $(OUT)/NOTICE-category.txt --probe 三国 --probe 银行
 	$(call append_licenses,$(OUT)/NOTICE-category.txt,$(NOTICE_SRCS_CATEGORY))
+
+# 领域词库（domain.lx）：从大而全词表里筛出的 ≥ $(DOMAIN_MIN_CHARS) 字长词条，独立产物、首启下载。
+# 与其它层的关系：领域层不是「更大的一层」，而是**只有词条的旁路词典**——
+#   * --vocab  $(GEN)/vocab-domain.tsv（filter-vocab 从 vocab-base.tsv 筛出，只进不出）；
+#   * --counts $(GEN)/counts/base（与 base.lx 同一份计数，含维基，所以许可栈也相同）；
+#   * --max-entries 0     不裁剪：862,255 条长词条一条不丢（领域层的价值就是召回）；
+#   * --max-successors 0  不装语言模型：引擎只把它当词条来源（`Base::with_domain`），
+#                        空后继表也避免了它被误认成 base 的语言模型；
+#   * --min-category-count 0 不做类别词门槛：领域层的词来自大而全词表，不是 THUOCL 补词。
+domain: dirs counts
+	$(LXB) pack --vocab $(GEN)/vocab-domain.tsv --counts $(GEN)/counts/base --out $(OUT)/domain.lx \
+	  --name domain --display-name $(DOMAIN_DISPLAY) --description "$(DOMAIN_DESC)" \
+	  --license "CC-BY-SA-3.0 AND GFDL-1.3-or-later AND MIT AND Unicode-3.0" \
+	  --attribution "lingxi 领域词库 (domain, domain.lx): the >= $(DOMAIN_MIN_CHARS)-character entries of the comprehensive vocabulary (rime-wanxiang dictionaries CC-BY-4.0, tag v18.1.4, plus the basic layer from pinyin-data / phrase-pinyin-data and THUOCL domain terms, MIT); unigram statistics from the comprehensive counts, which are derived from Chinese Wikipedia (CC-BY-SA-3.0 AND GFDL-1.3-or-later) and LCCC-base (MIT): because it contains Wikipedia-derived statistics, the whole artifact is distributed under CC-BY-SA-3.0 with attribution and share-alike obligations. Entries only — no language model (--max-successors 0)" \
+	  --source "rime-wanxiang=$(V_WX)=CC-BY-4.0" --source "pinyin-data=$(V_PYD)=MIT" --source "phrase-pinyin-data=$(V_PHR)=MIT" --source "thuocl=$(V_THUOCL)=MIT" \
+	  --source "wikipedia-zh=$(V_WIKI)=CC-BY-SA-3.0 AND GFDL-1.3-or-later" --source "LCCC=$(V_LCCC)=MIT" \
+	  --min-category-count 0 --max-entries 0 --max-successors 0 \
+	  --report $(GEN)/report-domain.md --notice $(OUT)/NOTICE-domain.txt --probe 渊海子平 --probe 我
+	$(call append_licenses,$(OUT)/NOTICE-domain.txt,$(NOTICE_SRCS_DOMAIN))
 
 base: dirs counts
 	$(LXB) pack --vocab $(GEN)/vocab-base.tsv --counts $(GEN)/counts/base --out $(OUT)/$(BASE_NAME).lx \
@@ -294,11 +330,11 @@ hand-fuzzy:
 check-policy:
 	$(PY) check-policy
 
-# 嵌套验证：基础 ⊂ 类别 ⊂ 大而全。导出三本词库的全部词条做集合差集；
-# 任何一个上层缺下层的词，就是层级塌了（当初没给基础/类别词预留名额时真实发生过：
-# 大而全缺 17,495 个基础词、46,501 个类别词）。同时检查打包报告里的名额溢出计数。
+# 嵌套验证：基础 ⊂ 类别 ⊂ 大而全；领域层从大而全**源词表**筛出的旁路子集，允许包含被 base.lx 600k 裁掉的词。
+# 导出词库的全部词条做集合差集；任何一个上层缺下层的词，就是层级塌了（当初没给基础/类别词预留名额时真实发生过：
+# 大而全缺 17,495 个基础词、46,501 个类别词）。同时检查打包报告里的名额溢出计数和 domain 源词表闭包。
 check-nesting: dirs
-	@for t in seed category base; do \
+	@for t in seed category base domain; do \
 	  cargo run --release -q -p dict --example dump_words -- $(OUT)/$$t.lx | LC_ALL=C sort -u > $(GEN)/words-$$t.txt; \
 	done
 	@miss=$$(comm -23 $(GEN)/words-seed.txt $(GEN)/words-category.txt | wc -l | tr -d ' '); \
@@ -307,6 +343,9 @@ check-nesting: dirs
 	 echo "category ⊄ base: $$miss"; test $$miss -eq 0 || { echo "FAIL: 类别词库有 $$miss 个词不在大而全词库里"; exit 1; }
 	@miss=$$(comm -23 $(GEN)/words-seed.txt $(GEN)/words-base.txt | wc -l | tr -d ' '); \
 	 echo "seed ⊄ base: $$miss"; test $$miss -eq 0 || { echo "FAIL: 基础词库有 $$miss 个词不在大而全词库里"; exit 1; }
+	@tail -n +2 $(GEN)/vocab-base.tsv | cut -f1 | LC_ALL=C sort -u > $(GEN)/words-vocab-base.txt
+	@miss=$$(comm -23 $(GEN)/words-domain.txt $(GEN)/words-vocab-base.txt | wc -l | tr -d ' '); \
+	 echo "domain ⊄ vocab-base: $$miss"; test $$miss -eq 0 || { echo "FAIL: 领域词库有 $$miss 个词不在大而全源词表里"; exit 1; }
 	@extra=$$(comm -13 $(GEN)/words-seed.txt $(GEN)/words-category.txt | wc -l | tr -d ' '); \
 	 echo "category 独有词: $$extra"; test $$extra -ge 1000 || { echo "FAIL: 类别词库只比基础词库多 $$extra 个词，类别层形同虚设"; exit 1; }
 	@for r in $(GEN)/report-category.md $(GEN)/report-base.md; do \
@@ -358,15 +397,18 @@ check-wx:
 	 echo "$$out" | grep -q '1\. 复方丹参' || { echo "FAIL: query fufangdanshen 首选不是 复方丹参"; exit 1; }
 
 check: check-policy check-nesting
-	@seed=$$(wc -c < $(OUT)/seed.lx); base=$$(wc -c < $(OUT)/base.lx); category=$$(wc -c < $(OUT)/$(CATEGORY_NAME).lx); \
-	echo "seed.lx $$seed bytes, category.lx $$category bytes, base.lx $$base bytes"; \
+	@seed=$$(wc -c < $(OUT)/seed.lx); base=$$(wc -c < $(OUT)/base.lx); category=$$(wc -c < $(OUT)/$(CATEGORY_NAME).lx); domain=$$(wc -c < $(OUT)/domain.lx); \
+	echo "seed.lx $$seed bytes, category.lx $$category bytes, base.lx $$base bytes, domain.lx $$domain bytes"; \
 	test $$seed -le 8388608 || { echo "FAIL: seed.lx over 8MB"; exit 1; }; \
 	test $$category -le $(CATEGORY_SIZE_LIMIT) || { echo "FAIL: category.lx over $(CATEGORY_SIZE_LIMIT) bytes"; exit 1; }; \
 	test $$base -le 41943040 || echo "WARN: base.lx over 40MB (spec allows up to 60MB pending eval)"; \
-	test $$base -le 62914560 || { echo "FAIL: base.lx over 60MB"; exit 1; }
+	test $$base -le 62914560 || { echo "FAIL: base.lx over 60MB"; exit 1; }; \
+	test $$domain -le $(DOMAIN_SIZE_LIMIT) || { echo "FAIL: domain.lx over $(DOMAIN_SIZE_LIMIT) bytes"; exit 1; }
 	$(LINGXI) query nihao --dict $(OUT)/base.lx --limit 3
 	$(LINGXI) query sanguo --dict $(OUT)/$(CATEGORY_NAME).lx --limit 3
 	$(LINGXI) query hcde --scheme xiaohe --dict $(OUT)/base.lx --limit 3
+	@out=$$($(LINGXI) query yuanhaiziping --dict $(OUT)/domain.lx --limit 3) || exit 1; echo "$$out"; \
+	 echo "$$out" | grep -q '1\. 渊海子平' || { echo "FAIL: query yuanhaiziping 首选不是 渊海子平（领域词库没收到该专名）"; exit 1; }
 	$(LXB) report $(OUT)/base.lx --word 我 --top 10
 
 clean-data:

@@ -1202,6 +1202,24 @@ LxStatus lx_host_select_l2_promotion_target(struct lx_host *host,
 LxStatus lx_host_create(const struct LxHostConfig *config, struct lx_host **out_host);
 
 /**
+ * 建立宿主并挂上可选领域词典（additive 入口，`lx_host_create` 的 ABI/行为不变）。
+ *
+ * `domain_path.len == 0` ⇒ 与 [`lx_host_create`] 完全等价（`ptr` 可为 NULL）。非空时按
+ * [`Base::open_with_domain`] 加载独立 `domain.lx`：只贡献词条，不读 `BOFF`/`BSUC`/
+ * `SSUC`，也不得伪装成 base 语言模型。
+ *
+ * 校验：空指针 / 非 UTF-8 / 含 NUL / 非绝对路径 ⇒ `INVALID_ARGUMENT`；文件不存在 ⇒
+ * `NOT_FOUND`；不是合法 `.lx` ⇒ `INTERNAL_ERROR`。成功时写入 `*out_host`（唯一写入点）。
+ *
+ * # Safety
+ * `config` 指向合法 `lx_host_config`（或 null）；`domain_path` 非空时必须指向
+ * `domain_path.len` 个可读字节且在本调用期间有效；`out_host` 指向可写的 `*mut LxHost`。
+ */
+LxStatus lx_host_create_with_domain(const struct LxHostConfig *config,
+                                    struct LxBytes domain_path,
+                                    struct lx_host **out_host);
+
+/**
  * 处理一个事件，成功时把新帧指针写入 `*out_frame`。
  *
  * panic containment（Task 2e）：入口经 [`ffi_guard`] 包裹；受控 panic 返回

@@ -850,14 +850,33 @@ fn event_now_ms(event: &DecodedEvent) -> u64 {
     }
 }
 
-/// 建立宿主的实现体。返回待写入 `*out_host` 的句柄，或非 `OK` 状态。
+/// 建立宿主的实现体（无领域词典）。返回待写入 `*out_host` 的句柄，或非 `OK` 状态。
 ///
-/// `learn_dir` 为空 ⇒ 不启用 learner；否则用 [`FileLearner::open`] 建立学习器并交给
-/// `Engine::with_learner`（引擎持有它，宿主不另存字段）。
+/// 等价于 [`create_impl_with_domain`] 传 `None`：`lx_host_create` 的既有行为与 ABI
+/// （v1–v3）保持不变。
 ///
 /// # Safety
 /// `config` 指向合法 `lx_host_config`（或 null）。
 unsafe fn create_impl(config: *const LxHostConfig) -> Result<*mut LxHost, LxStatus> {
+    unsafe { create_impl_with_domain(config, None) }
+}
+
+/// 建立宿主的实现体，可选挂上独立领域词典。
+///
+/// `learn_dir` 为空 ⇒ 不启用 learner；否则用 [`FileLearner::open`] 建立学习器并交给
+/// `Engine::with_learner`（引擎持有它，宿主不另存字段）。
+///
+/// `domain` 为 `None` ⇒ 只加载 base（与旧入口完全一致）；`Some(path)` ⇒ 走
+/// [`Base::open_with_domain`]，领域词典只贡献词条、不装语言模型。路径已由调用方校验
+/// 为绝对路径，这里只做「是否存在」的检查，把缺失归为 `NOT_FOUND`（与 base 的
+/// `Error::Io` 映射一致）。
+///
+/// # Safety
+/// `config` 指向合法 `lx_host_config`（或 null）；`domain` 已由 `read_optional_path` 校验。
+unsafe fn create_impl_with_domain(
+    config: *const LxHostConfig,
+    domain: Option<&Path>,
+) -> Result<*mut LxHost, LxStatus> {
     #[cfg(test)]
     panic_hook::hit(panic_hook::CREATE);
     let cfg = unsafe { read_config(config) }?;
@@ -876,7 +895,14 @@ unsafe fn create_impl(config: *const LxHostConfig) -> Result<*mut LxHost, LxStat
         Err(_) => return Err(LxStatus::InvalidArgument),
     };
 
-    let base = match Base::open(&dict_path) {
+    // 领域词典缺失按「词库不可用」上报，而不是悄悄退化成纯 base：宿主显式传了路径，
+    // 静默忽略会让用户以为领域词已生效。
+    if let Some(domain_path) = domain
+        && !domain_path.is_file()
+    {
+        return Err(LxStatus::NotFound);
+    }
+    let base = match Base::open_with_domain(&dict_path, domain) {
         Ok(base) => base,
         // 缺失/不可读的文件归为 NOT_FOUND；其余载入失败是内部错误。
         Err(Error::Io(_)) => return Err(LxStatus::NotFound),
@@ -967,6 +993,47 @@ pub unsafe extern "C" fn lx_host_create(
                 LxStatus::Ok
             }
             Err(status) => status,
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// 建立宿主并挂上可选领域词典（additive 入口，`lx_host_create` 的 ABI/行为不变）。
+///
+/// `domain_path.len == 0` ⇒ 与 [`lx_host_create`] 完全等价（`ptr` 可为 NULL）。非空时按
+/// [`Base::open_with_domain`] 加载独立 `domain.lx`：只贡献词条，不读 `BOFF`/`BSUC`/
+/// `SSUC`，也不得伪装成 base 语言模型。
+///
+/// 校验：空指针 / 非 UTF-8 / 含 NUL / 非绝对路径 ⇒ `INVALID_ARGUMENT`；文件不存在 ⇒
+/// `NOT_FOUND`；不是合法 `.lx` ⇒ `INTERNAL_ERROR`。成功时写入 `*out_host`（唯一写入点）。
+///
+/// # Safety
+/// `config` 指向合法 `lx_host_config`（或 null）；`domain_path` 非空时必须指向
+/// `domain_path.len` 个可读字节且在本调用期间有效；`out_host` 指向可写的 `*mut LxHost`。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_create_with_domain(
+    config: *const LxHostConfig,
+    domain_path: LxBytes,
+    out_host: *mut *mut LxHost,
+) -> LxStatus {
+    if out_host.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    ffi_guard(
+        || {
+            // 路径校验在 guard 内进行：`read_optional_path` 会解引用宿主指针。
+            let domain = match unsafe { read_optional_path(domain_path) } {
+                Ok(domain) => domain,
+                Err(status) => return status,
+            };
+            match unsafe { create_impl_with_domain(config, domain.as_deref()) } {
+                Ok(handle) => {
+                    // 仅成功时才写入；panic 时本语句不会执行。
+                    unsafe { *out_host = handle };
+                    LxStatus::Ok
+                }
+                Err(status) => status,
+            }
         },
         LxStatus::Internal,
     )

@@ -1,4 +1,4 @@
-//! 基础数据：词库，加可选的语言模型。引擎一次只持有一份，宿主换数据时重建引擎。
+//! 基础数据：词库，加可选的领域词典与语言模型。引擎一次只持有一份，宿主换数据时重建引擎。
 //! 语言模型在此加载后参与整句转换打分；无语言模型时引擎按一元链退化。
 use std::path::Path;
 use std::sync::Arc;
@@ -11,6 +11,9 @@ use crate::error::Error;
 
 pub struct Base {
     pub dict: Dictionary,
+    /// 可选领域词典（独立 `domain.lx`，`max_entries=0` / `max_successors=0`）：
+    /// 只贡献词条，不装语言模型；词 id 由 `Lexicon` 打 [`crate::lexicon::DOMAIN_WORD_TAG`]。
+    pub domain: Option<Dictionary>,
     pub lm: Option<LanguageModel>,
 }
 
@@ -20,11 +23,37 @@ impl Base {
     }
 
     pub fn from_dictionary(dict: Dictionary) -> Base {
-        Base { dict, lm: None }
+        Base {
+            dict,
+            domain: None,
+            lm: None,
+        }
+    }
+
+    /// 挂上领域词典；链式调用保持 `from_dictionary` / `from_tsv` 的既有签名。
+    pub fn with_domain(mut self, domain: Dictionary) -> Base {
+        self.domain = Some(domain);
+        self
     }
 
     /// `.tsv` 解析进内存；其他扩展名按 `.lx` mmap 打开，有 `BOFF` 节就装上语言模型。
     pub fn open(path: &Path) -> Result<Base, Error> {
+        Base::open_with_domain(path, None)
+    }
+
+    /// 同时打开 base 与可选领域词典。
+    ///
+    /// 领域词典按普通 `Dictionary` 加载，**不**读 `BOFF`/`BSUC`/`SSUC`：它的产物用
+    /// `--max-successors 0` 构建，不携带可用的转移统计，也不得伪装成 base 语言模型。
+    pub fn open_with_domain(path: &Path, domain: Option<&Path>) -> Result<Base, Error> {
+        let mut base = Base::open_base(path)?;
+        if let Some(domain_path) = domain {
+            base.domain = Some(Dictionary::open(domain_path)?);
+        }
+        Ok(base)
+    }
+
+    fn open_base(path: &Path) -> Result<Base, Error> {
         let is_tsv = path.extension().and_then(|ext| ext.to_str()) == Some("tsv");
         if is_tsv {
             let src = std::fs::read_to_string(path)?;
@@ -44,7 +73,11 @@ impl Base {
         } else {
             None
         };
-        Ok(Base { dict, lm })
+        Ok(Base {
+            dict,
+            domain: None,
+            lm,
+        })
     }
 }
 

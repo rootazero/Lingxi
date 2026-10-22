@@ -69,12 +69,37 @@ delivery = "download"
 build_target = "base"
 sources = ["rime-wanxiang", "wikipedia", "lccc", "pinyin-data", "phrase-pinyin-data", "thuocl"]
 notice = ["rime-wanxiang", "wikipedia", "unicode", "lccc", "pinyin-data", "phrase-pinyin-data", "thuocl"]
-merged_into = []
+# 领域层不是「更大的一层」，而是从 comprehensive 词表里筛出的长词条旁路词典：
+# 它的全部词条都在 comprehensive 里，所以记在 comprehensive 的 merged_into。
+merged_into = ["domain"]
 vocab_file = "vocab-base.tsv"
 vocab_baseline = "basic"
 lexicon_words = "thuocl-words.tsv"
 min_count = 0
 size_limit = 62914560
+
+[[dictionary]]
+id = "domain"
+display_name = "领域词库"
+description = "从大而全词库中筛出的 4 字及以上长词条（专名、成语、术语）；独立 domain.lx，只贡献词条与一元打分，不携带语言模型"
+file = "domain.lx"
+# 词表是大而全词表的子集，语言模型（一元打分）用的是同一份 counts/base，
+# 所以许可栈与 comprehensive 完全相同：维基派生的统计把整层收敛到 CC-BY-SA-3.0。
+license = "CC-BY-SA-3.0 AND GFDL-1.3-or-later AND MIT AND Unicode-3.0"
+delivery = "download"
+build_target = "domain"
+sources = ["rime-wanxiang", "wikipedia", "lccc", "pinyin-data", "phrase-pinyin-data", "thuocl"]
+notice = ["rime-wanxiang", "wikipedia", "unicode", "lccc", "pinyin-data", "phrase-pinyin-data", "thuocl"]
+# 领域层的词条都来自 comprehensive，不向任何其它词库回馈。
+merged_into = []
+# filter-vocab 从大而全词表里只保留文本字符数 ≥ 4 的条目（逐字节搬运，行序不变）。
+vocab_file = "vocab-domain.tsv"
+vocab_baseline = "comprehensive"
+min_count = 0
+# 体积门禁 40 MiB：全量实测 38,328,352 B（约 36.6 MiB，862,255 条词条），留约 9% 余量。
+# 领域层装的是**全部**长词条（--max-entries 0 / --max-successors 0），体积几乎全是
+# TEXT/KEYS/SLOT，不是语言模型；门禁是防失控上限，与 base.lx 同构。
+size_limit = 41943040
 
 [[dictionary]]
 id = "comprehensive-wanxiang"

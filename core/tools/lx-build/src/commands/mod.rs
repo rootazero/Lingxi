@@ -1,4 +1,5 @@
 pub mod count;
+pub mod filter_vocab;
 pub mod import_lexicon;
 pub mod import_rime;
 pub mod import_seed;

@@ -63,7 +63,11 @@ pub fn sample_lm_tables(dict: &Dictionary) -> LmTables {
 pub fn sample_base_with_lm() -> Base {
     let dict = sample_dictionary();
     let lm = LanguageModel::from_tables(sample_lm_tables(&dict));
-    Base { dict, lm: Some(lm) }
+    Base {
+        dict,
+        domain: None,
+        lm: Some(lm),
+    }
 }
 
 /// 写出带语言模型的样例 `.lx`（`<dir>/sample-lm.lx`）并返回路径；CLI 测试用。

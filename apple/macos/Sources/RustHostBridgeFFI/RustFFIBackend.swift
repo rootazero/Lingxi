@@ -48,36 +48,52 @@ public final class RustFFIBackend: HostBackend {
 
     public init(config: HostConfig) throws {
         let dict = Array(config.dictPath.utf8)
+        let domain = Array(config.domainPath.utf8)
         let learn = Array(config.learnDir.utf8)
 
         var handle: OpaquePointer?
         let status: UInt32 = dict.withUnsafeBufferPointer { dictBuffer in
             learn.withUnsafeBufferPointer { learnBuffer in
-                var raw = LxHostConfig(
-                    size: UInt32(MemoryLayout<LxHostConfig>.size),
-                    version: UInt32(LX_HOST_CONFIG_VERSION),
-                    dict_path: LxBytes(
-                        ptr: dictBuffer.baseAddress,
-                        len: UInt32(dictBuffer.count),
-                        _pad: 0
-                    ),
-                    learn_dir: LxBytes(
-                        ptr: learnBuffer.baseAddress,
-                        len: UInt32(learnBuffer.count),
-                        _pad: 0
-                    ),
-                    page_size: config.pageSize,
-                    scheme: config.scheme,
-                    jianpin_enabled: config.jianpinEnabled ? 1 : 0,
-                    // v3 尾部字段（偏移 52..=68）。创建时沿用 Rust 侧「v1/v2 缺失字段」
-                    // 的同一套默认值（`host.rs::DEFAULT_MAX_CANDIDATES` / `fuzzy_mask = 0`），
-                    // 因此旧宿主行为不变；模糊音随后经 `lx_host_set_fuzzy_mask` 安装。
-                    max_candidates: UInt32(LX_MAX_CANDIDATES_LIMIT),
-                    fuzzy_mask: 0,
-                    reserved0: 0,
-                    reserved1: 0
-                )
-                return UInt32(lx_host_create(&raw, &handle))
+                domain.withUnsafeBufferPointer { domainBuffer in
+                    var raw = LxHostConfig(
+                        size: UInt32(MemoryLayout<LxHostConfig>.size),
+                        version: UInt32(LX_HOST_CONFIG_VERSION),
+                        dict_path: LxBytes(
+                            ptr: dictBuffer.baseAddress,
+                            len: UInt32(dictBuffer.count),
+                            _pad: 0
+                        ),
+                        learn_dir: LxBytes(
+                            ptr: learnBuffer.baseAddress,
+                            len: UInt32(learnBuffer.count),
+                            _pad: 0
+                        ),
+                        page_size: config.pageSize,
+                        scheme: config.scheme,
+                        jianpin_enabled: config.jianpinEnabled ? 1 : 0,
+                        // v3 尾部字段（偏移 52..=68）。创建时沿用 Rust 侧「v1/v2 缺失字段」
+                        // 的同一套默认值（`host.rs::DEFAULT_MAX_CANDIDATES` / `fuzzy_mask = 0`），
+                        // 因此旧宿主行为不变；模糊音随后经 `lx_host_set_fuzzy_mask` 安装。
+                        max_candidates: UInt32(LX_MAX_CANDIDATES_LIMIT),
+                        fuzzy_mask: 0,
+                        reserved0: 0,
+                        reserved1: 0
+                    )
+                    // 空领域路径走旧 `lx_host_create`：ABI v1–v3 与既有行为逐字不变。
+                    // 非空才走 additive 入口（领域词典只贡献词条）。
+                    if domainBuffer.isEmpty {
+                        return UInt32(lx_host_create(&raw, &handle))
+                    }
+                    return UInt32(lx_host_create_with_domain(
+                        &raw,
+                        LxBytes(
+                            ptr: domainBuffer.baseAddress,
+                            len: UInt32(domainBuffer.count),
+                            _pad: 0
+                        ),
+                        &handle
+                    ))
+                }
             }
         }
 

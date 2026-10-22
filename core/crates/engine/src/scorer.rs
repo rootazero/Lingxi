@@ -11,7 +11,7 @@ use crate::config::EngineConfig;
 use crate::dag::SpellingStats;
 use crate::lattice::arcs::Arc;
 use crate::learner::{Learner, SENTENCE_START};
-use crate::lexicon::{Lexicon, is_user};
+use crate::lexicon::{Lexicon, is_domain, is_user};
 
 /// 词 id 越界（词库损坏）时的一元下限：量化范围是 [-20, 0]，-40 比任何真实值都低。
 pub const MISSING_LOGP: f32 = -40.0;
@@ -86,7 +86,7 @@ impl<'a> Scorer<'a> {
     ) -> Scorer<'a> {
         let user = learner.and_then(|l| l.user_words());
         Scorer::new(
-            Lexicon::new(&base.dict, user),
+            Lexicon::with_domain(&base.dict, base.domain.as_ref(), user),
             base.lm.as_ref(),
             learner,
             config,
@@ -104,13 +104,18 @@ impl<'a> Scorer<'a> {
 
     /// base 词：词库一元；用户词：`user_unigram_floor + weight(text)`；查不到：`MISSING_LOGP`。
     pub fn unigram(&self, word: WordId) -> f32 {
-        if !is_user(word) {
-            return self.lexicon.base.logp(word).unwrap_or(MISSING_LOGP);
+        if is_user(word) {
+            return match self.lexicon.text(word) {
+                Some(text) => self.user_unigram_floor + self.weight(text),
+                None => MISSING_LOGP,
+            };
         }
-        match self.lexicon.text(word) {
-            Some(text) => self.user_unigram_floor + self.weight(text),
-            None => MISSING_LOGP,
+        if is_domain(word) {
+            // 领域词有自己的词典与一元表（同一份 counts 算出，量纲一致）；
+            // 越界 / 没挂领域词典时退回下限，不借 base 的同下标词打分。
+            return self.lexicon.logp(word).unwrap_or(MISSING_LOGP);
         }
+        self.lexicon.base.logp(word).unwrap_or(MISSING_LOGP)
     }
 
     /// `abbrev × ABBREV_PENALTY + partial × PARTIAL_PENALTY + fuzzy × FUZZY_PENALTY +

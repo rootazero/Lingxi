@@ -139,6 +139,7 @@ include = [
     "LxSchemeInfo",
     "LxHost",
     "lx_host_create",
+    "lx_host_create_with_domain",
     "lx_host_process",
     "lx_host_persist",
     "lx_host_maintain",

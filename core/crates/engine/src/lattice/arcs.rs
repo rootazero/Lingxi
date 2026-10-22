@@ -24,7 +24,8 @@ pub struct Arc {
     pub tail: bool,
     /// 每个音节结束后的按键偏移（含折进去的撇号）；占位弧为 `[end]`。
     pub bounds: Vec<usize>,
-    /// 词弧：base 词的一元对数概率（只供展示，打分走 `Scorer`），用户词为 0；占位弧存占位分。
+    /// 词弧：base / 领域词的一元对数概率（只供展示，打分走 `Scorer`），用户词为 0；
+    /// 占位弧存占位分。
     pub logp: f32,
 }
 
@@ -36,7 +37,7 @@ impl Arc {
 
 /// 终点恰为 `end` 的全部真实弧。`keys` 必须正好是前缀 `keys[..end]`——节点只看前缀，这是
 /// 增量正确性的前提；长度不符时按 `keys` 的实际长度算，不 panic。每格 base 取前
-/// `span_limit` 个、用户词全部追加（spec §7.2）。
+/// `span_limit` 个、领域词补剩余槽位、用户词全部追加（spec §7.2）。
 pub fn arcs_into(
     lexicon: &Lexicon<'_>,
     config: &EngineConfig,
@@ -71,7 +72,7 @@ pub fn arcs_into(
                     spelling: path.spelling,
                     tail,
                     bounds: path.bounds.clone(),
-                    logp: lexicon.base.logp(word).unwrap_or(0.0),
+                    logp: lexicon.logp(word).unwrap_or(0.0),
                 });
             }
         }

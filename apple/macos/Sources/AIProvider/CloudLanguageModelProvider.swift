@@ -156,7 +156,7 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
 
         } catch {
             os_log(.error, log: logger, "[Provider] Request failed: %{public}@", String(describing: error))
-            return failure(stamp: request.stamp, kind: .rank, code: .transport)
+            return failure(stamp: request.stamp, kind: .rank, code: Self.errorCode(for: error))
         }
     }
 
@@ -215,7 +215,7 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
             )
 
         } catch {
-            return failure(stamp: request.stamp, kind: .continuation, code: .transport)
+            return failure(stamp: request.stamp, kind: .continuation, code: Self.errorCode(for: error))
         }
     }
 
@@ -298,7 +298,7 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
         } catch {
             os_log(.error, log: logger, "[L2Run] FAILED %{public}@", String(describing: error))
             _ = await gatekeeper.finishCloud(ticket)
-            throw error
+            throw Self.providerError(from: error)
         }
     }
 
@@ -339,13 +339,65 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
             return try CloudL2Codec.decodeL3(data, request: request)
         } catch {
             _ = await gatekeeper.finishCloud(ticket)
-            throw error
+            throw Self.l3ProviderError(from: error)
         }
     }
 
     public func cancel(requestID: UInt64) async {
         cancelledRequestIDs.insert(requestID)
         inflight[requestID]?.cancel()
+    }
+
+    // MARK: - 故障映射
+
+    /// 把传输层故障映射成 L2 provider 错误。
+    ///
+    /// - 本地取消（`CancellationError` / `Task.isCancelled` / 取消墓碑命中）→ `.cancelled`；
+    /// - 其余（路径故障、无本地取消证据的 -999、429/5xx/4xx、冷却中）→
+    ///   `.networkFailed(reason:)`，由上层保持 L1 回退。
+    public static func providerError(from error: Error) -> AIL2ProviderError {
+        // 保留 provider 自己产生的语义错误；run() 的 do/catch 也会捕获
+        // AIL2ProviderError.cancelled，不能把它二次改写成 networkFailed。
+        if let providerError = error as? AIL2ProviderError { return providerError }
+        if error is CancellationError { return .cancelled }
+        if let failure = error as? CloudTransportFailure {
+            if failure.isCancellation { return .cancelled }
+            if case .invalidResponse = failure {
+                return .invalidResponse(reason: failure.diagnosticLabel)
+            }
+            return .networkFailed(reason: failure.diagnosticLabel)
+        }
+        if error is CloudL2CodecError || error is CloudL2ResponseDecoderError || error is CloudL2PrivacyError {
+            return .invalidResponse(reason: String(describing: error))
+        }
+        if Task.isCancelled { return .cancelled }
+        return .networkFailed(reason: String(describing: type(of: error)))
+    }
+
+    /// L3 版本的故障映射（语义与 L2 一致，错误类型不同）。
+    public static func l3ProviderError(from error: Error) -> AIL3ProviderError {
+        if let providerError = error as? AIL3ProviderError { return providerError }
+        if error is CancellationError { return .cancelled }
+        if let failure = error as? CloudTransportFailure {
+            if failure.isCancellation { return .cancelled }
+            if case .invalidResponse = failure {
+                return .invalidResponse(reason: failure.diagnosticLabel)
+            }
+            return .networkFailed(reason: failure.diagnosticLabel)
+        }
+        if error is CloudL2CodecError || error is CloudL2ResponseDecoderError || error is CloudL2PrivacyError {
+            return .invalidResponse(reason: String(describing: error))
+        }
+        if Task.isCancelled { return .cancelled }
+        return .networkFailed(reason: String(describing: type(of: error)))
+    }
+
+    /// 旧 V2 结果的错误码：本地取消报 `.cancelled`，其余传输故障报 `.transport`。
+    public static func errorCode(for error: Error) -> AIErrorCode {
+        if error is CancellationError { return .cancelled }
+        if let failure = error as? CloudTransportFailure, failure.isCancellation { return .cancelled }
+        if Task.isCancelled { return .cancelled }
+        return .transport
     }
 
     private func cancelled(stamp: AIRequestStamp, kind: AIRequestKind) -> AIProviderResult {

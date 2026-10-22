@@ -33,8 +33,12 @@ public enum CloudQuickReplyError: Error, Equatable, Sendable, LocalizedError {
     case missingAPIKey
     /// endpoint/model 不合格。
     case invalidConfiguration
-    /// 云端响应无法解析。
+    /// 云端响应无法解析（HTTP 200 但正文不是合法回复）。
     case invalidResponse
+    /// 云端路径不可达（DNS / 连接 / TLS / 超时 / 重置 / 冷却中）。
+    case networkUnavailable
+    /// 云端服务侧拒绝或异常（429 / 5xx / 4xx / 非 HTTP 响应）。
+    case serverError
     /// 云端返回空回复。
     case emptyReply
     /// 请求被确认前取消。
@@ -52,6 +56,8 @@ public enum CloudQuickReplyError: Error, Equatable, Sendable, LocalizedError {
         case .missingAPIKey: return "未配置云端 API key（或当前为本地模式），已拒绝发送。"
         case .invalidConfiguration: return "云端 endpoint / model 配置无效，已拒绝发送。"
         case .invalidResponse: return "云端响应无法解析。"
+        case .networkUnavailable: return "云端网络不可用，请检查网络后重试。"
+        case .serverError: return "云端服务暂时不可用，请稍后重试。"
         case .emptyReply: return "云端返回了空回复。"
         case .cancelled: return "已取消。"
         }
@@ -273,6 +279,17 @@ public final class CloudQuickReplyService: Sendable {
                                             timeoutInterval: Self.timeoutInterval)
         } catch is CancellationError {
             throw CloudQuickReplyError.cancelled
+        } catch let failure as CloudTransportFailure {
+            // 传输层故障按分类映射：本地取消 → cancelled；路径故障（含无本地取消
+            // 证据的 -999 与冷却中）→ 网络不可用；服务端状态 → 服务异常。
+            switch failure {
+            case .cancelled:
+                throw CloudQuickReplyError.cancelled
+            case .pathUnreachable, .cancelledUnattributed, .coolingDown:
+                throw CloudQuickReplyError.networkUnavailable
+            case .rateLimited, .serverUnavailable, .httpStatus, .invalidResponse:
+                throw CloudQuickReplyError.serverError
+            }
         } catch let error as CloudQuickReplyError {
             throw error
         } catch {

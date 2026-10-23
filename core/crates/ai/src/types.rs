@@ -484,6 +484,25 @@ impl ContextRecord {
         }
         Ok(())
     }
+
+    /// 请求窗口：从最新段向前整段选取，最多 `max_segments` 段 / `max_bytes` UTF-8 字节。
+    ///
+    /// 放不下的段整段丢弃（含放不下的最新段），绝不截断单段文本；返回段序仍为时间正序。
+    /// 不做时间度量：TTL 由宿主在采集侧执行，这里只保证线格式预算。
+    pub fn request_window(&self, max_segments: usize, max_bytes: usize) -> Self {
+        let mut kept: Vec<ContextSegment> = Vec::new();
+        let mut bytes = 0usize;
+        for segment in self.segments.iter().rev() {
+            let len = segment.text.len();
+            if kept.len() >= max_segments || bytes.saturating_add(len) > max_bytes {
+                break;
+            }
+            bytes += len;
+            kept.push(segment.clone());
+        }
+        kept.reverse();
+        Self { segments: kept }
+    }
 }
 
 macro_rules! wire_enum { ($name:ident { $($variant:ident = $value:literal),+ $(,)? }) => { #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum $name { $($variant),+ } impl $name { pub const fn from_wire(value: u32) -> Option<Self> { match value { $($value => Some(Self::$variant),)+ _ => None } } pub const fn wire_value(self) -> u32 { match self { $(Self::$variant => $value,)+ } } } }; }
@@ -660,4 +679,88 @@ pub enum TrackBCError {
     Result,
     #[error("legacy width overflow")]
     LegacyWidth,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ContextRecord, ContextSegment};
+    use crate::constants::{L2_REQUEST_CONTEXT_BYTES, L2_REQUEST_CONTEXT_SEGMENTS};
+
+    fn segment(segment_id: u64, bytes: usize) -> ContextSegment {
+        ContextSegment {
+            segment_id,
+            // 3 字节的汉字：直接验证 UTF-8 字节预算而不是字符数。
+            text: "历".repeat(bytes / 3),
+        }
+    }
+
+    fn ids(context: &ContextRecord) -> Vec<u64> {
+        context.segments.iter().map(|s| s.segment_id).collect()
+    }
+
+    #[test]
+    fn request_window_keeps_everything_within_budget_untruncated() {
+        let context = ContextRecord {
+            segments: vec![segment(1, 30), segment(2, 60), segment(3, 90)],
+        };
+        let window = context.request_window(L2_REQUEST_CONTEXT_SEGMENTS, L2_REQUEST_CONTEXT_BYTES);
+        assert_eq!(window, context, "预算内必须整段原样返回，绝不截断");
+    }
+
+    #[test]
+    fn request_window_selects_newest_first_and_returns_chronological_order() {
+        let context = ContextRecord {
+            segments: vec![
+                segment(1, 30),
+                segment(2, 30),
+                segment(3, 30),
+                segment(4, 30),
+            ],
+        };
+        let window = context.request_window(2, L2_REQUEST_CONTEXT_BYTES);
+        assert_eq!(
+            ids(&window),
+            vec![3, 4],
+            "只保留最新两段，且段序仍为时间正序"
+        );
+    }
+
+    #[test]
+    fn request_window_enforces_segment_and_byte_caps() {
+        let many = ContextRecord {
+            segments: (1..=20).map(|id| segment(id, 3)).collect(),
+        };
+        let by_segments =
+            many.request_window(L2_REQUEST_CONTEXT_SEGMENTS, L2_REQUEST_CONTEXT_BYTES);
+        assert_eq!(by_segments.segments.len(), L2_REQUEST_CONTEXT_SEGMENTS);
+        assert_eq!(ids(&by_segments), (13..=20).collect::<Vec<_>>());
+
+        let long = ContextRecord {
+            segments: (1..=10).map(|id| segment(id, 300)).collect(),
+        };
+        let by_bytes = long.request_window(L2_REQUEST_CONTEXT_SEGMENTS, L2_REQUEST_CONTEXT_BYTES);
+        assert_eq!(
+            by_bytes.segments.len(),
+            1,
+            "512 字节只放得下单个 300 字节段"
+        );
+        assert_eq!(ids(&by_bytes), vec![10]);
+        assert!(
+            by_bytes
+                .segments
+                .iter()
+                .map(|s| s.text.len())
+                .sum::<usize>()
+                <= L2_REQUEST_CONTEXT_BYTES
+        );
+    }
+
+    #[test]
+    fn request_window_returns_empty_when_newest_segment_exceeds_budget() {
+        let context = ContextRecord {
+            segments: vec![segment(1, 30), segment(2, 600)],
+        };
+        let window = context.request_window(L2_REQUEST_CONTEXT_SEGMENTS, L2_REQUEST_CONTEXT_BYTES);
+        assert!(window.segments.is_empty(), "单段超上限必须整段丢弃而非截断");
+    }
 }

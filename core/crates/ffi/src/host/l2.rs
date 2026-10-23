@@ -127,6 +127,32 @@ impl LxHostInner {
         Ok(self.ai.runtime.dispatch_l2_ready(now_ms, input, privacy))
     }
 
+    /// 当前 Engine L2 注册 stamp 的 context revision（只读对账，不推进任何状态）。
+    pub(crate) fn l2_context_revision(&self) -> u64 {
+        self.engine.l2_registration_stamp().context_revision
+    }
+
+    /// wire `ContextChanged.fields.context_revision` 是否正好是当前 stamp 的下一版。
+    /// 只读：校验失败时调用方必须 fail closed，旧 L2 与 stamp 都保持不变。
+    pub(crate) fn accepts_l2_context_revision(&self, next: u64) -> bool {
+        self.engine
+            .l2_registration_stamp()
+            .context_revision
+            .checked_add(1)
+            == Some(next)
+    }
+
+    /// 推进 Engine context revision；只接受已经 [`Self::accepts_l2_context_revision`] 放行的值。
+    /// 必须在 `invalidate_l2` **之后**调用：先用旧 stamp 回滚旧 L2，再推进 revision，
+    /// 否则旧 registry 条目会以旧 revision 存活，或在只推进不丢弃时允许旧请求在新 revision 下发布。
+    pub(crate) fn advance_l2_context_revision(&mut self, next: u64) {
+        debug_assert!(
+            self.accepts_l2_context_revision(next),
+            "context revision 必须严格等于当前 stamp + 1"
+        );
+        self.engine.set_l2_context_revision(next);
+    }
+
     pub(crate) fn invalidate_l2(&mut self) {
         if let Some(view) = self.l2_overlay.take() {
             let _ = self

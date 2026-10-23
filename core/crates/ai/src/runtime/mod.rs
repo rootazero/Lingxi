@@ -316,8 +316,28 @@ impl AiRuntime {
 
     /// 宿主已按 Rust 的 Track B debounce 唤醒；不再开启第二个 debounce。
     /// 只读脱敏上下文，绝不读取宿主文档。
+    ///
+    /// 返回的是**请求窗口**，不是宿主窗口：从最新段向前整段选取，最多
+    /// `L2_REQUEST_CONTEXT_SEGMENTS` 段 / `L2_REQUEST_CONTEXT_BYTES` 字节。
+    /// 放不下的段整段丢弃，绝不截断单段文本。
+    ///
+    /// 上下文资格不符时返回 `None`（而不是返回不受信的上下文）。否则
+    /// `dispatch_l2_ready` 会因「携带上下文但无 `own_context`」丢弃整条请求，
+    /// 正确行为应是退回仅拼音 L2。
     pub fn l2_request_context(&self) -> Option<crate::ContextRecord> {
-        (!self.track_bc.context.segments.is_empty()).then(|| self.track_bc.context.clone())
+        if self.track_bc.context.segments.is_empty() || !self.track_bc.version_context_eligible() {
+            return None;
+        }
+        let window = self.track_bc.context.request_window(
+            crate::constants::L2_REQUEST_CONTEXT_SEGMENTS,
+            crate::constants::L2_REQUEST_CONTEXT_BYTES,
+        );
+        // 最早的单段就可能超预算时窗口为空：返回 `None` 而不是空 `Enabled`
+        // 上下文，避免线格式出现「有上下文但无段」的非法组合。
+        if window.segments.is_empty() {
+            return None;
+        }
+        Some(window)
     }
 
     /// 上下文可选：无上下文的 L2 请求不要求已校验的自有 L1 commit（产品契约允许

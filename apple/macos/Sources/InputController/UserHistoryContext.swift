@@ -1,0 +1,137 @@
+// UserHistoryContext.swift
+//
+// 已确认上屏文本的本地短期历史（内存 only）。
+//
+// 目的：给 L2 提供**语义上下文**（同音歧义、专名/术语消歧），只读取已经由平台
+// 回执核实过的自有写入文本；绝不生成整句、绝不复述上下文之外的输入。
+//
+// 预算（低 CPU / 低 token）：
+// - 最多 16 个完整段；总 UTF-8 1024 bytes；单段 UTF-8 1024 bytes。
+// - 单段超上限整段丢弃，绝不截断；总预算超限从最旧的完整段淘汰。
+// - TTL 300 s（用宿主事件时间，不读 wall clock）：过期段在读取时丢弃。
+// - 每次提交只处理本次文本，不做 O(历史) 扫描，也不按击键触发。
+//
+// 段语义：连续提交并入当前开放段；已提交文本末尾由 ``SentenceBoundaryClassifier``
+// 判定为句末时关闭该段，下一次提交开启新段。这样 Rust 看到的是“若干完整短句/整句”，
+// 而不是逐词碎片。
+
+import AIHostBridge
+import Foundation
+
+struct UserHistoryContext: Equatable {
+    /// 宿主本地窗口（Rust 请求窗口更小：8 段 / 512 bytes，由 Rust 自行整段取舍）。
+    static let maxSegments = 16
+    static let maxTotalBytes = 1024
+    static let maxSegmentBytes = 1024
+    static let ttlMilliseconds: UInt64 = 300_000
+
+    private struct Segment: Equatable {
+        let segmentID: UInt64
+        var text: String
+        var lastEventMilliseconds: UInt64
+    }
+
+    private struct ReceiptKey: Hashable {
+        let location: UInt64
+        let length: UInt64
+        let text: String
+
+        init(_ receipt: OwnCommitReceipt) {
+            self.location = receipt.range.location
+            self.length = receipt.range.length
+            self.text = receipt.text
+        }
+    }
+
+    private static let maxTrackedReceipts = 32
+    private var recentReceipts: [ReceiptKey] = []
+
+    private var stored: [Segment] = []
+    private var nextSegmentID: UInt64 = 1
+    /// 最后一段是否仍可继续并入（尚未遇到句末）。
+    private var openSegment = false
+
+    var isEmpty: Bool { stored.isEmpty }
+    var segmentCount: Int { stored.count }
+    var totalBytes: Int { stored.reduce(0) { $0 + $1.text.utf8.count } }
+    /// 测试/诊断：时间正序的段文本（只读）。
+    var segmentTexts: [String] { stored.map(\.text) }
+
+    mutating func clear() {
+        stored.removeAll(keepingCapacity: false)
+        recentReceipts.removeAll(keepingCapacity: false)
+        openSegment = false
+    }
+
+    /// 仅接受已核实（非空且与 receipt 文本一致）的上屏回执。
+    /// `receipt == nil`、空文本、secure 路径（根本不产生 receipt）或超单段上限一律忽略。
+    mutating func append(text: String, receipt: OwnCommitReceipt?, now: UInt64) {
+        guard let receipt, receipt.text == text, !text.isEmpty,
+              text.utf8.count <= Self.maxSegmentBytes
+        else { return }
+
+        let receiptKey = ReceiptKey(receipt)
+        guard !recentReceipts.contains(receiptKey) else { return }
+        recentReceipts.append(receiptKey)
+        if recentReceipts.count > Self.maxTrackedReceipts {
+            recentReceipts.removeFirst()
+        }
+
+        if openSegment, let last = stored.last {
+            let merged = last.text.utf8.count + text.utf8.count
+            if merged > Self.maxSegmentBytes {
+                // 单段超上限：整段丢弃，绝不截断。本次提交随该段一同丢弃。
+                stored.removeLast()
+                openSegment = false
+                enforceBounds()
+                return
+            }
+            stored[stored.count - 1].text += text
+            stored[stored.count - 1].lastEventMilliseconds = now
+            closeIfSentenceEnded(in: stored[stored.count - 1].text)
+        } else {
+            stored.append(Segment(segmentID: nextSegmentID, text: text, lastEventMilliseconds: now))
+            nextSegmentID &+= 1
+            openSegment = true
+            closeIfSentenceEnded(in: text)
+        }
+        enforceBounds()
+    }
+
+    /// 时间正序输出；读取时执行 TTL 淘汰，不产生截断。
+    mutating func record(now: UInt64) -> AIContextRecord {
+        expire(now: now)
+        return AIContextRecord(segments: stored.map {
+            AIContextSegment(segment_id: $0.segmentID, text: $0.text)
+        })
+    }
+
+    // MARK: - 内部
+
+    private mutating func closeIfSentenceEnded(in mergedText: String) {
+        guard let last = mergedText.last else { return }
+        let rawASCIIContext = String(mergedText.dropLast())
+        if SentenceBoundaryClassifier.classify(last, rawASCIIContext: rawASCIIContext) != nil {
+            openSegment = false
+        }
+    }
+
+    /// 只淘汰最旧的**完整**段；当前开放段永远保留（其自身受单段/总预算约束）。
+    private mutating func enforceBounds() {
+        while stored.count > Self.maxSegments || totalBytes > Self.maxTotalBytes {
+            let evictable = stored.count - (openSegment ? 1 : 0)
+            guard evictable > 0 else { break }
+            stored.removeFirst()
+        }
+    }
+
+    private mutating func expire(now: UInt64) {
+        guard !stored.isEmpty else { return }
+        let openID = openSegment ? stored.last?.segmentID : nil
+        stored.removeAll { segment in
+            segment.lastEventMilliseconds <= now
+                && now - segment.lastEventMilliseconds >= Self.ttlMilliseconds
+        }
+        if openSegment, stored.last?.segmentID != openID { openSegment = false }
+    }
+}

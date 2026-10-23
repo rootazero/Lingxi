@@ -316,11 +316,36 @@ fn run_event(
         _ => {}
     }
     let now_ms = event.now_ms;
-    if !matches!(event.payload, TrackBCEventPayload::Timer { .. })
-        && inner.ai.runtime.accepts_track_bc_event(&event, now_ms)
-    {
+    let accepted = inner.ai.runtime.accepts_track_bc_event(&event, now_ms);
+    // `ContextChanged` 是唯一推进 Engine 本地 context revision 的事件，wire revision 必须
+    // 严格等于当前 stamp 的下一版：零、重复、跳号一律 fail closed（不丢弃旧 L2、不推进
+    // stamp、不投递任何 effect），由宿主重新读 stamp 后再发。
+    let context_revision = match &event.payload {
+        TrackBCEventPayload::ContextChanged {
+            context_revision, ..
+        } if accepted => {
+            // 对账在任何状态变更之前完成，拒绝路径因此不丢弃旧 L2、不推进 stamp。
+            if !inner.accepts_l2_context_revision(*context_revision) {
+                ai::ai_probe!(
+                    "[probe] context revision REJECT wire={} local={} now={}",
+                    context_revision,
+                    inner.l2_context_revision(),
+                    now_ms,
+                );
+                return Err(LxStatus::StaleResult);
+            }
+            Some(*context_revision)
+        }
+        _ => None,
+    };
+    if !matches!(event.payload, TrackBCEventPayload::Timer { .. }) && accepted {
         // Context, config, target, reset and user navigation invalidate the entire L2 stamp.
         inner.invalidate_l2();
+    }
+    // 顺序是契约的一部分：先用**旧** stamp 回滚旧 L2，再推进 revision。反过来会让旧
+    // registry 条目以旧 revision 存活；而只推进不丢弃则允许旧请求在新 revision 下发布。
+    if let Some(revision) = context_revision {
+        inner.advance_l2_context_revision(revision);
     }
     // 空 effect 不代表 Reset 被接收。复用 runtime 的完整 guard；外来 host 或倒退时间
     // 不得撤销当前合法安装映射。仅该终态需要 host 与 AI 状态同步退回 L1。

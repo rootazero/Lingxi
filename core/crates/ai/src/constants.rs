@@ -71,6 +71,13 @@ pub const MAX_CONTEXT_SEGMENTS: usize = 64;
 /// 单段上下文文本的 UTF-8 字节上限；超限的单段被拒绝而不截断。
 pub const MAX_CONTEXT_SEGMENT_BYTES: usize = 4096;
 
+/// L2 请求最多携带的历史段数（宿主可有更大本地窗口）。
+/// 语义历史只用于同音歧义消解，token 与延迟预算优先，因此远小于跟踪上限。
+pub const L2_REQUEST_CONTEXT_SEGMENTS: usize = 8;
+/// L2 请求携带的历史总 UTF-8 字节上限（约 170 个汉字）。
+/// 只按整段选择：放不下的段整段丢弃，绝不截断单段文本。
+pub const L2_REQUEST_CONTEXT_BYTES: usize = 512;
+
 /// 单个候选快照最多携带的候选数。
 pub const MAX_CANDIDATE_ITEMS: usize = 512;
 /// 单个候选文本的 UTF-8 字节上限。

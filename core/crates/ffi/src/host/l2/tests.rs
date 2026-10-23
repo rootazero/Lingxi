@@ -270,6 +270,259 @@ fn bytes(value: &[u8]) -> LxBytes {
     }
 }
 
+/// 通过公开 ABI（`lx_host_ai_process`）发送一个 Track B/C 事件（kind 1..=20）。
+///
+/// 与 `process_track_bc_event` 不同，这条路径会经过 `run_event` 的宿主闸门，
+/// 因而能覆盖「wire revision 与 Engine stamp 的对账」。
+fn process_wire_event(
+    host: &Host,
+    identity: crate::ai_abi::LxAiIdentity,
+    kind: u32,
+    now_ms: u64,
+    payload: &[u8],
+) -> LxStatus {
+    let event = LxAiEvent {
+        size: size_of::<LxAiEvent>() as u32,
+        version: 1,
+        identity,
+        kind,
+        flags: 0,
+        now_ms,
+        payload: bytes(payload),
+        reserved0: 0,
+        reserved1: 0,
+    };
+    let mut batch = ptr::null();
+    unsafe { lx_host_ai_process(host.0, &event, &mut batch) }
+}
+
+/// `LxBytes` 编码的 UTF-8 字符串：u32 字节长度 + 内容 + 4 字节对齐补零。
+fn wire_string(value: &str) -> Vec<u8> {
+    let mut out = (value.len() as u32).to_le_bytes().to_vec();
+    out.extend_from_slice(value.as_bytes());
+    out.resize(out.len() + (4 - value.len() % 4) % 4, 0);
+    out
+}
+
+fn activate_payload(identity: crate::ai_abi::LxAiIdentity) -> Vec<u8> {
+    let mut out = 1u32.to_le_bytes().to_vec();
+    out.extend_from_slice(&identity.activation_token.to_le_bytes());
+    out.extend_from_slice(&identity.client_token.to_le_bytes());
+    out.extend_from_slice(&identity.session_id.to_le_bytes());
+    out
+}
+
+/// `ContextChanged`（kind 6）payload：schema + revision + 段数 + (segment_id, text)*。
+fn context_changed_payload(revision: u64, segments: &[(u64, &str)]) -> Vec<u8> {
+    let mut out = 1u32.to_le_bytes().to_vec();
+    out.extend_from_slice(&revision.to_le_bytes());
+    out.extend_from_slice(&(segments.len() as u32).to_le_bytes());
+    for (segment_id, text) in segments {
+        out.extend_from_slice(&segment_id.to_le_bytes());
+        out.extend_from_slice(&wire_string(text));
+    }
+    out
+}
+
+/// 一个已 Activate 的空闲宿主身份：`generation` 取当前 Engine stamp，
+/// `context_revision` 由调用方按被测顺序显式给出。
+fn activated_identity(host: &Host) -> crate::ai_abi::LxAiIdentity {
+    let generation = host.inner().engine.l2_registration_stamp().generation;
+    let mut identity = host.inner().ai.last_identity();
+    identity.session_id = 1;
+    identity.generation = generation;
+    identity.client_token = 3;
+    identity.activation_token = 4;
+    identity.input_epoch = 1;
+    identity.context_revision = 0;
+    assert_eq!(
+        process_wire_event(host, identity, 9, 0, &activate_payload(identity)),
+        LxStatus::Ok,
+        "Activate 必须被接受（否则后续 same_host 闸门全拒）"
+    );
+    identity
+}
+
+#[test]
+fn context_changed_wire_revision_must_be_exactly_next_and_advances_stamp() {
+    let host = Host::new();
+    let identity = activated_identity(&host);
+    let before = host.inner().engine.l2_registration_stamp();
+    assert_eq!(before.context_revision, 0, "fresh host 从 0 开始");
+
+    let mut first = identity;
+    first.context_revision = 1;
+    assert_eq!(
+        process_wire_event(
+            &host,
+            first,
+            6,
+            1,
+            &context_changed_payload(1, &[(31, "明天开会")]),
+        ),
+        LxStatus::Ok,
+        "首次 ContextChanged revision=1 必须被接受"
+    );
+    let after_first = host.inner().engine.l2_registration_stamp();
+    assert_eq!(after_first.context_revision, 1);
+    assert_ne!(
+        after_first.generation, before.generation,
+        "推进 revision 必须同时推进 generation，旧 L2 请求才整体过期"
+    );
+
+    // 重复同一 revision：拒绝且不推进本地 stamp。
+    assert_eq!(
+        process_wire_event(
+            &host,
+            first,
+            6,
+            2,
+            &context_changed_payload(1, &[(31, "明天开会")]),
+        ),
+        LxStatus::StaleResult,
+        "重复 revision 必须 fail closed"
+    );
+    assert_eq!(
+        host.inner().engine.l2_registration_stamp().context_revision,
+        1,
+        "被拒事件不得推进 stamp"
+    );
+
+    // 跳号（1 -> 3）：拒绝。
+    let mut jump = identity;
+    jump.context_revision = 3;
+    assert_eq!(
+        process_wire_event(
+            &host,
+            jump,
+            6,
+            3,
+            &context_changed_payload(3, &[(32, "后天评审")]),
+        ),
+        LxStatus::StaleResult,
+        "跳号 revision 必须 fail closed"
+    );
+    assert_eq!(
+        host.inner().engine.l2_registration_stamp().context_revision,
+        1
+    );
+
+    // 正确的下一版：接受。
+    let mut second = identity;
+    second.context_revision = 2;
+    assert_eq!(
+        process_wire_event(
+            &host,
+            second,
+            6,
+            4,
+            &context_changed_payload(2, &[(32, "后天评审")]),
+        ),
+        LxStatus::Ok
+    );
+    assert_eq!(
+        host.inner().engine.l2_registration_stamp().context_revision,
+        2
+    );
+}
+
+#[test]
+fn context_changed_zero_revision_is_rejected_at_the_wire() {
+    let host = Host::new();
+    let identity = activated_identity(&host);
+    // revision=0 在 `TrackBCEvent::validate` 阶段就被拒（wire 非法），
+    // 因此连宿主闸门都到不了，也不会推进 stamp。
+    assert_eq!(
+        process_wire_event(
+            &host,
+            identity,
+            6,
+            1,
+            &context_changed_payload(0, &[(31, "明天开会")]),
+        ),
+        LxStatus::InvalidArgument
+    );
+    assert_eq!(
+        host.inner().engine.l2_registration_stamp().context_revision,
+        0
+    );
+}
+
+#[test]
+fn context_revision_change_discards_published_l2_and_blocks_old_tokens() {
+    let host = Host::new();
+    let identity = activated_identity(&host);
+    let stamp = host.prepare();
+    assert_eq!(stamp.context_revision, 0);
+    assert_eq!(
+        host.deliver(&host.result(&stamp, L2_ONLY_WORD)).0,
+        LxStatus::Ok
+    );
+    let token = host.inner().l2_overlay.as_ref().unwrap().token_ids[0];
+    assert!(host.inner().engine.preview_l2_candidate(token).is_ok());
+
+    let mut next = identity;
+    next.context_revision = 1;
+    assert_eq!(
+        process_wire_event(
+            &host,
+            next,
+            6,
+            1,
+            &context_changed_payload(1, &[(31, "明天开会")]),
+        ),
+        LxStatus::Ok
+    );
+
+    assert!(
+        host.inner().l2_overlay.is_none(),
+        "revision 变化必须整体丢弃旧 L2 overlay"
+    );
+    assert!(
+        host.inner().engine.preview_l2_candidate(token).is_err(),
+        "旧 token 在 revision 变化后不可选"
+    );
+    // 旧结果即使被重新送达也不能发布（pending 已清、stamp 也对不上）。
+    assert_eq!(
+        host.deliver(&host.result(&stamp, L2_ONLY_WORD)).0,
+        LxStatus::StaleResult
+    );
+    assert!(host.inner().l2_overlay.is_none());
+}
+
+#[test]
+fn context_revision_change_clears_pending_request_before_stamp_advance() {
+    let host = Host::new();
+    let identity = activated_identity(&host);
+    let pending = host.prepare();
+    assert_eq!(pending.context_revision, 0);
+    let old_result = host.result(&pending, L2_ONLY_WORD);
+
+    let mut next = identity;
+    next.context_revision = 1;
+    assert_eq!(
+        process_wire_event(
+            &host,
+            next,
+            6,
+            1,
+            &context_changed_payload(1, &[(31, "明天开会")]),
+        ),
+        LxStatus::Ok
+    );
+    assert!(
+        host.inner().l2_input.is_none(),
+        "invalidate 必须先于 stamp 推进清掉旧 pending"
+    );
+    // 旧 generation 的响应一律过期：新鲜结果不能绑定到新 revision 上发布。
+    assert_eq!(host.deliver(&old_result).0, LxStatus::StaleResult);
+    assert!(host.inner().l2_overlay.is_none());
+    assert_eq!(
+        host.inner().engine.l2_registration_stamp().context_revision,
+        1
+    );
+}
+
 #[test]
 fn valid_delivery_publishes_owned_overlay_and_selectable_engine_token() {
     let host = Host::new();

@@ -239,6 +239,13 @@ public final class TrackBCoordinator {
     private(set) var currentL2Config: L2ConfigV2?
     private var segmentCounter: UInt64 = 0
     private var geometryRevision: UInt64 = 0
+    /// 已核实上屏的整句/短句历史（内存 only）；只作为 L2 语义上下文，不生成整句。
+    private var userHistoryContext = UserHistoryContext()
+    /// 与 Rust Engine L2 注册 stamp 的 `context_revision` 对账；只由成功送达的
+    /// `ContextChanged` 推进（Rust 要求严格 current+1，失败路径不推进）。
+    private var contextRevision: UInt64 = 0
+    /// 最近一次成功送达的上下文（去重；force 时忽略）。
+    private var lastPushedContext: AIContextRecord?
     private var shown: UInt64?
     private var pendingL2: (owner: AIRequestStamp, stamp: AIL2RequestStamp)?
     public private(set) var l2Overlay: AIL2ValidatedOverlay?
@@ -315,8 +322,12 @@ public final class TrackBCoordinator {
         invalidateCloudRequests()
         clearContinuation()
         publisher?.clearV2Order(.deactivated)
+        let now = clock()
+        // 先清本地历史并 force 推送空上下文，让旧 L2 在 deactivate 前就失效。
+        userHistoryContext.clear()
+        pushUserHistoryContext(force: true, now: now)
         run(.deactivate(identity: identity(frameGeneration: 0), activation_token: host.activation,
-                        reason: .deactivate), clock())
+                        reason: .deactivate), now)
         timers.cancelAll()
         self.host = nil
         refreshCloudFacts()
@@ -329,6 +340,9 @@ public final class TrackBCoordinator {
         clearContinuation()
         publisher?.clearV2Order(.deactivated)
         timers.cancelAll()
+        // host 销毁前尽力清空上下文；host 已为 nil 时 push 自身保守跳过（本地仍已清空）。
+        userHistoryContext.clear()
+        pushUserHistoryContext(force: true, now: clock())
         provider.revoke(handleEpoch)
         host = nil
         refreshCloudFacts()
@@ -371,8 +385,15 @@ public final class TrackBCoordinator {
         let id = advance(frameGeneration: frameGeneration)
         let proof = outcome == .success ? receipt?.proof(segmentID: segmentCounter) : nil
         cloudOwnCommitVerified = proof != nil && !cloudSecure
+        let now = clock()
         ingestKeyMetadata(.l1Commit(identity: id, kind: .ownCommit, outcome: outcome,
-                                    segment_id: segmentCounter, proof: proof), now_ms: clock())
+                                    segment_id: segmentCounter, proof: proof), now_ms: now)
+        // 只有平台回执核实成功（proof）且非 secure 的自有 L1 上屏才进入历史。
+        // 失败/未知回执、secure 输入与续写（recordContinuationPublication）都不记录。
+        if outcome == .success, proof != nil, !cloudSecure, let receipt {
+            userHistoryContext.append(text: receipt.text, receipt: receipt, now: now)
+            pushUserHistoryContext(force: false, now: now)
+        }
     }
 
     /// 普通 L1 用户导航。V2 导航尚未接入时必须终结旧 publication；
@@ -400,7 +421,10 @@ public final class TrackBCoordinator {
         invalidateCloudRequests()
         clearContinuation()
         publisher?.clearV2Order(.reset)
-        ingestKeyMetadata(.reset(identity: identity(frameGeneration: 0), reason: reason), now_ms: clock())
+        let now = clock()
+        userHistoryContext.clear()
+        pushUserHistoryContext(force: true, now: now)
+        ingestKeyMetadata(.reset(identity: identity(frameGeneration: 0), reason: reason), now_ms: now)
     }
 
     public func secureChanged(_ secure: Bool) {
@@ -408,12 +432,17 @@ public final class TrackBCoordinator {
         invalidateCloudRequests()
         cloudSecure = secure
         refreshCloudFacts()
+        let now = clock()
         if secure {
             cloudOwnCommitVerified = false
             clearContinuation()
             publisher?.clearV2Order(.secureInputEntered)
+            // 进入安全输入：先清本地历史并 force 推送空上下文，任何旧的普通文本都不能
+            // 继续留在 Rust 的 L2 上下文里。
+            userHistoryContext.clear()
+            pushUserHistoryContext(force: true, now: now)
         }
-        ingestKeyMetadata(.secureChanged(identity: identity(frameGeneration: 0), secure: secure), now_ms: clock())
+        ingestKeyMetadata(.secureChanged(identity: identity(frameGeneration: 0), secure: secure), now_ms: now)
     }
 
     // MARK: - Task 6：L2 配置（V2 envelope；不接 V1 兼容）
@@ -598,6 +627,36 @@ public final class TrackBCoordinator {
         clearContinuation()
         run(.continuationDismiss(identity: ready.stamp.identity, continuation_nonce: ready.record.continuation_nonce),
             clock())
+    }
+
+    // MARK: - 已确认上屏历史 → L2 上下文
+
+    /// 把当前已上屏历史推给 Rust；只有 host 已 Activate 后才发送，且 revision 严格 +1。
+    ///
+    /// - 未变化且非 `force`：不发送（逐词提交不产生重复上下文事件）。
+    /// - 发送/解码成功后才推进本地 `contextRevision` 与去重快照；失败不推进，
+    ///   下一轮重试同一个 next（Rust 拒绝路径不推进 stamp）。
+    /// - 清空历史必须 `force` 发送空记录，才能让旧 L2 失效。
+    private func pushUserHistoryContext(force: Bool, now: UInt64) {
+        guard host != nil else {
+            // 无安全 host/生命周期：本地已清空，保守跳过发送。
+            return
+        }
+        let record = userHistoryContext.record(now: now)
+        if !force, record == lastPushedContext { return }
+        let next = contextRevision &+ 1
+        do {
+            // Rust 校验 `context_revision == identity.context_revision`，因此本次事件
+            // 的身份必须携带 next，而不是仍停留在旧 revision。
+            let id = identity(frameGeneration: 0, contextRevision: next)
+            let batch = try bridge.process(.contextChanged(identity: id, context_revision: next, context: record),
+                                           now_ms: now)
+            contextRevision = next
+            lastPushedContext = record
+            handle(batch, now: now, trusted: true)
+        } catch {
+            reject(error)
+        }
     }
 
     // MARK: - 内部
@@ -1026,9 +1085,16 @@ public final class TrackBCoordinator {
     }
 
     private func identity(frameGeneration: UInt64) -> AIIdentity {
+        identity(frameGeneration: frameGeneration, contextRevision: contextRevision)
+    }
+
+    /// `contextRevision` 参数只用于 `ContextChanged`：该事件的 wire identity 必须携带
+    /// 本次要推进到的 revision，与 payload 严格一致；其余事件使用当前对账值。
+    private func identity(frameGeneration: UInt64, contextRevision: UInt64) -> AIIdentity {
         AIIdentity(session_id: host?.session ?? 0, generation: generation, request_id: 0, cohort_id: 0,
                    client_token: host?.client ?? 0, activation_token: host?.activation ?? 0,
-                   input_epoch: inputEpoch, composition_revision: compositionRevision, context_revision: 0,
+                   input_epoch: inputEpoch, composition_revision: compositionRevision,
+                   context_revision: contextRevision,
                    candidate_revision: 0, publication_revision: publicationRevision,
                    anchor_revision: publicationRevision, frame_generation: frameGeneration,
                    transaction_id: 0, apply_nonce: 0)

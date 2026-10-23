@@ -210,6 +210,7 @@ public final class CandidatePanelController {
     public func prepareScreenConstraint(availableWidth: CGFloat?) -> Bool {
         let usable = availableWidth.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         screenAvailableWidth = usable
+        listView.enforceScreenWidthLimit = true
         listView.screenWidthLimit = usable
         guard let usable else { return true }
         return CandidateScreenConstraint.effectiveHorizontalWidth(
@@ -639,6 +640,7 @@ public final class CandidatePanelController {
         // L2 自由扩展；仅 L1 基础布局与消息/预编辑展示使用屏幕宽度约束。
         if let width = targetScreen?.visibleFrame.width {
             screenAvailableWidth = width
+            listView.enforceScreenWidthLimit = true
             listView.screenWidthLimit = width
         }
         let size = listView.measuredSize()
@@ -785,6 +787,9 @@ final class CandidateListView: NSView {
     var screenWidthLimit: CGFloat? {
         didSet { if oldValue != screenWidthLimit { needsDisplay = true } }
     }
+    /// 面板真实屏幕约束；测试可直接注入 `screenWidthLimit` 以验证 L1 派生宽度，
+    /// 只有面板展示流程设置该标记时才约束最终 L2 绘制宽度。
+    var enforceScreenWidthLimit = false
     /// 参与布局 / 测量 / 绘制的**有效**配置（用户配置在屏幕宽度内钳制后的值）。
     ///
     /// 屏幕过窄（< ``CandidateScreenConstraint/minimumUsableWidth``）时回退用户配置；
@@ -893,10 +898,6 @@ final class CandidateListView: NSView {
         let messageWidth = message?.isEmpty == false ? textWidth(message ?? "", font: theme.candidateFont) : 0
         let preeditWidth = preeditText.isEmpty ? 0 : textWidth(preeditText, font: theme.candidateFont)
         var width = max(messageWidth, preeditWidth) + insets.left + insets.right
-        if let screenWidthLimit, screenWidthLimit.isFinite, screenWidthLimit > 0 {
-            width = min(width, screenWidthLimit)
-        }
-
         let height: CGFloat
         if let layout = currentLayout() {
             width = max(width, layout.size.width)
@@ -904,7 +905,9 @@ final class CandidateListView: NSView {
         } else {
             height = contentTop + insets.bottom
         }
-        // L1 的有效配置受屏幕约束；已追加的 L2 候选保持自己的完整宽度。
+        if enforceScreenWidthLimit, let screenWidthLimit, screenWidthLimit.isFinite, screenWidthLimit > 0 {
+            width = min(width, screenWidthLimit)
+        }
 
         let minimumHeight = insets.top + theme.rowHeight + insets.bottom
         return NSSize(width: max(width, 40), height: max(height, minimumHeight))
@@ -947,13 +950,17 @@ final class CandidateListView: NSView {
             )
         }
         let constrainedBaseLayout: CandidatePanelLayout
+        let screenWidthConstrained: Bool
         if let screenWidthLimit, screenWidthLimit.isFinite, screenWidthLimit > 0 {
             constrainedBaseLayout = baseLayout.clampedToMaximumWidth(Double(screenWidthLimit))
+            screenWidthConstrained = enforceScreenWidthLimit && baseLayout.size.width >= screenWidthLimit
         } else {
             constrainedBaseLayout = baseLayout
+            screenWidthConstrained = false
         }
         supplementNumberColumnWidth = CGFloat(column.width)
-        let layout = appendingSupplements(to: constrainedBaseLayout, insets: insets)
+        let layout = appendingSupplements(to: constrainedBaseLayout, insets: insets,
+                                          forceSupplementRow: screenWidthConstrained)
         // 展开网格自带 AX 收起帧与分隔/底栏几何（2026-10-13），不得用收起态 chevron 覆盖。
         let resolved: CandidatePanelLayout
         if layout.footer == nil, preferences.orientation == .horizontal, !layout.cells.isEmpty,
@@ -970,7 +977,10 @@ final class CandidateListView: NSView {
         } else {
             resolved = layout
         }
-        // L1 使用有效配置限制在屏幕内；L2 追加候选可以在此基础上自由扩展。
+        // L1 与追加的 L2 都必须服从屏幕可用宽度；补充行的纵向位置已在上面确定。
+        if enforceScreenWidthLimit, let screenWidthLimit, screenWidthLimit.isFinite, screenWidthLimit > 0 {
+            return resolved.clampedToMaximumWidth(Double(screenWidthLimit))
+        }
         return resolved
     }
 
@@ -1024,10 +1034,11 @@ final class CandidateListView: NSView {
     ///   （footer）几何保持原位，补充行画在其下方；
     /// - AI 槽位按文本实际宽度绘制，不复用 L1 的屏幕宽度或增长上限。
     private func appendingSupplements(to base: CandidatePanelLayout,
-                                      insets: NSEdgeInsets) -> CandidatePanelLayout {
+                                      insets: NSEdgeInsets,
+                                      forceSupplementRow: Bool = false) -> CandidatePanelLayout {
         guard !supplements.isEmpty else { return base }
         let horizontalCollapsed = preferences.orientation == .horizontal && !expanded && base.footer == nil
-        if horizontalCollapsed, let first = base.cells.first {
+        if horizontalCollapsed, !forceSupplementRow, let first = base.cells.first {
             return appendingSupplementsToFirstRow(to: base, anchor: first, insets: insets)
         }
         return appendingSupplementRow(to: base, insets: insets)

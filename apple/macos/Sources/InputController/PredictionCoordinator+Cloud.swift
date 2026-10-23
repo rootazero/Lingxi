@@ -123,6 +123,12 @@ extension TrackBCoordinator {
         return provider.admit(stamp(id), config, deadline)
     }
 
+    /// 仅在官方 endpoint 发生切换时保留已有的真实上屏 ownership proof；密钥轮换等同源配置变更仍须重新核实。
+    func preserveCloudOwnershipAfterEndpointSwitch() {
+        guard host != nil, !cloudSecure else { return }
+        cloudOwnCommitVerified = true
+    }
+
     /// 只认与当前宿主生命周期逐字段一致的可信 request effect；其余（旧/外来）一律忽略。
     private func mirrorTrustedRevisions(from id: AIIdentity) {
         guard let host, id.session_id == host.session, id.activation_token == host.activation,

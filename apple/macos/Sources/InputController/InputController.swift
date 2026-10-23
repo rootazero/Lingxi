@@ -1488,11 +1488,14 @@ public final class InputController: IMKInputController {
 
         let nowMs = Self.monotonicMilliseconds()
         let senderClient = sender as? any IMKTextInput
+        let panelHasCandidates = MainActor.assumeIsolated {
+            panel.currentFrame?.candidates.isEmpty == false || panel.visibleSnapshot?.absoluteIndices.isEmpty == false
+        }
         let (hasComposition, hasCandidates) = hostContext.sync {
             guard let senderClient, let currentClient = session?.client, currentClient === senderClient else {
-                return (false, false)
+                return (false, panelHasCandidates)
             }
-            return (session?.hasComposition ?? false, hasAcceptedCandidates)
+            return (session?.hasComposition ?? false, hasAcceptedCandidates || panelHasCandidates)
         }
         // 空组合退格属于客户端编辑。FFI 即使 no-op 也推进 generation，不能用世代
         // 推进推断 Delete 被消费；返回 false 保留选区/emoji/长按删除的原生语义。
@@ -1808,7 +1811,9 @@ public final class InputController: IMKInputController {
             (currentActivation, navigation?.handleIdentity,
              lastAppliedGeneration, lastAppliedCandidateRevision, lastAppliedLayoutRevision)
         }
-        let hasCandidates = panelFrame?.candidates.isEmpty == false
+        let hasCandidates = hostContext.sync { hasAcceptedCandidates }
+            || panelFrame?.candidates.isEmpty == false
+            || visible?.absoluteIndices.isEmpty == false
         let visibleIsCurrent = visible.map {
             $0.activation == activation &&
             $0.handleIdentity == handleIdentity &&

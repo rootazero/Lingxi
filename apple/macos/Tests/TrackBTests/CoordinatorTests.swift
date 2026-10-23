@@ -35,6 +35,35 @@ final class CloudCoordinatorTests: XCTestCase {
                        [f.owner.identity.composition_revision, f.owner.identity.composition_revision])
     }
 
+    func testExpiredHistoryIsPushedOnNextCompositionEvent() throws {
+        let f = try CoordinatorFixture(acceptsL2: true, withCandidate: false)
+        let receipt = try XCTUnwrap(
+            OwnCommitReceipt.verify(text: "旧句子。", postInsertSelection: NSRange(location: 4, length: 0)) { range in
+                range == NSRange(location: 0, length: 4) ? "旧句子。" : nil
+            }
+        )
+        f.coordinator.committed(frameGeneration: 1, outcome: .success, receipt: receipt)
+
+        let initialContexts = f.bridge.events.compactMap { event -> AIContextRecord? in
+            if case let .contextChanged(_, _, context) = event { return context }
+            return nil
+        }
+        XCTAssertEqual(initialContexts.map(\.segments.count), [1])
+
+        f.clock.now = 301_001
+        let cancelsBefore = f.recorder.cancels.count
+        f.coordinator.compositionChanged(.key(.phoneticMutation), frameGeneration: 2)
+
+        let contexts = f.bridge.events.compactMap { event -> AIContextRecord? in
+            if case let .contextChanged(_, _, context) = event { return context }
+            return nil
+        }
+        XCTAssertEqual(contexts.count, 2, "下一次组成变化必须传播 TTL 淘汰后的上下文")
+        XCTAssertTrue(contexts.last?.segments.isEmpty == true)
+        XCTAssertEqual(f.recorder.cancels.count, cancelsBefore,
+                       "上下文过期传播不得额外取消已派发的云端请求")
+    }
+
     /// 合法空 overlay（本地证明后无可追加候选）只终结本次 pending：清一次 overlay，
     /// 不发布任何候选；随后重复回传是迟到结果，只能取消。
     func testValidEmptyOverlayClearsPendingOnceAndLateDuplicateIsCancelledNeverPublished() throws {
@@ -100,6 +129,7 @@ private final class CoordinatorFixture {
     let bridge = ProviderCoordinatorBridge()
     let publisher = FakePublisher()
     let timers = ManualTimers()
+    let clock = TestClock()
     let recorder = L2Recorder()
     let coordinator: TrackBCoordinator
     let stamp: AIL2RequestStamp
@@ -115,13 +145,14 @@ private final class CoordinatorFixture {
         let recorder = self.recorder
         let timers = self.timers
         let publisher = self.publisher
+        let clock = self.clock
         publisher.acceptsL2 = acceptsL2
         let port = TrackBProviderPort(rank: { _ in XCTFail("must not use Rank") },
             continuation: { _ in XCTFail("must not use Continuation") },
             cancel: { recorder.cancels.append($0) }, revoke: { _ in },
             l2: { recorder.requests.append(($0, $1)) })
         let coordinator = TrackBCoordinator(bridge: bridge, handleEpoch: 5, provider: port,
-            timers: timers, clock: { 100 })
+            timers: timers, clock: { clock.now })
         coordinator.publisher = publisher
         coordinator.activate(session: 1, activation: 4, client: 3,
             config: TrackBConfig(localEnabled: false, continuationEnabled: false), secure: false)
@@ -218,12 +249,14 @@ private final class CoordinatorFixture {
 
 @MainActor
 private final class ProviderCoordinatorBridge: AIHostBridgeProtocol {
+    var events: [AIEvent] = []
     var l2: [AIL2ResultDelivery] = []
     var legacy = 0
     var next: OwnedAIBatch?
     /// 非 nil 时 `deliverL2` 返回一个真实的 kind 28 overlay effect（模拟 Rust 已校验的投影）。
     var overlay: AIL2ValidatedOverlay?
     func process(_ event: AIEvent, now_ms: UInt64) throws -> OwnedAIBatch {
+        events.append(event)
         defer { next = nil }
         return next ?? .init(identity: .zero, effects: [])
     }

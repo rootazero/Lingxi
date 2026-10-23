@@ -305,6 +305,7 @@ public final class TrackBCoordinator {
         cloudOwnCommitVerified = false
         host = (session, activation, client)
         currentL2Config = nil
+        lastPushedContext = AIContextRecord(segments: [])
         cloudSecure = secure
         let id = advance(frameGeneration: 0)
         let now = clock()
@@ -361,11 +362,13 @@ public final class TrackBCoordinator {
         publisher?.clearV2Order(.compositionChange)
         compositionRevision &+= 1
         let id = advance(frameGeneration: frameGeneration)
+        let now = clock()
+        pushUserHistoryContext(force: false, now: now)
         switch input {
         case let .key(kind):
-            ingestKeyMetadata(.keyInput(identity: id, key: kind, metadata_generation: id.generation), now_ms: clock())
+            ingestKeyMetadata(.keyInput(identity: id, key: kind, metadata_generation: id.generation), now_ms: now)
         case .delete:
-            ingestKeyMetadata(.delete(identity: id, count: 1), now_ms: clock())
+            ingestKeyMetadata(.delete(identity: id, count: 1), now_ms: now)
         }
     }
 
@@ -504,8 +507,11 @@ public final class TrackBCoordinator {
         }
         let now = clock()
         do {
-            handle(try bridge.deliverL2(result, now_ms: now), now: now, trusted: false)
+            let batch = try bridge.deliverL2(result, now_ms: now)
+            Self.log.info("[Coordinator] deliverL2 BRIDGE_RETURN effects=\(batch.effects.count, privacy: .public)")
+            handle(batch, now: now, trusted: false)
         } catch {
+            Self.log.error("[Coordinator] deliverL2 BRIDGE_THROW error=\(String(describing: error), privacy: .public)")
             rejectL2(result.owner)
             reject(error)
         }

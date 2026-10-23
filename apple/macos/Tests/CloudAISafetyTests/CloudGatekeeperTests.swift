@@ -97,7 +97,7 @@ final class CloudGatekeeperTests: XCTestCase {
                       "正常聊天上下文不触发敏感拦截")
     }
 
-    /// 敏感上下文不得进入 L2 传输：guard 在创建 Task 之前就拒绝。
+    /// 敏感上下文不得进入 L2 传输：gate 在创建 Task 之前拒绝。
     func testSensitiveContextIsRejectedBeforeTransport() throws {
         let gate = CloudGatekeeper()
         var f = facts()
@@ -110,15 +110,30 @@ final class CloudGatekeeperTests: XCTestCase {
         gate.update(facts: f, configuration: config)
 
         for text in ["Bearer sk-abc123", "密码 hunter2", "4111 1111 1111 1111"] {
-            let request = Self.contextRequest([text])
-            XCTAssertFalse(CloudGatekeeper.sensitiveKinds(in: request).isEmpty,
-                           "敏感上下文必须被 L2 发送前筛选命中: \(text)")
+            XCTAssertFalse(CloudGatekeeper.sensitiveKinds(in: Self.contextRequest([text])).isEmpty,
+                           "敏感上下文必须在 L2 发送前命中: \(text)")
         }
         XCTAssertTrue(CloudGatekeeper.sensitiveKinds(in: Self.contextRequest(["明天开会"])).isEmpty)
     }
 
+    /// 历史敏感文本在进入请求前由 UserHistoryContext 过滤，当前输入字段仍由 gate 拒绝。
+    func testCurrentL2FieldsRemainRejectedBeforeTransport() throws {
+        let candidate = AIL2BoundedLocalCandidate(text: "密码 hunter2",
+            normalized_syllables: ["mi"], key_span: .init(start: 0, end: 2),
+            source_digest: [UInt8](repeating: 1, count: 32))
+        XCTAssertFalse(CloudGatekeeper.sensitiveKinds(
+            in: Self.contextRequest([], normalizedPinyin: "密码")).isEmpty)
+        XCTAssertFalse(CloudGatekeeper.sensitiveKinds(
+            in: Self.contextRequest([], selectedPrefix: "密码 hunter2")).isEmpty)
+        XCTAssertFalse(CloudGatekeeper.sensitiveKinds(
+            in: Self.contextRequest([], l1Preview: [candidate])).isEmpty)
+    }
+
     /// 与 Rust `L2RequestStamp` 同形的 context-present 请求。
-    private static func contextRequest(_ segments: [String]) -> AIL2Request {
+    private static func contextRequest(_ segments: [String],
+                                       normalizedPinyin: String = "ni",
+                                       selectedPrefix: String = "",
+                                       l1Preview: [AIL2BoundedLocalCandidate] = []) -> AIL2Request {
         let digest = [UInt8](repeating: 1, count: 32)
         let stamp = AIL2RequestStamp(
             schema_version: 1, request_id: 9, session_id: 1, activation_id: 4,
@@ -132,9 +147,9 @@ final class CloudGatekeeperTests: XCTestCase {
             AIL2ContextSegment(segment_id: UInt64($0.offset + 1), text: $0.element)
         })
         let payload = AIL2ProviderRequest(
-            schema_version: 1, scheme: "quanpin", normalized_pinyin: "ni",
-            selected_prefix: "", remaining_key_digest: digest,
-            association_mode: .enabled, context: context, l1_preview: [])
+            schema_version: 1, scheme: "quanpin", normalized_pinyin: normalizedPinyin,
+            selected_prefix: selectedPrefix, remaining_key_digest: digest,
+            association_mode: .enabled, context: context, l1_preview: l1Preview)
         return AIL2Request(request_id: 9, generation: 2, deadline_ms: 1000,
                            privacy: .cloud, stamp: stamp, payload: payload)
     }

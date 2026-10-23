@@ -42,6 +42,24 @@ final class ExpandedPanelDrawingTests: XCTestCase {
     }
 
     @MainActor
+    func testExpandedViewportUsesLayoutItemTextBeyondShortFrame() throws {
+        _ = NSApplication.shared
+        let panel = CandidatePanelController(preferences: preferences, readPreferences: { self.preferences })
+        let viewport = try gridViewport()
+        XCTAssertTrue(panel.expandCandidates())
+        let visible = VisibleCandidateSnapshot(activation: 1, handleIdentity: 42, generation: 1,
+            candidateRevision: 1, layoutRevision: 1, absoluteIndices: viewport.items.map(\.absoluteIndex), highlight: 0)
+        let metrics = try XCTUnwrap(panel.navigationMeasurement(total: 40)).numberMetrics
+        panel.show(frame: frame(count: 6), viewport: viewport, visible: visible, numberMetrics: metrics,
+                   cursorRect: .zero, targetScreen: nil)
+        defer { panel.hide() }
+
+        let children = try XCTUnwrap(panel.listView.accessibilityChildren() as? [NSAccessibilityElement])
+        let candidateLabels = children.compactMap { $0.accessibilityLabel() }.filter { $0.contains("原创") }
+        XCTAssertEqual(candidateLabels.count, viewport.items.count)
+    }
+
+    @MainActor
     func testExpandedViewKeepsGridDividersFooterAndAccessibilityControl() throws {
         let panel = try expandedPanel()
         defer { panel.hide() }

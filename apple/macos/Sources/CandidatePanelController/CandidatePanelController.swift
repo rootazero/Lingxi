@@ -636,9 +636,7 @@ public final class CandidatePanelController {
 
     private func refresh(panel: NSPanel, cursorRect: NSRect?, targetScreen: NSScreen?) {
         let screen = targetScreen ?? NSScreen.main
-        // 补充候选的宽度扩展不得超过屏幕可用宽度：布局测量与 NSPanel 尺寸共用同一上限。
-        listView.maximumPanelWidth = screen?.visibleFrame.width
-        // 直接展示 / 换屏刷新同样钳入目标屏幕宽度；无目标屏幕时保留调用方已准备的约束。
+        // L2 自由扩展；仅 L1 基础布局与消息/预编辑展示使用屏幕宽度约束。
         if let width = targetScreen?.visibleFrame.width {
             screenAvailableWidth = width
             listView.screenWidthLimit = width
@@ -771,18 +769,6 @@ final class CandidateListView: NSView {
     static let textBaselineLift: CGFloat = 0.5
     /// L2 补充候选星标与文本之间的间距。
     static let supplementStarSpacing: CGFloat = 4
-    /// 单个补充槽的最大绘制宽度。
-    ///
-    /// 补充候选是长句续写提示，理想宽度可能远超面板；给每个槽设上限并在槽内
-    /// 尾部截断（``drawSupplement(_:)``），单个补充项就不会吞掉整行宽度。
-    static let maximumSupplementSlotWidth: CGFloat = 200
-    /// 补充槽允许为面板带来的宽度增量上限（两个满宽补充槽 + 一个间距）。
-    ///
-    /// 超过的部分整项丢弃，绝不继续撑宽面板（2026-10-20 L2 追加契约）。
-    static var maximumSupplementGrowth: CGFloat {
-        2 * maximumSupplementSlotWidth + horizontalSpacing
-    }
-
     var snapshot: FrameSnapshot? {
         didSet { needsDisplay = true }
     }
@@ -851,13 +837,7 @@ final class CandidateListView: NSView {
     var l2Highlight: Int? {
         didSet { if oldValue != l2Highlight { needsDisplay = true } }
     }
-    /// 面板宽度的外部上限（通常为光标所在屏幕的 `visibleFrame.width`）。
-    ///
-    /// 补充候选只能在 `measuredSize()` / `currentLayout()` 的同一上限内扩展面板宽度，
-    /// 因此 `NSPanel` 的 frame 不会因为 L2 文本越长越宽而越出屏幕。`nil` 表示只受
-    /// ``maximumSupplementGrowth`` 约束（纯测试场景）。
-    var maximumPanelWidth: CGFloat?
-    /// 反向引用面板（Task 8）：AX element 重建与可见集合派生需要面板本身。
+    /// L2 候选不共享 L1 的页面宽度上限；屏幕约束只保留在 `screenWidthLimit`。
     weak var panel: CandidatePanelController?
 
     var onSelect: (@MainActor (CandidateSelectionPayload) -> Void)?
@@ -913,6 +893,9 @@ final class CandidateListView: NSView {
         let messageWidth = message?.isEmpty == false ? textWidth(message ?? "", font: theme.candidateFont) : 0
         let preeditWidth = preeditText.isEmpty ? 0 : textWidth(preeditText, font: theme.candidateFont)
         var width = max(messageWidth, preeditWidth) + insets.left + insets.right
+        if let screenWidthLimit, screenWidthLimit.isFinite, screenWidthLimit > 0 {
+            width = min(width, screenWidthLimit)
+        }
 
         let height: CGFloat
         if let layout = currentLayout() {
@@ -921,9 +904,7 @@ final class CandidateListView: NSView {
         } else {
             height = contentTop + insets.bottom
         }
-        if let screenWidthLimit, screenWidthLimit.isFinite, screenWidthLimit > 0 {
-            width = min(width, screenWidthLimit)
-        }
+        // L1 的有效配置受屏幕约束；已追加的 L2 候选保持自己的完整宽度。
 
         let minimumHeight = insets.top + theme.rowHeight + insets.bottom
         return NSSize(width: max(width, 40), height: max(height, minimumHeight))
@@ -965,8 +946,14 @@ final class CandidateListView: NSView {
                 origin: CGPoint(x: insets.left, y: contentTop)
             )
         }
+        let constrainedBaseLayout: CandidatePanelLayout
+        if let screenWidthLimit, screenWidthLimit.isFinite, screenWidthLimit > 0 {
+            constrainedBaseLayout = baseLayout.clampedToMaximumWidth(Double(screenWidthLimit))
+        } else {
+            constrainedBaseLayout = baseLayout
+        }
         supplementNumberColumnWidth = CGFloat(column.width)
-        let layout = appendingSupplements(to: baseLayout, insets: insets)
+        let layout = appendingSupplements(to: constrainedBaseLayout, insets: insets)
         // 展开网格自带 AX 收起帧与分隔/底栏几何（2026-10-13），不得用收起态 chevron 覆盖。
         let resolved: CandidatePanelLayout
         if layout.footer == nil, preferences.orientation == .horizontal, !layout.cells.isEmpty,
@@ -983,9 +970,8 @@ final class CandidateListView: NSView {
         } else {
             resolved = layout
         }
-        // 竖排 / 展开网格的宽度来自文本长度：屏幕窄于用户配置时只裁右缘。
-        guard let screenWidthLimit, screenWidthLimit.isFinite, screenWidthLimit > 0 else { return resolved }
-        return resolved.clampedToMaximumWidth(Double(screenWidthLimit))
+        // L1 使用有效配置限制在屏幕内；L2 追加候选可以在此基础上自由扩展。
+        return resolved
     }
 
     /// 当前实际绘制首行候选的显示绝对下标（首行去重口径，与 ``CandidatePanelLayout/firstRowCount`` 一致）。
@@ -1003,21 +989,21 @@ final class CandidateListView: NSView {
         supplementNumberColumnWidth + Self.numberLabelSpacing
     }
 
-    /// 单个补充候选的绘制宽度：数字列 + 间距 + 文本。
-    func supplementWidth(_ text: String) -> CGFloat {
-        supplementLeadingWidth() + textWidth(text, font: theme.candidateFont)
+    /// 星标右侧预留，和星标几何共用同一套尺寸参数，避免遮住正文最后一个字。
+    func supplementStarReserve() -> CGFloat {
+        let side = CorrectionAccent.sideLength(for: theme.candidateFont.pointSize) * 0.62
+        let inset = max(1, side * 0.18)
+        return side + inset + Self.supplementStarSpacing + 1
     }
 
-    /// 单个补充候选的最小可绘宽度：数字列 + 间距 + 一个全角字宽。
-    /// 剩余宽度不足时整项不画，避免只显示数字或星标。
-    func supplementMinimumWidth() -> CGFloat {
-        supplementLeadingWidth() + theme.candidateFont.pointSize
+    /// 单个补充候选的绘制宽度：数字列 + 间距 + 文本 + 星标预留。
+    func supplementWidth(_ text: String) -> CGFloat {
+        supplementLeadingWidth() + textWidth(text, font: theme.candidateFont) + supplementStarReserve()
     }
 
     /// L2 补充候选的低注意力右上角星标几何。
     func supplementStarRect(for cell: CandidateSupplementCell) -> CGRect? {
         let side = CorrectionAccent.sideLength(for: theme.candidateFont.pointSize) * 0.62
-        guard side > 0 else { return nil }
         let inset = max(1, side * 0.18)
         return CGRect(x: cell.frame.maxX - side - inset,
                       y: cell.frame.minY + inset,
@@ -1036,10 +1022,7 @@ final class CandidateListView: NSView {
     ///   chevron / `controlFrame` 始终贴新右缘；
     /// - 竖排 / 展开：在现有内容的下一行追加补充行并增加面板高度；展开态底栏
     ///   （footer）几何保持原位，补充行画在其下方；
-    /// - 单个槽不超过 ``maximumSupplementSlotWidth``，超宽文本在槽内尾部截断；
-    /// - 总增量受 ``maximumSupplementGrowth`` 与 ``maximumPanelWidth``（屏幕可用宽度）
-    ///   约束：放不下 ``supplementMinimumWidth()`` 的槽整项丢弃（宁可空，也不画半颗星
-    ///   / 只剩省略号），面板 frame 永不越界。
+    /// - AI 槽位按文本实际宽度绘制，不复用 L1 的屏幕宽度或增长上限。
     private func appendingSupplements(to base: CandidatePanelLayout,
                                       insets: NSEdgeInsets) -> CandidatePanelLayout {
         guard !supplements.isEmpty else { return base }
@@ -1056,18 +1039,13 @@ final class CandidateListView: NSView {
                                                 insets: NSEdgeInsets) -> CandidatePanelLayout {
         let rowCells = base.cells.filter { $0.row == anchor.row }
         guard let rightEdge = rowCells.map(\.frame.maxX).max() else { return base }
-        // 扩展后内容右缘 = 面板右缘 - insets.right - chevron 控制区。
-        // 屏幕硬约束下右缘同样不得越过屏幕宽度：放不下时剩余项另起 AI 行。
-        let contentLimit = supplementContentRightEdge(l1Width: base.size.width) - insets.right - Self.controlWidth
-        let minimum = supplementMinimumWidth()
+        // L1 的右缘决定起点；L2 可以继续向右扩展，直到完整容纳正文。
         var x = rightEdge + Self.horizontalSpacing
         var cells: [CandidateSupplementCell] = []
         cells.reserveCapacity(supplements.count)
         for (offset, item) in supplements.enumerated() {
-            let available = contentLimit - x
-            guard available >= minimum else { break }
-            let ideal = min(supplementWidth(item.text), Self.maximumSupplementSlotWidth)
-            let width = min(ideal, available)
+            let ideal = supplementWidth(item.text)
+            let width = ideal
             guard width > 0 else { break }
             cells.append(CandidateSupplementCell(
                 index: offset,
@@ -1124,17 +1102,13 @@ final class CandidateListView: NSView {
         let gap = theme.itemSpacing
         // 展开态底栏贴原内容底缘：补充行画在底栏之下；竖排直接在内容底缘之下。
         let rowTop = base.size.height + gap
-        let contentRight = supplementContentRightEdge(l1Width: base.size.width) - insets.right
-        let minimum = supplementMinimumWidth()
         var x = insets.left
         var cells: [CandidateSupplementCell] = []
         let pending = items ?? supplements.enumerated().map { (index: $0.offset, text: $0.element.text) }
         cells.reserveCapacity(pending.count)
         for item in pending {
-            let available = max(contentRight - x, 0)
-            guard available >= minimum else { break }
-            let ideal = min(supplementWidth(item.text), Self.maximumSupplementSlotWidth)
-            let width = min(ideal, available)
+            let ideal = supplementWidth(item.text)
+            let width = ideal
             guard width > 0 else { break }
             cells.append(CandidateSupplementCell(
                 index: item.index,
@@ -1158,26 +1132,6 @@ final class CandidateListView: NSView {
             supplementCells: cells,
             supplementHighlight: l2Highlight
         )
-    }
-
-    /// 补充候选实际可用的右缘：补充增长上限与屏幕硬约束取较小值。
-    private func supplementContentRightEdge(l1Width: CGFloat) -> CGFloat {
-        let cap = supplementWidthCap(l1Width: l1Width)
-        guard let screenWidthLimit, screenWidthLimit.isFinite, screenWidthLimit > 0 else { return cap }
-        return min(cap, screenWidthLimit)
-    }
-
-    /// 补充候选允许把面板撑到的最大宽度。
-    ///
-    /// `l1Width + maximumSupplementGrowth` 是绝对上限；``maximumPanelWidth``
-    /// （屏幕可用宽度）存在时取两者较小值，并保证不低于 L1 自身宽度——不能靠
-    /// 缩窄面板来容纳补充项。
-    private func supplementWidthCap(l1Width: CGFloat) -> CGFloat {
-        var cap = l1Width + Self.maximumSupplementGrowth
-        if let maximumPanelWidth, maximumPanelWidth.isFinite, maximumPanelWidth > 0 {
-            cap = min(cap, maximumPanelWidth)
-        }
-        return max(cap, l1Width)
     }
 
     /// 一次解析出的编号列：`width` 是测量 cellWidth 与绘制正文扣减共用的唯一 W；
@@ -1510,12 +1464,18 @@ final class CandidateListView: NSView {
             .font: font, .foregroundColor: color, .paragraphStyle: style,
         ]
         let height = ceil(font.ascender - font.descender)
-        let width = max(bounds.width - point.x - theme.contentInsets.right, 0)
+        let panelWidth: CGFloat
+        if let limit = screenWidthLimit, limit.isFinite, limit > 0 {
+            panelWidth = min(bounds.width, limit)
+        } else {
+            panelWidth = bounds.width
+        }
+        let width = max(panelWidth - point.x - theme.contentInsets.right, 0)
         (text as NSString).draw(in: NSRect(x: point.x, y: point.y, width: width, height: height),
                                withAttributes: attributes)
     }
 
-    /// 绘制一个 L2 补充候选：数字标签 + 低注意力右上角星标 + 尾部截断文本。
+    /// 绘制一个 L2 补充候选：数字标签 + 低注意力右上角星标 + 完整测量文本。
     private func drawSupplement(_ supplement: CandidateSupplementCell,
                                 label: String?,
                                 selected: Bool,
@@ -1537,16 +1497,15 @@ final class CandidateListView: NSView {
         }
         let leading = CGFloat(column.width) + Self.numberLabelSpacing
         let textHeight = ceil(theme.candidateFont.ascender - theme.candidateFont.descender)
-        var rect = CGRect(x: supplement.frame.minX + leading,
+        let textWidth = max(supplement.frame.width - leading - supplementStarReserve(), 0)
+        let rect = CGRect(x: supplement.frame.minX + leading,
                           y: supplement.frame.midY - textHeight / 2 - Self.textBaselineLift,
-                          width: max(supplement.frame.width - leading, 0),
+                          width: textWidth,
                           height: textHeight)
-        if let star = supplementStarRect(for: supplement),
-           star.minX - rect.minX - Self.numberLabelSpacing >= theme.candidateFont.pointSize {
+        if let star = supplementStarRect(for: supplement) {
             (selected ? theme.selectedTextColor : theme.annotationColor).setFill()
             CorrectionAccent.starPath(center: CGPoint(x: star.midX, y: star.midY),
                                       side: star.width).fill()
-            rect.size.width = max(star.minX - rect.minX - Self.numberLabelSpacing, 0)
         }
         drawTruncated(supplement.text, in: rect, color: foreground)
     }

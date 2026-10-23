@@ -282,8 +282,35 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
         guard targetIndex < chain.confirmedRows.count else { return nil }
 
         let targetRow = chain.confirmedRows[targetIndex]
-        try prepareRows(start: targetRow.start, generation: generation, expanded: expanded, measure: measure)
-        return CandidateNavigationPlan(start: targetRow.start, highlight: targetRow.start)
+        var startRowIndex = targetIndex
+        if expanded,
+           let current = lastResult,
+           current.frame.generation == snapshot.generation,
+           current.frame.highlight == snapshot.highlight,
+           current.viewport.items.first?.absoluteIndex == snapshot.absoluteIndices.first,
+           let currentFirst = current.viewport.rows.first,
+           let currentStartIndex = chain.confirmedRows.firstIndex(where: { $0.start == currentFirst.start }) {
+            let currentEndIndex = currentStartIndex + current.viewport.rows.count
+            if targetIndex >= currentStartIndex && targetIndex < currentEndIndex {
+                // The target remains inside the visible five-row window. Move only
+                // the highlight so the existing rows keep their screen positions.
+                startRowIndex = currentStartIndex
+            } else if delta > 0 {
+                // Once the target passes the last visible row, keep it on the
+                // bottom row and advance the window by one row. The max also
+                // preserves the current row as the first expanded navigation
+                // step after a collapsed viewport was opened.
+                startRowIndex = max(currentStartIndex,
+                                    targetIndex - CandidateLayoutEngine.expandedRows + 1)
+            } else {
+                // Moving above the first visible row keeps the target on the
+                // top row until the first candidate row is reached.
+                startRowIndex = targetIndex
+            }
+        }
+        let startRow = chain.confirmedRows[startRowIndex]
+        try prepareRows(start: startRow.start, generation: generation, expanded: expanded, measure: measure)
+        return CandidateNavigationPlan(start: startRow.start, highlight: targetRow.start)
     }
 
     /// 高亮当前行 / 推到含高亮的最近可见行（不变则不调 `setView`）。

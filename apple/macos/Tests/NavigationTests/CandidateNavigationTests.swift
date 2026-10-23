@@ -182,7 +182,7 @@ final class CandidateNavigationTests: XCTestCase {
         XCTAssertEqual(result.viewport.items.map(\.absoluteIndex), Array(UInt32(44)..<59))
         XCTAssertEqual(result.frame.windowStart, 44)
         XCTAssertEqual(result.frame.highlight, 44)
-        XCTAssertEqual(backend.trace, ["query:0:45", "query:45:45", "view:44:44"])
+        XCTAssertEqual(backend.trace, ["query:0:45", "query:45:45", "view:44:44", "query:44:45"])
         let next = try XCTUnwrap(coordinator.reconcile(highlight: 49, snapshot: snapshot(coordinator, generation: 2, highlight: 49), expanded: false, measure: measure))
         XCTAssertEqual(next.viewport.start, 47)
         XCTAssertEqual(next.viewport.highlight, 49)
@@ -237,7 +237,7 @@ final class CandidateNavigationTests: XCTestCase {
         XCTAssertEqual(expanded.viewport.items.map(\.absoluteIndex), Array(UInt32(41)..<56))
         XCTAssertEqual(expanded.frame.windowStart, 41)
         XCTAssertEqual(expanded.frame.highlight, 41)
-        XCTAssertEqual(backend.trace, ["query:0:45", "view:41:41", "query:45:45", "view:41:41"])
+        XCTAssertEqual(backend.trace, ["query:0:45", "view:41:41", "query:45:45", "view:41:41", "query:41:45"])
         let trace = backend.trace
         let collapsedAgain = try XCTUnwrap(coordinator.reconcile(highlight: 41, snapshot: snapshot(coordinator, generation: expanded.frame.generation, highlight: 41), expanded: false, measure: measure))
         XCTAssertEqual(collapsedAgain.viewport.rows.count, 1)

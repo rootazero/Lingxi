@@ -104,6 +104,9 @@ final class PerRowNumberingTests: XCTestCase {
         let shown = try XCTUnwrap(panel.visibleSnapshot)
         XCTAssertEqual(shown.payload(forSlot: 0)?.absoluteIndex, secondRow.first)
         XCTAssertEqual(shown.payload(forSlot: UInt8(secondRow.count - 1))?.absoluteIndex, secondRow.last)
+        XCTAssertEqual(panel.visibleSelectionPayload(forSlot: 0)?.absoluteIndex, secondRow.first)
+        XCTAssertEqual(panel.visibleSelectionPayload(forSlot: UInt8(secondRow.count - 1))?.absoluteIndex, secondRow.last)
+        XCTAssertNil(panel.visibleSelectionPayload(forSlot: UInt8(secondRow.count)), "面板入口不能溢出到下一行")
         XCTAssertNil(shown.payload(forSlot: UInt8(secondRow.count)), "不足 k 项不能落到下一行")
         XCTAssertNil(shown.payload(forSlot: 9))
         var commits: [UInt32] = []

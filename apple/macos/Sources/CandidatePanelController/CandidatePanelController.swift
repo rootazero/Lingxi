@@ -399,7 +399,7 @@ public final class CandidatePanelController {
         )
     }
 
-    /// 按当前实际绘制的首行 L1 + L2 补充候选组成统一数字槽位。
+    /// 按当前实际绘制的高亮行 L1 + L2 补充候选组成统一数字槽位。
     ///
     /// L1 仍由可见快照按绝对下标生成 payload；L2 仍由独立 token / generation / stamp
     /// 生成 payload。这个方法只统一可见顺序，不合并两套身份域。
@@ -407,11 +407,11 @@ public final class CandidatePanelController {
         guard slot < 10,
               let visible = visibleSnapshot,
               let layout = listView.currentLayout() else { return nil }
-        let firstRow = layout.numberedRows.first ?? []
-        if Int(slot) < firstRow.count {
-            return visible.payload(forAbsolute: firstRow[Int(slot)])
+        let currentRow = layout.numberedRows.first(where: { $0.contains(visible.highlight) }) ?? []
+        if Int(slot) < currentRow.count {
+            return visible.payload(forSlot: slot)
         }
-        let supplementOffset = Int(slot) - firstRow.count
+        let supplementOffset = Int(slot) - currentRow.count
         guard supplementOffset >= 0 else { return nil }
         let supplements = layout.supplementCells.sorted { $0.index < $1.index }
         guard supplementOffset < supplements.count else { return nil }

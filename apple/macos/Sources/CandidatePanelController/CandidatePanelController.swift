@@ -769,7 +769,7 @@ final class CandidateListView: NSView {
     static let textBaselineLift: CGFloat = 0.5
     /// L2 补充候选星标与文本之间的间距。
     static let supplementStarSpacing: CGFloat = 4
-    var snapshot: FrameSnapshot? { {
+    var snapshot: FrameSnapshot? {
         didSet { needsDisplay = true }
     }
     var message: String? {

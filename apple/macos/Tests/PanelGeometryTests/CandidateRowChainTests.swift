@@ -88,6 +88,19 @@ final class CandidateRowChainTests: XCTestCase {
         XCTAssertNil(value.viewport(start: 0, highlight: 10, expanded: false, items: Array(source.prefix(45))))
     }
 
+    func testExpandedSpanGridViewportShowsFiveRows() throws {
+        let source = items(Array(repeating: 40, count: 45))
+        var value = CandidateRowChain(candidateRevision: 11, layoutRevision: 23,
+            availableWidth: 280, spacing: 0,
+            packing: .spanGrid(columns: CandidateExpandedGrid.columns,
+                               columnWidth: CandidateExpandedGrid.columnWidth(panelWidth: 280)))
+        try append(source, to: &value)
+        let view = try XCTUnwrap(value.viewport(start: 0, highlight: 0, expanded: true,
+                                                 items: Array(source.prefix(45))))
+        XCTAssertEqual(view.rows.count, CandidateLayoutEngine.expandedRows)
+        XCTAssertEqual(view.rows.map(\.start), [0, 6, 12, 18, 24])
+    }
+
     func testExpandedViewportStartsAtAnchorNotBottomAligned() throws {
         let source = items(Array(repeating: 280, count: 8))
         var value = chain()

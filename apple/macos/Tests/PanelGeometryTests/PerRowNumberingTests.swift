@@ -13,7 +13,7 @@ final class PerRowNumberingTests: XCTestCase {
     }
 
     @MainActor
-    func testHorizontalAXLabelsRestartOnEveryRowAndAfterNavigation() throws {
+    func testHorizontalAXLabelsFollowHighlightedRowAfterNavigation() throws {
         let view = CandidateListView()
         view.preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 280)
         view.expanded = true
@@ -24,11 +24,24 @@ final class PerRowNumberingTests: XCTestCase {
             var positions: [Int: Int] = [:]
             for (cell, element) in zip(layout.cells, children) {
                 positions[cell.row, default: 0] += 1
-                // 2026-10-11：原生仅顶行编号，row ≥ 1 只读正文。
                 let expected = cell.row == 0 ? "\(positions[cell.row]!) 原创" : "原创"
                 XCTAssertEqual(element.accessibilityLabel(), expected)
             }
             XCTAssertGreaterThan(positions.count, 1)
+
+            let secondRow = try XCTUnwrap(layout.cells.first(where: { $0.row == 1 }))
+            view.snapshot = frame(start: start, highlight: secondRow.absoluteIndex)
+            let movedLayout = try XCTUnwrap(view.currentLayout())
+            for cell in movedLayout.cells {
+                let label = movedLayout.numberLabel(forAbsolute: cell.absoluteIndex)
+                if cell.row == 1 {
+                    let slot = movedLayout.numberedRows[1].firstIndex(of: cell.absoluteIndex)!
+                    XCTAssertEqual(label, "\(slot + 1)")
+                } else {
+                    XCTAssertNil(label, "数字列必须随高亮行移动")
+                }
+            }
+
             view.expanded = false
             XCTAssertEqual((view.accessibilityChildren()?.first as? NSAccessibilityElement)?.accessibilityLabel(), "1 原创")
             view.expanded = true

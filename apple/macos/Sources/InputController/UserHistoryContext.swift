@@ -17,6 +17,7 @@
 
 import AIHostBridge
 import Foundation
+import HostSupport
 
 struct UserHistoryContext: Equatable {
     /// 宿主本地窗口（Rust 请求窗口更小：8 段 / 512 bytes，由 Rust 自行整段取舍）。
@@ -66,6 +67,7 @@ struct UserHistoryContext: Equatable {
     /// 仅接受已核实（非空且与 receipt 文本一致）的上屏回执。
     /// `receipt == nil`、空文本、secure 路径（根本不产生 receipt）或超单段上限一律忽略。
     mutating func append(text: String, receipt: OwnCommitReceipt?, now: UInt64) {
+        expire(now: now)
         guard let receipt, receipt.text == text, !text.isEmpty,
               text.utf8.count <= Self.maxSegmentBytes
         else { return }
@@ -101,6 +103,11 @@ struct UserHistoryContext: Equatable {
     /// 时间正序输出；读取时执行 TTL 淘汰，不产生截断。
     mutating func record(now: UInt64) -> AIContextRecord {
         expire(now: now)
+        let openID = openSegment ? stored.last?.segmentID : nil
+        stored.removeAll { !InputPrivacyPolicy.sensitiveKinds(in: $0.text).isEmpty }
+        if stored.isEmpty || stored.last?.segmentID != openID {
+            openSegment = false
+        }
         return AIContextRecord(segments: stored.map {
             AIContextSegment(segment_id: $0.segmentID, text: $0.text)
         })

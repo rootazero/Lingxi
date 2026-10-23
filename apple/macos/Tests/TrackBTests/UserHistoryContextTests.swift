@@ -111,6 +111,23 @@ final class UserHistoryContextTests: XCTestCase {
         XCTAssertLessThanOrEqual(history.totalBytes, UserHistoryContext.maxTotalBytes)
     }
 
+    func testAppendAfterTTLStartsNewOpenSegment() {
+        var history = UserHistoryContext()
+        append(&history, "未完成", now: 1_000)
+        append(&history, "后续", now: 301_000)
+
+        XCTAssertEqual(history.segmentTexts, ["后续"], "过期开放段不得在 append 时被重新唤醒并合并")
+    }
+
+    func testSensitiveHistoryIsFilteredFromContextRecord() {
+        var history = UserHistoryContext()
+        append(&history, "Bearer sk-abc。", now: 1)
+        append(&history, "明天开会", now: 2)
+
+        XCTAssertEqual(history.record(now: 2).segments.map(\.text), ["明天开会"],
+                       "敏感历史不得进入推送给 Rust 的上下文")
+    }
+
     func testClearDropsEverything() {
         var history = UserHistoryContext()
         append(&history, "保留", now: 1)

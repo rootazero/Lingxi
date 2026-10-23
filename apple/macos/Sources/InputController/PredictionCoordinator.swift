@@ -387,7 +387,10 @@ public final class TrackBCoordinator {
         segmentCounter &+= 1
         let id = advance(frameGeneration: frameGeneration)
         let proof = outcome == .success ? receipt?.proof(segmentID: segmentCounter) : nil
+        let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "TrackBCoordinator")
+        os_log(.error, log: logger, "[COORD-COMMIT] outcome=%{public}@ receipt=%{public}@ proof=%{public}@ cloudSecure=%{public}d", String(describing: outcome), String(describing: receipt), String(describing: proof), cloudSecure)
         cloudOwnCommitVerified = proof != nil && !cloudSecure
+        os_log(.error, log: logger, "[COORD-COMMIT] cloudOwnCommitVerified=%{public}d", cloudOwnCommitVerified)
         let now = clock()
         ingestKeyMetadata(.l1Commit(identity: id, kind: .ownCommit, outcome: outcome,
                                     segment_id: segmentCounter, proof: proof), now_ms: now)

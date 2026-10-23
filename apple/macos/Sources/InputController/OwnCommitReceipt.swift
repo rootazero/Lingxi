@@ -8,6 +8,7 @@
 import AIHostBridge
 import Foundation
 import InputMethodKit
+import os.log
 
 public struct OwnCommitReceipt: Equatable, Sendable {
     /// 与 Rust `MAX_REWRITE_BYTES` / `MAX_UTF16_UNITS` 一致（transaction.rs）。
@@ -40,9 +41,19 @@ public struct OwnCommitReceipt: Equatable, Sendable {
     /// 插入后立即采样客户端：安全输入时不回读任何文档内容，直接 nil。
     /// 回读只取刚写入的那一段，结果只进本地 Rust 运行时，不出设备。
     static func capture(text: String, client: any IMKTextInput, secure: Bool) -> OwnCommitReceipt? {
-        guard !secure else { return nil }
-        return verify(text: text, postInsertSelection: client.selectedRange()) { range in
-            client.attributedSubstring(from: range)?.string
+        let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "TrackBEdge")
+        guard !secure else {
+            os_log(.error, log: logger, "[RECEIPT] capture rejected: secure=true")
+            return nil
         }
+        let selectedRange = client.selectedRange()
+        os_log(.error, log: logger, "[RECEIPT] capture: text.count=%{public}d selectedRange=%{public}@", text.utf16.count, NSStringFromRange(selectedRange))
+        let result = verify(text: text, postInsertSelection: selectedRange) { range in
+            let substring = client.attributedSubstring(from: range)?.string
+            os_log(.error, log: logger, "[RECEIPT] readback range=%{public}@ result=%{public}@", NSStringFromRange(range), substring ?? "<nil>")
+            return substring
+        }
+        os_log(.error, log: logger, "[RECEIPT] verify result: %{public}@", String(describing: result))
+        return result
     }
 }

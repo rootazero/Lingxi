@@ -85,6 +85,61 @@ final class CandidateNavigationTests: XCTestCase {
         XCTAssertEqual(backend.trace.last, "view:0:0")
     }
 
+    /// 展开后高亮先在五行窗口内逐行移动；越过窗口边界后才滚动一行。
+    /// 收起态保留目标行置顶的旧语义。
+    func testExpandedRowNavigationKeepsCurrentRowInWindowUntilBoundary() throws {
+        let (_, coordinator) = try fixture(count: 80)
+        let rowMeasure: @Sendable (CandidateItem, UInt32) -> CandidateLayoutItem = { item, index in
+            CandidateLayoutItem(absoluteIndex: index, text: item.text, width: 20, keySpan: item.keySpan)
+        }
+        var result = try XCTUnwrap(coordinator.reconcile(
+            highlight: 0, snapshot: snapshot(coordinator, indices: []), expanded: true, measure: rowMeasure
+        ))
+        XCTAssertEqual(result.viewport.rows.map(\.start), [0, 4, 8, 12, 16])
+
+        for expectedRow in 1...4 {
+            let visible = snapshot(coordinator, generation: result.frame.generation,
+                                    highlight: result.frame.highlight,
+                                    indices: result.viewport.items.map(\.absoluteIndex))
+            result = try XCTUnwrap(coordinator.navigate(delta: 1, snapshot: visible,
+                                                         expanded: true, measure: rowMeasure))
+            XCTAssertEqual(result.viewport.start, 0)
+            XCTAssertEqual(result.viewport.highlight, result.viewport.rows[expectedRow].start)
+        }
+
+        let visibleAtBottom = snapshot(coordinator, generation: result.frame.generation,
+                                       highlight: result.frame.highlight,
+                                       indices: result.viewport.items.map(\.absoluteIndex))
+        result = try XCTUnwrap(coordinator.navigate(delta: 1, snapshot: visibleAtBottom,
+                                                     expanded: true, measure: rowMeasure))
+        XCTAssertEqual(result.viewport.rows.map(\.start), [4, 8, 12, 16, 20])
+        XCTAssertEqual(result.viewport.highlight, 20)
+
+        for expectedRow in stride(from: 3, through: 0, by: -1) {
+            let visible = snapshot(coordinator, generation: result.frame.generation,
+                                   highlight: result.frame.highlight,
+                                   indices: result.viewport.items.map(\.absoluteIndex))
+            result = try XCTUnwrap(coordinator.navigate(delta: -1, snapshot: visible,
+                                                         expanded: true, measure: rowMeasure))
+            XCTAssertEqual(result.viewport.start, 4)
+            XCTAssertEqual(result.viewport.highlight, result.viewport.rows[expectedRow].start)
+        }
+
+        let visibleAtTop = snapshot(coordinator, generation: result.frame.generation,
+                                    highlight: result.frame.highlight,
+                                    indices: result.viewport.items.map(\.absoluteIndex))
+        result = try XCTUnwrap(coordinator.navigate(delta: -1, snapshot: visibleAtTop,
+                                                     expanded: true, measure: rowMeasure))
+        XCTAssertEqual(result.viewport.rows.map(\.start), [0, 4, 8, 12, 16])
+        XCTAssertEqual(result.viewport.highlight, 0)
+
+        let boundary = snapshot(coordinator, generation: result.frame.generation,
+                                highlight: result.frame.highlight,
+                                indices: result.viewport.items.map(\.absoluteIndex))
+        XCTAssertNil(try coordinator.navigate(delta: -1, snapshot: boundary,
+                                               expanded: true, measure: rowMeasure))
+    }
+
     /// 重复 activate（activationToken 变化）后，旧 activation 的可见快照一律 stale，
     /// 且不触碰后端（不 query / 不 setView）。新 activation 下重新构造的快照可用。
     func testReactivationMakesPreviousSnapshotStale() throws {
@@ -250,7 +305,7 @@ final class CandidateNavigationTests: XCTestCase {
     }
 
     /// 2026-10-13（spec §11.3 / §10.2 规则 3–4）：展开态行链按 span 网格分行；导航到第 3 行后
-    /// 顶行就是该 span 行，数字 2 选中它的第 2 项（取代旧占位断言）。
+    /// 保留前 5 行的视觉位置，高亮位于第 3 行，数字 2 仍选中当前高亮行的第 2 项（取代旧占位断言）。
     func testDigitAfterRowMoveUsesSpanRow() throws {
         let (backend, coordinator) = try fixture()
         let packing = CandidateRowPacking.spanGrid(columns: 6, columnWidth: 61)
@@ -271,8 +326,8 @@ final class CandidateNavigationTests: XCTestCase {
             result = try XCTUnwrap(coordinator.navigate(delta: 1, snapshot: visible, expanded: true, measure: grid))
         }
         let top = try XCTUnwrap(result.viewport.rows.first)
-        XCTAssertEqual(Array(top.start..<top.end), expected[2])
-        XCTAssertEqual(result.viewport.rows.map { Array($0.start..<$0.end) }, Array(expected[2..<7]))
+        XCTAssertEqual(Array(top.start..<top.end), expected[0])
+        XCTAssertEqual(result.viewport.rows.map { Array($0.start..<$0.end) }, Array(expected[0..<5]))
         let visible = snapshot(coordinator, generation: result.frame.generation, highlight: result.frame.highlight,
                                indices: result.viewport.items.map(\.absoluteIndex))
             .bindingNumberedRows(result.viewport.rows.map { Array($0.start..<$0.end) })

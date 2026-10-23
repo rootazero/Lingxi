@@ -221,8 +221,8 @@ final class KeyEventNormalizerTests: XCTestCase {
 
     /// 有候选时 ↑/↓ → candidateCollapse / candidateExpand（横竖排状态由 controller 处理）。
     func testVerticalKeysExpandCollapseWithCandidates() {
-        XCTAssertEqual(normalize(stroke(KC.up), candidates: true), .candidateCollapse)
-        XCTAssertEqual(normalize(stroke(KC.down), candidates: true), .candidateExpand)
+        XCTAssertEqual(normalize(stroke(KC.up), composition: true, candidates: true), .candidateCollapse)
+        XCTAssertEqual(normalize(stroke(KC.down), composition: true, candidates: true), .candidateExpand)
         // 有 composition 但无候选：回退为旧的高亮移动。
         XCTAssertEqual(
             normalize(stroke(KC.up), composition: true, candidates: false),
@@ -233,8 +233,8 @@ final class KeyEventNormalizerTests: XCTestCase {
             .moveSelection(delta: 1, nowMs: now)
         )
         // `]` = 展开、`[` = 收起（v2 与旧 spec 相反）。
-        XCTAssertEqual(normalize(stroke(KC.leftBracket), candidates: true), .candidateCollapse)
-        XCTAssertEqual(normalize(stroke(KC.rightBracket), candidates: true), .candidateExpand)
+        XCTAssertEqual(normalize(stroke(KC.leftBracket), composition: true, candidates: true), .candidateCollapse)
+        XCTAssertEqual(normalize(stroke(KC.rightBracket), composition: true, candidates: true), .candidateExpand)
     }
 
     /// F1–F12 等系统功能键（常带 `.function`）保持透传，不被吞键。
@@ -653,7 +653,38 @@ final class KeyEventNormalizerTests: XCTestCase {
         )
     }
 
-    /// 无组成时 `-` / `=` 不是翻页键，而是用户想输入的半角符号 → `.char`。
+    func testMinusAndEqualStayOrdinaryWithStaleCandidatesWithoutComposition() {
+        XCTAssertEqual(
+            normalize(stroke(KC.minus, chars: "-"), composition: false, candidates: true),
+            .char(0x2D, nowMs: now)
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.equal, chars: "="), composition: false, candidates: true),
+            .char(0x3D, nowMs: now)
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.leftBracket, chars: "["), composition: false, candidates: true),
+            .passthrough
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.rightBracket, chars: "]"), composition: false, candidates: true),
+            .passthrough
+        )
+    }
+
+    /// 无组成时 stale panel candidates 不能把方向键升级为面板展开/收起。
+    func testVerticalKeysStayNavigationWithoutCompositionEvenWithCandidates() {
+        XCTAssertEqual(
+            normalize(stroke(KC.up), composition: false, candidates: true),
+            .moveSelection(delta: -1, nowMs: now)
+        )
+        XCTAssertEqual(
+            normalize(stroke(KC.down), composition: false, candidates: true),
+            .moveSelection(delta: 1, nowMs: now)
+        )
+    }
+
+    /// 无组成时 `-` / `=` 不是翻页键，而是用户想输入的半角符号 → `.char`.
     ///
     /// 中文输入法在**尚未开始组成**时按 `-`/`=`，用户意图是输入半角 `-`/`=`（例如写
     /// `e-mail`、`a=b`），不是翻候选页。因此这里必须走 Track A 的 `.char`，而不是透传给
@@ -956,42 +987,42 @@ final class KeyEventNormalizerTests: XCTestCase {
     func testBracketKeyCodeWinsOverCharacters() {
         // keyCode 33 (leftBracket) with various chars → candidateCollapse when hasCandidates
         XCTAssertEqual(
-            normalize(stroke(KC.leftBracket, chars: "["), candidates: true),
+            normalize(stroke(KC.leftBracket, chars: "["), composition: true, candidates: true),
             .candidateCollapse
         )
         XCTAssertEqual(
-            normalize(stroke(KC.leftBracket, chars: "【"), candidates: true),
+            normalize(stroke(KC.leftBracket, chars: "【"), composition: true, candidates: true),
             .candidateCollapse,
             "keyCode 33 with full-width char should still map to collapse"
         )
         XCTAssertEqual(
-            normalize(stroke(KC.leftBracket, chars: "】"), candidates: true),
+            normalize(stroke(KC.leftBracket, chars: "】"), composition: true, candidates: true),
             .candidateCollapse,
             "keyCode 33 with mismatched full-width char should still map to collapse"
         )
         XCTAssertEqual(
-            normalize(stroke(KC.leftBracket, chars: nil), candidates: true),
+            normalize(stroke(KC.leftBracket, chars: nil), composition: true, candidates: true),
             .candidateCollapse,
             "keyCode 33 with nil chars should still map to collapse"
         )
 
         // keyCode 30 (rightBracket) with various chars → candidateExpand when hasCandidates
         XCTAssertEqual(
-            normalize(stroke(KC.rightBracket, chars: "]"), candidates: true),
+            normalize(stroke(KC.rightBracket, chars: "]"), composition: true, candidates: true),
             .candidateExpand
         )
         XCTAssertEqual(
-            normalize(stroke(KC.rightBracket, chars: "【"), candidates: true),
+            normalize(stroke(KC.rightBracket, chars: "【"), composition: true, candidates: true),
             .candidateExpand,
             "keyCode 30 with full-width char should still map to expand"
         )
         XCTAssertEqual(
-            normalize(stroke(KC.rightBracket, chars: "】"), candidates: true),
+            normalize(stroke(KC.rightBracket, chars: "】"), composition: true, candidates: true),
             .candidateExpand,
             "keyCode 30 with mismatched full-width char should still map to expand"
         )
         XCTAssertEqual(
-            normalize(stroke(KC.rightBracket, chars: nil), candidates: true),
+            normalize(stroke(KC.rightBracket, chars: nil), composition: true, candidates: true),
             .candidateExpand,
             "keyCode 30 with nil chars should still map to expand"
         )

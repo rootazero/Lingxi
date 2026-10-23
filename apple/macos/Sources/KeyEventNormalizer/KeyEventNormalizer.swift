@@ -100,7 +100,7 @@ public enum KeyEventNormalizer {
             case .selectNext:
                 return .moveSelection(delta: 1, nowMs: nowMs)
             case .vertical(let delta):
-                if hasCandidates {
+                if hasComposition && hasCandidates {
                     return delta < 0 ? .candidateCollapse : .candidateExpand
                 }
                 return .moveSelection(delta: delta, nowMs: nowMs)
@@ -181,7 +181,7 @@ public enum KeyEventNormalizer {
         case KeyCode.leftBracket, KeyCode.rightBracket:
             // 按用户键位约定：`]` 展开候选面板，`[` 收拢候选面板。
             // 只有无 Shift 才是面板快捷键：Shift+[ / Shift+] 继续输入 `{` / `}`。
-            guard hasCandidates else { return .passthrough }
+            guard hasComposition && hasCandidates else { return .passthrough }
             guard !stroke.modifiers.contains(.shift) else { break }
             return stroke.keyCode == KeyCode.rightBracket
                 ? .candidateExpand

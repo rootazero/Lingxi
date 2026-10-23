@@ -1498,6 +1498,7 @@ public final class InputController: IMKInputController {
             }
             return (session?.hasComposition ?? false, hasAcceptedCandidates || panelHasCandidates)
         }
+        let activeCandidates = hasComposition && hasCandidates
         // 空组合退格属于客户端编辑。FFI 即使 no-op 也推进 generation，不能用世代
         // 推进推断 Delete 被消费；返回 false 保留选区/emoji/长按删除的原生语义。
         if event.keyCode == 51 && !hasComposition {
@@ -1658,7 +1659,8 @@ public final class InputController: IMKInputController {
                 characters: characters,
                 keyCode: event.keyCode,
                 modifiers: event.modifierFlags,
-                hasCandidates: hasCandidates
+                hasCandidates: activeCandidates,
+                hasComposition: hasComposition
            ) {
             // v2：结构化 ASCII 直通（URL / email / IP / date / time / 数字 / 路径）。
             // 判定只依赖本次连续 token；token 未成结构时保持原 P4（全角）行为。
@@ -1766,13 +1768,15 @@ public final class InputController: IMKInputController {
             }
         }
 
+        // 候选面板只属于当前有效的输入组合。面板可能在客户端刚清空组合后
+        // 仍保留一个旧 frame；不能让这个 stale mirror 抢走普通 `-`/`=`/`[`/`]`。
         let semantic = KeyEventNormalizer.normalize(
-            event,
-            hasComposition: hasComposition,
-            hasCandidates: hasCandidates,
-            nowMs: nowMs,
-            tabBoundToCandidatePage: tabBoundToCandidatePage
-        )
+                event,
+                hasComposition: hasComposition,
+                hasCandidates: activeCandidates,
+                nowMs: nowMs,
+                tabBoundToCandidatePage: tabBoundToCandidatePage
+            )
 
         // bridge 之前的路由分派（spec §5）：只有引擎事件允许进入 Rust。
         // 走 `dispatch`（显式携带引擎事件的分派决策）：`.passToClient` /
@@ -3157,14 +3161,15 @@ extension InputController {
         characters: String,
         keyCode: UInt16,
         modifiers: NSEvent.ModifierFlags,
-        hasCandidates: Bool
+        hasCandidates: Bool,
+        hasComposition: Bool = false
     ) -> Bool {
         guard modifiers.isDisjoint(with: handedBackModifiers) else { return false }
         // 物理 `[`/`]`/`-`/`=`（33/30/27/24）在候选面板里是 expand/collapse 与 prev/next page：
         // 有候选且无 Shift 时必须在字符映射之前交还给候选路径，不得被标点 flush 抢走。
         // Shift 产生的 `{`/`}`/`_`/`+` 是用户输入的标点（已提交规格，见
         // `testShiftedLeftBracketWithCandidatesInsertsFullwidthBrace`），不在此交还。
-        if hasCandidates, !modifiers.contains(.shift),
+        if hasComposition, hasCandidates, !modifiers.contains(.shift),
            keyCode == HostKeyCode.leftBracket || keyCode == HostKeyCode.rightBracket
             || keyCode == HostKeyCode.minus || keyCode == HostKeyCode.equal {
             return false

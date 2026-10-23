@@ -12,13 +12,16 @@ extension InputController {
     @discardableResult
     func navigateV2(_ intent: V2NavigationIntent, moved: ((Bool) -> Void)? = nil) -> Bool {
         let panel = panel
+        CandidatePanelDebugTrace.write("[navigate.begin] intent=\(String(describing: intent)) expanded=\(MainActor.assumeIsolated { panel.isExpanded }) rows=\(MainActor.assumeIsolated { panel.currentViewport?.rows.count ?? -1 }) visible=\(MainActor.assumeIsolated { panel.visibleSnapshot != nil })")
         guard let publication = hostContext.sync({ installedV2Publication }) else {
+            CandidatePanelDebugTrace.write("[navigate.fail] reason=no-publication")
             moved?(false)
             return true
         }
         guard let frozen = v2Geometry, v2GeometryIsCurrent(frozen), let navigation,
               let visible = MainActor.assumeIsolated({ panel.visibleSnapshot }), visible.isAIActive,
               let measurement = navigationMeasurement else {
+            CandidatePanelDebugTrace.write("[navigate.fail] reason=precondition geometry=\(v2Geometry != nil) nav=\(navigation != nil) visible=\(MainActor.assumeIsolated { panel.visibleSnapshot != nil }) ai=\(MainActor.assumeIsolated { panel.visibleSnapshot?.isAIActive ?? false }) measurement=\(navigationMeasurement != nil) expanded=\(MainActor.assumeIsolated { panel.isExpanded })")
             moved?(false)
             failV2Navigation(); return true
         }
@@ -63,12 +66,15 @@ extension InputController {
             let success = MainActor.assumeIsolated {
                 coordinator?.navigateV2(start: plan.start, highlight: plan.highlight, stableID: stableID, kind: .keyboard) == true
             }
-            if success { moved?(plan.highlight != visible.highlight) }
-            else {
+            if success {
+                CandidatePanelDebugTrace.write("[navigate.success] intent=\(String(describing: intent)) planStart=\(plan.start) highlight=\(plan.highlight) expanded=\(MainActor.assumeIsolated { panel.isExpanded }) rows=\(MainActor.assumeIsolated { panel.currentViewport?.rows.count ?? -1 })")
+                moved?(plan.highlight != visible.highlight)
+            } else {
                 moved?(false)
                 if hostContext.sync({ installedV2Publication != nil }) { failV2Navigation() }
             }
         } catch {
+            CandidatePanelDebugTrace.write("[navigate.fail] reason=error \(String(describing: error)) expanded=\(MainActor.assumeIsolated { panel.isExpanded }) rows=\(MainActor.assumeIsolated { panel.currentViewport?.rows.count ?? -1 })")
             moved?(false)
             failV2Navigation()
         }

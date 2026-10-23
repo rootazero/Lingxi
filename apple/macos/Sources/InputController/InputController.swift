@@ -876,11 +876,13 @@ public final class InputController: IMKInputController {
 
     /// 以面板当前帧重新走 ``displayCandidates``：重配协调器（含 packing）并 reconcile 高亮行。
     private func redisplayCurrentFrame(client: (any IMKTextInput)?) {
+        let panel = self.panel
+        CandidatePanelDebugTrace.write("[redisplay.begin] expanded=\(MainActor.assumeIsolated { panel.isExpanded }) rows=\(MainActor.assumeIsolated { panel.currentViewport?.rows.count ?? -1 }) visible=\(MainActor.assumeIsolated { panel.visibleSnapshot != nil }) v2=\(hostContext.sync { installedV2Publication != nil })")
         if hostContext.sync({ installedV2Publication != nil }) {
             navigateV2(.reconcile)
+            CandidatePanelDebugTrace.write("[redisplay.v2.done] expanded=\(MainActor.assumeIsolated { panel.isExpanded }) rows=\(MainActor.assumeIsolated { panel.currentViewport?.rows.count ?? -1 }) visible=\(MainActor.assumeIsolated { panel.visibleSnapshot != nil })")
             return
         }
-        let panel = self.panel
         guard let frame = MainActor.assumeIsolated({ panel.currentFrame }), let client else { return }
         displayCandidates(frame: frame, client: client,
             showsComposition: SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure()).panelShowsCompositionText)
@@ -1830,11 +1832,13 @@ public final class InputController: IMKInputController {
         let expanded = MainActor.assumeIsolated { panel.isExpanded }
         let nowMs = Self.monotonicMilliseconds()
         let client = hostContext.sync { session?.client }
+        CandidatePanelDebugTrace.write("[directive.begin] directive=\(String(describing: directive)) expanded=\(expanded) hasCandidates=\(hasCandidates) visibleCurrent=\(visibleIsCurrent) visibleRows=\(visible?.numberedRows?.count ?? -1) frameCandidates=\(panelFrame?.candidates.count ?? -1) v2=\(hostContext.sync { installedV2Publication != nil }) v2Geometry=\(v2Geometry != nil)")
         let decision = CandidatePanelDirectiveRouting.decision(
             hasCandidates: hasCandidates,
             orientation: orientation,
             visibleIsCurrent: visibleIsCurrent
         )
+        CandidatePanelDebugTrace.write("[directive.decision] directive=\(String(describing: directive)) consumed=\(decision.consumed) mayAct=\(decision.mayAct) orientation=\(String(describing: orientation))")
         guard decision.consumed else { return false }
         clearSupplementFocus()
 
@@ -1855,10 +1859,13 @@ public final class InputController: IMKInputController {
                 }
             }
             if actionChanged { v2GeometrySyncPanelState() }
+            CandidatePanelDebugTrace.write("[directive.recovery.sync] expanded=\(MainActor.assumeIsolated { panel.isExpanded }) rows=\(MainActor.assumeIsolated { panel.currentViewport?.rows.count ?? -1 }) navMeasure=\(navigationMeasurement != nil)")
             if hostContext.sync({ installedV2Publication != nil }),
                rebindV2PanelFrame(frame: frame, client: client) {
+                CandidatePanelDebugTrace.write("[directive.recovery] v2Rebind=success expanded=\(MainActor.assumeIsolated { panel.isExpanded }) rows=\(MainActor.assumeIsolated { panel.currentViewport?.rows.count ?? -1 })")
                 return true
             }
+            CandidatePanelDebugTrace.write("[directive.recovery] v2Rebind=failed fallback=displayCandidates")
             displayCandidates(frame: frame, client: client,
                 showsComposition: SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure()).panelShowsCompositionText)
             return true
@@ -1877,6 +1884,7 @@ public final class InputController: IMKInputController {
         if directive == .expand {
             if !expanded {
                 let actionChanged = MainActor.assumeIsolated { panel.expandCandidates() }
+                CandidatePanelDebugTrace.write("[directive.expand] actionChanged=\(actionChanged) expanded=\(MainActor.assumeIsolated { panel.isExpanded }) rows=\(MainActor.assumeIsolated { panel.currentViewport?.rows.count ?? -1 })")
                 if actionChanged {
                     v2GeometrySyncPanelState()
                     redisplayCurrentFrame(client: client)
@@ -2995,6 +3003,7 @@ public final class InputController: IMKInputController {
         }
 
         guard let navigation else { return }
+        CandidatePanelDebugTrace.write("[display.begin] candidates=\(frame.candidates.count) generation=\(frame.generation) expanded=\(MainActor.assumeIsolated { panel.isExpanded }) currentRows=\(MainActor.assumeIsolated { panel.currentViewport?.rows.count ?? -1 })")
         // 屏幕约束必须在组合入口与任何导航测量 / 首次绘制之前落定：导航视口宽度、
         // 布局宽度、hit / AX 帧都由它派生，晚设会让三套几何分叉。
         let (fits, horizontal) = MainActor.assumeIsolated {
@@ -3032,15 +3041,18 @@ public final class InputController: IMKInputController {
             navigationMeasurement = values
             let snapshot = visibleSnapshot(frame: frame, indices: [])
             let expanded = MainActor.assumeIsolated { panel.isExpanded }
+            CandidatePanelDebugTrace.write("[display.measure] packing=\(String(describing: values.packing)) expanded=\(expanded) total=\(total)")
             let result = try hostContext.sync {
                 try navigation.reconcile(highlight: frame.highlight, snapshot: snapshot, expanded: expanded,
                                          measure: Self.measure(using: values))
             }
             guard let result else { throw CandidateNavigationError.invalidSlice }
+            CandidatePanelDebugTrace.write("[display.result] rows=\(result.viewport.rows.count) items=\(result.viewport.items.count) expanded=\(expanded)")
             applyNavigation(frame: result.frame, viewport: result.viewport,
                 visible: visibleSnapshot(frame: result.frame, indices: result.viewport.items.map(\.absoluteIndex)),
                 numberMetrics: values.numberMetrics, client: client)
         } catch {
+            CandidatePanelDebugTrace.write("[display.fail] error=\(String(describing: error)) expanded=\(MainActor.assumeIsolated { panel.isExpanded })")
             // 不生成零宽占位或以 FFI 的 45 项冒充可见集合。
             MainActor.assumeIsolated { panel.hide(preserveComposition: true) }
         }

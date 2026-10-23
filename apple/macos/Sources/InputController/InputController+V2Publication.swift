@@ -51,9 +51,13 @@ extension InputController {
         guard var frozen = v2Geometry else { return }
         let panel = self.panel
         let state = MainActor.assumeIsolated { (panel.layoutPreferences, panel.isExpanded) }
+        CandidatePanelDebugTrace.write("[geometry.sync.begin] expanded=\(state.1) frozenExpanded=\(frozen.expanded) navMeasure=\(navigationMeasurement != nil)")
         // 必须与 ``v2GeometryIsCurrent`` 的取法一致（`hasCorrections: false`）：
         // 那里整份 `measurement` 做相等比较，`textLeading` 不同就会判成失效。
-        guard let measurement = v2Measurement(hasCorrections: false) else { return }
+        guard let measurement = v2Measurement(hasCorrections: false) else {
+            CandidatePanelDebugTrace.write("[geometry.sync.fail] reason=no-measurement")
+            return
+        }
         let navigationReady = hostContext.sync { () -> Bool in
             guard let navigation else { return false }
             do {
@@ -74,6 +78,7 @@ extension InputController {
         frozen.measurement = measurement
         navigationMeasurement = measurement
         v2Geometry = frozen
+        CandidatePanelDebugTrace.write("[geometry.sync.done] expanded=\(frozen.expanded) packing=\(String(describing: measurement.packing)) navMeasure=true")
     }
 
     func trackBInitialV2PageCount() -> UInt32? {

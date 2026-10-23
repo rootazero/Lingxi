@@ -455,6 +455,7 @@ public final class CandidatePanelController {
         lastFrame = frame
         lastViewport = viewport
         lastVisible = visible
+        CandidatePanelDebugTrace.write("[panel.show.viewport] rows=\(viewport.rows.count) items=\(viewport.items.count) expanded=\(isExpanded) visibleRows=\(visible.numberedRows?.count ?? -1) generation=\(frame.generation)")
         lastNumberMetrics = numberMetrics
         listView.message = nil
         listView.snapshot = frame
@@ -515,6 +516,7 @@ public final class CandidatePanelController {
         listView.snapshot = nil
         listView.message = nil
         isExpanded = false
+        CandidatePanelDebugTrace.write("[panel.hide] preserve=\(preserveComposition) expanded=false")
         if !preserveComposition { isComposing = false }
         panel?.orderOut(nil)
     }
@@ -601,6 +603,7 @@ public final class CandidatePanelController {
         guard layoutPreferences.orientation == .horizontal, !isExpanded else { return false }
         // 展开态在网格下方另起补充行；当前合法 L2 候选不因切换布局丢失。
         isExpanded = true
+        CandidatePanelDebugTrace.write("[panel.expand] expanded=true rows=\(lastViewport?.rows.count ?? -1)")
         return true
     }
 

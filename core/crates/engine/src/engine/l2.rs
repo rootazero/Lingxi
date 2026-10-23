@@ -84,7 +84,7 @@ impl Engine {
             {
                 return Err(L2TokenError::Binding);
             }
-            let syllables = self.validate_l2_reading(candidate, stamp)?;
+            let syllables = self.validate_l2_exact_coverage(candidate, stamp)?;
             let prior = self
                 .ai_commits
                 .entries
@@ -157,11 +157,27 @@ impl Engine {
         Ok(())
     }
 
-    pub(super) fn validate_l2_reading(
+    /// Proof of `exact input-to-pinyin coverage`, **not** a claim that the local
+    /// lexicon knows this word.
+    ///
+    /// L2 exists to cover exactly what the local dictionary lacks, so a candidate
+    /// must NOT be required to exist in the Lexicon (whole word or per-character).
+    /// What Rust proves is narrower and still meaningful: the declared canonical
+    /// syllable sequence spells out the *entire* current raw key span through
+    /// exact scheme edges, bound to the live registration stamp by digest and
+    /// span. Rejecting candidates whose text is unknown locally would make every
+    /// OOV AI suggestion unprovable, which is the bug this gate fixes.
+    ///
+    /// Text/syllable *correspondence* (which hanzi really reads like this) is
+    /// established upstream: Swift normalizes provider pinyin strictly and only
+    /// forwards claims whose pinyin equals the requested whole-syllable sequence.
+    pub(super) fn validate_l2_exact_coverage(
         &self,
         candidate: &L2CandidateClaim,
         stamp: &L2RegistrationStamp,
     ) -> Result<Vec<u16>, L2TokenError> {
+        // Structural constraints stay: Han-only text, length/control characters,
+        // canonical syllables, exact proof kind, L2 source.
         candidate.validate().map_err(|_| L2TokenError::Reading)?;
         if candidate.key_span != stamp.remaining_key_span
             || candidate.proof_digest != candidate.digest_for(stamp)
@@ -176,7 +192,6 @@ impl Engine {
             .collect::<Result<_, _>>()?;
         if !crate::correction::exact_path_exists(self, self.keys(), &syllables)
             .map_err(|_| L2TokenError::Reading)?
-            || !self.has_local_reading(&candidate.text, &syllables)
         {
             return Err(L2TokenError::Reading);
         }
@@ -187,7 +202,7 @@ impl Engine {
     ///
     /// 默认**不学习**：AI 词不写入 L1 学习层，除非宿主显式上报用户学习开关并通过
     /// [`Self::select_l2_candidate_with_learning`] 传入 `true`，且引擎学习本身开启。
-    /// 失败（未知 / 过期 / 已消费 / 本地读音或全 span 不符）不提交、不学习、不清注册表。
+    /// 失败（未知 / 过期 / 已消费 / 完整 key path 覆盖不符）不提交、不学习、不清注册表。
     pub fn select_l2_candidate(&mut self, token_id: u64) -> Result<Frame, L2TokenError> {
         self.select_l2_candidate_with_learning(token_id, false)
     }
@@ -209,9 +224,10 @@ impl Engine {
         let stamp = entry.stamp.clone();
         let candidate = entry.candidate.clone();
         let syllables = entry.syllables.clone();
-        // 2. 过期（合成/上下文/词表 epoch 变化）与本地重证明：exact 全 span + 本地读音。
+        // 2. 过期（合成/上下文/词表 epoch 变化）与重证明：exact 全 span 的输入→拼音覆盖。
+        //    词条本身允许在本地词库之外——L2 的意义正是补词库短板。
         self.validate_l2_stamp(&stamp)?;
-        self.validate_l2_reading(&candidate, &stamp)?;
+        self.validate_l2_exact_coverage(&candidate, &stamp)?;
         if syllables.is_empty() {
             return Err(L2TokenError::Reading);
         }
@@ -237,19 +253,5 @@ impl Engine {
         let mut frame = self.frame();
         frame.commit = Some(commit);
         Ok(frame)
-    }
-
-    /// Prefer whole-word proof, then per-character proof. Never trust provider pinyin.
-    fn has_local_reading(&self, text: &str, syllables: &[u16]) -> bool {
-        let lexicon = self.lexicon();
-        if lexicon.find(syllables, text).is_some() {
-            return true;
-        }
-        if text.chars().count() != syllables.len() {
-            return false;
-        }
-        text.chars()
-            .zip(syllables)
-            .all(|(c, s)| lexicon.find(&[*s], &c.to_string()).is_some())
     }
 }

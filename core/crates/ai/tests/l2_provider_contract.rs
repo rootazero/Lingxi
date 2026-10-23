@@ -195,7 +195,7 @@ fn example_engine(entries: &[(&str, &str)], keys: &[u8]) -> (Engine, format::L2R
 }
 
 #[test]
-fn tishici_can_produce_prompt_word_after_local_reading_proof() {
+fn tishici_accepts_multiple_oov_candidates_with_exact_coverage() {
     let (e, engine_stamp) =
         example_engine(&[("提", "ti"), ("示", "shi"), ("词", "ci")], b"tishici");
     let request = request_for_stamp(
@@ -220,7 +220,7 @@ fn tishici_can_produce_prompt_word_after_local_reading_proof() {
             .iter()
             .map(|candidate| candidate.text.as_str())
             .collect::<Vec<_>>(),
-        vec!["提示词"]
+        vec!["提示此", "提示词"]
     );
 }
 
@@ -281,20 +281,19 @@ fn validate(
     .unwrap()
 }
 #[test]
-fn raw_claim_does_not_supply_reading_authority_or_selectable_token() {
+fn exact_coverage_accepts_oov_text_without_making_registration_selectable() {
     let (mut e, s) = setup();
-    // Correctly-shaped text/pinyin with wrong local reading cannot become a candidate.
+    // Both Han candidates cover the complete current pinyin. The local lexicon
+    // must not decide which one exists: L2 fills that gap.
     let out = validate(
         &response(vec![word("好你", "ni hao"), word("拟好", "ni hao")]),
         &e,
         &s,
     );
     let (candidates, registration) = out.registration_input();
-    assert_eq!(candidates.len(), 1);
-    assert_eq!(
-        candidates[0].text, "拟好",
-        "per-character proof permits an out-of-lexicon word"
-    );
+    assert_eq!(candidates.len(), 2);
+    assert_eq!(candidates[0].text, "好你");
+    assert_eq!(candidates[1].text, "拟好");
     let ids = e.register_l2_candidates(candidates, &registration).unwrap();
     assert!(
         e.preview_l2_candidate(ids[0]).is_err(),

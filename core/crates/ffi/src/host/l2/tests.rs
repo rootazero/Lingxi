@@ -624,32 +624,30 @@ fn stale_state_fails_closed_but_l1_remains_publishable() {
 }
 
 #[test]
-fn forged_wire_value_cannot_cross_local_validation_and_falls_back_to_l1() {
+fn out_of_dictionary_wire_value_enters_l2_when_key_coverage_matches() {
     let host = Host::new();
     let stamp = host.prepare();
     let mut result = host.result(&stamp, L2_ONLY_WORD);
     let mut claim = (*result.replacement_candidates[0]).clone();
+    // 「猫」不在本地候选/词库，但它仍是合法 Han L2 文本；准入只绑定当前完整 hao 输入。
     claim.text = "猫".into();
     claim.proof_digest = claim.digest_for(&stamp.registration_stamp());
     result.replacement_candidates[0] = format::ValidatedL2Candidate::from_wire(claim).unwrap();
-    assert!(
-        result.validate_against(&stamp).is_ok(),
-        "wire equality is not provenance"
-    );
-    // The compatibility writer strips proof fields; the Engine cannot prove the
-    // forged raw word, so local validation drops it. Nothing appendable remains and
-    // the delivery degrades to the already published L1 batch: Ok, no overlay, no
-    // tokens, pending request cleared.
+    assert!(result.validate_against(&stamp).is_ok());
+
     assert_eq!(host.deliver(&result).0, LxStatus::Ok);
-    assert!(host.inner().l2_overlay.is_none(), "no overlay is published");
+    let overlay = host
+        .inner()
+        .l2_overlay
+        .as_ref()
+        .expect("OOV L2 is published");
+    assert_eq!(overlay.result.replacement_candidates.len(), 1);
+    assert_eq!(overlay.result.replacement_candidates[0].text, "猫");
     assert!(
-        host.inner().l2_input.is_none(),
-        "pending request is cleared"
-    );
-    let frame = host.inner().publish().unwrap();
-    assert!(
-        unsafe { (*frame).candidate_count } > 0,
-        "L1 remains publishable"
+        host.inner()
+            .engine
+            .preview_l2_candidate(overlay.token_ids[0])
+            .is_ok()
     );
 }
 

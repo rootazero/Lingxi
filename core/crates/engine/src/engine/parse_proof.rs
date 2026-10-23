@@ -1,4 +1,6 @@
-//! Read-only exact parse evidence for a locally verified L2 candidate.
+//! Read-only exact parse evidence for an L2 candidate whose declared pinyin
+//! covers the current raw key span. It is an equality record over scheme edges,
+//! not an assertion that the local lexicon contains the candidate text.
 use super::Engine;
 use crate::l2_token::L2TokenError;
 use format::L2RegistrationStamp;
@@ -13,7 +15,7 @@ impl Engine {
         stamp: &L2RegistrationStamp,
     ) -> Result<ParseProof, L2TokenError> {
         self.validate_l2_stamp(stamp)?;
-        let syllables = self.validate_l2_reading(candidate, stamp)?;
+        let syllables = self.validate_l2_exact_coverage(candidate, stamp)?;
         let spans = self
             .exact_syllable_spans(&syllables)
             .ok_or(L2TokenError::Reading)?;

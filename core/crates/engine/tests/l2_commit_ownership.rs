@@ -2,7 +2,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use engine::testkit::{FakeLearner, LearnLog, user_dictionary};
 use engine::{
-    Base, CommitError, Engine, EngineConfig, InputScheme, KeyEvent, PreparedCommit, SegmentSource,
+    Base, CommitError, Engine, EngineConfig, InputScheme, KeyEvent, L2TokenError, PreparedCommit,
+    SegmentSource,
 };
 use format::ai_contract::{
     AssociationIdentity, CandidateSource, CommitSource, L2CandidateClaim, ProofKind, digest,
@@ -238,24 +239,33 @@ fn key_fingerprints_distinguish_raw_audit_from_canonical_key_binding() {
 }
 
 #[test]
-fn local_reading_and_source_cannot_be_forged_by_provider_shape_validation() {
+fn exact_coverage_and_source_cannot_be_forged_by_provider_shape_validation() {
     let (e, log) = setup(b"nihao");
     let s = e.l2_registration_stamp();
-    for mut c in [candidate("好你", &s), candidate("你好", &s)] {
-        if c.text == "你好" {
-            c.source = CandidateSource::L1;
-        }
-        c.proof_digest = c.digest_for(&s);
-        if c.source == CandidateSource::L1 {
-            assert!(c.validate().is_err());
-        } else {
-            assert!(e.prove_l2_candidate(&c, &s).is_err());
-        }
-    }
-    let mut c = candidate("你好", &s);
-    c.normalized_syllables[0] = "ni1".into();
-    c.proof_digest = c.digest_for(&s);
-    assert!(c.validate().is_err());
+    let mut oov = candidate("好你", &s);
+    oov.proof_digest = oov.digest_for(&s);
+    assert!(
+        e.prove_l2_candidate(&oov, &s).is_ok(),
+        "OOV text uses exact key coverage"
+    );
+
+    let mut wrong_order = candidate("你好", &s);
+    wrong_order.normalized_syllables = vec!["hao".into(), "ni".into()];
+    wrong_order.proof_digest = wrong_order.digest_for(&s);
+    assert_eq!(
+        e.prove_l2_candidate(&wrong_order, &s).err(),
+        Some(L2TokenError::Reading)
+    );
+
+    let mut wrong_source = candidate("你好", &s);
+    wrong_source.source = CandidateSource::L1;
+    wrong_source.proof_digest = wrong_source.digest_for(&s);
+    assert!(wrong_source.validate().is_err());
+
+    let mut noncanonical = candidate("你好", &s);
+    noncanonical.normalized_syllables[0] = "ni1".into();
+    noncanonical.proof_digest = noncanonical.digest_for(&s);
+    assert!(noncanonical.validate().is_err());
     assert!(log.commits().is_empty());
 }
 

@@ -279,10 +279,9 @@ fn provider_order_preserved_and_invalid_sibling_dropped() {
         vec!["你好", "拟好"]
     );
 
-    // A proof-invalid sibling ("好你" is unprovable for "ni hao") is dropped
-    // without poisoning its valid sibling.
+    // A structurally invalid sibling is dropped without poisoning its valid sibling.
     let out = validate(
-        &response(vec![word("好你", "ni hao"), word("拟好", "ni hao")]),
+        &response(vec![word("bad!", "ni hao"), word("拟好", "ni hao")]),
         &e,
         &stamp,
     );

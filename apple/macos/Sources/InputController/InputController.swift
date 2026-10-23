@@ -1827,17 +1827,44 @@ public final class InputController: IMKInputController {
             $0.layoutRevision == layoutRevision
         } ?? false
         let orientation = MainActor.assumeIsolated { panel.layoutPreferences.orientation }
+        let expanded = MainActor.assumeIsolated { panel.isExpanded }
+        let nowMs = Self.monotonicMilliseconds()
+        let client = hostContext.sync { session?.client }
         let decision = CandidatePanelDirectiveRouting.decision(
             hasCandidates: hasCandidates,
             orientation: orientation,
             visibleIsCurrent: visibleIsCurrent
         )
         guard decision.consumed else { return false }
-        guard decision.mayAct else { return true }
         clearSupplementFocus()
-        let expanded = MainActor.assumeIsolated { panel.isExpanded }
-        let nowMs = Self.monotonicMilliseconds()
-        let client = hostContext.sync { session?.client }
+
+        // 首次展开可能与候选帧/布局镜像刷新交错：此时旧 visible snapshot 会暂时
+        // 不存在或已过期。按键仍属于当前 composition，不能把它静默消费掉；用当前
+        // panel frame 重建导航视口后完成同一个展开/收起动作。
+        if !decision.mayAct,
+           orientation == .horizontal,
+           let frame = panelFrame,
+           !frame.candidates.isEmpty,
+           let client {
+            let actionChanged = MainActor.assumeIsolated {
+                switch directive {
+                case .expand:
+                    return !panel.isExpanded && panel.expandCandidates()
+                case .collapse:
+                    return panel.isExpanded && panel.collapseCandidates()
+                }
+            }
+            if actionChanged { v2GeometrySyncPanelState() }
+            if hostContext.sync({ installedV2Publication != nil }),
+               rebindV2PanelFrame(frame: frame, client: client) {
+                return true
+            }
+            displayCandidates(frame: frame, client: client,
+                showsComposition: SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure()).panelShowsCompositionText)
+            return true
+        }
+
+        guard decision.mayAct else { return true }
 
         // 竖排永不展开/收起：Up/Down（以及 `[`/`]`）按正常上/下一项移动。
         if orientation == .vertical {
@@ -2881,6 +2908,43 @@ public final class InputController: IMKInputController {
             }
         }
         return receipt
+    }
+
+    /// Panel-only refresh may clear the visible snapshot while an AI publication remains
+    /// installed. Rebind that snapshot from the publication before asking V2 to reconcile;
+    /// otherwise `navigateV2` correctly rejects the missing snapshot and the first expand
+    /// key is consumed without changing the viewport.
+    private func rebindV2PanelFrame(frame: FrameSnapshot, client: any IMKTextInput) -> Bool {
+        guard let publication = hostContext.sync({ installedV2Publication }),
+              publication.receipt.frameGeneration == frame.generation,
+              let navigation else { return false }
+        guard UInt64(frame.windowStart) + UInt64(frame.candidates.count) <= UInt64(UInt32.max) else {
+            return false
+        }
+        let indices = frame.windowStart..<(frame.windowStart + UInt32(frame.candidates.count))
+        let indexSet = Set(indices)
+        let stableIDs = publication.stableIDsByAbsolute.filter { indexSet.contains($0.key) }
+        guard stableIDs.count == frame.candidates.count else { return false }
+        let visible = hostContext.sync {
+            VisibleCandidateSnapshot(
+                activation: currentActivation,
+                handleIdentity: navigation.handleIdentity,
+                generation: frame.generation,
+                candidateRevision: navigation.candidateRevision,
+                layoutRevision: navigation.layoutRevision,
+                displayRevision: publication.displayRevision,
+                absoluteIndices: Array(indices),
+                highlight: frame.highlight,
+                promotionStableIDs: stableIDs)
+        }
+        guard let visible else { return false }
+        let cursor = cursorRect(for: client, markedLength: (frame.markedText as NSString).length)
+        let panel = self.panel
+        MainActor.assumeIsolated {
+            panel.show(frame: frame, cursorRect: cursor,
+                targetScreen: Self.screen(containing: cursor), visible: visible)
+        }
+        return navigateV2(.reconcile)
     }
 
     /// 候选入口统一建立真实布局；查询不触及文档，导航结果也不再次进入 apply。

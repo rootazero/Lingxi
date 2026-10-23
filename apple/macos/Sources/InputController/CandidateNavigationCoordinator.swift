@@ -542,8 +542,24 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
             throw CandidateNavigationError.invalidSlice
         }
         try prepareRows(start: plan.start, generation: frame.generation, expanded: expanded, measure: measure)
+        let sourceItems: [CandidateItem]
+        if expanded, frame.hasMore {
+            let slice = try bridge.querySlice(
+                expectedGeneration: frame.generation,
+                start: frame.windowStart,
+                limit: UInt32(CandidateLayoutEngine.maximumCandidateWindow))
+            guard slice.generation == frame.generation,
+                  slice.actualStart == frame.windowStart,
+                  !slice.items.isEmpty else {
+                throw CandidateNavigationError.invalidSlice
+            }
+            sourceItems = slice.items
+            CandidatePanelDebugTrace.write("[accept.expandedSlice] frameItems=\(frame.candidates.count) queriedItems=\(slice.items.count) total=\(slice.total) start=\(slice.actualStart)")
+        } else {
+            sourceItems = frame.candidates
+        }
         let items = try buildLayoutItems(
-            items: frame.candidates,
+            items: sourceItems,
             start: frame.windowStart,
             measure: measure
         )

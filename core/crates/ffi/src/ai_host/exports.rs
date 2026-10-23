@@ -16,6 +16,8 @@
 
 use core::ptr;
 use core::slice;
+#[cfg(target_os = "macos")]
+use std::ffi::CString;
 use std::io::Write;
 
 use ai::{
@@ -393,7 +395,43 @@ fn run_event(
     Ok((effects, mixed_navigation))
 }
 
-pub(crate) fn l2_probe(message: impl core::fmt::Display) {
+pub(crate) fn l2_diagnostic(
+    event: &'static str,
+    reason: &'static str,
+    request_id: u64,
+    generation: u64,
+    composition_revision: u64,
+    l1_revision: u64,
+    response_count: usize,
+    accepted_count: usize,
+    rejected_count: usize,
+) {
+    let line = format!(
+        "LINGXI_L2_PUBLICATION event={event} reason={reason} request_id={request_id} generation={generation} composition_revision={composition_revision} l1_revision={l1_revision} response_count={response_count} accepted_count={accepted_count} rejected_count={rejected_count}"
+    );
+    l2_system_log(&line);
+    l2_probe_line(&line);
+}
+
+#[cfg(target_os = "macos")]
+fn l2_system_log(message: &str) {
+    unsafe extern "C" {
+        fn syslog(priority: i32, format: *const core::ffi::c_char, ...);
+    }
+    let Ok(message) = CString::new(message) else {
+        return;
+    };
+    // SAFETY: both C strings are NUL-terminated and remain alive for this call;
+    // the format contains no user-controlled formatting directives.
+    unsafe {
+        syslog(3, c"%s".as_ptr(), message.as_ptr());
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn l2_system_log(_message: &str) {}
+
+fn l2_probe_line(message: &str) {
     let Ok(path) = std::env::var("LINGXI_AI_PROBE") else {
         return;
     };
@@ -405,6 +443,12 @@ pub(crate) fn l2_probe(message: impl core::fmt::Display) {
         return;
     };
     let _ = writeln!(file, "[ffi l2] {message}");
+}
+
+#[cfg(test)]
+#[test]
+fn l2_diagnostic_probe_safe_for_unset_path() {
+    l2_diagnostic("test", "probe_disabled", 1, 2, 3, 4, 0, 0, 0);
 }
 
 pub(crate) unsafe fn deliver_impl(
@@ -446,29 +490,72 @@ pub(crate) unsafe fn deliver_impl(
         };
         let decoded = match crate::ai_wire::decode_l2_result(payload) {
             Ok(d) => d,
-            Err(e) => {
-                l2_probe(format!("decode_l2_result failed: {e:?}"));
+            Err(_error) => {
+                l2_diagnostic(
+                    "decode",
+                    "invalid_result",
+                    result_ref.identity.request_id,
+                    result_ref.identity.generation,
+                    result_ref.identity.composition_revision,
+                    0,
+                    0,
+                    0,
+                    0,
+                );
                 return LxStatus::InvalidArgument;
             }
         };
         let inner = unsafe { &mut *host.cast::<LxHostInner>() };
         if !inner.accepts_l2_delivery(result_ref.identity, &decoded.request, now_ms) {
-            l2_probe(format!(
-                "accepts_l2_delivery=false now={now_ms} deadline={:?} req_id={} gen={} comp={}",
-                inner.l2_pending_deadline(),
-                result_ref.identity.request_id,
-                result_ref.identity.generation,
-                result_ref.identity.composition_revision,
-            ));
+            l2_diagnostic(
+                "delivery",
+                "stale_result",
+                decoded.request.request_id,
+                decoded.request.generation,
+                decoded.request.composition_revision,
+                decoded.request.l1_revision,
+                decoded.replacement_candidates.len(),
+                0,
+                decoded.replacement_candidates.len(),
+            );
             inner.reject_current_l2_delivery(&decoded.request);
             return LxStatus::StaleResult;
         }
         inner.ai.set_last_identity(result_ref.identity);
-        // The decoded result is only a raw provider carrier. Rebuild the
-        // proof-bearing overlay and Engine tokens before exposing any batch.
-        if inner.publish_l2_result(decoded).is_err() {
-            l2_probe("publish_l2_result error=stale_or_publication".to_string());
-            return LxStatus::StaleResult;
+        if decoded.replacement_candidates.is_empty() {
+            l2_diagnostic(
+                "model",
+                "model_empty_candidates",
+                decoded.request.request_id,
+                decoded.request.generation,
+                decoded.request.composition_revision,
+                decoded.request.l1_revision,
+                0,
+                0,
+                0,
+            );
+        }
+        // The decoded result is only a raw provider carrier.
+        match inner.publish_l2_result(decoded) {
+            Ok(()) => {}
+            Err(status) => {
+                l2_diagnostic(
+                    "publish",
+                    if status == LxStatus::StaleResult {
+                        "stale_or_validation"
+                    } else {
+                        "internal"
+                    },
+                    result_ref.identity.request_id,
+                    result_ref.identity.generation,
+                    result_ref.identity.composition_revision,
+                    0,
+                    0,
+                    0,
+                    0,
+                );
+                return status;
+            }
         }
         let batch_ptr = inner.ai.batch.snapshot(result_ref.identity);
         // SAFETY: out_batch is non-null and batch_ptr remains valid until the
@@ -584,7 +671,23 @@ fn publish_to_batch(
         Ok(()) => {
             for result in l2_results {
                 // L2 failures revoke their tokens/state, but must not hide the L1 batch.
-                let _ = inner.publish_l2_result(result);
+                if let Err(status) = inner.publish_l2_result(result) {
+                    l2_diagnostic(
+                        "publish",
+                        if status == LxStatus::StaleResult {
+                            "stale_or_validation"
+                        } else {
+                            "internal"
+                        },
+                        identity.request_id,
+                        identity.generation,
+                        identity.composition_revision,
+                        0,
+                        0,
+                        0,
+                        0,
+                    );
+                }
             }
             let batch_ptr = inner.ai.batch.snapshot(identity);
             // SAFETY: out_batch 非 NULL、对齐可写；batch_ptr 有效至下次同 handle 调用。

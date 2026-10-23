@@ -241,43 +241,39 @@ fn domain_only_word_proves_publishes_and_commits() {
     );
 }
 
-/// 反向对照：同一份声明在没有领域词典的引擎上必须因为本地读音缺失而被拒绝，
-/// 证明上面的通过来自领域词典而不是任何宽松路径。
+/// 词库外的 AI 候选只要完整覆盖当前输入拼音，就可以进入 L2；这正是补词库短板的用途。
 #[test]
-fn same_claim_without_domain_dictionary_is_rejected() {
+fn out_of_dictionary_candidate_with_exact_coverage_is_selectable() {
     let mut engine = correction_engine("quanpin");
     let stamp = type_domain_keys(&mut engine);
     let claim = domain_claim(&stamp, DOMAIN_WORD.0);
-
-    assert_eq!(
-        engine.prove_l2_candidate(&claim, &stamp).err(),
-        Some(crate::L2TokenError::Reading)
-    );
-    let candidate = format::ValidatedL2Candidate::from_wire(claim)
-        .expect("structurally valid claim crosses the boundary");
-    assert_eq!(
-        engine.register_l2_candidates(&[candidate], &stamp).err(),
-        Some(crate::L2TokenError::Reading),
-        "registration re-proves locally and fails closed"
-    );
-    assert!(engine.ai_commits.entries.is_empty());
+    let proof = engine
+        .prove_l2_candidate(&claim, &stamp)
+        .expect("词库外候选仍可由完整输入拼音证明");
+    let candidate = format::ValidatedL2Candidate::from_local_proof(claim, &stamp, &proof)
+        .expect("exact coverage proof validates");
+    let ids = engine
+        .register_l2_candidates(&[candidate], &stamp)
+        .expect("registration accepts an OOV AI candidate");
+    engine.publish_l2_candidates(&stamp, &ids).unwrap();
+    let frame = engine
+        .select_l2_candidate(ids[0])
+        .expect("published OOV AI candidate commits");
+    assert_eq!(frame.commit.as_deref(), Some(DOMAIN_WORD.0));
+    assert!(frame.preedit.is_empty());
 }
 
-/// 领域词典不是免证明通行证：键与读音都对、但文本不在任何本地词典里时仍拒绝。
+/// 词库不再参与准入，但错误音节顺序仍必须被当前 raw key 的 exact path 拒绝。
 #[test]
-fn unlisted_text_on_domain_reading_is_rejected() {
+fn mismatched_syllables_still_fail_exact_coverage() {
     let mut engine = domain_engine();
     let stamp = type_domain_keys(&mut engine);
-    let claim = domain_claim(&stamp, "渊海子坪");
+    let mut claim = domain_claim(&stamp, DOMAIN_WORD.0);
+    claim.normalized_syllables[3] = "qing".into();
+    claim.proof_digest = claim.digest_for(&stamp);
 
     assert_eq!(
         engine.prove_l2_candidate(&claim, &stamp).err(),
-        Some(crate::L2TokenError::Reading)
-    );
-    let candidate = format::ValidatedL2Candidate::from_wire(claim)
-        .expect("structurally valid claim crosses the boundary");
-    assert_eq!(
-        engine.register_l2_candidates(&[candidate], &stamp).err(),
         Some(crate::L2TokenError::Reading)
     );
     assert!(engine.ai_commits.entries.is_empty());

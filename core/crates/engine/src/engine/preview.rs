@@ -144,7 +144,7 @@ impl Engine {
             .ok_or(CommitPreviewError::InvalidParseProof)?;
         self.validate_l2_stamp(&entry.stamp)
             .map_err(|_| CommitPreviewError::StaleComposition)?;
-        self.validate_l2_reading(&entry.candidate, &entry.stamp)
+        self.validate_l2_exact_coverage(&entry.candidate, &entry.stamp)
             .map_err(|_| CommitPreviewError::InvalidParseProof)?;
         let mut segments = self.composition.committed_segments();
         segments.push(CommittedSegment {

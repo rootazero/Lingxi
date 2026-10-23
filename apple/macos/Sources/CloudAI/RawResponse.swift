@@ -2,6 +2,25 @@ import Foundation
 
 /// Transport-only values; no local proof or selectable identity.
 public struct L2RawResponse: Sendable {
+    public enum WordRejectionReason: String, Sendable, Equatable, Hashable {
+        case pinyinSyllableCountMismatch
+        case pinyinSequenceMismatch
+        case textSyllableCountMismatch
+    }
+
+    public struct WordDiagnostics: Sendable, Equatable {
+        public let responseCount: Int
+        public let acceptedCount: Int
+        public let rejectionCounts: [WordRejectionReason: Int]
+
+        public init(responseCount: Int, acceptedCount: Int,
+                    rejectionCounts: [WordRejectionReason: Int]) {
+            self.responseCount = responseCount
+            self.acceptedCount = acceptedCount
+            self.rejectionCounts = rejectionCounts
+        }
+    }
+
     public struct Word: Sendable {
         public let text: String
         public let syllables: [String]
@@ -34,9 +53,13 @@ public struct L2RawResponse: Sendable {
     public let words: [Word]
     public let associations: [String]
     public let decision: Decision?
-    public init(words: [Word], associations: [String], decision: Decision? = nil) {
+    public let wordDiagnostics: WordDiagnostics
+    public init(words: [Word], associations: [String], decision: Decision? = nil,
+                wordDiagnostics: WordDiagnostics? = nil) {
         self.words = words
         self.associations = associations
         self.decision = decision
+        self.wordDiagnostics = wordDiagnostics ?? WordDiagnostics(
+            responseCount: words.count, acceptedCount: words.count, rejectionCounts: [:])
     }
 }

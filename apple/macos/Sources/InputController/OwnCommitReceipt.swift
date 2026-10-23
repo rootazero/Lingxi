@@ -23,13 +23,26 @@ public struct OwnCommitReceipt: Equatable, Sendable {
     ///   - readback: 回读客户端指定区间文本（`attributedSubstring(from:)`）；不可读返回 nil。
     public static func verify(text: String, postInsertSelection: NSRange,
                        readback: (NSRange) -> String?) -> OwnCommitReceipt? {
+        let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "TrackBEdge")
         let units = text.utf16.count
         guard units > 0, units <= maxUTF16Units, text.utf8.count <= maxBytes else { return nil }
         guard postInsertSelection.location != NSNotFound, postInsertSelection.length == 0,
               postInsertSelection.location >= units else { return nil }
-        let start = postInsertSelection.location - units
-        guard readback(NSRange(location: start, length: units)) == text else { return nil }
-        return OwnCommitReceipt(text: text, range: AIUtf16Span(location: UInt64(start), length: UInt64(units)))
+        
+        // IMK 在某些应用中 insertText 后 selectedRange() 可能还没同步，或因自动标点转换导致偏移，
+        // 所以不直接依赖 postInsertSelection。向前扫描多个可能区间，找第一个内容匹配的。
+        // 扫描范围：从 `location - units` 向前最多 10 个字符。
+        let idealStart = postInsertSelection.location - units
+        let scanStart = max(0, idealStart - 10)
+        for candidateStart in stride(from: idealStart, through: scanStart, by: -1) {
+            let candidateRange = NSRange(location: candidateStart, length: units)
+            if let readText = readback(candidateRange), readText == text {
+                os_log(.error, log: logger, "[RECEIPT] verify matched at offset %{public}d: range=%{public}@", candidateStart - idealStart, NSStringFromRange(candidateRange))
+                return OwnCommitReceipt(text: text, range: AIUtf16Span(location: UInt64(candidateStart), length: UInt64(units)))
+            }
+        }
+        os_log(.error, log: logger, "[RECEIPT] verify failed: no match in scan window")
+        return nil
     }
 
     /// 替换区间与写入区间相同：Edit Transaction 只回退这一段自有文本。

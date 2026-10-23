@@ -2831,9 +2831,13 @@ public final class InputController: IMKInputController {
         // 1) 提交是**唯一**写文档通道（§7.1）。Committed 预编辑段绝不走 setMarkedText。
         if let commit = frame.commit, !commit.isEmpty {
             let expectedStart = L3CommitObserver.insertionStart(IMKProducedSpanReadback(client: client))
+            let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "TrackBEdge")
+            os_log(.error, log: logger, "[IC-COMMIT] before insertText: commit=%{public}@ replacementRange=NSNotFound,0", commit)
             client.insertText(commit, replacementRange: NSRange(location: NSNotFound, length: 0))
             // 必须在 setMarkedText 之前采样：此时插入点紧跟刚写入的文本。
+            os_log(.error, log: logger, "[IC-COMMIT] after insertText, before capture")
             receipt = OwnCommitReceipt.capture(text: commit, client: client, secure: secure)
+            os_log(.error, log: logger, "[IC-COMMIT] capture result: receipt=%{public}@ secure=%{public}d", String(describing: receipt), secure)
             recordL3Commit(receipt, expectedStart: expectedStart, generation: frame.generation,
                            source: source, enter: enterConfirmed, client: client, secure: secure)
             hostContext.sync {

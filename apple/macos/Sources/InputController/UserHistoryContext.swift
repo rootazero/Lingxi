@@ -1,9 +1,16 @@
 // UserHistoryContext.swift
+// UserHistoryContext.swift
 //
-// 已确认上屏文本的本地短期历史（内存 only）。
+// 已确认上屏文本的本地短期历史（内存 + 持久化文件）。
 //
 // 目的：给 L2 提供**语义上下文**（同音歧义、专名/术语消歧），只读取已经由平台
 // 回执核实过的自有写入文本；绝不生成整句、绝不复述上下文之外的输入。
+//
+// 持久化策略：
+// - 内存为主：entries 保留在内存，L2 请求直接读取（零延迟）
+// - 文件备份：~/Library/Application Support/Lingxi/user_history.jsonl
+// - 异步写入：每次 append 成功后异步追加文件，不阻塞输入或 L2 请求
+// - 启动加载：从文件加载最近 500 条或最近 24 小时的记录
 //
 // 预算（低 CPU / 低 token）：
 // - 最多 16 个完整段；总 UTF-8 1024 bytes；单段 UTF-8 1024 bytes。
@@ -12,7 +19,7 @@
 // - 每次提交只处理本次文本，不做 O(历史) 扫描，也不按击键触发。
 //
 // 段语义：连续提交并入当前开放段；已提交文本末尾由 ``SentenceBoundaryClassifier``
-// 判定为句末时关闭该段，下一次提交开启新段。这样 Rust 看到的是“若干完整短句/整句”，
+// 判定为句末时关闭该段，下一次提交开启新段。这样 Rust 看到的是"若干完整短句/整句"，
 // 而不是逐词碎片。
 
 import AIHostBridge
@@ -58,6 +65,50 @@ struct UserHistoryContext: Equatable {
     /// 测试/诊断：时间正序的段文本（只读）。
     var segmentTexts: [String] { stored.map(\.text) }
 
+    /// 从持久化文件加载历史记录到内存（启动时调用）
+    static func loadFromFile() -> UserHistoryContext {
+        var context = UserHistoryContext()
+        let entries = UserHistoryPersistence.load()
+        let now = Date().timeIntervalSince1970
+
+        // 将文件记录转换为 Segment（合并相同 timestamp 的连续记录）
+        var currentSegment: UserHistoryContext.Segment?
+        for entry in entries {
+            let eventMilliseconds = UInt64(entry.timestamp * 1000)
+            if let segment = currentSegment {
+                // 时间戳相同且段未关闭：合并
+                if segment.lastEventMilliseconds == eventMilliseconds {
+                    currentSegment!.text += entry.text
+                } else {
+                    // 不同时间戳：关闭当前段，开启新段
+                    context.stored.append(segment)
+                    currentSegment = UserHistoryContext.Segment(
+                        segmentID: context.nextSegmentID,
+                        text: entry.text,
+                        lastEventMilliseconds: eventMilliseconds
+                    )
+                    context.nextSegmentID &+= 1
+                }
+            } else {
+                // 第一个段
+                currentSegment = UserHistoryContext.Segment(
+                    segmentID: context.nextSegmentID,
+                    text: entry.text,
+                    lastEventMilliseconds: eventMilliseconds
+                )
+                context.nextSegmentID &+= 1
+            }
+        }
+
+        // 添加最后一个段
+        if let segment = currentSegment {
+            context.stored.append(segment)
+            context.openSegment = true  // 假设最后一个段是开放的
+        }
+
+        return context
+    }
+
     mutating func clear() {
         stored.removeAll(keepingCapacity: false)
         recentReceipts.removeAll(keepingCapacity: false)
@@ -98,6 +149,13 @@ struct UserHistoryContext: Equatable {
             closeIfSentenceEnded(in: text)
         }
         enforceBounds()
+
+        // 异步持久化到文件
+        UserHistoryPersistence.append(entry: UserHistoryPersistence.Entry(
+            timestamp: Date().timeIntervalSince1970,
+            text: text,
+            receipt: receipt
+        ))
     }
 
     /// 时间正序输出；读取时执行 TTL 淘汰，不产生截断。

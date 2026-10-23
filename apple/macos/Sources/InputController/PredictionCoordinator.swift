@@ -305,6 +305,9 @@ public final class TrackBCoordinator {
         cloudOwnCommitVerified = false
         host = (session, activation, client)
         currentL2Config = nil
+        userHistoryContext = UserHistoryContext.loadFromFile()
+        // 异步清理超过 30 天的旧历史记录
+        UserHistoryPersistence.cleanup()
         lastPushedContext = AIContextRecord(segments: [])
         cloudSecure = secure
         let id = advance(frameGeneration: 0)

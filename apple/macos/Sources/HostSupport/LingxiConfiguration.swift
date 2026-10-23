@@ -132,6 +132,12 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     public var learningDisabledBundleIDs: [String] = []
     /// 按应用禁用历史记录的 Bundle ID 列表。
     public var historyDisabledBundleIDs: [String] = []
+    /// 历史记录保留天数（7...90）。
+    public var userHistoryTTLDays: Int = 30
+    /// 历史记录最大条数（100...5000）。
+    public var userHistoryMaxRecords: Int = 1000
+    /// 历史记录文件大小上限（MB，1...50）。
+    public var userHistoryMaxFileSizeMB: Int = 10
 
     public var cloudEndpoint: String = "https://api.deepseek.com/v1/chat/completions"
     public var cloudModel: String = "deepseek-chat"
@@ -151,6 +157,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         case l3_auto_sentence_correction, l3_auto_consent, behavior_revision
         case privacy_mode, learning_paused, ai_disabled_bundle_ids
         case learning_disabled_bundle_ids, history_disabled_bundle_ids
+        case user_history_ttl_days, user_history_max_records, user_history_max_file_size_mb
         // 只读迁移键，永不写出（只解码消费，值直接丢弃）。
         case aiEnabled, continuationEnabled, l2ProviderMode, correctionTailSlots
         // 已下线键：只解码消费（旧 `true` 不得复活联想浮层），永不写出。
@@ -232,6 +239,12 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         aiDisabledBundleIDs = try c.decodeIfPresent([String].self, forKey: .ai_disabled_bundle_ids) ?? []
         learningDisabledBundleIDs = try c.decodeIfPresent([String].self, forKey: .learning_disabled_bundle_ids) ?? []
         historyDisabledBundleIDs = try c.decodeIfPresent([String].self, forKey: .history_disabled_bundle_ids) ?? []
+        userHistoryTTLDays = Self.normalizedUserHistoryTTLDays(
+            try c.decodeIfPresent(Int.self, forKey: .user_history_ttl_days) ?? 30)
+        userHistoryMaxRecords = Self.normalizedUserHistoryMaxRecords(
+            try c.decodeIfPresent(Int.self, forKey: .user_history_max_records) ?? 1000)
+        userHistoryMaxFileSizeMB = Self.normalizedUserHistoryMaxFileSizeMB(
+            try c.decodeIfPresent(Int.self, forKey: .user_history_max_file_size_mb) ?? 10)
 
         if (try c.decodeIfPresent(Bool.self, forKey: .l2_reorder)) == true {
             os_log(.info, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "Config"),
@@ -278,6 +291,9 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         try c.encode(aiDisabledBundleIDs, forKey: .ai_disabled_bundle_ids)
         try c.encode(learningDisabledBundleIDs, forKey: .learning_disabled_bundle_ids)
         try c.encode(historyDisabledBundleIDs, forKey: .history_disabled_bundle_ids)
+        try c.encode(Self.normalizedUserHistoryTTLDays(userHistoryTTLDays), forKey: .user_history_ttl_days)
+        try c.encode(Self.normalizedUserHistoryMaxRecords(userHistoryMaxRecords), forKey: .user_history_max_records)
+        try c.encode(Self.normalizedUserHistoryMaxFileSizeMB(userHistoryMaxFileSizeMB), forKey: .user_history_max_file_size_mb)
     }
 
     public init() {}
@@ -304,6 +320,23 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     public static func normalizedPageSize(_ raw: Int) -> Int {
         min(max(raw, pageSizeRange.lowerBound), pageSizeRange.upperBound)
     }
+
+    public static let userHistoryTTLDaysRange = 7...90
+    public static let userHistoryMaxRecordsRange = 100...5000
+    public static let userHistoryMaxFileSizeMBRange = 1...50
+
+    public static func normalizedUserHistoryTTLDays(_ raw: Int) -> Int {
+        min(max(raw, userHistoryTTLDaysRange.lowerBound), userHistoryTTLDaysRange.upperBound)
+    }
+
+    public static func normalizedUserHistoryMaxRecords(_ raw: Int) -> Int {
+        min(max(raw, userHistoryMaxRecordsRange.lowerBound), userHistoryMaxRecordsRange.upperBound)
+    }
+
+    public static func normalizedUserHistoryMaxFileSizeMB(_ raw: Int) -> Int {
+        min(max(raw, userHistoryMaxFileSizeMBRange.lowerBound), userHistoryMaxFileSizeMBRange.upperBound)
+    }
+
 
     // MARK: - 模糊音读写
 

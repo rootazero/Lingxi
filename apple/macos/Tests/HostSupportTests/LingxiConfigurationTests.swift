@@ -54,6 +54,9 @@ final class LingxiConfigurationTests: XCTestCase {
         XCTAssertEqual(config.englishPunctuationMode, "halfwidth")
         XCTAssertEqual(config.getProviderMode()?.rawValue, L2ProviderMode.local.rawValue)
         XCTAssertEqual(config.l2ReplacementSlots, 2)
+        XCTAssertEqual(config.userHistoryTTLDays, 30)
+        XCTAssertEqual(config.userHistoryMaxRecords, 1000)
+        XCTAssertEqual(config.userHistoryMaxFileSizeMB, 10)
         XCTAssertNil(config.l2Consent)
         // L3 opt-in：缺字段（旧配置迁移）= false，不能因未写过该键而默认获得自动替换。
         XCTAssertFalse(config.l3AutoSentenceCorrection)
@@ -62,6 +65,26 @@ final class LingxiConfigurationTests: XCTestCase {
         XCTAssertFalse(config.l3AutoCorrectionEffective)
     }
 
+    func testHistorySettingsDecodeClampsAndEncodeUsesSnakeCase() throws {
+        try writeRawJSON("""
+        {
+          "user_history_ttl_days": 1,
+          "user_history_max_records": 99999,
+          "user_history_max_file_size_mb": 0
+        }
+        """)
+        let config = try store.load()
+        XCTAssertEqual(config.userHistoryTTLDays, 7)
+        XCTAssertEqual(config.userHistoryMaxRecords, 5000)
+        XCTAssertEqual(config.userHistoryMaxFileSizeMB, 1)
+
+        try store.save(config)
+        let raw = try readRawObject()
+        XCTAssertEqual(raw["user_history_ttl_days"] as? Int, 7)
+        XCTAssertEqual(raw["user_history_max_records"] as? Int, 5000)
+        XCTAssertEqual(raw["user_history_max_file_size_mb"] as? Int, 1)
+        XCTAssertNil(raw["userHistoryTTLDays"])
+    }
     /// 缺失 `l3_auto_sentence_correction` 但其它字段存在的旧配置：仍为 false。
     func testLegacyConfigWithoutL3KeyDefaultsToFalse() throws {
         try writeRawJSON("""

@@ -306,8 +306,7 @@ public final class TrackBCoordinator {
         host = (session, activation, client)
         currentL2Config = nil
         userHistoryContext = UserHistoryContext.loadFromFile()
-        // 异步清理超过 30 天的旧历史记录
-        UserHistoryPersistence.cleanup()
+        UserHistoryPersistence.cleanup(config: UserHistoryPersistence.configFromStoredConfiguration())
         lastPushedContext = AIContextRecord(segments: [])
         cloudSecure = secure
         let id = advance(frameGeneration: 0)
@@ -392,7 +391,7 @@ public final class TrackBCoordinator {
         let proof = outcome == .success ? receipt?.proof(segmentID: segmentCounter) : nil
         let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "TrackBCoordinator")
         os_log(.error, log: logger, "[COORD-COMMIT] outcome=%{public}@ receipt=%{public}@ proof=%{public}@ cloudSecure=%{public}d", String(describing: outcome), String(describing: receipt), String(describing: proof), cloudSecure)
-        
+
         // 只有成功提交且有 proof 时才更新 cloudOwnCommitVerified；失败时保留上一次成功的 proof。
         if outcome == .success, proof != nil, !cloudSecure {
             cloudOwnCommitVerified = true
@@ -400,7 +399,7 @@ public final class TrackBCoordinator {
         } else {
             os_log(.error, log: logger, "[COORD-COMMIT] cloudOwnCommitVerified=%{public}d (preserved)", cloudOwnCommitVerified)
         }
-        
+
         let now = clock()
         ingestKeyMetadata(.l1Commit(identity: id, kind: .ownCommit, outcome: outcome,
                                     segment_id: segmentCounter, proof: proof), now_ms: now)

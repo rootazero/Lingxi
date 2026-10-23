@@ -695,11 +695,10 @@ public final class TrackBCoordinator {
                 guard config.aiEnabled else {
                     dx("ai-disabled"); continue
                 }
-                // 回读证明的唯一目的，是确认「请求要携带的上下文确实由我们自己上屏」。
-                // 不携带上下文的请求（多数击键的首个 L2）没有可污染的历史，不需要该证明；
-                // 否则新会话的第一次输入永远拿不到 AI 候选。
-                let carriesContext = payload.payload.context != nil
-                guard config.mode != .cloud || !carriesContext || cloudOwnCommitVerified else {
+                // Cloud L2 只能建立在本输入法已通过真实回读核实的上屏上下文之上。
+                // 即使当前 payload 没有显式 context，也不能在设置重置、未知回执或
+                // 丢弃写入后绕过 ownership gate；首次可用请求应在真实 commit proof 后产生。
+                guard config.mode != .cloud || cloudOwnCommitVerified else {
                     dx("cloud-unverified-context"); continue
                 }
                 guard !cloudSecure else {

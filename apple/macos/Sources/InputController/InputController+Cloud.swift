@@ -299,6 +299,10 @@ extension InputController {
     @MainActor
     public func applyCloudSettings(_ settings: CloudAISettings) throws {
         try Self.validateCloudSettings(settings)
+        let previousEndpoint = currentCloudSettings?.endpoint ?? cloudSettingsPersistence.loadSettings().endpoint
+        let preserveCloudOwnership = trackB?.cloudOwnCommitVerified == true
+            && CloudL2Configuration.canonicalOrigin(forEndpoint: previousEndpoint)
+                != CloudL2Configuration.canonicalOrigin(forEndpoint: settings.endpoint)
         closeCloud()
         cloudSettingsFault = true
         let (configRevision, configOverflow) = l2ConfigRevision.addingReportingOverflow(1)
@@ -309,7 +313,7 @@ extension InputController {
         l2CapabilityRevision = capabilityRevision
         currentCloudSettings = settings
         cloudSettingsFault = false
-        publishCloudSettingsChange()
+        publishCloudSettingsChange(preserveCloudOwnership: preserveCloudOwnership)
     }
 
     /// 保存前校验：通用 Cloud 配置形状有效（https + 非空 model + 无 userinfo/query），
@@ -333,7 +337,7 @@ extension InputController {
 
     /// 成功保存后：以新 revision 重建 V2 配置（同 settings/consent），恰好一次 ConfigChangedV2，再刷新镜像。
     @MainActor
-    private func publishCloudSettingsChange() {
+    private func publishCloudSettingsChange(preserveCloudOwnership: Bool = false) {
         guard let coordinator = trackB, currentL2Config != nil else { return }
         let config = Self.makeL2ConfigV2(settings: l2SettingsStoreInternal.load(), consent: currentL2Consent,
                                          configRevision: l2ConfigRevision,
@@ -343,5 +347,8 @@ extension InputController {
         currentL2Config = config
         coordinator.updateL2Config(config, now_ms: coordinator.clock())
         refreshCloudPolicy()
+        if preserveCloudOwnership {
+            coordinator.preserveCloudOwnershipAfterEndpointSwitch()
+        }
     }
 }

@@ -1488,8 +1488,9 @@ public final class InputController: IMKInputController {
 
         let nowMs = Self.monotonicMilliseconds()
         let senderClient = sender as? any IMKTextInput
+        let candidatePanel = panel
         let panelHasCandidates = MainActor.assumeIsolated {
-            panel.currentFrame?.candidates.isEmpty == false || panel.visibleSnapshot?.absoluteIndices.isEmpty == false
+            candidatePanel.currentFrame?.candidates.isEmpty == false || candidatePanel.visibleSnapshot?.absoluteIndices.isEmpty == false
         }
         let (hasComposition, hasCandidates) = hostContext.sync {
             guard let senderClient, let currentClient = session?.client, currentClient === senderClient else {

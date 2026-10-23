@@ -573,11 +573,6 @@ impl LxHostInner {
         }
     }
 
-    /// 诊断用：当前挂起 L2 输入的 deadline（无挂起则 None）。
-    pub(crate) fn l2_pending_deadline(&self) -> Option<u64> {
-        self.l2_input.as_ref().map(|p| p.deadline_ms)
-    }
-
     pub(crate) fn accepts_l2_delivery(
         &self,
         id: crate::ai_abi::LxAiIdentity,
@@ -628,7 +623,17 @@ impl LxHostInner {
 
     fn prepare_l2_publication(&mut self, result: L2Result) -> Result<(), LxStatus> {
         let pending = self.l2_input.clone().ok_or_else(|| {
-            crate::ai_host::exports::l2_probe("prepare pending=nil");
+            crate::ai_host::exports::l2_diagnostic(
+                "prepare",
+                "stale_pending_missing",
+                0,
+                self.generation,
+                0,
+                0,
+                result.replacement_candidates.len(),
+                0,
+                result.replacement_candidates.len(),
+            );
             LxStatus::StaleResult
         })?;
         let current = pending.input.request();
@@ -639,14 +644,17 @@ impl LxHostInner {
             || self.engine.l2_registration_stamp() != current.registration_stamp()
             || snapshot_digest(&snapshot) != current.l1_candidate_digest
         {
-            crate::ai_host::exports::l2_probe(format!(
-                "prepare stale frame={} window={} candrev={} stamp={} digest={}",
-                pending.frame_generation != self.generation,
-                self.window_start,
-                self.ai.candidate_revision() == Some(current.l1_revision),
-                self.engine.l2_registration_stamp() == current.registration_stamp(),
-                snapshot_digest(&snapshot) == current.l1_candidate_digest
-            ));
+            crate::ai_host::exports::l2_diagnostic(
+                "prepare",
+                "stale_gate",
+                current.request_id,
+                current.generation,
+                current.composition_revision,
+                current.l1_revision,
+                result.replacement_candidates.len(),
+                0,
+                result.replacement_candidates.len(),
+            );
             return Err(LxStatus::StaleResult);
         }
         // The compatibility carrier has no trusted proof-bearing fields. The
@@ -675,22 +683,55 @@ impl LxHostInner {
                 &[],
                 |c, s| match self.engine.prove_l2_candidate(c, s) {
                     Ok(proof) => Some(proof),
-                    Err(error) => {
-                        crate::ai_host::exports::l2_probe(format!(
-                            "prove text={} pinyin={} error={error:?}",
-                            c.text,
-                            c.normalized_syllables.join(" ")
-                        ));
+                    Err(_error) => {
+                        crate::ai_host::exports::l2_diagnostic(
+                            "prepare",
+                            "candidate_validation",
+                            current.request_id,
+                            current.generation,
+                            current.composition_revision,
+                            current.l1_revision,
+                            result.replacement_candidates.len(),
+                            0,
+                            result.replacement_candidates.len(),
+                        );
                         None
                     }
                 },
             )
-            .map_err(|error| {
-                crate::ai_host::exports::l2_probe(format!("validate error={error:?}"));
+            .map_err(|_error| {
+                crate::ai_host::exports::l2_diagnostic(
+                    "prepare",
+                    "candidate_validation",
+                    current.request_id,
+                    current.generation,
+                    current.composition_revision,
+                    current.l1_revision,
+                    result.replacement_candidates.len(),
+                    0,
+                    result.replacement_candidates.len(),
+                );
                 LxStatus::StaleResult
             })?;
         let candidate_count = validated.as_result().replacement_candidates.len();
-        crate::ai_host::exports::l2_probe(format!("validated candidates={candidate_count}"));
+        crate::ai_host::exports::l2_diagnostic(
+            "prepare",
+            if candidate_count == 0 {
+                "legal_zero_candidates"
+            } else {
+                "candidates_validated"
+            },
+            current.request_id,
+            current.generation,
+            current.composition_revision,
+            current.l1_revision,
+            result.replacement_candidates.len(),
+            candidate_count,
+            result
+                .replacement_candidates
+                .len()
+                .saturating_sub(candidate_count),
+        );
         let highlight = snapshot
             .candidates()
             .get(self.highlight as usize)
@@ -716,29 +757,61 @@ impl LxHostInner {
             )
             .map_err(|_| LxStatus::InvalidArgument)?,
         )
-        .map_err(|error| {
-            crate::ai_host::exports::l2_probe(format!("overlay install error={error:?}"));
+        .map_err(|_error| {
+            crate::ai_host::exports::l2_diagnostic(
+                "prepare",
+                "overlay_install",
+                current.request_id,
+                current.generation,
+                current.composition_revision,
+                current.l1_revision,
+                result.replacement_candidates.len(),
+                candidate_count,
+                result
+                    .replacement_candidates
+                    .len()
+                    .saturating_sub(candidate_count),
+            );
             LxStatus::StaleResult
         })?;
         if overlay.l1_prefix().len() != snapshot.candidates().len()
             || !overlay.displaced_l1().is_empty()
         {
-            crate::ai_host::exports::l2_probe(format!(
-                "overlay invariant prefix={} snapshot={} displaced={}",
-                overlay.l1_prefix().len(),
-                snapshot.candidates().len(),
-                overlay.displaced_l1().len()
-            ));
+            crate::ai_host::exports::l2_diagnostic(
+                "prepare",
+                "overlay_invariant",
+                current.request_id,
+                current.generation,
+                current.composition_revision,
+                current.l1_revision,
+                result.replacement_candidates.len(),
+                candidate_count,
+                result
+                    .replacement_candidates
+                    .len()
+                    .saturating_sub(candidate_count),
+            );
             return Err(LxStatus::Internal);
         }
         let has_l2 = overlay.has_l2();
-        crate::ai_host::exports::l2_probe(format!(
-            "overlay candidates={} has_l2={} first_row={} page_capacity={}",
+        crate::ai_host::exports::l2_diagnostic(
+            "prepare",
+            if has_l2 {
+                "publication_ready"
+            } else {
+                "legal_zero_candidates"
+            },
+            current.request_id,
+            current.generation,
+            current.composition_revision,
+            current.l1_revision,
+            result.replacement_candidates.len(),
             candidate_count,
-            has_l2,
-            self.effective_first_row_count(),
-            self.page_size
-        ));
+            result
+                .replacement_candidates
+                .len()
+                .saturating_sub(candidate_count),
+        );
         let identity = self.ai.last_identity();
         // 发布 L2 批次与解析 promotion 是**两件独立**的事（A/B 独立）：
         // provider 没有给出任何 supplement（合法零候选）**不能**让 promote-only 的
@@ -776,11 +849,32 @@ impl LxHostInner {
                 },
                 || Ok(()),
             )
-            .map_err(|_| LxStatus::StaleResult)?;
-            self.l2_overlay = prepared;
+            .map_err(|error| {
+                crate::ai_host::exports::l2_diagnostic(
+                    "publish",
+                    match error {
+                        PublicationError::Contract => "publication_contract",
+                        PublicationError::Engine => "publication_engine",
+                        PublicationError::Install => "publication_install",
+                        PublicationError::Publish => "publication_publish",
+                    },
+                    current.request_id,
+                    current.generation,
+                    current.composition_revision,
+                    current.l1_revision,
+                    result.replacement_candidates.len(),
+                    candidate_count,
+                    result
+                        .replacement_candidates
+                        .len()
+                        .saturating_sub(candidate_count),
+                );
+                LxStatus::StaleResult
+            })?;
             if let Some(staged) = staged {
                 self.ai.batch = staged;
             }
+            self.l2_overlay = prepared;
         }
         // 无论批次是否为空，都真实解析一次 decision（claim 已在 `record_l2_claim`
         // 里与本 result 的完整 stamp 绑定）。

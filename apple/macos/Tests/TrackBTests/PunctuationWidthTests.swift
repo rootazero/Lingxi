@@ -822,10 +822,10 @@ final class PunctuationWidthTests: XCTestCase {
     /// 必须按中文全角标点转换，不得被当成括号导航。
     func testShiftedBracesAreRealPunctuationEvenWithCandidates() {
         XCTAssertFalse(InputController.isChinesePunctuationKey(
-            characters: "[", keyCode: 33, modifiers: [], hasCandidates: true
+            characters: "[", keyCode: 33, modifiers: [], hasCandidates: true, hasComposition: true
         ))
         XCTAssertFalse(InputController.isChinesePunctuationKey(
-            characters: "]", keyCode: 30, modifiers: [], hasCandidates: true
+            characters: "]", keyCode: 30, modifiers: [], hasCandidates: true, hasComposition: true
         ))
         XCTAssertTrue(InputController.isChinesePunctuationKey(
             characters: "{", keyCode: 33, modifiers: [.shift], hasCandidates: true

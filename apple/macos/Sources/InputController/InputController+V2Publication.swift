@@ -54,6 +54,19 @@ extension InputController {
         // 必须与 ``v2GeometryIsCurrent`` 的取法一致（`hasCorrections: false`）：
         // 那里整份 `measurement` 做相等比较，`textLeading` 不同就会判成失效。
         guard let measurement = v2Measurement(hasCorrections: false) else { return }
+        let navigationReady = hostContext.sync { () -> Bool in
+            guard let navigation else { return false }
+            do {
+                try navigation.reconfigureHostPacking(
+                    availableWidth: measurement.availableWidth,
+                    spacing: measurement.spacing,
+                    packing: measurement.packing)
+                return true
+            } catch {
+                return false
+            }
+        }
+        guard navigationReady else { return }
         guard state.0 != frozen.preferences || state.1 != frozen.expanded
                 || measurement != frozen.measurement else { return }
         frozen.preferences = state.0

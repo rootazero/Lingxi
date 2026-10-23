@@ -169,6 +169,47 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
         }
     }
 
+    /// 宿主侧展开 / 收起只改变行打包，不改变候选身份。
+    ///
+    /// 这种变化必须清掉按旧 packing 建立的行链，否则第一次展开 reconcile
+    /// 仍可能复用收起态的单行 viewport。候选 / 布局 revision 保持不变，
+    /// 让同一 publication 的既有选择 payload 继续有效。
+    public func reconfigureHostPacking(
+        availableWidth: Double,
+        spacing: Double,
+        packing: CandidateRowPacking
+    ) throws {
+        guard availableWidth.isFinite, availableWidth > 0,
+              spacing.isFinite, spacing >= 0 else {
+            throw CandidateNavigationError.unavailableLayout
+        }
+        if case let .spanGrid(columns, columnWidth) = packing {
+            guard columns > 0, columnWidth.isFinite, columnWidth > 0 else {
+                throw CandidateNavigationError.unavailableLayout
+            }
+        }
+        guard configured else {
+            try configure(availableWidth: availableWidth, spacing: spacing, packing: packing)
+            return
+        }
+        guard availableWidth == self.availableWidth, spacing == self.spacing else {
+            try configure(availableWidth: availableWidth, spacing: spacing, packing: packing)
+            return
+        }
+        guard packing != self.packing else { return }
+        self.packing = packing
+        lastResult = nil
+        currentGeneration = nil
+        observedTotal = nil
+        chain = CandidateRowChain(
+            candidateRevision: candidateRevision,
+            layoutRevision: layoutRevision,
+            availableWidth: availableWidth,
+            spacing: spacing,
+            packing: packing
+        )
+    }
+
     /// 候选切片失效（Rust 重新生成了候选）→ 递增 `candidateRevision` 并清链。
     /// 旧可见结果同时失效，不能跨 revision 复用。
     public func invalidateCandidates() {

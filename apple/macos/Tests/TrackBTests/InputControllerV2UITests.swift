@@ -285,8 +285,8 @@ final class InputControllerV2UITests: XCTestCase {
 
             XCTAssertTrue(h.panel.isExpanded, "\(label)：一次按键必须完成展开")
             let viewport = try XCTUnwrap(h.panel.currentViewport, "\(label)：展开后必须已有视口")
-            // 真实行数受可见候选数限制（本 harness 只有 5 项）；关键是**一次按键**就跨过单行，
-            // 而不是等第二次按键才展开。
+            // 视口最多显示 5 行；本 fixture 的候选总量较少，因此只要求首次按键
+            // 立即达到可用行数，不能等第二次按键才重算 viewport。
             XCTAssertGreaterThan(viewport.rows.count, collapsedRows,
                                  "\(label)：首次展开必须立即跨过单行视口，不能等第二次按键")
             XCTAssertEqual(viewport.rows.first?.start, before.visibleEntries.first?.absoluteIndex,

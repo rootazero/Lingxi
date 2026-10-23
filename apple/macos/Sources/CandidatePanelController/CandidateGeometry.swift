@@ -291,18 +291,16 @@ public struct CandidatePanelLayout: Equatable, Sendable {
         }
     }
 
-    /// 标签按行内（竖排页内）位置生成，绝对下标仅用于候选身份。
-    /// 2026-10-11：原生不带句点（spec §10.3）；仅顶行编号。
+    /// 标签按当前高亮所在行内（竖排按当前页内）位置生成，绝对下标仅用于候选身份。
+    /// 展开横排时数字列随当前可见行移动，保持数字键与屏幕上的行一致。
     public func numberLabel(forAbsolute absoluteIndex: UInt32) -> String? {
-        // 横排展开时仅顶行（row 0）编号；收起时顶行即唯一行。
-        let topRow = numberedRows.first
+        let row: [UInt32]?
         if orientation == .horizontal, expanded {
-            guard let topRow, let slot = topRow.firstIndex(of: absoluteIndex) else { return nil }
-            return "\(slot + 1)"
+            row = numberedRows.first { $0.contains(highlight) }
+        } else {
+            row = numberedRows.first(where: { $0.contains(absoluteIndex) })
         }
-        // 竖排或收起态按原规则。
-        guard let row = numberedRows.first(where: { $0.contains(absoluteIndex) }),
-              let slot = row.firstIndex(of: absoluteIndex) else { return nil }
+        guard let row, let slot = row.firstIndex(of: absoluteIndex) else { return nil }
         return "\(slot + 1)"
     }
 

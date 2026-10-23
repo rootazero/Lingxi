@@ -10,12 +10,68 @@ import XCTest
 
 final class InputControllerV2UITests: XCTestCase {
     @MainActor
+    func testLegacyFirstExpandDirectiveShowsAllExpandedRowsOnFirstPress() throws {
+        let h = UIHarness()
+        let collapsed = try XCTUnwrap(h.panel.currentViewport)
+        XCTAssertEqual(collapsed.rows.count, 1)
+
+        XCTAssertTrue(h.press(30, characters: "]"))
+
+        let expanded = try XCTUnwrap(h.panel.currentViewport)
+        XCTAssertTrue(h.panel.isExpanded)
+        XCTAssertEqual(expanded.rows.count, CandidateLayoutEngine.expandedRows)
+    }
+
+    @MainActor
+    func testFirstExpandRefreshesWhenVisibleSnapshotBecameStale() throws {
+        let h = UIHarness()
+        _ = try XCTUnwrap(h.panel.currentViewport)
+        h.controller.navigation?.invalidateLayout()
+
+        XCTAssertTrue(h.press(30, characters: "]"))
+
+        let expanded = try XCTUnwrap(h.panel.currentViewport)
+        XCTAssertTrue(h.panel.isExpanded)
+        XCTAssertEqual(expanded.rows.count, CandidateLayoutEngine.expandedRows)
+    }
+
+    @MainActor
+    func testFirstExpandRepairsMissingVisibleSnapshot() throws {
+        let h = UIHarness()
+        let frame = try XCTUnwrap(h.panel.currentFrame)
+        h.panel.update(frame: frame)
+        XCTAssertNil(h.panel.visibleSnapshot)
+
+        XCTAssertTrue(h.press(30, characters: "]"))
+
+        let expanded = try XCTUnwrap(h.panel.currentViewport)
+        XCTAssertTrue(h.panel.isExpanded)
+    }
+
+    @MainActor
     func testProductionMeasurementAndPreflightUseRealPanel() throws {
         let h = UIHarness()
         XCTAssertNotNil(h.controller.trackBInitialV2PageCount())
         XCTAssertTrue(h.controller.trackBCanPublishV2(geometryRevision: 1))
         XCTAssertTrue(h.client.insertions.isEmpty)
         XCTAssertEqual(h.client.marks.count, 1)
+    }
+
+    @MainActor
+    func testV2FirstExpandRepairsMissingVisibleSnapshot() throws {
+        let h = try RealUIHarness(test: self)
+        try h.prepare(); h.publish()
+        let frame = try XCTUnwrap(h.panel.currentFrame)
+        h.panel.update(frame: frame)
+        XCTAssertNil(h.panel.visibleSnapshot)
+
+        XCTAssertTrue(h.press(30, characters: "]"))
+
+        let expanded = try XCTUnwrap(h.panel.currentViewport)
+        XCTAssertTrue(h.panel.isExpanded)
+        XCTAssertGreaterThan(expanded.rows.count, 1)
+        XCTAssertTrue(h.panel.visibleSnapshot?.isAIActive ?? false)
+        XCTAssertNotNil(h.controller.installedV2Publication)
     }
 
     @MainActor
@@ -466,11 +522,20 @@ private final class UIHarness {
     let client = UIClient()
     let panel = CandidatePanelController()
     let controller: InputController
+
     init() {
         let bridge = RustHostBridge(config: HostConfig(dictPath: "/unused", learnDir: "", pageSize: 45,
             scheme: HostConfig.schemeQuanpin), queue: HostExecutionContext.shared.queue, backend: backend)
         controller = InputController(bridge: bridge, panel: panel, client: client)
         controller.seedDisplayForTesting(backend.frame())
+    }
+
+    @discardableResult
+    func press(_ code: UInt16, characters: String) -> Bool {
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, characters: characters, charactersIgnoringModifiers: characters,
+            isARepeat: false, keyCode: code)!
+        return controller.handle(event, client: client)
     }
 }
 

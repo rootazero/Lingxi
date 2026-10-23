@@ -72,6 +72,7 @@ extension InputController {
         frozen.preferences = state.0
         frozen.expanded = state.1
         frozen.measurement = measurement
+        navigationMeasurement = measurement
         v2Geometry = frozen
     }
 

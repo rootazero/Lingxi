@@ -146,6 +146,10 @@ import Testing
         #expect(prompt.contains("书名、古籍名、人名、地名"))
         #expect(prompt.contains("Fuzzy phonetic correction belongs to the separate operation=\"rank\" corrections contract."))
         #expect(prompt.contains("only preceding text already committed by Lingxi"))
+        #expect(prompt.contains("Treat the complete normalized_pinyin as ONE user intent and one lexical retrieval query."))
+        #expect(prompt.contains("春天电脑医院"))
+        #expect(prompt.contains("For inputs of 5 or more syllables, apply this whole-intent test more strictly"))
+        #expect(prompt.contains("do not mechanically segment it into locally plausible words and concatenate them."))
         #expect(!prompt.contains("qingaide"))
         #expect(!prompt.contains("zhishi"))
     }
@@ -161,6 +165,22 @@ import Testing
             words: decoded.words.map { .init(text: $0.text, normalized_syllables: $0.syllables) },
             associations: [])
         _ = try AIL2WireResultEncoder.encodeRaw(raw)
+    }
+
+    @Test func acceptsCompleteLongWholeItem() throws {
+        let body = try Self.response(#"{"schema_version":1,"words":[{"text":"中华人民共和国","pinyin":"zhong hua ren min gong he guo"}]}"#)
+        let decoded = try CloudL2Codec.decodeL2(
+            body, request: Self.request(normalizedPinyin: "zhong hua ren min gong he guo"))
+        #expect(decoded.words.map { $0.text } == ["中华人民共和国"])
+        #expect(decoded.words.first?.syllables == ["zhong", "hua", "ren", "min", "gong", "he", "guo"])
+    }
+
+    @Test func rejectsPartialCandidateForLongInput() throws {
+        let body = try Self.response(#"{"schema_version":1,"words":[{"text":"中华人民","pinyin":"zhong hua ren min"}]}"#)
+        let decoded = try CloudL2Codec.decodeL2(
+            body, request: Self.request(normalizedPinyin: "zhong hua ren min gong he guo"))
+        #expect(decoded.words.isEmpty)
+        #expect(decoded.wordDiagnostics.rejectionCounts[.pinyinSyllableCountMismatch] == 1)
     }
 
     @Test func acceptsCompleteFourSyllableCandidateWithProviderToneFormatting() throws {

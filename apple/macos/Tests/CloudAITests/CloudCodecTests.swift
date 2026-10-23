@@ -100,7 +100,8 @@ import Testing
     private static let configuration = try! CloudL2Configuration(
         endpoint: "https://api.deepseek.com/v1", model: "m", epoch: 1)
 
-    private static func request(context: AIL2ContextRecord? = nil) -> AIL2Request {
+    private static func request(normalizedPinyin: String = "ni",
+                                context: AIL2ContextRecord? = nil) -> AIL2Request {
         let digest = [UInt8](repeating: 1, count: 32)
         let stamp = AIL2RequestStamp(
             schema_version: 1, request_id: 9, session_id: 1, activation_id: 4,
@@ -113,7 +114,7 @@ import Testing
             context_revision: context == nil ? 0 : 1,
             context_digest: digest)
         let payload = AIL2ProviderRequest(
-            schema_version: 1, scheme: "quanpin", normalized_pinyin: "ni",
+            schema_version: 1, scheme: "quanpin", normalized_pinyin: normalizedPinyin,
             selected_prefix: "", remaining_key_digest: digest,
             association_mode: stamp.association_mode, context: context, l1_preview: [])
         return AIL2Request(request_id: 9, generation: 2, deadline_ms: 1000,
@@ -162,6 +163,36 @@ import Testing
         _ = try AIL2WireResultEncoder.encodeRaw(raw)
     }
 
+    @Test func acceptsCompleteFourSyllableCandidateWithProviderToneFormatting() throws {
+        let body = try Self.response(#"{"schema_version":1,"words":[{"text":"无能鼠辈","pinyin":"wú néng shǔ bèi"}]}"#)
+        let decoded = try CloudL2Codec.decodeL2(body, request: Self.request(normalizedPinyin: "wu neng shu bei"))
+        #expect(decoded.words.map { $0.text } == ["无能鼠辈"])
+        #expect(decoded.words.first?.syllables == ["wu", "neng", "shu", "bei"])
+        #expect(decoded.wordDiagnostics == .init(responseCount: 1, acceptedCount: 1,
+                                                 rejectionCounts: [:]))
+    }
+
+    @Test func acceptsCompleteFourSyllableCandidateWithoutProviderSpaces() throws {
+        let body = try Self.response(#"{"schema_version":1,"words":[{"text":"无能鼠辈","pinyin":"wunengshubei"}]}"#)
+        let decoded = try CloudL2Codec.decodeL2(body, request: Self.request(normalizedPinyin: "wu neng shu bei"))
+        #expect(decoded.words.map { $0.text } == ["无能鼠辈"])
+    }
+
+    @Test func rejectsAmbiguousWhitespacePinyinBoundaries() throws {
+        let body = try Self.response(#"{"schema_version":1,"words":[{"text":"你","pinyin":"n i"}]}"#)
+        let decoded = try CloudL2Codec.decodeL2(body, request: Self.request(normalizedPinyin: "ni"))
+        #expect(decoded.words.isEmpty)
+        #expect(decoded.wordDiagnostics.rejectionCounts[.pinyinSyllableCountMismatch] == 1)
+    }
+
+    @Test func rejectsWrongFourSyllableSequenceAndReportsIt() throws {
+        let body = try Self.response(#"{"schema_version":1,"words":[{"text":"无能鼠辈","pinyin":"wu neng shu pei"}]}"#)
+        let decoded = try CloudL2Codec.decodeL2(body, request: Self.request(normalizedPinyin: "wu neng shu bei"))
+        #expect(decoded.words.isEmpty)
+        #expect(decoded.wordDiagnostics.responseCount == 1)
+        #expect(decoded.wordDiagnostics.acceptedCount == 0)
+        #expect(decoded.wordDiagnostics.rejectionCounts[.pinyinSequenceMismatch] == 1)
+    }
     /// Internal proposal cap is 4 (published slots stay 1-2 via the overlay).
     @Test func acceptsFourWordsAndRejectsFive() throws {
         let four = try Self.response(#"{"schema_version":1,"words":[{"text":"你","pinyin":"ni"},{"text":"拟","pinyin":"ni"},{"text":"泥","pinyin":"ni"},{"text":"尼","pinyin":"ni"}]}"#)

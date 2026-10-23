@@ -316,18 +316,29 @@ public enum CloudL2Codec {
             .split(separator: " ", omittingEmptySubsequences: true)
             .map(String.init)
         let expectedSyllableCount = expectedSyllables.count
+        var rejectionCounts: [L2RawResponse.WordRejectionReason: Int] = [:]
+        func reject(_ reason: L2RawResponse.WordRejectionReason) {
+            rejectionCounts[reason, default: 0] += 1
+        }
         let rawWords: [L2RawResponse.Word] = try words.compactMap { value in
             guard case let .object(w) = value, let text = stringField(w, "text"),
                   let pinyin = stringField(w, "pinyin"), text.utf8.count <= 64,
                   text.unicodeScalars.count <= 16, pinyin.utf8.count <= 271 else {
                 throw CloudL2CodecError.encodingFailed
             }
-            let syllables = pinyin.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
-            guard !syllables.isEmpty, syllables.count <= 16,
-                  syllables.count == expectedSyllableCount,
-                  syllables == expectedSyllables,
-                  text.unicodeScalars.count == syllables.count,
-                  syllables.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 16 && $0.utf8.allSatisfy { (97...122).contains($0) } }) else {
+            guard let syllables = normalizedProviderSyllables(pinyin,
+                                                               expected: expectedSyllables) else {
+                let rawSyllables = pinyin.split(separator: " ", omittingEmptySubsequences: false)
+                    .map(String.init)
+                if rawSyllables.count != expectedSyllableCount {
+                    reject(.pinyinSyllableCountMismatch)
+                } else {
+                    reject(.pinyinSequenceMismatch)
+                }
+                return nil
+            }
+            guard text.unicodeScalars.count == syllables.count else {
+                reject(.textSyllableCountMismatch)
                 return nil
             }
             return .init(text: text, syllables: syllables)
@@ -343,7 +354,46 @@ public enum CloudL2Codec {
             return text
         }
         let decision = try decodeDecision(o["decision"], request: request)
-        return .init(words: rawWords, associations: [], decision: decision)
+        return .init(words: rawWords, associations: [], decision: decision,
+                     wordDiagnostics: .init(responseCount: words.count,
+                                            acceptedCount: rawWords.count,
+                                            rejectionCounts: rejectionCounts))
+    }
+
+    /// Normalize harmless provider formatting variance only when it resolves to
+    /// the exact syllable sequence already present in the request. The Rust
+    /// engine still performs the authoritative reading proof before publication.
+    private static func normalizedProviderSyllables(_ pinyin: String,
+                                                     expected: [String]) -> [String]? {
+        guard !expected.isEmpty else { return nil }
+        let normalized = pinyin
+            .split(whereSeparator: { $0.isWhitespace })
+            .map { normalizeProviderSyllable(String($0)) }
+        if normalized.count == expected.count, normalized == expected {
+            return expected
+        }
+
+        guard !pinyin.contains(where: { $0.isWhitespace }) else { return nil }
+        let compact = normalizeProviderSyllable(pinyin)
+        return compact == expected.joined() ? expected : nil
+    }
+
+    private static func normalizeProviderSyllable(_ value: String) -> String {
+        var result = value
+        if let last = result.last, ("1"..."5").contains(String(last)) {
+            result.removeLast()
+        }
+        let toneMarks: [Character: Character] = [
+            "ā": "a", "á": "a", "ǎ": "a", "à": "a",
+            "ē": "e", "é": "e", "ě": "e", "è": "e",
+            "ī": "i", "í": "i", "ǐ": "i", "ì": "i",
+            "ō": "o", "ó": "o", "ǒ": "o", "ò": "o",
+            "ū": "u", "ú": "u", "ǔ": "u", "ù": "u",
+            "ǖ": "v", "ǘ": "v", "ǚ": "v", "ǜ": "v", "ü": "v",
+            "ń": "n", "ň": "n", "ǹ": "n",
+            "ḿ": "m", "ṁ": "m"
+        ]
+        return String(result.map { toneMarks[$0] ?? $0 })
     }
 
     /// A provider decision is transport-only and is dropped (never an error) when

@@ -1445,8 +1445,12 @@ final class CandidateListView: NSView {
         return top
     }
 
-    /// 把绝对下标映射回候选文本（`windowStart` 之后的偏移）。
+    /// 把绝对下标映射回候选文本。展开态的 frame 可能只是短窗口；此时优先使用
+    /// 与 viewport 同源的完整布局项，避免后续行几何存在但正文被画成空字符串。
     private func text(for absolute: UInt32) -> String {
+        if let item = viewport?.items.first(where: { $0.absoluteIndex == absolute }) {
+            return item.text
+        }
         guard let snapshot, absolute >= snapshot.windowStart else { return "" }
         let offset = absolute &- snapshot.windowStart
         guard offset < UInt32(snapshot.candidates.count) else { return "" }

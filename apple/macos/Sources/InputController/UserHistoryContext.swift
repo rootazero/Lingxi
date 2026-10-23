@@ -68,8 +68,7 @@ struct UserHistoryContext: Equatable {
     /// 从持久化文件加载历史记录到内存（启动时调用）
     static func loadFromFile() -> UserHistoryContext {
         var context = UserHistoryContext()
-        let entries = UserHistoryPersistence.load()
-        let now = Date().timeIntervalSince1970
+        let entries = UserHistoryPersistence.load(config: UserHistoryPersistence.configFromStoredConfiguration())
 
         // 将文件记录转换为 Segment（合并相同 timestamp 的连续记录）
         var currentSegment: UserHistoryContext.Segment?
@@ -105,6 +104,12 @@ struct UserHistoryContext: Equatable {
             context.stored.append(segment)
             context.openSegment = true  // 假设最后一个段是开放的
         }
+
+        // 持久化文件可能来自旧版本或历史测试，加载后仍必须服从 L2 的内存预算。
+        // 超大段整段丢弃，再从最旧端淘汰完整段，避免无效上下文使 ContextChanged 被 Rust 拒绝。
+        context.stored.removeAll { $0.text.utf8.count > Self.maxSegmentBytes }
+        context.openSegment = !context.stored.isEmpty
+        context.enforceBounds()
 
         return context
     }

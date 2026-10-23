@@ -309,6 +309,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         title: PreferencesWindowController.learningStatisticsClearTitle, target: nil, action: nil)
     /// 该清除操作的结果 / 取消 / 失败提示（只在本页显示，不写任何配置）。
     private let historyClearStatusLabel = NSTextField(labelWithString: "")
+    private let historyTTLDaysPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let historyMaxRecordsPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let historyMaxFileSizePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let historyRecordCountLabel = NSTextField(labelWithString: "")
+    private let historyFileSizeLabel = NSTextField(labelWithString: "")
+    private let cleanupUserHistoryButton = NSButton(title: "立即清理", target: nil, action: nil)
+    private let userHistoryStatusLabel = NSTextField(labelWithString: "")
 
     // MARK: - Task 7：九页导航新增控件
 
@@ -552,11 +559,42 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         historyClearStatusLabel.lineBreakMode = .byWordWrapping
         historyClearStatusLabel.maximumNumberOfLines = 3
 
+        historyTTLDaysPopup.addItems(withTitles: [7, 14, 30, 60, 90].map { "\($0) 天" })
+        historyMaxRecordsPopup.addItems(withTitles: [100, 500, 1000, 2000, 5000].map(String.init))
+        historyMaxFileSizePopup.addItems(withTitles: [1, 5, 10, 25, 50].map { "\($0) MB" })
+        for popup in [historyTTLDaysPopup, historyMaxRecordsPopup, historyMaxFileSizePopup] {
+            popup.target = self
+            popup.action = #selector(userHistorySettingChanged(_:))
+        }
+        historyTTLDaysPopup.setAccessibilityIdentifier("Preferences.history.ttlDays")
+        historyMaxRecordsPopup.setAccessibilityIdentifier("Preferences.history.maxRecords")
+        historyMaxFileSizePopup.setAccessibilityIdentifier("Preferences.history.maxFileSizeMB")
+        historyRecordCountLabel.setAccessibilityIdentifier("Preferences.history.recordCount")
+        historyFileSizeLabel.setAccessibilityIdentifier("Preferences.history.fileSize")
+        cleanupUserHistoryButton.target = self
+        cleanupUserHistoryButton.action = #selector(cleanupUserHistory(_:))
+        cleanupUserHistoryButton.bezelStyle = .rounded
+        cleanupUserHistoryButton.setAccessibilityIdentifier("Preferences.history.cleanup")
+        userHistoryStatusLabel.setAccessibilityIdentifier("Preferences.history.status")
+        userHistoryStatusLabel.textColor = .secondaryLabelColor
+        userHistoryStatusLabel.lineBreakMode = .byWordWrapping
+        userHistoryStatusLabel.maximumNumberOfLines = 3
+
         let historyClearExplanation = NSTextField(wrappingLabelWithString:
             Self.learningStatisticsClearHelpText)
         historyClearExplanation.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         historyClearExplanation.textColor = .secondaryLabelColor
         historyClearExplanation.preferredMaxLayoutWidth = PreferencesLayout.pageWidth
+
+        let historySection = PreferencesRowFactory.section(title: "历史记录", rows: [
+            Self.formRow(label: "保留天数", field: historyTTLDaysPopup),
+            Self.formRow(label: "最大记录数", field: historyMaxRecordsPopup),
+            Self.formRow(label: "文件大小上限", field: historyMaxFileSizePopup),
+            Self.formRow(label: "当前记录数", field: historyRecordCountLabel),
+            Self.formRow(label: "当前文件大小", field: historyFileSizeLabel),
+            cleanupUserHistoryButton,
+            userHistoryStatusLabel
+        ])
 
         let privacyStack = PreferencesRowFactory.section(title: "隐私与按应用控制", rows: [
             privacyExplanation,
@@ -568,6 +606,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             historyDisabledRow,
             savePrivacyButton,
             privacyStatusLabel,
+            historySection,
             clearLearningStatisticsButton,
             historyClearExplanation,
             historyClearStatusLabel
@@ -1159,6 +1198,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         refreshL3Status()
         updateL2Status(settings: loaded, endpoint: settings.endpoint)
         refreshPrivacyControls()
+        refreshHistoryControls()
         refreshGeneralControls()
         refreshFuzzyControls()
         refreshInformationPages()
@@ -1192,6 +1232,70 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 文本列表解析：换行 / 逗号 / 分号均可，trim 后去重（大小写不敏感，保留首个写法）。
     static func parseBundleIDList(_ raw: String) -> [String] {
         PreferencesValidation.bundleIDs(from: raw)
+    }
+
+    private func refreshHistoryControls() {
+        let config = (try? configStore.load()) ?? .default
+        let ttlValues = [7, 14, 30, 60, 90]
+        let recordValues = [100, 500, 1000, 2000, 5000]
+        let sizeValues = [1, 5, 10, 25, 50]
+        historyTTLDaysPopup.selectItem(at: ttlValues.firstIndex(of: config.userHistoryTTLDays) ?? 2)
+        historyMaxRecordsPopup.selectItem(at: recordValues.firstIndex(of: config.userHistoryMaxRecords) ?? 2)
+        historyMaxFileSizePopup.selectItem(at: sizeValues.firstIndex(of: config.userHistoryMaxFileSizeMB) ?? 2)
+
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let recordCount = UserHistoryPersistence.recordCount()
+            let fileSize = UserHistoryPersistence.fileSize()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.historyRecordCountLabel.stringValue = "\(recordCount) 条"
+                self.historyFileSizeLabel.stringValue = ByteCountFormatter.string(
+                    fromByteCount: Int64(fileSize), countStyle: .file)
+            }
+        }
+    }
+
+    @objc private func userHistorySettingChanged(_ sender: NSPopUpButton) {
+        let ttlValues = [7, 14, 30, 60, 90]
+        let recordValues = [100, 500, 1000, 2000, 5000]
+        let sizeValues = [1, 5, 10, 25, 50]
+        do {
+            _ = try updateConfiguration {
+                if sender === historyTTLDaysPopup, ttlValues.indices.contains(sender.indexOfSelectedItem) {
+                    $0.userHistoryTTLDays = ttlValues[sender.indexOfSelectedItem]
+                } else if sender === historyMaxRecordsPopup, recordValues.indices.contains(sender.indexOfSelectedItem) {
+                    $0.userHistoryMaxRecords = recordValues[sender.indexOfSelectedItem]
+                } else if sender === historyMaxFileSizePopup, sizeValues.indices.contains(sender.indexOfSelectedItem) {
+                    $0.userHistoryMaxFileSizeMB = sizeValues[sender.indexOfSelectedItem]
+                }
+            }
+            refreshHistoryControls()
+            userHistoryStatusLabel.textColor = .secondaryLabelColor
+            userHistoryStatusLabel.stringValue = "历史记录设置已保存。"
+        } catch {
+            refreshHistoryControls()
+            userHistoryStatusLabel.textColor = .systemRed
+            userHistoryStatusLabel.stringValue = "保存失败：\(error.localizedDescription)。设置未改变。"
+        }
+    }
+
+    @objc private func cleanupUserHistory(_ sender: NSButton) {
+        let config = UserHistoryPersistence.configFromStoredConfiguration()
+        userHistoryStatusLabel.textColor = .secondaryLabelColor
+        userHistoryStatusLabel.stringValue = "正在清理历史记录…"
+        UserHistoryPersistence.cleanup(config: config) { [weak self] error in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.refreshHistoryControls()
+                if let error {
+                    self.userHistoryStatusLabel.textColor = .systemRed
+                    self.userHistoryStatusLabel.stringValue = "清理失败：\(error)"
+                } else {
+                    self.userHistoryStatusLabel.textColor = .secondaryLabelColor
+                    self.userHistoryStatusLabel.stringValue = "历史记录已清理。"
+                }
+            }
+        }
     }
 
     /// 从 `config.json` 回填隐私控件；旧配置缺键时等价于全关 + 空列表。

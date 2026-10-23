@@ -4,140 +4,244 @@
 //
 // 存储位置：~/Library/Application Support/Lingxi/user_history.jsonl
 // 格式：每行一条 JSON，包含 timestamp、text、pinyin（可选）、receipt_range（可选）
-// 
+//
 // 策略：
-// - 启动时加载最近 N 条或最近 M 小时的记录到内存
+// - 启动时按配置 maxRecords / TTL 加载最近记录到内存
 // - 运行时每次 append 异步追加文件
-// - L2 请求只读内存，零文件 I/O
-// - 后台定期清理超过 TTL 的旧记录
+// - 所有文件读写共享同一串行队列，append 与 cleanup 不会交错
+// - 写入后仅在超过 maxFileSizeBytes 时才做一次清理，裁剪到目标 80%
 
 import Foundation
 import AIHostBridge
+import HostSupport
 import os.log
 
 struct UserHistoryPersistence {
-    struct Entry: Codable, Equatable {
+    struct Config: Equatable, Sendable {
+        let maxRecords: Int
+        let maxFileSizeBytes: Int
+        let ttlDays: Int
+
+        static let `default` = Config(maxRecords: 1000, maxFileSizeBytes: 10_485_760, ttlDays: 30)
+
+        init(maxRecords: Int, maxFileSizeBytes: Int, ttlDays: Int) {
+            self.maxRecords = max(100, min(5000, maxRecords))
+            self.maxFileSizeBytes = max(1_048_576, min(52_428_800, maxFileSizeBytes))
+            self.ttlDays = max(7, min(90, ttlDays))
+        }
+
+        var ttlSeconds: TimeInterval { TimeInterval(ttlDays) * 24 * 3600 }
+
+        init(configuration: LingxiConfiguration) {
+            self.init(maxRecords: configuration.userHistoryMaxRecords,
+                      maxFileSizeBytes: configuration.userHistoryMaxFileSizeMB * 1024 * 1024,
+                      ttlDays: configuration.userHistoryTTLDays)
+        }
+    }
+
+    struct Entry: Codable, Equatable, Sendable {
         let timestamp: TimeInterval
         let text: String
         let pinyin: String?
         let receiptLocation: UInt64?
         let receiptLength: UInt64?
-        
+
         init(timestamp: TimeInterval, text: String, receipt: OwnCommitReceipt?) {
             self.timestamp = timestamp
             self.text = text
-            self.pinyin = nil  // TODO: 从 receipt 提取拼音信息（如果需要）
+            self.pinyin = nil
             self.receiptLocation = receipt?.range.location
             self.receiptLength = receipt?.range.length
         }
     }
-    
+
     static let defaultMaxEntries = 500
-    static let defaultMaxAge: TimeInterval = 24 * 3600  // 24 小时
-    static let cleanupAge: TimeInterval = 30 * 24 * 3600  // 30 天
-    
+    static let defaultMaxAge: TimeInterval = 24 * 3600
+
     private static let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "UserHistoryPersistence")
-    
-    /// 获取持久化文件路径
+    private static let fileQueueKey = DispatchSpecificKey<Void>()
+    /// 唯一的串行文件队列：append、cleanup 以及体积裁剪全部在这里执行。
+    private static let fileQueue: DispatchQueue = {
+        let queue = DispatchQueue(label: "com.lingxi.inputmethod.user-history", qos: .utility)
+        queue.setSpecific(key: fileQueueKey, value: ())
+        return queue
+    }()
+
+    static func configFromStoredConfiguration() -> Config {
+        do {
+            return Config(configuration: try LingxiConfigurationStore.shared.load())
+        } catch {
+            os_log(.error, log: logger, "[HISTORY] Failed to load history configuration; using defaults: %{public}@",
+                   error.localizedDescription)
+            return .default
+        }
+    }
+
     static func historyFilePath() -> String {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let lingxiDir = appSupport.appendingPathComponent("Lingxi")
         try? FileManager.default.createDirectory(at: lingxiDir, withIntermediateDirectories: true)
         return lingxiDir.appendingPathComponent("user_history.jsonl").path
     }
-    
-    /// 从文件加载最近的历史记录（同步，启动时调用）
-    static func load(maxEntries: Int = defaultMaxEntries, maxAge: TimeInterval = defaultMaxAge) -> [Entry] {
+
+    /// 加载时的时间截断点：未显式提供 maxAge 时使用配置的 TTL。
+    static func loadCutoff(now: TimeInterval, maxAge: TimeInterval?, config: Config) -> TimeInterval {
+        now - (maxAge ?? config.ttlSeconds)
+    }
+
+    /// 从文件加载最近的历史记录（同步，启动时调用）。
+    /// 未提供 maxAge 时使用 config.ttlSeconds；显式 maxAge 保留旧调用方语义。
+    static func load(config: Config = .default, maxAge: TimeInterval? = nil) -> [Entry] {
         let path = historyFilePath()
         guard FileManager.default.fileExists(atPath: path) else {
             os_log(.info, log: logger, "[HISTORY] No history file found at %{public}@", path)
             return []
         }
-        
+
         do {
             let content = try String(contentsOfFile: path, encoding: .utf8)
-            let lines = content.split(separator: "\n")
-            let now = Date().timeIntervalSince1970
-            let cutoff = now - maxAge
-            
-            var entries: [Entry] = []
-            entries.reserveCapacity(min(maxEntries, lines.count))
-            
-            // 从最后一行开始读取（最新的记录）
-            for line in lines.reversed() {
-                guard entries.count < maxEntries else { break }
-                guard let data = line.data(using: .utf8),
-                      let entry = try? JSONDecoder().decode(Entry.self, from: data),
-                      entry.timestamp >= cutoff
-                else { continue }
-                entries.insert(entry, at: 0)  // 保持时间正序
-            }
-            
-            os_log(.info, log: logger, "[HISTORY] Loaded %{public}d entries from file (total lines: %{public}d)", entries.count, lines.count)
+            let entries = loadedEntries(content: content, now: Date().timeIntervalSince1970,
+                                        config: config, maxAge: maxAge)
+            os_log(.info, log: logger, "[HISTORY] Loaded %{public}d entries from file (total lines: %{public}d)",
+                   entries.count, content.split(separator: "\n").count)
             return entries
         } catch {
-            os_log(.error, log: logger, "[HISTORY] Failed to load history: %{public}@", error.localizedDescription)
+            os_log(.error, log: logger, "[HISTORY] Failed to load history (corrupted file): %{public}@. Rebuilding empty file.", error.localizedDescription)
+            try? FileManager.default.removeItem(atPath: path)
+            try? "".write(toFile: path, atomically: true, encoding: .utf8)
             return []
         }
     }
-    
-    /// 异步追加一条记录到文件
+
+    static func loadedEntries(content: String, now: TimeInterval, config: Config,
+                              maxAge: TimeInterval? = nil) -> [Entry] {
+        let lines = content.split(separator: "\n")
+        let cutoff = loadCutoff(now: now, maxAge: maxAge, config: config)
+        var entries: [Entry] = []
+        entries.reserveCapacity(min(config.maxRecords, lines.count))
+
+        for line in lines.reversed() {
+            guard entries.count < config.maxRecords else { break }
+            guard let data = line.data(using: .utf8),
+                  let entry = try? JSONDecoder().decode(Entry.self, from: data),
+                  entry.timestamp >= cutoff else { continue }
+            entries.insert(entry, at: 0)
+        }
+        return entries
+    }
+
+    /// 异步追加一条记录；写入、体积检查与裁剪共享同一串行队列。
     static func append(entry: Entry) {
-        DispatchQueue.global(qos: .utility).async {
+        fileQueue.async {
+            let config = configFromStoredConfiguration()
             let path = historyFilePath()
             do {
-                let data = try JSONEncoder().encode(entry)
-                guard let line = String(data: data, encoding: .utf8) else { return }
-                let content = line + "\n"
-                
-                if FileManager.default.fileExists(atPath: path) {
-                    let fileHandle = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
-                    defer { try? fileHandle.close() }
-                    fileHandle.seekToEndOfFile()
-                    fileHandle.write(content.data(using: .utf8)!)
-                } else {
-                    try content.write(toFile: path, atomically: true, encoding: .utf8)
-                }
-                
-                os_log(.debug, log: logger, "[HISTORY] Appended entry: %{public}@ (%{public}d bytes)", entry.text, entry.text.utf8.count)
+                let trimmed = try appendAndMaintain(entry: entry, at: path, config: config)
+                os_log(.debug, log: logger, "[HISTORY] Appended entry: %{public}@ (%{public}d bytes, trimmed: %{public}d)",
+                       entry.text, entry.text.utf8.count, trimmed ? 1 : 0)
             } catch {
                 os_log(.error, log: logger, "[HISTORY] Failed to append entry: %{public}@", error.localizedDescription)
             }
         }
     }
-    
-    /// 异步清理超过 TTL 的旧记录（启动时或后台定期调用）
-    static func cleanup(olderThan age: TimeInterval = cleanupAge) {
-        DispatchQueue.global(qos: .utility).async {
+
+    /// 追加一条记录，并按配置做体积检查。调用方必须已处于串行执行上下文中。
+    /// - Returns: 是否触发了裁剪。
+    @discardableResult
+    static func appendAndMaintain(entry: Entry, at path: String, config: Config) throws -> Bool {
+        try appendEntry(entry, at: path)
+        guard fileSize(at: path) > config.maxFileSizeBytes else { return false }
+        _ = cleanupFile(at: path, config: config)
+        return true
+    }
+
+    /// 只追加一行 JSONL，不读全量文件。调用方必须已处于串行执行上下文中。
+    static func appendEntry(_ entry: Entry, at path: String) throws {
+        let data = try JSONEncoder().encode(entry)
+        guard let line = String(data: data, encoding: .utf8) else { return }
+        let content = line + "\n"
+
+        if FileManager.default.fileExists(atPath: path) {
+            let fileHandle = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+            defer { try? fileHandle.close() }
+            fileHandle.seekToEndOfFile()
+            fileHandle.write(content.data(using: .utf8)!)
+        } else {
+            try content.write(toFile: path, atomically: true, encoding: .utf8)
+        }
+    }
+
+    private static func fileSize(at path: String) -> Int {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path) else { return 0 }
+        return (attrs[.size] as? NSNumber)?.intValue ?? 0
+    }
+
+    /// 仅供测试确认文件操作使用同一串行执行上下文。
+    static func withFileQueueForTesting<T>(_ body: () throws -> T) rethrows -> T {
+        if DispatchQueue.getSpecific(key: fileQueueKey) != nil { return try body() }
+        return try fileQueue.sync(execute: body)
+    }
+
+    static func isOnFileQueueForTesting() -> Bool {
+        DispatchQueue.getSpecific(key: fileQueueKey) != nil
+    }
+
+    /// 仅供测试驱动异步排队顺序。
+    static func enqueueOnFileQueueForTesting(_ body: @escaping @Sendable () -> Void) {
+        fileQueue.async(execute: body)
+    }
+
+    static func fileSize() -> Int { fileSize(at: historyFilePath()) }
+
+    static func recordCount() -> Int {
+        let path = historyFilePath()
+        guard FileManager.default.fileExists(atPath: path),
+              let content = try? String(contentsOfFile: path, encoding: .utf8) else { return 0 }
+        return content.split(separator: "\n").count
+    }
+
+    /// 按 TTL 与体积目标重算文件内容；丢弃超出 TTL 的行，再从头裁剪到目标大小的 80%。
+    static func cleanedContent(lines: [String], now: TimeInterval, config: Config) -> String {
+        let cutoff = loadCutoff(now: now, maxAge: nil, config: config)
+        var kept = lines.filter {
+            guard let data = $0.data(using: .utf8),
+                  let entry = try? JSONDecoder().decode(Entry.self, from: data) else { return false }
+            return entry.timestamp >= cutoff
+        }
+        let targetSize = Int(Double(config.maxFileSizeBytes) * 0.8)
+        var currentSize = kept.reduce(0) { $0 + $1.utf8.count + 1 }
+        while currentSize > targetSize && !kept.isEmpty {
+            currentSize -= kept.removeFirst().utf8.count + 1
+        }
+        return kept.joined(separator: "\n") + (kept.isEmpty ? "" : "\n")
+    }
+
+    /// 对已有文件执行一次清理。调用方必须已处于串行执行上下文中。
+    @discardableResult
+    static func cleanupFile(at path: String, config: Config) -> String? {
+        do {
+            let content = try String(contentsOfFile: path, encoding: .utf8)
+            let lines = content.split(separator: "\n").map(String.init)
+            let newContent = cleanedContent(lines: lines, now: Date().timeIntervalSince1970, config: config)
+            guard newContent != content else { return nil }
+            try newContent.write(toFile: path, atomically: true, encoding: .utf8)
+            os_log(.info, log: logger, "[HISTORY] Cleanup completed; file size %{public}d bytes", newContent.utf8.count)
+            return nil
+        } catch {
+            os_log(.error, log: logger, "[HISTORY] Cleanup failed: %{public}@", error.localizedDescription)
+            return error.localizedDescription
+        }
+    }
+
+    /// 异步清理超过 TTL 或文件大小目标的记录。
+    static func cleanup(config: Config = .default, completion: (@Sendable (String?) -> Void)? = nil) {
+        fileQueue.async {
             let path = historyFilePath()
-            guard FileManager.default.fileExists(atPath: path) else { return }
-            
-            do {
-                let content = try String(contentsOfFile: path, encoding: .utf8)
-                let lines = content.split(separator: "\n")
-                let now = Date().timeIntervalSince1970
-                let cutoff = now - age
-                
-                var kept: [String] = []
-                kept.reserveCapacity(lines.count)
-                
-                for line in lines {
-                    guard let data = line.data(using: .utf8),
-                          let entry = try? JSONDecoder().decode(Entry.self, from: data),
-                          entry.timestamp >= cutoff
-                    else { continue }
-                    kept.append(String(line))
-                }
-                
-                let removed = lines.count - kept.count
-                guard removed > 0 else { return }
-                
-                let newContent = kept.joined(separator: "\n") + (kept.isEmpty ? "" : "\n")
-                try newContent.write(toFile: path, atomically: true, encoding: .utf8)
-                
-                os_log(.info, log: logger, "[HISTORY] Cleanup removed %{public}d old entries, kept %{public}d", removed, kept.count)
-            } catch {
-                os_log(.error, log: logger, "[HISTORY] Cleanup failed: %{public}@", error.localizedDescription)
+            let errorMessage = FileManager.default.fileExists(atPath: path)
+                ? cleanupFile(at: path, config: config)
+                : nil
+            if let completion {
+                DispatchQueue.main.async { completion(errorMessage) }
             }
         }
     }

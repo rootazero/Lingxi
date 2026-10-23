@@ -159,6 +159,9 @@ private final class CoordinatorFixture {
         coordinator.updateL2Config(L2ConfigV2(configRevision: 2, capabilityRevision: 1, aiEnabled: true,
             mode: .local, continuationEnabled: false, tailSlots: 2, cloudPolicy: .disabled,
             consentRevision: 0, cloudReady: false, localModelIdentity: nil), now_ms: 100)
+        // 生产启动会加载用户历史；测试只验证本夹具提交的上下文，清空内存状态但不触碰磁盘用户数据。
+        coordinator.reset()
+        bridge.events.removeAll()
         let idle = try XCTUnwrap(coordinator.idleStamp()).identity
         let identity = AIIdentity(session_id: idle.session_id, generation: idle.generation, request_id: 9,
             cohort_id: 1, client_token: idle.client_token, activation_token: idle.activation_token,

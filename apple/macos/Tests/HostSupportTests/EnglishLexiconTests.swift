@@ -3,7 +3,8 @@
 // 构建期英文词表（`english-words.tsv`）解析 / 排序 / 查询的纯值契约。
 //
 // 覆盖：
-// - 真实 TSV 格式（无表头、两列 `词形<TAB>逗号分隔类别`）的解析，坏行逐行丢弃。
+// - v1（无表头、两列 `词形<TAB>逗号分隔类别`）的解析，坏行逐行丢弃。
+// - v2（`# lingxi-english-resource-v2 …` 首行 + 六列）的解析、整体校验失败即空降级。
 // - 类别派生权重（没有真实词频时的稳定替代）及其与 UTF-8 字节序的组合排序。
 // - 大小写折叠、精确命中优先、前缀匹配、limit 归零。
 // - 资源缺失 / 损坏 / 非 UTF-8 一律降级为空词表（英语候选为零，不影响中文）。
@@ -36,11 +37,122 @@ final class EnglishLexiconTests: XCTestCase {
         XCTAssertEqual(app.first?.rank, EnglishLexicon.rank(for: ["esdb-60"]))
     }
 
-    func testRejectsEnglishResourceV2HeaderUntilParserSupportsItsSchema() {
-        let v2 = "# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories\napp\tapp\t-\trank-fallback\tesdb-60\tesdb-60\n"
-        let lexicon = lexicon(v2)
-        XCTAssertTrue(lexicon.isEmpty, "v2 must safely downgrade instead of being read as v1 categories")
-        XCTAssertEqual(lexicon.lookup(matching: "app", limit: 2).isEmpty, true)
+    func testRejectsUnknownVersionedHeaderInsteadOfGuessingItsColumns() {
+        for header in [#"# lingxi-english-resource-v3 key display frequency_milli frequency_source provenance categories"#,
+                       "# lingxi-english-resource-v2 key display frequency_milli",
+                       "# lingxi-english-resource-v2"] {
+            let lexicon = lexicon(header + "\napp\tapp\t-\trank-fallback\tesdb-60\tesdb-60\n")
+            XCTAssertTrue(lexicon.isEmpty, "只认逐字节相等的 v2 首行：\(header)")
+        }
+    }
+
+    // MARK: - v2（六列 + 版本头）
+
+    /// 与 `core/tools/corpus/corpus/lexicon/english.py: build_resource_lines` 同格式的最小样本
+    /// （provenance / categories 必须已按字节序排好、无重复，否则整份资源违约）。
+    private static let v2Sample = """
+        # lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories
+        app\tapp\t-\trank-fallback\tesdb\tesdb-60
+        appear\tappear\t-\trank-fallback\tesdb\tesdb-70
+        apple\tApple\t-\trank-fallback\tcspell-software-terms,esdb\tcspell-software-terms,esdb-50
+        application\tapplication\t-\trank-fallback\tesdb\tesdb-40
+        """
+
+    func testParsesSixColumnV2ResourceWithHeader() {
+        let lexicon = lexicon(Self.v2Sample)
+        XCTAssertEqual(lexicon.count, 4, "v2 每条 key 一行，首行只是版本头")
+        XCTAssertFalse(lexicon.isEmpty, "v2 不得再空降级：bundle 默认已是 v2")
+
+        let app = lexicon.lookup(matching: "app", limit: 10)
+        XCTAssertEqual(app.exact?.text, "app", "`text` 取 display（canonical 拼写）")
+        XCTAssertEqual(app.exact?.categories, ["esdb-60"])
+        XCTAssertEqual(app.exact?.rank, EnglishLexicon.rank(for: ["esdb-60"]),
+                       "`- / rank-fallback` 行改用类别派生权重")
+        XCTAssertEqual(app.prefix.map(\.text), ["application", "Apple", "appear"],
+                       "按类别权重降序（esdb-40 > esdb-50 > esdb-70）")
+
+        XCTAssertEqual(lexicon.lookup(matching: "APPLE", limit: 10).exact?.text, "Apple",
+                       "key 已折叠，display 保留 canonical 大小写")
+    }
+
+    func testResourceV2FoldsProvenanceAndCategoriesIntoRankOnly() {
+        let entry = lexicon(Self.v2Sample).lookup(matching: "apple", limit: 1).exact
+        XCTAssertEqual(entry?.categories, ["cspell-software-terms", "esdb-50"],
+                       "categories 列即类别清单（provenance 只校验、不参与排序）")
+        XCTAssertEqual(entry?.rank,
+                       EnglishLexicon.rank(for: ["esdb-50", "cspell-software-terms"]))
+    }
+
+    func testResourceV2ToleratesCRLFBlankAndCommentLines() {
+        let text = Self.v2Sample.replacingOccurrences(of: "\n", with: "\r\n")
+            + "\r\n# trailing comment\r\n"
+        XCTAssertEqual(lexicon(text).count, 4, "CRLF / 空行 / `#` 注释行都不破坏记录边界")
+        XCTAssertEqual(lexicon(Self.v2Sample + "\n\n").count, 4)
+    }
+
+    func testResourceV2AcceptsMeasuredFrequencyButStillUsesCategoryRank() {
+        let text = """
+            # lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories
+            app\tapp\t5432\twordfreq\tesdb\tesdb-60
+            apple\tapple\t-\trank-fallback\tesdb\tesdb-50
+            """
+        let lexicon = lexicon(text)
+        XCTAssertEqual(lexicon.count, 2, "测量频率合法时资源照常加载（当前不改排序口径）")
+        XCTAssertEqual(lexicon.lookup(matching: "app", limit: 1).exact?.rank,
+                       EnglishLexicon.rank(for: ["esdb-60"]),
+                       "测量频率尚未接入排序，仍是类别派生权重")
+    }
+
+    /// v2 是整体校验格式：任一行违约必须整份降级为空，不许半份词表上线。
+    func testMalformedV2ResourceDegradesToEmpty() {
+        let header = "# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories"
+        let valid = "app\tapp\t-\trank-fallback\tesdb\tesdb-60"
+        let cases: [String: [String]] = [
+            "列数不足/超出": ["app\tapp\t-\trank-fallback\tesdb",
+                         valid + "\textra"],
+            "key 非折叠小写": ["App\tApp\t-\trank-fallback\tesdb\tesdb-60"],
+            "key 首字符非法": ["-app\t-app\t-\trank-fallback\tesdb\tesdb-60"],
+            "key 无字母": ["123\t123\t-\trank-fallback\tesdb\tesdb-60"],
+            "key 超长": [String(repeating: "a", count: 129) + "\t" + String(repeating: "a", count: 129)
+                       + "\t-\trank-fallback\tesdb\tesdb-60"],
+            "display 与 key 不匹配": ["app\tAppx\t-\trank-fallback\tesdb\tesdb-60"],
+            "display 非 ASCII": ["cafe\tcafé\t-\trank-fallback\tesdb\tesdb-60"],
+            "`-` 配错来源": ["app\tapp\t-\twordfreq\tesdb\tesdb-60"],
+            "测量值却标 rank-fallback": ["app\tapp\t4321\trank-fallback\tesdb\tesdb-60"],
+            "测量值非数字": ["app\tapp\t43x21\twordfreq\tesdb\tesdb-60"],
+            "provenance 为空": ["app\tapp\t-\trank-fallback\t\tesdb-60"],
+            "categories 为空": ["app\tapp\t-\trank-fallback\tesdb\t"],
+            "categories 未排序": ["app\tapp\t-\trank-fallback\tesdb\tesdb-60,cspell-software-terms"],
+            "categories 重复": ["app\tapp\t-\trank-fallback\tesdb\tesdb-60,esdb-60"],
+            "categories 带空项": ["app\tapp\t-\trank-fallback\tesdb\tesdb-60,,esdb-70"],
+            "key 未按字节序": ["apple\tapple\t-\trank-fallback\tesdb\tesdb-50",
+                           "app\tapp\t-\trank-fallback\tesdb\tesdb-60"],
+            "key 重复": [valid, valid],
+            "非空行缺 TAB": ["no-tab-here"],
+        ]
+        for (label, rows) in cases {
+            let lexicon = lexicon(([header] + rows).joined(separator: "\n") + "\n")
+            XCTAssertTrue(lexicon.isEmpty, "\(label)：v2 违约必须整份空降级")
+            XCTAssertTrue(lexicon.lookup(matching: "app", limit: 2).isEmpty, "\(label)：不残留任何词条")
+        }
+    }
+
+    func testV2HeaderOnlyResourceIsEmptyButValid() {
+        let lexicon = lexicon("# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories\n")
+        XCTAssertTrue(lexicon.isEmpty, "没有数据行是合法的（不是 malformed），只是空词表")
+    }
+
+    func testV1ParsingSurvivesAlongsideV2Support() {
+        let lexicon = lexicon(Self.sample)
+        XCTAssertEqual(lexicon.count, 5, "两列无表头格式仍走 v1 路径")
+        XCTAssertEqual(lexicon.lookup(matching: "app", limit: 10).exact?.categories, ["esdb-60"])
+    }
+
+    func testProviderInjectedV2DataSkipsIO() {
+        let provider = EnglishLexiconProvider(data: Data(Self.v2Sample.utf8))
+        XCTAssertEqual(provider.lexicon.count, 4)
+        XCTAssertEqual(provider.candidates(matching: "app", limit: 2), ["app", "application"],
+                       "v2 资源在 Provider 路径上同样可用（Shift ASCII 兼容模式）")
     }
 
     func testDropsMalformedLinesButKeepsTheRest() {

@@ -18,11 +18,27 @@ public struct EnglishLexiconEntry: Equatable, Sendable {
 
 /// 构建期产出的英文词表（`english-words.tsv`）的只读索引。
 ///
-/// ## 文件格式（权威定义在 `core/tools/corpus/corpus/lexicon/common.py: write_tsv`）
+/// ## 文件格式（权威定义在 `core/tools/corpus/corpus/lexicon/english.py`）
 ///
-/// UTF-8、LF、**无表头**、两列：`词形<TAB>逗号分隔的类别`。词表由构建期的
-/// `make lexicon-english`（→ `make english-pack`）生成，安装时随 `.app` 一起替换，
-/// 运行时只读本地文件：不联网、不写用户目录、**不进** Rust `.lx`。
+/// UTF-8、LF，两档布局：
+///
+/// - **v2（生成器默认）**：首行 `# lingxi-english-resource-v2 key display frequency_milli
+///   frequency_source provenance categories`，其后六列
+///   `key<TAB>display<TAB>frequency_milli<TAB>frequency_source<TAB>provenance<TAB>categories`。
+///   `key` 是已折叠键（`^[a-z0-9][a-z0-9'.-]*$`、含字母、≤128 字节、按字节序严格升序），
+///   `display` 是 canonical 拼写。契约与 Rust `EnglishIndex` 同源，因此这里**整体校验**：
+///   任何一行违约就整份降级为 ``EnglishLexicon/empty``，不让半份词表上线。
+/// - **v1（历史两列，需显式 `--format v1`）**：无表头、`词形<TAB>逗号分隔的类别`；坏行逐行丢弃。
+///
+/// 词表由构建期的 `make lexicon-english`（→ `make english-pack`）生成，安装时随 `.app`
+/// 一起替换，运行时只读本地文件：不联网、不写用户目录、**不进** Rust `.lx`。
+///
+/// ## 频率列（v2）
+///
+/// 没有通过审计的真实词频时，生成器写哨兵 `-` / `rank-fallback`：这类行必须走下面的
+/// 类别派生权重，**不得**把该列当测量词频。测量值（纯数字 Zipf milli）当前同样只做配对
+/// 校验，排序仍用类别权重（见 ``EnglishLexicon/rank(for:)``）；把测量频率接入排序是
+/// 独立决策，不在解析器里偷偷引入。
 ///
 /// ## 排序（没有真实词频时的稳定替代）
 ///
@@ -43,6 +59,14 @@ public struct EnglishLexicon: Sendable {
     /// 精确命中（整词相等）永远排在同权重前缀命中之前。
     private static let exactMatchBonus = 10_000
 
+    /// 带版本头的资源魔数前缀；具体版本在 ``resourceV2Header`` 里逐字节判定。
+    private static let resourceHeaderPrefix = "# lingxi-english-resource-"
+    /// v2 必需首行（与 Rust `ENGLISH_RESOURCE_HEADER`、生成器 `RESOURCE_V2_HEADER` 逐字节一致，不含 TAB）。
+    private static let resourceV2Header =
+        "# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories"
+    /// 单列上限，与 Rust `MAX_ENGLISH_WORD_BYTES` 同值。
+    private static let maxResourceComponentBytes = 128
+
     private let entries: [EnglishLexiconEntry]
     /// 与 `entries` 同序的小写键（词表全是 ASCII 词形，`<` 与 UTF-8 字节序一致）。
     private let keys: [String]
@@ -60,7 +84,9 @@ public struct EnglishLexicon: Sendable {
         self.keys = sorted.map { $0.text.lowercased() }
     }
 
-    /// 解析构建期 TSV。坏行（空词形、无 TAB、非 UTF-8）逐行丢弃，绝不让整体失败。
+    /// 解析构建期 TSV（v1 两列 / v2 六列；非 UTF-8 一律空降级）。
+    ///
+    /// v1 的坏行（空词形、无 TAB）逐行丢弃；v2 是整体校验格式，任一行违约即整份为空。
     public init(tsv data: Data) {
         guard let text = String(data: data, encoding: .utf8) else {
             self = .empty
@@ -68,16 +94,19 @@ public struct EnglishLexicon: Sendable {
         }
         // CRLF 必须先归一：Swift 的 `Character` 把 `\r\n` 当成单个字符，直接按 "\n" 分割不会断开。
         let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
-        if let firstLine = normalized.split(separator: "\n", omittingEmptySubsequences: true).first,
-           firstLine.hasPrefix("# lingxi-english-resource-") {
-            // v2 has six columns and a different frequency contract. Until this parser gains
-            // that schema, reject the whole resource so it cannot be misread as v1 categories.
-            self = .empty
+        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: true)
+        if let firstLine = lines.first, firstLine.hasPrefix(Self.resourceHeaderPrefix) {
+            // 只认逐字节相等的 v2 首行：v3 / 改名列布局一律空降级，绝不猜列含义。
+            guard firstLine == Self.resourceV2Header else {
+                self = .empty
+                return
+            }
+            self = Self.parseResourceV2(rows: lines.dropFirst()) ?? .empty
             return
         }
         var merged: [String: (categories: Set<String>, rank: Int)] = [:]
         merged.reserveCapacity(1 << 17)
-        for line in normalized.split(separator: "\n", omittingEmptySubsequences: true) {
+        for line in lines {
             let trimmed = line.hasSuffix("\r") ? line.dropLast() : line[...]
             guard let tab = trimmed.firstIndex(of: "\t") else { continue }
             let word = String(trimmed[trimmed.startIndex..<tab])
@@ -94,6 +123,91 @@ public struct EnglishLexicon: Sendable {
         self.init(entries: merged.map { word, value in
             EnglishLexiconEntry(text: word, categories: value.categories.sorted(), rank: value.rank)
         })
+    }
+
+    /// 解析 v2 数据行；任一行违约返回 `nil`（调用方整份降级为空）。
+    ///
+    /// 校验口径与 Rust `EnglishIndex::from_bytes` 对齐：六列、key 形状与字节序、`display`
+    /// 折叠大小写后必须等于 `key`、频率配对、provenance/categories 为升序 ASCII 列表。
+    /// 空行与 `#` 开头的注释行跳过（生成器不产出，但契约允许尾部注释）。
+    private static func parseResourceV2(rows: ArraySlice<Substring>) -> EnglishLexicon? {
+        var entries: [EnglishLexiconEntry] = []
+        entries.reserveCapacity(rows.count)
+        var previousKey: String?
+        for row in rows {
+            let line = row.hasSuffix("\r") ? row.dropLast() : row[...]
+            if line.isEmpty || line.hasPrefix("#") { continue }
+            let columns = line.split(separator: "\t", omittingEmptySubsequences: false)
+            guard columns.count == 6 else { return nil }
+            let key = String(columns[columns.startIndex])
+            let display = String(columns[columns.startIndex + 1])
+            let rawFrequency = columns[columns.startIndex + 2]
+            let frequencySource = columns[columns.startIndex + 3]
+            let provenance = columns[columns.startIndex + 4]
+            let rawCategories = columns[columns.startIndex + 5]
+
+            guard isValidResourceComponent(key), isResourceV2Key(key) else { return nil }
+            guard isValidResourceComponent(display),
+                  display.lowercased().utf8.elementsEqual(key.utf8) else { return nil }
+            // 频率只做配对校验：哨兵 `-` / `rank-fallback` 与测量值当前都落到类别派生权重。
+            guard isValidResourceV2Frequency(rawFrequency, source: frequencySource) else {
+                return nil
+            }
+            guard parseResourceV2List(provenance) != nil,
+                  let categories = parseResourceV2List(rawCategories) else { return nil }
+            if let previousKey, !(previousKey < key) { return nil }
+            previousKey = key
+
+            entries.append(EnglishLexiconEntry(text: display,
+                                               categories: categories,
+                                               rank: rank(for: categories)))
+        }
+        return EnglishLexicon(entries: entries)
+    }
+
+    /// v2 单列契约：非空、≤128 字节、全为可打印 ASCII（0x21…0x7E）。
+    private static func isValidResourceComponent(_ value: String) -> Bool {
+        !value.isEmpty && value.utf8.count <= maxResourceComponentBytes
+            && value.utf8.allSatisfy { (0x21...0x7e).contains($0) }
+    }
+
+    /// v2 key 形状：`^[a-z0-9][a-z0-9'.-]*$` 且含至少一个字母（已折叠，不做二次折叠）。
+    private static func isResourceV2Key(_ key: String) -> Bool {
+        guard let first = key.utf8.first,
+              (0x61...0x7a).contains(first) || (0x30...0x39).contains(first) else { return false }
+        var hasLetter = false
+        for byte in key.utf8 {
+            if (0x61...0x7a).contains(byte) { hasLetter = true; continue }
+            switch byte {
+            case 0x30...0x39, 0x27, 0x2e, 0x2d: continue
+            default: return false
+            }
+        }
+        return hasLetter
+    }
+
+    /// v2 列表列：逗号连接、非空、逐项合法且**严格升序**（同时排除重复）。
+    private static func parseResourceV2List(_ raw: Substring) -> [String]? {
+        guard !raw.isEmpty else { return nil }
+        let tokens = raw.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+        var previous: String?
+        for token in tokens {
+            guard isValidResourceComponent(token) else { return nil }
+            if let previous, !(previous < token) { return nil }
+            previous = token
+        }
+        return tokens
+    }
+
+    /// 频率配对规则：`-` 只配 `rank-fallback`；测量值只能是纯数字且必须标其它来源。
+    ///
+    /// 两种情形当前都落到类别派生权重（把测量频率接入排序是独立决策），所以这里只判合法性。
+    private static func isValidResourceV2Frequency(_ raw: Substring, source: Substring) -> Bool {
+        if raw == "-" { return source == "rank-fallback" }
+        guard source != "rank-fallback", !raw.isEmpty,
+              raw.utf8.allSatisfy({ (0x30...0x39).contains($0) }),
+              Int(raw) != nil else { return false }
+        return true
     }
 
     /// 单条记录的权重；未识别的类别按 100 兜底（见类型注释的表格）。

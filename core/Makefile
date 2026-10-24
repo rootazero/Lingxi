@@ -138,11 +138,13 @@ corpus: dirs download
 lexicon-thuocl: dirs download
 	$(PY) lexicon thuocl --raw ../../$(RAW) --out ../../$(GEN)/thuocl-words.tsv --report ../../$(GEN)/report-lexicon-thuocl.md
 
-# 英文资源格式：`v1` = 历史两列 `词形<TAB>类别`；`v2` = `english-resource-v2`
-# （版本头 + `key/display/frequency_milli/frequency_source/provenance/categories` 六列）。
-# 默认仍是 `v1`：旧 Swift `EnglishLexicon` 只认两列，先切生成器 = 静默降级。
-# 切 `v2` 的前置条件是宿主解析器先落地版本头 precheck（计划 Phase 1）。
-ENGLISH_RESOURCE_FORMAT ?= v1
+# 英文资源格式：`v2` = `english-resource-v2`（版本头 +
+# `key/display/frequency_milli/frequency_source/provenance/categories` 六列）；`v1` = 历史两列
+# `词形<TAB>类别`。默认 `v2`：Rust `EnglishIndex` 已按版本头解析 v2，宿主的 Swift
+# `EnglishLexicon` 也已有版本头 precheck / 空资源回退，不会再静默降级。`v1` 只作为对照旧
+# 解析器的逃生舱（`make english-pack ENGLISH_RESOURCE_FORMAT=v1`），默认流水线不再产出。
+# 频率列仍是哨兵 `-` / `rank-fallback`：真实频率源审计未通过，下游只能按类别派生 rank。
+ENGLISH_RESOURCE_FORMAT ?= v2
 
 lexicon-english: dirs download
 	$(PY) lexicon english --raw ../../$(RAW) --out ../../$(GEN)/english-words.tsv --typos-out ../../$(GEN)/english-typos.tsv --report ../../$(GEN)/report-lexicon-english.md --format $(ENGLISH_RESOURCE_FORMAT)
@@ -170,7 +172,7 @@ lexicon: lexicon-thuocl lexicon-english lexicon-wanxiang
 # 它是 bundle 白名单与 `verify-navigation-bundle.sh` 的 `generated.englishWordsSha256`
 # 对账键，换格式（v1/v2）只改字节不改文件名，所以 hash/manifest 链路无需改动。
 english-pack: dirs lexicon-english
-	@test "$(ENGLISH_RESOURCE_FORMAT)" = v1 || echo "english-pack: WARN 产出 $(ENGLISH_RESOURCE_FORMAT) 格式；旧 Swift EnglishLexicon 只认两列布局，切换前必须先落地版本头 precheck" >&2
+	@test "$(ENGLISH_RESOURCE_FORMAT)" = v2 || echo "english-pack: WARN 产出 $(ENGLISH_RESOURCE_FORMAT) 历史两列格式；默认宿主读 v2 版本头，v1 只用于对照旧解析器" >&2
 	@src=$(GEN)/english-words.tsv; dst=$(OUT)/english-words.tsv; \
 	test -s "$$src" || { echo "english-pack: 缺少 $$src（先跑 make lexicon-english）" >&2; exit 1; }; \
 	cp "$$src" "$$dst.tmp"; \

@@ -57,6 +57,7 @@ fn config(dict: &Path, learn: Option<&Path>, page_size: u32, scheme: u32) -> LxH
         fuzzy_mask: 0,
         reserved0: 0,
         reserved1: 0,
+        english_path: empty_bytes(),
     }
 }
 
@@ -498,12 +499,12 @@ fn create_rejects_bad_config_without_writing_handle() {
     cfg.size = size_of::<LxHostConfig>() as u32 - 1;
     assert_eq!(attempt(&cfg), LxStatus::InvalidArgument);
 
-    // version 不匹配（v2 size 配未知 version）。
+    // version 不匹配（v4 size 配未知 version）。
     let mut cfg = config(&dict, None, 9, 0);
     cfg.version = LX_HOST_CONFIG_VERSION + 1;
     assert_eq!(attempt(&cfg), LxStatus::InvalidArgument);
 
-    // v2 size 配 v1 version：交叉不匹配同样拒绝。
+    // v4 size 配 v1 version：交叉不匹配同样拒绝。
     let mut cfg = config(&dict, None, 9, 0);
     cfg.version = LX_ABI_VERSION;
     assert_eq!(attempt(&cfg), LxStatus::InvalidArgument);
@@ -521,6 +522,35 @@ fn create_rejects_bad_config_without_writing_handle() {
     let mut cfg = config(&dict, None, 9, 0);
     cfg.dict_path = empty_bytes();
     assert_eq!(attempt(&cfg), LxStatus::InvalidArgument);
+
+    // v4 english_path 与 dict_path 同语义：相对路径 / 非 UTF-8 / 非空指针为 null 均拒绝。
+    let mut cfg = config(&dict, None, 9, 0);
+    cfg.english_path = lx_bytes("english-words.tsv");
+    assert_eq!(attempt(&cfg), LxStatus::InvalidArgument, "相对路径必须拒绝");
+
+    let bad_utf8 = [0xFF_u8, 0xFE];
+    let mut cfg = config(&dict, None, 9, 0);
+    cfg.english_path = LxBytes {
+        ptr: bad_utf8.as_ptr(),
+        len: bad_utf8.len() as u32,
+        _pad: 0,
+    };
+    assert_eq!(attempt(&cfg), LxStatus::InvalidUtf8);
+
+    let mut cfg = config(&dict, None, 9, 0);
+    cfg.english_path = LxBytes {
+        ptr: ptr::null(),
+        len: 4,
+        _pad: 0,
+    };
+    assert_eq!(attempt(&cfg), LxStatus::InvalidArgument);
+
+    // 合法绝对路径当前只做 ABI 语法校验：英语层尚未接入引擎，不检查文件是否存在。
+    let mut cfg = config(&dict, None, 9, 0);
+    cfg.english_path = lx_bytes("/nonexistent/lingxi-english-words.tsv");
+    let mut out: *mut LxHost = ptr::null_mut();
+    assert_eq!(unsafe { lx_host_create(&cfg, &mut out) }, LxStatus::Ok);
+    unsafe { lx_host_destroy(out) };
 
     // null out_host。
     let cfg = config(&dict, None, 9, 0);

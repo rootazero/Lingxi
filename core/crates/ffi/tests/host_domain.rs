@@ -70,6 +70,7 @@ fn config(dict: &Path, page_size: u32) -> LxHostConfig {
         fuzzy_mask: 0,
         reserved0: 0,
         reserved1: 0,
+        english_path: empty_bytes(),
     }
 }
 

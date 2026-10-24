@@ -24,17 +24,28 @@ pub const LX_ABI_VERSION: u32 = 1;
 /// 仅用于**读取**旧宿主；新宿主必须写 [`LX_HOST_CONFIG_VERSION`]。
 pub const LX_HOST_CONFIG_VERSION_V2: u32 = 2;
 
-/// 宿主配置版本（`LxHostConfig.version`），当前为 3（2026-10-21 settings UI Task 6）。
+/// 宿主配置版本 3（72 字节，2026-10-21）：尾部新增 `max_candidates` / `fuzzy_mask` / 保留字段。
+///
+/// 仅用于**读取**旧宿主；新宿主必须写 [`LX_HOST_CONFIG_VERSION`]。
+pub const LX_HOST_CONFIG_VERSION_V3: u32 = 3;
+
+/// 宿主配置版本（`LxHostConfig.version`），当前为 4（2026-10-24 英语资源接缝）。
 ///
 /// 与 [`LX_ABI_VERSION`] **独立**：`LxHostConfig` 是唯一带尾部可选字段的结构。
 /// 版本化读取矩阵：
 /// - v1（48 字节）继续用 `version == LX_ABI_VERSION`，`jianpin_enabled` 取旧语义 1；
 /// - v2（56 字节）要求 `version == LX_HOST_CONFIG_VERSION_V2`；
-/// - v3（72 字节，当前）要求 `version == LX_HOST_CONFIG_VERSION`，尾部新增
-///   `max_candidates` / `fuzzy_mask` / `reserved0` / `reserved1`。
+/// - v3（72 字节）要求 `version == LX_HOST_CONFIG_VERSION_V3`，英语路径取 `None`；
+/// - v4（88 字节，当前）要求 `version == LX_HOST_CONFIG_VERSION`，尾部新增可选
+///   `english_path`。
 ///
 /// 不得用它改写其它类型的版本语义。
-pub const LX_HOST_CONFIG_VERSION: u32 = 3;
+pub const LX_HOST_CONFIG_VERSION: u32 = 4;
+
+/// 候选 ABI v1：旧 frame / slice 结果携带的候选记录布局。
+pub const LX_CANDIDATE_ABI_VERSION_V1: u32 = 1;
+/// 候选 ABI v2：当前 frame / slice 结果携带的候选记录布局。
+pub const LX_CANDIDATE_ABI_VERSION: u32 = 2;
 
 // === 设置快照 / 词库 / 学习统计 / 输入方案查询（settings UI Task 6）===
 
@@ -149,11 +160,23 @@ pub const LX_CAND_KIND_RAW: u32 = 3;
 pub const LX_CAND_KIND_COMPLETION: u32 = 4;
 
 // === candidate source（`lx_candidate.source`）===
+/// 候选来源（`lx_candidate.source`）。
+///
+/// 候选身份由 `flags` 承载，`source` 仍然是所有权 / 生命周期分类。
 /// 来自 mmap 静态词库，宿主不得释放。
 pub const LX_CAND_SOURCE_STATIC: u32 = 0;
 /// Rust 生成或复制的文本，宿主不得释放。
 pub const LX_CAND_SOURCE_OWNED: u32 = 1;
 // Track A 无 `User` 来源：用户词统一按 `Owned` 呈现（spec §14 (2)）。
+
+/// 候选 flags（`lx_candidate.flags`）的唯一定义位。
+///
+/// v1 布局把末位记为 `_pad == 0`；v2 布局由所属 frame / slice 结果的候选 ABI 标记显式
+/// 选定，旧记录绝不会被当成 flags 解码。
+/// 英语 exact 候选；其余候选必须保持为 0。
+pub const LX_CAND_FLAG_ENGLISH: u32 = 1 << 0;
+/// 当前候选 flags 的全集；未知位必须被宿主拒绝。
+pub const LX_CAND_FLAGS_ALL: u32 = LX_CAND_FLAG_ENGLISH;
 
 // === error flags（`lx_frame.error_flags` 位域）===
 /// bit0：错误可恢复（宿主可继续使用上一有效 frame）。
@@ -271,9 +294,23 @@ pub struct LxPreedit {
     pub _pad: u32,
 }
 
-/// 帧内的候选项。
+/// 旧版候选记录（v1，32 字节），仅由旧 frame / slice 结果携带。
 ///
-/// size = 32，align = 8。
+/// 末位是填充，必须保持为 0；保留为具名类型，使旧结果能在不赋予旧字节新含义的前提下解码。
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct LxCandidateV1 {
+    pub text: LxBytes,
+    pub key_span: u32,
+    pub kind: u32,
+    pub source: u32,
+    pub _pad: u32,
+}
+
+/// 当前候选记录（v2，32 字节）。
+///
+/// `flags` 是新布局对旧 `_pad` 的正式替换，**只有**当所属结果声明
+/// [`LX_CANDIDATE_ABI_VERSION`] 时才有意义；旧结果末位一律按 0 处理。
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct LxCandidate {
@@ -285,8 +322,8 @@ pub struct LxCandidate {
     pub kind: u32,
     /// 偏移 24：`LX_CAND_SOURCE_*`（无 `User`）。
     pub source: u32,
-    /// 偏移 28：显式填充，恒为 0。
-    pub _pad: u32,
+    /// 偏移 28：`LX_CAND_FLAG_*` 位域；未定义位必须为 0。
+    pub flags: u32,
 }
 
 /// 调用期间有效的语义快照。
@@ -294,7 +331,7 @@ pub struct LxCandidate {
 /// `size` 必须等于 `sizeof(LxFrame)`；`version` 必须等于 [`LX_ABI_VERSION`]。
 /// 返回的 `lx_frame` 只在下一次同一 handle 调用前有效；宿主跨调用保存必须复制字节。
 ///
-/// size = 112，align = 8。
+/// size = 120，align = 8。
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct LxFrame {
@@ -334,6 +371,34 @@ pub struct LxFrame {
     pub error_flags: u32,
     /// 偏移 96：非敏感错误明细。
     pub error_detail: LxBytes,
+    /// 偏移 112：候选记录 ABI 版本；当前为 [`LX_CANDIDATE_ABI_VERSION`]。
+    pub candidate_abi_version: u32,
+    /// 偏移 116：候选记录步长；当前为 `sizeof(LxCandidate)`（32）。
+    pub candidate_stride: u32,
+}
+
+/// 旧版 frame 头（v1，112 字节）：保留用于有界兼容解码。
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct LxFrameV1 {
+    pub size: u32,
+    pub version: u32,
+    pub generation: u64,
+    pub session_id: u64,
+    pub preedit_ptr: *const LxPreedit,
+    pub preedit_count: u32,
+    pub has_more: u32,
+    pub candidates_ptr: *const LxCandidateV1,
+    pub candidate_count: u32,
+    pub window_start: u32,
+    pub highlight: u32,
+    pub truncated: u32,
+    pub commit: LxBytes,
+    pub persist_hint: u32,
+    pub error_stage: u32,
+    pub error_code: u32,
+    pub error_flags: u32,
+    pub error_detail: LxBytes,
 }
 
 /// 宿主创建配置。
@@ -345,20 +410,23 @@ pub struct LxFrame {
 ///   `fuzzy_mask` 取 0。
 /// - `size == 56`（v2）：`version` 必须等于 [`LX_HOST_CONFIG_VERSION_V2`]，读取偏移 48 的
 ///   `jianpin_enabled`；`max_candidates` 取引擎默认，`fuzzy_mask` 取 0。
-/// - `size == 72`（v3，当前）：`version` 必须等于 [`LX_HOST_CONFIG_VERSION`]，读取尾部
-///   `max_candidates` / `fuzzy_mask` / `reserved0` / `reserved1`。
+/// - `size == 72`（v3）：`version` 必须等于 [`LX_HOST_CONFIG_VERSION_V3`]，读取尾部
+///   `max_candidates` / `fuzzy_mask` / `reserved0` / `reserved1`，`english_path` 取空。
+/// - `size == 88`（v4，当前）：`version` 必须等于 [`LX_HOST_CONFIG_VERSION`]，读取全部字段，
+///   `english_path` 为空表示未启用英语资源。
 ///
 /// 其余 `size`、或 `size` / `version` 组合不匹配返回 `INVALID_ARGUMENT`；解码只按声明 `size`
-/// 读取，绝不读边界外内存。`dict_path` / `learn_dir` 为绝对路径、UTF-8、非 NUL 的 [`LxBytes`]；
-/// `learn_dir` 为空（`len == 0`）表示不启用 learner。Track A 不含 Provider / AI 字段。
+/// 读取，绝不读边界外内存。`dict_path` / `learn_dir` / `english_path` 为绝对路径、UTF-8、
+/// 非 NUL 的 [`LxBytes`]；`learn_dir` 为空（`len == 0`）表示不启用 learner。Track A 不含
+/// Provider / AI 字段。
 ///
-/// size = 72，align = 8。
+/// size = 88，align = 8。
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct LxHostConfig {
-    /// 偏移 0：`sizeof(LxHostConfig)`（72）。
+    /// 偏移 0：`sizeof(LxHostConfig)`（88）。
     pub size: u32,
-    /// 偏移 4：[`LX_HOST_CONFIG_VERSION`]（v3）；v1/v2 为各自的版本号。
+    /// 偏移 4：[`LX_HOST_CONFIG_VERSION`]（v4）；v1/v2/v3 为各自的版本号。
     pub version: u32,
     /// 偏移 8：词典绝对路径。
     pub dict_path: LxBytes,
@@ -379,6 +447,8 @@ pub struct LxHostConfig {
     pub reserved0: u32,
     /// 偏移 64（v3）：保留字段，必须为 0。
     pub reserved1: u32,
+    /// 偏移 72（v4）：可选英语资源路径；空表示未启用英语层。
+    pub english_path: LxBytes,
 }
 
 /// 候选切片查询请求（`lx_host_query_slice` 的只读输入）。
@@ -413,7 +483,7 @@ pub struct LxSliceRequest {
 /// 0 / 1；`count == 0` 时 `items == NULL`。结果、`items` 与全部文本均为借用，只在
 /// **下一次任意同一 handle 调用开始前**有效（含失败调用）；宿主必须在此前复制。
 ///
-/// size = 48，align = 8。
+/// size = 56，align = 8。
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct LxSliceResult {
@@ -435,6 +505,25 @@ pub struct LxSliceResult {
     pub has_more: u32,
     /// 偏移 40：候选数组指针；`count == 0` 时为 NULL。
     pub items: *const LxCandidate,
+    /// 偏移 48：候选记录 ABI 版本；当前为 [`LX_CANDIDATE_ABI_VERSION`]。
+    pub candidate_abi_version: u32,
+    /// 偏移 52：候选记录步长；当前为 `sizeof(LxCandidate)`（32）。
+    pub candidate_stride: u32,
+}
+
+/// 旧版 slice 结果（v1，48 字节）：保留用于有界兼容解码。
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct LxSliceResultV1 {
+    pub size: u32,
+    pub version: u32,
+    pub generation: u64,
+    pub session_id: u64,
+    pub total: u32,
+    pub actual_start: u32,
+    pub count: u32,
+    pub has_more: u32,
+    pub items: *const LxCandidateV1,
 }
 
 /// 精确视窗请求（`lx_host_set_view` 的只读输入）。

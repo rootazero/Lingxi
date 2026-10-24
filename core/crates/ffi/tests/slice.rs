@@ -48,6 +48,11 @@ fn config(dict: &Path) -> LxHostConfig {
         fuzzy_mask: 0,
         reserved0: 0,
         reserved1: 0,
+        english_path: LxBytes {
+            ptr: ptr::null(),
+            len: 0,
+            _pad: 0,
+        },
     }
 }
 
@@ -270,7 +275,7 @@ fn query_tail_is_exact() {
         let count = limit.min(total - start);
         assert_eq!(
             (snap.size, snap.version, snap.generation, snap.session_id),
-            (48, LX_ABI_VERSION, generation, 0)
+            (56, LX_ABI_VERSION, generation, 0)
         );
         assert_eq!(
             (snap.total, snap.actual_start, snap.count, snap.has_more),

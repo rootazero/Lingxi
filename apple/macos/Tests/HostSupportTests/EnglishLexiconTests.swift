@@ -36,6 +36,13 @@ final class EnglishLexiconTests: XCTestCase {
         XCTAssertEqual(app.first?.rank, EnglishLexicon.rank(for: ["esdb-60"]))
     }
 
+    func testRejectsEnglishResourceV2HeaderUntilParserSupportsItsSchema() {
+        let v2 = "# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories\napp\tapp\t-\trank-fallback\tesdb-60\tesdb-60\n"
+        let lexicon = lexicon(v2)
+        XCTAssertTrue(lexicon.isEmpty, "v2 must safely downgrade instead of being read as v1 categories")
+        XCTAssertEqual(lexicon.lookup(matching: "app", limit: 2).isEmpty, true)
+    }
+
     func testDropsMalformedLinesButKeepsTheRest() {
         let lexicon = lexicon("""
             good\tesdb-50

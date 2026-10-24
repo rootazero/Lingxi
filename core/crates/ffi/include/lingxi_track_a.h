@@ -45,18 +45,36 @@
 #define LX_HOST_CONFIG_VERSION_V2 2
 
 /**
- * 宿主配置版本（`LxHostConfig.version`），当前为 3（2026-10-21 settings UI Task 6）。
+ * 宿主配置版本 3（72 字节，2026-10-21）：尾部新增 `max_candidates` / `fuzzy_mask` / 保留字段。
+ *
+ * 仅用于**读取**旧宿主；新宿主必须写 [`LX_HOST_CONFIG_VERSION`]。
+ */
+#define LX_HOST_CONFIG_VERSION_V3 3
+
+/**
+ * 宿主配置版本（`LxHostConfig.version`），当前为 4（2026-10-24 英语资源接缝）。
  *
  * 与 [`LX_ABI_VERSION`] **独立**：`LxHostConfig` 是唯一带尾部可选字段的结构。
  * 版本化读取矩阵：
  * - v1（48 字节）继续用 `version == LX_ABI_VERSION`，`jianpin_enabled` 取旧语义 1；
  * - v2（56 字节）要求 `version == LX_HOST_CONFIG_VERSION_V2`；
- * - v3（72 字节，当前）要求 `version == LX_HOST_CONFIG_VERSION`，尾部新增
- *   `max_candidates` / `fuzzy_mask` / `reserved0` / `reserved1`。
+ * - v3（72 字节）要求 `version == LX_HOST_CONFIG_VERSION_V3`，英语路径取 `None`；
+ * - v4（88 字节，当前）要求 `version == LX_HOST_CONFIG_VERSION`，尾部新增可选
+ *   `english_path`。
  *
  * 不得用它改写其它类型的版本语义。
  */
-#define LX_HOST_CONFIG_VERSION 3
+#define LX_HOST_CONFIG_VERSION 4
+
+/**
+ * 候选 ABI v1：旧 frame / slice 结果携带的候选记录布局。
+ */
+#define LX_CANDIDATE_ABI_VERSION_V1 1
+
+/**
+ * 候选 ABI v2：当前 frame / slice 结果携带的候选记录布局。
+ */
+#define LX_CANDIDATE_ABI_VERSION 2
 
 /**
  * [`LxHostSettings`] 的版本。
@@ -289,6 +307,9 @@
 #define LX_CAND_KIND_COMPLETION 4
 
 /**
+ * 候选来源（`lx_candidate.source`）。
+ *
+ * 候选身份由 `flags` 承载，`source` 仍然是所有权 / 生命周期分类。
  * 来自 mmap 静态词库，宿主不得释放。
  */
 #define LX_CAND_SOURCE_STATIC 0
@@ -297,6 +318,20 @@
  * Rust 生成或复制的文本，宿主不得释放。
  */
 #define LX_CAND_SOURCE_OWNED 1
+
+/**
+ * 候选 flags（`lx_candidate.flags`）的唯一定义位。
+ *
+ * v1 布局把末位记为 `_pad == 0`；v2 布局由所属 frame / slice 结果的候选 ABI 标记显式
+ * 选定，旧记录绝不会被当成 flags 解码。
+ * 英语 exact 候选；其余候选必须保持为 0。
+ */
+#define LX_CAND_FLAG_ENGLISH (1 << 0)
+
+/**
+ * 当前候选 flags 的全集；未知位必须被宿主拒绝。
+ */
+#define LX_CAND_FLAGS_ALL LX_CAND_FLAG_ENGLISH
 
 /**
  * bit0：错误可恢复（宿主可继续使用上一有效 frame）。
@@ -522,9 +557,10 @@ typedef struct LxPreedit {
 } LxPreedit;
 
 /**
- * 帧内的候选项。
+ * 当前候选记录（v2，32 字节）。
  *
- * size = 32，align = 8。
+ * `flags` 是新布局对旧 `_pad` 的正式替换，**只有**当所属结果声明
+ * [`LX_CANDIDATE_ABI_VERSION`] 时才有意义；旧结果末位一律按 0 处理。
  */
 typedef struct LxCandidate {
     /**
@@ -544,9 +580,9 @@ typedef struct LxCandidate {
      */
     uint32_t source;
     /**
-     * 偏移 28：显式填充，恒为 0。
+     * 偏移 28：`LX_CAND_FLAG_*` 位域；未定义位必须为 0。
      */
-    uint32_t _pad;
+    uint32_t flags;
 } LxCandidate;
 
 /**
@@ -555,7 +591,7 @@ typedef struct LxCandidate {
  * `size` 必须等于 `sizeof(LxFrame)`；`version` 必须等于 [`LX_ABI_VERSION`]。
  * 返回的 `lx_frame` 只在下一次同一 handle 调用前有效；宿主跨调用保存必须复制字节。
  *
- * size = 112，align = 8。
+ * size = 120，align = 8。
  */
 typedef struct LxFrame {
     /**
@@ -630,6 +666,14 @@ typedef struct LxFrame {
      * 偏移 96：非敏感错误明细。
      */
     struct LxBytes error_detail;
+    /**
+     * 偏移 112：候选记录 ABI 版本；当前为 [`LX_CANDIDATE_ABI_VERSION`]。
+     */
+    uint32_t candidate_abi_version;
+    /**
+     * 偏移 116：候选记录步长；当前为 `sizeof(LxCandidate)`（32）。
+     */
+    uint32_t candidate_stride;
 } LxFrame;
 
 /**
@@ -642,22 +686,25 @@ typedef struct LxFrame {
  *   `fuzzy_mask` 取 0。
  * - `size == 56`（v2）：`version` 必须等于 [`LX_HOST_CONFIG_VERSION_V2`]，读取偏移 48 的
  *   `jianpin_enabled`；`max_candidates` 取引擎默认，`fuzzy_mask` 取 0。
- * - `size == 72`（v3，当前）：`version` 必须等于 [`LX_HOST_CONFIG_VERSION`]，读取尾部
- *   `max_candidates` / `fuzzy_mask` / `reserved0` / `reserved1`。
+ * - `size == 72`（v3）：`version` 必须等于 [`LX_HOST_CONFIG_VERSION_V3`]，读取尾部
+ *   `max_candidates` / `fuzzy_mask` / `reserved0` / `reserved1`，`english_path` 取空。
+ * - `size == 88`（v4，当前）：`version` 必须等于 [`LX_HOST_CONFIG_VERSION`]，读取全部字段，
+ *   `english_path` 为空表示未启用英语资源。
  *
  * 其余 `size`、或 `size` / `version` 组合不匹配返回 `INVALID_ARGUMENT`；解码只按声明 `size`
- * 读取，绝不读边界外内存。`dict_path` / `learn_dir` 为绝对路径、UTF-8、非 NUL 的 [`LxBytes`]；
- * `learn_dir` 为空（`len == 0`）表示不启用 learner。Track A 不含 Provider / AI 字段。
+ * 读取，绝不读边界外内存。`dict_path` / `learn_dir` / `english_path` 为绝对路径、UTF-8、
+ * 非 NUL 的 [`LxBytes`]；`learn_dir` 为空（`len == 0`）表示不启用 learner。Track A 不含
+ * Provider / AI 字段。
  *
- * size = 72，align = 8。
+ * size = 88，align = 8。
  */
 typedef struct LxHostConfig {
     /**
-     * 偏移 0：`sizeof(LxHostConfig)`（72）。
+     * 偏移 0：`sizeof(LxHostConfig)`（88）。
      */
     uint32_t size;
     /**
-     * 偏移 4：[`LX_HOST_CONFIG_VERSION`]（v3）；v1/v2 为各自的版本号。
+     * 偏移 4：[`LX_HOST_CONFIG_VERSION`]（v4）；v1/v2/v3 为各自的版本号。
      */
     uint32_t version;
     /**
@@ -697,6 +744,10 @@ typedef struct LxHostConfig {
      * 偏移 64（v3）：保留字段，必须为 0。
      */
     uint32_t reserved1;
+    /**
+     * 偏移 72（v4）：可选英语资源路径；空表示未启用英语层。
+     */
+    struct LxBytes english_path;
 } LxHostConfig;
 
 /**
@@ -793,7 +844,7 @@ typedef struct LxSliceRequest {
  * 0 / 1；`count == 0` 时 `items == NULL`。结果、`items` 与全部文本均为借用，只在
  * **下一次任意同一 handle 调用开始前**有效（含失败调用）；宿主必须在此前复制。
  *
- * size = 48，align = 8。
+ * size = 56，align = 8。
  */
 typedef struct LxSliceResult {
     /**
@@ -832,6 +883,14 @@ typedef struct LxSliceResult {
      * 偏移 40：候选数组指针；`count == 0` 时为 NULL。
      */
     const struct LxCandidate *items;
+    /**
+     * 偏移 48：候选记录 ABI 版本；当前为 [`LX_CANDIDATE_ABI_VERSION`]。
+     */
+    uint32_t candidate_abi_version;
+    /**
+     * 偏移 52：候选记录步长；当前为 `sizeof(LxCandidate)`（32）。
+     */
+    uint32_t candidate_stride;
 } LxSliceResult;
 
 /**
@@ -1069,6 +1128,58 @@ typedef struct LxSchemeInfo {
      */
     struct LxBytes protocol_key;
 } LxSchemeInfo;
+
+/**
+ * 旧版候选记录（v1，32 字节），仅由旧 frame / slice 结果携带。
+ *
+ * 末位是填充，必须保持为 0；保留为具名类型，使旧结果能在不赋予旧字节新含义的前提下解码。
+ */
+typedef struct LxCandidateV1 {
+    struct LxBytes text;
+    uint32_t key_span;
+    uint32_t kind;
+    uint32_t source;
+    uint32_t _pad;
+} LxCandidateV1;
+
+/**
+ * 旧版 frame 头（v1，112 字节）：保留用于有界兼容解码。
+ */
+typedef struct LxFrameV1 {
+    uint32_t size;
+    uint32_t version;
+    uint64_t generation;
+    uint64_t session_id;
+    const struct LxPreedit *preedit_ptr;
+    uint32_t preedit_count;
+    uint32_t has_more;
+    const struct LxCandidateV1 *candidates_ptr;
+    uint32_t candidate_count;
+    uint32_t window_start;
+    uint32_t highlight;
+    uint32_t truncated;
+    struct LxBytes commit;
+    uint32_t persist_hint;
+    uint32_t error_stage;
+    uint32_t error_code;
+    uint32_t error_flags;
+    struct LxBytes error_detail;
+} LxFrameV1;
+
+/**
+ * 旧版 slice 结果（v1，48 字节）：保留用于有界兼容解码。
+ */
+typedef struct LxSliceResultV1 {
+    uint32_t size;
+    uint32_t version;
+    uint64_t generation;
+    uint64_t session_id;
+    uint32_t total;
+    uint32_t actual_start;
+    uint32_t count;
+    uint32_t has_more;
+    const struct LxCandidateV1 *items;
+} LxSliceResultV1;
 
 #ifdef __cplusplus
 extern "C" {

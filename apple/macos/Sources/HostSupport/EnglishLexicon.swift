@@ -66,10 +66,17 @@ public struct EnglishLexicon: Sendable {
             self = .empty
             return
         }
-        var merged: [String: (categories: Set<String>, rank: Int)] = [:]
-        merged.reserveCapacity(1 << 17)
         // CRLF 必须先归一：Swift 的 `Character` 把 `\r\n` 当成单个字符，直接按 "\n" 分割不会断开。
         let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
+        if let firstLine = normalized.split(separator: "\n", omittingEmptySubsequences: true).first,
+           firstLine.hasPrefix("# lingxi-english-resource-") {
+            // v2 has six columns and a different frequency contract. Until this parser gains
+            // that schema, reject the whole resource so it cannot be misread as v1 categories.
+            self = .empty
+            return
+        }
+        var merged: [String: (categories: Set<String>, rank: Int)] = [:]
+        merged.reserveCapacity(1 << 17)
         for line in normalized.split(separator: "\n", omittingEmptySubsequences: true) {
             let trimmed = line.hasSuffix("\r") ? line.dropLast() : line[...]
             guard let tab = trimmed.firstIndex(of: "\t") else { continue }

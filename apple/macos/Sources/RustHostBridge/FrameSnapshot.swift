@@ -43,12 +43,24 @@ public struct CandidateItem: Equatable, Sendable {
     public let keySpan: Int
     public let kind: Kind
     public let source: Source
+    /// 候选 ABI flags。
+    ///
+    /// 本模块刻意不依赖 `CLingxiTrackA`，因此数值在此重新声明；
+    /// `FFIBridgeTests` 会断言它与 `LX_CAND_FLAG_*` 一致。
+    public enum Flag {
+        public static let english: UInt32 = 1
+    }
 
-    public init(text: String, keySpan: Int, kind: Kind, source: Source) {
+    /// Candidate ABI flags. `LX_CAND_FLAG_ENGLISH` is the only defined bit today.
+    public let flags: UInt32
+    public var isEnglish: Bool { flags & Flag.english != 0 }
+
+    public init(text: String, keySpan: Int, kind: Kind, source: Source, flags: UInt32 = 0) {
         self.text = text
         self.keySpan = keySpan
         self.kind = kind
         self.source = source
+        self.flags = flags
     }
 }
 

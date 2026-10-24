@@ -31,6 +31,7 @@ impl Host {
             fuzzy_mask: 0,
             reserved0: 0,
             reserved1: 0,
+            english_path: bytes(&[]),
         };
         let host = Self(unsafe { create_impl(&cfg).unwrap() });
         let inner = host.inner();

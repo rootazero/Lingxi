@@ -50,49 +50,61 @@ public final class RustFFIBackend: HostBackend {
         let dict = Array(config.dictPath.utf8)
         let domain = Array(config.domainPath.utf8)
         let learn = Array(config.learnDir.utf8)
+        let english = Bundle.main.url(
+            forResource: EnglishLexiconProvider.resourceName, withExtension: "tsv"
+        ).map { Array($0.path.utf8) } ?? []
 
         var handle: OpaquePointer?
         let status: UInt32 = dict.withUnsafeBufferPointer { dictBuffer in
             learn.withUnsafeBufferPointer { learnBuffer in
                 domain.withUnsafeBufferPointer { domainBuffer in
-                    var raw = LxHostConfig(
-                        size: UInt32(MemoryLayout<LxHostConfig>.size),
-                        version: UInt32(LX_HOST_CONFIG_VERSION),
-                        dict_path: LxBytes(
-                            ptr: dictBuffer.baseAddress,
-                            len: UInt32(dictBuffer.count),
-                            _pad: 0
-                        ),
-                        learn_dir: LxBytes(
-                            ptr: learnBuffer.baseAddress,
-                            len: UInt32(learnBuffer.count),
-                            _pad: 0
-                        ),
-                        page_size: config.pageSize,
-                        scheme: config.scheme,
-                        jianpin_enabled: config.jianpinEnabled ? 1 : 0,
-                        // v3 尾部字段（偏移 52..=68）。创建时沿用 Rust 侧「v1/v2 缺失字段」
-                        // 的同一套默认值（`host.rs::DEFAULT_MAX_CANDIDATES` / `fuzzy_mask = 0`），
-                        // 因此旧宿主行为不变；模糊音随后经 `lx_host_set_fuzzy_mask` 安装。
-                        max_candidates: UInt32(LX_MAX_CANDIDATES_LIMIT),
-                        fuzzy_mask: 0,
-                        reserved0: 0,
-                        reserved1: 0
-                    )
-                    // 空领域路径走旧 `lx_host_create`：ABI v1–v3 与既有行为逐字不变。
-                    // 非空才走 additive 入口（领域词典只贡献词条）。
-                    if domainBuffer.isEmpty {
-                        return UInt32(lx_host_create(&raw, &handle))
+                    english.withUnsafeBufferPointer { englishBuffer in
+                        var raw = LxHostConfig(
+                            size: UInt32(MemoryLayout<LxHostConfig>.size),
+                            version: UInt32(LX_HOST_CONFIG_VERSION),
+                            dict_path: LxBytes(
+                                ptr: dictBuffer.baseAddress,
+                                len: UInt32(dictBuffer.count),
+                                _pad: 0
+                            ),
+                            learn_dir: LxBytes(
+                                ptr: learnBuffer.baseAddress,
+                                len: UInt32(learnBuffer.count),
+                                _pad: 0
+                            ),
+                            page_size: config.pageSize,
+                            scheme: config.scheme,
+                            jianpin_enabled: config.jianpinEnabled ? 1 : 0,
+                            // v3 起尾部字段（偏移 52..=68）。创建时沿用 Rust 侧「v1/v2 缺失字段」
+                            // 的同一套默认值（`host.rs::DEFAULT_MAX_CANDIDATES` / `fuzzy_mask = 0`），
+                            // 因此旧宿主行为不变；模糊音随后经 `lx_host_set_fuzzy_mask` 安装。
+                            max_candidates: UInt32(LX_MAX_CANDIDATES_LIMIT),
+                            fuzzy_mask: 0,
+                            reserved0: 0,
+                            reserved1: 0,
+                            // v4 尾部字段（偏移 72）：可用英语资源随包分发；缺失时为 null/0，
+                            // 由 Rust 侧按「未启用英语层」处理。
+                            english_path: LxBytes(
+                                ptr: englishBuffer.baseAddress,
+                                len: UInt32(englishBuffer.count),
+                                _pad: 0
+                            )
+                        )
+                        // 空领域路径走旧 `lx_host_create`：ABI v1–v4 配置与既有行为逐字不变。
+                        // 非空才走 additive 入口（领域词典只贡献词条）。
+                        if domainBuffer.isEmpty {
+                            return UInt32(lx_host_create(&raw, &handle))
+                        }
+                        return UInt32(lx_host_create_with_domain(
+                            &raw,
+                            LxBytes(
+                                ptr: domainBuffer.baseAddress,
+                                len: UInt32(domainBuffer.count),
+                                _pad: 0
+                            ),
+                            &handle
+                        ))
                     }
-                    return UInt32(lx_host_create_with_domain(
-                        &raw,
-                        LxBytes(
-                            ptr: domainBuffer.baseAddress,
-                            len: UInt32(domainBuffer.count),
-                            _pad: 0
-                        ),
-                        &handle
-                    ))
                 }
             }
         }
@@ -164,34 +176,56 @@ public final class RustFFIBackend: HostBackend {
             throw BridgeError.from(status: status, stage: BridgeStage.frame)
         }
         guard let result else { throw Self.malformedABI() }
-        let raw = result.pointee
-        guard raw.size == UInt32(MemoryLayout<LxSliceResult>.size),
-              raw.version == UInt32(LX_ABI_VERSION),
-              raw.has_more <= 1,
-              raw.actual_start <= raw.total,
-              raw.count <= raw.total - raw.actual_start,
-              raw.count == 0 ? raw.items == nil : raw.items != nil
-        else { throw Self.malformedABI() }
+        let header = UnsafeRawPointer(result).assumingMemoryBound(to: UInt32.self)
+        let declaredSize = header.pointee
+        let declaredVersion = header.advanced(by: 1).pointee
+        guard declaredVersion == UInt32(LX_ABI_VERSION) else { throw Self.malformedABI() }
 
-        var items: [CandidateItem] = []
-        if let base = raw.items, raw.count > 0 {
-            let buffer = UnsafeBufferPointer(start: base, count: Int(raw.count))
-            items = buffer.map { item in
-                CandidateItem(
-                    text: Self.string(from: item.text) ?? "",
-                    keySpan: Int(item.key_span),
-                    kind: CandidateItem.Kind(rawValue: item.kind) ?? .word,
-                    source: CandidateItem.Source(rawValue: item.source) ?? .owned
-                )
-            }
+        let generation: UInt64
+        let sessionId: UInt64
+        let total: UInt32
+        let actualStart: UInt32
+        let hasMore: UInt32
+        let items: [CandidateItem]
+        if declaredSize == UInt32(MemoryLayout<LxSliceResult>.size) {
+            let raw = result.pointee
+            guard raw.candidate_abi_version == UInt32(LX_CANDIDATE_ABI_VERSION),
+                  raw.candidate_stride == UInt32(MemoryLayout<LxCandidate>.size),
+                  raw.has_more <= 1,
+                  raw.actual_start <= raw.total,
+                  raw.count <= raw.total - raw.actual_start,
+                  raw.count == 0 ? raw.items == nil : raw.items != nil
+            else { throw Self.malformedABI() }
+            generation = raw.generation
+            sessionId = raw.session_id
+            total = raw.total
+            actualStart = raw.actual_start
+            hasMore = raw.has_more
+            items = try Self.decodeCandidates(raw.items, count: raw.count)
+        } else if declaredSize == UInt32(MemoryLayout<LxSliceResultV1>.size) {
+            let raw = UnsafeRawPointer(result).assumingMemoryBound(to: LxSliceResultV1.self).pointee
+            guard raw.has_more <= 1,
+                  raw.actual_start <= raw.total,
+                  raw.count <= raw.total - raw.actual_start,
+                  raw.count == 0 ? raw.items == nil : raw.items != nil
+            else { throw Self.malformedABI() }
+            generation = raw.generation
+            sessionId = raw.session_id
+            total = raw.total
+            actualStart = raw.actual_start
+            hasMore = raw.has_more
+            items = try Self.decodeCandidates(raw.items, count: raw.count)
+        } else {
+            throw Self.malformedABI()
         }
+
         return CandidateSliceSnapshot(
-            generation: raw.generation,
-            sessionId: raw.session_id,
-            total: raw.total,
-            actualStart: raw.actual_start,
+            generation: generation,
+            sessionId: sessionId,
+            total: total,
+            actualStart: actualStart,
             items: items,
-            hasMore: raw.has_more != 0
+            hasMore: hasMore != 0
         )
     }
 
@@ -386,55 +420,42 @@ public final class RustFFIBackend: HostBackend {
     ///
     /// `internal`（非 public）仅为 `@testable` 的 ABI 头校验测试可见。
     static func decode(_ frame: UnsafePointer<LxFrame>) throws -> FrameSnapshot {
-        // 头部偏移由 C 布局固定（`lingxi_track_a.h`）：size=0、version=4。
-        // 只读这 8 字节，短 struct 也不会越界。
+        // 先只读 size/version，旧 v1 帧可能比当前 C 导入类型更短。
         let header = UnsafeRawPointer(frame).assumingMemoryBound(to: UInt32.self)
         let declaredSize = header.pointee
         let declaredVersion = header.advanced(by: 1).pointee
-        guard declaredSize == UInt32(MemoryLayout<LxFrame>.size),
-              declaredVersion == UInt32(LX_ABI_VERSION)
-        else { throw malformedABI() }
+        guard declaredVersion == UInt32(LX_ABI_VERSION) else { throw malformedABI() }
 
-        let raw = frame.pointee
-
-        var preedit: [PreeditSegment] = []
-        if let base = raw.preedit_ptr, raw.preedit_count > 0 {
-            let buffer = UnsafeBufferPointer(start: base, count: Int(raw.preedit_count))
-            preedit = buffer.map { item in
-                PreeditSegment(
-                    text: string(from: item.text) ?? "",
-                    kind: PreeditSegment.Kind(rawValue: item.kind) ?? .raw
-                )
-            }
-        }
-
-        var candidates: [CandidateItem] = []
-        if let base = raw.candidates_ptr, raw.candidate_count > 0 {
-            let buffer = UnsafeBufferPointer(start: base, count: Int(raw.candidate_count))
-            candidates = buffer.map { item in
-                CandidateItem(
-                    text: string(from: item.text) ?? "",
-                    keySpan: Int(item.key_span),
-                    kind: CandidateItem.Kind(rawValue: item.kind) ?? .word,
-                    source: CandidateItem.Source(rawValue: item.source) ?? .owned
-                )
-            }
-        }
-
-        let error: FrameError?
-        if raw.error_code == LXStatusCode.ok && raw.error_stage == 0 && raw.error_flags == 0 {
-            error = nil
-        } else {
-            error = FrameError(
-                stage: raw.error_stage,
-                code: raw.error_code,
-                recoverable: raw.error_flags & UInt32(LX_ERROR_FLAG_RECOVERABLE) != 0,
-                userVisible: raw.error_flags & UInt32(LX_ERROR_FLAG_USER_VISIBLE) != 0,
-                detail: string(from: raw.error_detail) ?? ""
+        if declaredSize == UInt32(MemoryLayout<LxFrameV1>.size) {
+            let raw = UnsafeRawPointer(frame).assumingMemoryBound(to: LxFrameV1.self).pointee
+            let preedit = try decodePreedit(raw.preedit_ptr, count: raw.preedit_count)
+            let candidates = try decodeCandidates(raw.candidates_ptr, count: raw.candidate_count)
+            return makeSnapshot(
+                generation: raw.generation,
+                sessionId: raw.session_id,
+                preedit: preedit,
+                candidates: candidates,
+                windowStart: raw.window_start,
+                highlight: raw.highlight,
+                commit: string(from: raw.commit),
+                hasMore: raw.has_more,
+                truncated: raw.truncated,
+                persistHint: raw.persist_hint,
+                errorStage: raw.error_stage,
+                errorCode: raw.error_code,
+                errorFlags: raw.error_flags,
+                errorDetail: string(from: raw.error_detail)
             )
         }
 
-        return FrameSnapshot(
+        guard declaredSize == UInt32(MemoryLayout<LxFrame>.size) else { throw malformedABI() }
+        let raw = frame.pointee
+        guard raw.candidate_abi_version == UInt32(LX_CANDIDATE_ABI_VERSION),
+              raw.candidate_stride == UInt32(MemoryLayout<LxCandidate>.size)
+        else { throw malformedABI() }
+        let preedit = try decodePreedit(raw.preedit_ptr, count: raw.preedit_count)
+        let candidates = try decodeCandidates(raw.candidates_ptr, count: raw.candidate_count)
+        return makeSnapshot(
             generation: raw.generation,
             sessionId: raw.session_id,
             preedit: preedit,
@@ -442,9 +463,126 @@ public final class RustFFIBackend: HostBackend {
             windowStart: raw.window_start,
             highlight: raw.highlight,
             commit: string(from: raw.commit),
-            hasMore: raw.has_more != 0,
-            truncated: raw.truncated != 0,
+            hasMore: raw.has_more,
+            truncated: raw.truncated,
             persistHint: raw.persist_hint,
+            errorStage: raw.error_stage,
+            errorCode: raw.error_code,
+            errorFlags: raw.error_flags,
+            errorDetail: string(from: raw.error_detail)
+        )
+    }
+
+    private static func decodePreedit(
+        _ base: UnsafePointer<LxPreedit>?, count: UInt32
+    ) throws -> [PreeditSegment] {
+        guard let base, count > 0 else {
+            guard count == 0 else { throw malformedABI() }
+            return []
+        }
+        return UnsafeBufferPointer(start: base, count: Int(count)).map { item in
+            PreeditSegment(
+                text: string(from: item.text) ?? "",
+                kind: PreeditSegment.Kind(rawValue: item.kind) ?? .raw
+            )
+        }
+    }
+
+    private static func decodeCandidates(
+        _ base: UnsafePointer<LxCandidate>?, count: UInt32
+    ) throws -> [CandidateItem] {
+        guard let base, count > 0 else {
+            guard count == 0 else { throw malformedABI() }
+            return []
+        }
+        return try UnsafeBufferPointer(start: base, count: Int(count)).map(decodeCandidate)
+    }
+
+    private static func decodeCandidates(
+        _ base: UnsafePointer<LxCandidateV1>?, count: UInt32
+    ) throws -> [CandidateItem] {
+        guard let base, count > 0 else {
+            guard count == 0 else { throw malformedABI() }
+            return []
+        }
+        return try UnsafeBufferPointer(start: base, count: Int(count)).map(decodeCandidate)
+    }
+
+    private static func decodeCandidate(_ item: LxCandidate) throws -> CandidateItem {
+        try makeCandidateItem(
+            text: item.text,
+            keySpan: item.key_span,
+            kind: item.kind,
+            source: item.source,
+            flags: item.flags
+        )
+    }
+
+    private static func decodeCandidate(_ item: LxCandidateV1) throws -> CandidateItem {
+        try makeCandidateItem(
+            text: item.text,
+            keySpan: item.key_span,
+            kind: item.kind,
+            source: item.source,
+            flags: 0
+        )
+    }
+
+    private static func makeCandidateItem(
+        text: LxBytes, keySpan: UInt32, kind: UInt32, source: UInt32, flags: UInt32
+    ) throws -> CandidateItem {
+        guard let kind = CandidateItem.Kind(rawValue: kind),
+              let source = CandidateItem.Source(rawValue: source),
+              flags & ~UInt32(LX_CAND_FLAGS_ALL) == 0
+        else { throw malformedABI() }
+        return CandidateItem(
+            text: string(from: text) ?? "",
+            keySpan: Int(keySpan),
+            kind: kind,
+            source: source,
+            flags: flags
+        )
+    }
+
+    private static func makeSnapshot(
+        generation: UInt64,
+        sessionId: UInt64,
+        preedit: [PreeditSegment],
+        candidates: [CandidateItem],
+        windowStart: UInt32,
+        highlight: UInt32,
+        commit: String?,
+        hasMore: UInt32,
+        truncated: UInt32,
+        persistHint: UInt32,
+        errorStage: UInt32,
+        errorCode: UInt32,
+        errorFlags: UInt32,
+        errorDetail: String?
+    ) -> FrameSnapshot {
+        let error: FrameError?
+        if errorCode == LXStatusCode.ok && errorStage == 0 && errorFlags == 0 {
+            error = nil
+        } else {
+            error = FrameError(
+                stage: errorStage,
+                code: errorCode,
+                recoverable: errorFlags & UInt32(LX_ERROR_FLAG_RECOVERABLE) != 0,
+                userVisible: errorFlags & UInt32(LX_ERROR_FLAG_USER_VISIBLE) != 0,
+                detail: errorDetail ?? ""
+            )
+        }
+        return FrameSnapshot(
+            generation: generation,
+            sessionId: sessionId,
+            preedit: preedit,
+            candidates: candidates,
+            windowStart: windowStart,
+            highlight: highlight,
+            commit: commit,
+            hasMore: hasMore != 0,
+            truncated: truncated != 0,
+            persistHint: persistHint,
             error: error
         )
     }
@@ -662,7 +800,8 @@ extension RustFFIBackend {
             window_start: 0, highlight: 0, truncated: 0,
             commit: LxBytes(ptr: nil, len: 0, _pad: 0), persist_hint: 0,
             error_stage: 0, error_code: 0, error_flags: 0,
-            error_detail: LxBytes(ptr: nil, len: 0, _pad: 0)
+            error_detail: LxBytes(ptr: nil, len: 0, _pad: 0),
+            candidate_abi_version: 0, candidate_stride: 0
         )
         let status: UInt32 = event.payload.withUnsafeBytes { bytes -> UInt32 in
             var raw = LxAiEvent(

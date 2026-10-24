@@ -65,6 +65,7 @@ fn config(dict: &Path, learn: Option<&Path>) -> LxHostConfig {
         fuzzy_mask: 0,
         reserved0: 0,
         reserved1: 0,
+        english_path: empty_bytes(),
     }
 }
 

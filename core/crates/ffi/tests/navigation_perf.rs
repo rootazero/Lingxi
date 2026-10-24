@@ -136,6 +136,11 @@ impl Host {
             fuzzy_mask: 0,
             reserved0: 0,
             reserved1: 0,
+            english_path: LxBytes {
+                ptr: ptr::null(),
+                len: 0,
+                _pad: 0,
+            },
         };
         let mut out = ptr::null_mut();
         // SAFETY：config / path 活到调用结束；out 可写且句柄随后由 Drop 唯一释放。

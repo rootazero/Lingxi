@@ -141,6 +141,9 @@ final class BundleCompatibilityTests: XCTestCase {
         return repo
     }
 
+    /// 伪英文词表（真实两列 TSV：`word<TAB>category,category`，无表头）。
+    static let englishWordsFixture = "apple\tesdb-50\napplication\tesdb-40,cspell-software-terms\napp\tesdb-60\n"
+
     private struct Bundle {
         let app: URL
         let manifest: URL
@@ -162,6 +165,7 @@ final class BundleCompatibilityTests: XCTestCase {
         let exe = try makeExecutable(names: symbols, into: fixture, at: "dist/Lingxi.app/Contents/MacOS/LingxiHost")
         try Data("fixture-seed\n".utf8).write(to: resources.appendingPathComponent("seed.lx"))
         try Data("fixture-notice\n".utf8).write(to: resources.appendingPathComponent("NOTICE-seed.txt"))
+        try Data(Self.englishWordsFixture.utf8).write(to: resources.appendingPathComponent("english-words.tsv"))
         try copyBundleIcons(to: resources)
         try FileManager.default.copyItem(
             at: repoRoot.appendingPathComponent("apple/macos/Sources/MacInputMethodApp/Info.plist"),
@@ -484,6 +488,7 @@ final class BundleCompatibilityTests: XCTestCase {
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         try Data("fixture-seed\n".utf8).write(to: out.appendingPathComponent("seed.lx"))
         try Data("fixture-notice\n".utf8).write(to: out.appendingPathComponent("NOTICE-seed.txt"))
+        try Data(Self.englishWordsFixture.utf8).write(to: out.appendingPathComponent("english-words.tsv"))
         let archive = try makeArchive(names: archiveNames, into: fixture, at: "tree/core/target/release/libffi.a")
         let installRoot = fixture.path("install-root")
         let installed = installRoot.appendingPathComponent("Lingxi.app/Contents")
@@ -679,6 +684,7 @@ final class BundleCompatibilityTests: XCTestCase {
         try plist.write(to: contents.appendingPathComponent("Info.plist"))
         try Data("seed\n".utf8).write(to: resources.appendingPathComponent("seed.lx"))
         try Data("NOTICE\n".utf8).write(to: resources.appendingPathComponent("NOTICE-seed.txt"))
+        try Data(Self.englishWordsFixture.utf8).write(to: resources.appendingPathComponent("english-words.tsv"))
         try copyBundleIcons(to: resources)
         try FileManager.default.copyItem(at: exe, to: macos.appendingPathComponent("LingxiHost"))
         let manifest = resources.appendingPathComponent("navigation-build.json")

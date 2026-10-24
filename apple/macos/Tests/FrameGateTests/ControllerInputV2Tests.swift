@@ -8,7 +8,7 @@
 // - 中文模式无 composition 的连续 ASCII 数字 / 千分位 / 日期必须原样上屏，
 //   不得丢字，也不得把结构（`,` `-`）转成全角。
 // - `Shift+A` 无 composition 直通大写 `A`，`inputMode` 仍为 `.chinese`；
-//   有 composition 时先 `.enter` 原文 flush（不选 L1 候选），再上屏 `A`。
+//   有 composition 时进入宿主侧 ASCII marked text，按一次空格确认整段输入。
 // - 有 composition 时无 Shift 数字仍然是候选槽位选择（不是上屏数字）。
 // - 有候选时 `Shift+[`（真实 `characters == "{"`）输入全角上符号，不展开面板；
 //   无 Shift 的 `[` 仍是 expand。
@@ -589,8 +589,8 @@ final class ControllerInputV2Tests: XCTestCase {
         XCTAssertTrue(h.backend.rejected.isEmpty, "大写字母不得喂给只接受 a-z 的组成接口")
     }
 
-    func testShiftLetterWithCompositionFlushesRawBeforeUppercase() throws {
-        let h = try makeHarness()
+    func testShiftLetterWithCompositionStaysMarkedUntilSpace() throws {
+        let h = try makeHarness(backendCandidates: ["你"])
         XCTAssertTrue(h.controller.handle(keyEvent("n", keyCode: 45), client: h.client))
         XCTAssertTrue(h.controller.handle(keyEvent("i", keyCode: 34), client: h.client))
         XCTAssertEqual(h.backend.raw, "ni", "fixture 必须确认 composition 已建立")
@@ -601,19 +601,16 @@ final class ControllerInputV2Tests: XCTestCase {
                 client: h.client
             )
         )
-        // 原文 flush + 大写：绝不是「妮」/「你」。
-        XCTAssertEqual(h.client.inserted, ["ni", "A"])
-        XCTAssertTrue(h.client.inserted.allSatisfy { !$0.contains("你") && !$0.contains("妮") })
+        XCTAssertTrue(h.client.inserted.isEmpty, "活动中文组合中的 Shift 字母不得提前提交")
+        XCTAssertEqual(h.client.marked.last, "niA")
+        XCTAssertEqual(h.backend.raw, "", "混合 ASCII 组合必须脱离 Rust 拼音组合")
         XCTAssertEqual(h.controller.inputMode, .chinese)
         XCTAssertNil(h.backend.lastSelectedIndex, "Shift 大写路径不得选任何 L1 候选")
 
-        // 后续字母组合仍正常进入中文候选路径。
-        for (character, keyCode) in [("h", 4), ("a", 0), ("o", 31)] as [(String, UInt16)] {
-            XCTAssertTrue(h.controller.handle(keyEvent(String(character), keyCode: keyCode), client: h.client))
-        }
-        XCTAssertEqual(h.backend.raw, "hao")
-        XCTAssertTrue(h.controller.handle(keyEvent(" ", keyCode: 49), client: h.client))
-        XCTAssertEqual(h.client.inserted, ["ni", "A", "你"])
+        XCTAssertFalse(h.controller.handle(keyEvent(" ", keyCode: 49), client: h.client),
+                       "Space 应确认混合组合后交还给目标应用继续处理")
+        XCTAssertEqual(h.client.inserted, ["niA"])
+        XCTAssertEqual(h.client.marked.last, "niA")
     }
 
     // MARK: - composition 中的数字仍是候选槽位
@@ -855,6 +852,92 @@ final class ControllerInputV2Tests: XCTestCase {
         XCTAssertEqual(h.controller.privacyDecisionForTesting?.aiAllowed, true)
         XCTAssertEqual(h.controller.privacyDecisionForTesting?.learningAllowed, true)
         XCTAssertTrue(h.backend.rejected.isEmpty)
+    }
+
+    // MARK: - 本地英文词表兜底
+
+    /// 零中文候选 + 完整 ASCII 组合 → 英文候选出现（本地词表，不联网）。
+    func testEnglishSupplementsAppearWhenNoChineseCandidate() throws {
+        let h = try makeHarness(backendCandidates: [])
+        h.controller.englishLexicon = EnglishLexiconProvider(
+            data: Data("apple\tesdb-40\napplication\tesdb-60\n".utf8)
+        )
+        typeKeys("app", into: h)
+
+        XCTAssertEqual(h.client.marked.last, "app", "拼音组合仍在标记中")
+        XCTAssertTrue(h.client.inserted.isEmpty, "未选择前不得上屏")
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.l2Supplements }.map(\.text),
+                       ["apple", "application"],
+                       "零中文候选时才给英文兜底，且按稳定权重排序")
+    }
+
+    /// 中文候选存在时英语候选必须为零（中文优先，英语只做兜底）。
+    func testChineseCandidatesSuppressEnglishSupplements() throws {
+        let h = try makeHarness(backendCandidates: ["啊", "阿"])
+        h.controller.englishLexicon = EnglishLexiconProvider(
+            data: Data("a\tesdb-10\napp\tesdb-20\n".utf8)
+        )
+        typeKeys("app", into: h)
+
+        XCTAssertTrue(MainActor.assumeIsolated { h.panel.l2Supplements }.isEmpty,
+                      "有中文候选时英语候选必须为零")
+    }
+
+    /// Space 在英文补充槽上直接提交词形：不调 Rust `.select`、不改 `frame.candidates`。
+    func testSpaceCommitsFocusedEnglishCandidateWithoutRustSelect() throws {
+        let h = try makeHarness(backendCandidates: [])
+        h.controller.englishLexicon = EnglishLexiconProvider(
+            data: Data("apple\tesdb-40\napplication\tesdb-60\n".utf8)
+        )
+        typeKeys("app", into: h)
+
+        XCTAssertTrue(h.controller.handle(keyEvent(" ", keyCode: 49), client: h.client),
+                      "空格必须被英文补充槽消费")
+        XCTAssertEqual(h.client.inserted, ["apple"], "首个英文候选直接上屏")
+        XCTAssertNil(h.backend.lastSelectedIndex, "英语提交不得走 Rust .select")
+        XCTAssertEqual(h.backend.raw, "", "提交后拼音组合必须被清掉")
+        XCTAssertTrue(MainActor.assumeIsolated { h.panel.l2Supplements }.isEmpty,
+                      "提交后补充槽必须清空")
+    }
+
+    /// 数字槽同样是补充槽：slot 号 → 英文 payload → 直写上屏（不走 Rust `.select`）。
+    func testDigitSlotRoutesEnglishCandidateWithoutRustSelect() throws {
+        let h = try makeHarness(backendCandidates: [])
+        h.controller.englishLexicon = EnglishLexiconProvider(
+            data: Data("apple\tesdb-40\napplication\tesdb-60\n".utf8)
+        )
+        typeKeys("app", into: h)
+
+        let payload = try XCTUnwrap(MainActor.assumeIsolated { h.panel.visibleSelectionPayload(forSlot: 1) },
+                                    "第 2 个可见槽必须绑定第 2 个英文候选")
+        XCTAssertTrue(payload.isEnglish)
+        XCTAssertTrue(h.controller.selectCandidate(payload: payload))
+        XCTAssertEqual(h.client.inserted, ["application"])
+        XCTAssertNil(h.backend.lastSelectedIndex, "英语提交不得走 Rust .select")
+    }
+
+    /// 资源缺失 / 损坏：英文候选为零，中文输入完全不受影响。
+    func testMissingEnglishResourceKeepsChineseInputWorking() throws {
+        let h = try makeHarness(backendCandidates: ["你"])
+        h.controller.englishLexicon = EnglishLexiconProvider(url: nil)
+
+        XCTAssertTrue(h.controller.handle(keyEvent("n", keyCode: 45), client: h.client))
+        XCTAssertTrue(h.controller.handle(keyEvent("i", keyCode: 34), client: h.client))
+        XCTAssertEqual(h.backend.raw, "ni")
+        XCTAssertTrue(MainActor.assumeIsolated { h.panel.l2Supplements }.isEmpty)
+
+        XCTAssertTrue(h.controller.handle(keyEvent(" ", keyCode: 49), client: h.client))
+        XCTAssertEqual(h.client.inserted, ["你"], "L1 选择不受缺失词表影响")
+        XCTAssertEqual(h.backend.raw, "")
+    }
+
+    private func typeKeys(_ keys: String, into h: Harness) {
+        for character in keys {
+            XCTAssertTrue(
+                h.controller.handle(keyEvent(String(character), keyCode: 0), client: h.client),
+                "按键 \(character) 必须被消费"
+            )
+        }
     }
 
     // MARK: - Harness

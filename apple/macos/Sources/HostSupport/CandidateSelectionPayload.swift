@@ -38,6 +38,11 @@ public enum CandidateSelectionTarget: Equatable, Sendable {
     /// 该域**只**来自投影快照（``VisibleCandidateSnapshot/isPromotionProjection``），
     /// 绝不与 legacy L1 / legacy AI stable id / L2 token 域互相折算。
     case promotion(displayRevision: UInt64, stableID: UInt64)
+    /// 本地英文词表候选：身份是词形 + 触发它的完整组合。
+    ///
+    /// 完全在 Swift 侧：提交走 `commitGeneratedText`，**不**调用 Rust `Select`，
+    /// 也不改 `FrameSnapshot.candidates` 或 `.lx`（英文永不进 `.lx` 键空间）。
+    case english(text: String, composition: String)
 }
 
 /// 按下时的同帧选择身份；旧入口仅供无 AI 的 L1 路径。
@@ -121,11 +126,38 @@ public struct CandidateSelectionPayload: Equatable, Sendable {
         self.target = .promotion(displayRevision: promotionDisplayRevision, stableID: promotionStableID)
     }
 
+    /// 本地英文词表补充槽载荷：词形与触发它的完整组合都必须非空。
+    ///
+    /// 英文不经过 Rust，没有 L1 可见快照（零中文候选时本来就没有 snapshot），
+    /// 因此 revision 字段固定为 0：提交只读 `text` / `composition`。
+    public init?(activation: UInt64, handleIdentity: UInt64, generation: UInt64,
+                 text: String, composition: String) {
+        guard !text.isEmpty, !composition.isEmpty else { return nil }
+        self.activation = activation
+        self.handleIdentity = handleIdentity
+        self.generation = generation
+        self.candidateRevision = 0
+        self.layoutRevision = 0
+        self.absoluteIndex = .max
+        self.target = .english(text: text, composition: composition)
+        displayRevision = 0
+        stableID = nil
+    }
+
     /// 该载荷是否属于 L2 独立 token 域。
     public var isL2: Bool {
         if case .l2 = target { return true }
         return false
     }
+
+    /// 该载荷是否属于本地英文词表域。
+    public var isEnglish: Bool {
+        if case .english = target { return true }
+        return false
+    }
+
+    /// 是否来自补充槽域（L2 独立 token 或本地英文词表）：两者都只在 supplement cells 命中。
+    public var isSupplement: Bool { isL2 || isEnglish }
 
     /// 该载荷是否属于已安装 promotion 投影域。
     public var isPromotion: Bool {
@@ -261,7 +293,7 @@ public struct VisibleCandidateSnapshot: Equatable, Sendable {
 
     /// 所有 L1 选择来源都必须经本校验；L2 载荷与旧 init 的载荷无法匹配 AI 帧。
     public func accepts(_ payload: CandidateSelectionPayload) -> Bool {
-        guard !payload.isL2 else { return false }
+        guard !payload.isSupplement else { return false }
         return self.payload(forAbsolute: payload.absoluteIndex) == payload
     }
 

@@ -15,7 +15,8 @@
 #        Lingxi.app/Contents/MacOS/LingxiHost      ← 可执行文件
 #        Lingxi.app/Contents/Info.plist            ← Sources/MacInputMethodApp/Info.plist（IMK 契约）
 #        Lingxi.app/Contents/PkgInfo               ← "APPL????"
-#        Lingxi.app/Contents/Resources/            ← seed.lx / NOTICE-seed.txt / AppIcon.icns / MenuBarIcon.tiff
+#        Lingxi.app/Contents/Resources/            ← seed.lx / NOTICE-seed.txt / english-words.tsv /
+#                                                      AppIcon.icns / MenuBarIcon.tiff
 #   3) `plutil -lint` 校验 plist，`codesign` 做 ad-hoc 签名（TIS 要求已签名 bundle）；
 #   4) 可选 `--install` 复制到 `~/Library/Input Methods/`。
 #
@@ -71,6 +72,9 @@ VERIFIER="${SCRIPT_DIR}/verify-navigation-bundle.sh"
 MANIFEST_RELATIVE="Contents/Resources/navigation-build.json"
 SEED_DICT="${REPO_ROOT}/core/data/out/seed.lx"
 SEED_NOTICE="${REPO_ROOT}/core/data/out/NOTICE-seed.txt"
+# 英文词表安装产物（`make english-pack`）。它只是数据资产：随包同步替换，运行时由宿主
+# 进程从 bundle 读文件，不联网、不写用户目录，也**不**进任何 .lx。
+ENGLISH_WORDS="${REPO_ROOT}/core/data/out/english-words.tsv"
 INFOPLIST_SRC="${PACKAGE_DIR}/Sources/MacInputMethodApp/Info.plist"
 ICON_RESOURCES_DIR="${PACKAGE_DIR}/Sources/MacInputMethodApp/Resources"
 APP_ICON_NAME="AppIcon.icns"
@@ -168,6 +172,8 @@ fi
 [[ -f "${INFOPLIST_SRC}" ]] || fail "缺少 Info.plist: ${INFOPLIST_SRC}"
 [[ -f "${SEED_DICT}" ]] || fail "缺少 seed.lx: ${SEED_DICT}。请先在 core/ 运行 make seed"
 [[ -f "${SEED_NOTICE}" ]] || fail "缺少 NOTICE-seed.txt: ${SEED_NOTICE}。请先在 core/ 运行 make seed"
+[[ -f "${ENGLISH_WORDS}" ]] || fail "缺少 english-words.tsv: ${ENGLISH_WORDS}。请先在 core/ 运行 make english-pack"
+[[ -s "${ENGLISH_WORDS}" ]] || fail "english-words.tsv 为空: ${ENGLISH_WORDS}"
 [[ -f "${PACKAGE_DIR}/Package.swift" ]] || fail "缺少 Package.swift: ${PACKAGE_DIR}/Package.swift"
 # 图标是入库资源：构建期只检查并拷贝，不渲染（渲染需 design/ 源与 sips，属生成期职责）。
 for icon in "${APP_ICON_NAME}" "${MENUBAR_ICON_NAME}"; do
@@ -263,6 +269,7 @@ cp "${EXECUTABLE}" "${APP_DIR}/Contents/MacOS/${EXECUTABLE_NAME}"
 chmod 0755 "${APP_DIR}/Contents/MacOS/${EXECUTABLE_NAME}"
 cp "${SEED_DICT}" "${APP_DIR}/Contents/Resources/seed.lx"
 cp "${SEED_NOTICE}" "${APP_DIR}/Contents/Resources/NOTICE-seed.txt"
+cp "${ENGLISH_WORDS}" "${APP_DIR}/Contents/Resources/english-words.tsv"
 cp "${ICON_RESOURCES_DIR}/${APP_ICON_NAME}" "${APP_DIR}/Contents/Resources/${APP_ICON_NAME}"
 cp "${ICON_RESOURCES_DIR}/${MENUBAR_ICON_NAME}" "${APP_DIR}/Contents/Resources/${MENUBAR_ICON_NAME}"
 cp "${INFOPLIST_SRC}" "${APP_DIR}/Contents/Info.plist"
@@ -279,6 +286,8 @@ printf 'APPL????' > "${APP_DIR}/Contents/PkgInfo"
 [[ -f "${APP_DIR}/Contents/Resources/seed.lx" ]] || fail "bundle 缺少 Resources/seed.lx"
 [[ -s "${APP_DIR}/Contents/Resources/seed.lx" ]] || fail "bundle 内 seed.lx 为空"
 [[ -f "${APP_DIR}/Contents/Resources/NOTICE-seed.txt" ]] || fail "bundle 缺少 Resources/NOTICE-seed.txt"
+[[ -f "${APP_DIR}/Contents/Resources/english-words.tsv" ]] || fail "bundle 缺少 Resources/english-words.tsv"
+[[ -s "${APP_DIR}/Contents/Resources/english-words.tsv" ]] || fail "bundle 内 english-words.tsv 为空"
 
 # 图标：拷进 bundle 后立即用系统工具反解，验证的是产物而不是源文件。
 [[ -f "${APP_DIR}/Contents/Resources/${APP_ICON_NAME}" ]] || fail "bundle 缺少 Resources/${APP_ICON_NAME}"

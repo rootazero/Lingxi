@@ -536,6 +536,7 @@ impl LocalClaim for L2ProviderWord {
         }
         let mut candidate = L2CandidateClaim {
             text,
+            typed_syllables: syllables.clone(), // Phase 2: Exact mode, typed = normalized
             normalized_syllables: syllables,
             continuation_syllables: Vec::new(),
             key_span: stamp.remaining_key_span,

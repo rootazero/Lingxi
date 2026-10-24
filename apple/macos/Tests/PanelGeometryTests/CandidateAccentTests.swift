@@ -76,8 +76,11 @@ final class CandidateAccentTests: XCTestCase {
     func testSourceLoadsEachClientAccentOnceAndHonoursExplicitSystemAccent() {
         let yellow = self.yellow
         var loads: [String] = []
-        var explicit = false
-        let source = CandidateAccentSource(systemAccentIsExplicit: { explicit },
+        final class ExplicitFlag: @unchecked Sendable {
+            var value = false
+        }
+        let explicitFlag = ExplicitFlag()
+        let source = CandidateAccentSource(systemAccentIsExplicit: { explicitFlag.value },
             loadClientAccent: { identifier in
                 loads.append(identifier)
                 return identifier == "com.example.notes" ? yellow : nil
@@ -88,7 +91,7 @@ final class CandidateAccentTests: XCTestCase {
         XCTAssertEqual(source.accent(forClientBundleIdentifier: "com.example.plain"), .controlAccentColor)
         XCTAssertEqual(source.accent(forClientBundleIdentifier: nil), .controlAccentColor)
         XCTAssertEqual(loads, ["com.example.notes", "com.example.plain"], "每个 bundle 只读一次（含无强调色的结果）")
-        explicit = true
+        explicitFlag.value = true
         XCTAssertEqual(source.accent(forClientBundleIdentifier: "com.example.notes"), .controlAccentColor)
     }
 
@@ -122,8 +125,11 @@ final class CandidateAccentTests: XCTestCase {
     func testSystemAccentChangeTakesEffectAtTheNextComposition() throws {
         _ = NSApplication.shared
         let yellow = self.yellow
-        var explicit = false
-        let source = CandidateAccentSource(systemAccentIsExplicit: { explicit },
+        final class ExplicitFlag: @unchecked Sendable {
+            var value = false
+        }
+        let explicitFlag = ExplicitFlag()
+        let source = CandidateAccentSource(systemAccentIsExplicit: { explicitFlag.value },
             loadClientAccent: { _ in yellow })
         let preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 398)
         let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences },
@@ -136,7 +142,7 @@ final class CandidateAccentTests: XCTestCase {
             truncated: false, persistHint: 0, error: nil)
         panel.show(frame: frame, cursorRect: .zero, targetScreen: nil)
         // 用户在系统设置改为固定强调色：同一组合内不变，下一组合重新解析。
-        explicit = true
+        explicitFlag.value = true
         panel.show(frame: frame, cursorRect: .zero, targetScreen: nil)
         XCTAssertEqual(panel.listView.theme.selectionFill.usingColorSpace(.sRGB)?.redComponent ?? 0,
                        0xFC / 255.0, accuracy: 0.002)

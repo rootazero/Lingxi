@@ -801,7 +801,7 @@ final class PunctuationWidthTests: XCTestCase {
     /// 一个 event 里出现多个引号：逐字符推进配对，而不是整串共用一个开关。
     /// （输入法切换、手写笔、粘贴式事件都可能在 `characters` 里给多个字符。）
     func testMultiCharacterEventPairsQuotesPerCharacter() {
-        var transformer = PunctuationTransformer()
+        let transformer = PunctuationTransformer()
         XCTAssertEqual(transformer.convert("\"\"", mode: .fullwidth), "“”")
         XCTAssertEqual(transformer.convert("\"'", mode: .fullwidth), "“‘")
         XCTAssertEqual(transformer.convert("3.5", mode: .fullwidth), "3.5",

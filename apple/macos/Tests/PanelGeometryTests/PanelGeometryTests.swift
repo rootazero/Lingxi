@@ -118,8 +118,8 @@ final class CandidateThemeTests: XCTestCase {
     func testHighlightDoesNotChangeBaseLine() {
         let light = CandidateTheme.make(appearance: .light, reduceMotion: false)
         let dark = CandidateTheme.make(appearance: .dark, reduceMotion: false)
-        XCTAssertEqual(light.baseLine, dark.baseLine)
-        XCTAssertGreaterThan(light.baseLine, 0)
+        XCTAssertEqual(light.rowHeight, dark.rowHeight)
+        XCTAssertGreaterThan(light.rowHeight, 0)
     }
 
     func testSystemThemeDefaultsToNoReducedMotion() {

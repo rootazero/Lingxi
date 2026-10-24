@@ -49,7 +49,7 @@ struct CandidateGridPackingTests {
         try chain.append(batch)
         
         // Verify boundaries match
-        for (rowIdx, packingRow) in packingRows.enumerated() {
+        for (_, packingRow) in packingRows.enumerated() {
             guard let first = packingRow.first, let last = packingRow.last else { continue }
             let chainRow = chain.row(containing: first.absoluteIndex)
             #expect(chainRow?.start == first.absoluteIndex)

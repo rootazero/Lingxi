@@ -63,6 +63,7 @@ fn write_stamp(w: &mut Writer, s: &L2RequestStamp) -> Result<(), WireError> {
 fn claim(r: &mut Reader<'_>) -> Result<L2CandidateClaim, WireError> {
     let c = L2CandidateClaim {
         text: r.string(L2_TEXT_BYTES)?,
+        typed_syllables: strings(r)?, // Phase 2: Read typed_syllables first
         normalized_syllables: strings(r)?,
         continuation_syllables: strings(r)?,
         key_span: span(r)?,
@@ -70,6 +71,8 @@ fn claim(r: &mut Reader<'_>) -> Result<L2CandidateClaim, WireError> {
         proof_kind: match r.u32()? {
             0 => ProofKind::Exact,
             1 => ProofKind::DeterministicNormalized,
+            2 => ProofKind::Correction,          // Phase 2
+            3 => ProofKind::BoundedContinuation, // Phase 3
             _ => return Err(WireError::Tag),
         },
         source: match r.u32()? {
@@ -82,6 +85,7 @@ fn claim(r: &mut Reader<'_>) -> Result<L2CandidateClaim, WireError> {
 }
 fn write_claim(w: &mut Writer, c: &L2CandidateClaim) -> Result<(), WireError> {
     w.string(&c.text)?;
+    write_strings(w, &c.typed_syllables)?; // Phase 2: Write typed_syllables first
     write_strings(w, &c.normalized_syllables)?;
     write_strings(w, &c.continuation_syllables)?;
     write_span(w, c.key_span)?;
@@ -89,8 +93,13 @@ fn write_claim(w: &mut Writer, c: &L2CandidateClaim) -> Result<(), WireError> {
     w.u32(match c.proof_kind {
         ProofKind::Exact => 0,
         ProofKind::DeterministicNormalized => 1,
+        ProofKind::Correction => 2,          // Phase 2
+        ProofKind::BoundedContinuation => 3, // Phase 3
     })?;
-    w.u32(2)
+    w.u32(match c.source {
+        CandidateSource::L1 => 1,
+        CandidateSource::L2Candidate => 2,
+    })
 }
 pub fn encode_l2_request_stamp(s: &L2RequestStamp) -> Result<Vec<u8>, WireError> {
     s.validate()?;

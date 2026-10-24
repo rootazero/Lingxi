@@ -67,6 +67,7 @@ impl ParseProof {
         }
         let c = L2CandidateClaim {
             text: reading.text.clone(),
+            typed_syllables: reading.normalized_syllables.clone(), // Phase 2: Exact mode, typed = normalized
             normalized_syllables: reading.normalized_syllables.clone(),
             continuation_syllables: reading.continuation_syllables.clone(),
             key_span: reading.key_span,

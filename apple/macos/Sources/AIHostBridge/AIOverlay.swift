@@ -43,7 +43,7 @@ extension AIL2WireCodec {
             // 定义就是 L2 候选，与 Rust `read_candidate_list` 的重建一致。
             // key span / proof 保持 host 侧占位值：Swift 不重建 proof（host 持有
             // 权威，面板文本不是 proof）。
-            return AIL2WireResultCandidate(text: text, normalized_syllables: syllables,
+            return AIL2WireResultCandidate(text: text, typed_syllables: syllables, normalized_syllables: syllables,
                 key_span: span, proof_digest: proof, source: .l2Candidate, proof_kind: kind)
         }
         // association 契约：Rust 写入的是**占位锚点**（四个槽位全 0），真实锚点

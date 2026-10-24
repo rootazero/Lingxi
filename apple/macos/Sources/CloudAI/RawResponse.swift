@@ -22,11 +22,29 @@ public struct L2RawResponse: Sendable {
     }
 
     public struct Word: Sendable {
+        /// Phase 2: Word type - exact match, phonetic correction, or bounded continuation
+        public enum WordType: String, Sendable, Equatable {
+            case exact = "exact"  // Default: pinyin matches user input exactly
+            case correction = "correction"  // Phase 2: pinyin corrects user input
+            case association = "association"  // Phase 3: bounded continuation
+        }
+        
         public let text: String
+        /// Phase 2: The canonical/correct syllables (normalized)
         public let syllables: [String]
-        public init(text: String, syllables: [String]) {
+        /// Phase 2: The syllables user actually typed (may differ from syllables for correction type)
+        public let typed_syllables: [String]
+        /// Phase 2: Type of this word candidate. Defaults to .exact for backward compatibility.
+        public let type: WordType
+        /// Phase 2: Model's confidence in this candidate (0.0-1.0). Defaults to 1.0.
+        public let confidence: Double
+        
+        public init(text: String, syllables: [String], typed_syllables: [String]? = nil, type: WordType = .exact, confidence: Double = 1.0) {
             self.text = text
             self.syllables = syllables
+            self.typed_syllables = typed_syllables ?? syllables  // Default: typed equals normalized
+            self.type = type
+            self.confidence = confidence
         }
     }
     /// Optional provider-stated structured decision; transport values only.
@@ -40,9 +58,9 @@ public struct L2RawResponse: Sendable {
         public let target: String
         public let pinyin: String
         public let contextQuote: String
-        public let modelConfidence: Float
+        public let modelConfidence: Double
         public init(action: Action, target: String, pinyin: String,
-                    contextQuote: String, modelConfidence: Float) {
+                    contextQuote: String, modelConfidence: Double) {
             self.action = action
             self.target = target
             self.pinyin = pinyin

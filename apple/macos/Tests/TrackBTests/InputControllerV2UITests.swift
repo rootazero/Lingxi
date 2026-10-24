@@ -44,7 +44,7 @@ final class InputControllerV2UITests: XCTestCase {
 
         XCTAssertTrue(h.press(30, characters: "]"))
 
-        let expanded = try XCTUnwrap(h.panel.currentViewport)
+        _ = try XCTUnwrap(h.panel.currentViewport)
         XCTAssertTrue(h.panel.isExpanded)
     }
 

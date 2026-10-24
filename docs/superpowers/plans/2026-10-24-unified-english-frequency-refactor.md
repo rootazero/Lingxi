@@ -65,6 +65,7 @@ english.py → english-words.tsv → english-pack → bundle Resources
 - 修正 FFI/Swift 文档对 `key_span` 的语义：它表示已消费的 raw key units；英语 exact 的 span 等于 raw token 长度。
 - 从 `InputScheme` 读取现有方案集合，删除计划中的“五笔”验收。
 - 审计可再分发的真实英语频率源、来源版本、许可证和 NOTICE。rime-ice/rime-wanxiang 英语数据明确排除。若频率源未通过审计，保留 category rank 作为明确标记的临时 fallback，不阻塞候选接线。
+  - 2026-10-24 结论：`wordfreq` **未通过**审计（数据 CC-BY-SA-4.0、上游明确拒绝转表、包内缺 NOTICE、`sources.toml` 无 PyPI 钉死类型）。取证、阻塞点与解除条件 → [`docs/data/reports/2026-10-24-wordfreq-frequency-source-audit.md`](../../data/reports/2026-10-24-wordfreq-frequency-source-audit.md)。
 - 在 v2.0 keyboard spec（`docs/superpowers/plans/2026-10-20-keyboard-input-v2-spec.md`）增加英语候选层、L1/L2 边界、AI anchor 规则和 P50/P95/P99 验收指针。
 
 ### Phase 1: versioned resource and Rust index, read-only first

@@ -385,3 +385,68 @@ def test_versioned_writer_rejects_unsafe_header(tmp_path):
             write_versioned_tsv(tmp_path / "x.tsv", header, [])
     with pytest.raises(ValueError):
         write_versioned_tsv(tmp_path / "y.tsv", "# ok", ["row\n"])
+
+
+WORDFREQ_AUDIT_DOC = "docs/data/reports/2026-10-24-wordfreq-frequency-source-audit.md"
+
+
+def read_wordfreq_fixture() -> dict[str, str]:
+    """读回合成 fixture：key -> 编造的 zipf_milli。
+
+    数值不是 wordfreq 数据；见文件头说明与审计文档 §4。
+    """
+    path = Path(__file__).parent / "fixtures" / "wordfreq-v2-measured-sample.tsv"
+    rows = [
+        line.split("\t")
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line and not line.startswith("#")
+    ]
+    header, *data = rows
+    assert header == ["key", "synthetic_zipf_milli"]
+    return {key: value for key, value in data}
+
+
+def test_v2_frequency_source_stays_rank_fallback_until_wordfreq_unblocks(tmp_path):
+    """wordfreq 频率源审计未通过（见审计文档），v2 只能产出 rank-fallback。
+
+    接线成功后本测试必须与审计文档、dictionaries.toml 许可收敛、Rust 配对校验一起改。
+    """
+    raw = tmp_path / "raw"
+    write_raw(raw)
+    out = tmp_path / "english-words.tsv"
+    english.convert(
+        raw, out, None, None, resource_format=english.RESOURCE_FORMAT_V2
+    )
+    rows = read_v2_rows(out)
+    assert rows
+
+    for _key, _display, frequency_milli, source, _provenance, _categories in rows:
+        assert frequency_milli == english.UNKNOWN_FREQUENCY
+        assert source == english.FREQUENCY_SOURCE_RANK_FALLBACK
+        assert source != "wordfreq"
+
+    measured = read_wordfreq_fixture()
+    shared = [row for row in rows if row[0] in measured]
+    assert shared, "fixture key 必须与转换产出有交集，否则测试失效"
+    for key, _display, frequency_milli, source, _provenance, _categories in shared:
+        assert measured[key] != english.UNKNOWN_FREQUENCY
+        assert frequency_milli == english.UNKNOWN_FREQUENCY
+        assert source == english.FREQUENCY_SOURCE_RANK_FALLBACK
+
+
+def test_english_words_asset_license_still_blocks_measured_frequency():
+    """english-words 仍是 MIT/asset；接入 CC-BY-SA 数据必须同步改这里与审计文档。"""
+    dictionaries = (Path(__file__).parents[3] / "dictionaries.toml").read_text(
+        encoding="utf-8"
+    )
+    block = dictionaries.split('id = "english-words"', 1)
+    assert len(block) == 2, "dictionaries.toml 缺少 english-words 资产"
+    body = block[1].split("[[", 1)[0]
+
+    assert 'license = "MIT"' in body
+    assert 'delivery = "asset"' in body
+    assert "CC-BY-SA-4.0" not in dictionaries
+    assert "wordfreq" not in dictionaries
+
+    audit = Path(__file__).parents[3].parent / WORDFREQ_AUDIT_DOC
+    assert audit.is_file(), f"审计依据缺失：{WORDFREQ_AUDIT_DOC}"

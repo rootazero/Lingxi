@@ -119,7 +119,8 @@ def test_words_are_deduped_merged_and_byte_sorted(tmp_path):
     raw = tmp_path / "raw"
     write_raw(raw)
     out = tmp_path / "english-words.tsv"
-    english.convert(raw, out)
+    # 用 v1 两列布局直接读类别列；v2 的键 / 展示 / provenance 由后面的专测覆盖。
+    english.convert(raw, out, resource_format=english.RESOURCE_FORMAT_V1)
     rows = out.read_text(encoding="utf-8").splitlines()
     words = [row.split("\t")[0] for row in rows]
     assert words == sorted(words, key=lambda word: word.encode("utf-8"))
@@ -183,7 +184,10 @@ def test_cli_wires_english_conversion(tmp_path):
     )
     assert rc == 0
     assert out.exists() and typos_out.exists() and report.exists()
-    assert "a\t" in out.read_text(encoding="utf-8")
+    text = out.read_text(encoding="utf-8")
+    # 不传 --format 时 CLI 默认就是 v2。
+    assert text.startswith(english.RESOURCE_V2_HEADER + "\n")
+    assert "a\t" in text
 
 
 def test_cli_errors_when_no_english_sources(tmp_path, capsys):
@@ -207,11 +211,25 @@ def read_v2_rows(path: Path) -> list[list[str]]:
     return rows
 
 
-def test_default_format_stays_v1_until_host_parser_supports_headers(tmp_path):
+def test_default_format_is_v2(tmp_path):
+    """默认产出 v2：Rust EnglishIndex 与宿主 EnglishLexicon 都已支持版本头。"""
     raw = tmp_path / "raw"
     write_raw(raw)
     out = tmp_path / "english-words.tsv"
     stats = english.convert(raw, out)
+    assert stats.resource_format == english.RESOURCE_FORMAT_V2
+    assert stats.resource is not None
+    rows = read_v2_rows(out)
+    assert stats.resource.entries == len(rows)
+    assert stats.resource.bytes == out.stat().st_size
+
+
+def test_v1_format_stays_available_for_legacy_parsers(tmp_path):
+    """`--format v1` 仍能产出两列、无版本头的历史布局，供对照旧解析器。"""
+    raw = tmp_path / "raw"
+    write_raw(raw)
+    out = tmp_path / "english-words-v1.tsv"
+    stats = english.convert(raw, out, resource_format=english.RESOURCE_FORMAT_V1)
     first = out.read_text(encoding="utf-8").splitlines()[0]
     assert stats.resource_format == english.RESOURCE_FORMAT_V1
     assert stats.resource is None

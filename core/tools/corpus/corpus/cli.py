@@ -132,10 +132,10 @@ def main(argv: list[str] | None = None) -> int:
         "--format",
         dest="resource_format",
         choices=english.RESOURCE_FORMATS,
-        default=english.RESOURCE_FORMAT_V1,
+        default=english.RESOURCE_FORMAT_V2,
         help=(
-            "资源格式：v1 = 历史两列布局（默认）；v2 = english-resource-v2 带版本头六列"
-            "（宿主解析器支持版本头后才能切默认）"
+            "资源格式：v2 = english-resource-v2 带版本头六列（默认）；"
+            "v1 = 历史两列布局（只用于对照旧解析器）"
         ),
     )
 

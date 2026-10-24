@@ -19,14 +19,14 @@ uv run --directory tools/corpus python -m corpus.cli download --sources sources.
 uv run --directory tools/corpus python -m corpus.cli lexicon thuocl \
   --raw ../../data/raw --out ../../data/lexicon/thuocl.tsv --report ../../data/lexicon/thuocl.md
 
-# 英文词表（ESDB + CSpell + typos）
+# 英文词表（ESDB + CSpell + typos）：默认产出 english-resource-v2（带版本头六列）
 uv run --directory tools/corpus python -m corpus.cli lexicon english \
   --raw ../../data/raw --out ../../data/lexicon/english-words.tsv \
   --typos-out ../../data/lexicon/english-typos.tsv --report ../../data/lexicon/english.md
 
-# 同一份英文词表的 v2 资源（带版本头）
+# 只在对照旧的两列解析器时才需要历史布局
 uv run --directory tools/corpus python -m corpus.cli lexicon english \
-  --raw ../../data/raw --out ../../data/lexicon/english-words-v2.tsv --format v2
+  --raw ../../data/raw --out ../../data/lexicon/english-words-v1.tsv --format v1
 ```
 
 类别：THUOCL 用文件名（`it` / `caijing` / `chengyu` / `diming` / `lishimingren` / `poem` / `medical` / `food` / `law` / `car` / `animal`）；英文用 `esdb-<size>`、`cspell-software-terms`、`typos-english`、`typos-correct`、`typos-allowed`。`--report` 输出逐文件行数、拒收原因与类别直方图。`english-typos.tsv` 为 `typo<TAB>correct` 纠正对表。
@@ -35,8 +35,8 @@ uv run --directory tools/corpus python -m corpus.cli lexicon english \
 
 | 值 | 布局 | 谁在读 |
 | --- | --- | --- |
-| `v1`（默认） | 两列 `词形<TAB>类别`，无版本头 | 当前 macOS `EnglishLexicon` |
-| `v2` | 版本头 + 六列（见下） | 尚未接入（需要宿主解析器先支持版本头） |
+| `v2`（默认） | 版本头 + 六列（见下） | Rust `EnglishIndex`；宿主 `EnglishLexicon`（缺头 / 未知版本走空资源回退） |
+| `v1` | 两列 `词形<TAB>类别`，无版本头 | 仅旧的两列解析器；`--format v1` 对照用 |
 
 `v2` 的首行是版本头（单行 ASCII、**不含 TAB**，旧的两列解析器会整行跳过而不是误读成词条）：
 
@@ -57,7 +57,7 @@ uv run --directory tools/corpus python -m corpus.cli lexicon english \
 
 生成端会按 `MAX_ENGLISH_ENTRIES = 250_000`、`MAX_ENGLISH_FILE_BYTES = 16 MiB`、`MAX_ENGLISH_WORD_BYTES = 128` 先一步拒绝超限资源（与计划 Phase 1 要交给 Rust 加载器的上限同名同值），并丢弃非 ASCII / 非法字符 / 超长词条并计入报告，避免产出宿主会整层丢弃的资源。未登记的类别直接报错，不做字符串猜测。
 
-默认仍是 `v1`：旧的两列解析器只认前两列，先把生成器切成 `v2` 会静默降级（词形仍是词形，但类别全成垃圾、rank 全部塌到兑底值）。切 `v2` 的前置条件是宿主解析器先落地版本头 precheck。
+默认是 `v2`：Rust `EnglishIndex` 与宿主的 Swift `EnglishLexicon` 都已支持版本头（后者对缺头 / 未知版本走空资源回退，不会静默误读）。`v1` 只作为 `--format v1` 的逃生舱，用于对照旧的两列解析器。频率列仍是哨兵 `-` / `rank-fallback`：真实频率源（wordfreq）审计未通过，默认只出 rank-fallback，下游只能按类别派生 rank，见 `docs/data/reports/2026-10-24-wordfreq-frequency-source-audit.md`。
 
 ## 下载来源的两种取法
 

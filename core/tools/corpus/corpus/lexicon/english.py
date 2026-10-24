@@ -4,16 +4,17 @@
 
 产物有两档格式（`--format`）：
 
-- `v1`（默认）：两列 `词形<TAB>类别`，无版本头；macOS `EnglishLexicon` 的历史布局。
-- `v2`：`english-resource-v2`，首行版本头
+- `v2`（默认）：`english-resource-v2`，首行版本头
   `# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories`,
   其后六列。key 是 ASCII 小写折叠键（唯一、按字节序排序），display 保留 canonical 大小写，
   frequency_milli / frequency_source 在真实频率源未审计前固定为 `-` / `rank-fallback`，
   provenance 是上游数据集 id，categories 是原类别清单。
+- `v1`：两列 `词形<TAB>类别`，无版本头；只作为对照旧两列解析器的逃生舱。
 
 v2 的字符集、唯一键、条目数与字节上限刻意与计划 Phase 1 交给 Rust 加载器的常量对齐：
-生成端先一步拒绝，避免产出宿主会整层丢弃的资源。默认仍是 v1 —— 切换生成器必须先让宿主
-解析器支持版本头（旧解析器只认两列，先切生成器 = 静默降级）。
+生成端先一步拒绝，避免产出宿主会整层丢弃的资源。默认是 v2 —— Rust `EnglishIndex` 已按版本头
+解析 v2，宿主的 Swift `EnglishLexicon` 也已有版本头 precheck / 空资源回退。v1 需要显式
+`--format v1`，旧的两列解析器只认它（默认流水线不再产出）。
 """
 
 from __future__ import annotations
@@ -541,12 +542,12 @@ def convert(
     out_path: Path,
     typos_out: Path | None = None,
     report_path: Path | None = None,
-    resource_format: str = RESOURCE_FORMAT_V1,
+    resource_format: str = RESOURCE_FORMAT_V2,
 ) -> EnglishStats:
     """把英文词表原始文件转成去重分类的词表，可选写 typo 对与报告。
 
-    `resource_format` 默认 `v1`（历史两列布局）。`v2` 需要宿主解析器先支持版本头，
-    当前仓库尚未切默认值，只能用 `--format v2` 显式选择。
+    `resource_format` 默认 `v2`（版本头 + 六列）。`v1` 是历史两列布局，只用于对照旧解析器，
+    必须显式传入。
     """
     if resource_format not in RESOURCE_FORMATS:
         raise ValueError(f"未知的英文资源格式：{resource_format!r}，只支持 {RESOURCE_FORMATS}")

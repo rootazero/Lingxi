@@ -29,6 +29,10 @@ import RustHostBridgeFFI
 ///
 /// 边界 no-op（Select 越界、MoveSelection/MovePage 到头、无组合的数字）不会推进
 /// `generation`，因此按键被交还应用。
+private struct ShiftASCIICompositionState: Equatable {
+    var text: String
+}
+
 private struct MixedASCIICompositionState: Equatable {
     let baseText: String
     let fallbackText: String
@@ -112,8 +116,11 @@ public final class InputController: IMKInputController {
     /// 普通拼音 / 单个英文字母不会让它进入任何「模式」。
     var asciiStructure = AsciiStructureTracker()
 
-    /// 中文模式下由英文候选触发的文件名混合组合。句点先留在 marked text，
-    /// 后续 ASCII 文件名字符绕过拼音引擎追加；遇到边界时一次性提交。
+    /// 中文模式下由空组合开始的 Shift/CapsLock ASCII marked composition。
+    ///
+    /// 与 ``mixedASCIIComposition`` 不同：这是一个可显示候选的独立英文词形组合；
+    /// 已有中文组合后追加大写字母仍使用 mixed ASCII 语义并隐藏候选面板。
+    private var shiftASCIIComposition: ShiftASCIICompositionState?
     private var mixedASCIIComposition: MixedASCIICompositionState?
 
     // MARK: - 中文标点状态（成对引号 / 数字后小数点）
@@ -1298,8 +1305,9 @@ public final class InputController: IMKInputController {
 
     public override func activateServer(_ sender: Any!) {
         NSLog("[Lingxi DEBUG] activateServer called with sender: %@", String(describing: sender))
-        // 混合 ASCII 组合是宿主侧状态，不能跨会话保留。
+        // 两类宿主侧 ASCII marked 状态都不能跨会话保留。
         mixedASCIIComposition = nil
+        shiftASCIIComposition = nil
         resetModifierTap()
         inputEpoch &+= 1
         let nowMs = Self.monotonicMilliseconds()
@@ -1404,6 +1412,7 @@ public final class InputController: IMKInputController {
     public override func deactivateServer(_ sender: Any!) {
         resetModifierTap()
         mixedASCIIComposition = nil
+        shiftASCIIComposition = nil
         inputEpoch &+= 1
         let nowMs = Self.monotonicMilliseconds()
 
@@ -1611,6 +1620,12 @@ public final class InputController: IMKInputController {
            event.keyCode != 33 && event.keyCode != 30,
            !characters.isEmpty {
             return handleMixedASCIIComposition(event, nowMs: nowMs, client: senderClient)
+        }
+
+        // 空组合 Shift 英文状态优先于普通语义路由：退格、确认和继续输入都
+        // 必须保持 marked text 与候选面板同步。
+        if shiftASCIIComposition != nil {
+            return handleShiftASCIIComposition(event, nowMs: nowMs, client: senderClient)
         }
 
         // v2 结构化 ASCII tracker hook：只喂本次按键的可见字符。
@@ -1825,41 +1840,30 @@ public final class InputController: IMKInputController {
             return true
         }
 
-        // 中文模式：无 composition 的 ASCII 数字 / Shift+ASCII 大写字母直接上屏。
-        //
-        // 背景（2026-10-20 端到端核对）：Rust 的 char 事件只接受 `a-z` 与 `'`
-        // （core/crates/engine/src/composition.rs:70-72），其余单字节被静默忽略
-        // 但 generation 仍推进 —— 中文模式下 `1`（无组合）与 `Shift+A` 因此丢字。
-        // `KeyEventNormalizer` 单测只覆盖 `.char(...)`，覆盖不到这条真实链路，
-        // 所以必须在 handle 层、normalizer 产语义事件之前截获。
-        //
-        // 边界：
-        // - Cmd/Ctrl/Option/Fn 已在上方交还应用；
-        // - 数字只在**无** composition 时直通：有 composition 时数字仍是候选槽位
-        //   （导航优先），保持原语义；
-        // - 直通的数字不调用 Rust、不改 inputMode、不推进 generation，因此
-        //   URL / 千分位 / 日期等连续数字串不会产生 composition；
-        // - Shift/CapsLock 产生的 ASCII 大写字母无 composition 时直通；已有 composition
-        //   已在上面的宿主侧 ASCII marked text 分支处理，并由 Space 确认整段输入；
-        //   若该事件不满足临时英文条件，则交还应用。
-        // - Shift+数字仍是符号：继续走上面的中文标点宽度映射。
+        // 空组合的 Shift/CapsLock 大写字母进入独立的 marked 英文候选组合，
+        // 不直接调用 commitGeneratedText。已有中文组合仍由上方 mixed ASCII 分支处理。
+        if inputMode == .chinese,
+           !hasComposition,
+           event.modifierFlags.isDisjoint(with: Self.handedBackModifiers),
+           let characters = event.characters,
+           characters.count == 1,
+           let scalar = characters.unicodeScalars.first,
+           CharacterSet.uppercaseLetters.contains(scalar),
+           (event.modifierFlags.contains(.shift) || event.modifierFlags.contains(.capsLock)) {
+            beginShiftASCIIComposition(characters, client: senderClient)
+            return true
+        }
+
+        // 中文模式：无 composition 的 ASCII 数字仍直接上屏。
+        // Shift 大写字母已在上方进入候选 marked composition。
         if inputMode == .chinese,
            event.modifierFlags.isDisjoint(with: Self.handedBackModifiers),
            let characters = event.characters, characters.count == 1,
-           let scalar = characters.unicodeScalars.first, scalar.isASCII {
-            if CharacterSet.decimalDigits.contains(scalar) {
-                if !hasComposition {
-                    commitGeneratedText(characters, client: senderClient)
-                    return true
-                }
-            } else if CharacterSet.uppercaseLetters.contains(scalar),
-                      event.modifierFlags.contains(.shift)
-                        || event.modifierFlags.contains(.capsLock) {
-                if !hasComposition {
-                    commitGeneratedText(characters, client: senderClient)
-                    return true
-                }
-            }
+           let scalar = characters.unicodeScalars.first, scalar.isASCII,
+           CharacterSet.decimalDigits.contains(scalar),
+           !hasComposition {
+            commitGeneratedText(characters, client: senderClient)
+            return true
         }
 
         // 候选面板只属于当前有效的输入组合。面板可能在客户端刚清空组合后
@@ -3461,6 +3465,188 @@ extension InputController {
         // 成对引号 `"` / `'` 由 ``PunctuationTransformer`` 提供配对；composition 中的
         // `'` 已在 mixed ASCII 路径中保留为 marked text。
         return characters.allSatisfy { PunctuationTransformer.isConvertible($0) }
+    }
+
+    // MARK: - Shift ASCII candidate composition
+
+    private func beginShiftASCIIComposition(_ characters: String, client: (any IMKTextInput)?) {
+        guard let client else { return }
+        shiftASCIIComposition = ShiftASCIICompositionState(text: characters)
+        hostContext.sync {
+            resetEngineOnHostQueue(nowMs: Self.monotonicMilliseconds())
+            session?.updateMarkedRange(NSRange(location: 0, length: 0))
+        }
+        setShiftASCIICompositionMarkedText(characters, client: client)
+        displayShiftASCIIComposition(client: client)
+    }
+
+    private func setShiftASCIICompositionMarkedText(_ text: String, client: any IMKTextInput) {
+        let length = (text as NSString).length
+        client.setMarkedText(
+            text,
+            selectionRange: NSRange(location: length, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
+        )
+        hostContext.sync {
+            session?.updateMarkedRange(text.isEmpty
+                ? NSRange(location: 0, length: 0)
+                : NSRange(location: 0, length: length))
+        }
+    }
+
+    private func displayedShiftEnglishWord(_ word: String, typed: String) -> String {
+        let letters = typed.unicodeScalars.filter { CharacterSet.letters.contains($0) }
+        guard !letters.isEmpty else { return word }
+        if letters.allSatisfy({ CharacterSet.uppercaseLetters.contains($0) }) {
+            return word.uppercased()
+        }
+        return word
+    }
+
+    private func displayShiftASCIIComposition(client: any IMKTextInput) {
+        guard let state = shiftASCIIComposition else { return }
+        let generation = hostContext.sync { lastAppliedGeneration }
+        let frame = FrameSnapshot(
+            generation: generation,
+            sessionId: 0,
+            preedit: [PreeditSegment(text: state.text, kind: .raw)],
+            candidates: [],
+            displayPinyin: state.text,
+            commit: nil,
+            hasMore: false,
+            truncated: false,
+            persistHint: 0,
+            error: nil
+        )
+        let cursor = cursorRect(for: client, markedLength: (state.text as NSString).length)
+        let query = englishLexicon.lexicon.lookup(matching: state.text, limit: 2)
+        let lead = query.exact.map {
+            L2SupplementCandidate(
+                english: displayedShiftEnglishWord($0.text, typed: state.text),
+                composition: state.text
+            )
+        }
+        let supplements = query.prefix.map {
+            L2SupplementCandidate(
+                english: displayedShiftEnglishWord($0.text, typed: state.text),
+                composition: state.text
+            )
+        }
+        let candidatePanel = self.panel
+        MainActor.assumeIsolated {
+            candidatePanel.show(frame: frame, cursorRect: cursor, targetScreen: Self.screen(containing: cursor))
+            candidatePanel.setLeadEnglish(lead)
+            candidatePanel.setEnglishSupplements(supplements)
+            if lead == nil, !supplements.isEmpty {
+                candidatePanel.setL2Highlight(0)
+            }
+        }
+    }
+
+    private func finishShiftASCIIComposition(nowMs: UInt64, client: any IMKTextInput,
+                                             commitText: String? = nil) {
+        guard let state = shiftASCIIComposition else { return }
+        shiftASCIIComposition = nil
+        hostContext.sync {
+            resetEngineOnHostQueue(nowMs: nowMs)
+            session?.updateMarkedRange(NSRange(location: 0, length: 0))
+        }
+        let candidatePanel = self.panel
+        MainActor.assumeIsolated { candidatePanel.hide() }
+        setShiftASCIICompositionMarkedText("", client: client)
+        if let commitText {
+            commitGeneratedText(commitText, client: client)
+        } else {
+            commitGeneratedText(state.text, client: client)
+        }
+    }
+
+    private func cancelShiftASCIIComposition(nowMs: UInt64, client: any IMKTextInput) {
+        shiftASCIIComposition = nil
+        hostContext.sync {
+            resetEngineOnHostQueue(nowMs: nowMs)
+            session?.updateMarkedRange(NSRange(location: 0, length: 0))
+        }
+        setShiftASCIICompositionMarkedText("", client: client)
+        let candidatePanel = self.panel
+        MainActor.assumeIsolated { candidatePanel.hide() }
+    }
+
+    private func handleShiftASCIIComposition(_ event: NSEvent, nowMs: UInt64,
+                                             client: (any IMKTextInput)?) -> Bool {
+        guard let client, var state = shiftASCIIComposition else { return false }
+        let candidatePanel = self.panel
+        guard event.modifierFlags.isDisjoint(with: Self.handedBackModifiers) else {
+            invalidateL3ProducedSpans(reason: 4)
+            return false
+        }
+
+        if event.keyCode == 51 {
+            guard !state.text.isEmpty else { return true }
+            state.text.removeLast()
+            if state.text.isEmpty {
+                cancelShiftASCIIComposition(nowMs: nowMs, client: client)
+            } else {
+                shiftASCIIComposition = state
+                setShiftASCIICompositionMarkedText(state.text, client: client)
+                displayShiftASCIIComposition(client: client)
+            }
+            return true
+        }
+
+        if event.keyCode == 53 {
+            cancelShiftASCIIComposition(nowMs: nowMs, client: client)
+            return true
+        }
+
+        if event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76 {
+            let selected = MainActor.assumeIsolated { () -> CandidateSelectionPayload? in
+                if candidatePanel.isLeadEnglishFocused {
+                    return candidatePanel.leadSelectionPayload()
+                }
+                if let index = candidatePanel.l2Highlight {
+                    return candidatePanel.l2SelectionPayload(at: index)
+                }
+                return nil
+            }
+            if let selected {
+                if selectCandidate(payload: selected) {
+                    shiftASCIIComposition = nil
+                }
+            } else {
+                finishShiftASCIIComposition(nowMs: nowMs, client: client)
+            }
+            return true
+        }
+
+        if let characters = event.characters,
+           characters.count == 1,
+           let scalar = characters.unicodeScalars.first,
+           CharacterSet.decimalDigits.contains(scalar) {
+            let slot = Int(String(characters)) ?? 0
+            if slot > 0,
+               let payload = MainActor.assumeIsolated({ candidatePanel.visibleSelectionPayload(forSlot: UInt8(slot - 1)) }) {
+                if selectCandidate(payload: payload) {
+                    shiftASCIIComposition = nil
+                }
+                return true
+            }
+            return false
+        }
+
+        if let characters = event.characters,
+           characters.unicodeScalars.allSatisfy({
+               $0.isASCII && CharacterSet.letters.contains($0)
+           }) {
+            state.text.append(contentsOf: characters)
+            shiftASCIIComposition = state
+            setShiftASCIICompositionMarkedText(state.text, client: client)
+            displayShiftASCIIComposition(client: client)
+            return true
+        }
+
+        finishShiftASCIIComposition(nowMs: nowMs, client: client)
+        return false
     }
 
     // MARK: - Mixed ASCII composition

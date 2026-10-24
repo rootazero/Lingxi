@@ -261,7 +261,12 @@ final class ControllerInputV2Tests: XCTestCase {
             XCTAssertTrue(h.controller.handle(keyEvent(text, charactersIgnoringModifiers: ignoring,
                                                        keyCode: code, modifiers: [.shift]), client: h.client))
             XCTAssertFalse(h.controller.handle(flagsEvent([], timestamp: 100.1), client: h.client))
-            XCTAssertEqual(h.client.inserted, [expected])
+            if text == "A" {
+                XCTAssertTrue(h.client.inserted.isEmpty, "Shift 字母保持 marked，不应直接上屏")
+                XCTAssertEqual(h.client.marked.last, "A")
+            } else {
+                XCTAssertEqual(h.client.inserted, [expected])
+            }
             XCTAssertEqual(h.controller.inputMode, .chinese)
         }
     }
@@ -584,9 +589,38 @@ final class ControllerInputV2Tests: XCTestCase {
                 client: h.client
             )
         )
-        XCTAssertEqual(h.client.inserted, ["A"])
-        XCTAssertEqual(h.controller.inputMode, .chinese, "临时英文/大写直通不得切走中文模式")
+        XCTAssertTrue(h.client.inserted.isEmpty, "首个 Shift 字母不得直接上屏")
+        XCTAssertEqual(h.client.marked.last, "A", "首个 Shift 字母必须保留为 marked text")
+        XCTAssertEqual(h.controller.inputMode, .chinese, "临时英文/大写不得切走中文模式")
+        XCTAssertEqual(h.backend.raw, "", "大写英文不得喂给 Rust 拼音组合")
         XCTAssertTrue(h.backend.rejected.isEmpty, "大写字母不得喂给只接受 a-z 的组成接口")
+    }
+
+    func testShiftEnglishWordShowsCandidateAndSpaceCommitsIt() throws {
+        let h = try makeHarness()
+        h.controller.englishLexicon = EnglishLexiconProvider(
+            data: Data("claude\tcspell-software-terms\nclaude-code\tesdb-60\n".utf8)
+        )
+
+        for (character, keyCode) in [("C", 8), ("L", 37), ("A", 0), ("U", 32), ("D", 2), ("E", 14)] {
+            XCTAssertTrue(
+                h.controller.handle(
+                    keyEvent(character, charactersIgnoringModifiers: character.lowercased(),
+                             keyCode: UInt16(keyCode), modifiers: [.shift]),
+                    client: h.client
+                )
+            )
+        }
+
+        XCTAssertEqual(h.client.marked.last, "CLAUDE")
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.leadEnglish?.text }, "CLAUDE",
+                       "精确英文词必须在候选框首位显示，并保留 Shift 的大小写")
+        XCTAssertTrue(h.client.inserted.isEmpty)
+
+        XCTAssertTrue(h.controller.handle(keyEvent(" ", keyCode: 49), client: h.client))
+        XCTAssertEqual(h.client.inserted, ["CLAUDE"])
+        XCTAssertTrue(h.client.marked.last == "" || h.client.marked.last == "CLAUDE")
+        XCTAssertEqual(h.backend.raw, "")
     }
 
     func testShiftLetterWithCompositionStaysMarkedUntilSpace() throws {
@@ -678,8 +712,8 @@ final class ControllerInputV2Tests: XCTestCase {
 
     // MARK: - 隐私 / 学习闩门（P2）
 
-    /// 真实 Shift 大写路径逐字走 `commitGeneratedText` 输出 `PASSWORD`：
-    /// 自产敏感文本必须把 learning 关掉，且**在 Rust process 之前**。
+    /// 真实 Shift 大写路径先保留为 marked text；确认后通过 `commitGeneratedText` 输出
+    /// `PASSWORD`：自产敏感文本必须把 learning 关掉，且**在 Rust process 之前**。
     func testSensitiveOwnCommittedTextDisablesLearningBeforeNextRustProcess() throws {
         let h = try makeHarness()
         for character in ["P", "A", "S", "S", "W", "O", "R", "D"] {
@@ -692,6 +726,7 @@ final class ControllerInputV2Tests: XCTestCase {
                 "Shift 大写 `\(character)` 必须被消费并直写上屏"
             )
         }
+        XCTAssertTrue(h.controller.handle(keyEvent(" ", keyCode: 49), client: h.client))
         XCTAssertEqual(h.client.inserted.joined(), "PASSWORD")
         XCTAssertEqual(h.controller.privacyOwnCommittedContextForTesting, "PASSWORD")
         XCTAssertEqual(h.backend.learningFlags.last, false, "自产敏感文本必须关学习")
@@ -733,6 +768,7 @@ final class ControllerInputV2Tests: XCTestCase {
                 )
             )
         }
+        XCTAssertTrue(h.controller.handle(keyEvent(" ", keyCode: 49), client: h.client))
         XCTAssertEqual(h.controller.privacyOwnCommittedContextForTesting, "PASS")
         h.controller.activateServer(h.client)
         XCTAssertEqual(h.controller.privacyOwnCommittedContextForTesting, "",
@@ -752,6 +788,7 @@ final class ControllerInputV2Tests: XCTestCase {
                 )
             )
         }
+        XCTAssertTrue(h.controller.handle(keyEvent(" ", keyCode: 49), client: h.client))
         let start = h.backend.events.count
         let payload = CandidateSelectionPayload(
             activation: 0, handleIdentity: 0, generation: 0,

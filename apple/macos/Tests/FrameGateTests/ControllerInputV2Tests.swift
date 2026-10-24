@@ -965,6 +965,23 @@ final class ControllerInputV2Tests: XCTestCase {
         XCTAssertEqual(h.backend.raw, "")
     }
 
+    /// Real Rust uses `CandidateKind.raw` for an unresolved full-span ASCII token such as `app`.
+    /// That raw fallback must not suppress an exact English lead.
+    func testFullSpanRawCandidateAllowsExactEnglishLead() throws {
+        let h = try makeHarness(backendCandidates: ["app"],
+                                backendKeySpans: [3],
+                                backendCandidateKinds: [.raw],
+                                backendEmitsSlices: true)
+        h.controller.englishLexicon = EnglishLexiconProvider(
+            data: Data("app\tesdb-40\napple\tesdb-60\n".utf8)
+        )
+        typeKeys("app", into: h)
+
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.leadEnglish?.text }, "app")
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.visibleSelectionPayload(forSlot: 0)?.target },
+                       .english(text: "app", composition: "app"))
+    }
+
     /// Full-span Chinese candidates suppress an exact English match. This keeps high-frequency
     /// Xiaohe words such as `hove → 或者` and `bung → 不能` ahead of English lookups.
     func testExactEnglishLeadIsSuppressedByFullSpanChineseCandidates() throws {
@@ -1238,6 +1255,7 @@ final class ControllerInputV2Tests: XCTestCase {
 
     private func makeHarness(backendCandidates: [String] = [],
                              backendKeySpans: [Int]? = nil,
+                             backendCandidateKinds: [CandidateItem.Kind]? = nil,
                              backendEmitsSlices: Bool = false,
                              backendDisplayPinyin: String? = nil,
                              storeIsUnreadable: Bool = false) throws -> Harness {
@@ -1255,6 +1273,7 @@ final class ControllerInputV2Tests: XCTestCase {
         let client = RecordingInsertionClient()
         let backend = ASCIIOnlyComposingBackend(candidateTexts: backendCandidates,
                                                 candidateKeySpans: backendKeySpans,
+                                                candidateKinds: backendCandidateKinds,
                                                 emitsCandidateSlices: backendEmitsSlices,
                                                 displayPinyin: backendDisplayPinyin)
         let panel = CandidatePanelController()
@@ -1321,6 +1340,8 @@ private final class ASCIIOnlyComposingBackend: HostBackend {
     private let candidateTexts: [String]
     /// 每个候选的 raw key 覆盖宽度；`nil`（默认）表示完整覆盖当前 raw composition。
     private let candidateKeySpans: [Int]?
+    /// 每个候选的 kind；`nil`（默认）表示普通中文词候选。
+    private let candidateKinds: [CandidateItem.Kind]?
     /// 是否像真实 FFI 那样按分页返回候选切片。
     ///
     /// 默认关闭：既有控制器测试（数字槽位 / 混合 ASCII 句号）以「headless 面板没有可见
@@ -1334,9 +1355,11 @@ private final class ASCIIOnlyComposingBackend: HostBackend {
     private(set) var lastSelectedIndex: Int?
 
     init(candidateTexts: [String] = [], candidateKeySpans: [Int]? = nil,
+         candidateKinds: [CandidateItem.Kind]? = nil,
          emitsCandidateSlices: Bool = false, displayPinyin: String? = nil) {
         self.candidateTexts = candidateTexts
         self.candidateKeySpans = candidateKeySpans
+        self.candidateKinds = candidateKinds
         self.emitsCandidateSlices = emitsCandidateSlices
         self.displayPinyin = displayPinyin
     }
@@ -1442,7 +1465,8 @@ private final class ASCIIOnlyComposingBackend: HostBackend {
         let fullSpan = max(rawBytes.count, 1)
         return candidateTexts.enumerated().map { index, text -> CandidateItem in
             let span = candidateKeySpans.flatMap { $0.indices.contains(index) ? $0[index] : nil } ?? fullSpan
-            return CandidateItem(text: text, keySpan: span, kind: .word, source: .static)
+            let kind = candidateKinds.flatMap { $0.indices.contains(index) ? $0[index] : nil } ?? .word
+            return CandidateItem(text: text, keySpan: span, kind: kind, source: .static)
         }
     }
 

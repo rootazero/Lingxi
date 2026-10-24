@@ -404,6 +404,17 @@ public final class CandidatePanelController {
     /// 当前已注入的 L2 补充候选（测试与诊断用）。
     public var l2Supplements: [L2SupplementCandidate] { supplementMirror }
 
+    /// 当前补充槽是否由**云端 L2** 提供（而不是本地英语词表）。
+    ///
+    /// 两套来源共享同一展示 / 高亮域，但焦点归属不同：云端 L2 存在时英语注入
+    /// 绝不能改写补充槽高亮（否则重绘会抹掉用户刚 Tab 到的 L2 焦点）。
+    public var hasCloudL2Supplements: Bool { !l2SupplementMirror.isEmpty }
+
+    /// 是否处于 supplement-only 布局：零中文候选，面板只画补充槽，没有可见 L1 快照。
+    public var isSupplementOnlyLayout: Bool {
+        visibleSnapshot == nil && !supplementMirror.isEmpty && listView.currentLayout() != nil
+    }
+
     /// 当前 L2 高亮槽下标；`nil` 表示键盘高亮仍在 L1。
     public var l2Highlight: Int? { supplementHighlightIndex }
 
@@ -474,10 +485,9 @@ public final class CandidatePanelController {
     public func visibleSelectionPayload(forSlot slot: UInt8) -> CandidateSelectionPayload? {
         guard slot < 10, let layout = listView.currentLayout() else { return nil }
         // 零中文候选时没有可见快照，当前 L1 行按空集处理：编号从补充槽 1 开始。
+        // 当前行口径与绘制端 `numberLabel(forSupplementIndex:)` 共用 `numberedSlotRow`。
         let visible = visibleSnapshot
-        let currentRow = visible.flatMap { value in
-            layout.numberedRows.first(where: { $0.contains(value.highlight) })
-        } ?? []
+        let currentRow = layout.numberedSlotRow
         if let visible, Int(slot) < currentRow.count {
             return visible.payload(forSlot: slot)
         }

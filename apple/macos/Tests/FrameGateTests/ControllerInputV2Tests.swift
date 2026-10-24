@@ -999,6 +999,132 @@ final class ControllerInputV2Tests: XCTestCase {
         XCTAssertEqual(h.backend.raw, "")
     }
 
+    // MARK: - 双拼 raw 键 / supplement-only 数字槽 / 重绘后的云端 L2 焦点
+
+    /// 双拼下 `preedit` 是 raw 按键序列（`hcde`），`markedText` 是 `displayPinyin`
+    /// （`haode`）。英语补充的查询键、覆盖判定与 payload composition 必须全部用
+    /// raw `hcde`，否则用户按键会被当成另一个词去查词表。
+    func testEnglishSupplementQueriesRawCompositionUnderShuangpin() throws {
+        let h = try makeHarness(backendCandidates: [], backendDisplayPinyin: "haode")
+        h.controller.englishLexicon = EnglishLexiconProvider(
+            data: Data("hcde\tesdb-40\nhaode\tesdb-40\n".utf8)
+        )
+        typeKeys("hcde", into: h)
+
+        XCTAssertEqual(h.client.marked.last, "haode", "显示层仍是 displayPinyin，raw preedit 不被改写")
+        XCTAssertEqual(h.backend.raw, "hcde", "raw 组合仍是按键序列")
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.l2Supplements }.map(\.text), ["hcde"],
+                       "英文词表必须按 raw 按键查询，不能按 displayPinyin 的 `haode` 查询")
+
+        let payload = try XCTUnwrap(MainActor.assumeIsolated { h.panel.l2SelectionPayload(at: 0) })
+        XCTAssertTrue(payload.isEnglish)
+        XCTAssertEqual(payload.target, .english(text: "hcde", composition: "hcde"),
+                       "英文 payload 的 composition 必须是 raw 按键序列")
+
+        XCTAssertTrue(h.controller.selectCandidate(payload: payload))
+        XCTAssertEqual(h.client.inserted, ["hcde"], "选中的是 raw 键对应的词形")
+        XCTAssertNil(h.backend.lastSelectedIndex, "英语提交不得走 Rust .select")
+    }
+
+    /// 英文选择校验与注入同源：composition 与当前 raw `hcde` 不符的载荷按 stale
+    /// 消费（不写文档、不改 raw），raw 一致的载荷才提交。
+    func testEnglishSelectionValidationUsesRawComposition() throws {
+        let h = try makeHarness(backendCandidates: [], backendDisplayPinyin: "haode")
+        h.controller.englishLexicon = EnglishLexiconProvider(
+            data: Data("hcde\tesdb-40\nhaode\tesdb-40\n".utf8)
+        )
+        typeKeys("hcde", into: h)
+
+        let payload = try XCTUnwrap(MainActor.assumeIsolated { h.panel.l2SelectionPayload(at: 0) })
+        // 旧实现用 `markedText`（displayPinyin）构造 / 校验 composition：这种载荷会被
+        // 错误地当作合法，现在必须被拒。
+        let displayPayload = try XCTUnwrap(CandidateSelectionPayload(
+            activation: payload.activation,
+            handleIdentity: payload.handleIdentity,
+            generation: payload.generation,
+            text: "haode",
+            composition: "haode"
+        ))
+        XCTAssertTrue(h.controller.selectCandidate(payload: displayPayload), "stale 载荷仍然消费")
+        XCTAssertTrue(h.client.inserted.isEmpty, "composition 与 raw 不符时不得上屏")
+        XCTAssertEqual(h.backend.raw, "hcde", "stale 载荷不得改动 raw composition")
+        XCTAssertNotNil(h.controller.selectCandidate(payload: payload), "raw 一致的载荷可提交")
+        XCTAssertEqual(h.client.inserted, ["hcde"], "raw 一致的载荷必须上屏")
+        XCTAssertNil(h.backend.lastSelectedIndex, "英语提交不得走 Rust .select")
+    }
+
+    /// supplement-only 布局（零中文候选）里数字键必须命中真正的补充槽：
+    /// keyCode 19 = 数字 2 → 第 2 个英文候选 `application`。
+    func testSupplementOnlyDigitSlotCommitsSecondEnglishWord() throws {
+        let h = try makeHarness(backendCandidates: [])
+        h.controller.englishLexicon = EnglishLexiconProvider(
+            data: Data("apple\tesdb-40\napplication\tesdb-60\n".utf8)
+        )
+        typeKeys("app", into: h)
+
+        XCTAssertTrue(h.controller.handle(keyEvent("2", keyCode: 19), client: h.client),
+                      "补充槽数字必须被消耗")
+        XCTAssertEqual(h.client.inserted, ["application"], "数字 2 必须提交第 2 个英文候选")
+        XCTAssertNil(h.backend.lastSelectedIndex, "英语提交不得走 Rust .select")
+        XCTAssertEqual(h.backend.raw, "", "提交后拼音组合必须被清掉")
+    }
+
+    /// supplement-only 布局里没有对应槽位的数字必须交还应用：消费返回 false、
+    /// 不插入任何内容、也不改 raw 组合（旧守卫会静默吞掉数字）。
+    func testSupplementOnlyInvalidDigitIsReturnedToApp() throws {
+        let h = try makeHarness(backendCandidates: [])
+        h.controller.englishLexicon = EnglishLexiconProvider(
+            data: Data("apple\tesdb-40\napplication\tesdb-60\n".utf8)
+        )
+        typeKeys("app", into: h)
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.l2Supplements }.count, 2,
+                       "前提：零中文候选时两个英文补充槽都已画出")
+
+        XCTAssertFalse(h.controller.handle(keyEvent("5", keyCode: 23), client: h.client),
+                       "没有第 5 个可见槽时数字必须交还应用")
+        XCTAssertTrue(h.client.inserted.isEmpty, "交还按键不得插入任何内容")
+        XCTAssertEqual(h.backend.raw, "app", "交还按键不得改动 raw 组合")
+    }
+
+    /// 云端 L2 在场时重绘（英语注入会被再次调用）不得抹掉 L2 的高亮 / 焦点；
+    /// Space 仍由 L2 域消费，绝不回落到英文补充槽上屏。
+    func testEnglishInjectionAfterRedrawKeepsCloudL2Focus() throws {
+        let h = try makeHarness(backendCandidates: ["你", "拟"], backendEmitsSlices: true)
+        h.controller.englishLexicon = EnglishLexiconProvider(
+            data: Data("ni\tesdb-40\n".utf8)
+        )
+        typeKeys("ni", into: h)
+
+        // 模拟 Track B 发布云端 L2 后用户 Tab 到首个 L2 槽。
+        let stamp = L2SelectionStamp(requestID: 9, compositionRevision: 2,
+                                     configRevision: 3, privacyRevision: 4)
+        let generation = try XCTUnwrap(MainActor.assumeIsolated { h.panel.currentFrame?.generation })
+        MainActor.assumeIsolated {
+            h.panel.setL2Supplements([
+                L2SupplementCandidate(text: "尼", tokenID: 77, generation: generation, stamp: stamp),
+            ])
+            h.panel.setL2Highlight(0)
+        }
+        h.controller.supplementFocus = 0
+
+        // 重绘会再次调用 `injectEnglishSupplements`：英语注入不得改写云端 L2 域。
+        h.controller.seedDisplayForTesting(h.backend.frame())
+
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.l2Supplements }.map(\.text), ["尼"],
+                       "重绘不得丢弃已发布的云端 L2 补充槽")
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.l2Highlight }, 0,
+                       "英语注入不得抹掉云端 L2 的高亮")
+        XCTAssertEqual(h.controller.supplementFocus, 0, "英语注入不得抹掉云端 L2 的焦点")
+        let payload = try XCTUnwrap(MainActor.assumeIsolated { h.panel.l2SelectionPayload(at: 0) })
+        XCTAssertTrue(payload.isL2, "L2 槽位身份必须仍是独立 token 域")
+
+        // Space 仍走 L2 选择（无 validated overlay 时按 stale 消费），绝不上屏英文。
+        XCTAssertTrue(h.controller.handle(keyEvent(" ", keyCode: 49), client: h.client),
+                      "L2 焦点存在时 Space 必须由 L2 域消费")
+        XCTAssertTrue(h.client.inserted.isEmpty, "Space 不得回落到英文补充槽上屏")
+        XCTAssertNil(h.backend.lastSelectedIndex, "L2 选择不得折算成 L1 select")
+    }
+
     private func typeKeys(_ keys: String, into h: Harness) {
         for character in keys {
             XCTAssertTrue(
@@ -1021,6 +1147,7 @@ final class ControllerInputV2Tests: XCTestCase {
     private func makeHarness(backendCandidates: [String] = [],
                              backendKeySpans: [Int]? = nil,
                              backendEmitsSlices: Bool = false,
+                             backendDisplayPinyin: String? = nil,
                              storeIsUnreadable: Bool = false) throws -> Harness {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("lingxi-controller-v2-\(UUID().uuidString)", isDirectory: true)
@@ -1036,7 +1163,8 @@ final class ControllerInputV2Tests: XCTestCase {
         let client = RecordingInsertionClient()
         let backend = ASCIIOnlyComposingBackend(candidateTexts: backendCandidates,
                                                 candidateKeySpans: backendKeySpans,
-                                                emitsCandidateSlices: backendEmitsSlices)
+                                                emitsCandidateSlices: backendEmitsSlices,
+                                                displayPinyin: backendDisplayPinyin)
         let panel = CandidatePanelController()
         let bridge = RustHostBridge(
             config: HostConfig(dictPath: "/unused", learnDir: "", pageSize: 45,
@@ -1107,14 +1235,18 @@ private final class ASCIIOnlyComposingBackend: HostBackend {
     /// 视口」为前提断言路由结果，开启后会真的选中候选、改变它们的前提。
     /// 需要验证「候选真的被画出来」的测试显式开启。
     private let emitsCandidateSlices: Bool
+    /// 双拼 / 全拼方案下的展示拼音（`hcde → haode`）；`nil` 表示后端不提供 getter，
+    /// 帧的 `markedText` 回退到 raw preedit（与非双拼方案一致）。
+    private let displayPinyin: String?
     private(set) var rejected: [Character] = []
     private(set) var lastSelectedIndex: Int?
 
     init(candidateTexts: [String] = [], candidateKeySpans: [Int]? = nil,
-         emitsCandidateSlices: Bool = false) {
+         emitsCandidateSlices: Bool = false, displayPinyin: String? = nil) {
         self.candidateTexts = candidateTexts
         self.candidateKeySpans = candidateKeySpans
         self.emitsCandidateSlices = emitsCandidateSlices
+        self.displayPinyin = displayPinyin
     }
 
     var raw: String { rawBytes }
@@ -1231,6 +1363,8 @@ private final class ASCIIOnlyComposingBackend: HostBackend {
             candidates: candidates,
             windowStart: 0,
             highlight: 0,
+            // 与真实 FFI 一致：只有组成中才有展示拼音；raw preedit 不被改写。
+            displayPinyin: composing ? displayPinyin : nil,
             commit: commit,
             hasMore: false,
             truncated: false,

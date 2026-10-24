@@ -1007,7 +1007,8 @@ public final class InputController: IMKInputController {
         guard payload.generation == hostContext.sync({ lastAppliedGeneration }),
               let frame,
               !frame.suppressesEnglishSupplements,
-              frame.markedText.caseInsensitiveCompare(composition) == .orderedSame else {
+              // 与注入同源：双拼下比较 raw 按键序列，不与 display pinyin 混用。
+              frame.rawComposition.caseInsensitiveCompare(composition) == .orderedSame else {
             return true
         }
         let client = hostContext.sync { session?.client }
@@ -2003,6 +2004,16 @@ public final class InputController: IMKInputController {
         let visible = MainActor.assumeIsolated { panel.visibleSnapshot }
         guard let visible else {
             if hostContext.sync({ installedV2Publication != nil }) { failV2Navigation(); return true }
+            // 零 L1（英文 / L2 supplement-only 布局）没有可见快照，但面板确实画出了数字槽：
+            // 数字键必须先尝试补充槽选择，不能被「无可见快照」的旧守卫吞掉。
+            if case let .candidateSlot(slot, _) = action {
+                if let payload = MainActor.assumeIsolated({ panel.visibleSelectionPayload(forSlot: slot) }) {
+                    return selectCandidate(payload: payload)
+                }
+                // 已画出补充槽（数字可见）却没有对应槽位：交还按键给后面的文本处理，
+                // 绝不静默吞掉用户的数字。
+                if MainActor.assumeIsolated({ panel.isSupplementOnlyLayout }) { return false }
+            }
             // 布局失效后只刷新候选，不重放本次选择 / 导航键。
             if let frame = MainActor.assumeIsolated({ panel.currentFrame }), let client {
                 displayCandidates(frame: frame, client: client,
@@ -3139,12 +3150,19 @@ public final class InputController: IMKInputController {
     ///
     /// 只有在中文候选**没有**覆盖完整当前 raw composition 时才注入：覆盖完整时英语必须
     /// 为零（中文优先），前缀候选（`app` 只给出覆盖 `a` 的候选）则允许共存。
+    /// 查询键与覆盖判定必须同一来源：都用 ``FrameSnapshot/rawComposition``（双拼下是
+    /// 按键序列 `hcde`，绝不拿 `displayPinyin` 的 `haode` 当查询键）。
     /// 词表缺失 / 损坏时 ``EnglishLexiconProvider/lexicon`` 为空，这里自然注入空，
     /// 中文输入完全不受影响；全程只读本地文件，不联网。不写
     /// ``FrameSnapshot/candidates``，也不改 `.lx`。
+    ///
+    /// 高亮归属：补充槽是云端 L2 与英语词表共享的展示域，但**焦点**分属两套来源。
+    /// 云端 L2 在场时英语注入只能更新英语域自己的状态，绝不清掉云端 L2 的高亮 / 焦点
+    /// （重绘时 `injectEnglishSupplements` 会被再次调用，无条件 `setL2Highlight` 会把
+    /// 用户刚 Tab 到的 L2 焦点抹成 nil）。
     private func injectEnglishSupplements(frame: FrameSnapshot) {
         let panel = self.panel
-        let composition = frame.markedText
+        let composition = frame.rawComposition
         // 只接受非空 ASCII 组合（拼音 / 字母）；中文组合不进英文词表。
         let asciiOnly = composition.unicodeScalars.allSatisfy {
             $0.isASCII && (CharacterSet.letters.contains($0) || $0 == "'" || $0 == "-")
@@ -3160,13 +3178,17 @@ public final class InputController: IMKInputController {
         // 零 L1 时补充槽就是主候选，高亮与焦点都落首个英语词；
         // 有部分中文候选时英语只是并存补充，不得抢走 L1 的焦点 / 高亮。
         let l1IsEmpty = frame.candidates.isEmpty
+        let englishHighlight: Int? = supplements.isEmpty ? nil : (l1IsEmpty ? 0 : nil)
+        let cloudL2Active = MainActor.assumeIsolated { panel.hasCloudL2Supplements }
         MainActor.assumeIsolated {
             panel.setEnglishSupplements(supplements)
-            panel.setL2Highlight(supplements.isEmpty ? nil : (l1IsEmpty ? 0 : nil))
+            // 云端 L2 优先：英语注入不改写它的高亮（焦点仍属于 L2 域）。
+            if !cloudL2Active { panel.setL2Highlight(englishHighlight) }
         }
         if supplements.isEmpty {
-            clearSupplementFocus()
-        } else if supplementFocus == nil, l1IsEmpty {
+            // 同理：云端 L2 仍持有焦点时，英语清空不得连带清掉 L2 焦点。
+            if !cloudL2Active { clearSupplementFocus() }
+        } else if supplementFocus == nil, l1IsEmpty, !cloudL2Active {
             // 零中文候选：焦点直接落在首个英文候选，Space / 数字都能直接提交。
             supplementFocus = 0
         }

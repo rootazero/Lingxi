@@ -230,4 +230,57 @@ final class L2SelectionPanelTests: XCTestCase {
         XCTAssertNil(panel.l2Highlight)
         XCTAssertNil(panel.l2SelectionPayload(at: 0))
     }
+
+    // MARK: - F5：展开多行时编号与数字槽 payload 同源
+
+    /// 展开网格 2 行且高亮在**第二行**（行宽与首行不同）时：
+    /// - L1 数字列跟随高亮行（1…3），不再用首行长度；
+    /// - 英语补充编号必须从该行末尾继续（4 / 5），与 L1 编号不重复；
+    /// - 每个画出来的数字槽都必须能由 `visibleSelectionPayload(forSlot:)` 取到对应 payload，
+    ///   既不重复编号也不出现死编号。
+    func testExpandedRowEnglishSupplementNumbersMatchVisiblePayloads() throws {
+        let count = 9
+        let items = (0..<count).map { index in
+            CandidateLayoutItem(absoluteIndex: UInt32(index), text: "候选\(index)", width: 42)
+        }
+        var chain = CandidateRowChain(candidateRevision: 1, layoutRevision: 1, availableWidth: 366,
+                                      spacing: 16, packing: .spanGrid(columns: 6, columnWidth: 61))
+        try chain.append(RowBatch(start: 0, total: UInt32(count), items: items, hasMore: false))
+        // 第二行只有 3 项（首行 6 项）：编号列若沿用首行长度就会与 payload 分叉。
+        let highlight: UInt32 = 7
+        let viewport = try XCTUnwrap(chain.viewport(start: 0, highlight: highlight, expanded: true))
+        XCTAssertEqual(viewport.rows.count, 2, "需要 2 行展开视口")
+
+        XCTAssertTrue(panel.expandCandidates())
+        let visible = VisibleCandidateSnapshot(activation: 1, handleIdentity: 42, generation: 1,
+            candidateRevision: 1, layoutRevision: 1,
+            absoluteIndices: viewport.items.map(\.absoluteIndex), highlight: highlight)
+        let metrics = try XCTUnwrap(panel.navigationMeasurement(total: UInt32(count))).numberMetrics
+        panel.show(frame: frame(generation: 1, count: count), viewport: viewport, visible: visible,
+                   numberMetrics: metrics, cursorRect: .zero, targetScreen: nil)
+        panel.setEnglishSupplements([
+            L2SupplementCandidate(english: "apple", composition: "app"),
+            L2SupplementCandidate(english: "application", composition: "app"),
+        ])
+
+        let layout = try XCTUnwrap(panel.listView.currentLayout())
+        XCTAssertEqual(layout.numberLabel(forSupplementIndex: 0), "4")
+        XCTAssertEqual(layout.numberLabel(forSupplementIndex: 1), "5")
+
+        // 当前行 L1 编号 1…3 与英语补充编号 4 / 5 不重复。
+        let l1Labels = (6..<count).compactMap { layout.numberLabel(forAbsolute: UInt32($0)) }
+        XCTAssertEqual(l1Labels, ["1", "2", "3"])
+        XCTAssertTrue(Set(l1Labels).isDisjoint(with: ["4", "5"]))
+
+        // 每个数字槽都能取到对应 payload：L1 接绝对下标，补充槽接英语词形。
+        for slot in UInt8(0)..<3 {
+            let payload = try XCTUnwrap(panel.visibleSelectionPayload(forSlot: slot))
+            XCTAssertEqual(payload.absoluteIndex, 6 + UInt32(slot))
+        }
+        let first = try XCTUnwrap(panel.visibleSelectionPayload(forSlot: 3))
+        XCTAssertEqual(first.target, .english(text: "apple", composition: "app"))
+        let second = try XCTUnwrap(panel.visibleSelectionPayload(forSlot: 4))
+        XCTAssertEqual(second.target, .english(text: "application", composition: "app"))
+        XCTAssertNil(panel.visibleSelectionPayload(forSlot: 5), "画出来的编号之外不得有死槽")
+    }
 }

@@ -304,6 +304,22 @@ public struct CandidatePanelLayout: Equatable, Sendable {
         return "\(slot + 1)"
     }
 
+    /// 数字键口径的「当前行」：与 ``numberedRows`` / 面板 `visibleSelectionPayload(forSlot:)` 共用一套口径。
+    ///
+    /// - 展开横排：数字列跟随**高亮所在行**（与 ``numberLabel(forAbsolute:)`` 一致）；
+    ///   高亮不在任何可见行时返回空集（此时 L1 本身也没有编号）；
+    /// - 折叠横排 / 竖排：只有一组，即 ``numberedRows`` 首项；
+    /// - 零 L1（supplement-only）：`numberedRows` 为空，返回空集，补充槽从 1 起编号。
+    ///
+    /// 补充槽编号与 `visibleSelectionPayload(forSlot:)` 必须共用本属性，否则「画出来的
+    /// 数字」与「按下去能选中谁」会在展开态多行时分叉（重复编号 / 死编号）。
+    public var numberedSlotRow: [UInt32] {
+        if orientation == .horizontal, expanded {
+            return numberedRows.first { $0.contains(highlight) } ?? []
+        }
+        return numberedRows.first ?? []
+    }
+
     /// 当前高亮是否落在可见单元格中（用于断言局部视口确实把高亮带入可见区域）。
     public var highlightVisible: Bool {
         cells.contains { $0.absoluteIndex == highlight }
@@ -312,7 +328,7 @@ public struct CandidatePanelLayout: Equatable, Sendable {
     /// L2 补充候选在统一首行序列中的数字标签；`0` 表示第十个位置。
     public func numberLabel(forSupplementIndex index: Int) -> String? {
         guard supplementCells.contains(where: { $0.index == index }) else { return nil }
-        let slot = (numberedRows.first?.count ?? 0) + index
+        let slot = numberedSlotRow.count + index
         guard slot < 10 else { return nil }
         return slot == 9 ? "0" : "\(slot + 1)"
     }

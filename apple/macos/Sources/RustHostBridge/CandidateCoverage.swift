@@ -14,6 +14,20 @@
 import Foundation
 
 extension FrameSnapshot {
+    /// 当前组合的 **raw 查询键**（英语词表查询 / full-span 覆盖 / 英语选择校验的唯一来源）。
+    ///
+    /// 双拼下 `preedit` 是按键序列（`hcde`），而 ``markedText`` 可能是 `displayPinyin`
+    /// （小鹤方案下 `hcde → haode`）。若用 `markedText` 当查询键，`hcde` 会被错误地
+    /// 当成 `haode` 去查英语词表，既不是用户真实按键，也会与 Rust 的 raw key 覆盖判定
+    /// 口径分叉。因此这里与 ``pendingRawKeyCount`` 同源：
+    /// - 优先拼接所有非 `.committed` preedit 段的原文（raw key units）；
+    /// - 没有任何此类段时回退 ``markedText``（旧后端 / 无 preedit 的帧）；
+    /// - 两者都为空时为空串。
+    public var rawComposition: String {
+        let pending = preedit.filter { $0.kind != .committed }.map(\.text).joined()
+        return pending.isEmpty ? markedText : pending
+    }
+
     /// 当前仍未提交的 raw key 数。
     ///
     /// 优先用所有 pending / raw preedit 段拼接后的 UTF-8 长度（raw composition keys）；

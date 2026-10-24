@@ -1041,10 +1041,22 @@ final class CandidateListView: NSView {
     /// promoted（AI 推荐）星标：只读投影快照的元数据，与 correction 注册表完全分离。
     ///
     /// 不改变候选文本、编号、学习输入或长度语义；也不把 stableID 放进 correction 集合。
+    ///
+    /// 英文是 L1 候选（Rust EnglishLayer），不是 AI 补充/推荐：即使投影把它标成 promoted，
+    /// 也不画星标，避免英语候选被误读为 AI 生成，同时不预留星标宽度。
     func showsPromotionStar(for absolute: UInt32) -> Bool {
         guard let visibleSnapshot, let snapshot,
-              visibleSnapshot.generation == snapshot.generation else { return false }
+              visibleSnapshot.generation == snapshot.generation,
+              !isEnglishCandidate(at: absolute) else { return false }
         return visibleSnapshot.isAIPromoted(absoluteIndex: absolute)
+    }
+
+    /// 当前帧里该绝对下标是否为 Rust EnglishLayer 产出的 L1 英语候选。
+    func isEnglishCandidate(at absolute: UInt32) -> Bool {
+        guard let snapshot, absolute >= snapshot.windowStart else { return false }
+        let offset = absolute &- snapshot.windowStart
+        guard offset < UInt32(snapshot.candidates.count) else { return false }
+        return snapshot.candidates[Int(offset)].isEnglish
     }
 
     /// promoted 星标绘制区（单元格右缘），与正文分离；无星标时为 `nil`。

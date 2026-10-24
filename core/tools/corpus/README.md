@@ -23,9 +23,41 @@ uv run --directory tools/corpus python -m corpus.cli lexicon thuocl \
 uv run --directory tools/corpus python -m corpus.cli lexicon english \
   --raw ../../data/raw --out ../../data/lexicon/english-words.tsv \
   --typos-out ../../data/lexicon/english-typos.tsv --report ../../data/lexicon/english.md
+
+# 同一份英文词表的 v2 资源（带版本头）
+uv run --directory tools/corpus python -m corpus.cli lexicon english \
+  --raw ../../data/raw --out ../../data/lexicon/english-words-v2.tsv --format v2
 ```
 
 类别：THUOCL 用文件名（`it` / `caijing` / `chengyu` / `diming` / `lishimingren` / `poem` / `medical` / `food` / `law` / `car` / `animal`）；英文用 `esdb-<size>`、`cspell-software-terms`、`typos-english`、`typos-correct`、`typos-allowed`。`--report` 输出逐文件行数、拒收原因与类别直方图。`english-typos.tsv` 为 `typo<TAB>correct` 纠正对表。
+
+### 英文资源格式 `--format`
+
+| 值 | 布局 | 谁在读 |
+| --- | --- | --- |
+| `v1`（默认） | 两列 `词形<TAB>类别`，无版本头 | 当前 macOS `EnglishLexicon` |
+| `v2` | 版本头 + 六列（见下） | 尚未接入（需要宿主解析器先支持版本头） |
+
+`v2` 的首行是版本头（单行 ASCII、**不含 TAB**，旧的两列解析器会整行跳过而不是误读成词条）：
+
+```text
+# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories
+```
+
+六列语义：
+
+| 列 | 内容 |
+| --- | --- |
+| `key` | 查询键：词形的 ASCII 小写折叠，唯一、按字节序排序，只允许 `[a-z0-9'.-]`、字母/数字开头、含字母、≤ 128 字节 |
+| `display` | canonical 词形：同一折叠键的多个大小写变体里，按 `ESDB > CSpell > typos-correct > typos-english > typos-allowed` 取优先级最高者 |
+| `frequency_milli` | 频率列。真实频率源未审计前固定为哨兵 `-`，**不是**测量词频 |
+| `frequency_source` | 频率来源。未审计时固定为 `rank-fallback`，下游只能按 `categories` 派生 rank |
+| `provenance` | 上游数据集 id，封闭集合 `esdb` / `cspell-software-terms` / `typos`（与 `core/dictionaries.toml` 的 `sources` 一致），用于许可证审计对账 |
+| `categories` | 类别清单，与 `v1` 的第二列相同 |
+
+生成端会按 `MAX_ENGLISH_ENTRIES = 250_000`、`MAX_ENGLISH_FILE_BYTES = 16 MiB`、`MAX_ENGLISH_WORD_BYTES = 128` 先一步拒绝超限资源（与计划 Phase 1 要交给 Rust 加载器的上限同名同值），并丢弃非 ASCII / 非法字符 / 超长词条并计入报告，避免产出宿主会整层丢弃的资源。未登记的类别直接报错，不做字符串猜测。
+
+默认仍是 `v1`：旧的两列解析器只认前两列，先把生成器切成 `v2` 会静默降级（词形仍是词形，但类别全成垃圾、rank 全部塌到兑底值）。切 `v2` 的前置条件是宿主解析器先落地版本头 precheck。
 
 ## 下载来源的两种取法
 

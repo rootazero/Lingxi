@@ -55,9 +55,13 @@ def _run_lexicon_thuocl(raw: Path, out: Path, report: Path | None) -> int:
 
 
 def _run_lexicon_english(
-    raw: Path, out: Path, typos_out: Path | None, report: Path | None
+    raw: Path,
+    out: Path,
+    typos_out: Path | None,
+    report: Path | None,
+    resource_format: str,
 ) -> int:
-    """把英文词表来源转成去重分类的 TSV；全部来源缺失则报错退出，不产出文件。"""
+    """把英文词表来源转成去重分类的词表；全部来源缺失或资源违反加载契约则报错退出。"""
     missing = english.missing_sources(raw)
     if len(missing) == 3:
         print(
@@ -67,7 +71,11 @@ def _run_lexicon_english(
         return 1
     if missing:
         print(f"warning: missing english sources: {', '.join(missing)}", file=sys.stderr)
-    stats = english.convert(raw, out, typos_out, report)
+    try:
+        stats = english.convert(raw, out, typos_out, report, resource_format=resource_format)
+    except english.EnglishResourceError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
     print(f"english: {stats}")
     return 0
 
@@ -120,6 +128,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--typos-out", type=Path, default=None)
     p.add_argument("--report", type=Path, default=None)
+    p.add_argument(
+        "--format",
+        dest="resource_format",
+        choices=english.RESOURCE_FORMATS,
+        default=english.RESOURCE_FORMAT_V1,
+        help=(
+            "资源格式：v1 = 历史两列布局（默认）；v2 = english-resource-v2 带版本头六列"
+            "（宿主解析器支持版本头后才能切默认）"
+        ),
+    )
 
     p = lex.add_parser("wanxiang")
     p.add_argument("--raw", type=Path, required=True)
@@ -165,7 +183,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.lexicon_command == "thuocl":
             return _run_lexicon_thuocl(args.raw, args.out, args.report)
         if args.lexicon_command == "english":
-            return _run_lexicon_english(args.raw, args.out, args.typos_out, args.report)
+            return _run_lexicon_english(
+                args.raw, args.out, args.typos_out, args.report, args.resource_format
+            )
         if args.lexicon_command == "wanxiang":
             return _run_lexicon_wanxiang(args.raw, args.out, args.report)
         return 1  # 防御性分支：argparse 的子命令是 required 的，实际不可达

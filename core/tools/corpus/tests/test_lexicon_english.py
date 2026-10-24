@@ -1,7 +1,10 @@
 from pathlib import Path
 
+import pytest
+
 from corpus.cli import main
 from corpus.lexicon import english
+from corpus.lexicon.common import WordIndex
 
 
 def write_raw(raw: Path) -> None:
@@ -189,3 +192,196 @@ def test_cli_errors_when_no_english_sources(tmp_path, capsys):
     assert rc == 1
     assert not out.exists()
     assert "no english word list sources" in capsys.readouterr().err
+
+
+# --- 资源格式 v2 ------------------------------------------------------------
+
+
+def read_v2_rows(path: Path) -> list[list[str]]:
+    """读回 v2 资源：断言头行存在并返回六列数据行。"""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == english.RESOURCE_V2_HEADER
+    assert "\t" not in lines[0]
+    rows = [line.split("\t") for line in lines[1:]]
+    assert all(len(row) == 6 for row in rows)
+    return rows
+
+
+def test_default_format_stays_v1_until_host_parser_supports_headers(tmp_path):
+    raw = tmp_path / "raw"
+    write_raw(raw)
+    out = tmp_path / "english-words.tsv"
+    stats = english.convert(raw, out)
+    first = out.read_text(encoding="utf-8").splitlines()[0]
+    assert stats.resource_format == english.RESOURCE_FORMAT_V1
+    assert stats.resource is None
+    # 两列、无版本头：旧的两列解析器必须继续能读。
+    assert not first.startswith("#")
+    assert len(first.split("\t")) == 2
+
+
+def test_v2_resource_writes_version_header_and_six_columns(tmp_path):
+    raw = tmp_path / "raw"
+    write_raw(raw)
+    out = tmp_path / "english-words.tsv"
+    stats = english.convert(raw, out, resource_format=english.RESOURCE_FORMAT_V2)
+    rows = read_v2_rows(out)
+    assert stats.resource is not None
+    assert stats.resource.entries == len(rows)
+    assert stats.resource.bytes == out.stat().st_size
+    keys = [row[0] for row in rows]
+    assert keys == sorted(keys, key=lambda key: key.encode("utf-8"))
+    assert len(keys) == len(set(keys))
+    assert all(key.isascii() and key == key.lower() for key in keys)
+
+
+def test_v2_folds_case_and_keeps_canonical_display(tmp_path):
+    raw = tmp_path / "raw"
+    write_raw(raw)
+    out = tmp_path / "english-words.tsv"
+    english.convert(raw, out, resource_format=english.RESOURCE_FORMAT_V2)
+    table = {row[0]: row for row in read_v2_rows(out)}
+    # ESDB `AA` 与 typos `aa` 折成同一个 key；display 取词典大小写，类别取并集。
+    assert table["aa"][1] == "AA"
+    assert table["aa"][5] == "esdb-70,typos-english"
+    # 小写键 + 保留大小写/连字符的 display。
+    assert table["3-d"][1] == "3-D"
+    assert table["a"][1] == "a"
+
+
+def test_v2_frequency_column_is_explicit_fallback_not_measured_frequency(tmp_path):
+    raw = tmp_path / "raw"
+    write_raw(raw)
+    out = tmp_path / "english-words.tsv"
+    english.convert(raw, out, resource_format=english.RESOURCE_FORMAT_V2)
+    rows = read_v2_rows(out)
+    # 真实频率源未审计：频率列必须是哨兵，且来源必须显式标成 rank-fallback。
+    assert {row[2] for row in rows} == {english.UNKNOWN_FREQUENCY}
+    assert {row[3] for row in rows} == {english.FREQUENCY_SOURCE_RANK_FALLBACK}
+    assert english.UNKNOWN_FREQUENCY.isdigit() is False
+
+
+def test_v2_provenance_uses_closed_dataset_ids(tmp_path):
+    raw = tmp_path / "raw"
+    write_raw(raw)
+    out = tmp_path / "english-words.tsv"
+    english.convert(raw, out, resource_format=english.RESOURCE_FORMAT_V2)
+    table = {row[0]: row for row in read_v2_rows(out)}
+    allowed = {"esdb", "cspell-software-terms", "typos"}
+    for row in table.values():
+        assert set(row[4].split(",")) <= allowed
+    assert table["kubernetes"][4] == "cspell-software-terms"
+    assert table["accommodate"][4] == "typos"
+    assert table["a"][4] == "esdb,typos"
+
+
+def test_v2_drops_dirty_entries_with_counted_reasons(tmp_path):
+    raw = tmp_path / "raw"
+    write_raw(raw)
+    assets = raw / "typos" / "crates" / "typos-dict" / "assets"
+    (assets / "english.csv").write_text("a\naa\nna\u00efve\n", encoding="utf-8")
+    (assets / "allowed.csv").write_text(
+        "nilable,used in ruby community\nbad\x01key,used\n", encoding="utf-8"
+    )
+    out = tmp_path / "english-words.tsv"
+    stats = english.convert(raw, out, resource_format=english.RESOURCE_FORMAT_V2)
+    keys = {row[0] for row in read_v2_rows(out)}
+    assert "na\u00efve" not in keys
+    assert "bad\x01key" not in keys
+    assert stats.resource is not None
+    assert stats.resource.dropped == {"non-ascii": 1, "invalid-key": 1}
+
+
+def test_v2_rejects_unregistered_category():
+    index = WordIndex()
+    index.add("app", "unregistered-source")
+    with pytest.raises(english.EnglishResourceError, match="未登记"):
+        english.build_resource_lines(index)
+
+
+def test_v2_rejects_entry_and_word_size_limits(tmp_path, monkeypatch):
+    index = WordIndex()
+    index.add("app", "cspell-software-terms")
+    index.add("apple", "cspell-software-terms")
+
+    monkeypatch.setattr(english, "MAX_RESOURCE_ENTRIES", 1)
+    with pytest.raises(english.EnglishResourceError, match="MAX_ENGLISH_ENTRIES"):
+        english.write_resource_v2(index, tmp_path / "english-words.tsv")
+
+    monkeypatch.setattr(english, "MAX_RESOURCE_ENTRIES", 250_000)
+    monkeypatch.setattr(english, "MAX_RESOURCE_BYTES", 32)
+    with pytest.raises(english.EnglishResourceError, match="MAX_ENGLISH_FILE_BYTES"):
+        english.write_resource_v2(index, tmp_path / "english-words.tsv")
+
+    monkeypatch.setattr(english, "MAX_RESOURCE_BYTES", 16 * 1024 * 1024)
+    monkeypatch.setattr(english, "MAX_WORD_BYTES", 2)
+    lines, stats = english.build_resource_lines(index)
+    assert lines == []
+    assert stats.dropped == {"too-long": 2}
+
+
+def test_v2_failed_generation_leaves_no_file(tmp_path, monkeypatch):
+    raw = tmp_path / "raw"
+    write_raw(raw)
+    out = tmp_path / "english-words.tsv"
+    monkeypatch.setattr(english, "MAX_RESOURCE_BYTES", 16)
+    assert main(
+        [
+            "lexicon",
+            "english",
+            "--raw",
+            str(raw),
+            "--out",
+            str(out),
+            "--format",
+            english.RESOURCE_FORMAT_V2,
+        ]
+    ) == 1
+    assert not out.exists()
+
+
+def test_v2_report_documents_fallback_frequency(tmp_path):
+    raw = tmp_path / "raw"
+    write_raw(raw)
+    report = tmp_path / "report.md"
+    english.convert(
+        raw,
+        tmp_path / "english-words.tsv",
+        None,
+        report,
+        resource_format=english.RESOURCE_FORMAT_V2,
+    )
+    text = report.read_text(encoding="utf-8")
+    assert "## 资源 v2" in text
+    assert english.RESOURCE_V2_MAGIC in text
+    assert english.FREQUENCY_SOURCE_RANK_FALLBACK in text
+
+
+def test_cli_wires_v2_format(tmp_path):
+    raw = tmp_path / "raw"
+    write_raw(raw)
+    out = tmp_path / "english-words.tsv"
+    rc = main(
+        [
+            "lexicon",
+            "english",
+            "--raw",
+            str(raw),
+            "--out",
+            str(out),
+            "--format",
+            english.RESOURCE_FORMAT_V2,
+        ]
+    )
+    assert rc == 0
+    assert out.read_text(encoding="utf-8").startswith(english.RESOURCE_V2_HEADER + "\n")
+
+
+def test_versioned_writer_rejects_unsafe_header(tmp_path):
+    from corpus.lexicon.common import write_versioned_tsv
+
+    for header in ("# ok\tbad", "# 中文", "no-hash", "# a\nb"):
+        with pytest.raises(ValueError):
+            write_versioned_tsv(tmp_path / "x.tsv", header, [])
+    with pytest.raises(ValueError):
+        write_versioned_tsv(tmp_path / "y.tsv", "# ok", ["row\n"])

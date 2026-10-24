@@ -12,6 +12,7 @@ pub mod constants;
 pub mod correction;
 pub mod dag;
 pub mod engine;
+pub mod english;
 pub mod error;
 pub mod explain;
 pub mod l2_token;
@@ -33,6 +34,11 @@ pub use commit_preview::{
 };
 pub use config::EngineConfig;
 pub use engine::Engine;
+pub use english::{
+    ENGLISH_RESOURCE_HEADER, ENGLISH_RESOURCE_VERSION, EnglishEntry, EnglishIndex,
+    EnglishResourceError, MAX_ENGLISH_ENTRIES, MAX_ENGLISH_FILE_BYTES, MAX_ENGLISH_WORD_BYTES,
+    zipf_milli_to_logp,
+};
 pub use error::Error;
 pub use explain::{ArcTrace, Explain};
 pub use format::commit_contract::AtomicCommitReceipt;

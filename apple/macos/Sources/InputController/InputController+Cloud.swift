@@ -132,8 +132,18 @@ extension InputController {
             deliver: { result in await MainActor.run { box.value?.deliver(result) } })
         let localL2 = localL2 ?? LocalAILanguageModelProvider(backend: SystemFoundationModelBackend())
         let l2Dispatcher = AIL2ProviderDispatcher(handleEpoch: handleEpoch, local: localL2, cloud: cloud,
-            clock: clock, deliver: { result in box.value?.deliverL2(result) },
-            failed: { owner in box.value?.rejectL2(owner) })
+            clock: clock, deliver: { result in
+                os_log(.debug, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "L2Dispatch"),
+                       "[Dispatch] deliver closure called, box.value=%{public}@",
+                       box.value == nil ? "nil" : "present")
+                box.value?.deliverL2(result)
+            },
+            failed: { owner in
+                os_log(.debug, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "L2Dispatch"),
+                       "[Dispatch] failed closure called, box.value=%{public}@",
+                       box.value == nil ? "nil" : "present")
+                box.value?.rejectL2(owner)
+            })
         // cloud L3 自动纠错：独立 scope/consent，复用同一 gate/transport。宿主能力 admission
         // 尚未完成真实 AppKit adapter 与端到端接线；公开 capability/proof seam 不代表
         // 已具备生产宿主能力。普通 IMK 与当前生产入口统一保持 fail-closed。

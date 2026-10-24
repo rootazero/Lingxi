@@ -107,7 +107,7 @@ final class CloudL2RoutingTests: XCTestCase {
         let cloud = includeCloud ? RoutingSpyProvider(kind: .cloud) : nil
         let router = ProviderRouter(local: local, cloud: cloud)
         let bag = ResultBag()
-        let dispatcher = await AIProviderDispatcher(router: router, deliver: { r in await bag.append(r) })
+        let dispatcher = AIProviderDispatcher(router: router, deliver: { r in await bag.append(r) })
         return (dispatcher, local, cloud)
     }
 
@@ -230,7 +230,7 @@ final class CloudL2RoutingTests: XCTestCase {
         let cloud = RoutingSpyProvider(kind: .cloud)
         let router = ProviderRouter(local: local, cloud: cloud)
         let bag = ResultBag()
-        let dispatcher = await AIProviderDispatcher(router: router, deliver: { r in await bag.append(r) })
+        let dispatcher = AIProviderDispatcher(router: router, deliver: { r in await bag.append(r) })
         let stamp = makeStamp(epoch: 7, request: 42)
         // 模拟"已 submit 但物理未完成"：手工把 cloud 注册为 stamp 的 Provider。
         await router.begin(stamp: stamp, provider: cloud)
@@ -248,7 +248,7 @@ final class CloudL2RoutingTests: XCTestCase {
         let cloud = RoutingSpyProvider(kind: .cloud)
         let router = ProviderRouter(local: local, cloud: cloud)
         let bag = ResultBag()
-        let dispatcher = await AIProviderDispatcher(router: router, deliver: { r in await bag.append(r) })
+        let dispatcher = AIProviderDispatcher(router: router, deliver: { r in await bag.append(r) })
         let epoch: UInt64 = 11
         // 同一 handle：先 rank（stamp_A）再 continuation（stamp_B），都进 cloud。
         await dispatcher.submitRankV2(v2RankRequest(epoch: epoch, request: 1, mode: .cloud))

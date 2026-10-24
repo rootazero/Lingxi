@@ -97,7 +97,7 @@ final class StableNumberColumnTotalTests: XCTestCase {
         let expected = (1...9).map { Self.labelWidth("\($0)", font: view.theme.numberFont) }.max()! + spacing
         XCTAssertEqual(column.width, expected, accuracy: 1e-9, "L1 列来自所有合法行内标签而非可见子集")
         let items = view.layoutItems(for: snapshot, column: column)
-        let textWidth = Double(("原创" as NSString).size(withAttributes: [.font: view.theme.font]).width)
+        let textWidth = Double(("原创" as NSString).size(withAttributes: [.font: view.theme.candidateFont]).width)
         for item in items {
             XCTAssertEqual(item.width - textWidth, column.width, accuracy: 1e-9, "文本区扣减 == 测量 W")
         }

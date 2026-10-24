@@ -174,7 +174,7 @@ public struct AIL2WireResultDecision: Equatable, Sendable {
 
     public init(_ raw: AIL2ProviderRawDecision) {
         self.init(action: raw.action, target: raw.target, pinyin: raw.pinyin,
-                  quote: raw.contextQuote, modelConfidenceBits: raw.modelConfidence.bitPattern)
+                  quote: raw.contextQuote, modelConfidenceBits: Float(raw.modelConfidence).bitPattern)
     }
 }
 
@@ -183,16 +183,19 @@ public struct AIL2WireResultDecision: Equatable, Sendable {
 // slots and must be zero on the Swift -> Rust result path.
 public struct AIL2WireResultCandidate: Equatable, Sendable {
     public let text: String
+    /// Phase 2: The user's actual input syllables (may differ from normalized for correction type)
+    public let typed_syllables: [String]
     public let normalized_syllables: [String]
     public let key_span: AIL2ByteSpan
     public let proof_digest: AIL2Digest
     public let source: AIL2CandidateSource
     public let proof_kind: AIL2ProofKind
 
-    public init(text: String, normalized_syllables: [String], key_span: AIL2ByteSpan,
+    public init(text: String, typed_syllables: [String], normalized_syllables: [String], key_span: AIL2ByteSpan,
                 proof_digest: AIL2Digest, source: AIL2CandidateSource,
                 proof_kind: AIL2ProofKind) {
         self.text = text
+        self.typed_syllables = typed_syllables
         self.normalized_syllables = normalized_syllables
         self.key_span = key_span
         self.proof_digest = proof_digest
@@ -264,13 +267,25 @@ public enum AIL2WireResultEncoder {
         let zeroSpan = AIL2ByteSpan(start: 0, end: 0)
         let zeroDigest = [UInt8](repeating: 0, count: AIL2WireResultLimit.digestBytes)
         let candidates: [AIL2WireResultCandidate] = raw.words.map { word in
-            AIL2WireResultCandidate(
+            // Phase 2: Map WordType to AIL2ProofKind
+            let proof_kind: AIL2ProofKind
+            switch word.type {
+            case .exact:
+                proof_kind = .exact
+            case .correction:
+                proof_kind = .correction
+            case .association:
+                proof_kind = .exact  // Association uses exact for now
+            }
+            
+            return AIL2WireResultCandidate(
                 text: word.text,
+                typed_syllables: word.typed_syllables,
                 normalized_syllables: word.normalized_syllables,
                 key_span: zeroSpan,
                 proof_digest: zeroDigest,
                 source: .l1,
-                proof_kind: .exact
+                proof_kind: proof_kind
             )
         }
         return try encode(AIL2WireResultPayload(
@@ -402,11 +417,21 @@ private func appendCandidateList(_ w: inout AIL2WireResultWriter,
     try w.appendCount(list.count)
     for c in list {
         try w.appendString(c.text, cap: AIL2WireResultLimit.textBytes)
+        // Phase 2: Write typed_syllables first (matches Rust wire order)
+        try w.appendCount(c.typed_syllables.count)
+        for s in c.typed_syllables {
+            try w.appendString(s, cap: AIL2WireResultLimit.syllableBytes)
+        }
+        w.appendListPadding(c.typed_syllables.count)
+        // Then write normalized_syllables
         try w.appendCount(c.normalized_syllables.count)
         for s in c.normalized_syllables {
             try w.appendString(s, cap: AIL2WireResultLimit.syllableBytes)
         }
         w.appendListPadding(c.normalized_syllables.count)
+        // Write continuation_syllables (empty for now)
+        try w.appendCount(0)
+        w.appendListPadding(0)
         w.appendByteSpan(c.key_span)
         w.appendDigest(c.proof_digest)
         w.appendU32(proofKindWire(c.proof_kind))
@@ -441,6 +466,8 @@ private func proofKindWire(_ kind: AIL2ProofKind) -> UInt32 {
     switch kind {
     case .exact: return 0
     case .deterministicNormalized: return 1
+    case .correction: return 2
+    case .boundedContinuation: return 3
     }
 }
 

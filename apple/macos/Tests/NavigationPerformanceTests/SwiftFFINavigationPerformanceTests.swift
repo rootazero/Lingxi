@@ -171,22 +171,22 @@ final class SwiftFFINavigationPerformanceTests: XCTestCase {
                         var laid: Laid
                         switch op {
                         case "warm_navigation":
-                            laid = Self.layout(driver.page(i % 2 == 0 ? 1 : -1), font: theme.font, spacing: spacing)
+                            laid = Self.layout(driver.page(i % 2 == 0 ? 1 : -1), font: theme.candidateFont, spacing: spacing)
                         case "cold_publish":
                             let key = fixture.keys.utf8.last!
-                            laid = Self.layout(driver.send { .char(key, nowMs: $0) }, font: theme.font, spacing: spacing)
+                            laid = Self.layout(driver.send { .char(key, nowMs: $0) }, font: theme.candidateFont, spacing: spacing)
                         case "rebuild":
-                            laid = Self.layout(driver.resetFeed(fixture.keys), font: theme.font, spacing: spacing)
+                            laid = Self.layout(driver.resetFeed(fixture.keys), font: theme.candidateFont, spacing: spacing)
                         case "prefix_scan":
                             let target = UInt32(total - 1 - i % min(total, 45))
                             var frame = driver.page(0)
-                            laid = Self.layout(frame, font: theme.font, spacing: spacing)
+                            laid = Self.layout(frame, font: theme.candidateFont, spacing: spacing)
                             while UInt32(Int(frame.windowStart) + frame.candidates.count) <= target {
                                 frame = driver.page(1)
-                                laid = Self.layout(frame, font: theme.font, spacing: spacing)
+                                laid = Self.layout(frame, font: theme.candidateFont, spacing: spacing)
                             }
                         default:
-                            laid = Self.layout(driver.page(0), font: theme.font, spacing: spacing)
+                            laid = Self.layout(driver.page(0), font: theme.candidateFont, spacing: spacing)
                         }
                         let elapsed = DispatchTime.now().uptimeNanoseconds - begin
                         if timed { timings.append(elapsed); observed += 1 } else { warm += 1 }
@@ -200,8 +200,8 @@ final class SwiftFFINavigationPerformanceTests: XCTestCase {
                     var metadata = systemMetadata
                     metadata["scope"] = "swift_queue_bridge_ffi_copy_real_font_layout"
                     metadata["measurement_scope"] = Self.scope(op)
-                    metadata["font_postscript"] = theme.font.fontName
-                    metadata["font_size"] = Double(theme.font.pointSize)
+                    metadata["font_postscript"] = theme.candidateFont.fontName
+                    metadata["font_size"] = Double(theme.candidateFont.pointSize)
                     metadata["width"] = Self.width
                     metadata["scale"] = 1
                     metadata["page_size"] = 45

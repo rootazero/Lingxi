@@ -269,7 +269,7 @@ final class StableNumberMetricsTests: XCTestCase {
     /// 99/100 与各大 total 边界的真实标签测量宽度 + spacing ≤ W（spec §6/§9 几何验证）。
     @MainActor
     func testRealFontLabelsFitAtMultipleScalesAndTotals() throws {
-        let font = CandidateTheme.system.font
+        let font = CandidateTheme.system.candidateFont
         for scale in [1.0, 1.5, 2.0] {
             let m100 = try XCTUnwrap(
                 StableNumberMetrics.measure(total: 100, font: font, scale: scale),
@@ -329,7 +329,7 @@ final class StableNumberMetricsTests: XCTestCase {
     /// 只凭 postscript 名与字号在任意队列测量正文，返回 `W + 正文宽`；
     /// 文本区扣减必须恰等于 W（测量与绘制共用同一 W，spec §6）。
     func testCellWidthPureValueMeasurementSharesStableColumn() throws {
-        let font = CandidateTheme.system.font
+        let font = CandidateTheme.system.candidateFont
         let postScript = font.fontName
         let size = Double(font.pointSize)
         let m = StableNumberMetrics(columnWidth: 34, usedFallback: false)
@@ -386,7 +386,7 @@ final class StableNumberMetricsTests: XCTestCase {
     /// 文本区一致；oversize 候选整格 clip 到内容宽，不丢绝对下标。
     @MainActor
     func testLayoutIntegrationStableAcrossSlicesAndOversizeClip() throws {
-        let font = CandidateTheme.system.font
+        let font = CandidateTheme.system.candidateFont
         let postScript = font.fontName
         let size = Double(font.pointSize)
         let m = try XCTUnwrap(StableNumberMetrics.measure(total: 100, font: font, scale: 1))

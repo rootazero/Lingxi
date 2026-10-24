@@ -40,6 +40,24 @@ struct CandidatePanelToggleToken: Equatable, Sendable {
     let expanded: Bool
 }
 
+/// L2 候选词类型（Phase 2-3）
+public enum L2SupplementType: Equatable, Sendable {
+    case exact           // 精准匹配
+    case correction      // 纠错（模糊音、错别字等）
+    case association     // 联想续写
+}
+
+/// Phase 2-3: Convert L2SupplementType to CandidateSupplementCell.CellType
+extension L2SupplementType {
+    func toCellType() -> CandidateSupplementCell.CellType {
+        switch self {
+        case .exact: return .exact
+        case .correction: return .correction
+        case .association: return .association
+        }
+    }
+}
+
 /// L2 补充候选（2026-10-20 L2 追加/可选契约）。
 ///
 /// Rust L2 只做**追加**：结果候选项排在完整 L1 序列之后，面板把它们画在收起横排
@@ -64,26 +82,29 @@ public struct L2SupplementCandidate: Equatable, Sendable {
     public let stamp: L2SelectionStamp?
     /// 本地英文词表候选的触发组合；`nil` 表示这是云端 L2 token 候选。
     public let englishComposition: String?
+    /// 候选词类型（Phase 2-3）。
+    public let type: L2SupplementType
 
     public init(text: String, tokenID: UInt64, generation: UInt64? = nil,
-                stamp: L2SelectionStamp? = nil) {
+                stamp: L2SelectionStamp? = nil, type: L2SupplementType = .exact) {
         self.init(text: text, tokenID: tokenID, generation: generation, stamp: stamp,
-                  englishComposition: nil)
+                  englishComposition: nil, type: type)
     }
 
     /// 本地英文词表候选：没有 Rust token，身份是「词形 + 触发它的完整组合」。
     public init(english text: String, composition: String) {
         self.init(text: text, tokenID: 0, generation: nil, stamp: nil,
-                  englishComposition: composition)
+                  englishComposition: composition, type: .exact)
     }
 
     private init(text: String, tokenID: UInt64, generation: UInt64?, stamp: L2SelectionStamp?,
-                 englishComposition: String?) {
+                 englishComposition: String?, type: L2SupplementType) {
         self.text = text
         self.tokenID = tokenID
         self.generation = generation
         self.stamp = stamp
         self.englishComposition = englishComposition
+        self.type = type
     }
 
     /// 是否本地英文词表候选（不经过 Rust，提交走 `commitGeneratedText`）。
@@ -1173,7 +1194,7 @@ final class CandidateListView: NSView {
                 supplementCells: base.supplementCells.map {
                     CandidateSupplementCell(index: $0.index, text: $0.text,
                                             frame: $0.frame.offsetBy(dx: shift, dy: 0),
-                                            isEnglish: $0.isEnglish)
+                                            isEnglish: $0.isEnglish, type: $0.type)
                 },
                 supplementHighlight: base.supplementHighlight,
                 leadCell: cell,
@@ -1210,7 +1231,7 @@ final class CandidateListView: NSView {
             supplementCells: base.supplementCells.map {
                 CandidateSupplementCell(index: $0.index, text: $0.text,
                                         frame: $0.frame.offsetBy(dx: 0, dy: shift),
-                                        isEnglish: $0.isEnglish)
+                                        isEnglish: $0.isEnglish, type: $0.type)
             },
             supplementHighlight: base.supplementHighlight,
             leadCell: cell,
@@ -1239,7 +1260,8 @@ final class CandidateListView: NSView {
                 index: index,
                 text: item.text,
                 frame: CGRect(x: x, y: contentTop, width: width, height: rowHeight),
-                isEnglish: item.isEnglish
+                isEnglish: item.isEnglish,
+                type: item.type.toCellType()
             ))
             x += width + Self.horizontalSpacing
         }
@@ -1404,7 +1426,8 @@ final class CandidateListView: NSView {
                 index: offset,
                 text: item.text,
                 frame: CGRect(x: x, y: anchor.frame.minY, width: width, height: anchor.frame.height),
-                isEnglish: item.isEnglish
+                isEnglish: item.isEnglish,
+                type: item.type.toCellType()
             ))
             x += width + Self.horizontalSpacing
         }
@@ -1426,7 +1449,7 @@ final class CandidateListView: NSView {
         // 屏幕硬约束下首行已满：剩余补充候选另起一行 AI 专属行（L1 cell 不动、不重编号）。
         guard cells.count < supplements.count else { return firstRow }
         let remaining = supplements.enumerated().dropFirst(cells.count).map {
-            (index: $0.offset, text: $0.element.text, isEnglish: $0.element.isEnglish)
+            (index: $0.offset, text: $0.element.text, isEnglish: $0.element.isEnglish, type: $0.element.type.toCellType())
         }
         guard !remaining.isEmpty else { return firstRow }
         let row = appendingSupplementRow(to: firstRow, insets: insets, items: remaining)
@@ -1453,7 +1476,7 @@ final class CandidateListView: NSView {
     ///   绘制顺序）；`nil` 表示全部补充项。
     private func appendingSupplementRow(to base: CandidatePanelLayout,
                                         insets: NSEdgeInsets,
-                                        items: [(index: Int, text: String, isEnglish: Bool)]? = nil) -> CandidatePanelLayout {
+                                        items: [(index: Int, text: String, isEnglish: Bool, type: CandidateSupplementCell.CellType)]? = nil) -> CandidatePanelLayout {
         let rowHeight = base.cells.map(\.frame.height).max() ?? theme.rowHeight
         let gap = theme.itemSpacing
         // 展开态底栏贴原内容底缘：补充行画在底栏之下；竖排直接在内容底缘之下。
@@ -1461,7 +1484,7 @@ final class CandidateListView: NSView {
         var x = insets.left
         var cells: [CandidateSupplementCell] = []
         let pending = items ?? supplements.enumerated().map {
-            (index: $0.offset, text: $0.element.text, isEnglish: $0.element.isEnglish)
+            (index: $0.offset, text: $0.element.text, isEnglish: $0.element.isEnglish, type: $0.element.type.toCellType())
         }
         cells.reserveCapacity(pending.count)
         for item in pending {
@@ -1472,7 +1495,8 @@ final class CandidateListView: NSView {
                 index: item.index,
                 text: item.text,
                 frame: CGRect(x: x, y: rowTop, width: width, height: rowHeight),
-                isEnglish: item.isEnglish
+                isEnglish: item.isEnglish,
+                type: item.type
             ))
             x += width + Self.horizontalSpacing
         }
@@ -1650,20 +1674,17 @@ final class CandidateListView: NSView {
         }
         // L2 补充候选：星标 + 文本；可选时支持独立高亮胶囊（不占 L1 编号 / payload）。
         for supplement in layout.supplementCells {
-            let isEnglish = supplement.isEnglish
             drawSupplement(supplement,
                            label: layout.numberLabel(forSupplementIndex: supplement.index),
                            selected: supplement.index == layout.supplementHighlight,
-                           column: column,
-                           showsStar: !isEnglish)
+                           column: column)
         }
         // lead 英文槽：画在 L1 第一格之前（几何已由布局决定），占展示序号 1。
         if let lead = layout.leadCell {
             drawSupplement(lead,
                            label: layout.leadNumberLabel,
                            selected: layout.leadHighlight,
-                           column: column,
-                           showsStar: false)
+                           column: column)
         }
         // 收起态：竖分隔 + chevron；展开态没有可见收起控件（N4 观测），control 帧只服务 AX。
         if !grid, let controlFrame = layout.controlFrame {
@@ -1877,8 +1898,7 @@ final class CandidateListView: NSView {
     private func drawSupplement(_ supplement: CandidateSupplementCell,
                                 label: String?,
                                 selected: Bool,
-                                column: NumberColumn,
-                                showsStar: Bool) {
+                                column: NumberColumn) {
         if selected {
             let pill = Self.pillRect(for: supplement.frame, pillHeight: theme.pillHeight)
             theme.selectionFill.setFill()
@@ -1896,15 +1916,36 @@ final class CandidateListView: NSView {
         }
         let leading = CGFloat(column.width) + Self.numberLabelSpacing
         let textHeight = ceil(theme.candidateFont.ascender - theme.candidateFont.descender)
-        let textWidth = max(supplement.frame.width - leading - (showsStar ? supplementStarReserve() : 0), 0)
+        // Phase 2-3: Reserve space for star/sparkle based on type
+        let showsAccent = !supplement.isEnglish
+        let textWidth = max(supplement.frame.width - leading - (showsAccent ? supplementStarReserve() : 0), 0)
         let rect = CGRect(x: supplement.frame.minX + leading,
                           y: supplement.frame.midY - textHeight / 2 - Self.textBaselineLift,
                           width: textWidth,
                           height: textHeight)
-        if showsStar, let star = supplementStarRect(for: supplement) {
+        // Phase 2-3: Draw different accent based on type
+        if showsAccent, let star = supplementStarRect(for: supplement) {
             (selected ? theme.selectedTextColor : theme.annotationColor).setFill()
-            CorrectionAccent.starPath(center: CGPoint(x: star.midX, y: star.midY),
-                                      side: star.width).fill()
+            switch supplement.type {
+            case .exact:
+                // Classic five-pointed star for exact matches
+                CorrectionAccent.starPath(center: CGPoint(x: star.midX, y: star.midY),
+                                          side: star.width).fill()
+            case .correction, .association:
+                // Sparkles ✨ for corrections and associations
+                let sparklesSize = star.width * 1.2  // Slightly larger than star
+                let sparklesFont = NSFont.systemFont(ofSize: sparklesSize)
+                let sparklesAttributes: [NSAttributedString.Key: Any] = [
+                    .font: sparklesFont,
+                    .foregroundColor: selected ? theme.selectedTextColor : theme.annotationColor
+                ]
+                let sparkles = "✨" as NSString
+                let sparklesRect = CGRect(x: star.minX - (sparklesSize - star.width) / 2,
+                                         y: star.minY - (sparklesSize - star.height) / 2,
+                                         width: sparklesSize,
+                                         height: sparklesSize)
+                sparkles.draw(in: sparklesRect, withAttributes: sparklesAttributes)
+            }
         }
         drawTruncated(supplement.text, in: rect, color: foreground)
     }

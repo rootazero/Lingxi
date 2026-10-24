@@ -677,6 +677,7 @@ impl LxHostInner {
             .ok()?;
         let mut claim = L2CandidateClaim {
             text: decision.target.clone(),
+            typed_syllables: base_syllables.clone(), // Phase 2: Supplement uses exact match for now
             normalized_syllables: base_syllables,
             continuation_syllables: suffix_syllables,
             key_span: current.remaining_key_span,

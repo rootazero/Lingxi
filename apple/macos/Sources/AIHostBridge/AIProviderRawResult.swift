@@ -2,12 +2,28 @@ import Foundation
 
 // Raw provider values only. Reading proof and selectable identity remain Rust-owned.
 public struct AIL2ProviderRawWord: Equatable, Sendable {
+    public enum WordType: String, Equatable, Sendable {
+        case exact
+        case correction
+        case association
+    }
+    
     public let text: String
+    /// Phase 2: The syllables user actually typed (may differ from normalized for correction type)
+    public let typed_syllables: [String]
+    /// Phase 2: The canonical/correct syllables (normalized)
     public let normalized_syllables: [String]
+    /// Phase 2+3: AI 候选词类型（exact=精准匹配，correction=纠错，association=联想）
+    public let type: WordType
+    /// Phase 2+3: AI 模型置信度 [0.0, 1.0]
+    public let confidence: Double
 
-    public init(text: String, normalized_syllables: [String]) {
+    public init(text: String, typed_syllables: [String]? = nil, normalized_syllables: [String], type: WordType = .exact, confidence: Double = 1.0) {
         self.text = text
+        self.typed_syllables = typed_syllables ?? normalized_syllables  // Default: typed equals normalized
         self.normalized_syllables = normalized_syllables
+        self.type = type
+        self.confidence = confidence
     }
 }
 
@@ -50,10 +66,10 @@ public struct AIL2ProviderRawDecision: Equatable, Sendable {
     /// Byte-verbatim excerpt of a locally committed context segment.
     public let contextQuote: String
     /// Observability only; never a gate input.
-    public let modelConfidence: Float
+    public let modelConfidence: Double
 
     public init(action: Action, target: String, pinyin: String,
-                contextQuote: String, modelConfidence: Float) {
+                contextQuote: String, modelConfidence: Double) {
         self.action = action
         self.target = target
         self.pinyin = pinyin

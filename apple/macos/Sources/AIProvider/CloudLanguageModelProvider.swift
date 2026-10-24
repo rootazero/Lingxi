@@ -293,7 +293,13 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
                        .sorted().joined(separator: ","),
                    raw.words.map { "\($0.text):\($0.syllables.joined(separator: " "))" }.joined(separator: " | "))
             return AIL2ProviderRawResult(stamp: request.stamp,
-                words: raw.words.map { .init(text: $0.text, normalized_syllables: $0.syllables) },
+                words: raw.words.map {
+                    .init(text: $0.text,
+                          typed_syllables: $0.typed_syllables,
+                          normalized_syllables: $0.syllables,
+                          type: AIL2ProviderRawWord.WordType(rawValue: $0.type.rawValue) ?? .exact,
+                          confidence: $0.confidence)
+                },
                 associations: [],
                 decision: raw.decision.map {
                     .init(action: AIL2ProviderRawDecision.Action(rawValue: $0.action.rawValue) ?? .none,

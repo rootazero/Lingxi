@@ -177,31 +177,101 @@ impl Engine {
     /// Text/syllable *correspondence* (which hanzi really reads like this) is
     /// established upstream: Swift normalizes provider pinyin strictly and only
     /// forwards claims whose pinyin equals the requested whole-syllable sequence.
+    /// Levenshtein distance between two syllable sequences.
+    fn syllable_edit_distance(a: &[String], b: &[String]) -> usize {
+        let m = a.len();
+        let n = b.len();
+        if m == 0 {
+            return n;
+        }
+        if n == 0 {
+            return m;
+        }
+        let mut prev = vec![0; n + 1];
+        let mut curr = vec![0; n + 1];
+        for j in 0..=n {
+            prev[j] = j;
+        }
+        for i in 1..=m {
+            curr[0] = i;
+            for j in 1..=n {
+                let cost = if a[i - 1] == b[j - 1] { 0 } else { 1 };
+                curr[j] = (curr[j - 1] + 1).min(prev[j] + 1).min(prev[j - 1] + cost);
+            }
+            std::mem::swap(&mut prev, &mut curr);
+        }
+        prev[n]
+    }
+
     pub(super) fn validate_l2_exact_coverage(
         &self,
         candidate: &L2CandidateClaim,
         stamp: &L2RegistrationStamp,
     ) -> Result<Vec<u16>, L2TokenError> {
         // Structural constraints stay: Han-only text, length/control characters,
-        // canonical syllables, exact proof kind, L2 source.
+        // canonical syllables, L2 source.
         candidate.validate().map_err(|_| L2TokenError::Reading)?;
         if candidate.key_span != stamp.remaining_key_span
             || candidate.proof_digest != candidate.digest_for(stamp)
-            || candidate.proof_kind != ProofKind::Exact
         {
             return Err(L2TokenError::Binding);
         }
-        let syllables: Vec<u16> = candidate
-            .normalized_syllables
-            .iter()
-            .map(|s| pinyin::syllable_id(s).ok_or(L2TokenError::Reading))
-            .collect::<Result<_, _>>()?;
-        if !crate::correction::exact_path_exists(self, self.keys(), &syllables)
-            .map_err(|_| L2TokenError::Reading)?
-        {
-            return Err(L2TokenError::Reading);
+
+        // ProofKind determines validation strategy:
+        // - Exact: normalized_syllables must exactly match user input (existing behavior)
+        // - Correction: normalized_syllables are the correct reading; typed_syllables
+        //   are user's potentially-wrong input. Allow up to 2 syllable differences.
+        match candidate.proof_kind {
+            ProofKind::Exact | ProofKind::DeterministicNormalized => {
+                // Exact mode: normalized_syllables must match user input
+                let syllables: Vec<u16> = candidate
+                    .normalized_syllables
+                    .iter()
+                    .map(|s| pinyin::syllable_id(s).ok_or(L2TokenError::Reading))
+                    .collect::<Result<_, _>>()?;
+                if !crate::correction::exact_path_exists(self, self.keys(), &syllables)
+                    .map_err(|_| L2TokenError::Reading)?
+                {
+                    return Err(L2TokenError::Reading);
+                }
+                Ok(syllables)
+            }
+            ProofKind::Correction => {
+                // Correction mode: normalized_syllables are correct reading,
+                // typed_syllables are user's input (may differ)
+                let typed = &candidate.typed_syllables;
+                let normalized = &candidate.normalized_syllables;
+
+                // Verify normalized syllables are valid
+                let syllables: Vec<u16> = normalized
+                    .iter()
+                    .map(|s| pinyin::syllable_id(s).ok_or(L2TokenError::Reading))
+                    .collect::<Result<_, _>>()?;
+
+                // Verify typed syllables exist on user's key path
+                let typed_ids: Vec<u16> = typed
+                    .iter()
+                    .map(|s| pinyin::syllable_id(s).ok_or(L2TokenError::Reading))
+                    .collect::<Result<_, _>>()?;
+                if !crate::correction::exact_path_exists(self, self.keys(), &typed_ids)
+                    .map_err(|_| L2TokenError::Reading)?
+                {
+                    return Err(L2TokenError::Reading);
+                }
+
+                // Verify edit distance constraint (max 2 syllables)
+                let distance = Self::syllable_edit_distance(typed, normalized);
+                if distance == 0 || distance > 2 {
+                    return Err(L2TokenError::Reading);
+                }
+
+                Ok(syllables)
+            }
+            ProofKind::BoundedContinuation => {
+                // Phase 3: not yet implemented
+                Err(L2TokenError::Reading)
+            }
         }
-        Ok(syllables)
     }
 
     pub fn validate_l2_continuation_suffix(

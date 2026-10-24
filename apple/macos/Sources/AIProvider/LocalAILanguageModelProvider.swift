@@ -35,7 +35,11 @@ public actor LocalAILanguageModelProvider: AIL2LanguageModelProvider {
         let envelope = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": reply]]]])
         let raw = try CloudL2Codec.decodeL2(envelope, request: request)
         return .init(stamp: request.stamp, words: raw.words.map {
-            .init(text: $0.text, normalized_syllables: $0.syllables)
+            .init(text: $0.text,
+                  typed_syllables: $0.typed_syllables,
+                  normalized_syllables: $0.syllables,
+                  type: AIL2ProviderRawWord.WordType(rawValue: $0.type.rawValue) ?? .exact,
+                  confidence: $0.confidence)
         }, associations: [], decision: raw.decision.map {
             .init(action: AIL2ProviderRawDecision.Action(rawValue: $0.action.rawValue) ?? .none,
                   target: $0.target, pinyin: $0.pinyin,

@@ -20,6 +20,12 @@ impl ByteSpan {
 pub enum ProofKind {
     Exact,
     DeterministicNormalized,
+    /// Phase 2: Correction mode - typed_syllables differ from normalized_syllables.
+    /// Only candidate_syllables need to be proven as valid readings of the text.
+    Correction,
+    /// Phase 3: BoundedContinuation - typed_syllables match a prefix of the candidate,
+    /// and continuation_syllables represent a bounded lexical extension.
+    BoundedContinuation,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CandidateSource {
@@ -82,6 +88,11 @@ pub struct ProviderL2Evidence {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct L2CandidateClaim {
     pub text: String,
+    /// Phase 2: Syllables the user actually typed (may contain errors).
+    /// For ProofKind::Exact, this equals normalized_syllables.
+    /// For ProofKind::Correction, this may differ from normalized_syllables.
+    pub typed_syllables: Vec<Syllable>,
+    /// The canonical syllables for this candidate text (proven against the dictionary).
     pub normalized_syllables: Vec<Syllable>,
     /// Syllables and text appended by a context-backed fixed lexical continuation.
     /// Empty for ordinary exact-pinyin candidates.
@@ -139,13 +150,47 @@ impl L2CandidateClaim {
         clean_text(&self.text, L2_TEXT_SCALARS, L2_TEXT_BYTES)?;
         let base_count = self.normalized_syllables.len();
         let continuation_count = self.continuation_syllables.len();
+        let typed_count = self.typed_syllables.len();
+
+        // Phase 2: typed_syllables validation
+        if typed_count == 0
+            || typed_count > L2_TEXT_SCALARS
+            || self.typed_syllables.iter().any(|s| !canonical_syllable(s))
+        {
+            return Err(ContractError::Proof);
+        }
+
+        // ProofKind-specific validation
+        match self.proof_kind {
+            ProofKind::Exact => {
+                // Exact: typed_syllables must equal normalized_syllables
+                if self.typed_syllables != self.normalized_syllables {
+                    return Err(ContractError::Proof);
+                }
+            }
+            ProofKind::Correction => {
+                // Correction: typed_syllables may differ from normalized_syllables
+                // No additional constraint here; the Engine will prove normalized_syllables
+                // are valid readings of the text.
+            }
+            ProofKind::BoundedContinuation => {
+                // BoundedContinuation: typed_syllables correspond to a prefix of the candidate
+                // continuation_syllables represent the bounded extension
+                if continuation_count == 0 {
+                    return Err(ContractError::Proof);
+                }
+            }
+            ProofKind::DeterministicNormalized => {
+                // Not implemented; fail closed
+                return Err(ContractError::Proof);
+            }
+        }
+
         if !self.text.chars().all(is_han)
             || !bounded_key_span(self.key_span)
             || self.proof_digest == [0; 32]
             || self.text.chars().count() != base_count + continuation_count
             || self.source != CandidateSource::L2Candidate
-            // The normalized path is not implemented; fail closed rather than label it proven.
-            || self.proof_kind != ProofKind::Exact
             || self.normalized_syllables.is_empty()
             || base_count > L2_TEXT_SCALARS
             || continuation_count > L2_TEXT_SCALARS.saturating_sub(base_count)
@@ -177,6 +222,12 @@ impl L2CandidateClaim {
         bytes.extend_from_slice(stamp.scheme.as_bytes());
         bytes.push(0);
         bytes.extend_from_slice(self.text.as_bytes());
+        // Phase 2: Include typed_syllables in digest to prevent replay attacks
+        for syllable in &self.typed_syllables {
+            bytes.push(0);
+            bytes.extend_from_slice(syllable.as_bytes());
+        }
+        bytes.push(b't'); // Separator between typed and normalized
         for syllable in self
             .normalized_syllables
             .iter()
@@ -188,6 +239,8 @@ impl L2CandidateClaim {
         bytes.push(match self.proof_kind {
             ProofKind::Exact => 0,
             ProofKind::DeterministicNormalized => 1,
+            ProofKind::Correction => 2,
+            ProofKind::BoundedContinuation => 3,
         });
         digest(&bytes)
     }

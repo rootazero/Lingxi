@@ -233,7 +233,7 @@ final class ScreenConstraintPanelTests: XCTestCase {
     // MARK: - 7. 约束派生是纯值，不依赖屏幕存在
 
     func testEffectivePreferencesAreDerivedAndNeverWrittenBack() throws {
-        var preferences = self.preferences()
+        let preferences = self.preferences()
         XCTAssertEqual(preferences.constrained(toAvailableWidth: 1440), preferences, "宽屏完全不变")
         let clamped = try XCTUnwrap(preferences.constrained(toAvailableWidth: Double(Self.narrowScreen)))
         XCTAssertEqual(clamped.horizontalWidth, Double(Self.narrowScreen))

@@ -373,7 +373,7 @@ struct CloudL2ResponseDecoderTests {
 struct CloudL2BodyEncoderTests {
     @Test("encoder emits operation schema key candidates context with snake_case model_identity")
     func encoderFieldNames() throws {
-        let key = CloudL2Redaction(original: "k", redacted: "k")
+        _ = CloudL2Redaction(original: "k", redacted: "k")
         let cands = (0..<3).map { CloudL2Redaction(original: "c\($0)", redacted: "c\($0)") }
         let ctx = [CloudL2Redaction(original: "ctx", redacted: "ctx")]
         let body = CloudL2RequestBody(operation: "rank", schema: 2, key: "k",

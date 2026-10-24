@@ -199,6 +199,12 @@ public struct CandidateCell: Equatable, Sendable {
 /// 与 ``CandidateCell`` 分离：补充候选没有绝对下标，但会进入统一的可见编号序列；
 /// 选中时仍落在独立 L2 域，不借用任何 L1 下标。
 public struct CandidateSupplementCell: Equatable, Sendable {
+    public enum CellType: String, Equatable, Sendable {
+        case exact
+        case correction
+        case association
+    }
+
     /// 补充候选在本次投影内的序号（仅用于绘制顺序与测试断言）。
     public let index: Int
     /// 面板展示文本。
@@ -207,12 +213,15 @@ public struct CandidateSupplementCell: Equatable, Sendable {
     public let frame: CGRect
     /// 是否本地英语词库候选；英语不显示 AI 星标。
     public let isEnglish: Bool
+    /// 候选类型：exact（完全匹配）、correction（纠错）、association（联想）。
+    public let type: CellType
 
-    public init(index: Int, text: String, frame: CGRect, isEnglish: Bool = false) {
+    public init(index: Int, text: String, frame: CGRect, isEnglish: Bool = false, type: CellType = .exact) {
         self.index = index
         self.text = text
         self.frame = frame
         self.isEnglish = isEnglish
+        self.type = type
     }
 }
 

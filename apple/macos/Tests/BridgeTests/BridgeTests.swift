@@ -190,6 +190,7 @@ final class RustHostBridgeTests: XCTestCase {
         let backend = FakeBackend()
         var bridge: RustHostBridge? = RustHostBridge(config: config(), queue: queue, backend: backend)
         XCTAssertFalse(backend.destroyed)
+        _ = bridge  // Silence "never read" warning; deinit is the point
         bridge = nil
         XCTAssertTrue(backend.destroyed)
     }

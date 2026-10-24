@@ -2669,8 +2669,14 @@ public final class InputController: IMKInputController {
         let stamp = Self.l2SelectionStamp(for: overlay)
         let all = overlay.candidates.enumerated().compactMap { offset, candidate -> L2SupplementCandidate? in
             guard !candidate.text.isEmpty, overlay.tokenIDs.indices.contains(offset) else { return nil }
+            // Phase 2-3: Derive type from proof_kind
+            let type: L2SupplementType = switch candidate.proof_kind {
+            case .correction: .correction
+            case .boundedContinuation: .association
+            default: .exact
+            }
             return L2SupplementCandidate(text: candidate.text, tokenID: overlay.tokenIDs[offset],
-                                         generation: overlay.frameGeneration, stamp: stamp)
+                                         generation: overlay.frameGeneration, stamp: stamp, type: type)
         }
         return Self.filterL2Supplements(all, excludingPromotedToken: promotedTokenID,
                                         promotedText: promotedText)

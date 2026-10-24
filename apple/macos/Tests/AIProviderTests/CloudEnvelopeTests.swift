@@ -254,8 +254,11 @@ final class CloudL2EnvelopeTests: XCTestCase {
     func testDispatcherCancelOldGenerationHandleAndExpiryNeverDeliver() async {
         let provider = SuspendedL2Provider()
         var received = 0
-        var now: UInt64 = 100
-        let dispatcher = AIL2ProviderDispatcher(handleEpoch: 5, cloud: provider, clock: { now },
+        final class Clock: @unchecked Sendable {
+            var now: UInt64 = 100
+        }
+        let clock = Clock()
+        let dispatcher = AIL2ProviderDispatcher(handleEpoch: 5, cloud: provider, clock: { clock.now },
                                                deliver: { _ in received += 1 })
         let first = request()
         dispatcher.submit(first, owner: owner(first))
@@ -273,7 +276,7 @@ final class CloudL2EnvelopeTests: XCTestCase {
         let late = request(id: 4, generation: 4)
         dispatcher.submit(late, owner: owner(late))
         await waitFor { await provider.started(4) }
-        now = 1001
+        clock.now = 1001
         await provider.finish(4)
         await waitFor { await provider.cancelled.contains(4) }
         XCTAssertEqual(received, 0)

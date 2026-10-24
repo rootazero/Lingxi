@@ -88,7 +88,7 @@ final class PromotionControllerTests: XCTestCase {
         func applyL2Promotion(generation: UInt64, displayRevision: UInt64,
                               stableID: UInt64) throws -> FrameSnapshot {
             applyCalls.append((displayRevision, stableID))
-            guard let snapshot = installed else {
+            guard installed != nil else {
                 throw BridgeError(status: BridgeStatus.staleResult, stage: BridgeStage.event, detail: "no pending")
             }
             return frame()

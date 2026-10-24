@@ -484,6 +484,7 @@ fn read_candidate_list(
         }
         let mut claim = L2CandidateClaim {
             text,
+            typed_syllables: normalized_syllables.clone(), // Phase 2: Provider doesn't send typed_syllables yet, assume exact
             normalized_syllables,
             continuation_syllables: Vec::new(),
             key_span: stamp.remaining_key_span,

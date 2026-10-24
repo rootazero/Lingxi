@@ -124,8 +124,8 @@ final class NavigationPerformanceTests: XCTestCase {
                         let caseID = "layout-n\(count)-w\(Int(width))-s\(scale)-\(operation)"
                         for round in 0..<5 {
                             var metadata = systemMetadata
-                            metadata["font_postscript"] = theme.font.fontName
-                            metadata["font_size"] = Double(theme.font.pointSize)
+                            metadata["font_postscript"] = theme.candidateFont.fontName
+                            metadata["font_size"] = Double(theme.candidateFont.pointSize)
                             metadata["width"] = width
                             metadata["scale"] = scale
                             metadata["scale_effect"] = "metadata_only"

@@ -1,0 +1,16 @@
+# 合成 fixture：模拟「若 wordfreq 频率源接线成功」时 v2 资源会出现的实测行。
+#
+# 为什么是合成的：
+#   wordfreq 数据为 CC BY-SA 4.0，且上游明确拒绝把频率转成 CSV/表格再分发
+#   （见 docs/data/reports/2026-10-24-wordfreq-frequency-source-audit.md §4）。
+#   因此本文件**不含任何 wordfreq 原始数据**，只用于把「当前流水线不得产出实测频率」
+#   这条约束钉死；数值是为测试编造的，不可用于任何真实排序。
+#
+# 列：key <TAB> 合成 zipf_milli（0..8000，对应 wordfreq.zipf_frequency * 1000）
+key	synthetic_zipf_milli
+a	7224
+aa	3310
+abettor	2412
+accommodate	3655
+kubernetes	3901
+nilable	1980

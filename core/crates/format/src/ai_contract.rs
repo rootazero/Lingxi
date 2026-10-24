@@ -83,6 +83,9 @@ pub struct ProviderL2Evidence {
 pub struct L2CandidateClaim {
     pub text: String,
     pub normalized_syllables: Vec<Syllable>,
+    /// Syllables and text appended by a context-backed fixed lexical continuation.
+    /// Empty for ordinary exact-pinyin candidates.
+    pub continuation_syllables: Vec<Syllable>,
     pub key_span: ByteSpan,
     pub proof_digest: Digest,
     pub proof_kind: ProofKind,
@@ -134,18 +137,22 @@ impl L2CandidateClaim {
     /// Structural validation is not a reading proof. Engine independently re-proves it.
     pub fn validate(&self) -> Result<(), ContractError> {
         clean_text(&self.text, L2_TEXT_SCALARS, L2_TEXT_BYTES)?;
+        let base_count = self.normalized_syllables.len();
+        let continuation_count = self.continuation_syllables.len();
         if !self.text.chars().all(is_han)
             || !bounded_key_span(self.key_span)
             || self.proof_digest == [0; 32]
-            || self.text.chars().count() != self.normalized_syllables.len()
+            || self.text.chars().count() != base_count + continuation_count
             || self.source != CandidateSource::L2Candidate
             // The normalized path is not implemented; fail closed rather than label it proven.
             || self.proof_kind != ProofKind::Exact
             || self.normalized_syllables.is_empty()
-            || self.normalized_syllables.len() > L2_TEXT_SCALARS
+            || base_count > L2_TEXT_SCALARS
+            || continuation_count > L2_TEXT_SCALARS.saturating_sub(base_count)
             || self
                 .normalized_syllables
                 .iter()
+                .chain(self.continuation_syllables.iter())
                 .any(|s| !canonical_syllable(s))
         {
             return Err(ContractError::Proof);
@@ -170,7 +177,11 @@ impl L2CandidateClaim {
         bytes.extend_from_slice(stamp.scheme.as_bytes());
         bytes.push(0);
         bytes.extend_from_slice(self.text.as_bytes());
-        for syllable in &self.normalized_syllables {
+        for syllable in self
+            .normalized_syllables
+            .iter()
+            .chain(self.continuation_syllables.iter())
+        {
             bytes.push(0);
             bytes.extend_from_slice(syllable.as_bytes());
         }

@@ -334,7 +334,12 @@ fn write_bounded_candidate(w: &mut Writer, c: &BoundedLocalCandidate) -> Result<
 fn write_candidate_list(w: &mut Writer, list: &[ValidatedL2Candidate]) -> Result<(), WireError> {
     w.list_bounded(list, L2_MAX_CANDIDATES, |w, c| {
         w.string_bounded(&c.text, L2_TEXT_BYTES)?;
-        w.list_bounded(&c.normalized_syllables, L2_TEXT_SCALARS, |w, s| {
+        let syllables = c
+            .normalized_syllables
+            .iter()
+            .chain(c.continuation_syllables.iter())
+            .collect::<Vec<_>>();
+        w.list_bounded(&syllables, L2_TEXT_SCALARS, |w, s| {
             w.string_bounded(s, SYLLABLE_BYTES)
         })?;
         // Compatibility slots carry no provider authority. The host rebuilds
@@ -480,6 +485,7 @@ fn read_candidate_list(
         let mut claim = L2CandidateClaim {
             text,
             normalized_syllables,
+            continuation_syllables: Vec::new(),
             key_span: stamp.remaining_key_span,
             proof_digest: [0; 32],
             proof_kind: ProofKind::Exact,
@@ -672,6 +678,31 @@ mod tests {
         );
         // V1 生产者不写任何字节 → 解码为 None（不是默认决策）。
         assert_eq!(decode_l2_result(&v1).expect("v1 decode").decision, None);
+    }
+
+    #[test]
+    fn continuation_candidate_wire_projection_carries_full_text_reading() {
+        let request = stamp();
+        let registration = request.registration_stamp();
+        let mut claim = L2CandidateClaim {
+            text: "好的".into(),
+            normalized_syllables: vec!["hao".into()],
+            continuation_syllables: vec!["de".into()],
+            key_span: request.remaining_key_span,
+            proof_digest: [1; 32],
+            proof_kind: ProofKind::Exact,
+            source: format::ai_contract::CandidateSource::L2Candidate,
+        };
+        claim.proof_digest = claim.digest_for(&registration);
+        let candidate = ValidatedL2Candidate::from_wire(claim).unwrap();
+        let mut result = plain_result(None);
+        result.replacement_candidates = vec![candidate];
+        let decoded = decode_l2_result(&encode_l2_result(&result).unwrap()).unwrap();
+        assert_eq!(decoded.replacement_candidates[0].text, "好的");
+        assert_eq!(
+            decoded.replacement_candidates[0].normalized_syllables,
+            vec!["hao", "de"]
+        );
     }
 
     #[test]

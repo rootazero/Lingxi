@@ -339,6 +339,32 @@ impl L2ProviderResponse {
         current: &L2RequestStamp,
         context: Option<&ContextRecord>,
         current_page: &[String],
+        prove_reading: impl FnMut(
+            &L2CandidateClaim,
+            &L2RegistrationStamp,
+        ) -> Option<format::parse_proof::ParseProof>,
+    ) -> Result<LocallyValidatedL2Result, TrackBCError> {
+        self.validate_locally_with_extra_candidate(
+            request,
+            current,
+            context,
+            current_page,
+            None,
+            prove_reading,
+        )
+    }
+
+    /// Same validation as [`Self::validate_locally`], with one host-built
+    /// context continuation candidate. The extra claim is still re-proved by
+    /// the Engine callback and is never trusted merely because it came from a
+    /// decision payload.
+    pub fn validate_locally_with_extra_candidate(
+        &self,
+        request: &L2RequestStamp,
+        current: &L2RequestStamp,
+        context: Option<&ContextRecord>,
+        current_page: &[String],
+        extra_candidate: Option<L2CandidateClaim>,
         mut prove_reading: impl FnMut(
             &L2CandidateClaim,
             &L2RegistrationStamp,
@@ -360,6 +386,19 @@ impl L2ProviderResponse {
             let Some(candidate) = word.local_claim(&stamp) else {
                 continue;
             };
+            if current_page.contains(&candidate.text)
+                || pending
+                    .iter()
+                    .any(|old: &L2CandidateClaim| old.text == candidate.text)
+            {
+                continue;
+            }
+            pending.push(candidate);
+            if pending.len() == L2_MAX_CANDIDATES {
+                break;
+            }
+        }
+        for candidate in extra_candidate.into_iter() {
             if current_page.contains(&candidate.text)
                 || pending
                     .iter()
@@ -498,6 +537,7 @@ impl LocalClaim for L2ProviderWord {
         let mut candidate = L2CandidateClaim {
             text,
             normalized_syllables: syllables,
+            continuation_syllables: Vec::new(),
             key_span: stamp.remaining_key_span,
             proof_digest: [1; 32],
             proof_kind: ProofKind::Exact,

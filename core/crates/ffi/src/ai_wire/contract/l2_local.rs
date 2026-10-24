@@ -64,6 +64,7 @@ fn claim(r: &mut Reader<'_>) -> Result<L2CandidateClaim, WireError> {
     let c = L2CandidateClaim {
         text: r.string(L2_TEXT_BYTES)?,
         normalized_syllables: strings(r)?,
+        continuation_syllables: strings(r)?,
         key_span: span(r)?,
         proof_digest: digest(r)?,
         proof_kind: match r.u32()? {
@@ -82,6 +83,7 @@ fn claim(r: &mut Reader<'_>) -> Result<L2CandidateClaim, WireError> {
 fn write_claim(w: &mut Writer, c: &L2CandidateClaim) -> Result<(), WireError> {
     w.string(&c.text)?;
     write_strings(w, &c.normalized_syllables)?;
+    write_strings(w, &c.continuation_syllables)?;
     write_span(w, c.key_span)?;
     w.bytes(&c.proof_digest)?;
     w.u32(match c.proof_kind {

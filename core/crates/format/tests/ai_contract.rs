@@ -19,6 +19,7 @@ fn candidate(s: &L2RegistrationStamp) -> L2CandidateClaim {
     let mut c = L2CandidateClaim {
         text: "你".into(),
         normalized_syllables: vec!["ni".into()],
+        continuation_syllables: Vec::new(),
         key_span: s.remaining_key_span,
         proof_digest: [1; 32],
         proof_kind: ProofKind::Exact,
@@ -39,6 +40,7 @@ fn proof(s: &L2RegistrationStamp) -> ParseProof {
         candidate_readings: vec![ReadingSpan {
             text: "你".into(),
             normalized_syllables: vec!["ni".into()],
+            continuation_syllables: Vec::new(),
             key_span: s.remaining_key_span,
         }],
         remaining_key_span: s.remaining_key_span,

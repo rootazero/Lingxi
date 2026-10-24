@@ -230,6 +230,7 @@ mod tests {
         let mut claim = L2CandidateClaim {
             text: "浩".to_owned(),
             normalized_syllables: vec!["hao".to_owned()],
+            continuation_syllables: Vec::new(),
             key_span: stamp.remaining_key_span,
             proof_digest: [0; 32],
             proof_kind: ProofKind::Exact,

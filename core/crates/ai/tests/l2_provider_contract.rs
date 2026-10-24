@@ -483,6 +483,7 @@ fn result_with_candidates(texts: &[&str], stamp: &L2RequestStamp) -> ai::L2Resul
             let mut claim = format::ai_contract::L2CandidateClaim {
                 text: (*text).into(),
                 normalized_syllables: vec!["ni".into(), "hao".into()],
+                continuation_syllables: Vec::new(),
                 key_span: stamp.remaining_key_span,
                 proof_digest: [0; 32],
                 proof_kind: format::ai_contract::ProofKind::Exact,

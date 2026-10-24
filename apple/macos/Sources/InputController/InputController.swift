@@ -1696,9 +1696,12 @@ public final class InputController: IMKInputController {
                }),
                event.modifierFlags.isDisjoint(with: Self.handedBackModifiers) {
                 let output: String
-                if event.keyCode == HostKeyCode.minus,
-                   event.modifierFlags.contains(.shift),
-                   characters == "_" {
+                if CharacterWidthConverter.isAsciiKeyboardPunctuation(characters) {
+                    // 用户指定的键盘符号始终保持 ASCII 半角，即使英文标点设置为全角。
+                    output = characters
+                } else if event.keyCode == HostKeyCode.minus,
+                          event.modifierFlags.contains(.shift),
+                          characters == "_" {
                     // 英文 Shift+- 的语义是 ASCII 下划线，不受英文标点全角设置影响。
                     output = "_"
                 } else {
@@ -1821,9 +1824,12 @@ public final class InputController: IMKInputController {
                 }
             }
             let output: String
-            if event.keyCode == HostKeyCode.minus,
-               event.modifierFlags.contains(.shift),
-               characters == "_" {
+            if CharacterWidthConverter.isAsciiKeyboardPunctuation(characters) {
+                // `@#%^&*-` 是键盘符号，中文/英文状态和标点宽度设置都不改变其 ASCII 形式。
+                output = characters
+            } else if event.keyCode == HostKeyCode.minus,
+                      event.modifierFlags.contains(.shift),
+                      characters == "_" {
                 // 中文键盘约定：减号上方键输出一个居中的 Unicode 破折号（U+2014）。
                 // 它是单个字符 `—`，不是两个连续的减号 `——`。
                 output = "—"

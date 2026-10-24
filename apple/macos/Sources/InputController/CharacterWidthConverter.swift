@@ -74,6 +74,16 @@ public enum CharacterWidthConverter {
         return reverse
     }()
 
+    /// 用户指定的键盘符号始终以 ASCII 半角输出，不受中英文状态或标点宽度设置影响。
+    ///
+    /// 这些字符仍需走宿主标点路径，避免进入只接受拼音字符的 Rust 组成接口；这里只改变
+    /// 最终上屏形式。候选组合中的 `-` 仍由候选导航快捷键优先处理。
+    public static let asciiKeyboardPunctuation: Set<Character> = Set("@#%^&*-")
+
+    public static func isAsciiKeyboardPunctuation(_ text: String) -> Bool {
+        !text.isEmpty && text.allSatisfy { asciiKeyboardPunctuation.contains($0) }
+    }
+
     /// 该字符是否属于标点宽度映射（ASCII 侧或全角侧）。
     ///
     /// 宿主用它判定「这个 event 字符是标点」，从而走独立上屏路径，

@@ -556,25 +556,28 @@ final class ControllerInputV2Tests: XCTestCase {
         }
     }
 
-    /// Shift + 数字/符号键位按真实 `event.characters` 映射成全角；数字键位本身不转换。
-    func testShiftSymbolsMapToFullwidth() throws {
-        let cases: [(String, String, UInt16, String)] = [
-            ("@", "2", 19, "＠"),  // Shift+2
-            ("#", "3", 20, "＃"),  // Shift+3
-            ("&", "7", 26, "＆"),  // Shift+7
-            ("^", "6", 22, "＾"),  // Shift+6
+    /// 用户指定的键盘符号在中文状态下始终按 ASCII 半角上屏，忽略全角标点设置。
+    func testShiftSymbolsStayAsciiInChineseMode() throws {
+        let cases: [(String, String, UInt16)] = [
+            ("@", "2", 19),  // Shift+2
+            ("#", "3", 20),  // Shift+3
+            ("%", "5", 23),  // Shift+5
+            ("^", "6", 22),  // Shift+6
+            ("&", "7", 26),  // Shift+7
+            ("*", "8", 28),  // Shift+8
+            ("-", "-", 27)
         ]
-        for (characters, ignoring, keyCode, expected) in cases {
+        for (characters, ignoring, keyCode) in cases {
             let h = try makeHarness()
             XCTAssertTrue(
                 h.controller.handle(
                     keyEvent(characters, charactersIgnoringModifiers: ignoring,
-                             keyCode: keyCode, modifiers: [.shift]),
+                             keyCode: keyCode, modifiers: characters == "-" ? [] : [.shift]),
                     client: h.client
                 ),
-                "Shift 符号 `\(characters)` 必须被标点路径消费"
+                "符号 `\(characters)` 必须被标点路径消费"
             )
-            XCTAssertEqual(h.client.inserted, [expected], "`\(characters)` 应上屏全角 `\(expected)`")
+            XCTAssertEqual(h.client.inserted, [characters], "`\(characters)` 必须保持 ASCII 半角")
             XCTAssertTrue(h.backend.rejected.isEmpty, "符号不得喂给只接受 a-z 的组成接口")
         }
     }

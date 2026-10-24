@@ -328,6 +328,32 @@ final class PunctuationWidthTests: XCTestCase {
         XCTAssertEqual(client.inserted, [",", "A"])
     }
 
+    func testKeyboardSymbolsAlwaysStayAsciiInChineseAndEnglishModes() throws {
+        let symbols = "@#%^&*-"
+        for (inputMode, label) in [(InputMode.chinese, "chinese"), (.english, "english")] {
+            for punctuationMode in PunctuationMode.allCases {
+                let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-keyboard-symbols-\(label)-\(punctuationMode.rawValue)")
+                defer { try? FileManager.default.removeItem(at: directory) }
+                let store = ConfigTestSupport.makeStore(in: directory)
+                let client = RecordingInsertionClient()
+                let controller = makeController(store: store, client: client)
+                try controller.applyInputModeSettings(
+                    switchKey: .shift,
+                    chinesePunctuation: punctuationMode,
+                    englishPunctuation: punctuationMode
+                )
+                controller.inputMode = inputMode
+
+                XCTAssertTrue(
+                    controller.handle(keyEvent(characters: symbols, keyCode: 0), client: client),
+                    "\(label) / \(punctuationMode.rawValue) 应消费键盘符号"
+                )
+                XCTAssertEqual(client.inserted, [symbols],
+                               "\(label) / \(punctuationMode.rawValue) 必须保持 ASCII 半角")
+            }
+        }
+    }
+
     func testEnglishShiftMinusAlwaysProducesAsciiUnderscore() throws {
         let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-english-shift-minus")
         defer { try? FileManager.default.removeItem(at: directory) }

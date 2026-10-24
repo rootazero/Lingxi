@@ -1006,7 +1006,7 @@ public final class InputController: IMKInputController {
         let frame = MainActor.assumeIsolated { panel.currentFrame }
         guard payload.generation == hostContext.sync({ lastAppliedGeneration }),
               let frame,
-              frame.candidates.isEmpty,
+              !frame.suppressesEnglishSupplements,
               frame.markedText.caseInsensitiveCompare(composition) == .orderedSame else {
             return true
         }
@@ -2115,6 +2115,9 @@ public final class InputController: IMKInputController {
                 targetScreen: Self.screen(containing: cursor)
             )
         }
+        // 补充候选必须注入在最终 `show` 之后：`show` 会按新组合 / generation 丢弃
+        // stale 补充候选，先注入会被清掉。
+        injectEnglishSupplements(frame: frame)
 
         // 更新本控制器记录以供下次 payload 校验
         lastAppliedGeneration = frame.generation
@@ -3042,8 +3045,10 @@ public final class InputController: IMKInputController {
         }
         guard let bridge else { return }
         let cursor = cursorRect(for: client, markedLength: (frame.markedText as NSString).length)
-        // 中文候选存在时英语候选必须为零：两套来源互斥（英语只是零汉语候选时的兜底）。
-        if !frame.candidates.isEmpty {
+        // 只有中文候选覆盖**完整**当前 raw composition 时英语候选才必须为零。
+        // 前缀候选（例如输入 `app` 但 Rust 只返回覆盖 `a` 的候选）不代表整段拼音已
+        // 被中文占满，此时英语词表补充仍然出现。
+        if frame.suppressesEnglishSupplements {
             MainActor.assumeIsolated { panel.setEnglishSupplements([]) }
         }
 
@@ -3094,6 +3099,8 @@ public final class InputController: IMKInputController {
             let indices = MainActor.assumeIsolated { panel.visibleAbsoluteIndices }
             let visible = visibleSnapshot(frame: frame, indices: indices)
             MainActor.assumeIsolated { panel.show(frame: frame, cursorRect: cursor, targetScreen: Self.screen(containing: cursor), visible: visible) }
+            // 补充候选必须注入在最终 `show` 之后（`show` 会丢 stale 补充候选）。
+            injectEnglishSupplements(frame: frame)
             return
         }
         do {
@@ -3128,9 +3135,10 @@ public final class InputController: IMKInputController {
         }
     }
 
-    /// 零中文候选时注入本地英文词表候选。
+    /// 注入本地英文词表补充候选。
     ///
-    /// 只在完整组合没有任何中文候选时调用：中文候选存在时英语候选必须为零。
+    /// 只有在中文候选**没有**覆盖完整当前 raw composition 时才注入：覆盖完整时英语必须
+    /// 为零（中文优先），前缀候选（`app` 只给出覆盖 `a` 的候选）则允许共存。
     /// 词表缺失 / 损坏时 ``EnglishLexiconProvider/lexicon`` 为空，这里自然注入空，
     /// 中文输入完全不受影响；全程只读本地文件，不联网。不写
     /// ``FrameSnapshot/candidates``，也不改 `.lx`。
@@ -3142,19 +3150,23 @@ public final class InputController: IMKInputController {
             $0.isASCII && (CharacterSet.letters.contains($0) || $0 == "'" || $0 == "-")
         }
         let words: [String]
-        if composition.isEmpty || !asciiOnly {
+        if composition.isEmpty || !asciiOnly || frame.suppressesEnglishSupplements {
             words = []
         } else {
             words = englishLexicon.lexicon.candidates(matching: composition, limit: 2).map(\.text)
         }
         let supplements = words.map { L2SupplementCandidate(english: $0, composition: composition) }
+        CandidatePanelDebugTrace.write("[english.inject] composition=\(composition) keys=\(frame.pendingRawKeyCount.map(String.init) ?? "nil") l1=\(frame.candidates.count) suppress=\(frame.suppressesEnglishSupplements) words=\(words.joined(separator: ",")) generation=\(frame.generation)")
+        // 零 L1 时补充槽就是主候选，高亮与焦点都落首个英语词；
+        // 有部分中文候选时英语只是并存补充，不得抢走 L1 的焦点 / 高亮。
+        let l1IsEmpty = frame.candidates.isEmpty
         MainActor.assumeIsolated {
             panel.setEnglishSupplements(supplements)
-            panel.setL2Highlight(supplements.isEmpty ? nil : 0)
+            panel.setL2Highlight(supplements.isEmpty ? nil : (l1IsEmpty ? 0 : nil))
         }
         if supplements.isEmpty {
             clearSupplementFocus()
-        } else if supplementFocus == nil {
+        } else if supplementFocus == nil, l1IsEmpty {
             // 零中文候选：焦点直接落在首个英文候选，Space / 数字都能直接提交。
             supplementFocus = 0
         }

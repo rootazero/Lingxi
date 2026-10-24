@@ -871,6 +871,74 @@ final class ControllerInputV2Tests: XCTestCase {
                        "零中文候选时才给英文兜底，且按稳定权重排序")
     }
 
+    /// 部分中文候选（只覆盖前缀 `a`）时英语候选仍与中文候选共存。
+    ///
+    /// 回归：`app` 的 marked text 是 `app`，Rust 只给覆盖 `a` 的中文候选；
+    /// 旧实现用 `candidates.isEmpty` 判定，错误地把英语完全藏起来。
+    func testPartialPrefixChineseCandidatesCoexistWithEnglishSupplements() throws {
+        let h = try makeHarness(backendCandidates: ["啊", "阿"], backendKeySpans: [1, 1],
+                             backendEmitsSlices: true)
+        h.controller.englishLexicon = EnglishLexiconProvider(
+            data: Data("apple\tesdb-40\napplication\tesdb-60\n".utf8)
+        )
+        typeKeys("app", into: h)
+
+        XCTAssertEqual(h.backend.raw, "app", "组合仍是完整的 raw composition")
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.l2Supplements }.map(\.text),
+                       ["apple", "application"],
+                       "前缀中文候选不得把英语候选一起隐掉")
+        // 部分中文候选存在时英语不得抢走焦点：Space 仍然是 L1 选词。
+        XCTAssertTrue(h.controller.handle(keyEvent(" ", keyCode: 49), client: h.client))
+        XCTAssertEqual(h.client.inserted, ["啊"], "Space 必须保持 L1 选择语义")
+        XCTAssertEqual(h.backend.raw, "", "Space 提交后 composition 结束")
+        XCTAssertNil(h.backend.lastSelectedIndex, "英语不得抢走焦点：Space 走 L1，而不是英语槽位")
+    }
+
+    /// 双字母前缀（`in` 覆盖 `intel`）同样允许英语候选共存。
+    func testPartialTwoLetterPrefixChineseCandidatesCoexistWithEnglishSupplements() throws {
+        let h = try makeHarness(backendCandidates: ["您"], backendKeySpans: [2],
+                             backendEmitsSlices: true)
+        h.controller.englishLexicon = EnglishLexiconProvider(
+            data: Data("intel\tesdb-30\nintelligence\tesdb-50\n".utf8)
+        )
+        typeKeys("intel", into: h)
+
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.l2Supplements }.map(\.text),
+                       ["intel", "intelligence"],
+                       "覆盖 `in` 的中文候选不得抑制 `intel` 的英语候选")
+    }
+
+    /// 部分中文候选共存时，点击英语补充槽仍然可以上屏（不走 Rust `.select`）。
+    func testClickingEnglishSupplementWithPartialCandidatesCommitsWord() throws {
+        let h = try makeHarness(backendCandidates: ["啊"], backendKeySpans: [1],
+                             backendEmitsSlices: true)
+        h.controller.englishLexicon = EnglishLexiconProvider(
+            data: Data("apple\tesdb-40\napplication\tesdb-60\n".utf8)
+        )
+        typeKeys("app", into: h)
+
+        let payload = try XCTUnwrap(MainActor.assumeIsolated { h.panel.l2SelectionPayload(at: 0) },
+                                    "部分中文候选时英语槽位仍必须可选中")
+        XCTAssertTrue(payload.isEnglish)
+        XCTAssertTrue(h.controller.selectCandidate(payload: payload))
+        XCTAssertEqual(h.client.inserted, ["apple"])
+        XCTAssertNil(h.backend.lastSelectedIndex, "英语提交不得走 Rust .select")
+        XCTAssertEqual(h.backend.raw, "")
+    }
+
+    /// 中文候选覆盖完整 raw composition 时英语候选必须为零（中文优先）。
+    func testFullSpanChineseCandidatesSuppressEnglishSupplements() throws {
+        let h = try makeHarness(backendCandidates: ["啊", "阿"], backendKeySpans: [3, 3],
+                             backendEmitsSlices: true)
+        h.controller.englishLexicon = EnglishLexiconProvider(
+            data: Data("apple\tesdb-40\napplication\tesdb-60\n".utf8)
+        )
+        typeKeys("app", into: h)
+
+        XCTAssertTrue(MainActor.assumeIsolated { h.panel.l2Supplements }.isEmpty,
+                      "完整覆盖当前 raw composition 时必须抑制英语候选")
+    }
+
     /// 中文候选存在时英语候选必须为零（中文优先，英语只做兜底）。
     func testChineseCandidatesSuppressEnglishSupplements() throws {
         let h = try makeHarness(backendCandidates: ["啊", "阿"])
@@ -951,6 +1019,8 @@ final class ControllerInputV2Tests: XCTestCase {
     }
 
     private func makeHarness(backendCandidates: [String] = [],
+                             backendKeySpans: [Int]? = nil,
+                             backendEmitsSlices: Bool = false,
                              storeIsUnreadable: Bool = false) throws -> Harness {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("lingxi-controller-v2-\(UUID().uuidString)", isDirectory: true)
@@ -964,7 +1034,9 @@ final class ControllerInputV2Tests: XCTestCase {
                                                     withIntermediateDirectories: true)
         }
         let client = RecordingInsertionClient()
-        let backend = ASCIIOnlyComposingBackend(candidateTexts: backendCandidates)
+        let backend = ASCIIOnlyComposingBackend(candidateTexts: backendCandidates,
+                                                candidateKeySpans: backendKeySpans,
+                                                emitsCandidateSlices: backendEmitsSlices)
         let panel = CandidatePanelController()
         let bridge = RustHostBridge(
             config: HostConfig(dictPath: "/unused", learnDir: "", pageSize: 45,
@@ -1027,11 +1099,22 @@ private final class ASCIIOnlyComposingBackend: HostBackend {
     private var composing = false
     private var rawBytes = ""
     private let candidateTexts: [String]
+    /// 每个候选的 raw key 覆盖宽度；`nil`（默认）表示完整覆盖当前 raw composition。
+    private let candidateKeySpans: [Int]?
+    /// 是否像真实 FFI 那样按分页返回候选切片。
+    ///
+    /// 默认关闭：既有控制器测试（数字槽位 / 混合 ASCII 句号）以「headless 面板没有可见
+    /// 视口」为前提断言路由结果，开启后会真的选中候选、改变它们的前提。
+    /// 需要验证「候选真的被画出来」的测试显式开启。
+    private let emitsCandidateSlices: Bool
     private(set) var rejected: [Character] = []
     private(set) var lastSelectedIndex: Int?
 
-    init(candidateTexts: [String] = []) {
+    init(candidateTexts: [String] = [], candidateKeySpans: [Int]? = nil,
+         emitsCandidateSlices: Bool = false) {
         self.candidateTexts = candidateTexts
+        self.candidateKeySpans = candidateKeySpans
+        self.emitsCandidateSlices = emitsCandidateSlices
     }
 
     var raw: String { rawBytes }
@@ -1099,10 +1182,21 @@ private final class ASCIIOnlyComposingBackend: HostBackend {
 
     func persist() throws {}
     func maintain(nowMs: UInt64) throws -> FrameSnapshot { frame() }
+    /// 真实后端会按 generation / 分页返回候选切片；`emitsCandidateSlices` 开启时
+    /// 这里同样按当前顺序切，让候选帧能走完横排导航 + `panel.show` 的正常显示路径。
     func querySlice(expectedGeneration: UInt64, start: UInt32,
                     limit: UInt32) throws -> CandidateSliceSnapshot {
-        CandidateSliceSnapshot(generation: generation, sessionId: 1, total: 0, actualStart: 0,
-                               items: [], hasMore: false)
+        guard emitsCandidateSlices else {
+            return CandidateSliceSnapshot(generation: generation, sessionId: 1, total: 0,
+                                          actualStart: 0, items: [], hasMore: false)
+        }
+        let items = currentCandidates()
+        let total = items.count
+        let from = min(Int(start), total)
+        let to = min(from + Int(limit), total)
+        return CandidateSliceSnapshot(generation: generation, sessionId: 1, total: UInt32(total),
+                                      actualStart: UInt32(from), items: Array(items[from..<to]),
+                                      hasMore: to < total)
     }
     func setView(expectedGeneration: UInt64, start: UInt32, highlight: UInt32) throws -> FrameSnapshot {
         frame()
@@ -1117,10 +1211,19 @@ private final class ASCIIOnlyComposingBackend: HostBackend {
     }
     func destroy() {}
 
+    /// 当前帧候选：默认 keySpan = 当前 raw composition 全宽（真实后端的整段拼音候选）；
+    /// 需要模拟「只覆盖前缀」的部分候选时显式传 candidateKeySpans。
+    private func currentCandidates() -> [CandidateItem] {
+        guard composing else { return [] }
+        let fullSpan = max(rawBytes.count, 1)
+        return candidateTexts.enumerated().map { index, text -> CandidateItem in
+            let span = candidateKeySpans.flatMap { $0.indices.contains(index) ? $0[index] : nil } ?? fullSpan
+            return CandidateItem(text: text, keySpan: span, kind: .word, source: .static)
+        }
+    }
+
     private func snapshot(commit: String?) -> FrameSnapshot {
-        let candidates = composing
-            ? candidateTexts.map { CandidateItem(text: $0, keySpan: 1, kind: .word, source: .static) }
-            : []
+        let candidates = currentCandidates()
         return FrameSnapshot(
             generation: generation,
             sessionId: 1,

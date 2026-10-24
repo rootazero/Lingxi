@@ -894,335 +894,219 @@ final class ControllerInputV2Tests: XCTestCase {
         XCTAssertTrue(h.backend.rejected.isEmpty)
     }
 
-    // MARK: - 本地英文词表兜底
+    // MARK: - Rust EnglishLayer → L1 英语候选
 
-    /// 零中文候选 + 完整 ASCII 组合 → 英文候选出现（本地词表，不联网）。
-    func testEnglishSupplementsAppearWhenNoChineseCandidate() throws {
-        let h = try makeHarness(backendCandidates: [])
-        h.controller.englishLexicon = EnglishLexiconProvider(
-            data: Data("apple\tesdb-40\napplication\tesdb-60\n".utf8)
-        )
-        typeKeys("app", into: h)
-
-        XCTAssertEqual(h.client.marked.last, "app", "拼音组合仍在标记中")
-        XCTAssertTrue(h.client.inserted.isEmpty, "未选择前不得上屏")
-        XCTAssertEqual(MainActor.assumeIsolated { h.panel.l2Supplements }.map(\.text),
-                       ["apple", "application"],
-                       "零中文候选时才给英文兜底，且按稳定权重排序")
-    }
-
-    /// 部分中文候选（只覆盖前缀 `a`）时英语候选仍与中文候选共存。
-    ///
-    /// 回归：`app` 的 marked text 是 `app`，Rust 只给覆盖 `a` 的中文候选；
-    /// 旧实现用 `candidates.isEmpty` 判定，错误地把英语完全藏起来。
-    func testPartialPrefixChineseCandidatesCoexistWithEnglishSupplements() throws {
-        let h = try makeHarness(backendCandidates: ["啊", "阿"], backendKeySpans: [1, 1],
-                             backendEmitsSlices: true)
-        h.controller.englishLexicon = EnglishLexiconProvider(
-            data: Data("apple\tesdb-40\napplication\tesdb-60\n".utf8)
-        )
-        typeKeys("app", into: h)
-
-        XCTAssertEqual(h.backend.raw, "app", "组合仍是完整的 raw composition")
-        XCTAssertEqual(MainActor.assumeIsolated { h.panel.l2Supplements }.map(\.text),
-                       ["apple", "application"],
-                       "前缀中文候选不得把英语候选一起隐掉")
-        // 部分中文候选存在时英语不得抢走焦点：Space 仍然是 L1 选词。
-        XCTAssertTrue(h.controller.handle(keyEvent(" ", keyCode: 49), client: h.client))
-        XCTAssertEqual(h.client.inserted, ["啊"], "Space 必须保持 L1 选择语义")
-        XCTAssertEqual(h.backend.raw, "", "Space 提交后 composition 结束")
-        XCTAssertNil(h.backend.lastSelectedIndex, "英语不得抢走焦点：Space 走 L1，而不是英语槽位")
-    }
-
-    /// 双字母前缀（`in` 覆盖 `intel`）时，精确英语命中进入 lead，其他前缀词仍留在补充槽。
-    func testPartialTwoLetterPrefixChineseCandidatesCoexistWithEnglishSupplements() throws {
-        let h = try makeHarness(backendCandidates: ["您"], backendKeySpans: [2],
-                             backendEmitsSlices: true)
-        h.controller.englishLexicon = EnglishLexiconProvider(
-            data: Data("intel\tesdb-30\nintelligence\tesdb-50\n".utf8)
-        )
-        typeKeys("intel", into: h)
-
-        XCTAssertEqual(MainActor.assumeIsolated { h.panel.leadEnglish?.text }, "intel",
-                       "完整英语词必须进入首位 lead")
-        XCTAssertEqual(MainActor.assumeIsolated { h.panel.l2Supplements }.map(\.text),
-                       ["intelligence"],
-                       "非精确前缀词仍保留在补充槽")
-    }
-
-    /// 部分中文候选共存时，点击英语补充槽仍然可以上屏（不走 Rust `.select`）。
-    func testClickingEnglishSupplementWithPartialCandidatesCommitsWord() throws {
-        let h = try makeHarness(backendCandidates: ["啊"], backendKeySpans: [1],
-                             backendEmitsSlices: true)
-        h.controller.englishLexicon = EnglishLexiconProvider(
-            data: Data("apple\tesdb-40\napplication\tesdb-60\n".utf8)
-        )
-        typeKeys("app", into: h)
-
-        let payload = try XCTUnwrap(MainActor.assumeIsolated { h.panel.l2SelectionPayload(at: 0) },
-                                    "部分中文候选时英语槽位仍必须可选中")
-        XCTAssertTrue(payload.isEnglish)
-        XCTAssertTrue(h.controller.selectCandidate(payload: payload))
-        XCTAssertEqual(h.client.inserted, ["apple"])
-        XCTAssertNil(h.backend.lastSelectedIndex, "英语提交不得走 Rust .select")
-        XCTAssertEqual(h.backend.raw, "")
-    }
-
-    /// Real Rust uses `CandidateKind.raw` for an unresolved full-span ASCII token such as `app`.
-    /// That raw fallback must not suppress an exact English lead.
-    func testFullSpanRawCandidateAllowsExactEnglishLead() throws {
-        let h = try makeHarness(backendCandidates: ["app"],
-                                backendKeySpans: [3],
-                                backendCandidateKinds: [.raw],
+    /// Rust EnglishLayer 产出的英语候选（`CandidateItem.Flag.english`）是普通 L1 候选：
+    /// 面板不再注入 lead / 补充槽 overlay，选择身份是 `.l1` 绝对下标。
+    func testFlaggedEnglishCandidateRendersAsOrdinaryL1Candidate() throws {
+        let h = try makeHarness(backendCandidates: ["app"], backendKeySpans: [3],
+                                backendCandidateKinds: [.raw], backendEnglishFlags: [true],
                                 backendEmitsSlices: true)
+        // 旧词表仍配置着：它不得再被用于正常帧渲染（唯一英语来源是 Rust EnglishLayer）。
         h.controller.englishLexicon = EnglishLexiconProvider(
-            data: Data("app\tesdb-40\napple\tesdb-60\n".utf8)
+            data: Data("app\tesdb-40\napplication\tesdb-60\n".utf8)
         )
         typeKeys("app", into: h)
 
-        XCTAssertEqual(MainActor.assumeIsolated { h.panel.leadEnglish?.text }, "app")
-        XCTAssertEqual(MainActor.assumeIsolated { h.panel.visibleSelectionPayload(forSlot: 0)?.target },
-                       .english(text: "app", composition: "app"))
+        let frame = try XCTUnwrap(MainActor.assumeIsolated { h.panel.currentFrame })
+        XCTAssertTrue(frame.candidates[0].isEnglish, "Rust flag 必须被 Swift 识别")
+        XCTAssertNil(MainActor.assumeIsolated { h.panel.leadEnglish },
+                     "正常帧不得再注入 lead overlay")
+        XCTAssertTrue(MainActor.assumeIsolated { h.panel.l2Supplements }.isEmpty,
+                      "正常帧不得再把英语放进补充槽（避免与 Rust EnglishLayer 双渲染）")
+
+        let payload = try XCTUnwrap(MainActor.assumeIsolated {
+            h.panel.visibleSelectionPayload(forSlot: 0)
+        })
+        XCTAssertEqual(payload.target, .l1)
+        XCTAssertEqual(payload.absoluteIndex, 0)
+        XCTAssertFalse(payload.isEnglish, "英语 L1 选择不是旧 .english 目标")
+        XCTAssertNil(MainActor.assumeIsolated { h.panel.leadSelectionPayload() })
+        XCTAssertNil(MainActor.assumeIsolated { h.panel.l2Highlight },
+                     "英语槽位只使用 L1 高亮，不与 L2/lead 高亮叠加")
     }
 
-    /// Real FFI can return a full-span sentence that still contains the raw English prefix
-    /// (for example `app → a撇`). It is not a complete Chinese word and must not suppress
-    /// the exact English lead.
-    func testMixedRawChineseFallbackDoesNotSuppressEnglishLead() throws {
-        let h = try makeHarness(backendCandidates: ["a撇"], backendKeySpans: [3],
-                                backendCandidateKinds: [.sentence], backendEmitsSlices: true)
-        h.controller.englishLexicon = EnglishLexiconProvider(
-            data: Data("app\tesdb-40\napple\tesdb-60\n".utf8)
-        )
-        typeKeys("app", into: h)
-
-        XCTAssertEqual(MainActor.assumeIsolated { h.panel.leadEnglish?.text }, "app")
-        XCTAssertEqual(MainActor.assumeIsolated { h.panel.currentFrame?.candidates.first?.text }, "a撇")
-    }
-
-    /// Full-span Chinese candidates suppress an exact English match. This keeps high-frequency
-    /// Xiaohe words such as `hove → 或者` and `bung → 不能` ahead of English lookups.
-    func testExactEnglishLeadIsSuppressedByFullSpanChineseCandidates() throws {
-        for (word, chinese) in [("hove", "或者"), ("bung", "不能")] {
-            let h = try makeHarness(backendCandidates: [chinese],
-                                    backendKeySpans: [word.utf8.count],
-                                    backendEmitsSlices: true)
-            h.controller.englishLexicon = EnglishLexiconProvider(
-                data: Data("\(word)\tesdb-40\n\(word)ing\tesdb-60\n".utf8)
-            )
-            typeKeys(word, into: h)
-
-            XCTAssertNil(MainActor.assumeIsolated { h.panel.leadEnglish },
-                         "完整中文覆盖时不得让英语抢首位：\(word)")
-            XCTAssertTrue(MainActor.assumeIsolated { h.panel.l2Supplements }.isEmpty)
-            XCTAssertEqual(MainActor.assumeIsolated { h.panel.visibleSelectionPayload(forSlot: 0)?.absoluteIndex }, 0)
-        }
-    }
-
-    /// Native Xiaohe behavior covers the three reported exact words when Chinese only covers
-    /// a prefix: every exact raw token becomes the lead while L1 remains underneath.
-    func testReportedEnglishWordsBecomeLeadCandidates() throws {
+    /// app / intel / application 都是 Rust 候选：可见位置与 L1 身份保持 Rust 顺序。
+    func testFlaggedEnglishWordsKeepRustPlacement() throws {
         for word in ["app", "intel", "application"] {
-            let h = try makeHarness(backendCandidates: ["候选"],
-                                    backendKeySpans: [max(word.utf8.count - 1, 1)],
+            let h = try makeHarness(backendCandidates: [word], backendKeySpans: [word.count],
+                                    backendCandidateKinds: [.raw], backendEnglishFlags: [true],
                                     backendEmitsSlices: true)
-            h.controller.englishLexicon = EnglishLexiconProvider(
-                data: Data("\(word)\tesdb-40\n\(word)ing\tesdb-60\n".utf8)
-            )
             typeKeys(word, into: h)
 
-            XCTAssertEqual(MainActor.assumeIsolated { h.panel.leadEnglish?.text }, word)
-            XCTAssertEqual(MainActor.assumeIsolated { h.panel.visibleSelectionPayload(forSlot: 0)?.target },
-                           .english(text: word, composition: word))
-            XCTAssertEqual(MainActor.assumeIsolated { h.panel.currentFrame?.candidates.count }, 1,
-                           "L1 中文候选仍应保留：\(word)")
+            let payload = try XCTUnwrap(MainActor.assumeIsolated {
+                h.panel.visibleSelectionPayload(forSlot: 0)
+            }, "\(word) 必须作为可见 L1 候选绘制")
+            XCTAssertEqual(payload.target, .l1, "\(word)")
+            XCTAssertEqual(payload.absoluteIndex, 0, "\(word)")
+            XCTAssertEqual(MainActor.assumeIsolated { h.panel.currentFrame?.candidates.first?.text },
+                           word)
         }
     }
 
-    /// A non-exact English prefix remains fallback-only and is still suppressed by a full-span
-    /// Chinese candidate, preserving Chinese priority for words such as `apple` while typing `app`.
-    func testNonExactEnglishPrefixRemainsSuppressedByFullSpanChineseCandidates() throws {
-        let h = try makeHarness(backendCandidates: ["啊"], backendKeySpans: [3],
-                             backendEmitsSlices: true)
-        h.controller.englishLexicon = EnglishLexiconProvider(
-            data: Data("apple\tesdb-40\napplication\tesdb-60\n".utf8)
-        )
+    /// hove / bung：中文覆盖完整拼音时中文在前，英语即使带 flag 也只能排在 L1 序列后位。
+    func testChineseCandidatesStayAheadOfFlaggedEnglish() throws {
+        for (word, chinese) in [("hove", "或者"), ("bung", "不能")] {
+            let h = try makeHarness(backendCandidates: [chinese, word],
+                                    backendKeySpans: [word.count, word.count],
+                                    backendCandidateKinds: [.word, .raw],
+                                    backendEnglishFlags: [false, true],
+                                    backendEmitsSlices: true)
+            typeKeys(word, into: h)
+
+            let first = try XCTUnwrap(MainActor.assumeIsolated {
+                h.panel.visibleSelectionPayload(forSlot: 0)
+            })
+            let second = try XCTUnwrap(MainActor.assumeIsolated {
+                h.panel.visibleSelectionPayload(forSlot: 1)
+            })
+            XCTAssertEqual(first.target, .l1)
+            XCTAssertEqual(first.absoluteIndex, 0, "中文必须在前：\(word)")
+            XCTAssertEqual(second.target, .l1)
+            XCTAssertEqual(second.absoluteIndex, 1, "英语保留在 L1 后位：\(word)")
+            XCTAssertEqual(MainActor.assumeIsolated { h.panel.currentFrame?.candidates.first?.text },
+                           chinese)
+
+            XCTAssertTrue(h.controller.handle(keyEvent(" ", keyCode: 49), client: h.client))
+            XCTAssertEqual(h.client.inserted, [chinese], "Space 仍选中文首位：\(word)")
+        }
+    }
+
+    /// `app → a撇` 这类整句回退不吞掉英语 L1 候选：两者都在 L1 序列里，中文优先。
+    func testMixedRawChineseFallbackKeepsFlaggedEnglishVisible() throws {
+        let h = try makeHarness(backendCandidates: ["a撇", "app"], backendKeySpans: [3, 3],
+                                backendCandidateKinds: [.sentence, .raw],
+                                backendEnglishFlags: [false, true],
+                                backendEmitsSlices: true)
         typeKeys("app", into: h)
 
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.currentFrame?.candidates.map(\.text) },
+                       ["a撇", "app"])
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.visibleSelectionPayload(forSlot: 1)?.target },
+                       .l1)
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.visibleSelectionPayload(forSlot: 1)?.absoluteIndex },
+                       1)
+        XCTAssertTrue(MainActor.assumeIsolated { h.panel.l2Supplements }.isEmpty)
+    }
+
+    /// Space：英语 L1 与中文一样走引擎 L1 提交路径，不再有任何英文直写分支。
+    func testSpaceCommitsFlaggedEnglishThroughL1Path() throws {
+        let h = try makeHarness(backendCandidates: ["app"], backendKeySpans: [3],
+                                backendCandidateKinds: [.raw], backendEnglishFlags: [true],
+                                backendEmitsSlices: true)
+        typeKeys("app", into: h)
+
+        XCTAssertTrue(h.controller.handle(keyEvent(" ", keyCode: 49), client: h.client))
+        XCTAssertEqual(h.client.inserted, ["app"])
+        XCTAssertEqual(h.backend.raw, "", "Space 由引擎结束组合")
         XCTAssertNil(MainActor.assumeIsolated { h.panel.leadEnglish })
         XCTAssertTrue(MainActor.assumeIsolated { h.panel.l2Supplements }.isEmpty)
     }
 
-    /// 中文候选覆盖完整 raw composition 时英语候选必须为零（中文优先）。
-    func testFullSpanChineseCandidatesSuppressEnglishSupplements() throws {
-        let h = try makeHarness(backendCandidates: ["啊", "阿"], backendKeySpans: [3, 3],
-                             backendEmitsSlices: true)
-        h.controller.englishLexicon = EnglishLexiconProvider(
-            data: Data("apple\tesdb-40\napplication\tesdb-60\n".utf8)
-        )
+    /// 数字键：英语 L1 槽位按绝对下标走 Rust `.select`，不再直写文本。
+    func testDigitSelectsFlaggedEnglishThroughL1Select() throws {
+        let h = try makeHarness(backendCandidates: ["你", "app"], backendKeySpans: [2, 3],
+                                backendCandidateKinds: [.word, .raw],
+                                backendEnglishFlags: [false, true],
+                                backendEmitsSlices: true)
         typeKeys("app", into: h)
 
-        XCTAssertTrue(MainActor.assumeIsolated { h.panel.l2Supplements }.isEmpty,
-                      "完整覆盖当前 raw composition 时必须抑制英语候选")
+        XCTAssertTrue(h.controller.handle(keyEvent("2", keyCode: 19), client: h.client))
+        XCTAssertEqual(h.backend.lastSelectedIndex, 1, "英语必须走统一 L1 Select")
+        XCTAssertEqual(h.client.inserted, ["app"])
     }
 
-    /// 中文候选存在时英语候选必须为零（中文优先，英语只做兜底）。
-    func testChineseCandidatesSuppressEnglishSupplements() throws {
-        let h = try makeHarness(backendCandidates: ["啊", "阿"])
-        h.controller.englishLexicon = EnglishLexiconProvider(
-            data: Data("a\tesdb-10\napp\tesdb-20\n".utf8)
-        )
+    /// Tab：英语是普通 L1 槽位，Tab 不进入任何 overlay 焦点域、更不提交英语。
+    ///
+    /// 高亮移动依赖已激活的横排导航（本 harness 未走 `activateServer`），
+    /// 因此这里只锁「不提交、不产生 overlay 焦点」两条硬约束。
+    func testTabNeverCommitsFlaggedEnglishThroughOverlay() throws {
+        let h = try makeHarness(backendCandidates: ["你", "app"], backendKeySpans: [2, 3],
+                                backendCandidateKinds: [.word, .raw],
+                                backendEnglishFlags: [false, true],
+                                backendEmitsSlices: true)
         typeKeys("app", into: h)
 
-        XCTAssertTrue(MainActor.assumeIsolated { h.panel.l2Supplements }.isEmpty,
-                      "有中文候选时英语候选必须为零")
+        _ = h.controller.handle(keyEvent("\t", keyCode: 48), client: h.client)
+        XCTAssertTrue(h.client.inserted.isEmpty, "Tab 不得提交任何候选")
+        XCTAssertNil(h.backend.lastSelectedIndex, "Tab 不得触发 Rust select")
+        XCTAssertNil(MainActor.assumeIsolated { h.panel.leadEnglish })
+        XCTAssertNil(MainActor.assumeIsolated { h.panel.l2Highlight })
     }
 
-    /// Space 在英文补充槽上直接提交词形：不调 Rust `.select`、不改 `frame.candidates`。
-    func testSpaceCommitsFocusedEnglishCandidateWithoutRustSelect() throws {
-        let h = try makeHarness(backendCandidates: [])
-        h.controller.englishLexicon = EnglishLexiconProvider(
-            data: Data("apple\tesdb-40\napplication\tesdb-60\n".utf8)
-        )
+    /// 鼠标 / payload：英语 L1 载荷与普通 L1 完全同构。
+    func testClickingFlaggedEnglishUsesL1SelectionPayload() throws {
+        let h = try makeHarness(backendCandidates: ["你", "app"], backendKeySpans: [2, 3],
+                                backendCandidateKinds: [.word, .raw],
+                                backendEnglishFlags: [false, true],
+                                backendEmitsSlices: true)
         typeKeys("app", into: h)
 
-        XCTAssertTrue(h.controller.handle(keyEvent(" ", keyCode: 49), client: h.client),
-                      "空格必须被英文补充槽消费")
-        XCTAssertEqual(h.client.inserted, ["apple"], "首个英文候选直接上屏")
-        XCTAssertNil(h.backend.lastSelectedIndex, "英语提交不得走 Rust .select")
-        XCTAssertEqual(h.backend.raw, "", "提交后拼音组合必须被清掉")
-        XCTAssertTrue(MainActor.assumeIsolated { h.panel.l2Supplements }.isEmpty,
-                      "提交后补充槽必须清空")
-    }
-
-    /// 数字槽同样是补充槽：slot 号 → 英文 payload → 直写上屏（不走 Rust `.select`）。
-    func testDigitSlotRoutesEnglishCandidateWithoutRustSelect() throws {
-        let h = try makeHarness(backendCandidates: [])
-        h.controller.englishLexicon = EnglishLexiconProvider(
-            data: Data("apple\tesdb-40\napplication\tesdb-60\n".utf8)
-        )
-        typeKeys("app", into: h)
-
-        let payload = try XCTUnwrap(MainActor.assumeIsolated { h.panel.visibleSelectionPayload(forSlot: 1) },
-                                    "第 2 个可见槽必须绑定第 2 个英文候选")
-        XCTAssertTrue(payload.isEnglish)
+        let payload = try XCTUnwrap(MainActor.assumeIsolated {
+            h.panel.visibleSelectionPayload(forSlot: 1)
+        })
+        XCTAssertEqual(payload.target, .l1)
+        XCTAssertFalse(payload.isEnglish)
         XCTAssertTrue(h.controller.selectCandidate(payload: payload))
-        XCTAssertEqual(h.client.inserted, ["application"])
-        XCTAssertNil(h.backend.lastSelectedIndex, "英语提交不得走 Rust .select")
+        XCTAssertEqual(h.backend.lastSelectedIndex, 1)
+        XCTAssertEqual(h.client.inserted, ["app"])
     }
 
-    /// 资源缺失 / 损坏：英文候选为零，中文输入完全不受影响。
-    func testMissingEnglishResourceKeepsChineseInputWorking() throws {
-        let h = try makeHarness(backendCandidates: ["你"])
-        h.controller.englishLexicon = EnglishLexiconProvider(url: nil)
+    /// stale payload：上一帧的英语 L1 载荷在新 generation 下只能被消费，不能上屏。
+    func testStaleFlaggedEnglishPayloadIsConsumedWithoutSelect() throws {
+        let h = try makeHarness(backendCandidates: ["app"], backendKeySpans: [3],
+                                backendCandidateKinds: [.raw], backendEnglishFlags: [true],
+                                backendEmitsSlices: true)
+        typeKeys("ap", into: h)
+        let stale = try XCTUnwrap(MainActor.assumeIsolated {
+            h.panel.visibleSelectionPayload(forSlot: 0)
+        })
+        typeKeys("p", into: h)
+        let revision = MainActor.assumeIsolated { h.panel.currentFrame?.generation }
 
-        XCTAssertTrue(h.controller.handle(keyEvent("n", keyCode: 45), client: h.client))
-        XCTAssertTrue(h.controller.handle(keyEvent("i", keyCode: 34), client: h.client))
-        XCTAssertEqual(h.backend.raw, "ni")
-        XCTAssertTrue(MainActor.assumeIsolated { h.panel.l2Supplements }.isEmpty)
-
-        XCTAssertTrue(h.controller.handle(keyEvent(" ", keyCode: 49), client: h.client))
-        XCTAssertEqual(h.client.inserted, ["你"], "L1 选择不受缺失词表影响")
-        XCTAssertEqual(h.backend.raw, "")
+        XCTAssertTrue(h.controller.selectCandidate(payload: stale), "stale 载荷仍然消费")
+        XCTAssertTrue(h.client.inserted.isEmpty, "stale 载荷不得上屏")
+        XCTAssertNil(h.backend.lastSelectedIndex, "stale 载荷不得触发 Rust select")
+        XCTAssertEqual(h.backend.raw, "app")
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.currentFrame?.generation }, revision,
+                       "stale 载荷不得改动当前帧")
     }
 
-    // MARK: - 双拼 raw 键 / supplement-only 数字槽 / 重绘后的云端 L2 焦点
+    /// 无 AI 星标：即使投影把英语槽位标成 promoted，英语 L1 也不画星标、不占星标区。
+    func testFlaggedEnglishNeverShowsPromotionStar() throws {
+        let h = try makeHarness(backendCandidates: ["app", "你"], backendKeySpans: [3, 3],
+                                backendCandidateKinds: [.raw, .word],
+                                backendEnglishFlags: [true, false],
+                                backendEmitsSlices: true)
+        typeKeys("app", into: h)
+        let frame = try XCTUnwrap(MainActor.assumeIsolated { h.panel.currentFrame })
+        XCTAssertTrue(frame.candidates[0].isEnglish)
 
-    /// 双拼下 `preedit` 是 raw 按键序列（`hcde`），`markedText` 是 `displayPinyin`
-    /// （`haode`）。英语 lead 的查询键、覆盖判定与 payload composition 必须全部用
-    /// raw `hcde`，否则用户按键会被当成另一个词去查词表。
-    func testEnglishLeadQueriesRawCompositionUnderShuangpin() throws {
-        let h = try makeHarness(backendCandidates: [], backendDisplayPinyin: "haode")
-        h.controller.englishLexicon = EnglishLexiconProvider(
-            data: Data("hcde\tesdb-40\nhaode\tesdb-40\n".utf8)
-        )
-        typeKeys("hcde", into: h)
-
-        XCTAssertEqual(h.client.marked.last, "haode", "显示层仍是 displayPinyin，raw preedit 不被改写")
-        XCTAssertEqual(h.backend.raw, "hcde", "raw 组合仍是按键序列")
-        XCTAssertEqual(MainActor.assumeIsolated { h.panel.leadEnglish?.text }, "hcde",
-                       "英语词表必须按 raw 按键查询，不能按 displayPinyin 的 `haode` 查询")
-
-        let payload = try XCTUnwrap(MainActor.assumeIsolated { h.panel.leadSelectionPayload() })
-        XCTAssertTrue(payload.isEnglish)
-        XCTAssertEqual(payload.target, .english(text: "hcde", composition: "hcde"),
-                       "英语 payload 的 composition 必须是 raw 按键序列")
-
-        XCTAssertTrue(h.controller.selectCandidate(payload: payload))
-        XCTAssertEqual(h.client.inserted, ["hcde"], "选中的是 raw 键对应的词形")
-        XCTAssertNil(h.backend.lastSelectedIndex, "英语提交不得走 Rust .select")
-    }
-
-    /// 英文选择校验与注入同源：composition 与当前 raw `hcde` 不符的载荷按 stale
-    /// 消费（不写文档、不改 raw），raw 一致的载荷才提交。
-    func testEnglishSelectionValidationUsesRawComposition() throws {
-        let h = try makeHarness(backendCandidates: [], backendDisplayPinyin: "haode")
-        h.controller.englishLexicon = EnglishLexiconProvider(
-            data: Data("hcde\tesdb-40\nhaode\tesdb-40\n".utf8)
-        )
-        typeKeys("hcde", into: h)
-
-        let payload = try XCTUnwrap(MainActor.assumeIsolated { h.panel.leadSelectionPayload() })
-        // 旧实现用 `markedText`（displayPinyin）构造 / 校验 composition：这种载荷会被
-        // 错误地当作合法，现在必须被拒。
-        let displayPayload = try XCTUnwrap(CandidateSelectionPayload(
-            activation: payload.activation,
-            handleIdentity: payload.handleIdentity,
-            generation: payload.generation,
-            text: "haode",
-            composition: "haode"
+        let visible = try XCTUnwrap(VisibleCandidateSnapshot(
+            activation: 1, handleIdentity: 2, generation: frame.generation,
+            candidateRevision: 1, layoutRevision: 1, displayRevision: 7,
+            absoluteIndices: [0, 1], highlight: 0,
+            promotionStableIDs: [0: 10, 1: 11],
+            aiPromotedIndices: [0, 1]
         ))
-        XCTAssertTrue(h.controller.selectCandidate(payload: displayPayload), "stale 载荷仍然消费")
-        XCTAssertTrue(h.client.inserted.isEmpty, "composition 与 raw 不符时不得上屏")
-        XCTAssertEqual(h.backend.raw, "hcde", "stale 载荷不得改动 raw composition")
-        XCTAssertNotNil(h.controller.selectCandidate(payload: payload), "raw 一致的载荷可提交")
-        XCTAssertEqual(h.client.inserted, ["hcde"], "raw 一致的载荷必须上屏")
-        XCTAssertNil(h.backend.lastSelectedIndex, "英语提交不得走 Rust .select")
+        MainActor.assumeIsolated {
+            h.panel.show(frame: frame, cursorRect: .zero, targetScreen: nil, visible: visible)
+        }
+        let view = h.panel.listView
+        XCTAssertFalse(view.showsPromotionStar(for: 0), "英语 L1 不得画 AI 星标")
+        XCTAssertTrue(view.showsPromotionStar(for: 1), "中文 promoted 槽位保持原有星标行为")
+
+        let layout = try XCTUnwrap(view.currentLayout())
+        let englishCell = try XCTUnwrap(layout.cells.first { $0.absoluteIndex == 0 })
+        XCTAssertNil(view.promotionStarRect(for: englishCell), "英语 L1 不预留星标宽度")
     }
 
-    /// supplement-only 布局（零中文候选）里数字键必须命中真正的补充槽：
-    /// keyCode 19 = 数字 2 → 第 2 个英文候选 `application`。
-    func testSupplementOnlyDigitSlotCommitsSecondEnglishWord() throws {
-        let h = try makeHarness(backendCandidates: [])
-        h.controller.englishLexicon = EnglishLexiconProvider(
-            data: Data("apple\tesdb-40\napplication\tesdb-60\n".utf8)
-        )
-        typeKeys("app", into: h)
-
-        XCTAssertTrue(h.controller.handle(keyEvent("2", keyCode: 19), client: h.client),
-                      "补充槽数字必须被消耗")
-        XCTAssertEqual(h.client.inserted, ["application"], "数字 2 必须提交第 2 个英文候选")
-        XCTAssertNil(h.backend.lastSelectedIndex, "英语提交不得走 Rust .select")
-        XCTAssertEqual(h.backend.raw, "", "提交后拼音组合必须被清掉")
-    }
-
-    /// supplement-only 布局里没有对应槽位的数字必须交还应用：消费返回 false、
-    /// 不插入任何内容、也不改 raw 组合（旧守卫会静默吞掉数字）。
-    func testSupplementOnlyInvalidDigitIsReturnedToApp() throws {
-        let h = try makeHarness(backendCandidates: [])
-        h.controller.englishLexicon = EnglishLexiconProvider(
-            data: Data("apple\tesdb-40\napplication\tesdb-60\n".utf8)
-        )
-        typeKeys("app", into: h)
-        XCTAssertEqual(MainActor.assumeIsolated { h.panel.l2Supplements }.count, 2,
-                       "前提：零中文候选时两个英文补充槽都已画出")
-
-        XCTAssertFalse(h.controller.handle(keyEvent("5", keyCode: 23), client: h.client),
-                       "没有第 5 个可见槽时数字必须交还应用")
-        XCTAssertTrue(h.client.inserted.isEmpty, "交还按键不得插入任何内容")
-        XCTAssertEqual(h.backend.raw, "app", "交还按键不得改动 raw 组合")
-    }
-
-    /// 云端 L2 在场时重绘（英语注入会被再次调用）不得抹掉 L2 的高亮 / 焦点；
-    /// Space 仍由 L2 域消费，绝不回落到英文补充槽上屏。
-    func testEnglishInjectionAfterRedrawKeepsCloudL2Focus() throws {
-        let h = try makeHarness(backendCandidates: ["你", "拟"], backendEmitsSlices: true)
-        h.controller.englishLexicon = EnglishLexiconProvider(
-            data: Data("ni\tesdb-40\n".utf8)
-        )
+    /// 重绘（无英语注入后）仍不得抹掉云端 L2 的补充槽 / 高亮 / 焦点。
+    func testRedrawPreservesCloudL2FocusWithoutEnglishInjection() throws {
+        let h = try makeHarness(backendCandidates: ["你", "拟"], backendKeySpans: [2, 2],
+                                backendEmitsSlices: true)
         typeKeys("ni", into: h)
 
-        // 模拟 Track B 发布云端 L2 后用户 Tab 到首个 L2 槽。
         let stamp = L2SelectionStamp(requestID: 9, compositionRevision: 2,
                                      configRevision: 3, privacyRevision: 4)
         let generation = try XCTUnwrap(MainActor.assumeIsolated { h.panel.currentFrame?.generation })
@@ -1233,23 +1117,13 @@ final class ControllerInputV2Tests: XCTestCase {
             h.panel.setL2Highlight(0)
         }
         h.controller.supplementFocus = 0
-
-        // 重绘会再次调用 `injectEnglishSupplements`：英语注入不得改写云端 L2 域。
         h.controller.seedDisplayForTesting(h.backend.frame())
 
         XCTAssertEqual(MainActor.assumeIsolated { h.panel.l2Supplements }.map(\.text), ["尼"],
                        "重绘不得丢弃已发布的云端 L2 补充槽")
         XCTAssertEqual(MainActor.assumeIsolated { h.panel.l2Highlight }, 0,
-                       "英语注入不得抹掉云端 L2 的高亮")
-        XCTAssertEqual(h.controller.supplementFocus, 0, "英语注入不得抹掉云端 L2 的焦点")
-        let payload = try XCTUnwrap(MainActor.assumeIsolated { h.panel.l2SelectionPayload(at: 0) })
-        XCTAssertTrue(payload.isL2, "L2 槽位身份必须仍是独立 token 域")
-
-        // Space 仍走 L2 选择（无 validated overlay 时按 stale 消费），绝不上屏英文。
-        XCTAssertTrue(h.controller.handle(keyEvent(" ", keyCode: 49), client: h.client),
-                      "L2 焦点存在时 Space 必须由 L2 域消费")
-        XCTAssertTrue(h.client.inserted.isEmpty, "Space 不得回落到英文补充槽上屏")
-        XCTAssertNil(h.backend.lastSelectedIndex, "L2 选择不得折算成 L1 select")
+                       "重绘不得抹掉云端 L2 的高亮")
+        XCTAssertEqual(h.controller.supplementFocus, 0, "重绘不得抹掉云端 L2 的焦点")
     }
 
     private func typeKeys(_ keys: String, into h: Harness) {
@@ -1274,6 +1148,7 @@ final class ControllerInputV2Tests: XCTestCase {
     private func makeHarness(backendCandidates: [String] = [],
                              backendKeySpans: [Int]? = nil,
                              backendCandidateKinds: [CandidateItem.Kind]? = nil,
+                             backendEnglishFlags: [Bool]? = nil,
                              backendEmitsSlices: Bool = false,
                              backendDisplayPinyin: String? = nil,
                              storeIsUnreadable: Bool = false) throws -> Harness {
@@ -1292,6 +1167,7 @@ final class ControllerInputV2Tests: XCTestCase {
         let backend = ASCIIOnlyComposingBackend(candidateTexts: backendCandidates,
                                                 candidateKeySpans: backendKeySpans,
                                                 candidateKinds: backendCandidateKinds,
+                                                englishFlags: backendEnglishFlags,
                                                 emitsCandidateSlices: backendEmitsSlices,
                                                 displayPinyin: backendDisplayPinyin)
         let panel = CandidatePanelController()
@@ -1360,6 +1236,9 @@ private final class ASCIIOnlyComposingBackend: HostBackend {
     private let candidateKeySpans: [Int]?
     /// 每个候选的 kind；`nil`（默认）表示普通中文词候选。
     private let candidateKinds: [CandidateItem.Kind]?
+    /// 每个候选是否带 `LX_CAND_FLAG_ENGLISH`；`nil`（默认）表示都不带。
+    /// 模拟 Rust EnglishLayer 产出的英语 L1 候选。
+    private let englishFlags: [Bool]?
     /// 是否像真实 FFI 那样按分页返回候选切片。
     ///
     /// 默认关闭：既有控制器测试（数字槽位 / 混合 ASCII 句号）以「headless 面板没有可见
@@ -1374,10 +1253,12 @@ private final class ASCIIOnlyComposingBackend: HostBackend {
 
     init(candidateTexts: [String] = [], candidateKeySpans: [Int]? = nil,
          candidateKinds: [CandidateItem.Kind]? = nil,
+         englishFlags: [Bool]? = nil,
          emitsCandidateSlices: Bool = false, displayPinyin: String? = nil) {
         self.candidateTexts = candidateTexts
         self.candidateKeySpans = candidateKeySpans
         self.candidateKinds = candidateKinds
+        self.englishFlags = englishFlags
         self.emitsCandidateSlices = emitsCandidateSlices
         self.displayPinyin = displayPinyin
     }
@@ -1484,7 +1365,9 @@ private final class ASCIIOnlyComposingBackend: HostBackend {
         return candidateTexts.enumerated().map { index, text -> CandidateItem in
             let span = candidateKeySpans.flatMap { $0.indices.contains(index) ? $0[index] : nil } ?? fullSpan
             let kind = candidateKinds.flatMap { $0.indices.contains(index) ? $0[index] : nil } ?? .word
-            return CandidateItem(text: text, keySpan: span, kind: kind, source: .static)
+            let flags: UInt32 = (englishFlags.flatMap { $0.indices.contains(index) ? $0[index] : nil } ?? false)
+                ? CandidateItem.Flag.english : 0
+            return CandidateItem(text: text, keySpan: span, kind: kind, source: .static, flags: flags)
         }
     }
 

@@ -1109,11 +1109,12 @@ final class CandidateListView: NSView {
         guard let lead = leadEnglish, !lead.text.isEmpty else { return nil }
         let insets = theme.contentInsets
         supplementNumberColumnWidth = CGFloat(legacyNumberColumn().width)
-        let width = supplementWidth(lead.text)
+        let width = supplementWidth(lead.text, showsStar: false)
         guard width > 0 else { return nil }
         let cell = CandidateSupplementCell(index: -1, text: lead.text,
                                           frame: CGRect(x: insets.left, y: contentTop,
-                                                        width: width, height: theme.rowHeight))
+                                                        width: width, height: theme.rowHeight),
+                                          isEnglish: true)
         var layoutWidth = cell.frame.maxX + insets.right
         if enforceScreenWidthLimit, let screenWidthLimit, screenWidthLimit.isFinite, screenWidthLimit > 0 {
             layoutWidth = min(layoutWidth, screenWidthLimit)
@@ -1146,7 +1147,7 @@ final class CandidateListView: NSView {
         guard let lead = leadEnglish, !lead.text.isEmpty else { return base }
         let insets = theme.contentInsets
         let rowHeight = base.cells.map(\.frame.height).max() ?? theme.rowHeight
-        let width = supplementWidth(lead.text)
+        let width = supplementWidth(lead.text, showsStar: false)
         guard width > 0 else { return base }
         let top = (base.cells.map(\.frame.minY) + base.supplementCells.map(\.frame.minY)).min() ?? contentTop
         let horizontalCollapsed = base.orientation == .horizontal && !base.expanded && base.footer == nil
@@ -1154,7 +1155,8 @@ final class CandidateListView: NSView {
             let shift = width + Self.horizontalSpacing
             let cell = CandidateSupplementCell(
                 index: -1, text: lead.text,
-                frame: CGRect(x: insets.left, y: top, width: width, height: rowHeight)
+                frame: CGRect(x: insets.left, y: top, width: width, height: rowHeight),
+                isEnglish: true
             )
             return CandidatePanelLayout(
                 orientation: base.orientation,
@@ -1170,7 +1172,8 @@ final class CandidateListView: NSView {
                 footer: base.footer,
                 supplementCells: base.supplementCells.map {
                     CandidateSupplementCell(index: $0.index, text: $0.text,
-                                            frame: $0.frame.offsetBy(dx: shift, dy: 0))
+                                            frame: $0.frame.offsetBy(dx: shift, dy: 0),
+                                            isEnglish: $0.isEnglish)
                 },
                 supplementHighlight: base.supplementHighlight,
                 leadCell: cell,
@@ -1180,7 +1183,8 @@ final class CandidateListView: NSView {
         let shift = rowHeight + theme.itemSpacing
         let cell = CandidateSupplementCell(
             index: -1, text: lead.text,
-            frame: CGRect(x: insets.left, y: top, width: width, height: rowHeight)
+            frame: CGRect(x: insets.left, y: top, width: width, height: rowHeight),
+            isEnglish: true
         )
         let footer = base.footer.map { footer -> CandidateFooterLayout in
             CandidateFooterLayout(
@@ -1205,7 +1209,8 @@ final class CandidateListView: NSView {
             footer: footer,
             supplementCells: base.supplementCells.map {
                 CandidateSupplementCell(index: $0.index, text: $0.text,
-                                        frame: $0.frame.offsetBy(dx: 0, dy: shift))
+                                        frame: $0.frame.offsetBy(dx: 0, dy: shift),
+                                        isEnglish: $0.isEnglish)
             },
             supplementHighlight: base.supplementHighlight,
             leadCell: cell,
@@ -1228,12 +1233,13 @@ final class CandidateListView: NSView {
         var cells: [CandidateSupplementCell] = []
         cells.reserveCapacity(supplements.count)
         for (index, item) in supplements.enumerated() {
-            let width = supplementWidth(item.text)
+            let width = supplementWidth(item.text, showsStar: !item.isEnglish)
             guard width > 0 else { break }
             cells.append(CandidateSupplementCell(
                 index: index,
                 text: item.text,
-                frame: CGRect(x: x, y: contentTop, width: width, height: rowHeight)
+                frame: CGRect(x: x, y: contentTop, width: width, height: rowHeight),
+                isEnglish: item.isEnglish
             ))
             x += width + Self.horizontalSpacing
         }
@@ -1341,9 +1347,10 @@ final class CandidateListView: NSView {
         return side + inset + Self.supplementStarSpacing + 1
     }
 
-    /// 单个补充候选的绘制宽度：数字列 + 间距 + 文本 + 星标预留。
-    func supplementWidth(_ text: String) -> CGFloat {
-        supplementLeadingWidth() + textWidth(text, font: theme.candidateFont) + supplementStarReserve()
+    /// 单个补充候选的绘制宽度：数字列 + 间距 + 文本；云端候选额外预留星标。
+    func supplementWidth(_ text: String, showsStar: Bool = true) -> CGFloat {
+        supplementLeadingWidth() + textWidth(text, font: theme.candidateFont)
+            + (showsStar ? supplementStarReserve() : 0)
     }
 
     /// L2 补充候选的低注意力右上角星标几何。
@@ -1390,13 +1397,14 @@ final class CandidateListView: NSView {
         var cells: [CandidateSupplementCell] = []
         cells.reserveCapacity(supplements.count)
         for (offset, item) in supplements.enumerated() {
-            let ideal = supplementWidth(item.text)
+            let ideal = supplementWidth(item.text, showsStar: !item.isEnglish)
             let width = ideal
             guard width > 0 else { break }
             cells.append(CandidateSupplementCell(
                 index: offset,
                 text: item.text,
-                frame: CGRect(x: x, y: anchor.frame.minY, width: width, height: anchor.frame.height)
+                frame: CGRect(x: x, y: anchor.frame.minY, width: width, height: anchor.frame.height),
+                isEnglish: item.isEnglish
             ))
             x += width + Self.horizontalSpacing
         }
@@ -1417,7 +1425,9 @@ final class CandidateListView: NSView {
         )
         // 屏幕硬约束下首行已满：剩余补充候选另起一行 AI 专属行（L1 cell 不动、不重编号）。
         guard cells.count < supplements.count else { return firstRow }
-        let remaining = supplements.enumerated().dropFirst(cells.count).map { (index: $0.offset, text: $0.element.text) }
+        let remaining = supplements.enumerated().dropFirst(cells.count).map {
+            (index: $0.offset, text: $0.element.text, isEnglish: $0.element.isEnglish)
+        }
         guard !remaining.isEmpty else { return firstRow }
         let row = appendingSupplementRow(to: firstRow, insets: insets, items: remaining)
         guard !row.supplementCells.isEmpty else { return firstRow }
@@ -1443,23 +1453,26 @@ final class CandidateListView: NSView {
     ///   绘制顺序）；`nil` 表示全部补充项。
     private func appendingSupplementRow(to base: CandidatePanelLayout,
                                         insets: NSEdgeInsets,
-                                        items: [(index: Int, text: String)]? = nil) -> CandidatePanelLayout {
+                                        items: [(index: Int, text: String, isEnglish: Bool)]? = nil) -> CandidatePanelLayout {
         let rowHeight = base.cells.map(\.frame.height).max() ?? theme.rowHeight
         let gap = theme.itemSpacing
         // 展开态底栏贴原内容底缘：补充行画在底栏之下；竖排直接在内容底缘之下。
         let rowTop = base.size.height + gap
         var x = insets.left
         var cells: [CandidateSupplementCell] = []
-        let pending = items ?? supplements.enumerated().map { (index: $0.offset, text: $0.element.text) }
+        let pending = items ?? supplements.enumerated().map {
+            (index: $0.offset, text: $0.element.text, isEnglish: $0.element.isEnglish)
+        }
         cells.reserveCapacity(pending.count)
         for item in pending {
-            let ideal = supplementWidth(item.text)
+            let ideal = supplementWidth(item.text, showsStar: !item.isEnglish)
             let width = ideal
             guard width > 0 else { break }
             cells.append(CandidateSupplementCell(
                 index: item.index,
                 text: item.text,
-                frame: CGRect(x: x, y: rowTop, width: width, height: rowHeight)
+                frame: CGRect(x: x, y: rowTop, width: width, height: rowHeight),
+                isEnglish: item.isEnglish
             ))
             x += width + Self.horizontalSpacing
         }
@@ -1604,7 +1617,7 @@ final class CandidateListView: NSView {
             if let footer = layout.footer { drawFooter(footer) }
         }
         for cell in layout.cells {
-            let selected = cell.absoluteIndex == snapshot?.highlight
+            let selected = cell.absoluteIndex == layout.l1Highlight
             if selected {
                 // 不透明胶囊：高 pillHeight，圆端（radius = pillHeight / 2），行内垂直居中。
                 let pill = Self.pillRect(for: cell.frame, pillHeight: theme.pillHeight, expanded: grid)
@@ -1637,17 +1650,20 @@ final class CandidateListView: NSView {
         }
         // L2 补充候选：星标 + 文本；可选时支持独立高亮胶囊（不占 L1 编号 / payload）。
         for supplement in layout.supplementCells {
+            let isEnglish = supplement.isEnglish
             drawSupplement(supplement,
                            label: layout.numberLabel(forSupplementIndex: supplement.index),
                            selected: supplement.index == layout.supplementHighlight,
-                           column: column)
+                           column: column,
+                           showsStar: !isEnglish)
         }
         // lead 英文槽：画在 L1 第一格之前（几何已由布局决定），占展示序号 1。
         if let lead = layout.leadCell {
             drawSupplement(lead,
                            label: layout.leadNumberLabel,
                            selected: layout.leadHighlight,
-                           column: column)
+                           column: column,
+                           showsStar: false)
         }
         // 收起态：竖分隔 + chevron；展开态没有可见收起控件（N4 观测），control 帧只服务 AX。
         if !grid, let controlFrame = layout.controlFrame {
@@ -1857,11 +1873,12 @@ final class CandidateListView: NSView {
                                withAttributes: attributes)
     }
 
-    /// 绘制一个 L2 补充候选：数字标签 + 低注意力右上角星标 + 完整测量文本。
+    /// 绘制一个补充候选：数字标签 + 文本；只有云端 AI 候选显示星标。
     private func drawSupplement(_ supplement: CandidateSupplementCell,
                                 label: String?,
                                 selected: Bool,
-                                column: NumberColumn) {
+                                column: NumberColumn,
+                                showsStar: Bool) {
         if selected {
             let pill = Self.pillRect(for: supplement.frame, pillHeight: theme.pillHeight)
             theme.selectionFill.setFill()
@@ -1879,12 +1896,12 @@ final class CandidateListView: NSView {
         }
         let leading = CGFloat(column.width) + Self.numberLabelSpacing
         let textHeight = ceil(theme.candidateFont.ascender - theme.candidateFont.descender)
-        let textWidth = max(supplement.frame.width - leading - supplementStarReserve(), 0)
+        let textWidth = max(supplement.frame.width - leading - (showsStar ? supplementStarReserve() : 0), 0)
         let rect = CGRect(x: supplement.frame.minX + leading,
                           y: supplement.frame.midY - textHeight / 2 - Self.textBaselineLift,
                           width: textWidth,
                           height: textHeight)
-        if let star = supplementStarRect(for: supplement) {
+        if showsStar, let star = supplementStarRect(for: supplement) {
             (selected ? theme.selectedTextColor : theme.annotationColor).setFill()
             CorrectionAccent.starPath(center: CGPoint(x: star.midX, y: star.midY),
                                       side: star.width).fill()
@@ -1933,12 +1950,12 @@ final class CandidateListView: NSView {
             }
             return elements
         }
-        guard let snapshot, let layout = currentLayout() else { return [] }
+        guard let layout = currentLayout() else { return [] }
         let cells: [NSAccessibilityElement] = layout.cells.map { cell in
             let element = NSAccessibilityElement()
             element.setAccessibilityRole(.staticText)
             element.setAccessibilityLabel(accessibilityLabel(for: cell.absoluteIndex, layout: layout))
-            element.setAccessibilitySelected(cell.absoluteIndex == snapshot.highlight)
+            element.setAccessibilitySelected(cell.absoluteIndex == layout.l1Highlight)
             element.setAccessibilityFrame(screenRect(for: cell.frame))
             element.setAccessibilityParent(self)
             return element

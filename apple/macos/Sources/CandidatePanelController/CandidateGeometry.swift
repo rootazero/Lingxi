@@ -205,11 +205,14 @@ public struct CandidateSupplementCell: Equatable, Sendable {
     public let text: String
     /// 与 L1 首行同高的绘制帧。
     public let frame: CGRect
+    /// 是否本地英语词库候选；英语不显示 AI 星标。
+    public let isEnglish: Bool
 
-    public init(index: Int, text: String, frame: CGRect) {
+    public init(index: Int, text: String, frame: CGRect, isEnglish: Bool = false) {
         self.index = index
         self.text = text
         self.frame = frame
+        self.isEnglish = isEnglish
     }
 }
 
@@ -270,6 +273,11 @@ public struct CandidatePanelLayout: Equatable, Sendable {
         self.supplementHighlight = supplementHighlight
         self.leadCell = leadCell
         self.leadHighlight = leadCell == nil ? false : leadHighlight
+    }
+
+    /// 真实绘制 / AX 的 L1 高亮。lead 获得焦点时，L1 不能再同时显示选中态。
+    public var l1Highlight: UInt32? {
+        leadCell != nil && leadHighlight ? nil : highlight
     }
 
     /// lead 英文槽占用的展示序号偏移：有 lead 时 L1 / 补充槽的编号整体后移一位。
@@ -753,11 +761,13 @@ public extension CandidatePanelLayout {
             dividers: dividers,
             footer: footer,
             supplementCells: supplementCells.map {
-                CandidateSupplementCell(index: $0.index, text: $0.text, frame: fit($0.frame))
+                CandidateSupplementCell(index: $0.index, text: $0.text,
+                                        frame: fit($0.frame), isEnglish: $0.isEnglish)
             },
             supplementHighlight: supplementHighlight,
             leadCell: leadCell.map {
-                CandidateSupplementCell(index: $0.index, text: $0.text, frame: fit($0.frame))
+                CandidateSupplementCell(index: $0.index, text: $0.text,
+                                        frame: fit($0.frame), isEnglish: $0.isEnglish)
             },
             leadHighlight: leadHighlight
         )

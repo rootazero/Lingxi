@@ -114,7 +114,9 @@ final class LeadEnglishPanelTests: XCTestCase {
         XCTAssertEqual(shifted.cells.count, base.cells.count, "lead 不进入 cells")
         XCTAssertEqual(panel.firstRowAbsoluteIndices, baseFirstRow, "firstRowCount / 首行下标不变")
         XCTAssertEqual(shifted.numberedRows, baseNumbers, "数字行链不含 lead")
-        XCTAssertEqual(shifted.highlight, base.highlight, "L1 高亮绝对下标不变")
+        XCTAssertTrue(shifted.leadHighlight)
+        XCTAssertNil(shifted.l1Highlight, "lead 聚焦时 L1 不能同时显示高亮")
+        XCTAssertEqual(shifted.highlight, base.highlight, "L1 高亮绝对下标仍保留供导航状态使用")
         XCTAssertEqual(shifted.supplementCells, base.supplementCells)
     }
 

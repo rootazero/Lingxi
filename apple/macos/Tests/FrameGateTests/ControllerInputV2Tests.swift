@@ -965,36 +965,31 @@ final class ControllerInputV2Tests: XCTestCase {
         XCTAssertEqual(h.backend.raw, "")
     }
 
-    /// Full-span Chinese candidates do not suppress an exact English lead. The English lead
-    /// remains a separate Swift presentation/selection domain while L1 stays intact.
-    func testExactEnglishLeadCoexistsWithFullSpanChineseCandidates() throws {
-        let h = try makeHarness(backendCandidates: ["啊", "阿"], backendKeySpans: [3, 3],
-                             backendEmitsSlices: true)
-        h.controller.englishLexicon = EnglishLexiconProvider(
-            data: Data("app\tesdb-20\napple\tesdb-40\n".utf8)
-        )
-        typeKeys("app", into: h)
+    /// Full-span Chinese candidates suppress an exact English match. This keeps high-frequency
+    /// Xiaohe words such as `hove → 或者` and `bung → 不能` ahead of English lookups.
+    func testExactEnglishLeadIsSuppressedByFullSpanChineseCandidates() throws {
+        for (word, chinese) in [("hove", "或者"), ("bung", "不能")] {
+            let h = try makeHarness(backendCandidates: [chinese],
+                                    backendKeySpans: [word.utf8.count],
+                                    backendEmitsSlices: true)
+            h.controller.englishLexicon = EnglishLexiconProvider(
+                data: Data("\(word)\tesdb-40\n\(word)ing\tesdb-60\n".utf8)
+            )
+            typeKeys(word, into: h)
 
-        XCTAssertEqual(MainActor.assumeIsolated { h.panel.leadEnglish?.text }, "app")
-        XCTAssertEqual(MainActor.assumeIsolated { h.panel.l2Supplements }.map(\.text), [])
-        XCTAssertEqual(MainActor.assumeIsolated { h.panel.visibleSelectionPayload(forSlot: 0)?.target },
-                       .english(text: "app", composition: "app"))
-        XCTAssertEqual(MainActor.assumeIsolated { h.panel.visibleSelectionPayload(forSlot: 1)?.absoluteIndex }, 0)
-        XCTAssertEqual(MainActor.assumeIsolated { h.panel.visibleSelectionPayload(forSlot: 2)?.absoluteIndex }, 1)
-
-        XCTAssertTrue(h.controller.handle(keyEvent(" ", keyCode: 49), client: h.client),
-                      "lead English must own Space when it is the first candidate")
-        XCTAssertEqual(h.client.inserted, ["app"])
-        XCTAssertNil(h.backend.lastSelectedIndex, "English lead must not call Rust select")
-        XCTAssertEqual(h.backend.raw, "")
+            XCTAssertNil(MainActor.assumeIsolated { h.panel.leadEnglish },
+                         "完整中文覆盖时不得让英语抢首位：\(word)")
+            XCTAssertTrue(MainActor.assumeIsolated { h.panel.l2Supplements }.isEmpty)
+            XCTAssertEqual(MainActor.assumeIsolated { h.panel.visibleSelectionPayload(forSlot: 0)?.absoluteIndex }, 0)
+        }
     }
 
-    /// Native Xiaohe behavior covers the three reported exact words: every exact raw token
-    /// becomes the lead while the Chinese candidate list remains available underneath.
+    /// Native Xiaohe behavior covers the three reported exact words when Chinese only covers
+    /// a prefix: every exact raw token becomes the lead while L1 remains underneath.
     func testReportedEnglishWordsBecomeLeadCandidates() throws {
         for word in ["app", "intel", "application"] {
             let h = try makeHarness(backendCandidates: ["候选"],
-                                    backendKeySpans: [word.utf8.count],
+                                    backendKeySpans: [max(word.utf8.count - 1, 1)],
                                     backendEmitsSlices: true)
             h.controller.englishLexicon = EnglishLexiconProvider(
                 data: Data("\(word)\tesdb-40\n\(word)ing\tesdb-60\n".utf8)

@@ -3216,10 +3216,10 @@ public final class InputController: IMKInputController {
         } else {
             query = englishLexicon.lexicon.lookup(matching: composition, limit: 2)
         }
-        // 两字母及单字母组合更常见于中文拼音 / 双拼中间态（`ni`、`an`、`t`），
-        // 不能因为词表也收录这些短词就抢走中文的 Space / 导航语义。原生英语候选
-        // 只在可识别的完整 ASCII 词形上置首；三字母起才允许 exact lead。
-        let lead = composition.utf8.count >= 3
+        // Exact English only leads when no Chinese candidate covers the complete raw token.
+        // A full-span local Chinese word such as Xiaohe `hove → 或者` or `bung → 不能`
+        // must keep Chinese priority even if the English lexicon also has an exact match.
+        let lead = composition.utf8.count >= 3 && !frame.suppressesEnglishSupplements
             ? query.exact.map { L2SupplementCandidate(english: $0.text, composition: composition) }
             : nil
         let words: [String]

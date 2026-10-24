@@ -31,6 +31,7 @@ pub(super) fn setup() -> (*mut LxHost, LearnLog) {
         fuzzy_mask: 0,
         reserved0: 0,
         reserved1: 0,
+        english_path: bytes(""),
     };
     let mut host = core::ptr::null_mut();
     assert_eq!(unsafe { lx_host_create(&cfg, &mut host) }, LxStatus::Ok);

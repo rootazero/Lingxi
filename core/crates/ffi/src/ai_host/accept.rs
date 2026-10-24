@@ -98,6 +98,11 @@ mod tests {
             fuzzy_mask: 0,
             reserved0: 0,
             reserved1: 0,
+            english_path: LxBytes {
+                ptr: core::ptr::null(),
+                len: 0,
+                _pad: 0,
+            },
         };
         let mut host = core::ptr::null_mut();
         assert_eq!(unsafe { lx_host_create(&config, &mut host) }, LxStatus::Ok);

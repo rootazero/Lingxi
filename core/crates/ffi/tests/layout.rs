@@ -53,18 +53,21 @@ fn lx_preedit_layout() {
 
 #[test]
 fn lx_candidate_layout() {
+    assert_eq!(size_of::<LxCandidateV1>(), 32);
+    assert_eq!(offset_of!(LxCandidateV1, _pad), 28);
     assert_eq!(size_of::<LxCandidate>(), 32);
     assert_eq!(align_of::<LxCandidate>(), 8);
     assert_eq!(offset_of!(LxCandidate, text), 0);
     assert_eq!(offset_of!(LxCandidate, key_span), 16);
     assert_eq!(offset_of!(LxCandidate, kind), 20);
     assert_eq!(offset_of!(LxCandidate, source), 24);
-    assert_eq!(offset_of!(LxCandidate, _pad), 28);
+    assert_eq!(offset_of!(LxCandidate, flags), 28);
 }
 
 #[test]
 fn lx_frame_layout() {
-    assert_eq!(size_of::<LxFrame>(), 112);
+    assert_eq!(size_of::<LxFrameV1>(), 112);
+    assert_eq!(size_of::<LxFrame>(), 120);
     assert_eq!(align_of::<LxFrame>(), 8);
     assert_eq!(offset_of!(LxFrame, size), 0);
     assert_eq!(offset_of!(LxFrame, version), 4);
@@ -84,13 +87,15 @@ fn lx_frame_layout() {
     assert_eq!(offset_of!(LxFrame, error_code), 88);
     assert_eq!(offset_of!(LxFrame, error_flags), 92);
     assert_eq!(offset_of!(LxFrame, error_detail), 96);
+    assert_eq!(offset_of!(LxFrame, candidate_abi_version), 112);
+    assert_eq!(offset_of!(LxFrame, candidate_stride), 116);
 }
 
 #[test]
 fn lx_host_config_layout() {
     // v3（settings UI Task 6，2026-10-21）：尾部新增 `max_candidates` / `fuzzy_mask` /
     // 两个保留字段；v1（48）/ v2（56）只是读取视图，不再是当前布局。
-    assert_eq!(size_of::<LxHostConfig>(), 72);
+    assert_eq!(size_of::<LxHostConfig>(), 88);
     assert_eq!(align_of::<LxHostConfig>(), 8);
     assert_eq!(offset_of!(LxHostConfig, size), 0);
     assert_eq!(offset_of!(LxHostConfig, version), 4);
@@ -103,6 +108,7 @@ fn lx_host_config_layout() {
     assert_eq!(offset_of!(LxHostConfig, fuzzy_mask), 56);
     assert_eq!(offset_of!(LxHostConfig, reserved0), 60);
     assert_eq!(offset_of!(LxHostConfig, reserved1), 64);
+    assert_eq!(offset_of!(LxHostConfig, english_path), 72);
 }
 
 /// settings UI Task 6：四个新增只读 / 快照类型的 size / align / 逐字段 offset。
@@ -178,7 +184,8 @@ fn settings_snapshot_layout_exact() {
 fn abi_version_and_event_tags() {
     assert_eq!(LX_ABI_VERSION, 1);
     // host config 版本与 `LX_ABI_VERSION` 独立演进；v2 是只读兼容视图。
-    assert_eq!(LX_HOST_CONFIG_VERSION, 3);
+    assert_eq!(LX_HOST_CONFIG_VERSION, 4);
+    assert_eq!(LX_HOST_CONFIG_VERSION_V3, 3);
     assert_eq!(LX_HOST_CONFIG_VERSION_V2, 2);
     assert_eq!(LX_EV_NONE, 0);
     assert_eq!(LX_EV_CHAR, 1);
@@ -264,10 +271,9 @@ fn slice_view_layout_exact() {
     assert_eq!(offset_of!(LxSliceRequest, flags), 24);
     assert_eq!(offset_of!(LxSliceRequest, reserved0), 28);
 
-    assert_eq!(
-        (size_of::<LxSliceResult>(), align_of::<LxSliceResult>()),
-        (48, 8)
-    );
+    assert_eq!(size_of::<LxSliceResultV1>(), 48);
+    assert_eq!(size_of::<LxSliceResult>(), 56);
+    assert_eq!(align_of::<LxSliceResult>(), 8);
     assert_eq!(offset_of!(LxSliceResult, size), 0);
     assert_eq!(offset_of!(LxSliceResult, version), 4);
     assert_eq!(offset_of!(LxSliceResult, generation), 8);
@@ -277,6 +283,8 @@ fn slice_view_layout_exact() {
     assert_eq!(offset_of!(LxSliceResult, count), 32);
     assert_eq!(offset_of!(LxSliceResult, has_more), 36);
     assert_eq!(offset_of!(LxSliceResult, items), 40);
+    assert_eq!(offset_of!(LxSliceResult, candidate_abi_version), 48);
+    assert_eq!(offset_of!(LxSliceResult, candidate_stride), 52);
 
     assert_eq!(
         (size_of::<LxViewRequest>(), align_of::<LxViewRequest>()),

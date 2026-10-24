@@ -80,6 +80,8 @@ const fn empty_frame(session_id: u64) -> LxFrame {
         error_code: LxStatus::Ok as u32,
         error_flags: 0,
         error_detail: EMPTY_BYTES,
+        candidate_abi_version: crate::abi::LX_CANDIDATE_ABI_VERSION,
+        candidate_stride: core::mem::size_of::<LxCandidate>() as u32,
     }
 }
 
@@ -284,7 +286,7 @@ impl FrameStore {
                 key_span: u32::from(candidate.key_span),
                 kind: candidate_kind(candidate.kind),
                 source,
-                _pad: 0,
+                flags: 0,
             });
         }
 
@@ -338,6 +340,8 @@ impl FrameStore {
             error_code: LxStatus::Ok as u32,
             error_flags: 0,
             error_detail: EMPTY_BYTES,
+            candidate_abi_version: crate::abi::LX_CANDIDATE_ABI_VERSION,
+            candidate_stride: core::mem::size_of::<LxCandidate>() as u32,
         };
 
         Some(ptr::addr_of!(self.frame))

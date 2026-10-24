@@ -30,11 +30,11 @@ use pinyin::FuzzyMask;
 
 use crate::abi::{
     LX_ABI_VERSION, LX_DICTIONARY_INFO_VERSION, LX_FUZZY_MASK_ALL, LX_HOST_CONFIG_VERSION,
-    LX_HOST_CONFIG_VERSION_V2, LX_LEARNING_STATISTICS_VERSION, LX_MAX_CANDIDATES_LIMIT,
-    LX_PAGE_SIZE_LIMIT, LX_SCHEME_INFO_VERSION, LX_SETTINGS_RESTART_REQUIRED,
-    LX_SETTINGS_RUNTIME_MUTABLE, LX_SETTINGS_VERSION, LxBytes, LxDictionaryInfo, LxEvent, LxFrame,
-    LxHostConfig, LxHostSettings, LxLearningStatistics, LxSchemeInfo, LxSliceRequest,
-    LxSliceResult, LxStatus, LxViewRequest,
+    LX_HOST_CONFIG_VERSION_V2, LX_HOST_CONFIG_VERSION_V3, LX_LEARNING_STATISTICS_VERSION,
+    LX_MAX_CANDIDATES_LIMIT, LX_PAGE_SIZE_LIMIT, LX_SCHEME_INFO_VERSION,
+    LX_SETTINGS_RESTART_REQUIRED, LX_SETTINGS_RUNTIME_MUTABLE, LX_SETTINGS_VERSION, LxBytes,
+    LxDictionaryInfo, LxEvent, LxFrame, LxHostConfig, LxHostSettings, LxLearningStatistics,
+    LxSchemeInfo, LxSliceRequest, LxSliceResult, LxStatus, LxViewRequest,
 };
 use crate::decode::{DecodedEvent, decode_event, decode_slice_request, decode_view_request};
 use crate::frame::FrameStore;
@@ -660,41 +660,64 @@ struct LxHostConfigV2 {
     jianpin_enabled: u32,
 }
 
+/// v3 `LxHostConfig` 视图（72 字节）：英语路径尚未进入 ABI。
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct LxHostConfigV3 {
+    size: u32,
+    version: u32,
+    dict_path: LxBytes,
+    learn_dir: LxBytes,
+    page_size: u32,
+    scheme: u32,
+    jianpin_enabled: u32,
+    max_candidates: u32,
+    fuzzy_mask: u32,
+    reserved0: u32,
+    reserved1: u32,
+}
+
 const V1_SIZE: u32 = core::mem::size_of::<LxHostConfigV1>() as u32;
 const V2_SIZE: u32 = core::mem::size_of::<LxHostConfigV2>() as u32;
-const V3_SIZE: u32 = core::mem::size_of::<LxHostConfig>() as u32;
+const V3_SIZE: u32 = core::mem::size_of::<LxHostConfigV3>() as u32;
+const V4_SIZE: u32 = core::mem::size_of::<LxHostConfig>() as u32;
 
 // 布局冻结：v1 = 48、v2 = 56（`jianpin_enabled` 在偏移 48）、v3 = 72（`max_candidates`
-// 在偏移 52、`fuzzy_mask` 在 56、两个保留字段在 60 / 64）。
+// 在偏移 52、`fuzzy_mask` 在 56、两个保留字段在 60 / 64）、v4 = 88（`english_path`
+// 在偏移 72）。
 const _: () = assert!(V1_SIZE == 48);
 const _: () = assert!(V2_SIZE == 56);
 const _: () = assert!(V3_SIZE == 72);
+const _: () = assert!(V4_SIZE == 88);
 
 /// v1 / v2 缺失字段的引擎默认值：与 `EngineConfig::new` 的 `max_candidates` 一致。
 const DEFAULT_MAX_CANDIDATES: u32 = LX_MAX_CANDIDATES_LIMIT;
 
 /// 读取并校验 `lx_host_config`（`size` / `version` / `page_size` / `scheme` /
-/// `jianpin_enabled` / `max_candidates` / `fuzzy_mask` / 保留位）。
+/// `jianpin_enabled` / `max_candidates` / `fuzzy_mask` / 保留位 / `english_path`）。
 ///
-/// 版本化读取（settings UI Task 4，2026-10-18；Task 6 扩展 v3，2026-10-21）：先只读偏移 0
+/// 版本化读取（settings UI Task 4，2026-10-18；Task 6 v3，2026-10-21；v4 英语接缝，2026-10-24）：先只读偏移 0
 /// 的 `size`，再按**声明长度**选择视图：
 /// - `size == 48` 读取 [`LxHostConfigV1`]，要求 `version == LX_ABI_VERSION`；
 ///   `jianpin_enabled` 取旧宿主语义 1（简拼开），`max_candidates` 取引擎默认 64，
 ///   `fuzzy_mask` 取 0。
 /// - `size == 56` 读取 [`LxHostConfigV2`]，要求 `version == LX_HOST_CONFIG_VERSION_V2`；
 ///   `max_candidates` 取引擎默认 64，`fuzzy_mask` 取 0。
-/// - `size == 72` 读取公开 [`LxHostConfig`]，要求 `version == LX_HOST_CONFIG_VERSION`，
+/// - `size == 72` 读取私有 [`LxHostConfigV3`]，要求 `version == LX_HOST_CONFIG_VERSION_V3`，
 ///   并校验 `max_candidates ∈ 1..=64`、`fuzzy_mask & !LX_FUZZY_MASK_ALL == 0`、两个保留
-///   字段为 0。
+///   字段为 0；`english_path` 归一为空。
+/// - `size == 88` 读取公开 [`LxHostConfig`]，要求 `version == LX_HOST_CONFIG_VERSION`，
+///   并执行同样的尾部校验，额外验证 `english_path`。
 /// - 其余 `size`，或 `size` / `version` 不匹配 ⇒ `Err(InvalidArgument)`。
 ///
 /// 任何路径都只按声明 `size` 读取，绝不读边界外内存；`size` 是调用方声明，本函数不据此
 /// 推断缓冲区真实长度（调用方仍须保证可读）。
 ///
-/// 返回值只是 Rust 侧的解码载体，**不是**归一化的 v3 视图：`size` / `version` 原样保留
-/// 调用方声明的值（v1 返回 `48` / `LX_ABI_VERSION`），被补齐的只有缺失字段。下游不得把
-/// 返回值当作 72 字节的 v3 布局回写缓冲区，也不得越过声明 `size` 推断缓冲区真实长度。
-///
+/// 返回值只是 Rust 侧的解码载体，**不是**归一化的 v4 视图：`size` / `version` 原样保留
+/// 调用方声明的值（v1 返回 `48` / `LX_ABI_VERSION`，v3 返回 `72` /
+/// `LX_HOST_CONFIG_VERSION_V3`，v4 返回 `88` / `LX_HOST_CONFIG_VERSION`），
+/// 被补齐的只有缺失字段。下游不得把返回值当作 88 字节的 v4 布局回写缓冲区，也不得越过
+/// 声明 `size` 推断缓冲区真实长度。
 /// # Safety
 /// `config` 非空时必须指向一个 `LxHostConfig`（至少 `size` 字段可读）。
 unsafe fn read_config(config: *const LxHostConfig) -> Result<LxHostConfig, LxStatus> {
@@ -723,6 +746,11 @@ unsafe fn read_config(config: *const LxHostConfig) -> Result<LxHostConfig, LxSta
                 fuzzy_mask: 0,
                 reserved0: 0,
                 reserved1: 0,
+                english_path: LxBytes {
+                    ptr: ptr::null(),
+                    len: 0,
+                    _pad: 0,
+                },
             }
         }
         size if size == V2_SIZE => {
@@ -743,9 +771,39 @@ unsafe fn read_config(config: *const LxHostConfig) -> Result<LxHostConfig, LxSta
                 fuzzy_mask: 0,
                 reserved0: 0,
                 reserved1: 0,
+                english_path: LxBytes {
+                    ptr: ptr::null(),
+                    len: 0,
+                    _pad: 0,
+                },
             }
         }
         size if size == V3_SIZE => {
+            let version = unsafe { ptr::read_unaligned(config.cast::<u32>().add(1)) };
+            if version != LX_HOST_CONFIG_VERSION_V3 {
+                return Err(LxStatus::InvalidArgument);
+            }
+            let v3 = unsafe { ptr::read_unaligned(config.cast::<LxHostConfigV3>()) };
+            LxHostConfig {
+                size: v3.size,
+                version: v3.version,
+                dict_path: v3.dict_path,
+                learn_dir: v3.learn_dir,
+                page_size: v3.page_size,
+                scheme: v3.scheme,
+                jianpin_enabled: v3.jianpin_enabled,
+                max_candidates: v3.max_candidates,
+                fuzzy_mask: v3.fuzzy_mask,
+                reserved0: v3.reserved0,
+                reserved1: v3.reserved1,
+                english_path: LxBytes {
+                    ptr: ptr::null(),
+                    len: 0,
+                    _pad: 0,
+                },
+            }
+        }
+        size if size == V4_SIZE => {
             let version = unsafe { ptr::read_unaligned(config.cast::<u32>().add(1)) };
             if version != LX_HOST_CONFIG_VERSION {
                 return Err(LxStatus::InvalidArgument);
@@ -853,7 +911,7 @@ fn event_now_ms(event: &DecodedEvent) -> u64 {
 /// 建立宿主的实现体（无领域词典）。返回待写入 `*out_host` 的句柄，或非 `OK` 状态。
 ///
 /// 等价于 [`create_impl_with_domain`] 传 `None`：`lx_host_create` 的既有行为与 ABI
-/// （v1–v3）保持不变。
+/// （v1–v4 配置）保持不变。
 ///
 /// # Safety
 /// `config` 指向合法 `lx_host_config`（或 null）。
@@ -886,9 +944,12 @@ unsafe fn create_impl_with_domain(
         None => return Err(LxStatus::InvalidArgument),
     };
     let learn_dir = unsafe { read_optional_path(cfg.learn_dir) }?;
+    // v4 carries the optional English resource path. The engine-side English layer is a
+    // follow-up seam; validate and retain the ABI contract here without touching core/engine.
+    let _english_path = unsafe { read_optional_path(cfg.english_path) }?;
     let scheme = scheme_from(cfg.scheme)?;
     let has_learner = learn_dir.is_some();
-    // 词库路径在 v3 已通过 `read_optional_path` 校验为 UTF-8 且不含 NUL，故 `CString::new`
+    // 词库路径在 v2 起已通过 `read_optional_path` 校验为 UTF-8 且不含 NUL，故 `CString::new`
     // 只会在内部布局异常时失败（保守返回参数错误）。
     let dict_path_c = match CString::new(dict_path.to_string_lossy().as_bytes()) {
         Ok(path) => path,
@@ -2266,6 +2327,7 @@ mod tests {
             fuzzy_mask: 0,
             reserved0: 0,
             reserved1: 0,
+            english_path: empty_bytes(),
         }
     }
 
@@ -2955,16 +3017,24 @@ mod tests {
         unsafe { lx_host_destroy(host) };
     }
 
-    /// v3（72 字节、`version == LX_HOST_CONFIG_VERSION`）尾部字段：`max_candidates` /
-    /// `fuzzy_mask` 落进 `EngineConfig`，保留字段必须为 0，越界 / 未定义模糊位必须拒绝。
+    /// v4（88 字节、`version == LX_HOST_CONFIG_VERSION`）尾部字段：`max_candidates` /
+    /// `fuzzy_mask` / `english_path`，保留字段必须为 0，越界 / 未定义模糊位必须拒绝。
     #[test]
-    fn host_config_v3_tail_fields() {
+    fn host_config_v4_tail_fields() {
         let (_dir, dict) = sample_dict();
+        let english = b"/tmp/english-words.tsv";
         let mut cfg = config(&dict, None);
+        cfg.english_path = LxBytes {
+            ptr: english.as_ptr(),
+            len: english.len() as u32,
+            _pad: 0,
+        };
         cfg.max_candidates = 17;
         cfg.fuzzy_mask = LX_FUZZY_Z_ZH | LX_FUZZY_IN_ING;
         let decoded = unsafe { read_config(&cfg) }.unwrap();
-        assert_eq!(decoded.size, V3_SIZE);
+        assert_eq!(decoded.size, V4_SIZE);
+        assert_eq!(decoded.version, LX_HOST_CONFIG_VERSION);
+        assert_eq!(decoded.english_path.len, english.len() as u32);
         assert_eq!(decoded.max_candidates, 17);
         assert_eq!(decoded.fuzzy_mask, LX_FUZZY_Z_ZH | LX_FUZZY_IN_ING);
 
@@ -3006,6 +3076,34 @@ mod tests {
         );
     }
 
+    /// v3 旧宿主没有 `english_path`，归一后的当前载体必须显式为空。
+    #[test]
+    fn host_config_v3_english_path_defaults_empty() {
+        let (_dir, dict) = sample_dict();
+        let v3 = LxHostConfigV3 {
+            size: V3_SIZE,
+            version: LX_HOST_CONFIG_VERSION_V3,
+            dict_path: LxBytes {
+                ptr: dict.to_str().unwrap().as_ptr(),
+                len: dict.to_str().unwrap().len() as u32,
+                _pad: 0,
+            },
+            learn_dir: empty_bytes(),
+            page_size: 9,
+            scheme: 0,
+            jianpin_enabled: 1,
+            max_candidates: DEFAULT_MAX_CANDIDATES,
+            fuzzy_mask: 0,
+            reserved0: 0,
+            reserved1: 0,
+        };
+        let decoded = unsafe { read_config((&v3 as *const LxHostConfigV3).cast()) }.unwrap();
+        assert_eq!(decoded.size, V3_SIZE);
+        assert_eq!(decoded.version, LX_HOST_CONFIG_VERSION_V3);
+        assert_eq!(decoded.english_path.len, 0);
+        assert!(decoded.english_path.ptr.is_null());
+    }
+
     /// 未知 / 过短 `size`、`size` 与 `version` 交叉不匹配、尾部字段非 0/1 全部拒绝；
     /// 拒绝发生在读取尾部之前。
     #[test]
@@ -3022,7 +3120,7 @@ mod tests {
             );
         }
 
-        // v3 size（72）配 v1 version（1）。
+        // v4 size（88）配 v1 version（1）。
         let mut v1_version = config(&dict, None);
         v1_version.version = LX_ABI_VERSION;
         assert_eq!(
@@ -3030,7 +3128,7 @@ mod tests {
             LxStatus::InvalidArgument
         );
 
-        // v1 size（48）配 v3 version（3）。
+        // v1 size（48）配 v4 version（4）。
         let v1 = LxHostConfigV1 {
             version: LX_HOST_CONFIG_VERSION,
             ..config_v1(&dict, 0)
@@ -3052,7 +3150,7 @@ mod tests {
             LxStatus::InvalidArgument
         );
 
-        // v2 size（56）配 v3 version（3）。
+        // v2 size（56）配 v4 version（4）。
         let v2 = LxHostConfigV2 {
             version: LX_HOST_CONFIG_VERSION,
             ..config_v2(&dict, 1)

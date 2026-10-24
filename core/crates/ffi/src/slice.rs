@@ -86,6 +86,8 @@ impl SliceStore {
                 count: 0,
                 has_more: 0,
                 items: EMPTY_ITEMS,
+                candidate_abi_version: crate::abi::LX_CANDIDATE_ABI_VERSION,
+                candidate_stride: core::mem::size_of::<LxCandidate>() as u32,
             },
         }
     }
@@ -143,7 +145,7 @@ impl SliceStore {
                 key_span: u32::from(candidate.key_span),
                 kind: candidate_kind(candidate.kind),
                 source,
-                _pad: 0,
+                flags: 0,
             });
         }
 

@@ -63,14 +63,15 @@ fn ai_export_signatures() {
 
 #[test]
 fn track_a_sizes_unchanged() {
-    assert_eq!(size_of::<LxFrame>(), 112);
-    // LxHostConfig v3：尾部新增 `max_candidates` / `fuzzy_mask` / 两个保留字段（56 → 72）。
-    // 历史尺寸：v1 = 48、v2 = 56；旧宿主仍按声明 `size` 走版本化读取。
-    assert_eq!(size_of::<LxHostConfig>(), 72);
+    assert_eq!(size_of::<LxFrameV1>(), 112);
+    assert_eq!(size_of::<LxFrame>(), 120);
+    // LxHostConfig v4：尾部新增 `english_path`（72 → 88）。
+    assert_eq!(size_of::<LxHostConfig>(), 88);
     assert_eq!(size_of::<LxCandidate>(), 32);
     assert_eq!(size_of::<LxEvent>(), 40);
     assert_eq!(size_of::<LxSliceRequest>(), 32);
-    assert_eq!(size_of::<LxSliceResult>(), 48);
+    assert_eq!(size_of::<LxSliceResultV1>(), 48);
+    assert_eq!(size_of::<LxSliceResult>(), 56);
     assert_eq!(size_of::<LxViewRequest>(), 32);
     assert_eq!(size_of::<LxBytes>(), 16);
 }

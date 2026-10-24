@@ -30,7 +30,9 @@ final class newFrameDecodeHeaderTests: XCTestCase {
         version: UInt32,
         generation: UInt64 = 0,
         sessionId: UInt64 = 0,
-        payloadIsSentinel: Bool = false
+        payloadIsSentinel: Bool = false,
+        candidateVersion: UInt32 = UInt32(LX_CANDIDATE_ABI_VERSION),
+        candidateStride: UInt32 = UInt32(MemoryLayout<LxCandidate>.size)
     ) -> LxFrame {
         let preeditPointer: PreeditPointer? =
             payloadIsSentinel ? PreeditPointer(bitPattern: 0x1) : nil
@@ -55,7 +57,9 @@ final class newFrameDecodeHeaderTests: XCTestCase {
             error_stage: 0,
             error_code: 0,
             error_flags: 0,
-            error_detail: LxBytes(ptr: nil, len: 0, _pad: 0)
+            error_detail: LxBytes(ptr: nil, len: 0, _pad: 0),
+            candidate_abi_version: candidateVersion,
+            candidate_stride: candidateStride
         )
     }
 
@@ -142,5 +146,158 @@ final class newFrameDecodeHeaderTests: XCTestCase {
         XCTAssertTrue(snapshot.hasMore)
         XCTAssertTrue(snapshot.truncated)
         XCTAssertEqual(snapshot.persistHint, 2)
+    }
+
+    // MARK: - 候选 ABI v2
+
+    /// 用当前 `LxFrame` 解码一组候选（不连接 Rust staticlib）。
+    private func decodeFrame(
+        candidateVersion: UInt32 = UInt32(LX_CANDIDATE_ABI_VERSION),
+        stride: UInt32 = UInt32(MemoryLayout<LxCandidate>.size),
+        candidates: [LxCandidate] = []
+    ) throws -> FrameSnapshot {
+        try candidates.withUnsafeBufferPointer { buffer in
+            let frame = LxFrame(
+                size: UInt32(MemoryLayout<LxFrame>.size),
+                version: UInt32(LX_ABI_VERSION),
+                generation: 1,
+                session_id: 2,
+                preedit_ptr: nil,
+                preedit_count: 0,
+                has_more: 0,
+                candidates_ptr: buffer.baseAddress,
+                candidate_count: UInt32(buffer.count),
+                window_start: 0,
+                highlight: 0,
+                truncated: 0,
+                commit: LxBytes(ptr: nil, len: 0, _pad: 0),
+                persist_hint: 0,
+                error_stage: 0,
+                error_code: 0,
+                error_flags: 0,
+                error_detail: LxBytes(ptr: nil, len: 0, _pad: 0),
+                candidate_abi_version: candidateVersion,
+                candidate_stride: stride
+            )
+            return try withUnsafePointer(to: frame) { try RustFFIBackend.decode($0) }
+        }
+    }
+
+    /// 用旧 112 字节 `LxFrameV1` 解码（旧候选布局兼容路径）。
+    private func decodeLegacyFrame(candidates: [LxCandidateV1]) throws -> FrameSnapshot {
+        try candidates.withUnsafeBufferPointer { buffer in
+            let frame = LxFrameV1(
+                size: UInt32(MemoryLayout<LxFrameV1>.size),
+                version: UInt32(LX_ABI_VERSION),
+                generation: 3,
+                session_id: 4,
+                preedit_ptr: nil,
+                preedit_count: 0,
+                has_more: 0,
+                candidates_ptr: buffer.baseAddress,
+                candidate_count: UInt32(buffer.count),
+                window_start: 0,
+                highlight: 0,
+                truncated: 0,
+                commit: LxBytes(ptr: nil, len: 0, _pad: 0),
+                persist_hint: 0,
+                error_stage: 0,
+                error_code: 0,
+                error_flags: 0,
+                error_detail: LxBytes(ptr: nil, len: 0, _pad: 0)
+            )
+            return try withUnsafePointer(to: frame) { pointer in
+                try RustFFIBackend.decode(
+                    UnsafeRawPointer(pointer).assumingMemoryBound(to: LxFrame.self)
+                )
+            }
+        }
+    }
+
+    private func candidate(
+        kind: UInt32 = UInt32(CandidateItem.Kind.word.rawValue),
+        source: UInt32 = UInt32(CandidateItem.Source.static.rawValue),
+        flags: UInt32 = 0
+    ) -> LxCandidate {
+        LxCandidate(
+            text: LxBytes(ptr: nil, len: 0, _pad: 0),
+            key_span: 1,
+            kind: kind,
+            source: source,
+            flags: flags
+        )
+    }
+
+    private func legacyCandidate(
+        kind: UInt32 = UInt32(CandidateItem.Kind.word.rawValue),
+        source: UInt32 = UInt32(CandidateItem.Source.static.rawValue),
+        pad: UInt32 = 0
+    ) -> LxCandidateV1 {
+        LxCandidateV1(
+            text: LxBytes(ptr: nil, len: 0, _pad: 0),
+            key_span: 1,
+            kind: kind,
+            source: source,
+            _pad: pad
+        )
+    }
+
+    private func assertMalformedABI(
+        _ body: () throws -> FrameSnapshot,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertThrowsError(try body(), file: file, line: line) { error in
+            guard let bridgeError = error as? BridgeError else {
+                return XCTFail("期望 BridgeError，实际 \(error)", file: file, line: line)
+            }
+            XCTAssertEqual(bridgeError.status, BridgeStatus.internalError, file: file, line: line)
+            XCTAssertEqual(bridgeError.stage, BridgeStage.abi, file: file, line: line)
+        }
+    }
+
+    func testDecodeCurrentFrameAcceptsEnglishFlag() throws {
+        XCTAssertEqual(CandidateItem.Flag.english, UInt32(LX_CAND_FLAG_ENGLISH), "Swift 镜像值必须与 C 头一致")
+        let snapshot = try decodeFrame(candidates: [candidate(flags: UInt32(LX_CAND_FLAG_ENGLISH))])
+        XCTAssertEqual(snapshot.candidates.count, 1)
+        XCTAssertTrue(snapshot.candidates[0].isEnglish)
+        XCTAssertEqual(snapshot.candidates[0].flags, UInt32(LX_CAND_FLAG_ENGLISH))
+    }
+
+    func testDecodeRejectsUnknownCandidateABIVersion() {
+        assertMalformedABI {
+            try decodeFrame(candidateVersion: UInt32(LX_CANDIDATE_ABI_VERSION_V1))
+        }
+    }
+
+    func testDecodeRejectsCandidateStrideMismatch() {
+        assertMalformedABI {
+            try decodeFrame(stride: UInt32(MemoryLayout<LxCandidate>.size) + 8)
+        }
+    }
+
+    func testDecodeRejectsUnknownCandidateKind() {
+        assertMalformedABI { try decodeFrame(candidates: [candidate(kind: 9)]) }
+    }
+
+    func testDecodeRejectsUnknownCandidateSource() {
+        assertMalformedABI { try decodeFrame(candidates: [candidate(source: 9)]) }
+    }
+
+    func testDecodeRejectsUndefinedCandidateFlags() {
+        assertMalformedABI {
+            try decodeFrame(candidates: [candidate(flags: UInt32(LX_CAND_FLAGS_ALL) << 1)])
+        }
+    }
+
+    func testDecodeLegacyFrameNeverReadsPaddingAsFlags() throws {
+        let snapshot = try decodeLegacyFrame(candidates: [legacyCandidate(pad: UInt32.max)])
+        XCTAssertEqual(snapshot.candidates.count, 1)
+        XCTAssertEqual(snapshot.candidates[0].flags, 0, "LxCandidateV1._pad 是填充，不得解释为 flags")
+        XCTAssertFalse(snapshot.candidates[0].isEnglish)
+    }
+
+    func testDecodeLegacyFrameStillRejectsUnknownKind() {
+        assertMalformedABI { try decodeLegacyFrame(candidates: [legacyCandidate(kind: 9)]) }
     }
 }

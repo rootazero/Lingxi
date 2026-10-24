@@ -26,10 +26,10 @@ use core::ptr;
 use engine::{CandidateKind, Frame, PreeditKind, TextRef};
 
 use crate::abi::{
-    LX_ABI_VERSION, LX_CAND_KIND_CHAR, LX_CAND_KIND_COMPLETION, LX_CAND_KIND_RAW,
-    LX_CAND_KIND_SENTENCE, LX_CAND_KIND_WORD, LX_CAND_SOURCE_OWNED, LX_CAND_SOURCE_STATIC,
-    LX_PREEDIT_KIND_COMMITTED, LX_PREEDIT_KIND_PENDING, LX_PREEDIT_KIND_RAW, LX_STAGE_FRAME,
-    LxBytes, LxCandidate, LxFrame, LxPreedit, LxStatus,
+    LX_ABI_VERSION, LX_CAND_FLAG_ENGLISH, LX_CAND_KIND_CHAR, LX_CAND_KIND_COMPLETION,
+    LX_CAND_KIND_RAW, LX_CAND_KIND_SENTENCE, LX_CAND_KIND_WORD, LX_CAND_SOURCE_OWNED,
+    LX_CAND_SOURCE_STATIC, LX_PREEDIT_KIND_COMMITTED, LX_PREEDIT_KIND_PENDING, LX_PREEDIT_KIND_RAW,
+    LX_STAGE_FRAME, LxBytes, LxCandidate, LxFrame, LxPreedit, LxStatus,
 };
 
 /// 空字节表示：`ptr == NULL, len == 0`（ABI 约定）。
@@ -54,9 +54,14 @@ const fn candidate_kind(kind: CandidateKind) -> u32 {
         CandidateKind::Sentence => LX_CAND_KIND_SENTENCE,
         CandidateKind::Word => LX_CAND_KIND_WORD,
         CandidateKind::Char => LX_CAND_KIND_CHAR,
+        CandidateKind::English => LX_CAND_KIND_WORD,
         CandidateKind::Raw => LX_CAND_KIND_RAW,
         CandidateKind::Completion => LX_CAND_KIND_COMPLETION,
     }
+}
+
+fn candidate_flags(kind: CandidateKind) -> u32 {
+    u32::from(matches!(kind, CandidateKind::English)) * LX_CAND_FLAG_ENGLISH
 }
 
 /// 一个自洽的空帧（全零计数、空指针、`LxStatus::Ok`）。
@@ -286,7 +291,7 @@ impl FrameStore {
                 key_span: u32::from(candidate.key_span),
                 kind: candidate_kind(candidate.kind),
                 source,
-                flags: 0,
+                flags: candidate_flags(candidate.kind),
             });
         }
 
@@ -419,6 +424,28 @@ mod tests {
         assert!(lx.candidates_ptr.is_null());
         assert!(lx.commit.ptr.is_null());
         assert!(!store.is_ok());
+    }
+
+    #[test]
+    fn english_candidate_sets_english_flag_and_word_kind() {
+        let mut store = FrameStore::new();
+        let frame = Frame {
+            candidates: vec![engine::Candidate {
+                text: TextRef::Owned("Application".to_owned()),
+                key_span: 11,
+                kind: CandidateKind::English,
+            }],
+            ..Frame::default()
+        };
+        let lx = unsafe {
+            &*store.publish(&frame, 1, 1, 0, 0, |text| match text {
+                TextRef::Owned(text) => text.as_bytes().to_vec(),
+                TextRef::Static { .. } => Vec::new(),
+            })
+        };
+        let candidate = unsafe { &*lx.candidates_ptr };
+        assert_eq!(candidate.kind, crate::abi::LX_CAND_KIND_WORD);
+        assert_eq!(candidate.flags, crate::abi::LX_CAND_FLAG_ENGLISH);
     }
 
     #[test]

@@ -131,6 +131,8 @@ pub enum SegmentSource {
     Sentence,
     Completion,
     L2Candidate,
+    /// Exact English candidate selected from the optional EnglishIndex.
+    English,
     Association,
     Raw,
 }

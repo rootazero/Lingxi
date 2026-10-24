@@ -894,7 +894,7 @@ final class ControllerInputV2Tests: XCTestCase {
         XCTAssertNil(h.backend.lastSelectedIndex, "英语不得抢走焦点：Space 走 L1，而不是英语槽位")
     }
 
-    /// 双字母前缀（`in` 覆盖 `intel`）同样允许英语候选共存。
+    /// 双字母前缀（`in` 覆盖 `intel`）时，精确英语命中进入 lead，其他前缀词仍留在补充槽。
     func testPartialTwoLetterPrefixChineseCandidatesCoexistWithEnglishSupplements() throws {
         let h = try makeHarness(backendCandidates: ["您"], backendKeySpans: [2],
                              backendEmitsSlices: true)
@@ -903,9 +903,11 @@ final class ControllerInputV2Tests: XCTestCase {
         )
         typeKeys("intel", into: h)
 
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.leadEnglish?.text }, "intel",
+                       "完整英语词必须进入首位 lead")
         XCTAssertEqual(MainActor.assumeIsolated { h.panel.l2Supplements }.map(\.text),
-                       ["intel", "intelligence"],
-                       "覆盖 `in` 的中文候选不得抑制 `intel` 的英语候选")
+                       ["intelligence"],
+                       "非精确前缀词仍保留在补充槽")
     }
 
     /// 部分中文候选共存时，点击英语补充槽仍然可以上屏（不走 Rust `.select`）。
@@ -924,6 +926,64 @@ final class ControllerInputV2Tests: XCTestCase {
         XCTAssertEqual(h.client.inserted, ["apple"])
         XCTAssertNil(h.backend.lastSelectedIndex, "英语提交不得走 Rust .select")
         XCTAssertEqual(h.backend.raw, "")
+    }
+
+    /// Full-span Chinese candidates do not suppress an exact English lead. The English lead
+    /// remains a separate Swift presentation/selection domain while L1 stays intact.
+    func testExactEnglishLeadCoexistsWithFullSpanChineseCandidates() throws {
+        let h = try makeHarness(backendCandidates: ["啊", "阿"], backendKeySpans: [3, 3],
+                             backendEmitsSlices: true)
+        h.controller.englishLexicon = EnglishLexiconProvider(
+            data: Data("app\tesdb-20\napple\tesdb-40\n".utf8)
+        )
+        typeKeys("app", into: h)
+
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.leadEnglish?.text }, "app")
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.l2Supplements }.map(\.text), [])
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.visibleSelectionPayload(forSlot: 0)?.target },
+                       .english(text: "app", composition: "app"))
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.visibleSelectionPayload(forSlot: 1)?.absoluteIndex }, 0)
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.visibleSelectionPayload(forSlot: 2)?.absoluteIndex }, 1)
+
+        XCTAssertTrue(h.controller.handle(keyEvent(" ", keyCode: 49), client: h.client),
+                      "lead English must own Space when it is the first candidate")
+        XCTAssertEqual(h.client.inserted, ["app"])
+        XCTAssertNil(h.backend.lastSelectedIndex, "English lead must not call Rust select")
+        XCTAssertEqual(h.backend.raw, "")
+    }
+
+    /// Native Xiaohe behavior covers the three reported exact words: every exact raw token
+    /// becomes the lead while the Chinese candidate list remains available underneath.
+    func testReportedEnglishWordsBecomeLeadCandidates() throws {
+        for word in ["app", "intel", "application"] {
+            let h = try makeHarness(backendCandidates: ["候选"],
+                                    backendKeySpans: [word.utf8.count],
+                                    backendEmitsSlices: true)
+            h.controller.englishLexicon = EnglishLexiconProvider(
+                data: Data("\(word)\tesdb-40\n\(word)ing\tesdb-60\n".utf8)
+            )
+            typeKeys(word, into: h)
+
+            XCTAssertEqual(MainActor.assumeIsolated { h.panel.leadEnglish?.text }, word)
+            XCTAssertEqual(MainActor.assumeIsolated { h.panel.visibleSelectionPayload(forSlot: 0)?.target },
+                           .english(text: word, composition: word))
+            XCTAssertEqual(MainActor.assumeIsolated { h.panel.currentFrame?.candidates.count }, 1,
+                           "L1 中文候选仍应保留：\(word)")
+        }
+    }
+
+    /// A non-exact English prefix remains fallback-only and is still suppressed by a full-span
+    /// Chinese candidate, preserving Chinese priority for words such as `apple` while typing `app`.
+    func testNonExactEnglishPrefixRemainsSuppressedByFullSpanChineseCandidates() throws {
+        let h = try makeHarness(backendCandidates: ["啊"], backendKeySpans: [3],
+                             backendEmitsSlices: true)
+        h.controller.englishLexicon = EnglishLexiconProvider(
+            data: Data("apple\tesdb-40\napplication\tesdb-60\n".utf8)
+        )
+        typeKeys("app", into: h)
+
+        XCTAssertNil(MainActor.assumeIsolated { h.panel.leadEnglish })
+        XCTAssertTrue(MainActor.assumeIsolated { h.panel.l2Supplements }.isEmpty)
     }
 
     /// 中文候选覆盖完整 raw composition 时英语候选必须为零（中文优先）。
@@ -1002,9 +1062,9 @@ final class ControllerInputV2Tests: XCTestCase {
     // MARK: - 双拼 raw 键 / supplement-only 数字槽 / 重绘后的云端 L2 焦点
 
     /// 双拼下 `preedit` 是 raw 按键序列（`hcde`），`markedText` 是 `displayPinyin`
-    /// （`haode`）。英语补充的查询键、覆盖判定与 payload composition 必须全部用
+    /// （`haode`）。英语 lead 的查询键、覆盖判定与 payload composition 必须全部用
     /// raw `hcde`，否则用户按键会被当成另一个词去查词表。
-    func testEnglishSupplementQueriesRawCompositionUnderShuangpin() throws {
+    func testEnglishLeadQueriesRawCompositionUnderShuangpin() throws {
         let h = try makeHarness(backendCandidates: [], backendDisplayPinyin: "haode")
         h.controller.englishLexicon = EnglishLexiconProvider(
             data: Data("hcde\tesdb-40\nhaode\tesdb-40\n".utf8)
@@ -1013,13 +1073,13 @@ final class ControllerInputV2Tests: XCTestCase {
 
         XCTAssertEqual(h.client.marked.last, "haode", "显示层仍是 displayPinyin，raw preedit 不被改写")
         XCTAssertEqual(h.backend.raw, "hcde", "raw 组合仍是按键序列")
-        XCTAssertEqual(MainActor.assumeIsolated { h.panel.l2Supplements }.map(\.text), ["hcde"],
-                       "英文词表必须按 raw 按键查询，不能按 displayPinyin 的 `haode` 查询")
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.leadEnglish?.text }, "hcde",
+                       "英语词表必须按 raw 按键查询，不能按 displayPinyin 的 `haode` 查询")
 
-        let payload = try XCTUnwrap(MainActor.assumeIsolated { h.panel.l2SelectionPayload(at: 0) })
+        let payload = try XCTUnwrap(MainActor.assumeIsolated { h.panel.leadSelectionPayload() })
         XCTAssertTrue(payload.isEnglish)
         XCTAssertEqual(payload.target, .english(text: "hcde", composition: "hcde"),
-                       "英文 payload 的 composition 必须是 raw 按键序列")
+                       "英语 payload 的 composition 必须是 raw 按键序列")
 
         XCTAssertTrue(h.controller.selectCandidate(payload: payload))
         XCTAssertEqual(h.client.inserted, ["hcde"], "选中的是 raw 键对应的词形")
@@ -1035,7 +1095,7 @@ final class ControllerInputV2Tests: XCTestCase {
         )
         typeKeys("hcde", into: h)
 
-        let payload = try XCTUnwrap(MainActor.assumeIsolated { h.panel.l2SelectionPayload(at: 0) })
+        let payload = try XCTUnwrap(MainActor.assumeIsolated { h.panel.leadSelectionPayload() })
         // 旧实现用 `markedText`（displayPinyin）构造 / 校验 composition：这种载荷会被
         // 错误地当作合法，现在必须被拒。
         let displayPayload = try XCTUnwrap(CandidateSelectionPayload(

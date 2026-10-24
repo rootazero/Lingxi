@@ -236,6 +236,13 @@ public struct CandidatePanelLayout: Equatable, Sendable {
     /// 当前高亮的 L2 补充槽下标（`supplementCells.index`）；`nil` 表示 L1 高亮。
     /// 只影响补充槽的选中胶囊，不改变 L1 的 `highlight` / cell / 编号。
     public let supplementHighlight: Int?
+    /// 首格英文（lead）槽：整词精确命中的 raw 输入（`app` / `intel` …）。
+    ///
+    /// 它永远画在 L1 第一格**之前**，并占据展示序号 1（L1 与补充槽依次后移）；
+    /// 但**不进入** `cells` / `numberedRows` / `firstRowCount` / 绝对下标，也不改变 L1 身份。
+    public let leadCell: CandidateSupplementCell?
+    /// lead 英文槽是否处于焦点（选中胶囊）；`leadCell == nil` 时无意义。
+    public let leadHighlight: Bool
 
     public init(
         orientation: CandidateOrientation,
@@ -247,7 +254,9 @@ public struct CandidatePanelLayout: Equatable, Sendable {
         dividers: [CGFloat] = [],
         footer: CandidateFooterLayout? = nil,
         supplementCells: [CandidateSupplementCell] = [],
-        supplementHighlight: Int? = nil
+        supplementHighlight: Int? = nil,
+        leadCell: CandidateSupplementCell? = nil,
+        leadHighlight: Bool = false
     ) {
         self.orientation = orientation
         self.expanded = expanded
@@ -259,6 +268,36 @@ public struct CandidatePanelLayout: Equatable, Sendable {
         self.footer = footer
         self.supplementCells = supplementCells
         self.supplementHighlight = supplementHighlight
+        self.leadCell = leadCell
+        self.leadHighlight = leadCell == nil ? false : leadHighlight
+    }
+
+    /// lead 英文槽占用的展示序号偏移：有 lead 时 L1 / 补充槽的编号整体后移一位。
+    public var leadSlotOffset: Int { leadCell == nil ? 0 : 1 }
+
+    /// lead 英文槽展示的数字标签（固定 1；无 lead 时为 `nil`）。
+    public var leadNumberLabel: String? { leadCell == nil ? nil : "1" }
+
+    /// 统一的展示顺序：lead → 当前 L1 行 → 追加的补充槽（按 `index` 升序）。
+    ///
+    /// 绘制数字标签与 `visibleSelectionPayload(forSlot:)` 必须共用本属性，否则
+    /// 「画出来的数字」与「按下去选中谁」会分叉（与 `numberedSlotRow` 同一原则）。
+    public var presentationOrder: [CandidatePresentationTarget] {
+        var order: [CandidatePresentationTarget] = []
+        order.reserveCapacity(leadSlotOffset + numberedSlotRow.count + supplementCells.count)
+        if leadCell != nil { order.append(.lead) }
+        for absolute in numberedSlotRow { order.append(.candidate(absolute)) }
+        for cell in supplementCells.sorted(by: { $0.index < $1.index }) {
+            order.append(.supplement(cell.index))
+        }
+        return order
+    }
+
+    /// 数字键槽位 → 展示目标（`0` 即第十个位置）；越界 / 未绘制时 `nil`。
+    public func presentationTarget(forSlot slot: UInt8) -> CandidatePresentationTarget? {
+        let order = presentationOrder
+        guard Int(slot) < order.count else { return nil }
+        return order[Int(slot)]
     }
 
     /// 编号与数字键共同消费实际绘制的分组；竖排九项视口视作一页。
@@ -301,7 +340,10 @@ public struct CandidatePanelLayout: Equatable, Sendable {
             row = numberedRows.first(where: { $0.contains(absoluteIndex) })
         }
         guard let row, let slot = row.firstIndex(of: absoluteIndex) else { return nil }
-        return "\(slot + 1)"
+        // lead 英文槽占 1 号：L1 / 补充槽的原编号整体后移一位（第十个位置为 `0`）。
+        let displaySlot = slot + leadSlotOffset
+        guard displaySlot < 10 else { return nil }
+        return displaySlot == 9 ? "0" : "\(displaySlot + 1)"
     }
 
     /// 数字键口径的「当前行」：与 ``numberedRows`` / 面板 `visibleSelectionPayload(forSlot:)` 共用一套口径。
@@ -327,8 +369,9 @@ public struct CandidatePanelLayout: Equatable, Sendable {
 
     /// L2 补充候选在统一首行序列中的数字标签；`0` 表示第十个位置。
     public func numberLabel(forSupplementIndex index: Int) -> String? {
-        guard supplementCells.contains(where: { $0.index == index }) else { return nil }
-        let slot = numberedSlotRow.count + index
+        guard let position = supplementCells.sorted(by: { $0.index < $1.index }).firstIndex(where: { $0.index == index })
+        else { return nil }
+        let slot = leadSlotOffset + numberedSlotRow.count + position
         guard slot < 10 else { return nil }
         return slot == 9 ? "0" : "\(slot + 1)"
     }
@@ -349,6 +392,9 @@ public struct CandidatePanelLayout: Equatable, Sendable {
         if let footer, let index = footer.segments.firstIndex(where: { $0.contains(point) }) {
             return footer.isEnabled(index) ? .footer(index) : .none
         }
+        if leadCell(at: point) != nil {
+            return .lead
+        }
         if let cell = cell(at: point) {
             return .candidate(cell)
         }
@@ -362,6 +408,37 @@ public struct CandidatePanelLayout: Equatable, Sendable {
     public func supplementCellIndex(at point: CGPoint) -> Int? {
         supplementCells.first { $0.frame.insetBy(dx: 0, dy: -1).contains(point) }?.index
     }
+
+    /// 命中 lead 英文槽（行高上同样加 1pt 容差）。
+    public func leadCell(at point: CGPoint) -> CandidateSupplementCell? {
+        guard let leadCell, leadCell.frame.insetBy(dx: 0, dy: -1).contains(point) else { return nil }
+        return leadCell
+    }
+
+    /// 替换 / 清除 lead 英文槽并同步焦点（纯值，供面板重排后重建布局）。
+    public func withLeadEnglish(_ cell: CandidateSupplementCell?, highlight: Bool = false) -> CandidatePanelLayout {
+        CandidatePanelLayout(
+            orientation: orientation,
+            expanded: expanded,
+            highlight: self.highlight,
+            size: size,
+            cells: cells,
+            controlFrame: controlFrame,
+            dividers: dividers,
+            footer: footer,
+            supplementCells: supplementCells,
+            supplementHighlight: supplementHighlight,
+            leadCell: cell,
+            leadHighlight: cell == nil ? false : (self.leadHighlight || highlight)
+        )
+    }
+}
+
+/// 统一展示顺序中的一项：lead 英文槽 / 当前行 L1 绝对下标 / 补充槽下标。
+public enum CandidatePresentationTarget: Equatable, Sendable {
+    case lead
+    case candidate(UInt32)
+    case supplement(Int)
 }
 
 /// 候选面板命中结果（2026-10-11，spec §10.4）。
@@ -371,6 +448,8 @@ public enum CandidatePanelHit: Equatable, Sendable {
     case footer(Int)
     /// L2 补充槽：参数是补充槽下标（`CandidateSupplementCell.index`），不是 L1 下标。
     case supplement(Int)
+    /// lead 英文槽（L1 第一格之前的整词精确命中）。
+    case lead
     case none
 }
 
@@ -676,7 +755,11 @@ public extension CandidatePanelLayout {
             supplementCells: supplementCells.map {
                 CandidateSupplementCell(index: $0.index, text: $0.text, frame: fit($0.frame))
             },
-            supplementHighlight: supplementHighlight
+            supplementHighlight: supplementHighlight,
+            leadCell: leadCell.map {
+                CandidateSupplementCell(index: $0.index, text: $0.text, frame: fit($0.frame))
+            },
+            leadHighlight: leadHighlight
         )
     }
 }

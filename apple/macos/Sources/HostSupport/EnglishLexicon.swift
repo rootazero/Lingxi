@@ -147,6 +147,63 @@ public struct EnglishLexicon: Sendable {
         return matched.prefix(limit).map(\.entry)
     }
 
+    /// 一次查询的结果：整词精确命中 + 前缀命中（前缀集合**不含**精确命中词形）。
+    ///
+    /// 精确 = 完整词形与 raw 输入相等（大小写折叠）；前缀命中不是精确。
+    /// `exact` 与 `prefix` 都按 ``candidates(matching:limit:)`` 的确定性顺序产出。
+    public struct Query: Equatable, Sendable {
+        /// 原始查询串（未折叠大小写）。
+        public let input: String
+        /// 完整词形等于 `input` 的条目；`nil` = 没有整词命中。
+        public let exact: EnglishLexiconEntry?
+        /// 前缀命中（不含 `exact` 词形），已按权重降序 + 词形字节序排序并截断到 limit。
+        public let prefix: [EnglishLexiconEntry]
+
+        public init(input: String, exact: EnglishLexiconEntry?, prefix: [EnglishLexiconEntry]) {
+            self.input = input
+            self.exact = exact
+            self.prefix = prefix
+        }
+
+        public var isEmpty: Bool { exact == nil && prefix.isEmpty }
+    }
+
+    /// 查询整词精确命中与前缀命中（大小写折叠，确定性排序，空词表安全降级）。
+    ///
+    /// - Parameters:
+    ///   - input: raw 组合键（`FrameSnapshot.rawComposition`）；非 ASCII 输入自然无命中。
+    ///   - limit: 前缀命中的最大条数（`<= 0` 时 `exact` 与前缀都为空）。
+    public func lookup(matching input: String, limit: Int) -> Query {
+        guard limit > 0, !entries.isEmpty else {
+            return Query(input: input, exact: nil, prefix: [])
+        }
+        let needle = input.lowercased()
+        guard !needle.isEmpty else { return Query(input: input, exact: nil, prefix: []) }
+
+        var start = lowerBound(of: needle)
+        guard start < keys.count, keys[start].hasPrefix(needle) else {
+            return Query(input: input, exact: nil, prefix: [])
+        }
+
+        var exact: EnglishLexiconEntry?
+        var matched: [(entry: EnglishLexiconEntry, key: String)] = []
+        while start < keys.count, keys[start].hasPrefix(needle) {
+            // 同词形的不同大小写（`app` / `App`）都归入精确命中，绝不重复出现在前缀里。
+            if keys[start] == needle {
+                if exact == nil { exact = entries[start] }
+            } else {
+                matched.append((entries[start], keys[start]))
+            }
+            start += 1
+        }
+
+        matched.sort { lhs, rhs in
+            if lhs.entry.rank != rhs.entry.rank { return lhs.entry.rank > rhs.entry.rank }
+            return lhs.key < rhs.key
+        }
+        return Query(input: input, exact: exact, prefix: matched.prefix(limit).map(\.entry))
+    }
+
     /// 第一个 `keys[i] >= needle` 的下标（键已按升序排好）。
     private func lowerBound(of needle: String) -> Int {
         var low = 0
@@ -208,6 +265,11 @@ public final class EnglishLexiconProvider: @unchecked Sendable {
     /// 便捷入口：返回候选词形（稳定排序，精确命中优先）。
     public func candidates(matching input: String, limit: Int = 2) -> [String] {
         lexicon.candidates(matching: input, limit: limit).map(\.text)
+    }
+
+    /// 便捷入口：整词精确命中 + 前缀命中（供 lead 英文槽与补充槽分流）。
+    public func lookup(matching input: String, limit: Int = 2) -> EnglishLexicon.Query {
+        lexicon.lookup(matching: input, limit: limit)
     }
 
     private static func load(url: URL?) -> EnglishLexicon {

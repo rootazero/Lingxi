@@ -106,6 +106,83 @@ final class EnglishLexiconTests: XCTestCase {
                        ["app", "Apple"])
     }
 
+    // MARK: - 整词精确命中 / 前缀命中分离（lead 英文槽的唯一查询入口）
+
+    /// 与 `app` 的精确命中同形的样本：`App` / `app` 权重不同，前缀集里绝不出现精确词形。
+    private static let lookupSample = """
+        app\tesdb-60
+        App\tesdb-10
+        apple\tesdb-40
+        application\tesdb-35
+        appear\tesdb-70
+        """
+
+    func testLookupSplitsExactFromPrefixWithoutDuplicatingTheExactForm() {
+        let query = lexicon(Self.lookupSample).lookup(matching: "app", limit: 10)
+        XCTAssertEqual(query.input, "app", "query 保留原始串（未折叠大小写）")
+        let exact = query.exact
+        XCTAssertNotNil(exact, "完整词形相等才算精确命中")
+        XCTAssertEqual(exact?.text.lowercased(), "app")
+        XCTAssertEqual(exact?.rank, EnglishLexicon.rank(for: ["esdb-10"]),
+                       "同词多写法取最高权重那条作为精确命中")
+        XCTAssertEqual(query.prefix.map(\.text), ["application", "apple", "appear"],
+                       "前缀命中按权重降序 + 词形字节序，且不含精确词形")
+        XCTAssertFalse(query.prefix.contains { $0.text.lowercased() == "app" },
+                       "精确词形不得重复出现在前缀里")
+    }
+
+    func testLookupFoldsCaseForExactAndPrefix() {
+        let lexicon = lexicon(Self.lookupSample)
+        let lower = lexicon.lookup(matching: "app", limit: 10)
+        let upper = lexicon.lookup(matching: "APP", limit: 10)
+        XCTAssertEqual(upper.exact, lower.exact, "大小写不同的查询精确命中同一条")
+        XCTAssertEqual(upper.prefix, lower.prefix)
+        XCTAssertEqual(upper.input, "APP")
+        XCTAssertNil(lexicon.lookup(matching: "Intel", limit: 1).exact,
+                     "词表里没有 `intel` 时不得凭空造出精确命中")
+    }
+
+    /// 前缀命中**不是**精确命中：`appl` / `ap` / `a` 这类输入不能拿到 lead。
+    func testLookupPrefixOnlyInputHasNoExactEntry() {
+        let lexicon = lexicon(Self.lookupSample)
+        for input in ["appl", "appli", "ap", "a"] {
+            let query = lexicon.lookup(matching: input, limit: 10)
+            XCTAssertNil(query.exact, "\(input) 只是前缀，不得当作精确命中")
+            XCTAssertFalse(query.prefix.isEmpty, "\(input) 应有前缀命中")
+        }
+        XCTAssertEqual(lexicon.lookup(matching: "appl", limit: 10).prefix.map(\.text),
+                       ["application", "apple"], "`appl` 的前缀集已排除 `app`（词形不以 appl 开头）")
+    }
+
+    func testLookupHonoursLimitAndZero() {
+        let lexicon = lexicon(Self.lookupSample)
+        XCTAssertEqual(lexicon.lookup(matching: "app", limit: 2).prefix.map(\.text),
+                       ["application", "apple"])
+        let zero = lexicon.lookup(matching: "app", limit: 0)
+        XCTAssertNil(zero.exact, "limit <= 0 连精确命中也不返回")
+        XCTAssertTrue(zero.prefix.isEmpty)
+    }
+
+    func testLookupOnEmptyLexiconIsSafeAndEmpty() {
+        for lexicon in [EnglishLexicon.empty, lexicon(""), EnglishLexicon(tsv: Data([0xFF, 0xFE]))] {
+            let query = lexicon.lookup(matching: "app", limit: 2)
+            XCTAssertNil(query.exact)
+            XCTAssertTrue(query.prefix.isEmpty)
+            XCTAssertTrue(query.isEmpty)
+        }
+        XCTAssertTrue(EnglishLexicon.empty.lookup(matching: "", limit: 2).isEmpty)
+    }
+
+    /// 双拼：raw 按键序列`hcde`才是查询键，`haode`（displayPinyin）不得命中 `hcde`。
+    func testLookupUsesRawKeySequenceAsInput() {
+        let lexicon = lexicon("hcde\tesdb-40\nhaode\tesdb-60\n")
+        let raw = lexicon.lookup(matching: "hcde", limit: 2)
+        XCTAssertEqual(raw.exact?.text, "hcde")
+        XCTAssertTrue(raw.prefix.isEmpty)
+        XCTAssertEqual(lexicon.lookup(matching: "haode", limit: 2).exact?.text, "haode",
+                       "两条词互相独立，查询不得串到另一个词形")
+    }
+
     // MARK: - 降级
 
     func testInvalidUTF8DegradesToEmpty() {

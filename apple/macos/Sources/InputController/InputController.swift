@@ -929,8 +929,11 @@ public final class InputController: IMKInputController {
 
         // 本地英文词表补充槽：不经过 Rust 选择，直接上屏词形。
         if case let .english(text, composition) = payload.target {
+            // 整词精确命中（lead）与完整中文候选共存时仍可提交：身份以面板当前 lead 为准，
+            // 不能凭文本反推（前缀兜底与 lead 是两套注入策略，门禁不同）。
+            let isLead = MainActor.assumeIsolated { panel.leadSelectionPayload() == payload }
             return selectEnglishCandidate(payload: payload, text: text,
-                                          composition: composition, nowMs: nowMs)
+                                          composition: composition, nowMs: nowMs, isLead: isLead)
         }
 
         // L2 独立 token 域：绝不折算成 L1 下标，也不按文字反查。
@@ -998,15 +1001,21 @@ public final class InputController: IMKInputController {
     /// 绝不改 ``FrameSnapshot/candidates``。
     ///
     /// 身份校验失败（换帧 / 换组合 / 中文候选已出现）按 stale 消费，不写文档。
+    /// - Parameter isLead: 是否整词精确命中（lead）。lead 与完整中文候选共存时仍可提交，
+    ///   不受「中文已覆盖完整组合」门禁约束；前缀兜底仍要求无完整中文候选。
+    ///   两种载荷都在 `rawComposition` 与 `generation` 上校验，绝不同源模糊匹配。
     private func selectEnglishCandidate(payload: CandidateSelectionPayload,
                                         text: String,
                                         composition: String,
-                                        nowMs: UInt64) -> Bool {
+                                        nowMs: UInt64,
+                                        isLead: Bool) -> Bool {
         let panel = self.panel
         let frame = MainActor.assumeIsolated { panel.currentFrame }
         guard payload.generation == hostContext.sync({ lastAppliedGeneration }),
               let frame,
-              !frame.suppressesEnglishSupplements,
+              // 整词精确命中的 lead 可与完整中文候选共存（原生行为：英文第一、中文保留）；
+              // 前缀英文兜底仍只在无完整中文候选时成立。
+              isLead || !frame.suppressesEnglishSupplements,
               // 与注入同源：双拼下比较 raw 按键序列，不与 display pinyin 混用。
               frame.rawComposition.caseInsensitiveCompare(composition) == .orderedSame else {
             return true
@@ -1020,6 +1029,7 @@ public final class InputController: IMKInputController {
         MainActor.assumeIsolated {
             panel.hide()
             panel.setEnglishSupplements([])
+            panel.setLeadEnglish(nil)
         }
         clearSupplementFocus()
         commitGeneratedText(text, client: client)
@@ -1160,12 +1170,29 @@ public final class InputController: IMKInputController {
         return count
     }
 
-    /// Tab/ShiftTab（表现层为 moveSelection）：可见 L1 末项 → L2 首槽 → 下一槽。
-    /// 返回 `true` 表示本键已由 L2 焦点消费；`false` 时交回 L1 导航处理。
+    /// 清除 lead 英文槽焦点并交回 L1；L1 导航 / 输入变化 / 显式选择后调用。
+    ///
+    /// lead 是「一整词精确命中优先」的默认焦点，一旦用户开始走 L1 就不能再抢 Space。
+    private func clearLeadEnglishFocus() {
+        let panel = self.panel
+        MainActor.assumeIsolated {
+            guard panel.isLeadEnglishFocused else { return }
+            panel.setLeadEnglishHighlight(false)
+        }
+    }
+
+    /// Tab/ShiftTab（表现层为 moveSelection）：lead → 可见 L1 末项 → L2 首槽 → 下一槽。
+    /// 返回 `true` 表示本键已由 L2 / lead 焦点域消费；`false` 时交回 L1 导航处理。
     private func moveSupplementFocus(_ delta: Int16) -> Bool {
         let panel = self.panel
         let current = supplementFocus
         let step = Int(delta)
+        // lead 英文槽持有焦点时，Tab/ShiftTab 只把焦点交回 L1（lead 画在 L1 之前），
+        // 不再向前跳进补充槽；与绘制顺序一致且不依赖 L1 高亮位置。
+        if MainActor.assumeIsolated({ panel.isLeadEnglishFocused }) {
+            MainActor.assumeIsolated { panel.setLeadEnglishHighlight(false) }
+            return true
+        }
         // 面板高亮只在主线程触碰；结果以 (是否消费, 新焦点) 返回，避免 `self` 跨 actor。
         let (consumed, nextFocus) = MainActor.assumeIsolated { () -> (Bool, Int?) in
             let count = Self.l2SlotCount(panel)
@@ -2246,6 +2273,16 @@ public final class InputController: IMKInputController {
         // 焦点存在即由 L2 域消费本次 Space：payload 为 nil（overlay 已作废 / 槽位
         // 不再可见 / generation 陈旧）时只清焦点，**绝不**回落到 L1 的 Space 语义。
         if case .space = semantic {
+            // lead 英文槽焦点优先：整词精确命中与完整中文候选共存时，Space 提交英文词。
+            let leadPayload = MainActor.assumeIsolated { () -> CandidateSelectionPayload? in
+                panel.isLeadEnglishFocused ? panel.leadSelectionPayload() : nil
+            }
+            if let leadPayload { return selectCandidate(payload: leadPayload) }
+            if MainActor.assumeIsolated({ panel.isLeadEnglishFocused }) {
+                // lead 焦点存在但载荷已失效（换帧 / 重排）：只清焦点，不回落 L1 空格。
+                clearLeadEnglishFocus()
+                return true
+            }
             let payload = supplementFocus.flatMap { focus in
                 MainActor.assumeIsolated { panel.l2SelectionPayload(at: focus) }
             }
@@ -2259,16 +2296,18 @@ public final class InputController: IMKInputController {
                 break
             }
         }
-        // Tab/ShiftTab：L1 末项 → L2 首槽 → 下一槽；反向对称。
+        // Tab/ShiftTab：lead → L1 末项 → L2 首槽 → 下一槽；反向对称。
         if case let .moveSelection(delta, _) = semantic, moveSupplementFocus(delta) {
             return true
         }
-        // 翻页会重建视口，L2 焦点不再对应任何可见槽位。
+        // 翻页 / 行移动会重建视口：L2 与 lead 焦点都不再对应可见槽位。
         if case .movePage = semantic { clearSupplementFocus() }
-        // 输入变化 / 显式选择 / 取消后旧 L2 焦点失效；Enter 保持原始语义不参与 L2。
+        if case .moveSelection = semantic { clearLeadEnglishFocus() }
+        // 输入变化 / 显式选择 / 取消后旧焦点失效；Enter 保持原始语义不参与补充域。
         switch semantic {
         case .char, .backspace, .escape, .reset, .select, .enter, .space:
             clearSupplementFocus()
+            clearLeadEnglishFocus()
         default:
             break
         }
@@ -3167,28 +3206,50 @@ public final class InputController: IMKInputController {
         let asciiOnly = composition.unicodeScalars.allSatisfy {
             $0.isASCII && (CharacterSet.letters.contains($0) || $0 == "'" || $0 == "-")
         }
+        let query: EnglishLexicon.Query
+        if composition.isEmpty || !asciiOnly {
+            query = EnglishLexicon.Query(input: composition, exact: nil, prefix: [])
+        } else {
+            query = englishLexicon.lexicon.lookup(matching: composition, limit: 2)
+        }
+        // 两字母及单字母组合更常见于中文拼音 / 双拼中间态（`ni`、`an`、`t`），
+        // 不能因为词表也收录这些短词就抢走中文的 Space / 导航语义。原生英语候选
+        // 只在可识别的完整 ASCII 词形上置首；三字母起才允许 exact lead。
+        let lead = composition.utf8.count >= 3
+            ? query.exact.map { L2SupplementCandidate(english: $0.text, composition: composition) }
+            : nil
         let words: [String]
         if composition.isEmpty || !asciiOnly || frame.suppressesEnglishSupplements {
             words = []
         } else {
-            words = englishLexicon.lexicon.candidates(matching: composition, limit: 2).map(\.text)
+            words = query.prefix.map(\.text)
         }
         let supplements = words.map { L2SupplementCandidate(english: $0, composition: composition) }
-        CandidatePanelDebugTrace.write("[english.inject] composition=\(composition) keys=\(frame.pendingRawKeyCount.map(String.init) ?? "nil") l1=\(frame.candidates.count) suppress=\(frame.suppressesEnglishSupplements) words=\(words.joined(separator: ",")) generation=\(frame.generation)")
+        CandidatePanelDebugTrace.write("[english.inject] composition=\(composition) keys=\(frame.pendingRawKeyCount.map(String.init) ?? "nil") l1=\(frame.candidates.count) suppress=\(frame.suppressesEnglishSupplements) lead=\(lead?.text ?? "") words=\(words.joined(separator: ",")) generation=\(frame.generation)")
         // 零 L1 时补充槽就是主候选，高亮与焦点都落首个英语词；
         // 有部分中文候选时英语只是并存补充，不得抢走 L1 的焦点 / 高亮。
+        // lead 在场时序号 1 属于 lead，补充槽不再抢占高亮 / 焦点（否则会出现两个“当前项”）。
         let l1IsEmpty = frame.candidates.isEmpty
-        let englishHighlight: Int? = supplements.isEmpty ? nil : (l1IsEmpty ? 0 : nil)
+        let hasLead = lead != nil
+        let englishHighlight: Int? = supplements.isEmpty || hasLead ? nil : (l1IsEmpty ? 0 : nil)
         let cloudL2Active = MainActor.assumeIsolated { panel.hasCloudL2Supplements }
+        let focusBeforeRedraw = supplementFocus
         MainActor.assumeIsolated {
+            panel.setLeadEnglish(lead)
             panel.setEnglishSupplements(supplements)
             // 云端 L2 优先：英语注入不改写它的高亮（焦点仍属于 L2 域）。
             if !cloudL2Active { panel.setL2Highlight(englishHighlight) }
+            // 云端 L2 已持有焦点（用户 Tab 过去的）时，重绘不得把焦点挪到 lead。
+            if cloudL2Active, focusBeforeRedraw != nil, panel.isLeadEnglishFocused {
+                panel.setLeadEnglishHighlight(false)
+            }
+            // 用户已把焦点交给 L1 后，lead 高亮由后续明确的选择/导航动作清除，
+            // 重绘本身不再凭空改变焦点归属。
         }
         if supplements.isEmpty {
             // 同理：云端 L2 仍持有焦点时，英语清空不得连带清掉 L2 焦点。
             if !cloudL2Active { clearSupplementFocus() }
-        } else if supplementFocus == nil, l1IsEmpty, !cloudL2Active {
+        } else if supplementFocus == nil, l1IsEmpty, !cloudL2Active, !hasLead {
             // 零中文候选：焦点直接落在首个英文候选，Space / 数字都能直接提交。
             supplementFocus = 0
         }

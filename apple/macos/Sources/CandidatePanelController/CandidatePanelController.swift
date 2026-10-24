@@ -180,6 +180,13 @@ public final class CandidatePanelController {
     private var supplementFrameGeneration: UInt64?
     /// 当前 L2 高亮槽（`supplementMirror` 下标）；`nil` 表示高亮仍在 L1。
     private var supplementHighlightIndex: Int?
+    /// lead 英文槽（raw 输入的**整词精确**命中）：画在 L1 第一格之前，与补充槽完全独立。
+    ///
+    /// 与补充槽的区别只在注入策略：中文候选已覆盖完整 raw composition 时 lead 仍可共存
+    /// （原生行为：`app` 先给英文，同时保留中文候选），而前缀兜底仍要求无完整中文候选。
+    private var leadEnglishMirror: L2SupplementCandidate?
+    /// lead 英文槽是否持有键盘焦点；整词精确命中注入时默认为真。
+    private var leadEnglishFocused = false
     /// 最近一次定位使用的锚点（光标矩形 + 目标屏），供展开/收起后重新定位复用。
     private var lastAnchor: (cursorRect: NSRect, targetScreen: NSScreen?)?
     /// 每次「新组合开始」时重新读取配置的来源（spec §3）。默认读 `.standard`；
@@ -364,6 +371,72 @@ public final class CandidatePanelController {
         applyEffectiveSupplements()
     }
 
+    // MARK: - lead 英文槽（整词精确命中）
+
+    /// 注入 / 清除 lead 英文槽：raw 输入与词库中某个英文词**完整相等**时的那一条。
+    ///
+    /// 与 ``setEnglishSupplements(_:)`` 的策略差异是本方法存在的唯一理由：
+    /// - 中文候选覆盖了完整 raw composition（`frame.suppressesEnglishSupplements == true`）时，
+    ///   **前缀**英文兜底必须让位，但**整词精确**命中仍以英文为先（原生截图行为）；
+    /// - 因此 lead 由 `InputController` 单独注入，面板不参与「是否该给英文」的判定。
+    ///
+    /// 面板侧只做展示约束：画在 L1 第一格之前、占展示序号 1；不进入 `cells` /
+    /// `numberedRows` / `firstRowCount`，不改写任何 L1 身份，也不影响补充槽。
+    /// 传 `nil` 即清除；非英文 / 空文本 / 缺组合的候选被忽略。
+    public func setLeadEnglish(_ candidate: L2SupplementCandidate?) {
+        var accepted: L2SupplementCandidate?
+        if let candidate, candidate.isEnglish, !candidate.text.isEmpty,
+           candidate.englishComposition?.isEmpty == false {
+            accepted = candidate
+        }
+        guard accepted != leadEnglishMirror else { return }
+        leadEnglishMirror = accepted
+        leadEnglishFocused = accepted != nil
+        if accepted != nil { supplementFrameGeneration = lastFrame?.generation }
+        listView.leadEnglish = accepted
+        listView.leadEnglishHighlight = leadEnglishFocused
+        refreshIfVisible()
+    }
+
+    /// 当前 lead 英文槽（测试与诊断用）；`nil` 表示没有整词精确命中。
+    public var leadEnglish: L2SupplementCandidate? { leadEnglishMirror }
+
+    /// 是否存在 lead 英文槽。
+    public var hasLeadEnglish: Bool { leadEnglishMirror != nil }
+
+    /// lead 英文槽是否当前持有键盘焦点。
+    public var isLeadEnglishFocused: Bool { leadEnglishMirror != nil && leadEnglishFocused }
+
+    /// 设置 lead 英文槽焦点；清除时焦点交回 L1（不制造不可见高亮）。
+    public func setLeadEnglishHighlight(_ focused: Bool) {
+        let next = focused && leadEnglishMirror != nil
+        guard next != leadEnglishFocused else { return }
+        leadEnglishFocused = next
+        listView.leadEnglishHighlight = next
+        refreshIfVisible()
+    }
+
+    /// lead 英文槽的选择载荷：身份是「词形 + 完整 raw 组合 + 当帧 generation」。
+    ///
+    /// 以下任一不成立即 `nil`：未注入 / 缺完整身份 / 当前布局没画出 lead / 布局文本与
+    /// 注入文本不一致（重排后旧槽）。与补充槽同域（``CandidateSelectionPayload/isSupplement``），
+    /// 提交仍走 `InputController.selectEnglishCandidate`，绝不走 Rust select。
+    public func leadSelectionPayload() -> CandidateSelectionPayload? {
+        guard let lead = leadEnglishMirror, lead.isSelectable,
+              let composition = lead.englishComposition,
+              let generation = lead.generation ?? lastFrame?.generation,
+              let layout = listView.currentLayout(),
+              let cell = layout.leadCell, cell.text == lead.text else { return nil }
+        let context = sessionContext ?? CandidatePanelContext(activation: 0, handleIdentity: 0)
+        return CandidateSelectionPayload(
+            activation: context.activation,
+            handleIdentity: context.handleIdentity,
+            generation: generation,
+            text: lead.text,
+            composition: composition
+        )
+    }
+
     /// 重算生效的补充槽：云端 L2 优先，其次本地英文词表。
     private func applyEffectiveSupplements() {
         let effective = l2SupplementMirror.isEmpty ? englishSupplementMirror : l2SupplementMirror
@@ -387,16 +460,21 @@ public final class CandidatePanelController {
         listView.l2Highlight = nil
         l2SupplementMirror = []
         englishSupplementMirror = []
+        // lead 英文槽与补充槽同寿：hide / L2 clear / 换帧 / 换组合一律丢弃，绝不「存着不画」。
+        leadEnglishMirror = nil
+        leadEnglishFocused = false
+        listView.leadEnglish = nil
+        listView.leadEnglishHighlight = false
         guard !supplementMirror.isEmpty || !listView.supplements.isEmpty else { return }
         supplementMirror = []
         listView.supplements = []
     }
 
-    /// 新组合或新帧 generation 到来时丢弃旧补充候选。
+    /// 新组合或新帧 generation 到来时丢弃旧补充候选（含 lead 英文槽）。
     ///
     /// 同一组合、同一 generation 的普通 frame 更新（重复 `show` / `update`）保留它们。
     private func dropStaleSupplements(for generation: UInt64, newComposition: Bool) {
-        guard !supplementMirror.isEmpty else { return }
+        guard !supplementMirror.isEmpty || leadEnglishMirror != nil else { return }
         guard newComposition || supplementFrameGeneration != generation else { return }
         discardSupplements()
     }
@@ -484,18 +562,19 @@ public final class CandidatePanelController {
     /// 生成 payload。这个方法只统一可见顺序，不合并两套身份域。
     public func visibleSelectionPayload(forSlot slot: UInt8) -> CandidateSelectionPayload? {
         guard slot < 10, let layout = listView.currentLayout() else { return nil }
-        // 零中文候选时没有可见快照，当前 L1 行按空集处理：编号从补充槽 1 开始。
-        // 当前行口径与绘制端 `numberLabel(forSupplementIndex:)` 共用 `numberedSlotRow`。
-        let visible = visibleSnapshot
-        let currentRow = layout.numberedSlotRow
-        if let visible, Int(slot) < currentRow.count {
-            return visible.payload(forSlot: slot)
+        // 数字键槽位与绘制端数字标签共用 ``CandidatePanelLayout/presentationOrder``：
+        // lead 英文槽占 1 号 → 当前 L1 行 → 追加的补充槽。零中文候选时没有可见快照，
+        // L1 段落自然为空集，编号从补充槽开始（与旧行为一致）。
+        switch layout.presentationTarget(forSlot: slot) {
+        case .lead:
+            return leadSelectionPayload()
+        case let .candidate(absolute):
+            return visibleSnapshot?.payload(forAbsolute: absolute)
+        case let .supplement(index):
+            return l2SelectionPayload(at: index)
+        case nil:
+            return nil
         }
-        let supplementOffset = Int(slot) - currentRow.count
-        guard supplementOffset >= 0 else { return nil }
-        let supplements = layout.supplementCells.sorted { $0.index < $1.index }
-        guard supplementOffset < supplements.count else { return nil }
-        return l2SelectionPayload(at: supplements[supplementOffset].index)
     }
 
 
@@ -786,8 +865,11 @@ public final class CandidatePanelController {
     @discardableResult
     func dispatchSelection(_ payload: CandidateSelectionPayload) -> Bool {
         if payload.isSupplement {
+            // 补充槽与 lead 英文槽同域（`.english`），但身份来源不同：任一当前载荷与之
+            // 完全相等才派发，跨帧 / 重排后的旧载荷一律拒绝。
             guard let layout = listView.currentLayout(),
                   layout.supplementCells.contains(where: { l2SelectionPayload(at: $0.index) == payload })
+                  || (layout.leadCell != nil && leadSelectionPayload() == payload)
             else { return false }
             onSelect?(payload)
             return true
@@ -925,6 +1007,17 @@ final class CandidateListView: NSView {
     var l2Highlight: Int? {
         didSet { if oldValue != l2Highlight { needsDisplay = true } }
     }
+    /// lead 英文槽（整词精确命中）：由 ``CandidatePanelController/setLeadEnglish(_:)`` 写入。
+    ///
+    /// 它不进 `supplements`（补充槽上限 / 云端让位规则都与它无关），在 ``currentLayout()``
+    /// 中统一插到 L1 第一格之前，因此绘制 / 命中 / AX / 数字槽位天然一致。
+    var leadEnglish: L2SupplementCandidate? {
+        didSet { needsDisplay = true }
+    }
+    /// lead 英文槽是否处于焦点（选中胶囊 + AX 选中态）。
+    var leadEnglishHighlight = false {
+        didSet { if oldValue != leadEnglishHighlight { needsDisplay = true } }
+    }
     /// L2 候选不共享 L1 的页面宽度上限；屏幕约束只保留在 `screenWidthLimit`。
     weak var panel: CandidatePanelController?
 
@@ -1000,13 +1093,124 @@ final class CandidateListView: NSView {
 
     /// 当前帧的布局；无候选时为 `nil`。
     ///
-    /// 例外：零中文候选但有补充槽（本地英文词表）时仍返回补充槽专属布局，
+    /// 例外 1：零中文候选但有补充槽（本地英文词表）时仍返回补充槽专属布局，
     /// 否则英语候选永远画不出来。
+    /// 例外 2：lead 英文槽总是插到 L1 第一格之前（见 ``insertingLeadEnglish(into:)``）。
     func currentLayout() -> CandidatePanelLayout? {
         if let snapshot, !snapshot.candidates.isEmpty {
-            return layout(for: snapshot, column: resolveNumberColumn(for: snapshot))
+            return insertingLeadEnglish(into: layout(for: snapshot, column: resolveNumberColumn(for: snapshot)))
         }
-        return supplementOnlyLayout()
+        if let base = supplementOnlyLayout() { return insertingLeadEnglish(into: base) }
+        return leadOnlyLayout()
+    }
+
+    /// 只有 lead 英文槽、既无 L1 也无补充槽的布局（理论上极少见，但不能让 lead 存着不画）。
+    private func leadOnlyLayout() -> CandidatePanelLayout? {
+        guard let lead = leadEnglish, !lead.text.isEmpty else { return nil }
+        let insets = theme.contentInsets
+        supplementNumberColumnWidth = CGFloat(legacyNumberColumn().width)
+        let width = supplementWidth(lead.text)
+        guard width > 0 else { return nil }
+        let cell = CandidateSupplementCell(index: -1, text: lead.text,
+                                          frame: CGRect(x: insets.left, y: contentTop,
+                                                        width: width, height: theme.rowHeight))
+        var layoutWidth = cell.frame.maxX + insets.right
+        if enforceScreenWidthLimit, let screenWidthLimit, screenWidthLimit.isFinite, screenWidthLimit > 0 {
+            layoutWidth = min(layoutWidth, screenWidthLimit)
+        }
+        return CandidatePanelLayout(
+            orientation: preferences.orientation,
+            expanded: false,
+            highlight: 0,
+            size: CGSize(width: layoutWidth, height: contentTop + theme.rowHeight + insets.bottom),
+            cells: [],
+            controlFrame: nil,
+            dividers: [],
+            footer: nil,
+            supplementCells: [],
+            supplementHighlight: nil,
+            leadCell: cell,
+            leadHighlight: leadEnglishHighlight
+        )
+    }
+
+    /// 把 lead 英文槽插到 **L1 第一格之前**。
+    ///
+    /// - 收起横排：lead 与 L1 首行同基线，L1 cells / chevron / 面板宽度整体右移一个槽宽，
+    ///   chevron 自然跟随右缘；
+    /// - 竖排 / 展开：lead 独占内容上方一行，每格、分隔线与底栏整体下移一个行高。
+    ///
+    /// 两种形态都**不**动 `cells` 的 `absoluteIndex` / `row` 与 `firstRowCount`：本函数
+    /// 只改 frame 与面板尺寸，因此数字标签的 L1 编号、绝对下标、L1 身份完全不变。
+    private func insertingLeadEnglish(into base: CandidatePanelLayout) -> CandidatePanelLayout {
+        guard let lead = leadEnglish, !lead.text.isEmpty else { return base }
+        let insets = theme.contentInsets
+        let rowHeight = base.cells.map(\.frame.height).max() ?? theme.rowHeight
+        let width = supplementWidth(lead.text)
+        guard width > 0 else { return base }
+        let top = (base.cells.map(\.frame.minY) + base.supplementCells.map(\.frame.minY)).min() ?? contentTop
+        let horizontalCollapsed = base.orientation == .horizontal && !base.expanded && base.footer == nil
+        if horizontalCollapsed {
+            let shift = width + Self.horizontalSpacing
+            let cell = CandidateSupplementCell(
+                index: -1, text: lead.text,
+                frame: CGRect(x: insets.left, y: top, width: width, height: rowHeight)
+            )
+            return CandidatePanelLayout(
+                orientation: base.orientation,
+                expanded: base.expanded,
+                highlight: base.highlight,
+                size: CGSize(width: base.size.width + shift, height: base.size.height),
+                cells: base.cells.map {
+                    CandidateCell(absoluteIndex: $0.absoluteIndex, row: $0.row,
+                                  frame: $0.frame.offsetBy(dx: shift, dy: 0))
+                },
+                controlFrame: base.controlFrame.map { $0.offsetBy(dx: shift, dy: 0) },
+                dividers: base.dividers,
+                footer: base.footer,
+                supplementCells: base.supplementCells.map {
+                    CandidateSupplementCell(index: $0.index, text: $0.text,
+                                            frame: $0.frame.offsetBy(dx: shift, dy: 0))
+                },
+                supplementHighlight: base.supplementHighlight,
+                leadCell: cell,
+                leadHighlight: leadEnglishHighlight
+            )
+        }
+        let shift = rowHeight + theme.itemSpacing
+        let cell = CandidateSupplementCell(
+            index: -1, text: lead.text,
+            frame: CGRect(x: insets.left, y: top, width: width, height: rowHeight)
+        )
+        let footer = base.footer.map { footer -> CandidateFooterLayout in
+            CandidateFooterLayout(
+                frame: footer.frame.offsetBy(dx: 0, dy: shift),
+                segments: footer.segments.map { $0.offsetBy(dx: 0, dy: shift) },
+                titles: footer.titles,
+                selectedIndex: footer.selectedIndex
+            )
+        }
+        return CandidatePanelLayout(
+            orientation: base.orientation,
+            expanded: base.expanded,
+            highlight: base.highlight,
+            size: CGSize(width: max(base.size.width, cell.frame.maxX + insets.right),
+                         height: base.size.height + shift),
+            cells: base.cells.map {
+                CandidateCell(absoluteIndex: $0.absoluteIndex, row: $0.row,
+                              frame: $0.frame.offsetBy(dx: 0, dy: shift))
+            },
+            controlFrame: base.controlFrame.map { $0.offsetBy(dx: 0, dy: shift) },
+            dividers: base.dividers.map { $0 + shift },
+            footer: footer,
+            supplementCells: base.supplementCells.map {
+                CandidateSupplementCell(index: $0.index, text: $0.text,
+                                        frame: $0.frame.offsetBy(dx: 0, dy: shift))
+            },
+            supplementHighlight: base.supplementHighlight,
+            leadCell: cell,
+            leadHighlight: leadEnglishHighlight
+        )
     }
 
     /// 零 L1 候选时的补充槽专属布局：没有 base cell，补充行直接从 `contentTop` 起排。
@@ -1438,6 +1642,13 @@ final class CandidateListView: NSView {
                            selected: supplement.index == layout.supplementHighlight,
                            column: column)
         }
+        // lead 英文槽：画在 L1 第一格之前（几何已由布局决定），占展示序号 1。
+        if let lead = layout.leadCell {
+            drawSupplement(lead,
+                           label: layout.leadNumberLabel,
+                           selected: layout.leadHighlight,
+                           column: column)
+        }
         // 收起态：竖分隔 + chevron；展开态没有可见收起控件（N4 观测），control 帧只服务 AX。
         if !grid, let controlFrame = layout.controlFrame {
             theme.dividerColor.setFill()
@@ -1490,6 +1701,8 @@ final class CandidateListView: NSView {
     private var pressedCandidate: CandidateSelectionPayload?
     /// L2 按下时捕获的 payload；mouse-up 必须仍是同一槽、同一身份才提交。
     private var pressedSupplement: CandidateSelectionPayload?
+    /// lead 英文槽按下时捕获的 payload；与补充槽同样要求 mouse-up 时身份未变。
+    private var pressedLead: CandidateSelectionPayload?
 
     override func mouseDown(with event: NSEvent) {
         beginPointerSelection(at: convert(event.locationInWindow, from: nil))
@@ -1503,12 +1716,15 @@ final class CandidateListView: NSView {
     func beginPointerSelection(at point: CGPoint) {
         pressedCandidate = nil
         pressedSupplement = nil
+        pressedLead = nil
         guard let layout = currentLayout() else { return }
         switch layout.hit(at: point) {
         case let .candidate(cell):
             pressedCandidate = visibleSnapshot?.payload(forAbsolute: cell.absoluteIndex)
         case let .supplement(index):
             pressedSupplement = panel?.l2SelectionPayload(at: index)
+        case .lead:
+            pressedLead = panel?.leadSelectionPayload()
         case .toggle:
             handleClick(at: point)
         case .footer, .none:
@@ -1518,7 +1734,7 @@ final class CandidateListView: NSView {
 
     @discardableResult
     func endPointerSelection(at point: CGPoint) -> Bool {
-        defer { pressedCandidate = nil; pressedSupplement = nil }
+        defer { pressedCandidate = nil; pressedSupplement = nil; pressedLead = nil }
         guard let layout = currentLayout() else { return false }
         switch layout.hit(at: point) {
         case let .candidate(cell):
@@ -1530,6 +1746,10 @@ final class CandidateListView: NSView {
         case let .supplement(index):
             guard let payload = pressedSupplement, let panel,
                   panel.l2SelectionPayload(at: index) == payload else { return false }
+            return panel.dispatchSelection(payload)
+        case .lead:
+            guard let payload = pressedLead, let panel,
+                  panel.leadSelectionPayload() == payload else { return false }
             return panel.dispatchSelection(payload)
         case .toggle, .footer, .none:
             return false
@@ -1549,6 +1769,11 @@ final class CandidateListView: NSView {
         case let .supplement(index):
             // L2 槽：payload 只由面板按「当前布局 + 当前帧 + 完整身份」派生。
             if let panel, let payload = panel.l2SelectionPayload(at: index) {
+                _ = panel.dispatchSelection(payload)
+            }
+        case .lead:
+            // lead 英文槽：与补充槽共用 `.english` payload 域，但不经过 Rust select。
+            if let panel, let payload = panel.leadSelectionPayload() {
                 _ = panel.dispatchSelection(payload)
             }
         case .toggle:
@@ -1703,6 +1928,9 @@ final class CandidateListView: NSView {
                 elements.append(contentsOf: footerAccessibilityElements(footer))
             }
             elements.append(contentsOf: supplementAccessibilityElements(for: layout))
+            if let lead = layout.leadCell {
+                elements.append(leadAccessibilityElement(lead, layout: layout))
+            }
             return elements
         }
         guard let snapshot, let layout = currentLayout() else { return [] }
@@ -1715,7 +1943,33 @@ final class CandidateListView: NSView {
             element.setAccessibilityParent(self)
             return element
         }
-        return cells + supplementAccessibilityElements(for: layout)
+        var elements = cells + supplementAccessibilityElements(for: layout)
+        if let lead = layout.leadCell {
+            elements.append(leadAccessibilityElement(lead, layout: layout))
+        }
+        return elements
+    }
+
+    /// lead 英文槽的 AX 元素：有完整身份时为可 press button（走同一 ``dispatchSelection``），
+    /// 否则退化为只读 `staticText`。与绘制同源于 `layout.leadCell`（没画就不出现）。
+    private func leadAccessibilityElement(_ lead: CandidateSupplementCell,
+                                          layout: CandidatePanelLayout) -> NSAccessibilityElement {
+        let prefix = layout.leadNumberLabel.map { "\($0) " } ?? ""
+        if let panel, let payload = panel.leadSelectionPayload() {
+            let element = CandidateSupplementAccessibilityElement(panel: panel, payload: payload)
+            element.setAccessibilityLabel("\(prefix)英文候选 \(lead.text)")
+            element.setAccessibilitySelected(layout.leadHighlight)
+            element.setAccessibilityFrame(screenRect(for: lead.frame))
+            return element
+        }
+        let element = NSAccessibilityElement()
+        element.setAccessibilityRole(.staticText)
+        element.setAccessibilityLabel("\(prefix)英文候选 \(lead.text)")
+        element.setAccessibilityHelp("英文候选缺少完整身份，只读，不可提交")
+        element.setAccessibilitySelected(layout.leadHighlight)
+        element.setAccessibilityFrame(screenRect(for: lead.frame))
+        element.setAccessibilityParent(self)
+        return element
     }
 
     /// L2 补充候选的 AX 元素：有完整身份时为可 press button（与鼠标共用

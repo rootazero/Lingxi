@@ -14,6 +14,7 @@ pub struct SyllableSpan {
 pub struct ReadingSpan {
     pub text: String,
     pub normalized_syllables: Vec<String>,
+    pub continuation_syllables: Vec<String>,
     pub key_span: ByteSpan,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +68,7 @@ impl ParseProof {
         let c = L2CandidateClaim {
             text: reading.text.clone(),
             normalized_syllables: reading.normalized_syllables.clone(),
+            continuation_syllables: reading.continuation_syllables.clone(),
             key_span: reading.key_span,
             proof_digest: self.raw_digest,
             proof_kind: crate::ai_contract::ProofKind::Exact,
@@ -96,6 +98,7 @@ impl ParseProof {
             || self.candidate_readings.first().is_none_or(|reading| {
                 reading.text != candidate.text
                     || reading.normalized_syllables != candidate.normalized_syllables
+                    || reading.continuation_syllables != candidate.continuation_syllables
             })
         {
             return Err(ContractError::Binding);

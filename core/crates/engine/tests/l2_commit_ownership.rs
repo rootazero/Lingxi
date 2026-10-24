@@ -56,6 +56,7 @@ fn candidate(text: &str, stamp: &L2RegistrationStamp) -> L2CandidateClaim {
     let mut claim = L2CandidateClaim {
         text: text.into(),
         normalized_syllables: vec!["ni".into(), "hao".into()],
+        continuation_syllables: Vec::new(),
         key_span: stamp.remaining_key_span,
         proof_digest: [0; 32],
         proof_kind: ProofKind::Exact,

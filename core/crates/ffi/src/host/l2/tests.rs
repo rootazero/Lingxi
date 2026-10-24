@@ -1155,6 +1155,80 @@ fn test_rule(anchor: &'static str, winner: &'static str) -> ai::DisambiguationRu
 }
 
 #[test]
+fn context_supplement_projects_a_lexical_suffix_into_normal_l2_candidate() {
+    let host = Host::new();
+    host.inner().engine.set_l2_context_revision(1);
+    let mut stamp = host.envelope().stamp;
+    let context = ai::ContextRecord {
+        segments: vec![ai::TrackBCContextSegment {
+            segment_id: 1,
+            text: "这句话是好的".into(),
+        }],
+    };
+    stamp.association_mode = AssociationMode::Enabled;
+    stamp.context_revision = 1;
+    stamp.context_digest = context_digest(Some(&context)).unwrap();
+    let snapshot = host.inner().l2_snapshot().unwrap();
+    let base = snapshot.candidates().first().unwrap().text().to_owned();
+    assert_eq!(base.chars().count(), 1);
+    let decision = ai::DecisionClaim {
+        action: ai::DECISION_ACTION_SUPPLEMENT,
+        target: format!("{base}的"),
+        pinyin: "hao de".into(),
+        span: Some(stamp.remaining_key_span),
+        quote: "好的".into(),
+        model_confidence_bits: 0,
+    };
+    let claim = host
+        .inner()
+        .build_l2_continuation_candidate(&stamp, &snapshot, &decision, "hao", 2, Some(&context))
+        .expect("known lexical suffix should produce a claim");
+    let raw = L2ProviderResponse {
+        words: vec![],
+        associations: vec![],
+        decision: None,
+    };
+    let validated = raw
+        .validate_locally_with_extra_candidate(
+            &stamp,
+            &stamp,
+            Some(&context),
+            &[],
+            Some(claim),
+            |candidate, registration| {
+                host.inner()
+                    .engine
+                    .prove_l2_candidate(candidate, registration)
+                    .ok()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        validated
+            .as_result()
+            .replacement_candidates
+            .first()
+            .unwrap()
+            .text,
+        format!("{base}的")
+    );
+    let mut wrong_suffix = decision.clone();
+    wrong_suffix.target = format!("{base}看");
+    assert!(
+        host.inner()
+            .build_l2_continuation_candidate(
+                &stamp,
+                &snapshot,
+                &wrong_suffix,
+                "hao",
+                2,
+                Some(&context),
+            )
+            .is_none()
+    );
+}
+
+#[test]
 fn promotion_without_calibration_is_refused_and_supplement_still_lands() {
     let host = Host::new();
     let source = committed_source(&host);

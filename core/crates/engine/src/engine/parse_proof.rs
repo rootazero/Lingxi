@@ -39,6 +39,7 @@ impl Engine {
             candidate_readings: vec![ReadingSpan {
                 text: candidate.text.clone(),
                 normalized_syllables: candidate.normalized_syllables.clone(),
+                continuation_syllables: candidate.continuation_syllables.clone(),
                 key_span: candidate.key_span,
             }],
             remaining_key_span: stamp.remaining_key_span,

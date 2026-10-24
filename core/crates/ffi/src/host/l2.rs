@@ -9,7 +9,7 @@ use ai::{
     ContextRevision, Generation, L2Overlay, L2OverlayAnchor, L2OverlayConfig, L2OverlayHighlight,
     L2RankingInput,
 };
-use format::ai_contract::digest;
+use format::ai_contract::{CandidateSource, L2CandidateClaim, ProofKind, digest};
 
 /// Host-side promoted view handed to Swift so it can place the promoted word in
 /// the first slot and commit it with Space. `token_id = 0` means "no L2 token"
@@ -621,6 +621,74 @@ impl LxHostInner {
         outcome
     }
 
+    fn build_l2_continuation_candidate(
+        &self,
+        current: &ai::l2_contract::L2RequestStamp,
+        snapshot: &CandidateSnapshot,
+        decision: &ai::DecisionClaim,
+        normalized_pinyin: &str,
+        first_row_count: usize,
+        context: Option<&ai::ContextRecord>,
+    ) -> Option<L2CandidateClaim> {
+        if decision.action != ai::DECISION_ACTION_SUPPLEMENT
+            || decision.quote.is_empty()
+            || context.is_none_or(|c| !c.segments.iter().any(|s| s.text.contains(&decision.quote)))
+        {
+            return None;
+        }
+        let base_syllables: Vec<String> = normalized_pinyin
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        let full_syllables: Vec<String> = decision
+            .pinyin
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        if base_syllables.is_empty()
+            || full_syllables.len() <= base_syllables.len()
+            || full_syllables[..base_syllables.len()] != base_syllables
+            || full_syllables
+                .iter()
+                .any(|s| !format::ai_contract::canonical_syllable(s))
+        {
+            return None;
+        }
+        let base_len = base_syllables.len();
+        let suffix_syllables = full_syllables[base_len..].to_vec();
+        let base = snapshot
+            .candidates()
+            .iter()
+            .take(first_row_count.min(snapshot.candidates().len()))
+            .find(|candidate| {
+                candidate.key_span() as u64
+                    == current.remaining_key_span.end - current.remaining_key_span.start
+                    && decision.target.starts_with(candidate.text())
+                    && decision.target.chars().count() > candidate.text().chars().count()
+                    && candidate.text().chars().count() == base_len
+            })?;
+        let suffix_text = decision
+            .target
+            .chars()
+            .skip(base.text().chars().count())
+            .collect::<String>();
+        self.engine
+            .validate_l2_continuation_suffix(&suffix_text, &suffix_syllables)
+            .ok()?;
+        let mut claim = L2CandidateClaim {
+            text: decision.target.clone(),
+            normalized_syllables: base_syllables,
+            continuation_syllables: suffix_syllables,
+            key_span: current.remaining_key_span,
+            proof_digest: [1; 32],
+            proof_kind: ProofKind::Exact,
+            source: CandidateSource::L2Candidate,
+        };
+        claim.proof_digest = claim.digest_for(&current.registration_stamp());
+        claim.validate().ok()?;
+        Some(claim)
+    }
+
     fn prepare_l2_publication(&mut self, result: L2Result) -> Result<(), LxStatus> {
         let pending = self.l2_input.clone().ok_or_else(|| {
             crate::ai_host::exports::l2_diagnostic(
@@ -662,6 +730,16 @@ impl LxHostInner {
         // raw validator and Engine prover. Associations are detached from the
         // publication path: the result's association list is ignored so an L2
         // delivery can never publish an association payload.
+        let continuation = result.decision.as_ref().and_then(|decision| {
+            self.build_l2_continuation_candidate(
+                current,
+                &snapshot,
+                decision,
+                &pending.input.payload().normalized_pinyin,
+                self.effective_first_row_count(),
+                pending.input.payload().context.as_ref(),
+            )
+        });
         let raw = L2ProviderResponse {
             words: result
                 .replacement_candidates
@@ -676,11 +754,12 @@ impl LxHostInner {
             decision: None,
         };
         let validated = raw
-            .validate_locally(
+            .validate_locally_with_extra_candidate(
                 current,
                 current,
                 pending.input.payload().context.as_ref(),
                 &[],
+                continuation,
                 |c, s| match self.engine.prove_l2_candidate(c, s) {
                     Ok(proof) => Some(proof),
                     Err(_error) => {

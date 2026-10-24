@@ -84,7 +84,13 @@ impl Engine {
             {
                 return Err(L2TokenError::Binding);
             }
-            let syllables = self.validate_l2_exact_coverage(candidate, stamp)?;
+            let mut syllables = self.validate_l2_exact_coverage(candidate, stamp)?;
+            let continuation = candidate
+                .continuation_syllables
+                .iter()
+                .map(|s| pinyin::syllable_id(s).ok_or(L2TokenError::Reading))
+                .collect::<Result<Vec<_>, _>>()?;
+            syllables.extend(continuation);
             let prior = self
                 .ai_commits
                 .entries
@@ -198,7 +204,28 @@ impl Engine {
         Ok(syllables)
     }
 
-    /// 选择一枚已发布的 L2 token 并提交（普通候选上屏，不要求 L3 原子替换回执）。
+    pub fn validate_l2_continuation_suffix(
+        &self,
+        text: &str,
+        syllables: &[String],
+    ) -> Result<Vec<u16>, L2TokenError> {
+        if text.is_empty()
+            || !text.chars().all(format::ai_contract::is_han)
+            || text.chars().count() != syllables.len()
+            || syllables.is_empty()
+        {
+            return Err(L2TokenError::Reading);
+        }
+        let ids = syllables
+            .iter()
+            .map(|s| pinyin::syllable_id(s).ok_or(L2TokenError::Reading))
+            .collect::<Result<Vec<_>, _>>()?;
+        if self.lexicon().find(&ids, text).is_none() {
+            return Err(L2TokenError::Reading);
+        }
+        Ok(ids)
+    }
+
     ///
     /// 默认**不学习**：AI 词不写入 L1 学习层，除非宿主显式上报用户学习开关并通过
     /// [`Self::select_l2_candidate_with_learning`] 传入 `true`，且引擎学习本身开启。

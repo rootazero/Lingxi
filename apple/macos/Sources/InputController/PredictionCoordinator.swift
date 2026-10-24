@@ -772,10 +772,10 @@ public final class TrackBCoordinator {
                 guard config.aiEnabled else {
                     dx("ai-disabled"); continue
                 }
-                // Cloud L2 只能建立在本输入法已通过真实回读核实的上屏上下文之上。
-                // 即使当前 payload 没有显式 context，也不能在设置重置、未知回执或
-                // 丢弃写入后绕过 ownership gate；首次可用请求应在真实 commit proof 后产生。
-                guard config.mode != .cloud || cloudOwnCommitVerified else {
+                // Exact L2 may run without document context after activation/reset. A context-bearing
+                // request still requires a verified Lingxi-owned commit; this keeps continuation
+                // evidence tied to a real readback while preserving pinyin-only cloud L2.
+                guard config.mode != .cloud || cloudOwnCommitVerified || payload.payload.context == nil else {
                     dx("cloud-unverified-context"); continue
                 }
                 guard !cloudSecure else {

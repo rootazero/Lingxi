@@ -85,12 +85,12 @@ final class CloudL2SettingsTests: XCTestCase {
         h.type("a")
         h.wake()
         await h.quiesce()
-        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 1, "设置 Reset 撤销 ownership，旧 prefix 不可绕过")
-        // 新配置不自动伪造上屏凭据；经真实空格提交与回读后才允许下一段请求。
+        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 2, "设置 Reset 仍撤销旧上下文，但无上下文 exact L2 可以发送")
+        // 新配置不自动伪造上屏凭据；经真实空格提交与回读后才允许下一段带上下文请求。
         h.type(" ni")
         h.wake()
-        await h.settle { cloudHostStubProtocol.recorded.count == 2 }
-        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 2)
+        await h.settle { cloudHostStubProtocol.recorded.count == 3 }
+        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 3)
         XCTAssertEqual(cloudHostStubProtocol.recorded.last?.authorization, "Bearer sk-cloud-rotated")
         h.controller.closeCloud()
     }

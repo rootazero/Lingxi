@@ -44,16 +44,27 @@ final class CloudL2OwnCommitTests: XCTestCase {
                        "https://api.deepseek.com/v1/chat/completions")
     }
 
-    /// 应用不报告插入点：不可核实 → Unknown + nil → 不发 rank。
-    func testSelectionUnavailableYieldsNoProofAndNoRank() async throws {
+    /// Exact pinyin L2 does not need document context. After activation/reset it must still
+    /// reach the cloud provider; only context-bearing requests require a verified own commit.
+    func testCloudL2WithoutContextIsAllowedBeforeOwnCommit() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud,
+                                        consent: CloudL2Fixtures.consent, seed: false)
+        h.type("ni")
+        h.wake()
+        await h.settle { cloudHostStubProtocol.recorded.count == 1 }
+        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 1,
+                       "pinyin-only Cloud L2 must not wait for a prior own commit")
+    }
+    /// 应用不报告插入点：提交不能建立上下文 proof，但无上下文的 exact L2 仍可发送。
+    func testSelectionUnavailableYieldsNoProofButAllowsPinyinOnlyL2() async throws {
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent,
                                     seed: false)
         h.client.reportsSelection = false
         try await assertUnverifiedCommit(h)
     }
 
-    /// 应用丢弃写入：回读不一致 → Unknown + nil → 不发 rank（不伪造“本输入法产生的文本”）。
-    func testDroppedInsertionYieldsNoProofAndNoRank() async throws {
+    /// 应用丢弃写入：提交不能建立上下文 proof，但无上下文的 exact L2 仍可发送。
+    func testDroppedInsertionYieldsNoProofButAllowsPinyinOnlyL2() async throws {
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent,
                                     seed: false)
         h.client.dropsInsertions = true
@@ -68,8 +79,8 @@ final class CloudL2OwnCommitTests: XCTestCase {
         cloudHostStubProtocol.reset(.respond(status: 500))
         h.type("ni")
         h.wake()
-        await h.quiesce()
-        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 0, line: line)
+        await h.settle { cloudHostStubProtocol.recorded.count == 1 }
+        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 1, line: line)
     }
 
     // MARK: - 回读核实单元

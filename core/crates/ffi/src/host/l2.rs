@@ -744,10 +744,19 @@ impl LxHostInner {
             words: result
                 .replacement_candidates
                 .iter()
-                .map(|c| L2ProviderWord {
-                    text: c.text.clone(),
-                    pinyin: c.normalized_syllables.join(" "),
-                    evidence: None,
+                .map(|c| {
+                    let pinyin = c
+                        .normalized_syllables
+                        .iter()
+                        .chain(c.continuation_syllables.iter())
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    L2ProviderWord {
+                        text: c.text.clone(),
+                        pinyin,
+                        evidence: None,
+                    }
                 })
                 .collect(),
             associations: Vec::new(),

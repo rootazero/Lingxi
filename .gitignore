@@ -29,3 +29,4 @@
 
 # Xcode 用户状态（SwiftPM 自动生成的 Xcode workspace）
 /apple/macos/.swiftpm/
+/.build/

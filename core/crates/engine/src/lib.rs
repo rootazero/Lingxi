@@ -35,9 +35,9 @@ pub use commit_preview::{
 pub use config::EngineConfig;
 pub use engine::Engine;
 pub use english::{
-    ENGLISH_RESOURCE_HEADER, ENGLISH_RESOURCE_VERSION, EnglishEntry, EnglishIndex,
-    EnglishResourceError, MAX_ENGLISH_ENTRIES, MAX_ENGLISH_FILE_BYTES, MAX_ENGLISH_WORD_BYTES,
-    zipf_milli_to_logp,
+    ENGLISH_RESOURCE_HEADER, ENGLISH_RESOURCE_VERSION, EnglishEntry, EnglishFrequency,
+    EnglishIndex, EnglishResourceError, MAX_ENGLISH_ENTRIES, MAX_ENGLISH_FILE_BYTES,
+    MAX_ENGLISH_WORD_BYTES, RANK_FALLBACK_FREQUENCY, RANK_FALLBACK_SOURCE, zipf_milli_to_logp,
 };
 pub use error::Error;
 pub use explain::{ArcTrace, Explain};

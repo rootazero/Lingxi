@@ -3,21 +3,57 @@
 //! English words deliberately live outside the Chinese `.lx` container.  This
 //! module owns only the immutable resource/index contract; candidate assembly,
 //! FFI and learning are left to later phases.
+//!
+//! # Resource contract: `english-resource-v2`
+//!
+//! (`\t` below is a literal TAB; the header line itself has none.)
+//!
+//! ```text
+//! # lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories
+//! app\tApp\t-\trank-fallback\tesdb,cspell-software-terms\tesdb-70,cspell-software-terms
+//! ```
+//!
+//! * The first line must equal [`ENGLISH_RESOURCE_HEADER`] byte for byte (it contains no
+//!   TAB on purpose: a legacy two-column reader skips it instead of reading a bogus word).
+//! * Every data line has exactly six TAB-separated columns. Blank lines and lines starting
+//!   with `#` are skipped, so a resource may carry trailing comments.
+//! * `key` is the already folded lookup key: `^[a-z0-9][a-z0-9'.-]*$` with at least one
+//!   letter, at most [`MAX_ENGLISH_WORD_BYTES`] bytes. Keys must be strictly increasing by
+//!   byte order and unique. The loader does not fold them itself — a non-canonical resource
+//!   is rejected rather than silently repaired.
+//! * `display` is the canonical commit spelling: printable ASCII, at most
+//!   [`MAX_ENGLISH_WORD_BYTES`] bytes, and equal to `key` after ASCII lower-casing.
+//! * `frequency_milli` is either a measured non-negative integer in Zipf milli-units or the
+//!   sentinel `-`. `frequency_source` is a single token. `-` pairs *only* with
+//!   [`RANK_FALLBACK_SOURCE`], and a measured integer must name some other source. A
+//!   rank-fallback line becomes [`EnglishFrequency::RankFallback`]: the index never
+//!   fabricates a log-probability for a word that has no measured frequency.
+//! * `provenance` and `categories` are sorted, comma-joined, duplicate-free lists of
+//!   printable ASCII tokens (dataset ids and upstream categories respectively). They are
+//!   validated and then dropped — the index retains only key/display/frequency, and no
+//!   scoring path reads them yet. Retaining category ids for rank fallback is a later
+//!   scoring concern and deliberately not smuggled in here.
+//! * Any violation rejects the whole resource. `open`/`load` are fail-closed: the index is
+//!   empty and keeps the error for diagnostics instead of degrading entry by entry.
 
 use std::cmp::Ordering;
 use std::fs;
 use std::path::Path;
 
-/// The only resource format accepted by this parser.
-pub const ENGLISH_RESOURCE_VERSION: &str = "english-resource-v2";
-/// Required first line of an English resource.
-pub const ENGLISH_RESOURCE_HEADER: &str = "# english-resource-v2";
+/// The magic word of the only resource version accepted by this parser.
+pub const ENGLISH_RESOURCE_VERSION: &str = "lingxi-english-resource-v2";
+/// Required first line of an English resource (header only, no TAB).
+pub const ENGLISH_RESOURCE_HEADER: &str = "# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories";
+/// `frequency_milli` sentinel meaning "no audited frequency source".
+pub const RANK_FALLBACK_FREQUENCY: &str = "-";
+/// `frequency_source` marker that must accompany [`RANK_FALLBACK_FREQUENCY`].
+pub const RANK_FALLBACK_SOURCE: &str = "rank-fallback";
 
 /// Maximum encoded resource size accepted by the loader.
 pub const MAX_ENGLISH_FILE_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum number of English records in one resource.
 pub const MAX_ENGLISH_ENTRIES: usize = 250_000;
-/// Maximum byte length of either a key or display string.
+/// Maximum byte length of a key, display string or provenance/category token.
 pub const MAX_ENGLISH_WORD_BYTES: usize = 128;
 
 const MIN_PRINTABLE_ASCII: u8 = 0x21;
@@ -33,7 +69,10 @@ pub enum EnglishResourceError {
     MissingHeader { expected: &'static str },
     #[error("English resource is not valid UTF-8")]
     InvalidUtf8,
-    #[error("line {line}: expected key<TAB>display<TAB>zipf_milli")]
+    #[error(
+        "line {line}: expected 6 tab-separated columns \
+         (key, display, frequency_milli, frequency_source, provenance, categories)"
+    )]
     InvalidColumns { line: usize },
     #[error("line {line}: {field} is empty")]
     EmptyField { line: usize, field: &'static str },
@@ -45,8 +84,29 @@ pub enum EnglishResourceError {
     },
     #[error("line {line}: {field} must contain printable ASCII only")]
     InvalidAscii { line: usize, field: &'static str },
-    #[error("line {line}: zipf_milli is not a non-negative integer")]
+    #[error("line {line}: key must match ^[a-z0-9][a-z0-9'.-]*$ and contain a letter")]
+    InvalidKey { line: usize },
+    #[error("line {line}: display `{display}` does not fold onto key `{key}`")]
+    DisplayMismatch {
+        line: usize,
+        key: String,
+        display: String,
+    },
+    #[error("line {line}: frequency_milli must be a non-negative integer or the `-` sentinel")]
     InvalidFrequency { line: usize },
+    #[error(
+        "line {line}: frequency_milli `{frequency}` does not pair with frequency_source \
+         `{source_token}` (`-` requires `rank-fallback`, a measured value must not use it)"
+    )]
+    FrequencySourceMismatch {
+        line: usize,
+        frequency: String,
+        source_token: String,
+    },
+    #[error(
+        "line {line}: {field} must be a sorted, comma-separated list of printable ASCII tokens"
+    )]
+    InvalidTokenList { line: usize, field: &'static str },
     #[error("line {line}: key `{key}` is not sorted after `{previous}`")]
     Unsorted {
         line: usize,
@@ -65,14 +125,33 @@ pub enum EnglishResourceError {
     },
 }
 
+/// Frequency payload as stored in a record.
+#[derive(Clone, Copy, Debug)]
+enum FrequencyRecord {
+    Measured { zipf_milli: u32, base_logp: f32 },
+    RankFallback,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Record {
     key_start: u32,
     key_len: u16,
     display_start: u32,
     display_len: u16,
-    zipf_milli: u32,
-    base_logp: f32,
+    frequency: FrequencyRecord,
+}
+
+/// Frequency information for one canonical English resource entry.
+///
+/// The variants are deliberately distinct: a resource without an audited frequency source
+/// must not be presented as if it carried measured counts. Candidate scoring has to branch
+/// on [`EnglishFrequency::RankFallback`] instead of reading a default number.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EnglishFrequency {
+    /// Measured Zipf milli-units plus the normalized unigram score.
+    Measured { zipf_milli: u32, base_logp: f32 },
+    /// The resource declared the explicit `-` / `rank-fallback` pair.
+    RankFallback,
 }
 
 /// A borrowed view of one canonical English resource entry.
@@ -82,10 +161,15 @@ pub struct EnglishEntry<'a> {
     pub key: &'a str,
     /// The display/commit spelling from the resource.
     pub display: &'a str,
-    /// The source Zipf value in milli-units.
-    pub zipf_milli: u32,
-    /// The normalized unigram score used by later candidate scoring.
-    pub base_logp: f32,
+    /// Measured frequency, or the explicit rank-fallback marker.
+    pub frequency: EnglishFrequency,
+}
+
+impl EnglishEntry<'_> {
+    /// True when the resource carried no measured frequency for this word.
+    pub fn is_rank_fallback(&self) -> bool {
+        matches!(self.frequency, EnglishFrequency::RankFallback)
+    }
 }
 
 /// Immutable exact-match English index.
@@ -128,7 +212,7 @@ impl EnglishIndex {
 
         let mut arena = Vec::with_capacity(bytes.len());
         let mut records = Vec::new();
-        let mut previous_key: Option<Vec<u8>> = None;
+        let mut previous_key: Option<&str> = None;
 
         for (index, raw_line) in lines.enumerate() {
             let line_number = index + 2;
@@ -146,33 +230,42 @@ impl EnglishIndex {
             let raw_frequency = columns
                 .next()
                 .ok_or(EnglishResourceError::InvalidColumns { line: line_number })?;
+            let frequency_source = columns
+                .next()
+                .ok_or(EnglishResourceError::InvalidColumns { line: line_number })?;
+            let provenance = columns
+                .next()
+                .ok_or(EnglishResourceError::InvalidColumns { line: line_number })?;
+            let categories = columns
+                .next()
+                .ok_or(EnglishResourceError::InvalidColumns { line: line_number })?;
             if columns.next().is_some() {
                 return Err(EnglishResourceError::InvalidColumns { line: line_number });
             }
 
-            validate_component(raw_key, line_number, "key")?;
+            validate_key(raw_key, line_number)?;
             validate_component(display, line_number, "display")?;
-            let frequency = raw_frequency
-                .parse::<u32>()
-                .map_err(|_| EnglishResourceError::InvalidFrequency { line: line_number })?;
-            let key = raw_key
-                .bytes()
-                .map(|byte| byte.to_ascii_lowercase())
-                .collect::<Vec<_>>();
+            validate_display(raw_key, display, line_number)?;
+            validate_component(frequency_source, line_number, "frequency_source")?;
+            let frequency = parse_frequency(raw_frequency, frequency_source, line_number)?;
+            // Provenance and categories are validated against the same list contract the
+            // generator emits, then dropped: nothing downstream reads them yet.
+            validate_token_list(provenance, line_number, "provenance")?;
+            validate_token_list(categories, line_number, "categories")?;
 
-            if let Some(previous) = previous_key.as_deref() {
-                match previous.cmp(&key) {
+            if let Some(previous) = previous_key {
+                match previous.cmp(raw_key) {
                     Ordering::Greater => {
                         return Err(EnglishResourceError::Unsorted {
                             line: line_number,
-                            key: String::from_utf8_lossy(&key).into_owned(),
-                            previous: String::from_utf8_lossy(previous).into_owned(),
+                            key: raw_key.to_owned(),
+                            previous: previous.to_owned(),
                         });
                     }
                     Ordering::Equal => {
                         return Err(EnglishResourceError::Duplicate {
                             line: line_number,
-                            key: String::from_utf8_lossy(&key).into_owned(),
+                            key: raw_key.to_owned(),
                         });
                     }
                     Ordering::Less => {}
@@ -184,17 +277,16 @@ impl EnglishIndex {
                 });
             }
 
-            let key_start = push_component(&mut arena, &key);
+            let key_start = push_component(&mut arena, raw_key.as_bytes());
             let display_start = push_component(&mut arena, display.as_bytes());
             records.push(Record {
                 key_start,
-                key_len: key.len() as u16,
+                key_len: raw_key.len() as u16,
                 display_start,
                 display_len: display.len() as u16,
-                zipf_milli: frequency,
-                base_logp: zipf_milli_to_logp(frequency),
+                frequency,
             });
-            previous_key = Some(key);
+            previous_key = Some(raw_key);
         }
 
         Ok(EnglishIndex {
@@ -268,7 +360,7 @@ impl EnglishIndex {
 
     /// Exact case-insensitive ASCII lookup in O(log n).
     pub fn lookup(&self, raw_key: &str) -> Option<EnglishEntry<'_>> {
-        if !is_valid_component(raw_key) {
+        if raw_key.len() > MAX_ENGLISH_WORD_BYTES || !is_valid_component(raw_key) {
             return None;
         }
         let record_index = self
@@ -286,11 +378,20 @@ impl EnglishIndex {
 
     fn entry(&self, index: usize) -> EnglishEntry<'_> {
         let record = self.records[index];
+        let frequency = match record.frequency {
+            FrequencyRecord::Measured {
+                zipf_milli,
+                base_logp,
+            } => EnglishFrequency::Measured {
+                zipf_milli,
+                base_logp,
+            },
+            FrequencyRecord::RankFallback => EnglishFrequency::RankFallback,
+        };
         EnglishEntry {
             key: self.key(record),
             display: self.display(record),
-            zipf_milli: record.zipf_milli,
-            base_logp: record.base_logp,
+            frequency,
         }
     }
 
@@ -314,6 +415,106 @@ pub fn zipf_milli_to_logp(zipf_milli: u32) -> f32 {
     ((zipf_milli as f32 / 1000.0 - 9.0) * std::f32::consts::LN_10).clamp(-20.0, 0.0)
 }
 
+/// Parse the `frequency_milli` / `frequency_source` pair under the v2 pairing rule.
+fn parse_frequency(
+    raw_frequency: &str,
+    source: &str,
+    line: usize,
+) -> Result<FrequencyRecord, EnglishResourceError> {
+    if raw_frequency == RANK_FALLBACK_FREQUENCY {
+        if source != RANK_FALLBACK_SOURCE {
+            return Err(EnglishResourceError::FrequencySourceMismatch {
+                line,
+                frequency: raw_frequency.to_owned(),
+                source_token: source.to_owned(),
+            });
+        }
+        return Ok(FrequencyRecord::RankFallback);
+    }
+    if source == RANK_FALLBACK_SOURCE {
+        return Err(EnglishResourceError::FrequencySourceMismatch {
+            line,
+            frequency: raw_frequency.to_owned(),
+            source_token: source.to_owned(),
+        });
+    }
+    // `u32::from_str` accepts a leading `+`; the generator never emits one, so require
+    // plain digits to keep the wire format canonical.
+    if !raw_frequency.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(EnglishResourceError::InvalidFrequency { line });
+    }
+    let zipf_milli = raw_frequency
+        .parse::<u32>()
+        .map_err(|_| EnglishResourceError::InvalidFrequency { line })?;
+    Ok(FrequencyRecord::Measured {
+        zipf_milli,
+        base_logp: zipf_milli_to_logp(zipf_milli),
+    })
+}
+
+fn validate_display(key: &str, display: &str, line: usize) -> Result<(), EnglishResourceError> {
+    if !display
+        .as_bytes()
+        .iter()
+        .map(|byte| byte.to_ascii_lowercase())
+        .eq(key.as_bytes().iter().copied())
+    {
+        return Err(EnglishResourceError::DisplayMismatch {
+            line,
+            key: key.to_owned(),
+            display: display.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Validate a sorted, comma-joined, duplicate-free token list.
+fn validate_token_list(
+    value: &str,
+    line: usize,
+    field: &'static str,
+) -> Result<(), EnglishResourceError> {
+    if value.is_empty() {
+        return Err(EnglishResourceError::EmptyField { line, field });
+    }
+    let mut previous: Option<&str> = None;
+    for token in value.split(',') {
+        if token.is_empty() || !is_valid_component(token) {
+            return Err(EnglishResourceError::InvalidTokenList { line, field });
+        }
+        if token.len() > MAX_ENGLISH_WORD_BYTES {
+            return Err(EnglishResourceError::FieldTooLarge {
+                line,
+                field,
+                limit: MAX_ENGLISH_WORD_BYTES,
+            });
+        }
+        if previous.is_some_and(|previous| previous >= token) {
+            return Err(EnglishResourceError::InvalidTokenList { line, field });
+        }
+        previous = Some(token);
+    }
+    Ok(())
+}
+
+/// Validate the canonical key shape, reporting length problems before shape problems.
+fn validate_key(key: &str, line: usize) -> Result<(), EnglishResourceError> {
+    if key.is_empty() {
+        return Err(EnglishResourceError::EmptyField { line, field: "key" });
+    }
+    if key.len() > MAX_ENGLISH_WORD_BYTES {
+        return Err(EnglishResourceError::FieldTooLarge {
+            line,
+            field: "key",
+            limit: MAX_ENGLISH_WORD_BYTES,
+        });
+    }
+    if !is_valid_key(key) {
+        return Err(EnglishResourceError::InvalidKey { line });
+    }
+    Ok(())
+}
+
 fn validate_component(
     value: &str,
     line: usize,
@@ -335,12 +536,30 @@ fn validate_component(
     Ok(())
 }
 
+/// A printable-ASCII, non-empty raw string.
 fn is_valid_component(value: &str) -> bool {
     !value.is_empty()
         && value
             .as_bytes()
             .iter()
             .all(|&byte| (MIN_PRINTABLE_ASCII..=MAX_PRINTABLE_ASCII).contains(&byte))
+}
+
+/// The canonical v2 key shape: `^[a-z0-9][a-z0-9'.-]*$` with at least one letter.
+fn is_valid_key(key: &str) -> bool {
+    let bytes = key.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return false;
+    }
+    if !bytes.iter().all(|&byte| {
+        byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'\'' | b'.' | b'-')
+    }) {
+        return false;
+    }
+    bytes.iter().any(|byte| byte.is_ascii_lowercase())
 }
 
 fn push_component(arena: &mut Vec<u8>, component: &[u8]) -> u32 {
@@ -372,30 +591,79 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    fn resource(rows: &[(&str, &str, u32)]) -> Vec<u8> {
+    /// A rank-fallback row with the canonical provenance/categories shape.
+    fn rank_row(key: &str, display: &str) -> String {
+        format!("{key}\t{display}\t-\trank-fallback\tesdb\tesdb-70")
+    }
+
+    /// A measured row; the source token must not be the fallback marker.
+    fn measured_row(key: &str, display: &str, zipf_milli: u32, source: &str) -> String {
+        format!("{key}\t{display}\t{zipf_milli}\t{source}\tesdb\tesdb-70")
+    }
+
+    fn resource(rows: &[String]) -> Vec<u8> {
         let mut text = String::from(ENGLISH_RESOURCE_HEADER);
         text.push('\n');
-        for (key, display, frequency) in rows {
-            text.push_str(&format!("{key}\t{display}\t{frequency}\n"));
+        for row in rows {
+            text.push_str(row);
+            text.push('\n');
         }
         text.into_bytes()
     }
 
     #[test]
-    fn parses_exact_entries_and_case_folds_queries() {
+    fn header_constant_matches_the_v2_wire_layout() {
+        assert_eq!(
+            ENGLISH_RESOURCE_HEADER,
+            "# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories"
+        );
+        assert!(!ENGLISH_RESOURCE_HEADER.contains('\t'));
+        assert!(ENGLISH_RESOURCE_HEADER.starts_with("# "));
+        assert_eq!(RANK_FALLBACK_FREQUENCY, "-");
+        assert_eq!(RANK_FALLBACK_SOURCE, "rank-fallback");
+    }
+
+    #[test]
+    fn parses_rank_fallback_entries_and_case_folds_queries() {
         let index = EnglishIndex::from_bytes(&resource(&[
-            ("app", "App", 9000),
-            ("application", "application", 7000),
+            rank_row("app", "App"),
+            rank_row("application", "application"),
         ]))
         .unwrap();
 
         let app = index.lookup("APP").unwrap();
         assert_eq!(app.key, "app");
         assert_eq!(app.display, "App");
-        assert_eq!(app.zipf_milli, 9000);
-        assert_eq!(app.base_logp, 0.0);
+        assert_eq!(app.frequency, EnglishFrequency::RankFallback);
+        assert!(app.is_rank_fallback());
         assert!(index.lookup("ap").is_none());
         assert!(index.lookup("应用").is_none());
+
+        let entries = index.entries().collect::<Vec<_>>();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1].key, "application");
+    }
+
+    #[test]
+    fn parses_measured_frequency_through_the_existing_conversion() {
+        let index = EnglishIndex::from_bytes(&resource(&[
+            measured_row("app", "app", 9000, "esdb"),
+            measured_row("rare", "rare", 2500, "esdb"),
+        ]))
+        .unwrap();
+
+        assert_eq!(
+            index.lookup("app").unwrap().frequency,
+            EnglishFrequency::Measured {
+                zipf_milli: 9000,
+                base_logp: 0.0,
+            }
+        );
+        let EnglishFrequency::Measured { base_logp, .. } = index.lookup("rare").unwrap().frequency
+        else {
+            panic!("measured row must not be a rank fallback");
+        };
+        assert!((base_logp - zipf_milli_to_logp(2500)).abs() < f32::EPSILON);
     }
 
     #[test]
@@ -407,36 +675,183 @@ mod tests {
     }
 
     #[test]
-    fn rejects_old_unversioned_two_column_resources() {
-        let error = EnglishIndex::from_bytes(b"app\twords\n").unwrap_err();
-        assert!(matches!(error, EnglishResourceError::MissingHeader { .. }));
-    }
-
-    #[test]
-    fn rejects_non_ascii_and_control_characters() {
+    fn rejects_unversioned_and_misversioned_resources() {
         for payload in [
-            resource(&[("app", "应用", 9000)]),
-            resource(&[("app ", "app", 9000)]),
-            resource(&[("app", "app\0", 9000)]),
+            b"app\twords\n".to_vec(),
+            b"# english-resource-v2\napp\tApp\t9000\t-\trank-fallback\n".to_vec(),
+            b"# lingxi-english-resource-v2\n".to_vec(),
+            b"# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance\n"
+                .to_vec(),
         ] {
             assert!(matches!(
                 EnglishIndex::from_bytes(&payload),
-                Err(EnglishResourceError::InvalidAscii { .. })
+                Err(EnglishResourceError::MissingHeader { .. })
             ));
         }
     }
 
     #[test]
-    fn rejects_duplicate_and_unsorted_normalized_keys() {
-        let duplicate = resource(&[("app", "app", 1), ("APP", "App", 2)]);
+    fn accepts_a_header_only_resource_as_empty() {
+        let index = EnglishIndex::from_bytes(ENGLISH_RESOURCE_HEADER.as_bytes()).unwrap();
+        assert!(index.is_empty());
+        assert!(index.error().is_none());
+        assert!(index.lookup("app").is_none());
+    }
+
+    #[test]
+    fn skips_blank_and_comment_lines() {
+        let mut payload = resource(&[rank_row("app", "app")]);
+        payload.extend_from_slice(b"\n# trailing note\n\n");
+        let index = EnglishIndex::from_bytes(&payload).unwrap();
+        assert_eq!(index.len(), 1);
+    }
+
+    #[test]
+    fn rejects_wrong_column_counts() {
+        for row in [
+            "app\tApp\t9000",
+            "app\tApp\t9000\t-\trank-fallback",
+            "app\tApp\t9000\tesdb\tesdb\tesdb-70\textra",
+        ] {
+            let payload = format!("{ENGLISH_RESOURCE_HEADER}\n{row}\n");
+            assert!(matches!(
+                EnglishIndex::from_bytes(payload.as_bytes()),
+                Err(EnglishResourceError::InvalidColumns { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn rejects_non_canonical_keys() {
+        for key in ["App", "app ", "-app", "app_", "123", "'app", "应用", "app,"] {
+            let payload = resource(&[rank_row(key, "app")]);
+            assert!(
+                matches!(
+                    EnglishIndex::from_bytes(&payload),
+                    Err(EnglishResourceError::InvalidKey { .. })
+                ),
+                "key {key:?} should be rejected"
+            );
+        }
+        // Canonical punctuation-only forms stay valid.
+        let index = EnglishIndex::from_bytes(&resource(&[
+            rank_row("3-d", "3-D"),
+            rank_row("a.", "a."),
+            rank_row("aa", "AA"),
+            rank_row("o'neil", "O'Neil"),
+        ]))
+        .unwrap();
+        assert_eq!(index.len(), 4);
+    }
+
+    #[test]
+    fn rejects_display_that_does_not_fold_onto_key() {
         assert!(matches!(
-            EnglishIndex::from_bytes(&duplicate),
-            Err(EnglishResourceError::Duplicate { .. })
+            EnglishIndex::from_bytes(&resource(&[rank_row("app", "application")])),
+            Err(EnglishResourceError::DisplayMismatch { .. })
+        ));
+        assert!(matches!(
+            EnglishIndex::from_bytes(&resource(&[rank_row("aa", "Ab")])),
+            Err(EnglishResourceError::DisplayMismatch { .. })
+        ));
+        assert!(matches!(
+            EnglishIndex::from_bytes(&resource(&[rank_row("app", "应用")])),
+            Err(EnglishResourceError::InvalidAscii { .. })
+        ));
+        assert!(matches!(
+            EnglishIndex::from_bytes(&resource(&[rank_row("app", "app\0")])),
+            Err(EnglishResourceError::InvalidAscii { .. })
+        ));
+    }
+
+    #[test]
+    fn enforces_the_frequency_source_pairing_rule() {
+        for row in [
+            // fallback sentinel with a measured source
+            "app\tapp\t-\tesdb\tesdb\tesdb-70",
+            // measured value with the fallback marker
+            "app\tapp\t9000\trank-fallback\tesdb\tesdb-70",
+        ] {
+            let payload = resource(&[row.to_owned()]);
+            assert!(
+                matches!(
+                    EnglishIndex::from_bytes(&payload),
+                    Err(EnglishResourceError::FrequencySourceMismatch { .. })
+                ),
+                "row {row:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_non_canonical_frequency_numbers() {
+        for frequency in ["abc", "+9000", "-9000", "9.5", "9000 ", ""] {
+            let payload = resource(&[format!("app\tapp\t{frequency}\tesdb\tesdb\tesdb-70")]);
+            assert!(
+                matches!(
+                    EnglishIndex::from_bytes(&payload),
+                    Err(EnglishResourceError::EmptyField { .. }
+                        | EnglishResourceError::InvalidFrequency { .. })
+                ),
+                "frequency {frequency:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_provenance_and_category_lists() {
+        for row in [
+            // unsorted provenance
+            "app\tapp\t-\trank-fallback\ttypos,esdb\tesdb-70",
+            // duplicate categories
+            "app\tapp\t-\trank-fallback\tesdb\tesdb-70,esdb-70",
+            // trailing comma
+            "app\tapp\t-\trank-fallback\tesdb,\tesdb-70",
+            // whitespace inside a token
+            "app\tapp\t-\trank-fallback\tesdb\tesdb-70, esdb-90",
+            // non-ASCII category
+            "app\tapp\t-\trank-fallback\tesdb\tesdb-70,类别",
+        ] {
+            let payload = resource(&[row.to_owned()]);
+            assert!(
+                matches!(
+                    EnglishIndex::from_bytes(&payload),
+                    Err(EnglishResourceError::InvalidTokenList { .. })
+                ),
+                "row {row:?} must be rejected"
+            );
+        }
+
+        let empty_provenance = "app\tapp\t-\trank-fallback\t\tesdb-70";
+        assert!(matches!(
+            EnglishIndex::from_bytes(&resource(&[empty_provenance.to_owned()])),
+            Err(EnglishResourceError::EmptyField {
+                field: "provenance",
+                ..
+            })
         ));
 
-        let unsorted = resource(&[("zoo", "zoo", 1), ("app", "app", 2)]);
+        let long_token = "a".repeat(MAX_ENGLISH_WORD_BYTES + 1);
+        let payload = resource(&[format!(
+            "app\tapp\t-\trank-fallback\tesdb\tesdb-70,{long_token}"
+        )]);
         assert!(matches!(
-            EnglishIndex::from_bytes(&unsorted),
+            EnglishIndex::from_bytes(&payload),
+            Err(EnglishResourceError::FieldTooLarge {
+                field: "categories",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn rejects_duplicate_and_unsorted_keys() {
+        assert!(matches!(
+            EnglishIndex::from_bytes(&resource(&[rank_row("app", "app"), rank_row("app", "App")])),
+            Err(EnglishResourceError::Duplicate { .. })
+        ));
+        assert!(matches!(
+            EnglishIndex::from_bytes(&resource(&[rank_row("zoo", "zoo"), rank_row("app", "app")])),
             Err(EnglishResourceError::Unsorted { .. })
         ));
     }
@@ -450,20 +865,18 @@ mod tests {
 
         let long_word = "a".repeat(MAX_ENGLISH_WORD_BYTES + 1);
         assert!(matches!(
-            EnglishIndex::from_bytes(&resource(&[(&long_word, "a", 1)])),
-            Err(EnglishResourceError::FieldTooLarge { .. })
+            EnglishIndex::from_bytes(&resource(&[rank_row(&long_word, "a")])),
+            Err(EnglishResourceError::FieldTooLarge { field: "key", .. })
         ));
 
         let rows = (0..=MAX_ENGLISH_ENTRIES)
-            .map(|index| (format!("w{index:06}"), "word".to_owned(), 1))
+            .map(|index| {
+                let key = format!("w{index:06}");
+                rank_row(&key, &key)
+            })
             .collect::<Vec<_>>();
-        let mut bytes = String::from(ENGLISH_RESOURCE_HEADER);
-        bytes.push('\n');
-        for (key, display, frequency) in &rows {
-            bytes.push_str(&format!("{key}\t{display}\t{frequency}\n"));
-        }
         assert!(matches!(
-            EnglishIndex::from_bytes(bytes.as_bytes()),
+            EnglishIndex::from_bytes(&resource(&rows)),
             Err(EnglishResourceError::TooManyEntries { .. })
         ));
     }

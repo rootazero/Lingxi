@@ -45,6 +45,7 @@ class ReleaseGates(unittest.TestCase):
         out.mkdir(parents=True)
         (out / 'seed.lx').write_text('fixture seed\n')
         (out / 'NOTICE-seed.txt').write_text('fixture notice\n')
+        (out / 'english-words.tsv').write_text('apple\tesdb-50\napplication\tesdb-40,cspell-software-terms\n')
         source = self.root / 'fixture.c'
         source.write_text('int lx_host_query_slice(void){return 0;}\nint lx_host_set_view(void){return 0;}\nint main(void){return 0;}\n')
         self.exe = self.root / 'LingxiHost'

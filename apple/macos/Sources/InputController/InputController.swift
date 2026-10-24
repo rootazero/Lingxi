@@ -65,6 +65,11 @@ public final class InputController: IMKInputController {
     /// 当前聚焦的 L2 补充槽位索引（`panel.l2SelectionPayload(at:)` 的域）；
     /// `nil` 表示焦点在 L1。L2 高亮是宿主 UI 状态，绝不写进 Rust `frame.highlight`。
     var supplementFocus: Int?
+    /// 本地英文词表提供者（构建期产物，随 `.app` 安装）。
+    ///
+    /// 懒加载、只解析一次；资源缺失 / 损坏时 ``EnglishLexiconProvider/lexicon``
+    /// 降级为空词表，英语候选为零，中文输入完全不受影响。测试可注入固定数据。
+    var englishLexicon: EnglishLexiconProvider = .shared
     /// 词库不可用提示是否已在本会话展示（避免每键重复弹出）。
     private var dictionaryUnavailableNotified = false
     
@@ -922,6 +927,12 @@ public final class InputController: IMKInputController {
         let visible = MainActor.assumeIsolated { panel.visibleSnapshot }
         let nowMs = Self.monotonicMilliseconds()
 
+        // 本地英文词表补充槽：不经过 Rust 选择，直接上屏词形。
+        if case let .english(text, composition) = payload.target {
+            return selectEnglishCandidate(payload: payload, text: text,
+                                          composition: composition, nowMs: nowMs)
+        }
+
         // L2 独立 token 域：绝不折算成 L1 下标，也不按文字反查。
         if case let .l2(tokenID, tokenGeneration, stamp) = payload.target {
             return selectL2Candidate(payload: payload, tokenID: tokenID,
@@ -977,6 +988,40 @@ public final class InputController: IMKInputController {
             notifyTrackB(.select(index: payload.absoluteIndex, nowMs: nowMs), frame: frame, navigation: .mouse,
                          receipt: receipt)
         }
+        return true
+    }
+
+    /// 本地英文词表补充槽选择入口。
+    ///
+    /// 不经过 Rust 选择：词形直接 ``commitGeneratedText(_:client:)`` 上屏，拼音组合由
+    /// 一次引擎复位清掉（与混合 ASCII 提交同构）。绝不调用 `.select`、绝不写 `.lx`、
+    /// 绝不改 ``FrameSnapshot/candidates``。
+    ///
+    /// 身份校验失败（换帧 / 换组合 / 中文候选已出现）按 stale 消费，不写文档。
+    private func selectEnglishCandidate(payload: CandidateSelectionPayload,
+                                        text: String,
+                                        composition: String,
+                                        nowMs: UInt64) -> Bool {
+        let panel = self.panel
+        let frame = MainActor.assumeIsolated { panel.currentFrame }
+        guard payload.generation == hostContext.sync({ lastAppliedGeneration }),
+              let frame,
+              frame.candidates.isEmpty,
+              frame.markedText.caseInsensitiveCompare(composition) == .orderedSame else {
+            return true
+        }
+        let client = hostContext.sync { session?.client }
+        // 与混合 ASCII 提交同构：先复位引擎（不调 `.select`、不写 `.lx`），再上屏。
+        hostContext.sync {
+            resetEngineOnHostQueue(nowMs: nowMs)
+            session?.updateMarkedRange(NSRange(location: 0, length: 0))
+        }
+        MainActor.assumeIsolated {
+            panel.hide()
+            panel.setEnglishSupplements([])
+        }
+        clearSupplementFocus()
+        commitGeneratedText(text, client: client)
         return true
     }
 
@@ -1136,11 +1181,16 @@ public final class InputController: IMKInputController {
                 panel.setL2Highlight(clamped)
                 return (true, clamped)
             }
-            // 只有 delta == +1 且 L1 高亮停在可见末项时才进入 L2。
-            guard step > 0,
-                  let last = panel.visibleAbsoluteIndices.last,
-                  let highlight = panel.currentFrame?.highlight,
-                  highlight == last else { return (false, nil) }
+            // 只有 delta == +1 且 L1 高亮停在可见末项时才进入 L2；
+            // 零中文候选（英文词表兜底）时没有 L1 可走，Tab 直接进入首个补充槽。
+            guard step > 0 else { return (false, nil) }
+            if let last = panel.visibleAbsoluteIndices.last {
+                guard let highlight = panel.currentFrame?.highlight,
+                      highlight == last else { return (false, nil) }
+            } else if panel.currentFrame.map({ !$0.candidates.isEmpty }) ?? true {
+                // 有候选却不可见：不能跳进补充槽。
+                return (false, nil)
+            }
             panel.setL2Highlight(0)
             return (true, 0)
         }
@@ -1556,6 +1606,30 @@ public final class InputController: IMKInputController {
             return true
         }
 
+        if hasComposition,
+           inputMode == .chinese,
+           event.modifierFlags.isDisjoint(with: Self.handedBackModifiers),
+           let characters = event.characters,
+           characters.count == 1,
+           let scalar = characters.unicodeScalars.first,
+           scalar.properties.generalCategory == .uppercaseLetter,
+           (event.modifierFlags.contains(.shift) || event.modifierFlags.contains(.capsLock)) {
+            // Native mixed input keeps a Shift/CapsLock letter in the active marked
+            // composition. Do not flush the pinyin candidate or write the letter
+            // directly; the following Space confirms the whole ASCII composition.
+            beginMixedASCIIComposition(priorToken: asciiTokenBeforeEvent,
+                                       separator: "",
+                                       client: senderClient)
+            if var state = mixedASCIIComposition, let client = senderClient {
+                state.text.append(contentsOf: characters)
+                mixedASCIIComposition = state
+                setMixedASCIIMarkedText(state.text, client: client)
+                let panel = self.panel
+                MainActor.assumeIsolated { panel.hide(preserveComposition: true) }
+            }
+            return true
+        }
+
         // 快捷键：Ctrl + . 切换标点模式
         if event.modifierFlags.contains(.control),
            let characters = event.characters,
@@ -1737,9 +1811,9 @@ public final class InputController: IMKInputController {
         //   （导航优先），保持原语义；
         // - 直通的数字不调用 Rust、不改 inputMode、不推进 generation，因此
         //   URL / 千分位 / 日期等连续数字串不会产生 composition；
-        // - Shift/CapsLock 产生的 ASCII 大写字母直通；若已有 composition，先按
-        //   原文 flush（`.enter`，与结构化 ASCII 直通的选择一致：不选任何 L1 候选、
-        //   不把组合转成中文）并回读 marked text 确认真实结束，否则交还应用；
+        // - Shift/CapsLock 产生的 ASCII 大写字母无 composition 时直通；已有 composition
+        //   已在上面的宿主侧 ASCII marked text 分支处理，并由 Space 确认整段输入；
+        //   若该事件不满足临时英文条件，则交还应用。
         // - Shift+数字仍是符号：继续走上面的中文标点宽度映射。
         if inputMode == .chinese,
            event.modifierFlags.isDisjoint(with: Self.handedBackModifiers),
@@ -1753,20 +1827,10 @@ public final class InputController: IMKInputController {
             } else if CharacterSet.uppercaseLetters.contains(scalar),
                       event.modifierFlags.contains(.shift)
                         || event.modifierFlags.contains(.capsLock) {
-                if hasComposition {
-                    // 原始编码 flush：已通过 `.enter` 提交组合原文，绝不在此选 L1。
-                    guard process(.enter(nowMs: nowMs), nowMs: nowMs, client: senderClient) else {
-                        return false
-                    }
-                    let stillComposing = hostContext.sync { session?.hasComposition ?? false }
-                    guard !stillComposing else {
-                        os_log(.debug, log: .default,
-                               "[ASCII] composition survived raw flush; handing key back")
-                        return false
-                    }
+                if !hasComposition {
+                    commitGeneratedText(characters, client: senderClient)
+                    return true
                 }
-                commitGeneratedText(characters, client: senderClient)
-                return true
             }
         }
 
@@ -2978,6 +3042,10 @@ public final class InputController: IMKInputController {
         }
         guard let bridge else { return }
         let cursor = cursorRect(for: client, markedLength: (frame.markedText as NSString).length)
+        // 中文候选存在时英语候选必须为零：两套来源互斥（英语只是零汉语候选时的兜底）。
+        if !frame.candidates.isEmpty {
+            MainActor.assumeIsolated { panel.setEnglishSupplements([]) }
+        }
 
         // 没有候选时仍要显示当前输入的 preedit。不能进入横排导航的
         // querySlice/reconcile：空候选没有可查询的 viewport，该路径会抛错并在
@@ -2999,6 +3067,8 @@ public final class InputController: IMKInputController {
             MainActor.assumeIsolated {
                 panel.show(frame: frame, cursorRect: cursor, targetScreen: Self.screen(containing: cursor))
             }
+            // 零中文候选：注入本地英文词表候选（需在 show 之后，才能绑定当帧 generation）。
+            injectEnglishSupplements(frame: frame)
             return
         }
 
@@ -3055,6 +3125,38 @@ public final class InputController: IMKInputController {
             CandidatePanelDebugTrace.write("[display.fail] error=\(String(describing: error)) expanded=\(MainActor.assumeIsolated { panel.isExpanded })")
             // 不生成零宽占位或以 FFI 的 45 项冒充可见集合。
             MainActor.assumeIsolated { panel.hide(preserveComposition: true) }
+        }
+    }
+
+    /// 零中文候选时注入本地英文词表候选。
+    ///
+    /// 只在完整组合没有任何中文候选时调用：中文候选存在时英语候选必须为零。
+    /// 词表缺失 / 损坏时 ``EnglishLexiconProvider/lexicon`` 为空，这里自然注入空，
+    /// 中文输入完全不受影响；全程只读本地文件，不联网。不写
+    /// ``FrameSnapshot/candidates``，也不改 `.lx`。
+    private func injectEnglishSupplements(frame: FrameSnapshot) {
+        let panel = self.panel
+        let composition = frame.markedText
+        // 只接受非空 ASCII 组合（拼音 / 字母）；中文组合不进英文词表。
+        let asciiOnly = composition.unicodeScalars.allSatisfy {
+            $0.isASCII && (CharacterSet.letters.contains($0) || $0 == "'" || $0 == "-")
+        }
+        let words: [String]
+        if composition.isEmpty || !asciiOnly {
+            words = []
+        } else {
+            words = englishLexicon.lexicon.candidates(matching: composition, limit: 2).map(\.text)
+        }
+        let supplements = words.map { L2SupplementCandidate(english: $0, composition: composition) }
+        MainActor.assumeIsolated {
+            panel.setEnglishSupplements(supplements)
+            panel.setL2Highlight(supplements.isEmpty ? nil : 0)
+        }
+        if supplements.isEmpty {
+            clearSupplementFocus()
+        } else if supplementFocus == nil {
+            // 零中文候选：焦点直接落在首个英文候选，Space / 数字都能直接提交。
+            supplementFocus = 0
         }
     }
 

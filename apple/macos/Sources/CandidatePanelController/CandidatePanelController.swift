@@ -56,23 +56,42 @@ struct CandidatePanelToggleToken: Equatable, Sendable {
 public struct L2SupplementCandidate: Equatable, Sendable {
     /// 面板展示文本。
     public let text: String
-    /// L2 结果候选的不透明 token id。
+    /// L2 结果候选的不透明 token id；本地英文词表候选为 0。
     public let tokenID: UInt64
     /// 发布该候选时的帧 generation；`nil` 表示旧 fixture，不可选择。
     public let generation: UInt64?
-    /// L2 请求身份快照；`nil` 表示旧 fixture，不可选择。
+    /// L2 请求身份快照；`nil` 表示旧 fixture 或本地英文词表候选。
     public let stamp: L2SelectionStamp?
+    /// 本地英文词表候选的触发组合；`nil` 表示这是云端 L2 token 候选。
+    public let englishComposition: String?
 
     public init(text: String, tokenID: UInt64, generation: UInt64? = nil,
                 stamp: L2SelectionStamp? = nil) {
+        self.init(text: text, tokenID: tokenID, generation: generation, stamp: stamp,
+                  englishComposition: nil)
+    }
+
+    /// 本地英文词表候选：没有 Rust token，身份是「词形 + 触发它的完整组合」。
+    public init(english text: String, composition: String) {
+        self.init(text: text, tokenID: 0, generation: nil, stamp: nil,
+                  englishComposition: composition)
+    }
+
+    private init(text: String, tokenID: UInt64, generation: UInt64?, stamp: L2SelectionStamp?,
+                 englishComposition: String?) {
         self.text = text
         self.tokenID = tokenID
         self.generation = generation
         self.stamp = stamp
+        self.englishComposition = englishComposition
     }
 
-    /// 是否具备完整可提交身份：token、发布 generation 与请求 stamp 缺一不可。
+    /// 是否本地英文词表候选（不经过 Rust，提交走 `commitGeneratedText`）。
+    public var isEnglish: Bool { englishComposition != nil }
+
+    /// 是否具备完整可提交身份：云端 L2 需 token/generation/stamp，英文词表需词形/组合。
     public var isSelectable: Bool {
+        if let englishComposition { return !text.isEmpty && !englishComposition.isEmpty }
         guard tokenID > 0, let generation, generation > 0, let stamp else { return false }
         return stamp.requestID > 0
     }
@@ -148,9 +167,14 @@ public final class CandidatePanelController {
     /// 时写入。
     private var sessionContext: CandidatePanelContext?
     private var theme: CandidateTheme
-    /// 当前 L2 只读补充候选镜像：仅供 ``CandidatePanelController`` 投影到
-    /// `listView.supplements`；`listView.supplements` 是唯一权威，面板只读不写。
+    /// 当前生效的补充候选镜像（云端 L2 优先，其次本地英文词表）：仅供
+    /// ``CandidatePanelController`` 投影到 `listView.supplements`；
+    /// `listView.supplements` 是唯一权威，面板只读不写。
     private var supplementMirror: [L2SupplementCandidate] = []
+    /// 云端 L2 token 候选镜像。
+    private var l2SupplementMirror: [L2SupplementCandidate] = []
+    /// 本地英文词表候选镜像（零中文候选时的兜底，不经过 Rust）。
+    private var englishSupplementMirror: [L2SupplementCandidate] = []
     /// 注入 ``supplementMirror`` 时的帧 generation：换帧/换组合即失效，
     /// 不依赖 ``PredictionCoordinator`` 的 clear 回调（L2 过期不能留在新组合上）。
     private var supplementFrameGeneration: UInt64?
@@ -314,19 +338,44 @@ public final class CandidatePanelController {
         var accepted: [L2SupplementCandidate] = []
         var seenTokens: Set<UInt64> = []
         for supplement in supplements where accepted.count < 2 {
-            guard !supplement.text.isEmpty, supplement.tokenID > 0,
+            guard !supplement.isEnglish, !supplement.text.isEmpty, supplement.tokenID > 0,
                   seenTokens.insert(supplement.tokenID).inserted else { continue }
             accepted.append(supplement)
         }
-        guard !accepted.isEmpty else {
+        guard accepted != l2SupplementMirror else { return }
+        l2SupplementMirror = accepted
+        applyEffectiveSupplements()
+    }
+
+    /// 注入本地英文词表补充候选（完整拼音零中文候选时的兜底）。
+    ///
+    /// 与云端 L2 共用同一套补充槽渲染 / 高亮 / 提交路径；云端 L2 存在时英文候选
+    /// 一律让位，两套来源不会同时出现在面板上。传空数组即清除。
+    public func setEnglishSupplements(_ supplements: [L2SupplementCandidate]) {
+        var accepted: [L2SupplementCandidate] = []
+        var seenTexts: Set<String> = []
+        for supplement in supplements where accepted.count < 2 {
+            guard supplement.isEnglish, !supplement.text.isEmpty,
+                  seenTexts.insert(supplement.text).inserted else { continue }
+            accepted.append(supplement)
+        }
+        guard accepted != englishSupplementMirror else { return }
+        englishSupplementMirror = accepted
+        applyEffectiveSupplements()
+    }
+
+    /// 重算生效的补充槽：云端 L2 优先，其次本地英文词表。
+    private func applyEffectiveSupplements() {
+        let effective = l2SupplementMirror.isEmpty ? englishSupplementMirror : l2SupplementMirror
+        guard !effective.isEmpty else {
             discardSupplements()
             refreshIfVisible()
             return
         }
-        supplementMirror = accepted
-        supplementHighlightIndex = supplementHighlightIndex.flatMap { accepted.indices.contains($0) ? $0 : nil }
+        supplementMirror = effective
+        supplementHighlightIndex = supplementHighlightIndex.flatMap { effective.indices.contains($0) ? $0 : nil }
         supplementFrameGeneration = lastFrame?.generation
-        listView.supplements = accepted
+        listView.supplements = effective
         listView.l2Highlight = supplementHighlightIndex
         refreshIfVisible()
     }
@@ -336,6 +385,8 @@ public final class CandidatePanelController {
         supplementFrameGeneration = nil
         supplementHighlightIndex = nil
         listView.l2Highlight = nil
+        l2SupplementMirror = []
+        englishSupplementMirror = []
         guard !supplementMirror.isEmpty || !listView.supplements.isEmpty else { return }
         supplementMirror = []
         listView.supplements = []
@@ -369,24 +420,41 @@ public final class CandidatePanelController {
         refreshIfVisible()
     }
 
-    /// 取 L2 补充槽的选择载荷（InputController 的 Space / 数字键提交入口）。
+    /// 取补充槽位的选择载荷（InputController 的 Space / 数字键 / 点击提交入口）。
     ///
-    /// 身份全部来自 L2 域：`tokenID` + 注入时 `generation` + 请求 ``L2SelectionStamp``；
-    /// `absoluteIndex` 固定为 `UInt32.max`，绝不混入 L1 下标、绝不按文本反查。
+    /// 云端 L2 身份全部来自 L2 域：`tokenID` + 注入时 `generation` + 请求
+    /// ``L2SelectionStamp``；`absoluteIndex` 固定为 `UInt32.max`，绝不混入 L1 下标、
+    /// 绝不按文本反查。本地英文词表身份是「词形 + 完整组合」，零中文候选时也能派生
+    /// （不依赖 `lastVisible`）。
     /// 以下任一不成立即返回 `nil`（不可选择）：
-    /// - 槽位下标越界 / 该槽缺 generation 或 stamp；
+    /// - 槽位下标越界 / 该槽缺身份；
     /// - 当前布局没有真的画出该补充槽（未显示、被宽度裁掉）；
-    /// - 注入 generation 与当前可见帧 generation 不一致（跨帧 / 换组合旧槽）。
+    /// - 注入 generation 与当前帧 generation 不一致（跨帧 / 换组合旧槽）。
     public func l2SelectionPayload(at index: Int) -> CandidateSelectionPayload? {
         guard supplementMirror.indices.contains(index),
-              supplementMirror[index].isSelectable else { return nil }
-        let supplement = supplementMirror[index]
-        guard let generation = supplement.generation,
-              let stamp = supplement.stamp,
-              let visible = lastVisible,
-              visible.generation == generation,
+              supplementMirror[index].isSelectable,
               let layout = listView.currentLayout(),
               layout.supplementCells.contains(where: { $0.index == index }) else { return nil }
+        let supplement = supplementMirror[index]
+        let generation = supplement.generation ?? lastFrame?.generation
+        guard let generation else { return nil }
+        if let composition = supplement.englishComposition {
+            // 英文补充槽的身份就是「词形 + 完整组合 + 当帧 generation」；零中文候选时
+            // 还没有 visible snapshot（面板展示的是 supplement-only 布局），所以不依赖它。
+            // 会话上下文缺失时用零 activation 占位：提交前仍会校验 generation 与组合。
+            let context = sessionContext
+                ?? CandidatePanelContext(activation: 0, handleIdentity: 0)
+            return CandidateSelectionPayload(
+                activation: context.activation,
+                handleIdentity: context.handleIdentity,
+                generation: generation,
+                text: supplement.text,
+                composition: composition
+            )
+        }
+        guard let stamp = supplement.stamp,
+              let visible = lastVisible,
+              visible.generation == generation else { return nil }
         return CandidateSelectionPayload(
             activation: visible.activation,
             handleIdentity: visible.handleIdentity,
@@ -404,11 +472,13 @@ public final class CandidatePanelController {
     /// L1 仍由可见快照按绝对下标生成 payload；L2 仍由独立 token / generation / stamp
     /// 生成 payload。这个方法只统一可见顺序，不合并两套身份域。
     public func visibleSelectionPayload(forSlot slot: UInt8) -> CandidateSelectionPayload? {
-        guard slot < 10,
-              let visible = visibleSnapshot,
-              let layout = listView.currentLayout() else { return nil }
-        let currentRow = layout.numberedRows.first(where: { $0.contains(visible.highlight) }) ?? []
-        if Int(slot) < currentRow.count {
+        guard slot < 10, let layout = listView.currentLayout() else { return nil }
+        // 零中文候选时没有可见快照，当前 L1 行按空集处理：编号从补充槽 1 开始。
+        let visible = visibleSnapshot
+        let currentRow = visible.flatMap { value in
+            layout.numberedRows.first(where: { $0.contains(value.highlight) })
+        } ?? []
+        if let visible, Int(slot) < currentRow.count {
             return visible.payload(forSlot: slot)
         }
         let supplementOffset = Int(slot) - currentRow.count
@@ -705,7 +775,7 @@ public final class CandidatePanelController {
     /// （AX press 路径）。仅主线程调用。
     @discardableResult
     func dispatchSelection(_ payload: CandidateSelectionPayload) -> Bool {
-        if payload.isL2 {
+        if payload.isSupplement {
             guard let layout = listView.currentLayout(),
                   layout.supplementCells.contains(where: { l2SelectionPayload(at: $0.index) == payload })
             else { return false }
@@ -919,9 +989,57 @@ final class CandidateListView: NSView {
     // MARK: 布局
 
     /// 当前帧的布局；无候选时为 `nil`。
+    ///
+    /// 例外：零中文候选但有补充槽（本地英文词表）时仍返回补充槽专属布局，
+    /// 否则英语候选永远画不出来。
     func currentLayout() -> CandidatePanelLayout? {
-        guard let snapshot, !snapshot.candidates.isEmpty else { return nil }
-        return layout(for: snapshot, column: resolveNumberColumn(for: snapshot))
+        if let snapshot, !snapshot.candidates.isEmpty {
+            return layout(for: snapshot, column: resolveNumberColumn(for: snapshot))
+        }
+        return supplementOnlyLayout()
+    }
+
+    /// 零 L1 候选时的补充槽专属布局：没有 base cell，补充行直接从 `contentTop` 起排。
+    ///
+    /// 英文候选只在「完整拼音没有任何中文候选」时出现，此时没有 L1 首行可附着。
+    /// `appendingSupplementRow` 会把补充行推到空的 base 行下方（留下一条空白带
+    /// 并沿用 base 的全宽），所以这里单独起排：面板高度只由这一行决定，
+    /// 没有 chevron（`controlFrame` 为 nil，没有 L1 候选就没有可展开的内容）。
+    private func supplementOnlyLayout() -> CandidatePanelLayout? {
+        guard !supplements.isEmpty else { return nil }
+        let insets = theme.contentInsets
+        let rowHeight = theme.rowHeight
+        supplementNumberColumnWidth = CGFloat(legacyNumberColumn().width)
+        var x = insets.left
+        var cells: [CandidateSupplementCell] = []
+        cells.reserveCapacity(supplements.count)
+        for (index, item) in supplements.enumerated() {
+            let width = supplementWidth(item.text)
+            guard width > 0 else { break }
+            cells.append(CandidateSupplementCell(
+                index: index,
+                text: item.text,
+                frame: CGRect(x: x, y: contentTop, width: width, height: rowHeight)
+            ))
+            x += width + Self.horizontalSpacing
+        }
+        guard !cells.isEmpty, let lastMaxX = cells.map(\.frame.maxX).max() else { return nil }
+        var width = lastMaxX + insets.right
+        if enforceScreenWidthLimit, let screenWidthLimit, screenWidthLimit.isFinite, screenWidthLimit > 0 {
+            width = min(width, screenWidthLimit)
+        }
+        return CandidatePanelLayout(
+            orientation: preferences.orientation,
+            expanded: false,
+            highlight: 0,
+            size: CGSize(width: width, height: contentTop + rowHeight + insets.bottom),
+            cells: [],
+            controlFrame: nil,
+            dividers: [],
+            footer: nil,
+            supplementCells: cells,
+            supplementHighlight: l2Highlight
+        )
     }
 
     /// 以**一次**解析出的编号列生成布局；测量与绘制共用同一 ``NumberColumn``。
@@ -1166,6 +1284,14 @@ final class CandidateListView: NSView {
         if let metrics {
             return NumberColumn(width: metrics.columnWidth, metrics: metrics)
         }
+        _ = snapshot
+        return legacyNumberColumn()
+    }
+
+    /// 旧路径（无 T5 度量）的整批编号列宽：统一测量 1–9，total 未知也不会扩大列宽。
+    ///
+    /// 零 L1 候选的补充槽布局没有 snapshot 可用，但也只需要这个整批列宽。
+    func legacyNumberColumn() -> NumberColumn {
         let labels = (0..<CandidateLayoutEngine.maximumCandidatesPerRow).map {
             StableNumberMetrics.label(absolute: UInt32($0))
         }
@@ -1252,16 +1378,19 @@ final class CandidateListView: NSView {
         }
 
 
-        guard let snapshot, !snapshot.candidates.isEmpty else { return }
-        let column = resolveNumberColumn(for: snapshot)
-        let layout = layout(for: snapshot, column: column)
+        // 零 L1 候选、只有补充槽（本地英文词表兜底）时也要画：布局统一由
+        // ``currentLayout()`` 给出（此时是 supplement-only 布局），绝不因为「快照没有
+        // 中文候选」提前返回，否则英文候选只占面积、不出字。
+        guard let layout = currentLayout() else { return }
+        let snapshot = self.snapshot
+        let column = snapshot.map { resolveNumberColumn(for: $0) } ?? legacyNumberColumn()
         let grid = layout.footer != nil
         if grid {
             drawDividers(layout.dividers)
             if let footer = layout.footer { drawFooter(footer) }
         }
         for cell in layout.cells {
-            let selected = cell.absoluteIndex == snapshot.highlight
+            let selected = cell.absoluteIndex == snapshot?.highlight
             if selected {
                 // 不透明胶囊：高 pillHeight，圆端（radius = pillHeight / 2），行内垂直居中。
                 let pill = Self.pillRect(for: cell.frame, pillHeight: theme.pillHeight, expanded: grid)

@@ -109,10 +109,10 @@ endef
 WX_GOALS := $(if $(filter base-wx,$(MAKECMDGOALS)),1)
 WX_COUNT := $(LXB) count --vocab $(GEN)/vocab-base.tsv --corpus $(CORPUS)/lccc.txt --out $(GEN)/counts/base-wx
 
-.PHONY: all download corpus lexicon lexicon-thuocl lexicon-english lexicon-wanxiang vocab counts seed category domain base base-wx keys eval hand-keys hand-typo hand-fuzzy check check-policy check-nesting check-nesting-wx check-wx clean-data dirs
+.PHONY: all download corpus lexicon lexicon-thuocl lexicon-english lexicon-wanxiang english-pack vocab counts seed category domain base base-wx keys eval hand-keys hand-typo hand-fuzzy check check-policy check-nesting check-nesting-wx check-wx clean-data dirs
 
 # 顺序固定：先基础（装机包内），再大而全（首启下载），最后类别（自有 counts/category）。
-all: seed base category domain keys check
+all: seed base category domain english-pack keys check
 
 # data/ 是 gitignore 的，全新 checkout 上不存在；lx-build 的 Writer::write_to 不建父目录，
 # 所以每个会往 data/ 下写文件的目标都先依赖这个，保证目录链存在。
@@ -149,8 +149,24 @@ lexicon-wanxiang: dirs download
 	$(PY) lexicon wanxiang --raw ../../$(RAW) --out ../../$(GEN)/wanxiang --report ../../$(GEN)/report-lexicon-wanxiang.md
 
 # 聚合目标：三本词表（类别词表 / 英文词表 / 万象大而全词表）。注册表里 english-words
-# 的 build_target 是 lexicon-english，所以那名字必须保留。
+# 的 build_target 是 english-pack（安装产物），生成步骤仍叫 lexicon-english。
 lexicon: lexicon-thuocl lexicon-english lexicon-wanxiang
+
+# 英文词表的**安装产物**：把 $(GEN)/english-words.tsv 原子复制到 $(OUT)，供 macOS
+# 打包脚本随 seed.lx 一起注入 .app/Contents/Resources/english-words.tsv。
+#
+# 为什么单独一层：`lexicon-english` 只负责生成（带 download 依赖，会去拉上游源码），
+# 安装产物必须能在不重跑 lexicon 的情况下被 `make all` / 打包脚本消费；注册表里
+# `english-words` 的 build_target 指的就是这个 target（policy 只校验 target 存在）。
+#
+# 英文**绝不**进任何 .lx：.lx 的键空间只有 414 个无声调拼音音节，这里只交付一个
+# 独立的两列 TSV 数据资产，运行时由宿主进程读文件，不联网。
+english-pack: dirs lexicon-english
+	@src=$(GEN)/english-words.tsv; dst=$(OUT)/english-words.tsv; \
+	test -s "$$src" || { echo "english-pack: 缺少 $$src（先跑 make lexicon-english）" >&2; exit 1; }; \
+	cp "$$src" "$$dst.tmp"; \
+	mv "$$dst.tmp" "$$dst"; \
+	echo "english-pack: $$dst ($$(wc -c < "$$dst") bytes)"
 
 # 词表构建（分层：basic ⊂ category ⊂ comprehensive）。五步固定顺序：
 #

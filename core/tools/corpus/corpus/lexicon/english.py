@@ -1,6 +1,19 @@
 """英文词表解析：ESDB（merge 格式）、CSpell 软件术语、typos 词典。
 
 三类来源各自带一个类别前缀，最终合并去重：同一个词出现一次，类别取并集。
+
+产物有两档格式（`--format`）：
+
+- `v1`（默认）：两列 `词形<TAB>类别`，无版本头；macOS `EnglishLexicon` 的历史布局。
+- `v2`：`english-resource-v2`，首行版本头
+  `# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories`,
+  其后六列。key 是 ASCII 小写折叠键（唯一、按字节序排序），display 保留 canonical 大小写，
+  frequency_milli / frequency_source 在真实频率源未审计前固定为 `-` / `rank-fallback`，
+  provenance 是上游数据集 id，categories 是原类别清单。
+
+v2 的字符集、唯一键、条目数与字节上限刻意与计划 Phase 1 交给 Rust 加载器的常量对齐：
+生成端先一步拒绝，避免产出宿主会整层丢弃的资源。默认仍是 v1 —— 切换生成器必须先让宿主
+解析器支持版本头（旧解析器只认两列，先切生成器 = 静默降级）。
 """
 
 from __future__ import annotations
@@ -10,7 +23,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .common import WordIndex, write_tsv
+from .common import WordIndex, write_tsv, write_versioned_tsv
 
 ESDB_CATEGORY = "esdb-{size}"
 CSPELL_CATEGORY = "cspell-software-terms"
@@ -21,6 +34,56 @@ TYPOS_ALLOWED_CATEGORY = "typos-allowed"
 WORD_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9'.-]*$")
 # CSpell 的软件术语表里混着哈希串（`000ff1ce`），不是词；要求首字符是字母。
 CSPELL_RE = re.compile(r"^[A-Za-z]")
+
+# --- 资源格式 ---------------------------------------------------------------
+
+#: 资源格式：`v1` 历史两列；`v2` 带版本头的六列（见模块 docstring）。
+RESOURCE_FORMAT_V1 = "v1"
+RESOURCE_FORMAT_V2 = "v2"
+RESOURCE_FORMATS = (RESOURCE_FORMAT_V1, RESOURCE_FORMAT_V2)
+
+#: v2 魔数与头行。头行不含 TAB：旧的两列解析器会整行跳过而不是误读成词条。
+RESOURCE_V2_MAGIC = "lingxi-english-resource-v2"
+RESOURCE_V2_HEADER = (
+    f"# {RESOURCE_V2_MAGIC} key display frequency_milli frequency_source provenance categories"
+)
+
+#: 没有通过审计的真实频率源时，频率列写哨兵 `-`、来源标 `rank-fallback`。下游（Rust/Swift）
+#: 必须据此走「类别派生 rank」分支，**不得**把这一列当成测量词频。
+UNKNOWN_FREQUENCY = "-"
+FREQUENCY_SOURCE_RANK_FALLBACK = "rank-fallback"
+
+#: 加载上限。与计划 Phase 1 要交给 Rust 的 `MAX_ENGLISH_FILE_BYTES` /
+#: `MAX_ENGLISH_ENTRIES` / `MAX_ENGLISH_WORD_BYTES` 同名同值：生成端先拒绝。
+MAX_RESOURCE_BYTES = 16 * 1024 * 1024
+MAX_RESOURCE_ENTRIES = 250_000
+MAX_WORD_BYTES = 128
+
+#: 类别 -> 上游数据集 id（v2 的 provenance 列）。取值与 `core/dictionaries.toml` 里
+#: `english-words` 的 `sources = ["esdb", "cspell-software-terms", "typos"]` 一致：
+#: provenance 表达「这条词形来自哪份有许可证边界的上游数据」，不是类别清单。
+#: 封闭映射：未登记的类别直接报错，不猜也不静默丢弃。
+SOURCE_BY_CATEGORY = {
+    "cspell-software-terms": "cspell-software-terms",
+    "typos-correct": "typos",
+    "typos-english": "typos",
+    "typos-allowed": "typos",
+}
+ESDB_CATEGORY_PREFIX = "esdb-"
+ESDB_SOURCE = "esdb"
+
+#: 同一折叠键有多个大小写变体时用哪个当 canonical display；数字小者优先：
+#: 词典（ESDB 带正确大小写）> 软件术语（CSpell 保留产品大小写）> 纠错词表 > allowed。
+DISPLAY_PRIORITY = {
+    "esdb": 0,
+    "cspell-software-terms": 1,
+    "typos-correct": 2,
+    "typos-english": 3,
+    "typos-allowed": 4,
+}
+
+#: v2 key 的字符集（小写折叠后）：ASCII、字母/数字开头、含至少一个字母。
+KEY_RE = re.compile(r"^[a-z0-9][a-z0-9'.-]*$")
 
 
 def is_word(candidate: str) -> bool:
@@ -56,12 +119,42 @@ class EnglishStats:
     sources: list[SourceStat] = field(default_factory=list)
     unique_words: int = 0
     typo_pairs: int = 0
+    resource_format: str = RESOURCE_FORMAT_V1
+    resource: "ResourceStats | None" = None
 
     def __str__(self) -> str:
-        return (
+        text = (
             f"{self.unique_words} words, {self.typo_pairs} typo pairs, "
-            f"{len(self.sources)} sources"
+            f"{len(self.sources)} sources, format {self.resource_format}"
         )
+        if self.resource is not None:
+            text = f"{text} ({self.resource})"
+        return text
+
+
+class EnglishResourceError(ValueError):
+    """v2 资源违反加载契约（未登记类别 / 超上限）。生成端直接失败，不产出半成品。"""
+
+
+@dataclass
+class ResourceStats:
+    """v2 资源的生成统计；`dropped` 按原因计数，避免脏词条被静默吞掉。"""
+
+    entries: int = 0
+    bytes: int = 0
+    dropped: dict[str, int] = field(default_factory=dict)
+
+    def reject(self, reason: str) -> None:
+        """记一次丢弃及原因。"""
+        self.dropped[reason] = self.dropped.get(reason, 0) + 1
+
+    def __str__(self) -> str:
+        if not self.dropped:
+            return f"{self.entries} entries, {self.bytes} bytes"
+        reasons = ",".join(
+            f"{reason}:{count}" for reason, count in sorted(self.dropped.items())
+        )
+        return f"{self.entries} entries, {self.bytes} bytes, dropped({reasons})"
 
 
 def esdb_path(raw_dir: Path) -> Path:
@@ -256,6 +349,131 @@ def write_pairs(pairs: list[tuple[str, str]], out_path: Path) -> int:
     return len(ordered)
 
 
+def source_of(category: str) -> str:
+    """类别 -> 上游数据集 id；未登记类别抛 `EnglishResourceError`。
+
+    v2 的 provenance 列要能被许可证审计直接对账，所以这里不做前缀猜测：别名表之外
+    一律报错，新增类别必须先在 `SOURCE_BY_CATEGORY` 里登记来源。
+    """
+    if category.startswith(ESDB_CATEGORY_PREFIX):
+        size = category[len(ESDB_CATEGORY_PREFIX) :]
+        if size.isdigit() and 1 <= int(size) <= 99:
+            return ESDB_SOURCE
+    elif category in SOURCE_BY_CATEGORY:
+        return SOURCE_BY_CATEGORY[category]
+    raise EnglishResourceError(
+        f"未登记的类别：{category!r}；v2 的 provenance 需要显式来源，"
+        f"请先在 SOURCE_BY_CATEGORY 登记"
+    )
+
+
+def _display_priority_of(category: str) -> int:
+    """单个类别的 display 优先级（数字小者优先）。"""
+    if category.startswith(ESDB_CATEGORY_PREFIX):
+        return DISPLAY_PRIORITY[ESDB_SOURCE]
+    return DISPLAY_PRIORITY[category]
+
+
+def display_priority(categories: list[str]) -> int:
+    """词形的 canonical 优先级：取各类别里最高的那一个。"""
+    return min(_display_priority_of(category) for category in categories)
+
+
+def is_resource_key(key: str) -> bool:
+    """判断一个（已小写折叠的）串能不能当 v2 key。"""
+    return bool(KEY_RE.match(key)) and any(char.isalpha() for char in key)
+
+
+@dataclass
+class _FoldedEntry:
+    """一个折叠键下合并后的词形：canonical display + 类别 / 来源并集。"""
+
+    display: str
+    priority: int
+    categories: set[str] = field(default_factory=set)
+    sources: set[str] = field(default_factory=set)
+
+
+def build_resource_lines(index: WordIndex) -> tuple[list[str], ResourceStats]:
+    """把 WordIndex 折成 v2 数据行（不含版本头），按 key 字节序排序。
+
+    折叠规则：`key = 词形 ASCII 小写`。同一个 key 的不同大小写变体合并类别与 provenance，
+    取 `DISPLAY_PRIORITY` 最高（同类再比字节序）的变体当 display，所以排序与 display 选择
+    都是确定的。脏词条（非 ASCII / 超长 / 字符集不符）按原因计数丢弃；未登记类别直接报错。
+    """
+    stats = ResourceStats()
+    folded: dict[str, _FoldedEntry] = {}
+    for word in index.words():
+        if not word.isascii():
+            stats.reject("non-ascii")
+            continue
+        if len(word) > MAX_WORD_BYTES:
+            stats.reject("too-long")
+            continue
+        key = word.lower()
+        if not is_resource_key(key):
+            stats.reject("invalid-key")
+            continue
+        categories = index.categories_of(word)
+        # 未登记类别在这里报错：宁可失败也不让 provenance 说谎。
+        sources = {source_of(category) for category in categories}
+        priority = display_priority(categories)
+        entry = folded.get(key)
+        if entry is None:
+            folded[key] = _FoldedEntry(
+                display=word,
+                priority=priority,
+                categories=set(categories),
+                sources=sources,
+            )
+            continue
+        entry.categories |= set(categories)
+        entry.sources |= sources
+        if (priority, word) < (entry.priority, entry.display):
+            entry.display = word
+            entry.priority = priority
+
+    if len(folded) > MAX_RESOURCE_ENTRIES:
+        raise EnglishResourceError(
+            f"v2 条目数 {len(folded)} 超过加载上限 {MAX_RESOURCE_ENTRIES}；"
+            "要改必须同时调 Rust 侧 MAX_ENGLISH_ENTRIES 与这里，或在上游裁剪词表"
+        )
+
+    lines: list[str] = []
+    for key in sorted(folded, key=lambda text: text.encode("utf-8")):
+        entry = folded[key]
+        lines.append(
+            "\t".join(
+                (
+                    key,
+                    entry.display,
+                    UNKNOWN_FREQUENCY,
+                    FREQUENCY_SOURCE_RANK_FALLBACK,
+                    ",".join(sorted(entry.sources)),
+                    ",".join(sorted(entry.categories)),
+                )
+            )
+        )
+    stats.entries = len(lines)
+    return lines, stats
+
+
+def write_resource_v2(index: WordIndex, out_path: Path) -> ResourceStats:
+    """写 `english-resource-v2`：版本头 + 六列数据行；返回统计（含条目数与字节数）。"""
+    lines, stats = build_resource_lines(index)
+    # 数据行按契约全为 ASCII，所以 len(line) 就是字节数。
+    stats.bytes = (
+        len(RESOURCE_V2_HEADER) + 1 + sum(len(line) + 1 for line in lines)
+    )
+    if stats.bytes > MAX_RESOURCE_BYTES:
+        raise EnglishResourceError(
+            f"v2 资源 {stats.bytes} 字节超过加载上限 {MAX_RESOURCE_BYTES}；"
+            "要改必须同时调 Rust 侧 MAX_ENGLISH_FILE_BYTES 与这里"
+        )
+    stats.entries = write_versioned_tsv(Path(out_path), RESOURCE_V2_HEADER, lines)
+    return stats
+
+
 def write_report(index: WordIndex, stats: EnglishStats, report_path: Path) -> None:
     """写 markdown 报告：各来源行数、接受/拒绝与原因、唯一词数、类别直方图。"""
     report_path = Path(report_path)
@@ -287,6 +505,26 @@ def write_report(index: WordIndex, stats: EnglishStats, report_path: Path) -> No
         "",
         f"- 最终唯一词条数：{stats.unique_words}",
         f"- typo→correct 对：{stats.typo_pairs}",
+        f"- 资源格式：`{stats.resource_format}`",
+    ]
+    if stats.resource is not None:
+        lines += [
+            "",
+            "## 资源 v2",
+            "",
+            f"- 格式：`{RESOURCE_V2_MAGIC}`",
+            f"- 条目：{stats.resource.entries}",
+            f"- 字节：{stats.resource.bytes}",
+            f"- 频率列：`{UNKNOWN_FREQUENCY}` / `{FREQUENCY_SOURCE_RANK_FALLBACK}`"
+            "（没有通过审计的真实频率源；下游只能按类别派生 rank，不得当成测量词频）",
+        ]
+        if stats.resource.dropped:
+            lines += ["", "| 丢弃原因 | 数量 |", "| --- | --- |"]
+            lines += [
+                f"| {reason} | {count} |"
+                for reason, count in sorted(stats.resource.dropped.items())
+            ]
+    lines += [
         "",
         "## 类别直方图",
         "",
@@ -303,10 +541,21 @@ def convert(
     out_path: Path,
     typos_out: Path | None = None,
     report_path: Path | None = None,
+    resource_format: str = RESOURCE_FORMAT_V1,
 ) -> EnglishStats:
-    """把英文词表原始文件转成去重分类的两列 TSV，可选写 typo 对与报告。"""
+    """把英文词表原始文件转成去重分类的词表，可选写 typo 对与报告。
+
+    `resource_format` 默认 `v1`（历史两列布局）。`v2` 需要宿主解析器先支持版本头，
+    当前仓库尚未切默认值，只能用 `--format v2` 显式选择。
+    """
+    if resource_format not in RESOURCE_FORMATS:
+        raise ValueError(f"未知的英文资源格式：{resource_format!r}，只支持 {RESOURCE_FORMATS}")
     index, stats, pairs = collect(raw_dir)
-    write_tsv(index, out_path)
+    stats.resource_format = resource_format
+    if resource_format == RESOURCE_FORMAT_V2:
+        stats.resource = write_resource_v2(index, out_path)
+    else:
+        write_tsv(index, out_path)
     if typos_out is not None:
         write_pairs(pairs, typos_out)
     if report_path is not None:

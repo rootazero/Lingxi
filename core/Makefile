@@ -138,8 +138,14 @@ corpus: dirs download
 lexicon-thuocl: dirs download
 	$(PY) lexicon thuocl --raw ../../$(RAW) --out ../../$(GEN)/thuocl-words.tsv --report ../../$(GEN)/report-lexicon-thuocl.md
 
+# 英文资源格式：`v1` = 历史两列 `词形<TAB>类别`；`v2` = `english-resource-v2`
+# （版本头 + `key/display/frequency_milli/frequency_source/provenance/categories` 六列）。
+# 默认仍是 `v1`：旧 Swift `EnglishLexicon` 只认两列，先切生成器 = 静默降级。
+# 切 `v2` 的前置条件是宿主解析器先落地版本头 precheck（计划 Phase 1）。
+ENGLISH_RESOURCE_FORMAT ?= v1
+
 lexicon-english: dirs download
-	$(PY) lexicon english --raw ../../$(RAW) --out ../../$(GEN)/english-words.tsv --typos-out ../../$(GEN)/english-typos.tsv --report ../../$(GEN)/report-lexicon-english.md
+	$(PY) lexicon english --raw ../../$(RAW) --out ../../$(GEN)/english-words.tsv --typos-out ../../$(GEN)/english-typos.tsv --report ../../$(GEN)/report-lexicon-english.md --format $(ENGLISH_RESOURCE_FORMAT)
 
 # rime-wanxiang 上游词表不能直接喂 import-rime：权重列有 `6N` / `10s` 这类尾缀（Rust 侧重
 # weight.parse() 失败即中止整个文件），还有缺权重列、非汉字文本、> 8 音节的行政地名。
@@ -160,8 +166,11 @@ lexicon: lexicon-thuocl lexicon-english lexicon-wanxiang
 # `english-words` 的 build_target 指的就是这个 target（policy 只校验 target 存在）。
 #
 # 英文**绝不**进任何 .lx：.lx 的键空间只有 414 个无声调拼音音节，这里只交付一个
-# 独立的两列 TSV 数据资产，运行时由宿主进程读文件，不联网。
+# 独立的数据资产，运行时由宿主进程读文件，不联网。文件名固定 `english-words.tsv`：
+# 它是 bundle 白名单与 `verify-navigation-bundle.sh` 的 `generated.englishWordsSha256`
+# 对账键，换格式（v1/v2）只改字节不改文件名，所以 hash/manifest 链路无需改动。
 english-pack: dirs lexicon-english
+	@test "$(ENGLISH_RESOURCE_FORMAT)" = v1 || echo "english-pack: WARN 产出 $(ENGLISH_RESOURCE_FORMAT) 格式；旧 Swift EnglishLexicon 只认两列布局，切换前必须先落地版本头 precheck" >&2
 	@src=$(GEN)/english-words.tsv; dst=$(OUT)/english-words.tsv; \
 	test -s "$$src" || { echo "english-pack: 缺少 $$src（先跑 make lexicon-english）" >&2; exit 1; }; \
 	cp "$$src" "$$dst.tmp"; \

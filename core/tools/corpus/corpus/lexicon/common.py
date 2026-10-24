@@ -80,3 +80,32 @@ def write_tsv(index: WordIndex, out_path: Path) -> int:
         for word in index.words():
             out.write(f"{word}\t{','.join(index.categories_of(word))}\n")
     return len(index)
+
+
+def _reject_embedded_break(text: str, *, label: str) -> None:
+    """拒绝会在文件里伪造行边界或截断记录的字符（LF / CR / NUL）。"""
+    for char, name in (("\n", "LF"), ("\r", "CR"), ("\x00", "NUL")):
+        if char in text:
+            raise ValueError(f"{label} 含 {name}，会破坏「一物理行 = 一条记录」契约：{text!r}")
+
+
+def write_versioned_tsv(out_path: Path, header: str, rows: Iterable[str]) -> int:
+    """写带版本头的 TSV：首行 header，其后逐行原样写入；返回数据行数。
+
+    头行必须是**单行 ASCII、以 `#` 开头、不含 TAB**。不含 TAB 是刻意的：只认两列布局的
+    旧解析器读不到 TAB 会把整行当脏行跳过，而不是把魔数误读成一条词条。数据行除
+    CR/LF/NUL 外不做限制，换行符固定 LF、无 BOM。
+    """
+    out_path = Path(out_path)
+    if not header.startswith("#") or not header.isascii() or "\t" in header:
+        raise ValueError(f"版本头必须是以 '#' 开头、不含 TAB 的 ASCII 单行：{header!r}")
+    _reject_embedded_break(header, label="版本头")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    count = 0
+    with out_path.open("w", encoding="utf-8", newline="\n") as out:
+        out.write(f"{header}\n")
+        for row in rows:
+            _reject_embedded_break(row, label="数据行")
+            out.write(f"{row}\n")
+            count += 1
+    return count

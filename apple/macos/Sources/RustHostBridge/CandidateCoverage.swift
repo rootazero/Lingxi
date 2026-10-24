@@ -43,16 +43,20 @@ extension FrameSnapshot {
 
     /// 中文候选是否覆盖了**完整**当前 raw composition（此时英语补充必须为零）。
     ///
-    /// 规则：存在候选、且任一 **非 raw** 候选 `keySpan >= pendingRawKeyCount` 时为 `true`。
-    /// `raw` 候选表示引擎尚未把这段按键解析成中文词条；它不能阻止英语词表
-    /// 提供同一段 ASCII 的候选。覆盖判定不确定（无 preedit / 无 marked text）时
-    /// 保守维持旧行为：有候选即抑制。
-    /// 零候选时永远返回 `false`（英语补充本来就有机会出现）。
+    /// 规则：存在代表真正中文词条的候选、且其 `keySpan >= pendingRawKeyCount` 时为 `true`。
+    /// raw 候选表示引擎尚未解析这段按键；而候选文本含 ASCII 字母时，通常是引擎把
+    /// 未解析的英文前缀和中文尾部拼在一起的 fallback（例如 `app → a撇`、
+    /// `intel → in特拉`），也不能阻止英语词表。只有无 ASCII 字母的 `.word` / `.sentence`
+    /// full-span 候选才拥有中文优先权。覆盖判定不确定时保守抑制。
+    /// 零候选时永远返回 `false`。
     public var suppressesEnglishSupplements: Bool {
         guard !candidates.isEmpty else { return false }
         guard let keyCount = pendingRawKeyCount else { return true }
-        return candidates.contains {
-            $0.kind != .raw && $0.keySpan >= keyCount
+        return candidates.contains { candidate in
+            guard candidate.kind != .raw,
+                  candidate.kind != .completion,
+                  candidate.keySpan >= keyCount else { return false }
+            return candidate.text.unicodeScalars.allSatisfy { !$0.isASCII || !CharacterSet.letters.contains($0) }
         }
     }
 }

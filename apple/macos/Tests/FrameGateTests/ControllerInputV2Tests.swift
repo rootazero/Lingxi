@@ -985,6 +985,21 @@ final class ControllerInputV2Tests: XCTestCase {
                        .english(text: "app", composition: "app"))
     }
 
+    /// Real FFI can return a full-span sentence that still contains the raw English prefix
+    /// (for example `app → a撇`). It is not a complete Chinese word and must not suppress
+    /// the exact English lead.
+    func testMixedRawChineseFallbackDoesNotSuppressEnglishLead() throws {
+        let h = try makeHarness(backendCandidates: ["a撇"], backendKeySpans: [3],
+                                backendCandidateKinds: [.sentence], backendEmitsSlices: true)
+        h.controller.englishLexicon = EnglishLexiconProvider(
+            data: Data("app\tesdb-40\napple\tesdb-60\n".utf8)
+        )
+        typeKeys("app", into: h)
+
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.leadEnglish?.text }, "app")
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.currentFrame?.candidates.first?.text }, "a撇")
+    }
+
     /// Full-span Chinese candidates suppress an exact English match. This keeps high-frequency
     /// Xiaohe words such as `hove → 或者` and `bung → 不能` ahead of English lookups.
     func testExactEnglishLeadIsSuppressedByFullSpanChineseCandidates() throws {

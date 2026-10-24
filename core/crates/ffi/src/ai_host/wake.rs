@@ -157,7 +157,7 @@ fn anchor_for(
     text: &str,
     stable_id: u64,
 ) -> Option<FullSpanAnchor> {
-    if usize::from(first.key_span) != parts.phonetic.len() {
+    if first.kind == CandidateKind::English || usize::from(first.key_span) != parts.phonetic.len() {
         return None;
     }
     let length = u64::try_from(parts.marked.encode_utf16().count()).ok()?;
@@ -238,6 +238,7 @@ fn candidate_kind(kind: CandidateKind) -> AiKind {
         CandidateKind::Word => AiKind::Word,
         CandidateKind::Char => AiKind::Char,
         CandidateKind::Raw => AiKind::Raw,
+        CandidateKind::English => AiKind::Word,
         CandidateKind::Completion => AiKind::Completion,
     }
 }
@@ -576,6 +577,17 @@ mod tests {
             change.anchor, None,
             "expected_preedit 超 4096 bytes 时 anchor 非法"
         );
+    }
+
+    #[test]
+    fn english_candidate_never_becomes_full_span_anchor() {
+        let parts = Preedit::new(&pending("application"));
+        let candidate = Candidate {
+            text: TextRef::Owned("Application".to_owned()),
+            key_span: 11,
+            kind: CandidateKind::English,
+        };
+        assert!(anchor_for(&parts, &candidate, "Application", 1).is_none());
     }
 
     #[test]

@@ -4,8 +4,71 @@ use std::collections::HashSet;
 
 use crate::candidates::prefix::Ranked;
 use crate::candidates::sentence::{Part, Sentence};
+use crate::english::{EnglishEntry, EnglishFrequency, EnglishIndex};
 use crate::lexicon::Lexicon;
 use crate::types::{Candidate, CandidateKind, TextRef};
+
+pub const ENGLISH_SOURCE_PENALTY: f32 = -3.0;
+
+/// Unified score contribution for the exact English tier. Rank fallback deliberately
+/// returns `None` so it cannot be mistaken for measured frequency.
+pub fn english_score(entry: &EnglishEntry<'_>) -> Option<f32> {
+    match entry.frequency {
+        EnglishFrequency::Measured { base_logp, .. } => Some(base_logp + ENGLISH_SOURCE_PENALTY),
+        EnglishFrequency::RankFallback => None,
+    }
+}
+
+pub fn assemble_with_english(
+    sentences: &[Sentence],
+    ranked: &[Ranked],
+    lexicon: &Lexicon<'_>,
+    english: Option<&EnglishIndex>,
+    raw_keys: &[u8],
+    visible_limit: usize,
+) -> Vec<Candidate> {
+    let mut out = assemble(sentences, ranked, lexicon);
+    let Some(english) = english else {
+        return out;
+    };
+    if raw_keys.is_empty()
+        || !raw_keys
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || *byte == b'\'')
+    {
+        return out;
+    }
+    let Ok(raw_token) = std::str::from_utf8(raw_keys) else {
+        return out;
+    };
+    let Some(entry) = english.lookup(raw_token) else {
+        return out;
+    };
+    let display = entry.display.to_owned();
+    if out.iter().any(|candidate| match &candidate.text {
+        TextRef::Owned(text) => text == &display,
+        TextRef::Static { word_id } => lexicon.text(*word_id) == Some(display.as_str()),
+    }) {
+        return out;
+    }
+
+    let candidate = Candidate {
+        text: TextRef::Owned(display),
+        key_span: u16::try_from(raw_keys.len()).unwrap_or(u16::MAX),
+        kind: CandidateKind::English,
+    };
+    let clean_full_span = out.iter().filter(|candidate| {
+        candidate.key_span as usize == raw_keys.len()
+            && !matches!(
+                candidate.kind,
+                CandidateKind::Raw | CandidateKind::Completion
+            )
+    });
+    let clean_count = clean_full_span.count();
+    let placement = clean_count.min(visible_limit.saturating_sub(1));
+    out.insert(placement, candidate);
+    out
+}
 
 pub fn assemble(
     sentences: &[Sentence],
@@ -109,6 +172,7 @@ mod tests {
     use crate::candidates::prefix::{merge, rank};
     use crate::candidates::sentence::sentences;
     use crate::config::EngineConfig;
+    use crate::english::{ENGLISH_RESOURCE_HEADER, EnglishIndex};
     use crate::lattice::Lattice;
     use crate::learner::SENTENCE_START;
     use crate::lexicon::is_user;
@@ -116,6 +180,33 @@ mod tests {
     use crate::testkit::{FakeLearner, sample_base_with_lm, sample_dictionary, user_dictionary};
     use pinyin::InputScheme;
 
+    fn english(rows: &[(&str, &str, &str)]) -> EnglishIndex {
+        let mut resource = String::from(ENGLISH_RESOURCE_HEADER);
+        for (key, display, frequency) in rows {
+            resource.push_str(&format!(
+                "\n{key}\t{display}\t{frequency}\t{}\ttest\tenglish",
+                if *frequency == "-" {
+                    "rank-fallback"
+                } else {
+                    "measured"
+                }
+            ));
+        }
+        EnglishIndex::from_bytes(resource.as_bytes()).unwrap()
+    }
+
+    fn full_span_ranked(base: &Base, count: usize, key_span: usize) -> Vec<Ranked> {
+        (0..count)
+            .map(|index| Ranked {
+                word_id: index as u32 % base.dict.len() as u32,
+                key_span,
+                syllables: 1,
+                exact: true,
+                complete: true,
+                score: -(index as f32),
+            })
+            .collect()
+    }
     fn list(base: &Base, scheme: &str, keys: &[u8]) -> Vec<Candidate> {
         let config = EngineConfig::new(InputScheme::by_name(scheme).unwrap());
         let scorer = Scorer::for_base(base, &config);
@@ -135,6 +226,74 @@ mod tests {
         }
     }
 
+    #[test]
+    fn exact_english_is_case_preserving_exact_only_and_explicitly_scored() {
+        let base = Base::from_dictionary(sample_dictionary());
+        let scorer = Scorer::for_base(&base, &EngineConfig::default());
+        let lexicon = scorer.lexicon();
+        let index = english(&[
+            ("app", "App", "9000"),
+            ("application", "Application", "9000"),
+            ("intel", "Intel", "-"),
+        ]);
+
+        for key in [
+            b"app".as_slice(),
+            b"intel".as_slice(),
+            b"application".as_slice(),
+        ] {
+            let candidates = assemble_with_english(&[], &[], &lexicon, Some(&index), key, 8);
+            assert_eq!(candidates.len(), 1);
+            assert_eq!(candidates[0].kind, CandidateKind::English);
+            assert_eq!(candidates[0].key_span, key.len() as u16);
+        }
+        assert!(assemble_with_english(&[], &[], &lexicon, Some(&index), b"ap", 8).is_empty());
+        assert!(
+            assemble_with_english(&[], &[], &lexicon, Some(&index), b"a\xe6\x92\x87", 8).is_empty()
+        );
+        assert!(
+            assemble_with_english(
+                &[],
+                &[],
+                &lexicon,
+                Some(&index),
+                b"in\xe7\x89\xb9\xe6\x8b\x89",
+                8
+            )
+            .is_empty()
+        );
+        assert_eq!(english_score(&index.lookup("app").unwrap()), Some(-3.0));
+        assert_eq!(english_score(&index.lookup("intel").unwrap()), None);
+    }
+
+    #[test]
+    fn english_is_after_clean_full_span_but_kept_in_the_visible_page() {
+        let base = Base::from_dictionary(sample_dictionary());
+        let scorer = Scorer::for_base(&base, &EngineConfig::default());
+        let lexicon = scorer.lexicon();
+        let ranked = full_span_ranked(&base, 10, 4);
+        let candidates = assemble_with_english(
+            &[],
+            &ranked,
+            &lexicon,
+            Some(&english(&[
+                ("bung", "Bung", "9000"),
+                ("hove", "Hove", "9000"),
+            ])),
+            b"hove",
+            8,
+        );
+        let english_index = candidates
+            .iter()
+            .position(|candidate| candidate.kind == CandidateKind::English)
+            .unwrap();
+        assert_eq!(english_index, 7);
+        assert!(
+            candidates[..english_index]
+                .iter()
+                .all(|candidate| candidate.kind != CandidateKind::Completion)
+        );
+    }
     #[test]
     fn single_word_sentence_dedupes_with_prefix_list() {
         let base = Base::from_dictionary(sample_dictionary());

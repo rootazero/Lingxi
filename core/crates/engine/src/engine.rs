@@ -13,7 +13,7 @@ use pinyin::quanpin::SEPARATOR_KEY;
 use pinyin::{FuzzyMask, InputScheme};
 
 use crate::base::Base;
-use crate::candidates::assemble::assemble;
+use crate::candidates::assemble::assemble_with_english;
 use crate::candidates::completion::completions;
 use crate::candidates::prefix::{merge, rank};
 use crate::candidates::sentence::{Sentence, sentences};
@@ -484,7 +484,14 @@ impl Engine {
         // R2：前缀词与补全合池，按统一归并键一次排序
         let mut pool = rank(&scorer, &self.config, keys, self.context());
         pool.extend(completions(&self.lattice, &scorer, &self.config));
-        let candidates = assemble(&sentences, &merge(pool, &lexicon), &lexicon);
+        let candidates = assemble_with_english(
+            &sentences,
+            &merge(pool, &lexicon),
+            &lexicon,
+            self.base.english.as_ref(),
+            keys,
+            self.config.max_candidates,
+        );
         (sentences, candidates)
     }
 
@@ -658,8 +665,87 @@ fn checked_index(index: u32, total: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::english::EnglishIndex;
     use crate::testkit::{FakeLearner, sample_dictionary};
     use pinyin::InputScheme;
+
+    fn english_index(rows: &[(&str, &str)]) -> EnglishIndex {
+        let mut resource = String::from(crate::english::ENGLISH_RESOURCE_HEADER);
+        for (key, display) in rows {
+            resource.push_str(&format!(
+                "\n{key}\t{display}\t9000\tmeasured\ttest\tenglish"
+            ));
+        }
+        EnglishIndex::from_bytes(resource.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn exact_english_candidates_use_raw_keys_and_stay_visible() {
+        for scheme in [
+            InputScheme::QuanPin,
+            InputScheme::by_name("xiaohe").unwrap(),
+        ] {
+            let mut config = EngineConfig::new(scheme);
+            config.max_candidates = 8;
+            let mut engine = Engine::new(
+                Base::from_dictionary(sample_dictionary()).with_english(english_index(&[
+                    ("app", "App"),
+                    ("application", "Application"),
+                    ("intel", "Intel"),
+                ])),
+                config,
+            );
+            for &key in b"application" {
+                engine.handle(KeyEvent::Char(key));
+            }
+            let frame = engine.frame();
+            let index = frame
+                .candidates
+                .iter()
+                .position(|candidate| candidate.kind == CandidateKind::English)
+                .expect("exact English candidate");
+            assert!(index < 8);
+            assert_eq!(
+                frame.candidates[index].key_span,
+                b"application".len() as u16
+            );
+            assert_eq!(engine.resolve(&frame.candidates[index].text), "Application");
+        }
+    }
+
+    #[test]
+    fn english_prefix_and_missing_resource_do_not_change_chinese_path() {
+        let mut prefix = Engine::new(
+            Base::from_dictionary(sample_dictionary())
+                .with_english(english_index(&[("application", "Application")])),
+            EngineConfig::new(InputScheme::QuanPin),
+        );
+        for &key in b"app" {
+            prefix.handle(KeyEvent::Char(key));
+        }
+        assert!(
+            prefix
+                .frame()
+                .candidates
+                .iter()
+                .all(|candidate| candidate.kind != CandidateKind::English)
+        );
+
+        let mut missing = Engine::new(
+            Base::from_dictionary(sample_dictionary())
+                .with_english_path(std::path::Path::new("/missing/english.tsv")),
+            EngineConfig::new(InputScheme::QuanPin),
+        );
+        missing.handle(KeyEvent::Char(b'i'));
+        missing.handle(KeyEvent::Char(b'u'));
+        assert!(
+            missing
+                .frame()
+                .candidates
+                .iter()
+                .all(|candidate| candidate.kind != CandidateKind::English)
+        );
+    }
 
     fn engine() -> Engine {
         Engine::new(

@@ -20,9 +20,9 @@ use core::ptr;
 use engine::{Candidate, CandidateKind, TextRef};
 
 use crate::abi::{
-    LX_ABI_VERSION, LX_CAND_KIND_CHAR, LX_CAND_KIND_COMPLETION, LX_CAND_KIND_RAW,
-    LX_CAND_KIND_SENTENCE, LX_CAND_KIND_WORD, LX_CAND_SOURCE_OWNED, LX_CAND_SOURCE_STATIC,
-    LxCandidate, LxSliceResult, LxStatus,
+    LX_ABI_VERSION, LX_CAND_FLAG_ENGLISH, LX_CAND_KIND_CHAR, LX_CAND_KIND_COMPLETION,
+    LX_CAND_KIND_RAW, LX_CAND_KIND_SENTENCE, LX_CAND_KIND_WORD, LX_CAND_SOURCE_OWNED,
+    LX_CAND_SOURCE_STATIC, LxCandidate, LxSliceResult, LxStatus,
 };
 
 /// 空候选数组。
@@ -34,6 +34,7 @@ const fn candidate_kind(kind: CandidateKind) -> u32 {
         CandidateKind::Sentence => LX_CAND_KIND_SENTENCE,
         CandidateKind::Word => LX_CAND_KIND_WORD,
         CandidateKind::Char => LX_CAND_KIND_CHAR,
+        CandidateKind::English => LX_CAND_KIND_WORD,
         CandidateKind::Raw => LX_CAND_KIND_RAW,
         CandidateKind::Completion => LX_CAND_KIND_COMPLETION,
     }
@@ -145,7 +146,7 @@ impl SliceStore {
                 key_span: u32::from(candidate.key_span),
                 kind: candidate_kind(candidate.kind),
                 source,
-                flags: 0,
+                flags: u32::from(candidate.kind == CandidateKind::English) * LX_CAND_FLAG_ENGLISH,
             });
         }
 

@@ -944,9 +944,9 @@ unsafe fn create_impl_with_domain(
         None => return Err(LxStatus::InvalidArgument),
     };
     let learn_dir = unsafe { read_optional_path(cfg.learn_dir) }?;
-    // v4 carries the optional English resource path. The engine-side English layer is a
-    // follow-up seam; validate and retain the ABI contract here without touching core/engine.
-    let _english_path = unsafe { read_optional_path(cfg.english_path) }?;
+    // v4 carries the optional English resource path. EnglishIndex is fail-closed: a missing
+    // or malformed English resource becomes an empty layer and never blocks Chinese creation.
+    let english_path = unsafe { read_optional_path(cfg.english_path) }?;
     let scheme = scheme_from(cfg.scheme)?;
     let has_learner = learn_dir.is_some();
     // 词库路径在 v2 起已通过 `read_optional_path` 校验为 UTF-8 且不含 NUL，故 `CString::new`
@@ -963,12 +963,15 @@ unsafe fn create_impl_with_domain(
     {
         return Err(LxStatus::NotFound);
     }
-    let base = match Base::open_with_domain(&dict_path, domain) {
+    let mut base = match Base::open_with_domain(&dict_path, domain) {
         Ok(base) => base,
         // 缺失/不可读的文件归为 NOT_FOUND；其余载入失败是内部错误。
         Err(Error::Io(_)) => return Err(LxStatus::NotFound),
         Err(_) => return Err(LxStatus::Internal),
     };
+    if let Some(path) = english_path.as_deref() {
+        base = base.with_english_path(path);
+    }
     let mut engine_config = EngineConfig::new(scheme);
     // settings UI Task 4 / Task 6：解码后的开关直接写入 EngineConfig，不在 `LxHostInner`
     // 留镜像字段；`max_candidates` / `fuzzy` 同理（默认值已由 `EngineConfig::new` 给出）。

@@ -7,6 +7,7 @@ use dict::Dictionary;
 use format::Container;
 use lm::{LanguageModel, TAG_BOFF};
 
+use crate::english::EnglishIndex;
 use crate::error::Error;
 
 pub struct Base {
@@ -15,6 +16,9 @@ pub struct Base {
     /// 只贡献词条，不装语言模型；词 id 由 `Lexicon` 打 [`crate::lexicon::DOMAIN_WORD_TAG`]。
     pub domain: Option<Dictionary>,
     pub lm: Option<LanguageModel>,
+    /// Optional immutable exact English resource. A failed host load is represented by
+    /// an empty index and therefore never affects the Chinese dictionary path.
+    pub english: Option<EnglishIndex>,
 }
 
 impl Base {
@@ -27,12 +31,25 @@ impl Base {
             dict,
             domain: None,
             lm: None,
+            english: None,
         }
     }
 
     /// 挂上领域词典；链式调用保持 `from_dictionary` / `from_tsv` 的既有签名。
     pub fn with_domain(mut self, domain: Dictionary) -> Base {
         self.domain = Some(domain);
+        self
+    }
+
+    /// Attach the already parsed English index used by exact candidate assembly.
+    pub fn with_english(mut self, english: EnglishIndex) -> Base {
+        self.english = Some(english);
+        self
+    }
+
+    /// Attach an English resource using its fail-closed loader.
+    pub fn with_english_path(mut self, path: &Path) -> Base {
+        self.english = Some(EnglishIndex::open(path));
         self
     }
 
@@ -77,6 +94,7 @@ impl Base {
             dict,
             domain: None,
             lm,
+            english: None,
         })
     }
 }

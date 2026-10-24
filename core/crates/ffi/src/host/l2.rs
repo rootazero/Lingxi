@@ -465,6 +465,7 @@ impl LxHostInner {
                 engine::CandidateKind::Word => CandidateKind::Word,
                 engine::CandidateKind::Char => CandidateKind::Char,
                 engine::CandidateKind::Raw => CandidateKind::Raw,
+                engine::CandidateKind::English => CandidateKind::Word,
                 engine::CandidateKind::Completion => CandidateKind::Completion,
             };
             items.push(CandidateItem::new(

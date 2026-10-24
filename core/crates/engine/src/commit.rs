@@ -50,10 +50,23 @@ pub fn candidate_segments(
                 LastWord::of(id, lexicon),
             )
         }
-        TextRef::Owned(text) => match sentences.iter().find(|s| s.text == *text) {
-            Some(sentence) => sentence_segments(sentence, lexicon),
-            None => (vec![raw_segment(text)], None),
-        },
+        TextRef::Owned(text) => {
+            if candidate.kind == CandidateKind::English {
+                return (
+                    vec![CommittedSegment {
+                        text: text.clone(),
+                        syllables: Vec::new(),
+                        source: SegmentSource::English,
+                        selected: true,
+                    }],
+                    None,
+                );
+            }
+            match sentences.iter().find(|s| s.text == *text) {
+                Some(sentence) => sentence_segments(sentence, lexicon),
+                None => (vec![raw_segment(text)], None),
+            }
+        }
     }
 }
 
@@ -103,9 +116,9 @@ pub(crate) fn raw_segment(text: &str) -> CommittedSegment {
 /// 存不进用户词典的拼接词（音节超过 `MAX_SYLLABLES`、含空音节段）由学习层的 `valid_word` 过滤。
 pub fn joined_word(segments: &[CommittedSegment], lexicon: &Lexicon<'_>) -> Option<JoinedWord> {
     let eligible = segments.len() >= 2
-        && segments
-            .iter()
-            .all(|s| s.selected && s.source != SegmentSource::Raw);
+        && segments.iter().all(|s| {
+            s.selected && !matches!(s.source, SegmentSource::Raw | SegmentSource::English)
+        });
     if !eligible {
         return None;
     }
@@ -159,6 +172,22 @@ mod tests {
             key_span: 0,
             kind: CandidateKind::Sentence,
         }
+    }
+
+    #[test]
+    fn english_candidate_has_explicit_source_and_no_context_or_joined_word() {
+        let candidate = Candidate {
+            text: TextRef::Owned("Application".into()),
+            key_span: 11,
+            kind: CandidateKind::English,
+        };
+        let base = sample_base_with_lm();
+        let lexicon = Lexicon::new(&base.dict, None);
+        let (segments, last) = candidate_segments(&candidate, &[], &lexicon);
+        assert_eq!(last, None);
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].source, SegmentSource::English);
+        assert!(joined_word(&segments, &lexicon).is_none());
     }
 
     fn sentences_of(base: &Base, keys: &[u8]) -> Vec<Sentence> {

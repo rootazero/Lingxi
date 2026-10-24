@@ -67,6 +67,7 @@ pub fn sample_base_with_lm() -> Base {
         dict,
         domain: None,
         lm: Some(lm),
+        english: None,
     }
 }
 

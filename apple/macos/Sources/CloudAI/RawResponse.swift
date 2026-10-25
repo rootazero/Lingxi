@@ -26,7 +26,8 @@ public struct L2RawResponse: Sendable {
         public enum WordType: String, Sendable, Equatable {
             case exact = "exact"  // Default: pinyin matches user input exactly
             case correction = "correction"  // Phase 2: pinyin corrects user input
-            case association = "association"  // Phase 3: bounded continuation
+            case boundedContinuation = "bounded_continuation"  // Bounded lexical continuation
+            case association = "association"  // Legacy alias for bounded continuation
         }
         
         public let text: String

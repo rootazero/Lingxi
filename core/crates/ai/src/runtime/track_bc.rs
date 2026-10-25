@@ -46,6 +46,8 @@ pub(super) struct Cohort {
     pub(super) continued: bool,
     pub(super) snapshot: Option<FullSnapshot>,
     pub(super) anchor: Option<FullSpanAnchor>,
+    /// 记录 cohort 创建时间（首次输入时），用于计算停顿时长
+    created_ms: u64,
 }
 
 #[derive(Debug)]
@@ -145,6 +147,11 @@ impl AiRuntime {
         } else {
             None
         }
+    }
+
+    /// 返回当前 cohort 的创建时间（用于计算停顿时长）
+    pub fn track_bc_cohort_created_ms(&self) -> Option<u64> {
+        self.track_bc.cohort.as_ref().map(|c| c.created_ms)
     }
 }
 
@@ -344,6 +351,7 @@ impl TrackBCState {
             continued: false,
             snapshot: None,
             anchor: None,
+            created_ms: now,
         });
         effects.push(effect(
             identity,

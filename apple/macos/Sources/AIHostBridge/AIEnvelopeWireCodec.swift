@@ -159,6 +159,8 @@ struct AIL2WireReader {
         return out
     }
 
+    var hasRemaining: Bool { position < bytes.count }
+
     /// 拒绝尾随字节；L2 envelope body 严格等于 reader 消费长度。
     func finish() throws {
         guard position == bytes.count else { throw AIL2WireError.trailing }
@@ -308,6 +310,7 @@ extension AIL2WireReader {
         ) { (r) -> AIL2BoundedLocalCandidate in
             try r.boundedLocalCandidate()
         }
+        let timing_eligible = hasRemaining ? try boolV1() : false
         return AIL2ProviderRequest(
             schema_version: schema_version,
             scheme: scheme,
@@ -316,7 +319,8 @@ extension AIL2WireReader {
             remaining_key_digest: remaining_key_digest,
             association_mode: association_mode,
             context: context,
-            l1_preview: l1_preview
+            l1_preview: l1_preview,
+            timing_eligible: timing_eligible
         )
     }
 

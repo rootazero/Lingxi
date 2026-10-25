@@ -247,6 +247,7 @@ fn bird_context_reaches_feixiang_request_and_keeps_candidates_proven() {
         association_mode: AssociationMode::Enabled,
         context: Some(context.clone()),
         l1_preview: Vec::new(),
+        timing_eligible: false,
     };
     assert_eq!(context_digest, request.context_digest);
     let response = L2ProviderResponse {
@@ -482,6 +483,7 @@ fn result_with_candidates(texts: &[&str], stamp: &L2RequestStamp) -> ai::L2Resul
         .map(|text| {
             let mut claim = format::ai_contract::L2CandidateClaim {
                 text: (*text).into(),
+                typed_syllables: vec!["ni".into(), "hao".into()],
                 normalized_syllables: vec!["ni".into(), "hao".into()],
                 continuation_syllables: Vec::new(),
                 key_span: stamp.remaining_key_span,

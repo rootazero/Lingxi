@@ -39,7 +39,7 @@ final class AIL2DecisionWireTests: XCTestCase {
         // No trailing section: the last field is the association list padding.
         let payload = try AIL2WireResultEncoder.encode(AIL2WireResultPayload(
             stamp: stamp(),
-            candidates: [.init(text: "祝贺", normalized_syllables: ["zhu", "he"],
+            candidates: [.init(text: "祝贺", typed_syllables: ["zhu", "he"], normalized_syllables: ["zhu", "he"],
                                key_span: .init(start: 0, end: 0),
                                proof_digest: [UInt8](repeating: 0, count: 32),
                                source: .l1, proof_kind: .exact)],

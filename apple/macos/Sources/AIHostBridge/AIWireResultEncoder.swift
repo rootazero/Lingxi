@@ -186,17 +186,22 @@ public struct AIL2WireResultCandidate: Equatable, Sendable {
     /// Phase 2: The user's actual input syllables (may differ from normalized for correction type)
     public let typed_syllables: [String]
     public let normalized_syllables: [String]
+    /// Phase 3: For BoundedContinuation, syllables of the continuation part (after typed prefix)
+    public let continuation_syllables: [String]
     public let key_span: AIL2ByteSpan
     public let proof_digest: AIL2Digest
     public let source: AIL2CandidateSource
     public let proof_kind: AIL2ProofKind
 
-    public init(text: String, typed_syllables: [String], normalized_syllables: [String], key_span: AIL2ByteSpan,
+    public init(text: String, typed_syllables: [String], normalized_syllables: [String],
+                continuation_syllables: [String] = [],
+                key_span: AIL2ByteSpan,
                 proof_digest: AIL2Digest, source: AIL2CandidateSource,
                 proof_kind: AIL2ProofKind) {
         self.text = text
         self.typed_syllables = typed_syllables
         self.normalized_syllables = normalized_syllables
+        self.continuation_syllables = continuation_syllables
         self.key_span = key_span
         self.proof_digest = proof_digest
         self.source = source
@@ -269,19 +274,30 @@ public enum AIL2WireResultEncoder {
         let candidates: [AIL2WireResultCandidate] = raw.words.map { word in
             // Phase 2: Map WordType to AIL2ProofKind
             let proof_kind: AIL2ProofKind
+            let continuation_syllables: [String]
+
             switch word.type {
             case .exact:
                 proof_kind = .exact
+                continuation_syllables = []
             case .correction:
                 proof_kind = .correction
-            case .association:
-                proof_kind = .exact  // Association uses exact for now
+                continuation_syllables = []
+            case .boundedContinuation, .association:
+                proof_kind = .boundedContinuation
+                // The raw word carries the full reading; the suffix is the
+                // portion after the typed/base reading.
+                let typedCount = word.typed_syllables.count
+                continuation_syllables = word.normalized_syllables.count > typedCount
+                    ? Array(word.normalized_syllables.dropFirst(typedCount))
+                    : []
             }
             
             return AIL2WireResultCandidate(
                 text: word.text,
                 typed_syllables: word.typed_syllables,
                 normalized_syllables: word.normalized_syllables,
+                continuation_syllables: continuation_syllables,
                 key_span: zeroSpan,
                 proof_digest: zeroDigest,
                 source: .l1,
@@ -381,11 +397,37 @@ private func validateCandidate(_ c: AIL2WireResultCandidate) throws {
         throw AIL2WireResultError.nonHanText
     }
     let charCount = c.text.unicodeScalars.count
+    let totalSyllables = c.normalized_syllables.count
     guard !c.normalized_syllables.isEmpty,
-          c.normalized_syllables.count <= AIL2WireResultLimit.textScalars else {
+          totalSyllables <= AIL2WireResultLimit.textScalars,
+          totalSyllables == charCount else {
         throw AIL2WireResultError.missingSyllables
     }
-    guard c.normalized_syllables.count == charCount else {
+    guard c.typed_syllables.count <= totalSyllables,
+          c.continuation_syllables.count <= 2,
+          c.typed_syllables.count + c.continuation_syllables.count == totalSyllables,
+          Array(c.normalized_syllables.prefix(c.typed_syllables.count)) == c.typed_syllables else {
+        throw AIL2WireResultError.syllableCountMismatch
+    }
+    for s in c.typed_syllables {
+        guard !s.isEmpty, s.utf8.count <= AIL2WireResultLimit.syllableBytes,
+              canonicalSyllable(s) else {
+            throw AIL2WireResultError.nonCanonicalSyllable
+        }
+    }
+    for s in c.continuation_syllables {
+        guard !s.isEmpty, s.utf8.count <= AIL2WireResultLimit.syllableBytes,
+              canonicalSyllable(s) else {
+            throw AIL2WireResultError.nonCanonicalSyllable
+        }
+    }
+    guard c.proof_kind == .exact || c.proof_kind == .correction || c.proof_kind == .boundedContinuation else {
+        throw AIL2WireResultError.invalidStamp
+    }
+    guard c.proof_kind == .boundedContinuation || c.continuation_syllables.isEmpty else {
+        throw AIL2WireResultError.syllableCountMismatch
+    }
+    guard c.proof_kind != .boundedContinuation || !c.continuation_syllables.isEmpty else {
         throw AIL2WireResultError.syllableCountMismatch
     }
     for s in c.normalized_syllables {
@@ -396,7 +438,7 @@ private func validateCandidate(_ c: AIL2WireResultCandidate) throws {
     }
     guard c.key_span.start == 0, c.key_span.end == 0,
           c.proof_digest == [UInt8](repeating: 0, count: AIL2WireResultLimit.digestBytes),
-          c.source == .l1, c.proof_kind == .exact else {
+          c.source == .l1 else {
         // Swift may carry only raw provider data across this boundary.
         throw AIL2WireResultError.invalidStamp
     }
@@ -429,9 +471,12 @@ private func appendCandidateList(_ w: inout AIL2WireResultWriter,
             try w.appendString(s, cap: AIL2WireResultLimit.syllableBytes)
         }
         w.appendListPadding(c.normalized_syllables.count)
-        // Write continuation_syllables (empty for now)
-        try w.appendCount(0)
-        w.appendListPadding(0)
+        // Phase 3: Write continuation_syllables (for BoundedContinuation)
+        try w.appendCount(c.continuation_syllables.count)
+        for s in c.continuation_syllables {
+            try w.appendString(s, cap: AIL2WireResultLimit.syllableBytes)
+        }
+        w.appendListPadding(c.continuation_syllables.count)
         w.appendByteSpan(c.key_span)
         w.appendDigest(c.proof_digest)
         w.appendU32(proofKindWire(c.proof_kind))

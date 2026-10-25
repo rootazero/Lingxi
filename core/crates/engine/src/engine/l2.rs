@@ -84,13 +84,7 @@ impl Engine {
             {
                 return Err(L2TokenError::Binding);
             }
-            let mut syllables = self.validate_l2_exact_coverage(candidate, stamp)?;
-            let continuation = candidate
-                .continuation_syllables
-                .iter()
-                .map(|s| pinyin::syllable_id(s).ok_or(L2TokenError::Reading))
-                .collect::<Result<Vec<_>, _>>()?;
-            syllables.extend(continuation);
+            let syllables = self.validate_l2_exact_coverage(candidate, stamp)?;
             let prior = self
                 .ai_commits
                 .entries
@@ -259,17 +253,83 @@ impl Engine {
                     return Err(L2TokenError::Reading);
                 }
 
-                // Verify edit distance constraint (max 2 syllables)
+                // Verify edit distance constraint (max 3 syllables)
                 let distance = Self::syllable_edit_distance(typed, normalized);
-                if distance == 0 || distance > 2 {
+                if distance == 0 || distance > 3 {
                     return Err(L2TokenError::Reading);
                 }
 
                 Ok(syllables)
             }
             ProofKind::BoundedContinuation => {
-                // Phase 3: not yet implemented
-                Err(L2TokenError::Reading)
+                // BoundedContinuation mode:
+                // - typed_syllables → prefix word (must be on user's key path)
+                // - continuation_syllables → suffix word (must be in lexicon)
+                // - full text = prefix + suffix (must be valid compound)
+                let typed = &candidate.typed_syllables;
+                let continuation = &candidate.continuation_syllables;
+                let normalized = &candidate.normalized_syllables;
+
+                if typed.is_empty() || continuation.is_empty() {
+                    return Err(L2TokenError::Reading);
+                }
+
+                // Verify typed syllables (prefix) exist on user's key path
+                let typed_ids: Vec<u16> = typed
+                    .iter()
+                    .map(|s| pinyin::syllable_id(s).ok_or(L2TokenError::Reading))
+                    .collect::<Result<_, _>>()?;
+                if !crate::correction::exact_path_exists(self, self.keys(), &typed_ids)
+                    .map_err(|_| L2TokenError::Reading)?
+                {
+                    return Err(L2TokenError::Reading);
+                }
+
+                if continuation.len() > 2
+                    || normalized.len() != typed.len() + continuation.len()
+                    || normalized[..typed.len()] != typed[..]
+                {
+                    return Err(L2TokenError::Reading);
+                }
+
+                // Verify continuation syllables are valid
+                let continuation_ids: Vec<u16> = continuation
+                    .iter()
+                    .map(|s| pinyin::syllable_id(s).ok_or(L2TokenError::Reading))
+                    .collect::<Result<_, _>>()?;
+
+                // Extract prefix and suffix text
+                let text_chars: Vec<char> = candidate.text.chars().collect();
+                if text_chars.len() != typed.len() + continuation.len() {
+                    return Err(L2TokenError::Reading);
+                }
+                let prefix_text: String = text_chars.iter().take(typed.len()).collect();
+                let suffix_text: String = text_chars.iter().skip(typed.len()).collect();
+
+                // Verify prefix is in lexicon with typed_syllables
+                if self.lexicon().find(&typed_ids, &prefix_text).is_none() {
+                    return Err(L2TokenError::Reading);
+                }
+
+                // Verify suffix is in lexicon with continuation_syllables
+                if self
+                    .lexicon()
+                    .find(&continuation_ids, &suffix_text)
+                    .is_none()
+                {
+                    return Err(L2TokenError::Reading);
+                }
+
+                // Verify full candidate with normalized syllables
+                let syllables: Vec<u16> = normalized
+                    .iter()
+                    .map(|s| pinyin::syllable_id(s).ok_or(L2TokenError::Reading))
+                    .collect::<Result<_, _>>()?;
+                if self.lexicon().find(&syllables, &candidate.text).is_none() {
+                    return Err(L2TokenError::Reading);
+                }
+
+                Ok(syllables)
             }
         }
     }

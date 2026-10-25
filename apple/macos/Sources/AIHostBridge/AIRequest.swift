@@ -206,6 +206,9 @@ public struct AIL2ProviderRequest: Equatable, Sendable {
     public let association_mode: AIL2AssociationMode
     public let context: AIL2ContextRecord?
     public let l1_preview: [AIL2BoundedLocalCandidate]
+    /// Explicit scheduler eligibility for bounded continuation; context mode is
+    /// only a capability flag and does not imply timing eligibility.
+    public let timing_eligible: Bool
 
     public init(
         schema_version: UInt32,
@@ -215,7 +218,8 @@ public struct AIL2ProviderRequest: Equatable, Sendable {
         remaining_key_digest: AIL2Digest,
         association_mode: AIL2AssociationMode,
         context: AIL2ContextRecord?,
-        l1_preview: [AIL2BoundedLocalCandidate]
+        l1_preview: [AIL2BoundedLocalCandidate],
+        timing_eligible: Bool = false
     ) {
         self.schema_version = schema_version
         self.scheme = scheme
@@ -225,6 +229,7 @@ public struct AIL2ProviderRequest: Equatable, Sendable {
         self.association_mode = association_mode
         self.context = context
         self.l1_preview = l1_preview
+        self.timing_eligible = timing_eligible
     }
 }
 

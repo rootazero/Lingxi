@@ -55,24 +55,50 @@ impl ParseProof {
         let Some(reading) = self.candidate_readings.first() else {
             return Err(ContractError::Proof);
         };
+        let typed_syllables = if reading.continuation_syllables.is_empty() {
+            reading.normalized_syllables.clone()
+        } else {
+            let base_count = reading
+                .normalized_syllables
+                .len()
+                .checked_sub(reading.continuation_syllables.len())
+                .ok_or(ContractError::Proof)?;
+            reading.normalized_syllables[..base_count].to_vec()
+        };
         if position != self.remaining_key_span.end
             || reading.key_span != self.remaining_key_span
             || self
                 .syllable_path
                 .iter()
                 .map(|n| &n.syllable)
-                .ne(reading.normalized_syllables.iter())
+                .ne(typed_syllables.iter())
         {
             return Err(ContractError::Proof);
         }
+        let (typed_syllables, proof_kind) = if reading.continuation_syllables.is_empty() {
+            (
+                reading.normalized_syllables.clone(),
+                crate::ai_contract::ProofKind::Exact,
+            )
+        } else {
+            let base_count = reading
+                .normalized_syllables
+                .len()
+                .checked_sub(reading.continuation_syllables.len())
+                .ok_or(ContractError::Proof)?;
+            (
+                reading.normalized_syllables[..base_count].to_vec(),
+                crate::ai_contract::ProofKind::BoundedContinuation,
+            )
+        };
         let c = L2CandidateClaim {
             text: reading.text.clone(),
-            typed_syllables: reading.normalized_syllables.clone(), // Phase 2: Exact mode, typed = normalized
+            typed_syllables,
             normalized_syllables: reading.normalized_syllables.clone(),
             continuation_syllables: reading.continuation_syllables.clone(),
             key_span: reading.key_span,
             proof_digest: self.raw_digest,
-            proof_kind: crate::ai_contract::ProofKind::Exact,
+            proof_kind,
             source: crate::ai_contract::CandidateSource::L2Candidate,
         };
         c.validate()

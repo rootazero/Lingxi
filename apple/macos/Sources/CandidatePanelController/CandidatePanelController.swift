@@ -1928,36 +1928,17 @@ final class CandidateListView: NSView {
         }
         let leading = CGFloat(column.width) + Self.numberLabelSpacing
         let textHeight = ceil(theme.candidateFont.ascender - theme.candidateFont.descender)
-        // Phase 2-3: Reserve space for star/sparkle based on type
+        // All non-English AI supplements use the classic monochrome star.
         let showsAccent = !supplement.isEnglish
         let textWidth = max(supplement.frame.width - leading - (showsAccent ? supplementStarReserve() : 0), 0)
         let rect = CGRect(x: supplement.frame.minX + leading,
                           y: supplement.frame.midY - textHeight / 2 - Self.textBaselineLift,
                           width: textWidth,
                           height: textHeight)
-        // Phase 2-3: Draw different accent based on type
         if showsAccent, let star = supplementStarRect(for: supplement) {
             (selected ? theme.selectedTextColor : theme.annotationColor).setFill()
-            switch supplement.type {
-            case .exact:
-                // Classic five-pointed star for exact matches
-                CorrectionAccent.starPath(center: CGPoint(x: star.midX, y: star.midY),
-                                          side: star.width).fill()
-            case .correction, .association:
-                // Sparkles ✨ for corrections and associations
-                let sparklesSize = star.width * 1.2  // Slightly larger than star
-                let sparklesFont = NSFont.systemFont(ofSize: sparklesSize)
-                let sparklesAttributes: [NSAttributedString.Key: Any] = [
-                    .font: sparklesFont,
-                    .foregroundColor: selected ? theme.selectedTextColor : theme.annotationColor
-                ]
-                let sparkles = "✨" as NSString
-                let sparklesRect = CGRect(x: star.minX - (sparklesSize - star.width) / 2,
-                                         y: star.minY - (sparklesSize - star.height) / 2,
-                                         width: sparklesSize,
-                                         height: sparklesSize)
-                sparkles.draw(in: sparklesRect, withAttributes: sparklesAttributes)
-            }
+            CorrectionAccent.starPath(center: CGPoint(x: star.midX, y: star.midY),
+                                      side: star.width).fill()
         }
         drawTruncated(supplement.text, in: rect, color: foreground)
     }

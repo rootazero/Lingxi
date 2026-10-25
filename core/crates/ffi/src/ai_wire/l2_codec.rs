@@ -310,6 +310,7 @@ fn write_provider_request(w: &mut Writer, r: &L2ProviderRequest) -> Result<(), W
     w.list_bounded(&r.l1_preview, L1_PREVIEW_MAX_ITEMS, |w, c| {
         write_bounded_candidate(w, c)
     })?;
+    w.u8(u8::from(r.timing_eligible))?;
     Ok(())
 }
 
@@ -334,19 +335,25 @@ fn write_bounded_candidate(w: &mut Writer, c: &BoundedLocalCandidate) -> Result<
 fn write_candidate_list(w: &mut Writer, list: &[ValidatedL2Candidate]) -> Result<(), WireError> {
     w.list_bounded(list, L2_MAX_CANDIDATES, |w, c| {
         w.string_bounded(&c.text, L2_TEXT_BYTES)?;
-        let syllables = c
-            .normalized_syllables
-            .iter()
-            .chain(c.continuation_syllables.iter())
-            .collect::<Vec<_>>();
-        w.list_bounded(&syllables, L2_TEXT_SCALARS, |w, s| {
+        w.list_bounded(&c.typed_syllables, L2_TEXT_SCALARS, |w, s| {
+            w.string_bounded(s, SYLLABLE_BYTES)
+        })?;
+        w.list_bounded(&c.normalized_syllables, L2_TEXT_SCALARS, |w, s| {
+            w.string_bounded(s, SYLLABLE_BYTES)
+        })?;
+        w.list_bounded(&c.continuation_syllables, L2_TEXT_SCALARS, |w, s| {
             w.string_bounded(s, SYLLABLE_BYTES)
         })?;
         // Compatibility slots carry no provider authority. The host rebuilds
         // key span, proof and source from the current Engine state.
         w.byte_span(&format::ai_contract::ByteSpan { start: 0, end: 0 })?;
         w.digest(&[0; 32])?;
-        w.u32(0)?;
+        w.u32(match c.proof_kind {
+            ProofKind::Exact => 0,
+            ProofKind::DeterministicNormalized => 1,
+            ProofKind::Correction => 2,
+            ProofKind::BoundedContinuation => 3,
+        })?;
         w.u32(0)?;
         Ok(())
     })?;
@@ -422,6 +429,7 @@ fn read_provider_request(r: &mut Reader<'_>) -> Result<L2ProviderRequest, WireEr
     let association_mode = association_mode_wire_to(r.u32()?)?;
     let context = r.optional(|r| read_context(r))?;
     let l1_preview = r.list_bounded(L1_PREVIEW_MAX_ITEMS, |r| read_bounded_candidate(r))?;
+    let timing_eligible = if r.is_empty() { false } else { r.boolean()? };
     Ok(L2ProviderRequest {
         schema_version,
         scheme,
@@ -431,6 +439,7 @@ fn read_provider_request(r: &mut Reader<'_>) -> Result<L2ProviderRequest, WireEr
         association_mode,
         context,
         l1_preview,
+        timing_eligible,
     })
 }
 
@@ -465,31 +474,36 @@ fn read_candidate_list(
 ) -> Result<Vec<ValidatedL2Candidate>, WireError> {
     r.list_bounded(L2_MAX_CANDIDATES, |r| {
         let text = r.string_bounded(L2_TEXT_BYTES)?;
+        let typed_syllables =
+            r.list_bounded(L2_TEXT_SCALARS, |r| r.string_bounded(SYLLABLE_BYTES))?;
         let normalized_syllables =
+            r.list_bounded(L2_TEXT_SCALARS, |r| r.string_bounded(SYLLABLE_BYTES))?;
+        let continuation_syllables =
             r.list_bounded(L2_TEXT_SCALARS, |r| r.string_bounded(SYLLABLE_BYTES))?;
         // These fields remain in the ABI for layout compatibility only. Swift
         // provider results must leave them empty/zero; accepting a provider
         // supplied proof or identity would make the raw boundary authoritative.
         let key_span = r.byte_span()?;
         let proof_digest = r.digest()?;
-        let proof_kind = r.u32()?;
+        let proof_kind = match r.u32()? {
+            0 => ProofKind::Exact,
+            1 => ProofKind::DeterministicNormalized,
+            2 => ProofKind::Correction,
+            3 => ProofKind::BoundedContinuation,
+            _ => return Err(WireError::Header),
+        };
         let source = r.u32()?;
-        if key_span.start != 0
-            || key_span.end != 0
-            || proof_digest != [0; 32]
-            || proof_kind != 0
-            || source != 0
-        {
+        if key_span.start != 0 || key_span.end != 0 || proof_digest != [0; 32] || source != 0 {
             return Err(WireError::Header);
         }
         let mut claim = L2CandidateClaim {
             text,
-            typed_syllables: normalized_syllables.clone(), // Phase 2: Provider doesn't send typed_syllables yet, assume exact
+            typed_syllables,
             normalized_syllables,
-            continuation_syllables: Vec::new(),
+            continuation_syllables,
             key_span: stamp.remaining_key_span,
             proof_digest: [0; 32],
-            proof_kind: ProofKind::Exact,
+            proof_kind,
             source: format::ai_contract::CandidateSource::L2Candidate,
         };
         claim.proof_digest = claim.digest_for(&stamp.registration_stamp());
@@ -620,6 +634,7 @@ mod tests {
                 association_mode: AssociationMode::DisabledWithoutContext,
                 context: None,
                 l1_preview: Vec::new(),
+                timing_eligible: false,
             },
         }
     }
@@ -687,11 +702,12 @@ mod tests {
         let registration = request.registration_stamp();
         let mut claim = L2CandidateClaim {
             text: "好的".into(),
-            normalized_syllables: vec!["hao".into()],
+            normalized_syllables: vec!["hao".into(), "de".into()],
+            typed_syllables: vec!["hao".into()],
             continuation_syllables: vec!["de".into()],
             key_span: request.remaining_key_span,
             proof_digest: [1; 32],
-            proof_kind: ProofKind::Exact,
+            proof_kind: ProofKind::BoundedContinuation,
             source: format::ai_contract::CandidateSource::L2Candidate,
         };
         claim.proof_digest = claim.digest_for(&registration);
@@ -701,8 +717,16 @@ mod tests {
         let decoded = decode_l2_result(&encode_l2_result(&result).unwrap()).unwrap();
         assert_eq!(decoded.replacement_candidates[0].text, "好的");
         assert_eq!(
+            decoded.replacement_candidates[0].typed_syllables,
+            vec![String::from("hao")]
+        );
+        assert_eq!(
             decoded.replacement_candidates[0].normalized_syllables,
-            vec!["hao", "de"]
+            vec![String::from("hao"), String::from("de")]
+        );
+        assert_eq!(
+            decoded.replacement_candidates[0].continuation_syllables,
+            vec![String::from("de")]
         );
     }
 

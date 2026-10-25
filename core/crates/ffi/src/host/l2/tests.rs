@@ -4,7 +4,10 @@ use super::*;
 use crate::abi::{LX_HOST_CONFIG_VERSION, LX_MAX_CANDIDATES_LIMIT, LxBytes, LxHostConfig};
 use crate::ai_abi::{LxAiBatch, LxAiEvent, LxAiResult, lx_host_ai_deliver, lx_host_ai_process};
 use crate::host::{LxHost, create_impl};
-use ai::l2_contract::{AssociationMode, L2ProviderRequest, L2RequestStamp, context_digest};
+use ai::l2_contract::{
+    AssociationMode, L2ProviderRequest, L2ProviderResponse, L2ProviderWord, L2RequestStamp,
+    context_digest,
+};
 use core::{mem::size_of, ptr};
 
 /// Engine-provable `hao` reading that the fixture deliberately keeps out of L1.
@@ -106,6 +109,7 @@ impl Host {
             association_mode: AssociationMode::DisabledWithoutContext,
             context: None,
             l1_preview: vec![],
+            timing_eligible: false,
         };
         crate::ai_wire::L2DispatchEnvelope {
             privacy: 0,

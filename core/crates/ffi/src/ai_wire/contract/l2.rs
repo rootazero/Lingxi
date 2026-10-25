@@ -58,7 +58,9 @@ pub fn decode_l2_provider_request(bytes: &[u8]) -> Result<L2ProviderRequest, Wir
         association_mode,
         context,
         l1_preview,
+        timing_eligible: false,
     };
+
     request.validate()?;
     Ok(request)
 }

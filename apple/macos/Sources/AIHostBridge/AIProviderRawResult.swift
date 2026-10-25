@@ -5,6 +5,7 @@ public struct AIL2ProviderRawWord: Equatable, Sendable {
     public enum WordType: String, Equatable, Sendable {
         case exact
         case correction
+        case boundedContinuation
         case association
     }
     

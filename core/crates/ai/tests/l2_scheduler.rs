@@ -55,6 +55,7 @@ fn payload() -> L2ProviderRequest {
         association_mode: AssociationMode::DisabledWithoutContext,
         context: None,
         l1_preview: Vec::new(),
+        timing_eligible: false,
     }
 }
 

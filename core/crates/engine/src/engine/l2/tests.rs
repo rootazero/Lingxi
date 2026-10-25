@@ -16,6 +16,7 @@ fn registered_engine(mut engine: Engine) -> (Engine, L2RegistrationStamp, u64) {
     let stamp = engine.l2_registration_stamp();
     let mut claim = format::ai_contract::L2CandidateClaim {
         text: "你好".into(),
+        typed_syllables: vec!["ni".into(), "hao".into()],
         normalized_syllables: vec!["ni".into(), "hao".into()],
         continuation_syllables: Vec::new(),
         key_span: stamp.remaining_key_span,
@@ -166,6 +167,7 @@ fn domain_engine() -> Engine {
 fn domain_claim(stamp: &L2RegistrationStamp, text: &str) -> format::ai_contract::L2CandidateClaim {
     let mut claim = format::ai_contract::L2CandidateClaim {
         text: text.into(),
+        typed_syllables: DOMAIN_SYLLABLES.iter().map(|s| (*s).into()).collect(),
         normalized_syllables: DOMAIN_SYLLABLES.iter().map(|s| (*s).into()).collect(),
         continuation_syllables: Vec::new(),
         key_span: stamp.remaining_key_span,

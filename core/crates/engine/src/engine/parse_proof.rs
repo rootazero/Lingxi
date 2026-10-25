@@ -16,12 +16,23 @@ impl Engine {
     ) -> Result<ParseProof, L2TokenError> {
         self.validate_l2_stamp(stamp)?;
         let syllables = self.validate_l2_exact_coverage(candidate, stamp)?;
+        let proof_syllables =
+            if candidate.proof_kind == format::ai_contract::ProofKind::BoundedContinuation {
+                candidate
+                    .typed_syllables
+                    .iter()
+                    .map(|s| pinyin::syllable_id(s).ok_or(L2TokenError::Reading))
+                    .collect::<Result<Vec<_>, _>>()?
+            } else {
+                syllables.clone()
+            };
         let spans = self
-            .exact_syllable_spans(&syllables)
+            .exact_syllable_spans(&proof_syllables)
             .ok_or(L2TokenError::Reading)?;
         let syllable_path = candidate
-            .normalized_syllables
+            .typed_syllables
             .iter()
+            .take(proof_syllables.len())
             .zip(spans)
             .map(|(s, (start, end))| SyllableSpan {
                 syllable: s.clone(),

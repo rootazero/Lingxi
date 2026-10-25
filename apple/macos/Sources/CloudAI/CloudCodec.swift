@@ -427,14 +427,17 @@ public enum CloudL2Codec {
                 syllables = providedSyllables
             }
             
-            // Phase 2: For correction type, typed_syllables are the user's input (expectedSyllables)
-            // For exact/association, typed_syllables equal normalized syllables
+            // Phase 2+3: typed_syllables derivation
+            // exact/correction: use expectedSyllables (user's actual raw input)
+            // so Rust prove_l2_candidate can find the scheme edge path.
+            // boundedContinuation/association: use prefix only.
             let typed_syllables: [String]
             switch wordType {
-            case .correction:
+            case .exact, .correction:
+                // Use user's raw input syllables (from normalized_pinyin),
+                // NOT cloud's normalized response. Rust prove_l2_candidate requires
+                // exact scheme edge match on the user's raw key path.
                 typed_syllables = expectedSyllables
-            case .exact:
-                typed_syllables = syllables
             case .boundedContinuation, .association:
                 // Bounded continuation: typed part stays the current input prefix;
                 // the appended 1-2 syllables are the wire continuation suffix.

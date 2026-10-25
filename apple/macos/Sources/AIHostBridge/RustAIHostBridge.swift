@@ -58,8 +58,11 @@ public final class RustAIHostBridge: AIHostBridgeProtocol {
         guard result.owner.handle_epoch == handleEpoch else { throw AIHostBridgeError.foreignHandleEpoch }
         var writer = AIL2WireResultWriter()
         writer.appendTopLevelPrefix()
-        let payload = Data(writer.bytes) + result.body
-        guard payload.count <= AIL2WireResultLimit.ownedBytes else { throw AIL2WireResultError.oversizedPayload }
+        let combined = Data(writer.bytes) + result.body
+        guard combined.count <= AIL2WireResultLimit.ownedBytes else { throw AIL2WireResultError.oversizedPayload }
+        // Pad to ownedBytes to match Rust `Writer::into_bytes()` envelope behavior.
+        let padding = AIL2WireResultLimit.ownedBytes - combined.count
+        let payload = combined + Data(repeating: 0, count: padding)
         let transport = AITransportResult(status: AIProviderStatus.success.rawValue,
             kind: AIL2WireTag.resultDelivery, flags: 0, identity: result.owner.identity.transport,
             error_code: 0, payload: payload, proof: Data())

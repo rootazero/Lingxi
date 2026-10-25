@@ -263,9 +263,9 @@ public enum AIL2WireResultEncoder {
         try appendCandidateList(&w, list: payload.candidates)
         try appendAssociationList(&w, list: payload.associations)
         try appendDecision(&w, decision: payload.decision, stamp: payload.stamp)
-        guard w.bytes.count <= AIL2WireResultLimit.ownedBytes else { throw AIL2WireResultError.oversizedPayload }
-        // Pad to ownedBytes to match Rust `Writer::into_bytes()` envelope behavior.
-        w.appendPaddingToCapacity(AIL2WireResultLimit.ownedBytes)
+        // Top-level prefix (8 bytes) is added by the caller; do not pad here.
+        // The caller will pad the combined (prefix + body) to ownedBytes.
+        guard w.bytes.count + 8 <= AIL2WireResultLimit.ownedBytes else { throw AIL2WireResultError.oversizedPayload }
         return Data(w.bytes)
     }
 

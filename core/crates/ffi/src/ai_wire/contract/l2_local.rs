@@ -191,6 +191,7 @@ impl L2HostEnvelope {
                 .map(|c| L2ProviderWord {
                     text: c.text.clone(),
                     pinyin: c.normalized_syllables.join(" "),
+                    model_confidence_bps: 0,
                     evidence: Some(ProviderL2Evidence {
                         raw_key_digest: self.request.raw_key_digest,
                         normalized_key_digest: self.request.normalized_key_digest,

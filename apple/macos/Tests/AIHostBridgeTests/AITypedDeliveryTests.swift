@@ -46,7 +46,7 @@ final class AIL2TypedDeliveryTests: XCTestCase {
         XCTAssertEqual(transport.flags, 0)
         XCTAssertTrue(transport.proof.isEmpty)
         XCTAssertEqual(AIIdentity(transport: transport.identity), owner().identity)
-        XCTAssertEqual(Array(transport.payload.prefix(8)), [3, 0, 0, 0, 5, 0, 0, 0])
+        XCTAssertEqual(Array(transport.payload.prefix(8)), [4, 0, 0, 0, 5, 0, 0, 0])
         XCTAssertEqual(transport.payload.dropFirst(8), try AIL2WireResultEncoder.encodeRaw(raw()))
         XCTAssertLessThanOrEqual(transport.payload.count, AIL2WireResultLimit.ownedBytes)
     }
@@ -66,6 +66,33 @@ final class AIL2TypedDeliveryTests: XCTestCase {
         XCTAssertEqual(Array(encoded[compatibilityStart..<compatibilityEnd]),
                        [UInt8](repeating: 0, count: compatibilityEnd - compatibilityStart))
     }
+    func testEncodeRawPreservesCandidateConfidence() throws {
+        func encoded(confidence: Double) throws -> Data {
+            try AIL2WireResultEncoder.encodeRaw(
+                AIL2ProviderRawResult(
+                    stamp: stamp(),
+                    words: [
+                        .init(text: "你", normalized_syllables: ["ni"], confidence: confidence)
+                    ],
+                    associations: []
+                )
+            )
+        }
+
+        XCTAssertNotEqual(try encoded(confidence: 0.4), try encoded(confidence: 0.9))
+    }
+
+    func testEncodeRawRejectsOutOfRangeCandidateConfidence() throws {
+        for confidence in [-0.1, 1.1, Double.nan, Double.infinity] {
+            let raw = AIL2ProviderRawResult(
+                stamp: stamp(),
+                words: [.init(text: "你", normalized_syllables: ["ni"], confidence: confidence)],
+                associations: []
+            )
+            XCTAssertThrowsError(try AIL2WireResultEncoder.encodeRaw(raw))
+        }
+    }
+
     func testCorrectionTypedShortSpanAndSchema1ExactEncode() throws {
         // correction: typed 只有 1 个音节，canonical 4 个；wire 必须接受非等长 typed。
         let correction = AIL2ProviderRawResult(stamp: stamp(), words: [

@@ -4,7 +4,7 @@ import HostSupport
 // Task 5 切片：L2 envelope wire reader + decoder（Rust
 // `core/crates/ffi/src/ai_wire/l2_codec.rs` 1:1）。
 //
-// L2 wire 顶部 prefix = `[u32(L2_SCHEMA=3), u32(L2_REQUEST_KIND=27)]`；其后
+// L2 wire 顶部 prefix = `[u32(L2_SCHEMA=4), u32(L2_REQUEST_KIND=27)]`；其后
 // 是 `L2RequestEnvelope` body。本 reader 严格独立：
 //   - 不复用 `AIWireReader`：该 reader 在 init 中先 `try u32() == 1` 拒绝任何
 //     schema!=1 数据，强行复用会把 L2 误判为 schema 错。
@@ -43,7 +43,7 @@ fileprivate extension AIL2WireReader.InitError {
 
 // MARK: - Reader
 
-/// L2 envelope wire reader（LE）。**仅供 L2 schema=3 envelopes 使用**。
+/// L2 envelope wire reader（LE）。**仅供 L2 schema=4 envelopes 使用**。
 ///
 /// 与 `AIWireReader`（schema=1）和 `CloudL2WireReader`（schema=2）严格不互通：
 /// 构造即验证 prefix，构造失败抛 `.schema` / `.tag` / `.capacity`。
@@ -58,7 +58,7 @@ struct AIL2WireReader {
     private let bytes: [UInt8]
     private var position: Int
 
-    /// 构造即消费 8 字节 header：`[u32(L2_SCHEMA=3), u32(L2_REQUEST_KIND=27)]`。
+    /// 构造即消费 8 字节 header：`[u32(L2_SCHEMA=4), u32(L2_REQUEST_KIND=27)]`。
     /// payload > cap → `.capacity`；prefix 不符 → `.schema` / `.tag`。
     init(_ data: Data, cap: Int = AIL2WireLimit.ownedBytes, kind: UInt32 = AIL2WireTag.effectRequest) throws {
         guard data.count <= cap else { throw AIL2WireReader.InitError.capacity }

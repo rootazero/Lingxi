@@ -445,17 +445,17 @@ impl L2ProviderResponse {
         let stamp = request.registration_stamp();
         let mut pending = Vec::new();
         for word in &self.words {
-            let Some(candidate) = word.local_claim(&stamp) else {
+            let Some((candidate, confidence)) = word.local_claim(&stamp) else {
                 continue;
             };
             if current_page.contains(&candidate.text)
                 || pending
                     .iter()
-                    .any(|old: &L2CandidateClaim| old.text == candidate.text)
+                    .any(|(old, _): &(L2CandidateClaim, u16)| old.text == candidate.text)
             {
                 continue;
             }
-            pending.push(candidate);
+            pending.push((candidate, confidence));
             if pending.len() == L2_MAX_CANDIDATES {
                 break;
             }
@@ -464,22 +464,23 @@ impl L2ProviderResponse {
             if current_page.contains(&candidate.text)
                 || pending
                     .iter()
-                    .any(|old: &L2CandidateClaim| old.text == candidate.text)
+                    .any(|(old, _): &(L2CandidateClaim, u16)| old.text == candidate.text)
             {
                 continue;
             }
-            pending.push(candidate);
+            pending.push((candidate, 0));
             if pending.len() == L2_MAX_CANDIDATES {
                 break;
             }
         }
         let mut candidates = Vec::new();
-        for candidate in pending {
+        for (candidate, confidence) in pending {
             let Some(proof) = prove_reading(&candidate, &stamp) else {
                 continue;
             };
-            if let Ok(validated) = ValidatedL2Candidate::from_local_proof(candidate, &stamp, &proof)
-            {
+            if let Ok(validated) = ValidatedL2Candidate::from_local_proof_with_confidence(
+                candidate, &stamp, &proof, confidence,
+            ) {
                 candidates.push(validated);
             }
         }
@@ -577,12 +578,13 @@ impl L2ProviderResponse {
     }
 }
 trait LocalClaim {
-    fn local_claim(&self, stamp: &L2RegistrationStamp) -> Option<L2CandidateClaim>;
+    fn local_claim(&self, stamp: &L2RegistrationStamp) -> Option<(L2CandidateClaim, u16)>;
 }
 impl LocalClaim for L2ProviderWord {
-    fn local_claim(&self, stamp: &L2RegistrationStamp) -> Option<L2CandidateClaim> {
+    fn local_claim(&self, stamp: &L2RegistrationStamp) -> Option<(L2CandidateClaim, u16)> {
         if self.text.len() > L2_TEXT_BYTES
             || self.pinyin.len() > L2_TEXT_SCALARS * (SYLLABLE_BYTES + 1)
+            || self.model_confidence_bps > 10_000
             || self.evidence.as_ref().is_some_and(|e| {
                 e.raw_key_digest != stamp.raw_key_digest
                     || e.normalized_key_digest != stamp.normalized_key_digest
@@ -608,7 +610,7 @@ impl LocalClaim for L2ProviderWord {
         };
         candidate.proof_digest = candidate.digest_for(stamp);
         candidate.validate().ok()?;
-        Some(candidate)
+        Some((candidate, self.model_confidence_bps))
     }
 }
 impl AssociationAnchor {

@@ -192,12 +192,14 @@ public struct AIL2WireResultCandidate: Equatable, Sendable {
     public let proof_digest: AIL2Digest
     public let source: AIL2CandidateSource
     public let proof_kind: AIL2ProofKind
+    public let model_confidence_bps: UInt16
 
     public init(text: String, typed_syllables: [String], normalized_syllables: [String],
                 continuation_syllables: [String] = [],
                 key_span: AIL2ByteSpan,
                 proof_digest: AIL2Digest, source: AIL2CandidateSource,
-                proof_kind: AIL2ProofKind) {
+                proof_kind: AIL2ProofKind,
+                model_confidence_bps: UInt16 = 10_000) {
         self.text = text
         self.typed_syllables = typed_syllables
         self.normalized_syllables = normalized_syllables
@@ -206,6 +208,7 @@ public struct AIL2WireResultCandidate: Equatable, Sendable {
         self.proof_digest = proof_digest
         self.source = source
         self.proof_kind = proof_kind
+        self.model_confidence_bps = model_confidence_bps
     }
 }
 
@@ -271,7 +274,7 @@ public enum AIL2WireResultEncoder {
         }
         let zeroSpan = AIL2ByteSpan(start: 0, end: 0)
         let zeroDigest = [UInt8](repeating: 0, count: AIL2WireResultLimit.digestBytes)
-        let candidates: [AIL2WireResultCandidate] = raw.words.map { word in
+        let candidates: [AIL2WireResultCandidate] = try raw.words.map { word in
             // Phase 2: Map WordType to AIL2ProofKind
             let proof_kind: AIL2ProofKind
             let continuation_syllables: [String]
@@ -293,6 +296,11 @@ public enum AIL2WireResultEncoder {
                     : []
             }
             
+            guard word.confidence.isFinite, (0.0...1.0).contains(word.confidence) else {
+                throw AIL2WireResultError.nonFiniteConfidence
+            }
+            let modelConfidenceBps = UInt16((word.confidence * 10_000.0).rounded())
+
             return AIL2WireResultCandidate(
                 text: word.text,
                 typed_syllables: word.typed_syllables,
@@ -301,7 +309,8 @@ public enum AIL2WireResultEncoder {
                 key_span: zeroSpan,
                 proof_digest: zeroDigest,
                 source: .l1,
-                proof_kind: proof_kind
+                proof_kind: proof_kind,
+                model_confidence_bps: modelConfidenceBps
             )
         }
         return try encode(AIL2WireResultPayload(
@@ -404,8 +413,10 @@ private func validateCandidate(_ c: AIL2WireResultCandidate) throws {
         throw AIL2WireResultError.missingSyllables
     }
 
-    // Validate proof kind
     guard c.proof_kind == .exact || c.proof_kind == .correction || c.proof_kind == .boundedContinuation else {
+        throw AIL2WireResultError.invalidStamp
+    }
+    guard c.model_confidence_bps <= 10_000 else {
         throw AIL2WireResultError.invalidStamp
     }
 
@@ -507,6 +518,7 @@ private func appendCandidateList(_ w: inout AIL2WireResultWriter,
         w.appendDigest(c.proof_digest)
         w.appendU32(proofKindWire(c.proof_kind))
         w.appendU32(candidateSourceWire(c.source))
+        w.appendU32(UInt32(c.model_confidence_bps))
     }
     w.appendListPadding(list.count)
 }

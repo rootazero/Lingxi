@@ -28,7 +28,7 @@ impl<'a> Reader<'a> {
         Ok(reader)
     }
 
-    /// L2 envelope reader — header `[u32(L2_SCHEMA=3), u32(L2_TAG)]`. Distinct from
+    /// L2 envelope reader — header `[u32(L2_SCHEMA=4), u32(L2_TAG)]`. Distinct from
     /// V2 so a stale V2 producer cannot accidentally decode as L2 (or vice versa).
     pub(super) fn l2(bytes: &'a [u8], tag: u32, cap: usize) -> Result<Self, WireError> {
         if bytes.len() > cap {

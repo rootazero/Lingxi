@@ -9,7 +9,7 @@ import HostSupport
 // fields in encode order without reordering. Field names keep the Rust
 // snake_case; all multi-byte integers arrive little-endian.
 //
-// L2 wire envelope is a header `[u32(L2_SCHEMA=3), u32(L2_REQUEST_KIND=27)]`
+// L2 wire envelope is a header `[u32(L2_SCHEMA=4), u32(L2_REQUEST_KIND=27)]`
 // followed by an `L2RequestEnvelope` body. The body is **independent** of the
 // V1 `schema=1` AIHostBridge reader and the V2 `schema=2` CloudL2 reader;
 // L2 is its own schema so a stale V2 producer cannot accidentally decode as L2
@@ -19,7 +19,7 @@ import HostSupport
 
 /// L2 wire 错误：解码失败一律整体拒绝，不部分解码。
 public enum AIL2WireError: Error, Equatable, Sendable {
-    case schema          // header 前 4 字节不是 L2_SCHEMA=3
+    case schema          // header 前 4 字节不是 L2_SCHEMA=4
     case tag             // header 第二个 u32 不是期望的 L2_REQUEST_KIND=27（dispatch/result 同值）
     case truncated       // 越界读
     case trailing        // finish() 时还有剩余字节
@@ -326,7 +326,7 @@ public struct AIL2RequestStamp: Equatable, Sendable {
 /// L2 request envelope（Rust `L2RequestEnvelope` 1:1）。
 ///
 /// 字段顺序：request_id → generation → deadline_ms → privacy → stamp → payload。
-/// 顶层 `[u32(L2_SCHEMA=3), u32(L2_REQUEST_KIND=27)]` 由 `AIL2WireCodec.decodeL2Request` 消费，
+/// 顶层 `[u32(L2_SCHEMA=4), u32(L2_REQUEST_KIND=27)]` 由 `AIL2WireCodec.decodeL2Request` 消费，
 /// 不进入本 DTO。
 public struct AIL2Request: Equatable, Sendable {
     public let request_id: UInt64
@@ -359,7 +359,7 @@ public struct AIL2Request: Equatable, Sendable {
 /// 保留为常量供未来 caller 引用，不参与本 slice 的解码决策。
 public enum AIL2WireTag {
     /// L2 schema 前缀（effect & event & result 共用）。
-    public static let schema: UInt32 = 3
+    public static let schema: UInt32 = 4
     /// `LxAiEffect.kind` = 27：runtime → host 的 L2 ranking request。
     public static let effectRequest: UInt32 = 27
     /// `LxAiEvent.kind` = 27：host → runtime 的 L2 dispatch event。

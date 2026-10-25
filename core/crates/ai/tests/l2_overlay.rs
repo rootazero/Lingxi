@@ -81,6 +81,7 @@ fn word(text: &str, pinyin: &str) -> L2ProviderWord {
     L2ProviderWord {
         text: text.into(),
         pinyin: pinyin.into(),
+        model_confidence_bps: 0,
         evidence: None,
     }
 }

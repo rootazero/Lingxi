@@ -75,6 +75,7 @@ pub fn encode_l2_provider_response(value: &L2ProviderResponse) -> Result<Vec<u8>
         for word in &value.words {
             w.string(&word.text)?;
             w.string(&word.pinyin)?;
+            w.u32(word.model_confidence_bps as u32)?;
             w.optional_v2(&word.evidence, |w, e| {
                 w.bytes(&e.raw_key_digest)?;
                 w.bytes(&e.normalized_key_digest)
@@ -100,6 +101,7 @@ pub fn decode_l2_provider_response(bytes: &[u8]) -> Result<L2ProviderResponse, W
         words.push(L2ProviderWord {
             text: r.string(PROVIDER_RESPONSE_BYTES)?,
             pinyin: r.string(PROVIDER_RESPONSE_BYTES)?,
+            model_confidence_bps: r.u32()?.try_into().map_err(|_| WireError::Header)?,
             evidence: r.optional_v2(|r| {
                 Ok(ProviderL2Evidence {
                     raw_key_digest: digest(r)?,

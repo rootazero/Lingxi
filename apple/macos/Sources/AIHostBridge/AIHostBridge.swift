@@ -408,7 +408,7 @@ public enum OwnedAIEffect: Equatable, Sendable {
     case displayPreviewReadyV2(identity: AIIdentity, arg0: UInt32, arg1: UInt64, payload: DisplayPreviewReadyV2)
 
     // Task 5：L2 provider envelope（Rust `core/crates/ai/src/l2_contract.rs`）。
-    // effect.kind == 27（`AIL2WireTag.effectRequest`），schema=3。
+    // effect.kind == 27（`AIL2WireTag.effectRequest`），schema=4。
     // 严格独立于 V1 (schema=1) 与 V2 (schema=2) envelope；wire reader
     // 见 `AIL2WireCodec`。`arg0/arg1` 原样保留 native 值：
     // arg0 = `u32(request_id)`、arg1 = `u64(generation)`。

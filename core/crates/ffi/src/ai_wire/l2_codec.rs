@@ -1,6 +1,6 @@
 //! L2 provider wire codec (Task 5 bridge).
 //!
-//! Three envelopes are encoded here, each prefixed with `[u32(L2_SCHEMA=3), u32(KIND)]`:
+//! Three envelopes are encoded here, each prefixed with `[u32(L2_SCHEMA=4), u32(KIND)]`:
 //! - `L2_REQUEST_KIND = 27` (LxAiEffect.kind, L2Request runtime → host):
 //!   `request_id:u64, generation:u64, deadline_ms:u64, privacy:u32, L2RequestStamp, L2ProviderRequest`.
 //! - `L2_DISPATCH_KIND = 27` (LxAiEvent.kind, L2Dispatch host → runtime):
@@ -355,6 +355,7 @@ fn write_candidate_list(w: &mut Writer, list: &[ValidatedL2Candidate]) -> Result
             ProofKind::BoundedContinuation => 3,
         })?;
         w.u32(0)?;
+        w.u32(c.model_confidence_bps() as u32)?;
         Ok(())
     })?;
     Ok(())
@@ -493,6 +494,7 @@ fn read_candidate_list(
             _ => return Err(WireError::Header),
         };
         let source = r.u32()?;
+        let model_confidence_bps = r.u32()?.try_into().map_err(|_| WireError::Header)?;
         if key_span.start != 0 || key_span.end != 0 || proof_digest != [0; 32] || source != 0 {
             return Err(WireError::Header);
         }
@@ -507,7 +509,8 @@ fn read_candidate_list(
             source: format::ai_contract::CandidateSource::L2Candidate,
         };
         claim.proof_digest = claim.digest_for(&stamp.registration_stamp());
-        ValidatedL2Candidate::from_wire(claim).map_err(|_| WireError::Header)
+        ValidatedL2Candidate::from_wire_with_confidence(claim, model_confidence_bps)
+            .map_err(|_| WireError::Header)
     })
 }
 
@@ -640,7 +643,7 @@ mod tests {
     }
 
     #[test]
-    fn l2_request_round_trip_keeps_schema_three_and_full_stamp() {
+    fn l2_request_round_trip_keeps_schema_four_and_full_stamp() {
         let expected = envelope();
         let bytes = encode_l2_request(&expected).expect("valid L2 request");
         assert_eq!(
@@ -711,11 +714,15 @@ mod tests {
             source: format::ai_contract::CandidateSource::L2Candidate,
         };
         claim.proof_digest = claim.digest_for(&registration);
-        let candidate = ValidatedL2Candidate::from_wire(claim).unwrap();
+        let candidate = ValidatedL2Candidate::from_wire_with_confidence(claim, 4200).unwrap();
         let mut result = plain_result(None);
         result.replacement_candidates = vec![candidate];
         let decoded = decode_l2_result(&encode_l2_result(&result).unwrap()).unwrap();
         assert_eq!(decoded.replacement_candidates[0].text, "好的");
+        assert_eq!(
+            decoded.replacement_candidates[0].model_confidence_bps(),
+            4200
+        );
         assert_eq!(
             decoded.replacement_candidates[0].typed_syllables,
             vec![String::from("hao")]

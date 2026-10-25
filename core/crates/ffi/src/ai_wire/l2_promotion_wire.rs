@@ -1,6 +1,6 @@
 //! L2 promotion 投影的**冻结只读** wire。
 //!
-//! 两个信封，均以前缀 `[u32(L2_SCHEMA=3), u32(KIND)]` 开头，与 L2 request/result 不同
+//! 两个信封，均以前缀 `[u32(L2_SCHEMA=4), u32(KIND)]` 开头，与 L2 request/result 不同
 //! kind，因此旧生产者/消费者不会互相误读：
 //!
 //! * `readiness`（kind = 29）：本次输入是否存在可应用的 promotion、拒绝原因、以及
@@ -64,7 +64,7 @@ fn slot_from_codes(
     })
 }
 
-/// `[u32(L2_SCHEMA=3), u32(KIND)]` 头 + record 的两遍写入。
+/// `[u32(L2_SCHEMA=4), u32(KIND)]` 头 + record 的两遍写入。
 fn encode_l2_promotion(
     kind: u32,
     record: impl Fn(&mut Writer) -> Result<(), WireError>,

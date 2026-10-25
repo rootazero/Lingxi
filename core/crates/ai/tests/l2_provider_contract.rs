@@ -68,6 +68,20 @@ fn equal_candidate_and_association_text_keep_source_specific_identities() {
     );
 }
 
+#[test]
+fn model_confidence_survives_local_validation() {
+    let (e, s) = setup();
+    let mut r = response(vec![word("你好", "ni hao")]);
+    r.words[0].model_confidence_bps = 4321;
+
+    let out = validate(&r, &e, &s);
+
+    assert_eq!(
+        out.as_result().replacement_candidates[0].model_confidence_bps(),
+        4321
+    );
+}
+
 fn setup() -> (Engine, L2RequestStamp) {
     let dictionary = engine::testkit::user_dictionary(&[
         ("你", "ni"),
@@ -125,6 +139,7 @@ fn word(text: &str, pinyin: &str) -> L2ProviderWord {
     L2ProviderWord {
         text: text.into(),
         pinyin: pinyin.into(),
+        model_confidence_bps: 0,
         evidence: None,
     }
 }

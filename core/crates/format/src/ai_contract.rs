@@ -77,6 +77,7 @@ impl L2RegistrationStamp {
 pub struct RawL2Candidate {
     pub text: String,
     pub pinyin: String,
+    pub model_confidence_bps: u16,
     pub evidence: Option<ProviderL2Evidence>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,7 +110,7 @@ pub struct L2CandidateClaim {
 ///
 /// ```compile_fail
 /// use format::ai_contract::{RawL2Candidate, ValidatedL2Candidate};
-/// let raw = RawL2Candidate { text: "你".into(), pinyin: "ni".into(), evidence: None };
+/// let raw = RawL2Candidate { text: "你".into(), pinyin: "ni".into(), model_confidence_bps: 0, evidence: None };
 /// let forged: ValidatedL2Candidate = raw;
 /// ```
 /// ```compile_fail
@@ -119,6 +120,7 @@ pub struct L2CandidateClaim {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValidatedL2Candidate {
     claim: L2CandidateClaim,
+    model_confidence_bps: u16,
 }
 impl std::ops::Deref for ValidatedL2Candidate {
     type Target = L2CandidateClaim;
@@ -132,16 +134,45 @@ impl ValidatedL2Candidate {
         stamp: &L2RegistrationStamp,
         proof: &crate::parse_proof::ParseProof,
     ) -> Result<Self, ContractError> {
+        Self::from_local_proof_with_confidence(claim, stamp, proof, 0)
+    }
+    pub fn from_local_proof_with_confidence(
+        claim: L2CandidateClaim,
+        stamp: &L2RegistrationStamp,
+        proof: &crate::parse_proof::ParseProof,
+        model_confidence_bps: u16,
+    ) -> Result<Self, ContractError> {
+        if model_confidence_bps > 10_000 {
+            return Err(ContractError::Proof);
+        }
         proof.validate_candidate(stamp, &claim)?;
-        Ok(Self { claim })
+        Ok(Self {
+            claim,
+            model_confidence_bps,
+        })
+    }
+    pub fn model_confidence_bps(&self) -> u16 {
+        self.model_confidence_bps
     }
     /// FFI boundary constructor. The host has already produced a locally-proven
     /// candidate; the FFI trusts this single boundary and re-validates it on
     /// `L2Result::validate_against`. Engine re-proves it during registration.
     /// Must NOT be exposed outside the FFI boundary without the same auditing.
     pub fn from_wire(claim: L2CandidateClaim) -> Result<Self, ContractError> {
+        Self::from_wire_with_confidence(claim, 0)
+    }
+    pub fn from_wire_with_confidence(
+        claim: L2CandidateClaim,
+        model_confidence_bps: u16,
+    ) -> Result<Self, ContractError> {
+        if model_confidence_bps > 10_000 {
+            return Err(ContractError::Proof);
+        }
         claim.validate()?;
-        Ok(Self { claim })
+        Ok(Self {
+            claim,
+            model_confidence_bps,
+        })
     }
 }
 impl L2CandidateClaim {

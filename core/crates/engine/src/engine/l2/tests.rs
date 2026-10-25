@@ -3,7 +3,44 @@ use super::*;
 use crate::base::Base;
 use crate::config::EngineConfig;
 use crate::{KeyEvent, testkit::correction_engine};
-use pinyin::InputScheme;
+use pinyin::{FuzzyMask, FuzzyRule, InputScheme};
+
+fn fuzzy_engine(mask: FuzzyMask) -> Engine {
+    let dictionary = crate::testkit::user_dictionary(&[("星", "xing")]);
+    let mut engine = Engine::new(
+        Base::from_dictionary(dictionary),
+        EngineConfig::new(InputScheme::QuanPin),
+    );
+    engine.set_fuzzy_mask(mask);
+    engine
+}
+
+fn correction_claim(
+    engine: &Engine,
+    text: &str,
+    typed_syllable: &str,
+    normalized_syllable: &str,
+) -> (format::ai_contract::L2CandidateClaim, L2RegistrationStamp) {
+    let stamp = engine.l2_registration_stamp();
+    let mut claim = format::ai_contract::L2CandidateClaim {
+        text: text.into(),
+        typed_syllables: vec![typed_syllable.into()],
+        normalized_syllables: vec![normalized_syllable.into()],
+        continuation_syllables: Vec::new(),
+        key_span: stamp.remaining_key_span,
+        proof_digest: [0; 32],
+        proof_kind: format::ai_contract::ProofKind::Correction,
+        source: format::ai_contract::CandidateSource::L2Candidate,
+    };
+    claim.proof_digest = claim.digest_for(&stamp);
+    (claim, stamp)
+}
+
+fn type_xin(engine: &mut Engine) {
+    for key in b"xin" {
+        engine.handle(KeyEvent::Char(*key));
+    }
+}
 
 fn registered() -> (Engine, L2RegistrationStamp, u64) {
     registered_engine(correction_engine("quanpin"))
@@ -30,6 +67,33 @@ fn registered_engine(mut engine: Engine) -> (Engine, L2RegistrationStamp, u64) {
     let ids = engine.register_l2_candidates(&[candidate], &stamp).unwrap();
     engine.publish_l2_candidates(&stamp, &ids).unwrap();
     (engine, stamp, ids[0])
+}
+
+#[test]
+fn correction_accepts_enabled_in_ing_rule() {
+    let mut engine = fuzzy_engine(FuzzyMask::NONE.with(FuzzyRule::InIng, true));
+    type_xin(&mut engine);
+    let (claim, stamp) = correction_claim(&engine, "星", "xin", "xing");
+
+    assert!(engine.prove_l2_candidate(&claim, &stamp).is_ok());
+}
+
+#[test]
+fn correction_rejects_disabled_in_ing_rule() {
+    let mut engine = fuzzy_engine(FuzzyMask::NONE);
+    type_xin(&mut engine);
+    let (claim, stamp) = correction_claim(&engine, "星", "xin", "xing");
+
+    assert!(engine.prove_l2_candidate(&claim, &stamp).is_err());
+}
+
+#[test]
+fn correction_rejects_non_fuzzy_substitution() {
+    let mut engine = fuzzy_engine(FuzzyMask::NONE.with(FuzzyRule::AnAng, true));
+    type_xin(&mut engine);
+    let (claim, stamp) = correction_claim(&engine, "星", "xin", "xing");
+
+    assert!(engine.prove_l2_candidate(&claim, &stamp).is_err());
 }
 
 #[test]

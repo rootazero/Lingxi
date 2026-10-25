@@ -171,27 +171,30 @@ impl Engine {
     /// Text/syllable *correspondence* (which hanzi really reads like this) is
     /// established upstream: Swift normalizes provider pinyin strictly and only
     /// forwards claims whose pinyin equals the requested whole-syllable sequence.
-    /// Levenshtein distance between two syllable sequences.
-    fn syllable_edit_distance(a: &[String], b: &[String]) -> usize {
-        let m = a.len();
-        let n = b.len();
-        if m == 0 {
-            return n;
+    /// Count configured fuzzy substitutions between the user's typed syllables and the
+    /// provider's canonical reading. Insertions, deletions, and unconfigured substitutions
+    /// are not pronunciation corrections and fail closed.
+    fn fuzzy_correction_distance(&self, typed: &[String], normalized: &[String]) -> Option<usize> {
+        if typed.len() != normalized.len() {
+            return None;
         }
-        if n == 0 {
-            return m;
-        }
-        let mut prev = (0..=n).collect::<Vec<_>>();
-        let mut curr = vec![0; n + 1];
-        for i in 1..=m {
-            curr[0] = i;
-            for j in 1..=n {
-                let cost = if a[i - 1] == b[j - 1] { 0 } else { 1 };
-                curr[j] = (curr[j - 1] + 1).min(prev[j] + 1).min(prev[j - 1] + cost);
-            }
-            std::mem::swap(&mut prev, &mut curr);
-        }
-        prev[n]
+        typed
+            .iter()
+            .zip(normalized)
+            .try_fold(0, |distance, (typed, normalized)| {
+                if typed == normalized {
+                    return Some(distance);
+                }
+                let typed_id = pinyin::syllable_id(typed)?;
+                let normalized_id = pinyin::syllable_id(normalized)?;
+                if pinyin::fuzzy_of(typed_id, self.config.fuzzy)
+                    .any(|candidate| candidate == normalized_id)
+                {
+                    Some(distance + 1)
+                } else {
+                    None
+                }
+            })
     }
 
     pub(super) fn validate_l2_exact_coverage(
@@ -250,8 +253,9 @@ impl Engine {
                     return Err(L2TokenError::Reading);
                 }
 
-                // Verify edit distance constraint (max 3 syllables)
-                let distance = Self::syllable_edit_distance(typed, normalized);
+                let Some(distance) = self.fuzzy_correction_distance(typed, normalized) else {
+                    return Err(L2TokenError::Reading);
+                };
                 if distance == 0 || distance > 3 {
                     return Err(L2TokenError::Reading);
                 }

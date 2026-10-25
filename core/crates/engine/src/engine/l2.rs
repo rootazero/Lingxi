@@ -181,11 +181,8 @@ impl Engine {
         if n == 0 {
             return m;
         }
-        let mut prev = vec![0; n + 1];
+        let mut prev = (0..=n).collect::<Vec<_>>();
         let mut curr = vec![0; n + 1];
-        for j in 0..=n {
-            prev[j] = j;
-        }
         for i in 1..=m {
             curr[0] = i;
             for j in 1..=n {

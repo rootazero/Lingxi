@@ -470,8 +470,7 @@ impl TrackBCState {
                 && deadline
                     == cohort
                         .created_ms
-                        .checked_add(crate::constants::L2_FOLLOW_UP_WAKE_MS)
-                        .unwrap_or(u64::MAX)
+                        .saturating_add(crate::constants::L2_FOLLOW_UP_WAKE_MS)
                 && cohort.started
                 && !cohort.awake
                 && now >= deadline

@@ -21,6 +21,13 @@ private final class CloudURLProtocol: URLProtocol, @unchecked Sendable {
             ]]])
         }
     }
+    static func setContent(_ content: String) {
+        lock.withLock {
+            body = try! JSONSerialization.data(withJSONObject: ["choices": [[
+                "finish_reason": "stop", "message": ["role": "assistant", "content": content]
+            ]]])
+        }
+    }
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
@@ -60,7 +67,8 @@ private actor SuspendedL2Provider: AIL2LanguageModelProvider {
 final class CloudL2EnvelopeTests: XCTestCase {
     private func request(id: UInt64 = 1, generation: UInt64 = 2,
                          privacy: AIL2Privacy = .cloud, deadline: UInt64 = 1000,
-                         normalizedPinyin: String = "ni") -> AIL2Request {
+                         normalizedPinyin: String = "ni",
+                         timingEligible: Bool = false) -> AIL2Request {
         let d = [UInt8](repeating: 1, count: 32)
         let s = AIL2RequestStamp(schema_version: 1, request_id: id, session_id: 1,
             activation_id: 4, generation: generation, config_revision: 7, privacy_revision: 7,
@@ -72,7 +80,7 @@ final class CloudL2EnvelopeTests: XCTestCase {
         return .init(request_id: id, generation: generation, deadline_ms: deadline, privacy: privacy,
             stamp: s, payload: .init(schema_version: 1, scheme: "quanpin", normalized_pinyin: normalizedPinyin,
                 selected_prefix: "", remaining_key_digest: d, association_mode: .disabledWithoutContext,
-                context: nil, l1_preview: []))
+                context: nil, l1_preview: [], timing_eligible: timingEligible))
     }
 
     private func owner(_ r: AIL2Request, epoch: UInt64 = 5) -> AIRequestStamp {
@@ -125,6 +133,36 @@ final class CloudL2EnvelopeTests: XCTestCase {
         XCTAssertEqual(result.words.count, 1)
         XCTAssertEqual(result.words.first?.text, "你好")
         XCTAssertEqual(result.words.first?.syllables, ["ni", "hao"])
+    }
+
+    func testDecodeL2ShortEligibleContinuationEncodesForBothTypeSpellings() async throws {
+        let r = request(normalizedPinyin: "zhang hui ti", timingEligible: true)
+        for type in ["bounded_continuation", "association"] {
+            CloudURLProtocol.reset()
+            CloudURLProtocol.setContent("""
+            {"schema_version":1,"words":[{"text":"章回体小说",\
+            "pinyin":"zhang hui ti xiao shuo","type":"\(type)"}],"associations":[]}
+            """)
+            let (provider, _) = try stack(facts())
+            let result = try await provider.run(r)
+            let word = try XCTUnwrap(result.words.first, "\(type)")
+            XCTAssertEqual(word.text, "章回体小说")
+            // 当前输入是 typed 前缀，追加的 1-2 音节是 wire continuation 后缀。
+            XCTAssertEqual(word.typed_syllables, ["zhang", "hui", "ti"])
+            XCTAssertEqual(word.normalized_syllables, ["zhang", "hui", "ti", "xiao", "shuo"])
+            XCTAssertEqual(word.type.rawValue, type)
+            XCTAssertFalse(try AIL2WireResultEncoder.encodeRaw(result).isEmpty)
+        }
+        // 非 timing-eligible 请求同样拒绝两种拼写：资格只由调度器决定。
+        let ineligible = request(normalizedPinyin: "zhang hui ti")
+        for type in ["bounded_continuation", "association"] {
+            let body = try JSONSerialization.data(withJSONObject: ["choices": [[
+                "finish_reason": "stop",
+                "message": ["role": "assistant", "content":
+                    #"{"schema_version":1,"words":[{"text":"章回体小说","pinyin":"zhang hui ti xiao shuo","type":"\#(type)"}],"associations":[]}"#]
+            ]]])
+            XCTAssertTrue(try CloudL2Codec.decodeL2(body, request: ineligible).words.isEmpty)
+        }
     }
 
     func testAuthorizedCloudActuallyRequestsAndDecodesRaw() async throws {

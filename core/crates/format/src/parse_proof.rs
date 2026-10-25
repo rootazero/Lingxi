@@ -13,9 +13,11 @@ pub struct SyllableSpan {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadingSpan {
     pub text: String,
+    pub typed_syllables: Vec<String>,
     pub normalized_syllables: Vec<String>,
     pub continuation_syllables: Vec<String>,
     pub key_span: ByteSpan,
+    pub proof_kind: crate::ai_contract::ProofKind,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParseProof {
@@ -55,50 +57,25 @@ impl ParseProof {
         let Some(reading) = self.candidate_readings.first() else {
             return Err(ContractError::Proof);
         };
-        let typed_syllables = if reading.continuation_syllables.is_empty() {
-            reading.normalized_syllables.clone()
-        } else {
-            let base_count = reading
-                .normalized_syllables
-                .len()
-                .checked_sub(reading.continuation_syllables.len())
-                .ok_or(ContractError::Proof)?;
-            reading.normalized_syllables[..base_count].to_vec()
-        };
+        // Use typed_syllables directly from ReadingSpan
         if position != self.remaining_key_span.end
             || reading.key_span != self.remaining_key_span
             || self
                 .syllable_path
                 .iter()
                 .map(|n| &n.syllable)
-                .ne(typed_syllables.iter())
+                .ne(reading.typed_syllables.iter())
         {
             return Err(ContractError::Proof);
         }
-        let (typed_syllables, proof_kind) = if reading.continuation_syllables.is_empty() {
-            (
-                reading.normalized_syllables.clone(),
-                crate::ai_contract::ProofKind::Exact,
-            )
-        } else {
-            let base_count = reading
-                .normalized_syllables
-                .len()
-                .checked_sub(reading.continuation_syllables.len())
-                .ok_or(ContractError::Proof)?;
-            (
-                reading.normalized_syllables[..base_count].to_vec(),
-                crate::ai_contract::ProofKind::BoundedContinuation,
-            )
-        };
         let c = L2CandidateClaim {
             text: reading.text.clone(),
-            typed_syllables,
+            typed_syllables: reading.typed_syllables.clone(),
             normalized_syllables: reading.normalized_syllables.clone(),
             continuation_syllables: reading.continuation_syllables.clone(),
             key_span: reading.key_span,
             proof_digest: self.raw_digest,
-            proof_kind,
+            proof_kind: reading.proof_kind,
             source: crate::ai_contract::CandidateSource::L2Candidate,
         };
         c.validate()
@@ -124,8 +101,10 @@ impl ParseProof {
             || candidate.proof_digest != candidate.digest_for(stamp)
             || self.candidate_readings.first().is_none_or(|reading| {
                 reading.text != candidate.text
+                    || reading.typed_syllables != candidate.typed_syllables
                     || reading.normalized_syllables != candidate.normalized_syllables
                     || reading.continuation_syllables != candidate.continuation_syllables
+                    || reading.proof_kind != candidate.proof_kind
             })
         {
             return Err(ContractError::Binding);

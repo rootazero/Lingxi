@@ -13,13 +13,19 @@ use format::{L2RegistrationStamp, ValidatedL2Candidate};
 
 fn setup(keys: &[u8]) -> (Engine, LearnLog) {
     // Original, deliberately homophonic fixture; 你好 also has a per-character proof.
-    let dict = user_dictionary(&[
-        ("你", "ni"),
-        ("好", "hao"),
-        ("你好", "ni hao"),
-        ("拟好", "ni hao"),
-        ("号", "hao"),
-    ]);
+    setup_with(
+        keys,
+        &[
+            ("你", "ni"),
+            ("好", "hao"),
+            ("你好", "ni hao"),
+            ("拟好", "ni hao"),
+            ("号", "hao"),
+        ],
+    )
+}
+fn setup_with(keys: &[u8], rows: &[(&str, &str)]) -> (Engine, LearnLog) {
+    let dict = user_dictionary(rows);
     let learner = FakeLearner::default();
     let log = learner.log.clone();
     let mut engine = Engine::new(
@@ -53,13 +59,29 @@ fn type_keys(engine: &mut Engine, keys: &[u8]) {
     }
 }
 fn candidate(text: &str, stamp: &L2RegistrationStamp) -> L2CandidateClaim {
+    claim(
+        text,
+        &["ni", "hao"],
+        &["ni", "hao"],
+        ProofKind::Exact,
+        stamp,
+    )
+}
+fn claim(
+    text: &str,
+    typed: &[&str],
+    normalized: &[&str],
+    proof_kind: ProofKind,
+    stamp: &L2RegistrationStamp,
+) -> L2CandidateClaim {
     let mut claim = L2CandidateClaim {
         text: text.into(),
-        normalized_syllables: vec!["ni".into(), "hao".into()],
+        typed_syllables: typed.iter().map(|s| (*s).into()).collect(),
+        normalized_syllables: normalized.iter().map(|s| (*s).into()).collect(),
         continuation_syllables: Vec::new(),
         key_span: stamp.remaining_key_span,
         proof_digest: [0; 32],
-        proof_kind: ProofKind::Exact,
+        proof_kind,
         source: CandidateSource::L2Candidate,
     };
     claim.proof_digest = claim.digest_for(stamp);
@@ -358,6 +380,173 @@ fn out_of_dictionary_l2_uses_character_readings_without_forging_a_word_id() {
         "OOV confirmations are also one-shot"
     );
     assert_eq!(log.commits().len(), 1);
+}
+
+#[test]
+fn correction_proves_only_a_real_local_reading_and_binds_the_typed_path() {
+    const IDIOM: &str = "血雨腥风";
+    let rows = [
+        ("血", "xue"),
+        ("雨", "yu"),
+        ("腥", "xing"),
+        ("风", "feng"),
+        (IDIOM, "xue yu xing feng"),
+        ("血雨腥风啊", "xue yu xing feng a"),
+    ];
+    let canonical = ["xue", "yu", "xing", "feng"];
+    let (mut e, log) = setup_with(b"xueyuxinfeng", &rows);
+    let stamp = e.l2_registration_stamp();
+    // Typed xin is one syllable away from the idiom's real xing reading.
+    let typo = ["xue", "yu", "xin", "feng"];
+    let fixed = claim(IDIOM, &typo, &canonical, ProofKind::Correction, &stamp);
+    let proof = e.prove_l2_candidate(&fixed, &stamp).unwrap();
+    let validated = ValidatedL2Candidate::from_local_proof(fixed.clone(), &stamp, &proof).unwrap();
+    let ids = e.register_l2_candidates(&[validated], &stamp).unwrap();
+    e.publish_l2_candidates(&stamp, &ids).unwrap();
+    let prepared = e.preview_l2_candidate(ids[0]).unwrap();
+    assert_eq!(prepared.selected_text(), IDIOM);
+    assert_eq!(prepared.source(), CommitSource::L2Candidate);
+    assert_eq!(
+        prepared.normalized_reading(),
+        &[
+            engine::syllable_id("xue").unwrap(),
+            engine::syllable_id("yu").unwrap(),
+            engine::syllable_id("xing").unwrap(),
+            engine::syllable_id("feng").unwrap(),
+        ]
+    );
+    // A wrong canonical sequence is no longer accepted just because the text is locally known.
+    let wrong = claim(IDIOM, &canonical, &typo, ProofKind::Correction, &stamp);
+    assert_eq!(
+        e.prove_l2_candidate(&wrong, &stamp).unwrap_err(),
+        L2TokenError::Reading
+    );
+    // Tampered typed path, kind, and proof digest are all rejected.
+    let tampered_typed = claim(
+        IDIOM,
+        &["xue", "yu"],
+        &canonical,
+        ProofKind::Correction,
+        &stamp,
+    );
+    assert!(e.prove_l2_candidate(&tampered_typed, &stamp).is_err());
+    let tampered_kind = claim(IDIOM, &typo, &canonical, ProofKind::Exact, &stamp);
+    assert!(e.prove_l2_candidate(&tampered_kind, &stamp).is_err());
+    let mut tampered_proof = fixed;
+    tampered_proof.proof_digest = [7; 32];
+    assert!(e.prove_l2_candidate(&tampered_proof, &stamp).is_err());
+    // The same canonical claim proves exactly when the user actually typed the right keys.
+    let (exact_engine, _) = setup_with(b"xueyuxingfeng", &rows);
+    let exact_stamp = exact_engine.l2_registration_stamp();
+    assert!(
+        exact_engine
+            .prove_l2_candidate(
+                &claim(
+                    IDIOM,
+                    &canonical,
+                    &canonical,
+                    ProofKind::Exact,
+                    &exact_stamp
+                ),
+                &exact_stamp
+            )
+            .is_ok()
+    );
+
+    let outcome = e
+        .confirm_commit(prepared.clone(), receipt(&prepared, 1))
+        .unwrap();
+    assert_eq!(outcome.source, CommitSource::L2Candidate);
+    let commits = log.commits();
+    assert_eq!(commits.len(), 1);
+    assert_eq!(commits[0].segments.last().unwrap().text, IDIOM);
+    assert_eq!(
+        commits[0].segments.last().unwrap().syllables,
+        prepared.normalized_reading()
+    );
+    assert!(commits[0].segments.last().unwrap().selected);
+    // The committed composition retires the old stamp even for a previously valid claim.
+    assert_eq!(
+        e.prove_l2_candidate(
+            &claim(IDIOM, &typo, &canonical, ProofKind::Correction, &stamp),
+            &stamp
+        )
+        .unwrap_err(),
+        L2TokenError::Stale
+    );
+
+    // A short one-syllable key span is a legal distance-3 correction.
+    let (short, _) = setup_with(b"xue", &rows);
+    let short_stamp = short.l2_registration_stamp();
+    assert!(
+        short
+            .prove_l2_candidate(
+                &claim(
+                    IDIOM,
+                    &["xue"],
+                    &canonical,
+                    ProofKind::Correction,
+                    &short_stamp
+                ),
+                &short_stamp
+            )
+            .is_ok()
+    );
+    // Distance 4 exceeds the bound even though the text and all readings are local.
+    assert!(
+        short
+            .prove_l2_candidate(
+                &claim(
+                    "血雨腥风啊",
+                    &["xue"],
+                    &["xue", "yu", "xing", "feng", "a"],
+                    ProofKind::Correction,
+                    &short_stamp
+                ),
+                &short_stamp
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn bounded_chapter_word_from_no_history_proves_registers_and_commits_exactly() {
+    let (mut e, log) = setup_with(
+        b"zhanghuiti",
+        &[
+            ("章回体", "zhang hui ti"),
+            ("小说", "xiao shuo"),
+            ("章回体小说", "zhang hui ti xiao shuo"),
+        ],
+    );
+    // No ContextChanged/history was ever delivered to this engine.
+    let stamp = e.l2_registration_stamp();
+    assert_eq!(stamp.context_revision, 0);
+    let mut chapter = claim(
+        "章回体小说",
+        &["zhang", "hui", "ti"],
+        &["zhang", "hui", "ti", "xiao", "shuo"],
+        ProofKind::BoundedContinuation,
+        &stamp,
+    );
+    chapter.continuation_syllables = vec!["xiao".into(), "shuo".into()];
+    chapter.proof_digest = chapter.digest_for(&stamp);
+    let proof = e.prove_l2_candidate(&chapter, &stamp).unwrap();
+    let validated = ValidatedL2Candidate::from_local_proof(chapter, &stamp, &proof).unwrap();
+    let ids = e.register_l2_candidates(&[validated], &stamp).unwrap();
+    e.publish_l2_candidates(&stamp, &ids).unwrap();
+    let prepared = e.preview_l2_candidate(ids[0]).unwrap();
+    assert_eq!(prepared.selected_text(), "章回体小说");
+    assert_eq!(prepared.l2_token_id(), Some(ids[0]));
+    e.confirm_commit(prepared.clone(), receipt(&prepared, 1))
+        .unwrap();
+    let commits = log.commits();
+    assert_eq!(commits.len(), 1);
+    let segment = commits[0].segments.last().unwrap();
+    assert_eq!(segment.text, "章回体小说");
+    assert_eq!(segment.source, SegmentSource::L2Candidate);
+    assert_eq!(segment.syllables, prepared.normalized_reading());
+    assert_eq!(segment.syllables.len(), 5);
 }
 
 #[test]

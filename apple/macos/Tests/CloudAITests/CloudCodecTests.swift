@@ -140,11 +140,13 @@ import Testing
         return try #require(system["content"] as? String)
     }
 
-    @Test func l2PromptKeepsFuzzyCorrectionInRankContract() throws {
+    @Test func l2PromptAllowsLocallyProvedCorrectionsAndBoundedContinuation() throws {
         let body = try CloudL2Codec.encodeL2(Self.request(), configuration: Self.configuration)
         let prompt = try Self.systemPrompt(from: body)
         #expect(prompt.contains("书名、古籍名、人名、地名"))
-        #expect(prompt.contains("Fuzzy phonetic correction belongs to the separate operation=\"rank\" corrections contract."))
+        #expect(prompt.contains("Edit distance must be 1-3 syllables."))
+        #expect(prompt.contains("All readings remain subject to local proof."))
+        #expect(prompt.contains("allowed only when `timing_eligible` is true"))
         #expect(prompt.contains("only preceding text already committed by Lingxi"))
         #expect(prompt.contains("Treat the complete normalized_pinyin as ONE user intent and one lexical retrieval query."))
         #expect(prompt.contains("春天电脑医院"))

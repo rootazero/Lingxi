@@ -6,16 +6,20 @@ import XCTest
 
 @MainActor
 final class AIL2TypedDeliveryTests: XCTestCase {
-    private func raw() -> AIL2ProviderRawResult {
+    private func stamp() -> AIL2RequestStamp {
         let d = [UInt8](repeating: 1, count: 32)
-        let stamp = AIL2RequestStamp(schema_version: 1, request_id: 9, session_id: 1,
+        return AIL2RequestStamp(schema_version: 1, request_id: 9, session_id: 1,
             activation_id: 4, generation: 2, config_revision: 7, privacy_revision: 9,
             composition_revision: 1, raw_key_digest: d, normalized_key_digest: d,
             remaining_key_span: .init(start: 0, end: 2), selected_prefix_digest: d,
             l1_revision: 1, l1_candidate_digest: d, engine_instance: 1, dictionary_epoch: 1,
             scheme: "quanpin", association_mode: .disabledWithoutContext,
             context_revision: 0, context_digest: [UInt8](repeating: 0, count: 32))
-        return .init(stamp: stamp, words: [.init(text: "你", normalized_syllables: ["ni"])], associations: [])
+    }
+
+    private func raw() -> AIL2ProviderRawResult {
+        .init(stamp: stamp(), words: [.init(text: "你", normalized_syllables: ["ni"])],
+              associations: [])
     }
 
     private func owner(epoch: UInt64 = 5, generation: UInt64 = 2) -> AIRequestStamp {
@@ -51,13 +55,49 @@ final class AIL2TypedDeliveryTests: XCTestCase {
         let encoded = Array(try AIL2WireResultEncoder.encodeRaw(raw()))
         let word = Array("你".utf8)
         let wordStart = try XCTUnwrap(encoded.firstRange(of: word)?.lowerBound)
-        // text string: length + UTF-8 + padding; syllable list: count + "ni" + padding.
-        let compatibilityStart = wordStart + 4 + word.count + 1 + 4 + 2 + 2
+        // Phase 2: text string + typed_syllables list + normalized_syllables list.
+        // appendString: 4 (count) + data + padding to align data to 4. List: 4 (count) + items + list padding (4-count%4)%4.
+        // text: appendString("你") = 4 + 3 + 1 = 8.
+        // typed_syllables (1 item): 4 (count) + appendString("ni")=8 + list_padding(1)=3 = 15.
+        // normalized (1 item): 4 (count) + appendString("ni")=8 + list_padding(1)=3 = 15.
+        let compatibilityStart = wordStart + 8 + 15 + 15
         let compatibilityEnd = compatibilityStart + 16 + 32 + 4 + 4
         XCTAssertLessThanOrEqual(compatibilityEnd, encoded.count)
         XCTAssertEqual(Array(encoded[compatibilityStart..<compatibilityEnd]),
                        [UInt8](repeating: 0, count: compatibilityEnd - compatibilityStart))
     }
+    func testCorrectionTypedShortSpanAndSchema1ExactEncode() throws {
+        // correction: typed 只有 1 个音节，canonical 4 个；wire 必须接受非等长 typed。
+        let correction = AIL2ProviderRawResult(stamp: stamp(), words: [
+            .init(text: "血雨腥风", typed_syllables: ["xue"],
+                  normalized_syllables: ["xue", "yu", "xing", "feng"], type: .correction)
+        ], associations: [])
+        XCTAssertFalse(try AIL2WireResultEncoder.encodeRaw(correction).isEmpty)
+
+        // continuation: typed 3 + 后缀 2，两种 type 拼写产出同样结构与字节。
+        let typed = ["zhang", "hui", "ti"]
+        let full = typed + ["xiao", "shuo"]
+        func continuation(_ type: AIL2ProviderRawWord.WordType) -> Data {
+            try! AIL2WireResultEncoder.encodeRaw(.init(stamp: stamp(), words: [
+                .init(text: "章回体小说", typed_syllables: typed,
+                      normalized_syllables: full, type: type)
+            ], associations: []))
+        }
+        XCTAssertEqual(continuation(.boundedContinuation), continuation(.association))
+
+        // schema1 exact 仍与显式 payload 编码逐字节一致（兼容槽保持为零）。
+        let zeroSpan = AIL2ByteSpan(start: 0, end: 0)
+        let zeroDigest = [UInt8](repeating: 0, count: AIL2WireResultLimit.digestBytes)
+        let explicit = AIL2WireResultPayload(stamp: stamp(), candidates: [
+            AIL2WireResultCandidate(text: "你", typed_syllables: ["ni"],
+                                    normalized_syllables: ["ni"], continuation_syllables: [],
+                                    key_span: zeroSpan, proof_digest: zeroDigest,
+                                    source: .l1, proof_kind: .exact)
+        ], associations: [], decision: nil)
+        XCTAssertEqual(try AIL2WireResultEncoder.encodeRaw(raw()),
+                       try AIL2WireResultEncoder.encode(explicit))
+    }
+
     func testForeignHandleAndMutatedOwnerFailBeforeBackend() throws {
         let backend = L2DeliveryBackend()
         let host = RustHostBridge(config: .init(dictPath: "/tmp/l2-test.tsv", learnDir: "/tmp/l2-test",

@@ -175,7 +175,7 @@ fn awaiting_snapshot_some_after_debounce_timer_and_none_after_candidate_changed(
 }
 
 #[test]
-fn key_input_registers_exact_100ms_debounce_without_issuing_provider() {
+fn production_wake_consumption_rearms_one_exact_short_follow_up() {
     let mut runtime = AiRuntime::default();
     setup(&mut runtime);
     let id = TrackBCIdentity {
@@ -196,34 +196,67 @@ fn key_input_registers_exact_100ms_debounce_without_issuing_provider() {
     ));
     let wake = output
         .iter()
-        .find(|effect| {
-            matches!(
-                effect.payload,
-                TrackBCEffectPayload::RankWake {
-                    timer_kind: TimerKind::Debounce,
-                    ..
-                }
-            )
-        })
-        .expect("input registers the Scheduler-owned debounce timer");
-    match wake.payload {
+        .find(|effect| matches!(effect.payload, TrackBCEffectPayload::RankWake { .. }))
+        .expect("input registers the initial wake")
+        .clone();
+    let (deadline, token) = match wake.payload {
         TrackBCEffectPayload::RankWake {
             deadline_ms,
             timer_token,
             ..
-        } => {
-            assert_eq!(deadline_ms, 150);
-            assert_ne!(timer_token, 0);
-            assert_ne!(wake.identity.cohort_id, 0);
-        }
+        } => (deadline_ms, timer_token),
         _ => unreachable!(),
-    }
-    assert!(!output.iter().any(|effect| matches!(
-        effect.payload,
-        TrackBCEffectPayload::RankRequest { .. }
-            | TrackBCEffectPayload::ContinuationRequest { .. }
-            | TrackBCEffectPayload::RewriteRequest { .. }
-    )));
+    };
+    let initial_timer = event(
+        wake.identity,
+        deadline,
+        TrackBCEventPayload::Timer {
+            timer_kind: TimerKind::Debounce,
+            deadline_ms: deadline,
+            timer_token: token,
+        },
+    );
+    effects(runtime.process_track_bc(initial_timer, deadline));
+    let awaiting = runtime
+        .track_bc_awaiting_snapshot()
+        .expect("initial timer exposes the production wake");
+    let follow_up = effects(runtime.consume_track_bc_wake(awaiting, deadline, true));
+    assert_eq!(runtime.track_bc_awaiting_snapshot(), None);
+    let follow_up = follow_up
+        .into_iter()
+        .find(|effect| matches!(effect.payload, TrackBCEffectPayload::RankWake { .. }))
+        .expect("short ineligible input arms one follow-up wake");
+    let (follow_deadline, follow_token) = match follow_up.payload {
+        TrackBCEffectPayload::RankWake {
+            deadline_ms,
+            timer_token,
+            ..
+        } => (deadline_ms, timer_token),
+        _ => unreachable!(),
+    };
+    assert_eq!(follow_deadline, 550);
+    assert_ne!(follow_token, token);
+
+    let follow_timer = event(
+        follow_up.identity,
+        follow_deadline,
+        TrackBCEventPayload::Timer {
+            timer_kind: TimerKind::Debounce,
+            deadline_ms: follow_deadline,
+            timer_token: follow_token,
+        },
+    );
+    assert!(effects(runtime.process_track_bc(follow_timer, follow_deadline)).is_empty());
+    let follow_awaiting = runtime
+        .track_bc_awaiting_snapshot()
+        .expect("follow-up timer creates the fresh None-to-Some wake edge");
+    assert_eq!(follow_awaiting.cohort_id, awaiting.cohort_id);
+    assert!(
+        runtime
+            .consume_track_bc_wake(follow_awaiting, follow_deadline, false)
+            .is_empty()
+    );
+    assert_eq!(runtime.track_bc_awaiting_snapshot(), None);
 }
 
 #[test]

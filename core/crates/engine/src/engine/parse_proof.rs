@@ -15,17 +15,13 @@ impl Engine {
         stamp: &L2RegistrationStamp,
     ) -> Result<ParseProof, L2TokenError> {
         self.validate_l2_stamp(stamp)?;
-        let syllables = self.validate_l2_exact_coverage(candidate, stamp)?;
-        let proof_syllables =
-            if candidate.proof_kind == format::ai_contract::ProofKind::BoundedContinuation {
-                candidate
-                    .typed_syllables
-                    .iter()
-                    .map(|s| pinyin::syllable_id(s).ok_or(L2TokenError::Reading))
-                    .collect::<Result<Vec<_>, _>>()?
-            } else {
-                syllables.clone()
-            };
+        let _syllables = self.validate_l2_exact_coverage(candidate, stamp)?;
+        // For all kinds, use typed_syllables for the key path proof
+        let proof_syllables = candidate
+            .typed_syllables
+            .iter()
+            .map(|s| pinyin::syllable_id(s).ok_or(L2TokenError::Reading))
+            .collect::<Result<Vec<_>, _>>()?;
         let spans = self
             .exact_syllable_spans(&proof_syllables)
             .ok_or(L2TokenError::Reading)?;
@@ -49,9 +45,11 @@ impl Engine {
             syllable_path,
             candidate_readings: vec![ReadingSpan {
                 text: candidate.text.clone(),
+                typed_syllables: candidate.typed_syllables.clone(),
                 normalized_syllables: candidate.normalized_syllables.clone(),
                 continuation_syllables: candidate.continuation_syllables.clone(),
                 key_span: candidate.key_span,
+                proof_kind: candidate.proof_kind,
             }],
             remaining_key_span: stamp.remaining_key_span,
             engine_instance: stamp.engine_instance,

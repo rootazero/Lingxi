@@ -403,12 +403,44 @@ private func validateCandidate(_ c: AIL2WireResultCandidate) throws {
           totalSyllables == charCount else {
         throw AIL2WireResultError.missingSyllables
     }
-    guard c.typed_syllables.count <= totalSyllables,
-          c.continuation_syllables.count <= 2,
-          c.typed_syllables.count + c.continuation_syllables.count == totalSyllables,
-          Array(c.normalized_syllables.prefix(c.typed_syllables.count)) == c.typed_syllables else {
-        throw AIL2WireResultError.syllableCountMismatch
+
+    // Validate proof kind
+    guard c.proof_kind == .exact || c.proof_kind == .correction || c.proof_kind == .boundedContinuation else {
+        throw AIL2WireResultError.invalidStamp
     }
+
+    // Proof-kind-specific structural validation
+    switch c.proof_kind {
+    case .exact:
+        // Exact: typed == normalized, no continuation
+        guard c.typed_syllables.count == totalSyllables,
+              c.continuation_syllables.isEmpty,
+              c.typed_syllables == c.normalized_syllables else {
+            throw AIL2WireResultError.syllableCountMismatch
+        }
+
+    case .correction:
+        // Correction: typed and normalized may differ in length/content, no continuation
+        guard !c.typed_syllables.isEmpty,
+              c.continuation_syllables.isEmpty else {
+            throw AIL2WireResultError.syllableCountMismatch
+        }
+
+    case .boundedContinuation:
+        // Bounded continuation: normalized = typed + continuation (1-2 syllables)
+        guard c.typed_syllables.count <= totalSyllables,
+              c.continuation_syllables.count >= 1,
+              c.continuation_syllables.count <= 2,
+              c.typed_syllables.count + c.continuation_syllables.count == totalSyllables,
+              Array(c.normalized_syllables.prefix(c.typed_syllables.count)) == c.typed_syllables else {
+            throw AIL2WireResultError.syllableCountMismatch
+        }
+
+    default:
+        throw AIL2WireResultError.invalidStamp
+    }
+
+    // Validate syllable canonicality
     for s in c.typed_syllables {
         guard !s.isEmpty, s.utf8.count <= AIL2WireResultLimit.syllableBytes,
               canonicalSyllable(s) else {
@@ -420,12 +452,6 @@ private func validateCandidate(_ c: AIL2WireResultCandidate) throws {
               canonicalSyllable(s) else {
             throw AIL2WireResultError.nonCanonicalSyllable
         }
-    }
-    guard c.proof_kind == .exact || c.proof_kind == .correction || c.proof_kind == .boundedContinuation else {
-        throw AIL2WireResultError.invalidStamp
-    }
-    guard c.proof_kind == .boundedContinuation || c.continuation_syllables.isEmpty else {
-        throw AIL2WireResultError.syllableCountMismatch
     }
     guard c.proof_kind != .boundedContinuation || !c.continuation_syllables.isEmpty else {
         throw AIL2WireResultError.syllableCountMismatch

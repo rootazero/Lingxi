@@ -211,9 +211,14 @@ private final class CoordinatorFixture {
         if withCandidate {
             try body.appendCount(1)
             try body.appendString("浩", cap: AIL2WireResultLimit.textBytes)
-            try body.appendCount(1)
-            try body.appendString("hao", cap: AIL2WireResultLimit.syllableBytes)
-            body.appendListPadding(1)
+            // typed / normalized 各 1 项；continuation 为空，与 provider result
+            // 编码器的四个音节列表布局一致。
+            for _ in 0..<2 {
+                try body.appendCount(1)
+                try body.appendString("hao", cap: AIL2WireResultLimit.syllableBytes)
+                body.appendListPadding(1)
+            }
+            try body.appendCount(0)
             body.appendByteSpan(.init(start: 0, end: 0))
             body.appendDigest([UInt8](repeating: 0, count: 32))
             body.appendU32(0) // proof kind: exact

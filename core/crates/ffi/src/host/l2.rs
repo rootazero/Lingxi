@@ -7,7 +7,7 @@ use ai::l2_contract::{BoundedLocalCandidate, L2Result};
 use ai::{
     CandidateId, CandidateItem, CandidateKind, CandidateSnapshot, CompositionRevision,
     ContextRevision, Generation, L2Overlay, L2OverlayAnchor, L2OverlayConfig, L2OverlayHighlight,
-    L2RankingInput,
+    L2RankingInput, SchedulerEffect,
 };
 use format::ai_contract::{CandidateSource, L2CandidateClaim, ProofKind, digest};
 
@@ -64,10 +64,9 @@ impl LxHostInner {
         let context = self.ai.runtime.l2_request_context();
 
         // AssociationMode 的语义：
-        // - Enabled: context 存在（AI 可以返回 exact/correction/association）
-        // - DisabledWithoutContext: context 不存在（AI 只能返回 exact）
-        // 停顿/长输入条件由解码端（Swift CloudCodec）检查，
-        // 不满足时拒绝 association 类型候选。
+        // - Enabled: context 存在
+        // - DisabledWithoutContext: context 不存在；exact/correction 仍可用
+        // 有界延续由独立 timing_eligible 控制，不能用 context 推断停顿资格。
         let mode = if context.is_some() {
             AssociationMode::Enabled
         } else {
@@ -112,8 +111,8 @@ impl LxHostInner {
                 .runtime
                 .track_bc_cohort_created_ms()
                 .unwrap_or(now_ms),
-        ) >= 500
-            || decoded_syllables > 12;
+        ) >= ai::L2_FOLLOW_UP_WAKE_MS
+            || decoded_syllables > ai::L2_SHORT_SYLLABLE_LIMIT;
         let payload = L2ProviderRequest {
             schema_version: 1,
             scheme: local.scheme,
@@ -139,7 +138,18 @@ impl LxHostInner {
             stamp,
             payload,
         })?;
-        Ok(self.ai.runtime.dispatch_l2_ready(now_ms, input, privacy))
+        let mut effects = self.ai.runtime.dispatch_l2_ready(now_ms, input, privacy);
+        if effects
+            .iter()
+            .any(|effect| matches!(effect, SchedulerEffect::L2Request { .. }))
+        {
+            effects.extend(
+                self.ai
+                    .runtime
+                    .consume_track_bc_wake(id, now_ms, !timing_eligible),
+            );
+        }
+        Ok(effects)
     }
 
     /// 当前 Engine L2 注册 stamp 的 context revision（只读对账，不推进任何状态）。

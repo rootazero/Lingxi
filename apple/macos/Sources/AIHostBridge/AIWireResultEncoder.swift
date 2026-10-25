@@ -527,7 +527,7 @@ private func appendCandidateList(_ w: inout AIL2WireResultWriter,
         w.appendU32(candidateSourceWire(c.source))
         w.appendU32(UInt32(c.model_confidence_bps))
     }
-    // Rust Writer::list_bounded already adds padding; manual padding here would duplicate it.
+    w.appendListPadding(list.count)
 }
 
 private func appendAssociationList(_ w: inout AIL2WireResultWriter,
@@ -542,7 +542,7 @@ private func appendAssociationList(_ w: inout AIL2WireResultWriter,
         w.appendU64(0)
         w.appendDigest([UInt8](repeating: 0, count: AIL2WireResultLimit.digestBytes))
     }
-    // Rust Writer::list_bounded already adds padding; manual padding here would duplicate it.
+    w.appendListPadding(list.count)
 }
 
 private func associationModeWire(_ mode: AIL2AssociationMode) -> UInt32 {

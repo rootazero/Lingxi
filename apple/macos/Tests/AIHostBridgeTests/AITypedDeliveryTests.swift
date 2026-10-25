@@ -47,8 +47,10 @@ final class AIL2TypedDeliveryTests: XCTestCase {
         XCTAssertTrue(transport.proof.isEmpty)
         XCTAssertEqual(AIIdentity(transport: transport.identity), owner().identity)
         XCTAssertEqual(Array(transport.payload.prefix(8)), [4, 0, 0, 0, 5, 0, 0, 0])
-        XCTAssertEqual(transport.payload.dropFirst(8), try AIL2WireResultEncoder.encodeRaw(raw()))
-        XCTAssertLessThanOrEqual(transport.payload.count, AIL2WireResultLimit.ownedBytes)
+        let body = try AIL2WireResultEncoder.encodeRaw(raw())
+        XCTAssertEqual(Array(transport.payload.dropFirst(8).prefix(body.count)), Array(body))
+        XCTAssertTrue(transport.payload.dropFirst(8 + body.count).allSatisfy { $0 == 0 })
+        XCTAssertEqual(transport.payload.count, AIL2WireResultLimit.ownedBytes)
     }
 
     func testTypedDeliveryUsesZeroCompatibilityProofFields() throws {

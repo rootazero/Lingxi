@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 import CandidatePanelController
 import CloudAI
 import HostSupport
@@ -190,6 +191,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         dictionaryPathLabel.stringValue = dictionary.path
         dictionarySourceLabel.stringValue = dictionary.source
         dictionaryAvailabilityLabel.stringValue = dictionary.note
+        refreshDictionaryControls()
 
         // 统计：只读展示学习目录真实占用；不虚构输入字数 / token 用量。
         let statistics = Self.learningDataStatus(configStore: configStore)
@@ -213,6 +215,149 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         aboutLicenseLabel.stringValue =
             "Rust 核心：MIT OR Apache-2.0；第三方词库按各来源独立许可（THUOCL / rime-wanxiang 等）。"
         aboutUpdateNote.stringValue = "未提供：当前版本不包含自动更新或检查更新通道。"
+    }
+
+    private var dictionarySeedURL: URL? {
+        Bundle.main.resourceURL?.appendingPathComponent("seed.lx", isDirectory: false)
+    }
+
+    private func refreshDictionaryControls() {
+        let snapshot: DictionaryLibrarySnapshot
+        do {
+            snapshot = try DictionaryLibrary.shared.snapshot(bundledSeed: dictionarySeedURL)
+            dictionarySnapshot = snapshot
+        } catch {
+            dictionarySnapshot = nil
+            dictionaryManagementStatusLabel.textColor = .systemRed
+            dictionaryManagementStatusLabel.stringValue = "词库状态读取失败：\(error.localizedDescription)"
+            return
+        }
+        baseDictionaryPopup.removeAllItems()
+        for item in snapshot.base {
+            baseDictionaryPopup.addItem(withTitle: item.name)
+            baseDictionaryPopup.lastItem?.representedObject = item.id
+        }
+        if let index = snapshot.base.firstIndex(where: { $0.id == snapshot.activeBaseID }) {
+            baseDictionaryPopup.selectItem(at: index)
+        }
+        extensionDictionaryTable.reloadData()
+        dictionaryManagementStatusLabel.textColor = .secondaryLabelColor
+        dictionaryManagementStatusLabel.stringValue = "基础词库 1 个生效；已启用扩展词库 \(snapshot.enabledExtensionIDs.count) 个。"
+    }
+
+    @objc private func baseDictionaryChanged(_ sender: NSPopUpButton) {
+        guard let id = sender.selectedItem?.representedObject as? String,
+              let previous = dictionarySnapshot else { return }
+        do {
+            _ = try DictionaryLibrary.shared.selectBase(id, bundledSeed: dictionarySeedURL)
+            try InputController.active?.reloadDictionaries()
+            refreshInformationPages()
+        } catch {
+            _ = try? DictionaryLibrary.shared.selectBase(previous.activeBaseID, bundledSeed: dictionarySeedURL)
+            refreshDictionaryControls()
+            dictionaryManagementStatusLabel.textColor = .systemRed
+            dictionaryManagementStatusLabel.stringValue = "切换基础词库失败：\(error.localizedDescription)"
+        }
+    }
+
+    @objc private func importBaseDictionary(_ sender: NSButton) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "lx")!]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let previous = dictionarySnapshot
+        do {
+            let imported = try DictionaryLibrary.shared.importBase(from: url, bundledSeed: dictionarySeedURL)
+            if previous?.activeBaseID != imported.activeBaseID {
+                try InputController.active?.reloadDictionaries()
+                refreshInformationPages()
+                dictionaryManagementStatusLabel.stringValue = "基础词库已导入并立即生效。"
+            } else {
+                refreshDictionaryControls()
+                dictionaryManagementStatusLabel.stringValue = "基础词库已导入；请从下拉框切换后生效。"
+            }
+            dictionaryManagementStatusLabel.textColor = .secondaryLabelColor
+        } catch {
+            if let previous {
+                _ = try? DictionaryLibrary.shared.selectBase(previous.activeBaseID, bundledSeed: dictionarySeedURL)
+            }
+            refreshDictionaryControls()
+            dictionaryManagementStatusLabel.textColor = .systemRed
+            dictionaryManagementStatusLabel.stringValue = "导入基础词库失败：\(error.localizedDescription)"
+        }
+    }
+
+    @objc private func exportBaseDictionary(_ sender: NSButton) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "lx")!]
+        panel.nameFieldStringValue = "base.lx"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try DictionaryLibrary.shared.exportBase(to: url, bundledSeed: dictionarySeedURL)
+            dictionaryManagementStatusLabel.textColor = .secondaryLabelColor
+            dictionaryManagementStatusLabel.stringValue = "当前基础词库已导出。"
+        } catch {
+            dictionaryManagementStatusLabel.textColor = .systemRed
+            dictionaryManagementStatusLabel.stringValue = "导出基础词库失败：\(error.localizedDescription)"
+        }
+    }
+
+    @objc private func importExtensionDictionary(_ sender: NSButton) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "lx")!]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK else { return }
+        do {
+            for url in panel.urls { _ = try DictionaryLibrary.shared.importExtension(from: url, bundledSeed: dictionarySeedURL) }
+            refreshDictionaryControls()
+            dictionaryManagementStatusLabel.textColor = .secondaryLabelColor
+            dictionaryManagementStatusLabel.stringValue = "扩展词库已导入；勾选后立即生效。"
+        } catch {
+            refreshDictionaryControls()
+            dictionaryManagementStatusLabel.textColor = .systemRed
+            dictionaryManagementStatusLabel.stringValue = "导入扩展词库失败：\(error.localizedDescription)"
+        }
+    }
+
+    @objc private func exportExtensionDictionary(_ sender: NSButton) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try DictionaryLibrary.shared.exportExtensions(to: url, bundledSeed: dictionarySeedURL)
+            dictionaryManagementStatusLabel.textColor = .secondaryLabelColor
+            dictionaryManagementStatusLabel.stringValue = "已启用扩展词库已导出。"
+        } catch {
+            dictionaryManagementStatusLabel.textColor = .systemRed
+            dictionaryManagementStatusLabel.stringValue = "导出扩展词库失败：\(error.localizedDescription)"
+        }
+    }
+
+    @objc private func extensionDictionaryToggled(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue,
+              let previous = dictionarySnapshot else { return }
+        do {
+            _ = try DictionaryLibrary.shared.setExtensionEnabled(
+                id,
+                enabled: sender.state == .on,
+                bundledSeed: dictionarySeedURL
+            )
+            try InputController.active?.reloadDictionaries()
+            refreshInformationPages()
+        } catch {
+            _ = try? DictionaryLibrary.shared.setExtensionEnabled(
+                id,
+                enabled: previous.enabledExtensionIDs.contains(id),
+                bundledSeed: dictionarySeedURL
+            )
+            refreshDictionaryControls()
+            dictionaryManagementStatusLabel.textColor = .systemRed
+            dictionaryManagementStatusLabel.stringValue = "切换扩展词库失败：\(error.localizedDescription)"
+        }
     }
 
     /// 当前词库路径与来源（与 `HostConfig.installedBundle` 同一优先级：下载基础词库 > 内置 seed，另显示可选领域层）。
@@ -335,6 +480,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let dictionaryPathLabel = NSTextField(labelWithString: "")
     private let dictionarySourceLabel = NSTextField(labelWithString: "")
     private let dictionaryAvailabilityLabel = NSTextField(labelWithString: "")
+    private let baseDictionaryPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let importBaseDictionaryButton = NSButton(title: "导入基础词库", target: nil, action: nil)
+    private let exportBaseDictionaryButton = NSButton(title: "导出当前基础词库", target: nil, action: nil)
+    private let extensionDictionaryTable = NSTableView()
+    private let importExtensionDictionaryButton = NSButton(title: "导入扩展词库", target: nil, action: nil)
+    private let exportExtensionDictionaryButton = NSButton(title: "导出已启用扩展词库", target: nil, action: nil)
+    private let dictionaryManagementStatusLabel = NSTextField(labelWithString: "")
+    private var dictionarySnapshot: DictionaryLibrarySnapshot?
     private let statisticsDirectoryLabel = NSTextField(labelWithString: "")
     private let statisticsFootprintLabel = NSTextField(labelWithString: "")
     private let statisticsAvailabilityLabel = NSTextField(labelWithString: "")
@@ -650,6 +803,25 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             label.maximumNumberOfLines = 3
             label.preferredMaxLayoutWidth = PreferencesLayout.controlWidth
         }
+        extensionDictionaryTable.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("DictionaryExtension")))
+        extensionDictionaryTable.headerView = nil
+        extensionDictionaryTable.delegate = self
+        extensionDictionaryTable.dataSource = self
+        extensionDictionaryTable.rowHeight = 24
+        extensionDictionaryTable.setAccessibilityIdentifier("Preferences.dictionary.extensions")
+        baseDictionaryPopup.target = self
+        baseDictionaryPopup.action = #selector(baseDictionaryChanged(_:))
+        baseDictionaryPopup.setAccessibilityIdentifier("Preferences.dictionary.base")
+        importBaseDictionaryButton.target = self
+        importBaseDictionaryButton.action = #selector(importBaseDictionary(_:))
+        exportBaseDictionaryButton.target = self
+        exportBaseDictionaryButton.action = #selector(exportBaseDictionary(_:))
+        importExtensionDictionaryButton.target = self
+        importExtensionDictionaryButton.action = #selector(importExtensionDictionary(_:))
+        exportExtensionDictionaryButton.target = self
+        exportExtensionDictionaryButton.action = #selector(exportExtensionDictionary(_:))
+        dictionaryManagementStatusLabel.textColor = .secondaryLabelColor
+        dictionaryManagementStatusLabel.lineBreakMode = .byWordWrapping
         advancedStatusLabel.setAccessibilityIdentifier("Preferences.advanced.status")
 
         openConfigurationButton.target = self
@@ -690,11 +862,28 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         fuzzyStack.alignment = .leading
         fuzzyStack.spacing = PreferencesLayout.sectionSpacing
 
-        let dictionarySection = PreferencesRowFactory.section(title: "当前词库", rows: [
-            Self.formRow(label: "路径", field: dictionaryPathLabel),
+        let extensionScrollView = NSScrollView()
+        extensionScrollView.hasVerticalScroller = true
+        extensionScrollView.borderType = .bezelBorder
+        extensionScrollView.documentView = extensionDictionaryTable
+        extensionScrollView.heightAnchor.constraint(equalToConstant: 96).isActive = true
+        let baseDictionaryActions = NSStackView(views: [importBaseDictionaryButton, exportBaseDictionaryButton])
+        baseDictionaryActions.spacing = 8
+        let extensionDictionaryActions = NSStackView(views: [importExtensionDictionaryButton, exportExtensionDictionaryButton])
+        extensionDictionaryActions.spacing = 8
+        let dictionarySection = PreferencesRowFactory.section(title: "词库管理", rows: [
+            Self.formRow(label: "基础词库", field: baseDictionaryPopup),
+            baseDictionaryActions,
+            PreferencesRowFactory.hint("基础词库必须保留且只能启用一个；切换后立即生效。"),
+            Self.formRow(label: "扩展词库", field: extensionScrollView),
+            extensionDictionaryActions,
+            PreferencesRowFactory.hint("扩展词库可以启用 0 个或多个；勾选即热加载，导出只包含已启用项。"),
+            dictionaryManagementStatusLabel,
+            Self.formRow(label: "当前基础路径", field: dictionaryPathLabel),
             Self.formRow(label: "来源", field: dictionarySourceLabel),
             dictionaryAvailabilityLabel
         ])
+
 
         let statisticsSection = PreferencesRowFactory.section(title: "本机数据", rows: [
             Self.formRow(label: "学习目录", field: statisticsDirectoryLabel),
@@ -1692,10 +1881,36 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 /// 侧栏只展示一级分类；每行一个 `PreferencesCategory`，选择变化驱动右侧页面切换。
 extension PreferencesWindowController: NSTableViewDataSource, NSTableViewDelegate {
     public func numberOfRows(in tableView: NSTableView) -> Int {
-        PreferencesCategory.allCases.count
+        if tableView === extensionDictionaryTable { return dictionarySnapshot?.extensions.count ?? 0 }
+        return PreferencesCategory.allCases.count
     }
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        if tableView === extensionDictionaryTable {
+            guard let snapshot = dictionarySnapshot,
+                  snapshot.extensions.indices.contains(row) else { return nil }
+            let item = snapshot.extensions[row]
+            let identifier = NSUserInterfaceItemIdentifier("DictionaryExtensionCell")
+            let cell = (tableView.makeView(withIdentifier: identifier, owner: self) as? NSTableCellView) ?? NSTableCellView()
+            cell.identifier = identifier
+            let button = (cell.subviews.first as? NSButton) ?? NSButton(checkboxWithTitle: "", target: self, action: #selector(extensionDictionaryToggled(_:)))
+            button.title = item.name
+            button.identifier = NSUserInterfaceItemIdentifier(item.id)
+            button.state = dictionarySnapshot?.enabledExtensionIDs.contains(item.id) == true ? .on : .off
+            button.target = self
+            button.action = #selector(extensionDictionaryToggled(_:))
+            if button.superview == nil {
+                button.translatesAutoresizingMaskIntoConstraints = false
+                cell.addSubview(button)
+                NSLayoutConstraint.activate([
+                    button.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
+                    button.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -4),
+                    button.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+                ])
+            }
+            return cell
+        }
+
         let categories = PreferencesCategory.allCases
         guard categories.indices.contains(row) else { return nil }
         let category = categories[row]

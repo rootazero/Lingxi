@@ -1,0 +1,257 @@
+import Foundation
+
+public struct DictionaryLibraryItem: Equatable, Identifiable, Sendable {
+    public let id: String
+    public let name: String
+    public let url: URL
+    public let isBundled: Bool
+
+    public init(id: String, name: String, url: URL, isBundled: Bool = false) {
+        self.id = id
+        self.name = name
+        self.url = url
+        self.isBundled = isBundled
+    }
+}
+
+public struct DictionaryLibrarySnapshot: Equatable, Sendable {
+    public let base: [DictionaryLibraryItem]
+    public let extensions: [DictionaryLibraryItem]
+    public let activeBaseID: String
+    public let enabledExtensionIDs: Set<String>
+
+    public init(
+        base: [DictionaryLibraryItem],
+        extensions: [DictionaryLibraryItem],
+        activeBaseID: String,
+        enabledExtensionIDs: Set<String>
+    ) {
+        self.base = base
+        self.extensions = extensions
+        self.activeBaseID = activeBaseID
+        self.enabledExtensionIDs = enabledExtensionIDs
+    }
+}
+
+public struct DictionaryLibraryPaths: Equatable, Sendable {
+    public let base: String
+    public let baseIsBundled: Bool
+    public let extensions: [String]
+
+    public init(base: String, baseIsBundled: Bool, extensions: [String]) {
+        self.base = base
+        self.baseIsBundled = baseIsBundled
+        self.extensions = extensions
+    }
+}
+
+public enum DictionaryLibraryError: LocalizedError {
+    case invalidFile
+    case missingBase
+    case unknownDictionary(String)
+    case cannotReplaceActiveBase
+    case exportDestinationMissing
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidFile: return "请选择 .lx 词库文件。"
+        case .missingBase: return "基础词库不能为空。"
+        case let .unknownDictionary(id): return "找不到词库：\(id)"
+        case .cannotReplaceActiveBase: return "无法替换当前生效的基础词库。"
+        case .exportDestinationMissing: return "导出目录不可用。"
+        }
+    }
+}
+
+/// 管理用户词库文件和启用状态；基础层单选，扩展层多选。
+public final class DictionaryLibrary: @unchecked Sendable {
+    public static let shared = DictionaryLibrary()
+
+    private struct State: Codable {
+        var activeBaseID: String?
+        var enabledExtensionIDs: [String]
+    }
+
+    private let root: URL
+    private let baseRoot: URL
+    private let extensionRoot: URL
+    private let stateURL: URL
+    private let fileManager: FileManager
+    private let lock = NSLock()
+
+    public init(
+        root: URL? = nil,
+        fileManager: FileManager = .default
+    ) {
+        let support = root ?? fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Lingxi", isDirectory: true)
+            .appendingPathComponent("dictionaries", isDirectory: true)
+        self.root = support
+        self.baseRoot = support.appendingPathComponent("base", isDirectory: true)
+        self.extensionRoot = support.appendingPathComponent("extensions", isDirectory: true)
+        self.stateURL = support.appendingPathComponent("state.json", isDirectory: false)
+        self.fileManager = fileManager
+    }
+
+    public func snapshot(bundledSeed: URL? = nil) throws -> DictionaryLibrarySnapshot {
+        try lock.withLock {
+            let state = try loadState()
+            let importedBase = try items(in: baseRoot, bundled: false)
+            var base = importedBase
+            if let bundledSeed {
+                base.insert(DictionaryLibraryItem(id: "bundled-seed", name: "内置基础词库", url: bundledSeed, isBundled: true), at: 0)
+            }
+            guard let first = base.first else { throw DictionaryLibraryError.missingBase }
+            let activeID = state.activeBaseID.flatMap { id in base.contains(where: { $0.id == id }) ? id : nil } ?? first.id
+            let extensions = try items(in: extensionRoot, bundled: false)
+            let extensionIDs = Set(state.enabledExtensionIDs.filter { id in extensions.contains(where: { $0.id == id }) })
+            return DictionaryLibrarySnapshot(
+                base: base,
+                extensions: extensions,
+                activeBaseID: activeID,
+                enabledExtensionIDs: extensionIDs
+            )
+        }
+    }
+
+    public func paths(bundledSeed: URL? = nil) throws -> DictionaryLibraryPaths {
+        let snapshot = try snapshot(bundledSeed: bundledSeed)
+        guard let base = snapshot.base.first(where: { $0.id == snapshot.activeBaseID }) else {
+            throw DictionaryLibraryError.missingBase
+        }
+        let extensions = snapshot.extensions
+            .filter { snapshot.enabledExtensionIDs.contains($0.id) }
+            .map(\.url.path)
+        return DictionaryLibraryPaths(
+            base: base.url.path,
+            baseIsBundled: base.isBundled,
+            extensions: extensions
+        )
+    }
+
+    @discardableResult
+    public func importBase(from source: URL, bundledSeed: URL? = nil) throws -> DictionaryLibrarySnapshot {
+        try lock.withLock {
+            try validate(source)
+            try prepareDirectories()
+            let destination = baseRoot.appendingPathComponent(uniqueName(for: source), isDirectory: false)
+            try fileManager.copyItem(at: source, to: destination)
+            let state = try loadState()
+            let activeBaseID = state.activeBaseID ?? (bundledSeed == nil ? destination.lastPathComponent : "bundled-seed")
+            try saveState(State(activeBaseID: activeBaseID, enabledExtensionIDs: state.enabledExtensionIDs))
+            return try snapshotUnlocked(bundledSeed: bundledSeed)
+        }
+    }
+
+    @discardableResult
+    public func importExtension(from source: URL, bundledSeed: URL? = nil) throws -> DictionaryLibrarySnapshot {
+        try lock.withLock {
+            try validate(source)
+            try prepareDirectories()
+            let destination = extensionRoot.appendingPathComponent(uniqueName(for: source), isDirectory: false)
+            try fileManager.copyItem(at: source, to: destination)
+            return try snapshotUnlocked(bundledSeed: bundledSeed)
+        }
+    }
+
+    @discardableResult
+    public func selectBase(_ id: String, bundledSeed: URL? = nil) throws -> DictionaryLibrarySnapshot {
+        try lock.withLock {
+            let current = try snapshotUnlocked(bundledSeed: bundledSeed)
+            guard current.base.contains(where: { $0.id == id }) else { throw DictionaryLibraryError.unknownDictionary(id) }
+            try saveState(State(activeBaseID: id, enabledExtensionIDs: Array(current.enabledExtensionIDs)))
+            return try snapshotUnlocked(bundledSeed: bundledSeed)
+        }
+    }
+
+    @discardableResult
+    public func setExtensionEnabled(_ id: String, enabled: Bool, bundledSeed: URL? = nil) throws -> DictionaryLibrarySnapshot {
+        try lock.withLock {
+            let current = try snapshotUnlocked(bundledSeed: bundledSeed)
+            guard current.extensions.contains(where: { $0.id == id }) else { throw DictionaryLibraryError.unknownDictionary(id) }
+            var enabledIDs = current.enabledExtensionIDs
+            if enabled { enabledIDs.insert(id) } else { enabledIDs.remove(id) }
+            try saveState(State(activeBaseID: current.activeBaseID, enabledExtensionIDs: Array(enabledIDs).sorted()))
+            return try snapshotUnlocked(bundledSeed: bundledSeed)
+        }
+    }
+
+    public func exportBase(to destination: URL, bundledSeed: URL? = nil) throws {
+        let paths = try paths(bundledSeed: bundledSeed)
+        try exportFile(URL(fileURLWithPath: paths.base), to: destination)
+    }
+
+    public func exportExtensions(to directory: URL, bundledSeed: URL? = nil) throws {
+        try lock.withLock {
+            let snapshot = try snapshotUnlocked(bundledSeed: bundledSeed)
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+            for item in snapshot.extensions where snapshot.enabledExtensionIDs.contains(item.id) {
+                let destination = directory.appendingPathComponent(item.url.lastPathComponent)
+                try exportFile(item.url, to: destination)
+            }
+        }
+    }
+
+    private func snapshotUnlocked(bundledSeed: URL?) throws -> DictionaryLibrarySnapshot {
+        let state = try loadState()
+        let importedBase = try items(in: baseRoot, bundled: false)
+        var base = importedBase
+        if let bundledSeed {
+            base.insert(DictionaryLibraryItem(id: "bundled-seed", name: "内置基础词库", url: bundledSeed, isBundled: true), at: 0)
+        }
+        guard let first = base.first else { throw DictionaryLibraryError.missingBase }
+        let activeID = state.activeBaseID.flatMap { id in base.contains(where: { $0.id == id }) ? id : nil } ?? first.id
+        let extensions = try items(in: extensionRoot, bundled: false)
+        let enabled = Set(state.enabledExtensionIDs.filter { id in extensions.contains(where: { $0.id == id }) })
+        return DictionaryLibrarySnapshot(base: base, extensions: extensions, activeBaseID: activeID, enabledExtensionIDs: enabled)
+    }
+
+    private func items(in directory: URL, bundled: Bool) throws -> [DictionaryLibraryItem] {
+        guard fileManager.fileExists(atPath: directory.path) else { return [] }
+        return try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles])
+            .filter { try $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true }
+            .filter { $0.pathExtension.lowercased() == "lx" }
+            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+            .map { DictionaryLibraryItem(id: $0.lastPathComponent, name: $0.deletingPathExtension().lastPathComponent, url: $0, isBundled: bundled) }
+    }
+
+    private func validate(_ source: URL) throws {
+        var directory: ObjCBool = false
+        guard source.isFileURL, fileManager.fileExists(atPath: source.path, isDirectory: &directory), !directory.boolValue,
+              source.pathExtension.lowercased() == "lx" else { throw DictionaryLibraryError.invalidFile }
+    }
+
+    private func prepareDirectories() throws {
+        try fileManager.createDirectory(at: baseRoot, withIntermediateDirectories: true)
+        try fileManager.createDirectory(at: extensionRoot, withIntermediateDirectories: true)
+    }
+
+    private func loadState() throws -> State {
+        guard fileManager.fileExists(atPath: stateURL.path) else { return State(activeBaseID: nil, enabledExtensionIDs: []) }
+        return try JSONDecoder().decode(State.self, from: Data(contentsOf: stateURL))
+    }
+
+    private func saveState(_ state: State) throws {
+        try prepareDirectories()
+        let data = try JSONEncoder().encode(state)
+        try data.write(to: stateURL, options: .atomic)
+    }
+
+    private func uniqueName(for source: URL) -> String {
+        "\(UUID().uuidString)-\(source.deletingPathExtension().lastPathComponent).lx"
+    }
+
+    private func exportFile(_ source: URL, to destination: URL) throws {
+        guard fileManager.fileExists(atPath: source.path) else { throw DictionaryLibraryError.missingBase }
+        if fileManager.fileExists(atPath: destination.path) { try fileManager.removeItem(at: destination) }
+        try fileManager.copyItem(at: source, to: destination)
+    }
+}
+
+private extension NSLock {
+    func withLock<T>(_ body: () throws -> T) rethrows -> T {
+        lock()
+        defer { unlock() }
+        return try body()
+    }
+}

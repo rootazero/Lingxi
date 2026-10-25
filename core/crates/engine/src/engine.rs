@@ -120,6 +120,18 @@ impl Engine {
         }
     }
 
+    /// Hot-replace dictionary data while preserving the host, learner, and input settings.
+    /// The active composition is cleared so no preedit can be interpreted against old data.
+    pub fn reload_base(&mut self, base: Base) -> Frame {
+        self.base = base;
+        self.composition.clear();
+        self.lattice = Lattice::new(Context::Start);
+        self.last_commit = None;
+        self.advance_revision();
+        self.settle();
+        self.frame()
+    }
+
     pub fn config(&self) -> &EngineConfig {
         &self.config
     }

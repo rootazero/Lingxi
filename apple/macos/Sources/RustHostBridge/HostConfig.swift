@@ -1,4 +1,5 @@
 import Foundation
+import HostSupport
 
 /// 宿主配置，镜像 `lx_host_config`（§14.1）。
 ///
@@ -13,12 +14,12 @@ public struct HostConfig: Equatable, Sendable {
 
     /// 词库目录路径。
     public var dictPath: String
-    /// 可选领域词典路径（独立 `domain.lx`）；空字符串 ⇒ 只用基础词库。
-    ///
-    /// 领域词典只贡献词条，不携带语言模型；路径非空时宿主走
-    /// `lx_host_create_with_domain`，空值走旧 `lx_host_create`（ABI v1–v3 不变）。
+    /// 可选领域词典路径集合；`domainPath` 是传给 Rust ABI 的换行分隔镜像。
     public var domainPath: String
-    /// 学习数据目录；空字符串 ⇒ 关闭学习。
+    public var domainPaths: [String] {
+        domainPath.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+    }
+
     public var learnDir: String
     /// 候选页大小。
     public var pageSize: UInt32
@@ -33,10 +34,11 @@ public struct HostConfig: Equatable, Sendable {
         pageSize: UInt32,
         scheme: UInt32,
         jianpinEnabled: Bool = true,
-        domainPath: String = ""
+        domainPath: String = "",
+        domainPaths: [String]? = nil
     ) {
         self.dictPath = dictPath
-        self.domainPath = domainPath
+        self.domainPath = (domainPaths ?? (domainPath.isEmpty ? [] : [domainPath])).joined(separator: "\n")
         self.learnDir = learnDir
         self.pageSize = pageSize
         self.scheme = scheme
@@ -106,25 +108,32 @@ public struct HostConfig: Equatable, Sendable {
             .appendingPathComponent("base.lx", isDirectory: false)
         let bundledSeed = bundle.resourceURL?
             .appendingPathComponent("seed.lx", isDirectory: false)
-        let dictPath = dictionaryPath(
-            downloadedBase: downloadedBase?.path,
-            bundledSeed: bundledSeed?.path,
+        let seedURL = bundle.resourceURL?.appendingPathComponent("seed.lx", isDirectory: false)
+        let dictionaryLibrary = DictionaryLibrary(
+            root: base?.appendingPathComponent("dictionaries", isDirectory: true),
             fileManager: fileManager
         )
-        let domainPath = base?
-            .appendingPathComponent("dict", isDirectory: true)
+        let libraryPaths = try? dictionaryLibrary.paths(bundledSeed: seedURL)
+        let legacyBase = downloadedBase.map { isReadableRegularFile(atPath: $0.path, fileManager: fileManager) ? $0.path : nil } ?? nil
+        let dictPath = libraryPaths.flatMap { $0.baseIsBundled ? nil : $0.base }
+            ?? legacyBase
+            ?? dictionaryPath(
+                downloadedBase: downloadedBase?.path,
+                bundledSeed: bundledSeed?.path,
+                fileManager: fileManager
+            )
+        let legacyDomain = base?.appendingPathComponent("dict", isDirectory: true)
             .appendingPathComponent("domain.lx", isDirectory: false)
-            .path ?? ""
+        let domainPaths = libraryPaths?.extensions.isEmpty == false
+            ? libraryPaths?.extensions ?? []
+            : (legacyDomain.map { isReadableRegularFile(atPath: $0.path, fileManager: fileManager) ? [$0.path] : [] } ?? [])
         return HostConfig(
             dictPath: dictPath,
             learnDir: base?.appendingPathComponent("learn", isDirectory: true).path ?? "",
             pageSize: min(max(pageSize, 5), 8),
             scheme: scheme,
             jianpinEnabled: jianpinEnabled,
-            // 只有可读的普通文件才算领域词典：领域词是增强项，缺失不能让宿主启动失败。
-            domainPath: isReadableRegularFile(atPath: domainPath, fileManager: fileManager)
-                ? domainPath
-                : ""
+            domainPaths: domainPaths
         )
     }
 }

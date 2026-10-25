@@ -30,6 +30,25 @@ impl Dictionary {
         Dictionary::from_scored(scored)
     }
 
+    /// 合并多份普通词库为一份领域词典；保留输入顺序作为同分词条的稳定顺序。
+    pub fn merge(dictionaries: impl IntoIterator<Item = Dictionary>) -> Result<Dictionary, Error> {
+        let entries = dictionaries
+            .into_iter()
+            .flat_map(|dictionary| {
+                dictionary
+                    .entries()
+                    .map(|entry| ScoredEntry {
+                        syllables: entry.key.iter().map(|value| value.get()).collect(),
+                        text: entry.text.to_string(),
+                        logp: entry.logp,
+                        flags: entry.flags,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        Dictionary::from_scored(entries)
+    }
+
     /// 键按音节 id 序列字典序，同键内按 logp 降序再按文本；同键同文本只留 logp 最大的一条。
     pub fn from_scored(mut entries: Vec<ScoredEntry>) -> Result<Dictionary, Error> {
         if entries.is_empty() {
@@ -227,6 +246,26 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn merge_keeps_entries_from_multiple_dictionaries_and_deduplicates() {
+        let first = Dictionary::from_entries(vec![
+            Entry::new("好", "hao", 8).unwrap(),
+            Entry::new("的", "de", 4).unwrap(),
+        ])
+        .unwrap();
+        let second = Dictionary::from_entries(vec![
+            Entry::new("号", "hao", 6).unwrap(),
+            Entry::new("好", "hao", 2).unwrap(),
+        ])
+        .unwrap();
+
+        let merged = Dictionary::merge([first, second]).unwrap();
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged.text(0), Some("的"));
+        assert_eq!(merged.text(1), Some("号"));
+        assert_eq!(merged.text(2), Some("好"));
+        assert!(merged.logp(1).unwrap() > merged.logp(2).unwrap());
+    }
     #[test]
     fn from_scored_orders_by_logp_and_keeps_flags() {
         let dict = Dictionary::from_scored(vec![

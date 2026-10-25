@@ -152,6 +152,9 @@ public protocol HostBackend: AnyObject {
     /// 运行时安装模糊音位掩码（`lx_host_set_fuzzy_mask`，冻结签名 `(host, u32) -> LxStatus`）。
     func setFuzzyMask(_ mask: UInt32) throws -> FrameSnapshot
 
+    /// 替换基础词库与扩展词库，保持输入法进程和 bridge 继续运行。
+    func reloadDictionaries(_ config: HostConfig) throws -> FrameSnapshot
+
     /// 清除学习统计与上下文（`lx_host_clear_learning_statistics`）。
     ///
     /// 语义（冻结）：保留用户词条；只清 counts / ngram 与 short-context 统计。
@@ -180,6 +183,10 @@ public extension HostBackend {
     /// 在 `RustFFIBackend` 内直接调用静态导入的 C 符号 `lx_host_select_candidate_v2`
     ///（cbindgen 在 `lingxi_track_b_ai.h` 中声明），无运行时 dlsym fallback。
     func aiSelectDisplayCandidate(_ event: AITransportEvent, nowMs: UInt64) throws -> FrameSnapshot {
+        throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
+    }
+
+    func reloadDictionaries(_ config: HostConfig) throws -> FrameSnapshot {
         throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
     }
 
@@ -336,6 +343,11 @@ public final class RustHostBridge {
     /// 与 ``setScheme(_:)`` 一样在串行 queue 上完成 setter + 取帧的连续两步。
     public func setJianpin(_ enabled: Bool) throws -> FrameSnapshot {
         try performOnQueue { try backend.setJianpin(enabled) }
+    }
+
+    /// 重新加载基础词库与扩展词库；只替换 Rust 后端句柄，不重启输入法进程。
+    public func reloadDictionaries(_ config: HostConfig) throws -> FrameSnapshot {
+        try performOnQueue { try backend.reloadDictionaries(config) }
     }
 
     /// 运行时调优能力（settings UI Task 7）：透传后端探测结果。

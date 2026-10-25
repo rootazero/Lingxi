@@ -1,0 +1,75 @@
+import XCTest
+@testable import HostSupport
+
+final class DictionaryLibraryTests: XCTestCase {
+    func testKeepsOneSelectedBaseAndAllowsMultipleEnabledExtensions() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DictionaryLibraryTests-\(UUID().uuidString)", isDirectory: true)
+        let source = root.appendingPathComponent("source", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let base = source.appendingPathComponent("base.lx")
+        let extensionOne = source.appendingPathComponent("tone.lx")
+        let extensionTwo = source.appendingPathComponent("names.lx")
+        try Data([1, 2, 3]).write(to: base)
+        try Data([4, 5, 6]).write(to: extensionOne)
+        try Data([7, 8, 9]).write(to: extensionTwo)
+
+        let library = DictionaryLibrary(root: root.appendingPathComponent("library", isDirectory: true))
+        let baseSnapshot = try library.importBase(from: base)
+        XCTAssertEqual(baseSnapshot.base.count, 1)
+        XCTAssertEqual(baseSnapshot.activeBaseID, baseSnapshot.base[0].id)
+
+        _ = try library.importExtension(from: extensionOne)
+        _ = try library.importExtension(from: extensionTwo)
+        let extensions = try library.snapshot()
+        XCTAssertEqual(extensions.extensions.count, 2)
+        for item in extensions.extensions {
+            _ = try library.setExtensionEnabled(item.id, enabled: true)
+        }
+
+        let active = try library.snapshot()
+        XCTAssertEqual(active.enabledExtensionIDs, Set(active.extensions.map(\.id)))
+        let paths = try library.paths()
+        XCTAssertEqual(paths.extensions.count, 2)
+        XCTAssertFalse(paths.baseIsBundled)
+    }
+
+    func testBundledSeedIsTheFallbackBaseAndCanBeReplacedByImport() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DictionaryLibrarySeedTests-\(UUID().uuidString)", isDirectory: true)
+        let source = root.appendingPathComponent("source", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let seed = source.appendingPathComponent("seed.lx")
+        let imported = source.appendingPathComponent("custom.lx")
+        try Data([1]).write(to: seed)
+        try Data([2]).write(to: imported)
+
+        let library = DictionaryLibrary(root: root.appendingPathComponent("library", isDirectory: true))
+        let fallback = try library.snapshot(bundledSeed: seed)
+        XCTAssertEqual(fallback.base.count, 1)
+        XCTAssertEqual(fallback.activeBaseID, "bundled-seed")
+        XCTAssertTrue(try library.paths(bundledSeed: seed).baseIsBundled)
+
+        let selected = try library.importBase(from: imported, bundledSeed: seed)
+        XCTAssertEqual(selected.base.count, 2)
+        XCTAssertEqual(selected.activeBaseID, "bundled-seed")
+        XCTAssertTrue(try library.paths(bundledSeed: seed).baseIsBundled)
+
+        let switched = try library.selectBase(
+            selected.base.first(where: { $0.id != "bundled-seed" })!.id,
+            bundledSeed: seed
+        )
+        XCTAssertFalse(switched.base.first(where: { $0.id == switched.activeBaseID })?.isBundled == true)
+        XCTAssertFalse(try library.paths(bundledSeed: seed).baseIsBundled)
+
+        let replacement = source.appendingPathComponent("replacement.lx")
+        try Data([3]).write(to: replacement)
+        let replaced = try library.importBase(from: replacement, bundledSeed: seed)
+        XCTAssertEqual(replaced.base.count, 3)
+        XCTAssertEqual(replaced.activeBaseID, switched.activeBaseID)
+    }
+}

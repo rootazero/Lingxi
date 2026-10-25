@@ -39,6 +39,27 @@ final class HostDomainConfigTests: XCTestCase {
         XCTAssertEqual(config.domainPath, domain.path)
     }
 
+    func testInstalledBundleResolvesMultipleManagedExtensionsSeparately() throws {
+        let support = try Self.makeTemporaryDirectory()
+        let bundleRoot = try Self.makeTemporaryDirectory()
+        defer { Self.remove(support); Self.remove(bundleRoot) }
+
+        let extensionDirectory = support.appendingPathComponent("Lingxi/dictionaries/extensions", isDirectory: true)
+        try FileManager.default.createDirectory(at: extensionDirectory, withIntermediateDirectories: true)
+        let first = extensionDirectory.appendingPathComponent("one.lx")
+        let second = extensionDirectory.appendingPathComponent("two.lx")
+        try Data([1]).write(to: first)
+        try Data([2]).write(to: second)
+        let state = "{\"activeBaseID\":\"bundled-seed\",\"enabledExtensionIDs\":[\"one.lx\",\"two.lx\"]}"
+        try Data(state.utf8).write(to: support.appendingPathComponent("Lingxi/dictionaries/state.json"))
+
+        let bundle = try Self.makeBundle(in: bundleRoot, seedContents: Data([3]))
+        let config = HostConfig.installedBundle(bundle: bundle, applicationSupportDirectory: support)
+
+        XCTAssertEqual(config.domainPaths.map { URL(fileURLWithPath: $0).lastPathComponent }, ["one.lx", "two.lx"])
+        XCTAssertEqual(config.domainPath.split(separator: "\n").map { URL(fileURLWithPath: String($0)).lastPathComponent }, ["one.lx", "two.lx"])
+    }
+
     func testInstalledBundleLeavesDomainEmptyWhenMissing() throws {
         let support = try Self.makeTemporaryDirectory()
         let bundleRoot = try Self.makeTemporaryDirectory()

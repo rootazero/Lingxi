@@ -956,14 +956,25 @@ unsafe fn create_impl_with_domain(
         Err(_) => return Err(LxStatus::InvalidArgument),
     };
 
+    let domain_paths = domain
+        .into_iter()
+        .flat_map(|path| {
+            path.to_string_lossy()
+                .split('\n')
+                .map(PathBuf::from)
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
     // 领域词典缺失按「词库不可用」上报，而不是悄悄退化成纯 base：宿主显式传了路径，
     // 静默忽略会让用户以为领域词已生效。
-    if let Some(domain_path) = domain
-        && !domain_path.is_file()
-    {
+    if domain_paths.iter().any(|path| !path.is_file()) {
         return Err(LxStatus::NotFound);
     }
-    let mut base = match Base::open_with_domain(&dict_path, domain) {
+    let domain_refs = domain_paths
+        .iter()
+        .map(PathBuf::as_path)
+        .collect::<Vec<_>>();
+    let mut base = match Base::open_with_domains(&dict_path, &domain_refs) {
         Ok(base) => base,
         // 缺失/不可读的文件归为 NOT_FOUND；其余载入失败是内部错误。
         Err(Error::Io(_)) => return Err(LxStatus::NotFound),

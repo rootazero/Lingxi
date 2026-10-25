@@ -252,6 +252,13 @@ public final class InputController: IMKInputController {
         )
     }
 
+    /// 重新加载当前词库；只替换 Rust 句柄，不重启输入法进程。
+    @MainActor
+    public func reloadDictionaries() throws {
+        guard let bridge else { return }
+        _ = try bridge.reloadDictionaries(Self.initialHostConfig(store: configStore))
+    }
+
     /// 无活动控制器时的持久化入口（偏好窗口 inactive branch 专用）。
     ///
     /// 先复用写路径的 `schemeCodeThrowing` 校验方案（未知方案抛

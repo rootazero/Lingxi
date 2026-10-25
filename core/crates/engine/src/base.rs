@@ -58,16 +58,26 @@ impl Base {
         Base::open_with_domain(path, None)
     }
 
+    /// 同时打开 base 与可选的多份领域词典。
+    pub fn open_with_domains(path: &Path, domains: &[&Path]) -> Result<Base, Error> {
+        let mut base = Base::open_base(path)?;
+        if !domains.is_empty() {
+            let dictionaries = domains
+                .iter()
+                .map(|domain_path| Dictionary::open(domain_path))
+                .collect::<Result<Vec<_>, _>>()?;
+            base.domain = Some(Dictionary::merge(dictionaries)?);
+        }
+        Ok(base)
+    }
+
     /// 同时打开 base 与可选领域词典。
     ///
     /// 领域词典按普通 `Dictionary` 加载，**不**读 `BOFF`/`BSUC`/`SSUC`：它的产物用
     /// `--max-successors 0` 构建，不携带可用的转移统计，也不得伪装成 base 语言模型。
     pub fn open_with_domain(path: &Path, domain: Option<&Path>) -> Result<Base, Error> {
-        let mut base = Base::open_base(path)?;
-        if let Some(domain_path) = domain {
-            base.domain = Some(Dictionary::open(domain_path)?);
-        }
-        Ok(base)
+        let domains = domain.into_iter().collect::<Vec<_>>();
+        Base::open_with_domains(path, &domains)
     }
 
     fn open_base(path: &Path) -> Result<Base, Error> {
@@ -102,6 +112,7 @@ impl Base {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dict::Entry;
     use format::{Kind, Writer};
     use lm::LmTables;
     use pinyin::TABLE_HASH;
@@ -156,6 +167,32 @@ mod tests {
         let base = Base::open(&lx).unwrap();
         assert!(base.lm.is_none());
         assert!(Base::from_tsv(SAMPLE).unwrap().lm.is_none());
+    }
+
+    #[test]
+    fn opens_multiple_domain_dictionaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let base_path = dir.path().join("base.lx");
+        Base::from_tsv(SAMPLE)
+            .unwrap()
+            .dict
+            .save(&base_path, 1)
+            .unwrap();
+        let first_path = dir.path().join("first.lx");
+        Dictionary::from_entries(vec![Entry::new("好", "hao", 2).unwrap()])
+            .unwrap()
+            .save(&first_path, 1)
+            .unwrap();
+        let second_path = dir.path().join("second.lx");
+        Dictionary::from_entries(vec![Entry::new("号", "hao", 2).unwrap()])
+            .unwrap()
+            .save(&second_path, 1)
+            .unwrap();
+
+        let base =
+            Base::open_with_domains(&base_path, &[first_path.as_path(), second_path.as_path()])
+                .unwrap();
+        assert_eq!(base.domain.as_ref().map(Dictionary::len), Some(2));
     }
 
     #[test]

@@ -117,6 +117,19 @@ public final class RustFFIBackend: HostBackend {
         self.handle = handle
     }
 
+    /// 词库切换是同一输入法进程内的热替换：先建立新句柄，成功后再销毁旧句柄。
+    public func reloadDictionaries(_ config: HostConfig) throws -> FrameSnapshot {
+        guard handle != nil else { throw Self.destroyed() }
+        let replacement = try RustFFIBackend(config: config)
+        replacement.learningEnabled = learningEnabled
+        let oldHandle = handle
+        handle = replacement.handle
+        replacement.handle = nil
+        if let oldHandle { lx_host_destroy(oldHandle) }
+        guard let handle else { throw Self.destroyed() }
+        return try Self.currentFrame(handle)
+    }
+
     deinit {
         destroy()
     }

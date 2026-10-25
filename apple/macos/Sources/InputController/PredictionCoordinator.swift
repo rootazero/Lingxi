@@ -384,7 +384,8 @@ public final class TrackBCoordinator {
     /// proof 只在 Success 且有核实回执时附带（Rust 拒绝 Failure/Unknown + proof）。
     public func committed(frameGeneration: UInt64, outcome: AICommitOutcome, receipt: OwnCommitReceipt? = nil) {
         guard host != nil else { return }
-        invalidateCloudRequests()
+        // Preserve in-flight L2 requests; Rust generation/stamp checks reject stale results naturally.
+        discardPendingL2Surface()
         dismissContinuation()
         publisher?.clearV2Order(.commit)
         segmentCounter &+= 1

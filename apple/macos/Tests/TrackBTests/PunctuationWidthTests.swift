@@ -434,7 +434,7 @@ final class PunctuationWidthTests: XCTestCase {
             ("?", 44, [.shift], "？"),
             ("!", 18, [.shift], "！"),
             ("`", 50, [], "·"),
-            ("-", 27, [], "－"),
+            ("-", 27, [], "-"), // 键盘符号按主干约定保留 ASCII，不参与标点宽度转换。
             ("_", 27, [.shift], "—"),
         ]
         for (characters, keyCode, modifiers, expected) in cases {

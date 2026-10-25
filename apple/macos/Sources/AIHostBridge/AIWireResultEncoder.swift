@@ -100,6 +100,12 @@ public struct AIL2WireResultWriter {
         appendU64(span.end)
     }
 
+    public mutating func appendPaddingToCapacity(_ capacity: Int) {
+        let padding = capacity - bytes.count
+        guard padding > 0 else { return }
+        bytes.append(contentsOf: repeatElement(0, count: padding))
+    }
+
     public mutating func appendTopLevelPrefix() {
         appendU32(AIL2WireTag.schema)
         appendU32(AIL2WireTag.resultDelivery)
@@ -257,9 +263,10 @@ public enum AIL2WireResultEncoder {
         try appendCandidateList(&w, list: payload.candidates)
         try appendAssociationList(&w, list: payload.associations)
         try appendDecision(&w, decision: payload.decision, stamp: payload.stamp)
-        let data = Data(w.bytes)
-        guard data.count <= AIL2WireResultLimit.ownedBytes else { throw AIL2WireResultError.oversizedPayload }
-        return data
+        guard w.bytes.count <= AIL2WireResultLimit.ownedBytes else { throw AIL2WireResultError.oversizedPayload }
+        // Pad to ownedBytes to match Rust `Writer::into_bytes()` envelope behavior.
+        w.appendPaddingToCapacity(AIL2WireResultLimit.ownedBytes)
+        return Data(w.bytes)
     }
 
     /// The result ABI retains legacy proof slots for layout compatibility. They
@@ -520,7 +527,7 @@ private func appendCandidateList(_ w: inout AIL2WireResultWriter,
         w.appendU32(candidateSourceWire(c.source))
         w.appendU32(UInt32(c.model_confidence_bps))
     }
-    w.appendListPadding(list.count)
+    // Rust Writer::list_bounded already adds padding; manual padding here would duplicate it.
 }
 
 private func appendAssociationList(_ w: inout AIL2WireResultWriter,
@@ -535,7 +542,7 @@ private func appendAssociationList(_ w: inout AIL2WireResultWriter,
         w.appendU64(0)
         w.appendDigest([UInt8](repeating: 0, count: AIL2WireResultLimit.digestBytes))
     }
-    w.appendListPadding(list.count)
+    // Rust Writer::list_bounded already adds padding; manual padding here would duplicate it.
 }
 
 private func associationModeWire(_ mode: AIL2AssociationMode) -> UInt32 {

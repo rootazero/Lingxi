@@ -380,6 +380,10 @@ public final class CandidatePanelController {
     /// 与云端 L2 共用同一套补充槽渲染 / 高亮 / 提交路径；云端 L2 存在时英文候选
     /// 一律让位，两套来源不会同时出现在面板上。传空数组即清除。
     public func setEnglishSupplements(_ supplements: [L2SupplementCandidate]) {
+        applyEnglishSupplements(supplements, refresh: true)
+    }
+
+    private func applyEnglishSupplements(_ supplements: [L2SupplementCandidate], refresh: Bool) {
         var accepted: [L2SupplementCandidate] = []
         var seenTexts: Set<String> = []
         for supplement in supplements where accepted.count < 2 {
@@ -389,7 +393,7 @@ public final class CandidatePanelController {
         }
         guard accepted != englishSupplementMirror else { return }
         englishSupplementMirror = accepted
-        applyEffectiveSupplements()
+        applyEffectiveSupplements(refresh: refresh)
     }
 
     // MARK: - lead 英文槽（整词精确命中）
@@ -405,6 +409,10 @@ public final class CandidatePanelController {
     /// `numberedRows` / `firstRowCount`，不改写任何 L1 身份，也不影响补充槽。
     /// 传 `nil` 即清除；非英文 / 空文本 / 缺组合的候选被忽略。
     public func setLeadEnglish(_ candidate: L2SupplementCandidate?) {
+        applyLeadEnglish(candidate, refresh: true)
+    }
+
+    private func applyLeadEnglish(_ candidate: L2SupplementCandidate?, refresh: Bool) {
         var accepted: L2SupplementCandidate?
         if let candidate, candidate.isEnglish, !candidate.text.isEmpty,
            candidate.englishComposition?.isEmpty == false {
@@ -428,7 +436,7 @@ public final class CandidatePanelController {
         }
         listView.leadEnglish = accepted
         listView.leadEnglishHighlight = leadEnglishFocused
-        refreshIfVisible()
+        if refresh { refreshIfVisible() }
     }
 
     /// 当前 lead 英文槽（测试与诊断用）；`nil` 表示没有整词精确命中。
@@ -475,14 +483,14 @@ public final class CandidatePanelController {
     }
 
     /// 重算生效的补充槽：云端 L2 优先，其次本地英文词表。
-    private func applyEffectiveSupplements() {
+    private func applyEffectiveSupplements(refresh: Bool = true) {
         let effective = l2SupplementMirror.isEmpty ? englishSupplementMirror : l2SupplementMirror
         guard !effective.isEmpty else {
             supplementMirror = []
             supplementHighlightIndex = nil
             listView.l2Highlight = nil
             listView.supplements = []
-            refreshIfVisible()
+            if refresh { refreshIfVisible() }
             return
         }
         supplementMirror = effective
@@ -495,7 +503,7 @@ public final class CandidatePanelController {
         supplementFrameGeneration = lastFrame?.generation
         listView.supplements = effective
         listView.l2Highlight = supplementHighlightIndex
-        refreshIfVisible()
+        if refresh { refreshIfVisible() }
     }
 
     /// 丢弃已注入的补充候选（不触发重绘；调用方负责刷新）。
@@ -699,6 +707,34 @@ public final class CandidatePanelController {
         listView.snapshot = frame
         guard let panel, panel.isVisible else { return }
         refresh(panel: panel)
+    }
+
+    /// Shift ASCII 组合专用的单次面板更新：先安装帧和英文槽，再只做一次布局/定位。
+    public func showShiftASCIIComposition(
+        frame: FrameSnapshot,
+        cursorRect: NSRect,
+        targetScreen: NSScreen?,
+        lead: L2SupplementCandidate?,
+        supplements: [L2SupplementCandidate]
+    ) {
+        let newComposition = beginCompositionIfNeeded()
+        dropStaleSupplements(for: frame.generation, newComposition: newComposition)
+        lastFrame = frame
+        listView.message = nil
+        listView.snapshot = frame
+        lastViewport = nil
+        lastVisible = nil
+        lastNumberMetrics = nil
+        listView.viewport = nil
+        listView.visibleSnapshot = nil
+        listView.numberMetrics = nil
+        applyLeadEnglish(lead, refresh: false)
+        applyEnglishSupplements(supplements, refresh: false)
+        if leadEnglishMirror == nil, !supplementMirror.isEmpty {
+            supplementHighlightIndex = 0
+            listView.l2Highlight = 0
+        }
+        present(cursorRect: cursorRect, targetScreen: targetScreen)
     }
 
     /// 显示一条非敏感的宿主提示（例如「词库不可用」，§9.4）。

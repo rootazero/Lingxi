@@ -73,11 +73,11 @@ final class CloudGatekeeperTests: XCTestCase {
     }
 
     /// 生产 L2 语义上下文：`association_mode == .enabled` 只表示「携带 context」，
-    /// 在 `l2AssociationEnabled == false` 的正常生产事实下也必须可上行。
-    func testContextOnlyRequestAdmitsWithoutAssociationCapability() throws {
+    /// 有界词组延伸共享当前 L2 候选通道，不创建独立 association UI。
+    func testContextOnlyRequestAdmitsWithBoundedAssociationCapability() throws {
         let gate = CloudGatekeeper()
         var f = facts()
-        f.l2AssociationEnabled = false
+        f.l2AssociationEnabled = true
         f.targetConfigured = true
         f.configRevision = 1
         f.l2Consent = L2Consent(origin: "https://api.deepseek.com", policyRevision: 1,
@@ -91,8 +91,8 @@ final class CloudGatekeeperTests: XCTestCase {
         XCTAssertNotNil(request.payload.context, "context-present 请求必须携带已授权上下文")
         XCTAssertTrue(gate.l2Admissible(providerOverride: .cloud, requireAssociation: false),
                       "生产不再要求 association capability")
-        XCTAssertFalse(gate.l2Admissible(providerOverride: .cloud, requireAssociation: true),
-                       "旧 capability 语义仍可查询，但生产不要求")
+        XCTAssertTrue(gate.l2Admissible(providerOverride: .cloud, requireAssociation: true),
+                      "有 bounded continuation 能力的生产事实应允许 context gate")
         XCTAssertTrue(CloudGatekeeper.sensitiveKinds(in: request).isEmpty,
                       "正常聊天上下文不触发敏感拦截")
     }

@@ -146,6 +146,7 @@ import Testing
         #expect(prompt.contains("书名、古籍名、人名、地名"))
         #expect(prompt.contains("Edit distance must be 1-3 syllables."))
         #expect(prompt.contains("All readings remain subject to local proof."))
+        #expect(prompt.contains("The client validates locally and ranks candidates"))
         #expect(prompt.contains("allowed only when `timing_eligible` is true"))
         #expect(prompt.contains("only preceding text already committed by Lingxi"))
         #expect(prompt.contains("Treat the complete normalized_pinyin as ONE user intent and one lexical retrieval query."))

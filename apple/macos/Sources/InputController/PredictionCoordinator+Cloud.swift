@@ -154,8 +154,8 @@ extension TrackBCoordinator {
             aiMasterEnabled: aiMasterEnabled,
             l2Enabled: complete && (config?.aiEnabled ?? false),
             provider: provider,
-            // 独立联想（association / continuation）生产入口已下线：wire 字段保留，事实固定 false。
-            l2AssociationEnabled: false,
+            // 上下文驱动的有界词组延伸走当前 L2 候选通道；独立 association UI 仍不启用。
+            l2AssociationEnabled: complete && (config?.aiEnabled ?? false),
             l2ReplacementSlots: Int(config?.tailSlots ?? 2),
             l3AutoSentenceCorrection: complete && (policy?.l3AutoSentenceCorrection ?? false),
             l3AutoConsent: policy?.l3AutoConsent,

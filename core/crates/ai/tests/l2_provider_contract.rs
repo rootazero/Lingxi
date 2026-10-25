@@ -143,6 +143,11 @@ fn word(text: &str, pinyin: &str) -> L2ProviderWord {
         evidence: None,
     }
 }
+fn word_with_confidence(text: &str, pinyin: &str, confidence: u16) -> L2ProviderWord {
+    let mut word = word(text, pinyin);
+    word.model_confidence_bps = confidence;
+    word
+}
 fn response(words: Vec<L2ProviderWord>) -> L2ProviderResponse {
     L2ProviderResponse {
         words,
@@ -279,6 +284,74 @@ fn bird_context_reaches_feixiang_request_and_keeps_candidates_proven() {
     assert_eq!(validated.registration_input().0.len(), 2);
     assert_eq!(validated.registration_input().0[0].text, "飞向");
     assert_eq!(validated.registration_input().0[1].text, "飞翔");
+}
+
+#[test]
+fn validates_later_valid_candidates_after_an_early_invalid_candidate() {
+    let (e, stamp) = example_engine(
+        &[
+            ("你", "ni"),
+            ("好", "hao"),
+            ("拟", "ni"),
+            ("号", "hao"),
+            ("妮", "ni"),
+        ],
+        b"nihao",
+    );
+    let request = request_for_stamp(
+        &stamp,
+        AssociationMode::DisabledWithoutContext,
+        context_digest(None).unwrap(),
+    );
+    let response = L2ProviderResponse {
+        words: vec![
+            word("坏坏", "ni hao"),
+            word("你好", "ni hao"),
+            word("拟好", "ni hao"),
+            word("妮好", "ni hao"),
+            word("你号", "ni hao"),
+        ],
+        decision: None,
+        associations: Vec::new(),
+    };
+
+    let validated = response
+        .validate_locally(&request, &request, None, &[], |claim, stamp| {
+            if claim.text == "坏坏" {
+                None
+            } else {
+                e.prove_l2_candidate(claim, stamp).ok()
+            }
+        })
+        .unwrap();
+
+    assert_eq!(validated.registration_input().0.len(), 4);
+}
+
+#[test]
+fn ranks_valid_candidates_by_model_confidence() {
+    let (e, stamp) = example_engine(&[("你", "ni"), ("好", "hao"), ("拟", "ni")], b"nihao");
+    let request = request_for_stamp(
+        &stamp,
+        AssociationMode::DisabledWithoutContext,
+        context_digest(None).unwrap(),
+    );
+    let response = L2ProviderResponse {
+        words: vec![
+            word_with_confidence("拟好", "ni hao", 1_000),
+            word_with_confidence("你好", "ni hao", 9_000),
+        ],
+        decision: None,
+        associations: Vec::new(),
+    };
+
+    let validated = response
+        .validate_locally(&request, &request, None, &[], |claim, stamp| {
+            e.prove_l2_candidate(claim, stamp).ok()
+        })
+        .unwrap();
+
+    assert_eq!(validated.registration_input().0[0].text, "你好");
 }
 
 fn validate(

@@ -269,34 +269,40 @@ impl L2Result {
         }
         let stamp = current.registration_stamp();
         let mut candidates = Vec::new();
-        for candidate in self
+        for (index, (candidate, confidence)) in self
             .replacement_candidates
             .iter()
-            .map(|candidate| &**candidate)
-            .chain(extra_candidate.as_ref())
+            .map(|candidate| (&**candidate, candidate.model_confidence_bps()))
+            .chain(extra_candidate.as_ref().map(|candidate| (candidate, 0)))
+            .enumerate()
         {
             if candidates
                 .iter()
-                .any(|old: &ValidatedL2Candidate| old.text == candidate.text)
+                .any(|(old, _): &(ValidatedL2Candidate, usize)| old.text == candidate.text)
             {
                 continue;
             }
             let Some(proof) = prove_reading(candidate, &stamp) else {
                 continue;
             };
-            if let Ok(validated) =
-                ValidatedL2Candidate::from_local_proof(candidate.clone(), &stamp, &proof)
-            {
-                candidates.push(validated);
-            }
-            if candidates.len() == L2_MAX_CANDIDATES {
-                break;
+            if let Ok(validated) = ValidatedL2Candidate::from_local_proof_with_confidence(
+                candidate.clone(),
+                &stamp,
+                &proof,
+                confidence,
+            ) {
+                candidates.push((validated, index));
             }
         }
+        rank_validated_candidates(&mut candidates);
         let result = L2Result {
             schema_version: AI_CONTRACT_SCHEMA,
             request: current.clone(),
-            replacement_candidates: candidates,
+            replacement_candidates: candidates
+                .into_iter()
+                .take(L2_MAX_CANDIDATES)
+                .map(|(candidate, _)| candidate)
+                .collect(),
             associations: Vec::new(),
             decision: self.decision.clone(),
         };
@@ -307,7 +313,40 @@ impl L2Result {
         })
     }
 }
-/// Enumerated Provider value.
+fn rank_validated_candidates(candidates: &mut [(ValidatedL2Candidate, usize)]) {
+    candidates.sort_by(|(left, left_index), (right, right_index)| {
+        right
+            .model_confidence_bps()
+            .cmp(&left.model_confidence_bps())
+            .then_with(|| proof_rank(right.proof_kind).cmp(&proof_rank(left.proof_kind)))
+            .then_with(|| fuzzy_distance(left).cmp(&fuzzy_distance(right)))
+            .then_with(|| left.text.cmp(&right.text))
+            .then_with(|| left_index.cmp(right_index))
+    });
+}
+
+fn proof_rank(kind: ProofKind) -> u8 {
+    match kind {
+        ProofKind::Exact => 3,
+        ProofKind::BoundedContinuation => 2,
+        ProofKind::Correction => 1,
+        ProofKind::DeterministicNormalized => 0,
+    }
+}
+
+fn fuzzy_distance(candidate: &ValidatedL2Candidate) -> usize {
+    candidate
+        .typed_syllables
+        .iter()
+        .zip(candidate.normalized_syllables.iter())
+        .filter(|(typed, normalized)| typed != normalized)
+        .count()
+        + candidate
+            .typed_syllables
+            .len()
+            .abs_diff(candidate.normalized_syllables.len())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AssociationKind {
     Association,
@@ -394,13 +433,13 @@ impl LocallyValidatedL2Result {
 impl L2ProviderResponse {
     /// `prove_reading` MUST call the local Engine reading/key prover for this
     /// text, not decode a Provider-supplied ParseProof. Equality fingerprints
-    /// are deliberately not authentication. `current_page` is the local L1 view.
+    /// are deliberately not authentication. `first_row` is the L1 first-row view.
     pub fn validate_locally(
         &self,
         request: &L2RequestStamp,
         current: &L2RequestStamp,
         context: Option<&ContextRecord>,
-        current_page: &[String],
+        first_row: &[String],
         prove_reading: impl FnMut(
             &L2CandidateClaim,
             &L2RegistrationStamp,
@@ -410,7 +449,7 @@ impl L2ProviderResponse {
             request,
             current,
             context,
-            current_page,
+            first_row,
             None,
             prove_reading,
         )
@@ -425,7 +464,7 @@ impl L2ProviderResponse {
         request: &L2RequestStamp,
         current: &L2RequestStamp,
         context: Option<&ContextRecord>,
-        current_page: &[String],
+        first_row: &[String],
         extra_candidate: Option<L2CandidateClaim>,
         mut prove_reading: impl FnMut(
             &L2CandidateClaim,
@@ -444,46 +483,46 @@ impl L2ProviderResponse {
         self.validate_budget()?;
         let stamp = request.registration_stamp();
         let mut pending = Vec::new();
-        for word in &self.words {
+        for (index, word) in self.words.iter().enumerate() {
             let Some((candidate, confidence)) = word.local_claim(&stamp) else {
                 continue;
             };
-            if current_page.contains(&candidate.text)
-                || pending
-                    .iter()
-                    .any(|(old, _): &(L2CandidateClaim, u16)| old.text == candidate.text)
+            if pending
+                .iter()
+                .any(|(old, _, _): &(L2CandidateClaim, u16, usize)| old.text == candidate.text)
             {
                 continue;
             }
-            pending.push((candidate, confidence));
-            if pending.len() == L2_MAX_CANDIDATES {
-                break;
-            }
+            pending.push((candidate, confidence, index));
         }
+        let extra_index = self.words.len();
         for candidate in extra_candidate.into_iter() {
-            if current_page.contains(&candidate.text)
-                || pending
-                    .iter()
-                    .any(|(old, _): &(L2CandidateClaim, u16)| old.text == candidate.text)
+            if pending
+                .iter()
+                .any(|(old, _, _): &(L2CandidateClaim, u16, usize)| old.text == candidate.text)
             {
                 continue;
             }
-            pending.push((candidate, 0));
-            if pending.len() == L2_MAX_CANDIDATES {
-                break;
-            }
+            pending.push((candidate, 0, extra_index));
         }
         let mut candidates = Vec::new();
-        for (candidate, confidence) in pending {
+        for (candidate, confidence, index) in pending {
             let Some(proof) = prove_reading(&candidate, &stamp) else {
                 continue;
             };
             if let Ok(validated) = ValidatedL2Candidate::from_local_proof_with_confidence(
                 candidate, &stamp, &proof, confidence,
             ) {
-                candidates.push(validated);
+                candidates.push((validated, index));
             }
         }
+        rank_validated_candidates(&mut candidates);
+        let candidates = candidates
+            .into_iter()
+            .filter(|(candidate, _)| !first_row.contains(&candidate.text))
+            .take(L2_MAX_CANDIDATES)
+            .map(|(candidate, _)| candidate)
+            .collect();
         let associations = self.clean_associations(request);
         let result = L2Result {
             schema_version: AI_CONTRACT_SCHEMA,

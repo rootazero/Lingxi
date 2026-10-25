@@ -75,6 +75,7 @@ SEED_NOTICE="${REPO_ROOT}/core/data/out/NOTICE-seed.txt"
 # 英文词表安装产物（`make english-pack`）。它只是数据资产：随包同步替换，运行时由宿主
 # 进程从 bundle 读文件，不联网、不写用户目录，也**不**进任何 .lx。
 ENGLISH_WORDS="${REPO_ROOT}/core/data/out/english-words.tsv"
+ENGLISH_RESOURCE_HEADER="# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories"
 INFOPLIST_SRC="${PACKAGE_DIR}/Sources/MacInputMethodApp/Info.plist"
 ICON_RESOURCES_DIR="${PACKAGE_DIR}/Sources/MacInputMethodApp/Resources"
 APP_ICON_NAME="AppIcon.icns"
@@ -174,6 +175,8 @@ fi
 [[ -f "${SEED_NOTICE}" ]] || fail "缺少 NOTICE-seed.txt: ${SEED_NOTICE}。请先在 core/ 运行 make seed"
 [[ -f "${ENGLISH_WORDS}" ]] || fail "缺少 english-words.tsv: ${ENGLISH_WORDS}。请先在 core/ 运行 make english-pack"
 [[ -s "${ENGLISH_WORDS}" ]] || fail "english-words.tsv 为空: ${ENGLISH_WORDS}"
+[[ "$(head -n 1 "${ENGLISH_WORDS}")" == "${ENGLISH_RESOURCE_HEADER}" ]] \
+  || fail "english-words.tsv 不是 english-resource-v2；请在 core/ 运行 make english-pack（禁止用 v1 资源发布）"
 [[ -f "${PACKAGE_DIR}/Package.swift" ]] || fail "缺少 Package.swift: ${PACKAGE_DIR}/Package.swift"
 # 图标是入库资源：构建期只检查并拷贝，不渲染（渲染需 design/ 源与 sips，属生成期职责）。
 for icon in "${APP_ICON_NAME}" "${MENUBAR_ICON_NAME}"; do

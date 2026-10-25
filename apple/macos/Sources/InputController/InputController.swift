@@ -3594,13 +3594,12 @@ extension InputController {
         hasComposition: Bool = false
     ) -> Bool {
         guard modifiers.isDisjoint(with: handedBackModifiers) else { return false }
-        // 物理 `[`/`]`/`-`/`=`（33/30/27/24）在候选面板里是 expand/collapse 与 prev/next page：
+        // 物理 `[`/`]`/`=`（33/30/24）在候选面板里是 expand/collapse 与 next page：
         // 有候选且无 Shift 时必须在字符映射之前交还给候选路径，不得被标点 flush 抢走。
-        // Shift 产生的 `{`/`}`/`_`/`+` 是用户输入的标点（已提交规格，见
-        // `testShiftedLeftBracketWithCandidatesInsertsFullwidthBrace`），不在此交还。
+        // `-` 是用户指定的 ASCII 半角符号，不再作为候选翻页键。
         if hasComposition, hasCandidates, !modifiers.contains(.shift),
            keyCode == HostKeyCode.leftBracket || keyCode == HostKeyCode.rightBracket
-            || keyCode == HostKeyCode.minus || keyCode == HostKeyCode.equal {
+            || keyCode == HostKeyCode.equal {
             return false
         }
         // `[` / `]` 不再交还应用：候选面板的 `[`/`]` 快捷键已在上方按 keyCode 排除，
@@ -3643,12 +3642,8 @@ extension InputController {
     }
 
     private func displayedShiftEnglishWord(_ word: String, typed: String) -> String {
-        let letters = typed.unicodeScalars.filter { CharacterSet.letters.contains($0) }
-        guard !letters.isEmpty else { return word }
-        if letters.allSatisfy({ CharacterSet.uppercaseLetters.contains($0) }) {
-            return word.uppercased()
-        }
-        return word
+        guard word.caseInsensitiveCompare(typed) == .orderedSame else { return word }
+        return typed
     }
 
     private func displayShiftASCIIComposition(client: any IMKTextInput) {

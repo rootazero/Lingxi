@@ -410,10 +410,22 @@ public final class CandidatePanelController {
            candidate.englishComposition?.isEmpty == false {
             accepted = candidate
         }
-        guard accepted != leadEnglishMirror else { return }
+        if accepted != nil {
+            supplementHighlightIndex = nil
+            listView.l2Highlight = nil
+        }
+        guard accepted != leadEnglishMirror else {
+            if accepted != nil {
+                leadEnglishFocused = true
+                listView.leadEnglishHighlight = true
+            }
+            return
+        }
         leadEnglishMirror = accepted
         leadEnglishFocused = accepted != nil
-        if accepted != nil { supplementFrameGeneration = lastFrame?.generation }
+        if accepted != nil {
+            supplementFrameGeneration = lastFrame?.generation
+        }
         listView.leadEnglish = accepted
         listView.leadEnglishHighlight = leadEnglishFocused
         refreshIfVisible()
@@ -433,6 +445,10 @@ public final class CandidatePanelController {
         let next = focused && leadEnglishMirror != nil
         guard next != leadEnglishFocused else { return }
         leadEnglishFocused = next
+        if next {
+            supplementHighlightIndex = nil
+            listView.l2Highlight = nil
+        }
         listView.leadEnglishHighlight = next
         refreshIfVisible()
     }
@@ -462,12 +478,20 @@ public final class CandidatePanelController {
     private func applyEffectiveSupplements() {
         let effective = l2SupplementMirror.isEmpty ? englishSupplementMirror : l2SupplementMirror
         guard !effective.isEmpty else {
-            discardSupplements()
+            supplementMirror = []
+            supplementHighlightIndex = nil
+            listView.l2Highlight = nil
+            listView.supplements = []
             refreshIfVisible()
             return
         }
         supplementMirror = effective
-        supplementHighlightIndex = supplementHighlightIndex.flatMap { effective.indices.contains($0) ? $0 : nil }
+        if leadEnglishFocused {
+            supplementHighlightIndex = nil
+            listView.l2Highlight = nil
+        } else {
+            supplementHighlightIndex = supplementHighlightIndex.flatMap { effective.indices.contains($0) ? $0 : nil }
+        }
         supplementFrameGeneration = lastFrame?.generation
         listView.supplements = effective
         listView.l2Highlight = supplementHighlightIndex
@@ -524,6 +548,8 @@ public final class CandidatePanelController {
     public func setL2Highlight(_ index: Int?) {
         if let index {
             guard supplementMirror.indices.contains(index) else { return }
+            leadEnglishFocused = false
+            listView.leadEnglishHighlight = false
         }
         supplementHighlightIndex = index
         listView.l2Highlight = index
@@ -1130,18 +1156,19 @@ final class CandidateListView: NSView {
     /// 否则英语候选永远画不出来。
     /// 例外 2：lead 英文槽总是插到 L1 第一格之前（见 ``insertingLeadEnglish(into:)``）。
     func currentLayout() -> CandidatePanelLayout? {
+        let column = snapshot.map { resolveNumberColumn(for: $0) } ?? legacyNumberColumn()
         if let snapshot, !snapshot.candidates.isEmpty {
-            return insertingLeadEnglish(into: layout(for: snapshot, column: resolveNumberColumn(for: snapshot)))
+            return insertingLeadEnglish(into: layout(for: snapshot, column: column))
         }
-        if let base = supplementOnlyLayout() { return insertingLeadEnglish(into: base) }
-        return leadOnlyLayout()
+        if let base = supplementOnlyLayout(column: column) { return insertingLeadEnglish(into: base) }
+        return leadOnlyLayout(column: column)
     }
 
     /// 只有 lead 英文槽、既无 L1 也无补充槽的布局（理论上极少见，但不能让 lead 存着不画）。
-    private func leadOnlyLayout() -> CandidatePanelLayout? {
+    private func leadOnlyLayout(column: NumberColumn) -> CandidatePanelLayout? {
         guard let lead = leadEnglish, !lead.text.isEmpty else { return nil }
         let insets = theme.contentInsets
-        supplementNumberColumnWidth = CGFloat(legacyNumberColumn().width)
+        supplementNumberColumnWidth = CGFloat(column.width)
         let width = supplementWidth(lead.text, showsStar: false)
         guard width > 0 else { return nil }
         let cell = CandidateSupplementCell(index: -1, text: lead.text,
@@ -1257,11 +1284,11 @@ final class CandidateListView: NSView {
     /// `appendingSupplementRow` 会把补充行推到空的 base 行下方（留下一条空白带
     /// 并沿用 base 的全宽），所以这里单独起排：面板高度只由这一行决定，
     /// 没有 chevron（`controlFrame` 为 nil，没有 L1 候选就没有可展开的内容）。
-    private func supplementOnlyLayout() -> CandidatePanelLayout? {
+    private func supplementOnlyLayout(column: NumberColumn) -> CandidatePanelLayout? {
         guard !supplements.isEmpty else { return nil }
         let insets = theme.contentInsets
         let rowHeight = theme.rowHeight
-        supplementNumberColumnWidth = CGFloat(legacyNumberColumn().width)
+        supplementNumberColumnWidth = CGFloat(column.width)
         var x = insets.left
         var cells: [CandidateSupplementCell] = []
         cells.reserveCapacity(supplements.count)

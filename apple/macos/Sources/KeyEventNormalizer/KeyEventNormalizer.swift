@@ -207,19 +207,15 @@ public enum KeyEventNormalizer {
             return .candidateSlot(slot: UInt8(index), nowMs: nowMs)
         }
 
-        // 5) `-` / `=` 在有候选时映射为 `candidateRow(delta:)` 私有行动作，由协调器
-        //    在横排下推到下一/上一行首；竖排由控制器转回旧 movePage。归一化器不
-        //    接收布局方向。
-        //    仅在**有组成**时生效：无组成时继续到第 6 步作为普通字符输入
-        //    （与 HEAD 一致：用户可直接输入 `-` / `=`）。
-        //    Shift / CapsLock 参与的 `_`/`+` 是可打印字符，一律交还。
+        // 5) `=` 在有候选时映射为 `candidateRow(delta:)` 私有行动作，由协调器
+        //    在横排下推到下一/上一行首；竖排由控制器转回旧 movePage。`-` 是用户指定的
+        //    半角键盘符号，始终由宿主标点路径处理，不参与候选翻页。
+        //    仅在**有组成**时生效：无组成时继续到第 6 步作为普通字符输入。
+        //    Shift / CapsLock 参与的 `+` 是可打印字符，一律交还。
         if hasComposition, !Self.hasShiftedTextSymbol(stroke),
-           stroke.keyCode == KeyCode.minus || stroke.keyCode == KeyCode.equal {
+           stroke.keyCode == KeyCode.equal {
             guard stroke.modifiers.isDisjoint(with: textModifiers) else { return .passthrough }
-            return .candidateRow(
-                delta: stroke.keyCode == KeyCode.minus ? -1 : 1,
-                nowMs: nowMs
-            )
+            return .candidateRow(delta: 1, nowMs: nowMs)
         }
 
         // 6) 可打印 ASCII 字符 → Char。

@@ -64,6 +64,45 @@ final class LeadEnglishPanelTests: XCTestCase {
 
     // MARK: - 收起横排
 
+    /// lead / 补充槽与实际绘制使用的数字列必须一致，否则尾部截断会把完整英文词画成省略号。
+    func testShiftEnglishSupplementsUseTheRenderedNumberColumn() throws {
+        let frame = FrameSnapshot(generation: 1, sessionId: 1, preedit: [],
+            candidates: [], displayPinyin: "CL", commit: nil, hasMore: false,
+            truncated: false, persistHint: 0, error: nil)
+        panel.show(frame: frame, cursorRect: .zero, targetScreen: nil)
+        panel.setLeadEnglish(lead)
+        panel.setEnglishSupplements([
+            L2SupplementCandidate(english: "CLII", composition: "CL"),
+            L2SupplementCandidate(english: "CLIX", composition: "CL")
+        ])
+
+        let layout = try layout()
+        let column = panel.listView.resolveNumberColumn(for: frame)
+        let leading = CGFloat(column.width) + CandidateListView.numberLabelSpacing
+        let font = panel.listView.theme.candidateFont
+        let requiredLeadWidth = leading + ("CL" as NSString).size(withAttributes: [.font: font]).width
+        let requiredSupplementWidth = leading + ("CLII" as NSString).size(withAttributes: [.font: font]).width
+
+        XCTAssertGreaterThanOrEqual(layout.leadCell?.frame.width ?? 0, requiredLeadWidth)
+        XCTAssertGreaterThanOrEqual(layout.supplementCells.first?.frame.width ?? 0, requiredSupplementWidth)
+    }
+
+    /// lead 聚焦时补充槽不能同时显示第二个高亮胶囊。
+    func testLeadEnglishFocusClearsSupplementHighlight() throws {
+        show(count: 2)
+        panel.setEnglishSupplements([
+            L2SupplementCandidate(english: "CLII", composition: "CL"),
+            L2SupplementCandidate(english: "CLIX", composition: "CL")
+        ])
+        panel.setL2Highlight(0)
+        panel.setLeadEnglish(lead)
+
+        let layout = try layout()
+        XCTAssertTrue(layout.leadHighlight)
+        XCTAssertNil(layout.supplementHighlight)
+        XCTAssertNil(layout.l1Highlight)
+    }
+
     /// lead 与 L1 首行同基线、画在第一格之前，L1 整体右移，chevron 与宽度跟随。
     func testLeadCellSitsBeforeFirstL1CellAndShiftsTheRowRight() throws {
         show(count: 3)

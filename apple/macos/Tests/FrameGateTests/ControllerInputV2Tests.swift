@@ -535,24 +535,31 @@ final class ControllerInputV2Tests: XCTestCase {
         XCTAssertTrue(halfwidth.backend.rejected.isEmpty)
     }
 
-    /// 有 composition（有候选）时，无 Shift 的 `-`/`=` 仍是面板翻页，不上屏任何文本。
-    func testMinusAndEqualsDuringCompositionStayPanelNavigation() throws {
-        for (character, keyCode) in [("-", 27), ("=", 24)] as [(String, UInt16)] {
+    /// @#%^&*- 必须在已有中文组合时也直接以 ASCII 半角上屏，不再把 `-` 当候选翻页键。
+    func testKeyboardPunctuationStaysAsciiDuringComposition() throws {
+        let cases: [(String, String, UInt16, NSEvent.ModifierFlags)] = [
+            ("@", "2", 19, [.shift]),
+            ("#", "3", 20, [.shift]),
+            ("%", "5", 23, [.shift]),
+            ("^", "6", 22, [.shift]),
+            ("&", "7", 26, [.shift]),
+            ("*", "8", 28, [.shift]),
+            ("-", "-", 27, [])
+        ]
+        for (character, ignoring, keyCode, modifiers) in cases {
             let h = try makeHarness(backendCandidates: ["你", "你"])
             XCTAssertTrue(h.controller.handle(keyEvent("n", keyCode: 45), client: h.client))
             XCTAssertTrue(h.controller.handle(keyEvent("i", keyCode: 34), client: h.client))
-            XCTAssertEqual(h.backend.raw, "ni")
-
             XCTAssertTrue(
                 h.controller.handle(
-                    keyEvent(character, charactersIgnoringModifiers: character, keyCode: keyCode),
+                    keyEvent(character, charactersIgnoringModifiers: ignoring,
+                             keyCode: keyCode, modifiers: modifiers),
                     client: h.client
                 ),
-                "有候选时 `\(character)` 是面板翻页，必须被候选路径消费"
+                "组合中的 `\(character)` 必须被输入法消费"
             )
-            XCTAssertTrue(h.client.inserted.isEmpty, "面板翻页不得上屏 `\(character)`")
-            XCTAssertEqual(h.backend.raw, "ni", "面板翻页不得改变 composition 原文")
-            XCTAssertTrue(h.backend.rejected.isEmpty)
+            XCTAssertEqual(h.client.inserted.last, character,
+                           "组合中的 `\(character)` 必须保持 ASCII 半角")
         }
     }
 
@@ -597,6 +604,36 @@ final class ControllerInputV2Tests: XCTestCase {
         XCTAssertEqual(h.controller.inputMode, .chinese, "临时英文/大写不得切走中文模式")
         XCTAssertEqual(h.backend.raw, "", "大写英文不得喂给 Rust 拼音组合")
         XCTAssertTrue(h.backend.rejected.isEmpty, "大写字母不得喂给只接受 a-z 的组成接口")
+    }
+
+    func testShiftEnglishMixedCaseWordPreservesTypedCaseOnReturn() throws {
+        let h = try makeHarness()
+        h.controller.englishLexicon = EnglishLexiconProvider(
+            data: Data("claude\tcspell-software-terms\n".utf8)
+        )
+
+        let keys: [(String, UInt16, NSEvent.ModifierFlags)] = [
+            ("C", 8, [.shift]),
+            ("l", 37, []),
+            ("A", 0, [.shift]),
+            ("u", 32, []),
+            ("d", 2, []),
+            ("E", 14, [.shift])
+        ]
+        for (character, keyCode, modifiers) in keys {
+            XCTAssertTrue(
+                h.controller.handle(
+                    keyEvent(character, charactersIgnoringModifiers: character.lowercased(),
+                             keyCode: keyCode, modifiers: modifiers),
+                    client: h.client
+                )
+            )
+        }
+
+        XCTAssertEqual(h.client.marked.last, "ClAudE")
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.leadEnglish?.text }, "ClAudE")
+        XCTAssertTrue(h.controller.handle(keyEvent("\r", keyCode: 36), client: h.client))
+        XCTAssertEqual(h.client.inserted, ["ClAudE"])
     }
 
     func testShiftEnglishWordShowsCandidateAndSpaceCommitsIt() throws {

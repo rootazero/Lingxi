@@ -155,6 +155,12 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
         # 已有 Swift 产物不能使 SwiftPM 跳过外部 staticlib 的重新链接。
         self.good_build()
 
+    def test_v1_english_resource_is_rejected_before_build(self):
+        (self.repo / 'core/data/out/english-words.tsv').write_text('apple\tesdb-50\n')
+        result = self.run_build('--no-sign')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('不是 english-resource-v2', result.stdout)
+
     def test_missing_icon_blocks_build_before_compilation(self):
         resources = self.repo / 'apple/macos/Sources/MacInputMethodApp/Resources'
         for name in ['AppIcon.icns', 'MenuBarIcon.tiff']:

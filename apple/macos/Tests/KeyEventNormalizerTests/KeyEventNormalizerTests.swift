@@ -640,19 +640,21 @@ final class KeyEventNormalizerTests: XCTestCase {
         )
     }
 
-    // MARK: - §6.2 行 8：`-` / `=` 翻页，仅在有组成时
+    // MARK: - `=` 翻页，仅在有组成时
 
-    func testMinusAndEqualMovePageWithComposition() {
-        XCTAssertEqual(
-            normalize(stroke(KC.minus, chars: "-"), composition: true),
-            .candidateRow(delta: -1, nowMs: now)
-        )
+    func testEqualMovesPageWithComposition() {
         XCTAssertEqual(
             normalize(stroke(KC.equal, chars: "="), composition: true),
             .candidateRow(delta: 1, nowMs: now)
         )
     }
 
+    func testMinusStaysOrdinaryWithComposition() {
+        XCTAssertEqual(
+            normalize(stroke(KC.minus, chars: "-"), composition: true),
+            .char(0x2D, nowMs: now)
+        )
+    }
     func testMinusAndEqualStayOrdinaryWithStaleCandidatesWithoutComposition() {
         XCTAssertEqual(
             normalize(stroke(KC.minus, chars: "-"), composition: false, candidates: true),

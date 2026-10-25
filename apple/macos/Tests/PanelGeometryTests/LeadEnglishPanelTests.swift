@@ -64,6 +64,26 @@ final class LeadEnglishPanelTests: XCTestCase {
 
     // MARK: - 收起横排
 
+    func testShiftCompositionBatchAppliesFrameAndEnglishSlotsTogether() throws {
+        let frame = FrameSnapshot(generation: 2, sessionId: 1, preedit: [],
+            candidates: [], displayPinyin: "CL", commit: nil,
+            hasMore: false, truncated: false, persistHint: 0, error: nil)
+        let supplements = [
+            L2SupplementCandidate(english: "CLII", composition: "CL"),
+            L2SupplementCandidate(english: "CLIX", composition: "CL")
+        ]
+
+        panel.showShiftASCIIComposition(frame: frame, cursorRect: .zero, targetScreen: nil,
+                                        lead: lead, supplements: supplements)
+
+        XCTAssertEqual(panel.currentFrame?.displayPinyin, "CL")
+        XCTAssertEqual(panel.leadEnglish, lead)
+        XCTAssertEqual(panel.l2Supplements, supplements)
+        let layout = try layout()
+        XCTAssertNotNil(layout.leadCell)
+        XCTAssertEqual(layout.supplementCells.map(\.text), ["CLII", "CLIX"])
+    }
+
     /// lead / 补充槽与实际绘制使用的数字列必须一致，否则尾部截断会把完整英文词画成省略号。
     func testShiftEnglishSupplementsUseTheRenderedNumberColumn() throws {
         let frame = FrameSnapshot(generation: 1, sessionId: 1, preedit: [],

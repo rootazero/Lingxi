@@ -3684,12 +3684,13 @@ extension InputController {
         }
         let candidatePanel = self.panel
         MainActor.assumeIsolated {
-            candidatePanel.show(frame: frame, cursorRect: cursor, targetScreen: Self.screen(containing: cursor))
-            candidatePanel.setLeadEnglish(lead)
-            candidatePanel.setEnglishSupplements(supplements)
-            if lead == nil, !supplements.isEmpty {
-                candidatePanel.setL2Highlight(0)
-            }
+            candidatePanel.showShiftASCIIComposition(
+                frame: frame,
+                cursorRect: cursor,
+                targetScreen: Self.screen(containing: cursor),
+                lead: lead,
+                supplements: supplements
+            )
         }
     }
 

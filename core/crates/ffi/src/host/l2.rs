@@ -3,7 +3,7 @@ use super::LxHostInner;
 use crate::ai_host::contracts::{PublicationError, publish_l2};
 use crate::ai_wire::l2_overlay::L2OverlayView;
 use crate::{LxFrame, LxStatus};
-use ai::l2_contract::{BoundedLocalCandidate, L2ProviderResponse, L2ProviderWord, L2Result};
+use ai::l2_contract::{BoundedLocalCandidate, L2Result};
 use ai::{
     CandidateId, CandidateItem, CandidateKind, CandidateSnapshot, CompositionRevision,
     ContextRevision, Generation, L2Overlay, L2OverlayAnchor, L2OverlayConfig, L2OverlayHighlight,
@@ -62,8 +62,12 @@ impl LxHostInner {
         // L2 语义上下文。`l2_request_context()` 只返回经授权、有界的 overlay 上下文，
         // 不读文档、不落盘。
         let context = self.ai.runtime.l2_request_context();
-        // 冻结 wire 语义：`Enabled` 仅表示“本次请求携带 context”，不再表示“联想 UI 可用”，
-        // 也不授予任何返回结果；生产 associations 恒为 `[]`。
+
+        // AssociationMode 的语义：
+        // - Enabled: context 存在（AI 可以返回 exact/correction/association）
+        // - DisabledWithoutContext: context 不存在（AI 只能返回 exact）
+        // 停顿/长输入条件由解码端（Swift CloudCodec）检查，
+        // 不满足时拒绝 association 类型候选。
         let mode = if context.is_some() {
             AssociationMode::Enabled
         } else {
@@ -100,6 +104,16 @@ impl LxHostInner {
             .filter(|s| s.kind == engine::PreeditKind::Committed)
             .map(|s| s.text.as_str())
             .collect::<String>();
+        // Timing eligibility is a scheduler decision, independent of context
+        // capability. It is retained in the provider payload for validation.
+        let decoded_syllables = normalized_pinyin.split_whitespace().count();
+        let timing_eligible = now_ms.saturating_sub(
+            self.ai
+                .runtime
+                .track_bc_cohort_created_ms()
+                .unwrap_or(now_ms),
+        ) >= 500
+            || decoded_syllables > 12;
         let payload = L2ProviderRequest {
             schema_version: 1,
             scheme: local.scheme,
@@ -109,6 +123,7 @@ impl LxHostInner {
             association_mode: mode,
             context,
             l1_preview: Vec::new(),
+            timing_eligible,
         };
         let privacy = if config.mode == ai::L2ProviderMode::Cloud {
             ai::L2Privacy::Cloud
@@ -678,11 +693,11 @@ impl LxHostInner {
         let mut claim = L2CandidateClaim {
             text: decision.target.clone(),
             typed_syllables: base_syllables.clone(), // Phase 2: Supplement uses exact match for now
-            normalized_syllables: base_syllables,
+            normalized_syllables: full_syllables,
             continuation_syllables: suffix_syllables,
             key_span: current.remaining_key_span,
             proof_digest: [1; 32],
-            proof_kind: ProofKind::Exact,
+            proof_kind: ProofKind::BoundedContinuation,
             source: CandidateSource::L2Candidate,
         };
         claim.proof_digest = claim.digest_for(&current.registration_stamp());
@@ -726,11 +741,6 @@ impl LxHostInner {
             );
             return Err(LxStatus::StaleResult);
         }
-        // The compatibility carrier has no trusted proof-bearing fields. The
-        // request identity was checked above; reconstruct candidates through the
-        // raw validator and Engine prover. Associations are detached from the
-        // publication path: the result's association list is ignored so an L2
-        // delivery can never publish an association payload.
         let continuation = result.decision.as_ref().and_then(|decision| {
             self.build_l2_continuation_candidate(
                 current,
@@ -741,34 +751,13 @@ impl LxHostInner {
                 pending.input.payload().context.as_ref(),
             )
         });
-        let raw = L2ProviderResponse {
-            words: result
-                .replacement_candidates
-                .iter()
-                .map(|c| {
-                    let pinyin = c
-                        .normalized_syllables
-                        .iter()
-                        .chain(c.continuation_syllables.iter())
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    L2ProviderWord {
-                        text: c.text.clone(),
-                        pinyin,
-                        evidence: None,
-                    }
-                })
-                .collect(),
-            associations: Vec::new(),
-            decision: None,
-        };
-        let validated = raw
-            .validate_locally_with_extra_candidate(
-                current,
+        // The binary decoder preserves the claim metadata. Re-prove those
+        // claims directly so typed/normalized/continuation readings survive
+        // the local publication boundary.
+        let validated = result
+            .revalidate_locally(
                 current,
                 pending.input.payload().context.as_ref(),
-                &[],
                 continuation,
                 |c, s| match self.engine.prove_l2_candidate(c, s) {
                     Ok(proof) => Some(proof),

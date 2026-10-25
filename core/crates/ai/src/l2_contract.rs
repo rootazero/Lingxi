@@ -102,6 +102,9 @@ pub struct L2ProviderRequest {
     pub association_mode: AssociationMode,
     pub context: Option<ContextRecord>,
     pub l1_preview: Vec<BoundedLocalCandidate>,
+    /// Explicit scheduler eligibility for a bounded continuation. This is
+    /// independent of context capability and survives the retained request.
+    pub timing_eligible: bool,
 }
 impl L2ProviderRequest {
     pub fn validate(&self) -> Result<(), TrackBCError> {
@@ -217,6 +220,8 @@ impl L2Result {
                 + c.text.len()
                 + c.normalized_syllables
                     .iter()
+                    .chain(c.typed_syllables.iter())
+                    .chain(c.continuation_syllables.iter())
                     .map(|s| s.len() + std::mem::size_of::<String>())
                     .sum::<usize>();
         }
@@ -244,8 +249,65 @@ impl L2Result {
         }
         Ok(())
     }
+
+    /// Re-prove candidates decoded from the binary result without converting
+    /// them through the lossy raw provider carrier.
+    pub fn revalidate_locally(
+        &self,
+        current: &L2RequestStamp,
+        context: Option<&ContextRecord>,
+        extra_candidate: Option<L2CandidateClaim>,
+        mut prove_reading: impl FnMut(
+            &L2CandidateClaim,
+            &L2RegistrationStamp,
+        ) -> Option<format::parse_proof::ParseProof>,
+    ) -> Result<LocallyValidatedL2Result, TrackBCError> {
+        self.validate_against(current)?;
+        validate_context(current.association_mode, context)?;
+        if current.context_digest != context_digest(context)? {
+            return Err(TrackBCError::Identity);
+        }
+        let stamp = current.registration_stamp();
+        let mut candidates = Vec::new();
+        for candidate in self
+            .replacement_candidates
+            .iter()
+            .map(|candidate| &**candidate)
+            .chain(extra_candidate.as_ref())
+        {
+            if candidates
+                .iter()
+                .any(|old: &ValidatedL2Candidate| old.text == candidate.text)
+            {
+                continue;
+            }
+            let Some(proof) = prove_reading(candidate, &stamp) else {
+                continue;
+            };
+            if let Ok(validated) =
+                ValidatedL2Candidate::from_local_proof(candidate.clone(), &stamp, &proof)
+            {
+                candidates.push(validated);
+            }
+            if candidates.len() == L2_MAX_CANDIDATES {
+                break;
+            }
+        }
+        let result = L2Result {
+            schema_version: AI_CONTRACT_SCHEMA,
+            request: current.clone(),
+            replacement_candidates: candidates,
+            associations: Vec::new(),
+            decision: self.decision.clone(),
+        };
+        result.validate_against(current)?;
+        Ok(LocallyValidatedL2Result {
+            result,
+            associations: Vec::new(),
+        })
+    }
 }
-/// Enumerated Provider value. Unknown wire strings must be rejected by adapters.
+/// Enumerated Provider value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AssociationKind {
     Association,
@@ -582,12 +644,16 @@ fn validate_context(
     context: Option<&ContextRecord>,
 ) -> Result<(), TrackBCError> {
     match (mode, context) {
+        // Enabled: 必须有 context，并且至少一个 segment 非空
         (AssociationMode::Enabled, Some(c))
             if c.segments.iter().any(|s| !s.text.trim().is_empty()) =>
         {
             c.validate()
         }
+        // DisabledWithoutContext: 允许 context 存在（用于提升 exact/correction），也允许不存在
+        (AssociationMode::DisabledWithoutContext, Some(c)) => c.validate(),
         (AssociationMode::DisabledWithoutContext, None) => Ok(()),
+        // 其他情况（Enabled 但 context 为空或全空白）视为错误
         _ => Err(TrackBCError::Field),
     }
 }

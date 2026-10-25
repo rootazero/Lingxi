@@ -92,10 +92,10 @@ pub struct L2CandidateClaim {
     /// For ProofKind::Exact, this equals normalized_syllables.
     /// For ProofKind::Correction, this may differ from normalized_syllables.
     pub typed_syllables: Vec<Syllable>,
-    /// The canonical syllables for this candidate text (proven against the dictionary).
+    /// The complete canonical reading for this candidate text.
     pub normalized_syllables: Vec<Syllable>,
     /// Syllables and text appended by a context-backed fixed lexical continuation.
-    /// Empty for ordinary exact-pinyin candidates.
+    /// For bounded continuation this is the suffix of `normalized_syllables`.
     pub continuation_syllables: Vec<Syllable>,
     pub key_span: ByteSpan,
     pub proof_digest: Digest,
@@ -174,9 +174,12 @@ impl L2CandidateClaim {
                 // are valid readings of the text.
             }
             ProofKind::BoundedContinuation => {
-                // BoundedContinuation: typed_syllables correspond to a prefix of the candidate
-                // continuation_syllables represent the bounded extension
-                if continuation_count == 0 {
+                // BoundedContinuation: typed_syllables are the current prefix;
+                // continuation_syllables are the bounded suffix of the full reading.
+                if continuation_count == 0
+                    || typed_count + continuation_count != base_count
+                    || self.normalized_syllables[..typed_count] != self.typed_syllables
+                {
                     return Err(ContractError::Proof);
                 }
             }
@@ -189,11 +192,11 @@ impl L2CandidateClaim {
         if !self.text.chars().all(is_han)
             || !bounded_key_span(self.key_span)
             || self.proof_digest == [0; 32]
-            || self.text.chars().count() != base_count + continuation_count
+            || self.text.chars().count() != base_count
             || self.source != CandidateSource::L2Candidate
             || self.normalized_syllables.is_empty()
             || base_count > L2_TEXT_SCALARS
-            || continuation_count > L2_TEXT_SCALARS.saturating_sub(base_count)
+            || continuation_count > 2
             || self
                 .normalized_syllables
                 .iter()

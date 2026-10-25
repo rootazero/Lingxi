@@ -254,7 +254,7 @@ public enum CloudL2Codec {
         
         **EXACT MODE** (`type: "exact"`): The word's `pinyin` MUST match the complete `normalized_pinyin` exactly. Use when user input is correct and you're supplementing dictionary coverage.
         
-        **CORRECTION MODE** (`type: "correction"`): Use when you recognize the user's INTENT but their input has phonetic errors. The word's `pinyin` is the CORRECT reading (may differ from `normalized_pinyin`). Edit distance should be small (1-2 syllables). Must be a real recognized item.
+        **CORRECTION MODE** (`type: "correction"`): Use when you recognize the user's INTENT but their input has phonetic errors. The word's `pinyin` is the CORRECT reading (may differ from `normalized_pinyin`). Edit distance must be 1-3 syllables. Must be a real recognized item.
         Example: input "xue yu xin feng" (wrong) → {"text":"血雨腥风","pinyin":"xue yu xing feng","type":"correction","confidence":0.85}
         
         **ASSOCIATION MODE** (`type: "association"`): A bounded lexical continuation. The `pinyin` must BEGIN with the complete current `normalized_pinyin`, then append a short independently recognized continuation (1-2 syllables). The prefix must match one L1 preview item exactly.
@@ -317,7 +317,8 @@ public enum CloudL2Codec {
         let value = try parseJSONValue(bytes, mapError: { CloudL2CodecError.innerLexical($0) })
         // Dual-read: `schema_version:1` responses may omit `associations` and
         // `decision` entirely (the legacy V1 shape stays accepted).
-        guard case let .object(o) = value, o["schema_version"] == .number(1),
+        guard case let .object(o) = value,
+              case let .number(schema)? = o["schema_version"], (schema == 1 || schema == 2),
               case let .array(words) = o["words"], words.count <= Self.maxWords else {
             throw CloudL2CodecError.innerSchemaMismatch
         }
@@ -392,9 +393,9 @@ public enum CloudL2Codec {
                     reject(.textSyllableCountMismatch)
                     continue
                 }
-                // Validate edit distance is within bound (max 2 syllable differences)
+                // Validate edit distance is within bound (max 3 syllable differences)
                 let distance = editDistance(expectedSyllables, correctedSyllables, maxDistance: 3)
-                guard let validDistance = distance, validDistance > 0, validDistance <= 2 else {
+                guard let validDistance = distance, validDistance > 0, validDistance <= 3 else {
                     print("[L2Debug] REJECT correction edit distance: text=\(text) pinyin=\(pinyin) expected=\(expectedSyllables.joined(separator: " ")) distance=\(distance?.description ?? "nil")")
                     reject(.pinyinSequenceMismatch)
                     continue
@@ -402,32 +403,36 @@ public enum CloudL2Codec {
                 print("[L2Debug] ACCEPT correction: text=\(text) pinyin=\(pinyin) expected=\(expectedSyllables.joined(separator: " ")) distance=\(validDistance)")
                 syllables = correctedSyllables
                 
-            case .association:
-                // Phase 3: Association mode - bounded lexical continuation
-                // pinyin must BEGIN with the complete normalized_pinyin, then append 1-2 continuation syllables
+            case .boundedContinuation, .association:
+                // Bounded lexical continuation is enabled only by the explicit
+                // scheduler timing decision, never by context capability alone.
+                guard request.payload.timing_eligible else {
+                    reject(.pinyinSequenceMismatch)
+                    continue
+                }
+                guard expectedSyllableCount > 12 else {
+                    reject(.pinyinSequenceMismatch)
+                    continue
+                }
+
+                // pinyin must begin with the complete current normalized input,
+                // then add exactly one short dictionary continuation (1–2 syllables).
                 let providedSyllables = pinyin.split(whereSeparator: { $0.isWhitespace })
                     .map { normalizeProviderSyllable(String($0)) }
-                
-                // Validate: pinyin starts with complete normalized_pinyin
                 guard providedSyllables.count > expectedSyllableCount,
                       Array(providedSyllables.prefix(expectedSyllableCount)) == expectedSyllables else {
                     reject(.pinyinSequenceMismatch)
                     continue
                 }
-                
-                // Validate: continuation is bounded (1-2 syllables)
                 let continuationCount = providedSyllables.count - expectedSyllableCount
                 guard continuationCount >= 1 && continuationCount <= 2 else {
                     reject(.pinyinSequenceMismatch)
                     continue
                 }
-                
-                // Validate: text character count matches pinyin syllable count
                 guard text.unicodeScalars.count == providedSyllables.count else {
                     reject(.textSyllableCountMismatch)
                     continue
                 }
-                
                 syllables = providedSyllables
             }
             
@@ -437,7 +442,7 @@ public enum CloudL2Codec {
             switch wordType {
             case .correction:
                 typed_syllables = expectedSyllables
-            case .exact, .association:
+            case .exact, .boundedContinuation, .association:
                 typed_syllables = syllables
             }
             
@@ -536,7 +541,8 @@ public enum CloudL2Codec {
         switch d["model_confidence"] {
         case .none, .null: confidence = 0
         case let .number(raw)?:
-            guard raw.isFinite, raw >= -Double.greatestFiniteMagnitude,
+            guard raw.isFinite, Float(raw).isFinite,
+                  raw >= -Double.greatestFiniteMagnitude,
                   raw <= Double.greatestFiniteMagnitude else {
                 throw CloudL2CodecError.encodingFailed
             }

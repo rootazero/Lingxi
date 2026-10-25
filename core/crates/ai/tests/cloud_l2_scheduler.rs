@@ -362,6 +362,7 @@ fn contextless_l2_input() -> L2RankingInput {
             association_mode: AssociationMode::DisabledWithoutContext,
             context: None,
             l1_preview: Vec::new(),
+            timing_eligible: false,
         },
     );
     input

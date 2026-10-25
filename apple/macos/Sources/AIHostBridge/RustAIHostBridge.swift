@@ -60,12 +60,9 @@ public final class RustAIHostBridge: AIHostBridgeProtocol {
         writer.appendTopLevelPrefix()
         let combined = Data(writer.bytes) + result.body
         guard combined.count <= AIL2WireResultLimit.ownedBytes else { throw AIL2WireResultError.oversizedPayload }
-        // Pad to ownedBytes to match Rust `Writer::into_bytes()` envelope behavior.
-        let padding = AIL2WireResultLimit.ownedBytes - combined.count
-        let payload = combined + Data(repeating: 0, count: padding)
         let transport = AITransportResult(status: AIProviderStatus.success.rawValue,
             kind: AIL2WireTag.resultDelivery, flags: 0, identity: result.owner.identity.transport,
-            error_code: 0, payload: payload, proof: Data())
+            error_code: 0, payload: combined, proof: Data())
         let batch = try host.withBackendTransaction { try $0.aiDeliver(transport, nowMs: now_ms) }
         return try AIWireCodec.decode(batch)
     }

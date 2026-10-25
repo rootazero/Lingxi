@@ -89,7 +89,7 @@ final class CloudL2IntegrationTests: XCTestCase {
     }
 
     func testAuthorizedCloudResponseDeliversCandidateThroughRealFFI() async throws {
-        let body = Data(#"{"schema_version":2,"words":[{"text":"你","pinyin":"ni","type":"exact","confidence":0.9}],"associations":[]}"#.utf8)
+        let body = Data(#"{"schema_version":2,"words":[{"text":"你","pinyin":"ni","type":"exact","confidence":0.9}],"associations":[],"decision":{"action":"none","target":"","pinyin":"","context_quote":"","model_confidence":0}}"#.utf8)
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud,
             consent: CloudL2Fixtures.consent, behavior: .respond(status: 200, body: body))
         h.type("ni")

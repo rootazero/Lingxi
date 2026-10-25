@@ -1357,6 +1357,11 @@ public final class InputController: IMKInputController {
         let (sessionId, activation) = hostContext.sync { (session?.sessionId ?? 0, currentActivation) }
         let clientToken = UInt64(UInt(bitPattern: ObjectIdentifier(client as AnyObject).hashValue)) | 1
         let secure = SecureInputState.isSecure()
+        #if DEBUG
+        NSLog("[Lingxi DEBUG] activatePrediction: secure=%d", secure)
+        let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "InputController")
+        os_log(.error, log: logger, "[IC] activatePrediction: secure=%{public}d sessionId=%{public}llu", secure ? 1 : 0, sessionId)
+        #endif
         nonisolated(unsafe) let controller = self
         MainActor.assumeIsolated {
             controller.activatePrediction(session: max(sessionId, 1), activation: max(activation, 1),
@@ -2378,7 +2383,8 @@ public final class InputController: IMKInputController {
         }
         guard let frame else { return false }
 
-        // [DEBUG 2026-10-21] Bug 4 诊断: 记录frame信息
+        #if DEBUG
+        // Development diagnostics include composition text and stay out of release builds.
         NSLog("[Lingxi DEBUG] process: semantic=%@, generation=%llu, lastGeneration=%@, candidates=%d, preedit.count=%d",
               String(describing: semantic), frame.generation,
               String(describing: hostContext.sync { frameGate.trackedGeneration }),
@@ -2386,13 +2392,16 @@ public final class InputController: IMKInputController {
         NSLog("[Lingxi DEBUG]   markedText='%@', panelEchoText='%@', displayPinyin=%@",
               frame.markedText, frame.panelEchoText,
               frame.displayPinyin.map { "'\($0)'" } ?? "nil")
+        #endif
 
         // 边界 no-op：generation 未推进 ⇒ 引擎状态未变 ⇒ 不消费。
         let changed = hostContext.sync { frameGate.shouldConsume(frame) }
+        #if DEBUG
         os_log(.error, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "TrackBEdge"),
                "[Edge] process semantic=%{public}@ gen=%{public}llu changed=%d",
                String(describing: semantic), frame.generation, changed ? 1 : 0)
         NSLog("[Lingxi DEBUG]   shouldConsume: %@", changed ? "true (will apply)" : "false (rejected)")
+        #endif
         guard changed else { return false }
 
         hostContext.sync {
@@ -2414,10 +2423,13 @@ public final class InputController: IMKInputController {
     /// frame_generation 取显示后的最终 generation（导航 reconcile 可能推进），供 install 闸门比对。
     private func notifyTrackB(_ semantic: SemanticEvent, frame: FrameSnapshot, navigation kind: AINavKind,
                               receipt: OwnCommitReceipt? = nil) {
+        #if DEBUG
+        NSLog("[Lingxi DEBUG] notifyTrackB called: semantic=%@", String(describing: semantic))
         let dbg = OSLog(subsystem: "com.lingxi.inputmethod", category: "TrackBEdge")
         os_log(.error, log: dbg, "[Edge] notifyTrackB semantic=%{public}@ trackB=%@ composing=%d",
                String(describing: semantic), trackB == nil ? "nil" : "ok",
                hostContext.sync { session?.hasComposition ?? false } ? 1 : 0)
+        #endif
         guard let trackB else { return }
         let (generation, composing) = hostContext.sync { (lastAppliedGeneration, session?.hasComposition ?? false) }
         let secure = SecureInputState.isSecure()

@@ -948,20 +948,32 @@ public final class TrackBCoordinator {
     }
 
     private func schedule(_ id: AIIdentity, kind: UInt32, deadline: UInt64, token: UInt64) {
-        guard let timerKind = AITimerKind(rawValue: kind) else { return }
+        let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "TrackBCoordinator")
+        guard let timerKind = AITimerKind(rawValue: kind) else {
+            os_log(.error, log: logger, "[Timer] schedule FAILED: unknown kind=%{public}u", kind)
+            return
+        }
         let now = clock()
-        timers.schedule(after: deadline > now ? deadline - now : 0) { [weak self] in
+        let delay = deadline > now ? deadline - now : 0
+        os_log(.error, log: logger, "[Timer] schedule kind=%{public}@ delay=%{public}llu token=%{public}llu",
+               String(describing: timerKind), delay, token)
+        timers.schedule(after: delay) { [weak self] in
             self?.fire(id, kind: timerKind, deadline: deadline, token: token)
         }
     }
 
     /// 平台 Timer 早到则按剩余时间重排；只送已登记的 token 与绝对 deadline。
     private func fire(_ id: AIIdentity, kind: AITimerKind, deadline: UInt64, token: UInt64) {
+        let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "TrackBCoordinator")
         let now = clock()
+        os_log(.error, log: logger, "[Timer] fire kind=%{public}@ deadline=%{public}llu now=%{public}llu token=%{public}llu",
+               String(describing: kind), deadline, now, token)
         guard now >= deadline else {
+            os_log(.error, log: logger, "[Timer] fire TOO EARLY, reschedule")
             schedule(id, kind: kind.rawValue, deadline: deadline, token: token)
             return
         }
+        os_log(.error, log: logger, "[Timer] fire EXECUTE run(.timer(...))")
         run(.timer(identity: id, timer_kind: kind, deadline_ms: deadline, timer_token: token), now)
     }
 

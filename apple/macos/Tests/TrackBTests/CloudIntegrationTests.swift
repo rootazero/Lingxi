@@ -88,6 +88,15 @@ final class CloudL2IntegrationTests: XCTestCase {
         XCTAssertEqual(h.local.rankCalls, 0, "Cloud 请求只走 cloud slot")
     }
 
+    func testAuthorizedCloudResponseDeliversCandidateThroughRealFFI() async throws {
+        let body = Data(#"{"schema_version":2,"words":[{"text":"你","pinyin":"ni","type":"exact","confidence":0.9}],"associations":[]}"#.utf8)
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud,
+            consent: CloudL2Fixtures.consent, behavior: .respond(status: 200, body: body))
+        h.type("ni")
+        h.wake()
+        await h.settle { h.bridge.l2Deliveries == 1 }
+        XCTAssertEqual(h.bridge.l2DeliveryErrors, [], "L2 provider result must decode through real FFI")
+    }
     func testLocalModeStaysLocal() async throws {
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local, consent: CloudL2Fixtures.consent)
         h.type("ni")

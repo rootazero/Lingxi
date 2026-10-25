@@ -25,14 +25,14 @@ use ai::{
     TrackBEventV2,
 };
 
-use crate::LxBytes;
-use crate::LxHost;
-use crate::LxStatus;
 use crate::ai_abi::{LxAiBatch, LxAiEvent, LxAiResult};
 use crate::ai_host::batch::L2BatchEffect;
 use crate::ai_host::{accept, install, wake};
 use crate::ai_wire::{decode_selection_event, decode_track_bc_event, decode_track_bc_result};
 use crate::host::LxHostInner;
+use crate::LxBytes;
+use crate::LxHost;
+use crate::LxStatus;
 
 /// 新选择入口只消费 host 内部 trusted mapping，不把 stable ID 当作 L1 index。
 pub(crate) unsafe fn select_candidate_v2_impl(
@@ -492,10 +492,22 @@ pub(crate) unsafe fn deliver_impl(
         };
         let decoded = match crate::ai_wire::decode_l2_result(payload) {
             Ok(d) => d,
-            Err(_error) => {
+            Err(error) => {
+                let reason = match error {
+                    crate::ai_wire::WireError::Header => "header",
+                    crate::ai_wire::WireError::Schema => "schema",
+                    crate::ai_wire::WireError::Truncated => "truncated",
+                    crate::ai_wire::WireError::Trailing => "trailing",
+                    crate::ai_wire::WireError::Tag => "tag",
+                    crate::ai_wire::WireError::Utf8 => "utf8",
+                    crate::ai_wire::WireError::Padding => "padding",
+                    crate::ai_wire::WireError::Capacity => "capacity",
+                    crate::ai_wire::WireError::Overflow => "overflow",
+                    crate::ai_wire::WireError::Domain(_) => "domain",
+                };
                 l2_diagnostic(
                     "decode",
-                    "invalid_result",
+                    reason,
                     result_ref.identity.request_id,
                     result_ref.identity.generation,
                     result_ref.identity.composition_revision,

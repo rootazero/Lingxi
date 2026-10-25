@@ -247,19 +247,21 @@ impl LxHostInner {
         self.promotion_rules = rules;
     }
 
-    /// 首行条数的**有效值**：UI 显式上报（且仍属于当前 generation）就用它；
-    /// 未上报时保守地退化为 `page_size`，并且这只是“上界猜测”而非真实排版测量。
-    pub(crate) fn effective_first_row_count(&self) -> usize {
+    /// 当前 generation 已由 UI 上报的真实首行条数。
+    ///
+    /// 没有真实测量时不能用 `page_size` 代替：分页容量可能包含多行，
+    /// 用它去重会违反“只过滤首行”的 L2 契约。
+    pub(crate) fn reported_first_row_count(&self) -> Option<usize> {
         match self.reported_first_row {
-            Some((generation, count)) if generation == self.generation => count as usize,
-            _ => self.page_size as usize,
+            Some((generation, count)) if generation == self.generation => Some(count as usize),
+            _ => None,
         }
     }
 
-    /// 当前首行度量是否真的来自 UI 上报（false = 保守退化，未校验）。
+    /// 当前首行度量是否真的来自 UI 上报。
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn first_row_count_is_reported(&self) -> bool {
-        matches!(self.reported_first_row, Some((g, _)) if g == self.generation)
+        self.reported_first_row_count().is_some()
     }
 
     /// 上报 UI 首行候选数（纯展示度量）。
@@ -386,6 +388,10 @@ impl LxHostInner {
             self.l2_claim = None;
             return;
         };
+        let Some(first_row_count) = self.reported_first_row_count() else {
+            self.l2_claim = None;
+            return;
+        };
         let input = ai::PromotionGateInput {
             decision: &decision,
             stamp: current,
@@ -395,7 +401,7 @@ impl LxHostInner {
             // L1 目标必须覆盖**完整剩余 raw span**：只覆盖部分前缀的同文候选不能当
             // promotion 目标（它会被降级为“无 L1 index”，host 只能走 L2 token 路径）。
             l1_key_spans: &l1_key_spans,
-            first_row_count: self.effective_first_row_count(),
+            first_row_count,
             local_pinyin: Some(local_pinyin.as_str()),
             // 导航后冻结：待处理导航存在即冻结（一次输入只允许一次）。
             navigation_frozen: self.pending_navigation.is_some(),
@@ -752,13 +758,27 @@ impl LxHostInner {
             );
             return Err(LxStatus::StaleResult);
         }
+        let Some(first_row_count) = self.reported_first_row_count() else {
+            crate::ai_host::exports::l2_diagnostic(
+                "prepare",
+                "first_row_unmeasured",
+                current.request_id,
+                current.generation,
+                current.composition_revision,
+                current.l1_revision,
+                result.replacement_candidates.len(),
+                0,
+                result.replacement_candidates.len(),
+            );
+            return Err(LxStatus::StaleResult);
+        };
         let continuation = result.decision.as_ref().and_then(|decision| {
             self.build_l2_continuation_candidate(
                 current,
                 &snapshot,
                 decision,
                 &pending.input.payload().normalized_pinyin,
-                self.effective_first_row_count(),
+                first_row_count,
                 pending.input.payload().context.as_ref(),
             )
         });
@@ -803,6 +823,31 @@ impl LxHostInner {
                 LxStatus::StaleResult
             })?;
         let candidate_count = validated.as_result().replacement_candidates.len();
+        let first_row_deduped_count = validated
+            .as_result()
+            .replacement_candidates
+            .iter()
+            .filter(|candidate| {
+                snapshot
+                    .candidates()
+                    .iter()
+                    .take(first_row_count)
+                    .any(|l1| l1.text() == candidate.text)
+            })
+            .count();
+        if first_row_deduped_count > 0 {
+            crate::ai_host::exports::l2_diagnostic(
+                "prepare",
+                "first_row_deduped",
+                current.request_id,
+                current.generation,
+                current.composition_revision,
+                current.l1_revision,
+                result.replacement_candidates.len(),
+                candidate_count.saturating_sub(first_row_deduped_count),
+                first_row_deduped_count,
+            );
+        }
         crate::ai_host::exports::l2_diagnostic(
             "prepare",
             if candidate_count == 0 {
@@ -832,9 +877,8 @@ impl LxHostInner {
             ai::L2OverlayWindow {
                 page_capacity: self.page_size as usize,
                 // 去重只限当前 L1 首行：`window_limit` 是展示窗宽，不等于 UI 首行。
-                // 优先用 UI 通过 `lx_host_set_first_row_count` 上报的真实首行条数；
-                // 未上报时保守退化为 `page_size`（上界猜测，未校验）。
-                first_row_count: self.effective_first_row_count(),
+                // 首行条数必须来自当前 generation 的真实 UI 测量。
+                first_row_count,
                 page_index: 0,
             },
             highlight,

@@ -121,6 +121,12 @@ impl Host {
         }
     }
     fn prepare(&self) -> L2RequestStamp {
+        let stamp = self.prepare_without_first_row_count();
+        let generation = self.inner().generation;
+        self.inner().set_first_row_count(generation, 2).unwrap();
+        stamp
+    }
+    fn prepare_without_first_row_count(&self) -> L2RequestStamp {
         self.dispatch(self.envelope()).stamp
     }
     fn dispatch(
@@ -179,6 +185,7 @@ impl Host {
             words: vec![L2ProviderWord {
                 text: word.into(),
                 pinyin: "hao".into(),
+                model_confidence_bps: 0,
                 evidence: None,
             }],
             associations: vec![],
@@ -204,6 +211,7 @@ impl Host {
                 .map(|word| L2ProviderWord {
                     text: (*word).into(),
                     pinyin: "hao".into(),
+                    model_confidence_bps: 0,
                     evidence: None,
                 })
                 .collect(),
@@ -1539,6 +1547,19 @@ fn set_first_row_count_is_generation_bound_and_does_not_touch_composition() {
 }
 
 #[test]
+fn l2_publication_requires_a_reported_first_row_count() {
+    let host = Host::new();
+    let stamp = host.prepare_without_first_row_count();
+    let result = host.result(&stamp, L2_ONLY_WORD);
+
+    let (status, _) = host.deliver(&result);
+
+    assert_eq!(status, crate::LxStatus::StaleResult);
+    assert!(host.inner().l2_overlay.is_none());
+    assert!(!host.inner().first_row_count_is_reported());
+}
+
+#[test]
 fn reported_first_row_count_scopes_dedupe_and_promotion_uses_the_full_baseline() {
     let host = Host::new();
     let source = committed_source(&host);
@@ -2114,6 +2135,9 @@ fn retired_continuation_flag_still_carries_owned_context() {
 fn absent_context_keeps_l1_without_requiring_context() {
     let host = Host::new();
     let request = host.dispatch(host.envelope());
+    host.inner()
+        .set_first_row_count(host.inner().generation, 2)
+        .unwrap();
     assert!(request.payload.context.is_none());
     assert_eq!(
         request.payload.association_mode,

@@ -253,6 +253,9 @@ impl LxHostInner {
                 return Err(LxStatus::StaleResult);
             }
         };
+        let Some(first_row_count) = self.reported_first_row_count() else {
+            return Err(LxStatus::StaleResult);
+        };
         self.l2_pending_promotion = None;
         self.l2_projection = Some(L2PromotionProjection {
             display_revision: revision,
@@ -266,12 +269,12 @@ impl LxHostInner {
         });
         // 首行是展示度量：把度量对齐到刚安装的投影，使 Swift 随后同帧上报的
         // first_row_count 走幂等分支，不会把刚安装的投影 / token 清掉。
-        let first_row = self.effective_first_row_count();
         let displayed = self
             .l2_projection
             .as_ref()
             .map_or(0, |projection| projection.slots.len());
-        let first_row = u32::try_from(first_row.min(displayed)).map_err(|_| LxStatus::Internal)?;
+        let first_row =
+            u32::try_from(first_row_count.min(displayed)).map_err(|_| LxStatus::Internal)?;
         self.reported_first_row = Some((self.generation, first_row));
         self.window_start = 0;
         self.highlight = 0;

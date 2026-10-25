@@ -331,6 +331,31 @@ fn out_of_dictionary_candidate_with_exact_coverage_is_selectable() {
     assert!(frame.preedit.is_empty());
 }
 
+#[test]
+fn bounded_continuation_accepts_oov_composition_with_proven_prefix_and_suffix() {
+    let mut engine = domain_engine();
+    let stamp = type_domain_keys(&mut engine);
+    let mut claim = format::ai_contract::L2CandidateClaim {
+        text: "渊海子平你好".into(),
+        typed_syllables: DOMAIN_SYLLABLES.iter().map(|s| (*s).into()).collect(),
+        normalized_syllables: DOMAIN_SYLLABLES
+            .iter()
+            .copied()
+            .chain(["ni", "hao"])
+            .map(Into::into)
+            .collect(),
+        continuation_syllables: vec!["ni".into(), "hao".into()],
+        key_span: stamp.remaining_key_span,
+        proof_digest: [0; 32],
+        proof_kind: format::ai_contract::ProofKind::BoundedContinuation,
+        source: format::ai_contract::CandidateSource::L2Candidate,
+    };
+    claim.proof_digest = claim.digest_for(&stamp);
+
+    engine
+        .prove_l2_candidate(&claim, &stamp)
+        .expect("a proven prefix and suffix can form an out-of-dictionary L2 phrase");
+}
 /// 词库不再参与准入，但错误音节顺序仍必须被当前 raw key 的 exact path 拒绝。
 #[test]
 fn mismatched_syllables_still_fail_exact_coverage() {

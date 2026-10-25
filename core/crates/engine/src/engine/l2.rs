@@ -336,15 +336,14 @@ impl Engine {
                     return Err(L2TokenError::Reading);
                 }
 
-                // Verify full candidate with normalized syllables
+                // Verify the full normalized reading, but allow the composition itself
+                // to be outside the local lexicon: L2 exists to supplement L1. Prefix
+                // and suffix each have local reading proof, and this sequence binds
+                // their concatenation.
                 let syllables: Vec<u16> = normalized
                     .iter()
                     .map(|s| pinyin::syllable_id(s).ok_or(L2TokenError::Reading))
                     .collect::<Result<_, _>>()?;
-                if self.lexicon().find(&syllables, &candidate.text).is_none() {
-                    return Err(L2TokenError::Reading);
-                }
-
                 Ok(syllables)
             }
         }

@@ -26,7 +26,7 @@ final class cloudHostStubProtocol: URLProtocol, @unchecked Sendable {
     }
 
     enum Behavior {
-        case respond(status: Int)
+        case respond(status: Int, body: Data = Data("{}".utf8))
         case hang
     }
 
@@ -58,12 +58,12 @@ final class cloudHostStubProtocol: URLProtocol, @unchecked Sendable {
             return Self.behaviorStorage
         }
         switch behavior {
-        case .respond(let status):
+        case .respond(let status, let body):
             guard let url = request.url,
                   let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
                                                  headerFields: [:]) else { return }
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: Data("{}".utf8))
+            client?.urlProtocol(self, didLoad: body)
             client?.urlProtocolDidFinishLoading(self)
         case .hang:
             break
@@ -181,7 +181,13 @@ final class cloudClient: NSObject, IMKTextInput {
     func selectedRange() -> NSRange {
         reportsSelection ? NSRange(location: caret, length: 0) : NSRange(location: NSNotFound, length: 0)
     }
-    func markedRange() -> NSRange { NSRange(location: 0, length: 2) }
+    func markedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
+    func deleteDocumentRange(_ range: NSRange) {
+        let text = NSMutableString(string: document)
+        text.deleteCharacters(in: range)
+        document = text as String
+        caret = range.location
+    }
     func attributedSubstring(from range: NSRange) -> NSAttributedString! {
         let ns = document as NSString
         guard range.location != NSNotFound, NSMaxRange(range) <= ns.length else { return nil }

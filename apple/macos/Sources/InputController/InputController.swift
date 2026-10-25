@@ -412,6 +412,11 @@ public final class InputController: IMKInputController {
     private var trackCCloud: TrackCCloudSender?
     /// 当前客户端的 opaque 身份（C 闸门比对用）。
     var currentClientToken: UInt64 = 0
+    /// Task 2：会话内 L2 用户反馈；只在主线程访问，不进入 Rust / cloud / 持久化学习。
+    var l2Feedback = L2FeedbackStore()
+    private var l2PendingEdit: L2FeedbackEdit?
+    private var l2VerifiedFeedbackReceipt: OwnCommitReceipt?
+    private var l2FeedbackOwner: L2FeedbackContext?
     private let continuationPanel: ContinuationPanelController
     /// Tab 键是否仍按历史行为绑定候选面板翻页（`true` = 逐个向后移动高亮）。
     ///
@@ -954,7 +959,6 @@ public final class InputController: IMKInputController {
         clearSupplementFocus()
 
         // 已安装 promotion 投影：身份只有 (displayRevision, stableID)，唯一入口
-        // `selectL2PromotionTarget`。missing / stale 一律消费且不回落 L1。
         if case let .promotion(displayRevision, stableID) = payload.target {
             return selectPromotionCandidate(payload: payload, displayRevision: displayRevision,
                                             stableID: stableID, nowMs: nowMs)
@@ -964,6 +968,11 @@ public final class InputController: IMKInputController {
         if payload.stableID != nil || payload.displayRevision != 0 {
             return selectV2Candidate(payload: payload, visible: visible, nowMs: nowMs)
         }
+        let feedbackClient = hostContext.sync { session?.client }
+        let feedbackTicket = feedbackClient.flatMap { client in
+            l2FeedbackContext(client: client).flatMap { l2Feedback.prepareCompetingL1(context: $0, generation: payload.generation) }
+        }
+        defer { l2Feedback.cancel(feedbackTicket) }
         let applyArgs: (FrameSnapshot, (any IMKTextInput)?)? = hostContext.sync {
             guard payload.activation == currentActivation,
                   payload.handleIdentity == navigation?.handleIdentity,
@@ -998,6 +1007,8 @@ public final class InputController: IMKInputController {
         // bridge != nil 已在入口确认 → 始终消费；有有效帧时才写客户端。
         if let (frame, client) = applyArgs {
             let receipt = apply(frame: frame, client: client)
+            observeL2Correction(.select(index: payload.absoluteIndex, nowMs: nowMs), receipt: receipt, client: client)
+            l2FeedbackAcknowledge(feedbackTicket, frame: frame, receipt: receipt, client: client)
             notifyTrackB(.select(index: payload.absoluteIndex, nowMs: nowMs), frame: frame, navigation: .mouse,
                          receipt: receipt)
         }
@@ -1064,6 +1075,15 @@ public final class InputController: IMKInputController {
               payload.generation == tokenGeneration,
               Self.l2SelectionStamp(for: overlay) == stamp,
               overlay.tokenIDs.contains(tokenID) else { return true }
+        let feedbackClient = hostContext.sync { session?.client }
+        let feedbackTicket = feedbackClient.flatMap { client in
+            l2FeedbackContext(client: client).flatMap { context in
+                l2FeedbackCandidate(tokenID, in: overlay).flatMap {
+                    l2Feedback.prepareL2(candidate: $0, context: context)
+                }
+            }
+        }
+        defer { l2Feedback.cancel(feedbackTicket) }
         let panel = self.panel
         let visible = MainActor.assumeIsolated { panel.visibleSnapshot }
         let applyArgs: (FrameSnapshot, (any IMKTextInput)?)? = hostContext.sync {
@@ -1099,6 +1119,8 @@ public final class InputController: IMKInputController {
         supplementFocus = nil
         if let (frame, client) = applyArgs {
             let receipt = apply(frame: frame, client: client)
+            observeL2Correction(.select(index: frame.highlight, nowMs: nowMs), receipt: receipt, client: client)
+            l2FeedbackAcknowledge(feedbackTicket, frame: frame, receipt: receipt, client: client)
             notifyTrackB(.select(index: frame.highlight, nowMs: nowMs), frame: frame,
                          navigation: .mouse, receipt: receipt)
         }
@@ -1159,7 +1181,86 @@ public final class InputController: IMKInputController {
         return true
     }
 
-    /// L2 结果的本地身份快照：面板构造的 payload stamp 必须与当前 overlay 逐字段一致。
+    func l2FeedbackContext(client: any IMKTextInput) -> L2FeedbackContext? {
+        guard !SecureInputState.isSecure(), !lastSecureForTrackB else { return nil }
+        return hostContext.sync {
+            guard let session, session.client === client else { return nil }
+            return L2FeedbackContext(activation: session.activationToken, clientToken: currentClientToken,
+                                     sessionID: session.sessionId, clientIdentity: ObjectIdentifier(client))
+        }
+    }
+
+    private func l2FeedbackAcknowledge(_ ticket: L2FeedbackTicket?, frame: FrameSnapshot,
+                                       receipt: OwnCommitReceipt?, client: (any IMKTextInput)?) {
+        defer { l2Feedback.cancel(ticket) }
+        guard let ticket, let receipt, receipt == l2VerifiedFeedbackReceipt, let client,
+              let context = l2FeedbackContext(client: client),
+              context == ticket.batch.context,
+              client.selectedRange() == NSRange(location: Int(receipt.range.location + receipt.range.length), length: 0) else { return }
+        _ = l2Feedback.acknowledge(ticket, context: context, frameGeneration: frame.generation, receipt: receipt)
+    }
+
+    private func observeL2Correction(_ semantic: SemanticEvent, receipt: OwnCommitReceipt?,
+                                     client: (any IMKTextInput)?) {
+        finishL2FeedbackEdit(receipt: receipt, client: client)
+    }
+
+    private func finishL2FeedbackEdit(receipt: OwnCommitReceipt?, client: (any IMKTextInput)?) {
+        guard let edit = l2PendingEdit else { return }
+        guard l2Feedback.isTracking(edit.span) else {
+            l2PendingEdit = nil
+            return
+        }
+        guard let client, let context = l2FeedbackContext(client: client) else {
+            l2PendingEdit = nil
+            return
+        }
+        if edit.verify(context: context, selection: client.selectedRange(), documentLength: client.length(),
+                       receipt: receipt, readback: { client.attributedSubstring(from: $0)?.string }) {
+            l2Feedback.corrected(edit.span)
+            l2PendingEdit = nil
+            return
+        }
+        // A native deletion has completed before the next key callback; unavailable or
+        // different readback is not evidence. A replacement waits for its commit receipt.
+        if edit.remaining != nil || receipt != nil { l2PendingEdit = nil }
+    }
+
+    private func prepareL2FeedbackEdit(client: (any IMKTextInput)?, backspace: Bool) {
+        guard l2PendingEdit == nil, let client,
+              let context = l2FeedbackContext(client: client) else { return }
+        let selection = client.selectedRange()
+        guard backspace || selection.length > 0,
+              let span = l2Feedback.activeSpan(for: context, selection: selection) else { return }
+        l2PendingEdit = L2FeedbackEdit.capture(span: span, selection: selection,
+            documentLength: client.length(), backspace: backspace,
+            readback: { client.attributedSubstring(from: $0)?.string })
+    }
+
+    /// L2 用户反馈的本地会话身份；不把候选文本、digest 或计数送入 Track B。
+    private func l2FeedbackCandidate(_ tokenID: UInt64, in overlay: AIL2ValidatedOverlay) -> L2FeedbackCandidate? {
+        guard let offset = overlay.tokenIDs.firstIndex(of: tokenID),
+              overlay.candidates.indices.contains(offset) else { return nil }
+        let candidate = overlay.candidates[offset]
+        return L2FeedbackCandidate(tokenID: tokenID, key: L2FeedbackKey(
+            input: overlay.stamp.normalized_key_digest.map { String(format: "%02x", $0) }.joined(),
+            text: candidate.text, kind: candidate.proof_kind.rawValue, reading: candidate.normalized_syllables))
+    }
+
+    private func l2FeedbackPublication(for overlay: AIL2ValidatedOverlay) -> L2FeedbackPublication {
+        L2FeedbackPublication(requestID: overlay.stamp.request_id, frameGeneration: overlay.frameGeneration,
+                              revision: overlay.stamp.composition_revision)
+    }
+
+    private func l2FeedbackBatch(for overlay: AIL2ValidatedOverlay,
+                                 supplements: [L2SupplementCandidate],
+                                 context: L2FeedbackContext) -> L2FeedbackBatch {
+        let candidates = supplements.compactMap { l2FeedbackCandidate($0.tokenID, in: overlay) }
+        return L2FeedbackBatch(context: context, publication: l2FeedbackPublication(for: overlay),
+                               candidates: candidates)
+    }
+
+    /// L2 结果的本地身份快照：面板构造的 payload stamp 必须与当前 overlay 逐字段一致.
     static func l2SelectionStamp(for overlay: AIL2ValidatedOverlay) -> L2SelectionStamp {
         L2SelectionStamp(
             requestID: overlay.stamp.request_id,
@@ -1261,6 +1362,20 @@ public final class InputController: IMKInputController {
             return session?.client
         }
         guard let client else { return true }
+        let panel = self.panel
+        let currentRawComposition = MainActor.assumeIsolated { panel.currentFrame?.rawComposition ?? "" }
+        let feedbackContext = l2FeedbackContext(client: client)
+        let feedbackTicket: L2FeedbackTicket? = feedbackContext.flatMap { context in
+            guard let entry = publication.entry(forAbsolute: payload.absoluteIndex) else { return nil }
+            if entry.isCorrection {
+                let candidate = L2FeedbackCandidate(tokenID: entry.stableID, key: L2FeedbackKey(
+                    input: currentRawComposition, text: entry.text,
+                    kind: AIL2ProofKind.correction.rawValue, reading: [currentRawComposition]))
+                return l2Feedback.prepareL2(candidate: candidate, context: context)
+            }
+            return l2Feedback.prepareCompetingL1(context: context, generation: payload.generation)
+        }
+        defer { l2Feedback.cancel(feedbackTicket) }
         let coordinator = trackB
         let frame = MainActor.assumeIsolated {
             coordinator?.selectV2Candidate(payload, visible: visible)
@@ -1275,6 +1390,8 @@ public final class InputController: IMKInputController {
         if accepted {
             let source: AIL3CommitSource = publication.entry(forAbsolute: payload.absoluteIndex)?.isCorrection == true ? .l2Candidate : .l1
             let receipt = apply(frame: frame, client: client, source: source)
+            observeL2Correction(.select(index: payload.absoluteIndex, nowMs: nowMs), receipt: receipt, client: client)
+            l2FeedbackAcknowledge(feedbackTicket, frame: frame, receipt: receipt, client: client)
             notifyTrackB(.select(index: payload.absoluteIndex, nowMs: nowMs), frame: frame, navigation: .mouse,
                          receipt: receipt)
         }
@@ -1317,6 +1434,7 @@ public final class InputController: IMKInputController {
         shiftASCIIComposition = nil
         resetModifierTap()
         inputEpoch &+= 1
+        l2Feedback.reset()
         let nowMs = Self.monotonicMilliseconds()
         // Task 6：供偏好窗口推送设置的最近控制器。IMK 回调在主线程。
         Self.active = self
@@ -1381,7 +1499,18 @@ public final class InputController: IMKInputController {
         let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "InputController")
         os_log(.info, log: logger, "[IC] activatePrediction called")
         // 延迟 closeCloud() 直到配置完成，避免中间状态产生错误的 facts
+        let clientChanged = currentClientToken != clientToken
         currentClientToken = clientToken
+        let feedbackOwner = hostContext.sync { self.session?.client }.map {
+            L2FeedbackContext(activation: activation, clientToken: clientToken,
+                              sessionID: session, clientIdentity: ObjectIdentifier($0))
+        }
+        if secure || feedbackOwner != l2FeedbackOwner {
+            l2Feedback.reset()
+            l2PendingEdit = nil
+            l2VerifiedFeedbackReceipt = nil
+        }
+        l2FeedbackOwner = feedbackOwner
         // Task 6：设置从 ``L2SettingsStore`` 取（默认 / 迁移 / 损坏回退均由 store 负责）。
         let loaded = l2SettingsStoreInternal.load()
         let consent = l2SettingsStoreInternal.loadConsent()
@@ -1426,6 +1555,7 @@ public final class InputController: IMKInputController {
         mixedASCIIComposition = nil
         shiftASCIIComposition = nil
         inputEpoch &+= 1
+        l2Feedback.reset()
         let nowMs = Self.monotonicMilliseconds()
 
         let client = hostContext.sync { () -> (any IMKTextInput)? in
@@ -1598,6 +1728,20 @@ public final class InputController: IMKInputController {
                 return (false, panelHasCandidates)
             }
             return (session?.hasComposition ?? false, hasAcceptedCandidates || panelHasCandidates)
+        }
+        if SecureInputState.isSecure() {
+            l2Feedback.reset()
+            l2PendingEdit = nil
+        } else {
+            finishL2FeedbackEdit(receipt: nil, client: senderClient)
+            if !hasComposition, event.modifierFlags.isDisjoint(with: Self.handedBackModifiers) {
+                if event.keyCode == 51 {
+                    prepareL2FeedbackEdit(client: senderClient, backspace: true)
+                } else if let characters = event.characters,
+                          !characters.isEmpty, characters.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }) {
+                    prepareL2FeedbackEdit(client: senderClient, backspace: false)
+                }
+            }
         }
         let activeCandidates = hasComposition && hasCandidates
         // 空组合退格属于客户端编辑。FFI 即使 no-op 也推进 generation，不能用世代
@@ -2369,6 +2513,19 @@ public final class InputController: IMKInputController {
         }
         // 只有 status OK 且帧级无错误才可能消费（§6.3）。可恢复错误先复位，
         // 然后按「未消费」处理，把按键交还应用。
+        let keyboardFeedbackTicket: L2FeedbackTicket?
+        switch semantic {
+        case .space, .select:
+            keyboardFeedbackTicket = MainActor.assumeIsolated { panel.currentFrame?.candidates.isEmpty == false }
+                ? client.flatMap { client in
+                l2FeedbackContext(client: client).flatMap {
+                    l2Feedback.prepareCompetingL1(context: $0, generation: hostContext.sync { lastAppliedGeneration })
+                }
+            } : nil
+        default:
+            keyboardFeedbackTicket = nil
+        }
+        defer { l2Feedback.cancel(keyboardFeedbackTicket) }
         // 隐私闩门必须在 Rust process 之前完成：本会话自产文本 / 当前 token / 候选文本
         // 命中敏感规则时先把 learning 关掉，否则这一笔输入会先被学习再说。
         refreshPrivacyPolicy(client: hostContext.sync { session?.client })
@@ -2415,6 +2572,7 @@ public final class InputController: IMKInputController {
         let isEnter: Bool
         if case .enter = semantic { isEnter = true } else { isEnter = false }
         let receipt = apply(frame: frame, client: client, enterConfirmed: isEnter)
+        l2FeedbackAcknowledge(keyboardFeedbackTicket, frame: frame, receipt: receipt, client: client)
         notifyTrackB(semantic, frame: frame, navigation: .keyboard, receipt: receipt)
         return true
     }
@@ -2430,11 +2588,20 @@ public final class InputController: IMKInputController {
                String(describing: semantic), trackB == nil ? "nil" : "ok",
                hostContext.sync { session?.hasComposition ?? false } ? 1 : 0)
         #endif
+        observeL2Correction(semantic, receipt: receipt, client: hostContext.sync { session?.client })
         guard let trackB else { return }
         let (generation, composing) = hostContext.sync { (lastAppliedGeneration, session?.hasComposition ?? false) }
         let secure = SecureInputState.isSecure()
         let secureChanged = secure != lastSecureForTrackB
         lastSecureForTrackB = secure
+        if secureChanged { l2Feedback.reset() }
+        switch semantic {
+        case .escape, .reset:
+            l2Feedback.clearBatch()
+            l2PendingEdit = nil
+        default:
+            break
+        }
         let continuing = !frame.candidates.isEmpty && composing
         let committed = !(frame.commit ?? "").isEmpty
         nonisolated(unsafe) let controller = self
@@ -2559,6 +2726,8 @@ public final class InputController: IMKInputController {
         inputEpoch &+= 1
         let coordinator = trackB
         MainActor.assumeIsolated { coordinator?.invalidateCloudRequests() }
+        l2Feedback.reset()
+        l2PendingEdit = nil
         trackBClearL2()
         resetPrivacyContext()
         let client = hostContext.sync { session?.client }
@@ -2606,6 +2775,11 @@ public final class InputController: IMKInputController {
         var supplements = Self.l2Supplements(for: overlay,
                                             excludingPromotedToken: promoted?.tokenID,
                                             promotedText: promoted?.text)
+        if promoted == nil && rejectedPromotion == nil {
+            supplements = l2Feedback.rank(supplements, candidates: supplements.compactMap {
+                l2FeedbackCandidate($0.tokenID, in: overlay)
+            })
+        }
         let panel = self.panel
         if applied != nil {
             // 主投影已安装：再按当前**已绘制首行**文字去重（只去重，不改普通 overlay 语义）。
@@ -2619,7 +2793,18 @@ public final class InputController: IMKInputController {
             }
             supplements.removeAll { drawnFirstRow.contains($0.text) }
         }
-        MainActor.assumeIsolated { panel.setL2Supplements(supplements) }
+        let visibleSupplements = MainActor.assumeIsolated {
+            panel.setL2Supplements(supplements)
+            return panel.l2Supplements.enumerated().compactMap { index, candidate in
+                panel.l2SelectionPayload(at: index) == nil ? nil : candidate
+            }
+        }
+        if let client = hostContext.sync({ session?.client }),
+           let context = l2FeedbackContext(client: client) {
+            l2Feedback.install(l2FeedbackBatch(for: overlay, supplements: visibleSupplements, context: context))
+        } else {
+            l2Feedback.clearBatch()
+        }
         return true
     }
 
@@ -2668,6 +2853,7 @@ public final class InputController: IMKInputController {
     }
 
     fileprivate func trackBClearL2() {
+        l2Feedback.clearBatch()
         validatedL2Overlay = nil
         rejectedPromotion = nil
         clearSupplementFocus()
@@ -2764,6 +2950,7 @@ public final class InputController: IMKInputController {
     }
 
     fileprivate func trackBClearV2Order(_ reason: V2PublicationClearReason) {
+        l2Feedback.clearBatch()
         let needsHide = hostContext.sync {
             let installed = installedV2Publication != nil
             installedV2Publication = nil
@@ -2843,6 +3030,7 @@ public final class InputController: IMKInputController {
         bridge?.setLearningEnabled(decision.learningAllowed
             && SecureInputPolicy(isSecureEventInput: secure).learningEnabled)
         guard changed else { return }
+        l2Feedback.reset()
         // 判定变化才重建 gate 镜像；`updateCloudPolicy` 自身会失效旧登记（取消 AI）。
         nonisolated(unsafe) let controller = self
         MainActor.assumeIsolated { controller.refreshCloudPolicy() }
@@ -2994,6 +3182,7 @@ public final class InputController: IMKInputController {
     @discardableResult
     private func apply(frame: FrameSnapshot, client: (any IMKTextInput)?,
                        source: AIL3CommitSource = .l1, enterConfirmed: Bool = false) -> OwnCommitReceipt? {
+        l2VerifiedFeedbackReceipt = nil
         let secure = SecureInputState.isSecure()
         let policy = SecureInputPolicy(isSecureEventInput: secure)
         // 本帧的候选文本与本帧即将提交的文本都属于「可能被学习」的自产上下文：
@@ -3021,6 +3210,10 @@ public final class InputController: IMKInputController {
             // 必须在 setMarkedText 之前采样：此时插入点紧跟刚写入的文本。
             os_log(.error, log: logger, "[IC-COMMIT] after insertText, before capture")
             receipt = OwnCommitReceipt.capture(text: commit, client: client, secure: secure)
+            if let receipt, let expectedStart, receipt.range.location == UInt64(expectedStart),
+               client.selectedRange() == NSRange(location: Int(receipt.range.location + receipt.range.length), length: 0) {
+                l2VerifiedFeedbackReceipt = receipt
+            }
             os_log(.error, log: logger, "[IC-COMMIT] capture result: receipt=%{public}@ secure=%{public}d", String(describing: receipt), secure)
             recordL3Commit(receipt, expectedStart: expectedStart, generation: frame.generation,
                            source: source, enter: enterConfirmed, client: client, secure: secure)
@@ -3064,6 +3257,7 @@ public final class InputController: IMKInputController {
                 try? bridge?.persist()
             }
         }
+        finishL2FeedbackEdit(receipt: receipt, client: client)
         return receipt
     }
 

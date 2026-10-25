@@ -181,6 +181,22 @@ extension InputController {
                 lastAppliedLayoutRevision = navigation.layoutRevision
                 hasAcceptedCandidates = true
             }
+            if let client = hostContext.sync({ session?.client }),
+               let context = l2FeedbackContext(client: client) {
+                let candidates = publication.visibleEntries.filter(\.isCorrection).map {
+                    L2FeedbackCandidate(tokenID: $0.stableID, key: L2FeedbackKey(
+                        input: frame.rawComposition, text: $0.text,
+                        kind: AIL2ProofKind.correction.rawValue, reading: [frame.rawComposition]))
+                }
+                l2Feedback.install(L2FeedbackBatch(
+                    context: context,
+                    publication: L2FeedbackPublication(requestID: publication.stamp.requestID,
+                                                       frameGeneration: publication.stamp.frameGeneration,
+                                                       revision: publication.publicationRevision),
+                    candidates: candidates))
+            } else {
+                l2Feedback.clearBatch()
+            }
             return true
         } catch { return false }
     }

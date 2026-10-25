@@ -31,7 +31,7 @@ use ai::{DECISION_CLAIM_TEXT_BYTES, DecisionClaim};
 use format::ai_contract::ByteSpan;
 
 /// FFI L2 wire schema. Distinct from TrackBC (`SCHEMA=1`) and V2 (`V2_SCHEMA=2`).
-pub const L2_SCHEMA: u32 = 3;
+pub const L2_SCHEMA: u32 = 4;
 
 /// L2 effect kind — emitted by `SchedulerEffect::L2Request`.
 pub const L2_REQUEST_KIND: u32 = 27;

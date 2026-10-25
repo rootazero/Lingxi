@@ -302,6 +302,16 @@ final class AIHostBridgeFFITests: XCTestCase {
         }
     }
 
+    func testCloudConfigChangedV2UsesRealFFI() throws {
+        let (host, ai) = try makeBridge(clock: { 1_000 })
+        _ = try ai.process(.activate(identity: base, activation_token: 4, client_token: 3, session_id: 1), now_ms: 0)
+        let config = L2ConfigV2(configRevision: 41, capabilityRevision: 17, aiEnabled: true,
+            mode: .cloud, continuationEnabled: false, tailSlots: 1, cloudPolicy: .cloud,
+            consentRevision: 3, cloudReady: true, localModelIdentity: nil)
+        XCTAssertNoThrow(try ai.process(.configChangedV2(identity: base, config: config), now_ms: 0))
+        _ = host
+    }
+
     func testAcceptContinuationPublishesTheActualEngineCommit() throws {
         let (host, ai) = try makeBridge()
         try activate(ai, continuation: true)

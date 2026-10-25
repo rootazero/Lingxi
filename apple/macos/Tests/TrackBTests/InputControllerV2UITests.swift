@@ -116,6 +116,22 @@ final class InputControllerV2UITests: XCTestCase {
     }
 
     @MainActor
+    func testV2CorrectionSelectionAcknowledgesOnlyAnActualPlatformReceipt() throws {
+        let h = try RealUIHarness(test: self)
+        h.client.supportsReceipt = true
+        try h.prepare(); h.publish()
+        let payload = try h.highlightCorrection()
+        let raw = try XCTUnwrap(h.panel.currentFrame).rawComposition
+        let key = L2FeedbackKey(input: raw, text: "你好", kind: AIL2ProofKind.correction.rawValue, reading: [raw])
+        XCTAssertEqual(h.controller.l2Feedback.counter(for: key).accepted, 0)
+        XCTAssertTrue(h.controller.selectCandidate(payload: payload))
+        XCTAssertEqual(h.client.insertions, ["你好"])
+        XCTAssertEqual(h.controller.l2Feedback.counter(for: key).accepted, 1)
+        XCTAssertTrue(h.controller.selectCandidate(payload: payload))
+        XCTAssertEqual(h.controller.l2Feedback.counter(for: key).accepted, 1)
+    }
+
+    @MainActor
     func testRealMouseEntryCommitsTypedCorrectionExactlyOnce() throws {
         let h = try RealUIHarness(test: self)
         try h.prepare(); h.publish()
@@ -571,12 +587,23 @@ private final class UIBackend: HostBackend {
 private final class UIClient: NSObject, IMKTextInput {
     var insertions: [String] = []
     var marks: [String] = []
-    func insertText(_ string: Any!, replacementRange: NSRange) { insertions.append(string as? String ?? "") }
+    var supportsReceipt = false
+    private var document = ""
+    func insertText(_ string: Any!, replacementRange: NSRange) {
+        let text = string as? String ?? ""
+        insertions.append(text)
+        if supportsReceipt { document += text }
+    }
     func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) { marks.append(string as? String ?? "") }
-    func selectedRange() -> NSRange { NSRange(location: 0, length: 0) }
-    func markedRange() -> NSRange { NSRange(location: 0, length: 2) }
-    func attributedSubstring(from range: NSRange) -> NSAttributedString! { NSAttributedString(string: "") }
-    func length() -> Int { 0 }
+    func selectedRange() -> NSRange { NSRange(location: supportsReceipt ? document.utf16.count : 0, length: 0) }
+    func markedRange() -> NSRange { supportsReceipt ? NSRange(location: NSNotFound, length: 0) : NSRange(location: 0, length: 2) }
+    func attributedSubstring(from range: NSRange) -> NSAttributedString! {
+        guard supportsReceipt else { return NSAttributedString(string: "") }
+        let text = document as NSString
+        guard NSMaxRange(range) <= text.length else { return nil }
+        return NSAttributedString(string: text.substring(with: range))
+    }
+    func length() -> Int { supportsReceipt ? document.utf16.count : 0 }
     func characterIndex(for point: NSPoint, tracking mappingMode: IMKLocationToOffsetMappingMode,
                         inMarkedRange: UnsafeMutablePointer<ObjCBool>!) -> Int { NSNotFound }
     func attributes(forCharacterIndex index: Int, lineHeightRectangle lineRect: NSRectPointer!) -> [AnyHashable: Any]! {

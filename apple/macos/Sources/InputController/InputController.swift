@@ -1207,6 +1207,7 @@ public final class InputController: IMKInputController {
 
     private func finishL2FeedbackEdit(receipt: OwnCommitReceipt?, client: (any IMKTextInput)?) {
         guard let edit = l2PendingEdit else { return }
+        if edit.remaining == nil && receipt == nil { return }
         guard l2Feedback.isTracking(edit.span) else {
             l2PendingEdit = nil
             return
@@ -1499,7 +1500,6 @@ public final class InputController: IMKInputController {
         let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "InputController")
         os_log(.info, log: logger, "[IC] activatePrediction called")
         // 延迟 closeCloud() 直到配置完成，避免中间状态产生错误的 facts
-        let clientChanged = currentClientToken != clientToken
         currentClientToken = clientToken
         let feedbackOwner = hostContext.sync { self.session?.client }.map {
             L2FeedbackContext(activation: activation, clientToken: clientToken,
@@ -1687,12 +1687,16 @@ public final class InputController: IMKInputController {
 
     public override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event else { return false }
+        // Finish a forwarded native deletion at the first callback, before any new event
+        // can mutate the document. A replacement still waits for its verified commit.
+        finishL2FeedbackEdit(receipt: nil, client: sender as? any IMKTextInput)
         inputEpoch &+= 1
         // 在任何提前返回之前记录组合：包括透传快捷键及重复按键。
         if event.type == .keyDown || event.type == .leftMouseDown || event.type == .rightMouseDown {
             modifierUsedInChord = true
         }
         if event.type == .leftMouseDown || event.type == .rightMouseDown {
+            l2PendingEdit = nil
             invalidateL3ProducedSpans(reason: 3)
             if let client = sender as? any IMKTextInput, mixedASCIIComposition != nil {
                 flushMixedASCIIComposition(nowMs: Self.monotonicMilliseconds(), client: client)
@@ -1700,6 +1704,7 @@ public final class InputController: IMKInputController {
             return false
         }
         if !event.modifierFlags.isDisjoint(with: Self.handedBackModifiers) {
+            l2PendingEdit = nil
             // 包括应用 undo/paste/cut；不碰宿主 undo 栈，也不读正文。
             invalidateL3ProducedSpans(reason: 4)
         }
@@ -1733,7 +1738,6 @@ public final class InputController: IMKInputController {
             l2Feedback.reset()
             l2PendingEdit = nil
         } else {
-            finishL2FeedbackEdit(receipt: nil, client: senderClient)
             if !hasComposition, event.modifierFlags.isDisjoint(with: Self.handedBackModifiers) {
                 if event.keyCode == 51 {
                     prepareL2FeedbackEdit(client: senderClient, backspace: true)

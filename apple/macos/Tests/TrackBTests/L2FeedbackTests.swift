@@ -41,6 +41,8 @@ final class L2FeedbackTests: XCTestCase {
         let cells = repeated.map { L2SupplementCandidate(text: $0.key.text, tokenID: $0.tokenID) }
         XCTAssertEqual(store.rank(cells, candidates: repeated).map(\.text), ["妮", "倪"])
         XCTAssertEqual(store.rank(cells, candidates: repeated).map(\.tokenID), [102, 101])
+        let mixed = [cells[0], L2SupplementCandidate(english: "hello", composition: "hello"), cells[1]]
+        XCTAssertEqual(store.rank(mixed, candidates: repeated).map(\.text), ["妮", "hello", "倪"])
     }
 
     func testReplacementCancellationAndUnknownCommitNeverCountAsSkipping() throws {
@@ -217,6 +219,11 @@ final class L2FeedbackHostTests: XCTestCase {
         XCTAssertFalse(host.controller.handle(event, client: host.client))
         XCTAssertEqual(host.controller.l2Feedback.counter(for: preference).corrected, 0)
         host.client.deleteDocumentRange(NSRange(location: 0, length: 1))
+        let release = try XCTUnwrap(NSEvent.keyEvent(with: .keyUp, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, characters: "\u{7f}", charactersIgnoringModifiers: "\u{7f}",
+            isARepeat: false, keyCode: 51))
+        XCTAssertFalse(host.controller.handle(release, client: host.client))
+        XCTAssertEqual(host.controller.l2Feedback.counter(for: preference).corrected, 1)
         host.type("n")
         XCTAssertEqual(host.controller.l2Feedback.counter(for: preference).corrected, 1)
     }

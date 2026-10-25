@@ -10,11 +10,13 @@ private final class CloudURLProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) private static var sent = 0
     nonisolated(unsafe) private static var stopped = 0
     nonisolated(unsafe) private static var hang = false
+    nonisolated(unsafe) private static var holdFirst = false
     nonisolated(unsafe) private static var body = Data()
+    nonisolated(unsafe) private static var heldFirst: CloudURLProtocol?
     static var counts: (Int, Int) { lock.withLock { (sent, stopped) } }
-    static func reset(hang: Bool = false) {
+    static func reset(hang: Bool = false, holdFirst: Bool = false) {
         lock.withLock {
-            sent = 0; stopped = 0; self.hang = hang
+            sent = 0; stopped = 0; self.hang = hang; self.holdFirst = holdFirst; heldFirst = nil
             let content = #"{"schema_version":1,"words":[{"text":"你","pinyin":"ni"}],"associations":[]}"#
             body = try! JSONSerialization.data(withJSONObject: ["choices": [[
                 "finish_reason": "stop", "message": ["role": "assistant", "content": content]
@@ -28,19 +30,35 @@ private final class CloudURLProtocol: URLProtocol, @unchecked Sendable {
             ]]])
         }
     }
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() {
-        let (hang, body) = Self.lock.withLock {
-            Self.sent += 1
-            return (Self.hang, Self.body)
+    static func releaseFirst() {
+        let first = lock.withLock { () -> CloudURLProtocol? in
+            let value = heldFirst
+            heldFirst = nil
+            return value
         }
-        if hang { return }
+        first?.finish()
+    }
+    private func finish() {
         let response = HTTPURLResponse(url: request.url!, statusCode: 200,
                                        httpVersion: "HTTP/1.1", headerFields: [:])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        let body = Self.lock.withLock { Self.body }
         client?.urlProtocol(self, didLoad: body)
         client?.urlProtocolDidFinishLoading(self)
+    }
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let (hang, holdFirst, _) = Self.lock.withLock {
+            Self.sent += 1
+            return (Self.hang, Self.holdFirst && Self.sent == 1, Self.body)
+        }
+        if holdFirst {
+            Self.lock.withLock { Self.heldFirst = self }
+            return
+        }
+        if hang { return }
+        finish()
     }
     override func stopLoading() { Self.lock.withLock { Self.stopped += 1 } }
 }
@@ -121,6 +139,23 @@ final class CloudL2EnvelopeTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(2))
         }
         XCTFail("condition timed out", file: file, line: line)
+    }
+
+    func testRealCloudCallbackSameGenerationFollowUpSupersedesEarlierRequest() async throws {
+        CloudURLProtocol.reset(holdFirst: true)
+        let (provider, _) = try stack(facts())
+        var delivered: [UInt64] = []
+        let dispatcher = AIL2ProviderDispatcher(handleEpoch: 5, cloud: provider, clock: { 0 },
+            deliver: { delivered.append($0.owner.identity.request_id) })
+        let first = request(id: 1, generation: 2)
+        dispatcher.submit(first, owner: owner(first))
+        await waitFor { CloudURLProtocol.counts.0 == 1 }
+
+        let followUp = request(id: 2, generation: 2, timingEligible: true)
+        dispatcher.submit(followUp, owner: owner(followUp))
+        await waitFor { CloudURLProtocol.counts.0 == 2 }
+        await waitFor { CloudURLProtocol.counts.1 >= 1 }
+        await waitFor { delivered == [2] }
     }
 
     func testDecodeL2DropsPartialWordsBeforeRustProof() throws {
@@ -341,6 +376,24 @@ final class CloudL2EnvelopeTests: XCTestCase {
         await Task.yield()
         let restarted = await provider.started(2)
         XCTAssertFalse(restarted)
+    }
+
+    func testSameGenerationFollowUpSupersedesEarlierRequest() async {
+        let provider = SuspendedL2Provider()
+        var delivered: [UInt64] = []
+        let dispatcher = AIL2ProviderDispatcher(handleEpoch: 5, cloud: provider, clock: { 100 },
+                                               deliver: { delivered.append($0.owner.identity.request_id) })
+        let first = request(id: 1, generation: 2, timingEligible: false)
+        dispatcher.submit(first, owner: owner(first))
+        await waitFor { await provider.started(1) }
+
+        let followUp = request(id: 2, generation: 2, timingEligible: true)
+        dispatcher.submit(followUp, owner: owner(followUp))
+        await waitFor { await provider.started(2) }
+        await waitFor { await provider.cancelled.contains(1) }
+
+        await provider.finish(2)
+        await waitFor { delivered == [2] }
     }
 
     func testDispatcherDeadlineCancelsEvenWhenProviderNeverCompletes() async {

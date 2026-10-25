@@ -84,6 +84,24 @@ public final class AIL2ProviderDispatcher {
             invalidate()
             generation = s.generation
             cancelled.removeAll()
+        } else {
+            // A short-input follow-up can be scheduled before the first cloud
+            // request returns. The coordinator and Rust host retain one pending
+            // L2 identity, so keeping an older same-generation task in flight
+            // guarantees that its valid response will be rejected as stale.
+            // Supersede it before registering the replacement; requests from a
+            // newer generation are already handled by the branch above.
+            let superseded = entries.compactMap { requestID, entry in
+                entry.request.generation == s.generation && requestID != s.request_id
+                    ? requestID
+                    : nil
+            }
+            for requestID in superseded { cancelEntry(requestID) }
+            if !superseded.isEmpty {
+                os_log(.info, log: Self.log,
+                       "[L2Dispatch] superseded same-generation requests=%{public}d generation=%{public}llu",
+                       superseded.count, s.generation)
+            }
         }
         guard let provider = request.privacy == .cloud ? cloud : local else { failed(owner); return }
         let token = UUID()

@@ -77,9 +77,14 @@ final class AIL2OverlayTests: XCTestCase {
         // Rust 依 request stamp 重建，这里只验证解码路径接受占位形态。
         try body.appendCount(1)
         try body.appendString("浩", cap: AIL2WireResultLimit.textBytes)
-        try body.appendCount(1)
-        try body.appendString("hao", cap: AIL2WireResultLimit.syllableBytes)
-        body.appendListPadding(1)
+        // typed / normalized 各 1 项；continuation 为空（exact 占位候选），
+        // 与 provider result 编码器的四个音节列表布局一致。
+        for _ in 0..<2 {
+            try body.appendCount(1)
+            try body.appendString("hao", cap: AIL2WireResultLimit.syllableBytes)
+            body.appendListPadding(1)
+        }
+        try body.appendCount(0)
         body.appendByteSpan(.init(start: 0, end: 0))
         body.appendDigest([UInt8](repeating: 0, count: AIL2WireResultLimit.digestBytes))
         body.appendU32(0) // AIL2ProofKind.exact

@@ -3,10 +3,12 @@ import Foundation
 // Raw provider values only. Reading proof and selectable identity remain Rust-owned.
 public struct AIL2ProviderRawWord: Equatable, Sendable {
     public enum WordType: String, Equatable, Sendable {
-        case exact
-        case correction
-        case boundedContinuation
-        case association
+        // Raw values mirror the provider wire strings so `WordType(rawValue:)`
+        // never silently downgrades a continuation to `.exact`.
+        case exact = "exact"
+        case correction = "correction"
+        case boundedContinuation = "bounded_continuation"
+        case association = "association"
     }
     
     public let text: String

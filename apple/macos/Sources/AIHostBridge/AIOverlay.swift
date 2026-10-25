@@ -24,7 +24,11 @@ extension AIL2WireCodec {
         let stamp = try result.stamp()
         let candidates = try result.list(cap: AIL2WireLimit.overlayMaxCandidates, minimum: 64) { r in
             let text = try r.string(cap: 64)
-            let syllables = try r.list(cap: 16, minimum: 4) { try $0.string(cap: 16) }
+            // 候选布局与 provider result 编码器一致：typed / normalized /
+            // continuation 三个音节列表，随后才是占位 span/proof/kind/source。
+            let typed = try r.list(cap: 16, minimum: 4) { try $0.string(cap: 16) }
+            let normalized = try r.list(cap: 16, minimum: 4) { try $0.string(cap: 16) }
+            let continuation = try r.list(cap: 16, minimum: 4) { try $0.string(cap: 16) }
             let span = try r.byteSpan()
             let proof = try r.digest()
             let kind = try AIL2ProofKind(wireValue: r.u32())
@@ -43,7 +47,8 @@ extension AIL2WireCodec {
             // 定义就是 L2 候选，与 Rust `read_candidate_list` 的重建一致。
             // key span / proof 保持 host 侧占位值：Swift 不重建 proof（host 持有
             // 权威，面板文本不是 proof）。
-            return AIL2WireResultCandidate(text: text, typed_syllables: syllables, normalized_syllables: syllables,
+            return AIL2WireResultCandidate(text: text, typed_syllables: typed,
+                normalized_syllables: normalized, continuation_syllables: continuation,
                 key_span: span, proof_digest: proof, source: .l2Candidate, proof_kind: kind)
         }
         // association 契约：Rust 写入的是**占位锚点**（四个槽位全 0），真实锚点

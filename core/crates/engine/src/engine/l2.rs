@@ -214,7 +214,7 @@ impl Engine {
         // ProofKind determines validation strategy:
         // - Exact: normalized_syllables must exactly match user input (existing behavior)
         // - Correction: normalized_syllables are the correct reading; typed_syllables
-        //   are user's potentially-wrong input. Allow up to 2 syllable differences.
+        //   are user's potentially-wrong input. Allow up to 3 syllable differences.
         match candidate.proof_kind {
             ProofKind::Exact | ProofKind::DeterministicNormalized => {
                 // Exact mode: normalized_syllables must match user input
@@ -256,6 +256,21 @@ impl Engine {
                 // Verify edit distance constraint (max 3 syllables)
                 let distance = Self::syllable_edit_distance(typed, normalized);
                 if distance == 0 || distance > 3 {
+                    return Err(L2TokenError::Reading);
+                }
+                // Legal syllable IDs alone do not prove the candidate's Han reading.
+                // Known words take the fast path; OOV phrases need local single-character readings.
+                if self.lexicon().find(&syllables, &candidate.text).is_none()
+                    && !candidate
+                        .text
+                        .chars()
+                        .zip(&syllables)
+                        .all(|(character, syllable)| {
+                            self.lexicon()
+                                .find(std::slice::from_ref(syllable), &character.to_string())
+                                .is_some()
+                        })
+                {
                     return Err(L2TokenError::Reading);
                 }
 

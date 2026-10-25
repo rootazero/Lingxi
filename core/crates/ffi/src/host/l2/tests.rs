@@ -18,6 +18,9 @@ const SECOND_L2_ONLY_WORD: &str = "耗";
 struct Host(*mut LxHost);
 impl Host {
     fn new() -> Self {
+        Self::with_keys("hao")
+    }
+    fn with_keys(keys: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sample.tsv");
         std::fs::write(&path, engine::testkit::SAMPLE_TSV).unwrap();
@@ -52,8 +55,8 @@ impl Host {
                 surrounding_utf8_digest: digest(b"surrounding"),
             },
         );
-        for key in b"hao" {
-            inner.engine.handle(engine::KeyEvent::Char(*key));
+        for key in keys.bytes() {
+            inner.engine.handle(engine::KeyEvent::Char(key));
         }
         // The append-only L2 contract deduplicates published candidates against the
         // L1 snapshot by text. Every full-span `hao` reading in sample.tsv is also an
@@ -286,6 +289,26 @@ fn process_wire_event(
     now_ms: u64,
     payload: &[u8],
 ) -> LxStatus {
+    process_wire_effects(host, identity, kind, now_ms, payload).0
+}
+
+/// 生产 batch 的借用快照，供超出单 effect 的断言使用。
+#[derive(Debug)]
+struct WireEffect {
+    kind: u32,
+    identity: crate::ai_abi::LxAiIdentity,
+    arg0: u32,
+    arg1: u64,
+    payload: Vec<u8>,
+}
+
+fn process_wire_effects(
+    host: &Host,
+    identity: crate::ai_abi::LxAiIdentity,
+    kind: u32,
+    now_ms: u64,
+    payload: &[u8],
+) -> (LxStatus, Vec<WireEffect>) {
     let event = LxAiEvent {
         size: size_of::<LxAiEvent>() as u32,
         version: 1,
@@ -298,7 +321,58 @@ fn process_wire_event(
         reserved1: 0,
     };
     let mut batch = ptr::null();
-    unsafe { lx_host_ai_process(host.0, &event, &mut batch) }
+    let status = unsafe { lx_host_ai_process(host.0, &event, &mut batch) };
+    if status != LxStatus::Ok || batch.is_null() {
+        return (status, Vec::new());
+    }
+    let batch = unsafe { &*batch };
+    let effects = batch.effects.ptr.cast::<crate::ai_abi::LxAiEffect>();
+    let effects = (0..batch.effect_count as usize)
+        .map(|index| {
+            let effect = unsafe { &*effects.add(index) };
+            let payload = if effect.payload.len == 0 {
+                Vec::new()
+            } else {
+                unsafe {
+                    core::slice::from_raw_parts(effect.payload.ptr, effect.payload.len as usize)
+                }
+                .to_vec()
+            };
+            WireEffect {
+                kind: effect.kind,
+                identity: effect.identity,
+                arg0: effect.arg0,
+                arg1: effect.arg1,
+                payload,
+            }
+        })
+        .collect();
+    (status, effects)
+}
+
+fn wire_key_input_payload(metadata_generation: u64) -> Vec<u8> {
+    let mut out = 1u32.to_le_bytes().to_vec();
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&metadata_generation.to_le_bytes());
+    out
+}
+
+fn wire_debounce_payload(deadline_ms: u64, timer_token: u64) -> Vec<u8> {
+    let mut out = 1u32.to_le_bytes().to_vec();
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&deadline_ms.to_le_bytes());
+    out.extend_from_slice(&timer_token.to_le_bytes());
+    out
+}
+
+fn wire_secure_payload() -> Vec<u8> {
+    let mut out = 1u32.to_le_bytes().to_vec();
+    out.push(1);
+    out
+}
+
+fn wire_timer_token(payload: &[u8]) -> u64 {
+    u64::from_le_bytes(payload[4..12].try_into().unwrap())
 }
 
 /// `LxBytes` 编码的 UTF-8 字符串：u32 字节长度 + 内容 + 4 字节对齐补零。
@@ -1710,6 +1784,262 @@ fn configure_v2(host: &Host, identity: crate::ai_abi::LxAiIdentity, config: &ai:
         LxStatus::Ok
     );
     assert_eq!(host.inner().ai.runtime.track_b_v2_config(), Some(config));
+}
+
+#[test]
+fn start_cloud_l2_consumes_wake_and_allows_one_follow_up() {
+    let host = Host::new();
+    let generation = host.inner().engine.l2_registration_stamp().generation;
+    let identity = idle_track_bc_identity(generation);
+    process_track_bc_event(
+        &host,
+        identity,
+        ai::TrackBCEventPayload::Activate {
+            activation_token: identity.activation_token,
+            client_token: identity.client_token,
+            session_id: identity.session_id,
+        },
+        0,
+    );
+    let mut lx_identity = host.inner().ai.last_identity();
+    lx_identity.session_id = identity.session_id;
+    lx_identity.generation = generation;
+    lx_identity.client_token = identity.client_token;
+    lx_identity.activation_token = identity.activation_token;
+    lx_identity.input_epoch = identity.input_epoch;
+    host.inner().ai.set_last_identity(lx_identity);
+    configure_v2(
+        &host,
+        lx_identity,
+        &ai::L2ConfigV2 {
+            config_revision: 1,
+            capability_revision: 1,
+            ai_enabled: true,
+            mode: ai::L2ProviderMode::Local,
+            continuation_enabled: false,
+            tail_slots: 2,
+            cloud_policy: 1,
+            consent_revision: 1,
+            cloud_ready: false,
+            local_model_identity: None,
+        },
+    );
+
+    let key_identity = ai::TrackBCIdentity {
+        generation: generation + 1,
+        input_epoch: identity.input_epoch + 1,
+        ..identity
+    };
+    // 按键也走生产入口，让 host 注入 candidate_revision 后再由 timer 唤醒。
+    let (status, key_effects) = process_wire_effects(
+        &host,
+        crate::ai_host::to_lx_identity(key_identity),
+        1,
+        800,
+        &wire_key_input_payload(key_identity.generation),
+    );
+    assert_eq!(status, LxStatus::Ok);
+    assert!(
+        !key_effects
+            .iter()
+            .any(|effect| effect.kind == crate::ai_wire::L2_REQUEST_KIND),
+        "key input only registers the wake: {key_effects:?}"
+    );
+    let initial_wake = key_effects
+        .iter()
+        .find(|effect| effect.kind == 1 && effect.arg0 == 1)
+        .expect("key input creates a debounce wake");
+    let initial_deadline = initial_wake.arg1;
+    let initial_token = wire_timer_token(&initial_wake.payload);
+    let initial_identity = initial_wake.identity;
+    assert_eq!(initial_deadline, 900);
+    // 走生产导出路径：真实编码 Timer 事件 → run_event → wake → start_cloud_l2。
+    let (status, first) = process_wire_effects(
+        &host,
+        initial_identity,
+        7,
+        initial_deadline,
+        &wire_debounce_payload(initial_deadline, initial_token),
+    );
+    assert_eq!(status, LxStatus::Ok);
+    let first_request = first
+        .iter()
+        .find(|effect| effect.kind == crate::ai_wire::L2_REQUEST_KIND)
+        .expect("initial debounce dispatches one L2 request");
+    let first_envelope = crate::ai_wire::decode_l2_request(&first_request.payload).unwrap();
+    assert_eq!(u64::from(first_request.arg0), first_envelope.request_id);
+    assert!(
+        !first_envelope.payload.timing_eligible,
+        "first dispatch has not paused 500ms yet"
+    );
+    let follow = first
+        .iter()
+        .find(|effect| effect.kind == 1 && effect.arg0 == 1)
+        .expect("the ineligible first request arms exactly one follow-up");
+    assert_eq!(follow.arg1, 1300);
+    assert_eq!(host.inner().ai.runtime.track_bc_awaiting_snapshot(), None);
+
+    // 生产 timer 再次唤醒 → 第二次派发，且停顿已满 500ms。
+    let follow_token = wire_timer_token(&follow.payload);
+    let (status, second) = process_wire_effects(
+        &host,
+        follow.identity,
+        7,
+        follow.arg1,
+        &wire_debounce_payload(follow.arg1, follow_token),
+    );
+    assert_eq!(status, LxStatus::Ok);
+    let second_request = second
+        .iter()
+        .find(|effect| effect.kind == crate::ai_wire::L2_REQUEST_KIND)
+        .expect("follow-up timer dispatches the second L2 request");
+    let second_envelope = crate::ai_wire::decode_l2_request(&second_request.payload).unwrap();
+    assert!(
+        second_envelope.payload.timing_eligible,
+        "500ms pause makes the second request timing-eligible"
+    );
+    assert!(
+        second_envelope.request_id > first_envelope.request_id,
+        "each dispatch gets a unique request id"
+    );
+    assert!(
+        !second.iter().any(|effect| effect.kind == 1),
+        "a timing-eligible dispatch arms no third wake: {second:?}"
+    );
+    assert_eq!(host.inner().ai.runtime.track_bc_awaiting_snapshot(), None);
+
+    // 第二次派发使第一次请求退休：旧结果必须作为 stale 拒绝。
+    let stale = host.result(&first_envelope.stamp, L2_ONLY_WORD);
+    assert_eq!(host.deliver(&stale).0, LxStatus::StaleResult);
+
+    // secure reset 撤销新 cohort：其初始 timer 不再派发，也不 follow-up。
+    let next_generation = generation + 2;
+    let next_identity = ai::TrackBCIdentity {
+        generation: next_generation,
+        input_epoch: identity.input_epoch + 2,
+        ..identity
+    };
+    let (status, rekey) = process_wire_effects(
+        &host,
+        crate::ai_host::to_lx_identity(next_identity),
+        1,
+        1500,
+        &wire_key_input_payload(next_generation),
+    );
+    assert_eq!(status, LxStatus::Ok);
+    let fresh_wake = rekey
+        .iter()
+        .find(|effect| effect.kind == 1 && effect.arg0 == 1)
+        .expect("a fresh key input creates a new debounce wake");
+    assert_eq!(
+        host.inner().ai.runtime.track_bc_cohort_created_ms(),
+        Some(1500)
+    );
+    let (status, _) = process_wire_effects(
+        &host,
+        crate::ai_host::to_lx_identity(next_identity),
+        11,
+        1550,
+        &wire_secure_payload(),
+    );
+    assert_eq!(status, LxStatus::Ok);
+    assert_eq!(
+        host.inner().ai.runtime.track_bc_cohort_created_ms(),
+        None,
+        "secure reset accepts and clears the fresh cohort"
+    );
+    let (status, after_secure) = process_wire_effects(
+        &host,
+        fresh_wake.identity,
+        7,
+        fresh_wake.arg1,
+        &wire_debounce_payload(fresh_wake.arg1, wire_timer_token(&fresh_wake.payload)),
+    );
+    assert_eq!(status, LxStatus::Ok);
+    assert!(
+        after_secure.is_empty(),
+        "secure reset suppresses dispatch and follow-up: {after_secure:?}"
+    );
+}
+
+#[test]
+fn long_initial_span_is_timing_eligible_without_a_follow_up() {
+    // 13 个音节超过 L2_SHORT_SYLLABLE_LIMIT：首次派发即合格，不再安排 500ms follow-up。
+    let host = Host::with_keys("haohaohaohaohaohaohaohaohaohaohaohaohao");
+    let generation = host.inner().engine.l2_registration_stamp().generation;
+    let identity = idle_track_bc_identity(generation);
+    process_track_bc_event(
+        &host,
+        identity,
+        ai::TrackBCEventPayload::Activate {
+            activation_token: identity.activation_token,
+            client_token: identity.client_token,
+            session_id: identity.session_id,
+        },
+        0,
+    );
+    let mut lx_identity = host.inner().ai.last_identity();
+    lx_identity.session_id = identity.session_id;
+    lx_identity.generation = generation;
+    lx_identity.client_token = identity.client_token;
+    lx_identity.activation_token = identity.activation_token;
+    lx_identity.input_epoch = identity.input_epoch;
+    host.inner().ai.set_last_identity(lx_identity);
+    configure_v2(
+        &host,
+        lx_identity,
+        &ai::L2ConfigV2 {
+            config_revision: 1,
+            capability_revision: 1,
+            ai_enabled: true,
+            mode: ai::L2ProviderMode::Local,
+            continuation_enabled: false,
+            tail_slots: 2,
+            cloud_policy: 1,
+            consent_revision: 1,
+            cloud_ready: false,
+            local_model_identity: None,
+        },
+    );
+    let key_identity = ai::TrackBCIdentity {
+        generation: generation + 1,
+        input_epoch: identity.input_epoch + 1,
+        ..identity
+    };
+    let (status, key_effects) = process_wire_effects(
+        &host,
+        crate::ai_host::to_lx_identity(key_identity),
+        1,
+        800,
+        &wire_key_input_payload(key_identity.generation),
+    );
+    assert_eq!(status, LxStatus::Ok);
+    let wake = key_effects
+        .iter()
+        .find(|effect| effect.kind == 1 && effect.arg0 == 1)
+        .expect("key input creates a debounce wake");
+    let (status, first) = process_wire_effects(
+        &host,
+        wake.identity,
+        7,
+        wake.arg1,
+        &wire_debounce_payload(wake.arg1, wire_timer_token(&wake.payload)),
+    );
+    assert_eq!(status, LxStatus::Ok);
+    let request = first
+        .iter()
+        .find(|effect| effect.kind == crate::ai_wire::L2_REQUEST_KIND)
+        .expect("long initial span dispatches immediately");
+    let envelope = crate::ai_wire::decode_l2_request(&request.payload).unwrap();
+    assert!(
+        envelope.payload.timing_eligible,
+        "more than twelve syllables is timing-eligible on the first dispatch"
+    );
+    assert!(
+        !first.iter().any(|effect| effect.kind == 1),
+        "a long initial span arms no follow-up: {first:?}"
+    );
+    assert_eq!(host.inner().ai.runtime.track_bc_awaiting_snapshot(), None);
 }
 
 #[test]

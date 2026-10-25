@@ -48,6 +48,8 @@ pub(super) struct Cohort {
     pub(super) anchor: Option<FullSpanAnchor>,
     /// 记录 cohort 创建时间（首次输入时），用于计算停顿时长
     created_ms: u64,
+    /// Token for the optional 500ms follow-up wake (short stable inputs only)
+    follow_up_token: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -135,6 +137,19 @@ impl AiRuntime {
     ) -> Vec<SchedulerEffect> {
         let result = self.track_bc.normalize_v2_result(result, now_ms);
         let effects = self.track_bc.deliver(result, now_ms);
+        self.track_bc.version_effects(effects)
+    }
+
+    /// Consume the host wake after the production path has successfully issued L2.
+    /// The initial wake is one-shot; only an ineligible short cohort may arm one exact
+    /// follow-up token, which is consumed by the later timer before it becomes awake again.
+    pub fn consume_track_bc_wake(
+        &mut self,
+        identity: TrackBCIdentity,
+        now_ms: u64,
+        arm_follow_up: bool,
+    ) -> Vec<SchedulerEffect> {
+        let effects = self.track_bc.consume_wake(identity, now_ms, arm_follow_up);
         self.track_bc.version_effects(effects)
     }
 
@@ -352,6 +367,7 @@ impl TrackBCState {
             snapshot: None,
             anchor: None,
             created_ms: now,
+            follow_up_token: None,
         });
         effects.push(effect(
             identity,
@@ -370,6 +386,58 @@ impl TrackBCState {
         effects
     }
 
+    fn consume_wake(
+        &mut self,
+        id: TrackBCIdentity,
+        now: u64,
+        arm_follow_up: bool,
+    ) -> Vec<SchedulerEffect> {
+        if self.secure || !self.local_enabled {
+            return Vec::new();
+        }
+        let Some(cohort) = self.cohort.as_mut() else {
+            return Vec::new();
+        };
+        if !cohort.awake
+            || cohort.started
+            || base(cohort.identity) != base(id)
+            || id.cohort_id != cohort.identity.cohort_id
+            || now >= cohort.cap_ms
+        {
+            return Vec::new();
+        }
+        cohort.awake = false;
+        cohort.started = true;
+        if !arm_follow_up {
+            return Vec::new();
+        }
+        let Some(follow_up_deadline) = cohort
+            .created_ms
+            .checked_add(crate::constants::L2_FOLLOW_UP_WAKE_MS)
+        else {
+            return Vec::new();
+        };
+        if follow_up_deadline <= now || follow_up_deadline >= cohort.cap_ms {
+            return Vec::new();
+        }
+        let cohort_id = cohort.identity;
+        let Some(follow_up_token) = self.token() else {
+            return Vec::new();
+        };
+        let Some(cohort) = self.cohort.as_mut() else {
+            return Vec::new();
+        };
+        cohort.follow_up_token = Some(follow_up_token);
+        vec![effect(
+            cohort_id,
+            TrackBCEffectPayload::RankWake {
+                timer_kind: TimerKind::Debounce,
+                deadline_ms: follow_up_deadline,
+                timer_token: follow_up_token,
+            },
+        )]
+    }
+
     fn timer(
         &mut self,
         id: TrackBCIdentity,
@@ -379,15 +447,38 @@ impl TrackBCState {
         now: u64,
     ) -> Vec<SchedulerEffect> {
         if kind == TimerKind::Debounce {
-            if let Some(cohort) = self.cohort.as_mut()
-                && cohort.identity == id
-                && cohort.wake_token == token
+            let Some(cohort) = self.cohort.as_mut() else {
+                return Vec::new();
+            };
+            if base(cohort.identity) != base(id)
+                || id.cohort_id != cohort.identity.cohort_id
+                || now >= cohort.cap_ms
+            {
+                return Vec::new();
+            }
+            if cohort.wake_token == token
                 && cohort.wake_ms == deadline
                 && !cohort.awake
+                && !cohort.started
                 && now >= deadline
-                && now < cohort.cap_ms
             {
+                cohort.wake_token = 0;
                 cohort.awake = true;
+                return Vec::new();
+            }
+            if cohort.follow_up_token == Some(token)
+                && deadline
+                    == cohort
+                        .created_ms
+                        .checked_add(crate::constants::L2_FOLLOW_UP_WAKE_MS)
+                        .unwrap_or(u64::MAX)
+                && cohort.started
+                && !cohort.awake
+                && now >= deadline
+            {
+                cohort.follow_up_token = None;
+                cohort.awake = true;
+                cohort.started = false;
             }
             return Vec::new();
         }

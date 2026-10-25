@@ -38,6 +38,11 @@ pub(crate) const L2_LOCAL_REQUEST_DEADLINE_MS: u64 = 650;
 /// 输入下几乎不会落下，用户停手时云端结果往往已赶不上候选框生命周期。
 pub(crate) const L2_CLOUD_DEBOUNCE_MS: u64 = 150;
 pub(crate) const L2_CLOUD_REQUEST_DEADLINE_MS: u64 = 7700;
+/// L2 local follow-up wake for short inputs that pause after the first request.
+pub const L2_FOLLOW_UP_WAKE_MS: u64 = 500;
+/// Inputs longer than this are timing-eligible immediately and do not arm the follow-up wake.
+#[allow(dead_code)]
+pub const L2_SHORT_SYLLABLE_LIMIT: usize = 12;
 /// Local L2 单次 rank / continuation 时限。
 pub(crate) const TRACK_BC_REQUEST_TIMEOUT_MS: u64 = 750;
 /// Local L2 一次击键后整个 rank + continuation 周期上限。

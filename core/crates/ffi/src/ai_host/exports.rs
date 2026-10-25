@@ -395,6 +395,8 @@ fn run_event(
     Ok((effects, mixed_navigation))
 }
 
+// Keep the fixed, metadata-only event schema aligned across publication gates.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn l2_diagnostic(
     event: &'static str,
     reason: &'static str,

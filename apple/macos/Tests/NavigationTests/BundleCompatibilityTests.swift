@@ -142,7 +142,7 @@ final class BundleCompatibilityTests: XCTestCase {
     }
 
     /// 伪英文词表（真实两列 TSV：`word<TAB>category,category`，无表头）。
-    static let englishWordsFixture = "apple\tesdb-50\napplication\tesdb-40,cspell-software-terms\napp\tesdb-60\n"
+    static let englishWordsFixture = "# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories\napple\tapple\t-\trank-fallback\tesdb\tesdb-50\napplication\tapplication\t-\trank-fallback\tesdb,cspell-software-terms\tesdb-40,cspell-software-terms\napp\tapp\t-\trank-fallback\tesdb\tesdb-60\n"
 
     private struct Bundle {
         let app: URL

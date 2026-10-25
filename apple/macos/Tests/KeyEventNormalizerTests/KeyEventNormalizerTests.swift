@@ -806,11 +806,11 @@ final class KeyEventNormalizerTests: XCTestCase {
         )
     }
 
-    /// Shift+`-` 是可打印字符（`_`），不得消费为 MovePage(-1)。
-    func testShiftedMinusIsHandedBack() {
+    /// Shift+`-` is temporary symbol input (`_`) and must not be consumed as navigation.
+    func testShiftedMinusEntersChar() {
         XCTAssertEqual(
             normalize(stroke(KC.minus, modifiers: [.shift], chars: "_"), composition: true),
-            .passthrough
+            .char(0x5F, nowMs: now)
         )
     }
 

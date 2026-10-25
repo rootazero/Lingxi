@@ -295,6 +295,61 @@ mod tests {
         );
     }
 
+    /// Production-shaped overlays: no associations, validated proof kinds and
+    /// an appended decision. Swift consumes these exact bytes, not a second encoder.
+    #[test]
+    fn golden_overlay_decisions_match_the_shared_cross_language_fixture() {
+        let cases = [
+            (ProofKind::Exact, "浩", vec!["hao"], vec!["hao"], vec![]),
+            (ProofKind::Correction, "浩", vec!["gao"], vec!["hao"], vec![]),
+            (
+                ProofKind::BoundedContinuation,
+                "好的",
+                vec!["hao"],
+                vec!["hao", "de"],
+                vec!["de"],
+            ),
+        ];
+        let lines = cases.map(|(kind, text, typed, normalized, continuation)| {
+            let mut source = view();
+            source.result.associations.clear();
+            source.associations.clear();
+            let mut claim = L2CandidateClaim {
+                text: text.to_owned(),
+                typed_syllables: typed.into_iter().map(String::from).collect(),
+                normalized_syllables: normalized.into_iter().map(String::from).collect(),
+                continuation_syllables: continuation.into_iter().map(String::from).collect(),
+                key_span: source.result.request.remaining_key_span,
+                proof_digest: [0; 32],
+                proof_kind: kind,
+                source: CandidateSource::L2Candidate,
+            };
+            claim.proof_digest = claim.digest_for(&source.result.request.registration_stamp());
+            source.result.replacement_candidates =
+                vec![ValidatedL2Candidate::from_wire(claim).expect("valid candidate")];
+            let decision_offset = encode_l2_result(&source.result).unwrap().len();
+            source.result.decision = Some(ai::DecisionClaim {
+                action: if kind == ProofKind::Correction {
+                    ai::DECISION_ACTION_PROMOTE
+                } else {
+                    ai::DECISION_ACTION_SUPPLEMENT
+                },
+                target: text.to_owned(),
+                pinyin: source.result.replacement_candidates[0].normalized_syllables.join(" "),
+                span: (kind != ProofKind::Exact).then_some(source.result.request.remaining_key_span),
+                quote: "好".to_owned(),
+                model_confidence_bits: 0.5f32.to_bits(),
+            });
+            let encoded = encode_l2_overlay(&source).expect("overlay encodes");
+            assert_eq!(decode_l2_overlay(&encoded).expect("overlay decodes"), source);
+            format!("{decision_offset} {}", hex(&encoded))
+        });
+        assert_eq!(
+            lines.join("\n"),
+            include_str!("../../tests/fixtures/l2_overlay_decisions.golden.hex").trim()
+        );
+    }
+
     #[test]
     fn overlay_round_trip_rebuilds_candidate_and_association_identity() {
         let source = view();

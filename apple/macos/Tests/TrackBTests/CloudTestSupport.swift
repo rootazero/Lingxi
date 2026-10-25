@@ -105,6 +105,8 @@ final class RecordingRealBridge: AIHostBridgeProtocol {
     let inner: RustAIHostBridge
     private(set) var events: [AIEvent] = []
     private(set) var batches: [OwnedAIBatch] = []
+    private(set) var l2Deliveries = 0
+    private(set) var l2DeliveryErrors: [String] = []
 
     init(_ inner: RustAIHostBridge) { self.inner = inner }
 
@@ -131,7 +133,13 @@ final class RecordingRealBridge: AIHostBridgeProtocol {
         try inner.l2Timer(owner: owner, generation: generation, deadline: deadline, now_ms: now_ms)
     }
     func deliverL2(_ result: AIL2ResultDelivery, now_ms: UInt64) throws -> OwnedAIBatch {
-        try inner.deliverL2(result, now_ms: now_ms)
+        l2Deliveries += 1
+        do {
+            return try inner.deliverL2(result, now_ms: now_ms)
+        } catch {
+            l2DeliveryErrors.append(String(describing: error))
+            throw error
+        }
     }
     func snapshot() throws -> OwnedAIBatch { try inner.snapshot() }
     func install(_ prepared: OwnedPreparedOrder) throws -> InstallResult { try inner.install(prepared) }
@@ -268,7 +276,7 @@ final class CloudL2HostHarness {
 
     init(test: XCTestCase, settings: L2Settings, consent: L2Consent?, key: String? = CloudL2Fixtures.key,
          secure: Bool = false, behavior: cloudHostStubProtocol.Behavior = .respond(status: 500),
-         seed: Bool = true) throws {
+         seed: Bool = true, liveSettings: CloudAISettings? = nil, dictionaryPath: String? = nil) throws {
         cloudHostStubProtocol.reset(behavior)
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -276,7 +284,7 @@ final class CloudL2HostHarness {
         let learn = temp.appendingPathComponent("learn")
         try FileManager.default.createDirectory(at: learn, withIntermediateDirectories: true)
         test.addTeardownBlock { try? FileManager.default.removeItem(at: temp) }
-        let config = HostConfig(dictPath: root.appendingPathComponent("core/assets/sample/sample.tsv").path,
+        let config = HostConfig(dictPath: dictionaryPath ?? root.appendingPathComponent("core/assets/sample/sample.tsv").path,
                                 learnDir: learn.path, pageSize: 45, scheme: HostConfig.schemeQuanpin)
         host = RustHostBridge(config: config, queue: HostExecutionContext.shared.queue,
                               backend: try RustFFIBackend(config: config))
@@ -286,7 +294,7 @@ final class CloudL2HostHarness {
         bridge = RecordingRealBridge(RustAIHostBridge(host: host, handleEpoch: epoch, clock: { clock.now }))
         // 隔离 config.json + 隔离凭据存储（不读写生产配置 / 生产 credential store）。
         let settingsStore = CloudAISettingsStore(configStore: ConfigTestSupport.makeStore(in: temp))
-        let initialSettings = CloudAISettings(
+        let initialSettings = liveSettings ?? CloudAISettings(
             endpoint: "https://api.deepseek.com",
             model: "test-model",
             apiKey: key ?? ""
@@ -295,7 +303,8 @@ final class CloudL2HostHarness {
         persistence = MemoryCloudPersistence(store: settingsStore)
         stack = InputController.makePredictionStack(ai: bridge, handleEpoch: epoch, local: local,
             settingsStore: settingsStore,
-            sessionConfiguration: cloudHostStubProtocol.sessionConfiguration(), timers: timers,
+            sessionConfiguration: liveSettings == nil ? cloudHostStubProtocol.sessionConfiguration() : .ephemeral,
+            timers: timers,
             clock: { clock.now }, localL2: localL2)
         store = L2SettingsStore(configStore: ConfigTestSupport.makeStore(in: temp))
         try store.save(settings)

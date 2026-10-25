@@ -1,5 +1,27 @@
 import Foundation
 
+private extension AIL2WireReader {
+    /// Consume Rust's optional trailing DecisionClaim without granting it UI authority.
+    mutating func consumeDecisionSection() throws {
+        guard try u32() == AIL2WireResultLimit.decisionSection else {
+            throw AIL2WireError.tag
+        }
+        switch try u32() {
+        case 0, 1, 2: break // none / supplement / promote
+        default: throw AIL2WireError.tag
+        }
+        switch try u32() {
+        case 0: break
+        case 1: _ = try byteSpan()
+        default: throw AIL2WireError.tag
+        }
+        _ = try string(cap: AIL2WireResultDecision.textBytes)
+        _ = try string(cap: AIL2WireResultDecision.textBytes)
+        _ = try string(cap: AIL2WireResultDecision.textBytes)
+        _ = try u32() // model confidence bits are observability metadata
+    }
+}
+
 /// Rust 已校验并登记的唯一展示投影。Swift 只持有 token，不生成身份或 proof。
 public struct AIL2ValidatedOverlay: Equatable, Sendable {
     public let stamp: AIL2RequestStamp
@@ -39,7 +61,7 @@ extension AIL2WireCodec {
             // 强制 `source == .l2Candidate`（wire 1），而 Rust 从不写 1，导致云端
             // L2 overlay 整体被拒（`AIL2WireError.field`）。
             // 非占位形态一律拒绝：wire 侧不允许携带权威身份。
-            guard source == .l1, kind == .exact, span.start == 0, span.end == 0,
+            guard source == .l1, span.start == 0, span.end == 0,
                   proof == AIL2WireLimit.zeroDigest, !text.isEmpty else {
                 throw AIL2WireError.field
             }
@@ -61,6 +83,9 @@ extension AIL2WireCodec {
                   try r.u64() == 0, try r.digest() == AIL2WireLimit.zeroDigest,
                   stamp.association_mode == .enabled, !text.isEmpty else { throw AIL2WireError.field }
             return text
+        }
+        if result.hasRemaining {
+            try result.consumeDecisionSection()
         }
         try result.finish()
         let ids = try r.list(cap: AIL2WireLimit.overlayMaxCandidates, minimum: 8) { try $0.u64() }

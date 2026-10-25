@@ -25,6 +25,9 @@ final class AIL2OverlayTests: XCTestCase {
                          associationMode: AIL2AssociationMode = .disabledWithoutContext,
                          publishAssociation: Bool = false,
                          candidateSource: UInt32 = 0,
+                         proofKind: UInt32 = 0,
+                         span: AIL2ByteSpan = .init(start: 0, end: 0),
+                         proof: [UInt8] = [UInt8](repeating: 0, count: 32),
                          token: UInt64 = 41) throws -> Data {
         let stamp = AIL2RequestStamp(schema_version: 1, request_id: 9, session_id: 1,
             activation_id: 4, generation: 3, config_revision: 2, privacy_revision: 1,
@@ -34,7 +37,8 @@ final class AIL2OverlayTests: XCTestCase {
             scheme: "quanpin", association_mode: associationMode,
             context_revision: 1, context_digest: digest)
         let nested = try resultBody(stamp: stamp, publishAssociation: publishAssociation,
-                                    candidateSource: candidateSource)
+                                    candidateSource: candidateSource, proofKind: proofKind,
+                                    span: span, proof: proof)
         // kind 28 = `L2_OVERLAY_KIND`（`core/crates/ffi/src/ai_wire/l2_overlay.rs`）。
         var header = AIL2WireResultWriter()
         header.appendU32(AIL2WireTag.schema)
@@ -69,7 +73,10 @@ final class AIL2OverlayTests: XCTestCase {
     /// 嵌套 result body：`schema + kind(5)` + stamp + candidates + associations。
     private func resultBody(stamp: AIL2RequestStamp,
                             publishAssociation: Bool,
-                            candidateSource: UInt32 = 0) throws -> Data {
+                            candidateSource: UInt32 = 0,
+                            proofKind: UInt32 = 0,
+                            span: AIL2ByteSpan,
+                            proof: [UInt8]) throws -> Data {
         var body = AIL2WireResultWriter()
         body.appendTopLevelPrefix()
         try body.appendStamp(stamp)
@@ -77,17 +84,17 @@ final class AIL2OverlayTests: XCTestCase {
         // Rust 依 request stamp 重建，这里只验证解码路径接受占位形态。
         try body.appendCount(1)
         try body.appendString("浩", cap: AIL2WireResultLimit.textBytes)
-        // typed / normalized 各 1 项；continuation 为空（exact 占位候选），
-        // 与 provider result 编码器的四个音节列表布局一致。
+        // typed / normalized 各 1 项；continuation 为空（exact 候选），
+        // 与 provider result 编码器的三个音节列表布局一致。
         for _ in 0..<2 {
             try body.appendCount(1)
             try body.appendString("hao", cap: AIL2WireResultLimit.syllableBytes)
             body.appendListPadding(1)
         }
         try body.appendCount(0)
-        body.appendByteSpan(.init(start: 0, end: 0))
-        body.appendDigest([UInt8](repeating: 0, count: AIL2WireResultLimit.digestBytes))
-        body.appendU32(0) // AIL2ProofKind.exact
+        body.appendByteSpan(span)
+        body.appendDigest(proof)
+        body.appendU32(proofKind)
         body.appendU32(candidateSource) // 占位 source = 0（Rust 从不写 1）
         body.appendListPadding(1)
         try body.appendCount(publishAssociation ? 1 : 0)
@@ -229,6 +236,126 @@ final class AIL2OverlayTests: XCTestCase {
         XCTAssertThrowsError(try AIL2WireCodec.decodeOverlay(data)) {
             XCTAssertEqual($0 as? AIL2WireError, .field)
         }
+    }
+
+    func testRustGoldenExactOverlayConsumesDecisionWithoutChangingProjection() throws {
+        let (data, offset) = try decisionFixture(0)
+        let overlay = try AIL2WireCodec.decodeOverlay(data)
+        let legacy = replacingNestedResult(data) { Data($0.prefix(offset)) }
+        XCTAssertEqual(overlay, try AIL2WireCodec.decodeOverlay(legacy),
+                       "DecisionClaim is not Swift selection or promotion authority")
+        XCTAssertEqual(overlay.candidates.map(\.proof_kind), [.exact])
+        XCTAssertEqual(overlay.tokenIDs, [41])
+        XCTAssertEqual(overlay.l1Prefix, [0, 1, 2])
+        XCTAssertTrue(overlay.displacedL1.isEmpty)
+        XCTAssertTrue(overlay.associations.isEmpty)
+    }
+
+    func testRustGoldenCorrectionOverlayPreservesValidatedProofKind() throws {
+        let (data, offset) = try decisionFixture(1)
+        let legacy = replacingNestedResult(data) { Data($0.prefix(offset)) }
+        // No decision: isolates the historical `kind == .exact` failure.
+        let overlay = try AIL2WireCodec.decodeOverlay(legacy)
+        XCTAssertEqual(overlay.candidates.map(\.proof_kind), [.correction])
+        XCTAssertEqual(overlay.candidates.first?.typed_syllables, ["gao"])
+        XCTAssertEqual(overlay.candidates.first?.normalized_syllables, ["hao"])
+        XCTAssertEqual(overlay.candidates.first?.text, "浩")
+        XCTAssertEqual(overlay, try AIL2WireCodec.decodeOverlay(data),
+                       "Even a promote claim must not reorder the Rust projection")
+    }
+
+    func testRustGoldenContinuationOverlayPreservesFullReading() throws {
+        let (data, offset) = try decisionFixture(2)
+        let legacy = replacingNestedResult(data) { Data($0.prefix(offset)) }
+        let overlay = try AIL2WireCodec.decodeOverlay(legacy)
+        XCTAssertEqual(overlay.candidates.map(\.proof_kind), [.boundedContinuation])
+        XCTAssertEqual(overlay.candidates.first?.text, "好的")
+        XCTAssertEqual(overlay.candidates.first?.typed_syllables, ["hao"])
+        XCTAssertEqual(overlay.candidates.first?.normalized_syllables, ["hao", "de"])
+        XCTAssertEqual(overlay.candidates.first?.continuation_syllables, ["de"])
+        XCTAssertEqual(overlay, try AIL2WireCodec.decodeOverlay(data))
+    }
+
+    func testOverlayRejectsUnknownProofKindsAndNonzeroIdentityPlaceholders() throws {
+        for kind: UInt32 in [4, .max] {
+            XCTAssertThrowsError(try AIL2WireCodec.decodeOverlay(payload(proofKind: kind))) {
+                XCTAssertEqual($0 as? AIL2WireError, .tag)
+            }
+        }
+        for span in [AIL2ByteSpan(start: 1, end: 1), AIL2ByteSpan(start: 0, end: 1)] {
+            XCTAssertThrowsError(try AIL2WireCodec.decodeOverlay(payload(span: span))) {
+                XCTAssertEqual($0 as? AIL2WireError, .field)
+            }
+        }
+        XCTAssertThrowsError(try AIL2WireCodec.decodeOverlay(payload(proof: digest))) {
+            XCTAssertEqual($0 as? AIL2WireError, .field)
+        }
+    }
+
+    func testOverlayRejectsMalformedDecisionSections() throws {
+        let (data, offset) = try decisionFixture(0)
+        // Offsets within the Rust exact decision: tag/action/has_span, then
+        // target="浩", pinyin="hao", quote="好" and raw confidence bits.
+        let mutations: [(Int, [UInt8], AIL2WireError)] = [
+            (0, [2, 0, 0, 0], .tag),
+            (8, [2, 0, 0, 0], .tag),
+            (12, [97, 0, 0, 0], .capacity),
+            (20, [97, 0, 0, 0], .capacity),
+            (28, [97, 0, 0, 0], .capacity),
+            (16, [0xff], .utf8),
+            (19, [1], .padding),
+        ]
+        for (relative, bytes, expected) in mutations {
+            let malformed = replacingNestedResult(data) { body in
+                var body = body
+                body.replaceSubrange((offset + relative)..<(offset + relative + bytes.count), with: bytes)
+                return body
+            }
+            XCTAssertThrowsError(try AIL2WireCodec.decodeOverlay(malformed)) {
+                XCTAssertEqual($0 as? AIL2WireError, expected, "decision offset \(relative)")
+            }
+        }
+        for index in 0..<3 {
+            let (data, offset) = try decisionFixture(index)
+            let bodyLength = Int(data[8..<12].reversed().reduce(UInt32(0)) { $0 << 8 | UInt32($1) })
+            for end in (offset + 1)..<bodyLength {
+                let truncated = replacingNestedResult(data) { Data($0.prefix(end)) }
+                XCTAssertThrowsError(try AIL2WireCodec.decodeOverlay(truncated)) {
+                    XCTAssertEqual($0 as? AIL2WireError, .truncated, "fixture \(index), end \(end)")
+                }
+            }
+        }
+        for duplicateSection in [false, true] {
+            let trailing = replacingNestedResult(data) { body in
+                body + (duplicateSection ? Data(body.dropFirst(offset)) : Data([0]))
+            }
+            XCTAssertThrowsError(try AIL2WireCodec.decodeOverlay(trailing)) {
+                XCTAssertEqual($0 as? AIL2WireError, .trailing)
+            }
+        }
+    }
+
+    /// Keep the outer envelope valid when testing malformed *nested* tails.
+    private func replacingNestedResult(_ data: Data, _ transform: (Data) -> Data) -> Data {
+        let length = Int(data[8..<12].reversed().reduce(UInt32(0)) { $0 << 8 | UInt32($1) })
+        let body = transform(data.subdata(in: 12..<(12 + length)))
+        var writer = AIL2WireResultWriter()
+        writer.appendU32(UInt32(body.count))
+        return Data(data.prefix(8)) + Data(writer.bytes) + body
+            + Data(repeating: 0, count: (4 - body.count % 4) % 4)
+            + Data(data.dropFirst(12 + length + (4 - length % 4) % 4))
+    }
+
+    /// Each Rust-generated line is `nested_decision_offset overlay_hex`.
+    private func decisionFixture(_ index: Int) throws -> (Data, Int) {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { url.deleteLastPathComponent() }
+        let text = try String(contentsOf: url.appendingPathComponent(
+            "core/crates/ffi/tests/fixtures/l2_overlay_decisions.golden.hex"), encoding: .utf8)
+        let lines = text.split(whereSeparator: \.isNewline)
+        XCTAssertEqual(lines.count, 3)
+        let fields = lines[index].split(separator: " ")
+        return (Data(try decodeHex(String(fields[1]))), try XCTUnwrap(Int(fields[0])))
     }
 
     // MARK: - 共享 golden fixture

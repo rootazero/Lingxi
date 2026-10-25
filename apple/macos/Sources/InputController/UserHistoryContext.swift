@@ -66,11 +66,12 @@ struct UserHistoryContext: Equatable {
     var segmentTexts: [String] { stored.map(\.text) }
 
     /// 从持久化文件加载历史记录到内存（启动时调用）
-    static func loadFromFile(path: String? = nil, wallNow: TimeInterval = Date().timeIntervalSince1970,
+    static func loadFromFile(path: String? = nil,
+                             config: UserHistoryPersistence.Config = UserHistoryPersistence.configFromStoredConfiguration(),
+                             wallNow: TimeInterval = Date().timeIntervalSince1970,
                              eventNow: UInt64) -> UserHistoryContext {
         var context = UserHistoryContext()
-        let entries = UserHistoryPersistence.load(at: path, now: wallNow,
-                                                  config: UserHistoryPersistence.configFromStoredConfiguration())
+        let entries = UserHistoryPersistence.load(at: path, now: wallNow, config: config)
 
         // 将文件记录转换为 Segment（合并相同 timestamp 的连续记录）
         var currentSegment: UserHistoryContext.Segment?

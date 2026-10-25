@@ -37,15 +37,60 @@ final class UserHistoryPersistenceTests: XCTestCase {
     func testRestoredHistoryExpiresUsingEventClock() throws {
         let wallNow = 1_000_000.0
         let eventNow: UInt64 = 10_000_000
-        let entry = UserHistoryPersistence.Entry(timestamp: wallNow - 301, text: "旧句子。", receipt: nil)
         let file = path()
-        try write([try line(entry)], to: file)
+        try write([try line(.init(timestamp: wallNow - 299, text: "最近句子。", receipt: nil))], to: file)
+        var history = UserHistoryContext.loadFromFile(
+            path: file, config: .default, wallNow: wallNow, eventNow: eventNow)
 
-        let history = UserHistoryContext.loadFromFile(path: file, wallNow: wallNow, eventNow: eventNow)
-
-        XCTAssertTrue(history.record(now: eventNow).segments.isEmpty)
+        XCTAssertEqual(history.record(now: eventNow).segments.map(\.text), ["最近句子。"])
+        XCTAssertEqual(history.record(now: eventNow + 999).segments.map(\.text), ["最近句子。"])
+        XCTAssertTrue(history.record(now: eventNow + 1_000).segments.isEmpty)
     }
 
+    func testRestoredHistoryAlreadyAtMemoryTTLIsExpired() throws {
+        let file = path()
+        try write([try line(.init(timestamp: 700, text: "旧句子。", receipt: nil))], to: file)
+        var history = UserHistoryContext.loadFromFile(
+            path: file, config: .default, wallNow: 1_000, eventNow: 10_000_000)
+
+        XCTAssertTrue(history.record(now: 10_000_000).segments.isEmpty)
+    }
+
+    func testRestoredHistoryRejectsFutureAndPreBootTimestamps() throws {
+        let file = path()
+        try write(try [
+            UserHistoryPersistence.Entry(timestamp: 1_001, text: "未来。", receipt: nil),
+            .init(timestamp: 998, text: "早于事件时钟。", receipt: nil),
+            .init(timestamp: 999.5, text: "当前。", receipt: nil),
+        ].map(line), to: file)
+        var history = UserHistoryContext.loadFromFile(
+            path: file, config: .default, wallNow: 1_000, eventNow: 1_000)
+
+        XCTAssertEqual(history.record(now: 1_000).segments.map(\.text), ["当前。"])
+    }
+
+    func testRestoredMemoryFilteringPreservesConfiguredDiskRetention() throws {
+        let wallNow = 1_000_000.0
+        let file = path()
+        let config = UserHistoryPersistence.Config(
+            maxRecords: 100, maxFileSizeBytes: 1_048_576, ttlDays: 7)
+        try write(try [
+            UserHistoryPersistence.Entry(timestamp: wallNow - 8 * 86_400, text: "超出磁盘保留期。", receipt: nil),
+            .init(timestamp: wallNow - 301, text: "仍在磁盘保留期。", receipt: nil),
+            .init(timestamp: wallNow - 10, text: "普通句子。", receipt: nil),
+            .init(timestamp: wallNow - 5, text: "Bearer sk-test。", receipt: nil),
+        ].map(line), to: file)
+        let original = try String(contentsOfFile: file, encoding: .utf8)
+        var history = UserHistoryContext.loadFromFile(
+            path: file, config: config, wallNow: wallNow, eventNow: 10_000_000)
+
+        XCTAssertEqual(history.record(now: 10_000_000).segments.map(\.text), ["普通句子。"])
+        XCTAssertEqual(UserHistoryPersistence.load(at: file, now: wallNow, config: config).map(\.text),
+                       ["仍在磁盘保留期。", "普通句子。", "Bearer sk-test。"])
+        XCTAssertEqual(try String(contentsOfFile: file, encoding: .utf8), original)
+    }
+
+    // MARK: - TTL
 
     func testLoadCutoffUsesConfiguredTTLByDefault() {
         let now = 1_000_000.0

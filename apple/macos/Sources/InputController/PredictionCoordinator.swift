@@ -305,12 +305,13 @@ public final class TrackBCoordinator {
         cloudOwnCommitVerified = false
         host = (session, activation, client)
         currentL2Config = nil
-        userHistoryContext = UserHistoryContext.loadFromFile()
+        let now = clock()
+        userHistoryContext = UserHistoryContext.loadFromFile(eventNow: now)
         UserHistoryPersistence.cleanup(config: UserHistoryPersistence.configFromStoredConfiguration())
         lastPushedContext = AIContextRecord(segments: [])
         cloudSecure = secure
         let id = advance(frameGeneration: 0)
-        let now = clock()
+
         run(.activate(identity: id, activation_token: activation, client_token: client, session_id: session), now)
         configRevision &+= 1
         run(.configChanged(identity: identity(frameGeneration: 0), config_revision: configRevision,

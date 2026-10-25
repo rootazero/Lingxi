@@ -92,7 +92,12 @@ struct UserHistoryPersistence {
     /// 从文件加载最近的历史记录（同步，启动时调用）。
     /// 未提供 maxAge 时使用 config.ttlSeconds；显式 maxAge 保留旧调用方语义。
     static func load(config: Config = .default, maxAge: TimeInterval? = nil) -> [Entry] {
-        let path = historyFilePath()
+        load(at: nil, now: Date().timeIntervalSince1970, config: config, maxAge: maxAge)
+    }
+
+    static func load(at path: String?, now: TimeInterval, config: Config = .default,
+                     maxAge: TimeInterval? = nil) -> [Entry] {
+        let path = path ?? historyFilePath()
         guard FileManager.default.fileExists(atPath: path) else {
             os_log(.info, log: logger, "[HISTORY] No history file found at %{public}@", path)
             return []
@@ -100,7 +105,7 @@ struct UserHistoryPersistence {
 
         do {
             let content = try String(contentsOfFile: path, encoding: .utf8)
-            let entries = loadedEntries(content: content, now: Date().timeIntervalSince1970,
+            let entries = loadedEntries(content: content, now: now,
                                         config: config, maxAge: maxAge)
             os_log(.info, log: logger, "[HISTORY] Loaded %{public}d entries from file (total lines: %{public}d)",
                    entries.count, content.split(separator: "\n").count)

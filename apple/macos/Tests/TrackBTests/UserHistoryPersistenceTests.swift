@@ -34,7 +34,18 @@ final class UserHistoryPersistenceTests: XCTestCase {
             .write(toFile: path, atomically: true, encoding: .utf8)
     }
 
-    // MARK: - TTL
+    func testRestoredHistoryExpiresUsingEventClock() throws {
+        let wallNow = 1_000_000.0
+        let eventNow: UInt64 = 10_000_000
+        let entry = UserHistoryPersistence.Entry(timestamp: wallNow - 301, text: "旧句子。", receipt: nil)
+        let file = path()
+        try write([try line(entry)], to: file)
+
+        let history = UserHistoryContext.loadFromFile(path: file, wallNow: wallNow, eventNow: eventNow)
+
+        XCTAssertTrue(history.record(now: eventNow).segments.isEmpty)
+    }
+
 
     func testLoadCutoffUsesConfiguredTTLByDefault() {
         let now = 1_000_000.0

@@ -55,6 +55,10 @@ extension AIL2WireCodec {
             let proof = try r.digest()
             let kind = try AIL2ProofKind(wireValue: r.u32())
             let source = try AIL2CandidateSource(wireValue: r.u32())
+            let confidence = try r.u32()
+            // Rust appends model confidence after the compatibility source slot.
+            // It is observable metadata, but it remains bounded by the shared L2 contract.
+            guard confidence <= 10_000 else { throw AIL2WireError.field }
             // Rust overlay 复用 provider result 编码器：候选的 key span / proof /
             // source 三个槽位是**占位**（全 0），真实身份由 host 依 request stamp
             // 重建（`read_candidate_list`）。Swift 必须接受这一形态——历史上这里
@@ -71,7 +75,8 @@ extension AIL2WireCodec {
             // 权威，面板文本不是 proof）。
             return AIL2WireResultCandidate(text: text, typed_syllables: typed,
                 normalized_syllables: normalized, continuation_syllables: continuation,
-                key_span: span, proof_digest: proof, source: .l2Candidate, proof_kind: kind)
+                key_span: span, proof_digest: proof, source: .l2Candidate, proof_kind: kind,
+                model_confidence_bps: UInt16(confidence))
         }
         // association 契约：Rust 写入的是**占位锚点**（四个槽位全 0），真实锚点
         // 由 host 依 request stamp 重建（`read_association_list`）。Swift 端必须

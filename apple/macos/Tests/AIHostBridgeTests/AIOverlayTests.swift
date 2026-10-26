@@ -96,6 +96,7 @@ final class AIL2OverlayTests: XCTestCase {
         body.appendDigest(proof)
         body.appendU32(proofKind)
         body.appendU32(candidateSource) // 占位 source = 0（Rust 从不写 1）
+        body.appendU32(10_000) // model confidence basis points
         body.appendListPadding(1)
         try body.appendCount(publishAssociation ? 1 : 0)
         if publishAssociation {
@@ -136,6 +137,7 @@ final class AIL2OverlayTests: XCTestCase {
         XCTAssertEqual(overlay.frameGeneration, 7, "宿主 frame 与 Engine generation 不混同")
         // 占位 source（wire 0）按 overlay 语义归一为 L2 候选（与 Rust 重建一致）。
         XCTAssertEqual(overlay.candidates.map(\.source), [.l2Candidate])
+        XCTAssertEqual(overlay.candidates.map(\.model_confidence_bps), [10_000])
     }
 
     /// Rust 真实产出的 kind=28 overlay 字节（共享 golden fixture）必须能被解码。

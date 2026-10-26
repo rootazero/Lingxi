@@ -64,7 +64,14 @@ public final class RustAIHostBridge: AIHostBridgeProtocol {
             kind: AIL2WireTag.resultDelivery, flags: 0, identity: result.owner.identity.transport,
             error_code: 0, payload: combined, proof: Data())
         let batch = try host.withBackendTransaction { try $0.aiDeliver(transport, nowMs: now_ms) }
-        return try AIWireCodec.decode(batch)
+        do {
+            return try AIWireCodec.decode(batch)
+        } catch {
+            NSLog("[AIWire] deliverL2 returned batch decode failed: %@ effects=%@",
+                  String(describing: error),
+                  batch.effects.map { "kind=\($0.kind) len=\($0.payload.count)" }.joined(separator: ","))
+            throw error
+        }
     }
 
     public func l2Timer(owner: AIRequestStamp, generation: UInt64, deadline: UInt64, now_ms: UInt64) throws -> OwnedAIBatch {

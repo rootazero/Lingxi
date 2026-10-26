@@ -120,6 +120,38 @@ final class L3HostXPCFailureTests: XCTestCase {
         XCTAssertFalse(host.undo.canUndo)
     }
 
+    func testPreflightReadbackMismatchCursorAndDocumentRevisionNeverWrite() async throws {
+        for mode in 0..<3 {
+            let host = XPCTestHost()
+            let capability = host.capability()
+            let server = LingxiL3HostXPCServer(testing: capability, hostBundleID: binding.hostBundleID,
+                                              inputMethodBundleID: binding.inputMethodBundleID)
+            server.resume()
+            let transport = LingxiL3HostXPCTransport(testing: server.endpoint)
+            let pre = try XCTUnwrap(capability.snapshot(for: range))
+            let expectedText = mode == 0 ? "😀飞翔。" : "😀飞祥。"
+            let request = LingxiL3XPCRequest(
+                binding: binding, range: range, expectedSnapshot: pre,
+                expectedText: expectedText, expectedTextSHA256: LingxiL3XPCCodec.sha256(expectedText),
+                replacementText: "😀飞翔。", transactionID: 13,
+                expiresAtUptimeNS: DispatchTime.now().uptimeNanoseconds + 1_000_000_000,
+                rustHostRangeProof: try L3HostXPCProofTests.proof())
+            switch mode {
+            case 0: break
+            case 1:
+                host.view.setSelectedRange(NSRange(location: 5, length: 0))
+            default:
+                host.view.didChangeText()
+            }
+            let result = await exchange(transport, operation: .replaceOneSentence, request: request)
+            XCTAssertFalse(result?.succeeded ?? false)
+            XCTAssertEqual(host.view.string, "前😀飞祥。尾文")
+            XCTAssertFalse(host.undo.canUndo)
+            transport.invalidate()
+            server.invalidate()
+        }
+    }
+
     private func configuration() throws -> LingxiL3HostXPCConfiguration {
         let input = try XCTUnwrap(LingxiL3XPCSigningIdentity(bundleID: binding.inputMethodBundleID, teamID: "ABCDEFGHIJ"))
         let host = try XCTUnwrap(LingxiL3XPCSigningIdentity(bundleID: binding.hostBundleID, teamID: "ABCDEFGHIJ"))

@@ -5,6 +5,9 @@ use ai::{
     CorrectionSuggestion, Cursor, EditTransaction, Generation, SessionId, SuggestionId,
     TargetSnapshot, TextDigest, TransactionId,
 };
+use format::ai_contract::digest;
+use format::constants::AI_CONTRACT_SCHEMA;
+use ai::l3_contract::{CorrectionKind, LocalEdit, L3ProviderResponse};
 
 fn target() -> TargetSnapshot {
     TargetSnapshot::new(SessionId::new(1), Cursor::new(0, 0), Cursor::new(0, 4))
@@ -138,4 +141,87 @@ fn repeated_same_text_correction_is_stale_after_first_apply() {
         .apply_accepted_edit(&mut repeated, &target(), "修正".into())
         .is_err());
     assert!(!repeated.is_pending());
+}
+
+#[test]
+fn l3_same_near_pinyin_and_common_typo_edits_reconstruct_exactly() {
+    for (expected, replacement, edit) in [
+        (
+            "飞祥。",
+            "飞翔。",
+            LocalEdit {
+                relative_utf16_start: 1,
+                relative_utf16_end: 2,
+                expected_text: "祥".into(),
+                replacement_text: "翔".into(),
+            },
+        ),
+        (
+            "帐号。",
+            "账号。",
+            LocalEdit {
+                relative_utf16_start: 0,
+                relative_utf16_end: 1,
+                expected_text: "帐".into(),
+                replacement_text: "账".into(),
+            },
+        ),
+    ] {
+        let response = L3ProviderResponse {
+            schema_version: AI_CONTRACT_SCHEMA,
+            correction_kind: CorrectionKind::TypoOnly,
+            expected_utf8_digest: digest(expected.as_bytes()),
+            replacement_text: replacement.into(),
+            edits: vec![edit],
+        };
+        assert!(response.validate_against(expected).is_ok());
+    }
+}
+
+#[test]
+fn l3_changed_digest_unrelated_text_and_malformed_edits_are_rejected() {
+    let valid = |replacement: &str, edits: Vec<LocalEdit>| L3ProviderResponse {
+        schema_version: AI_CONTRACT_SCHEMA,
+        correction_kind: CorrectionKind::TypoOnly,
+        expected_utf8_digest: digest("飞祥。".as_bytes()),
+        replacement_text: replacement.into(),
+        edits,
+    };
+    let edit = |start, end, from: &str, to: &str| LocalEdit {
+        relative_utf16_start: start,
+        relative_utf16_end: end,
+        expected_text: from.into(),
+        replacement_text: to.into(),
+    };
+
+    assert!(valid("飞翔。", vec![edit(1, 2, "祥", "翔")])
+        .validate_against("飞变。")
+        .is_err());
+    let mut changed_digest = valid("飞翔。", vec![edit(1, 2, "祥", "翔")]);
+    changed_digest.expected_utf8_digest = digest("飞变。".as_bytes());
+    assert!(changed_digest.validate_against("飞祥。").is_err());
+    assert!(valid("飞祥。", vec![edit(1, 2, "祥", "祥")])
+        .validate_against("飞祥。")
+        .is_err());
+    assert!(valid("飞翔。", vec![edit(1, 2, "祥", "翔翔")])
+        .validate_against("飞祥。")
+        .is_err());
+    assert!(valid("飞翔。", vec![edit(1, 2, "祥", "a")])
+        .validate_against("飞祥。")
+        .is_err());
+    assert!(valid("飞翔。", vec![edit(2, 1, "祥", "翔")])
+        .validate_against("飞祥。")
+        .is_err());
+    assert!(valid(
+        "飞翔。",
+        vec![edit(1, 2, "祥", "翔"), edit(1, 2, "。", "！")]
+    )
+    .validate_against("飞祥。")
+    .is_err());
+    assert!(valid(
+        "鸟翔。",
+        vec![edit(1, 2, "祥", "翔"), edit(0, 1, "飞", "鸟")]
+    )
+    .validate_against("飞祥。")
+    .is_err());
 }

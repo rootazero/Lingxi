@@ -145,6 +145,20 @@ fn confirmed_engine_commit_roundtrips_ffi_without_rewriting_preflight_anchors() 
             },
         })
         .unwrap();
+    assert_eq!(
+        ledger.record_success(SuccessfulCommitReceipt {
+            session_id: 1,
+            activation_id: 1,
+            generation,
+            text: text.clone(),
+            receipt: decoded.clone(),
+            post_write: CommitPostWriteSnapshot {
+                document_anchor: post_document.clone(),
+                cursor_anchor: post_cursor.clone(),
+            },
+        }),
+        Err(LedgerError::Receipt)
+    );
     assert_eq!(decoded, receipt);
     assert_eq!(decoded.cursor_anchor.utf16_offset, 7);
     let window = HostReadbackWindow {
@@ -173,6 +187,7 @@ fn confirmed_engine_commit_roundtrips_ffi_without_rewriting_preflight_anchors() 
     assert_eq!(sentence.utf16_range, committed);
     assert_eq!(sentence.document_anchor, post_document);
     assert_eq!(sentence.cursor_anchor, post_cursor);
+    assert!(ledger.on_sentence_boundary(&event, &window).is_none());
     let mut forged = receipt;
     forged.cursor_anchor = post_cursor;
     assert!(encode_atomic_commit_receipt(&forged).is_err());

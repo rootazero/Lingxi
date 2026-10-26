@@ -1,6 +1,6 @@
 //! 宿主事实与自动请求控制入口，共用 AiRuntime/Scheduler；Provider 不可调用事实接口。
 use crate::ai_wire::contract::*;
-use crate::{LxStatus, ai_abi::LxAiEvent, host::LxHostInner};
+use crate::{ai_abi::LxAiEvent, host::LxHostInner, LxStatus};
 use ai::{SchedulerEffect, TrackBCEvent, TrackBCEventPayload};
 
 pub(super) fn process(
@@ -9,6 +9,17 @@ pub(super) fn process(
     payload: &[u8],
 ) -> Result<Vec<SchedulerEffect>, LxStatus> {
     let id = super::from_lx_identity(event.identity);
+    let current = inner.ai.last_identity();
+    let lifecycle_matches = event.identity.session_id == current.session_id
+        && event.identity.activation_token == current.activation_token
+        && event.identity.client_token == current.client_token
+        && event.identity.generation == current.generation
+        && event.identity.input_epoch == current.input_epoch
+        && event.identity.composition_revision == current.composition_revision
+        && event.identity.context_revision == current.context_revision;
+    if !lifecycle_matches {
+        return Err(LxStatus::StaleResult);
+    }
     let guard = TrackBCEvent {
         identity: id,
         now_ms: event.now_ms,

@@ -24,6 +24,8 @@ public struct TrackBProviderPort: Sendable {
     /// 自动 L3 提供方独立授权/能力尚未实现时必须返回 false；不落回 explicit rewrite。
     public let l3: @MainActor @Sendable (AIL3AutoEffect, AIRequestStamp) -> Bool
     public let cancelL3: @MainActor @Sendable (UInt64, AIRequestStamp) -> Void
+    public let invalidateL3: @MainActor @Sendable () -> Void
+    public let l3Admissible: @MainActor @Sendable () -> Bool
     public let l2: @MainActor @Sendable (AIL2Request, AIRequestStamp) -> Void
     public let rank: @MainActor @Sendable (OwnedRankRequestV2) -> Void
     public let continuation: @MainActor @Sendable (OwnedContinuationRequestV2) -> Void
@@ -45,8 +47,10 @@ public struct TrackBProviderPort: Sendable {
                 invalidate: @escaping @MainActor @Sendable () -> Void = {},
                 l2: @escaping @MainActor @Sendable (AIL2Request, AIRequestStamp) -> Void = { _, _ in },
                 l3: @escaping @MainActor @Sendable (AIL3AutoEffect, AIRequestStamp) -> Bool = { _, _ in false },
-                cancelL3: @escaping @MainActor @Sendable (UInt64, AIRequestStamp) -> Void = { _, _ in }) {
-        self.l3 = l3; self.cancelL3 = cancelL3
+                cancelL3: @escaping @MainActor @Sendable (UInt64, AIRequestStamp) -> Void = { _, _ in },
+                invalidateL3: @escaping @MainActor @Sendable () -> Void = {},
+                l3Admissible: @escaping @MainActor @Sendable () -> Bool = { true }) {
+        self.l3 = l3; self.cancelL3 = cancelL3; self.invalidateL3 = invalidateL3; self.l3Admissible = l3Admissible
         self.l2 = l2
         self.rank = rank
         self.continuation = continuation
@@ -104,7 +108,9 @@ public struct TrackBProviderPort: Sendable {
             },
             l2: { request, owner in l2Dispatcher?.submit(request, owner: owner) },
             l3: { effect, owner in l3Dispatcher?.submit(effect, owner: owner) ?? false },
-            cancelL3: { requestID, owner in l3Dispatcher?.cancel(requestID: requestID, owner: owner) }
+            cancelL3: { requestID, owner in l3Dispatcher?.cancel(requestID: requestID, owner: owner) },
+            invalidateL3: { l3Dispatcher?.invalidate() },
+            l3Admissible: { gate.l3Admissible(platformAllowsL3: false) }
         )
     }
 }
@@ -357,9 +363,9 @@ public final class TrackBCoordinator {
     /// L1 已处理的组成变化（键入/删除）：撤销可见续写，推进 generation，发 O(1) metadata。
     public func compositionChanged(_ input: TrackBInput, frameGeneration: UInt64) {
         guard host != nil else { return }
-        // 已发出的云端请求**不**随击键取消：LLM 往返 1–3 s，而 compositionChanged 每键一次，
-        // 取消等于让云端 L2 永不返回（2026-10-22 实测：请求发出 19 ms 后即被 -999 取消）。
-        // 过期结果由 generation / request_id 身份校验在回传处丢弃；这里只清本地可见状态。
+        // L3 的 produced-span 证明与异步 provider 都必须在 generation 前同步作废；
+        // L2 仍保留其既有的迟到结果身份校验路径。
+        invalidateAutoL3(reason: 8)
         discardPendingL2Surface()
         dismissContinuation()
         publisher?.clearV2Order(.compositionChange)
@@ -417,8 +423,8 @@ public final class TrackBCoordinator {
     /// 不能用会清空 cohort/request 的 idle identity 重绑 mixed 表。
     public func navigated(displayIndex: UInt32, kind: AINavKind, frameGeneration: UInt64) {
         guard host != nil else { return }
-        // 导航只冻结**迟到**的 AI 回传：取消未落地请求，但保留当前已发布且仍合法的
-        // overlay，否则用户回到候选后无法再用 Space 提交补充候选。
+        // 光标/候选目标改变会使旧 produced-span 的 range 与 anchor 失效。
+        invalidateAutoL3(reason: 8)
         freezePendingForNavigation()
         cloudOwnCommitVerified = false
         if publisher?.currentV2Publication() != nil {
@@ -534,16 +540,24 @@ public final class TrackBCoordinator {
     /// Typed L3 auto-correction delivery。stale/foreign/secure 结果零副作用丢弃。
     /// providerBody/hostRangeProof 只经 Rust `deliverAutoL3` 语义校验，Swift 不自行 validate。
     public func deliverL3(_ result: AIL3ResultDelivery) {
-        guard let host, result.owner.handle_epoch == handleEpoch,
-              result.owner.identity.session_id == host.session,
-              result.owner.identity.activation_token == host.activation,
-              result.owner.identity.client_token == host.client,
-              !cloudSecure else {
+        guard let host, let bridge = bridge as? RustAIHostBridge else {
             provider.cancelL3(result.requestID, result.owner)
             return
         }
-        guard let bridge = bridge as? RustAIHostBridge else {
+        let id = result.owner.identity
+        guard result.owner.handle_epoch == handleEpoch,
+              id.request_id == result.requestID,
+              id.session_id == host.session,
+              id.activation_token == host.activation,
+              id.client_token == host.client,
+              id.generation == generation,
+              id.input_epoch == inputEpoch,
+              id.composition_revision == compositionRevision,
+              id.context_revision == contextRevision,
+              provider.l3Admissible(),
+              !cloudSecure else {
             provider.cancelL3(result.requestID, result.owner)
+            revokeAutoL3(bridge, owner: result.owner)
             return
         }
         let now = clock()
@@ -890,6 +904,13 @@ public final class TrackBCoordinator {
             revokeAutoL3(bridge, owner: owner)
         }
     }
+    private func invalidateAutoL3(reason: UInt32) {
+        provider.invalidateL3()
+        guard let bridge = bridge as? RustAIHostBridge, let owner = idleStamp() else { return }
+        do { handle(try bridge.invalidateProducedSpans(owner: owner, reason: reason), now: clock(), trusted: true) }
+        catch { reject(error) }
+    }
+
     private func revokeAutoL3(_ bridge: RustAIHostBridge, owner: AIRequestStamp) {
         do { handle(try bridge.invalidateProducedSpans(owner: owner, reason: 8), now: clock(), trusted: true) }
         catch { reject(error) }

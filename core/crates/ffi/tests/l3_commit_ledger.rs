@@ -1,11 +1,16 @@
 //! H4：同一份真实 Engine/FFI preflight receipt 被 ledger 原样接受。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+mod ai_host_support;
+
 use ai::l3_host_records::HostReadbackWindow;
 use ai::produced_span_ledger::*;
+use ai_host_support::{activate_payload, base_identity, make_event, HostHandle};
 use engine::{Base, Engine, EngineConfig, InputScheme, KeyEvent};
+use ffi::ai_abi::lx_host_ai_process;
 use ffi::ai_wire::contract::{
-    decode_atomic_commit_receipt_for_prepared, encode_atomic_commit_receipt,
+    decode_atomic_commit_receipt_for_prepared, encode_atomic_commit_receipt, encode_l3_invalidation,
 };
+use ffi::LxStatus;
 use format::ai_contract::{digest, CommitSource};
 use format::commit_contract::{AtomicCommitReceipt, CursorAnchor, DocumentAnchor, Utf16Range};
 
@@ -171,4 +176,29 @@ fn confirmed_engine_commit_roundtrips_ffi_without_rewriting_preflight_anchors() 
     let mut forged = receipt;
     forged.cursor_anchor = post_cursor;
     assert!(encode_atomic_commit_receipt(&forged).is_err());
+}
+
+#[test]
+fn stale_l3_lifecycle_identity_is_rejected_before_ledger_delivery() {
+    let host = HostHandle::new();
+    let identity = base_identity();
+    let activate_payload = activate_payload();
+    let activate = make_event(identity, 9, 0, 0, 0, 0, &activate_payload);
+    let mut out: *const ffi::ai_abi::LxAiBatch = core::ptr::null();
+    assert_eq!(
+        unsafe { lx_host_ai_process(host.0, &activate, &mut out as *mut _) },
+        LxStatus::Ok
+    );
+
+    let mut stale = identity;
+    stale.generation += 1;
+    stale.input_epoch += 1;
+    stale.composition_revision += 1;
+    stale.context_revision += 1;
+    let invalidation = encode_l3_invalidation(8).unwrap();
+    let event = make_event(stale, 71, 0, 0, 0, 1, &invalidation);
+    assert_eq!(
+        unsafe { lx_host_ai_process(host.0, &event, &mut out as *mut _) },
+        LxStatus::StaleResult
+    );
 }

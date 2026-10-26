@@ -86,6 +86,8 @@ final class CloudL2EnvelopeTests: XCTestCase {
     private func request(id: UInt64 = 1, generation: UInt64 = 2,
                          privacy: AIL2Privacy = .cloud, deadline: UInt64 = 1000,
                          normalizedPinyin: String = "ni",
+                         associationMode: AIL2AssociationMode = .disabledWithoutContext,
+                         context: AIL2ContextRecord? = nil,
                          timingEligible: Bool = false) -> AIL2Request {
         let d = [UInt8](repeating: 1, count: 32)
         let s = AIL2RequestStamp(schema_version: 1, request_id: id, session_id: 1,
@@ -93,12 +95,13 @@ final class CloudL2EnvelopeTests: XCTestCase {
             composition_revision: 1, raw_key_digest: d, normalized_key_digest: d,
             remaining_key_span: .init(start: 0, end: 2), selected_prefix_digest: d,
             l1_revision: 1, l1_candidate_digest: d, engine_instance: 1, dictionary_epoch: 1,
-            scheme: "quanpin", association_mode: .disabledWithoutContext,
-            context_revision: 0, context_digest: [UInt8](repeating: 0, count: 32))
+            scheme: "quanpin", association_mode: associationMode,
+            context_revision: context == nil ? 0 : 1,
+            context_digest: context == nil ? [UInt8](repeating: 0, count: 32) : d)
         return .init(request_id: id, generation: generation, deadline_ms: deadline, privacy: privacy,
             stamp: s, payload: .init(schema_version: 1, scheme: "quanpin", normalized_pinyin: normalizedPinyin,
-                selected_prefix: "", remaining_key_digest: d, association_mode: .disabledWithoutContext,
-                context: nil, l1_preview: [], timing_eligible: timingEligible))
+                selected_prefix: "", remaining_key_digest: d, association_mode: associationMode,
+                context: context, l1_preview: [], timing_eligible: timingEligible))
     }
 
     private func owner(_ r: AIL2Request, epoch: UInt64 = 5) -> AIRequestStamp {
@@ -156,6 +159,30 @@ final class CloudL2EnvelopeTests: XCTestCase {
         await waitFor { CloudURLProtocol.counts.0 == 2 }
         await waitFor { CloudURLProtocol.counts.1 >= 1 }
         await waitFor { delivered == [2] }
+    }
+
+    func testDecodeL2PreservesExactContextCandidateBeforeRustProof() throws {
+        let rawKeys = "tafadexinxi"
+        let normalizedKeys = "tafadexinxi"
+        let context = AIL2ContextRecord(segments: [
+            .init(segment_id: 1, text: "昨晚她把")
+        ])
+        let r = request(normalizedPinyin: "ta fa de xin xi", associationMode: .enabled,
+                        context: context)
+        let content = #"{"schema_version":1,"words":[{"text":"她发的信息","pinyin":"ta fa de xin xi","type":"exact"}],"associations":[]}"#
+        let body = try JSONSerialization.data(withJSONObject: ["choices": [[
+            "finish_reason": "stop", "message": ["role": "assistant", "content": content]
+        ]]])
+
+        let result = try CloudL2Codec.decodeL2(body, request: r)
+
+        XCTAssertEqual(rawKeys, normalizedKeys)
+        XCTAssertEqual(r.payload.context?.segments.first?.text, "昨晚她把")
+        XCTAssertEqual(result.words.map(\.text), ["她发的信息"])
+        XCTAssertEqual(result.words.first?.typed_syllables, ["ta", "fa", "de", "xin", "xi"])
+        XCTAssertEqual(result.words.first?.syllables, ["ta", "fa", "de", "xin", "xi"])
+        XCTAssertEqual(result.words.first?.type, .exact)
+        XCTAssertTrue(result.associations.isEmpty)
     }
 
     func testDecodeL2DropsPartialWordsBeforeRustProof() throws {

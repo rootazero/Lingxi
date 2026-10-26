@@ -21,6 +21,8 @@ final class LiveCloudCandidateTests: XCTestCase {
             let cloudApiKey: String
         }
         let config = try JSONDecoder().decode(Settings.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+        let exactFixture = (rawKeys: "tafadexinxi", normalizedPinyin: "ta fa de xin xi",
+                            committedContext: "昨晚她把", candidate: "她发的信息")
         let input = env["LINGXI_LIVE_CLOUD_INPUT"] ?? "ni"
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud,
             consent: CloudL2Fixtures.consent, seed: false,
@@ -42,6 +44,10 @@ final class LiveCloudCandidateTests: XCTestCase {
         let candidate = try XCTUnwrap(h.panel.l2Supplements.first, "Actual cloud callback must reach production panel")
         XCTAssertFalse(candidate.isEnglish)
         XCTAssertGreaterThan(candidate.tokenID, 0, "Rust must authorize the candidate")
+        if input == exactFixture.rawKeys {
+            XCTAssertEqual(candidate.text, exactFixture.candidate,
+                           "Exact fixture context=\(exactFixture.committedContext) pinyin=\(exactFixture.normalizedPinyin)")
+        }
         let payload = try XCTUnwrap(h.panel.l2SelectionPayload(at: 0), "Candidate must actually occupy a visible layout cell")
         let before = h.client.insertions.count
         XCTAssertTrue(h.controller.selectCandidate(payload: payload))

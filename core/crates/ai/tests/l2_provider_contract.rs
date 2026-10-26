@@ -82,6 +82,55 @@ fn model_confidence_survives_local_validation() {
     );
 }
 
+#[test]
+fn exact_context_candidate_survives_provider_and_local_validation() {
+    let dictionary = engine::testkit::user_dictionary(&[
+        ("她", "ta"),
+        ("发", "fa"),
+        ("的", "de"),
+        ("信", "xin"),
+        ("息", "xi"),
+    ]);
+    let mut engine = Engine::new(
+        Base::from_dictionary(dictionary),
+        EngineConfig::new(InputScheme::QuanPin),
+    );
+    for key in b"tafadexinxi" {
+        engine.handle(KeyEvent::Char(*key));
+    }
+    let registration = engine.l2_registration_stamp();
+    let context = ContextRecord {
+        segments: vec![TrackBCContextSegment {
+            segment_id: 1,
+            text: "昨晚她把".into(),
+        }],
+    };
+    let request = request_for_stamp(
+        &registration,
+        AssociationMode::Enabled,
+        context_digest(Some(&context)).unwrap(),
+    );
+    let response = L2ProviderResponse {
+        words: vec![word("她发的信息", "ta fa de xin xi")],
+        associations: vec![],
+        decision: None,
+    };
+
+    let validated = response
+        .validate_locally(
+            &request,
+            &request,
+            Some(&context),
+            &[],
+            |claim, stamp| engine.prove_l2_candidate(claim, stamp).ok(),
+        )
+        .unwrap();
+
+    assert_eq!(validated.as_result().replacement_candidates.len(), 1);
+    assert_eq!(validated.as_result().replacement_candidates[0].text, "她发的信息");
+    assert!(validated.associations().is_empty());
+}
+
 fn setup() -> (Engine, L2RequestStamp) {
     let dictionary = engine::testkit::user_dictionary(&[
         ("你", "ni"),

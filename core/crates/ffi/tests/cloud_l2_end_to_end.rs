@@ -22,6 +22,10 @@ use std::path::Path;
 use ffi::LxStatus;
 use ffi::ai_abi::{LxAiEvent, lx_host_ai_process};
 
+use ai::l2_contract::{AssociationMode, L2ProviderResponse, L2ProviderWord, context_digest};
+use ai::{ContextRecord, TrackBCContextSegment};
+use engine::{Base, Engine, EngineConfig, InputScheme, KeyEvent};
+
 use ai_host_support::{
     HostHandle, KEY_INPUT_KIND, OwnedEffect, RANK_PREPARED_KIND, RANK_REQUEST_KIND, RESULT_RANK,
     STATUS_SUCCESS, activate_payload, ai_process, base_identity, config_with_learn, create_host,
@@ -173,7 +177,82 @@ fn rank_request_count(effects: &[OwnedEffect]) -> usize {
     rank_requests(effects).len()
 }
 
-// ===== 测试 1：L1 即时首帧 + Provider 暂停时只 wake 不派发 =====
+#[test]
+fn cloud_l2_exact_context_candidate_survives_rust_result_wire() {
+    let dictionary = engine::testkit::user_dictionary(&[
+        ("她", "ta"),
+        ("发", "fa"),
+        ("的", "de"),
+        ("信", "xin"),
+        ("息", "xi"),
+    ]);
+    let mut engine = Engine::new(
+        Base::from_dictionary(dictionary),
+        EngineConfig::new(InputScheme::QuanPin),
+    );
+    for key in b"tafadexinxi" {
+        engine.handle(KeyEvent::Char(*key));
+    }
+    let registration = engine.l2_registration_stamp();
+    let context = ContextRecord {
+        segments: vec![TrackBCContextSegment {
+            segment_id: 1,
+            text: "昨晚她把".into(),
+        }],
+    };
+    let request = ai::l2_contract::L2RequestStamp {
+        schema_version: 1,
+        request_id: 1,
+        session_id: 2,
+        activation_id: 3,
+        generation: registration.generation,
+        config_revision: 1,
+        privacy_revision: 1,
+        composition_revision: registration.composition_revision,
+        raw_key_digest: registration.raw_key_digest,
+        normalized_key_digest: registration.normalized_key_digest,
+        remaining_key_span: registration.remaining_key_span,
+        selected_prefix_digest: format::ai_contract::digest(b""),
+        l1_revision: 1,
+        l1_candidate_digest: format::ai_contract::digest(b"L1"),
+        engine_instance: registration.engine_instance,
+        dictionary_epoch: registration.dictionary_epoch,
+        scheme: registration.scheme,
+        association_mode: AssociationMode::Enabled,
+        context_revision: registration.context_revision,
+        context_digest: context_digest(Some(&context)).unwrap(),
+    };
+    let response = L2ProviderResponse {
+        words: vec![L2ProviderWord {
+            text: "她发的信息".into(),
+            pinyin: "ta fa de xin xi".into(),
+            model_confidence_bps: 0,
+            evidence: None,
+        }],
+        associations: vec![],
+        decision: None,
+    };
+    let validated = response
+        .validate_locally(
+            &request,
+            &request,
+            Some(&context),
+            &[],
+            |claim, stamp| engine.prove_l2_candidate(claim, stamp).ok(),
+        )
+        .unwrap();
+    let bytes = ffi::ai_wire::l2_codec::encode_l2_result(validated.as_result()).unwrap();
+    let decoded = ffi::ai_wire::l2_codec::decode_l2_result(&bytes).unwrap();
+
+    assert_eq!(decoded.request.raw_key_digest, request.raw_key_digest);
+    assert_eq!(decoded.request.normalized_key_digest, request.normalized_key_digest);
+    assert_eq!(decoded.replacement_candidates.len(), 1);
+    assert_eq!(decoded.replacement_candidates[0].text, "她发的信息");
+    assert!(decoded.associations.is_empty());
+    assert_eq!(decoded.request.context_digest, context_digest(Some(&context)).unwrap());
+}
+
+
 
 /// 键入 n 后 KeyInput：仅发出 Debounce RankWake，RANK_REQUEST 必为 0。
 #[test]

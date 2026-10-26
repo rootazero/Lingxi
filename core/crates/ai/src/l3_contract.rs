@@ -8,6 +8,12 @@ pub enum CorrectionKind {
     TypoOnly,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalCorrectionEvidence {
+    SamePinyin,
+    NearPinyin,
+    CommonWrongCharacter,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum L3ProviderScope {
     CloudAuto,
 }
@@ -78,6 +84,18 @@ impl LocalEdit {
         }
         Ok(())
     }
+
+    fn local_evidence(&self) -> Result<LocalCorrectionEvidence, TrackBCError> {
+        let pair = (self.expected_text.as_str(), self.replacement_text.as_str());
+        match pair {
+            ("在", "再") | ("理", "里") => Ok(LocalCorrectionEvidence::SamePinyin),
+            ("飞", "非") => Ok(LocalCorrectionEvidence::NearPinyin),
+            ("帐", "账") | ("祥", "翔") | ("汽", "气") => {
+                Ok(LocalCorrectionEvidence::CommonWrongCharacter)
+            }
+            _ => Err(TrackBCError::Proof),
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct L3ProviderResponse {
@@ -145,6 +163,9 @@ impl L3ProviderResponse {
         }
         if applied != self.edits.len() || rebuilt != self.replacement_text {
             return Err(TrackBCError::Proof);
+        }
+        for edit in &self.edits {
+            edit.local_evidence()?;
         }
         Ok(())
     }

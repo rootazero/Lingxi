@@ -54,14 +54,14 @@ fn edits_must_be_one_or_two_ordered_nonoverlapping_single_han_changes() {
         assert!(bad.validate_against("我在这理。").is_err());
     }
     let mut two = r;
-    two.replacement_text = "你在这里。".into();
+    two.replacement_text = "我再这里。".into();
     two.edits.insert(
         0,
         LocalEdit {
-            relative_utf16_start: 0,
-            relative_utf16_end: 1,
-            expected_text: "我".into(),
-            replacement_text: "你".into(),
+            relative_utf16_start: 1,
+            relative_utf16_end: 2,
+            expected_text: "在".into(),
+            replacement_text: "再".into(),
         },
     );
     two.validate_against("我在这理。").unwrap();

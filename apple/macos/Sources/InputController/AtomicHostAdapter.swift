@@ -204,6 +204,7 @@ struct L3AtomicHostAdapter {
               r.range.location <= Int.max - r.range.length,
               r.range.length == r.expectedText.utf16.count,
               r.expectedText.utf16.count == r.replacementText.utf16.count,
+              r.expectedText != r.replacementText,
               Self.bindingDigest(r.expectedText) == r.expectedDigest,
               Self.bindingDigest(r.replacementText) != nil,
               r.preWrite.session > 0, r.preWrite.activation > 0,

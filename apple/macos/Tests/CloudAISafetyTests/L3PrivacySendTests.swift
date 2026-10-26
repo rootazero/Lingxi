@@ -104,6 +104,24 @@ final class L3PrivacySendTests: XCTestCase {
 
     // MARK: - 对照组：普通文本仍可合法 start（不真发网络）
 
+    func testSecureInputAndAiMasterOffRejectPlainTextBeforeTransport() throws {
+        for mutate in [
+            { (facts: inout CloudFacts) in facts.secureInputActive = true },
+            { (facts: inout CloudFacts) in facts.aiMasterEnabled = false },
+        ] {
+            let gate = CloudGatekeeper()
+            var facts = fullyAuthorizedFacts()
+            mutate(&facts)
+            let config = try configuration()
+            gate.update(facts: facts, configuration: config)
+            XCTAssertThrowsError(
+                try gate.startCloud(configuration: config, request: l3Request("普通句子"),
+                                    body: Data([1]), apiKey: "k", transport: CloudL2Transport()),
+                "安全输入和 AI 总闸关闭都必须阻止普通 L3 文本"
+            )
+        }
+    }
+
     func testNormalSentenceStillStartsAndIsCancelledBeforeSend() throws {
         let (gate, config) = try authorizedGate()
         let text = "明天我们开个会，下午三点见。"

@@ -97,6 +97,42 @@ final class CloudL2IntegrationTests: XCTestCase {
         await h.settle { h.bridge.l2Deliveries == 1 }
         XCTAssertEqual(h.bridge.l2DeliveryErrors, [], "L2 provider result must decode through real FFI")
     }
+    func testAuthorizedCloudResponsePublishesExactCandidateThroughRealPanelAndSelection() async throws {
+        let body = Data(#"{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"{\"schema_version\":1,\"words\":[{\"text\":\"她发的信息\",\"pinyin\":\"ta fa de xin xi\",\"type\":\"exact\",\"confidence\":0.9}],\"associations\":[]}"}}]}"#.utf8)
+        let dictionaryURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lingxi-l2-exact-context-\(UUID().uuidString).tsv")
+        try Data("她发的欣喜\tta fa de xin xi\t9000\n她发的心细\tta fa de xin xi\t8900\n她发的辛西\tta fa de xin xi\t8800\n她发的心系\tta fa de xin xi\t8700\n她发的欣希\tta fa de xin xi\t8600\n她发的信希\tta fa de xin xi\t8500\n她发的薪系\tta fa de xin xi\t8400\n她\tta\t100\n发\tfa\t100\n的\tde\t100\n信\txin\t100\n息\txi\t100\n".utf8).write(to: dictionaryURL)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dictionaryURL) }
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud,
+            consent: CloudL2Fixtures.consent, behavior: .respond(status: 200, body: body),
+            dictionaryPath: dictionaryURL.path)
+        h.type("tafadexinxi")
+        h.wake()
+        await h.settle { h.bridge.l2Deliveries == 1 }
+        XCTAssertEqual(h.bridge.l2DeliveryErrors, [], "L2 provider result must decode through real FFI")
+        let exactInFirstRow = h.panel.currentFrame.map { frame in
+            h.panel.firstRowAbsoluteIndices.contains { absolute in
+                guard absolute >= frame.windowStart else { return false }
+                let local = Int(absolute - frame.windowStart)
+                return frame.candidates.indices.contains(local) && frame.candidates[local].text == "她发的信息"
+            }
+        } ?? false
+        XCTAssertFalse(exactInFirstRow, "Fixture must leave the exact candidate outside the L1 first row")
+        let candidate = try XCTUnwrap(h.panel.l2Supplements.first, "Exact cloud candidate must reach the production panel")
+        XCTAssertEqual(candidate.text, "她发的信息")
+        XCTAssertEqual(candidate.type, .exact)
+        XCTAssertFalse(candidate.isEnglish)
+        XCTAssertGreaterThan(candidate.tokenID, 0, "Rust must authorize the candidate")
+        let payload = try XCTUnwrap(h.panel.l2SelectionPayload(at: 0),
+            "Exact cloud candidate must occupy a selectable production panel cell")
+        let before = h.client.insertions.count
+        XCTAssertTrue(h.controller.selectCandidate(payload: payload))
+        XCTAssertEqual(h.client.insertions.count, before + 1)
+        XCTAssertEqual(h.client.insertions.last, candidate.text)
+        XCTAssertTrue(h.controller.selectCandidate(payload: payload))
+        XCTAssertEqual(h.client.insertions.count, before + 1, "Replayed selection must not commit twice")
+    }
+
     func testLocalModeStaysLocal() async throws {
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local, consent: CloudL2Fixtures.consent)
         h.type("ni")

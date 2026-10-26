@@ -636,11 +636,57 @@ final class ControllerInputV2Tests: XCTestCase {
         XCTAssertEqual(h.client.inserted, ["ClAudE"])
     }
 
-    func testShiftEnglishWordShowsCandidateAndSpaceCommitsIt() throws {
+    func testShiftLetterWithoutLexiconStillShowsTypedCandidate() throws {
+        let h = try makeHarness()
+        h.controller.englishLexicon = EnglishLexiconProvider(data: Data())
+
+        XCTAssertTrue(
+            h.controller.handle(
+                keyEvent("J", charactersIgnoringModifiers: "j", keyCode: 38, modifiers: [.shift]),
+                client: h.client
+            )
+        )
+
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.leadEnglish?.text }, "J",
+                       "词库没有匹配时，Shift 输入本身仍必须是首个可见候选")
+        XCTAssertNotNil(MainActor.assumeIsolated { h.panel.listView.currentLayout() },
+                        "只有输入本身时也必须有可绘制的候选布局")
+    }
+
+    func testShiftPrefixCandidateUsesUppercaseDisplay() throws {
         let h = try makeHarness()
         h.controller.englishLexicon = EnglishLexiconProvider(
-            data: Data("claude\tcspell-software-terms\nclaude-code\tesdb-60\n".utf8)
+            data: Data("hkey\tesdb-60\n".utf8)
         )
+
+        XCTAssertTrue(
+            h.controller.handle(
+                keyEvent("H", charactersIgnoringModifiers: "h", keyCode: 4, modifiers: [.shift]),
+                client: h.client
+            )
+        )
+
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.leadEnglish?.text }, "H")
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.l2Supplements.map(\.text) }, ["HKEY"],
+                       "Shift 输入的英文补充候选必须完整显示为大写")
+    }
+
+    func testNormalEnglishFallbackAppearsWhenChineseCandidatesAreEmpty() throws {
+        let h = try makeHarness()
+        h.controller.englishLexicon = EnglishLexiconProvider(
+            data: Data("app\tesdb-40\napplication\tesdb-60\n".utf8)
+        )
+
+        typeKeys("appl", into: h)
+
+        XCTAssertEqual(MainActor.assumeIsolated { h.panel.l2Supplements.map(\.text) }, ["application"],
+                       "无中文候选时，英文前缀补全必须进入候选面板")
+        XCTAssertNil(MainActor.assumeIsolated { h.panel.leadEnglish },
+                     "前缀补全不应伪装成整词精确候选")
+    }
+
+    func testShiftEnglishWordShowsCandidateAndSpaceCommitsIt() throws {
+        let h = try makeHarness()
 
         for (character, keyCode) in [("C", 8), ("L", 37), ("A", 0), ("U", 32), ("D", 2), ("E", 14)] {
             XCTAssertTrue(

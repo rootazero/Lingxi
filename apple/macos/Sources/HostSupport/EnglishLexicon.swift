@@ -383,6 +383,19 @@ public final class EnglishLexiconProvider: @unchecked Sendable {
         return value
     }
 
+    /// 在非按键路径预热词表；按键处理不得因首次读取资源而阻塞。
+    public func preload() {
+        _ = lexicon
+    }
+
+    /// 只查询已加载的索引；未预热时返回 `nil`，绝不触发资源读取。
+    public func lookupIfLoaded(matching input: String, limit: Int = 2) -> EnglishLexicon.Query? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let value = loaded ?? injected else { return nil }
+        return value.lookup(matching: input, limit: limit)
+    }
+
     /// 便捷入口：返回候选词形（稳定排序，精确命中优先）。
     public func candidates(matching input: String, limit: Int = 2) -> [String] {
         lexicon.candidates(matching: input, limit: limit).map(\.text)

@@ -223,6 +223,7 @@ private final class CoordinatorFixture {
             body.appendDigest([UInt8](repeating: 0, count: 32))
             body.appendU32(0) // proof kind: exact
             body.appendU32(0) // source: 占位（Rust 依 request stamp 重建为 l2Candidate）
+            body.appendU32(10_000) // model confidence：Rust 候选布局新增的置信度槽位
             body.appendListPadding(1)
         } else {
             try body.appendCount(0)

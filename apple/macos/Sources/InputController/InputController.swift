@@ -519,12 +519,20 @@ public final class InputController: IMKInputController {
         self.navigation = bridge.map { CandidateNavigationCoordinator(bridge: $0) }
 
         super.init(server: server, delegate: delegate, client: client)
-        
+
+        preloadEnglishLexicon()
         // 加载配置
         loadConfiguration()
 
         installPanelNotificationBridges()
         if let bridge, let navigation { installTrackB(bridge: bridge, handleEpoch: navigation.handleIdentity) }
+    }
+
+    private func preloadEnglishLexicon() {
+        let provider = englishLexicon
+        DispatchQueue.global(qos: .utility).async {
+            provider.preload()
+        }
     }
 
     /// 内部注入入口：测试保留真实控制器、面板与门禁，仅替换平台引擎/提供方。
@@ -538,6 +546,7 @@ public final class InputController: IMKInputController {
         self.l2SettingsStoreInternal = L2SettingsStore()
         self.configStore = configStore
         super.init(server: nil, delegate: nil, client: nil)
+        preloadEnglishLexicon()
         // 与前一个初始化器一致：构造即装入配置镜像（测试注入的 store 同样走这条边界）。
         loadConfiguration()
         hostContext.sync {
@@ -3332,8 +3341,8 @@ public final class InputController: IMKInputController {
         }
         guard let bridge else { return }
         let cursor = cursorRect(for: client, markedLength: (frame.markedText as NSString).length)
-        // English L1 由 Rust EnglishLayer 直接进入 `frame.candidates`；Swift 不再向正常帧
-        // 注入本地英文 overlay（唯一英语来源，避免与 Rust 双渲染）。
+        // Rust English candidates are ordinary L1 entries. The local lexicon is only a
+        // fallback for frames with no Chinese candidates, including English prefixes.
 
         // 没有候选时仍要显示当前输入的 preedit。不能进入横排导航的
         // querySlice/reconcile：空候选没有可查询的 viewport，该路径会抛错并在
@@ -3355,7 +3364,14 @@ public final class InputController: IMKInputController {
             MainActor.assumeIsolated {
                 panel.show(frame: frame, cursorRect: cursor, targetScreen: Self.screen(containing: cursor))
             }
+            injectEnglishSupplements(frame: frame)
             return
+        }
+
+        // A new L1 frame supersedes any local-English fallback from an earlier empty frame.
+        MainActor.assumeIsolated {
+            panel.setEnglishSupplements([])
+            panel.setLeadEnglish(nil)
         }
 
         guard let navigation else { return }
@@ -3411,6 +3427,47 @@ public final class InputController: IMKInputController {
             CandidatePanelDebugTrace.write("[display.fail] error=\(String(describing: error)) expanded=\(MainActor.assumeIsolated { panel.isExpanded })")
             // 不生成零宽占位或以 FFI 的 45 项冒充可见集合。
             MainActor.assumeIsolated { panel.hide(preserveComposition: true) }
+        }
+    }
+
+    /// 注入本地英文词表补充候选，但只在当前帧没有中文 L1 候选时启用。
+    private func injectEnglishSupplements(frame: FrameSnapshot) {
+        let panel = self.panel
+        guard frame.candidates.isEmpty else {
+            MainActor.assumeIsolated {
+                panel.setEnglishSupplements([])
+                panel.setLeadEnglish(nil)
+            }
+            clearSupplementFocus()
+            return
+        }
+
+        let composition = frame.rawComposition
+        let asciiOnly = !composition.isEmpty && composition.unicodeScalars.allSatisfy {
+            $0.isASCII && (CharacterSet.letters.contains($0) || $0 == "'" || $0 == "-")
+        }
+        let query = asciiOnly
+            ? englishLexicon.lookupIfLoaded(matching: composition, limit: 2)
+            : nil
+        let lead = query?.exact.flatMap { entry in
+            composition.utf8.count >= 3
+                ? L2SupplementCandidate(english: entry.text, composition: composition)
+                : nil
+        }
+        let supplements = (query?.prefix ?? []).map {
+            L2SupplementCandidate(english: $0.text, composition: composition)
+        }
+        let hasLead = lead != nil
+        let cloudL2Active = MainActor.assumeIsolated { panel.hasCloudL2Supplements }
+        MainActor.assumeIsolated {
+            panel.setLeadEnglish(lead)
+            panel.setEnglishSupplements(supplements)
+            if !cloudL2Active { panel.setL2Highlight(supplements.isEmpty || hasLead ? nil : 0) }
+        }
+        if supplements.isEmpty || hasLead {
+            if !cloudL2Active { clearSupplementFocus() }
+        } else if supplementFocus == nil, !cloudL2Active {
+            supplementFocus = 0
         }
     }
 
@@ -3649,8 +3706,12 @@ extension InputController {
     }
 
     private func displayedShiftEnglishWord(_ word: String, typed: String) -> String {
-        guard word.caseInsensitiveCompare(typed) == .orderedSame else { return word }
-        return typed
+        let typedIsUppercase = !typed.isEmpty && typed.unicodeScalars.allSatisfy {
+            $0.isASCII && CharacterSet.uppercaseLetters.contains($0)
+        }
+        if typedIsUppercase { return word.uppercased() }
+        if word.caseInsensitiveCompare(typed) == .orderedSame { return typed }
+        return word
     }
 
     private func displayShiftASCIIComposition(client: any IMKTextInput) {
@@ -3669,14 +3730,12 @@ extension InputController {
             error: nil
         )
         let cursor = cursorRect(for: client, markedLength: (state.text as NSString).length)
-        let query = englishLexicon.lexicon.lookup(matching: state.text, limit: 2)
-        let lead = query.exact.map {
-            L2SupplementCandidate(
-                english: displayedShiftEnglishWord($0.text, typed: state.text),
-                composition: state.text
-            )
-        }
-        let supplements = query.prefix.map {
+        let query = englishLexicon.lookupIfLoaded(matching: state.text, limit: 2)
+        let lead = L2SupplementCandidate(
+            english: state.text,
+            composition: state.text
+        )
+        let supplements = (query?.prefix ?? []).map {
             L2SupplementCandidate(
                 english: displayedShiftEnglishWord($0.text, typed: state.text),
                 composition: state.text

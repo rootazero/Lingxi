@@ -148,6 +148,22 @@ final class EnglishLexiconTests: XCTestCase {
         XCTAssertEqual(lexicon.lookup(matching: "app", limit: 10).exact?.categories, ["esdb-60"])
     }
 
+    func testLookupIfLoadedDoesNotReadResourceUntilPreloaded() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("english-words.tsv")
+        try Data("hkey\tesdb-60\n".utf8).write(to: url)
+
+        let provider = EnglishLexiconProvider(url: url)
+        XCTAssertNil(provider.lookupIfLoaded(matching: "H", limit: 2),
+                     "按键路径不得为了补充候选同步读取词库")
+
+        _ = provider.lexicon
+        XCTAssertEqual(provider.lookupIfLoaded(matching: "H", limit: 2)?.prefix.map(\.text), ["hkey"])
+    }
+
     func testProviderInjectedV2DataSkipsIO() {
         let provider = EnglishLexiconProvider(data: Data(Self.v2Sample.utf8))
         XCTAssertEqual(provider.lexicon.count, 4)

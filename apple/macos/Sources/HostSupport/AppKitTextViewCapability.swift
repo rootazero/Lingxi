@@ -107,6 +107,7 @@ public final class AppKitL3TextViewCapability: NSObject, LingxiL3HostCapability 
               transactionID > 0, range.location >= 0, range.location != NSNotFound,
               range.length > 0, range.length <= Int.max - range.location,
               range.length == expectedText.utf16.count,
+              expectedText != replacementText,
               !replacementText.isEmpty, expectedSnapshot.cursor.selectionEmpty,
               expectedSnapshot.cursor.utf16Offset >= NSMaxRange(range),
               snapshot(for: range) == expectedSnapshot,

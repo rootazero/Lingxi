@@ -28,6 +28,7 @@ final class cloudHostStubProtocol: URLProtocol, @unchecked Sendable {
     enum Behavior {
         case respond(status: Int, body: Data = Data("{}".utf8))
         case hang
+        case sentence(terminal: Bool, staleAnchor: Bool = false)
     }
 
     private static let lock = NSLock()
@@ -67,6 +68,47 @@ final class cloudHostStubProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocolDidFinishLoading(self)
         case .hang:
             break
+        case let .sentence(terminal, staleAnchor):
+            let body: Data? = request.httpBody ?? {
+                guard let stream = request.httpBodyStream else { return nil }
+                stream.open()
+                defer { stream.close() }
+                var data = Data()
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                while stream.hasBytesAvailable {
+                    let count = stream.read(&buffer, maxLength: buffer.count)
+                    guard count > 0 else { break }
+                    data.append(buffer, count: count)
+                }
+                return data
+            }()
+            guard let body,
+                  let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let messages = json["messages"] as? [[String: Any]],
+                  let content = messages.last?["content"] as? String,
+                  let data = content.data(using: .utf8),
+                  let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  var anchor = payload["context_anchor"] as? [String: Any] else {
+                client?.urlProtocol(self, didFailWithError: URLError(.cannotParseResponse))
+                return
+            }
+            if staleAnchor { anchor["revision"] = UInt64.max }
+            let candidate: [String: Any] = ["text": "她发的信息",
+                "typed_syllables": ["ta", "fa", "de"],
+                "normalized_syllables": ["ta", "fa", "de", "xin", "xi"],
+                "source_span": ["start": 0, "end": 9], "completion_span": ["start": 9, "end": 15],
+                "context_anchor": anchor, "terminal": terminal]
+            let inner: [String: Any] = ["schema_version": 1, "words": [], "associations": [], "sentence_candidate": candidate]
+            guard let encoded = try? JSONSerialization.data(withJSONObject: inner),
+                  let content = String(data: encoded, encoding: .utf8),
+                  let responseBody = try? JSONSerialization.data(withJSONObject: ["choices": [[
+                    "index": 0, "finish_reason": "stop", "message": ["role": "assistant", "content": content]
+                  ]]]),
+                  let url = request.url,
+                  let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [:]) else { return }
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: responseBody)
+            client?.urlProtocolDidFinishLoading(self)
         }
     }
 

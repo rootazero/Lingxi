@@ -3,7 +3,7 @@ use crate::ai_contract::{
     ByteSpan, ContractError, Digest, L2CandidateClaim, L2RegistrationStamp, bounded_key_span,
     canonical_syllable,
 };
-use crate::constants::L2_TEXT_SCALARS;
+use crate::constants::{L2_TEXT_SCALARS, SENTENCE_MAX_SYLLABLES};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SyllableSpan {
@@ -38,7 +38,14 @@ impl ParseProof {
             || self.normalized_digest == [0; 32]
             || !bounded_key_span(self.remaining_key_span)
             || self.syllable_path.is_empty()
-            || self.syllable_path.len() > L2_TEXT_SCALARS
+            || self.syllable_path.len()
+                > if self.candidate_readings.first().is_some_and(|reading| {
+                    reading.proof_kind == crate::ai_contract::ProofKind::ContextSentence
+                }) {
+                    SENTENCE_MAX_SYLLABLES
+                } else {
+                    L2_TEXT_SCALARS
+                }
             || self.candidate_readings.len() != 1
         {
             return Err(ContractError::Proof);

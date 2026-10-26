@@ -2,9 +2,9 @@
 use crate::l2_promotion::DecisionClaim;
 use crate::{ContextRecord, TrackBCError};
 use format::ai_contract::{
-    canonical_syllable, clean_text, digest, AssociationIdentity, ByteSpan, CandidateSource,
-    CommitSource, Digest, L2CandidateClaim, L2RegistrationStamp, L2SentenceCandidateClaim,
-    ProofKind, ValidatedL2Candidate,
+    AssociationIdentity, ByteSpan, CandidateSource, CommitSource, Digest, L2CandidateClaim,
+    L2RegistrationStamp, L2SentenceCandidateClaim, ProofKind, ValidatedL2Candidate,
+    canonical_syllable, clean_text, digest,
 };
 use format::constants::*;
 
@@ -186,8 +186,7 @@ pub struct L2Result {
     pub request: L2RequestStamp,
     pub replacement_candidates: Vec<ValidatedL2Candidate>,
     pub associations: Vec<Association>,
-    /// Optional structurally validated sentence claim. Task 4 owns context
-    /// binding and publication; this field carries no selectable authority.
+    /// Untrusted sentence evidence retained for local context revalidation.
     pub sentence_candidate: Option<L2SentenceCandidateClaim>,
     pub decision: Option<DecisionClaim>,
 }
@@ -289,6 +288,9 @@ impl L2Result {
             .chain(extra_candidate.as_ref().map(|candidate| (candidate, 0)))
             .enumerate()
         {
+            if candidate.proof_kind == ProofKind::ContextSentence {
+                continue; // Rebuild only from context-bound structured evidence below.
+            }
             if candidates
                 .iter()
                 .any(|(old, _): &(ValidatedL2Candidate, usize)| old.text == candidate.text)
@@ -308,6 +310,13 @@ impl L2Result {
             }
         }
         rank_validated_candidates(&mut candidates);
+        let sentence = validate_sentence_candidate(
+            self.sentence_candidate.as_ref(),
+            current,
+            context,
+            &mut prove_reading,
+        );
+        append_sentence_candidate(&mut candidates, sentence.as_ref());
         let result = L2Result {
             schema_version: AI_CONTRACT_SCHEMA,
             request: current.clone(),
@@ -317,7 +326,7 @@ impl L2Result {
                 .map(|(candidate, _)| candidate)
                 .collect(),
             associations: Vec::new(),
-            sentence_candidate: self.sentence_candidate.clone(),
+            sentence_candidate: sentence.and(self.sentence_candidate.clone()),
             decision: self.decision.clone(),
         };
         result.validate_against(current)?;
@@ -327,6 +336,90 @@ impl L2Result {
         })
     }
 }
+fn validate_sentence_candidate(
+    sentence: Option<&L2SentenceCandidateClaim>,
+    request: &L2RequestStamp,
+    context: Option<&ContextRecord>,
+    prove_reading: &mut impl FnMut(
+        &L2CandidateClaim,
+        &L2RegistrationStamp,
+    ) -> Option<format::parse_proof::ParseProof>,
+) -> Option<ValidatedL2Candidate> {
+    let sentence = sentence?;
+    sentence.validate().ok()?;
+    let context = context?;
+    if request.association_mode != AssociationMode::Enabled
+        || sentence.context_anchor.revision != request.context_revision
+        || sentence.context_anchor.digest != request.context_digest
+        || !sentence.terminal
+        || sentence.normalized_syllables[..sentence.typed_syllables.len()]
+            != sentence.typed_syllables
+        || sentence.text[..sentence.source_span.end as usize]
+            .chars()
+            .count()
+            != sentence.typed_syllables.len()
+    {
+        return None;
+    }
+    // First-release closure rules deliberately recognize bounded nominal
+    // expressions, not arbitrary generated prose. A terminal bit or dictionary
+    // readings alone cannot establish semantic closure. Unsupported forms stay off.
+    let previous = &context.segments.last()?.text;
+    let closed = [
+        ("发的", &["信息", "消息", "邮件"][..]),
+        ("写的", &["邮件", "文章"][..]),
+        ("拍的", &["照片"][..]),
+    ]
+    .iter()
+    .any(|(verb, objects)| {
+        ["她", "他", "我", "你"].iter().any(|subject| {
+            objects
+                .iter()
+                .any(|object| sentence.text == format!("{subject}{verb}{object}"))
+        })
+    });
+    if !closed
+        || sentence.typed_syllables.len() < 3
+        || !["把", "看了", "看过", "收到了"]
+            .iter()
+            .any(|ending| previous.ends_with(ending))
+        || context.segments.iter().any(|segment| {
+            segment.text.contains(&sentence.text) || sentence.text.contains(&segment.text)
+        })
+    {
+        return None;
+    }
+    let stamp = request.registration_stamp();
+    let mut candidate = L2CandidateClaim {
+        text: sentence.text.clone(),
+        typed_syllables: sentence.typed_syllables.clone(),
+        normalized_syllables: sentence.normalized_syllables.clone(),
+        continuation_syllables: sentence.normalized_syllables[sentence.typed_syllables.len()..]
+            .to_vec(),
+        key_span: stamp.remaining_key_span,
+        proof_digest: [1; 32],
+        proof_kind: ProofKind::ContextSentence,
+        source: CandidateSource::L2Candidate,
+    };
+    candidate.proof_digest = candidate.digest_for(&stamp);
+    let proof = prove_reading(&candidate, &stamp)?;
+    ValidatedL2Candidate::from_local_proof(candidate, &stamp, &proof).ok()
+}
+
+fn append_sentence_candidate(
+    candidates: &mut Vec<(ValidatedL2Candidate, usize)>,
+    sentence: Option<&ValidatedL2Candidate>,
+) {
+    if let Some(sentence) = sentence {
+        if !candidates
+            .iter()
+            .any(|(candidate, _)| candidate.text == sentence.text)
+        {
+            candidates.push((sentence.clone(), candidates.len()));
+        }
+    }
+}
+
 fn rank_validated_candidates(candidates: &mut [(ValidatedL2Candidate, usize)]) {
     candidates.sort_by(|(left, left_index), (right, right_index)| {
         right
@@ -344,7 +437,7 @@ fn proof_rank(kind: ProofKind) -> u8 {
         ProofKind::Exact => 3,
         ProofKind::BoundedContinuation => 2,
         ProofKind::Correction => 1,
-        ProofKind::DeterministicNormalized => 0,
+        ProofKind::DeterministicNormalized | ProofKind::ContextSentence => 0,
     }
 }
 
@@ -404,7 +497,7 @@ pub struct L2ProviderAssociation {
 pub struct L2ProviderResponse {
     pub words: Vec<L2ProviderWord>,
     pub associations: Vec<L2ProviderAssociation>,
-    /// Untrusted structured sentence claim; Task 4 owns context binding/publication.
+    /// Untrusted structured sentence evidence; only local validation admits it.
     pub sentence_candidate: Option<L2SentenceCandidateClaim>,
     /// Optional structured decision. It is a *claim* only: the host re-derives
     /// every clue and gate input locally (`DecisionClaim::resolve`).
@@ -495,8 +588,8 @@ impl L2ProviderResponse {
         )
     }
 
-    /// Validate a sentence claim's bounded structure while keeping it outside
-    /// ordinary candidate proof/ranking until Task 4 supplies context binding.
+    /// Bind sentence evidence to the current request and local reading proof,
+    /// preserving ordinary candidate priority in the shared publication budget.
     pub fn validate_locally_with_sentence_candidate(
         &self,
         request: &L2RequestStamp,
@@ -510,9 +603,6 @@ impl L2ProviderResponse {
             &L2RegistrationStamp,
         ) -> Option<format::parse_proof::ParseProof>,
     ) -> Result<LocallyValidatedL2Result, TrackBCError> {
-        if let Some(sentence) = &sentence_candidate {
-            sentence.validate().map_err(|_| TrackBCError::Proof)?;
-        }
         request.validate()?;
         current.validate()?;
         if request != current {
@@ -559,6 +649,13 @@ impl L2ProviderResponse {
             }
         }
         rank_validated_candidates(&mut candidates);
+        let sentence = validate_sentence_candidate(
+            sentence_candidate.as_ref(),
+            request,
+            context,
+            &mut prove_reading,
+        );
+        append_sentence_candidate(&mut candidates, sentence.as_ref());
         let candidates = candidates
             .into_iter()
             .filter(|(candidate, _)| !first_row.contains(&candidate.text))
@@ -577,7 +674,7 @@ impl L2ProviderResponse {
                     anchor: a.anchor.clone(),
                 })
                 .collect(),
-            sentence_candidate,
+            sentence_candidate: sentence.and(sentence_candidate),
             decision: self.decision.clone(),
         };
         result.validate_against(current)?;

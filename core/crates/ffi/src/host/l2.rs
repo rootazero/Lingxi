@@ -722,7 +722,7 @@ impl LxHostInner {
         Some(claim)
     }
 
-    fn prepare_l2_publication(&mut self, result: L2Result) -> Result<(), LxStatus> {
+    fn prepare_l2_publication(&mut self, mut result: L2Result) -> Result<(), LxStatus> {
         let pending = self.l2_input.clone().ok_or_else(|| {
             crate::ai_host::exports::l2_diagnostic(
                 "prepare",
@@ -772,6 +772,14 @@ impl LxHostInner {
             );
             return Err(LxStatus::StaleResult);
         };
+        if result.sentence_candidate.as_ref().is_some_and(|sentence| {
+            sentence.typed_syllables.join(" ") != pending.input.payload().normalized_pinyin
+        }) {
+            result.sentence_candidate = None;
+            result
+                .replacement_candidates
+                .retain(|candidate| candidate.proof_kind != ProofKind::ContextSentence);
+        }
         let continuation = result.decision.as_ref().and_then(|decision| {
             self.build_l2_continuation_candidate(
                 current,
@@ -1011,6 +1019,20 @@ impl LxHostInner {
         }
         // 无论批次是否为空，都真实解析一次 decision（claim 已在 `record_l2_claim`
         // 里与本 result 的完整 stamp 绑定）。
+        // Sentence admission grants a supplemental choice only, never a
+        // promotion into the L1 first slot.
+        if self.l2_claim.as_ref().is_some_and(|claim| {
+            validated
+                .as_result()
+                .replacement_candidates
+                .iter()
+                .any(|candidate| {
+                    candidate.proof_kind == ProofKind::ContextSentence
+                        && candidate.text == claim.claim.target
+                })
+        }) {
+            self.l2_claim = None;
+        }
         self.resolve_l2_promotion(current, &snapshot, &overlay);
         // 零 supplement 但有 pending promotion：用**现成的** kind=28 空 overlay effect
         // 终止本次 L2 投递，让宿主拿到一个正常 payload 后再读 readiness。

@@ -22,17 +22,17 @@ use ai::l2_contract::{
     L2RequestStamp, L2Result,
 };
 use ai::{
-    ContextRecord, DecisionClaim, TrackBCContextSegment as ContextSegment,
-    DECISION_CLAIM_TEXT_BYTES,
+    ContextRecord, DECISION_CLAIM_TEXT_BYTES, DecisionClaim,
+    TrackBCContextSegment as ContextSegment,
 };
 use format::ai_contract::{
     ByteSpan, L2CandidateClaim, L2SentenceCandidateClaim, ProofKind, SentenceContextAnchor,
     ValidatedL2Candidate,
 };
 
+use super::WireError;
 use super::reader::Reader;
 use super::writer::Writer;
-use super::WireError;
 
 /// FFI L2 wire schema. Distinct from TrackBC (`SCHEMA=1`) and V2 (`V2_SCHEMA=2`).
 pub const L2_SCHEMA: u32 = 4;
@@ -430,6 +430,7 @@ fn write_candidate_list(w: &mut Writer, list: &[ValidatedL2Candidate]) -> Result
             ProofKind::DeterministicNormalized => 1,
             ProofKind::Correction => 2,
             ProofKind::BoundedContinuation => 3,
+            ProofKind::ContextSentence => 4,
         })?;
         w.u32(0)?;
         w.u32(c.model_confidence_bps() as u32)?;
@@ -568,6 +569,7 @@ fn read_candidate_list(
             1 => ProofKind::DeterministicNormalized,
             2 => ProofKind::Correction,
             3 => ProofKind::BoundedContinuation,
+            4 => ProofKind::ContextSentence,
             _ => return Err(WireError::Header),
         };
         let source = r.u32()?;

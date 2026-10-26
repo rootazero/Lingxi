@@ -127,10 +127,19 @@ fn sentence_candidate_claim_rejects_unbounded_spans_and_accepts_bounded_shape() 
     let valid = L2SentenceCandidateClaim {
         text: "她发的信息".into(),
         typed_syllables: vec!["ta".into(), "fa".into()],
-        normalized_syllables: vec!["ta".into(), "fa".into(), "de".into(), "xin".into(), "xi".into()],
+        normalized_syllables: vec![
+            "ta".into(),
+            "fa".into(),
+            "de".into(),
+            "xin".into(),
+            "xi".into(),
+        ],
         source_span: ByteSpan { start: 0, end: 6 },
         completion_span: ByteSpan { start: 6, end: 15 },
-        context_anchor: SentenceContextAnchor { revision: 1, digest: [1; 32] },
+        context_anchor: SentenceContextAnchor {
+            revision: 1,
+            digest: [1; 32],
+        },
         terminal: true,
     };
     valid.validate().unwrap();

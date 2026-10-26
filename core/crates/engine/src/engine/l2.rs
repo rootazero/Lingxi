@@ -277,6 +277,39 @@ impl Engine {
 
                 Ok(syllables)
             }
+            ProofKind::ContextSentence => {
+                let typed_ids = candidate
+                    .typed_syllables
+                    .iter()
+                    .map(|s| pinyin::syllable_id(s).ok_or(L2TokenError::Reading))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if !crate::correction::exact_path_exists(self, self.keys(), &typed_ids)
+                    .map_err(|_| L2TokenError::Reading)?
+                {
+                    return Err(L2TokenError::Reading);
+                }
+                let syllables = candidate
+                    .normalized_syllables
+                    .iter()
+                    .map(|s| pinyin::syllable_id(s).ok_or(L2TokenError::Reading))
+                    .collect::<Result<Vec<_>, _>>()?;
+                // Sentences may be OOV as a whole. Every Han character must
+                // still have a dictionary reading; no provider reading is trusted.
+                if self.lexicon().find(&syllables, &candidate.text).is_none()
+                    && !candidate
+                        .text
+                        .chars()
+                        .zip(&syllables)
+                        .all(|(character, syllable)| {
+                            self.lexicon()
+                                .find(std::slice::from_ref(syllable), &character.to_string())
+                                .is_some()
+                        })
+                {
+                    return Err(L2TokenError::Reading);
+                }
+                Ok(syllables)
+            }
             ProofKind::BoundedContinuation => {
                 // BoundedContinuation mode:
                 // - typed_syllables → prefix word (must be on user's key path)

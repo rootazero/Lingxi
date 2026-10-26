@@ -73,6 +73,7 @@ fn claim(r: &mut Reader<'_>) -> Result<L2CandidateClaim, WireError> {
             1 => ProofKind::DeterministicNormalized,
             2 => ProofKind::Correction,          // Phase 2
             3 => ProofKind::BoundedContinuation, // Phase 3
+            4 => ProofKind::ContextSentence,
             _ => return Err(WireError::Tag),
         },
         source: match r.u32()? {
@@ -95,6 +96,7 @@ fn write_claim(w: &mut Writer, c: &L2CandidateClaim) -> Result<(), WireError> {
         ProofKind::DeterministicNormalized => 1,
         ProofKind::Correction => 2,          // Phase 2
         ProofKind::BoundedContinuation => 3, // Phase 3
+        ProofKind::ContextSentence => 4,
     })?;
     w.u32(match c.source {
         CandidateSource::L1 => 1,

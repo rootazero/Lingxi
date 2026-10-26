@@ -89,6 +89,7 @@ fn word(text: &str, pinyin: &str) -> L2ProviderWord {
 fn response(words: Vec<L2ProviderWord>) -> L2ProviderResponse {
     L2ProviderResponse {
         words,
+        sentence_candidate: None,
         decision: None,
         associations: vec![L2ProviderAssociation {
             text: "继续".into(),

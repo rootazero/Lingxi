@@ -133,6 +133,67 @@ final class CloudL2IntegrationTests: XCTestCase {
         XCTAssertEqual(h.client.insertions.count, before + 1, "Replayed selection must not commit twice")
     }
 
+    func testContextSentencePublishesThroughRealPanelAndSingleUseSelection() async throws {
+        let h = try sentenceHarness()
+        let baseline = try XCTUnwrap(h.panel.currentFrame).candidates.map(\.text)
+        h.wake()
+        await h.settle { h.bridge.l2Deliveries > 0 }
+        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 1)
+        XCTAssertEqual(h.bridge.l2Deliveries, 1, "Expected a real sentence delivery: \(h.bridge.batches.flatMap(\.effects))")
+        XCTAssertEqual(h.bridge.l2DeliveryErrors, [])
+        XCTAssertEqual(h.panel.currentFrame?.candidates.map(\.text), baseline, "L1 order must stay intact")
+        let candidate = try XCTUnwrap(h.panel.l2Supplements.first, "Context sentence must reach the existing panel")
+        XCTAssertEqual(candidate.text, "她发的信息")
+        XCTAssertFalse(candidate.text.contains("昨晚她把"))
+        XCTAssertGreaterThan(candidate.tokenID, 0)
+        let selection = try XCTUnwrap(h.panel.l2SelectionPayload(at: 0))
+        let before = h.client.insertions.count
+        XCTAssertTrue(h.controller.selectCandidate(payload: selection))
+        XCTAssertEqual(h.client.insertions.count, before + 1)
+        XCTAssertEqual(h.client.insertions.last, "她发的信息")
+        XCTAssertTrue(h.controller.selectCandidate(payload: selection))
+        XCTAssertEqual(h.client.insertions.count, before + 1)
+    }
+
+    func testContextSentenceRejectsFalseTerminalAndStaleAnchorWithL1Fallback() async throws {
+        for behavior in [cloudHostStubProtocol.Behavior.sentence(terminal: false), .sentence(terminal: true, staleAnchor: true)] {
+            let h = try sentenceHarness(behavior: behavior)
+            let baseline = try XCTUnwrap(h.panel.currentFrame).candidates.map(\.text)
+            let before = h.client.insertions.count
+            h.wake()
+            await h.settle { h.bridge.l2Deliveries > 0 }
+            XCTAssertEqual(h.bridge.l2DeliveryErrors, [])
+            XCTAssertTrue(h.panel.l2Supplements.isEmpty)
+            XCTAssertEqual(h.panel.currentFrame?.candidates.map(\.text), baseline)
+            XCTAssertEqual(h.client.insertions.count, before)
+        }
+    }
+
+    func testContextSentenceSelectionBecomesStaleAfterContinuedInput() async throws {
+        let h = try sentenceHarness()
+        h.wake()
+        await h.settle { !h.panel.l2Supplements.isEmpty }
+        let selection = try XCTUnwrap(h.panel.l2SelectionPayload(at: 0))
+        h.type("a")
+        let before = h.client.insertions.count
+        _ = h.controller.selectCandidate(payload: selection)
+        XCTAssertEqual(h.client.insertions.count, before)
+        XCTAssertTrue(h.panel.l2Supplements.isEmpty)
+    }
+
+    private func sentenceHarness(behavior: cloudHostStubProtocol.Behavior = .sentence(terminal: true)) throws -> CloudL2HostHarness {
+        let dictionaryURL = FileManager.default.temporaryDirectory.appendingPathComponent("lingxi-sentence-\(UUID().uuidString).tsv")
+        try Data("昨晚她把\tzuo wan ta ba\t9000\n她\tta\t100\n发\tfa\t100\n的\tde\t100\n信\txin\t100\n息\txi\t100\n".utf8).write(to: dictionaryURL)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dictionaryURL) }
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent,
+            behavior: behavior, seed: false, dictionaryPath: dictionaryURL.path)
+        h.type("zuowantaba ")
+        XCTAssertEqual(h.client.insertions.last, "昨晚她把", "Context must originate in the real receipt path")
+        XCTAssertTrue(h.bridge.events.contains { if case .l1Commit(_, .ownCommit, .success, _, .some) = $0 { return true }; return false }, "Must establish verified ownership")
+        h.type("tafade")
+        return h
+    }
+
     func testLocalModeStaysLocal() async throws {
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local, consent: CloudL2Fixtures.consent)
         h.type("ni")

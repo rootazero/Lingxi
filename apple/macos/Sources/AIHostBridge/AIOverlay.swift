@@ -3,7 +3,25 @@ import Foundation
 private extension AIL2WireReader {
     /// Consume Rust's optional trailing DecisionClaim without granting it UI authority.
     mutating func consumeDecisionSection() throws {
-        guard try u32() == AIL2WireResultLimit.decisionSection else {
+        let section = try u32()
+        if section == AIL2WireResultLimit.sentenceCandidateSection {
+            // Sentence evidence is retained on the result for Rust revalidation.
+            // Swift displays only the separately proven candidate and token.
+            _ = try string(cap: AIL2WireResultLimit.sentenceTextBytes)
+            _ = try list(cap: AIL2WireResultLimit.sentenceMaxSyllables, minimum: 4) {
+                try $0.string(cap: AIL2WireResultLimit.sentenceSyllableBytes)
+            }
+            _ = try list(cap: AIL2WireResultLimit.sentenceMaxSyllables, minimum: 4) {
+                try $0.string(cap: AIL2WireResultLimit.sentenceSyllableBytes)
+            }
+            _ = try byteSpan()
+            _ = try byteSpan()
+            _ = try u64()
+            _ = try digest()
+            guard try u8() <= 1 else { throw AIL2WireError.tag }
+            guard hasRemaining else { return }
+            guard try u32() == AIL2WireResultLimit.decisionSection else { throw AIL2WireError.tag }
+        } else if section != AIL2WireResultLimit.decisionSection {
             throw AIL2WireError.tag
         }
         switch try u32() {

@@ -85,6 +85,7 @@ public enum AIL2ProofKind: UInt32, Sendable, Equatable, CaseIterable {
     case deterministicNormalized = 1
     case correction = 2           // Phase 2: Fuzzy phonetic correction
     case boundedContinuation = 3  // Phase 3: Bounded association continuation
+    case contextSentence = 4  // Locally admitted context-bound sentence
 
     public init(wireValue: UInt32) throws {
         switch wireValue {
@@ -92,6 +93,7 @@ public enum AIL2ProofKind: UInt32, Sendable, Equatable, CaseIterable {
         case 1: self = .deterministicNormalized
         case 2: self = .correction
         case 3: self = .boundedContinuation
+        case 4: self = .contextSentence
         default: throw AIL2WireError.tag
         }
     }

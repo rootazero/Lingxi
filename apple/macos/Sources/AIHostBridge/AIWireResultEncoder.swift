@@ -397,10 +397,12 @@ private func appendSentenceCandidate(_ w: inout AIL2WireResultWriter,
     for syllable in candidate.typed_syllables {
         try w.appendString(syllable, cap: AIL2WireResultLimit.sentenceSyllableBytes)
     }
+    w.appendListPadding(candidate.typed_syllables.count)
     try w.appendCount(candidate.normalized_syllables.count)
     for syllable in candidate.normalized_syllables {
         try w.appendString(syllable, cap: AIL2WireResultLimit.sentenceSyllableBytes)
     }
+    w.appendListPadding(candidate.normalized_syllables.count)
     w.appendByteSpan(candidate.source_span)
     w.appendByteSpan(candidate.completion_span)
     w.appendU64(candidate.context_anchor.revision)
@@ -632,6 +634,7 @@ private func proofKindWire(_ kind: AIL2ProofKind) -> UInt32 {
     case .deterministicNormalized: return 1
     case .correction: return 2
     case .boundedContinuation: return 3
+    case .contextSentence: return 4
     }
 }
 

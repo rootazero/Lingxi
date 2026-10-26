@@ -26,6 +26,9 @@ pub enum ProofKind {
     /// Phase 3: BoundedContinuation - typed_syllables match a prefix of the candidate,
     /// and continuation_syllables represent a bounded lexical extension.
     BoundedContinuation,
+    /// A sentence prefix and bounded completion, admitted by the AI context
+    /// validator. Engine registration still proves the live keys and full reading.
+    ContextSentence,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CandidateSource {
@@ -246,14 +249,32 @@ impl ValidatedL2Candidate {
 impl L2CandidateClaim {
     /// Structural validation is not a reading proof. Engine independently re-proves it.
     pub fn validate(&self) -> Result<(), ContractError> {
-        clean_text(&self.text, L2_TEXT_SCALARS, L2_TEXT_BYTES)?;
+        let sentence = self.proof_kind == ProofKind::ContextSentence;
+        clean_text(
+            &self.text,
+            if sentence {
+                SENTENCE_TEXT_SCALARS
+            } else {
+                L2_TEXT_SCALARS
+            },
+            if sentence {
+                SENTENCE_TEXT_BYTES
+            } else {
+                L2_TEXT_BYTES
+            },
+        )?;
         let base_count = self.normalized_syllables.len();
         let continuation_count = self.continuation_syllables.len();
         let typed_count = self.typed_syllables.len();
 
         // Phase 2: typed_syllables validation
         if typed_count == 0
-            || typed_count > L2_TEXT_SCALARS
+            || typed_count
+                > if sentence {
+                    SENTENCE_MAX_SYLLABLES
+                } else {
+                    L2_TEXT_SCALARS
+                }
             || self.typed_syllables.iter().any(|s| !canonical_syllable(s))
         {
             return Err(ContractError::Proof);
@@ -272,12 +293,14 @@ impl L2CandidateClaim {
                 // No additional constraint here; the Engine will prove normalized_syllables
                 // are valid readings of the text.
             }
-            ProofKind::BoundedContinuation => {
+            ProofKind::BoundedContinuation | ProofKind::ContextSentence => {
                 // BoundedContinuation: typed_syllables are the current prefix;
                 // continuation_syllables are the bounded suffix of the full reading.
                 if continuation_count == 0
                     || typed_count + continuation_count != base_count
                     || self.normalized_syllables[..typed_count] != self.typed_syllables
+                    || (sentence
+                        && self.normalized_syllables[typed_count..] != self.continuation_syllables)
                 {
                     return Err(ContractError::Proof);
                 }
@@ -294,8 +317,13 @@ impl L2CandidateClaim {
             || self.text.chars().count() != base_count
             || self.source != CandidateSource::L2Candidate
             || self.normalized_syllables.is_empty()
-            || base_count > L2_TEXT_SCALARS
-            || continuation_count > 2
+            || base_count
+                > if sentence {
+                    SENTENCE_MAX_SYLLABLES
+                } else {
+                    L2_TEXT_SCALARS
+                }
+            || continuation_count > if sentence { SENTENCE_MAX_SYLLABLES } else { 2 }
             || self
                 .normalized_syllables
                 .iter()
@@ -343,6 +371,7 @@ impl L2CandidateClaim {
             ProofKind::DeterministicNormalized => 1,
             ProofKind::Correction => 2,
             ProofKind::BoundedContinuation => 3,
+            ProofKind::ContextSentence => 4,
         });
         digest(&bytes)
     }

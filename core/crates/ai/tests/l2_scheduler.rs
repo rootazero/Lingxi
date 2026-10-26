@@ -77,6 +77,7 @@ fn result_for(request: L2RequestStamp) -> L2Result {
         schema_version: 1,
         request,
         replacement_candidates: Vec::new(),
+        sentence_candidate: None,
         decision: None,
         associations: Vec::new(),
     }

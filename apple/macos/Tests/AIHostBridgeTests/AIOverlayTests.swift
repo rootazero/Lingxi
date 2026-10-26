@@ -279,7 +279,7 @@ final class AIL2OverlayTests: XCTestCase {
     }
 
     func testOverlayRejectsUnknownProofKindsAndNonzeroIdentityPlaceholders() throws {
-        for kind: UInt32 in [4, .max] {
+        for kind: UInt32 in [5, .max] {
             XCTAssertThrowsError(try AIL2WireCodec.decodeOverlay(payload(proofKind: kind))) {
                 XCTAssertEqual($0 as? AIL2WireError, .tag)
             }
@@ -299,7 +299,7 @@ final class AIL2OverlayTests: XCTestCase {
         // Offsets within the Rust exact decision: tag/action/has_span, then
         // target="浩", pinyin="hao", quote="好" and raw confidence bits.
         let mutations: [(Int, [UInt8], AIL2WireError)] = [
-            (0, [2, 0, 0, 0], .tag),
+            (0, [3, 0, 0, 0], .tag),
             (8, [2, 0, 0, 0], .tag),
             (12, [97, 0, 0, 0], .capacity),
             (20, [97, 0, 0, 0], .capacity),

@@ -21,9 +21,12 @@ impl Host {
         Self::with_keys("hao")
     }
     fn with_keys(keys: &str) -> Self {
+        Self::with_dictionary(keys, engine::testkit::SAMPLE_TSV)
+    }
+    fn with_dictionary(keys: &str, dictionary: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sample.tsv");
-        std::fs::write(&path, engine::testkit::SAMPLE_TSV).unwrap();
+        std::fs::write(&path, dictionary).unwrap();
         let path = path.to_str().unwrap();
         let cfg = LxHostConfig {
             size: size_of::<LxHostConfig>() as u32,
@@ -3364,4 +3367,123 @@ fn promote_only_l1_target_with_zero_supplement_reaches_readiness_then_applies() 
     assert_eq!(inner.engine.last_commit().unwrap().text, target);
     assert_eq!(inner.generation, generation + 1);
     assert!(inner.l2_projection.is_none());
+}
+
+fn sentence_fixture() -> (Host, L2Result) {
+    let host = Host::with_dictionary(
+        "tafade",
+        "她\tta\t100\n发\tfa\t100\n的\tde\t100\n信\txin\t100\n息\txi\t100\n",
+    );
+    host.inner().engine.set_l2_context_revision(1);
+    let context = ai::ContextRecord {
+        segments: vec![ai::TrackBCContextSegment {
+            segment_id: 1,
+            text: "昨晚她把".into(),
+        }],
+    };
+    let mut envelope = host.envelope();
+    envelope.payload.normalized_pinyin = "ta fa de".into();
+    envelope.payload.association_mode = AssociationMode::Enabled;
+    envelope.payload.context = Some(context.clone());
+    envelope.stamp.association_mode = AssociationMode::Enabled;
+    envelope.stamp.context_digest = context_digest(Some(&context)).unwrap();
+    let stamp = host.dispatch(envelope).stamp;
+    let count = host
+        .inner()
+        .l2_snapshot()
+        .unwrap()
+        .candidates()
+        .len()
+        .min(2) as u32;
+    let generation = host.inner().generation;
+    host.inner().set_first_row_count(generation, count).unwrap();
+    let result = L2Result {
+        schema_version: 1,
+        request: stamp.clone(),
+        replacement_candidates: vec![],
+        associations: vec![],
+        decision: None,
+        sentence_candidate: Some(format::ai_contract::L2SentenceCandidateClaim {
+            text: "她发的信息".into(),
+            typed_syllables: ["ta", "fa", "de"].map(str::to_owned).into(),
+            normalized_syllables: ["ta", "fa", "de", "xin", "xi"].map(str::to_owned).into(),
+            source_span: format::ai_contract::ByteSpan { start: 0, end: 9 },
+            completion_span: format::ai_contract::ByteSpan { start: 9, end: 15 },
+            context_anchor: format::ai_contract::SentenceContextAnchor {
+                revision: stamp.context_revision,
+                digest: stamp.context_digest,
+            },
+            terminal: true,
+        }),
+    };
+    (host, result)
+}
+
+#[test]
+fn context_sentence_delivers_through_ffi_and_uses_single_use_selection_token() {
+    let (host, result) = sentence_fixture();
+    let baseline = host.inner().l2_snapshot().unwrap();
+    assert_eq!(host.deliver(&result).0, LxStatus::Ok);
+    let view = host
+        .inner()
+        .l2_overlay
+        .clone()
+        .expect("sentence must publish through existing overlay");
+    assert_eq!(view.token_ids.len(), 1);
+    assert_eq!(view.result.replacement_candidates[0].text, "她发的信息");
+    assert_eq!(view.l1_prefix.len(), baseline.candidates().len());
+    assert!(view.displaced_l1.is_empty());
+    assert_eq!(
+        crate::ai_wire::l2_overlay::decode_l2_overlay(
+            &crate::ai_wire::l2_overlay::encode_l2_overlay(&view).unwrap()
+        )
+        .unwrap(),
+        view
+    );
+    assert_eq!(
+        host.deliver(&result).0,
+        LxStatus::StaleResult,
+        "delivery replay"
+    );
+    let token = view.token_ids[0];
+    let generation = host.inner().generation;
+    let mut frame = ptr::null();
+    assert_eq!(
+        unsafe {
+            crate::ai_abi::lx_host_select_l2_candidate(host.0, token, generation, &mut frame)
+        },
+        LxStatus::Ok
+    );
+    let committed =
+        unsafe { core::slice::from_raw_parts((*frame).commit.ptr, (*frame).commit.len as usize) };
+    assert_eq!(std::str::from_utf8(committed).unwrap(), "她发的信息");
+    assert_eq!(
+        unsafe {
+            crate::ai_abi::lx_host_select_l2_candidate(host.0, token, generation + 1, &mut frame)
+        },
+        LxStatus::StaleResult,
+        "selection replay"
+    );
+}
+
+#[test]
+fn context_sentence_input_and_context_changes_revoke_old_results_and_tokens() {
+    for context_change in [false, true] {
+        let (host, result) = sentence_fixture();
+        assert_eq!(host.deliver(&result).0, LxStatus::Ok);
+        let token = host.inner().l2_overlay.as_ref().unwrap().token_ids[0];
+        host.inner().invalidate_l2();
+        if context_change {
+            host.inner().engine.set_l2_context_revision(2);
+        }
+        if !context_change {
+            host.inner().engine.handle(engine::KeyEvent::Char(b'a'));
+        }
+        assert!(host.inner().engine.select_l2_candidate(token).is_err());
+        assert_eq!(host.deliver(&result).0, LxStatus::StaleResult);
+        assert!(
+            host.inner().publish().is_ok(),
+            "L1 fallback remains available"
+        );
+    }
 }

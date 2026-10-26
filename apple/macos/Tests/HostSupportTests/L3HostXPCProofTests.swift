@@ -16,6 +16,30 @@ final class L3HostXPCProofTests: XCTestCase {
         let bad = try? LingxiL3RustHostRangeProof.decode(corrupt)
         XCTAssertFalse(bad?.matches(range: NSRange(location: 1, length: 5), text: "😀飞祥。", snapshot: s) ?? false)
     }
+    func testProbeReadbackRejectsUtf16RangeCursorAndDocumentChanges() throws {
+        let proof = try LingxiL3RustHostRangeProof.decode(Self.proof())
+        let range = NSRange(location: 1, length: 5)
+        XCTAssertTrue(proof.matches(range: range, text: "😀飞祥。", snapshot: Self.snapshot()))
+
+        let utf16Cut = NSRange(location: 1, length: 4)
+        XCTAssertFalse(proof.matches(range: utf16Cut, text: "😀飞祥。", snapshot: Self.snapshot()))
+
+        let base = Self.snapshot()
+        let movedCursor = LingxiL3HostSnapshot(
+            session: base.session, activation: base.activation, document: base.document,
+            cursor: LingxiL3CursorAnchor(documentID: base.cursor.documentID, utf16Offset: 5,
+                                         selectionEmpty: base.cursor.selectionEmpty,
+                                         surroundingDigest: base.cursor.surroundingDigest))
+        XCTAssertFalse(proof.matches(range: range, text: "😀飞祥。", snapshot: movedCursor))
+
+        let changedDocument = LingxiL3HostSnapshot(
+            session: base.session, activation: base.activation,
+            document: LingxiL3DocumentAnchor(documentID: base.document.documentID, revision: 5,
+                                              prefixDigest: base.document.prefixDigest,
+                                              suffixDigest: base.document.suffixDigest),
+            cursor: base.cursor)
+        XCTAssertFalse(proof.matches(range: range, text: "😀飞祥。", snapshot: changedDocument))
+    }
     static func snapshot() -> LingxiL3HostSnapshot {
         .init(session: 1, activation: 2,
             document: .init(documentID: Data(repeating: 1, count: 32), revision: 4,

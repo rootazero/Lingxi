@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use ai::*;
+use ai::l3_contract::{CorrectionKind, L3ProviderResponse, LocalEdit};
+use format::ai_contract::digest;
 
 fn proposal() -> KeyboardCorrectionProposal {
     KeyboardCorrectionProposal {
@@ -181,4 +183,85 @@ fn installed_revision_is_receipt_publication_and_geometry_is_explicit() {
     value.order.display_revision = 4;
     value.order.geometry_revision = 0;
     assert!(value.validate().is_err());
+}
+
+#[test]
+fn l3_recognition_fixtures_freeze_typo_only_eligibility() {
+    let cases = [
+        (
+            "same-pinyin substitution",
+            "在家。",
+            "再家。",
+            "在",
+            "再",
+            true,
+        ),
+        (
+            "near-pinyin substitution",
+            "飞祥。",
+            "非祥。",
+            "飞",
+            "非",
+            true,
+        ),
+        (
+            "common wrong Han character",
+            "帐户。",
+            "账户。",
+            "帐",
+            "账",
+            true,
+        ),
+        (
+            "repeated-character deletion",
+            "好好。",
+            "好。",
+            "",
+            "",
+            false,
+        ),
+        (
+            "intentional user rewrite",
+            "我爱你。",
+            "我恨你。",
+            "爱",
+            "恨",
+            false,
+        ),
+        (
+            "unrelated semantic rewrite",
+            "天气好。",
+            "天气坏。",
+            "好",
+            "坏",
+            false,
+        ),
+    ];
+
+    for (label, expected_text, replacement_text, from, to, eligible) in cases {
+        let edits = if from.is_empty() {
+            vec![]
+        } else {
+            let byte_offset = expected_text.find(from).unwrap();
+            let offset = expected_text[..byte_offset].encode_utf16().count() as u64;
+            vec![LocalEdit {
+                relative_utf16_start: offset,
+                relative_utf16_end: offset + 1,
+                expected_text: from.into(),
+                replacement_text: to.into(),
+            }]
+        };
+        let response = L3ProviderResponse {
+            schema_version: 1,
+            correction_kind: CorrectionKind::TypoOnly,
+            expected_utf8_digest: digest(expected_text.as_bytes()),
+            replacement_text: replacement_text.into(),
+            edits,
+        };
+        assert_eq!(
+            response.validate_against(expected_text).is_ok(),
+            eligible,
+            "{label}"
+        );
+    }
 }

@@ -102,3 +102,40 @@ fn context_and_target_types_remain_independent() {
     assert_eq!(context.revision().get(), 0);
     assert_eq!(signal.target().session().get(), 1);
 }
+
+#[test]
+fn cancelled_transaction_cannot_apply_or_change_original_text() {
+    let mut transaction =
+        EditTransaction::begin_suggestion(&suggestion(Generation::new(0)), TransactionId::new(10))
+            .into_pending();
+    assert!(transaction.cancel());
+    assert!(!transaction.is_pending());
+    assert!(!transaction.is_applied());
+    assert!(transaction
+        .apply_checked(
+            "修正",
+            Generation::new(0),
+            &target(),
+            TextDigest::compute("原文"),
+        )
+        .is_err());
+    assert!(!transaction.is_applied());
+}
+
+#[test]
+fn repeated_same_text_correction_is_stale_after_first_apply() {
+    let mut runtime = AiRuntime::default();
+    let first = suggestion(runtime.current_generation());
+    let mut transaction =
+        EditTransaction::begin_suggestion(&first, TransactionId::new(11)).into_pending();
+    runtime
+        .apply_accepted_edit(&mut transaction, &target(), "修正".into())
+        .unwrap();
+
+    let mut repeated =
+        EditTransaction::begin_suggestion(&first, TransactionId::new(12)).into_pending();
+    assert!(runtime
+        .apply_accepted_edit(&mut repeated, &target(), "修正".into())
+        .is_err());
+    assert!(!repeated.is_pending());
+}

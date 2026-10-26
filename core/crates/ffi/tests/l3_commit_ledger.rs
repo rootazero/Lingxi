@@ -6,8 +6,65 @@ use engine::{Base, Engine, EngineConfig, InputScheme, KeyEvent};
 use ffi::ai_wire::contract::{
     decode_atomic_commit_receipt_for_prepared, encode_atomic_commit_receipt,
 };
-use format::ai_contract::digest;
+use format::ai_contract::{digest, CommitSource};
 use format::commit_contract::{AtomicCommitReceipt, CursorAnchor, DocumentAnchor, Utf16Range};
+
+#[test]
+fn observed_commit_readback_mismatch_is_rejected_without_advancing_ledger() {
+    let document = DocumentAnchor {
+        document_id: digest(b"document"),
+        document_revision: 1,
+        target_prefix_utf8_digest: digest(b"prefix"),
+        target_suffix_utf8_digest: digest(b"suffix"),
+    };
+    let cursor = CursorAnchor {
+        document_id: document.document_id,
+        utf16_offset: 3,
+        selection_empty: true,
+        surrounding_utf8_digest: digest("飞祥。".as_bytes()),
+    };
+    let range = Utf16Range { start: 0, end: 3 };
+    let readback = HostReadbackWindow {
+        session_id: 1,
+        activation_id: 1,
+        document_anchor: document.clone(),
+        cursor_anchor: cursor.clone(),
+        window_range: range,
+        window_utf8_digest: digest("飞祥。".as_bytes()),
+        window_text: "飞祥。".into(),
+        capability_revision: 1,
+    };
+    let commit = |post_write| ObservedSuccessfulCommit {
+        session_id: 1,
+        activation_id: 1,
+        generation: 1,
+        commit_id: 1,
+        commit_sequence: 1,
+        source: CommitSource::L1,
+        text: "飞祥。".into(),
+        committed_range: range,
+        l1_range: range,
+        association_range: None,
+        post_write,
+        enter_confirmation: true,
+    };
+    let mut ledger = ProducedSpanLedger::default();
+    assert!(ledger
+        .record_observed_success(commit(readback.clone()))
+        .unwrap()
+        .is_some());
+    assert_eq!(ledger.span_count(), 1);
+
+    let mut mismatch = readback;
+    mismatch.window_text = "飞翔。".into();
+    mismatch.window_utf8_digest = digest("飞翔。".as_bytes());
+    mismatch.cursor_anchor.utf16_offset = 3;
+    assert_eq!(
+        ledger.record_observed_success(commit(mismatch)),
+        Err(LedgerError::Receipt)
+    );
+    assert_eq!(ledger.span_count(), 1);
+}
 
 #[test]
 fn confirmed_engine_commit_roundtrips_ffi_without_rewriting_preflight_anchors() {

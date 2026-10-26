@@ -181,3 +181,58 @@ fn correction_result_is_independent_delivery_channel() {
     ));
     assert!(runtime.suggestion().is_some());
 }
+
+#[test]
+fn correction_becomes_stale_after_typing_deletion_cursor_or_focus_change() {
+    let suggestion = CorrectionSuggestion::new(
+        SuggestionId::new(2),
+        Generation::new(4),
+        ai::ContextRevision::new(7),
+        target(),
+        TextDigest::compute("原文"),
+        "修正".to_owned(),
+        Confidence::new(8000).unwrap(),
+        CorrectionOrigin::Boundary(BoundaryKind::Punctuation),
+    )
+    .unwrap();
+
+    let current = |generation, context_revision, target, digest| {
+        suggestion.is_current(generation, context_revision, &target, digest)
+    };
+    assert!(current(
+        Generation::new(4),
+        ai::ContextRevision::new(7),
+        target(),
+        TextDigest::compute("原文")
+    ));
+    assert!(!current(
+        Generation::new(5),
+        ai::ContextRevision::new(7),
+        target(),
+        TextDigest::compute("原文")
+    ));
+    assert!(!current(
+        Generation::new(4),
+        ai::ContextRevision::new(8),
+        target(),
+        TextDigest::compute("原文")
+    ));
+    assert!(!current(
+        Generation::new(4),
+        ai::ContextRevision::new(7),
+        ai::TextTarget::new(SessionId::new(1), Cursor::new(0, 0), Cursor::new(0, 3),),
+        TextDigest::compute("原文")
+    ));
+    assert!(!current(
+        Generation::new(4),
+        ai::ContextRevision::new(7),
+        ai::TextTarget::new(SessionId::new(2), Cursor::new(0, 0), Cursor::new(0, 4),),
+        TextDigest::compute("原文")
+    ));
+    assert!(!current(
+        Generation::new(4),
+        ai::ContextRevision::new(7),
+        target(),
+        TextDigest::compute("新文")
+    ));
+}

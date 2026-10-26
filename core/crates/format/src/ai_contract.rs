@@ -103,7 +103,75 @@ pub struct L2CandidateClaim {
     pub proof_kind: ProofKind,
     pub source: CandidateSource,
 }
-/// Constructed only after checking a local ParseProof. Immutable field access
+/// Untrusted structured provider claim for a context-backed sentence candidate.
+/// It carries only bounded text/evidence fields; local proof and publication
+/// authority remain outside this type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SentenceContextAnchor {
+    pub revision: u64,
+    pub digest: Digest,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct L2SentenceCandidateClaim {
+    pub text: String,
+    pub typed_syllables: Vec<Syllable>,
+    pub normalized_syllables: Vec<Syllable>,
+    pub source_span: ByteSpan,
+    pub completion_span: ByteSpan,
+    pub context_anchor: SentenceContextAnchor,
+    pub terminal: bool,
+}
+impl L2SentenceCandidateClaim {
+    /// Structural validation only. Context equality, reading proof, and
+    /// publication are deliberately owned by the local L2 validator.
+    pub fn validate(&self) -> Result<(), ContractError> {
+        clean_text(&self.text, SENTENCE_TEXT_SCALARS, SENTENCE_TEXT_BYTES)?;
+        if !self.text.chars().all(is_han)
+            || self.typed_syllables.is_empty()
+            || self.typed_syllables.len() > SENTENCE_MAX_SYLLABLES
+            || self.normalized_syllables.is_empty()
+            || self.normalized_syllables.len() > SENTENCE_MAX_SYLLABLES
+            || self.normalized_syllables.len() != self.text.chars().count()
+            || self.typed_syllables.len() > self.normalized_syllables.len()
+            || self
+                .typed_syllables
+                .iter()
+                .chain(self.normalized_syllables.iter())
+                .any(|s| !canonical_syllable(s))
+            || self.context_anchor.revision == 0
+            || self.context_anchor.digest == [0; 32]
+        {
+            return Err(ContractError::Proof);
+        }
+        let text_bytes = self.text.len() as u64;
+        let completion_bytes = self
+            .completion_span
+            .end
+            .checked_sub(self.completion_span.start)
+            .ok_or(ContractError::Proof)?;
+        if self.source_span.start != 0
+            || self.source_span.end != self.completion_span.start
+            || self.completion_span.end != text_bytes
+            || !self.source_span.valid()
+            || !self.completion_span.valid()
+            || self.source_span.end > text_bytes
+            || completion_bytes as usize > SENTENCE_COMPLETION_BYTES
+            || self
+                .text
+                .get(self.source_span.start as usize..self.source_span.end as usize)
+                .is_none()
+            || self
+                .text
+                .get(self.completion_span.start as usize..self.completion_span.end as usize)
+                .is_none()
+        {
+            return Err(ContractError::Proof);
+        }
+        Ok(())
+    }
+}
+
 /// preserves the registration API; no DerefMut or public struct literal exists.
 /// The proof is an equality record, not authentication: Engine registration still
 /// independently checks its current keys/lexicon before issuing selectable tokens.

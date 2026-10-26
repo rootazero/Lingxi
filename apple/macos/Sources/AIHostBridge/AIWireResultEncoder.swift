@@ -45,6 +45,12 @@ public enum AIL2WireResultLimit {
     public static let digestBytes: Int = 32
     /// `L2_DECISION_SECTION` in `core/crates/ffi/src/ai_wire/l2_codec.rs`.
     public static let decisionSection: UInt32 = 1
+    public static let sentenceCandidateSection: UInt32 = 2
+    public static let sentenceTextBytes: Int = 256
+    public static let sentenceTextScalars: Int = 64
+    public static let sentenceCompletionBytes: Int = 192
+    public static let sentenceMaxSyllables: Int = 64
+    public static let sentenceSyllableBytes: Int = 6
 }
 
 // MARK: - L2 wire result writer (Swift mirror of Rust `Writer`)
@@ -142,16 +148,20 @@ public struct AIL2WireResultPayload: Equatable, Sendable {
     public let stamp: AIL2RequestStamp
     public let candidates: [AIL2WireResultCandidate]
     public let associations: [AIL2WireResultAssociation]
+    /// Optional appended sentence-candidate section. `nil` preserves the V1 base bytes.
+    public let sentenceCandidate: AIL2ProviderRawSentenceCandidate?
     /// Optional appended decision section. `nil` reproduces the legacy bytes exactly.
     public let decision: AIL2WireResultDecision?
 
     public init(stamp: AIL2RequestStamp,
                 candidates: [AIL2WireResultCandidate],
                 associations: [AIL2WireResultAssociation],
+                sentenceCandidate: AIL2ProviderRawSentenceCandidate? = nil,
                 decision: AIL2WireResultDecision? = nil) {
         self.stamp = stamp
         self.candidates = candidates
         self.associations = associations
+        self.sentenceCandidate = sentenceCandidate
         self.decision = decision
     }
 }
@@ -262,6 +272,7 @@ public enum AIL2WireResultEncoder {
         try w.appendStamp(payload.stamp)
         try appendCandidateList(&w, list: payload.candidates)
         try appendAssociationList(&w, list: payload.associations)
+        try appendSentenceCandidate(&w, candidate: payload.sentenceCandidate)
         try appendDecision(&w, decision: payload.decision, stamp: payload.stamp)
         // Top-level prefix (8 bytes) is added by the caller; do not pad here.
         // The caller will pad the combined (prefix + body) to ownedBytes.
@@ -324,6 +335,7 @@ public enum AIL2WireResultEncoder {
             stamp: raw.stamp,
             candidates: candidates,
             associations: raw.associations.map { AIL2WireResultAssociation(text: $0.text) },
+            sentenceCandidate: raw.sentenceCandidate,
             decision: raw.decision.map(AIL2WireResultDecision.init)
         ))
     }
@@ -354,10 +366,13 @@ private func validate(payload: AIL2WireResultPayload) throws {
         }
     }
     if let decision = payload.decision { try validateDecision(decision) }
+    if let sentenceCandidate = payload.sentenceCandidate {
+        try validateSentenceCandidate(sentenceCandidate)
+    }
 }
 
-/// The frozen trailing section is written **only** when a decision exists, so a
-/// `nil` decision keeps the legacy bytes bit-identical.
+/// Appended trailing sections are optional; nil sentence and decision preserve the
+/// legacy bytes bit-identically.
 private func appendDecision(_ w: inout AIL2WireResultWriter,
                             decision: AIL2WireResultDecision?,
                             stamp: AIL2RequestStamp) throws {
@@ -373,7 +388,66 @@ private func appendDecision(_ w: inout AIL2WireResultWriter,
     w.appendU32(decision.modelConfidenceBits)
 }
 
-/// Mirrors Rust `DecisionClaim::resolve` refusals that are expressible without
+private func appendSentenceCandidate(_ w: inout AIL2WireResultWriter,
+                                     candidate: AIL2ProviderRawSentenceCandidate?) throws {
+    guard let candidate else { return }
+    w.appendU32(AIL2WireResultLimit.sentenceCandidateSection)
+    try w.appendString(candidate.text, cap: AIL2WireResultLimit.sentenceTextBytes)
+    try w.appendCount(candidate.typed_syllables.count)
+    for syllable in candidate.typed_syllables {
+        try w.appendString(syllable, cap: AIL2WireResultLimit.sentenceSyllableBytes)
+    }
+    try w.appendCount(candidate.normalized_syllables.count)
+    for syllable in candidate.normalized_syllables {
+        try w.appendString(syllable, cap: AIL2WireResultLimit.sentenceSyllableBytes)
+    }
+    w.appendByteSpan(candidate.source_span)
+    w.appendByteSpan(candidate.completion_span)
+    w.appendU64(candidate.context_anchor.revision)
+    w.appendDigest(candidate.context_anchor.digest)
+    w.appendU8(candidate.terminal ? 1 : 0)
+}
+
+private func validateSentenceCandidate(_ candidate: AIL2ProviderRawSentenceCandidate) throws {
+    guard !candidate.text.isEmpty,
+          candidate.text.utf8.count <= AIL2WireResultLimit.sentenceTextBytes,
+          candidate.text.unicodeScalars.count <= AIL2WireResultLimit.sentenceTextScalars,
+          candidate.text.unicodeScalars.allSatisfy(isHanScalar),
+          !candidate.typed_syllables.isEmpty,
+          candidate.typed_syllables.count <= AIL2WireResultLimit.sentenceMaxSyllables,
+          !candidate.normalized_syllables.isEmpty,
+          candidate.normalized_syllables.count <= AIL2WireResultLimit.sentenceMaxSyllables,
+          candidate.normalized_syllables.count == candidate.text.unicodeScalars.count,
+          candidate.typed_syllables.count <= candidate.normalized_syllables.count,
+          candidate.context_anchor.revision != 0,
+          candidate.context_anchor.digest.count == AIL2WireResultLimit.digestBytes,
+          candidate.context_anchor.digest.contains(where: { $0 != 0 }) else {
+        throw AIL2WireResultError.invalidStamp
+    }
+    let textBytes = UInt64(candidate.text.utf8.count)
+    let completionBytes = candidate.completion_span.end > candidate.completion_span.start
+        ? candidate.completion_span.end - candidate.completion_span.start : 0
+    guard candidate.source_span.start == 0,
+          candidate.source_span.end == candidate.completion_span.start,
+          candidate.completion_span.end == textBytes,
+          candidate.source_span.end > candidate.source_span.start,
+          completionBytes > 0,
+          completionBytes <= UInt64(AIL2WireResultLimit.sentenceCompletionBytes),
+          sentenceSpanIsUTF8Boundary(candidate.text, start: candidate.source_span.start, end: candidate.source_span.end),
+          sentenceSpanIsUTF8Boundary(candidate.text, start: candidate.completion_span.start, end: candidate.completion_span.end),
+          candidate.typed_syllables.allSatisfy(canonicalSyllable),
+          candidate.normalized_syllables.allSatisfy(canonicalSyllable) else {
+        throw AIL2WireResultError.syllableCountMismatch
+    }
+}
+
+private func sentenceSpanIsUTF8Boundary(_ text: String, start: UInt64, end: UInt64) -> Bool {
+    guard start <= end, end <= UInt64(text.utf8.count) else { return false }
+    let utf8 = Array(text.utf8)
+    let bytes = Array(utf8[Int(start)..<Int(end)])
+    return String(decoding: bytes, as: UTF8.self).utf8.count == bytes.count
+}
+
 /// local state: unknown actions, oversized fields, empty supplement/promote
 /// targets and non-finite confidence.
 private func validateDecision(_ d: AIL2WireResultDecision) throws {

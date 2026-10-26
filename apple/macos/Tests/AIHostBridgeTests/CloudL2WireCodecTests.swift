@@ -240,4 +240,54 @@ final class CloudL2WireCodecTests: XCTestCase {
         // 真正的一次性语义由 host 上层（`consume`/`drain`）保证；此处验证 commit 字段可读且类型稳定。
         XCTAssertEqual(frame.commit, first)
     }
+
+    private func sentenceStamp() -> AIL2RequestStamp {
+        let digest = [UInt8](repeating: 1, count: 32)
+        return AIL2RequestStamp(
+            schema_version: 1, request_id: 9, session_id: 1, activation_id: 4,
+            generation: 2, config_revision: 1, privacy_revision: 1,
+            composition_revision: 1, raw_key_digest: digest, normalized_key_digest: digest,
+            remaining_key_span: .init(start: 0, end: 2), selected_prefix_digest: digest,
+            l1_revision: 1, l1_candidate_digest: digest, engine_instance: 1,
+            dictionary_epoch: 1, scheme: "quanpin", association_mode: .enabled,
+            context_revision: 1, context_digest: digest)
+    }
+
+    func testSentenceCandidateRoundTripsThroughResultWire() throws {
+        let raw = AIL2ProviderRawResult(
+            stamp: sentenceStamp(), words: [], associations: [],
+            sentenceCandidate: .init(
+                text: "她发的信息",
+                typed_syllables: ["ta", "fa"],
+                normalized_syllables: ["ta", "fa", "de", "xin", "xi"],
+                source_span: .init(start: 0, end: 6),
+                completion_span: .init(start: 6, end: 15),
+                context_anchor: .init(revision: 1, digest: [UInt8](repeating: 1, count: 32)),
+                terminal: true))
+        let bytes = try AIL2WireResultEncoder.encodeRaw(raw)
+        XCTAssertFalse(bytes.isEmpty)
+        XCTAssertTrue(bytes.contains(2), "sentence section tag is carried on the wire")
+    }
+
+    func testSentenceCandidateRejectsUnboundedCompletion() throws {
+        let raw = AIL2ProviderRawResult(
+            stamp: sentenceStamp(), words: [], associations: [],
+            sentenceCandidate: .init(
+                text: String(repeating: "她", count: 65),
+                typed_syllables: ["ta"],
+                normalized_syllables: Array(repeating: "ta", count: 65),
+                source_span: .init(start: 0, end: 3),
+                completion_span: .init(start: 3, end: 195),
+                context_anchor: .init(revision: 1, digest: [UInt8](repeating: 1, count: 32)),
+                terminal: true))
+        XCTAssertThrowsError(try AIL2WireResultEncoder.encodeRaw(raw))
+    }
+
+    func testLegacyRawResultStillEncodesWithoutSentenceSection() throws {
+        let raw = AIL2ProviderRawResult(
+            stamp: sentenceStamp(), words: [
+                .init(text: "你", normalized_syllables: ["ni"])
+            ], associations: [])
+        XCTAssertFalse(try AIL2WireResultEncoder.encodeRaw(raw).isEmpty)
+    }
 }

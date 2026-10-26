@@ -2,8 +2,9 @@
 use crate::l2_promotion::DecisionClaim;
 use crate::{ContextRecord, TrackBCError};
 use format::ai_contract::{
-    AssociationIdentity, ByteSpan, CandidateSource, CommitSource, Digest, L2CandidateClaim,
-    L2RegistrationStamp, ProofKind, ValidatedL2Candidate, canonical_syllable, clean_text, digest,
+    canonical_syllable, clean_text, digest, AssociationIdentity, ByteSpan, CandidateSource,
+    CommitSource, Digest, L2CandidateClaim, L2RegistrationStamp, L2SentenceCandidateClaim,
+    ProofKind, ValidatedL2Candidate,
 };
 use format::constants::*;
 
@@ -185,8 +186,9 @@ pub struct L2Result {
     pub request: L2RequestStamp,
     pub replacement_candidates: Vec<ValidatedL2Candidate>,
     pub associations: Vec<Association>,
-    /// Optional provider decision riding the same wire as the result (see
-    /// `DecisionClaim`). Absent for every V1 producer.
+    /// Optional structurally validated sentence claim. Task 4 owns context
+    /// binding and publication; this field carries no selectable authority.
+    pub sentence_candidate: Option<L2SentenceCandidateClaim>,
     pub decision: Option<DecisionClaim>,
 }
 impl L2Result {
@@ -222,6 +224,17 @@ impl L2Result {
                     .iter()
                     .chain(c.typed_syllables.iter())
                     .chain(c.continuation_syllables.iter())
+                    .map(|s| s.len() + std::mem::size_of::<String>())
+                    .sum::<usize>();
+        }
+        if let Some(sentence) = &self.sentence_candidate {
+            sentence.validate().map_err(|_| TrackBCError::Proof)?;
+            bytes += std::mem::size_of_val(sentence)
+                + sentence.text.len()
+                + sentence
+                    .typed_syllables
+                    .iter()
+                    .chain(sentence.normalized_syllables.iter())
                     .map(|s| s.len() + std::mem::size_of::<String>())
                     .sum::<usize>();
         }
@@ -304,6 +317,7 @@ impl L2Result {
                 .map(|(candidate, _)| candidate)
                 .collect(),
             associations: Vec::new(),
+            sentence_candidate: self.sentence_candidate.clone(),
             decision: self.decision.clone(),
         };
         result.validate_against(current)?;
@@ -390,6 +404,8 @@ pub struct L2ProviderAssociation {
 pub struct L2ProviderResponse {
     pub words: Vec<L2ProviderWord>,
     pub associations: Vec<L2ProviderAssociation>,
+    /// Untrusted structured sentence claim; Task 4 owns context binding/publication.
+    pub sentence_candidate: Option<L2SentenceCandidateClaim>,
     /// Optional structured decision. It is a *claim* only: the host re-derives
     /// every clue and gate input locally (`DecisionClaim::resolve`).
     pub decision: Option<DecisionClaim>,
@@ -445,20 +461,17 @@ impl L2ProviderResponse {
             &L2RegistrationStamp,
         ) -> Option<format::parse_proof::ParseProof>,
     ) -> Result<LocallyValidatedL2Result, TrackBCError> {
-        self.validate_locally_with_extra_candidate(
+        self.validate_locally_with_sentence_candidate(
             request,
             current,
             context,
             first_row,
             None,
+            self.sentence_candidate.clone(),
             prove_reading,
         )
     }
 
-    /// Same validation as [`Self::validate_locally`], with one host-built
-    /// context continuation candidate. The extra claim is still re-proved by
-    /// the Engine callback and is never trusted merely because it came from a
-    /// decision payload.
     pub fn validate_locally_with_extra_candidate(
         &self,
         request: &L2RequestStamp,
@@ -466,11 +479,40 @@ impl L2ProviderResponse {
         context: Option<&ContextRecord>,
         first_row: &[String],
         extra_candidate: Option<L2CandidateClaim>,
+        prove_reading: impl FnMut(
+            &L2CandidateClaim,
+            &L2RegistrationStamp,
+        ) -> Option<format::parse_proof::ParseProof>,
+    ) -> Result<LocallyValidatedL2Result, TrackBCError> {
+        self.validate_locally_with_sentence_candidate(
+            request,
+            current,
+            context,
+            first_row,
+            extra_candidate,
+            self.sentence_candidate.clone(),
+            prove_reading,
+        )
+    }
+
+    /// Validate a sentence claim's bounded structure while keeping it outside
+    /// ordinary candidate proof/ranking until Task 4 supplies context binding.
+    pub fn validate_locally_with_sentence_candidate(
+        &self,
+        request: &L2RequestStamp,
+        current: &L2RequestStamp,
+        context: Option<&ContextRecord>,
+        first_row: &[String],
+        extra_candidate: Option<L2CandidateClaim>,
+        sentence_candidate: Option<L2SentenceCandidateClaim>,
         mut prove_reading: impl FnMut(
             &L2CandidateClaim,
             &L2RegistrationStamp,
         ) -> Option<format::parse_proof::ParseProof>,
     ) -> Result<LocallyValidatedL2Result, TrackBCError> {
+        if let Some(sentence) = &sentence_candidate {
+            sentence.validate().map_err(|_| TrackBCError::Proof)?;
+        }
         request.validate()?;
         current.validate()?;
         if request != current {
@@ -535,6 +577,7 @@ impl L2ProviderResponse {
                     anchor: a.anchor.clone(),
                 })
                 .collect(),
+            sentence_candidate,
             decision: self.decision.clone(),
         };
         result.validate_against(current)?;

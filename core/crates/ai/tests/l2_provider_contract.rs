@@ -113,6 +113,7 @@ fn exact_context_candidate_survives_provider_and_local_validation() {
     let response = L2ProviderResponse {
         words: vec![word("她发的信息", "ta fa de xin xi")],
         associations: vec![],
+        sentence_candidate: None,
         decision: None,
     };
 
@@ -200,6 +201,7 @@ fn word_with_confidence(text: &str, pinyin: &str, confidence: u16) -> L2Provider
 fn response(words: Vec<L2ProviderWord>) -> L2ProviderResponse {
     L2ProviderResponse {
         words,
+        sentence_candidate: None,
         decision: None,
         associations: vec![L2ProviderAssociation {
             text: "继续".into(),
@@ -274,6 +276,7 @@ fn tishici_accepts_multiple_oov_candidates_with_exact_coverage() {
     );
     let response = L2ProviderResponse {
         words: vec![word("提示此", "ti shi ci"), word("提示词", "ti shi ci")],
+        sentence_candidate: None,
         decision: None,
         associations: Vec::new(),
     };
@@ -321,6 +324,7 @@ fn bird_context_reaches_feixiang_request_and_keeps_candidates_proven() {
     assert_eq!(context_digest, request.context_digest);
     let response = L2ProviderResponse {
         words: vec![word("飞向", "fei xiang"), word("飞翔", "fei xiang")],
+        sentence_candidate: None,
         decision: None,
         associations: Vec::new(),
     };
@@ -360,6 +364,7 @@ fn validates_later_valid_candidates_after_an_early_invalid_candidate() {
             word("妮好", "ni hao"),
             word("你号", "ni hao"),
         ],
+        sentence_candidate: None,
         decision: None,
         associations: Vec::new(),
     };
@@ -390,6 +395,7 @@ fn ranks_valid_candidates_by_model_confidence() {
             word_with_confidence("拟好", "ni hao", 1_000),
             word_with_confidence("你好", "ni hao", 9_000),
         ],
+        sentence_candidate: None,
         decision: None,
         associations: Vec::new(),
     };
@@ -637,6 +643,7 @@ fn result_with_candidates(texts: &[&str], stamp: &L2RequestStamp) -> ai::L2Resul
         request: stamp.clone(),
         replacement_candidates: candidates,
         associations: Vec::new(),
+        sentence_candidate: None,
         decision: None,
     }
 }

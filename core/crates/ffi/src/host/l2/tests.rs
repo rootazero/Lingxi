@@ -189,6 +189,7 @@ impl Host {
                 evidence: None,
             }],
             associations: vec![],
+            sentence_candidate: None,
             decision,
         };
         raw.validate_locally(stamp, stamp, None, &[], |c, s| {
@@ -216,6 +217,7 @@ impl Host {
                 })
                 .collect(),
             associations: vec![],
+            sentence_candidate: None,
             decision,
         };
         raw.validate_locally(stamp, stamp, None, &[], |c, s| {
@@ -237,6 +239,7 @@ impl Host {
         let raw = L2ProviderResponse {
             words: vec![],
             associations: vec![],
+            sentence_candidate: None,
             decision,
         };
         raw.validate_locally(stamp, stamp, None, &[], |c, s| {
@@ -1273,6 +1276,7 @@ fn context_supplement_projects_a_lexical_suffix_into_normal_l2_candidate() {
     let raw = L2ProviderResponse {
         words: vec![],
         associations: vec![],
+        sentence_candidate: None,
         decision: None,
     };
     let validated = raw

@@ -1,3 +1,4 @@
+import AIHostBridge
 import Foundation
 
 /// Transport-only values; no local proof or selectable identity.
@@ -71,12 +72,16 @@ public struct L2RawResponse: Sendable {
     }
     public let words: [Word]
     public let associations: [String]
+    public let sentence_candidate: AIL2ProviderRawSentenceCandidate?
     public let decision: Decision?
     public let wordDiagnostics: WordDiagnostics
-    public init(words: [Word], associations: [String], decision: Decision? = nil,
+    public init(words: [Word], associations: [String],
+                sentence_candidate: AIL2ProviderRawSentenceCandidate? = nil,
+                decision: Decision? = nil,
                 wordDiagnostics: WordDiagnostics? = nil) {
         self.words = words
         self.associations = associations
+        self.sentence_candidate = sentence_candidate
         self.decision = decision
         self.wordDiagnostics = wordDiagnostics ?? WordDiagnostics(
             responseCount: words.count, acceptedCount: words.count, rejectionCounts: [:])

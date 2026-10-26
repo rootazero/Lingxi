@@ -229,6 +229,39 @@ import Testing
         }
     }
 
+    @Test func sentenceCandidateRoundTripsAsTypedProviderData() throws {
+        let request = Self.request(
+            context: AIL2ContextRecord(segments: [.init(segment_id: 1, text: "昨晚她把")]))
+        let body = try Self.response(#"{"schema_version":1,"words":[],"associations":[],"sentence_candidate":{"text":"她发的信息","typed_syllables":["ta","fa"],"normalized_syllables":["ta","fa","de","xin","xi"],"source_span":{"start":0,"end":6},"completion_span":{"start":6,"end":15},"context_anchor":{"revision":1,"digest":"0101010101010101010101010101010101010101010101010101010101010101"},"terminal":true}}"#)
+        let decoded = try CloudL2Codec.decodeL2(body, request: request)
+        #expect(decoded.sentence_candidate?.text == "她发的信息")
+        #expect(decoded.sentence_candidate?.typed_syllables == ["ta", "fa"])
+        #expect(decoded.sentence_candidate?.normalized_syllables == ["ta", "fa", "de", "xin", "xi"])
+        #expect(decoded.sentence_candidate?.source_span == .init(start: 0, end: 6))
+        #expect(decoded.sentence_candidate?.completion_span == .init(start: 6, end: 15))
+        #expect(decoded.sentence_candidate?.context_anchor.revision == 1)
+        #expect(decoded.sentence_candidate?.terminal == true)
+    }
+
+    @Test func malformedSentenceCandidateFailsClosed() throws {
+        let request = Self.request(
+            context: AIL2ContextRecord(segments: [.init(segment_id: 1, text: "昨晚她把")]))
+        for candidate in [
+            #"{"text":"她发的信息","typed_syllables":["ta","fa"],"normalized_syllables":["ta","fa","de","xin","xi"],"source_span":{"start":0,"end":6},"completion_span":{"start":7,"end":15},"context_anchor":{"revision":1,"digest":"0101010101010101010101010101010101010101010101010101010101010101"},"terminal":true}"#,
+            #"{"text":"她发的信息","typed_syllables":["ta","fa"],"normalized_syllables":["ta","fa","de","xin","xi"],"source_span":{"start":0,"end":6},"completion_span":{"start":6,"end":15},"context_anchor":{"revision":1,"digest":"0101010101010101010101010101010101010101010101010101010101010101"}}"#,
+            #"{"text":"她发的信息","typed_syllables":["ta","fa"],"normalized_syllables":["ta","fa","de","xin","xi"],"source_span":{"start":0,"end":6},"completion_span":{"start":6,"end":15},"context_anchor":{"revision":1,"digest":"0101010101010101010101010101010101010101010101010101010101010101"},"terminal":true,"authority":true}"#
+        ] {
+            let body = try Self.response(#"{"schema_version":1,"words":[],"sentence_candidate":"# + candidate + #"}"#)
+            #expect(throws: (any Error).self) { _ = try CloudL2Codec.decodeL2(body, request: request) }
+        }
+    }
+
+    @Test func legacyWordPayloadStillDecodesWithoutSentenceCandidate() throws {
+        let body = try Self.response(#"{"schema_version":1,"words":[{"text":"你","pinyin":"ni"}]}"#)
+        let decoded = try CloudL2Codec.decodeL2(body, request: Self.request())
+        #expect(decoded.words.count == 1)
+        #expect(decoded.sentence_candidate == nil)
+    }
     @Test func disabledRequestNeverSendsContext() throws {
         let request = Self.request(context: nil)
         _ = try CloudL2Codec.encodeL2(request, configuration: Self.configuration)

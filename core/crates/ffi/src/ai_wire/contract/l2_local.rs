@@ -207,6 +207,7 @@ impl L2HostEnvelope {
                 })
                 .collect(),
             // Re-proved through the local validator; decision stays on the result wire.
+            sentence_candidate: None,
             decision: None,
         };
         let result =

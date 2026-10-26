@@ -199,8 +199,14 @@ private enum CloudL2CodecLimit {
     static let maxArrayItems = 1_024
     static let maxWrapperStringBytes = 65_536
     static let maxInnerStringBytes = 8_192
+    static let innerSchema = 1
     static let maxRawCorrections = 2
-    static let innerSchema: UInt32 = 1
+    static let sentenceTextBytes = 256
+    static let sentenceTextScalars = 64
+    static let sentenceMaxSyllables = 64
+    static let sentenceSyllableBytes = 6
+    static let sentenceCompletionBytes = 192
+    static let sentenceDigestBytes = 32
 }
 
 // MARK: - Codec
@@ -304,13 +310,19 @@ public enum CloudL2Codec {
         let content = try extractOpenAIContent(data)
         let bytes = Data(content.utf8)
         try CloudL2LexicalCheck.check(bytes, maxStringBytes: 4096,
-            allowedTopLevel: ["schema_version", "words", "associations", "decision"],
+            allowedTopLevel: ["schema_version", "words", "associations", "decision", "sentence_candidate"],
             nestedAllowed: { key in
                 switch key {
                 case "words": return ["text", "pinyin", "type", "confidence"]  // Phase 2: Add type and confidence
                 case "associations": return ["text", "kind"]
                 case "decision":
                     return ["action", "target", "pinyin", "context_quote", "model_confidence"]
+                case "sentence_candidate":
+                    return ["text", "typed_syllables", "normalized_syllables", "source_span", "completion_span", "context_anchor", "terminal"]
+                case "source_span", "completion_span":
+                    return ["start", "end"]
+                case "context_anchor":
+                    return ["revision", "digest"]
                 default: return nil
                 }
             })
@@ -457,7 +469,8 @@ public enum CloudL2Codec {
             return text
         }
         let decision = try decodeDecision(o["decision"], request: request)
-        return .init(words: rawWords, associations: [], decision: decision,
+        let sentenceCandidate = try decodeSentenceCandidate(o["sentence_candidate"], request: request)
+        return .init(words: rawWords, associations: [], sentence_candidate: sentenceCandidate, decision: decision,
                      wordDiagnostics: .init(responseCount: words.count,
                                             acceptedCount: rawWords.count,
                                             rejectionCounts: rejectionCounts))
@@ -518,7 +531,112 @@ public enum CloudL2Codec {
         return dp[m][n] <= maxDistance ? dp[m][n] : nil
     }
 
-    /// A provider decision is transport-only and is dropped (never an error) when
+    private static func decodeSentenceCandidate(_ value: JSONValue?,
+                                                request: AIL2Request) throws -> AIL2ProviderRawSentenceCandidate? {
+        guard let value else { return nil }
+        guard request.payload.association_mode == .enabled,
+              case let .object(candidate) = value,
+              let text = stringField(candidate, "text"),
+              text.utf8.count <= CloudL2CodecLimit.sentenceTextBytes,
+              text.unicodeScalars.count <= CloudL2CodecLimit.sentenceTextScalars,
+              !text.isEmpty,
+              text.unicodeScalars.allSatisfy({ isHanScalar($0) }),
+              case let .array(typedValues)? = candidate["typed_syllables"],
+              case let .array(normalizedValues)? = candidate["normalized_syllables"],
+              typedValues.count > 0,
+              typedValues.count <= CloudL2CodecLimit.sentenceMaxSyllables,
+              normalizedValues.count > 0,
+              normalizedValues.count <= CloudL2CodecLimit.sentenceMaxSyllables else {
+            throw CloudL2CodecError.innerSchemaMismatch
+        }
+        let typed = try sentenceSyllables(typedValues)
+        let normalized = try sentenceSyllables(normalizedValues)
+        guard normalized.count == text.unicodeScalars.count,
+              typed.count <= normalized.count,
+              case let .object(source)? = candidate["source_span"],
+              case let .object(completion)? = candidate["completion_span"],
+              let sourceStart = exactUInt64(source["start"] ?? .null),
+              let sourceEnd = exactUInt64(source["end"] ?? .null),
+              let completionStart = exactUInt64(completion["start"] ?? .null),
+              let completionEnd = exactUInt64(completion["end"] ?? .null),
+              case let .object(anchor)? = candidate["context_anchor"],
+              let revision = exactUInt64(anchor["revision"] ?? .null), revision > 0,
+              let digestText = stringField(anchor, "digest"),
+              let digest = sentenceDigest(digestText),
+              digest.contains(where: { $0 != 0 }),
+              case let .bool(terminal)? = candidate["terminal"] else {
+            throw CloudL2CodecError.innerSchemaMismatch
+        }
+        let textBytes = UInt64(text.utf8.count)
+        let completionBytes = completionEnd > completionStart ? completionEnd - completionStart : 0
+        guard sourceStart == 0,
+              sourceEnd == completionStart,
+              completionEnd == textBytes,
+              sourceEnd > sourceStart,
+              completionBytes > 0,
+              completionBytes <= UInt64(CloudL2CodecLimit.sentenceCompletionBytes),
+              sentenceSpanIsUTF8Boundary(text, start: sourceStart, end: sourceEnd),
+              sentenceSpanIsUTF8Boundary(text, start: completionStart, end: completionEnd) else {
+            throw CloudL2CodecError.innerSchemaMismatch
+        }
+        return AIL2ProviderRawSentenceCandidate(
+            text: text, typed_syllables: typed, normalized_syllables: normalized,
+            source_span: .init(start: sourceStart, end: sourceEnd),
+            completion_span: .init(start: completionStart, end: completionEnd),
+            context_anchor: .init(revision: revision, digest: digest), terminal: terminal)
+    }
+
+    private static func sentenceSyllables(_ values: [JSONValue]) throws -> [String] {
+        let syllables = values.compactMap { value -> String? in
+            guard case let .string(value) = value else { return nil }
+            return value
+        }
+        guard syllables.count == values.count,
+              syllables.allSatisfy({ !$0.isEmpty && $0.utf8.count <= CloudL2CodecLimit.sentenceSyllableBytes && canonicalSyllable($0) }) else {
+            throw CloudL2CodecError.innerSchemaMismatch
+        }
+        return syllables
+    }
+
+    private static func isHanScalar(_ value: UnicodeScalar) -> Bool {
+        (0x3400...0x4DBF).contains(value.value)
+            || (0x4E00...0x9FFF).contains(value.value)
+            || (0xF900...0xFAFF).contains(value.value)
+            || (0x20000...0x2FA1F).contains(value.value)
+    }
+
+    private static func canonicalSyllable(_ value: String) -> Bool {
+        !value.isEmpty && value.utf8.count <= CloudL2CodecLimit.sentenceSyllableBytes && value.utf8.allSatisfy { $0 >= 97 && $0 <= 122 }
+    }
+
+    private static func sentenceDigest(_ value: String) -> [UInt8]? {
+        guard value.utf8.count == CloudL2CodecLimit.sentenceDigestBytes * 2 else { return nil }
+        let bytes = Array(value.utf8)
+        var output: [UInt8] = []
+        output.reserveCapacity(CloudL2CodecLimit.sentenceDigestBytes)
+        for index in stride(from: 0, to: bytes.count, by: 2) {
+            guard let high = hexDigit(bytes[index]), let low = hexDigit(bytes[index + 1]) else { return nil }
+            output.append(high << 4 | low)
+        }
+        return output
+    }
+
+    private static func hexDigit(_ byte: UInt8) -> UInt8? {
+        switch byte {
+        case 48...57: return byte - 48
+        case 65...70: return byte - 55
+        case 97...102: return byte - 87
+        default: return nil
+        }
+    }
+
+    private static func sentenceSpanIsUTF8Boundary(_ text: String, start: UInt64, end: UInt64) -> Bool {
+        guard start <= end, end <= UInt64(text.utf8.count) else { return false }
+        let utf8 = Array(text.utf8)
+        let bytes = Array(utf8[Int(start)..<Int(end)])
+        return String(decoding: bytes, as: UTF8.self).utf8.count == bytes.count
+    }
+
     /// the request carries no context to verify it against — the local side must
     /// not act on a claim it cannot check.
     private static func decodeDecision(_ value: JSONValue?,

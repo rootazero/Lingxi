@@ -271,6 +271,7 @@ mod tests {
                 request: stamp,
                 replacement_candidates: vec![candidate],
                 associations: vec![association],
+                sentence_candidate: None,
                 decision: None,
             },
             token_ids: vec![41],

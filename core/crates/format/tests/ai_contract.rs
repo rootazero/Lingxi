@@ -123,6 +123,33 @@ fn proof_binds_scheme_engine_dictionary_both_digests_and_full_remaining_span() {
     }
 }
 #[test]
+fn sentence_candidate_claim_rejects_unbounded_spans_and_accepts_bounded_shape() {
+    let valid = L2SentenceCandidateClaim {
+        text: "她发的信息".into(),
+        typed_syllables: vec!["ta".into(), "fa".into()],
+        normalized_syllables: vec!["ta".into(), "fa".into(), "de".into(), "xin".into(), "xi".into()],
+        source_span: ByteSpan { start: 0, end: 6 },
+        completion_span: ByteSpan { start: 6, end: 15 },
+        context_anchor: SentenceContextAnchor { revision: 1, digest: [1; 32] },
+        terminal: true,
+    };
+    valid.validate().unwrap();
+
+    let mutations: Vec<fn(&mut L2SentenceCandidateClaim)> = vec![
+        |claim| claim.completion_span.start = 7,
+        |claim| claim.completion_span.end = 16,
+        |claim| claim.source_span.end = 5,
+        |claim| claim.text = "她发的信息".repeat(20),
+        |claim| claim.context_anchor.digest = [0; 32],
+    ];
+    for mutate in mutations {
+        let mut invalid = valid.clone();
+        mutate(&mut invalid);
+        assert!(invalid.validate().is_err());
+    }
+}
+
+#[test]
 fn candidate_identity_requires_bound_text_proof_and_source_specific_token() {
     let s = stamp();
     let c = candidate(&s);

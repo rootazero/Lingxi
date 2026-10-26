@@ -301,6 +301,7 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
                           confidence: $0.confidence)
                 },
                 associations: [],
+                sentenceCandidate: raw.sentence_candidate,
                 decision: raw.decision.map {
                     .init(action: AIL2ProviderRawDecision.Action(rawValue: $0.action.rawValue) ?? .none,
                           target: $0.target, pinyin: $0.pinyin,

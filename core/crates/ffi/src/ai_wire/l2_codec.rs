@@ -21,14 +21,18 @@ use ai::l2_contract::{
     Association, AssociationAnchor, AssociationMode, BoundedLocalCandidate, L2ProviderRequest,
     L2RequestStamp, L2Result,
 };
-use ai::{ContextRecord, TrackBCContextSegment as ContextSegment};
-use format::ai_contract::{L2CandidateClaim, ProofKind, ValidatedL2Candidate};
+use ai::{
+    ContextRecord, DecisionClaim, TrackBCContextSegment as ContextSegment,
+    DECISION_CLAIM_TEXT_BYTES,
+};
+use format::ai_contract::{
+    ByteSpan, L2CandidateClaim, L2SentenceCandidateClaim, ProofKind, SentenceContextAnchor,
+    ValidatedL2Candidate,
+};
 
-use super::WireError;
 use super::reader::Reader;
 use super::writer::Writer;
-use ai::{DECISION_CLAIM_TEXT_BYTES, DecisionClaim};
-use format::ai_contract::ByteSpan;
+use super::WireError;
 
 /// FFI L2 wire schema. Distinct from TrackBC (`SCHEMA=1`) and V2 (`V2_SCHEMA=2`).
 pub const L2_SCHEMA: u32 = 4;
@@ -63,6 +67,9 @@ const MAX_SCHEME_BYTES: usize = 16;
 const MAX_CONTEXT_SEGMENTS: usize = 64;
 const MAX_CONTEXT_SEGMENT_BYTES: usize = 4096;
 const MAX_CONTEXT_BYTES: usize = 4096;
+const SENTENCE_TEXT_BYTES: usize = 256;
+const SENTENCE_MAX_SYLLABLES: usize = 64;
+const SENTENCE_SYLLABLE_BYTES: usize = 6;
 
 // MARK: - L2 envelope types (FFI carrier; no Engine selection authority)
 
@@ -127,6 +134,9 @@ pub fn encode_l2_result(result: &L2Result) -> Result<Vec<u8>, WireError> {
         write_association_list(w, &result.associations)?;
         // Appended optional section: V1 producers write nothing here at all, so
         // their bytes stay byte-identical and still decode (`decision == None`).
+        if let Some(claim) = &result.sentence_candidate {
+            write_sentence_candidate(w, claim)?;
+        }
         if let Some(claim) = &result.decision {
             write_decision(w, claim)?;
         }
@@ -182,22 +192,92 @@ pub fn decode_l2_result(bytes: &[u8]) -> Result<L2Result, WireError> {
     stamp.validate().map_err(domain)?;
     let candidates = read_candidate_list(&mut reader, &stamp)?;
     let associations = read_association_list(&mut reader, &stamp)?;
-    let decision = if reader.is_empty() {
-        None
-    } else {
-        Some(read_decision(&mut reader)?)
-    };
+    let (sentence_candidate, decision) = read_trailing(&mut reader)?;
     reader.finish()?;
     Ok(L2Result {
         schema_version: AI_CONTRACT_SCHEMA,
         request: stamp,
         replacement_candidates: candidates,
         associations,
+        sentence_candidate,
         decision,
     })
 }
 
-// MARK: - Appended decision section
+/// Section tag for the appended structured sentence candidate.
+pub const L2_SENTENCE_SECTION: u32 = 2;
+
+fn write_sentence_candidate(
+    w: &mut Writer,
+    claim: &L2SentenceCandidateClaim,
+) -> Result<(), WireError> {
+    claim.validate().map_err(|_| WireError::Header)?;
+    w.u32(L2_SENTENCE_SECTION)?;
+    w.string_bounded(&claim.text, SENTENCE_TEXT_BYTES)?;
+    w.list_bounded(&claim.typed_syllables, SENTENCE_MAX_SYLLABLES, |w, s| {
+        w.string_bounded(s, SENTENCE_SYLLABLE_BYTES)
+    })?;
+    w.list_bounded(
+        &claim.normalized_syllables,
+        SENTENCE_MAX_SYLLABLES,
+        |w, s| w.string_bounded(s, SENTENCE_SYLLABLE_BYTES),
+    )?;
+    w.byte_span(&claim.source_span)?;
+    w.byte_span(&claim.completion_span)?;
+    w.u64(claim.context_anchor.revision)?;
+    w.digest(&claim.context_anchor.digest)?;
+    w.u8(u8::from(claim.terminal))?;
+    Ok(())
+}
+
+fn read_trailing(
+    r: &mut Reader<'_>,
+) -> Result<(Option<L2SentenceCandidateClaim>, Option<DecisionClaim>), WireError> {
+    if r.is_empty() {
+        return Ok((None, None));
+    }
+    let tag = r.u32()?;
+    let sentence = if tag == L2_SENTENCE_SECTION {
+        Some(read_sentence_candidate_body(r)?)
+    } else {
+        None
+    };
+    let decision = if tag == L2_DECISION_SECTION {
+        Some(read_decision_body(r)?)
+    } else if sentence.is_some() && !r.is_empty() {
+        if r.u32()? != L2_DECISION_SECTION {
+            return Err(WireError::Tag);
+        }
+        Some(read_decision_body(r)?)
+    } else {
+        None
+    };
+    if tag != L2_SENTENCE_SECTION && tag != L2_DECISION_SECTION {
+        return Err(WireError::Tag);
+    }
+    Ok((sentence, decision))
+}
+
+fn read_sentence_candidate_body(r: &mut Reader<'_>) -> Result<L2SentenceCandidateClaim, WireError> {
+    let claim = L2SentenceCandidateClaim {
+        text: r.string_bounded(SENTENCE_TEXT_BYTES)?,
+        typed_syllables: r.list_bounded(SENTENCE_MAX_SYLLABLES, |r| {
+            r.string_bounded(SENTENCE_SYLLABLE_BYTES)
+        })?,
+        normalized_syllables: r.list_bounded(SENTENCE_MAX_SYLLABLES, |r| {
+            r.string_bounded(SENTENCE_SYLLABLE_BYTES)
+        })?,
+        source_span: r.byte_span()?,
+        completion_span: r.byte_span()?,
+        context_anchor: SentenceContextAnchor {
+            revision: r.u64()?,
+            digest: r.digest()?,
+        },
+        terminal: r.boolean()?,
+    };
+    claim.validate().map_err(|_| WireError::Header)?;
+    Ok(claim)
+}
 
 /// Section tag for the appended structured decision. Frozen: it is the only
 /// section the reader accepts in the trailing position today; a different value
@@ -232,10 +312,7 @@ pub(super) fn write_decision(w: &mut Writer, claim: &DecisionClaim) -> Result<()
     Ok(())
 }
 
-pub(super) fn read_decision(r: &mut Reader<'_>) -> Result<DecisionClaim, WireError> {
-    if r.u32()? != L2_DECISION_SECTION {
-        return Err(WireError::Tag);
-    }
+pub(super) fn read_decision_body(r: &mut Reader<'_>) -> Result<DecisionClaim, WireError> {
     let action = r.u32()?;
     let span = match r.u32()? {
         0 => None,
@@ -659,6 +736,7 @@ mod tests {
             request: stamp(),
             replacement_candidates: Vec::new(),
             associations: Vec::new(),
+            sentence_candidate: None,
             decision,
         }
     }
@@ -741,7 +819,7 @@ mod tests {
     fn l2_result_decoder_rejects_unknown_sections_and_trailing_junk() {
         let v1 = encode_l2_result(&plain_result(None)).expect("v1 result");
         let mut unknown = v1.clone();
-        unknown.extend_from_slice(&2u32.to_le_bytes());
+        unknown.extend_from_slice(&3u32.to_le_bytes());
         assert_eq!(decode_l2_result(&unknown), Err(WireError::Tag));
 
         let mut junk = encode_l2_result(&plain_result(Some(promote_claim()))).expect("result");

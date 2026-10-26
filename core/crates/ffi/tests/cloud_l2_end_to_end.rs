@@ -230,6 +230,7 @@ fn cloud_l2_exact_context_candidate_survives_rust_result_wire() {
             evidence: None,
         }],
         associations: vec![],
+        sentence_candidate: None,
         decision: None,
     };
     let validated = response

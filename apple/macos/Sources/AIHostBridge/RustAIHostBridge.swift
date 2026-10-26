@@ -1,5 +1,4 @@
 import Foundation
-import os
 import HostSupport
 import RustHostBridge
 
@@ -27,7 +26,6 @@ public enum AIHostBridgeError: Error, Equatable, Sendable {
 /// `DispatchTime` uptime 基准），绝不传 0、也不沿用上个事件的时间。
 @MainActor
 public final class RustAIHostBridge: AIHostBridgeProtocol {
-    private static let log = OSLog(subsystem: "com.lingxi.inputmethod", category: "AIWire")
     public typealias Clock = @MainActor () -> UInt64
 
     private let host: RustHostBridge
@@ -65,22 +63,8 @@ public final class RustAIHostBridge: AIHostBridgeProtocol {
         let transport = AITransportResult(status: AIProviderStatus.success.rawValue,
             kind: AIL2WireTag.resultDelivery, flags: 0, identity: result.owner.identity.transport,
             error_code: 0, payload: combined, proof: Data())
-        let batch: AITransportBatch
-        do {
-            batch = try host.withBackendTransaction { try $0.aiDeliver(transport, nowMs: now_ms) }
-        } catch {
-            os_log(.error, log: Self.log, "[AIWire] deliverL2 aiDeliver failed error=%{public}@ payloadBytes=%{public}d",
-                   String(describing: error), combined.count)
-            throw error
-        }
-        do {
-            return try AIWireCodec.decode(batch)
-        } catch {
-            os_log(.error, log: Self.log, "[AIWire] deliverL2 batch decode failed error=%{public}@ effects=%{public}@",
-                   String(describing: error), batch.effects.map { "kind=\($0.kind) len=\($0.payload.count)" }.joined(separator: ","))
-            try? batch.effects.first?.payload.write(to: URL(fileURLWithPath: "/tmp/lingxi-returned-l2-overlay.bin"), options: .atomic)
-            throw error
-        }
+        let batch = try host.withBackendTransaction { try $0.aiDeliver(transport, nowMs: now_ms) }
+        return try AIWireCodec.decode(batch)
     }
 
     public func l2Timer(owner: AIRequestStamp, generation: UInt64, deadline: UInt64, now_ms: UInt64) throws -> OwnedAIBatch {

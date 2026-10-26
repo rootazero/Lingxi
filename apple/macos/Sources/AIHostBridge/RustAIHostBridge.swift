@@ -78,6 +78,7 @@ public final class RustAIHostBridge: AIHostBridgeProtocol {
         } catch {
             os_log(.error, log: Self.log, "[AIWire] deliverL2 batch decode failed error=%{public}@ effects=%{public}@",
                    String(describing: error), batch.effects.map { "kind=\($0.kind) len=\($0.payload.count)" }.joined(separator: ","))
+            try? batch.effects.first?.payload.write(to: URL(fileURLWithPath: "/tmp/lingxi-returned-l2-overlay.bin"), options: .atomic)
             throw error
         }
     }

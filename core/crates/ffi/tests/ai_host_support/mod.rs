@@ -18,6 +18,8 @@ pub mod flow;
 pub mod wire;
 
 pub use flow::*;
+// Integration test binaries use different subsets of the shared wire helpers.
+#[allow(unused_imports)]
 pub use wire::*;
 
 pub fn sample_dict() -> (tempfile::TempDir, PathBuf) {

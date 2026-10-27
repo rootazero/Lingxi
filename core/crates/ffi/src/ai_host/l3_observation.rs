@@ -1,6 +1,6 @@
 //! 宿主事实与自动请求控制入口，共用 AiRuntime/Scheduler；Provider 不可调用事实接口。
 use crate::ai_wire::contract::*;
-use crate::{ai_abi::LxAiEvent, host::LxHostInner, LxStatus};
+use crate::{LxStatus, ai_abi::LxAiEvent, host::LxHostInner};
 use ai::{SchedulerEffect, TrackBCEvent, TrackBCEventPayload};
 
 pub(super) fn process(

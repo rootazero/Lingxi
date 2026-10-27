@@ -25,14 +25,14 @@ use ai::{
     TrackBEventV2,
 };
 
+use crate::LxBytes;
+use crate::LxHost;
+use crate::LxStatus;
 use crate::ai_abi::{LxAiBatch, LxAiEvent, LxAiResult};
 use crate::ai_host::batch::L2BatchEffect;
 use crate::ai_host::{accept, install, wake};
 use crate::ai_wire::{decode_selection_event, decode_track_bc_event, decode_track_bc_result};
 use crate::host::LxHostInner;
-use crate::LxBytes;
-use crate::LxHost;
-use crate::LxStatus;
 
 /// 新选择入口只消费 host 内部 trusted mapping，不把 stable ID 当作 L1 index。
 pub(crate) unsafe fn select_candidate_v2_impl(

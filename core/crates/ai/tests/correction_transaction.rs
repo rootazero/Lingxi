@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use ai::l3_contract::{CorrectionKind, L3ProviderResponse, LocalEdit};
 use ai::{
     AiRuntime, BoundaryKind, BoundarySignal, Confidence, ContextBuffer, CorrectionOrigin,
     CorrectionSuggestion, Cursor, EditTransaction, Generation, SessionId, SuggestionId,
@@ -7,7 +8,6 @@ use ai::{
 };
 use format::ai_contract::digest;
 use format::constants::AI_CONTRACT_SCHEMA;
-use ai::l3_contract::{CorrectionKind, LocalEdit, L3ProviderResponse};
 
 fn target() -> TargetSnapshot {
     TargetSnapshot::new(SessionId::new(1), Cursor::new(0, 0), Cursor::new(0, 4))
@@ -114,14 +114,16 @@ fn cancelled_transaction_cannot_apply_or_change_original_text() {
     assert!(transaction.cancel());
     assert!(!transaction.is_pending());
     assert!(!transaction.is_applied());
-    assert!(transaction
-        .apply_checked(
-            "修正",
-            Generation::new(0),
-            &target(),
-            TextDigest::compute("原文"),
-        )
-        .is_err());
+    assert!(
+        transaction
+            .apply_checked(
+                "修正",
+                Generation::new(0),
+                &target(),
+                TextDigest::compute("原文"),
+            )
+            .is_err()
+    );
     assert!(!transaction.is_applied());
 }
 
@@ -137,9 +139,11 @@ fn repeated_same_text_correction_is_stale_after_first_apply() {
 
     let mut repeated =
         EditTransaction::begin_suggestion(&first, TransactionId::new(12)).into_pending();
-    assert!(runtime
-        .apply_accepted_edit(&mut repeated, &target(), "修正".into())
-        .is_err());
+    assert!(
+        runtime
+            .apply_accepted_edit(&mut repeated, &target(), "修正".into())
+            .is_err()
+    );
     assert!(!repeated.is_pending());
 }
 
@@ -194,34 +198,48 @@ fn l3_changed_digest_unrelated_text_and_malformed_edits_are_rejected() {
         replacement_text: to.into(),
     };
 
-    assert!(valid("飞翔。", vec![edit(1, 2, "祥", "翔")])
-        .validate_against("飞变。")
-        .is_err());
+    assert!(
+        valid("飞翔。", vec![edit(1, 2, "祥", "翔")])
+            .validate_against("飞变。")
+            .is_err()
+    );
     let mut changed_digest = valid("飞翔。", vec![edit(1, 2, "祥", "翔")]);
     changed_digest.expected_utf8_digest = digest("飞变。".as_bytes());
     assert!(changed_digest.validate_against("飞祥。").is_err());
-    assert!(valid("飞祥。", vec![edit(1, 2, "祥", "祥")])
+    assert!(
+        valid("飞祥。", vec![edit(1, 2, "祥", "祥")])
+            .validate_against("飞祥。")
+            .is_err()
+    );
+    assert!(
+        valid("飞翔。", vec![edit(1, 2, "祥", "翔翔")])
+            .validate_against("飞祥。")
+            .is_err()
+    );
+    assert!(
+        valid("飞翔。", vec![edit(1, 2, "祥", "a")])
+            .validate_against("飞祥。")
+            .is_err()
+    );
+    assert!(
+        valid("飞翔。", vec![edit(2, 1, "祥", "翔")])
+            .validate_against("飞祥。")
+            .is_err()
+    );
+    assert!(
+        valid(
+            "飞翔。",
+            vec![edit(1, 2, "祥", "翔"), edit(1, 2, "。", "！")]
+        )
         .validate_against("飞祥。")
-        .is_err());
-    assert!(valid("飞翔。", vec![edit(1, 2, "祥", "翔翔")])
+        .is_err()
+    );
+    assert!(
+        valid(
+            "鸟翔。",
+            vec![edit(1, 2, "祥", "翔"), edit(0, 1, "飞", "鸟")]
+        )
         .validate_against("飞祥。")
-        .is_err());
-    assert!(valid("飞翔。", vec![edit(1, 2, "祥", "a")])
-        .validate_against("飞祥。")
-        .is_err());
-    assert!(valid("飞翔。", vec![edit(2, 1, "祥", "翔")])
-        .validate_against("飞祥。")
-        .is_err());
-    assert!(valid(
-        "飞翔。",
-        vec![edit(1, 2, "祥", "翔"), edit(1, 2, "。", "！")]
-    )
-    .validate_against("飞祥。")
-    .is_err());
-    assert!(valid(
-        "鸟翔。",
-        vec![edit(1, 2, "祥", "翔"), edit(0, 1, "飞", "鸟")]
-    )
-    .validate_against("飞祥。")
-    .is_err());
+        .is_err()
+    );
 }

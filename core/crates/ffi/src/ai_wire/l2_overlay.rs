@@ -302,7 +302,13 @@ mod tests {
     fn golden_overlay_decisions_match_the_shared_cross_language_fixture() {
         let cases = [
             (ProofKind::Exact, "浩", vec!["hao"], vec!["hao"], vec![]),
-            (ProofKind::Correction, "浩", vec!["gao"], vec!["hao"], vec![]),
+            (
+                ProofKind::Correction,
+                "浩",
+                vec!["gao"],
+                vec!["hao"],
+                vec![],
+            ),
             (
                 ProofKind::BoundedContinuation,
                 "好的",
@@ -336,13 +342,19 @@ mod tests {
                     ai::DECISION_ACTION_SUPPLEMENT
                 },
                 target: text.to_owned(),
-                pinyin: source.result.replacement_candidates[0].normalized_syllables.join(" "),
-                span: (kind != ProofKind::Exact).then_some(source.result.request.remaining_key_span),
+                pinyin: source.result.replacement_candidates[0]
+                    .normalized_syllables
+                    .join(" "),
+                span: (kind != ProofKind::Exact)
+                    .then_some(source.result.request.remaining_key_span),
                 quote: "好".to_owned(),
                 model_confidence_bits: 0.5f32.to_bits(),
             });
             let encoded = encode_l2_overlay(&source).expect("overlay encodes");
-            assert_eq!(decode_l2_overlay(&encoded).expect("overlay decodes"), source);
+            assert_eq!(
+                decode_l2_overlay(&encoded).expect("overlay decodes"),
+                source
+            );
             format!("{decision_offset} {}", hex(&encoded))
         });
         assert_eq!(

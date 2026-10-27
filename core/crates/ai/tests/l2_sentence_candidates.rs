@@ -117,7 +117,8 @@ fn sentence_is_locally_proved_and_survives_binary_revalidation() {
 
 #[test]
 fn sentence_quality_corpus_rejects_invalid_claims_without_losing_ordinary_words() {
-    let mutations: &[(&str, fn(&mut L2SentenceCandidateClaim))] = &[
+    type Mutation = (&'static str, fn(&mut L2SentenceCandidateClaim));
+    let mutations: &[Mutation] = &[
         ("false terminal", |s| s.terminal = false),
         ("wrong context revision", |s| s.context_anchor.revision += 1),
         ("wrong context digest", |s| {

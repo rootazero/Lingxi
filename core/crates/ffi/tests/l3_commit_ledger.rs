@@ -4,14 +4,14 @@ mod ai_host_support;
 
 use ai::l3_host_records::HostReadbackWindow;
 use ai::produced_span_ledger::*;
-use ai_host_support::{activate_payload, base_identity, make_event, HostHandle};
+use ai_host_support::{HostHandle, activate_payload, base_identity, make_event};
 use engine::{Base, Engine, EngineConfig, InputScheme, KeyEvent};
+use ffi::LxStatus;
 use ffi::ai_abi::lx_host_ai_process;
 use ffi::ai_wire::contract::{
     decode_atomic_commit_receipt_for_prepared, encode_atomic_commit_receipt, encode_l3_invalidation,
 };
-use ffi::LxStatus;
-use format::ai_contract::{digest, CommitSource};
+use format::ai_contract::{CommitSource, digest};
 use format::commit_contract::{AtomicCommitReceipt, CursorAnchor, DocumentAnchor, Utf16Range};
 
 #[test]
@@ -54,10 +54,12 @@ fn observed_commit_readback_mismatch_is_rejected_without_advancing_ledger() {
         enter_confirmation: true,
     };
     let mut ledger = ProducedSpanLedger::default();
-    assert!(ledger
-        .record_observed_success(commit(readback.clone()))
-        .unwrap()
-        .is_some());
+    assert!(
+        ledger
+            .record_observed_success(commit(readback.clone()))
+            .unwrap()
+            .is_some()
+    );
     assert_eq!(ledger.span_count(), 1);
 
     let mut mismatch = readback;

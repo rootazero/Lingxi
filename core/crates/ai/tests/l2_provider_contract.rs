@@ -118,17 +118,16 @@ fn exact_context_candidate_survives_provider_and_local_validation() {
     };
 
     let validated = response
-        .validate_locally(
-            &request,
-            &request,
-            Some(&context),
-            &[],
-            |claim, stamp| engine.prove_l2_candidate(claim, stamp).ok(),
-        )
+        .validate_locally(&request, &request, Some(&context), &[], |claim, stamp| {
+            engine.prove_l2_candidate(claim, stamp).ok()
+        })
         .unwrap();
 
     assert_eq!(validated.as_result().replacement_candidates.len(), 1);
-    assert_eq!(validated.as_result().replacement_candidates[0].text, "她发的信息");
+    assert_eq!(
+        validated.as_result().replacement_candidates[0].text,
+        "她发的信息"
+    );
     assert!(validated.associations().is_empty());
 }
 

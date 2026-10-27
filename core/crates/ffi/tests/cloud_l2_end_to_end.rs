@@ -234,26 +234,26 @@ fn cloud_l2_exact_context_candidate_survives_rust_result_wire() {
         decision: None,
     };
     let validated = response
-        .validate_locally(
-            &request,
-            &request,
-            Some(&context),
-            &[],
-            |claim, stamp| engine.prove_l2_candidate(claim, stamp).ok(),
-        )
+        .validate_locally(&request, &request, Some(&context), &[], |claim, stamp| {
+            engine.prove_l2_candidate(claim, stamp).ok()
+        })
         .unwrap();
     let bytes = ffi::ai_wire::l2_codec::encode_l2_result(validated.as_result()).unwrap();
     let decoded = ffi::ai_wire::l2_codec::decode_l2_result(&bytes).unwrap();
 
     assert_eq!(decoded.request.raw_key_digest, request.raw_key_digest);
-    assert_eq!(decoded.request.normalized_key_digest, request.normalized_key_digest);
+    assert_eq!(
+        decoded.request.normalized_key_digest,
+        request.normalized_key_digest
+    );
     assert_eq!(decoded.replacement_candidates.len(), 1);
     assert_eq!(decoded.replacement_candidates[0].text, "她发的信息");
     assert!(decoded.associations.is_empty());
-    assert_eq!(decoded.request.context_digest, context_digest(Some(&context)).unwrap());
+    assert_eq!(
+        decoded.request.context_digest,
+        context_digest(Some(&context)).unwrap()
+    );
 }
-
-
 
 /// 键入 n 后 KeyInput：仅发出 Debounce RankWake，RANK_REQUEST 必为 0。
 #[test]

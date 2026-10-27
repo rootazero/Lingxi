@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use ai::*;
 use ai::l3_contract::{CorrectionKind, L3ProviderResponse, LocalEdit};
+use ai::*;
 use format::ai_contract::digest;
 
 fn proposal() -> KeyboardCorrectionProposal {

@@ -410,13 +410,12 @@ fn append_sentence_candidate(
     candidates: &mut Vec<(ValidatedL2Candidate, usize)>,
     sentence: Option<&ValidatedL2Candidate>,
 ) {
-    if let Some(sentence) = sentence {
-        if !candidates
+    if let Some(sentence) = sentence
+        && !candidates
             .iter()
             .any(|(candidate, _)| candidate.text == sentence.text)
-        {
-            candidates.push((sentence.clone(), candidates.len()));
-        }
+    {
+        candidates.push((sentence.clone(), candidates.len()));
     }
 }
 
@@ -590,6 +589,7 @@ impl L2ProviderResponse {
 
     /// Bind sentence evidence to the current request and local reading proof,
     /// preserving ordinary candidate priority in the shared publication budget.
+    #[allow(clippy::too_many_arguments)] // Keep both optional claims on the shared validation boundary.
     pub fn validate_locally_with_sentence_candidate(
         &self,
         request: &L2RequestStamp,

@@ -5,9 +5,11 @@ import Foundation
 public enum CandidatePanelDebugTrace {
     private static let lock = NSLock()
     private static let path = "/tmp/lingxi-candidate-panel.log"
+    private static let enabled = ProcessInfo.processInfo.environment["LINGXI_CANDIDATE_PANEL_TRACE"] == "1"
 
-    public static func write(_ message: String) {
-        let line = "\(DispatchTime.now().uptimeNanoseconds) \(message)\n"
+    public static func write(_ message: @autoclosure () -> String) {
+        guard enabled else { return }
+        let line = "\(DispatchTime.now().uptimeNanoseconds) \(message())\n"
         guard let data = line.data(using: .utf8) else { return }
         lock.lock()
         defer { lock.unlock() }

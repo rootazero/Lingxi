@@ -415,8 +415,16 @@ impl Engine {
 
     pub fn frame(&self) -> Frame {
         let (sentences, candidates) = self.candidate_list();
-        // preedit 跟候选首位的整句走（空格上屏的就是它）
-        let preedit = build_preedit(&self.composition, sentences.first());
+        // Sorting/filtering can move English or a word ahead of the original best sentence.
+        let sentence = candidates
+            .first()
+            .filter(|c| c.kind != CandidateKind::English)
+            .and_then(|c| {
+                sentences.iter().find(|s| {
+                    s.text == self.resolve(&c.text) && s.key_span == usize::from(c.key_span)
+                })
+            });
+        let preedit = build_preedit(&self.composition, sentence);
         let has_more = candidates.len() > self.config.max_candidates;
         Frame {
             preedit,
@@ -692,7 +700,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_english_candidates_use_raw_keys_and_stay_visible() {
+    fn exact_english_candidates_use_raw_keys_and_lead_without_exact_chinese() {
         for scheme in [
             InputScheme::QuanPin,
             InputScheme::by_name("xiaohe").unwrap(),
@@ -716,7 +724,7 @@ mod tests {
                 .iter()
                 .position(|candidate| candidate.kind == CandidateKind::English)
                 .expect("exact English candidate");
-            assert!(index < 8);
+            assert_eq!(index, 0);
             assert_eq!(
                 frame.candidates[index].key_span,
                 b"application".len() as u16

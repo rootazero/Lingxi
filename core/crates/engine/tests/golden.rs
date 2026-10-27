@@ -193,13 +193,13 @@ fn sentence_woaibeijing_and_preedit_follows_best_path() {
             ("jing", PreeditKind::Pending)
         ]
     );
-    // 其后是其余整句（Sentence），再往后才是前缀词「我」
+    // 其后保留其余有效整句；Raw＋Word 路径已被过滤，再往后是前缀词「我」。
     let first_word = frame
         .candidates
         .iter()
         .position(|c| c.kind != CandidateKind::Sentence)
         .unwrap();
-    assert!((2..=3).contains(&first_word), "{first_word}");
+    assert!((1..=3).contains(&first_word), "{first_word}");
     assert_eq!(texts(&engine, &frame)[first_word], "我");
 }
 

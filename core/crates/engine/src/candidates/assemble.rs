@@ -1,6 +1,6 @@
-//! 候选列表（spec §7.3）：整句 K 条（单词退化为 `Static`，全占位为 `Raw`）→ 前缀与补全的统一归并
-//! 结果（`merge` 已排好），全表按文本去重（先出现者保留）。分页与首帧截断由 `Engine` 做。
-use std::collections::HashSet;
+//! 候选装配：过滤混合占位路径，在去重前保留精确词条证据。
+//! 英语精确命中时按「明确中文词条、英语、其余 L1」稳定分组；分页由 Engine 做。
+use std::collections::HashMap;
 
 use crate::candidates::prefix::Ranked;
 use crate::candidates::sentence::{Part, Sentence};
@@ -25,49 +25,65 @@ pub fn assemble_with_english(
     lexicon: &Lexicon<'_>,
     english: Option<&EnglishIndex>,
     raw_keys: &[u8],
-    visible_limit: usize,
+    _visible_limit: usize,
 ) -> Vec<Candidate> {
-    let mut out = assemble(sentences, ranked, lexicon);
-    let Some(english) = english else {
-        return out;
-    };
+    let entries = merged_entries(sentences, ranked, lexicon, raw_keys.len());
+    let entry = exact_english(english, raw_keys);
+    let mut out = Vec::new();
+    if let Some(entry) = entry {
+        // Partition before dropping evidence; neither score nor viewport can outrank exact Chinese.
+        let (exact, other): (Vec<_>, Vec<_>) = entries.into_iter().partition(|s| s.exact_word);
+        out.extend(exact.into_iter().map(|s| s.candidate));
+        out.push(Candidate {
+            text: TextRef::Owned(entry.display.to_owned()),
+            key_span: span(raw_keys.len()),
+            kind: CandidateKind::English,
+        });
+        out.extend(
+            other
+                .into_iter()
+                .filter(|s| s.text != entry.display)
+                .map(|s| s.candidate),
+        );
+    } else {
+        out.extend(entries.into_iter().map(|s| s.candidate));
+    }
+    ensure_full_span_raw(&mut out, raw_keys);
+    out
+}
+
+fn ensure_full_span_raw(out: &mut Vec<Candidate>, raw_keys: &[u8]) {
+    if !out
+        .iter()
+        .any(|c| usize::from(c.key_span) == raw_keys.len())
+        && !raw_keys.is_empty()
+        && raw_keys
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || matches!(*b, b'\'' | b';'))
+    {
+        out.insert(
+            0,
+            Candidate {
+                text: TextRef::Owned(String::from_utf8_lossy(raw_keys).into_owned()),
+                key_span: span(raw_keys.len()),
+                kind: CandidateKind::Raw,
+            },
+        );
+    }
+}
+
+fn exact_english<'a>(
+    english: Option<&'a EnglishIndex>,
+    raw_keys: &[u8],
+) -> Option<EnglishEntry<'a>> {
     if raw_keys.is_empty()
         || !raw_keys
             .iter()
-            .all(|byte| byte.is_ascii_lowercase() || *byte == b'\'')
+            .all(|b| b.is_ascii_lowercase() || *b == b'\'')
     {
-        return out;
+        return None;
     }
-    let Ok(raw_token) = std::str::from_utf8(raw_keys) else {
-        return out;
-    };
-    let Some(entry) = english.lookup(raw_token) else {
-        return out;
-    };
-    let display = entry.display.to_owned();
-    if out.iter().any(|candidate| match &candidate.text {
-        TextRef::Owned(text) => text == &display,
-        TextRef::Static { word_id } => lexicon.text(*word_id) == Some(display.as_str()),
-    }) {
-        return out;
-    }
-
-    let candidate = Candidate {
-        text: TextRef::Owned(display),
-        key_span: u16::try_from(raw_keys.len()).unwrap_or(u16::MAX),
-        kind: CandidateKind::English,
-    };
-    let clean_full_span = out.iter().filter(|candidate| {
-        candidate.key_span as usize == raw_keys.len()
-            && !matches!(
-                candidate.kind,
-                CandidateKind::Raw | CandidateKind::Completion
-            )
-    });
-    let clean_count = clean_full_span.count();
-    let placement = clean_count.min(visible_limit.saturating_sub(1));
-    out.insert(placement, candidate);
-    out
+    english?.lookup(std::str::from_utf8(raw_keys).ok()?)
 }
 
 pub fn assemble(
@@ -75,27 +91,89 @@ pub fn assemble(
     ranked: &[Ranked],
     lexicon: &Lexicon<'_>,
 ) -> Vec<Candidate> {
-    let mut out = Vec::new();
-    let mut taken: HashSet<&str> = HashSet::new();
-    for sentence in sentences {
-        if taken.insert(sentence.text.as_str()) {
-            out.push(sentence_candidate(sentence, lexicon));
-        }
-    }
-    for r in ranked {
-        if !lexicon
-            .text(r.word_id)
-            .is_some_and(|text| taken.insert(text))
-        {
+    let full_span = sentences
+        .iter()
+        .map(|s| s.key_span)
+        .chain(ranked.iter().map(|r| r.key_span))
+        .max()
+        .unwrap_or(0);
+    merged_entries(sentences, ranked, lexicon, full_span)
+        .into_iter()
+        .map(|s| s.candidate)
+        .collect()
+}
+
+struct Source<'a> {
+    text: &'a str,
+    candidate: Candidate,
+    exact_word: bool,
+}
+
+fn merged_entries<'a>(
+    sentences: &'a [Sentence],
+    ranked: &[Ranked],
+    lexicon: &Lexicon<'a>,
+    full_span: usize,
+) -> Vec<Source<'a>> {
+    let mut out: Vec<Source<'a>> = Vec::new();
+    let mut taken: HashMap<&str, usize> = HashMap::new();
+    let sources = sentences
+        .iter()
+        .filter_map(|s| sentence_source(s, lexicon, full_span))
+        .chain(
+            ranked
+                .iter()
+                .filter_map(|r| ranked_source(r, lexicon, full_span)),
+        );
+    for source in sources {
+        if let Some(&at) = taken.get(source.text) {
+            if source.exact_word && !out[at].exact_word {
+                out[at] = source;
+            }
             continue;
         }
-        out.push(Candidate {
+        taken.insert(source.text, out.len());
+        out.push(source);
+    }
+    out
+}
+
+fn sentence_source<'a>(
+    sentence: &'a Sentence,
+    lexicon: &Lexicon<'a>,
+    full_span: usize,
+) -> Option<Source<'a>> {
+    if sentence.parts.iter().any(|p| matches!(p, Part::Raw(_)))
+        && sentence.parts.iter().any(|p| matches!(p, Part::Word(_)))
+    {
+        return None;
+    }
+    let candidate = sentence_candidate(sentence, lexicon);
+    let exact_word = sentence.all_exact
+        && sentence.key_span == full_span
+        && matches!(candidate.text, TextRef::Static { .. })
+        && sentence.text.chars().any(format::ai_contract::is_han);
+    Some(Source {
+        text: &sentence.text,
+        candidate,
+        exact_word,
+    })
+}
+
+fn ranked_source<'a>(r: &Ranked, lexicon: &Lexicon<'a>, full_span: usize) -> Option<Source<'a>> {
+    let text = lexicon.text(r.word_id)?;
+    Some(Source {
+        text,
+        candidate: Candidate {
             text: TextRef::Static { word_id: r.word_id },
             key_span: span(r.key_span),
             kind: ranked_kind(r),
-        });
-    }
-    out
+        },
+        exact_word: r.exact
+            && r.complete
+            && r.key_span == full_span
+            && text.chars().any(format::ai_contract::is_han),
+    })
 }
 
 /// 补全（非完整匹配）→ `Completion`；单音节 → `Char`；其余 → `Word`。
@@ -163,6 +241,9 @@ fn owned_sentence_candidate(sentence: &Sentence, key_span: u16) -> Candidate {
 fn span(n: usize) -> u16 {
     u16::try_from(n).unwrap_or(u16::MAX)
 }
+
+#[cfg(test)]
+mod mixed_input_tests;
 
 #[cfg(test)]
 mod tests {
@@ -247,7 +328,10 @@ mod tests {
             assert_eq!(candidates[0].kind, CandidateKind::English);
             assert_eq!(candidates[0].key_span, key.len() as u16);
         }
-        assert!(assemble_with_english(&[], &[], &lexicon, Some(&index), b"ap", 8).is_empty());
+        let prefix = assemble_with_english(&[], &[], &lexicon, Some(&index), b"ap", 8);
+        assert_eq!(prefix.len(), 1);
+        assert_eq!(prefix[0].kind, CandidateKind::Raw);
+        assert_eq!(prefix[0].text, TextRef::Owned("ap".into()));
         assert!(
             assemble_with_english(&[], &[], &lexicon, Some(&index), b"a\xe6\x92\x87", 8).is_empty()
         );
@@ -267,7 +351,7 @@ mod tests {
     }
 
     #[test]
-    fn english_is_after_clean_full_span_but_kept_in_the_visible_page() {
+    fn english_is_after_all_exact_full_span_words() {
         let base = Base::from_dictionary(sample_dictionary());
         let scorer = Scorer::for_base(&base, &EngineConfig::default());
         let lexicon = scorer.lexicon();
@@ -287,7 +371,7 @@ mod tests {
             .iter()
             .position(|candidate| candidate.kind == CandidateKind::English)
             .unwrap();
-        assert_eq!(english_index, 7);
+        assert_eq!(english_index, 10);
         assert!(
             candidates[..english_index]
                 .iter()

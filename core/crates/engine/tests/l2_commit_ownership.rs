@@ -395,6 +395,8 @@ fn correction_proves_only_a_real_local_reading_and_binds_the_typed_path() {
     ];
     let canonical = ["xue", "yu", "xing", "feng"];
     let (mut e, log) = setup_with(b"xueyuxinfeng", &rows);
+    e.set_fuzzy_mask(pinyin::FuzzyMask::NONE.with(pinyin::FuzzyRule::InIng, true));
+    type_keys(&mut e, b"xueyuxinfeng");
     let stamp = e.l2_registration_stamp();
     // Typed xin is one syllable away from the idiom's real xing reading.
     let typo = ["xue", "yu", "xin", "feng"];
@@ -475,7 +477,7 @@ fn correction_proves_only_a_real_local_reading_and_binds_the_typed_path() {
         L2TokenError::Stale
     );
 
-    // A short one-syllable key span is a legal distance-3 correction.
+    // A one-syllable input cannot prove a four-syllable pronunciation correction.
     let (short, _) = setup_with(b"xue", &rows);
     let short_stamp = short.l2_registration_stamp();
     assert!(
@@ -490,9 +492,9 @@ fn correction_proves_only_a_real_local_reading_and_binds_the_typed_path() {
                 ),
                 &short_stamp
             )
-            .is_ok()
+            .is_err()
     );
-    // Distance 4 exceeds the bound even though the text and all readings are local.
+    // Longer insertions also fail, even when the text and readings are local.
     assert!(
         short
             .prove_l2_candidate(

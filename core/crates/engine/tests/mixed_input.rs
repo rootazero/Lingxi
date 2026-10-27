@@ -1,0 +1,181 @@
+//! Mixed input behavior through the production Engine, with hand-written dictionaries.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+use engine::testkit::user_dictionary;
+use engine::{
+    Base, CandidateKind, Engine, EngineConfig, EnglishIndex, Frame, InputScheme, KeyEvent,
+    PreeditKind,
+};
+
+fn base() -> Base {
+    let mut resource = String::from(engine::ENGLISH_RESOURCE_HEADER);
+    for word in [
+        "an",
+        "app",
+        "application",
+        "aw",
+        "bung",
+        "can",
+        "hove",
+        "net",
+        "wall",
+        "women",
+    ] {
+        resource.push_str(&format!("\n{word}\t{word}\t9000\tmeasured\ttest\tenglish"));
+    }
+    Base::from_dictionary(user_dictionary(&[
+        ("安", "an"),
+        ("餐", "can"),
+        ("我们", "wo men"),
+        ("或者", "huo zhe"),
+        ("不能", "bu neng"),
+        ("我", "wo"),
+        ("爱", "ai"),
+        ("你", "ni"),
+    ]))
+    .with_english(EnglishIndex::from_bytes(resource.as_bytes()).unwrap())
+}
+
+fn engine(scheme: &str) -> Engine {
+    Engine::new(
+        base(),
+        EngineConfig::new(InputScheme::by_name(scheme).unwrap()),
+    )
+}
+
+fn type_keys(engine: &mut Engine, keys: &str) -> Frame {
+    keys.bytes().fold(Frame::default(), |_, key| {
+        engine.handle(KeyEvent::Char(key))
+    })
+}
+
+#[test]
+fn exact_english_precedes_weak_chinese_and_commits_seen_text() {
+    for scheme in ["quanpin", "xiaohe"] {
+        for word in ["app", "net", "application", "wall"] {
+            for select in [KeyEvent::Space, KeyEvent::Select(0)] {
+                let mut engine = engine(scheme);
+                let frame = type_keys(&mut engine, word);
+                assert_eq!(
+                    frame.candidates[0].kind,
+                    CandidateKind::English,
+                    "{scheme}: {word}"
+                );
+                assert_eq!(engine.resolve(&frame.candidates[0].text), word);
+                assert_eq!(frame.candidates[0].key_span as usize, word.len());
+                assert_eq!(engine.handle(select).commit.as_deref(), Some(word));
+            }
+        }
+    }
+}
+
+#[test]
+fn exact_chinese_word_precedes_english() {
+    for (scheme, keys, chinese) in [
+        ("quanpin", "an", "安"),
+        ("quanpin", "can", "餐"),
+        ("quanpin", "women", "我们"),
+        ("xiaohe", "hove", "或者"),
+        ("xiaohe", "bung", "不能"),
+    ] {
+        let mut engine = engine(scheme);
+        let frame = type_keys(&mut engine, keys);
+        assert_eq!(engine.resolve(&frame.candidates[0].text), chinese);
+        assert_eq!(frame.candidates[1].kind, CandidateKind::English);
+        assert_eq!(
+            engine.handle(KeyEvent::Space).commit.as_deref(),
+            Some(chinese)
+        );
+    }
+}
+
+#[test]
+fn missing_english_filters_mixed_fallbacks_and_raw_remains_selectable() {
+    for scheme in ["quanpin", "xiaohe"] {
+        let mut engine = Engine::new(
+            Base::from_dictionary(user_dictionary(&[("我", "wo")])),
+            EngineConfig::new(InputScheme::by_name(scheme).unwrap()),
+        );
+        let frame = type_keys(&mut engine, "awo");
+        assert!(frame.candidates.iter().all(|c| {
+            let text = engine.resolve(&c.text);
+            !(text.contains('我') && text.chars().any(|c| c.is_ascii_alphabetic()))
+        }));
+        engine.handle(KeyEvent::Escape);
+        let frame = type_keys(&mut engine, "iu");
+        assert_eq!(frame.candidates[0].kind, CandidateKind::Raw);
+        assert_eq!(
+            engine.handle(KeyEvent::Select(0)).commit.as_deref(),
+            Some("iu")
+        );
+    }
+}
+
+#[test]
+fn english_after_selected_chinese_uses_remaining_raw_keys() {
+    for (scheme, keys) in [("quanpin", "woapp"), ("xiaohe", "woapp")] {
+        let mut engine = engine(scheme);
+        type_keys(&mut engine, keys);
+        let all = engine.candidates(0, usize::MAX);
+        let at = all
+            .iter()
+            .position(|c| engine.resolve(&c.text) == "我" && c.key_span == 2)
+            .unwrap();
+        assert!(engine.handle(KeyEvent::Select(at as u32)).commit.is_none());
+        assert_eq!(engine.frame().candidates[0].kind, CandidateKind::English);
+        assert_eq!(
+            engine.handle(KeyEvent::Space).commit.as_deref(),
+            Some("我app")
+        );
+    }
+}
+
+#[test]
+fn filtered_paths_with_only_prefixes_keep_full_span_raw_first() {
+    let mut engine = engine("quanpin");
+    let frame = type_keys(&mut engine, "nj");
+    assert_eq!(
+        (frame.candidates[0].kind, frame.candidates[0].key_span),
+        (CandidateKind::Raw, 2)
+    );
+    assert_eq!(engine.resolve(&frame.candidates[0].text), "nj");
+    assert!(
+        frame
+            .candidates
+            .iter()
+            .any(|c| engine.resolve(&c.text) == "你" && c.key_span == 1)
+    );
+    assert_eq!(engine.handle(KeyEvent::Space).commit.as_deref(), Some("nj"));
+}
+
+#[test]
+fn english_first_preedit_is_raw_instead_of_filtered_sentence_bounds() {
+    let mut engine = engine("quanpin");
+    let frame = type_keys(&mut engine, "application");
+    assert_eq!(frame.candidates[0].kind, CandidateKind::English);
+    assert!(frame.preedit.iter().all(|p| p.kind == PreeditKind::Raw));
+    assert_eq!(
+        frame
+            .preedit
+            .iter()
+            .map(|p| p.text.as_str())
+            .collect::<String>(),
+        "application"
+    );
+}
+
+#[test]
+fn raw_enter_edit_and_cancel_keep_original_keys() {
+    let mut engine = engine("xiaohe");
+    type_keys(&mut engine, "app");
+    let frame = engine.handle(KeyEvent::Backspace);
+    assert!(
+        frame
+            .candidates
+            .iter()
+            .all(|c| c.kind != CandidateKind::English)
+    );
+    assert_eq!(engine.handle(KeyEvent::Enter).commit.as_deref(), Some("ap"));
+    type_keys(&mut engine, "app");
+    assert!(engine.handle(KeyEvent::Escape).candidates.is_empty());
+    assert!(engine.handle(KeyEvent::Space).commit.is_none());
+}

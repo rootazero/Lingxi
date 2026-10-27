@@ -137,7 +137,7 @@ impl Tables {
         self.interner.reclaim();
     }
 
-    /// `Raw` 段、不可存的文本与恰为句首记号 `<s>` 的文本打断 n-gram 链；含空格的文本计数但不进链。
+    /// `Raw`、`English` 段与不可存文本打断中文 n-gram 链；含空格的文本计数但不进链。
     fn learn_segment(
         &mut self,
         segment: &CommittedSegment,
@@ -145,7 +145,7 @@ impl Tables {
         config: &LearnerConfig,
     ) {
         let text = segment.text.as_str();
-        if segment.source == SegmentSource::Raw || !word_ok(text) {
+        if matches!(segment.source, SegmentSource::Raw | SegmentSource::English) || !word_ok(text) {
             chain.clear();
             return;
         }

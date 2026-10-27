@@ -46,13 +46,14 @@ public final class RustFFIBackend: HostBackend {
     /// 安全输入下抑制写盘（ABI v1 无学习开关入口，只能在 `persist` 层收口）。
     private var learningEnabled = true
 
-    public init(config: HostConfig) throws {
+    /// Explicit resource paths let offline tools exercise the same backend outside an app bundle.
+    public init(config: HostConfig, englishPath: String? = nil) throws {
         let dict = Array(config.dictPath.utf8)
         let domain = Array(config.domainPath.utf8)
         let learn = Array(config.learnDir.utf8)
-        let english = Bundle.main.url(
+        let english = (englishPath ?? Bundle.main.url(
             forResource: EnglishLexiconProvider.resourceName, withExtension: "tsv"
-        ).map { Array($0.path.utf8) } ?? []
+        )?.path).map { Array($0.utf8) } ?? []
 
         var handle: OpaquePointer?
         let status: UInt32 = dict.withUnsafeBufferPointer { dictBuffer in

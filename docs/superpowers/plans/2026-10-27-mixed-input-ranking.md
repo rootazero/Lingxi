@@ -149,11 +149,13 @@ assert!(rows.counts.iter().any(|row| row.text == "好"));
 
 测试 helper 在新文件内实现，只有多个测试复用时才提取；表中的断言应落到真实候选／学习输出，不将测试中的预期分类函数用于生产排序。
 
-计划状态：用户选择 Native，Task 1、Task 2 已实施并提交；Task 3 的代码与自动回归已完成。全量格式／Clippy 门禁以及实机输入／性能验收未标完成，详见以下记录。
+计划状态：用户选择 Native，三个任务的核心实现及自动回归已完成；其后按用户要求快进合入 `main`，原开发 worktree／分支已删除。主线全量格式、严格 Clippy、Rust／Swift／Python 测试通过，UI 延迟测量完成；按键 P95 尚未达到 5 ms，完整 audit 的联网 yanked 查询与外部 IMK 客户端验收未标通过。当前结果见 [主线集成与验证记录](2026-10-27-main-integration-verification.md)。
 
 ## Verification Record — 2026-10-27
 
-代码位于 `mixed-input` 分支、`.worktrees/mixed-input`。候选装配、学习入口及 FFI 接线均复用现有协议，没有新增依赖或修改 Swift 生产代码。主要实施提交：`aa60ed5`（候选规则）、`76a9d04`（英语学习隔离）；宿主验证及必要修复随本记录提交。
+以下保留合并前开发分支阶段的历史记录，原格式／Clippy 阻塞及未测量状态已由上面的主线验证更新。
+
+当时的代码位于 `mixed-input` 分支、`.worktrees/mixed-input`。候选装配、学习入口及 FFI 接线均复用现有协议，没有新增依赖或修改 Swift 生产代码。主要实施提交：`aa60ed5`（候选规则）、`76a9d04`（英语学习隔离）；宿主验证及必要修复随本记录提交。
 
 ### 实施澄清与审查修复
 

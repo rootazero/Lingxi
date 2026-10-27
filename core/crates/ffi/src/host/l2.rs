@@ -496,7 +496,9 @@ impl LxHostInner {
                 engine::CandidateKind::Word => CandidateKind::Word,
                 engine::CandidateKind::Char => CandidateKind::Char,
                 engine::CandidateKind::Raw => CandidateKind::Raw,
-                engine::CandidateKind::English => CandidateKind::Word,
+                // Preserve the full L1 baseline so ranks, page boundaries and
+                // promotion indexes stay aligned. Raw is excluded from AI previews.
+                engine::CandidateKind::English => CandidateKind::Raw,
                 engine::CandidateKind::Completion => CandidateKind::Completion,
             };
             items.push(CandidateItem::new(

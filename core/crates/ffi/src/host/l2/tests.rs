@@ -1,6 +1,7 @@
 //! Focused production delivery tests; no baseline Cloud tests are modified.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::*;
+mod mixed_input;
 use crate::abi::{LX_HOST_CONFIG_VERSION, LX_MAX_CANDIDATES_LIMIT, LxBytes, LxHostConfig};
 use crate::ai_abi::{LxAiBatch, LxAiEvent, LxAiResult, lx_host_ai_deliver, lx_host_ai_process};
 use crate::host::{LxHost, create_impl};

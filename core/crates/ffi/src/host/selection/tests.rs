@@ -1,6 +1,7 @@
 //! 通过真实 C 入口与真实 Engine token 验证可信目标；不引入公开信任入口。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::*;
+mod mixed_input;
 mod versioned;
 use crate::abi::{LX_HOST_CONFIG_VERSION, LX_MAX_CANDIDATES_LIMIT, LxBytes, LxHostConfig};
 use crate::ai_abi::{LxAiEvent, LxAiIdentity, lx_host_select_candidate_v2};

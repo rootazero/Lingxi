@@ -1,5 +1,7 @@
 # Lingxi 统一英语候选频率与排序重构
 
+> **2026-10-27 修订：** 已批准的 [中英文混输候选排序设计](../specs/2026-10-27-mixed-input-ranking-design.md) 与 [实施计划](2026-10-27-mixed-input-ranking.md) 覆盖本文的 `clean Chinese full-span` 和“英语必须进入首屏”规则：只有全跨度、完整、全 Exact 的真实中文词条优先于英语；全部明确中文排完后才是精确英语，英语可到后页。英语不得写入中文词条、counts 或 n-gram，应打断跨英语段的中文 n-gram 链；不将尚未落地的独立英文学习带入本次修复。本文其余独立资源、raw-key 精确查询和候选身份边界继续有效。
+
 ## Before → after
 
 Before: 英语词库由 Swift `EnglishLexicon` 独立加载和排序，TSV 只有类别派生 rank，不是真实频率；英语通过 `InputController.injectEnglishSupplements()` 作为 Swift overlay 注入。Rust L1 候选、Rust 学习、FFI Candidate wire、AI anchor 和英语选择路由没有共同候选契约。

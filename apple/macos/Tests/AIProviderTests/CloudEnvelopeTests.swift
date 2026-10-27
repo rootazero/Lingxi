@@ -13,10 +13,13 @@ private final class CloudURLProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) private static var holdFirst = false
     nonisolated(unsafe) private static var body = Data()
     nonisolated(unsafe) private static var heldFirst: CloudURLProtocol?
+    nonisolated(unsafe) private static var requestTimingEligibility: [Bool] = []
     static var counts: (Int, Int) { lock.withLock { (sent, stopped) } }
+    static var timingEligibility: [Bool] { lock.withLock { requestTimingEligibility } }
     static func reset(hang: Bool = false, holdFirst: Bool = false) {
         lock.withLock {
             sent = 0; stopped = 0; self.hang = hang; self.holdFirst = holdFirst; heldFirst = nil
+            requestTimingEligibility = []
             let content = #"{"schema_version":1,"words":[{"text":"你","pinyin":"ni"}],"associations":[]}"#
             body = try! JSONSerialization.data(withJSONObject: ["choices": [[
                 "finish_reason": "stop", "message": ["role": "assistant", "content": content]
@@ -48,9 +51,34 @@ private final class CloudURLProtocol: URLProtocol, @unchecked Sendable {
     }
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    private func requestBody() -> Data? {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return nil }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            guard count > 0 else { break }
+            data.append(buffer, count: count)
+        }
+        return data
+    }
+
     override func startLoading() {
+        let timingEligible = requestBody().flatMap { data -> Bool? in
+            guard let outer = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let messages = outer["messages"] as? [[String: Any]],
+                  let user = messages.first(where: { ($0["role"] as? String) == "user" }),
+                  let content = user["content"] as? String,
+                  let fields = try? JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: Any]
+            else { return nil }
+            return fields["timing_eligible"] as? Bool
+        }
         let (hang, holdFirst, _) = Self.lock.withLock {
             Self.sent += 1
+            if let timingEligible { Self.requestTimingEligibility.append(timingEligible) }
             return (Self.hang, Self.holdFirst && Self.sent == 1, Self.body)
         }
         if holdFirst {
@@ -142,6 +170,30 @@ final class CloudL2EnvelopeTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(2))
         }
         XCTFail("condition timed out", file: file, line: line)
+    }
+
+    func testRealCloudCallbackSameGenerationFollowUpDeliversBoundedContinuation() async throws {
+        CloudURLProtocol.reset(holdFirst: true)
+        CloudURLProtocol.setContent("""
+        {"schema_version":1,"words":[{"text":"章回体小说","pinyin":"zhang hui ti xiao shuo","type":"association","confidence":0.8}],"associations":[]}
+        """)
+        let (provider, _) = try stack(facts())
+        var delivered: [UInt64] = []
+        let dispatcher = AIL2ProviderDispatcher(handleEpoch: 5, cloud: provider, clock: { 0 },
+            deliver: { delivered.append($0.owner.identity.request_id) })
+        let context = AIL2ContextRecord(segments: [.init(segment_id: 1, text: "三国是一本")])
+        let first = request(id: 1, generation: 2, normalizedPinyin: "zhang hui ti",
+                           associationMode: .enabled, context: context, timingEligible: false)
+        dispatcher.submit(first, owner: owner(first))
+        await waitFor { CloudURLProtocol.counts.0 == 1 }
+
+        let followUp = request(id: 2, generation: 2, normalizedPinyin: "zhang hui ti",
+                              associationMode: .enabled, context: context, timingEligible: true)
+        dispatcher.submit(followUp, owner: owner(followUp))
+        await waitFor { CloudURLProtocol.counts.0 == 2 }
+        await waitFor { CloudURLProtocol.timingEligibility == [false, true] }
+        await waitFor { CloudURLProtocol.counts.1 >= 1 }
+        await waitFor { delivered == [2] }
     }
 
     func testRealCloudCallbackSameGenerationFollowUpSupersedesEarlierRequest() async throws {

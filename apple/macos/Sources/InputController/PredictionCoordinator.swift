@@ -831,7 +831,11 @@ public final class TrackBCoordinator {
                 guard payload.deadline_ms > now else {
                     dx("deadline-passed"); continue
                 }
-                os_log(.error, log: logger, "[Coordinator] L2ACCEPT -> provider.l2")
+                os_log(.error, log: logger,
+                       "[Coordinator] L2ACCEPT -> provider.l2 request_id=%{public}llu generation=%{public}llu timing_eligible=%{public}d association_mode=%{public}@ context=%{public}d",
+                       payload.request_id, payload.generation, payload.payload.timing_eligible ? 1 : 0,
+                       String(describing: payload.payload.association_mode),
+                       payload.payload.context == nil ? 0 : 1)
                 let owner = stamp(id)
                 pendingL2 = (owner, payload.stamp)
                 provider.l2(payload, owner)
@@ -867,11 +871,17 @@ public final class TrackBCoordinator {
             case let .l2Wake(id, l2Generation, deadline):
                 guard trusted else { continue }
                 let owner = stamp(id)
+                os_log(.info, log: logger,
+                       "[Coordinator] L2WAKE_SCHEDULE request_id=%{public}llu generation=%{public}llu deadline=%{public}llu now=%{public}llu",
+                       owner.identity.request_id, owner.identity.generation, deadline, clock())
                 timers.schedule(after: deadline > clock() ? deadline - clock() : 0) { [weak self] in
                     guard let self, let current = self.idleStamp(),
                           current.identity.generation == owner.identity.generation,
                           current.identity.activation_token == owner.identity.activation_token else { return }
                     let now = self.clock()
+                    os_log(.info, log: logger,
+                           "[Coordinator] L2WAKE_FIRE request_id=%{public}llu generation=%{public}llu deadline=%{public}llu now=%{public}llu",
+                           owner.identity.request_id, owner.identity.generation, deadline, now)
                     do {
                         self.handle(try self.bridge.l2Timer(owner: owner, generation: l2Generation,
                             deadline: deadline, now_ms: now), now: now, trusted: true)

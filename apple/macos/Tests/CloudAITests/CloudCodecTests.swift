@@ -101,7 +101,8 @@ import Testing
         endpoint: "https://api.deepseek.com/v1", model: "m", epoch: 1)
 
     private static func request(normalizedPinyin: String = "ni",
-                                context: AIL2ContextRecord? = nil) -> AIL2Request {
+                                context: AIL2ContextRecord? = nil,
+                                timingEligible: Bool = false) -> AIL2Request {
         let digest = [UInt8](repeating: 1, count: 32)
         let stamp = AIL2RequestStamp(
             schema_version: 1, request_id: 9, session_id: 1, activation_id: 4,
@@ -116,7 +117,8 @@ import Testing
         let payload = AIL2ProviderRequest(
             schema_version: 1, scheme: "quanpin", normalized_pinyin: normalizedPinyin,
             selected_prefix: "", remaining_key_digest: digest,
-            association_mode: stamp.association_mode, context: context, l1_preview: [])
+            association_mode: stamp.association_mode, context: context, l1_preview: [],
+            timing_eligible: timingEligible)
         return AIL2Request(request_id: 9, generation: 2, deadline_ms: 1000,
                            privacy: .cloud, stamp: stamp, payload: payload)
     }
@@ -141,19 +143,28 @@ import Testing
     }
 
     @Test func l2PromptAllowsLocallyProvedCorrectionsAndBoundedContinuation() throws {
-        let body = try CloudL2Codec.encodeL2(Self.request(), configuration: Self.configuration)
+        let context = AIL2ContextRecord(segments: [.init(segment_id: 1, text: "三国是一本")])
+        let body = try CloudL2Codec.encodeL2(Self.request(normalizedPinyin: "zhang hui ti", context: context), configuration: Self.configuration)
         let prompt = try Self.systemPrompt(from: body)
         #expect(prompt.contains("书名、古籍名、人名、地名"))
         #expect(prompt.contains("Edit distance must be 1-3 syllables."))
         #expect(prompt.contains("All readings remain subject to local proof."))
         #expect(prompt.contains("The client validates locally and ranks candidates"))
         #expect(prompt.contains("allowed only when `timing_eligible` is true"))
+        #expect(prompt.contains("When `timing_eligible` is false, do not emit bounded continuations"))
+        #expect(prompt.contains("ordinary exact/correction words remain available"))
+        #expect(prompt.contains("bounded lexical continuation, not a sentence_candidate"))
         #expect(prompt.contains("only preceding text already committed by Lingxi"))
         #expect(prompt.contains("Treat the complete normalized_pinyin as ONE user intent and one lexical retrieval query."))
         #expect(prompt.contains("春天电脑医院"))
         #expect(prompt.contains("For inputs of 5 or more syllables, apply this whole-intent test more strictly"))
         #expect(prompt.contains("do not mechanically segment it into locally plausible words and concatenate them."))
-        #expect(!prompt.contains("qingaide"))
+        let raw = try JSONSerialization.jsonObject(with: body)
+        let outer = try #require(raw as? [String: Any])
+        let user = try #require((outer["messages"] as? [[String: Any]])?.first { ($0["role"] as? String) == "user" })
+        let userContent = try #require(user["content"] as? String)
+        let userJSON = try #require(JSONSerialization.jsonObject(with: Data(userContent.utf8)) as? [String: Any])
+        #expect(userJSON["timing_eligible"] as? Bool == false)
         #expect(!prompt.contains("zhishi"))
     }
     @Test func disabledResponseDropsAssociationsAndKeepsWords() throws {

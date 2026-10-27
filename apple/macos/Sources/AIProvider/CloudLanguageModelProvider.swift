@@ -236,8 +236,10 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
 
     /// L2 envelope 请求与旧 V2 rank/continuation 共用同一云端 Provider、设置和发送门。
     public func run(_ request: AIL2Request) async throws -> AIL2ProviderRawResult {
-        os_log(.error, log: logger, "[L2Run] ENTER request_id=%{public}llu privacy=%{public}@",
-               request.request_id, String(describing: request.privacy))
+        os_log(.error, log: logger, "[L2Run] ENTER request_id=%{public}llu generation=%{public}llu timing_eligible=%{public}d association_mode=%{public}@ context=%{public}d privacy=%{public}@",
+               request.request_id, request.generation, request.payload.timing_eligible ? 1 : 0,
+               String(describing: request.payload.association_mode),
+               request.payload.context == nil ? 0 : 1, String(describing: request.privacy))
         guard request.privacy == .cloud else {
             throw AIL2ProviderError.privacyUnsupported(privacy: request.privacy)
         }
@@ -284,13 +286,16 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
             }
             let raw = try CloudL2Codec.decodeL2(data, request: request)
             os_log(.error, log: logger,
-                   "[L2Run] decoded normalized=%{public}@ responseWords=%{public}d acceptedWords=%{public}d rejected=%{public}@ words=%{public}@",
+                   "[L2Run] decoded request_id=%{public}llu timing_eligible=%{public}d normalized=%{public}@ responseWords=%{public}d acceptedWords=%{public}d rejected=%{public}@ sentence=%{public}d words=%{public}@",
+                   request.request_id,
+                   request.payload.timing_eligible ? 1 : 0,
                    request.payload.normalized_pinyin,
                    raw.wordDiagnostics.responseCount,
                    raw.wordDiagnostics.acceptedCount,
                    raw.wordDiagnostics.rejectionCounts
                        .map { "\($0.key.rawValue):\($0.value)" }
                        .sorted().joined(separator: ","),
+                   raw.sentence_candidate == nil ? 0 : 1,
                    raw.words.map { "\($0.text):\($0.syllables.joined(separator: " "))" }.joined(separator: " | "))
             return AIL2ProviderRawResult(stamp: request.stamp,
                 words: raw.words.map {

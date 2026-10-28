@@ -40,15 +40,17 @@ impl StatisticsStore {
                     if let (Ok(a), Ok(b), Ok(c), Ok(day)) =
                         (p[1].parse(), p[2].parse(), p[3].parse(), p[4].parse())
                     {
-                        s.vocabulary.insert(
-                            p[0].to_ascii_lowercase(),
-                            VocabularyEntry {
-                                seen: a,
-                                committed: b,
-                                used: c,
-                                first_seen_day: day,
-                            },
-                        );
+                        if let Some(word) = crate::valid_word(p[0]) {
+                            s.vocabulary.insert(
+                                word,
+                                VocabularyEntry {
+                                    seen: a,
+                                    committed: b,
+                                    used: c,
+                                    first_seen_day: day,
+                                },
+                            );
+                        }
                     }
                 }
             }
@@ -148,15 +150,17 @@ fn compact_vocab(path: &Path) -> io::Result<()> {
             if let (Ok(a), Ok(b), Ok(c), Ok(d)) =
                 (p[1].parse(), p[2].parse(), p[3].parse(), p[4].parse())
             {
-                rows.insert(
-                    p[0].to_ascii_lowercase(),
-                    VocabularyEntry {
-                        seen: a,
-                        committed: b,
-                        used: c,
-                        first_seen_day: d,
-                    },
-                );
+                if let Some(word) = crate::valid_word(p[0]) {
+                    rows.insert(
+                        word,
+                        VocabularyEntry {
+                            seen: a,
+                            committed: b,
+                            used: c,
+                            first_seen_day: d,
+                        },
+                    );
+                }
             }
         }
     }
@@ -316,6 +320,23 @@ mod tests {
             .seen,
             2
         );
+        fs::remove_dir_all(p).unwrap();
+    }
+    #[test]
+    fn malformed_vocabulary_rows_are_ignored_after_valid_snapshot() {
+        let p = dir();
+        fs::write(
+            p.join("english-vocabulary-v1.tsv"),
+            "hello\t1\t2\t3\t1\ntwo words\t99\t99\t99\t1\nhello\t4\t5\t6\t2\n!!!\t88\t88\t88\t1\n\t77\t77\t77\t1\n",
+        )
+        .unwrap();
+        let s = StatisticsStore::open(&p, None);
+        let v = s.vocabulary.get("hello").unwrap();
+        assert_eq!(
+            (v.seen, v.committed, v.used, v.first_seen_day),
+            (4, 5, 6, 2)
+        );
+        assert_eq!(s.vocabulary.len(), 1);
         fs::remove_dir_all(p).unwrap();
     }
     #[test]

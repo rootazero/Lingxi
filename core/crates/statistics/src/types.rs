@@ -64,6 +64,15 @@ impl UsageDelta {
         d
     }
 }
+pub(crate) fn valid_word(s: &str) -> Option<String> {
+    let normalized = s.to_ascii_lowercase();
+    if normalized.is_empty() || !s.is_ascii() || words(s).as_slice() != [normalized.clone()] {
+        None
+    } else {
+        Some(normalized)
+    }
+}
+
 fn words(s: &str) -> Vec<String> {
     s.split(|c: char| !c.is_ascii_alphabetic() && c != '\'' && c != '-')
         .filter(|x| x.bytes().any(|b| b.is_ascii_alphabetic()))

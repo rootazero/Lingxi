@@ -282,3 +282,66 @@ mod remediation_tests {
         assert!(!s.vocabulary.contains_key("two"));
     }
 }
+
+#[cfg(test)]
+mod required_coverage_round2 {
+    use super::*;
+    #[test]
+    fn direct_candidate_week_boundary_and_all_summary_fields() {
+        let mut s = StatisticsStore::in_memory(None);
+        s.record_usage(
+            20261026,
+            UsageDelta::from_text("direct", EnglishCommitKind::Direct),
+        );
+        s.record_usage(
+            20261027,
+            UsageDelta::from_text("candidate", EnglishCommitKind::Candidate),
+        );
+        let x = s.summary(StatisticsDate {
+            today: 20261028,
+            rolling_week_start: 20261022,
+            current_week_start: 20261027,
+        });
+        assert_eq!(x.vocabulary.used, 1);
+        assert_eq!(x.vocabulary.committed, 1);
+        assert_eq!(x.vocabulary.seen, 2);
+        assert_eq!(x.vocabulary.familiar, 0);
+        assert_eq!(x.vocabulary.new_this_week, 1);
+    }
+    #[test]
+    fn every_vocabulary_counter_saturates() {
+        let mut s = StatisticsStore::in_memory(None);
+        s.vocabulary.insert(
+            "x".into(),
+            VocabularyEntry {
+                seen: u64::MAX,
+                committed: u64::MAX,
+                used: u64::MAX,
+                first_seen_day: 1,
+            },
+        );
+        let d = UsageDelta {
+            usage: Usage {
+                english_words: 2,
+                commits: 1,
+                ..Default::default()
+            },
+            english: vec![
+                EnglishCommit {
+                    word: "x".into(),
+                    kind: EnglishCommitKind::Candidate,
+                },
+                EnglishCommit {
+                    word: "x".into(),
+                    kind: EnglishCommitKind::Direct,
+                },
+            ],
+        };
+        s.record_usage(2, d);
+        let e = &s.vocabulary["x"];
+        assert_eq!(
+            (e.seen, e.committed, e.used),
+            (u64::MAX, u64::MAX, u64::MAX)
+        );
+    }
+}

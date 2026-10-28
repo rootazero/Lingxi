@@ -60,6 +60,9 @@ impl LevelTable {
                 || w.is_empty()
                 || !w.is_ascii()
                 || !w.chars().any(|c| c.is_ascii_alphabetic())
+                || !w
+                    .chars()
+                    .all(|c| c.is_ascii_alphabetic() || c == '\'' || c == '-')
                 || !w.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
                 || !w.chars().last().is_some_and(|c| c.is_ascii_alphabetic())
             {
@@ -156,7 +159,58 @@ mod remediation_levels {
     #[test]
     fn boundaries() {
         assert!(LevelTable::parse("A1\t---\n").is_err());
+        assert!(LevelTable::parse("A1\two!rd\n").is_err());
         let t = LevelTable::parse("A1\ta\nA2\tb\nB1\tc\nB2\td\nC1\te\nC2\tf\n").unwrap();
         assert_eq!(t.rows().len(), 6);
+    }
+}
+
+#[cfg(test)]
+mod summary_coverage_round2 {
+    #[test]
+    fn all_six_level_rows_have_expected_counts() {
+        let t = crate::LevelTable::parse("A1\ta\nA2\tb\nB1\tc\nB2\td\nC1\te\nC2\tf\n").unwrap();
+        let mut s = crate::StatisticsStore::in_memory(Some(t));
+        for _ in 0..3 {
+            s.record_exposure(20261028, "a");
+        }
+        s.record_usage(
+            20261028,
+            crate::UsageDelta::from_text("a", crate::EnglishCommitKind::Candidate),
+        );
+        s.record_usage(
+            20261028,
+            crate::UsageDelta::from_text("b", crate::EnglishCommitKind::Direct),
+        );
+        let rows = s
+            .summary(crate::StatisticsDate {
+                today: 20261028,
+                rolling_week_start: 20261022,
+                current_week_start: 20261027,
+            })
+            .vocabulary
+            .levels;
+        assert_eq!(
+            (
+                rows[0].total,
+                rows[0].seen,
+                rows[0].familiar,
+                rows[0].committed
+            ),
+            (1, 1, 1, 1)
+        );
+        assert_eq!(
+            (
+                rows[1].total,
+                rows[1].seen,
+                rows[1].familiar,
+                rows[1].committed
+            ),
+            (1, 1, 0, 0)
+        );
+        assert_eq!(
+            rows.iter().skip(2).map(|r| r.total).collect::<Vec<_>>(),
+            vec![0, 0, 0, 0]
+        );
     }
 }

@@ -1,15 +1,16 @@
 
-## Review round 1
+## Review round 2
 
-### Findings fixed
-- Shared `crate::valid_word` now enforces one ASCII word token while allowing case normalization. Both vocabulary loading and compaction reject empty, punctuation-only, multi-word, and non-ASCII keys; last valid snapshot wins.
-- Added `malformed_vocabulary_rows_are_ignored_after_valid_snapshot` covering malformed rows before/after a valid snapshot.
-- Compaction tests verify persisted values after reopen, threshold behavior, and temporary-file destination preservation. Usage compaction folds repeated days and preserves summed counters; vocabulary compaction folds repeated words and keeps the last snapshot.
-- Failed append/retry regression uses a deterministic missing nested path. It verifies pending usage remains after the failed append and that retry writes exactly once.
+### Evidence correction
+Replaced vacuous line-count-only tests with deterministic behavior tests:
+- `usage_compaction_has_exact_boundary_and_folds_repeated_days`: exactly 2,000 usage rows remain uncompact; the 2,001st row triggers compaction, reducing rows to 2,000; reopen verifies all 2,001 commits, including the repeated day aggregate.
+- `vocabulary_compaction_has_exact_boundary_and_last_snapshot`: exactly 4,000 vocabulary rows remain uncompact; the 4,001st duplicate normalized word triggers compaction to 4,000 rows; reopen verifies the latest snapshot for `hello`.
+- `compaction_failure_preserves_usage_and_retry_compacts`: a >2,000-row journal with a same-directory `.tmp` directory forces compaction failure; the original destination remains readable and intact, then removing the obstacle allows a successful retry.
 
-### Review validation
-- `cargo test -p statistics -- --test-threads=1`: passed, 17 tests and 0 doc-tests failures.
+### Validation
+- `cargo test -p statistics storage -- --test-threads=1`: 9 passed, 0 failed.
+- `cargo test -p statistics -- --test-threads=1`: 18 passed, 0 failed; doc-tests 0 passed.
 - `cargo fmt --check`: passed.
 - `git diff --check`: passed.
 
-Self-review: no blockers found. The test suite runs serially for temporary-directory cleanup stability. Crash injection between flush and rename remains an environment limitation; same-directory temporary files, destination preservation, and successful retry are covered.
+Self-review: no blockers found. The append-success/maintenance-compaction-failure path is covered by `compaction_failure_preserves_usage_and_retry_compacts`; the original journal remains readable after the failed maintenance operation. Crash injection between flush and rename remains an environment limitation.

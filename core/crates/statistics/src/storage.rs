@@ -226,18 +226,20 @@ mod tests {
         fs::remove_dir_all(p).unwrap()
     }
     #[test]
-    fn usage_compacts_above_threshold_to_one_row_per_day() {
+    fn usage_compaction_has_exact_boundary_and_folds_repeated_days() {
         let p = dir();
         let mut s = StatisticsStore::open(&p, None);
-        for i in 0..2001 {
-            s.record_usage(i, UsageDelta::from_text("x", EnglishCommitKind::Direct));
+        for day in 1..=2000 {
+            s.record_usage(day, UsageDelta::from_text("x", EnglishCommitKind::Direct));
         }
         s.persist().unwrap();
-        let rows = fs::read_to_string(p.join("usage-v1.tsv"))
-            .unwrap()
-            .lines()
-            .count();
-        assert_eq!(rows, 2001);
+        assert_eq!(
+            fs::read_to_string(p.join("usage-v1.tsv"))
+                .unwrap()
+                .lines()
+                .count(),
+            2000
+        );
         s.record_usage(1, UsageDelta::from_text("x", EnglishCommitKind::Direct));
         s.persist().unwrap();
         assert_eq!(
@@ -245,8 +247,85 @@ mod tests {
                 .unwrap()
                 .lines()
                 .count(),
+            2000
+        );
+        let r = StatisticsStore::open(&p, None);
+        assert_eq!(
+            r.summary(StatisticsDate {
+                today: 1,
+                rolling_week_start: 0,
+                current_week_start: 0
+            })
+            .usage
+            .total
+            .commits,
             2001
         );
+        fs::remove_dir_all(p).unwrap();
+    }
+
+    #[test]
+    fn compaction_failure_preserves_usage_and_retry_compacts() {
+        let p = dir();
+        let path = p.join("usage-v1.tsv");
+        let mut text = String::new();
+        for day in 1..=2001 {
+            text.push_str(&format!("{day}\t1\t0\t0\t1\n"));
+        }
+        fs::write(&path, text).unwrap();
+        fs::create_dir(path.with_extension("tsv.tmp")).unwrap();
+        let mut s = StatisticsStore::open(&p, None);
+        assert!(s.persist().is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 2001);
+        assert_eq!(
+            StatisticsStore::open(&p, None)
+                .summary(StatisticsDate {
+                    today: 1,
+                    rolling_week_start: 0,
+                    current_week_start: 0
+                })
+                .usage
+                .total
+                .commits,
+            2001
+        );
+        fs::remove_dir(path.with_extension("tsv.tmp")).unwrap();
+        s.persist().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 2001);
+        fs::remove_dir_all(p).unwrap();
+    }
+
+    #[test]
+    fn vocabulary_compaction_has_exact_boundary_and_last_snapshot() {
+        let p = dir();
+        let mut s = StatisticsStore::open(&p, None);
+        for i in 0..4000 {
+            if i == 0 {
+                s.record_exposure(i, "hello");
+            } else {
+                let word = format!("word{}", key(i as usize));
+                s.record_exposure(i, &word);
+            }
+        }
+        s.persist().unwrap();
+        assert_eq!(
+            fs::read_to_string(p.join("english-vocabulary-v1.tsv"))
+                .unwrap()
+                .lines()
+                .count(),
+            4000
+        );
+        s.record_exposure(4000, "hello");
+        s.persist().unwrap();
+        let r = StatisticsStore::open(&p, None);
+        assert_eq!(
+            fs::read_to_string(p.join("english-vocabulary-v1.tsv"))
+                .unwrap()
+                .lines()
+                .count(),
+            4000
+        );
+        assert_eq!(r.vocabulary.get("hello").unwrap().seen, 2);
         fs::remove_dir_all(p).unwrap();
     }
     #[test]
@@ -269,23 +348,7 @@ mod tests {
         );
         fs::remove_dir_all(p).unwrap();
     }
-    #[test]
-    fn vocabulary_compacts_above_threshold_to_one_row_per_word() {
-        let p = dir();
-        let mut s = StatisticsStore::open(&p, None);
-        for i in 0..4001 {
-            s.record_exposure(i, &format!("word{}", key(i as usize)));
-        }
-        s.persist().unwrap();
-        assert_eq!(
-            fs::read_to_string(p.join("english-vocabulary-v1.tsv"))
-                .unwrap()
-                .lines()
-                .count(),
-            4001
-        );
-        fs::remove_dir_all(p).unwrap();
-    }
+
     #[test]
     fn failed_append_keeps_all_pending_data_and_retry_has_no_duplicate() {
         let p = dir();

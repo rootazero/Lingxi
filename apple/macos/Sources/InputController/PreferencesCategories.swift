@@ -101,9 +101,11 @@ public enum PreferencesCategory: String, CaseIterable, Sendable {
             ]
         case .statistics:
             return [
-                "learningDataDirectory",
-                "learningDataFootprint",
-                "statisticsUnavailable"
+                "StatisticsPage",
+                "StatisticsPage.scrollView",
+                "StatisticsPage.usageTable",
+                "StatisticsPage.vocabularyTable",
+                "StatisticsPage.cefrTable"
             ]
         case .advanced:
             return [

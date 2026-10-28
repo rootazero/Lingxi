@@ -193,10 +193,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         dictionaryAvailabilityLabel.stringValue = dictionary.note
         refreshDictionaryControls()
 
-        // 统计页由真实 typed snapshot 驱动；学习目录与占用显示在页面底部。
-        let statistics = Self.learningDataStatus(configStore: configStore)
-        statisticsDirectoryLabel.stringValue = statistics.directory
-        statisticsFootprintLabel.stringValue = statistics.footprint
+        // 统计页由 StatisticsPageView 直接承载真实快照与本机数据状态。
 
         // 高级：路径与不可用能力说明。
         advancedStatusLabel.textColor = .secondaryLabelColor
@@ -486,9 +483,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let exportExtensionDictionaryButton = NSButton(title: "导出已启用扩展词库", target: nil, action: nil)
     private let dictionaryManagementStatusLabel = NSTextField(labelWithString: "")
     private var dictionarySnapshot: DictionaryLibrarySnapshot?
-    private let statisticsDirectoryLabel = NSTextField(labelWithString: "")
-    private let statisticsFootprintLabel = NSTextField(labelWithString: "")
-    private let statisticsAvailabilityLabel = NSTextField(labelWithString: "")
+    // 统计页由 StatisticsPageView 直接承载真实快照与本机数据状态。
     private let advancedStatusLabel = NSTextField(labelWithString: "")
     private let cloudTuningNote = NSTextField(labelWithString: "")
     private let aboutVersionLabel = NSTextField(labelWithString: "")
@@ -793,7 +788,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         // 只读行统一用 wrapping label，避免长路径撑破布局。
         for label in [candidateThemeNote, candidateLayoutNote, pageKeyMappingNote,
                       dictionaryPathLabel, dictionarySourceLabel, dictionaryAvailabilityLabel,
-                      statisticsDirectoryLabel, statisticsFootprintLabel, statisticsAvailabilityLabel,
+                      dictionaryPathLabel, dictionarySourceLabel, dictionaryAvailabilityLabel,
                       advancedStatusLabel, cloudTuningNote, aboutVersionLabel, aboutLicenseLabel,
                       aboutUpdateNote] {
             label.textColor = .secondaryLabelColor
@@ -883,10 +878,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         ])
 
 
+        let statistics = Self.learningDataStatus(configStore: configStore)
         let statisticsSection = StatisticsPageView.render(
             snapshot: (try? InputController.active?.bridge?.statistics()) ?? .unavailable,
-            dataDirectory: statisticsDirectoryLabel.stringValue,
-            footprint: statisticsFootprintLabel.stringValue)
+            dataDirectory: statistics.directory,
+            footprint: statistics.footprint)
 
 
         let advancedSection = PreferencesRowFactory.section(title: "文件位置", rows: [

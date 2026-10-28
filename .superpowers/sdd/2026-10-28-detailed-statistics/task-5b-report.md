@@ -1,38 +1,36 @@
 
-## Verification resumed after FFI rebuild
+## Independent review fixes and final GREEN verification
 
-Memory pressure was clear (72% free). Rebuilt the worktree archive:
+Applied all three review findings:
 
-```text
-cargo build --release -p ffi
-```
+1. Updated `PreferencesSidebarTests` to require `StatisticsPage` and `StatisticsPage.usageTable`, and explicitly assert that `statisticsUnavailable` is absent.
+2. Removed the superseded `statisticsDirectoryLabel`, `statisticsFootprintLabel`, and `statisticsAvailabilityLabel` declarations and all related styling/refresh references. The page now obtains directory and footprint values as local values when it is rendered.
+3. Added `testFixtureStatisticsPageKeepsUsageWhenLevelsAreUnavailable`. It uses an available snapshot with `levelsAvailable == false`, verifies usage remains visible, verifies `等级词表不可用`, and rejects a fabricated zero-level row. Existing fully unavailable coverage remains.
 
-Result: PASS; release `ffi` built in 12.17s, including the `statistics` crate.
-
-The first focused Swift run then exposed and fixed owned UI-test issues: Swift 6 type-check complexity, missing `@MainActor` test isolation, and AppKit accessibility getter usage. A subsequent focused run exposed a real unavailable-state assertion gap; `StatisticsPageView` now explicitly renders `等级词表不可用` when CEFR data is unavailable.
-
-GREEN focused result:
+Final GREEN verification:
 
 ```text
 cd apple/macos; swift test --filter StatisticsPageViewTests
 ```
 
-Result: PASS — `StatisticsPageViewTests`: 2 tests, 0 failures. The package reported other test targets as selected with 0 tests, as expected for the filter.
-
-Relevant navigation result:
+PASS — 3 tests, 0 failures.
 
 ```text
-cd apple/macos; swift test --filter NavigationTests
+cd apple/macos; swift test
 ```
 
-Result: PASS — `NavigationTests.xctest`: 76 tests, 0 failures, including the 2 statistics page tests.
-
-Build result:
+PASS — full package suite completed successfully with 0 failures. The package output reported every XCTest target as passed; the final targets included AIProviderTests 67, AIHostBridgeTests 128, and NavigationTests including the three statistics tests. Swift Testing suites also passed.
 
 ```text
 cd apple/macos; swift build
 ```
 
-Result: PASS — build complete.
+PASS — build complete.
 
-Final verification also ran `git diff --check`: PASS. The verification fix is limited to the owned statistics page and fixture test. Remaining concern: independent review is still required before Task 5B acceptance; unrelated pre-existing Swift actor warnings remain outside this scope.
+```text
+git diff --check
+```
+
+PASS — no whitespace errors.
+
+No Line A, Rust, resource, build, or bundle files were changed. Task 5B remains pending independent re-review and is not claimed accepted.

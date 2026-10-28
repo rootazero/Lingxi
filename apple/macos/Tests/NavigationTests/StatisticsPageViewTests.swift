@@ -34,6 +34,15 @@ final class StatisticsPageViewTests: XCTestCase {
         }
     }
 
+    func testFixtureStatisticsPageKeepsUsageWhenLevelsAreUnavailable() {
+        let base = fixture()
+        let partial = StatisticsSnapshot(available: true, levelsAvailable: false, usage: base.usage, vocabulary: base.vocabulary)
+        let view = StatisticsPageView.render(snapshot: partial, dataDirectory: "/tmp/fixture-learn", footprint: "fixture")
+        let text = allViews(in: view).compactMap { ($0 as? NSTextField)?.stringValue }.joined(separator: "|")
+        XCTAssertTrue(text.contains("123,456"))
+        XCTAssertTrue(text.contains("等级词表不可用"))
+        XCTAssertFalse(text.contains("不可用|0|0|0|0"))
+    }
     func testFixtureStatisticsPageHandlesUnavailableAndNarrowWidthWithoutClipping() {
         let view = StatisticsPageView.render(snapshot: .unavailable, dataDirectory: "/tmp/fixture-learn", footprint: "fixture")
         view.frame = NSRect(x: 0, y: 0, width: 320, height: 480)

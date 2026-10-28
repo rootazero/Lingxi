@@ -15,11 +15,11 @@ pub struct Usage {
     pub commits: u64,
 }
 impl Usage {
-    pub fn add_assign(&mut self, o: Usage) {
-        self.hanzi = self.hanzi.saturating_add(o.hanzi);
-        self.chinese_words = self.chinese_words.saturating_add(o.chinese_words);
-        self.english_words = self.english_words.saturating_add(o.english_words);
-        self.commits = self.commits.saturating_add(o.commits)
+    pub fn add_assign(&mut self, x: Usage) {
+        self.hanzi = self.hanzi.saturating_add(x.hanzi);
+        self.chinese_words = self.chinese_words.saturating_add(x.chinese_words);
+        self.english_words = self.english_words.saturating_add(x.english_words);
+        self.commits = self.commits.saturating_add(x.commits)
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -65,7 +65,7 @@ impl UsageDelta {
 }
 fn words(s: &str) -> Vec<String> {
     s.split(|c: char| !c.is_ascii_alphabetic() && c != '\'' && c != '-')
-        .filter(|w| w.bytes().any(|b| b.is_ascii_alphabetic()))
+        .filter(|x| x.bytes().any(|b| b.is_ascii_alphabetic()))
         .map(str::to_ascii_lowercase)
         .collect()
 }
@@ -114,34 +114,34 @@ impl StatisticsStore {
             ..Default::default()
         }
     }
-    pub fn set_enabled(&mut self, e: bool) {
-        self.enabled = e
+    pub fn set_enabled(&mut self, x: bool) {
+        self.enabled = x
     }
-    pub fn record_usage(&mut self, day: DayKey, d: UsageDelta) {
+    pub fn record_usage(&mut self, d: DayKey, x: UsageDelta) {
         if !self.enabled {
             return;
         }
-        self.usage.entry(day).or_default().add_assign(d.usage);
-        for x in d.english {
-            let v = self.vocabulary.entry(x.word).or_insert(VocabularyEntry {
-                first_seen_day: day,
+        self.usage.entry(d).or_default().add_assign(x.usage);
+        for c in x.english {
+            let v = self.vocabulary.entry(c.word).or_insert(VocabularyEntry {
+                first_seen_day: d,
                 ..Default::default()
             });
             v.seen += 1;
-            if x.kind == EnglishCommitKind::Candidate {
+            if c.kind == EnglishCommitKind::Candidate {
                 v.committed += 1
             } else {
                 v.used += 1
             }
         }
     }
-    pub fn record_exposure(&mut self, day: DayKey, w: &str) {
+    pub fn record_exposure(&mut self, d: DayKey, w: &str) {
         if !self.enabled {
             return;
         }
         if let Some(w) = words(w).into_iter().next() {
             let v = self.vocabulary.entry(w).or_insert(VocabularyEntry {
-                first_seen_day: day,
+                first_seen_day: d,
                 ..Default::default()
             });
             v.seen += 1
@@ -168,13 +168,13 @@ impl StatisticsStore {
             levels_available: self.levels.is_some(),
             ..Default::default()
         };
-        for e in self.vocabulary.values() {
-            v.seen += u64::from(e.seen > 0);
-            v.familiar += u64::from(e.seen >= 3);
-            v.committed += u64::from(e.committed > 0);
-            v.used += u64::from(e.used > 0);
+        for x in self.vocabulary.values() {
+            v.seen += u64::from(x.seen > 0);
+            v.familiar += u64::from(x.seen >= 3);
+            v.committed += u64::from(x.committed > 0);
+            v.used += u64::from(x.used > 0);
             v.new_this_week +=
-                u64::from(e.first_seen_day >= d.current_week_start && e.first_seen_day <= d.today)
+                u64::from(x.first_seen_day >= d.current_week_start && x.first_seen_day <= d.today)
         }
         if let Some(t) = &self.levels {
             v.levels = t.summarize(&self.vocabulary)
@@ -183,5 +183,56 @@ impl StatisticsStore {
             usage: u,
             vocabulary: v,
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn aggregation_counts_text_and_windows() {
+        let d = UsageDelta::from_text(
+            "你好 world don't state-of-the-art 123中A",
+            EnglishCommitKind::Direct,
+        );
+        assert_eq!(d.usage.hanzi, 3);
+        assert_eq!(d.usage.chinese_words, 2);
+        assert_eq!(d.usage.english_words, 4);
+        assert_eq!(d.usage.commits, 1);
+        let mut s = StatisticsStore::in_memory(None);
+        s.record_usage(20261028, d);
+        s.record_usage(
+            20261027,
+            UsageDelta::from_text("再见", EnglishCommitKind::Candidate),
+        );
+        let x = s.summary(StatisticsDate {
+            today: 20261028,
+            rolling_week_start: 20261022,
+            current_week_start: 20261027,
+        });
+        assert_eq!(x.usage.recent_7_days.commits, 2);
+        assert_eq!(x.usage.active_days, 2);
+        assert_eq!(x.usage.first_day, Some(20261027));
+    }
+    #[test]
+    fn thresholds_and_saturation() {
+        let mut u = Usage {
+            hanzi: u64::MAX,
+            ..Default::default()
+        };
+        u.add_assign(Usage {
+            hanzi: 1,
+            ..Default::default()
+        });
+        assert_eq!(u.hanzi, u64::MAX);
+        let mut s = StatisticsStore::in_memory(None);
+        for _ in 0..3 {
+            s.record_exposure(20261028, "Hello")
+        }
+        let x = s.summary(StatisticsDate {
+            today: 20261028,
+            rolling_week_start: 0,
+            current_week_start: 20261027,
+        });
+        assert_eq!((x.vocabulary.seen, x.vocabulary.familiar), (1, 1));
     }
 }

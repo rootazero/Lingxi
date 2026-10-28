@@ -1,9 +1,8 @@
 use crate::types::VocabularyEntry;
 use std::collections::BTreeMap;
 use thiserror::Error;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
-enum CefrLevel {
+enum L {
     A1,
     A2,
     B1,
@@ -11,16 +10,16 @@ enum CefrLevel {
     C1,
     C2,
 }
-impl CefrLevel {
-    const ALL: [Self; 6] = [Self::A1, Self::A2, Self::B1, Self::B2, Self::C1, Self::C2];
-    fn label(self) -> &'static str {
+impl L {
+    const ALL: [L; 6] = [L::A1, L::A2, L::B1, L::B2, L::C1, L::C2];
+    fn s(self) -> &'static str {
         match self {
-            Self::A1 => "A1",
-            Self::A2 => "A2",
-            Self::B1 => "B1",
-            Self::B2 => "B2",
-            Self::C1 => "C1",
-            Self::C2 => "C2",
+            L::A1 => "A1",
+            L::A2 => "A2",
+            L::B1 => "B1",
+            L::B2 => "B2",
+            L::C1 => "C1",
+            L::C2 => "C2",
         }
     }
 }
@@ -34,7 +33,7 @@ pub struct VocabularyLevel {
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LevelTable {
-    words: BTreeMap<String, CefrLevel>,
+    words: BTreeMap<String, L>,
 }
 #[derive(Debug, Error, Eq, PartialEq)]
 pub enum StatisticsError {
@@ -44,75 +43,109 @@ pub enum StatisticsError {
     InvalidLevel(String),
 }
 impl LevelTable {
-    pub fn parse(input: &str) -> Result<Self, StatisticsError> {
+    pub fn parse(s: &str) -> Result<Self, StatisticsError> {
         let mut words = BTreeMap::new();
-        for line in input
+        for line in s
             .lines()
-            .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+            .filter(|x| !x.trim().is_empty() && !x.trim_start().starts_with('#'))
         {
             let mut p = line.split('\t');
-            let level = p
+            let a = p
                 .next()
                 .ok_or_else(|| StatisticsError::InvalidRow(line.into()))?;
-            let word = p
+            let w = p
                 .next()
                 .ok_or_else(|| StatisticsError::InvalidRow(line.into()))?;
             if p.next().is_some()
-                || word.is_empty()
-                || !word.is_ascii()
-                || !word
+                || w.is_empty()
+                || !w.is_ascii()
+                || !w
                     .chars()
                     .all(|c| c.is_ascii_alphabetic() || c == '\'' || c == '-')
             {
                 return Err(StatisticsError::InvalidRow(line.into()));
             }
-            let l = match level {
-                "A1" => CefrLevel::A1,
-                "A2" => CefrLevel::A2,
-                "B1" => CefrLevel::B1,
-                "B2" => CefrLevel::B2,
-                "C1" => CefrLevel::C1,
-                "C2" => CefrLevel::C2,
-                _ => return Err(StatisticsError::InvalidLevel(level.into())),
+            let l = match a {
+                "A1" => L::A1,
+                "A2" => L::A2,
+                "B1" => L::B1,
+                "B2" => L::B2,
+                "C1" => L::C1,
+                "C2" => L::C2,
+                _ => return Err(StatisticsError::InvalidLevel(a.into())),
             };
-            let w = word.to_ascii_lowercase();
+            let w = w.to_ascii_lowercase();
             words
                 .entry(w)
-                .and_modify(|old| {
-                    if l < *old {
-                        *old = l
+                .and_modify(|x| {
+                    if l < *x {
+                        *x = l
                     }
                 })
                 .or_insert(l);
         }
         Ok(Self { words })
     }
-    pub fn level(&self, word: &str) -> Option<String> {
+    pub fn level(&self, w: &str) -> Option<String> {
         self.words
-            .get(&word.to_ascii_lowercase())
-            .map(|l| l.label().into())
+            .get(&w.to_ascii_lowercase())
+            .map(|x| x.s().into())
     }
-    pub(crate) fn summarize(
-        &self,
-        entries: &BTreeMap<String, VocabularyEntry>,
-    ) -> Vec<VocabularyLevel> {
-        CefrLevel::ALL
+    pub fn rows(&self) -> Vec<VocabularyLevel> {
+        L::ALL
             .into_iter()
-            .map(|l| {
-                let mut row = VocabularyLevel {
-                    level: l.label().into(),
-                    ..Default::default()
-                };
-                for (word, e) in entries {
-                    if self.words.get(word) == Some(&l) {
-                        row.total += 1;
-                        row.seen += u64::from(e.seen > 0);
-                        row.familiar += u64::from(e.seen >= 3);
-                        row.committed += u64::from(e.committed > 0)
-                    }
-                }
-                row
+            .map(|l| VocabularyLevel {
+                level: l.s().into(),
+                ..Default::default()
             })
             .collect()
+    }
+    pub(crate) fn summarize(&self, e: &BTreeMap<String, VocabularyEntry>) -> Vec<VocabularyLevel> {
+        L::ALL
+            .into_iter()
+            .map(|l| {
+                let mut r = VocabularyLevel {
+                    level: l.s().into(),
+                    ..Default::default()
+                };
+                for (w, x) in e {
+                    if self.words.get(w) == Some(&l) {
+                        r.total += 1;
+                        r.seen += u64::from(x.seen > 0);
+                        r.familiar += u64::from(x.seen >= 3);
+                        r.committed += u64::from(x.committed > 0)
+                    }
+                }
+                r
+            })
+            .collect()
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn parses_levels_and_lowest_duplicate() {
+        let t = LevelTable::parse(
+            "A1\tHello\nA2\tworld\nB1\tstate-of-the-art\nB2\tfoo\nC1\tbar\nC2\tbaz\nC2\thello\n",
+        )
+        .unwrap();
+        assert_eq!(t.rows().len(), 6);
+        assert_eq!(t.level("HELLO"), Some("A1".into()));
+    }
+    #[test]
+    fn rejects_bad_rows_and_missing_levels() {
+        assert!(LevelTable::parse("D1\tword\n").is_err());
+        assert!(LevelTable::parse("A1\tword\textra\n").is_err());
+        assert!(
+            !crate::StatisticsStore::in_memory(None)
+                .summary(crate::StatisticsDate {
+                    today: 1,
+                    rolling_week_start: 0,
+                    current_week_start: 0
+                })
+                .vocabulary
+                .levels_available
+        );
     }
 }

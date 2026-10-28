@@ -12,7 +12,7 @@ import KeyEventNormalizer
 import RustHostBridge
 import RustHostBridgeFFI
 
-private enum StatisticsCommitKind: UInt32 {
+internal enum StatisticsCommitKind: UInt32 {
     case candidate = 0
     case direct = 1
 }
@@ -105,8 +105,8 @@ public final class InputController: IMKInputController {
     let panel: CandidatePanelController
     let bridge: RustHostBridge?
     private let bridgeError: BridgeError?
-    private var statisticsExposureTracker = StatisticsExposureTracker()
-    private var statisticsDayCache: (day: UInt32, nextRefresh: Date)?
+    internal var statisticsExposureTracker = StatisticsExposureTracker()
+    internal var statisticsDayCache: (day: UInt32, nextRefresh: Date)?
     private var inputEpoch: UInt64 = 0
 
 
@@ -145,7 +145,7 @@ public final class InputController: IMKInputController {
     ///
     /// 仅用于隐私热路径的保守回落：从未成功装载时按“无配置”处理，
     /// 禁止 AI 与学习，但 **L1 输入照常**。
-    private(set) var configMirrorLoaded: Bool = false
+    internal var configMirrorLoaded: Bool = false
     
     /// 当前输入模式（中文/英文）。`internal` 仅供同模块测试驱动英文路径；生产只经
     /// ``toggleInputMode()`` 修改。
@@ -504,7 +504,7 @@ public final class InputController: IMKInputController {
     /// 最近一次隐私判定（纯本地、只读当前有限上下文；不新读整文档）。
     /// `aiAllowed == false` → 不发起/取消云端 L2/L3 并清掉当前 L2 投影；
     /// `learningAllowed == false` → `bridge.setLearningEnabled(false)`。L1 输入始终照常。
-    var lastPrivacyDecision: InputPrivacyDecision?
+    internal var lastPrivacyDecision: InputPrivacyDecision?
     /// L2 用户偏好（Task 6）。生产环境由 `init` 装填默认 `L2SettingsStore()`；
     /// 测试可通过 `replaceL2SettingsStore(_:)` 注入临时目录。`applyL2Settings` 成功后才
     /// 更新 `currentL2Config` / `currentL2Consent`。
@@ -3232,7 +3232,7 @@ public final class InputController: IMKInputController {
         nonisolated(unsafe) let controller = self
         MainActor.assumeIsolated { controller.l3CommitObserver?.invalidate(reason: reason) }
     }
-    private func commitGeneratedText(_ text: String, client: (any IMKTextInput)?, kind: StatisticsCommitKind = .direct) {
+    internal func commitGeneratedText(_ text: String, client: (any IMKTextInput)?, kind: StatisticsCommitKind = .direct) {
         guard let client else { invalidateL3ProducedSpans(reason: 1); return }
         let secure = SecureInputState.isSecure()
         let expectedStart = L3CommitObserver.insertionStart(IMKProducedSpanReadback(client: client))
@@ -3339,14 +3339,14 @@ public final class InputController: IMKInputController {
         return receipt
     }
 
-    private func updateStatisticsDayIfNeeded(now: Date = Date()) {
+    internal func updateStatisticsDayIfNeeded(now: Date = Date()) {
         if let cached = statisticsDayCache, now < cached.nextRefresh { return }
         let day = StatisticsDate.now(date: now).today
         let next = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: now)) ?? now.addingTimeInterval(86_400)
         statisticsDayCache = (day, next)
         try? bridge?.setStatisticsDay(day)
     }
-    private func recordVisibleEnglishCandidates(frame: FrameSnapshot, indices: [UInt32]) {
+    internal func recordVisibleEnglishCandidates(frame: FrameSnapshot, indices: [UInt32]) {
         guard !SecureInputState.isSecure(),
               lastPrivacyDecision?.learningAllowed == true,
               let bridge else { return }

@@ -12,6 +12,50 @@ import KeyEventNormalizer
 import RustHostBridge
 import RustHostBridgeFFI
 
+/// Deduplicates English exposure writes for one published engine generation.
+struct StatisticsExposureTracker {
+    private var recorded: Set<String> = []
+    private var currentGeneration: UInt64?
+    private struct Key: Hashable { let generation: UInt64; let word: String }
+
+    mutating func shouldRecord(generation: UInt64, word: String) -> Bool {
+        if currentGeneration != generation {
+            recorded.removeAll(keepingCapacity: true)
+            currentGeneration = generation
+        }
+        return recorded.insert(word).inserted
+    }
+
+    var recordedWordCount: Int { recorded.count }
+
+    mutating func recordPresented(generation: UInt64, candidates: [String], presentationSucceeded: Bool) -> Bool {
+        guard presentationSucceeded else { return false }
+        var recordedAny = false
+        for word in candidates where shouldRecord(generation: generation, word: word) { recordedAny = true }
+        return recordedAny
+    }
+}
+
+enum StatisticsBundleResources {
+    static func areValid(in directory: URL) -> Bool {
+        let levels = directory.appendingPathComponent("levels-en.tsv")
+        let notice = directory.appendingPathComponent("NOTICE-levels-en.txt")
+        guard FileManager.default.isReadableFile(atPath: levels.path),
+              FileManager.default.isReadableFile(atPath: notice.path),
+              let levelsText = try? String(contentsOf: levels, encoding: .utf8),
+              let noticeText = try? String(contentsOf: notice, encoding: .utf8),
+              !levelsText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        guard noticeText.localizedCaseInsensitiveContains("CEFR-J 1.5"),
+              noticeText.localizedCaseInsensitiveContains("Octanove 1.0") else { return false }
+        return levelsText.split(whereSeparator: \.isNewline).filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("#") && !$0.trimmingCharacters(in: .whitespaces).isEmpty }.allSatisfy { line in
+            let columns = line.split(separator: "\t", omittingEmptySubsequences: false)
+            return columns.count >= 2
+                && ["A1", "A2", "B1", "B2", "C1", "C2"].contains(String(columns[0]))
+                && !columns[1].trimmingCharacters(in: .whitespaces).isEmpty
+        }
+    }
+}
+
 /// Track A 输入控制器：把 IMK 回调接到「归一化 → 消费判定 → 会话状态机 → 文档写入 / 面板」。
 ///
 /// ## 执行上下文（决策 D1）
@@ -58,6 +102,7 @@ public final class InputController: IMKInputController {
     let panel: CandidatePanelController
     let bridge: RustHostBridge?
     private let bridgeError: BridgeError?
+    private var statisticsExposureTracker = StatisticsExposureTracker()
     private var inputEpoch: UInt64 = 0
 
     var session: ClientSession?
@@ -1073,7 +1118,7 @@ public final class InputController: IMKInputController {
             panel.setLeadEnglish(nil)
         }
         clearSupplementFocus()
-        commitGeneratedText(text, client: client)
+        commitGeneratedText(text, client: client, kind: 1)
         return true
     }
 
@@ -2550,6 +2595,7 @@ public final class InputController: IMKInputController {
         // 命中敏感规则时先把 learning 关掉，否则这一笔输入会先被学习再说。
         refreshPrivacyPolicy(client: hostContext.sync { session?.client })
         let frame = hostContext.sync { () -> FrameSnapshot? in
+            try? bridge?.setStatisticsDay(StatisticsDate.now().today)
             guard let frame = bridge?.process(semantic) else { return nil }
             if frame.error != nil {
                 // 非 OK 帧一律不消费；损坏的引擎状态按其既有语义复位后继续。
@@ -3179,7 +3225,7 @@ public final class InputController: IMKInputController {
         nonisolated(unsafe) let controller = self
         MainActor.assumeIsolated { controller.l3CommitObserver?.invalidate(reason: reason) }
     }
-    private func commitGeneratedText(_ text: String, client: (any IMKTextInput)?) {
+    private func commitGeneratedText(_ text: String, client: (any IMKTextInput)?, kind: UInt32 = 0) {
         guard let client else { invalidateL3ProducedSpans(reason: 1); return }
         let secure = SecureInputState.isSecure()
         let expectedStart = L3CommitObserver.insertionStart(IMKProducedSpanReadback(client: client))
@@ -3190,6 +3236,7 @@ public final class InputController: IMKInputController {
         let receipt = OwnCommitReceipt.capture(text: text, client: client, secure: secure)
         let generation = max(hostContext.sync { lastAppliedGeneration }, 1)
         recordL3Commit(receipt, expectedStart: expectedStart, generation: generation, client: client, secure: secure)
+        try? bridge?.recordTextCommit(text, kind: kind)
         // 直写上屏也是「自己提交的文本」：记入本地上下文并立即收紧策略，
         // 使紧随其后的 Rust process（char / space …）在敏感上下文下不入词库。
         recordOwnCommittedText(text)
@@ -3281,7 +3328,21 @@ public final class InputController: IMKInputController {
         return receipt
     }
 
-    /// Panel-only refresh may clear the visible snapshot while an AI publication remains
+    private func recordVisibleEnglishCandidates(frame: FrameSnapshot, indices: [UInt32]) {
+        guard !SecureInputState.isSecure(),
+              lastPrivacyDecision?.learningAllowed == true,
+              let bridge else { return }
+        for index in indices {
+            let relative = Int(index) - Int(frame.windowStart)
+            guard relative >= 0, relative < frame.candidates.count else { continue }
+            let item = frame.candidates[relative]
+            guard item.isEnglish,
+                  statisticsExposureTracker.shouldRecord(generation: frame.generation, word: item.text) else { continue }
+            try? bridge.recordEnglishExposure(generation: frame.generation, word: item.text)
+        }
+    }
+
+
     /// installed. Rebind that snapshot from the publication before asking V2 to reconcile;
     /// otherwise `navigateV2` correctly rejects the missing snapshot and the first expand
     /// key is consumed without changing the viewport.
@@ -3396,6 +3457,7 @@ public final class InputController: IMKInputController {
             let indices = MainActor.assumeIsolated { panel.visibleAbsoluteIndices }
             let visible = visibleSnapshot(frame: frame, indices: indices)
             MainActor.assumeIsolated { panel.show(frame: frame, cursorRect: cursor, targetScreen: Self.screen(containing: cursor), visible: visible) }
+            recordVisibleEnglishCandidates(frame: frame, indices: indices)
             return
         }
         do {
@@ -3423,6 +3485,7 @@ public final class InputController: IMKInputController {
             applyNavigation(frame: result.frame, viewport: result.viewport,
                 visible: visibleSnapshot(frame: result.frame, indices: result.viewport.items.map(\.absoluteIndex)),
                 numberMetrics: values.numberMetrics, client: client)
+            recordVisibleEnglishCandidates(frame: result.frame, indices: result.viewport.items.map(\.absoluteIndex))
         } catch {
             CandidatePanelDebugTrace.write("[display.fail] error=\(String(describing: error)) expanded=\(MainActor.assumeIsolated { panel.isExpanded })")
             // 不生成零宽占位或以 FFI 的 45 项冒充可见集合。

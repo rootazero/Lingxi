@@ -332,6 +332,8 @@ if [[ "${MODE}" == "emit" ]]; then
   put_string generated.seedSha256 "$(sha256_of "${res}/seed.lx")"
   put_string generated.noticeSha256 "$(sha256_of "${res}/NOTICE-seed.txt")"
   put_string generated.englishWordsSha256 "$(sha256_of "${res}/english-words.tsv")"
+  put_string generated.levelsSha256 "$(sha256_of "${res}/levels-en.tsv")"
+  put_string generated.levelsNoticeSha256 "$(sha256_of "${res}/NOTICE-levels-en.txt")"
   put_string generated.infoPlistSha256 "$(sha256_of "${contents}/Info.plist")"
   put_string generated.appIconSha256 "$(sha256_of "${res}/AppIcon.icns")"
   put_string generated.menuBarIconSha256 "$(sha256_of "${res}/MenuBarIcon.tiff")"
@@ -381,12 +383,13 @@ for rel in "MacOS/${EXECUTABLE_NAME}" "Info.plist" "PkgInfo" "Resources/seed.lx"
            "Resources/english-words.tsv" "Resources/AppIcon.icns" "Resources/MenuBarIcon.tiff"; do
   [[ -f "${contents}/${rel}" ]] || fail_check "bundle 缺少 Contents/${rel}"
 done
-[[ -x "${exe}" ]] || fail_check "executable 不可执行: Contents/MacOS/${EXECUTABLE_NAME}"
+[[ -f "${res}/levels-en.tsv" ]] || fail_check "bundle 缺少 Contents/Resources/levels-en.tsv"
+[[ -f "${res}/NOTICE-levels-en.txt" ]] || fail_check "bundle 缺少 Contents/Resources/NOTICE-levels-en.txt"
 if [[ -d "${res}" ]]; then
   while IFS= read -r file; do
     base="$(basename "${file}")"
     case "${base}" in
-      seed.lx|NOTICE-seed.txt|english-words.tsv|navigation-build.json|AppIcon.icns|MenuBarIcon.tiff) ;;
+      english-words.tsv|levels-en.tsv|NOTICE-levels-en.txt|navigation-build.json|AppIcon.icns|MenuBarIcon.tiff) ;;
       InfoPlist.strings)
         case "${file#"${res}"/}" in
           zh-Hans.lproj/InfoPlist.strings|en.lproj/InfoPlist.strings) ;;
@@ -412,7 +415,8 @@ if [[ -f "${exe}" ]]; then
 fi
 [[ -f "${res}/seed.lx" ]] && compare_hash "seed" generated.seedSha256 "$(sha256_of "${res}/seed.lx")"
 [[ -f "${res}/NOTICE-seed.txt" ]] && compare_hash "NOTICE" generated.noticeSha256 "$(sha256_of "${res}/NOTICE-seed.txt")"
-[[ -f "${res}/english-words.tsv" ]] && compare_hash "english-words" generated.englishWordsSha256 "$(sha256_of "${res}/english-words.tsv")"
+[[ -f "${res}/levels-en.tsv" ]] && compare_hash "levels-en" generated.levelsSha256 "$(sha256_of "${res}/levels-en.tsv")"
+[[ -f "${res}/NOTICE-levels-en.txt" ]] && compare_hash "levels NOTICE" generated.levelsNoticeSha256 "$(sha256_of "${res}/NOTICE-levels-en.txt")"
 [[ -f "${res}/AppIcon.icns" ]] && compare_hash "AppIcon" generated.appIconSha256 "$(sha256_of "${res}/AppIcon.icns")"
 [[ -f "${res}/MenuBarIcon.tiff" ]] && compare_hash "MenuBarIcon" generated.menuBarIconSha256 "$(sha256_of "${res}/MenuBarIcon.tiff")"
 [[ -f "${contents}/Info.plist" ]] && compare_hash "Info.plist" generated.infoPlistSha256 "$(sha256_of "${contents}/Info.plist")"

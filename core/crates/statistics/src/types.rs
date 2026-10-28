@@ -1,5 +1,6 @@
 use crate::{LevelTable, VocabularyLevel};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 pub type DayKey = u32;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StatisticsDate {
@@ -101,10 +102,13 @@ pub(crate) struct VocabularyEntry {
 }
 #[derive(Clone, Debug, Default)]
 pub struct StatisticsStore {
-    usage: BTreeMap<DayKey, Usage>,
-    vocabulary: BTreeMap<String, VocabularyEntry>,
+    pub(crate) usage: BTreeMap<DayKey, Usage>,
+    pub(crate) vocabulary: BTreeMap<String, VocabularyEntry>,
     levels: Option<LevelTable>,
     enabled: bool,
+    pub(crate) directory: Option<PathBuf>,
+    pub(crate) pending_usage: BTreeMap<DayKey, Usage>,
+    pub(crate) dirty_words: BTreeSet<String>,
 }
 impl StatisticsStore {
     pub fn in_memory(levels: Option<LevelTable>) -> Self {
@@ -125,6 +129,7 @@ impl StatisticsStore {
             return;
         }
         self.usage.entry(d).or_default().add_assign(x.usage);
+        self.pending_usage.entry(d).or_default().add_assign(x.usage);
         for c in x.english {
             let normalized = c.word.to_ascii_lowercase();
             if !normalized.is_ascii() || words(&normalized).as_slice() != [normalized.clone()] {
@@ -132,7 +137,7 @@ impl StatisticsStore {
             }
             let v = self
                 .vocabulary
-                .entry(normalized)
+                .entry(normalized.clone())
                 .or_insert(VocabularyEntry {
                     first_seen_day: d,
                     ..Default::default()
@@ -143,6 +148,7 @@ impl StatisticsStore {
             } else {
                 v.used = v.used.saturating_add(1)
             }
+            self.dirty_words.insert(normalized);
         }
     }
     pub fn record_exposure(&mut self, d: DayKey, w: &str) {
@@ -152,11 +158,12 @@ impl StatisticsStore {
         let parsed = words(w);
         if parsed.len() == 1 && parsed[0] == w.to_ascii_lowercase() {
             let w = parsed.into_iter().next().unwrap_or_default();
-            let v = self.vocabulary.entry(w).or_insert(VocabularyEntry {
+            let v = self.vocabulary.entry(w.clone()).or_insert(VocabularyEntry {
                 first_seen_day: d,
                 ..Default::default()
             });
             v.seen = v.seen.saturating_add(1);
+            self.dirty_words.insert(w);
         }
     }
     pub fn summary(&self, d: StatisticsDate) -> StatisticsSummary {

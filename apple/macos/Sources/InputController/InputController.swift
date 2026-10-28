@@ -2601,8 +2601,8 @@ public final class InputController: IMKInputController {
         // 隐私闩门必须在 Rust process 之前完成：本会话自产文本 / 当前 token / 候选文本
         // 命中敏感规则时先把 learning 关掉，否则这一笔输入会先被学习再说。
         refreshPrivacyPolicy(client: hostContext.sync { session?.client })
+        updateStatisticsDayIfNeeded()
         let frame = hostContext.sync { () -> FrameSnapshot? in
-            updateStatisticsDayIfNeeded()
             guard let frame = bridge?.process(semantic) else { return nil }
             if frame.error != nil {
                 // 非 OK 帧一律不消费；损坏的引擎状态按其既有语义复位后继续。

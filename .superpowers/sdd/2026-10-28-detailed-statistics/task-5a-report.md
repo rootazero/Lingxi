@@ -32,3 +32,16 @@ Round 2 corrected the event ordering and low-overhead path: own commit bookkeepi
 Exact validation: `LINGXI_T7_DICT=/Volumes/TBU/Workspace/Lingxi/core/data/out/seed.lx swift test --filter TrackBTests.StatisticsIntegrationTests` passed 3 tests. The build emitted only pre-existing Swift concurrency warnings. The attempted `NavigationTests.BundleCompatibilityTests` invocation reported NavigationTests failures; the full diagnostic was not retained in this report. Shell syntax checks were accidentally invoked from the wrong working directory after the Swift command and must be rerun from the repository root. The release gate remains subject to the previously recorded dual-wrap/guard fixture failures.
 
 The existing StatisticsIntegrationTests remain helper-level (three tests); production-seam coverage requested by review is still a residual limitation and is not claimed as acceptance.
+
+## Review round 3
+
+Moved `updateStatisticsDayIfNeeded()` out of the `hostContext.sync` closure so its mutable cache is accessed on the IMK/MainActor path before the host queue invokes `bridge.process`. Direct commit and exposure paths continue to use that same helper; no per-key FFI call occurs while the cached local day remains current.
+
+Validation from the repository root/worktree:
+
+- `cd apple/macos && LINGXI_T7_DICT=/Volumes/TBU/Workspace/Lingxi/core/data/out/seed.lx swift test --filter TrackBTests.StatisticsIntegrationTests`: passed 3/3; full log recorded those three test cases and zero failures.
+- `bash -n apple/macos/Scripts/build-input-method.sh`: passed.
+- `bash -n apple/macos/Scripts/verify-navigation-bundle.sh`: passed.
+- `bash apple/macos/Scripts/test-build-install-gates.sh`: baseline fixture limitation remains: 15 tests, 8 failures, 1 error, primarily `缺少固定 dual-wrap/guard，禁止绕过 Rust 构建门禁`.
+
+The required production-seam test expansion was not completed in this round. The existing three tests remain helper-level and do not establish acceptance for direct/candidate bridge recording, privacy bookkeeping, real publication/rebind paths, or Engine usage exactly-once. Acceptance is therefore explicitly withheld.

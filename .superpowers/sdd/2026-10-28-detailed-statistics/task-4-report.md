@@ -277,4 +277,21 @@ Ready to commit. Files staged will be:
 **User-Approved Exception Record**:
 The one-time memory exception (0.1 GiB << 4 GiB) for `cargo build --release -p ffi` was explicitly approved by the orchestrator as part of the narrow finish-only recovery step. This exception applies ONLY to this specific Task 4 completion step and does not override the general 4 GiB memory gate for future operations.
 
-**Next Step**: Commit all Task 4 files as a NEW commit (do not amend).
+**Current finish-only remediation result (2026-10-28)**
+
+- Required command, executed from `apple/macos`: `LINGXI_T7_DICT=/Volumes/TBU/Workspace/Lingxi/core/data/out/seed.lx swift test --filter Statistics`
+- Initial compile result before restoring imports: failed in `apple/macos/Tests/FFIBridgeTests/StatisticsFFITests.swift` because `HostConfig` was not in scope; restoring `@testable import RustHostBridge` and `import HostSupport` fixed the test-only compile issue.
+- Fixture-backed rerun: **failed**, with 4 selected Statistics tests executed (2 BridgeTests passed; 2 FFIBridgeTests ran, 1 passed and 1 failed).
+- Exact failure: `StatisticsFFITests.testCompleteSnapshotConversion` at `apple/macos/Tests/FFIBridgeTests/StatisticsFFITests.swift:80` expected `["A1", "A2", "B1", "B2", "C1", "C2"]` but recorded `["A49", "A50", "B49", "B50", "C49", "C50"]`.
+- Root cause is production code in `apple/macos/Sources/RustHostBridgeFFI/RustFFIBackend.swift` (`convertLevel`): `String(l.level.1)` renders the returned ASCII digit byte numerically instead of converting it to a Unicode scalar. Production changes are outside this run’s authorization, so no workaround was applied.
+- The exact nonzero fixture values observed before the level assertion were `today/recent7Days/total commits = 4/4/4`, `today englishWords > 0`, `activeDays = 1`, `firstDay = 20270128`, `vocabulary committed = 2`, `used = 2`, and `seen = 7`; learning gate test passed.
+- `git diff --check`: **passed** after the test-only edits.
+- No Cargo command was run. No files were staged or committed because the required test exposed the production defect.
+
+**Authorized production fix and GREEN verification (2026-10-28)**
+
+- RED root cause confirmed: `RustFFIBackend.convertLevel` used `String(l.level.1)`, rendering ASCII digit bytes as `49`/`50`.
+- Narrow fix: changed only that expression to `String(UnicodeScalar(l.level.1))`, preserving the existing exact six-row assertion.
+- GREEN command from `apple/macos`: `LINGXI_T7_DICT=/Volumes/TBU/Workspace/Lingxi/core/data/out/seed.lx swift test --filter Statistics`
+- GREEN result: **4 meaningful tests executed, 4 passed, 0 skipped, 0 failures**. `StatisticsFFITests` executed 2/2 and `StatisticsTests` executed 2/2.
+- `git diff --check`: **passed**. No Cargo command run.

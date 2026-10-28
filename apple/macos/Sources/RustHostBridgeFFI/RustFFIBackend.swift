@@ -200,7 +200,7 @@ public final class RustFFIBackend: HostBackend {
 
         // Convert vocabulary levels
         func convertLevel(_ l: LxVocabularyLevel) -> VocabularyLevel {
-            let levelStr = String(UnicodeScalar(l.level.0)) + String(l.level.1)
+            let levelStr = String(UnicodeScalar(l.level.0)) + String(UnicodeScalar(l.level.1))
             return VocabularyLevel(level: levelStr, total: l.total, seen: l.seen, familiar: l.familiar, committed: l.committed)
         }
 

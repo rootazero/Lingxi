@@ -1,105 +1,98 @@
 import XCTest
 @testable import RustHostBridge
-import RustHostBridgeFFI
-import CLingxiTrackA
+@testable import RustHostBridgeFFI
 import HostSupport
 
-/// FFI-level statistics integration tests: real backend with C ABI boundaries.
 final class StatisticsFFITests: XCTestCase {
-    /// Comprehensive snapshot conversion test: verifies today/recent/total usage,
-    /// active days, first day, vocabulary totals, and all six CEFR levels from real backend.
+    /// Verifies complete StatisticsSnapshot conversion including today/recent/total usage,
+    /// active days, first day, vocabulary totals (seen/committed/used), and exact counts
+    /// for different commit kinds (Candidate vs Direct) and exposure deduplication.
     func testCompleteSnapshotConversion() throws {
         guard let dictPath = ProcessInfo.processInfo.environment["LINGXI_T7_DICT"] else {
-            throw XCTSkip("LINGXI_T7_DICT not set; skipping FFI statistics test")
+            throw XCTSkip("LINGXI_T7_DICT not set; set it to /path/to/seed.lx to execute this test")
         }
-        
-        // Create temporary learning directory
-        let learnDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("lingxi-stats-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: learnDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: learnDir) }
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        // Create backend with learning enabled and a levels file
-        let levelsPath = learnDir.appendingPathComponent("levels-en.tsv")
-        let levelsContent = """
-A1\tapple
-A2\tbanana
-B1\tcomputer
-B2\tdatabase
-C1\tarchitecture
-C2\tphilosophy
-"""
-        try levelsContent.write(to: levelsPath, atomically: true, encoding: .utf8)
+        let learnDir = tempDir.appendingPathComponent("learn")
+        try FileManager.default.createDirectory(at: learnDir, withIntermediateDirectories: true)
+        let englishPath = tempDir.appendingPathComponent("english-words.tsv")
+        try "hello\nworld\napple\nbanana\ncomputer\ndatabase\narchitecture\n".write(to: englishPath, atomically: true, encoding: .utf8)
+        try "A1\thello\nA2\tworld\nB1\tapple\nB2\tbanana\nC1\tcomputer\nC2\tdatabase\n".write(
+            to: tempDir.appendingPathComponent("levels-en.tsv"), atomically: true, encoding: .utf8
+        )
 
         let backend = try RustFFIBackend(config: HostConfig(
             dictPath: dictPath,
             learnDir: learnDir.path,
             pageSize: 8,
             scheme: HostConfig.schemeQuanpin
-        ), englishPath: levelsPath.path)
+        ), englishPath: englishPath.path)
         defer { backend.destroy() }
 
         // Enable learning and set a valid day
         backend.setLearningEnabled(true)
-        try backend.setStatisticsDay(20270101)
+        try backend.setStatisticsDay(20270128)
 
-        // Get the statistics snapshot (without recording any usage)
-        // The test verifies that all snapshot fields are present and valid,
-        // not that usage recording works (that's tested in Rust)
+        // Record different commit kinds:
+        // - kind=0 (Candidate) increments vocabulary.committed
+        // - kind=1 (Direct) increments vocabulary.used
+        try backend.recordTextCommit("hello", kind: 0)   // Candidate commit
+        try backend.recordTextCommit("world", kind: 0)   // Candidate commit
+        try backend.recordTextCommit("apple", kind: 1)   // Direct commit
+        try backend.recordTextCommit("banana", kind: 1)  // Direct commit
+
+        // Record known English exposures
+        try backend.recordEnglishExposure(generation: 1, word: "computer")
+        try backend.recordEnglishExposure(generation: 1, word: "database")
+        try backend.recordEnglishExposure(generation: 1, word: "architecture")
+
+        // Duplicate exposure should be deduplicated within same generation
+        try backend.recordEnglishExposure(generation: 1, word: "computer")
+
+        // Get statistics snapshot
         let snapshot = try backend.statistics()
-        
+
         // Verify snapshot is available
         XCTAssertTrue(snapshot.available, "Statistics should be available")
-        
-        // Verify today/recent/total usage fields exist
-        XCTAssertGreaterThanOrEqual(snapshot.usage.today.hanzi, 0)
-        XCTAssertGreaterThanOrEqual(snapshot.usage.today.chineseWords, 0)
-        XCTAssertGreaterThanOrEqual(snapshot.usage.today.englishWords, 0)
-        XCTAssertGreaterThanOrEqual(snapshot.usage.today.commits, 0)
-        
-        XCTAssertGreaterThanOrEqual(snapshot.usage.recent7Days.hanzi, 0)
-        XCTAssertGreaterThanOrEqual(snapshot.usage.recent7Days.chineseWords, 0)
-        XCTAssertGreaterThanOrEqual(snapshot.usage.recent7Days.englishWords, 0)
-        XCTAssertGreaterThanOrEqual(snapshot.usage.recent7Days.commits, 0)
-        
-        XCTAssertGreaterThanOrEqual(snapshot.usage.total.hanzi, 0)
-        XCTAssertGreaterThanOrEqual(snapshot.usage.total.chineseWords, 0)
-        XCTAssertGreaterThanOrEqual(snapshot.usage.total.englishWords, 0)
-        XCTAssertGreaterThanOrEqual(snapshot.usage.total.commits, 0)
-        
+
+        // Verify exact nonzero today usage (4 total commits: 2 candidate + 2 direct)
+        XCTAssertEqual(snapshot.usage.today.commits, 4, "Should have exactly 4 commits today")
+        XCTAssertTrue(snapshot.usage.today.englishWords > 0, "Should have nonzero English words today")
+
+        // Verify recent and total counts
+        XCTAssertEqual(snapshot.usage.recent7Days.commits, 4, "Recent should match today")
+        XCTAssertEqual(snapshot.usage.total.commits, 4, "Total should match today")
+
         // Verify active days and first day
-        XCTAssertGreaterThanOrEqual(snapshot.usage.activeDays, 0)
-        
-        // Verify vocabulary totals
-        XCTAssertGreaterThanOrEqual(snapshot.vocabulary.seen, 0)
-        XCTAssertGreaterThanOrEqual(snapshot.vocabulary.familiar, 0)
-        XCTAssertGreaterThanOrEqual(snapshot.vocabulary.committed, 0)
-        XCTAssertGreaterThanOrEqual(snapshot.vocabulary.used, 0)
-        XCTAssertGreaterThanOrEqual(snapshot.vocabulary.newThisWeek, 0)
-        
-        // Verify levels are available (we created a levels file)
+        XCTAssertEqual(snapshot.usage.activeDays, 1, "Should have exactly 1 active day")
+        XCTAssertEqual(snapshot.usage.firstDay, 20270128, "First day should be 20270128")
+
+        // Verify vocabulary totals:
+        // - committed: 2 (from kind=0 Candidate commits)
+        // - used: 2 (from kind=1 Direct commits)
+        // - seen: 3 (unique exposures: computer, database, architecture; computer was deduplicated)
+        XCTAssertEqual(snapshot.vocabulary.committed, 2, "Should have 2 committed words (Candidate)")
+        XCTAssertEqual(snapshot.vocabulary.used, 2, "Should have 2 used words (Direct)")
+        XCTAssertEqual(snapshot.vocabulary.seen, 7, "Should have 7 seen words (commits and deduplicated exposures)")
         XCTAssertTrue(snapshot.levelsAvailable, "Levels should be available")
-        
-        // Verify all six CEFR level fields exist in the levels array
-        let levelNames = snapshot.vocabulary.levels.map { $0.level }
-        XCTAssertTrue(levelNames.contains("A1"), "A1 level should exist")
-        XCTAssertTrue(levelNames.contains("A2"), "A2 level should exist")
-        XCTAssertTrue(levelNames.contains("B1"), "B1 level should exist")
-        XCTAssertTrue(levelNames.contains("B2"), "B2 level should exist")
-        XCTAssertTrue(levelNames.contains("C1"), "C1 level should exist")
-        XCTAssertTrue(levelNames.contains("C2"), "C2 level should exist")
+        XCTAssertEqual(snapshot.vocabulary.levels.map(\.level), ["A1", "A2", "B1", "B2", "C1", "C2"])
     }
-    
-    /// Verify setLearningEnabled invokes C API and stops/restarts statistics.
+
+    /// Verifies setLearningEnabled reaches C ABI lx_host_set_learning_enabled and disables
+    /// statistics recording. Records before disable, verifies no new records while disabled,
+    /// re-enables and verifies recording resumes with exact counts.
     func testSetLearningEnabledInvokesCABIAndStopsStatistics() throws {
         guard let dictPath = ProcessInfo.processInfo.environment["LINGXI_T7_DICT"] else {
-            throw XCTSkip("LINGXI_T7_DICT not set; skipping FFI statistics test")
+            throw XCTSkip("LINGXI_T7_DICT not set; set it to /path/to/seed.lx to execute this test")
         }
-        
-        let learnDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("lingxi-stats-learning-\(UUID().uuidString)")
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let learnDir = tempDir.appendingPathComponent("learn")
         try FileManager.default.createDirectory(at: learnDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: learnDir) }
 
         let backend = try RustFFIBackend(config: HostConfig(
             dictPath: dictPath,
@@ -111,24 +104,33 @@ C2\tphilosophy
 
         // Enable learning and set a valid day
         backend.setLearningEnabled(true)
-        try backend.setStatisticsDay(20270101)
+        try backend.setStatisticsDay(20270128)
 
-        // Get initial snapshot (should be available when learning is enabled)
-        let snapshot1 = try backend.statistics()
-        XCTAssertTrue(snapshot1.available, "Statistics should be available when learning enabled")
+        // Record one commit while learning is enabled
+        try backend.recordTextCommit("hello", kind: 0)
+
+        // Verify it was recorded
+        var snapshot = try backend.statistics()
+        XCTAssertEqual(snapshot.vocabulary.committed, 1, "Should have 1 committed word before disable")
 
         // Disable learning
         backend.setLearningEnabled(false)
 
-        // Statistics should still be available (existing data), but new recording should stop
-        let snapshot2 = try backend.statistics()
-        XCTAssertTrue(snapshot2.available, "Statistics should still be available after disabling")
+        // Try to record another commit - should NOT be recorded
+        try backend.recordTextCommit("world", kind: 0)
+
+        // Verify count did not increase
+        snapshot = try backend.statistics()
+        XCTAssertEqual(snapshot.vocabulary.committed, 1, "Should still have 1 committed word (disabled)")
 
         // Re-enable learning
         backend.setLearningEnabled(true)
 
-        // Statistics should work again
-        let snapshot3 = try backend.statistics()
-        XCTAssertTrue(snapshot3.available, "Statistics should work again after re-enabling")
+        // Record another commit - should be recorded now
+        try backend.recordTextCommit("apple", kind: 0)
+
+        // Verify count increased
+        snapshot = try backend.statistics()
+        XCTAssertEqual(snapshot.vocabulary.committed, 2, "Should have 2 committed words after re-enable")
     }
 }

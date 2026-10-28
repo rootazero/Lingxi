@@ -293,7 +293,7 @@ if [[ "${MODE}" == "emit" ]]; then
   contents="${BUNDLE}/Contents"
   exe="${contents}/MacOS/${EXECUTABLE_NAME}"
   res="${contents}/Resources"
-  for file in "${exe}" "${res}/seed.lx" "${res}/NOTICE-seed.txt" "${res}/english-words.tsv" "${res}/AppIcon.icns" "${res}/MenuBarIcon.tiff" "${contents}/Info.plist"; do
+  for file in "${exe}" "${res}/seed.lx" "${res}/NOTICE-seed.txt" "${res}/english-words.tsv" "${res}/levels-en.tsv" "${res}/NOTICE-levels-en.txt" "${res}/AppIcon.icns" "${res}/MenuBarIcon.tiff" "${contents}/Info.plist"; do
     [[ -f "${file}" ]] || blocked "bundle 缺少文件: ${file#"${BUNDLE}"/}"
   done
   commit="$(git -C "${REPO_ROOT}" rev-parse HEAD)" || blocked "无法读取 HEAD"

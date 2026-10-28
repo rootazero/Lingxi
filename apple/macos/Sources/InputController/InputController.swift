@@ -20,7 +20,6 @@ private enum StatisticsCommitKind: UInt32 {
 struct StatisticsExposureTracker {
     private var recorded: Set<String> = []
     private var currentGeneration: UInt64?
-    private struct Key: Hashable { let generation: UInt64; let word: String }
 
     mutating func shouldRecord(generation: UInt64, word: String) -> Bool {
         if currentGeneration != generation {
@@ -2336,9 +2335,11 @@ public final class InputController: IMKInputController {
             }
             moved?(result != nil)
             if let result {
-                applyNavigation(frame: result.frame, viewport: result.viewport,
+                if applyNavigation(frame: result.frame, viewport: result.viewport,
                     visible: visibleSnapshot(frame: result.frame, indices: result.viewport.items.map(\.absoluteIndex)),
-                    numberMetrics: measurement.numberMetrics, client: client)
+                    numberMetrics: measurement.numberMetrics, client: client) {
+                    recordVisibleEnglishCandidates(frame: result.frame, indices: result.viewport.items.map(\.absoluteIndex))
+                }
                 notifyTrackB(.moveSelection(delta: 0, nowMs: nowMs), frame: result.frame, navigation: .keyboard)
             }
         } catch {
@@ -3243,12 +3244,12 @@ public final class InputController: IMKInputController {
         let generation = max(hostContext.sync { lastAppliedGeneration }, 1)
         recordL3Commit(receipt, expectedStart: expectedStart, generation: generation, client: client, secure: secure)
         refreshPrivacyPolicy(client: client)
-        guard !secure,
-              lastPrivacyDecision?.learningAllowed == true else { return }
-        try? bridge?.setStatisticsDay(StatisticsDate.now().today)
-        try? bridge?.recordTextCommit(text, kind: kind.rawValue)
+        if !secure && lastPrivacyDecision?.learningAllowed == true {
+            updateStatisticsDayIfNeeded()
+            try? bridge?.recordTextCommit(text, kind: kind.rawValue)
+        }
 
-        // 使紧随其后的 Rust process（char / space …）在敏感上下文下不入词库。
+        // 使紧随其后的 Rust process (char / space …) 在敏感上下文下不入词库。
         recordOwnCommittedText(text)
         refreshPrivacyPolicy(client: client)
     }
@@ -3340,7 +3341,7 @@ public final class InputController: IMKInputController {
 
     private func updateStatisticsDayIfNeeded(now: Date = Date()) {
         if let cached = statisticsDayCache, now < cached.nextRefresh { return }
-        let day = StatisticsDate.now().today
+        let day = StatisticsDate.now(date: now).today
         let next = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: now)) ?? now.addingTimeInterval(86_400)
         statisticsDayCache = (day, next)
         try? bridge?.setStatisticsDay(day)
@@ -3394,8 +3395,11 @@ public final class InputController: IMKInputController {
             panel.show(frame: frame, cursorRect: cursor,
                 targetScreen: Self.screen(containing: cursor), visible: visible)
         }
-        recordVisibleEnglishCandidates(frame: frame, indices: Array(indices))
-        return navigateV2(.reconcile)
+        let reconciled = navigateV2(.reconcile)
+        if reconciled {
+            recordVisibleEnglishCandidates(frame: frame, indices: Array(indices))
+        }
+        return reconciled
     }
 
     /// 候选入口统一建立真实布局；查询不触及文档，导航结果也不再次进入 apply。

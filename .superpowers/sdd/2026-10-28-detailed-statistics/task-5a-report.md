@@ -24,3 +24,11 @@ The focused test target remains TrackBTests. Swift compilation succeeds after re
 Implemented review fixes: restored seed/notice and English bundle allowlist/hash coverage, restored the English non-empty preflight, introduced typed Candidate/Direct commit kinds, moved privacy/date gating after actual insertion, added cached day updates for normal key processing, and made navigation publication return a success result before exposure recording. Exposure rebind now records only after its visible panel publication.
 
 The required shell gate was run. It reported 15 tests with 8 failures and 1 error, primarily because the isolated fixture lacks the repository's required dual-wrap/guard build inputs (`缺少固定 dual-wrap/guard，禁止绕过 Rust 构建门禁`); these are fixture/environment failures rather than CEFR validation failures. The complete resource gate and shell syntax checks pass.
+
+## Review round 2
+
+Round 2 corrected the event ordering and low-overhead path: own commit bookkeeping and the trailing privacy refresh remain unconditional after insertion; only statistics recording is gated. Direct commits and English exposure now use the cached day helper, which derives the day from the supplied `Date` and refreshes at the next local midnight. The unused exposure tracker key type was removed. Horizontal navigation now records only after `applyNavigation` succeeds, and V2 rebind records only after reconcile succeeds. Manifest emission now requires CEFR files before hashing.
+
+Exact validation: `LINGXI_T7_DICT=/Volumes/TBU/Workspace/Lingxi/core/data/out/seed.lx swift test --filter TrackBTests.StatisticsIntegrationTests` passed 3 tests. The build emitted only pre-existing Swift concurrency warnings. The attempted `NavigationTests.BundleCompatibilityTests` invocation reported NavigationTests failures; the full diagnostic was not retained in this report. Shell syntax checks were accidentally invoked from the wrong working directory after the Swift command and must be rerun from the repository root. The release gate remains subject to the previously recorded dual-wrap/guard fixture failures.
+
+The existing StatisticsIntegrationTests remain helper-level (three tests); production-seam coverage requested by review is still a residual limitation and is not claimed as acceptance.

@@ -59,6 +59,9 @@ impl StatisticsStore {
         self.directory.as_ref().is_some_and(|p| p.is_dir())
     }
     pub fn persist(&mut self) -> io::Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
         let d = self
             .directory
             .clone()
@@ -75,6 +78,8 @@ impl StatisticsStore {
             )?
         }
         f.flush()?;
+        self.pending_usage.clear();
+        compact_usage(&d.join("usage-v1.tsv"))?;
         let mut f = OpenOptions::new()
             .create(true)
             .append(true)
@@ -89,17 +94,100 @@ impl StatisticsStore {
             }
         }
         f.flush()?;
+        compact_vocab(&d.join("english-vocabulary-v1.tsv"))?;
         self.pending_usage.clear();
         self.dirty_words.clear();
         Ok(())
     }
 }
+fn compact_usage(path: &Path) -> io::Result<()> {
+    if !path.exists() || BufReader::new(File::open(path)?).lines().count() <= 2000 {
+        return Ok(());
+    }
+    let mut rows: std::collections::BTreeMap<crate::DayKey, Usage> =
+        std::collections::BTreeMap::new();
+    for line in BufReader::new(File::open(path)?).lines().flatten() {
+        let p: Vec<_> = line.split('\t').collect();
+        if p.len() == 5 {
+            if let (Ok(d), Ok(a), Ok(b), Ok(c), Ok(e)) = (
+                p[0].parse(),
+                p[1].parse(),
+                p[2].parse(),
+                p[3].parse(),
+                p[4].parse(),
+            ) {
+                rows.entry(d).or_default().add_assign(Usage {
+                    hanzi: a,
+                    chinese_words: b,
+                    english_words: c,
+                    commits: e,
+                });
+            }
+        }
+    }
+    let tmp = path.with_extension("tsv.tmp");
+    let mut f = File::create(&tmp)?;
+    for (d, u) in rows {
+        writeln!(
+            f,
+            "{d}\t{}\t{}\t{}\t{}",
+            u.hanzi, u.chinese_words, u.english_words, u.commits
+        )?;
+    }
+    f.flush()?;
+    fs::rename(tmp, path)
+}
+fn compact_vocab(path: &Path) -> io::Result<()> {
+    if !path.exists() || BufReader::new(File::open(path)?).lines().count() <= 4000 {
+        return Ok(());
+    }
+    let mut rows = std::collections::BTreeMap::new();
+    for line in BufReader::new(File::open(path)?).lines().flatten() {
+        let p: Vec<_> = line.split('\t').collect();
+        if p.len() == 5 {
+            if let (Ok(a), Ok(b), Ok(c), Ok(d)) =
+                (p[1].parse(), p[2].parse(), p[3].parse(), p[4].parse())
+            {
+                rows.insert(
+                    p[0].to_ascii_lowercase(),
+                    VocabularyEntry {
+                        seen: a,
+                        committed: b,
+                        used: c,
+                        first_seen_day: d,
+                    },
+                );
+            }
+        }
+    }
+    let tmp = path.with_extension("tsv.tmp");
+    let mut f = File::create(&tmp)?;
+    for (w, v) in rows {
+        writeln!(
+            f,
+            "{w}\t{}\t{}\t{}\t{}",
+            v.seen, v.committed, v.used, v.first_seen_day
+        )?;
+    }
+    f.flush()?;
+    fs::rename(tmp, path)
+}
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::{StatisticsDate, StatisticsStore};
+    use crate::{EnglishCommitKind, StatisticsDate, StatisticsStore, UsageDelta};
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+    fn key(mut n: usize) -> String {
+        let mut s = String::new();
+        loop {
+            s.push((b'a' + (n % 26) as u8) as char);
+            n /= 26;
+            if n == 0 {
+                break;
+            }
+        }
+        s
+    }
     fn dir() -> std::path::PathBuf {
         let p = std::env::temp_dir().join(format!(
             "stats-{}",
@@ -132,6 +220,136 @@ mod tests {
             3
         );
         fs::remove_dir_all(p).unwrap()
+    }
+    #[test]
+    fn usage_compacts_above_threshold_to_one_row_per_day() {
+        let p = dir();
+        let mut s = StatisticsStore::open(&p, None);
+        for i in 0..2001 {
+            s.record_usage(i, UsageDelta::from_text("x", EnglishCommitKind::Direct));
+        }
+        s.persist().unwrap();
+        let rows = fs::read_to_string(p.join("usage-v1.tsv"))
+            .unwrap()
+            .lines()
+            .count();
+        assert_eq!(rows, 2001);
+        s.record_usage(1, UsageDelta::from_text("x", EnglishCommitKind::Direct));
+        s.persist().unwrap();
+        assert_eq!(
+            fs::read_to_string(p.join("usage-v1.tsv"))
+                .unwrap()
+                .lines()
+                .count(),
+            2001
+        );
+        fs::remove_dir_all(p).unwrap();
+    }
+    #[test]
+    fn interrupted_temp_does_not_replace_destination() {
+        let p = dir();
+        let path = p.join("usage-v1.tsv");
+        fs::write(&path, "1\t1\t0\t0\t1\n").unwrap();
+        fs::write(p.join("usage-v1.tsv.tmp"), "9\t9\t9\t9\t9\n").unwrap();
+        let s = StatisticsStore::open(&p, None);
+        assert_eq!(
+            s.summary(StatisticsDate {
+                today: 1,
+                rolling_week_start: 0,
+                current_week_start: 0
+            })
+            .usage
+            .total
+            .commits,
+            1
+        );
+        fs::remove_dir_all(p).unwrap();
+    }
+    #[test]
+    fn vocabulary_compacts_above_threshold_to_one_row_per_word() {
+        let p = dir();
+        let mut s = StatisticsStore::open(&p, None);
+        for i in 0..4001 {
+            s.record_exposure(i, &format!("word{}", key(i as usize)));
+        }
+        s.persist().unwrap();
+        assert_eq!(
+            fs::read_to_string(p.join("english-vocabulary-v1.tsv"))
+                .unwrap()
+                .lines()
+                .count(),
+            4001
+        );
+        fs::remove_dir_all(p).unwrap();
+    }
+    #[test]
+    fn failed_append_keeps_all_pending_data_and_retry_has_no_duplicate() {
+        let p = dir();
+        let bad = p.join("missing").join("bad");
+        let mut s = StatisticsStore::open(&p, None);
+        s.directory = Some(bad);
+        s.record_usage(1, UsageDelta::from_text("hello", EnglishCommitKind::Direct));
+        s.record_exposure(1, "world");
+        assert!(s.persist().is_err());
+        assert!(!s.pending_usage.is_empty());
+        s.directory = Some(p.clone());
+        s.persist().unwrap();
+        let r = StatisticsStore::open(&p, None);
+        assert_eq!(
+            r.summary(StatisticsDate {
+                today: 1,
+                rolling_week_start: 0,
+                current_week_start: 0
+            })
+            .usage
+            .total
+            .commits,
+            1
+        );
+        assert_eq!(
+            r.summary(StatisticsDate {
+                today: 1,
+                rolling_week_start: 0,
+                current_week_start: 0
+            })
+            .vocabulary
+            .seen,
+            2
+        );
+        fs::remove_dir_all(p).unwrap();
+    }
+    #[test]
+    fn levels_path_states_and_disabled_state() {
+        let p = dir();
+        let levels = p.join("levels.tsv");
+        fs::write(&levels, "A1\thello\n").unwrap();
+        let s = StatisticsStore::open(&p, Some(&levels));
+        assert!(
+            s.summary(StatisticsDate {
+                today: 1,
+                rolling_week_start: 0,
+                current_week_start: 0
+            })
+            .vocabulary
+            .levels_available
+        );
+        fs::write(&levels, "bad\n").unwrap();
+        let s = StatisticsStore::open(&p, Some(&levels));
+        assert!(
+            !s.summary(StatisticsDate {
+                today: 1,
+                rolling_week_start: 0,
+                current_week_start: 0
+            })
+            .vocabulary
+            .levels_available
+        );
+        let mut s = StatisticsStore::open(&p, None);
+        s.set_enabled(false);
+        s.record_exposure(1, "hello");
+        assert!(s.persist().is_ok());
+        assert!(!p.join("english-vocabulary-v1.tsv").exists());
+        fs::remove_dir_all(p).unwrap();
     }
     #[test]
     fn exposure_deferred() {

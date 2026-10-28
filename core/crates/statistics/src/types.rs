@@ -105,7 +105,7 @@ pub struct StatisticsStore {
     pub(crate) usage: BTreeMap<DayKey, Usage>,
     pub(crate) vocabulary: BTreeMap<String, VocabularyEntry>,
     levels: Option<LevelTable>,
-    enabled: bool,
+    pub(crate) enabled: bool,
     pub(crate) directory: Option<PathBuf>,
     pub(crate) pending_usage: BTreeMap<DayKey, Usage>,
     pub(crate) dirty_words: BTreeSet<String>,

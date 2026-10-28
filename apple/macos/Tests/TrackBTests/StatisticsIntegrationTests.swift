@@ -83,8 +83,8 @@ final class StatisticsIntegrationTests: XCTestCase {
     func testDirectCommitRecordsDirectKindThroughInputController() {
         let h = StatisticsHarness()
 
-        // Direct text entry uses .direct kind
-        h.controller.commitGeneratedText("hello", client: h.client, kind: .direct)
+        // Direct text entry uses the production default (.direct)
+        h.controller.commitGeneratedText("hello", client: h.client)
 
         XCTAssertEqual(h.backend.recordedCommits.count, 1, "Direct commit must call recordTextCommit once")
         let commit = h.backend.recordedCommits.first!
@@ -117,7 +117,8 @@ final class StatisticsIntegrationTests: XCTestCase {
         h.controller.commitGeneratedText("test", client: h.client, kind: .direct)
 
         // Statistics recording suppressed when disabled
-        XCTAssertTrue(h.backend.recordedCommits.isEmpty, "Privacy-disabled must suppress recordTextCommit")
+        XCTAssertTrue(h.backend.attemptedCommitRecords.isEmpty, "Privacy-disabled must suppress the controller recording call")
+        XCTAssertTrue(h.backend.recordedCommits.isEmpty, "Privacy-disabled must not persist a statistics commit")
 
         // But text was still inserted (own-commit bookkeeping)
         XCTAssertEqual(h.client.insertions.count, 1, "Insertion must still occur")
@@ -247,6 +248,7 @@ private final class StatisticsTrackingBackend: HostBackend {
         let word: String
     }
 
+    var attemptedCommitRecords: [CommitRecord] = []
     var recordedCommits: [CommitRecord] = []
     var exposureRecords: [ExposureRecord] = []
     var dayUpdates: [UInt32] = []
@@ -279,6 +281,7 @@ private final class StatisticsTrackingBackend: HostBackend {
     }
 
     func recordTextCommit(_ text: String, kind: UInt32) throws {
+        attemptedCommitRecords.append(CommitRecord(text: text, kind: kind))
         guard learningEnabled else { return }
         recordedCommits.append(CommitRecord(text: text, kind: kind))
     }

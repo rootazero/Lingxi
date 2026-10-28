@@ -60,6 +60,8 @@ pub struct Frame {
     /// `Some` means this event emitted a host commit; `None` preserves the
     /// prepared candidate state for an explicit confirmation path.
     pub commit: Option<String>,
+    /// Usage emitted by this event's host commit, if any.
+    pub usage: Option<statistics::UsageDelta>,
     pub has_more: bool,
     /// 按键数已达上限，后续字符被丢弃。
     pub truncated: bool,
@@ -77,6 +79,7 @@ mod tests {
         let frame = Frame::default();
         assert!(frame.preedit.is_empty() && frame.candidates.is_empty());
         assert_eq!(frame.commit, None);
+        assert_eq!(frame.usage, None);
         assert!(!frame.has_more && !frame.truncated && !frame.persist_hint);
     }
 

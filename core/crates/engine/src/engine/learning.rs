@@ -3,8 +3,41 @@
 use super::Engine;
 use crate::commit::{LastWord, joined_word};
 use crate::error::Error;
-use crate::learner::{Commit, CommittedSegment, Learner, LearningStatistics, MaintainOutcome};
+use crate::learner::{
+    Commit, CommittedSegment, Learner, LearningStatistics, MaintainOutcome, SegmentSource,
+};
 use crate::lexicon::is_user;
+use statistics::{EnglishCommitKind, UsageDelta};
+
+pub(super) fn usage_delta(
+    segments: &[CommittedSegment],
+    english_kind: EnglishCommitKind,
+) -> UsageDelta {
+    let mut delta = UsageDelta::default();
+    for segment in segments {
+        let part = UsageDelta::from_text(
+            &segment.text,
+            if segment.source == SegmentSource::English {
+                english_kind
+            } else {
+                EnglishCommitKind::Direct
+            },
+        );
+        delta.usage.hanzi = delta.usage.hanzi.saturating_add(part.usage.hanzi);
+        delta.usage.english_words = delta
+            .usage
+            .english_words
+            .saturating_add(part.usage.english_words);
+        if part.usage.hanzi > 0 {
+            delta.usage.chinese_words = delta.usage.chinese_words.saturating_add(1);
+        }
+        delta.english.extend(part.english);
+    }
+    if segments.iter().any(|s| !s.text.is_empty()) {
+        delta.usage.commits = 1;
+    }
+    delta
+}
 
 impl Engine {
     /// 挂上学习层（spec §7.5）。不挂时引擎行为与分期 3.5 逐字节相同。
@@ -129,6 +162,7 @@ impl Engine {
         segments: Vec<CommittedSegment>,
         last: Option<LastWord>,
     ) {
+        self.pending_usage = Some(usage_delta(&segments, EnglishCommitKind::Candidate));
         self.finish_commit_gated(segments, last, true);
     }
 

@@ -246,6 +246,7 @@ dependencies = [
  "lm",
  "pinyin",
  "proptest",
+ "statistics",
  "tempfile",
  "thiserror",
 ]

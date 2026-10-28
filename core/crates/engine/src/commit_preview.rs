@@ -118,5 +118,6 @@ pub struct CommitOutcome {
     pub receipt: AtomicCommitReceipt,
     pub new_generation: u64,
     pub learner_event: Option<Commit>,
+    pub usage: statistics::UsageDelta,
     pub source: CommitSource,
 }

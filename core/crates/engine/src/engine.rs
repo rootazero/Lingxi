@@ -56,6 +56,7 @@ pub struct Engine {
     /// 纠错登记表（≤ `CORRECTION_MAX_PROPOSALS` 项）：状态变化只推进 revision 使登记项失效，
     /// 堆内存由 install / maintain 回收，键入路径不打批释放。
     corrections: Vec<RegisteredCorrection>,
+    pending_usage: Option<statistics::UsageDelta>,
     pub(crate) ai_commits: crate::l2_token::CommitRegistry,
 }
 
@@ -116,6 +117,7 @@ impl Engine {
             revision: 0,
             correction_identity: Arc::new(()),
             corrections: Vec::new(),
+            pending_usage: None,
             ai_commits: crate::l2_token::CommitRegistry::new(),
         }
     }
@@ -389,6 +391,7 @@ impl Engine {
         };
         let mut frame = self.frame();
         frame.commit = commit;
+        frame.usage = self.pending_usage.take();
         frame
     }
 
@@ -433,6 +436,7 @@ impl Engine {
                 .take(self.config.max_candidates)
                 .collect(),
             commit: None,
+            usage: None,
             has_more,
             truncated: self.composition.truncated,
             persist_hint: self.persist_hint(),
@@ -640,6 +644,14 @@ impl Engine {
         self.advance_revision();
         let raw = String::from_utf8_lossy(&self.composition.keys).into_owned();
         let commit = self.composition.committed_text() + &raw;
+        let mut segments = self.composition.committed_segments();
+        if !raw.is_empty() {
+            segments.push(raw_segment(&raw));
+        }
+        self.pending_usage = Some(crate::engine::learning::usage_delta(
+            &segments,
+            statistics::EnglishCommitKind::Direct,
+        ));
         self.last_commit = if self.composition.keys.is_empty() {
             self.composition.last_segment().and_then(segment_last_word)
         } else {

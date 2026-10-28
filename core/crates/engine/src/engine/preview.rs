@@ -285,6 +285,10 @@ impl Engine {
             .map_err(|_| CommitError::Stale)?;
         self.ai_commits.last_sequence = receipt.commit_sequence;
         self.advance_revision();
+        let usage = crate::engine::learning::usage_delta(
+            &prepared.segments,
+            statistics::EnglishCommitKind::Candidate,
+        );
         if source == CommitSource::Association {
             self.composition.clear();
             self.last_commit = prepared.last;
@@ -298,6 +302,7 @@ impl Engine {
             receipt,
             new_generation: self.revision,
             learner_event,
+            usage,
             source,
         })
     }

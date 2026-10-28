@@ -18,6 +18,7 @@ dict.workspace = true
 format.workspace = true
 lm.workspace = true
 pinyin.workspace = true
+statistics = { path = "../statistics" }
 thiserror.workspace = true
 
 [dev-dependencies]

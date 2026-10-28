@@ -193,12 +193,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         dictionaryAvailabilityLabel.stringValue = dictionary.note
         refreshDictionaryControls()
 
-        // 统计：只读展示学习目录真实占用；不虚构输入字数 / token 用量。
+        // 统计页由真实 typed snapshot 驱动；学习目录与占用显示在页面底部。
         let statistics = Self.learningDataStatus(configStore: configStore)
         statisticsDirectoryLabel.stringValue = statistics.directory
         statisticsFootprintLabel.stringValue = statistics.footprint
-        statisticsAvailabilityLabel.stringValue =
-            "未提供：累计输入字数、云端耗时与 token 用量统计当前未实现，本页不显示虚构数值。"
 
         // 高级：路径与不可用能力说明。
         advancedStatusLabel.textColor = .secondaryLabelColor
@@ -213,7 +211,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let build = info?["CFBundleVersion"] as? String ?? "未知"
         aboutVersionLabel.stringValue = "\(version)（build \(build)）"
         aboutLicenseLabel.stringValue =
-            "Rust 核心：MIT OR Apache-2.0；第三方词库按各来源独立许可（THUOCL / rime-wanxiang 等）。"
+            "Rust 核心：MIT OR Apache-2.0；第三方词库按各来源独立许可（THUOCL / rime-wanxiang 等）。CEFR 词汇等级：CEFR-J Wordlist 1.5 与 Octanove 1.0，详见随包 NOTICE。"
         aboutUpdateNote.stringValue = "未提供：当前版本不包含自动更新或检查更新通道。"
     }
 
@@ -885,11 +883,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         ])
 
 
-        let statisticsSection = PreferencesRowFactory.section(title: "本机数据", rows: [
-            Self.formRow(label: "学习目录", field: statisticsDirectoryLabel),
-            Self.formRow(label: "占用", field: statisticsFootprintLabel),
-            statisticsAvailabilityLabel
-        ])
+        let statisticsSection = StatisticsPageView.render(
+            snapshot: (try? InputController.active?.bridge?.statistics()) ?? .unavailable,
+            dataDirectory: statisticsDirectoryLabel.stringValue,
+            footprint: statisticsFootprintLabel.stringValue)
+
 
         let advancedSection = PreferencesRowFactory.section(title: "文件位置", rows: [
             openConfigurationButton,

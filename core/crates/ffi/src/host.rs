@@ -2348,6 +2348,16 @@ pub unsafe extern "C" fn lx_host_statistics(
             if header.size != expected || header.version != crate::abi::LX_STATISTICS_VERSION {
                 return LxStatus::InvalidArgument;
             }
+            // Day 0 means uninitialized; return unavailable summary with zero values
+            if inner.statistics_day == 0 {
+                let mut value = *header;
+                value.available = 0;
+                value.levels_available = 0;
+                unsafe {
+                    ptr::write_unaligned(out, value);
+                }
+                return LxStatus::Ok;
+            }
             let summary = inner.statistics.summary(StatisticsDate {
                 today: inner.statistics_day,
                 rolling_week_start: statistics_windows(inner.statistics_day).0,
@@ -2536,6 +2546,7 @@ pub unsafe extern "C" fn lx_host_destroy(host: *mut LxHost) {
 #[cfg(test)]
 mod tests {
     mod navigation_regressions;
+    mod statistics_tests;
 
     use super::*;
     use crate::abi::{
@@ -3953,37 +3964,3 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-mod statistics_tests {
-    use super::*;
-
-    #[test]
-    fn gregorian_windows_cross_year_and_monday() {
-        assert_eq!(statistics_windows(20270104), (20261229, 20270104));
-        assert_eq!(statistics_windows(20270106).1, 20270104);
-    }
-
-    #[test]
-    fn statistics_abi_rejects_null_and_bad_headers() {
-        assert_eq!(
-            unsafe { lx_host_statistics(ptr::null_mut(), ptr::null_mut()) },
-            LxStatus::InvalidArgument
-        );
-        let mut out = crate::abi::LxStatisticsSummary {
-            size: 0,
-            version: 0,
-            ..Default::default()
-        };
-        let status = unsafe { lx_host_statistics(ptr::null_mut(), &mut out) };
-        assert_eq!(status, LxStatus::InvalidArgument);
-        assert_eq!(out.size, 0);
-    }
-
-    #[test]
-    fn statistics_day_rejects_zero_without_a_host() {
-        assert_eq!(
-            unsafe { lx_host_set_statistics_day(ptr::null_mut(), 0) },
-            LxStatus::InvalidArgument
-        );
-    }
-}

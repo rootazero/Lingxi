@@ -403,7 +403,23 @@ fn user_dictionary_epoch_change_invalidates_remaining_tokens() {
     assert_eq!(log.commits().len(), 1);
 }
 
-/// Escape 取消整段后登记项失效：学习层始终看不到任何 on_commit。
+#[test]
+fn usage_select_correction_is_same_event_and_no_leak() {
+    let (mut engine, _) = engine_with_log();
+    type_keys(&mut engine, b"nihap");
+    let prepared = engine
+        .prepare_correction(&nihao_proposal())
+        .expect("prepare");
+    let token = engine
+        .install_corrections(vec![prepared])
+        .expect("install")
+        .remove(0);
+    let frame = engine.select_correction(token);
+    assert_eq!(frame.commit.as_deref(), Some("你好"));
+    assert_eq!(frame.usage.as_ref().unwrap().usage.commits, 1);
+    assert_eq!(engine.handle(KeyEvent::Escape).usage, None);
+}
+
 #[test]
 fn no_commit_reaches_the_learner_without_a_real_select() {
     let (mut engine, log) = engine_with_log();

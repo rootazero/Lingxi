@@ -41,3 +41,13 @@ Correction frames now consume `pending_usage` in `select_correction`. Direct L2 
 Round 1 focused validation: `cargo test -p engine usage` — 5 passed, 0 failed. Full Engine validation: `cargo test -p engine` — 199 passed, 0 failed, 1 existing release-only performance test ignored. `cargo fmt --all -- --check` and `git diff --check` passed.
 
 Review limitation: correction and direct L2 same-event paths are fixed at their narrow Engine finalization boundaries; existing public integration fixtures already exercise those paths, while this round's focused assertions directly cover AI subsequent-event leakage and the common candidate/Raw paths.
+
+## Review fix round 1 completion
+
+Added explicit usage assertions for all previously missing paths:
+
+- `usage_select_correction_is_same_event_and_no_leak`: correction selection returns usage on its commit Frame and the next event has none.
+- `usage_select_l2_candidate_is_same_event_and_no_leak`: direct L2 selection returns usage on its commit Frame and the next event has none.
+- `usage_mixed_sources_preserve_english_kinds_at_commit_boundary`: real `usage_delta` boundary test verifies Chinese, English Candidate, and Raw Direct classification in one mixed segment set. Public composition cannot create a mixed Chinese/English committed segment list in one candidate, so this uses the narrowest production helper boundary.
+
+Focused command: `cargo test -p engine usage` — **8 usage tests passed** (6 unit tests, 1 correction integration test, 1 L2 integration test). Full command: `cargo test -p engine` — **200 unit tests, 10 correction tests, 3 staging tests, 3 display tests, 1 property test, 25 golden tests, 14 keyboard tests, 2 L1 tests, 23 L2 tests, 1 lattice test, 24 learning tests, 7 mixed-input tests, 3 navigation tests, 8 scorer tests, 9 shuangpin tests passed; 1 existing release-only navigation test ignored**. `cargo fmt --all -- --check` and `git diff --check` passed.

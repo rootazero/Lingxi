@@ -332,6 +332,16 @@ fn l1_preview_is_read_only_and_confirmation_learns_exactly_once() {
 }
 
 #[test]
+fn usage_select_l2_candidate_is_same_event_and_no_leak() {
+    let (mut engine, _) = setup(b"nihao");
+    let (stamp, ids) = register(&mut engine, &["你好"]);
+    engine.publish_l2_candidates(&stamp, &ids).unwrap();
+    let frame = engine.select_l2_candidate(ids[0]).unwrap();
+    assert_eq!(frame.commit.as_deref(), Some("你好"));
+    assert_eq!(frame.usage.as_ref().unwrap().usage.commits, 1);
+    assert_eq!(engine.handle(engine::KeyEvent::Escape).usage, None);
+}
+#[test]
 fn l2_commit_is_bound_to_token_and_retains_local_reading_and_learning_source() {
     let (mut e, log) = setup(b"nihao");
     let (s, ids) = register(&mut e, &["你好"]);

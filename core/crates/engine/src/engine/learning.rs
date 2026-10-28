@@ -239,12 +239,45 @@ mod tests {
     use dict::Dictionary;
     use pinyin::InputScheme;
 
-    use crate::learner::{Commit, LearnError, Learner, MaintainOutcome};
+    use crate::learner::{
+        Commit, CommittedSegment, LearnError, Learner, MaintainOutcome, SegmentSource,
+    };
     use crate::lexicon::UserLexicon;
     use crate::scorer::Context;
     use crate::testkit::{FakeLearner, sample_base_with_lm, sample_dictionary, user_dictionary};
     use crate::{Base, Engine, EngineConfig, Frame, KeyEvent};
 
+    #[test]
+    fn usage_mixed_sources_preserve_english_kinds_at_commit_boundary() {
+        let segments = vec![
+            CommittedSegment {
+                text: "你".into(),
+                syllables: vec![],
+                source: SegmentSource::Static(1),
+                selected: true,
+            },
+            CommittedSegment {
+                text: "App".into(),
+                syllables: vec![],
+                source: SegmentSource::English,
+                selected: true,
+            },
+            CommittedSegment {
+                text: "raw-word".into(),
+                syllables: vec![],
+                source: SegmentSource::Raw,
+                selected: false,
+            },
+        ];
+        let delta = super::usage_delta(&segments, statistics::EnglishCommitKind::Candidate);
+        assert_eq!(delta.usage.commits, 1);
+        assert_eq!(delta.usage.chinese_words, 1);
+        assert_eq!(
+            delta.english[0].kind,
+            statistics::EnglishCommitKind::Candidate
+        );
+        assert_eq!(delta.english[1].kind, statistics::EnglishCommitKind::Direct);
+    }
     #[derive(Default)]
     struct Obs {
         commits: Vec<Commit>,

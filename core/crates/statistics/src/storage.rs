@@ -257,9 +257,9 @@ mod tests {
                 current_week_start: 0
             })
             .usage
-            .total
+            .today
             .commits,
-            2001
+            2
         );
         fs::remove_dir_all(p).unwrap();
     }
@@ -269,14 +269,17 @@ mod tests {
         let p = dir();
         let path = p.join("usage-v1.tsv");
         let mut text = String::new();
-        for day in 1..=2001 {
+        for day in 1..=2000 {
             text.push_str(&format!("{day}\t1\t0\t0\t1\n"));
         }
+        text.push_str("1\t1\t0\t0\t1\n");
         fs::write(&path, text).unwrap();
         fs::create_dir(path.with_extension("tsv.tmp")).unwrap();
         let mut s = StatisticsStore::open(&p, None);
+        s.record_usage(1, UsageDelta::from_text("x", EnglishCommitKind::Direct));
         assert!(s.persist().is_err());
-        assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 2001);
+        assert!(s.pending_usage.is_empty());
+        assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 2002);
         assert_eq!(
             StatisticsStore::open(&p, None)
                 .summary(StatisticsDate {
@@ -285,13 +288,25 @@ mod tests {
                     current_week_start: 0
                 })
                 .usage
-                .total
+                .today
                 .commits,
-            2001
+            3
         );
         fs::remove_dir(path.with_extension("tsv.tmp")).unwrap();
         s.persist().unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 2001);
+        assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 2000);
+        assert_eq!(
+            StatisticsStore::open(&p, None)
+                .summary(StatisticsDate {
+                    today: 1,
+                    rolling_week_start: 0,
+                    current_week_start: 0
+                })
+                .usage
+                .today
+                .commits,
+            3
+        );
         fs::remove_dir_all(p).unwrap();
     }
 

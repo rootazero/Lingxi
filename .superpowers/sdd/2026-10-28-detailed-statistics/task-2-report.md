@@ -1,11 +1,9 @@
 
-## Review round 2
+## Review round 3
 
-### Evidence correction
-Replaced vacuous line-count-only tests with deterministic behavior tests:
-- `usage_compaction_has_exact_boundary_and_folds_repeated_days`: exactly 2,000 usage rows remain uncompact; the 2,001st row triggers compaction, reducing rows to 2,000; reopen verifies all 2,001 commits, including the repeated day aggregate.
-- `vocabulary_compaction_has_exact_boundary_and_last_snapshot`: exactly 4,000 vocabulary rows remain uncompact; the 4,001st duplicate normalized word triggers compaction to 4,000 rows; reopen verifies the latest snapshot for `hello`.
-- `compaction_failure_preserves_usage_and_retry_compacts`: a >2,000-row journal with a same-directory `.tmp` directory forces compaction failure; the original destination remains readable and intact, then removing the obstacle allows a successful retry.
+### Evidence corrections
+- `usage_compaction_has_exact_boundary_and_folds_repeated_days` now asserts reopened day-1 usage directly equals 2 commits, in addition to the total aggregate.
+- `compaction_failure_preserves_usage_and_retry_compacts` now starts with 2,001 rows containing a duplicate day, records a new usage delta before the forced maintenance failure, verifies the newly appended row is readable, verifies `pending_usage` is cleared after append success, and verifies retry reduces the journal to 2,000 rows while preserving day-1 aggregate 3.
 
 ### Validation
 - `cargo test -p statistics storage -- --test-threads=1`: 9 passed, 0 failed.
@@ -13,4 +11,4 @@ Replaced vacuous line-count-only tests with deterministic behavior tests:
 - `cargo fmt --check`: passed.
 - `git diff --check`: passed.
 
-Self-review: no blockers found. The append-success/maintenance-compaction-failure path is covered by `compaction_failure_preserves_usage_and_retry_compacts`; the original journal remains readable after the failed maintenance operation. Crash injection between flush and rename remains an environment limitation.
+Self-review: all three review gaps now have distinguishing assertions; no blockers found. The concurrent Engine file remains outside this change.

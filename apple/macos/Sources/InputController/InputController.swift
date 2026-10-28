@@ -12,7 +12,11 @@ import KeyEventNormalizer
 import RustHostBridge
 import RustHostBridgeFFI
 
-/// Deduplicates English exposure writes for one published engine generation.
+private enum StatisticsCommitKind: UInt32 {
+    case candidate = 0
+    case direct = 1
+}
+
 struct StatisticsExposureTracker {
     private var recorded: Set<String> = []
     private var currentGeneration: UInt64?
@@ -103,7 +107,9 @@ public final class InputController: IMKInputController {
     let bridge: RustHostBridge?
     private let bridgeError: BridgeError?
     private var statisticsExposureTracker = StatisticsExposureTracker()
+    private var statisticsDayCache: (day: UInt32, nextRefresh: Date)?
     private var inputEpoch: UInt64 = 0
+
 
     var session: ClientSession?
     /// 会话序号（只在创建 ``ClientSession`` 时递增，仅作 `sessionId`；
@@ -1118,7 +1124,7 @@ public final class InputController: IMKInputController {
             panel.setLeadEnglish(nil)
         }
         clearSupplementFocus()
-        commitGeneratedText(text, client: client, kind: 1)
+        commitGeneratedText(text, client: client, kind: .candidate)
         return true
     }
 
@@ -2352,12 +2358,11 @@ public final class InputController: IMKInputController {
         visible: VisibleCandidateSnapshot,
         numberMetrics: StableNumberMetrics?,
         client: (any IMKTextInput)?
-    ) {
-        // 显示闸门（T9）：拒绝错误帧与严格过期帧，不影响提交闸门。
+    ) -> Bool {
         let accepted = hostContext.sync { frameGate.acceptDisplay(frame) }
-        guard accepted else { return }
+        guard accepted else { return false }
         let policy = SecureInputPolicy(isSecureEventInput: SecureInputState.isSecure())
-        guard let client else { return }
+        guard let client else { return false }
         hostContext.sync {
             hasAcceptedCandidates = policy.panelShowsCompositionText && !frame.candidates.isEmpty && session?.client === client
         }
@@ -2389,6 +2394,7 @@ public final class InputController: IMKInputController {
         lastAppliedGeneration = frame.generation
         lastAppliedCandidateRevision = navigation?.candidateRevision ?? 0
         lastAppliedLayoutRevision = navigation?.layoutRevision ?? 0
+        return MainActor.assumeIsolated { panel.visibleSnapshot?.generation == frame.generation }
     }
 
     static func measure(using values: CandidateNavigationMeasurement) -> @Sendable (CandidateItem, UInt32) throws -> CandidateLayoutItem {
@@ -2595,7 +2601,7 @@ public final class InputController: IMKInputController {
         // 命中敏感规则时先把 learning 关掉，否则这一笔输入会先被学习再说。
         refreshPrivacyPolicy(client: hostContext.sync { session?.client })
         let frame = hostContext.sync { () -> FrameSnapshot? in
-            try? bridge?.setStatisticsDay(StatisticsDate.now().today)
+            updateStatisticsDayIfNeeded()
             guard let frame = bridge?.process(semantic) else { return nil }
             if frame.error != nil {
                 // 非 OK 帧一律不消费；损坏的引擎状态按其既有语义复位后继续。
@@ -3225,7 +3231,7 @@ public final class InputController: IMKInputController {
         nonisolated(unsafe) let controller = self
         MainActor.assumeIsolated { controller.l3CommitObserver?.invalidate(reason: reason) }
     }
-    private func commitGeneratedText(_ text: String, client: (any IMKTextInput)?, kind: UInt32 = 0) {
+    private func commitGeneratedText(_ text: String, client: (any IMKTextInput)?, kind: StatisticsCommitKind = .direct) {
         guard let client else { invalidateL3ProducedSpans(reason: 1); return }
         let secure = SecureInputState.isSecure()
         let expectedStart = L3CommitObserver.insertionStart(IMKProducedSpanReadback(client: client))
@@ -3236,8 +3242,12 @@ public final class InputController: IMKInputController {
         let receipt = OwnCommitReceipt.capture(text: text, client: client, secure: secure)
         let generation = max(hostContext.sync { lastAppliedGeneration }, 1)
         recordL3Commit(receipt, expectedStart: expectedStart, generation: generation, client: client, secure: secure)
-        try? bridge?.recordTextCommit(text, kind: kind)
-        // 直写上屏也是「自己提交的文本」：记入本地上下文并立即收紧策略，
+        refreshPrivacyPolicy(client: client)
+        guard !secure,
+              lastPrivacyDecision?.learningAllowed == true else { return }
+        try? bridge?.setStatisticsDay(StatisticsDate.now().today)
+        try? bridge?.recordTextCommit(text, kind: kind.rawValue)
+
         // 使紧随其后的 Rust process（char / space …）在敏感上下文下不入词库。
         recordOwnCommittedText(text)
         refreshPrivacyPolicy(client: client)
@@ -3328,6 +3338,13 @@ public final class InputController: IMKInputController {
         return receipt
     }
 
+    private func updateStatisticsDayIfNeeded(now: Date = Date()) {
+        if let cached = statisticsDayCache, now < cached.nextRefresh { return }
+        let day = StatisticsDate.now().today
+        let next = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: now)) ?? now.addingTimeInterval(86_400)
+        statisticsDayCache = (day, next)
+        try? bridge?.setStatisticsDay(day)
+    }
     private func recordVisibleEnglishCandidates(frame: FrameSnapshot, indices: [UInt32]) {
         guard !SecureInputState.isSecure(),
               lastPrivacyDecision?.learningAllowed == true,
@@ -3338,6 +3355,7 @@ public final class InputController: IMKInputController {
             let item = frame.candidates[relative]
             guard item.isEnglish,
                   statisticsExposureTracker.shouldRecord(generation: frame.generation, word: item.text) else { continue }
+            updateStatisticsDayIfNeeded()
             try? bridge.recordEnglishExposure(generation: frame.generation, word: item.text)
         }
     }
@@ -3376,6 +3394,7 @@ public final class InputController: IMKInputController {
             panel.show(frame: frame, cursorRect: cursor,
                 targetScreen: Self.screen(containing: cursor), visible: visible)
         }
+        recordVisibleEnglishCandidates(frame: frame, indices: Array(indices))
         return navigateV2(.reconcile)
     }
 
@@ -3482,10 +3501,11 @@ public final class InputController: IMKInputController {
             }
             guard let result else { throw CandidateNavigationError.invalidSlice }
             CandidatePanelDebugTrace.write("[display.result] rows=\(result.viewport.rows.count) items=\(result.viewport.items.count) expanded=\(expanded)")
-            applyNavigation(frame: result.frame, viewport: result.viewport,
+            if applyNavigation(frame: result.frame, viewport: result.viewport,
                 visible: visibleSnapshot(frame: result.frame, indices: result.viewport.items.map(\.absoluteIndex)),
-                numberMetrics: values.numberMetrics, client: client)
-            recordVisibleEnglishCandidates(frame: result.frame, indices: result.viewport.items.map(\.absoluteIndex))
+                numberMetrics: values.numberMetrics, client: client) {
+                recordVisibleEnglishCandidates(frame: result.frame, indices: result.viewport.items.map(\.absoluteIndex))
+            }
         } catch {
             CandidatePanelDebugTrace.write("[display.fail] error=\(String(describing: error)) expanded=\(MainActor.assumeIsolated { panel.isExpanded })")
             // 不生成零宽占位或以 FFI 的 45 项冒充可见集合。

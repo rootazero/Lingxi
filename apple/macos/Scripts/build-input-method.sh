@@ -176,6 +176,7 @@ fi
 [[ -f "${SEED_DICT}" ]] || fail "缺少 seed.lx: ${SEED_DICT}。请先在 core/ 运行 make seed"
 [[ -f "${SEED_NOTICE}" ]] || fail "缺少 NOTICE-seed.txt: ${SEED_NOTICE}。请先在 core/ 运行 make seed"
 [[ -f "${ENGLISH_WORDS}" ]] || fail "缺少 english-words.tsv: ${ENGLISH_WORDS}。请先在 core/ 运行 make english-pack"
+[[ -s "${ENGLISH_WORDS}" ]] || fail "english-words.tsv 为空: ${ENGLISH_WORDS}"
 [[ -f "${LEVELS_EN}" ]] || fail "缺少 levels-en.tsv: ${LEVELS_EN}"
 [[ -s "${LEVELS_EN}" ]] || fail "levels-en.tsv 为空: ${LEVELS_EN}"
 [[ -f "${LEVELS_NOTICE}" ]] || fail "缺少 NOTICE-levels-en.txt: ${LEVELS_NOTICE}"

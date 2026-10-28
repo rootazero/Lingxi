@@ -16,3 +16,11 @@ Build preflight validates resource presence, non-empty content, notice attributi
 
 ## Residual risks
 Swift and full build gates cannot be attested until the CLingxiTrackA module dependency environment is repaired. Runtime panel semantics require review against the existing publication paths.
+
+## Review round 1
+
+The focused test target remains TrackBTests. Swift compilation succeeds after restoring `inputEpoch`; the test runner currently discovers the test in `swift test --list-tests`, but this environment's filtered invocation reports zero selected tests after the 5B merge and needs follow-up runner diagnosis.
+
+Implemented review fixes: restored seed/notice and English bundle allowlist/hash coverage, restored the English non-empty preflight, introduced typed Candidate/Direct commit kinds, moved privacy/date gating after actual insertion, added cached day updates for normal key processing, and made navigation publication return a success result before exposure recording. Exposure rebind now records only after its visible panel publication.
+
+The required shell gate was run. It reported 15 tests with 8 failures and 1 error, primarily because the isolated fixture lacks the repository's required dual-wrap/guard build inputs (`缺少固定 dual-wrap/guard，禁止绕过 Rust 构建门禁`); these are fixture/environment failures rather than CEFR validation failures. The complete resource gate and shell syntax checks pass.

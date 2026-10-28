@@ -50,6 +50,10 @@ class ReleaseGates(unittest.TestCase):
             'apple\tapple\t-\trank-fallback\tesdb\tesdb-50\n'
             'application\tapplication\t-\trank-fallback\tesdb,cspell-software-terms\tesdb-40,cspell-software-terms\n'
         )
+        levels = self.repo / 'core/data/levels'
+        levels.mkdir(parents=True)
+        (levels / 'levels-en.tsv').write_text('A1\tapple\nB2\tstatistics\n')
+        (levels / 'NOTICE-levels-en.txt').write_text('CEFR-J 1.5 attribution\nOctanove 1.0 CC BY-SA 4.0\n')
         source = self.root / 'fixture.c'
         source.write_text('int lx_host_query_slice(void){return 0;}\nint lx_host_set_view(void){return 0;}\nint main(void){return 0;}\n')
         self.exe = self.root / 'LingxiHost'

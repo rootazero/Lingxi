@@ -380,7 +380,7 @@ res="${contents}/Resources"
 
 # 1) 布局与非代码资源。
 for rel in "MacOS/${EXECUTABLE_NAME}" "Info.plist" "PkgInfo" "Resources/seed.lx" "Resources/NOTICE-seed.txt" \
-           "Resources/english-words.tsv" "Resources/AppIcon.icns" "Resources/MenuBarIcon.tiff"; do
+           "Resources/english-words.tsv" "Resources/levels-en.tsv" "Resources/NOTICE-levels-en.txt" "Resources/AppIcon.icns" "Resources/MenuBarIcon.tiff"; do
   [[ -f "${contents}/${rel}" ]] || fail_check "bundle 缺少 Contents/${rel}"
 done
 [[ -f "${res}/levels-en.tsv" ]] || fail_check "bundle 缺少 Contents/Resources/levels-en.tsv"
@@ -389,7 +389,7 @@ if [[ -d "${res}" ]]; then
   while IFS= read -r file; do
     base="$(basename "${file}")"
     case "${base}" in
-      english-words.tsv|levels-en.tsv|NOTICE-levels-en.txt|navigation-build.json|AppIcon.icns|MenuBarIcon.tiff) ;;
+      seed.lx|NOTICE-seed.txt|english-words.tsv|levels-en.tsv|NOTICE-levels-en.txt|navigation-build.json|AppIcon.icns|MenuBarIcon.tiff) ;;
       InfoPlist.strings)
         case "${file#"${res}"/}" in
           zh-Hans.lproj/InfoPlist.strings|en.lproj/InfoPlist.strings) ;;
@@ -415,6 +415,7 @@ if [[ -f "${exe}" ]]; then
 fi
 [[ -f "${res}/seed.lx" ]] && compare_hash "seed" generated.seedSha256 "$(sha256_of "${res}/seed.lx")"
 [[ -f "${res}/NOTICE-seed.txt" ]] && compare_hash "NOTICE" generated.noticeSha256 "$(sha256_of "${res}/NOTICE-seed.txt")"
+[[ -f "${res}/english-words.tsv" ]] && compare_hash "english-words" generated.englishWordsSha256 "$(sha256_of "${res}/english-words.tsv")"
 [[ -f "${res}/levels-en.tsv" ]] && compare_hash "levels-en" generated.levelsSha256 "$(sha256_of "${res}/levels-en.tsv")"
 [[ -f "${res}/NOTICE-levels-en.txt" ]] && compare_hash "levels NOTICE" generated.levelsNoticeSha256 "$(sha256_of "${res}/NOTICE-levels-en.txt")"
 [[ -f "${res}/AppIcon.icns" ]] && compare_hash "AppIcon" generated.appIconSha256 "$(sha256_of "${res}/AppIcon.icns")"

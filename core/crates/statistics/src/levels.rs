@@ -59,9 +59,9 @@ impl LevelTable {
             if p.next().is_some()
                 || w.is_empty()
                 || !w.is_ascii()
-                || !w
-                    .chars()
-                    .all(|c| c.is_ascii_alphabetic() || c == '\'' || c == '-')
+                || !w.chars().any(|c| c.is_ascii_alphabetic())
+                || !w.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+                || !w.chars().last().is_some_and(|c| c.is_ascii_alphabetic())
             {
                 return Err(StatisticsError::InvalidRow(line.into()));
             }
@@ -110,10 +110,10 @@ impl LevelTable {
                 };
                 for (w, x) in e {
                     if self.words.get(w) == Some(&l) {
-                        r.total += 1;
-                        r.seen += u64::from(x.seen > 0);
-                        r.familiar += u64::from(x.seen >= 3);
-                        r.committed += u64::from(x.committed > 0)
+                        r.total = r.total.saturating_add(1);
+                        r.seen = r.seen.saturating_add(u64::from(x.seen > 0));
+                        r.familiar = r.familiar.saturating_add(u64::from(x.seen >= 3));
+                        r.committed = r.committed.saturating_add(u64::from(x.committed > 0))
                     }
                 }
                 r
@@ -147,5 +147,16 @@ mod tests {
                 .vocabulary
                 .levels_available
         );
+    }
+}
+
+#[cfg(test)]
+mod remediation_levels {
+    use super::*;
+    #[test]
+    fn boundaries() {
+        assert!(LevelTable::parse("A1\t---\n").is_err());
+        let t = LevelTable::parse("A1\ta\nA2\tb\nB1\tc\nB2\td\nC1\te\nC2\tf\n").unwrap();
+        assert_eq!(t.rows().len(), 6);
     }
 }

@@ -121,17 +121,27 @@ impl StatisticsStore {
         if !self.enabled {
             return;
         }
+        if x.usage == Usage::default() && x.english.is_empty() {
+            return;
+        }
         self.usage.entry(d).or_default().add_assign(x.usage);
         for c in x.english {
-            let v = self.vocabulary.entry(c.word).or_insert(VocabularyEntry {
-                first_seen_day: d,
-                ..Default::default()
-            });
-            v.seen += 1;
+            let normalized = c.word.to_ascii_lowercase();
+            if !normalized.is_ascii() || words(&normalized).as_slice() != [normalized.clone()] {
+                continue;
+            }
+            let v = self
+                .vocabulary
+                .entry(normalized)
+                .or_insert(VocabularyEntry {
+                    first_seen_day: d,
+                    ..Default::default()
+                });
+            v.seen = v.seen.saturating_add(1);
             if c.kind == EnglishCommitKind::Candidate {
-                v.committed += 1
+                v.committed = v.committed.saturating_add(1)
             } else {
-                v.used += 1
+                v.used = v.used.saturating_add(1)
             }
         }
     }
@@ -139,12 +149,14 @@ impl StatisticsStore {
         if !self.enabled {
             return;
         }
-        if let Some(w) = words(w).into_iter().next() {
+        let parsed = words(w);
+        if parsed.len() == 1 && parsed[0] == w.to_ascii_lowercase() {
+            let w = parsed.into_iter().next().unwrap_or_default();
             let v = self.vocabulary.entry(w).or_insert(VocabularyEntry {
                 first_seen_day: d,
                 ..Default::default()
             });
-            v.seen += 1
+            v.seen = v.seen.saturating_add(1);
         }
     }
     pub fn summary(&self, d: StatisticsDate) -> StatisticsSummary {
@@ -160,7 +172,7 @@ impl StatisticsStore {
             if x.commits > 0 {
                 u.active_days += 1
             }
-            if u.first_day.is_none() {
+            if *x != Usage::default() && u.first_day.is_none() {
                 u.first_day = Some(day)
             }
         }
@@ -169,12 +181,13 @@ impl StatisticsStore {
             ..Default::default()
         };
         for x in self.vocabulary.values() {
-            v.seen += u64::from(x.seen > 0);
-            v.familiar += u64::from(x.seen >= 3);
-            v.committed += u64::from(x.committed > 0);
-            v.used += u64::from(x.used > 0);
-            v.new_this_week +=
-                u64::from(x.first_seen_day >= d.current_week_start && x.first_seen_day <= d.today)
+            v.seen = v.seen.saturating_add(u64::from(x.seen > 0));
+            v.familiar = v.familiar.saturating_add(u64::from(x.seen >= 3));
+            v.committed = v.committed.saturating_add(u64::from(x.committed > 0));
+            v.used = v.used.saturating_add(u64::from(x.used > 0));
+            v.new_this_week = v.new_this_week.saturating_add(u64::from(
+                x.first_seen_day >= d.current_week_start && x.first_seen_day <= d.today,
+            ));
         }
         if let Some(t) = &self.levels {
             v.levels = t.summarize(&self.vocabulary)
@@ -234,5 +247,38 @@ mod tests {
             current_week_start: 20261027,
         });
         assert_eq!((x.vocabulary.seen, x.vocabulary.familiar), (1, 1));
+    }
+}
+
+#[cfg(test)]
+mod remediation_tests {
+    use super::*;
+    #[test]
+    fn empty_and_uppercase_and_saturation() {
+        let mut s = StatisticsStore::in_memory(None);
+        s.record_usage(1, UsageDelta::default());
+        assert_eq!(
+            s.summary(StatisticsDate {
+                today: 1,
+                rolling_week_start: 0,
+                current_week_start: 0
+            })
+            .usage
+            .first_day,
+            None
+        );
+        let mut d = UsageDelta::default();
+        d.usage.commits = 1;
+        d.english.push(EnglishCommit {
+            word: "HELLO".into(),
+            kind: EnglishCommitKind::Candidate,
+        });
+        s.record_usage(2, d);
+        assert!(s.vocabulary.contains_key("hello"));
+        s.vocabulary.get_mut("hello").unwrap().seen = u64::MAX;
+        s.record_exposure(2, "hello");
+        assert_eq!(s.vocabulary["hello"].seen, u64::MAX);
+        s.record_exposure(2, "two words");
+        assert!(!s.vocabulary.contains_key("two"));
     }
 }

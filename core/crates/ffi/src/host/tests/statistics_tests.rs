@@ -35,37 +35,37 @@ fn statistics_day_rejects_zero_without_a_host() {
 fn malformed_dates_rejected() {
     let (_dir, dict) = sample_dict();
     let host = unsafe { create_host(&config(&dict, None)) };
-    
+
     // Zero day rejected
     assert_eq!(
         unsafe { lx_host_set_statistics_day(host, 0) },
         LxStatus::InvalidArgument
     );
-    
+
     // Invalid month
     assert_eq!(
         unsafe { lx_host_set_statistics_day(host, 20241399) },
         LxStatus::InvalidArgument
     );
-    
+
     // Invalid day for month
     assert_eq!(
         unsafe { lx_host_set_statistics_day(host, 20240230) },
         LxStatus::InvalidArgument
     );
-    
+
     // Valid leap day accepted
     assert_eq!(
         unsafe { lx_host_set_statistics_day(host, 20240229) },
         LxStatus::Ok
     );
-    
+
     // Non-leap February 29 rejected
     assert_eq!(
         unsafe { lx_host_set_statistics_day(host, 20230229) },
         LxStatus::InvalidArgument
     );
-    
+
     unsafe { lx_host_destroy(host) };
 }
 
@@ -74,17 +74,17 @@ fn frame_usage_consumed_exactly_once_at_commit() {
     let (_dir, dict) = sample_dict();
     let learn = tempfile::tempdir().unwrap();
     let host = unsafe { create_host(&config(&dict, Some(learn.path()))) };
-    
+
     // Set valid day
     assert_eq!(
         unsafe { lx_host_set_statistics_day(host, 20271028) },
         LxStatus::Ok
     );
-    
+
     // Feed input and commit candidate
     let _ = unsafe { feed(host, "nihao") };
     let _ = unsafe { process(host, &event(LX_EV_SPACE, 0)) };
-    
+
     // Query statistics
     let mut summary = LxStatisticsSummary {
         size: core::mem::size_of::<LxStatisticsSummary>() as u32,
@@ -95,16 +95,19 @@ fn frame_usage_consumed_exactly_once_at_commit() {
         unsafe { lx_host_statistics(host, &mut summary) },
         LxStatus::Ok
     );
-    
+
     // Should have recorded usage
     assert!(summary.available != 0, "Statistics should be available");
-    assert!(summary.usage.total.commits > 0, "Should have recorded commits");
+    assert!(
+        summary.usage.total.commits > 0,
+        "Should have recorded commits"
+    );
     let first_commits = summary.usage.total.commits;
-    
+
     // Feed and commit another
     let _ = unsafe { feed(host, "nihao") };
     let _ = unsafe { process(host, &event(LX_EV_SPACE, 0)) };
-    
+
     // Query again
     summary = LxStatisticsSummary {
         size: core::mem::size_of::<LxStatisticsSummary>() as u32,
@@ -115,17 +118,20 @@ fn frame_usage_consumed_exactly_once_at_commit() {
         unsafe { lx_host_statistics(host, &mut summary) },
         LxStatus::Ok
     );
-    
+
     // Should have incremented
-    assert!(summary.usage.total.commits > first_commits, "Commits should increment");
-    
+    assert!(
+        summary.usage.total.commits > first_commits,
+        "Commits should increment"
+    );
+
     // Preview/refresh should not record
     let mut preview_frame: *const LxFrame = ptr::null();
     assert_eq!(
         unsafe { lx_host_current_frame(host, &mut preview_frame) },
         LxStatus::Ok
     );
-    
+
     summary = LxStatisticsSummary {
         size: core::mem::size_of::<LxStatisticsSummary>() as u32,
         version: LX_STATISTICS_VERSION,
@@ -135,10 +141,14 @@ fn frame_usage_consumed_exactly_once_at_commit() {
         unsafe { lx_host_statistics(host, &mut summary) },
         LxStatus::Ok
     );
-    
+
     // Commits should not have changed from preview
-    assert_eq!(summary.usage.total.commits, first_commits + 1, "Preview must not record usage");
-    
+    assert_eq!(
+        summary.usage.total.commits,
+        first_commits + 1,
+        "Preview must not record usage"
+    );
+
     unsafe { lx_host_destroy(host) };
 }
 
@@ -147,11 +157,11 @@ fn no_recording_before_valid_day() {
     let (_dir, dict) = sample_dict();
     let learn = tempfile::tempdir().unwrap();
     let host = unsafe { create_host(&config(&dict, Some(learn.path()))) };
-    
+
     // Day starts at 0 (uninitialized)
     let _ = unsafe { feed(host, "nihao") };
     let _ = unsafe { process(host, &event(LX_EV_SPACE, 0)) };
-    
+
     // Query statistics
     let mut summary = LxStatisticsSummary {
         size: core::mem::size_of::<LxStatisticsSummary>() as u32,
@@ -162,10 +172,13 @@ fn no_recording_before_valid_day() {
         unsafe { lx_host_statistics(host, &mut summary) },
         LxStatus::Ok
     );
-    
+
     // Should have unavailable status because day was not set
-    assert_eq!(summary.available, 0, "Statistics should be unavailable before valid day");
-    
+    assert_eq!(
+        summary.available, 0,
+        "Statistics should be unavailable before valid day"
+    );
+
     // Now set day and commit
     assert_eq!(
         unsafe { lx_host_set_statistics_day(host, 20271028) },
@@ -173,7 +186,7 @@ fn no_recording_before_valid_day() {
     );
     let _ = unsafe { feed(host, "nihao") };
     let _ = unsafe { process(host, &event(LX_EV_SPACE, 0)) };
-    
+
     summary = LxStatisticsSummary {
         size: core::mem::size_of::<LxStatisticsSummary>() as u32,
         version: LX_STATISTICS_VERSION,
@@ -183,10 +196,13 @@ fn no_recording_before_valid_day() {
         unsafe { lx_host_statistics(host, &mut summary) },
         LxStatus::Ok
     );
-    
+
     // Now should have recorded
-    assert!(summary.usage.total.commits > 0, "Should record after day set");
-    
+    assert!(
+        summary.usage.total.commits > 0,
+        "Should record after day set"
+    );
+
     unsafe { lx_host_destroy(host) };
 }
 
@@ -195,16 +211,16 @@ fn learning_disabled_stops_statistics() {
     let (_dir, dict) = sample_dict();
     let learn = tempfile::tempdir().unwrap();
     let host = unsafe { create_host(&config(&dict, Some(learn.path()))) };
-    
+
     assert_eq!(
         unsafe { lx_host_set_statistics_day(host, 20271028) },
         LxStatus::Ok
     );
-    
+
     // Record with learning enabled
     let _ = unsafe { feed(host, "nihao") };
     let _ = unsafe { process(host, &event(LX_EV_SPACE, 0)) };
-    
+
     let mut summary = LxStatisticsSummary {
         size: core::mem::size_of::<LxStatisticsSummary>() as u32,
         version: LX_STATISTICS_VERSION,
@@ -216,17 +232,17 @@ fn learning_disabled_stops_statistics() {
     );
     let commits_before = summary.usage.total.commits;
     assert!(commits_before > 0);
-    
+
     // Disable learning
     assert_eq!(
         unsafe { lx_host_set_learning_enabled(host, 0) },
         LxStatus::Ok
     );
-    
+
     // Try to record more
     let _ = unsafe { feed(host, "nihao") };
     let _ = unsafe { process(host, &event(LX_EV_SPACE, 0)) };
-    
+
     summary = LxStatisticsSummary {
         size: core::mem::size_of::<LxStatisticsSummary>() as u32,
         version: LX_STATISTICS_VERSION,
@@ -236,10 +252,13 @@ fn learning_disabled_stops_statistics() {
         unsafe { lx_host_statistics(host, &mut summary) },
         LxStatus::Ok
     );
-    
+
     // Should not have recorded
-    assert_eq!(summary.usage.total.commits, commits_before, "Disabled learning must block statistics");
-    
+    assert_eq!(
+        summary.usage.total.commits, commits_before,
+        "Disabled learning must block statistics"
+    );
+
     unsafe { lx_host_destroy(host) };
 }
 
@@ -248,25 +267,25 @@ fn direct_text_and_exposure_recording() {
     let (_dir, dict) = sample_dict();
     let learn = tempfile::tempdir().unwrap();
     let host = unsafe { create_host(&config(&dict, Some(learn.path()))) };
-    
+
     assert_eq!(
         unsafe { lx_host_set_statistics_day(host, 20271028) },
         LxStatus::Ok
     );
-    
+
     // Record direct text commit
     let text = "hello";
     assert_eq!(
         unsafe { lx_host_record_text_commit(host, lx_bytes(text), 1) },
         LxStatus::Ok
     );
-    
+
     // Record English exposure
     assert_eq!(
         unsafe { lx_host_record_english_exposure(host, 1, lx_bytes("world")) },
         LxStatus::Ok
     );
-    
+
     // Query statistics
     let mut summary = LxStatisticsSummary {
         size: core::mem::size_of::<LxStatisticsSummary>() as u32,
@@ -277,17 +296,20 @@ fn direct_text_and_exposure_recording() {
         unsafe { lx_host_statistics(host, &mut summary) },
         LxStatus::Ok
     );
-    
+
     // Should have recorded usage
-    assert!(summary.usage.total.commits > 0, "Direct text should be recorded");
+    assert!(
+        summary.usage.total.commits > 0,
+        "Direct text should be recorded"
+    );
     assert!(summary.vocabulary.seen > 0, "Exposure should be recorded");
-    
+
     // Duplicate exposure in same generation should not double count
     assert_eq!(
         unsafe { lx_host_record_english_exposure(host, 1, lx_bytes("world")) },
         LxStatus::Ok
     );
-    
+
     summary = LxStatisticsSummary {
         size: core::mem::size_of::<LxStatisticsSummary>() as u32,
         version: LX_STATISTICS_VERSION,
@@ -297,10 +319,13 @@ fn direct_text_and_exposure_recording() {
         unsafe { lx_host_statistics(host, &mut summary) },
         LxStatus::Ok
     );
-    
+
     // Seen count should not have increased (1 from hello + 1 from world = 2)
-    assert_eq!(summary.vocabulary.seen, 2, "Duplicate exposure must not double count");
-    
+    assert_eq!(
+        summary.vocabulary.seen, 2,
+        "Duplicate exposure must not double count"
+    );
+
     unsafe { lx_host_destroy(host) };
 }
 
@@ -308,19 +333,19 @@ fn direct_text_and_exposure_recording() {
 fn persist_and_reload() {
     let learn = tempfile::tempdir().unwrap();
     let (_dir, dict) = sample_dict();
-    
+
     // Create host, record usage, persist
     let host = unsafe { create_host(&config(&dict, Some(learn.path()))) };
     assert_eq!(
         unsafe { lx_host_set_statistics_day(host, 20271028) },
         LxStatus::Ok
     );
-    
+
     let _ = unsafe { feed(host, "nihao") };
     let _ = unsafe { process(host, &event(LX_EV_SPACE, 0)) };
-    
+
     assert_eq!(unsafe { lx_host_persist(host) }, LxStatus::Ok);
-    
+
     let mut summary_before = LxStatisticsSummary {
         size: core::mem::size_of::<LxStatisticsSummary>() as u32,
         version: LX_STATISTICS_VERSION,
@@ -332,16 +357,16 @@ fn persist_and_reload() {
     );
     let commits_before = summary_before.usage.total.commits;
     assert!(commits_before > 0);
-    
+
     unsafe { lx_host_destroy(host) };
-    
+
     // Reload and verify
     let host2 = unsafe { create_host(&config(&dict, Some(learn.path()))) };
     assert_eq!(
         unsafe { lx_host_set_statistics_day(host2, 20271028) },
         LxStatus::Ok
     );
-    
+
     let mut summary_after = LxStatisticsSummary {
         size: core::mem::size_of::<LxStatisticsSummary>() as u32,
         version: LX_STATISTICS_VERSION,
@@ -351,10 +376,13 @@ fn persist_and_reload() {
         unsafe { lx_host_statistics(host2, &mut summary_after) },
         LxStatus::Ok
     );
-    
+
     // Should have reloaded persisted statistics
-    assert_eq!(summary_after.usage.total.commits, commits_before, "Reloaded statistics must match");
-    
+    assert_eq!(
+        summary_after.usage.total.commits, commits_before,
+        "Reloaded statistics must match"
+    );
+
     unsafe { lx_host_destroy(host2) };
 }
 
@@ -362,13 +390,13 @@ fn persist_and_reload() {
 fn abi_validates_size_and_version_with_valid_host() {
     let (_dir, dict) = sample_dict();
     let host = unsafe { create_host(&config(&dict, None)) };
-    
+
     // Set a valid day first to avoid unavailable response
     assert_eq!(
         unsafe { lx_host_set_statistics_day(host, 20271028) },
         LxStatus::Ok
     );
-    
+
     // Wrong size
     let mut wrong_size = LxStatisticsSummary {
         size: 99,
@@ -379,7 +407,7 @@ fn abi_validates_size_and_version_with_valid_host() {
         unsafe { lx_host_statistics(host, &mut wrong_size) },
         LxStatus::InvalidArgument
     );
-    
+
     // Wrong version
     let mut wrong_version = LxStatisticsSummary {
         size: core::mem::size_of::<LxStatisticsSummary>() as u32,
@@ -390,7 +418,7 @@ fn abi_validates_size_and_version_with_valid_host() {
         unsafe { lx_host_statistics(host, &mut wrong_version) },
         LxStatus::InvalidArgument
     );
-    
+
     // Correct size and version
     let mut correct = LxStatisticsSummary {
         size: core::mem::size_of::<LxStatisticsSummary>() as u32,
@@ -401,7 +429,7 @@ fn abi_validates_size_and_version_with_valid_host() {
         unsafe { lx_host_statistics(host, &mut correct) },
         LxStatus::Ok
     );
-    
+
     unsafe { lx_host_destroy(host) };
 }
 
@@ -409,30 +437,30 @@ fn abi_validates_size_and_version_with_valid_host() {
 fn levels_load_from_resource_and_degrade_safely() {
     let learn = tempfile::tempdir().unwrap();
     let resource_dir = tempfile::tempdir().unwrap();
-    
+
     // Create levels-en.tsv with six CEFR rows
     let levels_content = "A1\thello\nA1\tworld\nA2\tapple\nB1\tcomputer\nB2\talgorithm\nC1\tabstract\nC2\tphilosophy\n";
     let levels_path = resource_dir.path().join("levels-en.tsv");
     std::fs::write(&levels_path, levels_content).unwrap();
     eprintln!("Created levels file at: {}", levels_path.display());
     eprintln!("Levels file exists: {}", levels_path.exists());
-    
+
     // Create English resource adjacent to levels
     let english_path = resource_dir.path().join("English.tsv");
     std::fs::write(&english_path, "hello\t1\nworld\t1\n").unwrap();
-    
+
     let (_dir, dict) = sample_dict();
     let mut cfg = config(&dict, Some(learn.path()));
     cfg.english_path = lx_bytes(english_path.to_str().unwrap());
     eprintln!("English path: {}", english_path.display());
     eprintln!("Expected levels path: {}", levels_path.display());
-    
+
     let host = unsafe { create_host(&cfg) };
     assert_eq!(
         unsafe { lx_host_set_statistics_day(host, 20271028) },
         LxStatus::Ok
     );
-    
+
     let mut summary = LxStatisticsSummary {
         size: core::mem::size_of::<LxStatisticsSummary>() as u32,
         version: LX_STATISTICS_VERSION,
@@ -442,13 +470,25 @@ fn levels_load_from_resource_and_degrade_safely() {
         unsafe { lx_host_statistics(host, &mut summary) },
         LxStatus::Ok
     );
-    
+
     // Levels should be available
     eprintln!("levels_available (u32) = {}", summary.levels_available);
     eprintln!("First level: {:?}", summary.vocabulary.levels[0].level);
-    eprintln!("All levels: {:?}", summary.vocabulary.levels.iter().map(|l| l.level).collect::<Vec<_>>());
-    assert!(summary.levels_available != 0, "Levels should be available when file present (got {})", summary.levels_available);
-    
+    eprintln!(
+        "All levels: {:?}",
+        summary
+            .vocabulary
+            .levels
+            .iter()
+            .map(|l| l.level)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        summary.levels_available != 0,
+        "Levels should be available when file present (got {})",
+        summary.levels_available
+    );
+
     // All six levels should be present with correct identifiers
     let levels = &summary.vocabulary.levels;
     assert_eq!(levels[0].level, [b'A', b'1']);
@@ -457,16 +497,16 @@ fn levels_load_from_resource_and_degrade_safely() {
     assert_eq!(levels[3].level, [b'B', b'2']);
     assert_eq!(levels[4].level, [b'C', b'1']);
     assert_eq!(levels[5].level, [b'C', b'2']);
-    
+
     unsafe { lx_host_destroy(host) };
-    
+
     // Now test missing levels degrades safely
     let host2 = unsafe { create_host(&config(&dict, Some(learn.path()))) };
     assert_eq!(
         unsafe { lx_host_set_statistics_day(host2, 20271028) },
         LxStatus::Ok
     );
-    
+
     let mut summary2 = LxStatisticsSummary {
         size: core::mem::size_of::<LxStatisticsSummary>() as u32,
         version: LX_STATISTICS_VERSION,
@@ -476,10 +516,13 @@ fn levels_load_from_resource_and_degrade_safely() {
         unsafe { lx_host_statistics(host2, &mut summary2) },
         LxStatus::Ok
     );
-    
+
     // Without levels file, levels_available should be false
-    assert_eq!(summary2.levels_available, 0, "Missing levels must degrade safely");
-    
+    assert_eq!(
+        summary2.levels_available, 0,
+        "Missing levels must degrade safely"
+    );
+
     unsafe { lx_host_destroy(host2) };
 }
 
@@ -487,7 +530,7 @@ fn levels_load_from_resource_and_degrade_safely() {
 fn raw_english_usage_consumed_once_at_commit() {
     let (_dir, dict) = sample_dict();
     let learn = tempfile::tempdir().unwrap();
-    
+
     // Create English resource with test words
     let english_path = learn.path().join("english.tsv");
     let resource = format!(
@@ -495,16 +538,16 @@ fn raw_english_usage_consumed_once_at_commit() {
         engine::ENGLISH_RESOURCE_HEADER
     );
     std::fs::write(&english_path, resource).unwrap();
-    
+
     let mut cfg = config(&dict, Some(learn.path()));
     cfg.english_path = lx_bytes(english_path.to_str().unwrap());
     let host = unsafe { create_host(&cfg) };
-    
+
     assert_eq!(
         unsafe { lx_host_set_statistics_day(host, 20271028) },
         LxStatus::Ok
     );
-    
+
     // Type "app" to get Raw English candidates
     let mut frame = ptr::null();
     for ch in b"app" {
@@ -522,11 +565,11 @@ fn raw_english_usage_consumed_once_at_commit() {
             LxStatus::Ok
         );
     }
-    
+
     // Verify we got a Raw candidate
     let f = unsafe { *frame };
     assert!(f.candidate_count > 0, "Should have English candidates");
-    
+
     // Commit with space
     let event = LxEvent {
         size: core::mem::size_of::<LxEvent>() as u32,
@@ -541,7 +584,7 @@ fn raw_english_usage_consumed_once_at_commit() {
         unsafe { lx_host_process(host, &event, &mut frame) },
         LxStatus::Ok
     );
-    
+
     // Query statistics - usage should be incremented
     let mut summary = LxStatisticsSummary {
         size: core::mem::size_of::<LxStatisticsSummary>() as u32,
@@ -552,11 +595,14 @@ fn raw_english_usage_consumed_once_at_commit() {
         unsafe { lx_host_statistics(host, &mut summary) },
         LxStatus::Ok
     );
-    
-    assert_eq!(summary.usage.today.commits, 1, "Raw commit must increment usage");
+
+    assert_eq!(
+        summary.usage.today.commits, 1,
+        "Raw commit must increment usage"
+    );
     assert_eq!(summary.usage.recent_7_days.commits, 1);
     assert_eq!(summary.usage.total.commits, 1);
-    
+
     // Preview/refresh should not increment
     let event = LxEvent {
         size: core::mem::size_of::<LxEvent>() as u32,
@@ -571,7 +617,7 @@ fn raw_english_usage_consumed_once_at_commit() {
         unsafe { lx_host_process(host, &event, &mut frame) },
         LxStatus::Ok
     );
-    
+
     summary = LxStatisticsSummary {
         size: core::mem::size_of::<LxStatisticsSummary>() as u32,
         version: LX_STATISTICS_VERSION,
@@ -581,10 +627,13 @@ fn raw_english_usage_consumed_once_at_commit() {
         unsafe { lx_host_statistics(host, &mut summary) },
         LxStatus::Ok
     );
-    
+
     // Still 1 commit (typing doesn't count)
-    assert_eq!(summary.usage.today.commits, 1, "Preview must not increment usage");
-    
+    assert_eq!(
+        summary.usage.today.commits, 1,
+        "Preview must not increment usage"
+    );
+
     unsafe { lx_host_destroy(host) };
 }
 
@@ -592,13 +641,13 @@ fn raw_english_usage_consumed_once_at_commit() {
 fn statistics_abi_rejects_bad_size_and_version_with_valid_host() {
     let (_dir, dict) = sample_dict();
     let host = unsafe { create_host(&config(&dict, None)) };
-    
+
     // Set valid day
     assert_eq!(
         unsafe { lx_host_set_statistics_day(host, 20271028) },
         LxStatus::Ok
     );
-    
+
     // Test bad size
     let mut summary_bad_size = LxStatisticsSummary {
         size: 10, // Wrong size
@@ -610,7 +659,7 @@ fn statistics_abi_rejects_bad_size_and_version_with_valid_host() {
         LxStatus::InvalidArgument,
         "Bad size must be rejected"
     );
-    
+
     // Test bad version
     let mut summary_bad_version = LxStatisticsSummary {
         size: core::mem::size_of::<LxStatisticsSummary>() as u32,
@@ -622,7 +671,7 @@ fn statistics_abi_rejects_bad_size_and_version_with_valid_host() {
         LxStatus::InvalidArgument,
         "Bad version must be rejected"
     );
-    
+
     // Test correct size and version work
     let mut summary_good = LxStatisticsSummary {
         size: core::mem::size_of::<LxStatisticsSummary>() as u32,
@@ -634,6 +683,6 @@ fn statistics_abi_rejects_bad_size_and_version_with_valid_host() {
         LxStatus::Ok,
         "Correct size and version must succeed"
     );
-    
+
     unsafe { lx_host_destroy(host) };
 }

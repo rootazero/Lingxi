@@ -13,45 +13,43 @@ impl StatisticsStore {
         }
         s.directory = Some(d.to_path_buf());
         if let Ok(f) = File::open(d.join("usage-v1.tsv")) {
-            for x in BufReader::new(f).lines().flatten() {
+            for x in BufReader::new(f).lines().map_while(Result::ok) {
                 let p: Vec<_> = x.split('\t').collect();
-                if p.len() == 5 {
-                    if let (Ok(day), Ok(a), Ok(b), Ok(c), Ok(e)) = (
+                if p.len() == 5
+                    && let (Ok(day), Ok(a), Ok(b), Ok(c), Ok(e)) = (
                         p[0].parse(),
                         p[1].parse(),
                         p[2].parse(),
                         p[3].parse(),
                         p[4].parse(),
-                    ) {
-                        s.usage.entry(day).or_default().add_assign(Usage {
-                            hanzi: a,
-                            chinese_words: b,
-                            english_words: c,
-                            commits: e,
-                        })
-                    }
+                    )
+                {
+                    s.usage.entry(day).or_default().add_assign(Usage {
+                        hanzi: a,
+                        chinese_words: b,
+                        english_words: c,
+                        commits: e,
+                    })
                 }
             }
         }
         if let Ok(f) = File::open(d.join("english-vocabulary-v1.tsv")) {
-            for x in BufReader::new(f).lines().flatten() {
+            for x in BufReader::new(f).lines().map_while(Result::ok) {
                 let p: Vec<_> = x.split('\t').collect();
-                if p.len() == 5 {
-                    if let (Ok(a), Ok(b), Ok(c), Ok(day)) =
+                if p.len() == 5
+                    && let (Ok(a), Ok(b), Ok(c), Ok(day)) =
                         (p[1].parse(), p[2].parse(), p[3].parse(), p[4].parse())
-                    {
-                        if let Some(word) = crate::valid_word(p[0]) {
-                            s.vocabulary.insert(
-                                word,
-                                VocabularyEntry {
-                                    seen: a,
-                                    committed: b,
-                                    used: c,
-                                    first_seen_day: day,
-                                },
-                            );
-                        }
-                    }
+                    && let Some(word) = crate::valid_word(p[0])
+                {
+                    s.vocabulary.insert(
+                        word,
+                        VocabularyEntry {
+                            seen: a,
+                            committed: b,
+                            used: c,
+                            first_seen_day: day,
+                        },
+                    );
                 }
             }
         }
@@ -108,23 +106,26 @@ fn compact_usage(path: &Path) -> io::Result<()> {
     }
     let mut rows: std::collections::BTreeMap<crate::DayKey, Usage> =
         std::collections::BTreeMap::new();
-    for line in BufReader::new(File::open(path)?).lines().flatten() {
+    for line in BufReader::new(File::open(path)?)
+        .lines()
+        .map_while(Result::ok)
+    {
         let p: Vec<_> = line.split('\t').collect();
-        if p.len() == 5 {
-            if let (Ok(d), Ok(a), Ok(b), Ok(c), Ok(e)) = (
+        if p.len() == 5
+            && let (Ok(d), Ok(a), Ok(b), Ok(c), Ok(e)) = (
                 p[0].parse(),
                 p[1].parse(),
                 p[2].parse(),
                 p[3].parse(),
                 p[4].parse(),
-            ) {
-                rows.entry(d).or_default().add_assign(Usage {
-                    hanzi: a,
-                    chinese_words: b,
-                    english_words: c,
-                    commits: e,
-                });
-            }
+            )
+        {
+            rows.entry(d).or_default().add_assign(Usage {
+                hanzi: a,
+                chinese_words: b,
+                english_words: c,
+                commits: e,
+            });
         }
     }
     let tmp = path.with_extension("tsv.tmp");
@@ -144,24 +145,25 @@ fn compact_vocab(path: &Path) -> io::Result<()> {
         return Ok(());
     }
     let mut rows = std::collections::BTreeMap::new();
-    for line in BufReader::new(File::open(path)?).lines().flatten() {
+    for line in BufReader::new(File::open(path)?)
+        .lines()
+        .map_while(Result::ok)
+    {
         let p: Vec<_> = line.split('\t').collect();
-        if p.len() == 5 {
-            if let (Ok(a), Ok(b), Ok(c), Ok(d)) =
+        if p.len() == 5
+            && let (Ok(a), Ok(b), Ok(c), Ok(d)) =
                 (p[1].parse(), p[2].parse(), p[3].parse(), p[4].parse())
-            {
-                if let Some(word) = crate::valid_word(p[0]) {
-                    rows.insert(
-                        word,
-                        VocabularyEntry {
-                            seen: a,
-                            committed: b,
-                            used: c,
-                            first_seen_day: d,
-                        },
-                    );
-                }
-            }
+            && let Some(word) = crate::valid_word(p[0])
+        {
+            rows.insert(
+                word,
+                VocabularyEntry {
+                    seen: a,
+                    committed: b,
+                    used: c,
+                    first_seen_day: d,
+                },
+            );
         }
     }
     let tmp = path.with_extension("tsv.tmp");
@@ -180,7 +182,8 @@ fn compact_vocab(path: &Path) -> io::Result<()> {
 mod tests {
     use crate::{EnglishCommitKind, StatisticsDate, StatisticsStore, UsageDelta};
     use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
     fn key(mut n: usize) -> String {
         let mut s = String::new();
         loop {
@@ -194,11 +197,9 @@ mod tests {
     }
     fn dir() -> std::path::PathBuf {
         let p = std::env::temp_dir().join(format!(
-            "stats-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            "stats-{}-{}",
+            std::process::id(),
+            NEXT_DIR.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir_all(&p).unwrap();
         p

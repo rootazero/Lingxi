@@ -72,6 +72,16 @@ class ReleaseGates(unittest.TestCase):
             self.git(*args)
         self.tools = self.root / 'tools'
         self.tools.mkdir()
+        for name, body in {
+            'lingxi-cargo-dual-wrap.sh': '#!/bin/bash\nexec "$@"\n',
+            'lingxi-cargo-guard.sh': '#!/bin/bash\nexit 0\n',
+        }.items():
+            fixed_tool = Path('/tmp') / name
+            if fixed_tool.exists():
+                continue
+            fixed_tool.write_text(body)
+            fixed_tool.chmod(0o755)
+            self.addCleanup(fixed_tool.unlink, missing_ok=True)
         self.env = os.environ.copy()
         self.env.update(PATH=str(self.tools) + ':' + os.environ['PATH'], LINGXI_INSTALL_ROOT=str(self.install),
                         TEST_REPO=str(self.repo), TEST_EXE=str(self.exe), TEST_ARCHIVE=str(self.template),

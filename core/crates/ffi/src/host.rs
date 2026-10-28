@@ -509,10 +509,10 @@ impl LxHostInner {
         }
 
         let mut frame = engine_frame.clone();
-        if let Some(usage) = frame.usage.take() {
-            if self.statistics_day != 0 {
-                self.statistics.record_usage(self.statistics_day, usage);
-            }
+        if let Some(usage) = frame.usage.take()
+            && self.statistics_day != 0
+        {
+            self.statistics.record_usage(self.statistics_day, usage);
         }
         frame.candidates = self.display_window(start, end)?;
         frame.has_more = end < total;
@@ -1001,7 +1001,7 @@ unsafe fn create_impl_with_domain(
     engine_config.fuzzy = fuzzy_mask_from_bits(cfg.fuzzy_mask);
     let mut engine = Engine::new(base, engine_config);
     if let Some(ref dir) = learn_dir {
-        engine = engine.with_learner(Box::new(FileLearner::open(&dir, LearnerConfig::default())));
+        engine = engine.with_learner(Box::new(FileLearner::open(dir, LearnerConfig::default())));
     }
 
     let inner = LxHostInner {
@@ -2194,6 +2194,9 @@ pub unsafe extern "C" fn lx_host_current_frame(
 }
 
 /// Set the local statistics day key used by subsequent recording operations.
+///
+/// # Safety
+/// `host` must be a live pointer returned by [`lx_host_create`] and not yet destroyed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lx_host_set_statistics_day(host: *mut LxHost, day: u32) -> LxStatus {
     if host.is_null() || !valid_statistics_day(day) {
@@ -2217,7 +2220,7 @@ fn valid_statistics_day(day: u32) -> bool {
     if !(1..=9999).contains(&y) || !(1..=12).contains(&m) || d == 0 {
         return false;
     }
-    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let leap = y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
     let max = match m {
         2 if leap => 29,
         2 => 28,
@@ -2257,7 +2260,7 @@ fn statistics_windows(day: u32) -> (u32, u32) {
         let (y, m, d) = civil_from_days(ordinal + offset);
         (y as u32) * 10000 + (m as u32) * 100 + d as u32
     };
-    let weekday_monday_zero = (ordinal + 3).rem_euclid(7) as i64;
+    let weekday_monday_zero = (ordinal + 3).rem_euclid(7);
     (key(-6), key(-weekday_monday_zero))
 }
 
@@ -2272,6 +2275,11 @@ unsafe fn read_text(bytes: LxBytes) -> Result<&'static str, LxStatus> {
     core::str::from_utf8(raw).map_err(|_| LxStatus::InvalidUtf8)
 }
 
+/// Record an English candidate exposure for the supplied generation.
+///
+/// # Safety
+/// `host` must be a live pointer returned by [`lx_host_create`]; `word` must
+/// describe a valid UTF-8 byte slice for the duration of this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lx_host_record_english_exposure(
     host: *mut LxHost,
@@ -2301,6 +2309,11 @@ pub unsafe extern "C" fn lx_host_record_english_exposure(
     )
 }
 
+/// Record text inserted by a direct host commit path.
+///
+/// # Safety
+/// `host` must be a live pointer returned by [`lx_host_create`]; `text` must
+/// describe a valid UTF-8 byte slice for the duration of this call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lx_host_record_text_commit(
     host: *mut LxHost,
@@ -2332,6 +2345,11 @@ pub unsafe extern "C" fn lx_host_record_text_commit(
     )
 }
 
+/// Copy the current statistics snapshot into a caller-owned ABI structure.
+///
+/// # Safety
+/// `host` must be a live pointer returned by [`lx_host_create`], and `out` must
+/// point to writable storage for [`crate::abi::LxStatisticsSummary`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lx_host_statistics(
     host: *mut LxHost,
@@ -3963,4 +3981,3 @@ mod tests {
         unsafe { lx_host_destroy(host) };
     }
 }
-

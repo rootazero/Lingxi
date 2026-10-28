@@ -143,6 +143,8 @@ final class BundleCompatibilityTests: XCTestCase {
 
     /// 伪英文词表（真实两列 TSV：`word<TAB>category,category`，无表头）。
     static let englishWordsFixture = "# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories\napple\tapple\t-\trank-fallback\tesdb\tesdb-50\napplication\tapplication\t-\trank-fallback\tesdb,cspell-software-terms\tesdb-40,cspell-software-terms\napp\tapp\t-\trank-fallback\tesdb\tesdb-60\n"
+    static let levelsFixture = "A1\tapple\nA2\tanswer\nB1\tbenefit\nB2\tstatistics\nC1\tabstract\nC2\tphilosophy\n"
+    static let levelsNoticeFixture = "CEFR-J Wordlist 1.5 attribution\nOctanove C1/C2 1.0, CC BY-SA 4.0\n"
 
     private struct Bundle {
         let app: URL
@@ -166,6 +168,7 @@ final class BundleCompatibilityTests: XCTestCase {
         try Data("fixture-seed\n".utf8).write(to: resources.appendingPathComponent("seed.lx"))
         try Data("fixture-notice\n".utf8).write(to: resources.appendingPathComponent("NOTICE-seed.txt"))
         try Data(Self.englishWordsFixture.utf8).write(to: resources.appendingPathComponent("english-words.tsv"))
+        try copyLevelResources(to: resources)
         try copyBundleIcons(to: resources)
         try FileManager.default.copyItem(
             at: repoRoot.appendingPathComponent("apple/macos/Sources/MacInputMethodApp/Info.plist"),
@@ -181,6 +184,11 @@ final class BundleCompatibilityTests: XCTestCase {
     }
 
     /// 两类 bundle 夹具均使用构建脚本的真实资源，manifest hash 校验保持开启。
+    private func copyLevelResources(to resources: URL) throws {
+        try Data(Self.levelsFixture.utf8).write(to: resources.appendingPathComponent("levels-en.tsv"))
+        try Data(Self.levelsNoticeFixture.utf8).write(to: resources.appendingPathComponent("NOTICE-levels-en.txt"))
+    }
+
     private func copyBundleIcons(to resources: URL) throws {
         let source = repoRoot.appendingPathComponent("apple/macos/Sources/MacInputMethodApp/Resources")
         for icon in ["AppIcon.icns", "MenuBarIcon.tiff"] {
@@ -293,6 +301,12 @@ final class BundleCompatibilityTests: XCTestCase {
                        try sha256(bundle.app.appendingPathComponent("Contents/Resources/seed.lx")))
         XCTAssertEqual(generated["noticeSha256"] as? String,
                        try sha256(bundle.app.appendingPathComponent("Contents/Resources/NOTICE-seed.txt")))
+        XCTAssertEqual(generated["englishWordsSha256"] as? String,
+                       try sha256(bundle.app.appendingPathComponent("Contents/Resources/english-words.tsv")))
+        XCTAssertEqual(generated["levelsSha256"] as? String,
+                       try sha256(bundle.app.appendingPathComponent("Contents/Resources/levels-en.tsv")))
+        XCTAssertEqual(generated["levelsNoticeSha256"] as? String,
+                       try sha256(bundle.app.appendingPathComponent("Contents/Resources/NOTICE-levels-en.txt")))
         for (icon, key) in [("AppIcon.icns", "appIconSha256"), ("MenuBarIcon.tiff", "menuBarIconSha256")] {
             let resource = bundle.app.appendingPathComponent("Contents/Resources/\(icon)")
             let source = repoRoot.appendingPathComponent("apple/macos/Sources/MacInputMethodApp/Resources/\(icon)")
@@ -489,6 +503,9 @@ final class BundleCompatibilityTests: XCTestCase {
         try Data("fixture-seed\n".utf8).write(to: out.appendingPathComponent("seed.lx"))
         try Data("fixture-notice\n".utf8).write(to: out.appendingPathComponent("NOTICE-seed.txt"))
         try Data(Self.englishWordsFixture.utf8).write(to: out.appendingPathComponent("english-words.tsv"))
+        let levels = tree.appendingPathComponent("core/data/levels")
+        try FileManager.default.createDirectory(at: levels, withIntermediateDirectories: true)
+        try copyLevelResources(to: levels)
         let archive = try makeArchive(names: archiveNames, into: fixture, at: "tree/core/target/release/libffi.a")
         let installRoot = fixture.path("install-root")
         let installed = installRoot.appendingPathComponent("Lingxi.app/Contents")
@@ -685,6 +702,7 @@ final class BundleCompatibilityTests: XCTestCase {
         try Data("seed\n".utf8).write(to: resources.appendingPathComponent("seed.lx"))
         try Data("NOTICE\n".utf8).write(to: resources.appendingPathComponent("NOTICE-seed.txt"))
         try Data(Self.englishWordsFixture.utf8).write(to: resources.appendingPathComponent("english-words.tsv"))
+        try copyLevelResources(to: resources)
         try copyBundleIcons(to: resources)
         try FileManager.default.copyItem(at: exe, to: macos.appendingPathComponent("LingxiHost"))
         let manifest = resources.appendingPathComponent("navigation-build.json")

@@ -106,9 +106,12 @@ final class PreferencesSidebarTests: XCTestCase {
     func testReadOnlyPagesExposeStatusIdentifiers() {
         XCTAssertTrue(PreferencesCategory.dictionary.itemIdentifiers.contains("dictionaryCurrentPath"))
         XCTAssertTrue(PreferencesCategory.dictionary.itemIdentifiers.contains("dictionaryManagementUnavailable"))
-        XCTAssertTrue(PreferencesCategory.statistics.itemIdentifiers.contains("learningDataFootprint"))
         XCTAssertTrue(PreferencesCategory.statistics.itemIdentifiers.contains("StatisticsPage"))
+        XCTAssertTrue(PreferencesCategory.statistics.itemIdentifiers.contains("StatisticsPage.scrollView"))
         XCTAssertTrue(PreferencesCategory.statistics.itemIdentifiers.contains("StatisticsPage.usageTable"))
+        XCTAssertTrue(PreferencesCategory.statistics.itemIdentifiers.contains("StatisticsPage.vocabularyTable"))
+        XCTAssertTrue(PreferencesCategory.statistics.itemIdentifiers.contains("StatisticsPage.cefrTable"))
+        XCTAssertFalse(PreferencesCategory.statistics.itemIdentifiers.contains("learningDataFootprint"))
         XCTAssertFalse(PreferencesCategory.statistics.itemIdentifiers.contains("statisticsUnavailable"))
         XCTAssertTrue(PreferencesCategory.advanced.itemIdentifiers.contains("openConfigurationFile"))
         XCTAssertTrue(PreferencesCategory.advanced.itemIdentifiers.contains("cloudTuningUnavailable"))

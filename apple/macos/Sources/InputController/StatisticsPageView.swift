@@ -83,6 +83,9 @@ public final class StatisticsPageView: NSView {
     private static func cefrTable(_ snapshot: StatisticsSnapshot) -> NSView {
         let grid = NSGridView(); grid.setAccessibilityIdentifier("StatisticsPage.cefrTable")
         grid.addRow(with: [cell("等级", bold: true), cell("词表", bold: true), cell("见过", bold: true), cell("看熟", bold: true), cell("上屏过", bold: true)])
+        if !snapshot.levelsAvailable {
+            grid.addRow(with: [wrapping("等级词表不可用"), wrapping(""), wrapping(""), wrapping(""), wrapping("")])
+        }
         let levels = ["A1", "A2", "B1", "B2", "C1", "C2"]
         for level in levels {
             guard snapshot.levelsAvailable, let item = snapshot.vocabulary.levels.first(where: { $0.level == level }) else {

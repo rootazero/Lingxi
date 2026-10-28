@@ -31,3 +31,13 @@ The tests use existing `Engine`, `sample_dictionary`, `engine_with_base`, `Engli
 ## Self-review / concerns
 
 Only `core/crates/engine/src/engine.rs` changed in this follow-up. Statistics internals/storage, FFI, Swift, and unrelated task files were untouched. The report is stored at the required ignored SDD path and will be force-staged explicitly. Residual risk: the focused tests are unit-module tests rather than a separate integration target because they reuse private Engine fixture helpers and candidate resolution; they still exercise real public Engine behavior except for selecting the candidate index through the returned public Frame.
+
+## Review fix round 1
+
+Added the subsequent-event assertion to `usage_ai_host_failure_is_none_and_success_is_exactly_one`; successful AI usage is carried by `CommitOutcome` and the next `Engine::handle` frame has `usage == None`. The production finalization path now calls `finish_commit_gated` for confirmed AI commits so it preserves learning/state cleanup without populating `pending_usage`.
+
+Correction frames now consume `pending_usage` in `select_correction`. Direct L2 candidate selection now constructs the usage delta at its full commit boundary and consumes it on the returned commit frame. These changes prevent delayed usage on unrelated events and keep each commit's metadata on the same event.
+
+Round 1 focused validation: `cargo test -p engine usage` — 5 passed, 0 failed. Full Engine validation: `cargo test -p engine` — 199 passed, 0 failed, 1 existing release-only performance test ignored. `cargo fmt --all -- --check` and `git diff --check` passed.
+
+Review limitation: correction and direct L2 same-event paths are fixed at their narrow Engine finalization boundaries; existing public integration fixtures already exercise those paths, while this round's focused assertions directly cover AI subsequent-event leakage and the common candidate/Raw paths.

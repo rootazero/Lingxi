@@ -294,7 +294,7 @@ impl Engine {
             self.last_commit = prepared.last;
             self.settle();
         } else {
-            self.finish_commit(prepared.segments, prepared.last);
+            self.finish_commit_gated(prepared.segments, prepared.last, true);
         }
         self.ai_commits.entries.clear();
         self.ai_commits.associations.clear();

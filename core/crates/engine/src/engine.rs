@@ -343,6 +343,7 @@ impl Engine {
         let commit = self.select_candidate(candidate, &[]);
         let mut frame = self.frame();
         frame.commit = commit;
+        frame.usage = self.pending_usage.take();
         frame
     }
 
@@ -758,6 +759,7 @@ mod tests {
         receipt.host_succeeded = true;
         let outcome = engine.confirm_commit(prepared, receipt).unwrap();
         assert_eq!(outcome.usage.usage.commits, 1);
+        assert_eq!(engine.handle(KeyEvent::Escape).usage, None);
     }
     #[test]
     fn usage_empty_and_preview_frames_are_none() {

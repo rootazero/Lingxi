@@ -16,6 +16,9 @@ final class MixedInputUILatencyTests: XCTestCase {
     func testProductionInputToPanelLatency() throws {
         let env = ProcessInfo.processInfo.environment
         guard env["LINGXI_UI_PERF"] == "1" else { throw XCTSkip("Explicit UI latency measurement only") }
+        guard !SecureInputState.isSecure() else {
+            throw XCTSkip("UI latency measurement requires secure input disabled; production policy intentionally hides the panel in secure fields")
+        }
         let dict = try XCTUnwrap(env["LINGXI_UI_PERF_DICT"])
         let english = try XCTUnwrap(env["LINGXI_UI_PERF_ENGLISH"])
         let output = URL(fileURLWithPath: try XCTUnwrap(env["LINGXI_UI_PERF_REPORT"]))

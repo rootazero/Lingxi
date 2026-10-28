@@ -2,7 +2,7 @@
 
 **Date:** 2026-10-28  
 **Branch:** `detailed-stats` at `/Volumes/TBU/Workspace/Lingxi/.worktrees/detailed-stats`  
-**Commit:** `5fd47052c4205e293c7dee2468b2ec51127dbccf`  
+**Commit:** `f35cbbab2f02d27ebc30b671f8375f4a83581dd7`  
 **Test Target:** `TrackBTests/StatisticsIntegrationTests.swift`  
 **Round:** 5/5 (final narrow test-closure attempt)
 

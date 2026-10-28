@@ -153,6 +153,41 @@ public final class RustFFIBackend: HostBackend {
         return try Self.snapshot(handle, frame)
     }
 
+    public func setStatisticsDay(_ day: UInt32) throws {
+        guard let handle else { throw Self.destroyed() }
+        let status = UInt32(lx_host_set_statistics_day(handle, day))
+        guard status == LXStatusCode.ok else { throw BridgeError.from(status: status, stage: BridgeStage.abi) }
+    }
+
+    public func recordEnglishExposure(generation: UInt64, word: String) throws {
+        guard let handle else { throw Self.destroyed() }
+        let bytes = Array(word.utf8)
+        let status: UInt32 = bytes.withUnsafeBufferPointer { b in
+            UInt32(lx_host_record_english_exposure(handle, generation, LxBytes(ptr: b.baseAddress, len: UInt32(b.count), _pad: 0)))
+        }
+        guard status == LXStatusCode.ok else { throw BridgeError.from(status: status, stage: BridgeStage.abi) }
+    }
+
+    public func recordTextCommit(_ text: String, kind: UInt32) throws {
+        guard let handle else { throw Self.destroyed() }
+        let bytes = Array(text.utf8)
+        let status: UInt32 = bytes.withUnsafeBufferPointer { b in
+            UInt32(lx_host_record_text_commit(handle, LxBytes(ptr: b.baseAddress, len: UInt32(b.count), _pad: 0), kind))
+        }
+        guard status == LXStatusCode.ok else { throw BridgeError.from(status: status, stage: BridgeStage.abi) }
+    }
+
+    public func statistics() throws -> StatisticsSnapshot {
+        guard let handle else { throw Self.destroyed() }
+        let zeroLevel = LxVocabularyLevel(level: (0, 0), total: 0, seen: 0, familiar: 0, committed: 0)
+        let zeroCounts = LxUsageCounts(hanzi: 0, chinese_words: 0, english_words: 0, commits: 0)
+        var raw = LxStatisticsSummary(size: UInt32(MemoryLayout<LxStatisticsSummary>.size), version: UInt32(LX_STATISTICS_VERSION), available: 0, levels_available: 0, usage: LxUsageSummary(today: zeroCounts, recent_7_days: zeroCounts, total: zeroCounts, active_days: 0, first_day: 0), vocabulary: LxVocabularySummary(seen: 0, familiar: 0, committed: 0, used: 0, new_this_week: 0, levels: (zeroLevel, zeroLevel, zeroLevel, zeroLevel, zeroLevel, zeroLevel)))
+        let status = UInt32(lx_host_statistics(handle, &raw))
+        guard status == LXStatusCode.ok else { throw BridgeError.from(status: status, stage: BridgeStage.abi) }
+        let u = raw.usage.total
+        return StatisticsSnapshot(available: raw.available != 0, levelsAvailable: raw.levels_available != 0, usage: UsageSnapshot(hanzi: u.hanzi, chineseWords: u.chinese_words, englishWords: u.english_words, commits: u.commits), vocabulary: VocabularySnapshot(seen: raw.vocabulary.seen, familiar: raw.vocabulary.familiar, committed: raw.vocabulary.committed, used: raw.vocabulary.used, newThisWeek: raw.vocabulary.new_this_week, levelsAvailable: raw.levels_available != 0))
+    }
+
     public func persist() throws {
         guard let handle else { throw Self.destroyed() }
         guard learningEnabled else { return }
@@ -332,6 +367,8 @@ public final class RustFFIBackend: HostBackend {
 
     public func setLearningEnabled(_ enabled: Bool) {
         learningEnabled = enabled
+        guard let handle else { return }
+        _ = lx_host_set_learning_enabled(handle, enabled ? 1 : 0)
     }
 
     /// 选择一枚已发布 L2 token 上屏（普通候选提交）。

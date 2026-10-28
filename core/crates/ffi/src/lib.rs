@@ -35,9 +35,11 @@ pub use abi::{
     LX_SETTING_MAX_CANDIDATES, LX_SETTING_PAGE_SIZE, LX_SETTING_SCHEME,
     LX_SETTINGS_RESTART_REQUIRED, LX_SETTINGS_RUNTIME_MUTABLE, LX_SETTINGS_VERSION, LX_STAGE_ABI,
     LX_STAGE_CONFIG, LX_STAGE_DICT, LX_STAGE_EVENT, LX_STAGE_FRAME, LX_STAGE_LEARN,
-    LX_STAGE_MAINTAIN, LX_STAGE_NONE, LX_STAGE_PERSIST, LxBytes, LxCandidate, LxDictionaryInfo,
-    LxEvent, LxFrame, LxHostConfig, LxHostSettings, LxLearningStatistics, LxPreedit, LxSchemeInfo,
-    LxSliceRequest, LxSliceResult, LxStatus, LxViewRequest,
+    LX_STAGE_MAINTAIN, LX_STAGE_NONE, LX_STAGE_PERSIST, LX_STATISTICS_VERSION, LxBytes,
+    LxCandidate, LxDictionaryInfo, LxEvent, LxFrame, LxHostConfig, LxHostSettings,
+    LxLearningStatistics, LxPreedit, LxSchemeInfo, LxSliceRequest, LxSliceResult,
+    LxStatisticsSummary, LxStatus, LxUsageCounts, LxUsageSummary, LxViewRequest, LxVocabularyLevel,
+    LxVocabularySummary,
 };
 pub use ai_abi::{
     lx_host_ai_deliver, lx_host_ai_process, lx_host_ai_snapshot, lx_host_select_candidate_v2,
@@ -46,8 +48,10 @@ pub use decode::{DecodedEvent, FfiError, decode_event, decode_slice_request, dec
 pub use host::{
     LxHost, lx_host_create, lx_host_create_with_domain, lx_host_current_frame, lx_host_destroy,
     lx_host_dictionary_info, lx_host_learning_statistics, lx_host_maintain, lx_host_persist,
-    lx_host_process, lx_host_query_slice, lx_host_scheme_info, lx_host_set_fuzzy_mask,
-    lx_host_set_jianpin, lx_host_set_learning_enabled, lx_host_set_max_candidates,
-    lx_host_set_page_size, lx_host_set_scheme, lx_host_set_view, lx_host_settings,
+    lx_host_process, lx_host_query_slice, lx_host_record_english_exposure,
+    lx_host_record_text_commit, lx_host_scheme_info, lx_host_set_fuzzy_mask, lx_host_set_jianpin,
+    lx_host_set_learning_enabled, lx_host_set_max_candidates, lx_host_set_page_size,
+    lx_host_set_scheme, lx_host_set_statistics_day, lx_host_set_view, lx_host_settings,
+    lx_host_statistics,
 };
 pub use slice::SliceStore;

@@ -276,6 +276,7 @@ dependencies = [
  "format",
  "learning",
  "pinyin",
+ "statistics",
  "tempfile",
 ]
 

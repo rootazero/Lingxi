@@ -61,6 +61,10 @@ public protocol HostBackend: AnyObject {
     func process(_ event: SemanticEvent) throws -> FrameSnapshot
     /// 落盘学习层。
     func persist() throws
+    func setStatisticsDay(_ day: UInt32) throws
+    func recordEnglishExposure(generation: UInt64, word: String) throws
+    func recordTextCommit(_ text: String, kind: UInt32) throws
+    func statistics() throws -> StatisticsSnapshot
     /// 空闲维护。
     func maintain(nowMs: UInt64) throws -> FrameSnapshot
     /// 查询候选切片；返回值已经复制全部 Rust borrowed memory。
@@ -167,6 +171,11 @@ public protocol HostBackend: AnyObject {
 
 /// 旧 fake backend 无需实现 AI 方法：默认一律抛 `internalError` + `abi`。
 public extension HostBackend {
+    func setStatisticsDay(_ day: UInt32) throws { throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi) }
+    func recordEnglishExposure(generation: UInt64, word: String) throws { throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi) }
+    func recordTextCommit(_ text: String, kind: UInt32) throws { throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi) }
+    func statistics() throws -> StatisticsSnapshot { throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi) }
+
     func aiProcess(_ event: AITransportEvent, nowMs: UInt64) throws -> AITransportBatch {
         throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
     }
@@ -320,7 +329,22 @@ public final class RustHostBridge {
         try performOnQueue { try backend.persist() }
     }
 
-    /// 周期性维护（过期/回收）。返回 `nil` 表示入口非 `OK`。
+    public func setStatisticsDay(_ day: UInt32) throws {
+        try performOnQueue { try backend.setStatisticsDay(day) }
+    }
+
+    public func recordEnglishExposure(generation: UInt64, word: String) throws {
+        try performOnQueue { try backend.recordEnglishExposure(generation: generation, word: word) }
+    }
+
+    public func recordTextCommit(_ text: String, kind: UInt32) throws {
+        try performOnQueue { try backend.recordTextCommit(text, kind: kind) }
+    }
+
+    public func statistics() throws -> StatisticsSnapshot {
+        try performOnQueue { try backend.statistics() }
+    }
+
     public func maintain(nowMs: UInt64) -> FrameSnapshot? {
         performOnQueue { try? backend.maintain(nowMs: nowMs) }
     }

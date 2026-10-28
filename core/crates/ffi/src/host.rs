@@ -27,6 +27,7 @@ use engine::MaintainOutcome;
 use engine::{Base, Candidate, Engine, EngineConfig, Error, Frame, InputScheme, KeyEvent};
 use learning::{FileLearner, LearnerConfig};
 use pinyin::FuzzyMask;
+use statistics::{EnglishCommitKind, StatisticsDate, UsageDelta};
 
 use crate::abi::{
     LX_ABI_VERSION, LX_DICTIONARY_INFO_VERSION, LX_FUZZY_MASK_ALL, LX_HOST_CONFIG_VERSION,
@@ -162,6 +163,10 @@ pub(crate) struct LxHostInner {
     promotion_calibration: Option<ai::PromotionRiskProfile>,
     promotion_budget: ai::PromotionBudget,
     promotion_rules: Vec<ai::DisambiguationRule>,
+    pub(crate) statistics: statistics::StatisticsStore,
+    pub(crate) statistics_day: statistics::DayKey,
+    pub(crate) exposure_generation: u64,
+    pub(crate) exposed_words: std::collections::BTreeSet<String>,
     store: FrameStore,
     session_id: u64,
     generation: u64,
@@ -504,6 +509,11 @@ impl LxHostInner {
         }
 
         let mut frame = engine_frame.clone();
+        if let Some(usage) = frame.usage.take() {
+            if self.statistics_day != 0 {
+                self.statistics.record_usage(self.statistics_day, usage);
+            }
+        }
         frame.candidates = self.display_window(start, end)?;
         frame.has_more = end < total;
         let engine = &self.engine;
@@ -990,7 +1000,7 @@ unsafe fn create_impl_with_domain(
     engine_config.max_candidates = cfg.max_candidates as usize;
     engine_config.fuzzy = fuzzy_mask_from_bits(cfg.fuzzy_mask);
     let mut engine = Engine::new(base, engine_config);
-    if let Some(dir) = learn_dir {
+    if let Some(ref dir) = learn_dir {
         engine = engine.with_learner(Box::new(FileLearner::open(&dir, LearnerConfig::default())));
     }
 
@@ -1009,6 +1019,18 @@ unsafe fn create_impl_with_domain(
         promotion_calibration: None,
         promotion_budget: ai::PromotionBudget::default(),
         promotion_rules: ai::DISAMBIGUATION_RULES.to_vec(),
+        statistics: learn_dir.as_deref().filter(|dir| dir.is_dir()).map_or_else(
+            || statistics::StatisticsStore::in_memory(None),
+            |dir| {
+                let levels = english_path
+                    .as_deref()
+                    .map(|p| p.with_file_name("levels-en.tsv"));
+                statistics::StatisticsStore::open(dir, levels.as_deref())
+            },
+        ),
+        statistics_day: 0,
+        exposure_generation: u64::MAX,
+        exposed_words: std::collections::BTreeSet::new(),
         store: FrameStore::new(),
         session_id: 0,
         generation: 0,
@@ -1743,6 +1765,7 @@ pub unsafe extern "C" fn lx_host_set_learning_enabled(host: *mut LxHost, enabled
             }
             let inner = unsafe { &mut *host.cast::<LxHostInner>() };
             inner.engine.set_learning(enabled == 1);
+            inner.statistics.set_enabled(enabled == 1);
             LxStatus::Ok
         },
         LxStatus::Internal,
@@ -2170,7 +2193,219 @@ pub unsafe extern "C" fn lx_host_current_frame(
     )
 }
 
-/// `persist` 实现体：落盘学习层。失败返回 [`LxStatus::Internal`]（内存表照旧、脏标记
+/// Set the local statistics day key used by subsequent recording operations.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_set_statistics_day(host: *mut LxHost, day: u32) -> LxStatus {
+    if host.is_null() || !valid_statistics_day(day) {
+        return LxStatus::InvalidArgument;
+    }
+    ffi_guard(
+        || {
+            unsafe {
+                (*host.cast::<LxHostInner>()).statistics_day = day;
+            }
+            LxStatus::Ok
+        },
+        LxStatus::Internal,
+    )
+}
+
+fn valid_statistics_day(day: u32) -> bool {
+    let y = day / 10000;
+    let m = (day / 100) % 100;
+    let d = day % 100;
+    if !(1..=9999).contains(&y) || !(1..=12).contains(&m) || d == 0 {
+        return false;
+    }
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let max = match m {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    d <= max
+}
+
+fn statistics_windows(day: u32) -> (u32, u32) {
+    fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+        let y = y - i64::from(m <= 2);
+        let era = (if y >= 0 { y } else { y - 399 }) / 400;
+        let yoe = y - era * 400;
+        let mp = m + if m > 2 { -3 } else { 9 };
+        let doy = (153 * mp + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        era * 146097 + doe - 719468
+    }
+    fn civil_from_days(z: i64) -> (i64, i64, i64) {
+        let z = z + 719468;
+        let era = (if z >= 0 { z } else { z - 146096 }) / 146097;
+        let doe = z - era * 146097;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+        let y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = mp + if mp < 10 { 3 } else { -9 };
+        (y + i64::from(m <= 2), m, d)
+    }
+    let y = i64::from(day / 10000);
+    let m = i64::from((day / 100) % 100);
+    let d = i64::from(day % 100);
+    let ordinal = days_from_civil(y, m, d);
+    let key = |offset: i64| {
+        let (y, m, d) = civil_from_days(ordinal + offset);
+        (y as u32) * 10000 + (m as u32) * 100 + d as u32
+    };
+    let weekday_monday_zero = (ordinal + 3).rem_euclid(7) as i64;
+    (key(-6), key(-weekday_monday_zero))
+}
+
+unsafe fn read_text(bytes: LxBytes) -> Result<&'static str, LxStatus> {
+    if bytes.len == 0 {
+        return Ok("");
+    }
+    if bytes.ptr.is_null() {
+        return Err(LxStatus::InvalidArgument);
+    }
+    let raw = unsafe { slice::from_raw_parts(bytes.ptr, bytes.len as usize) };
+    core::str::from_utf8(raw).map_err(|_| LxStatus::InvalidUtf8)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_record_english_exposure(
+    host: *mut LxHost,
+    generation: u64,
+    word: LxBytes,
+) -> LxStatus {
+    if host.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    ffi_guard(
+        || {
+            let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+            if inner.exposure_generation != generation {
+                inner.exposure_generation = generation;
+                inner.exposed_words.clear();
+            }
+            let text = match unsafe { read_text(word) } {
+                Ok(x) => x,
+                Err(e) => return e,
+            };
+            if inner.exposed_words.insert(text.to_ascii_lowercase()) {
+                inner.statistics.record_exposure(inner.statistics_day, text);
+            }
+            LxStatus::Ok
+        },
+        LxStatus::Internal,
+    )
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_record_text_commit(
+    host: *mut LxHost,
+    text: LxBytes,
+    kind: u32,
+) -> LxStatus {
+    if host.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    let commit_kind = match kind {
+        0 => EnglishCommitKind::Candidate,
+        1 => EnglishCommitKind::Direct,
+        _ => return LxStatus::InvalidArgument,
+    };
+    ffi_guard(
+        || {
+            let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+            let text = match unsafe { read_text(text) } {
+                Ok(x) => x,
+                Err(e) => return e,
+            };
+            inner.statistics.record_usage(
+                inner.statistics_day,
+                UsageDelta::from_text(text, commit_kind),
+            );
+            LxStatus::Ok
+        },
+        LxStatus::Internal,
+    )
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_statistics(
+    host: *mut LxHost,
+    out: *mut crate::abi::LxStatisticsSummary,
+) -> LxStatus {
+    if host.is_null() || out.is_null() {
+        return LxStatus::InvalidArgument;
+    }
+    ffi_guard(
+        || {
+            let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+            let expected = core::mem::size_of::<crate::abi::LxStatisticsSummary>() as u32;
+            let header = unsafe { &*out };
+            if header.size != expected || header.version != crate::abi::LX_STATISTICS_VERSION {
+                return LxStatus::InvalidArgument;
+            }
+            let summary = inner.statistics.summary(StatisticsDate {
+                today: inner.statistics_day,
+                rolling_week_start: statistics_windows(inner.statistics_day).0,
+                current_week_start: statistics_windows(inner.statistics_day).1,
+            });
+            let mut value = *header;
+            value.available = u32::from(inner.statistics.persistence_available());
+            value.levels_available = u32::from(summary.vocabulary.levels_available);
+            value.usage.today = crate::abi::LxUsageCounts {
+                hanzi: summary.usage.today.hanzi,
+                chinese_words: summary.usage.today.chinese_words,
+                english_words: summary.usage.today.english_words,
+                commits: summary.usage.today.commits,
+            };
+            value.usage.recent_7_days = crate::abi::LxUsageCounts {
+                hanzi: summary.usage.recent_7_days.hanzi,
+                chinese_words: summary.usage.recent_7_days.chinese_words,
+                english_words: summary.usage.recent_7_days.english_words,
+                commits: summary.usage.recent_7_days.commits,
+            };
+            value.usage.total = crate::abi::LxUsageCounts {
+                hanzi: summary.usage.total.hanzi,
+                chinese_words: summary.usage.total.chinese_words,
+                english_words: summary.usage.total.english_words,
+                commits: summary.usage.total.commits,
+            };
+            value.usage.active_days = summary.usage.active_days;
+            value.usage.first_day = summary.usage.first_day.unwrap_or(0);
+            value.vocabulary.seen = summary.vocabulary.seen;
+            value.vocabulary.familiar = summary.vocabulary.familiar;
+            value.vocabulary.committed = summary.vocabulary.committed;
+            value.vocabulary.used = summary.vocabulary.used;
+            value.vocabulary.new_this_week = summary.vocabulary.new_this_week;
+            for (dst, src) in value
+                .vocabulary
+                .levels
+                .iter_mut()
+                .zip(summary.vocabulary.levels.iter())
+            {
+                let bytes = src.level.as_bytes();
+                dst.level = [
+                    bytes.first().copied().unwrap_or(0),
+                    bytes.get(1).copied().unwrap_or(0),
+                ];
+                dst.total = src.total;
+                dst.seen = src.seen;
+                dst.familiar = src.familiar;
+                dst.committed = src.committed;
+            }
+            unsafe {
+                ptr::write_unaligned(out, value);
+            }
+            LxStatus::Ok
+        },
+        LxStatus::Internal,
+    )
+}
+
 /// 保留，spec §8.3）。
 ///
 /// # Safety
@@ -2184,9 +2419,16 @@ unsafe fn persist_impl(host: *mut LxHost) -> LxStatus {
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
     inner.invalidate_candidates();
     inner.generation = inner.generation.wrapping_add(1);
-    match inner.engine.persist() {
-        Ok(()) => LxStatus::Ok,
-        Err(_) => LxStatus::Internal,
+    let engine_result = inner.engine.persist();
+    let stats_result = if inner.statistics.persistence_available() {
+        inner.statistics.persist()
+    } else {
+        Ok(())
+    };
+    if engine_result.is_ok() && stats_result.is_ok() {
+        LxStatus::Ok
+    } else {
+        LxStatus::Internal
     }
 }
 
@@ -3708,5 +3950,40 @@ mod tests {
             LxStatus::InvalidArgument
         );
         unsafe { lx_host_destroy(host) };
+    }
+}
+
+#[cfg(test)]
+mod statistics_tests {
+    use super::*;
+
+    #[test]
+    fn gregorian_windows_cross_year_and_monday() {
+        assert_eq!(statistics_windows(20270104), (20261229, 20270104));
+        assert_eq!(statistics_windows(20270106).1, 20270104);
+    }
+
+    #[test]
+    fn statistics_abi_rejects_null_and_bad_headers() {
+        assert_eq!(
+            unsafe { lx_host_statistics(ptr::null_mut(), ptr::null_mut()) },
+            LxStatus::InvalidArgument
+        );
+        let mut out = crate::abi::LxStatisticsSummary {
+            size: 0,
+            version: 0,
+            ..Default::default()
+        };
+        let status = unsafe { lx_host_statistics(ptr::null_mut(), &mut out) };
+        assert_eq!(status, LxStatus::InvalidArgument);
+        assert_eq!(out.size, 0);
+    }
+
+    #[test]
+    fn statistics_day_rejects_zero_without_a_host() {
+        assert_eq!(
+            unsafe { lx_host_set_statistics_day(ptr::null_mut(), 0) },
+            LxStatus::InvalidArgument
+        );
     }
 }

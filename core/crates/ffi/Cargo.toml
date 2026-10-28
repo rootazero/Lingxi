@@ -20,7 +20,9 @@ ai.workspace = true
 engine.workspace = true
 # Task 2d：config 的 learn_dir 非空时用 FileLearner 建立学习器。
 learning.workspace = true
-# settings UI Task 6：模糊音掩码在 FFI 边界按 `pinyin::FuzzyMask` 位序校验。
+# Task 4: statistics store is owned by the host.
+statistics = { path = "../statistics" }
+# settings UI Task 6: fuzzy mask validation.
 pinyin.workspace = true
 
 [dev-dependencies]

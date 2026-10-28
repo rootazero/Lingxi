@@ -96,9 +96,8 @@
  */
 #define LX_SCHEME_INFO_VERSION 1
 
-/**
- * `max_candidates` 的有效上限，与引擎 `MAX_CANDIDATES` 一致。
- */
+#define LX_STATISTICS_VERSION 1
+
 #define LX_MAX_CANDIDATES_LIMIT 64
 
 /**
@@ -403,7 +402,7 @@
 /**
  * FFI L2 wire schema. Distinct from TrackBC (`SCHEMA=1`) and V2 (`V2_SCHEMA=2`).
  */
-#define L2_SCHEMA 3
+#define L2_SCHEMA 4
 
 /**
  * L2 effect kind — emitted by `SchedulerEffect::L2Request`.
@@ -436,6 +435,11 @@
  * Hard cap on `u32(len)` field for any single string/array inside the L2 envelope.
  */
 #define L2_LEN_FIELD_CAP L2_OWNED_WIRE_BYTES
+
+/**
+ * Section tag for the appended structured sentence candidate.
+ */
+#define L2_SENTENCE_SECTION 2
 
 /**
  * Section tag for the appended structured decision. Frozen: it is the only
@@ -1129,6 +1133,47 @@ typedef struct LxSchemeInfo {
     struct LxBytes protocol_key;
 } LxSchemeInfo;
 
+typedef struct LxUsageCounts {
+    uint64_t hanzi;
+    uint64_t chinese_words;
+    uint64_t english_words;
+    uint64_t commits;
+} LxUsageCounts;
+
+typedef struct LxUsageSummary {
+    struct LxUsageCounts today;
+    struct LxUsageCounts recent_7_days;
+    struct LxUsageCounts total;
+    uint64_t active_days;
+    uint32_t first_day;
+} LxUsageSummary;
+
+typedef struct LxVocabularyLevel {
+    uint8_t level[2];
+    uint64_t total;
+    uint64_t seen;
+    uint64_t familiar;
+    uint64_t committed;
+} LxVocabularyLevel;
+
+typedef struct LxVocabularySummary {
+    uint64_t seen;
+    uint64_t familiar;
+    uint64_t committed;
+    uint64_t used;
+    uint64_t new_this_week;
+    struct LxVocabularyLevel levels[6];
+} LxVocabularySummary;
+
+typedef struct LxStatisticsSummary {
+    uint32_t size;
+    uint32_t version;
+    uint32_t available;
+    uint32_t levels_available;
+    struct LxUsageSummary usage;
+    struct LxVocabularySummary vocabulary;
+} LxStatisticsSummary;
+
 /**
  * 旧版候选记录（v1，32 字节），仅由旧 frame / slice 结果携带。
  *
@@ -1586,6 +1631,19 @@ LxStatus lx_host_clear_learning_statistics(struct lx_host *host,
  */
 LxStatus lx_host_current_frame(struct lx_host *host,
                                const struct LxFrame **out_frame);
+
+/**
+ * Set the local statistics day key used by subsequent recording operations.
+ */
+LxStatus lx_host_set_statistics_day(struct lx_host *host, uint32_t day);
+
+LxStatus lx_host_record_english_exposure(struct lx_host *host,
+                                         uint64_t generation,
+                                         struct LxBytes word);
+
+LxStatus lx_host_record_text_commit(struct lx_host *host, struct LxBytes text, uint32_t kind);
+
+LxStatus lx_host_statistics(struct lx_host *host, struct LxStatisticsSummary *out);
 
 /**
  * 落盘学习层。panic containment（Task 2e）：受控 panic 返回 [`LxStatus::Internal`]。

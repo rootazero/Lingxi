@@ -58,7 +58,55 @@ pub const LX_LEARNING_STATISTICS_VERSION: u32 = 1;
 /// [`LxSchemeInfo`] 的版本。
 pub const LX_SCHEME_INFO_VERSION: u32 = 1;
 
-/// `max_candidates` 的有效上限，与引擎 `MAX_CANDIDATES` 一致。
+pub const LX_STATISTICS_VERSION: u32 = 1;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LxUsageCounts {
+    pub hanzi: u64,
+    pub chinese_words: u64,
+    pub english_words: u64,
+    pub commits: u64,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LxUsageSummary {
+    pub today: LxUsageCounts,
+    pub recent_7_days: LxUsageCounts,
+    pub total: LxUsageCounts,
+    pub active_days: u64,
+    pub first_day: u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LxVocabularyLevel {
+    pub level: [u8; 2],
+    pub total: u64,
+    pub seen: u64,
+    pub familiar: u64,
+    pub committed: u64,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LxVocabularySummary {
+    pub seen: u64,
+    pub familiar: u64,
+    pub committed: u64,
+    pub used: u64,
+    pub new_this_week: u64,
+    pub levels: [LxVocabularyLevel; 6],
+}
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LxStatisticsSummary {
+    pub size: u32,
+    pub version: u32,
+    pub available: u32,
+    pub levels_available: u32,
+    pub usage: LxUsageSummary,
+    pub vocabulary: LxVocabularySummary,
+}
+
 pub const LX_MAX_CANDIDATES_LIMIT: u32 = 64;
 /// `page_size` 的有效上限（与 `LxHostConfig.page_size` 校验一致）。
 pub const LX_PAGE_SIZE_LIMIT: u32 = 64;

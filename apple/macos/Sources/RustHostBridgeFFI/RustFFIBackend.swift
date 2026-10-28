@@ -184,8 +184,44 @@ public final class RustFFIBackend: HostBackend {
         var raw = LxStatisticsSummary(size: UInt32(MemoryLayout<LxStatisticsSummary>.size), version: UInt32(LX_STATISTICS_VERSION), available: 0, levels_available: 0, usage: LxUsageSummary(today: zeroCounts, recent_7_days: zeroCounts, total: zeroCounts, active_days: 0, first_day: 0), vocabulary: LxVocabularySummary(seen: 0, familiar: 0, committed: 0, used: 0, new_this_week: 0, levels: (zeroLevel, zeroLevel, zeroLevel, zeroLevel, zeroLevel, zeroLevel)))
         let status = UInt32(lx_host_statistics(handle, &raw))
         guard status == LXStatusCode.ok else { throw BridgeError.from(status: status, stage: BridgeStage.abi) }
-        let u = raw.usage.total
-        return StatisticsSnapshot(available: raw.available != 0, levelsAvailable: raw.levels_available != 0, usage: UsageSnapshot(hanzi: u.hanzi, chineseWords: u.chinese_words, englishWords: u.english_words, commits: u.commits), vocabulary: VocabularySnapshot(seen: raw.vocabulary.seen, familiar: raw.vocabulary.familiar, committed: raw.vocabulary.committed, used: raw.vocabulary.used, newThisWeek: raw.vocabulary.new_this_week, levelsAvailable: raw.levels_available != 0))
+
+        // Convert usage counts
+        func convertCounts(_ c: LxUsageCounts) -> UsageCounts {
+            UsageCounts(hanzi: c.hanzi, chineseWords: c.chinese_words, englishWords: c.english_words, commits: c.commits)
+        }
+
+        let usage = UsageSummary(
+            today: convertCounts(raw.usage.today),
+            recent7Days: convertCounts(raw.usage.recent_7_days),
+            total: convertCounts(raw.usage.total),
+            activeDays: raw.usage.active_days,
+            firstDay: raw.usage.first_day
+        )
+
+        // Convert vocabulary levels
+        func convertLevel(_ l: LxVocabularyLevel) -> VocabularyLevel {
+            let levelStr = String(UnicodeScalar(l.level.0)) + String(l.level.1)
+            return VocabularyLevel(level: levelStr, total: l.total, seen: l.seen, familiar: l.familiar, committed: l.committed)
+        }
+
+        let levels: [VocabularyLevel]
+        if raw.levels_available != 0 {
+            let levelsArray = [raw.vocabulary.levels.0, raw.vocabulary.levels.1, raw.vocabulary.levels.2, raw.vocabulary.levels.3, raw.vocabulary.levels.4, raw.vocabulary.levels.5]
+            levels = levelsArray.map(convertLevel)
+        } else {
+            levels = []
+        }
+
+        let vocabulary = VocabularySummary(
+            seen: raw.vocabulary.seen,
+            familiar: raw.vocabulary.familiar,
+            committed: raw.vocabulary.committed,
+            used: raw.vocabulary.used,
+            newThisWeek: raw.vocabulary.new_this_week,
+            levels: levels
+        )
+
+        return StatisticsSnapshot(available: raw.available != 0, levelsAvailable: raw.levels_available != 0, usage: usage, vocabulary: vocabulary)
     }
 
     public func persist() throws {

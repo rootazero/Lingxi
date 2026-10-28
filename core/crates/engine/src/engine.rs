@@ -697,9 +697,11 @@ fn checked_index(index: u32, total: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CommitError;
     use crate::english::EnglishIndex;
     use crate::testkit::{FakeLearner, sample_dictionary};
-    use pinyin::InputScheme;
+    use format::ai_contract::digest;
+    use format::commit_contract::{AtomicCommitReceipt, CursorAnchor, DocumentAnchor, Utf16Range};
 
     fn english_index(rows: &[(&str, &str)]) -> EnglishIndex {
         let mut resource = String::from(crate::english::ENGLISH_RESOURCE_HEADER);
@@ -711,6 +713,131 @@ mod tests {
         EnglishIndex::from_bytes(resource.as_bytes()).unwrap()
     }
 
+    #[test]
+    fn usage_ai_host_failure_is_none_and_success_is_exactly_one() {
+        let mut engine = engine_with_base();
+        engine.set_commit_target(
+            DocumentAnchor {
+                document_id: digest(b"d"),
+                document_revision: 1,
+                target_prefix_utf8_digest: digest(b"p"),
+                target_suffix_utf8_digest: digest(b"s"),
+            },
+            CursorAnchor {
+                document_id: digest(b"d"),
+                utf16_offset: 0,
+                selection_empty: true,
+                surrounding_utf8_digest: digest(b"x"),
+            },
+        );
+        for &key in b"nihao" {
+            engine.handle(KeyEvent::Char(key));
+        }
+        let prepared = engine
+            .preview_default_commit(engine.composition_snapshot().unwrap())
+            .unwrap();
+        let start = prepared.cursor_anchor().utf16_offset;
+        let end = start + prepared.selected_text().encode_utf16().count() as u64;
+        let mut receipt = AtomicCommitReceipt {
+            prepared_id: prepared.id(),
+            source: prepared.source(),
+            preflight_digest: prepared.preflight_digest(),
+            committed_text_digest: digest(prepared.selected_text().as_bytes()),
+            committed_utf16_range: Utf16Range { start, end },
+            l1_segment_range: Utf16Range { start, end },
+            association_segment_range: None,
+            document_anchor: prepared.document_anchor().clone(),
+            cursor_anchor: prepared.cursor_anchor().clone(),
+            commit_sequence: 1,
+            host_succeeded: false,
+        };
+        assert_eq!(
+            engine.confirm_commit(prepared.clone(), receipt.clone()),
+            Err(CommitError::HostFailure)
+        );
+        receipt.host_succeeded = true;
+        let outcome = engine.confirm_commit(prepared, receipt).unwrap();
+        assert_eq!(outcome.usage.usage.commits, 1);
+    }
+    #[test]
+    fn usage_empty_and_preview_frames_are_none() {
+        let mut engine = engine();
+        assert_eq!(engine.frame().usage, None);
+        for &key in b"ni" {
+            engine.handle(KeyEvent::Char(key));
+        }
+        assert_eq!(engine.frame().usage, None);
+    }
+
+    #[test]
+    fn usage_selected_chinese_counts_segments_not_han_runs() {
+        let mut engine = engine_with_base();
+        for &key in b"woaibeijing" {
+            engine.handle(KeyEvent::Char(key));
+        }
+        let frame = engine.frame();
+        let index = frame
+            .candidates
+            .iter()
+            .position(|c| usize::from(c.key_span) == b"woaibeijing".len())
+            .expect("full candidate");
+        let frame = engine.handle(KeyEvent::Select(index as u32));
+        let usage = frame.usage.expect("selected candidate usage");
+        assert_eq!(usage.usage.commits, 1);
+        assert_eq!(usage.usage.chinese_words, 3);
+        assert_eq!(usage.usage.hanzi, 4);
+    }
+
+    #[test]
+    fn usage_english_candidate_is_candidate_and_raw_enter_is_direct() {
+        let mut selected_engine = Engine::new(
+            Base::from_dictionary(sample_dictionary())
+                .with_english(english_index(&[("app", "App")])),
+            EngineConfig::new(InputScheme::QuanPin),
+        );
+        for &key in b"app" {
+            selected_engine.handle(KeyEvent::Char(key));
+        }
+        let index = selected_engine
+            .frame()
+            .candidates
+            .iter()
+            .position(|c| c.kind == CandidateKind::English)
+            .unwrap();
+        let selected = selected_engine.handle(KeyEvent::Select(index as u32));
+        assert_eq!(
+            selected.usage.as_ref().unwrap().english[0].kind,
+            statistics::EnglishCommitKind::Candidate
+        );
+        let mut raw = engine();
+        for &key in b"abc" {
+            raw.handle(KeyEvent::Char(key));
+        }
+        let entered = raw.handle(KeyEvent::Enter);
+        assert_eq!(
+            entered.usage.as_ref().unwrap().english[0].kind,
+            statistics::EnglishCommitKind::Direct
+        );
+    }
+
+    #[test]
+    fn usage_partial_selection_has_no_delta_and_no_duplicate_full_commit() {
+        let mut engine = engine_with_base();
+        for &key in b"nihaoni" {
+            engine.handle(KeyEvent::Char(key));
+        }
+        let frame = engine.frame();
+        let index = frame
+            .candidates
+            .iter()
+            .position(|c| usize::from(c.key_span) < b"nihaoni".len())
+            .expect("partial candidate");
+        let partial = engine.handle(KeyEvent::Select(index as u32));
+        assert_eq!(partial.commit, None);
+        assert_eq!(partial.usage, None);
+        let entered = engine.handle(KeyEvent::Enter);
+        assert_eq!(entered.usage.as_ref().unwrap().usage.commits, 1);
+    }
     #[test]
     fn exact_english_candidates_use_raw_keys_and_lead_without_exact_chinese() {
         for scheme in [

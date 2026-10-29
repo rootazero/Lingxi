@@ -11,7 +11,7 @@ from . import policy
 from .clean import clean, iter_lccc_texts, iter_wiki_texts, opencc_t2s
 from .download import download_all
 from .heldout import split
-from .lexicon import english, thuocl, wanxiang
+from .lexicon import emoji, english, thuocl, wanxiang
 from .sources import load_sources
 
 
@@ -80,6 +80,24 @@ def _run_lexicon_english(
     return 0
 
 
+def _run_lexicon_emoji(
+    raw: Path,
+    overrides: Path,
+    out: Path,
+    notice: Path,
+) -> int:
+    """把 Unicode CLDR 标注转成确定性的 emoji 词表；下载仅由此显式资源命令触发。"""
+    try:
+        emoji.download_sources(raw)
+        status = emoji.convert(raw, overrides, out, notice)
+    except emoji.EmojiResourceError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    if status == 0:
+        print(f"emoji: {out}")
+    return status
+
+
 def _run_lexicon_wanxiang(raw: Path, out: Path, report: Path | None) -> int:
     """清洗 rime-wanxiang 的三本词表；缺文件则报错退出，不产出文件。"""
     missing = wanxiang.missing_files(raw)
@@ -139,6 +157,12 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
 
+    p = lex.add_parser("emoji")
+    p.add_argument("--raw", type=Path, required=True)
+    p.add_argument("--overrides", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--notice", type=Path, required=True)
+
     p = lex.add_parser("wanxiang")
     p.add_argument("--raw", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
@@ -185,6 +209,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.lexicon_command == "english":
             return _run_lexicon_english(
                 args.raw, args.out, args.typos_out, args.report, args.resource_format
+            )
+        if args.lexicon_command == "emoji":
+            return _run_lexicon_emoji(
+                args.raw, args.overrides, args.out, args.notice
             )
         if args.lexicon_command == "wanxiang":
             return _run_lexicon_wanxiang(args.raw, args.out, args.report)

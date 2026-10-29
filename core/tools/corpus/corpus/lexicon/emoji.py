@@ -1,0 +1,224 @@
+"""Build a deterministic emoji-to-source-word annotation resource."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import re
+import sys
+import urllib.request
+import xml.etree.ElementTree as ET
+from collections import defaultdict
+from collections.abc import Iterable
+from pathlib import Path
+
+RESOURCE_HEADER = "# emoji-annotations-v1"
+UNICODE_DIR = "unicode"
+SOURCE_FILES = {
+    "cldr-zh.xml": (
+        "https://raw.githubusercontent.com/unicode-org/cldr/release-47/common/annotations/zh.xml",
+        "06b289e1b563199df2e2c51ab93ca8a3780a57a7ee82f4600828936c8323af0d",
+    ),
+    "cldr-en.xml": (
+        "https://raw.githubusercontent.com/unicode-org/cldr/release-47/common/annotations/en.xml",
+        "b33e2e88ed2fb8c438c1efa9747b9d845e8d7d74ef0c32342a805c0f46fdd7ec",
+    ),
+    "emoji-test.txt": (
+        "https://www.unicode.org/Public/emoji/15.1/emoji-test.txt",
+        "d876ee249aa28eaa76cfa6dfaa702847a8d13b062aa488d465d0395ee8137ed9",
+    ),
+}
+
+_EMOJI_TEST_LINE = re.compile(r"^([0-9A-F ]+)\s*;\s*([^#]+?)\s+#\s+(.+)$")
+
+
+class EmojiResourceError(ValueError):
+    """The emoji source or generated resource violates its loading contract."""
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def parse_emoji_test(text: str) -> set[str]:
+    """Return only fully-qualified emoji sequences from emoji-test.txt."""
+    result: set[str] = set()
+    for line in text.splitlines():
+        match = _EMOJI_TEST_LINE.match(line.strip())
+        if match is None or match.group(2).strip() != "fully-qualified":
+            continue
+        try:
+            result.add("".join(chr(int(codepoint, 16)) for codepoint in match.group(1).split()))
+        except ValueError as error:
+            raise EmojiResourceError(f"invalid emoji-test codepoint: {line}") from error
+    if not result:
+        raise EmojiResourceError("emoji-test.txt has no fully-qualified emoji")
+    return result
+
+
+def parse_cldr_annotations(text: str) -> list[tuple[str, bool, str]]:
+    """Return `(emoji, is_short_name, word)` records in CLDR document order."""
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as error:
+        raise EmojiResourceError(f"invalid CLDR XML: {error}") from error
+
+    records: list[tuple[str, bool, str]] = []
+    for element in root.iter():
+        if element.tag.rsplit("}", 1)[-1] != "annotation":
+            continue
+        emoji = element.attrib.get("cp", "").strip()
+        word = " ".join((element.text or "").split())
+        if not emoji or not word:
+            continue
+        if element.attrib.get("type") == "tts":
+            records.append((emoji, True, word))
+            continue
+        records.extend((emoji, False, item.strip()) for item in word.split("|") if item.strip())
+    return records
+
+
+def _codepoint_key(emoji: str) -> tuple[int, ...]:
+    return tuple(ord(character) for character in emoji)
+
+
+def _source_word(word: str, language: str) -> str:
+    return word.casefold() if language == "en" else word
+
+
+def _read_overrides(path: Path, emoji_set: set[str]) -> dict[str, str]:
+    if not path.exists():
+        raise EmojiResourceError(f"override file not found: {path}")
+    result: dict[str, str] = {}
+    for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        fields = line.split("\t")
+        if len(fields) != 2 or not fields[0].strip() or not fields[1].strip():
+            raise EmojiResourceError(f"invalid override row at line {line_number}: empty field")
+        word = fields[0].strip().casefold()
+        emoji = fields[1].strip()
+        if word in result:
+            raise EmojiResourceError(f"duplicate override word at line {line_number}: {word}")
+        if emoji not in emoji_set:
+            raise EmojiResourceError(f"override emoji is not fully-qualified: {emoji}")
+        result[word] = emoji
+    return result
+
+
+def build_rows(unicode_dir: Path, overrides_path: Path) -> tuple[list[str], dict[str, str]]:
+    """Build sorted `word<TAB>emoji` rows and source SHA-256 values."""
+    paths = {name: unicode_dir / name for name in SOURCE_FILES}
+    missing = [str(path) for path in paths.values() if not path.exists()]
+    if missing:
+        raise FileNotFoundError(", ".join(missing))
+
+    source_hashes = {name: sha256(path) for name, path in paths.items()}
+    for name, (_, expected) in SOURCE_FILES.items():
+        if source_hashes[name] != expected:
+            raise EmojiResourceError(
+                f"SHA-256 mismatch for {name}: expected {expected}, got {source_hashes[name]}"
+            )
+
+    emoji_set = parse_emoji_test(paths["emoji-test.txt"].read_text(encoding="utf-8"))
+    candidates: defaultdict[str, list[tuple[bool, int, tuple[int, ...], str]]] = defaultdict(list)
+    annotation_order = 0
+    for language, name in (("zh", "cldr-zh.xml"), ("en", "cldr-en.xml")):
+        records = parse_cldr_annotations(paths[name].read_text(encoding="utf-8"))
+        for emoji, is_short_name, word in records:
+            annotation_order += 1
+            if emoji not in emoji_set:
+                continue
+            candidates[_source_word(word, language)].append(
+                (is_short_name, annotation_order, _codepoint_key(emoji), emoji)
+            )
+
+    result = {
+        word: min(values, key=lambda item: (not item[0], item[1], item[2]))[3]
+        for word, values in candidates.items()
+    }
+    result.update(_read_overrides(overrides_path, emoji_set))
+    rows = [f"{word}\t{result[word]}" for word in sorted(result, key=lambda value: value.encode())]
+    return rows, source_hashes
+
+
+def _license_text() -> str:
+    path = Path(__file__).resolve().parents[4] / "assets/licenses/unicode/LICENSE"
+    return path.read_text(encoding="utf-8").rstrip()
+
+
+def write_notice(path: Path, source_hashes: dict[str, str], overrides_path: Path) -> None:
+    lines = [
+        "Lingxi emoji annotations",
+        "",
+        "Generated from Unicode CLDR release-47 annotations and Unicode emoji 15.1 emoji-test.txt.",
+        "Source SHA-256:",
+    ]
+    lines.extend(f"- {name}: {source_hashes[name]}" for name in SOURCE_FILES)
+    lines.extend(
+        [
+            f"- emoji-overrides.tsv: {sha256(overrides_path)}",
+            "",
+            "==== unicode ====",
+            "",
+            _license_text(),
+            "",
+        ]
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def convert(raw: Path, overrides_path: Path, out: Path, notice: Path) -> int:
+    """Convert pinned local Unicode inputs; return 1 without writing on missing input."""
+    try:
+        rows, source_hashes = build_rows(raw / UNICODE_DIR, overrides_path)
+    except FileNotFoundError as error:
+        print(f"error: no Unicode emoji sources under {raw / UNICODE_DIR}: {error}", file=sys.stderr)
+        return 1
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(RESOURCE_HEADER + "\n" + "\n".join(rows) + "\n", encoding="utf-8")
+    write_notice(notice, source_hashes, overrides_path)
+    return 0
+
+
+def download_sources(raw: Path) -> None:
+    directory = raw / UNICODE_DIR
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, (url, expected) in SOURCE_FILES.items():
+        destination = directory / name
+        if destination.exists() and sha256(destination) == expected:
+            continue
+        temporary = destination.with_suffix(destination.suffix + ".tmp")
+        with urllib.request.urlopen(url) as response:
+            temporary.write_bytes(response.read())
+        if sha256(temporary) != expected:
+            temporary.unlink(missing_ok=True)
+            raise EmojiResourceError(f"SHA-256 mismatch after download for {name}")
+        temporary.replace(destination)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="emoji")
+    parser.add_argument("--raw", type=Path, required=True)
+    parser.add_argument("--overrides", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--notice", type=Path, required=True)
+    parser.add_argument("--download", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        if args.download:
+            download_sources(args.raw)
+        return convert(args.raw, args.overrides, args.out, args.notice)
+    except EmojiResourceError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

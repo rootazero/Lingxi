@@ -1,5 +1,6 @@
 //! 基础数据：词库，加可选的领域词典与语言模型。引擎一次只持有一份，宿主换数据时重建引擎。
 //! 语言模型在此加载后参与整句转换打分；无语言模型时引擎按一元链退化。
+use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -7,6 +8,7 @@ use dict::Dictionary;
 use format::Container;
 use lm::{LanguageModel, TAG_BOFF};
 
+use crate::emoji::EmojiIndex;
 use crate::english::EnglishIndex;
 use crate::error::Error;
 
@@ -19,6 +21,8 @@ pub struct Base {
     /// Optional immutable exact English resource. A failed host load is represented by
     /// an empty index and therefore never affects the Chinese dictionary path.
     pub english: Option<EnglishIndex>,
+    /// Optional immutable exact emoji annotation resource.
+    pub emoji: Option<EmojiIndex>,
 }
 
 impl Base {
@@ -32,6 +36,7 @@ impl Base {
             domain: None,
             lm: None,
             english: None,
+            emoji: None,
         }
     }
 
@@ -50,6 +55,20 @@ impl Base {
     /// Attach an English resource using its fail-closed loader.
     pub fn with_english_path(mut self, path: &Path) -> Base {
         self.english = Some(EnglishIndex::open(path));
+        self
+    }
+
+    /// Attach an emoji resource using its fail-closed loader.
+    pub fn with_emoji_path(mut self, path: &Path) -> Base {
+        self.emoji = fs::read(path)
+            .ok()
+            .and_then(|bytes| EmojiIndex::parse_bytes(&bytes).ok());
+        self
+    }
+
+    /// Attach an already parsed immutable emoji index.
+    pub fn with_emoji(mut self, emoji: EmojiIndex) -> Base {
+        self.emoji = Some(emoji);
         self
     }
 
@@ -105,6 +124,7 @@ impl Base {
             domain: None,
             lm,
             english: None,
+            emoji: None,
         })
     }
 }
@@ -133,6 +153,22 @@ mod tests {
     #[test]
     fn loads_tsv_from_str() {
         assert_eq!(Base::from_tsv(SAMPLE).unwrap().dict.len(), 54);
+    }
+
+    #[test]
+    fn loads_emoji_resource_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("emoji.tsv");
+        std::fs::write(&path, "# emoji-annotations-v1\nok\t👌\n").unwrap();
+        let base = Base::from_tsv(SAMPLE).unwrap().with_emoji_path(&path);
+        assert_eq!(
+            base.emoji.as_ref().and_then(|index| index.lookup("ok")),
+            Some("👌")
+        );
+
+        std::fs::write(&path, "# wrong\nok\t👌\n").unwrap();
+        let base = Base::from_tsv(SAMPLE).unwrap().with_emoji_path(&path);
+        assert!(base.emoji.is_none());
     }
 
     #[test]

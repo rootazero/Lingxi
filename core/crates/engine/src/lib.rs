@@ -11,6 +11,7 @@ pub mod config;
 pub mod constants;
 pub mod correction;
 pub mod dag;
+pub mod emoji;
 pub mod engine;
 pub mod english;
 pub mod error;
@@ -33,6 +34,10 @@ pub use commit_preview::{
     PreparedCommit,
 };
 pub use config::EngineConfig;
+pub use emoji::{
+    EMOJI_RESOURCE_HEADER, EmojiIndex, EmojiResourceError, MAX_EMOJI_BYTES, MAX_EMOJI_ENTRIES,
+    MAX_EMOJI_FILE_BYTES, MAX_EMOJI_WORD_BYTES,
+};
 pub use engine::Engine;
 pub use english::{
     ENGLISH_RESOURCE_HEADER, ENGLISH_RESOURCE_VERSION, EnglishEntry, EnglishFrequency,

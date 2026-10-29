@@ -647,7 +647,9 @@ public final class RustFFIBackend: HostBackend {
     ) throws -> CandidateItem {
         guard let kind = CandidateItem.Kind(rawValue: kind),
               let source = CandidateItem.Source(rawValue: source),
-              flags & ~UInt32(LX_CAND_FLAGS_ALL) == 0
+              flags & ~UInt32(LX_CAND_FLAGS_ALL) == 0,
+              // Rust never flags emoji as English; the combination means a corrupted ABI.
+              !(kind == .emoji && flags & UInt32(LX_CAND_FLAG_ENGLISH) != 0)
         else { throw malformedABI() }
         return CandidateItem(
             text: string(from: text) ?? "",

@@ -440,6 +440,18 @@ Run: `cd apple/macos && swift test && bash Scripts/test-build-install-gates.sh`
 
 在开发构建中实际检查横/竖候选框、全拼/双拼、数字键与翻页、两个设置开关、资源删除后的中文降级。保存必要截图/日志；未执行的人工项明确列出。
 
+**实测记录（2026-10-29，Apple M3 Max，macOS 27.2，release）**
+
+资源：`base.lx` sha256 `31d530c1…51fe7a`，`english-words.tsv` `4b06de5e…abc3540`，`emoji-annotations.tsv` `a0981f98…d7313d4`。
+
+- 行为矩阵：`core/crates/ffi/tests/real_resources.rs`（真实资源 + 公开 host ABI，资源缺失打印 `SKIP real_resources: …`，`LINGXI_REQUIRE_REAL_RESOURCES=1` 时改为失败）5 通过 / 1 ignored。全拼与小鹤 `哈哈😄 高兴😊 可爱🐶 水果🍉 拥抱🫂 信用卡💳 牛🐮` 均为来源首位、emoji 紧随且每页唯一，选择分别上屏来源词/emoji；`ok → OK、👌`；四种开关组合只移除各自候选族；连续提交中文/emoji/英文/补全后学习库无英文/emoji 词条或 n-gram。
+- **未达成 spec §5.2 示例**：产品 `english-words.tsv` 187093 行全部是 `rank-fallback`（无实测词频），补全按资源 key 顺序取 Top 3，`applic` 得到 `applicability、applicable、applicably`，`application` 不在首屏（需输入 `applicati`）。该示例以 ignored 测试 `applic_ranks_application_first_per_spec_example` 保留，待实测词频资源。小鹤下 `ok` / `applic` 无中文读音，只有英文/emoji 与 raw。
+- Swift 解码器拒绝 emoji + English flag（`testDecodeRejectsEmojiKindWithEnglishFlag`，先红后绿）。
+- 延迟（只测 Rust FFI，不含 AppKit 可见路径；2000 样本，nearest-rank）：`key_tail_char` P95 baseline → enhanced：全拼 `co` 1.40 → 2.08 ms、`th` 1.35 → 1.79 ms、`re` 0.45 → 0.70 ms、`哈哈` 1.35 → 1.70 ms、`牛` 0.62 → 0.78 ms、`applic` 0.28 → 0.29 ms、`ok` 0.10 → 0.10 ms；小鹤 `re` 0.04 → 0.19 ms、`co` 0.06 → 0.27 ms。最大单键 P95/P99 为全拼 `水果` 2.76/2.92 ms（baseline 2.75/2.84 ms）。两字母前缀增量随英文前缀区间线性增长（`co` 6143 行），属真实回归但仍在 5 ms 按键预算内；`toggles_off` 与 baseline 无可分辨差异。
+- AppKit 可见路径（既有 opt-in `MixedInputUILatencyTests`，仅英文资源、未含 emoji，100 样本）：首候选 draw+flush P95 6.9–17.5 ms，最高为小鹤横排 `application` 17.5 ms；测试因小鹤 `wall` 首选 `瓦亮`（明确中文整词优先，符合 mixed-input 规则）与其旧断言 `wall` 不符而失败，测试未修改。
+- 全量：`cargo fmt --check`、`clippy -D warnings` 通过；`cargo test --workspace` 1823 通过 / 0 失败 / 4 ignored；`swift test` 1478 执行 / 0 失败 / 15 skipped（环境变量门控）；`test-build-install-gates.sh` 20 通过。
+- 未执行的人工项：开发构建中横/竖候选框实机目视、数字键选择与翻页、偏好设置两个开关的 UI 操作、删除资源后的中文降级实机检查。
+
 - [ ] **Step 4: 最终提交**
 
 ```bash

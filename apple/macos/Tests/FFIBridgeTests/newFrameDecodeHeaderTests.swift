@@ -273,6 +273,17 @@ final class newFrameDecodeHeaderTests: XCTestCase {
         XCTAssertFalse(snapshot.candidates[0].isEnglish)
     }
 
+    func testDecodeRejectsEmojiKindWithEnglishFlag() {
+        // Rust 从不给 emoji 加英文 flag；该组合说明 ABI 被破坏，不能当英文学习/AI 锚点处理。
+        assertMalformedABI {
+            try decodeFrame(candidates: [candidate(
+                kind: UInt32(LX_CAND_KIND_EMOJI),
+                source: UInt32(CandidateItem.Source.owned.rawValue),
+                flags: UInt32(LX_CAND_FLAG_ENGLISH)
+            )])
+        }
+    }
+
     func testDecodeRejectsUnknownCandidateABIVersion() {
         assertMalformedABI {
             try decodeFrame(candidateVersion: UInt32(LX_CANDIDATE_ABI_VERSION_V1))

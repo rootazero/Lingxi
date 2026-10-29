@@ -18,8 +18,14 @@
 //! ```text
 //! LINGXI_INSTALLED_DICT=/path/to/base.lx \
 //!   cargo run --release -p ffi --example installed_dictionary_latency -- \
-//!   [--dict PATH] [--warmup 200] [--samples 2000] [--init-rounds 5] [--page-size 9]
+//!   [--dict PATH] [--warmup 200] [--samples 2000] [--init-rounds 5] [--page-size 9] \
+//!   [--english PATH] [--emoji PATH]
 //! ```
+//!
+//! 给出 `--english` / `--emoji` 时额外输出 `INSTDICT_LATENCY_ENHANCED_OP`：同一组按键
+//! （`applic`、常见两字母英文前缀、`ok`、中文 emoji 来源词与 `nihao` 对照）分别在
+//! `baseline`（不加载英文/emoji 资源）、`toggles_off`（加载但两个开关关闭）、`enhanced`
+//! （加载且开启）三种宿主配置下测量，便于直接对比增强带来的增量。仍只测 Rust FFI。
 //!
 //! 输出为 `INSTDICT_LATENCY_*` 前缀的 JSON 行，可直接重跑对比。任一步失败打印
 //! `INSTDICT_LATENCY_ERROR` 并以退出码 1 结束，不输出假数字。
@@ -30,9 +36,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use ffi::abi::{
-    LX_ABI_VERSION, LX_EV_BACKSPACE, LX_EV_CHAR, LX_EV_MOVE_PAGE, LX_EV_RESET,
-    LX_HOST_CONFIG_VERSION, LxBytes, LxEvent, LxFrame, LxHostConfig, LxSliceRequest, LxSliceResult,
-    LxStatus,
+    LX_ABI_VERSION, LX_CAND_FLAG_ENGLISH, LX_CAND_KIND_EMOJI, LX_EV_BACKSPACE, LX_EV_CHAR,
+    LX_EV_MOVE_PAGE, LX_EV_RESET, LX_HOST_CONFIG_VERSION, LxBytes, LxEvent, LxFrame, LxHostConfig,
+    LxSliceRequest, LxSliceResult, LxStatus,
 };
 use ffi::host::{LxHost, lx_host_create, lx_host_destroy, lx_host_process, lx_host_query_slice};
 use pinyin::{BuiltinDoublePinyin, DoublePinyinScheme, syllable};
@@ -43,11 +49,49 @@ const INIT_ROUNDS_DEFAULT: usize = 5;
 const PAGE_SIZE_DEFAULT: u32 = 9;
 
 /// 被测词条：中文文本 + 音节序列（音节序列用于按方案编码成按键）。
-const WORDS: [(&str, [&str; 2]); 3] = [
-    ("你好", ["ni", "hao"]),
-    ("飞翔", ["fei", "xiang"]),
-    ("组织", ["zu", "zhi"]),
+const WORDS: [(&str, &[&str]); 3] = [
+    ("你好", &["ni", "hao"]),
+    ("飞翔", &["fei", "xiang"]),
+    ("组织", &["zu", "zhi"]),
 ];
+
+/// 英文 raw-key 用例：`applic` 补全、常见两字母前缀（补全区间最宽）、`ok` 精确词 + emoji。
+const ENGLISH_KEYS: [&str; 7] = ["applic", "ap", "co", "th", "re", "in", "ok"];
+
+/// 中文 emoji 来源词（批准覆盖表）与无 emoji 的 `你好` 对照。
+const EMOJI_SOURCES: [(&str, &[&str]); 8] = [
+    ("哈哈", &["ha", "ha"]),
+    ("高兴", &["gao", "xing"]),
+    ("可爱", &["ke", "ai"]),
+    ("水果", &["shui", "guo"]),
+    ("拥抱", &["yong", "bao"]),
+    ("信用卡", &["xin", "yong", "ka"]),
+    ("牛", &["niu"]),
+    ("你好", &["ni", "hao"]),
+];
+
+/// 宿主的本地候选增强配置。
+#[derive(Clone, Copy)]
+enum Mode {
+    /// 不加载英文/emoji 资源：与增强前的探针口径一致。
+    Baseline,
+    /// 加载资源但两个开关都关闭（用户在设置中关掉增强）。
+    TogglesOff,
+    /// 加载资源且两个开关都开启（产品默认）。
+    Enhanced,
+}
+
+impl Mode {
+    const ALL: [Mode; 3] = [Mode::Baseline, Mode::TogglesOff, Mode::Enhanced];
+
+    fn name(self) -> &'static str {
+        match self {
+            Mode::Baseline => "baseline",
+            Mode::TogglesOff => "toggles_off",
+            Mode::Enhanced => "enhanced",
+        }
+    }
+}
 
 fn main() {
     let args = match Args::parse(std::env::args().skip(1)) {
@@ -94,7 +138,7 @@ fn main() {
 
     let cases = build_cases();
     for case in &cases {
-        let host = match create_host(&args, case.scheme_code) {
+        let host = match create_host(&args, case.scheme_code, Mode::Baseline) {
             Ok(host) => host,
             Err(message) => fail(&message),
         };
@@ -104,6 +148,14 @@ fn main() {
             fail(&message);
         }
         unsafe { lx_host_destroy(host) };
+    }
+
+    if args.english.is_some() || args.emoji.is_some() {
+        run_enhanced(&args);
+    } else {
+        println!(
+            "INSTDICT_LATENCY_SKIP {{\"section\":\"enhanced\",\"reason\":\"no --english/--emoji given\"}}"
+        );
     }
 
     println!("INSTDICT_LATENCY_DONE {{\"status\":\"ok\"}}");
@@ -117,6 +169,8 @@ struct Args {
     samples: usize,
     init_rounds: usize,
     page_size: u32,
+    english: Option<PathBuf>,
+    emoji: Option<PathBuf>,
 }
 
 impl Args {
@@ -127,6 +181,8 @@ impl Args {
         let mut samples = SAMPLES_DEFAULT;
         let mut init_rounds = INIT_ROUNDS_DEFAULT;
         let mut page_size = PAGE_SIZE_DEFAULT;
+        let mut english = None;
+        let mut emoji = None;
         while let Some(flag) = argv.next() {
             let mut value = || argv.next().ok_or_else(|| format!("{flag} 缺少取值"));
             match flag.as_str() {
@@ -134,6 +190,8 @@ impl Args {
                 "--warmup" => warmup = parse_usize(&value()?, flag.as_str())?,
                 "--samples" => samples = parse_usize(&value()?, flag.as_str())?,
                 "--init-rounds" => init_rounds = parse_usize(&value()?, flag.as_str())?,
+                "--english" => english = Some(PathBuf::from(value()?)),
+                "--emoji" => emoji = Some(PathBuf::from(value()?)),
                 "--page-size" => {
                     let raw = parse_usize(&value()?, flag.as_str())?;
                     page_size = u32::try_from(raw)
@@ -144,16 +202,24 @@ impl Args {
                 other => return Err(format!("未知参数 {other}")),
             }
         }
+        let dict = dict.ok_or_else(|| {
+            "缺少词库路径：用 --dict PATH 或环境变量 LINGXI_INSTALLED_DICT".to_string()
+        })?;
         Ok(Args {
-            dict: dict.ok_or_else(|| {
-                "缺少词库路径：用 --dict PATH 或环境变量 LINGXI_INSTALLED_DICT".to_string()
-            })?,
+            dict: absolute(&dict)?,
             warmup,
             samples,
             init_rounds,
             page_size,
+            english: english.as_deref().map(absolute).transpose()?,
+            emoji: emoji.as_deref().map(absolute).transpose()?,
         })
     }
+}
+
+/// `lx_host_create` only accepts absolute paths; resolve relative CLI paths up front.
+fn absolute(path: &Path) -> Result<PathBuf, String> {
+    std::fs::canonicalize(path).map_err(|error| format!("无法解析路径 {}：{error}", path.display()))
 }
 
 fn parse_usize(raw: &str, flag: &str) -> Result<usize, String> {
@@ -198,7 +264,7 @@ fn measure_cold_init(args: &Args, meta: &DictMeta) {
     let mut each_ms = Vec::with_capacity(args.init_rounds);
     for _ in 0..args.init_rounds {
         let started = Instant::now();
-        let host = match create_host(args, 0) {
+        let host = match create_host(args, 0, Mode::Baseline) {
             Ok(host) => host,
             Err(message) => fail(&message),
         };
@@ -230,7 +296,7 @@ fn build_cases() -> Vec<Case> {
     let schemes: [(&'static str, u32); 3] = [("quanpin", 0), ("ziranma", 2), ("sogou", 4)];
     for (scheme_name, scheme_code) in schemes {
         for (word, syllables) in WORDS {
-            let keys = match encode_keys(scheme_name, &syllables) {
+            let keys = match encode_keys(scheme_name, syllables) {
                 Ok(keys) => keys,
                 Err(message) => fail(&message),
             };
@@ -251,7 +317,7 @@ fn build_cases() -> Vec<Case> {
 }
 
 /// 按方案把音节序列编码成按键串：全拼直接拼音节，双拼按引擎同一张键位表编码。
-fn encode_keys(scheme_name: &str, syllables: &[&str; 2]) -> Result<Vec<u8>, String> {
+fn encode_keys(scheme_name: &str, syllables: &[&str]) -> Result<Vec<u8>, String> {
     if scheme_name == "quanpin" {
         let mut keys = String::new();
         for syllable_text in syllables {
@@ -333,6 +399,111 @@ fn run_case(host: *mut LxHost, args: &Args, case: &Case, primary: bool) -> Resul
         );
     }
     Ok(())
+}
+
+/// 英文/emoji 增强用例：同一按键在三种 [`Mode`] 下逐一测量，输出可直接对比的增量。
+fn run_enhanced(args: &Args) {
+    println!(
+        "INSTDICT_LATENCY_ENHANCED_SCOPE {{\"measures\":\"Rust FFI only (same calling-thread scope as INSTDICT_LATENCY_SCOPE)\",\
+\"not_measured\":\"AppKit-visible latency: Swift decode, candidate panel render and IME event delivery are excluded\",\
+\"english_path\":{},\"emoji_path\":{},\"modes\":[\"baseline\",\"toggles_off\",\"enhanced\"],\
+\"baseline\":\"no English/emoji resource\",\"toggles_off\":\"resources loaded, both toggles 0\",\
+\"enhanced\":\"resources loaded, both toggles 1\"}}",
+        json_string(
+            &args
+                .english
+                .as_ref()
+                .map_or(String::new(), |p| p.display().to_string())
+        ),
+        json_string(
+            &args
+                .emoji
+                .as_ref()
+                .map_or(String::new(), |p| p.display().to_string())
+        )
+    );
+    let mut cases = Vec::new();
+    for (scheme_name, scheme_code) in [("quanpin", 0), ("xiaohe", 1)] {
+        for keys in ENGLISH_KEYS {
+            cases.push((
+                scheme_name,
+                scheme_code,
+                keys.to_string(),
+                keys.as_bytes().to_vec(),
+            ));
+        }
+        for (word, syllables) in EMOJI_SOURCES {
+            let keys = encode_keys(scheme_name, syllables).unwrap_or_else(|message| fail(&message));
+            cases.push((scheme_name, scheme_code, word.to_string(), keys));
+        }
+    }
+    for mode in Mode::ALL {
+        for (scheme_name, scheme_code, label, keys) in &cases {
+            let host =
+                create_host(args, *scheme_code, mode).unwrap_or_else(|message| fail(&message));
+            let outcome = run_enhanced_case(host, args, mode, scheme_name, label, keys);
+            unsafe { lx_host_destroy(host) };
+            if let Err(message) = outcome {
+                fail(&message);
+            }
+        }
+    }
+}
+
+fn run_enhanced_case(
+    host: *mut LxHost,
+    args: &Args,
+    mode: Mode,
+    scheme_name: &str,
+    label: &str,
+    keys: &[u8],
+) -> Result<(), String> {
+    reset(host)?;
+    let mix = first_page_mix(type_keys(host, keys)?);
+    for op in ["key_tail_char", "typing_full", "l1_first_page_query"] {
+        let outcome = match op {
+            "key_tail_char" => measure_key_tail(host, keys, args),
+            "typing_full" => measure_typing_full(host, keys, args),
+            _ => measure_first_page_query(host, keys, args),
+        }?;
+        println!(
+            "INSTDICT_LATENCY_ENHANCED_OP {{\"mode\":\"{}\",\"op\":\"{op}\",\"scheme\":\"{scheme_name}\",\
+\"case\":{},\"keys\":{},\"warmup\":{},\"samples\":{},\"quantile\":\"nearest-rank\",\
+\"page_candidates\":{},\"page_english\":{},\"page_emoji\":{}{}}}",
+            mode.name(),
+            json_string(label),
+            json_string(&key_text(keys)),
+            args.warmup,
+            args.samples,
+            mix.0,
+            mix.1,
+            mix.2,
+            outcome.quantile_json()
+        );
+    }
+    Ok(())
+}
+
+/// First-page `(candidates, English-flagged, emoji)` counts, proving which mode is active.
+fn first_page_mix(frame: *const LxFrame) -> (u32, usize, usize) {
+    let frame = unsafe { &*frame };
+    if frame.candidate_count == 0 {
+        return (0, 0, 0);
+    }
+    let items = unsafe {
+        core::slice::from_raw_parts(frame.candidates_ptr, frame.candidate_count as usize)
+    };
+    (
+        frame.candidate_count,
+        items
+            .iter()
+            .filter(|c| c.flags & LX_CAND_FLAG_ENGLISH != 0)
+            .count(),
+        items
+            .iter()
+            .filter(|c| c.kind == LX_CAND_KIND_EMOJI)
+            .count(),
+    )
 }
 
 struct Measured {
@@ -496,11 +667,14 @@ fn measure_next_page_nav(host: *mut LxHost, keys: &[u8], args: &Args) -> Result<
 
 // ----------------------------------------------------------------- plumbing --
 
-fn create_host(args: &Args, scheme_code: u32) -> Result<*mut LxHost, String> {
+fn create_host(args: &Args, scheme_code: u32, mode: Mode) -> Result<*mut LxHost, String> {
     let dict = args
         .dict
         .to_str()
         .ok_or_else(|| "词库路径不是合法 UTF-8".to_string())?;
+    let english = resource_path(mode, args.english.as_deref())?;
+    let emoji = resource_path(mode, args.emoji.as_deref())?;
+    let enabled = u32::from(!matches!(mode, Mode::TogglesOff));
     let config = LxHostConfig {
         size: size_of::<LxHostConfig>() as u32,
         version: LX_HOST_CONFIG_VERSION,
@@ -513,10 +687,10 @@ fn create_host(args: &Args, scheme_code: u32) -> Result<*mut LxHost, String> {
         fuzzy_mask: 0,
         reserved0: 0,
         reserved1: 0,
-        english_path: empty_bytes(),
-        emoji_path: empty_bytes(),
-        english_candidates_enabled: 1,
-        emoji_candidates_enabled: 1,
+        english_path: lx_bytes(english),
+        emoji_path: lx_bytes(emoji),
+        english_candidates_enabled: enabled,
+        emoji_candidates_enabled: enabled,
     };
     let mut host: *mut LxHost = ptr::null_mut();
     let status = unsafe { lx_host_create(&config, &mut host) };
@@ -527,6 +701,16 @@ fn create_host(args: &Args, scheme_code: u32) -> Result<*mut LxHost, String> {
         return Err("lx_host_create 返回 Ok 但没有句柄".to_string());
     }
     Ok(host)
+}
+
+/// Baseline never passes resources; other modes pass the given path (or none).
+fn resource_path(mode: Mode, path: Option<&Path>) -> Result<&str, String> {
+    match (mode, path) {
+        (Mode::Baseline, _) | (_, None) => Ok(""),
+        (_, Some(path)) => path
+            .to_str()
+            .ok_or_else(|| format!("资源路径不是合法 UTF-8：{}", path.display())),
+    }
 }
 
 fn reset(host: *mut LxHost) -> Result<(), String> {

@@ -8,7 +8,7 @@
 #
 # 三类事实在 manifest 中分开记录（navigation-build.json）：
 #   committedTree     提交树事实：commit / tree / dirty / ABI 头文件 hash / 必需符号
-#   generated         生成物事实：libffi.a、可执行文件、seed、NOTICE、english-words.tsv、Info.plist、AppIcon.icns、MenuBarIcon.tiff 的 SHA-256
+#   generated         生成物事实：libffi.a、可执行文件、seed、NOTICE、english-words.tsv、emoji-annotations.tsv、NOTICE-emoji.txt、Info.plist、AppIcon.icns、MenuBarIcon.tiff 的 SHA-256
 #   nonCodeArtifacts  不属于代码资源的本地报告（baseline.json、性能报告、截图）：只声明「不得入包」
 #
 # 用法：
@@ -34,6 +34,7 @@ HEADER_REL="core/crates/ffi/include/lingxi_track_a.h"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEFAULT_REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 EXECUTABLE_NAME="LingxiHost"
+EMOJI_VALIDATOR="${SCRIPT_DIR}/validate-emoji-resource.py"
 # 候选导航交付必需的 Rust 符号（T7-T9 导航契约锚点）；仅解析出 lx_* 是不够的，
 # 旧头文件或来源不明的头文件可能在 parse 时漏过这俩，从而让旧 archive / fake archive 滑过。
 required_nav_symbols=(lx_host_query_slice lx_host_set_view)
@@ -84,6 +85,8 @@ done
 for tool in plutil nm lipo shasum strings git codesign; do
   command -v "${tool}" >/dev/null 2>&1 || blocked "缺少必需工具: ${tool}"
 done
+command -v python3 >/dev/null 2>&1 || blocked "缺少必需工具: python3"
+[[ -f "${EMOJI_VALIDATOR}" ]] || blocked "缺少 emoji 资源验证器: ${EMOJI_VALIDATOR}"
 
 [[ -n "${REPO_ROOT}" ]] || REPO_ROOT="${DEFAULT_REPO_ROOT}"
 [[ -n "${HEADER}" ]] || HEADER="${REPO_ROOT}/${HEADER_REL}"
@@ -219,6 +222,19 @@ check_receipt() {
       || fail_check "archive sha256 与 manifest 不一致: manifest '${m_archive}'，实际 ${actual_archive}"
     assert_ar_archive "${ARCHIVE}" "libffi.a"
   fi
+  local m_emoji m_emoji_notice actual_emoji actual_emoji_notice
+  m_emoji="$(jget generated.emojiAnnotationsSha256 || true)"
+  m_emoji_notice="$(jget generated.emojiNoticeSha256 || true)"
+  [[ -n "${m_emoji}" ]] || fail_check "manifest 缺少 generated.emojiAnnotationsSha256"
+  [[ -n "${m_emoji_notice}" ]] || fail_check "manifest 缺少 generated.emojiNoticeSha256"
+  [[ -f "${REPO_ROOT}/core/data/out/emoji-annotations.tsv" ]] || fail_check "receipt emoji-annotations.tsv 不存在"
+  [[ -f "${REPO_ROOT}/core/data/out/NOTICE-emoji.txt" ]] || fail_check "receipt NOTICE-emoji.txt 不存在"
+  actual_emoji="$(sha256_of "${REPO_ROOT}/core/data/out/emoji-annotations.tsv")"
+  actual_emoji_notice="$(sha256_of "${REPO_ROOT}/core/data/out/NOTICE-emoji.txt")"
+  [[ "${m_emoji}" == "${actual_emoji}" ]] \
+    || fail_check "emoji-annotations sha256 与 receipt 不一致: manifest ${m_emoji}，实际 ${actual_emoji}"
+  [[ "${m_emoji_notice}" == "${actual_emoji_notice}" ]] \
+    || fail_check "NOTICE-emoji sha256 与 receipt 不一致: manifest ${m_emoji_notice}，实际 ${actual_emoji_notice}"
   if [[ -n "${receipt_exe}" ]]; then
     [[ -f "${receipt_exe}" ]] || fail_check "--receipt-executable 不存在: ${receipt_exe}"
     assert_macho_executable "${receipt_exe}" "receipt executable"
@@ -302,6 +318,8 @@ if [[ "${MODE}" == "emit" ]]; then
   [[ -s "${res}/NOTICE-emoji.txt" ]] || blocked "NOTICE-emoji.txt 为空"
   grep -qi 'UNICODE LICENSE V3' "${res}/NOTICE-emoji.txt" \
     || blocked "NOTICE-emoji.txt 缺少 Unicode License v3 署名"
+  python3 "${EMOJI_VALIDATOR}" --repo-root "${REPO_ROOT}" --resource "${res}/emoji-annotations.tsv" \
+    || blocked "emoji-annotations.tsv 未通过运行时语义验证"
   commit="$(git -C "${REPO_ROOT}" rev-parse HEAD)" || blocked "无法读取 HEAD"
   tree="$(git -C "${REPO_ROOT}" rev-parse 'HEAD^{tree}')" || blocked "无法读取 HEAD tree"
   dirty=false
@@ -427,9 +445,10 @@ fi
 [[ -f "${res}/emoji-annotations.tsv" ]] && compare_hash "emoji-annotations" generated.emojiAnnotationsSha256 "$(sha256_of "${res}/emoji-annotations.tsv")"
 [[ -f "${res}/NOTICE-emoji.txt" ]] && compare_hash "NOTICE-emoji" generated.emojiNoticeSha256 "$(sha256_of "${res}/NOTICE-emoji.txt")"
 if [[ -f "${res}/emoji-annotations.tsv" ]]; then
-  [[ -s "${res}/emoji-annotations.tsv" ]] || fail_check "emoji-annotations.tsv 为空"
-  [[ "$(head -n 1 "${res}/emoji-annotations.tsv")" == "# lingxi-emoji-resource-v1 word emoji" ]] \
-    || fail_check "emoji-annotations.tsv 版本无效"
+  local_emoji_validation=""
+  if ! local_emoji_validation="$(python3 "${EMOJI_VALIDATOR}" --repo-root "${REPO_ROOT}" --resource "${res}/emoji-annotations.tsv" 2>&1)"; then
+    fail_check "${local_emoji_validation}"
+  fi
 fi
 if [[ -f "${res}/NOTICE-emoji.txt" ]]; then
   [[ -s "${res}/NOTICE-emoji.txt" ]] || fail_check "NOTICE-emoji.txt 为空"

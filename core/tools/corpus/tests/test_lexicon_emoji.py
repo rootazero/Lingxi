@@ -128,14 +128,59 @@ def test_generator_rejects_field_and_resource_boundaries(monkeypatch):
         emoji.validate_resource_rows(["ok\t😄"])
 
 
-def test_cli_requires_explicit_unicode_inputs_without_network(tmp_path, capsys):
+def test_cli_requires_explicit_unicode_inputs_without_network(tmp_path, capsys, monkeypatch):
     out = tmp_path / "emoji-annotations.tsv"
     notice = tmp_path / "NOTICE-emoji.txt"
+    called = False
 
-    assert emoji.convert(tmp_path / "raw", tmp_path / "overrides.tsv", out, notice) == 1
+    def fail_download(_raw):
+        nonlocal called
+        called = True
+        raise AssertionError("normal emoji conversion must not download")
+
+    monkeypatch.setattr(emoji, "download_sources", fail_download)
+    assert emoji.main([
+        "--raw", str(tmp_path / "raw"),
+        "--overrides", str(tmp_path / "overrides.tsv"),
+        "--out", str(out),
+        "--notice", str(notice),
+    ]) == 1
+    assert not called
     assert not out.exists()
     assert not notice.exists()
     assert "unicode" in capsys.readouterr().err
+
+
+def test_normal_conversion_does_not_download_missing_or_stale_sources(tmp_path, monkeypatch):
+    raw = tmp_path / "raw"
+    directory = raw / "unicode"
+    directory.mkdir(parents=True)
+    for name in ("cldr-zh.xml", "cldr-en.xml", "emoji-test.txt"):
+        (directory / name).write_text("stale", encoding="utf-8")
+    out = tmp_path / "emoji-annotations.tsv"
+    notice = tmp_path / "NOTICE-emoji.txt"
+    called = False
+
+    def fail_download(_raw):
+        nonlocal called
+        called = True
+        raise AssertionError("normal emoji conversion must not download")
+
+    monkeypatch.setattr(emoji, "download_sources", fail_download)
+    assert emoji.convert(raw, tmp_path / "overrides.tsv", out, notice) == 1
+    assert not called
+    assert not out.exists()
+    assert not notice.exists()
+
+
+def test_emoji_pack_target_is_offline_and_download_is_explicit():
+    makefile = Path(__file__).resolve().parents[3] / "Makefile"
+    text = makefile.read_text(encoding="utf-8")
+    assert "emoji-pack: dirs" in text
+    emoji_pack = text.split("emoji-pack: dirs", 1)[1].split("\n\n", 1)[0]
+    assert "--download" not in emoji_pack
+    assert "emoji-download" in text
+
 
 
 def test_xml_namespace_and_emoji_test_filter_preserve_sequences(tmp_path, monkeypatch):

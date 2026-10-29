@@ -173,27 +173,42 @@ def build_rows(unicode_dir: Path, overrides_path: Path) -> tuple[list[str], dict
     }
     result.update(_read_overrides(overrides_path, emoji_set))
     rows = [f"{word}\t{result[word]}" for word in sorted(result, key=lambda value: value.encode())]
-    validate_resource_rows(rows)
+    validate_resource_rows(rows, emoji_set)
     return rows, source_hashes
 
 
-def validate_resource_rows(rows: Iterable[str]) -> None:
+def validate_resource_rows(rows: Iterable[str], official_sequences: set[str] | None = None) -> None:
     """Validate the encoded resource against the runtime loading contract."""
     values = list(rows)
     if len(values) > MAX_EMOJI_ENTRIES:
         raise EmojiResourceError(f"emoji resource contains more than {MAX_EMOJI_ENTRIES} entries")
+    previous_key: bytes | None = None
+    seen: set[str] = set()
     for line_number, row in enumerate(values, 2):
-        word, separator, value = row.partition("\t")
-        if not separator or not word or not value:
+        fields = row.split("\t")
+        if len(fields) != 2:
+            raise EmojiResourceError(f"line {line_number}: resource row must contain exactly two fields")
+        word, value = fields
+        if not word or not value:
             raise EmojiResourceError(f"line {line_number}: resource row has an empty field")
-        if len(word.encode("utf-8")) > MAX_EMOJI_WORD_BYTES:
+        word_bytes = word.encode("utf-8")
+        value_bytes = value.encode("utf-8")
+        if len(word_bytes) > MAX_EMOJI_WORD_BYTES:
             raise EmojiResourceError(
                 f"line {line_number}: word exceeds {MAX_EMOJI_WORD_BYTES} bytes"
             )
-        if len(value.encode("utf-8")) > MAX_EMOJI_BYTES:
+        if len(value_bytes) > MAX_EMOJI_BYTES:
             raise EmojiResourceError(
                 f"line {line_number}: emoji exceeds {MAX_EMOJI_BYTES} bytes"
             )
+        if official_sequences is not None and value not in official_sequences:
+            raise EmojiResourceError(f"line {line_number}: emoji is not fully-qualified: {value}")
+        if word in seen:
+            raise EmojiResourceError(f"line {line_number}: duplicate word: {word}")
+        if previous_key is not None and word_bytes <= previous_key:
+            raise EmojiResourceError(f"line {line_number}: words must be sorted uniquely")
+        seen.add(word)
+        previous_key = word_bytes
     resource_text = RESOURCE_HEADER + "\n" + "\n".join(values) + "\n"
     encoded_size = len(resource_text.encode("utf-8"))
     if encoded_size > MAX_EMOJI_FILE_BYTES:

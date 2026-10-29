@@ -109,7 +109,7 @@ endef
 WX_GOALS := $(if $(filter base-wx,$(MAKECMDGOALS)),1)
 WX_COUNT := $(LXB) count --vocab $(GEN)/vocab-base.tsv --corpus $(CORPUS)/lccc.txt --out $(GEN)/counts/base-wx
 
-.PHONY: all download corpus lexicon lexicon-thuocl lexicon-english lexicon-wanxiang english-pack emoji-pack vocab counts seed category domain base base-wx keys eval hand-keys hand-typo hand-fuzzy check check-policy check-nesting check-nesting-wx check-wx clean-data dirs
+.PHONY: all download corpus lexicon lexicon-thuocl lexicon-english lexicon-wanxiang english-pack emoji-pack emoji-download vocab counts seed category domain base base-wx keys eval hand-keys hand-typo hand-fuzzy check check-policy check-nesting check-nesting-wx check-wx clean-data dirs
 
 # 顺序固定：先基础（装机包内），再大而全（首启下载），最后类别（自有 counts/category）。
 all: seed base category domain english-pack emoji-pack keys check
@@ -185,6 +185,9 @@ english-pack: dirs lexicon-english
 
 emoji-pack: dirs
 	$(PY) lexicon emoji --raw ../../$(RAW) --overrides ../../$(EMOJI_OVERRIDES) --out ../../$(EMOJI_OUT) --notice ../../$(EMOJI_NOTICE)
+
+emoji-download: dirs
+	$(PY) lexicon emoji --download --raw ../../$(RAW) --overrides ../../$(EMOJI_OVERRIDES) --out ../../$(EMOJI_OUT) --notice ../../$(EMOJI_NOTICE)
 
 # 词表构建（分层：basic ⊂ category ⊂ comprehensive）。五步固定顺序：
 #   1. import-seed   基础词库词表        → vocab-basic.tsv

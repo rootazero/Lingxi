@@ -130,6 +130,9 @@ final class BundleCompatibilityTests: XCTestCase {
         let headerDir = repo.appendingPathComponent("core/crates/ffi/include")
         try FileManager.default.createDirectory(at: headerDir, withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: headerURL, to: headerDir.appendingPathComponent("lingxi_track_a.h"))
+        let official = repo.appendingPathComponent("core/crates/engine/src/emoji/official.rs")
+        try FileManager.default.createDirectory(at: official.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: repoRoot.appendingPathComponent("core/crates/engine/src/emoji/official.rs"), to: official)
         let macos = repo.appendingPathComponent("apple/macos")
         try FileManager.default.createDirectory(at: macos, withIntermediateDirectories: true)
         try "// fixture package\n".write(to: macos.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
@@ -506,7 +509,7 @@ final class BundleCompatibilityTests: XCTestCase {
         let macos = tree.appendingPathComponent("apple/macos")
         let scripts = macos.appendingPathComponent("Scripts")
         try FileManager.default.createDirectory(at: scripts, withIntermediateDirectories: true)
-        for name in ["build-input-method.sh", "verify-navigation-bundle.sh", "release-gates.sh"] {
+        for name in ["build-input-method.sh", "verify-navigation-bundle.sh", "release-gates.sh", "validate-emoji-resource.py"] {
             try FileManager.default.copyItem(at: scriptsDir.appendingPathComponent(name), to: scripts.appendingPathComponent(name))
         }
         try "// fixture\n".write(to: macos.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
@@ -535,6 +538,9 @@ final class BundleCompatibilityTests: XCTestCase {
         let levels = tree.appendingPathComponent("core/data/levels")
         try FileManager.default.createDirectory(at: levels, withIntermediateDirectories: true)
         try copyLevelResources(to: levels)
+        let official = tree.appendingPathComponent("core/crates/engine/src/emoji/official.rs")
+        try FileManager.default.createDirectory(at: official.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: repoRoot.appendingPathComponent("core/crates/engine/src/emoji/official.rs"), to: official)
         let archive = try makeArchive(names: archiveNames, into: fixture, at: "tree/core/target/release/libffi.a")
         let installRoot = fixture.path("install-root")
         let installed = installRoot.appendingPathComponent("Lingxi.app/Contents")

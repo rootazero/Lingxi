@@ -77,6 +77,7 @@ SEED_NOTICE="${REPO_ROOT}/core/data/out/NOTICE-seed.txt"
 ENGLISH_WORDS="${REPO_ROOT}/core/data/out/english-words.tsv"
 EMOJI_ANNOTATIONS="${REPO_ROOT}/core/data/out/emoji-annotations.tsv"
 EMOJI_NOTICE="${REPO_ROOT}/core/data/out/NOTICE-emoji.txt"
+EMOJI_VALIDATOR="${SCRIPT_DIR}/validate-emoji-resource.py"
 LEVELS_EN="${REPO_ROOT}/core/data/levels/levels-en.tsv"
 LEVELS_NOTICE="${REPO_ROOT}/core/data/levels/NOTICE-levels-en.txt"
 ENGLISH_RESOURCE_HEADER="# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories"
@@ -193,6 +194,8 @@ fi
 [[ -f "${EMOJI_NOTICE}" ]] || fail "缺少 NOTICE-emoji.txt: ${EMOJI_NOTICE}。请先在 core/ 运行 make emoji-pack"
 [[ -s "${EMOJI_NOTICE}" ]] || fail "NOTICE-emoji.txt 为空: ${EMOJI_NOTICE}"
 grep -qi 'UNICODE LICENSE V3' "${EMOJI_NOTICE}" || fail "NOTICE-emoji.txt 缺少 Unicode License v3 署名"
+python3 "${EMOJI_VALIDATOR}" --repo-root "${REPO_ROOT}" --resource "${EMOJI_ANNOTATIONS}" \
+  || fail "emoji-annotations.tsv 未通过运行时语义验证"
 [[ -f "${LEVELS_EN}" ]] || fail "缺少 levels-en.tsv: ${LEVELS_EN}"
 [[ -s "${LEVELS_EN}" ]] || fail "levels-en.tsv 为空: ${LEVELS_EN}"
 [[ -f "${LEVELS_NOTICE}" ]] || fail "缺少 NOTICE-levels-en.txt: ${LEVELS_NOTICE}"
@@ -214,6 +217,7 @@ done
 
 [[ -f "${FFI_HEADER}" ]] || fail "缺少 Rust ABI 头文件: ${FFI_HEADER}"
 [[ -f "${VERIFIER}" ]] || fail "缺少验证器: ${VERIFIER}"
+[[ -f "${EMOJI_VALIDATOR}" ]] || fail "缺少 emoji 资源验证器: ${EMOJI_VALIDATOR}"
 
 # 来源门禁：不能把已有归档的 hash/符号当作当前源码构建证据。
 if [[ "${DO_BUILD}" -eq 1 ]]; then
@@ -327,6 +331,9 @@ printf 'APPL????' > "${APP_DIR}/Contents/PkgInfo"
 [[ -s "${APP_DIR}/Contents/Resources/NOTICE-emoji.txt" ]] || fail "bundle 内 NOTICE-emoji.txt 为空"
 grep -qi 'UNICODE LICENSE V3' "${APP_DIR}/Contents/Resources/NOTICE-emoji.txt" \
   || fail "bundle NOTICE-emoji.txt 缺少 Unicode License v3 署名"
+python3 "${EMOJI_VALIDATOR}" --repo-root "${REPO_ROOT}" \
+  --resource "${APP_DIR}/Contents/Resources/emoji-annotations.tsv" \
+  || fail "bundle emoji-annotations.tsv 未通过运行时语义验证"
 [[ -s "${APP_DIR}/Contents/Resources/levels-en.tsv" ]] || fail "bundle 内 levels-en.tsv 为空"
 [[ -s "${APP_DIR}/Contents/Resources/NOTICE-levels-en.txt" ]] || fail "bundle 内 NOTICE-levels-en.txt 为空"
 grep -qi 'CEFR-J.*1.5' "${APP_DIR}/Contents/Resources/NOTICE-levels-en.txt" || fail "bundle levels NOTICE 缺少 CEFR-J 1.5 署名"

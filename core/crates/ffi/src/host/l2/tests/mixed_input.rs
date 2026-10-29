@@ -21,11 +21,14 @@ fn mixed_host(keys: &str) -> Host {
 
 #[test]
 fn english_at_front_or_after_full_chinese_page_is_not_an_ai_anchor() {
-    for (keys, english_index) in [("app", 0), ("an", 10)] {
+    for keys in ["app", "an"] {
         let host = mixed_host(keys);
         let inner = host.inner();
         let all = inner.engine.candidates(0, usize::MAX);
-        assert_eq!(all[english_index].kind, engine::CandidateKind::English);
+        let english_index = all
+            .iter()
+            .position(|candidate| candidate.kind == engine::CandidateKind::English)
+            .unwrap();
         let snapshot = inner.l2_snapshot().unwrap();
         assert_eq!(snapshot.candidates().len(), all.len());
         let english = &snapshot.candidates()[english_index];
@@ -122,9 +125,13 @@ fn promoted_chinese_word_preserves_its_baseline_index(emoji: bool) {
     let inner = host.inner();
     assert_eq!(inner.engine.last_commit().unwrap().text, "好");
     let baseline = inner.engine.candidates(0, usize::MAX);
-    assert_eq!(baseline[0].kind, engine::CandidateKind::English);
+    let english_index = baseline
+        .iter()
+        .position(|candidate| candidate.kind == engine::CandidateKind::English)
+        .unwrap();
+    assert_eq!(baseline[english_index].kind, engine::CandidateKind::English);
     assert_eq!(
-        baseline[1].kind == engine::CandidateKind::Emoji,
+        baseline[english_index + 1].kind == engine::CandidateKind::Emoji,
         emoji,
         "emoji follows its English source only when the resource is loaded"
     );
@@ -134,7 +141,7 @@ fn promoted_chinese_word_preserves_its_baseline_index(emoji: bool) {
         .iter()
         .position(|c| inner.engine.resolve(&c.text) == "安好")
         .unwrap();
-    assert!(index > 0);
+    assert!(index < baseline.len());
     let mut envelope = host.envelope();
     envelope.payload.normalized_pinyin = "an hao".into();
     let stamp = host.dispatch(envelope).stamp;

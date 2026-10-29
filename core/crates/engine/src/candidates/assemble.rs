@@ -1,5 +1,5 @@
-//! 候选装配：过滤混合占位路径，在去重前保留精确词条证据。
-//! 英语精确命中时按「明确中文词条、英语、其余 L1」稳定分组；分页由 Engine 做。
+//! 候选装配：过滤混合占位路径，在去重前保留完整中文词条证据。
+//! 英语精确命中或补全按「完整中文词条、英语、其余 L1」稳定分组；分页由 Engine 做。
 use std::collections::HashMap;
 
 use crate::candidates::prefix::Ranked;
@@ -35,7 +35,7 @@ pub fn assemble_with_resources(
     let exact = english_candidates_enabled
         .then(|| exact_english(english, raw_keys))
         .flatten();
-    let completions = if english_candidates_enabled {
+    let completions = if english_candidates_enabled && exact.is_none() {
         prefix_english(english, raw_keys)
     } else {
         Vec::new()
@@ -58,9 +58,10 @@ pub fn assemble_with_resources(
     let mut out = if english_candidates.is_empty() {
         entries.into_iter().map(|source| source.candidate).collect()
     } else {
-        let (exact_chinese, other): (Vec<_>, Vec<_>) =
-            entries.into_iter().partition(|s| s.exact_word);
-        exact_chinese
+        let (priority_chinese, other): (Vec<_>, Vec<_>) = entries
+            .into_iter()
+            .partition(|source| source.full_span_chinese);
+        priority_chinese
             .into_iter()
             .map(|source| source.candidate)
             .chain(english_candidates)
@@ -205,12 +206,12 @@ struct Source<'a> {
     text: &'a str,
     candidate: Candidate,
     exact_word: bool,
+    full_span_chinese: bool,
 }
-
 fn merged_entries<'a>(
     sentences: &'a [Sentence],
     ranked: &[Ranked],
-    lexicon: &Lexicon<'a>,
+    lexicon: &'a Lexicon<'a>,
     full_span: usize,
 ) -> Vec<Source<'a>> {
     let mut out: Vec<Source<'a>> = Vec::new();
@@ -251,15 +252,25 @@ fn sentence_source<'a>(
         && sentence.key_span == full_span
         && matches!(candidate.text, TextRef::Static { .. })
         && sentence.text.chars().any(format::ai_contract::is_han);
+    let full_span_chinese = sentence.all_exact
+        && sentence.key_span == full_span
+        && sentence.text.chars().any(format::ai_contract::is_han);
     Some(Source {
         text: &sentence.text,
         candidate,
         exact_word,
+        full_span_chinese,
     })
 }
 
-fn ranked_source<'a>(r: &Ranked, lexicon: &Lexicon<'a>, full_span: usize) -> Option<Source<'a>> {
+fn ranked_source<'a>(r: &Ranked, lexicon: &'a Lexicon<'a>, full_span: usize) -> Option<Source<'a>> {
     let text = lexicon.text(r.word_id)?;
+    let exact_word = r.exact
+        && r.complete
+        && r.key_span == full_span
+        && text.chars().any(format::ai_contract::is_han);
+    let full_span_chinese =
+        r.complete && r.key_span == full_span && text.chars().any(format::ai_contract::is_han);
     Some(Source {
         text,
         candidate: Candidate {
@@ -267,10 +278,8 @@ fn ranked_source<'a>(r: &Ranked, lexicon: &Lexicon<'a>, full_span: usize) -> Opt
             key_span: span(r.key_span),
             kind: ranked_kind(r),
         },
-        exact_word: r.exact
-            && r.complete
-            && r.key_span == full_span
-            && text.chars().any(format::ai_contract::is_han),
+        exact_word,
+        full_span_chinese,
     })
 }
 
@@ -418,7 +427,7 @@ mod tests {
 
         let app =
             assemble_with_resources(&[], &[], &lexicon, Some(&index), None, b"app", true, false);
-        assert_eq!(app.len(), 2);
+        assert_eq!(app.len(), 1);
         assert_eq!(app[0].text, TextRef::Owned("App".into()));
         assert_eq!(app[0].key_span, 3);
         for key in [b"intel".as_slice(), b"application".as_slice()] {

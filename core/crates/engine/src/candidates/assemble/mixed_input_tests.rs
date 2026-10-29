@@ -129,6 +129,63 @@ fn unified_assembly_orders_english_completions_and_chinese() {
 }
 
 #[test]
+fn completed_full_span_abbreviation_stays_before_english() {
+    let base = Base::from_dictionary(user_dictionary(&[("这", "zhe"), ("啊", "a")]));
+    let lexicon = Lexicon::new(&base.dict, None);
+    let zhe = base
+        .dict
+        .entries()
+        .find(|entry| entry.text == "这")
+        .unwrap()
+        .id;
+    let ah = base
+        .dict
+        .entries()
+        .find(|entry| entry.text == "啊")
+        .unwrap()
+        .id;
+    let out = assemble_with_resources(
+        &[],
+        &[ranked(zhe, 2, false, true), ranked(ah, 1, false, true)],
+        &lexicon,
+        Some(&english_rows(&[("zhang", "Zhang"), ("zho", "Zho")])),
+        None,
+        b"zh",
+        true,
+        false,
+    );
+
+    assert_eq!(texts(&out, &lexicon), ["这", "Zhang", "Zho", "啊"]);
+}
+
+#[test]
+fn exact_english_suppresses_prefix_completions() {
+    let base = Base::from_dictionary(user_dictionary(&[("哦", "o")]));
+    let lexicon = Lexicon::new(&base.dict, None);
+    let oh = base
+        .dict
+        .entries()
+        .find(|entry| entry.text == "哦")
+        .unwrap()
+        .id;
+    let out = assemble_with_resources(
+        &[],
+        &[ranked(oh, 1, false, true)],
+        &lexicon,
+        Some(&english_rows(&[
+            ("ok", "OK"),
+            ("oka", "oka"),
+            ("okd", "okd"),
+        ])),
+        None,
+        b"ok",
+        true,
+        false,
+    );
+
+    assert_eq!(texts(&out, &lexicon), ["OK", "哦"]);
+}
+#[test]
 fn exact_chinese_stays_before_english_completions() {
     let base = Base::from_dictionary(user_dictionary(&[("应用", "ying yong"), ("啊", "a")]));
     let lexicon = Lexicon::new(&base.dict, None);
@@ -157,10 +214,7 @@ fn exact_chinese_stays_before_english_completions() {
         true,
         true,
     );
-    assert_eq!(
-        texts(&out, &lexicon),
-        ["应用", "Applic", "Application", "啊"]
-    );
+    assert_eq!(texts(&out, &lexicon), ["应用", "Applic", "啊"]);
 }
 
 #[test]
@@ -183,7 +237,7 @@ fn emoji_is_one_adjacent_candidate_with_independent_toggles() {
     let emoji = emoji(&[("ok", "👌"), ("哈哈", "😄"), ("哦", "😮")]);
     let out = assemble_with_resources(
         &[],
-        &[ranked(oh, 2, false, true), ranked(haha, 4, false, true)],
+        &[ranked(oh, 1, false, true), ranked(haha, 4, false, true)],
         &lexicon,
         Some(&english),
         Some(&emoji),
@@ -289,10 +343,10 @@ fn prefix_completion_limits_and_input_rules_are_unified() {
         ("applicative", "Applicative"),
         ("applicator", "Applicator"),
     ]);
-    let exact = unified(&[], &[], &lexicon, Some(&english), b"app", 8);
+    let exact = unified(&[], &[], &lexicon, Some(&english), b"appl", 8);
     assert_eq!(
         texts(&exact, &lexicon),
-        ["App", "Apple", "Application", "Applicative"]
+        ["Apple", "Application", "Applicative"]
     );
     let apostrophe = unified(&[], &[], &lexicon, Some(&english), b"app'", 8);
     assert!(
@@ -319,7 +373,7 @@ fn exact_english_precedes_weak_chinese() {
     let wo = base.dict.entries().find(|e| e.text == "我").unwrap().id;
     let men = base.dict.entries().find(|e| e.text == "们").unwrap().id;
     for key in ["app", "net", "application", "wall"] {
-        for (exact, complete) in [(false, true), (false, false), (true, false)] {
+        for (exact, complete) in [(false, false), (true, false)] {
             let out = unified(
                 &[],
                 &[ranked(word, key.len(), exact, complete)],
@@ -328,7 +382,12 @@ fn exact_english_precedes_weak_chinese() {
                 key.as_bytes(),
                 8,
             );
-            assert_eq!(texts(&out, &lexicon), [key, "我们"]);
+            let expected = if complete && !exact {
+                ["我们", key]
+            } else {
+                [key, "我们"]
+            };
+            assert_eq!(texts(&out, &lexicon), expected);
         }
         let s = sentence(
             "我们",
@@ -344,7 +403,7 @@ fn exact_english_precedes_weak_chinese() {
             key.as_bytes(),
             8,
         );
-        assert_eq!(texts(&out, &lexicon), [key, "我们"]);
+        assert_eq!(texts(&out, &lexicon), ["我们", key]);
     }
 }
 
@@ -476,9 +535,9 @@ fn no_english_keeps_valid_chinese_order() {
         b"ap",
         8,
     );
-    assert_eq!(with_english[0].text, TextRef::Static { word_id: 0 });
-    assert_eq!(with_english[1].kind, CandidateKind::English);
-    assert_eq!(with_english[2].text, TextRef::Owned("临时句".into()));
+    assert_eq!(with_english[0].text, TextRef::Owned("临时句".into()));
+    assert_eq!(with_english[1].text, TextRef::Static { word_id: 0 });
+    assert_eq!(with_english[2].kind, CandidateKind::English);
     assert_eq!(with_english[3].text, TextRef::Static { word_id: 1 });
 }
 

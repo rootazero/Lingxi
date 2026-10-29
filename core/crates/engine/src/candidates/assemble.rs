@@ -28,47 +28,58 @@ pub fn assemble_with_resources(
     english: Option<&EnglishIndex>,
     emoji: Option<&EmojiIndex>,
     raw_keys: &[u8],
-    _visible_limit: usize,
-    english_enabled: bool,
-    emoji_enabled: bool,
+    english_candidates_enabled: bool,
+    emoji_candidates_enabled: bool,
 ) -> Vec<Candidate> {
     let entries = merged_entries(sentences, ranked, lexicon, raw_keys.len());
-    let has_explicit_chinese = entries.iter().any(|source| source.exact_word);
-    let exact = english_enabled
+    let original = entries
+        .iter()
+        .map(|source| source.candidate.clone())
+        .collect::<Vec<_>>();
+    let exact = english_candidates_enabled
         .then(|| exact_english(english, raw_keys))
         .flatten();
-    let completions = if english_enabled && !has_explicit_chinese {
+    let completions = if english_candidates_enabled {
         prefix_english(english, raw_keys)
     } else {
         Vec::new()
     };
-    let (exact_chinese, other): (Vec<_>, Vec<_>) = entries.into_iter().partition(|s| s.exact_word);
-    let mut out = exact_chinese
-        .into_iter()
-        .map(|source| source.candidate)
-        .collect::<Vec<_>>();
-    let mut seen = out
+    let mut seen = entries
         .iter()
-        .filter_map(|candidate| candidate_text(candidate, lexicon))
+        .filter(|source| source.exact_word)
+        .filter_map(|source| candidate_text(&source.candidate, lexicon))
         .map(str::to_owned)
         .collect::<HashSet<_>>();
+    let mut english_candidates = Vec::new();
     if let Some(entry) = exact
         && seen.insert(entry.display.to_owned())
     {
-        out.push(english_candidate(&entry, raw_keys.len()));
+        english_candidates.push(english_candidate(&entry, raw_keys.len()));
     }
     for entry in completions {
         if seen.insert(entry.display.to_owned()) {
-            out.push(english_candidate(&entry, raw_keys.len()));
+            english_candidates.push(english_candidate(&entry, raw_keys.len()));
         }
     }
-    out.extend(other.into_iter().filter_map(|source| {
-        let text = source.text.to_owned();
-        seen.insert(text).then_some(source.candidate)
-    }));
+    let has_english = !english_candidates.is_empty();
+    let mut out = if has_english {
+        let (exact_chinese, other): (Vec<_>, Vec<_>) =
+            entries.into_iter().partition(|s| s.exact_word);
+        exact_chinese
+            .into_iter()
+            .map(|source| source.candidate)
+            .chain(english_candidates)
+            .chain(other.into_iter().filter_map(|source| {
+                let text = source.text.to_owned();
+                seen.insert(text).then_some(source.candidate)
+            }))
+            .collect()
+    } else {
+        original
+    };
     ensure_full_span_raw(&mut out, raw_keys);
-    if emoji_enabled {
-        insert_emoji(&mut out, emoji, lexicon);
+    if emoji_candidates_enabled {
+        insert_emoji(&mut out, emoji, lexicon, raw_keys.len());
     }
     out
 }
@@ -101,11 +112,19 @@ fn candidate_text<'a>(candidate: &'a Candidate, lexicon: &'a Lexicon<'_>) -> Opt
     }
 }
 
-fn insert_emoji(out: &mut Vec<Candidate>, emoji: Option<&EmojiIndex>, lexicon: &Lexicon<'_>) {
+fn insert_emoji(
+    out: &mut Vec<Candidate>,
+    emoji: Option<&EmojiIndex>,
+    lexicon: &Lexicon<'_>,
+    full_span: usize,
+) {
     let Some(emoji) = emoji else {
         return;
     };
     let Some((index, key_span, value)) = out.iter().enumerate().find_map(|(index, candidate)| {
+        if usize::from(candidate.key_span) != full_span {
+            return None;
+        }
         let text = candidate_text(candidate, lexicon)?;
         let key = if candidate.kind == CandidateKind::English {
             text.to_ascii_lowercase()
@@ -136,39 +155,6 @@ fn insert_emoji(out: &mut Vec<Candidate>, emoji: Option<&EmojiIndex>, lexicon: &
         },
     );
 }
-pub fn assemble_with_english(
-    sentences: &[Sentence],
-    ranked: &[Ranked],
-    lexicon: &Lexicon<'_>,
-    english: Option<&EnglishIndex>,
-    raw_keys: &[u8],
-    _visible_limit: usize,
-) -> Vec<Candidate> {
-    let entries = merged_entries(sentences, ranked, lexicon, raw_keys.len());
-    let entry = exact_english(english, raw_keys);
-    let mut out = Vec::new();
-    if let Some(entry) = entry {
-        // Partition before dropping evidence; neither score nor viewport can outrank exact Chinese.
-        let (exact, other): (Vec<_>, Vec<_>) = entries.into_iter().partition(|s| s.exact_word);
-        out.extend(exact.into_iter().map(|s| s.candidate));
-        out.push(Candidate {
-            text: TextRef::Owned(entry.display.to_owned()),
-            key_span: span(raw_keys.len()),
-            kind: CandidateKind::English,
-        });
-        out.extend(
-            other
-                .into_iter()
-                .filter(|s| s.text != entry.display)
-                .map(|s| s.candidate),
-        );
-    } else {
-        out.extend(entries.into_iter().map(|s| s.candidate));
-    }
-    ensure_full_span_raw(&mut out, raw_keys);
-    out
-}
-
 fn ensure_full_span_raw(out: &mut Vec<Candidate>, raw_keys: &[u8]) {
     if !out
         .iter()
@@ -435,31 +421,47 @@ mod tests {
             ("intel", "Intel", "-"),
         ]);
 
-        for key in [
-            b"app".as_slice(),
-            b"intel".as_slice(),
-            b"application".as_slice(),
-        ] {
-            let candidates = assemble_with_english(&[], &[], &lexicon, Some(&index), key, 8);
+        let app =
+            assemble_with_resources(&[], &[], &lexicon, Some(&index), None, b"app", true, false);
+        assert_eq!(app.len(), 2);
+        assert_eq!(app[0].text, TextRef::Owned("App".into()));
+        assert_eq!(app[0].key_span, 3);
+        for key in [b"intel".as_slice(), b"application".as_slice()] {
+            let candidates =
+                assemble_with_resources(&[], &[], &lexicon, Some(&index), None, key, true, false);
             assert_eq!(candidates.len(), 1);
             assert_eq!(candidates[0].kind, CandidateKind::English);
             assert_eq!(candidates[0].key_span, key.len() as u16);
         }
-        let prefix = assemble_with_english(&[], &[], &lexicon, Some(&index), b"ap", 8);
-        assert_eq!(prefix.len(), 1);
-        assert_eq!(prefix[0].kind, CandidateKind::Raw);
-        assert_eq!(prefix[0].text, TextRef::Owned("ap".into()));
+        let prefix =
+            assemble_with_resources(&[], &[], &lexicon, Some(&index), None, b"ap", true, false);
+        assert_eq!(prefix.len(), 2);
+        assert_eq!(prefix[0].kind, CandidateKind::English);
+        assert_eq!(prefix[0].text, TextRef::Owned("App".into()));
+        assert_eq!(prefix[1].text, TextRef::Owned("Application".into()));
         assert!(
-            assemble_with_english(&[], &[], &lexicon, Some(&index), b"a\xe6\x92\x87", 8).is_empty()
-        );
-        assert!(
-            assemble_with_english(
+            assemble_with_resources(
                 &[],
                 &[],
                 &lexicon,
                 Some(&index),
+                None,
+                b"a\xe6\x92\x87",
+                true,
+                false
+            )
+            .is_empty()
+        );
+        assert!(
+            assemble_with_resources(
+                &[],
+                &[],
+                &lexicon,
+                Some(&index),
+                None,
                 b"in\xe7\x89\xb9\xe6\x8b\x89",
-                8
+                true,
+                false,
             )
             .is_empty()
         );
@@ -473,7 +475,7 @@ mod tests {
         let scorer = Scorer::for_base(&base, &EngineConfig::default());
         let lexicon = scorer.lexicon();
         let ranked = full_span_ranked(&base, 10, 4);
-        let candidates = assemble_with_english(
+        let candidates = assemble_with_resources(
             &[],
             &ranked,
             &lexicon,
@@ -481,8 +483,10 @@ mod tests {
                 ("bung", "Bung", "9000"),
                 ("hove", "Hove", "9000"),
             ])),
+            None,
             b"hove",
-            8,
+            true,
+            false,
         );
         let english_index = candidates
             .iter()

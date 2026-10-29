@@ -33,10 +33,7 @@ pub(super) fn usage_delta(
         }
         delta.english.extend(part.english);
     }
-    if segments
-        .iter()
-        .any(|s| !s.text.is_empty() && !(s.source == SegmentSource::Raw && s.selected))
-    {
+    if segments.iter().any(|s| !s.text.is_empty()) {
         delta.usage.commits = 1;
     }
     delta
@@ -261,7 +258,11 @@ mod tests {
             }],
             statistics::EnglishCommitKind::Candidate,
         );
-        assert_eq!(delta, statistics::UsageDelta::default());
+        assert_eq!(delta.usage.commits, 1);
+        assert_eq!(delta.usage.hanzi, 0);
+        assert_eq!(delta.usage.chinese_words, 0);
+        assert_eq!(delta.usage.english_words, 0);
+        assert!(delta.english.is_empty());
     }
 
     #[test]

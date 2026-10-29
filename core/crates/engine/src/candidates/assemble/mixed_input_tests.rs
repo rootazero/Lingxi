@@ -79,6 +79,19 @@ fn texts<'a>(out: &'a [Candidate], lexicon: &Lexicon<'a>) -> Vec<&'a str> {
         .collect()
 }
 
+fn unified(
+    sentences: &[Sentence],
+    ranked: &[Ranked],
+    lexicon: &Lexicon<'_>,
+    english: Option<&EnglishIndex>,
+    raw_keys: &[u8],
+    _visible_limit: usize,
+) -> Vec<Candidate> {
+    assemble_with_resources(
+        sentences, ranked, lexicon, english, None, raw_keys, true, false,
+    )
+}
+
 #[test]
 fn unified_assembly_orders_english_completions_and_chinese() {
     let base = Base::from_dictionary(user_dictionary(&[("啊", "a"), ("阿", "a")]));
@@ -96,10 +109,10 @@ fn unified_assembly_orders_english_completions_and_chinese() {
             ("applicant", "Applicant"),
             ("application", "Application"),
             ("applicative", "Applicative"),
+            ("applicator", "Applicator"),
         ])),
         None,
         b"applic",
-        8,
         true,
         true,
     );
@@ -141,11 +154,13 @@ fn exact_chinese_stays_before_english_completions() {
         ])),
         None,
         b"applic",
-        8,
         true,
         true,
     );
-    assert_eq!(texts(&out, &lexicon)[..3], ["应用", "Applic", "啊"]);
+    assert_eq!(
+        texts(&out, &lexicon),
+        ["应用", "Applic", "Application", "啊"]
+    );
 }
 
 #[test]
@@ -165,7 +180,7 @@ fn emoji_is_one_adjacent_candidate_with_independent_toggles() {
         .unwrap()
         .id;
     let english = english_rows(&[("ok", "OK")]);
-    let emoji = emoji(&[("ok", "👌"), ("哈哈", "😄")]);
+    let emoji = emoji(&[("ok", "👌"), ("哈哈", "😄"), ("哦", "😮")]);
     let out = assemble_with_resources(
         &[],
         &[ranked(oh, 2, false, true), ranked(haha, 4, false, true)],
@@ -173,7 +188,6 @@ fn emoji_is_one_adjacent_candidate_with_independent_toggles() {
         Some(&english),
         Some(&emoji),
         b"ok",
-        8,
         true,
         true,
     );
@@ -192,7 +206,6 @@ fn emoji_is_one_adjacent_candidate_with_independent_toggles() {
         Some(&english),
         Some(&emoji),
         b"ok",
-        8,
         false,
         true,
     );
@@ -201,11 +214,7 @@ fn emoji_is_one_adjacent_candidate_with_independent_toggles() {
             .iter()
             .all(|candidate| candidate.kind != CandidateKind::English)
     );
-    assert!(
-        no_english
-            .iter()
-            .all(|candidate| candidate.kind != CandidateKind::Emoji)
-    );
+    assert_eq!(texts(&no_english, &lexicon), ["哦", "😮"]);
 
     let no_emoji = assemble_with_resources(
         &[],
@@ -214,7 +223,6 @@ fn emoji_is_one_adjacent_candidate_with_independent_toggles() {
         Some(&english),
         Some(&emoji),
         b"ok",
-        8,
         true,
         false,
     );
@@ -231,14 +239,14 @@ fn emoji_skips_raw_and_is_adjacent_to_mapped_source() {
     let lexicon = Lexicon::new(&base.dict, None);
     let id = base.dict.entries().next().unwrap().id;
     let raw = sentence("raw", vec![Part::Raw("raw".into())], 3, false);
+    let emoji = emoji(&[("raw", "❌"), ("哈哈", "😄")]);
     let out = assemble_with_resources(
         &[raw],
         &[ranked(id, 4, false, true)],
         &lexicon,
         None,
-        Some(&emoji(&[("哈哈", "😄")])),
+        Some(&emoji),
         b"haha",
-        1,
         true,
         true,
     );
@@ -249,6 +257,56 @@ fn emoji_skips_raw_and_is_adjacent_to_mapped_source() {
     assert_eq!(out[2].kind, CandidateKind::Emoji);
 }
 
+#[test]
+fn partial_l1_sources_cannot_supply_emoji() {
+    let base = Base::from_dictionary(user_dictionary(&[("哈哈", "ha ha")]));
+    let lexicon = Lexicon::new(&base.dict, None);
+    let id = base.dict.entries().next().unwrap().id;
+    let out = assemble_with_resources(
+        &[],
+        &[ranked(id, 2, false, true)],
+        &lexicon,
+        None,
+        Some(&emoji(&[("哈哈", "😄")])),
+        b"haha",
+        true,
+        true,
+    );
+    assert!(
+        out.iter()
+            .all(|candidate| candidate.kind != CandidateKind::Emoji)
+    );
+}
+
+#[test]
+fn prefix_completion_limits_and_input_rules_are_unified() {
+    let base = sample_dictionary();
+    let lexicon = Lexicon::new(&base, None);
+    let english = english_rows(&[
+        ("app", "App"),
+        ("apple", "Apple"),
+        ("application", "Application"),
+        ("applicative", "Applicative"),
+        ("applicator", "Applicator"),
+    ]);
+    let exact = unified(&[], &[], &lexicon, Some(&english), b"app", 8);
+    assert_eq!(
+        texts(&exact, &lexicon),
+        ["App", "Apple", "Application", "Applicative"]
+    );
+    let apostrophe = unified(&[], &[], &lexicon, Some(&english), b"app'", 8);
+    assert!(
+        apostrophe
+            .iter()
+            .all(|candidate| candidate.kind != CandidateKind::English)
+    );
+    let non_ascii = unified(&[], &[], &lexicon, Some(&english), b"ap\xff", 8);
+    assert!(
+        non_ascii
+            .iter()
+            .all(|candidate| candidate.kind != CandidateKind::English)
+    );
+}
 #[test]
 fn exact_english_precedes_weak_chinese() {
     let base = Base::from_dictionary(user_dictionary(&[
@@ -262,7 +320,7 @@ fn exact_english_precedes_weak_chinese() {
     let men = base.dict.entries().find(|e| e.text == "们").unwrap().id;
     for key in ["app", "net", "application", "wall"] {
         for (exact, complete) in [(false, true), (false, false), (true, false)] {
-            let out = assemble_with_english(
+            let out = unified(
                 &[],
                 &[ranked(word, key.len(), exact, complete)],
                 &lexicon,
@@ -278,7 +336,7 @@ fn exact_english_precedes_weak_chinese() {
             key.len(),
             true,
         );
-        let out = assemble_with_english(
+        let out = unified(
             &[s],
             &[],
             &lexicon,
@@ -299,7 +357,7 @@ fn exact_identity_survives_earlier_weak_path() {
     let hao = base.entries().find(|e| e.text == "豪").unwrap().id;
     let de = base.entries().find(|e| e.text == "的").unwrap().id;
     let weak = sentence("豪的", vec![Part::Word(hao), Part::Word(de)], 5, false);
-    let out = assemble_with_english(
+    let out = unified(
         &[weak],
         &[ranked(id, 5, true, true)],
         &lexicon,
@@ -328,7 +386,7 @@ fn all_exact_words_precede_english_across_page_sizes() {
     let lexicon = Lexicon::new(&base, None);
     let ranked: Vec<_> = (0..10).map(|id| ranked(id, 4, true, true)).collect();
     for size in [1, 5, 8, 16] {
-        let out = assemble_with_english(
+        let out = unified(
             &[],
             &ranked,
             &lexicon,
@@ -364,7 +422,7 @@ fn mixed_fallback_filter_is_independent_of_english() {
     let miss = english("net", "net");
     let hit = english("app", "app");
     for resource in [None, Some(&empty), Some(&miss), Some(&hit)] {
-        let out = assemble_with_english(&s, &[], &lexicon, resource, b"app", 8);
+        let out = unified(&s, &[], &lexicon, resource, b"app", 8);
         assert!(!texts(&out, &lexicon).contains(&"appT恤"));
         assert!(texts(&out, &lexicon).contains(&"T恤"));
         assert!(texts(&out, &lexicon).contains(&"我们"));
@@ -383,7 +441,7 @@ fn english_replaces_identical_raw_identity() {
     let base = sample_dictionary();
     let lexicon = Lexicon::new(&base, None);
     let raw = sentence("app", vec![Part::Raw("app".into())], 3, false);
-    let out = assemble_with_english(
+    let out = unified(
         &[raw],
         &[],
         &lexicon,
@@ -408,10 +466,20 @@ fn no_english_keeps_valid_chinese_order() {
     )];
     let ranked = [ranked(0, 2, true, true), ranked(1, 1, false, true)];
     let plain = assemble(&s, &ranked, &lexicon);
-    for resource in [None, Some(&english("app", "app"))] {
-        let out = assemble_with_english(&s, &ranked, &lexicon, resource, b"ap", 8);
-        assert_eq!(out, plain);
-    }
+    let no_english = unified(&s, &ranked, &lexicon, None, b"ap", 8);
+    assert_eq!(no_english, plain);
+    let with_english = unified(
+        &s,
+        &ranked,
+        &lexicon,
+        Some(&english("app", "app")),
+        b"ap",
+        8,
+    );
+    assert_eq!(with_english[0].text, TextRef::Static { word_id: 0 });
+    assert_eq!(with_english[1].kind, CandidateKind::English);
+    assert_eq!(with_english[2].text, TextRef::Owned("临时句".into()));
+    assert_eq!(with_english[3].text, TextRef::Static { word_id: 1 });
 }
 
 #[test]
@@ -424,8 +492,8 @@ fn filtered_empty_list_retains_selectable_raw() {
         2,
         false,
     )];
-    let out = assemble_with_english(&s, &[], &lexicon, None, b"aw", 8);
+    let out = unified(&s, &[], &lexicon, None, b"aw", 8);
     assert_eq!(texts(&out, &lexicon), ["aw"]);
     assert_eq!((out[0].kind, out[0].key_span), (CandidateKind::Raw, 2));
-    assert!(assemble_with_english(&[], &[], &lexicon, None, b"", 8).is_empty());
+    assert!(unified(&[], &[], &lexicon, None, b"", 8).is_empty());
 }

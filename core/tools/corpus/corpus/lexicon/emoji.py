@@ -19,6 +19,10 @@ UNICODE_DIR = "unicode"
 DOWNLOAD_TIMEOUT_SECONDS = 30
 DOWNLOAD_CHUNK_BYTES = 64 * 1024
 MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024
+MAX_EMOJI_FILE_BYTES = 8 * 1024 * 1024
+MAX_EMOJI_ENTRIES = 200_000
+MAX_EMOJI_WORD_BYTES = 256
+MAX_EMOJI_BYTES = 64
 SOURCE_FILES = {
     "cldr-zh.xml": (
         "https://raw.githubusercontent.com/unicode-org/cldr/release-47/common/annotations/zh.xml",
@@ -169,7 +173,33 @@ def build_rows(unicode_dir: Path, overrides_path: Path) -> tuple[list[str], dict
     }
     result.update(_read_overrides(overrides_path, emoji_set))
     rows = [f"{word}\t{result[word]}" for word in sorted(result, key=lambda value: value.encode())]
+    validate_resource_rows(rows)
     return rows, source_hashes
+
+
+def validate_resource_rows(rows: Iterable[str]) -> None:
+    """Validate the encoded resource against the runtime loading contract."""
+    values = list(rows)
+    if len(values) > MAX_EMOJI_ENTRIES:
+        raise EmojiResourceError(f"emoji resource contains more than {MAX_EMOJI_ENTRIES} entries")
+    for line_number, row in enumerate(values, 2):
+        word, separator, value = row.partition("\t")
+        if not separator or not word or not value:
+            raise EmojiResourceError(f"line {line_number}: resource row has an empty field")
+        if len(word.encode("utf-8")) > MAX_EMOJI_WORD_BYTES:
+            raise EmojiResourceError(
+                f"line {line_number}: word exceeds {MAX_EMOJI_WORD_BYTES} bytes"
+            )
+        if len(value.encode("utf-8")) > MAX_EMOJI_BYTES:
+            raise EmojiResourceError(
+                f"line {line_number}: emoji exceeds {MAX_EMOJI_BYTES} bytes"
+            )
+    resource_text = RESOURCE_HEADER + "\n" + "\n".join(values) + "\n"
+    encoded_size = len(resource_text.encode("utf-8"))
+    if encoded_size > MAX_EMOJI_FILE_BYTES:
+        raise EmojiResourceError(
+            f"emoji resource is {encoded_size} bytes, over the {MAX_EMOJI_FILE_BYTES}-byte limit"
+        )
 
 
 def _license_text() -> str:
@@ -246,10 +276,17 @@ def convert(raw: Path, overrides_path: Path, out: Path, notice: Path) -> int:
 
 def download_sources(raw: Path) -> None:
     directory = raw / UNICODE_DIR
-    directory.mkdir(parents=True, exist_ok=True)
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+    except (OSError, UnicodeError) as error:
+        raise EmojiResourceError(f"failed to prepare emoji download directory: {error}") from error
     for name, (url, expected) in SOURCE_FILES.items():
         destination = directory / name
-        if destination.exists() and sha256(destination) == expected:
+        try:
+            cached_matches = destination.exists() and sha256(destination) == expected
+        except (OSError, UnicodeError) as error:
+            raise EmojiResourceError(f"failed to inspect cached emoji source {name}: {error}") from error
+        if cached_matches:
             continue
         temporary = destination.with_suffix(destination.suffix + ".tmp")
         try:

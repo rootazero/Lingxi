@@ -94,6 +94,40 @@ def test_runtime_sequence_table_is_sorted_and_uses_generator_format():
     assert emoji.render_runtime_sequence_table(values) == text
 
 
+def test_generator_limits_match_runtime_contract():
+    assert emoji.MAX_EMOJI_FILE_BYTES == 8 * 1024 * 1024
+    assert emoji.MAX_EMOJI_ENTRIES == 200_000
+    assert emoji.MAX_EMOJI_WORD_BYTES == 256
+    assert emoji.MAX_EMOJI_BYTES == 64
+
+
+def test_generator_rejects_field_and_resource_boundaries(monkeypatch):
+    valid_word = "a" * 256
+    invalid_word = "a" * 257
+    assert len(valid_word.encode("utf-8")) == 256
+    assert len(invalid_word.encode("utf-8")) == 257
+    monkeypatch.setattr(emoji, "MAX_EMOJI_WORD_BYTES", 256)
+    emoji.validate_resource_rows([f"{valid_word}\t😄"])
+    with pytest.raises(emoji.EmojiResourceError, match="word exceeds"):
+        emoji.validate_resource_rows([f"{invalid_word}\t😄"])
+
+    monkeypatch.setattr(emoji, "MAX_EMOJI_BYTES", 4)
+    emoji.validate_resource_rows(["ok\t😄"])
+    monkeypatch.setattr(emoji, "MAX_EMOJI_BYTES", 3)
+    with pytest.raises(emoji.EmojiResourceError, match="emoji exceeds"):
+        emoji.validate_resource_rows(["ok\t😄"])
+
+    monkeypatch.setattr(emoji, "MAX_EMOJI_ENTRIES", 1)
+    with pytest.raises(emoji.EmojiResourceError, match="more than 1 entries"):
+        emoji.validate_resource_rows(["a\t😄", "b\t😄"])
+
+    monkeypatch.setattr(emoji, "MAX_EMOJI_ENTRIES", 200_000)
+    monkeypatch.setattr(emoji, "MAX_EMOJI_BYTES", 64)
+    monkeypatch.setattr(emoji, "MAX_EMOJI_FILE_BYTES", 30)
+    with pytest.raises(emoji.EmojiResourceError, match="over the 30-byte limit"):
+        emoji.validate_resource_rows(["ok\t😄"])
+
+
 def test_cli_requires_explicit_unicode_inputs_without_network(tmp_path, capsys):
     out = tmp_path / "emoji-annotations.tsv"
     notice = tmp_path / "NOTICE-emoji.txt"
@@ -317,6 +351,33 @@ def test_download_rejects_oversized_response_and_cleans_temp(tmp_path, monkeypat
         emoji.download_sources(tmp_path)
     assert not (tmp_path / "unicode/emoji-test.txt").exists()
     assert not list((tmp_path / "unicode").glob("*.tmp"))
+
+
+def test_download_normalizes_raw_directory_setup_error(tmp_path):
+    raw_file = tmp_path / "raw-file"
+    raw_file.write_text("not a directory", encoding="utf-8")
+
+    with pytest.raises(emoji.EmojiResourceError, match="failed to prepare emoji download directory"):
+        emoji.download_sources(raw_file)
+
+
+def test_download_normalizes_cached_file_hash_error(tmp_path, monkeypatch):
+    directory = tmp_path / "unicode"
+    directory.mkdir()
+    cached = directory / "emoji-test.txt"
+    cached.write_text("cached", encoding="utf-8")
+    monkeypatch.setattr(
+        emoji,
+        "SOURCE_FILES",
+        {"emoji-test.txt": ("fixture", "not-the-cached-hash")},
+    )
+
+    def fail_hash(_path):
+        raise OSError("injected cached hash failure")
+
+    monkeypatch.setattr(emoji, "sha256", fail_hash)
+    with pytest.raises(emoji.EmojiResourceError, match="failed to inspect cached emoji source"):
+        emoji.download_sources(tmp_path)
 
 
 def test_repeated_generation_is_byte_stable(tmp_path, monkeypatch):

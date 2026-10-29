@@ -671,7 +671,9 @@ final class ControllerInputV2Tests: XCTestCase {
                        "Shift 输入的英文补充候选必须完整显示为大写")
     }
 
-    func testNormalEnglishFallbackAppearsWhenChineseCandidatesAreEmpty() throws {
+    /// 正常帧的英文精确词 / 补全只由 Rust 产出：即使中文候选为空、本地词表可用，
+    /// Swift 也不得再注入英文补充槽或 lead（旧双来源路径已移除）。
+    func testNormalFrameNeverInjectsSwiftEnglishSupplements() throws {
         let h = try makeHarness()
         h.controller.englishLexicon = EnglishLexiconProvider(
             data: Data("app\tesdb-40\napplication\tesdb-60\n".utf8)
@@ -679,10 +681,10 @@ final class ControllerInputV2Tests: XCTestCase {
 
         typeKeys("appl", into: h)
 
-        XCTAssertEqual(MainActor.assumeIsolated { h.panel.l2Supplements.map(\.text) }, ["application"],
-                       "无中文候选时，英文前缀补全必须进入候选面板")
+        XCTAssertTrue(MainActor.assumeIsolated { h.panel.l2Supplements }.isEmpty,
+                      "正常帧不得由 Swift 词表注入英文补充候选")
         XCTAssertNil(MainActor.assumeIsolated { h.panel.leadEnglish },
-                     "前缀补全不应伪装成整词精确候选")
+                     "正常帧不得由 Swift 词表注入 lead")
     }
 
     func testShiftEnglishWordShowsCandidateAndSpaceCommitsIt() throws {

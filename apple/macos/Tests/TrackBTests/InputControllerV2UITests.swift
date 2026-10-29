@@ -57,6 +57,98 @@ final class InputControllerV2UITests: XCTestCase {
         XCTAssertEqual(h.client.marks.count, 1)
     }
 
+    /// 真实 Rust + 生产 InputController：`applic` 同帧给出英文补全与中文；补全经统一 L1 选择上屏。
+    @MainActor
+    func testRustEnglishCompletionMixesWithChineseAndCommitsThroughL1() throws {
+        let h = try localCandidateHarness()
+        typeThroughController("applic", into: h)
+
+        let frame = try XCTUnwrap(h.panel.currentFrame)
+        XCTAssertTrue(frame.candidates.contains { !$0.isEnglish && $0.kind != .raw && $0.kind != .emoji },
+                      "同帧仍有中文候选: \(frame.candidates.map(\.text))")
+        XCTAssertTrue(h.panel.l2Supplements.isEmpty, "英文不得再走 Swift 补充槽")
+        XCTAssertNil(h.panel.leadEnglish, "英文不得再走 Swift lead 槽")
+        let index = try XCTUnwrap(frame.candidates.firstIndex { $0.text == "application" && $0.isEnglish },
+                                  "\(frame.candidates.map(\.text))")
+        let payload = try XCTUnwrap(h.panel.visibleSnapshot?.payload(forAbsolute: frame.windowStart + UInt32(index)))
+        XCTAssertFalse(payload.isSupplement)
+        XCTAssertTrue(h.controller.selectCandidate(payload: payload))
+        XCTAssertEqual(h.client.insertions.last, "application")
+    }
+
+    /// emoji 是普通 kind=5 L1 候选：不抢中文首位、无英文 flag，选择后上屏 emoji。
+    @MainActor
+    func testRustEmojiIsOrdinaryCandidateAndCommits() throws {
+        let h = try localCandidateHarness()
+        typeThroughController("haha", into: h)
+
+        let frame = try XCTUnwrap(h.panel.currentFrame)
+        XCTAssertEqual(frame.candidates.first?.text, "哈哈")
+        let index = try XCTUnwrap(frame.candidates.firstIndex { $0.kind == .emoji }, "\(frame.candidates.map(\.text))")
+        XCTAssertEqual(frame.candidates[index].text, "😄")
+        XCTAssertFalse(frame.candidates[index].isEnglish)
+        let payload = try XCTUnwrap(h.panel.visibleSnapshot?.payload(forAbsolute: frame.windowStart + UInt32(index)))
+        XCTAssertFalse(payload.isSupplement)
+        XCTAssertTrue(h.controller.selectCandidate(payload: payload))
+        XCTAssertEqual(h.client.insertions.last, "😄")
+    }
+
+    /// config.json 中两个开关经 `initialHostConfig` 各自只关掉自己的候选族。
+    @MainActor
+    func testRustLocalCandidateTogglesFromConfigAreIndependent() throws {
+        for (english, emoji) in [(false, true), (true, false)] {
+            let directory = try temporaryDirectory()
+            let store = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"))
+            var configuration = try store.load()
+            configuration.englishCandidatesEnabled = english
+            configuration.emojiCandidatesEnabled = emoji
+            try store.save(configuration)
+            let h = try localCandidateHarness(configStore: store)
+
+            typeThroughController("applic", into: h)
+            let applic = try XCTUnwrap(h.panel.currentFrame)
+            XCTAssertEqual(applic.candidates.contains(where: \.isEnglish), english, "english=\(english) emoji=\(emoji)")
+            XCTAssertTrue(h.press(53, characters: "\u{1b}"))
+
+            typeThroughController("haha", into: h)
+            let haha = try XCTUnwrap(h.panel.currentFrame)
+            XCTAssertEqual(haha.candidates.contains { $0.kind == .emoji }, emoji, "english=\(english) emoji=\(emoji)")
+            XCTAssertEqual(haha.candidates.first?.text, "哈哈")
+        }
+    }
+
+    @MainActor
+    private func typeThroughController(_ keys: String, into h: RealUIHarness) {
+        for character in keys { XCTAssertTrue(h.press(0, characters: String(character)), "按键 \(character) 必须被消费") }
+    }
+
+    private func temporaryDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lingxi-ui-local-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        return directory
+    }
+
+    /// 小型 fixture（同 RustFFIBackendLocalCandidateTests）：中文 TSV、english-resource-v2（key 严格升序）、
+    /// emoji-resource-v1。
+    @MainActor
+    private func localCandidateHarness(configStore: LingxiConfigurationStore? = nil) throws -> RealUIHarness {
+        let directory = try temporaryDirectory()
+        let chinese = directory.appendingPathComponent("chinese.tsv")
+        let english = directory.appendingPathComponent("english.tsv")
+        let emoji = directory.appendingPathComponent("emoji.tsv")
+        try "哈哈\tha ha\t9000\n哈\tha\t8000\n阿\ta\t7000\n啊\ta\t6000\n爬\tpa\t5000\n"
+            .write(to: chinese, atomically: true, encoding: .utf8)
+        try ((["# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories"]
+            + ["app", "apple", "applicant", "application"].map { "\($0)\t\($0)\t9000\tmeasured\ttest\tenglish" })
+            .joined(separator: "\n") + "\n").write(to: english, atomically: true, encoding: .utf8)
+        try "# lingxi-emoji-resource-v1 word emoji\n哈哈\t😄\n".write(to: emoji, atomically: true, encoding: .utf8)
+        return try RealUIHarness(test: self, dictPath: chinese.path, englishPath: english.path,
+                                 emojiPath: emoji.path, configStore: configStore)
+    }
+
+
     @MainActor
     func testV2FirstExpandRepairsMissingVisibleSnapshot() throws {
         let h = try RealUIHarness(test: self)
@@ -427,17 +519,25 @@ private final class RealUIHarness {
     let activation: UInt64
     var base: AIIdentity { identity(generation: 1, epoch: 5, context: 0, frame: 0, composition: 0) }
 
-    init(test: XCTestCase) throws {
+    init(test: XCTestCase, dictPath: String? = nil, englishPath: String? = nil, emojiPath: String? = nil,
+         configStore: LingxiConfigurationStore? = nil) throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let learn = FileManager.default.temporaryDirectory.appendingPathComponent("lingxi-ui-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: learn, withIntermediateDirectories: true)
         test.addTeardownBlock { try? FileManager.default.removeItem(at: learn) }
-        let config = HostConfig(dictPath: root.appendingPathComponent("core/assets/sample/sample.tsv").path,
+        var config = HostConfig(dictPath: dictPath ?? root.appendingPathComponent("core/assets/sample/sample.tsv").path,
             learnDir: learn.path, pageSize: 45, scheme: HostConfig.schemeQuanpin)
-        host = RustHostBridge(config: config, queue: HostExecutionContext.shared.queue,
-            backend: try RustFFIBackend(config: config))
-        controller = InputController(bridge: host, panel: panel, client: client)
+        if let configStore {
+            // 与生产首次建宿主同源：两个本地候选开关只从 `initialHostConfig` 读。
+            let stored = InputController.initialHostConfig(store: configStore)
+            config.englishCandidatesEnabled = stored.englishCandidatesEnabled
+            config.emojiCandidatesEnabled = stored.emojiCandidatesEnabled
+        }
+        let host = RustHostBridge(config: config, queue: HostExecutionContext.shared.queue,
+            backend: try RustFFIBackend(config: config, englishPath: englishPath, emojiPath: emojiPath))
+        self.host = host
+        controller = InputController(bridge: host, panel: panel, client: client, configStore: configStore ?? .shared)
         epoch = controller.navigation!.handleIdentity
         let controller = self.controller
         activation = controller.hostContext.sync { controller.currentActivation }

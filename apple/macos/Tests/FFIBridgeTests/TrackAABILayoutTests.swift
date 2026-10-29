@@ -7,8 +7,8 @@ import XCTest
 /// Rust 侧同源断言在 `core/crates/ffi/tests/layout.rs` / `ai_layout.rs`；这里保证
 /// Swift 导入的 C 结构体尺寸、偏移与版本常量**没有**因 header 生成或平台对齐产生漂移。
 final class TrackAABILayoutTests: XCTestCase {
-    func testHostConfigLayoutIsV4() {
-        XCTAssertEqual(MemoryLayout<LxHostConfig>.size, 88)
+    func testHostConfigLayoutIsV5() {
+        XCTAssertEqual(MemoryLayout<LxHostConfig>.size, 112)
         XCTAssertEqual(MemoryLayout<LxHostConfig>.alignment, 8)
         XCTAssertEqual(MemoryLayout<LxHostConfig>.offset(of: \.size), 0)
         XCTAssertEqual(MemoryLayout<LxHostConfig>.offset(of: \.version), 4)
@@ -22,6 +22,9 @@ final class TrackAABILayoutTests: XCTestCase {
         XCTAssertEqual(MemoryLayout<LxHostConfig>.offset(of: \.reserved0), 60)
         XCTAssertEqual(MemoryLayout<LxHostConfig>.offset(of: \.reserved1), 64)
         XCTAssertEqual(MemoryLayout<LxHostConfig>.offset(of: \.english_path), 72)
+        XCTAssertEqual(MemoryLayout<LxHostConfig>.offset(of: \.emoji_path), 88)
+        XCTAssertEqual(MemoryLayout<LxHostConfig>.offset(of: \.english_candidates_enabled), 104)
+        XCTAssertEqual(MemoryLayout<LxHostConfig>.offset(of: \.emoji_candidates_enabled), 108)
     }
 
     func testCandidateLayouts() {
@@ -64,7 +67,8 @@ final class TrackAABILayoutTests: XCTestCase {
         XCTAssertEqual(LX_ABI_VERSION, 1)
         XCTAssertEqual(LX_HOST_CONFIG_VERSION_V2, 2)
         XCTAssertEqual(LX_HOST_CONFIG_VERSION_V3, 3)
-        XCTAssertEqual(LX_HOST_CONFIG_VERSION, 4)
+        XCTAssertEqual(LX_HOST_CONFIG_VERSION_V4, 4)
+        XCTAssertEqual(LX_HOST_CONFIG_VERSION, 5)
         XCTAssertEqual(LX_CANDIDATE_ABI_VERSION_V1, 1)
         XCTAssertEqual(LX_CANDIDATE_ABI_VERSION, 2)
         XCTAssertEqual(LX_CAND_FLAG_ENGLISH, 1)
@@ -74,5 +78,10 @@ final class TrackAABILayoutTests: XCTestCase {
     /// `CandidateItem.Flag.english` 是 C 常量在 `RustHostBridge`（不依赖 C 模块）中的镜像。
     func testCandidateFlagMirrorMatchesCHeader() {
         XCTAssertEqual(CandidateItem.Flag.english, UInt32(LX_CAND_FLAG_ENGLISH))
+    }
+
+    /// `CandidateItem.Kind.emoji` 镜像 `LX_CAND_KIND_EMOJI`。
+    func testEmojiKindMirrorMatchesCHeader() {
+        XCTAssertEqual(CandidateItem.Kind.emoji.rawValue, UInt32(LX_CAND_KIND_EMOJI))
     }
 }

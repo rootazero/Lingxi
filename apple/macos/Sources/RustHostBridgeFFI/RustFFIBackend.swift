@@ -45,66 +45,93 @@ public final class RustFFIBackend: HostBackend {
     private var handle: OpaquePointer?
     /// 安全输入下抑制写盘（ABI v1 无学习开关入口，只能在 `persist` 层收口）。
     private var learningEnabled = true
+    /// 创建时解析出的本地资源路径；词库热替换沿用同一份，避免 reload 丢资源。
+    private let englishPath: String?
+    private let emojiPath: String?
+
+    /// 随包分发的英文资源（`english-words.tsv`）；Rust 统一产出英文精确词与补全。
+    public static let englishResourceName = "english-words"
+    /// 随包分发的 emoji 资源（`emoji-annotations.tsv`）。
+    public static let emojiResourceName = "emoji-annotations"
 
     /// Explicit resource paths let offline tools exercise the same backend outside an app bundle.
-    public init(config: HostConfig, englishPath: String? = nil) throws {
+    ///
+    /// 资源缺失或格式错误由 Rust 侧 fail-closed：只关闭对应候选族，宿主照常创建。
+    public init(config: HostConfig, englishPath: String? = nil, emojiPath: String? = nil) throws {
+        let englishPath = englishPath ?? Bundle.main.url(
+            forResource: Self.englishResourceName, withExtension: "tsv"
+        )?.path
+        let emojiPath = emojiPath ?? Bundle.main.url(
+            forResource: Self.emojiResourceName, withExtension: "tsv"
+        )?.path
+        self.englishPath = englishPath
+        self.emojiPath = emojiPath
         let dict = Array(config.dictPath.utf8)
         let domain = Array(config.domainPath.utf8)
         let learn = Array(config.learnDir.utf8)
-        let english = (englishPath ?? Bundle.main.url(
-            forResource: EnglishLexiconProvider.resourceName, withExtension: "tsv"
-        )?.path).map { Array($0.utf8) } ?? []
+        let english = englishPath.map { Array($0.utf8) } ?? []
+        let emoji = emojiPath.map { Array($0.utf8) } ?? []
 
         var handle: OpaquePointer?
         let status: UInt32 = dict.withUnsafeBufferPointer { dictBuffer in
             learn.withUnsafeBufferPointer { learnBuffer in
                 domain.withUnsafeBufferPointer { domainBuffer in
                     english.withUnsafeBufferPointer { englishBuffer in
-                        var raw = LxHostConfig(
-                            size: UInt32(MemoryLayout<LxHostConfig>.size),
-                            version: UInt32(LX_HOST_CONFIG_VERSION),
-                            dict_path: LxBytes(
-                                ptr: dictBuffer.baseAddress,
-                                len: UInt32(dictBuffer.count),
-                                _pad: 0
-                            ),
-                            learn_dir: LxBytes(
-                                ptr: learnBuffer.baseAddress,
-                                len: UInt32(learnBuffer.count),
-                                _pad: 0
-                            ),
-                            page_size: config.pageSize,
-                            scheme: config.scheme,
-                            jianpin_enabled: config.jianpinEnabled ? 1 : 0,
-                            // v3 起尾部字段（偏移 52..=68）。创建时沿用 Rust 侧「v1/v2 缺失字段」
-                            // 的同一套默认值（`host.rs::DEFAULT_MAX_CANDIDATES` / `fuzzy_mask = 0`），
-                            // 因此旧宿主行为不变；模糊音随后经 `lx_host_set_fuzzy_mask` 安装。
-                            max_candidates: UInt32(LX_MAX_CANDIDATES_LIMIT),
-                            fuzzy_mask: 0,
-                            reserved0: 0,
-                            reserved1: 0,
-                            // v4 尾部字段（偏移 72）：可用英语资源随包分发；缺失时为 null/0，
-                            // 由 Rust 侧按「未启用英语层」处理。
-                            english_path: LxBytes(
-                                ptr: englishBuffer.baseAddress,
-                                len: UInt32(englishBuffer.count),
-                                _pad: 0
+                        emoji.withUnsafeBufferPointer { emojiBuffer in
+                            var raw = LxHostConfig(
+                                size: UInt32(MemoryLayout<LxHostConfig>.size),
+                                version: UInt32(LX_HOST_CONFIG_VERSION),
+                                dict_path: LxBytes(
+                                    ptr: dictBuffer.baseAddress,
+                                    len: UInt32(dictBuffer.count),
+                                    _pad: 0
+                                ),
+                                learn_dir: LxBytes(
+                                    ptr: learnBuffer.baseAddress,
+                                    len: UInt32(learnBuffer.count),
+                                    _pad: 0
+                                ),
+                                page_size: config.pageSize,
+                                scheme: config.scheme,
+                                jianpin_enabled: config.jianpinEnabled ? 1 : 0,
+                                // v3 起尾部字段（偏移 52..=68）。创建时沿用 Rust 侧「v1/v2 缺失字段」
+                                // 的同一套默认值（`host.rs::DEFAULT_MAX_CANDIDATES` / `fuzzy_mask = 0`），
+                                // 因此旧宿主行为不变；模糊音随后经 `lx_host_set_fuzzy_mask` 安装。
+                                max_candidates: UInt32(LX_MAX_CANDIDATES_LIMIT),
+                                fuzzy_mask: 0,
+                                reserved0: 0,
+                                reserved1: 0,
+                                // v4 尾部字段（偏移 72）：可用英语资源随包分发；缺失时为 null/0，
+                                // 由 Rust 侧按「未启用英语层」处理。
+                                english_path: LxBytes(
+                                    ptr: englishBuffer.baseAddress,
+                                    len: UInt32(englishBuffer.count),
+                                    _pad: 0
+                                ),
+                                // v5 尾部字段（偏移 88..=108）：可选 emoji 资源与两个独立本地候选开关。
+                                emoji_path: LxBytes(
+                                    ptr: emojiBuffer.baseAddress,
+                                    len: UInt32(emojiBuffer.count),
+                                    _pad: 0
+                                ),
+                                english_candidates_enabled: config.englishCandidatesEnabled ? 1 : 0,
+                                emoji_candidates_enabled: config.emojiCandidatesEnabled ? 1 : 0
                             )
-                        )
-                        // 空领域路径走旧 `lx_host_create`：ABI v1–v4 配置与既有行为逐字不变。
-                        // 非空才走 additive 入口（领域词典只贡献词条）。
-                        if domainBuffer.isEmpty {
-                            return UInt32(lx_host_create(&raw, &handle))
+                            // 空领域路径走旧 `lx_host_create`：ABI v1–v5 配置与既有行为逐字不变。
+                            // 非空才走 additive 入口（领域词典只贡献词条）。
+                            if domainBuffer.isEmpty {
+                                return UInt32(lx_host_create(&raw, &handle))
+                            }
+                            return UInt32(lx_host_create_with_domain(
+                                &raw,
+                                LxBytes(
+                                    ptr: domainBuffer.baseAddress,
+                                    len: UInt32(domainBuffer.count),
+                                    _pad: 0
+                                ),
+                                &handle
+                            ))
                         }
-                        return UInt32(lx_host_create_with_domain(
-                            &raw,
-                            LxBytes(
-                                ptr: domainBuffer.baseAddress,
-                                len: UInt32(domainBuffer.count),
-                                _pad: 0
-                            ),
-                            &handle
-                        ))
                     }
                 }
             }
@@ -121,7 +148,7 @@ public final class RustFFIBackend: HostBackend {
     /// 词库切换是同一输入法进程内的热替换：先建立新句柄，成功后再销毁旧句柄。
     public func reloadDictionaries(_ config: HostConfig) throws -> FrameSnapshot {
         guard handle != nil else { throw Self.destroyed() }
-        let replacement = try RustFFIBackend(config: config)
+        let replacement = try RustFFIBackend(config: config, englishPath: englishPath, emojiPath: emojiPath)
         replacement.learningEnabled = learningEnabled
         let oldHandle = handle
         handle = replacement.handle

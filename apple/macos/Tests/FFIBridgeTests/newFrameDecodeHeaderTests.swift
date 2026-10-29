@@ -264,6 +264,15 @@ final class newFrameDecodeHeaderTests: XCTestCase {
         XCTAssertEqual(snapshot.candidates[0].flags, UInt32(LX_CAND_FLAG_ENGLISH))
     }
 
+    func testDecodeCurrentFrameAcceptsEmojiKindWithoutEnglishFlag() throws {
+        let snapshot = try decodeFrame(candidates: [candidate(
+            kind: UInt32(LX_CAND_KIND_EMOJI),
+            source: UInt32(CandidateItem.Source.owned.rawValue)
+        )])
+        XCTAssertEqual(snapshot.candidates.map(\.kind), [.emoji])
+        XCTAssertFalse(snapshot.candidates[0].isEnglish)
+    }
+
     func testDecodeRejectsUnknownCandidateABIVersion() {
         assertMalformedABI {
             try decodeFrame(candidateVersion: UInt32(LX_CANDIDATE_ABI_VERSION_V1))

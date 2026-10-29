@@ -129,7 +129,7 @@ fn unified_assembly_orders_english_completions_and_chinese() {
 }
 
 #[test]
-fn completed_full_span_abbreviation_stays_before_english() {
+fn completed_full_span_abbreviation_does_not_outrank_english() {
     let base = Base::from_dictionary(user_dictionary(&[("这", "zhe"), ("啊", "a")]));
     let lexicon = Lexicon::new(&base.dict, None);
     let zhe = base
@@ -155,7 +155,7 @@ fn completed_full_span_abbreviation_stays_before_english() {
         false,
     );
 
-    assert_eq!(texts(&out, &lexicon), ["这", "Zhang", "Zho", "啊"]);
+    assert_eq!(texts(&out, &lexicon), ["Zhang", "Zho", "这", "啊"]);
 }
 
 #[test]
@@ -403,7 +403,7 @@ fn exact_english_precedes_weak_chinese() {
             key.as_bytes(),
             8,
         );
-        assert_eq!(texts(&out, &lexicon), ["我们", key]);
+        assert_eq!(texts(&out, &lexicon), [key, "我们"]);
     }
 }
 
@@ -535,9 +535,9 @@ fn no_english_keeps_valid_chinese_order() {
         b"ap",
         8,
     );
-    assert_eq!(with_english[0].text, TextRef::Owned("临时句".into()));
-    assert_eq!(with_english[1].text, TextRef::Static { word_id: 0 });
-    assert_eq!(with_english[2].kind, CandidateKind::English);
+    assert_eq!(with_english[0].text, TextRef::Static { word_id: 0 });
+    assert_eq!(with_english[1].kind, CandidateKind::English);
+    assert_eq!(with_english[2].text, TextRef::Owned("临时句".into()));
     assert_eq!(with_english[3].text, TextRef::Static { word_id: 1 });
 }
 

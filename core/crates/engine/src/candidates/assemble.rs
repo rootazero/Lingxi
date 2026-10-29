@@ -252,9 +252,7 @@ fn sentence_source<'a>(
         && sentence.key_span == full_span
         && matches!(candidate.text, TextRef::Static { .. })
         && sentence.text.chars().any(format::ai_contract::is_han);
-    let full_span_chinese = sentence.all_exact
-        && sentence.key_span == full_span
-        && sentence.text.chars().any(format::ai_contract::is_han);
+    let full_span_chinese = exact_word;
     Some(Source {
         text: &sentence.text,
         candidate,
@@ -269,8 +267,7 @@ fn ranked_source<'a>(r: &Ranked, lexicon: &'a Lexicon<'a>, full_span: usize) -> 
         && r.complete
         && r.key_span == full_span
         && text.chars().any(format::ai_contract::is_han);
-    let full_span_chinese =
-        r.complete && r.key_span == full_span && text.chars().any(format::ai_contract::is_han);
+    let full_span_chinese = exact_word;
     Some(Source {
         text,
         candidate: Candidate {

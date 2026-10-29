@@ -354,14 +354,13 @@ fn emoji_frame_and_slice_are_owned_kind_five_without_english_flag() {
             assert_eq!(emoji.0, "📱");
             assert_eq!(emoji.4, LX_CAND_SOURCE_OWNED);
             assert_eq!(emoji.2 & LX_CAND_FLAG_ENGLISH, 0);
-            // Exact English and prefix completions remain WORD + English.
-            for word in ["app", "application"] {
-                let english = items.iter().find(|c| c.0 == word).unwrap();
-                assert_eq!(
-                    (english.1, english.2),
-                    (LX_CAND_KIND_WORD, LX_CAND_FLAG_ENGLISH)
-                );
-            }
+            // Exact English remains WORD + English and suppresses same-prefix completions.
+            let english = items.iter().find(|c| c.0 == "app").unwrap();
+            assert_eq!(
+                (english.1, english.2),
+                (LX_CAND_KIND_WORD, LX_CAND_FLAG_ENGLISH)
+            );
+            assert!(items.iter().all(|c| c.0 != "application"));
         }
         let index = frame_items
             .iter()

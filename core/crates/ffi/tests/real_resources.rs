@@ -279,22 +279,8 @@ fn ok_shows_display_english_then_emoji_and_commits_each() {
 
 /// The approved product preference `applic → application` (not a frequency) puts
 /// `application` first; the rest follow resource key order. At most 3 longer completions
-/// appear when there is no exact English hit. Completed full-span Chinese remains first
-/// for the short pinyin cases that also have fallback English matches.
-#[test]
-fn completed_quanpin_prefix_keeps_chinese_before_fallback_english() {
-    let Some(res) = resources() else { return };
-    for input in ["zh", "wd", "bj", "xh", "yw", "sy"] {
-        let host = Host::new(&res, 0, true, false, None);
-        let list = host.type_keys(input);
-        assert!(
-            list.first().is_some_and(is_chinese),
-            "quanpin `{input}` must keep its completed Chinese candidate first: {list:?}"
-        );
-    }
-}
-
-/// Spec §5.2 example `applic → application、啊、阿…` in both schemes.
+/// appear when there is no exact English hit. Exact full-span Chinese remains first when
+/// an English prefix is also present; ordinary abbreviation candidates remain in L1 order.
 #[test]
 fn applic_completions_coexist_with_chinese_and_commit_full_word() {
     let Some(res) = resources() else { return };

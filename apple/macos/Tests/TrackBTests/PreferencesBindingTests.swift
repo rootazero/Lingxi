@@ -31,6 +31,8 @@ final class PreferencesBindingTests: XCTestCase {
             $0.englishPunctuationMode = "fullwidth"
             $0.smartPunctuationEnabled = false
             $0.l2ReplacementSlots = 1
+            $0.englishCandidatesEnabled = false
+            $0.emojiCandidatesEnabled = true
         }
 
         XCTAssertTrue(snapshot.showPinyinInCandidates)
@@ -46,6 +48,41 @@ final class PreferencesBindingTests: XCTestCase {
         XCTAssertEqual(snapshot.englishPunctuationMode, .fullwidth)
         XCTAssertFalse(snapshot.smartPunctuationEnabled)
         XCTAssertEqual(snapshot.l2ReplacementSlots, 1)
+        XCTAssertFalse(snapshot.englishCandidatesEnabled)
+        XCTAssertTrue(snapshot.emojiCandidatesEnabled)
+    }
+
+    func testCandidateSettingsRemainIndependentInSnapshot() {
+        let disabledEnglish = makeSnapshot {
+            $0.englishCandidatesEnabled = false
+            $0.emojiCandidatesEnabled = true
+        }
+        let disabledEmoji = makeSnapshot {
+            $0.englishCandidatesEnabled = true
+            $0.emojiCandidatesEnabled = false
+        }
+
+        XCTAssertFalse(disabledEnglish.englishCandidatesEnabled)
+        XCTAssertTrue(disabledEnglish.emojiCandidatesEnabled)
+        XCTAssertTrue(disabledEmoji.englishCandidatesEnabled)
+        XCTAssertFalse(disabledEmoji.emojiCandidatesEnabled)
+    }
+
+    func testChineseInputCategoryContainsStableCandidateToggleIdentifiers() {
+        XCTAssertTrue(PreferencesCategory.chineseInput.itemIdentifiers.contains("englishCandidatesEnabled"))
+        XCTAssertTrue(PreferencesCategory.chineseInput.itemIdentifiers.contains("emojiCandidatesEnabled"))
+    }
+
+    func testCandidateToggleDefinitionsUseRequiredLabelsHelpAndAccessibilityIdentifiers() {
+        let definitions = PreferencesWindowController.candidateToggleDefinitions
+        XCTAssertEqual(definitions.map(\.identifier), ["englishCandidatesEnabled", "emojiCandidatesEnabled"])
+        XCTAssertEqual(definitions.map(\.title), ["英文候选", "Emoji 候选"])
+        XCTAssertTrue(definitions[0].help.contains("精确"))
+        XCTAssertTrue(definitions[0].help.contains("补全"))
+        XCTAssertEqual(definitions.map(\.accessibilityIdentifier), [
+            "Preferences.englishCandidatesEnabled",
+            "Preferences.emojiCandidatesEnabled"
+        ])
     }
 
     func testUnknownLegacyValuesFallBackWithoutRewriting() {

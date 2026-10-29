@@ -49,6 +49,27 @@ pub const RANK_FALLBACK_FREQUENCY: &str = "-";
 /// `frequency_source` marker that must accompany [`RANK_FALLBACK_FREQUENCY`].
 pub const RANK_FALLBACK_SOURCE: &str = "rank-fallback";
 
+/// A product-approved completion preference for a resource without measured frequency.
+///
+/// This is not a frequency: it only orders a named rank-fallback word ahead of the other
+/// rank-fallback completions of `trigger` (and of longer inputs that extend it). Measured
+/// completions still come first, and the word must exist in the loaded resource.
+#[derive(Clone, Copy, Debug)]
+pub struct FallbackCompletionPreference {
+    /// Lowest raw input that activates the preference (lowercase ASCII, at least 2 bytes).
+    pub trigger: &'static str,
+    /// Canonical resource key preferred for inputs that start with `trigger`.
+    pub key: &'static str,
+}
+
+/// Approved preferences, in priority order. Each entry needs an explicit product decision;
+/// `applic → application` is the example approved in the English completion design.
+pub const FALLBACK_COMPLETION_PREFERENCES: &[FallbackCompletionPreference] =
+    &[FallbackCompletionPreference {
+        trigger: "applic",
+        key: "application",
+    }];
+
 /// Maximum encoded resource size accepted by the loader.
 pub const MAX_ENGLISH_FILE_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum number of English records in one resource.
@@ -180,6 +201,8 @@ impl EnglishEntry<'_> {
 pub struct EnglishIndex {
     arena: Vec<u8>,
     records: Vec<Record>,
+    /// Ascending indices of measured records; bounds the measured part of a prefix scan.
+    measured: Vec<u32>,
     error: Option<EnglishResourceError>,
 }
 
@@ -289,9 +312,16 @@ impl EnglishIndex {
             previous_key = Some(raw_key);
         }
 
+        let measured = records
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| matches!(record.frequency, FrequencyRecord::Measured { .. }))
+            .map(|(index, _)| index as u32)
+            .collect();
         Ok(EnglishIndex {
             arena,
             records,
+            measured,
             error: None,
         })
     }
@@ -333,6 +363,7 @@ impl EnglishIndex {
         EnglishIndex {
             arena: Vec::new(),
             records: Vec::new(),
+            measured: Vec::new(),
             error: None,
         }
     }
@@ -341,6 +372,7 @@ impl EnglishIndex {
         EnglishIndex {
             arena: Vec::new(),
             records: Vec::new(),
+            measured: Vec::new(),
             error: Some(error),
         }
     }
@@ -373,8 +405,10 @@ impl EnglishIndex {
     /// Return at most `limit` entries whose keys have `raw` as a lowercase ASCII prefix.
     ///
     /// The resource is already sorted by key, so two binary searches bound the prefix range.
-    /// Candidates are then inserted into a result list capped at `limit`; the full range is
-    /// never collected or sorted.
+    /// Order: measured rows (Zipf descending, key ascending), then approved
+    /// [`FALLBACK_COMPLETION_PREFERENCES`], then rank-fallback rows in resource order. Only
+    /// the measured rows inside the range are scanned; the rank-fallback fill stops after
+    /// `limit` entries, so a large fallback-only range costs O(log n + limit).
     pub fn completions(&self, raw: &str, limit: usize) -> Vec<EnglishEntry<'_>> {
         if limit == 0 || raw.len() < 2 || !raw.bytes().all(|byte| byte.is_ascii_lowercase()) {
             return Vec::new();
@@ -388,18 +422,26 @@ impl EnglishIndex {
                 + self.records[start..]
                     .partition_point(|record| self.key(*record).as_bytes() < upper.as_slice())
         });
-        let mut best = Vec::with_capacity(limit.min(end.saturating_sub(start)));
-
-        for record_index in start..end {
-            if self.key(self.records[record_index]) == raw {
-                continue;
-            }
-            let insertion = best
-                .partition_point(|best_index| !self.completion_precedes(record_index, *best_index));
-            if insertion < limit {
-                best.insert(insertion, record_index);
-                if best.len() > limit {
-                    best.pop();
+        let mut best = self.measured_completions(raw, start..end, limit);
+        let preferred = FALLBACK_COMPLETION_PREFERENCES
+            .iter()
+            .filter(|preference| raw.starts_with(preference.trigger))
+            .filter_map(|preference| self.fallback_record(preference.key))
+            .filter(|record_index| (start..end).contains(record_index));
+        let rest = (start..end).filter(|record_index| {
+            note_record_visit();
+            matches!(
+                self.records[*record_index].frequency,
+                FrequencyRecord::RankFallback
+            )
+        });
+        if best.len() < limit {
+            for record_index in preferred.chain(rest) {
+                if self.key(self.records[record_index]) != raw && !best.contains(&record_index) {
+                    best.push(record_index);
+                    if best.len() == limit {
+                        break;
+                    }
                 }
             }
         }
@@ -407,30 +449,59 @@ impl EnglishIndex {
         best.into_iter().map(|index| self.entry(index)).collect()
     }
 
-    fn completion_precedes(&self, left: usize, right: usize) -> bool {
-        match (self.records[left].frequency, self.records[right].frequency) {
-            (FrequencyRecord::Measured { .. }, FrequencyRecord::RankFallback) => true,
-            (FrequencyRecord::RankFallback, FrequencyRecord::Measured { .. }) => false,
-            (
-                FrequencyRecord::Measured {
-                    zipf_milli: left_zipf,
-                    ..
-                },
-                FrequencyRecord::Measured {
-                    zipf_milli: right_zipf,
-                    ..
-                },
-            ) => {
-                left_zipf > right_zipf
-                    || (left_zipf == right_zipf
-                        && self.key(self.records[left]) < self.key(self.records[right]))
+    /// Top `limit` measured rows inside `range`, found through the measured-only index.
+    fn measured_completions(
+        &self,
+        raw: &str,
+        range: std::ops::Range<usize>,
+        limit: usize,
+    ) -> Vec<usize> {
+        let first = self
+            .measured
+            .partition_point(|index| (*index as usize) < range.start);
+        let last =
+            first + self.measured[first..].partition_point(|index| (*index as usize) < range.end);
+        let mut best: Vec<usize> = Vec::with_capacity(limit.min(last - first));
+        for record_index in self.measured[first..last]
+            .iter()
+            .map(|index| *index as usize)
+        {
+            note_record_visit();
+            if self.key(self.records[record_index]) == raw {
+                continue;
             }
-            (FrequencyRecord::RankFallback, FrequencyRecord::RankFallback) => {
-                left < right
-                    || (left == right
-                        && self.key(self.records[left]) < self.key(self.records[right]))
+            let insertion = best
+                .partition_point(|best_index| !self.measured_precedes(record_index, *best_index));
+            if insertion < limit {
+                best.insert(insertion, record_index);
+                best.truncate(limit);
             }
         }
+        best
+    }
+
+    /// Both records are measured; higher Zipf first, then key ascending.
+    fn measured_precedes(&self, left: usize, right: usize) -> bool {
+        let zipf = |index: usize| match self.records[index].frequency {
+            FrequencyRecord::Measured { zipf_milli, .. } => zipf_milli,
+            FrequencyRecord::RankFallback => 0,
+        };
+        zipf(left) > zipf(right)
+            || (zipf(left) == zipf(right)
+                && self.key(self.records[left]) < self.key(self.records[right]))
+    }
+
+    /// Record index of `key` when it exists as a rank-fallback entry.
+    fn fallback_record(&self, key: &str) -> Option<usize> {
+        self.records
+            .binary_search_by(|record| self.key(*record).cmp(key))
+            .ok()
+            .filter(|index| {
+                matches!(
+                    self.records[*index].frequency,
+                    FrequencyRecord::RankFallback
+                )
+            })
     }
 
     /// Iterate entries in canonical key order. This is intended for diagnostics
@@ -472,6 +543,20 @@ impl EnglishIndex {
         std::str::from_utf8(bytes).unwrap_or_default()
     }
 }
+
+#[cfg(test)]
+thread_local! {
+    /// Records inspected by `completions` on this thread; lets tests prove bounded work.
+    static RECORD_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn note_record_visit() {
+    RECORD_VISITS.with(|visits| visits.set(visits.get() + 1));
+}
+
+#[cfg(not(test))]
+fn note_record_visit() {}
 
 /// Convert Zipf milli-units into the shared log-probability range.
 pub fn zipf_milli_to_logp(zipf_milli: u32) -> f32 {
@@ -759,6 +844,128 @@ mod tests {
             .map(|entry| entry.display)
             .collect::<Vec<_>>();
         assert_eq!(completion_displays, ["app0000", "app0001", "app0002"]);
+    }
+
+    fn visits_during<T>(run: impl FnOnce() -> T) -> (T, usize) {
+        RECORD_VISITS.with(|visits| visits.set(0));
+        let value = run();
+        (value, RECORD_VISITS.with(|visits| visits.get()))
+    }
+
+    #[test]
+    fn fallback_only_prefix_ranges_do_bounded_work() {
+        let mut rows = vec![rank_row("co", "co")];
+        rows.extend((0..50_000).map(|index| {
+            let key = format!("co{index:05}");
+            rank_row(&key, &key)
+        }));
+        let index = EnglishIndex::from_bytes(&resource(&rows)).unwrap();
+
+        let (completions, visits) = visits_during(|| index.completions("co", 3));
+        let displays = completions
+            .into_iter()
+            .map(|entry| entry.display)
+            .collect::<Vec<_>>();
+        assert_eq!(displays, ["co00000", "co00001", "co00002"]);
+        // Exact `co` plus three completions; the 50k-row range is never scanned.
+        assert!(visits <= 4, "visited {visits} records");
+    }
+
+    #[test]
+    fn mixed_prefix_ranges_scan_only_measured_rows_plus_the_fallback_fill() {
+        let rows = (0..20_000)
+            .map(|index| {
+                let key = format!("co{index:05}");
+                if index % 5_000 == 4_999 {
+                    measured_row(&key, &key, 4_000 + index, "esdb")
+                } else {
+                    rank_row(&key, &key)
+                }
+            })
+            .collect::<Vec<_>>();
+        let index = EnglishIndex::from_bytes(&resource(&rows)).unwrap();
+
+        let (completions, visits) = visits_during(|| index.completions("co", 6));
+        let displays = completions
+            .into_iter()
+            .map(|entry| entry.display)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            displays,
+            [
+                "co19999", "co14999", "co09999", "co04999", "co00000", "co00001"
+            ]
+        );
+        assert!(visits <= 4 + 6, "visited {visits} records");
+    }
+
+    #[test]
+    fn approved_fallback_preference_puts_application_first_for_applic() {
+        let index = EnglishIndex::from_bytes(&resource(&[
+            rank_row("applicability", "applicability"),
+            rank_row("applicable", "applicable"),
+            rank_row("applicably", "applicably"),
+            rank_row("applicant", "applicant"),
+            rank_row("application", "application"),
+            rank_row("apply", "apply"),
+        ]))
+        .unwrap();
+        let displays = |raw: &str| {
+            index
+                .completions(raw, 3)
+                .into_iter()
+                .map(|entry| entry.display)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            displays("applic"),
+            ["application", "applicability", "applicable"]
+        );
+        assert_eq!(
+            displays("applica"),
+            ["application", "applicability", "applicable"]
+        );
+        // The preference is scoped to its approved trigger; shorter prefixes keep resource order.
+        assert_eq!(
+            displays("appl"),
+            ["applicability", "applicable", "applicably"]
+        );
+        // A typed word never completes onto itself.
+        assert!(displays("application").is_empty());
+    }
+
+    #[test]
+    fn approved_fallback_preference_never_outranks_measured_frequency() {
+        let index = EnglishIndex::from_bytes(&resource(&[
+            rank_row("applicability", "applicability"),
+            measured_row("applicable", "applicable", 4_000, "esdb"),
+            rank_row("application", "application"),
+        ]))
+        .unwrap();
+
+        let displays = index
+            .completions("applic", 3)
+            .into_iter()
+            .map(|entry| entry.display)
+            .collect::<Vec<_>>();
+        assert_eq!(displays, ["applicable", "application", "applicability"]);
+    }
+
+    #[test]
+    fn approved_fallback_preference_table_is_canonical() {
+        for preference in FALLBACK_COMPLETION_PREFERENCES {
+            assert!(preference.trigger.len() >= 2);
+            assert!(
+                preference
+                    .trigger
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase())
+            );
+            assert!(preference.key.starts_with(preference.trigger));
+            assert!(preference.key.len() > preference.trigger.len());
+            assert!(is_valid_key(preference.key));
+        }
     }
 
     #[test]

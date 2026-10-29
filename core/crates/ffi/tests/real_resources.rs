@@ -9,9 +9,10 @@ use core::{mem::size_of, ptr, slice};
 use std::path::{Path, PathBuf};
 
 use ffi::abi::{
-    LX_ABI_VERSION, LX_CAND_FLAG_ENGLISH, LX_CAND_KIND_EMOJI, LX_CAND_KIND_RAW, LX_EV_CHAR,
-    LX_EV_SELECT, LX_HOST_CONFIG_VERSION, LX_MAX_CANDIDATES_LIMIT, LxBytes, LxEvent, LxFrame,
-    LxHostConfig, LxStatus,
+    LX_ABI_VERSION, LX_CAND_FLAG_ENGLISH, LX_CAND_KIND_CHAR, LX_CAND_KIND_COMPLETION,
+    LX_CAND_KIND_EMOJI, LX_CAND_KIND_SENTENCE, LX_CAND_KIND_WORD, LX_EV_CHAR, LX_EV_SELECT,
+    LX_HOST_CONFIG_VERSION, LX_MAX_CANDIDATES_LIMIT, LxBytes, LxEvent, LxFrame, LxHostConfig,
+    LxStatus,
 };
 use ffi::host::{LxHost, lx_host_create, lx_host_destroy, lx_host_persist, lx_host_process};
 use pinyin::{BuiltinDoublePinyin, DoublePinyinScheme, syllable};
@@ -172,6 +173,40 @@ fn position(list: &[(String, u32, u32)], text: &str) -> Option<usize> {
     list.iter().position(|c| c.0 == text)
 }
 
+/// A Chinese L1 candidate: a lexical kind, no English flag, and Han text.
+fn is_chinese(candidate: &(String, u32, u32)) -> bool {
+    candidate.2 & LX_CAND_FLAG_ENGLISH == 0
+        && [
+            LX_CAND_KIND_SENTENCE,
+            LX_CAND_KIND_WORD,
+            LX_CAND_KIND_CHAR,
+            LX_CAND_KIND_COMPLETION,
+        ]
+        .contains(&candidate.1)
+        && candidate
+            .0
+            .chars()
+            .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+}
+
+/// English entries form one block that precedes every Chinese candidate on the page.
+fn assert_english_block_precedes_chinese(list: &[(String, u32, u32)], context: &str) {
+    let english = list
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.2 & LX_CAND_FLAG_ENGLISH != 0)
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    let last_english = *english
+        .last()
+        .unwrap_or_else(|| panic!("{context}: {list:?}"));
+    let first_chinese = list.iter().position(is_chinese);
+    assert!(
+        first_chinese.is_none_or(|first| first > last_english),
+        "{context}: English must precede other L1: {list:?}"
+    );
+}
+
 fn emoji_count(list: &[(String, u32, u32)]) -> usize {
     list.iter().filter(|c| c.1 == LX_CAND_KIND_EMOJI).count()
 }
@@ -224,10 +259,11 @@ fn ok_shows_display_english_then_emoji_and_commits_each() {
         assert_adjacent(&list, "OK", "👌", &context);
         // Full pinyin still reads `o…` as Chinese; xiaohe has no syllable for `ok`.
         assert_eq!(
-            list.iter().any(|c| c.2 == 0 && c.1 != LX_CAND_KIND_EMOJI),
+            list.iter().any(is_chinese),
             scheme == "quanpin",
             "{context}: {list:?}"
         );
+        assert_english_block_precedes_chinese(&list, &context);
         assert_eq!(host.select(0), "OK");
         let host = Host::new(&res, code, true, true, None);
         host.type_keys("ok");
@@ -235,9 +271,10 @@ fn ok_shows_display_english_then_emoji_and_commits_each() {
     }
 }
 
-/// Every row of the shipped English resource is `rank-fallback` (no measured frequency), so
-/// completions follow resource key order and `application` is not in the `applic` Top 3.
-/// This pins the real contract: at most 3 longer English completions, Chinese alongside.
+/// Every row of the shipped English resource is `rank-fallback` (no measured frequency).
+/// The approved product preference `applic → application` (not a frequency) puts
+/// `application` first; the rest follow resource key order. At most 3 longer completions,
+/// ahead of the Chinese that full pinyin also reads.
 #[test]
 fn applic_completions_coexist_with_chinese_and_commit_full_word() {
     let Some(res) = resources() else { return };
@@ -252,17 +289,18 @@ fn applic_completions_coexist_with_chinese_and_commit_full_word() {
             .collect();
         assert_eq!(
             english,
-            ["applicability", "applicable", "applicably"],
+            ["application", "applicability", "applicable"],
             "{context}: {list:?}"
         );
+        assert_eq!(list[0].0, "application", "{context}: {list:?}");
         // Full pinyin also reads `a-p-p-l-i-c` as Chinese; xiaohe has no such syllables.
         assert_eq!(
-            list.iter()
-                .any(|c| c.2 == 0 && c.1 != LX_CAND_KIND_RAW && c.1 != LX_CAND_KIND_EMOJI),
+            list.iter().any(is_chinese),
             scheme == "quanpin",
             "{context}: Chinese coexists: {list:?}"
         );
-        assert_eq!(host.select(0), "applicability", "{context}");
+        assert_english_block_precedes_chinese(&list, &context);
+        assert_eq!(host.select(0), "application", "{context}");
 
         let host = Host::new(&res, code, true, true, None);
         let list = host.type_keys("applicati");
@@ -272,15 +310,19 @@ fn applic_completions_coexist_with_chinese_and_commit_full_word() {
     }
 }
 
-/// Spec §5.2 example `applic → application`. Not met by the shipped resource (all rows are
-/// rank-fallback, so key order wins); kept visible until measured English frequency ships.
+/// Spec §5.2 example `applic → application、啊、阿…` in both schemes.
 #[test]
-#[ignore = "spec §5.2 example unmet: shipped english-words.tsv has no measured frequency"]
 fn applic_ranks_application_first_per_spec_example() {
     let Some(res) = resources() else { return };
-    let host = Host::new(&res, 0, true, true, None);
-    let list = host.type_keys("applic");
-    assert_eq!(list[0].0, "application", "{list:?}");
+    for (code, scheme) in SCHEMES {
+        let host = Host::new(&res, code, true, true, None);
+        let list = host.type_keys("applic");
+        assert_eq!(
+            list[0],
+            ("application".to_owned(), 1, LX_CAND_FLAG_ENGLISH),
+            "{scheme}: {list:?}"
+        );
+    }
 }
 
 #[test]
@@ -303,8 +345,7 @@ fn four_toggle_combinations_remove_only_their_own_family() {
             assert!(!ok.is_empty(), "{context} `ok`: raw input stays selectable");
             if scheme == "quanpin" {
                 assert!(
-                    ok.iter()
-                        .any(|c| c.2 == 0 && c.1 != LX_CAND_KIND_RAW && c.1 != LX_CAND_KIND_EMOJI),
+                    ok.iter().any(is_chinese),
                     "{context} `ok`: Chinese unaffected: {ok:?}"
                 );
             }
@@ -361,5 +402,36 @@ fn learning_store_gains_no_english_or_emoji_words_or_ngrams() {
                 "{scheme}: learning store contains `{forbidden}`:\n{stored}"
             );
         }
+        // English and emoji commits break Chinese context: no `哈哈 → 高兴` bigram bridges them.
+        assert!(
+            !has_bigram(&learn, "哈哈", "高兴"),
+            "{scheme}: n-gram bridged across English/emoji:\n{stored}"
+        );
     }
+}
+
+/// Control for the bridge assertion: adjacent Chinese commits do form the bigram, so its
+/// absence above is caused by the English/emoji commits rather than by learning being off.
+#[test]
+fn adjacent_chinese_commits_do_form_the_bigram() {
+    let Some(res) = resources() else { return };
+    for (code, scheme) in SCHEMES {
+        let learn = tempfile::tempdir().unwrap();
+        let host = Host::new(&res, code, true, true, Some(learn.path()));
+        for (syllables, pick) in [(&["ha", "ha"], "哈哈"), (&["gao", "xing"], "高兴")] {
+            let list = host.type_keys(&keys(scheme, syllables));
+            let at = position(&list, pick).unwrap_or_else(|| panic!("{scheme} {pick}: {list:?}"));
+            assert_eq!(host.select(at), pick);
+        }
+        assert_eq!(unsafe { lx_host_persist(host.0) }, LxStatus::Ok);
+        drop(host);
+        assert!(has_bigram(&learn, "哈哈", "高兴"), "{scheme}");
+    }
+}
+
+fn has_bigram(learn: &tempfile::TempDir, left: &str, right: &str) -> bool {
+    std::fs::read_to_string(learn.path().join("ngram.tsv"))
+        .unwrap_or_default()
+        .lines()
+        .any(|line| line.split('\t').take(2).eq([left, right]))
 }

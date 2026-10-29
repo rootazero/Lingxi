@@ -66,8 +66,9 @@
 - 查询键是当前未提交的完整 raw ASCII 字母段；使用英文词典的折叠小写 key，显示文本沿用词典规范写法（如 `ok → OK`）。
 - 前缀补全要求至少 2 个小写 ASCII 字母，且候选比已输入内容更长。含拼音分隔符、数字或符号的编码不生成前缀补全。
 - 精确英文最多 1 个；前缀补全每帧最多 3 个。首版不做编辑距离纠错。
-- `EnglishIndex` 利用现有有序 key 二分定位前缀区间，在区间内维护按频率排序的有界 Top 3，不对整个区间排序、不做全词表扫描。
+- `EnglishIndex` 利用现有有序 key 二分定位前缀区间，不对整个区间排序、不做全词表扫描：只遍历区间内的实测词频行（独立有序索引）维护 Top 3，rank-fallback 行按资源顺序取够即停，纯 fallback 区间的代价为 O(log n + 3)。
 - 有实测词频的补全整体排在 rank-fallback 补全之前，组内分别按词频降序、资源原有确定性顺序；词频并列以词典 key 升序保证稳定。rank-fallback 不伪造词频。精确词不重复出现在补全中。（设计者决定）
+- 产品偏好覆盖（2026-10-29，非词频）：受跟踪的常量表 `FALLBACK_COMPLETION_PREFERENCES`（`core/crates/engine/src/english.rs`）列出经批准的 `(trigger, key)`；当输入以 `trigger` 开头且 `key` 是资源中的 rank-fallback 补全时，它排在其余 rank-fallback 补全之前，但仍在所有实测词频补全之后。当前唯一条目为本节批准示例 `applic → application`（因发布资源全部为 rank-fallback，否则按 key 顺序会得到 `applicability`）。新增条目需要产品决定；它不是词频，也不改变 `ap`/`appl` 等更短输入的顺序。
 - 英文补全使用 `CandidateKind::English`，与精确英文共用提交、曝光和学习隔离路径；提交的是完整补全词，而不是剩余后缀。
 
 ### 5.2 与中文的排序

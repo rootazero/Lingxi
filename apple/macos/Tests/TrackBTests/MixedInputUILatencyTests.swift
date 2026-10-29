@@ -21,6 +21,7 @@ final class MixedInputUILatencyTests: XCTestCase {
         }
         let dict = try XCTUnwrap(env["LINGXI_UI_PERF_DICT"])
         let english = try XCTUnwrap(env["LINGXI_UI_PERF_ENGLISH"])
+        let emoji = try XCTUnwrap(env["LINGXI_UI_PERF_EMOJI"])
         let output = URL(fileURLWithPath: try XCTUnwrap(env["LINGXI_UI_PERF_REPORT"]))
         let iterations = Int(env["LINGXI_UI_PERF_SAMPLES"] ?? "250") ?? 250
         XCTAssertGreaterThanOrEqual(iterations, 100)
@@ -36,7 +37,7 @@ final class MixedInputUILatencyTests: XCTestCase {
                 let panel = CandidatePanelController(readPreferences: { preferences })
                 let config = HostConfig(dictPath: dict, learnDir: "", pageSize: 8, scheme: scheme)
                 let bridge = RustHostBridge(config: config, queue: HostExecutionContext.shared.queue,
-                    backend: try RustFFIBackend(config: config, englishPath: english))
+                    backend: try RustFFIBackend(config: config, englishPath: english, emojiPath: emoji))
                 let client = LatencyClient()
                 let store = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"))
                 var configuration = LingxiConfiguration()
@@ -44,7 +45,9 @@ final class MixedInputUILatencyTests: XCTestCase {
                 try store.save(configuration)
                 let controller = InputController(bridge: bridge, panel: panel, client: client, configStore: store)
                 defer { panel.hide() }
-                let keys = ["app", "net", "application", "wall", "can", "an", scheme == HostConfig.schemeQuanpin ? "nihao" : "nihc"]
+                let quanpin = scheme == HostConfig.schemeQuanpin
+                let keys = ["app", "net", "application", "wall", "can", "an", quanpin ? "nihao" : "nihc",
+                    "ok", "haha", quanpin ? "shuiguo" : "uvgo"]
                 for word in keys {
                     var handler: [Double] = []
                     var drawn: [Double] = []
@@ -81,9 +84,25 @@ final class MixedInputUILatencyTests: XCTestCase {
                     }
                     let candidates = Array((panel.currentFrame?.candidates ?? []).prefix(5).map(\.text))
                     XCTAssertFalse(candidates.isEmpty)
-                    if ["app", "net", "application", "wall"].contains(word) {
+                    let frameCandidates = panel.currentFrame?.candidates ?? []
+                    // Xiaohe reads `wall` as the complete Chinese word 瓦亮, which ranks ahead of
+                    // English under the approved mixed-input rule; English stays on the page.
+                    let chineseWall = word == "wall" && !quanpin
+                    if ["app", "net", "application", "wall", "ok"].contains(word), !chineseWall {
                         XCTAssertEqual(candidates.first?.lowercased(), word)
-                        XCTAssertTrue(panel.currentFrame?.candidates.first?.isEnglish == true)
+                        XCTAssertTrue(frameCandidates.first?.isEnglish == true)
+                    }
+                    if chineseWall {
+                        XCTAssertEqual(candidates.first, "瓦亮")
+                        XCTAssertFalse(frameCandidates.first?.isEnglish ?? true)
+                        XCTAssertTrue(frameCandidates.contains { $0.isEnglish && $0.text.lowercased() == "wall" })
+                    }
+                    // Emoji follows its source immediately: OK → 👌, 哈哈 → 😄, 水果 → 🍉.
+                    let emojiSource = ["ok": ("OK", "👌"), "haha": ("哈哈", "😄"), "shuiguo": ("水果", "🍉"),
+                        "uvgo": ("水果", "🍉")][word]
+                    if let (source, glyph) = emojiSource {
+                        XCTAssertEqual(Array(candidates.prefix(2)), [source, glyph])
+                        XCTAssertEqual(frameCandidates.dropFirst().first?.kind, .emoji)
                     }
                     if scheme == HostConfig.schemeQuanpin, word == "can" || word == "an" {
                         XCTAssertFalse(panel.currentFrame?.candidates.first?.isEnglish ?? true)
@@ -108,6 +127,7 @@ final class MixedInputUILatencyTests: XCTestCase {
             "os": ProcessInfo.processInfo.operatingSystemVersionString, "ai": "disabled; no provider attached", "learning": "paused; no learning directory",
             "page_size": 8, "horizontal_width": 420, "sample_method": "25 warmup compositions then the recorded repetitions per group; nearest-rank quantiles; no inter-key sleeps",
             "dictionary": dict, "dictionary_sha256": SHA256.hash(data: try Data(contentsOf: URL(fileURLWithPath: dict))).map { String(format: "%02x", $0) }.joined(),
+            "emoji": emoji, "emoji_sha256": SHA256.hash(data: try Data(contentsOf: URL(fileURLWithPath: emoji))).map { String(format: "%02x", $0) }.joined(),
             "english": english, "english_sha256": SHA256.hash(data: try Data(contentsOf: URL(fileURLWithPath: english))).map { String(format: "%02x", $0) }.joined(),
             "records": records]
         try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: output)

@@ -1,6 +1,6 @@
 //! 候选装配：过滤混合占位路径，在去重前保留精确词条证据。
 //! 英语精确命中时按「明确中文词条、英语、其余 L1」稳定分组；分页由 Engine 做。
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::candidates::prefix::Ranked;
 use crate::candidates::sentence::{Part, Sentence};
@@ -32,10 +32,6 @@ pub fn assemble_with_resources(
     emoji_candidates_enabled: bool,
 ) -> Vec<Candidate> {
     let entries = merged_entries(sentences, ranked, lexicon, raw_keys.len());
-    let original = entries
-        .iter()
-        .map(|source| source.candidate.clone())
-        .collect::<Vec<_>>();
     let exact = english_candidates_enabled
         .then(|| exact_english(english, raw_keys))
         .flatten();
@@ -44,38 +40,37 @@ pub fn assemble_with_resources(
     } else {
         Vec::new()
     };
-    let mut seen = entries
+    // `merged_entries` already dedupes L1 by text, so only the (at most four) English
+    // displays need checking: against exact Chinese words and against each other.
+    let exact_texts = entries
         .iter()
         .filter(|source| source.exact_word)
-        .filter_map(|source| candidate_text(&source.candidate, lexicon))
-        .map(str::to_owned)
-        .collect::<HashSet<_>>();
+        .map(|source| source.text)
+        .collect::<Vec<_>>();
+    let mut english_texts = Vec::new();
     let mut english_candidates = Vec::new();
-    if let Some(entry) = exact
-        && seen.insert(entry.display.to_owned())
-    {
-        english_candidates.push(english_candidate(&entry, raw_keys.len()));
-    }
-    for entry in completions {
-        if seen.insert(entry.display.to_owned()) {
+    for entry in exact.into_iter().chain(completions) {
+        if !exact_texts.contains(&entry.display) && !english_texts.contains(&entry.display) {
+            english_texts.push(entry.display);
             english_candidates.push(english_candidate(&entry, raw_keys.len()));
         }
     }
-    let has_english = !english_candidates.is_empty();
-    let mut out = if has_english {
+    let mut out = if english_candidates.is_empty() {
+        entries.into_iter().map(|source| source.candidate).collect()
+    } else {
         let (exact_chinese, other): (Vec<_>, Vec<_>) =
             entries.into_iter().partition(|s| s.exact_word);
         exact_chinese
             .into_iter()
             .map(|source| source.candidate)
             .chain(english_candidates)
-            .chain(other.into_iter().filter_map(|source| {
-                let text = source.text.to_owned();
-                seen.insert(text).then_some(source.candidate)
-            }))
+            .chain(
+                other
+                    .into_iter()
+                    .filter(|source| !english_texts.contains(&source.text))
+                    .map(|source| source.candidate),
+            )
             .collect()
-    } else {
-        original
     };
     ensure_full_span_raw(&mut out, raw_keys);
     if emoji_candidates_enabled {

@@ -442,13 +442,13 @@ Run: `cd apple/macos && swift test && bash Scripts/test-build-install-gates.sh`
 
 **实测记录（2026-10-30，Apple M3 Max，release/debug 编译验证）**
 
-资源：沿用上一轮已验证的 `base.lx`、`english-words.tsv`、`emoji-annotations.tsv`，其完整 SHA-256 与 bundle 证据保存在 `task-8-evidence/`。
+资源：使用已由 Task7 bundle gate 验证的 `base.lx`、`english-words.tsv`、`emoji-annotations.tsv`；本次提交不包含被 `.gitignore` 排除的生成资源或临时性能日志。
 
 - 真实资源 FFI 矩阵：`LINGXI_REQUIRE_REAL_RESOURCES=1 cargo test -p ffi --test real_resources -- --nocapture`，7 通过 / 0 失败。全拼与小鹤覆盖批准的中文 emoji、`ok → OK、👌`、`applic → application、applicability、applicable`、四种开关组合、英文/emoji 学习隔离与中文相邻 n-gram 对照。
 - `EnglishIndex` 新增受跟踪的 `FALLBACK_COMPLETION_PREFERENCES` 产品偏好表；当前唯一条目是经批准的 `applic → application`，明确不是词频，且实测词频仍整体优先。对应测试已从 ignored 改为通过。
-- fallback-only 前缀查询改为命中上限后停止，新增访问计数回归测试；实测 FFI 延迟日志显示 `ok` 页面包含 4 个英文候选和 1 个 emoji，中文 emoji 页面保持 1 个 emoji。完整 P50/P95/P99 原始数据见 `task-8-evidence/t8-latency.log` 及 `/tmp/t8fix-latency3.log`。
-- Swift `MixedInputUILatencyTests` 已接入 emoji 资源，并覆盖 `OK → 👌`、`哈哈 → 😄`、`水果 → 🍉` 及小鹤 `wall → 瓦亮` 的中文优先断言；`swift test --filter MixedInputUILatencyTests` 编译通过，默认环境下 1 个 opt-in 测试跳过。未把未执行的完整 AppKit 采样或人工目视检查写成通过。
-- 定向验证：`cargo fmt --all --check` 通过；engine lib 226 通过；ffi lib 202 通过；真实资源 7 通过。完整 workspace、完整 Swift 套件及 build/install gates 的上一轮结果仍记录在本节之前；Task8 修复后的完整套件需要最终验收时重跑。
+- fallback-only 前缀查询改为命中上限后停止，新增访问计数回归测试。性能原始日志是本地临时证据，未随提交分发；本次验收只报告已实际执行的测试结果，不把未复核的性能数字作为提交证据。
+- Swift `MixedInputUILatencyTests` 已接入 emoji 资源，并覆盖 `OK → 👌`、`哈哈 → 😄`、`水果 → 🍉` 及小鹤 `wall → 瓦亮` 的中文优先断言；`swift test --filter 'LingxiConfigurationTests|PreferencesBindingTests|SettingsEndToEndTests|RustFFIBackendLocalCandidateTests|MixedInputUILatencyTests'` 构建并通过 54 个测试，1 个显式 opt-in 延迟测试因未设置 `LINGXI_UI_PERF` 跳过。安全输入环境阻止了 opt-in AppKit 采样，因此未声称该采样通过。
+- 定向与全量验证：`cargo fmt --all --check` 通过；`cargo test --workspace` 通过；`cargo test -p engine --lib` 226 通过；`cargo test -p ffi --lib` 202 通过；强制真实资源测试 7 通过。完整 `swift test` 仍有既有 `TrackBTests` / `FrameGateTests` 失败，且本次提交没有生产 Swift 文件改动；完整 build/install gate 的 Task7 结果此前通过，Task8 未改变打包脚本或资源。
 - 未执行的人工项：开发构建中横/竖候选框目视、数字键选择与翻页、偏好设置两个开关的实际 UI 点击、删除资源后的中文降级实机检查。
 
 - [ ] **Step 4: 最终提交**

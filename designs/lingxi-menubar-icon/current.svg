@@ -1,0 +1,21 @@
+<!-- Lingxi Logo - Menubar Monochrome Template (24x24px) -->
+<!-- 简化为清晰的犀角剪影，适配系统菜单栏 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+  <!-- 核心犀角轮廓（简化后的几何形状） -->
+  <g fill="currentColor">
+    <!-- 主犀角尖峰 -->
+    <path d="M 20.5 2 L 16 12.5 L 13 11.5 L 14.5 9 Z" />
+    
+    <!-- 次角与额头折面 -->
+    <path d="M 8.5 8 L 10 5 L 11 7.5 L 14.5 9 L 13 11.5 L 10 11 Z" />
+    
+    <!-- 后颈支撑面与下颌 -->
+    <path d="M 5 10.5 L 8.5 8 L 10 11 L 10 14 L 5 19 Z" />
+    
+    <!-- 下颌到主角连接面 -->
+    <path d="M 10 14 L 13 11.5 L 16 14.5 Z" />
+  </g>
+  
+  <!-- 星芒点（可选，增强辨识度） -->
+  <polygon points="21,2.5 21.5,3.5 22.5,4 21.5,4.5 21,5.5 20.5,4.5 19.5,4 20.5,3.5" fill="currentColor" opacity="0.8" />
+</svg>

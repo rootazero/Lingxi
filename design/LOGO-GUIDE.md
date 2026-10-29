@@ -96,14 +96,15 @@
 - 特点：保持原版配色与光泽系统
 
 ### 3. `logo-menubar.svg` - 菜单栏单色模板
-- 尺寸：24×24px
-- 用途：macOS/Windows 菜单栏、系统托盘
-- 简化策略：
-  - 提取犀角核心轮廓（主角尖峰 + 次角 + 后颈 + 下颌）
-  - 单色填充，使用 `currentColor` 自动适配系统主题
-  - 保留星芒点增强辨识度
-  - 移除对话气泡（小尺寸下难以识别）
-- 注意：macOS 使用时需设置为 Template Image
+- 尺寸：24×24 viewBox，导出为 16pt（16px@1x / 32px@2x）
+- 用途：macOS 输入源菜单栏图标与输入法下拉菜单、Windows/Linux 系统托盘
+- 形态：与 macOS Ventura+ 系统输入源图标（「拼音」「双拼」「ABC」）同构
+  - 满幅圆角方块（16pt 下圆角 2.5pt），犀牛头剪影镂空，眼睛再反向镂空
+  - 剪影为单一闭合轮廓：主犀角、次角、单耳、眼、下颌；不使用分离折面（16px 下缝隙会碎裂）
+  - 不含星芒与对话气泡（小尺寸下不可辨，且系统徽章无装饰）
+  - 单色 `currentColor` + `fill-rule="evenodd"`
+- 注意：macOS 使用 Template Image（`TISIconIsTemplate`），由系统按菜单栏外观着色
+- 候选对比与生成脚本：`designs/lingxi-menubar-icon/`
 
 ### 4. `logo-app-icon.svg` - 应用图标高清版本
 - 尺寸：1024×1024px

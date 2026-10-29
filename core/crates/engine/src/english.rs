@@ -370,6 +370,69 @@ impl EnglishIndex {
         Some(self.entry(record_index))
     }
 
+    /// Return at most `limit` entries whose keys have `raw` as a lowercase ASCII prefix.
+    ///
+    /// The resource is already sorted by key, so two binary searches bound the prefix range.
+    /// Candidates are then inserted into a result list capped at `limit`; the full range is
+    /// never collected or sorted.
+    pub fn completions(&self, raw: &str, limit: usize) -> Vec<EnglishEntry<'_>> {
+        if limit == 0 || raw.len() < 2 || !raw.bytes().all(|byte| byte.is_ascii_lowercase()) {
+            return Vec::new();
+        }
+
+        let start = self
+            .records
+            .partition_point(|record| self.key(*record).as_bytes() < raw.as_bytes());
+        let end = prefix_upper_bound(raw).map_or(self.records.len(), |upper| {
+            start
+                + self.records[start..]
+                    .partition_point(|record| self.key(*record).as_bytes() < upper.as_slice())
+        });
+        let mut best = Vec::with_capacity(limit.min(end.saturating_sub(start)));
+
+        for record_index in start..end {
+            if self.key(self.records[record_index]) == raw {
+                continue;
+            }
+            let insertion = best
+                .partition_point(|best_index| !self.completion_precedes(record_index, *best_index));
+            if insertion < limit {
+                best.insert(insertion, record_index);
+                if best.len() > limit {
+                    best.pop();
+                }
+            }
+        }
+
+        best.into_iter().map(|index| self.entry(index)).collect()
+    }
+
+    fn completion_precedes(&self, left: usize, right: usize) -> bool {
+        match (self.records[left].frequency, self.records[right].frequency) {
+            (FrequencyRecord::Measured { .. }, FrequencyRecord::RankFallback) => true,
+            (FrequencyRecord::RankFallback, FrequencyRecord::Measured { .. }) => false,
+            (
+                FrequencyRecord::Measured {
+                    zipf_milli: left_zipf,
+                    ..
+                },
+                FrequencyRecord::Measured {
+                    zipf_milli: right_zipf,
+                    ..
+                },
+            ) => {
+                left_zipf > right_zipf
+                    || (left_zipf == right_zipf
+                        && self.key(self.records[left]) < self.key(self.records[right]))
+            }
+            (FrequencyRecord::RankFallback, FrequencyRecord::RankFallback) => {
+                left < right
+                    || (left == right
+                        && self.key(self.records[left]) < self.key(self.records[right]))
+            }
+        }
+    }
+
     /// Iterate entries in canonical key order. This is intended for diagnostics
     /// and tests; formal candidate assembly should use `lookup`.
     pub fn entries(&self) -> impl Iterator<Item = EnglishEntry<'_>> + '_ {
@@ -562,6 +625,18 @@ fn is_valid_key(key: &str) -> bool {
     bytes.iter().any(|byte| byte.is_ascii_lowercase())
 }
 
+fn prefix_upper_bound(raw: &str) -> Option<Vec<u8>> {
+    let mut upper = raw.as_bytes().to_vec();
+    for index in (0..upper.len()).rev() {
+        if upper[index] != b'z' {
+            upper[index] += 1;
+            upper.truncate(index + 1);
+            return Some(upper);
+        }
+    }
+    None
+}
+
 fn push_component(arena: &mut Vec<u8>, component: &[u8]) -> u32 {
     let start = arena.len() as u32;
     arena.extend_from_slice(component);
@@ -609,6 +684,81 @@ mod tests {
             text.push('\n');
         }
         text.into_bytes()
+    }
+
+    #[test]
+    fn returns_bounded_prefix_completions_and_rejects_invalid_raw_input() {
+        let index = EnglishIndex::from_bytes(&resource(&[
+            rank_row("app", "app"),
+            rank_row("apple", "apple"),
+            rank_row("application", "application"),
+            rank_row("apply", "apply"),
+        ]))
+        .unwrap();
+
+        let completion_displays = index
+            .completions("appl", 3)
+            .into_iter()
+            .map(|entry| entry.display)
+            .collect::<Vec<_>>();
+        assert_eq!(completion_displays, ["apple", "application", "apply"]);
+        assert!(
+            !index
+                .completions("app", 3)
+                .iter()
+                .any(|entry| entry.key == "app")
+        );
+        assert!(index.completions("a", 3).is_empty());
+        assert!(index.completions("App", 3).is_empty());
+        assert!(index.completions("app'", 3).is_empty());
+        assert!(index.completions("app1", 3).is_empty());
+    }
+
+    #[test]
+    fn ranks_measured_entries_before_fallbacks_with_stable_ties_and_limits() {
+        let index = EnglishIndex::from_bytes(&resource(&[
+            rank_row("apex", "apex"),
+            measured_row("apple", "apple", 7000, "esdb"),
+            measured_row("application", "application", 9000, "esdb"),
+            measured_row("apply", "apply", 9000, "esdb"),
+            rank_row("apt", "apt"),
+        ]))
+        .unwrap();
+
+        let completion_displays = index
+            .completions("ap", 4)
+            .into_iter()
+            .map(|entry| entry.display)
+            .collect::<Vec<_>>();
+        let expected = ["application", "apply", "apple", "apex"];
+        assert_eq!(completion_displays, expected);
+        for limit in 0..=4 {
+            let displays = index
+                .completions("ap", limit)
+                .into_iter()
+                .map(|entry| entry.display)
+                .collect::<Vec<_>>();
+            assert_eq!(displays, expected[..limit]);
+        }
+        assert!(index.completions("ap", 0).is_empty());
+    }
+
+    #[test]
+    fn keeps_a_small_top_list_for_large_fallback_prefix_ranges() {
+        let rows = (0..1000)
+            .map(|index| {
+                let key = format!("app{index:04}");
+                rank_row(&key, &key)
+            })
+            .collect::<Vec<_>>();
+        let index = EnglishIndex::from_bytes(&resource(&rows)).unwrap();
+
+        let completion_displays = index
+            .completions("app", 3)
+            .into_iter()
+            .map(|entry| entry.display)
+            .collect::<Vec<_>>();
+        assert_eq!(completion_displays, ["app0000", "app0001", "app0002"]);
     }
 
     #[test]

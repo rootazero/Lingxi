@@ -85,10 +85,12 @@ def _run_lexicon_emoji(
     overrides: Path,
     out: Path,
     notice: Path,
+    download: bool,
 ) -> int:
-    """把 Unicode CLDR 标注转成确定性的 emoji 词表；下载仅由此显式资源命令触发。"""
+    """把 Unicode CLDR 标注转成确定性的 emoji 词表；下载仅由 --download 显式触发。"""
     try:
-        emoji.download_sources(raw)
+        if download:
+            emoji.download_sources(raw)
         status = emoji.convert(raw, overrides, out, notice)
     except emoji.EmojiResourceError as error:
         print(f"error: {error}", file=sys.stderr)
@@ -162,6 +164,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--overrides", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--notice", type=Path, required=True)
+    p.add_argument("--download", action="store_true")
 
     p = lex.add_parser("wanxiang")
     p.add_argument("--raw", type=Path, required=True)
@@ -212,7 +215,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         if args.lexicon_command == "emoji":
             return _run_lexicon_emoji(
-                args.raw, args.overrides, args.out, args.notice
+                args.raw, args.overrides, args.out, args.notice, args.download
             )
         if args.lexicon_command == "wanxiang":
             return _run_lexicon_wanxiang(args.raw, args.out, args.report)

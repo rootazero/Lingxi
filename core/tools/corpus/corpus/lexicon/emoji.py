@@ -180,6 +180,8 @@ def build_rows(unicode_dir: Path, overrides_path: Path) -> tuple[list[str], dict
 def validate_resource_rows(rows: Iterable[str], official_sequences: set[str] | None = None) -> None:
     """Validate the encoded resource against the runtime loading contract."""
     values = list(rows)
+    if not values:
+        raise EmojiResourceError("emoji resource must contain at least one row")
     if len(values) > MAX_EMOJI_ENTRIES:
         raise EmojiResourceError(f"emoji resource contains more than {MAX_EMOJI_ENTRIES} entries")
     previous_key: bytes | None = None

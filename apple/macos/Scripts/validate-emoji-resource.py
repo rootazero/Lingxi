@@ -14,6 +14,7 @@ MAX_EMOJI_FILE_BYTES = 8 * 1024 * 1024
 MAX_EMOJI_ENTRIES = 200_000
 MAX_EMOJI_WORD_BYTES = 256
 MAX_EMOJI_BYTES = 64
+EXPECTED_OFFICIAL_SEQUENCE_COUNT = 3773
 OFFICIAL_ROW = re.compile(r'^    "((?:[^"\\]|\\.)*)",$')
 
 
@@ -40,8 +41,23 @@ def load_official_sequences(repo_root: Path) -> set[str]:
             raise ValueError(f"invalid official emoji sequence table row: {line}") from exc
     if not values:
         raise ValueError("official emoji sequence table is empty")
-    if values != sorted(set(values)):
-        raise ValueError("official emoji sequence table is not sorted and unique")
+    if len(values) != EXPECTED_OFFICIAL_SEQUENCE_COUNT:
+        raise ValueError(
+            f"official emoji sequence table has {len(values)} rows; "
+            f"expected {EXPECTED_OFFICIAL_SEQUENCE_COUNT}"
+        )
+    if len(values) != len(set(values)):
+        raise ValueError("official emoji sequence table contains duplicate rows")
+    if values != sorted(values):
+        raise ValueError("official emoji sequence table is not sorted")
+    if "= &[" not in text or "];" not in text:
+        raise ValueError("official emoji sequence table has unexpected formatting")
+    body = text.split("= &[", 1)[1].rsplit("];", 1)[0]
+    rendered = "\n" + "".join(
+        f"    {json.dumps(value, ensure_ascii=False)},\n" for value in values
+    )
+    if body != rendered:
+        raise ValueError("official emoji sequence table formatting does not match parsed rows")
     return set(values)
 
 
@@ -50,6 +66,8 @@ def validate(resource: Path, repo_root: Path, limits: dict[str, int]) -> None:
         raw = resource.read_bytes()
     except OSError as exc:
         raise ValueError(f"cannot read {resource}: {exc}") from exc
+    if not raw:
+        raise ValueError(f"{resource.name} is empty")
     if len(raw) > limits["file"]:
         raise ValueError(f"file is {len(raw)} bytes, over the {limits['file']}-byte limit")
     try:
@@ -63,6 +81,8 @@ def validate(resource: Path, repo_root: Path, limits: dict[str, int]) -> None:
     if not lines or lines[0] != RESOURCE_HEADER:
         raise ValueError("header must be exactly '# lingxi-emoji-resource-v1 word emoji'")
     rows = lines[1:]
+    if not rows:
+        raise ValueError("emoji resource must contain at least one row")
     if len(rows) > limits["rows"]:
         raise ValueError(f"resource contains more than {limits['rows']} entries")
     official = load_official_sequences(repo_root)

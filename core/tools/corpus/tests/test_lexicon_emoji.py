@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from corpus import cli
 from corpus.lexicon import emoji
 
 
@@ -89,6 +90,7 @@ def test_runtime_sequence_table_is_sorted_and_uses_generator_format():
     text = path.read_text(encoding="utf-8")
     values = emoji.parse_runtime_sequence_table(text)
 
+    assert len(values) == 3773
     assert values == sorted(set(values))
     assert set(emoji.parse_emoji_test(EMOJI_TEST)).issubset(values)
     assert emoji.render_runtime_sequence_table(values) == text
@@ -139,7 +141,8 @@ def test_cli_requires_explicit_unicode_inputs_without_network(tmp_path, capsys, 
         raise AssertionError("normal emoji conversion must not download")
 
     monkeypatch.setattr(emoji, "download_sources", fail_download)
-    assert emoji.main([
+    assert cli.main([
+        "lexicon", "emoji",
         "--raw", str(tmp_path / "raw"),
         "--overrides", str(tmp_path / "overrides.tsv"),
         "--out", str(out),
@@ -167,10 +170,35 @@ def test_normal_conversion_does_not_download_missing_or_stale_sources(tmp_path, 
         raise AssertionError("normal emoji conversion must not download")
 
     monkeypatch.setattr(emoji, "download_sources", fail_download)
-    assert emoji.convert(raw, tmp_path / "overrides.tsv", out, notice) == 1
+    assert cli.main([
+        "lexicon", "emoji",
+        "--raw", str(raw),
+        "--overrides", str(tmp_path / "overrides.tsv"),
+        "--out", str(out),
+        "--notice", str(notice),
+    ]) == 1
     assert not called
     assert not out.exists()
     assert not notice.exists()
+
+
+def test_cli_download_is_explicit_and_called_once(tmp_path, monkeypatch):
+    calls = []
+
+    def record_download(raw):
+        calls.append(raw)
+        raise emoji.EmojiResourceError("download stopped by test")
+
+    monkeypatch.setattr(emoji, "download_sources", record_download)
+    status = cli.main([
+        "lexicon", "emoji", "--download",
+        "--raw", str(tmp_path / "raw"),
+        "--overrides", str(tmp_path / "overrides.tsv"),
+        "--out", str(tmp_path / "emoji-annotations.tsv"),
+        "--notice", str(tmp_path / "NOTICE-emoji.txt"),
+    ])
+    assert status == 1
+    assert calls == [tmp_path / "raw"]
 
 
 def test_emoji_pack_target_is_offline_and_download_is_explicit():

@@ -216,6 +216,7 @@ done
   || fail "${APP_ICON_NAME} 不是 ICNS 文件（magic 不是 'icns'）"
 
 [[ -f "${FFI_HEADER}" ]] || fail "缺少 Rust ABI 头文件: ${FFI_HEADER}"
+command -v python3 >/dev/null 2>&1 || fail "缺少必需工具: python3（emoji 资源语义验证需要）"
 [[ -f "${VERIFIER}" ]] || fail "缺少验证器: ${VERIFIER}"
 [[ -f "${EMOJI_VALIDATOR}" ]] || fail "缺少 emoji 资源验证器: ${EMOJI_VALIDATOR}"
 

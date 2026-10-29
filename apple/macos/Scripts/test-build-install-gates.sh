@@ -203,7 +203,7 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
         bundle = self.manifest.parents[2]
         for name, mutation, expected in [
             ('emoji-annotations.tsv', 'missing', 'emoji-annotations.tsv'),
-            ('emoji-annotations.tsv', 'empty', 'emoji-annotations'),
+            ('emoji-annotations.tsv', 'empty', 'emoji-annotations.tsv is empty'),
             ('emoji-annotations.tsv', 'tampered', 'emoji-annotations sha256'),
             ('NOTICE-emoji.txt', 'missing', 'NOTICE-emoji.txt'),
             ('NOTICE-emoji.txt', 'empty', 'NOTICE-emoji.txt'),
@@ -249,16 +249,17 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
         resource = self.manifest.parent / 'emoji-annotations.tsv'
         original = resource.read_bytes()
         cases = {
-            'invalid-utf8': b'# lingxi-emoji-resource-v1 word emoji\nhaha\t\xff\n',
-            'duplicate': original + 'haha\t😄\n'.encode('utf-8'),
-            'empty-field': '# lingxi-emoji-resource-v1 word emoji\nhaha\t\n'.encode('utf-8'),
-            'extra-column': '# lingxi-emoji-resource-v1 word emoji\nhaha\t😄\textra\n'.encode('utf-8'),
-            'invalid-emoji': b'# lingxi-emoji-resource-v1 word emoji\nhaha\tA\n',
-            'unsorted': '# lingxi-emoji-resource-v1 word emoji\nz\t😄\na\t😀\n'.encode('utf-8'),
-            'word-limit': '# lingxi-emoji-resource-v1 word emoji\n'.encode('utf-8') + b'x' * 257 + '\t😄\n'.encode('utf-8'),
-            'emoji-limit': '# lingxi-emoji-resource-v1 word emoji\nhaha\t'.encode('utf-8') + '😀'.encode('utf-8') * 17 + b'\n',
+            'invalid-utf8': (b'# lingxi-emoji-resource-v1 word emoji\nhaha\t\xff\n', 'not valid UTF-8'),
+            'duplicate': (original + 'haha\t😄\n'.encode('utf-8'), 'duplicate word'),
+            'empty-field': ('# lingxi-emoji-resource-v1 word emoji\nhaha\t\n'.encode('utf-8'), 'empty field'),
+            'empty-rows': ('# lingxi-emoji-resource-v1 word emoji\n'.encode('utf-8'), 'at least one row'),
+            'extra-column': ('# lingxi-emoji-resource-v1 word emoji\nhaha\t😄\textra\n'.encode('utf-8'), 'exactly two tab-separated fields'),
+            'invalid-emoji': (b'# lingxi-emoji-resource-v1 word emoji\nhaha\tA\n', 'not an official fully-qualified sequence'),
+            'unsorted': ('# lingxi-emoji-resource-v1 word emoji\nz\t😄\na\t😀\n'.encode('utf-8'), 'sorted uniquely'),
+            'word-limit': ('# lingxi-emoji-resource-v1 word emoji\n'.encode('utf-8') + b'x' * 257 + '\t😄\n'.encode('utf-8'), 'word exceeds'),
+            'emoji-limit': ('# lingxi-emoji-resource-v1 word emoji\nhaha\t'.encode('utf-8') + '😀'.encode('utf-8') * 17 + b'\n', 'emoji exceeds'),
         }
-        for label, content in cases.items():
+        for label, (content, expected) in cases.items():
             with self.subTest(case=label):
                 resource.write_bytes(content)
                 fresh = self.root / f'{label}.json'
@@ -272,8 +273,11 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
                                              '--archive', str(self.archive)],
                                             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
                     self.assertNotEqual(result.returncode, 0, result.stdout)
+                    output = result.stdout
                 else:
                     self.assertNotEqual(emitted.returncode, 0, emitted.stdout)
+                    output = emitted.stdout
+                self.assertIn(expected, output)
         resource.write_bytes(original)
 
     def test_validator_rejects_practical_shrunken_limits(self):

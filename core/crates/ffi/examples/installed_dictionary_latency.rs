@@ -514,6 +514,9 @@ fn create_host(args: &Args, scheme_code: u32) -> Result<*mut LxHost, String> {
         reserved0: 0,
         reserved1: 0,
         english_path: empty_bytes(),
+        emoji_path: empty_bytes(),
+        english_candidates_enabled: 1,
+        emoji_candidates_enabled: 1,
     };
     let mut host: *mut LxHost = ptr::null_mut();
     let status = unsafe { lx_host_create(&config, &mut host) };

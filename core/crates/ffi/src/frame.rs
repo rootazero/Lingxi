@@ -27,9 +27,10 @@ use engine::{CandidateKind, Frame, PreeditKind, TextRef};
 
 use crate::abi::{
     LX_ABI_VERSION, LX_CAND_FLAG_ENGLISH, LX_CAND_KIND_CHAR, LX_CAND_KIND_COMPLETION,
-    LX_CAND_KIND_RAW, LX_CAND_KIND_SENTENCE, LX_CAND_KIND_WORD, LX_CAND_SOURCE_OWNED,
-    LX_CAND_SOURCE_STATIC, LX_PREEDIT_KIND_COMMITTED, LX_PREEDIT_KIND_PENDING, LX_PREEDIT_KIND_RAW,
-    LX_STAGE_FRAME, LxBytes, LxCandidate, LxFrame, LxPreedit, LxStatus,
+    LX_CAND_KIND_EMOJI, LX_CAND_KIND_RAW, LX_CAND_KIND_SENTENCE, LX_CAND_KIND_WORD,
+    LX_CAND_SOURCE_OWNED, LX_CAND_SOURCE_STATIC, LX_PREEDIT_KIND_COMMITTED,
+    LX_PREEDIT_KIND_PENDING, LX_PREEDIT_KIND_RAW, LX_STAGE_FRAME, LxBytes, LxCandidate, LxFrame,
+    LxPreedit, LxStatus,
 };
 
 /// 空字节表示：`ptr == NULL, len == 0`（ABI 约定）。
@@ -57,6 +58,7 @@ const fn candidate_kind(kind: CandidateKind) -> u32 {
         CandidateKind::English => LX_CAND_KIND_WORD,
         CandidateKind::Raw => LX_CAND_KIND_RAW,
         CandidateKind::Completion => LX_CAND_KIND_COMPLETION,
+        CandidateKind::Emoji => LX_CAND_KIND_EMOJI,
     }
 }
 

@@ -58,6 +58,9 @@ fn config(dict: &Path, learn: Option<&Path>, page_size: u32, scheme: u32) -> LxH
         reserved0: 0,
         reserved1: 0,
         english_path: empty_bytes(),
+        emoji_path: empty_bytes(),
+        english_candidates_enabled: 1,
+        emoji_candidates_enabled: 1,
     }
 }
 

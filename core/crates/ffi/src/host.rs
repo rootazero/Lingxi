@@ -31,11 +31,11 @@ use statistics::{EnglishCommitKind, StatisticsDate, UsageDelta};
 
 use crate::abi::{
     LX_ABI_VERSION, LX_DICTIONARY_INFO_VERSION, LX_FUZZY_MASK_ALL, LX_HOST_CONFIG_VERSION,
-    LX_HOST_CONFIG_VERSION_V2, LX_HOST_CONFIG_VERSION_V3, LX_LEARNING_STATISTICS_VERSION,
-    LX_MAX_CANDIDATES_LIMIT, LX_PAGE_SIZE_LIMIT, LX_SCHEME_INFO_VERSION,
-    LX_SETTINGS_RESTART_REQUIRED, LX_SETTINGS_RUNTIME_MUTABLE, LX_SETTINGS_VERSION, LxBytes,
-    LxDictionaryInfo, LxEvent, LxFrame, LxHostConfig, LxHostSettings, LxLearningStatistics,
-    LxSchemeInfo, LxSliceRequest, LxSliceResult, LxStatus, LxViewRequest,
+    LX_HOST_CONFIG_VERSION_V2, LX_HOST_CONFIG_VERSION_V3, LX_HOST_CONFIG_VERSION_V4,
+    LX_LEARNING_STATISTICS_VERSION, LX_MAX_CANDIDATES_LIMIT, LX_PAGE_SIZE_LIMIT,
+    LX_SCHEME_INFO_VERSION, LX_SETTINGS_RESTART_REQUIRED, LX_SETTINGS_RUNTIME_MUTABLE,
+    LX_SETTINGS_VERSION, LxBytes, LxDictionaryInfo, LxEvent, LxFrame, LxHostConfig, LxHostSettings,
+    LxLearningStatistics, LxSchemeInfo, LxSliceRequest, LxSliceResult, LxStatus, LxViewRequest,
 };
 use crate::decode::{DecodedEvent, decode_event, decode_slice_request, decode_view_request};
 use crate::frame::FrameStore;
@@ -687,27 +687,56 @@ struct LxHostConfigV3 {
     reserved1: u32,
 }
 
+/// v4 `LxHostConfig` 视图（88 字节）：尾部到 `english_path` 为止，emoji 字段尚未进入 ABI。
+///
+/// 只在 `size == 88` 时使用；**不得**把 88 字节的指针直接当 v5 读取偏移 88 之后的字段。
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct LxHostConfigV4 {
+    size: u32,
+    version: u32,
+    dict_path: LxBytes,
+    learn_dir: LxBytes,
+    page_size: u32,
+    scheme: u32,
+    jianpin_enabled: u32,
+    max_candidates: u32,
+    fuzzy_mask: u32,
+    reserved0: u32,
+    reserved1: u32,
+    english_path: LxBytes,
+}
+
 const V1_SIZE: u32 = core::mem::size_of::<LxHostConfigV1>() as u32;
 const V2_SIZE: u32 = core::mem::size_of::<LxHostConfigV2>() as u32;
 const V3_SIZE: u32 = core::mem::size_of::<LxHostConfigV3>() as u32;
-const V4_SIZE: u32 = core::mem::size_of::<LxHostConfig>() as u32;
+const V4_SIZE: u32 = core::mem::size_of::<LxHostConfigV4>() as u32;
+const V5_SIZE: u32 = core::mem::size_of::<LxHostConfig>() as u32;
 
 // 布局冻结：v1 = 48、v2 = 56（`jianpin_enabled` 在偏移 48）、v3 = 72（`max_candidates`
 // 在偏移 52、`fuzzy_mask` 在 56、两个保留字段在 60 / 64）、v4 = 88（`english_path`
-// 在偏移 72）。
+// 在偏移 72）、v5 = 112（`emoji_path` 在 88、两个本地候选开关在 104 / 108）。
 const _: () = assert!(V1_SIZE == 48);
 const _: () = assert!(V2_SIZE == 56);
 const _: () = assert!(V3_SIZE == 72);
 const _: () = assert!(V4_SIZE == 88);
+const _: () = assert!(V5_SIZE == 112);
 
 /// v1 / v2 缺失字段的引擎默认值：与 `EngineConfig::new` 的 `max_candidates` 一致。
 const DEFAULT_MAX_CANDIDATES: u32 = LX_MAX_CANDIDATES_LIMIT;
 
+/// 旧版本缺失的可选路径：空 [`LxBytes`]。
+const EMPTY_PATH: LxBytes = LxBytes {
+    ptr: ptr::null(),
+    len: 0,
+    _pad: 0,
+};
+
 /// 读取并校验 `lx_host_config`（`size` / `version` / `page_size` / `scheme` /
-/// `jianpin_enabled` / `max_candidates` / `fuzzy_mask` / 保留位 / `english_path`）。
+/// `jianpin_enabled` / `max_candidates` / `fuzzy_mask` / 保留位 / 本地候选开关）。
 ///
-/// 版本化读取（settings UI Task 4，2026-10-18；Task 6 v3，2026-10-21；v4 英语接缝，2026-10-24）：先只读偏移 0
-/// 的 `size`，再按**声明长度**选择视图：
+/// 版本化读取（settings UI Task 4，2026-10-18；Task 6 v3，2026-10-21；v4 英语接缝，2026-10-24；
+/// v5 emoji 与本地候选开关，2026-10-29）：先只读偏移 0 的 `size`，再按**声明长度**选择视图：
 /// - `size == 48` 读取 [`LxHostConfigV1`]，要求 `version == LX_ABI_VERSION`；
 ///   `jianpin_enabled` 取旧宿主语义 1（简拼开），`max_candidates` 取引擎默认 64，
 ///   `fuzzy_mask` 取 0。
@@ -716,17 +745,21 @@ const DEFAULT_MAX_CANDIDATES: u32 = LX_MAX_CANDIDATES_LIMIT;
 /// - `size == 72` 读取私有 [`LxHostConfigV3`]，要求 `version == LX_HOST_CONFIG_VERSION_V3`，
 ///   并校验 `max_candidates ∈ 1..=64`、`fuzzy_mask & !LX_FUZZY_MASK_ALL == 0`、两个保留
 ///   字段为 0；`english_path` 归一为空。
-/// - `size == 88` 读取公开 [`LxHostConfig`]，要求 `version == LX_HOST_CONFIG_VERSION`，
-///   并执行同样的尾部校验，额外验证 `english_path`。
+/// - `size == 88` 读取私有 [`LxHostConfigV4`]，要求 `version == LX_HOST_CONFIG_VERSION_V4`，
+///   并执行同样的尾部校验。
+/// - `size == 112` 读取公开 [`LxHostConfig`]，要求 `version == LX_HOST_CONFIG_VERSION`，
+///   两个本地候选开关只接受 0 / 1。
+/// - v1–v4 没有 `emoji_path` 与本地候选开关：路径归一为空，两个开关取 1（默认开）。
 /// - 其余 `size`，或 `size` / `version` 不匹配 ⇒ `Err(InvalidArgument)`。
 ///
 /// 任何路径都只按声明 `size` 读取，绝不读边界外内存；`size` 是调用方声明，本函数不据此
-/// 推断缓冲区真实长度（调用方仍须保证可读）。
+/// 推断缓冲区真实长度（调用方仍须保证可读）。路径字节由 [`read_optional_path`] 在创建时
+/// 校验；非法 `emoji_path` 只禁用 emoji，不在这里拒绝整个配置。
 ///
-/// 返回值只是 Rust 侧的解码载体，**不是**归一化的 v4 视图：`size` / `version` 原样保留
-/// 调用方声明的值（v1 返回 `48` / `LX_ABI_VERSION`，v3 返回 `72` /
-/// `LX_HOST_CONFIG_VERSION_V3`，v4 返回 `88` / `LX_HOST_CONFIG_VERSION`），
-/// 被补齐的只有缺失字段。下游不得把返回值当作 88 字节的 v4 布局回写缓冲区，也不得越过
+/// 返回值只是 Rust 侧的解码载体，**不是**归一化的 v5 视图：`size` / `version` 原样保留
+/// 调用方声明的值（v1 返回 `48` / `LX_ABI_VERSION`，v4 返回 `88` /
+/// `LX_HOST_CONFIG_VERSION_V4`，v5 返回 `112` / `LX_HOST_CONFIG_VERSION`），
+/// 被补齐的只有缺失字段。下游不得把返回值当作 112 字节的 v5 布局回写缓冲区，也不得越过
 /// 声明 `size` 推断缓冲区真实长度。
 /// # Safety
 /// `config` 非空时必须指向一个 `LxHostConfig`（至少 `size` 字段可读）。
@@ -736,12 +769,19 @@ unsafe fn read_config(config: *const LxHostConfig) -> Result<LxHostConfig, LxSta
     }
     // 先只读 declared size，避免从可能更短的缓冲区整块读取。
     let declared = unsafe { ptr::read_unaligned(config.cast::<u32>()) };
+    let expected_version = match declared {
+        V1_SIZE => LX_ABI_VERSION,
+        V2_SIZE => LX_HOST_CONFIG_VERSION_V2,
+        V3_SIZE => LX_HOST_CONFIG_VERSION_V3,
+        V4_SIZE => LX_HOST_CONFIG_VERSION_V4,
+        V5_SIZE => LX_HOST_CONFIG_VERSION,
+        _ => return Err(LxStatus::InvalidArgument),
+    };
+    if unsafe { ptr::read_unaligned(config.cast::<u32>().add(1)) } != expected_version {
+        return Err(LxStatus::InvalidArgument);
+    }
     let cfg = match declared {
-        size if size == V1_SIZE => {
-            let version = unsafe { ptr::read_unaligned(config.cast::<u32>().add(1)) };
-            if version != LX_ABI_VERSION {
-                return Err(LxStatus::InvalidArgument);
-            }
+        V1_SIZE => {
             let v1 = unsafe { ptr::read_unaligned(config.cast::<LxHostConfigV1>()) };
             LxHostConfig {
                 size: v1.size,
@@ -756,18 +796,13 @@ unsafe fn read_config(config: *const LxHostConfig) -> Result<LxHostConfig, LxSta
                 fuzzy_mask: 0,
                 reserved0: 0,
                 reserved1: 0,
-                english_path: LxBytes {
-                    ptr: ptr::null(),
-                    len: 0,
-                    _pad: 0,
-                },
+                english_path: EMPTY_PATH,
+                emoji_path: EMPTY_PATH,
+                english_candidates_enabled: 1,
+                emoji_candidates_enabled: 1,
             }
         }
-        size if size == V2_SIZE => {
-            let version = unsafe { ptr::read_unaligned(config.cast::<u32>().add(1)) };
-            if version != LX_HOST_CONFIG_VERSION_V2 {
-                return Err(LxStatus::InvalidArgument);
-            }
+        V2_SIZE => {
             let v2 = unsafe { ptr::read_unaligned(config.cast::<LxHostConfigV2>()) };
             LxHostConfig {
                 size: v2.size,
@@ -781,18 +816,13 @@ unsafe fn read_config(config: *const LxHostConfig) -> Result<LxHostConfig, LxSta
                 fuzzy_mask: 0,
                 reserved0: 0,
                 reserved1: 0,
-                english_path: LxBytes {
-                    ptr: ptr::null(),
-                    len: 0,
-                    _pad: 0,
-                },
+                english_path: EMPTY_PATH,
+                emoji_path: EMPTY_PATH,
+                english_candidates_enabled: 1,
+                emoji_candidates_enabled: 1,
             }
         }
-        size if size == V3_SIZE => {
-            let version = unsafe { ptr::read_unaligned(config.cast::<u32>().add(1)) };
-            if version != LX_HOST_CONFIG_VERSION_V3 {
-                return Err(LxStatus::InvalidArgument);
-            }
+        V3_SIZE => {
             let v3 = unsafe { ptr::read_unaligned(config.cast::<LxHostConfigV3>()) };
             LxHostConfig {
                 size: v3.size,
@@ -806,21 +836,35 @@ unsafe fn read_config(config: *const LxHostConfig) -> Result<LxHostConfig, LxSta
                 fuzzy_mask: v3.fuzzy_mask,
                 reserved0: v3.reserved0,
                 reserved1: v3.reserved1,
-                english_path: LxBytes {
-                    ptr: ptr::null(),
-                    len: 0,
-                    _pad: 0,
-                },
+                english_path: EMPTY_PATH,
+                emoji_path: EMPTY_PATH,
+                english_candidates_enabled: 1,
+                emoji_candidates_enabled: 1,
             }
         }
-        size if size == V4_SIZE => {
-            let version = unsafe { ptr::read_unaligned(config.cast::<u32>().add(1)) };
-            if version != LX_HOST_CONFIG_VERSION {
-                return Err(LxStatus::InvalidArgument);
+        V4_SIZE => {
+            let v4 = unsafe { ptr::read_unaligned(config.cast::<LxHostConfigV4>()) };
+            LxHostConfig {
+                size: v4.size,
+                version: v4.version,
+                dict_path: v4.dict_path,
+                learn_dir: v4.learn_dir,
+                page_size: v4.page_size,
+                scheme: v4.scheme,
+                jianpin_enabled: v4.jianpin_enabled,
+                max_candidates: v4.max_candidates,
+                fuzzy_mask: v4.fuzzy_mask,
+                reserved0: v4.reserved0,
+                reserved1: v4.reserved1,
+                english_path: v4.english_path,
+                // v4 宿主没有 emoji 字段：旧语义为两个本地候选都开、无 emoji 资源。
+                emoji_path: EMPTY_PATH,
+                english_candidates_enabled: 1,
+                emoji_candidates_enabled: 1,
             }
-            unsafe { ptr::read_unaligned(config) }
         }
-        _ => return Err(LxStatus::InvalidArgument),
+        // 首个 match 已排除其余 size：这里只剩 v5（112 字节）。
+        _ => unsafe { ptr::read_unaligned(config) },
     };
     if !(1..=LX_PAGE_SIZE_LIMIT).contains(&cfg.page_size)
         || cfg.jianpin_enabled > 1
@@ -828,6 +872,8 @@ unsafe fn read_config(config: *const LxHostConfig) -> Result<LxHostConfig, LxSta
         || cfg.fuzzy_mask & !LX_FUZZY_MASK_ALL != 0
         || cfg.reserved0 != 0
         || cfg.reserved1 != 0
+        || cfg.english_candidates_enabled > 1
+        || cfg.emoji_candidates_enabled > 1
     {
         return Err(LxStatus::InvalidArgument);
     }
@@ -957,6 +1003,9 @@ unsafe fn create_impl_with_domain(
     // v4 carries the optional English resource path. EnglishIndex is fail-closed: a missing
     // or malformed English resource becomes an empty layer and never blocks Chinese creation.
     let english_path = unsafe { read_optional_path(cfg.english_path) }?;
+    // v5 emoji is optional decoration: an unusable path (null, non-UTF-8, NUL, relative) only
+    // disables emoji and never rejects the Chinese/English host.
+    let emoji_path = unsafe { read_optional_path(cfg.emoji_path) }.ok().flatten();
     let scheme = scheme_from(cfg.scheme)?;
     let has_learner = learn_dir.is_some();
     // 词库路径在 v2 起已通过 `read_optional_path` 校验为 UTF-8 且不含 NUL，故 `CString::new`
@@ -993,12 +1042,18 @@ unsafe fn create_impl_with_domain(
     if let Some(path) = english_path.as_deref() {
         base = base.with_english_path(path);
     }
+    // EmojiIndex is fail-closed too: missing or malformed resources leave emoji disabled.
+    if let Some(path) = emoji_path.as_deref() {
+        base = base.with_emoji_path(path);
+    }
     let mut engine_config = EngineConfig::new(scheme);
     // settings UI Task 4 / Task 6：解码后的开关直接写入 EngineConfig，不在 `LxHostInner`
     // 留镜像字段；`max_candidates` / `fuzzy` 同理（默认值已由 `EngineConfig::new` 给出）。
     engine_config.jianpin_enabled = cfg.jianpin_enabled != 0;
     engine_config.max_candidates = cfg.max_candidates as usize;
     engine_config.fuzzy = fuzzy_mask_from_bits(cfg.fuzzy_mask);
+    engine_config.english_candidates_enabled = cfg.english_candidates_enabled != 0;
+    engine_config.emoji_candidates_enabled = cfg.emoji_candidates_enabled != 0;
     let mut engine = Engine::new(base, engine_config);
     if let Some(ref dir) = learn_dir {
         engine = engine.with_learner(Box::new(FileLearner::open(dir, LearnerConfig::default())));
@@ -2613,6 +2668,9 @@ mod tests {
             reserved0: 0,
             reserved1: 0,
             english_path: empty_bytes(),
+            emoji_path: empty_bytes(),
+            english_candidates_enabled: 1,
+            emoji_candidates_enabled: 1,
         }
     }
 
@@ -3302,10 +3360,10 @@ mod tests {
         unsafe { lx_host_destroy(host) };
     }
 
-    /// v4（88 字节、`version == LX_HOST_CONFIG_VERSION`）尾部字段：`max_candidates` /
+    /// 当前 v5（112 字节、`version == LX_HOST_CONFIG_VERSION`）尾部字段：`max_candidates` /
     /// `fuzzy_mask` / `english_path`，保留字段必须为 0，越界 / 未定义模糊位必须拒绝。
     #[test]
-    fn host_config_v4_tail_fields() {
+    fn host_config_current_tail_fields() {
         let (_dir, dict) = sample_dict();
         let english = b"/tmp/english-words.tsv";
         let mut cfg = config(&dict, None);
@@ -3317,7 +3375,7 @@ mod tests {
         cfg.max_candidates = 17;
         cfg.fuzzy_mask = LX_FUZZY_Z_ZH | LX_FUZZY_IN_ING;
         let decoded = unsafe { read_config(&cfg) }.unwrap();
-        assert_eq!(decoded.size, V4_SIZE);
+        assert_eq!(decoded.size, V5_SIZE);
         assert_eq!(decoded.version, LX_HOST_CONFIG_VERSION);
         assert_eq!(decoded.english_path.len, english.len() as u32);
         assert_eq!(decoded.max_candidates, 17);
@@ -3387,6 +3445,152 @@ mod tests {
         assert_eq!(decoded.version, LX_HOST_CONFIG_VERSION_V3);
         assert_eq!(decoded.english_path.len, 0);
         assert!(decoded.english_path.ptr.is_null());
+        assert!(decoded.emoji_path.ptr.is_null());
+        assert_eq!(
+            (
+                decoded.english_candidates_enabled,
+                decoded.emoji_candidates_enabled
+            ),
+            (1, 1)
+        );
+    }
+
+    /// v4 旧宿主（88 字节）只到 `english_path`：解码器不得读取 v5 尾部；`emoji_path` 归一为
+    /// 空，两个本地候选开关取默认开。缓冲区故意只有 88 字节，再在其后放置非法哨兵值，
+    /// 证明尾部来自默认值而不是相邻内存。
+    #[test]
+    fn host_config_v4_bytes_default_emoji_and_toggles() {
+        let (_dir, dict) = sample_dict();
+        let english = b"/tmp/english-words.tsv";
+        #[repr(C)]
+        struct Padded {
+            v4: LxHostConfigV4,
+            poison: [u32; 6],
+        }
+        let padded = Padded {
+            v4: LxHostConfigV4 {
+                size: V4_SIZE,
+                version: LX_HOST_CONFIG_VERSION_V4,
+                dict_path: lx_bytes(dict.to_str().unwrap()),
+                learn_dir: empty_bytes(),
+                page_size: 9,
+                scheme: 0,
+                jianpin_enabled: 1,
+                max_candidates: 17,
+                fuzzy_mask: 0,
+                reserved0: 0,
+                reserved1: 0,
+                english_path: LxBytes {
+                    ptr: english.as_ptr(),
+                    len: english.len() as u32,
+                    _pad: 0,
+                },
+            },
+            poison: [u32::MAX; 6],
+        };
+        let decoded =
+            unsafe { read_config((&padded as *const Padded).cast::<LxHostConfig>()) }.unwrap();
+        assert_eq!(decoded.size, V4_SIZE);
+        assert_eq!(decoded.version, LX_HOST_CONFIG_VERSION_V4);
+        assert_eq!(decoded.max_candidates, 17);
+        assert_eq!(decoded.english_path.len, english.len() as u32);
+        assert!(decoded.emoji_path.ptr.is_null());
+        assert_eq!(decoded.emoji_path.len, 0);
+        assert_eq!(
+            (
+                decoded.english_candidates_enabled,
+                decoded.emoji_candidates_enabled
+            ),
+            (1, 1)
+        );
+
+        // 真实创建路径同样默认两个开关为开。
+        let v4 = LxHostConfigV4 {
+            english_path: empty_bytes(),
+            ..padded.v4
+        };
+        let mut out: *mut LxHost = ptr::null_mut();
+        assert_eq!(
+            unsafe { lx_host_create((&v4 as *const LxHostConfigV4).cast(), &mut out) },
+            LxStatus::Ok
+        );
+        let created = unsafe { engine_config(out) };
+        assert!(created.english_candidates_enabled && created.emoji_candidates_enabled);
+        unsafe { lx_host_destroy(out) };
+
+        // v4 size 配 v5 version、v5 size 配 v4 version 都必须拒绝。
+        let bad = LxHostConfigV4 {
+            version: LX_HOST_CONFIG_VERSION,
+            ..v4
+        };
+        assert_eq!(
+            unsafe { read_config((&bad as *const LxHostConfigV4).cast()) }.unwrap_err(),
+            LxStatus::InvalidArgument
+        );
+        let mut bad = config(&dict, None);
+        bad.version = LX_HOST_CONFIG_VERSION_V4;
+        assert_eq!(
+            unsafe { read_config(&bad) }.unwrap_err(),
+            LxStatus::InvalidArgument
+        );
+    }
+
+    /// v5（112 字节）传入的 false 开关必须原样保留，不得被默认 true 覆盖；开关只接受 0 / 1；
+    /// 两个开关直接写入 `EngineConfig`。
+    #[test]
+    fn host_config_v5_preserves_false_toggles() {
+        let (_dir, dict) = sample_dict();
+        let emoji = b"/tmp/emoji-annotations.tsv";
+        let mut cfg = config(&dict, None);
+        cfg.emoji_path = LxBytes {
+            ptr: emoji.as_ptr(),
+            len: emoji.len() as u32,
+            _pad: 0,
+        };
+        cfg.english_candidates_enabled = 0;
+        cfg.emoji_candidates_enabled = 0;
+        let decoded = unsafe { read_config(&cfg) }.unwrap();
+        assert_eq!(decoded.size, V5_SIZE);
+        assert_eq!(decoded.version, LX_HOST_CONFIG_VERSION);
+        assert_eq!(decoded.emoji_path.len, emoji.len() as u32);
+        assert_eq!(
+            (
+                decoded.english_candidates_enabled,
+                decoded.emoji_candidates_enabled
+            ),
+            (0, 0)
+        );
+
+        for (english, emoji) in [(0, 1), (1, 0), (0, 0)] {
+            let mut cfg = config(&dict, None);
+            cfg.english_candidates_enabled = english;
+            cfg.emoji_candidates_enabled = emoji;
+            let host = unsafe { create_host(&cfg) };
+            let created = unsafe { engine_config(host) };
+            assert_eq!(
+                (
+                    created.english_candidates_enabled,
+                    created.emoji_candidates_enabled
+                ),
+                (english != 0, emoji != 0)
+            );
+            unsafe { lx_host_destroy(host) };
+        }
+
+        for invalid in [2u32, u32::MAX] {
+            let mut bad = config(&dict, None);
+            bad.english_candidates_enabled = invalid;
+            assert_eq!(
+                unsafe { read_config(&bad) }.unwrap_err(),
+                LxStatus::InvalidArgument
+            );
+            let mut bad = config(&dict, None);
+            bad.emoji_candidates_enabled = invalid;
+            assert_eq!(
+                unsafe { read_config(&bad) }.unwrap_err(),
+                LxStatus::InvalidArgument
+            );
+        }
     }
 
     /// 未知 / 过短 `size`、`size` 与 `version` 交叉不匹配、尾部字段非 0/1 全部拒绝；
@@ -3395,7 +3599,7 @@ mod tests {
     fn host_config_size_or_version_mismatch_rejected() {
         let (_dir, dict) = sample_dict();
 
-        for size in [0u32, 4, 40, 47, 55, 64] {
+        for size in [0u32, 4, 40, 47, 55, 64, 96, 104, 120] {
             let mut cfg = config(&dict, None);
             cfg.size = size;
             assert_eq!(
@@ -3405,7 +3609,7 @@ mod tests {
             );
         }
 
-        // v4 size（88）配 v1 version（1）。
+        // v5 size（112）配 v1 version（1）。
         let mut v1_version = config(&dict, None);
         v1_version.version = LX_ABI_VERSION;
         assert_eq!(
@@ -3413,7 +3617,7 @@ mod tests {
             LxStatus::InvalidArgument
         );
 
-        // v1 size（48）配 v4 version（4）。
+        // v1 size（48）配 v5 version（5）。
         let v1 = LxHostConfigV1 {
             version: LX_HOST_CONFIG_VERSION,
             ..config_v1(&dict, 0)
@@ -3435,7 +3639,7 @@ mod tests {
             LxStatus::InvalidArgument
         );
 
-        // v2 size（56）配 v4 version（4）。
+        // v2 size（56）配 v5 version（5）。
         let v2 = LxHostConfigV2 {
             version: LX_HOST_CONFIG_VERSION,
             ..config_v2(&dict, 1)

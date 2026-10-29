@@ -65,8 +65,8 @@ fn ai_export_signatures() {
 fn track_a_sizes_unchanged() {
     assert_eq!(size_of::<LxFrameV1>(), 112);
     assert_eq!(size_of::<LxFrame>(), 120);
-    // LxHostConfig v4：尾部新增 `english_path`（72 → 88）。
-    assert_eq!(size_of::<LxHostConfig>(), 88);
+    // LxHostConfig v5：尾部新增 `emoji_path` 与两个本地候选开关（88 → 112）。
+    assert_eq!(size_of::<LxHostConfig>(), 112);
     assert_eq!(size_of::<LxCandidate>(), 32);
     assert_eq!(size_of::<LxEvent>(), 40);
     assert_eq!(size_of::<LxSliceRequest>(), 32);

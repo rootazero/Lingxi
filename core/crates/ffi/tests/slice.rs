@@ -53,6 +53,13 @@ fn config(dict: &Path) -> LxHostConfig {
             len: 0,
             _pad: 0,
         },
+        emoji_path: LxBytes {
+            ptr: ptr::null(),
+            len: 0,
+            _pad: 0,
+        },
+        english_candidates_enabled: 1,
+        emoji_candidates_enabled: 1,
     }
 }
 

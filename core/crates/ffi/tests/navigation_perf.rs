@@ -141,6 +141,13 @@ impl Host {
                 len: 0,
                 _pad: 0,
             },
+            emoji_path: LxBytes {
+                ptr: ptr::null(),
+                len: 0,
+                _pad: 0,
+            },
+            english_candidates_enabled: 1,
+            emoji_candidates_enabled: 1,
         };
         let mut out = ptr::null_mut();
         // SAFETY：config / path 活到调用结束；out 可写且句柄随后由 Drop 唯一释放。

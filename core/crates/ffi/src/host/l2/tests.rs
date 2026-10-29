@@ -42,6 +42,9 @@ impl Host {
             reserved0: 0,
             reserved1: 0,
             english_path: bytes(&[]),
+            emoji_path: bytes(&[]),
+            english_candidates_enabled: 1,
+            emoji_candidates_enabled: 1,
         };
         let host = Self(unsafe { create_impl(&cfg).unwrap() });
         let inner = host.inner();

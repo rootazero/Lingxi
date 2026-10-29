@@ -293,9 +293,15 @@ if [[ "${MODE}" == "emit" ]]; then
   contents="${BUNDLE}/Contents"
   exe="${contents}/MacOS/${EXECUTABLE_NAME}"
   res="${contents}/Resources"
-  for file in "${exe}" "${res}/seed.lx" "${res}/NOTICE-seed.txt" "${res}/english-words.tsv" "${res}/levels-en.tsv" "${res}/NOTICE-levels-en.txt" "${res}/AppIcon.icns" "${res}/MenuBarIcon.tiff" "${contents}/Info.plist"; do
+  for file in "${exe}" "${res}/seed.lx" "${res}/NOTICE-seed.txt" "${res}/english-words.tsv" "${res}/emoji-annotations.tsv" "${res}/NOTICE-emoji.txt" "${res}/levels-en.tsv" "${res}/NOTICE-levels-en.txt" "${res}/AppIcon.icns" "${res}/MenuBarIcon.tiff" "${contents}/Info.plist"; do
     [[ -f "${file}" ]] || blocked "bundle 缺少文件: ${file#"${BUNDLE}"/}"
   done
+  [[ -s "${res}/emoji-annotations.tsv" ]] || blocked "emoji-annotations.tsv 为空"
+  [[ "$(head -n 1 "${res}/emoji-annotations.tsv")" == "# lingxi-emoji-resource-v1 word emoji" ]] \
+    || blocked "emoji-annotations.tsv 版本无效"
+  [[ -s "${res}/NOTICE-emoji.txt" ]] || blocked "NOTICE-emoji.txt 为空"
+  grep -qi 'UNICODE LICENSE V3' "${res}/NOTICE-emoji.txt" \
+    || blocked "NOTICE-emoji.txt 缺少 Unicode License v3 署名"
   commit="$(git -C "${REPO_ROOT}" rev-parse HEAD)" || blocked "无法读取 HEAD"
   tree="$(git -C "${REPO_ROOT}" rev-parse 'HEAD^{tree}')" || blocked "无法读取 HEAD tree"
   dirty=false
@@ -332,6 +338,8 @@ if [[ "${MODE}" == "emit" ]]; then
   put_string generated.seedSha256 "$(sha256_of "${res}/seed.lx")"
   put_string generated.noticeSha256 "$(sha256_of "${res}/NOTICE-seed.txt")"
   put_string generated.englishWordsSha256 "$(sha256_of "${res}/english-words.tsv")"
+  put_string generated.emojiAnnotationsSha256 "$(sha256_of "${res}/emoji-annotations.tsv")"
+  put_string generated.emojiNoticeSha256 "$(sha256_of "${res}/NOTICE-emoji.txt")"
   put_string generated.levelsSha256 "$(sha256_of "${res}/levels-en.tsv")"
   put_string generated.levelsNoticeSha256 "$(sha256_of "${res}/NOTICE-levels-en.txt")"
   put_string generated.infoPlistSha256 "$(sha256_of "${contents}/Info.plist")"
@@ -380,7 +388,7 @@ res="${contents}/Resources"
 
 # 1) 布局与非代码资源。
 for rel in "MacOS/${EXECUTABLE_NAME}" "Info.plist" "PkgInfo" "Resources/seed.lx" "Resources/NOTICE-seed.txt" \
-           "Resources/english-words.tsv" "Resources/levels-en.tsv" "Resources/NOTICE-levels-en.txt" "Resources/AppIcon.icns" "Resources/MenuBarIcon.tiff"; do
+           "Resources/english-words.tsv" "Resources/emoji-annotations.tsv" "Resources/NOTICE-emoji.txt" "Resources/levels-en.tsv" "Resources/NOTICE-levels-en.txt" "Resources/AppIcon.icns" "Resources/MenuBarIcon.tiff"; do
   [[ -f "${contents}/${rel}" ]] || fail_check "bundle 缺少 Contents/${rel}"
 done
 [[ -f "${res}/levels-en.tsv" ]] || fail_check "bundle 缺少 Contents/Resources/levels-en.tsv"
@@ -389,7 +397,7 @@ if [[ -d "${res}" ]]; then
   while IFS= read -r file; do
     base="$(basename "${file}")"
     case "${base}" in
-      seed.lx|NOTICE-seed.txt|english-words.tsv|levels-en.tsv|NOTICE-levels-en.txt|navigation-build.json|AppIcon.icns|MenuBarIcon.tiff) ;;
+      seed.lx|NOTICE-seed.txt|english-words.tsv|emoji-annotations.tsv|NOTICE-emoji.txt|levels-en.tsv|NOTICE-levels-en.txt|navigation-build.json|AppIcon.icns|MenuBarIcon.tiff) ;;
       InfoPlist.strings)
         case "${file#"${res}"/}" in
           zh-Hans.lproj/InfoPlist.strings|en.lproj/InfoPlist.strings) ;;
@@ -416,6 +424,18 @@ fi
 [[ -f "${res}/seed.lx" ]] && compare_hash "seed" generated.seedSha256 "$(sha256_of "${res}/seed.lx")"
 [[ -f "${res}/NOTICE-seed.txt" ]] && compare_hash "NOTICE" generated.noticeSha256 "$(sha256_of "${res}/NOTICE-seed.txt")"
 [[ -f "${res}/english-words.tsv" ]] && compare_hash "english-words" generated.englishWordsSha256 "$(sha256_of "${res}/english-words.tsv")"
+[[ -f "${res}/emoji-annotations.tsv" ]] && compare_hash "emoji-annotations" generated.emojiAnnotationsSha256 "$(sha256_of "${res}/emoji-annotations.tsv")"
+[[ -f "${res}/NOTICE-emoji.txt" ]] && compare_hash "NOTICE-emoji" generated.emojiNoticeSha256 "$(sha256_of "${res}/NOTICE-emoji.txt")"
+if [[ -f "${res}/emoji-annotations.tsv" ]]; then
+  [[ -s "${res}/emoji-annotations.tsv" ]] || fail_check "emoji-annotations.tsv 为空"
+  [[ "$(head -n 1 "${res}/emoji-annotations.tsv")" == "# lingxi-emoji-resource-v1 word emoji" ]] \
+    || fail_check "emoji-annotations.tsv 版本无效"
+fi
+if [[ -f "${res}/NOTICE-emoji.txt" ]]; then
+  [[ -s "${res}/NOTICE-emoji.txt" ]] || fail_check "NOTICE-emoji.txt 为空"
+  grep -qi 'UNICODE LICENSE V3' "${res}/NOTICE-emoji.txt" \
+    || fail_check "NOTICE-emoji.txt 缺少 Unicode License v3 署名"
+fi
 [[ -f "${res}/levels-en.tsv" ]] && compare_hash "levels-en" generated.levelsSha256 "$(sha256_of "${res}/levels-en.tsv")"
 [[ -f "${res}/NOTICE-levels-en.txt" ]] && compare_hash "levels NOTICE" generated.levelsNoticeSha256 "$(sha256_of "${res}/NOTICE-levels-en.txt")"
 [[ -f "${res}/AppIcon.icns" ]] && compare_hash "AppIcon" generated.appIconSha256 "$(sha256_of "${res}/AppIcon.icns")"

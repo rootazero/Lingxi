@@ -50,6 +50,8 @@ class ReleaseGates(unittest.TestCase):
             'apple\tapple\t-\trank-fallback\tesdb\tesdb-50\n'
             'application\tapplication\t-\trank-fallback\tesdb,cspell-software-terms\tesdb-40,cspell-software-terms\n'
         )
+        (out / 'emoji-annotations.tsv').write_text('# lingxi-emoji-resource-v1 word emoji\nhaha\t😄\n')
+        (out / 'NOTICE-emoji.txt').write_text('UNICODE LICENSE V3\nUnicode CLDR release-47\n')
         levels = self.repo / 'core/data/levels'
         levels.mkdir(parents=True)
         (levels / 'levels-en.tsv').write_text('A1\tapple\nB2\tstatistics\n')
@@ -190,6 +192,51 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
                     self.assertFalse((self.root / 'events').exists(), result.stdout)
                 finally:
                     path.write_bytes(original)
+
+    def test_verifier_rejects_missing_empty_or_tampered_emoji_resources(self):
+        self.good_build()
+        bundle = self.manifest.parents[2]
+        for name, mutation, expected in [
+            ('emoji-annotations.tsv', 'missing', 'emoji-annotations.tsv'),
+            ('emoji-annotations.tsv', 'empty', 'emoji-annotations.tsv'),
+            ('emoji-annotations.tsv', 'tampered', 'emoji-annotations sha256'),
+            ('NOTICE-emoji.txt', 'missing', 'NOTICE-emoji.txt'),
+            ('NOTICE-emoji.txt', 'empty', 'NOTICE-emoji.txt'),
+            ('NOTICE-emoji.txt', 'tampered', 'NOTICE-emoji sha256'),
+        ]:
+            with self.subTest(name=name, mutation=mutation):
+                path = self.manifest.parent / name
+                original = path.read_bytes()
+                if mutation == 'missing':
+                    path.unlink()
+                elif mutation == 'empty':
+                    path.write_bytes(b'')
+                else:
+                    path.write_bytes(original + b'changed\n')
+                try:
+                    result = subprocess.run(['/bin/bash', str(self.verifier), '--bundle', str(bundle),
+                                             '--manifest', str(self.manifest), '--repo-root', str(self.repo),
+                                             '--archive', str(self.archive)],
+                                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn(expected, result.stdout)
+                finally:
+                    path.write_bytes(original)
+
+    def test_build_rejects_missing_emoji_source_before_compilation(self):
+        for name in ['emoji-annotations.tsv', 'NOTICE-emoji.txt']:
+            with self.subTest(name=name):
+                path = self.repo / 'core/data/out' / name
+                original = path.read_bytes()
+                path.unlink()
+                try:
+                    result = self.run_build('--no-sign', '--allow-dirty')
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn(name, result.stdout)
+                    self.assertFalse((self.root / 'events').exists(), result.stdout)
+                finally:
+                    path.write_bytes(original)
+
 
     def test_bundle_icon_hash_tampering_is_rejected(self):
         self.good_build()

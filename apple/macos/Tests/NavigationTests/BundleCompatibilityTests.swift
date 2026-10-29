@@ -143,6 +143,8 @@ final class BundleCompatibilityTests: XCTestCase {
 
     /// 伪英文词表（真实两列 TSV：`word<TAB>category,category`，无表头）。
     static let englishWordsFixture = "# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories\napple\tapple\t-\trank-fallback\tesdb\tesdb-50\napplication\tapplication\t-\trank-fallback\tesdb,cspell-software-terms\tesdb-40,cspell-software-terms\napp\tapp\t-\trank-fallback\tesdb\tesdb-60\n"
+    static let emojiAnnotationsFixture = "# lingxi-emoji-resource-v1 word emoji\nhaha\t😄\n"
+    static let emojiNoticeFixture = "UNICODE LICENSE V3\nUnicode CLDR release-47\n"
     static let levelsFixture = "A1\tapple\nA2\tanswer\nB1\tbenefit\nB2\tstatistics\nC1\tabstract\nC2\tphilosophy\n"
     static let levelsNoticeFixture = "CEFR-J Wordlist 1.5 attribution\nOctanove C1/C2 1.0, CC BY-SA 4.0\n"
 
@@ -168,6 +170,8 @@ final class BundleCompatibilityTests: XCTestCase {
         try Data("fixture-seed\n".utf8).write(to: resources.appendingPathComponent("seed.lx"))
         try Data("fixture-notice\n".utf8).write(to: resources.appendingPathComponent("NOTICE-seed.txt"))
         try Data(Self.englishWordsFixture.utf8).write(to: resources.appendingPathComponent("english-words.tsv"))
+        try Data(Self.emojiAnnotationsFixture.utf8).write(to: resources.appendingPathComponent("emoji-annotations.tsv"))
+        try Data(Self.emojiNoticeFixture.utf8).write(to: resources.appendingPathComponent("NOTICE-emoji.txt"))
         try copyLevelResources(to: resources)
         try copyBundleIcons(to: resources)
         try FileManager.default.copyItem(
@@ -303,6 +307,10 @@ final class BundleCompatibilityTests: XCTestCase {
                        try sha256(bundle.app.appendingPathComponent("Contents/Resources/NOTICE-seed.txt")))
         XCTAssertEqual(generated["englishWordsSha256"] as? String,
                        try sha256(bundle.app.appendingPathComponent("Contents/Resources/english-words.tsv")))
+        XCTAssertEqual(generated["emojiAnnotationsSha256"] as? String,
+                       try sha256(bundle.app.appendingPathComponent("Contents/Resources/emoji-annotations.tsv")))
+        XCTAssertEqual(generated["emojiNoticeSha256"] as? String,
+                       try sha256(bundle.app.appendingPathComponent("Contents/Resources/NOTICE-emoji.txt")))
         XCTAssertEqual(generated["levelsSha256"] as? String,
                        try sha256(bundle.app.appendingPathComponent("Contents/Resources/levels-en.tsv")))
         XCTAssertEqual(generated["levelsNoticeSha256"] as? String,
@@ -326,6 +334,25 @@ final class BundleCompatibilityTests: XCTestCase {
         let text = try String(contentsOf: bundle.manifest, encoding: .utf8)
         XCTAssertFalse(text.contains("/Users/"), "manifest 含用户路径")
         XCTAssertFalse(text.contains(NSHomeDirectory()), "manifest 含 HOME 路径")
+    }
+
+    func testVerifierRejectsMissingEmptyOrTamperedEmojiResources() throws {
+        for (name, label) in [("emoji-annotations.tsv", "emoji-annotations.tsv"), ("NOTICE-emoji.txt", "NOTICE-emoji.txt")] {
+            for mutation in ["missing", "empty", "tampered"] {
+                let fixture = try Fixture()
+                let bundle = try makeMatchedBundle(fixture)
+                let resource = bundle.app.appendingPathComponent("Contents/Resources/\(name)")
+                let original = try Data(contentsOf: resource)
+                switch mutation {
+                case "missing": try FileManager.default.removeItem(at: resource)
+                case "empty": try Data().write(to: resource)
+                default: try Data(original + Data("changed\n".utf8)).write(to: resource)
+                }
+                let result = try verify(bundle)
+                XCTAssertNotEqual(result.status, 0, "\(name) \(mutation) 必须拒绝")
+                XCTAssertTrue(result.output.contains(label) || result.output.contains(label.split(separator: ".", maxSplits: 1).first.map(String.init) ?? label), result.output)
+            }
+        }
     }
 
     func testVerifierRejectsMissingOrTamperedIcons() throws {
@@ -503,6 +530,8 @@ final class BundleCompatibilityTests: XCTestCase {
         try Data("fixture-seed\n".utf8).write(to: out.appendingPathComponent("seed.lx"))
         try Data("fixture-notice\n".utf8).write(to: out.appendingPathComponent("NOTICE-seed.txt"))
         try Data(Self.englishWordsFixture.utf8).write(to: out.appendingPathComponent("english-words.tsv"))
+        try Data(Self.emojiAnnotationsFixture.utf8).write(to: out.appendingPathComponent("emoji-annotations.tsv"))
+        try Data(Self.emojiNoticeFixture.utf8).write(to: out.appendingPathComponent("NOTICE-emoji.txt"))
         let levels = tree.appendingPathComponent("core/data/levels")
         try FileManager.default.createDirectory(at: levels, withIntermediateDirectories: true)
         try copyLevelResources(to: levels)
@@ -702,6 +731,8 @@ final class BundleCompatibilityTests: XCTestCase {
         try Data("seed\n".utf8).write(to: resources.appendingPathComponent("seed.lx"))
         try Data("NOTICE\n".utf8).write(to: resources.appendingPathComponent("NOTICE-seed.txt"))
         try Data(Self.englishWordsFixture.utf8).write(to: resources.appendingPathComponent("english-words.tsv"))
+        try Data(Self.emojiAnnotationsFixture.utf8).write(to: resources.appendingPathComponent("emoji-annotations.tsv"))
+        try Data(Self.emojiNoticeFixture.utf8).write(to: resources.appendingPathComponent("NOTICE-emoji.txt"))
         try copyLevelResources(to: resources)
         try copyBundleIcons(to: resources)
         try FileManager.default.copyItem(at: exe, to: macos.appendingPathComponent("LingxiHost"))

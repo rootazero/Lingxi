@@ -1,6 +1,6 @@
 use super::*;
 
-const VALID: &str = "# emoji-annotations-v1\nok\t👌\nred heart\t❤️\n哈哈\t😄\n";
+const VALID: &str = "# lingxi-emoji-resource-v1 word emoji\nok\t👌\nred heart\t❤️\n哈哈\t😄\n";
 
 #[test]
 fn parses_v1_and_looks_up_exact_words() {
@@ -14,13 +14,22 @@ fn parses_v1_and_looks_up_exact_words() {
 }
 
 #[test]
+fn accepts_only_complete_official_emoji_sequences() {
+    assert!(is_official_emoji_sequence("❤️"));
+    assert!(is_official_emoji_sequence("👨‍👩‍👧‍👦"));
+    for value in ["⌀", "😀text", "👍‍", "❤", "☀"] {
+        assert!(!is_official_emoji_sequence(value), "accepted {value:?}");
+    }
+}
+
+#[test]
 fn rejects_bad_header_and_columns() {
     assert!(matches!(
-        EmojiIndex::parse("# emoji-annotations-v0\nok\t👌\n"),
+        EmojiIndex::parse("# lingxi-emoji-resource-v0 word emoji\nok\t👌\n"),
         Err(EmojiResourceError::MissingHeader { .. })
     ));
     assert!(matches!(
-        EmojiIndex::parse("# emoji-annotations-v1\nok\t👌\textra\n"),
+        EmojiIndex::parse("# lingxi-emoji-resource-v1 word emoji\nok\t👌\textra\n"),
         Err(EmojiResourceError::InvalidColumns { line: 2 })
     ));
 }
@@ -28,22 +37,22 @@ fn rejects_bad_header_and_columns() {
 #[test]
 fn rejects_duplicate_empty_unsorted_and_non_emoji_rows() {
     assert!(matches!(
-        EmojiIndex::parse("# emoji-annotations-v1\nok\t👌\nok\t😀\n"),
+        EmojiIndex::parse("# lingxi-emoji-resource-v1 word emoji\nok\t👌\nok\t😀\n"),
         Err(EmojiResourceError::Duplicate { line: 3, .. })
     ));
     assert!(matches!(
-        EmojiIndex::parse("# emoji-annotations-v1\nok\t👌\na\t😀\n"),
+        EmojiIndex::parse("# lingxi-emoji-resource-v1 word emoji\nok\t👌\na\t😀\n"),
         Err(EmojiResourceError::Unsorted { line: 3, .. })
     ));
     assert!(matches!(
-        EmojiIndex::parse("# emoji-annotations-v1\n\t👌\n"),
+        EmojiIndex::parse("# lingxi-emoji-resource-v1 word emoji\n\t👌\n"),
         Err(EmojiResourceError::EmptyField {
             line: 2,
             field: "word"
         })
     ));
     assert!(matches!(
-        EmojiIndex::parse("# emoji-annotations-v1\nok\tword\n"),
+        EmojiIndex::parse("# lingxi-emoji-resource-v1 word emoji\nok\tword\n"),
         Err(EmojiResourceError::InvalidEmoji { line: 2 })
     ));
 }
@@ -51,18 +60,21 @@ fn rejects_duplicate_empty_unsorted_and_non_emoji_rows() {
 #[test]
 fn rejects_invalid_utf8_and_field_limits() {
     assert!(matches!(
-        EmojiIndex::parse_bytes(b"# emoji-annotations-v1\nok\t\xff\n"),
+        EmojiIndex::parse_bytes(b"# lingxi-emoji-resource-v1 word emoji\nok\t\xff\n"),
         Err(EmojiResourceError::InvalidUtf8)
     ));
     let long_word = format!(
-        "# emoji-annotations-v1\n{}\t😀\n",
+        "# lingxi-emoji-resource-v1 word emoji\n{}\t😀\n",
         "a".repeat(MAX_EMOJI_WORD_BYTES + 1)
     );
     assert!(matches!(
         EmojiIndex::parse(&long_word),
         Err(EmojiResourceError::FieldTooLarge { field: "word", .. })
     ));
-    let long_emoji = format!("# emoji-annotations-v1\nok\t{}\n", "😀".repeat(17));
+    let long_emoji = format!(
+        "# lingxi-emoji-resource-v1 word emoji\nok\t{}\n",
+        "😀".repeat(17)
+    );
     assert!(matches!(
         EmojiIndex::parse(&long_emoji),
         Err(EmojiResourceError::FieldTooLarge { field: "emoji", .. })
@@ -77,7 +89,7 @@ fn rejects_file_and_entry_limits() {
         Err(EmojiResourceError::FileTooLarge { .. })
     ));
 
-    let mut many = String::from("# emoji-annotations-v1\n");
+    let mut many = String::from("# lingxi-emoji-resource-v1 word emoji\n");
     for index in 0..=MAX_EMOJI_ENTRIES {
         many.push_str(&format!("a{index:06}\t😀\n"));
     }

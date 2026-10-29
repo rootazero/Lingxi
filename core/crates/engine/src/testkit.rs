@@ -69,6 +69,7 @@ pub fn sample_base_with_lm() -> Base {
         lm: Some(lm),
         english: None,
         emoji: None,
+        emoji_error: None,
     }
 }
 

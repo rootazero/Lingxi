@@ -2,14 +2,16 @@
 
 use std::collections::HashMap;
 
+mod official;
+
 /// The only emoji annotation resource format accepted by the engine.
-pub const EMOJI_RESOURCE_HEADER: &str = "# emoji-annotations-v1";
+pub const EMOJI_RESOURCE_HEADER: &str = "# lingxi-emoji-resource-v1 word emoji";
 pub const MAX_EMOJI_FILE_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_EMOJI_ENTRIES: usize = 200_000;
 pub const MAX_EMOJI_WORD_BYTES: usize = 256;
 pub const MAX_EMOJI_BYTES: usize = 64;
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, thiserror::Error)]
 pub enum EmojiResourceError {
     #[error("emoji resource is {actual} bytes, over the {limit}-byte limit")]
     FileTooLarge { actual: usize, limit: usize },
@@ -17,6 +19,12 @@ pub enum EmojiResourceError {
     MissingHeader { expected: &'static str },
     #[error("emoji resource is not valid UTF-8")]
     InvalidUtf8,
+    #[error("failed to read emoji resource `{path}`: {source}")]
+    Io {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("line {line}: expected 2 tab-separated columns (word, emoji)")]
     InvalidColumns { line: usize },
     #[error("line {line}: {field} is empty")]
@@ -113,7 +121,7 @@ impl EmojiIndex {
                     limit: MAX_EMOJI_BYTES,
                 });
             }
-            if !contains_emoji_codepoint(emoji) {
+            if !is_official_emoji_sequence(emoji) {
                 return Err(EmojiResourceError::InvalidEmoji { line: line_number });
             }
             if let Some(previous) = previous {
@@ -148,28 +156,10 @@ impl EmojiIndex {
     }
 }
 
-fn contains_emoji_codepoint(value: &str) -> bool {
-    value.chars().any(|character| {
-        let codepoint = character as u32;
-        matches!(
-            codepoint,
-            0x00A9
-                | 0x00AE
-                | 0x203C
-                | 0x2049
-                | 0x2122
-                | 0x2139
-                | 0x2194..=0x21FF
-                | 0x2300..=0x23FF
-                | 0x2600..=0x27BF
-                | 0x2B00..=0x2BFF
-                | 0x3030
-                | 0x303D
-                | 0x3297
-                | 0x3299
-                | 0x1F000..=0x1FAFF
-        )
-    })
+fn is_official_emoji_sequence(value: &str) -> bool {
+    official::OFFICIAL_EMOJI_SEQUENCES
+        .binary_search_by(|candidate| (*candidate).cmp(value))
+        .is_ok()
 }
 
 #[cfg(test)]

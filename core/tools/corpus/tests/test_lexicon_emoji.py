@@ -1,3 +1,4 @@
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -83,6 +84,16 @@ def fixture_sources(raw: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+def test_runtime_sequence_table_is_sorted_and_uses_generator_format():
+    path = Path(__file__).resolve().parents[3] / "crates/engine/src/emoji/official.rs"
+    text = path.read_text(encoding="utf-8")
+    values = emoji.parse_runtime_sequence_table(text)
+
+    assert values == sorted(set(values))
+    assert set(emoji.parse_emoji_test(EMOJI_TEST)).issubset(values)
+    assert emoji.render_runtime_sequence_table(values) == text
+
+
 def test_cli_requires_explicit_unicode_inputs_without_network(tmp_path, capsys):
     out = tmp_path / "emoji-annotations.tsv"
     notice = tmp_path / "NOTICE-emoji.txt"
@@ -160,6 +171,7 @@ def test_output_header_and_notice_record_hashes(tmp_path, monkeypatch):
 
     assert emoji.convert(raw, overrides, out, notice) == 0
     text = out.read_text(encoding="utf-8")
+    assert emoji.RESOURCE_HEADER == "# lingxi-emoji-resource-v1 word emoji"
     assert text.startswith(emoji.RESOURCE_HEADER + "\n")
     notice_text = notice.read_text(encoding="utf-8")
     assert "UNICODE LICENSE V3" in notice_text
@@ -181,6 +193,130 @@ def test_duplicate_override_and_invalid_rows_fail_closed(tmp_path, monkeypatch):
     overrides.write_text("\t👌\n", encoding="utf-8")
     with pytest.raises(emoji.EmojiResourceError, match="empty"):
         emoji.build_rows(raw / "unicode", overrides)
+
+
+def test_convert_normalizes_expected_errors_and_removes_stale_pair(tmp_path, monkeypatch, capsys):
+    raw = tmp_path / "raw"
+    write_raw(raw)
+    fixture_sources(raw, monkeypatch)
+    out = tmp_path / "out.tsv"
+    notice = tmp_path / "NOTICE.txt"
+    out.write_text("stale resource", encoding="utf-8")
+    notice.write_text("stale notice", encoding="utf-8")
+
+    assert emoji.convert(raw, tmp_path / "missing.tsv", out, notice) == 1
+    assert not out.exists()
+    assert not notice.exists()
+    assert "error:" in capsys.readouterr().err
+
+
+def test_convert_cleans_pair_when_notice_rendering_fails(tmp_path, monkeypatch, capsys):
+    raw = tmp_path / "raw"
+    write_raw(raw)
+    fixture_sources(raw, monkeypatch)
+    overrides = tmp_path / "overrides.tsv"
+    overrides.write_text(OVERRIDES, encoding="utf-8")
+    out = tmp_path / "out.tsv"
+    notice = tmp_path / "NOTICE.txt"
+    out.write_text("stale resource", encoding="utf-8")
+    notice.write_text("stale notice", encoding="utf-8")
+
+    def fail_license():
+        raise OSError("injected notice failure")
+
+    monkeypatch.setattr(emoji, "_license_text", fail_license)
+    assert emoji.convert(raw, overrides, out, notice) == 1
+    assert not out.exists()
+    assert not notice.exists()
+    assert "injected notice failure" in capsys.readouterr().err
+
+
+def test_convert_cleans_pair_when_commit_fails(tmp_path, monkeypatch, capsys):
+    raw = tmp_path / "raw"
+    write_raw(raw)
+    fixture_sources(raw, monkeypatch)
+    overrides = tmp_path / "overrides.tsv"
+    overrides.write_text(OVERRIDES, encoding="utf-8")
+    out = tmp_path / "out.tsv"
+    notice = tmp_path / "NOTICE.txt"
+    out.write_text("stale resource", encoding="utf-8")
+    notice.write_text("stale notice", encoding="utf-8")
+    writes = 0
+    original_write_temp = emoji._write_temp
+
+    def fail_second_write(path, text):
+        nonlocal writes
+        writes += 1
+        if writes == 2:
+            raise OSError("injected commit failure")
+        original_write_temp(path, text)
+
+    monkeypatch.setattr(emoji, "_write_temp", fail_second_write)
+    assert emoji.convert(raw, overrides, out, notice) == 1
+    assert not out.exists()
+    assert not notice.exists()
+    assert not list(tmp_path.glob(".*.tmp"))
+    assert "injected commit failure" in capsys.readouterr().err
+
+
+def test_download_is_timeout_bounded_streamed_and_cleans_temps(tmp_path, monkeypatch):
+    payload = b"fixture payload"
+    digest = hashlib.sha256(payload).hexdigest()
+    monkeypatch.setattr(emoji, "SOURCE_FILES", {"emoji-test.txt": ("fixture", digest)})
+    monkeypatch.setattr(emoji, "DOWNLOAD_CHUNK_BYTES", 4)
+    seen = {"timeout": None, "sizes": []}
+
+    class Response:
+        def __init__(self):
+            self.offset = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, size=-1):
+            seen["sizes"].append(size)
+            if self.offset == len(payload):
+                return b""
+            chunk = payload[self.offset : self.offset + size]
+            self.offset += len(chunk)
+            return chunk
+
+    def open_url(_url, timeout):
+        seen["timeout"] = timeout
+        return Response()
+
+    monkeypatch.setattr(emoji.urllib.request, "urlopen", open_url)
+    emoji.download_sources(tmp_path)
+    assert seen["timeout"] == emoji.DOWNLOAD_TIMEOUT_SECONDS
+    assert seen["sizes"] == [4, 4, 4, 4, 4]
+    assert (tmp_path / "unicode/emoji-test.txt").read_bytes() == payload
+    assert not list((tmp_path / "unicode").glob("*.tmp"))
+
+
+def test_download_rejects_oversized_response_and_cleans_temp(tmp_path, monkeypatch):
+    payload = b"too large"
+    digest = hashlib.sha256(payload).hexdigest()
+    monkeypatch.setattr(emoji, "SOURCE_FILES", {"emoji-test.txt": ("fixture", digest)})
+    monkeypatch.setattr(emoji, "MAX_DOWNLOAD_BYTES", 4)
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self, size=-1):
+            return payload
+
+    monkeypatch.setattr(emoji.urllib.request, "urlopen", lambda _url, timeout: Response())
+    with pytest.raises(emoji.EmojiResourceError, match="over the 4-byte limit"):
+        emoji.download_sources(tmp_path)
+    assert not (tmp_path / "unicode/emoji-test.txt").exists()
+    assert not list((tmp_path / "unicode").glob("*.tmp"))
 
 
 def test_repeated_generation_is_byte_stable(tmp_path, monkeypatch):

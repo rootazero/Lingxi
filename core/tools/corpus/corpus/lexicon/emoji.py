@@ -4,16 +4,21 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import re
 import sys
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from collections.abc import Iterable
 from pathlib import Path
 
-RESOURCE_HEADER = "# emoji-annotations-v1"
+RESOURCE_HEADER = "# lingxi-emoji-resource-v1 word emoji"
 UNICODE_DIR = "unicode"
+DOWNLOAD_TIMEOUT_SECONDS = 30
+DOWNLOAD_CHUNK_BYTES = 64 * 1024
+MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024
 SOURCE_FILES = {
     "cldr-zh.xml": (
         "https://raw.githubusercontent.com/unicode-org/cldr/release-47/common/annotations/zh.xml",
@@ -58,6 +63,26 @@ def parse_emoji_test(text: str) -> set[str]:
     if not result:
         raise EmojiResourceError("emoji-test.txt has no fully-qualified emoji")
     return result
+
+
+def render_runtime_sequence_table(sequences: Iterable[str]) -> str:
+    """Render the sorted exact sequence table embedded in the Rust runtime."""
+    values = sorted(set(sequences))
+    lines = [
+        "// Generated from Unicode emoji 15.1 emoji-test.txt; keep sorted.\n",
+        "pub(crate) const OFFICIAL_EMOJI_SEQUENCES: &[&str] = &[\n",
+    ]
+    lines.extend(
+        f'    "{value.replace(chr(92), chr(92) * 2).replace(chr(34), chr(92) + chr(34))}",\n'
+        for value in values
+    )
+    lines.append("];\n")
+    return "".join(lines)
+
+
+def parse_runtime_sequence_table(text: str) -> list[str]:
+    """Parse the generated Rust string table for consistency tests."""
+    return re.findall(r'^    "((?:[^"\\]|\\.)*)",$', text, re.MULTILINE)
 
 
 def parse_cldr_annotations(text: str) -> list[tuple[str, bool, str]]:
@@ -152,7 +177,7 @@ def _license_text() -> str:
     return path.read_text(encoding="utf-8").rstrip()
 
 
-def write_notice(path: Path, source_hashes: dict[str, str], overrides_path: Path) -> None:
+def render_notice(source_hashes: dict[str, str], overrides_path: Path) -> str:
     lines = [
         "Lingxi emoji annotations",
         "",
@@ -170,21 +195,53 @@ def write_notice(path: Path, source_hashes: dict[str, str], overrides_path: Path
             "",
         ]
     )
+    return "\n".join(lines)
+
+
+def _temporary_path(path: Path) -> Path:
+    return path.with_name(f".{path.name}.tmp")
+
+
+def _remove_pair(out: Path, notice: Path) -> None:
+    for path in (out, notice, _temporary_path(out), _temporary_path(notice)):
+        path.unlink(missing_ok=True)
+
+
+def _write_temp(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines), encoding="utf-8")
+    path.write_text(text, encoding="utf-8")
+
+
+def _commit_pair(out: Path, notice: Path, resource_text: str, notice_text: str) -> None:
+    out_temp = _temporary_path(out)
+    notice_temp = _temporary_path(notice)
+    try:
+        _remove_pair(out, notice)
+        _write_temp(notice_temp, notice_text)
+        _write_temp(out_temp, resource_text)
+        os.replace(notice_temp, notice)
+        os.replace(out_temp, out)
+    except OSError as error:
+        _remove_pair(out, notice)
+        raise EmojiResourceError(f"failed to write emoji resource pair: {error}") from error
 
 
 def convert(raw: Path, overrides_path: Path, out: Path, notice: Path) -> int:
-    """Convert pinned local Unicode inputs; return 1 without writing on missing input."""
+    """Generate a resource pair, or remove any unusable stale pair on failure."""
     try:
         rows, source_hashes = build_rows(raw / UNICODE_DIR, overrides_path)
-    except FileNotFoundError as error:
-        print(f"error: no Unicode emoji sources under {raw / UNICODE_DIR}: {error}", file=sys.stderr)
+        resource_text = RESOURCE_HEADER + "\n" + "\n".join(rows) + "\n"
+        notice_text = render_notice(source_hashes, overrides_path)
+        _commit_pair(out, notice, resource_text, notice_text)
+        return 0
+    except (EmojiResourceError, OSError, UnicodeError) as error:
+        _remove_pair(out, notice)
+        normalized = error if isinstance(error, EmojiResourceError) else EmojiResourceError(
+            f"emoji resource generation failed: {error}"
+        )
+        print(f"error: {normalized}", file=sys.stderr)
         return 1
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(RESOURCE_HEADER + "\n" + "\n".join(rows) + "\n", encoding="utf-8")
-    write_notice(notice, source_hashes, overrides_path)
-    return 0
+
 
 
 def download_sources(raw: Path) -> None:
@@ -195,12 +252,30 @@ def download_sources(raw: Path) -> None:
         if destination.exists() and sha256(destination) == expected:
             continue
         temporary = destination.with_suffix(destination.suffix + ".tmp")
-        with urllib.request.urlopen(url) as response:
-            temporary.write_bytes(response.read())
-        if sha256(temporary) != expected:
+        try:
+            with urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
+                with temporary.open("wb") as output:
+                    total = 0
+                    while chunk := response.read(DOWNLOAD_CHUNK_BYTES):
+                        total += len(chunk)
+                        if total > MAX_DOWNLOAD_BYTES:
+                            raise EmojiResourceError(
+                                f"download for {name} is over the {MAX_DOWNLOAD_BYTES}-byte limit"
+                            )
+                        output.write(chunk)
+            actual = sha256(temporary)
+            if actual != expected:
+                raise EmojiResourceError(
+                    f"SHA-256 mismatch after download for {name}: expected {expected}, got {actual}"
+                )
+            temporary.replace(destination)
+        except EmojiResourceError:
             temporary.unlink(missing_ok=True)
-            raise EmojiResourceError(f"SHA-256 mismatch after download for {name}")
-        temporary.replace(destination)
+            raise
+        except (OSError, urllib.error.URLError, TimeoutError) as error:
+            temporary.unlink(missing_ok=True)
+            raise EmojiResourceError(f"failed to download {name}: {error}") from error
+
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -8,7 +8,7 @@ use dict::Dictionary;
 use format::Container;
 use lm::{LanguageModel, TAG_BOFF};
 
-use crate::emoji::EmojiIndex;
+use crate::emoji::{EmojiIndex, EmojiResourceError};
 use crate::english::EnglishIndex;
 use crate::error::Error;
 
@@ -23,6 +23,7 @@ pub struct Base {
     pub english: Option<EnglishIndex>,
     /// Optional immutable exact emoji annotation resource.
     pub emoji: Option<EmojiIndex>,
+    pub(crate) emoji_error: Option<EmojiResourceError>,
 }
 
 impl Base {
@@ -37,6 +38,7 @@ impl Base {
             lm: None,
             english: None,
             emoji: None,
+            emoji_error: None,
         }
     }
 
@@ -58,17 +60,36 @@ impl Base {
         self
     }
 
+    /// The emoji load/parse error, if the resource failed closed.
+    pub fn emoji_error(&self) -> Option<&EmojiResourceError> {
+        self.emoji_error.as_ref()
+    }
+
     /// Attach an emoji resource using its fail-closed loader.
     pub fn with_emoji_path(mut self, path: &Path) -> Base {
-        self.emoji = fs::read(path)
-            .ok()
-            .and_then(|bytes| EmojiIndex::parse_bytes(&bytes).ok());
+        match fs::read(path)
+            .map_err(|source| EmojiResourceError::Io {
+                path: path.display().to_string(),
+                source,
+            })
+            .and_then(|bytes| EmojiIndex::parse_bytes(&bytes))
+        {
+            Ok(emoji) => {
+                self.emoji = Some(emoji);
+                self.emoji_error = None;
+            }
+            Err(error) => {
+                self.emoji = None;
+                self.emoji_error = Some(error);
+            }
+        }
         self
     }
 
     /// Attach an already parsed immutable emoji index.
     pub fn with_emoji(mut self, emoji: EmojiIndex) -> Base {
         self.emoji = Some(emoji);
+        self.emoji_error = None;
         self
     }
 
@@ -125,6 +146,7 @@ impl Base {
             lm,
             english: None,
             emoji: None,
+            emoji_error: None,
         })
     }
 }
@@ -159,16 +181,30 @@ mod tests {
     fn loads_emoji_resource_fail_closed() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("emoji.tsv");
-        std::fs::write(&path, "# emoji-annotations-v1\nok\t👌\n").unwrap();
+        std::fs::write(&path, "# lingxi-emoji-resource-v1 word emoji\nok\t👌\n").unwrap();
         let base = Base::from_tsv(SAMPLE).unwrap().with_emoji_path(&path);
         assert_eq!(
             base.emoji.as_ref().and_then(|index| index.lookup("ok")),
             Some("👌")
         );
+        assert!(base.emoji_error().is_none());
 
         std::fs::write(&path, "# wrong\nok\t👌\n").unwrap();
         let base = Base::from_tsv(SAMPLE).unwrap().with_emoji_path(&path);
         assert!(base.emoji.is_none());
+        assert!(matches!(
+            base.emoji_error(),
+            Some(EmojiResourceError::MissingHeader { .. })
+        ));
+
+        let base = Base::from_tsv(SAMPLE)
+            .unwrap()
+            .with_emoji_path(Path::new("/nonexistent/emoji.tsv"));
+        assert!(base.emoji.is_none());
+        assert!(matches!(
+            base.emoji_error(),
+            Some(EmojiResourceError::Io { .. })
+        ));
     }
 
     #[test]

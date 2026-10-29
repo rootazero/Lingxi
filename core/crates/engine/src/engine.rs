@@ -13,7 +13,7 @@ use pinyin::quanpin::SEPARATOR_KEY;
 use pinyin::{FuzzyMask, InputScheme};
 
 use crate::base::Base;
-use crate::candidates::assemble::assemble_with_english;
+use crate::candidates::assemble::assemble_with_resources;
 use crate::candidates::completion::completions;
 use crate::candidates::prefix::{merge, rank};
 use crate::candidates::sentence::{Sentence, sentences};
@@ -422,7 +422,7 @@ impl Engine {
         // Sorting/filtering can move English or a word ahead of the original best sentence.
         let sentence = candidates
             .first()
-            .filter(|c| c.kind != CandidateKind::English)
+            .filter(|c| !matches!(c.kind, CandidateKind::English | CandidateKind::Emoji))
             .and_then(|c| {
                 sentences.iter().find(|s| {
                     s.text == self.resolve(&c.text) && s.key_span == usize::from(c.key_span)
@@ -509,13 +509,16 @@ impl Engine {
         // R2：前缀词与补全合池，按统一归并键一次排序
         let mut pool = rank(&scorer, &self.config, keys, self.context());
         pool.extend(completions(&self.lattice, &scorer, &self.config));
-        let candidates = assemble_with_english(
+        let candidates = assemble_with_resources(
             &sentences,
             &merge(pool, &lexicon),
             &lexicon,
             self.base.english.as_ref(),
+            self.base.emoji.as_ref(),
             keys,
             self.config.max_candidates,
+            self.config.english_enabled,
+            self.config.emoji_enabled,
         );
         (sentences, candidates)
     }
@@ -875,7 +878,7 @@ mod tests {
     }
 
     #[test]
-    fn english_prefix_and_missing_resource_do_not_change_chinese_path() {
+    fn english_prefix_and_missing_resource_respect_toggles() {
         let mut prefix = Engine::new(
             Base::from_dictionary(sample_dictionary())
                 .with_english(english_index(&[("application", "Application")])),
@@ -886,6 +889,24 @@ mod tests {
         }
         assert!(
             prefix
+                .frame()
+                .candidates
+                .iter()
+                .any(|candidate| candidate.kind == CandidateKind::English)
+        );
+
+        let mut disabled_config = EngineConfig::new(InputScheme::QuanPin);
+        disabled_config.english_enabled = false;
+        let mut disabled = Engine::new(
+            Base::from_dictionary(sample_dictionary())
+                .with_english(english_index(&[("application", "Application")])),
+            disabled_config,
+        );
+        for &key in b"app" {
+            disabled.handle(KeyEvent::Char(key));
+        }
+        assert!(
+            disabled
                 .frame()
                 .candidates
                 .iter()

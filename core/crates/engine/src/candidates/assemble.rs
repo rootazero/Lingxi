@@ -1,9 +1,10 @@
 //! 候选装配：过滤混合占位路径，在去重前保留精确词条证据。
 //! 英语精确命中时按「明确中文词条、英语、其余 L1」稳定分组；分页由 Engine 做。
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::candidates::prefix::Ranked;
 use crate::candidates::sentence::{Part, Sentence};
+use crate::emoji::EmojiIndex;
 use crate::english::{EnglishEntry, EnglishFrequency, EnglishIndex};
 use crate::lexicon::Lexicon;
 use crate::types::{Candidate, CandidateKind, TextRef};
@@ -19,6 +20,122 @@ pub fn english_score(entry: &EnglishEntry<'_>) -> Option<f32> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn assemble_with_resources(
+    sentences: &[Sentence],
+    ranked: &[Ranked],
+    lexicon: &Lexicon<'_>,
+    english: Option<&EnglishIndex>,
+    emoji: Option<&EmojiIndex>,
+    raw_keys: &[u8],
+    _visible_limit: usize,
+    english_enabled: bool,
+    emoji_enabled: bool,
+) -> Vec<Candidate> {
+    let entries = merged_entries(sentences, ranked, lexicon, raw_keys.len());
+    let has_explicit_chinese = entries.iter().any(|source| source.exact_word);
+    let exact = english_enabled
+        .then(|| exact_english(english, raw_keys))
+        .flatten();
+    let completions = if english_enabled && !has_explicit_chinese {
+        prefix_english(english, raw_keys)
+    } else {
+        Vec::new()
+    };
+    let (exact_chinese, other): (Vec<_>, Vec<_>) = entries.into_iter().partition(|s| s.exact_word);
+    let mut out = exact_chinese
+        .into_iter()
+        .map(|source| source.candidate)
+        .collect::<Vec<_>>();
+    let mut seen = out
+        .iter()
+        .filter_map(|candidate| candidate_text(candidate, lexicon))
+        .map(str::to_owned)
+        .collect::<HashSet<_>>();
+    if let Some(entry) = exact
+        && seen.insert(entry.display.to_owned())
+    {
+        out.push(english_candidate(&entry, raw_keys.len()));
+    }
+    for entry in completions {
+        if seen.insert(entry.display.to_owned()) {
+            out.push(english_candidate(&entry, raw_keys.len()));
+        }
+    }
+    out.extend(other.into_iter().filter_map(|source| {
+        let text = source.text.to_owned();
+        seen.insert(text).then_some(source.candidate)
+    }));
+    ensure_full_span_raw(&mut out, raw_keys);
+    if emoji_enabled {
+        insert_emoji(&mut out, emoji, lexicon);
+    }
+    out
+}
+
+fn prefix_english<'a>(english: Option<&'a EnglishIndex>, raw_keys: &[u8]) -> Vec<EnglishEntry<'a>> {
+    if raw_keys.len() < 2 || !raw_keys.iter().all(u8::is_ascii_lowercase) {
+        return Vec::new();
+    }
+    english
+        .and_then(|index| {
+            std::str::from_utf8(raw_keys)
+                .ok()
+                .map(|raw| index.completions(raw, 3))
+        })
+        .unwrap_or_default()
+}
+
+fn english_candidate(entry: &EnglishEntry<'_>, key_len: usize) -> Candidate {
+    Candidate {
+        text: TextRef::Owned(entry.display.to_owned()),
+        key_span: span(key_len),
+        kind: CandidateKind::English,
+    }
+}
+
+fn candidate_text<'a>(candidate: &'a Candidate, lexicon: &'a Lexicon<'_>) -> Option<&'a str> {
+    match &candidate.text {
+        TextRef::Static { word_id } => lexicon.text(*word_id),
+        TextRef::Owned(text) => Some(text),
+    }
+}
+
+fn insert_emoji(out: &mut Vec<Candidate>, emoji: Option<&EmojiIndex>, lexicon: &Lexicon<'_>) {
+    let Some(emoji) = emoji else {
+        return;
+    };
+    let Some((index, key_span, value)) = out.iter().enumerate().find_map(|(index, candidate)| {
+        let text = candidate_text(candidate, lexicon)?;
+        let key = if candidate.kind == CandidateKind::English {
+            text.to_ascii_lowercase()
+        } else if matches!(
+            candidate.kind,
+            CandidateKind::Sentence
+                | CandidateKind::Word
+                | CandidateKind::Char
+                | CandidateKind::Completion
+        ) && text.chars().any(format::ai_contract::is_han)
+        {
+            text.to_owned()
+        } else {
+            return None;
+        };
+        emoji
+            .lookup(&key)
+            .map(|value| (index, candidate.key_span, value))
+    }) else {
+        return;
+    };
+    out.insert(
+        index + 1,
+        Candidate {
+            text: TextRef::Owned(value.to_owned()),
+            key_span,
+            kind: CandidateKind::Emoji,
+        },
+    );
+}
 pub fn assemble_with_english(
     sentences: &[Sentence],
     ranked: &[Ranked],

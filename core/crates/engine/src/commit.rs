@@ -51,12 +51,19 @@ pub fn candidate_segments(
             )
         }
         TextRef::Owned(text) => {
-            if candidate.kind == CandidateKind::English {
+            if matches!(
+                candidate.kind,
+                CandidateKind::English | CandidateKind::Emoji
+            ) {
                 return (
                     vec![CommittedSegment {
                         text: text.clone(),
                         syllables: Vec::new(),
-                        source: SegmentSource::English,
+                        source: if candidate.kind == CandidateKind::English {
+                            SegmentSource::English
+                        } else {
+                            SegmentSource::Raw
+                        },
                         selected: true,
                     }],
                     None,
@@ -172,6 +179,25 @@ mod tests {
             key_span: 0,
             kind: CandidateKind::Sentence,
         }
+    }
+
+    #[test]
+    fn emoji_candidate_commits_only_emoji_without_learning_source() {
+        let candidate = Candidate {
+            text: TextRef::Owned("👌".into()),
+            key_span: 2,
+            kind: CandidateKind::Emoji,
+        };
+        let base = sample_base_with_lm();
+        let lexicon = Lexicon::new(&base.dict, None);
+        let (segments, last) = candidate_segments(&candidate, &[], &lexicon);
+        assert_eq!(last, None);
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].text, "👌");
+        assert_eq!(segments[0].source, SegmentSource::Raw);
+        assert!(segments[0].selected);
+        assert!(segments[0].syllables.is_empty());
+        assert!(joined_word(&segments, &lexicon).is_none());
     }
 
     #[test]

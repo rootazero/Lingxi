@@ -33,7 +33,10 @@ pub(super) fn usage_delta(
         }
         delta.english.extend(part.english);
     }
-    if segments.iter().any(|s| !s.text.is_empty()) {
+    if segments
+        .iter()
+        .any(|s| !s.text.is_empty() && !(s.source == SegmentSource::Raw && s.selected))
+    {
         delta.usage.commits = 1;
     }
     delta
@@ -246,6 +249,20 @@ mod tests {
     use crate::scorer::Context;
     use crate::testkit::{FakeLearner, sample_base_with_lm, sample_dictionary, user_dictionary};
     use crate::{Base, Engine, EngineConfig, Frame, KeyEvent};
+
+    #[test]
+    fn emoji_usage_is_not_learned_or_counted_as_a_commit() {
+        let delta = super::usage_delta(
+            &[CommittedSegment {
+                text: "👌".into(),
+                syllables: Vec::new(),
+                source: SegmentSource::Raw,
+                selected: true,
+            }],
+            statistics::EnglishCommitKind::Candidate,
+        );
+        assert_eq!(delta, statistics::UsageDelta::default());
+    }
 
     #[test]
     fn usage_mixed_sources_preserve_english_kinds_at_commit_boundary() {

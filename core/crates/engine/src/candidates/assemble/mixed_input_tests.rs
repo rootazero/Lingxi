@@ -1,6 +1,8 @@
 use super::*;
 use crate::base::Base;
 use crate::candidates::sentence::Bound;
+use crate::emoji::{EMOJI_RESOURCE_HEADER, EmojiIndex};
+use crate::english::EnglishIndex;
 use crate::lexicon::user_id;
 use crate::testkit::{sample_dictionary, user_dictionary};
 
@@ -13,6 +15,24 @@ fn english(key: &str, display: &str) -> EnglishIndex {
         .as_bytes(),
     )
     .unwrap()
+}
+
+fn english_rows(rows: &[(&str, &str)]) -> EnglishIndex {
+    let mut resource = String::from(crate::english::ENGLISH_RESOURCE_HEADER);
+    for (key, display) in rows {
+        resource.push_str(&format!(
+            "\n{key}\t{display}\t9000\tmeasured\ttest\tenglish"
+        ));
+    }
+    EnglishIndex::from_bytes(resource.as_bytes()).unwrap()
+}
+
+fn emoji(rows: &[(&str, &str)]) -> EmojiIndex {
+    let mut resource = String::from(EMOJI_RESOURCE_HEADER);
+    for (word, value) in rows {
+        resource.push_str(&format!("\n{word}\t{value}"));
+    }
+    EmojiIndex::parse(&resource).unwrap()
 }
 
 fn sentence(text: &str, parts: Vec<Part>, key_span: usize, all_exact: bool) -> Sentence {
@@ -57,6 +77,176 @@ fn texts<'a>(out: &'a [Candidate], lexicon: &Lexicon<'a>) -> Vec<&'a str> {
             TextRef::Static { word_id } => lexicon.text(*word_id).unwrap(),
         })
         .collect()
+}
+
+#[test]
+fn unified_assembly_orders_english_completions_and_chinese() {
+    let base = Base::from_dictionary(user_dictionary(&[("啊", "a"), ("阿", "a")]));
+    let lexicon = Lexicon::new(&base.dict, None);
+    let ids: Vec<_> = base.dict.entries().map(|entry| entry.id).collect();
+    let ranked = [
+        ranked(ids[0], 1, false, true),
+        ranked(ids[1], 1, false, true),
+    ];
+    let out = assemble_with_resources(
+        &[],
+        &ranked,
+        &lexicon,
+        Some(&english_rows(&[
+            ("applicant", "Applicant"),
+            ("application", "Application"),
+            ("applicative", "Applicative"),
+        ])),
+        None,
+        b"applic",
+        8,
+        true,
+        true,
+    );
+    assert_eq!(
+        texts(&out, &lexicon),
+        ["Applicant", "Application", "Applicative", "啊", "阿"]
+    );
+    assert!(
+        out.iter()
+            .take(3)
+            .all(|candidate| candidate.kind == CandidateKind::English)
+    );
+    assert!(out.iter().take(3).all(|candidate| candidate.key_span == 6));
+}
+
+#[test]
+fn exact_chinese_stays_before_english_completions() {
+    let base = Base::from_dictionary(user_dictionary(&[("应用", "ying yong"), ("啊", "a")]));
+    let lexicon = Lexicon::new(&base.dict, None);
+    let applied = base
+        .dict
+        .entries()
+        .find(|entry| entry.text == "应用")
+        .unwrap()
+        .id;
+    let ah = base
+        .dict
+        .entries()
+        .find(|entry| entry.text == "啊")
+        .unwrap()
+        .id;
+    let out = assemble_with_resources(
+        &[],
+        &[ranked(applied, 6, true, true), ranked(ah, 1, false, true)],
+        &lexicon,
+        Some(&english_rows(&[
+            ("applic", "Applic"),
+            ("application", "Application"),
+        ])),
+        None,
+        b"applic",
+        8,
+        true,
+        true,
+    );
+    assert_eq!(texts(&out, &lexicon)[..3], ["应用", "Applic", "啊"]);
+}
+
+#[test]
+fn emoji_is_one_adjacent_candidate_with_independent_toggles() {
+    let base = Base::from_dictionary(user_dictionary(&[("哦", "o"), ("哈哈", "ha ha")]));
+    let lexicon = Lexicon::new(&base.dict, None);
+    let oh = base
+        .dict
+        .entries()
+        .find(|entry| entry.text == "哦")
+        .unwrap()
+        .id;
+    let haha = base
+        .dict
+        .entries()
+        .find(|entry| entry.text == "哈哈")
+        .unwrap()
+        .id;
+    let english = english_rows(&[("ok", "OK")]);
+    let emoji = emoji(&[("ok", "👌"), ("哈哈", "😄")]);
+    let out = assemble_with_resources(
+        &[],
+        &[ranked(oh, 2, false, true), ranked(haha, 4, false, true)],
+        &lexicon,
+        Some(&english),
+        Some(&emoji),
+        b"ok",
+        8,
+        true,
+        true,
+    );
+    assert_eq!(texts(&out, &lexicon), ["OK", "👌", "哦", "哈哈"]);
+    assert_eq!(
+        out.iter()
+            .filter(|candidate| candidate.kind == CandidateKind::Emoji)
+            .count(),
+        1
+    );
+
+    let no_english = assemble_with_resources(
+        &[],
+        &[ranked(oh, 2, false, true)],
+        &lexicon,
+        Some(&english),
+        Some(&emoji),
+        b"ok",
+        8,
+        false,
+        true,
+    );
+    assert!(
+        no_english
+            .iter()
+            .all(|candidate| candidate.kind != CandidateKind::English)
+    );
+    assert!(
+        no_english
+            .iter()
+            .all(|candidate| candidate.kind != CandidateKind::Emoji)
+    );
+
+    let no_emoji = assemble_with_resources(
+        &[],
+        &[ranked(oh, 2, false, true)],
+        &lexicon,
+        Some(&english),
+        Some(&emoji),
+        b"ok",
+        8,
+        true,
+        false,
+    );
+    assert!(
+        no_emoji
+            .iter()
+            .all(|candidate| candidate.kind != CandidateKind::Emoji)
+    );
+}
+
+#[test]
+fn emoji_skips_raw_and_is_adjacent_to_mapped_source() {
+    let base = Base::from_dictionary(user_dictionary(&[("哈哈", "ha ha")]));
+    let lexicon = Lexicon::new(&base.dict, None);
+    let id = base.dict.entries().next().unwrap().id;
+    let raw = sentence("raw", vec![Part::Raw("raw".into())], 3, false);
+    let out = assemble_with_resources(
+        &[raw],
+        &[ranked(id, 4, false, true)],
+        &lexicon,
+        None,
+        Some(&emoji(&[("哈哈", "😄")])),
+        b"haha",
+        1,
+        true,
+        true,
+    );
+    assert!(
+        out.iter()
+            .any(|candidate| candidate.kind == CandidateKind::Emoji)
+    );
+    assert_eq!(out[2].kind, CandidateKind::Emoji);
 }
 
 #[test]

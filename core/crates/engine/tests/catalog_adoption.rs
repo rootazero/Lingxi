@@ -280,6 +280,68 @@ fn rejects_invalid_snapshot_without_mutating_engine() {
 }
 
 #[test]
+fn reload_catalog_adopts_catalog_and_same_content_is_a_noop() {
+    let temp = tempfile::tempdir().unwrap();
+    write_lexicon(temp.path(), "base", LexiconKind::Base, "base.tsv", BASE_TSV);
+    write_lexicon(
+        temp.path(),
+        "domain",
+        LexiconKind::Domain,
+        "domain.lx",
+        "域词\tyu ci\t9000\n",
+    );
+    let mut catalog = LexiconCatalog::new(temp.path()).unwrap();
+    catalog.enable(&LexiconId::parse("base").unwrap()).unwrap();
+    catalog
+        .enable(&LexiconId::parse("domain").unwrap())
+        .unwrap();
+
+    let mut engine = Engine::new(
+        Base::from_tsv(BASE_TSV).unwrap(),
+        EngineConfig::new(InputScheme::QuanPin),
+    );
+    engine.reload_catalog(temp.path()).unwrap();
+    type_keys(&mut engine, b"yuci");
+    assert!(texts(&engine).iter().any(|text| text == "域词"));
+
+    let before = engine.frame();
+    let before_revision = engine.l2_registration_stamp().composition_revision;
+    let returned = engine.reload_catalog(temp.path()).unwrap();
+    assert_eq!(returned, before);
+    assert_eq!(engine.frame(), before);
+    assert_eq!(
+        engine.l2_registration_stamp().composition_revision,
+        before_revision
+    );
+}
+
+#[test]
+fn reload_catalog_failure_preserves_engine_state() {
+    let temp = tempfile::tempdir().unwrap();
+    write_lexicon(temp.path(), "base", LexiconKind::Base, "base.tsv", BASE_TSV);
+    let mut catalog = LexiconCatalog::new(temp.path()).unwrap();
+    catalog.enable(&LexiconId::parse("base").unwrap()).unwrap();
+
+    let mut engine = Engine::new(
+        Base::from_tsv(BASE_TSV).unwrap(),
+        EngineConfig::new(InputScheme::QuanPin),
+    );
+    engine.reload_catalog(temp.path()).unwrap();
+    type_keys(&mut engine, b"ni");
+    let before = engine.frame();
+    let before_revision = engine.l2_registration_stamp().composition_revision;
+
+    let missing = tempfile::tempdir().unwrap().keep();
+    let error = engine.reload_catalog(&missing).unwrap_err();
+    assert!(matches!(error, Error::InvalidSnapshot(_)));
+    assert_eq!(engine.frame(), before);
+    assert_eq!(
+        engine.l2_registration_stamp().composition_revision,
+        before_revision
+    );
+}
+
+#[test]
 fn catalog_snapshot_round_trips_into_engine() {
     let temp = tempfile::tempdir().unwrap();
     write_lexicon(temp.path(), "base", LexiconKind::Base, "base.tsv", BASE_TSV);

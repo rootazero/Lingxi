@@ -9,11 +9,9 @@ mod preview;
 use std::path::Path;
 use std::sync::Arc;
 
-use dict::WordId;
+use dict::{LexiconCatalog, LexiconSnapshot, WordId};
 use pinyin::quanpin::SEPARATOR_KEY;
 use pinyin::{FuzzyMask, InputScheme};
-
-use dict::LexiconSnapshot;
 
 use crate::base::Base;
 use crate::candidates::assemble::{
@@ -172,6 +170,11 @@ impl Engine {
         Ok(frame)
     }
 
+    pub fn reload_catalog(&mut self, root: &Path) -> Result<Frame, Error> {
+        let catalog = LexiconCatalog::new(root)?;
+        let snapshot = catalog.snapshot();
+        self.reload_snapshot(root, snapshot.as_ref())
+    }
     pub fn config(&self) -> &EngineConfig {
         &self.config
     }

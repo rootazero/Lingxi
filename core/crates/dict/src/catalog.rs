@@ -1,9 +1,8 @@
 //! 词库运行时目录：已验证资源的不可变快照，加上导入 / 启用 / 禁用 / 隔离删除。
 //!
-//! 这一层只管理“哪些资源存在、哪些启用、当前 generation 是多少”。它**不**替换
-//! `engine::Engine` 的 base：现有宿主仍在 create 时加载单一 base，热替换要等宿主重建
-//! Engine（读取 `snapshot()` 的 `Arc` 与 generation）后才成立。这里的 API 因此只承诺
-//! 文件系统与快照的一致性，不承诺运行时引擎已切换。
+//! 这一层只管理“哪些资源存在、哪些启用、当前 generation 是多少”。它不直接替换
+//! `engine::Engine` 的 base；`Engine::reload_catalog` 负责把这里发现的不可变快照采纳到
+//! 运行中的引擎。这里的 API 只承诺文件系统与快照的一致性，不承诺调用方已经完成运行时切换。
 
 use std::collections::BTreeSet;
 use std::fs;

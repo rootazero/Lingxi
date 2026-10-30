@@ -302,6 +302,51 @@ fn reload_catalog_adopts_domain_and_same_content_is_a_noop() {
 }
 
 #[test]
+fn reload_catalog_preserves_english_and_emoji_resources() {
+    let (_legacy_dir, legacy_dict) = sample_dict();
+    let resources = tempfile::tempdir().unwrap();
+    let english_path = resources.path().join("english.tsv");
+    std::fs::write(
+        &english_path,
+        format!(
+            "{}\nok\tok\t1\tmeasured\ttest\ttest\n",
+            engine::english::ENGLISH_RESOURCE_HEADER
+        ),
+    )
+    .unwrap();
+    let emoji_path = resources.path().join("emoji.tsv");
+    std::fs::write(
+        &emoji_path,
+        format!("{}\nok\t👌\n", engine::emoji::EMOJI_RESOURCE_HEADER),
+    )
+    .unwrap();
+    let mut cfg = config(&legacy_dict, None, 9, 0);
+    cfg.english_path = lx_bytes(english_path.to_str().unwrap());
+    cfg.emoji_path = lx_bytes(emoji_path.to_str().unwrap());
+    let host = create_host(&cfg);
+
+    let catalog_dir = tempfile::tempdir().unwrap();
+    write_catalog_resource(
+        catalog_dir.path(),
+        "base",
+        LexiconKind::Base,
+        "base.tsv",
+        SAMPLE_TSV,
+    );
+    configure_catalog(catalog_dir.path(), false);
+    assert_eq!(
+        unsafe { lx_host_reload_catalog(host, lx_bytes(catalog_dir.path().to_str().unwrap())) },
+        LxStatus::Ok
+    );
+    let frame = feed_chars(host, "ok");
+    let texts = unsafe { candidate_texts(frame) };
+    assert!(texts.iter().any(|text| text == "ok"));
+    assert!(texts.iter().any(|text| text == "👌"));
+
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
 fn reload_catalog_failure_preserves_frame_generation_and_source_path() {
     let (_legacy_dir, legacy_dict) = sample_dict();
     let cfg = config(&legacy_dict, None, 9, 0);

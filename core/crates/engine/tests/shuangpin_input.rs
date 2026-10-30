@@ -7,8 +7,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use engine::testkit::FakeLearner;
 use engine::{
-    Base, Dictionary, EMOJI_RESOURCE_HEADER, ENGLISH_RESOURCE_HEADER, EmojiIndex, Engine,
-    EngineConfig, EnglishIndex, Frame, InputScheme, KeyEvent, syllable_id,
+    Base, CandidateKind, Dictionary, EMOJI_RESOURCE_HEADER, ENGLISH_RESOURCE_HEADER, EmojiIndex,
+    Engine, EngineConfig, EnglishIndex, Frame, InputScheme, KeyEvent, syllable_id,
 };
 use pinyin::shuangpin::table_for_name;
 
@@ -401,10 +401,13 @@ fn fallback_full_span_chinese_precedes_exact_english_and_its_emoji() {
         EngineConfig::new(InputScheme::by_name("xiaohe").unwrap()),
     );
     type_keys(&mut engine, b"in");
-    let candidates = texts(&engine, &engine.frame());
+    let frame = engine.frame();
+    let candidates = texts(&engine, &frame);
     let english = candidates.iter().position(|text| text == "in").unwrap();
     assert_eq!(candidates[0], "常年");
+    assert_eq!(frame.candidates[0].kind, CandidateKind::Word);
     assert_eq!(candidates[1], "🕰️");
+    assert_eq!(frame.candidates[1].kind, CandidateKind::Emoji);
     assert!(english > 1, "{candidates:?}");
 }
 

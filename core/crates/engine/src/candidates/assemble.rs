@@ -9,6 +9,28 @@ use crate::english::{EnglishEntry, EnglishFrequency, EnglishIndex};
 use crate::lexicon::Lexicon;
 use crate::types::{Candidate, CandidateKind, TextRef};
 
+#[derive(Clone, Copy)]
+enum CandidatePolicy {
+    Normal,
+    ShuangpinFallback,
+}
+
+struct CandidateSource<'a> {
+    text: &'a str,
+    candidate: Candidate,
+    exact_word: bool,
+    full_span_chinese: bool,
+}
+
+struct CandidatePool<'a> {
+    entries: Vec<CandidateSource<'a>>,
+}
+
+struct OrderedCandidates {
+    priority: Vec<Candidate>,
+    other: Vec<Candidate>,
+}
+
 pub const ENGLISH_SOURCE_PENALTY: f32 = -3.0;
 
 /// Unified score contribution for the exact English tier. Rank fallback deliberately
@@ -40,7 +62,7 @@ pub fn assemble_with_resources(
         raw_keys,
         english_candidates_enabled,
         emoji_candidates_enabled,
-        false,
+        CandidatePolicy::Normal,
     )
 }
 
@@ -63,7 +85,7 @@ pub fn assemble_shuangpin_fallback_with_resources(
         raw_keys,
         english_candidates_enabled,
         emoji_candidates_enabled,
-        true,
+        CandidatePolicy::ShuangpinFallback,
     )
 }
 
@@ -77,15 +99,9 @@ fn assemble_with_resources_policy(
     raw_keys: &[u8],
     english_candidates_enabled: bool,
     emoji_candidates_enabled: bool,
-    prioritize_full_span_chinese: bool,
+    policy: CandidatePolicy,
 ) -> Vec<Candidate> {
-    let mut entries = merged_entries(sentences, ranked, lexicon, raw_keys.len());
-    if prioritize_full_span_chinese {
-        for source in &mut entries {
-            source.full_span_chinese = usize::from(source.candidate.key_span) == raw_keys.len()
-                && source.text.chars().any(format::ai_contract::is_han);
-        }
-    }
+    let pool = assemble_sources(sentences, ranked, lexicon, raw_keys.len());
     let exact = english_candidates_enabled
         .then(|| exact_english(english, raw_keys))
         .flatten();
@@ -94,9 +110,8 @@ fn assemble_with_resources_policy(
     } else {
         Vec::new()
     };
-    // `merged_entries` already dedupes L1 by text, so only the (at most four) English
-    // displays need checking: against exact Chinese words and against each other.
-    let exact_texts = entries
+    let exact_texts = pool
+        .entries
         .iter()
         .filter(|source| source.exact_word)
         .map(|source| source.text)
@@ -109,24 +124,67 @@ fn assemble_with_resources_policy(
             english_candidates.push(english_candidate(&entry, raw_keys.len()));
         }
     }
-    let mut out = if english_candidates.is_empty() {
-        entries.into_iter().map(|source| source.candidate).collect()
-    } else {
-        let (priority_chinese, other): (Vec<_>, Vec<_>) = entries
+    let ordered = apply_policy(
+        pool,
+        policy,
+        raw_keys.len(),
+        &english_texts,
+        !english_candidates.is_empty(),
+    );
+    insert_resources(
+        ordered,
+        english_candidates,
+        emoji,
+        lexicon,
+        raw_keys,
+        emoji_candidates_enabled,
+    )
+}
+
+fn apply_policy(
+    mut pool: CandidatePool<'_>,
+    policy: CandidatePolicy,
+    full_span: usize,
+    english_texts: &[&str],
+    has_english: bool,
+) -> OrderedCandidates {
+    if matches!(policy, CandidatePolicy::ShuangpinFallback) {
+        for source in &mut pool.entries {
+            source.full_span_chinese = usize::from(source.candidate.key_span) == full_span
+                && source.text.chars().any(format::ai_contract::is_han);
+        }
+    }
+    let (priority, other): (Vec<_>, Vec<_>) = if has_english {
+        pool.entries
             .into_iter()
-            .partition(|source| source.full_span_chinese);
-        priority_chinese
+            .partition(|source| source.full_span_chinese)
+    } else {
+        (Vec::new(), pool.entries)
+    };
+    OrderedCandidates {
+        priority: priority
             .into_iter()
             .map(|source| source.candidate)
-            .chain(english_candidates)
-            .chain(
-                other
-                    .into_iter()
-                    .filter(|source| !english_texts.contains(&source.text))
-                    .map(|source| source.candidate),
-            )
-            .collect()
-    };
+            .collect(),
+        other: other
+            .into_iter()
+            .filter(|source| !english_texts.contains(&source.text))
+            .map(|source| source.candidate)
+            .collect(),
+    }
+}
+
+fn insert_resources(
+    ordered: OrderedCandidates,
+    english_candidates: Vec<Candidate>,
+    emoji: Option<&EmojiIndex>,
+    lexicon: &Lexicon<'_>,
+    raw_keys: &[u8],
+    emoji_candidates_enabled: bool,
+) -> Vec<Candidate> {
+    let mut out = ordered.priority;
+    out.extend(english_candidates);
+    out.extend(ordered.other);
     ensure_full_span_raw(&mut out, raw_keys);
     if emoji_candidates_enabled {
         insert_emoji(&mut out, emoji, lexicon, raw_keys.len());
@@ -239,63 +297,40 @@ fn exact_english<'a>(
     english?.lookup(std::str::from_utf8(raw_keys).ok()?)
 }
 
-pub fn assemble(
-    sentences: &[Sentence],
-    ranked: &[Ranked],
-    lexicon: &Lexicon<'_>,
-) -> Vec<Candidate> {
-    let full_span = sentences
-        .iter()
-        .map(|s| s.key_span)
-        .chain(ranked.iter().map(|r| r.key_span))
-        .max()
-        .unwrap_or(0);
-    merged_entries(sentences, ranked, lexicon, full_span)
-        .into_iter()
-        .map(|s| s.candidate)
-        .collect()
-}
-
-struct Source<'a> {
-    text: &'a str,
-    candidate: Candidate,
-    exact_word: bool,
-    full_span_chinese: bool,
-}
-fn merged_entries<'a>(
+fn assemble_sources<'a>(
     sentences: &'a [Sentence],
     ranked: &[Ranked],
     lexicon: &'a Lexicon<'a>,
     full_span: usize,
-) -> Vec<Source<'a>> {
-    let mut out: Vec<Source<'a>> = Vec::new();
+) -> CandidatePool<'a> {
+    let mut entries: Vec<CandidateSource<'a>> = Vec::new();
     let mut taken: HashMap<&str, usize> = HashMap::new();
     let sources = sentences
         .iter()
-        .filter_map(|s| sentence_source(s, lexicon, full_span))
+        .filter_map(|sentence| sentence_source(sentence, lexicon, full_span))
         .chain(
             ranked
                 .iter()
-                .filter_map(|r| ranked_source(r, lexicon, full_span)),
+                .filter_map(|ranked| ranked_source(ranked, lexicon, full_span)),
         );
     for source in sources {
         if let Some(&at) = taken.get(source.text) {
-            if source.exact_word && !out[at].exact_word {
-                out[at] = source;
+            if source.exact_word && !entries[at].exact_word {
+                entries[at] = source;
             }
             continue;
         }
-        taken.insert(source.text, out.len());
-        out.push(source);
+        taken.insert(source.text, entries.len());
+        entries.push(source);
     }
-    out
+    CandidatePool { entries }
 }
 
 fn sentence_source<'a>(
     sentence: &'a Sentence,
     lexicon: &Lexicon<'a>,
     full_span: usize,
-) -> Option<Source<'a>> {
+) -> Option<CandidateSource<'a>> {
     if sentence.parts.iter().any(|p| matches!(p, Part::Raw(_)))
         && sentence.parts.iter().any(|p| matches!(p, Part::Word(_)))
     {
@@ -307,7 +342,7 @@ fn sentence_source<'a>(
         && matches!(candidate.text, TextRef::Static { .. })
         && sentence.text.chars().any(format::ai_contract::is_han);
     let full_span_chinese = exact_word;
-    Some(Source {
+    Some(CandidateSource {
         text: &sentence.text,
         candidate,
         exact_word,
@@ -315,14 +350,18 @@ fn sentence_source<'a>(
     })
 }
 
-fn ranked_source<'a>(r: &Ranked, lexicon: &'a Lexicon<'a>, full_span: usize) -> Option<Source<'a>> {
+fn ranked_source<'a>(
+    r: &Ranked,
+    lexicon: &'a Lexicon<'a>,
+    full_span: usize,
+) -> Option<CandidateSource<'a>> {
     let text = lexicon.text(r.word_id)?;
     let exact_word = r.exact
         && r.complete
         && r.key_span == full_span
         && text.chars().any(format::ai_contract::is_han);
     let full_span_chinese = exact_word;
-    Some(Source {
+    Some(CandidateSource {
         text,
         candidate: Candidate {
             text: TextRef::Static { word_id: r.word_id },
@@ -332,6 +371,24 @@ fn ranked_source<'a>(r: &Ranked, lexicon: &'a Lexicon<'a>, full_span: usize) -> 
         exact_word,
         full_span_chinese,
     })
+}
+
+pub fn assemble(
+    sentences: &[Sentence],
+    ranked: &[Ranked],
+    lexicon: &Lexicon<'_>,
+) -> Vec<Candidate> {
+    let full_span = sentences
+        .iter()
+        .map(|s| s.key_span)
+        .chain(ranked.iter().map(|r| r.key_span))
+        .max()
+        .unwrap_or(0);
+    assemble_sources(sentences, ranked, lexicon, full_span)
+        .entries
+        .into_iter()
+        .map(|source| source.candidate)
+        .collect()
 }
 
 /// 补全（非完整匹配）→ `Completion`；单音节 → `Char`；其余 → `Word`。

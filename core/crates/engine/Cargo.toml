@@ -25,3 +25,11 @@ thiserror.workspace = true
 engine = { path = ".", features = ["testkit"] }
 proptest.workspace = true
 tempfile.workspace = true
+
+[[test]]
+name = "predictions"
+path = "tests/predictions.rs"
+
+[[test]]
+name = "reload_base_contract"
+path = "tests/reload_base_contract.rs"

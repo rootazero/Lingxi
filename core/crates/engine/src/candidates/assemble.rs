@@ -31,7 +31,61 @@ pub fn assemble_with_resources(
     english_candidates_enabled: bool,
     emoji_candidates_enabled: bool,
 ) -> Vec<Candidate> {
-    let entries = merged_entries(sentences, ranked, lexicon, raw_keys.len());
+    assemble_with_resources_policy(
+        sentences,
+        ranked,
+        lexicon,
+        english,
+        emoji,
+        raw_keys,
+        english_candidates_enabled,
+        emoji_candidates_enabled,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn assemble_shuangpin_fallback_with_resources(
+    ranked: &[Ranked],
+    lexicon: &Lexicon<'_>,
+    english: Option<&EnglishIndex>,
+    emoji: Option<&EmojiIndex>,
+    raw_keys: &[u8],
+    english_candidates_enabled: bool,
+    emoji_candidates_enabled: bool,
+) -> Vec<Candidate> {
+    assemble_with_resources_policy(
+        &[],
+        ranked,
+        lexicon,
+        english,
+        emoji,
+        raw_keys,
+        english_candidates_enabled,
+        emoji_candidates_enabled,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assemble_with_resources_policy(
+    sentences: &[Sentence],
+    ranked: &[Ranked],
+    lexicon: &Lexicon<'_>,
+    english: Option<&EnglishIndex>,
+    emoji: Option<&EmojiIndex>,
+    raw_keys: &[u8],
+    english_candidates_enabled: bool,
+    emoji_candidates_enabled: bool,
+    prioritize_full_span_chinese: bool,
+) -> Vec<Candidate> {
+    let mut entries = merged_entries(sentences, ranked, lexicon, raw_keys.len());
+    if prioritize_full_span_chinese {
+        for source in &mut entries {
+            source.full_span_chinese = usize::from(source.candidate.key_span) == raw_keys.len()
+                && source.text.chars().any(format::ai_contract::is_han);
+        }
+    }
     let exact = english_candidates_enabled
         .then(|| exact_english(english, raw_keys))
         .flatten();

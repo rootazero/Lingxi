@@ -13,9 +13,11 @@ use pinyin::quanpin::SEPARATOR_KEY;
 use pinyin::{FuzzyMask, InputScheme};
 
 use crate::base::Base;
-use crate::candidates::assemble::assemble_with_resources;
+use crate::candidates::assemble::{
+    assemble_shuangpin_fallback_with_resources, assemble_with_resources,
+};
 use crate::candidates::completion::completions;
-use crate::candidates::prefix::{merge, rank};
+use crate::candidates::prefix::{merge, rank, shuangpin_fallback_rank};
 use crate::candidates::sentence::{Sentence, sentences};
 use crate::commit::{LastWord, candidate_segments, raw_segment};
 use crate::composition::{Composition, Push, Segment, is_composition_key};
@@ -519,7 +521,40 @@ impl Engine {
             self.config.english_candidates_enabled,
             self.config.emoji_candidates_enabled,
         );
+        if !candidates.iter().any(|candidate| {
+            matches!(
+                candidate.kind,
+                CandidateKind::Sentence
+                    | CandidateKind::Word
+                    | CandidateKind::Char
+                    | CandidateKind::Completion
+            )
+        }) && let Some(fallback) = self.shuangpin_fallback_candidates(&scorer, &lexicon, keys)
+        {
+            return (Vec::new(), fallback);
+        }
         (sentences, candidates)
+    }
+
+    fn shuangpin_fallback_candidates(
+        &self,
+        scorer: &Scorer<'_>,
+        lexicon: &Lexicon<'_>,
+        keys: &[u8],
+    ) -> Option<Vec<Candidate>> {
+        let fallback = shuangpin_fallback_rank(scorer, &self.config, keys, self.context());
+        if fallback.is_empty() {
+            return None;
+        }
+        Some(assemble_shuangpin_fallback_with_resources(
+            &fallback,
+            lexicon,
+            self.base.english.as_ref(),
+            self.base.emoji.as_ref(),
+            keys,
+            self.config.english_candidates_enabled,
+            self.config.emoji_candidates_enabled,
+        ))
     }
 
     fn context_word(&self) -> Option<WordId> {

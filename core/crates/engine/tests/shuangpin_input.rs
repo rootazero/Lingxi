@@ -5,7 +5,11 @@
 //! 真能解出音节时才进入合成；其余一切位置（起始、已成键对之后再按、全拼与不用 `;` 的方案）
 //! 都必须原样留给宿主，引擎状态不动。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use engine::{Base, Dictionary, Engine, EngineConfig, Frame, InputScheme, KeyEvent, syllable_id};
+use engine::testkit::FakeLearner;
+use engine::{
+    Base, Dictionary, EMOJI_RESOURCE_HEADER, ENGLISH_RESOURCE_HEADER, EmojiIndex, Engine,
+    EngineConfig, EnglishIndex, Frame, InputScheme, KeyEvent, syllable_id,
+};
 use pinyin::shuangpin::table_for_name;
 
 /// 只用这几个词：`明`/`名`/`命` 同音（ming），`你好`/`你`/`好` 覆盖二级与部分选择。
@@ -258,6 +262,231 @@ fn switching_scheme_clears_composition_and_keeps_last_commit() {
         Some("你好"),
         "`last_commit` 不因切换方案丢失"
     );
+}
+
+const FALLBACK_TSV: &str = "\
+阿婆\ta po\t9000
+阿潘\ta pan\t8000
+阿片\ta pian\t7000
+啊\ta\t6000
+常年\tchang nian\t9000
+承诺\tcheng nuo\t8000
+车内\tche nei\t7000
+成年\tcheng nian\t6000
+吃奶\tchi nai\t5000
+潮男\tchao nan\t4000
+产品\tchan pin\t9500
+回程\thui cheng\t9000
+你好\tni hao\t8500
+你\tni\t8000
+";
+
+fn fallback_engine() -> Engine {
+    let dict = Dictionary::parse_tsv(FALLBACK_TSV).expect("fallback fixture tsv parses");
+    Engine::new(
+        Base::from_dictionary(dict),
+        EngineConfig::new(InputScheme::by_name("xiaohe").unwrap()),
+    )
+}
+
+#[test]
+fn zero_chinese_candidates_fall_back_for_jianpin_on_and_off() {
+    for enabled in [false, true] {
+        let mut engine = fallback_engine();
+        engine.set_jianpin_enabled(enabled);
+        type_keys(&mut engine, b"ap");
+        let frame = engine.frame();
+        let candidates = texts(&engine, &frame);
+        assert!(
+            candidates.contains(&"阿婆".to_string()),
+            "{enabled}: {candidates:?}"
+        );
+        assert!(
+            candidates.contains(&"阿潘".to_string()),
+            "{enabled}: {candidates:?}"
+        );
+        assert_eq!(candidates.first().map(String::as_str), Some("阿婆"));
+        assert_eq!(frame.candidates[0].key_span, 2);
+
+        engine.handle(KeyEvent::Escape);
+        type_keys(&mut engine, b"in");
+        let frame = engine.frame();
+        let candidates = texts(&engine, &frame);
+        assert!(
+            candidates.contains(&"常年".to_string()),
+            "{enabled}: {candidates:?}"
+        );
+        assert!(
+            candidates.contains(&"承诺".to_string()),
+            "{enabled}: {candidates:?}"
+        );
+        assert_eq!(candidates.first().map(String::as_str), Some("常年"));
+        assert_eq!(frame.candidates[0].key_span, 2);
+    }
+}
+
+#[test]
+fn every_shuangpin_scheme_uses_its_own_single_key_fallback() {
+    for scheme in ALL_SCHEMES.iter().skip(1) {
+        let dict = Dictionary::parse_tsv(FALLBACK_TSV).unwrap();
+        let mut engine = Engine::new(
+            Base::from_dictionary(dict),
+            EngineConfig::new(InputScheme::by_name(scheme).unwrap()),
+        );
+        engine.set_jianpin_enabled(false);
+        type_keys(&mut engine, b"ap");
+        assert_eq!(first_text(&engine).as_deref(), Some("阿婆"), "{scheme}");
+    }
+}
+
+#[test]
+fn valid_pair_without_dictionary_result_uses_fallback() {
+    let mut engine = fallback_engine();
+    type_keys(&mut engine, b"hc");
+    assert_eq!(first_text(&engine).as_deref(), Some("回程"));
+}
+
+#[test]
+fn normal_chinese_candidates_suppress_fallback() {
+    let mut complete = fallback_engine();
+    type_keys(&mut complete, b"nihc");
+    assert_eq!(texts(&complete, &complete.frame()), ["你好", "你"]);
+
+    let dict = Dictionary::parse_tsv("你\tni\t8000\n回程\thui cheng\t9000\n").unwrap();
+    let mut partial = Engine::new(
+        Base::from_dictionary(dict),
+        EngineConfig::new(InputScheme::by_name("xiaohe").unwrap()),
+    );
+    type_keys(&mut partial, b"nihc");
+    assert_eq!(texts(&partial, &partial.frame()), ["nihc", "你"]);
+}
+
+#[test]
+fn fallback_chinese_precedes_english_and_quanpin_stays_unchanged() {
+    let resource = format!("{ENGLISH_RESOURCE_HEADER}\nin\tin\t5000\tfixture\tfixture\tfixture\n");
+    let dict = Dictionary::parse_tsv(FALLBACK_TSV).unwrap();
+    let mut engine = Engine::new(
+        Base::from_dictionary(dict)
+            .with_english(EnglishIndex::from_bytes(resource.as_bytes()).unwrap()),
+        EngineConfig::new(InputScheme::by_name("xiaohe").unwrap()),
+    );
+    type_keys(&mut engine, b"in");
+    let candidates = texts(&engine, &engine.frame());
+    let chinese = candidates.iter().position(|text| text == "常年").unwrap();
+    let english = candidates.iter().position(|text| text == "in").unwrap();
+    assert!(chinese < english, "{candidates:?}");
+
+    let dict = Dictionary::parse_tsv(FALLBACK_TSV).unwrap();
+    let mut quanpin = Engine::new(
+        Base::from_dictionary(dict),
+        EngineConfig::new(InputScheme::QuanPin),
+    );
+    quanpin.set_jianpin_enabled(false);
+    type_keys(&mut quanpin, b"nh");
+    assert!(!texts(&quanpin, &quanpin.frame()).contains(&"你好".to_string()));
+}
+
+#[test]
+fn fallback_full_span_chinese_precedes_exact_english_and_its_emoji() {
+    let english = EnglishIndex::from_bytes(
+        format!("{ENGLISH_RESOURCE_HEADER}\nin\tin\t5000\tfixture\tfixture\tfixture\n").as_bytes(),
+    )
+    .unwrap();
+    let emoji = EmojiIndex::parse(&format!("{EMOJI_RESOURCE_HEADER}\nin\t🤖\n常年\t🕰️\n")).unwrap();
+    let dict = Dictionary::parse_tsv(FALLBACK_TSV).unwrap();
+    let mut engine = Engine::new(
+        Base::from_dictionary(dict)
+            .with_english(english)
+            .with_emoji(emoji),
+        EngineConfig::new(InputScheme::by_name("xiaohe").unwrap()),
+    );
+    type_keys(&mut engine, b"in");
+    let candidates = texts(&engine, &engine.frame());
+    let english = candidates.iter().position(|text| text == "in").unwrap();
+    assert_eq!(candidates[0], "常年");
+    assert_eq!(candidates[1], "🕰️");
+    assert!(english > 1, "{candidates:?}");
+}
+
+#[test]
+fn fallback_full_span_chinese_precedes_multiple_english_completions() {
+    let english = EnglishIndex::from_bytes(
+        format!(
+            "{ENGLISH_RESOURCE_HEADER}\nipad\tipad\t5000\tfixture\tfixture\tfixture\niphone\tiphone\t4000\tfixture\tfixture\tfixture\n"
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let dict = Dictionary::parse_tsv(FALLBACK_TSV).unwrap();
+    let mut engine = Engine::new(
+        Base::from_dictionary(dict).with_english(english),
+        EngineConfig::new(InputScheme::by_name("xiaohe").unwrap()),
+    );
+    type_keys(&mut engine, b"ip");
+    let candidates = texts(&engine, &engine.frame());
+    assert_eq!(candidates.first().map(String::as_str), Some("产品"));
+    assert!(candidates.iter().position(|text| text == "ipad").unwrap() > 0);
+    assert!(candidates.iter().position(|text| text == "iphone").unwrap() > 0);
+}
+
+#[test]
+fn fallback_selection_learning_and_raw_enter_keep_contracts() {
+    let learner = FakeLearner::default();
+    let log = learner.log.clone();
+    let mut engine = fallback_engine().with_learner(Box::new(learner));
+    type_keys(&mut engine, b"ap");
+    let frame = engine.handle(KeyEvent::Space);
+    assert_eq!(frame.commit.as_deref(), Some("阿婆"));
+    let commits = log.commits();
+    assert_eq!(commits.len(), 1);
+    assert_eq!(commits[0].segments.len(), 1);
+    assert_eq!(commits[0].segments[0].text, "阿婆");
+    assert_eq!(
+        commits[0].segments[0].syllables,
+        [syllable_id("a").unwrap(), syllable_id("po").unwrap()]
+    );
+    assert!(commits[0].segments[0].selected);
+
+    type_keys(&mut engine, b"ap");
+    assert_eq!(engine.handle(KeyEvent::Enter).commit.as_deref(), Some("ap"));
+    type_keys(&mut engine, b"in");
+    assert_eq!(engine.handle(KeyEvent::Enter).commit.as_deref(), Some("in"));
+    assert_eq!(log.commits().len(), 1, "Raw Enter 不产生中文学习");
+
+    type_keys(&mut engine, b"ap");
+    let frame = engine.frame();
+    let index = frame
+        .candidates
+        .iter()
+        .position(|candidate| engine.resolve(&candidate.text) == "啊")
+        .expect("回退候选含单键的啊");
+    let frame = engine.handle(KeyEvent::Select(index as u32));
+    assert_eq!(frame.commit, None);
+    assert_eq!(engine.segment_count(), 1);
+    assert_eq!(engine.keys(), b"p");
+    assert_eq!(
+        engine.handle(KeyEvent::Enter).commit.as_deref(),
+        Some("啊p")
+    );
+    assert_eq!(
+        log.commits().len(),
+        1,
+        "部分选择后 Raw Enter 不另造中文学习"
+    );
+}
+
+#[test]
+fn failed_fallback_preserves_raw_and_never_panics() {
+    let mut engine = fallback_engine();
+    type_keys(&mut engine, b"inz");
+    assert!(texts(&engine, &engine.frame()).contains(&"inz".to_string()));
+    engine.handle(KeyEvent::Escape);
+    type_keys(&mut engine, b"'");
+    assert_eq!(texts(&engine, &engine.frame()), ["'"]);
+    engine.handle(KeyEvent::Escape);
+    type_keys(&mut engine, b"1");
+    assert!(engine.keys().is_empty());
+    assert!(engine.frame().candidates.is_empty());
 }
 
 #[test]

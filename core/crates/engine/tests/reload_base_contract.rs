@@ -103,6 +103,27 @@ fn reload_base_invalidates_pending_composition_and_l2_registration() {
     assert!(engine.composition_snapshot().is_err());
     assert!(engine.last_commit().is_none());
     assert!(engine.preview_l2_candidate(ids[0]).is_err());
+
+    type_keys(&mut engine, b"nihao");
+    assert!(matches!(
+        engine.composition_snapshot(),
+        Err(engine::commit_preview::CommitPreviewError::InvalidParseProof)
+    ));
+    engine.set_commit_target(
+        DocumentAnchor {
+            document_id: digest(b"document"),
+            document_revision: 1,
+            target_prefix_utf8_digest: digest(b"prefix"),
+            target_suffix_utf8_digest: digest(b"suffix"),
+        },
+        CursorAnchor {
+            document_id: digest(b"document"),
+            utf16_offset: 0,
+            selection_empty: true,
+            surrounding_utf8_digest: digest(b"surrounding"),
+        },
+    );
+    assert!(engine.composition_snapshot().is_ok());
 }
 
 #[test]

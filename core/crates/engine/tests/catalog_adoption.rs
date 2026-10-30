@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use dict::{LexiconId, LexiconKind, LexiconManifest, LexiconSnapshot};
+use dict::{LexiconCatalog, LexiconId, LexiconKind, LexiconManifest, LexiconSnapshot};
 use engine::testkit::FakeLearner;
 use engine::{Base, CandidateKind, Engine, EngineConfig, Error, InputScheme, KeyEvent};
 
@@ -34,11 +34,14 @@ fn manifest(id: &str, kind: LexiconKind, file_name: &str) -> LexiconManifest {
 fn write_lexicon(root: &Path, id: &str, kind: LexiconKind, file_name: &str, text: &str) {
     let dir = root.join(id);
     fs::create_dir_all(&dir).unwrap();
-    fs::write(
-        dir.join("manifest.json"),
-        manifest(id, kind, file_name).to_json_string(),
-    )
-    .unwrap();
+    let entry_count = dict::tsv::parse_tsv(text)
+        .map(|entries| entries.len())
+        .unwrap_or(0);
+    let manifest_json = manifest(id, kind, file_name).to_json_string().replace(
+        "\"entry_count\": 0",
+        &format!("\"entry_count\": {entry_count}"),
+    );
+    fs::write(dir.join("manifest.json"), manifest_json).unwrap();
     let path = dir.join(file_name);
     if file_name.ends_with(".lx") {
         dict::Dictionary::parse_tsv(text)
@@ -136,8 +139,13 @@ fn adopts_base_domains_and_same_content_is_a_noop() {
     type_keys(&mut engine, b"lingci");
     assert!(texts(&engine).iter().any(|text| text == "另词"));
     let before_noop = engine.frame();
+    let before_noop_revision = engine.l2_registration_stamp().composition_revision;
     engine.reload_snapshot(temp.path(), &second).unwrap();
     assert_eq!(engine.frame().preedit, before_noop.preedit);
+    assert_eq!(
+        engine.l2_registration_stamp().composition_revision,
+        before_noop_revision
+    );
 
     let changed = LexiconSnapshot::new(
         3,
@@ -176,7 +184,14 @@ fn rejects_invalid_snapshot_without_mutating_engine() {
         EngineConfig::new(InputScheme::QuanPin),
     );
     type_keys(&mut engine, b"ni");
+    let valid = snapshot(
+        vec![manifest("base", LexiconKind::Base, "base.tsv")],
+        &["base"],
+    );
+    engine.reload_snapshot(temp.path(), &valid).unwrap();
+    type_keys(&mut engine, b"ni");
     let before = engine.frame();
+    let before_revision = engine.l2_registration_stamp().composition_revision;
 
     let no_base = snapshot(
         vec![manifest("domain", LexiconKind::Domain, "domain.tsv")],
@@ -186,7 +201,11 @@ fn rejects_invalid_snapshot_without_mutating_engine() {
         engine.reload_snapshot(temp.path(), &no_base),
         Err(Error::InvalidSnapshot(_))
     ));
-    assert_eq!(engine.frame().preedit, before.preedit);
+    assert_eq!(engine.frame(), before);
+    assert_eq!(
+        engine.l2_registration_stamp().composition_revision,
+        before_revision
+    );
 
     write_lexicon(
         temp.path(),
@@ -206,14 +225,40 @@ fn rejects_invalid_snapshot_without_mutating_engine() {
         engine.reload_snapshot(temp.path(), &multiple),
         Err(Error::InvalidSnapshot(_))
     ));
-    assert_eq!(engine.frame().preedit, before.preedit);
+    assert_eq!(engine.frame(), before);
+    assert_eq!(
+        engine.l2_registration_stamp().composition_revision,
+        before_revision
+    );
 
     let missing = snapshot(
         vec![manifest("missing", LexiconKind::Base, "missing.tsv")],
         &["missing"],
     );
     assert!(engine.reload_snapshot(temp.path(), &missing).is_err());
-    assert_eq!(engine.frame().preedit, before.preedit);
+    assert_eq!(engine.frame(), before);
+    assert_eq!(
+        engine.l2_registration_stamp().composition_revision,
+        before_revision
+    );
+
+    let missing_domain = snapshot(
+        vec![
+            manifest("base", LexiconKind::Base, "base.tsv"),
+            manifest("missing-domain", LexiconKind::Domain, "missing-domain.lx"),
+        ],
+        &["base", "missing-domain"],
+    );
+    assert!(
+        engine
+            .reload_snapshot(temp.path(), &missing_domain)
+            .is_err()
+    );
+    assert_eq!(engine.frame(), before);
+    assert_eq!(
+        engine.l2_registration_stamp().composition_revision,
+        before_revision
+    );
 
     write_lexicon(
         temp.path(),
@@ -227,7 +272,40 @@ fn rejects_invalid_snapshot_without_mutating_engine() {
         &["broken"],
     );
     assert!(engine.reload_snapshot(temp.path(), &malformed).is_err());
-    assert_eq!(engine.frame().preedit, before.preedit);
+    assert_eq!(engine.frame(), before);
+    assert_eq!(
+        engine.l2_registration_stamp().composition_revision,
+        before_revision
+    );
+}
+
+#[test]
+fn catalog_snapshot_round_trips_into_engine() {
+    let temp = tempfile::tempdir().unwrap();
+    write_lexicon(temp.path(), "base", LexiconKind::Base, "base.tsv", BASE_TSV);
+    write_lexicon(
+        temp.path(),
+        "domain",
+        LexiconKind::Domain,
+        "domain.lx",
+        "域词\tyu ci\t9000\n",
+    );
+    let mut catalog = LexiconCatalog::new(temp.path()).unwrap();
+    catalog.enable(&LexiconId::parse("base").unwrap()).unwrap();
+    catalog
+        .enable(&LexiconId::parse("domain").unwrap())
+        .unwrap();
+    let snapshot = catalog.snapshot();
+    let mut engine = Engine::new(
+        Base::from_tsv(BASE_TSV).unwrap(),
+        EngineConfig::new(InputScheme::QuanPin),
+    );
+
+    engine
+        .reload_snapshot(catalog.root(), snapshot.as_ref())
+        .unwrap();
+    type_keys(&mut engine, b"yuci");
+    assert!(texts(&engine).iter().any(|text| text == "域词"));
 }
 
 #[test]

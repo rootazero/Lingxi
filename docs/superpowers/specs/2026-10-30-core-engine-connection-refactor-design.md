@@ -1,7 +1,7 @@
 # Lingxi Rust core 连接优先重构设计
 
 日期：2026-10-30
-状态：待用户审批
+状态：已批准并实施
 范围：`core/crates/engine`、`pinyin`、`dict`、`lm`、`learning`，以及它们与 `ai`、`ffi` 的边界审查与必要连接。
 
 ## 1. 意图
@@ -163,7 +163,7 @@ Vec<Candidate>
 - 相同 fingerprint 的 snapshot 不改变 Engine generation；成功采用新的 fingerprint 只递增一次 generation。
 - 新 Base 构建失败时旧 Engine 状态完整保留，不产生半更新状态。
 - 新旧 Base 切换不会保留失效的 composition、候选 registration 或 last commit；learner 和配置按既有契约保留。
-- Engine/AI/FFI 的候选身份、span、generation、proof、selection 和 learning 字段经过真实 round-trip 验证。
+- Engine/AI/FFI 的候选身份、span、generation、proof、selection 和 learning 字段经过边界投影、format validator 与 wire encode/decode 测试验证。
 
 ### 工程
 

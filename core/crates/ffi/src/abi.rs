@@ -696,8 +696,10 @@ pub struct LxLearningStatistics {
 
 /// 基础词库信息（`lx_host_dictionary_info` 的只读输出，settings UI Task 6）。
 ///
-/// `dict_path` 是**借用**：只在当前调用返回后、同一 handle 下一次任意调用开始前有效，
-/// 宿主必须在此期间复制。调用方必须先把 `size` 填成 `sizeof(LxDictionaryInfo)`（40）、
+/// `dict_path` 是**借用的 active source path**：legacy 模式返回基础词库文件路径；成功
+/// adoption catalog 后返回当前 catalog root。它只在当前调用返回后、同一 handle 下一次任意调用
+/// 开始前有效，宿主必须在此期间复制。调用方必须先把 `size` 填成 `sizeof(LxDictionaryInfo)`（40）、
+
 /// `version` 填成 [`LX_DICTIONARY_INFO_VERSION`]。
 ///
 /// size = 40，align = 8。
@@ -716,7 +718,8 @@ pub struct LxDictionaryInfo {
     pub has_language_model: u32,
     /// 偏移 20：当前宿主是否启用了 learner，0 / 1。
     pub has_learner: u32,
-    /// 偏移 24：创建宿主时使用的基础词库绝对路径（UTF-8，不含 NUL）。
+    /// 偏移 24：当前 active source path（legacy 模式为基础词库绝对路径，catalog 模式为
+    /// catalog root；UTF-8，不含 NUL）。
     pub dict_path: LxBytes,
 }
 

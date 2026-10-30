@@ -2025,7 +2025,8 @@ pub unsafe extern "C" fn lx_host_learning_statistics(
 
 /// 读基础词库信息（settings UI Task 6）。只读、无副作用、不推进 generation。
 ///
-/// `out_info.dict_path` 是**借用**：仅在当前调用返回后、同一 handle 下一次任意调用开始前
+/// `out_info.dict_path` 是**借用的 active source path**：legacy 模式为基础词库文件路径；成功
+/// adoption catalog 后为当前 catalog root。仅在当前调用返回后、同一 handle 下一次任意调用开始前
 /// 有效；宿主必须在此期间复制 `len` 字节。`out_info` 的 `size` / `version` 必须为
 /// `sizeof(LxDictionaryInfo)`（40）/ `LX_DICTIONARY_INFO_VERSION`。
 ///

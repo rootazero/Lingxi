@@ -1093,8 +1093,9 @@ typedef struct LxLearningStatistics {
 /**
  * 基础词库信息（`lx_host_dictionary_info` 的只读输出，settings UI Task 6）。
  *
- * `dict_path` 是**借用**：只在当前调用返回后、同一 handle 下一次任意调用开始前有效，
- * 宿主必须在此期间复制。调用方必须先把 `size` 填成 `sizeof(LxDictionaryInfo)`（40）、
+ * `dict_path` 是**借用的 active source path**：legacy 模式返回基础词库文件路径；成功
+ * adoption catalog 后返回当前 catalog root。它只在当前调用返回后、同一 handle 下一次任意调用
+ * 开始前有效，宿主必须在此期间复制。调用方必须先把 `size` 填成 `sizeof(LxDictionaryInfo)`（40）、
  * `version` 填成 [`LX_DICTIONARY_INFO_VERSION`]。
  *
  * size = 40，align = 8。
@@ -1125,7 +1126,8 @@ typedef struct LxDictionaryInfo {
      */
     uint32_t has_learner;
     /**
-     * 偏移 24：创建宿主时使用的基础词库绝对路径（UTF-8，不含 NUL）。
+     * 偏移 24：当前 active source path（legacy 模式为基础词库绝对路径，catalog 模式为
+     * catalog root；UTF-8，不含 NUL）。
      */
     struct LxBytes dict_path;
 } LxDictionaryInfo;
@@ -1405,6 +1407,18 @@ LxStatus lx_host_create_with_domain(const struct LxHostConfig *config,
                                     struct lx_host **out_host);
 
 /**
+ * Refresh the running host from an enabled lexicon catalog.
+ *
+ * This additive entry point leaves all legacy creation APIs and `LxHostConfig` versions
+ * unchanged. Failed refreshes do not publish a frame or update dictionary information.
+ *
+ * # Safety
+ * `host` must be a live handle returned by [`lx_host_create`] and not yet destroyed. When
+ * non-empty, `catalog_root.ptr` must point to `catalog_root.len` readable bytes for this call.
+ */
+LxStatus lx_host_reload_catalog(struct lx_host *host, struct LxBytes catalog_root);
+
+/**
  * 处理一个事件，成功时把新帧指针写入 `*out_frame`。
  *
  * panic containment（Task 2e）：入口经 [`ffi_guard`] 包裹；受控 panic 返回
@@ -1565,7 +1579,8 @@ LxStatus lx_host_learning_statistics(struct lx_host *host,
 /**
  * 读基础词库信息（settings UI Task 6）。只读、无副作用、不推进 generation。
  *
- * `out_info.dict_path` 是**借用**：仅在当前调用返回后、同一 handle 下一次任意调用开始前
+ * `out_info.dict_path` 是**借用的 active source path**：legacy 模式为基础词库文件路径；成功
+ * adoption catalog 后为当前 catalog root。仅在当前调用返回后、同一 handle 下一次任意调用开始前
  * 有效；宿主必须在此期间复制 `len` 字节。`out_info` 的 `size` / `version` 必须为
  * `sizeof(LxDictionaryInfo)`（40）/ `LX_DICTIONARY_INFO_VERSION`。
  *

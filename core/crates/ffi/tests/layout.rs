@@ -114,6 +114,15 @@ fn lx_host_config_layout() {
     assert_eq!(offset_of!(LxHostConfig, emoji_candidates_enabled), 108);
 }
 
+#[test]
+fn catalog_refresh_keeps_legacy_abi_layouts_frozen() {
+    assert_eq!(size_of::<LxHostConfig>(), 112);
+    assert_eq!(offset_of!(LxHostConfig, dict_path), 8);
+    assert_eq!(offset_of!(LxHostConfig, emoji_candidates_enabled), 108);
+    assert_eq!(size_of::<LxDictionaryInfo>(), 40);
+    assert_eq!(offset_of!(LxDictionaryInfo, dict_path), 24);
+}
+
 /// settings UI Task 6：四个新增只读 / 快照类型的 size / align / 逐字段 offset。
 #[test]
 fn settings_snapshot_layout_exact() {

@@ -8,21 +8,28 @@ use engine::{
 
 fn base() -> Base {
     let mut resource = String::from(engine::ENGLISH_RESOURCE_HEADER);
-    for word in [
-        "an",
-        "app",
-        "application",
-        "aw",
-        "bung",
-        "can",
-        "hove",
-        "net",
-        "wall",
-        "women",
+    for (key, display) in [
+        ("a", "A"),
+        ("an", "an"),
+        ("app", "app"),
+        ("application", "application"),
+        ("aw", "aw"),
+        ("bung", "bung"),
+        ("can", "can"),
+        ("hove", "hove"),
+        ("in", "IN"),
+        ("l", "L"),
+        ("net", "net"),
+        ("wall", "wall"),
+        ("women", "women"),
     ] {
-        resource.push_str(&format!("\n{word}\t{word}\t9000\tmeasured\ttest\tenglish"));
+        resource.push_str(&format!(
+            "\n{key}\t{display}\t9000\tmeasured\ttest\tenglish"
+        ));
     }
     Base::from_dictionary(user_dictionary(&[
+        ("啊", "a"),
+        ("了", "le"),
         ("安", "an"),
         ("餐", "can"),
         ("我们", "wo men"),
@@ -46,6 +53,43 @@ fn type_keys(engine: &mut Engine, keys: &str) -> Frame {
     keys.bytes().fold(Frame::default(), |_, key| {
         engine.handle(KeyEvent::Char(key))
     })
+}
+
+#[test]
+fn single_letter_english_does_not_participate_in_normal_candidates() {
+    let mut engine = engine("quanpin");
+    let frame = type_keys(&mut engine, "a");
+    assert_eq!(engine.resolve(&frame.candidates[0].text), "啊");
+    assert!(
+        frame
+            .candidates
+            .iter()
+            .all(|candidate| candidate.kind != CandidateKind::English)
+    );
+
+    engine.handle(KeyEvent::Escape);
+    let frame = type_keys(&mut engine, "l");
+    assert!(
+        frame
+            .candidates
+            .iter()
+            .all(|candidate| candidate.kind != CandidateKind::English)
+    );
+    assert!(
+        frame
+            .candidates
+            .iter()
+            .any(|candidate| engine.resolve(&candidate.text) == "了")
+    );
+}
+
+#[test]
+fn exact_english_candidate_uses_lowercase_spelling() {
+    let mut engine = engine("quanpin");
+    let frame = type_keys(&mut engine, "in");
+    assert_eq!(frame.candidates[0].kind, CandidateKind::English);
+    assert_eq!(engine.resolve(&frame.candidates[0].text), "in");
+    assert_eq!(engine.handle(KeyEvent::Space).commit.as_deref(), Some("in"));
 }
 
 #[test]

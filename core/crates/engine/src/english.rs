@@ -21,7 +21,7 @@
 //!   letter, at most [`MAX_ENGLISH_WORD_BYTES`] bytes. Keys must be strictly increasing by
 //!   byte order and unique. The loader does not fold them itself — a non-canonical resource
 //!   is rejected rather than silently repaired.
-//! * `display` is the canonical commit spelling: printable ASCII, at most
+//! * `display` is the canonical resource spelling: printable ASCII, at most
 //!   [`MAX_ENGLISH_WORD_BYTES`] bytes, and equal to `key` after ASCII lower-casing.
 //! * `frequency_milli` is either a measured non-negative integer in Zipf milli-units or the
 //!   sentinel `-`. `frequency_source` is a single token. `-` pairs *only* with
@@ -180,7 +180,7 @@ pub enum EnglishFrequency {
 pub struct EnglishEntry<'a> {
     /// The canonical lower-case ASCII lookup key.
     pub key: &'a str,
-    /// The display/commit spelling from the resource.
+    /// The display spelling from the resource; normal candidates use the lowercase `key`.
     pub display: &'a str,
     /// Measured frequency, or the explicit rank-fallback marker.
     pub frequency: EnglishFrequency,

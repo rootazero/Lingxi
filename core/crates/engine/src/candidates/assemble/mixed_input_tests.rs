@@ -118,7 +118,7 @@ fn unified_assembly_orders_english_completions_and_chinese() {
     );
     assert_eq!(
         texts(&out, &lexicon),
-        ["Applicant", "Application", "Applicative", "啊", "阿"]
+        ["applicant", "application", "applicative", "啊", "阿"]
     );
     assert!(
         out.iter()
@@ -155,7 +155,7 @@ fn completed_full_span_abbreviation_does_not_outrank_english() {
         false,
     );
 
-    assert_eq!(texts(&out, &lexicon), ["Zhang", "Zho", "这", "啊"]);
+    assert_eq!(texts(&out, &lexicon), ["zhang", "zho", "这", "啊"]);
 }
 
 #[test]
@@ -183,7 +183,7 @@ fn exact_english_suppresses_prefix_completions() {
         false,
     );
 
-    assert_eq!(texts(&out, &lexicon), ["OK", "哦"]);
+    assert_eq!(texts(&out, &lexicon), ["ok", "哦"]);
 }
 #[test]
 fn exact_chinese_stays_before_english_completions() {
@@ -214,7 +214,7 @@ fn exact_chinese_stays_before_english_completions() {
         true,
         true,
     );
-    assert_eq!(texts(&out, &lexicon), ["应用", "Applic", "啊"]);
+    assert_eq!(texts(&out, &lexicon), ["应用", "applic", "啊"]);
 }
 
 #[test]
@@ -245,7 +245,7 @@ fn emoji_is_one_adjacent_candidate_with_independent_toggles() {
         true,
         true,
     );
-    assert_eq!(texts(&out, &lexicon), ["OK", "👌", "哦", "哈哈"]);
+    assert_eq!(texts(&out, &lexicon), ["ok", "👌", "哦", "哈哈"]);
     assert_eq!(
         out.iter()
             .filter(|candidate| candidate.kind == CandidateKind::Emoji)
@@ -346,7 +346,7 @@ fn prefix_completion_limits_and_input_rules_are_unified() {
     let exact = unified(&[], &[], &lexicon, Some(&english), b"appl", 8);
     assert_eq!(
         texts(&exact, &lexicon),
-        ["Apple", "Application", "Applicative"]
+        ["apple", "application", "applicative"]
     );
     let apostrophe = unified(&[], &[], &lexicon, Some(&english), b"app'", 8);
     assert!(

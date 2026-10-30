@@ -485,8 +485,11 @@ impl Engine {
             .collect()
     }
 
-    /// 当前上下文词的 bigram 后继；无语言模型或无上下文词为空。只用静态 bigram，不混个人
-    /// bigram（spec §13）；上下文是用户词时 lm 查不到它，为空。
+    /// 当前上下文词的有界静态 bigram 后继；无语言模型或无上下文词为空。
+    ///
+    /// 这是 L1 core 的纯查询边界：结果只来自基础语言模型的 successors，不经过
+    /// `Scorer` 的个人插值，也不读取 learner 的 n-gram。宿主负责 debounce、过期和异步
+    /// 调度；core 不创建 prediction worker 或运行时任务。
     pub fn predictions(&self, limit: usize) -> Vec<Candidate> {
         let (Some(lm), Some(word)) = (self.base.lm.as_ref(), self.context_word()) else {
             return Vec::new();

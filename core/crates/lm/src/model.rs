@@ -88,7 +88,9 @@ impl LanguageModel {
         lookup(&self.start, next)
     }
 
-    /// 前 `limit` 条后继，按概率降序、同概率按 id 升序；`prev = None` 是句首。
+    /// 返回按概率降序、同概率按 word id 升序的有界静态 successors。
+    /// `prev = None` 查询句首行；调用方负责把 `limit` 解释为候选数量上限。
+    /// 该接口不合并个人 n-gram，也不承担宿主侧的异步调度。
     pub fn successors(&self, prev: Option<u32>, limit: usize) -> Vec<(u32, f32)> {
         let row = match prev {
             Some(prev) => self.row(prev),

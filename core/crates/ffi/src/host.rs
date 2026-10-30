@@ -140,8 +140,9 @@ pub struct LxHost {
 /// 因此这里**不再**单独保存 learner 字段。
 pub(crate) struct LxHostInner {
     engine: Engine,
-    /// 创建时基础词库的绝对路径（CString 堆缓冲稳定，供 `lx_host_dictionary_info` 借用）。
-    dict_path: CString,
+    /// 当前 active source 的绝对路径（legacy 模式为基础词库文件，catalog 模式为 catalog root）。
+    /// CString 堆缓冲稳定，供 `lx_host_dictionary_info` 借用。
+    source_path: CString,
     /// 创建时是否启用了 learner（只影响查询结果，学习器本身由 engine 持有）。
     has_learner: bool,
     l2_input: Option<l2::L2Input>,
@@ -1061,7 +1062,7 @@ unsafe fn create_impl_with_domain(
 
     let inner = LxHostInner {
         engine,
-        dict_path: dict_path_c,
+        source_path: dict_path_c,
         has_learner,
         l2_input: None,
         l2_overlay: None,
@@ -1186,6 +1187,79 @@ pub unsafe extern "C" fn lx_host_create_with_domain(
                 }
                 Err(status) => status,
             }
+        },
+        LxStatus::Internal,
+    )
+}
+
+/// Refresh the running host from an enabled lexicon catalog.
+///
+/// The root is an independent absolute UTF-8 path. It does not reinterpret the legacy
+/// `LxHostConfig.dict_path`, which remains a base dictionary file path. A changed catalog
+/// adoption invalidates all host candidate and projection state, publishes one new frame, and
+/// reports the catalog root through `lx_host_dictionary_info`. Same-content adoption is a no-op.
+/// Catalog I/O failures map to [`LxStatus::NotFound`]; invalid snapshots map to
+/// [`LxStatus::Internal`].
+///
+/// # Safety
+/// `host` must be a live handle returned by [`lx_host_create`] and not yet destroyed. When
+/// non-empty, `catalog_root.ptr` must point to `catalog_root.len` readable bytes for this call.
+unsafe fn reload_catalog_impl(
+    host: *mut LxHost,
+    catalog_root: LxBytes,
+) -> Result<*const LxFrame, LxStatus> {
+    if host.is_null() {
+        return Err(LxStatus::InvalidArgument);
+    }
+    let root = unsafe { read_optional_path(catalog_root) }?.ok_or(LxStatus::InvalidArgument)?;
+    let source_path =
+        CString::new(root.to_string_lossy().as_bytes()).map_err(|_| LxStatus::InvalidArgument)?;
+    let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+    let revision_before = inner.engine.l2_registration_stamp().composition_revision;
+    let engine_frame = match inner.engine.reload_catalog(&root) {
+        Ok(frame) => frame,
+        Err(error) => {
+            return Err(if error.is_io() {
+                LxStatus::NotFound
+            } else {
+                LxStatus::Internal
+            });
+        }
+    };
+    if inner.engine.l2_registration_stamp().composition_revision == revision_before {
+        return Ok(inner.store.current());
+    }
+
+    inner.invalidate_candidates();
+    inner.generation = inner.generation.wrapping_add(1);
+    inner.window_start = 0;
+    inner.highlight = 0;
+    inner.view_limit = 0;
+    inner.preedit.clone_from(&engine_frame.preedit);
+    inner.truncated = engine_frame.truncated;
+    inner.source_path = source_path;
+    inner.publish_frame(&engine_frame, inner.window_limit())
+}
+
+/// Refresh the running host from an enabled lexicon catalog.
+///
+/// This additive entry point leaves all legacy creation APIs and `LxHostConfig` versions
+/// unchanged. Failed refreshes do not publish a frame or update dictionary information.
+///
+/// # Safety
+/// `host` must be a live handle returned by [`lx_host_create`] and not yet destroyed. When
+/// non-empty, `catalog_root.ptr` must point to `catalog_root.len` readable bytes for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_reload_catalog(
+    host: *mut LxHost,
+    catalog_root: LxBytes,
+) -> LxStatus {
+    unsafe { clear_slice_borrow(host) };
+    unsafe { clear_ai_borrow(host) };
+    ffi_guard(
+        || match unsafe { reload_catalog_impl(host, catalog_root) } {
+            Ok(_) => LxStatus::Ok,
+            Err(status) => status,
         },
         LxStatus::Internal,
     )
@@ -1976,7 +2050,7 @@ pub unsafe extern "C" fn lx_host_dictionary_info(
                 return status;
             }
             let inner = unsafe { &mut *host.cast::<LxHostInner>() };
-            let bytes = inner.dict_path.as_bytes();
+            let bytes = inner.source_path.as_bytes();
             let info = LxDictionaryInfo {
                 size: expected,
                 version: LX_DICTIONARY_INFO_VERSION,

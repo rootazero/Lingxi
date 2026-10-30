@@ -272,6 +272,7 @@ name = "ffi"
 version = "0.1.0"
 dependencies = [
  "ai",
+ "dict",
  "engine",
  "format",
  "learning",

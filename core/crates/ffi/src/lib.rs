@@ -49,9 +49,9 @@ pub use host::{
     LxHost, lx_host_create, lx_host_create_with_domain, lx_host_current_frame, lx_host_destroy,
     lx_host_dictionary_info, lx_host_learning_statistics, lx_host_maintain, lx_host_persist,
     lx_host_process, lx_host_query_slice, lx_host_record_english_exposure,
-    lx_host_record_text_commit, lx_host_scheme_info, lx_host_set_fuzzy_mask, lx_host_set_jianpin,
-    lx_host_set_learning_enabled, lx_host_set_max_candidates, lx_host_set_page_size,
-    lx_host_set_scheme, lx_host_set_statistics_day, lx_host_set_view, lx_host_settings,
-    lx_host_statistics,
+    lx_host_record_text_commit, lx_host_reload_catalog, lx_host_scheme_info,
+    lx_host_set_fuzzy_mask, lx_host_set_jianpin, lx_host_set_learning_enabled,
+    lx_host_set_max_candidates, lx_host_set_page_size, lx_host_set_scheme,
+    lx_host_set_statistics_day, lx_host_set_view, lx_host_settings, lx_host_statistics,
 };
 pub use slice::SliceStore;

@@ -6,6 +6,7 @@ use core::mem::size_of;
 use core::ptr;
 use std::path::{Path, PathBuf};
 
+use dict::{LexiconCatalog, LexiconId, LexiconKind, LexiconManifest};
 use engine::testkit::SAMPLE_TSV;
 use engine::{Base, Engine, EngineConfig, InputScheme, KeyEvent};
 use ffi::abi::{
@@ -14,6 +15,7 @@ use ffi::abi::{
 };
 use ffi::host::{
     LxHost, lx_host_create, lx_host_destroy, lx_host_maintain, lx_host_persist, lx_host_process,
+    lx_host_reload_catalog,
 };
 
 /// 写样例词库（.tsv）到临时目录，返回其绝对路径与目录守卫。
@@ -62,6 +64,89 @@ fn config(dict: &Path, learn: Option<&Path>, page_size: u32, scheme: u32) -> LxH
         english_candidates_enabled: 1,
         emoji_candidates_enabled: 1,
     }
+}
+
+fn catalog_manifest(id: &str, kind: LexiconKind, file_name: &str) -> LexiconManifest {
+    LexiconManifest::parse(&format!(
+        r#"{{
+  "schema_version": 1,
+  "id": "{id}",
+  "kind": "{}",
+  "origin": "user_installed",
+  "name": "{id}",
+  "license": "MIT",
+  "attribution": "test",
+  "source": "test",
+  "source_revision": "1",
+  "data_version": "1",
+  "sha256": "",
+  "entry_count": 0,
+  "file_name": "{file_name}"
+}}"#,
+        kind.as_str()
+    ))
+    .unwrap()
+}
+
+fn write_catalog_resource(root: &Path, id: &str, kind: LexiconKind, file_name: &str, text: &str) {
+    let dir = root.join(id);
+    std::fs::create_dir_all(&dir).unwrap();
+    let entry_count = dict::tsv::parse_tsv(text)
+        .map(|entries| entries.len())
+        .unwrap_or(0);
+    let manifest = catalog_manifest(id, kind, file_name)
+        .to_json_string()
+        .replace(
+            "\"entry_count\": 0",
+            &format!("\"entry_count\": {entry_count}"),
+        );
+    std::fs::write(dir.join("manifest.json"), manifest).unwrap();
+    let path = dir.join(file_name);
+    if file_name.ends_with(".lx") {
+        dict::Dictionary::parse_tsv(text)
+            .unwrap()
+            .save(&path, 1)
+            .unwrap();
+    } else {
+        std::fs::write(path, text).unwrap();
+    }
+}
+
+fn configure_catalog(root: &Path, enable_domain: bool) {
+    let mut catalog = LexiconCatalog::new(root).unwrap();
+    catalog.enable(&LexiconId::parse("base").unwrap()).unwrap();
+    if enable_domain {
+        catalog
+            .enable(&LexiconId::parse("domain").unwrap())
+            .unwrap();
+    }
+}
+
+fn current_frame(host: *mut LxHost) -> *const LxFrame {
+    let mut frame = ptr::null();
+    assert_eq!(
+        unsafe { ffi::host::lx_host_current_frame(host, &mut frame) },
+        LxStatus::Ok
+    );
+    assert!(!frame.is_null());
+    frame
+}
+
+fn dictionary_path(host: *mut LxHost) -> String {
+    let mut info = ffi::abi::LxDictionaryInfo {
+        size: size_of::<ffi::abi::LxDictionaryInfo>() as u32,
+        version: LX_DICTIONARY_INFO_VERSION,
+        entry_count: 0,
+        key_count: 0,
+        has_language_model: 0,
+        has_learner: 0,
+        dict_path: empty_bytes(),
+    };
+    assert_eq!(
+        unsafe { ffi::host::lx_host_dictionary_info(host, &mut info) },
+        LxStatus::Ok
+    );
+    String::from_utf8(unsafe { read_bytes(info.dict_path) }).unwrap()
 }
 
 fn event(kind: u32, arg0: u64, arg1: u64) -> LxEvent {
@@ -160,6 +245,228 @@ fn refresh_preserves_generation_and_cache() {
     assert_eq!(refresh.generation, generation);
     assert_eq!(unsafe { candidate_texts(refresh) }, candidates);
     assert_eq!(refresh.commit.len, 0, "refresh 不得重放 commit");
+
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn reload_catalog_adopts_domain_and_same_content_is_a_noop() {
+    let (_legacy_dir, legacy_dict) = sample_dict();
+    let cfg = config(&legacy_dict, None, 9, 0);
+    let host = create_host(&cfg);
+    let catalog_dir = tempfile::tempdir().unwrap();
+    write_catalog_resource(
+        catalog_dir.path(),
+        "base",
+        LexiconKind::Base,
+        "base.tsv",
+        SAMPLE_TSV,
+    );
+    write_catalog_resource(
+        catalog_dir.path(),
+        "domain",
+        LexiconKind::Domain,
+        "domain.lx",
+        "域词\tyu ci\t9000\n",
+    );
+    configure_catalog(catalog_dir.path(), true);
+
+    let before = current_frame(host);
+    let before_generation = unsafe { (*before).generation };
+    assert_eq!(
+        unsafe { lx_host_reload_catalog(host, lx_bytes(catalog_dir.path().to_str().unwrap())) },
+        LxStatus::Ok
+    );
+    let after = current_frame(host);
+    assert_eq!(unsafe { (*after).generation }, before_generation + 1);
+    assert_eq!(dictionary_path(host), catalog_dir.path().to_str().unwrap());
+
+    let domain_frame = feed_chars(host, "yuci");
+    assert!(
+        unsafe { candidate_texts(domain_frame) }
+            .iter()
+            .any(|text| text == "域词")
+    );
+    let published = current_frame(host);
+    let published_generation = unsafe { (*published).generation };
+    assert_eq!(
+        unsafe { lx_host_reload_catalog(host, lx_bytes(catalog_dir.path().to_str().unwrap())) },
+        LxStatus::Ok
+    );
+    let unchanged = current_frame(host);
+    assert_eq!(unchanged, published);
+    assert_eq!(unsafe { (*unchanged).generation }, published_generation);
+    assert_eq!(dictionary_path(host), catalog_dir.path().to_str().unwrap());
+
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn reload_catalog_failure_preserves_frame_generation_and_source_path() {
+    let (_legacy_dir, legacy_dict) = sample_dict();
+    let cfg = config(&legacy_dict, None, 9, 0);
+    let host = create_host(&cfg);
+    let before = feed_chars(host, "hao");
+    let before_generation = unsafe { (*before).generation };
+    let before_texts = unsafe { candidate_texts(before) };
+    let before_path = dictionary_path(host);
+
+    let missing_dir = tempfile::tempdir().unwrap();
+    let missing = missing_dir.path().to_path_buf();
+    std::fs::remove_dir(missing_dir.path()).unwrap();
+    assert_eq!(
+        unsafe { lx_host_reload_catalog(host, lx_bytes(missing.to_str().unwrap())) },
+        LxStatus::Internal
+    );
+    let after_missing = current_frame(host);
+    assert_eq!(after_missing, before);
+    assert_eq!(unsafe { (*after_missing).generation }, before_generation);
+    assert_eq!(unsafe { candidate_texts(after_missing) }, before_texts);
+    assert_eq!(dictionary_path(host), before_path);
+
+    let io_dir = tempfile::tempdir().unwrap();
+    let io_path = io_dir.path().join("catalog-file");
+    std::fs::write(&io_path, b"not a directory").unwrap();
+    assert_eq!(
+        unsafe { lx_host_reload_catalog(host, lx_bytes(io_path.to_str().unwrap())) },
+        LxStatus::NotFound
+    );
+    let after_broken = current_frame(host);
+    assert_eq!(after_broken, before);
+    assert_eq!(unsafe { (*after_broken).generation }, before_generation);
+    assert_eq!(dictionary_path(host), before_path);
+    let empty_dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        unsafe { lx_host_reload_catalog(host, lx_bytes(empty_dir.path().to_str().unwrap())) },
+        LxStatus::Internal
+    );
+    let after_empty = current_frame(host);
+    assert_eq!(after_empty, before);
+    assert_eq!(unsafe { (*after_empty).generation }, before_generation);
+    assert_eq!(dictionary_path(host), before_path);
+
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn reload_catalog_rejects_invalid_roots_without_touching_frame() {
+    let (_legacy_dir, legacy_dict) = sample_dict();
+    let cfg = config(&legacy_dict, None, 9, 0);
+    let host = create_host(&cfg);
+    let before = feed_chars(host, "hao");
+    let before_generation = unsafe { (*before).generation };
+    let before_path = dictionary_path(host);
+
+    assert_eq!(
+        unsafe { lx_host_reload_catalog(host, empty_bytes()) },
+        LxStatus::InvalidArgument
+    );
+    assert_eq!(
+        unsafe { lx_host_reload_catalog(host, lx_bytes("relative/catalog")) },
+        LxStatus::InvalidArgument
+    );
+    let invalid_utf8 = [b'/', 0xff];
+    assert_eq!(
+        unsafe {
+            lx_host_reload_catalog(
+                host,
+                LxBytes {
+                    ptr: invalid_utf8.as_ptr(),
+                    len: invalid_utf8.len() as u32,
+                    _pad: 0,
+                },
+            )
+        },
+        LxStatus::InvalidUtf8
+    );
+    let nul = b"/tmp/catalog\0root";
+    assert_eq!(
+        unsafe {
+            lx_host_reload_catalog(
+                host,
+                LxBytes {
+                    ptr: nul.as_ptr(),
+                    len: nul.len() as u32,
+                    _pad: 0,
+                },
+            )
+        },
+        LxStatus::InvalidArgument
+    );
+    let after = current_frame(host);
+    assert_eq!(after, before);
+    assert_eq!(unsafe { (*after).generation }, before_generation);
+    assert_eq!(dictionary_path(host), before_path);
+
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn reload_catalog_toggles_enabled_domain_content() {
+    let (_legacy_dir, legacy_dict) = sample_dict();
+    let cfg = config(&legacy_dict, None, 9, 0);
+    let host = create_host(&cfg);
+    let catalog_dir = tempfile::tempdir().unwrap();
+    write_catalog_resource(
+        catalog_dir.path(),
+        "base",
+        LexiconKind::Base,
+        "base.tsv",
+        SAMPLE_TSV,
+    );
+    write_catalog_resource(
+        catalog_dir.path(),
+        "domain",
+        LexiconKind::Domain,
+        "domain.lx",
+        "域词\tyu ci\t9000\n",
+    );
+    configure_catalog(catalog_dir.path(), true);
+    let root = lx_bytes(catalog_dir.path().to_str().unwrap());
+
+    assert_eq!(unsafe { lx_host_reload_catalog(host, root) }, LxStatus::Ok);
+    let enabled = feed_chars(host, "yuci");
+    assert!(
+        unsafe { candidate_texts(enabled) }
+            .iter()
+            .any(|text| text == "域词")
+    );
+    process(host, &event(LX_EV_ESCAPE, 0, 0));
+
+    let mut catalog = LexiconCatalog::new(catalog_dir.path()).unwrap();
+    catalog
+        .disable(&LexiconId::parse("domain").unwrap())
+        .unwrap();
+    let before_disabled = unsafe { (*current_frame(host)).generation };
+    assert_eq!(unsafe { lx_host_reload_catalog(host, root) }, LxStatus::Ok);
+    assert_eq!(
+        unsafe { (*current_frame(host)).generation },
+        before_disabled + 1
+    );
+    let disabled = feed_chars(host, "yuci");
+    assert!(
+        !unsafe { candidate_texts(disabled) }
+            .iter()
+            .any(|text| text == "域词")
+    );
+    process(host, &event(LX_EV_ESCAPE, 0, 0));
+
+    let mut catalog = LexiconCatalog::new(catalog_dir.path()).unwrap();
+    catalog
+        .enable(&LexiconId::parse("domain").unwrap())
+        .unwrap();
+    let before_enabled = unsafe { (*current_frame(host)).generation };
+    assert_eq!(unsafe { lx_host_reload_catalog(host, root) }, LxStatus::Ok);
+    assert_eq!(
+        unsafe { (*current_frame(host)).generation },
+        before_enabled + 1
+    );
+    let reenabled = feed_chars(host, "yuci");
+    assert!(
+        unsafe { candidate_texts(reenabled) }
+            .iter()
+            .any(|text| text == "域词")
+    );
 
     unsafe { lx_host_destroy(host) };
 }

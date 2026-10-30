@@ -31,3 +31,4 @@ engine = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
 # 方案编码表的回归测试从方案表本身反查原码，而不是把某套键盘布局写死在测试里。
 # （`pinyin` 已是普通依赖，测试可直接使用。）
+dict.workspace = true

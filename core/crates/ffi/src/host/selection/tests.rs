@@ -33,6 +33,9 @@ pub(super) fn setup() -> (*mut LxHost, LearnLog) {
         reserved0: 0,
         reserved1: 0,
         english_path: bytes(""),
+        emoji_path: bytes(""),
+        english_candidates_enabled: 1,
+        emoji_candidates_enabled: 1,
     };
     let mut host = core::ptr::null_mut();
     assert_eq!(unsafe { lx_host_create(&cfg, &mut host) }, LxStatus::Ok);

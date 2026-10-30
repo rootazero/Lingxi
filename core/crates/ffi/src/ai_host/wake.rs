@@ -157,7 +157,10 @@ fn anchor_for(
     text: &str,
     stable_id: u64,
 ) -> Option<FullSpanAnchor> {
-    if first.kind == CandidateKind::English || usize::from(first.key_span) != parts.phonetic.len() {
+    // English and emoji are never Chinese full-span reading anchors.
+    if matches!(first.kind, CandidateKind::English | CandidateKind::Emoji)
+        || usize::from(first.key_span) != parts.phonetic.len()
+    {
         return None;
     }
     let length = u64::try_from(parts.marked.encode_utf16().count()).ok()?;
@@ -239,6 +242,9 @@ fn candidate_kind(kind: CandidateKind) -> AiKind {
         CandidateKind::Char => AiKind::Char,
         CandidateKind::Raw => AiKind::Raw,
         CandidateKind::English => AiKind::Word,
+        // AI has no Emoji wire kind. Raw keeps the baseline index without making emoji a
+        // Chinese word or English learning anchor.
+        CandidateKind::Emoji => AiKind::Raw,
         CandidateKind::Completion => AiKind::Completion,
     }
 }
@@ -588,6 +594,22 @@ mod tests {
             kind: CandidateKind::English,
         };
         assert!(anchor_for(&parts, &candidate, "Application", 1).is_none());
+    }
+
+    #[test]
+    fn emoji_candidate_never_becomes_full_span_anchor_and_tracks_as_raw() {
+        let parts = Preedit::new(&pending("an"));
+        let candidate = Candidate {
+            text: TextRef::Owned("🏠".to_owned()),
+            key_span: 2,
+            kind: CandidateKind::Emoji,
+        };
+        assert!(anchor_for(&parts, &candidate, "🏠", 1).is_none());
+        assert_eq!(
+            track_candidate(&candidate, "🏠", 1, 0).kind,
+            AiKind::Raw,
+            "AI has no Emoji wire kind; emoji keeps its baseline index as Raw"
+        );
     }
 
     #[test]

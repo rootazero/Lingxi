@@ -6,10 +6,30 @@ import HostSupport
 import RustHostBridge
 import RustHostBridgeFFI
 
+struct PreferencesCandidateToggleDefinition: Equatable, Sendable {
+    let identifier: String
+    let title: String
+    let help: String
+    let accessibilityIdentifier: String
+}
+
 /// 同进程单例偏好窗口；仅保存持久值，不写客户端或提前修改组合快照。
 @MainActor
 public final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
     public static let shared = PreferencesWindowController()
+
+    nonisolated static let candidateToggleDefinitions = [
+        PreferencesCandidateToggleDefinition(
+            identifier: "englishCandidatesEnabled",
+            title: "英文候选",
+            help: "英文候选包含精确词与补全候选。",
+            accessibilityIdentifier: "Preferences.englishCandidatesEnabled"),
+        PreferencesCandidateToggleDefinition(
+            identifier: "emojiCandidatesEnabled",
+            title: "Emoji 候选",
+            help: "控制 Emoji 候选。",
+            accessibilityIdentifier: "Preferences.emojiCandidatesEnabled")
+    ]
 
     // MARK: - Existing controls
 
@@ -51,6 +71,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 输入方案 / 简拼控件（Task 8）；八套方案全部可选（含自然码与其余双拼）。
     private let schemePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let jianpinCheckbox = NSButton(checkboxWithTitle: "启用简拼（声母缩写）", target: nil, action: nil)
+    private let englishCandidatesCheckbox = NSButton(checkboxWithTitle: "英文候选", target: nil, action: nil)
+    private let emojiCandidatesCheckbox = NSButton(checkboxWithTitle: "Emoji 候选", target: nil, action: nil)
     /// v2 智能结构标点：URL / email / IP / 日期 / 数字 / 路径保持半角直通。
     private let smartPunctuationCheckbox = NSButton(
         checkboxWithTitle: "智能结构标点（URL / 邮箱 / 数字保持半角直通）", target: nil, action: nil)
@@ -611,6 +633,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             schemePopup.lastItem?.representedObject = item.id
             schemePopup.lastItem?.isEnabled = item.isSelectable
         }
+        englishCandidatesCheckbox.target = self
+        englishCandidatesCheckbox.action = #selector(candidateToggleChanged(_:))
+        englishCandidatesCheckbox.setAccessibilityIdentifier(Self.candidateToggleDefinitions[0].accessibilityIdentifier)
+        englishCandidatesCheckbox.setAccessibilityLabel(Self.candidateToggleDefinitions[0].title)
+        englishCandidatesCheckbox.setAccessibilityHelp(Self.candidateToggleDefinitions[0].help)
+        emojiCandidatesCheckbox.target = self
+        emojiCandidatesCheckbox.action = #selector(candidateToggleChanged(_:))
+        emojiCandidatesCheckbox.setAccessibilityIdentifier(Self.candidateToggleDefinitions[1].accessibilityIdentifier)
+        emojiCandidatesCheckbox.setAccessibilityLabel(Self.candidateToggleDefinitions[1].title)
+        emojiCandidatesCheckbox.setAccessibilityHelp(Self.candidateToggleDefinitions[1].help)
+
         // P4：中英文切换键与中英文标点。三项共用一个即时应用 action，
         // 在用户选择后调用输入模式的唯一入口；填充/回填均不触发 action。
         inputModeSwitchPopup.removeAllItems()
@@ -1050,6 +1083,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             jianpinCheckbox,
             hint
         ])
+        let candidateSection = PreferencesRowFactory.section(title: "候选类型", rows: [
+            englishCandidatesCheckbox,
+            emojiCandidatesCheckbox,
+            PreferencesRowFactory.hint("英文候选包含精确词与补全候选；Emoji 候选可单独关闭。")
+        ])
         let punctuationSection = PreferencesRowFactory.section(title: "标点", rows: [
             switchKeyRow,
             chinesePunctuationRow,
@@ -1061,7 +1099,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             inputSettingsStatusLabel
         ])
 
-        let stack = NSStackView(views: [schemeSection, punctuationSection, applySection])
+        let stack = NSStackView(views: [schemeSection, candidateSection, punctuationSection, applySection])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = PreferencesLayout.sectionSpacing
@@ -1083,6 +1121,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let index = items.firstIndex { $0.isSelectable && $0.id == fieldValues.inputScheme.id } ?? 0
         schemePopup.selectItem(at: index)
         jianpinCheckbox.state = fieldValues.jianpinEnabled ? .on : .off
+        englishCandidatesCheckbox.state = fieldValues.englishCandidatesEnabled ? .on : .off
+        emojiCandidatesCheckbox.state = fieldValues.emojiCandidatesEnabled ? .on : .off
 
         // P4：未知历史值只影响显示，回落默认值且不改写配置。
         inputModeSwitchPopup.selectItem(
@@ -1143,6 +1183,37 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
+    @objc private func candidateToggleChanged(_ sender: NSButton) {
+        let isEnglish = sender === englishCandidatesCheckbox
+        guard isEnglish || sender === emojiCandidatesCheckbox else {
+            refreshInputSettingsControls()
+            return
+        }
+        let enabled = sender.state == .on
+        do {
+            _ = try updateConfiguration {
+                if isEnglish {
+                    $0.englishCandidatesEnabled = enabled
+                } else {
+                    $0.emojiCandidatesEnabled = enabled
+                }
+            }
+        } catch {
+            refreshInputSettingsControls()
+            showInputSettingsStatus("保存失败：\(error.localizedDescription)。设置未改变。", isError: true)
+            return
+        }
+
+        do {
+            try InputController.active?.reloadDictionaries()
+            refreshInputSettingsControls()
+            showInputSettingsStatus(enabled ? "候选开关已开启，立即生效。" : "候选开关已关闭，立即生效。",
+                                    isError: false)
+        } catch {
+            refreshInputSettingsControls()
+            showInputSettingsStatus("已保存，但词库重载失败：\(error.localizedDescription)。", isError: true)
+        }
+    }
     private func selectedPunctuationMode(from popup: NSPopUpButton,
                                          fallback: PunctuationMode) -> PunctuationMode {
         let index = popup.indexOfSelectedItem

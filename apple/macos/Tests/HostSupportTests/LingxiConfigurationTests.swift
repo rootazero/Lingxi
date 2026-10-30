@@ -52,6 +52,8 @@ final class LingxiConfigurationTests: XCTestCase {
         XCTAssertTrue(config.jianpinEnabled)
         XCTAssertEqual(config.chinesePunctuationMode, "fullwidth")
         XCTAssertEqual(config.englishPunctuationMode, "halfwidth")
+        XCTAssertTrue(config.englishCandidatesEnabled)
+        XCTAssertTrue(config.emojiCandidatesEnabled)
         XCTAssertEqual(config.getProviderMode()?.rawValue, L2ProviderMode.local.rawValue)
         XCTAssertEqual(config.l2ReplacementSlots, 2)
         XCTAssertEqual(config.userHistoryTTLDays, 30)
@@ -63,6 +65,60 @@ final class LingxiConfigurationTests: XCTestCase {
         XCTAssertNil(config.l3AutoConsent)
         XCTAssertFalse(config.l3AutoConsentIsValid)
         XCTAssertFalse(config.l3AutoCorrectionEffective)
+    }
+
+    func testCandidateSettingsRoundTripAllCombinationsAndUseExactKeys() throws {
+        for englishEnabled in [false, true] {
+            for emojiEnabled in [false, true] {
+                var config = LingxiConfiguration.default
+                config.inputScheme = "xiaohe"
+                config.cloudApiKey = "sk-preserve"
+                config.englishCandidatesEnabled = englishEnabled
+                config.emojiCandidatesEnabled = emojiEnabled
+
+                try store.save(config)
+                let loaded = try store.load()
+                XCTAssertEqual(loaded.englishCandidatesEnabled, englishEnabled)
+                XCTAssertEqual(loaded.emojiCandidatesEnabled, emojiEnabled)
+                XCTAssertEqual(loaded.inputScheme, "xiaohe")
+                XCTAssertEqual(loaded.cloudApiKey, "sk-preserve")
+
+                let raw = try readRawObject()
+                XCTAssertEqual(raw["english_candidates_enabled"] as? Bool, englishEnabled)
+                XCTAssertEqual(raw["emoji_candidates_enabled"] as? Bool, emojiEnabled)
+                XCTAssertNil(raw["englishCandidatesEnabled"])
+                XCTAssertNil(raw["emojiCandidatesEnabled"])
+            }
+        }
+    }
+
+    func testResetCandidateSettingsRestoresBothDefaults() {
+        var config = LingxiConfiguration.default
+        config.englishCandidatesEnabled = false
+        config.emojiCandidatesEnabled = false
+
+        config = .default
+
+        XCTAssertTrue(config.englishCandidatesEnabled)
+        XCTAssertTrue(config.emojiCandidatesEnabled)
+    }
+
+    func testInvalidCandidateTypeFollowsDecodePolicyWithoutClobberingOtherFields() throws {
+        try writeRawJSON(#"""
+        {
+          "inputScheme": "xiaohe",
+          "cloudApiKey": "sk-preserve",
+          "english_candidates_enabled": "yes",
+          "emoji_candidates_enabled": false
+        }
+        """#)
+
+        XCTAssertThrowsError(try store.load())
+        let raw = try readRawObject()
+        XCTAssertEqual(raw["inputScheme"] as? String, "xiaohe")
+        XCTAssertEqual(raw["cloudApiKey"] as? String, "sk-preserve")
+        XCTAssertEqual(raw["english_candidates_enabled"] as? String, "yes")
+        XCTAssertEqual(raw["emoji_candidates_enabled"] as? Bool, false)
     }
 
     func testHistorySettingsDecodeClampsAndEncodeUsesSnakeCase() throws {
@@ -85,6 +141,7 @@ final class LingxiConfigurationTests: XCTestCase {
         XCTAssertEqual(raw["user_history_max_file_size_mb"] as? Int, 1)
         XCTAssertNil(raw["userHistoryTTLDays"])
     }
+
     /// 缺失 `l3_auto_sentence_correction` 但其它字段存在的旧配置：仍为 false。
     func testLegacyConfigWithoutL3KeyDefaultsToFalse() throws {
         try writeRawJSON("""

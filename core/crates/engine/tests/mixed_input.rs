@@ -172,7 +172,7 @@ fn raw_enter_edit_and_cancel_keep_original_keys() {
         frame
             .candidates
             .iter()
-            .all(|c| c.kind != CandidateKind::English)
+            .any(|c| c.kind == CandidateKind::English)
     );
     assert_eq!(engine.handle(KeyEvent::Enter).commit.as_deref(), Some("ap"));
     type_keys(&mut engine, "app");

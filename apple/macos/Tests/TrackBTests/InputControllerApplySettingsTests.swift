@@ -57,6 +57,26 @@ final class InputControllerApplySettingsTests: XCTestCase {
         XCTAssertFalse(hostConfig.jianpinEnabled)
     }
 
+    /// 首次建宿主与词库热替换共用 `initialHostConfig`：两个本地候选开关默认开、各自独立落到 HostConfig。
+    func testInitialHostConfigMapsLocalCandidateToggles() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-initial-local-candidates")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let defaults = InputController.initialHostConfig(store: store)
+        XCTAssertTrue(defaults.englishCandidatesEnabled)
+        XCTAssertTrue(defaults.emojiCandidatesEnabled)
+
+        for (english, emoji) in [(false, true), (true, false), (false, false)] {
+            var config = try store.load()
+            config.englishCandidatesEnabled = english
+            config.emojiCandidatesEnabled = emoji
+            try store.save(config)
+            let hostConfig = InputController.initialHostConfig(store: store)
+            XCTAssertEqual(hostConfig.englishCandidatesEnabled, english)
+            XCTAssertEqual(hostConfig.emojiCandidatesEnabled, emoji)
+        }
+    }
+
     // MARK: - Activation sync (multi-controller)
 
     /// 其他 controller 实例在下一次 `activateServer` 时必须把磁盘上的最新设置推给本实例 bridge。

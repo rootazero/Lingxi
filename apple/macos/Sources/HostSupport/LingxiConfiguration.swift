@@ -101,6 +101,10 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     /// v2 智能结构标点：URL / email / IP / 日期时间 / 数字 / 路径保持半角直通。
     /// 默认 **开启**；关闭后完全回到 P4 的纯标点映射行为（显式 Ctrl+. 切换始终优先）。
     public var smartPunctuationEnabled: Bool = true
+    /// 本地英文候选（精确词与补全）开关；缺字段（旧配置）= true。
+    public var englishCandidatesEnabled: Bool = true
+    /// 本地 emoji 候选开关；缺字段（旧配置）= true。
+    public var emojiCandidatesEnabled: Bool = true
 
     public var aiEnabled: Bool = false
     public var aiResponseSpeed: AIResponseSpeed = .fast
@@ -148,6 +152,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         case version, showPinyinInCandidates, inputModeSwitchKey, inputScheme
         case jianpinEnabled, chinesePunctuationMode, englishPunctuationMode
         case smartPunctuationEnabled
+        case english_candidates_enabled, emoji_candidates_enabled
         case page_size
         case fuzzy_z_zh, fuzzy_c_ch, fuzzy_s_sh, fuzzy_n_l, fuzzy_f_h, fuzzy_r_l
         case fuzzy_an_ang, fuzzy_en_eng, fuzzy_in_ing, fuzzy_ian_iang, fuzzy_uan_uang
@@ -178,6 +183,8 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
             try c.decodeIfPresent(String.self, forKey: .englishPunctuationMode), fallback: "halfwidth")
         // 缺字段（旧配置）= true：默认开启，但只有结构化 ASCII token 才生效。
         smartPunctuationEnabled = try c.decodeIfPresent(Bool.self, forKey: .smartPunctuationEnabled) ?? true
+        englishCandidatesEnabled = try c.decodeIfPresent(Bool.self, forKey: .english_candidates_enabled) ?? true
+        emojiCandidatesEnabled = try c.decodeIfPresent(Bool.self, forKey: .emoji_candidates_enabled) ?? true
         // 旧配置的 page_size 在读取时钳制到 5...8，不改写磁盘，避免旧值让
         // L2 补充候选没有 9 / 0 数字键槽位。
         let rawPageSize = try c.decodeIfPresent(Int.self, forKey: .page_size) ?? Self.defaultPageSize
@@ -262,6 +269,8 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         try c.encode(chinesePunctuationMode, forKey: .chinesePunctuationMode)
         try c.encode(englishPunctuationMode, forKey: .englishPunctuationMode)
         try c.encode(smartPunctuationEnabled, forKey: .smartPunctuationEnabled)
+        try c.encode(englishCandidatesEnabled, forKey: .english_candidates_enabled)
+        try c.encode(emojiCandidatesEnabled, forKey: .emoji_candidates_enabled)
         try c.encode(Self.normalizedPageSize(pageSize), forKey: .page_size)
         try c.encode(fuzzyZZH, forKey: .fuzzy_z_zh)
         try c.encode(fuzzyCCH, forKey: .fuzzy_c_ch)

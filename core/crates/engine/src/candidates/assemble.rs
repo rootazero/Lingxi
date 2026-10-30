@@ -1,9 +1,10 @@
-//! 候选装配：过滤混合占位路径，在去重前保留精确词条证据。
-//! 英语精确命中时按「明确中文词条、英语、其余 L1」稳定分组；分页由 Engine 做。
+//! 候选装配：过滤混合占位路径，在去重前保留完整中文词条证据。
+//! 英语精确命中或补全按「完整中文词条、英语、其余 L1」稳定分组；分页由 Engine 做。
 use std::collections::HashMap;
 
 use crate::candidates::prefix::Ranked;
 use crate::candidates::sentence::{Part, Sentence};
+use crate::emoji::EmojiIndex;
 use crate::english::{EnglishEntry, EnglishFrequency, EnglishIndex};
 use crate::lexicon::Lexicon;
 use crate::types::{Candidate, CandidateKind, TextRef};
@@ -19,39 +20,137 @@ pub fn english_score(entry: &EnglishEntry<'_>) -> Option<f32> {
     }
 }
 
-pub fn assemble_with_english(
+#[allow(clippy::too_many_arguments)]
+pub fn assemble_with_resources(
     sentences: &[Sentence],
     ranked: &[Ranked],
     lexicon: &Lexicon<'_>,
     english: Option<&EnglishIndex>,
+    emoji: Option<&EmojiIndex>,
     raw_keys: &[u8],
-    _visible_limit: usize,
+    english_candidates_enabled: bool,
+    emoji_candidates_enabled: bool,
 ) -> Vec<Candidate> {
     let entries = merged_entries(sentences, ranked, lexicon, raw_keys.len());
-    let entry = exact_english(english, raw_keys);
-    let mut out = Vec::new();
-    if let Some(entry) = entry {
-        // Partition before dropping evidence; neither score nor viewport can outrank exact Chinese.
-        let (exact, other): (Vec<_>, Vec<_>) = entries.into_iter().partition(|s| s.exact_word);
-        out.extend(exact.into_iter().map(|s| s.candidate));
-        out.push(Candidate {
-            text: TextRef::Owned(entry.display.to_owned()),
-            key_span: span(raw_keys.len()),
-            kind: CandidateKind::English,
-        });
-        out.extend(
-            other
-                .into_iter()
-                .filter(|s| s.text != entry.display)
-                .map(|s| s.candidate),
-        );
+    let exact = english_candidates_enabled
+        .then(|| exact_english(english, raw_keys))
+        .flatten();
+    let completions = if english_candidates_enabled && exact.is_none() {
+        prefix_english(english, raw_keys)
     } else {
-        out.extend(entries.into_iter().map(|s| s.candidate));
+        Vec::new()
+    };
+    // `merged_entries` already dedupes L1 by text, so only the (at most four) English
+    // displays need checking: against exact Chinese words and against each other.
+    let exact_texts = entries
+        .iter()
+        .filter(|source| source.exact_word)
+        .map(|source| source.text)
+        .collect::<Vec<_>>();
+    let mut english_texts = Vec::new();
+    let mut english_candidates = Vec::new();
+    for entry in exact.into_iter().chain(completions) {
+        if !exact_texts.contains(&entry.display) && !english_texts.contains(&entry.display) {
+            english_texts.push(entry.display);
+            english_candidates.push(english_candidate(&entry, raw_keys.len()));
+        }
     }
+    let mut out = if english_candidates.is_empty() {
+        entries.into_iter().map(|source| source.candidate).collect()
+    } else {
+        let (priority_chinese, other): (Vec<_>, Vec<_>) = entries
+            .into_iter()
+            .partition(|source| source.full_span_chinese);
+        priority_chinese
+            .into_iter()
+            .map(|source| source.candidate)
+            .chain(english_candidates)
+            .chain(
+                other
+                    .into_iter()
+                    .filter(|source| !english_texts.contains(&source.text))
+                    .map(|source| source.candidate),
+            )
+            .collect()
+    };
     ensure_full_span_raw(&mut out, raw_keys);
+    if emoji_candidates_enabled {
+        insert_emoji(&mut out, emoji, lexicon, raw_keys.len());
+    }
     out
 }
 
+fn prefix_english<'a>(english: Option<&'a EnglishIndex>, raw_keys: &[u8]) -> Vec<EnglishEntry<'a>> {
+    if raw_keys.len() < 2 || !raw_keys.iter().all(u8::is_ascii_lowercase) {
+        return Vec::new();
+    }
+    english
+        .and_then(|index| {
+            std::str::from_utf8(raw_keys)
+                .ok()
+                .map(|raw| index.completions(raw, 3))
+        })
+        .unwrap_or_default()
+}
+
+fn english_candidate(entry: &EnglishEntry<'_>, key_len: usize) -> Candidate {
+    Candidate {
+        text: TextRef::Owned(entry.display.to_owned()),
+        key_span: span(key_len),
+        kind: CandidateKind::English,
+    }
+}
+
+fn candidate_text<'a>(candidate: &'a Candidate, lexicon: &'a Lexicon<'_>) -> Option<&'a str> {
+    match &candidate.text {
+        TextRef::Static { word_id } => lexicon.text(*word_id),
+        TextRef::Owned(text) => Some(text),
+    }
+}
+
+fn insert_emoji(
+    out: &mut Vec<Candidate>,
+    emoji: Option<&EmojiIndex>,
+    lexicon: &Lexicon<'_>,
+    full_span: usize,
+) {
+    let Some(emoji) = emoji else {
+        return;
+    };
+    let Some((index, key_span, value)) = out.iter().enumerate().find_map(|(index, candidate)| {
+        if usize::from(candidate.key_span) != full_span {
+            return None;
+        }
+        let text = candidate_text(candidate, lexicon)?;
+        let key = if candidate.kind == CandidateKind::English {
+            text.to_ascii_lowercase()
+        } else if matches!(
+            candidate.kind,
+            CandidateKind::Sentence
+                | CandidateKind::Word
+                | CandidateKind::Char
+                | CandidateKind::Completion
+        ) && text.chars().any(format::ai_contract::is_han)
+        {
+            text.to_owned()
+        } else {
+            return None;
+        };
+        emoji
+            .lookup(&key)
+            .map(|value| (index, candidate.key_span, value))
+    }) else {
+        return;
+    };
+    out.insert(
+        index + 1,
+        Candidate {
+            text: TextRef::Owned(value.to_owned()),
+            key_span,
+            kind: CandidateKind::Emoji,
+        },
+    );
+}
 fn ensure_full_span_raw(out: &mut Vec<Candidate>, raw_keys: &[u8]) {
     if !out
         .iter()
@@ -107,12 +206,12 @@ struct Source<'a> {
     text: &'a str,
     candidate: Candidate,
     exact_word: bool,
+    full_span_chinese: bool,
 }
-
 fn merged_entries<'a>(
     sentences: &'a [Sentence],
     ranked: &[Ranked],
-    lexicon: &Lexicon<'a>,
+    lexicon: &'a Lexicon<'a>,
     full_span: usize,
 ) -> Vec<Source<'a>> {
     let mut out: Vec<Source<'a>> = Vec::new();
@@ -153,15 +252,22 @@ fn sentence_source<'a>(
         && sentence.key_span == full_span
         && matches!(candidate.text, TextRef::Static { .. })
         && sentence.text.chars().any(format::ai_contract::is_han);
+    let full_span_chinese = exact_word;
     Some(Source {
         text: &sentence.text,
         candidate,
         exact_word,
+        full_span_chinese,
     })
 }
 
-fn ranked_source<'a>(r: &Ranked, lexicon: &Lexicon<'a>, full_span: usize) -> Option<Source<'a>> {
+fn ranked_source<'a>(r: &Ranked, lexicon: &'a Lexicon<'a>, full_span: usize) -> Option<Source<'a>> {
     let text = lexicon.text(r.word_id)?;
+    let exact_word = r.exact
+        && r.complete
+        && r.key_span == full_span
+        && text.chars().any(format::ai_contract::is_han);
+    let full_span_chinese = exact_word;
     Some(Source {
         text,
         candidate: Candidate {
@@ -169,10 +275,8 @@ fn ranked_source<'a>(r: &Ranked, lexicon: &Lexicon<'a>, full_span: usize) -> Opt
             key_span: span(r.key_span),
             kind: ranked_kind(r),
         },
-        exact_word: r.exact
-            && r.complete
-            && r.key_span == full_span
-            && text.chars().any(format::ai_contract::is_han),
+        exact_word,
+        full_span_chinese,
     })
 }
 
@@ -318,31 +422,47 @@ mod tests {
             ("intel", "Intel", "-"),
         ]);
 
-        for key in [
-            b"app".as_slice(),
-            b"intel".as_slice(),
-            b"application".as_slice(),
-        ] {
-            let candidates = assemble_with_english(&[], &[], &lexicon, Some(&index), key, 8);
+        let app =
+            assemble_with_resources(&[], &[], &lexicon, Some(&index), None, b"app", true, false);
+        assert_eq!(app.len(), 1);
+        assert_eq!(app[0].text, TextRef::Owned("App".into()));
+        assert_eq!(app[0].key_span, 3);
+        for key in [b"intel".as_slice(), b"application".as_slice()] {
+            let candidates =
+                assemble_with_resources(&[], &[], &lexicon, Some(&index), None, key, true, false);
             assert_eq!(candidates.len(), 1);
             assert_eq!(candidates[0].kind, CandidateKind::English);
             assert_eq!(candidates[0].key_span, key.len() as u16);
         }
-        let prefix = assemble_with_english(&[], &[], &lexicon, Some(&index), b"ap", 8);
-        assert_eq!(prefix.len(), 1);
-        assert_eq!(prefix[0].kind, CandidateKind::Raw);
-        assert_eq!(prefix[0].text, TextRef::Owned("ap".into()));
+        let prefix =
+            assemble_with_resources(&[], &[], &lexicon, Some(&index), None, b"ap", true, false);
+        assert_eq!(prefix.len(), 2);
+        assert_eq!(prefix[0].kind, CandidateKind::English);
+        assert_eq!(prefix[0].text, TextRef::Owned("App".into()));
+        assert_eq!(prefix[1].text, TextRef::Owned("Application".into()));
         assert!(
-            assemble_with_english(&[], &[], &lexicon, Some(&index), b"a\xe6\x92\x87", 8).is_empty()
-        );
-        assert!(
-            assemble_with_english(
+            assemble_with_resources(
                 &[],
                 &[],
                 &lexicon,
                 Some(&index),
+                None,
+                b"a\xe6\x92\x87",
+                true,
+                false
+            )
+            .is_empty()
+        );
+        assert!(
+            assemble_with_resources(
+                &[],
+                &[],
+                &lexicon,
+                Some(&index),
+                None,
                 b"in\xe7\x89\xb9\xe6\x8b\x89",
-                8
+                true,
+                false,
             )
             .is_empty()
         );
@@ -356,7 +476,7 @@ mod tests {
         let scorer = Scorer::for_base(&base, &EngineConfig::default());
         let lexicon = scorer.lexicon();
         let ranked = full_span_ranked(&base, 10, 4);
-        let candidates = assemble_with_english(
+        let candidates = assemble_with_resources(
             &[],
             &ranked,
             &lexicon,
@@ -364,8 +484,10 @@ mod tests {
                 ("bung", "Bung", "9000"),
                 ("hove", "Hove", "9000"),
             ])),
+            None,
             b"hove",
-            8,
+            true,
+            false,
         );
         let english_index = candidates
             .iter()

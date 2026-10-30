@@ -192,7 +192,7 @@ git commit -m "feat(core): add versioned emoji candidate resource"
 ```text
 applic → application、啊、阿…
 ok + ok→OK/👌 → OK、👌、哦…
-明确完整全 Exact 中文 + 英文补全 → 中文整词仍在补全前
+明确完整全 Exact 中文 + 英文补全 → 中文整词仍在补全前；完成的简拼候选继续按既有 L1 顺序参与普通排序
 关闭 english_candidates_enabled → 无精确英文/英文补全，中文与中文 emoji 保留
 关闭 emoji_candidates_enabled → 中文/英文保留，无 emoji
 英文关闭时 emoji_candidates_enabled=true → 不生成英文 emoji
@@ -439,6 +439,16 @@ Run: `cd core && /tmp/lingxi-cargo-guard.sh cargo fmt --all --check && /tmp/ling
 Run: `cd apple/macos && swift test && bash Scripts/test-build-install-gates.sh`
 
 在开发构建中实际检查横/竖候选框、全拼/双拼、数字键与翻页、两个设置开关、资源删除后的中文降级。保存必要截图/日志；未执行的人工项明确列出。
+
+**实测记录（2026-10-30，Apple M3 Max，release/debug 编译验证）**
+
+资源：使用已由 Task7 bundle gate 验证的 `base.lx`、`english-words.tsv`、`emoji-annotations.tsv`；本次提交不包含被 `.gitignore` 排除的生成资源或临时性能日志。
+
+- 真实资源 FFI 矩阵：`LINGXI_REQUIRE_REAL_RESOURCES=1 cargo test -p ffi --test real_resources -- --nocapture`，7 通过 / 0 失败。全拼与小鹤覆盖批准的中文 emoji、`ok → OK、👌` 且 exact 英文命中时不再追加同前缀补全、`applic → application、applicability、applicable`、四种开关组合、英文/emoji 学习隔离与中文相邻 n-gram 对照。
+- Rust 装配回归覆盖完整、全 Exact 中文整词在英文之前、完成的简拼候选保持既有 L1 顺序、精确英文抑制同前缀补全、英文/emoji 不学习，以及纯 fallback 前缀查询命中上限后停止。`EnglishIndex` 的 `FALLBACK_COMPLETION_PREFERENCES` 当前唯一条目是经批准的 `applic → application`，明确不是词频，且实测词频仍整体优先。
+- Swift `MixedInputUILatencyTests` 已接入 emoji 资源，并覆盖 `OK → 👌`、`哈哈 → 😄`、`水果 → 🍉` 及小鹤 `wall → 瓦亮` 的中文优先断言；`swift test --filter 'LingxiConfigurationTests|PreferencesBindingTests|SettingsEndToEndTests|RustFFIBackendLocalCandidateTests|MixedInputUILatencyTests'` 构建并通过 54 个测试，1 个显式 opt-in 延迟测试因未设置 `LINGXI_UI_PERF` 跳过。安全输入环境阻止了 opt-in AppKit 采样，因此未声称该采样通过。
+- 定向与全量验证：`cargo fmt --all --check` 通过；此前 `cargo test --workspace` 通过；本次排序修复后的 `cargo test -p engine candidates::assemble::mixed_input_tests --lib` 15 通过；本次强制真实资源测试 7 通过。完整 `swift test` 仍有既有 `TrackBTests` / `FrameGateTests` 失败，且本次提交没有生产 Swift 文件改动；完整 build/install gate 的 Task7 结果此前通过，Task8 未改变打包脚本或资源。
+- 未执行的人工项：开发构建中横/竖候选框目视、数字键选择与翻页、偏好设置两个开关的实际 UI 点击、删除资源后的中文降级实机检查。
 
 - [ ] **Step 4: 最终提交**
 

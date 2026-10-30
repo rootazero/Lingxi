@@ -71,6 +71,9 @@ fn config(dict: &Path, page_size: u32) -> LxHostConfig {
         reserved0: 0,
         reserved1: 0,
         english_path: empty_bytes(),
+        emoji_path: empty_bytes(),
+        english_candidates_enabled: 1,
+        emoji_candidates_enabled: 1,
     }
 }
 

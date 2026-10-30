@@ -27,6 +27,10 @@ public struct HostConfig: Equatable, Sendable {
     public var scheme: UInt32
     /// 简拼开关（v2 `LxHostConfig.jianpin_enabled`）。
     public var jianpinEnabled: Bool
+    /// 本地英文候选开关（v5 `english_candidates_enabled`）；默认开。
+    public var englishCandidatesEnabled: Bool
+    /// 本地 emoji 候选开关（v5 `emoji_candidates_enabled`）；默认开。
+    public var emojiCandidatesEnabled: Bool
 
     public init(
         dictPath: String,
@@ -35,7 +39,9 @@ public struct HostConfig: Equatable, Sendable {
         scheme: UInt32,
         jianpinEnabled: Bool = true,
         domainPath: String = "",
-        domainPaths: [String]? = nil
+        domainPaths: [String]? = nil,
+        englishCandidatesEnabled: Bool = true,
+        emojiCandidatesEnabled: Bool = true
     ) {
         self.dictPath = dictPath
         self.domainPath = (domainPaths ?? (domainPath.isEmpty ? [] : [domainPath])).joined(separator: "\n")
@@ -43,6 +49,8 @@ public struct HostConfig: Equatable, Sendable {
         self.pageSize = pageSize
         self.scheme = scheme
         self.jianpinEnabled = jianpinEnabled
+        self.englishCandidatesEnabled = englishCandidatesEnabled
+        self.emojiCandidatesEnabled = emojiCandidatesEnabled
     }
 
     public static func dictionaryPath(
@@ -88,7 +96,8 @@ public struct HostConfig: Equatable, Sendable {
     ///
     /// `scheme` / `jianpinEnabled` / `pageSize` 由宿主从已持久化配置解析后传入：首次创建
     /// `RustHostBridge` 前必须生效，否则用户选中的方案要等到下次切换才被引擎看到。
-    /// 缺省保持全拼 + 简拼开 + 每页 8，兼容既有调用点与测试。本函数不读配置、不碰 凭据存储。
+    /// 缺省保持全拼 + 简拼开 + 每页 8 + 英文/emoji 候选开，兼容既有调用点与测试。
+    /// 本函数不读配置、不碰 凭据存储。
     /// `pageSize` 的宿主合法范围是 5...8；越界值钳制到该范围。
     public static func installedBundle(
         bundle: Bundle = .main,
@@ -96,7 +105,9 @@ public struct HostConfig: Equatable, Sendable {
         fileManager: FileManager = .default,
         scheme: UInt32 = HostConfig.schemeQuanpin,
         jianpinEnabled: Bool = true,
-        pageSize: UInt32 = 8
+        pageSize: UInt32 = 8,
+        englishCandidatesEnabled: Bool = true,
+        emojiCandidatesEnabled: Bool = true
     ) -> HostConfig {
         let supportRoot = applicationSupportDirectory
             ?? fileManager
@@ -133,7 +144,9 @@ public struct HostConfig: Equatable, Sendable {
             pageSize: min(max(pageSize, 5), 8),
             scheme: scheme,
             jianpinEnabled: jianpinEnabled,
-            domainPaths: domainPaths
+            domainPaths: domainPaths,
+            englishCandidatesEnabled: englishCandidatesEnabled,
+            emojiCandidatesEnabled: emojiCandidatesEnabled
         )
     }
 }

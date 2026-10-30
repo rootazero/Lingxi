@@ -29,6 +29,7 @@ class ReleaseGates(unittest.TestCase):
         for src in SCRIPTS.glob('*.sh'):
             if not src.name.startswith('test-'):
                 shutil.copy2(src, self.scripts / src.name)
+        shutil.copy2(SCRIPTS / 'validate-emoji-resource.py', self.scripts / 'validate-emoji-resource.py')
         self.script = self.scripts / 'build-input-method.sh'
         self.verifier = self.scripts / 'verify-navigation-bundle.sh'
         app = self.repo / 'apple/macos/Sources/MacInputMethodApp'
@@ -50,6 +51,8 @@ class ReleaseGates(unittest.TestCase):
             'apple\tapple\t-\trank-fallback\tesdb\tesdb-50\n'
             'application\tapplication\t-\trank-fallback\tesdb,cspell-software-terms\tesdb-40,cspell-software-terms\n'
         )
+        (out / 'emoji-annotations.tsv').write_text('# lingxi-emoji-resource-v1 word emoji\nhaha\t😄\n')
+        (out / 'NOTICE-emoji.txt').write_text('UNICODE LICENSE V3\nUnicode CLDR release-47\n')
         levels = self.repo / 'core/data/levels'
         levels.mkdir(parents=True)
         (levels / 'levels-en.tsv').write_text('A1\tapple\nB2\tstatistics\n')
@@ -68,6 +71,10 @@ class ReleaseGates(unittest.TestCase):
         old.mkdir(parents=True)
         (old / 'old-marker').write_text('KEEP OLD INSTALL\n')
         (self.repo / '.gitignore').write_text('/core/target/\n/core/data/\n/apple/macos/.build/\n/apple/macos/dist/\n')
+        official = SCRIPTS.parents[2] / 'core/crates/engine/src/emoji/official.rs'
+        target_official = self.repo / 'core/crates/engine/src/emoji/official.rs'
+        target_official.parent.mkdir(parents=True)
+        shutil.copy2(official, target_official)
         for args in [['init', '-q'], ['config', 'user.name', 'release-test'], ['config', 'user.email', 'release@example.invalid'], ['add', '.'], ['commit', '-qm', 'fixture']]:
             self.git(*args)
         self.tools = self.root / 'tools'
@@ -191,6 +198,104 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
                 finally:
                     path.write_bytes(original)
 
+    def test_verifier_rejects_missing_empty_or_tampered_emoji_resources(self):
+        self.good_build()
+        bundle = self.manifest.parents[2]
+        for name, mutation, expected in [
+            ('emoji-annotations.tsv', 'missing', 'emoji-annotations.tsv'),
+            ('emoji-annotations.tsv', 'empty', 'emoji-annotations.tsv is empty'),
+            ('emoji-annotations.tsv', 'tampered', 'emoji-annotations sha256'),
+            ('NOTICE-emoji.txt', 'missing', 'NOTICE-emoji.txt'),
+            ('NOTICE-emoji.txt', 'empty', 'NOTICE-emoji.txt'),
+            ('NOTICE-emoji.txt', 'tampered', 'NOTICE-emoji sha256'),
+        ]:
+            with self.subTest(name=name, mutation=mutation):
+                path = self.manifest.parent / name
+                original = path.read_bytes()
+                if mutation == 'missing':
+                    path.unlink()
+                elif mutation == 'empty':
+                    path.write_bytes(b'')
+                else:
+                    path.write_bytes(original + b'changed\n')
+                try:
+                    result = subprocess.run(['/bin/bash', str(self.verifier), '--bundle', str(bundle),
+                                             '--manifest', str(self.manifest), '--repo-root', str(self.repo),
+                                             '--archive', str(self.archive)],
+                                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn(expected, result.stdout)
+                finally:
+                    path.write_bytes(original)
+
+    def test_build_rejects_missing_emoji_source_before_compilation(self):
+        for name in ['emoji-annotations.tsv', 'NOTICE-emoji.txt']:
+            with self.subTest(name=name):
+                path = self.repo / 'core/data/out' / name
+                original = path.read_bytes()
+                path.unlink()
+                try:
+                    result = self.run_build('--no-sign', '--allow-dirty')
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn(name, result.stdout)
+                    self.assertFalse((self.root / 'events').exists(), result.stdout)
+                finally:
+                    path.write_bytes(original)
+
+
+    def test_verifier_rejects_malformed_emoji_rows_even_with_fresh_manifest(self):
+        self.good_build()
+        bundle = self.manifest.parents[2]
+        resource = self.manifest.parent / 'emoji-annotations.tsv'
+        original = resource.read_bytes()
+        cases = {
+            'invalid-utf8': (b'# lingxi-emoji-resource-v1 word emoji\nhaha\t\xff\n', 'not valid UTF-8'),
+            'duplicate': (original + 'haha\t😄\n'.encode('utf-8'), 'duplicate word'),
+            'empty-field': ('# lingxi-emoji-resource-v1 word emoji\nhaha\t\n'.encode('utf-8'), 'empty field'),
+            'empty-rows': ('# lingxi-emoji-resource-v1 word emoji\n'.encode('utf-8'), 'at least one row'),
+            'extra-column': ('# lingxi-emoji-resource-v1 word emoji\nhaha\t😄\textra\n'.encode('utf-8'), 'exactly two tab-separated fields'),
+            'invalid-emoji': (b'# lingxi-emoji-resource-v1 word emoji\nhaha\tA\n', 'not an official fully-qualified sequence'),
+            'unsorted': ('# lingxi-emoji-resource-v1 word emoji\nz\t😄\na\t😀\n'.encode('utf-8'), 'sorted uniquely'),
+            'word-limit': ('# lingxi-emoji-resource-v1 word emoji\n'.encode('utf-8') + b'x' * 257 + '\t😄\n'.encode('utf-8'), 'word exceeds'),
+            'emoji-limit': ('# lingxi-emoji-resource-v1 word emoji\nhaha\t'.encode('utf-8') + '😀'.encode('utf-8') * 17 + b'\n', 'emoji exceeds'),
+        }
+        for label, (content, expected) in cases.items():
+            with self.subTest(case=label):
+                resource.write_bytes(content)
+                fresh = self.root / f'{label}.json'
+                emitted = subprocess.run(['/bin/bash', str(self.verifier), '--emit-manifest', '--bundle', str(bundle),
+                                          '--manifest', str(fresh), '--repo-root', str(self.repo),
+                                          '--archive', str(self.archive)],
+                                         text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+                if emitted.returncode == 0:
+                    result = subprocess.run(['/bin/bash', str(self.verifier), '--bundle', str(bundle),
+                                             '--manifest', str(fresh), '--repo-root', str(self.repo),
+                                             '--archive', str(self.archive)],
+                                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    output = result.stdout
+                else:
+                    self.assertNotEqual(emitted.returncode, 0, emitted.stdout)
+                    output = emitted.stdout
+                self.assertIn(expected, output)
+        resource.write_bytes(original)
+
+    def test_validator_rejects_practical_shrunken_limits(self):
+        resource = self.repo / 'core/data/out/emoji-annotations.tsv'
+        validator = self.scripts / 'validate-emoji-resource.py'
+        for option in [
+            ['--max-file-bytes', '10'],
+            ['--max-rows', '0'],
+            ['--max-word-bytes', '2'],
+            ['--max-emoji-bytes', '3'],
+        ]:
+            with self.subTest(option=option):
+                result = subprocess.run([
+                    'python3', str(validator), '--repo-root', str(self.repo),
+                    '--resource', str(resource), *option,
+                ], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+
     def test_bundle_icon_hash_tampering_is_rejected(self):
         self.good_build()
         bundle = self.manifest.parents[2]
@@ -208,6 +313,18 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
                     self.assertIn(label + ' sha256 不一致', result.stdout)
                 finally:
                     path.write_bytes(original)
+
+    def test_no_build_rejects_tampered_emoji_receipt_hash(self):
+        self.save_receipt()
+        receipt = json.loads((self.root / 'receipt.json').read_text())
+        receipt['generated']['emojiAnnotationsSha256'] = '0' * 64
+        receipt_path = self.root / 'receipt.json'
+        receipt_path.write_text(json.dumps(receipt))
+        receipt_hash = hashlib.sha256(receipt_path.read_bytes()).hexdigest()
+        shutil.copy2(receipt_path, self.repo / '.git/lingxi-release-receipts' / f'{receipt_hash}.json')
+        result = self.reuse('--no-sign')
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('emoji', result.stdout)
 
     def test_cargo_failure_never_links_or_installs(self):
         result = self.run_build('--install', TEST_CARGO_FAIL='1')

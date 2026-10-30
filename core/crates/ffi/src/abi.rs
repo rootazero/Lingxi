@@ -29,18 +29,25 @@ pub const LX_HOST_CONFIG_VERSION_V2: u32 = 2;
 /// 仅用于**读取**旧宿主；新宿主必须写 [`LX_HOST_CONFIG_VERSION`]。
 pub const LX_HOST_CONFIG_VERSION_V3: u32 = 3;
 
-/// 宿主配置版本（`LxHostConfig.version`），当前为 4（2026-10-24 英语资源接缝）。
+/// 宿主配置版本 4（88 字节，2026-10-24）：尾部新增可选 `english_path`。
+///
+/// 仅用于**读取**旧宿主；新宿主必须写 [`LX_HOST_CONFIG_VERSION`]。
+pub const LX_HOST_CONFIG_VERSION_V4: u32 = 4;
+
+/// 宿主配置版本（`LxHostConfig.version`），当前为 5（2026-10-29 emoji 资源与本地候选开关）。
 ///
 /// 与 [`LX_ABI_VERSION`] **独立**：`LxHostConfig` 是唯一带尾部可选字段的结构。
 /// 版本化读取矩阵：
 /// - v1（48 字节）继续用 `version == LX_ABI_VERSION`，`jianpin_enabled` 取旧语义 1；
 /// - v2（56 字节）要求 `version == LX_HOST_CONFIG_VERSION_V2`；
 /// - v3（72 字节）要求 `version == LX_HOST_CONFIG_VERSION_V3`，英语路径取 `None`；
-/// - v4（88 字节，当前）要求 `version == LX_HOST_CONFIG_VERSION`，尾部新增可选
-///   `english_path`。
+/// - v4（88 字节）要求 `version == LX_HOST_CONFIG_VERSION_V4`，尾部新增可选
+///   `english_path`；emoji 路径取 `None`，两个本地候选开关取默认开；
+/// - v5（112 字节，当前）要求 `version == LX_HOST_CONFIG_VERSION`，尾部新增可选
+///   `emoji_path` 与 `english_candidates_enabled` / `emoji_candidates_enabled`。
 ///
 /// 不得用它改写其它类型的版本语义。
-pub const LX_HOST_CONFIG_VERSION: u32 = 4;
+pub const LX_HOST_CONFIG_VERSION: u32 = 5;
 
 /// 候选 ABI v1：旧 frame / slice 结果携带的候选记录布局。
 pub const LX_CANDIDATE_ABI_VERSION_V1: u32 = 1;
@@ -206,6 +213,8 @@ pub const LX_CAND_KIND_CHAR: u32 = 2;
 pub const LX_CAND_KIND_RAW: u32 = 3;
 /// 补全（前缀续写）候选。
 pub const LX_CAND_KIND_COMPLETION: u32 = 4;
+/// 本地 emoji 注释候选（Rust 生成、`LX_CAND_SOURCE_OWNED`、无英文 flag、无 AI 星标）。
+pub const LX_CAND_KIND_EMOJI: u32 = 5;
 
 // === candidate source（`lx_candidate.source`）===
 /// 候选来源（`lx_candidate.source`）。
@@ -460,21 +469,24 @@ pub struct LxFrameV1 {
 ///   `jianpin_enabled`；`max_candidates` 取引擎默认，`fuzzy_mask` 取 0。
 /// - `size == 72`（v3）：`version` 必须等于 [`LX_HOST_CONFIG_VERSION_V3`]，读取尾部
 ///   `max_candidates` / `fuzzy_mask` / `reserved0` / `reserved1`，`english_path` 取空。
-/// - `size == 88`（v4，当前）：`version` 必须等于 [`LX_HOST_CONFIG_VERSION`]，读取全部字段，
-///   `english_path` 为空表示未启用英语资源。
+/// - `size == 88`（v4）：`version` 必须等于 [`LX_HOST_CONFIG_VERSION_V4`]，读取到
+///   `english_path` 为止；`emoji_path` 取空，两个本地候选开关取 1（旧宿主语义：默认开）。
+/// - `size == 112`（v5，当前）：`version` 必须等于 [`LX_HOST_CONFIG_VERSION`]，读取全部字段；
+///   两个开关只接受 0 / 1，传入的 0 原样生效。
 ///
 /// 其余 `size`、或 `size` / `version` 组合不匹配返回 `INVALID_ARGUMENT`；解码只按声明 `size`
 /// 读取，绝不读边界外内存。`dict_path` / `learn_dir` / `english_path` 为绝对路径、UTF-8、
-/// 非 NUL 的 [`LxBytes`]；`learn_dir` 为空（`len == 0`）表示不启用 learner。Track A 不含
-/// Provider / AI 字段。
+/// 非 NUL 的 [`LxBytes`]；`learn_dir` 为空（`len == 0`）表示不启用 learner。`emoji_path` 为空、
+/// 非法（空指针、非 UTF-8、含 NUL、非绝对路径）或资源不可用时只禁用 emoji，不影响中文与英文。
+/// Track A 不含 Provider / AI 字段。
 ///
-/// size = 88，align = 8。
+/// size = 112，align = 8。
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct LxHostConfig {
-    /// 偏移 0：`sizeof(LxHostConfig)`（88）。
+    /// 偏移 0：`sizeof(LxHostConfig)`（112）。
     pub size: u32,
-    /// 偏移 4：[`LX_HOST_CONFIG_VERSION`]（v4）；v1/v2/v3 为各自的版本号。
+    /// 偏移 4：[`LX_HOST_CONFIG_VERSION`]（v5）；v1/v2/v3/v4 为各自的版本号。
     pub version: u32,
     /// 偏移 8：词典绝对路径。
     pub dict_path: LxBytes,
@@ -497,6 +509,12 @@ pub struct LxHostConfig {
     pub reserved1: u32,
     /// 偏移 72（v4）：可选英语资源路径；空表示未启用英语层。
     pub english_path: LxBytes,
+    /// 偏移 88（v5）：可选 emoji 资源路径；空或不可用只禁用 emoji 候选。
+    pub emoji_path: LxBytes,
+    /// 偏移 104（v5）：英文精确词与前缀补全候选开关，`0 = 关`、`1 = 开`；v1–v4 按 1 处理。
+    pub english_candidates_enabled: u32,
+    /// 偏移 108（v5）：emoji 候选开关，`0 = 关`、`1 = 开`；v1–v4 按 1 处理。
+    pub emoji_candidates_enabled: u32,
 }
 
 /// 候选切片查询请求（`lx_host_query_slice` 的只读输入）。

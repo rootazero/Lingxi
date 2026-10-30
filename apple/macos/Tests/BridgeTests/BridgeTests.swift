@@ -445,6 +445,14 @@ final class FrameSnapshotContractTests: XCTestCase {
         XCTAssertEqual(frame.preedit.map(\.text), ["好的", "hcde"])
     }
 
+    /// emoji 是独立本地候选种类（`LX_CAND_KIND_EMOJI = 5`），绝不借用英文 flag。
+    func testEmojiCandidateKindIsFiveAndNeverEnglish() {
+        XCTAssertEqual(CandidateItem.Kind.emoji.rawValue, 5)
+        let emoji = CandidateItem(text: "😄", keySpan: 4, kind: .emoji, source: .owned)
+        XCTAssertFalse(emoji.isEnglish)
+        XCTAssertEqual(emoji.flags, 0)
+    }
+
     /// 同样在 getter 存在、但无已上屏 Committed 的起始状态下，新输入也应直接走 display_pinyin。
     func testMarkedTextUsesDisplayPinyinWhenNoCommittedSegment() {
         let frame = FrameSnapshot.fixture(
@@ -459,6 +467,23 @@ final class FrameSnapshotContractTests: XCTestCase {
 final class HostConfigInstalledBundleTests: XCTestCase {
     func testInstalledBundleRequestsEightItemWindow() {
         XCTAssertEqual(HostConfig.installedBundle().pageSize, 8)
+    }
+
+    /// 两个本地候选开关默认开启，且各自独立传递关闭值。
+    func testLocalCandidateTogglesDefaultOnAndStayIndependent() {
+        let plain = HostConfig(dictPath: "/d", learnDir: "", pageSize: 8, scheme: HostConfig.schemeQuanpin)
+        XCTAssertTrue(plain.englishCandidatesEnabled)
+        XCTAssertTrue(plain.emojiCandidatesEnabled)
+        XCTAssertTrue(HostConfig.installedBundle().englishCandidatesEnabled)
+        XCTAssertTrue(HostConfig.installedBundle().emojiCandidatesEnabled)
+
+        let noEnglish = HostConfig.installedBundle(englishCandidatesEnabled: false)
+        XCTAssertFalse(noEnglish.englishCandidatesEnabled)
+        XCTAssertTrue(noEnglish.emojiCandidatesEnabled)
+        let noEmoji = HostConfig(dictPath: "/d", learnDir: "", pageSize: 8, scheme: HostConfig.schemeQuanpin,
+                                 emojiCandidatesEnabled: false)
+        XCTAssertTrue(noEmoji.englishCandidatesEnabled)
+        XCTAssertFalse(noEmoji.emojiCandidatesEnabled)
     }
 
     func testInstalledBundlePrefersDownloadedBaseOverBundledSeed() throws {

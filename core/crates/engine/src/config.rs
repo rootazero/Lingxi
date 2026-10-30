@@ -37,6 +37,10 @@ pub struct EngineConfig {
     pub fuzzy: FuzzyMask,
     pub completion_min_syllables: usize,
     pub completion_candidates: usize,
+    /// Exact English and lowercase prefix completion candidates are enabled by default.
+    pub english_candidates_enabled: bool,
+    /// Emoji annotations are enabled independently by default.
+    pub emoji_candidates_enabled: bool,
 }
 
 impl EngineConfig {
@@ -62,6 +66,8 @@ impl EngineConfig {
             fuzzy: FuzzyMask::NONE,
             completion_min_syllables: COMPLETION_MIN_SYLLABLES,
             completion_candidates: COMPLETION_CANDIDATES,
+            english_candidates_enabled: true,
+            emoji_candidates_enabled: true,
         }
     }
 
@@ -226,6 +232,7 @@ mod tests {
         assert!(config.fuzzy.is_empty());
         assert_eq!(config.completion_min_syllables, 2);
         assert_eq!(config.completion_candidates, 4);
+        assert!(config.english_candidates_enabled && config.emoji_candidates_enabled);
     }
 
     #[test]

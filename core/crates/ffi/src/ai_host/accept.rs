@@ -103,6 +103,13 @@ mod tests {
                 len: 0,
                 _pad: 0,
             },
+            emoji_path: LxBytes {
+                ptr: core::ptr::null(),
+                len: 0,
+                _pad: 0,
+            },
+            english_candidates_enabled: 1,
+            emoji_candidates_enabled: 1,
         };
         let mut host = core::ptr::null_mut();
         assert_eq!(unsafe { lx_host_create(&config, &mut host) }, LxStatus::Ok);

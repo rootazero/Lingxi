@@ -95,7 +95,7 @@ fn lx_frame_layout() {
 fn lx_host_config_layout() {
     // v3（settings UI Task 6，2026-10-21）：尾部新增 `max_candidates` / `fuzzy_mask` /
     // 两个保留字段；v1（48）/ v2（56）只是读取视图，不再是当前布局。
-    assert_eq!(size_of::<LxHostConfig>(), 88);
+    assert_eq!(size_of::<LxHostConfig>(), 112);
     assert_eq!(align_of::<LxHostConfig>(), 8);
     assert_eq!(offset_of!(LxHostConfig, size), 0);
     assert_eq!(offset_of!(LxHostConfig, version), 4);
@@ -109,6 +109,9 @@ fn lx_host_config_layout() {
     assert_eq!(offset_of!(LxHostConfig, reserved0), 60);
     assert_eq!(offset_of!(LxHostConfig, reserved1), 64);
     assert_eq!(offset_of!(LxHostConfig, english_path), 72);
+    assert_eq!(offset_of!(LxHostConfig, emoji_path), 88);
+    assert_eq!(offset_of!(LxHostConfig, english_candidates_enabled), 104);
+    assert_eq!(offset_of!(LxHostConfig, emoji_candidates_enabled), 108);
 }
 
 /// settings UI Task 6：四个新增只读 / 快照类型的 size / align / 逐字段 offset。
@@ -184,7 +187,8 @@ fn settings_snapshot_layout_exact() {
 fn abi_version_and_event_tags() {
     assert_eq!(LX_ABI_VERSION, 1);
     // host config 版本与 `LX_ABI_VERSION` 独立演进；v2 是只读兼容视图。
-    assert_eq!(LX_HOST_CONFIG_VERSION, 4);
+    assert_eq!(LX_HOST_CONFIG_VERSION, 5);
+    assert_eq!(LX_HOST_CONFIG_VERSION_V4, 4);
     assert_eq!(LX_HOST_CONFIG_VERSION_V3, 3);
     assert_eq!(LX_HOST_CONFIG_VERSION_V2, 2);
     assert_eq!(LX_EV_NONE, 0);
@@ -228,6 +232,7 @@ fn candidate_kind_values() {
     assert_eq!(LX_CAND_KIND_CHAR, 2);
     assert_eq!(LX_CAND_KIND_RAW, 3);
     assert_eq!(LX_CAND_KIND_COMPLETION, 4);
+    assert_eq!(LX_CAND_KIND_EMOJI, 5);
 }
 
 #[test]

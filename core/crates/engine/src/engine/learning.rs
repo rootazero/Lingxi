@@ -248,6 +248,24 @@ mod tests {
     use crate::{Base, Engine, EngineConfig, Frame, KeyEvent};
 
     #[test]
+    fn emoji_usage_is_not_learned_or_counted_as_a_commit() {
+        let delta = super::usage_delta(
+            &[CommittedSegment {
+                text: "👌".into(),
+                syllables: Vec::new(),
+                source: SegmentSource::Raw,
+                selected: true,
+            }],
+            statistics::EnglishCommitKind::Candidate,
+        );
+        assert_eq!(delta.usage.commits, 1);
+        assert_eq!(delta.usage.hanzi, 0);
+        assert_eq!(delta.usage.chinese_words, 0);
+        assert_eq!(delta.usage.english_words, 0);
+        assert!(delta.english.is_empty());
+    }
+
+    #[test]
     fn usage_mixed_sources_preserve_english_kinds_at_commit_boundary() {
         let segments = vec![
             CommittedSegment {

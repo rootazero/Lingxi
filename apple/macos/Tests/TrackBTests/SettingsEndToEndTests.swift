@@ -100,6 +100,42 @@ final class SettingsEndToEndTests: XCTestCase {
         XCTAssertTrue(client.insertedTexts.isEmpty)
     }
 
+    func testCandidateSettingsSaveReloadResetAndStayIndependent() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-settings-e2e-candidates")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        try store.save(.default)
+
+        let backend = EndToEndBackend(store: store)
+        let (controller, _) = makeController(store: store, backend: backend)
+
+        var englishDisabled = try store.load()
+        englishDisabled.englishCandidatesEnabled = false
+        englishDisabled.inputScheme = "xiaohe"
+        englishDisabled.cloudApiKey = "sk-preserve"
+        try store.save(englishDisabled)
+        try controller.reloadDictionaries()
+        let afterEnglish = try XCTUnwrap(backend.reloadConfigs.last)
+        XCTAssertFalse(afterEnglish.englishCandidatesEnabled)
+        XCTAssertTrue(afterEnglish.emojiCandidatesEnabled)
+        XCTAssertEqual(try store.load().inputScheme, "xiaohe")
+        XCTAssertEqual(try store.load().cloudApiKey, "sk-preserve")
+
+        var emojiDisabled = try store.load()
+        emojiDisabled.emojiCandidatesEnabled = false
+        try store.save(emojiDisabled)
+        try controller.reloadDictionaries()
+        let afterEmoji = try XCTUnwrap(backend.reloadConfigs.last)
+        XCTAssertFalse(afterEmoji.englishCandidatesEnabled)
+        XCTAssertFalse(afterEmoji.emojiCandidatesEnabled)
+
+        try store.save(.default)
+        try controller.reloadDictionaries()
+        let afterReset = try XCTUnwrap(backend.reloadConfigs.last)
+        XCTAssertTrue(afterReset.englishCandidatesEnabled)
+        XCTAssertTrue(afterReset.emojiCandidatesEnabled)
+    }
+
     // MARK: - 候选窗拼音行的迁移与读写隔离
 
     func testCandidateLayoutPinyinUsesTemporaryConfigStore() throws {
@@ -190,6 +226,7 @@ private final class EndToEndBackend: HostBackend {
     }
 
     private(set) var calls: [Call] = []
+    private(set) var reloadConfigs: [HostConfig] = []
     /// 第一个设置 setter 被调用时的磁盘快照；用于验证「先落盘、后下发」。
     private(set) var configAtFirstSetter: LingxiConfiguration?
     /// 仅测试用：第一个 setter 时读取 controller 运行镜像（`config`）的观察者；装配方注入。
@@ -223,6 +260,11 @@ private final class EndToEndBackend: HostBackend {
     }
 
     func process(_ event: SemanticEvent) throws -> FrameSnapshot { frame() }
+    func reloadDictionaries(_ config: HostConfig) throws -> FrameSnapshot {
+        reloadConfigs.append(config)
+        return frame()
+    }
+
     func persist() throws {}
     func maintain(nowMs: UInt64) throws -> FrameSnapshot { frame() }
 

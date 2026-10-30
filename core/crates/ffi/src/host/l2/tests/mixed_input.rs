@@ -21,11 +21,15 @@ fn mixed_host(keys: &str) -> Host {
 
 #[test]
 fn english_at_front_or_after_full_chinese_page_is_not_an_ai_anchor() {
-    for (keys, english_index) in [("app", 0), ("an", 10)] {
+    for (keys, expected_english_index) in [("app", 0), ("an", 10)] {
         let host = mixed_host(keys);
         let inner = host.inner();
         let all = inner.engine.candidates(0, usize::MAX);
-        assert_eq!(all[english_index].kind, engine::CandidateKind::English);
+        let english_index = all
+            .iter()
+            .position(|candidate| candidate.kind == engine::CandidateKind::English)
+            .unwrap();
+        assert_eq!(english_index, expected_english_index);
         let snapshot = inner.l2_snapshot().unwrap();
         assert_eq!(snapshot.candidates().len(), all.len());
         let english = &snapshot.candidates()[english_index];
@@ -76,7 +80,7 @@ fn english_is_not_a_continuation_anchor() {
     assert!(continuation_available("an", "安的", "an de", "an"));
 }
 
-fn promotion_host() -> Host {
+fn promotion_host(emoji: bool) -> Host {
     let host = Host::with_keys("");
     let resource = format!(
         "{}\nanhao\tanhao\t9000\tmeasured\ttest\tenglish",
@@ -85,6 +89,12 @@ fn promotion_host() -> Host {
     let base = engine::Base::from_tsv("安\tan\t9000\n案\tan\t8000\n好\thao\t7000\n")
         .unwrap()
         .with_english(engine::EnglishIndex::from_bytes(resource.as_bytes()).unwrap());
+    let base = if emoji {
+        let rows = format!("{}\nanhao\t🙂", engine::EMOJI_RESOURCE_HEADER);
+        base.with_emoji(engine::EmojiIndex::parse(&rows).unwrap())
+    } else {
+        base
+    };
     host.inner().engine = engine::Engine::new(base, engine::EngineConfig::default());
     host.inner().invalidate_candidates();
     for key in b"hao" {
@@ -103,11 +113,27 @@ fn promotion_host() -> Host {
 
 #[test]
 fn english_before_a_promoted_chinese_word_preserves_its_baseline_index() {
-    let host = promotion_host();
+    promoted_chinese_word_preserves_its_baseline_index(false);
+}
+
+#[test]
+fn english_and_emoji_before_a_promoted_chinese_word_preserve_its_baseline_index() {
+    promoted_chinese_word_preserves_its_baseline_index(true);
+}
+
+fn promoted_chinese_word_preserves_its_baseline_index(emoji: bool) {
+    let host = promotion_host(emoji);
     let inner = host.inner();
     assert_eq!(inner.engine.last_commit().unwrap().text, "好");
     let baseline = inner.engine.candidates(0, usize::MAX);
     assert_eq!(baseline[0].kind, engine::CandidateKind::English);
+    assert_eq!(
+        baseline[1].kind == engine::CandidateKind::Emoji,
+        emoji,
+        "emoji follows its English source only when the resource is loaded"
+    );
+    let snapshot = inner.l2_snapshot().unwrap();
+    assert_eq!(snapshot.candidates().len(), baseline.len());
     let index = baseline
         .iter()
         .position(|c| inner.engine.resolve(&c.text) == "安好")
@@ -181,4 +207,46 @@ fn old_ai_response_cannot_change_a_new_english_selection() {
     let committed =
         unsafe { core::slice::from_raw_parts(frame.commit.ptr, frame.commit.len as usize) };
     assert_eq!(committed, b"app");
+}
+
+fn emoji_host(keys: &str) -> Host {
+    let host = Host::with_keys("");
+    let rows = format!("{}\n安\t🏠", engine::EMOJI_RESOURCE_HEADER);
+    let base = engine::Base::from_tsv("安\tan\t9000\n案\tan\t8000\n的\tde\t300\n")
+        .unwrap()
+        .with_emoji(engine::EmojiIndex::parse(&rows).unwrap());
+    host.inner().engine = engine::Engine::new(base, engine::EngineConfig::default());
+    host.inner().invalidate_candidates();
+    for key in keys.bytes() {
+        host.inner()
+            .handle_key(engine::KeyEvent::Char(key), false)
+            .unwrap();
+    }
+    host
+}
+
+#[test]
+fn emoji_is_raw_in_the_l2_baseline_and_never_previewed_or_anchored() {
+    let host = emoji_host("an");
+    let inner = host.inner();
+    let all = inner.engine.candidates(0, usize::MAX);
+    assert_eq!(all[1].kind, engine::CandidateKind::Emoji);
+    let snapshot = inner.l2_snapshot().unwrap();
+    assert_eq!(snapshot.candidates().len(), all.len());
+    let emoji = &snapshot.candidates()[1];
+    assert_eq!(emoji.text(), "🏠");
+    assert_eq!(emoji.kind(), ai::CandidateKind::Raw);
+    for (index, candidate) in snapshot.candidates().iter().enumerate() {
+        assert_eq!(candidate.id().get() as usize - 1, index);
+        assert_eq!(usize::from(candidate.base_rank()), index);
+        assert_eq!(inner.engine.resolve(&all[index].text), candidate.text());
+    }
+    // Chinese neighbours keep their own kind; only emoji is downgraded to Raw.
+    assert_ne!(snapshot.candidates()[0].kind(), ai::CandidateKind::Raw);
+    assert_ne!(snapshot.candidates()[2].kind(), ai::CandidateKind::Raw);
+    let mut envelope = host.envelope();
+    envelope.payload.normalized_pinyin = "an".into();
+    let bound = host.inner().bind_l2_dispatch(envelope).unwrap();
+    assert!(bound.payload().l1_preview.iter().all(|c| c.text != "🏠"));
+    assert!(bound.payload().l1_preview.iter().any(|c| c.text == "安"));
 }

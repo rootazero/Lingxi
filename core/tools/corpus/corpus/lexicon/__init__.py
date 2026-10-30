@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from . import english, thuocl
+from . import emoji, english, thuocl
 from .common import WordIndex, write_tsv
 
-__all__ = ["WordIndex", "english", "thuocl", "write_tsv"]
+__all__ = ["WordIndex", "emoji", "english", "thuocl", "write_tsv"]

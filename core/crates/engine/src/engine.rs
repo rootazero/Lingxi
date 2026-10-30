@@ -13,7 +13,7 @@ use pinyin::quanpin::SEPARATOR_KEY;
 use pinyin::{FuzzyMask, InputScheme};
 
 use crate::base::Base;
-use crate::candidates::assemble::assemble_with_english;
+use crate::candidates::assemble::assemble_with_resources;
 use crate::candidates::completion::completions;
 use crate::candidates::prefix::{merge, rank};
 use crate::candidates::sentence::{Sentence, sentences};
@@ -422,7 +422,7 @@ impl Engine {
         // Sorting/filtering can move English or a word ahead of the original best sentence.
         let sentence = candidates
             .first()
-            .filter(|c| c.kind != CandidateKind::English)
+            .filter(|c| !matches!(c.kind, CandidateKind::English | CandidateKind::Emoji))
             .and_then(|c| {
                 sentences.iter().find(|s| {
                     s.text == self.resolve(&c.text) && s.key_span == usize::from(c.key_span)
@@ -509,13 +509,15 @@ impl Engine {
         // R2：前缀词与补全合池，按统一归并键一次排序
         let mut pool = rank(&scorer, &self.config, keys, self.context());
         pool.extend(completions(&self.lattice, &scorer, &self.config));
-        let candidates = assemble_with_english(
+        let candidates = assemble_with_resources(
             &sentences,
             &merge(pool, &lexicon),
             &lexicon,
             self.base.english.as_ref(),
+            self.base.emoji.as_ref(),
             keys,
-            self.config.max_candidates,
+            self.config.english_candidates_enabled,
+            self.config.emoji_candidates_enabled,
         );
         (sentences, candidates)
     }
@@ -699,6 +701,7 @@ fn checked_index(index: u32, total: usize) -> Option<usize> {
 mod tests {
     use super::*;
     use crate::CommitError;
+    use crate::emoji::{EMOJI_RESOURCE_HEADER, EmojiIndex};
     use crate::english::EnglishIndex;
     use crate::testkit::{FakeLearner, sample_dictionary};
     use format::ai_contract::digest;
@@ -714,6 +717,13 @@ mod tests {
         EnglishIndex::from_bytes(resource.as_bytes()).unwrap()
     }
 
+    fn emoji_index(rows: &[(&str, &str)]) -> EmojiIndex {
+        let mut resource = String::from(EMOJI_RESOURCE_HEADER);
+        for (word, value) in rows {
+            resource.push_str(&format!("\n{word}\t{value}"));
+        }
+        EmojiIndex::parse(&resource).unwrap()
+    }
     #[test]
     fn usage_ai_host_failure_is_none_and_success_is_exactly_one() {
         let mut engine = engine_with_base();
@@ -875,7 +885,7 @@ mod tests {
     }
 
     #[test]
-    fn english_prefix_and_missing_resource_do_not_change_chinese_path() {
+    fn english_prefix_and_missing_resource_respect_toggles() {
         let mut prefix = Engine::new(
             Base::from_dictionary(sample_dictionary())
                 .with_english(english_index(&[("application", "Application")])),
@@ -886,6 +896,24 @@ mod tests {
         }
         assert!(
             prefix
+                .frame()
+                .candidates
+                .iter()
+                .any(|candidate| candidate.kind == CandidateKind::English)
+        );
+
+        let mut disabled_config = EngineConfig::new(InputScheme::QuanPin);
+        disabled_config.english_candidates_enabled = false;
+        let mut disabled = Engine::new(
+            Base::from_dictionary(sample_dictionary())
+                .with_english(english_index(&[("application", "Application")])),
+            disabled_config,
+        );
+        for &key in b"app" {
+            disabled.handle(KeyEvent::Char(key));
+        }
+        assert!(
+            disabled
                 .frame()
                 .candidates
                 .iter()
@@ -908,6 +936,77 @@ mod tests {
         );
     }
 
+    #[test]
+    fn production_frame_keeps_chinese_emoji_when_english_is_disabled() {
+        let mut config = EngineConfig::new(InputScheme::QuanPin);
+        config.english_candidates_enabled = false;
+        let mut engine = Engine::new(
+            Base::from_dictionary(crate::testkit::user_dictionary(&[("你", "ni")]))
+                .with_english(english_index(&[("ok", "OK")]))
+                .with_emoji(emoji_index(&[("你", "👤")])),
+            config,
+        );
+        for &key in b"ni" {
+            engine.handle(KeyEvent::Char(key));
+        }
+        let frame = engine.frame();
+        assert!(
+            frame
+                .candidates
+                .iter()
+                .all(|candidate| candidate.kind != CandidateKind::English)
+        );
+        assert!(frame.candidates.iter().any(|candidate| {
+            candidate.kind == CandidateKind::Emoji && engine.resolve(&candidate.text) == "👤"
+        }));
+    }
+
+    #[test]
+    fn production_frame_applies_max_candidates_with_emoji() {
+        let mut config = EngineConfig::new(InputScheme::QuanPin);
+        config.max_candidates = 2;
+        let mut engine = Engine::new(
+            Base::from_dictionary(sample_dictionary())
+                .with_english(english_index(&[("app", "App")]))
+                .with_emoji(emoji_index(&[("app", "👌")])),
+            config,
+        );
+        for &key in b"app" {
+            engine.handle(KeyEvent::Char(key));
+        }
+        let frame = engine.frame();
+        assert_eq!(frame.candidates.len(), 2);
+        assert!(
+            frame
+                .candidates
+                .iter()
+                .any(|candidate| candidate.kind == CandidateKind::Emoji)
+        );
+        assert!(frame.has_more);
+    }
+
+    #[test]
+    fn production_frame_does_not_annotate_partial_sources() {
+        let mut engine = Engine::new(
+            Base::from_dictionary(crate::testkit::user_dictionary(&[("你", "ni")]))
+                .with_emoji(emoji_index(&[("你", "👤")])),
+            EngineConfig::new(InputScheme::QuanPin),
+        );
+        for &key in b"nih" {
+            engine.handle(KeyEvent::Char(key));
+        }
+        let frame = engine.frame();
+        assert!(frame.candidates.iter().any(|candidate| {
+            usize::from(candidate.key_span) < 3
+                && matches!(candidate.kind, CandidateKind::Char | CandidateKind::Word)
+        }));
+        assert!(
+            frame
+                .candidates
+                .iter()
+                .all(|candidate| candidate.kind != CandidateKind::Emoji)
+        );
+    }
     fn engine() -> Engine {
         Engine::new(
             Base::from_dictionary(sample_dictionary()),

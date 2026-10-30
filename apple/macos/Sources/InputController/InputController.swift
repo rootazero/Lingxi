@@ -121,8 +121,9 @@ public final class InputController: IMKInputController {
     var supplementFocus: Int?
     /// 本地英文词表提供者（构建期产物，随 `.app` 安装）。
     ///
+    /// **仅**服务显式 Shift ASCII 组合态的前缀补全；正常帧英文由 Rust 统一产出。
     /// 懒加载、只解析一次；资源缺失 / 损坏时 ``EnglishLexiconProvider/lexicon``
-    /// 降级为空词表，英语候选为零，中文输入完全不受影响。测试可注入固定数据。
+    /// 降级为空词表，Shift 补全为零，中文输入完全不受影响。测试可注入固定数据。
     var englishLexicon: EnglishLexiconProvider = .shared
     /// 词库不可用提示是否已在本会话展示（避免每键重复弹出）。
     private var dictionaryUnavailableNotified = false
@@ -298,7 +299,10 @@ public final class InputController: IMKInputController {
             jianpinEnabled: stored.jianpinEnabled,
             // Task 7：每页候选数是 v1/v2 创建参数，必须在首次建宿主前生效。
             // 写入路径已按 5...8 归一化，这里再夹一次，保证旧配置不能占用 L2 数字槽位。
-            pageSize: UInt32(LingxiConfiguration.normalizedPageSize(stored.pageSize))
+            pageSize: UInt32(LingxiConfiguration.normalizedPageSize(stored.pageSize)),
+            // 首次建宿主与 `reloadDictionaries` 共用本函数，两个本地候选开关只有这一条读路径。
+            englishCandidatesEnabled: stored.englishCandidatesEnabled,
+            emojiCandidatesEnabled: stored.emojiCandidatesEnabled
         )
     }
 
@@ -3425,8 +3429,7 @@ public final class InputController: IMKInputController {
         }
         guard let bridge else { return }
         let cursor = cursorRect(for: client, markedLength: (frame.markedText as NSString).length)
-        // Rust English candidates are ordinary L1 entries. The local lexicon is only a
-        // fallback for frames with no Chinese candidates, including English prefixes.
+        // 英文精确词 / 补全与 emoji 都是 Rust 产出的普通 L1 候选；正常帧不再由 Swift 注入。
 
         // 没有候选时仍要显示当前输入的 preedit。不能进入横排导航的
         // querySlice/reconcile：空候选没有可查询的 viewport，该路径会抛错并在
@@ -3447,12 +3450,15 @@ public final class InputController: IMKInputController {
             }
             MainActor.assumeIsolated {
                 panel.show(frame: frame, cursorRect: cursor, targetScreen: Self.screen(containing: cursor))
+                // 清掉更早 Shift ASCII overlay 可能残留的英文槽；云端 L2 补充槽不受影响。
+                panel.setEnglishSupplements([])
+                panel.setLeadEnglish(nil)
             }
-            injectEnglishSupplements(frame: frame)
+            if !MainActor.assumeIsolated({ panel.hasCloudL2Supplements }) { clearSupplementFocus() }
             return
         }
 
-        // A new L1 frame supersedes any local-English fallback from an earlier empty frame.
+        // 新 L1 帧取代更早 Shift ASCII overlay 可能残留的英文槽。
         MainActor.assumeIsolated {
             panel.setEnglishSupplements([])
             panel.setLeadEnglish(nil)
@@ -3514,47 +3520,6 @@ public final class InputController: IMKInputController {
             CandidatePanelDebugTrace.write("[display.fail] error=\(String(describing: error)) expanded=\(MainActor.assumeIsolated { panel.isExpanded })")
             // 不生成零宽占位或以 FFI 的 45 项冒充可见集合。
             MainActor.assumeIsolated { panel.hide(preserveComposition: true) }
-        }
-    }
-
-    /// 注入本地英文词表补充候选，但只在当前帧没有中文 L1 候选时启用。
-    private func injectEnglishSupplements(frame: FrameSnapshot) {
-        let panel = self.panel
-        guard frame.candidates.isEmpty else {
-            MainActor.assumeIsolated {
-                panel.setEnglishSupplements([])
-                panel.setLeadEnglish(nil)
-            }
-            clearSupplementFocus()
-            return
-        }
-
-        let composition = frame.rawComposition
-        let asciiOnly = !composition.isEmpty && composition.unicodeScalars.allSatisfy {
-            $0.isASCII && (CharacterSet.letters.contains($0) || $0 == "'" || $0 == "-")
-        }
-        let query = asciiOnly
-            ? englishLexicon.lookupIfLoaded(matching: composition, limit: 2)
-            : nil
-        let lead = query?.exact.flatMap { entry in
-            composition.utf8.count >= 3
-                ? L2SupplementCandidate(english: entry.text, composition: composition)
-                : nil
-        }
-        let supplements = (query?.prefix ?? []).map {
-            L2SupplementCandidate(english: $0.text, composition: composition)
-        }
-        let hasLead = lead != nil
-        let cloudL2Active = MainActor.assumeIsolated { panel.hasCloudL2Supplements }
-        MainActor.assumeIsolated {
-            panel.setLeadEnglish(lead)
-            panel.setEnglishSupplements(supplements)
-            if !cloudL2Active { panel.setL2Highlight(supplements.isEmpty || hasLead ? nil : 0) }
-        }
-        if supplements.isEmpty || hasLead {
-            if !cloudL2Active { clearSupplementFocus() }
-        } else if supplementFocus == nil, !cloudL2Active {
-            supplementFocus = 0
         }
     }
 

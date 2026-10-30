@@ -109,10 +109,10 @@ endef
 WX_GOALS := $(if $(filter base-wx,$(MAKECMDGOALS)),1)
 WX_COUNT := $(LXB) count --vocab $(GEN)/vocab-base.tsv --corpus $(CORPUS)/lccc.txt --out $(GEN)/counts/base-wx
 
-.PHONY: all download corpus lexicon lexicon-thuocl lexicon-english lexicon-wanxiang english-pack vocab counts seed category domain base base-wx keys eval hand-keys hand-typo hand-fuzzy check check-policy check-nesting check-nesting-wx check-wx clean-data dirs
+.PHONY: all download corpus lexicon lexicon-thuocl lexicon-english lexicon-wanxiang english-pack emoji-pack emoji-download vocab counts seed category domain base base-wx keys eval hand-keys hand-typo hand-fuzzy check check-policy check-nesting check-nesting-wx check-wx clean-data dirs
 
 # 顺序固定：先基础（装机包内），再大而全（首启下载），最后类别（自有 counts/category）。
-all: seed base category domain english-pack keys check
+all: seed base category domain english-pack emoji-pack keys check
 
 # data/ 是 gitignore 的，全新 checkout 上不存在；lx-build 的 Writer::write_to 不建父目录，
 # 所以每个会往 data/ 下写文件的目标都先依赖这个，保证目录链存在。
@@ -145,6 +145,10 @@ lexicon-thuocl: dirs download
 # 解析器的逃生舱（`make english-pack ENGLISH_RESOURCE_FORMAT=v1`），默认流水线不再产出。
 # 频率列仍是哨兵 `-` / `rank-fallback`：真实频率源审计未通过，下游只能按类别派生 rank。
 ENGLISH_RESOURCE_FORMAT ?= v2
+
+EMOJI_OVERRIDES := assets/emoji/emoji-overrides.tsv
+EMOJI_OUT       := $(OUT)/emoji-annotations.tsv
+EMOJI_NOTICE    := $(OUT)/NOTICE-emoji.txt
 
 lexicon-english: dirs download
 	$(PY) lexicon english --raw ../../$(RAW) --out ../../$(GEN)/english-words.tsv --typos-out ../../$(GEN)/english-typos.tsv --report ../../$(GEN)/report-lexicon-english.md --format $(ENGLISH_RESOURCE_FORMAT)
@@ -179,8 +183,13 @@ english-pack: dirs lexicon-english
 	mv "$$dst.tmp" "$$dst"; \
 	echo "english-pack: $$dst ($$(wc -c < "$$dst") bytes)"
 
+emoji-pack: dirs
+	$(PY) lexicon emoji --raw ../../$(RAW) --overrides ../../$(EMOJI_OVERRIDES) --out ../../$(EMOJI_OUT) --notice ../../$(EMOJI_NOTICE)
+
+emoji-download: dirs
+	$(PY) lexicon emoji --download --raw ../../$(RAW) --overrides ../../$(EMOJI_OVERRIDES) --out ../../$(EMOJI_OUT) --notice ../../$(EMOJI_NOTICE)
+
 # 词表构建（分层：basic ⊂ category ⊂ comprehensive）。五步固定顺序：
-#
 #   1. import-seed   基础词库词表        → vocab-basic.tsv
 #   2. import-rime   万象清洗后的三本词表  → vocab-rime.tsv
 #                    （rime-wanxiang 的 zi / jichu / diming，见 lexicon-wanxiang）

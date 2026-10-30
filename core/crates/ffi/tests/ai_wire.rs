@@ -6,6 +6,7 @@ use ffi::ai_abi::{LxAiEvent, LxAiIdentity, LxAiResult};
 use ffi::ai_wire::{
     decode_track_bc_event, decode_track_bc_result, encode_candidate_changed, encode_track_bc_effect,
 };
+use format::ai_contract::{ByteSpan, CandidateIdentity, CandidateSource, digest};
 
 fn u32le(v: u32) -> Vec<u8> {
     v.to_le_bytes().to_vec()
@@ -140,6 +141,51 @@ fn target_bytes(nonce: u64) -> Vec<u8> {
         u64le(nonce),
     ])
 }
+#[test]
+fn candidate_identity_wire_round_trip_preserves_l1_and_l2_bindings() {
+    let l1 = CandidateIdentity {
+        frame_id: 17,
+        id: 3,
+        source: CandidateSource::L1,
+        text: "候选".into(),
+        key_span: ByteSpan { start: 10, end: 12 },
+        l1_base_id: Some(9),
+        l2_token_id: None,
+        proof_digest: digest(b"l1-proof"),
+    };
+    let l1_bytes = ffi::ai_wire::contract::encode_candidate_identity(&l1).unwrap();
+    assert_eq!(
+        ffi::ai_wire::contract::decode_candidate_identity(&l1_bytes).unwrap(),
+        l1
+    );
+
+    let l2 = CandidateIdentity {
+        frame_id: 18,
+        id: 4,
+        source: CandidateSource::L2Candidate,
+        text: "云".into(),
+        key_span: ByteSpan { start: 12, end: 16 },
+        l1_base_id: None,
+        l2_token_id: Some(77),
+        proof_digest: digest(b"l2-proof"),
+    };
+    let l2_bytes = ffi::ai_wire::contract::encode_candidate_identity(&l2).unwrap();
+    assert_eq!(
+        ffi::ai_wire::contract::decode_candidate_identity(&l2_bytes).unwrap(),
+        l2
+    );
+
+    let mut bad_source_binding = l1.clone();
+    bad_source_binding.l2_token_id = Some(8);
+    assert!(ffi::ai_wire::contract::encode_candidate_identity(&bad_source_binding).is_err());
+    let mut bad_span = l1.clone();
+    bad_span.key_span.end = bad_span.key_span.start;
+    assert!(ffi::ai_wire::contract::encode_candidate_identity(&bad_span).is_err());
+    let mut bad_l2_text = l2;
+    bad_l2_text.text = "cloud".into();
+    assert!(ffi::ai_wire::contract::encode_candidate_identity(&bad_l2_text).is_err());
+}
+
 fn identity(tag: u32) -> TrackBCIdentity {
     let mut id = TrackBCIdentity {
         session_id: 1,

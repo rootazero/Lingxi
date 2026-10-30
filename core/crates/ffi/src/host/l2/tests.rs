@@ -16,7 +16,86 @@ const L2_ONLY_WORD: &str = "浩";
 /// 第二个「L1 有界页里没有、但引擎能证明」的候选：overlay 的第二个额外槽。
 const SECOND_L2_ONLY_WORD: &str = "耗";
 
+#[test]
+fn l2_kind_projection_and_snapshot_identity_are_explicit() {
+    assert_eq!(
+        LxHostInner::ai_candidate_kind(engine::CandidateKind::Sentence),
+        CandidateKind::Sentence
+    );
+    assert_eq!(
+        LxHostInner::ai_candidate_kind(engine::CandidateKind::Word),
+        CandidateKind::Word
+    );
+    assert_eq!(
+        LxHostInner::ai_candidate_kind(engine::CandidateKind::Char),
+        CandidateKind::Char
+    );
+    assert_eq!(
+        LxHostInner::ai_candidate_kind(engine::CandidateKind::Raw),
+        CandidateKind::Raw
+    );
+    assert_eq!(
+        LxHostInner::ai_candidate_kind(engine::CandidateKind::English),
+        CandidateKind::Raw
+    );
+    assert_eq!(
+        LxHostInner::ai_candidate_kind(engine::CandidateKind::Emoji),
+        CandidateKind::Raw
+    );
+    assert_eq!(
+        LxHostInner::ai_candidate_kind(engine::CandidateKind::Completion),
+        CandidateKind::Completion
+    );
+
+    let host = Host::new();
+    let candidates = [
+        ("整句", engine::CandidateKind::Sentence),
+        ("词", engine::CandidateKind::Word),
+        ("字", engine::CandidateKind::Char),
+        ("raw", engine::CandidateKind::Raw),
+        ("english", engine::CandidateKind::English),
+        ("😀", engine::CandidateKind::Emoji),
+        ("补全", engine::CandidateKind::Completion),
+    ]
+    .into_iter()
+    .map(|(text, kind)| engine::Candidate {
+        text: engine::TextRef::Owned(text.to_owned()),
+        key_span: 2,
+        kind,
+    })
+    .collect();
+    host.inner().override_candidates_for_test(candidates);
+    let snapshot = host.inner().l2_snapshot().unwrap();
+
+    let projected: Vec<_> = snapshot
+        .candidates()
+        .iter()
+        .map(|candidate| {
+            (
+                candidate.id().get(),
+                candidate.text(),
+                candidate.key_span(),
+                candidate.kind(),
+                candidate.base_rank(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        projected,
+        vec![
+            (1, "整句", 2, CandidateKind::Sentence, 0),
+            (2, "词", 2, CandidateKind::Word, 1),
+            (3, "字", 2, CandidateKind::Char, 2),
+            (4, "raw", 2, CandidateKind::Raw, 3),
+            (5, "english", 2, CandidateKind::Raw, 4),
+            (6, "😀", 2, CandidateKind::Raw, 5),
+            (7, "补全", 2, CandidateKind::Completion, 6),
+        ]
+    );
+}
+
 struct Host(*mut LxHost);
+
 impl Host {
     fn new() -> Self {
         Self::with_keys("hao")

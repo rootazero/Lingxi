@@ -491,18 +491,7 @@ impl LxHostInner {
         }
         let mut items = Vec::with_capacity(all.len());
         for (i, c) in all.iter().enumerate() {
-            let kind = match c.kind {
-                engine::CandidateKind::Sentence => CandidateKind::Sentence,
-                engine::CandidateKind::Word => CandidateKind::Word,
-                engine::CandidateKind::Char => CandidateKind::Char,
-                engine::CandidateKind::Raw => CandidateKind::Raw,
-                // Preserve the full L1 baseline so ranks, page boundaries and
-                // promotion indexes stay aligned. Raw is excluded from AI previews.
-                engine::CandidateKind::English => CandidateKind::Raw,
-                // Emoji is never Chinese reading evidence; Raw keeps the baseline index.
-                engine::CandidateKind::Emoji => CandidateKind::Raw,
-                engine::CandidateKind::Completion => CandidateKind::Completion,
-            };
+            let kind = Self::ai_candidate_kind(c.kind);
             items.push(CandidateItem::new(
                 CandidateId::new(i as u64 + 1),
                 self.engine.resolve(&c.text).to_owned(),
@@ -520,6 +509,20 @@ impl LxHostInner {
             items,
         )
         .map_err(|_| LxStatus::StaleResult)
+    }
+
+    fn ai_candidate_kind(kind: engine::CandidateKind) -> CandidateKind {
+        match kind {
+            engine::CandidateKind::Sentence => CandidateKind::Sentence,
+            engine::CandidateKind::Word => CandidateKind::Word,
+            engine::CandidateKind::Char => CandidateKind::Char,
+            engine::CandidateKind::Raw => CandidateKind::Raw,
+            // Preserve the full L1 baseline so ranks, page boundaries and promotion indexes stay aligned.
+            engine::CandidateKind::English => CandidateKind::Raw,
+            // Emoji is never Chinese reading evidence; Raw keeps the baseline index.
+            engine::CandidateKind::Emoji => CandidateKind::Raw,
+            engine::CandidateKind::Completion => CandidateKind::Completion,
+        }
     }
 
     /// Normalized pinyin/context come ONLY from the existing bounded dispatch payload.

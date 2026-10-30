@@ -44,8 +44,10 @@ fn predictions_are_bounded_static_successors() {
         sample_base_with_lm(),
         EngineConfig::new(InputScheme::QuanPin),
     );
-    let mut learner = FakeLearner::default();
-    learner.bigrams = HashMap::from([(("我".into(), "个人词".into()), (0.0, 1.0))]);
+    let learner = FakeLearner {
+        bigrams: HashMap::from([(("我".into(), "个人词".into()), (0.0, 1.0))]),
+        ..FakeLearner::default()
+    };
     engine = engine.with_learner(Box::new(learner));
 
     type_keys(&mut engine, b"wo");

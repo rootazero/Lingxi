@@ -67,7 +67,7 @@ pub fn paths_from(
     max_syllables: usize,
     cap: usize,
 ) -> Vec<SpanPath> {
-    let mut walker = Walker::new(scheme, *options, keys, max_syllables, cap);
+    let mut walker = Walker::new(scheme, *options, keys, max_syllables, cap, EdgeMode::Normal);
     walker.walk(start, true);
     let mut out = std::mem::take(&mut walker.out);
     if options.correction {
@@ -77,8 +77,35 @@ pub fn paths_from(
     out
 }
 
+/// 双拼零中文候选时，每个键都按单键简拼枚举；不生成模糊音或纠错边。
+pub fn shuangpin_fallback_paths_from(
+    scheme: InputScheme,
+    keys: &[u8],
+    start: usize,
+    max_syllables: usize,
+    cap: usize,
+) -> Vec<SpanPath> {
+    let mut walker = Walker::new(
+        scheme,
+        EdgeOptions::PLAIN,
+        keys,
+        max_syllables,
+        cap,
+        EdgeMode::ShuangpinFallback,
+    );
+    walker.walk(start, true);
+    walker.out
+}
+
+#[derive(Clone, Copy)]
+enum EdgeMode {
+    Normal,
+    ShuangpinFallback,
+}
+
 struct Walker<'a> {
     scheme: InputScheme,
+    mode: EdgeMode,
     /// 延伸用的取边开关：构造时强制关纠错，纠错边只经 `correct` 接入。
     options: EdgeOptions,
     keys: &'a [u8],
@@ -98,9 +125,11 @@ impl<'a> Walker<'a> {
         keys: &'a [u8],
         max_syllables: usize,
         cap: usize,
+        mode: EdgeMode,
     ) -> Walker<'a> {
         Walker {
             scheme,
+            mode,
             options: EdgeOptions {
                 correction: false,
                 ..options
@@ -166,7 +195,7 @@ impl<'a> Walker<'a> {
         if self.specs.len() >= self.max_syllables {
             return;
         }
-        for edge in self.scheme.edges_at(self.keys, at, &self.options) {
+        for edge in self.edges_at(at, &self.options) {
             if edge.spec.is_separator() {
                 self.walk(at + usize::from(edge.len), false);
             } else {
@@ -177,7 +206,7 @@ impl<'a> Walker<'a> {
 
     /// 第二遍：在 `at` 处只取纠错边（撇号照常跳过），接上后按第一遍的规则延伸。
     fn correct(&mut self, at: usize, options: &EdgeOptions) {
-        for edge in self.scheme.edges_at(self.keys, at, options) {
+        for edge in self.edges_at(at, options) {
             if self.out.len() >= self.cap {
                 return;
             }
@@ -186,6 +215,13 @@ impl<'a> Walker<'a> {
             } else if edge.kind == SpellingKind::Correction {
                 self.follow(at, edge);
             }
+        }
+    }
+
+    fn edges_at(&self, at: usize, options: &EdgeOptions) -> Vec<Edge> {
+        match self.mode {
+            EdgeMode::Normal => self.scheme.edges_at(self.keys, at, options),
+            EdgeMode::ShuangpinFallback => self.scheme.shuangpin_fallback_edges_at(self.keys, at),
         }
     }
 
@@ -317,6 +353,44 @@ mod tests {
         correction: true,
         abbrev: true,
     };
+
+    #[test]
+    fn shuangpin_fallback_paths_respect_limits_and_quanpin_is_empty() {
+        let paths = shuangpin_fallback_paths_from(xiaohe(), b"ap", 0, 2, 64);
+        assert_eq!(
+            paths,
+            vec![
+                SpanPath {
+                    specs: vec![range("a")],
+                    bounds: vec![1],
+                    spelling: SpellingStats {
+                        abbrev: 1,
+                        ..SpellingStats::default()
+                    },
+                },
+                SpanPath {
+                    specs: vec![range("a"), range("p")],
+                    bounds: vec![1, 2],
+                    spelling: SpellingStats {
+                        abbrev: 2,
+                        ..SpellingStats::default()
+                    },
+                },
+            ]
+        );
+        assert_eq!(
+            shuangpin_fallback_paths_from(xiaohe(), b"ap", 0, 2, 1).len(),
+            1
+        );
+        assert!(
+            shuangpin_fallback_paths_from(xiaohe(), b"ap", 0, 1, 64)
+                .iter()
+                .all(|path| path.specs.len() == 1)
+        );
+        let separated = shuangpin_fallback_paths_from(xiaohe(), b"a'p", 0, 2, 64);
+        assert!(separated.iter().all(|path| path.key_end() >= 2));
+        assert!(shuangpin_fallback_paths_from(InputScheme::QuanPin, b"ap", 0, 2, 64).is_empty());
+    }
 
     #[test]
     fn stats_count_kinds_and_exact_keys() {

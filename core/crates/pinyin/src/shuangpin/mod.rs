@@ -58,6 +58,29 @@ pub fn edges_at(scheme: &Scheme, keys: &[u8], at: usize, options: &EdgeOptions) 
     }
 }
 
+/// 零中文候选回退：每个键都按当前方案的单键声母／零声母范围解读，不尝试完整键对。
+pub fn fallback_edges_at(scheme: &Scheme, keys: &[u8], at: usize) -> Vec<Edge> {
+    let Some(&first) = keys.get(at) else {
+        return Vec::new();
+    };
+    if first == b'\'' {
+        return vec![Edge {
+            len: 1,
+            spec: SyllableSpec::SEPARATOR,
+            kind: SpellingKind::Exact,
+        }];
+    }
+    let Some(spec) = scheme.decode_single(first) else {
+        return Vec::new();
+    };
+    let next = at.checked_add(1).and_then(|next| keys.get(next)).copied();
+    vec![Edge {
+        len: if next == Some(b'\'') { 2 } else { 1 },
+        spec,
+        kind: SpellingKind::Abbrev,
+    }]
+}
+
 /// 一对键：`Exact` 边、它的 `Fuzzy` 边、两键各试一次邻键替换得到的 `Correction` 边（去掉与
 /// `Exact` 相同或重复的音节）。
 fn pair_edges(scheme: &Scheme, first: u8, second: u8, options: &EdgeOptions) -> Vec<Edge> {
@@ -171,6 +194,43 @@ mod tests {
         );
         // 成对键同样不受影响
         assert_eq!(edges_at(&XIAOHE, b"hcde", 0, &off), vec![exact("hao")]);
+    }
+
+    #[test]
+    fn fallback_edges_decode_each_key_with_the_active_shuangpin_table() {
+        let abbrev = |prefix: &str| {
+            let (lo, hi) = prefix_range(prefix).unwrap();
+            Edge {
+                len: 1,
+                spec: SyllableSpec::range(lo, hi),
+                kind: SpellingKind::Abbrev,
+            }
+        };
+        assert_eq!(fallback_edges_at(&XIAOHE, b"ap", 0), vec![abbrev("a")]);
+        assert_eq!(fallback_edges_at(&XIAOHE, b"ap", 1), vec![abbrev("p")]);
+        assert_eq!(fallback_edges_at(&XIAOHE, b"in", 0), vec![abbrev("ch")]);
+        assert!(edges_at(&XIAOHE, b"ap", 0, &EdgeOptions::PLAIN).is_empty());
+    }
+
+    #[test]
+    fn fallback_edges_handle_separator_invalid_and_out_of_bounds_keys() {
+        assert_eq!(
+            fallback_edges_at(&XIAOHE, b"a'p", 0),
+            vec![Edge {
+                len: 2,
+                ..fallback_edges_at(&XIAOHE, b"ap", 0)[0]
+            }]
+        );
+        assert_eq!(
+            fallback_edges_at(&XIAOHE, b"'a", 0),
+            vec![Edge {
+                len: 1,
+                spec: SyllableSpec::SEPARATOR,
+                kind: SpellingKind::Exact,
+            }]
+        );
+        assert!(fallback_edges_at(&XIAOHE, b"1a", 0).is_empty());
+        assert!(fallback_edges_at(&XIAOHE, b"ap", usize::MAX).is_empty());
     }
 
     #[test]

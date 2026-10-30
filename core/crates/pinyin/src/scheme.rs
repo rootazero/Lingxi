@@ -201,6 +201,16 @@ impl InputScheme {
         }
     }
 
+    /// 双拼零中文候选回退取边；全拼不启用该回退。
+    pub fn shuangpin_fallback_edges_at(&self, keys: &[u8], at: usize) -> Vec<Edge> {
+        match self {
+            InputScheme::QuanPin => Vec::new(),
+            InputScheme::DoublePinyin(scheme) => {
+                shuangpin::fallback_edges_at(scheme.table(), keys, at)
+            }
+        }
+    }
+
     /// 原始按键 → 显示拼音：只影响显示，上屏仍用原始按键（`Engine::enter` 不读它）。
     /// 全拼原样返回（输入即拼音）；双拼按 [`DoublePinyinScheme::display_pinyin`] 解码。
     pub fn display_pinyin(&self, keys: &[u8]) -> String {

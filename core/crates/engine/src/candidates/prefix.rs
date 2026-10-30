@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use dict::WordId;
 
 use crate::config::EngineConfig;
-use crate::dag::paths_from;
+use crate::dag::{SpanPath, paths_from, shuangpin_fallback_paths_from};
 use crate::lexicon::{Lexicon, is_user};
 use crate::scorer::{Context, Scorer};
 
@@ -31,16 +31,44 @@ impl Ranked {
 
 /// 前缀候选，已按统一归并键排好并去重（单独用时即前缀层的次序）。
 pub fn rank(scorer: &Scorer<'_>, config: &EngineConfig, keys: &[u8], ctx: Context) -> Vec<Ranked> {
+    rank_paths(
+        scorer,
+        paths_from(
+            config.scheme.clone(),
+            &config.edge_options(),
+            keys,
+            0,
+            config.max_word_syllables,
+            config.max_paths_per_start,
+        ),
+        ctx,
+    )
+}
+
+/// 双拼零中文候选后的单键简拼查询；复用正常前缀候选的查词、评分和归并。
+pub fn shuangpin_fallback_rank(
+    scorer: &Scorer<'_>,
+    config: &EngineConfig,
+    keys: &[u8],
+    ctx: Context,
+) -> Vec<Ranked> {
+    rank_paths(
+        scorer,
+        shuangpin_fallback_paths_from(
+            config.scheme.clone(),
+            keys,
+            0,
+            config.max_word_syllables,
+            config.max_paths_per_start,
+        ),
+        ctx,
+    )
+}
+
+fn rank_paths(scorer: &Scorer<'_>, paths: Vec<SpanPath>, ctx: Context) -> Vec<Ranked> {
     let lexicon = scorer.lexicon();
     let mut ranked = Vec::new();
-    for path in paths_from(
-        config.scheme.clone(),
-        &config.edge_options(),
-        keys,
-        0,
-        config.max_word_syllables,
-        config.max_paths_per_start,
-    ) {
+    for path in paths {
         let exact = path.spelling.is_exact();
         for word_id in lexicon.lookup(&path.specs, usize::MAX) {
             ranked.push(Ranked {
@@ -131,6 +159,36 @@ mod tests {
         let r = ranked(&base, "quanpin", b"xian", Context::Word(wo));
         // 我→线 -0.2 命中，先/西安 回退：线 升到精确层第一
         assert_eq!(&texts(&base, &r)[..3], ["线", "先", "西安"]);
+    }
+
+    #[test]
+    fn fallback_rank_uses_existing_dictionary_and_context_scoring() {
+        let base = Base::from_dictionary(
+            dict::Dictionary::parse_tsv("我\two\t1\n阿婆\ta po\t100\n阿潘\ta pan\t900\n").unwrap(),
+        );
+        let config = EngineConfig::new(InputScheme::by_name("xiaohe").unwrap());
+        let scorer = Scorer::for_base(&base, &config);
+        let start = shuangpin_fallback_rank(&scorer, &config, b"ap", Context::Start);
+        assert_eq!(texts(&base, &start), ["阿潘", "阿婆"]);
+        assert!(start.iter().all(|item| !item.exact && item.key_span == 2));
+
+        let wo = base
+            .dict
+            .entries()
+            .find(|entry| entry.text == "我")
+            .unwrap()
+            .id;
+        let learner = FakeLearner {
+            bigrams: std::collections::HashMap::from([(("我".into(), "阿婆".into()), (0.0, 1.0))]),
+            ..FakeLearner::default()
+        };
+        let scorer = with_user(&base, &learner, &config);
+        let after_wo = shuangpin_fallback_rank(&scorer, &config, b"ap", Context::Word(wo));
+        assert_eq!(texts(&base, &after_wo), ["阿婆", "阿潘"]);
+
+        let quanpin = EngineConfig::new(InputScheme::QuanPin);
+        let scorer = Scorer::for_base(&base, &quanpin);
+        assert!(shuangpin_fallback_rank(&scorer, &quanpin, b"ap", Context::Start).is_empty());
     }
 
     #[test]

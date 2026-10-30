@@ -699,7 +699,6 @@ pub struct LxLearningStatistics {
 /// `dict_path` 是**借用的 active source path**：legacy 模式返回基础词库文件路径；成功
 /// adoption catalog 后返回当前 catalog root。它只在当前调用返回后、同一 handle 下一次任意调用
 /// 开始前有效，宿主必须在此期间复制。调用方必须先把 `size` 填成 `sizeof(LxDictionaryInfo)`（40）、
-
 /// `version` 填成 [`LX_DICTIONARY_INFO_VERSION`]。
 ///
 /// size = 40，align = 8。

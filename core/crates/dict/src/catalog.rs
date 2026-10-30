@@ -171,6 +171,12 @@ impl LexiconSnapshot {
         })
     }
 
+    pub fn same_content(&self, other: &LexiconSnapshot) -> bool {
+        self.manifests == other.manifests
+            && self.fingerprints == other.fingerprints
+            && self.enabled_ids == other.enabled_ids
+    }
+
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -412,7 +418,7 @@ impl LexiconCatalog {
             return Err(error);
         }
         // 目录存在但在快照外（rejected）时内容没有变化，generation 不推进。
-        let generation = if same_content(&self.snapshot, &candidate) {
+        let generation = if self.snapshot.same_content(&candidate) {
             self.snapshot.generation()
         } else {
             self.adopt(candidate)
@@ -433,7 +439,7 @@ impl LexiconCatalog {
         let enabled = read_enabled(&self.root)?;
         let entries = pair_entries(discovery.manifests, discovery.fingerprints)?;
         let candidate = self.candidate_entries(entries, enabled)?;
-        let changed = !same_content(&self.snapshot, &candidate);
+        let changed = !self.snapshot.same_content(&candidate);
         let installed = candidate.list().len();
         let enabled = candidate.enabled_ids().len();
         let generation = if changed {
@@ -548,13 +554,6 @@ impl LexiconCatalog {
         }
         Ok(())
     }
-}
-
-/// 比较快照内容，忽略 generation。
-fn same_content(left: &LexiconSnapshot, right: &LexiconSnapshot) -> bool {
-    left.list() == right.list()
-        && left.fingerprints() == right.fingerprints()
-        && left.enabled_ids() == right.enabled_ids()
 }
 
 /// 把 discover 的结果对齐成 `(manifest, 指纹)`；长度不匹配说明内部逻辑错误。

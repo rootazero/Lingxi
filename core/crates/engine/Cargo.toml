@@ -33,3 +33,7 @@ path = "tests/predictions.rs"
 [[test]]
 name = "reload_base_contract"
 path = "tests/reload_base_contract.rs"
+
+[[test]]
+name = "catalog_adoption"
+path = "tests/catalog_adoption.rs"

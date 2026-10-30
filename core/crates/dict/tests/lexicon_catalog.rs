@@ -5,8 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use dict::{
-    CatalogError, ENABLED_STATE_FILE, LexiconCatalog, LexiconId, LexiconManifest, MAX_LEXICONS,
-    MAX_STATE_BYTES, TRASH_DIR_NAME,
+    CatalogError, ENABLED_STATE_FILE, LexiconCatalog, LexiconId, LexiconManifest, LexiconSnapshot,
+    MAX_LEXICONS, MAX_STATE_BYTES, PayloadFingerprint, TRASH_DIR_NAME,
 };
 
 const SAMPLE: &str = include_str!("../../../assets/sample/sample.tsv");
@@ -28,12 +28,12 @@ fn payload(file_name: &str) -> (Vec<u8>, u32) {
     }
 }
 
-fn manifest_json(id: &str, file_name: &str, entry_count: u32) -> String {
+fn manifest_json_with_kind(id: &str, file_name: &str, entry_count: u32, kind: &str) -> String {
     format!(
         r#"{{
   "schema_version": 1,
   "id": "{id}",
-  "kind": "domain",
+  "kind": "{kind}",
   "origin": "user_installed",
   "name": "Test {id}",
   "license": "MIT",
@@ -46,6 +46,10 @@ fn manifest_json(id: &str, file_name: &str, entry_count: u32) -> String {
   "file_name": "{file_name}"
 }}"#
     )
+}
+
+fn manifest_json(id: &str, file_name: &str, entry_count: u32) -> String {
+    manifest_json_with_kind(id, file_name, entry_count, "domain")
 }
 
 /// 在 `dir` 里写一份完整词库（manifest + 可解析的 payload），返回目录路径。
@@ -67,6 +71,47 @@ fn temp_root() -> tempfile::TempDir {
 
 fn state_path(root: &Path) -> PathBuf {
     root.join(ENABLED_STATE_FILE)
+}
+
+#[test]
+fn snapshot_content_equality_ignores_generation_but_detects_changes() {
+    let manifest = LexiconManifest::parse(&manifest_json("a", "a.tsv", 54)).unwrap();
+    let fingerprint = PayloadFingerprint {
+        len: 54,
+        modified: Some((1, 2)),
+    };
+    let snapshot =
+        LexiconSnapshot::with_payloads(1, vec![(manifest.clone(), fingerprint)], vec![lex_id("a")])
+            .unwrap();
+    let next_generation =
+        LexiconSnapshot::with_payloads(2, vec![(manifest.clone(), fingerprint)], vec![lex_id("a")])
+            .unwrap();
+    assert!(snapshot.same_content(&next_generation));
+
+    let disabled =
+        LexiconSnapshot::with_payloads(2, vec![(manifest.clone(), fingerprint)], vec![]).unwrap();
+    assert!(!snapshot.same_content(&disabled));
+
+    let mut changed_manifest = manifest;
+    changed_manifest.name.push_str(" changed");
+    let changed_manifest =
+        LexiconSnapshot::with_payloads(2, vec![(changed_manifest, fingerprint)], vec![lex_id("a")])
+            .unwrap();
+    assert!(!snapshot.same_content(&changed_manifest));
+
+    let changed_payload = LexiconSnapshot::with_payloads(
+        2,
+        vec![(
+            LexiconManifest::parse(&manifest_json("a", "a.tsv", 54)).unwrap(),
+            PayloadFingerprint {
+                len: 55,
+                modified: Some((1, 2)),
+            },
+        )],
+        vec![lex_id("a")],
+    )
+    .unwrap();
+    assert!(!snapshot.same_content(&changed_payload));
 }
 
 #[test]

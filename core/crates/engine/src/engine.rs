@@ -6,11 +6,14 @@ mod learning;
 mod parse_proof;
 mod preview;
 
+use std::path::Path;
 use std::sync::Arc;
 
 use dict::WordId;
 use pinyin::quanpin::SEPARATOR_KEY;
 use pinyin::{FuzzyMask, InputScheme};
+
+use dict::LexiconSnapshot;
 
 use crate::base::Base;
 use crate::candidates::assemble::{
@@ -27,6 +30,7 @@ use crate::correction::{
     CorrectionError, CorrectionProposal, CorrectionToken, PreparedCorrection,
     issue_correction_token,
 };
+use crate::error::Error;
 use crate::lattice::Lattice;
 use crate::learner::Learner;
 use crate::lexicon::Lexicon;
@@ -60,6 +64,7 @@ pub struct Engine {
     corrections: Vec<RegisteredCorrection>,
     pending_usage: Option<statistics::UsageDelta>,
     pub(crate) ai_commits: crate::l2_token::CommitRegistry,
+    adopted_snapshot: Option<LexiconSnapshot>,
 }
 
 /// 一条已登记的纠错：token 一次性，select 消费或失效后回收。
@@ -121,6 +126,7 @@ impl Engine {
             corrections: Vec::new(),
             pending_usage: None,
             ai_commits: crate::l2_token::CommitRegistry::new(),
+            adopted_snapshot: None,
         }
     }
 
@@ -131,9 +137,32 @@ impl Engine {
         self.composition.clear();
         self.lattice = Lattice::new(Context::Start);
         self.last_commit = None;
+        self.corrections.clear();
+        self.ai_commits.entries.clear();
+        self.ai_commits.associations.clear();
+        self.ai_commits.target = None;
+        self.adopted_snapshot = None;
         self.advance_revision();
         self.settle();
         self.frame()
+    }
+
+    pub fn reload_snapshot(
+        &mut self,
+        root: &Path,
+        snapshot: &LexiconSnapshot,
+    ) -> Result<Frame, Error> {
+        if self
+            .adopted_snapshot
+            .as_ref()
+            .is_some_and(|current| current.same_content(snapshot))
+        {
+            return Ok(self.frame());
+        }
+        let base = Base::open_snapshot(root, snapshot)?;
+        let frame = self.reload_base(base);
+        self.adopted_snapshot = Some(snapshot.clone());
+        Ok(frame)
     }
 
     pub fn config(&self) -> &EngineConfig {

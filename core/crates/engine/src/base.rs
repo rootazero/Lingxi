@@ -1,10 +1,10 @@
 //! 基础数据：词库，加可选的领域词典与语言模型。引擎一次只持有一份，宿主换数据时重建引擎。
 //! 语言模型在此加载后参与整句转换打分；无语言模型时引擎按一元链退化。
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use dict::Dictionary;
+use dict::{Dictionary, LexiconKind, LexiconSnapshot};
 use format::Container;
 use lm::{LanguageModel, TAG_BOFF};
 
@@ -91,6 +91,32 @@ impl Base {
         self.emoji = Some(emoji);
         self.emoji_error = None;
         self
+    }
+
+    /// Load one enabled base dictionary and all enabled domain dictionaries from a catalog snapshot.
+    pub fn open_snapshot(root: &Path, snapshot: &LexiconSnapshot) -> Result<Base, Error> {
+        let enabled: Vec<_> = snapshot.enabled().collect();
+        let bases: Vec<_> = enabled
+            .iter()
+            .filter(|manifest| manifest.kind == LexiconKind::Base)
+            .collect();
+        if bases.is_empty() {
+            return Err(Error::InvalidSnapshot(
+                "exactly one base lexicon must be enabled",
+            ));
+        }
+        if bases.len() > 1 {
+            return Err(Error::InvalidSnapshot("multiple base lexicons are enabled"));
+        }
+        let base_manifest = bases[0];
+        let base_path = base_manifest.data_path(&root.join(base_manifest.id.as_str()));
+        let domain_paths: Vec<_> = enabled
+            .iter()
+            .filter(|manifest| manifest.kind == LexiconKind::Domain)
+            .map(|manifest| manifest.data_path(&root.join(manifest.id.as_str())))
+            .collect();
+        let domain_refs: Vec<&Path> = domain_paths.iter().map(PathBuf::as_path).collect();
+        Base::open_with_domains(&base_path, &domain_refs)
     }
 
     /// `.tsv` 解析进内存；其他扩展名按 `.lx` mmap 打开，有 `BOFF` 节就装上语言模型。

@@ -132,6 +132,8 @@ impl Engine {
 
     /// Hot-replace dictionary data while preserving the host, learner, and input settings.
     /// The active composition is cleared so no preedit can be interpreted against old data.
+    /// Commit targets are cleared with AI registrations because their document anchor belongs to
+    /// the replaced frame; the host must set a fresh target before requesting L2 preview again.
     pub fn reload_base(&mut self, base: Base) -> Frame {
         self.base = base;
         self.composition.clear();
@@ -159,8 +161,13 @@ impl Engine {
         {
             return Ok(self.frame());
         }
-        let base = Base::open_snapshot(root, snapshot)?;
-        let frame = self.reload_base(base);
+        let mut next = Base::open_snapshot(root, snapshot)?;
+        // English and emoji live outside catalog snapshots; keep the host-owned indexes while
+        // replacing only dictionary/domain/LM data. Moving them happens after the fallible open.
+        next.english = self.base.english.take();
+        next.emoji = self.base.emoji.take();
+        next.emoji_error = self.base.emoji_error.take();
+        let frame = self.reload_base(next);
         self.adopted_snapshot = Some(snapshot.clone());
         Ok(frame)
     }

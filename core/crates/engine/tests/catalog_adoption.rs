@@ -1,11 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use dict::{LexiconId, LexiconKind, LexiconManifest, LexiconSnapshot};
 use engine::testkit::FakeLearner;
-use engine::{Base, Engine, EngineConfig, Error, InputScheme, KeyEvent};
+use engine::{Base, CandidateKind, Engine, EngineConfig, Error, InputScheme, KeyEvent};
 
 const BASE_TSV: &str = include_str!("../../../assets/sample/sample.tsv");
 
@@ -88,15 +88,27 @@ fn adopts_base_domains_and_same_content_is_a_noop() {
         "domain.lx",
         "域词\tyu ci\t9000\n",
     );
+    write_lexicon(
+        temp.path(),
+        "domain-two",
+        LexiconKind::Domain,
+        "domain-two.lx",
+        "另词\tling ci\t9000\n",
+    );
     let base = manifest("base", LexiconKind::Base, "base.tsv");
     let domain = manifest("domain", LexiconKind::Domain, "domain.lx");
-    let first = snapshot(vec![base.clone(), domain.clone()], &["base", "domain"]);
+    let domain_two = manifest("domain-two", LexiconKind::Domain, "domain-two.lx");
+    let first = snapshot(
+        vec![base.clone(), domain.clone(), domain_two.clone()],
+        &["base", "domain", "domain-two"],
+    );
     let second = LexiconSnapshot::new(
         2,
-        vec![base, domain],
+        vec![base, domain, domain_two],
         vec![
             LexiconId::parse("base").unwrap(),
             LexiconId::parse("domain").unwrap(),
+            LexiconId::parse("domain-two").unwrap(),
         ],
     )
     .unwrap();
@@ -120,6 +132,9 @@ fn adopts_base_domains_and_same_content_is_a_noop() {
 
     type_keys(&mut engine, b"yuci");
     assert!(texts(&engine).iter().any(|text| text == "域词"));
+    engine.reset();
+    type_keys(&mut engine, b"lingci");
+    assert!(texts(&engine).iter().any(|text| text == "另词"));
     let before_noop = engine.frame();
     engine.reload_snapshot(temp.path(), &second).unwrap();
     assert_eq!(engine.frame().preedit, before_noop.preedit);
@@ -129,12 +144,27 @@ fn adopts_base_domains_and_same_content_is_a_noop() {
         vec![
             manifest("base", LexiconKind::Base, "base.tsv"),
             manifest("domain", LexiconKind::Domain, "domain.lx"),
+            manifest("domain-two", LexiconKind::Domain, "domain-two.lx"),
         ],
         vec![LexiconId::parse("base").unwrap()],
     )
     .unwrap();
     engine.reload_snapshot(temp.path(), &changed).unwrap();
     assert!(engine.frame().preedit.is_empty());
+    type_keys(&mut engine, b"yuci");
+    assert!(!texts(&engine).iter().any(|text| text == "域词"));
+
+    let reenabled = snapshot(
+        vec![
+            manifest("base", LexiconKind::Base, "base.tsv"),
+            manifest("domain", LexiconKind::Domain, "domain.lx"),
+            manifest("domain-two", LexiconKind::Domain, "domain-two.lx"),
+        ],
+        &["base", "domain", "domain-two"],
+    );
+    engine.reload_snapshot(temp.path(), &reenabled).unwrap();
+    type_keys(&mut engine, b"yuci");
+    assert!(texts(&engine).iter().any(|text| text == "域词"));
 }
 
 #[test]
@@ -201,7 +231,70 @@ fn rejects_invalid_snapshot_without_mutating_engine() {
 }
 
 #[test]
-fn base_snapshot_requires_the_manifest_path_under_root() {
+fn snapshot_reload_preserves_host_english_and_emoji_resources() {
+    let temp = tempfile::tempdir().unwrap();
+    write_lexicon(temp.path(), "base", LexiconKind::Base, "base.tsv", BASE_TSV);
+    let snapshot = snapshot(
+        vec![manifest("base", LexiconKind::Base, "base.tsv")],
+        &["base"],
+    );
+    let english = engine::english::EnglishIndex::from_bytes(
+        format!(
+            "{}\nok\tok\t1\tmeasured\ttest\ttest\n",
+            engine::english::ENGLISH_RESOURCE_HEADER
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let emoji = engine::emoji::EmojiIndex::parse(&format!(
+        "{}\nok\t👌\n",
+        engine::emoji::EMOJI_RESOURCE_HEADER
+    ))
+    .unwrap();
+    let mut engine = Engine::new(
+        Base::from_tsv(BASE_TSV)
+            .unwrap()
+            .with_english(english)
+            .with_emoji(emoji),
+        EngineConfig::new(InputScheme::QuanPin),
+    );
+
+    type_keys(&mut engine, b"ok");
+    assert!(
+        engine
+            .frame()
+            .candidates
+            .iter()
+            .any(|candidate| candidate.kind == CandidateKind::English)
+    );
+    assert!(
+        engine
+            .frame()
+            .candidates
+            .iter()
+            .any(|candidate| candidate.kind == CandidateKind::Emoji)
+    );
+
+    engine.reload_snapshot(temp.path(), &snapshot).unwrap();
+    type_keys(&mut engine, b"ok");
+    assert!(
+        engine
+            .frame()
+            .candidates
+            .iter()
+            .any(|candidate| candidate.kind == CandidateKind::English)
+    );
+    assert!(
+        engine
+            .frame()
+            .candidates
+            .iter()
+            .any(|candidate| candidate.kind == CandidateKind::Emoji)
+    );
+}
+
+#[test]
+fn base_snapshot_reports_missing_payload() {
     let temp = tempfile::tempdir().unwrap();
     let manifest = manifest("base", LexiconKind::Base, "base.tsv");
     let snapshot = snapshot(vec![manifest], &["base"]);
@@ -211,6 +304,3 @@ fn base_snapshot_requires_the_manifest_path_under_root() {
     };
     assert!(matches!(error, Error::Io(_) | Error::Dict(_)));
 }
-
-#[allow(dead_code)]
-fn _keep_path_import_used(_: PathBuf) {}

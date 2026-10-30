@@ -251,29 +251,25 @@ fn ok_shows_display_english_then_emoji_and_commits_each() {
         let host = Host::new(&res, code, true, true, None);
         let list = host.type_keys("ok");
         let context = format!("{scheme} `ok`");
-        assert_eq!(
-            list[0],
-            ("OK".to_owned(), 1, LX_CAND_FLAG_ENGLISH),
-            "{context}: {list:?}"
-        );
         let english: Vec<_> = list
             .iter()
             .filter(|candidate| candidate.2 & LX_CAND_FLAG_ENGLISH != 0)
             .map(|candidate| candidate.0.as_str())
             .collect();
-        assert_eq!(english, ["OK"], "{context}: {list:?}");
-        assert_adjacent(&list, "OK", "👌", &context);
-        // Full pinyin still reads `o…` as Chinese; xiaohe has no syllable for `ok`.
-        assert_eq!(
-            list.iter().any(is_chinese),
-            scheme == "quanpin",
-            "{context}: {list:?}"
-        );
-        assert_english_block_precedes_chinese(&list, &context);
-        assert_eq!(host.select(0), "OK");
+        assert_eq!(english, ["ok"], "{context}: {list:?}");
+        assert_adjacent(&list, "ok", "👌", &context);
+        // Full pinyin has its usual Chinese candidates; xiaohe gets the approved
+        // zero-Chinese double-pinyin fallback for this invalid pair.
+        assert!(list.iter().any(is_chinese), "{context}: {list:?}");
+        if scheme == "quanpin" {
+            assert_english_block_precedes_chinese(&list, &context);
+        }
+        let english_at = position(&list, "ok").unwrap_or_else(|| panic!("{context}: {list:?}"));
+        assert_eq!(host.select(english_at), "ok");
         let host = Host::new(&res, code, true, true, None);
-        host.type_keys("ok");
-        assert_eq!(host.select(1), "👌");
+        let list = host.type_keys("ok");
+        let emoji_at = position(&list, "👌").unwrap_or_else(|| panic!("{context}: {list:?}"));
+        assert_eq!(host.select(emoji_at), "👌");
     }
 }
 
@@ -381,7 +377,7 @@ fn learning_store_gains_no_english_or_emoji_words_or_ngrams() {
         let steps: [(&str, &str); 6] = [
             (&haha, "哈哈"),
             (&haha, "😄"),
-            ("ok", "OK"),
+            ("ok", "ok"),
             ("ok", "👌"),
             ("applicati", "application"),
             (&gaoxing, "高兴"),

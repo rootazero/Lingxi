@@ -13,8 +13,9 @@
 ## Global Constraints
 
 - 不把双拼原始键当作全拼首字母；小鹤 `i` 在回退中仍表示 `ch`。
-- 正常结果有任何 `Sentence` / `Word` / `Char` / `Completion` 中文候选时不得回退；Raw、English、Emoji 不阻止回退。
+- 回退只针对当前剩余的一个双拼键对（两个原始字母键）；更长输入保持既有英文补全行为。
 - 不修改全拼 `jianpin_enabled = false` 的既有行为；全拼 `nh` 仍不得命中“你好”。
+- 正常结果有任何 `Sentence` / `Word` / `Char` / `Completion` 中文候选时不得回退；在一个双拼键对的零中文场景中，Raw、English、Emoji 不阻止回退。
 - 回退不额外读取 `jianpin_enabled`，开启和关闭常规简拼时契约一致。
 - 复用现有最大词长、路径上限、词典／用户词、上下文、个人权重和候选装配；不新增配置、I/O、线程或持久状态。
 - Enter 始终提交 `raw_input`；中文候选选择继续走既有学习与部分选择路径。

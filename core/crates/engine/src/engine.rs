@@ -542,6 +542,12 @@ impl Engine {
         lexicon: &Lexicon<'_>,
         keys: &[u8],
     ) -> Option<Vec<Candidate>> {
+        // The native behavior being matched is the single-key-pair fallback (`ap`, `in`, …).
+        // Keeping the retry to one pair prevents ordinary multi-key English completions such as
+        // `applic` from acquiring unrelated partial abbreviation candidates.
+        if keys.len() != 2 {
+            return None;
+        }
         let fallback = shuangpin_fallback_rank(scorer, &self.config, keys, self.context());
         if fallback.is_empty() {
             return None;

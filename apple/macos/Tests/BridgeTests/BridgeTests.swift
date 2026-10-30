@@ -499,12 +499,33 @@ final class HostConfigInstalledBundleTests: XCTestCase {
 
         let bundle = try Self.makeBundle(in: bundleRoot, seedContents: Data([2]))
 
+        XCTAssertEqual(
+            HostConfig.defaultBase(bundle: bundle, applicationSupportDirectory: support)?.path,
+            base.path
+        )
         let config = HostConfig.installedBundle(
             bundle: bundle,
             applicationSupportDirectory: support
         )
         XCTAssertEqual(config.dictPath, base.path)
         XCTAssertEqual(config.pageSize, 8)
+    }
+
+    func testInstalledBundleUsesBundledFullBaseByDefault() throws {
+        let support = try Self.makeTemporaryDirectory()
+        let bundleRoot = try Self.makeTemporaryDirectory()
+        defer { Self.remove(support); Self.remove(bundleRoot) }
+
+        let dictDirectory = support.appendingPathComponent("Lingxi/dict", isDirectory: true)
+        try FileManager.default.createDirectory(at: dictDirectory, withIntermediateDirectories: true)
+        try Data([1]).write(to: dictDirectory.appendingPathComponent("base.lx"))
+        let bundle = try Self.makeBundle(in: bundleRoot, seedContents: Data([2]), baseContents: Data([3]))
+
+        let config = HostConfig.installedBundle(bundle: bundle, applicationSupportDirectory: support)
+        XCTAssertEqual(
+            config.dictPath,
+            bundleRoot.appendingPathComponent("Fixture.bundle/Contents/Resources/base.lx").path
+        )
     }
 
     func testInstalledBundleFallsBackToBundledSeed() throws {
@@ -532,11 +553,18 @@ final class HostConfigInstalledBundleTests: XCTestCase {
     }
 
     /// 构造一个 `Fixture.bundle/Contents/Resources/seed.lx` 目录布局，返回可用的 `Bundle`。
-    private static func makeBundle(in root: URL, seedContents: Data) throws -> Bundle {
+    private static func makeBundle(
+        in root: URL,
+        seedContents: Data,
+        baseContents: Data? = nil,
+        domainContents: Data? = nil
+    ) throws -> Bundle {
         let bundlePath = root.appendingPathComponent("Fixture.bundle", isDirectory: true)
         let resources = bundlePath.appendingPathComponent("Contents/Resources", isDirectory: true)
         try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
         try seedContents.write(to: resources.appendingPathComponent("seed.lx"))
+        try baseContents?.write(to: resources.appendingPathComponent("base.lx"))
+        try domainContents?.write(to: resources.appendingPathComponent("domain.lx"))
         guard let bundle = Bundle(path: bundlePath.path) else {
             throw CocoaError(.fileNoSuchFile)
         }

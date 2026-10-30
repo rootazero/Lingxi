@@ -235,13 +235,20 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private var dictionarySeedURL: URL? {
-        Bundle.main.resourceURL?.appendingPathComponent("seed.lx", isDirectory: false)
+        HostConfig.defaultBase()
+    }
+
+    private var dictionaryDomainURL: URL? {
+        HostConfig.defaultDomain()
     }
 
     private func refreshDictionaryControls() {
         let snapshot: DictionaryLibrarySnapshot
         do {
-            snapshot = try DictionaryLibrary.shared.snapshot(bundledSeed: dictionarySeedURL)
+            snapshot = try DictionaryLibrary.shared.snapshot(
+                bundledSeed: dictionarySeedURL,
+                bundledDomain: dictionaryDomainURL
+            )
             dictionarySnapshot = snapshot
         } catch {
             dictionarySnapshot = nil
@@ -266,11 +273,19 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         guard let id = sender.selectedItem?.representedObject as? String,
               let previous = dictionarySnapshot else { return }
         do {
-            _ = try DictionaryLibrary.shared.selectBase(id, bundledSeed: dictionarySeedURL)
+            _ = try DictionaryLibrary.shared.selectBase(
+                id,
+                bundledSeed: dictionarySeedURL,
+                bundledDomain: dictionaryDomainURL
+            )
             try InputController.active?.reloadDictionaries()
             refreshInformationPages()
         } catch {
-            _ = try? DictionaryLibrary.shared.selectBase(previous.activeBaseID, bundledSeed: dictionarySeedURL)
+            _ = try? DictionaryLibrary.shared.selectBase(
+                previous.activeBaseID,
+                bundledSeed: dictionarySeedURL,
+                bundledDomain: dictionaryDomainURL
+            )
             refreshDictionaryControls()
             dictionaryManagementStatusLabel.textColor = .systemRed
             dictionaryManagementStatusLabel.stringValue = "切换基础词库失败：\(error.localizedDescription)"
@@ -285,7 +300,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let previous = dictionarySnapshot
         do {
-            let imported = try DictionaryLibrary.shared.importBase(from: url, bundledSeed: dictionarySeedURL)
+            let imported = try DictionaryLibrary.shared.importBase(
+                from: url,
+                bundledSeed: dictionarySeedURL,
+                bundledDomain: dictionaryDomainURL
+            )
             if previous?.activeBaseID != imported.activeBaseID {
                 try InputController.active?.reloadDictionaries()
                 refreshInformationPages()
@@ -297,7 +316,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             dictionaryManagementStatusLabel.textColor = .secondaryLabelColor
         } catch {
             if let previous {
-                _ = try? DictionaryLibrary.shared.selectBase(previous.activeBaseID, bundledSeed: dictionarySeedURL)
+                _ = try? DictionaryLibrary.shared.selectBase(
+                    previous.activeBaseID,
+                    bundledSeed: dictionarySeedURL,
+                    bundledDomain: dictionaryDomainURL
+                )
             }
             refreshDictionaryControls()
             dictionaryManagementStatusLabel.textColor = .systemRed
@@ -327,7 +350,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         panel.canChooseDirectories = false
         guard panel.runModal() == .OK else { return }
         do {
-            for url in panel.urls { _ = try DictionaryLibrary.shared.importExtension(from: url, bundledSeed: dictionarySeedURL) }
+            for url in panel.urls {
+                _ = try DictionaryLibrary.shared.importExtension(
+                    from: url,
+                    bundledSeed: dictionarySeedURL,
+                    bundledDomain: dictionaryDomainURL
+                )
+            }
             refreshDictionaryControls()
             dictionaryManagementStatusLabel.textColor = .secondaryLabelColor
             dictionaryManagementStatusLabel.stringValue = "扩展词库已导入；勾选后立即生效。"
@@ -345,7 +374,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            try DictionaryLibrary.shared.exportExtensions(to: url, bundledSeed: dictionarySeedURL)
+            try DictionaryLibrary.shared.exportExtensions(
+                to: url,
+                bundledSeed: dictionarySeedURL,
+                bundledDomain: dictionaryDomainURL
+            )
             dictionaryManagementStatusLabel.textColor = .secondaryLabelColor
             dictionaryManagementStatusLabel.stringValue = "已启用扩展词库已导出。"
         } catch {
@@ -361,7 +394,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             _ = try DictionaryLibrary.shared.setExtensionEnabled(
                 id,
                 enabled: sender.state == .on,
-                bundledSeed: dictionarySeedURL
+                bundledSeed: dictionarySeedURL,
+                bundledDomain: dictionaryDomainURL
             )
             try InputController.active?.reloadDictionaries()
             refreshInformationPages()
@@ -369,7 +403,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             _ = try? DictionaryLibrary.shared.setExtensionEnabled(
                 id,
                 enabled: previous.enabledExtensionIDs.contains(id),
-                bundledSeed: dictionarySeedURL
+                bundledSeed: dictionarySeedURL,
+                bundledDomain: dictionaryDomainURL
             )
             refreshDictionaryControls()
             dictionaryManagementStatusLabel.textColor = .systemRed
@@ -377,36 +412,28 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
-    /// 当前词库路径与来源（与 `HostConfig.installedBundle` 同一优先级：下载基础词库 > 内置 seed，另显示可选领域层）。
-    static func dictionaryStatus(configStore: LingxiConfigurationStore,
-                                 bundle: Bundle = .main,
-                                 fileManager: FileManager = .default) -> (path: String, source: String, note: String) {
-        let downloaded = configStore.configurationDirectoryURL
-            .appendingPathComponent("dict", isDirectory: true)
-            .appendingPathComponent("base.lx", isDirectory: false)
-        let domain = configStore.configurationDirectoryURL
-            .appendingPathComponent("dict", isDirectory: true)
-            .appendingPathComponent("domain.lx", isDirectory: false)
-        var domainIsDirectory = ObjCBool(false)
-        let domainAvailable = fileManager.isReadableFile(atPath: domain.path)
-            && fileManager.fileExists(atPath: domain.path, isDirectory: &domainIsDirectory)
-            && !domainIsDirectory.boolValue
-        if fileManager.isReadableFile(atPath: downloaded.path) {
-            let source = domainAvailable
-                ? "已下载基础词库 base.lx + 领域词库 domain.lx"
-                : "已下载基础词库 base.lx"
-            let note = domainAvailable
-                ? "领域词库已加载：\(domain.path)。词库管理（导入 / 切换 / 删除）当前未实现；此页展示实际生效的路径。"
-                : "词库管理（导入 / 切换 / 删除）当前未实现；此页只展示实际生效的路径。"
-            return (downloaded.path, source, note)
+    /// 直接展示 HostConfig 的实际加载结果，避免管理勾选状态与只读状态页相互矛盾。
+    static func dictionaryStatus(
+        configStore: LingxiConfigurationStore,
+        bundle: Bundle = .main
+    ) -> (path: String, source: String, note: String) {
+        let config = HostConfig.installedBundle(
+            bundle: bundle,
+            applicationSupportDirectory: configStore.configurationDirectoryURL.deletingLastPathComponent()
+        )
+        guard !config.dictPath.isEmpty else {
+            return ("未找到", "无可用词库", "词库路径缺失时引擎会返回结构化的「词库不可用」错误。")
         }
-        if let seed = bundle.resourceURL?.appendingPathComponent("seed.lx"),
-           fileManager.isReadableFile(atPath: seed.path) {
-            return (seed.path, "应用内置离线词库 seed.lx",
-                    "领域词库需下载后才会加载；词库管理（导入 / 切换 / 删除）当前未实现。")
-        }
-        return ("未找到", "无可用词库",
-                "词库路径缺失时引擎会返回结构化的「词库不可用」错误；本页不提供伪造的导入入口。")
+        let baseURL = URL(fileURLWithPath: config.dictPath)
+        let isBundled = bundle.resourceURL.map { baseURL.path.hasPrefix($0.path + "/") } == true
+        let source = isBundled
+            ? "应用内置基础词库 \(baseURL.lastPathComponent)"
+            : "用户基础词库 \(baseURL.lastPathComponent)"
+        let extensionNames = config.domainPaths.map { URL(fileURLWithPath: $0).lastPathComponent }
+        let note = extensionNames.isEmpty
+            ? "当前未启用扩展词库；可在上方勾选官方或用户导入的扩展词库。"
+            : "已加载扩展词库：\(extensionNames.joined(separator: "、"))。可在上方勾选或取消，变更立即生效。"
+        return (config.dictPath, source, note)
     }
 
     /// 学习目录真实占用（只读；不读取或展示任何输入内容）。

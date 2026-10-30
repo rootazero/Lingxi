@@ -176,6 +176,32 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
         # 已有 Swift 产物不能使 SwiftPM 跳过外部 staticlib 的重新链接。
         self.good_build()
 
+    def test_full_dictionaries_are_copied_hashed_and_verified(self):
+        full = self.root / 'full-dictionaries'
+        full.mkdir()
+        fields = {
+            'base.lx': 'baseSha256',
+            'domain.lx': 'domainSha256',
+            'NOTICE-base.txt': 'baseNoticeSha256',
+            'NOTICE-domain.txt': 'domainNoticeSha256',
+        }
+        for name in fields:
+            (full / name).write_text(f'official {name}\n')
+        result = self.run_build('--no-sign', '--full-dictionaries', str(full))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        manifest = json.loads(self.manifest.read_text())
+        for name, field in fields.items():
+            bundled = self.manifest.parent / name
+            self.assertEqual(bundled.read_bytes(), (full / name).read_bytes())
+            self.assertEqual(manifest['generated'][field], hashlib.sha256(bundled.read_bytes()).hexdigest())
+        (self.manifest.parent / 'base.lx').write_text('tampered\n')
+        verified = subprocess.run(['/bin/bash', str(self.verifier), '--bundle', str(self.manifest.parents[2]),
+                                   '--manifest', str(self.manifest), '--repo-root', str(self.repo),
+                                   '--archive', str(self.archive)],
+                                  text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+        self.assertNotEqual(verified.returncode, 0, verified.stdout)
+        self.assertIn('base sha256 不一致', verified.stdout)
+
     def test_v1_english_resource_is_rejected_before_build(self):
         (self.repo / 'core/data/out/english-words.tsv').write_text('apple\tesdb-50\n')
         result = self.run_build('--no-sign')

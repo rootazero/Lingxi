@@ -8,7 +8,7 @@
 #
 # 三类事实在 manifest 中分开记录（navigation-build.json）：
 #   committedTree     提交树事实：commit / tree / dirty / ABI 头文件 hash / 必需符号
-#   generated         生成物事实：libffi.a、可执行文件、seed、NOTICE、english-words.tsv、emoji-annotations.tsv、NOTICE-emoji.txt、Info.plist、AppIcon.icns、MenuBarIcon.tiff 的 SHA-256
+#   generated         生成物事实：libffi.a、可执行文件、seed/base/domain 及各自 NOTICE、英文/emoji 资源、Info.plist 与图标的 SHA-256
 #   nonCodeArtifacts  不属于代码资源的本地报告（baseline.json、性能报告、截图）：只声明「不得入包」
 #
 # 用法：
@@ -355,6 +355,10 @@ if [[ "${MODE}" == "emit" ]]; then
   put_string generated.executableArchs "$(lipo -archs "${exe}" 2>/dev/null | tr ' ' ',')"
   put_string generated.seedSha256 "$(sha256_of "${res}/seed.lx")"
   put_string generated.noticeSha256 "$(sha256_of "${res}/NOTICE-seed.txt")"
+  [[ ! -f "${res}/base.lx" ]] || put_string generated.baseSha256 "$(sha256_of "${res}/base.lx")"
+  [[ ! -f "${res}/domain.lx" ]] || put_string generated.domainSha256 "$(sha256_of "${res}/domain.lx")"
+  [[ ! -f "${res}/NOTICE-base.txt" ]] || put_string generated.baseNoticeSha256 "$(sha256_of "${res}/NOTICE-base.txt")"
+  [[ ! -f "${res}/NOTICE-domain.txt" ]] || put_string generated.domainNoticeSha256 "$(sha256_of "${res}/NOTICE-domain.txt")"
   put_string generated.englishWordsSha256 "$(sha256_of "${res}/english-words.tsv")"
   put_string generated.emojiAnnotationsSha256 "$(sha256_of "${res}/emoji-annotations.tsv")"
   put_string generated.emojiNoticeSha256 "$(sha256_of "${res}/NOTICE-emoji.txt")"
@@ -415,7 +419,7 @@ if [[ -d "${res}" ]]; then
   while IFS= read -r file; do
     base="$(basename "${file}")"
     case "${base}" in
-      seed.lx|NOTICE-seed.txt|english-words.tsv|emoji-annotations.tsv|NOTICE-emoji.txt|levels-en.tsv|NOTICE-levels-en.txt|navigation-build.json|AppIcon.icns|MenuBarIcon.tiff) ;;
+      seed.lx|base.lx|domain.lx|NOTICE-seed.txt|NOTICE-base.txt|NOTICE-domain.txt|english-words.tsv|emoji-annotations.tsv|NOTICE-emoji.txt|levels-en.tsv|NOTICE-levels-en.txt|navigation-build.json|AppIcon.icns|MenuBarIcon.tiff) ;;
       InfoPlist.strings)
         case "${file#"${res}"/}" in
           zh-Hans.lproj/InfoPlist.strings|en.lproj/InfoPlist.strings) ;;
@@ -441,6 +445,10 @@ if [[ -f "${exe}" ]]; then
 fi
 [[ -f "${res}/seed.lx" ]] && compare_hash "seed" generated.seedSha256 "$(sha256_of "${res}/seed.lx")"
 [[ -f "${res}/NOTICE-seed.txt" ]] && compare_hash "NOTICE" generated.noticeSha256 "$(sha256_of "${res}/NOTICE-seed.txt")"
+[[ -f "${res}/base.lx" ]] && compare_hash "base" generated.baseSha256 "$(sha256_of "${res}/base.lx")"
+[[ -f "${res}/domain.lx" ]] && compare_hash "domain" generated.domainSha256 "$(sha256_of "${res}/domain.lx")"
+[[ -f "${res}/NOTICE-base.txt" ]] && compare_hash "NOTICE-base" generated.baseNoticeSha256 "$(sha256_of "${res}/NOTICE-base.txt")"
+[[ -f "${res}/NOTICE-domain.txt" ]] && compare_hash "NOTICE-domain" generated.domainNoticeSha256 "$(sha256_of "${res}/NOTICE-domain.txt")"
 [[ -f "${res}/english-words.tsv" ]] && compare_hash "english-words" generated.englishWordsSha256 "$(sha256_of "${res}/english-words.tsv")"
 [[ -f "${res}/emoji-annotations.tsv" ]] && compare_hash "emoji-annotations" generated.emojiAnnotationsSha256 "$(sha256_of "${res}/emoji-annotations.tsv")"
 [[ -f "${res}/NOTICE-emoji.txt" ]] && compare_hash "NOTICE-emoji" generated.emojiNoticeSha256 "$(sha256_of "${res}/NOTICE-emoji.txt")"

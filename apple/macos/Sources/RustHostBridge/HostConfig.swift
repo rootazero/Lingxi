@@ -79,19 +79,59 @@ public struct HostConfig: Equatable, Sendable {
         return !isDirectory.boolValue
     }
 
-    /// 安装 bundle 内置的 seed.lx 与用户学习目录。
+    /// 解析 bundle 官方词库、词库管理选择和用户学习目录。
     ///
-    /// 如果用户已经下载了合规的 `base.lx`，优先使用
-    /// `~/Library/Application Support/Lingxi/dict/base.lx`；否则使用打包在
-    /// `Contents/Resources/seed.lx` 内的离线词库。找不到 seed 时保留空路径，
-    /// 让 FFI 返回结构化的词库不可用错误，而不是把不存在的目录当作词库路径。
+    /// 完整包通过 `bundledBase` 只暴露 `base.lx` 这个官方基础项；轻量包暴露
+    /// `seed.lx`，并保留 legacy 下载词库回退。找不到可读普通文件时保留空路径，
+    /// 让 FFI 返回结构化的词库不可用错误。
     ///
-    /// 领域词典只认用户目录 `~/Library/Application Support/Lingxi/dict/domain.lx`：
-    /// 它不进安装包，缺它、不可读或不是普通文件（目录占位、设备节点等）时保留空路径
-    /// （引擎按纯 base 运行），绝不把不存在的路径交给 `lx_host_create_with_domain`
-    /// （那会返回 `NOT_FOUND` 让宿主无法启动）。
+    /// 官方 `domain.lx` 默认启用，也可被词库管理持久禁用。存在官方 domain 时
+    /// 不再叠加 legacy `dict/domain.lx`，避免禁用失效或重复加载；轻量包仍保留
+    /// legacy domain 回退。无效路径不会交给 FFI，引擎按纯 base 运行。
     ///
     /// `bundle` / `applicationSupportDirectory` 可注入以便测试；生产调用点
+    /// 完整分发包只暴露 base.lx 这一个官方基础词库；seed.lx 是轻量包及异常回退。
+    public static func bundledBase(bundle: Bundle = .main, fileManager: FileManager = .default) -> URL? {
+        let base = bundle.resourceURL?.appendingPathComponent("base.lx", isDirectory: false)
+        if let base, isReadableRegularFile(atPath: base.path, fileManager: fileManager) { return base }
+        let seed = bundle.resourceURL?.appendingPathComponent("seed.lx", isDirectory: false)
+        return seed.flatMap { isReadableRegularFile(atPath: $0.path, fileManager: fileManager) ? $0 : nil }
+    }
+
+    public static func bundledDomain(bundle: Bundle = .main, fileManager: FileManager = .default) -> URL? {
+        let domain = bundle.resourceURL?.appendingPathComponent("domain.lx", isDirectory: false)
+        return domain.flatMap { isReadableRegularFile(atPath: $0.path, fileManager: fileManager) ? $0 : nil }
+    }
+
+    /// 管理页与引擎共用的默认基础项。完整包优先官方 base；轻量包把 legacy
+    /// 下载 base 作为同一项，避免界面显示 seed 而引擎实际加载 legacy base。
+    public static func defaultBase(
+        bundle: Bundle = .main,
+        applicationSupportDirectory: URL? = nil,
+        fileManager: FileManager = .default
+    ) -> URL? {
+        let bundled = bundledBase(bundle: bundle, fileManager: fileManager)
+        if bundled?.lastPathComponent == "base.lx" { return bundled }
+        let supportRoot = applicationSupportDirectory
+            ?? fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        let legacy = supportRoot?.appendingPathComponent("Lingxi/dict/base.lx", isDirectory: false)
+        if let legacy, isReadableRegularFile(atPath: legacy.path, fileManager: fileManager) { return legacy }
+        return bundled
+    }
+
+    /// 官方 domain 不存在时，把 legacy domain 纳入同一个可管理扩展项。
+    public static func defaultDomain(
+        bundle: Bundle = .main,
+        applicationSupportDirectory: URL? = nil,
+        fileManager: FileManager = .default
+    ) -> URL? {
+        if let bundled = bundledDomain(bundle: bundle, fileManager: fileManager) { return bundled }
+        let supportRoot = applicationSupportDirectory
+            ?? fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        let legacy = supportRoot?.appendingPathComponent("Lingxi/dict/domain.lx", isDirectory: false)
+        return legacy.flatMap { isReadableRegularFile(atPath: $0.path, fileManager: fileManager) ? $0 : nil }
+    }
+
     /// 用默认值（`.main`、用户 Application Support）。
     ///
     /// `scheme` / `jianpinEnabled` / `pageSize` 由宿主从已持久化配置解析后传入：首次创建
@@ -114,30 +154,23 @@ public struct HostConfig: Equatable, Sendable {
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)
             .first
         let base = supportRoot?.appendingPathComponent("Lingxi", isDirectory: true)
-        let downloadedBase = base?
-            .appendingPathComponent("dict", isDirectory: true)
-            .appendingPathComponent("base.lx", isDirectory: false)
-        let bundledSeed = bundle.resourceURL?
-            .appendingPathComponent("seed.lx", isDirectory: false)
-        let seedURL = bundle.resourceURL?.appendingPathComponent("seed.lx", isDirectory: false)
+        let defaultBase = HostConfig.defaultBase(
+            bundle: bundle,
+            applicationSupportDirectory: supportRoot,
+            fileManager: fileManager
+        )
+        let defaultDomain = HostConfig.defaultDomain(
+            bundle: bundle,
+            applicationSupportDirectory: supportRoot,
+            fileManager: fileManager
+        )
         let dictionaryLibrary = DictionaryLibrary(
             root: base?.appendingPathComponent("dictionaries", isDirectory: true),
             fileManager: fileManager
         )
-        let libraryPaths = try? dictionaryLibrary.paths(bundledSeed: seedURL)
-        let legacyBase = downloadedBase.map { isReadableRegularFile(atPath: $0.path, fileManager: fileManager) ? $0.path : nil } ?? nil
-        let dictPath = libraryPaths.flatMap { $0.baseIsBundled ? nil : $0.base }
-            ?? legacyBase
-            ?? dictionaryPath(
-                downloadedBase: downloadedBase?.path,
-                bundledSeed: bundledSeed?.path,
-                fileManager: fileManager
-            )
-        let legacyDomain = base?.appendingPathComponent("dict", isDirectory: true)
-            .appendingPathComponent("domain.lx", isDirectory: false)
-        let domainPaths = libraryPaths?.extensions.isEmpty == false
-            ? libraryPaths?.extensions ?? []
-            : (legacyDomain.map { isReadableRegularFile(atPath: $0.path, fileManager: fileManager) ? [$0.path] : [] } ?? [])
+        let libraryPaths = try? dictionaryLibrary.paths(bundledSeed: defaultBase, bundledDomain: defaultDomain)
+        let dictPath = libraryPaths?.base ?? defaultBase?.path ?? ""
+        let domainPaths = libraryPaths?.extensions ?? defaultDomain.map { [$0.path] } ?? []
         return HostConfig(
             dictPath: dictPath,
             learnDir: base?.appendingPathComponent("learn", isDirectory: true).path ?? "",

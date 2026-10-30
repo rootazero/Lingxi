@@ -35,7 +35,7 @@
 #
 # 用法：
 #   Scripts/build-input-method.sh [--debug] [--dist DIR] [--install] [--no-sign] [--no-build]
-#                                 [--bin-dir DIR] [--allow-dirty]
+#                                 [--bin-dir DIR] [--allow-dirty] [--full-dictionaries DIR]
 #
 # 环境变量：LINGXI_INSTALL_ROOT 覆盖安装根（默认 ~/Library/Input Methods；供测试隔离）。
 #
@@ -54,6 +54,8 @@ usage() {
   --bin-dir DIR  指定可执行文件所在目录（默认取 swift build --show-bin-path；供测试隔离）
   --manifest     --no-build 时提供先前正常 build 产出的 manifest（receipt），可核对 commit / tree /
                  header / archive / binary 全部真实匹配
+  --full-dictionaries DIR
+                 完整词库资源目录；必须含 base.lx、domain.lx、NOTICE-base.txt、NOTICE-domain.txt
   --allow-dirty  允许来自 dirty 工作树的 bundle（只给警告）；--install 时不放行
   -h, --help     显示本帮助
 
@@ -97,6 +99,7 @@ EXECUTABLE_NAME="LingxiHost"
 BUNDLE_NAME="Lingxi.app"
 CONNECTION_NAME="com.lingxi.inputmethod.TrackA_Connection"
 MANIFEST_PATH=""
+FULL_DICT_DIR=""
 SNAP_DIR=""
 STAGED_DIR=""
 INSTALL_LOCK=""
@@ -113,6 +116,7 @@ while [[ $# -gt 0 ]]; do
     --no-build) DO_BUILD=0; shift ;;
     --bin-dir)  BIN_DIR_OVERRIDE="$2"; shift 2 ;;
     --manifest) MANIFEST_PATH="$2"; shift 2 ;;
+    --full-dictionaries) FULL_DICT_DIR="$2"; shift 2 ;;
     --allow-dirty) ALLOW_DIRTY=1; shift ;;
     -h|--help)  usage; exit 0 ;;
     *) echo "未知参数: $1" >&2; usage >&2; exit 2 ;;
@@ -185,6 +189,11 @@ fi
 [[ -f "${INFOPLIST_SRC}" ]] || fail "缺少 Info.plist: ${INFOPLIST_SRC}"
 [[ -f "${SEED_DICT}" ]] || fail "缺少 seed.lx: ${SEED_DICT}。请先在 core/ 运行 make seed"
 [[ -f "${SEED_NOTICE}" ]] || fail "缺少 NOTICE-seed.txt: ${SEED_NOTICE}。请先在 core/ 运行 make seed"
+if [[ -n "${FULL_DICT_DIR}" ]]; then
+  for resource in base.lx domain.lx NOTICE-base.txt NOTICE-domain.txt; do
+    [[ -s "${FULL_DICT_DIR}/${resource}" ]] || fail "完整词库目录缺少非空 ${resource}: ${FULL_DICT_DIR}"
+  done
+fi
 [[ -f "${ENGLISH_WORDS}" ]] || fail "缺少 english-words.tsv: ${ENGLISH_WORDS}。请先在 core/ 运行 make english-pack"
 [[ -s "${ENGLISH_WORDS}" ]] || fail "english-words.tsv 为空: ${ENGLISH_WORDS}"
 [[ -f "${EMOJI_ANNOTATIONS}" ]] || fail "缺少 emoji-annotations.tsv: ${EMOJI_ANNOTATIONS}。请先在 core/ 运行 make emoji-pack"
@@ -301,6 +310,11 @@ cp "${EXECUTABLE}" "${APP_DIR}/Contents/MacOS/${EXECUTABLE_NAME}"
 chmod 0755 "${APP_DIR}/Contents/MacOS/${EXECUTABLE_NAME}"
 cp "${SEED_DICT}" "${APP_DIR}/Contents/Resources/seed.lx"
 cp "${SEED_NOTICE}" "${APP_DIR}/Contents/Resources/NOTICE-seed.txt"
+if [[ -n "${FULL_DICT_DIR}" ]]; then
+  for resource in base.lx domain.lx NOTICE-base.txt NOTICE-domain.txt; do
+    cp "${FULL_DICT_DIR}/${resource}" "${APP_DIR}/Contents/Resources/${resource}"
+  done
+fi
 cp "${ENGLISH_WORDS}" "${APP_DIR}/Contents/Resources/english-words.tsv"
 cp "${EMOJI_ANNOTATIONS}" "${APP_DIR}/Contents/Resources/emoji-annotations.tsv"
 cp "${EMOJI_NOTICE}" "${APP_DIR}/Contents/Resources/NOTICE-emoji.txt"
@@ -322,6 +336,11 @@ printf 'APPL????' > "${APP_DIR}/Contents/PkgInfo"
 [[ -f "${APP_DIR}/Contents/Resources/seed.lx" ]] || fail "bundle 缺少 Resources/seed.lx"
 [[ -s "${APP_DIR}/Contents/Resources/seed.lx" ]] || fail "bundle 内 seed.lx 为空"
 [[ -f "${APP_DIR}/Contents/Resources/NOTICE-seed.txt" ]] || fail "bundle 缺少 Resources/NOTICE-seed.txt"
+if [[ -n "${FULL_DICT_DIR}" ]]; then
+  for resource in base.lx domain.lx NOTICE-base.txt NOTICE-domain.txt; do
+    [[ -s "${APP_DIR}/Contents/Resources/${resource}" ]] || fail "bundle 完整词库资源无效: ${resource}"
+  done
+fi
 [[ -f "${APP_DIR}/Contents/Resources/english-words.tsv" ]] || fail "bundle 缺少 Resources/english-words.tsv"
 [[ -s "${APP_DIR}/Contents/Resources/english-words.tsv" ]] || fail "bundle 内 english-words.tsv 为空"
 [[ -f "${APP_DIR}/Contents/Resources/emoji-annotations.tsv" ]] || fail "bundle 缺少 Resources/emoji-annotations.tsv"

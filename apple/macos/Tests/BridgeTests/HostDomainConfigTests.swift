@@ -1,4 +1,5 @@
 import Foundation
+import HostSupport
 @testable import RustHostBridge
 import XCTest
 
@@ -23,7 +24,7 @@ final class HostDomainConfigTests: XCTestCase {
         XCTAssertEqual(config.dictPath, "/tmp/base.lx")
     }
 
-    func testInstalledBundleResolvesReadableDomainDictionary() throws {
+    func testInstalledBundleResolvesLegacyDomainAsManageableDefault() throws {
         let support = try Self.makeTemporaryDirectory()
         let bundleRoot = try Self.makeTemporaryDirectory()
         defer { Self.remove(support); Self.remove(bundleRoot) }
@@ -34,9 +35,47 @@ final class HostDomainConfigTests: XCTestCase {
         try Data([3]).write(to: domain)
 
         let bundle = try Self.makeBundle(in: bundleRoot, seedContents: Data([2]))
-        let config = HostConfig.installedBundle(bundle: bundle, applicationSupportDirectory: support)
-
+        XCTAssertEqual(
+            HostConfig.defaultDomain(bundle: bundle, applicationSupportDirectory: support)?.path,
+            domain.path
+        )
+        var config = HostConfig.installedBundle(bundle: bundle, applicationSupportDirectory: support)
         XCTAssertEqual(config.domainPath, domain.path)
+
+        let library = DictionaryLibrary(root: support.appendingPathComponent("Lingxi/dictionaries", isDirectory: true))
+        _ = try library.setExtensionEnabled(
+            "bundled-domain",
+            enabled: false,
+            bundledSeed: bundle.resourceURL?.appendingPathComponent("seed.lx"),
+            bundledDomain: domain
+        )
+        config = HostConfig.installedBundle(bundle: bundle, applicationSupportDirectory: support)
+        XCTAssertEqual(config.domainPaths, [])
+    }
+
+    func testInstalledBundleDefaultsToBundledDomainAndHonorsDisable() throws {
+        let support = try Self.makeTemporaryDirectory()
+        let bundleRoot = try Self.makeTemporaryDirectory()
+        defer { Self.remove(support); Self.remove(bundleRoot) }
+
+        let dictDirectory = support.appendingPathComponent("Lingxi/dict", isDirectory: true)
+        try FileManager.default.createDirectory(at: dictDirectory, withIntermediateDirectories: true)
+        try Data([1]).write(to: dictDirectory.appendingPathComponent("domain.lx"))
+        let bundle = try Self.makeBundle(in: bundleRoot, seedContents: Data([2]), domainContents: Data([3]))
+        let bundledDomain = bundleRoot.appendingPathComponent("Fixture.bundle/Contents/Resources/domain.lx")
+
+        var config = HostConfig.installedBundle(bundle: bundle, applicationSupportDirectory: support)
+        XCTAssertEqual(config.domainPaths, [bundledDomain.path])
+
+        let library = DictionaryLibrary(root: support.appendingPathComponent("Lingxi/dictionaries", isDirectory: true))
+        _ = try library.setExtensionEnabled(
+            "bundled-domain",
+            enabled: false,
+            bundledSeed: bundle.resourceURL?.appendingPathComponent("seed.lx"),
+            bundledDomain: bundledDomain
+        )
+        config = HostConfig.installedBundle(bundle: bundle, applicationSupportDirectory: support)
+        XCTAssertEqual(config.domainPaths, [])
     }
 
     func testInstalledBundleResolvesMultipleManagedExtensionsSeparately() throws {
@@ -152,11 +191,16 @@ final class HostDomainConfigTests: XCTestCase {
         return directory
     }
 
-    private static func makeBundle(in root: URL, seedContents: Data) throws -> Bundle {
+    private static func makeBundle(
+        in root: URL,
+        seedContents: Data,
+        domainContents: Data? = nil
+    ) throws -> Bundle {
         let bundlePath = root.appendingPathComponent("Fixture.bundle", isDirectory: true)
         let resources = bundlePath.appendingPathComponent("Contents/Resources", isDirectory: true)
         try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
         try seedContents.write(to: resources.appendingPathComponent("seed.lx"))
+        try domainContents?.write(to: resources.appendingPathComponent("domain.lx"))
         guard let bundle = Bundle(path: bundlePath.path) else {
             throw CocoaError(.fileNoSuchFile)
         }

@@ -70,6 +70,8 @@ public final class DictionaryLibrary: @unchecked Sendable {
     private struct State: Codable {
         var activeBaseID: String?
         var enabledExtensionIDs: [String]
+        // 用户扩展默认关闭，官方扩展默认开启；单独记录显式关闭的官方扩展。
+        var disabledBundledExtensionIDs: [String]?
     }
 
     private let root: URL
@@ -93,29 +95,14 @@ public final class DictionaryLibrary: @unchecked Sendable {
         self.fileManager = fileManager
     }
 
-    public func snapshot(bundledSeed: URL? = nil) throws -> DictionaryLibrarySnapshot {
+    public func snapshot(bundledSeed: URL? = nil, bundledDomain: URL? = nil) throws -> DictionaryLibrarySnapshot {
         try lock.withLock {
-            let state = try loadState()
-            let importedBase = try items(in: baseRoot, bundled: false)
-            var base = importedBase
-            if let bundledSeed {
-                base.insert(DictionaryLibraryItem(id: "bundled-seed", name: "内置基础词库", url: bundledSeed, isBundled: true), at: 0)
-            }
-            guard let first = base.first else { throw DictionaryLibraryError.missingBase }
-            let activeID = state.activeBaseID.flatMap { id in base.contains(where: { $0.id == id }) ? id : nil } ?? first.id
-            let extensions = try items(in: extensionRoot, bundled: false)
-            let extensionIDs = Set(state.enabledExtensionIDs.filter { id in extensions.contains(where: { $0.id == id }) })
-            return DictionaryLibrarySnapshot(
-                base: base,
-                extensions: extensions,
-                activeBaseID: activeID,
-                enabledExtensionIDs: extensionIDs
-            )
+            try snapshotUnlocked(bundledSeed: bundledSeed, bundledDomain: bundledDomain)
         }
     }
 
-    public func paths(bundledSeed: URL? = nil) throws -> DictionaryLibraryPaths {
-        let snapshot = try snapshot(bundledSeed: bundledSeed)
+    public func paths(bundledSeed: URL? = nil, bundledDomain: URL? = nil) throws -> DictionaryLibraryPaths {
+        let snapshot = try snapshot(bundledSeed: bundledSeed, bundledDomain: bundledDomain)
         guard let base = snapshot.base.first(where: { $0.id == snapshot.activeBaseID }) else {
             throw DictionaryLibraryError.missingBase
         }
@@ -130,7 +117,7 @@ public final class DictionaryLibrary: @unchecked Sendable {
     }
 
     @discardableResult
-    public func importBase(from source: URL, bundledSeed: URL? = nil) throws -> DictionaryLibrarySnapshot {
+    public func importBase(from source: URL, bundledSeed: URL? = nil, bundledDomain: URL? = nil) throws -> DictionaryLibrarySnapshot {
         try lock.withLock {
             try validate(source)
             try prepareDirectories()
@@ -138,41 +125,69 @@ public final class DictionaryLibrary: @unchecked Sendable {
             try fileManager.copyItem(at: source, to: destination)
             let state = try loadState()
             let activeBaseID = state.activeBaseID ?? (bundledSeed == nil ? destination.lastPathComponent : "bundled-seed")
-            try saveState(State(activeBaseID: activeBaseID, enabledExtensionIDs: state.enabledExtensionIDs))
-            return try snapshotUnlocked(bundledSeed: bundledSeed)
+            try saveState(State(
+                activeBaseID: activeBaseID,
+                enabledExtensionIDs: state.enabledExtensionIDs,
+                disabledBundledExtensionIDs: state.disabledBundledExtensionIDs
+            ))
+            return try snapshotUnlocked(bundledSeed: bundledSeed, bundledDomain: bundledDomain)
         }
     }
 
     @discardableResult
-    public func importExtension(from source: URL, bundledSeed: URL? = nil) throws -> DictionaryLibrarySnapshot {
+    public func importExtension(from source: URL, bundledSeed: URL? = nil, bundledDomain: URL? = nil) throws -> DictionaryLibrarySnapshot {
         try lock.withLock {
             try validate(source)
             try prepareDirectories()
             let destination = extensionRoot.appendingPathComponent(uniqueName(for: source), isDirectory: false)
             try fileManager.copyItem(at: source, to: destination)
-            return try snapshotUnlocked(bundledSeed: bundledSeed)
+            return try snapshotUnlocked(bundledSeed: bundledSeed, bundledDomain: bundledDomain)
         }
     }
 
     @discardableResult
-    public func selectBase(_ id: String, bundledSeed: URL? = nil) throws -> DictionaryLibrarySnapshot {
+    public func selectBase(_ id: String, bundledSeed: URL? = nil, bundledDomain: URL? = nil) throws -> DictionaryLibrarySnapshot {
         try lock.withLock {
-            let current = try snapshotUnlocked(bundledSeed: bundledSeed)
+            let state = try loadState()
+            let current = try snapshotUnlocked(bundledSeed: bundledSeed, bundledDomain: bundledDomain)
             guard current.base.contains(where: { $0.id == id }) else { throw DictionaryLibraryError.unknownDictionary(id) }
-            try saveState(State(activeBaseID: id, enabledExtensionIDs: Array(current.enabledExtensionIDs)))
-            return try snapshotUnlocked(bundledSeed: bundledSeed)
+            try saveState(State(
+                activeBaseID: id,
+                enabledExtensionIDs: Array(current.enabledExtensionIDs),
+                disabledBundledExtensionIDs: state.disabledBundledExtensionIDs
+            ))
+            return try snapshotUnlocked(bundledSeed: bundledSeed, bundledDomain: bundledDomain)
         }
     }
 
     @discardableResult
-    public func setExtensionEnabled(_ id: String, enabled: Bool, bundledSeed: URL? = nil) throws -> DictionaryLibrarySnapshot {
+    public func setExtensionEnabled(
+        _ id: String,
+        enabled: Bool,
+        bundledSeed: URL? = nil,
+        bundledDomain: URL? = nil
+    ) throws -> DictionaryLibrarySnapshot {
         try lock.withLock {
-            let current = try snapshotUnlocked(bundledSeed: bundledSeed)
-            guard current.extensions.contains(where: { $0.id == id }) else { throw DictionaryLibraryError.unknownDictionary(id) }
+            let state = try loadState()
+            let current = try snapshotUnlocked(bundledSeed: bundledSeed, bundledDomain: bundledDomain)
+            guard let item = current.extensions.first(where: { $0.id == id }) else {
+                throw DictionaryLibraryError.unknownDictionary(id)
+            }
             var enabledIDs = current.enabledExtensionIDs
-            if enabled { enabledIDs.insert(id) } else { enabledIDs.remove(id) }
-            try saveState(State(activeBaseID: current.activeBaseID, enabledExtensionIDs: Array(enabledIDs).sorted()))
-            return try snapshotUnlocked(bundledSeed: bundledSeed)
+            var disabledBundledIDs = Set(state.disabledBundledExtensionIDs ?? [])
+            if enabled {
+                enabledIDs.insert(id)
+                disabledBundledIDs.remove(id)
+            } else {
+                enabledIDs.remove(id)
+                if item.isBundled { disabledBundledIDs.insert(id) }
+            }
+            try saveState(State(
+                activeBaseID: current.activeBaseID,
+                enabledExtensionIDs: Array(enabledIDs).sorted(),
+                disabledBundledExtensionIDs: Array(disabledBundledIDs).sorted()
+            ))
+            return try snapshotUnlocked(bundledSeed: bundledSeed, bundledDomain: bundledDomain)
         }
     }
 
@@ -181,9 +196,9 @@ public final class DictionaryLibrary: @unchecked Sendable {
         try exportFile(URL(fileURLWithPath: paths.base), to: destination)
     }
 
-    public func exportExtensions(to directory: URL, bundledSeed: URL? = nil) throws {
+    public func exportExtensions(to directory: URL, bundledSeed: URL? = nil, bundledDomain: URL? = nil) throws {
         try lock.withLock {
-            let snapshot = try snapshotUnlocked(bundledSeed: bundledSeed)
+            let snapshot = try snapshotUnlocked(bundledSeed: bundledSeed, bundledDomain: bundledDomain)
             try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
             for item in snapshot.extensions where snapshot.enabledExtensionIDs.contains(item.id) {
                 let destination = directory.appendingPathComponent(item.url.lastPathComponent)
@@ -192,17 +207,26 @@ public final class DictionaryLibrary: @unchecked Sendable {
         }
     }
 
-    private func snapshotUnlocked(bundledSeed: URL?) throws -> DictionaryLibrarySnapshot {
+    private func snapshotUnlocked(bundledSeed: URL?, bundledDomain: URL?) throws -> DictionaryLibrarySnapshot {
         let state = try loadState()
-        let importedBase = try items(in: baseRoot, bundled: false)
-        var base = importedBase
+        var base = try items(in: baseRoot, bundled: false)
         if let bundledSeed {
-            base.insert(DictionaryLibraryItem(id: "bundled-seed", name: "内置基础词库", url: bundledSeed, isBundled: true), at: 0)
+            let name = bundledSeed.lastPathComponent == "base.lx" ? "灵犀完整基础词库" : "内置基础词库"
+            base.insert(DictionaryLibraryItem(id: "bundled-seed", name: name, url: bundledSeed, isBundled: true), at: 0)
         }
         guard let first = base.first else { throw DictionaryLibraryError.missingBase }
         let activeID = state.activeBaseID.flatMap { id in base.contains(where: { $0.id == id }) ? id : nil } ?? first.id
-        let extensions = try items(in: extensionRoot, bundled: false)
-        let enabled = Set(state.enabledExtensionIDs.filter { id in extensions.contains(where: { $0.id == id }) })
+        var extensions = try items(in: extensionRoot, bundled: false)
+        if let bundledDomain {
+            extensions.insert(
+                DictionaryLibraryItem(id: "bundled-domain", name: "灵犀领域扩展词库", url: bundledDomain, isBundled: true),
+                at: 0
+            )
+        }
+        let availableIDs = Set(extensions.map(\.id))
+        let disabledBundledIDs = Set(state.disabledBundledExtensionIDs ?? [])
+        let enabled = Set(state.enabledExtensionIDs.filter(availableIDs.contains))
+            .union(extensions.filter { $0.isBundled && !disabledBundledIDs.contains($0.id) }.map(\.id))
         return DictionaryLibrarySnapshot(base: base, extensions: extensions, activeBaseID: activeID, enabledExtensionIDs: enabled)
     }
 
@@ -227,7 +251,9 @@ public final class DictionaryLibrary: @unchecked Sendable {
     }
 
     private func loadState() throws -> State {
-        guard fileManager.fileExists(atPath: stateURL.path) else { return State(activeBaseID: nil, enabledExtensionIDs: []) }
+        guard fileManager.fileExists(atPath: stateURL.path) else {
+            return State(activeBaseID: nil, enabledExtensionIDs: [], disabledBundledExtensionIDs: nil)
+        }
         return try JSONDecoder().decode(State.self, from: Data(contentsOf: stateURL))
     }
 

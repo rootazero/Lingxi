@@ -72,4 +72,42 @@ final class DictionaryLibraryTests: XCTestCase {
         XCTAssertEqual(replaced.base.count, 3)
         XCTAssertEqual(replaced.activeBaseID, switched.activeBaseID)
     }
+
+    func testBundledDomainDefaultsOnAndCanBeDisabledAndReenabled() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DictionaryLibraryBundledDomainTests-\(UUID().uuidString)", isDirectory: true)
+        let source = root.appendingPathComponent("source", isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let seed = source.appendingPathComponent("seed.lx")
+        let domain = source.appendingPathComponent("domain.lx")
+        try Data([1]).write(to: seed)
+        try Data([2]).write(to: domain)
+        let library = DictionaryLibrary(root: root.appendingPathComponent("library", isDirectory: true))
+
+        let initial = try library.snapshot(bundledSeed: seed, bundledDomain: domain)
+        XCTAssertEqual(initial.extensions.map(\.id), ["bundled-domain"])
+        XCTAssertEqual(initial.enabledExtensionIDs, ["bundled-domain"])
+        XCTAssertEqual(try library.paths(bundledSeed: seed, bundledDomain: domain).extensions, [domain.path])
+
+        let disabled = try library.setExtensionEnabled(
+            "bundled-domain",
+            enabled: false,
+            bundledSeed: seed,
+            bundledDomain: domain
+        )
+        XCTAssertTrue(disabled.enabledExtensionIDs.isEmpty)
+        XCTAssertTrue(try library.paths(bundledSeed: seed, bundledDomain: domain).extensions.isEmpty)
+        XCTAssertTrue(try library.snapshot(bundledSeed: seed, bundledDomain: domain).enabledExtensionIDs.isEmpty)
+
+        let reenabled = try library.setExtensionEnabled(
+            "bundled-domain",
+            enabled: true,
+            bundledSeed: seed,
+            bundledDomain: domain
+        )
+        XCTAssertEqual(reenabled.enabledExtensionIDs, ["bundled-domain"])
+        XCTAssertEqual(try library.paths(bundledSeed: seed, bundledDomain: domain).extensions, [domain.path])
+    }
 }

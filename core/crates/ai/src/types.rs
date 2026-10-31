@@ -192,28 +192,11 @@ impl ProviderRequest {
         }
     }
 
-    /// Constructs a voice refinement text request carrying its canonical BCP-47 locale.
+    /// Sets the canonical BCP-47 locale on a text request.
     #[must_use]
-    pub fn text_with_locale(
-        request_id: RequestId,
-        generation: Generation,
-        track: Track,
-        source: Source,
-        intent: IntentKind,
-        input: String,
-        privacy: RequestPrivacy,
-        locale: String,
-    ) -> Self {
-        Self {
-            request_id,
-            generation,
-            track,
-            source,
-            privacy,
-            operation: ProviderOperation::Text { intent, input },
-            context: ContextBuffer::new(SessionId::new(0)).snapshot(),
-            locale: Some(locale),
-        }
+    pub fn with_locale(mut self, locale: String) -> Self {
+        self.locale = Some(locale);
+        self
     }
 
     /// 旧文本/意图路径的便捷构造器：`operation` 为 `Text`，`context` 为空窗口。

@@ -15,7 +15,7 @@ fn cloud_runtime() -> AiRuntime {
 }
 fn request(frame: &ai::VoiceFrame) -> Option<ProviderRequest> {
     frame.effects.iter().find_map(|effect| match effect {
-        ai::VoiceEffect::ProviderRequest(request) => Some(request.clone()),
+        ai::VoiceEffect::ProviderRequest(request) => Some(request.as_ref().clone()),
         _ => None,
     })
 }

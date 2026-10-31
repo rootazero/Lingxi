@@ -331,7 +331,7 @@ impl Scheduler {
         let mut effects = self.cancel_track_c();
         let request_id = self.take_request_id();
         let (source, input) = intent_parts(&intent);
-        let request = ProviderRequest::text_with_locale(
+        let request = ProviderRequest::text(
             request_id,
             generation,
             Track::C,
@@ -339,8 +339,8 @@ impl Scheduler {
             intent_kind(&intent),
             input.to_owned(),
             privacy,
-            locale,
-        );
+        )
+        .with_locale(locale);
         self.track_c = Some(ScheduledRequest {
             request_id,
             generation,

@@ -20,7 +20,7 @@ fn request(frame: &ai::VoiceFrame) -> ai::ProviderRequest {
         .effects
         .iter()
         .find_map(|effect| match effect {
-            ai::VoiceEffect::ProviderRequest(request) => Some(request.clone()),
+            ai::VoiceEffect::ProviderRequest(request) => Some(request.as_ref().clone()),
             _ => None,
         })
         .expect("voice refinement must issue a request")

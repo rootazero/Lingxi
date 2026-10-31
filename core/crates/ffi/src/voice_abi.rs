@@ -7,18 +7,19 @@
 use std::slice;
 
 use ai::{
-    AiRuntime, FailureCode, FinalOrigin, Generation, ProviderOutput, ProviderResult,
-    ProviderStatus, ProviderUsage, RequestId, Sequence, SessionId, Track, VoiceEffect,
-    VoiceFailure, VoiceFrame, VoiceInput, VoiceOutcome, VoicePayload, VoiceStage, VoiceState,
+    AiError, AiRuntime, DropReason, FailureCode, FinalOrigin, Generation, ProviderOutput,
+    ProviderResult, ProviderStatus, ProviderUsage, RequestId, Sequence, SessionId, Track,
+    VoiceEffect, VoiceFailure, VoiceFrame, VoiceInput, VoiceOutcome, VoicePayload, VoiceRejection,
+    VoiceResource, VoiceStage, VoiceState,
 };
 use serde_json::{Value, json};
 
-use crate::host::ffi_guard;
+use crate::host::{LxHandleHeader, ffi_guard};
 
 pub const LX_VOICE_API_VERSION: u32 = 1;
 pub const LX_VOICE_MAX_PAYLOAD_BYTES: usize = 1_048_576;
 pub const LX_VOICE_MAX_RESPONSE_BYTES: usize = 1_048_576;
-const VOICE_HANDLE_MAGIC: u64 = 0x4c58_564f_49434531;
+const LX_HANDLE_KIND_VOICE: u64 = 0x4c58_564f_4943_4531;
 static PANIC_RESPONSE: &[u8] = br#"{"version":1,"flags":0,"status":"internal"}"#;
 
 /// Opaque independent voice host handle.
@@ -27,8 +28,9 @@ pub struct LxVoiceHost {
     _private: [u8; 0],
 }
 
+#[repr(C)]
 struct LxVoiceHostInner {
-    magic: u64,
+    header: LxHandleHeader,
     runtime: AiRuntime,
     response: Vec<u8>,
 }
@@ -46,16 +48,23 @@ pub struct LxVoiceEnvelope {
 /// Creates an independent voice host. The keyboard engine is not initialized.
 #[unsafe(no_mangle)]
 pub extern "C" fn lx_voice_create() -> *mut LxVoiceHost {
-    Box::into_raw(Box::new(LxVoiceHostInner {
-        magic: VOICE_HANDLE_MAGIC,
-        runtime: AiRuntime::default().with_privacy_context(ai::PrivacyContext {
-            allow_cloud: true,
-            secure_input: false,
-            full_access: true,
-        }),
-        response: Vec::new(),
-    }))
-    .cast()
+    ffi_guard(
+        || {
+            Box::into_raw(Box::new(LxVoiceHostInner {
+                header: LxHandleHeader {
+                    kind: LX_HANDLE_KIND_VOICE,
+                },
+                runtime: AiRuntime::default().with_privacy_context(ai::PrivacyContext {
+                    allow_cloud: true,
+                    secure_input: false,
+                    full_access: true,
+                }),
+                response: Vec::new(),
+            }))
+            .cast()
+        },
+        std::ptr::null_mut(),
+    )
 }
 
 /// Destroys a voice host. Null and valid non-voice handles are ignored.
@@ -73,13 +82,11 @@ unsafe fn destroy_impl(host: *mut LxVoiceHost) {
     if host.is_null() {
         return;
     }
-    // discriminator is enough to reject the keyboard handle before `Box::from_raw` is reached.
-    let inner = unsafe { host.cast::<LxVoiceHostInner>().as_ref() };
-    if inner.is_none_or(|inner| inner.magic != VOICE_HANDLE_MAGIC) {
+    let Some(inner_ptr) = (unsafe { voice_inner_ptr(host) }) else {
         return;
-    }
-    // SAFETY: the discriminator proves this is the allocation created by lx_voice_create.
-    unsafe { drop(Box::from_raw(host.cast::<LxVoiceHostInner>())) };
+    };
+    // SAFETY: voice_inner_ptr validated the shared header before this concrete cast.
+    unsafe { drop(Box::from_raw(inner_ptr)) };
 }
 
 /// Processes one versioned voice input JSON envelope.
@@ -119,7 +126,8 @@ unsafe fn process_impl(host: *mut LxVoiceHost, request: LxVoiceEnvelope) -> LxVo
         Err(error) => return write_error(inner, error),
     };
     let frame = inner.runtime.apply_voice(input);
-    write_frame(inner, &frame, None)
+    let request_id = frame_request_id(&frame);
+    write_frame(inner, &frame, request_id, None)
 }
 
 unsafe fn deliver_impl(host: *mut LxVoiceHost, request: LxVoiceEnvelope) -> LxVoiceEnvelope {
@@ -144,6 +152,10 @@ unsafe fn deliver_impl(host: *mut LxVoiceHost, request: LxVoiceEnvelope) -> LxVo
     if value.get("kind").and_then(Value::as_str) != Some("voice_delivery") {
         return write_error(inner, "invalid_request");
     }
+    let provider_error_code = value
+        .get("error_code")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let status = match value.get("status").and_then(Value::as_str) {
         Some("succeeded") => ProviderStatus::Succeeded,
         Some("timed_out") => ProviderStatus::TimedOut,
@@ -171,19 +183,28 @@ unsafe fn deliver_impl(host: *mut LxVoiceHost, request: LxVoiceEnvelope) -> LxVo
         ProviderUsage::default(),
     );
     match inner.runtime.deliver_voice(result) {
-        Ok(frame) => write_frame(inner, &frame, Some(request_id)),
-        Err(_) => write_error(inner, "stale_result"),
+        Ok(frame) => write_frame(
+            inner,
+            &frame,
+            Some(request_id),
+            provider_error_code.as_deref(),
+        ),
+        Err(error) => write_ai_error(inner, &error, request_id),
     }
 }
 
 unsafe fn voice_inner_ptr(host: *mut LxVoiceHost) -> Option<*mut LxVoiceHostInner> {
+    let kind = unsafe { handle_kind(host) }?;
+    (kind == LX_HANDLE_KIND_VOICE).then_some(host.cast::<LxVoiceHostInner>())
+}
+
+unsafe fn handle_kind(host: *mut LxVoiceHost) -> Option<u64> {
     if host.is_null() {
         return None;
     }
-    // SAFETY: callers provide a live Lingxi opaque handle; the magic check prevents treating the
-    // keyboard handle as a voice allocation before returning its pointer.
-    let inner = unsafe { &*host.cast::<LxVoiceHostInner>() };
-    (inner.magic == VOICE_HANDLE_MAGIC).then_some(host.cast::<LxVoiceHostInner>())
+    // SAFETY: callers may pass a live Lingxi opaque handle. All such allocations begin with the
+    // shared repr(C) header; no concrete handle type is dereferenced before its kind is checked.
+    Some(unsafe { &*host.cast::<LxHandleHeader>() }.kind)
 }
 
 fn decode_envelope(request: LxVoiceEnvelope) -> Result<Value, &'static str> {
@@ -253,27 +274,48 @@ fn write_frame(
     inner: &mut LxVoiceHostInner,
     frame: &VoiceFrame,
     request_id: Option<RequestId>,
+    provider_error_code: Option<&str>,
 ) -> LxVoiceEnvelope {
-    let value = frame_value(frame, request_id);
+    let value = frame_value(frame, request_id, provider_error_code);
     write_value(inner, value)
 }
 
-fn frame_value(frame: &VoiceFrame, request_id: Option<RequestId>) -> Value {
+fn frame_request_id(frame: &VoiceFrame) -> Option<RequestId> {
+    frame.effects.iter().find_map(|effect| match effect {
+        VoiceEffect::ProviderRequest(request) => Some(request.request_id()),
+        VoiceEffect::WakeAt { .. } | VoiceEffect::CancelRequest { .. } => None,
+    })
+}
+
+fn frame_value(
+    frame: &VoiceFrame,
+    request_id: Option<RequestId>,
+    provider_error_code: Option<&str>,
+) -> Value {
     let final_text = frame.final_text.as_ref().map(|value| value.text.clone());
     json!({
         "version": LX_VOICE_API_VERSION,
         "flags": 0,
         "status": outcome_name(frame.outcome),
-        "request_id": request_id.map(RequestId::get).unwrap_or(0),
+        "request_id": request_id
+            .or_else(|| frame_request_id(frame))
+            .map(RequestId::get)
+            .unwrap_or(0),
         "generation": frame.generation.get(),
         "target": "voice",
         "session_id": frame.session_id.map(SessionId::get),
         "terminal": frame.state.is_terminal(),
         "state": state_name(&frame.state),
         "preview": frame.preview,
-        "raw": final_text,
-        "final": frame.final_text.as_ref().map(|value| value.text.clone()),
+        "raw": frame.raw_text,
+        "final": final_text,
         "final_source": frame.final_text.as_ref().map(|value| origin_name(value.origin)),
+        "outcome": outcome_value(&frame.outcome),
+        "failure": match &frame.state {
+            VoiceState::Failed(failure) => Some(failure_value(failure)),
+            _ => None,
+        },
+        "provider_error_code": provider_error_code,
         "effects": frame.effects.iter().map(effect_value).collect::<Vec<_>>(),
         "summary": frame.summary.map(|summary| json!({
             "first_preview_ms": summary.first_preview_ms,
@@ -325,8 +367,104 @@ fn write_error(inner: &mut LxVoiceHostInner, status: &'static str) -> LxVoiceEnv
             "target": "voice",
             "terminal": false,
             "error": status,
+            "error_code": status,
         }),
     )
+}
+
+fn write_ai_error(
+    inner: &mut LxVoiceHostInner,
+    error: &AiError,
+    request_id: RequestId,
+) -> LxVoiceEnvelope {
+    write_value(
+        inner,
+        json!({
+            "version": LX_VOICE_API_VERSION,
+            "flags": 0,
+            "status": "error",
+            "request_id": request_id.get(),
+            "generation": 0,
+            "target": "voice",
+            "terminal": false,
+            "error": error.code(),
+            "error_code": error.code(),
+            "error_detail": match error {
+                AiError::ProviderRequestNotFound { request_id }
+                | AiError::ProviderResultStale { request_id } => json!({
+                    "request_id": request_id,
+                }),
+                AiError::EditTransactionStale { transaction_id } => json!({
+                    "transaction_id": transaction_id,
+                }),
+                AiError::EditTransactionRejected {
+                    transaction_id,
+                    reason,
+                } => json!({
+                    "transaction_id": transaction_id,
+                    "reason": reason,
+                }),
+            },
+        }),
+    )
+}
+
+fn outcome_value(outcome: &VoiceOutcome) -> Value {
+    match outcome {
+        VoiceOutcome::Applied => json!({"kind": "applied"}),
+        VoiceOutcome::Dropped(reason) => json!({
+            "kind": "dropped",
+            "reason": drop_reason_name(*reason),
+        }),
+        VoiceOutcome::Rejected(reason) => rejection_value(*reason),
+        VoiceOutcome::ProviderFailed => json!({"kind": "provider_failed"}),
+        VoiceOutcome::ProviderTimedOut => json!({"kind": "provider_timed_out"}),
+    }
+}
+
+fn failure_value(failure: &VoiceFailure) -> Value {
+    json!({
+        "stage": stage_name(failure.stage),
+        "code": failure.code.as_str(),
+        "recoverable": failure.recoverable,
+    })
+}
+
+fn rejection_value(rejection: VoiceRejection) -> Value {
+    match rejection {
+        VoiceRejection::InvalidState => json!({"kind": "rejected", "reason": "invalid_state"}),
+        VoiceRejection::SessionBusy => json!({"kind": "rejected", "reason": "session_busy"}),
+        VoiceRejection::CommittedRegression => {
+            json!({"kind": "rejected", "reason": "committed_regression"})
+        }
+        VoiceRejection::Backpressure { resource, limit } => json!({
+            "kind": "rejected",
+            "reason": "backpressure",
+            "resource": resource_name(resource),
+            "limit": limit,
+        }),
+        VoiceRejection::InvalidFailure => {
+            json!({"kind": "rejected", "reason": "invalid_failure"})
+        }
+    }
+}
+
+fn drop_reason_name(reason: DropReason) -> &'static str {
+    match reason {
+        DropReason::DuplicateSequence => "duplicate_sequence",
+        DropReason::StaleSession => "stale_session",
+        DropReason::StaleGeneration => "stale_generation",
+        DropReason::StaleResult => "stale_result",
+        DropReason::AfterTerminal => "after_terminal",
+        DropReason::HypothesisDiverged => "hypothesis_diverged",
+        DropReason::TimerEarlyOrStale => "timer_early_or_stale",
+    }
+}
+
+fn resource_name(resource: VoiceResource) -> &'static str {
+    match resource {
+        VoiceResource::VoiceText => "voice_text",
+    }
 }
 
 fn write_value(inner: &mut LxVoiceHostInner, value: Value) -> LxVoiceEnvelope {
@@ -412,6 +550,21 @@ fn decode_stage(value: Option<&str>) -> Result<VoiceStage, &'static str> {
         Some("privacy") => Ok(VoiceStage::Privacy),
         Some("host") => Ok(VoiceStage::Host),
         _ => Err("invalid_request"),
+    }
+}
+
+fn stage_name(stage: VoiceStage) -> &'static str {
+    match stage {
+        VoiceStage::Session => "session",
+        VoiceStage::Capture => "capture",
+        VoiceStage::Vad => "vad",
+        VoiceStage::ModelPreparation => "model_preparation",
+        VoiceStage::Recognition => "recognition",
+        VoiceStage::Backpressure => "backpressure",
+        VoiceStage::Provider => "provider",
+        VoiceStage::Refinement => "refinement",
+        VoiceStage::Privacy => "privacy",
+        VoiceStage::Host => "host",
     }
 }
 

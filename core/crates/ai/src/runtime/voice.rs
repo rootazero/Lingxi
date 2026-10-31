@@ -613,6 +613,7 @@ impl AiRuntime {
             state,
             preview,
             final_text: None,
+            raw_text: self.voice_raw_final.as_ref().map(|(_, text)| text.clone()),
             effects: Vec::new(),
             outcome,
             summary,
@@ -641,7 +642,9 @@ pub(super) fn append_scheduler_effects(frame: &mut VoiceFrame, effects: Vec<Sche
                 generation,
                 deadline_ms,
             },
-            SchedulerEffect::ProviderRequest(request) => VoiceEffect::ProviderRequest(request),
+            SchedulerEffect::ProviderRequest(request) => {
+                VoiceEffect::ProviderRequest(Box::new(request))
+            }
             SchedulerEffect::Cancel {
                 request_id,
                 generation,

@@ -20,7 +20,7 @@ fn cloud_rt() -> AiRuntime {
 fn voice_provider_request(frame: &ai::VoiceFrame) -> Option<ProviderRequest> {
     frame.effects.iter().find_map(|effect| {
         if let VoiceEffect::ProviderRequest(request) = effect {
-            Some(request.clone())
+            Some(request.as_ref().clone())
         } else {
             None
         }

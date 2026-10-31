@@ -130,6 +130,14 @@ mod panic_hook {
     }
 }
 
+const LX_HANDLE_KIND_KEYBOARD: u64 = 0x4c58_484f_5354_3131;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct LxHandleHeader {
+    pub(crate) kind: u64,
+}
+
 /// 不透明宿主句柄。C 侧只持有其指针，看不到内部布局；由 [`lx_host_create`] 分配、
 /// [`lx_host_destroy`] 释放。内部实际类型是私有的 `LxHostInner`。
 pub struct LxHost {
@@ -138,7 +146,9 @@ pub struct LxHost {
 
 /// 句柄背后的真实状态。`engine` 已通过 `Engine::with_learner` 持有可选的学习器，
 /// 因此这里**不再**单独保存 learner 字段。
+#[repr(C)]
 pub(crate) struct LxHostInner {
+    pub(crate) header: LxHandleHeader,
     engine: Engine,
     /// 当前 active source 的绝对路径（legacy 模式为基础词库文件，catalog 模式为 catalog root）。
     /// CString 堆缓冲稳定，供 `lx_host_dictionary_info` 借用。
@@ -1061,6 +1071,9 @@ unsafe fn create_impl_with_domain(
     }
 
     let inner = LxHostInner {
+        header: LxHandleHeader {
+            kind: LX_HANDLE_KIND_KEYBOARD,
+        },
         engine,
         source_path: dict_path_c,
         has_learner,

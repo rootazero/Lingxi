@@ -27,12 +27,13 @@ public final class AudioFormatConverter: AudioConverting, @unchecked Sendable {
         guard buffer.frameLength > 0, buffer.format.sampleRate > 0 else {
             throw AudioConversionError.unsupportedFormat
         }
-        guard let converter = AVAudioConverter(from: buffer.format, to: outputFormat) else {
+        let conversionInput = try downmixIfNeeded(buffer)
+        guard let converter = AVAudioConverter(from: conversionInput.format, to: outputFormat) else {
             throw AudioConversionError.converterUnavailable
         }
 
-        let ratio = outputFormat.sampleRate / buffer.format.sampleRate
-        let capacity = max(1, AVAudioFrameCount(ceil(Double(buffer.frameLength) * ratio)) + 1)
+        let ratio = outputFormat.sampleRate / conversionInput.format.sampleRate
+        let capacity = max(1, AVAudioFrameCount(ceil(Double(conversionInput.frameLength) * ratio)) + 1)
         guard let output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) else {
             throw AudioConversionError.conversionFailed
         }
@@ -46,11 +47,41 @@ public final class AudioFormatConverter: AudioConverting, @unchecked Sendable {
             }
             supplied = true
             inputStatus.pointee = .haveData
-            return buffer
+            return conversionInput
         }
         guard status == .haveData || output.frameLength > 0 else {
             throw conversionError.map { _ in AudioConversionError.conversionFailed } ?? .conversionFailed
         }
         return output
+    }
+
+    private func downmixIfNeeded(_ buffer: AVAudioPCMBuffer) throws -> AVAudioPCMBuffer {
+        guard buffer.format.channelCount > 1 else { return buffer }
+        guard buffer.format.commonFormat == .pcmFormatFloat32,
+              !buffer.format.isInterleaved,
+              let inputChannels = buffer.floatChannelData,
+              let monoFormat = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: buffer.format.sampleRate,
+                channels: 1,
+                interleaved: false
+              ),
+              let mono = AVAudioPCMBuffer(pcmFormat: monoFormat, frameCapacity: buffer.frameLength)
+        else {
+            return buffer
+        }
+
+        mono.frameLength = buffer.frameLength
+        let channelCount = Int(buffer.format.channelCount)
+        let frameCount = Int(buffer.frameLength)
+        let output = mono.floatChannelData![0]
+        for frame in 0..<frameCount {
+            var sum: Float = 0
+            for channel in 0..<channelCount {
+                sum += inputChannels[channel][frame]
+            }
+            output[frame] = sum / Float(channelCount)
+        }
+        return mono
     }
 }

@@ -55,7 +55,7 @@ public final class BoundedAudioChannel: @unchecked Sendable {
 
     public func discard() {
         lock.lock()
-        values = Array(repeating: nil, count: capacity)
+        for index in values.indices { values[index] = nil }
         head = 0
         tail = 0
         storedCount = 0

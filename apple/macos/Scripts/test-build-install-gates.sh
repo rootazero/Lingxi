@@ -317,12 +317,12 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
                     else:
                         metadata[key] = value
                     path.write_bytes(plistlib.dumps(metadata))
-                    result = self.run_build('--allow-dirty')
+                    result = self.run_build('--app-only', '--allow-dirty')
                     self.assertNotEqual(result.returncode, 0, result.stdout)
                     self.assertIn(key, result.stdout)
                     self.assertFalse((self.root / 'events').exists(), result.stdout)
         path.unlink()
-        result = self.run_build('--allow-dirty')
+        result = self.run_build('--app-only', '--allow-dirty')
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn('LingxiHost.entitlements', result.stdout)
         self.assertFalse((self.root / 'events').exists(), result.stdout)

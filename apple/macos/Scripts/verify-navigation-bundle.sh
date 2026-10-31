@@ -408,6 +408,11 @@ contents="${BUNDLE}/Contents"
 exe="${contents}/MacOS/${EXECUTABLE_NAME}"
 res="${contents}/Resources"
 
+# A fresh manifest must not legitimize missing or mistyped TCC usage descriptions.
+if ! voice_metadata_error="$(python3 "${SCRIPT_DIR}/verify-voice-metadata.py" usage "${contents}/Info.plist" 2>&1)"; then
+  fail_check "${voice_metadata_error}"
+fi
+
 # 1) 布局与非代码资源。
 for rel in "MacOS/${EXECUTABLE_NAME}" "Info.plist" "PkgInfo" "Resources/seed.lx" "Resources/NOTICE-seed.txt" \
            "Resources/english-words.tsv" "Resources/emoji-annotations.tsv" "Resources/NOTICE-emoji.txt" "Resources/levels-en.tsv" "Resources/NOTICE-levels-en.txt" "Resources/AppIcon.icns" "Resources/MenuBarIcon.tiff"; do
@@ -543,6 +548,10 @@ fi
 # 6) 签名（构建脚本在签名后要求；夹具与未签名产物不要求）。
 if [[ "${REQUIRE_SIGNATURE}" -eq 1 ]]; then
   codesign --verify --strict "${BUNDLE}" >/dev/null 2>&1 || fail_check "bundle 签名校验失败（codesign --verify --strict）"
+  # Inspect the embedded signature, not a source-file hash or a copied entitlement plist.
+  if ! voice_metadata_error="$(codesign --display --entitlements :- "${BUNDLE}" 2>/dev/null | python3 "${SCRIPT_DIR}/verify-voice-metadata.py" entitlements - 2>&1)"; then
+    fail_check "${voice_metadata_error}"
+  fi
 fi
 
 finish "bundle 身份、符号与资源清单一致"

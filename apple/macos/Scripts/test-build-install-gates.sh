@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import subprocess
 import tempfile
@@ -30,11 +31,13 @@ class ReleaseGates(unittest.TestCase):
             if not src.name.startswith('test-'):
                 shutil.copy2(src, self.scripts / src.name)
         shutil.copy2(SCRIPTS / 'validate-emoji-resource.py', self.scripts / 'validate-emoji-resource.py')
+        shutil.copy2(SCRIPTS / 'verify-voice-metadata.py', self.scripts / 'verify-voice-metadata.py')
         self.script = self.scripts / 'build-input-method.sh'
         self.verifier = self.scripts / 'verify-navigation-bundle.sh'
         app = self.repo / 'apple/macos/Sources/MacInputMethodApp'
         shutil.copytree(SCRIPTS.parent / 'Sources/MacInputMethodApp/Localization', app / 'Localization')
         shutil.copy2(SCRIPTS.parent / 'Sources/MacInputMethodApp/Info.plist', app / 'Info.plist')
+        shutil.copy2(SCRIPTS.parent / 'Sources/MacInputMethodApp/LingxiHost.entitlements', app / 'LingxiHost.entitlements')
         shutil.copytree(SCRIPTS.parent / 'Sources/MacInputMethodApp/Resources', app / 'Resources')
         (self.repo / 'apple/macos/Package.swift').write_text('// fixture\n')
         header = self.repo / 'core/crates/ffi/include/lingxi_track_a.h'
@@ -201,6 +204,97 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
                                   text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
         self.assertNotEqual(verified.returncode, 0, verified.stdout)
         self.assertIn('base sha256 不一致', verified.stdout)
+
+    def test_voice_usage_descriptions_reject_missing_empty_and_wrong_types_before_build(self):
+        path = self.repo / 'apple/macos/Sources/MacInputMethodApp/Info.plist'
+        original = path.read_bytes()
+        for key in ['NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription']:
+            for value in [None, '', '   ', True, 42]:
+                with self.subTest(key=key, value=value):
+                    info = plistlib.loads(original)
+                    if value is None:
+                        info.pop(key)
+                    else:
+                        info[key] = value
+                    path.write_bytes(plistlib.dumps(info))
+                    result = self.run_build('--no-sign', '--allow-dirty')
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn(key, result.stdout)
+                    self.assertFalse((self.root / 'events').exists(), result.stdout)
+        path.write_bytes(original)
+
+    def test_voice_entitlements_reject_missing_false_and_wrong_types_before_build(self):
+        path = self.repo / 'apple/macos/Sources/MacInputMethodApp/LingxiHost.entitlements'
+        original = path.read_bytes()
+        for key in ['com.apple.security.device.audio-input', 'com.apple.security.personal-information.speech-recognition']:
+            for value in [None, False, 'true', 1]:
+                with self.subTest(key=key, value=value):
+                    metadata = plistlib.loads(original)
+                    if value is None:
+                        metadata.pop(key)
+                    else:
+                        metadata[key] = value
+                    path.write_bytes(plistlib.dumps(metadata))
+                    result = self.run_build('--allow-dirty')
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn(key, result.stdout)
+                    self.assertFalse((self.root / 'events').exists(), result.stdout)
+        path.unlink()
+        result = self.run_build('--allow-dirty')
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('LingxiHost.entitlements', result.stdout)
+        self.assertFalse((self.root / 'events').exists(), result.stdout)
+
+    def test_voice_bundle_usage_semantics_reject_fresh_manifest(self):
+        self.good_build()
+        bundle = self.manifest.parents[2]
+        path = bundle / 'Contents/Info.plist'
+        original = path.read_bytes()
+        for key in ['NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription']:
+            for value in [None, '', True]:
+                with self.subTest(key=key, value=value):
+                    metadata = plistlib.loads(original)
+                    if value is None:
+                        metadata.pop(key)
+                    else:
+                        metadata[key] = value
+                    path.write_bytes(plistlib.dumps(metadata))
+                    fresh = self.root / 'fresh.json'
+                    self.cmd(['bash', str(self.verifier), '--emit-manifest', '--bundle', str(bundle),
+                              '--manifest', str(fresh), '--repo-root', str(self.repo), '--archive', str(self.archive)])
+                    result = subprocess.run(['bash', str(self.verifier), '--bundle', str(bundle),
+                                             '--manifest', str(fresh), '--repo-root', str(self.repo),
+                                             '--archive', str(self.archive)], text=True,
+                                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn(key, result.stdout)
+        path.write_bytes(original)
+
+    def test_voice_signed_entitlements_are_inspected_even_after_valid_resigning(self):
+        result = self.run_build()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        bundle = self.manifest.parents[2]
+        source = self.repo / 'apple/macos/Sources/MacInputMethodApp/LingxiHost.entitlements'
+        original = plistlib.loads(source.read_bytes())
+        for key in original:
+            for value in [None, False, 'true', 1]:
+                with self.subTest(key=key, value=value):
+                    metadata = dict(original)
+                    if value is None:
+                        metadata.pop(key)
+                    else:
+                        metadata[key] = value
+                    path = self.root / 'bad.entitlements'
+                    path.write_bytes(plistlib.dumps(metadata))
+                    self.cmd([REAL_CODESIGN, '--force', '--sign', '-', '--timestamp=none', '--pagesize', '4096',
+                              '--entitlements', str(path), str(bundle)])
+                    self.cmd([REAL_CODESIGN, '--verify', '--strict', str(bundle)])
+                    result = subprocess.run(['bash', str(self.verifier), '--bundle', str(bundle),
+                                             '--manifest', str(self.manifest), '--repo-root', str(self.repo),
+                                             '--archive', str(self.archive), '--require-signature'], text=True,
+                                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn(key, result.stdout)
 
     def test_v1_english_resource_is_rejected_before_build(self):
         (self.repo / 'core/data/out/english-words.tsv').write_text('apple\tesdb-50\n')

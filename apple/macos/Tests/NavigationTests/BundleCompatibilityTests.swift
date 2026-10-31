@@ -509,7 +509,7 @@ final class BundleCompatibilityTests: XCTestCase {
         let macos = tree.appendingPathComponent("apple/macos")
         let scripts = macos.appendingPathComponent("Scripts")
         try FileManager.default.createDirectory(at: scripts, withIntermediateDirectories: true)
-        for name in ["build-input-method.sh", "verify-navigation-bundle.sh", "release-gates.sh", "validate-emoji-resource.py"] {
+        for name in ["build-input-method.sh", "verify-navigation-bundle.sh", "release-gates.sh", "validate-emoji-resource.py", "verify-voice-metadata.py"] {
             try FileManager.default.copyItem(at: scriptsDir.appendingPathComponent(name), to: scripts.appendingPathComponent(name))
         }
         try "// fixture\n".write(to: macos.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
@@ -518,6 +518,9 @@ final class BundleCompatibilityTests: XCTestCase {
         try FileManager.default.copyItem(
             at: repoRoot.appendingPathComponent("apple/macos/Sources/MacInputMethodApp/Info.plist"),
             to: plistDir.appendingPathComponent("Info.plist"))
+        try FileManager.default.copyItem(
+            at: repoRoot.appendingPathComponent("apple/macos/Sources/MacInputMethodApp/LingxiHost.entitlements"),
+            to: plistDir.appendingPathComponent("LingxiHost.entitlements"))
         // 复制本地化资源（build-input-method.sh 现在强制要求）
         let localizationSrc = repoRoot.appendingPathComponent("apple/macos/Sources/MacInputMethodApp/Localization")
         let localizationDst = plistDir.appendingPathComponent("Localization")

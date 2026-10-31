@@ -164,7 +164,8 @@ let package = Package(
 
         .testTarget(
             name: "LingxiVoiceHostTests",
-            dependencies: ["LingxiVoiceHost"]
+            dependencies: ["LingxiVoiceHost", "RustVoiceBridgeFFI"],
+            resources: [.copy("Fixtures")]
         ),
         .testTarget(
             name: "LingxiVoiceIMKTests",
@@ -221,7 +222,7 @@ let package = Package(
         .executableTarget(
             name: "MacInputMethodApp",
             dependencies: ["InputMethodServer"],
-            exclude: ["Info.plist", "Localization", "Resources"]
+            exclude: ["Info.plist", "LingxiHost.entitlements", "Localization", "Resources"]
         ),
 
         .testTarget(name: "CloudAITests", dependencies: ["CloudAI", "HostSupport"]),

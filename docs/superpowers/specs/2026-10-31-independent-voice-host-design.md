@@ -510,7 +510,17 @@ unpublished → publishing → accepted
 - 音频溢出显式失败/降级，不静默丢弃。
 - 当前使用 IMK 输出适配器，但 Voice Host 不依赖 IMK 或键盘提交管线。
 
-## 17. 留给实施计划的细节
+## 17. Task 10 实现与验证状态
+
+Task 10 已补齐确定性离线 replay、固定 WAV 夹具、可选 Apple live smoke、性能/资源观测和 bundle 语音元数据门禁。默认 replay 使用真实 Swift 音频转换、AppleSpeechProvider transcript assembly、VoiceHost、overlay state 和 RustVoiceBridgeFFI，覆盖 `zh-CN`、`en-US`、`fr-FR` 的 start → preview/stable → final → accepted、cancel 无输出、stop drain 和 old-take 隔离。夹具为合成音调，只验证音频传输与格式，不验证 Apple ASR 准确率。
+
+`VoicePerformanceTests` 输出每项观测的样本数、P50/P95/P99、机型、macOS 版本和测试环境；20 次资源释放检查只记录 weak reference release observation，未把 process RSS 高水位当作泄漏证明，也未声称未实测的性能门槛达标。Apple live smoke 只有在 `LINGXI_VOICE_LIVE_TEST=1` 时运行，权限或模型不可用时明确跳过且不请求权限、不下载。
+
+构建验证现在检查源码 `Info.plist` 的麦克风/语音使用说明、两个 voice entitlements，并在要求签名时检查 codesign 嵌入的 entitlement 内容。`LingxiHost.entitlements` 只声明音频输入和语音识别能力；构建和测试不会安装应用或修改用户配置。
+
+在基线 `767e173` 上，真实 Rust bridge refinement acknowledgement 仍暴露既有的 runtime generation 与 host take generation 不一致，以及 terminal acknowledgement 提前完成 take 的集成问题。Task 10 将它保留为 known-issue regression 和报告证据，没有改变已批准语义或 Tasks 1–9 运行时代码。
+
+## 18. 留给实施计划的细节
 
 以下不改变本设计范围，可由实施者按现有代码风格确定：
 

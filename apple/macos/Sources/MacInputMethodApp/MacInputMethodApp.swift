@@ -11,8 +11,18 @@ enum MacInputMethodApp {
     @MainActor
     static func main() {
         let server = InputMethodServer()
-        withExtendedLifetime(server) {
-            NSApplication.shared.run()
+        let observer = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: NSApplication.shared,
+            queue: .main
+        ) { [weak server] _ in
+            server?.cancelVoice()
         }
+        withExtendedLifetime(observer) {
+            withExtendedLifetime(server) {
+                NSApplication.shared.run()
+            }
+        }
+        NotificationCenter.default.removeObserver(observer)
     }
 }

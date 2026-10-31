@@ -175,6 +175,11 @@ let package = Package(
             dependencies: ["RustVoiceBridgeFFI", "LingxiVoiceHost"]
         ),
 
+        .testTarget(
+            name: "VoiceHostWiringTests",
+            dependencies: ["InputController", "LingxiVoiceHost", "LingxiVoiceIMK", "RustVoiceBridgeFFI"]
+        ),
+
         // Track B/C（契约 §11.2）：typed AI DTO 与 typed↔transport codec；不直接调用 C。
         .target(
             name: "AIHostBridge",
@@ -198,7 +203,10 @@ let package = Package(
                 "CandidatePanelController",
                 "CloudAI",
                 "AIHostBridge",
-                "AIProvider"
+                "AIProvider",
+                "LingxiVoiceHost",
+                "LingxiVoiceIMK",
+                "RustVoiceBridgeFFI"
             ]
         ),
 

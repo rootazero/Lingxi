@@ -46,6 +46,11 @@
 	<string>NSApplication</string>
 
 	<!-- IMK 连接名（NSConnection）。macOS 10.7+ 约定：<bundle id>_Connection。 -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>灵犀语音输入需要麦克风来识别你的语音。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>灵犀语音输入需要语音识别权限来生成预览文字。</string>
+
 	<key>InputMethodConnectionName</key>
 	<string>com.lingxi.inputmethod.TrackA_Connection</string>
 	<!-- IMKInputController 子类的 ObjC 运行时名。InputController.swift 上以

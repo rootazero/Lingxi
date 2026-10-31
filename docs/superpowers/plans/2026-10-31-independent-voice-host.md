@@ -93,9 +93,9 @@ enum VoiceOutputResult: Equatable, Sendable {
 ```
 
 在 `SpeechProvider.swift` 定义：
-- `AudioSegment: @unchecked Sendable`，唯一所有 `AVAudioPCMBuffer`、`sequence: UInt64`、`hostTime: UInt64`；注释禁止跨 owner 共享 buffer。
+- `final class AudioSegment: @unchecked Sendable`，私有持有 `AVAudioPCMBuffer`，带 `sequence: UInt64`、`hostTime: UInt64`；只在单一 audio worker 调用 `consumeBuffer()`，首次返回 buffer 后置空，后续返回 nil，禁止跨 owner 共享或重复消费。
 - `SpeechEvent: Sendable`：`preview(VoiceTake, String)`、`stable(VoiceTake, String)`、`final(VoiceTake, String)`、`failed(VoiceTake, SpeechFailure)`。
-- `protocol SpeechProvider: Actor`，暴露 `events: AsyncStream<SpeechEvent>`、`prepare(locale:) async throws -> SpeechModelStatus`、`start(take:locale:audio:) async throws`、`stop() async`、`cancel() async`。
+- `protocol SpeechProvider: Actor`，暴露 `prepare(locale:) async throws -> SpeechModelStatus`、`start(take:locale:audio:) async throws -> AsyncStream<SpeechEvent>`、`stop() async`、`cancel() async`；每次 start 返回该 take 专属、单消费者的新 stream，不使用可重放的共享 events stream。
 - `protocol VoiceRefining: Sendable`，`refine(text:locale:requestID:) async throws -> String`。
 - `protocol VoiceClock: Sendable`，`var nowMilliseconds: UInt64 { get }` 与 `sleep(milliseconds:) async`。
 
@@ -141,7 +141,7 @@ git commit -m "feat(voice): define independent host contracts"
 
 新增/调整：
 - `voice_preview_does_not_schedule_continuation`：有效 Hypothesis 只更新 preview，无 ProviderRequest。
-- `voice_refine_payload_is_only_valid_for_recognized_session`：Idle、Failed、Cancelled 和 session 不符均 fail-closed。
+- `voice_refine_payload_is_only_valid_for_completed_session_with_raw_final`：Completed 且保留 raw final 时合法；Idle、Capturing、Failed、Cancelled 和 session 不符均 fail-closed。
 - `voice_refine_payload_preserves_bcp47_locale`：`fr-FR` 原样进入 Track C request。
 - `voice_delivery_uses_request_generation_and_session_identity`：错位 request/generation/session 返回 stale，不产生 final。
 - `voice_cancel_all_cancels_every_outstanding_voice_request`：不再有绕过 cancel_all 的 voice 专用 Track B slot。
@@ -155,7 +155,7 @@ Expected: 新测试 FAIL；旧 preview Track B 断言显示语义需迁移。
 - [ ] **Step 3: 实现最小语义修改**
 
 - 删除 preview 的 Voice Track B 调度、专用 slot、debounce 和 `Source::Voice -> TrackB` 路由；键盘 Track B 不动。
-- `apply_voice` 增加 `Refine { text, locale }`，只在同一 Recognized session 调 `request_voice_refinement(text, session_id, locale)`。
+- `apply_voice` 增加 `Refine { text, locale }`，只在同一 Completed session 且仍存在 raw final 时调 `request_voice_refinement(text, session_id, locale)`。
 - `deliver_voice` 复用 `deliver` 的身份校验和 VoiceOutcome，不复制 delivery 算法。
 - 清除确认无引用的 `Delivery::with_outcome`、`FailureCode` 工厂、旧常量/注释；保留仍有消费者的类型。
 
@@ -254,6 +254,7 @@ git commit -m "feat(ffi): add independent voice host ABI"
 - `testMalformedResponseIsClosedAndDoesNotLeak`：旧 frame 被清空，error 可解码。
 - `testBorrowedPayloadIsDeepCopiedBeforeNextCall`：连续 process 后第一帧不变。
 - `testBridgeDoesNotShareKeyboardQueue`：Voice bridge 不调用 HostExecutionContext.shared。
+- `testRealVoiceABIIsLinkedAndResponds`：实例化真实 RustVoiceBridge 并处理 Start，直接调用 C symbols 验证链接与最小闭环，而非静态猜测。
 
 - [ ] **Step 2: 运行测试确认失败**
 
@@ -300,6 +301,7 @@ git commit -m "feat(voice): connect independent Rust bridge"
 - `testOverflowFailsInsteadOfDropping`：第 5 个未消费 converted chunk 产生 `AudioBackpressure`，不静默丢包。
 - `testRealtimeCallbackOnlyWritesRing`：fake converter/ASR 计数在 callback 中均为 0。
 - `testConversionProduces16kMonoFloat32`：48 kHz stereo fixture 转成规定格式。
+- `testAudioSegmentCanOnlyBeConsumedOnce`：首次 consume 取得 buffer，第二次返回 nil。
 - `testStopDrainsAcceptedAudioBeforeClosing`：已入队尾包在 stop 后交付。
 - `testCancelDiscardsOldTakeAndReleasesGraph`：新 take 收不到旧 chunk。
 - `testInputRouteChangeStopsTake`：默认输入设备断开/切换时当前 take 明确停止，不静默继续。
@@ -393,7 +395,7 @@ Expected: 两线无文件冲突；`voice-native-host` 同时包含 Tasks 1–6�
 
 **Files:**
 - Create: `apple/macos/Sources/LingxiVoiceHost/VoiceHost.swift`
-- Create: `apple/macos/Sources/LingxiVoiceHost/VoiceSession.swift`
+- Create: `apple/macos/Sources/LingxiVoiceHost/VoiceSessionState.swift`
 - Create: `apple/macos/Sources/LingxiVoiceHost/VoiceEffectExecutor.swift`
 - Create: `apple/macos/Sources/LingxiVoiceHost/FoundationVoiceRefinementProvider.swift`
 - Create: `apple/macos/Tests/LingxiVoiceHostTests/VoiceHostTests.swift`
@@ -421,7 +423,7 @@ Expected: FAIL，因为 VoiceHost 不存在。
 
 - [ ] **Step 3: 实现唯一状态机与效果执行器**
 
-VoiceHost 是 UI 和输出唯一发布者。所有输入先校验 session/take/generation；计时器使用 VoiceClock，ProviderRequest 由 VoiceEffectExecutor 执行并回传 request identity。Final 后按设置自动精炼或 raw 发布；所有失败走同一 fallback/terminal 路径。
+VoiceHost 是 UI 和输出唯一发布者；内部状态类型命名为 `VoiceSessionState`，避免与 InputController 已有 `VoiceSession` 冲突。所有输入先校验 session/take/generation；计时器使用 VoiceClock，ProviderRequest 由 VoiceEffectExecutor 执行并回传 request identity。Final 后按设置自动精炼或 raw 发布；所有失败走同一 fallback/terminal 路径。
 
 `FoundationVoiceRefinementProvider` 直接使用 FoundationModels 实现 Task 1 `VoiceRefining`，不依赖 AIProvider 或 CloudAI，不传云端，不发送原始音频。
 

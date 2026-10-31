@@ -124,6 +124,20 @@ final class VoiceHostTestOutput: VoiceTextOutput {
     }
 }
 
+@MainActor
+final class GatedVoiceHostOutput: VoiceTextOutput {
+    let entered = TestGate()
+    let gate = TestGate()
+    var calls: [VoiceTake] = []
+
+    func publish(_ text: String, context: VoiceOutputContext) async -> VoiceOutputResult {
+        calls.append(context.take)
+        await entered.wait()
+        await gate.wait()
+        return .accepted
+    }
+}
+
 struct VoiceHostTestRefiner: VoiceRefining {
     let value: String
     func refine(text: String, locale: Locale, requestID: UUID) async throws -> String { value }
@@ -147,7 +161,7 @@ struct VoiceHostTests {
         bridge: VoiceHostTestBridge = VoiceHostTestBridge(),
         capture: VoiceHostTestCapture = VoiceHostTestCapture(),
         provider: VoiceHostTestProvider = VoiceHostTestProvider(),
-        output: VoiceHostTestOutput = VoiceHostTestOutput(),
+        output: any VoiceTextOutput = VoiceHostTestOutput(),
         clock: ManualVoiceClock = ManualVoiceClock(),
         refiner: (any VoiceRefining)? = nil,
         refinementEnabled: Bool = false
@@ -169,6 +183,27 @@ struct VoiceHostTests {
         await provider.emit(.final((await provider.take)!, "你好"))
         try? await Task.sleep(for: .milliseconds(20))
         #expect(output.texts == ["你好"])
+    }
+
+    @Test
+    func testRestartRejectsLatePublishingResultFromOldTake() async throws {
+        let provider = VoiceHostTestProvider()
+        let output = GatedVoiceHostOutput()
+        let host = makeHost(provider: provider, output: output)
+        host.start()
+        #expect(await eventually { await provider.started })
+        let oldTake = await provider.take!
+        await provider.emit(.final(oldTake, "旧文本"))
+        #expect(await eventually { output.entered.enteredCount == 1 })
+        host.start()
+        #expect(await eventually { await provider.take != oldTake })
+        let newTake = await provider.take!
+        output.gate.open()
+        try? await Task.sleep(for: .milliseconds(30))
+
+        #expect(output.calls == [oldTake])
+        #expect(host.currentTake == newTake)
+        #expect(host.state != VoiceHostState.completed(text: "旧文本"))
     }
 
     @Test

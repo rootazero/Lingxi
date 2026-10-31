@@ -131,6 +131,7 @@ public final class VoiceHost {
             if let lifecycle = environment as? any VoiceTakeLifecycle {
                 lifecycle.discardTake(take)
             }
+            invalidate(take)
             _ = try? bridge.process(VoiceInput(take: take, nowMilliseconds: clock.nowMilliseconds, payload: .cancel))
             _ = try? bridge.process(VoiceInput(take: take, nowMilliseconds: clock.nowMilliseconds, payload: .dispose))
         }
@@ -378,10 +379,14 @@ public final class VoiceHost {
         publishing.phase = .publishing
         self.session = publishing
         state = .publishing
+        let expectedGeneration = take.generation
         let task = Task { [weak self] in
             guard let self else { return }
             let result = await self.output.publish(value, context: VoiceOutputContext(take: take, target: session.target))
-            guard self.isCurrent(take), self.session?.phase == .publishing else { return }
+            guard !Task.isCancelled,
+                  self.isCurrent(take),
+                  self.currentTake?.generation == expectedGeneration,
+                  self.session?.phase == .publishing else { return }
             self.publicationTask = nil
             switch result {
             case .accepted:
@@ -440,6 +445,17 @@ public final class VoiceHost {
         self.state = state
         currentTake = nil
         session = nil
+    }
+
+    private func invalidate(_ take: VoiceTake) {
+        guard isCurrent(take) else { return }
+        switch session?.phase {
+        case .active, .refining, .publishing:
+            session = nil
+            currentTake = nil
+        case .done, nil:
+            break
+        }
     }
 
     private func isCurrent(_ take: VoiceTake) -> Bool { currentTake == take && session?.take == take }

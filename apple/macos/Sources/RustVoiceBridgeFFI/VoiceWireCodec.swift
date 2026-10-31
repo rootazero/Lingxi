@@ -1,24 +1,11 @@
 import Foundation
+import LingxiVoiceHost
 
 let voiceWireAPIVersion = 1
 let voiceWireMaximumBytes = 1_048_576
 
-enum VoicePayload: Equatable, Sendable {
-    case start
-    case ready
-    case audioProgress(frames: UInt32, droppedFrames: UInt32)
-    case hypothesis(String)
-    case committed(String)
-    case finish
-    case final(String)
-    case refine(text: String, locale: String)
-    case cancel
-    case fail(stage: String, code: String, recoverable: Bool)
-    case timerFired(generation: UInt64)
-    case dispose
-}
-
-enum VoiceEffect: Equatable, Sendable {
+/// Effects as Rust emits them, with numeric request identity. The bridge maps them to public `VoiceEffect`.
+enum VoiceWireEffect: Equatable, Sendable {
     case wakeAt(generation: UInt64, deadlineMilliseconds: UInt64)
     case providerRequest(requestID: UInt64, generation: UInt64, locale: String, text: String)
     case cancelRequest(requestID: UInt64, generation: UInt64)
@@ -32,28 +19,20 @@ struct VoiceWireInput: Equatable, Sendable {
 }
 
 struct VoiceWireFrame: Equatable, Sendable {
-    let status: String
+    let status: VoiceFrameStatus
     let requestID: UInt64
     let generation: UInt64
     let sessionID: UInt64?
     let terminal: Bool
-    let state: String?
+    let state: VoiceRuntimeState
     let preview: String?
     let raw: String?
     let final: String?
-    let finalSource: String?
-    let outcome: VoiceOutcomeWire?
-    let effects: [VoiceEffect]
-    let error: String?
-    let errorCode: String?
-}
-
-enum VoiceOutcomeWire: Equatable, Sendable {
-    case applied
-    case dropped(reason: String)
-    case rejected(reason: String, resource: String?, limit: UInt64?)
-    case providerFailed
-    case providerTimedOut
+    let finalSource: VoiceFinalSource?
+    let outcome: VoiceOutcome
+    let failure: VoiceFailure?
+    let providerErrorCode: String?
+    let effects: [VoiceWireEffect]
 }
 
 enum VoiceWireCodecError: Error, Equatable {
@@ -68,13 +47,31 @@ enum VoiceWireCodecError: Error, Equatable {
 
 enum VoiceWireCodec {
     static func encode(payload: VoicePayload, sessionID: UInt64, sequence: UInt64, nowMilliseconds: UInt64) throws -> Data {
-        let value: [String: AnyEncodable] = [
+        try encodeValue([
             "kind": AnyEncodable("voice_input"),
             "session_id": AnyEncodable(sessionID),
             "sequence": AnyEncodable(sequence),
             "now_ms": AnyEncodable(nowMilliseconds),
             "payload": AnyEncodable(payloadValue(payload))
+        ])
+    }
+
+    static func encodeDelivery(requestID: UInt64, generation: UInt64, status: VoiceProviderStatus) throws -> Data {
+        var value: [String: AnyEncodable] = [
+            "kind": AnyEncodable("voice_delivery"),
+            "request_id": AnyEncodable(requestID),
+            "generation": AnyEncodable(generation)
         ]
+        switch status {
+        case let .succeeded(text):
+            value["status"] = AnyEncodable("succeeded")
+            value["text"] = AnyEncodable(text)
+        case let .failed(errorCode):
+            value["status"] = AnyEncodable("failed")
+            if let errorCode { value["error_code"] = AnyEncodable(errorCode) }
+        case .timedOut:
+            value["status"] = AnyEncodable("timed_out")
+        }
         return try encodeValue(value)
     }
 
@@ -92,49 +89,55 @@ enum VoiceWireCodec {
         )
     }
 
-    static func encode(effect: VoiceEffect) throws -> Data {
+    static func encode(effect: VoiceWireEffect) throws -> Data {
         try encodeValue(effectValue(effect))
     }
 
-    static func decodeEffect(_ data: Data) throws -> VoiceEffect {
+    static func decodeEffect(_ data: Data) throws -> VoiceWireEffect {
         try decodeEffect(try decodeObject(data))
     }
 
+    /// Strict response decoding: every required field must be present with its exact type and every
+    /// present optional field must be `null` or well-typed. Anything else is a malformed response.
     static func decodeFrame(_ data: Data) throws -> VoiceWireFrame {
         guard data.count <= voiceWireMaximumBytes else { throw VoiceWireCodecError.oversized }
         let value = try decodeObject(data)
-        guard let version = value["version"] as? UInt64 else { throw VoiceWireCodecError.malformedResponse }
-        guard version == UInt64(voiceWireAPIVersion) else { throw VoiceWireCodecError.unsupportedVersion }
-        guard let flags = value["flags"] as? UInt64 else { throw VoiceWireCodecError.malformedResponse }
-        guard flags == 0 else { throw VoiceWireCodecError.unsupportedFlags }
-        guard let status = value["status"] as? String else { throw VoiceWireCodecError.malformedResponse }
-        if status != "ok", status != "dropped", status != "rejected", status != "provider_failed", status != "provider_timed_out" {
+        do {
+            guard try uint64(value, "version") == UInt64(voiceWireAPIVersion) else { throw VoiceWireCodecError.unsupportedVersion }
+            guard try uint64(value, "flags") == 0 else { throw VoiceWireCodecError.unsupportedFlags }
+            guard let status = VoiceFrameStatus(rawValue: try string(value, "status")),
+                  try string(value, "target") == "voice",
+                  let state = VoiceRuntimeState(rawValue: try string(value, "state")),
+                  let effects = value["effects"] as? [[String: Any]],
+                  let outcome = value["outcome"] as? [String: Any]
+            else { throw VoiceWireCodecError.malformedResponse }
+            try validateSummary(value)
+            return VoiceWireFrame(
+                status: status,
+                requestID: try uint64(value, "request_id"),
+                generation: try uint64(value, "generation"),
+                sessionID: try optional(value, "session_id") { try uint64(value, $0) },
+                terminal: try bool(value, "terminal"),
+                state: state,
+                preview: try optional(value, "preview") { try string(value, $0) },
+                raw: try optional(value, "raw") { try string(value, $0) },
+                final: try optional(value, "final") { try string(value, $0) },
+                finalSource: try optional(value, "final_source") { try finalSource(value, $0) },
+                outcome: try decodeOutcome(outcome),
+                failure: try optional(value, "failure") { key in
+                    guard let failure = value[key] as? [String: Any] else { throw VoiceWireCodecError.malformedResponse }
+                    return VoiceFailure(
+                        stage: try string(failure, "stage"),
+                        code: try string(failure, "code"),
+                        recoverable: try bool(failure, "recoverable")
+                    )
+                },
+                providerErrorCode: try optional(value, "provider_error_code") { try string(value, $0) },
+                effects: try effects.map(decodeEffect)
+            )
+        } catch VoiceWireCodecError.invalidEnvelope {
             throw VoiceWireCodecError.malformedResponse
         }
-        guard let requestID = try? uint64(value, "request_id"),
-              let generation = try? uint64(value, "generation"),
-              value["target"] as? String == "voice",
-              let terminal = value["terminal"] as? Bool,
-              let effects = value["effects"] as? [[String: Any]],
-              let outcomeValue = value["outcome"] as? [String: Any],
-              let outcome = decodeOutcome(outcomeValue)
-        else { throw VoiceWireCodecError.malformedResponse }
-        return VoiceWireFrame(
-            status: status,
-            requestID: requestID,
-            generation: generation,
-            sessionID: value["session_id"] as? UInt64,
-            terminal: terminal,
-            state: value["state"] as? String,
-            preview: value["preview"] as? String,
-            raw: value["raw"] as? String,
-            final: value["final"] as? String,
-            finalSource: value["final_source"] as? String,
-            outcome: outcome,
-            effects: try effects.map(decodeEffect),
-            error: value["error"] as? String,
-            errorCode: value["error_code"] as? String
-        )
     }
 
     private static func payloadValue(_ payload: VoicePayload) -> [String: AnyEncodable] {
@@ -157,16 +160,15 @@ enum VoiceWireCodec {
     }
 
     private static func decodePayload(_ value: [String: Any]) throws -> VoicePayload {
-        guard let type = value["type"] as? String else { throw VoiceWireCodecError.invalidEnvelope }
-        switch type {
+        switch try string(value, "type") {
         case "start": return .start
         case "ready": return .ready
-        case "audio_progress": return .audioProgress(frames: try number(value, "frames"), droppedFrames: try number(value, "dropped_frames"))
+        case "audio_progress": return .audioProgress(frames: try uint32(value, "frames"), droppedFrames: try uint32(value, "dropped_frames"))
         case "hypothesis": return .hypothesis(try string(value, "text"))
         case "committed": return .committed(try string(value, "text"))
         case "finish": return .finish
         case "final": return .final(try string(value, "text"))
-        case "refine": return .refine(text: try string(value, "text"), locale: try string(value, "locale"))
+        case "refine": return .refine(text: try string(value, "text"), localeIdentifier: try string(value, "locale"))
         case "cancel": return .cancel
         case "fail": return .fail(stage: try string(value, "stage"), code: try string(value, "code"), recoverable: try bool(value, "recoverable"))
         case "timer_fired": return .timerFired(generation: try uint64(value, "generation"))
@@ -175,7 +177,7 @@ enum VoiceWireCodec {
         }
     }
 
-    private static func effectValue(_ effect: VoiceEffect) -> [String: AnyEncodable] {
+    private static func effectValue(_ effect: VoiceWireEffect) -> [String: AnyEncodable] {
         switch effect {
         case let .wakeAt(generation, deadlineMilliseconds):
             return ["type": AnyEncodable("wake_at"), "generation": AnyEncodable(generation), "deadline_ms": AnyEncodable(deadlineMilliseconds)]
@@ -186,32 +188,54 @@ enum VoiceWireCodec {
         }
     }
 
-    private static func decodeEffect(_ value: [String: Any]) throws -> VoiceEffect {
-        guard let type = value["type"] as? String else { throw VoiceWireCodecError.malformedResponse }
-        switch type {
-        case "wake_at": return .wakeAt(generation: try uint64(value, "generation"), deadlineMilliseconds: try uint64(value, "deadline_ms"))
-        case "provider_request":
-            guard value["target"] as? String == "voice" else { throw VoiceWireCodecError.malformedResponse }
-            return .providerRequest(requestID: try uint64(value, "request_id"), generation: try uint64(value, "generation"), locale: try string(value, "locale"), text: try string(value, "text"))
-        case "cancel_request": return .cancelRequest(requestID: try uint64(value, "request_id"), generation: try uint64(value, "generation"))
+    private static func decodeEffect(_ value: [String: Any]) throws -> VoiceWireEffect {
+        do {
+            switch try string(value, "type") {
+            case "wake_at":
+                return .wakeAt(generation: try uint64(value, "generation"), deadlineMilliseconds: try uint64(value, "deadline_ms"))
+            case "provider_request":
+                guard try string(value, "target") == "voice" else { throw VoiceWireCodecError.malformedResponse }
+                return .providerRequest(requestID: try uint64(value, "request_id"), generation: try uint64(value, "generation"), locale: try string(value, "locale"), text: try string(value, "text"))
+            case "cancel_request":
+                return .cancelRequest(requestID: try uint64(value, "request_id"), generation: try uint64(value, "generation"))
+            default:
+                throw VoiceWireCodecError.malformedResponse
+            }
+        } catch VoiceWireCodecError.invalidEnvelope {
+            throw VoiceWireCodecError.malformedResponse
+        }
+    }
+
+    private static func decodeOutcome(_ value: [String: Any]) throws -> VoiceOutcome {
+        switch try string(value, "kind") {
+        case "applied": return .applied
+        case "dropped": return .dropped(reason: try string(value, "reason"))
+        case "rejected":
+            return .rejected(
+                reason: try string(value, "reason"),
+                resource: try optional(value, "resource") { try string(value, $0) },
+                limit: try optional(value, "limit") { try uint64(value, $0) }
+            )
+        case "provider_failed": return .providerFailed
+        case "provider_timed_out": return .providerTimedOut
         default: throw VoiceWireCodecError.malformedResponse
         }
     }
 
-    private static func decodeOutcome(_ value: [String: Any]) -> VoiceOutcomeWire? {
-        guard let kind = value["kind"] as? String else { return nil }
-        switch kind {
-        case "applied": return .applied
-        case "dropped":
-            guard let reason = value["reason"] as? String else { return nil }
-            return .dropped(reason: reason)
-        case "rejected":
-            guard let reason = value["reason"] as? String else { return nil }
-            return .rejected(reason: reason, resource: value["resource"] as? String, limit: value["limit"] as? UInt64)
-        case "provider_failed": return .providerFailed
-        case "provider_timed_out": return .providerTimedOut
-        default: return nil
+    /// Summary is diagnostic only and not projected, but a present summary must still be well-formed.
+    private static func validateSummary(_ value: [String: Any]) throws {
+        _ = try optional(value, "summary") { key in
+            guard let summary = value[key] as? [String: Any] else { throw VoiceWireCodecError.malformedResponse }
+            _ = try uint64(summary, "duration_ms")
+            _ = try optional(summary, "first_preview_ms") { try uint64(summary, $0) }
+            _ = try optional(summary, "finish_to_final_ms") { try uint64(summary, $0) }
+            _ = try optional(summary, "final_source") { try finalSource(summary, $0) }
         }
+    }
+
+    private static func finalSource(_ value: [String: Any], _ key: String) throws -> VoiceFinalSource {
+        guard let source = VoiceFinalSource(rawValue: try string(value, key)) else { throw VoiceWireCodecError.malformedResponse }
+        return source
     }
 
     private static func encodeValue(_ value: [String: AnyEncodable]) throws -> Data {
@@ -227,27 +251,47 @@ enum VoiceWireCodec {
         return value
     }
 
+    /// Absent and JSON `null` are `nil`; any other value must decode strictly.
+    private static func optional<T>(_ value: [String: Any], _ key: String, _ decode: (String) throws -> T) throws -> T? {
+        guard let present = value[key], !(present is NSNull) else { return nil }
+        return try decode(key)
+    }
+
     private static func string(_ value: [String: Any], _ key: String) throws -> String {
         guard let result = value[key] as? String else { throw VoiceWireCodecError.invalidEnvelope }
         return result
     }
 
     private static func bool(_ value: [String: Any], _ key: String) throws -> Bool {
-        guard let result = value[key] as? Bool else { throw VoiceWireCodecError.invalidEnvelope }
-        return result
+        guard let number = value[key] as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
+            throw VoiceWireCodecError.invalidEnvelope
+        }
+        return number.boolValue
     }
 
+    /// Accepts only non-negative JSON integers that fit in `UInt64`; rejects bools, fractions,
+    /// negatives, and overflow (which JSONSerialization surfaces as `NSDecimalNumber`).
     private static func uint64(_ value: [String: Any], _ key: String) throws -> UInt64 {
-        guard let number = value[key] as? NSNumber,
-              let result = UInt64(number.stringValue)
-        else { throw VoiceWireCodecError.invalidEnvelope }
-        return result
+        guard let number = value[key] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else {
+            throw VoiceWireCodecError.invalidEnvelope
+        }
+        if number is NSDecimalNumber {
+            guard let result = UInt64(number.stringValue) else { throw VoiceWireCodecError.invalidEnvelope }
+            return result
+        }
+        switch String(cString: number.objCType) {
+        case "Q", "L", "I", "S", "C": return number.uint64Value
+        case "q", "l", "i", "s", "c":
+            guard number.int64Value >= 0 else { throw VoiceWireCodecError.invalidEnvelope }
+            return UInt64(number.int64Value)
+        default:
+            throw VoiceWireCodecError.invalidEnvelope
+        }
     }
 
-    private static func number(_ value: [String: Any], _ key: String) throws -> UInt32 {
-        let result = try uint64(value, key)
-        guard result <= UInt64(UInt32.max) else { throw VoiceWireCodecError.invalidEnvelope }
-        return UInt32(result)
+    private static func uint32(_ value: [String: Any], _ key: String) throws -> UInt32 {
+        guard let result = UInt32(exactly: try uint64(value, key)) else { throw VoiceWireCodecError.invalidEnvelope }
+        return result
     }
 }
 

@@ -79,10 +79,31 @@ cd core && cargo build -p ffi --release
 
 ## Risks
 
-- The current public Swift Task 1 contract is refinement-oriented, so `RustVoiceBridge.process` maps it to the ABI’s `refine` payload. Future public voice lifecycle APIs can call the internal complete payload codec directly.
-- The numeric UUID mapping is stable for a bridge lifetime and collision-safe, but the current C ABI cannot carry the UUID string directly.
+- Superseded by the fix round below: the public lifecycle API is now complete and identity maps are bounded.
 - The static library is an external build artifact; it is not committed.
 
 ## Commit
 
-`17919d1` — `feat(voice): add isolated Swift FFI bridge`
+`1a7620a` — `feat(voice): add isolated Swift FFI bridge`
+
+## Fix Round: Complete Bridge Lifecycle
+
+Review blockers addressed:
+
+- Public `VoiceInput(take:nowMilliseconds:payload:)` and `VoicePayload` cover all 12 Rust payloads; `VoiceHostBridge.process(_:)` takes `VoiceInput`. The legacy refine request maps through `process(_:nowMilliseconds:)`.
+- `VoiceFrame` keeps status, state, terminal, preview, raw, final, final source, outcome, failure, provider error code, and every `wake_at`/`provider_request`/`cancel_request` effect. Provider effects carry a `VoiceProviderRequest` UUID identity.
+- `VoiceProviderResult.status` covers `succeeded(text:)`, `failed(errorCode:)`, and `timedOut`; delivery encodes the matching Rust status.
+- The codec is strict. Present optional fields must be `null` or well-typed. Unknown status, state, final source, outcome, or effect values are rejected, and so is a malformed summary. Numbers must be non-negative integers that fit in `UInt64`, so bools, fractions, negatives, overflow, and strings are rejected.
+- Identity maps are bounded FIFO: sessions keep 4 entries (the active take plus tombstones) and requests keep 16. Only `.start` allocates a numeric session. An unknown non-start take throws `unknownSession`, and an unknown or mismatched delivery throws `unknownRequest`. Neither error calls Rust.
+
+RED: `swift build --target LingxiVoiceHostTests` failed with `cannot find type 'VoicePayload' in scope` before implementation.
+
+Verification:
+
+- `swift test --skip-build --filter RustVoiceBridgeFFITests`: passed, 13 tests. This includes the strict malformed matrix and the full real refine flow against `core/target/release/libffi.a` (raw="raw text", final="refined text", final_source=refined).
+- `swift test --skip-build --filter VoiceContractTests`: passed, 7 tests.
+- `swift build` (whole package): passed.
+- `git diff --check`: passed; the forbidden import search returned no matches.
+- No changes were made to core, audio/provider files, or `Package.swift`.
+
+Risk: `cancel_request` for an evicted request surfaces a fresh placeholder identity that the host cannot match. It is safe to ignore because that request can no longer be delivered.

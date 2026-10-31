@@ -40,6 +40,22 @@ struct VoiceEffectExecutorTests {
     }
 
     @Test
+    func testProviderGenerationMismatchIsDropped() async {
+        let clock = ManualVoiceClock()
+        let box = ExecutorResults()
+        let take = makeVoiceTake()
+        let executor = VoiceEffectExecutor(clock: clock, refiner: ExecutorRefiner(result: .success("ok")), timeoutMilliseconds: 100)
+        executor.onResult = { box.results.append($0) }
+        let request = VoiceProviderRequest(
+            requestID: UUID(), generation: take.generation + 1,
+            localeIdentifier: "en-US", text: "x"
+        )
+        executor.execute([.providerRequest(request)], take: take)
+        try? await Task.sleep(for: .milliseconds(10))
+        #expect(box.results.isEmpty)
+        #expect(clock.sleeperCount == 0)
+    }
+    @Test
     func testProviderIdentityAndFailureCodeArePreserved() async {
         let clock = ManualVoiceClock()
         let box = ExecutorResults()

@@ -4,6 +4,7 @@ import Foundation
 final class VoiceEffectExecutor {
     private struct PendingRequest {
         let token: UUID
+        let request: VoiceProviderRequest
         let refinement: Task<VoiceProviderStatus, Never>
         let timeout: Task<VoiceProviderStatus, Never>
     }
@@ -12,6 +13,7 @@ final class VoiceEffectExecutor {
     private let refiner: (any VoiceRefining)?
     private let timeoutMilliseconds: UInt64
     private var timerTask: Task<Void, Never>?
+    private var timerGeneration: UInt64?
     private var requests: [UUID: PendingRequest] = [:]
 
     var onTimer: ((UInt64) -> Void)?
@@ -28,6 +30,7 @@ final class VoiceEffectExecutor {
             switch effect {
             case let .wakeAt(generation, deadline):
                 timerTask?.cancel()
+                timerGeneration = generation
                 let delay = max(0, deadline > clock.nowMilliseconds ? deadline - clock.nowMilliseconds : 0)
                 timerTask = Task { [weak self] in
                     await self?.clock.sleep(milliseconds: delay)
@@ -35,9 +38,11 @@ final class VoiceEffectExecutor {
                     self?.fireTimer(generation)
                 }
             case let .providerRequest(request):
+                guard request.generation == take.generation else { continue }
                 start(request, take: take)
             case let .cancelRequest(request):
-                cancel(requestID: request.requestID)
+                guard request.generation == take.generation else { continue }
+                cancel(requestID: request.requestID, generation: request.generation)
             }
         }
     }
@@ -45,6 +50,7 @@ final class VoiceEffectExecutor {
     func cancelTimer() {
         timerTask?.cancel()
         timerTask = nil
+        timerGeneration = nil
     }
 
     func cancelAll() {
@@ -57,15 +63,16 @@ final class VoiceEffectExecutor {
     }
 
     private func fireTimer(_ generation: UInt64) {
+        guard timerGeneration == generation else { return }
         onTimer?(generation)
     }
 
     private func start(_ request: VoiceProviderRequest, take: VoiceTake) {
-        cancel(requestID: request.requestID)
+        cancel(requestID: request.requestID, generation: request.generation)
         let token = UUID()
         guard let refiner else {
             let task = Task { VoiceProviderStatus.failed(errorCode: "refinement_unavailable") }
-            requests[request.requestID] = PendingRequest(token: token, refinement: task, timeout: task)
+            requests[request.requestID] = PendingRequest(token: token, request: request, refinement: task, timeout: task)
             Task { [weak self] in
                 let status = await task.value
                 self?.finish(request: request, take: take, token: token, status: status)
@@ -91,7 +98,7 @@ final class VoiceEffectExecutor {
             await clock.sleep(milliseconds: timeoutMilliseconds)
             return VoiceProviderStatus.timedOut
         }
-        requests[request.requestID] = PendingRequest(token: token, refinement: refinement, timeout: timeout)
+        requests[request.requestID] = PendingRequest(token: token, request: request, refinement: refinement, timeout: timeout)
         Task { [weak self] in
             let status = await refinement.value
             self?.finish(request: request, take: take, token: token, status: status)
@@ -102,10 +109,11 @@ final class VoiceEffectExecutor {
         }
     }
 
-    private func cancel(requestID: UUID) {
-        guard let pending = requests.removeValue(forKey: requestID) else { return }
-        pending.refinement.cancel()
-        pending.timeout.cancel()
+    private func cancel(requestID: UUID, generation: UInt64) {
+        guard let pending = requests[requestID], pending.request.generation == generation,
+              let removed = requests.removeValue(forKey: requestID) else { return }
+        removed.refinement.cancel()
+        removed.timeout.cancel()
     }
 
     private func finish(
@@ -114,7 +122,10 @@ final class VoiceEffectExecutor {
         token: UUID,
         status: VoiceProviderStatus
     ) {
-        guard let pending = requests.removeValue(forKey: request.requestID), pending.token == token else { return }
+        guard request.generation == take.generation,
+              let pending = requests.removeValue(forKey: request.requestID),
+              pending.request.generation == take.generation,
+              pending.token == token else { return }
         pending.refinement.cancel()
         pending.timeout.cancel()
         onResult?(VoiceProviderResult(take: take, requestID: request.requestID, status: status))

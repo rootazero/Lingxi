@@ -31,6 +31,7 @@ public final class VoiceHost {
     private let refinementTimeoutMilliseconds: UInt64
     private var session: VoiceSessionState?
     private var pipelineTask: Task<Void, Never>?
+    private var publicationTask: Task<Void, Never>?
     private var cleanupTask: Task<Void, Never>?
     private var generation: UInt64 = 0
     private lazy var executor = VoiceEffectExecutor(
@@ -89,9 +90,7 @@ public final class VoiceHost {
             fail(reason: "start_failed")
             return
         }
-        let cleanup = cleanupTask
         let task = Task { [weak self] in
-            if let cleanup { await cleanup.value }
             guard let self else { return }
             await self.run(take: take)
         }
@@ -109,7 +108,11 @@ public final class VoiceHost {
                 let frame = try bridge.process(VoiceInput(take: session.take, nowMilliseconds: clock.nowMilliseconds, payload: .finish))
                 consume(frame, take: session.take)
             } catch {
-                publishFallback(for: session.take, text: session.fallbackText)
+                publishFallback(
+                    for: session.take,
+                    text: session.fallbackText,
+                    terminalState: .failed(reason: "bridge_failed", text: session.fallbackText)
+                )
             }
             Task { [provider] in await provider.stop() }
         case .finalizing, .awaitingRefinement, .publishing, .completed, .cancelled, .failed, .idle:
@@ -121,6 +124,8 @@ public final class VoiceHost {
         let take = currentTake
         pipelineTask?.cancel()
         pipelineTask = nil
+        publicationTask?.cancel()
+        publicationTask = nil
         executor.cancelAll()
         if let take {
             _ = try? bridge.process(VoiceInput(take: take, nowMilliseconds: clock.nowMilliseconds, payload: .cancel))
@@ -207,7 +212,9 @@ public final class VoiceHost {
         guard var session, session.take == take else { return }
         guard text.hasPrefix(session.committed) else { return }
         session.committed = text
-        session.latestHypothesis = max(session.latestHypothesis, text)
+        if !session.latestHypothesis.hasPrefix(text) {
+            session.latestHypothesis = text
+        }
         self.session = session
         process(.committed(text), take: take)
     }
@@ -220,11 +227,12 @@ public final class VoiceHost {
         do {
             let frame = try bridge.process(VoiceInput(take: take, nowMilliseconds: clock.nowMilliseconds, payload: .final(text)))
             consume(frame, take: take)
-            if !frame.terminal, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                settleRaw(text, take: take)
-            }
         } catch {
-            settleRaw(text, take: take)
+            publishFallback(
+                for: take,
+                text: text,
+                terminalState: .failed(reason: "bridge_failed", text: text)
+            )
         }
     }
 
@@ -238,8 +246,9 @@ public final class VoiceHost {
     }
 
     private func consume(_ frame: VoiceFrame, take: VoiceTake) {
-        guard isCurrent(take), frame.take == nil || frame.take == take else { return }
-        if let preview = frame.preview, var session, session.take == take {
+        guard isCurrent(take), (frame.take == nil || frame.take == take) else { return }
+        if let preview = frame.preview, var session, session.take == take,
+           preview.hasPrefix(session.committed) {
             session.latestHypothesis = preview
             self.session = session
         }
@@ -249,7 +258,9 @@ public final class VoiceHost {
             self.process(.timerFired(generation: generation), take: take)
         }
         executor.onResult = { [weak self] result in
-            guard let self, self.isCurrent(result.take) else { return }
+            guard let self,
+                  result.take.generation == take.generation,
+                  self.isCurrent(result.take) else { return }
             self.deliver(result)
         }
         executor.execute(frame.effects, take: take)
@@ -263,19 +274,30 @@ public final class VoiceHost {
             return
         }
         if frame.state == .failed {
-            publishFallback(for: take, text: session?.fallbackText)
+            publishFallback(
+                for: take,
+                text: session?.fallbackText,
+                terminalState: .completed(text: session?.fallbackText)
+            )
             return
         }
         completeWithoutOutput(take: take)
     }
 
     private func deliver(_ result: VoiceProviderResult) {
-        guard let session, session.take == result.take, session.phase == .refining else { return }
+        guard let session,
+              session.take == result.take,
+              result.take.generation == session.take.generation,
+              session.phase == .refining else { return }
         do {
             let frame = try bridge.deliver(result)
             consume(frame, take: result.take)
         } catch {
-            publishFallback(for: result.take, text: session.rawFinal ?? session.fallbackText)
+            publishFallback(
+                for: result.take,
+                text: session.rawFinal ?? session.fallbackText,
+                terminalState: .failed(reason: "bridge_failed", text: session.rawFinal ?? session.fallbackText)
+            )
         }
     }
 
@@ -299,15 +321,39 @@ public final class VoiceHost {
         publish(raw, take: take)
     }
 
-    private func publishFallback(for take: VoiceTake, text: String?) {
+    private func publishFallback(for take: VoiceTake, text: String?, terminalState: VoiceHostState) {
+        guard isCurrent(take) else { return }
         guard let text else {
-            completeWithoutOutput(take: take)
+            finish(take: take, state: terminalState)
             return
         }
-        settleRaw(text, take: take)
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else {
+            finish(take: take, state: terminalState)
+            return
+        }
+        stopActiveWork(take: take)
+        publish(value, take: take, terminalState: terminalState)
     }
 
-    private func publish(_ text: String, take: VoiceTake) {
+    private func stopActiveWork(take: VoiceTake) {
+        guard isCurrent(take) else { return }
+        pipelineTask?.cancel()
+        pipelineTask = nil
+        publicationTask?.cancel()
+        publicationTask = nil
+        executor.cancelAll()
+        _ = try? bridge.process(VoiceInput(take: take, nowMilliseconds: clock.nowMilliseconds, payload: .cancel))
+        _ = try? bridge.process(VoiceInput(take: take, nowMilliseconds: clock.nowMilliseconds, payload: .dispose))
+        capture.cancel()
+        cleanupTask = Task { [capture, provider] in
+            await provider.cancel()
+            await capture.stop()
+            await provider.stop()
+        }
+    }
+
+    private func publish(_ text: String, take: VoiceTake, terminalState: VoiceHostState? = nil) {
         guard let session, session.take == take, session.phase != .done else { return }
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else {
@@ -322,17 +368,19 @@ public final class VoiceHost {
         publishing.phase = .publishing
         self.session = publishing
         state = .publishing
-        Task { [weak self] in
+        let task = Task { [weak self] in
             guard let self else { return }
             let result = await self.output.publish(value, context: VoiceOutputContext(take: take, target: session.target))
             guard self.isCurrent(take), self.session?.phase == .publishing else { return }
+            self.publicationTask = nil
             switch result {
             case .accepted:
-                self.finish(take: take, state: .completed(text: value))
+                self.finish(take: take, state: terminalState ?? .completed(text: value))
             case let .failed(reason):
                 self.finish(take: take, state: .failed(reason: reason, text: value))
             }
         }
+        publicationTask = task
     }
 
     private func completeWithoutOutput(take: VoiceTake) {
@@ -351,8 +399,11 @@ public final class VoiceHost {
         case .cancelled: cancel(); return
         case let .internalError(value): reason = value
         }
-        publishFallback(for: take, text: session?.fallbackText)
-        if session?.phase != .publishing { fail(reason: reason) }
+        publishFallback(
+            for: take,
+            text: session?.fallbackText,
+            terminalState: .failed(reason: reason, text: session?.fallbackText)
+        )
     }
 
     private func fail(reason: String) {
@@ -365,8 +416,13 @@ public final class VoiceHost {
         session?.phase = .done
         pipelineTask?.cancel()
         pipelineTask = nil
+        publicationTask?.cancel()
+        publicationTask = nil
         executor.cancelAll()
+        capture.cancel()
+        _ = try? bridge.process(VoiceInput(take: take, nowMilliseconds: clock.nowMilliseconds, payload: .cancel))
         cleanupTask = Task { [capture, provider] in
+            await provider.cancel()
             await capture.stop()
             await provider.stop()
         }

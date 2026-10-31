@@ -26,6 +26,12 @@ final class VoiceHostTestBridge: VoiceHostBridge {
                 failure: VoiceFailure(stage: "recognition", code: "final_timeout", recoverable: true),
                 providerErrorCode: nil, effects: []
             )
+        case .final(let text):
+            return VoiceFrame(
+                take: input.take, status: .ok, state: .completed, terminal: true,
+                preview: nil, raw: text, final: text, finalSource: .recognized, outcome: .applied,
+                failure: nil, providerErrorCode: nil, effects: []
+            )
         case .refine(let text, let locale):
             refinementText = text
             return VoiceFrame(
@@ -58,6 +64,9 @@ final class VoiceHostTestBridge: VoiceHostBridge {
 actor VoiceHostTestProvider: SpeechProvider {
     var continuations: [VoiceTake: AsyncStream<SpeechEvent>.Continuation] = [:]
     var take: VoiceTake?
+    var stopCount = 0
+    var cancelCount = 0
+    var cancelGate: TestGate?
 
     func prepare(locale: Locale) async throws -> SpeechModelStatus { .ready }
 
@@ -66,17 +75,27 @@ actor VoiceHostTestProvider: SpeechProvider {
         return AsyncStream { continuation in continuations[take] = continuation }
     }
 
-    func stop() async {}
-    func cancel() async {}
+    func stop() async { stopCount += 1 }
+    func cancel() async {
+        cancelCount += 1
+        if let cancelGate { await cancelGate.wait() }
+    }
     func emit(_ event: SpeechEvent, for take: VoiceTake? = nil) { continuations[take ?? self.take!]?.yield(event) }
     var started: Bool { !continuations.isEmpty }
 }
 
 final class VoiceHostTestCapture: AudioCapturing, @unchecked Sendable {
     var starts = 0
-    func start(take: VoiceTake) throws -> AsyncStream<AudioSegment> { starts += 1; return AsyncStream { _ in } }
-    func stop() async {}
-    func cancel() {}
+    var stops = 0
+    var cancels = 0
+    var startError: SpeechFailure?
+    func start(take: VoiceTake) throws -> AsyncStream<AudioSegment> {
+        starts += 1
+        if let startError { throw startError }
+        return AsyncStream { _ in }
+    }
+    func stop() async { stops += 1 }
+    func cancel() { cancels += 1 }
     func backpressure(for take: VoiceTake) -> AudioBackpressure? { nil }
 }
 
@@ -95,6 +114,7 @@ final class VoiceHostTestOutput: VoiceTextOutput {
     var gate: TestGate?
     func publish(_ text: String, context: VoiceOutputContext) async -> VoiceOutputResult {
         if let gate { await gate.wait() }
+        guard !Task.isCancelled else { return .failed(reason: "cancelled") }
         texts.append(text)
         return .accepted
     }
@@ -106,7 +126,7 @@ struct VoiceHostTestRefiner: VoiceRefining {
 }
 
 struct FailingVoiceHostRefiner: VoiceRefining {
-    func refine(text: String, locale: Locale, requestID: UUID) async throws -> String { throw VoiceRefinementError.failed }
+    func refine(text: String, locale: Locale, requestID: UUID) async throws -> String { throw VoiceRefinementError.sourceNotPreserved }
 }
 
 final class BlockingVoiceHostRefiner: VoiceRefining, @unchecked Sendable {
@@ -121,6 +141,7 @@ final class BlockingVoiceHostRefiner: VoiceRefining, @unchecked Sendable {
 struct VoiceHostTests {
     private func makeHost(
         bridge: VoiceHostTestBridge = VoiceHostTestBridge(),
+        capture: VoiceHostTestCapture = VoiceHostTestCapture(),
         provider: VoiceHostTestProvider = VoiceHostTestProvider(),
         output: VoiceHostTestOutput = VoiceHostTestOutput(),
         clock: ManualVoiceClock = ManualVoiceClock(),
@@ -128,7 +149,7 @@ struct VoiceHostTests {
         refinementEnabled: Bool = false
     ) -> VoiceHost {
         VoiceHost(
-            bridge: bridge, capture: VoiceHostTestCapture(), provider: provider,
+            bridge: bridge, capture: capture, provider: provider,
             environment: VoiceHostTestEnvironment(), output: output, clock: clock,
             refiner: refiner, settings: VoiceSettings(selectedLocaleIdentifier: "zh-CN", refinementEnabled: refinementEnabled)
         )
@@ -234,6 +255,95 @@ struct VoiceHostTests {
         #expect(output.texts.isEmpty)
     }
 
+    @Test
+    func testLatestValidHypothesisUsesArrivalOrder() async throws {
+        let bridge = VoiceHostTestBridge()
+        bridge.finalizationMode = true
+        let provider = VoiceHostTestProvider()
+        let output = VoiceHostTestOutput()
+        let clock = ManualVoiceClock()
+        let host = makeHost(bridge: bridge, provider: provider, output: output, clock: clock)
+        host.start()
+        #expect(await eventually { await provider.started })
+        let take = await provider.take!
+        await provider.emit(.stable(take, "a"))
+        await provider.emit(.preview(take, "a9"))
+        await provider.emit(.preview(take, "a8"))
+        host.stop()
+        #expect(await eventually { clock.sleeperCount == 1 })
+        clock.advance(milliseconds: 2_000)
+        #expect(await eventually { await MainActor.run { output.texts == ["a8"] } })
+    }
+
+    @Test
+    func testCancelDuringFinalizingSuppressesTimeoutFallback() async throws {
+        let bridge = VoiceHostTestBridge()
+        bridge.finalizationMode = true
+        let provider = VoiceHostTestProvider()
+        let output = VoiceHostTestOutput()
+        let clock = ManualVoiceClock()
+        let host = makeHost(bridge: bridge, provider: provider, output: output, clock: clock)
+        host.start()
+        #expect(await eventually { await provider.started })
+        host.stop()
+        #expect(await eventually { clock.sleeperCount == 1 })
+        host.cancel()
+        clock.advance(milliseconds: 2_000)
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(output.texts.isEmpty)
+        #expect(host.state == .cancelled)
+    }
+
+    @Test
+    func testCancelDuringAwaitingRefinementSuppressesRawAndRefinedOutput() async throws {
+        let provider = VoiceHostTestProvider()
+        let output = VoiceHostTestOutput()
+        let refiner = BlockingVoiceHostRefiner()
+        let host = makeHost(provider: provider, output: output, refiner: refiner, refinementEnabled: true)
+        host.start()
+        #expect(await eventually { await provider.started })
+        await provider.emit(.final((await provider.take)!, "原文"))
+        #expect(await eventually { await MainActor.run { host.state == .awaitingRefinement } })
+        host.cancel()
+        refiner.gate.open()
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(output.texts.isEmpty)
+        #expect(host.state == .cancelled)
+    }
+
+    @Test
+    func testCancelDuringPublishingSuppressesAcceptedOutput() async throws {
+        let provider = VoiceHostTestProvider()
+        let output = VoiceHostTestOutput()
+        output.gate = TestGate()
+        let host = makeHost(provider: provider, output: output)
+        host.start()
+        #expect(await eventually { await provider.started })
+        await provider.emit(.final((await provider.take)!, "原文"))
+        #expect(await eventually { await MainActor.run { host.state == .publishing } })
+        host.cancel()
+        output.gate?.open()
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(output.texts.isEmpty)
+        #expect(host.state == .cancelled)
+    }
+
+    @Test
+    func testBackpressureFailureStopsCaptureAndPublishesRawFallback() async throws {
+        let provider = VoiceHostTestProvider()
+        let capture = VoiceHostTestCapture()
+        let output = VoiceHostTestOutput()
+        let host = makeHost(capture: capture, provider: provider, output: output, refiner: VoiceHostTestRefiner(value: "不应使用"), refinementEnabled: true)
+        host.start()
+        #expect(await eventually { await provider.started })
+        let take = await provider.take!
+        await provider.emit(.preview(take, "原文"))
+        await provider.emit(.failed(take, .backpressure))
+        #expect(await eventually { await MainActor.run { output.texts == ["原文"] } })
+        #expect(capture.cancels > 0)
+        #expect(await eventually { capture.stops > 0 })
+        #expect(await provider.cancelCount > 0)
+    }
     @Test
     func testOldTakeCannotPublishAfterRapidRestart() async throws {
         let provider = VoiceHostTestProvider()

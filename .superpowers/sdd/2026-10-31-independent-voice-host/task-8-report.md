@@ -12,7 +12,13 @@
 - Bound each take to its start target and target revision. A target transition invalidates the take permanently, including A→B→A before the next validation.
 - Implemented a thin `IMKTextInput` wrapper that performs one `insertText` call with no readback claim.
 - `IMKVoiceTextOutput` maps environment/client failures, treats the Void IMK call as `.accepted`, and refuses a second attempt for the same take.
+- Added a real `NSObject, IMKTextInput` test double covering `IMKTextInputVoiceClient`, the convenience initializer, and the exact unknown `replacementRange` passed to IMK.
 - The adapter surface exposes only permission, target, secure-input, and insertion ports; it has no keyboard commit, candidate, learning, L1, L3, or keyboard AI path.
+
+## Review hardening
+
+- `cancelTake` now ignores late cancellation for an inactive take, so cancelling A after B starts cannot invalidate B.
+- `IMKVoiceTargetSource.targetRevision` is required with no default implementation. Every conforming production or test source must provide a monotonic focus revision, which protects A→B→A identity reuse.
 
 ## Files
 
@@ -25,13 +31,14 @@
 ## Tests
 
 - `cd apple/macos && swift test --filter 'LingxiVoiceIMKTests|VoiceContractTests'`
-  - 12 IMK adapter tests passed.
+  - 15 IMK adapter tests passed.
   - 7 `VoiceContractTests` passed.
 - `cd apple/macos && swift build --target LingxiVoiceIMK` passed during focused iteration.
 - `git diff --check` passed.
 
 ## Commit
 
+- `fix(voice): harden IMK take identity`
 - `feat(voice): add pluggable IMK output adapter`
 
 ## Risks

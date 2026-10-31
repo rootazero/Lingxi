@@ -14,10 +14,6 @@ public protocol IMKVoiceTargetSource {
     func isSecureInputEnabled() -> Bool
 }
 
-public extension IMKVoiceTargetSource {
-    var targetRevision: UInt64 { 0 }
-}
-
 public enum IMKVoiceStartRejection: Equatable, Sendable {
     case secureInput
     case permission(VoicePermissionStatus)
@@ -134,12 +130,13 @@ public final class IMKVoiceEnvironment: VoiceEnvironment {
     }
 
     public func cancelTake(_ take: VoiceTake) {
-        takeInvalidated = true
-        if activeTake == take {
-            activeTake = nil
-            boundTarget = nil
-            boundTargetRevision = 0
-            authorizedTake = false
+        guard activeTake == take else {
+            return
         }
+        takeInvalidated = true
+        activeTake = nil
+        boundTarget = nil
+        boundTargetRevision = 0
+        authorizedTake = false
     }
 }

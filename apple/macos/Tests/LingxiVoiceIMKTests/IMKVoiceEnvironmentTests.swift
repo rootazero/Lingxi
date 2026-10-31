@@ -95,6 +95,22 @@ struct IMKVoiceEnvironmentTests {
         }
     }
 
+    @Test func testLateCancelOfOldTakeDoesNotInvalidateNewTake() async {
+        let target = VoiceTargetToken()
+        let environment = IMKVoiceEnvironment(
+            permissions: FakePermissions(status: .authorized),
+            target: FakeTarget(target: target, secureInput: false)
+        )
+        let firstTake = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
+        let secondTake = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
+
+        #expect(await environment.beginTake(firstTake) == .started(target))
+        #expect(await environment.beginTake(secondTake) == .started(target))
+
+        environment.cancelTake(firstTake)
+
+        #expect(environment.status(for: secondTake) == .active)
+    }
     @Test func testPermissionRevocationCancelsActiveTake() async {
         let permissions = FakePermissions(status: .authorized)
         let environment = IMKVoiceEnvironment(

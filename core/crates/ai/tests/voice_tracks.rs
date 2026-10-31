@@ -3,10 +3,9 @@
 mod common;
 
 use ai::{
-    AiRuntime, DropReason, FailureCode, FinalOrigin, Generation, Intent, IntentKind,
-    PrivacyContext, ProviderOutput, ProviderRequest, ProviderResult, ProviderStatus, ProviderUsage,
-    RequestPrivacy, SchedulerEffect, Source, Track, VoiceEffect, VoiceFailure, VoiceOutcome,
-    VoicePayload, VoiceStage, VoiceState,
+    AiRuntime, FailureCode, FinalOrigin, Generation, Intent, IntentKind, PrivacyContext,
+    ProviderOutput, ProviderRequest, ProviderResult, ProviderStatus, ProviderUsage, RequestPrivacy,
+    SchedulerEffect, Source, Track, VoiceEffect, VoiceOutcome, VoicePayload,
 };
 use common::*;
 
@@ -40,7 +39,7 @@ fn final_ready(delivery: &ai::Delivery) -> Option<&ai::FinalText> {
 
 fn explicit_voice_request(runtime: &mut AiRuntime, text: &str) -> ProviderRequest {
     runtime
-        .request_voice_refinement(text.to_owned(), ai::SessionId::new(1))
+        .request_voice_refinement(text.to_owned(), ai::SessionId::new(1), "und".to_owned())
         .into_iter()
         .find_map(|effect| match effect {
             SchedulerEffect::ProviderRequest(request) => Some(request),
@@ -110,7 +109,11 @@ fn voice_final_replaces_issued_track_c_and_emits_cancel() {
         deadline_ms,
         VoicePayload::Final("新 final".into()),
     ));
-    let effects = runtime.request_voice_refinement("新 final".into(), ai::SessionId::new(1));
+    let effects = runtime.request_voice_refinement(
+        "新 final".into(),
+        ai::SessionId::new(1),
+        "und".to_owned(),
+    );
     let replacement = effects
         .iter()
         .find_map(|effect| match effect {
@@ -221,38 +224,6 @@ fn voice_track_c_timeout_restores_phone_before_privacy_sanitization() {
 }
 
 #[test]
-fn voice_hypothesis_and_committed_schedule_track_b_wakeups() {
-    let mut runtime = AiRuntime::default();
-    runtime.apply_voice(start(1));
-
-    let hypothesis = runtime.apply_voice(voice_input(
-        1,
-        2,
-        100,
-        VoicePayload::Hypothesis("假说".into()),
-    ));
-    assert!(
-        hypothesis
-            .effects
-            .iter()
-            .any(|effect| matches!(effect, VoiceEffect::WakeAt { .. }))
-    );
-
-    let committed = runtime.apply_voice(voice_input(
-        1,
-        3,
-        200,
-        VoicePayload::Committed("已确认".into()),
-    ));
-    assert!(
-        committed
-            .effects
-            .iter()
-            .any(|effect| matches!(effect, VoiceEffect::WakeAt { .. }))
-    );
-}
-
-#[test]
 fn voice_track_c_pending_blocks_track_b_wakeup_without_blocking_preview() {
     let mut runtime = cloud_rt();
     runtime.apply_voice(start(1));
@@ -283,336 +254,5 @@ fn voice_track_c_pending_blocks_track_b_wakeup_without_blocking_preview() {
             .effects
             .iter()
             .any(|effect| matches!(effect, VoiceEffect::WakeAt { .. }))
-    );
-}
-
-#[test]
-fn voice_track_b_cancel_reclaims_issued_request_and_rejects_late_result() {
-    let mut runtime = AiRuntime::default();
-    runtime.apply_voice(start(1));
-    let scheduled = runtime.apply_voice(voice_input(
-        1,
-        2,
-        0,
-        VoicePayload::Hypothesis("取消前预览".into()),
-    ));
-    let (generation, deadline_ms) = scheduled
-        .effects
-        .iter()
-        .find_map(|effect| match effect {
-            VoiceEffect::WakeAt {
-                generation,
-                deadline_ms,
-            } => Some((*generation, *deadline_ms)),
-            _ => None,
-        })
-        .unwrap();
-    let issued = voice_provider_request(&runtime.apply_voice(voice_input(
-        1,
-        3,
-        deadline_ms,
-        VoicePayload::TimerFired { generation },
-    )))
-    .unwrap();
-
-    let cancelled = runtime.apply_voice(voice_input(1, 4, deadline_ms, VoicePayload::Cancel));
-    assert!(cancelled.effects.iter().any(|effect| matches!(
-        effect,
-        VoiceEffect::CancelRequest { request_id, .. } if *request_id == issued.request_id()
-    )));
-    assert!(runtime.active_requests().next().is_none());
-    assert_eq!(
-        runtime.deliver(ProviderResult::new(
-            issued.request_id(),
-            issued.generation(),
-            Track::B,
-            ProviderStatus::Succeeded,
-            Some(ProviderOutput::Text("迟到结果".into())),
-            ProviderUsage::default(),
-        )),
-        Err(ai::AiError::ProviderRequestNotFound {
-            request_id: issued.request_id().get(),
-        })
-    );
-
-    runtime.apply_voice(start(2));
-    let next = runtime.apply_voice(voice_input(
-        2,
-        2,
-        deadline_ms,
-        VoicePayload::Hypothesis("下一会话".into()),
-    ));
-    assert!(
-        next.effects
-            .iter()
-            .any(|effect| matches!(effect, VoiceEffect::WakeAt { .. }))
-    );
-}
-
-#[test]
-fn voice_track_b_failure_reclaims_issued_request_and_rejects_late_result() {
-    let mut runtime = AiRuntime::default();
-    runtime.apply_voice(start(1));
-    let scheduled = runtime.apply_voice(voice_input(
-        1,
-        2,
-        0,
-        VoicePayload::Hypothesis("失败前预览".into()),
-    ));
-    let (generation, deadline_ms) = scheduled
-        .effects
-        .iter()
-        .find_map(|effect| match effect {
-            VoiceEffect::WakeAt {
-                generation,
-                deadline_ms,
-            } => Some((*generation, *deadline_ms)),
-            _ => None,
-        })
-        .unwrap();
-    let issued = voice_provider_request(&runtime.apply_voice(voice_input(
-        1,
-        3,
-        deadline_ms,
-        VoicePayload::TimerFired { generation },
-    )))
-    .unwrap();
-
-    let failed = runtime.apply_voice(voice_input(
-        1,
-        4,
-        deadline_ms,
-        VoicePayload::Fail(VoiceFailure::new(
-            VoiceStage::Host,
-            FailureCode::new("host_error"),
-            true,
-        )),
-    ));
-    assert!(failed.effects.iter().any(|effect| matches!(
-        effect,
-        VoiceEffect::CancelRequest { request_id, .. } if *request_id == issued.request_id()
-    )));
-    assert!(runtime.active_requests().next().is_none());
-    assert_eq!(
-        runtime.deliver(ProviderResult::new(
-            issued.request_id(),
-            issued.generation(),
-            Track::B,
-            ProviderStatus::Succeeded,
-            Some(ProviderOutput::Text("迟到结果".into())),
-            ProviderUsage::default(),
-        )),
-        Err(ai::AiError::ProviderRequestNotFound {
-            request_id: issued.request_id().get(),
-        })
-    );
-}
-
-#[test]
-fn voice_track_b_privacy_cancellation_reclaims_issued_request_and_rejects_late_result() {
-    let mut runtime = AiRuntime::default();
-    runtime.apply_voice(start(1));
-    let scheduled = runtime.apply_voice(voice_input(
-        1,
-        2,
-        0,
-        VoicePayload::Hypothesis("隐私前预览".into()),
-    ));
-    let (generation, deadline_ms) = scheduled
-        .effects
-        .iter()
-        .find_map(|effect| match effect {
-            VoiceEffect::WakeAt {
-                generation,
-                deadline_ms,
-            } => Some((*generation, *deadline_ms)),
-            _ => None,
-        })
-        .unwrap();
-    let issued = voice_provider_request(&runtime.apply_voice(voice_input(
-        1,
-        3,
-        deadline_ms,
-        VoicePayload::TimerFired { generation },
-    )))
-    .unwrap();
-
-    let frame = runtime.set_privacy_context(PrivacyContext {
-        allow_cloud: false,
-        secure_input: true,
-        full_access: false,
-    });
-    assert_eq!(frame_state(&frame), &VoiceState::Cancelled);
-    assert!(frame.effects.iter().any(|effect| matches!(
-        effect,
-        VoiceEffect::CancelRequest { request_id, .. } if *request_id == issued.request_id()
-    )));
-    assert!(runtime.active_requests().next().is_none());
-    assert_eq!(
-        runtime.deliver(ProviderResult::new(
-            issued.request_id(),
-            issued.generation(),
-            Track::B,
-            ProviderStatus::Succeeded,
-            Some(ProviderOutput::Text("迟到结果".into())),
-            ProviderUsage::default(),
-        )),
-        Err(ai::AiError::ProviderRequestNotFound {
-            request_id: issued.request_id().get(),
-        })
-    );
-}
-#[test]
-fn voice_track_b_preview_replacement_cancels_old_issued_request() {
-    let mut runtime = AiRuntime::default();
-    runtime.apply_voice(start(1));
-
-    let first = runtime.apply_voice(voice_input(
-        1,
-        2,
-        0,
-        VoicePayload::Hypothesis("第一次预览".into()),
-    ));
-    let (first_generation, first_deadline) = first
-        .effects
-        .iter()
-        .find_map(|effect| match effect {
-            VoiceEffect::WakeAt {
-                generation,
-                deadline_ms,
-            } => Some((*generation, *deadline_ms)),
-            _ => None,
-        })
-        .expect("first hypothesis must schedule Track B");
-    let first_request = voice_provider_request(&runtime.apply_voice(voice_input(
-        1,
-        3,
-        first_deadline,
-        VoicePayload::TimerFired {
-            generation: first_generation,
-        },
-    )))
-    .expect("first timer must issue Track B");
-
-    let replacement = runtime.apply_voice(voice_input(
-        1,
-        4,
-        first_deadline + 1,
-        VoicePayload::Hypothesis("第二次预览".into()),
-    ));
-    assert!(replacement.effects.iter().any(|effect| {
-        matches!(effect, VoiceEffect::CancelRequest { request_id, .. }
-            if *request_id == first_request.request_id())
-    }));
-    assert_eq!(runtime.active_requests().count(), 0);
-
-    let (second_generation, second_deadline) = replacement
-        .effects
-        .iter()
-        .find_map(|effect| match effect {
-            VoiceEffect::WakeAt {
-                generation,
-                deadline_ms,
-            } => Some((*generation, *deadline_ms)),
-            _ => None,
-        })
-        .expect("replacement hypothesis must schedule new Track B");
-    let second = runtime.apply_voice(voice_input(
-        1,
-        5,
-        second_deadline,
-        VoicePayload::TimerFired {
-            generation: second_generation,
-        },
-    ));
-    let second_request = voice_provider_request(&second).expect("new timer must issue Track B");
-    assert_ne!(first_request.request_id(), second_request.request_id());
-    assert_eq!(
-        runtime
-            .active_requests()
-            .map(|request| request.request_id())
-            .collect::<Vec<_>>(),
-        vec![second_request.request_id()]
-    );
-
-    assert_eq!(
-        runtime.deliver(ProviderResult::new(
-            first_request.request_id(),
-            first_request.generation(),
-            Track::B,
-            ProviderStatus::Succeeded,
-            Some(ProviderOutput::Text("迟到旧结果".into())),
-            ProviderUsage::default(),
-        )),
-        Err(ai::AiError::ProviderRequestNotFound {
-            request_id: first_request.request_id().get(),
-        })
-    );
-}
-
-#[test]
-fn voice_track_b_timer_issues_one_text_entry_request() {
-    let mut runtime = AiRuntime::default();
-    runtime.apply_voice(start(1));
-    let frame = runtime.apply_voice(voice_input(
-        1,
-        2,
-        0,
-        VoicePayload::Hypothesis("内容".into()),
-    ));
-    let (wake_generation, deadline_ms) = frame
-        .effects
-        .iter()
-        .find_map(|effect| {
-            if let VoiceEffect::WakeAt {
-                generation,
-                deadline_ms,
-            } = effect
-            {
-                Some((*generation, *deadline_ms))
-            } else {
-                None
-            }
-        })
-        .expect("Hypothesis must emit WakeAt");
-
-    let fired = runtime.apply_voice(voice_input(
-        1,
-        3,
-        deadline_ms,
-        VoicePayload::TimerFired {
-            generation: wake_generation,
-        },
-    ));
-    let request = voice_provider_request(&fired).expect("timer must issue Track B request");
-    assert_eq!(request.track(), Track::B);
-    assert_eq!(request.intent(), Some(IntentKind::TextEntry));
-    assert_eq!(request.source(), Source::Voice);
-    assert_eq!(request.input(), Some("内容"));
-    assert_eq!(request.privacy(), RequestPrivacy::LocalOnly);
-
-    let duplicate = runtime.apply_voice(voice_input(
-        1,
-        4,
-        deadline_ms,
-        VoicePayload::TimerFired {
-            generation: wake_generation,
-        },
-    ));
-    assert!(voice_provider_request(&duplicate).is_none());
-
-    let stale_generation = Generation::new(wake_generation.get().saturating_sub(1));
-    let stale = runtime.apply_voice(voice_input(
-        1,
-        5,
-        deadline_ms,
-        VoicePayload::TimerFired {
-            generation: stale_generation,
-        },
-    ));
-    assert!(voice_provider_request(&stale).is_none());
-    assert_eq!(
-        stale.outcome,
-        VoiceOutcome::Dropped(DropReason::TimerEarlyOrStale)
     );
 }

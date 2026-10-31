@@ -1,9 +1,8 @@
 //! 宿主时间与 generation 驱动的 AI 调度纯状态机。
 
 use crate::constants::{
-    DEFAULT_TRACK_B_DEBOUNCE_MS, DEFAULT_TRACK_C_DEBOUNCE_MS, DEFAULT_VOICE_DEBOUNCE_MS,
-    L2_CLOUD_DEBOUNCE_MS, L2_CLOUD_REQUEST_DEADLINE_MS, L2_LOCAL_DEBOUNCE_MS,
-    L2_LOCAL_REQUEST_DEADLINE_MS,
+    DEFAULT_TRACK_B_DEBOUNCE_MS, DEFAULT_TRACK_C_DEBOUNCE_MS, L2_CLOUD_DEBOUNCE_MS,
+    L2_CLOUD_REQUEST_DEADLINE_MS, L2_LOCAL_DEBOUNCE_MS, L2_LOCAL_REQUEST_DEADLINE_MS,
 };
 use crate::correction::CorrectionInput;
 use crate::l2_contract::L2Result;
@@ -23,7 +22,6 @@ pub use l3_auto::{L3AutoEffect, L3AutoProviderMode};
 /// Scheduler 的固定初始预算。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SchedulerConfig {
-    voice_debounce_ms: u64,
     track_b_debounce_ms: u64,
     track_c_debounce_ms: u64,
     /// L2 击键防抖 (Local): 击键后到发请求的最短等待。
@@ -39,7 +37,6 @@ pub struct SchedulerConfig {
 impl Default for SchedulerConfig {
     fn default() -> Self {
         Self {
-            voice_debounce_ms: DEFAULT_VOICE_DEBOUNCE_MS,
             track_b_debounce_ms: DEFAULT_TRACK_B_DEBOUNCE_MS,
             track_c_debounce_ms: DEFAULT_TRACK_C_DEBOUNCE_MS,
             l2_local_debounce_ms: L2_LOCAL_DEBOUNCE_MS,
@@ -51,11 +48,6 @@ impl Default for SchedulerConfig {
 }
 
 impl SchedulerConfig {
-    #[must_use]
-    pub const fn voice_debounce_ms(self) -> u64 {
-        self.voice_debounce_ms
-    }
-
     #[must_use]
     pub const fn track_b_debounce_ms(self) -> u64 {
         self.track_b_debounce_ms
@@ -146,8 +138,6 @@ pub(crate) struct Scheduler {
     next_request_id: RequestId,
     track_b: Option<ScheduledRequest>,
     track_c: Option<ScheduledRequest>,
-    /// 语音专用 Track B 槽位，不与键盘 `track_b` 共用。
-    voice_track_b: Option<ScheduledRequest>,
     /// 候选重排专用 Track B 槽位；同一时刻最多一个候选请求。
     candidate: Option<ScheduledCandidate>,
     correction: Option<ScheduledCorrection>,
@@ -165,7 +155,6 @@ impl Scheduler {
             next_request_id: RequestId::new(1),
             track_b: None,
             track_c: None,
-            voice_track_b: None,
             candidate: None,
             correction: None,
             l2: None,
@@ -173,71 +162,9 @@ impl Scheduler {
         }
     }
 
-    /// 调度语音 Track B 防抖唤醒；Track C 待处理时不调度。
-    pub(crate) fn schedule_voice_track_b(
-        &mut self,
-        generation: Generation,
-        now_ms: u64,
-        intent: Intent,
-        privacy: RequestPrivacy,
-    ) -> Option<SchedulerEffect> {
-        if self.track_c.is_some() {
-            return None;
-        }
-        let scheduled = ScheduledRequest {
-            request_id: self.take_request_id(),
-            generation,
-            track: Track::B,
-            intent,
-            privacy,
-            deadline_ms: now_ms.saturating_add(self.config.voice_debounce_ms()),
-            issued: false,
-        };
-        let wake = scheduled.wake_effect();
-        self.voice_track_b = Some(scheduled);
-        Some(wake)
-    }
-
-    /// 在截止时间到达后发出匹配的语音 Track B 请求，并保留 identity 供回收。
-    pub(crate) fn fire_voice_track_b(
-        &mut self,
-        generation: Generation,
-        now_ms: u64,
-        cloud_allowed: bool,
-    ) -> Option<SchedulerEffect> {
-        if slot_is_blocked(&self.voice_track_b, generation, cloud_allowed) {
-            self.voice_track_b = None;
-            return None;
-        }
-        let scheduled = self.voice_track_b.as_mut()?;
-        if scheduled.generation != generation || scheduled.issued || now_ms < scheduled.deadline_ms
-        {
-            return None;
-        }
-        scheduled.issued = true;
-        let (source, input) = intent_parts(&scheduled.intent);
-        Some(SchedulerEffect::ProviderRequest(ProviderRequest::text(
-            scheduled.request_id,
-            scheduled.generation,
-            Track::B,
-            source,
-            intent_kind(&scheduled.intent),
-            input.to_owned(),
-            scheduled.privacy,
-        )))
-    }
-
-    /// 取消语音 Track B 槽位；只为已发请求返回取消效果。
-    pub(crate) fn cancel_voice_track_b(&mut self) -> Option<SchedulerEffect> {
-        self.voice_track_b
-            .take()
-            .and_then(ScheduledRequest::cancel_effect)
-    }
-
     /// 调度候选重排的 Track B 防抖唤醒。
     ///
-    /// 同一时刻最多一个候选请求：新快照先取消旧槽位。语音 Track B 占用时，
-    /// 候选请求退回 L1，不再发出新的唤醒；候选永远只走本地 provider。
+    /// 同一时刻最多一个候选请求；候选永远只走本地 provider。
     pub(crate) fn schedule_candidate(
         &mut self,
         generation: Generation,
@@ -245,10 +172,6 @@ impl Scheduler {
         input: CandidateRankingInput,
     ) -> Vec<SchedulerEffect> {
         let mut effects = self.cancel_candidate();
-        if self.voice_track_b.is_some() {
-            effects.push(self.noop());
-            return effects;
-        }
         let scheduled = ScheduledCandidate {
             request_id: self.take_request_id(),
             generation,
@@ -403,11 +326,12 @@ impl Scheduler {
         generation: Generation,
         intent: Intent,
         privacy: RequestPrivacy,
+        locale: String,
     ) -> Vec<SchedulerEffect> {
         let mut effects = self.cancel_track_c();
         let request_id = self.take_request_id();
         let (source, input) = intent_parts(&intent);
-        let request = ProviderRequest::text(
+        let request = ProviderRequest::text_with_locale(
             request_id,
             generation,
             Track::C,
@@ -415,6 +339,7 @@ impl Scheduler {
             intent_kind(&intent),
             input.to_owned(),
             privacy,
+            locale,
         );
         self.track_c = Some(ScheduledRequest {
             request_id,
@@ -440,7 +365,9 @@ impl Scheduler {
         if generation <= self.generation {
             return vec![self.noop()];
         }
-        let route = route(&intent, self.config);
+        let Some(route) = route(&intent, self.config) else {
+            return vec![self.noop()];
+        };
         if matches!(route, Route::TrackB { .. }) && self.track_c.is_some() {
             return vec![self.noop()];
         }
@@ -497,15 +424,7 @@ impl Scheduler {
         // 同代际可同时唤醒 L2 与既有候选槽，任一不能吞掉另一条 timer。
         let mut l2_effects = self.fire_l2(generation, now_ms, cloud_allowed);
 
-        if self.voice_track_b.is_some() {
-            if self
-                .candidate
-                .as_ref()
-                .is_some_and(|scheduled| scheduled.generation == generation)
-            {
-                self.candidate = None;
-            }
-        } else if let Some(scheduled) = self.candidate.as_mut()
+        if let Some(scheduled) = self.candidate.as_mut()
             && scheduled.generation == generation
         {
             l2_effects.extend(scheduled.fire(now_ms, self.generation));
@@ -639,7 +558,6 @@ impl Scheduler {
     /// 静默移除全部 CloudAllowed 槽位；取消效果由 registry 中的 issued 记录产生。
     pub(crate) fn discard_cloud_allowed_slots(&mut self) {
         discard_cloud_slot(&mut self.track_b);
-        discard_cloud_slot(&mut self.voice_track_b);
         discard_cloud_slot(&mut self.track_c);
         if self
             .l2
@@ -661,11 +579,6 @@ impl Scheduler {
             && req.request_id == request_id
         {
             self.track_c = None;
-        }
-        if let Some(ref req) = self.voice_track_b
-            && req.request_id == request_id
-        {
-            self.voice_track_b = None;
         }
         if let Some(ref req) = self.correction
             && req.request_id == request_id

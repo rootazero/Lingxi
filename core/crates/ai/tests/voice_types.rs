@@ -127,7 +127,7 @@ fn voice_effect_provider_request() {
     let mut runtime = AiRuntime::default();
     let scheduled = runtime.dispatch_at(
         Intent::TextEntry {
-            source: Source::Voice,
+            source: Source::Clipboard,
             text: "hello".to_owned(),
         },
         Generation::new(1),

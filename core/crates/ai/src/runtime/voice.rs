@@ -5,9 +5,9 @@ use crate::constants::MAX_VOICE_TEXT_BYTES;
 use crate::voice::normalize::normalize_final;
 use crate::voice::session::SessionRoute;
 use crate::{
-    FinalOrigin, Generation, Intent, ProviderStatus, RequestPrivacy, SchedulerEffect, Sequence,
-    SessionSummary, Source, VoiceEffect, VoiceFailure, VoiceFrame, VoiceInput, VoiceOutcome,
-    VoicePayload, VoiceRejection, VoiceStage, VoiceState,
+    FinalOrigin, Generation, ProviderStatus, SchedulerEffect, Sequence, SessionSummary, Source,
+    VoiceEffect, VoiceFailure, VoiceFrame, VoiceInput, VoiceOutcome, VoicePayload, VoiceRejection,
+    VoiceStage, VoiceState,
 };
 
 impl AiRuntime {
@@ -21,7 +21,7 @@ impl AiRuntime {
         else {
             return Vec::new();
         };
-        let effects = self.cancel_voice_track_b(session_id);
+        let effects = self.cancel_voice_requests(session_id);
         let summary = {
             let Some(session) = self.session_store.active_mut() else {
                 return effects;
@@ -52,11 +52,17 @@ impl AiRuntime {
     /// 应用一条宿主注入的语音事件。
     pub fn apply_voice(&mut self, input: VoiceInput) -> VoiceFrame {
         self.last_now_ms = input.now_ms;
-        let frame = match self.session_store.route(&input) {
-            SessionRoute::Drop(reason) => self.frame(VoiceOutcome::Dropped(reason), None, None),
-            SessionRoute::Reject(reason) => self.frame(VoiceOutcome::Rejected(reason), None, None),
-            SessionRoute::NewSession => self.start_session(input),
-            SessionRoute::Active => self.apply_active(input),
+        let frame = if matches!(&input.payload, VoicePayload::Refine { .. }) {
+            self.apply_refine(input)
+        } else {
+            match self.session_store.route(&input) {
+                SessionRoute::Drop(reason) => self.frame(VoiceOutcome::Dropped(reason), None, None),
+                SessionRoute::Reject(reason) => {
+                    self.frame(VoiceOutcome::Rejected(reason), None, None)
+                }
+                SessionRoute::NewSession => self.start_session(input),
+                SessionRoute::Active => self.apply_active(input),
+            }
         };
         self.record_voice_outcome(&frame.outcome);
         frame
@@ -64,10 +70,29 @@ impl AiRuntime {
 
     fn start_session(&mut self, input: VoiceInput) -> VoiceFrame {
         self.advance_generation();
+        self.voice_raw_final = None;
         self.session_store
             .open(input.session_id, input.sequence, input.now_ms);
         stats::record_session_started(&mut self.stats);
         self.frame(VoiceOutcome::Applied, None, None)
+    }
+
+    fn apply_refine(&mut self, input: VoiceInput) -> VoiceFrame {
+        let VoiceInput {
+            session_id,
+            payload: VoicePayload::Refine { text, locale },
+            ..
+        } = input
+        else {
+            return self.invalid_state_frame();
+        };
+        if Self::check_text_limit(&text).is_err() || !self.can_refine_voice(session_id) {
+            return self.invalid_state_frame();
+        }
+        let effects = self.request_voice_refinement(text, session_id, locale);
+        let mut frame = self.frame(VoiceOutcome::Applied, None, None);
+        append_scheduler_effects(&mut frame, effects);
+        frame
     }
 
     fn apply_active(&mut self, input: VoiceInput) -> VoiceFrame {
@@ -95,6 +120,7 @@ impl AiRuntime {
             ),
             VoicePayload::Finish => self.apply_finish(sequence, now_ms),
             VoicePayload::Final(text) => self.apply_final(sequence, now_ms, text),
+            VoicePayload::Refine { .. } => self.invalid_state_frame(),
             VoicePayload::TimerFired { generation } => {
                 self.apply_timer_fired(sequence, now_ms, generation)
             }
@@ -138,7 +164,7 @@ impl AiRuntime {
         session.wake_generation = Some(wake_gen);
         session.finalizing_preview = Some(preview);
         session.state = VoiceState::Finalizing;
-        let cancel_effects = self.cancel_voice_track_b(session_id);
+        let cancel_effects = self.cancel_voice_requests(session_id);
         let mut frame = self.frame(VoiceOutcome::Applied, preview_for_frame, None);
         frame.effects.push(VoiceEffect::WakeAt {
             generation: wake_gen,
@@ -154,25 +180,8 @@ impl AiRuntime {
         now_ms: u64,
         generation: Generation,
     ) -> VoiceFrame {
-        let Some(session_id) = self
-            .session_store
-            .active()
-            .map(|session| session.session_id)
-        else {
+        if self.session_store.active().is_none() {
             return self.dropped_frame(crate::DropReason::TimerEarlyOrStale);
-        };
-        let cloud_allowed = self.cloud_requests_allowed();
-        if let Some(effect) = self
-            .scheduler
-            .fire_voice_track_b(generation, now_ms, cloud_allowed)
-        {
-            let effects = self.record_effects(&[effect], None, Some(session_id));
-            if let Some(session) = self.session_store.active_mut() {
-                session.sequence = sequence;
-            }
-            let mut frame = self.frame(VoiceOutcome::Applied, None, None);
-            append_scheduler_effects(&mut frame, effects);
-            return frame;
         }
         let Some(session) = self.session_store.active_mut() else {
             return self.dropped_frame(crate::DropReason::TimerEarlyOrStale);
@@ -228,6 +237,11 @@ impl AiRuntime {
             },
         );
         self.session_store.seal_active(summary);
+        if !normalized.is_empty()
+            && let Some(tombstone) = self.session_store.tombstone()
+        {
+            self.voice_raw_final = Some((tombstone.session_id, normalized.clone()));
+        }
         let mut frame = self.terminal_frame();
         if !normalized.is_empty() {
             stats::record_final(&mut self.stats, FinalOrigin::PreviewFallback);
@@ -269,10 +283,11 @@ impl AiRuntime {
             };
             self.advance_generation();
             stats::record_session_terminal(&mut self.stats, &terminal_state);
-            let cancel_effects = self.cancel_voice_track_b(session_id);
+            let cancel_effects = self.cancel_voice_requests(session_id);
             let summary =
                 make_summary_from_fields(started_at_ms, first_preview_ms, finish_ms, now_ms, None);
             self.session_store.seal_active(summary);
+            self.voice_raw_final = None;
             let mut frame = self.terminal_frame();
             append_scheduler_effects(&mut frame, cancel_effects);
             frame
@@ -304,27 +319,25 @@ impl AiRuntime {
                 Some(FinalOrigin::Recognized),
             );
             self.session_store.seal_active(summary);
+            if let Some(session_id) = session_id {
+                self.voice_raw_final = Some((session_id, normalized.clone()));
+            }
             let mut frame = self.terminal_frame();
             frame.final_text = Some(crate::FinalText {
                 text: normalized.clone(),
                 origin: FinalOrigin::Recognized,
             });
             if let Some(session_id) = session_id {
-                let cancel_effects = self.cancel_voice_track_b(session_id);
+                let cancel_effects = self.cancel_voice_requests(session_id);
                 append_scheduler_effects(&mut frame, cancel_effects);
             }
             frame
         }
     }
 
-    fn cancel_voice_track_b(&mut self, session_id: crate::SessionId) -> Vec<SchedulerEffect> {
-        // Remove the registry record first so a late provider result is unknown before
-        // the host receives the cancellation effect. Track C has a separate slot and
-        // is deliberately excluded here.
+    fn cancel_voice_requests(&mut self, session_id: crate::SessionId) -> Vec<SchedulerEffect> {
         let records = self.registry.drain_where(|record| {
-            record.session_id == Some(session_id)
-                && record.request.source() == Source::Voice
-                && record.request.track() == crate::Track::B
+            record.session_id == Some(session_id) && record.request.source() == Source::Voice
         });
         let mut effects = Vec::with_capacity(records.len());
         for record in records {
@@ -338,11 +351,6 @@ impl AiRuntime {
                 });
             }
         }
-
-        // A debounced Track B may have a scheduler slot without a registry record.
-        // Cancelling that slot is intentionally silent; an issued request must have
-        // appeared in the identity-matched records above.
-        let _ = self.scheduler.cancel_voice_track_b();
         effects
     }
 
@@ -444,18 +452,11 @@ impl AiRuntime {
         }
     }
 
-    fn finish_preview_update(&mut self, preview: Option<String>, now_ms: u64) -> VoiceFrame {
-        let Some(text) = preview.as_ref() else {
+    fn finish_preview_update(&mut self, preview: Option<String>, _now_ms: u64) -> VoiceFrame {
+        let Some(preview) = preview else {
             return self.frame(VoiceOutcome::Applied, None, None);
         };
         self.advance_generation();
-        let session_id = self
-            .session_store
-            .active()
-            .map(|session| session.session_id);
-        let cancel_effects = session_id
-            .map(|session_id| self.cancel_voice_track_b(session_id))
-            .unwrap_or_default();
         if let Some(session) = self
             .session_store
             .active_mut()
@@ -463,29 +464,14 @@ impl AiRuntime {
         {
             session.wake_generation = Some(self.generation);
             let deadline_ms = session.deadline_ms.unwrap_or(0);
-            let mut frame = self.frame(VoiceOutcome::Applied, preview, None);
+            let mut frame = self.frame(VoiceOutcome::Applied, Some(preview), None);
             frame.effects.push(VoiceEffect::WakeAt {
                 generation: self.generation,
                 deadline_ms,
             });
-            append_scheduler_effects(&mut frame, cancel_effects);
             return frame;
         }
-        let wake = self.scheduler.schedule_voice_track_b(
-            self.generation,
-            now_ms,
-            Intent::TextEntry {
-                source: Source::Voice,
-                text: text.clone(),
-            },
-            RequestPrivacy::LocalOnly,
-        );
-        let mut frame = self.frame(VoiceOutcome::Applied, preview, None);
-        append_scheduler_effects(&mut frame, cancel_effects);
-        if let Some(effect) = wake {
-            append_scheduler_effects(&mut frame, vec![effect]);
-        }
-        frame
+        self.frame(VoiceOutcome::Applied, Some(preview), None)
     }
 
     fn dropped_frame(&self, reason: crate::DropReason) -> VoiceFrame {
@@ -503,7 +489,7 @@ impl AiRuntime {
             (session_id, make_summary(session, now_ms, None))
         };
         self.advance_generation();
-        let cancel_effects = self.cancel_voice_track_b(session_id);
+        let cancel_effects = self.cancel_voice_requests(session_id);
         stats::record_session_terminal(&mut self.stats, &VoiceState::Cancelled);
         self.session_store.seal_active(summary);
         let mut frame = self.terminal_frame();
@@ -538,7 +524,7 @@ impl AiRuntime {
             )
         };
         self.advance_generation();
-        let cancel_effects = self.cancel_voice_track_b(session_id);
+        let cancel_effects = self.cancel_voice_requests(session_id);
         stats::record_session_terminal(&mut self.stats, &terminal_state);
         self.session_store.seal_active(summary);
         let mut frame = self.terminal_frame();
@@ -597,7 +583,7 @@ impl AiRuntime {
         }
     }
 
-    fn frame(
+    pub(super) fn frame(
         &self,
         outcome: VoiceOutcome,
         preview: Option<String>,
@@ -628,7 +614,7 @@ impl AiRuntime {
     }
 }
 
-fn append_scheduler_effects(frame: &mut VoiceFrame, effects: Vec<SchedulerEffect>) {
+pub(super) fn append_scheduler_effects(frame: &mut VoiceFrame, effects: Vec<SchedulerEffect>) {
     for effect in effects {
         let voice_effect = match effect {
             SchedulerEffect::WakeAt {

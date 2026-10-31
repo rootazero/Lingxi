@@ -11,26 +11,24 @@ pub(crate) enum Route {
     TrackC { debounce_ms: u64 },
 }
 
-pub(crate) const fn route(intent: &Intent, config: SchedulerConfig) -> Route {
+pub(crate) const fn route(intent: &Intent, config: SchedulerConfig) -> Option<Route> {
     match intent {
         Intent::TextEntry {
             source: Source::Keyboard,
             ..
-        } => Route::TrackA,
-        Intent::TextEntry {
-            source: Source::Voice,
-            ..
-        } => Route::TrackB {
-            debounce_ms: config.voice_debounce_ms(),
-        },
+        } => Some(Route::TrackA),
         Intent::TextEntry {
             source: Source::Clipboard,
             ..
-        } => Route::TrackB {
+        } => Some(Route::TrackB {
             debounce_ms: config.track_b_debounce_ms(),
-        },
-        Intent::Rewrite { .. } | Intent::Action { .. } => Route::TrackC {
+        }),
+        Intent::TextEntry {
+            source: Source::Voice,
+            ..
+        } => None,
+        Intent::Rewrite { .. } | Intent::Action { .. } => Some(Route::TrackC {
             debounce_ms: config.track_c_debounce_ms(),
-        },
+        }),
     }
 }

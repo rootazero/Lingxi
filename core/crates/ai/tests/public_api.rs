@@ -145,7 +145,7 @@ fn provider_request_and_result_carry_structured_contract() {
     let request = issue(
         &mut runtime,
         Intent::TextEntry {
-            source: Source::Voice,
+            source: Source::Clipboard,
             text: "input".to_owned(),
         },
         2,
@@ -185,7 +185,7 @@ fn mock_provider_satisfies_language_model_provider_trait() {
     let request = issue(
         &mut runtime,
         Intent::TextEntry {
-            source: Source::Voice,
+            source: Source::Clipboard,
             text: "x".to_owned(),
         },
         1,
@@ -483,7 +483,7 @@ fn cloud_track_c_failed_and_timed_out_fallback_to_original_phone_text() {
         VoicePayload::Final(original.to_owned()),
     ));
     let request = runtime
-        .request_voice_refinement(original.to_owned(), SessionId::new(1))
+        .request_voice_refinement(original.to_owned(), SessionId::new(1), "und".to_owned())
         .into_iter()
         .find_map(|effect| match effect {
             SchedulerEffect::ProviderRequest(request) => Some(request),
@@ -536,7 +536,7 @@ fn cloud_track_c_failed_and_timed_out_fallback_to_original_phone_text() {
         VoicePayload::Final(original.to_owned()),
     ));
     let request = runtime
-        .request_voice_refinement(original.to_owned(), SessionId::new(2))
+        .request_voice_refinement(original.to_owned(), SessionId::new(2), "und".to_owned())
         .into_iter()
         .find_map(|effect| match effect {
             SchedulerEffect::ProviderRequest(request) => Some(request),

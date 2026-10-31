@@ -27,7 +27,6 @@ pub(crate) const MAX_TRACK_B_PENDING: usize = 1;
 // Reserved for Task 9 RequestRegistry capacity.
 #[allow(dead_code)]
 pub(crate) const MAX_TRACK_C_PENDING: usize = 1;
-pub(crate) const DEFAULT_VOICE_DEBOUNCE_MS: u64 = 75;
 pub(crate) const DEFAULT_TRACK_B_DEBOUNCE_MS: u64 = 100;
 pub(crate) const DEFAULT_TRACK_C_DEBOUNCE_MS: u64 = 300;
 // L2 (Task 2, 2026-10-18 修订) — 与旧语音 Track B/C 1600/16000 路径完全分离。

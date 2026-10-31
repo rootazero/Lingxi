@@ -166,6 +166,7 @@ pub struct ProviderRequest {
     privacy: RequestPrivacy,
     operation: ProviderOperation,
     context: ContextWindow,
+    locale: Option<String>,
 }
 
 impl ProviderRequest {
@@ -187,6 +188,31 @@ impl ProviderRequest {
             privacy,
             operation,
             context,
+            locale: None,
+        }
+    }
+
+    /// Constructs a voice refinement text request carrying its canonical BCP-47 locale.
+    #[must_use]
+    pub fn text_with_locale(
+        request_id: RequestId,
+        generation: Generation,
+        track: Track,
+        source: Source,
+        intent: IntentKind,
+        input: String,
+        privacy: RequestPrivacy,
+        locale: String,
+    ) -> Self {
+        Self {
+            request_id,
+            generation,
+            track,
+            source,
+            privacy,
+            operation: ProviderOperation::Text { intent, input },
+            context: ContextBuffer::new(SessionId::new(0)).snapshot(),
+            locale: Some(locale),
         }
     }
 
@@ -265,6 +291,11 @@ impl ProviderRequest {
     #[must_use]
     pub const fn privacy(&self) -> RequestPrivacy {
         self.privacy
+    }
+
+    #[must_use]
+    pub fn locale(&self) -> Option<&str> {
+        self.locale.as_deref()
     }
 }
 

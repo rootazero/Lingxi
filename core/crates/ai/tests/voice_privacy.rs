@@ -241,7 +241,11 @@ fn privacy_tightening_cancels_voice_final_cloud_request() {
         VoicePayload::Final("语音终稿".to_owned()),
     ));
     let issued = runtime
-        .request_voice_refinement("语音终稿".to_owned(), ai::SessionId::new(1))
+        .request_voice_refinement(
+            "语音终稿".to_owned(),
+            ai::SessionId::new(1),
+            "und".to_owned(),
+        )
         .into_iter()
         .find_map(|effect| match effect {
             SchedulerEffect::ProviderRequest(request) => Some(request),

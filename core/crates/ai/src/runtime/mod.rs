@@ -9,7 +9,9 @@ mod voice;
 
 use crate::privacy::{PrivacyPolicy, RouteDecision};
 use crate::registry::RequestRegistry;
-use crate::runtime::deliver::{CandidateDeliveryOutcome, CorrectionDeliveryOutcome, Delivery};
+use crate::runtime::deliver::{
+    CandidateDeliveryOutcome, CorrectionDeliveryOutcome, Delivery, DeliveryOutcome,
+};
 use crate::scheduler::Scheduler;
 use crate::voice::session::SessionStore;
 use crate::{
@@ -17,7 +19,7 @@ use crate::{
     Continuation, CorrectionInput, CorrectionSuggestion, DropReason, FinalOrigin, FinalText,
     Generation, Intent, L2Privacy, L2RankingInput, L2Result, PrivacyContext, ProviderOperation,
     ProviderOutput, ProviderRequest, ProviderResult, ProviderStatus, RequestPrivacy,
-    SchedulerConfig, SchedulerEffect, Source, Track, VoiceStats,
+    SchedulerConfig, SchedulerEffect, SessionId, Source, Track, VoiceFrame, VoiceState, VoiceStats,
 };
 
 /// Scheduler、Provider request 记录与单活动语音会话的组合门面。
@@ -30,6 +32,7 @@ pub struct AiRuntime {
     pub(crate) session_store: SessionStore,
     registry: RequestRegistry,
     continuation: Option<Continuation>,
+    voice_raw_final: Option<(SessionId, String)>,
     suggestion: Option<CorrectionSuggestion>,
     privacy_context: PrivacyContext,
     stats: VoiceStats,
@@ -55,6 +58,7 @@ impl AiRuntime {
             session_store: SessionStore::new(),
             registry: RequestRegistry::new(),
             continuation: None,
+            voice_raw_final: None,
             suggestion: None,
             privacy_context: PrivacyContext::local_only(),
             stats: VoiceStats::default(),
@@ -167,6 +171,7 @@ impl AiRuntime {
         text: String,
         session_id: crate::SessionId,
         generation: Generation,
+        locale: String,
     ) -> Vec<SchedulerEffect> {
         let intent = Intent::Rewrite {
             source: Source::Voice,
@@ -180,7 +185,7 @@ impl AiRuntime {
         }
         let effects = self
             .scheduler
-            .issue_voice_track_c(generation, intent, privacy);
+            .issue_voice_track_c(generation, intent, privacy, locale);
         self.record_effects(&effects, original_input, Some(session_id))
     }
 
@@ -435,8 +440,28 @@ impl AiRuntime {
         &mut self,
         text: String,
         session_id: crate::SessionId,
+        locale: String,
     ) -> Vec<SchedulerEffect> {
-        self.dispatch_voice_final(text, session_id, self.generation)
+        if !self.can_refine_voice(session_id) {
+            return Vec::new();
+        }
+        self.dispatch_voice_final(text, session_id, self.generation, locale)
+    }
+
+    pub(crate) fn can_refine_voice(&self, session_id: SessionId) -> bool {
+        self.session_store
+            .tombstone()
+            .is_some_and(|tombstone| tombstone.session_id == session_id)
+            && self
+                .session_store
+                .tombstone()
+                .is_some_and(|tombstone| tombstone.state == VoiceState::Completed)
+            && self
+                .voice_raw_final
+                .as_ref()
+                .is_some_and(|(raw_session_id, text)| {
+                    *raw_session_id == session_id && !text.is_empty()
+                })
     }
 
     fn dispatch_at_inner(
@@ -584,6 +609,27 @@ impl AiRuntime {
             }
         }
         Ok(Delivery::with(outcome, effects))
+    }
+
+    /// Delivers a voice provider result through the shared registry identity checks.
+    pub fn deliver_voice(&mut self, result: ProviderResult) -> Result<VoiceFrame, AiError> {
+        let delivery = self.deliver(result)?;
+        let outcome = match delivery.outcome {
+            DeliveryOutcome::Voice(outcome) => outcome,
+            DeliveryOutcome::Candidate(_) | DeliveryOutcome::Correction(_) => {
+                return Err(AiError::ProviderResultStale { request_id: 0 });
+            }
+        };
+        let mut frame = self.frame(outcome, None, None);
+        for effect in delivery.effects {
+            match effect {
+                SchedulerEffect::FinalReady { final_text, .. } => {
+                    frame.final_text = Some(final_text);
+                }
+                effect => voice::append_scheduler_effects(&mut frame, vec![effect]),
+            }
+        }
+        Ok(frame)
     }
 
     /// Applies a candidate reorder result without touching the voice channel.

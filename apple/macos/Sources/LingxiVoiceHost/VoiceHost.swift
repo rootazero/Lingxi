@@ -151,6 +151,8 @@ public final class VoiceHost {
     private func run(take: VoiceTake, after cleanup: Task<Void, Never>?) async {
         await cleanup?.value
         guard isCurrent(take) else { return }
+        guard let session, session.take == take else { return }
+        let locale = session.locale
         if let lifecycle = environment as? any VoiceTakeLifecycle,
            !(await lifecycle.admitTake(take)) {
             fail(reason: "stale_take")
@@ -163,7 +165,7 @@ public final class VoiceHost {
             return
         }
         do {
-            let status = try await provider.prepare(locale: Locale(identifier: settings.selectedLocaleIdentifier))
+            let status = try await provider.prepare(locale: locale)
             guard isCurrent(take) else { return }
             guard status == .ready else {
                 fail(reason: "model_unavailable")
@@ -171,14 +173,22 @@ public final class VoiceHost {
             }
             await capture.stop()
             guard isCurrent(take) else { return }
+            guard !environment.isSecureInputEnabled() else {
+                fail(reason: "secure_input")
+                return
+            }
             let audio = try capture.start(take: take)
             guard isCurrent(take) else { return }
-            let events = try await provider.start(take: take, locale: Locale(identifier: settings.selectedLocaleIdentifier), audio: audio)
+            guard !environment.isSecureInputEnabled() else {
+                fail(reason: "secure_input")
+                return
+            }
+            let events = try await provider.start(take: take, locale: locale, audio: audio)
             guard isCurrent(take) else { return }
             let ready = try bridge.process(VoiceInput(take: take, nowMilliseconds: clock.nowMilliseconds, payload: .ready))
             consume(ready, take: take)
             guard isCurrent(take) else { return }
-            state = .capturing(preview: session?.latestHypothesis ?? "")
+            state = .capturing(preview: session.latestHypothesis)
             for await event in events {
                 guard isCurrent(take) else { return }
                 handle(event, take: take)

@@ -68,11 +68,19 @@ actor VoiceHostTestProvider: SpeechProvider {
     var cancelCount = 0
     var stopTakes: [VoiceTake?] = []
     var cancelGate: TestGate?
+    var prepareGate: TestGate?
+    var preparedLocales: [String] = []
+    var startedLocales: [String] = []
     var clearsTakeOnCancel = false
 
-    func prepare(locale: Locale) async throws -> SpeechModelStatus { .ready }
+    func prepare(locale: Locale) async throws -> SpeechModelStatus {
+        preparedLocales.append(locale.identifier)
+        if let prepareGate { await prepareGate.wait() }
+        return .ready
+    }
 
     func start(take: VoiceTake, locale: Locale, audio: AsyncStream<AudioSegment>) async throws -> AsyncStream<SpeechEvent> {
+        startedLocales.append(locale.identifier)
         self.take = take
         return AsyncStream { continuation in continuations[take] = continuation }
     }
@@ -89,6 +97,10 @@ actor VoiceHostTestProvider: SpeechProvider {
     func setCancelGate(_ gate: TestGate?, clearTake: Bool = false) {
         cancelGate = gate
         clearsTakeOnCancel = clearTake
+    }
+    func setPrepareGate(_ gate: TestGate?) { prepareGate = gate }
+    func localeSnapshots() -> (prepared: [String], started: [String]) {
+        (preparedLocales, startedLocales)
     }
     func stopTakeSnapshot() -> [VoiceTake?] { stopTakes }
     func emit(_ event: SpeechEvent, for take: VoiceTake? = nil) { continuations[take ?? self.take!]?.yield(event) }
@@ -118,7 +130,11 @@ final class VoiceHostTestCapture: AudioCapturing, @unchecked Sendable {
 final class VoiceHostTestEnvironment: VoiceEnvironment {
     var secure = false
     var target = VoiceTargetToken()
-    func requestPermissions() async -> VoicePermissionStatus { .authorized }
+    var permissionGate: TestGate?
+    func requestPermissions() async -> VoicePermissionStatus {
+        if let permissionGate { await permissionGate.wait() }
+        return .authorized
+    }
     func isSecureInputEnabled() -> Bool { secure }
     func currentTarget() -> VoiceTargetToken? { target }
 }
@@ -154,6 +170,21 @@ struct VoiceHostTestRefiner: VoiceRefining {
     func refine(text: String, locale: Locale, requestID: UUID) async throws -> String { value }
 }
 
+final class RecordingVoiceHostRefiner: VoiceRefining, @unchecked Sendable {
+    let value: String
+    private let lock = NSLock()
+    private(set) var locales: [String] = []
+
+    init(value: String) {
+        self.value = value
+    }
+
+    func refine(text: String, locale: Locale, requestID: UUID) async throws -> String {
+        lock.withLock { locales.append(locale.identifier) }
+        return value
+    }
+}
+
 struct FailingVoiceHostRefiner: VoiceRefining {
     func refine(text: String, locale: Locale, requestID: UUID) async throws -> String { throw VoiceRefinementError.sourceNotPreserved }
 }
@@ -175,13 +206,66 @@ struct VoiceHostTests {
         output: any VoiceTextOutput = VoiceHostTestOutput(),
         clock: ManualVoiceClock = ManualVoiceClock(),
         refiner: (any VoiceRefining)? = nil,
+        environment: VoiceHostTestEnvironment = VoiceHostTestEnvironment(),
+        settings: VoiceSettings? = nil,
         refinementEnabled: Bool = false
     ) -> VoiceHost {
         VoiceHost(
             bridge: bridge, capture: capture, provider: provider,
-            environment: VoiceHostTestEnvironment(), output: output, clock: clock,
-            refiner: refiner, settings: VoiceSettings(selectedLocaleIdentifier: "zh-CN", refinementEnabled: refinementEnabled)
+            environment: environment, output: output, clock: clock,
+            refiner: refiner, settings: settings ?? VoiceSettings(selectedLocaleIdentifier: "zh-CN", refinementEnabled: refinementEnabled)
         )
+    }
+
+    @Test
+    func testSecureInputChangeDuringPreparationPreventsCaptureAndProviderStart() async throws {
+        let provider = VoiceHostTestProvider()
+        let prepareGate = TestGate()
+        await provider.setPrepareGate(prepareGate)
+        let capture = VoiceHostTestCapture()
+        let environment = VoiceHostTestEnvironment()
+        let host = makeHost(capture: capture, provider: provider, environment: environment)
+
+        host.start()
+        #expect(await eventually { prepareGate.enteredCount == 1 })
+        environment.secure = true
+        prepareGate.open()
+
+        #expect(await eventually {
+            await MainActor.run { host.state == .failed(reason: "secure_input", text: nil) }
+        })
+        #expect(capture.starts == 0)
+        #expect(await provider.localeSnapshots().started.isEmpty)
+    }
+
+    @Test
+    func testPreparationUsesTakeLocaleAfterSettingsChange() async throws {
+        let provider = VoiceHostTestProvider()
+        let prepareGate = TestGate()
+        await provider.setPrepareGate(prepareGate)
+        let refiner = RecordingVoiceHostRefiner(value: "hello refined")
+        let originalLocale = Locale(identifier: "en-US").identifier
+        let changedLocale = Locale(identifier: "fr-FR").identifier
+        let host = makeHost(
+            provider: provider,
+            refiner: refiner,
+            environment: VoiceHostTestEnvironment(),
+            settings: VoiceSettings(selectedLocaleIdentifier: originalLocale, refinementEnabled: true)
+        )
+
+        host.start()
+        #expect(await eventually { prepareGate.enteredCount == 1 })
+        host.settings.selectedLocaleIdentifier = changedLocale
+        prepareGate.open()
+
+        #expect(await eventually { await provider.started })
+        let take = try #require(await provider.take)
+        await provider.emit(.final(take, "hello"), for: take)
+        #expect(await eventually { !refiner.locales.isEmpty })
+        let locales = await provider.localeSnapshots()
+        #expect(locales.prepared == [originalLocale])
+        #expect(locales.started == [originalLocale])
+        #expect(refiner.locales == [originalLocale])
     }
 
     @Test

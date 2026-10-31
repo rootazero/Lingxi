@@ -222,7 +222,7 @@ let package = Package(
         .executableTarget(
             name: "MacInputMethodApp",
             dependencies: ["InputMethodServer"],
-            exclude: ["Info.plist", "LingxiHost.entitlements", "Localization", "Resources"]
+            exclude: ["Info.plist", "Localization", "Resources"]
         ),
 
         .testTarget(name: "CloudAITests", dependencies: ["CloudAI", "HostSupport"]),

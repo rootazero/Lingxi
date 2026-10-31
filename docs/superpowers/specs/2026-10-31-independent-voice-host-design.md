@@ -516,9 +516,9 @@ Task 10 已补齐确定性离线 replay、固定 WAV 夹具、可选 Apple live 
 
 `VoicePerformanceTests` 输出每项观测的样本数、P50/P95/P99、机型、macOS 版本和测试环境；20 次资源释放检查只记录 weak reference release observation，未把 process RSS 高水位当作泄漏证明，也未声称未实测的性能门槛达标。Apple live smoke 只有在 `LINGXI_VOICE_LIVE_TEST=1` 时运行，权限或模型不可用时明确跳过且不请求权限、不下载。
 
-构建验证现在检查源码 `Info.plist` 的麦克风/语音使用说明、两个 voice entitlements，并在要求签名时检查 codesign 嵌入的 entitlement 内容。`LingxiHost.entitlements` 只声明音频输入和语音识别能力；构建和测试不会安装应用或修改用户配置。
+构建验证现在检查源码 `Info.plist` 的麦克风/语音使用说明、`apple/macos/LingxiHost.entitlements` 的两个 voice entitlements，并在要求签名时检查 codesign 嵌入的 entitlement 内容。entitlement 文件位于 package 根目录，作为唯一构建来源；构建和测试不会安装应用或修改用户配置。
 
-在基线 `767e173` 上，真实 Rust bridge refinement acknowledgement 仍暴露既有的 runtime generation 与 host take generation 不一致，以及 terminal acknowledgement 提前完成 take 的集成问题。Task 10 将它保留为 known-issue regression 和报告证据，没有改变已批准语义或 Tasks 1–9 运行时代码。
+真实 Rust bridge refinement acknowledgement 现在区分 runtime generation 与 host take identity：携带 pending provider request 的 refinement frame 保持非 terminal，Swift executor 以 request ID 和当前 take ID 校验请求，delivery 完成后才发布 refined 文本一次。raw fallback 语义保持不变。
 
 ## 18. 留给实施计划的细节
 

@@ -4,6 +4,7 @@ import Foundation
 final class VoiceEffectExecutor {
     private struct PendingRequest {
         let token: UUID
+        let takeID: UUID
         let request: VoiceProviderRequest
         let refinement: Task<VoiceProviderStatus, Never>
         let timeout: Task<VoiceProviderStatus, Never>
@@ -15,6 +16,7 @@ final class VoiceEffectExecutor {
     private var timerTask: Task<Void, Never>?
     private var timerGeneration: UInt64?
     private var requests: [UUID: PendingRequest] = [:]
+    private var currentTakeID: UUID?
 
     var onTimer: ((UInt64) -> Void)?
     var onResult: ((VoiceProviderResult) -> Void)?
@@ -26,6 +28,7 @@ final class VoiceEffectExecutor {
     }
 
     func execute(_ effects: [VoiceEffect], take: VoiceTake) {
+        currentTakeID = take.takeID
         for effect in effects {
             switch effect {
             case let .wakeAt(generation, deadline):
@@ -38,10 +41,8 @@ final class VoiceEffectExecutor {
                     self?.fireTimer(generation)
                 }
             case let .providerRequest(request):
-                guard request.generation == take.generation else { continue }
                 start(request, take: take)
             case let .cancelRequest(request):
-                guard request.generation == take.generation else { continue }
                 cancel(requestID: request.requestID, generation: request.generation)
             }
         }
@@ -60,6 +61,7 @@ final class VoiceEffectExecutor {
             $0.timeout.cancel()
         }
         requests.removeAll()
+        currentTakeID = nil
     }
 
     private func fireTimer(_ generation: UInt64) {
@@ -72,7 +74,7 @@ final class VoiceEffectExecutor {
         let token = UUID()
         guard let refiner else {
             let task = Task { VoiceProviderStatus.failed(errorCode: "refinement_unavailable") }
-            requests[request.requestID] = PendingRequest(token: token, request: request, refinement: task, timeout: task)
+            requests[request.requestID] = PendingRequest(token: token, takeID: take.takeID, request: request, refinement: task, timeout: task)
             Task { [weak self] in
                 let status = await task.value
                 self?.finish(request: request, take: take, token: token, status: status)
@@ -98,7 +100,7 @@ final class VoiceEffectExecutor {
             await clock.sleep(milliseconds: timeoutMilliseconds)
             return VoiceProviderStatus.timedOut
         }
-        requests[request.requestID] = PendingRequest(token: token, request: request, refinement: refinement, timeout: timeout)
+        requests[request.requestID] = PendingRequest(token: token, takeID: take.takeID, request: request, refinement: refinement, timeout: timeout)
         Task { [weak self] in
             let status = await refinement.value
             self?.finish(request: request, take: take, token: token, status: status)
@@ -122,9 +124,10 @@ final class VoiceEffectExecutor {
         token: UUID,
         status: VoiceProviderStatus
     ) {
-        guard request.generation == take.generation,
+        guard currentTakeID == take.takeID,
               let pending = requests.removeValue(forKey: request.requestID),
-              pending.request.generation == take.generation,
+              pending.takeID == take.takeID,
+              pending.request.generation == request.generation,
               pending.token == token else { return }
         pending.refinement.cancel()
         pending.timeout.cancel()

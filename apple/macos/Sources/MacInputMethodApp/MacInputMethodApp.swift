@@ -11,12 +11,14 @@ enum MacInputMethodApp {
     @MainActor
     static func main() {
         let server = InputMethodServer()
+        // NotificationCenter 的 @Sendable 闭包在主队列调用；server 与 App 同生命周期。
+        nonisolated(unsafe) let voiceServer = server
         let observer = NotificationCenter.default.addObserver(
             forName: NSApplication.didResignActiveNotification,
             object: NSApplication.shared,
             queue: .main
-        ) { [weak server] _ in
-            server?.cancelVoice()
+        ) { _ in
+            voiceServer.cancelVoice()
         }
         withExtendedLifetime(observer) {
             withExtendedLifetime(server) {

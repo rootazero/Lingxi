@@ -304,7 +304,7 @@ fn frame_value(
         "generation": frame.generation.get(),
         "target": "voice",
         "session_id": frame.session_id.map(SessionId::get),
-        "terminal": frame.state.is_terminal(),
+        "terminal": frame.is_terminal(),
         "state": state_name(&frame.state),
         "preview": frame.preview,
         "raw": frame.raw_text,

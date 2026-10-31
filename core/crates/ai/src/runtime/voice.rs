@@ -96,6 +96,7 @@ impl AiRuntime {
         let effects = self.request_voice_refinement(text, session_id, locale);
         let mut frame = self.frame(VoiceOutcome::Applied, None, None);
         append_scheduler_effects(&mut frame, effects);
+        // The raw session is completed, but a pending provider request keeps this acknowledgement open.
         frame
     }
 

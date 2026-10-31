@@ -519,8 +519,8 @@ final class BundleCompatibilityTests: XCTestCase {
             at: repoRoot.appendingPathComponent("apple/macos/Sources/MacInputMethodApp/Info.plist"),
             to: plistDir.appendingPathComponent("Info.plist"))
         try FileManager.default.copyItem(
-            at: repoRoot.appendingPathComponent("apple/macos/Sources/MacInputMethodApp/LingxiHost.entitlements"),
-            to: plistDir.appendingPathComponent("LingxiHost.entitlements"))
+            at: repoRoot.appendingPathComponent("apple/macos/LingxiHost.entitlements"),
+            to: macos.appendingPathComponent("LingxiHost.entitlements"))
         // 复制本地化资源（build-input-method.sh 现在强制要求）
         let localizationSrc = repoRoot.appendingPathComponent("apple/macos/Sources/MacInputMethodApp/Localization")
         let localizationDst = plistDir.appendingPathComponent("Localization")

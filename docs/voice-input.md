@@ -24,7 +24,7 @@ Locale 是用户明确选择的 Apple Speech Locale。当前固定 replay 覆盖
 
 识别终稿首先形成 raw 文本。之后可以请求本地 Track C 精炼；精炼不可用、超时或失败时应回退到 raw 文本。精炼不走云端 ASR，不自动引入 Voice Track B continuation，也不修改用户已经确认的键盘输入。
 
-当前集成验证覆盖了精炼执行器的虚拟 750 ms deadline 和 raw fallback 计时。真实 Rust bridge 的精炼链路在基线 `767e173` 仍有已记录的 Tasks 1–9 集成缺陷：Rust 在接受 raw final 后返回的 refinement acknowledgement 被标成 terminal，并携带 Rust runtime generation（例如 `3`），而 Swift `VoiceEffectExecutor` 只接受当前 host take generation（例如 `1`）。Voice Host 会在 refiner 启动前完成 take，因此真实 bridge replay 将该问题记录为 known issue；Task 10 没有修改这些既有语义或运行时代码。修复需要先定义 host take identity 与 Rust runtime identity 的明确契约，再处理 terminal acknowledgement 的生命周期。
+当前集成验证覆盖了精炼执行器的虚拟 750 ms deadline 和 raw fallback 计时。真实 Rust bridge 的精炼链路现在区分 Rust runtime generation 与 Swift `VoiceTake` identity：`VoiceEffectExecutor` 以 request ID 和当前 take ID 验证请求，runtime generation 只用于 Rust provider 请求的匹配。Rust 在携带 pending provider request 的 refinement acknowledgement 上返回非 terminal 帧；refined delivery 完成后才发布一次终稿。精炼失败或超时仍回退到 raw 文本。
 
 ## 隐私
 

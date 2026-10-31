@@ -104,6 +104,7 @@ fn voice_refine_payload_is_only_valid_for_completed_session_with_raw_final() {
         frame_state(&completed_frame),
         VoiceState::Completed
     ));
+    assert!(!completed_frame.is_terminal());
     assert!(request(&completed_frame).is_some());
 
     let different_text = completed.apply_voice(voice_input(
@@ -155,4 +156,5 @@ fn voice_refine_payload_preserves_bcp47_locale() {
 
     assert_eq!(request.track(), Track::C);
     assert_eq!(request.locale(), Some("fr-FR"));
+    assert!(!frame.is_terminal());
 }

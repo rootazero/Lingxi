@@ -63,21 +63,18 @@ struct VoiceReplayTests {
     }
 
     @Test
-    func knownIssueRealBridgeRefinementMustReachExecutor() async throws {
-        let refiner = BlockingVoiceHostRefiner()
-        let replay = try VoiceReplay(refiner: refiner)
+    func realBridgeRefinementPublishesRefinedOutputOnce() async throws {
+        let replay = try VoiceReplay(refiner: VoiceHostTestRefiner(value: "refined text"))
         let session = try await replay.start()
         await session.setTail("raw fallback", start: 0)
         replay.host.stop()
-        try #require(await replayEventually { replay.host.state == .completed(text: nil) || refiner.gate.enteredCount > 0 })
-        // Base 767e173: pending refinement is terminal and carries a runtime generation
-        // rather than the host take generation. Keep Tasks 1–9 unchanged; do not hide this gap.
-        withKnownIssue("Base 767e173 refinement frame terminal/generation contract; see task-10-report.md") {
-            #expect(refiner.gate.enteredCount == 1)
-        }
-        replay.host.cancel()
-        await replay.provider.cancel()
-        refiner.gate.open()
+        try #require(await replayEventually { replay.host.state == .completed(text: "refined text") })
+        #expect(replay.output.texts == ["refined text"])
+        #expect(replay.bridge.inputs.contains {
+            if case .refine = $0.payload { return true }
+            return false
+        })
+        #expect(replay.bridge.frames.contains { $0.final == "refined text" && $0.finalSource == .refined && $0.terminal })
     }
 
     @Test

@@ -40,21 +40,40 @@ struct VoiceEffectExecutorTests {
     }
 
     @Test
-    func testProviderGenerationMismatchIsDropped() async {
+    func testProviderRuntimeGenerationIsIndependentFromTakeGeneration() async {
         let clock = ManualVoiceClock()
         let box = ExecutorResults()
         let take = makeVoiceTake()
         let executor = VoiceEffectExecutor(clock: clock, refiner: ExecutorRefiner(result: .success("ok")), timeoutMilliseconds: 100)
         executor.onResult = { box.results.append($0) }
+        let requestID = UUID()
         let request = VoiceProviderRequest(
-            requestID: UUID(), generation: take.generation + 1,
+            requestID: requestID, generation: take.generation + 2,
             localeIdentifier: "en-US", text: "x"
         )
         executor.execute([.providerRequest(request)], take: take)
-        try? await Task.sleep(for: .milliseconds(10))
-        #expect(box.results.isEmpty)
-        #expect(clock.sleeperCount == 0)
+        #expect(await eventually { box.results.count == 1 })
+        #expect(box.results.first?.requestID == requestID)
+        #expect(box.results.first?.status == .succeeded(text: "ok"))
     }
+
+    @Test
+    func testStaleTakeIDCannotDeliverAfterCurrentTakeChanges() async {
+        let clock = ManualVoiceClock()
+        let box = ExecutorResults()
+        let refiner = BlockingExecutorRefiner()
+        let first = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
+        let second = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
+        let executor = VoiceEffectExecutor(clock: clock, refiner: refiner, timeoutMilliseconds: 100)
+        executor.onResult = { box.results.append($0) }
+        executor.execute([.providerRequest(VoiceProviderRequest(requestID: UUID(), generation: 3, localeIdentifier: "en-US", text: "old"))], take: first)
+        executor.execute([.providerRequest(VoiceProviderRequest(requestID: UUID(), generation: 4, localeIdentifier: "en-US", text: "current"))], take: second)
+        refiner.gate.open()
+        #expect(await eventually { box.results.count == 1 })
+        #expect(box.results.first?.take == second)
+        executor.cancelAll()
+    }
+
     @Test
     func testProviderIdentityAndFailureCodeArePreserved() async {
         let clock = ManualVoiceClock()

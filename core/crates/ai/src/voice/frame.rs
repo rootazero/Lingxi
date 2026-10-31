@@ -26,6 +26,18 @@ pub struct VoiceFrame {
     pub summary: Option<SessionSummary>,
 }
 
+impl VoiceFrame {
+    /// A completed raw session remains open while a refinement provider request is pending.
+    #[must_use]
+    pub fn is_terminal(&self) -> bool {
+        self.state.is_terminal()
+            && !self
+                .effects
+                .iter()
+                .any(|effect| matches!(effect, VoiceEffect::ProviderRequest(_)))
+    }
+}
+
 /// 帧携带的副作用指令。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VoiceEffect {

@@ -37,7 +37,7 @@ class ReleaseGates(unittest.TestCase):
         app = self.repo / 'apple/macos/Sources/MacInputMethodApp'
         shutil.copytree(SCRIPTS.parent / 'Sources/MacInputMethodApp/Localization', app / 'Localization')
         shutil.copy2(SCRIPTS.parent / 'Sources/MacInputMethodApp/Info.plist', app / 'Info.plist')
-        shutil.copy2(SCRIPTS.parent / 'Sources/MacInputMethodApp/LingxiHost.entitlements', app / 'LingxiHost.entitlements')
+        shutil.copy2(SCRIPTS.parent / 'LingxiHost.entitlements', self.repo / 'apple/macos/LingxiHost.entitlements')
         shutil.copytree(SCRIPTS.parent / 'Sources/MacInputMethodApp/Resources', app / 'Resources')
         (self.repo / 'apple/macos/Package.swift').write_text('// fixture\n')
         header = self.repo / 'core/crates/ffi/include/lingxi_track_a.h'
@@ -224,7 +224,7 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
         path.write_bytes(original)
 
     def test_voice_entitlements_reject_missing_false_and_wrong_types_before_build(self):
-        path = self.repo / 'apple/macos/Sources/MacInputMethodApp/LingxiHost.entitlements'
+        path = self.repo / 'apple/macos/LingxiHost.entitlements'
         original = path.read_bytes()
         for key in ['com.apple.security.device.audio-input', 'com.apple.security.personal-information.speech-recognition']:
             for value in [None, False, 'true', 1]:
@@ -274,7 +274,7 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
         result = self.run_build()
         self.assertEqual(result.returncode, 0, result.stdout)
         bundle = self.manifest.parents[2]
-        source = self.repo / 'apple/macos/Sources/MacInputMethodApp/LingxiHost.entitlements'
+        source = self.repo / 'apple/macos/LingxiHost.entitlements'
         original = plistlib.loads(source.read_bytes())
         for key in original:
             for value in [None, False, 'true', 1]:

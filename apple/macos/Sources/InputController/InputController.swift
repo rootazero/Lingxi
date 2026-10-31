@@ -1558,7 +1558,9 @@ public final class InputController: IMKInputController {
         }
         resetNavigationContext()
         let pipeline = voicePipeline
-        MainActor.assumeIsolated { pipeline?.activate(client: client) }
+        // IMK 激活回调与 VoicePipeline 都只在主线程使用；sender 的 IMK 协议未标注 MainActor。
+        nonisolated(unsafe) let voiceClient = client
+        MainActor.assumeIsolated { pipeline?.activate(client: voiceClient) }
         // 上下文切换：取消上一窗口在途的「一键回复」（只取消，不读剪贴板）。
         nonisolated(unsafe) let quickReplyController = self
         MainActor.assumeIsolated { quickReplyController.cancelQuickReply() }

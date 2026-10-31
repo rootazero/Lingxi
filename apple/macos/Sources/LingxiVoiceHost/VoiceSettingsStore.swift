@@ -52,7 +52,7 @@ public final class VoiceSettingsStore {
     public static func canonicalLocaleIdentifier(_ identifier: String) -> String {
         let value = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return Locale.current.identifier }
-        return Locale.canonicalIdentifier(from: value)
+        return Locale.identifier(.bcp47, from: value)
     }
 
     public static func defaultFileURL() -> URL {

@@ -175,11 +175,13 @@ struct RustVoiceBridgeTests {
             return nil
         }.first)
         #expect(request.localeIdentifier == "en-US")
+        #expect(!refine.terminal)
 
         let refined = try bridge.deliver(VoiceProviderResult(take: take, requestID: request.requestID, localeIdentifier: "en-US", text: "refined text"))
         #expect(refined.raw == "raw text")
         #expect(refined.final == "refined text")
         #expect(refined.finalSource == .refined)
+        #expect(refined.terminal)
     }
 
     static func take() -> VoiceTake {

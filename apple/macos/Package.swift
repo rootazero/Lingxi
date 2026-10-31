@@ -73,6 +73,9 @@ let package = Package(
         .library(name: "LingxiHostSupport", targets: ["HostSupport"])
     ],
     targets: [
+        // 独立语音宿主：只依赖系统框架，不依赖任何 Lingxi 键盘 target。
+        .target(name: "LingxiVoiceHost", dependencies: []),
+
         // 平台无关的宿主基础设施：专用串行执行上下文、语义事件值类型、安全输入策略。
         .target(name: "HostSupport"),
 
@@ -121,6 +124,11 @@ let package = Package(
         // Task 7：依赖 AIHostBridge 以复用 AIRequestStamp / L2ModelIdentity / CloudL2WireLimit
         // 等 Track B/C typed 契约值类型。
         .target(name: "CloudAI", dependencies: ["AIHostBridge", "HostSupport"]),
+
+        .testTarget(
+            name: "LingxiVoiceHostTests",
+            dependencies: ["LingxiVoiceHost"]
+        ),
 
         // Track B/C（契约 §11.2）：typed AI DTO 与 typed↔transport codec；不直接调用 C。
         .target(

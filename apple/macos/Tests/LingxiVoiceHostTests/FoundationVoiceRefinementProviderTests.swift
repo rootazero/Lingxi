@@ -12,7 +12,9 @@ struct FoundationVoiceRefinementProviderTests {
             (source: "ก", result: "กაბ"),
             (source: "ა", result: "აกข"),
             (source: "ա", result: "աஅம"),
-            (source: "அ", result: "அաբ")
+            (source: "அ", result: "அաբ"),
+            (source: "กขคงจฉชซญฎฏฐฑฒณดต", result: "กขคงจฉชซญฎฏฐฑฒณดตA"),
+            (source: "กขคงจฉชซญฎฏฐฑฒณดต", result: "กขคงจฉชซญฎฏฐฑฒณดตა")
         ]
 
         for value in cases {

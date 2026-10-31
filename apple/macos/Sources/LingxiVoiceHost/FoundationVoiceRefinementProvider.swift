@@ -42,6 +42,11 @@ public struct FoundationVoiceRefinementProvider: VoiceRefining {
         guard resultScalars.contains(where: { sourceSet.contains($0.value) }) else {
             throw VoiceRefinementError.sourceNotPreserved
         }
+        let sourceScripts = Set(sourceScalars.compactMap(scriptName))
+        let resultScripts = Set(resultScalars.compactMap(scriptName))
+        guard !resultScripts.isDisjoint(with: sourceScripts), resultScripts.isSubset(of: sourceScripts) else {
+            throw VoiceRefinementError.sourceNotPreserved
+        }
         let sharedLength = longestCommonSubsequenceLength(sourceScalars, resultScalars)
         guard sharedLength * 2 >= max(sourceScalars.count, resultScalars.count) else {
             throw VoiceRefinementError.sourceNotPreserved
@@ -49,6 +54,18 @@ public struct FoundationVoiceRefinementProvider: VoiceRefining {
         guard resultScalars.count <= max(sourceScalars.count * 2, sourceScalars.count + 32) else {
             throw VoiceRefinementError.sourceNotPreserved
         }
+    }
+
+    private func scriptName(of scalar: Unicode.Scalar) -> String? {
+        guard CharacterSet.letters.contains(scalar) else { return nil }
+        if scalar.value <= 0x7F { return "LATIN" }
+        guard let name = String(scalar).applyingTransform(.toUnicodeName, reverse: false),
+              name.hasPrefix("\\N{"), name.hasSuffix("}"),
+              let script = name.dropFirst(3).dropLast().split(separator: " ").first else {
+            // Unnamed letters fail closed instead of sharing an "other" bucket.
+            return "UNKNOWN-\(scalar.value)"
+        }
+        return String(script)
     }
 
     private func longestCommonSubsequenceLength(

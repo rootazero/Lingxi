@@ -1,0 +1,145 @@
+import Foundation
+import LingxiVoiceHost
+
+@MainActor
+public protocol IMKVoicePermissionSource {
+    func permissionStatus() -> VoicePermissionStatus
+    func requestPermissions() async -> VoicePermissionStatus
+}
+
+@MainActor
+public protocol IMKVoiceTargetSource {
+    var targetRevision: UInt64 { get }
+    func currentTarget() -> VoiceTargetToken?
+    func isSecureInputEnabled() -> Bool
+}
+
+public extension IMKVoiceTargetSource {
+    var targetRevision: UInt64 { 0 }
+}
+
+public enum IMKVoiceStartRejection: Equatable, Sendable {
+    case secureInput
+    case permission(VoicePermissionStatus)
+    case noTarget
+}
+
+public enum IMKVoiceStartResult: Equatable, Sendable {
+    case started(VoiceTargetToken)
+    case rejected(IMKVoiceStartRejection)
+}
+
+public enum IMKVoiceTakeStatus: Equatable, Sendable {
+    case active
+    case secureInput
+    case targetChanged
+    case permissionRevoked
+    case permissionDenied
+    case permissionRestricted
+    case missingTarget
+    case stale
+}
+
+@MainActor
+public final class IMKVoiceEnvironment: VoiceEnvironment {
+    private let permissions: any IMKVoicePermissionSource
+    private let target: any IMKVoiceTargetSource
+    private var activeTake: VoiceTake?
+    private var boundTarget: VoiceTargetToken?
+    private var boundTargetRevision: UInt64 = 0
+    private var authorizedTake = false
+    private var takeInvalidated = false
+
+    public init(
+        permissions: any IMKVoicePermissionSource,
+        target: any IMKVoiceTargetSource
+    ) {
+        self.permissions = permissions
+        self.target = target
+    }
+
+    public func permissionStatus() -> VoicePermissionStatus {
+        permissions.permissionStatus()
+    }
+
+    public func requestPermissions() async -> VoicePermissionStatus {
+        await permissions.requestPermissions()
+    }
+
+    public func isSecureInputEnabled() -> Bool {
+        target.isSecureInputEnabled()
+    }
+
+    public func currentTarget() -> VoiceTargetToken? {
+        target.currentTarget()
+    }
+
+    public func beginTake(_ take: VoiceTake) async -> IMKVoiceStartResult {
+        guard !target.isSecureInputEnabled() else {
+            return .rejected(.secureInput)
+        }
+
+        let initialStatus = permissions.permissionStatus()
+        let permission = initialStatus == .notDetermined
+            ? await permissions.requestPermissions()
+            : initialStatus
+        guard permission == .authorized else {
+            return .rejected(.permission(permission))
+        }
+        guard !target.isSecureInputEnabled() else {
+            return .rejected(.secureInput)
+        }
+        guard let currentTarget = target.currentTarget() else {
+            return .rejected(.noTarget)
+        }
+
+        self.activeTake = take
+        boundTarget = currentTarget
+        boundTargetRevision = target.targetRevision
+        authorizedTake = true
+        takeInvalidated = false
+        return .started(currentTarget)
+    }
+
+    public func status(for take: VoiceTake) -> IMKVoiceTakeStatus {
+        guard activeTake == take, !takeInvalidated else {
+            return .stale
+        }
+        guard !target.isSecureInputEnabled() else {
+            takeInvalidated = true
+            return .secureInput
+        }
+        switch permissions.permissionStatus() {
+        case .authorized:
+            break
+        case .denied:
+            takeInvalidated = true
+            return authorizedTake ? .permissionRevoked : .permissionDenied
+        case .restricted:
+            takeInvalidated = true
+            return .permissionRestricted
+        case .notDetermined:
+            takeInvalidated = true
+            return .permissionRevoked
+        }
+        guard let currentTarget = target.currentTarget() else {
+            takeInvalidated = true
+            return .missingTarget
+        }
+        guard currentTarget == boundTarget, target.targetRevision == boundTargetRevision else {
+            takeInvalidated = true
+            return .targetChanged
+        }
+        return .active
+    }
+
+    public func cancelTake(_ take: VoiceTake) {
+        takeInvalidated = true
+        if activeTake == take {
+            activeTake = nil
+            boundTarget = nil
+            boundTargetRevision = 0
+            authorizedTake = false
+        }
+    }
+}

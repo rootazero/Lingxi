@@ -1094,7 +1094,7 @@ impl LxHostInner {
         self.commit_published_token(token_id)
     }
 
-    /// 上屏一枚已注册并 published 的 L2 token（Engine 侧一次性消费，不学习）。
+    /// 上屏一枚已注册并 published 的 L2 token（Engine 侧一次性消费，并按当前学习开关记录）。
     ///
     /// 调用者必须先完成自己的语义校验；本函数只负责「Engine 成功之后」的宿主收尾，
     /// 因此 Engine 失败时 host 侧 registry/overlay 保持不变（不会先 invalidate 再说）。
@@ -1102,9 +1102,10 @@ impl LxHostInner {
         &mut self,
         token_id: u64,
     ) -> Result<*const LxFrame, LxStatus> {
+        let learn = self.engine.learning_enabled();
         let engine_frame = self
             .engine
-            .select_l2_candidate(token_id)
+            .select_l2_candidate_with_learning(token_id, learn)
             .map_err(|_| LxStatus::StaleResult)?;
         // Engine 已消费 token；此后才失效 host 侧 registry/overlay 并推进 generation。
         self.invalidate_candidates();

@@ -104,15 +104,34 @@ impl Host {
         Self::with_dictionary(keys, engine::testkit::SAMPLE_TSV)
     }
     fn with_dictionary(keys: &str, dictionary: &str) -> Self {
+        Self::with_dictionary_inner(keys, dictionary, false).0
+    }
+    fn with_learning(keys: &str) -> (Self, tempfile::TempDir) {
+        Self::with_dictionary_inner(keys, engine::testkit::SAMPLE_TSV, true)
+    }
+    fn with_dictionary_inner(
+        keys: &str,
+        dictionary: &str,
+        learning: bool,
+    ) -> (Self, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sample.tsv");
         std::fs::write(&path, dictionary).unwrap();
         let path = path.to_str().unwrap();
+        let learn_dir = dir.path().join("learning");
+        if learning {
+            std::fs::create_dir(&learn_dir).unwrap();
+        }
+        let learn_dir_bytes = if learning {
+            bytes(learn_dir.to_str().unwrap().as_bytes())
+        } else {
+            bytes(&[])
+        };
         let cfg = LxHostConfig {
             size: size_of::<LxHostConfig>() as u32,
             version: LX_HOST_CONFIG_VERSION,
             dict_path: bytes(path.as_bytes()),
-            learn_dir: bytes(&[]),
+            learn_dir: learn_dir_bytes,
             page_size: 2,
             scheme: 0,
             jianpin_enabled: 1,
@@ -157,7 +176,7 @@ impl Host {
             .collect();
         inner.override_candidates_for_test(l1);
         inner.ensure_candidates().unwrap();
-        host
+        (host, dir)
     }
     #[allow(clippy::mut_from_ref)]
     fn inner(&self) -> &mut LxHostInner {
@@ -1131,6 +1150,26 @@ fn normal_candidate_invalidation_discards_published_overlay_tokens() {
     host.inner().invalidate_candidates();
     assert!(host.inner().l2_overlay.is_none());
     assert!(host.inner().engine.preview_l2_candidate(token).is_err());
+}
+
+#[test]
+fn select_l2_candidate_records_learning_when_enabled() {
+    let (host, _dir) = Host::with_learning("hao");
+    let stamp = host.prepare();
+    let result = host.result(&stamp, L2_ONLY_WORD);
+    assert_eq!(host.deliver(&result).0, LxStatus::Ok);
+    let token = host.inner().l2_overlay.as_ref().unwrap().token_ids[0];
+    let generation = host.inner().generation;
+    let mut out: *const crate::abi::LxFrame = ptr::null();
+
+    assert!(host.inner().engine.learning_enabled());
+    assert_eq!(host.inner().engine.learning_statistics().counts, 0);
+    assert_eq!(
+        unsafe { crate::ai_abi::lx_host_select_l2_candidate(host.0, token, generation, &mut out) },
+        LxStatus::Ok
+    );
+    assert!(!out.is_null());
+    assert_eq!(host.inner().engine.learning_statistics().counts, 1);
 }
 
 #[test]

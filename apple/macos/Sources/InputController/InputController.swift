@@ -11,6 +11,8 @@ import os.log
 import KeyEventNormalizer
 import RustHostBridge
 import RustHostBridgeFFI
+import LingxiVoiceHost
+import LingxiVoiceIMK
 
 internal enum StatisticsCommitKind: UInt32 {
     case candidate = 0
@@ -108,7 +110,7 @@ public final class InputController: IMKInputController {
     internal var statisticsExposureTracker = StatisticsExposureTracker()
     internal var statisticsDayCache: (day: UInt32, nextRefresh: Date)?
     private var inputEpoch: UInt64 = 0
-
+    private var voicePipeline: VoicePipeline?
 
     var session: ClientSession?
     /// 会话序号（只在创建 ``ClientSession`` 时递增，仅作 `sessionId`；
@@ -574,6 +576,9 @@ public final class InputController: IMKInputController {
 
         super.init(server: server, delegate: delegate, client: client)
 
+        let pipeline = MainActor.assumeIsolated { try? VoicePipeline() }
+        voicePipeline = pipeline
+
         preloadEnglishLexicon()
         // 加载配置
         loadConfiguration()
@@ -755,10 +760,34 @@ public final class InputController: IMKInputController {
         quickReply.target = self
         menu.addItem(quickReply)
         menu.addItem(.separator())
+        let voice = NSMenuItem(title: "Voice Input…", action: #selector(startVoice(_:)), keyEquivalent: "")
+        voice.target = self
+        voice.isEnabled = voicePipeline != nil
+        menu.addItem(voice)
+        let voiceSettings = NSMenuItem(title: "Voice Settings…", action: #selector(openVoiceSettings(_:)), keyEquivalent: "")
+        voiceSettings.target = self
+        voiceSettings.isEnabled = voicePipeline != nil
+        menu.addItem(voiceSettings)
+        menu.addItem(.separator())
         let preferences = NSMenuItem(title: "偏好设置…", action: #selector(openPreferences(_:)), keyEquivalent: "")
         preferences.target = self
         menu.addItem(preferences)
         return menu
+    }
+
+    @objc private func startVoice(_ sender: Any?) {
+        let pipeline = voicePipeline
+        MainActor.assumeIsolated { pipeline?.start() }
+    }
+
+    @objc private func openVoiceSettings(_ sender: Any?) {
+        let pipeline = voicePipeline
+        MainActor.assumeIsolated { pipeline?.showSettings() }
+    }
+
+    public func cancelVoice() {
+        let pipeline = voicePipeline
+        MainActor.assumeIsolated { pipeline?.cancel() }
     }
 
     /// 显式改写入口（Track C）：有界读取选区 → 结构证明 → 本地脱敏 → Rust 预览 → 用户确认 → 授权发送。
@@ -1528,6 +1557,10 @@ public final class InputController: IMKInputController {
             }
         }
         resetNavigationContext()
+        let pipeline = voicePipeline
+        // IMK 激活回调与 VoicePipeline 都只在主线程使用；sender 的 IMK 协议未标注 MainActor。
+        nonisolated(unsafe) let voiceClient = client
+        MainActor.assumeIsolated { pipeline?.activate(client: voiceClient) }
         // 上下文切换：取消上一窗口在途的「一键回复」（只取消，不读剪贴板）。
         nonisolated(unsafe) let quickReplyController = self
         MainActor.assumeIsolated { quickReplyController.cancelQuickReply() }
@@ -1621,6 +1654,8 @@ public final class InputController: IMKInputController {
     /// 固定顺序（§5）：发 Reset → 忽略返回帧 → 清 marked text → 隐藏面板 → 持久化。
     /// 全程**不做隐式提交**。
     public override func deactivateServer(_ sender: Any!) {
+        let pipeline = voicePipeline
+        MainActor.assumeIsolated { pipeline?.deactivate() }
         resetModifierTap()
         mixedASCIIComposition = nil
         shiftASCIIComposition = nil

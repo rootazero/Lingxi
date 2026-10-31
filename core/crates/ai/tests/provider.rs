@@ -97,7 +97,12 @@ fn unknown_duplicate_and_cancelled_requests_are_distinguished() {
         AiError::ProviderRequestNotFound { request_id: 999 }
     );
 
-    let request = issue(&mut runtime, text_entry(Source::Voice, "今天"), 1, 1_000);
+    let request = issue(
+        &mut runtime,
+        text_entry(Source::Clipboard, "今天"),
+        1,
+        1_000,
+    );
     runtime.deliver(success(&request, "下雨")).unwrap();
     // D8: completed record removed; dup deliver → NotFound
     assert_eq!(
@@ -107,7 +112,12 @@ fn unknown_duplicate_and_cancelled_requests_are_distinguished() {
         }
     );
 
-    let cancelled = issue(&mut runtime, text_entry(Source::Voice, "旧输入"), 2, 2_000);
+    let cancelled = issue(
+        &mut runtime,
+        text_entry(Source::Clipboard, "旧输入"),
+        2,
+        2_000,
+    );
     runtime.dispatch_at(text_entry(Source::Keyboard, " "), Generation::new(3), 2_100);
     // D8: Cancel effect removes record synchronously; cancelled request → NotFound
     assert_eq!(
@@ -123,7 +133,12 @@ fn unknown_duplicate_and_cancelled_requests_are_distinguished() {
 #[test]
 fn generation_must_match_before_visible_state_changes() {
     let mut runtime = AiRuntime::new(SchedulerConfig::default());
-    let request = issue(&mut runtime, text_entry(Source::Voice, "天气"), 10, 3_000);
+    let request = issue(
+        &mut runtime,
+        text_entry(Source::Clipboard, "天气"),
+        10,
+        3_000,
+    );
 
     let wrong_generation = ProviderResult::new(
         request.request_id(),
@@ -174,7 +189,7 @@ fn generation_must_match_before_visible_state_changes() {
         .expect("matching result should expose a continuation");
     assert_eq!(continuation.generation, request.generation());
     assert_eq!(continuation.text, "今天有雨");
-    assert_eq!(continuation.source, Source::Voice);
+    assert_eq!(continuation.source, Source::Clipboard);
     assert!(continuation.visible);
     assert_eq!(
         delivery.effects,
@@ -187,7 +202,7 @@ fn voice_track_b_delivery_survives_later_voice_generation_change() {
     let mut runtime = AiRuntime::new(SchedulerConfig::default());
     let request = issue(
         &mut runtime,
-        text_entry(Source::Voice, "语音预览"),
+        text_entry(Source::Clipboard, "语音预览"),
         7,
         1_000,
     );
@@ -215,7 +230,12 @@ fn voice_track_b_delivery_survives_later_voice_generation_change() {
 #[test]
 fn continuation_is_independent_output_and_space_never_accepts_it() {
     let mut runtime = AiRuntime::new(SchedulerConfig::default());
-    let request = issue(&mut runtime, text_entry(Source::Voice, "今天"), 20, 4_000);
+    let request = issue(
+        &mut runtime,
+        text_entry(Source::Clipboard, "今天"),
+        20,
+        4_000,
+    );
     let delivery = runtime.deliver(success(&request, "去公园吧")).unwrap();
 
     assert!(matches!(
@@ -471,7 +491,7 @@ fn request_identity_reclaims_registry_and_slot_on_success_failure_timeout_and_ca
         ("timed_out", ProviderStatus::TimedOut, None),
     ] {
         let mut runtime = AiRuntime::default();
-        let req = issue(&mut runtime, text_entry(Source::Voice, "in"), 1, 0);
+        let req = issue(&mut runtime, text_entry(Source::Clipboard, "in"), 1, 0);
         let delivery = runtime
             .deliver(ProviderResult::new(
                 req.request_id(),
@@ -514,7 +534,7 @@ fn request_identity_reclaims_registry_and_slot_on_success_failure_timeout_and_ca
             "{label}: dup deliver must be NotFound"
         );
         // 同 track 新请求可重新进入 slot
-        let req2 = issue(&mut runtime, text_entry(Source::Voice, "new"), 2, 200);
+        let req2 = issue(&mut runtime, text_entry(Source::Clipboard, "new"), 2, 200);
         let dup2 = ProviderResult::new(
             req2.request_id(),
             req2.generation(),
@@ -532,7 +552,7 @@ fn request_identity_reclaims_registry_and_slot_on_success_failure_timeout_and_ca
     // Cancel 路径：Keyboard TextEntry → TrackA invalidate_all 清除 B，session 被清空，
     // record 被 Cancel effect 移除，再次 deliver → NotFound（无 active session）
     let mut runtime = AiRuntime::default();
-    let req = issue(&mut runtime, text_entry(Source::Voice, "in"), 1, 0);
+    let req = issue(&mut runtime, text_entry(Source::Clipboard, "in"), 1, 0);
     runtime.dispatch_at(text_entry(Source::Keyboard, " "), Generation::new(2), 100);
     let dup = ProviderResult::new(
         req.request_id(),
@@ -546,7 +566,7 @@ fn request_identity_reclaims_registry_and_slot_on_success_failure_timeout_and_ca
         runtime.deliver(dup),
         Err(AiError::ProviderRequestNotFound { request_id: _ })
     ));
-    let req2 = issue(&mut runtime, text_entry(Source::Voice, "new"), 3, 300);
+    let req2 = issue(&mut runtime, text_entry(Source::Clipboard, "new"), 3, 300);
     let dup2 = ProviderResult::new(
         req2.request_id(),
         req2.generation(),
@@ -670,7 +690,11 @@ fn track_c_completion_allows_track_b_to_schedule() {
         .expect("C deliver must succeed");
 
     // 现在 Track B 可以调度
-    let e_b = runtime.dispatch_at(text_entry(Source::Voice, "B请求"), Generation::new(3), 200);
+    let e_b = runtime.dispatch_at(
+        text_entry(Source::Clipboard, "B请求"),
+        Generation::new(3),
+        200,
+    );
     assert!(
         e_b.iter()
             .any(|e| matches!(e, SchedulerEffect::WakeAt { .. })),
@@ -685,7 +709,7 @@ fn track_c_completion_allows_track_b_to_schedule() {
 #[test]
 fn track_b_failed_is_structured_delivery_outcome() {
     let mut runtime = AiRuntime::default();
-    let req = issue(&mut runtime, text_entry(Source::Voice, "in"), 1, 0);
+    let req = issue(&mut runtime, text_entry(Source::Clipboard, "in"), 1, 0);
     let delivery = runtime
         .deliver(ProviderResult::new(
             req.request_id(),
@@ -713,7 +737,7 @@ fn track_b_failed_is_structured_delivery_outcome() {
 #[test]
 fn track_b_timed_out_is_structured_delivery_outcome() {
     let mut runtime = AiRuntime::default();
-    let req = issue(&mut runtime, text_entry(Source::Voice, "in"), 1, 0);
+    let req = issue(&mut runtime, text_entry(Source::Clipboard, "in"), 1, 0);
     let delivery = runtime
         .deliver(ProviderResult::new(
             req.request_id(),

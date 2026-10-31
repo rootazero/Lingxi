@@ -39,6 +39,7 @@ pub enum VoicePayload {
     Committed(String),
     Finish,
     Final(String),
+    Refine { text: String, locale: String },
     Cancel,
     Fail(VoiceFailure),
     TimerFired { generation: Generation },

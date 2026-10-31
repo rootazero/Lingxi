@@ -386,7 +386,7 @@ fn voice_rewrite_result_after_new_session_is_stale_session() {
     rt.apply_voice(start(1));
     rt.apply_voice(voice_input(1, 2, 0, VoicePayload::Final("识别文本".into())));
     let refine_req = rt
-        .request_voice_refinement("识别文本".into(), ai::SessionId::new(1))
+        .request_voice_refinement("识别文本".into(), ai::SessionId::new(1), "und".to_owned())
         .into_iter()
         .find_map(|effect| match effect {
             SchedulerEffect::ProviderRequest(request) => Some(request),

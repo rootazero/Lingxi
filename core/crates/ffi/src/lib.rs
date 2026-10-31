@@ -19,6 +19,7 @@ pub mod decode;
 pub mod frame;
 pub mod host;
 pub mod slice;
+pub mod voice_abi;
 
 pub use abi::{
     LX_ABI_VERSION, LX_CAND_KIND_CHAR, LX_CAND_KIND_COMPLETION, LX_CAND_KIND_EMOJI,
@@ -55,3 +56,7 @@ pub use host::{
     lx_host_set_statistics_day, lx_host_set_view, lx_host_settings, lx_host_statistics,
 };
 pub use slice::SliceStore;
+pub use voice_abi::{
+    LX_VOICE_API_VERSION, LX_VOICE_MAX_PAYLOAD_BYTES, LX_VOICE_MAX_RESPONSE_BYTES, LxVoiceEnvelope,
+    LxVoiceHost, lx_voice_create, lx_voice_deliver, lx_voice_destroy, lx_voice_process,
+};

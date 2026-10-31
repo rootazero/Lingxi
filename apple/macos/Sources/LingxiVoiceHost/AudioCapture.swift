@@ -1,0 +1,566 @@
+import AVFAudio
+import Foundation
+
+public protocol AudioCapturing: Sendable {
+    func start(take: VoiceTake) throws -> AsyncStream<AudioSegment>
+    func stop() async
+    func cancel()
+    func backpressure(for take: VoiceTake) -> AudioBackpressure?
+}
+
+public protocol AudioCaptureSource: AnyObject {
+    var inputFormat: AVAudioFormat { get }
+    var bufferFrameCapacity: AVAudioFrameCount { get }
+
+    func installTap(
+        bufferSize: AVAudioFrameCount,
+        handler: @escaping (AVAudioPCMBuffer, AVAudioTime) -> Void
+    )
+    func removeTap()
+    func start() throws
+    func stop()
+}
+
+public protocol AudioRouteMonitoring: AnyObject {
+    var onInputRouteChange: (() -> Void)? { get set }
+    func start()
+    func stop()
+}
+
+public enum AudioCaptureError: Error, Equatable, Sendable {
+    case alreadyStarted
+    case noInput
+    case startFailed
+    case backpressure
+}
+
+private enum AudioTakeStopReason: Sendable {
+    case running
+    case requested
+    case cancelled
+    case backpressure
+    case failed
+}
+
+private final class AudioCaptureTake: @unchecked Sendable {
+    let generation: UInt64
+    let voiceTake: VoiceTake
+    let ring: AudioRingBuffer
+    let channel: BoundedAudioChannel
+    let continuation: AsyncStream<AudioSegment>.Continuation
+
+    private let stateLock = NSLock()
+    private var reason: AudioTakeStopReason = .running
+    private var graphStopped = false
+    private var streamFinished = false
+
+    init(
+        generation: UInt64,
+        voiceTake: VoiceTake,
+        ring: AudioRingBuffer,
+        channel: BoundedAudioChannel,
+        continuation: AsyncStream<AudioSegment>.Continuation
+    ) {
+        self.generation = generation
+        self.voiceTake = voiceTake
+        self.ring = ring
+        self.channel = channel
+        self.continuation = continuation
+    }
+
+    func receive(buffer: AVAudioPCMBuffer, time: AVAudioTime) {
+        // The callback performs only the bounded ring write. Cancelled old takes
+        // may still receive a final callback; the take owns this ring until its
+        // worker and late callbacks release it, so cancellation leaves it intact.
+        _ = ring.write(buffer: buffer, hostTime: time.hostTime)
+    }
+
+    func requestStop() {
+        stateLock.lock()
+        if case .running = reason { reason = .requested }
+        stateLock.unlock()
+    }
+
+    func cancel() {
+        stateLock.lock()
+        reason = .cancelled
+        stateLock.unlock()
+    }
+
+    func markBackpressure() {
+        stateLock.lock()
+        if case .running = reason { reason = .backpressure }
+        stateLock.unlock()
+    }
+
+    func markFailure() {
+        stateLock.lock()
+        if case .running = reason { reason = .failed }
+        stateLock.unlock()
+    }
+
+    func isRunning() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if case .running = reason { return true }
+        return false
+    }
+
+    func isCancelled() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if case .cancelled = reason { return true }
+        return false
+    }
+
+    func shouldDrain() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if case .requested = reason { return true }
+        return false
+    }
+
+    func isBackpressured() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if case .backpressure = reason { return true }
+        return false
+    }
+
+    func needsGraphCleanup() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        switch reason {
+        case .backpressure, .failed:
+            return true
+        case .running, .requested, .cancelled:
+            return false
+        }
+    }
+
+    func markGraphStoppedIfNeeded() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard !graphStopped else { return false }
+        graphStopped = true
+        return true
+    }
+
+    func finishStream() {
+        stateLock.lock()
+        guard !streamFinished else {
+            stateLock.unlock()
+            return
+        }
+        streamFinished = true
+        stateLock.unlock()
+        continuation.finish()
+    }
+}
+
+public final class AudioCapture: AudioCapturing, @unchecked Sendable {
+    public static let ringCapacity = 8
+    public static let convertedQueueCapacity = 4
+
+    private let source: AudioCaptureSource
+    private let converter: AudioConverting
+    private let routeMonitor: AudioRouteMonitoring
+    private let stateLock = NSLock()
+
+    private var activeTake: AudioCaptureTake?
+    private var worker: Task<Void, Never>?
+    private var nextGeneration: UInt64 = 0
+    private var terminalBackpressureTake: VoiceTake?
+
+    public init() {
+        let engine = AVAudioEngine()
+        self.source = AVAudioEngineCaptureSource(engine: engine)
+        self.converter = AudioFormatConverter()
+        self.routeMonitor = AVAudioEngineRouteMonitor(engine: engine)
+    }
+
+    public init(
+        source: AudioCaptureSource,
+        converter: AudioConverting,
+        routeMonitor: AudioRouteMonitoring
+    ) {
+        self.source = source
+        self.converter = converter
+        self.routeMonitor = routeMonitor
+    }
+
+    public func start(take: VoiceTake) throws -> AsyncStream<AudioSegment> {
+        let (stream, streamContinuation) = AsyncStream<AudioSegment>.makeStream(
+            bufferingPolicy: .bufferingOldest(Self.convertedQueueCapacity)
+        )
+        stateLock.lock()
+        guard activeTake == nil, worker == nil else {
+            stateLock.unlock()
+            streamContinuation.finish()
+            throw AudioCaptureError.alreadyStarted
+        }
+        guard source.inputFormat.channelCount > 0, source.inputFormat.sampleRate > 0 else {
+            stateLock.unlock()
+            streamContinuation.finish()
+            throw AudioCaptureError.noInput
+        }
+
+        nextGeneration &+= 1
+        let takeState = AudioCaptureTake(
+            generation: nextGeneration,
+            voiceTake: take,
+            ring: AudioRingBuffer(
+                format: source.inputFormat,
+                capacity: Self.ringCapacity,
+                frameCapacity: source.bufferFrameCapacity
+            ),
+            channel: BoundedAudioChannel(capacity: Self.convertedQueueCapacity),
+            continuation: streamContinuation
+        )
+        activeTake = takeState
+        terminalBackpressureTake = nil
+        stateLock.unlock()
+
+        source.installTap(bufferSize: source.bufferFrameCapacity) { [weak takeState] buffer, time in
+            takeState?.receive(buffer: buffer, time: time)
+        }
+        routeMonitor.onInputRouteChange = { [weak self, weak takeState] in
+            guard let takeState else { return }
+            Task { await self?.stop(take: takeState) }
+        }
+
+        do {
+            try source.start()
+            routeMonitor.start()
+        } catch {
+            cleanupStartFailure(take: takeState)
+            throw AudioCaptureError.startFailed
+        }
+
+        let task = Task { [weak self, takeState] in
+            guard let self else { return }
+            await self.runWorker(take: takeState)
+        }
+        stateLock.lock()
+        guard activeTake === takeState else {
+            stateLock.unlock()
+            task.cancel()
+            throw AudioCaptureError.startFailed
+        }
+        worker = task
+        stateLock.unlock()
+        return stream
+    }
+
+    public func stop() async {
+        guard let task = requestStopForCurrentTake() else { return }
+        await task.value
+    }
+
+    public func cancel() {
+        stateLock.lock()
+        guard let takeState = activeTake else {
+            stateLock.unlock()
+            return
+        }
+        let task = worker
+        takeState.cancel()
+        stopGraphLocked(for: takeState)
+        activeTake = nil
+        worker = nil
+        terminalBackpressureTake = nil
+        stateLock.unlock()
+
+        takeState.channel.discard()
+        takeState.finishStream()
+        task?.cancel()
+    }
+
+    public func backpressure(for take: VoiceTake) -> AudioBackpressure? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard terminalBackpressureTake == take else { return nil }
+        return AudioBackpressure()
+    }
+
+    private func stop(take: AudioCaptureTake) async {
+        let task = requestStop(for: take)
+        await task?.value
+    }
+
+    private func requestStopForCurrentTake() -> Task<Void, Never>? {
+        stateLock.lock()
+        let takeState = activeTake
+        stateLock.unlock()
+        guard let takeState else { return nil }
+        return requestStop(for: takeState)
+    }
+
+    private func requestStop(for take: AudioCaptureTake) -> Task<Void, Never>? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard activeTake === take, let task = worker else { return nil }
+        take.requestStop()
+        stopGraphLocked(for: take)
+        return task
+    }
+
+    private func cleanupStartFailure(take: AudioCaptureTake) {
+        stateLock.lock()
+        guard activeTake === take else {
+            stateLock.unlock()
+            return
+        }
+        stopGraphLocked(for: take)
+        activeTake = nil
+        worker = nil
+        stateLock.unlock()
+        take.finishStream()
+    }
+
+    private func stopGraphLocked(for take: AudioCaptureTake) {
+        guard take.markGraphStoppedIfNeeded() else { return }
+        routeMonitor.stop()
+        source.removeTap()
+        source.stop()
+    }
+
+    private func runWorker(take: AudioCaptureTake) async {
+        while !Task.isCancelled && take.isRunning() {
+            let processed = take.ring.processNext({ [weak self, weak take] buffer, sequence, hostTime in
+                guard let self, let take, !take.isCancelled() else { return }
+                self.convertAndDeliver(
+                    buffer: buffer,
+                    sequence: sequence,
+                    hostTime: hostTime,
+                    take: take
+                )
+            })
+            if take.ring.takeOverflow() {
+                take.markBackpressure()
+                break
+            }
+            if !processed {
+                try? await Task.sleep(nanoseconds: 1_000_000)
+            }
+        }
+
+        while !Task.isCancelled && take.shouldDrain() {
+            guard take.ring.processNext({ [weak self, weak take] buffer, sequence, hostTime in
+                guard let self, let take, !take.isCancelled() else { return }
+                self.convertAndDeliver(
+                    buffer: buffer,
+                    sequence: sequence,
+                    hostTime: hostTime,
+                    take: take
+                )
+            }) else {
+                break
+            }
+        }
+
+        finish(take: take)
+    }
+
+    private func convertAndDeliver(
+        buffer: AVAudioPCMBuffer,
+        sequence: UInt64,
+        hostTime: UInt64,
+        take: AudioCaptureTake
+    ) {
+        do {
+            let converted = try converter.convert(buffer)
+            guard !take.isCancelled() else { return }
+            let segment = AudioSegment(buffer: converted, sequence: sequence, hostTime: hostTime)
+            try take.channel.enqueue(segment)
+            while let segment = take.channel.dequeue() {
+                switch take.continuation.yield(segment) {
+                case .enqueued:
+                    continue
+                case .dropped, .terminated:
+                    take.markBackpressure()
+                    return
+                @unknown default:
+                    take.markBackpressure()
+                    return
+                }
+            }
+        } catch is AudioBackpressure {
+            take.markBackpressure()
+        } catch {
+            take.markFailure()
+        }
+    }
+
+    private func finish(take: AudioCaptureTake) {
+        stateLock.lock()
+        guard activeTake === take else {
+            stateLock.unlock()
+            return
+        }
+        let isBackpressured = take.isBackpressured()
+        if take.needsGraphCleanup() {
+            stopGraphLocked(for: take)
+        }
+        activeTake = nil
+        worker = nil
+        terminalBackpressureTake = isBackpressured ? take.voiceTake : nil
+        stateLock.unlock()
+        take.finishStream()
+    }
+}
+
+private final class AudioRingBuffer: @unchecked Sendable {
+    private final class Slot {
+        let buffer: AVAudioPCMBuffer
+        var occupied = false
+        var sequence: UInt64 = 0
+        var hostTime: UInt64 = 0
+
+        init(buffer: AVAudioPCMBuffer) {
+            self.buffer = buffer
+        }
+    }
+
+    private let slots: [Slot]
+    private let lock = NSLock()
+    private var writeIndex = 0
+    private var readIndex = 0
+    private var queued = 0
+    private var nextSequence: UInt64 = 0
+    private var overflowed = false
+
+    init(format: AVAudioFormat, capacity: Int, frameCapacity: AVAudioFrameCount) {
+        slots = (0..<capacity).map { _ in
+            Slot(buffer: AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCapacity)!)
+        }
+    }
+
+    @discardableResult
+    func write(buffer: AVAudioPCMBuffer, hostTime: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard queued < slots.count, !slots[writeIndex].occupied else {
+            overflowed = true
+            return false
+        }
+        let slot = slots[writeIndex]
+        guard buffer.frameLength <= slot.buffer.frameCapacity else { return false }
+        slot.buffer.frameLength = buffer.frameLength
+        let sourceList = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: buffer.audioBufferList))
+        let destinationList = UnsafeMutableAudioBufferListPointer(slot.buffer.mutableAudioBufferList)
+        guard sourceList.count == destinationList.count else { return false }
+        for index in sourceList.indices {
+            let source = sourceList[index]
+            guard source.mDataByteSize <= destinationList[index].mDataByteSize else { return false }
+            memcpy(destinationList[index].mData, source.mData, Int(source.mDataByteSize))
+            destinationList[index].mDataByteSize = source.mDataByteSize
+        }
+        slot.buffer.frameLength = buffer.frameLength
+        slot.sequence = nextSequence
+        slot.hostTime = hostTime
+        slot.occupied = true
+        nextSequence &+= 1
+        writeIndex = (writeIndex + 1) % slots.count
+        queued += 1
+        return true
+    }
+
+    func takeOverflow() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let result = overflowed
+        overflowed = false
+        return result
+    }
+
+    func processNext(_ body: (AVAudioPCMBuffer, UInt64, UInt64) -> Void) -> Bool {
+        lock.lock()
+        guard queued > 0, slots[readIndex].occupied else {
+            lock.unlock()
+            return false
+        }
+        let slot = slots[readIndex]
+        queued -= 1
+        readIndex = (readIndex + 1) % slots.count
+        lock.unlock()
+
+        body(slot.buffer, slot.sequence, slot.hostTime)
+
+        lock.lock()
+        slot.occupied = false
+        lock.unlock()
+        return true
+    }
+}
+
+public final class AVAudioEngineCaptureSource: AudioCaptureSource, @unchecked Sendable {
+    private let engine: AVAudioEngine
+    private var tapInstalled = false
+
+    public init(engine: AVAudioEngine = AVAudioEngine()) {
+        self.engine = engine
+    }
+
+    public var inputFormat: AVAudioFormat {
+        engine.inputNode.inputFormat(forBus: 0)
+    }
+
+    public var bufferFrameCapacity: AVAudioFrameCount { 1_024 }
+
+    public func installTap(
+        bufferSize: AVAudioFrameCount,
+        handler: @escaping (AVAudioPCMBuffer, AVAudioTime) -> Void
+    ) {
+        engine.inputNode.installTap(onBus: 0, bufferSize: bufferSize, format: nil, block: handler)
+        tapInstalled = true
+    }
+
+    public func removeTap() {
+        guard tapInstalled else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        tapInstalled = false
+    }
+
+    public func start() throws {
+        engine.prepare()
+        do {
+            try engine.start()
+        } catch {
+            throw AudioCaptureError.startFailed
+        }
+    }
+
+    public func stop() {
+        engine.stop()
+    }
+}
+
+public final class AVAudioEngineRouteMonitor: AudioRouteMonitoring, @unchecked Sendable {
+    private let engine: AVAudioEngine
+    private let notificationCenter: NotificationCenter
+    private var observer: NSObjectProtocol?
+    public var onInputRouteChange: (() -> Void)?
+
+    public init(engine: AVAudioEngine = AVAudioEngine(), notificationCenter: NotificationCenter = .default) {
+        self.engine = engine
+        self.notificationCenter = notificationCenter
+    }
+
+    public func start() {
+        observer = notificationCenter.addObserver(
+            forName: Notification.Name("AVAudioEngineConfigurationChangeNotification"),
+            object: engine,
+            queue: nil
+        ) { [weak self] _ in
+            self?.onInputRouteChange?()
+        }
+    }
+
+    public func stop() {
+        if let observer {
+            notificationCenter.removeObserver(observer)
+            self.observer = nil
+        }
+    }
+}

@@ -16,12 +16,26 @@ pub struct VoiceFrame {
     pub preview: Option<String>,
     /// 最终确认文本（存在时）。
     pub final_text: Option<FinalText>,
+    /// 精炼前经归一化的原始 final 文本（存在时）。
+    pub raw_text: Option<String>,
     /// 本帧携带的副作用指令；长度 ≤ `MAX_VOICE_EFFECTS`。
     pub effects: Vec<VoiceEffect>,
     /// 引擎对当前输入事件的处置结果。
     pub outcome: VoiceOutcome,
     /// 会话统计摘要；仅在终态帧有内容。
     pub summary: Option<SessionSummary>,
+}
+
+impl VoiceFrame {
+    /// A completed raw session remains open while a refinement provider request is pending.
+    #[must_use]
+    pub fn is_terminal(&self) -> bool {
+        self.state.is_terminal()
+            && !self
+                .effects
+                .iter()
+                .any(|effect| matches!(effect, VoiceEffect::ProviderRequest(_)))
+    }
 }
 
 /// 帧携带的副作用指令。
@@ -33,7 +47,7 @@ pub enum VoiceEffect {
         deadline_ms: u64,
     },
     /// 引擎请求宿主向 Provider 发起请求。
-    ProviderRequest(ProviderRequest),
+    ProviderRequest(Box<ProviderRequest>),
     /// 引擎请求宿主取消进行中的请求。
     CancelRequest {
         request_id: RequestId,

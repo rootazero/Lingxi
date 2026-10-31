@@ -258,7 +258,7 @@ proptest! {
         let mut runtime = AiRuntime::new(SchedulerConfig::default());
         let effects = runtime.dispatch_at(
             Intent::TextEntry {
-                source: Source::Voice,
+                source: Source::Clipboard,
                 text: "preview".to_owned(),
             },
             Generation::new(1),
@@ -357,7 +357,7 @@ fn property_harness_handles_a_minimal_sequence() {
         Operation::Dispatch {
             generation: 1,
             now_ms: 10,
-            source: Source::Voice,
+            source: Source::Clipboard,
             text: "ni".to_owned(),
         },
         Operation::Timer {

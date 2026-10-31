@@ -56,7 +56,6 @@ fn has_wake(effects: &[SchedulerEffect]) -> bool {
 #[test]
 fn default_config_uses_the_fixed_initial_windows() {
     let config = SchedulerConfig::default();
-    assert_eq!(config.voice_debounce_ms(), 75);
     assert_eq!(config.track_b_debounce_ms(), 100);
     assert_eq!(config.track_c_debounce_ms(), 300);
     assert_eq!(ai::VOICE_FINAL_TIMEOUT_MS, 2000);
@@ -88,7 +87,7 @@ fn track_c_keeps_one_pending_request_and_latest_replaces() {
 fn keyboard_track_a_propagates_generation_and_invalidates_pending_track_b() {
     let mut scheduler = AiRuntime::new(SchedulerConfig::default());
     let pending = scheduler.dispatch_at(
-        text_entry(Source::Voice, "待失效"),
+        text_entry(Source::Clipboard, "待失效"),
         Generation::new(7),
         3_000,
     );
@@ -111,10 +110,13 @@ fn keyboard_track_a_propagates_generation_and_invalidates_pending_track_b() {
 fn early_late_and_duplicate_timers_emit_at_most_one_request() {
     let config = SchedulerConfig::default();
     let mut scheduler = AiRuntime::new(config);
-    let scheduled =
-        scheduler.dispatch_at(text_entry(Source::Voice, "天气"), Generation::new(1), 5_000);
+    let scheduled = scheduler.dispatch_at(
+        text_entry(Source::Clipboard, "天气"),
+        Generation::new(1),
+        5_000,
+    );
     let (generation, deadline_ms) = wake(&scheduled);
-    assert_eq!(deadline_ms, 5_000 + config.voice_debounce_ms());
+    assert_eq!(deadline_ms, 5_000 + config.track_b_debounce_ms());
 
     assert!(!has_request(
         &scheduler.timer_fired(generation, deadline_ms - 1)
@@ -132,7 +134,7 @@ fn only_explicit_intents_route_to_track_c() {
 
     let mut voice_scheduler = AiRuntime::new(config);
     let voice = voice_scheduler.dispatch_at(
-        text_entry(Source::Voice, "普通听写"),
+        text_entry(Source::Clipboard, "普通听写"),
         Generation::new(1),
         6_000,
     );
@@ -177,7 +179,7 @@ fn explicit_track_c_outranks_later_replaceable_track_b_without_generation_change
     let (track_c_generation, track_c_deadline) = wake(&explicit);
 
     let later_track_b = scheduler.dispatch_at(
-        text_entry(Source::Voice, "新的 partial"),
+        text_entry(Source::Clipboard, "新的 partial"),
         Generation::new(21),
         7_050,
     );
@@ -251,7 +253,7 @@ fn a_new_track_b_generation_cancels_and_replaces_an_issued_request() {
     let mut scheduler = AiRuntime::new(config);
 
     let first = scheduler.dispatch_at(
-        text_entry(Source::Voice, "第一版"),
+        text_entry(Source::Clipboard, "第一版"),
         Generation::new(40),
         10_000,
     );
@@ -260,7 +262,7 @@ fn a_new_track_b_generation_cancels_and_replaces_an_issued_request() {
     let first_request = request(&first_ready).clone();
 
     let replacement = scheduler.dispatch_at(
-        text_entry(Source::Voice, "第二版"),
+        text_entry(Source::Clipboard, "第二版"),
         Generation::new(41),
         10_050,
     );
@@ -275,7 +277,7 @@ fn a_new_track_b_generation_cancels_and_replaces_an_issued_request() {
         )
     }));
     let (replacement_generation, replacement_deadline) = wake(&replacement);
-    assert_eq!(replacement_deadline, 10_050 + config.voice_debounce_ms());
+    assert_eq!(replacement_deadline, 10_050 + config.track_b_debounce_ms());
 
     let replacement_ready = scheduler.timer_fired(replacement_generation, replacement_deadline);
     let replacement_request = request(&replacement_ready);

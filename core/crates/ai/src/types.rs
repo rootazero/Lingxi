@@ -166,6 +166,7 @@ pub struct ProviderRequest {
     privacy: RequestPrivacy,
     operation: ProviderOperation,
     context: ContextWindow,
+    locale: Option<String>,
 }
 
 impl ProviderRequest {
@@ -187,7 +188,15 @@ impl ProviderRequest {
             privacy,
             operation,
             context,
+            locale: None,
         }
+    }
+
+    /// Sets the canonical BCP-47 locale on a text request.
+    #[must_use]
+    pub fn with_locale(mut self, locale: String) -> Self {
+        self.locale = Some(locale);
+        self
     }
 
     /// 旧文本/意图路径的便捷构造器：`operation` 为 `Text`，`context` 为空窗口。
@@ -265,6 +274,11 @@ impl ProviderRequest {
     #[must_use]
     pub const fn privacy(&self) -> RequestPrivacy {
         self.privacy
+    }
+
+    #[must_use]
+    pub fn locale(&self) -> Option<&str> {
+        self.locale.as_deref()
     }
 }
 

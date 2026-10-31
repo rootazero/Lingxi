@@ -24,6 +24,7 @@ learning.workspace = true
 statistics = { path = "../statistics" }
 # settings UI Task 6: fuzzy mask validation.
 pinyin.workspace = true
+serde_json = "1"
 
 [dev-dependencies]
 # 宿主测试用引擎 testkit 写样例词库，用 tempfile 建临时目录。

@@ -32,6 +32,11 @@ public final class InputMethodServer {
     /// 已注册的连接名。
     public var name: String { connectionName }
 
+    /// Cancels an active voice take when the app loses focus or shuts down.
+    public func cancelVoice() {
+        InputController.active?.cancelVoice()
+    }
+
     /// 底层 `IMKServer`（Task 4/5 需要时使用）。
     public var imkServer: IMKServer { server }
 }

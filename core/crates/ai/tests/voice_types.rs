@@ -127,7 +127,7 @@ fn voice_effect_provider_request() {
     let mut runtime = AiRuntime::default();
     let scheduled = runtime.dispatch_at(
         Intent::TextEntry {
-            source: Source::Voice,
+            source: Source::Clipboard,
             text: "hello".to_owned(),
         },
         Generation::new(1),
@@ -151,7 +151,7 @@ fn voice_effect_provider_request() {
             _ => None,
         })
         .expect("timer should issue a provider request");
-    let effect = VoiceEffect::ProviderRequest(request);
+    let effect = VoiceEffect::ProviderRequest(Box::new(request));
     assert!(matches!(effect, VoiceEffect::ProviderRequest(_)));
 }
 
@@ -165,6 +165,7 @@ fn voice_frame_constructs() {
         state: VoiceState::Idle,
         preview: None,
         final_text: None,
+        raw_text: None,
         effects: vec![],
         outcome: VoiceOutcome::Applied,
         summary: None,

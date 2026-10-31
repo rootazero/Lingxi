@@ -87,6 +87,8 @@ LEVELS_EN="${REPO_ROOT}/core/data/levels/levels-en.tsv"
 LEVELS_NOTICE="${REPO_ROOT}/core/data/levels/NOTICE-levels-en.txt"
 ENGLISH_RESOURCE_HEADER="# lingxi-english-resource-v2 key display frequency_milli frequency_source provenance categories"
 INFOPLIST_SRC="${PACKAGE_DIR}/Sources/MacInputMethodApp/Info.plist"
+ENTITLEMENTS_SRC="${PACKAGE_DIR}/LingxiHost.entitlements"
+VOICE_METADATA_VERIFIER="${SCRIPT_DIR}/verify-voice-metadata.py"
 ICON_RESOURCES_DIR="${PACKAGE_DIR}/Sources/MacInputMethodApp/Resources"
 APP_ICON_NAME="AppIcon.icns"
 MENUBAR_ICON_NAME="MenuBarIcon.tiff"
@@ -192,6 +194,8 @@ fi
 # 0) 前置检查：所有输入必须在场，否则明确失败（不静默降级）。
 # ---------------------------------------------------------------------------
 [[ -f "${INFOPLIST_SRC}" ]] || fail "缺少 Info.plist: ${INFOPLIST_SRC}"
+python3 "${VOICE_METADATA_VERIFIER}" usage "${INFOPLIST_SRC}" || fail "语音权限描述验证失败"
+python3 "${VOICE_METADATA_VERIFIER}" entitlements "${ENTITLEMENTS_SRC}" || fail "语音 entitlement 验证失败"
 [[ -f "${SEED_DICT}" ]] || fail "缺少 seed.lx: ${SEED_DICT}。请先在 core/ 运行 make seed"
 [[ -f "${SEED_NOTICE}" ]] || fail "缺少 NOTICE-seed.txt: ${SEED_NOTICE}。请先在 core/ 运行 make seed"
 if [[ -n "${FULL_DICT_DIR}" ]]; then
@@ -474,7 +478,7 @@ if [[ "${DO_SIGN}" -eq 1 ]]; then
   step "ad-hoc 签名"
   # 固定 4 KiB 页：与链接器签名一致，去签名后 Mach-O 头字节不变，manifest 的
   # executableUnsignedSha256 才能在签名后复核（默认 16 KiB 页会改动头部 2 字节）。
-  codesign --force --sign - --timestamp=none --pagesize 4096 "${APP_DIR}" >/dev/null \
+  codesign --force --sign - --timestamp=none --pagesize 4096 --entitlements "${ENTITLEMENTS_SRC}" "${APP_DIR}" >/dev/null \
     || fail "codesign 失败"
   codesign --verify --strict "${APP_DIR}" \
     || fail "签名校验失败"

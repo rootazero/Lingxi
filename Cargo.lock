@@ -277,6 +277,7 @@ dependencies = [
  "format",
  "learning",
  "pinyin",
+ "serde_json",
  "statistics",
  "tempfile",
 ]

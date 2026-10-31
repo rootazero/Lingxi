@@ -40,20 +40,13 @@ fn wake(frame: &ai::VoiceFrame) -> (Generation, u64) {
         .expect("frame must contain WakeAt")
 }
 
-fn request(frame: &ai::VoiceFrame) -> ProviderRequest {
-    frame
-        .effects
-        .iter()
-        .find_map(|effect| match effect {
-            VoiceEffect::ProviderRequest(request) => Some(request.clone()),
-            _ => None,
-        })
-        .expect("frame must contain ProviderRequest")
-}
-
 fn explicit_request(runtime: &mut AiRuntime, text: &str, session: u64) -> ProviderRequest {
     runtime
-        .request_voice_refinement(text.to_owned(), ai::SessionId::new(session))
+        .request_voice_refinement(
+            text.to_owned(),
+            ai::SessionId::new(session),
+            "und".to_owned(),
+        )
         .into_iter()
         .find_map(|effect| match effect {
             SchedulerEffect::ProviderRequest(request) => Some(request),
@@ -268,29 +261,11 @@ fn voice_stats_counts_hypotheses_audio_and_drop_classes() {
 fn voice_stats_counts_voice_provider_requests_cancels_failures_and_timeouts() {
     let mut cancelled = cloud_runtime();
     cancelled.apply_voice(start(1));
-    let hypothesis = cancelled.apply_voice(voice_input(
-        1,
-        2,
-        0,
-        VoicePayload::Hypothesis("预览".into()),
-    ));
-    let (generation, deadline_ms) = wake(&hypothesis);
-    let issued = cancelled.apply_voice(voice_input(
-        1,
-        3,
-        deadline_ms,
-        VoicePayload::TimerFired { generation },
-    ));
-    assert_eq!(request(&issued).track(), Track::B);
-    cancelled.apply_voice(voice_input(
-        1,
-        4,
-        deadline_ms,
-        VoicePayload::Final("终稿".into()),
-    ));
+    let _ = cancelled.apply_voice(voice_input(1, 2, 0, VoicePayload::Final("终稿".into())));
     let _ = explicit_request(&mut cancelled, "终稿", 1);
+    cancelled.set_privacy_context(secure_context());
     let stats = cancelled.voice_stats();
-    assert_eq!(stats.provider_requests, 2);
+    assert_eq!(stats.provider_requests, 1);
     assert_eq!(stats.provider_cancels, 1);
 
     let mut failed = cloud_runtime();

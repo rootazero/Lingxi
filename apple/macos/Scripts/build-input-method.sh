@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# build-input-method.sh — 构建 macOS 输入法及可双击安装/升级的标准 .pkg。
+# build-input-method.sh — 构建 macOS 输入法、标准 .pkg 和带说明/许可的分发 DMG。
 #
 # 为什么需要这个脚本（SwiftPM 契约缺口）：
 #   SwiftPM **没有** `.app` 产物类型——`Package.swift` 只能声明 executable / library。
@@ -18,7 +18,8 @@
 #        Lingxi.app/Contents/Resources/            ← seed.lx / NOTICE-seed.txt / english-words.tsv /
 #                                                      AppIcon.icns / MenuBarIcon.tiff
 #   3) `plutil -lint` 校验 plist，`codesign` 做 ad-hoc 签名（TIS 要求已签名 bundle）；
-#   4) 默认打包 `<dist>/Lingxi-<version>-<arch>.pkg`，仅安装到当前用户的输入法目录；
+#   4) 默认打包 `<dist>/Lingxi-<version>-<arch>.pkg` 和同名 `.dmg`；
+#      pkg 使用灵犀 Logo，DMG 带安装说明与许可，安装目标为当前用户的输入法目录；
 #      `--app-only` 留给开发调试，可选 `--install` 直接安装本机副本。
 #
 # 导航交付门禁（T10，全部在任何 `--install` 替换之前完成）：
@@ -50,8 +51,8 @@ usage() {
   --debug        用 SwiftPM 的 debug 配置构建（默认 release）
   --dist DIR     产物目录（默认 apple/macos/dist）
   --install      额外复制到 ~/Library/Input Methods/（默认仅构建安装包，不安装）
-  --app-only     仅构建开发用 .app，不生成 pkg
-  --no-sign      跳过 codesign，同时不生成 pkg（默认 ad-hoc 签名）
+  --app-only     仅构建开发用 .app，不生成 pkg/DMG
+  --no-sign      跳过 codesign，同时不生成 pkg/DMG（默认 ad-hoc 签名）
   --no-build     跳过 Rust/Swift build，只复用本工作树 gate 已登记的 receipt 与匹配产物
   --bin-dir DIR  指定可执行文件所在目录（默认取 swift build --show-bin-path；供测试隔离）
   --manifest     --no-build 时提供先前正常 build 产出的 manifest（receipt），可核对 commit / tree /
@@ -503,7 +504,7 @@ if [[ "${DO_BUILD}" -eq 1 && -z "$(release_dirty_status "${REPO_ROOT}")" ]]; the
 fi
 
 # ---------------------------------------------------------------------------
-# 4) 标准 Installer 产品包（只打包已通过来源与签名验证的 bundle，不执行安装）。
+# 4) 标准 Installer 产品包与分发 DMG（只打包已验证 bundle，不执行安装）。
 # ---------------------------------------------------------------------------
 if [[ "${DO_PACKAGE}" -eq 1 ]]; then
   VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${APP_DIR}/Contents/Info.plist")"
@@ -511,6 +512,9 @@ if [[ "${DO_PACKAGE}" -eq 1 ]]; then
   step "生成标准 pkg 安装包"
   bash "${SCRIPT_DIR}/make-installer-pkg.sh" "${APP_DIR}" "${DIST_DIR}/Lingxi-${VERSION}-${ARCH}.pkg" \
     || fail "pkg 安装包生成失败"
+  step "生成包含 pkg、安装说明与许可的 DMG"
+  bash "${SCRIPT_DIR}/make-installer-dmg.sh" "${APP_DIR}" "${DIST_DIR}/Lingxi-${VERSION}-${ARCH}.pkg" \
+    "${DIST_DIR}/Lingxi-${VERSION}-${ARCH}.dmg" || fail "分发 DMG 生成失败"
 fi
 
 # ---------------------------------------------------------------------------
@@ -559,5 +563,5 @@ if [[ "${DO_INSTALL}" -eq 1 ]]; then
   echo "已安装。在「系统设置 → 键盘 → 文字输入 → 输入法」中添加「Lingxi」，"
   echo "或注销/重新登录后由 TIS 重新扫描。"
 else
-  echo "未安装。双击 dist 中的 pkg 安装/升级；开发调试可使用 --app-only --install。"
+  echo "未安装。打开 dist 中的 DMG，双击其中的 pkg 安装/升级；开发调试可使用 --app-only --install。"
 fi

@@ -72,6 +72,16 @@ PY
 productbuild --distribution "${WORK}/Distribution.xml" --package-path "${WORK}" \
   --resources "${WORK}/resources" "${WORK}/Lingxi.pkg"
 pkgutil --payload-files "${WORK}/Lingxi.pkg" | grep -Fx './Library/Input Methods/Lingxi.app/Contents/Resources/AppIcon.icns' >/dev/null
+# Finder 的 pkg 文件图标存于资源叉；DMG 与后续复制必须保留这些元数据。
+/usr/bin/swift - "${WORK}/Lingxi.pkg" "${APP_DIR}/Contents/Resources/AppIcon.icns" <<'SWIFT'
+import AppKit
+
+guard let icon = NSImage(contentsOfFile: CommandLine.arguments[2]),
+      NSWorkspace.shared.setIcon(icon, forFile: CommandLine.arguments[1], options: []) else {
+    fputs("error: 无法给 pkg 设置灵犀图标\n", stderr)
+    exit(1)
+}
+SWIFT
 mv "${WORK}/Lingxi.pkg" "${OUTPUT}"
 echo "installer: ${OUTPUT}"
 echo "双击 pkg 安装/升级当前用户的灵犀；安装后注销并重新登录。"

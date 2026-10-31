@@ -8,7 +8,17 @@
 bash apple/macos/Scripts/build-input-method.sh
 ```
 
-默认生成 `apple/macos/dist/Lingxi-<版本>-<架构>.pkg`，这是交付给用户的标准 macOS Installer 安装包；`.app` 只是已签名的中间产物。双击 pkg 即可安装或覆盖升级当前用户的 `~/Library/Input Methods/Lingxi.app`，不需要手动拖拽。安装界面仅允许当前用户主目录，不会另装一份到系统级 `/Library/Input Methods`；没有安装脚本，不打包或改写用户配置、API key、个人词库与学习记录。安装完成后注销并重新登录，让系统加载新进程和图标。首次安装需在系统设置的键盘输入源中添加 Lingxi。
+默认生成 `apple/macos/dist/Lingxi-<版本>-<架构>.pkg` 和同名 `.dmg`。pkg 是标准 macOS Installer 安装包；DMG 是交付文件，根目录含带灵犀 Logo 的 pkg、`README-安装说明.txt` 和“许可与来源”文件夹。`.app` 是已签名的中间产物。安装说明中的版本、最低系统、架构、词库类型和提交取自本次 bundle，许可目录复制 bundle 中的全部 `NOTICE-*.txt`，不依赖旧 DMG 或手动补文件。
+
+双击 DMG 内的 pkg 即可安装或覆盖升级当前用户的 `~/Library/Input Methods/Lingxi.app`，不需要手动拖拽。安装界面仅允许当前用户主目录，不会另装一份到系统级 `/Library/Input Methods`；没有安装脚本，不打包或改写用户配置、API key、个人词库与学习记录。安装完成后注销并重新登录，让系统加载新进程和图标。首次安装需在系统设置的键盘输入源中添加“灵犀”。
+
+构建完整词库版时，指定包含 `base.lx`、`domain.lx` 及各自 NOTICE 的正式资源目录：
+
+```sh
+bash apple/macos/Scripts/build-input-method.sh --full-dictionaries core/data/out
+```
+
+pkg 文件的 Finder 图标与 App 共用 `AppIcon.icns`。构建通过系统 `NSWorkspace.setIcon` 设置文件图标；这依赖资源叉和 FinderInfo。DMG 的暂存拷贝使用保留元数据的 `ditto`，HFS+ 磁盘映像保留图标；对外优先分发 DMG。单独复制 pkg 也应使用 `ditto --rsrc --extattr`，只传文件字节或剥离扩展属性会丢失自定义图标。
 
 组件使用稳定的 package ID `com.lingxi.inputmethod.TrackA.pkg`；版本来自 `CFBundleShortVersionString`。禁止按 bundle ID 重定位，并采用整包 `upgrade` 覆盖，移除旧 bundle 的残留文件；允许相同版本重装以更新资源。可用 `--app-only` 仅组装开发用 bundle，用 `--app-only --install` 走原有本机安装事务。`--no-sign` 隐含 `--app-only`；发布 pkg 需要干净工作树与已验证签名，`--allow-dirty` 只放行开发 bundle。
 
@@ -67,7 +77,7 @@ receipt 原样保留，不重新 emit、不给未知 binary 补发来源；独�
 ## 隔离回归测试
 
 ```sh
-bash -n apple/macos/Scripts/{build-input-method,make-installer-pkg,verify-navigation-bundle,release-gates,test-build-install-gates}.sh
+bash -n apple/macos/Scripts/{build-input-method,make-installer-pkg,make-installer-dmg,verify-navigation-bundle,release-gates,test-build-install-gates}.sh
 bash apple/macos/Scripts/test-build-install-gates.sh
 ```
 
@@ -75,6 +85,6 @@ bash apple/macos/Scripts/test-build-install-gates.sh
 测试只在临时 Git 仓库中构造真实 Mach-O/ar 与 ad-hoc 签名，Cargo/Swift 编译使用 stub；
 实际 wrapper/双锁/guard 仍执行，测试子进程以 `vm_stat` stub 提供稳定内存数据。
 所有安装请求均显式设置 `LINGXI_INSTALL_ROOT` 为临时目录，不访问用户输入法目录。
-测试还会用真实 `pkgbuild` / `productbuild` 生成并展开 pkg，核对安装域、稳定标识、覆盖规则，以及包内文件与已签名 bundle 逐字节一致；同时覆盖 SVG 改变但未导出 ICNS 的提前失败。测试不会运行 Installer，也不把包结构验证称为实际用户安装/升级验收。
+测试还会用真实 `pkgbuild` / `productbuild` 生成并展开 pkg，核对安装域、稳定标识、覆盖规则，以及包内文件与已签名 bundle 逐字节一致；再用真实 `hdiutil` 构建并只读挂载 DMG，检查 pkg 自定义图标标记和资源叉保留、安装说明及全部 NOTICE 与本次 bundle 一致。同时覆盖 SVG 改变但未导出 ICNS 的提前失败。测试不会运行 Installer，也不把包结构验证称为实际用户安装/升级验收。
 
 不以此测试宣称生产 Rust/Swift 全量构建或 IMK 运行验收通过。

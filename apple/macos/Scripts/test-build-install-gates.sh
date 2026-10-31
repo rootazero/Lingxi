@@ -184,6 +184,10 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
         self.assertEqual(result.returncode, 0, result.stdout)
         packages = list((self.repo / 'apple/macos/dist').glob('Lingxi-*.pkg'))
         self.assertEqual(len(packages), 1, result.stdout)
+        finder_info = bytes.fromhex(self.cmd(['/usr/bin/xattr', '-px', 'com.apple.FinderInfo', str(packages[0])]))
+        self.assertTrue(int.from_bytes(finder_info[8:10], 'big') & 0x0400)
+        icon_fork = Path(str(packages[0]) + '/..namedfork/rsrc').read_bytes()
+        self.assertGreater(len(icon_fork), 0)
         expanded = self.root / 'expanded'
         self.cmd(['pkgutil', '--expand-full', str(packages[0]), str(expanded)])
         distribution = ElementTree.parse(expanded / 'Distribution').getroot()
@@ -226,6 +230,32 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
             if path.is_file():
                 self.assertEqual(path.read_bytes(), (bundled / path.relative_to(original)).read_bytes())
         self.cmd([REAL_CODESIGN, '--verify', '--deep', '--strict', str(bundled)])
+        image = packages[0].with_suffix('.dmg')
+        self.assertTrue(image.is_file(), result.stdout)
+        mounted = self.root / 'mounted'
+        mounted.mkdir()
+        self.cmd(['hdiutil', 'attach', '-readonly', '-nobrowse', '-mountpoint', str(mounted), str(image)])
+        try:
+            self.assertEqual(sorted(p.name for p in mounted.iterdir() if not p.name.startswith('.')),
+                             sorted([packages[0].name, 'README-安装说明.txt', '许可与来源']))
+            installed_package = mounted / packages[0].name
+            self.assertEqual(installed_package.read_bytes(), packages[0].read_bytes())
+            self.assertEqual(Path(str(installed_package) + '/..namedfork/rsrc').read_bytes(), icon_fork)
+            mounted_info = bytes.fromhex(self.cmd(['/usr/bin/xattr', '-px', 'com.apple.FinderInfo', str(installed_package)]))
+            self.assertTrue(int.from_bytes(mounted_info[8:10], 'big') & 0x0400)
+            notices = sorted(p.name for p in self.manifest.parent.glob('NOTICE-*.txt'))
+            self.assertEqual(sorted(p.name for p in (mounted / '许可与来源').iterdir()), notices)
+            for name in notices:
+                self.assertEqual((mounted / '许可与来源' / name).read_bytes(), (self.manifest.parent / name).read_bytes())
+            readme = (mounted / 'README-安装说明.txt').read_text()
+            self.assertIn(packages[0].name, readme)
+            self.assertIn('0.1.0', readme)
+            self.assertIn('macOS 26.0', readme)
+            self.assertIn('~/Library/Input Methods/Lingxi.app', readme)
+            self.assertIn('无需管理员授权', readme)
+            self.assertIn(self.git('rev-parse', 'HEAD').strip(), readme)
+        finally:
+            self.cmd(['hdiutil', 'detach', '-quiet', str(mounted)])
         self.assert_old()  # Packaging never installs into the live user directory.
 
     def test_full_dictionaries_are_copied_hashed_and_verified(self):

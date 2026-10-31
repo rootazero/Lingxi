@@ -158,6 +158,8 @@ public final class VoiceHost {
                 fail(reason: "model_unavailable")
                 return
             }
+            await capture.stop()
+            guard isCurrent(take) else { return }
             let audio = try capture.start(take: take)
             guard isCurrent(take) else { return }
             let events = try await provider.start(take: take, locale: Locale(identifier: settings.selectedLocaleIdentifier), audio: audio)

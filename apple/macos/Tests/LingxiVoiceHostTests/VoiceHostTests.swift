@@ -89,12 +89,16 @@ final class VoiceHostTestCapture: AudioCapturing, @unchecked Sendable {
     var stops = 0
     var cancels = 0
     var startError: SpeechFailure?
+    var stopGate: TestGate?
     func start(take: VoiceTake) throws -> AsyncStream<AudioSegment> {
         starts += 1
         if let startError { throw startError }
         return AsyncStream { _ in }
     }
-    func stop() async { stops += 1 }
+    func stop() async {
+        if let stopGate { await stopGate.wait() }
+        stops += 1
+    }
     func cancel() { cancels += 1 }
     func backpressure(for take: VoiceTake) -> AudioBackpressure? { nil }
 }
@@ -343,6 +347,26 @@ struct VoiceHostTests {
         #expect(capture.cancels > 0)
         #expect(await eventually { capture.stops > 0 })
         #expect(await provider.cancelCount > 0)
+    }
+    @Test
+    func testRapidRestartWaitsForCaptureStopBeforeStartingNewTake() async throws {
+        let provider = VoiceHostTestProvider()
+        let capture = VoiceHostTestCapture()
+        let host = makeHost(capture: capture, provider: provider)
+        host.start()
+        #expect(await eventually { await provider.started })
+        let oldTake = await provider.take!
+        let stopGate = TestGate()
+        capture.stopGate = stopGate
+        host.start()
+        #expect(await eventually { stopGate.enteredCount > 0 })
+        #expect(capture.starts == 1)
+        await provider.emit(.final(oldTake, "旧文本"), for: oldTake)
+        try? await Task.sleep(for: .milliseconds(10))
+        #expect(capture.starts == 1)
+        stopGate.open()
+        #expect(await eventually { capture.starts == 2 })
+        #expect(host.currentTake != oldTake)
     }
     @Test
     func testOldTakeCannotPublishAfterRapidRestart() async throws {

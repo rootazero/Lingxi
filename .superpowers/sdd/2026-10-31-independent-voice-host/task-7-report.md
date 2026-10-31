@@ -2,7 +2,7 @@
 
 ## Status
 
-Implemented and committed in the original Task 7 commit, then hardened for review blockers. The review-fix commit is `fix(voice): preserve raw fallback and restart isolation`.
+Implemented and committed in the original Task 7 commit, then hardened for review blockers. The review-fix commit is `b37118e fix(voice): preserve raw fallback and restart isolation`. The capture handoff follow-up is `fix(voice): coordinate capture handoff` and is committed after the validations below.
 
 ## RED
 
@@ -16,7 +16,7 @@ The review pass added regressions for raw fallback with refinement enabled, time
 
 Raw fallback now bypasses refinement. Failure and timeout fallback stop active work promptly, cancel capture/provider activity, publish at most once, and preserve the intended completed or failed terminal state. Nonterminal final frames no longer publish directly; normal publication is driven by terminal bridge frames, with bridge errors handled as explicit fallback failures.
 
-Restart invalidates the old take immediately. Cleanup for the old provider and capture runs asynchronously and does not block creation or scheduling of the new take. Late events, timers, provider results, and publication results are rejected by take and generation checks.
+Restart invalidates the old take immediately. Cleanup for the old provider runs asynchronously and does not block creation or scheduling of the new take. Before any current take calls `capture.start(take:)`, it awaits the shared capture's idempotent `stop()` and rechecks take identity. This prevents a rapid restart from starting capture while the previous capture teardown is still in progress; a cancelled old run cannot pass the identity check and restart capture later.
 
 The finalization fallback keeps the latest valid full hypothesis in arrival order when it contains the committed prefix, then falls back to committed text. It does not use lexicographic ordering. Empty final text produces no output.
 
@@ -37,11 +37,11 @@ Task 8 files and `Package.swift` were not modified.
 
 ## Tests
 
-- `cd apple/macos && swift test --filter 'VoiceHostTests|VoiceEffectExecutorTests'` — 70 tests passed in 9 suites.
-- `cd apple/macos && swift test --filter '^LingxiVoiceHostTests\\.'` — 70 tests passed in 9 suites, covering the complete `LingxiVoiceHostTests` target.
-- `git diff --check` — passed before the review-fix commit.
+- `cd apple/macos && swift test --filter 'VoiceHostTests|VoiceEffectExecutorTests'` — 71 tests passed in 9 suites.
+- `cd apple/macos && swift test --filter '^LingxiVoiceHostTests\\.'` — 71 tests passed in 9 suites, covering the complete `LingxiVoiceHostTests` target.
+- `git diff --check` — passed before the capture-handoff commit.
 
-The deterministic tests cover raw publication, automatic refinement, refinement failure and timeout fallback, raw fallback while refinement is enabled, finalizing timeout fallback from hypothesis and committed text, empty final suppression, latest valid hypothesis arrival order, cancellation during finalizing/refinement/publishing, backpressure cleanup, rapid restart isolation, timer replacement, provider identity and generation validation, timeout races, and cancelled requests.
+The deterministic tests cover raw publication, automatic refinement, refinement failure and timeout fallback, raw fallback while refinement is enabled, finalizing timeout fallback from hypothesis and committed text, empty final suppression, latest valid hypothesis arrival order, cancellation during finalizing/refinement/publishing, backpressure cleanup, rapid restart capture handoff with gated stop, timer replacement, provider identity and generation validation, timeout races, and cancelled requests.
 
 ## Risks and validation limits
 

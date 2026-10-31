@@ -1,7 +1,7 @@
 import AVFAudio
 import Foundation
 
-public protocol AudioCapturing {
+public protocol AudioCapturing: Sendable {
     func start(take: VoiceTake) throws -> AsyncStream<AudioSegment>
     func stop() async
     func cancel()

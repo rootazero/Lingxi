@@ -7,7 +7,7 @@ public protocol SpeechAssetInventory: Sendable {
     func download(locale: Locale) async throws -> SpeechModelStatus
 }
 
-public final class AppleSpeechAssetInventory: SpeechAssetInventory, @unchecked Sendable {
+public struct AppleSpeechAssetInventory: SpeechAssetInventory {
     public init() {}
 
     public func canonicalLocale(for locale: Locale) async -> Locale? {

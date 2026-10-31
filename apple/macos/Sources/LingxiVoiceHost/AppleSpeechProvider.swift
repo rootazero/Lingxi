@@ -1,28 +1,51 @@
 import Foundation
 
+/// Native Apple Speech provider. One take at a time; each take gets its own event stream with no
+/// shared replay. Every await is followed by an identity check (take + generation), so a cancelled
+/// or superseded take can never activate, finalize, or publish again.
 public actor AppleSpeechProvider: SpeechProvider {
+    private enum TakePhase {
+        case running
+        case stopping
+        case finalizing
+    }
+
+    private struct StartingTake {
+        let take: VoiceTake
+        let generation: UInt64
+        var task: Task<any SpeechRecognitionSession, Error>?
+    }
+
     private struct ActiveTake {
         let take: VoiceTake
+        let generation: UInt64
         let session: any SpeechRecognitionSession
         let continuation: AsyncStream<SpeechEvent>.Continuation
-        let resultTask: Task<Void, Never>
-        var stopRequested = false
-        var finalSegments: [UInt64: String] = [:]
-        var volatileSegments: [UInt64: String] = [:]
+        var resultTask: Task<Void, Never>?
+        var phase = TakePhase.running
+        var resultFailure: SpeechFailure?
+        var transcript = SpeechTranscript()
         var lastPreview = ""
         var lastStable = ""
     }
 
+    /// Bounded per-take event buffer. `bufferingNewest` may evict obsolete preview/stable events for
+    /// a slow consumer, but the single terminal event is always the newest yield, so it is retained.
+    static let eventBufferLimit = 64
+
     private let backend: any SpeechRecognitionBackend
     private let modelController: SpeechModelController
-    private let audioCapture: AudioCaptureAdapter?
+    private let audioCapture: (any AudioCapturing)?
     private var activeTake: ActiveTake?
-    private var lifecycle: UInt64 = 0
+    private var startingTake: StartingTake?
+    private var preparedLocaleIdentifier: String?
+    private var prepareGeneration: UInt64 = 0
+    private var startGeneration: UInt64 = 0
 
     public init(
         backend: any SpeechRecognitionBackend = AppleSpeechRecognitionBackend(),
         modelController: SpeechModelController = SpeechModelController(),
-        audioCapture: AudioCaptureAdapter? = nil
+        audioCapture: (any AudioCapturing)? = nil
     ) {
         self.backend = backend
         self.modelController = modelController
@@ -33,19 +56,35 @@ public actor AppleSpeechProvider: SpeechProvider {
         activeTake != nil
     }
 
+    var isStarting: Bool {
+        startingTake != nil
+    }
+
+    /// Resolves the canonical locale and ensures its offline model is installed.
+    /// Cancel invalidates publication of an in-flight prepare (it throws `.cancelled`). A shared
+    /// AssetInventory download that already began is system-owned and may still complete afterwards;
+    /// that only installs the model and never activates a take.
     public func prepare(locale: Locale) async throws -> SpeechModelStatus {
-        let lifecycle = self.lifecycle
+        prepareGeneration &+= 1
+        let generation = prepareGeneration
         guard let canonical = await modelController.canonicalLocale(for: locale) else {
+            guard prepareGeneration == generation else { throw SpeechFailure.cancelled }
             return .unavailable(reason: "unsupported locale")
         }
         let modelStatus = try await modelController.prepare(locale: canonical)
-        guard self.lifecycle == lifecycle else { throw SpeechFailure.cancelled }
+        guard prepareGeneration == generation else { throw SpeechFailure.cancelled }
         guard modelStatus == .ready else { return modelStatus }
         let backendStatus = try await backend.prepare(locale: canonical)
-        guard self.lifecycle == lifecycle else { throw SpeechFailure.cancelled }
+        guard prepareGeneration == generation else { throw SpeechFailure.cancelled }
+        if backendStatus == .ready {
+            preparedLocaleIdentifier = canonical.identifier
+        }
         return backendStatus
     }
 
+    /// Precondition: `prepare(locale:)` returned `.ready` for an equivalent locale; otherwise this
+    /// throws `.modelUnavailable` without starting the native analyzer. A newer `start` supersedes an
+    /// in-flight one; the superseded call throws `.cancelled` and its native session is cancelled.
     public func start(
         take: VoiceTake,
         locale: Locale,
@@ -54,166 +93,243 @@ public actor AppleSpeechProvider: SpeechProvider {
         guard activeTake == nil else {
             throw SpeechFailure.internalError(reason: "speech take already active")
         }
-        guard let canonical = await modelController.canonicalLocale(for: locale) else {
+        startingTake?.task?.cancel()
+        startGeneration &+= 1
+        let generation = startGeneration
+        startingTake = StartingTake(take: take, generation: generation)
+
+        let canonical = await modelController.canonicalLocale(for: locale)
+        guard isCurrentStart(generation) else { throw SpeechFailure.cancelled }
+        guard let canonical, preparedLocaleIdentifier == canonical.identifier else {
+            startingTake = nil
             throw SpeechFailure.modelUnavailable
         }
 
-        let session: any SpeechRecognitionSession
-        do {
-            session = try await backend.start(locale: canonical, audio: audio)
-        } catch {
-            throw mapFailure(error)
+        let backend = backend
+        let startTask = Task<any SpeechRecognitionSession, Error> {
+            try await backend.start(locale: canonical, audio: audio)
         }
-
-        let (events, continuation) = AsyncStream<SpeechEvent>.makeStream(
-            bufferingPolicy: .bufferingOldest(64)
-        )
-        let resultTask = Task { [weak self, session] in
-            guard let self else { return }
-            await self.consumeResults(take: take, session: session, continuation: continuation)
+        startingTake?.task = startTask
+        let started = await startTask.result
+        guard isCurrentStart(generation) else {
+            if case let .success(session) = started {
+                await session.cancelAndFinishNow()
+            }
+            throw SpeechFailure.cancelled
         }
-        activeTake = ActiveTake(
-            take: take,
-            session: session,
-            continuation: continuation,
-            resultTask: resultTask
-        )
-        return events
+        startingTake = nil
+        guard case let .success(session) = started else {
+            if case let .failure(error) = started { throw mapFailure(error) }
+            throw SpeechFailure.internalError(reason: "speech start failed")
+        }
+        return activate(take: take, generation: generation, session: session)
     }
 
+    /// Stops input, drains accepted audio, finalizes the analyzer, drains results, then publishes
+    /// exactly one take-level `.final`. A second stop, or a stop after cancel, is a no-op.
     public func stop() async {
-        guard var active = activeTake else { return }
-        active.stopRequested = true
+        guard var active = activeTake, active.phase == .running else { return }
+        let take = active.take
+        let generation = active.generation
+        active.phase = .stopping
         activeTake = active
-        await audioCapture?.stop()
 
-        do {
-            try await active.session.finalizeAndFinishThroughEndOfInput()
-            await active.resultTask.value
-            guard let current = activeTake, current.take == active.take else { return }
-            let finalText = aggregateText(current)
-            current.continuation.yield(.final(current.take, finalText))
-            current.continuation.finish()
-            activeTake = nil
-        } catch {
-            guard let current = activeTake, current.take == active.take else { return }
-            current.continuation.yield(.failed(current.take, mapFailure(error)))
-            current.continuation.finish()
-            activeTake = nil
+        await audioCapture?.stop()
+        guard var stopping = currentActive(take: take, generation: generation) else { return }
+        stopping.phase = .finalizing
+        activeTake = stopping
+
+        let finalized = await finalize(stopping.session)
+        guard currentActive(take: take, generation: generation) != nil else { return }
+        if case let .failure(failure) = finalized {
+            await fail(take: take, generation: generation, failure: failure)
+            return
         }
+        await currentActive(take: take, generation: generation)?.resultTask?.value
+        guard let drained = currentActive(take: take, generation: generation) else { return }
+        if let failure = drained.resultFailure {
+            await fail(take: take, generation: generation, failure: failure)
+            return
+        }
+        activeTake = nil
+        // The terminal yield is the newest element, so `bufferingNewest` cannot evict it.
+        if case .terminated = drained.continuation.yield(.final(take, drained.transcript.finalText)) {
+            audioCapture?.cancel()
+        }
+        drained.continuation.finish()
     }
 
+    /// Discards the current or starting take. Cancel wins over in-flight prepare, start, capture
+    /// stop, and finalization; late native results are ignored because the identity is cleared first.
     public func cancel() async {
-        lifecycle &+= 1
-        guard let active = activeTake else { return }
+        prepareGeneration &+= 1
+        startGeneration &+= 1
+        let starting = startingTake
+        let active = activeTake
+        startingTake = nil
         activeTake = nil
-        active.continuation.finish()
+        starting?.task?.cancel()
+        guard starting != nil || active != nil else { return }
         audioCapture?.cancel()
+        guard let active else { return }
+        active.continuation.finish()
+        active.resultTask?.cancel()
         await active.session.cancelAndFinishNow()
-        active.resultTask.cancel()
+    }
+
+    private func activate(
+        take: VoiceTake,
+        generation: UInt64,
+        session: any SpeechRecognitionSession
+    ) -> AsyncStream<SpeechEvent> {
+        let (events, continuation) = AsyncStream<SpeechEvent>.makeStream(
+            bufferingPolicy: .bufferingNewest(Self.eventBufferLimit)
+        )
+        continuation.onTermination = { [weak self] reason in
+            guard case .cancelled = reason, let self else { return }
+            Task { await self.consumerDidLeave(take: take, generation: generation) }
+        }
+        activeTake = ActiveTake(take: take, generation: generation, session: session, continuation: continuation)
+        activeTake?.resultTask = Task {
+            await self.consumeResults(take: take, generation: generation, results: session.results)
+        }
+        return events
     }
 
     private func consumeResults(
         take: VoiceTake,
-        session: any SpeechRecognitionSession,
-        continuation: AsyncStream<SpeechEvent>.Continuation
+        generation: UInt64,
+        results: AsyncThrowingStream<SpeechRecognitionResult, Error>
     ) async {
         do {
-            for try await result in session.results {
-                guard activeTake?.take == take else { return }
-                emit(result, take: take, continuation: continuation)
+            for try await result in results {
+                guard apply(result, take: take, generation: generation) else { return }
             }
-            guard let active = activeTake, active.take == take, !active.stopRequested else { return }
-            let failure: SpeechFailure = audioCapture?.backpressure(for: take) != nil
-                ? .backpressure
-                : .recognition(reason: "recognition stream ended unexpectedly")
-            continuation.yield(.failed(take, failure))
-            continuation.finish()
-            activeTake = nil
+            guard let active = currentActive(take: take, generation: generation),
+                  active.phase != .finalizing
+            else { return }
+            await fail(take: take, generation: generation, failure: unexpectedEndFailure(take: take, error: nil))
         } catch {
-            guard let active = activeTake, active.take == take, !active.stopRequested else { return }
-            let failure: SpeechFailure = audioCapture?.backpressure(for: take) != nil
-                ? .backpressure
-                : mapFailure(error)
-            continuation.yield(.failed(take, failure))
-            continuation.finish()
-            activeTake = nil
+            guard var active = currentActive(take: take, generation: generation) else { return }
+            if active.phase == .finalizing {
+                active.resultFailure = mapFailure(error)
+                activeTake = active
+                return
+            }
+            await fail(take: take, generation: generation, failure: unexpectedEndFailure(take: take, error: error))
         }
     }
 
-    private func emit(
-        _ result: SpeechRecognitionResult,
-        take: VoiceTake,
-        continuation: AsyncStream<SpeechEvent>.Continuation
-    ) {
-        guard var active = activeTake, active.take == take else { return }
-        if result.isFinal {
-            active.finalSegments[result.sequence] = result.text
-            active.volatileSegments.removeValue(forKey: result.sequence)
-        } else {
-            active.volatileSegments[result.sequence] = result.text
-        }
-
-        let stableText = active.finalSegments
-            .sorted { $0.key < $1.key }
-            .map(\.value)
-            .joined()
-        let previewText = stableText + active.volatileSegments
-            .sorted { $0.key < $1.key }
-            .map(\.value)
-            .joined()
-
+    /// Returns false when the take is gone, so the consumer loop stops forwarding late results.
+    private func apply(_ result: SpeechRecognitionResult, take: VoiceTake, generation: UInt64) -> Bool {
+        guard var active = currentActive(take: take, generation: generation) else { return false }
+        active.transcript.apply(result)
+        let stableText = active.transcript.finalText
+        let previewText = active.transcript.previewText
+        var events: [SpeechEvent] = []
         if result.isFinal, stableText != active.lastStable, !stableText.isEmpty {
-            continuation.yield(.stable(take, stableText))
+            events.append(.stable(take, stableText))
             active.lastStable = stableText
         }
         if previewText != active.lastPreview, !previewText.isEmpty {
-            continuation.yield(.preview(take, previewText))
+            events.append(.preview(take, previewText))
             active.lastPreview = previewText
         }
         activeTake = active
+        let terminated = events.contains { event in
+            if case .terminated = active.continuation.yield(event) { return true }
+            return false
+        }
+        guard terminated else { return true }
+        Task { await self.consumerDidLeave(take: take, generation: generation) }
+        return false
     }
 
-    private func aggregateText(_ active: ActiveTake) -> String {
-        active.finalSegments
-            .sorted { $0.key < $1.key }
-            .map(\.value)
-            .joined()
+    /// The event consumer went away: release the native session and capture for this take only.
+    private func consumerDidLeave(take: VoiceTake, generation: UInt64) async {
+        guard let active = currentActive(take: take, generation: generation) else { return }
+        activeTake = nil
+        active.continuation.finish()
+        audioCapture?.cancel()
+        await active.session.cancelAndFinishNow()
+    }
+
+    /// Publishes one terminal failure and tears down the native session and capture/feed.
+    private func fail(take: VoiceTake, generation: UInt64, failure: SpeechFailure) async {
+        guard let active = currentActive(take: take, generation: generation) else { return }
+        activeTake = nil
+        _ = active.continuation.yield(.failed(take, failure))
+        active.continuation.finish()
+        audioCapture?.cancel()
+        await active.session.cancelAndFinishNow()
+    }
+
+    private func finalize(_ session: any SpeechRecognitionSession) async -> Result<Void, SpeechFailure> {
+        do {
+            try await session.finalizeAndFinishThroughEndOfInput()
+            return .success(())
+        } catch {
+            return .failure(mapFailure(error))
+        }
+    }
+
+    private func unexpectedEndFailure(take: VoiceTake, error: Error?) -> SpeechFailure {
+        if audioCapture?.backpressure(for: take) != nil { return .backpressure }
+        guard let error else { return .recognition(reason: "recognition stream ended unexpectedly") }
+        return mapFailure(error)
+    }
+
+    private func currentActive(take: VoiceTake, generation: UInt64) -> ActiveTake? {
+        guard let activeTake, activeTake.take == take, activeTake.generation == generation else { return nil }
+        return activeTake
+    }
+
+    private func isCurrentStart(_ generation: UInt64) -> Bool {
+        startGeneration == generation && startingTake?.generation == generation
     }
 
     private func mapFailure(_ error: Error) -> SpeechFailure {
         if let failure = error as? SpeechFailure { return failure }
         if error is CancellationError { return .cancelled }
-        if let backendError = error as? SpeechRecognitionBackendError {
-            switch backendError {
-            case .incompatibleAudioFormat:
-                return .audio
-            case .inputBackpressure:
-                return .backpressure
-            case .unavailable:
-                return .modelUnavailable
-            }
+        guard let backendError = error as? SpeechRecognitionBackendError else {
+            return .recognition(reason: String(describing: error))
         }
-        return .recognition(reason: String(describing: error))
+        switch backendError {
+        case .incompatibleAudioFormat:
+            return .audio
+        case .backpressure:
+            return .backpressure
+        case .unavailable:
+            return .modelUnavailable
+        }
     }
 }
 
-public final class AudioCaptureAdapter: @unchecked Sendable {
-    private let capture: any AudioCapturing
+/// Aggregates recognizer segments by audio-time range. A final replaces every overlapping final
+/// (progressive refinement of the same span), and the single volatile tail is dropped once a final
+/// covers or passes it. Text is ordered by audio time, never by arrival order.
+struct SpeechTranscript {
+    private var finals: [SpeechTimeRange: String] = [:]
+    private var volatile: (range: SpeechTimeRange, text: String)?
 
-    public init(_ capture: any AudioCapturing) {
-        self.capture = capture
+    mutating func apply(_ result: SpeechRecognitionResult) {
+        guard result.isFinal else {
+            volatile = (result.range, result.text)
+            return
+        }
+        finals = finals.filter { !$0.key.overlaps(result.range) }
+        finals[result.range] = result.text
+        if let current = volatile,
+           current.range.overlaps(result.range) || current.range.startMicroseconds < result.range.endMicroseconds {
+            volatile = nil
+        }
     }
 
-    func stop() async {
-        await capture.stop()
+    var finalText: String {
+        finals.sorted { $0.key < $1.key }.map(\.value).joined()
     }
 
-    func cancel() {
-        capture.cancel()
-    }
-
-    func backpressure(for take: VoiceTake) -> AudioBackpressure? {
-        capture.backpressure(for: take)
+    var previewText: String {
+        finalText + (volatile?.text ?? "")
     }
 }

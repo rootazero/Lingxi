@@ -1,256 +1,609 @@
 import AVFAudio
+import CoreMedia
 import Foundation
+import Speech
 import Testing
 @testable import LingxiVoiceHost
 
+private let french = Locale(identifier: "fr-FR")
+
 @Suite
 struct AppleSpeechProviderTests {
-    @Test func testUnsupportedLocaleRequiresExplicitSelection() async throws {
-        let inventory = FakeSpeechAssetInventory(canonicalLocale: nil, status: .unavailable(reason: "unsupported"))
-        let backend = FakeSpeechRecognitionBackend()
-        let provider = AppleSpeechProvider(
-            backend: backend,
-            modelController: SpeechModelController(assetInventory: inventory)
-        )
+    // MARK: - Locale and model preparation
 
-        let status = try await provider.prepare(locale: Locale(identifier: "fr-FR"))
+    @Test func testUnsupportedLocaleRequiresExplicitSelection() async throws {
+        let fixture = Fixture(canonicalLocale: nil, status: .unavailable(reason: "unsupported"))
+
+        let status = try await fixture.provider.prepare(locale: french)
 
         #expect(status == .unavailable(reason: "unsupported locale"))
-        #expect(await backend.prepareCount == 0)
+        #expect(await fixture.backend.prepareCount == 0)
     }
 
     @Test func testSupportedLocaleUsesCanonicalIdentifier() async throws {
-        let inventory = FakeSpeechAssetInventory(
-            canonicalLocale: Locale(identifier: "fr-FR"),
-            status: .ready
-        )
-        let backend = FakeSpeechRecognitionBackend()
-        let provider = AppleSpeechProvider(
-            backend: backend,
-            modelController: SpeechModelController(assetInventory: inventory)
-        )
-        let take = makeTake()
-        _ = try await provider.prepare(locale: Locale(identifier: "fr-fr"))
-        let audio = AsyncStream<AudioSegment> { continuation in
-            continuation.finish()
-        }
+        let fixture = Fixture()
+        _ = try await fixture.provider.prepare(locale: Locale(identifier: "fr-fr"))
 
-        _ = try await provider.start(take: take, locale: Locale(identifier: "fr-fr"), audio: audio)
+        _ = try await fixture.provider.start(take: makeVoiceTake(), locale: Locale(identifier: "fr-fr"), audio: openAudio().stream)
 
-        #expect(await backend.startedLocales == ["fr-FR"])
+        #expect(await fixture.backend.startedLocales == ["fr-FR"])
     }
 
     @Test func testMissingModelDownloadsWithoutCloudASR() async throws {
-        let inventory = FakeSpeechAssetInventory(
-            canonicalLocale: Locale(identifier: "fr-FR"),
-            status: .requiresDownload,
-            downloadedStatus: .ready
-        )
-        let backend = FakeSpeechRecognitionBackend()
-        let provider = AppleSpeechProvider(
-            backend: backend,
-            modelController: SpeechModelController(assetInventory: inventory)
-        )
+        let fixture = Fixture(status: .requiresDownload)
 
-        let status = try await provider.prepare(locale: Locale(identifier: "fr-FR"))
+        let status = try await fixture.provider.prepare(locale: french)
 
         #expect(status == .ready)
-        #expect(await inventory.downloadCount == 1)
-        #expect(await backend.prepareCount == 1)
+        #expect(await fixture.inventory.downloadCount == 1)
+        #expect(await fixture.backend.prepareCount == 1)
     }
 
-    @Test func testPreviewStableAndMultipleFinalSegmentsAggregate() async throws {
-        let (provider, backend) = makeProvider()
-        let take = makeTake()
-        let audio = emptyAudioStream()
-        let events = try await provider.start(take: take, locale: Locale(identifier: "fr-FR"), audio: audio)
-        let session = try #require(await backend.lastSession)
-        let collected = collect(events)
+    @Test func testStartWithoutReadyModelIsRejectedBeforeNativeStart() async throws {
+        let fixture = Fixture()
 
-        await session.emit(SpeechRecognitionResult(sequence: 0, text: "bonjour", isFinal: false))
-        await session.emit(SpeechRecognitionResult(sequence: 0, text: "bonjour", isFinal: true))
-        await session.emit(SpeechRecognitionResult(sequence: 1, text: " le monde", isFinal: false))
-        await session.emit(SpeechRecognitionResult(sequence: 1, text: " le monde", isFinal: true))
+        await #expect(throws: SpeechFailure.modelUnavailable) {
+            _ = try await fixture.provider.start(take: makeVoiceTake(), locale: french, audio: openAudio().stream)
+        }
+        #expect(await fixture.backend.startCount == 0)
+    }
 
-        try await Task.sleep(for: .milliseconds(10))
-        let snapshot = await collected.snapshot()
+    @Test func testCancelWinsInFlightPrepare() async throws {
+        let gate = TestGate()
+        let fixture = Fixture(status: .requiresDownload, downloadGate: gate)
+        let provider = fixture.provider
+        let preparing = Task { try await provider.prepare(locale: french) }
+
+        #expect(await eventually { gate.enteredCount == 1 })
+        await provider.cancel()
+        gate.open()
+
+        await #expect(throws: SpeechFailure.cancelled) { _ = try await preparing.value }
+        await #expect(throws: SpeechFailure.modelUnavailable) {
+            _ = try await provider.start(take: makeVoiceTake(), locale: french, audio: openAudio().stream)
+        }
+    }
+
+    // MARK: - Start races
+
+    @Test func testCancelWhileBackendWaitsForFirstAudio() async throws {
+        let fixture = try await Fixture.prepared(startMode: .waitForFirstAudio)
+        let provider = fixture.provider
+        let audio = openAudio()
+        let starting = Task { try await provider.start(take: makeVoiceTake(), locale: french, audio: audio.stream) }
+
+        #expect(await eventually { await fixture.backend.waitingForAudio })
+        await provider.cancel()
+
+        await #expect(throws: SpeechFailure.cancelled) { _ = try await starting.value }
+        #expect(await fixture.backend.sessions.isEmpty)
+        #expect(!(await provider.isActive))
+        #expect(!(await provider.isStarting))
+    }
+
+    @Test func testNewStartSupersedesStaleStartAndCancelsItsSession() async throws {
+        let gates = [TestGate(), TestGate()]
+        let fixture = try await Fixture.prepared(startMode: .gated(gates))
+        let provider = fixture.provider
+        let staleTake = makeVoiceTake()
+        let currentTake = makeVoiceTake()
+        let stale = Task { try await provider.start(take: staleTake, locale: french, audio: openAudio().stream) }
+        #expect(await eventually { gates[0].enteredCount == 1 })
+        let current = Task { try await provider.start(take: currentTake, locale: french, audio: openAudio().stream) }
+        #expect(await eventually { gates[1].enteredCount == 1 })
+
+        gates[1].open()
+        let events = try await current.value
+        gates[0].open()
+
+        await #expect(throws: SpeechFailure.cancelled) { _ = try await stale.value }
+        // Sessions are recorded in completion order: the current start's gate opened first.
+        let sessions = await fixture.backend.sessions
+        #expect(sessions.count == 2)
+        let currentSession = sessions[0]
+        let staleSession = sessions[1]
+        #expect(await staleSession.cancelCount == 1)
+        #expect(await currentSession.cancelCount == 0)
         #expect(await provider.isActive)
-        #expect(eventListContains(snapshot, .stable(take, "bonjour le monde")))
-        #expect(eventListContains(snapshot, .preview(take, "bonjour le monde")))
-        #expect(!snapshot.contains { event in
-            if case .final = event { return true }
-            return false
-        })
 
+        await currentSession.queueResultOnFinalize(SpeechRecognitionResult(range: range(0, 500), text: "bonjour", isFinal: true))
+        let collected = EventCollector(events)
         await provider.stop()
-        let result = await collected.values()
-        #expect(eventMatches(result.last, .final(take, "bonjour le monde")))
+        let values = await collected.values()
+        #expect(values.last == .final(currentTake, "bonjour"))
+        #expect(!values.contains { $0.take == staleTake })
+    }
+
+    @Test func testCancelDuringStartDiscardsLateNativeSession() async throws {
+        let gate = TestGate()
+        let fixture = try await Fixture.prepared(startMode: .gated([gate]))
+        let provider = fixture.provider
+        let starting = Task { try await provider.start(take: makeVoiceTake(), locale: french, audio: openAudio().stream) }
+        #expect(await eventually { gate.enteredCount == 1 })
+
+        await provider.cancel()
+        gate.open()
+
+        await #expect(throws: SpeechFailure.cancelled) { _ = try await starting.value }
+        let sessions = await fixture.backend.sessions
+        #expect(sessions.count == 1)
+        #expect(await sessions[0].cancelCount == 1)
+        #expect(!(await provider.isActive))
+    }
+
+    // MARK: - Aggregation by audio-time range
+
+    @Test func testPreviewStableAndMultipleFinalSegmentsAggregate() async throws {
+        let (fixture, take, session, collected) = try await Fixture.started()
+
+        await session.emit(SpeechRecognitionResult(range: range(0, 400), text: "bon", isFinal: false))
+        await session.emit(SpeechRecognitionResult(range: range(0, 500), text: "bonjour", isFinal: true))
+        await session.emit(SpeechRecognitionResult(range: range(500, 900), text: " le", isFinal: false))
+        await session.emit(SpeechRecognitionResult(range: range(500, 1_000), text: " monde", isFinal: true))
+        #expect(await eventually { collected.snapshot().contains(.stable(take, "bonjour monde")) })
+
+        let beforeStop = collected.snapshot()
+        #expect(!beforeStop.contains { if case .final = $0 { return true } else { return false } })
+        #expect(beforeStop.contains(.preview(take, "bonjour le")))
+        #expect(beforeStop.contains(.stable(take, "bonjour")))
+
+        await fixture.provider.stop()
+        #expect(await collected.values().last == .final(take, "bonjour monde"))
+    }
+
+    @Test func testVolatileThenFinalForSameRangeDoesNotDuplicate() async throws {
+        let (fixture, take, session, collected) = try await Fixture.started()
+
+        await session.emit(SpeechRecognitionResult(range: range(0, 500), text: "salut", isFinal: false))
+        await session.emit(SpeechRecognitionResult(range: range(0, 500), text: "salut", isFinal: true))
+        await fixture.provider.stop()
+
+        let values = await collected.values()
+        #expect(values.last == .final(take, "salut"))
+        #expect(!values.contains { $0.text?.contains("salutsalut") == true })
+    }
+
+    @Test func testSegmentsAreOrderedByAudioTimeNotArrival() async throws {
+        let (fixture, take, session, collected) = try await Fixture.started()
+
+        await session.emit(SpeechRecognitionResult(range: range(500, 1_000), text: " monde", isFinal: true))
+        await session.emit(SpeechRecognitionResult(range: range(0, 500), text: "bonjour", isFinal: true))
+        await fixture.provider.stop()
+
+        #expect(await collected.values().last == .final(take, "bonjour monde"))
+    }
+
+    @Test func testRefinedFinalReplacesOverlappingFinal() async throws {
+        let (fixture, take, session, collected) = try await Fixture.started()
+
+        await session.emit(SpeechRecognitionResult(range: range(0, 400), text: "bon jour", isFinal: true))
+        await session.emit(SpeechRecognitionResult(range: range(0, 500), text: "bonjour", isFinal: true))
+        await fixture.provider.stop()
+
+        #expect(await collected.values().last == .final(take, "bonjour"))
     }
 
     @Test func testSilentInputDoesNotInventFinalText() async throws {
-        let (provider, backend) = makeProvider()
-        let take = makeTake()
-        let events = try await provider.start(take: take, locale: Locale(identifier: "fr-FR"), audio: emptyAudioStream())
-        let session = try #require(await backend.lastSession)
-        let collected = collect(events)
+        let (fixture, take, _, collected) = try await Fixture.started()
 
-        await session.emit(SpeechRecognitionResult(sequence: 0, text: "", isFinal: true))
-        await provider.stop()
+        await fixture.provider.stop()
 
-        let result = await collected.values()
-        #expect(eventMatches(result.last, .final(take, "")))
-        #expect(result.allSatisfy { event in
-            switch event {
-            case .preview(_, let text), .stable(_, let text), .final(_, let text):
-                return text.isEmpty
-            case .failed:
-                return false
-            }
-        })
+        #expect(await collected.values() == [.final(take, "")])
     }
+
+    // MARK: - Stop / cancel serialization
 
     @Test func testStopFinalizesAndDrainsTailResults() async throws {
-        let (provider, backend) = makeProvider()
-        let take = makeTake()
-        let events = try await provider.start(take: take, locale: Locale(identifier: "fr-FR"), audio: emptyAudioStream())
-        let session = try #require(await backend.lastSession)
-        let collected = collect(events)
+        let (fixture, take, session, collected) = try await Fixture.started()
+        await session.queueResultOnFinalize(SpeechRecognitionResult(range: range(0, 500), text: "fin", isFinal: true))
 
-        await session.queueResultOnFinalize(SpeechRecognitionResult(sequence: 0, text: "tail", isFinal: true))
-        await provider.stop()
+        await fixture.provider.stop()
 
-        let result = await collected.values()
-        #expect(eventMatches(result.last, .final(take, "tail")))
+        let values = await collected.values()
+        #expect(values.last == .final(take, "fin"))
+        #expect(values.filter { if case .final = $0 { return true } else { return false } }.count == 1)
         #expect(await session.finalizeCount == 1)
+        #expect(await fixture.capture.stopCount == 1)
     }
 
-    @Test func testCancelAndPrepareRaceIsWonByCancel() async throws {
-        let inventory = FakeSpeechAssetInventory(
-            canonicalLocale: Locale(identifier: "fr-FR"),
-            status: .requiresDownload,
-            prepareDelayMilliseconds: 50
-        )
-        let backend = FakeSpeechRecognitionBackend()
-        let provider = AppleSpeechProvider(
-            backend: backend,
-            modelController: SpeechModelController(assetInventory: inventory)
-        )
-        let preparing = Task {
-            try await provider.prepare(locale: Locale(identifier: "fr-FR"))
-        }
+    @Test func testDoubleStopFinalizesOnce() async throws {
+        let gate = TestGate()
+        let (fixture, take, session, collected) = try await Fixture.started()
+        await session.setFinalizeGate(gate)
+        let provider = fixture.provider
+        let first = Task { await provider.stop() }
+        #expect(await eventually { gate.enteredCount == 1 })
 
-        for _ in 0..<100 {
-            if await inventory.downloadStarted { break }
-            try await Task.sleep(for: .milliseconds(1))
-        }
-        #expect(await inventory.downloadStarted)
-        await provider.cancel()
+        await provider.stop()
+        gate.open()
+        await first.value
 
-        do {
-            _ = try await preparing.value
-            Issue.record("prepare completed after cancellation")
-        } catch let error as SpeechFailure {
-            #expect(error == .cancelled)
-        }
+        #expect(await session.finalizeCount == 1)
+        #expect(await collected.values() == [.final(take, "")])
     }
 
-    @Test func testCancelStopsCaptureAndIgnoresLateResults() async throws {
-        let capture = CancellationCapture()
-        let (provider, backend) = makeProvider(audioCapture: AudioCaptureAdapter(capture))
-        let take = makeTake()
-        let events = try await provider.start(take: take, locale: Locale(identifier: "fr-FR"), audio: emptyAudioStream())
-        let session = try #require(await backend.lastSession)
-        let collected = collect(events)
+    @Test func testCancelDuringCaptureStopNeverFinalizes() async throws {
+        let stopGate = TestGate()
+        let (fixture, _, session, collected) = try await Fixture.started(captureStopGate: stopGate)
+        let provider = fixture.provider
+        let stopping = Task { await provider.stop() }
+        #expect(await eventually { stopGate.enteredCount == 1 })
 
         await provider.cancel()
-        await session.emit(SpeechRecognitionResult(sequence: 0, text: "late", isFinal: true))
-        try await Task.sleep(for: .milliseconds(10))
+        await stopping.value
 
-        #expect(!(await provider.isActive))
-        #expect(capture.cancelCount == 1)
+        #expect(await session.finalizeCount == 0)
+        #expect(await session.cancelCount == 1)
+        #expect(fixture.capture.cancelCount == 1)
         #expect(await collected.values().isEmpty)
     }
 
+    @Test func testCancelDuringFinalizationPublishesNoFinal() async throws {
+        let gate = TestGate()
+        let (fixture, _, session, collected) = try await Fixture.started()
+        await session.setFinalizeGate(gate)
+        let provider = fixture.provider
+        let stopping = Task { await provider.stop() }
+        #expect(await eventually { gate.enteredCount == 1 })
+
+        await provider.cancel()
+        gate.open()
+        await stopping.value
+        await provider.stop()
+
+        #expect(await session.finalizeCount == 1)
+        #expect(await session.cancelCount == 1)
+        #expect(await collected.values().isEmpty)
+        #expect(!(await provider.isActive))
+    }
+
+    @Test func testCancelStopsCaptureAndIgnoresLateResults() async throws {
+        let (fixture, _, session, collected) = try await Fixture.started()
+
+        await fixture.provider.cancel()
+        await session.emit(SpeechRecognitionResult(range: range(0, 500), text: "tard", isFinal: true))
+
+        #expect(!(await fixture.provider.isActive))
+        #expect(fixture.capture.cancelCount == 1)
+        #expect(await session.cancelCount == 1)
+        #expect(await collected.values().isEmpty)
+    }
+
+    // MARK: - Terminal delivery and failure cleanup
+
+    @Test func testSlowConsumerKeepsTerminalFinalWithinBound() async throws {
+        let fixture = try await Fixture.prepared()
+        let take = makeVoiceTake()
+        let events = try await fixture.provider.start(take: take, locale: french, audio: openAudio().stream)
+        let session = try #require(await fixture.backend.sessions.first)
+
+        for index in 0..<200 {
+            await session.emit(SpeechRecognitionResult(range: range(0, 10_000), text: "mot\(index)", isFinal: false))
+        }
+        await session.queueResultOnFinalize(SpeechRecognitionResult(range: range(0, 10_000), text: "fini", isFinal: true))
+        await fixture.provider.stop()
+
+        let values = await EventCollector(events).values()
+        #expect(values.count <= AppleSpeechProvider.eventBufferLimit)
+        #expect(values.last == .final(take, "fini"))
+        #expect(values.contains(.stable(take, "fini")))
+    }
+
+    @Test func testConsumerTerminationReleasesSessionAndCapture() async throws {
+        let fixture = try await Fixture.prepared()
+        var events: AsyncStream<SpeechEvent>? = try await fixture.provider.start(
+            take: makeVoiceTake(),
+            locale: french,
+            audio: openAudio().stream
+        )
+        let session = try #require(await fixture.backend.sessions.first)
+        let consumer = Task { [events] in
+            for await _ in events! {}
+        }
+        events = nil
+
+        consumer.cancel()
+
+        #expect(await eventually { await session.cancelCount == 1 })
+        #expect(fixture.capture.cancelCount == 1)
+        #expect(!(await fixture.provider.isActive))
+    }
+
     @Test func testUnexpectedBackpressureStreamEndBecomesSpeechError() async throws {
-        let (provider, backend) = makeProvider(audioCapture: AudioCaptureAdapter(FakeBackpressureCapture()))
-        let take = makeTake()
-        let events = try await provider.start(take: take, locale: Locale(identifier: "fr-FR"), audio: emptyAudioStream())
-        let session = try #require(await backend.lastSession)
-        let collected = collect(events)
+        let (fixture, take, session, collected) = try await Fixture.started()
+        fixture.capture.reportBackpressure(for: take)
 
         await session.finishUnexpectedly()
-        let result = await collected.values()
 
-        #expect(eventListContains(result, .failed(take, .backpressure)))
+        #expect(await collected.values() == [.failed(take, .backpressure)])
+        #expect(await session.cancelCount == 1)
+        #expect(fixture.capture.cancelCount == 1)
+        #expect(!(await fixture.provider.isActive))
     }
 
-    private func makeProvider(audioCapture: AudioCaptureAdapter? = nil) -> (AppleSpeechProvider, FakeSpeechRecognitionBackend) {
-        let inventory = FakeSpeechAssetInventory(
-            canonicalLocale: Locale(identifier: "fr-FR"),
-            status: .ready
-        )
-        let backend = FakeSpeechRecognitionBackend()
-        return (
-            AppleSpeechProvider(
-                backend: backend,
-                modelController: SpeechModelController(assetInventory: inventory),
-                audioCapture: audioCapture
-            ),
-            backend
-        )
+    @Test func testPrematureRecognitionErrorCancelsSessionAndCapture() async throws {
+        let (fixture, take, session, collected) = try await Fixture.started()
+
+        await session.fail(SpeechRecognitionBackendError.incompatibleAudioFormat)
+
+        #expect(await collected.values() == [.failed(take, .audio)])
+        #expect(await session.cancelCount == 1)
+        #expect(fixture.capture.cancelCount == 1)
+        await fixture.provider.stop()
+        #expect(await session.finalizeCount == 0)
     }
 
-    private func makeTake() -> VoiceTake {
-        VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
+    @Test func testFinalizationErrorPublishesFailureNotFinal() async throws {
+        let (fixture, take, session, collected) = try await Fixture.started()
+        await session.setFinalizeError(SpeechRecognitionBackendError.backpressure)
+
+        await fixture.provider.stop()
+
+        #expect(await collected.values() == [.failed(take, .backpressure)])
+        #expect(await session.cancelCount == 1)
     }
 
-    private func emptyAudioStream() -> AsyncStream<AudioSegment> {
-        AsyncStream { continuation in continuation.finish() }
-    }
+    @Test func testCaptureBackpressureForOtherTakeIsNotReported() async throws {
+        let (fixture, take, session, collected) = try await Fixture.started()
+        fixture.capture.reportBackpressure(for: makeVoiceTake())
 
-    private func collect(_ stream: AsyncStream<SpeechEvent>) -> EventCollector {
-        EventCollector(stream: stream)
+        await session.finishUnexpectedly()
+
+        let values = await collected.values()
+        #expect(values.count == 1)
+        #expect(values.first != .failed(take, .backpressure))
     }
 }
 
-private func eventListContains(_ events: [SpeechEvent], _ expected: SpeechEvent) -> Bool {
-    events.contains { eventMatches($0, expected) }
+@Suite
+struct SpeechTranscriptTests {
+    @Test func testTimeRangeNormalizesCMTimeRange() {
+        let native = CMTimeRange(
+            start: CMTime(value: 1, timescale: 2),
+            duration: CMTime(value: 250, timescale: 1_000)
+        )
+
+        #expect(SpeechTimeRange(native) == range(500, 750))
+        #expect(SpeechTimeRange(.invalid) == SpeechTimeRange(startMicroseconds: 0, endMicroseconds: 0))
+    }
+
+    @Test func testVolatileTailIsDroppedOnceFinalized() {
+        var transcript = SpeechTranscript()
+        transcript.apply(SpeechRecognitionResult(range: range(0, 300), text: "hel", isFinal: false))
+        transcript.apply(SpeechRecognitionResult(range: range(0, 500), text: "hello", isFinal: true))
+
+        #expect(transcript.finalText == "hello")
+        #expect(transcript.previewText == "hello")
+    }
+
+    @Test func testLaterVolatileTailSurvivesEarlierFinal() {
+        var transcript = SpeechTranscript()
+        transcript.apply(SpeechRecognitionResult(range: range(500, 800), text: " wor", isFinal: false))
+        transcript.apply(SpeechRecognitionResult(range: range(0, 500), text: "hello", isFinal: true))
+
+        #expect(transcript.previewText == "hello wor")
+    }
 }
 
-private func eventMatches(_ actual: SpeechEvent?, _ expected: SpeechEvent) -> Bool {
-    guard let actual else { return false }
-    switch (actual, expected) {
-    case let (.preview(actualTake, actualText), .preview(expectedTake, expectedText)):
-        return actualTake == expectedTake && actualText == expectedText
-    case let (.stable(actualTake, actualText), .stable(expectedTake, expectedText)):
-        return actualTake == expectedTake && actualText == expectedText
-    case let (.final(actualTake, actualText), .final(expectedTake, expectedText)):
-        return actualTake == expectedTake && actualText == expectedText
-    case let (.failed(actualTake, actualFailure), .failed(expectedTake, expectedFailure)):
-        return actualTake == expectedTake && actualFailure == expectedFailure
-    default:
-        return false
+@Suite
+struct AnalyzerInputFeederTests {
+    private let target = SpeechAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channelCount: 1, isInterleaved: true)
+
+    @Test func testFormatComparisonIsExact() {
+        #expect(SpeechAudioFormat(int16Buffer().format) == target)
+        #expect(SpeechAudioFormat(makePCMBuffer().format) != target)
+        #expect(SpeechAudioFormat(makePCMBuffer(commonFormat: .pcmFormatInt16, interleaved: false).format) != target)
+        #expect(SpeechAudioFormat(makePCMBuffer(commonFormat: .pcmFormatInt16, sampleRate: 48_000, interleaved: true).format) != target)
+        #expect(target.isAnalyzerInputCompatible)
+        #expect(!SpeechAudioFormat(makePCMBuffer().format).isAnalyzerInputCompatible)
+    }
+
+    @Test func testNonInt16TargetIsRejectedInsteadOfTrapping() async throws {
+        let audio = openAudio()
+        let failures = FailureRecorder()
+        let float32Target = SpeechAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channelCount: 1, isInterleaved: false)
+        let (output, continuation) = AsyncThrowingStream<AnalyzerInput, Error>.makeStream(bufferingPolicy: .bufferingOldest(4))
+        let feeder = AnalyzerInputFeeder(audio: audio.stream, target: float32Target, output: continuation, clock: ManualVoiceClock()) {
+            failures.record($0)
+        }
+        await feeder.start()
+        audio.continuation.yield(makeSegment(makePCMBuffer()))
+
+        await #expect(throws: SpeechRecognitionBackendError.incompatibleAudioFormat) {
+            _ = try await count(output)
+        }
+        #expect(failures.values == [.incompatibleAudioFormat])
+    }
+
+    @Test func testFinishDrainsAcceptedAudioFromClosedProducer() async throws {
+        let audio = openAudio()
+        let (output, continuation) = AsyncThrowingStream<AnalyzerInput, Error>.makeStream(bufferingPolicy: .bufferingOldest(4))
+        let feeder = makeFeeder(audio: audio.stream, output: continuation, clock: ManualVoiceClock())
+        await feeder.start()
+        audio.continuation.yield(makeSegment(int16Buffer(), sequence: 0))
+        audio.continuation.yield(makeSegment(int16Buffer(), sequence: 1))
+        audio.continuation.finish()
+
+        await feeder.finish()
+
+        #expect(try await count(output) == 2)
+    }
+
+    @Test func testFinishDoesNotHangOnOpenProducer() async throws {
+        let audio = openAudio()
+        let clock = ManualVoiceClock()
+        let (output, continuation) = AsyncThrowingStream<AnalyzerInput, Error>.makeStream(bufferingPolicy: .bufferingOldest(4))
+        let feeder = makeFeeder(audio: audio.stream, output: continuation, clock: clock)
+        let counter = Task { try await count(output) }
+        await feeder.start()
+        audio.continuation.yield(makeSegment(int16Buffer(), sequence: 0))
+        let finishing = Task { await feeder.finish() }
+
+        #expect(await eventually { clock.sleeperCount == 1 })
+        clock.advance(milliseconds: AnalyzerInputFeeder.defaultDrainGraceMilliseconds)
+        await finishing.value
+
+        #expect(try await counter.value == 1)
+        if case .terminated = audio.continuation.yield(makeSegment(sequence: 1)) {} else {
+            Issue.record("late capture buffer was accepted after stop")
+        }
+    }
+
+    /// Task 5 capture emits Float32; the feeder must convert it to the analyzer's Int16 layout.
+    @Test func testConvertsCaptureFloat32ToAnalyzerInt16() async throws {
+        let audio = openAudio()
+        let (output, continuation) = AsyncThrowingStream<AnalyzerInput, Error>.makeStream(bufferingPolicy: .bufferingOldest(4))
+        let feeder = makeFeeder(audio: audio.stream, output: continuation, clock: ManualVoiceClock())
+        await feeder.start()
+        audio.continuation.yield(makeSegment(makePCMBuffer()))
+        audio.continuation.yield(makeSegment(makePCMBuffer(sampleRate: 48_000, channels: 2, frames: 4_800)))
+        audio.continuation.finish()
+
+        await feeder.finish()
+
+        #expect(try await count(output) == 2)
+    }
+
+    @Test func testUnconvertibleSegmentIsRejectedExplicitly() async throws {
+        let audio = openAudio()
+        let failures = FailureRecorder()
+        let (output, continuation) = AsyncThrowingStream<AnalyzerInput, Error>.makeStream(bufferingPolicy: .bufferingOldest(4))
+        let feeder = makeFeeder(audio: audio.stream, output: continuation, clock: ManualVoiceClock(), failures: failures)
+        await feeder.start()
+        audio.continuation.yield(makeSegment(makePCMBuffer(sampleRate: 48_000, frames: 0)))
+
+        await #expect(throws: SpeechRecognitionBackendError.incompatibleAudioFormat) {
+            _ = try await count(output)
+        }
+        #expect(failures.values == [.incompatibleAudioFormat])
+    }
+
+    @Test func testCancelIgnoresLateBuffers() async throws {
+        let audio = openAudio()
+        let (output, continuation) = AsyncThrowingStream<AnalyzerInput, Error>.makeStream(bufferingPolicy: .bufferingOldest(4))
+        let feeder = makeFeeder(audio: audio.stream, output: continuation, clock: ManualVoiceClock())
+        await feeder.start()
+
+        await feeder.cancel()
+        audio.continuation.yield(makeSegment(sequence: 0))
+
+        #expect(try await count(output) == 0)
+    }
+
+    private func makeFeeder(
+        audio: AsyncStream<AudioSegment>,
+        output: AsyncThrowingStream<AnalyzerInput, Error>.Continuation,
+        clock: ManualVoiceClock,
+        failures: FailureRecorder = FailureRecorder()
+    ) -> AnalyzerInputFeeder {
+        AnalyzerInputFeeder(audio: audio, target: target, output: output, clock: clock) { failures.record($0) }
+    }
+}
+
+// MARK: - Helpers
+
+private func range(_ startMilliseconds: Int64, _ endMilliseconds: Int64) -> SpeechTimeRange {
+    SpeechTimeRange(startMicroseconds: startMilliseconds * 1_000, endMicroseconds: endMilliseconds * 1_000)
+}
+
+private func int16Buffer() -> AVAudioPCMBuffer {
+    makePCMBuffer(commonFormat: .pcmFormatInt16, interleaved: true)
+}
+
+private func openAudio() -> (stream: AsyncStream<AudioSegment>, continuation: AsyncStream<AudioSegment>.Continuation) {
+    AsyncStream<AudioSegment>.makeStream(bufferingPolicy: .bufferingOldest(8))
+}
+
+private func count(_ output: AsyncThrowingStream<AnalyzerInput, Error>) async throws -> Int {
+    var total = 0
+    for try await _ in output {
+        total += 1
+    }
+    return total
+}
+
+private struct Fixture {
+    let inventory: FakeSpeechAssetInventory
+    let backend: FakeSpeechRecognitionBackend
+    let capture: FakeCapture
+    let provider: AppleSpeechProvider
+
+    init(
+        canonicalLocale: Locale? = french,
+        status: SpeechModelStatus = .ready,
+        downloadGate: TestGate? = nil,
+        startMode: FakeSpeechRecognitionBackend.StartMode = .immediate,
+        captureStopGate: TestGate? = nil
+    ) {
+        inventory = FakeSpeechAssetInventory(canonicalLocale: canonicalLocale, status: status, downloadGate: downloadGate)
+        backend = FakeSpeechRecognitionBackend(startMode: startMode)
+        capture = FakeCapture(stopGate: captureStopGate)
+        provider = AppleSpeechProvider(
+            backend: backend,
+            modelController: SpeechModelController(assetInventory: inventory),
+            audioCapture: capture
+        )
+    }
+
+    static func prepared(
+        startMode: FakeSpeechRecognitionBackend.StartMode = .immediate,
+        captureStopGate: TestGate? = nil
+    ) async throws -> Fixture {
+        let fixture = Fixture(startMode: startMode, captureStopGate: captureStopGate)
+        #expect(try await fixture.provider.prepare(locale: french) == .ready)
+        return fixture
+    }
+
+    static func started(
+        captureStopGate: TestGate? = nil
+    ) async throws -> (Fixture, VoiceTake, FakeSpeechRecognitionSession, EventCollector) {
+        let fixture = try await prepared(captureStopGate: captureStopGate)
+        let take = makeVoiceTake()
+        let events = try await fixture.provider.start(take: take, locale: french, audio: openAudio().stream)
+        let session = try #require(await fixture.backend.sessions.first)
+        return (fixture, take, session, EventCollector(events))
+    }
+}
+
+extension SpeechEvent: Equatable {
+    public static func == (lhs: SpeechEvent, rhs: SpeechEvent) -> Bool {
+        switch (lhs, rhs) {
+        case let (.preview(a, x), .preview(b, y)), let (.stable(a, x), .stable(b, y)), let (.final(a, x), .final(b, y)):
+            return a == b && x == y
+        case let (.failed(a, x), .failed(b, y)):
+            return a == b && x == y
+        default:
+            return false
+        }
+    }
+
+    var take: VoiceTake {
+        switch self {
+        case let .preview(take, _), let .stable(take, _), let .final(take, _), let .failed(take, _):
+            return take
+        }
+    }
+
+    var text: String? {
+        switch self {
+        case let .preview(_, text), let .stable(_, text), let .final(_, text):
+            return text
+        case .failed:
+            return nil
+        }
     }
 }
 
 private actor FakeSpeechAssetInventory: SpeechAssetInventory {
     let canonicalLocale: Locale?
     let status: SpeechModelStatus
-    let downloadedStatus: SpeechModelStatus
-    let prepareDelayMilliseconds: UInt64
+    let downloadGate: TestGate?
     private(set) var downloadCount = 0
-    private(set) var downloadStarted = false
 
-    init(
-        canonicalLocale: Locale?,
-        status: SpeechModelStatus,
-        downloadedStatus: SpeechModelStatus = .ready,
-        prepareDelayMilliseconds: UInt64 = 0
-    ) {
+    init(canonicalLocale: Locale?, status: SpeechModelStatus, downloadGate: TestGate?) {
         self.canonicalLocale = canonicalLocale
         self.status = status
-        self.downloadedStatus = downloadedStatus
-        self.prepareDelayMilliseconds = prepareDelayMilliseconds
+        self.downloadGate = downloadGate
     }
 
     func canonicalLocale(for locale: Locale) async -> Locale? {
@@ -263,18 +616,28 @@ private actor FakeSpeechAssetInventory: SpeechAssetInventory {
 
     func download(locale: Locale) async throws -> SpeechModelStatus {
         downloadCount += 1
-        downloadStarted = true
-        if prepareDelayMilliseconds > 0 {
-            try await Task.sleep(for: .milliseconds(prepareDelayMilliseconds))
-        }
-        return downloadedStatus
+        await downloadGate?.wait()
+        return .ready
     }
 }
 
 private actor FakeSpeechRecognitionBackend: SpeechRecognitionBackend {
+    enum StartMode: Sendable {
+        case immediate
+        case gated([TestGate])
+        case waitForFirstAudio
+    }
+
+    let startMode: StartMode
     private(set) var prepareCount = 0
+    private(set) var startCount = 0
     private(set) var startedLocales: [String] = []
-    private(set) var lastSession: FakeSpeechRecognitionSession?
+    private(set) var sessions: [FakeSpeechRecognitionSession] = []
+    private(set) var waitingForAudio = false
+
+    init(startMode: StartMode) {
+        self.startMode = startMode
+    }
 
     func prepare(locale: Locale) async throws -> SpeechModelStatus {
         prepareCount += 1
@@ -282,26 +645,42 @@ private actor FakeSpeechRecognitionBackend: SpeechRecognitionBackend {
     }
 
     func start(locale: Locale, audio: AsyncStream<AudioSegment>) async throws -> any SpeechRecognitionSession {
+        let index = startCount
+        startCount += 1
         startedLocales.append(locale.identifier)
+        switch startMode {
+        case .immediate:
+            break
+        case let .gated(gates):
+            await gates[index].wait()
+        case .waitForFirstAudio:
+            waitingForAudio = true
+            var received = false
+            for await _ in audio {
+                received = true
+                break
+            }
+            waitingForAudio = false
+            guard received, !Task.isCancelled else { throw CancellationError() }
+        }
         let session = FakeSpeechRecognitionSession()
-        lastSession = session
+        sessions.append(session)
         return session
     }
 }
 
 private actor FakeSpeechRecognitionSession: SpeechRecognitionSession {
-    private let stream: AsyncThrowingStream<SpeechRecognitionResult, Error>
+    nonisolated let results: AsyncThrowingStream<SpeechRecognitionResult, Error>
     private let continuation: AsyncThrowingStream<SpeechRecognitionResult, Error>.Continuation
     private var queuedOnFinalize: [SpeechRecognitionResult] = []
+    private var finalizeGate: TestGate?
+    private var finalizeError: Error?
     private(set) var finalizeCount = 0
+    private(set) var cancelCount = 0
 
     init() {
-        let (stream, continuation) = AsyncThrowingStream<SpeechRecognitionResult, Error>.makeStream()
-        self.stream = stream
-        self.continuation = continuation
+        (results, continuation) = AsyncThrowingStream<SpeechRecognitionResult, Error>.makeStream()
     }
-
-    nonisolated var results: AsyncThrowingStream<SpeechRecognitionResult, Error> { stream }
 
     func emit(_ result: SpeechRecognitionResult) {
         continuation.yield(result)
@@ -311,94 +690,104 @@ private actor FakeSpeechRecognitionSession: SpeechRecognitionSession {
         queuedOnFinalize.append(result)
     }
 
+    func setFinalizeGate(_ gate: TestGate) {
+        finalizeGate = gate
+    }
+
+    func setFinalizeError(_ error: Error) {
+        finalizeError = error
+    }
+
     func finalizeAndFinishThroughEndOfInput() async throws {
         finalizeCount += 1
+        await finalizeGate?.wait()
+        if let finalizeError { throw finalizeError }
         queuedOnFinalize.forEach { continuation.yield($0) }
         continuation.finish()
     }
 
     func cancelAndFinishNow() async {
+        cancelCount += 1
         continuation.finish()
     }
 
     func finishUnexpectedly() {
         continuation.finish()
     }
-}
 
-private final class EventCollector: @unchecked Sendable {
-    private let storage = EventStorage()
-    private let task: Task<[SpeechEvent], Never>
-
-    init(stream: AsyncStream<SpeechEvent>) {
-        let storage = storage
-        task = Task {
-            for await event in stream {
-                storage.append(event)
-            }
-            return storage.values()
-        }
-    }
-
-    func snapshot() async -> [SpeechEvent] {
-        await Task.yield()
-        return storage.values()
-    }
-
-    func values() async -> [SpeechEvent] {
-        await task.value
+    func fail(_ error: Error) {
+        continuation.finish(throwing: error)
     }
 }
 
-private final class EventStorage: @unchecked Sendable {
+private final class FakeCapture: AudioCapturing, @unchecked Sendable {
     private let lock = NSLock()
-    private var events: [SpeechEvent] = []
-
-    func append(_ event: SpeechEvent) {
-        lock.lock()
-        events.append(event)
-        lock.unlock()
-    }
-
-    func values() -> [SpeechEvent] {
-        lock.lock()
-        defer { lock.unlock() }
-        return events
-    }
-}
-
-private struct FakeBackpressureCapture: AudioCapturing {
-    func start(take: VoiceTake) throws -> AsyncStream<AudioSegment> { emptyStream() }
-    func stop() async {}
-    func cancel() {}
-    func backpressure(for take: VoiceTake) -> AudioBackpressure? { AudioBackpressure() }
-
-    private func emptyStream() -> AsyncStream<AudioSegment> {
-        AsyncStream { continuation in continuation.finish() }
-    }
-}
-
-private final class CancellationCapture: AudioCapturing, @unchecked Sendable {
-    private let lock = NSLock()
+    private let stopGate: TestGate?
+    private var stops = 0
     private var cancellations = 0
+    private var backpressureTake: VoiceTake?
 
-    var cancelCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return cancellations
+    init(stopGate: TestGate?) {
+        self.stopGate = stopGate
+    }
+
+    var stopCount: Int { lock.withLock { stops } }
+    var cancelCount: Int { lock.withLock { cancellations } }
+
+    func reportBackpressure(for take: VoiceTake) {
+        lock.withLock { backpressureTake = take }
     }
 
     func start(take: VoiceTake) throws -> AsyncStream<AudioSegment> {
-        AsyncStream { continuation in continuation.finish() }
+        AsyncStream { $0.finish() }
     }
 
-    func stop() async {}
+    func stop() async {
+        lock.withLock { stops += 1 }
+        await stopGate?.wait()
+    }
 
+    /// Mirrors AudioCapture: cancel releases a pending stop drain.
     func cancel() {
-        lock.lock()
-        cancellations += 1
-        lock.unlock()
+        lock.withLock { cancellations += 1 }
+        stopGate?.open()
     }
 
-    func backpressure(for take: VoiceTake) -> AudioBackpressure? { nil }
+    func backpressure(for take: VoiceTake) -> AudioBackpressure? {
+        lock.withLock { backpressureTake == take ? AudioBackpressure() : nil }
+    }
+}
+
+private final class EventCollector: @unchecked Sendable {
+    private let lock = NSLock()
+    private var events: [SpeechEvent] = []
+    private var task: Task<Void, Never>?
+
+    init(_ stream: AsyncStream<SpeechEvent>) {
+        task = Task { [self] in
+            for await event in stream {
+                lock.withLock { events.append(event) }
+            }
+        }
+    }
+
+    func snapshot() -> [SpeechEvent] {
+        lock.withLock { events }
+    }
+
+    func values() async -> [SpeechEvent] {
+        await task?.value
+        return snapshot()
+    }
+}
+
+private final class FailureRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [SpeechRecognitionBackendError] = []
+
+    var values: [SpeechRecognitionBackendError] { lock.withLock { recorded } }
+
+    func record(_ error: SpeechRecognitionBackendError) {
+        lock.withLock { recorded.append(error) }
+    }
 }

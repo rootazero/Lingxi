@@ -1,14 +1,53 @@
 import AVFAudio
+import CoreMedia
 import Foundation
 import Speech
 
+/// Audio-time span of one recognizer segment, normalized to microseconds so it is a plain
+/// Sendable value. Native `SpeechTranscriber.Result.range` is the segment identity: a volatile
+/// result and its later final share (or overlap) this span, and aggregate text is ordered by it.
+public struct SpeechTimeRange: Hashable, Comparable, Sendable {
+    public let startMicroseconds: Int64
+    public let endMicroseconds: Int64
+
+    public init(startMicroseconds: Int64, endMicroseconds: Int64) {
+        self.startMicroseconds = startMicroseconds
+        self.endMicroseconds = max(startMicroseconds, endMicroseconds)
+    }
+
+    public init(_ range: CMTimeRange) {
+        let valid = range.isValid && range.start.isNumeric && range.duration.isNumeric
+        self.init(
+            startMicroseconds: valid ? Self.microseconds(range.start) : 0,
+            endMicroseconds: valid ? Self.microseconds(range.end) : 0
+        )
+    }
+
+    public func overlaps(_ other: SpeechTimeRange) -> Bool {
+        if self == other { return true }
+        return startMicroseconds < other.endMicroseconds && other.startMicroseconds < endMicroseconds
+    }
+
+    public static func < (lhs: SpeechTimeRange, rhs: SpeechTimeRange) -> Bool {
+        if lhs.startMicroseconds != rhs.startMicroseconds {
+            return lhs.startMicroseconds < rhs.startMicroseconds
+        }
+        return lhs.endMicroseconds < rhs.endMicroseconds
+    }
+
+    private static func microseconds(_ time: CMTime) -> Int64 {
+        CMTimeConvertScale(time, timescale: 1_000_000, method: .roundHalfAwayFromZero).value
+    }
+}
+
 public struct SpeechRecognitionResult: Equatable, Sendable {
-    public let sequence: UInt64
+    public let range: SpeechTimeRange
     public let text: String
+    /// Segment-level finality only. It never ends a take.
     public let isFinal: Bool
 
-    public init(sequence: UInt64, text: String, isFinal: Bool) {
-        self.sequence = sequence
+    public init(range: SpeechTimeRange, text: String, isFinal: Bool) {
+        self.range = range
         self.text = text
         self.isFinal = isFinal
     }
@@ -20,6 +59,7 @@ public protocol SpeechRecognitionSession: Sendable {
     func cancelAndFinishNow() async
 }
 
+/// Precondition: callers start a session only for a locale whose model `prepare` reported `.ready`.
 public protocol SpeechRecognitionBackend: Sendable {
     func prepare(locale: Locale) async throws -> SpeechModelStatus
     func start(locale: Locale, audio: AsyncStream<AudioSegment>) async throws -> any SpeechRecognitionSession
@@ -28,11 +68,183 @@ public protocol SpeechRecognitionBackend: Sendable {
 public enum SpeechRecognitionBackendError: Error, Equatable, Sendable {
     case unavailable
     case incompatibleAudioFormat
-    case inputBackpressure
+    /// A bounded analyzer-input or result queue overflowed.
+    case backpressure
 }
 
-public final class AppleSpeechRecognitionBackend: SpeechRecognitionBackend, @unchecked Sendable {
-    public init() {}
+/// Exact PCM layout. Comparing all four fields is the compatibility check; sample rate and channel
+/// count alone are not enough because SpeechAnalyzer also rejects mismatched sample type/layout.
+public struct SpeechAudioFormat: Equatable, Sendable {
+    public let commonFormat: AVAudioCommonFormat
+    public let sampleRate: Double
+    public let channelCount: AVAudioChannelCount
+    public let isInterleaved: Bool
+
+    public init(commonFormat: AVAudioCommonFormat, sampleRate: Double, channelCount: AVAudioChannelCount, isInterleaved: Bool) {
+        self.commonFormat = commonFormat
+        self.sampleRate = sampleRate
+        self.channelCount = channelCount
+        self.isInterleaved = isInterleaved
+    }
+
+    public init(_ format: AVAudioFormat) {
+        self.init(
+            commonFormat: format.commonFormat,
+            sampleRate: format.sampleRate,
+            channelCount: format.channelCount,
+            isInterleaved: format.isInterleaved
+        )
+    }
+
+    public func makeAVAudioFormat() -> AVAudioFormat? {
+        AVAudioFormat(commonFormat: commonFormat, sampleRate: sampleRate, channels: channelCount, interleaved: isInterleaved)
+    }
+
+    /// `AnalyzerInput(buffer:)` traps ("Audio sample data must be 16-bit signed integers") for any
+    /// other sample type, so only Int16 targets are ever fed to the analyzer.
+    public var isAnalyzerInputCompatible: Bool {
+        commonFormat == .pcmFormatInt16 && sampleRate > 0 && channelCount > 0
+    }
+}
+
+/// Single owner of the capture stream for one session. It iterates the external stream with
+/// `for await` inside its own isolation, converts every buffer to the analyzer format or rejects it,
+/// and forwards into a bounded analyzer input. Stop drains accepted audio, but never waits past
+/// `drainGraceMilliseconds` for a producer that does not close.
+actor AnalyzerInputFeeder {
+    static let defaultDrainGraceMilliseconds: UInt64 = 500
+
+    private let audio: AsyncStream<AudioSegment>
+    private let target: SpeechAudioFormat
+    private let output: AsyncThrowingStream<AnalyzerInput, Error>.Continuation
+    private let clock: any VoiceClock
+    private let drainGraceMilliseconds: UInt64
+    private let onFailure: @Sendable (SpeechRecognitionBackendError) -> Void
+    private var converter: AudioFormatConverter?
+    private var forwardTask: Task<Void, Never>?
+    private var closed = false
+
+    init(
+        audio: AsyncStream<AudioSegment>,
+        target: SpeechAudioFormat,
+        output: AsyncThrowingStream<AnalyzerInput, Error>.Continuation,
+        clock: any VoiceClock,
+        drainGraceMilliseconds: UInt64 = AnalyzerInputFeeder.defaultDrainGraceMilliseconds,
+        onFailure: @escaping @Sendable (SpeechRecognitionBackendError) -> Void
+    ) {
+        self.audio = audio
+        self.target = target
+        self.output = output
+        self.clock = clock
+        self.drainGraceMilliseconds = drainGraceMilliseconds
+        self.onFailure = onFailure
+    }
+
+    func start() {
+        guard forwardTask == nil, !closed else { return }
+        forwardTask = Task { await self.forward() }
+    }
+
+    /// Normal stop: let the producer drain and close, bounded by the grace deadline, then close input.
+    func finish() async {
+        guard !closed, let task = forwardTask else {
+            close(throwing: nil)
+            return
+        }
+        let clock = clock
+        let grace = drainGraceMilliseconds
+        let deadline = Task {
+            await clock.sleep(milliseconds: grace)
+            guard !Task.isCancelled else { return }
+            task.cancel()
+        }
+        await task.value
+        deadline.cancel()
+        close(throwing: nil)
+    }
+
+    func cancel() {
+        forwardTask?.cancel()
+        close(throwing: nil)
+    }
+
+    private func forward() async {
+        for await segment in audio {
+            guard !closed, !Task.isCancelled else { return }
+            guard let buffer = segment.consumeBuffer() else { continue }
+            guard let compatible = compatibleBuffer(buffer) else {
+                fail(.incompatibleAudioFormat)
+                return
+            }
+            switch output.yield(AnalyzerInput(buffer: compatible)) {
+            case .enqueued:
+                continue
+            case .dropped:
+                fail(.backpressure)
+                return
+            case .terminated:
+                closed = true
+                return
+            @unknown default:
+                fail(.backpressure)
+                return
+            }
+        }
+    }
+
+    private func compatibleBuffer(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        guard target.isAnalyzerInputCompatible else { return nil }
+        if SpeechAudioFormat(buffer.format) == target { return buffer }
+        guard let converter = converterForTarget(),
+              let converted = try? converter.convert(buffer),
+              SpeechAudioFormat(converted.format) == target
+        else {
+            return nil
+        }
+        return converted
+    }
+
+    private func converterForTarget() -> AudioFormatConverter? {
+        if let converter { return converter }
+        guard let format = target.makeAVAudioFormat() else { return nil }
+        let created = AudioFormatConverter(outputFormat: format)
+        converter = created
+        return created
+    }
+
+    private func fail(_ error: SpeechRecognitionBackendError) {
+        guard !closed else { return }
+        close(throwing: error)
+        onFailure(error)
+    }
+
+    private func close(throwing error: SpeechRecognitionBackendError?) {
+        guard !closed else { return }
+        closed = true
+        output.finish(throwing: error)
+    }
+}
+
+struct ContinuousVoiceClock: VoiceClock {
+    var nowMilliseconds: UInt64 {
+        UInt64(DispatchTime.now().uptimeNanoseconds / 1_000_000)
+    }
+
+    func sleep(milliseconds: UInt64) async {
+        try? await Task.sleep(for: .milliseconds(milliseconds))
+    }
+}
+
+public struct AppleSpeechRecognitionBackend: SpeechRecognitionBackend {
+    private let clock: any VoiceClock
+
+    public init() {
+        clock = ContinuousVoiceClock()
+    }
+
+    init(clock: any VoiceClock) {
+        self.clock = clock
+    }
 
     public func prepare(locale: Locale) async throws -> SpeechModelStatus {
         guard SpeechTranscriber.isAvailable else {
@@ -48,178 +260,144 @@ public final class AppleSpeechRecognitionBackend: SpeechRecognitionBackend, @unc
         guard SpeechTranscriber.isAvailable else {
             throw SpeechRecognitionBackendError.unavailable
         }
-
-        let transcriber = SpeechTranscriber(
-            locale: locale,
-            preset: .progressiveTranscription
-        )
-        var iterator = audio.makeAsyncIterator()
-        let firstSegment = await iterator.next()
-        let firstBuffer = firstSegment?.consumeBuffer()
-        guard let analyzerFormat = await SpeechAnalyzer.bestAvailableAudioFormat(
-            compatibleWith: [transcriber],
-            considering: firstBuffer?.format
-        ) else {
+        let transcriber = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+        // `nil` means no installed asset can analyze this locale (observed on macOS 27.2 for a
+        // supported-but-not-installed locale), which is a model problem rather than an audio one.
+        guard let bestFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
+            throw SpeechRecognitionBackendError.unavailable
+        }
+        let target = SpeechAudioFormat(bestFormat)
+        guard target.isAnalyzerInputCompatible else {
             throw SpeechRecognitionBackendError.incompatibleAudioFormat
         }
-        if let firstBuffer, !isCompatible(firstBuffer.format, with: analyzerFormat) {
-            throw SpeechRecognitionBackendError.incompatibleAudioFormat
-        }
-
         let analyzer = SpeechAnalyzer(modules: [transcriber])
-        try await analyzer.prepareToAnalyze(in: analyzerFormat)
-        return AppleSpeechRecognitionSession(
+        try await analyzer.prepareToAnalyze(in: target.makeAVAudioFormat())
+        guard !Task.isCancelled else {
+            await analyzer.cancelAndFinishNow()
+            throw CancellationError()
+        }
+        let session = AppleSpeechRecognitionSession(
             analyzer: analyzer,
             transcriber: transcriber,
-            firstBuffer: firstBuffer.map(AudioBufferBox.init),
-            remainingAudio: AudioIteratorBox(iterator)
+            audio: audio,
+            target: target,
+            clock: clock
         )
-    }
-
-    private func isCompatible(_ naturalFormat: AVAudioFormat, with analyzerFormat: AVAudioFormat) -> Bool {
-        naturalFormat.sampleRate == analyzerFormat.sampleRate
-            && naturalFormat.channelCount == analyzerFormat.channelCount
+        await session.start()
+        return session
     }
 }
 
-private final class AppleSpeechRecognitionSession: SpeechRecognitionSession, @unchecked Sendable {
-    let results: AsyncThrowingStream<SpeechRecognitionResult, Error>
+/// Owns one native analyzer run. All lifecycle transitions are serialized by the actor and
+/// rechecked after each await, so finalize never runs after cancel and runs at most once.
+actor AppleSpeechRecognitionSession: SpeechRecognitionSession {
+    private enum State {
+        case created
+        case running
+        case finalizing
+        case finished
+        case cancelled
+    }
 
+    nonisolated let results: AsyncThrowingStream<SpeechRecognitionResult, Error>
+    private let resultContinuation: AsyncThrowingStream<SpeechRecognitionResult, Error>.Continuation
     private let analyzer: SpeechAnalyzer
     private let transcriber: SpeechTranscriber
-    private let inputContinuation: AsyncThrowingStream<AnalyzerInput, Error>.Continuation
-    private let resultContinuation: AsyncThrowingStream<SpeechRecognitionResult, Error>.Continuation
-    private var feedTask: Task<Void, Never>?
+    private let input: AsyncThrowingStream<AnalyzerInput, Error>
+    private let feeder: AnalyzerInputFeeder
+    private var state = State.created
     private var analysisTask: Task<Void, Never>?
     private var resultTask: Task<Void, Never>?
 
     init(
         analyzer: SpeechAnalyzer,
         transcriber: SpeechTranscriber,
-        firstBuffer: AudioBufferBox?,
-        remainingAudio: AudioIteratorBox
+        audio: AsyncStream<AudioSegment>,
+        target: SpeechAudioFormat,
+        clock: any VoiceClock
     ) {
-        self.analyzer = analyzer
-        self.transcriber = transcriber
-        let (inputStream, inputContinuation) = AsyncThrowingStream<AnalyzerInput, Error>.makeStream(
-            bufferingPolicy: .bufferingOldest(4)
-        )
-        let (resultStream, resultContinuation) = AsyncThrowingStream<SpeechRecognitionResult, Error>.makeStream(
+        let (results, resultContinuation) = AsyncThrowingStream<SpeechRecognitionResult, Error>.makeStream(
             bufferingPolicy: .bufferingOldest(64)
         )
-        self.results = resultStream
-        self.inputContinuation = inputContinuation
-        self.resultContinuation = resultContinuation
-        start(
-            inputStream: inputStream,
-            firstBuffer: firstBuffer,
-            remainingAudio: remainingAudio
+        let (input, inputContinuation) = AsyncThrowingStream<AnalyzerInput, Error>.makeStream(
+            bufferingPolicy: .bufferingOldest(4)
         )
+        self.results = results
+        self.resultContinuation = resultContinuation
+        self.analyzer = analyzer
+        self.transcriber = transcriber
+        self.input = input
+        feeder = AnalyzerInputFeeder(
+            audio: audio,
+            target: target,
+            output: inputContinuation,
+            clock: clock,
+            onFailure: { error in resultContinuation.finish(throwing: error) }
+        )
+    }
+
+    func start() async {
+        guard state == .created else { return }
+        state = .running
+        await feeder.start()
+        analysisTask = Task { await self.runAnalysis() }
+        resultTask = Task { await self.forwardResults() }
     }
 
     func finalizeAndFinishThroughEndOfInput() async throws {
-        await feedTask?.value
-        inputContinuation.finish()
+        guard state == .running else { return }
+        state = .finalizing
+        await feeder.finish()
+        guard state == .finalizing else { return }
         try await analyzer.finalizeAndFinishThroughEndOfInput()
-        _ = await analysisTask?.value
-        _ = await resultTask?.value
+        guard state == .finalizing else { return }
+        await resultTask?.value
+        guard state == .finalizing else { return }
+        state = .finished
     }
 
     func cancelAndFinishNow() async {
-        feedTask?.cancel()
-        inputContinuation.finish()
-        await analyzer.cancelAndFinishNow()
+        guard state != .cancelled, state != .finished else { return }
+        state = .cancelled
+        await feeder.cancel()
         analysisTask?.cancel()
         resultTask?.cancel()
+        await analyzer.cancelAndFinishNow()
         resultContinuation.finish()
     }
 
-    private func start(
-        inputStream: AsyncThrowingStream<AnalyzerInput, Error>,
-        firstBuffer: AudioBufferBox?,
-        remainingAudio: AudioIteratorBox
-    ) {
-        feedTask = Task { [inputContinuation] in
-            if let firstBuffer, !yield(firstBuffer.buffer, to: inputContinuation) {
-                return
-            }
-            while let segment = await remainingAudio.next() {
-                guard let buffer = segment.consumeBuffer() else { continue }
-                guard yield(buffer, to: inputContinuation) else { return }
-            }
-            inputContinuation.finish()
+    private func runAnalysis() async {
+        do {
+            try await analyzer.start(inputSequence: input)
+        } catch {
+            resultContinuation.finish(throwing: error)
         }
-        analysisTask = Task { [analyzer, inputStream, resultContinuation] in
-            do {
-                try await analyzer.start(inputSequence: inputStream)
-            } catch {
-                resultContinuation.finish(throwing: error)
-            }
-        }
-        resultTask = Task { [transcriber, resultContinuation] in
-            do {
-                var sequence: UInt64 = 0
-                for try await result in transcriber.results {
-                    switch resultContinuation.yield(
-                        SpeechRecognitionResult(
-                            sequence: sequence,
-                            text: String(result.text.characters),
-                            isFinal: result.isFinal
-                        )
-                    ) {
-                    case .enqueued:
-                        break
-                    case .dropped:
-                        resultContinuation.finish(throwing: SpeechRecognitionBackendError.inputBackpressure)
-                        return
-                    case .terminated:
-                        return
-                    @unknown default:
-                        return
-                    }
-                    sequence &+= 1
+    }
+
+    private func forwardResults() async {
+        do {
+            for try await result in transcriber.results {
+                let mapped = SpeechRecognitionResult(
+                    range: SpeechTimeRange(result.range),
+                    text: String(result.text.characters),
+                    isFinal: result.isFinal
+                )
+                switch resultContinuation.yield(mapped) {
+                case .enqueued:
+                    continue
+                case .dropped:
+                    resultContinuation.finish(throwing: SpeechRecognitionBackendError.backpressure)
+                    return
+                case .terminated:
+                    return
+                @unknown default:
+                    resultContinuation.finish(throwing: SpeechRecognitionBackendError.backpressure)
+                    return
                 }
-                resultContinuation.finish()
-            } catch {
-                resultContinuation.finish(throwing: error)
             }
+            resultContinuation.finish()
+        } catch {
+            resultContinuation.finish(throwing: error)
         }
-    }
-
-    private func yield(
-        _ buffer: AVAudioPCMBuffer,
-        to continuation: AsyncThrowingStream<AnalyzerInput, Error>.Continuation
-    ) -> Bool {
-        switch continuation.yield(AnalyzerInput(buffer: buffer)) {
-        case .enqueued:
-            return true
-        case .dropped:
-            continuation.finish(throwing: SpeechRecognitionBackendError.inputBackpressure)
-            return false
-        case .terminated:
-            return false
-        @unknown default:
-            return false
-        }
-    }
-}
-
-private final class AudioBufferBox: @unchecked Sendable {
-    let buffer: AVAudioPCMBuffer
-
-    init(_ buffer: AVAudioPCMBuffer) {
-        self.buffer = buffer
-    }
-}
-
-private final class AudioIteratorBox: @unchecked Sendable {
-    private var iterator: AsyncStream<AudioSegment>.Iterator
-
-    init(_ iterator: AsyncStream<AudioSegment>.Iterator) {
-        self.iterator = iterator
-    }
-
-    func next() async -> AudioSegment? {
-        await iterator.next()
     }
 }

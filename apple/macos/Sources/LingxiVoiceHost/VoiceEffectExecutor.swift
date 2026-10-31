@@ -1,0 +1,122 @@
+import Foundation
+
+@MainActor
+final class VoiceEffectExecutor {
+    private struct PendingRequest {
+        let token: UUID
+        let refinement: Task<VoiceProviderStatus, Never>
+        let timeout: Task<VoiceProviderStatus, Never>
+    }
+
+    private let clock: any VoiceClock
+    private let refiner: (any VoiceRefining)?
+    private let timeoutMilliseconds: UInt64
+    private var timerTask: Task<Void, Never>?
+    private var requests: [UUID: PendingRequest] = [:]
+
+    var onTimer: ((UInt64) -> Void)?
+    var onResult: ((VoiceProviderResult) -> Void)?
+
+    init(clock: any VoiceClock, refiner: (any VoiceRefining)?, timeoutMilliseconds: UInt64) {
+        self.clock = clock
+        self.refiner = refiner
+        self.timeoutMilliseconds = timeoutMilliseconds
+    }
+
+    func execute(_ effects: [VoiceEffect], take: VoiceTake) {
+        for effect in effects {
+            switch effect {
+            case let .wakeAt(generation, deadline):
+                timerTask?.cancel()
+                let delay = max(0, deadline > clock.nowMilliseconds ? deadline - clock.nowMilliseconds : 0)
+                timerTask = Task { [weak self] in
+                    await self?.clock.sleep(milliseconds: delay)
+                    guard !Task.isCancelled else { return }
+                    self?.fireTimer(generation)
+                }
+            case let .providerRequest(request):
+                start(request, take: take)
+            case let .cancelRequest(request):
+                cancel(requestID: request.requestID)
+            }
+        }
+    }
+
+    func cancelTimer() {
+        timerTask?.cancel()
+        timerTask = nil
+    }
+
+    func cancelAll() {
+        cancelTimer()
+        requests.values.forEach {
+            $0.refinement.cancel()
+            $0.timeout.cancel()
+        }
+        requests.removeAll()
+    }
+
+    private func fireTimer(_ generation: UInt64) {
+        onTimer?(generation)
+    }
+
+    private func start(_ request: VoiceProviderRequest, take: VoiceTake) {
+        cancel(requestID: request.requestID)
+        let token = UUID()
+        guard let refiner else {
+            let task = Task { VoiceProviderStatus.failed(errorCode: "refinement_unavailable") }
+            requests[request.requestID] = PendingRequest(token: token, refinement: task, timeout: task)
+            Task { [weak self] in
+                let status = await task.value
+                self?.finish(request: request, take: take, token: token, status: status)
+            }
+            return
+        }
+
+        let refinement = Task { () -> VoiceProviderStatus in
+            do {
+                let value = try await refiner.refine(
+                    text: request.text,
+                    locale: Locale(identifier: request.localeIdentifier),
+                    requestID: request.requestID
+                )
+                return .succeeded(text: value)
+            } catch let error as VoiceRefinementError {
+                return .failed(errorCode: error.rawValue)
+            } catch {
+                return .failed(errorCode: "refinement_failed")
+            }
+        }
+        let timeout = Task { [clock, timeoutMilliseconds] in
+            await clock.sleep(milliseconds: timeoutMilliseconds)
+            return VoiceProviderStatus.timedOut
+        }
+        requests[request.requestID] = PendingRequest(token: token, refinement: refinement, timeout: timeout)
+        Task { [weak self] in
+            let status = await refinement.value
+            self?.finish(request: request, take: take, token: token, status: status)
+        }
+        Task { [weak self] in
+            let status = await timeout.value
+            self?.finish(request: request, take: take, token: token, status: status)
+        }
+    }
+
+    private func cancel(requestID: UUID) {
+        guard let pending = requests.removeValue(forKey: requestID) else { return }
+        pending.refinement.cancel()
+        pending.timeout.cancel()
+    }
+
+    private func finish(
+        request: VoiceProviderRequest,
+        take: VoiceTake,
+        token: UUID,
+        status: VoiceProviderStatus
+    ) {
+        guard let pending = requests.removeValue(forKey: request.requestID), pending.token == token else { return }
+        pending.refinement.cancel()
+        pending.timeout.cancel()
+        onResult?(VoiceProviderResult(take: take, requestID: request.requestID, status: status))
+    }
+}

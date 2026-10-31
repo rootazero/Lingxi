@@ -61,6 +61,21 @@ let declaredFFISymbols: [String] = {
     }.filter { seen.insert($0).inserted }
 }()
 
+let declaredVoiceFFISymbols: [String] = {
+    let header = packageDirectory
+        .appendingPathComponent("../../core/crates/ffi/include/lingxi_voice_ffi.h")
+    guard let text = try? String(contentsOf: header, encoding: .utf8) else { return [] }
+    let regex = try? NSRegularExpression(
+        pattern: #"^(?:[A-Za-z_][A-Za-z0-9_ \*]*?)\s+\**(lx_voice_[a-z0-9_]+)\("#,
+        options: [.anchorsMatchLines])
+    let range = NSRange(text.startIndex..<text.endIndex, in: text)
+    let matches = regex?.matches(in: text, range: range) ?? []
+    var seen = Set<String>()
+    return matches.compactMap { match in
+        Range(match.range(at: 1), in: text).map { String(text[$0]) }
+    }.filter { seen.insert($0).inserted }
+}()
+
 let package = Package(
     name: "LingxiHost",
     platforms: [
@@ -117,6 +132,24 @@ let package = Package(
             ]
         ),
 
+        // Independent voice-only Rust staticlib C ABI. This target deliberately does not depend on
+        // keyboard C headers or any keyboard bridge/runtime support target.
+        .target(
+            name: "CLingxiVoice",
+            path: "Sources/CLingxiVoice",
+            publicHeadersPath: "include"
+        ),
+        .target(
+            name: "RustVoiceBridgeFFI",
+            dependencies: ["LingxiVoiceHost", "CLingxiVoice"],
+            linkerSettings: [
+                .unsafeFlags(
+                    ["-Xlinker", "-force_load", "-Xlinker", rustStaticLibrary]
+                        + declaredVoiceFFISymbols.flatMap { ["-Xlinker", "-u", "-Xlinker", "_\($0)"] }
+                )
+            ]
+        ),
+
         // 候选主题与纯值几何/选择映射（不依赖 AppKit 的部分可纯测试）。
         .target(name: "CandidatePanelController", dependencies: ["RustHostBridge", "HostSupport", "AIHostBridge"]),
 
@@ -128,6 +161,10 @@ let package = Package(
         .testTarget(
             name: "LingxiVoiceHostTests",
             dependencies: ["LingxiVoiceHost"]
+        ),
+        .testTarget(
+            name: "RustVoiceBridgeFFITests",
+            dependencies: ["RustVoiceBridgeFFI", "LingxiVoiceHost"]
         ),
 
         // Track B/C（契约 §11.2）：typed AI DTO 与 typed↔transport codec；不直接调用 C。

@@ -1,0 +1,4 @@
+module CLingxiVoice [system] {
+    header "lingxi_voice_bridge.h"
+    export *
+}

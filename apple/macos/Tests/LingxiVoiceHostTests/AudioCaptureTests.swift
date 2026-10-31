@@ -44,7 +44,8 @@ struct AudioCaptureTests {
     @Test func testStopDrainsAcceptedAudioBeforeClosing() async throws {
         let source = FakeCaptureSource()
         let capture = AudioCapture(source: source, converter: PassthroughConverter(), routeMonitor: FakeRouteMonitor())
-        let stream = try capture.start(take: VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1))
+        let take = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
+        let stream = try capture.start(take: take)
         source.emit()
         source.emit()
         source.emit()
@@ -53,23 +54,31 @@ struct AudioCaptureTests {
 
         let sequences = await collectSequences(from: stream)
         #expect(sequences == [0, 1, 2])
+        #expect(capture.backpressure(for: take) == nil)
     }
 
     @Test func testCancelDiscardsOldTakeAndReleasesGraph() async throws {
         let source = FakeCaptureSource()
-        let capture = AudioCapture(source: source, converter: PassthroughConverter(), routeMonitor: FakeRouteMonitor())
-        let oldStream = try capture.start(take: VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1))
+        let converter = DelayedConverter()
+        let capture = AudioCapture(source: source, converter: converter, routeMonitor: FakeRouteMonitor())
+        let oldTake = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
+        let oldStream = try capture.start(take: oldTake)
         source.emit()
+        converter.waitUntilFirstConversionStarted()
         capture.cancel()
 
-        let newStream = try capture.start(take: VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 2))
+        let newTake = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 2)
+        let newStream = try capture.start(take: newTake)
         source.emit()
         await capture.stop()
+        converter.releaseFirstConversion()
 
         let oldSequences = await collectSequences(from: oldStream)
         let newSequences = await collectSequences(from: newStream)
         #expect(oldSequences.isEmpty)
         #expect(newSequences == [0])
+        #expect(capture.backpressure(for: oldTake) == nil)
+        #expect(capture.backpressure(for: newTake) == nil)
         #expect(source.removeTapCount >= 2)
     }
 
@@ -82,13 +91,15 @@ struct AudioCaptureTests {
         converter.waitUntilFirstConversionStarted()
 
         capture.cancel()
-        let newStream = try capture.start(take: VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 2))
+        let newTake = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 2)
+        let newStream = try capture.start(take: newTake)
         source.emit()
         await capture.stop()
         converter.releaseFirstConversion()
 
         #expect((await collectSequences(from: oldStream)).isEmpty)
         #expect(await collectSequences(from: newStream) == [0])
+        #expect(capture.backpressure(for: newTake) == nil)
         #expect(source.stopCount == 2)
     }
 
@@ -109,13 +120,15 @@ struct AudioCaptureTests {
     @Test func testIntegratedQueueOverflowStopsWithoutClaimingDelivery() async throws {
         let source = FakeCaptureSource()
         let capture = AudioCapture(source: source, converter: PassthroughConverter(), routeMonitor: FakeRouteMonitor())
-        let stream = try capture.start(take: VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1))
+        let take = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
+        let stream = try capture.start(take: take)
         (0..<6).forEach { _ in source.emit() }
 
         await waitUntil { source.stopCount == 1 }
         let sequences = await collectSequences(from: stream)
         #expect(sequences.count == 4)
         #expect(sequences == [0, 1, 2, 3])
+        #expect(capture.backpressure(for: take) != nil)
     }
 
     @Test func testInputRouteChangeStopsTake() async throws {

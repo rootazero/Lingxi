@@ -5,6 +5,7 @@ public protocol AudioCapturing {
     func start(take: VoiceTake) throws -> AsyncStream<AudioSegment>
     func stop() async
     func cancel()
+    func backpressure(for take: VoiceTake) -> AudioBackpressure?
 }
 
 public protocol AudioCaptureSource: AnyObject {
@@ -43,6 +44,7 @@ private enum AudioTakeStopReason: Sendable {
 
 private final class AudioCaptureTake: @unchecked Sendable {
     let generation: UInt64
+    let voiceTake: VoiceTake
     let ring: AudioRingBuffer
     let channel: BoundedAudioChannel
     let continuation: AsyncStream<AudioSegment>.Continuation
@@ -54,25 +56,23 @@ private final class AudioCaptureTake: @unchecked Sendable {
 
     init(
         generation: UInt64,
+        voiceTake: VoiceTake,
         ring: AudioRingBuffer,
         channel: BoundedAudioChannel,
         continuation: AsyncStream<AudioSegment>.Continuation
     ) {
         self.generation = generation
+        self.voiceTake = voiceTake
         self.ring = ring
         self.channel = channel
         self.continuation = continuation
     }
 
     func receive(buffer: AVAudioPCMBuffer, time: AVAudioTime) {
-        // The callback avoids AudioCapture's lifecycle lock and performs only the
-        // bounded ring write. The ring lock remains the smallest portable
-        // synchronization boundary available to this target.
-        guard isRunning() else { return }
-        guard ring.write(buffer: buffer, hostTime: time.hostTime) else {
-            markBackpressure()
-            return
-        }
+        // The callback performs only the bounded ring write. Cancelled old takes
+        // may still receive a final callback; their discarded ring is detached
+        // from the active graph, so that write is harmless.
+        _ = ring.write(buffer: buffer, hostTime: time.hostTime)
     }
 
     func requestStop() {
@@ -120,6 +120,13 @@ private final class AudioCaptureTake: @unchecked Sendable {
         return false
     }
 
+    func isBackpressured() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if case .backpressure = reason { return true }
+        return false
+    }
+
     func needsGraphCleanup() -> Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
@@ -163,6 +170,7 @@ public final class AudioCapture: AudioCapturing, @unchecked Sendable {
     private var activeTake: AudioCaptureTake?
     private var worker: Task<Void, Never>?
     private var nextGeneration: UInt64 = 0
+    private var terminalBackpressureTake: VoiceTake?
 
     public init() {
         let engine = AVAudioEngine()
@@ -200,6 +208,7 @@ public final class AudioCapture: AudioCapturing, @unchecked Sendable {
         nextGeneration &+= 1
         let takeState = AudioCaptureTake(
             generation: nextGeneration,
+            voiceTake: take,
             ring: AudioRingBuffer(
                 format: source.inputFormat,
                 capacity: Self.ringCapacity,
@@ -209,6 +218,7 @@ public final class AudioCapture: AudioCapturing, @unchecked Sendable {
             continuation: streamContinuation
         )
         activeTake = takeState
+        terminalBackpressureTake = nil
         stateLock.unlock()
 
         source.installTap(bufferSize: source.bufferFrameCapacity) { [weak takeState] buffer, time in
@@ -258,12 +268,20 @@ public final class AudioCapture: AudioCapturing, @unchecked Sendable {
         stopGraphLocked(for: takeState)
         activeTake = nil
         worker = nil
+        terminalBackpressureTake = nil
         stateLock.unlock()
 
         takeState.ring.discard()
         takeState.channel.discard()
         takeState.finishStream()
         task?.cancel()
+    }
+
+    public func backpressure(for take: VoiceTake) -> AudioBackpressure? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard terminalBackpressureTake == take else { return nil }
+        return AudioBackpressure()
     }
 
     private func stop(take: AudioCaptureTake) async {
@@ -310,7 +328,7 @@ public final class AudioCapture: AudioCapturing, @unchecked Sendable {
 
     private func runWorker(take: AudioCaptureTake) async {
         while !Task.isCancelled && take.isRunning() {
-            guard take.ring.processNext({ [weak self, weak take] buffer, sequence, hostTime in
+            let processed = take.ring.processNext({ [weak self, weak take] buffer, sequence, hostTime in
                 guard let self, let take, !take.isCancelled() else { return }
                 self.convertAndDeliver(
                     buffer: buffer,
@@ -318,9 +336,13 @@ public final class AudioCapture: AudioCapturing, @unchecked Sendable {
                     hostTime: hostTime,
                     take: take
                 )
-            }) else {
+            })
+            if take.ring.takeOverflow() {
+                take.markBackpressure()
+                break
+            }
+            if !processed {
                 try? await Task.sleep(nanoseconds: 1_000_000)
-                continue
             }
         }
 
@@ -377,11 +399,13 @@ public final class AudioCapture: AudioCapturing, @unchecked Sendable {
             stateLock.unlock()
             return
         }
+        let isBackpressured = take.isBackpressured()
         if take.needsGraphCleanup() {
             stopGraphLocked(for: take)
         }
         activeTake = nil
         worker = nil
+        terminalBackpressureTake = isBackpressured ? take.voiceTake : nil
         stateLock.unlock()
         take.finishStream()
     }
@@ -405,6 +429,7 @@ private final class AudioRingBuffer: @unchecked Sendable {
     private var readIndex = 0
     private var queued = 0
     private var nextSequence: UInt64 = 0
+    private var overflowed = false
 
     init(format: AVAudioFormat, capacity: Int, frameCapacity: AVAudioFrameCount) {
         slots = (0..<capacity).map { _ in
@@ -416,7 +441,10 @@ private final class AudioRingBuffer: @unchecked Sendable {
     func write(buffer: AVAudioPCMBuffer, hostTime: UInt64) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard queued < slots.count, !slots[writeIndex].occupied else { return false }
+        guard queued < slots.count, !slots[writeIndex].occupied else {
+            overflowed = true
+            return false
+        }
         let slot = slots[writeIndex]
         guard buffer.frameLength <= slot.buffer.frameCapacity else { return false }
         slot.buffer.frameLength = buffer.frameLength
@@ -437,6 +465,14 @@ private final class AudioRingBuffer: @unchecked Sendable {
         writeIndex = (writeIndex + 1) % slots.count
         queued += 1
         return true
+    }
+
+    func takeOverflow() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let result = overflowed
+        overflowed = false
+        return result
     }
 
     func processNext(_ body: (AVAudioPCMBuffer, UInt64, UInt64) -> Void) -> Bool {
@@ -462,6 +498,7 @@ private final class AudioRingBuffer: @unchecked Sendable {
         lock.lock()
         for slot in slots { slot.occupied = false }
         queued = 0
+        overflowed = false
         writeIndex = 0
         readIndex = 0
         lock.unlock()

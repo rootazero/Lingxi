@@ -16,7 +16,7 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Lingxi</string>
+	<string>灵犀</string>
 	<key>CFBundleDisplayName</key>
 	<string>灵犀</string>
 	<!-- 输入法是 .app 应用 bundle ⇒ APPL（不是 BNDL；BNDL 用于可加载 bundle，
@@ -31,7 +31,7 @@
 	<string>1</string>
 	<!-- App 图标（Dock / Finder / 「添加输入法」列表里的应用图标）。
 	     彩色版本，由 design/logo-app-icon.svg 经 Scripts/make-app-icon.sh 生成并入库
-	     （10 个标准 iconset 表示，最大 1024）。构建期只拷贝，不渲染。 -->
+	     （10 个标准 iconset 表示，最大 1024）。构建期先对照 SVG 校验，再拷贝。 -->
 	<key>CFBundleIconFile</key>
 	<string>AppIcon.icns</string>
 	<key>LSMinimumSystemVersion</key>

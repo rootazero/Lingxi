@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# build-input-method.sh — 构建可安装的 macOS 输入法 bundle（Track A Task 5 前置集成）。
+# build-input-method.sh — 构建 macOS 输入法及可双击安装/升级的标准 .pkg。
 #
 # 为什么需要这个脚本（SwiftPM 契约缺口）：
 #   SwiftPM **没有** `.app` 产物类型——`Package.swift` 只能声明 executable / library。
@@ -18,7 +18,8 @@
 #        Lingxi.app/Contents/Resources/            ← seed.lx / NOTICE-seed.txt / english-words.tsv /
 #                                                      AppIcon.icns / MenuBarIcon.tiff
 #   3) `plutil -lint` 校验 plist，`codesign` 做 ad-hoc 签名（TIS 要求已签名 bundle）；
-#   4) 可选 `--install` 复制到 `~/Library/Input Methods/`。
+#   4) 默认打包 `<dist>/Lingxi-<version>-<arch>.pkg`，仅安装到当前用户的输入法目录；
+#      `--app-only` 留给开发调试，可选 `--install` 直接安装本机副本。
 #
 # 导航交付门禁（T10，全部在任何 `--install` 替换之前完成）：
 #   a) libffi.a 必须含 `lingxi_track_a.h` 声明的全部 lx_* 符号（旧归档缺 lx_host_query_slice /
@@ -28,14 +29,14 @@
 #      不含用户路径），签名后再用 `verify-navigation-bundle.sh` 整体核对；
 #   d) 安装只在 dirty=false 的提交树上放行，且装完再核对一次已安装副本。
 #   e) 图标资源必须入库且可反解（AppIcon.icns 10 个表示、MenuBarIcon.tiff 16/32 透明模板图），
-#      构建期只拷贝不渲染；图标键、文件名与资源三方由本脚本核对。
+#      构建期对照 SVG 验证后拷贝；图标键、文件名与资源三方由本脚本核对。
 #   不使用 dlsym 兜底：符号缺失就是失败。
 #
 # 不修改 Rust、不新增第三方依赖、不联网。
 #
 # 用法：
 #   Scripts/build-input-method.sh [--debug] [--dist DIR] [--install] [--no-sign] [--no-build]
-#                                 [--bin-dir DIR] [--allow-dirty] [--full-dictionaries DIR]
+#                                 [--app-only] [--bin-dir DIR] [--allow-dirty] [--full-dictionaries DIR]
 #
 # 环境变量：LINGXI_INSTALL_ROOT 覆盖安装根（默认 ~/Library/Input Methods；供测试隔离）。
 #
@@ -48,15 +49,16 @@ usage() {
 选项:
   --debug        用 SwiftPM 的 debug 配置构建（默认 release）
   --dist DIR     产物目录（默认 apple/macos/dist）
-  --install      构建后复制到 ~/Library/Input Methods/（默认不安装）
-  --no-sign      跳过 codesign（默认 ad-hoc 签名）
+  --install      额外复制到 ~/Library/Input Methods/（默认仅构建安装包，不安装）
+  --app-only     仅构建开发用 .app，不生成 pkg
+  --no-sign      跳过 codesign，同时不生成 pkg（默认 ad-hoc 签名）
   --no-build     跳过 Rust/Swift build，只复用本工作树 gate 已登记的 receipt 与匹配产物
   --bin-dir DIR  指定可执行文件所在目录（默认取 swift build --show-bin-path；供测试隔离）
   --manifest     --no-build 时提供先前正常 build 产出的 manifest（receipt），可核对 commit / tree /
                  header / archive / binary 全部真实匹配
   --full-dictionaries DIR
                  完整词库资源目录；必须含 base.lx、domain.lx、NOTICE-base.txt、NOTICE-domain.txt
-  --allow-dirty  允许来自 dirty 工作树的 bundle（只给警告）；--install 时不放行
+  --allow-dirty  仅允许 --app-only / --no-sign 调试构建使用 dirty 工作树；安装或 pkg 禁止
   -h, --help     显示本帮助
 
 始终以 release 归档 core/target/release/libffi.a 链接（Package.swift 内固定路径）；
@@ -92,6 +94,7 @@ CONFIGURATION="release"
 DIST_DIR="${PACKAGE_DIR}/dist"
 DO_INSTALL=0
 DO_SIGN=1
+DO_PACKAGE=1
 DO_BUILD=1
 ALLOW_DIRTY=0
 BIN_DIR_OVERRIDE=""
@@ -112,7 +115,8 @@ while [[ $# -gt 0 ]]; do
     --debug)    CONFIGURATION="debug"; shift ;;
     --dist)     DIST_DIR="$2"; shift 2 ;;
     --install)  DO_INSTALL=1; shift ;;
-    --no-sign)  DO_SIGN=0; shift ;;
+    --app-only) DO_PACKAGE=0; shift ;;
+    --no-sign)  DO_SIGN=0; DO_PACKAGE=0; shift ;;
     --no-build) DO_BUILD=0; shift ;;
     --bin-dir)  BIN_DIR_OVERRIDE="$2"; shift 2 ;;
     --manifest) MANIFEST_PATH="$2"; shift 2 ;;
@@ -166,7 +170,7 @@ if os.path.commonpath([app, target]) in [app, target]:
 PY
 SOURCE_BEFORE="$(release_source_fingerprint "${REPO_ROOT}")" || fail "无法读取源码身份"
 if [[ -n "$(release_dirty_status "${REPO_ROOT}")" ]]; then
-  [[ "${ALLOW_DIRTY}" -eq 1 && "${DO_INSTALL}" -eq 0 ]] || fail "dirty 工作树禁止发布/安装（包括 Scripts、docs 与未跟踪文件）"
+  [[ "${ALLOW_DIRTY}" -eq 1 && "${DO_INSTALL}" -eq 0 && "${DO_PACKAGE}" -eq 0 ]] || fail "dirty 工作树禁止发布/安装（包括 Scripts、docs 与未跟踪文件）；本地调试用 --app-only --allow-dirty"
 fi
 BUILD_TEMP="$(mktemp -d "${TMPDIR:-/tmp}/lingxi-release.XXXXXX")"
 # 提前拷贝 receipt：--manifest 可以指向稍后会重组的 dist bundle 内部。
@@ -214,7 +218,7 @@ awk -F '\t' 'BEGIN { ok=1 } !/^#/ && NF != 2 { ok=0 } !/^#/ && $1 !~ /^(A1|A2|B1
 [[ "$(head -n 1 "${ENGLISH_WORDS}")" == "${ENGLISH_RESOURCE_HEADER}" ]] \
   || fail "english-words.tsv 不是 english-resource-v2；请在 core/ 运行 make english-pack（禁止用 v1 资源发布）"
 [[ -f "${PACKAGE_DIR}/Package.swift" ]] || fail "缺少 Package.swift: ${PACKAGE_DIR}/Package.swift"
-# 图标是入库资源：构建期只检查并拷贝，不渲染（渲染需 design/ 源与 sips，属生成期职责）。
+# 图标是入库资源：先检查文件，再用 design/ 源临时渲染比对；不在构建时改写入库资源。
 for icon in "${APP_ICON_NAME}" "${MENUBAR_ICON_NAME}"; do
   icon_path="${ICON_RESOURCES_DIR}/${icon}"
   [[ -f "${icon_path}" ]] \
@@ -223,6 +227,9 @@ for icon in "${APP_ICON_NAME}" "${MENUBAR_ICON_NAME}"; do
 done
 [[ "$(head -c 4 "${ICON_RESOURCES_DIR}/${APP_ICON_NAME}")" == "icns" ]] \
   || fail "${APP_ICON_NAME} 不是 ICNS 文件（magic 不是 'icns'）"
+# 在编译前对照 SVG 重新渲染到临时目录，防止只更新设计却发布旧二进制图标。
+step "校验 SVG 与入库图标一致"
+bash "${SCRIPT_DIR}/make-app-icon.sh" --check || fail "图标与 SVG 不一致；先运行 make-app-icon.sh 更新资源"
 
 [[ -f "${FFI_HEADER}" ]] || fail "缺少 Rust ABI 头文件: ${FFI_HEADER}"
 command -v python3 >/dev/null 2>&1 || fail "缺少必需工具: python3（emoji 资源语义验证需要）"
@@ -496,7 +503,18 @@ if [[ "${DO_BUILD}" -eq 1 && -z "$(release_dirty_status "${REPO_ROOT}")" ]]; the
 fi
 
 # ---------------------------------------------------------------------------
-# 4) 可选安装到 ~/Library/Input Methods/。
+# 4) 标准 Installer 产品包（只打包已通过来源与签名验证的 bundle，不执行安装）。
+# ---------------------------------------------------------------------------
+if [[ "${DO_PACKAGE}" -eq 1 ]]; then
+  VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${APP_DIR}/Contents/Info.plist")"
+  ARCH="$(lipo -archs "${APP_DIR}/Contents/MacOS/${EXECUTABLE_NAME}" | tr ' ' '-')"
+  step "生成标准 pkg 安装包"
+  bash "${SCRIPT_DIR}/make-installer-pkg.sh" "${APP_DIR}" "${DIST_DIR}/Lingxi-${VERSION}-${ARCH}.pkg" \
+    || fail "pkg 安装包生成失败"
+fi
+
+# ---------------------------------------------------------------------------
+# 5) 可选安装到 ~/Library/Input Methods/。
 # ---------------------------------------------------------------------------
 echo
 echo "bundle: ${APP_DIR}"
@@ -541,5 +559,5 @@ if [[ "${DO_INSTALL}" -eq 1 ]]; then
   echo "已安装。在「系统设置 → 键盘 → 文字输入 → 输入法」中添加「Lingxi」，"
   echo "或注销/重新登录后由 TIS 重新扫描。"
 else
-  echo "未安装。生产安装请运行 bash Scripts/build-input-method.sh --install（不可绕过签名/来源门禁）。"
+  echo "未安装。双击 dist 中的 pkg 安装/升级；开发调试可使用 --app-only --install。"
 fi

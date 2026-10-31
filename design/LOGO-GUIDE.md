@@ -111,17 +111,17 @@
 - 尺寸：1024×1024px
 - 用途：Dock 图标、桌面快捷方式、应用商店资源
 - 特点：
-  - 完整保留所有设计细节（2x 放大坐标）
-  - 圆角矩形容器 (rx 230px，符合现代 app icon 规范)
-  - 加粗晶体脊线描边（6px / 5px / 4px）以适配高分辨率
-  - 滤镜模糊半径加倍（stdDeviation 12）保持视觉效果
+  - 与菜单栏相同的连续犀牛头轮廓：主角、次角、单耳、眼睛与下颌
+  - 保留青蓝紫渐变和深色圆角底板；不再使用抽象折面犀角与对话气泡
+  - 圆角矩形容器 (rx 230px)，独立导出 16–1024px 的 App / Dock 图标
+  - 2026-10-31 修订：App 与菜单栏统一犀牛形象；菜单栏仍使用黑白模板 TIFF
 
 ---
 
 ## 导出规格
 
 ### macOS
-在仓库根运行 `/bin/bash apple/macos/Scripts/make-app-icon.sh`，使用 macOS 自带的 `sips`、`iconutil`、`tiffutil` 和 Python 3，从原创 `logo-app-icon.svg` 生成彩色 `AppIcon.icns`，从 `logo-menubar.svg` 生成黑色字形、透明背景的 `MenuBarIcon.tiff`（16/32 像素）；源 SVG 不变，菜单栏由系统模板机制适配黑白外观。产物写入 `apple/macos/Sources/MacInputMethodApp/Resources/`；加 `--check` 可重新生成到临时目录并逐字节核对现有资源，构建时仅拷贝、不渲染。
+在仓库根运行 `/bin/bash apple/macos/Scripts/make-app-icon.sh`，使用 macOS 自带的 `sips`、`iconutil`、`tiffutil` 和 Python 3，从原创 `logo-app-icon.svg` 生成彩色 `AppIcon.icns`，从 `logo-menubar.svg` 生成黑色字形、透明背景的 `MenuBarIcon.tiff`（16/32 像素）；源 SVG 不变，菜单栏由系统模板机制适配黑白外观。产物写入 `apple/macos/Sources/MacInputMethodApp/Resources/`；加 `--check` 可重新生成到临时目录并逐字节核对现有资源，构建时先临时渲染比对，再拷贝已提交资源，不改写资源文件。
 
 注意事项：
 - **修改 logo 必须重新生成资源**：`build-input-method.sh` 只把已入库的 `AppIcon.icns` / `MenuBarIcon.tiff` 原样拷入 `.app`，并校验其存在、表示尺寸（tiff 为 16/32）、透明背景，并把 hash 记入 bundle manifest。只改 SVG 不会生效；改完先运行 `make-app-icon.sh`，再用 `--check` 确认一致，然后将 SVG 与生成物一起提交。

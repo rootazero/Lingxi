@@ -2,7 +2,7 @@
 #
 # make-app-icon.sh — 从 design/ 的用户原创 SVG 生成 bundle 图标资源（离线、可复现）。
 #
-# 产物（入库；构建期只做字节拷贝，不在构建时渲染）：
+# 产物（入库；构建期用 --check 临时渲染比对，再复制已提交资源）：
 #   Sources/MacInputMethodApp/Resources/AppIcon.icns
 #       彩色 App 图标（Dock / Finder / 安装列表），源 design/logo-app-icon.svg，
 #       10 个标准 iconset 表示（16…512 + 对应 @2x，最高 1024）。
@@ -193,4 +193,4 @@ for name in "${APP_ICON_NAME}" "${MENUBAR_ICON_NAME}"; do
   mv "${tmp_out}" "${OUT_DIR}/${name}"
   note "写入 ${OUT_DIR#"${REPO_ROOT}"/}/${name}"
 done
-echo "完成。构建期只拷贝这两个文件（build-input-method.sh），不重新渲染。"
+echo "完成。构建期会用 --check 核对 SVG 与这两个资源一致，再复制到 bundle。"

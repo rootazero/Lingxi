@@ -5,8 +5,16 @@
 从干净工作树执行：
 
 ```sh
-bash apple/macos/Scripts/build-input-method.sh --install
+bash apple/macos/Scripts/build-input-method.sh
 ```
+
+默认生成 `apple/macos/dist/Lingxi-<版本>-<架构>.pkg`，这是交付给用户的标准 macOS Installer 安装包；`.app` 只是已签名的中间产物。双击 pkg 即可安装或覆盖升级当前用户的 `~/Library/Input Methods/Lingxi.app`，不需要手动拖拽。安装界面仅允许当前用户主目录，不会另装一份到系统级 `/Library/Input Methods`；没有安装脚本，不打包或改写用户配置、API key、个人词库与学习记录。安装完成后注销并重新登录，让系统加载新进程和图标。首次安装需在系统设置的键盘输入源中添加 Lingxi。
+
+组件使用稳定的 package ID `com.lingxi.inputmethod.TrackA.pkg`；版本来自 `CFBundleShortVersionString`。禁止按 bundle ID 重定位，并采用整包 `upgrade` 覆盖，移除旧 bundle 的残留文件；允许相同版本重装以更新资源。可用 `--app-only` 仅组装开发用 bundle，用 `--app-only --install` 走原有本机安装事务。`--no-sign` 隐含 `--app-only`；发布 pkg 需要干净工作树与已验证签名，`--allow-dirty` 只放行开发 bundle。
+
+应用的基础 `CFBundleName`、`CFBundleDisplayName` 及中英本地化显示名均为“灵犀”；bundle ID、可执行文件名和既有安装路径保持稳定，以便覆盖升级。
+
+当前应用使用 ad-hoc 签名，pkg 未做 Developer ID Installer 签名或公证；这是本机可测试的标准安装包，不代表已完成对外分发公证。
 
 脚本先在 `core/` 经固定 `/tmp/lingxi-cargo-dual-wrap.sh` 执行
 `cargo build -p ffi --release --locked --offline --target-dir core/target`。
@@ -26,7 +34,7 @@ wrapper/guard hash、archive/header hash。可执行文件使用去签名后的 
 
 ## 图标资源
 
-在仓库根运行 `/bin/bash apple/macos/Scripts/make-app-icon.sh`，由 `design/logo-app-icon.svg` 生成彩色 App 图标，由 `design/logo-menubar.svg` 生成透明背景的黑白菜单栏模板图，写入 `Sources/MacInputMethodApp/Resources/`（相对 macOS 包目录）。生成需 macOS 的 `sips`、`iconutil`、`tiffutil` 和 Python 3，不修改原创 SVG；加 `--check` 可逐字节核对设计与产物。资源随源码提交，构建仅拷贝并校验，bundle manifest 记录两份图标的 hash；缺失或改写会阻断验证。
+在仓库根运行 `/bin/bash apple/macos/Scripts/make-app-icon.sh`，由 `design/logo-app-icon.svg` 生成彩色 App 图标，由 `design/logo-menubar.svg` 生成透明背景的黑白菜单栏模板图，写入 `Sources/MacInputMethodApp/Resources/`（相对 macOS 包目录）。生成需 macOS 的 `sips`、`iconutil`、`tiffutil` 和 Python 3，不修改原创 SVG；加 `--check` 可逐字节核对设计与产物。资源随源码提交，构建在编译前临时渲染并逐字节比对 SVG 与资源（不改写入库文件），然后拷贝到 bundle；manifest 记录两份图标的 hash。设计更新后忘记重新生成、文件缺失或内容被改写都会阻断发布。App/Dock 使用同一完整犀牛头的彩色 ICNS；菜单栏保留黑白模板 TIFF。
 
 ## 复用已构建产物
 
@@ -59,7 +67,7 @@ receipt 原样保留，不重新 emit、不给未知 binary 补发来源；独�
 ## 隔离回归测试
 
 ```sh
-bash -n apple/macos/Scripts/{build-input-method,verify-navigation-bundle,release-gates,test-build-install-gates}.sh
+bash -n apple/macos/Scripts/{build-input-method,make-installer-pkg,verify-navigation-bundle,release-gates,test-build-install-gates}.sh
 bash apple/macos/Scripts/test-build-install-gates.sh
 ```
 
@@ -67,4 +75,6 @@ bash apple/macos/Scripts/test-build-install-gates.sh
 测试只在临时 Git 仓库中构造真实 Mach-O/ar 与 ad-hoc 签名，Cargo/Swift 编译使用 stub；
 实际 wrapper/双锁/guard 仍执行，测试子进程以 `vm_stat` stub 提供稳定内存数据。
 所有安装请求均显式设置 `LINGXI_INSTALL_ROOT` 为临时目录，不访问用户输入法目录。
+测试还会用真实 `pkgbuild` / `productbuild` 生成并展开 pkg，核对安装域、稳定标识、覆盖规则，以及包内文件与已签名 bundle 逐字节一致；同时覆盖 SVG 改变但未导出 ICNS 的提前失败。测试不会运行 Installer，也不把包结构验证称为实际用户安装/升级验收。
+
 不以此测试宣称生产 Rust/Swift 全量构建或 IMK 运行验收通过。

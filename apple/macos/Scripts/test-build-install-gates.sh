@@ -7,11 +7,13 @@ exec python3 - "$@" <<'PY'
 import hashlib
 import json
 import os
+import plistlib
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
+from xml.etree import ElementTree
 
 SCRIPTS = Path(os.environ['LINGXI_TEST_SCRIPTS'])
 REAL_CODESIGN = shutil.which('codesign')
@@ -36,6 +38,7 @@ class ReleaseGates(unittest.TestCase):
         shutil.copytree(SCRIPTS.parent / 'Sources/MacInputMethodApp/Localization', app / 'Localization')
         shutil.copy2(SCRIPTS.parent / 'Sources/MacInputMethodApp/Info.plist', app / 'Info.plist')
         shutil.copytree(SCRIPTS.parent / 'Sources/MacInputMethodApp/Resources', app / 'Resources')
+        shutil.copytree(SCRIPTS.parents[2] / 'design', self.repo / 'design')
         (self.repo / 'apple/macos/Package.swift').write_text('// fixture\n')
         header = self.repo / 'core/crates/ffi/include/lingxi_track_a.h'
         header.parent.mkdir(parents=True)
@@ -176,6 +179,55 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
         # 已有 Swift 产物不能使 SwiftPM 跳过外部 staticlib 的重新链接。
         self.good_build()
 
+    def test_default_build_produces_home_installer_with_exact_signed_payload(self):
+        result = self.run_build()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        packages = list((self.repo / 'apple/macos/dist').glob('Lingxi-*.pkg'))
+        self.assertEqual(len(packages), 1, result.stdout)
+        expanded = self.root / 'expanded'
+        self.cmd(['pkgutil', '--expand-full', str(packages[0]), str(expanded)])
+        distribution = ElementTree.parse(expanded / 'Distribution').getroot()
+        self.assertEqual(distribution.find('domains').attrib, {
+            'enable_anywhere': 'false', 'enable_currentUserHome': 'true', 'enable_localSystem': 'false',
+        })
+        self.assertEqual(distribution.find('allowed-os-versions/os-version').get('min'), '26.0')
+        component = expanded / 'Lingxi-component.pkg'
+        info = ElementTree.parse(component / 'PackageInfo').getroot()
+        self.assertEqual(info.get('identifier'), 'com.lingxi.inputmethod.TrackA.pkg')
+        self.assertEqual(info.get('version'), '0.1.0')
+        self.assertEqual(info.get('install-location'), '/')
+        self.assertIsNone(info.find('scripts'))
+        self.assertEqual(len(info.findall('bundle')), 1)
+        self.assertEqual(info.find('bundle').get('path'), './Library/Input Methods/Lingxi.app')
+        # Repeated installs replace the whole bundle even while CFBundleVersion is still 1.
+        self.assertEqual(len(info.findall('upgrade-bundle/bundle')), 1)
+        self.assertEqual(len(info.findall('strict-identifier/bundle')), 1)
+        self.assertEqual(info.get('relocatable'), 'false')
+        self.assertEqual(len(info.findall('relocate/bundle')), 0)
+        self.assertEqual(len(info.findall('bundle-version/bundle')), 0)
+        self.assertEqual(len(info.findall('update-bundle/bundle')), 0)
+        payload = component / 'Payload'
+        bundled = payload / 'Library/Input Methods/Lingxi.app'
+        original = self.manifest.parents[2]
+        with (bundled / 'Contents/Info.plist').open('rb') as source:
+            metadata = plistlib.load(source)
+        self.assertEqual(metadata['CFBundleName'], '灵犀')
+        self.assertEqual(metadata['CFBundleDisplayName'], '灵犀')
+        for locale in ['en', 'zh-Hans']:
+            strings = bundled / f'Contents/Resources/{locale}.lproj/InfoPlist.strings'
+            self.assertIn('"CFBundleName" = "灵犀";', strings.read_text())
+            self.assertIn('"CFBundleDisplayName" = "灵犀";', strings.read_text())
+        self.assertEqual(distribution.findtext('title'), '灵犀')
+        actual_files = sorted(str(p.relative_to(payload)) for p in payload.rglob('*') if p.is_file())
+        expected_files = sorted('Library/Input Methods/Lingxi.app/' + str(p.relative_to(original))
+                                for p in original.rglob('*') if p.is_file())
+        self.assertEqual(actual_files, expected_files)
+        for path in original.rglob('*'):
+            if path.is_file():
+                self.assertEqual(path.read_bytes(), (bundled / path.relative_to(original)).read_bytes())
+        self.cmd([REAL_CODESIGN, '--verify', '--deep', '--strict', str(bundled)])
+        self.assert_old()  # Packaging never installs into the live user directory.
+
     def test_full_dictionaries_are_copied_hashed_and_verified(self):
         full = self.root / 'full-dictionaries'
         full.mkdir()
@@ -223,6 +275,14 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
                     self.assertFalse((self.root / 'events').exists(), result.stdout)
                 finally:
                     path.write_bytes(original)
+
+    def test_stale_icon_is_rejected_before_compilation(self):
+        source = self.repo / 'design/logo-app-icon.svg'
+        source.write_text(source.read_text().replace('#38BDF8', '#FF0000'))
+        result = self.run_build('--no-sign', '--allow-dirty')
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('图标与 SVG 不一致', result.stdout)
+        self.assertFalse((self.root / 'events').exists(), result.stdout)
 
     def test_verifier_rejects_missing_empty_or_tampered_emoji_resources(self):
         self.good_build()

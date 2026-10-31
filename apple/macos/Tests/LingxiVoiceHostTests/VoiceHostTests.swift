@@ -66,7 +66,9 @@ actor VoiceHostTestProvider: SpeechProvider {
     var take: VoiceTake?
     var stopCount = 0
     var cancelCount = 0
+    var stopTakes: [VoiceTake?] = []
     var cancelGate: TestGate?
+    var clearsTakeOnCancel = false
 
     func prepare(locale: Locale) async throws -> SpeechModelStatus { .ready }
 
@@ -75,11 +77,20 @@ actor VoiceHostTestProvider: SpeechProvider {
         return AsyncStream { continuation in continuations[take] = continuation }
     }
 
-    func stop() async { stopCount += 1 }
+    func stop() async {
+        stopTakes.append(take)
+        stopCount += 1
+    }
     func cancel() async {
         cancelCount += 1
+        if clearsTakeOnCancel { take = nil }
         if let cancelGate { await cancelGate.wait() }
     }
+    func setCancelGate(_ gate: TestGate?, clearTake: Bool = false) {
+        cancelGate = gate
+        clearsTakeOnCancel = clearTake
+    }
+    func stopTakeSnapshot() -> [VoiceTake?] { stopTakes }
     func emit(_ event: SpeechEvent, for take: VoiceTake? = nil) { continuations[take ?? self.take!]?.yield(event) }
     var started: Bool { !continuations.isEmpty }
 }
@@ -383,6 +394,28 @@ struct VoiceHostTests {
         #expect(await eventually { capture.stops > 0 })
         #expect(await provider.cancelCount > 0)
     }
+    @Test
+    func testRestartWaitsForOldProviderCleanupBeforeStartingNewProviderSession() async throws {
+        let provider = VoiceHostTestProvider()
+        let cancelGate = TestGate()
+        await provider.setCancelGate(cancelGate, clearTake: true)
+        let host = makeHost(provider: provider)
+        host.start()
+        #expect(await eventually { await provider.started })
+        let oldTake = try #require(await provider.take)
+
+        host.start()
+        let newTake = try #require(host.currentTake)
+        #expect(newTake != oldTake)
+        #expect(await eventually { cancelGate.enteredCount == 1 })
+        #expect(await provider.take == nil)
+        #expect(await provider.stopTakeSnapshot().isEmpty)
+
+        cancelGate.open()
+        #expect(await eventually { await provider.take == newTake })
+        #expect(await provider.stopTakeSnapshot().allSatisfy { $0 != newTake })
+    }
+
     @Test
     func testRapidRestartWaitsForCaptureStopBeforeStartingNewTake() async throws {
         let provider = VoiceHostTestProvider()

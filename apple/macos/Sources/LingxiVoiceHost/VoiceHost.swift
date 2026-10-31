@@ -64,6 +64,7 @@ public final class VoiceHost {
 
     public func start() {
         cancel()
+        let cleanup = cleanupTask
         guard !environment.isSecureInputEnabled() else {
             state = .failed(reason: "secure_input", text: nil)
             return
@@ -92,7 +93,7 @@ public final class VoiceHost {
         }
         let task = Task { [weak self] in
             guard let self else { return }
-            await self.run(take: take)
+            await self.run(take: take, after: cleanup)
         }
         pipelineTask = task
     }
@@ -147,7 +148,8 @@ public final class VoiceHost {
         if take != nil { state = .cancelled }
     }
 
-    private func run(take: VoiceTake) async {
+    private func run(take: VoiceTake, after cleanup: Task<Void, Never>?) async {
+        await cleanup?.value
         guard isCurrent(take) else { return }
         if let lifecycle = environment as? any VoiceTakeLifecycle,
            !(await lifecycle.admitTake(take)) {

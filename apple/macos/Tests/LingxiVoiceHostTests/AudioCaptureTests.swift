@@ -103,6 +103,27 @@ struct AudioCaptureTests {
         #expect(source.stopCount == 2)
     }
 
+    @Test func testCancelKeepsInFlightAndLateOldTapBuffersOwnedByOldRing() async throws {
+        let source = FakeCaptureSource()
+        let converter = GatedMarkerConverter()
+        let capture = AudioCapture(source: source, converter: converter, routeMonitor: FakeRouteMonitor())
+        let oldStream = try capture.start(take: VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1))
+        source.emit(marker: 1)
+        converter.waitUntilFirstConversionStarted()
+
+        capture.cancel()
+        let newStream = try capture.start(take: VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 2))
+        source.emit(marker: 2)
+        source.emitLate(handlerIndex: 0, marker: 9)
+        converter.releaseFirstConversion()
+        await capture.stop()
+
+        #expect(await collectSequences(from: oldStream).isEmpty)
+        #expect(await collectFirstSamples(from: newStream) == [2])
+        #expect(converter.observedFirstSamples.contains(1))
+        #expect(!converter.observedFirstSamples.contains(9))
+    }
+
     @Test func testConverterFailureReleasesGraph() async throws {
         let routeMonitor = FakeRouteMonitor()
         let source = FakeCaptureSource()
@@ -153,6 +174,16 @@ struct AudioCaptureTests {
         return sequences
     }
 
+    private func collectFirstSamples(from stream: AsyncStream<AudioSegment>) async -> [Float] {
+        var samples: [Float] = []
+        for await segment in stream {
+            if let buffer = segment.consumeBuffer() {
+                samples.append(buffer.floatChannelData![0][0])
+            }
+        }
+        return samples
+    }
+
     private func waitUntil(_ condition: @escaping @Sendable () -> Bool) async {
         for _ in 0..<500 where !condition() {
             try? await Task.sleep(nanoseconds: 1_000_000)
@@ -187,6 +218,7 @@ private final class FakeCaptureSource: AudioCaptureSource, @unchecked Sendable {
     let bufferFrameCapacity: AVAudioFrameCount = 480
     private let probe: CallbackProbe?
     private var handler: ((AVAudioPCMBuffer, AVAudioTime) -> Void)?
+    private var handlers: [((AVAudioPCMBuffer, AVAudioTime) -> Void)?] = []
     private(set) var startCount = 0
     private(set) var stopCount = 0
     private(set) var removeTapCount = 0
@@ -197,6 +229,7 @@ private final class FakeCaptureSource: AudioCaptureSource, @unchecked Sendable {
 
     func installTap(bufferSize: AVAudioFrameCount, handler: @escaping (AVAudioPCMBuffer, AVAudioTime) -> Void) {
         self.handler = handler
+        handlers.append(handler)
     }
 
     func removeTap() {
@@ -213,8 +246,21 @@ private final class FakeCaptureSource: AudioCaptureSource, @unchecked Sendable {
     }
 
     func emit() {
+        emit(marker: 0)
+    }
+
+    func emit(marker: Float) {
+        emit(to: handler, marker: marker)
+    }
+
+    func emitLate(handlerIndex: Int, marker: Float) {
+        emit(to: handlers[handlerIndex], marker: marker)
+    }
+
+    private func emit(to handler: ((AVAudioPCMBuffer, AVAudioTime) -> Void)?, marker: Float) {
         let buffer = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: bufferFrameCapacity)!
         buffer.frameLength = bufferFrameCapacity
+        buffer.floatChannelData![0][0] = marker
         let time = AVAudioTime(sampleTime: 0, atRate: inputFormat.sampleRate)
         if let probe {
             probe.withCallback { handler?(buffer, time) }
@@ -269,6 +315,37 @@ private final class DelayedConverter: AudioConverting, @unchecked Sendable {
             entered.signal()
             release.wait()
         }
+        return buffer
+    }
+
+    func waitUntilFirstConversionStarted() {
+        entered.wait()
+    }
+
+    func releaseFirstConversion() {
+        release.signal()
+    }
+}
+
+private final class GatedMarkerConverter: AudioConverting, @unchecked Sendable {
+    private let entered = DispatchSemaphore(value: 0)
+    private let release = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var callCount = 0
+    private(set) var observedFirstSamples: [Float] = []
+
+    func convert(_ buffer: AVAudioPCMBuffer) throws -> AVAudioPCMBuffer {
+        lock.lock()
+        callCount += 1
+        let isFirst = callCount == 1
+        lock.unlock()
+        if isFirst {
+            entered.signal()
+            release.wait()
+        }
+        lock.lock()
+        observedFirstSamples.append(buffer.floatChannelData![0][0])
+        lock.unlock()
         return buffer
     }
 

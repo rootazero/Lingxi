@@ -30,21 +30,20 @@ public struct FoundationVoiceRefinementProvider: VoiceRefining {
         return result
     }
 
-    private func validate(_ result: String, against source: String) throws {
+    func validate(_ result: String, against source: String) throws {
         var content = CharacterSet.letters
         content.formUnion(.decimalDigits)
-        let sourceScalars = source.unicodeScalars.filter { content.contains($0) }
-        let resultScalars = result.unicodeScalars.filter { content.contains($0) }
+        let sourceScalars = Array(source.unicodeScalars.filter { content.contains($0) })
+        let resultScalars = Array(result.unicodeScalars.filter { content.contains($0) })
         guard !sourceScalars.isEmpty, !resultScalars.isEmpty else {
-            throw VoiceRefinementError.sourceNotPreserved
-        }
-        let sourceBuckets = Set(sourceScalars.map(scriptBucket))
-        let resultBuckets = Set(resultScalars.map(scriptBucket))
-        guard !resultBuckets.isDisjoint(with: sourceBuckets), resultBuckets.isSubset(of: sourceBuckets) else {
             throw VoiceRefinementError.sourceNotPreserved
         }
         let sourceSet = Set(sourceScalars.map(\.value))
         guard resultScalars.contains(where: { sourceSet.contains($0.value) }) else {
+            throw VoiceRefinementError.sourceNotPreserved
+        }
+        let sharedLength = longestCommonSubsequenceLength(sourceScalars, resultScalars)
+        guard sharedLength * 2 >= max(sourceScalars.count, resultScalars.count) else {
             throw VoiceRefinementError.sourceNotPreserved
         }
         guard resultScalars.count <= max(sourceScalars.count * 2, sourceScalars.count + 32) else {
@@ -52,18 +51,20 @@ public struct FoundationVoiceRefinementProvider: VoiceRefining {
         }
     }
 
-    private func scriptBucket(_ scalar: Unicode.Scalar) -> String {
-        switch scalar.value {
-        case 0x0041...0x024F: return "latin"
-        case 0x0370...0x03FF: return "greek"
-        case 0x0400...0x052F: return "cyrillic"
-        case 0x0590...0x05FF: return "hebrew"
-        case 0x0600...0x06FF: return "arabic"
-        case 0x0900...0x097F: return "devanagari"
-        case 0x3040...0x30FF: return "japanese"
-        case 0x3400...0x9FFF: return "cjk"
-        case 0xAC00...0xD7AF: return "hangul"
-        default: return "other"
+    private func longestCommonSubsequenceLength(
+        _ source: [Unicode.Scalar],
+        _ result: [Unicode.Scalar]
+    ) -> Int {
+        var previous = Array(repeating: 0, count: result.count + 1)
+        for sourceScalar in source {
+            var current = Array(repeating: 0, count: result.count + 1)
+            for resultIndex in result.indices {
+                current[resultIndex + 1] = sourceScalar == result[resultIndex]
+                    ? previous[resultIndex] + 1
+                    : max(previous[resultIndex + 1], current[resultIndex])
+            }
+            previous = current
         }
+        return previous[result.count]
     }
 }

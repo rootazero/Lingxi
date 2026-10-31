@@ -70,8 +70,8 @@ private final class AudioCaptureTake: @unchecked Sendable {
 
     func receive(buffer: AVAudioPCMBuffer, time: AVAudioTime) {
         // The callback performs only the bounded ring write. Cancelled old takes
-        // may still receive a final callback; their discarded ring is detached
-        // from the active graph, so that write is harmless.
+        // may still receive a final callback; the take owns this ring until its
+        // worker and late callbacks release it, so cancellation leaves it intact.
         _ = ring.write(buffer: buffer, hostTime: time.hostTime)
     }
 
@@ -271,7 +271,6 @@ public final class AudioCapture: AudioCapturing, @unchecked Sendable {
         terminalBackpressureTake = nil
         stateLock.unlock()
 
-        takeState.ring.discard()
         takeState.channel.discard()
         takeState.finishStream()
         task?.cancel()
@@ -492,16 +491,6 @@ private final class AudioRingBuffer: @unchecked Sendable {
         slot.occupied = false
         lock.unlock()
         return true
-    }
-
-    func discard() {
-        lock.lock()
-        for slot in slots { slot.occupied = false }
-        queued = 0
-        overflowed = false
-        writeIndex = 0
-        readIndex = 0
-        lock.unlock()
     }
 }
 

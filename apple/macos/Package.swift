@@ -90,6 +90,10 @@ let package = Package(
     targets: [
         // 独立语音宿主：只依赖系统框架，不依赖任何 Lingxi 键盘 target。
         .target(name: "LingxiVoiceHost", dependencies: []),
+        .target(
+            name: "LingxiVoiceIMK",
+            dependencies: ["LingxiVoiceHost"]
+        ),
 
         // 平台无关的宿主基础设施：专用串行执行上下文、语义事件值类型、安全输入策略。
         .target(name: "HostSupport"),
@@ -161,6 +165,10 @@ let package = Package(
         .testTarget(
             name: "LingxiVoiceHostTests",
             dependencies: ["LingxiVoiceHost"]
+        ),
+        .testTarget(
+            name: "LingxiVoiceIMKTests",
+            dependencies: ["LingxiVoiceIMK", "LingxiVoiceHost"]
         ),
         .testTarget(
             name: "RustVoiceBridgeFFITests",

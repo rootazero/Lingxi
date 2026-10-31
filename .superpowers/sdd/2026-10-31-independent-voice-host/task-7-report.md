@@ -2,7 +2,7 @@
 
 ## Status
 
-Implemented and committed in the original Task 7 commit, then hardened for review blockers. The review-fix commit is `b37118e fix(voice): preserve raw fallback and restart isolation`. The capture handoff follow-up is `fix(voice): coordinate capture handoff` and is committed after the validations below.
+Implemented and committed in the original Task 7 commit, then hardened for review blockers. The review-fix commit is `b37118e fix(voice): preserve raw fallback and restart isolation`. The capture handoff follow-up is `7513036 fix(voice): coordinate capture handoff`.
 
 ## RED
 

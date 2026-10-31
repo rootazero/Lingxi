@@ -130,8 +130,8 @@ final class StatisticsIntegrationTests: XCTestCase {
         let h = StatisticsHarness()
 
         let cal = Calendar(identifier: .gregorian)
-        let today = Date()
-        let tomorrow = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: today))!
+        let today = cal.startOfDay(for: Date())
+        let tomorrow = cal.date(byAdding: .day, value: 1, to: today)!
 
         // First call establishes day cache
         h.controller.updateStatisticsDayIfNeeded(now: today)

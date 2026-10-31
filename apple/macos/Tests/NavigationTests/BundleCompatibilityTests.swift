@@ -509,7 +509,7 @@ final class BundleCompatibilityTests: XCTestCase {
         let macos = tree.appendingPathComponent("apple/macos")
         let scripts = macos.appendingPathComponent("Scripts")
         try FileManager.default.createDirectory(at: scripts, withIntermediateDirectories: true)
-        for name in ["build-input-method.sh", "verify-navigation-bundle.sh", "release-gates.sh", "validate-emoji-resource.py", "verify-voice-metadata.py"] {
+        for name in ["build-input-method.sh", "verify-navigation-bundle.sh", "release-gates.sh", "validate-emoji-resource.py", "verify-voice-metadata.py", "make-app-icon.sh"] {
             try FileManager.default.copyItem(at: scriptsDir.appendingPathComponent(name), to: scripts.appendingPathComponent(name))
         }
         try "// fixture\n".write(to: macos.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
@@ -528,6 +528,11 @@ final class BundleCompatibilityTests: XCTestCase {
         let resources = plistDir.appendingPathComponent("Resources")
         try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
         try copyBundleIcons(to: resources)
+        let design = tree.appendingPathComponent("design")
+        try FileManager.default.createDirectory(at: design, withIntermediateDirectories: true)
+        for name in ["logo-app-icon.svg", "logo-menubar.svg"] {
+            try FileManager.default.copyItem(at: repoRoot.appendingPathComponent("design/\(name)"), to: design.appendingPathComponent(name))
+        }
         let headerDir = tree.appendingPathComponent("core/crates/ffi/include")
         try FileManager.default.createDirectory(at: headerDir, withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: headerURL, to: headerDir.appendingPathComponent("lingxi_track_a.h"))

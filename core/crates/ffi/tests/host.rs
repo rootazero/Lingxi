@@ -2,7 +2,7 @@
 //! 以及 FFI 与直接 `Engine` 的 L1 候选一致性。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use core::mem::size_of;
+use core::mem::{align_of, size_of};
 use core::ptr;
 use std::path::{Path, PathBuf};
 
@@ -1513,4 +1513,14 @@ fn create_accepts_legacy_v1_and_v2_configs() {
     assert_eq!(settings.jianpin_enabled, 0);
     assert_eq!(settings.max_candidates, 64);
     unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn legacy_track_a_layouts_are_frozen() {
+    assert_eq!(size_of::<LxEvent>(), 40);
+    assert_eq!(align_of::<LxEvent>(), 8);
+    assert_eq!(size_of::<LxFrame>(), 120);
+    assert_eq!(align_of::<LxFrame>(), 8);
+    assert_eq!(size_of::<LxHostConfig>(), 112);
+    assert_eq!(align_of::<LxHostConfig>(), 8);
 }

@@ -38,7 +38,7 @@ public struct VoiceOverlayDisplayState: Equatable, Sendable {
 }
 
 @MainActor
-public final class VoiceOverlayController {
+public final class VoiceOverlayController: NSObject, NSWindowDelegate {
     public let panel: NSPanel
     public private(set) var displayState = VoiceOverlayDisplayState() {
         didSet { updateView() }
@@ -59,14 +59,17 @@ public final class VoiceOverlayController {
         self.openSystemSettingsAction = openSystemSettings
         panel = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: 420, height: 180),
-            styleMask: [.titled, .closable, .utilityWindow],
+            styleMask: [.titled, .closable, .utilityWindow, .nonactivatingPanel],
             backing: .buffered,
             defer: true
         )
+        super.init()
         panel.title = "Voice Input"
         panel.isFloatingPanel = true
         panel.hidesOnDeactivate = false
         panel.level = .floating
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.delegate = self
         phaseLabel.font = .boldSystemFont(ofSize: 13)
         previewLabel.font = .systemFont(ofSize: 22)
         previewLabel.lineBreakMode = .byWordWrapping
@@ -106,7 +109,7 @@ public final class VoiceOverlayController {
 
     public func show() {
         panel.center()
-        panel.makeKeyAndOrderFront(nil)
+        panel.orderFront(nil)
     }
 
     public func hide() {
@@ -114,6 +117,11 @@ public final class VoiceOverlayController {
     }
 
     public func start() {
+        guard host.currentTake == nil else {
+            show()
+            return
+        }
+        displayState = VoiceOverlayDisplayState(modelStatus: displayState.modelStatus)
         show()
         host.start()
     }
@@ -128,6 +136,11 @@ public final class VoiceOverlayController {
 
     public func openSystemSettings() {
         openSystemSettingsAction()
+    }
+
+    public func windowShouldClose(_ sender: NSWindow) -> Bool {
+        cancel()
+        return true
     }
 
     public func updateModelStatus(_ status: SpeechModelStatus) {
@@ -163,8 +176,9 @@ public final class VoiceOverlayController {
             next.phase = .stopping
         case let .completed(text):
             next.phase = .completed
+            next.previewText = nil
+            next.rawText = nil
             next.finalText = text
-            next.rawText = text ?? next.rawText
             next.failureReason = nil
         case .cancelled:
             next.phase = .cancelled
@@ -178,7 +192,7 @@ public final class VoiceOverlayController {
 
     private func updateView() {
         phaseLabel.stringValue = phaseTitle
-        previewLabel.stringValue = displayState.previewText ?? displayState.finalText ?? ""
+        previewLabel.stringValue = displayState.finalText ?? displayState.rawText ?? displayState.previewText ?? ""
         detailLabel.stringValue = detailText
         stopButton.isEnabled = displayState.phase == .listening || displayState.phase == .stopping
         cancelButton.isEnabled = [.preparing, .listening, .stopping, .refining].contains(displayState.phase)

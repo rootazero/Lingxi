@@ -6,3 +6,9 @@ public protocol VoiceEnvironment {
     func isSecureInputEnabled() -> Bool
     func currentTarget() -> VoiceTargetToken?
 }
+
+@MainActor
+public protocol VoiceTakeLifecycle {
+    func admitTake(_ take: VoiceTake) async -> Bool
+    func discardTake(_ take: VoiceTake)
+}

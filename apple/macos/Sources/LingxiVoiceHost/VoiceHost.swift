@@ -128,6 +128,9 @@ public final class VoiceHost {
         publicationTask = nil
         executor.cancelAll()
         if let take {
+            if let lifecycle = environment as? any VoiceTakeLifecycle {
+                lifecycle.discardTake(take)
+            }
             _ = try? bridge.process(VoiceInput(take: take, nowMilliseconds: clock.nowMilliseconds, payload: .cancel))
             _ = try? bridge.process(VoiceInput(take: take, nowMilliseconds: clock.nowMilliseconds, payload: .dispose))
         }
@@ -145,6 +148,11 @@ public final class VoiceHost {
 
     private func run(take: VoiceTake) async {
         guard isCurrent(take) else { return }
+        if let lifecycle = environment as? any VoiceTakeLifecycle,
+           !(await lifecycle.admitTake(take)) {
+            fail(reason: "stale_take")
+            return
+        }
         let permission = await environment.requestPermissions()
         guard isCurrent(take) else { return }
         guard permission == .authorized else {

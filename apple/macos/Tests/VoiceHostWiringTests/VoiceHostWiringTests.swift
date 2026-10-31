@@ -22,10 +22,18 @@ final class WiringCapture: AudioCapturing, @unchecked Sendable {
 }
 
 @MainActor
-final class WiringEnvironment: VoiceEnvironment {
+final class WiringEnvironment: VoiceEnvironment, VoiceTakeLifecycle {
+    private(set) var admissionCount = 0
+    private(set) var discardCount = 0
+
     func requestPermissions() async -> VoicePermissionStatus { .authorized }
     func isSecureInputEnabled() -> Bool { false }
     func currentTarget() -> VoiceTargetToken? { VoiceTargetToken() }
+    func admitTake(_ take: VoiceTake) async -> Bool {
+        admissionCount += 1
+        return true
+    }
+    func discardTake(_ take: VoiceTake) { discardCount += 1 }
 }
 
 @MainActor
@@ -61,6 +69,40 @@ struct VoiceHostWiringTests {
 
         #expect(menuItem.title == "Voice Input…")
         #expect(menuItem.isEnabled)
+    }
+
+    @Test
+    func testTakeAdmissionAndDiscardAreConnectedToHostLifecycle() async throws {
+        let environment = WiringEnvironment()
+        let host = VoiceHost(
+            bridge: WiringBridge(), capture: WiringCapture(), provider: WiringProvider(),
+            environment: environment, output: WiringOutput(), clock: WiringClock(),
+            refiner: nil, settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false)
+        )
+
+        host.start()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(environment.admissionCount == 1)
+        host.cancel()
+        #expect(environment.discardCount == 1)
+    }
+
+    @Test
+    func testMenuActionDoesNotReplaceActiveTake() {
+        let host = VoiceHost(
+            bridge: WiringBridge(), capture: WiringCapture(), provider: WiringProvider(),
+            environment: WiringEnvironment(), output: WiringOutput(), clock: WiringClock(),
+            refiner: nil, settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false)
+        )
+        let pipeline = VoicePipeline(host: host, settingsStore: VoiceSettingsStore(
+            fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        ))
+        pipeline.start()
+        let firstTake = host.currentTake
+        pipeline.start()
+
+        #expect(firstTake != nil)
+        #expect(host.currentTake == firstTake)
     }
 
     @Test

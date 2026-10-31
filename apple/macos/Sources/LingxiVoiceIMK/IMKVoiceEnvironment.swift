@@ -37,7 +37,7 @@ public enum IMKVoiceTakeStatus: Equatable, Sendable {
 }
 
 @MainActor
-public final class IMKVoiceEnvironment: VoiceEnvironment {
+public final class IMKVoiceEnvironment: VoiceEnvironment, VoiceTakeLifecycle {
     private let permissions: any IMKVoicePermissionSource
     private let target: any IMKVoiceTargetSource
     private var activeTake: VoiceTake?
@@ -127,6 +127,15 @@ public final class IMKVoiceEnvironment: VoiceEnvironment {
             return .targetChanged
         }
         return .active
+    }
+
+    public func admitTake(_ take: VoiceTake) async -> Bool {
+        if case .started = await beginTake(take) { return true }
+        return false
+    }
+
+    public func discardTake(_ take: VoiceTake) {
+        cancelTake(take)
     }
 
     public func cancelTake(_ take: VoiceTake) {

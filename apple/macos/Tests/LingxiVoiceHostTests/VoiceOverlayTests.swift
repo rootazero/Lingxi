@@ -30,6 +30,33 @@ struct VoiceOverlayTests {
     }
 
     @Test
+    func testPanelIsNonactivatingAndFinalFailureTextIsAuthoritative() {
+        let host = makeHost()
+        let overlay = VoiceOverlayController(host: host)
+
+        #expect(overlay.panel.styleMask.contains(.nonactivatingPanel))
+        host.onStateChange?(.capturing(preview: "preview"))
+        host.onStateChange?(.completed(text: "final"))
+        #expect(overlay.displayState.previewText == nil)
+        #expect(overlay.displayState.finalText == "final")
+        host.onStateChange?(.failed(reason: "recognition_failed", text: "raw"))
+        #expect(overlay.displayState.rawText == "raw")
+    }
+
+    @Test
+    func testStartingAnotherTakeClearsPreviousDisplay() {
+        let host = makeHost()
+        let overlay = VoiceOverlayController(host: host)
+        host.onStateChange?(.completed(text: "old final"))
+
+        overlay.start()
+
+        #expect(overlay.displayState.finalText == nil)
+        #expect(overlay.displayState.rawText == nil)
+        #expect(overlay.displayState.previewText == nil)
+    }
+
+    @Test
     func testFailurePreservesLastRawTextAndExposesRecoveryAction() {
         let host = makeHost()
         var openedSettings = false

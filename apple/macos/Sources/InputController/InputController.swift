@@ -764,6 +764,10 @@ public final class InputController: IMKInputController {
         voice.target = self
         voice.isEnabled = voicePipeline != nil
         menu.addItem(voice)
+        let voiceSettings = NSMenuItem(title: "Voice Settings…", action: #selector(openVoiceSettings(_:)), keyEquivalent: "")
+        voiceSettings.target = self
+        voiceSettings.isEnabled = voicePipeline != nil
+        menu.addItem(voiceSettings)
         menu.addItem(.separator())
         let preferences = NSMenuItem(title: "偏好设置…", action: #selector(openPreferences(_:)), keyEquivalent: "")
         preferences.target = self
@@ -774,6 +778,11 @@ public final class InputController: IMKInputController {
     @objc private func startVoice(_ sender: Any?) {
         let pipeline = voicePipeline
         MainActor.assumeIsolated { pipeline?.start() }
+    }
+
+    @objc private func openVoiceSettings(_ sender: Any?) {
+        let pipeline = voicePipeline
+        MainActor.assumeIsolated { pipeline?.showSettings() }
     }
 
     public func cancelVoice() {

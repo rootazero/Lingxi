@@ -68,6 +68,13 @@ public actor SpeechModelController {
         await assetInventory.canonicalLocale(for: locale)
     }
 
+    public func status(locale: Locale) async -> SpeechModelStatus {
+        guard let canonical = await canonicalLocale(for: locale) else {
+            return .unavailable(reason: "unsupported locale")
+        }
+        return await assetInventory.status(for: canonical)
+    }
+
     public func prepare(locale: Locale) async throws -> SpeechModelStatus {
         guard let canonical = await canonicalLocale(for: locale) else {
             return .unavailable(reason: "unsupported locale")

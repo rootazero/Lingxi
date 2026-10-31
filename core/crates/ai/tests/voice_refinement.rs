@@ -106,6 +106,18 @@ fn voice_refine_payload_is_only_valid_for_completed_session_with_raw_final() {
     ));
     assert!(request(&completed_frame).is_some());
 
+    let different_text = completed.apply_voice(voice_input(
+        1,
+        4,
+        0,
+        VoicePayload::Refine {
+            text: "different".to_owned(),
+            locale: "en-US".to_owned(),
+        },
+    ));
+    assert!(!matches!(different_text.outcome, VoiceOutcome::Applied));
+    assert!(request(&different_text).is_none());
+
     let mismatch = completed.apply_voice(voice_input(
         2,
         4,

@@ -89,21 +89,24 @@ fn voice_delivery_uses_request_generation_and_session_identity() {
 fn voice_cancel_all_cancels_every_outstanding_voice_request() {
     let mut runtime = cloud_runtime();
     runtime.apply_voice(start(1));
-    let preview = runtime.apply_voice(voice_input(
+    runtime.apply_voice(voice_input(1, 2, 0, VoicePayload::Final("raw".to_owned())));
+    let requested = request(&runtime.apply_voice(voice_input(
         1,
-        2,
+        3,
         0,
-        VoicePayload::Hypothesis("preview".to_owned()),
-    ));
-    assert!(preview.effects.iter().all(|effect| {
-        !matches!(effect, ai::VoiceEffect::ProviderRequest(_))
-            && !matches!(effect, ai::VoiceEffect::WakeAt { .. })
-    }));
+        VoicePayload::Refine {
+            text: "raw".to_owned(),
+            locale: "en-US".to_owned(),
+        },
+    )));
 
-    let cancelled = runtime.apply_voice(voice_input(1, 3, 0, VoicePayload::Cancel));
-    assert!(cancelled.effects.iter().all(|effect| {
-        !matches!(effect, ai::VoiceEffect::ProviderRequest(_))
-            && !matches!(effect, ai::VoiceEffect::CancelRequest { .. })
+    let cancelled = runtime.apply_voice(voice_input(1, 4, 0, VoicePayload::Cancel));
+    assert!(cancelled.effects.iter().any(|effect| {
+        matches!(
+            effect,
+            ai::VoiceEffect::CancelRequest { request_id, .. }
+                if *request_id == requested.request_id()
+        )
     }));
     assert!(
         cancelled
@@ -111,6 +114,20 @@ fn voice_cancel_all_cancels_every_outstanding_voice_request() {
             .iter()
             .all(|effect| !matches!(effect, ai::VoiceEffect::ProviderRequest(_)))
     );
+
+    let late = runtime.deliver_voice(ProviderResult::new(
+        requested.request_id(),
+        requested.generation(),
+        Track::C,
+        ProviderStatus::Succeeded,
+        Some(ProviderOutput::Text("refined".to_owned())),
+        ProviderUsage::default(),
+    ));
+    assert!(matches!(
+        late,
+        Err(ai::AiError::ProviderRequestNotFound { request_id })
+            if request_id == requested.request_id().get()
+    ));
 }
 
 #[test]

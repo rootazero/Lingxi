@@ -442,13 +442,13 @@ impl AiRuntime {
         session_id: crate::SessionId,
         locale: String,
     ) -> Vec<SchedulerEffect> {
-        if !self.can_refine_voice(session_id) {
+        if !self.can_refine_voice(session_id, &text) {
             return Vec::new();
         }
         self.dispatch_voice_final(text, session_id, self.generation, locale)
     }
 
-    pub(crate) fn can_refine_voice(&self, session_id: SessionId) -> bool {
+    pub(crate) fn can_refine_voice(&self, session_id: SessionId, text: &str) -> bool {
         self.session_store
             .tombstone()
             .is_some_and(|tombstone| tombstone.session_id == session_id)
@@ -459,8 +459,8 @@ impl AiRuntime {
             && self
                 .voice_raw_final
                 .as_ref()
-                .is_some_and(|(raw_session_id, text)| {
-                    *raw_session_id == session_id && !text.is_empty()
+                .is_some_and(|(raw_session_id, raw_text)| {
+                    *raw_session_id == session_id && raw_text == text
                 })
     }
 

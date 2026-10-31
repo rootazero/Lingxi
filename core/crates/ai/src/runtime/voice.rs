@@ -54,6 +54,10 @@ impl AiRuntime {
         self.last_now_ms = input.now_ms;
         let frame = if matches!(&input.payload, VoicePayload::Refine { .. }) {
             self.apply_refine(input)
+        } else if matches!(&input.payload, VoicePayload::Cancel)
+            && self.has_voice_request(input.session_id)
+        {
+            self.cancel_completed_refinement(input.session_id)
         } else {
             match self.session_store.route(&input) {
                 SessionRoute::Drop(reason) => self.frame(VoiceOutcome::Dropped(reason), None, None),
@@ -86,7 +90,7 @@ impl AiRuntime {
         else {
             return self.invalid_state_frame();
         };
-        if Self::check_text_limit(&text).is_err() || !self.can_refine_voice(session_id) {
+        if Self::check_text_limit(&text).is_err() || !self.can_refine_voice(session_id, &text) {
             return self.invalid_state_frame();
         }
         let effects = self.request_voice_refinement(text, session_id, locale);
@@ -333,6 +337,19 @@ impl AiRuntime {
             }
             frame
         }
+    }
+
+    fn cancel_completed_refinement(&mut self, session_id: crate::SessionId) -> VoiceFrame {
+        let cancel_effects = self.cancel_voice_requests(session_id);
+        let mut frame = self.terminal_frame();
+        append_scheduler_effects(&mut frame, cancel_effects);
+        frame
+    }
+
+    fn has_voice_request(&self, session_id: crate::SessionId) -> bool {
+        self.registry.iter().any(|record| {
+            record.session_id == Some(session_id) && record.request.source() == Source::Voice
+        })
     }
 
     fn cancel_voice_requests(&mut self, session_id: crate::SessionId) -> Vec<SchedulerEffect> {

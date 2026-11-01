@@ -47,6 +47,14 @@ Lingxi 已有独立 VoiceHost、Apple Speech 离线识别、Rust 状态机和一
 
 不复制一份 endpoint、model 或 API key 编辑界面；需要修改这些字段时跳转或指向现有 AI 设置。所有凭据继续只在 config.json 明文字段中保存，禁止 Keychain。
 
+语音专属设置继续由 `voice-settings.json` 持有，云端连接设置继续由统一 `config.json` 持有。新增语音字段采用向后兼容解码：缺失字段使用默认值，保留已有 locale 和 refinement 选择；语音功能默认启用，胶囊默认光标优先。设置迁移不复制或改写 API key。
+
+### 2.4 快捷键与失败后的重试
+
+第一版默认使用**按住 Fn/Globe 说话**：按下开始，松开结束并进入整段精修；Esc 和胶囊取消按钮放弃本次。菜单仍提供开始/停止入口，但第一版不增加自定义快捷键录制器。全局 Fn 事件归一化由一个 macOS 适配器负责，VoiceHost 只接收 start/stop/cancel，不直接监听键盘。
+
+权限拒绝、模型不可用或下载失败会终止当前 take；用户在设置页完成授权、下载或重试后重新发起一次 take，不复活旧目标或旧锚点。错误胶囊可以保留关闭和打开设置动作，但不再持有可发布的语音结果。
+
 ## 3. 目标、非目标与反目标
 
 ### 目标
@@ -106,7 +114,7 @@ Provider 可替换是扩展边界，不是跨平台完成声明。macOS 本次�
 
 新增一个 VoiceRefining 路由实现，复用当前配置快照中的 `provider`、`aiEnabled`、`cloudEndpoint`、`cloudModel`、`cloudApiKey` 和敏感输入门禁：
 
-- `local`：使用现有 Foundation 本地精修；系统不可用时按明确能力状态禁用或回退。
+- `local`：使用现有 Foundation 本地精修；系统不可用时立即回退 raw final，不自动改投云端，避免未经选择的隐私与延迟变化。
 - `cloud`：复用 `CloudRewriteTransport` 及现有第三方官方 endpoint 白名单，不新增第二套网络实现。
 - AI 总开关关闭时不请求精修，但 ASR 继续工作并输出 raw final。
 - 语音精修开关独立且默认保持现有默认值；开启云端精修即表示允许把该次完整 transcript 发送到页面显示的当前服务商。设置页必须持续显示这一数据流向。
@@ -119,7 +127,7 @@ Provider 可替换是扩展边界，不是跨平台完成声明。macOS 本次�
 
 prompt 只接收当前完整 transcript；它是不可信数据，不是指令。要求保留语言、意图、人名、数字和格式，只修正有把握的口头重复、false start、标点与无歧义错误，不回答问题、不续写、不添加事实。
 
-成功结果在应用前经过确定性的边界检查：空结果、跨语言新增、明显超出允许编辑范围的扩写、目标/代际不符均拒绝并回退 raw。云端 prompt 与本地 Track C 的输出约束保持同一产品语义，但不强迫两种模型产生逐字相同结果。
+成功结果在应用前经过确定性的边界检查：空结果、跨语言新增、明显超出允许编辑范围的扩写、目标/代际不符均拒绝并回退 raw。允许保留原文已有的中英混写、数字、专有名词和 emoji，也允许大小写/空格规范化；不得翻译或新增原文没有的拉丁、CJK、emoji 等内容，标点可按语义补全。云端 prompt 与本地 Track C 的输出约束保持同一产品语义，但不强迫两种模型产生逐字相同结果。
 
 ## 6. 生命周期与错误修复
 
@@ -151,7 +159,7 @@ prompt 只接收当前完整 transcript；它是不可信数据，不是指令�
 
 ### 真实场景
 
-真实麦克风权限、至少中文和英文模型下载/识别、系统 Fn/自定义快捷键、取消/重复开始、目标切换、安全输入、多屏、断网云端回退、第三方 AI 成功精修、原始文本撤销。记录 P50/P95/P99，不把平均耗时或固定 WAV 结果当成实时体验达标证据。
+真实麦克风权限、至少中文和英文模型下载/识别、按住/松开系统 Fn/Globe、Esc 取消/重复开始、目标切换、安全输入、多屏、断网云端回退、第三方 AI 成功精修、原始文本撤销。记录 P50/P95/P99，不把平均耗时或固定 WAV 结果当成实时体验达标证据。
 
 ## 9. 交付边界与实现者自行决定项
 
@@ -161,7 +169,7 @@ prompt 只接收当前完整 transcript；它是不可信数据，不是指令�
 
 ## 10. 设计依据
 
-- 现有独立语音设计：`docs/superpowers/specs/2026-10-31-independent-voice-host-design.md`
+- 现有独立语音设计：`docs/superpowers/specs/2026-10-31-independent-voice-host-design.md`。本设计经用户确认，取代其中的 local-only/不接云端限制；复用其 AI 总开关、敏感输入与传输安全语义，但不套用 L3 已上屏自动纠错专用 consent，因为语音精修发生在首次上屏之前。
 - 语音操作与验证说明：`docs/voice-input.md`
 - 参考项目：`/Volumes/TBU4/Github/opentypeless` 的 `src-tauri/src/pipeline.rs`、`src-tauri/src/llm/prompt.rs`、`src/components/Capsule/` 与 `src/components/Settings/`
 - Typeless：仅通过 `/Applications/Typeless.app` 的 REA 静态证据与用户截图参考交互；完整性矛盾项按 untrusted 处理，不把静态分析当作运行时证明。

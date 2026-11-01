@@ -32,7 +32,9 @@ public actor LocalAILanguageModelProvider: AIL2LanguageModelProvider {
         guard !Task.isCancelled, !cancelled.contains(request.request_id), reply.utf8.count <= 16_384 else {
             throw AIL2ProviderError.cancelled
         }
-        let envelope = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": reply]]]])
+        let envelope = try JSONSerialization.data(withJSONObject: ["choices": [
+            ["finish_reason": "stop", "message": ["content": reply]]
+        ]])
         let raw = try CloudL2Codec.decodeL2(envelope, request: request)
         return .init(stamp: request.stamp, words: raw.words.map {
             .init(text: $0.text,
@@ -40,7 +42,7 @@ public actor LocalAILanguageModelProvider: AIL2LanguageModelProvider {
                   normalized_syllables: $0.syllables,
                   type: AIL2ProviderRawWord.WordType(rawValue: $0.type.rawValue) ?? .exact,
                   confidence: $0.confidence)
-        }, associations: [], decision: raw.decision.map {
+        }, associations: [], sentenceCandidate: raw.sentence_candidate, decision: raw.decision.map {
             .init(action: AIL2ProviderRawDecision.Action(rawValue: $0.action.rawValue) ?? .none,
                   target: $0.target, pinyin: $0.pinyin,
                   contextQuote: $0.contextQuote, modelConfidence: $0.modelConfidence)

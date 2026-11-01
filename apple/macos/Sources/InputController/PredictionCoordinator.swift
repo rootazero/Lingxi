@@ -253,7 +253,9 @@ public final class TrackBCoordinator {
     /// 最近一次成功送达的上下文（去重；force 时忽略）。
     private var lastPushedContext: AIContextRecord?
     private var shown: UInt64?
-    private var pendingL2: (owner: AIRequestStamp, stamp: AIL2RequestStamp)?
+    private var pendingL2: (owner: AIRequestStamp, stamp: AIL2RequestStamp, deferFollowUp: Bool, deadline: UInt64)?
+    /// Retain the existing debounce token while Local exact owns the physical slot.
+    private var deferredL2FollowUp: (owner: AIRequestStamp, identity: AIIdentity, deadline: UInt64, token: UInt64)?
     public private(set) var l2Overlay: AIL2ValidatedOverlay?
     /// Rust/codec 拒收的事件数（诊断用；只计数，不记录用户文本）。
     public private(set) var rejectedEvents = 0
@@ -532,13 +534,27 @@ public final class TrackBCoordinator {
               s.privacy_revision == (cloudPolicy?.consentRevision ?? 0) else {
             Self.log.error("[Coordinator] deliverL2 REJECT epoch=\(result.owner.handle_epoch == self.handleEpoch ? 1 : 0, privacy: .public) pendingOwner=\(self.pendingL2?.owner == result.owner ? 1 : 0, privacy: .public) pendingStamp=\(self.pendingL2?.stamp == s ? 1 : 0, privacy: .public) gen=\(result.owner.identity.generation, privacy: .public)/\(self.generation, privacy: .public) comp=\(result.owner.identity.composition_revision, privacy: .public)/\(self.compositionRevision, privacy: .public) sess=\(s.session_id == self.host?.session && s.activation_id == self.host?.activation ? 1 : 0, privacy: .public) cfg=\(s.config_revision, privacy: .public)/\(self.configRevision, privacy: .public) priv=\(s.privacy_revision, privacy: .public)/\(self.cloudPolicy?.consentRevision ?? 0, privacy: .public)")
             provider.cancel(result.owner)
+            if deferredL2FollowUp?.owner == result.owner { deferredL2FollowUp = nil }
             return
         }
         let now = clock()
         do {
             let batch = try bridge.deliverL2(result, now_ms: now)
             Self.log.info("[Coordinator] deliverL2 BRIDGE_RETURN effects=\(batch.effects.count, privacy: .public)")
+            let followUp = deferredL2FollowUp
+            deferredL2FollowUp = nil
             handle(batch, now: now, trusted: false)
+            // Replay only after the original delivery has passed Rust's gates and
+            // consumed its pending stamp. Rust still owns token/time eligibility.
+            if let followUp, followUp.owner == result.owner, pendingL2 == nil,
+               result.owner.identity.generation == generation,
+               result.owner.identity.input_epoch == inputEpoch,
+               result.owner.identity.composition_revision == compositionRevision,
+               currentL2Config?.aiEnabled == true, currentL2Config?.mode == .local,
+               !cloudSecure, s.config_revision == configRevision,
+               s.privacy_revision == (cloudPolicy?.consentRevision ?? 0) {
+                fire(followUp.identity, kind: .debounce, deadline: followUp.deadline, token: followUp.token)
+            }
         } catch {
             Self.log.error("[Coordinator] deliverL2 BRIDGE_THROW error=\(String(describing: error), privacy: .public)")
             rejectL2(result.owner)
@@ -846,7 +862,9 @@ public final class TrackBCoordinator {
                        String(describing: payload.payload.association_mode),
                        payload.payload.context == nil ? 0 : 1)
                 let owner = stamp(id)
-                pendingL2 = (owner, payload.stamp)
+                deferredL2FollowUp = nil
+                pendingL2 = (owner, payload.stamp,
+                             payload.privacy == .local && !payload.payload.timing_eligible, payload.deadline_ms)
                 provider.l2(payload, owner)
             case let .l2Overlay(id, overlay):
                 Self.log.error("[Coordinator] effect l2Overlay cands=\(overlay.candidates.count, privacy: .public) gen=\(id.generation, privacy: .public) curGen=\(self.generation, privacy: .public)")
@@ -943,6 +961,7 @@ public final class TrackBCoordinator {
     /// 只丢弃本地可见的 L2 状态，不取消已在飞行中的网络请求。
     /// 用于「输入继续推进」这类不应否决已发请求的场景；结果仍由身份校验拦截。
     func discardPendingL2Surface() {
+        deferredL2FollowUp = nil
         pendingL2 = nil
         l2Overlay = nil
         publisher?.clearL2Overlay()
@@ -956,6 +975,7 @@ public final class TrackBCoordinator {
 
     private func freezePendingForNavigation() {
         provider.invalidate()
+        deferredL2FollowUp = nil
         pendingL2 = nil
     }
 
@@ -963,6 +983,7 @@ public final class TrackBCoordinator {
     public func rejectL2(_ owner: AIRequestStamp) {
         guard pendingL2?.owner == owner else { return }
         provider.cancel(owner)
+        deferredL2FollowUp = nil
         pendingL2 = nil
         l2Overlay = nil
         publisher?.clearL2Overlay()
@@ -1012,6 +1033,26 @@ public final class TrackBCoordinator {
         guard now >= deadline else {
             os_log(.error, log: logger, "[Timer] fire TOO EARLY, reschedule")
             schedule(id, kind: kind.rawValue, deadline: deadline, token: token)
+            return
+        }
+        // The short-input follow-up must not replace an in-flight Local exact.
+        // Retain its original token, identity and deadline; never restamp a result.
+        if kind == .debounce, let pending = pendingL2, pending.deferFollowUp,
+           now < pending.deadline, currentL2Config?.aiEnabled == true,
+           currentL2Config?.mode == .local, !cloudSecure,
+           pending.stamp.config_revision == configRevision,
+           pending.stamp.privacy_revision == (cloudPolicy?.consentRevision ?? 0),
+           id.session_id == pending.owner.identity.session_id,
+           id.activation_token == pending.owner.identity.activation_token,
+           id.client_token == pending.owner.identity.client_token,
+           id.cohort_id == pending.owner.identity.cohort_id,
+           id.candidate_revision == pending.owner.identity.candidate_revision,
+           id.context_revision == pending.owner.identity.context_revision,
+           id.generation == pending.owner.identity.generation, id.generation == generation,
+           id.input_epoch == pending.owner.identity.input_epoch, id.input_epoch == inputEpoch,
+           id.composition_revision == pending.owner.identity.composition_revision,
+           id.composition_revision == compositionRevision {
+            deferredL2FollowUp = (pending.owner, id, deadline, token)
             return
         }
         os_log(.error, log: logger, "[Timer] fire EXECUTE run(.timer(...))")

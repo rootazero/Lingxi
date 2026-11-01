@@ -234,7 +234,8 @@ let package = Package(
         ),
         .testTarget(
             name: "AIProviderTests",
-            dependencies: ["AIProvider", "AIHostBridge", "CloudAI", "HostSupport"]
+            dependencies: ["AIProvider", "AIHostBridge", "CloudAI", "HostSupport", "InputController",
+                           "RustHostBridge", "RustHostBridgeFFI", "CandidatePanelController"]
         ),
         .testTarget(
             name: "TrackBTests",

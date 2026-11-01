@@ -782,7 +782,8 @@ impl LxHostInner {
             return Err(LxStatus::StaleResult);
         };
         if result.sentence_candidate.as_ref().is_some_and(|sentence| {
-            sentence.typed_syllables.join(" ") != pending.input.payload().normalized_pinyin
+            !pending.input.payload().timing_eligible
+                || sentence.typed_syllables.join(" ") != pending.input.payload().normalized_pinyin
         }) {
             result.sentence_candidate = None;
             result

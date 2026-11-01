@@ -361,28 +361,11 @@ fn validate_sentence_candidate(
     {
         return None;
     }
-    // First-release closure rules deliberately recognize bounded nominal
-    // expressions, not arbitrary generated prose. A terminal bit or dictionary
-    // readings alone cannot establish semantic closure. Unsupported forms stay off.
-    let previous = &context.segments.last()?.text;
-    let closed = [
-        ("发的", &["信息", "消息", "邮件"][..]),
-        ("写的", &["邮件", "文章"][..]),
-        ("拍的", &["照片"][..]),
-    ]
-    .iter()
-    .any(|(verb, objects)| {
-        ["她", "他", "我", "你"].iter().any(|subject| {
-            objects
-                .iter()
-                .any(|object| sentence.text == format!("{subject}{verb}{object}"))
-        })
-    });
-    if !closed
+    // Closure evidence is structural: an anchored terminal claim, contiguous
+    // typed prefix and bounded completion, followed by the local reading proof.
+    // Context text is evidence, never a template whitelist or an instruction.
+    if context.segments.is_empty()
         || sentence.typed_syllables.len() < 3
-        || !["把", "看了", "看过", "收到了"]
-            .iter()
-            .any(|ending| previous.ends_with(ending))
         || context.segments.iter().any(|segment| {
             segment.text.contains(&sentence.text) || sentence.text.contains(&segment.text)
         })

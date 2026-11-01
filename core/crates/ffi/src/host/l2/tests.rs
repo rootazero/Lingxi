@@ -3492,6 +3492,10 @@ fn promote_only_l1_target_with_zero_supplement_reaches_readiness_then_applies() 
 }
 
 fn sentence_fixture() -> (Host, L2Result) {
+    sentence_fixture_with_timing(true)
+}
+
+fn sentence_fixture_with_timing(timing_eligible: bool) -> (Host, L2Result) {
     let host = Host::with_dictionary(
         "tafade",
         "她\tta\t100\n发\tfa\t100\n的\tde\t100\n信\txin\t100\n息\txi\t100\n",
@@ -3505,6 +3509,7 @@ fn sentence_fixture() -> (Host, L2Result) {
     };
     let mut envelope = host.envelope();
     envelope.payload.normalized_pinyin = "ta fa de".into();
+    envelope.payload.timing_eligible = timing_eligible;
     envelope.payload.association_mode = AssociationMode::Enabled;
     envelope.payload.context = Some(context.clone());
     envelope.stamp.association_mode = AssociationMode::Enabled;
@@ -3539,6 +3544,14 @@ fn sentence_fixture() -> (Host, L2Result) {
         }),
     };
     (host, result)
+}
+
+#[test]
+fn context_sentence_requires_scheduler_timing_eligibility() {
+    let (host, result) = sentence_fixture_with_timing(false);
+    assert_eq!(host.deliver(&result).0, LxStatus::Ok);
+    assert!(host.inner().l2_overlay.is_none());
+    assert!(host.inner().publish().is_ok(), "L1 remains available");
 }
 
 #[test]

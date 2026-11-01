@@ -4,7 +4,7 @@ Date: 2026-11-01
 Worktree: `/Volumes/TBU/Workspace/Lingxi/.worktrees/candidate-learning`
 Branch: `candidate-learning`
 Starting HEAD: `79a890b9adf1ae55f6900aa400d986d953cd44ec`
-Known frozen baseline: `32b5932`; integrated main: `89c6eac`
+Known frozen baseline: `32b5932`; initially integrated main: `89c6eac`; current main synchronized by merge commit `dd4c26c` to `3476391`.
 
 Task 9 remains incomplete. This attempt preserved the existing evidence and made only two bounded harness/documentation corrections:
 
@@ -129,7 +129,19 @@ The preserved release-target build logs show two distinct outcomes. `/tmp/lingxi
 
 `/tmp/lingxi-task9/swift-full-verified.log` is preserved historical broad-suite evidence and was not rerun. Its known unrelated voice `pendingRequestCount` mismatch remains a failure. No performance target or full Swift-suite success is claimed.
 
-## Boundary and completion state
+## Post-report main synchronization
+
+After this report was first written, the candidate branch was synchronized with the then-current local `main` at `3476391` by merge commit `dd4c26c`. The only merge conflict was in `InputController.swift`; the resolution retained the expression-learning `expressionClock()` path and the current main voice changes. The frozen baseline remains `32b5932`.
+
+A focused release target build now succeeds after that synchronization:
+
+```sh
+cd apple/macos
+swift build -c release --target NavigationPerformanceTests --jobs 2 -Xswiftc -enable-testing
+```
+
+The full release `swift test -c release --filter PersonalExpressionPerformanceTests` still fails while compiling the unrelated voice test target because `VoiceEffectExecutorTests.swift` references `VoiceEffectExecutor.pendingRequestCount`, which is absent from the current source. The previously recorded eight performance assertion failures remain unresolved; no performance pass is claimed.
+
 
 The current dirty set is the existing Task9 change set: package test-target integration, supporting cloud/host tests, Rust expression behavior/tests, corpus CLI coverage, evaluator/report tooling, Task9 runner/performance files, and the frozen baseline adapter. The two required reports are also Task9 files. No other worktree or the frozen baseline commit was modified.
 

@@ -2,7 +2,7 @@
 
 **Status: INCOMPLETE / BLOCKED**
 
-This validation records the bounded Task 9 attempt in `/Volumes/TBU/Workspace/Lingxi/.worktrees/candidate-learning` at starting HEAD `79a890b9adf1ae55f6900aa400d986d953cd44ec` on branch `candidate-learning`. The known frozen baseline is `32b5932`; integrated main is `89c6eac`.
+This validation records the bounded Task 9 attempt in `/Volumes/TBU/Workspace/Lingxi/.worktrees/candidate-learning` at starting HEAD `79a890b9adf1ae55f6900aa400d986d953cd44ec` on branch `candidate-learning`. The known frozen baseline is `32b5932`; the initial integrated main was `89c6eac`, and current local main `3476391` was later synchronized by merge commit `dd4c26c`.
 
 The attempt preserved all prior logs and artifacts in `/tmp/lingxi-task9`. It did not rerun the full quality matrix or broad Swift suites. It made two narrow changes: the README now documents the exact L1 control method filter, and a trailing blank line was removed from `evaluate.py` so the repository whitespace check passes. No product behavior, frozen corpus, thresholds, or quality semantics were changed.
 
@@ -71,7 +71,19 @@ The release-target build logs show two distinct outcomes. `/tmp/lingxi-task9/per
 
 `/tmp/lingxi-task9/swift-full-verified.log` remains historical broad-suite evidence and was not rerun. Its known unrelated voice `pendingRequestCount` mismatch remains unresolved. No performance or broad Swift-suite success is claimed.
 
-## Final determination
+## Main synchronization and focused release build
+
+After the bounded report was written, current local `main` at `3476391` was merged into the candidate by `dd4c26c`. The single `InputController.swift` conflict was resolved by retaining the expression-learning `expressionClock()` path alongside the current main voice changes. The frozen baseline was not rebased or modified.
+
+The focused release target now compiles:
+
+```sh
+cd apple/macos
+swift build -c release --target NavigationPerformanceTests --jobs 2 -Xswiftc -enable-testing
+```
+
+The full release test command still fails while compiling the unrelated voice test target because `VoiceEffectExecutorTests.swift` references the absent `VoiceEffectExecutor.pendingRequestCount`. The performance driver’s previously recorded eight semantic assertion failures remain, so this focused build result does not establish a performance pass.
+
 
 The control artifacts and focused filter checks passed. The Task 9 acceptance gates did not pass:
 

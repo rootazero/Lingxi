@@ -38,6 +38,7 @@
 ### Task 1: 固化语音设置与快捷键值语义
 
 **Files:**
+- Modify: `apple/macos/Sources/LingxiVoiceHost/VoiceTypes.swift`
 - Modify: `apple/macos/Sources/LingxiVoiceHost/VoiceSettingsStore.swift`
 - Create: `apple/macos/Sources/LingxiVoiceHost/VoiceHotkey.swift`
 - Create: `apple/macos/Tests/LingxiVoiceHostTests/VoiceHotkeyTests.swift`

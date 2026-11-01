@@ -107,6 +107,7 @@ protocol VoiceRefining: Sendable {
 
 **Files:**
 - Create: `apple/macos/Sources/LingxiVoiceHost/VoiceRefinementPolicy.swift`
+- Modify: `apple/macos/Sources/LingxiVoiceHost/FoundationVoiceRefinementProvider.swift`
 - Create: `apple/macos/Sources/InputController/VoiceRefinementRouter.swift`
 - Modify: `apple/macos/Sources/InputController/VoicePipeline.swift`（主 agent 集成时）
 - Create: `apple/macos/Tests/LingxiVoiceHostTests/VoiceRefinementPolicyTests.swift`

@@ -89,7 +89,13 @@ struct VoiceReplayTests {
         replay.host.stop()
         if outcome == .timedOut {
             try #require(await replayEventually { replay.host.state == .awaitingRefinement && replay.clock.sleeperCount > 0 })
-            replay.clock.advance(milliseconds: 2_000)
+            // The stale finish wake and refinement timeout are independent sleepers; wake whichever
+            // registered first, then give the refinement timeout a chance to register as well.
+            for _ in 0..<3 {
+                replay.clock.advance(milliseconds: 2_000)
+                await Task.yield()
+                if replay.host.state == .completed(text: raw) { break }
+            }
         }
         let published = await replayEventually { replay.host.state == .completed(text: raw) }
         #expect(published, "state=\(replay.host.state) trace=\(replay.bridge.trace.joined(separator: " | "))")

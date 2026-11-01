@@ -258,11 +258,21 @@ public final class VoicePipeline: NSObject {
     }
 
     private func updateHotkeyTakeState(for state: VoiceHostState) {
-        let description = Self.diagnosticDescription(of: state)
-        let phase = String(description.prefix { $0 != " " })
+        let phase: String
+        switch state {
+        case .idle: phase = "idle"
+        case .preparing: phase = "preparing"
+        case .capturing: phase = "capturing"
+        case .finalizing: phase = "finalizing"
+        case .awaitingRefinement: phase = "awaitingRefinement"
+        case .publishing: phase = "publishing"
+        case .completed: phase = "completed"
+        case .cancelled: phase = "cancelled"
+        case .failed: phase = "failed"
+        }
         if phase != lastLoggedPhase {
             lastLoggedPhase = phase
-            Self.startupLog.notice("host state=\(description, privacy: .public)")
+            Self.startupLog.notice("host state=\(Self.diagnosticDescription(of: state), privacy: .public)")
         }
         let active: Bool
         switch state {
@@ -278,17 +288,20 @@ public final class VoicePipeline: NSObject {
     /// Phase and failure reason only; never transcript text.
     private static func diagnosticDescription(of state: VoiceHostState) -> String {
         switch state {
-        case .idle: "idle"
-        case .preparing: "preparing"
-        case let .capturing(preview): "capturing previewLength=\(preview.count)"
-        case let .finalizing(preview): "finalizing previewLength=\(preview.count)"
-        case .awaitingRefinement: "awaitingRefinement"
-        case .publishing: "publishing"
-        case let .completed(text): "completed textLength=\(text?.count ?? -1)"
-        case .cancelled: "cancelled"
+        case .idle: return "idle"
+        case .preparing: return "preparing"
+        case let .capturing(preview): return "capturing previewLength=\(preview.count)"
+        case let .finalizing(preview): return "finalizing previewLength=\(preview.count)"
+        case .awaitingRefinement: return "awaitingRefinement"
+        case .publishing: return "publishing"
+        case let .completed(text): return "completed textLength=\(text?.count ?? -1)"
+        case .cancelled: return "cancelled"
         case let .failed(reason, text):
-            // Host reasons are snake_case codes; anything else may carry error text.
-            "failed reason=\(reason.allSatisfy { $0.isASCII && ($0.isLowercase || $0 == "_") } ? reason : "other") textLength=\(text?.count ?? -1)"
+            let safeReasons: Set<String> = [
+                "secure_input", "no_target", "start_failed", "stale_take", "permission_denied",
+                "model_unavailable", "bridge_failed", "final_timeout"
+            ]
+            return "failed reason=\(safeReasons.contains(reason) ? reason : "other") textLength=\(text?.count ?? -1)"
         }
     }
 

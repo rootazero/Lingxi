@@ -305,6 +305,9 @@ public final class VoiceHost {
             self.deliver(result)
         }
         executor.execute(frame.effects, take: take, target: session?.target ?? VoiceTargetToken())
+        // A dropped input (e.g. the finish timer firing while refinement runs) changes nothing; its
+        // `terminal` flag only echoes the already-sealed recognition session and must not end the take.
+        if case .dropped = frame.outcome { return }
         guard frame.terminal else { return }
         if let final = frame.final, !final.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             if frame.finalSource == .refined || frame.finalSource == .refineFallback {

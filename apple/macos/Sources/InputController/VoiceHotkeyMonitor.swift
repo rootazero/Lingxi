@@ -174,13 +174,17 @@ public final class VoiceHotkeyMonitor {
         guard hotkey.isValid else { return false }
         self.hotkey = hotkey
         reducer = VoiceHotkeyReducer(hotkey: hotkey)
+        triggerKeyConsumed = false
         if status == .running { return start() }
         return true
     }
 
     public func setTakeActive(_ active: Bool) {
         takeActive = active
-        if !active { reducer.reset() }
+        if !active {
+            reducer.reset()
+            triggerKeyConsumed = false
+        }
     }
 
     @discardableResult

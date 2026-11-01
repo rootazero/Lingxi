@@ -164,6 +164,29 @@ struct VoiceHotkeyMonitorTests {
     }
 
     @Test
+    func externalDeactivationClearsConsumedTriggerState() {
+        let driver = FakeVoiceHotkeyEventTapDriver()
+        let monitor = VoiceHotkeyMonitor(hotkey: VoiceHotkey(keyCode: 40, modifiers: 1 << 20), driver: driver)
+        #expect(monitor.start())
+        #expect(driver.send(.keyDown(keyCode: 40, modifiers: 1 << 20)))
+        monitor.setTakeActive(false)
+        #expect(!driver.send(.keyDown(keyCode: 40, modifiers: 0)))
+    }
+
+    @Test
+    func hotkeyReplacementClearsConsumedTriggerState() {
+        let driver = FakeVoiceHotkeyEventTapDriver()
+        let first = VoiceHotkey(keyCode: 40, modifiers: 1 << 20)
+        let second = VoiceHotkey(keyCode: 37, modifiers: 1 << 20)
+        let monitor = VoiceHotkeyMonitor(hotkey: first, driver: driver)
+        #expect(monitor.start())
+        #expect(driver.send(.keyDown(keyCode: 40, modifiers: 1 << 20)))
+        #expect(driver.send(.flagsChanged(modifiers: 0)))
+        #expect(monitor.update(hotkey: second))
+        #expect(!driver.send(.keyDown(keyCode: 37, modifiers: 0)))
+    }
+
+    @Test
     func permissionFailureIsActionableAndLeavesMenuPathAvailable() {
         let driver = FakeVoiceHotkeyEventTapDriver()
         driver.canInstall = false

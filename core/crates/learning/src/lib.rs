@@ -7,6 +7,7 @@
 pub mod config;
 pub mod constants;
 pub mod counts;
+pub mod expressions;
 pub mod intern;
 pub mod learner;
 pub mod ngram;

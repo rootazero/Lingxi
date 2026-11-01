@@ -7,6 +7,7 @@ use foldhash::HashSet;
 use crate::config::LearnerConfig;
 use crate::constants::{COMPACT_MIN_SLACK, COMPACT_SLACK_DIVISOR};
 use crate::counts::{Counts, Heat};
+use crate::expressions::Expressions;
 use crate::intern::Interner;
 use crate::ngram::{Ngram, NgramEviction};
 use crate::tsv::read::LoadRow;
@@ -27,6 +28,7 @@ pub struct TableSizes {
 
 #[derive(Default)]
 pub struct Tables {
+    expressions: Expressions,
     interner: Interner,
     tick: u32,
     counts: Counts,
@@ -39,6 +41,22 @@ fn saturate(n: usize) -> u32 {
 }
 
 impl Tables {
+    pub fn personal_expressions(&self, syllables: &[u16]) -> Vec<engine::PersonalExpression> {
+        self.expressions.query(syllables)
+    }
+
+    pub fn has_expression_statistics(&self) -> bool {
+        self.expressions.has_statistics()
+    }
+
+    pub fn clear_personal_expressions(&mut self) -> bool {
+        if self.expressions.is_empty() {
+            return false;
+        }
+        self.expressions.clear();
+        true
+    }
+
     pub fn tick(&self) -> u32 {
         self.tick
     }
@@ -51,7 +69,7 @@ impl Tables {
     /// 但它们不再满足隐藏阈，下一次可见性维护会把它们从用户词典里隐藏（源条目本身不删）。
     /// epoch 推进一次：热度视图已失效，引擎缓存的用户词解析要重读。
     pub fn clear_statistics(&mut self) -> bool {
-        if self.counts.is_empty() && self.ngram.is_empty() {
+        if self.counts.is_empty() && self.ngram.is_empty() && !self.expressions.has_statistics() {
             return false;
         }
         // 一处表引用对应一次 `retain`：计数每个文本一次；n-gram 每个键的每个位置一次。
@@ -67,6 +85,7 @@ impl Tables {
                 self.interner.release(id);
             }
         }
+        self.expressions.clear_statistics();
         self.counts = Counts::default();
         self.ngram = Ngram::default();
         self.words.invalidate_for_statistics_clear();
@@ -88,11 +107,12 @@ impl Tables {
     }
 
     pub fn user_words(&self) -> Option<&dyn engine::UserLexicon> {
-        self.words.has_visible().then_some(self as &dyn UserLexicon)
+        (self.words.has_visible() || !self.expressions.is_empty())
+            .then_some(self as &dyn UserLexicon)
     }
 
     pub fn epoch(&self) -> u32 {
-        self.words.epoch()
+        self.words.epoch().wrapping_add(self.expressions.epoch())
     }
 
     /// `min(ln(1 + heat_now), WEIGHT_CAP)`；没见过的文本为 0（spec §8.2）。
@@ -132,7 +152,13 @@ impl Tables {
         for segment in &commit.segments {
             self.learn_segment(segment, &mut chain, config);
         }
-        self.learn_joined(commit, config);
+        if let Some(expression) = &commit.confirmed {
+            self.expressions
+                .confirm(&expression.text, &expression.syllables, self.tick);
+        }
+        if commit.confirmed.is_none() {
+            self.learn_joined(commit, config);
+        }
         self.enforce_caps(config);
         self.interner.reclaim();
     }
@@ -291,8 +317,9 @@ impl Tables {
             |id| self.counts.heat_now(id, self.tick, config.heat_half_life),
             config.user_word_hide_heat,
         )?;
+        let expressions_changed = self.expressions.maintain();
         self.interner.reclaim();
-        Ok(merged)
+        Ok(merged || expressions_changed)
     }
 
     /// 全部表按文本排序成 TSV 行（落盘内容确定，便于比对）。
@@ -324,7 +351,10 @@ impl Tables {
         counts.sort_by(|a, b| a.text.cmp(&b.text));
         let mut ngrams = self.ngram_rows();
         ngrams.sort_by(|a, b| a.context.cmp(&b.context).then(a.word.cmp(&b.word)));
+        let mut expressions: Vec<_> = self.expressions.rows().cloned().collect();
+        expressions.sort_by(|a, b| a.text.cmp(&b.text).then(a.syllables.cmp(&b.syllables)));
         Rows {
+            expressions,
             tick: self.tick,
             words,
             counts,
@@ -354,6 +384,7 @@ impl Tables {
     /// 由 TSV 行建表：校验文本/位置、执行容量上限并构建用户词典；返回拒绝行与超限丢弃数。
     pub fn from_rows(rows: Rows, config: &LearnerConfig) -> (Tables, u32) {
         let Rows {
+            expressions,
             tick,
             words,
             counts,
@@ -364,6 +395,10 @@ impl Tables {
             ..Tables::default()
         };
         let mut dropped = 0u32;
+        for row in expressions {
+            dropped = dropped
+                .saturating_add(u32::from(!tables.accept_load_row(LoadRow::Expression(row))));
+        }
         for row in counts {
             dropped =
                 dropped.saturating_add(u32::from(!tables.accept_load_row(LoadRow::Count(row))));
@@ -382,6 +417,7 @@ impl Tables {
 
     pub(crate) fn accept_load_row(&mut self, row: LoadRow) -> bool {
         match row {
+            LoadRow::Expression(row) => self.expressions.insert(row),
             LoadRow::Tick(tick) => {
                 self.tick = self.tick.max(tick);
                 true
@@ -515,10 +551,26 @@ impl UserLexicon for Tables {
                     .filter(|&id| self.words.snapshot_visible(id)),
             );
         }
+        let derived = self.expressions.lookup(specs);
+        let derived: Vec<_> = derived
+            .into_iter()
+            .filter(|&other| {
+                !ids.iter().any(|&id| {
+                    self.expressions.get(other).is_some_and(|row| {
+                        self.text(id) == Some(row.text.as_str())
+                            && self.key_of(id).as_deref() == Some(row.syllables.as_slice())
+                    })
+                })
+            })
+            .collect();
+        ids.extend(derived);
         ids
     }
 
     fn text(&self, local_id: u32) -> Option<&str> {
+        if let Some(row) = self.expressions.get(local_id) {
+            return Some(&row.text);
+        }
         if let Some(key) = self.words.delta_key(local_id) {
             return self.interner.text(key.text);
         }
@@ -527,6 +579,9 @@ impl UserLexicon for Tables {
     }
 
     fn key_of(&self, local_id: u32) -> Option<Vec<u16>> {
+        if let Some(row) = self.expressions.get(local_id) {
+            return Some(row.syllables.clone());
+        }
         if let Some(key) = self.words.delta_key(local_id) {
             return Some(key.syllables.to_vec());
         }

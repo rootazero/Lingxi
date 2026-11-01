@@ -9,7 +9,7 @@ use engine::{LearnError, syllable};
 
 use super::validation::{context_word_ok, word_ok};
 
-use super::{COUNTS_FILE, NGRAM_FILE, Rows, WORDS_FILE, header};
+use super::{COUNTS_FILE, EXPRESSIONS_FILE, NGRAM_FILE, Rows, WORDS_FILE, header};
 
 /// `音节名 音节名\t文本\t建词tick\n`；空音节、未知音节 id 或文本违规为 None。
 pub fn word_line(syllables: &[u16], text: &str, tick: u32) -> Option<String> {
@@ -38,8 +38,9 @@ pub fn ngram_line(context: &[&str], word: &str, count: u32) -> Option<String> {
     ok.then(|| format!("{}\t{word}\t{count}\n", context.join(" ")))
 }
 
-/// 三个文件的完整内容（含首行）与被丢弃的条目数。
+/// 四个文件的完整内容（含首行）与被丢弃的条目数。
 pub struct Rendered {
+    pub expressions: String,
     pub words: String,
     pub counts: String,
     pub ngram: String,
@@ -65,7 +66,12 @@ pub fn render(rows: &Rows) -> Rendered {
         let context: Vec<&str> = row.context.iter().map(String::as_str).collect();
         keep(&mut ngram, ngram_line(&context, &row.word, row.count));
     }
+    let mut expressions = header(rows.tick);
+    for row in &rows.expressions {
+        keep(&mut expressions, super::expressions::line(row));
+    }
     Rendered {
+        expressions,
         words,
         counts,
         ngram,
@@ -73,9 +79,9 @@ pub fn render(rows: &Rows) -> Rendered {
     }
 }
 
-/// 建目录后依次原子写三个文件；任一失败即返回，已写完的文件是完整的新版本，未写的保持旧版本。
+/// 建目录后依次原子写四个文件；任一失败即返回，已写完的文件是完整的新版本，未写的保持旧版本。
 ///
-/// 三个文件各自原子，整体不原子，所以写序按依赖排：counts → ngram → words。用户词的可见性取决于
+/// 四个文件各自原子，整体不原子，所以写序按依赖排：counts → ngram → words → expressions。用户词的可见性取决于
 /// 它在计数表里的热度，若先写 words 而 counts 失败，重开时新词没有热度、低于隐藏阈，表现得像丢了；
 /// 反过来先写 counts 再失败，只多出几条计数，无害。n-gram 不影响可见性，夹在中间。
 /// rename 之后没有对目录 `fsync`：断电时 rename 本身的持久性依赖文件系统（APFS 通常没问题），
@@ -87,7 +93,8 @@ pub fn write_all(dir: &Path, rendered: &Rendered) -> Result<(), LearnError> {
     })?;
     write_atomic(dir, COUNTS_FILE, &rendered.counts)?;
     write_atomic(dir, NGRAM_FILE, &rendered.ngram)?;
-    write_atomic(dir, WORDS_FILE, &rendered.words)
+    write_atomic(dir, WORDS_FILE, &rendered.words)?;
+    write_atomic(dir, EXPRESSIONS_FILE, &rendered.expressions)
 }
 
 /// 同目录临时文件 → 写入 → `sync_all` → rename 覆盖目标。失败时目标文件不被改动，临时文件删除。
@@ -213,6 +220,7 @@ mod tests {
     #[test]
     fn render_keeps_headers_and_counts_dropped_rows() {
         let rows = Rows {
+            expressions: Vec::new(),
             tick: 42,
             words: vec![
                 WordRow {
@@ -258,7 +266,10 @@ mod tests {
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
         names.sort();
-        assert_eq!(names, ["counts.tsv", "ngram.tsv", "words.tsv"]);
+        assert_eq!(
+            names,
+            ["counts.tsv", "expressions-v1.tsv", "ngram.tsv", "words.tsv"]
+        );
         assert_eq!(
             std::fs::read_to_string(dir.join("words.tsv")).unwrap(),
             "# learning v1 tick=1\n"

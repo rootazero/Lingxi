@@ -7,8 +7,8 @@ pub use super::load_report::{LoadBlock, LoadBlockReason, LoadReport};
 use super::quarantine::quarantine;
 use super::validation::{context_word_ok, word_ok};
 use super::{
-    COUNTS_FILE, CountRow, HEADER_PREFIX, NGRAM_FILE, NgramRow, Rows, STATISTICS_CLEAR_FILE,
-    WORDS_FILE, WordRow,
+    COUNTS_FILE, CountRow, EXPRESSIONS_FILE, HEADER_PREFIX, NGRAM_FILE, NgramRow, Rows,
+    STATISTICS_CLEAR_FILE, WORDS_FILE, WordRow,
 };
 use crate::constants::{MAX_COUNTS, MAX_TRANSITIONS, MAX_USER_WORDS};
 use engine::{MAX_SYLLABLES, MAX_TEXT_BYTES, syllable_id};
@@ -19,6 +19,7 @@ pub fn load(dir: &Path) -> (Rows, LoadReport) {
 
 /// 加载期逐行交给内存表，避免同时保留整份解析结果和已建好的表。
 pub(crate) enum LoadRow {
+    Expression(engine::PersonalExpression),
     Tick(u32),
     Word(WordRow),
     Count(CountRow),
@@ -40,9 +41,9 @@ fn load_into_with(
         ..LoadReport::default()
     };
     // 旧 `from_rows` 先建计数，再建用户词；驻留 id 会参与并列热度的淘汰顺序。
-    // 清理标记存在时只读用户词：计数与 n-gram 视为空，不读、不隔离、不阻止保存。
-    for name in [COUNTS_FILE, WORDS_FILE, NGRAM_FILE] {
-        if report.statistics_clear_pending && name != WORDS_FILE {
+    // 清理标记存在时保留用户词与表达正文/读音；计数与 n-gram 不读，表达统计归零。
+    for name in [COUNTS_FILE, WORDS_FILE, NGRAM_FILE, EXPRESSIONS_FILE] {
+        if report.statistics_clear_pending && matches!(name, COUNTS_FILE | NGRAM_FILE) {
             continue;
         }
         let Some((tick, body)) = read_table(dir, name, &mut report, read, isolate) else {
@@ -51,6 +52,13 @@ fn load_into_with(
         accept(LoadRow::Tick(tick));
         for line in body.lines().skip(1).filter(|line| !line.is_empty()) {
             let row = match name {
+                EXPRESSIONS_FILE => super::expressions::parse(line).map(|mut row| {
+                    if report.statistics_clear_pending {
+                        row.uses = 0;
+                        row.last_tick = 0;
+                    }
+                    LoadRow::Expression(row)
+                }),
                 WORDS_FILE => parse_word(line).map(LoadRow::Word),
                 COUNTS_FILE => parse_count(line).map(LoadRow::Count),
                 _ => parse_ngram(line).map(LoadRow::Ngram),
@@ -85,8 +93,8 @@ pub(crate) fn load_with(
         ..LoadReport::default()
     };
     let mut rows = Rows::default();
-    for name in [WORDS_FILE, COUNTS_FILE, NGRAM_FILE] {
-        if report.statistics_clear_pending && name != WORDS_FILE {
+    for name in [WORDS_FILE, COUNTS_FILE, NGRAM_FILE, EXPRESSIONS_FILE] {
+        if report.statistics_clear_pending && matches!(name, COUNTS_FILE | NGRAM_FILE) {
             continue;
         }
         let Some((tick, body)) = read_table(dir, name, &mut report, read, isolate) else {
@@ -94,6 +102,20 @@ pub(crate) fn load_with(
         };
         rows.tick = rows.tick.max(tick);
         match name {
+            EXPRESSIONS_FILE => {
+                rows.expressions = parse_body(
+                    &body,
+                    super::expressions::parse,
+                    &mut report,
+                    crate::constants::MAX_PERSONAL_EXPRESSIONS,
+                );
+                if report.statistics_clear_pending {
+                    for row in &mut rows.expressions {
+                        row.uses = 0;
+                        row.last_tick = 0;
+                    }
+                }
+            }
             WORDS_FILE => rows.words = parse_body(&body, parse_word, &mut report, MAX_USER_WORDS),
             COUNTS_FILE => rows.counts = parse_body(&body, parse_count, &mut report, MAX_COUNTS),
             _ => rows.ngrams = parse_body(&body, parse_ngram, &mut report, MAX_TRANSITIONS),

@@ -56,6 +56,7 @@ fn rows() -> impl Strategy<Value = Rows> {
         prop::collection::vec(ngram, 0..8),
     )
         .prop_map(|(tick, words, counts, ngrams)| Rows {
+            expressions: Vec::new(),
             tick,
             words,
             counts,
@@ -223,6 +224,7 @@ proptest! {
         tick in any::<u32>(),
     ) {
         let rows = Rows {
+            expressions: Vec::new(),
             tick,
             words: Vec::new(),
             counts: vec![CountRow {

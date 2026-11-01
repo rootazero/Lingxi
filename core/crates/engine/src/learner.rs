@@ -12,6 +12,14 @@ pub use format::SENTENCE_START;
 
 /// 学习层。引擎单线程调用；是否要求 `Send` 交 ffi spec 裁决（spec §13）。
 pub trait Learner {
+    /// 按完整规范音节键查询已确认表达，最多四条。
+    fn personal_expressions(&self, _syllables: &[u16]) -> Vec<PersonalExpression> {
+        Vec::new()
+    }
+    /// 仅清空新增个人表达及派生索引；旧用户词所有权不变。
+    fn clear_personal_expressions(&mut self) -> Result<bool, LearnError> {
+        Ok(false)
+    }
     /// 用户词典视图；没有可见用户词时 `None`。引擎经 `Lexicon` 与 base 一起查。
     fn user_words(&self) -> Option<&dyn UserLexicon>;
     /// 用户词 id 映射或可见性失效时推进；引擎据此重解析末词。
@@ -106,6 +114,15 @@ pub struct Commit {
     pub joined: Option<JoinedWord>,
     /// 最终选中整条表达的事实；不改变逐词段的 selected 含义。
     pub confirmed: Option<ConfirmedExpression>,
+}
+
+/// 持久的完整表达事实；读音与文本共同标识一条记录。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonalExpression {
+    pub text: String,
+    pub syllables: Vec<u16>,
+    pub uses: u32,
+    pub last_tick: u32,
 }
 
 /// 用户最终选中的完整中文表达，保留每段来源及其规范读音。

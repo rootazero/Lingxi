@@ -1,6 +1,10 @@
 //! 学习层可调常数的默认值（spec 附录 B 位置为 learning 的行）。运行时值在 `LearnerConfig`，由宿主在
 //! `FileLearner::open(dir, config)` 注入；v1 不接 `--tune`。
 
+/// Maximum canonical expression records and exact-key query results.
+pub const MAX_PERSONAL_EXPRESSIONS: usize = 4096;
+pub const PERSONAL_EXPRESSION_RESULTS: usize = 4;
+
 /// 热度半衰期（次上屏）：`heat_now = heat · 2^(−(tick − last_tick) / H)`。未扫参（spec §13）。
 pub const HEAT_HALF_LIFE: f32 = 200.0;
 /// 用户词隐藏阈：当前热度低于它的用户词不进用户词典。

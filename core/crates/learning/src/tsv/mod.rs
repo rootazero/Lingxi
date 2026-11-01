@@ -1,11 +1,13 @@
-//! 学习数据的 TSV 形式（spec §8.3）：`words.tsv`、`counts.tsv`、`ngram.tsv` 三个文件，每文件首行
+//! 学习数据的 TSV 形式：`words.tsv`、`counts.tsv`、`ngram.tsv` 与 `expressions-v1.tsv`，每文件首行
 //! `# learning v1 tick=<n>`。行以文本为键，与内存驻留 id 无关。
+pub mod expressions;
 mod load_report;
 mod quarantine;
 pub mod read;
 pub(crate) mod validation;
 pub mod write;
 
+pub const EXPRESSIONS_FILE: &str = "expressions-v1.tsv";
 pub const WORDS_FILE: &str = "words.tsv";
 pub const COUNTS_FILE: &str = "counts.tsv";
 pub const NGRAM_FILE: &str = "ngram.tsv";
@@ -49,6 +51,7 @@ pub struct NgramRow {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Rows {
     pub tick: u32,
+    pub expressions: Vec<engine::PersonalExpression>,
     pub words: Vec<WordRow>,
     pub counts: Vec<CountRow>,
     pub ngrams: Vec<NgramRow>,

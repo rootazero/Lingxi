@@ -36,7 +36,7 @@ fn type_keys(engine: &mut Engine, keys: &str) {
 
 #[test]
 fn engine_blocked_persist_preserves_directory() {
-    for name in ["words.tsv", "counts.tsv", "ngram.tsv"] {
+    for name in ["words.tsv", "counts.tsv", "ngram.tsv", "expressions-v1.tsv"] {
         let dir = tempfile::tempdir().unwrap();
         learning::testkit::write_sample_tables(dir.path());
         std::fs::write(dir.path().join(name), "# learning v2 tick=99\nprivate\n").unwrap();
@@ -172,4 +172,105 @@ fn blocked_persist_keeps_delta_visible_and_disk_untouched() {
         );
         assert_eq!(snapshot(dir.path()), before);
     }
+}
+
+#[test]
+fn expressions_read_failure_blocks_every_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("expressions-v1.tsv");
+    std::fs::create_dir(&path).unwrap();
+    let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    assert_eq!(
+        learner.load_report().blocked_files[0].file,
+        "expressions-v1.tsv"
+    );
+    learner.on_commit(&commit());
+    assert!(matches!(
+        learner.persist(),
+        Err(LearnError::LoadBlocked { .. })
+    ));
+    assert!(learner.clear_statistics().is_err());
+    assert!(learner.clear_personal_expressions().is_err());
+    assert!(path.is_dir());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn expression_bad_rows_are_skipped_and_bad_file_is_quarantined() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("expressions-v1.tsv");
+    std::fs::write(&path, "# learning v1 tick=4\nhao de\t好的\t3\t4\nhao\t好的\t2\t4\nhao de\t好的\tnan\t4\nhao de\t好的\t2\t4\textra\n").unwrap();
+    let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    assert_eq!(learner.load_report().skipped_lines, 3);
+    let key = [syllable_id("hao").unwrap(), syllable_id("de").unwrap()];
+    assert_eq!(learner.personal_expressions(&key)[0].uses, 3);
+    learner.persist().unwrap();
+    std::fs::write(&path, [0xff, 0xfe]).unwrap();
+    let reopened = FileLearner::open(dir.path(), LearnerConfig::default());
+    assert_eq!(reopened.load_report().corrupt_files, ["expressions-v1.tsv"]);
+    assert!(reopened.personal_expressions(&key).is_empty());
+    assert!(dir.path().join("expressions-v1.tsv.corrupt").exists());
+}
+
+fn seed_expression(dir: &Path) -> Vec<u16> {
+    let key = vec![syllable_id("hao").unwrap(), syllable_id("de").unwrap()];
+    std::fs::write(
+        dir.join("expressions-v1.tsv"),
+        "# learning v1 tick=4\nhao de\t好的\t3\t4\n",
+    )
+    .unwrap();
+    key
+}
+
+#[test]
+fn failed_statistics_clear_does_not_revive_expression_statistics() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = seed_expression(dir.path());
+    let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    std::fs::create_dir(dir.path().join("expressions-v1.tsv.tmp")).unwrap();
+    assert!(learner.clear_statistics().is_err());
+    assert_eq!(learner.personal_expressions(&key)[0].uses, 0);
+    assert!(dir.path().join("statistics.clear").exists());
+    let mut reopened = FileLearner::open(dir.path(), LearnerConfig::default());
+    assert!(reopened.load_report().statistics_clear_pending);
+    assert_eq!(
+        (
+            reopened.personal_expressions(&key)[0].uses,
+            reopened.personal_expressions(&key)[0].last_tick
+        ),
+        (0, 0)
+    );
+    std::fs::remove_dir(dir.path().join("expressions-v1.tsv.tmp")).unwrap();
+    reopened.persist().unwrap();
+    assert!(!dir.path().join("statistics.clear").exists());
+    assert!(!reopened.statistics().unwrap().statistics_clear_pending);
+    assert_eq!(
+        FileLearner::open(dir.path(), LearnerConfig::default()).personal_expressions(&key)[0].uses,
+        0
+    );
+}
+
+#[test]
+fn failed_expression_clear_keeps_memory_and_disk_until_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = seed_expression(dir.path());
+    let before = std::fs::read(dir.path().join("expressions-v1.tsv")).unwrap();
+    let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    let epoch = learner.user_words_epoch();
+    std::fs::create_dir(dir.path().join("expressions-v1.tsv.tmp")).unwrap();
+    assert!(learner.clear_personal_expressions().is_err());
+    assert_eq!(learner.user_words_epoch(), epoch);
+    assert_eq!(learner.personal_expressions(&key)[0].uses, 3);
+    assert_eq!(
+        std::fs::read(dir.path().join("expressions-v1.tsv")).unwrap(),
+        before
+    );
+    std::fs::remove_dir(dir.path().join("expressions-v1.tsv.tmp")).unwrap();
+    assert!(learner.clear_personal_expressions().unwrap());
+    assert_ne!(learner.user_words_epoch(), epoch);
+    assert!(
+        FileLearner::open(dir.path(), LearnerConfig::default())
+            .personal_expressions(&key)
+            .is_empty()
+    );
 }

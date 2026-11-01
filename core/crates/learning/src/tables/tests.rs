@@ -450,6 +450,7 @@ fn from_rows_enforces_caps_and_reports_drops() {
 fn from_rows_drops_sum_counts_words_and_ngrams() {
     let texts = ["甲乙", "丙丁", "戊己"];
     let rows = Rows {
+        expressions: Vec::new(),
         tick: 5,
         counts: texts
             .map(|text| CountRow {
@@ -596,6 +597,7 @@ fn explicit_compaction_remaps_live_reference_counts() {
 #[test]
 fn from_rows_rejects_reserved_positions_before_interning() {
     let rows = Rows {
+        expressions: Vec::new(),
         tick: 1,
         words: ["<s>", "bad\tword", "好"]
             .map(|text| WordRow {

@@ -362,6 +362,7 @@ dependencies = [
  "dict",
  "engine",
  "foldhash",
+ "format",
  "learning",
  "proptest",
  "tempfile",

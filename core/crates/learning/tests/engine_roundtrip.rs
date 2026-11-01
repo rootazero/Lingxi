@@ -7,8 +7,8 @@ use std::path::Path;
 use engine::lexicon::is_user;
 use engine::testkit::sample_base_with_lm;
 use engine::{
-    CandidateKind, Engine, EngineConfig, Frame, InputScheme, KeyEvent, MaintainOutcome, NoLearner,
-    TextRef,
+    CandidateKind, Commit, CommittedSegment, Engine, EngineConfig, Frame, InputScheme, JoinedWord,
+    KeyEvent, Learner, MaintainOutcome, NoLearner, SegmentSource, TextRef, syllable_id,
 };
 use learning::{FileLearner, LearnerConfig};
 
@@ -18,6 +18,31 @@ fn engine_on(dir: &Path, config: LearnerConfig) -> Engine {
 
 fn engine_on_scheme(dir: &Path, config: LearnerConfig, scheme: &InputScheme) -> Engine {
     let learner = FileLearner::open(dir, config);
+    Engine::new(sample_base_with_lm(), EngineConfig::new(scheme.clone()))
+        .with_learner(Box::new(learner))
+}
+
+// Seed a real legacy delta, independently of the new confirmed-expression source.
+fn legacy_engine_on(dir: &Path, config: LearnerConfig, scheme: &InputScheme) -> Engine {
+    let mut learner = FileLearner::open(dir, config);
+    learner.on_commit(&Commit {
+        segments: [("豪", "hao"), ("的", "de")]
+            .into_iter()
+            .map(|(text, name)| CommittedSegment {
+                text: text.into(),
+                syllables: vec![syllable_id(name).unwrap()],
+                source: SegmentSource::Sentence,
+                selected: true,
+            })
+            .collect(),
+        context: None,
+        joined: Some(JoinedWord {
+            text: "豪的".into(),
+            syllables: vec![syllable_id("hao").unwrap(), syllable_id("de").unwrap()],
+            exists: false,
+        }),
+        confirmed: None,
+    });
     Engine::new(sample_base_with_lm(), EngineConfig::new(scheme.clone()))
         .with_learner(Box::new(learner))
 }
@@ -92,7 +117,7 @@ fn both_schemes_reopen_a_new_word_with_the_same_user_identity() {
         );
         engine.handle(KeyEvent::Escape);
         engine.persist().unwrap();
-        let words = std::fs::read_to_string(dir.join("words.tsv")).unwrap();
+        let words = std::fs::read_to_string(dir.join("expressions-v1.tsv")).unwrap();
         assert!(
             words.lines().any(|line| line.starts_with("hao de\t豪的\t")),
             "{words}"
@@ -158,9 +183,9 @@ fn a_joined_word_is_built_persisted_and_reloaded() {
     assert!(engine.persist_hint(), "reset with unsaved learning");
     engine.persist().unwrap();
     assert!(!engine.persist_hint());
-    let words = std::fs::read_to_string(dir.join("words.tsv")).unwrap();
+    let words = std::fs::read_to_string(dir.join("expressions-v1.tsv")).unwrap();
     assert!(
-        words.lines().any(|line| line == "hao de\t豪的\t1"),
+        words.lines().any(|line| line.starts_with("hao de\t豪的\t")),
         "{words}"
     );
 
@@ -177,8 +202,7 @@ fn persist_mid_composition_only_marks_and_the_rebuild_waits_for_an_empty_composi
         heat_half_life: 1.0,
         ..LearnerConfig::default()
     };
-    let mut engine = engine_on(root.path(), config);
-    build_haode(&mut engine);
+    let mut engine = legacy_engine_on(root.path(), config, &InputScheme::QuanPin);
     // 末次上屏「你」：`haode` 在从未作过前词的「你」之后打，不插值。若在学过的前词（如连上屏的
     // 「我」）之后打，个人 n-gram 会抬高两词整句「豪」+「的」，按文本去重遮住同文本的用户词（spec §13）
     for keys in ["wo", "wo", "wo", "wo", "wo", "ni"] {
@@ -281,6 +305,15 @@ fn sentence_start_learning_survives_persist_and_reopen() {
     assert_eq!(lead_at_start(&mut reopened, "hao"), "豪");
 }
 
+fn saved_expression_uses(dir: &Path, text: &str) -> u32 {
+    FileLearner::open(dir, LearnerConfig::default())
+        .personal_expressions(&[syllable_id("hao").unwrap(), syllable_id("de").unwrap()])
+        .into_iter()
+        .find(|r| r.text == text)
+        .unwrap()
+        .uses
+}
+
 fn saved_heat(dir: &Path, text: &str) -> f32 {
     let counts = std::fs::read_to_string(dir.join("counts.tsv")).unwrap();
     counts
@@ -309,7 +342,7 @@ fn promoted_word_survives_persist_reopen() {
         }
         engine.reset();
         engine.persist().unwrap();
-        let before = saved_heat(&dir, "豪的");
+        let before = saved_expression_uses(&dir, "豪的");
         let before_ngram = std::fs::read_to_string(dir.join("ngram.tsv")).unwrap();
         assert!(
             !before_ngram
@@ -334,7 +367,7 @@ fn promoted_word_survives_persist_reopen() {
         let last = engine.last_commit().unwrap();
         assert_eq!((last.text.as_str(), last.syllables.len()), ("豪的", 2));
         engine.persist().unwrap();
-        assert!(saved_heat(&dir, "豪的") > before + 1.0);
+        assert_eq!(saved_expression_uses(&dir, "豪的"), before + 1);
         let ngram = std::fs::read_to_string(dir.join("ngram.tsv")).unwrap();
         assert!(ngram.lines().any(|line| line == "<s>\t豪的\t1"), "{ngram}");
 
@@ -364,8 +397,7 @@ fn hidden_word_requires_manual_rejoin_before_promotion() {
         heat_half_life: 1.0,
         ..LearnerConfig::default()
     };
-    let mut engine = engine_on(root.path(), config);
-    build_haode(&mut engine);
+    let mut engine = legacy_engine_on(root.path(), config, &InputScheme::QuanPin);
     for keys in ["wo", "wo", "wo", "wo", "wo", "ni"] {
         type_keys(&mut engine, keys);
         engine.handle(KeyEvent::Space);
@@ -395,8 +427,7 @@ fn maintain_preserves_promoted_identity_learning_and_last_word_in_both_schemes()
         (InputScheme::by_name("xiaohe").unwrap(), "hcde"),
     ] {
         let dir = root.path().join(scheme.canonical_name().unwrap());
-        let mut engine = engine_on_scheme(&dir, LearnerConfig::default(), &scheme);
-        build_haode_with_keys(&mut engine, keys);
+        let mut engine = legacy_engine_on(&dir, LearnerConfig::default(), &scheme);
         let frame = type_keys(&mut engine, keys);
         assert!(offers_user_haode(&engine, &frame), "next input sees delta");
         let candidate = frame
@@ -458,14 +489,13 @@ fn maintain_without_learning_is_unchanged_and_preserves_frames() {
 }
 
 #[test]
-fn mid_composition_id_survives_persist_and_delta_reuse() {
+fn mid_composition_legacy_id_survives_persist_then_new_expression_uses_its_own_identity() {
     let root = tempfile::tempdir().unwrap();
     let config = LearnerConfig {
         heat_half_life: 1.0,
         ..LearnerConfig::default()
     };
-    let mut engine = engine_on(root.path(), config);
-    build_haode(&mut engine);
+    let mut engine = legacy_engine_on(root.path(), config, &InputScheme::QuanPin);
     for keys in ["wo", "wo", "wo", "wo", "wo", "ni"] {
         type_keys(&mut engine, keys);
         engine.handle(KeyEvent::Space);
@@ -491,7 +521,7 @@ fn mid_composition_id_survives_persist_and_delta_reuse() {
         "",
         "hidden only after clearing composition"
     );
-    // 仅在旧合成结束后复用释放的增量槽。
+    // 旧合成结束后，新确认表达使用派生身份，不接管旧词的增量槽。
     type_keys(&mut engine, "haoda");
     select_text(&mut engine, "豪");
     select_text(&mut engine, "大");
@@ -503,7 +533,10 @@ fn mid_composition_id_survives_persist_and_delta_reuse() {
         .unwrap()
         .text
         .clone();
-    assert_eq!(new, old, "fixture exercises actual slot reuse");
+    assert_ne!(
+        new, old,
+        "new expressions do not reuse legacy delta identities"
+    );
     assert_eq!(engine.resolve(&new), "豪大");
     select_text(&mut engine, "豪大");
     assert_eq!(engine.last_commit().unwrap().text, "豪大");

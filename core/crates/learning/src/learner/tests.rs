@@ -94,6 +94,7 @@ fn loaded_tables_match_before_after_memory_work() {
 fn streamed_load_keeps_count_tie_eviction_order() {
     let root = tempfile::tempdir().unwrap();
     let rows = Rows {
+        expressions: Vec::new(),
         tick: 3,
         words: vec![crate::tsv::WordRow {
             syllables: vec![syllable_id("yi").unwrap()],

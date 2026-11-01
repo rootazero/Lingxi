@@ -4,12 +4,16 @@
 use std::path::Path;
 use std::process::Command;
 
-const TABLES: [&str; 3] = ["words.tsv", "counts.tsv", "ngram.tsv"];
+const TABLES: [&str; 4] = ["words.tsv", "counts.tsv", "ngram.tsv", "expressions-v1.tsv"];
 
-fn snapshot(dir: &Path) -> Vec<Vec<u8>> {
+fn snapshot(dir: &Path) -> Vec<Option<Vec<u8>>> {
     TABLES
         .iter()
-        .map(|name| std::fs::read(dir.join(name)).unwrap())
+        .map(|name| match std::fs::read(dir.join(name)) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => panic!("cannot snapshot {name}: {error}"),
+        })
         .collect()
 }
 
@@ -32,6 +36,11 @@ fn bench_learning_runs_six_real_scenarios_from_independent_copies() {
     std::fs::write(
         learner.join("ngram.tsv"),
         "# learning v1 tick=1000\n<s>\t豪大\t1\n",
+    )
+    .unwrap();
+    std::fs::write(
+        learner.join("expressions-v1.tsv"),
+        "# learning v1 tick=1000\nhao hao\t好好\t3\t999\n",
     )
     .unwrap();
     let before = snapshot(&learner);
@@ -88,6 +97,27 @@ fn bench_learning_runs_six_real_scenarios_from_independent_copies() {
                     .all(|line| line.contains("start_words=1 start_counts=1 start_ngrams=1")),
                 "{stdout}"
             );
+            for line in &trials {
+                let words = line
+                    .split_whitespace()
+                    .find_map(|part| part.strip_prefix("words="))
+                    .unwrap();
+                assert_eq!(
+                    words,
+                    if matches!(scenario, "hidden_revive" | "maintain") {
+                        "2"
+                    } else {
+                        "1"
+                    },
+                    "confirmed expressions must not grow the legacy words source: {line}"
+                );
+                if scenario == "hidden_revive" {
+                    assert!(
+                        line.contains("legacy_hidden=true confirmed_retained=true"),
+                        "{line}"
+                    );
+                }
+            }
         }
         for line in stdout
             .lines()
@@ -116,7 +146,7 @@ fn bench_learning_runs_six_real_scenarios_from_independent_copies() {
         assert!(stdout.contains("round=1 trial=1"), "{stdout}");
         assert!(stdout.contains("round=1 trial=2"), "{stdout}");
         assert!(stdout.contains("new_word_visible=true"), "{stdout}");
-        assert!(stdout.contains("churn_commits=4 words=5 "), "{stdout}");
+        assert!(stdout.contains("churn_commits=4 words=1 "), "{stdout}");
         assert_eq!(
             snapshot(&learner),
             before,

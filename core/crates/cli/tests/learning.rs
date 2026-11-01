@@ -319,7 +319,17 @@ fn a_learner_path_that_is_a_file_mounts_empty_and_leaves_the_file_alone() {
     // 路径错误属于读取阻塞，不尝试隔离，原文件保持。
     assert!(md.contains("损坏文件 []"), "{md}");
     let learner = FileLearner::open(Path::new(&file), LearnerConfig::default());
-    assert_eq!(learner.load_report().blocked_files.len(), 3);
+    let mut blocked = learner
+        .load_report()
+        .blocked_files
+        .iter()
+        .map(|block| block.file.as_str())
+        .collect::<Vec<_>>();
+    blocked.sort_unstable();
+    assert_eq!(
+        blocked,
+        ["counts.tsv", "expressions-v1.tsv", "ngram.tsv", "words.tsv"]
+    );
     assert!(
         learner
             .load_report()

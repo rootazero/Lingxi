@@ -100,6 +100,10 @@ struct MeasuredLearner {
 }
 
 impl Learner for MeasuredLearner {
+    fn personal_expressions(&self, syllables: &[u16]) -> Vec<engine::PersonalExpression> {
+        self.inner.personal_expressions(syllables)
+    }
+
     fn user_words(&self) -> Option<&dyn UserLexicon> {
         if self.capture_sizes.get() {
             self.sizes.set(self.inner.table_sizes());
@@ -163,6 +167,14 @@ fn copy_tables(from: &Path) -> Result<tempfile::TempDir, Box<dyn std::error::Err
     for name in TABLE_FILES {
         std::fs::copy(from.join(name), copy.path().join(name))?;
     }
+    match std::fs::copy(
+        from.join("expressions-v1.tsv"),
+        copy.path().join("expressions-v1.tsv"),
+    ) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
     Ok(copy)
 }
 
@@ -170,9 +182,10 @@ fn trial(
     options: &Options,
     scheme: &InputScheme,
     config: LearnerConfig,
+    legacy: Option<(&Part, &Part)>,
 ) -> Result<Trial, Box<dyn std::error::Error>> {
     let copy = copy_tables(&options.learner)?;
-    let learner = FileLearner::open(copy.path(), config);
+    let mut learner = FileLearner::open(copy.path(), config);
     if learner.load_report() != &learning::LoadReport::default() {
         return Err(format!(
             "learning input did not load cleanly: {:?}",
@@ -181,6 +194,26 @@ fn trial(
         .into());
     }
     let start = learner.table_sizes();
+    // Prepare a historical pre-confirmation commit through the real learner, outside timing.
+    if let Some((a, b)) = legacy {
+        learner.on_commit(&Commit {
+            segments: [a, b]
+                .map(|part| engine::CommittedSegment {
+                    text: part.text.clone(),
+                    syllables: vec![part.syllable],
+                    source: engine::SegmentSource::Sentence,
+                    selected: true,
+                })
+                .to_vec(),
+            context: None,
+            joined: Some(engine::JoinedWord {
+                text: Part::joined(a, b),
+                syllables: vec![a.syllable, b.syllable],
+                exists: false,
+            }),
+            confirmed: None,
+        });
+    }
     let sizes = Rc::new(Cell::new(start));
     let capture_sizes = Rc::new(Cell::new(false));
     let engine = Engine::new(
@@ -303,14 +336,20 @@ fn finish_join(
     Ok(elapsed)
 }
 
-fn visible(engine: &mut Engine, a: &Part, b: &Part) -> bool {
+fn visible(engine: &mut Engine, a: &Part, b: &Part, personal: bool) -> bool {
     engine.reset();
     type_keys(engine, &a.keys);
     type_keys(engine, &b.keys);
     let text = Part::joined(a, b);
     let found = engine.candidates(0, usize::MAX).iter().any(|candidate| {
-        matches!(candidate.text, TextRef::Static { word_id } if is_user(word_id))
-            && engine.resolve(&candidate.text) == text
+        (if personal {
+            matches!(
+                candidate.kind,
+                engine::CandidateKind::PersonalExpression { .. }
+            )
+        } else {
+            matches!(candidate.text, TextRef::Static { word_id } if is_user(word_id))
+        }) && engine.resolve(&candidate.text) == text
     });
     engine.handle(KeyEvent::Escape);
     found
@@ -369,7 +408,7 @@ fn measure(
             let next = Part::joined(c, d);
             let index = prepare_join(engine, c, d)?;
             let elapsed = finish_join(engine, index, &next)?;
-            let found = visible(engine, c, d);
+            let found = visible(engine, c, d, true);
             if !found {
                 return Err(format!("new word `{next}` absent on next input").into());
             }
@@ -378,29 +417,39 @@ fn measure(
         Scenario::FirstOverflow => {
             let index = prepare_join(engine, a, b)?;
             let elapsed = finish_join(engine, index, &expected)?;
-            let found = visible(engine, a, b);
+            let found = visible(engine, a, b, true);
             if !found {
                 return Err(format!("new word `{expected}` absent on next input").into());
             }
             Ok((elapsed, found))
         }
         Scenario::HiddenRevive => {
-            let index = prepare_join(engine, a, b)?;
-            finish_join(engine, index, &expected)?;
+            if !visible(engine, a, b, false) || visible(engine, a, b, true) {
+                return Err(
+                    "legacy fixture must start visible without a confirmed expression".into(),
+                );
+            }
+            let index = prepare_join(engine, c, d)?;
+            finish_join(engine, index, &Part::joined(c, d))?;
             for _ in 0..6 {
                 engine.reset();
                 type_keys(engine, &a.keys);
                 engine.handle(KeyEvent::Space);
             }
             engine.persist()?;
-            if visible(engine, a, b) {
-                return Err("word remained visible before revival".into());
+            if visible(engine, a, b, false) || visible(engine, a, b, true) {
+                return Err("legacy word remained visible before reconfirmation".into());
+            }
+            if !visible(engine, c, d, true) {
+                return Err("confirmed expression incorrectly followed legacy heat hiding".into());
             }
             let index = prepare_join(engine, a, b)?;
             let elapsed = finish_join(engine, index, &expected)?;
-            let found = visible(engine, a, b);
-            if !found {
-                return Err("manual rejoin did not revive hidden word".into());
+            let found = visible(engine, a, b, true);
+            if !found || !visible(engine, c, d, true) {
+                return Err(
+                    "manual rejoin failed to confirm the hidden word or lost retention".into(),
+                );
             }
             Ok((elapsed, found))
         }
@@ -413,7 +462,7 @@ fn measure(
             if outcome != MaintainOutcome::Merged {
                 return Err(format!("maintain returned {outcome:?}").into());
             }
-            Ok((elapsed, visible(engine, a, b)))
+            Ok((elapsed, visible(engine, a, b, true)))
         }
     }
 }
@@ -506,8 +555,10 @@ fn churn_visible(engine: &mut Engine, expected: &str, keys: &[u8]) -> bool {
     engine.reset();
     type_keys(engine, keys);
     let found = engine.candidates(0, usize::MAX).iter().any(|candidate| {
-        matches!(candidate.text, TextRef::Static { word_id } if is_user(word_id))
-            && engine.resolve(&candidate.text) == expected
+        matches!(
+            candidate.kind,
+            engine::CandidateKind::PersonalExpression { .. }
+        ) && engine.resolve(&candidate.text) == expected
     });
     engine.handle(KeyEvent::Escape);
     found
@@ -568,7 +619,16 @@ pub fn run(options: &Options) -> CommandResult {
                 } else {
                     config
                 };
-                let mut state = trial(options, &scheme, scenario_config)?;
+                let mut state = trial(
+                    options,
+                    &scheme,
+                    scenario_config,
+                    match scenario {
+                        Scenario::HiddenRevive => Some((&a, &b)),
+                        Scenario::Maintain => Some((&c, &d)),
+                        _ => None,
+                    },
+                )?;
                 if state.start != baseline_sizes {
                     return Err("trial start differs from baseline".into());
                 }
@@ -589,7 +649,7 @@ pub fn run(options: &Options) -> CommandResult {
                 };
                 writeln!(
                     report,
-                    "scenario={} round={} trial={} elapsed_us={} start_words={} start_counts={} start_ngrams={} words={} counts={} ngrams={} new_word_visible={}{}",
+                    "scenario={} round={} trial={} elapsed_us={} start_words={} start_counts={} start_ngrams={} words={} counts={} ngrams={} new_word_visible={}{}{}",
                     scenario.name(),
                     round,
                     trial_number,
@@ -601,7 +661,12 @@ pub fn run(options: &Options) -> CommandResult {
                     sizes.counts,
                     sizes.ngrams,
                     visible,
-                    preparation
+                    preparation,
+                    if matches!(scenario, Scenario::HiddenRevive) {
+                        " legacy_hidden=true confirmed_retained=true"
+                    } else {
+                        ""
+                    }
                 )?;
                 samples.push(duration);
             }
@@ -623,7 +688,7 @@ pub fn run(options: &Options) -> CommandResult {
         if options.churn_commits > RADIX.pow(5) {
             return Err("churn-commits exceeds the distinct-word range".into());
         }
-        let mut state = trial(options, &scheme, config)?;
+        let mut state = trial(options, &scheme, config, None)?;
         let shift = (options.seed as usize) % RADIX.pow(4);
         let mut completed = 0;
         for ordinal in 0..RADIX.pow(5) {
@@ -674,6 +739,56 @@ pub fn run(options: &Options) -> CommandResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measured_learner_recalls_confirmed_expression_beyond_legacy_word_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dict = engine::testkit::write_sample_lx(tmp.path());
+        let text = "好".repeat(9);
+        std::fs::write(
+            tmp.path().join("expressions-v1.tsv"),
+            format!("# learning v1 tick=1\nhao hao hao hao hao hao hao hao hao\t{text}\t1\t1\n"),
+        )
+        .unwrap();
+        let learner = FileLearner::open(tmp.path(), LearnerConfig::default());
+        let mut engine = Engine::new(
+            Base::open(&dict).unwrap(),
+            EngineConfig::new(InputScheme::QuanPin),
+        )
+        .with_learner(Box::new(MeasuredLearner {
+            sizes: Rc::new(Cell::new(learner.table_sizes())),
+            capture_sizes: Rc::new(Cell::new(false)),
+            inner: learner,
+        }));
+        type_keys(&mut engine, "hao".repeat(9).as_bytes());
+        let index =
+            selection(&engine, &text).expect("benchmark adapter must retain exact-query recall");
+        assert!(matches!(
+            engine.candidates(index as usize, 1)[0].kind,
+            engine::CandidateKind::PersonalExpression { .. }
+        ));
+        assert_eq!(
+            engine.handle(KeyEvent::Select(index)).commit.as_deref(),
+            Some(text.as_str())
+        );
+    }
+
+    #[test]
+    fn copied_inputs_preserve_optional_expression_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in TABLE_FILES {
+            std::fs::write(tmp.path().join(name), "# learning v1 tick=1\n").unwrap();
+        }
+        let absent = copy_tables(tmp.path()).unwrap();
+        assert!(!absent.path().join("expressions-v1.tsv").exists());
+        let source = "# learning v1 tick=1\nhao hao\t好好\t1\t1\n";
+        std::fs::write(tmp.path().join("expressions-v1.tsv"), source).unwrap();
+        let copy = copy_tables(tmp.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(copy.path().join("expressions-v1.tsv")).unwrap(),
+            source
+        );
+    }
 
     #[test]
     fn nearest_rank_uses_the_last_of_thirty_samples_for_p99() {

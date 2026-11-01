@@ -19,7 +19,7 @@
 #                                                      AppIcon.icns / MenuBarIcon.tiff
 #   3) `plutil -lint` 校验 plist，`codesign` 做 ad-hoc 签名（TIS 要求已签名 bundle）；
 #   4) 默认打包 `<dist>/Lingxi-<version>-<arch>.pkg` 和同名 `.dmg`；
-#      pkg 使用灵犀 Logo，DMG 带安装说明与许可，安装目标为当前用户的输入法目录；
+#      pkg 使用灵犀 Logo，DMG 带安装说明与许可，安装目标为系统级 `/Library/Input Methods`；
 #      `--app-only` 留给开发调试，可选 `--install` 直接安装本机副本。
 #
 # 导航交付门禁（T10，全部在任何 `--install` 替换之前完成）：

@@ -10,7 +10,7 @@ bash apple/macos/Scripts/build-input-method.sh
 
 默认生成 `apple/macos/dist/Lingxi-<版本>-<架构>.pkg` 和同名 `.dmg`。pkg 是标准 macOS Installer 安装包；DMG 是交付文件，根目录含带灵犀 Logo 的 pkg、`README-安装说明.txt` 和“许可与来源”文件夹。`.app` 是已签名的中间产物。安装说明中的版本、最低系统、架构、词库类型和提交取自本次 bundle，许可目录复制 bundle 中的全部 `NOTICE-*.txt`，不依赖旧 DMG 或手动补文件。
 
-双击 DMG 内的 pkg 即可安装或覆盖升级当前用户的 `~/Library/Input Methods/Lingxi.app`，不需要手动拖拽。安装界面仅允许当前用户主目录，不会另装一份到系统级 `/Library/Input Methods`；没有安装脚本，不打包或改写用户配置、API key、个人词库与学习记录。安装完成后注销并重新登录，让系统加载新进程和图标。首次安装需在系统设置的键盘输入源中添加“灵犀”。
+双击 DMG 内的 pkg 即可安装或覆盖升级系统级的 `/Library/Input Methods/Lingxi.app`，供本机所有用户使用。安装器会请求管理员授权，不需要手动拖拽；没有安装脚本，不打包或改写用户配置、API key、个人词库与学习记录。安装完成后注销并重新登录，让系统加载新进程和图标。首次安装需在系统设置的键盘输入源中添加“灵犀”。
 
 构建完整词库版时，指定包含 `base.lx`、`domain.lx` 及各自 NOTICE 的正式资源目录：
 

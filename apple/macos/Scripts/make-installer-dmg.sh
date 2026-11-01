@@ -41,7 +41,7 @@ output.write_text(f'''灵犀输入法 {info['CFBundleShortVersionString']}（{ar
 
 安装或升级
 1. 双击 {package.name}，按安装器提示完成安装或覆盖升级。
-2. 安装到当前用户的 ~/Library/Input Methods/Lingxi.app，不安装到系统目录，无需管理员授权。
+2. 安装到系统级 `/Library/Input Methods/Lingxi.app`，供本机所有用户使用；安装器会请求管理员授权。
 3. 安装后注销并重新登录 macOS，让系统加载新版输入法和图标。
 4. 首次安装后，在“系统设置 → 键盘 → 文字输入 → 编辑”中添加“灵犀”。
 5. 已有的设置、API key、个人词库与学习记录会保留。

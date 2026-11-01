@@ -182,7 +182,7 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
         # 已有 Swift 产物不能使 SwiftPM 跳过外部 staticlib 的重新链接。
         self.good_build()
 
-    def test_default_build_produces_home_installer_with_exact_signed_payload(self):
+    def test_default_build_produces_system_installer_with_exact_signed_payload(self):
         result = self.run_build()
         self.assertEqual(result.returncode, 0, result.stdout)
         packages = list((self.repo / 'apple/macos/dist').glob('Lingxi-*.pkg'))
@@ -195,7 +195,7 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
         self.cmd(['pkgutil', '--expand-full', str(packages[0]), str(expanded)])
         distribution = ElementTree.parse(expanded / 'Distribution').getroot()
         self.assertEqual(distribution.find('domains').attrib, {
-            'enable_anywhere': 'false', 'enable_currentUserHome': 'true', 'enable_localSystem': 'false',
+            'enable_anywhere': 'false', 'enable_currentUserHome': 'false', 'enable_localSystem': 'true',
         })
         self.assertEqual(distribution.find('allowed-os-versions/os-version').get('min'), '26.0')
         component = expanded / 'Lingxi-component.pkg'
@@ -254,8 +254,8 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
             self.assertIn(packages[0].name, readme)
             self.assertIn('0.1.0', readme)
             self.assertIn('macOS 26.0', readme)
-            self.assertIn('~/Library/Input Methods/Lingxi.app', readme)
-            self.assertIn('无需管理员授权', readme)
+            self.assertIn('/Library/Input Methods/Lingxi.app', readme)
+            self.assertIn('请求管理员授权', readme)
             self.assertIn(self.git('rev-parse', 'HEAD').strip(), readme)
         finally:
             self.cmd(['hdiutil', 'detach', '-quiet', str(mounted)])

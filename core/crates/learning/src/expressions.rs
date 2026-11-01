@@ -17,6 +17,8 @@ pub struct Expressions {
     free: Vec<u32>,
     identities: HashMap<(Vec<u16>, String), u32>,
     buckets: HashMap<Vec<u16>, BTreeSet<Rank>>,
+    // Derived short-word ranges visit only indexed keys of the requested length/first syllable.
+    short_keys: HashMap<(usize, u16), BTreeSet<Vec<u16>>>,
     ranked: BTreeSet<Rank>,
     full: bool,
     epoch: u32,
@@ -120,6 +122,12 @@ impl Expressions {
             slot
         });
         let order = rank(&row, slot);
+        if row.syllables.len() <= engine::MAX_SYLLABLES {
+            self.short_keys
+                .entry((row.syllables.len(), row.syllables[0]))
+                .or_default()
+                .insert(row.syllables.clone());
+        }
         self.buckets
             .entry(row.syllables.clone())
             .or_default()
@@ -156,6 +164,13 @@ impl Expressions {
             bucket.remove(&order);
             if bucket.is_empty() {
                 self.buckets.remove(&row.syllables);
+                let key = (row.syllables.len(), row.syllables[0]);
+                if let Some(keys) = self.short_keys.get_mut(&key) {
+                    keys.remove(&row.syllables);
+                    if keys.is_empty() {
+                        self.short_keys.remove(&key);
+                    }
+                }
             }
         }
         self.free.push(order.4);
@@ -192,8 +207,33 @@ impl Expressions {
     }
 
     pub fn lookup(&self, specs: &[SyllableSpec]) -> Vec<u32> {
-        if specs.len() > engine::MAX_SYLLABLES || specs.iter().any(|s| s.lo != s.hi) {
+        let Some(first) = specs.first() else {
             return Vec::new();
+        };
+        if specs.len() > engine::MAX_SYLLABLES {
+            return Vec::new();
+        }
+        if specs.iter().any(|s| s.lo != s.hi) {
+            let mut result = Vec::new();
+            for syllable in first.lo..=first.hi {
+                let Some(keys) = self.short_keys.get(&(specs.len(), syllable)) else {
+                    continue;
+                };
+                for key in keys {
+                    if !specs.iter().zip(key).all(|(spec, &id)| spec.contains(id)) {
+                        continue;
+                    }
+                    if let Some(bucket) = self.buckets.get(key) {
+                        result.extend(
+                            bucket
+                                .iter()
+                                .take(PERSONAL_EXPRESSION_RESULTS)
+                                .map(|r| DERIVED_TAG | r.4),
+                        );
+                    }
+                }
+            }
+            return result;
         }
         let key: Vec<_> = specs.iter().map(|s| s.lo).collect();
         self.buckets

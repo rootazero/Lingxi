@@ -139,12 +139,20 @@ fn legacy_words_and_derived_words_have_one_display_identity() {
         "# learning v1 tick=1\n好好\t2\t1\n",
     )
     .unwrap();
-    let original = std::fs::read(dir.path().join("words.tsv")).unwrap();
     let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
     learner.on_commit(&confirm("好好", reading(2)));
     let specs: Vec<_> = reading(2).into_iter().map(SyllableSpec::exact).collect();
     let words = learner.user_words().unwrap();
     assert_eq!(words.lookup(&specs).len(), 1);
+    let ranges = [
+        SyllableSpec::range(specs[0].lo - 1, specs[0].hi + 1),
+        specs[1],
+    ];
+    assert_eq!(words.lookup(&ranges).len(), 1);
+    learner.persist().unwrap();
+    let reopened = FileLearner::open(dir.path(), LearnerConfig::default());
+    assert_eq!(reopened.user_words().unwrap().lookup(&ranges).len(), 1);
+    let original = std::fs::read(dir.path().join("words.tsv")).unwrap();
     learner.clear_personal_expressions().unwrap();
     assert!(
         learner
@@ -228,6 +236,113 @@ fn confirmed_segments_and_ngrams_are_credited_once() {
     assert!(ngram.lines().any(|line| line == "<s>\t好\t2"), "{ngram}");
     assert!(ngram.lines().any(|line| line == "好\t好\t2"), "{ngram}");
     assert_eq!(learner.personal_expressions(&reading(2))[0].uses, 2);
+}
+
+#[test]
+fn derived_view_matches_positional_ranges_and_clears_without_widening_exact_api() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    let hao = syllable_id("hao").unwrap();
+    let de = syllable_id("de").unwrap();
+    learner.on_commit(&confirm("好的", vec![hao, de]));
+    learner.on_commit(&confirm("好好", vec![hao, hao]));
+    let specs = [
+        SyllableSpec::range(hao - 1, hao + 1),
+        SyllableSpec::range(de - 1, de + 1),
+    ];
+    let words = learner.user_words().unwrap();
+    let found = words.lookup(&specs);
+    assert_eq!(
+        found
+            .iter()
+            .filter_map(|&id| words.text(id))
+            .collect::<Vec<_>>(),
+        ["好的"]
+    );
+    assert!(
+        words
+            .lookup(&[SyllableSpec::exact(de), specs[1]])
+            .is_empty()
+    );
+    assert!(
+        words
+            .lookup(&[specs[0], SyllableSpec::exact(hao)])
+            .into_iter()
+            .all(|id| words.text(id) != Some("好的"))
+    );
+    assert!(words.lookup(&specs[..1]).is_empty());
+    assert!(learner.personal_expressions(&[hao - 1, de]).is_empty());
+    assert_eq!(learner.personal_expressions(&[hao, de])[0].text, "好的");
+    learner.persist().unwrap();
+    let mut reopened = FileLearner::open(dir.path(), LearnerConfig::default());
+    let words = reopened.user_words().unwrap();
+    assert_eq!(
+        words
+            .lookup(&specs)
+            .into_iter()
+            .filter_map(|id| words.text(id))
+            .collect::<Vec<_>>(),
+        ["好的"]
+    );
+    reopened.clear_statistics().unwrap();
+    assert_eq!(reopened.user_words().unwrap().lookup(&specs).len(), 1);
+    reopened.clear_personal_expressions().unwrap();
+    assert!(reopened.user_words().is_none());
+    assert!(
+        FileLearner::open(dir.path(), LearnerConfig::default())
+            .user_words()
+            .is_none()
+    );
+}
+
+#[test]
+fn derived_range_index_removes_evicted_keys_and_preserves_shared_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    let hao = syllable_id("hao").unwrap();
+    let de = syllable_id("de").unwrap();
+    let specs = [
+        SyllableSpec::range(hao - 1, hao + 1),
+        SyllableSpec::exact(de),
+    ];
+    learner.on_commit(&confirm("好的", vec![hao, de]));
+    learner.on_commit(&confirm("豪的", vec![hao, de]));
+    for i in 0..4094 {
+        let text = format!(
+            "好{}{}",
+            char::from_u32(0x4e00 + i / 100).unwrap(),
+            char::from_u32(0x4e00 + i % 100).unwrap()
+        );
+        learner.on_commit(&confirm(&text, reading(3)));
+    }
+    assert_eq!(learner.user_words().unwrap().lookup(&specs).len(), 2);
+    learner.on_commit(&confirm("好好", reading(2)));
+    let words = learner.user_words().unwrap();
+    assert_eq!(
+        words
+            .lookup(&specs)
+            .into_iter()
+            .filter_map(|id| words.text(id))
+            .collect::<Vec<_>>(),
+        ["豪的"]
+    );
+    learner.on_commit(&confirm("好好好好", reading(4)));
+    assert!(learner.user_words().unwrap().lookup(&specs).is_empty());
+    assert!(learner.maintain().unwrap());
+    assert!(learner.user_words().unwrap().lookup(&specs).is_empty());
+    learner.on_commit(&confirm("好的", vec![hao, de]));
+    assert_eq!(learner.user_words().unwrap().lookup(&specs).len(), 1);
+    learner.persist().unwrap();
+    let reopened = FileLearner::open(dir.path(), LearnerConfig::default());
+    let words = reopened.user_words().unwrap();
+    assert_eq!(
+        words
+            .lookup(&specs)
+            .into_iter()
+            .filter_map(|id| words.text(id))
+            .collect::<Vec<_>>(),
+        ["好的"]
+    );
 }
 
 #[test]

@@ -118,12 +118,16 @@ struct AudioCaptureTests {
         let source = FakeCaptureSource()
         let converter = GatedMarkerConverter()
         let capture = AudioCapture(source: source, converter: converter, routeMonitor: FakeRouteMonitor())
-        let oldStream = try capture.start(take: VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1))
+        let levels = TakeLevelProbe()
+        capture.onAudioLevel = { take, level in levels.record(take: take, level: level) }
+        let oldTake = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
+        let oldStream = try capture.start(take: oldTake)
         source.emit(marker: 1)
         converter.waitUntilFirstConversionStarted()
 
         capture.cancel()
-        let newStream = try capture.start(take: VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 2))
+        let newTake = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 2)
+        let newStream = try capture.start(take: newTake)
         source.emit(marker: 2)
         source.emitLate(handlerIndex: 0, marker: 9)
         converter.releaseFirstConversion()
@@ -133,6 +137,8 @@ struct AudioCaptureTests {
         #expect(await collectFirstSamples(from: newStream) == [2])
         #expect(converter.observedFirstSamples.contains(1))
         #expect(!converter.observedFirstSamples.contains(9))
+        #expect(levels.takes.contains(newTake))
+        #expect(!levels.takes.contains(oldTake))
     }
 
     @Test func testConverterFailureReleasesGraph() async throws {
@@ -199,6 +205,17 @@ struct AudioCaptureTests {
         for _ in 0..<500 where !condition() {
             try? await Task.sleep(nanoseconds: 1_000_000)
         }
+    }
+}
+
+private final class TakeLevelProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var takes = [VoiceTake]()
+
+    func record(take: VoiceTake, level _: Double) {
+        lock.lock()
+        takes.append(take)
+        lock.unlock()
     }
 }
 

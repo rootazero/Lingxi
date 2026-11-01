@@ -93,6 +93,37 @@ fn build_haode_with_keys(engine: &mut Engine, keys: &str) {
 }
 
 #[test]
+fn full_expression_store_reuses_one_new_engine_confirmation_immediately() {
+    let root = tempfile::tempdir().unwrap();
+    let mut source = String::from("# learning v1 tick=4\n");
+    for i in 0..4096 {
+        source.push_str(&format!(
+            "hao hao hao\t好{}{}\t1\t4\n",
+            char::from_u32(0x4e00 + i / 100).unwrap(),
+            char::from_u32(0x4e00 + i % 100).unwrap()
+        ));
+    }
+    std::fs::write(root.path().join("expressions-v1.tsv"), source).unwrap();
+    let mut engine = engine_on(root.path(), LearnerConfig::default());
+    build_haode(&mut engine);
+    let frame = type_keys(&mut engine, "haode");
+    assert!(
+        offers_user_haode(&engine, &frame),
+        "one confirmation must be reusable at full capacity"
+    );
+    engine.persist().unwrap();
+    let source = std::fs::read_to_string(root.path().join("expressions-v1.tsv")).unwrap();
+    assert_eq!(source.lines().skip(1).count(), 4096);
+    let reopened = FileLearner::open(root.path(), LearnerConfig::default());
+    assert_eq!(
+        reopened.personal_expressions(&[syllable_id("hao").unwrap(), syllable_id("de").unwrap()])
+            [0]
+        .text,
+        "豪的"
+    );
+}
+
+#[test]
 fn both_schemes_reopen_a_new_word_with_the_same_user_identity() {
     let root = tempfile::tempdir().unwrap();
     for (scheme, keys) in [

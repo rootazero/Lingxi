@@ -1,4 +1,4 @@
-//! Canonical source and bounded exact-key indexes. Slot reuse/eviction happens only at maintenance.
+//! Canonical source and bounded exact-key indexes. Saturated confirmation replaces one coldest slot.
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
@@ -91,8 +91,9 @@ impl Expressions {
             return;
         }
         if self.len() >= MAX_PERSONAL_EXPRESSIONS {
+            // Eligibility was checked before touching the source; the rank index avoids a scan.
+            self.evict_coldest();
             self.full = true;
-            return;
         }
         self.insert(PersonalExpression {
             text: text.into(),
@@ -136,24 +137,28 @@ impl Expressions {
             return false;
         }
         for _ in 0..(MAX_PERSONAL_EXPRESSIONS / 100).max(1) {
-            let Some(order) = self.ranked.pop_last() else {
-                break;
-            };
-            let Some(row) = self.slots[order.4 as usize].take() else {
-                continue;
-            };
-            self.identities.remove(&(row.syllables.clone(), row.text));
-            if let Some(bucket) = self.buckets.get_mut(&row.syllables) {
-                bucket.remove(&order);
-                if bucket.is_empty() {
-                    self.buckets.remove(&row.syllables);
-                }
-            }
-            self.free.push(order.4);
+            self.evict_coldest();
         }
         self.full = false;
         self.epoch = self.epoch.wrapping_add(1);
         true
+    }
+
+    fn evict_coldest(&mut self) {
+        let Some(order) = self.ranked.pop_last() else {
+            return;
+        };
+        let Some(row) = self.slots[order.4 as usize].take() else {
+            return;
+        };
+        self.identities.remove(&(row.syllables.clone(), row.text));
+        if let Some(bucket) = self.buckets.get_mut(&row.syllables) {
+            bucket.remove(&order);
+            if bucket.is_empty() {
+                self.buckets.remove(&row.syllables);
+            }
+        }
+        self.free.push(order.4);
     }
 
     pub fn clear(&mut self) {

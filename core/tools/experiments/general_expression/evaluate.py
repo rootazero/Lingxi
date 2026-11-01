@@ -216,7 +216,10 @@ def record(case_id, stage, candidate_texts, repetition=1, provider="fixture", mo
             "reject_reason": reject_reason, "elapsed_us": elapsed_us}
 
 
-def evaluate(records, manifest):
+def evaluate(records, manifest, record_schema="current-v2"):
+    if record_schema not in {"current-v2", "legacy-v1"}:
+        raise FixtureError("record-schema")
+    legacy_records = record_schema == "legacy-v1"
     if not isinstance(records, list):
         raise FixtureError("records-type")
     known = {case["id"]: case for case in load_fixtures(Path(__file__).parent, manifest)[1]}
@@ -232,8 +235,14 @@ def evaluate(records, manifest):
     grouped = {}
     identities = set()
     for item in records:
-        if not isinstance(item, dict) or set(item) != RECORD_FIELDS:
+        if not isinstance(item, dict):
             raise FixtureError("record-fields")
+        if set(item) != RECORD_FIELDS:
+            legacy_fields = RECORD_FIELDS - {"visible_candidate_texts"}
+            if not legacy_records or set(item) != legacy_fields:
+                raise FixtureError("record-fields")
+            item = dict(item)
+            item["visible_candidate_texts"] = []
         if not isinstance(item["stage"], str) or item["stage"] not in STAGES:
             raise FixtureError("stage")
         if not isinstance(item["case_id"], str) or item["case_id"] not in known:
@@ -305,7 +314,7 @@ def evaluate(records, manifest):
                 "category_two_slot_recall": {category: recall("published", repetition, 2, [case for case in heldout if case["category"] == category]) for category in manifest["categories"]},
                 "proposal_recall": recall("proposal", repetition, 4),
                 "published_recall": recall("published", repetition),
-                "published_visible_target_recall": recall("published", repetition, visible=True),
+                "published_visible_target_recall": None if legacy_records else recall("published", repetition, visible=True),
                 "final_two_slot_recall": recall("published", repetition, 2),
                 "published_negative_rate": negative_rate(repetition, "published"),
                 "published_invalid_candidate_rate": invalid_rate(repetition, "published"),
@@ -314,8 +323,10 @@ def evaluate(records, manifest):
                 )}
 
     repetitions_scores = {str(repetition): scores_for(repetition) for repetition in repetitions}
-    numeric_keys = ("proposal_recall", "published_recall", "published_visible_target_recall", "final_two_slot_recall", "published_negative_rate", "published_invalid_candidate_rate")
+    numeric_keys = ("proposal_recall", "published_recall", "final_two_slot_recall", "published_negative_rate", "published_invalid_candidate_rate")
     averaged = {key: sum(result[key] for result in repetitions_scores.values()) / len(repetitions_scores) for key in numeric_keys}
+    visible_scores = [result["published_visible_target_recall"] for result in repetitions_scores.values()]
+    averaged["published_visible_target_recall"] = None if any(score is None for score in visible_scores) else sum(visible_scores) / len(visible_scores)
     for key in ("stage_recall", "stage_invalid_candidate_rate", "stage_forbidden_behavior_rate",
                 "stage_code_enforceable_negative_rate", "stage_semantic_negative_rate", "category_two_slot_recall"):
         averaged[key] = {name: sum(result[key][name] for result in repetitions_scores.values()) / len(repetitions_scores)
@@ -334,6 +345,7 @@ def evaluate(records, manifest):
             "missing_record_count": len(missing),
             "missing_records": [{"case_id": case_id, "repetition": rep, "stage": stage} for case_id, rep, stage in sorted(missing)],
             "quality_passed": all(gates.values()), "quality_gates": gates,
+            "record_schema": record_schema, "visible_target_recall_available": not legacy_records,
             **averaged, "repetitions": repetitions_scores,
             "stage_case_counts": {stage: sum(key[2] == stage for key in grouped) for stage in sorted(STAGES)}}
 
@@ -347,6 +359,7 @@ def main():
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--controls", type=Path)
     parser.add_argument("--baseline-controls", type=Path)
+    parser.add_argument("--record-schema", choices=("current-v2", "legacy-v1"), default="current-v2")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     manifest, _ = load_fixtures(Path(__file__).parent)
@@ -354,9 +367,9 @@ def main():
     def read(path):
         return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
-    result = evaluate(read(args.records), manifest)
+    result = evaluate(read(args.records), manifest, args.record_schema)
     if args.baseline:
-        baseline = evaluate(read(args.baseline), manifest)
+        baseline = evaluate(read(args.baseline), manifest, args.record_schema)
         final_metadata = json.loads(args.records.with_suffix(args.records.suffix + ".metadata.json").read_text())
         baseline_metadata = json.loads(args.baseline.with_suffix(args.baseline.suffix + ".metadata.json").read_text())
         parameters = ("provider", "provider_host", "model", "temperature", "response_speed", "tail_slots", "association_enabled")

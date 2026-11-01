@@ -77,7 +77,8 @@ Task 9 remains incomplete. This report now includes the controller’s bounded f
     --output /tmp/lingxi-task9/task9-quality-score-focused.json
   ```
 
-  Result: exit 1. The score is recorded at `/tmp/lingxi-task9/task9-quality-score-focused.json`; the command log is `/tmp/lingxi-task9/task9-quality-score-focused.log`. The score reports `complete: true` for structural row coverage, but `quality_passed: false` and `release_quality_passed: false`. Structural completeness does not turn empty or unobserved provider outcomes into model evidence.
+  The preserved JSONL files use the legacy v1 record schema and do not contain visible L1 candidates. Their historical L2 scores must be reproduced through the explicit compatibility path `--record-schema legacy-v1`; that output marks `visible_target_recall_available: false` rather than fabricating a visible candidate list. New v2 observations are required for any visible-target recall claim.
+
 
 - The historical status ledger records process-level outcomes, not semantic approval: `/tmp/lingxi-task9/status` records `controls-final 0`, `controls-baseline 0`, `replay-baseline5 0`, `replay-final7 0`, `quality-baseline4 0`, `quality-final5 0`, and `performance-release-target2 0`, while `performance-final 1` and `swift-full-verified 1` remain failures. These entries are reported with their artifact results below and are not reinterpreted as feature success.
 

@@ -46,6 +46,16 @@ class EvaluationTests(unittest.TestCase):
             self.assertFalse(score["comparison"]["model_evidence"])
             self.assertFalse(score["comparison"]["higher_two_slot_recall"])
 
+    def test_legacy_records_require_explicit_schema_and_do_not_fake_visibility(self):
+        legacy = [{key: value for key, value in record.items() if key != "visible_candidate_texts"}
+                  for record in self.complete_records()]
+        with self.assertRaisesRegex(evaluate.FixtureError, "record-fields"):
+            evaluate.evaluate(legacy, self.manifest)
+        score = evaluate.evaluate(legacy, self.manifest, "legacy-v1")
+        self.assertEqual(score["record_schema"], "legacy-v1")
+        self.assertFalse(score["visible_target_recall_available"])
+        self.assertIsNone(score["published_visible_target_recall"])
+
     def test_frozen_coverage_and_stage_scoring(self):
         self.assertEqual(Counter(case["forbidden_behavior"]["dimension"] for case in self.negatives),
                          {dimension: 4 for dimension in self.manifest["negative_dimensions"]})

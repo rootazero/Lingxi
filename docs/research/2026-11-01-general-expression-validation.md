@@ -61,8 +61,9 @@ The configured-provider artifacts use `deepseek-flash` at `api.deepseek.com`. Th
 
 - `/tmp/lingxi-task9/quality-final.jsonl` and `/tmp/lingxi-task9/quality-baseline.jsonl` each have 3,600 structural rows.
 - The final artifact contains 465 `production-observed-empty` rows; the baseline contains 1,880.
-- The metadata files record `synthetic_fixture_proposals: false`, but the empty provider outcomes mean the usable configured-provider evidence is incomplete.
-- The `.missing` files are empty because the rows are present as observed-empty records. No absent response was filled with a synthetic result.
+- The metadata files record `synthetic_fixture_proposals: false`, and every provider attempt is represented as a real observed row. The 465 final and 1,880 baseline `production-observed-empty` rows are measured provider misses; they are not absent records and were not converted into successful empty results.
+- The preserved artifacts use the legacy v1 record schema and do not contain visible L1 candidates. They can be scored only through the explicit `--record-schema legacy-v1` path; that path reports the original L2 metrics and marks visible-target recall unavailable. New v2 observations are required before making any L1-visible recall claim.
+- The configured-provider metrics remain below threshold: final overall two-slot recall is 0.7625, legal-novel recall is 0.167, slang/idiom recall is 0.633, and learned recall is 0.733. The `.missing` files are empty because the misses are represented as observed rows.
 
 The preserved-data evaluation command was:
 
@@ -75,7 +76,18 @@ python3 core/tools/experiments/general_expression/evaluate.py \
   --output /tmp/lingxi-task9/task9-quality-score-focused.json
 ```
 
-It exited 1. `/tmp/lingxi-task9/task9-quality-score-focused.json` reports structural `complete: true`, but `quality_passed: false` and `release_quality_passed: false`. Structural row count is not a model-quality pass when provider outcomes are empty or unobserved.
+The historical artifacts use the legacy v1 record schema. To re-score them, use the explicit compatibility mode:
+
+```sh
+python3 core/tools/experiments/general_expression/evaluate.py --record-schema legacy-v1 \
+  /tmp/lingxi-task9/quality-final.jsonl \
+  --baseline /tmp/lingxi-task9/quality-baseline.jsonl \
+  --controls /tmp/lingxi-task9/controls-final.json \
+  --baseline-controls /tmp/lingxi-task9/controls-baseline.json \
+  --output /tmp/lingxi-task9/task9-quality-score-focused.json
+```
+
+It exited 1. `/tmp/lingxi-task9/task9-quality-score-focused.json` reports structural `complete: true`, `record_schema: legacy-v1`, `visible_target_recall_available: false`, `quality_passed: false`, and `release_quality_passed: false`. The legacy path preserves the original L2 scoring without fabricating visible candidates; the observed provider misses and failed quality thresholds remain real blockers.
 
 ## Performance result
 

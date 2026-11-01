@@ -121,7 +121,10 @@ enum VoiceRefinementPolicy {
 }
 
 @MainActor
-final class VoiceRefinementRouter: VoiceRefining { /* local or shared CloudAI */ }
+final class VoiceRefinementRouter: VoiceRefining {
+    // nonisolated timeout 读取加锁的本地/云端预算快照；refine 跳转到 MainActor。
+    // 不把整个 VoiceRefining 协议隔离到 MainActor。
+}
 ```
 
 - [ ] 先写约束失败测试：混写保留原语言内容、不翻译、不追加回答/标题/指令；空文本、错误 locale/请求归属、未知敏感模式和无意义改写有明确结果。
@@ -154,6 +157,9 @@ final class VoiceRefinementRouter: VoiceRefining { /* local or shared CloudAI */
 - Modify: `apple/macos/Sources/LingxiVoiceHost/VoiceEnvironment.swift`
 - Modify: `apple/macos/Sources/LingxiVoiceHost/AudioCapture.swift`
 - Modify: `apple/macos/Sources/InputController/VoicePipeline.swift`（主 agent 集成时）
+- Modify: `apple/macos/Sources/LingxiVoiceIMK/IMKVoiceEnvironment.swift`
+- Modify: `apple/macos/Tests/LingxiVoiceIMKTests/IMKVoiceEnvironmentTests.swift`
+- Modify test conformers: `apple/macos/Tests/LingxiVoiceHostTests/VoiceHostTests.swift`, `apple/macos/Tests/VoiceHostWiringTests/VoiceHostWiringTests.swift`（或给锚点要求提供默认 nil 实现）
 - Modify: `apple/macos/Tests/LingxiVoiceHostTests/VoiceOverlayTests.swift`
 - Create if needed: `apple/macos/Tests/LingxiVoiceHostTests/VoiceOverlayLayoutTests.swift`
 
@@ -162,7 +168,7 @@ final class VoiceRefinementRouter: VoiceRefining { /* local or shared CloudAI */
 - [ ] 扩展 `VoiceEnvironment` 提供平台无关锚点值；IMK adapter 在 start 时从 `cursorRect(for:)` 转换一次屏幕坐标，take 内固定。设置可选 cursorPreferred/bottomCenter，拿不到锚点时仅位置回退。
 - [ ] 音量采样来自实际 capture callback，经 MainActor 限频更新；不得增加第二路音频采集、无界数组或普通按键后台任务。
 - [ ] 保持 VoiceHost 不 import AppKit/IMK；取消、停止和设置动作仍走既有 pipeline/host。
-- [ ] 运行 `cd apple/macos && swift test --filter VoiceOverlayTests && swift test --filter VoiceOverlayLayoutTests`。
+- [ ] 运行 `cd apple/macos && swift test --filter VoiceOverlay && swift test --filter IMKVoiceEnvironmentTests`。
 - [ ] 提交：`feat(voice): replace recording panel with cursor capsule`
 
 ### Task 7: 把语音设置整合进主 Preferences

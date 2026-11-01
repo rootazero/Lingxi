@@ -21,13 +21,18 @@ public final class VoicePipeline: NSObject {
         host: VoiceHost,
         settingsStore: VoiceSettingsStore,
         targetAdapter: VoicePipelineTargetAdapter = VoicePipelineTargetAdapter(),
-        modelController: SpeechModelController? = nil
+        modelController: SpeechModelController? = nil,
+        overlayPresentation: VoiceOverlayPresentation = .normal
     ) {
         self.host = host
         self.settingsStore = settingsStore
         self.targetAdapter = targetAdapter
         self.modelController = modelController
-        overlay = VoiceOverlayController(host: host, openSystemSettings: Self.openSystemSettings)
+        overlay = VoiceOverlayController(
+            host: host,
+            openSystemSettings: Self.openSystemSettings,
+            presentation: overlayPresentation
+        )
         super.init()
     }
 

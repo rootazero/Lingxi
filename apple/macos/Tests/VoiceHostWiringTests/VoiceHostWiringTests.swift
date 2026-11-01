@@ -63,7 +63,7 @@ struct VoiceHostWiringTests {
         )
         let pipeline = VoicePipeline(host: host, settingsStore: VoiceSettingsStore(
             fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        ))
+        ), overlayPresentation: .headless)
 
         let menuItem = pipeline.menuItem()
 
@@ -96,7 +96,7 @@ struct VoiceHostWiringTests {
         )
         let pipeline = VoicePipeline(host: host, settingsStore: VoiceSettingsStore(
             fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        ))
+        ), overlayPresentation: .headless)
         pipeline.start()
         let firstTake = host.currentTake
         pipeline.start()
@@ -115,7 +115,7 @@ struct VoiceHostWiringTests {
         )
         let pipeline = VoicePipeline(host: host, settingsStore: VoiceSettingsStore(
             fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        ))
+        ), overlayPresentation: .headless)
 
         pipeline.deactivate()
 

@@ -164,7 +164,7 @@ final class VoiceRefinementRouter: VoiceRefining {
 - Create if needed: `apple/macos/Tests/LingxiVoiceHostTests/VoiceOverlayLayoutTests.swift`
 
 - [ ] 先写纯布局/状态测试：preparing/listening/stopping/refining/failed、0/59/60 秒格式、波形有界采样、光标上方/下方/屏幕边界、多屏可见 frame、固定锚点与 bottom-center fallback。
-- [ ] 将旧 420×180 工具面板改为无标题非关键胶囊：取消、实际音量波形、时长、停止/确认；只显示阶段与可操作错误，不显示 partial/final 文本。
+- [ ] 将旧 420×180 工具面板改为无标题非关键胶囊：取消、实际音量波形、时长、停止/确认；只显示阶段与可操作错误，不显示 partial/final 文本。保留 `VoiceOverlayPresentation` 默认 normal 的生产语义，所有 UI 测试显式 offscreen/headless，禁止测试窗口闪到用户屏幕。
 - [ ] 扩展 `VoiceEnvironment` 提供平台无关锚点值；IMK adapter 在 start 时从 `cursorRect(for:)` 转换一次屏幕坐标，take 内固定。设置可选 cursorPreferred/bottomCenter，拿不到锚点时仅位置回退。
 - [ ] 音量采样来自实际 capture callback，经 MainActor 限频更新；不得增加第二路音频采集、无界数组或普通按键后台任务。
 - [ ] 保持 VoiceHost 不 import AppKit/IMK；取消、停止和设置动作仍走既有 pipeline/host。

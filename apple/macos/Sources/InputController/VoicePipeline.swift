@@ -8,9 +8,11 @@ import LingxiVoiceIMK
 import RustVoiceBridgeFFI
 import Speech
 import HostSupport
+import os
 
 @MainActor
 public final class VoicePipeline: NSObject {
+    private static let startupLog = Logger(subsystem: "com.lingxi.inputmethod", category: "VoiceStartup")
     public let host: VoiceHost
     public private(set) lazy var overlay = VoiceOverlayController(
         host: host,
@@ -61,10 +63,15 @@ public final class VoicePipeline: NSObject {
         self.openPreferences = openPreferences
         self.hotkeyMonitor = hotkeyMonitor ?? VoiceHotkeyMonitor(hotkey: host.settings.hotkey)
         super.init()
+        Self.startupLog.notice("created \(String(describing: ObjectIdentifier(self)), privacy: .public) enabled=\(host.settings.enabled)")
         self.hotkeyMonitor?.onStart = { [weak self] in self?.start() }
         self.hotkeyMonitor?.onStop = { [weak self] in self?.stop() }
         self.hotkeyMonitor?.onCancel = { [weak self] in self?.cancel() }
-        self.hotkeyMonitor?.onStatusChange = { [weak self] status in self?.onHotkeyStatusChange?(status) }
+        self.hotkeyMonitor?.onStatusChange = { [weak self] status in
+            guard let self else { return }
+            Self.startupLog.notice("monitor \(String(describing: ObjectIdentifier(self)), privacy: .public) status=\(String(describing: status), privacy: .public)")
+            self.onHotkeyStatusChange?(status)
+        }
         _ = host.addStateObserver { [weak self] state in self?.updateHotkeyTakeState(for: state) }
         overlay.setPlacement(host.settings.overlayPlacement)
         refreshRefinementRoute(loadPolicy: false)
@@ -126,12 +133,14 @@ public final class VoicePipeline: NSObject {
     }
 
     public func activate(client: any IMKTextInput) {
+        Self.startupLog.notice("activate \(String(describing: ObjectIdentifier(self)), privacy: .public)")
         targetAdapter.activate(client: client)
         isActivated = true
         syncHotkeyMonitor()
     }
 
     public func deactivate() {
+        Self.startupLog.notice("deactivate \(String(describing: ObjectIdentifier(self)), privacy: .public)")
         isActivated = false
         hotkeyMonitor?.stop()
         host.cancel()
@@ -140,6 +149,7 @@ public final class VoicePipeline: NSObject {
     }
 
     public func start() {
+        Self.startupLog.notice("trigger \(String(describing: ObjectIdentifier(self)), privacy: .public) active=\(self.isActivated) target=\(self.targetAdapter.isAvailable)")
         refreshRefinementRoute()
         guard host.settings.enabled else { return }
         guard host.currentTake == nil else {
@@ -372,12 +382,16 @@ public final class SystemVoicePermissionSource: IMKVoicePermissionSource {
     }
 
     public func requestPermissions() async -> VoicePermissionStatus {
+        let log = Logger(subsystem: "com.lingxi.inputmethod", category: "VoiceStartup")
+        log.notice("request speech permission")
         let speech = await withCheckedContinuation { continuation in
             SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
         }
+        log.notice("speech permission=\(speech.rawValue); request microphone permission")
         let microphone = await withCheckedContinuation { continuation in
             AVAudioApplication.requestRecordPermission { continuation.resume(returning: $0) }
         }
+        log.notice("microphone permission=\(microphone)")
         return Self.status(speech: speech, microphoneDenied: !microphone, microphoneUndetermined: false)
     }
 

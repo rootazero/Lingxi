@@ -141,6 +141,10 @@ final class CloudL2IntegrationTests: XCTestCase {
         XCTAssertEqual(cloudHostStubProtocol.recorded.count, 1)
         XCTAssertEqual(h.bridge.l2Deliveries, 1, "Expected a real sentence delivery: \(h.bridge.batches.flatMap(\.effects))")
         XCTAssertEqual(h.bridge.l2DeliveryErrors, [])
+        let requests = h.bridge.batches.flatMap(\.effects).compactMap { effect -> AIL2Request? in
+            if case let .l2Request(_, _, _, request) = effect { return request }; return nil
+        }
+        XCTAssertEqual(requests.last?.payload.association_mode, .enabled, "Sentence fixture request: \(requests)")
         XCTAssertEqual(h.panel.currentFrame?.candidates.map(\.text), baseline, "L1 order must stay intact")
         let candidate = try XCTUnwrap(h.panel.l2Supplements.first, "Context sentence must reach the existing panel")
         XCTAssertEqual(candidate.text, "她发的信息")
@@ -185,12 +189,16 @@ final class CloudL2IntegrationTests: XCTestCase {
         let dictionaryURL = FileManager.default.temporaryDirectory.appendingPathComponent("lingxi-sentence-\(UUID().uuidString).tsv")
         try Data("昨晚她把\tzuo wan ta ba\t9000\n她\tta\t100\n发\tfa\t100\n的\tde\t100\n信\txin\t100\n息\txi\t100\n".utf8).write(to: dictionaryURL)
         addTeardownBlock { try? FileManager.default.removeItem(at: dictionaryURL) }
-        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent,
+        let h = try CloudL2HostHarness(test: self,
+            settings: L2Settings(aiMasterEnabled: true, l2Enabled: true, provider: .cloud,
+                l2AssociationEnabled: true, l2ReplacementSlots: 1), consent: CloudL2Fixtures.consent,
             behavior: behavior, seed: false, dictionaryPath: dictionaryURL.path)
         h.type("zuowantaba ")
         XCTAssertEqual(h.client.insertions.last, "昨晚她把", "Context must originate in the real receipt path")
         XCTAssertTrue(h.bridge.events.contains { if case .l1Commit(_, .ownCommit, .success, _, .some) = $0 { return true }; return false }, "Must establish verified ownership")
         h.type("tafade")
+        // Context completion is eligible only after the production 500 ms gate.
+        h.clock.now += 200
         return h
     }
 

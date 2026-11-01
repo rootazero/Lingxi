@@ -420,6 +420,46 @@ mod tests {
     }
 
     #[test]
+    fn unchanged_cleanup_and_absent_learner_discard_ephemeral_learning() {
+        for remove_learner in [false, true] {
+            let mut engine = Engine::new(
+                Base::from_dictionary(sample_dictionary()),
+                EngineConfig::default(),
+            )
+            .with_learner(Box::new(FakeLearner::default()));
+            let key = vec![pinyin::syllable_id("hao").unwrap(); 2];
+            for id in 1..=3 {
+                for byte in b"hao" {
+                    engine.handle(KeyEvent::Char(*byte));
+                }
+                assert_eq!(
+                    engine.handle(KeyEvent::Select(0)).commit.as_deref(),
+                    Some("好")
+                );
+                if id < 3 {
+                    engine.observe_expression_output(id, 9, id * 10);
+                }
+            }
+            let spans = engine.expression_memory.matching(&key);
+            assert_eq!(spans.len(), 1);
+            assert!(engine.expression_memory.pending.is_some());
+            let token = engine.register_expression(spans[0].clone(), 6).unwrap();
+            if remove_learner {
+                engine.learner = None;
+            }
+            assert_eq!(
+                engine.clear_personal_expressions().unwrap(),
+                crate::MaintainOutcome::Unchanged
+            );
+            assert!(engine.expression_memory.matching(&key).is_empty());
+            assert!(engine.expression_memory.pending.is_none());
+            assert!(engine.personal_expression_parts(token).is_none());
+            engine.observe_expression_output(3, 9, 30);
+            assert!(engine.expression_memory.matching(&key).is_empty());
+        }
+    }
+
+    #[test]
     fn private_selection_rejects_changed_composition_scheme_epoch_and_field() {
         for change in 0..6 {
             let learner = FakeLearner::default();

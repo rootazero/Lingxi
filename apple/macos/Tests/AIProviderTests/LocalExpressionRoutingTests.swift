@@ -72,6 +72,7 @@ private final class ExpressionHarness {
     var coordinator: TrackBCoordinator!
     var dispatcher: AIL2ProviderDispatcher!
     var requests: [AIL2Request] = []
+    var owners: [AIRequestStamp] = []
     var deliveries: [AIL2ResultDelivery] = []
 
     init(_ test: XCTestCase) throws {
@@ -95,6 +96,7 @@ private final class ExpressionHarness {
             invalidate: { [weak self] in self?.dispatcher.invalidate() },
             l2: { [weak self] request, owner in
                 self?.requests.append(request)
+                self?.owners.append(owner)
                 self?.dispatcher.submit(request, owner: owner)
             })
         coordinator = TrackBCoordinator(bridge: bridge, handleEpoch: 7, provider: port, timers: timers,
@@ -205,6 +207,45 @@ final class LocalExpressionRoutingTests: XCTestCase {
         try await waitUntil { h.deliveries.count == 2 }
         let maximum = await h.backend.maximumConcurrentCalls
         XCTAssertEqual(maximum, 1)
+    }
+
+    func testSavedFollowUpIsDiscardedAcrossInvalidationBoundaries() async throws {
+        for boundary in ["configuration", "privacy", "secure", "navigation", "expiry", "failure"] {
+            let h = try ExpressionHarness(self)
+            defer { h.close() }
+            try h.type("lilin")
+            h.advance(150)
+            try await waitUntil { await h.backend.pending() == 1 }
+            h.advance(500)
+            let original = try XCTUnwrap(h.requests.first)
+            switch boundary {
+            case "configuration":
+                h.coordinator.updateL2Config(L2ConfigV2(configRevision: 2, capabilityRevision: 1,
+                    aiEnabled: true, mode: .local, continuationEnabled: false, tailSlots: 2,
+                    cloudPolicy: .disabled, consentRevision: 1, cloudReady: false, localModelIdentity: nil),
+                    now_ms: h.clock.now)
+            case "privacy":
+                h.coordinator.cloudPolicy = CloudPolicy(targetConfigured: true, secureInputActive: false,
+                    aiEnabled: true, mode: .local, consentRevision: 2, origin: "fixture",
+                    fieldScope: "fixture", consentGranted: true, configuration: nil)
+            case "secure": h.coordinator.secureChanged(true)
+            case "navigation": h.coordinator.freezePendingL2()
+            case "expiry": h.advance(original.deadline_ms + 1)
+            case "failure": h.coordinator.rejectL2(try XCTUnwrap(h.owners.first))
+            default: XCTFail("unknown boundary")
+            }
+            // Complete the physical slot even after cancellation. An obsolete callback
+            // must never revive its saved follow-up or publish into the new state.
+            await h.backend.finish(Self.exactReply)
+            for _ in 0..<100 { await Task.yield() }
+            h.advance(max(h.clock.now, original.deadline_ms + 1000))
+            for _ in 0..<100 { await Task.yield() }
+            XCTAssertTrue(h.publisher.overlays.isEmpty, boundary)
+            XCTAssertNil(h.coordinator.l2Overlay, boundary)
+            XCTAssertEqual(h.requests.count, 1, boundary)
+            let maximum = await h.backend.maximumConcurrentCalls
+            XCTAssertEqual(maximum, 1, boundary)
+        }
     }
 
     func testSlowLocalExactBecomesStaleAfterNewInput() async throws {

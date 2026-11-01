@@ -85,9 +85,11 @@ final class QuickReplyWindowContextCallbackTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         // 记忆文件指向临时目录：不读也不写用户真实记忆。
-        return QuickReplyWindowController(
+        let controller = QuickReplyWindowController(
             store: QuickReplyMemoryStore(fileURL: directory.appendingPathComponent("memory.json"))
         )
+        controller.window?.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
+        return controller
     }
 
     private func allViews(in window: NSWindow) -> [NSView] {

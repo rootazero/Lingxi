@@ -10,6 +10,7 @@ def test_emoji_cli_reports_invalid_raw_path(tmp_path, capsys):
         [
             "lexicon",
             "emoji",
+            "--download",
             "--raw",
             str(raw),
             "--overrides",
@@ -33,6 +34,7 @@ def test_emoji_cli_reports_download_resource_error(tmp_path, monkeypatch, capsys
         [
             "lexicon",
             "emoji",
+            "--download",
             "--raw",
             str(tmp_path / "raw"),
             "--overrides",

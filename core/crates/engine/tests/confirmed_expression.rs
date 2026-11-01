@@ -318,6 +318,23 @@ fn unconfirmed_or_unreadable_input_has_no_expression() {
 }
 
 #[test]
+fn reset_then_fresh_preview_does_not_repeat_confirmed_expression() {
+    let (mut engine, log) = setup(&[("我爱", "wo ai")]);
+    target(&mut engine);
+    type_keys(&mut engine, "woai");
+    assert_expression(&select(&mut engine, "我爱"), &log, "我爱", "wo ai");
+    engine.reset();
+    target(&mut engine);
+    type_keys(&mut engine, "woai");
+    let preview = engine
+        .preview_default_commit(engine.composition_snapshot().unwrap())
+        .unwrap();
+    assert_eq!(preview.selected_text(), "我爱");
+    assert!(engine.frame().confirmed_expression.is_none());
+    assert_eq!(log.commits().len(), 1, "preview must not learn again");
+}
+
+#[test]
 fn incomplete_dictionary_reading_does_not_create_expression() {
     let (mut engine, log) = setup(&[("阿啊", "a")]);
     type_keys(&mut engine, "a");

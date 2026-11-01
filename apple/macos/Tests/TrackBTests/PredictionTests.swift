@@ -5,6 +5,7 @@ import Foundation
 import InputController
 import RustHostBridge
 import XCTest
+import os
 
 /// Track B 协调器（Task 6）：真实 Rust 选择路径上的排序安装、用户导航优先与独立续写。
 @MainActor
@@ -267,23 +268,25 @@ final class TrackBTests: XCTestCase {
 
     func testContinuationPanelPostsTokenBoundAcceptAndCloseOnlyWhileShown() {
         let panel = ContinuationPanelController(presentation: .headless)
-        var actions: [ContinuationPanelAction] = []
+        let actions = OSAllocatedUnfairLock(initialState: [ContinuationPanelAction]())
         let observer = NotificationCenter.default.addObserver(forName: ContinuationPanelAction.notificationName,
                                                               object: panel, queue: nil) { note in
-            if let action = ContinuationPanelAction.action(from: note.userInfo) { actions.append(action) }
+            if let action = ContinuationPanelAction.action(from: note.userInfo) {
+                actions.withLock { $0.append(action) }
+            }
         }
         defer { NotificationCenter.default.removeObserver(observer) }
         panel.performAccept()
-        XCTAssertTrue(actions.isEmpty, "未展示时没有可接受的续写")
+        XCTAssertTrue(actions.withLock { $0.isEmpty }, "未展示时没有可接受的续写")
         panel.show(ContinuationDisplay(prefix: "你", suffix: "好", token: 9), cursorRect: NSRect(x: 100, y: 300,
             width: 1, height: 18), targetScreen: nil)
         panel.performAccept()
         panel.performClose()
         XCTAssertFalse(panel.isVisible)
         XCTAssertEqual(panel.current, ContinuationDisplay(prefix: "你", suffix: "好", token: 9))
-        XCTAssertEqual(actions, [.accept(token: 9), .close(token: 9)])
+        XCTAssertEqual(actions.withLock { $0 }, [.accept(token: 9), .close(token: 9)])
         panel.hide()
         panel.performClose()
-        XCTAssertEqual(actions.count, 2, "隐藏后旧 token 不再发布动作")
+        XCTAssertEqual(actions.withLock { $0.count }, 2, "隐藏后旧 token 不再发布动作")
     }
 }

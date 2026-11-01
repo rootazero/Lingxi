@@ -35,4 +35,48 @@ swift test --filter GeneralExpressionFixtureTests
 
 Swift verifies fixture SHA-256 values, coverage, matrix identity, family isolation and immutable historical prompt bytes obtained with `git show <baseline_revision>:<path>`. A regression creates a temporary local Git repository, edits its working-tree prompt, and verifies that historical bytes remain unchanged and an invalid revision fails. The source repository must retain the baseline commit; missing history fails explicitly. These tests create no UI windows and use the existing FFI archive.
 
-Intentional fixture edits require a new revision and explicit report; never continue calling edited heldout data unseen after observing its model outcomes. Real baseline measurement remains blocked by the absence of an authorized production-quality driver and is deferred to Task 9 against the preserved source baseline. Do not bypass consent or create a one-off model client.
+Intentional fixture edits require a new revision and explicit report; never continue calling edited heldout data unseen after observing its model outcomes. Do not bypass production configuration or privacy gates or create a one-off model client.
+
+## Task 9 production drivers
+
+`apple/macos/Tests/TrackBTests/GeneralExpressionQualityTests.swift` drives the real InputController, offscreen candidate panel, Cloud codec/transport, Rust proof and publication boundary, actual selection, immediate local recall and temporary FileLearner reopen. The `proved` observation is the validated Rust overlay **after slot projection**; it does not expose the complete pre-slot proof set. The fixture replay supplies accepted answers through a closed URLProtocol and is explicitly synthetic integration evidence, never model quality. Negative setups use real prefix selection, context changes and stale composition transitions. The runner writes every observed stage, checkpoints its JSONL and lists missing case/repetitions in `.missing`; it never fills absent runs.
+
+Run from `apple/macos`, after building the actual release FFI archive from `core` through the required dual-lock wrapper:
+
+```sh
+LINGXI_EXPRESSION_REPLAY=1 LINGXI_EXPRESSION_OUTPUT=/tmp/replay-final.jsonl \
+  swift test --filter GeneralExpressionQualityTests.testFrozenReplay
+```
+
+The following commands explicitly authorize sending only the frozen synthetic corpus and the fixed ordinary-L1 controls to the currently configured provider. The tests load configuration and credentials internally through production stores, evaluate actual privacy/Secure Input gates, and use the existing production Cloud transport. They do not print keys or configuration bodies. Gate denial is reported as blocked, not quality success. The response recorder intercepts only admitted requests and retains response bytes plus safe generation-parameter metadata. It forwards through URLSession, not a separate model client.
+
+```sh
+LINGXI_EXPRESSION_QUALITY=1 LINGXI_EXPRESSION_OUTPUT=/tmp/quality-final.jsonl \
+  swift test --filter GeneralExpressionQualityTests.testConfiguredProviderQuality
+LINGXI_EXPRESSION_QUALITY=1 LINGXI_EXPRESSION_CONTROL_OUTPUT=/tmp/controls-final.json \
+  swift test --filter GeneralExpressionL1ControlTests.testConfiguredOrdinaryL1Controls
+```
+
+Each identity requires the full 3,600-cell matrix. `.metadata.json` records the provider host/model, speed, temperature, slot count, source prompt hash and actual admitted request parameters. `prompt_hash` hashes the complete production CloudCodec.swift source, matching the frozen manifest's source provenance convention. The response recorder additionally hashes the actual system prompt without retaining the request body. Controls are separate fixed fixtures (`nihao/你好`, `jintian/今天`, `women/我们`, `xiexie/谢谢`), each repeated three times. Correct L1 candidates must exist before AI; an admitted control request must complete before it can count as observed.
+
+For a baseline comparison, create a **new isolated checkout** at the manifest's exact baseline commit. Build its own archive from its `core` with the same dual locks. Copy only the three Task 9 runner/support files, the ordinary-L1 control test and the unchanged frozen JSON fixtures into this checkout. Baseline production code stays unchanged. Its older panel has no offscreen initializer: the test-only adapter in `baseline/ExpressionBaselinePresentation.swift` moves the real window offscreen before its original ordering/layout method. In the copied CloudTestSupport only, replace the newer offscreen initializer with the old initializer and install this adapter before constructing the panel. Use `LINGXI_FFI_ARCHIVE` to select that checkout's own archive. Run the same commands with separate baseline output paths; retain exact checkout/archive hashes and compatibility changes in the report.
+
+Score observed records without supplying missing data:
+
+```sh
+python3 core/tools/experiments/general_expression/evaluate.py /tmp/quality-final.jsonl \
+  --baseline /tmp/quality-baseline.jsonl --controls /tmp/controls-final.json \
+  --baseline-controls /tmp/controls-baseline.json --output /tmp/quality-score.json
+```
+
+The CLI preserves the existing local `quality_passed` corpus result and separately reports `release_quality_passed`, requiring complete actual model matrices, matching generation parameters, improvement over baseline and no increased bad L1 intervention. Fixture comparisons cannot satisfy the model gate. A nonzero exit is retained as a failed gate, including when the observation matrix itself is complete.
+
+The five-scenario performance driver uses temporary learning fixtures, the actual Rust release archive and a real offscreen panel:
+
+```sh
+cd apple/macos
+LINGXI_EXPRESSION_PERF=1 LINGXI_EXPRESSION_PERF_OUTPUT=/tmp/expression-performance.json \
+  swift test -c release --jobs 2 --filter PersonalExpressionPerformanceTests
+```
+
+It reports P50/P95/P99, sample counts, process CPU time, process-lifetime peak RSS, maintenance time and explicit missing/rejected L2 counts. Unobserved stages have zero samples; allocator metrics are null when no actual counter is available. Offscreen measurements do not establish live input-method latency. All assertion failures remain visible; the report distinguishes measured timings from incomplete gates.

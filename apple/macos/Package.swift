@@ -178,7 +178,7 @@ let package = Package(
 
         .testTarget(
             name: "VoiceHostWiringTests",
-            dependencies: ["InputController", "LingxiVoiceHost", "LingxiVoiceIMK", "RustVoiceBridgeFFI"]
+            dependencies: ["InputController", "LingxiVoiceHost", "LingxiVoiceIMK", "RustVoiceBridgeFFI", "RustHostBridge", "RustHostBridgeFFI"]
         ),
 
         // Track B/C（契约 §11.2）：typed AI DTO 与 typed↔transport codec；不直接调用 C。
@@ -287,7 +287,7 @@ let package = Package(
         // `baseline.json` 是测量记录而非资源，生成后在 exclude 中显式排除。
         .testTarget(
             name: "NavigationPerformanceTests",
-            dependencies: ["CandidatePanelController", "RustHostBridge", "RustHostBridgeFFI", "HostSupport"],
+            dependencies: ["CandidatePanelController", "RustHostBridge", "RustHostBridgeFFI", "HostSupport", "AIHostBridge", "InputController"],
             exclude: ["baseline.json"]
         )
     ],

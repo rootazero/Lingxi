@@ -3,6 +3,8 @@ import hashlib
 import json
 from collections import Counter
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -20,6 +22,29 @@ class EvaluationTests(unittest.TestCase):
     def complete_records(self):
         return [evaluate.record(case["id"], stage, case["accepted_texts"], repetition=rep)
                 for case in self.cases for stage in self.manifest["stages"] for rep in (1, 2, 3)]
+
+    def test_cli_keeps_missing_runs_and_fixture_comparison_non_model(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("final", "baseline"):
+                path = root / f"{name}.jsonl"
+                path.write_text("")
+                path.with_suffix(".jsonl.metadata.json").write_text(json.dumps({
+                    "provider": "fixture", "provider_host": "closed", "model": "fixture",
+                    "temperature": 0.3, "response_speed": "fixture", "tail_slots": 2,
+                    "association_enabled": False, "synthetic_fixture_proposals": True,
+                }))
+            output = root / "score.json"
+            result = subprocess.run([sys.executable, str(ROOT / "evaluate.py"), str(root / "final.jsonl"),
+                                     "--baseline", str(root / "baseline.jsonl"), "--output", str(output)],
+                                    capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            score = json.loads(output.read_text())
+            self.assertFalse(score["complete"])
+            self.assertEqual(score["missing_record_count"], 3600)
+            self.assertTrue(score["comparison"]["same_provider_model_parameters"])
+            self.assertFalse(score["comparison"]["model_evidence"])
+            self.assertFalse(score["comparison"]["higher_two_slot_recall"])
 
     def test_frozen_coverage_and_stage_scoring(self):
         self.assertEqual(Counter(case["forbidden_behavior"]["dimension"] for case in self.negatives),

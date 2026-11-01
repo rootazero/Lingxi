@@ -1,0 +1,82 @@
+# General expression validation — 2026-11-01
+
+**Status: INCOMPLETE / BLOCKED**
+
+This validation records the bounded Task 9 attempt in `/Volumes/TBU/Workspace/Lingxi/.worktrees/candidate-learning` at starting HEAD `79a890b9adf1ae55f6900aa400d986d953cd44ec` on branch `candidate-learning`. The known frozen baseline is `32b5932`; integrated main is `89c6eac`.
+
+The attempt preserved all prior logs and artifacts in `/tmp/lingxi-task9`. It did not rerun the full quality matrix or broad Swift suites. It made two narrow changes: the README now documents the exact L1 control method filter, and a trailing blank line was removed from `evaluate.py` so the repository whitespace check passes. No product behavior, frozen corpus, thresholds, or quality semantics were changed.
+
+## Evidence that passed
+
+| Check | Command or artifact | Outcome |
+| --- | --- | --- |
+| Evaluator unit tests | `python3 -m unittest discover -s core/tools/experiments/general_expression -p 'test_*.py'` | Exit 0; 14 tests passed. |
+| L1 filter selection | `LINGXI_EXPRESSION_QUALITY=0 swift test --skip-build --filter GeneralExpressionL1ControlTests.testConfiguredOrdinaryL1Controls` from `apple/macos` | Exit 0; exact test selected, then skipped by the disabled authorization gate. Log: `/tmp/lingxi-task9/filter-control-task9.log`. |
+| Replay filter selection | `LINGXI_EXPRESSION_REPLAY=0 swift test --skip-build --filter GeneralExpressionQualityTests.testFrozenReplay` from `apple/macos` | Exit 0; exact test selected, then skipped by the disabled replay gate. Log: `/tmp/lingxi-task9/filter-replay-task9.log`. |
+| L1 control artifacts | `/tmp/lingxi-task9/controls-final.json`, `/tmp/lingxi-task9/controls-baseline.json` | Each has 12 complete observations, 0 bad interventions, and 12 observed provider responses. |
+| Whitespace validation | `git diff --check` | Exit 0. |
+
+The `Executed 0 tests` lines in the Swift logs belong to unrelated test bundles enumerated by SwiftPM. The target methods are independently shown as selected with `Executed 1 test, with 1 test skipped`.
+
+## Synthetic replay result
+
+The replay uses `synthetic-closed-URLProtocol` and `frozen-answer-fixture`, so it tests production integration and persistence mechanics only. It cannot establish model quality.
+
+- `/tmp/lingxi-task9/replay-final.jsonl` and `/tmp/lingxi-task9/replay-baseline.jsonl` each contain 3,600 rows: 600 at each of `proposal`, `decoded`, `proved`, `published`, `learned`, and `reloaded`.
+- `/tmp/lingxi-task9/replay-score.json` reports `complete: true`, `quality_passed: false`, `release_quality_passed: false`, `model_evidence: false`, `higher_two_slot_recall: false`, and `same_actual_generation_parameters: false`.
+- Forbidden behavior remains at 0.2 for `learned`, `published`, and `reloaded`; it is 0.0 for `proposal`, `decoded`, and `proved`.
+
+The focused score command was:
+
+```sh
+python3 core/tools/experiments/general_expression/evaluate.py \
+  /tmp/lingxi-task9/replay-final.jsonl \
+  --output /tmp/lingxi-task9/task9-replay-score-focused.json
+```
+
+It exited 1. The result is preserved at `/tmp/lingxi-task9/task9-replay-score-focused.json`.
+
+These 0.2 rates are release blockers. They remain recorded as failures.
+
+## Configured-provider result
+
+The configured-provider artifacts use `deepseek-flash` at `api.deepseek.com`. This report contains no credentials, request bodies, or user history.
+
+- `/tmp/lingxi-task9/quality-final.jsonl` and `/tmp/lingxi-task9/quality-baseline.jsonl` each have 3,600 structural rows.
+- The final artifact contains 465 `production-observed-empty` rows; the baseline contains 1,880.
+- The metadata files record `synthetic_fixture_proposals: false`, but the empty provider outcomes mean the usable configured-provider evidence is incomplete.
+- The `.missing` files are empty because the rows are present as observed-empty records. No absent response was filled with a synthetic result.
+
+The preserved-data evaluation command was:
+
+```sh
+python3 core/tools/experiments/general_expression/evaluate.py \
+  /tmp/lingxi-task9/quality-final.jsonl \
+  --baseline /tmp/lingxi-task9/quality-baseline.jsonl \
+  --controls /tmp/lingxi-task9/controls-final.json \
+  --baseline-controls /tmp/lingxi-task9/controls-baseline.json \
+  --output /tmp/lingxi-task9/task9-quality-score-focused.json
+```
+
+It exited 1. `/tmp/lingxi-task9/task9-quality-score-focused.json` reports structural `complete: true`, but `quality_passed: false` and `release_quality_passed: false`. Structural row count is not a model-quality pass when provider outcomes are empty or unobserved.
+
+## Performance result
+
+The release-target build logs show two distinct outcomes. `/tmp/lingxi-task9/performance-release-target.log` contains the compile failure `unable to resolve Swift module dependency to a compatible module: 'InputController'` for `PersonalExpressionPerformanceTests.swift`, followed by `error: Build failed`. A later attempt, `/tmp/lingxi-task9/performance-release-target2.log`, completed the production build and has process status 0 in `/tmp/lingxi-task9/status`; that does not make the performance semantics pass:
+
+- `/tmp/lingxi-task9/performance-final.log` records `PersonalExpressionPerformanceTests.testFivePersonalExpressionScenarios` failing after 50.360 seconds with eight assertions.
+- `/tmp/lingxi-task9/performance-final.json` shows 1,100 missing L2 requests for `full_homophone_bucket`, 1,100 for `maintenance`, and 1 for `continuous_commits`; the two 1,100-request scenarios have no L2 validation/apply samples.
+- The artifact records one rejected lifecycle/scheduler event per scenario.
+- The exact eight failure messages are preserved in the SDD report at `.superpowers/sdd/2026-11-01-general-expression-learning/task-9-report.md` and in `/tmp/lingxi-task9/performance-final.log`.
+
+`/tmp/lingxi-task9/swift-full-verified.log` remains historical broad-suite evidence and was not rerun. Its known unrelated voice `pendingRequestCount` mismatch remains unresolved. No performance or broad Swift-suite success is claimed.
+
+## Final determination
+
+The control artifacts and focused filter checks passed. The Task 9 acceptance gates did not pass:
+
+1. Synthetic replay has forbidden behavior at learned/published/reloaded.
+2. Configured-provider quality has production-observed-empty/provider-response-incomplete cells.
+3. The performance driver has missing L2 requests, rejected scheduler events, and unmeasured scenarios.
+
+Task 9 therefore remains **INCOMPLETE / BLOCKED**. The feature must not be labeled complete.

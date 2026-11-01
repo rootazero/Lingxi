@@ -306,3 +306,72 @@ def evaluate(records, manifest):
             "quality_passed": all(gates.values()), "quality_gates": gates,
             **averaged, "repetitions": repetitions_scores,
             "stage_case_counts": {stage: sum(key[2] == stage for key in grouped) for stage in sorted(STAGES)}}
+
+
+def main():
+    """Score actual observations without filling missing stages or repetitions."""
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("records", type=Path)
+    parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--controls", type=Path)
+    parser.add_argument("--baseline-controls", type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+    manifest, _ = load_fixtures(Path(__file__).parent)
+
+    def read(path):
+        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+    result = evaluate(read(args.records), manifest)
+    if args.baseline:
+        baseline = evaluate(read(args.baseline), manifest)
+        final_metadata = json.loads(args.records.with_suffix(args.records.suffix + ".metadata.json").read_text())
+        baseline_metadata = json.loads(args.baseline.with_suffix(args.baseline.suffix + ".metadata.json").read_text())
+        parameters = ("provider", "provider_host", "model", "temperature", "response_speed", "tail_slots", "association_enabled")
+        same_parameters = all(key in final_metadata and final_metadata[key] == baseline_metadata.get(key) for key in parameters)
+        result["baseline"] = baseline
+        generation_parameters = ("model", "temperature", "max_tokens", "enable_thinking", "reasoning_effort")
+        actual_final = final_metadata.get("actual_request_parameters", {})
+        actual_baseline = baseline_metadata.get("actual_request_parameters", {})
+        same_actual_parameters = bool(actual_final and actual_baseline) and all(
+            actual_final.get(key) == actual_baseline.get(key) for key in generation_parameters)
+        result["comparison"] = {
+            "same_provider_model_parameters": same_parameters,
+            "same_actual_generation_parameters": same_actual_parameters,
+            "both_complete": result["complete"] and baseline["complete"],
+            "higher_two_slot_recall": result["final_two_slot_recall"] > baseline["final_two_slot_recall"],
+            "normal_l1_control": "requires separate production control evidence; not inferred from recall",
+            "model_evidence": not final_metadata.get("synthetic_fixture_proposals", True)
+                and not baseline_metadata.get("synthetic_fixture_proposals", True),
+        }
+        if args.controls and args.baseline_controls:
+            controls = json.loads(args.controls.read_text())
+            baseline_controls = json.loads(args.baseline_controls.read_text())
+            expected = {(key, rep) for key in ("nihao", "jintian", "women", "xiexie") for rep in (1, 2, 3)}
+
+            def control_summary(data, metadata):
+                rows = data.get("observations", [])
+                observed = {(row["key"], row["repetition"]) for row in rows}
+                comparable = all(data.get(key) == metadata.get(key) for key in
+                                 ("model", "provider_host", "tail_slots", "response_speed"))
+                complete = comparable and len(rows) == 12 and observed == expected and all(row["complete"] for row in rows)
+                return {"complete": complete, "observed": len(rows),
+                        "bad_interventions": sum(row["after"] != row["expected_first"] for row in rows)}
+
+            final_control = control_summary(controls, final_metadata)
+            baseline_control = control_summary(baseline_controls, baseline_metadata)
+            result["comparison"]["normal_l1_control"] = {"final": final_control, "baseline": baseline_control,
+                "passed": final_control["complete"] and baseline_control["complete"] and
+                    final_control["bad_interventions"] <= baseline_control["bad_interventions"]}
+    comparison = result.get("comparison", {})
+    control = comparison.get("normal_l1_control", {})
+    result["release_quality_passed"] = result["quality_passed"] and all(comparison.get(key, False) for key in
+        ("same_provider_model_parameters", "same_actual_generation_parameters", "both_complete", "higher_two_slot_recall", "model_evidence")) and isinstance(control, dict) and control.get("passed", False)
+    args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+    return 0 if result["release_quality_passed"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

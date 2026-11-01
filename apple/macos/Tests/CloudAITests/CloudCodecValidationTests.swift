@@ -4,6 +4,16 @@ import HostSupport
 import Testing
 @testable import CloudAI
 
+/// Closed transport for the admissible fake-key case; cancellation must never race real egress.
+private final class ClosedGateURLProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
+    }
+    override func stopLoading() {}
+}
+
 // MARK: - 测试工具
 
 private func digest(_ byte: UInt8 = 0xAB) -> [UInt8] {
@@ -242,9 +252,11 @@ private func cloudFacts(secureInput: Bool = false) -> CloudFacts {
         var f = cloudFacts()
         f.l2Enabled = false
         gate.update(facts: f, configuration: config)
+        let session = URLSessionConfiguration.ephemeral
+        session.protocolClasses = [ClosedGateURLProtocol.self]
         let (id, task) = try gate.startCloud(configuration: config, request: l3Request(),
                                                    body: Data([1]), apiKey: "k",
-                                                   transport: CloudL2Transport())
+                                                   transport: CloudL2Transport(configuration: session))
         #expect(!id.uuidString.isEmpty)
         task.cancel()
     }

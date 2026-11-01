@@ -148,6 +148,7 @@ final class RecordingRealBridge: AIHostBridgeProtocol {
     private(set) var events: [AIEvent] = []
     private(set) var batches: [OwnedAIBatch] = []
     private(set) var l2Deliveries = 0
+    private(set) var l2ValidationNanoseconds: [UInt64] = []
     private(set) var l2DeliveryErrors: [String] = []
 
     init(_ inner: RustAIHostBridge) { self.inner = inner }
@@ -172,12 +173,18 @@ final class RecordingRealBridge: AIHostBridgeProtocol {
         try inner.deliver(result, now_ms: now_ms)
     }
     func l2Timer(owner: AIRequestStamp, generation: UInt64, deadline: UInt64, now_ms: UInt64) throws -> OwnedAIBatch {
-        try inner.l2Timer(owner: owner, generation: generation, deadline: deadline, now_ms: now_ms)
+        let batch = try inner.l2Timer(owner: owner, generation: generation, deadline: deadline, now_ms: now_ms)
+        batches.append(batch)
+        return batch
     }
     func deliverL2(_ result: AIL2ResultDelivery, now_ms: UInt64) throws -> OwnedAIBatch {
         l2Deliveries += 1
         do {
-            return try inner.deliverL2(result, now_ms: now_ms)
+            let start = DispatchTime.now().uptimeNanoseconds
+            let batch = try inner.deliverL2(result, now_ms: now_ms)
+            l2ValidationNanoseconds.append(DispatchTime.now().uptimeNanoseconds - start)
+            batches.append(batch)
+            return batch
         } catch {
             l2DeliveryErrors.append(String(describing: error))
             throw error
@@ -313,18 +320,24 @@ final class CloudL2HostHarness {
     let client = cloudClient()
     let panel = CandidatePanelController(presentation: .offscreen)
     let store: L2SettingsStore
+    let learningDirectory: URL
     var coordinator: TrackBCoordinator { stack.coordinator }
     var gate: CloudGatekeeper { stack.gate }
 
     init(test: XCTestCase, settings: L2Settings, consent: L2Consent?, key: String? = CloudL2Fixtures.key,
          secure: Bool = false, behavior: cloudHostStubProtocol.Behavior = .respond(status: 500),
-         seed: Bool = true, liveSettings: CloudAISettings? = nil, dictionaryPath: String? = nil) throws {
+         seed: Bool = true, liveSettings: CloudAISettings? = nil, dictionaryPath: String? = nil,
+         personalExpressions: String? = nil, sessionConfiguration: URLSessionConfiguration? = nil) throws {
         cloudHostStubProtocol.reset(behavior)
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent("lingxi-cloud-\(UUID().uuidString)")
         let learn = temp.appendingPathComponent("learn")
         try FileManager.default.createDirectory(at: learn, withIntermediateDirectories: true)
+        learningDirectory = learn
+        if let personalExpressions {
+            try personalExpressions.write(to: learn.appendingPathComponent("expressions-v1.tsv"), atomically: true, encoding: .utf8)
+        }
         test.addTeardownBlock { try? FileManager.default.removeItem(at: temp) }
         let config = HostConfig(dictPath: dictionaryPath ?? root.appendingPathComponent("core/assets/sample/sample.tsv").path,
                                 learnDir: learn.path, pageSize: 45, scheme: HostConfig.schemeQuanpin)
@@ -345,7 +358,7 @@ final class CloudL2HostHarness {
         persistence = MemoryCloudPersistence(store: settingsStore)
         stack = InputController.makePredictionStack(ai: bridge, handleEpoch: epoch, local: local,
             settingsStore: settingsStore,
-            sessionConfiguration: liveSettings == nil ? cloudHostStubProtocol.sessionConfiguration() : .ephemeral,
+            sessionConfiguration: sessionConfiguration ?? (liveSettings == nil ? cloudHostStubProtocol.sessionConfiguration() : .ephemeral),
             timers: timers,
             clock: { clock.now }, localL2: localL2)
         store = L2SettingsStore(configStore: ConfigTestSupport.makeStore(in: temp))
@@ -380,7 +393,7 @@ final class CloudL2HostHarness {
 
     /// 经真实 `InputController.handle` 键入（L1 → notifyTrackB → Rust keyInput）。
     func type(_ keys: String) {
-        let codes: [Character: UInt16] = ["n": 45, "i": 34, "h": 4, "a": 0, "o": 31, " ": 49]
+        let codes: [Character: UInt16] = ["n": 45, "i": 34, "h": 4, "a": 0, "o": 31, " ": 49, "\u{1b}": 53, "\u{f72d}": 121]
         for character in keys {
             clock.now += 1
             let text = String(character)

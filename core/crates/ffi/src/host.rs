@@ -2236,8 +2236,10 @@ unsafe fn clear_learning_statistics_impl(
         Err(status) => {
             // Engine 可能已经落了「清理中」标记并同步了 learner epoch：内部缓存必须跟着
             // 失效，绝不回填旧热度；但失败不虚报成功，也**不发布**新帧。
-            inner.invalidate_candidates();
-            inner.generation = inner.generation.wrapping_add(1);
+            if inner.engine.learning_statistics().statistics_clear_pending {
+                inner.invalidate_candidates();
+                inner.generation = inner.generation.wrapping_add(1);
+            }
             return Err(status);
         }
     };
@@ -2247,11 +2249,56 @@ unsafe fn clear_learning_statistics_impl(
     }
     // 上下文 / 待应用 AI 状态一起丢弃（复用既有 reset 取消 / 上下文 seam）：
     // 迟到的 L2 result、待应用 promotion、投影与 stable id 都不再有效。
+    inner.expression_output_generation = None;
     inner.invalidate_l2();
     inner.ai.invalidate();
     inner.invalidate_candidates();
     inner.generation = inner.generation.wrapping_add(1);
     inner.publish()
+}
+
+/// Clear durable personal expressions and recent expression memory, preserving
+/// legacy user words, statistics outside this table, dictionaries and settings.
+/// Active composition returns InvalidArgument; a learner error preserves state.
+///
+/// # Safety
+/// `host` must be live; `out_frame` must be writable (or null, which is rejected).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_clear_personal_expressions(
+    host: *mut LxHost,
+    out_frame: *mut *const LxFrame,
+) -> LxStatus {
+    unsafe { clear_slice_borrow(host) };
+    unsafe { clear_ai_borrow(host) };
+    if !out_frame.is_null() {
+        unsafe { out_frame.write(ptr::null()) };
+    }
+    ffi_guard(
+        || {
+            if host.is_null() || out_frame.is_null() {
+                return LxStatus::InvalidArgument;
+            }
+            let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+            match inner.engine.clear_personal_expressions() {
+                Err(_) => return LxStatus::Internal,
+                Ok(engine::MaintainOutcome::Deferred) => return LxStatus::InvalidArgument,
+                Ok(_) => {}
+            }
+            inner.expression_output_generation = None;
+            inner.invalidate_l2();
+            inner.ai.invalidate();
+            inner.invalidate_candidates();
+            inner.generation = inner.generation.wrapping_add(1);
+            match inner.publish() {
+                Ok(frame) => {
+                    unsafe { out_frame.write(frame) };
+                    LxStatus::Ok
+                }
+                Err(status) => status,
+            }
+        },
+        LxStatus::Internal,
+    )
 }
 
 /// 清除学习统计与上下文（键盘 v2）：只清统计 / 末词 / 短期上下文，**保留用户词条**。
@@ -2263,8 +2310,8 @@ unsafe fn clear_learning_statistics_impl(
 /// * 成功时把新帧写入 `FrameStore` 并返回该帧（取帧约定与其它发帧入口一致：只在同一
 ///   handle 的下一次调用前有效）；
 /// * `*out_frame` 在**任何**返回值下都先被置为 null，失败后不残留旧指针；
-/// * learner IO 失败 ⇒ 如实返回 [`LxStatus::Internal`]（此时统计可能已在盘上生效），
-///   内部缓存同步失效但不发布新帧，绝不把旧热度视图复活后当作成功；
+/// * learner IO 失败 ⇒ 如实返回 [`LxStatus::Internal`]，不发布新帧；标记写入前失败
+///   保留可用记忆与候选身份，标记写入后失败则同步失效内部缓存，后续继续清理统计；
 /// * `host` / `out_frame` 为 null ⇒ [`LxStatus::InvalidArgument`]。
 ///
 /// # Safety

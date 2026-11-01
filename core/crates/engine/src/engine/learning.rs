@@ -138,20 +138,43 @@ impl Engine {
             // 真正的 Deferred：合成进行中时零改动，连纠错回收都不做。
             return Ok(MaintainOutcome::Deferred);
         }
-        // 维护窗口顺带回收已失效的纠错登记项（只推进 revision 的那条路径）。
-        self.reclaim_corrections();
-        self.last_commit = None;
-        let Some(learner) = self.learner.as_mut() else {
-            // 没有 learner 也要重放：`last_commit` 已清，词图里的旧前文必须一起丢掉。
-            self.relattice();
-            return Ok(MaintainOutcome::Unchanged);
+        let cleared = match self.learner.as_mut() {
+            Some(learner) => learner.clear_statistics(),
+            None => Ok(false),
         };
-        // 失败时 learner 可能已经落了「清理中」标记、内存统计已清：epoch 照旧同步，
-        // 否则旧热度视图会在失败路径上复活。
-        let cleared = learner.clear_statistics();
+        // A post-marker failure can already have changed the learner epoch. Keep that
+        // baseline synchronization, while a pre-marker error preserves usable context.
         let epoch_changed = self.sync_learner();
-        self.relattice();
+        if cleared.is_ok() || epoch_changed {
+            self.last_commit = None;
+            if cleared.is_ok() {
+                self.clear_expression_memory();
+            }
+            self.reclaim_corrections();
+            self.relattice();
+        }
         let cleared = cleared.map_err(Error::Learning)?;
+        Ok(if cleared || epoch_changed {
+            MaintainOutcome::Merged
+        } else {
+            MaintainOutcome::Unchanged
+        })
+    }
+
+    /// Clear only personal expressions; the learner must commit its empty file before
+    /// changing memory. Refusal and errors preserve the current expression identities.
+    pub fn clear_personal_expressions(&mut self) -> Result<MaintainOutcome, Error> {
+        if !self.composition.is_empty() {
+            return Ok(MaintainOutcome::Deferred);
+        }
+        let cleared = match self.learner.as_mut() {
+            Some(learner) => learner.clear_personal_expressions()?,
+            None => false,
+        };
+        let epoch_changed = self.sync_learner();
+        self.clear_expression_memory();
+        self.reclaim_corrections();
+        self.relattice();
         Ok(if cleared || epoch_changed {
             MaintainOutcome::Merged
         } else {

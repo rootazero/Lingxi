@@ -8,6 +8,25 @@ import HostSupport
 ///
 /// 不实例化 AppKit 窗口；断言都在纯值层或纯字体度量层，避免测试依赖 UI 生命周期。
 final class PreferencesBindingTests: XCTestCase {
+    @MainActor
+    func testOffscreenCleanupWithoutActiveSessionRefusesWithoutConfirmationOrConfigChange() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("lingxi-preferences-cleanup-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"))
+        try store.save(LingxiConfiguration())
+        let before = try Data(contentsOf: store.configurationFileURL)
+        var asked = false
+        let preferences = PreferencesWindowController(configStore: store, presentsWindows: false,
+            activeController: { nil }, confirmCleanup: { _, _ in asked = true; return true })
+        XCTAssertNil(preferences.window)
+        for personal in [false, true] {
+            preferences.clearLearningData(personalExpressions: personal)
+            XCTAssertTrue(preferences.learningCleanupStatus.contains("未检测到活动"))
+        }
+        XCTAssertFalse(asked)
+        XCTAssertEqual(try Data(contentsOf: store.configurationFileURL), before)
+    }
+
     private func makeSnapshot(_ configure: (inout LingxiConfiguration) -> Void) -> PreferencesFieldSnapshot {
         var configuration = LingxiConfiguration.default
         configure(&configuration)

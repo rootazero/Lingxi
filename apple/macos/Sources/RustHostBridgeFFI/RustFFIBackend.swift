@@ -1089,6 +1089,17 @@ extension RustFFIBackend {
         return try Self.snapshot(handle, frame)
     }
 
+    public func clearPersonalExpressions() throws -> FrameSnapshot {
+        guard let handle else { throw Self.destroyed() }
+        var frame: UnsafePointer<LxFrame>?
+        let status = UInt32(lx_host_clear_personal_expressions(handle, &frame))
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.learn)
+        }
+        guard let frame else { throw Self.malformedABI() }
+        return try Self.snapshot(handle, frame)
+    }
+
     // MARK: AI 编解码（深拷贝）
 
     private static func borrowed(_ bytes: UnsafeRawBufferPointer) -> LxBytes {

@@ -2833,11 +2833,21 @@ public final class InputController: IMKInputController {
 
     /// 清除学习统计与短期上下文，**保留**用户词条、墓碑与配置。
     ///
-    /// 只在空组合时允许：有活跃组合 / 无桥 / 桥返回错误时拒绝，且不产生任何本地或
-    /// 引擎侧变更（不动 marked text、不碰候选、不丢用户词库）。成功后才取消挂起的
+    /// 只在空组合时允许；统计写入失败可能已落清理标记，由学习器继续恢复。
+    /// 成功后才取消挂起的
     /// AI / 预测派发、清本地短期隐私上下文，并以返回帧刷新候选显示。
     @discardableResult
     public func clearLearningStatistics() throws -> FrameSnapshot {
+        try clearLearningData(personalExpressions: false)
+    }
+
+    /// 仅清空个人表达；拒绝或写入失败时保留可用的近期记忆。
+    @discardableResult
+    public func clearPersonalExpressions() throws -> FrameSnapshot {
+        try clearLearningData(personalExpressions: true)
+    }
+
+    private func clearLearningData(personalExpressions: Bool) throws -> FrameSnapshot {
         guard hostContext.sync({ !(session?.hasComposition ?? false) }) else {
             throw BridgeError(status: BridgeStatus.invalidArgument, stage: BridgeStage.event,
                               detail: "composition active")
@@ -2846,7 +2856,9 @@ public final class InputController: IMKInputController {
             throw BridgeError(status: BridgeStatus.internalError, stage: BridgeStage.abi,
                               detail: "bridge unavailable")
         }
-        let frame = try hostContext.sync { try bridge.clearLearningStatistics() }
+        let frame = try hostContext.sync {
+            try personalExpressions ? bridge.clearPersonalExpressions() : bridge.clearLearningStatistics()
+        }
         // 成功之后才做本地副作用：先失效在飞请求，再撤展示层，再清短期上下文。
         inputEpoch &+= 1
         let coordinator = trackB

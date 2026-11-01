@@ -169,6 +169,7 @@ public protocol HostBackend: AnyObject {
     ///
     /// UI 文案必须写“清除学习统计与上下文，保留用户词条”，不得宣称已抹除全部文本。
     func clearLearningStatistics() throws -> FrameSnapshot
+    func clearPersonalExpressions() throws -> FrameSnapshot
 }
 
 /// 旧 fake backend 无需实现 AI 方法：默认一律抛 `internalError` + `abi`。
@@ -273,6 +274,10 @@ public extension HostBackend {
 
     /// Task 7：没有 `lx_host_set_fuzzy_mask` 导出时 fail-closed。
     func setFuzzyMask(_ mask: UInt32) throws -> FrameSnapshot {
+        throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
+    }
+
+    func clearPersonalExpressions() throws -> FrameSnapshot {
         throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
     }
 
@@ -498,6 +503,11 @@ public final class RustHostBridge {
     /// 清除学习统计与上下文（保留用户词条）；失败抛 ``BridgeError``，旧帧不变。
     public func clearLearningStatistics() throws -> FrameSnapshot {
         try performOnQueue { try backend.clearLearningStatistics() }
+    }
+
+    /// 清空个人表达与近期表达记忆；不删除旧词库或其它统计。
+    public func clearPersonalExpressions() throws -> FrameSnapshot {
+        try performOnQueue { try backend.clearPersonalExpressions() }
     }
 
     /// 在宿主队列上同步执行；若已在队列上则直接执行（避免死锁）。

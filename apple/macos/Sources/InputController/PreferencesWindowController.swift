@@ -52,9 +52,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let cloudStatusLabel = NSTextField(labelWithString: "")
     private static let explanation = "内联拼音仍显示；当前输入结束后生效"
 
-    private let settingsStore = CloudAISettingsStore()
+    private let settingsStore: CloudAISettingsStore
     /// 非敏感配置的唯一事实源（config.json）。
-    private let configStore = LingxiConfigurationStore.shared
+    private let configStore: LingxiConfigurationStore
+    private let activeController: () -> InputController?
+    private let confirmCleanup: ((String, String) -> Bool)?
+    private let content = NSView()
+    private let presentsWindows: Bool
 
     // MARK: - Sidebar
 
@@ -156,7 +160,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         for rule in FuzzyRule.allCases {
             fuzzyCheckboxes[rule]?.state = snapshot.fuzzyRules.contains(rule) ? .on : .off
         }
-        let capabilities = InputController.active?.bridge?.runtimeCapabilities
+        let capabilities = activeController()?.bridge?.runtimeCapabilities
             ?? HostRuntimeTuningProbe.capabilities
         fuzzyAvailabilityLabel.stringValue = capabilities.fuzzyMask
             ? "运行时已接入模糊音开关：勾选后立即生效。"
@@ -243,6 +247,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private func refreshDictionaryControls() {
+        guard presentsWindows else { return }
         let snapshot: DictionaryLibrarySnapshot
         do {
             snapshot = try DictionaryLibrary.shared.snapshot(
@@ -497,7 +502,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let clearLearningStatisticsButton = NSButton(
         title: PreferencesWindowController.learningStatisticsClearTitle, target: nil, action: nil)
     /// 该清除操作的结果 / 取消 / 失败提示（只在本页显示，不写任何配置）。
+    private let clearPersonalExpressionsButton = NSButton(title: "清空个人表达", target: nil, action: nil)
     private let historyClearStatusLabel = NSTextField(labelWithString: "")
+    var learningCleanupStatus: String { historyClearStatusLabel.stringValue }
     private let historyTTLDaysPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let historyMaxRecordsPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let historyMaxFileSizePopup = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -546,20 +553,30 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 该操作的准确说明：只清统计与短期上下文，保留用户词条 / 词典与模型配置。
     /// 不得写成“抹除全部文本”；聊天记忆由「一键回复记忆管理」单独删除。
     static let learningStatisticsClearHelpText =
-        "只清除学习统计（词频 / 词对）与近期输入上下文；用户自建词条、词典和模型配置均保留。"
+        "只清除学习统计（词频 / 词对）与近期输入上下文；个人表达文本与读音、用户自建词条、词典和模型配置均保留。"
         + "聊天记忆请在「一键回复记忆管理」中删除。"
+    static let personalExpressionsClearHelpText =
+        "清空个人表达与近期表达上下文；旧用户词库、其它学习统计、聊天记忆、词典和设置均保留。"
 
-    private init() {
-        let window = PreferencesWindow(
+    init(configStore: LingxiConfigurationStore = .shared, presentsWindows: Bool = true,
+         activeController: @escaping () -> InputController? = { InputController.active },
+         confirmCleanup: ((String, String) -> Bool)? = nil) {
+        self.configStore = configStore
+        self.presentsWindows = presentsWindows
+        self.settingsStore = CloudAISettingsStore(configStore: configStore)
+        self.activeController = activeController
+        self.confirmCleanup = confirmCleanup
+        let window = presentsWindows ? PreferencesWindow(
             contentRect: NSRect(x: 0, y: 0, width: 820, height: 600),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
-        )
-        window.title = "灵犀偏好设置"
-        window.isReleasedWhenClosed = false
+        ) : nil
+        window?.title = "灵犀偏好设置"
+        window?.isReleasedWhenClosed = false
         super.init(window: window)
-        window.delegate = self
+        window?.delegate = self
+        window?.contentView = content
 
         // pinyin
         pinyinCheckbox.target = self
@@ -756,6 +773,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let historyDisabledRow = Self.formRow(label: PreferencesLabels.disableHistoryBundleIDs,
                                               field: Self.makeBundleListEditor(historyDisabledListTextView))
 
+        clearPersonalExpressionsButton.target = self
+        clearPersonalExpressionsButton.action = #selector(clearPersonalExpressions(_:))
+        clearPersonalExpressionsButton.bezelStyle = .rounded
+        clearPersonalExpressionsButton.setAccessibilityIdentifier("Preferences.personalExpressions.clear")
+        clearPersonalExpressionsButton.setAccessibilityHelp(Self.personalExpressionsClearHelpText)
         clearLearningStatisticsButton.target = self
         clearLearningStatisticsButton.action = #selector(clearLearningStatistics(_:))
         clearLearningStatisticsButton.bezelStyle = .rounded
@@ -814,6 +836,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             privacyStatusLabel,
             historySection,
             clearLearningStatisticsButton,
+            clearPersonalExpressionsButton,
             historyClearExplanation,
             historyClearStatusLabel
         ])
@@ -940,7 +963,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
         let statistics = Self.learningDataStatus(configStore: configStore)
         let statisticsSection = StatisticsPageView.render(
-            snapshot: (try? InputController.active?.bridge?.statistics()) ?? .unavailable,
+            snapshot: (try? activeController()?.bridge?.statistics()) ?? .unavailable,
             dataDirectory: statistics.directory,
             footprint: statistics.footprint)
 
@@ -987,24 +1010,22 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         installPages(pages, in: pageContainer)
         configureSidebar()
 
-        if let content = window.contentView {
-            content.addSubview(splitView)
-            NSLayoutConstraint.activate([
-                splitView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-                splitView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-                splitView.topAnchor.constraint(equalTo: content.topAnchor),
-                splitView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-                endpointField.widthAnchor.constraint(equalToConstant: PreferencesLayout.controlWidth),
-                modelField.widthAnchor.constraint(equalTo: endpointField.widthAnchor),
-                apiKeyField.widthAnchor.constraint(equalTo: endpointField.widthAnchor),
-                responseSpeedPopup.widthAnchor.constraint(equalToConstant: 200),
-                modePopup.widthAnchor.constraint(equalToConstant: 200),
-                tailSlotsPopup.widthAnchor.constraint(equalToConstant: 120)
-            ])
-        }
+        content.addSubview(splitView)
+        NSLayoutConstraint.activate([
+            splitView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            splitView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            splitView.topAnchor.constraint(equalTo: content.topAnchor),
+            splitView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            endpointField.widthAnchor.constraint(equalToConstant: PreferencesLayout.controlWidth),
+            modelField.widthAnchor.constraint(equalTo: endpointField.widthAnchor),
+            apiKeyField.widthAnchor.constraint(equalTo: endpointField.widthAnchor),
+            responseSpeedPopup.widthAnchor.constraint(equalToConstant: 200),
+            modePopup.widthAnchor.constraint(equalToConstant: 200),
+            tailSlotsPopup.widthAnchor.constraint(equalToConstant: 120)
+        ])
         // 侧栏宽度固定，窗口最小宽度须保证内容页的 Endpoint 行不被压缩。
-        window.minSize = NSSize(width: 780, height: 540)
-        window.center()
+        window?.minSize = NSSize(width: 780, height: 540)
+        window?.center()
         readStoredValue()
         refreshPrivacyControls()
         refreshGeneralControls()
@@ -1524,6 +1545,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         historyMaxRecordsPopup.selectItem(at: recordValues.firstIndex(of: config.userHistoryMaxRecords) ?? 2)
         historyMaxFileSizePopup.selectItem(at: sizeValues.firstIndex(of: config.userHistoryMaxFileSizeMB) ?? 2)
 
+        // Offscreen views do not query unrelated on-disk history.
+        guard presentsWindows else { return }
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let recordCount = UserHistoryPersistence.recordCount()
             let fileSize = UserHistoryPersistence.fileSize()
@@ -1672,30 +1695,54 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 空组合允许；组合进行中由 Rust 返回 INVALID_ARGUMENT（零副作用），此时必须把
     /// 错误展示给用户，绝不 catch 成成功。无活动控制器时提示先激活灵犀。
     @objc private func clearLearningStatistics(_ sender: NSButton) {
-        guard let controller = InputController.active else {
+        clearLearningData(personalExpressions: false)
+    }
+
+    @objc private func clearPersonalExpressions(_ sender: NSButton) {
+        clearLearningData(personalExpressions: true)
+    }
+
+    func clearLearningData(personalExpressions: Bool) {
+        guard let controller = activeController() else {
             showHistoryClearStatus("未检测到活动的灵犀会话，没有清除任何数据。"
                                    + "请先激活灵犀（开始一次输入）后再试。", isError: true)
             return
         }
-
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "\(Self.learningStatisticsClearTitle)？"
-        alert.informativeText = Self.learningStatisticsClearHelpText
-        alert.addButton(withTitle: "清除")
-        alert.addButton(withTitle: "取消")
-        guard alert.runModal() == .alertFirstButtonReturn else {
+        let title = personalExpressions ? "清空个人表达" : Self.learningStatisticsClearTitle
+        let help = personalExpressions ? Self.personalExpressionsClearHelpText : Self.learningStatisticsClearHelpText
+        let confirmed: Bool
+        if let confirmCleanup {
+            confirmed = confirmCleanup(title, help)
+        } else {
+            guard presentsWindows else {
+                showHistoryClearStatus("未确认，没有清除任何数据。", isError: true)
+                return
+            }
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "\(title)？"
+            alert.informativeText = help
+            alert.addButton(withTitle: "清除")
+            alert.addButton(withTitle: "取消")
+            confirmed = alert.runModal() == .alertFirstButtonReturn
+        }
+        guard confirmed else {
             showHistoryClearStatus("已取消，没有清除任何数据。", isError: false)
             return
         }
-
         do {
-            _ = try controller.clearLearningStatistics()
-            showHistoryClearStatus("已清除学习统计与近期上下文；用户自建词条、词典和模型配置均保留。",
-                                   isError: false)
+            _ = try personalExpressions ? controller.clearPersonalExpressions() : controller.clearLearningStatistics()
+            showHistoryClearStatus(personalExpressions
+                ? "已清空个人表达与近期表达上下文；旧用户词库、其它统计、词典和设置均保留。"
+                : "已清除学习统计与近期上下文；个人表达文本与读音、用户自建词条、词典和模型配置均保留。",
+                isError: false)
+        } catch let error as BridgeError where error.status == BridgeStatus.invalidArgument {
+            showHistoryClearStatus("正在输入中，请结束后再试；没有清除任何数据。", isError: true)
         } catch {
-            showHistoryClearStatus("清除失败：\(error.localizedDescription)"
-                                   + "（若正在输入中，请结束后再试；数据未被修改。）", isError: true)
+            showHistoryClearStatus(personalExpressions
+                ? "清空个人表达失败，原有表达与近期记忆均保留，请稍后重试。"
+                : "统计清除失败，可能已有部分统计清除并留下待恢复标记；后续持久化或重新加载会继续清理，请重试。个人表达文本与读音仍保留。",
+                isError: true)
         }
     }
 
@@ -1762,7 +1809,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     // MARK: - Task 6 handlers
 
     private func activeStore() -> L2SettingsStore {
-        storeOverride ?? InputController.active?.l2SettingsStore ?? L2SettingsStore()
+        storeOverride ?? activeController()?.l2SettingsStore ?? L2SettingsStore(configStore: configStore)
     }
 
     @objc private func aiEnabledChanged(_ sender: NSButton) {

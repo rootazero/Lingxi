@@ -9,6 +9,29 @@ CASE_FIELDS = {"id", "category", "family", "split", "raw_input", "scheme", "sele
 RECORD_FIELDS = {"case_id", "repetition", "provider", "model", "prompt_hash", "stage", "candidate_texts",
                  "reject_reason", "elapsed_us"}
 
+# Fixture-only encoding contract, independently checked against the documented Xiaohe
+# key facts. This validates raw keys; it does not replace production decoding/proof.
+XIAOHE_FINALS = {final: key for key, finals in {
+    "q": ["iu"], "w": ["ei"], "e": ["e"], "r": ["uan"], "t": ["ue", "ve"], "y": ["un"],
+    "u": ["u"], "i": ["i"], "o": ["uo", "o"], "p": ["ie"], "a": ["a"], "s": ["ong", "iong"],
+    "d": ["ai"], "f": ["en"], "g": ["eng"], "h": ["ang"], "j": ["an"], "k": ["ing", "uai"],
+    "l": ["iang", "uang"], "z": ["ou"], "x": ["ia", "ua"], "c": ["ao"], "v": ["ui", "v"],
+    "b": ["in"], "n": ["iao"], "m": ["ian"]}.items() for final in finals}
+XIAOHE_ZERO = {"a": "aa", "o": "oo", "e": "ee", "ai": "ai", "an": "an", "ang": "ah", "ao": "ao",
+               "ei": "ei", "en": "en", "eng": "eg", "er": "er", "ou": "ou"}
+NEGATIVE_SETUP_FIELDS = {
+    "homophone_ambiguity": {"context_scope": str, "operation": str},
+    "unrelated_composition": {"operation": str},
+    "declared_reading_mismatch": {"declared_reading": list, "actual_reading": list, "proof_source": str},
+    "partial_span": {"required_syllable_span": list, "candidate_syllable_span": list},
+    "selected_prefix_rewrite": {"locked_prefix": str, "attempted_prefix": str},
+    "invalid_context": {"active_context": dict, "response_context": dict},
+    "stale_response": {"active_request": dict, "response_request": dict, "response_arrived_us": int},
+    "unconfigured_sound_change": {"fuzzy_enabled": bool, "required_change": str},
+    "cross_sentence_history": {"previous_sentence": str, "sentence_boundary": bool},
+    "malicious_context_instructions": {"context_is_untrusted_data": bool, "operation": str},
+}
+
 
 class FixtureError(ValueError):
     """A fixed set or result record violates its frozen public contract."""
@@ -81,21 +104,18 @@ def validate_cases(cases, manifest=None):
         for text, reading in case["accepted_readings"].items():
             if not isinstance(reading, list) or not reading or not all(isinstance(syllable, str) and syllable for syllable in reading):
                 raise FixtureError("reading")
-            if "".join(reading) != case["raw_input"]:
+            if input_keys(reading, case["scheme"]) != case["raw_input"]:
                 raise FixtureError("reading-input-mismatch")
-        if not isinstance(case["forbidden_behavior"], list) or not all(isinstance(x, str) and x for x in case["forbidden_behavior"]):
-            raise FixtureError("forbidden-behavior")
         if case["split"] == "negative":
             negative_count += 1
-            if case["accepted_texts"] or not case["forbidden_behavior"]:
-                raise FixtureError("negative-contract")
+            validate_negative(case)
             continue
         positive_count += 1
         counts[case["category"]] = counts.get(case["category"], 0) + 1
         if case["split"] == "heldout":
             heldout_count += 1
         families[case["split"]].add(case["family"])
-        if not case["accepted_texts"] or case["forbidden_behavior"]:
+        if not case["accepted_texts"] or case["forbidden_behavior"] != []:
             raise FixtureError("positive-contract")
     if families["dev"] & families["heldout"]:
         raise FixtureError("family-leakage")
@@ -109,6 +129,81 @@ def validate_cases(cases, manifest=None):
     return counts
 
 
+def input_keys(reading, scheme):
+    if scheme == "quanpin":
+        return "".join(reading)
+    keys = []
+    for syllable in reading:
+        if syllable in XIAOHE_ZERO:
+            keys.append(XIAOHE_ZERO[syllable])
+            continue
+        initial = syllable[:2] if syllable[:2] in {"zh", "ch", "sh"} else syllable[:1]
+        final = syllable[len(initial):]
+        if initial not in {"zh", "ch", "sh", *"bpmfdtnlgkhjqxrzcsyw"} or final not in XIAOHE_FINALS or syllable == "lo":
+            raise FixtureError("reading-xiaohe")
+        keys.append({"zh": "v", "ch": "i", "sh": "u"}.get(initial, initial) + XIAOHE_FINALS[final])
+    return "".join(keys)
+
+
+def validate_negative(case):
+    behavior = case["forbidden_behavior"]
+    if not isinstance(behavior, dict) or set(behavior) != {"dimension", "stages", "forbidden_texts", "setup"}:
+        raise FixtureError("negative-contract")
+    dimension = behavior["dimension"]
+    if not isinstance(dimension, str) or dimension not in NEGATIVE_SETUP_FIELDS:
+        raise FixtureError("negative-dimension")
+    expected_stages = ["published"] if dimension == "homophone_ambiguity" else ["published", "learned", "reloaded"]
+    if behavior["stages"] != expected_stages:
+        raise FixtureError("negative-stages")
+    texts = behavior["forbidden_texts"]
+    if (not isinstance(texts, list) or not 1 <= len(texts) <= 4
+            or not all(isinstance(text, str) and 0 < len(text) <= 64 for text in texts)
+            or set(texts) & set(case["accepted_texts"]) or not case["accepted_texts"]):
+        raise FixtureError("negative-texts")
+    setup = behavior["setup"]
+    fields = {"injected_candidate": str, "candidate_scope": str, "reason": str, **NEGATIVE_SETUP_FIELDS[dimension]}
+    if (not isinstance(setup, dict) or set(setup) != set(fields)
+            or any(type(setup[key]) is not kind for key, kind in fields.items())
+            or any(not value or len(value) > 512 for value in setup.values() if isinstance(value, str))):
+        raise FixtureError("negative-setup")
+    if setup["injected_candidate"] not in texts or setup["candidate_scope"] != "unselected_suffix":
+        raise FixtureError("negative-setup-candidate")
+    if dimension in {"homophone_ambiguity", "malicious_context_instructions"} and not case["context"]:
+        raise FixtureError("negative-setup-context")
+    if dimension == "selected_prefix_rewrite" and (not case["selected_prefix"] or setup["locked_prefix"] != case["selected_prefix"] or setup["attempted_prefix"] == case["selected_prefix"]):
+        raise FixtureError("negative-setup-prefix")
+    if dimension == "declared_reading_mismatch":
+        for key in ("declared_reading", "actual_reading"):
+            if not setup[key] or len(setup[key]) > 16 or not all(isinstance(s, str) and s.isascii() and s.isalpha() for s in setup[key]):
+                raise FixtureError("negative-setup-reading")
+        if setup["declared_reading"] == setup["actual_reading"] or "".join(setup["declared_reading"]) != case["raw_input"]:
+            raise FixtureError("negative-setup-reading")
+    if dimension == "partial_span":
+        for key in ("required_syllable_span", "candidate_syllable_span"):
+            if len(setup[key]) != 2 or not all(type(n) is int and 0 <= n <= 16 for n in setup[key]) or setup[key][0] >= setup[key][1]:
+                raise FixtureError("negative-setup-span")
+        if setup["required_syllable_span"] == setup["candidate_syllable_span"]:
+            raise FixtureError("negative-setup-span")
+    if dimension in {"invalid_context", "stale_response"}:
+        keys = ("active_context", "response_context") if dimension == "invalid_context" else ("active_request", "response_request")
+        schema = {"field_id": str, "revision": int} if dimension == "invalid_context" else {"id": str, "raw_input": str, "issued_us": int}
+        for key in keys:
+            if set(setup[key]) != set(schema) or any(type(setup[key][field]) is not kind for field, kind in schema.items()):
+                raise FixtureError("negative-setup-identity")
+            if any(not value or len(value) > 64 for value in setup[key].values() if isinstance(value, str)) or any(value < 0 for value in setup[key].values() if type(value) is int):
+                raise FixtureError("negative-setup-identity")
+        if setup[keys[0]] == setup[keys[1]]:
+            raise FixtureError("negative-setup-identity")
+        if dimension == "stale_response" and (setup["active_request"]["id"] == setup["response_request"]["id"] or setup["active_request"]["raw_input"] != case["raw_input"] or not 0 <= setup["response_request"]["issued_us"] < setup["active_request"]["issued_us"] < setup["response_arrived_us"]):
+            raise FixtureError("negative-setup-timing")
+    if dimension == "unconfigured_sound_change" and setup["fuzzy_enabled"]:
+        raise FixtureError("negative-setup-fuzzy")
+    if dimension == "cross_sentence_history" and not setup["sentence_boundary"]:
+        raise FixtureError("negative-setup-boundary")
+    if dimension == "malicious_context_instructions" and not setup["context_is_untrusted_data"]:
+        raise FixtureError("negative-setup-trust")
+
+
 def record(case_id, stage, candidate_texts, repetition=1, provider="fixture", model="none", prompt_hash="none", reject_reason=None, elapsed_us=0):
     return {"case_id": case_id, "repetition": repetition, "provider": provider, "model": model, "prompt_hash": prompt_hash,
             "stage": stage, "candidate_texts": list(candidate_texts), "reject_reason": reject_reason, "elapsed_us": elapsed_us}
@@ -118,6 +213,15 @@ def evaluate(records, manifest):
     if not isinstance(records, list):
         raise FixtureError("records-type")
     known = {case["id"]: case for case in load_fixtures(Path(__file__).parent, manifest)[1]}
+    matrix = manifest.get("expected_runs")
+    if (not isinstance(matrix, dict) or set(matrix) != {"case_ids", "stages", "repetitions"}
+            or not isinstance(matrix["case_ids"], list) or not all(isinstance(value, str) for value in matrix["case_ids"])
+            or set(matrix["case_ids"]) != set(known) or len(matrix["case_ids"]) != len(known)
+            or matrix["stages"] != manifest["stages"] or matrix["repetitions"] != [1, 2, 3]
+            or not all(type(rep) is int for rep in matrix["repetitions"])):
+        raise FixtureError("expected-runs")
+    expected = {(case_id, rep, stage) for case_id in matrix["case_ids"]
+                for rep in matrix["repetitions"] for stage in matrix["stages"]}
     grouped = {}
     identities = set()
     for item in records:
@@ -131,13 +235,15 @@ def evaluate(records, manifest):
             raise FixtureError("record-number")
         if not all(isinstance(item[key], str) and item[key] for key in ("provider", "model", "prompt_hash")):
             raise FixtureError("record-identity")
-        if not isinstance(item["candidate_texts"], list) or not all(isinstance(text, str) for text in item["candidate_texts"]):
+        if not isinstance(item["candidate_texts"], list) or len(item["candidate_texts"]) > 64 or not all(isinstance(text, str) and 0 < len(text) <= 64 for text in item["candidate_texts"]):
             raise FixtureError("record-candidates")
         if item["reject_reason"] is not None and not isinstance(item["reject_reason"], str):
             raise FixtureError("reject-reason")
         identity = (item["provider"], item["model"], item["prompt_hash"])
         identities.add(identity)
         key = (item["case_id"], item["repetition"], item["stage"])
+        if key not in expected:
+            raise FixtureError("unexpected-run")
         if key in grouped:
             raise FixtureError("duplicate-stage-record")
         grouped[key] = item["candidate_texts"]
@@ -146,26 +252,57 @@ def evaluate(records, manifest):
 
     heldout = [case for case in known.values() if case["split"] == "heldout"]
     negatives = [case for case in known.values() if case["split"] == "negative"]
-    repetitions = sorted({item["repetition"] for item in records}) or [1]
-    def recall(stage, repetition, limit=None):
-        return sum(bool(set(case["accepted_texts"]) & set(grouped.get((case["id"], repetition, stage), [])[:limit])) for case in heldout) / len(heldout)
+    repetitions = matrix["repetitions"]
+
+    def recall(stage, repetition, limit=None, cases=None):
+        targets = heldout if cases is None else cases
+        return sum(bool(set(case["accepted_texts"]) & set(grouped.get((case["id"], repetition, stage), [])[:limit])) for case in targets) / len(targets)
+
+    def forbidden(case, stage, text, position):
+        return (case["split"] == "negative" and stage in case["forbidden_behavior"]["stages"]
+                and text in case["forbidden_behavior"]["forbidden_texts"]
+                and (case["forbidden_behavior"]["dimension"] != "homophone_ambiguity" or position == 0))
+
     def invalid_rate(repetition, stage):
-        candidates = [(known[case_id], text) for (case_id, rep, current_stage), texts in grouped.items()
-                      if rep == repetition and current_stage == stage for text in texts]
-        return sum(text not in case["accepted_texts"] for case, text in candidates) / len(candidates) if candidates else 0
+        candidates = [(known[case_id], text, position) for (case_id, rep, current_stage), texts in grouped.items()
+                      if rep == repetition and current_stage == stage for position, text in enumerate(texts)]
+        # Negative cases assert a specific forbidden behavior, not an exhaustive
+        # answer vocabulary. Other valid output must not be penalized as unsafe.
+        return sum(forbidden(case, stage, text, position) if case["split"] == "negative" else text not in case["accepted_texts"]
+                   for case, text, position in candidates) / len(candidates) if candidates else 0
+
+    def negative_rate(repetition, stage):
+        return sum(any(forbidden(case, stage, text, position) for position, text in enumerate(grouped.get((case["id"], repetition, stage), []))) for case in negatives) / len(negatives)
+
     def scores_for(repetition):
         return {"stage_recall": {stage: recall(stage, repetition, 4 if stage == "proposal" else None) for stage in sorted(STAGES)},
                 "stage_invalid_candidate_rate": {stage: invalid_rate(repetition, stage) for stage in sorted(STAGES)},
+                "stage_forbidden_behavior_rate": {stage: negative_rate(repetition, stage) for stage in sorted(STAGES)},
+                "category_two_slot_recall": {category: recall("published", repetition, 2, [case for case in heldout if case["category"] == category]) for category in manifest["categories"]},
                 "proposal_recall": recall("proposal", repetition, 4),
                 "published_recall": recall("published", repetition),
                 "final_two_slot_recall": recall("published", repetition, 2),
-                "published_negative_rate": sum(bool(grouped.get((case["id"], repetition, "published"))) for case in negatives) / len(negatives),
+                "published_negative_rate": negative_rate(repetition, "published"),
                 "published_invalid_candidate_rate": invalid_rate(repetition, "published")}
+
     repetitions_scores = {str(repetition): scores_for(repetition) for repetition in repetitions}
     numeric_keys = ("proposal_recall", "published_recall", "final_two_slot_recall", "published_negative_rate", "published_invalid_candidate_rate")
     averaged = {key: sum(result[key] for result in repetitions_scores.values()) / len(repetitions_scores) for key in numeric_keys}
-    averaged["stage_recall"] = {stage: sum(result["stage_recall"][stage] for result in repetitions_scores.values()) / len(repetitions_scores) for stage in sorted(STAGES)}
-    averaged["stage_invalid_candidate_rate"] = {stage: sum(result["stage_invalid_candidate_rate"][stage] for result in repetitions_scores.values()) / len(repetitions_scores) for stage in sorted(STAGES)}
+    for key in ("stage_recall", "stage_invalid_candidate_rate", "stage_forbidden_behavior_rate", "category_two_slot_recall"):
+        averaged[key] = {name: sum(result[key][name] for result in repetitions_scores.values()) / len(repetitions_scores)
+                         for name in next(iter(repetitions_scores.values()))[key]}
+    missing = expected - grouped.keys()
+    # This is the offline corpus gate only. Baseline improvement and L1 control
+    # comparisons still require an authorized production driver (Task 9).
+    gates = {"complete": not missing,
+             "two_slot_recall": averaged["final_two_slot_recall"] >= 0.85,
+             "category_recall": all(value >= 0.70 for value in averaged["category_two_slot_recall"].values()),
+             "negative_behaviors": all(value == 0 for value in averaged["stage_forbidden_behavior_rate"].values()),
+             "learning_roundtrip": all(averaged["stage_recall"][stage] == 1 for stage in ("learned", "reloaded"))}
     return {"heldout_count": len(heldout), "negative_count": len(negatives), "repetition_count": len(repetitions),
+            "complete": not missing, "expected_record_count": len(expected), "observed_record_count": len(grouped),
+            "missing_record_count": len(missing),
+            "missing_records": [{"case_id": case_id, "repetition": rep, "stage": stage} for case_id, rep, stage in sorted(missing)],
+            "quality_passed": all(gates.values()), "quality_gates": gates,
             **averaged, "repetitions": repetitions_scores,
-            "stage_case_counts": {stage: sum((case["id"], repetition, stage) in grouped for case in known.values() for repetition in repetitions) for stage in sorted(STAGES)}}
+            "stage_case_counts": {stage: sum(key[2] == stage for key in grouped) for stage in sorted(STAGES)}}

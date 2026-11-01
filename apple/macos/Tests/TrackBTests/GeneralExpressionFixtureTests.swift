@@ -20,7 +20,9 @@ final class GeneralExpressionFixtureTests: XCTestCase {
             "apple/macos/Sources/AIProvider/AIProviderPrompt.swift": "f2eac3f4a1cade236b3d04b85eab5b598ad7136782c36ec176acd88902ab0255"
         ])
         for (path, expected) in sources {
-            XCTAssertEqual(sha256(try bytes(at: path)), expected, "prompt source changed: \(path)")
+            XCTAssertEqual(sha256(try baselineBytes(at: path,
+                                                      revision: try XCTUnwrap(manifest["baseline_revision"] as? String),
+                                                      repository: root)), expected, "historical prompt source changed: \(path)")
         }
         XCTAssertEqual(manifest["prompt_sha256"] as? String,
                        "62ec6ea6e270cdf678782746309d4cdf08400893440e0eb8924528ebfcc21dec")
@@ -30,9 +32,9 @@ final class GeneralExpressionFixtureTests: XCTestCase {
         let manifest = try json(at: "core/tools/experiments/general_expression/manifest.json")
         let hashes = try XCTUnwrap(manifest["files"] as? [String: String])
         XCTAssertEqual(hashes, [
-            "dev.json": "351005f87836560a117a1f48384c6387fa1caffb0b18bc986ef268d26f13ec73",
-            "heldout.json": "ff3004c91d6e70f62d47315e25be97fa77dbdd6cb3da8c72358f20851c2e3507",
-            "negative.json": "e6fe622a331cd79a9a5ccb3693fa8ff60bbd2c26efba3b59aecc30c3d88f7bd5"
+            "dev.json": "b36ba7a1a0d99394476260d3d388497e890669d93e431551465a4aa7bfdda0f6",
+            "heldout.json": "155605d69e3b8bf0e58f41516f2fb000aa73ba41b66932d8794e67227b7662e5",
+            "negative.json": "0330db0a1b43d3e06b22f5997a71a5f54cb8870137dd8fc72b1592748a64012b"
         ])
         var cases: [[String: Any]] = []
         for name in ["dev.json", "heldout.json", "negative.json"] {
@@ -57,6 +59,59 @@ final class GeneralExpressionFixtureTests: XCTestCase {
         let heldoutFamilies = Set(heldout.compactMap { $0["family"] as? String })
         XCTAssertTrue(devFamilies.isDisjoint(with: heldoutFamilies))
         XCTAssertEqual(Set(cases.compactMap { $0["id"] as? String }).count, cases.count)
+        let expected = try XCTUnwrap(manifest["expected_runs"] as? [String: Any])
+        XCTAssertEqual(Set(try XCTUnwrap(expected["case_ids"] as? [String])), Set(cases.compactMap { $0["id"] as? String }))
+        XCTAssertEqual(expected["stages"] as? [String], manifest["stages"] as? [String])
+        XCTAssertEqual(expected["repetitions"] as? [Int], [1, 2, 3])
+        XCTAssertEqual((manifest["corpus_revision"] as? [String: Any])?["version"] as? Int, 2)
+        for item in negative {
+            let behavior = try XCTUnwrap(item["forbidden_behavior"] as? [String: Any])
+            XCTAssertFalse(try XCTUnwrap(behavior["forbidden_texts"] as? [String]).isEmpty)
+            XCTAssertFalse(try XCTUnwrap(behavior["setup"] as? [String: Any]).isEmpty)
+        }
+        let bridgeVariants = positive.filter {
+            ["proper_name-03", "proper_name-16"].contains($0["id"] as? String ?? "")
+        }
+        XCTAssertEqual(Set(bridgeVariants.compactMap { $0["family"] as? String }).count, 1)
+        XCTAssertEqual(Set(bridgeVariants.compactMap { $0["split"] as? String }).count, 1)
+    }
+
+    func testPromptBaselineSurvivesWorkingTreeEdits() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let original = Data("historical prompt\n".utf8)
+        try original.write(to: directory.appendingPathComponent("prompt.swift"))
+        _ = try git(["init", "--quiet"], at: directory)
+        _ = try git(["add", "prompt.swift"], at: directory)
+        _ = try git(["-c", "user.name=Fixture Test", "-c", "user.email=fixture@example.invalid",
+                     "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "baseline"], at: directory)
+        let revision = String(decoding: try git(["rev-parse", "HEAD"], at: directory), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        try Data("later prompt tuning\n".utf8).write(to: directory.appendingPathComponent("prompt.swift"))
+        XCTAssertEqual(try baselineBytes(at: "prompt.swift", revision: revision, repository: directory), original)
+        XCTAssertThrowsError(try baselineBytes(at: "prompt.swift", revision: String(repeating: "0", count: 40), repository: directory))
+    }
+
+    private func baselineBytes(at path: String, revision: String, repository: URL) throws -> Data {
+        try git(["show", "\(revision):\(path)"], at: repository)
+    }
+
+    private func git(_ arguments: [String], at repository: URL) throws -> Data {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.currentDirectoryURL = repository
+        process.arguments = arguments
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw NSError(domain: "GeneralExpressionFixtureGit", code: Int(process.terminationStatus))
+        }
+        return data
     }
 
     private func json(at path: String) throws -> [String: Any] {

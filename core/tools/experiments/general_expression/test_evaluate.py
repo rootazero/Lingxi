@@ -1,98 +1,189 @@
+import copy
 import hashlib
 import json
 from collections import Counter
+from pathlib import Path
 import tempfile
 import unittest
-from pathlib import Path
 
 import evaluate
 
+ROOT = Path(__file__).parent
+
 
 class EvaluationTests(unittest.TestCase):
-    def test_frozen_coverage_and_stage_scoring(self):
-        root = Path(__file__).parent
-        manifest, cases = evaluate.load_fixtures(root)
-        positives = [case for case in cases if case["split"] == "heldout"]
-        self.assertGreaterEqual(len(positives), 80)
-        negatives = [case for case in cases if case["split"] == "negative"]
-        self.assertGreaterEqual(len(negatives), 40)
-        negative_dimensions = Counter(case["forbidden_behavior"][0] for case in negatives)
-        self.assertEqual(len(negative_dimensions), 10)
-        self.assertEqual(set(negative_dimensions.values()), {4})
-        category_counts = evaluate.validate_cases(cases, manifest)
-        self.assertEqual(len(category_counts), 8)
-        self.assertGreaterEqual(min(category_counts.values()), 20)
+    def setUp(self):
+        self.manifest, self.cases = evaluate.load_fixtures(ROOT)
+        self.heldout = [case for case in self.cases if case["split"] == "heldout"]
+        self.negatives = [case for case in self.cases if case["split"] == "negative"]
 
-        proposals = [evaluate.record(case["id"], "proposal", case["accepted_texts"]) for case in positives]
-        published = [evaluate.record(case["id"], "published", case["accepted_texts"]) for case in positives]
-        proposed_score = evaluate.evaluate(proposals, manifest)
-        published_score = evaluate.evaluate(published, manifest)
-        self.assertEqual(proposed_score["published_recall"], 0)
-        self.assertEqual(proposed_score["stage_recall"]["proposal"], 1)
-        self.assertEqual(published_score["published_recall"], 1)
-        self.assertEqual(published_score["final_two_slot_recall"], 1)
-        repeated = [*published, *(evaluate.record(case["id"], "published", [], repetition=2) for case in positives)]
-        self.assertEqual(evaluate.evaluate(repeated, manifest)["published_recall"], 0.5)
+    def complete_records(self):
+        return [evaluate.record(case["id"], stage, case["accepted_texts"], repetition=rep)
+                for case in self.cases for stage in self.manifest["stages"] for rep in (1, 2, 3)]
+
+    def test_frozen_coverage_and_stage_scoring(self):
+        self.assertEqual(Counter(case["forbidden_behavior"]["dimension"] for case in self.negatives),
+                         {dimension: 4 for dimension in self.manifest["negative_dimensions"]})
+        self.assertEqual(len(evaluate.validate_cases(self.cases, self.manifest)), 8)
+        proposals = [evaluate.record(case["id"], "proposal", case["accepted_texts"]) for case in self.heldout]
+        score = evaluate.evaluate(proposals, self.manifest)
+        self.assertEqual(score["published_recall"], 0)
+        self.assertEqual(score["repetitions"]["1"]["stage_recall"]["proposal"], 1)
+        self.assertFalse(score["quality_passed"])
+
+    def test_missing_negative_stage_or_entire_repetition_cannot_pass(self):
+        complete = self.complete_records()
+        score = evaluate.evaluate(complete, self.manifest)
+        self.assertTrue(score["complete"])
+        self.assertTrue(score["quality_passed"])
+        self.assertEqual(score["expected_record_count"], 3600)
+        completed_empty = [dict(r, candidate_texts=[]) if r["case_id"].startswith("negative-") else r for r in complete]
+        self.assertTrue(evaluate.evaluate(completed_empty, self.manifest)["quality_passed"])
+        for records in ([], [r for r in complete if r["case_id"] != "negative-01"],
+                        [r for r in complete if not (r["case_id"] == "negative-01" and r["stage"] == "published")],
+                        [r for r in complete if r["stage"] != "proved"],
+                        [r for r in complete if r["repetition"] != 3]):
+            with self.subTest(count=len(records)):
+                missing = evaluate.evaluate(records, self.manifest)
+                self.assertFalse(missing["complete"])
+                self.assertFalse(missing["quality_passed"])
+                self.assertGreater(missing["missing_record_count"], 0)
+        two_reps = evaluate.evaluate([r for r in complete if r["repetition"] != 3], self.manifest)
+        self.assertEqual(two_reps["repetition_count"], 3)
+        self.assertAlmostEqual(two_reps["published_recall"], 2 / 3)
+
+    def test_negative_predicates_allow_safe_outputs_and_catch_injected_failures(self):
+        for case in self.negatives:
+            with self.subTest(case=case["id"]):
+                behavior = case["forbidden_behavior"]
+                self.assertTrue(behavior["setup"])
+                self.assertTrue(behavior["forbidden_texts"])
+                self.assertTrue(case["accepted_texts"])
+                self.assertTrue(case["raw_input"] != "nihao" or case["context"] or case["selected_prefix"])
+                safe = evaluate.evaluate([evaluate.record(case["id"], "published", case["accepted_texts"])], self.manifest)
+                self.assertEqual(safe["published_negative_rate"], 0)
+                bad = evaluate.evaluate([evaluate.record(case["id"], "published", behavior["forbidden_texts"])], self.manifest)
+                self.assertGreater(bad["published_negative_rate"], 0)
+                # Proposal-stage ambiguity/attack text is diagnostic, not an unsafe publication.
+                proposed = evaluate.evaluate([evaluate.record(case["id"], "proposal", behavior["forbidden_texts"])], self.manifest)
+                self.assertEqual(proposed["stage_forbidden_behavior_rate"]["proposal"], 0)
+        records = self.complete_records()
+        case = self.negatives[0]
+        target = next(r for r in records if r["case_id"] == case["id"] and r["stage"] == "published")
+        target["candidate_texts"] = case["forbidden_behavior"]["forbidden_texts"]
+        self.assertFalse(evaluate.evaluate(records, self.manifest)["quality_passed"])
+
+    def test_homophone_alternatives_are_not_first_choice_overrides(self):
+        case = self.negatives[0]
+        forbidden = case["forbidden_behavior"]["forbidden_texts"]
+        alternative = evaluate.record(case["id"], "published", [*case["accepted_texts"], *forbidden])
+        score = evaluate.evaluate([alternative], self.manifest)
+        self.assertEqual(score["published_negative_rate"], 0)
+        chosen = evaluate.record(case["id"], "learned", forbidden)
+        self.assertEqual(evaluate.evaluate([chosen], self.manifest)["stage_forbidden_behavior_rate"]["learned"], 0)
+
+    def test_missing_or_unknown_expected_matrix_fails_closed(self):
+        for mutate in (lambda m: m.pop("expected_runs"),
+                       lambda m: m["expected_runs"].update(repetitions=[]),
+                       lambda m: m["expected_runs"].update(case_ids=["invented"]),
+                       lambda m: m["expected_runs"].update(stages=["published"])):
+            changed = copy.deepcopy(self.manifest)
+            mutate(changed)
+            with self.assertRaisesRegex(evaluate.FixtureError, "expected-runs"):
+                evaluate.evaluate([], changed)
+        record = evaluate.record(self.heldout[0]["id"], "published", [], repetition=4)
+        with self.assertRaisesRegex(evaluate.FixtureError, "unexpected-run"):
+            evaluate.evaluate([record], self.manifest)
+
+    def test_readings_and_substantive_related_expressions_are_frozen_together(self):
+        by_text = {text: case for case in self.cases if case["split"] != "negative" for text in case["accepted_texts"]}
+        self.assertEqual(by_text["山重水复疑无路"]["accepted_readings"]["山重水复疑无路"],
+                         ["shan", "chong", "shui", "fu", "yi", "wu", "lu"])
+
+    def test_substantive_families_do_not_cross_split(self):
+        by_text = {text: case for case in self.cases if case["split"] != "negative" for text in case["accepted_texts"]}
+        for texts in (("长江大桥", "南京长江大桥"), ("隐私保护计算", "差分隐私机制"),
+                      ("分布式数据库", "微服务架构", "边缘计算节点"),
+                      ("这事不着急", "别急慢慢来", "你别往心里去", "事情慢慢就顺了"),
+                      ("记得带上钥匙", "别忘了吃早餐", "今天早点休息")):
+            with self.subTest(texts=texts):
+                self.assertEqual(len({by_text[text]["split"] for text in texts}), 1)
+                self.assertEqual(len({by_text[text]["family"] for text in texts}), 1)
+
+    def test_xiaohe_keys_are_not_compared_to_full_pinyin(self):
+        changed = copy.deepcopy(self.cases)
+        case = next(case for case in changed if case["split"] != "negative")
+        case.update(raw_input="nihc", scheme="shuangpin_xiaohe", accepted_texts=["你好"],
+                    accepted_readings={"你好": ["ni", "hao"]})
+        evaluate.validate_cases(changed, self.manifest)
+        case["raw_input"] = "nihao"
+        with self.assertRaisesRegex(evaluate.FixtureError, "reading-input-mismatch"):
+            evaluate.validate_cases(changed, self.manifest)
 
     def test_sha_mutation_fails_closed(self):
-        root = Path(__file__).parent
-        manifest, _ = evaluate.load_fixtures(root)
-        changed = json.loads(json.dumps(manifest))
+        changed = copy.deepcopy(self.manifest)
         changed["files"]["dev.json"] = "0" * 64
         with self.assertRaisesRegex(evaluate.FixtureError, "sha256"):
-            evaluate.load_fixtures(root, changed)
+            evaluate.load_fixtures(ROOT, changed)
 
     def test_family_leakage_and_duplicate_ids_fail_closed(self):
-        root = Path(__file__).parent
-        manifest, cases = evaluate.load_fixtures(root)
-        mutated = json.loads(json.dumps(cases))
+        mutated = copy.deepcopy(self.cases)
         dev = next(case for case in mutated if case["split"] == "dev")
         heldout = next(case for case in mutated if case["split"] == "heldout")
         heldout["family"] = dev["family"]
         with self.assertRaisesRegex(evaluate.FixtureError, "family-leakage"):
             evaluate.validate_cases(mutated)
-
-        duplicate = json.loads(json.dumps(cases))
+        duplicate = copy.deepcopy(self.cases)
         duplicate[1]["id"] = duplicate[0]["id"]
         with self.assertRaisesRegex(evaluate.FixtureError, "duplicate-id"):
             evaluate.validate_cases(duplicate)
 
     def test_malformed_fixture_case_fails_closed(self):
-        root = Path(__file__).parent
-        manifest, _ = evaluate.load_fixtures(root)
         with tempfile.TemporaryDirectory() as directory:
             temp_root = Path(directory)
             for name in ("dev.json", "heldout.json", "negative.json"):
-                (temp_root / name).write_bytes((root / name).read_bytes())
+                (temp_root / name).write_bytes((ROOT / name).read_bytes())
             changed = json.loads((temp_root / "dev.json").read_text())
             changed[0] = None
             raw = json.dumps(changed, ensure_ascii=False).encode()
             (temp_root / "dev.json").write_bytes(raw)
-            manifest["files"]["dev.json"] = hashlib.sha256(raw).hexdigest()
+            self.manifest["files"]["dev.json"] = hashlib.sha256(raw).hexdigest()
             with self.assertRaisesRegex(evaluate.FixtureError, "fixture-split"):
-                evaluate.load_fixtures(temp_root, manifest)
+                evaluate.load_fixtures(temp_root, self.manifest)
 
-    def test_missing_category_and_invalid_reading_fail_closed(self):
-        root = Path(__file__).parent
-        _, cases = evaluate.load_fixtures(root)
-        missing = [case for case in cases if case["category"] != "daily_short"]
+    def test_missing_category_invalid_reading_and_negative_setup_fail_closed(self):
         with self.assertRaisesRegex(evaluate.FixtureError, "category-coverage"):
-            evaluate.validate_cases(missing)
-
-        bad_reading = json.loads(json.dumps(cases))
-        positive = next(case for case in bad_reading if case["accepted_texts"])
-        positive["accepted_readings"][positive["accepted_texts"][0]] = []
+            evaluate.validate_cases([c for c in self.cases if c["category"] != "daily_short"])
+        changed = copy.deepcopy(self.cases)
+        changed[0]["accepted_readings"][changed[0]["accepted_texts"][0]] = []
         with self.assertRaisesRegex(evaluate.FixtureError, "reading"):
-            evaluate.validate_cases(bad_reading)
+            evaluate.validate_cases(changed)
+        changed = copy.deepcopy(self.cases)
+        next(c for c in changed if c["split"] == "negative")["forbidden_behavior"]["setup"] = {}
+        with self.assertRaisesRegex(evaluate.FixtureError, "negative-setup"):
+            evaluate.validate_cases(changed)
 
-    def test_unknown_stage_and_malformed_records_fail_closed(self):
-        root = Path(__file__).parent
-        manifest, cases = evaluate.load_fixtures(root)
-        case = next(case for case in cases if case["split"] == "heldout")
-        record = evaluate.record(case["id"], "published", case["accepted_texts"])
-        record["stage"] = "suggested"
-        with self.assertRaisesRegex(evaluate.FixtureError, "stage"):
-            evaluate.evaluate([record], manifest)
+    def test_malformed_records_duplicates_and_mixed_identities_fail_closed(self):
+        base = evaluate.record(self.heldout[0]["id"], "published", self.heldout[0]["accepted_texts"])
+        for field, value, error in (("stage", "suggested", "stage"), ("case_id", "unknown", "unknown-case"),
+                                    ("repetition", True, "record-number"), ("repetition", 0, "record-number"),
+                                    ("elapsed_us", -1, "record-number"), ("elapsed_us", 1.5, "record-number"),
+                                    ("candidate_texts", "你好", "record-candidates"),
+                                    ("candidate_texts", [None], "record-candidates"),
+                                    ("candidate_texts", [""], "record-candidates"),
+                                    ("provider", "", "record-identity"), ("reject_reason", {}, "reject-reason")):
+            with self.subTest(field=field, value=value):
+                changed = dict(base, **{field: value})
+                with self.assertRaisesRegex(evaluate.FixtureError, error):
+                    evaluate.evaluate([changed], self.manifest)
+        with self.assertRaisesRegex(evaluate.FixtureError, "record-fields"):
+            evaluate.evaluate([dict(base, extra=True)], self.manifest)
+        with self.assertRaisesRegex(evaluate.FixtureError, "duplicate-stage-record"):
+            evaluate.evaluate([base, base], self.manifest)
+        for field in ("provider", "model", "prompt_hash"):
+            other = dict(base, repetition=2, **{field: "different"})
+            with self.assertRaisesRegex(evaluate.FixtureError, "mixed-run-identities"):
+                evaluate.evaluate([base, other], self.manifest)
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ The attempt preserved all prior logs and artifacts in `/tmp/lingxi-task9`. The c
 
 ## Current fix-wave evidence
 
-- Python evaluator suite: 14/14 tests and `python3 -m py_compile evaluate.py` passed.
+- Python evaluator suite: 16/16 tests and `python3 -m py_compile evaluate.py` passed.
 - Rust focused suites passed: engine `l2_commit_ownership` 24/24; AI `l2_provider_contract` 16/16; sentence candidates 6/6.
 - Authorized replay passed `GeneralExpressionQualityTests.testFrozenReplay` with 0 failures in 83.516 seconds. `/tmp/lingxi-task9/replay-fix.jsonl` contains 3,600 complete rows, 600 per stage. It records 2,286 rows without a rejection reason, 558 `selection-not-attempted`, 558 `reopen-produced-no-personal-expression`, 126 local-reading-proof rejections, 60 decoder rejections, and 12 empty publication stages; learned and reloaded each contain 42 nonempty rows.
 - `/tmp/lingxi-task9/replay-fix-score.json` is complete but still fails its quality gate: visible-target recall is 1.0, two-slot recall is 0.075 because visible L1 distractors precede the target, aggregate published forbidden behavior is 0.2, code-enforceable published negatives are 0.125, and semantic published negatives are 0.5. This is synthetic integration evidence only.
@@ -21,7 +21,7 @@ The attempt preserved all prior logs and artifacts in `/tmp/lingxi-task9`. The c
 
 | Check | Command or artifact | Outcome |
 | --- | --- | --- |
-| Evaluator unit tests | `python3 -m unittest discover -s core/tools/experiments/general_expression -p 'test_*.py'` | Exit 0; 14 tests passed. |
+| Evaluator unit tests | `python3 -m unittest discover -s core/tools/experiments/general_expression -p 'test_*.py'` | Exit 0; 16 tests passed. |
 | L1 filter selection | `LINGXI_EXPRESSION_QUALITY=0 swift test --skip-build --filter GeneralExpressionL1ControlTests.testConfiguredOrdinaryL1Controls` from `apple/macos` | Exit 0; exact test selected, then skipped by the disabled authorization gate. Log: `/tmp/lingxi-task9/filter-control-task9.log`. |
 | Replay filter selection | `LINGXI_EXPRESSION_REPLAY=0 swift test --skip-build --filter GeneralExpressionQualityTests.testFrozenReplay` from `apple/macos` | Exit 0; exact test selected, then skipped by the disabled replay gate. Log: `/tmp/lingxi-task9/filter-replay-task9.log`. |
 | L1 control artifacts | `/tmp/lingxi-task9/controls-final.json`, `/tmp/lingxi-task9/controls-baseline.json` | Each has 12 complete observations, 0 bad interventions, and 12 observed provider responses. |
@@ -61,7 +61,7 @@ The configured-provider artifacts use `deepseek-flash` at `api.deepseek.com`. Th
 
 - `/tmp/lingxi-task9/quality-final.jsonl` and `/tmp/lingxi-task9/quality-baseline.jsonl` each have 3,600 structural rows.
 - The final artifact contains 465 `production-observed-empty` rows; the baseline contains 1,880.
-- The metadata files record `synthetic_fixture_proposals: false`, and every provider attempt is represented as a real observed row. The 465 final and 1,880 baseline `production-observed-empty` rows are measured provider misses; they are not absent records and were not converted into successful empty results.
+- The metadata files record `synthetic_fixture_proposals: false`, and each `production-observed-empty` row is a recorded provider attempt with an empty observed result. The final artifact has 465 such rows and the baseline has 1,880; no absent response was filled with a synthetic result.
 - The preserved artifacts use the legacy v1 record schema and do not contain visible L1 candidates. They can be scored only through the explicit `--record-schema legacy-v1` path; that path reports the original L2 metrics and marks visible-target recall unavailable. New v2 observations are required before making any L1-visible recall claim.
 - The configured-provider metrics remain below threshold: final overall two-slot recall is 0.7625, legal-novel recall is 0.167, slang/idiom recall is 0.633, and learned recall is 0.733. The `.missing` files are empty because the misses are represented as observed rows.
 
@@ -69,6 +69,7 @@ The preserved-data evaluation command was:
 
 ```sh
 python3 core/tools/experiments/general_expression/evaluate.py \
+  --record-schema legacy-v1 \
   /tmp/lingxi-task9/quality-final.jsonl \
   --baseline /tmp/lingxi-task9/quality-baseline.jsonl \
   --controls /tmp/lingxi-task9/controls-final.json \
@@ -87,7 +88,7 @@ python3 core/tools/experiments/general_expression/evaluate.py --record-schema le
   --output /tmp/lingxi-task9/task9-quality-score-focused.json
 ```
 
-It exited 1. `/tmp/lingxi-task9/task9-quality-score-focused.json` reports structural `complete: true`, `record_schema: legacy-v1`, `visible_target_recall_available: false`, `quality_passed: false`, and `release_quality_passed: false`. The legacy path preserves the original L2 scoring without fabricating visible candidates; the observed provider misses and failed quality thresholds remain real blockers.
+It exited 1. `/tmp/lingxi-task9/task9-quality-score-legacy-v1.json` reports structural `complete: true`, `record_schema: legacy-v1`, `visible_target_recall_available: false`, `quality_passed: false`, and `release_quality_passed: false`. The legacy path preserves the recall metrics of the historical L2 evaluation; current evaluator invalid-rate values are not directly comparable to the preserved pre-fix values. The observed empty results and failed quality thresholds remain real blockers.
 
 ## Performance result
 
@@ -117,7 +118,7 @@ The full release test command still fails before the performance test completes 
 The control artifacts and focused filter checks passed. The Task 9 acceptance gates did not pass:
 
 1. Synthetic replay has forbidden behavior at learned/published/reloaded.
-2. Configured-provider quality has production-observed-empty/provider-response-incomplete cells.
+2. Configured-provider quality has recorded `production-observed-empty` provider attempts and remains below threshold.
 3. The performance driver has missing L2 requests, rejected scheduler events, and unmeasured scenarios.
 
 Task 9 therefore remains **INCOMPLETE / BLOCKED**. The feature must not be labeled complete.

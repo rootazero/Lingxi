@@ -10,7 +10,7 @@ Task 9 remains incomplete. This report now includes the controller’s bounded f
 
 ## Current fix-wave evidence
 
-- Python evaluator suite passed 14/14 and `python3 -m py_compile evaluate.py` passed.
+- Python evaluator suite passed 16/16 and `python3 -m py_compile evaluate.py` passed.
 - Rust focused suites passed: engine `l2_commit_ownership` 24/24; AI `l2_provider_contract` 16/16; sentence candidates 6/6.
 - Authorized `GeneralExpressionQualityTests.testFrozenReplay` passed with 0 failures in 83.516 seconds. `/tmp/lingxi-task9/replay-fix.jsonl` contains 3,600 complete rows, 600 per stage. Reject reasons are: 558 `selection-not-attempted`, 558 `reopen-produced-no-personal-expression`, 126 local-reading-proof rejections, 60 decoder rejections, and 12 empty publication stages; learned and reloaded each have 42 nonempty rows.
 - `/tmp/lingxi-task9/replay-fix-score.json` is complete but fails the quality gate: visible-target recall is 1.0, two-slot recall is 0.075 because visible L1 distractors precede the target, aggregate published forbidden behavior is 0.2, code-enforceable published negatives are 0.125, and semantic published negatives are 0.5. This is synthetic integration evidence only.
@@ -27,7 +27,7 @@ Task 9 remains incomplete. This report now includes the controller’s bounded f
   python3 -m unittest discover -s core/tools/experiments/general_expression -p 'test_*.py'
   ```
 
-  Result: exit 0; 14 tests passed.
+  Result: exit 0; 16 tests passed.
 
 - Exact L1 control filter, run without authorization and with the existing build:
 
@@ -77,8 +77,18 @@ Task 9 remains incomplete. This report now includes the controller’s bounded f
     --output /tmp/lingxi-task9/task9-quality-score-focused.json
   ```
 
-  The preserved JSONL files use the legacy v1 record schema and do not contain visible L1 candidates. Their historical L2 scores must be reproduced through the explicit compatibility path `--record-schema legacy-v1`; that output marks `visible_target_recall_available: false` rather than fabricating a visible candidate list. New v2 observations are required for any visible-target recall claim.
+  The historical JSONL files were re-scored with the explicit legacy compatibility mode, without overwriting the preserved output:
 
+```sh
+python3 core/tools/experiments/general_expression/evaluate.py --record-schema legacy-v1 \
+  /tmp/lingxi-task9/quality-final.jsonl \
+  --baseline /tmp/lingxi-task9/quality-baseline.jsonl \
+  --controls /tmp/lingxi-task9/controls-final.json \
+  --baseline-controls /tmp/lingxi-task9/controls-baseline.json \
+  --output /tmp/lingxi-task9/task9-quality-score-legacy-v1.json
+```
+
+The command exited 1. The new output reports `record_schema: legacy-v1`, `visible_target_recall_available: false`, `complete: true`, `quality_passed: false`, and `release_quality_passed: false`. Recall metrics match the preserved historical L2 evaluation; current evaluator invalid-rate values are not directly comparable to the pre-fix artifact.
 
 - The historical status ledger records process-level outcomes, not semantic approval: `/tmp/lingxi-task9/status` records `controls-final 0`, `controls-baseline 0`, `replay-baseline5 0`, `replay-final7 0`, `quality-baseline4 0`, `quality-final5 0`, and `performance-release-target2 0`, while `performance-final 1` and `swift-full-verified 1` remain failures. These entries are reported with their artifact results below and are not reinterpreted as feature success.
 
@@ -117,8 +127,8 @@ The configured-provider artifacts use model `deepseek-flash` at host `api.deepse
 
 - `/tmp/lingxi-task9/quality-final.jsonl` has 3,600 structural rows, including 465 rows with `reject_reason: production-observed-empty`.
 - `/tmp/lingxi-task9/quality-baseline.jsonl` has 3,600 structural rows, including 1,880 rows with `reject_reason: production-observed-empty`.
-- `/tmp/lingxi-task9/quality-final.jsonl.metadata.json` and `/tmp/lingxi-task9/quality-baseline.jsonl.metadata.json` record `synthetic_fixture_proposals: false` and complete expected matrices. The observed-empty rows are real configured-provider misses, not fabricated or silently converted to empty successful results.
-- The configured-provider artifacts are therefore structurally complete but quality evidence is incomplete and below threshold: final overall two-slot recall is 0.7625, legal-novel recall is 0.167, slang/idiom recall is 0.633, and learned recall is 0.733. The `.missing` files are empty because the misses are represented as observed rows.
+- The `/tmp/lingxi-task9/quality-final.jsonl.metadata.json` and `/tmp/lingxi-task9/quality-baseline.jsonl.metadata.json` files record `synthetic_fixture_proposals: false` and complete expected matrices. The `production-observed-empty` rows are recorded provider attempts with empty observed results; they were not fabricated or silently converted to successful empty results.
+- The configured-provider artifacts are structurally complete but quality evidence is below threshold: final overall two-slot recall is 0.7625, legal-novel recall is 0.167, slang/idiom recall is 0.633, and learned recall is 0.733. The `.missing` files are empty because the rows are represented in the JSONL artifacts.
 
 The configured-provider quality result therefore remains failed closed. The comparison’s control summaries are complete with zero bad interventions, but that does not override the observed provider misses or the failed quality gate.
 

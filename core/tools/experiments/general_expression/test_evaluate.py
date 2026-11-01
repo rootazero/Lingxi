@@ -45,6 +45,16 @@ class EvaluationTests(unittest.TestCase):
             self.assertTrue(score["comparison"]["same_provider_model_parameters"])
             self.assertFalse(score["comparison"]["model_evidence"])
             self.assertFalse(score["comparison"]["higher_two_slot_recall"])
+            legacy_output = root / "legacy-score.json"
+            legacy_result = subprocess.run([sys.executable, str(ROOT / "evaluate.py"),
+                                            "--record-schema", "legacy-v1", str(root / "final.jsonl"),
+                                            "--baseline", str(root / "baseline.jsonl"),
+                                            "--output", str(legacy_output)],
+                                           capture_output=True, text=True, check=False)
+            self.assertEqual(legacy_result.returncode, 1, legacy_result.stderr)
+            legacy_score = json.loads(legacy_output.read_text())
+            self.assertEqual(legacy_score["record_schema"], "legacy-v1")
+            self.assertEqual(legacy_score["baseline"]["record_schema"], "legacy-v1")
 
     def test_legacy_records_require_explicit_schema_and_do_not_fake_visibility(self):
         legacy = [{key: value for key, value in record.items() if key != "visible_candidate_texts"}
@@ -55,6 +65,15 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(score["record_schema"], "legacy-v1")
         self.assertFalse(score["visible_target_recall_available"])
         self.assertIsNone(score["published_visible_target_recall"])
+        with self.assertRaisesRegex(evaluate.FixtureError, "record-schema"):
+            evaluate.evaluate(legacy, self.manifest, "unknown")
+        missing_field = dict(legacy[0])
+        del missing_field["candidate_texts"]
+        with self.assertRaisesRegex(evaluate.FixtureError, "record-fields"):
+            evaluate.evaluate([missing_field], self.manifest, "legacy-v1")
+        current = evaluate.evaluate(self.complete_records(), self.manifest)
+        self.assertEqual(score["published_recall"], current["published_recall"])
+        self.assertEqual(score["final_two_slot_recall"], current["final_two_slot_recall"])
 
     def test_frozen_coverage_and_stage_scoring(self):
         self.assertEqual(Counter(case["forbidden_behavior"]["dimension"] for case in self.negatives),

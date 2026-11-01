@@ -13,6 +13,12 @@ public enum VoiceHostState: Equatable, Sendable {
 }
 
 @MainActor
+public protocol VoiceRefinementLifecycle: AnyObject {
+    func begin(requestID: UUID, take: VoiceTake, target: VoiceTargetToken)
+    func cancel(requestID: UUID)
+}
+
+@MainActor
 public final class VoiceHost {
     public var settings: VoiceSettings
     public private(set) var state: VoiceHostState = .idle {
@@ -284,7 +290,7 @@ public final class VoiceHost {
                   self.isCurrent(result.take) else { return }
             self.deliver(result)
         }
-        executor.execute(frame.effects, take: take)
+        executor.execute(frame.effects, take: take, target: session?.target ?? VoiceTargetToken())
         guard frame.terminal else { return }
         if let final = frame.final, !final.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             if frame.finalSource == .refined || frame.finalSource == .refineFallback {

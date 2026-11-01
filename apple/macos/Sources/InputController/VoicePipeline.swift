@@ -1,5 +1,6 @@
 import AVFAudio
 import AppKit
+import CloudAI
 import Foundation
 import InputMethodKit
 import LingxiVoiceHost
@@ -18,15 +19,25 @@ public final class VoicePipeline: NSObject {
     )
     public let settingsStore: VoiceSettingsStore
     public let targetAdapter: VoicePipelineTargetAdapter
+    public private(set) var refinementRouter: VoiceRefinementRouter?
     private let modelController: SpeechModelController?
+    private let cloudSettingsStore: CloudAISettingsStore?
+    private let routeSettingsStore: L2SettingsStore?
     private let overlayPresentation: VoiceOverlayPresentation
     private let openPreferences: (VoicePipeline) -> Void
+    private var routeProvider: ProviderPolicy = .local
+    private var routeAIEnabled = false
+    private var routeConfigurationRevision: UInt64 = 0
+    private var cloudTransportSignature: String?
 
     public init(
         host: VoiceHost,
         settingsStore: VoiceSettingsStore,
         targetAdapter: VoicePipelineTargetAdapter = VoicePipelineTargetAdapter(),
         modelController: SpeechModelController? = nil,
+        refinementRouter: VoiceRefinementRouter? = nil,
+        cloudSettingsStore: CloudAISettingsStore? = nil,
+        routeSettingsStore: L2SettingsStore? = nil,
         overlayPresentation: VoiceOverlayPresentation = .normal,
         openPreferences: @escaping (VoicePipeline) -> Void = { pipeline in
             PreferencesWindowController.shared.configureVoice(pipeline: pipeline)
@@ -37,10 +48,14 @@ public final class VoicePipeline: NSObject {
         self.settingsStore = settingsStore
         self.targetAdapter = targetAdapter
         self.modelController = modelController
+        self.refinementRouter = refinementRouter
+        self.cloudSettingsStore = cloudSettingsStore
+        self.routeSettingsStore = routeSettingsStore
         self.overlayPresentation = overlayPresentation
         self.openPreferences = openPreferences
         super.init()
         overlay.setPlacement(host.settings.overlayPlacement)
+        refreshRefinementRoute(loadPolicy: false)
     }
 
     public convenience init(
@@ -58,6 +73,17 @@ public final class VoicePipeline: NSObject {
         let output = IMKVoiceTextOutput(client: targetAdapter, environment: environment)
         let capture = AudioCapture()
         let modelController = SpeechModelController()
+        let cloudSettingsStore = CloudAISettingsStore()
+        let routeSettingsStore = L2SettingsStore()
+        let cloudConfiguration = (try? cloudSettingsStore.load().configuration())
+            ?? (try! CloudAIConfiguration())
+        let router = VoiceRefinementRouter(
+            local: FoundationVoiceRefinementProvider(),
+            cloudTransport: CloudRewriteTransport(
+                configuration: cloudConfiguration,
+                settingsStore: cloudSettingsStore
+            )
+        )
         let host = VoiceHost(
             bridge: try RustVoiceBridge(),
             capture: capture,
@@ -65,15 +91,19 @@ public final class VoicePipeline: NSObject {
             environment: environment,
             output: output,
             clock: VoicePipelineClock(),
-            refiner: FoundationVoiceRefinementProvider(),
+            refiner: router,
             settings: settings
         )
         self.init(
             host: host,
             settingsStore: settingsStore,
             targetAdapter: targetAdapter,
-            modelController: modelController
+            modelController: modelController,
+            refinementRouter: router,
+            cloudSettingsStore: cloudSettingsStore,
+            routeSettingsStore: routeSettingsStore
         )
+        update(settings: settings)
         PreferencesWindowController.shared.configureVoice(pipeline: self)
     }
 
@@ -84,9 +114,11 @@ public final class VoicePipeline: NSObject {
     public func deactivate() {
         host.cancel()
         targetAdapter.deactivate()
+        refreshRefinementRoute(loadPolicy: false)
     }
 
     public func start() {
+        refreshRefinementRoute()
         guard host.settings.enabled else { return }
         guard host.currentTake == nil else {
             overlay.show()
@@ -115,7 +147,59 @@ public final class VoicePipeline: NSObject {
         canonical.selectedLocaleIdentifier = VoiceSettingsStore.canonicalLocaleIdentifier(settings.selectedLocaleIdentifier)
         host.settings = canonical
         overlay.setPlacement(canonical.overlayPlacement)
+        refreshRefinementRoute()
         try? settingsStore.save(canonical)
+    }
+
+    public func updateRoute(
+        provider: ProviderPolicy,
+        aiEnabled: Bool,
+        configurationRevision: UInt64
+    ) {
+        routeProvider = provider
+        routeAIEnabled = aiEnabled
+        routeConfigurationRevision = configurationRevision
+        refreshRefinementRoute(loadPolicy: false)
+    }
+
+    private func refreshRefinementRoute(loadPolicy: Bool = true) {
+        guard let router = refinementRouter else { return }
+        if loadPolicy {
+            let settings = (routeSettingsStore ?? L2SettingsStore()).load()
+            routeProvider = settings.provider
+            routeAIEnabled = settings.aiMasterEnabled && settings.l2Enabled
+            routeConfigurationRevision = max(routeConfigurationRevision &+ 1, settings.behaviorRevision)
+        }
+        let cloudSettings = cloudSettingsStore?.load()
+        let cloudConfiguration = cloudSettings.flatMap { try? $0.configuration() }
+        let endpoint = cloudConfiguration?.endpoint ?? CloudAIConfiguration.defaultEndpoint
+        let model = cloudConfiguration?.model ?? CloudAIConfiguration.defaultModel
+        let signature = endpoint + "\n" + model
+        let transport: (any VoiceCloudTransport)?
+        if let cloudSettingsStore, cloudTransportSignature != signature,
+           let cloudConfiguration {
+            transport = CloudRewriteTransportAdapter(CloudRewriteTransport(
+                configuration: cloudConfiguration,
+                settingsStore: cloudSettingsStore
+            ))
+            cloudTransportSignature = signature
+        } else {
+            transport = nil
+        }
+        router.update(
+            state: VoiceRefinementRouteState(
+                voiceEnabled: host.settings.enabled,
+                refinementEnabled: host.settings.refinementEnabled,
+                aiEnabled: routeAIEnabled,
+                provider: routeProvider,
+                configurationRevision: routeConfigurationRevision,
+                secureInputEnabled: targetAdapter.isSecureInputEnabled(),
+                target: targetAdapter.currentTarget(),
+                cloudEndpoint: endpoint,
+                cloudModel: model
+            ),
+            cloudTransport: transport
+        )
     }
 
     public func menuItem() -> NSMenuItem {
@@ -140,7 +224,6 @@ public final class VoicePipeline: NSObject {
     @objc private func showSettingsFromMenu(_ sender: Any?) {
         showSettings()
     }
-
 
     @objc private func startFromMenu(_ sender: Any?) {
         start()

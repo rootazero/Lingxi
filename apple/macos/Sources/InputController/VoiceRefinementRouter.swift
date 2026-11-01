@@ -90,7 +90,7 @@ public struct VoiceRefinementRouteState: Sendable {
 }
 
 @MainActor
-public final class VoiceRefinementRouter: VoiceRefining {
+public final class VoiceRefinementRouter: VoiceRefining, VoiceRefinementLifecycle {
     private struct ActiveRequest {
         let requestID: UUID
         let take: VoiceTake
@@ -142,7 +142,7 @@ public final class VoiceRefinementRouter: VoiceRefining {
     }
 
     private let local: any VoiceRefining
-    private let cloudTransport: any VoiceCloudTransport
+    private var cloudTransport: any VoiceCloudTransport
     private let timeoutSnapshot: TimeoutSnapshot
     private var state: VoiceRefinementRouteState
     private var activeRequest: ActiveRequest?
@@ -171,7 +171,9 @@ public final class VoiceRefinementRouter: VoiceRefining {
         self.init(local: local, cloudTransport: CloudRewriteTransportAdapter(cloudTransport))
     }
 
-    public func update(state: VoiceRefinementRouteState) {
+    public var routeState: VoiceRefinementRouteState { state }
+
+    public func update(state: VoiceRefinementRouteState, cloudTransport: (any VoiceCloudTransport)? = nil) {
         let changedRoute = self.state.voiceEnabled != state.voiceEnabled
             || self.state.refinementEnabled != state.refinementEnabled
             || self.state.aiEnabled != state.aiEnabled
@@ -182,20 +184,27 @@ public final class VoiceRefinementRouter: VoiceRefining {
             || self.state.cloudEndpoint != state.cloudEndpoint
             || self.state.cloudModel != state.cloudModel
         self.state = state
+        if let cloudTransport { self.cloudTransport = cloudTransport }
         timeoutSnapshot.store(state.provider == .cloud ? VoiceRefinementPolicy.cloudTimeout : local.timeout)
-        if changedRoute || !isRouteEnabled(state) {
+        if cloudTransport != nil || changedRoute || !isRouteEnabled(state) {
             invalidateActiveRequest()
         }
     }
 
     public func begin(requestID: UUID, take: VoiceTake, target: VoiceTargetToken) {
         invalidateActiveRequest()
+        guard isRouteEnabled(state), state.target == target else { return }
         activeRequest = ActiveRequest(
             requestID: requestID,
             take: take,
             target: target,
             configurationRevision: state.configurationRevision
         )
+    }
+
+    public func cancel(requestID: UUID) {
+        guard activeRequest?.requestID == requestID else { return }
+        invalidateActiveRequest()
     }
 
     public nonisolated func refine(text: String, locale: Locale, requestID: UUID) async throws -> String {

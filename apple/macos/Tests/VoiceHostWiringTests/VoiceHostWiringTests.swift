@@ -1,5 +1,7 @@
 import AppKit
+import CloudAI
 import Foundation
+import HostSupport
 import LingxiVoiceHost
 import Testing
 @testable import InputController
@@ -47,6 +49,12 @@ final class WiringBridge: VoiceHostBridge {
     func deliver(_ result: VoiceProviderResult) throws -> VoiceFrame { VoiceFrame(take: result.take) }
 }
 
+struct WiringRouteRefiner: VoiceRefining {
+    let timeout: Duration = .milliseconds(750)
+
+    func refine(text: String, locale: Locale, requestID: UUID) async throws -> String { text }
+}
+
 struct WiringClock: VoiceClock {
     var nowMilliseconds: UInt64 { 0 }
     func sleep(milliseconds: UInt64) async {}
@@ -81,6 +89,63 @@ struct VoiceHostWiringTests {
     }
 
     @Test
+    func testProductionPipelineInjectsRouterAndRefreshesUnifiedRoute() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let configStore = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"))
+        let routeStore = L2SettingsStore(configStore: configStore)
+        try routeStore.save(L2Settings(
+            aiMasterEnabled: true,
+            l2Enabled: true,
+            provider: .cloud,
+            behaviorRevision: 17
+        ))
+        let cloudStore = CloudAISettingsStore(configStore: configStore)
+        try cloudStore.save(CloudAISettings(
+            endpoint: "https://api.deepseek.com/v1",
+            model: "deepseek-chat-test",
+            apiKey: "test-key"
+        ))
+        let router = VoiceRefinementRouter(
+            local: WiringRouteRefiner(),
+            cloudTransport: CloudRewriteTransport(
+                configuration: try CloudAIConfiguration(endpoint: "https://api.deepseek.com/v1", model: "deepseek-chat-test"),
+                settingsStore: cloudStore
+            )
+        )
+        let host = VoiceHost(
+            bridge: WiringBridge(), capture: WiringCapture(), provider: WiringProvider(),
+            environment: WiringEnvironment(), output: WiringOutput(), clock: WiringClock(),
+            refiner: router,
+            settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: true)
+        )
+        let pipeline = VoicePipeline(
+            host: host,
+            settingsStore: VoiceSettingsStore(fileURL: directory.appendingPathComponent("voice-settings.json")),
+            targetAdapter: VoicePipelineTargetAdapter(secureInputProvider: { false }),
+            refinementRouter: router,
+            cloudSettingsStore: cloudStore,
+            routeSettingsStore: routeStore,
+            overlayPresentation: .headless
+        )
+
+        #expect(pipeline.refinementRouter === router)
+        pipeline.update(settings: host.settings)
+        #expect(router.routeState.voiceEnabled)
+        #expect(router.routeState.refinementEnabled)
+        #expect(router.routeState.aiEnabled)
+        #expect(router.routeState.provider == .cloud)
+        #expect(router.routeState.configurationRevision >= 17)
+        #expect(!router.routeState.secureInputEnabled)
+        #expect(router.routeState.cloudModel == "deepseek-chat-test")
+
+        pipeline.updateRoute(provider: .local, aiEnabled: false, configurationRevision: 22)
+        #expect(router.routeState.provider == .local)
+        #expect(!router.routeState.aiEnabled)
+        #expect(router.routeState.configurationRevision == 22)
+    }
+
+    @Test
     func testUpdatePreservesAllSettingsAndDisabledStartDoesNotAdmitTake() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -104,6 +169,32 @@ struct VoiceHostWiringTests {
         pipeline.start()
         #expect(host.currentTake == nil)
         #expect(!pipeline.menuItem().isEnabled)
+    }
+
+    @Test
+    func testSettingsViewPreservesNonRefinementFields() {
+        let first = VoiceSettings(
+            enabled: false,
+            selectedLocaleIdentifier: "en-US",
+            refinementEnabled: true,
+            overlayPlacement: .bottomCenter,
+            hotkey: VoiceHotkey(keyCode: 2, modifiers: 4)
+        )
+        let second = VoiceSettings(
+            enabled: true,
+            selectedLocaleIdentifier: "fr_FR",
+            refinementEnabled: false,
+            overlayPlacement: .cursorPreferred,
+            hotkey: .functionGlobe
+        )
+        let view = VoiceSettingsView(settings: first)
+        #expect(view.settings == first)
+        view.update(settings: second)
+        #expect(view.settings.enabled)
+        #expect(view.settings.selectedLocaleIdentifier == "fr-FR")
+        #expect(!view.settings.refinementEnabled)
+        #expect(view.settings.overlayPlacement == .cursorPreferred)
+        #expect(view.settings.hotkey == .functionGlobe)
     }
 
     @Test

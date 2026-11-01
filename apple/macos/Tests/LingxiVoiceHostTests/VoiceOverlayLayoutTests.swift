@@ -5,18 +5,27 @@ import Testing
 
 @MainActor
 struct VoiceOverlayLayoutTests {
-    @Test func cursorPlacementStaysAboveWhenThereIsRoom() {
+    @Test func capsuleIsCompactAndIgnoresCursorAndPlacement() {
         let screen = VoiceScreenFrame(identifier: "main", frame: CGRect(x: 0, y: 0, width: 1200, height: 800), visibleFrame: CGRect(x: 0, y: 0, width: 1200, height: 760))
-        let frame = VoiceOverlayLayout.frame(anchor: VoiceOverlayAnchor(cursorRect: CGRect(x: 580, y: 300, width: 20, height: 20), screen: screen), placement: .cursorPreferred)
-        #expect(frame.minY > 320)
-        #expect(frame.maxY <= screen.visibleFrame.maxY)
+        #expect(VoiceOverlayLayout.capsuleSize == CGSize(width: 220, height: 56))
+        let expected = VoiceOverlayLayout.frame(anchor: VoiceOverlayAnchor(screen: screen), placement: .bottomCenter)
+        for cursor in [CGRect(x: 580, y: 300, width: 20, height: 20), CGRect(x: 30, y: 740, width: 2, height: 20), CGRect(x: -5000, y: -3000, width: 2, height: 20)] {
+            for placement in [VoiceOverlayPlacement.cursorPreferred, .bottomCenter] {
+                let frame = VoiceOverlayLayout.frame(anchor: VoiceOverlayAnchor(cursorRect: cursor, screen: screen), placement: placement)
+                #expect(frame == expected)
+                #expect(frame.midX == screen.visibleFrame.midX)
+                #expect(frame.minY > screen.visibleFrame.minY)
+                #expect(screen.visibleFrame.contains(frame))
+            }
+        }
     }
 
-    @Test func cursorPlacementFallsBelowAndClampsAtScreenEdges() {
-        let screen = VoiceScreenFrame(identifier: "secondary", frame: CGRect(x: 1200, y: 0, width: 800, height: 600), visibleFrame: CGRect(x: 1200, y: 0, width: 800, height: 560))
-        let frame = VoiceOverlayLayout.frame(anchor: VoiceOverlayAnchor(cursorRect: CGRect(x: 1960, y: 520, width: 20, height: 20), screen: screen), placement: .cursorPreferred)
-        #expect(frame.maxX <= screen.visibleFrame.maxX)
-        #expect(frame.maxY <= screen.visibleFrame.maxY)
+    @Test func bottomCenterRespectsSecondaryScreenOrigin() {
+        let screen = VoiceScreenFrame(identifier: "secondary", frame: CGRect(x: 1200, y: -600, width: 800, height: 600), visibleFrame: CGRect(x: 1220, y: -580, width: 780, height: 540))
+        let frame = VoiceOverlayLayout.frame(anchor: VoiceOverlayAnchor(cursorRect: CGRect(x: 1960, y: -80, width: 20, height: 20), screen: screen), placement: .cursorPreferred)
+        #expect(frame.midX == screen.visibleFrame.midX)
+        #expect(frame.minY == screen.visibleFrame.minY + 18)
+        #expect(screen.visibleFrame.contains(frame))
     }
 
     @Test func missingCursorUsesBottomCenterAndWaveformIsBounded() {
@@ -40,12 +49,14 @@ struct VoiceOverlayLayoutTests {
             refiner: nil, settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false)
         )
         let overlay = VoiceOverlayController(host: host, presentation: .headless)
-        for state in [VoiceHostState.preparing, .capturing(preview: "PRIVATE TRANSCRIPT"), .finalizing(preview: "PRIVATE TRANSCRIPT"), .awaitingRefinement, .failed(reason: "Permission denied: open Settings", text: "PRIVATE TRANSCRIPT")] {
+        for state in [VoiceHostState.idle, .preparing, .capturing(preview: "PRIVATE TRANSCRIPT"), .finalizing(preview: "PRIVATE TRANSCRIPT"), .awaitingRefinement, .publishing, .completed(text: "PRIVATE TRANSCRIPT"), .cancelled, .failed(reason: "permission_denied", text: "PRIVATE TRANSCRIPT"), .failed(reason: "model_unavailable", text: nil), .failed(reason: "secure_input", text: nil), .failed(reason: "no_target", text: nil), .failed(reason: "PRIVATE STACK DETAIL", text: "PRIVATE TRANSCRIPT")] {
             host.onStateChange?(state)
             overlay.show()
             let content = try #require(overlay.panel.contentView)
             content.layoutSubtreeIfNeeded()
-            let effect = try #require(content.subviews.first)
+            let effect = try #require(content.subviews.first as? NSVisualEffectView)
+            #expect(effect.frame == content.bounds)
+            #expect(effect.layer?.cornerRadius == VoiceOverlayLayout.capsuleSize.height / 2)
             let stack = try #require(effect.subviews.first as? NSStackView)
             #expect(content.bounds.size == VoiceOverlayLayout.capsuleSize)
             let rows = stack.arrangedSubviews.filter { !$0.isHidden }

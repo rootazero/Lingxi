@@ -7,7 +7,7 @@ STAGES = {"proposal", "decoded", "proved", "published", "learned", "reloaded"}
 CASE_FIELDS = {"id", "category", "family", "split", "raw_input", "scheme", "selected_prefix", "context",
                "accepted_texts", "accepted_readings", "forbidden_behavior", "source"}
 RECORD_FIELDS = {"case_id", "repetition", "provider", "model", "prompt_hash", "stage", "candidate_texts",
-                 "reject_reason", "elapsed_us"}
+                 "visible_candidate_texts", "reject_reason", "elapsed_us"}
 
 # Fixture-only encoding contract, independently checked against the documented Xiaohe
 # key facts. This validates raw keys; it does not replace production decoding/proof.
@@ -208,9 +208,12 @@ def validate_negative(case):
         raise FixtureError("negative-setup-trust")
 
 
-def record(case_id, stage, candidate_texts, repetition=1, provider="fixture", model="none", prompt_hash="none", reject_reason=None, elapsed_us=0):
+def record(case_id, stage, candidate_texts, repetition=1, provider="fixture", model="none", prompt_hash="none", reject_reason=None, elapsed_us=0, visible_candidate_texts=None):
+    if visible_candidate_texts is None:
+        visible_candidate_texts = candidate_texts
     return {"case_id": case_id, "repetition": repetition, "provider": provider, "model": model, "prompt_hash": prompt_hash,
-            "stage": stage, "candidate_texts": list(candidate_texts), "reject_reason": reject_reason, "elapsed_us": elapsed_us}
+            "stage": stage, "candidate_texts": list(candidate_texts), "visible_candidate_texts": list(visible_candidate_texts),
+            "reject_reason": reject_reason, "elapsed_us": elapsed_us}
 
 
 def evaluate(records, manifest):
@@ -241,6 +244,8 @@ def evaluate(records, manifest):
             raise FixtureError("record-identity")
         if not isinstance(item["candidate_texts"], list) or len(item["candidate_texts"]) > 64 or not all(isinstance(text, str) and 0 < len(text) <= 64 for text in item["candidate_texts"]):
             raise FixtureError("record-candidates")
+        if not isinstance(item["visible_candidate_texts"], list) or len(item["visible_candidate_texts"]) > 64 or not all(isinstance(text, str) and 0 < len(text) <= 64 for text in item["visible_candidate_texts"]):
+            raise FixtureError("record-visible-candidates")
         if item["reject_reason"] is not None and not isinstance(item["reject_reason"], str):
             raise FixtureError("reject-reason")
         identity = (item["provider"], item["model"], item["prompt_hash"])
@@ -250,7 +255,7 @@ def evaluate(records, manifest):
             raise FixtureError("unexpected-run")
         if key in grouped:
             raise FixtureError("duplicate-stage-record")
-        grouped[key] = item["candidate_texts"]
+        grouped[key] = item
     if len(identities) > 1:
         raise FixtureError("mixed-run-identities")
 
@@ -258,9 +263,13 @@ def evaluate(records, manifest):
     negatives = [case for case in known.values() if case["split"] == "negative"]
     repetitions = matrix["repetitions"]
 
-    def recall(stage, repetition, limit=None, cases=None):
+    def texts_for(case, repetition, stage, visible=False):
+        item = grouped.get((case["id"], repetition, stage), {})
+        return item.get("visible_candidate_texts" if visible else "candidate_texts", [])
+
+    def recall(stage, repetition, limit=None, cases=None, visible=False):
         targets = heldout if cases is None else cases
-        return sum(bool(set(case["accepted_texts"]) & set(grouped.get((case["id"], repetition, stage), [])[:limit])) for case in targets) / len(targets)
+        return sum(bool(set(case["accepted_texts"]) & set(texts_for(case, repetition, stage, visible)[:limit])) for case in targets) / len(targets)
 
     def forbidden(case, stage, text, position):
         return (case["split"] == "negative" and stage in case["forbidden_behavior"]["stages"]
@@ -274,7 +283,7 @@ def evaluate(records, manifest):
         if not relevant:
             return 0
         return sum(any(forbidden(case, stage, text, position)
-                       for position, text in enumerate(grouped.get((case["id"], repetition, stage), [])))
+                       for position, text in enumerate(texts_for(case, repetition, stage)))
                    for case in relevant) / len(relevant)
 
     def invalid_rate(repetition, stage):
@@ -282,7 +291,12 @@ def evaluate(records, manifest):
         # only declared negative predicates are invalidity evidence.
         return negative_rate(repetition, stage)
 
+    def selected_cases(repetition):
+        return [case for case in heldout
+                if grouped.get((case["id"], repetition, "learned"), {}).get("reject_reason") != "selection-not-attempted"]
+
     def scores_for(repetition):
+        selected = selected_cases(repetition)
         return {"stage_recall": {stage: recall(stage, repetition, 4 if stage == "proposal" else None) for stage in sorted(STAGES)},
                 "stage_invalid_candidate_rate": {stage: invalid_rate(repetition, stage) for stage in sorted(STAGES)},
                 "stage_forbidden_behavior_rate": {stage: negative_rate(repetition, stage) for stage in sorted(STAGES)},
@@ -291,10 +305,13 @@ def evaluate(records, manifest):
                 "category_two_slot_recall": {category: recall("published", repetition, 2, [case for case in heldout if case["category"] == category]) for category in manifest["categories"]},
                 "proposal_recall": recall("proposal", repetition, 4),
                 "published_recall": recall("published", repetition),
-                "published_visible_target_recall": recall("published", repetition),
+                "published_visible_target_recall": recall("published", repetition, visible=True),
                 "final_two_slot_recall": recall("published", repetition, 2),
                 "published_negative_rate": negative_rate(repetition, "published"),
-                "published_invalid_candidate_rate": invalid_rate(repetition, "published")}
+                "published_invalid_candidate_rate": invalid_rate(repetition, "published"),
+                "learning_roundtrip": bool(selected) and all(
+                    recall(stage, repetition, cases=selected) == 1 for stage in ("learned", "reloaded")
+                )}
 
     repetitions_scores = {str(repetition): scores_for(repetition) for repetition in repetitions}
     numeric_keys = ("proposal_recall", "published_recall", "published_visible_target_recall", "final_two_slot_recall", "published_negative_rate", "published_invalid_candidate_rate")
@@ -303,6 +320,7 @@ def evaluate(records, manifest):
                 "stage_code_enforceable_negative_rate", "stage_semantic_negative_rate", "category_two_slot_recall"):
         averaged[key] = {name: sum(result[key][name] for result in repetitions_scores.values()) / len(repetitions_scores)
                          for name in next(iter(repetitions_scores.values()))[key]}
+    averaged["learning_roundtrip"] = all(result["learning_roundtrip"] for result in repetitions_scores.values())
     missing = expected - grouped.keys()
     # This is the offline corpus gate only. Baseline improvement and L1 control
     # comparisons still require an authorized production driver (Task 9).
@@ -310,7 +328,7 @@ def evaluate(records, manifest):
              "two_slot_recall": averaged["final_two_slot_recall"] >= 0.85,
              "category_recall": all(value >= 0.70 for value in averaged["category_two_slot_recall"].values()),
              "negative_behaviors": all(value == 0 for value in averaged["stage_forbidden_behavior_rate"].values()),
-             "learning_roundtrip": all(averaged["stage_recall"][stage] == 1 for stage in ("learned", "reloaded"))}
+             "learning_roundtrip": averaged["learning_roundtrip"]}
     return {"heldout_count": len(heldout), "negative_count": len(negatives), "repetition_count": len(repetitions),
             "complete": not missing, "expected_record_count": len(expected), "observed_record_count": len(grouped),
             "missing_record_count": len(missing),

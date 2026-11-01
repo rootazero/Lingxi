@@ -223,26 +223,24 @@ impl Engine {
                     .iter()
                     .map(|s| pinyin::syllable_id(s).ok_or(L2TokenError::Reading))
                     .collect::<Result<_, _>>()?;
+                if !crate::correction::exact_path_exists(self, self.keys(), &syllables)
+                    .map_err(|_| L2TokenError::Reading)?
+                {
+                    return Err(L2TokenError::Reading);
+                }
                 let lexicon = self.lexicon();
-                let known_word = lexicon.find(&syllables, &candidate.text).is_some();
-                let per_character_readings_match =
-                    candidate
-                        .text
-                        .chars()
-                        .zip(&syllables)
-                        .all(|(character, syllable)| {
-                            lexicon
-                                .find(std::slice::from_ref(syllable), &character.to_string())
-                                .is_some()
-                        });
-                let all_characters_have_known_readings = candidate
+                if lexicon.find(&syllables, &candidate.text).is_some() {
+                    return Ok(syllables);
+                }
+                let (all_characters_have_known_readings, all_readings_match) = candidate
                     .text
                     .chars()
-                    .all(|character| self.character_has_local_reading(character));
-                if !known_word
-                    && all_characters_have_known_readings
-                    && !per_character_readings_match
-                {
+                    .zip(&syllables)
+                    .map(|(character, syllable)| self.character_reading_match(character, *syllable))
+                    .fold((true, true), |(all_known, all_match), (known, matches)| {
+                        (all_known && known, all_match && matches)
+                    });
+                if all_characters_have_known_readings && !all_readings_match {
                     return Err(L2TokenError::Reading);
                 }
                 Ok(syllables)
@@ -399,13 +397,22 @@ impl Engine {
         }
     }
 
-    fn character_has_local_reading(&self, character: char) -> bool {
+    fn character_reading_match(&self, character: char, syllable: u16) -> (bool, bool) {
         let text = character.to_string();
-        (0..pinyin::SYLLABLE_COUNT as u16).any(|syllable| {
-            self.lexicon()
-                .find(std::slice::from_ref(&syllable), &text)
+        let mut has_local_reading = false;
+        for candidate in 0..pinyin::SYLLABLE_COUNT as u16 {
+            if self
+                .lexicon()
+                .find(std::slice::from_ref(&candidate), &text)
                 .is_some()
-        })
+            {
+                has_local_reading = true;
+                if candidate == syllable {
+                    return (true, true);
+                }
+            }
+        }
+        (has_local_reading, false)
     }
 
     pub fn validate_l2_continuation_suffix(

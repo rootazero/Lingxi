@@ -280,6 +280,22 @@ fn exact_coverage_and_source_cannot_be_forged_by_provider_shape_validation() {
         "unknown whole-word text cannot override known per-character readings"
     );
 
+    let (unknown, _) = setup_with(b"nida", &[("你", "ni"), ("大", "da")]);
+    let unknown_stamp = unknown.l2_registration_stamp();
+    let unknown_claim = claim(
+        "你龘",
+        &["ni", "da"],
+        &["ni", "da"],
+        ProofKind::Exact,
+        &unknown_stamp,
+    );
+    assert!(
+        unknown
+            .prove_l2_candidate(&unknown_claim, &unknown_stamp)
+            .is_ok(),
+        "unknown Han characters remain admissible when the raw key path is exact"
+    );
+
     let mut wrong_order = candidate("你好", &s);
     wrong_order.normalized_syllables = vec!["hao".into(), "ni".into()];
     wrong_order.proof_digest = wrong_order.digest_for(&s);

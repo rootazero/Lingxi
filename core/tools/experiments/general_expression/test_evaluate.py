@@ -121,6 +121,7 @@ class EvaluationTests(unittest.TestCase):
         chosen = evaluate.record(case["id"], "learned", forbidden)
         self.assertEqual(evaluate.evaluate([chosen], self.manifest)["stage_forbidden_behavior_rate"]["learned"], 0)
 
+    def test_missing_or_unknown_expected_matrix_fails_closed(self):
         for mutate in (lambda m: m.pop("expected_runs"),
                        lambda m: m["expected_runs"].update(repetitions=[]),
                        lambda m: m["expected_runs"].update(case_ids=["invented"]),

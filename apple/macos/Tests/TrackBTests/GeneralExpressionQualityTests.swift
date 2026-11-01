@@ -63,10 +63,11 @@ final class GeneralExpressionQualityTests: XCTestCase {
         let prompt_hash: String
         let stage: String
         let candidate_texts: [String]
+        let visible_candidate_texts: [String]
         let reject_reason: String?
         let elapsed_us: UInt64
         enum CodingKeys: String, CodingKey {
-            case case_id, repetition, provider, model, prompt_hash, stage, candidate_texts, reject_reason, elapsed_us
+            case case_id, repetition, provider, model, prompt_hash, stage, candidate_texts, visible_candidate_texts, reject_reason, elapsed_us
         }
         func encode(to encoder: Encoder) throws {
             var values = encoder.container(keyedBy: CodingKeys.self)
@@ -77,6 +78,7 @@ final class GeneralExpressionQualityTests: XCTestCase {
             try values.encode(prompt_hash, forKey: .prompt_hash)
             try values.encode(stage, forKey: .stage)
             try values.encode(candidate_texts, forKey: .candidate_texts)
+            try values.encode(visible_candidate_texts, forKey: .visible_candidate_texts)
             if let reject_reason { try values.encode(reject_reason, forKey: .reject_reason) }
             else { try values.encodeNil(forKey: .reject_reason) }
             try values.encode(elapsed_us, forKey: .elapsed_us)
@@ -108,6 +110,10 @@ final class GeneralExpressionQualityTests: XCTestCase {
     }
 
     private func selectVisibleCandidate(_ text: String, from harness: CloudL2HostHarness) -> Bool {
+        if let index = harness.panel.l2Supplements.firstIndex(where: { $0.text == text }),
+           let payload = harness.panel.l2SelectionPayload(at: index) {
+            return harness.controller.selectCandidate(payload: payload)
+        }
         guard let frame = harness.panel.currentFrame,
               let index = frame.candidates.firstIndex(where: { $0.text == text }),
               let payload = harness.panel.visibleSnapshot?.payload(forAbsolute: frame.windowStart + UInt32(index)) else {
@@ -336,17 +342,20 @@ final class GeneralExpressionQualityTests: XCTestCase {
                 let proposals = (raw?["words"] as? [[String: Any]])?.compactMap { $0["text"] as? String } ?? []
                 let projected = h.coordinator.l2Overlay?.candidates.map(\.text) ?? []
                 let l1Texts = h.panel.currentFrame?.candidates.map(\.text) ?? []
-                let published = (l1Texts + h.panel.l2Supplements.map(\.text)).reduce(into: [String]()) { result, text in
+                var publishedVisible = (l1Texts + h.panel.l2Supplements.map(\.text)).reduce(into: [String]()) { result, text in
                     if !result.contains(text) { result.append(text) }
                 }
+                var publishedL2 = h.panel.l2Supplements.map(\.text)
                 var stages: [(String, [String])] = [("proposal", proposals),
-                    ("decoded", decoded?.words.map(\.text) ?? []), ("proved", projected), ("published", published)]
+                    ("decoded", decoded?.words.map(\.text) ?? []), ("proved", projected), ("published", publishedL2)]
                 // Ambiguity fixtures exercise first-choice replacement, not supplements.
                 if negative?.dimension == "homophone_ambiguity" {
                     let promotion = h.host.promotionView(generation: request.generation)
-                    stages[3] = ("published", promotion.flatMap { view in
+                    publishedL2 = promotion.flatMap { view in
                         h.panel.l2Supplements.first { $0.tokenID == view.tokenID }.map { [$0.text] }
-                    } ?? [])
+                    } ?? []
+                    publishedVisible = publishedL2
+                    stages[3] = ("published", publishedL2)
                 }
                 let selectedForLearning = negative == nil && sample.accepted_texts.contains {
                     selectVisibleCandidate($0, from: h)
@@ -379,6 +388,7 @@ final class GeneralExpressionQualityTests: XCTestCase {
                     }() : nil
                     observations.append(Observation(case_id: sample.id, repetition: repetition, provider: provider, model: model,
                         prompt_hash: prompt, stage: stage, candidate_texts: texts,
+                        visible_candidate_texts: stage == "published" ? publishedVisible : [],
                         reject_reason: rejectReason, elapsed_us: (DispatchTime.now().uptimeNanoseconds - start) / 1000))
                 }
                 } catch {

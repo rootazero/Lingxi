@@ -14,6 +14,7 @@ The attempt preserved all prior logs and artifacts in `/tmp/lingxi-task9`. The c
 - `/tmp/lingxi-task9/replay-fix-score.json` is complete but still fails its quality gate: visible-target recall is 1.0, two-slot recall is 0.075 because visible L1 distractors precede the target, aggregate published forbidden behavior is 0.2, code-enforceable published negatives are 0.125, and semantic published negatives are 0.5. This is synthetic integration evidence only.
 - After rebuilding the current candidate FFI archive with `/tmp/lingxi-cargo-dual-wrap.sh cargo build -p ffi --release --locked --offline --target-dir target`, the current-head replay `/tmp/lingxi-task9/replay-fix-current.jsonl` passed with 0 failures and produced 3,600 rows. Its score is complete but still fails: visible-target recall 1.0, two-slot recall 0.075, published forbidden behavior 0.1, code-enforceable published negatives 0.0, and semantic published negatives 0.5. This remains synthetic integration evidence, not a quality pass.
 - The focused performance test records provider request counts and `provider-port-not-called` for missing requests, while disclosing that the production coordinator exposes rejection counts without rejection reasons. It still fails: `full_homophone_bucket` and `maintenance` each miss 1,100 requests, `continuous_commits` misses 1, and each scenario records one lifecycle rejection. Output: `/tmp/lingxi-task9/perf-fix.json` and `/tmp/lingxi-task9/perf-fix.log`.
+- The app-only gate was attempted twice with `bash apple/macos/Scripts/build-input-method.sh --app-only` (the second with `--allow-dirty`). Both stopped before compilation because the candidate lacks `core/data/raw/unicode/cldr-zh.xml`, `cldr-en.xml`, and `emoji-test.txt`; the script reported `emoji resource generation failed` and did not compile or install. Copying ignored generated emoji outputs from the separate main worktree was checked by SHA256 but cannot satisfy the script because it always regenerates from the missing raw inputs. This gate remains blocked by the local build environment.
 
 
 ## Evidence that passed
@@ -48,6 +49,12 @@ It exited 1. The result is preserved at `/tmp/lingxi-task9/task9-replay-score-fo
 
 These 0.2 rates are release blockers. They remain recorded as failures.
 
+## Second fix-round focused verification
+
+Python evaluator tests passed 15/15 with `py_compile`; Cargo format check, engine `l2_commit_ownership` 24/24, AI provider contract 16/16, sentence candidates 6/6, engine clippy, and a fresh release FFI archive build passed through the documented wrapper. Exact validation now restores the raw key-path proof before local reading checks and covers unknown-Han OOV `你龘` plus known-character mismatch `号你`.
+
+The updated Swift replay failed closed before producing a complete matrix. The four selected-prefix negative fixtures (`negative-17` through `negative-20`) failed to obtain an offscreen `FrameSnapshot` across three repetitions at `GeneralExpressionQualityTests.swift:269`; the test ended with 13 failures and `Incomplete replay: 600 case/repetition setups`. `/tmp/lingxi-task9/replay-fix-round2.jsonl` is empty and its `.missing` file contains 600 entries. The prior complete synthetic replay remains the last usable replay artifact, and its score remains below the quality gate. No quality or release pass is claimed.
+
 ## Configured-provider result
 
 The configured-provider artifacts use `deepseek-flash` at `api.deepseek.com`. This report contains no credentials, request bodies, or user history.
@@ -79,7 +86,7 @@ The release-target build logs show two distinct outcomes. `/tmp/lingxi-task9/per
 - The artifact records one rejected lifecycle/scheduler event per scenario.
 - The exact eight failure messages are preserved in the SDD report at `.superpowers/sdd/2026-11-01-general-expression-learning/task-9-report.md` and in `/tmp/lingxi-task9/performance-final.log`.
 
-`/tmp/lingxi-task9/swift-full-verified.log` remains historical broad-suite evidence and was not rerun. Its known unrelated voice `pendingRequestCount` mismatch remains unresolved. No performance or broad Swift-suite success is claimed.
+`/tmp/lingxi-task9/swift-full-verified.log` remains historical broad-suite evidence and was not rerun. Its known failure includes `CloudL3DispatcherTests.testTimeoutFailsAndCancels`; the release test command also lacks `-Xswiftc -enable-testing`, which is why `VoiceEffectExecutorTests.swift` cannot access the internal `pendingRequestCount` property. No performance or broad Swift-suite success is claimed.
 
 ## Main synchronization and focused release build
 
@@ -92,7 +99,7 @@ cd apple/macos
 swift build -c release --target NavigationPerformanceTests --jobs 2 -Xswiftc -enable-testing
 ```
 
-The full release test command still fails while compiling the unrelated voice test target because `VoiceEffectExecutorTests.swift` references the absent `VoiceEffectExecutor.pendingRequestCount`. The performance driver’s previously recorded eight semantic assertion failures remain, so this focused build result does not establish a performance pass.
+The full release test command still fails before the performance test completes because it does not pass `-Xswiftc -enable-testing`; `VoiceEffectExecutorTests.swift` cannot access the internal `VoiceEffectExecutor.pendingRequestCount`, and the preserved run also contains the `CloudL3DispatcherTests.testTimeoutFailsAndCancels` timeout assertion failure. The performance driver’s previously recorded eight semantic assertion failures remain, so this focused build result does not establish a performance pass.
 
 
 The control artifacts and focused filter checks passed. The Task 9 acceptance gates did not pass:

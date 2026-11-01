@@ -3,8 +3,10 @@
 use dict::WordId;
 
 use crate::candidates::sentence::{Part, Sentence};
-use crate::constants::USER_WORD_MAX_CHARS;
-use crate::learner::{CommittedSegment, JoinedWord, SegmentSource};
+use crate::constants::{
+    EXPRESSION_MAX_BYTES, EXPRESSION_MAX_CHARS, EXPRESSION_MIN_CHARS, USER_WORD_MAX_CHARS,
+};
+use crate::learner::{CommittedSegment, ConfirmedExpression, JoinedWord, SegmentSource};
 use crate::lexicon::{Lexicon, is_user};
 use crate::types::{Candidate, CandidateKind, TextRef};
 
@@ -116,6 +118,42 @@ pub(crate) fn raw_segment(text: &str) -> CommittedSegment {
         source: SegmentSource::Raw,
         selected: false,
     }
+}
+
+/// 最终候选选择的整条确认事实；读音只取展开段保存的规范音节。
+/// Sentence 的内部词段不是独立点选，不能通过修改 selected 来表达整句确认。
+pub(crate) fn confirmed_expression(segments: &[CommittedSegment]) -> Option<ConfirmedExpression> {
+    let chars = segments
+        .iter()
+        .map(|s| s.text.chars().count())
+        .sum::<usize>();
+    let bytes = segments.iter().map(|s| s.text.len()).sum::<usize>();
+    if !(EXPRESSION_MIN_CHARS..=EXPRESSION_MAX_CHARS).contains(&chars)
+        || bytes > EXPRESSION_MAX_BYTES
+        || segments.iter().any(|s| {
+            !matches!(
+                s.source,
+                SegmentSource::Static(_)
+                    | SegmentSource::User(_)
+                    | SegmentSource::Sentence
+                    | SegmentSource::Completion
+                    | SegmentSource::L2Candidate
+            ) || s.text.is_empty()
+                || !s.text.chars().all(format::ai_contract::is_han)
+                || s.syllables.len() != s.text.chars().count()
+                || s.syllables.iter().any(|id| pinyin::syllable(*id).is_none())
+        })
+    {
+        return None;
+    }
+    Some(ConfirmedExpression {
+        text: segments.iter().map(|s| s.text.as_str()).collect(),
+        syllables: segments
+            .iter()
+            .flat_map(|s| s.syllables.iter().copied())
+            .collect(),
+        sources: segments.iter().map(|s| s.source).collect(),
+    })
 }
 
 /// 建词规则（spec §8.1，裁决 R6）：全部段显式点选、段数 ≥ 2、无 `Raw` 段、总字数 ≤

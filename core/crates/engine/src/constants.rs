@@ -42,6 +42,11 @@ pub const USER_UNIGRAM_FLOOR: f32 = -8.0;
 /// 不进 `TUNABLES`。
 pub const USER_WORD_MAX_CHARS: usize = 8;
 
+/// 完整表达确认边界；独立于旧用户词典的八音节格式。
+pub const EXPRESSION_MIN_CHARS: usize = 2;
+pub const EXPRESSION_MAX_CHARS: usize = 16;
+pub const EXPRESSION_MAX_BYTES: usize = 64;
+
 /// 键盘纠错核验（云端 L2 纠错候选 spec §2.1/§2.3，Task 1）的容量与密度上限；不进 `TUNABLES`。
 /// 原/纠正键串的绝对上限；实际还受 `EngineConfig::max_keys` 更小值限制。
 pub const CORRECTION_MAX_KEYS: usize = 4096;

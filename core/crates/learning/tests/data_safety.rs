@@ -60,6 +60,7 @@ fn engine_blocked_persist_preserves_directory() {
 fn commit() -> Commit {
     Commit {
         context: None,
+        confirmed: None,
         joined: None,
         segments: vec![CommittedSegment {
             text: "豪".into(),

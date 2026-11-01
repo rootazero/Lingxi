@@ -61,6 +61,7 @@ pub struct Engine {
     /// 堆内存由 install / maintain 回收，键入路径不打批释放。
     corrections: Vec<RegisteredCorrection>,
     pending_usage: Option<statistics::UsageDelta>,
+    pending_confirmed_expression: Option<crate::ConfirmedExpression>,
     pub(crate) ai_commits: crate::l2_token::CommitRegistry,
     adopted_snapshot: Option<LexiconSnapshot>,
 }
@@ -123,6 +124,7 @@ impl Engine {
             correction_identity: Arc::new(()),
             corrections: Vec::new(),
             pending_usage: None,
+            pending_confirmed_expression: None,
             ai_commits: crate::l2_token::CommitRegistry::new(),
             adopted_snapshot: None,
         }
@@ -384,6 +386,7 @@ impl Engine {
         let commit = self.select_candidate(candidate, &[]);
         let mut frame = self.frame();
         frame.commit = commit;
+        frame.confirmed_expression = self.pending_confirmed_expression.take();
         frame.usage = self.pending_usage.take();
         frame
     }
@@ -433,6 +436,7 @@ impl Engine {
         };
         let mut frame = self.frame();
         frame.commit = commit;
+        frame.confirmed_expression = self.pending_confirmed_expression.take();
         frame.usage = self.pending_usage.take();
         frame
     }
@@ -478,6 +482,7 @@ impl Engine {
                 .take(self.config.max_candidates)
                 .collect(),
             commit: None,
+            confirmed_expression: None,
             usage: None,
             has_more,
             truncated: self.composition.truncated,

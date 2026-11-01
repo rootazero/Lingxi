@@ -144,6 +144,7 @@ fn teach(
         learner.on_commit(&Commit {
             segments,
             context: None,
+            confirmed: None,
             joined,
         });
         taught.push(TeachingRecord {

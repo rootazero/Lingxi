@@ -62,6 +62,8 @@ pub struct Frame {
     /// `Some` means this event emitted a host commit; `None` preserves the
     /// prepared candidate state for an explicit confirmation path.
     pub commit: Option<String>,
+    /// 仅伴随本事件实际上屏的完整表达；不进入 C 帧正文。
+    pub confirmed_expression: Option<crate::ConfirmedExpression>,
     /// Usage emitted by this event's host commit, if any.
     pub usage: Option<statistics::UsageDelta>,
     pub has_more: bool,

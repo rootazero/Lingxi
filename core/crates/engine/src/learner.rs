@@ -104,6 +104,16 @@ pub struct Commit {
     pub context: Option<String>,
     /// 拼接词：建词规则合规时引擎总是填充，不合规为 `None`。
     pub joined: Option<JoinedWord>,
+    /// 最终选中整条表达的事实；不改变逐词段的 selected 含义。
+    pub confirmed: Option<ConfirmedExpression>,
+}
+
+/// 用户最终选中的完整中文表达，保留每段来源及其规范读音。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfirmedExpression {
+    pub text: String,
+    pub syllables: Vec<u16>,
+    pub sources: Vec<SegmentSource>,
 }
 
 /// 各段文本与规范音节依次拼接；`exists` 由 `Lexicon::find` 判定（base 或用户词典已有同音同字词）。
@@ -205,6 +215,7 @@ mod tests {
             }],
             context: None,
             joined: None,
+            confirmed: None,
         }
     }
 

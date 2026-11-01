@@ -104,6 +104,7 @@ fn full_capacity_churn_records_index_and_resident_high_water() {
             &Commit {
                 segments: vec![seg(&text, true)],
                 context: None,
+                confirmed: None,
                 joined: Some(JoinedWord {
                     text: text.clone(),
                     syllables: syllables.clone(),

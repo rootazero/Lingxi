@@ -12,6 +12,7 @@ fn haode() -> Commit {
     Commit {
         segments: vec![seg("豪"), seg("的")],
         context: Some("我".into()),
+        confirmed: None,
         joined: Some(JoinedWord {
             text: "豪的".into(),
             syllables: vec![syllable_id("hao").unwrap(), syllable_id("de").unwrap()],
@@ -179,6 +180,7 @@ fn persist_marks_and_the_rebuild_waits_until_asked() {
     let empty = Commit {
         segments: Vec::new(),
         context: None,
+        confirmed: None,
         joined: None,
     };
     for _ in 0..6 {
@@ -205,6 +207,7 @@ fn maintain_applies_pending_visibility_without_the_legacy_hook() {
         learner.on_commit(&Commit {
             segments: Vec::new(),
             context: None,
+            confirmed: None,
             joined: None,
         });
     }
@@ -316,6 +319,7 @@ fn dead_texts_are_reclaimed_even_when_persist_fails() {
             learner.on_commit(&Commit {
                 segments: vec![raw.clone(), seg],
                 context: None,
+                confirmed: None,
                 joined: None,
             });
         }

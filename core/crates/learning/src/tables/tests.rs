@@ -43,6 +43,7 @@ fn commit(
     Commit {
         segments,
         context: context.map(str::to_string),
+        confirmed: None,
         joined,
     }
 }

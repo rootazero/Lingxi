@@ -98,6 +98,7 @@ fn commit() -> impl Strategy<Value = Commit> {
         .prop_map(|(segments, context, joined)| Commit {
             segments,
             context: context.map(|i| VOCAB[i].to_string()),
+            confirmed: None,
             joined,
         })
 }

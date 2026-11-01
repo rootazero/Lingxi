@@ -1,6 +1,6 @@
 //! New preview -> host atomic receipt -> confirm path; legacy Track A remains unchanged.
 use super::Engine;
-use crate::commit::{candidate_segments, joined_word};
+use crate::commit::{candidate_segments, confirmed_expression, joined_word};
 use crate::commit_preview::*;
 use crate::l2_token::issue_id;
 use crate::{Commit, CommittedSegment, LastWord, SegmentSource};
@@ -275,6 +275,7 @@ impl Engine {
                     segments: prepared.segments.clone(),
                     context: self.last_commit.as_ref().map(|w| w.text.clone()),
                     joined: joined_word(&prepared.segments, &self.lexicon()),
+                    confirmed: confirmed_expression(&prepared.segments),
                 })
             };
         // The only irreversible Engine-side boundary: all fallible validation is above.

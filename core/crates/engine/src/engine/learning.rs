@@ -1,7 +1,7 @@
 //! 学习接线（spec §7.4、§7.5、§8.1、§8.3）：挂 learner、学习开关、全覆盖上屏的回调、落盘委托与
 //! 落盘提示、合成清空后的可见性同步、显式快照维护与末词重解析。引擎自身不做文件 I/O。
 use super::Engine;
-use crate::commit::{LastWord, joined_word};
+use crate::commit::{LastWord, confirmed_expression, joined_word};
 use crate::error::Error;
 use crate::learner::{
     Commit, CommittedSegment, Learner, LearningStatistics, MaintainOutcome, SegmentSource,
@@ -163,7 +163,7 @@ impl Engine {
         last: Option<LastWord>,
     ) {
         self.pending_usage = Some(usage_delta(&segments, EnglishCommitKind::Candidate));
-        self.finish_commit_gated(segments, last, true);
+        self.pending_confirmed_expression = self.finish_commit_gated(segments, last, true);
     }
 
     /// 同 [`Self::finish_commit`]，但 `allow_learning == false` 时跳过 `Learner::on_commit`
@@ -174,7 +174,10 @@ impl Engine {
         segments: Vec<CommittedSegment>,
         last: Option<LastWord>,
         allow_learning: bool,
-    ) {
+    ) -> Option<crate::ConfirmedExpression> {
+        let confirmed = (allow_learning && self.learning)
+            .then(|| confirmed_expression(&segments))
+            .flatten();
         let context = self.last_commit.as_ref().map(|w| w.text.clone());
         self.composition.clear();
         self.last_commit = last;
@@ -184,6 +187,7 @@ impl Engine {
                 segments,
                 context,
                 joined,
+                confirmed: confirmed.clone(),
             };
             if let Some(learner) = self.learner.as_mut() {
                 learner.on_commit(&commit);
@@ -191,6 +195,7 @@ impl Engine {
             self.dirty = true;
         }
         self.settle();
+        confirmed
     }
 
     /// 合成刚清空后的收尾：应用 learner 推迟的轻量可见性变更，epoch 变了就重解析末词 id，

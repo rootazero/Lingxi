@@ -41,6 +41,7 @@ fn english_segments_do_not_enter_chinese_tables() {
             &Commit {
                 segments: vec![segment("app", None, SegmentSource::English)],
                 context: None,
+                confirmed: None,
                 joined: None,
             },
             &LearnerConfig::default(),
@@ -65,6 +66,7 @@ fn english_breaks_the_ngram_chain_without_discarding_chinese() {
                 segment("你", Some("ni"), SegmentSource::Static(2)),
             ],
             context: None,
+            confirmed: None,
             joined: None,
         },
         &LearnerConfig::default(),

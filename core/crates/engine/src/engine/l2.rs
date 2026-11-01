@@ -456,11 +456,12 @@ impl Engine {
             &segments,
             statistics::EnglishCommitKind::Candidate,
         ));
-        self.finish_commit_gated(segments, last, learn && self.learning);
+        let confirmed_expression = self.finish_commit_gated(segments, last, learn && self.learning);
         // token 消费一次性：提交成功后整批注册表失效（重复选择即 Unknown）。
         self.ai_commits.entries.clear();
         let mut frame = self.frame();
         frame.commit = Some(commit);
+        frame.confirmed_expression = confirmed_expression;
         frame.usage = self.pending_usage.take();
         Ok(frame)
     }

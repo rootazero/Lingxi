@@ -95,6 +95,7 @@ fn sample_frame() -> Frame {
             },
         ],
         commit: Some("上屏".into()),
+        confirmed_expression: None,
         usage: None,
         has_more: true,
         truncated: false,

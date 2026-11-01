@@ -226,6 +226,7 @@ public final class VoicePipeline: NSObject {
     /// Esc cancels an active take when the global tap (which normally owns Esc) is not running.
     /// Returns true only when a take was cancelled, so IMK consumes Esc just in that case.
     public func handleInputMethodEscape() -> Bool {
+        Self.startupLog.notice("escape active=\(self.isActivated) recording=\(self.isRecordingHotkey) monitor=\(String(describing: self.hotkeyMonitor?.status), privacy: .public) take=\(self.host.currentTake != nil)")
         guard let hotkeyMonitor, isActivated, !isRecordingHotkey else { return false }
         switch hotkeyMonitor.status {
         case .running, .paused:
@@ -250,6 +251,7 @@ public final class VoicePipeline: NSObject {
     }
 
     private func updateHotkeyTakeState(for state: VoiceHostState) {
+        Self.startupLog.notice("host state=\(Self.diagnosticDescription(of: state), privacy: .public)")
         let active: Bool
         switch state {
         case .idle, .completed, .cancelled, .failed:
@@ -259,6 +261,21 @@ public final class VoicePipeline: NSObject {
         }
         hotkeyMonitor?.setTakeActive(active)
         if !active { overlay.updateAudioLevel(0) }
+    }
+
+    /// Phase and failure reason only; never transcript text.
+    private static func diagnosticDescription(of state: VoiceHostState) -> String {
+        switch state {
+        case .idle: "idle"
+        case .preparing: "preparing"
+        case let .capturing(preview): "capturing previewLength=\(preview.count)"
+        case let .finalizing(preview): "finalizing previewLength=\(preview.count)"
+        case .awaitingRefinement: "awaitingRefinement"
+        case .publishing: "publishing"
+        case let .completed(text): "completed textLength=\(text?.count ?? -1)"
+        case .cancelled: "cancelled"
+        case let .failed(reason, text): "failed reason=\(reason) textLength=\(text?.count ?? -1)"
+        }
     }
 
     private func refreshRefinementRoute(loadPolicy: Bool = true) {

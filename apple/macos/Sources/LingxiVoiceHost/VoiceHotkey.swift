@@ -3,12 +3,15 @@ import Foundation
 public enum VoiceHotkeyValidationError: Error, Equatable, Sendable {
     case requiresModifier
     case modifierKey
+    case escapeKey
 }
 
 public struct VoiceHotkey: Codable, Equatable, Sendable {
     public static let functionGlobe = VoiceHotkey(keyCode: 63, modifiers: 0)
 
     public static let functionModifier: UInt64 = 1 << 23
+
+    static let supportedModifierMask: UInt64 = (1 << 18) | (1 << 19) | (1 << 17) | (1 << 20)
 
     public var keyCode: UInt16
     public var modifiers: UInt64
@@ -24,10 +27,13 @@ public struct VoiceHotkey: Codable, Equatable, Sendable {
 
     public func validate() throws {
         if self == .functionGlobe { return }
+        if keyCode == 53 {
+            throw VoiceHotkeyValidationError.escapeKey
+        }
         if Self.modifierKeyCodes.contains(keyCode) {
             throw VoiceHotkeyValidationError.modifierKey
         }
-        guard modifiers != 0 else {
+        guard modifiers & Self.supportedModifierMask != 0 else {
             throw VoiceHotkeyValidationError.requiresModifier
         }
     }
@@ -39,7 +45,7 @@ public struct VoiceHotkey: Codable, Equatable, Sendable {
 
     public var modifierDisplayName: String {
         Self.modifierNames
-            .filter { modifiers & $0.mask != 0 }
+            .filter { modifiers & Self.supportedModifierMask & $0.mask != 0 }
             .map(\.name)
             .joined()
     }
@@ -108,6 +114,9 @@ public struct VoiceHotkeyReducer: Sendable {
             currentModifiers = modifiers
         case let .flagsChanged(modifiers):
             currentModifiers = modifiers
+            if hotkey == .functionGlobe && modifiers & VoiceHotkey.functionModifier == 0 {
+                triggerKeyIsDown = false
+            }
         }
         return transitionIfNeeded()
     }
@@ -120,7 +129,8 @@ public struct VoiceHotkeyReducer: Sendable {
 
     private func modifiersSatisfy() -> Bool {
         if hotkey == .functionGlobe { return true }
-        return currentModifiers & hotkey.modifiers == hotkey.modifiers
+        let requiredModifiers = hotkey.modifiers & VoiceHotkey.supportedModifierMask
+        return currentModifiers & requiredModifiers == requiredModifiers
     }
 
     private func combinationIsPressed() -> Bool {

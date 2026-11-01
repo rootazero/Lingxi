@@ -17,23 +17,12 @@ public enum VoiceOverlayPlacement: String, Codable, Equatable, Sendable {
     case bottomCenter
 }
 
-public struct VoiceSettings: Equatable, Sendable, CustomReflectable {
+public struct VoiceSettings: Equatable, Sendable {
     public var enabled: Bool
     public var selectedLocaleIdentifier: String
     public var refinementEnabled: Bool
     public var overlayPlacement: VoiceOverlayPlacement
     public var hotkey: VoiceHotkey
-
-    public var customMirror: Mirror {
-        Mirror(
-            self,
-            children: [
-                "selectedLocaleIdentifier": selectedLocaleIdentifier,
-                "refinementEnabled": refinementEnabled
-            ],
-            displayStyle: .struct
-        )
-    }
 
     public init(
         enabled: Bool,

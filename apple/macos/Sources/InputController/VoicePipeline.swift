@@ -221,15 +221,22 @@ public final class VoicePipeline: NSObject {
         let model = cloudConfiguration?.model ?? CloudAIConfiguration.defaultModel
         let signature = endpoint + "\n" + model
         let transport: (any VoiceCloudTransport)?
-        if let cloudSettingsStore, cloudTransportSignature != signature,
-           let cloudConfiguration {
-            transport = CloudRewriteTransportAdapter(CloudRewriteTransport(
-                configuration: cloudConfiguration,
-                settingsStore: cloudSettingsStore
-            ))
-            cloudTransportSignature = signature
+        if let cloudSettingsStore, let cloudConfiguration {
+            if cloudTransportSignature != signature {
+                transport = CloudRewriteTransportAdapter(CloudRewriteTransport(
+                    configuration: cloudConfiguration,
+                    settingsStore: cloudSettingsStore
+                ))
+                cloudTransportSignature = signature
+            } else {
+                transport = nil
+            }
         } else {
             transport = nil
+            if cloudSettingsStore != nil {
+                cloudTransportSignature = nil
+                router.replaceCloudTransport(nil)
+            }
         }
         router.update(
             state: VoiceRefinementRouteState(

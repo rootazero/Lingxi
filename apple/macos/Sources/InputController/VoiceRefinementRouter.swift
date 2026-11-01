@@ -142,7 +142,7 @@ public final class VoiceRefinementRouter: VoiceRefining, VoiceRefinementLifecycl
     }
 
     private let local: any VoiceRefining
-    private var cloudTransport: any VoiceCloudTransport
+    private var cloudTransport: (any VoiceCloudTransport)?
     private let timeoutSnapshot: TimeoutSnapshot
     private var state: VoiceRefinementRouteState
     private var activeRequest: ActiveRequest?
@@ -172,6 +172,11 @@ public final class VoiceRefinementRouter: VoiceRefining, VoiceRefinementLifecycl
     }
 
     public var routeState: VoiceRefinementRouteState { state }
+
+    public func replaceCloudTransport(_ cloudTransport: (any VoiceCloudTransport)?) {
+        self.cloudTransport = cloudTransport
+        invalidateActiveRequest()
+    }
 
     public func update(state: VoiceRefinementRouteState, cloudTransport: (any VoiceCloudTransport)? = nil) {
         let changedRoute = self.state.voiceEnabled != state.voiceEnabled
@@ -275,6 +280,11 @@ public final class VoiceRefinementRouter: VoiceRefining, VoiceRefinementLifecycl
         let system = """
         Refine speech recognition text in its original language. Preserve intent, names, numbers, and format. Correct only confident recognition errors, repetitions, false starts, and punctuation. Return only the refined text. Do not translate, answer, continue, add facts, or add a title or instructions.
         """
+        guard let cloudTransport else {
+            pendingCloud = nil
+            continuation.resume(throwing: VoiceRefinementError.requestInvalidated)
+            return
+        }
         do {
             let task = try cloudTransport.start(
                 system: system,

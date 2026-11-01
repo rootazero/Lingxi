@@ -228,6 +228,23 @@ struct VoiceRefinementRouterTests {
         #expect(transport.task?.cancelled == true)
     }
 
+    @Test
+    @MainActor
+    func clearingCloudTransportDoesNotReusePreviousConfiguration() async {
+        let transport = FakeCloudTransport()
+        let router = VoiceRefinementRouter(local: StubRefiner(), cloudTransport: transport)
+        let target = VoiceTargetToken()
+        let take = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
+        let requestID = UUID()
+        router.update(state: .cloud(target: target))
+        router.replaceCloudTransport(nil)
+        router.begin(requestID: requestID, take: take, target: target)
+
+        await #expect(throws: VoiceRefinementError.requestInvalidated) {
+            try await router.refine(text: "你好", locale: Locale(identifier: "zh-CN"), requestID: requestID)
+        }
+        #expect(transport.startCount == 0)
+    }
 }
 
 private enum TestTimeout: Error {

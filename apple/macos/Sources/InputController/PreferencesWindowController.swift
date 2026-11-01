@@ -80,8 +80,8 @@ final class VoicePreferencesHotkeyRecorder: NSButton {
             || (flags.contains(.command) && flags.contains(.option) && [36, 53].contains(keyCode))
         guard candidate.isValid, !reserved else { return false }
         hotkey = candidate
-        cancelRecording()
         onChange?(candidate)
+        cancelRecording()
         return true
     }
 }
@@ -127,6 +127,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     public var onVoiceHotkeyRecordingChange: ((Bool) -> Void)?
     private let voiceEnabledButton = NSButton(checkboxWithTitle: "启用语音输入", target: nil, action: nil)
     private let voiceHotkeyRecorder = VoicePreferencesHotkeyRecorder()
+    private let voiceHotkeyStatusLabel = NSTextField(wrappingLabelWithString: "")
     private let voicePlacementPopup = NSPopUpButton()
     private let voiceLocalePopup = NSPopUpButton()
     private let voiceModelStatusLabel = NSTextField(wrappingLabelWithString: "正在查询语音模型…")
@@ -1208,8 +1209,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     /// Bind the live host without making Preferences own its lifetime.
     public func configureVoice(pipeline: VoicePipeline) {
+        if voicePipeline !== pipeline {
+            voiceHotkeyRecorder.cancelRecording()
+            voicePipeline?.onHotkeyStatusChange = nil
+        }
         voicePipeline = pipeline
         voiceSettingsStore = pipeline.settingsStore
+        pipeline.onHotkeyStatusChange = { [weak self, weak pipeline] _ in
+            guard let self, self.voicePipeline === pipeline else { return }
+            self.refreshVoiceHotkeyStatus()
+        }
         if let controller = pipeline.speechModelController { speechModelController = controller }
         refreshVoiceControls()
     }
@@ -1239,6 +1248,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         voiceEnabledButton.setAccessibilityIdentifier("Preferences.voiceEnabled")
         voiceHotkeyRecorder.setAccessibilityIdentifier("Preferences.voiceHotkey")
         voiceHotkeyRecorder.onRecordingChange = { [weak self] recording in
+            self?.voicePipeline?.setHotkeyRecording(recording)
             self?.onVoiceHotkeyRecordingChange?(recording)
         }
         voiceHotkeyRecorder.onChange = { [weak self] hotkey in
@@ -1249,6 +1259,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let reset = NSButton(title: "恢复默认 Fn/Globe", target: self, action: #selector(resetVoiceHotkey(_:)))
         reset.setAccessibilityIdentifier("Preferences.voiceHotkeyReset")
         let hotkeys = NSStackView(views: [voiceHotkeyRecorder, reset])
+        voiceHotkeyStatusLabel.setAccessibilityIdentifier("Preferences.voiceHotkeyStatus")
+        let retryHotkey = NSButton(title: "重试快捷键", target: self, action: #selector(retryVoiceHotkey(_:)))
+        retryHotkey.setAccessibilityIdentifier("Preferences.voiceHotkeyRetry")
+        let hotkeyPermissions = NSButton(title: "打开辅助功能权限…", target: self, action: #selector(openVoiceHotkeyPermissions(_:)))
+        hotkeyPermissions.setAccessibilityIdentifier("Preferences.voiceHotkeyPermissions")
+        let hotkeyActions = NSStackView(views: [retryHotkey, hotkeyPermissions])
         voicePlacementPopup.addItems(withTitles: ["光标附近（不可用时屏幕下方）", "屏幕下方居中"])
         voicePlacementPopup.target = self
         voicePlacementPopup.action = #selector(voiceSettingsChanged(_:))
@@ -1274,10 +1290,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         voicePermissionsLabel.setAccessibilityIdentifier("Preferences.voicePermissions")
         let permissions = NSButton(title: "打开系统权限设置…", target: self, action: #selector(openVoiceSystemSettings(_:)))
         permissions.setAccessibilityIdentifier("Preferences.voiceSystemSettings")
-        let hint = NSTextField(wrappingLabelWithString: "点击快捷键后按下 Fn/Globe 或带修饰键的组合；Esc 取消录制。按住说话，松开完成。")
+        let hint = NSTextField(wrappingLabelWithString: "点击快捷键后按下 Fn/Globe 或带修饰键的组合；Esc 取消录制。按住说话，松开完成。若 Fn/Globe 触发系统功能，可在系统设置 → 键盘中将其设为“不执行任何操作”，或改用组合键。")
         hint.textColor = .secondaryLabelColor
         let stack = NSStackView(views: [
             voiceEnabledButton, Self.formRow(label: "按住快捷键", field: hotkeys), hint,
+            voiceHotkeyStatusLabel, hotkeyActions,
             Self.formRow(label: "胶囊位置", field: voicePlacementPopup),
             Self.formRow(label: "识别语言", field: voiceLocalePopup),
             voiceModelStatusLabel, voiceDownloadButton, voicePermissionsLabel, permissions,
@@ -1297,6 +1314,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         voiceEnabledButton.state = voiceSettings.enabled ? .on : .off
         voiceRefinementButton.state = voiceSettings.refinementEnabled ? .on : .off
         voiceHotkeyRecorder.hotkey = voiceSettings.hotkey
+        refreshVoiceHotkeyStatus()
         voicePlacementPopup.selectItem(at: voiceSettings.overlayPlacement == .cursorPreferred ? 0 : 1)
         if let item = voiceLocalePopup.itemArray.first(where: { ($0.representedObject as? String) == voiceSettings.selectedLocaleIdentifier }) {
             voiceLocalePopup.select(item)
@@ -1308,6 +1326,36 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         case .notDetermined: voicePermissionsLabel.stringValue = "首次开始语音输入时请求麦克风与语音识别权限。"
         case .denied: voicePermissionsLabel.stringValue = "麦克风或语音识别权限被拒绝，请在系统设置中允许。"
         case .restricted: voicePermissionsLabel.stringValue = "系统限制了语音识别权限。"
+        }
+    }
+
+    private func refreshVoiceHotkeyStatus() {
+        guard voiceSettings.enabled else {
+            voiceHotkeyStatusLabel.stringValue = "语音输入已关闭。"
+            return
+        }
+        switch voicePipeline?.hotkeyStatus ?? .stopped {
+        case .running:
+            voiceHotkeyStatusLabel.stringValue = "快捷键已就绪：按住 \(voiceSettings.hotkey.displayName) 说话，松开完成。"
+        case .paused:
+            voiceHotkeyStatusLabel.stringValue = "正在录制新快捷键，语音监听已暂停。"
+        case .permissionRequired:
+            voiceHotkeyStatusLabel.stringValue = "无法监听快捷键。请在系统设置 → 隐私与安全性 → 辅助功能中允许“灵犀”，再切回灵犀输入法重试；仍可通过菜单开始语音输入。"
+        case .tapDisabled:
+            voiceHotkeyStatusLabel.stringValue = "快捷键监听已中断，请重试；仍可通过菜单开始语音输入。"
+        case .stopped:
+            voiceHotkeyStatusLabel.stringValue = "快捷键未监听，请切回灵犀输入法并聚焦文本框。菜单中的“Voice Input…”也可开始语音输入。"
+        }
+    }
+
+    @objc private func retryVoiceHotkey(_ sender: Any?) {
+        voicePipeline?.retryHotkey()
+        refreshVoiceHotkeyStatus()
+    }
+
+    @objc private func openVoiceHotkeyPermissions(_ sender: Any?) {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
         }
     }
 
@@ -1372,6 +1420,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             try voiceSettings.hotkey.validate()
             try voiceSettingsStore.save(voiceSettings)
             voicePipeline?.update(settings: voiceSettings)
+            refreshVoiceHotkeyStatus()
         } catch {
             refreshVoiceControls()
             voiceModelStatusLabel.stringValue = "保存语音设置失败：\(error.localizedDescription)"
@@ -1727,6 +1776,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
     
     // MARK: - NSWindowDelegate
+
+    public func windowDidResignKey(_ notification: Notification) {
+        voiceHotkeyRecorder.cancelRecording()
+    }
     
     /// 窗口关闭时恢复原始激活策略
     public func windowWillClose(_ notification: Notification) {

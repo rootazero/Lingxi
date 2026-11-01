@@ -151,6 +151,7 @@ public final class VoiceHotkeyMonitor {
     }
 
     public func stop() {
+        paused = false
         driver.remove()
         cancelActiveTake()
         setStatus(.stopped)

@@ -100,6 +100,7 @@ public enum PreferencesCategory: String, CaseIterable, Sendable {
         case .voice:
             return [
                 "voiceEnabled", "voiceHotkey", "voiceHotkeyReset", "voicePlacement",
+                "voiceHotkeyStatus", "voiceHotkeyRetry", "voiceHotkeyPermissions",
                 "voiceLocale", "voiceModelStatus", "voiceModelDownload", "voiceRefinement",
                 "voiceRoute", "voicePrivacy", "voiceCloudSettings", "voicePermissions", "voiceSystemSettings"
             ]

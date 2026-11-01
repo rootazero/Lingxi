@@ -61,6 +61,11 @@ struct WiringClock: VoiceClock {
     func sleep(milliseconds: UInt64) async {}
 }
 
+@MainActor
+private func voicePreferenceViews(_ view: NSView) -> [NSView] {
+    [view] + view.subviews.flatMap(voicePreferenceViews)
+}
+
 private final class WiringTextInput: NSObject, IMKTextInput {
     var lineRect = NSRect.zero
     var firstRectValue = NSRect.zero
@@ -93,6 +98,85 @@ private final class WiringTextInput: NSObject, IMKTextInput {
 
 @MainActor
 struct VoiceHostWiringTests {
+    @Test
+    func testHotkeyFailureIsVisibleAndRetryRestoresListener() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let driver = FakeVoiceHotkeyEventTapDriver()
+        driver.canInstall = false
+        let monitor = VoiceHotkeyMonitor(hotkey: .functionGlobe, driver: driver)
+        let host = VoiceHost(
+            bridge: WiringBridge(), capture: WiringCapture(), provider: WiringProvider(),
+            environment: WiringEnvironment(), output: WiringOutput(), clock: WiringClock(),
+            refiner: nil, settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false)
+        )
+        let pipeline = VoicePipeline(host: host, settingsStore: VoiceSettingsStore(
+            fileURL: directory.appendingPathComponent("voice-settings.json")
+        ), overlayPresentation: .headless, hotkeyMonitor: monitor)
+        let controller = PreferencesWindowController(presentation: .headless)
+        defer { pipeline.deactivate(); controller.close() }
+        controller.configureVoice(pipeline: pipeline)
+        controller.select(category: .voice)
+        pipeline.activate(client: WiringTextInput())
+        let views = voicePreferenceViews(try #require(controller.window?.contentView))
+        let status = try #require(views.first { $0.accessibilityIdentifier() == "Preferences.voiceHotkeyStatus" } as? NSTextField)
+        let retry = try #require(views.first { $0.accessibilityIdentifier() == "Preferences.voiceHotkeyRetry" } as? NSButton)
+        #expect(status.stringValue.contains("辅助功能"))
+        #expect(pipeline.menuItem().isEnabled)
+        driver.canInstall = true
+        retry.performClick(nil)
+        #expect(monitor.status == .running)
+        #expect(status.stringValue.contains("已就绪"))
+        driver.send(.tapDisabled)
+        #expect(status.stringValue.contains("中断"))
+        retry.performClick(nil)
+        #expect(monitor.status == .running)
+        #expect(status.stringValue.contains("已就绪"))
+    }
+
+    @Test
+    func testRecordingShortcutPausesListenerAndDoesNotRestartInactivePipeline() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let driver = FakeVoiceHotkeyEventTapDriver()
+        let monitor = VoiceHotkeyMonitor(hotkey: .functionGlobe, driver: driver)
+        let host = VoiceHost(
+            bridge: WiringBridge(), capture: WiringCapture(), provider: WiringProvider(),
+            environment: WiringEnvironment(), output: WiringOutput(), clock: WiringClock(),
+            refiner: nil, settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false)
+        )
+        let pipeline = VoicePipeline(host: host, settingsStore: VoiceSettingsStore(
+            fileURL: directory.appendingPathComponent("voice-settings.json")
+        ), overlayPresentation: .headless, hotkeyMonitor: monitor)
+        let controller = PreferencesWindowController(presentation: .headless)
+        defer { pipeline.deactivate(); controller.close() }
+        controller.configureVoice(pipeline: pipeline)
+        controller.select(category: .voice)
+        pipeline.activate(client: WiringTextInput())
+        let views = voicePreferenceViews(try #require(controller.window?.contentView))
+        let recorder = try #require(views
+            .first { $0.accessibilityIdentifier() == "Preferences.voiceHotkey" } as? VoicePreferencesHotkeyRecorder)
+        recorder.performClick(nil)
+        #expect(controller.isRecordingVoiceHotkey)
+        #expect(monitor.status == .paused)
+        #expect(!driver.send(.flagsChanged(modifiers: VoiceHotkey.functionModifier)))
+        #expect(host.currentTake == nil)
+        #expect(recorder.record(keyCode: 2, modifiers: NSEvent.ModifierFlags.control.rawValue))
+        #expect(monitor.status == .running)
+        #expect(monitor.hotkey == VoiceHotkey(keyCode: 2, modifiers: 1 << 18))
+        #expect(try pipeline.settingsStore.load().hotkey == monitor.hotkey)
+        recorder.performClick(nil)
+        pipeline.deactivate()
+        let installs = driver.installCount
+        let window = try #require(controller.window)
+        window.delegate?.windowDidResignKey?(Notification(name: NSWindow.didResignKeyNotification, object: window))
+        #expect(!controller.isRecordingVoiceHotkey)
+        #expect(monitor.status == .stopped)
+        #expect(driver.installCount == installs)
+        pipeline.activate(client: WiringTextInput())
+        #expect(monitor.status == .running)
+    }
+
     @Test
     func testSettingsAndErrorActionsOpenMainVoicePreferencesWithoutUtilityWindow() {
         let host = VoiceHost(

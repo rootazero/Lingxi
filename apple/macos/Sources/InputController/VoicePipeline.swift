@@ -26,6 +26,9 @@ public final class VoicePipeline: NSObject {
     private let overlayPresentation: VoiceOverlayPresentation
     private let openPreferences: (VoicePipeline) -> Void
     private let hotkeyMonitor: VoiceHotkeyMonitor?
+    public var onHotkeyStatusChange: ((VoiceHotkeyMonitorStatus) -> Void)?
+    public var hotkeyStatus: VoiceHotkeyMonitorStatus { hotkeyMonitor?.status ?? .stopped }
+    private var isRecordingHotkey = false
     private var isActivated = false
     private var routeProvider: ProviderPolicy = .local
     private var routeAIEnabled = false
@@ -61,6 +64,7 @@ public final class VoicePipeline: NSObject {
         self.hotkeyMonitor?.onStart = { [weak self] in self?.start() }
         self.hotkeyMonitor?.onStop = { [weak self] in self?.stop() }
         self.hotkeyMonitor?.onCancel = { [weak self] in self?.cancel() }
+        self.hotkeyMonitor?.onStatusChange = { [weak self] status in self?.onHotkeyStatusChange?(status) }
         _ = host.addStateObserver { [weak self] state in self?.updateHotkeyTakeState(for: state) }
         overlay.setPlacement(host.settings.overlayPlacement)
         refreshRefinementRoute(loadPolicy: false)
@@ -184,15 +188,28 @@ public final class VoicePipeline: NSObject {
         refreshRefinementRoute(loadPolicy: false)
     }
 
+    public func setHotkeyRecording(_ recording: Bool) {
+        isRecordingHotkey = recording
+        if !recording { hotkeyMonitor?.stop() }
+        syncHotkeyMonitor()
+    }
+
+    public func retryHotkey() {
+        syncHotkeyMonitor()
+    }
+
     private func syncHotkeyMonitor() {
-        guard let hotkeyMonitor, isActivated else { return }
-        if host.settings.enabled {
-            guard hotkeyMonitor.status != .running else { return }
-            _ = hotkeyMonitor.start()
-        } else {
-            guard hotkeyMonitor.status != .stopped else { return }
-            hotkeyMonitor.stop()
+        guard let hotkeyMonitor else { return }
+        if isRecordingHotkey {
+            if hotkeyMonitor.status != .paused { hotkeyMonitor.pause() }
+            return
         }
+        guard isActivated, host.settings.enabled else {
+            if hotkeyMonitor.status != .stopped { hotkeyMonitor.stop() }
+            return
+        }
+        guard hotkeyMonitor.status != .running else { return }
+        _ = hotkeyMonitor.start()
     }
 
     private func updateHotkeyTakeState(for state: VoiceHostState) {

@@ -101,6 +101,7 @@ final class PreferencesSidebarTests: XCTestCase {
         XCTAssertEqual(PreferencesCategory.voice.pageIdentifier, "PreferencesPage.voice")
         XCTAssertEqual(Set(PreferencesCategory.voice.itemIdentifiers), Set([
             "voiceEnabled", "voiceHotkey", "voiceHotkeyReset", "voicePlacement",
+            "voiceHotkeyStatus", "voiceHotkeyRetry", "voiceHotkeyPermissions",
             "voiceLocale", "voiceModelStatus", "voiceModelDownload", "voiceRefinement",
             "voiceRoute", "voicePrivacy", "voiceCloudSettings", "voicePermissions", "voiceSystemSettings"
         ]))
